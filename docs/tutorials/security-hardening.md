@@ -317,25 +317,25 @@ cat .scafctl.lock.yaml
 2. **Commit lock files** to version control
 3. **Review digest changes** in lock file diffs during code review
 4. **Use trusted catalogs** -- verify catalog registry URLs in config
-5. **Declare all plugin providers** -- solution execution requires every official/external provider to be listed in `bundle.plugins`
-6. **Use `--strict` in CI** -- also require official auth handlers to be declared explicitly
+5. **Pin non-official plugins** -- every non-official plugin must be declared in `bundle.plugins`; without a `source` it resolves through the catalog chain (first match), so set `source.registry` (or `source.built: true`) or commit a lock file when a name could exist in more than one catalog. Official short names never walk the chain, so they cannot be shadowed
+6. **Use `--strict` in CI** -- require official providers and auth handlers to be declared explicitly
 
 ### Strict Mode for CI/CD
 
-During solution execution (`run solution`, `run resolver`, `render`), **official
-providers must already be declared in `bundle.plugins`** -- there is no implicit
-provider auto-resolution to guard against. The `--strict` flag extends the same
-requirement to official **auth handlers** (fetched via the `identity` provider),
-which would otherwise be auto-resolved at runtime:
+During solution execution (`run solution`, `run resolver`, `render`), an
+official provider referenced without a `bundle.plugins` entry resolves
+implicitly from the `official` catalog, and official **auth handlers** (fetched
+via the `identity` provider) are auto-resolved. The `--strict` flag turns both
+off, so every official provider and auth handler must be declared:
 
 ```shell
-# CI pipeline: also require official auth handlers to be declared
+# CI pipeline: require every official dependency to be declared
 scafctl run solution -f ./solution.yaml --strict
 ```
 
-Without `--strict`, official auth handlers are auto-fetched at runtime. While
-convenient for development, this introduces network dependencies and potential
-non-determinism in CI. Combine `--strict` with a lock file and
+Without `--strict`, undeclared official dependencies are fetched at runtime.
+While convenient for development, this introduces network dependencies and
+potential non-determinism in CI. Combine `--strict` with a lock file and
 [strict lock mode](lock-modes-tutorial.md) for fully reproducible runs.
 
 ## Authentication Security

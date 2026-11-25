@@ -4395,6 +4395,113 @@ func TestIntegration_ValidateResolver_StrictLintWarningFails(t *testing.T) {
 	assert.Contains(t, stderr, "hyphens")
 }
 
+// writeUndeclaredOfficialSolution writes a solution that references the
+// official exec provider without a bundle.plugins entry.
+func writeUndeclaredOfficialSolution(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "solution.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: strict-official
+  version: 1.0.0
+spec:
+  resolvers:
+    host:
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: hostname
+`), 0o600))
+	return path
+}
+
+func TestIntegration_RunResolver_StrictRequiresDeclaredOfficialProvider(t *testing.T) {
+	t.Parallel()
+	// Without --strict an official provider referenced by short name resolves
+	// implicitly from the official catalog. With --strict it must be declared
+	// in bundle.plugins, and the run fails before any fetch is attempted.
+	path := writeUndeclaredOfficialSolution(t)
+
+	_, stderr, exitCode := runScafctl(t, "run", "resolver", "-f", path, "--strict", "--no-state")
+
+	assert.Equal(t, exitcode.InvalidInput, exitCode)
+	assert.Contains(t, stderr, "official provider")
+	assert.Contains(t, stderr, "exec")
+	assert.Contains(t, stderr, "must be declared in bundle.plugins")
+}
+
+func TestIntegration_ValidateSolution_StrictRequiresDeclaredOfficialProvider(t *testing.T) {
+	t.Parallel()
+	path := writeUndeclaredOfficialSolution(t)
+
+	stdout, stderr, exitCode := runScafctl(t, "validate", "solution", "-f", path)
+	assert.NotContains(t, stdout+stderr, "missing-provider",
+		"an undeclared official provider is fine without --strict")
+	assert.Equal(t, exitcode.Success, exitCode, "stdout: %s\nstderr: %s", stdout, stderr)
+
+	stdout, stderr, exitCode = runScafctl(t, "validate", "solution", "-f", path, "--strict", "-o", "json")
+	assert.Equal(t, exitcode.ValidationFailed, exitCode)
+	assert.Contains(t, stdout+stderr, "missing-provider")
+	assert.Contains(t, stdout+stderr, "strict mode: official provider 'exec' must be declared in bundle.plugins")
+}
+
+func TestIntegration_BuildSolution_StrictRequiresDeclaredOfficialProvider(t *testing.T) {
+	t.Parallel()
+	// build --strict matches lint/validate/run --strict: an official provider
+	// referenced by short name must be declared in bundle.plugins. --no-vendor
+	// keeps the build offline; the declaration check runs before vendoring.
+	path := writeUndeclaredOfficialSolution(t)
+	xdgRoot := t.TempDir()
+	env := map[string]string{
+		"XDG_CONFIG_HOME": filepath.Join(xdgRoot, "config"),
+		"XDG_DATA_HOME":   filepath.Join(xdgRoot, "data"),
+		"XDG_CACHE_HOME":  filepath.Join(xdgRoot, "cache"),
+	}
+	args := []string{"build", "solution", "-f", path, "--dry-run", "--no-vendor", "--skip-tests"}
+
+	stdout, stderr, exitCode := runScafctlWithEnv(t, env, args...)
+	assert.Equal(t, exitcode.Success, exitCode, "stdout: %s\nstderr: %s", stdout, stderr)
+
+	_, stderr, exitCode = runScafctlWithEnv(t, env, append(args, "--strict")...)
+	assert.NotEqual(t, exitcode.Success, exitCode)
+	assert.Contains(t, stderr, "strict mode: official providers [exec] must be declared in bundle.plugins")
+	assert.Contains(t, stderr, "bundle:")
+}
+
+func TestIntegration_Lint_IgnoresOfficialMachineSettings(t *testing.T) {
+	t.Parallel()
+	// disableOfficialProviders and disableOfficialCatalog describe the machine,
+	// not the solution: an undeclared official provider lints clean either way.
+	for _, setting := range []string{"disableOfficialProviders", "disableOfficialCatalog"} {
+		t.Run(setting, func(t *testing.T) {
+			t.Parallel()
+			path := writeUndeclaredOfficialSolution(t)
+
+			xdgRoot := t.TempDir()
+			cfgDir := filepath.Join(xdgRoot, "config", "scafctl")
+			require.NoError(t, os.MkdirAll(cfgDir, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(cfgDir, "config.yaml"),
+				[]byte("settings:\n  "+setting+": true\n"), 0o600))
+			env := map[string]string{
+				"XDG_CONFIG_HOME": filepath.Join(xdgRoot, "config"),
+				"XDG_DATA_HOME":   filepath.Join(xdgRoot, "data"),
+				"XDG_CACHE_HOME":  filepath.Join(xdgRoot, "cache"),
+			}
+
+			for _, args := range [][]string{
+				{"lint", "-f", path},
+				{"validate", "solution", "-f", path},
+			} {
+				stdout, stderr, exitCode := runScafctlWithEnv(t, env, args...)
+				assert.NotContains(t, stdout+stderr, "missing-provider", "%v", args)
+				assert.Equal(t, exitcode.Success, exitCode, "%v\nstdout: %s\nstderr: %s", args, stdout, stderr)
+			}
+		})
+	}
+}
+
 func TestIntegration_RunResolver_GraphJSON(t *testing.T) {
 	t.Parallel()
 	stdout, _, exitCode := runScafctl(t,
@@ -10210,6 +10317,94 @@ settings:
 	assert.Contains(t, lockStr, "resolvedCanonical: "+host+"/scafctl")
 	assert.Contains(t, lockStr, linuxDigest)
 	assert.Contains(t, lockStr, darwinDigest)
+}
+
+// TestIntegration_RunResolver_StaleLockEntry verifies how each lock mode
+// treats a solution.lock entry whose constraint no longer matches
+// bundle.plugins: strict and constrained reject it before any fetch, while
+// bestEffort ignores it with a stderr warning and resolves without it instead
+// of failing on the stale entry. The fixture registry does not serve plugin
+// binaries, so the bestEffort run still fails at download; the assertion is on
+// how the lock was handled, not on the run succeeding.
+func TestIntegration_RunResolver_StaleLockEntry(t *testing.T) {
+	t.Parallel()
+	if (runtime.GOOS != "linux" || runtime.GOARCH != "amd64") && (runtime.GOOS != "darwin" || runtime.GOARCH != "arm64") {
+		t.Skip("fixture publishes linux/amd64 and darwin/arm64")
+	}
+
+	host, _, _ := startShortNamePluginOCIRegistry(t)
+
+	solYAML := func(constraint string) []byte {
+		return fmt.Appendf(nil, `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: stale-lock-demo
+  version: 0.1.0
+bundle:
+  plugins:
+    - name: directory
+      kind: provider
+      version: %s
+spec:
+  resolvers:
+    files:
+      resolve:
+        with:
+          - provider: directory
+            inputs:
+              path: "."
+`, constraint)
+	}
+	solDir := t.TempDir()
+	solPath := filepath.Join(solDir, "solution.yaml")
+	require.NoError(t, os.WriteFile(solPath, solYAML("^0.1.0"), 0o600))
+
+	xdgRoot := t.TempDir()
+	cfgDir := filepath.Join(xdgRoot, "config", "scafctl")
+	require.NoError(t, os.MkdirAll(cfgDir, 0o755))
+	cfgYAML := fmt.Sprintf(`catalogs:
+  - name: local
+    type: filesystem
+  - name: test-remote
+    type: oci
+    url: oci://%s/scafctl
+    insecure: true
+settings:
+  disableOfficialCatalog: true
+`, host)
+	require.NoError(t, os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(cfgYAML), 0o600))
+	env := map[string]string{
+		"XDG_CONFIG_HOME": filepath.Join(xdgRoot, "config"),
+		"XDG_DATA_HOME":   filepath.Join(xdgRoot, "data"),
+		"XDG_CACHE_HOME":  filepath.Join(xdgRoot, "cache"),
+	}
+
+	stdout, stderr, exitCode := runScafctlWithEnvInDir(t, solDir, env,
+		"package", "solution", "-f", "solution.yaml", "--version", "0.1.0", "--skip-tests")
+	require.Equal(t, 0, exitCode, "stdout: %s\nstderr: %s", stdout, stderr)
+	require.FileExists(t, filepath.Join(solDir, "solution.lock"))
+
+	// Tighten the constraint so the locked "^0.1.0" entry is stale.
+	require.NoError(t, os.WriteFile(solPath, solYAML("^0.1.1"), 0o600))
+
+	for _, mode := range []string{"strict", "constrained"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			_, stderr, exitCode := runScafctlWithEnvInDir(t, solDir, env,
+				"run", "resolver", "-f", "solution.yaml", "--no-state", "--lock-mode", mode)
+			assert.NotEqual(t, 0, exitCode)
+			assert.Contains(t, stderr, `no lock entry matches constraint "^0.1.1"`)
+		})
+	}
+
+	t.Run("bestEffort", func(t *testing.T) {
+		t.Parallel()
+		_, stderr, _ := runScafctlWithEnvInDir(t, solDir, env,
+			"run", "resolver", "-f", "solution.yaml", "--no-state", "--lock-mode", "bestEffort")
+		assert.Contains(t, stderr, `ignoring out-of-date lock entry for provider "directory"`)
+		assert.NotContains(t, stderr, "out of sync with the current constraint",
+			"the stale entry must be withheld from the fetcher")
+	})
 }
 
 // runEmbedderHelperProcess executes the CLI in a fresh child process with

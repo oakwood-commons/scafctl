@@ -16,6 +16,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
+	"github.com/oakwood-commons/scafctl/pkg/solution/providerdeps"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -69,160 +70,191 @@ func BenchmarkParseByteSize(b *testing.B) {
 	}
 }
 
-// ── validateProviderCoverage tests ───────────────────────────────────────────
+// ── pluginDependencies tests ─────────────────────────────────────────────────
 
-func TestValidateProviderCoverage_AllDeclared(t *testing.T) {
-	t.Parallel()
-
-	sol := &solution.Solution{
-		Bundle: solution.Bundle{
-			Plugins: []solution.PluginDependency{
-				{Name: "env", Kind: solution.PluginKindProvider, Version: ">=1.0.0"},
-			},
-		},
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"myenv": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "env"}},
-					},
-				},
-			},
-		},
+// referencing builds a solution whose resolvers reference refs and whose
+// bundle.plugins holds plugins.
+func referencing(refs []string, plugins ...solution.PluginDependency) *solution.Solution {
+	sol := &solution.Solution{}
+	sol.Spec.Resolvers = make(map[string]*resolver.Resolver, len(refs))
+	for _, ref := range refs {
+		sol.Spec.Resolvers["r-"+ref] = &resolver.Resolver{
+			Name:    "r-" + ref,
+			Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: ref}}},
+		}
 	}
-
-	err := validateProviderCoverage(sol, nil, nil)
-	assert.NoError(t, err)
+	sol.Bundle.Plugins = plugins
+	return sol
 }
 
-func TestValidateProviderCoverage_BuiltinExempt(t *testing.T) {
+func TestPluginDependencies(t *testing.T) {
 	t.Parallel()
 
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"myhttp": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "http"}},
-					},
-				},
+	officialCtx := official.WithRegistry(context.Background(),
+		official.NewRegistryFrom([]official.Provider{{Name: "terraform", DefaultVersion: "latest"}}))
+	builtins := []string{"http", "cel"}
+	custom := solution.PluginDependency{Name: "my-custom", Kind: solution.PluginKindProvider, Version: "^1.0.0"}
+	oidc := solution.PluginDependency{Name: "oidc", Kind: solution.PluginKindAuthHandler, Version: "^1.0.0"}
+
+	tests := []struct {
+		name    string
+		ctx     context.Context
+		sol     *solution.Solution
+		strict  bool
+		want    []solution.PluginDependency
+		wantErr error
+		errHas  []string
+	}{
+		{
+			name: "no references needs nothing",
+			ctx:  officialCtx,
+			sol:  referencing(nil),
+			want: []solution.PluginDependency{},
+		},
+		{
+			name: "builtins need nothing",
+			ctx:  officialCtx,
+			sol:  referencing([]string{"http", "cel"}),
+			want: []solution.PluginDependency{},
+		},
+		{
+			name: "declared non-official short name resolves through the chain",
+			ctx:  officialCtx,
+			sol:  referencing([]string{"my-custom"}, custom),
+			want: []solution.PluginDependency{custom},
+		},
+		{
+			name: "undeclared official provider is added implicitly after declared entries",
+			ctx:  officialCtx,
+			sol:  referencing([]string{"terraform", "my-custom"}, custom),
+			want: []solution.PluginDependency{
+				custom,
+				{Name: "terraform", Kind: solution.PluginKindProvider, Version: "latest", Catalog: official.CatalogName},
 			},
 		},
-	}
-
-	err := validateProviderCoverage(sol, []string{"http", "file", "cel"}, nil)
-	assert.NoError(t, err)
-}
-
-func TestValidateProviderCoverage_MissingProviderErrors(t *testing.T) {
-	t.Parallel()
-
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"custom": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "my-custom-provider"}},
-					},
-				},
+		{
+			name: "declared official short name binds to the official catalog",
+			ctx:  officialCtx,
+			sol:  referencing([]string{"terraform"}, solution.PluginDependency{Name: "terraform", Kind: solution.PluginKindProvider, Version: "^2.0.0"}),
+			want: []solution.PluginDependency{
+				{Name: "terraform", Kind: solution.PluginKindProvider, Version: "^2.0.0", Catalog: official.CatalogName},
 			},
 		},
-	}
-
-	err := validateProviderCoverage(sol, []string{"http"}, nil)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "my-custom-provider")
-	assert.Contains(t, err.Error(), "bundle.plugins")
-}
-
-func TestValidateProviderCoverage_OfficialProviderSuggestion(t *testing.T) {
-	t.Parallel()
-
-	officialReg := official.NewRegistry()
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"myenv": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "env"}},
-					},
-				},
+		{
+			name: "auth handlers pass through in order and builtin-named entries are dropped",
+			ctx:  officialCtx,
+			sol: referencing([]string{"my-custom"},
+				solution.PluginDependency{Name: "http", Kind: solution.PluginKindProvider, Version: "^1.0.0"}, oidc, custom),
+			want: []solution.PluginDependency{oidc, custom},
+		},
+		{
+			name:    "undeclared non-official provider errors with a snippet",
+			ctx:     officialCtx,
+			sol:     referencing([]string{"my-custom-provider"}),
+			wantErr: providerdeps.ErrUndeclaredProvider,
+			errHas:  []string{"my-custom-provider", "bundle:\n  plugins:", "source.registry is optional"},
+		},
+		{
+			name:    "without a registry on ctx a name outside the default official set must be declared",
+			ctx:     context.Background(),
+			sol:     referencing([]string{"terraform"}),
+			wantErr: providerdeps.ErrUndeclaredProvider,
+			errHas:  []string{"terraform"},
+		},
+		{
+			name: "disabled official providers require a default official name to be declared",
+			ctx: config.WithConfig(context.Background(),
+				&config.Config{Settings: config.Settings{DisableOfficialProviders: true}}),
+			sol:     referencing([]string{"exec"}),
+			wantErr: providerdeps.ErrUndeclaredProvider,
+			errHas:  []string{"exec", "official providers are disabled"},
+		},
+		{
+			name: "disabled official catalog rejects an official short name",
+			ctx: config.WithConfig(officialCtx,
+				&config.Config{Settings: config.Settings{DisableOfficialCatalog: true}}),
+			sol:     referencing([]string{"terraform"}),
+			wantErr: providerdeps.ErrOfficialCatalogDisabled,
+		},
+		{
+			name:    "strict requires an official provider to be declared",
+			ctx:     officialCtx,
+			sol:     referencing([]string{"terraform"}),
+			strict:  true,
+			wantErr: providerdeps.ErrUndeclaredProvider,
+			errHas:  []string{"strict mode", "terraform", "bundle:\n  plugins:"},
+		},
+		{
+			name:   "strict accepts a declared official provider bound to the official catalog",
+			ctx:    officialCtx,
+			sol:    referencing([]string{"terraform"}, solution.PluginDependency{Name: "terraform", Kind: solution.PluginKindProvider, Version: "^2.0.0"}),
+			strict: true,
+			want: []solution.PluginDependency{
+				{Name: "terraform", Kind: solution.PluginKindProvider, Version: "^2.0.0", Catalog: official.CatalogName},
 			},
 		},
-	}
-
-	err := validateProviderCoverage(sol, []string{"http"}, officialReg)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "env")
-	assert.Contains(t, err.Error(), "latest")
-	assert.Contains(t, err.Error(), "bundle:\n  plugins:")
-}
-
-func TestValidateProviderCoverage_MixedOfficialAndCustom(t *testing.T) {
-	t.Parallel()
-
-	officialReg := official.NewRegistry()
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"myenv": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "env"}},
-					},
-				},
-				"custom": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "my-custom"}},
-					},
-				},
-			},
+		{
+			name:   "strict still needs nothing for builtins",
+			ctx:    officialCtx,
+			sol:    referencing([]string{"http", "cel"}),
+			strict: true,
+			want:   []solution.PluginDependency{},
 		},
 	}
-
-	err := validateProviderCoverage(sol, []string{"http"}, officialReg)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "env")
-	assert.Contains(t, err.Error(), "my-custom")
-}
-
-func TestValidateProviderCoverage_NoReferences(t *testing.T) {
-	t.Parallel()
-
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{},
-		},
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := pluginDependencies(tt.ctx, tt.sol, builtins, tt.strict)
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				for _, s := range tt.errHas {
+					assert.Contains(t, err.Error(), s)
+				}
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
 	}
-
-	err := validateProviderCoverage(sol, nil, nil)
-	assert.NoError(t, err)
 }
 
-func TestValidateProviderCoverage_TransformPhase(t *testing.T) {
+func TestPluginDependencies_TransformPhase(t *testing.T) {
 	t.Parallel()
 
+	exec := solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider}
 	sol := &solution.Solution{
 		Spec: solution.Spec{
 			Resolvers: map[string]*resolver.Resolver{
 				"transformed": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "http"}},
-					},
-					Transform: &resolver.TransformPhase{
-						With: []resolver.ProviderTransform{{Provider: "exec"}},
-					},
+					Resolve:   &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "http"}}},
+					Transform: &resolver.TransformPhase{With: []resolver.ProviderTransform{{Provider: "exec"}}},
 				},
 			},
 		},
-		Bundle: solution.Bundle{
-			Plugins: []solution.PluginDependency{
-				{Name: "exec", Kind: solution.PluginKindProvider},
-			},
-		},
+		Bundle: solution.Bundle{Plugins: []solution.PluginDependency{exec}},
 	}
 
-	err := validateProviderCoverage(sol, []string{"http"}, nil)
-	assert.NoError(t, err)
+	got, err := pluginDependencies(context.Background(), sol, []string{"http"}, false)
+	require.NoError(t, err)
+	// No registry on ctx falls back to the default official set, so the
+	// declared exec short name binds to the official catalog.
+	want := exec
+	want.Catalog = official.CatalogName
+	assert.Equal(t, []solution.PluginDependency{want}, got)
+}
+
+func TestCollectPluginEntries(t *testing.T) {
+	t.Parallel()
+
+	got := collectPluginEntries([]solution.PluginDependency{
+		{Name: "terraform", Kind: solution.PluginKindProvider, Version: "latest", Catalog: official.CatalogName},
+		{Name: "x", Kind: solution.PluginKindProvider, Version: "^1.0.0", Source: &solution.PluginSource{Registry: "ghcr.io/acme", Artifact: "x-provider"}},
+	})
+	require.Len(t, got, 2)
+	assert.Equal(t, "terraform", got[0].Name)
+	assert.Empty(t, got[0].Registry)
+	assert.Equal(t, "x-provider", got[1].Name)
+	assert.Equal(t, "ghcr.io/acme", got[1].Registry)
 }
 
 func TestBuildLockSignatureVerifier_NilPolicy(t *testing.T) {

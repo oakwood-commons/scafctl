@@ -942,7 +942,7 @@ func TestRoot_AuthPluginDebugLogging_EmbedderPrecedence(t *testing.T) {
 		t.Helper()
 		ioStreams, _, _ := terminal.NewTestIOStreams()
 		officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-			{Name: "github", CatalogRef: "github"},
+			{Name: "github"},
 		})
 
 		var lazyHandler *plugin.LazyAuthHandlerWrapper

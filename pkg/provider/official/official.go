@@ -13,12 +13,15 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 )
 
 const (
-	// CatalogName is the name of the OCI catalog where official providers are published.
-	CatalogName = "official"
+	// CatalogName is the name of the OCI catalog where official providers are
+	// published. It is the same reserved catalog name as
+	// config.CatalogNameOfficial.
+	CatalogName = config.CatalogNameOfficial
 )
 
 type contextKey struct{}
@@ -39,12 +42,10 @@ func RegistryFromContext(ctx context.Context) *Registry {
 // Provider describes an official first-party provider available from the
 // oakwood-commons OCI catalog.
 type Provider struct {
-	// Name is the provider name used in solution YAML (e.g., "static").
+	// Name is the provider name used in solution YAML (e.g., "exec"). It is
+	// also the OCI artifact name in the official catalog: there is no
+	// separate mapping from the reference a solution writes to the artifact.
 	Name string
-
-	// CatalogRef is the OCI artifact name within the catalog
-	// (e.g., "static" resolves to ghcr.io/oakwood-commons/providers/static).
-	CatalogRef string
 
 	// DefaultVersion is the semver constraint applied when auto-resolving
 	// (e.g., ">=0.1.0").
@@ -73,19 +74,19 @@ type Provider struct {
 // performance overhead -- their sub-microsecond execution time was dominated
 // by gRPC serialization cost when used as plugins.
 var defaultProviders = []Provider{
-	{Name: "cosign", CatalogRef: "cosign", DefaultVersion: "latest", Description: "Sign OCI artifacts using Sigstore/Cosign without external binaries", Capabilities: []string{"action"}},
-	{Name: "directory", CatalogRef: "directory", DefaultVersion: "latest", Description: "List and read files and directories from the local filesystem", Capabilities: []string{"from", "action"}},
-	{Name: "env", CatalogRef: "env", DefaultVersion: "latest", Description: "Read environment variables from the host system", Capabilities: []string{"from"}},
-	{Name: "exec", CatalogRef: "exec", DefaultVersion: "latest", Description: "Execute shell commands and capture their output", Capabilities: []string{"action", "from", "transform"}},
-	{Name: "git", CatalogRef: "git", DefaultVersion: "latest", Description: "Query Git repository information (branches, tags, commits, status)", Capabilities: []string{"action", "from"}},
-	{Name: "github", CatalogRef: "github", DefaultVersion: "latest", Description: "Interact with the GitHub API (repos, issues, PRs, releases, and more)", Capabilities: []string{"from", "transform", "action", "state"}, AuthHandler: "github"},
-	{Name: "hcl", CatalogRef: "hcl", DefaultVersion: "latest", Description: "Parse and evaluate HCL/Terraform configuration files", Capabilities: []string{"from", "transform"}},
-	{Name: "identity", CatalogRef: "identity", DefaultVersion: "latest", Description: "Retrieve authenticated identity claims and token metadata", Capabilities: []string{"from"}},
-	{Name: "kubeconfig", CatalogRef: "kubeconfig", DefaultVersion: "latest", Description: "Write and manage kubeconfig exec-credential entries and probe cluster auth", Capabilities: []string{"kubeconfig"}},
-	{Name: "metadata", CatalogRef: "metadata", DefaultVersion: "latest", Description: "Access runtime metadata such as OS, architecture, and build info", Capabilities: []string{"from"}},
-	{Name: "oci", CatalogRef: "oci", DefaultVersion: "latest", Description: "Perform daemonless OCI image and artifact operations", Capabilities: []string{"from", "action"}},
-	{Name: "secret", CatalogRef: "secret", DefaultVersion: "latest", Description: "Store and retrieve encrypted secrets using the local credential store", Capabilities: []string{"from"}},
-	{Name: "sleep", CatalogRef: "sleep", DefaultVersion: "latest", Description: "Pause execution for a specified duration", Capabilities: []string{"from", "transform", "validation", "authentication", "action"}},
+	{Name: "cosign", DefaultVersion: "latest", Description: "Sign OCI artifacts using Sigstore/Cosign without external binaries", Capabilities: []string{"action"}},
+	{Name: "directory", DefaultVersion: "latest", Description: "List and read files and directories from the local filesystem", Capabilities: []string{"from", "action"}},
+	{Name: "env", DefaultVersion: "latest", Description: "Read environment variables from the host system", Capabilities: []string{"from"}},
+	{Name: "exec", DefaultVersion: "latest", Description: "Execute shell commands and capture their output", Capabilities: []string{"action", "from", "transform"}},
+	{Name: "git", DefaultVersion: "latest", Description: "Query Git repository information (branches, tags, commits, status)", Capabilities: []string{"action", "from"}},
+	{Name: "github", DefaultVersion: "latest", Description: "Interact with the GitHub API (repos, issues, PRs, releases, and more)", Capabilities: []string{"from", "transform", "action", "state"}, AuthHandler: "github"},
+	{Name: "hcl", DefaultVersion: "latest", Description: "Parse and evaluate HCL/Terraform configuration files", Capabilities: []string{"from", "transform"}},
+	{Name: "identity", DefaultVersion: "latest", Description: "Retrieve authenticated identity claims and token metadata", Capabilities: []string{"from"}},
+	{Name: "kubeconfig", DefaultVersion: "latest", Description: "Write and manage kubeconfig exec-credential entries and probe cluster auth", Capabilities: []string{"kubeconfig"}},
+	{Name: "metadata", DefaultVersion: "latest", Description: "Access runtime metadata such as OS, architecture, and build info", Capabilities: []string{"from"}},
+	{Name: "oci", DefaultVersion: "latest", Description: "Perform daemonless OCI image and artifact operations", Capabilities: []string{"from", "action"}},
+	{Name: "secret", DefaultVersion: "latest", Description: "Store and retrieve encrypted secrets using the local credential store", Capabilities: []string{"from"}},
+	{Name: "sleep", DefaultVersion: "latest", Description: "Pause execution for a specified duration", Capabilities: []string{"from", "transform", "validation", "authentication", "action"}},
 }
 
 // Registry holds the set of known official providers.
@@ -105,7 +106,7 @@ func (p Provider) descriptionOrFallback() string {
 	if p.Description != "" {
 		return p.Description
 	}
-	return "Official plugin provider (auto-fetched from catalog: " + p.CatalogRef + ")"
+	return "Official plugin provider (auto-fetched from catalog: " + p.Name + ")"
 }
 
 func cloneProvider(p Provider) Provider {
@@ -136,8 +137,12 @@ func DefaultProviders() []Provider {
 }
 
 // Get returns the official provider entry and true if name is a known
-// official provider, or a zero Provider and false otherwise.
+// official provider, or a zero Provider and false otherwise. A nil registry
+// contains no providers.
 func (r *Registry) Get(name string) (Provider, bool) {
+	if r == nil {
+		return Provider{}, false
+	}
 	p, ok := r.providers[name]
 	if !ok {
 		return Provider{}, false
@@ -145,14 +150,22 @@ func (r *Registry) Get(name string) (Provider, bool) {
 	return cloneProvider(p), true
 }
 
-// Has returns true if name is a known official provider.
+// Has returns true if name is a known official provider. A nil registry
+// contains no providers.
 func (r *Registry) Has(name string) bool {
+	if r == nil {
+		return false
+	}
 	_, ok := r.providers[name]
 	return ok
 }
 
-// Names returns a sorted list of all official provider names.
+// Names returns a sorted list of all official provider names. A nil registry
+// returns an empty list.
 func (r *Registry) Names() []string {
+	if r == nil {
+		return []string{}
+	}
 	names := make([]string, 0, len(r.providers))
 	for name := range r.providers {
 		names = append(names, name)
@@ -161,8 +174,12 @@ func (r *Registry) Names() []string {
 	return names
 }
 
-// Len returns the number of providers in the registry.
+// Len returns the number of providers in the registry. A nil registry has
+// length zero.
 func (r *Registry) Len() int {
+	if r == nil {
+		return 0
+	}
 	return len(r.providers)
 }
 
@@ -170,7 +187,7 @@ func (r *Registry) Len() int {
 // PluginDependency suitable for the existing plugin auto-fetch pipeline.
 func (p Provider) ToPluginDependency() solution.PluginDependency {
 	return solution.PluginDependency{
-		Name:    p.CatalogRef,
+		Name:    p.Name,
 		Kind:    solution.PluginKindProvider,
 		Version: p.DefaultVersion,
 	}

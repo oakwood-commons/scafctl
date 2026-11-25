@@ -677,12 +677,12 @@ func TestResolveStandalonePlugins_SmartKindDetection(t *testing.T) {
 	// 4. Dual-kind ("github" and dual-registered "gcp") versioned without --kind -> InvalidInput error.
 	dualCtx := official.WithRegistry(
 		authofficial.WithRegistry(t.Context(), authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-			{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
-			{Name: "gcp", CatalogRef: "gcp", DefaultVersion: "latest"},
+			{Name: "github", DefaultVersion: "latest"},
+			{Name: "gcp", DefaultVersion: "latest"},
 		})),
 		official.NewRegistryFrom([]official.Provider{
-			{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
-			{Name: "gcp", CatalogRef: "gcp", DefaultVersion: "latest"},
+			{Name: "github", DefaultVersion: "latest"},
+			{Name: "gcp", DefaultVersion: "latest"},
 		}),
 	)
 	for _, args := range []struct {
@@ -921,10 +921,10 @@ func TestRunInstall_DualBothAuthOnlyUnknownFallbackAndGuards(t *testing.T) {
 	// 4. Dual-kind when neither provider nor auth-handler exists in catalog returns CatalogError.
 	dualMissingCtx := official.WithRegistry(
 		authofficial.WithRegistry(context.Background(), authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-			{Name: "gcp", CatalogRef: "gcp", DefaultVersion: "latest"},
+			{Name: "gcp", DefaultVersion: "latest"},
 		})),
 		official.NewRegistryFrom([]official.Provider{
-			{Name: "gcp", CatalogRef: "gcp", DefaultVersion: "latest"},
+			{Name: "gcp", DefaultVersion: "latest"},
 		}),
 	)
 	var dualBuf bytes.Buffer

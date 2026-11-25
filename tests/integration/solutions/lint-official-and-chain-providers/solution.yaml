@@ -1,0 +1,77 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: lint-official-and-chain-providers
+  version: 1.0.0
+  description: |
+    An official provider referenced by short name needs no bundle.plugins
+    entry, and a declared non-official provider needs no source (it resolves
+    through the catalog chain). Neither is a missing-provider finding unless
+    --strict requires the official provider to be declared.
+
+bundle:
+  plugins:
+    # Non-official, no source: resolves through the catalog chain.
+    - name: team-provider
+      kind: provider
+      version: "^1.0.0"
+
+spec:
+  resolvers:
+    host:
+      description: Official provider, not declared
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: hostname
+    team:
+      description: Declared non-official provider without a source
+      resolve:
+        with:
+          - provider: team-provider
+            inputs:
+              value: hello
+
+  workflow:
+    actions:
+      report:
+        description: Uses both resolvers
+        provider: cel
+        inputs:
+          expression: '_.host + _.team'
+
+  testing:
+    config:
+      # resolve-defaults: neither plugin is available offline, so resolving fails
+      skipBuiltins: [resolve-defaults]
+
+    cases:
+      official-and-chain-providers-lint-clean:
+        description: Undeclared official and sourceless declared providers are not missing
+        command: [lint]
+        args: ["-o", "json"]
+        tags: [lint, missing-provider]
+        assertions:
+          - expression: >
+              !__output.findings.exists(f, f.ruleName == "missing-provider")
+            message: "Neither provider is a missing-provider finding"
+
+      strict-requires-official-declaration:
+        description: --strict requires the official provider to be declared
+        command: [lint]
+        args: ["--strict", "-o", "json"]
+        tags: [lint, missing-provider, strict]
+        assertions:
+          - expression: __exitCode == 2
+            message: "An error finding makes lint exit 2"
+          - expression: >
+              __output.findings.exists(f, f.ruleName == "missing-provider"
+                && f.severity == "error"
+                && f.message.contains("exec"))
+            message: "The undeclared official provider is reported under --strict"
+          - expression: >
+              !__output.findings.exists(f, f.ruleName == "missing-provider"
+                && f.message.contains("team-provider"))
+            message: "The declared non-official provider is still fine"

@@ -64,7 +64,9 @@ type ArchiveOptions struct {
 type VerifyOptions struct {
 	// Skip disables verification (--no-verify).
 	Skip bool
-	// Strict also fails the build on completeness warnings (--strict).
+	// Strict (--strict) also fails the build on completeness warnings, makes
+	// plugin catalog lookups fail-closed, and requires official providers to be
+	// declared in bundle.plugins. It applies even when Skip is set.
 	Strict bool
 }
 

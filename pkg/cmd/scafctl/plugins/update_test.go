@@ -1047,10 +1047,10 @@ func TestRunUpdate_PolicyGatesAndInputValidation(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "third-party auth handlers are disabled")
 
-	// 3. Official handler with CatalogRef != Name ("okta" -> "okta-handler") is recognized as official under DisableThirdPartyAuthHandlers.
-	seedTestCache(t, cacheDir, "auth-handler-okta-handler", "0.1.0")
+	// 3. Official handler is recognized as official under DisableThirdPartyAuthHandlers.
+	seedTestCache(t, cacheDir, "auth-handler-okta", "0.1.0")
 	oktaCtx := authofficial.WithRegistry(policyCtx, authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "okta", CatalogRef: "okta-handler", DefaultVersion: "latest"},
+		{Name: "okta", DefaultVersion: "latest"},
 	}))
 	err = runUpdate(oktaCtx, &UpdateOptions{
 		CliParams: cliParams,

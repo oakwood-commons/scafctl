@@ -34,9 +34,9 @@ func TestCache_Remove_ProviderAuthAliasesAndMetadataInvalidation(t *testing.T) {
 	cacheDir := settings.PluginCacheDirFor(bin)
 	cache := NewCache(cacheDir)
 
-	_, err := cache.Put("warehouse-plugin", "1.0.0", CurrentPlatform(), []byte("prov-bin"))
+	_, err := cache.Put("warehouse", "1.0.0", CurrentPlatform(), []byte("prov-bin"))
 	require.NoError(t, err)
-	authBinPath, err := cache.Put("auth-handler-okta-handler", "0.4.0", CurrentPlatform(), []byte("auth-bin"))
+	authBinPath, err := cache.Put("auth-handler-okta", "0.4.0", CurrentPlatform(), []byte("auth-bin"))
 	require.NoError(t, err)
 
 	descCache := NewDescriptorCache(filepath.Join(settings.CacheDirFor(bin), paths.ProviderSchemaCacheDirName), 0)
@@ -55,15 +55,15 @@ func TestCache_Remove_ProviderAuthAliasesAndMetadataInvalidation(t *testing.T) {
 	}))
 
 	ctx := official.WithRegistry(context.Background(), official.NewRegistryFrom([]official.Provider{
-		{Name: "warehouse", CatalogRef: "warehouse-plugin", DefaultVersion: "latest"},
+		{Name: "warehouse", DefaultVersion: "latest"},
 	}))
 	ctx = authofficial.WithRegistry(ctx, authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "okta", CatalogRef: "okta-handler", DefaultVersion: "latest"},
+		{Name: "okta", DefaultVersion: "latest"},
 	}))
 
 	// DryRun reports matched targets without deleting files or invalidating metadata.
 	drySummary, err := cache.RemovePlugins(ctx, RemoveOptions{
-		Names:      []string{"warehouse", "auth-handler-okta-handler"},
+		Names:      []string{"warehouse", "auth-handler-okta"},
 		DryRun:     true,
 		BinaryName: bin,
 	})
@@ -74,7 +74,7 @@ func TestCache_Remove_ProviderAuthAliasesAndMetadataInvalidation(t *testing.T) {
 
 	// Actual removal deletes directories, invalidates alias metadata, and maps logout handler name.
 	summary, err := cache.RemovePlugins(ctx, RemoveOptions{
-		Names:      []string{"warehouse", "auth-handler-okta-handler"},
+		Names:      []string{"warehouse", "auth-handler-okta"},
 		BinaryName: bin,
 	})
 	require.NoError(t, err)
@@ -82,9 +82,9 @@ func TestCache_Remove_ProviderAuthAliasesAndMetadataInvalidation(t *testing.T) {
 	assert.Equal(t, []string{"okta"}, summary.LogoutHandlers)
 	assert.Nil(t, descCache.Get("warehouse"))
 	assert.Nil(t, infoCache.Get("okta"))
-	_, provStatErr := os.Stat(filepath.Join(cacheDir, "warehouse-plugin"))
+	_, provStatErr := os.Stat(filepath.Join(cacheDir, "warehouse"))
 	assert.True(t, os.IsNotExist(provStatErr))
-	_, authStatErr := os.Stat(filepath.Join(cacheDir, "auth-handler-okta-handler"))
+	_, authStatErr := os.Stat(filepath.Join(cacheDir, "auth-handler-okta"))
 	assert.True(t, os.IsNotExist(authStatErr))
 }
 

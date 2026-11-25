@@ -232,7 +232,7 @@ func (o *Options) RunGetProvider(ctx context.Context, name string) error {
 		// Check if it's an official provider
 		if officialReg := official.RegistryFromContext(ctx); officialReg != nil {
 			if op, found := officialReg.Get(name); found {
-				lgr.V(1).Info("found provider in official registry", "name", name, "catalogRef", op.CatalogRef)
+				lgr.V(1).Info("found provider in official registry", "name", name)
 
 				// Attempt to load full schema from cached binary under active signature policy.
 				var cachedProbeErr error
@@ -247,7 +247,7 @@ func (o *Options) RunGetProvider(ctx context.Context, name string) error {
 					cachedProbeErr = resolveErr
 					lgr.V(1).Info("cached official plugin blocked by policy, falling back to minimal metadata", "name", name, "error", resolveErr)
 				} else if cached {
-					lgr.V(1).Info("probing cached official plugin for full schema", "name", name, "catalogRef", op.CatalogRef, "path", res.Path)
+					lgr.V(1).Info("probing cached official plugin for full schema", "name", name, "path", res.Path)
 					fp, hasFP := plugin.StatBinaryFingerprint(res.Path)
 					desc, probeErr := plugin.ProbePluginDescriptor(ctx, res.Path, name)
 					if probeErr == nil && desc != nil {
@@ -269,7 +269,7 @@ func (o *Options) RunGetProvider(ctx context.Context, name string) error {
 							o.Operation, name, cachedProbeErr)
 					} else {
 						err = fmt.Errorf("cannot inspect operation %q for official provider %q: plugin is not cached locally (run '%s plugins install %s --kind provider' first)",
-							o.Operation, name, o.BinaryName, op.CatalogRef)
+							o.Operation, name, o.BinaryName, op.Name)
 					}
 					if w := writer.FromContext(ctx); w != nil {
 						w.Errorf("%s", provdetail.SanitizeInlineText(err.Error()))
@@ -280,7 +280,7 @@ func (o *Options) RunGetProvider(ctx context.Context, name string) error {
 				// Fallback: minimal metadata with hint.
 				if !o.useDefaultDetailView() {
 					detail := official.Detail(op)
-					detail["hint"] = fmt.Sprintf("Run '%s plugins install %s --kind provider' to fetch the plugin and view full schema", o.BinaryName, op.CatalogRef)
+					detail["hint"] = fmt.Sprintf("Run '%s plugins install %s --kind provider' to fetch the plugin and view full schema", o.BinaryName, op.Name)
 					return o.writeDetailOutput(ctx, detail)
 				}
 
@@ -289,7 +289,7 @@ func (o *Options) RunGetProvider(ctx context.Context, name string) error {
 				if w != nil {
 					w.Plainlnf("Provider %q is an official plugin provider (catalog: %s, version: %s).\n"+
 						"It is auto-fetched on first use in a solution. Use '%s plugins install %s --kind provider' to pre-fetch and view full schema.",
-						name, op.CatalogRef, op.DefaultVersion, o.BinaryName, op.CatalogRef)
+						name, official.CatalogName, op.DefaultVersion, o.BinaryName, op.Name)
 				}
 				return nil
 			}
@@ -1172,16 +1172,14 @@ func (o *Options) appendCachedPlugins(ctx context.Context, output []Summary) []S
 
 	resolveCtx, excludeOfficial := providerResolveContext(ctx)
 
-	// Build a set of already-listed names (plus official CatalogRefs) to avoid duplicates.
+	// Build a set of already-listed names (plus official names) to avoid duplicates.
 	seen := make(map[string]bool, len(output))
 	for _, s := range output {
 		seen[s.Name] = true
 	}
 	if officialReg := official.RegistryFromContext(ctx); officialReg != nil {
 		for _, name := range officialReg.Names() {
-			if op, ok := officialReg.Get(name); ok && op.CatalogRef != "" {
-				seen[op.CatalogRef] = true
-			}
+			seen[name] = true
 		}
 	}
 

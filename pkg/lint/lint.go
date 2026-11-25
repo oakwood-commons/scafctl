@@ -25,13 +25,14 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	resolverRefs "github.com/oakwood-commons/scafctl/pkg/resolver/refs"
 	"github.com/oakwood-commons/scafctl/pkg/schema"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
-	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
+	"github.com/oakwood-commons/scafctl/pkg/solution/providerdeps"
 	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting"
 	"github.com/oakwood-commons/scafctl/pkg/solution/walk"
 	"github.com/oakwood-commons/scafctl/pkg/sourcepos"
@@ -96,25 +97,71 @@ type providerLookup interface {
 	Has(name string) bool
 }
 
+type options struct {
+	official official.View
+	strict   bool
+}
+
+// Option configures Solution.
+type Option func(*options)
+
+// WithOfficial sets the official providers: the provider short names that
+// resolve implicitly from the official catalog, so they need no
+// bundle.plugins entry. Lint uses only the list (v.Static()):
+// settings.disableOfficialProviders and settings.disableOfficialCatalog
+// describe the machine, not the solution, so the same solution lints the
+// same everywhere. Use official.None() to treat no provider as official, and
+// WithStrict to require every external provider to be declared, which holds
+// wherever the solution runs.
+func WithOfficial(v official.View) Option {
+	return func(o *options) {
+		o.official = v.Static()
+	}
+}
+
+// WithOfficialFromContext uses the official provider list on ctx
+// (official.ViewFromContext), without its settings.
+func WithOfficialFromContext(ctx context.Context) Option {
+	return WithOfficial(official.ViewFromContext(ctx))
+}
+
+// WithStrict mirrors 'run --strict': official providers no longer resolve
+// implicitly, so a referenced official provider that is not declared in
+// bundle.plugins is reported as missing-provider.
+func WithStrict(strict bool) Option {
+	return func(o *options) {
+		o.strict = strict
+	}
+}
+
 // Solution validates a solution and returns structured lint findings, using
 // paths.AppName() and read-only XDG config when no context overrides are needed.
-func Solution(sol *solution.Solution, filePath string, registry providerLookup) *Result {
-	return SolutionWithContext(context.Background(), sol, filePath, registry)
+// Without WithOfficial, the default official provider list is used.
+func Solution(sol *solution.Solution, filePath string, registry providerLookup, opts ...Option) *Result {
+	return SolutionWithContext(context.Background(), sol, filePath, registry, opts...)
 }
 
 // SolutionWithContext validates a solution using settings carried on ctx (such
 // as an embedder's configured binary name for XDG catalog paths and remediation
-// command hints) and returns structured lint findings.
-func SolutionWithContext(ctx context.Context, sol *solution.Solution, filePath string, registry providerLookup) *Result {
+// command hints) and returns structured lint findings. Without WithOfficial,
+// the default official provider list is used.
+func SolutionWithContext(ctx context.Context, sol *solution.Solution, filePath string, registry providerLookup, opts ...Option) *Result {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	var o options
+	for _, opt := range opts {
+		opt(&o)
 	}
 	if registry == nil {
 		registry = provider.NewRegistry()
 	}
-	// Wrap the registry to suppress missing-provider warnings for providers
-	// that will be fetched at runtime (bundle.plugins).
-	registry = registryWithKnownProviders(registry, sol)
+	// Wrap the registry so providers fetched at runtime -- bundle.plugins
+	// entries and official providers -- count as known, suppressing
+	// missing-provider findings in the other checks. lintProviderReferences
+	// classifies those itself, so it gets the caller's registry.
+	registered := registry
+	registry = knownProviderRegistry(registry, sol, o.official)
 
 	result := &Result{
 		File:     filePath,
@@ -145,8 +192,8 @@ func SolutionWithContext(ctx context.Context, sol *solution.Solution, filePath s
 		for ref := range templateFileRefs {
 			referencedResolvers[ref] = true
 		}
-		lintValidateExternalProviders(sol, result, registry)
 		lintResolvers(sol, result, registry, referencedResolvers)
+		lintProviderReferences(sol, result, registered, o)
 		lintTemplateFileDependencies(sol, solutionDir, result, registry)
 		lintResolverDependencies(sol, result)
 		lintResolverCycles(sol, result, registry)
@@ -155,7 +202,7 @@ func SolutionWithContext(ctx context.Context, sol *solution.Solution, filePath s
 		lintDeferredValidation(sol, result, registry)
 		lintTemplateAccessors(sol, result)
 		lintWorkflow(sol, result, registry)
-		lintCalls(sol, result, registry)
+		lintCalls(sol, result)
 		lintFunctions(sol, result)
 		lintState(sol, result, registry)
 		lintImmutableResolvers(sol, result)
@@ -684,15 +731,6 @@ func lintResolvers(sol *solution.Solution, result *Result, registry providerLook
 		if res.Resolve != nil {
 			for i, step := range res.Resolve.With {
 				stepLocation := fmt.Sprintf("%s.resolve.with[%d]", location, i)
-
-				if step.Provider != "" {
-					if !registry.Has(step.Provider) {
-						result.addFinding(SeverityError, "provider", stepLocation,
-							fmt.Sprintf("provider '%s' not found", step.Provider),
-							"Check spelling or register the provider",
-							"missing-provider")
-					}
-				}
 
 				lintNilInputs(step.Inputs, stepLocation, result)
 				lintExpressions(step.Inputs, stepLocation, result, declaredFuncs)
@@ -1346,12 +1384,12 @@ func lintWorkflow(sol *solution.Solution, result *Result, registry providerLooku
 
 	for name, act := range workflow.Actions {
 		location := fmt.Sprintf("workflow.actions.%s", name)
-		lintAction(act, location, actionNames, result, registry, declaredFuncs)
+		lintAction(act, location, actionNames, result, declaredFuncs)
 	}
 
 	for name, act := range workflow.Finally {
 		location := fmt.Sprintf("workflow.finally.%s", name)
-		lintAction(act, location, finallyNames, result, registry, declaredFuncs)
+		lintAction(act, location, finallyNames, result, declaredFuncs)
 
 		if act.ForEach != nil {
 			result.addFinding(SeverityError, "validation", location,
@@ -1383,9 +1421,10 @@ func lintWorkflow(sol *solution.Solution, result *Result, registry providerLooku
 	}
 }
 
-// knownNamesRegistry wraps a ProviderLookup and adds a set of known provider
-// names. Has() returns true for names in the known set even if the underlying
-// registry does not have them; Get() and DescriptorLookup() delegate unchanged.
+// knownNamesRegistry wraps a providerLookup and adds a set of provider names
+// known to resolve at runtime. Has() returns true for those names even if the
+// underlying registry does not have them; Get() and DescriptorLookup()
+// delegate unchanged.
 type knownNamesRegistry struct {
 	inner providerLookup
 	known map[string]bool
@@ -1396,37 +1435,134 @@ func (r *knownNamesRegistry) Get(name string) (provider.Provider, bool) {
 }
 
 func (r *knownNamesRegistry) Has(name string) bool {
-	if r.inner.Has(name) {
-		return true
-	}
-	return r.known[name]
+	return r.inner.Has(name) || r.known[name]
 }
 
 func (r *knownNamesRegistry) DescriptorLookup() provider.DescriptorLookup {
 	return r.inner.DescriptorLookup()
 }
 
-// registryWithKnownProviders wraps the registry so that Has() returns true
-// for provider names declared in sol.Bundle.Plugins
-// This suppresses missing-provider lint warnings for providers that will be
-// fetched at runtime without mutating the underlying registry.
-func registryWithKnownProviders(registry providerLookup, sol *solution.Solution) providerLookup {
-	known := make(map[string]bool)
-	for _, p := range sol.Bundle.Plugins {
-		if p.Kind == solution.PluginKindProvider && p.LocalName() != "" {
-			known[p.LocalName()] = true
-		}
+// knownProviderRegistry wraps registry so that Has() also reports every
+// provider name declared in sol.Bundle.Plugins and every official provider.
+// This suppresses missing-provider findings for providers fetched at runtime
+// without mutating the caller's registry.
+func knownProviderRegistry(registry providerLookup, sol *solution.Solution, off official.View) providerLookup {
+	known := declaredProviderNames(sol)
+	for _, name := range off.Names() {
+		known[name] = true
 	}
-
 	if len(known) == 0 {
 		return registry
 	}
 	return &knownNamesRegistry{inner: registry, known: known}
 }
 
+// declaredProviderNames returns the local names of the provider entries in
+// sol.Bundle.Plugins.
+func declaredProviderNames(sol *solution.Solution) map[string]bool {
+	declared := make(map[string]bool)
+	for _, p := range sol.Bundle.Plugins {
+		if p.Kind == solution.PluginKindProvider && p.LocalName() != "" {
+			declared[p.LocalName()] = true
+		}
+	}
+	return declared
+}
+
+// lintProviderReferences reports every resolver step and action whose provider
+// is not available: not registered (built in), not an official provider, and
+// not declared in bundle.plugins. Under strict (mirroring 'run --strict') an
+// undeclared official provider is reported too. The decision is
+// providerdeps.Classifier, shared with providerdeps.Effective, over an
+// official view with no machine settings applied: where a declared provider
+// resolves from, and whether this machine disables official providers or the
+// official catalog, are runtime concerns. registered is the caller's
+// registry, without the runtime-known names. One finding is emitted per
+// reference so each carries its own source position; the fix text is a
+// paste-ready bundle.plugins snippet.
+func lintProviderReferences(sol *solution.Solution, result *Result, registered providerLookup, o options) {
+	classifier := providerdeps.NewClassifier(sol,
+		providerdeps.WithHostProvided(registered.Has),
+		providerdeps.WithOfficial(o.official),
+		providerdeps.WithStrict(o.strict),
+	)
+	// reportUnknown controls whether a name that is neither host-provided,
+	// official, nor declared is reported here. The state rules report an
+	// unknown state provider under their own rule names, so state references
+	// are classified only for the strict case.
+	check := func(path, name string, reportUnknown bool) {
+		if name == "" {
+			return
+		}
+		location := strings.TrimPrefix(path, "spec.")
+		class := classifier.Classify(name)
+		snippet := providerdeps.PluginsSnippet([]solution.PluginDependency{class.Suggestion()})
+		switch class.Kind {
+		case providerdeps.KindUnknown:
+			if !reportUnknown {
+				return
+			}
+			result.addFinding(SeverityError, "provider", location,
+				fmt.Sprintf("provider '%s' is not built in, not an official provider, and not declared in bundle.plugins", name),
+				"Check spelling, or declare it in bundle.plugins (source.registry is optional; set it to pin the catalog):\n"+
+					snippet,
+				"missing-provider")
+		case providerdeps.KindStrictUndeclared:
+			result.addFinding(SeverityError, "provider", location,
+				fmt.Sprintf("strict mode: official provider '%s' must be declared in bundle.plugins", name),
+				"Declare it in bundle.plugins:\n"+snippet,
+				"missing-provider")
+		case providerdeps.KindHost, providerdeps.KindDeclared, providerdeps.KindImplicit,
+			providerdeps.KindProvidersDisabled, providerdeps.KindCatalogDisabled:
+			// Available. The disabled kinds cannot occur: lint applies no
+			// machine settings.
+		}
+	}
+	_ = walk.Walk(sol, &walk.Visitor{
+		ProviderSource: func(path string, ps *resolver.ProviderSource) error {
+			check(path, ps.Provider, true)
+			return nil
+		},
+		ProviderTransform: func(path string, pt *resolver.ProviderTransform) error {
+			check(path, pt.Provider, true)
+			return nil
+		},
+		ProviderValidation: func(path string, pv *resolver.ProviderValidation) error {
+			check(path, pv.Provider, true)
+			return nil
+		},
+		Action: func(path, _, _ string, act *action.Action) error {
+			check(path, act.Provider, true)
+			return nil
+		},
+	})
+	// spec.calls definitions name one provider each and are not visited by
+	// walk.Walk. They are real dependencies (ReferencedProviderNames includes
+	// them), so classify them here rather than only failing at runtime.
+	for _, name := range sortedCallDefNames(sol.Spec.Calls) {
+		if c := sol.Spec.Calls[name]; c != nil {
+			check("spec.calls."+name+".provider", c.Provider, true)
+		}
+	}
+	// The state manager executes state.load/state.save providers around a run,
+	// so they are dependencies too. Existence and capability are covered by the
+	// state rules; classifying them here catches an official provider that
+	// --strict requires to be declared.
+	if sol.State != nil {
+		if sol.State.Load != nil {
+			check("state.load.provider", sol.State.Load.Provider, false)
+		}
+		for i, target := range sol.State.Save {
+			check(fmt.Sprintf("state.save[%d].provider", i), target.Provider, false)
+		}
+	}
+}
+
 // lintBundlePlugins warns when bundle.plugins entries reference built-in
 // providers. Builtins are compiled into the binary and will be ignored at
-// runtime, so declaring them in bundle.plugins is unnecessary.
+// runtime, so declaring them in bundle.plugins is unnecessary. An entry
+// without a source is valid: an official name resolves from the official
+// catalog and any other name through the catalog chain.
 func lintBundlePlugins(sol *solution.Solution, result *Result) {
 	for i, p := range sol.Bundle.Plugins {
 		if p.Kind == solution.PluginKindProvider && provider.IsBuiltinProvider(p.LocalName()) {
@@ -1464,21 +1600,12 @@ func (r *registryAdapter) Has(name string) bool {
 	return r.registry.Has(name)
 }
 
-func lintAction(act *action.Action, location string, validDeps map[string]bool, result *Result, registry providerLookup, declaredFuncs []string) {
+func lintAction(act *action.Action, location string, validDeps map[string]bool, result *Result, declaredFuncs []string) {
 	if act.Description == "" {
 		result.addFinding(SeverityInfo, "documentation", location,
 			"action lacks description",
 			"Add a description to document the action's purpose",
 			"missing-description")
-	}
-
-	if act.Provider != "" {
-		if !registry.Has(act.Provider) {
-			result.addFinding(SeverityError, "provider", location,
-				fmt.Sprintf("provider '%s' not found", act.Provider),
-				"Check spelling or register the provider",
-				"missing-provider")
-		}
 	}
 
 	for _, dep := range act.DependsOn {
@@ -3840,20 +3967,5 @@ func lintImmutableResolvers(sol *solution.Solution, result *Result) {
 			fmt.Sprintf("resolver %q has immutable: true but %s", name, problem),
 			"Add a state block with a load block and a full-format save target (e.g. save: [{extends: load}]) so the resolver value can be persisted and verified.",
 			"immutable-requires-state")
-	}
-}
-
-func lintValidateExternalProviders(sol *solution.Solution, result *Result, registry providerLookup) {
-	builtin := func(s string) bool {
-		return registry.Has(s)
-	}
-	err := prepare.ValidateExternalProviders(sol, builtin, func(sol *solution.Solution) []string {
-		return sol.ReferencedProviderNames()
-	})
-	if err != nil {
-		result.addFinding(SeverityError, "provider", "spec",
-			fmt.Sprintf("external provider validation failed: %v", err),
-			"Ensure all external providers are correctly declared and available",
-			"external-provider-validation")
 	}
 }

@@ -28,6 +28,10 @@ type PreflightOptions struct {
 	// IgnorePreflight runs checks but treats errors as warnings instead of blocking.
 	IgnorePreflight bool `json:"ignorePreflight,omitempty" yaml:"ignorePreflight,omitempty" doc:"Run checks but treat errors as warnings"`
 
+	// Strict lints like 'lint --strict': a referenced official provider that is
+	// not declared in bundle.plugins is a missing-provider error.
+	Strict bool `json:"strict,omitempty" yaml:"strict,omitempty" doc:"Require official providers to be declared in bundle.plugins"`
+
 	// BinaryPath is the CLI executable path used for test execution.
 	// When empty, functional test pre-flight checks are skipped.
 	BinaryPath string `json:"binaryPath,omitempty" yaml:"binaryPath,omitempty" doc:"Binary path for test execution"`
@@ -69,7 +73,8 @@ func RunPreflight(ctx context.Context, sol *solution.Solution, filePath string, 
 	// --- Lint ---
 	if !opts.SkipLint {
 		opts.Logger.V(1).Info("running pre-flight lint check")
-		lintResult := lint.Solution(sol, filePath, opts.Registry)
+		lintResult := lint.Solution(sol, filePath, opts.Registry,
+			lint.WithOfficialFromContext(ctx), lint.WithStrict(opts.Strict))
 		result.LintResult = lintResult
 
 		// Count errors from findings (Result.ErrorCount may be zero for early-return paths).
@@ -96,6 +101,7 @@ func RunPreflight(ctx context.Context, sol *solution.Solution, filePath string, 
 				result.Messages = append(result.Messages, msg)
 				result.Blocked = true
 			}
+			result.Messages = append(result.Messages, lintErrorLines(lintResult.Findings)...)
 		case warnings > 0:
 			result.Messages = append(result.Messages,
 				fmt.Sprintf("lint: %d warning(s)", warnings))
@@ -162,6 +168,23 @@ func RunPreflight(ctx context.Context, sol *solution.Solution, filePath string, 
 	}
 
 	return result, nil
+}
+
+// lintErrorLines renders one indented line per error finding --
+// "<rule> at <location>: <message>" -- so a blocked build says what to fix.
+func lintErrorLines(findings []*lint.Finding) []string {
+	var lines []string
+	for _, f := range findings {
+		if f.Severity != lint.SeverityError {
+			continue
+		}
+		line := "  " + f.RuleName
+		if f.Location != "" {
+			line += " at " + f.Location
+		}
+		lines = append(lines, line+": "+f.Message)
+	}
+	return lines
 }
 
 // countBySeverity counts findings at a given severity level.

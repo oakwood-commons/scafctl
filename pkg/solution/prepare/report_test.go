@@ -30,6 +30,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
+	"github.com/oakwood-commons/scafctl/pkg/solution/providerdeps"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 	"github.com/oakwood-commons/scafctl/pkg/state"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
@@ -57,6 +58,7 @@ func TestErrorExitCode(t *testing.T) {
 		{name: "external plugins disabled", err: fmt.Errorf("policy: %w", plugin.ErrExternalDisabled), want: exitcode.ConfigError},
 		{name: "local build not allowed", err: fmt.Errorf("policy: %w", plugin.ErrLocalBuildNotAllowed), want: exitcode.ConfigError},
 		{name: "http destination blocked by policy", err: fmt.Errorf("url: %w", httpc.ErrBlockedByPolicy), want: exitcode.ConfigError},
+		{name: "official catalog disabled", err: fmt.Errorf("deps: %w", providerdeps.ErrOfficialCatalogDisabled), want: exitcode.ConfigError},
 		{
 			name: "config error wrapped in resolve stage keeps ConfigError precedence",
 			err:  &plugin.StageError{Stage: plugin.StageResolve, Err: plugin.ErrPluginNotAllowed},
@@ -68,6 +70,7 @@ func TestErrorExitCode(t *testing.T) {
 		{name: "legacy state config", err: fmt.Errorf("state: %w", state.ErrLegacyStateConfig), want: exitcode.InvalidInput},
 		{name: "ambiguous solution", err: fmt.Errorf("discover: %w", load.ErrAmbiguousSolution), want: exitcode.InvalidInput},
 		{name: "undeclared provider", err: fmt.Errorf("deps: %w", ErrUndeclaredProvider), want: exitcode.InvalidInput},
+		{name: "undeclared provider error type", err: &UndeclaredProviderError{Providers: []string{"x"}}, want: exitcode.InvalidInput},
 		{name: "missing lock file", err: fmt.Errorf("deps: %w", ErrMissingLockFile), want: exitcode.InvalidInput},
 		{name: "invalid lock", err: fmt.Errorf("deps: %w", ErrInvalidLock), want: exitcode.InvalidInput},
 		{name: "invalid lock file format", err: fmt.Errorf("lock: %w", bundler.ErrInvalidLockFile), want: exitcode.InvalidInput},

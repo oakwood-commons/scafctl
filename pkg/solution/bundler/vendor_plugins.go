@@ -182,13 +182,18 @@ type VendorAllPluginsOptions struct {
 //     active), and otherwise resolves scoped to that catalog alias.
 //   - Built (p.HasBuilt()): never replays from existingLock (local builds can be
 //     overwritten in place with --force); resolves scoped to local (SourceBuilt).
-//   - Short-name (p.Source == nil): probes local (SourceBuilt) first so a local
-//     build shadows both existingLock and remote catalogs (failing closed on
-//     non-404 local errors); otherwise replays a satisfying remote lock entry
-//     whose ResolvedCanonical is still a configured catalog (reverifying the
-//     pinned artifact under opts.VerifySignature when a signature policy is
-//     active); otherwise resolves across the PluginFetcher chain and reads
-//     platforms/digests scoped to the winning catalog.
+//   - Short-name (p.Source == nil) bound to a catalog (p.CatalogName(), e.g.
+//     the official catalog via providerdeps.Effective): replays only a lock
+//     entry resolved from that catalog and otherwise resolves scoped to it. A
+//     local build never shadows it (that requires source.built).
+//   - Short-name (p.Source == nil), unbound: probes local (SourceBuilt) first
+//     so a local build shadows both existingLock and remote catalogs (failing
+//     closed on non-404 local errors); otherwise replays a satisfying remote
+//     lock entry whose ResolvedCanonical is still a configured catalog
+//     (reverifying the pinned artifact under opts.VerifySignature when a
+//     signature policy is active); otherwise resolves across the
+//     PluginFetcher chain and reads platforms/digests scoped to the winning
+//     catalog.
 func VendorAllPlugins(ctx context.Context, plugins []solution.PluginDependency, existingLock *LockFile, opts VendorAllPluginsOptions) (*VendorPluginsResult, error) {
 	if opts.Platform == "" {
 		return nil, fmt.Errorf("plugin vendoring requires a build platform")
@@ -235,13 +240,16 @@ func VendorAllPlugins(ctx context.Context, plugins []solution.PluginDependency, 
 			if opts.PluginFetcher == nil {
 				return nil, fmt.Errorf("plugin %q: no plugin fetcher configured", p.DisplayName())
 			}
-			resolved, ok, err := probeLocalBuiltShortName(ctx, opts.PluginFetcher, p, opts.Platform, opts.VerifySignature)
-			if err != nil {
-				return nil, fmt.Errorf("plugin %q: resolving from local catalog: %w", p.DisplayName(), err)
-			}
-			if ok {
-				result.ResolvedPlugins = append(result.ResolvedPlugins, resolved)
-				continue
+			bound := p.CatalogName()
+			if bound == "" {
+				resolved, ok, err := probeLocalBuiltShortName(ctx, opts.PluginFetcher, p, opts.Platform, opts.VerifySignature)
+				if err != nil {
+					return nil, fmt.Errorf("plugin %q: resolving from local catalog: %w", p.DisplayName(), err)
+				}
+				if ok {
+					result.ResolvedPlugins = append(result.ResolvedPlugins, resolved)
+					continue
+				}
 			}
 			locked, err := replayLockedShortName(ctx, existingLock, p, opts)
 			if err != nil {
@@ -251,9 +259,15 @@ func VendorAllPlugins(ctx context.Context, plugins []solution.PluginDependency, 
 				result.ResolvedPlugins = append(result.ResolvedPlugins, *locked)
 				continue
 			}
-			resolved, err = resolveDependency(ctx, opts.PluginFetcher, p, opts.Platform, opts.VerifySignature)
+			var findOpts []catalog.Option
+			from := "catalog chain"
+			if bound != "" {
+				findOpts = append(findOpts, catalog.WithCatalog(bound))
+				from = fmt.Sprintf("catalog %q", bound)
+			}
+			resolved, err := resolveDependency(ctx, opts.PluginFetcher, p, opts.Platform, opts.VerifySignature, findOpts...)
 			if err != nil {
-				return nil, fmt.Errorf("plugin %q: resolving from catalog chain: %w", p.DisplayName(), err)
+				return nil, fmt.Errorf("plugin %q: resolving from %s: %w", p.DisplayName(), from, err)
 			}
 			result.ResolvedPlugins = append(result.ResolvedPlugins, resolved)
 		}
@@ -274,8 +288,10 @@ func replayLockedRegistry(ctx context.Context, existingLock *LockFile, p solutio
 
 // replayLockedShortName replays a short-name lock entry only when it came from
 // a remote catalog that is still configured and its version still satisfies p's
-// constraint. When a signature policy is active, the pinned artifact is
-// reverified against that policy before replay.
+// constraint. A short name bound to a catalog (p.CatalogName(), e.g. the
+// official catalog) replays only an entry resolved from that catalog. When a
+// signature policy is active, the pinned artifact is reverified against that
+// policy before replay.
 func replayLockedShortName(ctx context.Context, existingLock *LockFile, p solution.PluginDependency, opts VendorAllPluginsOptions) (*LockPlugin, error) {
 	locked := existingLock.FindPluginByDep(p)
 	if locked == nil || locked.IsBuilt() {
@@ -294,6 +310,14 @@ func replayLockedShortName(ctx context.Context, existingLock *LockFile, p soluti
 			"name", p.DisplayName(),
 			"kind", p.Kind,
 			"resolvedCanonical", locked.ResolvedCanonical)
+		return nil, nil
+	}
+	if bound := p.CatalogName(); bound != "" && !strings.EqualFold(catalogAlias, bound) {
+		lgr.V(1).Info("locked plugin was not resolved from its bound catalog, re-resolving",
+			"name", p.DisplayName(),
+			"kind", p.Kind,
+			"catalog", bound,
+			"lockedCatalog", catalogAlias)
 		return nil, nil
 	}
 	return replayCandidate(ctx, locked, p, catalogAlias, opts)

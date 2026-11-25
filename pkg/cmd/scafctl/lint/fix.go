@@ -209,7 +209,7 @@ func renderResidualFindings(ctx context.Context, opts *Options, content []byte, 
 		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
 
-	result := pkglint.Solution(sol, opts.File, registry)
+	result := pkglint.Solution(sol, opts.File, registry, opts.lintOptions(ctx)...)
 	result = pkglint.FilterBySeverity(result, opts.Severity)
 
 	if opts.KvxOutputFlags.Output == "quiet" {

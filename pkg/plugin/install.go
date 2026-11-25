@@ -165,9 +165,8 @@ func CompleteInstallPluginNames(ctx context.Context, kind string, existing []str
 }
 
 // ExpandPluginCacheKeys expands a user-supplied plugin name or cache key into
-// kind-specific on-disk cache keys, preserving the kind of each official or
-// config-pinned alias so an auth-handler alias never matches a provider key
-// and vice versa.
+// kind-specific on-disk cache keys, preserving the kind of each config-pinned
+// alias so an auth-handler alias never matches a provider key and vice versa.
 func ExpandPluginCacheKeys(ctx context.Context, rawName, kindFilter string) []string {
 	if strings.HasPrefix(rawName, "auth-handler-") {
 		if kindFilter != "" && kindFilter != string(solution.PluginKindAuthHandler) {
@@ -176,7 +175,6 @@ func ExpandPluginCacheKeys(ctx context.Context, rawName, kindFilter string) []st
 		return []string{rawName}
 	}
 
-	ctx = ensureDefaultOfficialRegistriesForLifecycle(ctx)
 	var out []string
 	seen := make(map[string]bool, 4)
 	add := func(key string) {
@@ -188,22 +186,12 @@ func ExpandPluginCacheKeys(ctx context.Context, rawName, kindFilter string) []st
 
 	if kindFilter == "" || kindFilter == string(solution.PluginKindProvider) {
 		add(PluginCacheKey(rawName, solution.PluginKindProvider))
-		if provReg := activeOfficialProvidersForLifecycle(ctx); provReg != nil {
-			if op, ok := provReg.Get(rawName); ok && op.CatalogRef != "" {
-				add(PluginCacheKey(op.CatalogRef, solution.PluginKindProvider))
-			}
-		}
 	}
 	if kindFilter == "" || kindFilter == string(solution.PluginKindAuthHandler) {
 		add(PluginCacheKey(rawName, solution.PluginKindAuthHandler))
 		if cfg := config.FromContext(ctx); cfg != nil {
 			if hc, ok := cfg.Auth.Handlers[rawName]; ok && hc.Plugin != nil && hc.Plugin.Ref != "" {
 				add(PluginCacheKey(hc.Plugin.Ref, solution.PluginKindAuthHandler))
-			}
-		}
-		if authReg := authofficial.RegistryFromContext(ctx); authReg != nil {
-			if oh, ok := authReg.Get(rawName); ok && oh.CatalogRef != "" {
-				add(PluginCacheKey(oh.CatalogRef, solution.PluginKindAuthHandler))
 			}
 		}
 	}
@@ -561,28 +549,12 @@ func InstallStandalonePlans(ctx context.Context, plans []StandaloneInstallPlan, 
 func CheckAuthHandlerUpdatePolicy(ctx context.Context, artifactOrHandlerName string) error {
 	ctx = ensureDefaultOfficialRegistriesForLifecycle(ctx)
 	target := artifactOrHandlerName
-	resolved := false
 	if cfg := config.FromContext(ctx); cfg != nil {
-		if _, ok := cfg.Auth.Handlers[target]; ok {
-			resolved = true
-		} else {
+		if _, ok := cfg.Auth.Handlers[target]; !ok {
 			for hName, hc := range cfg.Auth.Handlers {
 				if hc.Plugin != nil && hc.Plugin.Ref == artifactOrHandlerName {
 					target = hName
-					resolved = true
 					break
-				}
-			}
-		}
-	}
-	if !resolved {
-		if authReg := authofficial.RegistryFromContext(ctx); authReg != nil {
-			if _, ok := authReg.Get(target); !ok {
-				for _, hName := range authReg.Names() {
-					if oh, ok := authReg.Get(hName); ok && oh.CatalogRef == artifactOrHandlerName {
-						target = hName
-						break
-					}
 				}
 			}
 		}

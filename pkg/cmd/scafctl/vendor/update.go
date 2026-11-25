@@ -270,7 +270,7 @@ func runVendorUpdateWithDeps(ctx context.Context, opts *UpdateOptions, deps vend
 	lgr.V(1).Info("loaded lock file", "path", lockPath, "deps", len(existingLock.Dependencies), "plugins", len(existingLock.Plugins))
 
 	var pluginOpts *bundler.VendorAllPluginsOptions
-	if deps.buildPluginOpts != nil && (len(composedSol.Bundle.Plugins) > 0 || len(existingLock.Plugins) > 0) {
+	if deps.buildPluginOpts != nil && bundler.HasPluginDependencies(ctx, composedSol, existingLock) {
 		builtOpts, pErr := deps.buildPluginOpts(ctx, w)
 		if pErr != nil {
 			w.Errorf("failed to check plugin updates: %v", pErr)

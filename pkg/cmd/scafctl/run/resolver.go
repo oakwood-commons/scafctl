@@ -1049,7 +1049,8 @@ func solutionWithVisibleTargets(sol *solution.Solution, positionalNames []string
 // and 'validate solution'; the only difference is the stream (stderr, to keep
 // stdout clean for resolver JSON).
 func (o *ResolverOptions) runLintGate(ctx context.Context, sol *solution.Solution, reg providerLookup) error {
-	result := pkglint.Solution(sol, sol.GetPath(), reg)
+	result := pkglint.Solution(sol, sol.GetPath(), reg,
+		pkglint.WithOfficialFromContext(ctx), pkglint.WithStrict(o.Strict))
 
 	// Honor -o quiet: exit-code-only, no lint block (header or findings). The
 	// pass/fail policy below still applies via ErrorCount/WarnCount.

@@ -58,7 +58,6 @@ func Detail(p Provider) map[string]any {
 	detail := map[string]any{
 		"name":        p.Name,
 		"source":      "official",
-		"catalogRef":  p.CatalogRef,
 		"version":     p.DefaultVersion,
 		"description": p.descriptionOrFallback(),
 	}

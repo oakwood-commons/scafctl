@@ -1369,7 +1369,7 @@ func TestBuildTrustedDomains_OfficialOnly(t *testing.T) {
 	t.Parallel()
 
 	reg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "github", CatalogRef: "github", TrustedVerificationDomains: []string{"github.com"}},
+		{Name: "github", TrustedVerificationDomains: []string{"github.com"}},
 	})
 
 	domains := buildTrustedDomains("github", reg, nil, nil)
@@ -1387,7 +1387,7 @@ func TestBuildTrustedDomains_Merged(t *testing.T) {
 	t.Parallel()
 
 	reg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "entra", CatalogRef: "entra", TrustedVerificationDomains: []string{
+		{Name: "entra", TrustedVerificationDomains: []string{
 			"login.microsoftonline.com", "login.microsoft.com",
 		}},
 	})
@@ -1401,7 +1401,7 @@ func TestBuildTrustedDomains_UnknownHandler(t *testing.T) {
 	t.Parallel()
 
 	reg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "github", CatalogRef: "github", TrustedVerificationDomains: []string{"github.com"}},
+		{Name: "github", TrustedVerificationDomains: []string{"github.com"}},
 	})
 	cfgDomains := []string{"custom.example.com"}
 
@@ -1414,7 +1414,7 @@ func TestBuildTrustedDomains_PerHandlerDomains(t *testing.T) {
 	t.Parallel()
 
 	reg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "github", CatalogRef: "github", TrustedVerificationDomains: []string{"github.com"}},
+		{Name: "github", TrustedVerificationDomains: []string{"github.com"}},
 	})
 
 	// A non-official handler inherits no official domains; its trust comes from
@@ -1427,7 +1427,7 @@ func TestBuildTrustedDomains_PerHandlerNoOfficialInheritance(t *testing.T) {
 	t.Parallel()
 
 	reg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "github", CatalogRef: "github", TrustedVerificationDomains: []string{"github.com"}},
+		{Name: "github", TrustedVerificationDomains: []string{"github.com"}},
 	})
 
 	// Non-official handler with no config domains gets nothing — it must not
@@ -1441,7 +1441,7 @@ func TestConfigureAndRegisterAuthHandlers_SetsTrustedDomains(t *testing.T) {
 
 	// Put official registry in context.
 	reg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "github", CatalogRef: "github", TrustedVerificationDomains: []string{"github.com"}},
+		{Name: "github", TrustedVerificationDomains: []string{"github.com"}},
 	})
 	ctx := authofficial.WithRegistry(context.Background(), reg)
 
@@ -1472,11 +1472,11 @@ func TestApplyTrustedDomains(t *testing.T) {
 	t.Parallel()
 
 	officialWithDomains := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "github", CatalogRef: "github", TrustedVerificationDomains: []string{"github.com"}},
+		{Name: "github", TrustedVerificationDomains: []string{"github.com"}},
 	})
 	// openshift is official but carries no hardcoded domains (per-cluster host).
 	officialEmpty := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "openshift", CatalogRef: "openshift"},
+		{Name: "openshift"},
 	})
 
 	tests := []struct {
@@ -1556,7 +1556,7 @@ func TestConfigureAndRegisterAuthHandlers_FailsClosedOnEmptyTrusted(t *testing.T
 	t.Parallel()
 
 	reg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "openshift", CatalogRef: "openshift"}, // no hardcoded domains
+		{Name: "openshift"}, // no hardcoded domains
 	})
 	ctx := authofficial.WithRegistry(context.Background(), reg)
 

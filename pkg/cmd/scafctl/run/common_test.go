@@ -109,7 +109,7 @@ func TestAutoResolveProviderByName_FetcherFails(t *testing.T) {
 	// When the provider is known in the official registry but no catalog or
 	// cache has it available, the function returns a wrapped fetch error.
 	officialReg := official.NewRegistryFrom([]official.Provider{
-		{Name: "nonexistent-fake", CatalogRef: "nonexistent-fake", DefaultVersion: "latest"},
+		{Name: "nonexistent-fake", DefaultVersion: "latest"},
 	})
 	ctx := official.WithRegistry(context.Background(), officialReg)
 	ctx = config.WithConfig(ctx, &config.Config{

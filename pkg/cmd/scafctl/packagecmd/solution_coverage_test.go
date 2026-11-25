@@ -38,6 +38,15 @@ func TestCommandPackageSolution_Structure(t *testing.T) {
 	assert.Contains(t, cmd.Short, "Package a solution")
 }
 
+func TestPreflightOptions_Strict(t *testing.T) {
+	t.Parallel()
+
+	for _, strict := range []bool{false, true} {
+		pf := preflightOptions(t.Context(), &SolutionOptions{Strict: strict, SkipLint: true, SkipTests: true})
+		assert.Equal(t, strict, pf.Strict)
+	}
+}
+
 func TestCommandPackageSolution_Flags(t *testing.T) {
 	t.Parallel()
 

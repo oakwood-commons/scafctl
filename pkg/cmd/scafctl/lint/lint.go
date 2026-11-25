@@ -57,8 +57,8 @@ type providerLookup interface {
 }
 
 // Solution delegates to pkg/lint.Solution.
-func Solution(sol *solution.Solution, filePath string, registry providerLookup) *Result {
-	return pkglint.Solution(sol, filePath, registry)
+func Solution(sol *solution.Solution, filePath string, registry providerLookup, opts ...pkglint.Option) *Result {
+	return pkglint.Solution(sol, filePath, registry, opts...)
 }
 
 // FilterBySeverity delegates to pkg/lint.FilterBySeverity.
@@ -74,9 +74,18 @@ type Options struct {
 	Fix            bool
 	FixDryRun      bool
 	Diff           bool
+	Strict         bool
 	KvxOutputFlags flags.KvxOutputFlags
 	CliParams      *settings.Run
 	IOStreams      *terminal.IOStreams
+}
+
+// lintOptions returns the lint options the command flags select.
+func (o *Options) lintOptions(ctx context.Context) []pkglint.Option {
+	return []pkglint.Option{
+		pkglint.WithOfficialFromContext(ctx),
+		pkglint.WithStrict(o.Strict),
+	}
 }
 
 // CommandLint creates the lint command.
@@ -127,6 +136,9 @@ func CommandLint(cliParams *settings.Run, ioStreams *terminal.IOStreams, path st
 
 			# Preview the fixes as a unified diff without writing
 			scafctl lint -f ./solution.yaml --fix-dry-run --diff
+
+			# Require official providers to be declared, as 'run --strict' does
+			scafctl lint -f ./solution.yaml --strict
 		`), settings.CliBinaryName, bin),
 		Args:         cobra.MaximumNArgs(1),
 		PreRunE:      newLintPreRunE(options, cliParams, ioStreams, "lint"),
@@ -196,6 +208,7 @@ func registerLintFlags(cmd *cobra.Command, options *Options) {
 	cmd.Flags().BoolVar(&options.Fix, "fix", false, "Automatically fix fixable findings (e.g. rename hyphenated resolvers to camelCase) and write the result")
 	cmd.Flags().BoolVar(&options.FixDryRun, "fix-dry-run", false, "Report which findings would be fixed without writing any changes")
 	cmd.Flags().BoolVar(&options.Diff, "diff", false, "With --fix or --fix-dry-run, print a unified diff of the fixes instead of writing (implies no write)")
+	cmd.Flags().BoolVar(&options.Strict, "strict", false, "Require official providers to be declared in bundle.plugins, as 'run --strict' does")
 	flags.AddKvxOutputFlagsToStruct(cmd, &options.KvxOutputFlags)
 }
 
@@ -305,7 +318,7 @@ func runLint(ctx context.Context, opts *Options) error {
 	lgr.V(1).Info("linting solution", "file", opts.File, "name", sol.Metadata.Name)
 
 	registry := getRegistry(ctx)
-	result := pkglint.SolutionWithContext(ctx, sol, opts.File, registry)
+	result := pkglint.SolutionWithContext(ctx, sol, opts.File, registry, opts.lintOptions(ctx)...)
 	result = pkglint.FilterBySeverity(result, opts.Severity)
 
 	if opts.KvxOutputFlags.Output == "quiet" {

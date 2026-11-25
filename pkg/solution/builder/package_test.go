@@ -12,6 +12,7 @@ import (
 	"github.com/adrg/xdg"
 	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/solution/providerdeps"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -173,6 +174,45 @@ spec:
 		require.ErrorIs(t, strictErr, ErrVerifyFailed)
 		require.NotNil(t, strictRes)
 		assert.Len(t, strictRes.Warnings, 2)
+	})
+
+	t.Run("strict requires official providers to be declared", func(t *testing.T) {
+		t.Parallel()
+		solDir := t.TempDir()
+		solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: strict-official
+  version: 1.0.0
+spec:
+  resolvers:
+    out:
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: echo hi
+`
+		solPath := filepath.Join(solDir, "solution.yaml")
+		require.NoError(t, os.WriteFile(solPath, []byte(solYAML), 0o600))
+
+		cat, err := catalog.NewLocalCatalogAt(t.TempDir(), logr.Discard())
+		require.NoError(t, err)
+
+		opts := PackageSolutionOptions{
+			Path:     solPath,
+			DryRun:   true,
+			NoVendor: true,
+			SkipLint: true,
+			Catalog:  cat,
+		}
+		_, err = PackageSolution(context.Background(), opts)
+		require.NoError(t, err)
+
+		opts.Strict = true
+		_, err = PackageSolution(context.Background(), opts)
+		require.ErrorIs(t, err, providerdeps.ErrUndeclaredProvider)
+		assert.Contains(t, err.Error(), "strict mode: official providers [exec] must be declared in bundle.plugins")
 	})
 
 	t.Run("blocks on lint errors unless SkipLint is set", func(t *testing.T) {

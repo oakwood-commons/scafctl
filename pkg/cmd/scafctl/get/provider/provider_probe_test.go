@@ -82,9 +82,9 @@ func TestOptions_RunGetProvider_OfficialProviderProbeSuccess(t *testing.T) {
 
 		// Place the echo plugin in the expected cache location.
 		platform := runtime.GOOS + "-" + runtime.GOARCH
-		binDir := filepath.Join(cacheDir, "scafctl", "plugins", "echo-plugin", "1.0.0", platform)
+		binDir := filepath.Join(cacheDir, "scafctl", "plugins", "echo", "1.0.0", platform)
 		require.NoError(t, os.MkdirAll(binDir, 0o755))
-		cachedBin := filepath.Join(binDir, pluginBinaryName("echo-plugin"))
+		cachedBin := filepath.Join(binDir, pluginBinaryName("echo"))
 		// Copy the built echo plugin binary to the cache location.
 		data, err := os.ReadFile(echoPath)
 		require.NoError(t, err)
@@ -104,7 +104,7 @@ func TestOptions_RunGetProvider_OfficialProviderProbeSuccess(t *testing.T) {
 		}
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
-			{Name: "echo", CatalogRef: "echo-plugin", DefaultVersion: "1.0.0", Description: "Echo provider"},
+			{Name: "echo", DefaultVersion: "1.0.0", Description: "Echo provider"},
 		})
 
 		w := writer.New(ioStreams, cliParams)
@@ -133,9 +133,9 @@ func TestOptions_RunGetProvider_OfficialProviderProbeSuccess(t *testing.T) {
 		xdg.Reload()
 
 		platform := runtime.GOOS + "-" + runtime.GOARCH
-		binDir := filepath.Join(cacheDir, "scafctl", "plugins", "echo-plugin", "1.0.0", platform)
+		binDir := filepath.Join(cacheDir, "scafctl", "plugins", "echo", "1.0.0", platform)
 		require.NoError(t, os.MkdirAll(binDir, 0o755))
-		cachedBin := filepath.Join(binDir, pluginBinaryName("echo-plugin"))
+		cachedBin := filepath.Join(binDir, pluginBinaryName("echo"))
 		data, err := os.ReadFile(echoPath)
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(cachedBin, data, 0o755))
@@ -154,7 +154,7 @@ func TestOptions_RunGetProvider_OfficialProviderProbeSuccess(t *testing.T) {
 		}
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
-			{Name: "echo", CatalogRef: "echo-plugin", DefaultVersion: "1.0.0", Description: "Echo provider"},
+			{Name: "echo", DefaultVersion: "1.0.0", Description: "Echo provider"},
 		})
 
 		w := writer.New(ioStreams, cliParams)

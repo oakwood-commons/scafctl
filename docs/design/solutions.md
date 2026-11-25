@@ -89,6 +89,8 @@ bundle:                              # ⏳ Planned — build-time packaging meta
     - name: aws-provider
       kind: provider
       version: "^1.5.0"
+      source:
+        registry: registry.example.com/scafctl
       defaults:
         region: us-east-1
 
@@ -130,33 +132,68 @@ bundle:
     - name: aws-provider
       kind: provider
       version: "^1.5.0"
+      source:
+        registry: registry.example.com/scafctl
       defaults:
         region: us-east-1
-    - name: gcp-provider
+    - name: exec          # official provider: pins a constraint, no source needed
       kind: provider
-      version: ">=2.0.0"
+      version: ">=1.2.0"
+    - name: team-provider # non-official, no source: resolved through the catalog chain
+      kind: provider
+      version: "^2.0.0"
 ~~~
 
 Each plugin entry declares:
-- `name` — catalog reference for the plugin
+- `name` — the provider handle referenced from `provider:` fields
 - `kind` — plugin type (`provider` or `auth-handler`)
 - `version` — semver constraint
+- `source` (optional) — pins where the plugin comes from: `registry` (a configured catalog) or `built: true` (the locally built copy). Without it, an official provider resolves from the `official` catalog and any other provider resolves through the catalog chain.
 - `defaults` (optional) — default input values (supports full `ValueRef`: literal, `expr:`, `tmpl:`, `rslvr:`) shallow-merged beneath inline inputs
+
+Provider references follow a short-name model similar to Terraform's default
+provider registry:
+
+| Provider referenced by short name | Needs a `bundle.plugins` entry? | Resolves from |
+| --- | --- | --- |
+| Built-in (`cel`, `static`, `http`, ...) | No (declaring one is a lint warning) | Compiled into the binary |
+| Official (`exec`, `git`, `env`, ...) | No; declare it only to set a version constraint or defaults | The `official` catalog |
+| Any other provider | Yes; `source` is optional | `source.registry`, the local build (`source.built`), or -- with no `source` -- the catalog chain (first match) |
 
 Behavior:
 
-1. scafctl checks if required plugins exist in the local plugin cache
-2. Missing plugins are pulled from the configured catalog chain (local, then remote)
-3. Version constraints are validated and resolved according to the active **lock mode** (exact pin, constraint range, or best-effort — see [Plugin Lock Modes](../tutorials/lock-modes-tutorial.md))
-4. Plugins are dynamically loaded to make their providers available
-5. Plugin defaults are shallow-merged beneath inline provider inputs (inline always wins)
+1. Built-in providers are always available and are never fetched.
+2. An undeclared official provider resolves from the `official` catalog at its
+   default version. A declared official provider without a `source` also
+   resolves from the `official` catalog, using the declared constraint.
+   Official names never walk the catalog chain, so a plugin with the same name
+   in the local catalog or a user catalog cannot shadow them.
+3. Every other provider must be declared. Without a `source` it resolves
+   through the catalog chain -- the local catalog first, then the configured
+   catalogs in order -- and the first catalog that has a matching version
+   wins. `package solution` records the resolved catalog, version, and digest
+   in the lock file. Set `source.registry` (or commit a lock file) when the
+   same name may exist in more than one catalog.
+4. Version constraints are validated and resolved according to the active **lock mode** (exact pin, constraint range, or best-effort — see [Plugin Lock Modes](../tutorials/lock-modes-tutorial.md))
+5. Plugins are dynamically loaded to make their providers available
+6. Plugin defaults are shallow-merged beneath inline provider inputs (inline always wins)
 
-Solution execution (`run solution`, `run resolver`, `render`) loads **only** the
-providers declared in `bundle.plugins` plus the compiled-in built-ins.
-Referencing an external or official provider that is not declared fails
-preparation before any fetch -- there is no implicit provider auto-resolution.
-(Official *auth handlers* referenced via the `identity` provider are still
-auto-resolved unless `--strict` is set.)
+The same rules apply to solution execution (`run solution`, `run resolver`,
+`render`), `package solution`, and `lint`. A reference that is not built in,
+not official, and not declared fails preparation before any fetch, and lint
+reports it as `missing-provider` with a paste-ready `bundle.plugins` entry.
+`--strict` turns off
+implicit official resolution, so every official provider must be declared: on
+`run` and `validate resolver` an undeclared one fails preparation, and on
+`lint` and `validate solution` it is a `missing-provider` error. Both exit `2`.
+When a lint error blocks `package solution`, the pre-flight output lists each
+failing rule and location.
+When the official catalog is disabled (`settings.disableOfficialCatalog`),
+official providers must be declared; a declared official provider without a
+`source` then resolves through the catalog chain like any other short name.
+`lint` and `validate solution` do not read this setting, because it describes
+the machine, not the solution; use `--strict` to require every official
+provider to be declared.
 
 ---
 
@@ -499,6 +536,8 @@ bundle:                               # Optional: build-time packaging metadata
     - name: aws-provider
       kind: provider                  # provider | auth-handler
       version: "^1.5.0"
+      source:                         # Optional: pins the catalog (default: official for official names, else the catalog chain)
+        registry: registry.example.com/scafctl   # or built: true
       defaults:                       # Optional: default input values (supports ValueRef)
         region: us-east-1
 

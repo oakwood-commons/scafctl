@@ -65,7 +65,7 @@ func Handlers(ctx context.Context, officialReg *authofficial.Registry, authReg *
 		handler := officialReg.MustGet(name)
 		result := Result{Name: name}
 
-		fr, fetched := fetchMap[handler.CatalogRef]
+		fr, fetched := fetchMap[handler.Name]
 		if fetchErr != nil && !fetched {
 			result.PluginSource = fmt.Sprintf("FAILED (%v)", fetchErr)
 			result.Status = StatusFailed

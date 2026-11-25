@@ -160,7 +160,7 @@ func CommandPackageSolution(cliParams *settings.Run, ioStreams *terminal.IOStrea
 	cmd.Flags().BoolVar(&options.NoGitMetadata, "no-git-metadata", false, "Skip git commit and dirty-state annotations on the built artifact")
 	cmd.Flags().StringVar(&options.BaseDir, "base-dir", "", "Override base directory for resolving relative paths in the solution (default: solution file's directory)")
 	cmd.Flags().StringVar(&options.Bump, "bump", "", "Auto-increment version based on last built version (patch, minor, major)")
-	cmd.Flags().BoolVar(&options.Strict, "strict", false, "Fail if the built bundle has completeness warnings")
+	cmd.Flags().BoolVar(&options.Strict, "strict", false, "Fail on bundle completeness warnings and require official providers to be declared in bundle.plugins")
 	cmd.Flags().BoolVar(&options.NoVerify, "no-verify", false, "Skip built-bundle completeness verification")
 	cmd.Flags().StringVarP(&options.Output, "output", "o", "", fmt.Sprintf("Emit a machine-readable build report on stdout. One of: (%s)", strings.Join(ValidPackageOutputTypes, ", ")))
 	cmd.Flags().StringVar(&options.ComposedOut, "composed-out", "", "Write the composed (flattened) solution document to this path (.json for JSON, otherwise YAML)")
@@ -407,6 +407,7 @@ func preflightOptions(ctx context.Context, opts *SolutionOptions) builder.Prefli
 		SkipLint:        opts.SkipLint,
 		SkipTests:       opts.SkipTests,
 		IgnorePreflight: opts.IgnorePreflight,
+		Strict:          opts.Strict,
 		Logger:          *logger.FromContext(ctx),
 	}
 	if !opts.SkipLint {

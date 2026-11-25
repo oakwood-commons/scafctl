@@ -1234,7 +1234,7 @@ This section tracks which commands from the design are implemented and what work
 | `run solution` | ✅ | Executes resolvers AND actions |
 | `run resolver` | ✅ | Executes resolvers only (for debugging and inspection) |
 | `render solution` | ✅ | Includes `--action-graph`, `--snapshot`, `--redact` flags |
-| `package solution` | ✅ | Package solution into local catalog (verifies bundle completeness; `--strict`/`--no-verify`) |
+| `package solution` | ✅ | Package solution into local catalog (verifies bundle completeness; `--strict` also requires declared official providers; `--no-verify`) |
 | `catalog push` | ✅ | Push artifacts to remote catalog |
 | `catalog pull` | ✅ | Pull artifacts from remote catalog (re-checks bundle completeness; warns, or `--strict` to fail) |
 | `catalog list` | ✅ | List catalog contents |

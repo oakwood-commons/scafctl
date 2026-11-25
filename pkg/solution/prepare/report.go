@@ -18,6 +18,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
+	"github.com/oakwood-commons/scafctl/pkg/solution/providerdeps"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 	"github.com/oakwood-commons/scafctl/pkg/state"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -27,7 +28,8 @@ import (
 // its canonical CLI exit code using ordered classification:
 //
 //  1. nil -> Success (0)
-//  2. Host configuration and policy errors -> ConfigError (7)
+//  2. Host configuration and policy errors (including an undeclared official
+//     provider while the official catalog is disabled) -> ConfigError (7)
 //  3. Invalid CLI input or solution declaration errors -> InvalidInput (3)
 //  4. Catalog or plugin acquisition failures -> CatalogError (8)
 //  5. Filesystem permission errors -> PermissionDenied (10)
@@ -47,6 +49,7 @@ func ErrorExitCode(err error) int {
 		errors.Is(err, plugin.ErrExternalDisabled) ||
 		errors.Is(err, plugin.ErrLocalBuildNotAllowed) ||
 		errors.Is(err, httpc.ErrBlockedByPolicy) ||
+		errors.Is(err, providerdeps.ErrOfficialCatalogDisabled) ||
 		isPrepareConfigError(err) {
 		return exitcode.ConfigError
 	}

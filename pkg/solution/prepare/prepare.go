@@ -36,6 +36,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
+	"github.com/oakwood-commons/scafctl/pkg/solution/providerdeps"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 )
@@ -134,10 +135,16 @@ func WithClientOptions(opts ...plugin.ClientOption) Option {
 	}
 }
 
-// WithOfficialProviders provides an official provider registry for
-// auto-resolving missing providers at runtime. When set (and strict is
-// false), providers not found in the registry are checked against the
-// official list and auto-fetched via the plugin fetcher.
+// WithOfficialProviders provides the official provider registry, which decides
+// which provider short names resolve from the official catalog. A referenced
+// official provider needs no bundle.plugins entry (unless strict) and resolves
+// implicitly at its default version; a declared official short name resolves
+// from the official catalog with its declared version. When unset, the
+// default official provider set applies (honoring
+// settings.disableOfficialProviders and settings.disableOfficialCatalog);
+// pass an empty registry (official.NewRegistryFrom(nil)) to treat no short
+// name as official, so every external provider must be declared in
+// bundle.plugins.
 func WithOfficialProviders(r *official.Registry) Option {
 	return func(c *prepareConfig) {
 		c.officialProviders = r
@@ -155,9 +162,9 @@ func WithOfficialAuthHandlers(r *authofficial.Registry) Option {
 	}
 }
 
-// WithStrict disables auto-resolution of official providers. When strict
-// is true, missing providers produce an error instructing the user to
-// declare them explicitly in bundle.plugins.
+// WithStrict disables implicit resolution of official providers. When strict
+// is true, a referenced official provider must be declared in bundle.plugins;
+// an undeclared one produces an error instructing the user to declare it.
 func WithStrict(strict bool) Option {
 	return func(c *prepareConfig) {
 		c.strict = strict
@@ -330,11 +337,12 @@ func finishPrepare(
 	// registry once and keeps them alive across requests. We merely acquire a
 	// reference for this prepared solution and release (never kill) on cleanup,
 	// which prevents registry poisoning. In per-call mode (one-shot CLI), we
-	// classify, fetch, and register the plugins declared in bundle.plugins into
-	// a versioned composite registry, and build a ExecutionRegistry that routes
-	// lookups to the correct catalog+version. Referenced providers that are
-	// neither built-in nor declared in bundle.plugins are rejected (no implicit
-	// official-provider auto-resolution on this path).
+	// classify, fetch, and register the external plugins into a versioned
+	// composite registry, and build a ExecutionRegistry that routes lookups to
+	// the correct catalog+version. Official provider short names resolve from
+	// the official catalog, implicitly when undeclared (unless strict); declared
+	// non-official short names resolve through the catalog chain; any other
+	// non-builtin reference is rejected.
 	//
 	// resultRegistry is the registry exposed via Result.Registry for downstream
 	// lookup (Get/Has/DescriptorLookup). In pool mode it is the shared
@@ -342,7 +350,11 @@ func finishPrepare(
 	// registered ProviderWrapper); in per-call mode it is the ExecutionRegistry.
 	var resultRegistry providerLookup = reg
 	if cfg.pluginPool != nil {
-		deps := providerPoolDeps(sol, cfg)
+		deps, depsErr := providerPoolDeps(ctx, sol, reg, cfg)
+		if depsErr != nil {
+			cleanup()
+			return nil, depsErr
+		}
 		if len(deps) > 0 && errors.Is(cfg.pluginFetcherErr, ErrSignaturePolicy) {
 			cleanup()
 			return nil, fmt.Errorf("ensuring provider plugins via pool: %w", cfg.pluginFetcherErr)
@@ -374,15 +386,19 @@ func finishPrepare(
 			}
 		}
 	} else {
-		if len(extractProviders(sol.Bundle.Plugins)) > 0 && errors.Is(cfg.pluginFetcherErr, ErrSignaturePolicy) {
+		declaresProviders := slices.ContainsFunc(sol.Bundle.Plugins, func(p solution.PluginDependency) bool {
+			return p.Kind == solution.PluginKindProvider
+		})
+		if declaresProviders && errors.Is(cfg.pluginFetcherErr, ErrSignaturePolicy) {
 			cleanup()
 			return nil, fmt.Errorf("%w: %w", errNilPluginFetcher, cfg.pluginFetcherErr)
 		}
 		composite := provider.NewCompositeRegistryFromBase(reg)
-		// Per-call mode: classify, fetch, and register the plugins declared in
-		// bundle.plugins into a versioned composite registry, and build a
-		// ExecutionRegistry that routes lookups to the correct catalog+version.
-		// Undeclared external providers are rejected by validateExternalProviders.
+		// Per-call mode: classify, fetch, and register the external plugins
+		// into a versioned composite registry, and build a ExecutionRegistry
+		// that routes lookups to the correct catalog+version. Providers that
+		// are neither builtin, official, nor declared are rejected by
+		// providerdeps.Effective.
 		execReg, vCleanup, vErr := buildExecutionRegistryCLI(ctx, sol, composite, pluginCatalogResolver(ctx, cfg.pluginFetcher), cfg)
 		if vErr != nil {
 			cleanup()
@@ -732,11 +748,24 @@ func applyOCILockLayer(cfg *prepareConfig, lockData []byte) error {
 	return nil
 }
 
+// effectiveLockFile returns the lock the lock mode resolves against: the
+// caller-supplied or embedded lock file, else one synthesized from the bare
+// WithLockPlugins entries, else nil.
+func (c *prepareConfig) effectiveLockFile() *bundler.LockFile {
+	if c.lockFile != nil {
+		return c.lockFile
+	}
+	if len(c.lockPlugins) > 0 {
+		return &bundler.LockFile{Version: bundler.LockFileVersion, Plugins: c.lockPlugins}
+	}
+	return nil
+}
+
 // applyDefaultLockMode sets cfg.lockMode when the caller did not supply one
 // via WithLockMode. The default depends on the solution source:
 //
-//   - Local file / stdin: BestEffort -- dev-iteration friendly, lock hints
-//     are advisory only.
+//   - Local file / stdin: BestEffort -- dev-iteration friendly: a usable lock
+//     entry pins its version, an out-of-date one is ignored with a warning.
 //   - Catalog/remote with lock layer: Strict -- exact pins from the embedded
 //     lock; fetches by digest so catalog yanking is not a concern.
 //   - Catalog/remote without lock layer: BestEffort + warning -- old artifact
@@ -787,115 +816,81 @@ func writeMetrics(out io.Writer) {
 	fmt.Fprintln(out, sep)
 }
 
-// autoResolveOfficialProviders scans the solution's resolvers for provider
-// references that are not already registered. For each missing provider
-// found in the official registry, a synthetic PluginDependency is created
-// and fetched via the plugin fetcher.
-//
-// When strict is true, this function returns an error listing the missing
-// official providers instead of auto-fetching them.
-//
-// Returns the plugin clients that were created (caller must add to cleanup)
-// or nil when no providers were auto-resolved.
-func autoResolveOfficialProviders(
-	ctx context.Context,
-	sol *solution.Solution,
-	reg *provider.Registry,
-	cfg *prepareConfig,
-) ([]*plugin.Client, error) {
-	if cfg.officialProviders == nil || cfg.officialProviders.Len() == 0 {
-		return nil, nil
-	}
-
-	lgr := logger.FromContext(ctx)
-
-	// Collect provider names referenced in the solution's resolvers.
-	missing := missingOfficialProviders(sol, reg, cfg.officialProviders)
-	if len(missing) == 0 {
-		return nil, nil
-	}
-
-	// In strict mode, refuse to auto-resolve and return an actionable error.
-	if cfg.strict {
-		names := make([]string, len(missing))
-		for i, p := range missing {
-			names[i] = p.Name
-		}
-		return nil, fmt.Errorf(
-			"strict mode: providers %v are official but not declared in bundle.plugins; "+
-				"add them explicitly or disable strict mode",
-			names,
-		)
-	}
-
-	if cfg.pluginFetcher == nil {
-		if errors.Is(cfg.pluginFetcherErr, ErrSignaturePolicy) {
-			return nil, cfg.pluginFetcherErr
-		}
-		if lgr != nil {
-			lgr.V(1).Info("official providers need auto-resolution but no plugin fetcher available")
-		}
-		return nil, nil
-	}
-
-	// Build synthetic plugin dependencies for each missing official provider.
-	deps := make([]solution.PluginDependency, len(missing))
-	for i, p := range missing {
-		deps[i] = p.ToPluginDependency()
-	}
-
-	if lgr != nil {
-		names := make([]string, len(missing))
-		for i, p := range missing {
-			names[i] = p.Name
-		}
-		lgr.V(0).Info("auto-resolving official providers", "providers", names)
-	}
-
-	fetchResults, fetchErr := cfg.pluginFetcher.FetchPlugins(ctx, deps, cfg.lockPlugins)
-	if fetchErr != nil {
-		return nil, fmt.Errorf("auto-fetching official providers: %w", fetchErr)
-	}
-
-	clients, regErr := plugin.RegisterFetchedPlugins(ctx, reg, fetchResults, cfg.pluginCfg, cfg.clientOpts...)
-	if regErr != nil {
-		return nil, fmt.Errorf("registering auto-resolved official providers: %w", regErr)
-	}
-
-	return clients, nil
-}
-
 // providerPoolDeps computes the provider plugin dependencies to acquire from
-// the shared pool for a solution: all provider-kind bundle plugins plus every
-// referenced official provider. Official providers are included whether or not
-// they are already registered so that pool-managed entries get a reference on
-// each request (preventing idle eviction of an in-use provider); the pool
-// deduplicates already-loaded entries internally. Note that a provider already
-// present in the shared registry but not tracked by the pool (e.g. a builtin or
-// one registered outside the pool) returns early from ensureOne without taking
-// a reference. Builtin providers referenced by the solution are intentionally
-// omitted -- they live outside the pool and are never evicted.
-func providerPoolDeps(sol *solution.Solution, cfg *prepareConfig) []solution.PluginDependency {
-	var deps []solution.PluginDependency
-	seen := make(map[string]bool)
+// the shared pool for a solution, classified by providerdeps.Effective: every
+// provider-kind bundle plugin the host does not provide plus an implicit
+// official dependency for each referenced, undeclared official provider
+// (official short names are bound to the official catalog). Declared and
+// official providers are included whether or not they are already registered
+// so that pool-managed entries get a reference on each request (preventing
+// idle eviction of an in-use provider); the pool deduplicates already-loaded
+// entries internally. reg is the flat pool registry, which mixes host
+// providers with pool-loaded plugins, so the host-provided predicate excludes
+// declared and official names explicitly; any other name registered in reg
+// (builtins and embedder providers) is host provided and omitted -- it lives
+// outside the pool and is never evicted. A reference that is none of these is
+// rejected.
+//
+// Only the pool path (WithPluginPool) calls this; in-repo that is the MCP
+// server alone -- the API server uses BuildExecutionRegistryAPI with the
+// version pool.
+//
+// TODO: migrate MCP off the flat plugin.Pool onto the version pool (or a
+// per-call composite registry) so it shares the API/CLI execution-registry
+// pipeline, whose host-provided predicate is HasBase. That closes the
+// pool-loaded-plugin gap noted in isHostProvided below and lets this function
+// and the flat-pool branch of finishPrepare be deleted.
+func providerPoolDeps(ctx context.Context, sol *solution.Solution, reg *provider.Registry, cfg *prepareConfig) ([]solution.PluginDependency, error) {
+	declared := make(map[string]struct{})
 	for _, p := range sol.Bundle.Plugins {
 		if p.Kind == solution.PluginKindProvider {
-			deps = append(deps, p)
-			seen[p.LocalName()] = true
+			declared[p.LocalName()] = struct{}{}
 		}
 	}
-	if cfg.officialProviders != nil {
-		for _, name := range sol.ReferencedProviderNames() {
-			if seen[name] {
-				continue
-			}
-			if op, ok := cfg.officialProviders.Get(name); ok {
-				deps = append(deps, op.ToPluginDependency())
-				seen[name] = true
-			}
+	// One official view drives both the host predicate and classification, so
+	// a nil cfg.officialProviders means the same default set in both places.
+	off := official.NewView(cfg.officialProviders, config.FromContext(ctx))
+	// reg is the flat pool registry: it holds builtins, embedder-registered
+	// providers, AND every plugin the pool has loaded (for this or any earlier
+	// solution). reg.Has alone cannot tell pool-loaded plugins from host
+	// providers, so the predicate narrows it.
+	isHostProvided := func(name string) bool {
+		// Builtins are always host provided.
+		if provider.IsBuiltinProvider(name) {
+			return true
 		}
+		// Declared names must go through the pool even when already loaded, so
+		// this request acquires a reference and the entry is not evicted while
+		// in use.
+		if _, ok := declared[name]; ok {
+			return false
+		}
+		// Official names must likewise go through the pool even if the pool
+		// loaded them for an earlier solution. Membership comes from the same
+		// view used for classification, including disabled-but-official names,
+		// which Effective reports as errors instead of treating them as host.
+		if _, avail := off.Lookup(name); avail != official.NotOfficial {
+			return false
+		}
+		// Anything else registered is assumed host provided (an embedder
+		// provider). Known gap: a plugin the pool loaded for another solution
+		// also matches here, so this solution can use it without declaring
+		// it. Moving pool mode onto a composite registry (HasBase) fixes it.
+		return reg != nil && reg.Has(name)
 	}
-	return deps
+	effective, err := providerdeps.Effective(sol,
+		providerdeps.WithHostProvided(isHostProvided),
+		providerdeps.WithOfficial(off),
+		providerdeps.WithStrict(cfg.strict),
+	)
+	if err != nil {
+		return nil, err
+	}
+	deps := make([]solution.PluginDependency, len(effective))
+	for i, d := range effective {
+		deps[i] = d.PluginDependency
+	}
+	return deps, nil
 }
 
 // bundleHasAuthHandlers reports whether the solution's bundle declares at least
@@ -931,21 +926,22 @@ func registerBundleAuthHandlers(ctx context.Context, sol *solution.Solution, cfg
 	if len(authDeps) == 0 {
 		return nil, nil
 	}
-	lockFile := cfg.lockFile
-	if lockFile == nil && len(cfg.lockPlugins) > 0 {
-		lockFile = &bundler.LockFile{Version: bundler.LockFileVersion, Plugins: cfg.lockPlugins}
-	}
-	if lockFile != nil || cfg.lockMode == LockModeStrict || cfg.lockMode == LockModeConstrained {
-		resolver := pluginCatalogResolver(ctx, cfg.pluginFetcher)
-		for i, dep := range authDeps {
-			resolved, err := resolveByLockModeInternal(dep, lockFile, cfg.lockMode, resolver)
-			if err != nil {
-				return nil, fmt.Errorf("resolving auth handler plugin %q: %w", dep.ArtifactName(), err)
-			}
-			authDeps[i] = resolved
+	// Auth handlers follow the same lock-mode rules as providers, including
+	// withholding the lock entries best-effort mode ignores from the fetcher.
+	lockFile := cfg.effectiveLockFile()
+	resolver := pluginCatalogResolver(ctx, cfg.pluginFetcher)
+	var ignored []*bundler.LockPlugin
+	for i, dep := range authDeps {
+		resolved, skip, err := resolveByLockModeInternal(ctx, dep, lockFile, cfg.lockMode, resolver)
+		if err != nil {
+			return nil, fmt.Errorf("resolving auth handler plugin %q: %w", dep.ArtifactName(), err)
 		}
+		if skip != nil {
+			ignored = append(ignored, skip)
+		}
+		authDeps[i] = resolved
 	}
-	fetchResults, err := cfg.pluginFetcher.FetchPlugins(ctx, authDeps, cfg.lockPlugins)
+	fetchResults, err := cfg.pluginFetcher.FetchPlugins(ctx, authDeps, usableLockPlugins(lockFile, ignored))
 	if err != nil {
 		return nil, fmt.Errorf("auto-fetching auth handler plugins: %w", err)
 	}
@@ -954,26 +950,6 @@ func registerBundleAuthHandlers(ctx context.Context, sol *solution.Solution, cfg
 		return nil, fmt.Errorf("registering fetched auth handler plugins: %w", err)
 	}
 	return clients, nil
-}
-
-// missingOfficialProviders returns the subset of official providers that are
-// referenced by solution resolvers or workflow actions but not present in the
-// provider registry.
-func missingOfficialProviders(
-	sol *solution.Solution,
-	reg *provider.Registry,
-	officialReg *official.Registry,
-) []official.Provider {
-	var missing []official.Provider
-	for _, name := range sol.ReferencedProviderNames() {
-		if reg.Has(name) {
-			continue
-		}
-		if p, ok := officialReg.Get(name); ok {
-			missing = append(missing, p)
-		}
-	}
-	return missing
 }
 
 // autoResolveOfficialAuthHandlers scans the solution's resolvers for auth
@@ -1013,11 +989,7 @@ func autoResolveOfficialAuthHandlers(
 	if cfg.strict {
 		entries := make([]string, len(missing))
 		for i, h := range missing {
-			if h.CatalogRef != h.Name {
-				entries[i] = fmt.Sprintf("%s (catalogRef: %s)", h.Name, h.CatalogRef)
-			} else {
-				entries[i] = h.Name
-			}
+			entries[i] = h.Name
 		}
 		return nil, fmt.Errorf(
 			"strict mode: auth handlers %v are official but not declared in bundle.plugins; "+
@@ -1263,53 +1235,6 @@ func signaturePolicyFromConfig(appCfg *config.Config, lgr logr.Logger) *plugin.S
 		return nil
 	}
 	return policy
-}
-
-// ResolveOfficialProviders fetches any official providers referenced by the
-// solution that are missing from the registry. It reads the official provider
-// registry from context and builds a plugin fetcher on demand.
-// Returns the plugin clients created (caller must defer Kill on each), or nil
-// when no providers needed resolution or fetching failed non-fatally.
-func ResolveOfficialProviders(ctx context.Context, sol *solution.Solution, reg *provider.Registry, clientOpts ...plugin.ClientOption) ([]*plugin.Client, error) {
-	officialReg := official.RegistryFromContext(ctx)
-	if officialReg == nil || officialReg.Len() == 0 {
-		return nil, nil
-	}
-	missing := missingOfficialProviders(sol, reg, officialReg)
-	if len(missing) == 0 {
-		return nil, nil
-	}
-	lgr := logger.FromContext(ctx)
-	fetcher, err := BuildPluginFetcher(ctx)
-	if err != nil {
-		if errors.Is(err, ErrSignaturePolicy) {
-			return nil, err
-		}
-		if lgr != nil {
-			lgr.V(1).Info("plugin fetcher not available for official provider auto-resolution", "error", err)
-		}
-		return nil, nil
-	}
-	deps := make([]solution.PluginDependency, len(missing))
-	for i, p := range missing {
-		deps[i] = p.ToPluginDependency()
-	}
-	if lgr != nil {
-		names := make([]string, len(missing))
-		for i, p := range missing {
-			names[i] = p.Name
-		}
-		lgr.V(0).Info("auto-resolving official providers", "providers", names)
-	}
-	results, err := fetcher.FetchPlugins(ctx, deps, nil)
-	if err != nil {
-		return nil, fmt.Errorf("auto-fetching official providers: %w", err)
-	}
-	clients, err := plugin.RegisterFetchedPlugins(ctx, reg, results, nil, clientOpts...)
-	if err != nil {
-		return nil, fmt.Errorf("registering auto-resolved official providers: %w", err)
-	}
-	return clients, nil
 }
 
 // ResolveOfficialAuthHandlers fetches all official auth handlers that are not

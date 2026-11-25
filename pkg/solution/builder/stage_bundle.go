@@ -36,7 +36,7 @@ func (p *Packager) lookupBuildCache(ctx context.Context, st *pipelineState) (boo
 	lgr := logger.FromContext(ctx)
 	build := st.result.Build
 	fp := bundler.ComputeBuildFingerprint(st.content, st.files,
-		collectPluginEntries(p.src.Solution), lockDigest(build.LockData),
+		collectPluginEntries(st.pluginDeps), lockDigest(build.LockData),
 		solutionAnnotations(p.src.Solution, p.provenance()))
 	build.BuildFingerprint = fp
 	build.InputFileCount = len(st.discovery.LocalFiles)
@@ -90,7 +90,7 @@ func (p *Packager) archiveBundle(_ context.Context, st *pipelineState) (bool, er
 func (p *Packager) archiveDeduplicated(st *pipelineState) error {
 	build := st.result.Build
 	dedup, err := bundler.CreateDeduplicatedBundle(st.files,
-		collectPluginEntries(p.src.Solution),
+		collectPluginEntries(st.pluginDeps),
 		bundler.WithDedupeThreshold(p.archive.Limits.DedupeThreshold))
 	if err != nil {
 		return fmt.Errorf("failed to create deduplicated bundle: %w", err)
@@ -105,7 +105,7 @@ func (p *Packager) archiveDeduplicated(st *pipelineState) error {
 // archiveTar creates a single tar bundle.
 func (p *Packager) archiveTar(st *pipelineState) error {
 	build := st.result.Build
-	tarData, manifest, err := bundler.CreateBundleTar(st.files, collectPluginEntries(p.src.Solution))
+	tarData, manifest, err := bundler.CreateBundleTar(st.files, collectPluginEntries(st.pluginDeps))
 	if err != nil {
 		return fmt.Errorf("failed to create bundle: %w", err)
 	}

@@ -19,8 +19,8 @@ func TestListItems_NilRegistry(t *testing.T) {
 
 func TestListItems_WithRegistry(t *testing.T) {
 	reg := NewRegistryFrom([]Provider{
-		{Name: "alpha", CatalogRef: "alpha-ref", DefaultVersion: "v1.0.0"},
-		{Name: "beta", CatalogRef: "beta-ref", DefaultVersion: "latest"},
+		{Name: "alpha", DefaultVersion: "v1.0.0"},
+		{Name: "beta", DefaultVersion: "latest"},
 	})
 	ctx := WithRegistry(context.Background(), reg)
 
@@ -32,7 +32,7 @@ func TestListItems_WithRegistry(t *testing.T) {
 	assert.Equal(t, "alpha", items[0].DisplayName)
 	assert.Equal(t, "official", items[0].Source)
 	assert.Equal(t, "v1.0.0", items[0].Version)
-	assert.Contains(t, items[0].Description, "alpha-ref")
+	assert.Contains(t, items[0].Description, "alpha")
 	assert.Empty(t, items[0].Capabilities)
 
 	assert.Equal(t, "beta", items[1].Name)
@@ -60,14 +60,13 @@ func TestListItems_DefaultRegistry(t *testing.T) {
 func TestDetail(t *testing.T) {
 	p := Provider{
 		Name:           "exec",
-		CatalogRef:     "exec",
 		DefaultVersion: "latest",
 	}
 
 	detail := Detail(p)
 	assert.Equal(t, "exec", detail["name"])
 	assert.Equal(t, "official", detail["source"])
-	assert.Equal(t, "exec", detail["catalogRef"])
+	assert.NotContains(t, detail, "catalogRef")
 	assert.Equal(t, "latest", detail["version"])
 	assert.NotEmpty(t, detail["description"])
 }
@@ -75,7 +74,6 @@ func TestDetail(t *testing.T) {
 func TestDetail_CustomProvider(t *testing.T) {
 	p := Provider{
 		Name:           "aws",
-		CatalogRef:     "aws-provider",
 		DefaultVersion: ">=1.0.0",
 		Capabilities:   []string{"from", "action"},
 		AuthHandler:    "aws-sso",
@@ -84,7 +82,6 @@ func TestDetail_CustomProvider(t *testing.T) {
 	detail := Detail(p)
 	assert.Equal(t, "aws", detail["name"])
 	assert.Equal(t, "official", detail["source"])
-	assert.Equal(t, "aws-provider", detail["catalogRef"])
 	assert.Equal(t, ">=1.0.0", detail["version"])
 	assert.Equal(t, []string{"from", "action"}, detail["capabilities"])
 	assert.Equal(t, "aws-sso", detail["authHandler"])
@@ -108,7 +105,6 @@ func BenchmarkListItems(b *testing.B) {
 func BenchmarkDetail(b *testing.B) {
 	p := Provider{
 		Name:           "github",
-		CatalogRef:     "github",
 		DefaultVersion: "latest",
 		Capabilities:   []string{"from", "transform", "action", "state"},
 		AuthHandler:    "github",

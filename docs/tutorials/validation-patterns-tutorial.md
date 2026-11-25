@@ -443,19 +443,22 @@ pre-commit checks.
 ### Validate a Solution
 
 Loads a solution and runs lint. Lint errors (including schema violations) fail;
-lint warnings are surfaced but do not fail unless `--strict` is passed:
+lint warnings are surfaced but do not fail unless `--strict` is passed.
+`--strict` also requires every official provider the solution references to be
+declared in `bundle.plugins`, as `run --strict` does:
 
 ```shell
 # Errors fail, warnings surface (exit 0 if only warnings)
 scafctl validate solution -f my-solution.yaml
 
-# Treat warnings as fatal too
+# Treat warnings as fatal and require official providers to be declared
 scafctl validate solution -f my-solution.yaml --strict
 ```
 
 `scafctl validate resolver` behaves the same way but first executes the resolver
 phases (resolve, transform, validate) and then runs lint as part of the gate;
-`--strict` makes lint warnings fatal there too.
+`--strict` makes lint warnings fatal there too and, like `run --strict`, fails
+preparation when an official provider is not declared.
 
 ### Validate Arbitrary Data Against a JSON Schema
 

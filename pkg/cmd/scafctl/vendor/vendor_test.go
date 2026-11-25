@@ -508,7 +508,7 @@ compose:
   - resolvers.yaml
 bundle:
   plugins:
-    - name: exec
+    - name: my-tool
       kind: provider
       version: ^1.0.0
 spec:
@@ -540,7 +540,7 @@ spec:
 		},
 		Plugins: []bundler.LockPlugin{
 			{
-				Name:              "exec",
+				Name:              "my-tool",
 				Kind:              "provider",
 				Version:           "1.1.0",
 				Constraint:        "^1.0.0",
@@ -590,7 +590,7 @@ spec:
 	// Human output goes to stderr with proper line breaks; stdout contains ONLY valid JSON.
 	assert.Contains(t, errBuf.String(), "Checking vendored dependencies")
 	assert.Contains(t, errBuf.String(), "\n  dep-a@1.0.0:\n")
-	assert.Contains(t, errBuf.String(), "\n  exec (provider):\n")
+	assert.Contains(t, errBuf.String(), "\n  my-tool (provider):\n")
 	trimmed := strings.TrimSpace(outBuf.String())
 	require.True(t, json.Valid([]byte(trimmed)), "stdout must be valid JSON, got: %s", outBuf.String())
 
@@ -601,7 +601,7 @@ spec:
 	require.Len(t, report.Entries, 1)
 	assert.Equal(t, "dep-a@1.0.0", report.Entries[0].Ref)
 	require.Len(t, report.PluginEntries, 1)
-	assert.Equal(t, "exec", report.PluginEntries[0].Name)
+	assert.Equal(t, "my-tool", report.PluginEntries[0].Name)
 	assert.Equal(t, "1.2.0", report.PluginEntries[0].LatestVersion)
 }
 
@@ -618,7 +618,7 @@ metadata:
   version: 1.0.0
 bundle:
   plugins:
-    - name: exec
+    - name: my-tool
       kind: provider
       version: ^1.0.0
 spec: {}
@@ -628,7 +628,7 @@ spec: {}
 		writeTestLockFile(t, dir, &bundler.LockFile{
 			Plugins: []bundler.LockPlugin{
 				{
-					Name:              "exec",
+					Name:              "my-tool",
 					Kind:              "provider",
 					Version:           "1.1.0",
 					Constraint:        "^1.0.0",
@@ -680,8 +680,57 @@ spec: {}
 
 		updatedLock, err := bundler.LoadLockFile(filepath.Join(dir, bundler.DefaultLockFileName))
 		require.NoError(t, err)
-		require.Len(t, updatedLock.Plugins, 1, "exec upgraded and unused orphan plugin pruned on full update")
+		require.Len(t, updatedLock.Plugins, 1, "my-tool upgraded and unused orphan plugin pruned on full update")
 		assert.Equal(t, "1.2.0", updatedLock.Plugins[0].Version)
+	})
+
+	t.Run("implicit official provider activates plugin updates", func(t *testing.T) {
+		t.Parallel()
+		tests := []struct {
+			name     string
+			provider string
+			wantRun  bool
+		}{
+			{name: "referenced official provider", provider: "exec", wantRun: true},
+			{name: "builtin provider only", provider: "static", wantRun: false},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				solYAML := fmt.Sprintf(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: implicit-plugin
+  version: 1.0.0
+spec:
+  resolvers:
+    r:
+      resolve:
+        with:
+          - provider: %s
+            inputs:
+              value: x
+`, tt.provider)
+				solPath := filepath.Join(dir, "solution.yaml")
+				require.NoError(t, writeTestFile(solPath, solYAML))
+				writeTestLockFile(t, dir, &bundler.LockFile{})
+
+				ran := false
+				deps := vendorUpdateDeps{
+					solutionFetcher: &mockCatalogFetcher{},
+					buildPluginOpts: func(_ context.Context, _ *writer.Writer) (bundler.VendorAllPluginsOptions, error) {
+						ran = true
+						return bundler.VendorAllPluginsOptions{}, fmt.Errorf("plugin opts requested")
+					},
+				}
+				err := runVendorUpdateWithDeps(makeTestCtx(t), makeTestOpts(solPath), deps)
+				assert.Equal(t, tt.wantRun, ran)
+				if tt.wantRun {
+					require.ErrorContains(t, err, "plugin opts requested")
+				}
+			})
+		}
 	})
 
 	t.Run("plugin resolver initialization error returns CatalogError", func(t *testing.T) {

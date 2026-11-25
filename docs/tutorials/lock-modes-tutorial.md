@@ -22,9 +22,25 @@ the source-based defaults that apply when you do not set one.
 
 | Mode | Requires a lock file? | Version used | Behavior |
 | ------------- | :---: | ------------- | ---------- |
-| `strict` | Yes | Exact pinned version from the lock | Fully deterministic. No network resolution -- the plugin is loaded at the version the lock recorded. |
-| `constrained` | Yes | The lock entry's original constraint (range) | May fetch to resolve a concrete version that satisfies the constraint. |
-| `bestEffort` | No | The lock entry's constraint (range) when present, otherwise the `bundle.plugins` constraint | Consults the lock opportunistically to refine the constraint, then resolves that range to a concrete version; falls back when the lock is absent or incomplete. |
+| `strict` | Yes | Exact pinned version from the lock | Fully deterministic. No network resolution -- the plugin is loaded at the version the lock recorded, and its digest is verified. |
+| `constrained` | Yes | The lock entry's original constraint (range) | Keeps the locked catalog, but may fetch to resolve a newer version within the constraint. The digest is not verified. |
+| `bestEffort` | No | The locked version when the lock has a usable entry, otherwise the `bundle.plugins` constraint | Pins to the lock when it can (and verifies the digest); an out-of-date entry is ignored with a warning instead of failing the run. |
+
+### Which catalog a lock entry can bind
+
+Every mode applies the same rule for the **catalog** a plugin is loaded from:
+
+- A plugin the solution **binds** to a catalog keeps that catalog. That is an
+  official provider (always the `official` catalog), a `source.registry` entry
+  (the catalog configured for that registry), or a `source.built` entry (the
+  `local` catalog). A lock entry that resolved it from a different catalog is
+  out of sync with `bundle.plugins`.
+- A **non-official short name** without a `source` block resolves through the
+  catalog chain, so it adopts the catalog its lock entry was resolved from.
+
+A lock entry from a catalog that is not configured on this machine is also out
+of sync. `strict` and `constrained` fail on any out-of-sync entry;
+`bestEffort` ignores it (see below).
 
 ### `strict`
 
@@ -43,23 +59,45 @@ provider "exec": strict mode requires a lock file but none was provided
 provider "exec": no lock entry matches constraint "^1.0.0"; the solution lock is out of sync with bundle.plugins
 ~~~
 
+~~~text
+provider "exec": lock entry resolved from catalog "dev", but bundle.plugins binds it to catalog "official"; the solution lock is out of sync with bundle.plugins
+~~~
+
 Regenerate the lock with `scafctl package solution` to fix an out-of-sync lock.
 
 ### `constrained`
 
 Constrained mode keeps the lock entry's original semver **constraint** (for
 example `^1.5.0`) rather than the exact resolved version, then resolves a
-concrete version satisfying that constraint at run time. Use it when you want the
-lock to fix the *catalog* and *range* but still allow newer patch/minor releases
-within the constraint. It also requires a lock file.
+concrete version satisfying that constraint at run time, within the catalog the
+lock recorded. Use it when you want the lock to fix the *catalog* and *range*
+but still allow newer patch/minor releases within the constraint. It requires a
+lock file and fails on an out-of-sync entry just like `strict`. Because the
+version may differ from the locked one, the locked digest is not verified.
 
 ### `bestEffort`
 
-Best-effort mode does **not** require a lock file. When a lock is present it is
-consulted opportunistically -- a matching entry refines the version and catalog.
-When the lock is absent or the entry is incomplete, resolution falls back to the
-plugin's `bundle.plugins` constraint. This is the developer-iteration mode: it
-never fails just because you have not packaged a lock yet.
+Best-effort mode does **not** require a lock file. When the lock has a usable
+entry for a plugin, the plugin is pinned to the locked version (and the locked
+digest is verified), and a non-official short name is loaded from the locked
+catalog. When the lock is absent, or has no entry for the plugin, resolution
+falls back to the `bundle.plugins` constraint.
+
+An entry that is **out of date** is ignored with a warning, and the plugin
+resolves as if the lock had no entry for it. An entry is out of date when:
+
+- its constraint no longer matches the one in `bundle.plugins`,
+- it was resolved from a catalog that is not configured,
+- it was resolved from a catalog other than the one the solution binds the
+  plugin to, or
+- its locked version no longer satisfies the `bundle.plugins` constraint.
+
+~~~text
+ignoring out-of-date lock entry for provider "exec" (lock constraint "^1.0.0" does not match "^1.2.0" in bundle.plugins); resolving without it -- re-package the solution to refresh solution.lock
+~~~
+
+This is the developer-iteration mode: it never fails just because you have not
+packaged a lock yet, or because you edited `bundle.plugins` since you did.
 
 ## The `--lock-mode` Flag
 
@@ -85,7 +123,7 @@ from:
 
 | Solution source | Default mode | Why |
 | ----------------- | ------------- | ----- |
-| Local file or stdin (`-f ./solution.yaml`, `-f -`) | `bestEffort` | Developer iteration -- lock hints are advisory, runs never fail for lack of a lock. |
+| Local file or stdin (`-f ./solution.yaml`, `-f -`) | `bestEffort` | Developer iteration -- an adjacent `solution.lock` pins versions when it is up to date, and runs never fail for lack of a lock. |
 | Catalog / remote artifact **with** an embedded lock layer | `strict` | The artifact carries pinned versions; fetch-by-digest makes the run reproducible. |
 | Catalog / remote artifact **without** a lock layer | `bestEffort` (with a warning) | An older artifact predating the lock feature; plugins resolve unpinned. |
 
@@ -148,7 +186,8 @@ review `resolvedCanonical`/`digest` changes in diffs.
 - **Controlled upgrades** -- use `constrained` when you want to stay within a
   locked range but pick up new patch/minor releases.
 - **Local development** -- the `bestEffort` default is usually what you want; no
-  lock file is required to iterate.
+  lock file is required to iterate, and a committed lock keeps teammates on the
+  same plugin versions until someone changes `bundle.plugins`.
 
 ## Related
 

@@ -189,8 +189,8 @@ func TestHandleListProviders(t *testing.T) {
 		require.NoError(t, err)
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
-			{Name: "exec", CatalogRef: "exec", DefaultVersion: "latest"},
-			{Name: "git", CatalogRef: "git", DefaultVersion: "latest"},
+			{Name: "exec", DefaultVersion: "latest"},
+			{Name: "git", DefaultVersion: "latest"},
 		})
 		ctx := official.WithRegistry(context.Background(), officialReg)
 
@@ -302,7 +302,7 @@ func TestHandleGetProviderSchema(t *testing.T) {
 		require.NoError(t, err)
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
-			{Name: "exec", CatalogRef: "exec", DefaultVersion: "latest"},
+			{Name: "exec", DefaultVersion: "latest"},
 		})
 		ctx := official.WithRegistry(context.Background(), officialReg)
 
@@ -1657,7 +1657,7 @@ func TestMCPAuthDiscovery_MidSessionCachedOfficialHandler(t *testing.T) {
 	})
 
 	officialAuthReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
+		{Name: "github", DefaultVersion: "latest"},
 	})
 	ctx := authofficial.WithRegistry(context.Background(), officialAuthReg)
 
@@ -1698,7 +1698,7 @@ func TestMCPAuthDiscovery_MidSessionCachedOfficialHandler(t *testing.T) {
 	assert.Contains(t, listRes.Content[0].(mcp.TextContent).Text, `"device_code"`)
 }
 
-func TestHandleRunProvider_AdoptedPoolMismatchAndCustomCatalogRef(t *testing.T) {
+func TestHandleRunProvider_AdoptedPoolMismatchAndRenamedPlugin(t *testing.T) {
 	t.Parallel()
 
 	t.Run("adopted official provider in nil-fetcher pool rejects mismatched plugin_version", func(t *testing.T) {
@@ -1741,85 +1741,6 @@ func TestHandleRunProvider_AdoptedPoolMismatchAndCustomCatalogRef(t *testing.T) 
 		require.NoError(t, err)
 		require.True(t, res.IsError)
 		assert.Contains(t, res.Content[0].(mcp.TextContent).Text, "VERSION_MISMATCH")
-	})
-
-	t.Run("embedder official provider with CatalogRef different from Name swaps cleanly", func(t *testing.T) {
-		t.Parallel()
-		cacheDir := t.TempDir()
-		cache := plugin.NewCache(cacheDir)
-		platform := plugin.CurrentPlatform()
-		cacheKey := plugin.PluginCacheKey("github-scm", solution.PluginKindProvider)
-
-		pathV1, err := cache.Put(cacheKey, "1.0.0", platform, []byte("scm-v1"))
-		require.NoError(t, err)
-		_, err = cache.Put(cacheKey, "2.0.0", platform, []byte("scm-v2"))
-		require.NoError(t, err)
-
-		fetcher := plugin.NewFetcher(plugin.FetcherConfig{
-			Cache:      cache,
-			Platform:   platform,
-			BinaryName: "mycli",
-			Logger:     logr.Discard(),
-		})
-
-		reg := provider.NewRegistry()
-		pool := plugin.NewPool(
-			context.Background(),
-			fetcher,
-			reg,
-			logr.Discard(),
-			plugin.WithIdleTimeout(0),
-			plugin.WithClientSpawner(func(path string, _ ...plugin.ClientOption) (*plugin.Client, error) {
-				ver := "2.0.0"
-				if path == pathV1 {
-					ver = "1.0.0"
-				}
-				return plugin.NewClientFromPlugin(&testInProcProviderPlugin{
-					name:    "scm",
-					version: ver,
-				}, "github-scm"), nil
-			}),
-		)
-		defer pool.Shutdown()
-
-		customOfficial := official.NewRegistryFrom([]official.Provider{
-			{Name: "scm", CatalogRef: "github-scm", DefaultVersion: "latest", Capabilities: []string{"from"}},
-		})
-		ctx := official.WithRegistry(context.Background(), customOfficial)
-
-		srv, err := NewServer(
-			WithServerName("mycli"),
-			WithServerRegistry(reg),
-			WithServerPluginPool(pool),
-			WithServerContext(ctx),
-			WithServerVersion("test"),
-		)
-		require.NoError(t, err)
-
-		req1 := mcp.CallToolRequest{}
-		req1.Params.Name = "run_provider"
-		req1.Params.Arguments = map[string]any{
-			"provider":       "scm",
-			"plugin_version": "1.0.0",
-			"inputs":         map[string]any{},
-		}
-		res1, err := srv.handleRunProvider(context.Background(), req1)
-		require.NoError(t, err)
-		require.False(t, res1.IsError)
-		assert.Contains(t, res1.Content[0].(mcp.TextContent).Text, `"1.0.0"`)
-
-		// v-prefixed pin swaps cleanly via poolKey "github-scm" even though provider name is "scm".
-		req2 := mcp.CallToolRequest{}
-		req2.Params.Name = "run_provider"
-		req2.Params.Arguments = map[string]any{
-			"provider":       "scm",
-			"plugin_version": "v2.0.0",
-			"inputs":         map[string]any{},
-		}
-		res2, err := srv.handleRunProvider(context.Background(), req2)
-		require.NoError(t, err)
-		require.False(t, res2.IsError)
-		assert.Contains(t, res2.Content[0].(mcp.TextContent).Text, `"2.0.0"`)
 	})
 
 	t.Run("non-official pooled plugin exporting differently named provider swaps version and holds reference", func(t *testing.T) {
@@ -1992,8 +1913,8 @@ func TestHandleRunProvider_AdoptedPoolMismatchAndCustomCatalogRef(t *testing.T) 
 		}))
 
 		customOfficial := official.NewRegistryFrom([]official.Provider{
-			{Name: "exec", CatalogRef: "exec", DefaultVersion: "latest", Capabilities: []string{"from"}},
-			{Name: "constrained-scm", CatalogRef: "constrained-scm", DefaultVersion: "^1.0.0", Capabilities: []string{"from"}},
+			{Name: "exec", DefaultVersion: "latest", Capabilities: []string{"from"}},
+			{Name: "constrained-scm", DefaultVersion: "^1.0.0", Capabilities: []string{"from"}},
 		})
 		ctx := official.WithRegistry(context.Background(), customOfficial)
 
@@ -2077,7 +1998,7 @@ func TestHandleRunProvider_AdoptedPoolMismatchAndCustomCatalogRef(t *testing.T) 
 				Kind:   solution.PluginKindProvider,
 				Source: &solution.PluginSource{Artifact: "custom-scm", Registry: "ghcr.io/example"},
 			},
-			official.Provider{Name: "constrained-scm", CatalogRef: "constrained-scm", DefaultVersion: "^1.0.0"}.ToPluginDependency(),
+			official.Provider{Name: "constrained-scm", DefaultVersion: "^1.0.0"}.ToPluginDependency(),
 		))
 		assert.False(t, sameOfficialDependency(
 			solution.PluginDependency{
@@ -2085,7 +2006,7 @@ func TestHandleRunProvider_AdoptedPoolMismatchAndCustomCatalogRef(t *testing.T) 
 				Kind:   solution.PluginKindProvider,
 				Source: &solution.PluginSource{Built: true},
 			},
-			official.Provider{Name: "constrained-scm", CatalogRef: "constrained-scm", DefaultVersion: "^1.0.0"}.ToPluginDependency(),
+			official.Provider{Name: "constrained-scm", DefaultVersion: "^1.0.0"}.ToPluginDependency(),
 		))
 	})
 }
@@ -2242,7 +2163,7 @@ func TestHandleGetProviderSchema_Operations(t *testing.T) {
 		require.NoError(t, reg.Register(buildOpsProvider()))
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
-			{Name: "github", CatalogRef: "github-plugin", DefaultVersion: "latest"},
+			{Name: "github", DefaultVersion: "latest"},
 		})
 		ctx := official.WithRegistry(context.Background(), officialReg)
 
@@ -2277,7 +2198,7 @@ func TestHandleGetProviderSchema_Operations(t *testing.T) {
 		resOfficial, err := srv.handleGetProviderSchema(context.Background(), reqOfficial)
 		require.NoError(t, err)
 		assert.True(t, resOfficial.IsError)
-		assert.Contains(t, resOfficial.Content[0].(mcp.TextContent).Text, "mycli plugins install github-plugin")
+		assert.Contains(t, resOfficial.Content[0].(mcp.TextContent).Text, "mycli plugins install github")
 	})
 }
 

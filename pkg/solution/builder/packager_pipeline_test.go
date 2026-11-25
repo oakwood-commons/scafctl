@@ -28,6 +28,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
+	"github.com/oakwood-commons/scafctl/pkg/solution/providerdeps"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 )
@@ -749,10 +750,11 @@ func TestPackager_ResolvePlugins_FallbackWarningAndStrictMode(t *testing.T) {
 	ios := terminal.NewIOStreams(nil, &stdout, &stderr, false)
 	w := writer.New(ios, settings.NewCliParams())
 	ctx := config.WithConfig(writer.WithWriter(t.Context(), w), appCfg)
+	deps := []solution.PluginDependency{{Name: "exec", Kind: solution.PluginKindProvider, Version: "^1.0.0"}}
 
 	// Default (best-effort) emits fallback warning to stderr.
 	p := f.packager(t)
-	_, err := p.resolvePlugins(ctx, &pipelineState{})
+	_, err := p.resolvePlugins(ctx, &pipelineState{pluginDeps: deps})
 	require.Error(t, err)
 	assert.Empty(t, stdout.String(), "fallback warning must not write to stdout")
 	assert.Contains(t, stderr.String(), `catalog "broken-corp" unavailable, trying next catalog...`)
@@ -760,9 +762,50 @@ func TestPackager_ResolvePlugins_FallbackWarningAndStrictMode(t *testing.T) {
 	// Strict verify mode halts immediately without fallback warning.
 	stderr.Reset()
 	strictP := f.packager(t).Verify(VerifyOptions{Strict: true})
-	_, err = strictP.resolvePlugins(ctx, &pipelineState{})
+	_, err = strictP.resolvePlugins(ctx, &pipelineState{pluginDeps: deps})
 	require.Error(t, err)
 	assert.Empty(t, stderr.String(), "strict verify mode must halt without fallback warnings")
+}
+
+func TestPackager_Do_StrictRequiresDeclaredOfficialProviders(t *testing.T) {
+	t.Parallel()
+
+	const resolvers = "spec:\n  resolvers:\n    out:\n      resolve:\n        with:\n          - provider: exec\n            inputs:\n              command: echo hi\n"
+	const header = "apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: demo\n  version: 1.0.0\n"
+	undeclared := header + resolvers
+	declared := header + "bundle:\n  plugins:\n    - name: exec\n      kind: provider\n      version: ^1.0.0\n" + resolvers
+
+	tests := []struct {
+		name    string
+		doc     string
+		strict  bool
+		wantErr bool
+	}{
+		{name: "undeclared official provider builds without strict", doc: undeclared},
+		{name: "undeclared official provider fails under strict", doc: undeclared, strict: true, wantErr: true},
+		{name: "declared official provider builds under strict", doc: declared, strict: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newPipelineFixture(t, map[string]string{"solution.yaml": tt.doc})
+			// Vendoring is skipped so the build never reaches a catalog; the
+			// declaration check runs before it either way.
+			res, err := f.packager(t).
+				Vendor(VendorOptions{Skip: true}).
+				Verify(VerifyOptions{Strict: tt.strict}).
+				DryRun(true).
+				Do(t.Context())
+			if !tt.wantErr {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, providerdeps.ErrUndeclaredProvider)
+			assert.Contains(t, err.Error(), "strict mode: official providers [exec] must be declared in bundle.plugins")
+			assert.Contains(t, err.Error(), "bundle:\n  plugins:")
+			assert.False(t, res.DryRun, "the build stops before the dry-run stage")
+		})
+	}
 }
 
 func BenchmarkPackager_Do_DryRun(b *testing.B) {

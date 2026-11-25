@@ -349,13 +349,12 @@ De-duplication is:
 `scafctl lint` reports call-specific problems:
 
 | Rule | Severity | Meaning |
-|------|----------|---------|
+| ------ | ---------- | --------- |
 | `call-not-found` | error | `call:` references a definition that does not exist |
 | `call-provider-exclusive` | error | a step sets both `provider:` and `call:` |
 | `call-args-without-call` | error | `args:` is supplied without a `call:` |
 | `call-missing-arg` | error | a required argument is not supplied at a call site |
 | `call-unknown-arg` | error | a call site supplies an undeclared argument |
-| `call-provider-not-found` | warning | a definition's provider is not registered |
 | `call-definition-resolver-ref` | error | a definition input references a solution resolver by name (breaks isolation) |
 
 A step must set **exactly one** of `provider:` or `call:`. Definitions are

@@ -138,8 +138,8 @@ func TestCommandHandlers_ConfigPinnedAndOfficialAndRegistered(t *testing.T) {
 	ctx = authpkg.WithRegistry(ctx, registry)
 
 	officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "entra", CatalogRef: "auth-entra"},
-		{Name: "gcp", CatalogRef: "auth-gcp"},
+		{Name: "entra"},
+		{Name: "gcp"},
 	})
 	ctx = authofficial.WithRegistry(ctx, officialReg)
 	ctx = config.WithConfig(ctx, &config.Config{
@@ -315,7 +315,7 @@ func TestCommandHandlers_Detail_AvailableHint(t *testing.T) {
 	ctx, buf := newTestContext(t)
 
 	officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "gcp", CatalogRef: "auth-gcp"},
+		{Name: "gcp"},
 	})
 	ctx = authofficial.WithRegistry(ctx, officialReg)
 
@@ -336,7 +336,7 @@ func TestCommandHandlers_Detail_AvailableJSON(t *testing.T) {
 	ctx, buf := newTestContext(t)
 
 	officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "gcp", CatalogRef: "auth-gcp"},
+		{Name: "gcp"},
 	})
 	ctx = authofficial.WithRegistry(ctx, officialReg)
 
@@ -375,7 +375,7 @@ func TestCommandHandlers_Detail_NonDefaultBinaryName(t *testing.T) {
 	ctx, buf := newTestContext(t)
 
 	officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "github", CatalogRef: "auth-github"},
+		{Name: "github"},
 	})
 	ctx = authofficial.WithRegistry(ctx, officialReg)
 

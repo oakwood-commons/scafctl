@@ -109,7 +109,7 @@ spec:
 	reg, err := builtin.DefaultRegistry(context.Background())
 	require.NoError(t, err)
 
-	res, err := Solution(context.Background(), path, reg)
+	res, err := Solution(context.Background(), path, reg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, res)
 	assert.Equal(t, path, res.File)
@@ -119,14 +119,14 @@ spec:
 }
 
 func TestValidateSolution_MissingFile(t *testing.T) {
-	res, err := Solution(context.Background(), filepath.Join(t.TempDir(), "nope.yaml"), nil)
+	res, err := Solution(context.Background(), filepath.Join(t.TempDir(), "nope.yaml"), nil, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "loading solution")
 	assert.Nil(t, res)
 }
 
 func TestValidateSolution_InvalidRef(t *testing.T) {
-	res, err := Solution(context.Background(), "ftp://example.com/sol.yaml", nil)
+	res, err := Solution(context.Background(), "ftp://example.com/sol.yaml", nil, nil)
 	require.ErrorIs(t, err, source.ErrInvalidRef)
 	assert.Contains(t, err.Error(), "resolving solution path")
 	assert.Nil(t, res)
@@ -153,7 +153,7 @@ spec:
 	w := writer.New(&terminal.IOStreams{Out: &bytes.Buffer{}, ErrOut: errOut}, cliParams)
 	ctx := writer.WithWriter(provider.WithWorkingDirectory(context.Background(), dir), w)
 
-	res, err := Solution(ctx, "", nil)
+	res, err := Solution(ctx, "", nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(dir, "solution.yaml"), res.File, "lint reports the discovered path")
 	assert.Contains(t, errOut.String(), "Multiple solution files found")
@@ -193,7 +193,7 @@ spec:
 	reg, err := builtin.DefaultRegistry(context.Background())
 	require.NoError(t, err)
 
-	res, err := Solution(context.Background(), path, reg)
+	res, err := Solution(context.Background(), path, reg, nil)
 	require.NoError(t, err, "lenient load must not abort on an undefined dependsOn")
 	require.NotNil(t, res)
 	require.NotNil(t, res.Lint)
@@ -237,7 +237,7 @@ spec:
 	reg, err := builtin.DefaultRegistry(context.Background())
 	require.NoError(t, err)
 
-	res, err := Solution(context.Background(), "-", reg, load.WithStdin(strings.NewReader(content)))
+	res, err := Solution(context.Background(), "-", reg, nil, load.WithStdin(strings.NewReader(content)))
 	require.NoError(t, err)
 	require.NotNil(t, res)
 	assert.Equal(t, "-", res.File)

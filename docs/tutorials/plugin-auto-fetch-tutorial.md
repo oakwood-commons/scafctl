@@ -12,13 +12,14 @@ This tutorial explains how scafctl automatically fetches plugin binaries from re
 The plugin auto-fetch flow:
 
 ```
-Solution declares         Catalog chain            Plugin cache         Provider
-plugin dependencies  →  resolves version     →   checks cache     →   registration
-                        (local → remote)         (cache hit/miss)     (gRPC plugin)
+Solution references      Source lookup            Plugin cache         Provider
+provider / declares  →  resolves version     →   checks cache     →   registration
+bundle.plugins          (source, official,       (cache hit/miss)     (gRPC plugin)
+                        or catalog chain)
 ```
 
-1. **Declare** plugin dependencies in your solution's `bundle.plugins` section
-2. **Resolve** — scafctl looks up the plugin version in the catalog chain (local first, then remote OCI registries)
+1. **Declare** plugin dependencies in your solution's `bundle.plugins` section (optional for official providers referenced by short name)
+2. **Resolve** — scafctl looks up the plugin version in its bound catalog: the `source.registry` catalog, the local catalog for `source.built: true`, the `official` catalog for an official short name, or the catalog chain (local first, then remote OCI registries) for any other short name
 3. **Cache** — if the binary is already cached locally, it's reused; otherwise it's fetched and written to the cache
 4. **Load** — the cached binary is launched as a gRPC plugin and its providers are registered
 
@@ -51,9 +52,57 @@ spec:
 
 | Field | Description | Example |
 | ------- | ------------- | --------- |
-| `name` | Plugin catalog reference | `aws-provider` |
+| `name` | Provider handle referenced from `provider:` fields | `aws-provider` |
 | `kind` | Plugin type: `provider` or `auth-handler` | `provider` |
 | `version` | Semver constraint | `^1.5.0`, `>=2.0.0`, `1.2.3` |
+| `source` | Optional. Pins where the plugin comes from: `registry` (a configured catalog) or `built: true` (the local build). Without it, an official provider resolves from the `official` catalog and any other provider resolves through the catalog chain | `registry: registry.example.com/scafctl` |
+
+### Provider short names
+
+A provider declared or referenced without a `source` is a **short name**.
+Like Terraform's default provider registry, official short names expand to one
+place: the `official` catalog. Other short names are looked up in the
+[catalog chain](#catalog-chain).
+
+| Provider | `bundle.plugins` entry | Resolves from |
+| --- | --- | --- |
+| Built-in (`cel`, `static`, `http`, ...) | Not needed | The scafctl binary |
+| Official (`exec`, `git`, `env`, ...) | Optional; add one to set a version constraint or defaults | The `official` catalog |
+| Any other provider | Required; `source` is optional | `source.registry`, `source.built: true`, or -- with no `source` -- the catalog chain (first match) |
+
+So a solution that only uses built-in and official providers needs no
+`bundle.plugins` section at all:
+
+```yaml
+spec:
+  resolvers:
+    host:
+      resolve:
+        with:
+          - provider: exec        # official: fetched from the official catalog
+            inputs:
+              command: hostname
+```
+
+To pin an official provider to a version range, declare it without a `source`:
+
+```yaml
+bundle:
+  plugins:
+    - name: exec
+      kind: provider
+      version: "^1.2.0"
+```
+
+Official short names never walk the catalog chain, so a locally built or
+corporate plugin with the same name cannot shadow an official one. A
+non-official short name resolves from the first catalog in the chain that has
+a matching version; pin it with `source.registry` or a lock file when the name
+may exist in more than one catalog. `scafctl lint` reports a provider that is
+not built in, not official, and not declared as `missing-provider`, with a
+paste-ready `bundle.plugins` entry as the suggestion. Run
+`scafctl get providers -w '_.source == "official"'` or the
+`list_official_providers` MCP tool to see the official providers.
 
 Version constraints follow [semver](https://semver.org/) conventions:
 
@@ -259,7 +308,9 @@ plugins are declared, version-pinned, and cryptographically signed.
 
 ## Catalog Chain
 
-Plugins are resolved through a catalog chain that tries sources in order:
+A non-official provider short name (a `bundle.plugins` entry with no `source`)
+is resolved through a catalog chain that tries sources in order. Official short
+names are bound to the `official` catalog and never walk the chain. The chain:
 
 1. **Local catalog** — `$XDG_DATA_HOME/scafctl/catalog/`
 2. **Remote OCI catalogs** — configured in `~/.config/scafctl/config.yaml`
@@ -292,9 +343,11 @@ The chain stops at the first catalog that has the requested artifact:
 
 ### Pinning a plugin to a specific registry
 
-By default a plugin is resolved by its short `name` through the catalog chain
-above -- the first catalog that has an artifact of that name wins. To bind a
-plugin dependency to an **explicit OCI registry** instead, add a `source` block:
+By default a non-official plugin is resolved by its short `name` through the
+catalog chain above -- the first catalog that has an artifact of that name
+wins -- and an official short name resolves from the `official` catalog (see
+[Provider short names](#provider-short-names)). To bind a plugin dependency to
+an **explicit OCI registry** instead, add a `source` block:
 
 ```yaml
 bundle:
@@ -317,11 +370,14 @@ Field reference:
 
 Behavior:
 
-- **Without `source`** the dependency is *local/short-name*: resolved by `name`
-  through the catalog chain (local catalog first, then remote catalogs in order).
+- **Without `source`** the dependency is a *short name*: an official provider
+  resolves from the `official` catalog; any other provider resolves by `name`
+  through the catalog chain (local catalog first, then remote catalogs in
+  order).
 - **With `source`** the dependency is *sourced*: fetched from the named
-  registry, bypassing chain order. This is useful when the same short name
-  exists in multiple catalogs, or to pin a provider to a trusted origin.
+  registry (or the local build), bypassing chain order. This is useful when the
+  same short name exists in multiple catalogs, to pin a provider to a trusted
+  origin, or to take an official provider from a mirror.
 - `name` is only the **solution-local alias** you reference from a resolver or
   action's `provider:` field. It can differ from `source.artifact` -- when the
   two differ the dependency is "aliased".
@@ -345,9 +401,12 @@ Behavior:
   ```
 
 For **official first-party providers**, the default registry
-(`ghcr.io/oakwood-commons/providers/<name>`) is already known, so a short `name`
-declaration is enough -- an explicit `source` is only needed to override the
-origin. Use the `list_official_providers` MCP tool to see each official
+(`ghcr.io/oakwood-commons/providers/<name>`) is already known, so no
+declaration is needed; a short `name` declaration only adds a version
+constraint or defaults, and an explicit `source` is only needed to override the
+origin. When `settings.disableOfficialCatalog` is set, official providers must
+be declared and a declared short name resolves through the catalog chain. Use
+the `list_official_providers` MCP tool to see each official
 provider's default catalog reference.
 
 ### How the origin is recorded in the lock file
@@ -392,8 +451,11 @@ A **registry-sourced** lock entry is matched back to its dependency by the
 `scafctl package solution`:
 
 - Locally built plugins (`source.built: true` or a local build shadowing a
-  short-name plugin) are always re-resolved from the `local` catalog so
-  in-place `--force` rebuilds pick up the current digest.
+  non-official short-name plugin) are always re-resolved from the `local`
+  catalog so in-place `--force` rebuilds pick up the current digest. A local
+  build never shadows an official short name.
+- Official providers referenced without a declaration get a lock entry too, so
+  the implicit dependency is pinned like a declared one.
 - Remote lock entries (registry-sourced or short-name) replay their pinned
   `version`, origin, and content digests as long as the pinned version still
   satisfies `constraint` and the recorded `resolvedCanonical` still maps to a
@@ -574,19 +636,36 @@ external plugins from `ghcr.io/oakwood-commons/providers/<name>`:
 Official providers are **plugins**, not built-ins. That distinction matters for
 how they are resolved.
 
-### Solution execution requires explicit declaration
+### Solution execution resolves official providers implicitly
 
 During solution execution -- `scafctl run solution`, `scafctl run resolver`, and
-`scafctl render solution` -- **every non-built-in provider a solution references must be
-declared in `bundle.plugins`, including official providers**. There is no silent
-auto-fetch on this path.
+`scafctl render solution` -- an official provider a solution references does
+**not** need a `bundle.plugins` entry. An undeclared official provider resolves
+from the `official` catalog at its default version; declare it (without a
+`source`) only to set a version constraint or defaults. Every other non-built-in
+provider must be declared; without a `source` it resolves through the catalog
+chain (see [Provider short names](#provider-short-names)).
 
-If a solution references an official provider (for example `exec`) without
-declaring it, preparation fails **before any network fetch is attempted**:
+### `--strict` requires explicit declaration
+
+`--strict` turns off implicit resolution, so every official provider a solution
+references must be declared in `bundle.plugins`. This keeps runs deterministic
+and auditable: the complete set of external plugins a solution depends on is
+visible in the solution and pinned in its lock file. See
+[Plugin Lock Modes](lock-modes-tutorial.md) for how those pins are applied.
+
+The flag is available on the execution and gate commands:
+
+| Command | Undeclared official provider under `--strict` |
+| --- | --- |
+| `run solution`, `run resolver`, `run action`, `validate resolver` | Preparation fails **before any network fetch**, exit code `2` |
+| `validate solution`, `lint` | `missing-provider` lint error, exit code `2` |
+| `package solution` (alias `build solution`) | The build fails before vendoring or storing anything |
+
+For example, a solution that references `exec` without declaring it fails with:
 
 ~~~text
-providers [exec] are not builtins and are not declared in bundle.plugins;
-add them to bundle.plugins
+strict mode: official providers [exec] must be declared in bundle.plugins
 ~~~
 
 Declaring the provider fixes it:
@@ -599,10 +678,10 @@ bundle:
       version: "^1.0.0"
 ```
 
-This keeps runs deterministic and auditable: the complete set of external
-plugins a solution depends on is always visible in the solution and pinned in its
-lock file. See [Plugin Lock Modes](lock-modes-tutorial.md) for how those pins are
-applied.
+Run `scafctl lint --strict` (or `scafctl validate solution --strict`) in CI to
+catch undeclared official providers before a run does, and build with
+`scafctl package solution --strict` so a published artifact always pins every
+external plugin it uses.
 
 ### `run provider <name>` auto-resolves
 
@@ -625,9 +704,10 @@ The binary is fetched on first use and cached for subsequent calls. Dynamic help
 
 When you run the API server (`scafctl serve`), official providers are pre-loaded
 into the shared plugin pool at **startup** as a warm-up optimization. This does
-not change request-time behavior: a solution submitted to the server must still
-declare its providers in `bundle.plugins`, exactly like the CLI, or preparation
-fails with the same undeclared-provider error.
+not change request-time behavior: a solution submitted to the server resolves
+its providers exactly like a non-strict CLI run -- official providers
+implicitly, every other external provider from its declared `source` or the
+catalog chain.
 
 ### Disabling official-provider resolution
 
@@ -643,11 +723,11 @@ settings:
 
 ### `--strict` and official auth handlers
 
-Unlike providers, official **auth handlers** (fetched when a solution references
-them via the `identity` provider) are still auto-resolved during solution
-execution. The `--strict` flag on `run` and `render` disables that auth-handler
-auto-resolution, requiring every auth handler to be declared in `bundle.plugins`
-as well:
+Like official providers, official **auth handlers** (fetched when a solution
+references them via the `identity` provider) are auto-resolved during solution
+execution. The `--strict` flag on `run` disables that auth-handler
+auto-resolution too, requiring every auth handler to be declared in
+`bundle.plugins` as well:
 
 ~~~shell
 # Also require official auth handlers to be declared explicitly

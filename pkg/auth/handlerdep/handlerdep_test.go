@@ -23,7 +23,7 @@ func officialCtx(t *testing.T, handlers ...authofficial.AuthHandler) context.Con
 }
 
 func githubEntry() authofficial.AuthHandler {
-	return authofficial.AuthHandler{Name: "github", CatalogRef: "github", DefaultVersion: "latest"}
+	return authofficial.AuthHandler{Name: "github", DefaultVersion: "latest"}
 }
 
 func TestResolve_BareCatalogName(t *testing.T) {

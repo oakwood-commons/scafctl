@@ -373,10 +373,8 @@ func TestTestFileReachable_RootSolutionDir(t *testing.T) {
 // ---- lintAction ----
 
 func doLintAction(act *action.Action) *Result {
-	reg := provider.NewRegistry()
-	_ = reg.Register(newFakeProvider("known-provider", nil))
 	result := &Result{}
-	lintAction(act, "workflow.actions.myaction", map[string]bool{"step1": true}, result, reg, nil)
+	lintAction(act, "workflow.actions.myaction", map[string]bool{"step1": true}, result, nil)
 	return result
 }
 
@@ -391,11 +389,6 @@ func hasRuleName(findings []*Finding, ruleName string) bool {
 
 func TestLintAction_MissingDescription(t *testing.T) {
 	assert.True(t, hasRuleName(doLintAction(&action.Action{Provider: "known-provider"}).Findings, "missing-description"))
-}
-
-func TestLintAction_UnknownProvider(t *testing.T) {
-	result := doLintAction(&action.Action{Description: "do it", Provider: "unknown"})
-	assert.True(t, hasRuleName(result.Findings, "missing-provider"))
 }
 
 func TestLintAction_InvalidDependency(t *testing.T) {

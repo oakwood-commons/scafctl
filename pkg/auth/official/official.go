@@ -41,12 +41,9 @@ func RegistryFromContext(ctx context.Context) *Registry {
 // oakwood-commons OCI catalog.
 type AuthHandler struct {
 	// Name is the auth handler name used in CLI commands and solution YAML
-	// (e.g., "github").
+	// (e.g., "github"). It is also the OCI artifact name in the official
+	// catalog: there is no separate mapping from the reference to the artifact.
 	Name string
-
-	// CatalogRef is the OCI artifact name within the catalog
-	// (e.g., "github" resolves to ghcr.io/oakwood-commons/auth-handlers/github).
-	CatalogRef string
 
 	// DefaultVersion is the semver constraint applied when auto-resolving
 	// (e.g., ">=0.1.0").
@@ -70,7 +67,6 @@ type AuthHandler struct {
 var defaultAuthHandlers = []AuthHandler{
 	{
 		Name:           "entra",
-		CatalogRef:     "entra",
 		DefaultVersion: "latest",
 		MinSDKVersion:  "0.2.0",
 		TrustedVerificationDomains: []string{
@@ -80,7 +76,6 @@ var defaultAuthHandlers = []AuthHandler{
 	},
 	{
 		Name:           "gcp",
-		CatalogRef:     "gcp",
 		DefaultVersion: "latest",
 		MinSDKVersion:  "0.2.0",
 		TrustedVerificationDomains: []string{
@@ -89,7 +84,6 @@ var defaultAuthHandlers = []AuthHandler{
 	},
 	{
 		Name:           "github",
-		CatalogRef:     "github",
 		DefaultVersion: "latest",
 		MinSDKVersion:  "0.2.0",
 		TrustedVerificationDomains: []string{
@@ -98,7 +92,6 @@ var defaultAuthHandlers = []AuthHandler{
 	},
 	{
 		Name:           "openshift",
-		CatalogRef:     "openshift",
 		DefaultVersion: "latest",
 		MinSDKVersion:  "0.2.0",
 		// No TrustedVerificationDomains: the OpenShift OAuth server host is
@@ -183,7 +176,7 @@ func (r *Registry) Len() int {
 // PluginDependency suitable for the existing plugin auto-fetch pipeline.
 func (h AuthHandler) ToPluginDependency() solution.PluginDependency {
 	return solution.PluginDependency{
-		Name:    h.CatalogRef,
+		Name:    h.Name,
 		Kind:    solution.PluginKindAuthHandler,
 		Version: h.DefaultVersion,
 	}

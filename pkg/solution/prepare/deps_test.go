@@ -9,7 +9,8 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
-	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/official"
+	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/stretchr/testify/assert"
@@ -34,78 +35,396 @@ func resolvedInfo(cat, version string) catalog.ArtifactInfo {
 	}
 }
 
-func TestValidateProviderInternal(t *testing.T) {
-	t.Parallel()
-
-	echo := solution.PluginDependency{Name: "echo", Kind: solution.PluginKindProvider}
-	oidc := solution.PluginDependency{Name: "oidc", Kind: solution.PluginKindAuthHandler}
-
-	t.Run("all references declared returns no error", func(t *testing.T) {
-		t.Parallel()
-		err := validateExternalProviderInternal([]string{"echo"}, []solution.PluginDependency{echo}, provider.IsBuiltinProvider)
-		require.NoError(t, err)
-	})
-
-	t.Run("undeclared references are reported", func(t *testing.T) {
-		t.Parallel()
-		err := validateExternalProviderInternal([]string{"echo", "missing"}, []solution.PluginDependency{echo}, provider.IsBuiltinProvider)
-		require.Error(t, err)
-		assert.ErrorIs(t, err, ErrUndeclaredProvider)
-		var undeclared *UndeclaredProviderError
-		require.ErrorAs(t, err, &undeclared)
-		assert.Equal(t, []string{"missing"}, undeclared.Providers)
-	})
-
-	t.Run("wrong-kind dependency does not satisfy a provider reference", func(t *testing.T) {
-		t.Parallel()
-		err := validateExternalProviderInternal([]string{"oidc"}, []solution.PluginDependency{oidc}, provider.IsBuiltinProvider)
-		require.Error(t, err)
-		var undeclared *UndeclaredProviderError
-		require.ErrorAs(t, err, &undeclared)
-		assert.Equal(t, []string{"oidc"}, undeclared.Providers)
-	})
+// solReferencing builds a solution whose resolvers reference refs and whose
+// bundle.plugins holds plugins.
+func solReferencing(refs []string, plugins ...solution.PluginDependency) *solution.Solution {
+	sol := &solution.Solution{}
+	if len(refs) > 0 {
+		sol.Spec.Resolvers = make(map[string]*resolver.Resolver, len(refs))
+		for _, ref := range refs {
+			sol.Spec.Resolvers["r-"+ref] = &resolver.Resolver{
+				Name:    "r-" + ref,
+				Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: ref}}},
+			}
+		}
+	}
+	sol.Bundle.Plugins = plugins
+	return sol
 }
 
-func TestExternalProviderInternal(t *testing.T) {
+// testOfficialRegistry lists "terraform" as the only official provider.
+func testOfficialRegistry() *official.Registry {
+	return official.NewRegistryFrom([]official.Provider{{Name: "terraform", DefaultVersion: ">=1.0.0"}})
+}
+
+func TestEffectiveProviderDependencies(t *testing.T) {
 	t.Parallel()
 
 	echo := solution.PluginDependency{Name: "echo", Kind: solution.PluginKindProvider, Version: "^1.0.0"}
-	isBuiltin := func(name string) bool { return name == "cel" }
+	strategy := executionRegistryStrategy{
+		isHostProvided: func(name string) bool { return name == "cel" },
+		official:       official.NewView(testOfficialRegistry(), nil),
+	}
 
-	t.Run("declared external provider is returned", func(t *testing.T) {
+	t.Run("nil solution has no dependencies", func(t *testing.T) {
 		t.Parallel()
-		got, err := externalProviderInternal([]string{"echo"}, []solution.PluginDependency{echo}, extractProviders, isBuiltin)
+		got, err := effectiveProviderDependencies(nil, strategy)
+		require.NoError(t, err)
+		assert.Nil(t, got)
+	})
+
+	t.Run("declared non-official short name stays catalogless for the chain", func(t *testing.T) {
+		t.Parallel()
+		got, err := effectiveProviderDependencies(solReferencing([]string{"echo"}, echo), strategy)
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 		assert.Equal(t, "echo", got[0].reference)
 		assert.Equal(t, echo, got[0].PluginDependency)
 	})
 
-	t.Run("builtin references are skipped", func(t *testing.T) {
+	t.Run("builtin references and unreferenced declarations are dropped", func(t *testing.T) {
 		t.Parallel()
-		got, err := externalProviderInternal([]string{"cel"}, []solution.PluginDependency{echo}, extractProviders, isBuiltin)
+		got, err := effectiveProviderDependencies(solReferencing([]string{"cel"}, echo), strategy)
 		require.NoError(t, err)
 		assert.Empty(t, got)
 	})
 
-	t.Run("duplicate references collapse to one entry", func(t *testing.T) {
+	t.Run("undeclared official provider is bound implicitly to the official catalog", func(t *testing.T) {
 		t.Parallel()
-		got, err := externalProviderInternal([]string{"echo", "echo"}, []solution.PluginDependency{echo}, extractProviders, isBuiltin)
+		got, err := effectiveProviderDependencies(solReferencing([]string{"terraform"}), strategy)
 		require.NoError(t, err)
-		assert.Len(t, got, 1)
+		require.Len(t, got, 1)
+		assert.Equal(t, official.CatalogName, got[0].Catalog)
+		assert.Equal(t, ">=1.0.0", got[0].Version)
 	})
 
-	t.Run("undeclared reference errors but still returns declared ones", func(t *testing.T) {
+	t.Run("declared official short name is bound to the official catalog", func(t *testing.T) {
 		t.Parallel()
-		got, err := externalProviderInternal([]string{"echo", "missing"}, []solution.PluginDependency{echo}, extractProviders, isBuiltin)
-		require.Error(t, err)
-		assert.ErrorIs(t, err, ErrUndeclaredProvider)
+		tf := solution.PluginDependency{Name: "terraform", Kind: solution.PluginKindProvider, Version: "1.2.0"}
+		got, err := effectiveProviderDependencies(solReferencing([]string{"terraform"}, tf), strategy)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, official.CatalogName, got[0].Catalog)
+		assert.Equal(t, "1.2.0", got[0].Version)
+	})
+
+	t.Run("undeclared non-official reference is rejected", func(t *testing.T) {
+		t.Parallel()
+		_, err := effectiveProviderDependencies(solReferencing([]string{"echo", "missing"}, echo), strategy)
+		require.ErrorIs(t, err, ErrUndeclaredProvider)
 		var undeclared *UndeclaredProviderError
 		require.ErrorAs(t, err, &undeclared)
 		assert.Equal(t, []string{"missing"}, undeclared.Providers)
-		require.Len(t, got, 1)
-		assert.Equal(t, "echo", got[0].reference)
 	})
+
+	t.Run("strict rejects an undeclared official provider", func(t *testing.T) {
+		t.Parallel()
+		strict := strategy
+		strict.strict = true
+		_, err := effectiveProviderDependencies(solReferencing([]string{"terraform"}), strict)
+		require.ErrorIs(t, err, ErrUndeclaredProvider)
+	})
+}
+
+func TestNeedsRegistryResolution(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		dep  solution.PluginDependency
+		want bool
+	}{
+		{name: "catalogless", dep: solution.PluginDependency{Name: "echo", Version: "1.0.0"}, want: true},
+		{name: "official constraint", dep: solution.PluginDependency{Name: "terraform", Version: ">=1.0.0", Catalog: official.CatalogName}, want: true},
+		{name: "official latest", dep: solution.PluginDependency{Name: "terraform", Version: "latest", Catalog: official.CatalogName}, want: true},
+		{name: "official exact", dep: solution.PluginDependency{Name: "terraform", Version: "v1.2.0", Catalog: official.CatalogName}, want: false},
+		{name: "other catalog constraint", dep: solution.PluginDependency{Name: "echo", Version: "^1.0.0", Catalog: "prod"}, want: false},
+		{
+			name: "sourced dep bound to the official catalog",
+			dep:  solution.PluginDependency{Name: "x", Version: "^1.0.0", Catalog: official.CatalogName, Source: &solution.PluginSource{Registry: "ghcr.io/x"}},
+			want: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, needsRegistryResolution(tt.dep))
+		})
+	}
+}
+
+func TestResolveLockModeOfficialShortName(t *testing.T) {
+	t.Parallel()
+
+	officialDep := func() []providerDependency {
+		return []providerDependency{{
+			reference:        "echo",
+			PluginDependency: solution.PluginDependency{Name: "echo", Kind: solution.PluginKindProvider, Version: "^1.0.0", Catalog: official.CatalogName},
+		}}
+	}
+	// The lock entry resolved echo from ghcr.io/echo, which maps to "prod".
+	shadowing := fakeAliasResolver{"ghcr.io/echo": "prod"}
+	officialRes := fakeAliasResolver{"ghcr.io/echo": official.CatalogName}
+
+	for _, mode := range []LockMode{LockModeStrict, LockModeConstrained} {
+		t.Run(mode.String()+" requires an entry for an implicit official provider", func(t *testing.T) {
+			t.Parallel()
+			lock := providerLock("^1.0.0", "1.4.2")
+			lock.Plugins[0].Name = "other"
+			_, _, err := resolveLockMode(context.Background(), officialDep(), lock, mode, officialRes)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "no lock entry matches constraint")
+		})
+
+		t.Run(mode.String()+" rejects a lock entry from a non-official catalog", func(t *testing.T) {
+			t.Parallel()
+			_, _, err := resolveLockMode(context.Background(), officialDep(), providerLock("^1.0.0", "1.4.2"), mode, shadowing)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), `lock entry resolved from catalog "prod", but bundle.plugins binds it to catalog "official"`)
+		})
+	}
+
+	t.Run("best-effort ignores a lock entry from a non-official catalog and withholds it", func(t *testing.T) {
+		t.Parallel()
+		got, lockPlugins, err := resolveLockMode(context.Background(), officialDep(), providerLock("^1.0.0", "1.4.2"), LockModeBestEffort, shadowing)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, official.CatalogName, got[0].Catalog)
+		assert.Equal(t, "^1.0.0", got[0].Version)
+		assert.Empty(t, lockPlugins, "the ignored entry must not reach the fetcher")
+	})
+
+	t.Run("strict pins a lock entry from the official catalog", func(t *testing.T) {
+		t.Parallel()
+		got, lockPlugins, err := resolveLockMode(context.Background(), officialDep(), providerLock("^1.0.0", "1.4.2"), LockModeStrict, officialRes)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, official.CatalogName, got[0].Catalog)
+		assert.Equal(t, "1.4.2", got[0].Version)
+		assert.Len(t, lockPlugins, 1)
+	})
+
+	t.Run("best-effort pins a lock entry from the official catalog", func(t *testing.T) {
+		t.Parallel()
+		got, lockPlugins, err := resolveLockMode(context.Background(), officialDep(), providerLock("^1.0.0", "1.4.2"), LockModeBestEffort, officialRes)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, official.CatalogName, got[0].Catalog)
+		assert.Equal(t, "1.4.2", got[0].Version)
+		assert.Len(t, lockPlugins, 1)
+	})
+}
+
+// TestResolveLockModeMatrix covers every lock mode against a chain dep (a
+// non-official short name with no source) and a bound dep (source.registry)
+// for each shape of lock entry.
+func TestResolveLockModeMatrix(t *testing.T) {
+	t.Parallel()
+
+	chain := func() solution.PluginDependency {
+		return solution.PluginDependency{Name: "echo", Kind: solution.PluginKindProvider, Version: "^1.0.0"}
+	}
+	// A bound dep, already bound to "prod" by resolveRemoteRegistry.
+	bound := func() solution.PluginDependency {
+		return solution.PluginDependency{
+			Name: "echo", Kind: solution.PluginKindProvider, Version: "^1.0.0", Catalog: "prod",
+			Source: &solution.PluginSource{Registry: "ghcr.io/prod"},
+		}
+	}
+	resolver := fakeAliasResolver{"ghcr.io/prod": "prod", "ghcr.io/echo": "prod", "ghcr.io/dev": "dev"}
+	lockFrom := func(constraint, version, canonical string) *bundler.LockFile {
+		lock := providerLock(constraint, version)
+		lock.Plugins[0].ResolvedCanonical = canonical
+		return lock
+	}
+	// boundLockFrom is the entry a source.registry dep records: it carries the
+	// declared registry, which is how the lock matches it.
+	boundLockFrom := func(constraint, version, canonical string) *bundler.LockFile {
+		lock := lockFrom(constraint, version, canonical)
+		lock.Plugins[0].Source = &bundler.LockPluginSource{Registry: "ghcr.io/prod"}
+		return lock
+	}
+
+	type want struct {
+		err     string
+		catalog string
+		version string
+		ignored bool
+	}
+	tests := []struct {
+		name string
+		dep  solution.PluginDependency
+		lock *bundler.LockFile
+		want map[LockMode]want
+	}{
+		{
+			name: "chain dep with a matching entry adopts the locked catalog",
+			dep:  chain(),
+			lock: lockFrom("^1.0.0", "1.4.2", "ghcr.io/dev"),
+			want: map[LockMode]want{
+				LockModeStrict:      {catalog: "dev", version: "1.4.2"},
+				LockModeConstrained: {catalog: "dev", version: "^1.0.0"},
+				LockModeBestEffort:  {catalog: "dev", version: "1.4.2"},
+			},
+		},
+		{
+			name: "bound dep with a matching entry keeps its binding",
+			dep:  bound(),
+			lock: boundLockFrom("^1.0.0", "1.4.2", "ghcr.io/prod"),
+			want: map[LockMode]want{
+				LockModeStrict:      {catalog: "prod", version: "1.4.2"},
+				LockModeConstrained: {catalog: "prod", version: "^1.0.0"},
+				LockModeBestEffort:  {catalog: "prod", version: "1.4.2"},
+			},
+		},
+		{
+			name: "missing lock",
+			dep:  chain(),
+			lock: nil,
+			want: map[LockMode]want{
+				LockModeStrict:      {err: "requires a lock file"},
+				LockModeConstrained: {err: "requires a lock file"},
+				LockModeBestEffort:  {version: "^1.0.0"},
+			},
+		},
+		{
+			name: "stale entry recorded for another constraint",
+			dep:  chain(),
+			lock: lockFrom("^0.9.0", "0.9.3", "ghcr.io/dev"),
+			want: map[LockMode]want{
+				LockModeStrict:      {err: "no lock entry matches constraint"},
+				LockModeConstrained: {err: "no lock entry matches constraint"},
+				LockModeBestEffort:  {version: "^1.0.0", ignored: true},
+			},
+		},
+		{
+			name: "entry from an unconfigured catalog",
+			dep:  chain(),
+			lock: lockFrom("^1.0.0", "1.4.2", "ghcr.io/gone"),
+			want: map[LockMode]want{
+				LockModeStrict:      {err: "not a configured catalog"},
+				LockModeConstrained: {err: "not a configured catalog"},
+				LockModeBestEffort:  {version: "^1.0.0", ignored: true},
+			},
+		},
+		{
+			name: "bound dep with an entry from another catalog",
+			dep:  bound(),
+			lock: boundLockFrom("^1.0.0", "1.4.2", "ghcr.io/dev"),
+			want: map[LockMode]want{
+				LockModeStrict:      {err: "the solution lock is out of sync with bundle.plugins"},
+				LockModeConstrained: {err: "the solution lock is out of sync with bundle.plugins"},
+				LockModeBestEffort:  {catalog: "prod", version: "^1.0.0", ignored: true},
+			},
+		},
+		{
+			name: "locked version outside the declared constraint",
+			dep:  chain(),
+			lock: lockFrom("^1.0.0", "2.0.0", "ghcr.io/dev"),
+			want: map[LockMode]want{
+				LockModeStrict:      {catalog: "dev", version: "2.0.0"},
+				LockModeConstrained: {catalog: "dev", version: "^1.0.0"},
+				LockModeBestEffort:  {version: "^1.0.0", ignored: true},
+			},
+		},
+	}
+	for _, tt := range tests {
+		for mode, w := range tt.want {
+			t.Run(tt.name+"/"+mode.String(), func(t *testing.T) {
+				t.Parallel()
+				deps := []providerDependency{{reference: "echo", PluginDependency: tt.dep}}
+				got, lockPlugins, err := resolveLockMode(context.Background(), deps, tt.lock, mode, resolver)
+				if w.err != "" {
+					require.Error(t, err)
+					assert.Contains(t, err.Error(), w.err)
+					return
+				}
+				require.NoError(t, err)
+				require.Len(t, got, 1)
+				assert.Equal(t, w.catalog, got[0].Catalog)
+				assert.Equal(t, w.version, got[0].Version)
+				switch {
+				case tt.lock == nil:
+					assert.Nil(t, lockPlugins)
+				case w.ignored:
+					assert.Empty(t, lockPlugins, "an ignored entry must not reach the fetcher")
+				default:
+					assert.Equal(t, tt.lock.Plugins, lockPlugins)
+				}
+			})
+		}
+	}
+}
+
+func TestUsableLockPlugins(t *testing.T) {
+	t.Parallel()
+
+	lock := &bundler.LockFile{Version: 1, Plugins: []bundler.LockPlugin{
+		{Name: "a", Kind: string(solution.PluginKindProvider)},
+		{Name: "b", Kind: string(solution.PluginKindProvider)},
+		{Name: "c", Kind: string(solution.PluginKindAuthHandler)},
+	}}
+
+	assert.Nil(t, usableLockPlugins(nil, nil))
+	assert.Equal(t, lock.Plugins, usableLockPlugins(lock, nil))
+
+	got := usableLockPlugins(lock, []*bundler.LockPlugin{&lock.Plugins[1]})
+	require.Len(t, got, 2)
+	assert.Equal(t, "a", got[0].Name)
+	assert.Equal(t, "c", got[1].Name)
+
+	// A copy with identical content is a different entry and is not removed.
+	other := lock.Plugins[0]
+	assert.Len(t, usableLockPlugins(lock, []*bundler.LockPlugin{&other}), 3)
+}
+
+func TestLockedVersionSatisfies(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		constraint, version string
+		want                bool
+	}{
+		{constraint: "^1.0.0", version: "1.4.2", want: true},
+		{constraint: "^1.0.0", version: "2.0.0", want: false},
+		{constraint: "", version: "1.4.2", want: true},
+		{constraint: "latest", version: "1.4.2", want: true},
+		{constraint: "^1.0.0", version: "", want: false},
+		{constraint: "^1.0.0", version: "not-a-version", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.constraint+"/"+tt.version, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, lockedVersionSatisfies(tt.constraint, tt.version))
+		})
+	}
+}
+
+func TestBindingCatalog(t *testing.T) {
+	t.Parallel()
+
+	resolver := fakeAliasResolver{"ghcr.io/prod": "Prod"}
+	tests := []struct {
+		name string
+		dep  solution.PluginDependency
+		want string
+	}{
+		{name: "chain dep", dep: solution.PluginDependency{Name: "echo"}, want: ""},
+		{name: "official short name", dep: solution.PluginDependency{Name: "echo", Catalog: official.CatalogName}, want: official.CatalogName},
+		{name: "built", dep: builtDep(), want: catalog.LocalCatalogName},
+		{name: "registry", dep: solution.PluginDependency{Name: "echo", Source: &solution.PluginSource{Registry: "ghcr.io/prod"}}, want: "prod"},
+		{
+			name: "unconfigured registry falls back to the dep catalog",
+			dep:  solution.PluginDependency{Name: "echo", Catalog: "x", Source: &solution.PluginSource{Registry: "ghcr.io/gone"}},
+			want: "x",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, bindingCatalog(tt.dep, resolver))
+		})
+	}
 }
 
 func TestResolveCatalogs(t *testing.T) {
@@ -267,24 +586,34 @@ func TestResolveBestEffort(t *testing.T) {
 	t.Run("nil lock is tolerated and leaves the dep unchanged", func(t *testing.T) {
 		t.Parallel()
 		dep := solution.PluginDependency{Name: "echo", Kind: solution.PluginKindProvider, Version: "^1.0.0"}
-		got, err := resolveBestEffort(dep, nil, resolver)
-		require.NoError(t, err)
+		got, ignored := resolveBestEffort(context.Background(), dep, nil, resolver)
+		assert.Nil(t, ignored)
 		assert.Equal(t, "^1.0.0", got.Version)
 	})
 
-	t.Run("a missing lock entry leaves the dep unchanged", func(t *testing.T) {
+	t.Run("an entry for another constraint is ignored and returned", func(t *testing.T) {
 		t.Parallel()
 		dep := solution.PluginDependency{Name: "echo", Kind: solution.PluginKindProvider, Version: "^1.0.0"}
-		got, err := resolveBestEffort(dep, providerLock("^9.9.9", "1.4.2"), resolver)
-		require.NoError(t, err)
+		lock := providerLock("^9.9.9", "1.4.2")
+		got, ignored := resolveBestEffort(context.Background(), dep, lock, resolver)
+		assert.Same(t, &lock.Plugins[0], ignored)
 		assert.Equal(t, "^1.0.0", got.Version)
 	})
 
-	t.Run("does not require a resolved catalog", func(t *testing.T) {
+	t.Run("no entry for the dep ignores nothing", func(t *testing.T) {
+		t.Parallel()
+		dep := solution.PluginDependency{Name: "other", Kind: solution.PluginKindProvider, Version: "^1.0.0"}
+		got, ignored := resolveBestEffort(context.Background(), dep, providerLock("^1.0.0", "1.4.2"), resolver)
+		assert.Nil(t, ignored)
+		assert.Equal(t, dep, got)
+	})
+
+	t.Run("an entry from an unconfigured catalog is ignored", func(t *testing.T) {
 		t.Parallel()
 		dep := solution.PluginDependency{Name: "echo", Kind: solution.PluginKindProvider, Version: "^1.0.0"}
-		got, err := resolveBestEffort(dep, providerLock("^1.0.0", "1.4.2"), resolver)
-		require.NoError(t, err)
+		lock := providerLock("^1.0.0", "1.4.2")
+		got, ignored := resolveBestEffort(context.Background(), dep, lock, resolver)
+		assert.Same(t, &lock.Plugins[0], ignored)
 		assert.Equal(t, "^1.0.0", got.Version)
 		assert.Empty(t, got.Catalog)
 	})

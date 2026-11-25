@@ -48,7 +48,7 @@ scafctl <verb> <kind> [name[@version]] [key=value...] [flags]
 | `serve` / `serve openapi` | Implemented | Starts the REST API server or exports the OpenAPI specification |
 | `lsp` / `lsp document-selectors` | Implemented | Runs the Language Server Protocol server over stdio and prints editor file-selector globs |
 | `eval cel/template/validate/refs` | Implemented | Evaluates, validates syntax, or extracts resolver references from CEL expressions and Go templates |
-| `validate` / `validate solution/resolver/schema` | Implemented | Primary pass/fail gate: loads and lints solutions (`--strict` makes warnings fatal), validates resolvers, or checks JSON Schema conformance |
+| `validate` / `validate solution/resolver/schema` | Implemented | Primary pass/fail gate: loads and lints solutions (`--strict` makes warnings fatal and requires official providers to be declared), validates resolvers, or checks JSON Schema conformance |
 | `lint` / `lint solution/rules/rule` | Implemented | Advisory authoring diagnostics, rule catalog (`lint rules`, `lint rule <id>`), and `--fix` auto-fixes |
 | `test` / `test functional/init/list` | Implemented | Functional test execution (`test` without subcommand runs `test functional` with full flag parity) |
 | `refactor rename` | Implemented | Source-preserving rename across `resolver`, `action`, `call`, and `function` symbols |
@@ -909,13 +909,17 @@ scafctl new solution my-solution -d "Deploy service" \
 
 ### Validate Solutions, Resolvers, and Schemas
 
+`--strict` makes lint warnings fatal and also requires every official provider
+the solution references to be declared in `bundle.plugins` (a
+`missing-provider` error otherwise), matching `run --strict`.
+
 ~~~bash
 # Validate auto-discovered solution, local file, catalog ref, or stdin
 scafctl validate
 scafctl validate solution -f ./my-solution.yaml
 cat ./my-solution.yaml | scafctl validate -f -
 
-# Treat lint warnings as fatal
+# Treat lint warnings as fatal and require official providers to be declared
 scafctl validate solution -f ./my-solution.yaml --strict
 
 # Execute resolver phases + lint as a strict CI gate

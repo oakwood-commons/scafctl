@@ -84,7 +84,7 @@ func TestListDetails_AllSourcesAndPolicyGuards(t *testing.T) {
 		},
 	}
 	officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
+		{Name: "github", DefaultVersion: "latest"},
 	})
 
 	ctx := config.WithConfig(context.Background(), appCfg)
@@ -183,7 +183,7 @@ func TestCandidateCachedHandlerNames_DisableSwitchesAndConfigPinPrecedence(t *te
 				},
 			},
 		}
-		officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{{Name: "github", CatalogRef: "github"}})
+		officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{{Name: "github"}})
 		ctx := authofficial.WithRegistry(config.WithConfig(context.Background(), cfg), officialReg)
 		reg := auth.NewRegistry()
 
@@ -210,7 +210,7 @@ func TestCandidateCachedHandlerNames_DisableSwitchesAndConfigPinPrecedence(t *te
 		cfg := &config.Config{
 			Settings: config.Settings{DisableOfficialAuthHandlers: true},
 		}
-		officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{{Name: "github", CatalogRef: "github"}})
+		officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{{Name: "github"}})
 		ctx := authofficial.WithRegistry(config.WithConfig(context.Background(), cfg), officialReg)
 		reg := auth.NewRegistry()
 		names := CandidateCachedHandlerNames(ctx, cfg, reg, bin)
@@ -256,7 +256,7 @@ func TestDiscoverNamesGetAndBuildDetailFromHandler(t *testing.T) {
 
 	// Standalone ScanPluginCache discovers cached-only in DiscoverNames, ListDetails, and Get.
 	ctx := settings.IntoContext(context.Background(), &settings.Run{BinaryName: bin})
-	officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{{Name: "entra", CatalogRef: "entra"}})
+	officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{{Name: "entra"}})
 	appCfg := &config.Config{
 		Auth: config.GlobalAuthConfig{
 			Handlers: map[string]config.HandlerConfig{

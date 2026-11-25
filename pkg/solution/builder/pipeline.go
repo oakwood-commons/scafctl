@@ -7,6 +7,7 @@ import (
 	"context"
 
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 )
 
@@ -20,6 +21,10 @@ type pipelineState struct {
 	// discovery holds the local files and catalog references to bundle.
 	// Set by discover; resolve catalog dependencies adds vendored files.
 	discovery *bundler.DiscoveryResult
+	// pluginDeps are the plugin dependencies to vendor: bundle.plugins plus
+	// implicit official providers, official short names bound to the official
+	// catalog. Set by check plugins.
+	pluginDeps []solution.PluginDependency
 	// existingLock is the solution.lock read at load time; replayed so
 	// pinned versions stay stable. Set by read lock.
 	existingLock *bundler.LockFile
@@ -116,7 +121,7 @@ func (p *Packager) composed(st *pipelineState) bool {
 func (p *Packager) vendoring(st *pipelineState) bool { return st.bundle && !p.vendor.Skip }
 
 func (p *Packager) pluginsToVendor(st *pipelineState) bool {
-	return p.vendoring(st) && len(p.src.Solution.Bundle.Plugins) > 0
+	return p.vendoring(st) && len(st.pluginDeps) > 0
 }
 
 func (p *Packager) depsToVendor(st *pipelineState) bool {

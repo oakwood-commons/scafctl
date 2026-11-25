@@ -53,9 +53,11 @@ func (r *SolutionResult) Passed(strict bool) bool {
 // callers must NOT additionally invoke the standalone schema validator.
 //
 // The registry is used for provider-aware lint rules; when nil, lint falls
-// back to a default registry. Optional routerOpts (such as load.WithStdin)
-// extend the router configuration.
-func Solution(ctx context.Context, filePath string, registry *provider.Registry, routerOpts ...load.RouterOption) (*SolutionResult, error) {
+// back to a default registry. The official provider registry on ctx is
+// always applied; lintOpts add further lint options (e.g. lint.WithStrict).
+// Optional routerOpts (such as load.WithStdin) extend the router
+// configuration.
+func Solution(ctx context.Context, filePath string, registry *provider.Registry, lintOpts []lint.Option, routerOpts ...load.RouterOption) (*SolutionResult, error) {
 	c, err := source.Classify(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("resolving solution path: %w", err)
@@ -75,14 +77,15 @@ func Solution(ctx context.Context, filePath string, registry *provider.Registry,
 	if ms.Discovery != nil {
 		resolvedPath = ms.Discovery.Path
 	}
-	return LoadedSolution(ms.Solution, resolvedPath, registry), nil
+	return LoadedSolution(ms.Solution, resolvedPath, registry,
+		append([]lint.Option{lint.WithOfficialFromContext(ctx)}, lintOpts...)...), nil
 }
 
 // LoadedSolution runs lint against an already-loaded solution. It is
 // the pure orchestration seam used by Solution and is convenient for
 // tests that construct a solution in memory.
-func LoadedSolution(sol *solution.Solution, filePath string, registry *provider.Registry) *SolutionResult {
-	result := lint.Solution(sol, filePath, registry)
+func LoadedSolution(sol *solution.Solution, filePath string, registry *provider.Registry, opts ...lint.Option) *SolutionResult {
+	result := lint.Solution(sol, filePath, registry, opts...)
 	return &SolutionResult{
 		File: filePath,
 		Lint: result,

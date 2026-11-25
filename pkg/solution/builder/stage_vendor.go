@@ -29,7 +29,7 @@ func (p *Packager) readLock(_ context.Context, st *pipelineState) (bool, error) 
 	return false, nil
 }
 
-// resolvePlugins pins bundle.plugins to exact versions and digests.
+// resolvePlugins pins the plugin dependencies to exact versions and digests.
 func (p *Packager) resolvePlugins(ctx context.Context, st *pipelineState) (bool, error) {
 	lgr := *logger.FromContext(ctx)
 	chainOpts := []catalog.ChainCatalogOption{
@@ -56,7 +56,7 @@ func (p *Packager) resolvePlugins(ctx context.Context, st *pipelineState) (bool,
 	if err != nil {
 		return false, fmt.Errorf("failed to vendor plugin dependencies: %w", err)
 	}
-	res, err := bundler.VendorAllPlugins(ctx, p.src.Solution.Bundle.Plugins, st.existingLock, bundler.VendorAllPluginsOptions{
+	res, err := bundler.VendorAllPlugins(ctx, st.pluginDeps, st.existingLock, bundler.VendorAllPluginsOptions{
 		CatalogResolver: catalogindex.FromCatalogs(pluginFetcher.Catalogs()),
 		PluginFetcher:   pluginFetcher,
 		Platform:        runtime.GOOS + "/" + runtime.GOARCH,

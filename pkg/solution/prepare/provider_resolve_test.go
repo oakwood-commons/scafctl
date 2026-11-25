@@ -65,7 +65,7 @@ func TestResolveProviderDependency(t *testing.T) {
 	t.Parallel()
 
 	officialReg := official.NewRegistryFrom([]official.Provider{
-		{Name: "exec", CatalogRef: "exec-plugin", DefaultVersion: "latest"},
+		{Name: "exec", DefaultVersion: "latest"},
 	})
 	ctx := official.WithRegistry(context.Background(), officialReg)
 
@@ -73,7 +73,7 @@ func TestResolveProviderDependency(t *testing.T) {
 		t.Parallel()
 		dep, isOfficial := ResolveProviderDependency(ctx, "exec", "")
 		assert.True(t, isOfficial)
-		assert.Equal(t, "exec-plugin", dep.Name)
+		assert.Equal(t, "exec", dep.Name)
 		assert.Equal(t, "latest", dep.Version)
 		assert.Equal(t, solution.PluginKindProvider, dep.Kind)
 	})
@@ -82,7 +82,7 @@ func TestResolveProviderDependency(t *testing.T) {
 		t.Parallel()
 		dep, isOfficial := ResolveProviderDependency(ctx, "exec", "0.5.0")
 		assert.True(t, isOfficial)
-		assert.Equal(t, "exec-plugin", dep.Name)
+		assert.Equal(t, "exec", dep.Name)
 		assert.Equal(t, "0.5.0", dep.Version)
 	})
 

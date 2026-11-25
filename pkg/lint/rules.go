@@ -123,9 +123,12 @@ var KnownRules = map[string]RuleMeta{
 		Rule:        "missing-provider",
 		Severity:    string(SeverityError),
 		Category:    "provider",
-		Description: "A resolver step or action references a provider name that is not registered in the provider registry.",
-		Why:         "The solution cannot execute if it references providers that don't exist. This usually indicates a typo in the provider name.",
-		Fix:         "Use list_providers to see all available provider names. Common providers: static, parameter, env, http, cel, file, exec, directory, go-template, validation.",
+		Description: "A resolver step (resolve, transform, or validate) or action references a provider that is not built in, not an official provider, and not declared in bundle.plugins.",
+		Why:         "Built-in providers are compiled into the binary and official providers resolve implicitly from the official catalog by short name. Every other provider must be declared in bundle.plugins, otherwise build and run cannot locate it. A declared entry without a source resolves through the configured catalog chain (first match); source.registry pins it to one catalog. Under --strict official providers must be declared too. settings.disableOfficialProviders and settings.disableOfficialCatalog do not change lint findings: they describe the machine, not the solution, and are enforced when the solution runs. This usually indicates a typo or a missing bundle.plugins entry.",
+		Fix:         "Fix the provider name (use list_providers and list_official_providers to see available names), or declare the provider in bundle.plugins. The finding's suggestion is a paste-ready entry; add source.registry to pin the catalog or source.built: true for a locally built plugin.",
+		Examples: []string{
+			"# Wrong -- my-provider is not built in, not official, and not declared:\nspec:\n  resolvers:\n    data:\n      resolve:\n        with:\n          - provider: my-provider\n\n# Correct -- declare it; it resolves through the catalog chain:\nbundle:\n  plugins:\n    - name: my-provider\n      kind: provider\n      version: \"^1.0.0\"\n\n# Hardened -- pin it to one configured catalog:\nbundle:\n  plugins:\n    - name: my-provider\n      kind: provider\n      version: \"^1.0.0\"\n      source:\n        registry: ghcr.io/my-org/providers\n\n# Official providers (e.g. exec, git, github) need no entry:\nspec:\n  resolvers:\n    branch:\n      resolve:\n        with:\n          - provider: git",
+		},
 	},
 	"builtin-in-bundle-plugins": {
 		Rule:        "builtin-in-bundle-plugins",
@@ -180,14 +183,6 @@ var KnownRules = map[string]RuleMeta{
 		Description: "A call site supplies an argument name that the call definition does not declare.",
 		Why:         "Unknown arguments are rejected at bind time and usually indicate a typo in the argument name.",
 		Fix:         "Correct the argument name to match a declared arg, or declare the argument under the definition's 'args'.",
-	},
-	"call-provider-not-found": {
-		Rule:        "call-provider-not-found",
-		Severity:    string(SeverityWarning),
-		Category:    "call",
-		Description: "A call definition names a provider that is not registered in the provider registry.",
-		Why:         "The definition cannot execute if its provider does not exist. This is usually a typo in the provider name.",
-		Fix:         "Use list_providers to see available providers, and correct the definition's 'provider' field.",
 	},
 	"call-definition-resolver-ref": {
 		Rule:        "call-definition-resolver-ref",

@@ -318,15 +318,18 @@ During `scafctl run solution` from a catalog artifact:
 2. **Resolve** each plugin from the local plugin cache or remote catalog, respecting version constraints.
 3. **Fail fast** with a clear error if a required plugin is not available and cannot be fetched.
 
-> **Runtime requires declaration for providers.** Solution execution (`run
-> solution`, `run resolver`, `render`) loads only the providers declared in
-> `bundle.plugins` plus the compiled-in built-ins. Referencing an external or
-> official provider that is not declared fails preparation before any fetch is
-> attempted -- there is no implicit provider auto-resolution. (Official *auth
-> handlers* referenced via the `identity` provider are still auto-resolved unless
-> `--strict` is set.) How the lock file is consulted when resolving declared
-> plugins -- exact pin, constraint range, or best-effort -- is controlled by the
-> **lock mode**; see the
+> **Runtime provider resolution.** Solution execution (`run solution`, `run
+> resolver`, `render`) loads the compiled-in built-ins, the providers declared in
+> `bundle.plugins`, and any **official** provider referenced by short name
+> (resolved implicitly from the official catalog at its default version).
+> A declared non-official provider without a `source` resolves through the
+> catalog chain (first match); official names never walk the chain.
+> Referencing a provider that is none of these fails preparation before any
+> fetch is attempted. `--strict` disables implicit official resolution for both
+> providers and auth handlers, so every plugin must be declared;
+> `package solution --strict` enforces the same rule at build time. How the lock
+> file is consulted when resolving declared plugins -- exact pin, constraint
+> range, or best-effort -- is controlled by the **lock mode**; see the
 > [Plugin Lock Modes tutorial](../tutorials/lock-modes-tutorial.md).
 
 #### Why Plugins Are Not Under a `dependencies` Section
@@ -969,7 +972,10 @@ It runs in two places:
   acquiring an artifact. It **warns** by default, or fails with `--strict`.
 
 Both commands accept `--strict` (make warnings fatal) and `--no-verify` (skip the
-completeness check).
+completeness check). On `package solution`, `--strict` also requires every
+official provider the solution references to be declared in `bundle.plugins`,
+matching `lint`, `validate solution`, and `run` under `--strict`; it applies
+even with `--no-verify`.
 
 ### Completeness Checks
 

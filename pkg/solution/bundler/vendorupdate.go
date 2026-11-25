@@ -17,7 +17,10 @@ import (
 
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
+	"github.com/oakwood-commons/scafctl/pkg/solution/providerdeps"
 )
 
 // Change status values recorded on UpdateEntry and PluginUpdateEntry.
@@ -155,7 +158,21 @@ func UpdateVendoredDependencies(ctx context.Context, sol *solution.Solution, exi
 	if err != nil {
 		return nil, fmt.Errorf("discovering dependencies: %w", err)
 	}
-	sel, err := matchUpdateFilters(discovery.CatalogRefs, sol.Bundle.Plugins, existingLock, opts.Dependencies)
+	// Plugin updates must diff against the same effective, catalog-bound
+	// dependency list packaging uses. Otherwise an implicit official provider
+	// (present in the lock but absent from bundle.plugins) looks undeclared to
+	// a full update and is pruned, breaking strict-lock execution. Only the
+	// plugin-update path needs this; the raw list still drives filter matching
+	// when plugins are not being resolved.
+	pluginDeps := sol.Bundle.Plugins
+	if opts.PluginOptions != nil {
+		effective, effErr := effectivePluginDeps(ctx, sol)
+		if effErr != nil {
+			return nil, fmt.Errorf("classifying provider dependencies: %w", effErr)
+		}
+		pluginDeps = effective
+	}
+	sel, err := matchUpdateFilters(discovery.CatalogRefs, pluginDeps, existingLock, opts.Dependencies)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +205,7 @@ func UpdateVendoredDependencies(ctx context.Context, sol *solution.Solution, exi
 	pluginEntries := []PluginUpdateEntry{}
 	var pluginMessages []string
 	if opts.PluginOptions != nil {
-		if newPlugins, pluginEntries, err = resolveAndDiffPlugins(ctx, sol.Bundle.Plugins, existingLock, sel, len(opts.Dependencies) == 0, *opts.PluginOptions); err != nil {
+		if newPlugins, pluginEntries, err = resolveAndDiffPlugins(ctx, pluginDeps, existingLock, sel, len(opts.Dependencies) == 0, *opts.PluginOptions); err != nil {
 			return nil, err
 		}
 	} else if len(opts.Dependencies) == 0 {
@@ -210,6 +227,48 @@ func UpdateVendoredDependencies(ctx context.Context, sol *solution.Solution, exi
 		}
 	}
 	return res, nil
+}
+
+// effectivePluginDeps returns the plugin dependencies a vendor update should
+// diff against: the same list packaging pins (providerdeps.BundlePlugins) --
+// declared bundle.plugins entries in order with declared official short names
+// bound to the official catalog, auth handlers unchanged, then implicit
+// official providers (referenced but not declared). Without the bindings a
+// declared official short name would resolve through the catalog chain and a
+// competing same-name artifact could replace its official pin; without the
+// implicit entries a full update would prune their pins as undeclared.
+func effectivePluginDeps(ctx context.Context, sol *solution.Solution) ([]solution.PluginDependency, error) {
+	deps, err := classifyPluginDeps(ctx, sol)
+	if err != nil {
+		return nil, err
+	}
+	return providerdeps.BundlePlugins(sol, deps), nil
+}
+
+func classifyPluginDeps(ctx context.Context, sol *solution.Solution) ([]providerdeps.Dep, error) {
+	return providerdeps.Effective(sol,
+		providerdeps.WithHostProvided(provider.IsBuiltinProvider),
+		providerdeps.WithOfficial(official.ViewFromContext(ctx)),
+	)
+}
+
+// HasPluginDependencies reports whether a vendor update of sol should resolve
+// plugins: the lock pins plugins, bundle.plugins declares any, or the solution
+// references an official provider that packaging would pin implicitly. A
+// classification error is not fatal here; UpdateVendoredDependencies reports
+// it when plugin updates run.
+func HasPluginDependencies(ctx context.Context, sol *solution.Solution, lock *LockFile) bool {
+	if lock != nil && len(lock.Plugins) > 0 {
+		return true
+	}
+	if sol == nil {
+		return false
+	}
+	if len(sol.Bundle.Plugins) > 0 {
+		return true
+	}
+	deps, _ := classifyPluginDeps(ctx, sol)
+	return len(deps) > 0
 }
 
 func formatChangeMsg(label, status, lockedVer, latestVer, unchangedSuffix string, dryRun bool) string {

@@ -255,13 +255,17 @@ type PluginSource struct {
 func (p PluginDependency) HasRegistry() bool { return p.Source != nil && p.Source.Registry != "" }
 func (p PluginDependency) HasBuilt() bool    { return p.Source != nil && p.Source.Built }
 
-// LocalName returns the solution-local identity (alias) for the plugin. Use it
-// for cache keys, allowlist checks, registration, and metrics.
+// LocalName returns the solution-local identity (alias) for the plugin. It is
+// scoped to a single solution: use it only to match the plugin against that
+// solution's own references (e.g. provider names in resolvers and actions).
+// Never use it for anything shared across solutions -- caches, allowlists,
+// pools, lock entries, or metrics; use ArtifactName (with the catalog) instead.
 func (p PluginDependency) LocalName() string { return p.Name }
 
 // ArtifactName returns the OCI artifact leaf used to fetch the plugin from its
 // registry. For a sourced plugin that is Source.Artifact; for a local plugin it
-// falls back to Name.
+// falls back to Name. Together with the catalog it is the plugin's global
+// identity: use it for caches, allowlists, pools, lock entries, and metrics.
 func (p PluginDependency) ArtifactName() string {
 	if p.Source != nil && p.Source.Artifact != "" {
 		return p.Source.Artifact

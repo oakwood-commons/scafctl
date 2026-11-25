@@ -446,10 +446,8 @@ func probeOrInvalidateSiblingAuthHandlers(
 	}
 
 	if authReg := authofficial.RegistryFromContext(ctx); authReg != nil {
-		for _, hName := range authReg.Names() {
-			if oh, ok := authReg.Get(hName); ok && oh.CatalogRef == artifactName && hName != targetHandler && !configuredSet[hName] {
-				authInfoCache.Invalidate(hName)
-			}
+		if authReg.Has(artifactName) && artifactName != targetHandler && !configuredSet[artifactName] {
+			authInfoCache.Invalidate(artifactName)
 		}
 	}
 }
