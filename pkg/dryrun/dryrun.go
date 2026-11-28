@@ -153,11 +153,16 @@ func Generate(ctx context.Context, sol *solution.Solution, opts Options) (*Repor
 
 	// Build action plan with WhatIf messages
 	if workflow != nil {
+		sensitive := sensitiveResolverSet(sol, opts.ResolverContext, opts.SensitiveResolvers)
 		graph, err := action.BuildGraph(ctx, workflow, resolverData, nil)
 		if err != nil {
-			report.Warnings = append(report.Warnings, fmt.Sprintf("action graph build failed: %v", err))
+			if len(sensitive) > 0 {
+				report.Warnings = append(report.Warnings, fmt.Sprintf("action graph build failed: %s", redact.RedactedPlaceholder))
+			} else {
+				report.Warnings = append(report.Warnings, tracker.RedactString(fmt.Sprintf("action graph build failed: %v", err)))
+			}
 		} else {
-			action.RedactGraphInputs(graph, tracker, sensitiveResolverSet(sol, opts.ResolverContext, opts.SensitiveResolvers))
+			action.RedactGraphInputs(graph, tracker, sensitive)
 			report.TotalActions = len(graph.Actions)
 			report.TotalPhases = graph.TotalPhases()
 

@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/oakwood-commons/scafctl/pkg/action"
+	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/fingerprint"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
@@ -711,4 +712,61 @@ func TestGenerate_MasksSensitiveNumericAndShortValuesInWhatIfAndVerboseInputs(t 
 	assert.Equal(t, redact.RedactedPlaceholder, act.MaterializedInputs["short"])
 	assert.Equal(t, redact.RedactedPlaceholder, act.MaterializedInputs["port"])
 	assert.Equal(t, "keep-visible", act.MaterializedInputs["public"])
+}
+
+func TestGenerate_RedactsSensitiveGraphBuildWarnings(t *testing.T) {
+	t.Parallel()
+
+	t.Run("sensitive or credential-backed resolver redacts graph build warning", func(t *testing.T) {
+		t.Parallel()
+		sol := minimalSolution("warn-sensitive")
+		sol.Spec.Resolvers = map[string]*resolver.Resolver{
+			"shortPin": {Name: "shortPin", Sensitive: true},
+		}
+		badExpr := celexp.Expression(`matches("a", "[" + _.shortPin)`)
+		sol.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{
+				"deploy": {
+					Provider: "shell",
+					ForEach: &spec.ForEachClause{
+						In: &spec.ValueRef{Expr: &badExpr},
+					},
+				},
+			},
+		}
+
+		report, err := Generate(context.Background(), sol, Options{
+			ResolverData: map[string]any{"shortPin": "xy"},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"action graph build failed: [REDACTED]"}, report.Warnings)
+	})
+
+	t.Run("tracker redacts tracked credential substring in non-sensitive warning", func(t *testing.T) {
+		t.Parallel()
+		tracker := redact.NewTracker()
+		ctx := redact.WithTracker(redact.WithSuppressGitHubActionsMasks(context.Background()), tracker)
+		tracker.Track("super-secret-token")
+
+		sol := minimalSolution("warn-tracker")
+		badExpr := celexp.Expression(`matches("a", "[" + _.publicToken)`)
+		sol.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{
+				"deploy": {
+					Provider: "shell",
+					ForEach: &spec.ForEachClause{
+						In: &spec.ValueRef{Expr: &badExpr},
+					},
+				},
+			},
+		}
+
+		report, err := Generate(ctx, sol, Options{
+			ResolverData: map[string]any{"publicToken": "super-secret-token"},
+		})
+		require.NoError(t, err)
+		require.Len(t, report.Warnings, 1)
+		assert.NotContains(t, report.Warnings[0], "super-secret-token")
+		assert.Contains(t, report.Warnings[0], redact.RedactedPlaceholder)
+	})
 }

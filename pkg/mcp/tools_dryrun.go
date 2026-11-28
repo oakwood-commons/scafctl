@@ -16,7 +16,6 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/fileprovider"
-	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
@@ -269,10 +268,7 @@ func (s *Server) handleDryRunSolution(reqCtx context.Context, request mcp.CallTo
 
 	progress.report(ctx, 2, "Building action graph and generating WhatIf report")
 
-	// Generate structured report. When graph construction emits warnings in the
-	// presence of sensitive or credential-backed resolvers, replace raw warning
-	// diagnostics with a redacted summary so short or numeric secrets cannot
-	// surface in warning text.
+	// Generate structured report.
 	verbose := request.GetBool("verbose", false)
 	report, err := dryrun.Generate(actionCtx, sol, dryrun.Options{
 		Registry:        reg,
@@ -293,14 +289,6 @@ func (s *Server) handleDryRunSolution(reqCtx context.Context, request mcp.CallTo
 			WithSuggestion("Retry dry_run_solution if the cancellation was unintentional"),
 		), nil
 	}
-	if len(report.Warnings) > 0 && len(execute.SensitiveResolverNames(sol, resolverExecCtx)) > 0 {
-		report.Warnings = []string{"action graph build failed: [REDACTED]"}
-	} else if tr := redact.FromContext(ctx); tr != nil && len(report.Warnings) > 0 {
-		for i, w := range report.Warnings {
-			report.Warnings[i] = tr.RedactString(w)
-		}
-	}
-
 	if len(targetActions) == 0 && sol.Spec.HasWorkflow() && filteredWorkflow != nil &&
 		len(sol.Spec.Workflow.Actions) > 0 && len(filteredWorkflow.Actions) == 0 {
 		explicitNames := make([]string, 0, len(sol.Spec.Workflow.Actions))
