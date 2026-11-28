@@ -76,6 +76,18 @@ func TestSearch_MultiKindDeduplicationAndIndexFallback(t *testing.T) {
 				LatestVersion: "1.4.0",
 				Description:   "Remote starter kit from index",
 			},
+			{
+				Kind:          catalog.ArtifactKindSolution,
+				Name:          "beta-head",
+				LatestVersion: "2.0.0-beta.1",
+				Description:   "Has stable 1.0.0 behind beta head",
+			},
+			{
+				Kind:          catalog.ArtifactKindSolution,
+				Name:          "alpha-only",
+				LatestVersion: "0.1.0-alpha.1",
+				Description:   "Pre-release only",
+			},
 		},
 	})
 	require.NoError(t, err)
@@ -104,6 +116,22 @@ func TestSearch_MultiKindDeduplicationAndIndexFallback(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"name":"org/solutions/remote-starter","tags":["1.2.0","1.4.0"]}`))
 		case "/v2/org/solutions/remote-starter/manifests/1.2.0", "/v2/org/solutions/remote-starter/manifests/1.4.0", "/v2/org/solutions/remote-starter/manifests/" + indexManifestDigest:
+			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+			w.Header().Set("Docker-Content-Digest", indexManifestDigest)
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(indexManifest)))
+			_, _ = w.Write([]byte(indexManifest))
+		case "/v2/org/solutions/beta-head/tags/list":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"name":"org/solutions/beta-head","tags":["1.0.0","2.0.0-beta.1"]}`))
+		case "/v2/org/solutions/beta-head/manifests/1.0.0", "/v2/org/solutions/beta-head/manifests/2.0.0-beta.1":
+			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+			w.Header().Set("Docker-Content-Digest", indexManifestDigest)
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(indexManifest)))
+			_, _ = w.Write([]byte(indexManifest))
+		case "/v2/org/solutions/alpha-only/tags/list":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"name":"org/solutions/alpha-only","tags":["0.1.0-alpha.1"]}`))
+		case "/v2/org/solutions/alpha-only/manifests/0.1.0-alpha.1":
 			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
 			w.Header().Set("Docker-Content-Digest", indexManifestDigest)
 			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(indexManifest)))
@@ -186,18 +214,70 @@ func TestSearch_MultiKindDeduplicationAndIndexFallback(t *testing.T) {
 		assert.Greater(t, byKind["auth-handler"].Score, 0.0)
 	})
 
-	t.Run("remote without index falls back to ListAcrossKinds with search pattern", func(t *testing.T) {
+	t.Run("remote without index preserves kind and metadata matches during enumeration fallback", func(t *testing.T) {
 		t.Parallel()
-		results, sErr := Search(cfgCtx, logr.Discard(), Options{
+		byName, sErr := Search(cfgCtx, logr.Discard(), Options{
 			Query:   "exec-remote",
 			Catalog: "team",
 		})
 		require.NoError(t, sErr)
-		require.Len(t, results, 1)
-		assert.Equal(t, "exec-remote", results[0].Name)
-		assert.Equal(t, "provider", results[0].Kind)
-		assert.Equal(t, "0.9.0", results[0].Version)
-		assert.Equal(t, "team", results[0].Catalog)
+		require.Len(t, byName, 1)
+		assert.Equal(t, "exec-remote", byName[0].Name)
+		assert.Equal(t, "provider", byName[0].Kind)
+		assert.Equal(t, "0.9.0", byName[0].Version)
+		assert.Equal(t, "team", byName[0].Catalog)
+
+		byKind, sErr := Search(cfgCtx, logr.Discard(), Options{
+			Query:   "provider",
+			Catalog: "team",
+		})
+		require.NoError(t, sErr)
+		require.Len(t, byKind, 1)
+		assert.Equal(t, "exec-remote", byKind[0].Name)
+
+		byMultiWord, sErr := Search(cfgCtx, logr.Discard(), Options{
+			Query:   "exec provider",
+			Catalog: "team",
+		})
+		require.NoError(t, sErr)
+		require.Len(t, byMultiWord, 1)
+		assert.Equal(t, "exec-remote", byMultiWord[0].Name)
+	})
+
+	t.Run("indexed prerelease head resolves stable fallback and enforces hard filters on kind queries", func(t *testing.T) {
+		t.Parallel()
+		stableFallback, sErr := Search(cfgCtx, logr.Discard(), Options{
+			Query:   "beta-head",
+			Catalog: config.CatalogNameOfficial,
+		})
+		require.NoError(t, sErr)
+		require.Len(t, stableFallback, 1)
+		assert.Equal(t, "1.0.0", stableFallback[0].Version)
+
+		allStable, sErr := Search(cfgCtx, logr.Discard(), Options{
+			Query:       "beta-head",
+			Catalog:     config.CatalogNameOfficial,
+			AllVersions: true,
+		})
+		require.NoError(t, sErr)
+		require.Len(t, allStable, 1)
+		assert.Equal(t, "1.0.0", allStable[0].Version)
+
+		alphaExcluded, sErr := Search(cfgCtx, logr.Discard(), Options{
+			Query:   "alpha-only",
+			Catalog: config.CatalogNameOfficial,
+		})
+		require.NoError(t, sErr)
+		assert.Empty(t, alphaExcluded)
+
+		hardFiltered, sErr := Search(cfgCtx, logr.Discard(), Options{
+			Query:        "provider",
+			Category:     "deployment",
+			Catalog:      "local",
+			LocalCatalog: localCat,
+		})
+		require.NoError(t, sErr)
+		assert.Empty(t, hardFiltered, "Category hard filter must reject kind-matched entries outside the category")
 	})
 
 	t.Run("default collapses to latest stable while AllVersions and IncludePreRelease expand", func(t *testing.T) {

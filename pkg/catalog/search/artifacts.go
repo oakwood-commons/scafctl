@@ -34,8 +34,7 @@ var allSearchKinds = []catalog.ArtifactKind{
 //     DefaultListCatalogs (or all configured OCI catalogs when opts.AllCatalogs is true).
 //
 // Remote catalogs try RemoteCatalog.FetchIndex first for fast enriched discovery
-// and fall back cleanly to ListAcrossKinds + WithSearchPattern when no index is
-// published (or when opts.AllVersions is true).
+// and fall back cleanly to ListAcrossKinds when no index is published.
 //
 // Results are deduplicated by (Kind, Name) by default, or by (Kind, Name, Version)
 // when opts.AllVersions is true -- never by Name alone so dual-kind artifacts
@@ -114,7 +113,7 @@ func searchLocalArtifacts(ctx context.Context, lgr logr.Logger, opts Options, ki
 			continue
 		}
 		entry := entryFromArtifactInfo(ctx, lgr, lc, info, catalog.LocalCatalogName)
-		score := matchMultiKindEntry(entry, opts)
+		score := matchEntry(entry, opts)
 		if score > 0 {
 			out = append(out, scoredCandidate{entry: entry, score: score})
 		}
@@ -337,7 +336,7 @@ func querySingleRemote(
 	indexed, indexErr := rc.FetchIndex(ctx)
 	if indexErr == nil {
 		if !opts.AllVersions {
-			return scoreDiscoveredIndex(indexed, kindSet, rc.Name(), opts), nil
+			return scoreDiscoveredIndex(ctx, rc, indexed, kindSet, rc.Name(), opts), nil
 		}
 		// When AllVersions is requested, expand matched index entries into their
 		// published versions via tag listing while keeping rich index metadata.
@@ -351,12 +350,7 @@ func querySingleRemote(
 		targetCat = catalog.NewKindFilterCatalog(rc, catalog.ParseConfiguredArtifactKinds(catCfg.ArtifactKinds))
 	}
 
-	listCtx := ctx
-	if opts.Query != "" {
-		listCtx = catalog.WithSearchPattern(ctx, opts.Query)
-	}
-
-	infos, listErr := catalog.ListAcrossKinds(listCtx, targetCat, kinds, "", lgr)
+	infos, listErr := catalog.ListAcrossKinds(ctx, targetCat, kinds, "", lgr)
 	if listErr != nil {
 		if catalog.IsEnumerationNotSupported(listErr) {
 			lgr.V(1).Info("remote catalog does not support repository enumeration and has no index", "catalog", rc.Name())
@@ -374,7 +368,7 @@ func querySingleRemote(
 			continue
 		}
 		entry := entryFromArtifactInfo(ctx, lgr, nil, info, rc.Name())
-		score := matchMultiKindEntry(entry, opts)
+		score := matchEntry(entry, opts)
 		if score > 0 {
 			out = append(out, scoredCandidate{entry: entry, score: score})
 		}
@@ -382,7 +376,79 @@ func querySingleRemote(
 	return out, nil
 }
 
+func isPreReleaseVersionString(ver string) bool {
+	if ver == "" {
+		return false
+	}
+	v, err := semver.NewVersion(ver)
+	return err == nil && catalog.IsPreRelease(v)
+}
+
+func resolveLatestStableFromRemote(
+	ctx context.Context,
+	rc *catalog.RemoteCatalog,
+	kind catalog.ArtifactKind,
+	name string,
+) (string, string, bool) {
+	if rc == nil {
+		return "", "", false
+	}
+	infos, err := rc.List(ctx, kind, name)
+	if err != nil || len(infos) == 0 {
+		return "", "", false
+	}
+	bestVer := ""
+	bestDesc := ""
+	for _, info := range infos {
+		if catalog.IsPreRelease(info.Reference.Version) {
+			continue
+		}
+		ver := ""
+		if info.Reference.Version != nil {
+			ver = info.Reference.Version.String()
+		} else if info.Tag != "" {
+			if isPreReleaseVersionString(info.Tag) {
+				continue
+			}
+			ver = info.Tag
+		}
+		if ver == "" {
+			continue
+		}
+		if bestVer == "" || compareVersionStrings(ver, bestVer) > 0 {
+			bestVer = ver
+			bestDesc = info.Annotations[catalog.AnnotationDescription]
+		}
+	}
+	if bestVer == "" {
+		return "", "", false
+	}
+	return bestVer, bestDesc, true
+}
+
+func buildIndexedEntry(a catalog.DiscoveredArtifact, catalogName string) SolutionEntry {
+	desc := a.Description
+	if desc == "" {
+		desc = a.DisplayName
+	}
+	return SolutionEntry{
+		Name:        a.Name,
+		Kind:        string(a.Kind),
+		Version:     a.LatestVersion,
+		Description: desc,
+		DisplayName: a.DisplayName,
+		Category:    a.Category,
+		Tags:        a.Tags,
+		Parameters:  a.Parameters,
+		Providers:   a.Providers,
+		Maintainers: a.Maintainers,
+		Catalog:     catalogName,
+	}
+}
+
 func scoreDiscoveredIndex(
+	ctx context.Context,
+	rc *catalog.RemoteCatalog,
 	artifacts []catalog.DiscoveredArtifact,
 	kindSet map[catalog.ArtifactKind]bool,
 	catalogName string,
@@ -393,32 +459,22 @@ func scoreDiscoveredIndex(
 		if len(kindSet) > 0 && !kindSet[a.Kind] {
 			continue
 		}
-		if !opts.IncludePreRelease && a.LatestVersion != "" {
-			if v, err := semver.NewVersion(a.LatestVersion); err == nil && catalog.IsPreRelease(v) {
+		entry := buildIndexedEntry(a, catalogName)
+		score := matchEntry(entry, opts)
+		if score <= 0 {
+			continue
+		}
+		if !opts.IncludePreRelease && isPreReleaseVersionString(entry.Version) {
+			stableVer, stableDesc, ok := resolveLatestStableFromRemote(ctx, rc, a.Kind, a.Name)
+			if !ok {
 				continue
 			}
+			entry.Version = stableVer
+			if entry.Description == "" && stableDesc != "" {
+				entry.Description = stableDesc
+			}
 		}
-		desc := a.Description
-		if desc == "" {
-			desc = a.DisplayName
-		}
-		entry := SolutionEntry{
-			Name:        a.Name,
-			Kind:        string(a.Kind),
-			Version:     a.LatestVersion,
-			Description: desc,
-			DisplayName: a.DisplayName,
-			Category:    a.Category,
-			Tags:        a.Tags,
-			Parameters:  a.Parameters,
-			Providers:   a.Providers,
-			Maintainers: a.Maintainers,
-			Catalog:     catalogName,
-		}
-		score := matchMultiKindEntry(entry, opts)
-		if score > 0 {
-			out = append(out, scoredCandidate{entry: entry, score: score})
-		}
+		out = append(out, scoredCandidate{entry: entry, score: score})
 	}
 	return out
 }
@@ -431,7 +487,16 @@ func expandIndexAllVersions(
 	kindSet map[catalog.ArtifactKind]bool,
 	opts Options,
 ) []scoredCandidate {
-	matched := scoreDiscoveredIndex(artifacts, kindSet, rc.Name(), opts)
+	var matched []scoredCandidate
+	for _, a := range artifacts {
+		if len(kindSet) > 0 && !kindSet[a.Kind] {
+			continue
+		}
+		entry := buildIndexedEntry(a, rc.Name())
+		if score := matchEntry(entry, opts); score > 0 {
+			matched = append(matched, scoredCandidate{entry: entry, score: score})
+		}
+	}
 	if len(matched) == 0 {
 		return nil
 	}
@@ -441,7 +506,9 @@ func expandIndexAllVersions(
 		infos, err := rc.List(ctx, catalog.ArtifactKind(m.entry.Kind), m.entry.Name)
 		if err != nil || len(infos) == 0 {
 			lgr.V(1).Info("falling back to single indexed version", "kind", m.entry.Kind, "name", m.entry.Name, "error", err)
-			out = append(out, m)
+			if opts.IncludePreRelease || !isPreReleaseVersionString(m.entry.Version) {
+				out = append(out, m)
+			}
 			continue
 		}
 		for _, info := range infos {
@@ -452,6 +519,9 @@ func expandIndexAllVersions(
 			if info.Reference.Version != nil {
 				ver = info.Reference.Version.String()
 			} else if info.Tag != "" {
+				if !opts.IncludePreRelease && isPreReleaseVersionString(info.Tag) {
+					continue
+				}
 				ver = info.Tag
 			}
 			cloned := m.entry
@@ -463,18 +533,6 @@ func expandIndexAllVersions(
 		}
 	}
 	return out
-}
-
-func matchMultiKindEntry(entry SolutionEntry, opts Options) float64 {
-	score := matchEntry(entry, opts)
-	if score > 0 || opts.Query == "" {
-		return score
-	}
-	// Also allow matching on the artifact kind string (e.g., searching "provider" or "auth-handler").
-	if entry.Kind != "" && strings.Contains(strings.ToLower(entry.Kind), strings.ToLower(opts.Query)) {
-		return scoreMultiWord
-	}
-	return 0
 }
 
 func deduplicateMultiKind(candidates []scoredCandidate, allVersions bool) []Result {

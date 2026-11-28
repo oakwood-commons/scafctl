@@ -349,6 +349,7 @@ func scoreQuery(entry SolutionEntry, query string) float64 {
 	descLower := strings.ToLower(entry.Description)
 	displayLower := strings.ToLower(entry.DisplayName)
 	catLower := strings.ToLower(entry.Category)
+	kindLower := strings.ToLower(entry.Kind)
 
 	if nameLower == query {
 		score = max(score, scoreExactName)
@@ -391,11 +392,15 @@ func scoreQuery(entry SolutionEntry, query string) float64 {
 		}
 	}
 
+	if score == 0 && kindLower != "" && strings.Contains(kindLower, query) {
+		score = scoreMultiWord
+	}
+
 	// Multi-word: check if all words appear somewhere.
 	words := strings.Fields(query)
 	if len(words) > 1 && score == 0 {
 		searchable := strings.Join([]string{
-			nameLower, descLower, displayLower, catLower,
+			nameLower, descLower, displayLower, catLower, kindLower,
 			strings.Join(entry.Tags, " "),
 			strings.Join(entry.Providers, " "),
 		}, " ")
