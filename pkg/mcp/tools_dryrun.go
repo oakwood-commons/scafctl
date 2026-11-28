@@ -5,10 +5,13 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"sort"
 
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/dryrun"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
@@ -21,7 +24,7 @@ import (
 // registerDryRunTools registers dry-run related MCP tools.
 func (s *Server) registerDryRunTools() {
 	dryRunTool := mcp.NewTool("dry_run_solution",
-		mcp.WithDescription("Perform a WhatIf dry-run of a solution: resolves all resolvers normally (they are side-effect-free), then builds the action graph and generates provider-specific WhatIf messages describing what each action WOULD do with the real resolver data. Returns the structured WhatIf report with action plan, phases, and any warnings."),
+		mcp.WithDescription("Perform a WhatIf dry-run of a solution: resolves required resolvers normally (they are side-effect-free), then builds the action graph and generates provider-specific WhatIf messages describing what each action WOULD do with the real resolver data. Returns the structured WhatIf report with action plan, phases, and any warnings."),
 		mcp.WithTitleAnnotation("Dry-Run Solution"),
 		mcp.WithToolIcons(toolIcons["dryrun"]),
 		mcp.WithReadOnlyHintAnnotation(false),
@@ -35,6 +38,10 @@ func (s *Server) registerDryRunTools() {
 		),
 		mcp.WithObject("params",
 			mcp.Description("Input parameters as key-value pairs for parameter-type resolvers"),
+		),
+		mcp.WithArray("actions",
+			mcp.WithStringItems(),
+			mcp.Description("Specific action names (or aliases) to dry-run (default: all non-explicit actions in workflow.actions). Transitive dependencies of named actions and finally actions are automatically included."),
 		),
 		mcp.WithObject("resolver_overrides",
 			mcp.Description("Override specific resolver values instead of using the real resolved output. Keys are resolver names, values are the override values. Useful for testing action behavior with specific resolver outputs. Example: {\"api_url\": \"https://staging.example.com\", \"config\": {\"env\": \"test\"}}"),
@@ -57,7 +64,7 @@ func (s *Server) registerDryRunTools() {
 }
 
 // handleDryRunSolution performs a full dry-run of a solution using the shared dryrun package.
-func (s *Server) handleDryRunSolution(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (s *Server) handleDryRunSolution(reqCtx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	path, err := request.RequireString("path")
 	if err != nil {
 		return newStructuredError(ErrCodeInvalidInput, err.Error(),
@@ -67,15 +74,16 @@ func (s *Server) handleDryRunSolution(_ context.Context, request mcp.CallToolReq
 	}
 
 	cwd := request.GetString("cwd", "")
-	ctx, err := s.contextWithCwd(cwd)
+	ctx, cancel, err := s.requestContextWithCwd(reqCtx, cwd)
 	if err != nil {
 		return newStructuredError(ErrCodeInvalidInput, err.Error(),
 			WithField("cwd"),
 			WithSuggestion("Provide a valid existing directory path"),
 		), nil
 	}
+	defer cancel()
 
-	// Parse conflict strategy and backup options
+	// Parse conflict strategy and backup options.
 	onConflict := request.GetString("on_conflict", "")
 	if onConflict != "" {
 		if !fileprovider.ConflictStrategy(onConflict).IsValid() {
@@ -90,7 +98,7 @@ func (s *Server) handleDryRunSolution(_ context.Context, request mcp.CallToolReq
 		ctx = provider.WithBackup(ctx, true)
 	}
 
-	// Parse params
+	// Parse params, resolver overrides, and optional target actions.
 	var params map[string]any
 	var resolverOverrides map[string]any
 	args := request.GetArguments()
@@ -114,19 +122,27 @@ func (s *Server) handleDryRunSolution(_ context.Context, request mcp.CallToolReq
 			), nil
 		}
 	}
+	targetActions, actionArgErr := parseActionTargets(args)
+	if actionArgErr != nil {
+		return actionArgErr, nil
+	}
 
-	// Capture caller's CWD before preparation may os.Chdir to a bundle temp dir
+	// Capture caller's CWD before preparation may os.Chdir to a bundle temp dir.
 	originalCwd, err := provider.GetWorkingDirectory(ctx)
 	if err != nil {
 		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("failed to get working directory: %v", err),
-			WithSuggestion("This is an internal error — please report it"),
+			WithSuggestion("This is an internal error -- please report it"),
 		), nil
 	}
 
-	// Load solution
+	// Load solution.
 	prepResult, err := s.prepareSolution(ctx, path)
 	if err != nil {
-		return newStructuredError(ErrCodeLoadFailed, fmt.Sprintf("loading solution: %v", err),
+		msg := fmt.Sprintf("loading solution: %v", err)
+		if authRes, ok := s.authRequiredToolError(msg, err, ""); ok {
+			return authRes, nil
+		}
+		return newStructuredError(ErrCodeLoadFailed, msg,
 			WithField("path"),
 			WithSuggestion("Check the file exists and contains valid solution YAML"),
 			WithRelatedTools("lint_solution", "inspect_solution"),
@@ -162,17 +178,41 @@ func (s *Server) handleDryRunSolution(_ context.Context, request mcp.CallToolReq
 		reg, err = builtin.DefaultRegistry(s.ctx)
 		if err != nil {
 			return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("failed to create provider registry: %v", err),
-				WithSuggestion("This is an internal error — please report it"),
+				WithSuggestion("This is an internal error -- please report it"),
 			), nil
 		}
 	}
 
-	// Send progress notifications during dry-run
+	// Validate and filter workflow actions before resolver execution so invalid
+	// targets fail fast, bare invocations exclude opt-in explicit actions, and
+	// targeted runs scope resolver execution to the selected action subgraph.
+	if len(targetActions) > 0 && !sol.Spec.HasWorkflow() {
+		return newStructuredError(ErrCodeInvalidInput, "solution has no workflow actions defined",
+			WithField("actions"),
+			WithSuggestion("Remove 'actions' or add spec.workflow.actions to the solution"),
+			WithRelatedTools("inspect_solution", "preview_resolvers"),
+		), nil
+	}
+
+	var filteredWorkflow *action.Workflow
+	if sol.Spec.HasWorkflow() {
+		var filterErr error
+		filteredWorkflow, filterErr = action.FilterWorkflowActions(sol.Spec.Workflow, targetActions)
+		if filterErr != nil {
+			return newStructuredError(ErrCodeInvalidInput, filterErr.Error(),
+				WithField("actions"),
+				WithSuggestion("Use inspect_solution to list valid workflow action names"),
+				WithRelatedTools("inspect_solution", "get_solution_usage"),
+			), nil
+		}
+	}
+
+	// Send progress notifications during dry-run.
 	progress := newProgressReporter(s, request)
 	progress.setTotal(3)
 	progress.report(ctx, 1, "Loaded solution, executing resolvers")
 
-	// Execute resolvers normally — resolver providers are side-effect-free,
+	// Execute resolvers normally -- resolver providers are side-effect-free,
 	// so we get real data for WhatIf message generation.
 	var (
 		resolverData    map[string]any
@@ -180,17 +220,43 @@ func (s *Server) handleDryRunSolution(_ context.Context, request mcp.CallToolReq
 	)
 	if sol.Spec.HasResolvers() {
 		cfg := execute.ResolverExecutionConfigFromContext(ctx)
+		if len(targetActions) > 0 && filteredWorkflow != nil {
+			var lookup resolver.DescriptorLookup
+			if reg != nil {
+				lookup = reg.DescriptorLookup()
+			}
+			skipOpt := execute.WithSkipValidationDeps(cfg.SkipValidation || cfg.SkipTransform)
+			cfg.Resolvers = execute.ResolversForWorkflow(sol, filteredWorkflow, nil, lookup, skipOpt)
+		}
 
 		result, err := execute.Resolvers(ctx, sol, params, reg, cfg)
 		if err != nil {
-			resolverData = make(map[string]any)
-		} else {
+			if ctx.Err() == nil {
+				var resExecErr *execute.ResolverExecutionError
+				if errors.As(err, &resExecErr) && resExecErr.PartialResult != nil {
+					resolverData = resExecErr.PartialResult.Data
+					resolverExecCtx = resExecErr.PartialResult.Context
+				} else if result != nil {
+					resolverData = result.Data
+					resolverExecCtx = result.Context
+				}
+				if resolverData == nil {
+					resolverData = make(map[string]any)
+				}
+			}
+		} else if result != nil {
 			resolverData = result.Data
 			resolverExecCtx = result.Context
 		}
 	}
 
-	// Apply resolver overrides — these take precedence over real resolved values
+	if ctx.Err() != nil {
+		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("dry-run canceled: %v", ctx.Err()),
+			WithSuggestion("Retry dry_run_solution if the cancellation was unintentional"),
+		), nil
+	}
+
+	// Apply resolver overrides -- these take precedence over real resolved values.
 	if len(resolverOverrides) > 0 {
 		if resolverData == nil {
 			resolverData = make(map[string]any)
@@ -202,19 +268,44 @@ func (s *Server) handleDryRunSolution(_ context.Context, request mcp.CallToolReq
 
 	progress.report(ctx, 2, "Building action graph and generating WhatIf report")
 
-	// Generate structured report
+	// Generate structured report.
 	verbose := request.GetBool("verbose", false)
 	report, err := dryrun.Generate(actionCtx, sol, dryrun.Options{
 		Registry:        reg,
 		ResolverData:    resolverData,
 		ResolverContext: resolverExecCtx,
 		Verbose:         verbose,
+		Workflow:        filteredWorkflow,
+		Cwd:             originalCwd,
 	})
 	if err != nil {
 		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("dry-run failed: %v", err),
 			WithSuggestion("Check the solution configuration and try lint_solution first"),
 			WithRelatedTools("lint_solution", "inspect_solution"),
 		), nil
+	}
+	if ctx.Err() != nil {
+		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("dry-run canceled: %v", ctx.Err()),
+			WithSuggestion("Retry dry_run_solution if the cancellation was unintentional"),
+		), nil
+	}
+	if len(targetActions) == 0 && sol.Spec.HasWorkflow() && filteredWorkflow != nil &&
+		len(sol.Spec.Workflow.Actions) > 0 && len(filteredWorkflow.Actions) == 0 {
+		explicitNames := make([]string, 0, len(sol.Spec.Workflow.Actions))
+		for name, act := range sol.Spec.Workflow.Actions {
+			if act != nil && act.Explicit {
+				explicitNames = append(explicitNames, name)
+			}
+		}
+		sort.Strings(explicitNames)
+		example := "<name>"
+		if len(explicitNames) > 0 {
+			example = explicitNames[0]
+		}
+		report.Warnings = append(report.Warnings, fmt.Sprintf(
+			"all workflow actions are opt-in (explicit: true: %v); pass actions: [%q] to dry-run specific explicit actions",
+			explicitNames, example,
+		))
 	}
 
 	progress.report(ctx, 3, "Dry-run complete")
