@@ -6,11 +6,13 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/go-logr/logr"
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
+	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	mcpserver "github.com/oakwood-commons/scafctl/pkg/mcp"
@@ -128,8 +130,31 @@ func runServe(ctx context.Context, opts *ServeOptions) error {
 		return fmt.Errorf("initializing provider registry: %w", err)
 	}
 
-	// Build the plugin pool for on-demand official provider auto-resolution.
-	pluginPool, poolCtx := buildMCPPluginPool(ctx, cfg, reg, lgr)
+	// Ensure official auth handler catalog is available for cold-start discovery
+	// unless explicitly disabled in config (preserves any embedder-supplied catalog).
+	if (cfg == nil || !cfg.Settings.DisableOfficialAuthHandlers) && authofficial.RegistryFromContext(ctx) == nil {
+		ctx = authofficial.WithRegistry(ctx, authofficial.NewRegistry())
+	}
+
+	// Build the plugin pool for on-demand official provider auto-resolution,
+	// wiring lazy closures over srv so HostService callbacks observe reloaded
+	// config and session-level auth_set_profile overrides without restarting.
+	var srvRef atomic.Pointer[mcpserver.Server]
+	hostCfgFn := func() *config.Config {
+		if s := srvRef.Load(); s != nil {
+			return s.ResolveConfig()
+		}
+		return cfg
+	}
+	profileOverrideFn := func() string {
+		if s := srvRef.Load(); s != nil {
+			return s.ActiveProfileOverride()
+		}
+		return ""
+	}
+	unbindLiveAuth := plugin.BindAuthRegistryLiveHost(authReg, ctx, hostCfgFn, profileOverrideFn)
+	defer unbindLiveAuth()
+	pluginPool, poolCtx := buildMCPPluginPoolWithDynamicHost(ctx, cfg, reg, lgr, hostCfgFn, profileOverrideFn)
 	defer pluginPool.Shutdown()
 	ctx = poolCtx
 
@@ -168,6 +193,8 @@ func runServe(ctx context.Context, opts *ServeOptions) error {
 	if err != nil {
 		return fmt.Errorf("creating MCP server: %w", err)
 	}
+	srvRef.Store(srv)
+	defer srv.Close()
 
 	// --info: print capabilities and exit
 	if opts.Info {
@@ -207,11 +234,25 @@ func runServe(ctx context.Context, opts *ServeOptions) error {
 // and plugin pool for the MCP server. The returned context has the official
 // registry injected. Pool defaults (5m idle timeout, 50 max plugins) are used.
 func buildMCPPluginPool(ctx context.Context, cfg *config.Config, reg *provider.Registry, lgr *logr.Logger) (*plugin.Pool, context.Context) {
+	return buildMCPPluginPoolWithDynamicHost(ctx, cfg, reg, lgr, nil, nil)
+}
+
+func buildMCPPluginPoolWithDynamicHost(
+	ctx context.Context,
+	cfg *config.Config,
+	reg *provider.Registry,
+	lgr *logr.Logger,
+	hostCfgFn func() *config.Config,
+	profileOverrideFn func() string,
+) (*plugin.Pool, context.Context) {
 	// Build official provider registry for auto-resolution
 	var officialReg *official.Registry
 	if cfg == nil || !cfg.Settings.DisableOfficialProviders {
-		officialReg = official.NewRegistry()
-		ctx = official.WithRegistry(ctx, officialReg)
+		officialReg = official.RegistryFromContext(ctx)
+		if officialReg == nil {
+			officialReg = official.NewRegistry()
+			ctx = official.WithRegistry(ctx, officialReg)
+		}
 	} else {
 		lgr.V(1).Info("official provider auto-resolution disabled by settings")
 	}
@@ -247,7 +288,7 @@ func buildMCPPluginPool(ctx context.Context, cfg *config.Config, reg *provider.R
 		prepare.HostStaticProviderConfig(settings.BinaryNameFromContext(ctx), prepare.EntrypointMCP),
 	))
 	// Wire auth host dependencies so plugins can use host auth
-	if authOpts := plugin.AuthClientOptsFromContext(ctx); len(authOpts) > 0 {
+	if authOpts := plugin.AuthClientOptsWithDynamicConfig(ctx, hostCfgFn, profileOverrideFn); len(authOpts) > 0 {
 		poolOpts = append(poolOpts, plugin.WithClientOptions(authOpts...))
 	}
 	// Wire gRPC max message size from config

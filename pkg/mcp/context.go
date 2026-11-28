@@ -148,11 +148,58 @@ func NewContext(opts ...ContextOption) context.Context {
 	return ctx
 }
 
-// contextWithCwd returns the server context with a fresh per-call redaction
-// tracker and optional working directory override so tool invocations never
-// share a process-global tracker across MCP requests.
+// requestContext prepares a per-invocation context that combines cancellation
+// and the earliest deadline from ctx and s.ctx while preserving caller and
+// middleware values on ctx and falling back to s.ctx for server-injected
+// dependencies. Callers must invoke the returned CancelFunc when the tool call
+// ends to release cancellation-forwarding hooks on s.ctx.
+func (s *Server) requestContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	hasCallerConfig := config.FromContext(ctx) != nil
+	hasCallerProfile := auth.ProfileFromContext(ctx) != "" || auth.IsProfileResolved(ctx)
+
+	out, cancel := fallbackContext(ctx, s.ctx)
+	if !hasCallerConfig {
+		if s.cfgReloader != nil {
+			if cfg := s.cfgReloader.Config(); cfg != nil {
+				out = config.WithConfig(out, cfg)
+			}
+		} else if s.config != nil {
+			out = config.WithConfig(out, s.config)
+		}
+	}
+	if !hasCallerProfile {
+		if p := s.ActiveProfileOverride(); p != "" {
+			out = auth.WithProfile(out, p)
+			out = auth.WithProfileResolved(out)
+		}
+	}
+	return redact.WithTracker(out, redact.NewTracker()), cancel
+}
+
+// contextWithCwd returns the server context with reloaded config, active
+// session profile override, a fresh per-call redaction tracker, and optional
+// working directory override while preserving cancellation and deadlines from
+// WithServerContext.
 func (s *Server) contextWithCwd(cwd string) (context.Context, error) {
-	baseCtx := redact.WithTracker(s.ctx, redact.NewTracker())
+	base := s.ctx
+	if base == nil {
+		base = context.Background()
+	}
+	baseCtx := redact.WithTracker(base, redact.NewTracker())
+	if s.cfgReloader != nil {
+		if cfg := s.cfgReloader.Config(); cfg != nil {
+			baseCtx = config.WithConfig(baseCtx, cfg)
+		}
+	} else if s.config != nil {
+		baseCtx = config.WithConfig(baseCtx, s.config)
+	}
+	if p := s.ActiveProfileOverride(); p != "" {
+		baseCtx = auth.WithProfile(baseCtx, p)
+		baseCtx = auth.WithProfileResolved(baseCtx)
+	}
 	if cwd == "" {
 		return baseCtx, nil
 	}
@@ -161,6 +208,22 @@ func (s *Server) contextWithCwd(cwd string) (context.Context, error) {
 		return nil, err
 	}
 	return provider.WithWorkingDirectory(baseCtx, absCwd), nil
+}
+
+// requestContextWithCwd combines requestContext(ctx) with optional working
+// directory validation and injection. When directory validation fails, any
+// cancellation hooks are released before returning the error.
+func (s *Server) requestContextWithCwd(ctx context.Context, cwd string) (context.Context, context.CancelFunc, error) {
+	baseCtx, cancel := s.requestContext(ctx)
+	if cwd == "" {
+		return baseCtx, cancel, nil
+	}
+	absCwd, err := provider.ValidateDirectory(cwd)
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	return provider.WithWorkingDirectory(baseCtx, absCwd), cancel, nil
 }
 
 // withSolutionDir anchors path resolution to the solution file's directory so

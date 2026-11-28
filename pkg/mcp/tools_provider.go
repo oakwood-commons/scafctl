@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -15,7 +16,6 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	provdetail "github.com/oakwood-commons/scafctl/pkg/provider/detail"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
-	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 )
@@ -60,9 +60,11 @@ func (s *Server) providerSource(name string) string {
 
 // registerProviderTools registers all provider-related MCP tools.
 func (s *Server) registerProviderTools() {
+	capEnum := append(slices.Clone(providerCapabilityEnumValues), "state", "kubeconfig")
+
 	// list_providers
 	listProvidersTool := mcp.NewTool("list_providers",
-		mcp.WithDescription("List all available solution providers (e.g. http, static, file, cel, exec, directory). Solution providers are the building blocks of solutions -- they fetch data, transform values, validate inputs, and execute actions. Returns name, displayName, description, source, capabilities, category, and version for each provider. The 'source' field indicates whether a provider is 'builtin' or 'official' (auto-fetched from catalog). Official providers may have empty capabilities and category fields. To get full input/output schemas, examples, and CLI usage for a specific provider, call get_provider_schema with the provider name."),
+		mcp.WithDescription("List all available solution providers (e.g. http, static, file, cel, exec, directory, github). Solution providers are the building blocks of solutions -- they fetch data, transform values, validate inputs, and execute actions. Returns name, displayName, description, source, capabilities, authHandler, category, and version for each provider. The 'source' field indicates whether a provider is 'builtin' or 'official' (auto-fetched from catalog). Unloaded official providers include catalog capabilities and authHandler metadata (enriched from local descriptor cache when available), while category may be empty until cached or loaded. To get full input/output schemas, examples, and CLI usage for a specific provider, call get_provider_schema with the provider name."),
 		mcp.WithTitleAnnotation("List Providers"),
 		mcp.WithToolIcons(toolIcons["provider"]),
 		mcp.WithReadOnlyHintAnnotation(true),
@@ -70,8 +72,8 @@ func (s *Server) registerProviderTools() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithString("capability",
-			mcp.Description("Filter by capability: from, transform, validation, authentication, action"),
-			enumOpt(providerCapabilityEnumValues...),
+			mcp.Description("Filter by capability: from, transform, validation, authentication, action, state, kubeconfig"),
+			enumOpt(capEnum...),
 		),
 		mcp.WithString("category",
 			mcp.Description("Filter by category"),
@@ -81,7 +83,7 @@ func (s *Server) registerProviderTools() {
 
 	// get_provider_schema
 	getProviderSchemaTool := mcp.NewTool("get_provider_schema",
-		mcp.WithDescription("Get comprehensive information about a provider: input schema (properties with types, required/optional, defaults, validation), output schemas per capability, per-operation metadata and write classification, YAML usage examples, CLI usage examples, capabilities, and version info. Pass the optional 'operation' parameter to inspect a single operation's description, capabilities, write status, input/output schemas, and examples. Works for both builtin providers and official plugin providers (directory, env, exec, git, github, hcl, identity, metadata, secret, sleep) -- plugin providers are auto-resolved from the catalog on first request and their schemas are cached locally for offline access. ALWAYS call this before writing action or resolver YAML to verify exact field names, types, and which fields are required."),
+		mcp.WithDescription("Get comprehensive information about a provider: input schema (properties with types, required/optional, defaults, validation), output schemas per capability, per-operation metadata and write classification, YAML usage examples, CLI usage examples, capabilities, and version info. Pass the optional 'operation' parameter to inspect a single operation's description, capabilities, write status, input/output schemas, and examples. Works for both builtin providers and official plugin providers (directory, env, exec, git, github, hcl, identity, kubeconfig, metadata, secret, sleep) -- plugin providers are auto-resolved from the catalog on first request and their schemas are cached locally for offline access. ALWAYS call this before writing action or resolver YAML to verify exact field names, types, and which fields are required."),
 		mcp.WithTitleAnnotation("Get Provider Schema"),
 		mcp.WithToolIcons(toolIcons["provider"]),
 		mcp.WithReadOnlyHintAnnotation(true),
@@ -112,8 +114,8 @@ func (s *Server) registerProviderTools() {
 			mcp.Description("Provider name (e.g., http, static, file, cel, exec)"),
 		),
 		mcp.WithString("capability",
-			mcp.Description("Optional capability to filter output schema (from, transform, validation, authentication, action). Omit for all capabilities."),
-			enumOpt(providerCapabilityEnumValues...),
+			mcp.Description("Optional capability to filter output schema (from, transform, validation, authentication, action, state, kubeconfig). Omit for all capabilities."),
+			enumOpt(capEnum...),
 		),
 	)
 	s.addTool(getProviderOutputShapeTool, s.handleGetProviderOutputShape)
@@ -143,7 +145,7 @@ func (s *Server) registerProviderTools() {
 		),
 		mcp.WithString("capability",
 			mcp.Description("Capability to execute. Defaults to the provider's first declared capability."),
-			enumOpt(providerCapabilityEnumValues...),
+			enumOpt(capEnum...),
 		),
 		mcp.WithBoolean("dry_run",
 			mcp.Description("Preview what would happen without executing. Defaults to false."),
@@ -175,9 +177,22 @@ type providerItem struct {
 	Source       string   `json:"source"`
 	Category     string   `json:"category,omitempty"`
 	Capabilities []string `json:"capabilities"`
+	AuthHandler  string   `json:"authHandler,omitempty"`
 	Version      string   `json:"version,omitempty"`
 	Deprecated   bool     `json:"deprecated,omitempty"`
 	Beta         bool     `json:"beta,omitempty"`
+}
+
+func (s *Server) providerAuthHandler(name string) string {
+	if s == nil || s.ctx == nil {
+		return ""
+	}
+	if officialReg := official.RegistryFromContext(s.ctx); officialReg != nil {
+		if op, found := officialReg.Get(name); found {
+			return op.AuthHandler
+		}
+	}
+	return ""
 }
 
 // handleListProviders lists available providers with optional filtering.
@@ -201,9 +216,14 @@ func (s *Server) handleListProviders(_ context.Context, request mcp.CallToolRequ
 		providers = s.registry.ListProviders()
 	}
 
+	emitted := make(map[string]struct{}, len(providers))
 	items := make([]providerItem, 0, len(providers))
 	for _, p := range providers {
 		d := p.Descriptor()
+		emitted[d.Name] = struct{}{}
+		if category != "" && d.Category != category {
+			continue
+		}
 		caps := make([]string, 0, len(d.Capabilities))
 		for _, c := range d.Capabilities {
 			caps = append(caps, string(c))
@@ -212,9 +232,10 @@ func (s *Server) handleListProviders(_ context.Context, request mcp.CallToolRequ
 			Name:         d.Name,
 			DisplayName:  d.DisplayName,
 			Description:  d.Description,
-			Source:       "builtin",
+			Source:       s.providerSource(d.Name),
 			Category:     d.Category,
 			Capabilities: caps,
+			AuthHandler:  s.providerAuthHandler(d.Name),
 			Deprecated:   d.IsDeprecated,
 			Beta:         d.Beta,
 		}
@@ -224,19 +245,57 @@ func (s *Server) handleListProviders(_ context.Context, request mcp.CallToolRequ
 		items = append(items, item)
 	}
 
-	// Include official plugin providers only when no filters are active
-	// (official providers don't expose capability/category metadata).
-	if capability == "" && category == "" {
-		for _, oi := range official.ListItems(s.ctx) {
-			items = append(items, providerItem{
-				Name:         oi.Name,
-				DisplayName:  oi.DisplayName,
-				Description:  oi.Description,
-				Source:       oi.Source,
-				Capabilities: oi.Capabilities,
-				Version:      oi.Version,
-			})
+	// Include unloaded official plugin providers, deduplicating any provider
+	// already registered in s.registry and enriching metadata from the local
+	// descriptor cache before applying capability/category filters.
+	for _, oi := range official.ListItems(s.ctx) {
+		if _, seen := emitted[oi.Name]; seen || s.registry.Has(oi.Name) {
+			continue
 		}
+		item := providerItem{
+			Name:         oi.Name,
+			DisplayName:  oi.DisplayName,
+			Description:  oi.Description,
+			Source:       oi.Source,
+			Capabilities: oi.Capabilities,
+			AuthHandler:  oi.AuthHandler,
+			Version:      oi.Version,
+		}
+		if item.Capabilities == nil {
+			item.Capabilities = []string{}
+		}
+		if s.descriptorCache != nil {
+			if cached := s.descriptorCache.Get(oi.Name); cached != nil {
+				if len(cached.Capabilities) > 0 {
+					caps := make([]string, 0, len(cached.Capabilities))
+					for _, c := range cached.Capabilities {
+						caps = append(caps, string(c))
+					}
+					item.Capabilities = caps
+				}
+				if cached.DisplayName != "" {
+					item.DisplayName = cached.DisplayName
+				}
+				if cached.Description != "" {
+					item.Description = cached.Description
+				}
+				if cached.Category != "" {
+					item.Category = cached.Category
+				}
+				if cached.Version != nil {
+					item.Version = cached.Version.String()
+				}
+				item.Deprecated = cached.IsDeprecated
+				item.Beta = cached.Beta
+			}
+		}
+		if capability != "" && !slices.Contains(item.Capabilities, capability) {
+			continue
+		}
+		if category != "" && item.Category != category {
+			continue
+		}
+		items = append(items, item)
 	}
 
 	result, err := mcp.NewToolResultJSON(map[string]any{"providers": items})
@@ -291,6 +350,9 @@ func (s *Server) handleGetProviderSchema(ctx context.Context, request mcp.CallTo
 				}
 				detail := provdetail.BuildProviderDetail(*cached)
 				detail["source"] = "cached"
+				if ah := s.providerAuthHandler(name); ah != "" {
+					detail["authHandler"] = ah
+				}
 				return mcp.NewToolResultJSON(detail)
 			}
 		}
@@ -309,7 +371,7 @@ func (s *Server) handleGetProviderSchema(ctx context.Context, request mcp.CallTo
 				detail := official.Detail(op)
 				detail["schemaAvailable"] = false
 				detail["hint"] = fmt.Sprintf(
-					"Full schema, examples, and capabilities are unavailable. "+
+					"Full input/output schemas and examples are unavailable. "+
 						"The plugin could not be auto-fetched (check network/catalog config). "+
 						"Run '%s plugins install %s' to fetch it manually.",
 					s.name, op.CatalogRef,
@@ -346,6 +408,9 @@ func (s *Server) handleGetProviderSchema(ctx context.Context, request mcp.CallTo
 	// - version, capabilities, category, tags, links, maintainers
 	detail := provdetail.BuildProviderDetail(*desc)
 	detail["source"] = source
+	if ah := s.providerAuthHandler(name); ah != "" {
+		detail["authHandler"] = ah
+	}
 
 	return mcp.NewToolResultJSON(detail)
 }
@@ -476,10 +541,8 @@ func (s *Server) handleGetProviderOutputShape(ctx context.Context, request mcp.C
 
 // handleRunProvider executes a provider directly and returns structured output.
 func (s *Server) handleRunProvider(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	if s.ctx != nil {
-		ctx = mergeContext(ctx, s.ctx)
-	}
-	ctx = redact.WithTracker(ctx, redact.NewTracker())
+	ctx, cancel := s.requestContext(ctx)
+	defer cancel()
 	name, err := request.RequireString("provider")
 	if err != nil {
 		return newStructuredError(ErrCodeInvalidInput, err.Error(),
@@ -572,6 +635,9 @@ func (s *Server) handleRunProvider(ctx context.Context, request mcp.CallToolRequ
 		DryRun:     dryRun,
 	})
 	if err != nil {
+		if authRes, ok := s.authRequiredToolError(err.Error(), err, name); ok {
+			return authRes, nil
+		}
 		return newStructuredError(ErrCodeExecFailed, err.Error(),
 			WithSuggestion("Check inputs with get_provider_schema and retry"),
 			WithRelatedTools("get_provider_schema"),

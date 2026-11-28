@@ -9,6 +9,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
+	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/stretchr/testify/assert"
@@ -123,6 +124,52 @@ func TestContextualToolFilter(t *testing.T) {
 		filter := contextualToolFilter(srv)
 		filtered := filter(context.Background(), []mcp.Tool{})
 		assert.Empty(t, filtered)
+	})
+
+	t.Run("cold-start official auth catalog keeps auth tools visible", func(t *testing.T) {
+		ctx := authofficial.WithRegistry(context.Background(), authofficial.NewRegistry())
+		srv := &Server{
+			ctx:      ctx,
+			authReg:  auth.NewRegistry(),
+			config:   &config.Config{},
+			registry: provider.NewRegistry(),
+		}
+
+		filter := contextualToolFilter(srv)
+		tools := []mcp.Tool{
+			{Name: "auth_status"},
+			{Name: "list_auth_handlers"},
+			{Name: "lint_solution"},
+		}
+
+		filtered := filter(context.Background(), tools)
+		names := toolNames(filtered)
+		assert.Contains(t, names, "auth_status")
+		assert.Contains(t, names, "list_auth_handlers")
+		assert.Contains(t, names, "lint_solution")
+	})
+
+	t.Run("DisableOfficialAuthHandlers hides auth tools when authReg empty", func(t *testing.T) {
+		ctx := authofficial.WithRegistry(context.Background(), authofficial.NewRegistry())
+		srv := &Server{
+			ctx:      ctx,
+			authReg:  auth.NewRegistry(),
+			config:   &config.Config{Settings: config.Settings{DisableOfficialAuthHandlers: true}},
+			registry: provider.NewRegistry(),
+		}
+
+		filter := contextualToolFilter(srv)
+		tools := []mcp.Tool{
+			{Name: "auth_status"},
+			{Name: "list_auth_handlers"},
+			{Name: "lint_solution"},
+		}
+
+		filtered := filter(context.Background(), tools)
+		names := toolNames(filtered)
+		assert.NotContains(t, names, "auth_status")
+		assert.NotContains(t, names, "list_auth_handlers")
+		assert.Contains(t, names, "lint_solution")
 	})
 }
 

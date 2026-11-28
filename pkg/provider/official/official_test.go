@@ -85,14 +85,20 @@ func TestRegistry_Names_Sorted(t *testing.T) {
 }
 
 func TestNewRegistryFrom_CustomProviders(t *testing.T) {
+	caps := []string{"from", "action"}
 	custom := []Provider{
-		{Name: "aws", CatalogRef: "aws", DefaultVersion: ">=1.0.0"},
+		{Name: "aws", CatalogRef: "aws", DefaultVersion: ">=1.0.0", Capabilities: caps},
 		{Name: "vault", CatalogRef: "vault", DefaultVersion: ">=2.0.0"},
 	}
 
 	r := NewRegistryFrom(custom)
+	caps[0] = "mutated"
+
 	assert.Equal(t, 2, r.Len())
 	assert.True(t, r.Has("aws"))
+	awsProv, ok := r.Get("aws")
+	require.True(t, ok)
+	assert.Equal(t, []string{"from", "action"}, awsProv.Capabilities)
 	assert.True(t, r.Has("vault"))
 	assert.False(t, r.Has("static"))
 }
@@ -124,9 +130,30 @@ func TestDefaultProviders_ReturnsCopy(t *testing.T) {
 
 	require.Equal(t, len(a), len(b))
 
-	// Mutating the returned slice must not affect subsequent calls.
+	// Mutating the returned slice or nested capabilities must not affect subsequent calls.
 	a[0].Name = "mutated"
+	a[0].Capabilities[0] = "mutated-cap"
 	assert.NotEqual(t, a[0].Name, b[0].Name)
+	assert.NotEqual(t, a[0].Capabilities[0], b[0].Capabilities[0])
+}
+
+func TestDefaultProviders_CapabilitiesAndAuthHandlers(t *testing.T) {
+	r := NewRegistry()
+	for _, p := range DefaultProviders() {
+		assert.NotEmpty(t, p.Capabilities, "official provider %q must declare capabilities", p.Name)
+		got, ok := r.Get(p.Name)
+		require.True(t, ok)
+		assert.Equal(t, p.Capabilities, got.Capabilities)
+		got.Capabilities[0] = "mutated"
+		again, ok := r.Get(p.Name)
+		require.True(t, ok)
+		assert.Equal(t, p.Capabilities, again.Capabilities, "Get must clone Capabilities slice")
+	}
+
+	gh, ok := r.Get("github")
+	require.True(t, ok)
+	assert.Equal(t, "github", gh.AuthHandler)
+	assert.Equal(t, []string{"from", "transform", "action", "state"}, gh.Capabilities)
 }
 
 func TestDefaultProviders_Count(t *testing.T) {

@@ -11,9 +11,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/adrg/xdg"
+	"github.com/go-logr/logr"
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/oakwood-commons/scafctl/pkg/action"
+	"github.com/oakwood-commons/scafctl/pkg/auth"
+	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -412,5 +418,268 @@ spec:
 		require.NoError(t, err)
 		assert.True(t, result.IsError)
 		assert.Contains(t, result.Content[0].(mcp.TextContent).Text, "no workflow")
+	})
+}
+
+func TestHandleRunSolution_AuthRequiredError(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", tmpDir)
+	t.Setenv("XDG_CACHE_HOME", tmpDir)
+	xdg.Reload()
+	t.Cleanup(func() { xdg.Reload() })
+
+	reg := cloneBuiltinRegistry(t)
+	require.NoError(t, reg.Register(&profileProbeProvider{
+		desc: &provider.Descriptor{
+			Name:         "auth-fail",
+			APIVersion:   "scafctl.io/v1",
+			Version:      semver.MustParse("1.0.0"),
+			Description:  "Fails with unauthenticated error",
+			Capabilities: []provider.Capability{provider.CapabilityFrom, provider.CapabilityAction},
+			Schema:       &jsonschema.Schema{Type: "object"},
+			OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+				provider.CapabilityFrom:   {Type: "object"},
+				provider.CapabilityAction: {Type: "object", Properties: map[string]*jsonschema.Schema{"success": {Type: "boolean"}}},
+			},
+		},
+		execFn: func(_ context.Context, _ any) (*provider.Output, error) {
+			return nil, auth.NewError("github", "token", auth.ErrNotAuthenticated)
+		},
+	}))
+
+	srv, err := NewServer(
+		WithServerName("mycli"),
+		WithServerRegistry(reg),
+		WithServerVersion("test"),
+	)
+	require.NoError(t, err)
+
+	t.Run("resolver auth failure returns AUTH_REQUIRED", func(t *testing.T) {
+		solFile := filepath.Join(tmpDir, "resolver-auth.yaml")
+		solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: resolver-auth-fail
+spec:
+  resolvers:
+    user:
+      resolve:
+        with:
+          - provider: auth-fail
+            inputs: {}
+`
+		require.NoError(t, os.WriteFile(solFile, []byte(solYAML), 0o600))
+
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "run_solution"
+		req.Params.Arguments = map[string]any{"path": solFile}
+
+		res, err := srv.handleRunSolution(context.Background(), req)
+		require.NoError(t, err)
+		require.True(t, res.IsError)
+
+		var te ToolError
+		require.NoError(t, json.Unmarshal([]byte(res.Content[0].(mcp.TextContent).Text), &te))
+		assert.Equal(t, ErrCodeAuthRequired, te.Code)
+		assert.Contains(t, te.Suggestion, "mycli auth login github")
+		assert.Equal(t, []string{"auth_status", "auth_set_profile"}, te.Related)
+	})
+
+	t.Run("action auth failure returns AUTH_REQUIRED", func(t *testing.T) {
+		solFile := filepath.Join(tmpDir, "action-auth.yaml")
+		solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: action-auth-fail
+spec:
+  workflow:
+    actions:
+      publish:
+        provider: auth-fail
+        inputs: {}
+`
+		require.NoError(t, os.WriteFile(solFile, []byte(solYAML), 0o600))
+
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "run_solution"
+		req.Params.Arguments = map[string]any{"path": solFile}
+
+		res, err := srv.handleRunSolution(context.Background(), req)
+		require.NoError(t, err)
+		require.True(t, res.IsError)
+
+		var te ToolError
+		require.NoError(t, json.Unmarshal([]byte(res.Content[0].(mcp.TextContent).Text), &te))
+		assert.Equal(t, ErrCodeAuthRequired, te.Code)
+		assert.Contains(t, te.Suggestion, "mycli auth login github")
+		assert.Equal(t, []string{"auth_status", "auth_set_profile"}, te.Related)
+	})
+
+	t.Run("propagates reloaded config and auth_set_profile override into solution resolvers", func(t *testing.T) {
+		var gotProfile string
+		var gotHost string
+		probeReg := cloneBuiltinRegistry(t)
+		require.NoError(t, probeReg.Register(&profileProbeProvider{
+			desc: &provider.Descriptor{
+				Name:         "ctx-probe",
+				APIVersion:   "scafctl.io/v1",
+				Version:      semver.MustParse("1.0.0"),
+				Description:  "Captures config and profile during solution run",
+				Capabilities: []provider.Capability{provider.CapabilityFrom},
+				Schema:       &jsonschema.Schema{Type: "object"},
+				OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+					provider.CapabilityFrom: {Type: "object"},
+				},
+			},
+			execFn: func(ctx context.Context, _ any) (*provider.Output, error) {
+				gotProfile = auth.ResolveActiveProfile(ctx, "github")
+				if cfg := config.FromContext(ctx); cfg != nil && cfg.Auth.GitHub != nil {
+					gotHost = cfg.Auth.GitHub.Hostname
+				}
+				return &provider.Output{Data: gotProfile}, nil
+			},
+		}))
+
+		startupCfg := &config.Config{
+			Auth: config.GlobalAuthConfig{
+				GitHub: &config.GitHubAuthConfig{ActiveProfile: "startup", Hostname: "old.example.com"},
+			},
+		}
+		reloadedCfg := &config.Config{
+			Auth: config.GlobalAuthConfig{
+				GitHub: &config.GitHubAuthConfig{ActiveProfile: "reloaded", Hostname: "new.example.com"},
+			},
+		}
+		probeSrv, err := NewServer(
+			WithServerRegistry(probeReg),
+			WithServerConfig(startupCfg),
+			WithServerVersion("test"),
+		)
+		require.NoError(t, err)
+		probeSrv.cfgReloader = newConfigReloader(reloadedCfg, time.Minute, logr.Discard())
+
+		solFile := filepath.Join(tmpDir, "ctx-probe.yaml")
+		solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: ctx-probe-sol
+spec:
+  resolvers:
+    p:
+      resolve:
+        with:
+          - provider: ctx-probe
+            inputs: {}
+`
+		require.NoError(t, os.WriteFile(solFile, []byte(solYAML), 0o600))
+
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "run_solution"
+		req.Params.Arguments = map[string]any{"path": solFile}
+
+		res, err := probeSrv.handleRunSolution(context.Background(), req)
+		require.NoError(t, err)
+		require.False(t, res.IsError)
+		assert.Equal(t, "reloaded", gotProfile)
+		assert.Equal(t, "new.example.com", gotHost)
+
+		setReq := mcp.CallToolRequest{}
+		setReq.Params.Arguments = map[string]any{"profile": "session-override"}
+		_, err = probeSrv.handleSetProfile(context.Background(), setReq)
+		require.NoError(t, err)
+
+		res, err = probeSrv.handleRunSolution(context.Background(), req)
+		require.NoError(t, err)
+		require.False(t, res.IsError)
+		assert.Equal(t, "session-override", gotProfile)
+		assert.Equal(t, "new.example.com", gotHost)
+	})
+
+	t.Run("server cancellation stops run_solution even when request context is separately cancellable", func(t *testing.T) {
+		startedCh := make(chan struct{})
+		blockReg := cloneBuiltinRegistry(t)
+		require.NoError(t, blockReg.Register(&profileProbeProvider{
+			desc: &provider.Descriptor{
+				Name:         "wait-cancel",
+				APIVersion:   "scafctl.io/v1",
+				Version:      semver.MustParse("1.0.0"),
+				Description:  "Blocks until context cancellation",
+				Capabilities: []provider.Capability{provider.CapabilityFrom},
+				Schema:       &jsonschema.Schema{Type: "object"},
+				OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+					provider.CapabilityFrom: {Type: "object"},
+				},
+			},
+			execFn: func(ctx context.Context, _ any) (*provider.Output, error) {
+				close(startedCh)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		}))
+
+		serverCtx, cancelServer := context.WithCancel(context.Background())
+		defer cancelServer()
+
+		cancelSrv, err := NewServer(
+			WithServerRegistry(blockReg),
+			WithServerContext(serverCtx),
+			WithServerVersion("test"),
+		)
+		require.NoError(t, err)
+
+		solFile := filepath.Join(tmpDir, "wait-cancel.yaml")
+		solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: wait-cancel-sol
+spec:
+  resolvers:
+    waiter:
+      resolve:
+        with:
+          - provider: wait-cancel
+            inputs: {}
+`
+		require.NoError(t, os.WriteFile(solFile, []byte(solYAML), 0o600))
+
+		reqCtx, cancelReq := context.WithCancel(context.Background())
+		defer cancelReq()
+
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "run_solution"
+		req.Params.Arguments = map[string]any{"path": solFile}
+
+		type runOut struct {
+			res *mcp.CallToolResult
+			err error
+		}
+		doneCh := make(chan runOut, 1)
+		go func() {
+			r, e := cancelSrv.handleRunSolution(reqCtx, req)
+			doneCh <- runOut{res: r, err: e}
+		}()
+
+		select {
+		case <-startedCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for resolver execution to start")
+		}
+
+		cancelServer()
+
+		var out runOut
+		select {
+		case out = <-doneCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("run_solution kept running after server context cancellation")
+		}
+		require.NoError(t, out.err)
+		require.NotNil(t, out.res)
+		require.True(t, out.res.IsError)
+		assert.NoError(t, reqCtx.Err(), "request context itself remains active")
+
+		var te ToolError
+		require.NoError(t, json.Unmarshal([]byte(out.res.Content[0].(mcp.TextContent).Text), &te))
+		assert.Equal(t, ErrCodeExecFailed, te.Code)
 	})
 }

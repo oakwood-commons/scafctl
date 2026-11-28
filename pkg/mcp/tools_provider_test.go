@@ -6,6 +6,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -1587,5 +1588,429 @@ func TestHandleGetProviderSchema_Operations(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, resOfficial.IsError)
 		assert.Contains(t, resOfficial.Content[0].(mcp.TextContent).Text, "mycli plugins install github-plugin")
+	})
+}
+
+func cloneBuiltinRegistry(t *testing.T) *provider.Registry {
+	t.Helper()
+	baseReg, err := builtin.DefaultRegistry(context.Background())
+	require.NoError(t, err)
+	cloned := provider.NewRegistry()
+	for _, p := range baseReg.ListProviders() {
+		require.NoError(t, cloned.Register(p))
+	}
+	return cloned
+}
+
+func TestHandleListProviders_DedupSourceAndCapabilityFilter(t *testing.T) {
+	t.Parallel()
+
+	reg := cloneBuiltinRegistry(t)
+
+	// Simulate official plugin "github" having been loaded into an isolated registry.
+	require.NoError(t, reg.Register(&versionMismatchProvider{
+		desc: &provider.Descriptor{
+			Name:         "github",
+			DisplayName:  "GitHub",
+			Description:  "Loaded GitHub plugin provider",
+			APIVersion:   "scafctl.io/v1",
+			Version:      semver.MustParse("0.4.0"),
+			Category:     "scm",
+			Capabilities: []provider.Capability{provider.CapabilityFrom, provider.CapabilityTransform, provider.CapabilityAction},
+			OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+				provider.CapabilityFrom:      {Type: "object"},
+				provider.CapabilityTransform: {Type: "object"},
+				provider.CapabilityAction:    {Type: "object", Properties: map[string]*jsonschema.Schema{"success": {Type: "boolean"}}},
+			},
+		},
+	}))
+
+	srv, err := NewServer(
+		WithServerRegistry(reg),
+		WithServerVersion("test"),
+	)
+	require.NoError(t, err)
+	cacheDir := t.TempDir()
+	srv.descriptorCache = plugin.NewDescriptorCache(cacheDir, time.Hour)
+	require.NoError(t, srv.descriptorCache.Put("hcl", provider.Descriptor{
+		Name:         "hcl",
+		DisplayName:  "HCL Parser",
+		Description:  "Cached HCL descriptor",
+		Version:      semver.MustParse("0.2.0"),
+		Category:     "config",
+		Capabilities: []provider.Capability{provider.CapabilityFrom, provider.CapabilityTransform},
+	}))
+
+	t.Run("unfiltered list deduplicates loaded official provider and preserves official source", func(t *testing.T) {
+		t.Parallel()
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "list_providers"
+		req.Params.Arguments = map[string]any{}
+
+		res, err := srv.handleListProviders(context.Background(), req)
+		require.NoError(t, err)
+		require.False(t, res.IsError)
+
+		var envelope struct {
+			Items []providerItem `json:"providers"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(res.Content[0].(mcp.TextContent).Text), &envelope))
+
+		counts := make(map[string]int, len(envelope.Items))
+		byName := make(map[string]providerItem, len(envelope.Items))
+		for _, item := range envelope.Items {
+			counts[item.Name]++
+			byName[item.Name] = item
+		}
+
+		assert.Equal(t, 1, counts["github"], "loaded official provider must appear once")
+		assert.Equal(t, "official", byName["github"].Source)
+		assert.Equal(t, "github", byName["github"].AuthHandler)
+		assert.Equal(t, "0.4.0", byName["github"].Version)
+
+		assert.Equal(t, "builtin", byName["cel"].Source)
+		assert.Equal(t, "HCL Parser", byName["hcl"].DisplayName)
+		assert.Equal(t, "0.2.0", byName["hcl"].Version)
+	})
+
+	t.Run("capability=action includes loaded and unloaded official providers without duplicates", func(t *testing.T) {
+		t.Parallel()
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "list_providers"
+		req.Params.Arguments = map[string]any{"capability": "action"}
+
+		res, err := srv.handleListProviders(context.Background(), req)
+		require.NoError(t, err)
+		require.False(t, res.IsError)
+
+		var envelope struct {
+			Items []providerItem `json:"providers"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(res.Content[0].(mcp.TextContent).Text), &envelope))
+
+		counts := make(map[string]int)
+		sources := make(map[string]string)
+		for _, item := range envelope.Items {
+			counts[item.Name]++
+			sources[item.Name] = item.Source
+			assert.Contains(t, item.Capabilities, "action")
+		}
+
+		assert.Equal(t, 1, counts["github"])
+		assert.Equal(t, "official", sources["github"])
+		assert.Equal(t, 1, counts["exec"], "unloaded official provider exec should match action capability")
+		assert.Equal(t, "official", sources["exec"])
+		assert.Equal(t, 1, counts["git"], "unloaded official provider git should match action capability")
+		assert.Zero(t, counts["env"], "official provider env does not support action")
+		assert.Zero(t, counts["hcl"], "official provider hcl does not support action")
+	})
+
+	t.Run("category filter includes cached official provider and intersects with capability", func(t *testing.T) {
+		t.Parallel()
+		reqCat := mcp.CallToolRequest{}
+		reqCat.Params.Name = "list_providers"
+		reqCat.Params.Arguments = map[string]any{"category": "config"}
+
+		resCat, err := srv.handleListProviders(context.Background(), reqCat)
+		require.NoError(t, err)
+		require.False(t, resCat.IsError)
+
+		var envCat struct {
+			Items []providerItem `json:"providers"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(resCat.Content[0].(mcp.TextContent).Text), &envCat))
+		foundHCL := false
+		for _, item := range envCat.Items {
+			assert.Equal(t, "config", item.Category)
+			if item.Name == "hcl" {
+				foundHCL = true
+				assert.Equal(t, "official", item.Source)
+			}
+		}
+		assert.True(t, foundHCL, "cached official provider hcl should match category=config")
+
+		reqBoth := mcp.CallToolRequest{}
+		reqBoth.Params.Name = "list_providers"
+		reqBoth.Params.Arguments = map[string]any{"capability": "action", "category": "scm"}
+		resBoth, err := srv.handleListProviders(context.Background(), reqBoth)
+		require.NoError(t, err)
+		require.False(t, resBoth.IsError)
+		var envBoth struct {
+			Items []providerItem `json:"providers"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(resBoth.Content[0].(mcp.TextContent).Text), &envBoth))
+		require.Len(t, envBoth.Items, 1)
+		assert.Equal(t, "github", envBoth.Items[0].Name)
+	})
+
+	t.Run("get_provider_schema surfaces authHandler across live, cached, and unloaded official paths", func(t *testing.T) {
+		t.Parallel()
+
+		schemaCacheDir := t.TempDir()
+		schemaSrv, err := NewServer(WithServerRegistry(reg), WithServerVersion("test"))
+		require.NoError(t, err)
+		schemaSrv.descriptorCache = plugin.NewDescriptorCache(schemaCacheDir, time.Hour)
+
+		// Live lookup on loaded official provider "github".
+		liveReq := mcp.CallToolRequest{}
+		liveReq.Params.Arguments = map[string]any{"name": "github"}
+		liveRes, err := schemaSrv.handleGetProviderSchema(context.Background(), liveReq)
+		require.NoError(t, err)
+		require.False(t, liveRes.IsError)
+		var liveDetail map[string]any
+		require.NoError(t, json.Unmarshal([]byte(liveRes.Content[0].(mcp.TextContent).Text), &liveDetail))
+		assert.Equal(t, "official", liveDetail["source"])
+		assert.Equal(t, "github", liveDetail["authHandler"])
+
+		// Cached lookup when provider is absent from live registry.
+		cachedOnlySrv, err := NewServer(WithServerRegistry(provider.NewRegistry()), WithServerVersion("test"))
+		require.NoError(t, err)
+		cachedOnlySrv.descriptorCache = plugin.NewDescriptorCache(schemaCacheDir, time.Hour)
+		cachedRes, err := cachedOnlySrv.handleGetProviderSchema(context.Background(), liveReq)
+		require.NoError(t, err)
+		require.False(t, cachedRes.IsError)
+		var cachedDetail map[string]any
+		require.NoError(t, json.Unmarshal([]byte(cachedRes.Content[0].(mcp.TextContent).Text), &cachedDetail))
+		assert.Equal(t, "cached", cachedDetail["source"])
+		assert.Equal(t, "github", cachedDetail["authHandler"])
+
+		// Unloaded, uncached fallback uses official.Detail with capabilities + authHandler.
+		coldSrv, err := NewServer(WithServerRegistry(provider.NewRegistry()), WithServerVersion("test"))
+		require.NoError(t, err)
+		coldSrv.descriptorCache = plugin.NewDescriptorCache(t.TempDir(), time.Hour)
+		coldRes, err := coldSrv.handleGetProviderSchema(context.Background(), liveReq)
+		require.NoError(t, err)
+		require.False(t, coldRes.IsError)
+		var coldDetail map[string]any
+		require.NoError(t, json.Unmarshal([]byte(coldRes.Content[0].(mcp.TextContent).Text), &coldDetail))
+		assert.Equal(t, "official", coldDetail["source"])
+		assert.Equal(t, "github", coldDetail["authHandler"])
+		assert.NotEmpty(t, coldDetail["capabilities"])
+	})
+}
+
+func TestHandleRunProvider_PreservesReloadedConfigAndSessionProfile(t *testing.T) {
+	t.Parallel()
+
+	var seenProfile string
+	var seenHost string
+	probe := &profileProbeProvider{
+		desc: &provider.Descriptor{
+			Name:         "config-probe",
+			APIVersion:   "scafctl.io/v1",
+			Version:      semver.MustParse("1.0.0"),
+			Description:  "Captures resolved config and auth profile",
+			Capabilities: []provider.Capability{provider.CapabilityFrom},
+			Schema:       &jsonschema.Schema{Type: "object"},
+			OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+				provider.CapabilityFrom: {Type: "object"},
+			},
+		},
+		execFn: func(ctx context.Context, _ any) (*provider.Output, error) {
+			seenProfile = auth.ResolveActiveProfile(ctx, "github")
+			if cfg := config.FromContext(ctx); cfg != nil && cfg.Auth.GitHub != nil {
+				seenHost = cfg.Auth.GitHub.Hostname
+			}
+			return &provider.Output{Data: map[string]any{"profile": seenProfile, "host": seenHost}}, nil
+		},
+	}
+
+	reg := provider.NewRegistry()
+	require.NoError(t, reg.Register(probe))
+
+	startupCfg := &config.Config{
+		Auth: config.GlobalAuthConfig{
+			GitHub: &config.GitHubAuthConfig{
+				ActiveProfile: "startup-prof",
+				Hostname:      "startup.example.com",
+			},
+		},
+	}
+	reloadedCfg := &config.Config{
+		Auth: config.GlobalAuthConfig{
+			GitHub: &config.GitHubAuthConfig{
+				ActiveProfile: "reloaded-prof",
+				Hostname:      "reloaded.example.com",
+			},
+		},
+	}
+
+	baseCtx := config.WithConfig(context.Background(), startupCfg)
+	srv, err := NewServer(
+		WithServerRegistry(reg),
+		WithServerConfig(startupCfg),
+		WithServerContext(baseCtx),
+		WithServerVersion("test"),
+	)
+	require.NoError(t, err)
+	srv.cfgReloader = newConfigReloader(reloadedCfg, time.Minute, logr.Discard())
+
+	req := mcp.CallToolRequest{}
+	req.Params.Name = "run_provider"
+	req.Params.Arguments = map[string]any{"provider": "config-probe", "inputs": map[string]any{}}
+
+	// Middleware path: freshConfigContext must not be shadowed by startup s.ctx.
+	res, err := srv.handleRunProvider(srv.freshConfigContext(context.Background()), req)
+	require.NoError(t, err)
+	require.False(t, res.IsError)
+	assert.Equal(t, "reloaded-prof", seenProfile)
+	assert.Equal(t, "reloaded.example.com", seenHost)
+
+	// Session auth_set_profile override wins on both middleware and bare-context calls.
+	setReq := mcp.CallToolRequest{}
+	setReq.Params.Name = "auth_set_profile"
+	setReq.Params.Arguments = map[string]any{"profile": "session-prof"}
+	_, err = srv.handleSetProfile(context.Background(), setReq)
+	require.NoError(t, err)
+
+	res, err = srv.handleRunProvider(srv.freshConfigContext(context.Background()), req)
+	require.NoError(t, err)
+	require.False(t, res.IsError)
+	assert.Equal(t, "session-prof", seenProfile)
+	assert.Equal(t, "reloaded.example.com", seenHost)
+
+	seenProfile = ""
+	seenHost = ""
+	res, err = srv.handleRunProvider(context.Background(), req)
+	require.NoError(t, err)
+	require.False(t, res.IsError)
+	assert.Equal(t, "session-prof", seenProfile)
+	assert.Equal(t, "reloaded.example.com", seenHost)
+}
+
+func TestHandleRunProvider_AuthRequiredErrors(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name         string
+		providerName string
+		execErr      error
+		wantCode     string
+		wantSuggest  string
+	}{
+		{
+			name:         "typed ErrNotAuthenticated on github provider uses official authHandler hint",
+			providerName: "github",
+			execErr:      auth.ErrNotAuthenticated,
+			wantCode:     ErrCodeAuthRequired,
+			wantSuggest:  "mycli auth login github",
+		},
+		{
+			name:         "typed auth.Error extracts handler name",
+			providerName: "http",
+			execErr:      auth.NewError("entra", "token", auth.ErrTokenExpired),
+			wantCode:     ErrCodeAuthRequired,
+			wantSuggest:  "mycli auth login entra",
+		},
+		{
+			name:         "gRPC flattened GetAuthToken error extracts handler name",
+			providerName: "github",
+			execErr:      errors.New(`rpc error: code = Unknown desc = host GetAuthToken: get token from "gcp": credentials expired`),
+			wantCode:     ErrCodeAuthRequired,
+			wantSuggest:  "mycli auth login gcp",
+		},
+		{
+			name:         "gRPC invalid grant without handler uses placeholder",
+			providerName: "http",
+			execErr:      errors.New("invalid grant: refresh token revoked"),
+			wantCode:     ErrCodeAuthRequired,
+			wantSuggest:  "mycli auth login <handler>",
+		},
+		{
+			name:         "capability not supported remains EXECUTION_FAILED",
+			providerName: "http",
+			execErr:      auth.ErrCapabilityNotSupported,
+			wantCode:     ErrCodeExecFailed,
+			wantSuggest:  "get_provider_schema",
+		},
+		{
+			name:         "auth.Error wrapping DeadlineExceeded remains EXECUTION_FAILED",
+			providerName: "github",
+			execErr:      auth.NewError("github", "get_token", context.DeadlineExceeded),
+			wantCode:     ErrCodeExecFailed,
+			wantSuggest:  "get_provider_schema",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			reg := provider.NewRegistry()
+			require.NoError(t, reg.Register(&profileProbeProvider{
+				desc: &provider.Descriptor{
+					Name:         tc.providerName,
+					APIVersion:   "scafctl.io/v1",
+					Version:      semver.MustParse("1.0.0"),
+					Description:  "Auth error test provider",
+					Capabilities: []provider.Capability{provider.CapabilityFrom},
+					Schema:       &jsonschema.Schema{Type: "object"},
+					OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+						provider.CapabilityFrom: {Type: "object"},
+					},
+				},
+				execFn: func(_ context.Context, _ any) (*provider.Output, error) {
+					return nil, tc.execErr
+				},
+			}))
+
+			srv, err := NewServer(
+				WithServerName("mycli"),
+				WithServerRegistry(reg),
+				WithServerVersion("test"),
+			)
+			require.NoError(t, err)
+
+			req := mcp.CallToolRequest{}
+			req.Params.Name = "run_provider"
+			req.Params.Arguments = map[string]any{
+				"provider": tc.providerName,
+				"inputs":   map[string]any{},
+			}
+
+			res, err := srv.handleRunProvider(context.Background(), req)
+			require.NoError(t, err)
+			require.True(t, res.IsError)
+
+			var te ToolError
+			require.NoError(t, json.Unmarshal([]byte(res.Content[0].(mcp.TextContent).Text), &te))
+			assert.Equal(t, tc.wantCode, te.Code)
+			assert.Contains(t, te.Suggestion, tc.wantSuggest)
+			if tc.wantCode == ErrCodeAuthRequired {
+				assert.Equal(t, []string{"auth_status", "auth_set_profile"}, te.Related)
+			}
+		})
+	}
+
+	t.Run("static provider with unknown unauthenticated input key is not misclassified as AUTH_REQUIRED", func(t *testing.T) {
+		t.Parallel()
+
+		reg := cloneBuiltinRegistry(t)
+		srv, err := NewServer(
+			WithServerName("mycli"),
+			WithServerRegistry(reg),
+			WithServerVersion("test"),
+		)
+		require.NoError(t, err)
+
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "run_provider"
+		req.Params.Arguments = map[string]any{
+			"provider": "static",
+			"inputs": map[string]any{
+				"value":           1,
+				"unauthenticated": true,
+			},
+		}
+
+		res, err := srv.handleRunProvider(context.Background(), req)
+		require.NoError(t, err)
+		require.True(t, res.IsError)
+
+		var te ToolError
+		require.NoError(t, json.Unmarshal([]byte(res.Content[0].(mcp.TextContent).Text), &te))
+		assert.Equal(t, ErrCodeExecFailed, te.Code)
+		assert.Contains(t, te.Message, "unknown input keys")
+		assert.Equal(t, []string{"get_provider_schema"}, te.Related)
 	})
 }
