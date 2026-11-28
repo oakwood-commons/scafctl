@@ -132,7 +132,7 @@ func CommandProfileDelete(cliParams *settings.Run, _ *terminal.IOStreams, _ stri
 		},
 	}
 
-	cmd.Flags().BoolVarP(&force, "force", "f", false, "Suppress warnings when credentials cannot be cleared")
+	cmd.Flags().BoolVar(&force, "force", false, "Suppress warnings when credentials cannot be cleared")
 
 	return cmd
 }

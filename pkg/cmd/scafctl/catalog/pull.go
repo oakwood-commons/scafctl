@@ -89,7 +89,7 @@ func CommandPull(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 
 	cmd.PersistentFlags().StringVar(&options.TargetName, "as", "", "Store with a different local name@version")
 	cmd.PersistentFlags().StringVar(&options.VersionConstraint, "version", "", "Semver version constraint (e.g., ^1.0.0, ~2.1, >=1.0 <3.0)")
-	cmd.PersistentFlags().BoolVarP(&options.Force, "force", "f", false, "Overwrite existing local artifact")
+	cmd.PersistentFlags().BoolVar(&options.Force, "force", false, "Overwrite existing local artifact")
 	cmd.PersistentFlags().BoolVar(&options.DryRun, "dry-run", false, "Show what would be pulled without actually pulling")
 	cmd.PersistentFlags().BoolVar(&options.Insecure, "insecure", false, "Allow insecure HTTP connections")
 	cmd.PersistentFlags().BoolVar(&options.NoCache, "no-cache", false, "Invalidate the artifact cache for this artifact after pulling")

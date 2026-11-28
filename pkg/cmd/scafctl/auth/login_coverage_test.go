@@ -275,7 +275,8 @@ func TestCommandLogin_FlagDefaults(t *testing.T) {
 	force := flags.Lookup("force")
 	require.NotNil(t, force)
 	assert.Equal(t, "false", force.DefValue)
-	assert.Equal(t, "f", force.Shorthand)
+	assert.Empty(t, force.Shorthand)
+	assert.Nil(t, flags.ShorthandLookup("f"))
 
 	skipAuth := flags.Lookup("skip-if-authenticated")
 	require.NotNil(t, skipAuth)

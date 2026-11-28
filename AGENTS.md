@@ -314,6 +314,13 @@ by `continueOnError`:
 - Programmatic filtering is `-e`/`--expression` (CEL over the whole result,
   bound to `_`) and `-w`/`--where` (per-item CEL) -- already wired via
   `flags.ToKvxOutputOptions`; do not add a bespoke search/filter flag.
+- **Reserved flag shorthands**: `-f` is reserved exclusively for `--file` and
+  `-o` is reserved exclusively for `--output` format (`auto`, `table`, `json`,
+  `yaml`, `quiet`, etc.) across the entire command tree (enforced by
+  `TestRoot_ReservedShorthands` in `pkg/cmd/scafctl/root_shorthand_test.go`).
+  Never bind `-f` to `--force` or `--force-refresh` (keep override/destructive
+  flags long-only), and never bind `-o` to an output file path (use
+  `--output-file` without `-o`).
 - Structured/quiet formats always emit a parseable document (`[]`, not
   `null`; non-nil empty slice); human "no results" text goes to stderr.
 - Extract complex RunE logic into testable helpers.

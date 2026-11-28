@@ -121,21 +121,20 @@ Displays artifact metadata, dependencies, structure, and platform requirements w
 
 ### Offline Distribution
 
-**Commands**: `scafctl save` / `scafctl load` (analogous to `docker save/load`)
+**Commands**: `scafctl catalog save` / `scafctl catalog load` (analogous to `docker save/load`)
 
-Export artifacts (solutions, plugins, and their dependencies) as tar archives for air-gapped or offline environments. This enables artifact transfer without direct registry access.
+Export solution artifacts and their bundled dependencies as tar archives for air-gapped or offline environments. This enables artifact transfer without direct registry access.
 
 **Examples**:
 ```bash
-# Save a solution with all dependencies
-scafctl save solution my-solution@1.2.3 -o solution.tar
+# Save a specific solution version
+scafctl catalog save my-solution@1.2.3 --output-file solution.tar
 
-# Save a plugin
-scafctl save plugin aws-provider@1.5.0 -o aws-plugin.tar
+# Save the latest solution version and emit structured JSON metadata
+scafctl catalog save my-solution --output-file solution-latest.tar -o json
 
 # Load from archive
-scafctl load -i solution.tar
-scafctl load -i aws-provider.tar
+scafctl catalog load --input solution.tar
 ```
 
 ---

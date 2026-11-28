@@ -382,7 +382,7 @@ func CommandToken(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 
 	cmd.Flags().StringSliceVar(&scopes, "scope", nil, "OAuth scope(s) for the token (required for handlers with scopes_on_token_request capability)")
 	cmd.Flags().DurationVar(&minValidFor, "min-valid-for", auth.DefaultMinValidFor, "Minimum time the token should be valid for")
-	cmd.Flags().BoolVarP(&forceRefresh, "force-refresh", "f", false, "Force acquiring a new token, ignoring any cached token")
+	cmd.Flags().BoolVar(&forceRefresh, "force-refresh", false, "Force acquiring a new token, ignoring any cached token")
 	cmd.Flags().BoolVar(&force, "force", false, "Force acquiring a new token, ignoring any cached token (alias for --force-refresh)")
 	cmd.Flags().BoolVar(&rawToken, "raw", false, "Print only the raw access token value (useful for scripting)")
 	cmd.Flags().BoolVar(&clip, "clip", false, "Copy the token to the clipboard instead of printing it")

@@ -103,7 +103,7 @@ func CommandPush(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 
 	cmd.PersistentFlags().StringVar(&options.Origin, "origin", "", pushOriginFlagUsage)
 	cmd.PersistentFlags().StringVar(&options.TargetName, "as", "", "Publish under a different name and version, as name@version (e.g. my-solution@2.0.0)")
-	cmd.PersistentFlags().BoolVarP(&options.Force, "force", "f", false, "Overwrite existing artifact in remote")
+	cmd.PersistentFlags().BoolVar(&options.Force, "force", false, "Overwrite existing artifact in remote")
 	cmd.PersistentFlags().BoolVar(&options.DryRun, "dry-run", false, "Show what would be pushed without actually pushing")
 	cmd.PersistentFlags().BoolVar(&options.Insecure, "insecure", false, "Allow insecure HTTP connections")
 	cmd.PersistentFlags().BoolVar(&options.Latest, "latest", false, "Tag the pushed version as 'latest' in the remote registry")

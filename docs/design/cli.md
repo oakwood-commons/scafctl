@@ -528,7 +528,8 @@ scafctl catalog index show -c ghcr.io/my-org
 Export and import OCI Image Layout tar archives for air-gapped environments:
 
 ~~~bash
-scafctl catalog save my-solution@1.2.3 -o solution.tar
+scafctl catalog save my-solution@1.2.3 --output-file solution.tar
+scafctl catalog save my-solution@1.2.3 --output-file solution.tar -o json
 scafctl catalog load --input solution.tar
 scafctl catalog load --input solution.tar --force
 ~~~
@@ -615,7 +616,8 @@ Run `scafctl options` to list all global flags inherited by every command:
 
 ### Common Per-Command Flag Conventions
 
-- **`-o` / `--output` (format) vs. `--output-file` (path)**: On commands with structured output (`run`, `render`, `get`, `inspect`, `diff`, `validate`, `lint`, `test`, `eval`, `catalog`, `config view`, `secrets export`, `serve openapi`, `mcp`), `-o` / `--output` selects the **data format** (`auto`, `table`, `json`, `yaml`, `quiet`, etc.) while `--output-file` writes output to a **file path** instead of stdout (`render solution`, `new solution`, `secrets export`, `serve openapi`). Note: `catalog save -o <file.tar>` uses `-o` for the archive destination.
+- **`-o` / `--output` (format) vs. `--output-file` (path)**: Across all commands, `-o` / `--output` is reserved exclusively for selecting the **data format** (`auto`, `table`, `json`, `yaml`, `quiet`, etc.) while `--output-file` (no `-o` shorthand) writes output to a **file path** instead of stdout (`render solution`, `new solution`, `catalog save`, `secrets export`, `serve openapi`).
+- **`-f` / `--file` vs. `--force`**: `-f` is reserved exclusively for `--file` across all commands; override and destructive flags (`--force`, `--force-refresh`) are always long-only without `-f`.
 - **`-i` / `--interactive` and `-e` / `-w` filtering**: `kvx`-backed commands support `-i` for interactive TUI browsing, `-e` / `--expression` for CEL projection over `_`, and `-w` / `--where` for per-item boolean filtering.
 - **`-c` / `--catalog`**: Per-command flag on `run`, `render`, `validate resolver`, and `catalog` commands targeting a configured catalog name or OCI registry URL.
 

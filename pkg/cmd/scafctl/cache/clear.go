@@ -98,7 +98,7 @@ func CommandClear(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 	flags.AddKvxOutputFlagsToStruct(cmd, &options.KvxOutputFlags)
 	cmd.Flags().StringVarP(&options.Kind, "kind", "k", "", fmt.Sprintf("Kind of cache to clear (%s)", strings.Join(ValidKinds, ", ")))
 	cmd.Flags().StringVarP(&options.Name, "name", "n", "", "Clear cache entries matching this pattern (supports glob wildcards)")
-	cmd.Flags().BoolVarP(&options.Force, "force", "f", false, "Skip confirmation prompt")
+	cmd.Flags().BoolVar(&options.Force, "force", false, "Skip confirmation prompt")
 
 	return cmd
 }

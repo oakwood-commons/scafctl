@@ -129,7 +129,7 @@ func TestCommandPushKind_Flags(t *testing.T) {
 				assert.NotNil(t, sub.InheritedFlags().Lookup(name), "flag --%s", name)
 			}
 			assert.Equal(t, "c", sub.Flags().Lookup("catalog").Shorthand)
-			assert.Equal(t, "f", sub.InheritedFlags().Lookup("force").Shorthand)
+			assert.Empty(t, sub.InheritedFlags().Lookup("force").Shorthand)
 
 			// --no-sbom only applies to solutions, which are the only kind with SBOMs.
 			hasNoSBOM := sub.Flags().Lookup("no-sbom") != nil

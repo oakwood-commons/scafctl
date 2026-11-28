@@ -8343,7 +8343,7 @@ func TestIntegration_CatalogSave_NotFound(t *testing.T) {
 	}
 
 	outputPath := tmpDir + "/nonexistent.tar"
-	_, stderr, exitCode := runScafctlWithEnv(t, env, "catalog", "save", "nonexistent", "-o", outputPath)
+	_, stderr, exitCode := runScafctlWithEnv(t, env, "catalog", "save", "nonexistent", "--output-file", outputPath)
 	assert.NotEqual(t, 0, exitCode)
 	assert.Contains(t, stderr, "not found")
 }
@@ -8362,7 +8362,7 @@ func TestIntegration_CatalogSave_Success(t *testing.T) {
 
 	// Save to tar
 	outputPath := tmpDir + "/export.tar"
-	stdout, _, exitCode := runScafctlWithEnv(t, env, "catalog", "save", "resolver-demo", "-o", outputPath)
+	stdout, _, exitCode := runScafctlWithEnv(t, env, "catalog", "save", "resolver-demo", "--output-file", outputPath)
 	assert.Equal(t, 0, exitCode)
 	assert.Contains(t, stdout, "resolver-demo")
 	assert.Contains(t, stdout, "1.0.0")
@@ -8389,7 +8389,7 @@ func TestIntegration_CatalogSave_SpecificVersion(t *testing.T) {
 
 	// Save specific version
 	outputPath := tmpDir + "/v1.tar"
-	stdout, _, exitCode := runScafctlWithEnv(t, env, "catalog", "save", "resolver-demo@1.0.0", "-o", outputPath)
+	stdout, _, exitCode := runScafctlWithEnv(t, env, "catalog", "save", "resolver-demo@1.0.0", "--output-file", outputPath)
 	assert.Equal(t, 0, exitCode)
 	assert.Contains(t, stdout, "1.0.0")
 }
@@ -8440,7 +8440,7 @@ func TestIntegration_CatalogLoad_Success(t *testing.T) {
 	require.Equal(t, 0, exitCode)
 
 	tarPath := srcDir + "/export.tar"
-	_, _, exitCode = runScafctlWithEnv(t, srcEnv, "catalog", "save", "resolver-demo", "-o", tarPath)
+	_, _, exitCode = runScafctlWithEnv(t, srcEnv, "catalog", "save", "resolver-demo", "--output-file", tarPath)
 	require.Equal(t, 0, exitCode)
 
 	// Switch to destination catalog
@@ -8476,7 +8476,7 @@ func TestIntegration_CatalogLoad_AlreadyExists(t *testing.T) {
 
 	// Save it
 	tarPath := tmpDir + "/export.tar"
-	_, _, exitCode = runScafctlWithEnv(t, env, "catalog", "save", "resolver-demo", "-o", tarPath)
+	_, _, exitCode = runScafctlWithEnv(t, env, "catalog", "save", "resolver-demo", "--output-file", tarPath)
 	require.Equal(t, 0, exitCode)
 
 	// Try to load into same catalog (should fail)
@@ -8499,7 +8499,7 @@ func TestIntegration_CatalogLoad_ForceOverwrite(t *testing.T) {
 
 	// Save it
 	tarPath := tmpDir + "/export.tar"
-	_, _, exitCode = runScafctlWithEnv(t, env, "catalog", "save", "resolver-demo", "-o", tarPath)
+	_, _, exitCode = runScafctlWithEnv(t, env, "catalog", "save", "resolver-demo", "--output-file", tarPath)
 	require.Equal(t, 0, exitCode)
 
 	// Load with force (should succeed)
@@ -8527,7 +8527,7 @@ func TestIntegration_CatalogSaveLoad_RoundTrip(t *testing.T) {
 
 	// Save to tar
 	tarPath := srcDir + "/export.tar"
-	_, _, exitCode = runScafctlWithEnv(t, srcEnv, "catalog", "save", "builtin-resolver-demo", "-o", tarPath)
+	_, _, exitCode = runScafctlWithEnv(t, srcEnv, "catalog", "save", "builtin-resolver-demo", "--output-file", tarPath)
 	require.Equal(t, 0, exitCode)
 
 	// Switch to destination catalog

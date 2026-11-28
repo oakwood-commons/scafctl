@@ -97,7 +97,7 @@ func CommandDelete(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 	}
 
 	cmd.Flags().BoolVar(&options.All, "all", false, "Delete all artifacts from the local catalog")
-	cmd.Flags().BoolVarP(&options.Force, "force", "f", false, "Skip the --all confirmation prompt")
+	cmd.Flags().BoolVar(&options.Force, "force", false, "Skip the --all confirmation prompt")
 	cmd.PersistentFlags().BoolVar(&options.DryRun, "dry-run", false, "Show what would be deleted without actually deleting")
 	cmd.PersistentFlags().BoolVar(&options.Insecure, "insecure", false, "Allow insecure HTTP connections")
 	addDeleteKindCommands(cmd, cliParams, ioStreams, options)
