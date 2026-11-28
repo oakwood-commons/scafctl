@@ -4,13 +4,22 @@
 package scafctl
 
 import (
+	"bytes"
+	"context"
 	"fmt"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Masterminds/semver/v3"
+	"github.com/go-logr/logr"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
+	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
@@ -749,4 +758,113 @@ func TestRoot_InvalidSignatureConfig_BlocksPluginAndLockOps_AllowsRepair(t *test
 	// After repairing config.yaml via unset, config validate succeeds cleanly.
 	_, err = execWithInvalidCfg("config", "validate")
 	require.NoError(t, err)
+}
+
+// TestRoot_PluginSignaturePolicy_DynamicHelpEnforced verifies that an embedder
+// enforcing signatures via RootOptions.PluginSignaturePolicy blocks unsigned
+// provider startup during dynamic --help even when PersistentPreRun is skipped
+// and file configuration is unset/default.
+func TestRoot_PluginSignaturePolicy_DynamicHelpEnforced(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping compiled plugin dynamic help test in short mode")
+	}
+
+	binName := "provider"
+	if runtime.GOOS == "windows" {
+		binName = "provider.exe"
+	}
+	buildDir := t.TempDir()
+	buildCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	buildCmd := exec.CommandContext(buildCtx, "go", "install", ".")
+	buildCmd.Dir = filepath.Join("..", "..", "plugin", "testdata", "provider")
+	buildCmd.Env = append(os.Environ(), "GOBIN="+buildDir)
+	out, buildErr := buildCmd.CombinedOutput()
+	require.NoError(t, buildErr, "%s", out)
+	binBytes, err := fs.ReadFile(os.DirFS(buildDir), binName)
+	require.NoError(t, err)
+
+	dataHome := t.TempDir()
+	cacheHome := t.TempDir()
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dataHome)
+	t.Setenv("XDG_CACHE_HOME", cacheHome)
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+
+	localCat, err := catalog.NewLocalCatalogAt(filepath.Join(dataHome, "mycli", "catalog"), logr.Discard())
+	require.NoError(t, err)
+	ref := catalog.Reference{
+		Kind:    catalog.ArtifactKindProvider,
+		Name:    "root-help-prov",
+		Version: semver.MustParse("1.0.0"),
+	}
+	_, err = localCat.StoreMultiPlatform(
+		context.Background(),
+		ref,
+		[]catalog.PlatformBinary{{Platform: plugin.CurrentPlatform(), Data: binBytes}},
+		catalog.NewAnnotationBuilder().Build(),
+		true,
+	)
+	require.NoError(t, err)
+
+	// Pre-populate the plugin cache as well so both cache and catalog paths are gated.
+	mycliCache := plugin.NewCache(filepath.Join(cacheHome, "mycli", "plugins"))
+	_, err = mycliCache.Put("root-help-prov", "1.0.0", plugin.CurrentPlatform(), binBytes)
+	require.NoError(t, err)
+
+	defaultsYAML := []byte("settings:\n  disableOfficialCatalog: true\n")
+
+	// Default (no RootOptions signature override): dynamic --help resolves and displays schema inputs.
+	var defaultHelp bytes.Buffer
+	defaultStreams := terminal.NewIOStreams(nil, &defaultHelp, &bytes.Buffer{}, false)
+	defaultCmd, defaultCleanup := Root(&RootOptions{
+		BinaryName:     "mycli",
+		IOStreams:      defaultStreams,
+		ConfigDefaults: defaultsYAML,
+	})
+	defer defaultCleanup()
+	defaultCmd.SetOut(&defaultHelp)
+	defaultCmd.SetArgs([]string{"run", "provider", "root-help-prov@1.0.0", "--help"})
+	require.NoError(t, defaultCmd.Execute())
+	assert.Contains(t, defaultHelp.String(), "Test message input")
+
+	// Enforce via RootOptions.PluginSignaturePolicy (with no config.yaml on disk):
+	// dynamic --help refuses to fetch or start the unsigned provider.
+	var enforcedHelp bytes.Buffer
+	enforcedStreams := terminal.NewIOStreams(nil, &enforcedHelp, &bytes.Buffer{}, false)
+	enforcedCmd, enforcedCleanup := Root(&RootOptions{
+		BinaryName:     "mycli",
+		IOStreams:      enforcedStreams,
+		ConfigDefaults: defaultsYAML,
+		PluginSignaturePolicy: &plugin.SignaturePolicy{
+			Mode:              plugin.SignatureModeEnforce,
+			TrustedIssuers:    []string{"https://token.actions.githubusercontent.com"},
+			TrustedIdentities: []string{"https://github.com/example/*"},
+		},
+	})
+	defer enforcedCleanup()
+	enforcedCmd.SetOut(&enforcedHelp)
+	enforcedCmd.SetArgs([]string{"run", "provider", "root-help-prov@1.0.0", "--help"})
+	require.NoError(t, enforcedCmd.Execute())
+	assert.NotContains(t, enforcedHelp.String(), "Test message input", "RootOptions.PluginSignaturePolicy must prevent unsigned plugin execution during --help")
+
+	// RootOptions.PluginSignaturePolicy also overrides an inherited SignatureModeOff on ExecuteContext.
+	var ctxOverrideHelp bytes.Buffer
+	ctxOverrideStreams := terminal.NewIOStreams(nil, &ctxOverrideHelp, &bytes.Buffer{}, false)
+	ctxOverrideCmd, ctxOverrideCleanup := Root(&RootOptions{
+		BinaryName:     "mycli",
+		IOStreams:      ctxOverrideStreams,
+		ConfigDefaults: defaultsYAML,
+		PluginSignaturePolicy: &plugin.SignaturePolicy{
+			Mode:              plugin.SignatureModeEnforce,
+			TrustedIssuers:    []string{"https://token.actions.githubusercontent.com"},
+			TrustedIdentities: []string{"https://github.com/example/*"},
+		},
+	})
+	defer ctxOverrideCleanup()
+	ctxOverrideCmd.SetOut(&ctxOverrideHelp)
+	ctxOverrideCmd.SetArgs([]string{"run", "provider", "root-help-prov@1.0.0", "--help"})
+	offCtx := plugin.WithSignaturePolicy(context.Background(), &plugin.SignaturePolicy{Mode: plugin.SignatureModeOff})
+	require.NoError(t, ctxOverrideCmd.ExecuteContext(offCtx))
+	assert.NotContains(t, ctxOverrideHelp.String(), "Test message input", "RootOptions.PluginSignaturePolicy must override an incoming off context policy during --help")
 }

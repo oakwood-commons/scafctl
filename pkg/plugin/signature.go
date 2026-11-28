@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/asn1"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -211,6 +212,37 @@ func WithSignaturePolicy(ctx context.Context, policy *SignaturePolicy) context.C
 func SignaturePolicyFromContext(ctx context.Context) *SignaturePolicy {
 	val, _ := ctx.Value(signaturePolicyContextKey{}).(*SignaturePolicy)
 	return val
+}
+
+// SignaturePolicyAnnotationKey is the Cobra command annotation key used to
+// propagate an embedder's RootOptions.PluginSignaturePolicy to pre-execution
+// paths (such as dynamic --help) that skip PersistentPreRun.
+const SignaturePolicyAnnotationKey = "pluginSignaturePolicy"
+
+// MarshalSignaturePolicy serializes p to JSON for command annotation transport.
+// Returns ("", nil) when p is nil.
+func MarshalSignaturePolicy(p *SignaturePolicy) (string, error) {
+	if p == nil {
+		return "", nil
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return "", fmt.Errorf("marshaling signature policy: %w", err)
+	}
+	return string(b), nil
+}
+
+// UnmarshalSignaturePolicy parses a JSON-encoded SignaturePolicy produced by
+// MarshalSignaturePolicy. Returns (nil, nil) when raw is empty.
+func UnmarshalSignaturePolicy(raw string) (*SignaturePolicy, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var pol SignaturePolicy
+	if err := json.Unmarshal([]byte(raw), &pol); err != nil {
+		return nil, fmt.Errorf("unmarshaling signature policy: %w", err)
+	}
+	return &pol, nil
 }
 
 // SignatureResult holds the outcome of a signature verification attempt.

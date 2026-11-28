@@ -930,10 +930,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			// because cobra skips PersistentPostRun when RunE fails.
 			cleanup()
 		},
-		Annotations: map[string]string{
-			"commandType":    "main",
-			"configDefaults": string(opts.ConfigDefaults),
-		},
+		Annotations: buildRootAnnotations(opts),
 	}
 
 	cCmd.SetUsageTemplate(rootUsageTemplate)
@@ -1059,6 +1056,25 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 func withGroup(group string, cmd *cobra.Command) *cobra.Command {
 	cmd.GroupID = group
 	return cmd
+}
+
+// buildRootAnnotations constructs the root command annotations that preserve
+// embedder configuration defaults and signature policy for pre-execution paths
+// (such as dynamic --help) that skip PersistentPreRun.
+func buildRootAnnotations(opts *RootOptions) map[string]string {
+	ann := map[string]string{
+		"commandType":    "main",
+		"configDefaults": string(opts.ConfigDefaults),
+	}
+	if opts != nil && opts.PluginSignaturePolicy != nil {
+		raw, err := plugin.MarshalSignaturePolicy(opts.PluginSignaturePolicy)
+		if err != nil {
+			ann[plugin.SignaturePolicyAnnotationKey] = "{invalid"
+		} else if raw != "" {
+			ann[plugin.SignaturePolicyAnnotationKey] = raw
+		}
+	}
+	return ann
 }
 
 // buildBaseAuthClientOpts constructs the shared client options applied to all

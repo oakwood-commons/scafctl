@@ -68,38 +68,57 @@ func TestBuildPluginFetcher_WithConfig(t *testing.T) {
 }
 
 func TestAutoResolveProviderByName_NilRegistry(t *testing.T) {
-	// With no official registry in context, returns error.
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	// With no official registry in context, resolves as a non-official provider
+	// against local catalog/cache without network calls and returns not-found.
 	ctx := context.Background()
 	reg := provider.NewRegistry()
 
-	_, err := autoResolveProviderByName(ctx, "exec", reg)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "official registry not available")
+	_, err := autoResolveProviderByName(ctx, "exec", "", reg, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "fetching provider")
 }
 
-func TestAutoResolveProviderByName_UnknownProvider(t *testing.T) {
+func TestAutoResolveProviderByName_UnknownProviderExcludesOfficialCatalog(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	// Configure an unreachable official catalog URL so any unintended lookup
+	// against the official catalog for a non-official name would fail with
+	// ErrCatalogUnreachable instead of local ErrArtifactNotFound.
+	cfg := &config.Config{
+		Catalogs: []config.CatalogConfig{
+			{Name: config.CatalogNameOfficial, Type: config.CatalogTypeOCI, URL: "oci://127.0.0.1:1/scafctl", Insecure: true},
+		},
+	}
 	officialReg := official.NewRegistry()
-	ctx := official.WithRegistry(context.Background(), officialReg)
+	ctx := config.WithConfig(official.WithRegistry(context.Background(), officialReg), cfg)
 	reg := provider.NewRegistry()
 
-	_, err := autoResolveProviderByName(ctx, "nonexistent-provider", reg)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "not an official provider")
+	_, err := autoResolveProviderByName(ctx, "nonexistent-third-party-provider", "1.0.0", reg, nil)
+	require.Error(t, err)
+	assert.True(t, isProviderNotFoundError(err), "expected artifact not found without contacting official catalog, got: %v", err)
 }
 
 func TestAutoResolveProviderByName_FetcherFails(t *testing.T) {
-	// When the provider is known but no catalog or cache has it available,
-	// the function should return a wrapped error.
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	// When the provider is known in the official registry but no catalog or
+	// cache has it available, the function returns a wrapped fetch error.
 	officialReg := official.NewRegistryFrom([]official.Provider{
 		{Name: "nonexistent-fake", CatalogRef: "nonexistent-fake", DefaultVersion: "latest"},
 	})
 	ctx := official.WithRegistry(context.Background(), officialReg)
-	ctx = config.WithConfig(ctx, &config.Config{})
+	ctx = config.WithConfig(ctx, &config.Config{
+		Settings: config.Settings{DisableOfficialCatalog: true},
+	})
 	reg := provider.NewRegistry()
 
-	// "nonexistent-fake" is in our custom registry but no catalog or cache has it.
-	_, err := autoResolveProviderByName(ctx, "nonexistent-fake", reg)
-	assert.Error(t, err)
+	_, err := autoResolveProviderByName(ctx, "nonexistent-fake", "", reg, nil)
+	require.Error(t, err)
 	assert.Contains(t, err.Error(), "fetching provider")
 }
 

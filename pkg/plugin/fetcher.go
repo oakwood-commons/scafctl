@@ -203,19 +203,19 @@ type FetcherConfig struct {
 
 // NewFetcher creates a new Fetcher.
 func NewFetcher(cfg FetcherConfig) *Fetcher {
+	binaryName := cfg.BinaryName
+	if binaryName == "" {
+		binaryName = settings.CliBinaryName
+	}
+
 	cache := cfg.Cache
 	if cache == nil {
-		cache = NewCache("")
+		cache = NewCache(settings.PluginCacheDirFor(binaryName))
 	}
 
 	platform := cfg.Platform
 	if platform == "" {
 		platform = CurrentPlatform()
-	}
-
-	binaryName := cfg.BinaryName
-	if binaryName == "" {
-		binaryName = settings.CliBinaryName
 	}
 
 	sigVerifier := cfg.SignatureVerifier
@@ -1682,55 +1682,41 @@ func PluginCachePath(name string, kind solution.PluginKind, registryHash, versio
 	return filepath.Join(cacheName, version, PlatformCacheKey(platform))
 }
 
-// RegisterCachedPlugin looks up a provider plugin by name in the local cache,
-// starts it, and registers its providers into the given registry.
-// The name should be the cache name (e.g. "aws-provider" or "auth-handler-github").
+// RegisterCachedPlugin looks up a provider plugin by name in the local cache
+// subject to active signature and allowlist policies, starts it, and registers
+// its providers into the given registry.
+// The name should be the cache name (e.g. "aws-provider").
 // Returns the created clients (caller must Kill them on cleanup) or an error
-// if the plugin is not cached.
+// if the plugin is not cached or disallowed by policy.
 func RegisterCachedPlugin(ctx context.Context, name string, registry *provider.Registry, cfg *ProviderConfig, cacheDir string, clientOpts ...ClientOption) ([]*Client, error) {
-	cache := NewCache(cacheDir)
-	path, version, ok := cache.GetLatestBinary(name)
-	if !ok {
-		return nil, fmt.Errorf("plugin %q not found in cache", name)
-	}
-
-	results := []FetchResult{{
-		Name:      name,
-		Kind:      solution.PluginKindProvider,
-		Version:   version,
-		Path:      path,
-		FromCache: true,
-	}}
-
-	return RegisterFetchedPlugins(ctx, registry, results, cfg, clientOpts...)
+	return RegisterCachedPluginVersion(ctx, name, "", registry, cfg, cacheDir, clientOpts...)
 }
 
-// RegisterCachedPluginVersion loads a specific version of a cached plugin into
-// the registry. Returns an error if that exact version is not cached.
+// RegisterCachedPluginVersion loads a specific version (or latest when version
+// is empty) of a cached provider plugin into the registry after enforcing
+// active signature and allowlist policies. Returns an error if no matching
+// version is cached or if policy forbids serving it from cache.
 // The name should be the cache name (e.g. "aws-provider").
 func RegisterCachedPluginVersion(ctx context.Context, name, version string, registry *provider.Registry, cfg *ProviderConfig, cacheDir string, clientOpts ...ClientOption) ([]*Client, error) {
-	cache := NewCache(cacheDir)
-	platform := CurrentPlatform()
-	// ResolveVersion searches both the flat (no-registry) layout and every
-	// registry-hash layout so catalog-installed plugins are found even when the
-	// caller does not know the plugin's catalog registry hash.
-	path, ok, err := cache.ResolveVersion(name, version, platform)
-	if err != nil {
-		return nil, fmt.Errorf("resolving cached plugin %q version %q: %w", name, version, err)
+	var binName string
+	if cfg != nil {
+		binName = cfg.BinaryName
 	}
-	if !ok {
-		return nil, fmt.Errorf("plugin %q version %q not found in cache (platform: %s)", name, version, platform)
-	}
-
-	results := []FetchResult{{
-		Name:      name,
-		Kind:      solution.PluginKindProvider,
-		Version:   version,
-		Path:      path,
-		FromCache: true,
-	}}
-
-	return RegisterFetchedPlugins(ctx, registry, results, cfg, clientOpts...)
+	return RegisterCachedPluginWithConfig(
+		ctx,
+		solution.PluginDependency{
+			Name:    name,
+			Kind:    solution.PluginKindProvider,
+			Version: version,
+		},
+		registry,
+		cfg,
+		CachedResolveConfig{
+			CacheDir:   cacheDir,
+			BinaryName: binName,
+		},
+		clientOpts...,
+	)
 }
 
 // findLockPlugin looks up a lock plugin entry by name and kind.

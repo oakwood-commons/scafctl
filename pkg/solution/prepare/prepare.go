@@ -1098,6 +1098,10 @@ type PluginFetcherOverrides struct {
 	ChainMode *catalog.ChainMode
 	// BinaryName overrides settings.BinaryNameFromContext(ctx) when non-empty.
 	BinaryName string
+	// ExcludeOfficialCatalog omits the built-in official catalog from the
+	// remote catalog chain while keeping the local catalog and any
+	// user-configured remote catalogs active.
+	ExcludeOfficialCatalog bool
 }
 
 // BuildPluginFetcherWithConfig creates a plugin.Fetcher from the context's
@@ -1135,15 +1139,28 @@ func BuildPluginFetcherWithConfig(ctx context.Context, override PluginFetcherOve
 		}))
 	}
 
-	catalogFetcher, err := catalog.BuildPluginFetcher(appCfg, authReg, fetcherLogger, chainOpts...)
-	if err != nil {
-		fetcherLogger.V(1).Info("plugin catalogs not available, plugin auto-fetch disabled", "error", err)
-		return nil, fmt.Errorf("building plugin catalog fetcher: %w", err)
-	}
-
 	sigPolicy, err := ResolveSignaturePolicy(ctx, appCfg, override.SignaturePolicy, fetcherLogger)
 	if err != nil {
 		return nil, err
+	}
+
+	chainAppCfg := appCfg
+	if override.ExcludeOfficialCatalog && appCfg != nil && !appCfg.Settings.DisableOfficialCatalog {
+		cfgCopy := *appCfg
+		cfgCopy.Settings.DisableOfficialCatalog = true
+		chainAppCfg = &cfgCopy
+	}
+
+	catalogFetcher, err := catalog.BuildPluginFetcher(chainAppCfg, authReg, fetcherLogger, chainOpts...)
+	if err != nil {
+		var catBuildErr *catalog.CatalogBuildError
+		if override.ExcludeOfficialCatalog && !errors.As(err, &catBuildErr) {
+			catalogFetcher, err = catalog.NewPluginFetcher(fetcherLogger, nil)
+		}
+		if err != nil {
+			fetcherLogger.V(1).Info("plugin catalogs not available, plugin auto-fetch disabled", "error", err)
+			return nil, fmt.Errorf("building plugin catalog fetcher: %w", err)
+		}
 	}
 
 	binName := override.BinaryName

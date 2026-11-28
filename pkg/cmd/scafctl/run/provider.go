@@ -8,16 +8,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
+	catversion "github.com/oakwood-commons/scafctl/pkg/catalog/version"
 	cmdflags "github.com/oakwood-commons/scafctl/pkg/cmd/flags"
+	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/flags"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
+	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
@@ -136,13 +141,15 @@ CAPABILITIES:
   Use --capability to select a specific one.
 
 PLUGIN PROVIDERS:
-  Use --plugin-dir to load plugin providers from a directory.
-  Multiple --plugin-dir flags can be specified.
+  Official and configured catalog plugin providers are resolved, verified,
+  and cached automatically on demand. Use --plugin-dir to load additional
+  plugin providers from local directories (repeatable).
 
 VERSION PINNING:
-  Pin a specific plugin version using name@version syntax or --plugin-version:
+  Pin a specific plugin version or semver constraint using name@version
+  syntax or --plugin-version:
     scafctl run provider exec@0.5.0 command="echo hello"
-    scafctl run provider exec --plugin-version 0.5.0 command="echo hello"
+    scafctl run provider exec --plugin-version "^0.5.0" command="echo hello"
 
 OUTPUT FORMATS:
   json     JSON output (default)
@@ -211,7 +218,7 @@ Examples:
 	cCmd.Flags().StringVar(&options.Capability, "capability", "", "Capability to execute (default: first declared capability)")
 	cCmd.Flags().BoolVar(&options.DryRun, "dry-run", false, "Show what would be executed without running the provider")
 	cCmd.Flags().StringArrayVar(&options.PluginDirs, "plugin-dir", nil, "Directory to scan for plugin providers")
-	cCmd.Flags().StringVar(&options.PluginVersion, "plugin-version", "", "Pin plugin provider to a specific cached version (e.g. 0.5.0)")
+	cCmd.Flags().StringVar(&options.PluginVersion, "plugin-version", "", "Pin plugin provider to a specific version or constraint (e.g. 0.5.0)")
 	cCmd.Flags().BoolVar(&options.ShowMetrics, "show-metrics", false, "Show provider execution metrics after completion (output to stderr)")
 	cCmd.Flags().BoolVar(&options.Redact, "redact", false, "Redact sensitive fields in output")
 	cCmd.Flags().StringVar(&options.OutputDir, "output-dir", "", "Target directory for action file operations (applies when capability=action)")
@@ -227,7 +234,7 @@ Examples:
 	cCmd.Flags().StringVarP(&options.Expression, "expression", "e", "",
 		"CEL expression to filter/transform output data (e.g., '_.data')")
 
-	setProviderHelpFunc(cCmd)
+	setProviderHelpFunc(cCmd, cliParams)
 
 	return cCmd
 }
@@ -236,7 +243,7 @@ Examples:
 // provider input documentation when a provider name is given.
 // For example, `scafctl run provider http --help` will show the standard
 // command help plus the HTTP provider's input parameters with types and descriptions.
-func setProviderHelpFunc(cmd *cobra.Command) {
+func setProviderHelpFunc(cmd *cobra.Command, cliParams *settings.Run) {
 	defaultHelp := cmd.HelpFunc()
 	cmd.SetHelpFunc(func(c *cobra.Command, args []string) {
 		// Render the default help first
@@ -247,40 +254,48 @@ func setProviderHelpFunc(cmd *cobra.Command) {
 		// depending on how flags are parsed, so we check:
 		// 1. The remaining non-flag arguments after cobra parsing (most reliable)
 		// 2. os.Args as a fallback (scanning after "provider" subcommand)
-		providerName := extractProviderName(c.Flags().Args())
+		rawProviderArg := extractProviderName(c.Flags().Args())
+		if rawProviderArg == "" {
+			rawProviderArg = extractProviderNameFromOSArgs()
+		}
+		providerName, parsedVersion := parseProviderNameVersion(rawProviderArg)
 		if providerName == "" {
-			providerName = extractProviderNameFromOSArgs()
+			return
+		}
+		pluginVersion, _ := c.Flags().GetString("plugin-version")
+		if pluginVersion == "" {
+			pluginVersion = parsedVersion
 		}
 
-		// Look up the provider in the registry (best effort — don't fail help on errors)
-		reg, err := builtin.DefaultRegistry(c.Context())
+		helpCtx := providerHelpContext(c.Context(), c, cliParams, args)
+		binaryName := settings.BinaryNameFromContext(helpCtx)
+
+		// Clone the shared builtin registry so per-invocation plugin wrappers
+		// terminated on return never poison the process-wide singleton.
+		baseReg, err := builtin.DefaultRegistry(helpCtx)
 		if err != nil {
 			return
 		}
+		reg := baseReg.ShallowClone()
 
 		prov, ok := reg.Get(providerName)
-		var resolveErr error
 		if !ok {
-			// Try auto-resolving official providers for dynamic help.
-			// The help function may run before PersistentPreRunE sets up context,
-			// so ensure official registry is available.
-			helpCtx := c.Context()
+			// Auto-resolve official and third-party plugin providers through the
+			// verified plugin fetcher. Because HelpFunc runs before PersistentPreRun,
+			// providerHelpContext hydrates application configuration (including any
+			// load error) so signature enforcement and catalog policies apply.
 			if official.RegistryFromContext(helpCtx) == nil {
-				helpCtx = official.WithRegistry(helpCtx, official.NewRegistry())
+				if appCfg := config.FromContext(helpCtx); appCfg == nil || !appCfg.Settings.DisableOfficialProviders {
+					helpCtx = official.WithRegistry(helpCtx, official.NewRegistry())
+				}
 			}
-			var clients []*plugin.Client
-			clients, resolveErr = autoResolveProviderByName(helpCtx, providerName, reg)
-			if resolveErr == nil {
-				defer plugin.KillAll(clients)
-				prov, ok = reg.Get(providerName)
+			helpPluginCfg := &plugin.ProviderConfig{
+				Quiet:      true,
+				BinaryName: binaryName,
 			}
-		}
-		if !ok && (resolveErr == nil || errors.Is(resolveErr, errNotOfficialProvider)) {
-			// Fallback: try loading from the local plugin cache.
-			// nil config is intentional — help probe doesn't need quiet/color settings.
-			clients, cacheErr := plugin.RegisterCachedPlugin(c.Context(), providerName, reg, nil, settings.PluginCacheDirFor(settings.BinaryNameFromContext(c.Context())))
-			if cacheErr == nil {
-				defer plugin.KillAll(clients)
+			res, resolveErr := autoResolveProviderByName(helpCtx, providerName, pluginVersion, reg, helpPluginCfg)
+			if resolveErr == nil && res != nil {
+				defer plugin.KillAll(res.Clients)
 				prov, ok = reg.Get(providerName)
 			}
 		}
@@ -294,6 +309,92 @@ func setProviderHelpFunc(cmd *cobra.Command) {
 			fmt.Fprint(c.OutOrStdout(), helpText)
 		}
 	})
+}
+
+// providerHelpContext hydrates settings, application config (or load error),
+// and catalog index onto ctx when Cobra invokes HelpFunc without running
+// PersistentPreRun.
+func providerHelpContext(ctx context.Context, c *cobra.Command, cliParams *settings.Run, helpArgs []string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	effective := *settings.NewCliParams()
+	if cliParams != nil {
+		effective = *cliParams
+	}
+	if existing, ok := settings.FromContext(ctx); ok && existing != nil {
+		effective = *existing
+	}
+	if effective.BinaryName == "" {
+		effective.BinaryName = settings.CliBinaryName
+	}
+
+	if c != nil && c.Root() != nil {
+		if raw := c.Root().Annotations[plugin.SignaturePolicyAnnotationKey]; raw != "" {
+			pol, err := plugin.UnmarshalSignaturePolicy(raw)
+			if err != nil {
+				pol = &plugin.SignaturePolicy{Mode: plugin.SignatureMode("invalid")}
+			}
+			if pol != nil {
+				ctx = plugin.WithSignaturePolicy(ctx, pol)
+			}
+		}
+	}
+
+	if config.FromContext(ctx) == nil && config.LoadErrorFromContext(ctx) == nil {
+		opts := []config.ManagerOption{config.WithEnvPrefix(settings.SafeEnvPrefix(effective.BinaryName))}
+		if c != nil && c.Root() != nil {
+			if raw := c.Root().Annotations["configDefaults"]; raw != "" {
+				opts = append(opts, config.WithBaseConfig([]byte(raw)))
+			}
+		}
+		cfgPath := extractProviderHelpConfigPath(c, helpArgs)
+		if cfgPath == "" {
+			candidate := filepath.Join(paths.ConfigHome(), settings.SanitizeBinaryName(effective.BinaryName), paths.ConfigFileName)
+			if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
+				cfgPath = candidate
+			}
+		}
+		cfg, loadErr := config.NewManager(cfgPath, opts...).Load()
+		switch {
+		case loadErr != nil:
+			ctx = config.WithLoadError(ctx, loadErr)
+		case cfg != nil:
+			ctx = config.WithConfig(ctx, cfg)
+			ctx = catalogindex.WithIndex(ctx, catalogindex.FromConfig(cfg))
+		}
+	}
+
+	return settings.IntoContext(ctx, &effective)
+}
+
+func extractProviderHelpConfigPath(c *cobra.Command, helpArgs []string) string {
+	var defaultPath string
+	if c != nil {
+		if f := c.Flag("config"); f != nil {
+			if f.Changed {
+				return f.Value.String()
+			}
+			defaultPath = f.Value.String()
+		}
+	}
+	rawArgs := helpArgs
+	if len(rawArgs) == 0 {
+		rawArgs = os.Args
+	}
+	for i, arg := range rawArgs {
+		if arg == "--" {
+			break
+		}
+		switch {
+		case arg == "--config" && i+1 < len(rawArgs):
+			return rawArgs[i+1]
+		case strings.HasPrefix(arg, "--config="):
+			return strings.TrimPrefix(arg, "--config=")
+		}
+	}
+	return defaultPath
 }
 
 // extractProviderName finds the provider name from command-line arguments,
@@ -337,7 +438,11 @@ func extractProviderNameFromOSArgs() string {
 // Run executes a single provider directly
 func (o *ProviderOptions) Run(ctx context.Context) error {
 	if o.BinaryName == "" {
-		o.BinaryName = settings.CliBinaryName
+		if o.CliParams != nil && o.CliParams.BinaryName != "" {
+			o.BinaryName = o.CliParams.BinaryName
+		} else {
+			o.BinaryName = settings.BinaryNameFromContext(ctx)
+		}
 	}
 
 	lgr := logger.FromContext(ctx)
@@ -361,22 +466,27 @@ func (o *ProviderOptions) Run(ctx context.Context) error {
 		}
 	}()
 
-	// Build provider registry
-	reg, err := builtin.DefaultRegistry(ctx)
+	// Clone the shared builtin registry so per-invocation plugin wrappers
+	// terminated on return never poison the process-wide singleton.
+	baseReg, err := builtin.DefaultRegistry(ctx)
 	if err != nil {
 		lgr.V(0).Info("warning: failed to register some providers", "error", err)
-		reg = provider.GetGlobalRegistry()
+		baseReg = provider.GetGlobalRegistry()
 	}
+	reg := baseReg.ShallowClone()
 
 	// Load plugin providers if requested
 	pluginCfg := &plugin.ProviderConfig{
 		Quiet:      o.CliParams.IsQuiet,
 		NoColor:    o.CliParams.NoColor,
-		BinaryName: o.CliParams.BinaryName,
+		BinaryName: o.BinaryName,
 	}
 	var clientOpts []plugin.ClientOption
 	if logger.IsDebugLevel(o.CliParams.MinLogLevel) {
 		clientOpts = append(clientOpts, plugin.WithDebugLogging())
+	}
+	if appCfg := config.FromContext(ctx); appCfg != nil && appCfg.Plugins.GRPCMaxMessageSize > 0 {
+		clientOpts = append(clientOpts, plugin.WithGRPCMaxMessageSize(appCfg.Plugins.GRPCMaxMessageSize))
 	}
 	clientOpts = append(clientOpts, plugin.AuthClientOptsFromContext(ctx)...)
 	if len(o.PluginDirs) > 0 {
@@ -391,57 +501,39 @@ func (o *ProviderOptions) Run(ctx context.Context) error {
 	// Look up the provider
 	prov, ok := reg.Get(o.ProviderName)
 	if ok && o.PluginVersion != "" {
-		// Provider is already loaded -- verify the version matches the requested pin.
+		// Provider is already loaded -- verify its version satisfies the requested pin or constraint.
 		desc := prov.Descriptor()
 		if desc.Version == nil {
 			w.WarnStderrf("--plugin-version does not apply to builtin provider %q (ignoring)", o.ProviderName)
-		} else if desc.Version.String() != o.PluginVersion {
-			err := fmt.Errorf("provider %q is loaded at version %s but version %s was requested", o.ProviderName, desc.Version, o.PluginVersion)
+		} else if !loadedProviderSatisfiesVersion(ctx, desc.Version.String(), o.PluginVersion) {
+			err := fmt.Errorf("provider %q is loaded at version %s which does not satisfy requested version %s", o.ProviderName, desc.Version, o.PluginVersion)
 			w.Errorf("%v", err)
 			return exitcode.WithCode(err, exitcode.InvalidInput)
 		}
 	}
-	if !ok && o.PluginVersion == "" {
-		// Auto-resolve official providers on miss (only when no version pin is active).
-		// FetchPlugins already consults every policy-permitted cache layout while
-		// enforcing signature, allowlist, and local-build policies, so any non-sentinel
-		// error must fail closed without falling back to raw RegisterCachedPlugin.
-		clients, resolveErr := autoResolveProviderByName(ctx, o.ProviderName, reg)
-		if resolveErr == nil {
-			defer plugin.KillAll(clients)
-			prov, ok = reg.Get(o.ProviderName)
-			if ok && w != nil {
-				w.Verbosef("Resolved provider %q from official registry", o.ProviderName)
+	if !ok {
+		// Resolve both official and third-party plugin providers (with or without
+		// an explicit version pin) through the canonical plugin fetcher so cache
+		// misses auto-install from configured catalogs and cache hits enforce
+		// signature, allowlist, and local-build policies.
+		res, resolveErr := autoResolveProviderByName(ctx, o.ProviderName, o.PluginVersion, reg, pluginCfg, clientOpts...)
+		switch {
+		case resolveErr == nil:
+			if res != nil {
+				defer plugin.KillAll(res.Clients)
 			}
-		} else if !errors.Is(resolveErr, errNotOfficialProvider) {
+			prov, ok = reg.Get(o.ProviderName)
+			if ok && w != nil && res != nil {
+				logResolvedProviderVerbose(w, o.ProviderName, res)
+			}
+		case isProviderNotFoundError(resolveErr):
+			if o.PluginVersion != "" || errors.Is(resolveErr, catalog.ErrNoMatchingVersion) {
+				w.Errorf("%v", resolveErr)
+				return exitcode.WithCode(resolveErr, exitcode.InvalidInput)
+			}
+		default:
 			w.Errorf("%v", resolveErr)
 			return exitcode.WithCode(resolveErr, providerFetchExitCode(resolveErr))
-		}
-	}
-	if !ok {
-		// Fallback: try loading from the local plugin cache.
-		// When --plugin-version or @version is specified, pin to that exact version.
-		var clients []*plugin.Client
-		var cacheErr error
-		if o.PluginVersion != "" {
-			clients, cacheErr = plugin.RegisterCachedPluginVersion(ctx, o.ProviderName, o.PluginVersion, reg, pluginCfg, settings.PluginCacheDirFor(o.BinaryName), clientOpts...)
-		} else {
-			clients, cacheErr = plugin.RegisterCachedPlugin(ctx, o.ProviderName, reg, pluginCfg, settings.PluginCacheDirFor(o.BinaryName), clientOpts...)
-		}
-		switch {
-		case cacheErr == nil:
-			defer plugin.KillAll(clients)
-			prov, ok = reg.Get(o.ProviderName)
-			if ok && w != nil {
-				w.Verbosef("Resolved provider %q from local plugin cache", o.ProviderName)
-			}
-		case isFatalCachePluginError(cacheErr):
-			w.Errorf("%v", cacheErr)
-			return exitcode.WithCode(cacheErr, providerFetchExitCode(cacheErr))
-		case o.PluginVersion != "":
-			// Version-pinned lookups should surface the version-specific error.
-			w.Errorf("%v", cacheErr)
-			return exitcode.WithCode(cacheErr, exitcode.InvalidInput)
 		}
 	}
 	if !ok {
@@ -525,11 +617,32 @@ func providerFetchExitCode(err error) int {
 	return code
 }
 
-func isFatalCachePluginError(err error) bool {
-	if _, ok := plugin.ErrorStage(err); ok {
+func isProviderNotFoundError(err error) bool {
+	return errors.Is(err, catalog.ErrArtifactNotFound) &&
+		!errors.Is(err, catalog.ErrCatalogUnreachable) &&
+		!errors.Is(err, catalog.ErrCredentialsRejected)
+}
+
+func loadedProviderSatisfiesVersion(ctx context.Context, loadedVer, requested string) bool {
+	trimmed := strings.TrimSpace(requested)
+	if trimmed == "" || strings.EqualFold(trimmed, "latest") {
 		return true
 	}
-	return errors.Is(err, fs.ErrPermission)
+	ok, err := catversion.CheckConstraint(trimmed, loadedVer, catalog.IncludePreReleaseFromContext(ctx))
+	return err == nil && ok
+}
+
+func logResolvedProviderVerbose(w *writer.Writer, name string, res *prepare.ResolveProviderResult) {
+	switch {
+	case res.Fetch.FromCache:
+		w.Verbosef("Resolved provider %q (version %s) from local plugin cache", name, res.Fetch.Version)
+	case res.IsOfficial:
+		w.Verbosef("Resolved provider %q (version %s) from official registry", name, res.Fetch.Version)
+	case res.Fetch.Catalog != "":
+		w.Verbosef("Resolved provider %q (version %s) from catalog %q", name, res.Fetch.Version, res.Fetch.Catalog)
+	default:
+		w.Verbosef("Resolved provider %q (version %s)", name, res.Fetch.Version)
+	}
 }
 
 // resolveCapability determines which capability to use for execution.
