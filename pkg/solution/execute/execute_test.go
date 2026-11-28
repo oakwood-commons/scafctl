@@ -17,6 +17,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
+	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
@@ -565,5 +566,52 @@ func TestActions_PipelineOptionsAndErrorPaths(t *testing.T) {
 		})
 		require.Error(t, err)
 		assert.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("API runmode and empty InvokingDirectory bind empty __cwd in actions", func(t *testing.T) {
+		var observed string
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(&stubExecProvider{
+			name: "capture",
+			fn: func(_ context.Context, input any) (*provider.Output, error) {
+				if m, ok := input.(map[string]any); ok {
+					observed, _ = m["cwd"].(string)
+				}
+				return &provider.Output{Data: map[string]any{"success": true}}, nil
+			},
+		}))
+
+		cwdExpr := celexp.Expression("__cwd")
+		sol := &solution.Solution{
+			Metadata: solution.Metadata{Name: "act-api-cwd"},
+			Spec: solution.Spec{
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"step": {
+							Provider: "capture",
+							Inputs:   map[string]*spec.ValueRef{"cwd": {Expr: &cwdExpr}},
+						},
+					},
+				},
+			},
+		}
+
+		apiCtx := runmode.WithMode(context.Background(), runmode.API)
+		_, err := Actions(apiCtx, sol, nil, reg, ActionExecutionConfig{
+			DefaultTimeout: 5 * time.Second,
+			GracePeriod:    time.Second,
+			Cwd:            "/host/should/not/leak",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "", observed)
+
+		observed = "non-empty"
+		stagedCtx := provider.WithInvokingDirectory(context.Background(), "")
+		_, err = Actions(stagedCtx, sol, nil, reg, ActionExecutionConfig{
+			DefaultTimeout: 5 * time.Second,
+			GracePeriod:    time.Second,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "", observed)
 	})
 }

@@ -163,8 +163,8 @@ var builtinVariables = []ContextVariable{
 	{
 		Name:        celexp.VarCwd, // "__cwd"
 		Languages:   langBoth,
-		Phases:      []string{PhaseAction},
-		Description: "The original working directory, available in ACTIONS ONLY (in both CEL and Go templates). Useful when --output-dir redirects action output but an action still needs to reference the invocation directory. Not injected into resolvers.",
+		Phases:      []string{PhaseResolve, PhaseTransform, PhaseValidate, PhaseForEach, PhaseAction},
+		Description: "The caller's original invoking working directory, captured before any bundle extraction or directory switch. Available across resolver phases (resolve, transform, validate, forEach) and actions in both CEL (__cwd) and Go templates ({{ .__cwd }}). Useful when a packaged catalog solution's resolver inspects the caller's repository or files while bundled asset paths continue resolving against the extracted bundle directory, or when --output-dir redirects action output. Empty when running on the multi-tenant API server.",
 		Example:     "__cwd + \"/dist\"",
 	},
 	{
@@ -256,6 +256,12 @@ func List() []ContextVariable {
 		return lessByLangName(out[i], out[j])
 	})
 	return out
+}
+
+// Has reports whether name is a built-in engine context variable.
+func Has(name string) bool {
+	_, ok := registry[name]
+	return ok
 }
 
 // Get returns a context variable by exact name. The second return value is

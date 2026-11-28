@@ -19,6 +19,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
+	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/oakwood-commons/scafctl/pkg/telemetry"
@@ -391,6 +392,20 @@ func (e *Executor) Execute(ctx context.Context, resolvers []*Resolver, params ma
 		}
 		lgr.V(1).Info("injected seeded resolver result", "resolver", name)
 	}
+
+	// Inject the caller's invoking working directory as __cwd in the evaluation
+	// data map only (never in results or snapshots). Multi-tenant API executions
+	// always bind an empty string so host filesystem paths are never exposed,
+	// and binding after params ensures caller-supplied parameters cannot override __cwd.
+	var invokingCwd string
+	if runmode.FromContext(ctx) == runmode.API {
+		invokingCwd = ""
+	} else if dir, ok := provider.InvokingDirectoryFromContext(ctx); ok {
+		invokingCwd = dir
+	} else if dir, wdErr := provider.GetWorkingDirectory(ctx); wdErr == nil {
+		invokingCwd = dir
+	}
+	resolverCtx.SetContextVar(celexp.VarCwd, invokingCwd)
 
 	// Track failed resolvers for validate-all / non-fatal-validation mode. The
 	// stored value classifies why the resolver failed so dependents are only
@@ -1112,12 +1127,15 @@ func (e *Executor) evaluateCondition(ctx context.Context, cond *Condition) (bool
 	// Get resolver data for CEL evaluation
 	data := resolverCtx.ToMap()
 
-	// Promote __plan to a top-level CEL variable so when conditions can use
-	// __plan["resolverName"].phase rather than _["__plan"]["resolverName"]["phase"].
+	// Promote __plan and __cwd to top-level CEL variables so when conditions can
+	// use __plan["resolverName"].phase and __cwd directly without mutating __cwd in data.
 	additionalVars := map[string]any{}
 	if plan, ok := data[celexp.VarPlan]; ok {
 		additionalVars[celexp.VarPlan] = plan
 		delete(data, celexp.VarPlan)
+	}
+	if cwd, ok := data[celexp.VarCwd]; ok {
+		additionalVars[celexp.VarCwd] = cwd
 	}
 
 	// Evaluate the CEL expression
@@ -1149,13 +1167,16 @@ func (e *Executor) evaluateConditionWithSelf(ctx context.Context, cond *Conditio
 	data := resolverCtx.ToMap()
 
 	// Pass __self as an additional variable so it's available as a top-level CEL variable.
-	// Also promote __plan so until: conditions can reference topology data.
+	// Also promote __plan and __cwd so conditions can reference topology data and invoking CWD.
 	additionalVars := map[string]any{
 		celexp.VarSelf: self,
 	}
 	if plan, ok := data[celexp.VarPlan]; ok {
 		additionalVars[celexp.VarPlan] = plan
 		delete(data, celexp.VarPlan)
+	}
+	if cwd, ok := data[celexp.VarCwd]; ok {
+		additionalVars[celexp.VarCwd] = cwd
 	}
 
 	// Evaluate the CEL expression
@@ -1191,6 +1212,9 @@ func (e *Executor) evaluateContinueCondition(ctx context.Context, cond *Conditio
 	if plan, ok := data[celexp.VarPlan]; ok {
 		additionalVars[celexp.VarPlan] = plan
 		delete(data, celexp.VarPlan)
+	}
+	if cwd, ok := data[celexp.VarCwd]; ok {
+		additionalVars[celexp.VarCwd] = cwd
 	}
 
 	result, err := celexp.EvaluateExpression(ctx, string(*cond.Expr), data, additionalVars)
@@ -1490,6 +1514,9 @@ func (e *Executor) executeTransformPhase(ctx context.Context, phase *TransformPh
 // It iterates over the input array, executing the provider for each element in parallel,
 // and collects results preserving order.
 func (e *Executor) executeForEachTransform(ctx context.Context, transform *ProviderTransform, currentValue any, stepIndex int) (any, int, error) {
+	if err := transform.ForEach.ValidateAliases(); err != nil {
+		return currentValue, 0, fmt.Errorf("step %d: %w", stepIndex+1, err)
+	}
 	lgr := logger.FromContext(ctx)
 	resolverCtx, _ := FromContext(ctx)
 	resolverData := resolverCtx.ToMap()
@@ -1659,6 +1686,9 @@ func (e *Executor) executeForEachTransform(ctx context.Context, transform *Provi
 // executeForEachSource executes a resolve source with forEach iteration.
 // Unlike transform forEach, resolve forEach has no __self and requires forEach.in.
 func (e *Executor) executeForEachSource(ctx context.Context, source *ProviderSource, sourceIndex int) (any, int, error) {
+	if err := source.ForEach.ValidateAliases(); err != nil {
+		return nil, 0, fmt.Errorf("source %d: %w", sourceIndex+1, err)
+	}
 	lgr := logger.FromContext(ctx)
 	resolverCtx, _ := FromContext(ctx)
 	resolverData := resolverCtx.ToMap()
@@ -1824,15 +1854,28 @@ func (e *Executor) evaluateConditionWithIterationContext(ctx context.Context, co
 
 	// Build additional variables for iteration context
 	// All iteration variables go in additionalVars
-	additionalVars := make(map[string]any, 5)
+	additionalVars := make(map[string]any, 7)
 	additionalVars[celexp.VarSelf] = self
 	additionalVars[celexp.VarItem] = iterCtx.Item
 	additionalVars[celexp.VarIndex] = iterCtx.Index
 	if iterCtx.ItemAlias != "" {
+		if spec.IsReservedForEachAlias(iterCtx.ItemAlias) {
+			return false, fmt.Errorf("forEach.item alias %q is reserved", iterCtx.ItemAlias)
+		}
 		additionalVars[iterCtx.ItemAlias] = iterCtx.Item
 	}
 	if iterCtx.IndexAlias != "" {
+		if spec.IsReservedForEachAlias(iterCtx.IndexAlias) {
+			return false, fmt.Errorf("forEach.index alias %q is reserved", iterCtx.IndexAlias)
+		}
 		additionalVars[iterCtx.IndexAlias] = iterCtx.Index
+	}
+	if plan, ok := data[celexp.VarPlan]; ok {
+		additionalVars[celexp.VarPlan] = plan
+		delete(data, celexp.VarPlan)
+	}
+	if cwd, ok := data[celexp.VarCwd]; ok {
+		additionalVars[celexp.VarCwd] = cwd
 	}
 
 	result, err := celexp.EvaluateExpression(ctx, string(*cond.Expr), data, additionalVars)
@@ -1873,10 +1916,10 @@ func (e *Executor) executeProviderWithIterationContext(ctx context.Context, prov
 	resolverData["__self"] = self
 	resolverData["__item"] = iterCtx.Item
 	resolverData["__index"] = iterCtx.Index
-	if iterCtx.ItemAlias != "" {
+	if iterCtx.ItemAlias != "" && !spec.IsReservedForEachAlias(iterCtx.ItemAlias) {
 		resolverData[iterCtx.ItemAlias] = iterCtx.Item
 	}
-	if iterCtx.IndexAlias != "" {
+	if iterCtx.IndexAlias != "" && !spec.IsReservedForEachAlias(iterCtx.IndexAlias) {
 		resolverData[iterCtx.IndexAlias] = iterCtx.Index
 	}
 

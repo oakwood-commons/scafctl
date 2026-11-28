@@ -1574,14 +1574,101 @@ func TestLintResolverReservedName(t *testing.T) {
 	})
 	_ = reg.Register(staticProv)
 
-	sol := &solution.Solution{
+	for _, reserved := range []string{"__actions", "__cwd"} {
+		sol := &solution.Solution{
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					reserved: {
+						Type: "string",
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "static",
+								Inputs:   map[string]*spec.ValueRef{"value": {Literal: "x"}},
+							}},
+						},
+					},
+				},
+			},
+		}
+
+		result := Solution(sol, "test.yaml", reg)
+		findings := filterFindingsByRule(result, "reserved-name")
+		require.Len(t, findings, 1)
+		assert.Contains(t, findings[0].Message, reserved)
+	}
+
+	// Referencing __cwd in CEL and Go-template resolver expressions must lint cleanly.
+	cwdExpr := celexp.Expression(`__cwd + "/go.mod"`)
+	cwdTmpl := gotmpl.GoTemplatingContent(`{{ .__cwd }}/README.md`)
+	validSol := &solution.Solution{
 		Spec: solution.Spec{
 			Resolvers: map[string]*resolver.Resolver{
-				"__actions": {
-					Type: "string",
+				"callerPath": {
+					Description: "Caller path via CEL",
+					Type:        "string",
 					Resolve: &resolver.ResolvePhase{
 						With: []resolver.ProviderSource{{
 							Provider: "static",
+							Inputs:   map[string]*spec.ValueRef{"value": {Expr: &cwdExpr}},
+						}},
+					},
+				},
+				"callerReadme": {
+					Description: "Caller path via template",
+					Type:        "string",
+					Resolve: &resolver.ResolvePhase{
+						With: []resolver.ProviderSource{{
+							Provider: "static",
+							Inputs:   map[string]*spec.ValueRef{"value": {Tmpl: &cwdTmpl}},
+						}},
+					},
+				},
+			},
+		},
+	}
+	validRes := Solution(validSol, "test.yaml", reg)
+	assert.Equal(t, 0, validRes.ErrorCount)
+
+	// Reserved __cwd as forEach item or index alias must be flagged in lint.
+	arrExpr := celexp.Expression(`["a"]`)
+	for _, fe := range []*spec.ForEachClause{
+		{Item: "__cwd", In: &spec.ValueRef{Expr: &arrExpr}},
+		{Index: "__cwd", In: &spec.ValueRef{Expr: &arrExpr}},
+	} {
+		aliasSol := &solution.Solution{
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"items": {
+						Description: "Test forEach alias",
+						Type:        "array",
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "static",
+								ForEach:  fe,
+								Inputs:   map[string]*spec.ValueRef{"value": {Literal: "x"}},
+							}},
+						},
+					},
+				},
+			},
+		}
+		aliasRes := Solution(aliasSol, "test.yaml", reg)
+		findings := filterFindingsByRule(aliasRes, "reserved-name")
+		require.Len(t, findings, 1)
+		assert.Contains(t, findings[0].Message, "__cwd")
+	}
+
+	// Non-engine __region alias must remain permitted in lint.
+	regionSol := &solution.Solution{
+		Spec: solution.Spec{
+			Resolvers: map[string]*resolver.Resolver{
+				"items": {
+					Description: "Test custom __region alias",
+					Type:        "array",
+					Resolve: &resolver.ResolvePhase{
+						With: []resolver.ProviderSource{{
+							Provider: "static",
+							ForEach:  &spec.ForEachClause{Item: "__region", In: &spec.ValueRef{Expr: &arrExpr}},
 							Inputs:   map[string]*spec.ValueRef{"value": {Literal: "x"}},
 						}},
 					},
@@ -1589,11 +1676,7 @@ func TestLintResolverReservedName(t *testing.T) {
 			},
 		},
 	}
-
-	result := Solution(sol, "test.yaml", reg)
-	findings := filterFindingsByRule(result, "reserved-name")
-	require.Len(t, findings, 1)
-	assert.Contains(t, findings[0].Message, "__actions")
+	assert.Empty(t, filterFindingsByRule(Solution(regionSol, "test.yaml", reg), "reserved-name"))
 }
 
 func TestLintResolvers_NilResolvers(t *testing.T) {

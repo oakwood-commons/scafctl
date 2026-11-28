@@ -44,12 +44,15 @@ var (
 	parentResolverCtxKey        = captureContextKey(func(c context.Context) { _, _ = resolver.FromContext(c) })
 	parentWorkingDirectoryKey   = captureContextKey(func(c context.Context) { _, _ = provider.WorkingDirectoryFromContext(c) })
 	parentSolutionDirectoryKey  = captureContextKey(func(c context.Context) { _, _ = provider.SolutionDirectoryFromContext(c) })
+	parentInvokingDirectoryKey  = captureContextKey(func(c context.Context) { _, _ = provider.InvokingDirectoryFromContext(c) })
 )
 
 // isolatedContext masks parent-only context keys so sub-solutions never observe
 // parent CLI parameters, forEach iteration variables, state snapshots,
 // author-defined template functions, parent step execution metadata, or parent
 // working and solution directories during child resolver execution.
+// buildIsolatedContext explicitly re-attaches the resolved invoking directory
+// so child resolvers receive __cwd without setting WorkingDirectory.
 type isolatedContext struct {
 	context.Context
 }
@@ -66,7 +69,8 @@ func (c *isolatedContext) Value(key any) any {
 		parentExecutionModeKey,
 		parentResolverCtxKey,
 		parentWorkingDirectoryKey,
-		parentSolutionDirectoryKey:
+		parentSolutionDirectoryKey,
+		parentInvokingDirectoryKey:
 		return nil
 	default:
 		return c.Context.Value(key)

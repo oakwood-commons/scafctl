@@ -337,6 +337,16 @@ func TestExtractDependencies(t *testing.T) {
 			want: []string{"name"},
 		},
 		{
+			name: "Go template preserves non-reserved __region while ignoring __cwd",
+			inputs: map[string]any{
+				"source": "{{ .__cwd }}/{{ .__region }}/child.yaml",
+				"inputs": map[string]any{
+					"msg": map[string]any{"tmpl": "{{ .__self }}:{{ .__region }}"},
+				},
+			},
+			want: []string{"__region"},
+		},
+		{
 			name: "multiple refs",
 			inputs: map[string]any{
 				"source": "_.base_path",
@@ -4389,5 +4399,77 @@ func TestExecute_ActionTargets_ConcurrentSharedSolutionAndCustomBinary(t *testin
 		written, err := os.ReadFile(filepath.Join(parentWorkDir, "deployed.txt"))
 		require.NoError(t, err)
 		assert.Equal(t, "mycli-targeted-payload", string(written))
+	})
+
+	t.Run("threads invoking __cwd to bundled child resolvers while keeping bundle SolutionDirectory", func(t *testing.T) {
+		parentCallerDir := t.TempDir()
+		bundleSrcDir := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(bundleSrcDir, "templates"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(bundleSrcDir, "templates", "foo.tmpl"), []byte("bundled-child-asset"), 0o600))
+
+		snap, err := bundler.ReadFileSnapshot(bundleSrcDir, []bundler.FileEntry{{RelPath: "templates/foo.tmpl"}})
+		require.NoError(t, err)
+		bundleData, _, err := bundler.CreateBundleTar(snap, nil)
+		require.NoError(t, err)
+
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(&callbackProvider{
+			name: "echo",
+			fn: func(_ context.Context, input any) (*provider.Output, error) {
+				return &provider.Output{Data: input.(map[string]any)["value"]}, nil
+			},
+		}))
+		require.NoError(t, reg.Register(fileprovider.NewFileProvider()))
+
+		cwdExpr := celexp.Expression("__cwd")
+		childSol := &solution.Solution{
+			Metadata: solution.Metadata{Name: "child-cwd-bundle"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"callerDir": {
+						Type: resolver.TypeString,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "echo",
+								Inputs:   map[string]*spec.ValueRef{"value": {Expr: &cwdExpr}},
+							}},
+						},
+					},
+					"bundledAsset": {
+						Type: resolver.TypeAny,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "file",
+								Inputs: map[string]*spec.ValueRef{
+									"operation": {Literal: "read"},
+									"path":      {Literal: "./templates/foo.tmpl"},
+								},
+							}},
+						},
+					},
+				},
+			},
+		}
+		childSol.SetPath("catalog:child-cwd-bundle@1.0.0")
+
+		p := New(
+			WithLoader(&mockBundleLoader{
+				solutions: map[string]*solution.Solution{"child-cwd-bundle@1.0.0": childSol},
+				bundles:   map[string][]byte{"child-cwd-bundle@1.0.0": bundleData},
+			}),
+			WithRegistry(reg),
+		)
+
+		ctx := provider.WithInvokingDirectory(testContext(), parentCallerDir)
+		ctx = provider.WithExecutionMode(ctx, provider.CapabilityFrom)
+
+		out, err := p.Execute(ctx, &Input{Source: "child-cwd-bundle@1.0.0"})
+		require.NoError(t, err)
+		data := out.Data.(map[string]any)
+		assert.Equal(t, "success", data["status"])
+		resolversMap := data["resolvers"].(map[string]any)
+		assert.Equal(t, parentCallerDir, resolversMap["callerDir"])
+		assetMap := resolversMap["bundledAsset"].(map[string]any)
+		assert.Equal(t, "bundled-child-asset", assetMap["content"])
 	})
 }

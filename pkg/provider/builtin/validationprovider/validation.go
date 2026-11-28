@@ -245,10 +245,14 @@ func (p *ValidationProvider) Execute(ctx context.Context, input any) (*provider.
 		invertResult = true
 	}
 	if celExpr != "" {
-		// Use EvaluateExpression with resolver data under _ and value as __self
-		result, err := celexp.EvaluateExpression(ctx, celExpr, resolverData, map[string]any{
+		additionalVars := map[string]any{
 			celexp.VarSelf: valueAny,
-		})
+		}
+		if cwd, ok := resolverData[celexp.VarCwd]; ok {
+			additionalVars[celexp.VarCwd] = cwd
+		}
+		// Use EvaluateExpression with resolver data under _ and value as __self
+		result, err := celexp.EvaluateExpression(ctx, celExpr, resolverData, additionalVars)
 		if err != nil {
 			fieldName := "expression"
 			if invertResult {
@@ -305,9 +309,13 @@ func resolveMessage(ctx context.Context, message string, resolverData map[string
 	switch {
 	case strings.HasPrefix(message, "expr:"):
 		expr := strings.TrimPrefix(message, "expr:")
-		result, err := celexp.EvaluateExpression(ctx, strings.TrimSpace(expr), resolverData, map[string]any{
+		additionalVars := map[string]any{
 			celexp.VarSelf: self,
-		})
+		}
+		if cwd, ok := resolverData[celexp.VarCwd]; ok {
+			additionalVars[celexp.VarCwd] = cwd
+		}
+		result, err := celexp.EvaluateExpression(ctx, strings.TrimSpace(expr), resolverData, additionalVars)
 		if err != nil {
 			logger.FromContext(ctx).V(1).Info("dynamic message evaluation failed, using raw message", "prefix", "expr", "error", err)
 			return strings.TrimPrefix(message, "expr:") // fall back to stripped message on error

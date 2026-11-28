@@ -428,3 +428,54 @@ func TestCelProvider_Execute_SelfVariable(t *testing.T) {
 
 	assert.Equal(t, "test: 42", output.Data)
 }
+
+func TestCelProvider_Execute_CwdVariable(t *testing.T) {
+	p := NewCelProvider()
+
+	t.Run("promotes __cwd from resolverData without mutating map", func(t *testing.T) {
+		resolverData := map[string]any{
+			"env":     "dev",
+			"__self":  "val",
+			"__cwd":   "/caller/dir",
+			"__plan":  map[string]any{},
+			"__item":  "it",
+			"__index": 0,
+		}
+		ctx := provider.WithResolverContext(context.Background(), resolverData)
+
+		out, err := p.Execute(ctx, map[string]any{
+			"expression": `__cwd + "/" + _.env + ":" + __self`,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "/caller/dir/dev:val", out.Data)
+		assert.Equal(t, "/caller/dir", resolverData["__cwd"], "resolverData must not be mutated")
+		assert.Equal(t, "val", resolverData["__self"], "caller resolverData map must remain intact")
+	})
+
+	t.Run("does not overwrite explicit variables.__cwd override", func(t *testing.T) {
+		resolverData := map[string]any{
+			"__cwd": "/resolver/cwd",
+		}
+		ctx := provider.WithResolverContext(context.Background(), resolverData)
+
+		out, err := p.Execute(ctx, map[string]any{
+			"expression": `__cwd`,
+			"variables": map[string]any{
+				"__cwd": "/override/action/cwd",
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "/override/action/cwd", out.Data)
+	})
+
+	t.Run("rejects reserved __cwd iteration aliases", func(t *testing.T) {
+		baseCtx := provider.WithResolverContext(context.Background(), map[string]any{"__cwd": "/caller/dir"})
+		for _, iter := range []*provider.IterationContext{
+			{Item: "/spoof", Index: 0, ItemAlias: "__cwd"},
+			{Item: "/spoof", Index: 0, IndexAlias: "__cwd"},
+		} {
+			_, err := p.Execute(provider.WithIterationContext(baseCtx, iter), map[string]any{"expression": `__cwd`})
+			require.ErrorContains(t, err, "reserved")
+		}
+	})
+}

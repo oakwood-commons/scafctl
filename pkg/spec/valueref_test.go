@@ -1302,3 +1302,45 @@ func TestValueRef_ReferencedVariables_AuthorFunction(t *testing.T) {
 	assert.Contains(t, vars, "config", "ref inside an author-function call must be captured")
 	assert.Contains(t, vars, "env", "ref inside an author-function call must be captured")
 }
+
+func TestValueRef_Resolve_CwdPromotionWithoutMutatingResolverData(t *testing.T) {
+	ctx := context.Background()
+	resolverData := map[string]any{
+		"env":         "prod",
+		celexp.VarCwd: "/caller/repo",
+	}
+
+	expr := celexp.Expression(`__cwd + "/go.mod"`)
+	vrExpr := ValueRef{Expr: &expr}
+	gotExpr, err := vrExpr.Resolve(ctx, resolverData, "selfVal")
+	require.NoError(t, err)
+	assert.Equal(t, "/caller/repo/go.mod", gotExpr)
+	assert.Equal(t, "/caller/repo", resolverData[celexp.VarCwd], "resolverData must not be mutated")
+
+	iterExpr := celexp.Expression(`__cwd + "/" + __item`)
+	vrIter := ValueRef{Expr: &iterExpr}
+	gotIter, err := vrIter.ResolveWithIterationContext(ctx, resolverData, nil, &IterationContext{
+		Item:  "README.md",
+		Index: 0,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "/caller/repo/README.md", gotIter)
+	assert.Equal(t, "/caller/repo", resolverData[celexp.VarCwd])
+
+	tmpl := gotmpl.GoTemplatingContent(`{{ .__cwd }}/{{ .env }}`)
+	vrTmpl := ValueRef{Tmpl: &tmpl}
+	gotTmpl, err := vrTmpl.Resolve(ctx, resolverData, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "/caller/repo/prod", gotTmpl)
+
+	// Reserved item/index aliases (__cwd) must be rejected for both CEL and Go templates.
+	for _, iter := range []*IterationContext{
+		{Item: "/other", Index: 0, ItemAlias: "__cwd"},
+		{Item: "/other", Index: 0, IndexAlias: "__cwd"},
+	} {
+		_, err = vrExpr.ResolveWithIterationContext(ctx, resolverData, nil, iter)
+		require.ErrorContains(t, err, "reserved")
+		_, err = vrTmpl.ResolveWithIterationContext(ctx, resolverData, nil, iter)
+		require.ErrorContains(t, err, "reserved")
+	}
+}

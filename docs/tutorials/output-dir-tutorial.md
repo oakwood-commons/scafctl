@@ -144,9 +144,9 @@ The resolver read `source.txt` from CWD. The action wrote `result.txt` to `/tmp/
 
 ## Using `__cwd` for Original Directory Access
 
-When `--output-dir` is active, actions resolve relative paths against the output directory. But sometimes an action needs to reference the original working directory — for example, to run a script that lives alongside the solution file.
+When `--output-dir` is active, actions resolve relative paths against the output directory. Likewise, when running a packaged catalog solution, relative asset paths inside `spec.resolvers` resolve against the extracted bundle directory. Whenever a resolver or action needs to reference the caller's original working directory -- for example, to inspect caller files from a catalog-bundled resolver or run a script from an action -- use `__cwd`.
 
-The `__cwd` built-in variable provides the original working directory path in action expressions.
+The `__cwd` built-in variable provides the caller's invoking working directory path across resolver phases (`resolve`, `transform`, `validate`, `forEach`) and action expressions, in both CEL (`__cwd`) and Go templates (`{{ .__cwd }}`).
 
 ### Example: Reference a Script in CWD
 

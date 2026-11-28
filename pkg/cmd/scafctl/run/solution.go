@@ -494,7 +494,7 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 
 	// Capture the original working directory before prepareSolutionFromSource,
 	// which may os.Chdir into a bundle extraction directory. This ensures __cwd
-	// in action expressions reflects the user's actual working directory.
+	// in resolver and action expressions reflects the user's actual working directory.
 	originalCwd, err := provider.GetWorkingDirectory(ctx)
 	if err != nil {
 		return o.exitWithCode(ctx, fmt.Errorf("failed to get working directory: %w", err), exitcode.GeneralError)
@@ -507,14 +507,16 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 	if err != nil {
 		return o.exitWithCode(ctx, err, prepare.ErrorExitCode(err))
 	}
-	sol, reg, solutionDir, cleanup, providerCtx, err := o.prepareSolutionFromSource(ctx, loader.SelectionLoader(sel), sel.Source)
+	prepResult, err := o.prepareSolutionFromSource(ctx, loader.SelectionLoader(sel), sel.Source)
 	if err != nil {
 		return o.exitWithCode(ctx, err, prepare.ErrorExitCode(err))
 	}
-	defer cleanup()
-	if providerCtx != nil {
-		ctx = providerCtx(ctx)
+	sol, reg, solutionDir := prepResult.Solution, prepResult.Registry, prepResult.SolutionDir
+	defer prepResult.Cleanup()
+	if prepResult.ProviderCtx != nil {
+		ctx = prepResult.ProviderCtx(ctx)
 	}
+	ctx = provider.WithInvokingDirectory(ctx, originalCwd)
 
 	// Set the solution directory for resolver-phase path resolution.
 	// --base-dir takes precedence; otherwise use the solution file's directory.
@@ -524,13 +526,14 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 	// both causes WorkingDirectory to win and SolutionDirectory to be ignored.
 	// The action phase sets WorkingDirectory separately via actionCtx.
 	//
-	// For bundle runs (solutionDir == bundleDir), only set SolutionDirectory so
-	// resolver-phase paths (e.g. reading bundled files) resolve against the bundle
-	// extraction directory.
+	// For bundle runs (prepResult.BundleDir != ""), clear any inherited
+	// WorkingDirectory (e.g. from --cwd, already captured in InvokingDirectory
+	// for __cwd) and set SolutionDirectory so resolver-phase bundled paths
+	// resolve against the bundle extraction directory.
 	//
-	// For unbundled catalog runs, solutionDir is empty and paths fall back to the
-	// process CWD.
-	isBundleRun := strings.HasPrefix(sol.GetPath(), "catalog:") && solutionDir != ""
+	// For unbundled catalog/remote runs, BundleDir and solutionDir are empty and
+	// paths fall back to the caller's working directory.
+	isBundleRun := prepResult.BundleDir != ""
 	switch {
 	case o.BaseDir != "":
 		absBaseDir, baseDirErr := filepath.Abs(o.BaseDir)
@@ -539,6 +542,7 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 		}
 		ctx = provider.WithSolutionDirectory(ctx, absBaseDir)
 	case isBundleRun:
+		ctx = provider.WithWorkingDirectory(ctx, "")
 		ctx = provider.WithSolutionDirectory(ctx, solutionDir)
 	case solutionDir != "":
 		ctx = provider.WithSolutionDirectory(ctx, solutionDir)

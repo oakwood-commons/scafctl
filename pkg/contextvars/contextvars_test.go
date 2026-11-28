@@ -77,13 +77,12 @@ func TestCanonicalNamesTrackEngine(t *testing.T) {
 	}
 }
 
-// TestCorrectedScoping locks in the accuracy fixes validated against the engine:
-// __cwd is action-only, __params is state-config-only, __error is error-only.
+// TestCorrectedScoping locks in the phase scoping validated against the engine:
+// __cwd spans resolver phases and actions, __params is state-config-only, __error is error-only.
 func TestCorrectedScoping(t *testing.T) {
 	cwd, ok := Get(celexp.VarCwd)
 	require.True(t, ok)
-	assert.Equal(t, []string{PhaseAction}, cwd.Phases, "__cwd must be action-only")
-	assert.NotContains(t, cwd.Phases, PhaseResolve, "__cwd must NOT be available in resolvers")
+	assert.Equal(t, []string{PhaseResolve, PhaseTransform, PhaseValidate, PhaseForEach, PhaseAction}, cwd.Phases, "__cwd must be available across resolver phases and actions")
 
 	params, ok := Get(celexp.VarParams)
 	require.True(t, ok)
@@ -118,6 +117,7 @@ func TestForEachScoping(t *testing.T) {
 	assert.True(t, names[celexp.VarSelf], "__self is bound during forEach iterations")
 	assert.True(t, names[celexp.VarItem], "__item is bound during forEach")
 	assert.True(t, names[celexp.VarIndex], "__index is bound during forEach")
+	assert.True(t, names[celexp.VarCwd], "__cwd is bound during forEach")
 }
 
 func TestByPhase(t *testing.T) {
@@ -207,4 +207,12 @@ func TestByPhase_ReturnsDeepCopy(t *testing.T) {
 	for _, v := range again {
 		assert.NotContains(t, v.Phases, "mutated", "ByPhase must deep-copy Phases")
 	}
+}
+
+func TestHas(t *testing.T) {
+	assert.True(t, Has("_"))
+	assert.True(t, Has(celexp.VarCwd))
+	assert.True(t, Has("__filePath"))
+	assert.False(t, Has("__region"))
+	assert.False(t, Has("_internal"))
 }

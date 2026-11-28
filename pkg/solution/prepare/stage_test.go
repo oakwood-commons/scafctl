@@ -275,6 +275,22 @@ func TestStage_Context_NoBundle_NoSolutionDirectory(t *testing.T) {
 	assert.False(t, ok, "without a bundle there is no solution directory to scope paths to")
 }
 
+func TestStage_Context_InvokingDirectoryEmptyByDefault(t *testing.T) {
+	t.Parallel()
+	staged, err := Stage(context.Background(), &load.MaterializedSolution{Solution: minimalSolution()}, StageOptions{Entrypoint: EntrypointAPI})
+	require.NoError(t, err)
+	t.Cleanup(staged.Cleanup)
+
+	dir, ok := provider.InvokingDirectoryFromContext(staged.Context(context.Background()))
+	require.True(t, ok, "Staged.Context must explicitly bind InvokingDirectory so API hosts never fall back to os.Getwd()")
+	assert.Empty(t, dir)
+
+	explicitCtx := provider.WithInvokingDirectory(context.Background(), "/explicit/caller")
+	dir, ok = provider.InvokingDirectoryFromContext(staged.Context(explicitCtx))
+	require.True(t, ok)
+	assert.Equal(t, "/explicit/caller", dir)
+}
+
 func TestStage_Context_ExecutionSettings(t *testing.T) {
 	t.Parallel()
 	staged, err := Stage(context.Background(), &load.MaterializedSolution{Solution: minimalSolution()},

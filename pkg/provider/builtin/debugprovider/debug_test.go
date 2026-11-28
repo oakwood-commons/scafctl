@@ -130,3 +130,32 @@ func TestDebugProvider_Execute_DryRun(t *testing.T) {
 	require.True(t, ok)
 	assert.True(t, data["_dryRun"].(bool))
 }
+
+func TestDebugProvider_Execute_CwdExpression(t *testing.T) {
+	p := NewDebugProvider()
+	ctx := logger.WithLogger(context.Background(), logger.Get(0))
+	resolverData := map[string]any{
+		"app":   "demo",
+		"__cwd": "/caller/repo",
+	}
+	ctx = provider.WithResolverContext(ctx, resolverData)
+
+	output, err := p.Execute(ctx, map[string]any{
+		"expression": `__cwd + "/" + _.app`,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, output)
+
+	data, ok := output.Data.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "/caller/repo/demo", data["result"])
+	assert.Equal(t, "/caller/repo", resolverData["__cwd"], "resolverData must not be mutated")
+
+	for _, iter := range []*provider.IterationContext{
+		{Item: "/spoof", Index: 0, ItemAlias: "__cwd"},
+		{Item: "/spoof", Index: 0, IndexAlias: "__cwd"},
+	} {
+		_, err = p.Execute(provider.WithIterationContext(ctx, iter), map[string]any{"expression": `__cwd`})
+		require.ErrorContains(t, err, "reserved")
+	}
+}

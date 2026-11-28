@@ -26,6 +26,14 @@ func TestExtractResolverName(t *testing.T) {
 		{"_.config", "config"},
 		{".config.host", "config"},
 		{"config", "config"},
+		{".__cwd", ""},
+		{".__self.field", ""},
+		{"._.__cwd", ""},
+		{".__filePath", ""},
+		{".__region", "__region"},
+		{"._.__region.zone", "__region"},
+		{"._internal", "_internal"},
+		{"_", ""},
 		{"", ""},
 	}
 
@@ -60,6 +68,11 @@ func TestExtractFromTemplate(t *testing.T) {
 			name:     "duplicate references",
 			template: "{{ ._.config.host }} and {{ ._.config.port }}",
 			expected: []string{"config"},
+		},
+		{
+			name:     "skips __cwd and __self context variables while keeping non-reserved __region",
+			template: "{{ .__cwd }}/out/{{ .__self }}:{{ .__region }}:{{ ._.config.host }}",
+			expected: []string{"__region", "config"},
 		},
 	}
 

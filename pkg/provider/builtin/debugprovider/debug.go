@@ -18,6 +18,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
 	"github.com/oakwood-commons/scafctl/pkg/ptrs"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"gopkg.in/yaml.v3"
 )
 
@@ -192,8 +193,36 @@ func (p *DebugProvider) Execute(ctx context.Context, input any) (*provider.Outpu
 	if hasExpr && exprStr != "" {
 		// Evaluate CEL expression to filter/transform data
 		// Resolver data is available under the '_' variable (e.g., _.user.name)
+		var additionalVars map[string]any
+		if resolverData != nil {
+			for _, key := range []string{celexp.VarSelf, celexp.VarItem, celexp.VarIndex, celexp.VarPlan, celexp.VarCwd} {
+				if val, ok := resolverData[key]; ok {
+					if additionalVars == nil {
+						additionalVars = make(map[string]any)
+					}
+					additionalVars[key] = val
+				}
+			}
+			if iterCtx, ok := provider.IterationContextFromContext(ctx); ok {
+				if additionalVars == nil && (iterCtx.ItemAlias != "" || iterCtx.IndexAlias != "") {
+					additionalVars = make(map[string]any)
+				}
+				if iterCtx.ItemAlias != "" {
+					if spec.IsReservedForEachAlias(iterCtx.ItemAlias) {
+						return nil, fmt.Errorf("%s: forEach.item alias %q is reserved", ProviderName, iterCtx.ItemAlias)
+					}
+					additionalVars[iterCtx.ItemAlias] = iterCtx.Item
+				}
+				if iterCtx.IndexAlias != "" {
+					if spec.IsReservedForEachAlias(iterCtx.IndexAlias) {
+						return nil, fmt.Errorf("%s: forEach.index alias %q is reserved", ProviderName, iterCtx.IndexAlias)
+					}
+					additionalVars[iterCtx.IndexAlias] = iterCtx.Index
+				}
+			}
+		}
 		var err error
-		data, err = celexp.EvaluateExpression(ctx, exprStr, resolverData, nil)
+		data, err = celexp.EvaluateExpression(ctx, exprStr, resolverData, additionalVars)
 		if err != nil {
 			return nil, fmt.Errorf("%s: failed to evaluate expression: %w", ProviderName, err)
 		}

@@ -349,3 +349,29 @@ func TestContext_GetResult_WithError(t *testing.T) {
 	assert.Equal(t, testErr, retrieved.Error)
 	assert.Nil(t, retrieved.Value)
 }
+
+func TestContext_SetContextVar_ExcludesFromResultsAndSnapshots(t *testing.T) {
+	rc := NewContext()
+	rc.SetContextVar("__cwd", "/caller/workspace")
+	rc.SetResult("greeting", &ExecutionResult{
+		Value:  "hello",
+		Status: ExecutionStatusSuccess,
+		Phase:  1,
+	})
+
+	val, ok := rc.Get("__cwd")
+	require.True(t, ok)
+	assert.Equal(t, "/caller/workspace", val)
+	assert.True(t, rc.Has("__cwd"))
+	assert.Equal(t, "/caller/workspace", rc.ToMap()["__cwd"])
+
+	_, hasResult := rc.GetResult("__cwd")
+	assert.False(t, hasResult, "SetContextVar must not record an ExecutionResult entry")
+	assert.NotContains(t, rc.GetAllResults(), "__cwd")
+
+	goCtx := WithContext(context.Background(), rc)
+	snap, err := CaptureSnapshot(goCtx, "demo", "1.0.0", "dev", nil, 10*time.Millisecond, ExecutionStatusSuccess)
+	require.NoError(t, err)
+	assert.NotContains(t, snap.Resolvers, "__cwd", "snapshots must not persist machine-specific __cwd paths")
+	assert.Contains(t, snap.Resolvers, "greeting")
+}

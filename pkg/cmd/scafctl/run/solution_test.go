@@ -6,14 +6,20 @@ package run
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
+	"github.com/adrg/xdg"
+	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/scafctl/pkg/action"
+	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
@@ -24,6 +30,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/staticprovider"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -2044,4 +2051,214 @@ spec:
 		require.NoError(t, opts.writeTreeData(ctx, map[string]any{"status": "succeeded"}))
 		assert.Empty(t, stdout.String())
 	})
+}
+
+func TestBundledCatalogSolution_InvokingCwdAcrossRunCommands(t *testing.T) {
+	xdgData := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", xdgData)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	xdg.Reload()
+	t.Cleanup(xdg.Reload)
+
+	origWd, err := os.Getwd()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.Chdir(origWd) })
+
+	callerDir := t.TempDir()
+	realCallerDir, evalErr := filepath.EvalSymlinks(callerDir)
+	if evalErr != nil {
+		realCallerDir = callerDir
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(realCallerDir, "caller-marker.txt"), []byte("caller-marker-ok"), 0o600))
+
+	bundleSrc := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(bundleSrc, "templates"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(bundleSrc, "templates", "foo.tmpl"), []byte("bundled-template-ok"), 0o600))
+	snap, err := bundler.ReadFileSnapshot(bundleSrc, []bundler.FileEntry{{RelPath: "templates/foo.tmpl"}})
+	require.NoError(t, err)
+	bundleTar, _, err := bundler.CreateBundleTar(snap, nil)
+	require.NoError(t, err)
+
+	const solYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: bundled-cwd-sln
+  version: 1.0.0
+spec:
+  resolvers:
+    info:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: "__cwd"
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__self == __cwd ? __self : ''"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "__self != '' && __self == __cwd"
+    callerMarker:
+      type: any
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path:
+                expr: '__cwd + "/caller-marker.txt"'
+    bundledAsset:
+      type: any
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: ./templates/foo.tmpl
+  workflow:
+    actions:
+      emit:
+        provider: file
+        inputs:
+          operation: write
+          path: summary.txt
+          content:
+            expr: '_.info + "\n" + __cwd + "\n" + _.callerMarker.content + "\n" + _.bundledAsset.content'
+`
+
+	localCat, err := catalog.NewLocalCatalog(logr.Discard())
+	require.NoError(t, err)
+	_, err = localCat.Store(context.Background(), catalog.Reference{
+		Kind:    catalog.ArtifactKindSolution,
+		Name:    "bundled-cwd-sln",
+		Version: semver.MustParse("1.0.0"),
+	}, []byte(solYAML), bundleTar, nil, true)
+	require.NoError(t, err)
+
+	makeCtx := func(streams *terminal.IOStreams, cliParams *settings.Run, workDir string) context.Context {
+		ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+		ctx = settings.IntoContext(ctx, cliParams)
+		ctx = logger.WithLogger(ctx, logger.Get(0))
+		ctx = writer.WithWriter(ctx, writer.New(streams, cliParams))
+		return provider.WithWorkingDirectory(ctx, workDir)
+	}
+
+	// 1. mycli run resolver info bundledAsset callerMarker -s bundled-cwd-sln
+	{
+		var outBuf, errBuf bytes.Buffer
+		streams := &terminal.IOStreams{Out: &outBuf, ErrOut: &errBuf}
+		cliParams := settings.NewCliParams()
+		cliParams.BinaryName = "mycli"
+
+		cmd := CommandResolver(cliParams, streams, "mycli/run")
+		cmd.SetArgs([]string{"info", "callerMarker", "bundledAsset", "-s", "bundled-cwd-sln", "-o", "json"})
+		cmd.SetContext(makeCtx(streams, cliParams, realCallerDir))
+		require.NoError(t, cmd.Execute(), "stderr: %s", errBuf.String())
+
+		var got map[string]any
+		require.NoError(t, json.Unmarshal(outBuf.Bytes(), &got))
+		assert.Equal(t, realCallerDir, got["info"])
+		assert.Equal(t, "caller-marker-ok", got["callerMarker"].(map[string]any)["content"])
+		assert.Equal(t, "bundled-template-ok", got["bundledAsset"].(map[string]any)["content"])
+	}
+
+	// 2. mycli run solution bundled-cwd-sln
+	{
+		var outBuf, errBuf bytes.Buffer
+		streams := &terminal.IOStreams{Out: &outBuf, ErrOut: &errBuf}
+		cliParams := settings.NewCliParams()
+		cliParams.BinaryName = "mycli"
+
+		cmd := CommandSolution(cliParams, streams, "mycli/run")
+		cmd.SetArgs([]string{"bundled-cwd-sln", "-o", "json"})
+		cmd.SetContext(makeCtx(streams, cliParams, realCallerDir))
+		require.NoError(t, cmd.Execute(), "stderr: %s", errBuf.String())
+
+		rawSummary, readErr := os.ReadFile(filepath.Join(realCallerDir, "summary.txt"))
+		require.NoError(t, readErr)
+		lines := strings.Split(string(rawSummary), "\n")
+		require.Len(t, lines, 4)
+		assert.Equal(t, realCallerDir, lines[0])
+		assert.Equal(t, realCallerDir, lines[1])
+		assert.Equal(t, "caller-marker-ok", lines[2])
+		assert.Equal(t, "bundled-template-ok", lines[3])
+		require.NoError(t, os.Remove(filepath.Join(realCallerDir, "summary.txt")))
+	}
+
+	// 3. mycli run action emit -s bundled-cwd-sln
+	{
+		var outBuf, errBuf bytes.Buffer
+		streams := &terminal.IOStreams{Out: &outBuf, ErrOut: &errBuf}
+		cliParams := settings.NewCliParams()
+		cliParams.BinaryName = "mycli"
+
+		cmd := CommandAction(cliParams, streams, "mycli/run")
+		cmd.SetArgs([]string{"emit", "-s", "bundled-cwd-sln", "-o", "json"})
+		cmd.SetContext(makeCtx(streams, cliParams, realCallerDir))
+		require.NoError(t, cmd.Execute(), "stderr: %s", errBuf.String())
+
+		rawSummary, readErr := os.ReadFile(filepath.Join(realCallerDir, "summary.txt"))
+		require.NoError(t, readErr)
+		lines := strings.Split(string(rawSummary), "\n")
+		require.Len(t, lines, 4)
+		assert.Equal(t, realCallerDir, lines[0])
+		assert.Equal(t, realCallerDir, lines[1])
+		assert.Equal(t, "caller-marker-ok", lines[2])
+		assert.Equal(t, "bundled-template-ok", lines[3])
+	}
+
+	// 4. Unbundled solution preserves --cwd (WorkingDirectory) for relative resolver reads
+	const unbundledSolYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: unbundled-cwd-sln
+  version: 1.0.0
+spec:
+  resolvers:
+    info:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: "__cwd"
+    relativeCallerMarker:
+      type: any
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: caller-marker.txt
+`
+	_, err = localCat.Store(context.Background(), catalog.Reference{
+		Kind:    catalog.ArtifactKindSolution,
+		Name:    "unbundled-cwd-sln",
+		Version: semver.MustParse("1.0.0"),
+	}, []byte(unbundledSolYAML), nil, nil, true)
+	require.NoError(t, err)
+
+	{
+		var outBuf, errBuf bytes.Buffer
+		streams := &terminal.IOStreams{Out: &outBuf, ErrOut: &errBuf}
+		cliParams := settings.NewCliParams()
+		cliParams.BinaryName = "mycli"
+
+		cmd := CommandResolver(cliParams, streams, "mycli/run")
+		cmd.SetArgs([]string{"info", "relativeCallerMarker", "-s", "unbundled-cwd-sln", "-o", "json"})
+		cmd.SetContext(makeCtx(streams, cliParams, realCallerDir))
+		require.NoError(t, cmd.Execute(), "stderr: %s", errBuf.String())
+
+		var got map[string]any
+		require.NoError(t, json.Unmarshal(outBuf.Bytes(), &got))
+		assert.Equal(t, realCallerDir, got["info"])
+		assert.Equal(t, "caller-marker-ok", got["relativeCallerMarker"].(map[string]any)["content"])
+	}
 }

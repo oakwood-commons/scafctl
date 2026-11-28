@@ -18,6 +18,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/oakwood-commons/scafctl/pkg/action"
+	"github.com/oakwood-commons/scafctl/pkg/contextvars"
 	scafpath "github.com/oakwood-commons/scafctl/pkg/filepath"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
@@ -26,6 +27,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
+	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
@@ -450,18 +452,44 @@ func resolveChildSolutionDir(
 
 // resolveParentWorkingDir captures the caller's logical working directory
 // before isolatedContext masks it, preferring WorkingDirectoryFromContext,
-// then an enclosing action executor's Cwd, and finally os.Getwd().
+// then an enclosing action executor's Cwd, then InvokingDirectoryFromContext,
+// and finally os.Getwd(). Multi-tenant API executions always return "".
 func resolveParentWorkingDir(ctx context.Context) string {
+	if runmode.FromContext(ctx) == runmode.API {
+		return ""
+	}
 	if cwd, ok := provider.WorkingDirectoryFromContext(ctx); ok && cwd != "" {
 		return cwd
 	}
 	if inherited, ok := action.InheritedExecutorConfigFromContext(ctx); ok && inherited.Cwd != "" {
 		return inherited.Cwd
 	}
+	if cwd, ok := provider.InvokingDirectoryFromContext(ctx); ok {
+		return cwd
+	}
 	if cwd, err := os.Getwd(); err == nil {
 		return cwd
 	}
 	return ""
+}
+
+// resolveChildInvokingDir determines the invoking directory to expose as __cwd
+// in child resolvers before isolatedContext masks parent directory keys,
+// without setting WorkingDirectory on the child resolver context.
+func resolveChildInvokingDir(ctx context.Context) (string, bool) {
+	if runmode.FromContext(ctx) == runmode.API {
+		return "", true
+	}
+	if dir, ok := provider.InvokingDirectoryFromContext(ctx); ok {
+		return dir, true
+	}
+	if cwd, ok := provider.WorkingDirectoryFromContext(ctx); ok && cwd != "" {
+		return cwd, true
+	}
+	if inherited, ok := action.InheritedExecutorConfigFromContext(ctx); ok && inherited.Cwd != "" {
+		return inherited.Cwd, true
+	}
+	return "", false
 }
 
 // normalizeSolutionNames populates map-key-derived Name fields on resolvers and
@@ -980,6 +1008,7 @@ func scrubSourceError(err error, tracker *redact.Tracker, secretSource bool, raw
 // tracker, and ancestor stack are inherited from the parent.
 func buildIsolatedContext(ctx context.Context, displayName string, params map[string]any, childSolutionDir string) context.Context {
 	safeName := redactSourceDisplay(ctx, displayName)
+	childInvokingDir, hasChildInvokingDir := resolveChildInvokingDir(ctx)
 
 	// Mask parent-scoped keys before installing child-scoped values.
 	ctx = &isolatedContext{Context: ctx}
@@ -990,6 +1019,12 @@ func buildIsolatedContext(ctx context.Context, displayName string, params map[st
 
 	// Fresh resolver context — sub-solution cannot see parent's resolved values.
 	ctx = provider.WithResolverContext(ctx, map[string]any{})
+
+	// Preserve the caller's invoking directory for child __cwd without setting
+	// WorkingDirectory (so child SolutionDirectory continues governing relative reads).
+	if hasChildInvokingDir {
+		ctx = provider.WithInvokingDirectory(ctx, childInvokingDir)
+	}
 
 	// Attach child solution directory when present (extracted bundle directory or
 	// local file's parent directory). Unbundled catalog/URL sources leave it unset.
@@ -1284,7 +1319,10 @@ func extractRefsFromTemplate(tmpl string) []string {
 					for j < len(content) && isIdentChar(content[j]) {
 						j++
 					}
-					refs = append(refs, content[k+1:j])
+					ident := content[k+1 : j]
+					if !contextvars.Has(ident) {
+						refs = append(refs, ident)
+					}
 				}
 			}
 		}

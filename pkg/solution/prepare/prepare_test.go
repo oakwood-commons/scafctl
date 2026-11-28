@@ -27,6 +27,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/solutionprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
+	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
@@ -202,9 +203,43 @@ func TestSolutionFromLoader(t *testing.T) {
 		result, err := SolutionFromLoader(context.Background(), &fakeLoader{sol: sol, bundle: bundleData}, catalogRef)
 		require.NoError(t, err)
 		assert.NotEmpty(t, result.SolutionDir, "bundled catalog solutions must set solutionDir to extraction dir")
+		assert.Equal(t, result.SolutionDir, result.BundleDir, "BundleDir must match extracted bundle directory")
 		assert.FileExists(t, filepath.Join(result.SolutionDir, "template.txt"))
+
+		enrichedCtx := result.ProviderCtx(context.Background())
+		invDir, hasInv := provider.InvokingDirectoryFromContext(enrichedCtx)
+		require.True(t, hasInv, "ProviderCtx must carry pre-Chdir invoking directory")
+		assert.Equal(t, origDir, invDir, "invoking directory must reflect caller CWD before bundle Chdir")
+		_, hasWorkDir := provider.WorkingDirectoryFromContext(enrichedCtx)
+		assert.False(t, hasWorkDir, "WorkingDirectory must stay unset so SolutionDirectory governs bundle asset reads")
+
 		result.Cleanup()
 		assert.NoDirExists(t, result.SolutionDir, "cleanup must remove the bundle dir")
+	})
+
+	t.Run("unbundled remote solution has empty SolutionDir and BundleDir", func(t *testing.T) {
+		sol := minimalSolution()
+		sol.SetPath("remote:ghcr.io/example/sln:1.0.0")
+		remoteRef := source.Classification{Kind: source.KindRemoteRef, Ref: "ghcr.io/example/sln:1.0.0"}
+
+		result, err := SolutionFromLoader(context.Background(), &fakeLoader{sol: sol}, remoteRef)
+		require.NoError(t, err)
+		defer result.Cleanup()
+
+		assert.Empty(t, result.SolutionDir, "unbundled remote solution must not synthesize a local solutionDir")
+		assert.Empty(t, result.BundleDir, "unbundled remote solution must report empty BundleDir")
+	})
+
+	t.Run("API runmode binds empty InvokingDirectory on ProviderCtx", func(t *testing.T) {
+		apiCtx := runmode.WithMode(provider.WithWorkingDirectory(context.Background(), "/host/secret/dir"), runmode.API)
+		result, err := SolutionFromLoader(apiCtx, &fakeLoader{sol: minimalSolution()}, localFile("test.yaml"))
+		require.NoError(t, err)
+		defer result.Cleanup()
+
+		enrichedCtx := result.ProviderCtx(context.Background())
+		invDir, ok := provider.InvokingDirectoryFromContext(enrichedCtx)
+		require.True(t, ok)
+		assert.Empty(t, invDir, "API mode must never expose host working directory")
 	})
 
 	t.Run("metrics output is written on cleanup", func(t *testing.T) {

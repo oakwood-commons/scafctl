@@ -1,0 +1,122 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: test-invoking-cwd
+  version: 1.0.0
+  description: |
+    Integration test verifying __cwd across resolver evaluation phases
+    (resolve, transform, validate, forEach) alongside bundled relative asset reads.
+
+bundle:
+  include:
+    - templates/**
+
+spec:
+  resolvers:
+    invokingCwdCel:
+      description: Capture invoking directory via CEL expression in resolve, transform, and validate
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: "__cwd"
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__self == __cwd ? __self : ''"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "__self != '' && __self == __cwd"
+
+    invokingCwdTemplate:
+      description: Capture invoking directory via Go template
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                tmpl: "{{ .__cwd }}"
+
+    invokingCwdForEach:
+      description: Read caller file via __cwd inside forEach iteration
+      type: array
+      resolve:
+        with:
+          - provider: file
+            forEach:
+              in:
+                expr: '["caller-file.txt"]'
+            inputs:
+              operation: read
+              path:
+                expr: '__cwd + "/" + __item'
+
+    bundledTemplate:
+      description: Read relative bundled template asset from SolutionDirectory
+      type: any
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: ./templates/foo.tmpl
+
+  workflow:
+    actions:
+      verify:
+        description: Emit combined resolver and action __cwd summary
+        provider: static
+        inputs:
+          value:
+            expr: '(_.invokingCwdCel != "" && _.invokingCwdCel == _.invokingCwdTemplate && _.invokingCwdCel == __cwd) ? ("MATCH|" + _.bundledTemplate.content + "|" + string(size(_.invokingCwdForEach))) : "MISMATCH"'
+
+  testing:
+    config:
+      skipBuiltins: [resolve-defaults]
+
+    cases:
+      resolvers-expose-invoking-cwd:
+        description: Verify resolvers expose __cwd across CEL, Go templates, and forEach while reading ./templates/foo.tmpl
+        command: [run, resolver]
+        args: ["-o", "json"]
+        tags: [smoke, resolvers, cwd]
+        files: ["templates/**"]
+        init:
+          - command: "echo -n 'caller file content' > caller-file.txt"
+        cleanup:
+          - command: "rm -f caller-file.txt"
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__output.invokingCwdCel != ""'
+          - expression: '__output.invokingCwdCel == __output.invokingCwdTemplate'
+          - contains: "caller file content"
+          - contains: "bundled template content"
+
+      solution-workflow-matches-resolver-cwd:
+        description: Verify run solution sees identical __cwd in resolvers and actions
+        command: [run, solution]
+        args: ["-o", "json"]
+        tags: [resolvers, actions, cwd]
+        files: ["templates/**"]
+        init:
+          - command: "echo -n 'caller file content' > caller-file.txt"
+        cleanup:
+          - command: "rm -f caller-file.txt"
+        assertions:
+          - expression: __exitCode == 0
+          - contains: "MATCH|bundled template content"
+
+      lint-passes:
+        description: Verify solution passes lint with __cwd in resolver phases
+        command: [lint]
+        tags: [lint, cwd]
+        files: ["templates/**"]
+        assertions:
+          - expression: __exitCode == 0

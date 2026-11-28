@@ -12,8 +12,13 @@ import (
 	"time"
 
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
+	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/celprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/parameterprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/staticprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/validationprovider"
+	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -2438,4 +2443,226 @@ func TestExecutor_Execute_DeclaredTypeOnlyForScalarTypes(t *testing.T) {
 			assert.Equal(t, tt.wantDeclared, gotDeclared)
 		})
 	}
+}
+
+func TestExecutor_Execute_InvokingCwdPhasesAndSecurity(t *testing.T) {
+	newReg := func(t *testing.T) *mockRegistry {
+		t.Helper()
+		reg := newMockRegistry()
+		require.NoError(t, reg.Register(staticprovider.New()))
+		require.NoError(t, reg.Register(celprovider.NewCelProvider()))
+		require.NoError(t, reg.Register(validationprovider.NewValidationProvider()))
+		require.NoError(t, reg.Register(parameterprovider.NewParameterProvider()))
+		return reg
+	}
+
+	t.Run("injects __cwd across resolve, transform, validate, and forEach without polluting snapshot", func(t *testing.T) {
+		reg := newReg(t)
+		executor := NewExecutor(reg)
+
+		whenExpr := celexp.Expression(`__cwd == "/caller/project"`)
+		untilExpr := celexp.Expression(`__self == "/caller/project/sub"`)
+		resolveCelExpr := celexp.Expression(`__cwd + "/sub"`)
+		resolveTmpl := gotmpl.GoTemplatingContent(`{{ .__cwd }}/tmpl`)
+		forEachInExpr := celexp.Expression(`[__cwd]`)
+		forEachItemExpr := celexp.Expression(`__item + "/" + string(__index) + ":" + __cwd`)
+		forEachWhenExpr := celexp.Expression(`__cwd != "" && __index == 0`)
+
+		resolvers := []*Resolver{
+			{
+				Name: "fromCelAndTransformAndValidate",
+				Type: TypeString,
+				When: &Condition{Expr: &whenExpr},
+				Resolve: &ResolvePhase{
+					When:  &Condition{Expr: &whenExpr},
+					Until: &Condition{Expr: &untilExpr},
+					With: []ProviderSource{{
+						Provider: "static",
+						When:     &Condition{Expr: &whenExpr},
+						Inputs: map[string]*ValueRef{
+							"value": {Expr: &resolveCelExpr},
+						},
+					}},
+				},
+				Transform: &TransformPhase{
+					When: &Condition{Expr: &whenExpr},
+					With: []ProviderTransform{{
+						Provider: "cel",
+						When:     &Condition{Expr: &whenExpr},
+						Inputs: map[string]*ValueRef{
+							"expression": {Literal: `__self + "|tx:" + __cwd`},
+						},
+					}},
+				},
+				Validate: &ValidatePhase{
+					When: &Condition{Expr: &whenExpr},
+					With: []ProviderValidation{{
+						Provider: "validation",
+						When:     &Condition{Expr: &whenExpr},
+						Inputs: map[string]*ValueRef{
+							"expression": {Literal: `__self.startsWith(__cwd)`},
+						},
+					}},
+				},
+			},
+			{
+				Name: "fromTemplate",
+				Type: TypeString,
+				Resolve: &ResolvePhase{
+					With: []ProviderSource{{
+						Provider: "static",
+						Inputs: map[string]*ValueRef{
+							"value": {Tmpl: &resolveTmpl},
+						},
+					}},
+				},
+			},
+			{
+				Name: "fromForEach",
+				Type: TypeArray,
+				Resolve: &ResolvePhase{
+					With: []ProviderSource{{
+						Provider: "static",
+						ForEach: &ForEachClause{
+							In: &ValueRef{Expr: &forEachInExpr},
+						},
+						Inputs: map[string]*ValueRef{
+							"value": {Expr: &forEachItemExpr},
+						},
+					}},
+				},
+				Transform: &TransformPhase{
+					With: []ProviderTransform{{
+						Provider: "cel",
+						When:     &Condition{Expr: &forEachWhenExpr},
+						ForEach:  &ForEachClause{},
+						Inputs: map[string]*ValueRef{
+							"expression": {Literal: `__item + "|tx:" + __cwd`},
+						},
+					}},
+				},
+			},
+		}
+
+		ctx := provider.WithInvokingDirectory(context.Background(), "/caller/project")
+		// Parameter named __cwd must never override engine-injected __cwd.
+		resultCtx, err := executor.Execute(ctx, resolvers, map[string]any{"__cwd": "/spoofed"})
+		require.NoError(t, err)
+
+		rc, ok := FromContext(resultCtx)
+		require.True(t, ok)
+
+		res1, ok := rc.GetResult("fromCelAndTransformAndValidate")
+		require.True(t, ok)
+		assert.Equal(t, "/caller/project/sub|tx:/caller/project", res1.Value)
+
+		res2, ok := rc.GetResult("fromTemplate")
+		require.True(t, ok)
+		assert.Equal(t, "/caller/project/tmpl", res2.Value)
+
+		res3, ok := rc.GetResult("fromForEach")
+		require.True(t, ok)
+		assert.Equal(t, []any{"/caller/project/0:/caller/project|tx:/caller/project"}, res3.Value)
+
+		_, hasCwdResult := rc.GetResult(celexp.VarCwd)
+		assert.False(t, hasCwdResult, "__cwd must not be recorded in ExecutionResult map")
+
+		snap, err := CaptureSnapshot(resultCtx, "test-sln", "1.0.0", "dev", nil, time.Millisecond, ExecutionStatusSuccess)
+		require.NoError(t, err)
+		assert.NotContains(t, snap.Resolvers, celexp.VarCwd)
+	})
+
+	t.Run("API runmode and explicit empty InvokingDirectory force __cwd to empty string", func(t *testing.T) {
+		reg := newReg(t)
+		executor := NewExecutor(reg)
+		cwdExpr := celexp.Expression(`__cwd`)
+		resolvers := []*Resolver{{
+			Name: "observedCwd",
+			Type: TypeString,
+			Resolve: &ResolvePhase{
+				With: []ProviderSource{{
+					Provider: "static",
+					Inputs:   map[string]*ValueRef{"value": {Expr: &cwdExpr}},
+				}},
+			},
+		}}
+
+		// Case 1: runmode.API forces __cwd == "" even if WorkingDirectory and InvokingDirectory are populated.
+		apiCtx := runmode.WithMode(
+			provider.WithInvokingDirectory(
+				provider.WithWorkingDirectory(context.Background(), "/host/workdir"),
+				"/host/invoking",
+			),
+			runmode.API,
+		)
+		resCtx, err := executor.Execute(apiCtx, resolvers, map[string]any{"__cwd": "/attacker"})
+		require.NoError(t, err)
+		rc, ok := FromContext(resCtx)
+		require.True(t, ok)
+		got, ok := rc.GetResult("observedCwd")
+		require.True(t, ok)
+		assert.Equal(t, "", got.Value, "API mode must never expose host working directory via __cwd")
+
+		// Case 2: Explicit empty WithInvokingDirectory(ctx, "") (set by prepare.Staged.Context)
+		// must stay "" rather than falling back to WorkingDirectory or os.Getwd().
+		stagedCtx := provider.WithInvokingDirectory(
+			provider.WithWorkingDirectory(context.Background(), "/host/workdir"),
+			"",
+		)
+		resCtx2, err := executor.Execute(stagedCtx, resolvers, nil)
+		require.NoError(t, err)
+		rc2, ok := FromContext(resCtx2)
+		require.True(t, ok)
+		got2, ok := rc2.GetResult("observedCwd")
+		require.True(t, ok)
+		assert.Equal(t, "", got2.Value, "explicit empty InvokingDirectory must suppress fallback to host CWD")
+	})
+
+	t.Run("rejects reserved __cwd forEach item and index aliases before iteration", func(t *testing.T) {
+		reg := newReg(t)
+		executor := NewExecutor(reg)
+		emptyArrExpr := celexp.Expression(`[]`)
+		ctx := provider.WithInvokingDirectory(context.Background(), "/caller/project")
+
+		for _, tc := range []struct {
+			name    string
+			forEach *ForEachClause
+		}{
+			{name: "item alias __cwd", forEach: &ForEachClause{Item: "__cwd", In: &ValueRef{Expr: &emptyArrExpr}}},
+			{name: "index alias __cwd", forEach: &ForEachClause{Index: "__cwd", In: &ValueRef{Expr: &emptyArrExpr}}},
+		} {
+			_, err := executor.Execute(ctx, []*Resolver{{
+				Name: "badResolveForEach",
+				Type: TypeArray,
+				Resolve: &ResolvePhase{
+					With: []ProviderSource{{
+						Provider: "static",
+						OnError:  ErrorBehaviorFail,
+						ForEach:  tc.forEach,
+						Inputs:   map[string]*ValueRef{"value": {Literal: "x"}},
+					}},
+				},
+			}}, nil)
+			require.ErrorContains(t, err, "reserved", tc.name+" in resolve phase")
+
+			_, err = executor.Execute(ctx, []*Resolver{{
+				Name: "badTransformForEach",
+				Type: TypeArray,
+				Resolve: &ResolvePhase{
+					With: []ProviderSource{{
+						Provider: "static",
+						Inputs:   map[string]*ValueRef{"value": {Expr: &emptyArrExpr}},
+					}},
+				},
+				Transform: &TransformPhase{
+					With: []ProviderTransform{{
+						Provider: "cel",
+						ForEach:  tc.forEach,
+						Inputs:   map[string]*ValueRef{"expression": {Literal: "__cwd"}},
+					}},
+				},
+			}}, nil)
+			require.ErrorContains(t, err, "reserved", tc.name+" in transform phase")
+		}
+	})
 }

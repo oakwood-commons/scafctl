@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
+	"github.com/oakwood-commons/scafctl/pkg/contextvars"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 )
 
@@ -88,24 +89,20 @@ func ExtractFromCEL(ctx context.Context, expr string) ([]string, error) {
 // ExtractResolverName extracts the resolver name from a template path.
 // e.g., "._.config.host" -> "config", ".config" -> "config"
 func ExtractResolverName(path string) string {
-	// Remove leading dot
-	if len(path) > 0 && path[0] == '.' {
-		path = path[1:]
+	path = strings.TrimPrefix(path, ".")
+	if path == "" || path == "_" || path == "_." {
+		return ""
 	}
-
-	// Handle _.resolverName pattern
-	if len(path) > 2 && path[0] == '_' && path[1] == '.' {
-		path = path[2:]
-	} else if len(path) > 1 && path[0] == '_' {
-		path = path[1:]
-	}
+	path = strings.TrimPrefix(path, "_.")
 
 	// Get first segment (resolver name)
-	for i, c := range path {
-		if c == '.' {
-			return path[:i]
-		}
+	seg, _, _ := strings.Cut(path, ".")
+
+	// Engine-injected context variables (_, __cwd, __self, __item, __actions, __file*, ...)
+	// are not resolver names, while user resolvers like _internal or __region are preserved.
+	if contextvars.Has(seg) {
+		return ""
 	}
 
-	return path
+	return seg
 }

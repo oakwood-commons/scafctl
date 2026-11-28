@@ -478,7 +478,7 @@ In an action's when/inputs you can use:
 - **_** -- resolved resolver values (_.region)
 - **__execution** -- resolver execution metadata (__execution.resolvers.build.status)
 - **__actions** -- results of completed actions (__actions.build.results.exitCode)
-- **__cwd** -- the original working directory (actions only)
+- **__cwd** -- the caller's original invoking working directory (available in resolvers and actions)
 
 Note: __self, __item/__index, and __plan are NOT available in actions -- they
 belong to resolver phases. Call list_context_variables with no phase to see the

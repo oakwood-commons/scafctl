@@ -818,6 +818,14 @@ func (s *Server) handlePreviewResolvers(reqCtx context.Context, request mcp.Call
 		}
 	}
 
+	// Capture caller's CWD before preparation may os.Chdir to a bundle temp dir.
+	originalCwd, err := provider.GetWorkingDirectory(ctx)
+	if err != nil {
+		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("failed to get working directory: %v", err),
+			WithSuggestion("This is an internal error -- please report it"),
+		), nil
+	}
+
 	// Load solution
 	prepResult, err := s.prepareSolution(ctx, path)
 	if err != nil {
@@ -851,10 +859,18 @@ func (s *Server) handlePreviewResolvers(reqCtx context.Context, request mcp.Call
 	if prepResult.ProviderCtx != nil {
 		ctx = prepResult.ProviderCtx(ctx)
 	}
+	ctx = provider.WithInvokingDirectory(ctx, originalCwd)
 
 	// Anchor solution-relative reads (relativeTo: solution, directory, hcl) to
 	// the solution file's directory instead of the MCP server's CWD.
 	ctx = withSolutionDir(ctx, prepResult.SolutionDir)
+
+	// When a bundle archive was extracted, pin the resolver context to the
+	// extracted bundle directory so bundled relative file reads resolve inside
+	// the bundle rather than against any caller-provided cwd override.
+	if prepResult.BundleDir != "" {
+		ctx = provider.WithWorkingDirectory(ctx, prepResult.BundleDir)
+	}
 
 	sol := prepResult.Solution
 	reg := prepResult.Registry

@@ -19,6 +19,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
+	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
@@ -812,10 +813,14 @@ func Actions(
 	if cfg.IOStreams != nil {
 		executorOpts = append(executorOpts, action.WithIOStreams(cfg.IOStreams))
 	}
-	if cfg.Cwd != "" {
+	if runmode.FromContext(ctx) == runmode.API {
+		executorOpts = append(executorOpts, action.WithCwd(""))
+	} else if cfg.Cwd != "" {
 		executorOpts = append(executorOpts, action.WithCwd(cfg.Cwd))
 	} else if cwd, ok := provider.WorkingDirectoryFromContext(ctx); ok && cwd != "" {
 		executorOpts = append(executorOpts, action.WithCwd(cwd))
+	} else if invDir, ok := provider.InvokingDirectoryFromContext(ctx); ok {
+		executorOpts = append(executorOpts, action.WithCwd(invDir))
 	}
 	if sol.Spec.HasCalls() {
 		executorOpts = append(executorOpts, action.WithCalls(sol.Spec.Calls))

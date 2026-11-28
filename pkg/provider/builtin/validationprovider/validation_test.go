@@ -431,3 +431,37 @@ func TestValidationProvider_Execute_PlainMessage(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "plain error message")
 }
+
+func TestValidationProvider_Execute_CwdVariable(t *testing.T) {
+	t.Parallel()
+	p := NewValidationProvider()
+
+	resolverData := map[string]any{
+		"__cwd": "/caller/repo",
+	}
+	ctx := provider.WithResolverContext(context.Background(), resolverData)
+
+	out, err := p.Execute(ctx, map[string]any{
+		"value":      "/caller/repo/sub",
+		"expression": "__self.startsWith(__cwd)",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, out)
+	assert.Equal(t, "/caller/repo", resolverData["__cwd"], "resolverData must not be mutated")
+
+	_, err = p.Execute(ctx, map[string]any{
+		"value":    "/outside/path",
+		"failWhen": "!__self.startsWith(__cwd)",
+		"message":  `expr: "path " + __self + " outside " + __cwd`,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "path /outside/path outside /caller/repo")
+
+	_, err = p.Execute(ctx, map[string]any{
+		"value":    "/outside/path",
+		"failWhen": "!__self.startsWith(__cwd)",
+		"message":  "tmpl: expected prefix {{ .__cwd }}",
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "expected prefix /caller/repo")
+}
