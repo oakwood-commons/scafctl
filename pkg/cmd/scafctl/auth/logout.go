@@ -194,7 +194,7 @@ func CommandLogout(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 	}
 
 	cmd.Flags().BoolVar(&all, "all", false, "Log out from all registered auth handlers")
-	cmd.Flags().BoolVarP(&force, "force", "f", false, "Clear stored credentials even if not currently authenticated")
+	cmd.Flags().BoolVar(&force, "force", false, "Clear stored credentials even if not currently authenticated")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be removed without actually removing credentials")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip the confirmation prompt when using --all")
 	cmd.Flags().StringVar(&profile, "profile", "", "Named profile for isolated credential storage (e.g. work, personal)")

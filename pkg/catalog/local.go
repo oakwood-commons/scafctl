@@ -1392,7 +1392,11 @@ func (c *LocalCatalog) Save(ctx context.Context, name, version, outputPath strin
 
 	// Create a tar writer
 	tw := NewOCITarWriter(outFile)
-	defer tw.Close()
+	defer func() {
+		if tw != nil {
+			_ = tw.Close()
+		}
+	}()
 
 	// Write OCI layout file
 	if err := tw.WriteOCILayout(); err != nil {
@@ -1435,7 +1439,13 @@ func (c *LocalCatalog) Save(ctx context.Context, name, version, outputPath strin
 		return SaveResult{}, fmt.Errorf("failed to write index: %w", err)
 	}
 
-	// Get file size
+	if err := tw.Close(); err != nil {
+		tw = nil
+		return SaveResult{}, fmt.Errorf("failed to finalize archive: %w", err)
+	}
+	tw = nil
+
+	// Get file size after flushing tar padding and end-of-archive blocks
 	fileInfo, err := outFile.Stat()
 	if err != nil {
 		return SaveResult{}, fmt.Errorf("failed to stat output file: %w", err)

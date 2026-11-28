@@ -473,10 +473,11 @@ func TestLocalCatalog_Save(t *testing.T) {
 		assert.Greater(t, result.Size, int64(0))
 		assert.NotEmpty(t, result.Digest)
 
-		// Verify file exists
+		// Verify file exists and reported size matches completed archive size on disk
 		info, err := os.Stat(outputPath)
 		require.NoError(t, err)
 		assert.Greater(t, info.Size(), int64(0))
+		assert.Equal(t, info.Size(), result.Size)
 	})
 
 	t.Run("saves specific version", func(t *testing.T) {

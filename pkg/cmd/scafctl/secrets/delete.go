@@ -101,7 +101,7 @@ func CommandDelete(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 		},
 	}
 
-	cmd.Flags().BoolVarP(&forceFlag, "force", "f", false, "Skip confirmation prompt")
+	cmd.Flags().BoolVar(&forceFlag, "force", false, "Skip confirmation prompt")
 	cmd.Flags().BoolVarP(&allFlag, "all", "a", false, "Include internal secrets (e.g. auth tokens)")
 
 	return cmd

@@ -379,7 +379,7 @@ scafctl catalog list
 ```bash
 # Build and export a solution
 scafctl package solution -f examples/resolver-demo.yaml --version 1.0.0
-scafctl catalog save resolver-demo -o resolver-demo.tar
+scafctl catalog save resolver-demo --output-file resolver-demo.tar
 
 # Transfer the tar file to another machine, then import
 scafctl catalog load --input resolver-demo.tar
@@ -396,7 +396,7 @@ scafctl package solution -f examples/resolver-demo.yaml --version 1.0.0
 scafctl package solution -f examples/resolver-demo.yaml --version 2.0.0
 
 # Export specific version
-scafctl catalog save resolver-demo@1.0.0 -o resolver-demo-v1.tar
+scafctl catalog save resolver-demo@1.0.0 --output-file resolver-demo-v1.tar
 
 # Delete old versions
 scafctl catalog delete solution resolver-demo@1.0.0

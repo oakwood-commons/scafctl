@@ -99,9 +99,10 @@ func TestCommandPush_ForceFlagShorthand(t *testing.T) {
 	ioStreams, _, _ := terminal.NewTestIOStreams()
 	cmd := CommandPush(cliParams, ioStreams, "scafctl/catalog")
 
-	f := cmd.PersistentFlags().ShorthandLookup("f")
-	require.NotNil(t, f, "shorthand -f should exist")
-	assert.Equal(t, "force", f.Name)
+	force := cmd.PersistentFlags().Lookup("force")
+	require.NotNil(t, force, "flag --force should exist")
+	assert.Empty(t, force.Shorthand, "--force must not bind -f")
+	assert.Nil(t, cmd.PersistentFlags().ShorthandLookup("f"), "shorthand -f must not be bound on catalog push")
 }
 
 func TestCommandPush_RequiresExactlyOneArg(t *testing.T) {

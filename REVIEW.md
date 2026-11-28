@@ -108,6 +108,12 @@ Repo-specific:
   diffreport pipeline rather than hand-rolled formatting. Before claiming a
   kvx rendering bug, load the `kvx-rendering` skill -- piped output shows
   only the flat text fallback, never the TUI.
+- **Reserved CLI flag shorthands**: across all commands, `-f` is reserved
+  exclusively for `--file` and `-o` is reserved exclusively for `--output`
+  format selection (`TestRoot_ReservedShorthands` in
+  `pkg/cmd/scafctl/root_shorthand_test.go`). Flag any command that binds `-f`
+  to `--force` or `--force-refresh` (must stay long-only) or binds `-o` to a
+  destination file path (must use `--output-file` without `-o`).
 - **Coverage**: 70%+ patch coverage per PR, no new file at 0%, and tests
   must exercise the actual change (not just restate its claims) --
   including integration tests in the right file (CLI -> `cli_test.go`,

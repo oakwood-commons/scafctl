@@ -667,9 +667,10 @@ Keep flag names and single-letter shorthands consistent across every command:
 
 | Flag | Shorthand | Purpose |
 |------|-----------|---------|
-| `--output` | `-o` | Output **format** (`auto`, `table`, `json`, `yaml`, `quiet`) -- never a file path |
+| `--output` | `-o` | Output **format** (`auto`, `table`, `json`, `yaml`, `quiet`) -- reserved globally; never a file path |
 | `--output-file` | *(none)* | Destination file path when writing command output to disk |
-| `--file` | `-f` | Input file path (solution file, data context file, secret file, or state file) |
+| `--file` | `-f` | Input file path (solution file, data context file, secret file, or state file) -- reserved globally |
+| `--force` / `--force-refresh` | *(none)* | Override or skip confirmation prompts -- always long-only (never `-f`) |
 | `--description` / `--data` | `-d` | Command-local description (`new solution`) or inline data context (`eval`) |
 | `--debug` | `-D` | Global debug logging shorthand on the root command (leaves `-d` free for subcommands) |
 | `--catalog` | `-c` | Target or source catalog name/URL |
@@ -1500,37 +1501,40 @@ scafctl inspect solution example@1.7.0
 scafctl inspect plugin aws-provider@1.5.0
 ```
 
-##### `save solution` / `save plugin`
+##### `catalog save`
 
 ```go
-// pkg/cmd/scafctl/save/solution.go
+// pkg/cmd/scafctl/catalog/save.go
 
 type SaveOptions struct {
-    Name   string // From args (name@version)
-    Output string // -o flag for output file
+    Reference  string // From args (name[@version])
+    OutputPath string // --output-file flag for output archive
+    flags.KvxOutputFlags
 }
 ```
 
 **Examples**:
 ```bash
-scafctl save solution my-solution@1.2.3 -o solution.tar
-scafctl save plugin aws-provider@1.5.0 -o plugin.tar
+scafctl catalog save my-solution@1.2.3 --output-file solution.tar
+scafctl catalog save my-solution@1.2.3 --output-file solution.tar -o json
 ```
 
-##### `load`
+##### `catalog load`
 
 ```go
-// pkg/cmd/scafctl/load/load.go
+// pkg/cmd/scafctl/catalog/load.go
 
 type LoadOptions struct {
-    Input string // -i flag for input file
+    InputPath string // --input flag for input archive
+    Force     bool   // --force flag (long-only)
+    flags.KvxOutputFlags
 }
 ```
 
 **Examples**:
 ```bash
-scafctl load -i solution.tar
-scafctl load -i plugin.tar
+scafctl catalog load --input solution.tar
+scafctl catalog load --input solution.tar --force
 ```
 
 #### 7. Implement `explain solution`

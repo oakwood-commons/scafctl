@@ -76,7 +76,7 @@ func CommandLoad(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 	}
 
 	cmd.Flags().StringVar(&options.InputPath, "input", "", "Input file path (required)")
-	cmd.Flags().BoolVarP(&options.Force, "force", "f", false, "Overwrite existing artifact")
+	cmd.Flags().BoolVar(&options.Force, "force", false, "Overwrite existing artifact")
 	_ = cmd.MarkFlagRequired("input")
 
 	flags.AddKvxOutputFlagsToStruct(cmd, &options.KvxOutputFlags)

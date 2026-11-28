@@ -559,7 +559,7 @@ scafctl package solution -f greeting.yaml
 ### Step 2: Export to a Tar Archive
 
 ```shell
-scafctl catalog save greeting@1.0.0 -o greeting-v1.tar
+scafctl catalog save greeting@1.0.0 --output-file greeting-v1.tar
 ```
 
 Expected output:
@@ -643,7 +643,7 @@ Here's how the full workflow looks in practice:
 ```bash
 # On the connected machine:
 scafctl package solution -f deploy.yaml --version 1.0.0
-scafctl catalog save deploy@1.0.0 -o deploy-v1.tar
+scafctl catalog save deploy@1.0.0 --output-file deploy-v1.tar
 cp deploy-v1.tar /Volumes/USB/
 
 # Transfer USB to the air-gapped machine, then:
@@ -655,7 +655,7 @@ scafctl run resolver -s deploy -o yaml -r env=prod
 ```powershell
 # On the connected machine:
 scafctl package solution -f deploy.yaml --version 1.0.0
-scafctl catalog save deploy@1.0.0 -o deploy-v1.tar
+scafctl catalog save deploy@1.0.0 --output-file deploy-v1.tar
 Copy-Item deploy-v1.tar /Volumes/USB/
 
 # Transfer USB to the air-gapped machine, then:
@@ -667,7 +667,7 @@ scafctl run resolver -s deploy -o yaml -r env=prod
 
 ### What You Learned
 
-- `scafctl catalog save NAME@VERSION -o FILE` exports an artifact as an OCI tar archive
+- `scafctl catalog save NAME@VERSION --output-file FILE` exports an artifact as an OCI tar archive
 - `scafctl catalog load --input FILE` imports an artifact from a tar archive
 - Use `--force` to overwrite if the artifact already exists
 - This workflow enables air-gapped transfers without any registry access

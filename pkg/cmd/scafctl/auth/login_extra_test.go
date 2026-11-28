@@ -356,7 +356,7 @@ func TestCommandLogin_FlagsExtra(t *testing.T) {
 		{"federated-token", ""},
 		{"scope", ""},
 		{"impersonate-service-account", ""},
-		{"force", "f"},
+		{"force", ""},
 		{"skip-if-authenticated", ""},
 		{"callback-port", ""},
 	}
@@ -366,9 +366,7 @@ func TestCommandLogin_FlagsExtra(t *testing.T) {
 			t.Parallel()
 			f := cmd.Flags().Lookup(tt.name)
 			require.NotNil(t, f, "flag %q should exist", tt.name)
-			if tt.hasShort != "" {
-				assert.Equal(t, tt.hasShort, f.Shorthand)
-			}
+			assert.Equal(t, tt.hasShort, f.Shorthand)
 		})
 	}
 }
