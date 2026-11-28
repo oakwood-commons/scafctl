@@ -771,7 +771,7 @@ func (s *Server) executeResolversWithContextForRender(ctx context.Context, sol *
 }
 
 // handlePreviewResolvers executes a solution's resolver chain and returns each resolver's value.
-func (s *Server) handlePreviewResolvers(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (s *Server) handlePreviewResolvers(reqCtx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	path, err := request.RequireString("path")
 	if err != nil {
 		return newStructuredError(ErrCodeInvalidInput, err.Error(),
@@ -789,6 +789,19 @@ func (s *Server) handlePreviewResolvers(_ context.Context, request mcp.CallToolR
 			WithField("cwd"),
 			WithSuggestion("Provide a valid existing directory path"),
 		), nil
+	}
+	if reqCtx != nil {
+		var cancel context.CancelCauseFunc
+		ctx, cancel = context.WithCancelCause(ctx)
+		if reqCtx.Err() != nil {
+			cancel(context.Cause(reqCtx))
+		} else {
+			stop := context.AfterFunc(reqCtx, func() {
+				cancel(context.Cause(reqCtx))
+			})
+			defer stop()
+		}
+		defer cancel(nil)
 	}
 
 	// Parse params
@@ -846,47 +859,47 @@ func (s *Server) handlePreviewResolvers(_ context.Context, request mcp.CallToolR
 	sol := prepResult.Solution
 	reg := prepResult.Registry
 
-	if !sol.Spec.HasResolvers() {
+	resolverFilter := request.GetString("resolver", "")
+	strict := request.GetBool("strict", false)
+
+	if !sol.Spec.HasResolvers() && resolverFilter == "" {
 		return mcp.NewToolResultJSON(map[string]any{
 			"resolvers": map[string]any{},
 			"message":   "Solution does not define any resolvers",
 		})
 	}
 
-	// Elicit missing parameter values: find parameter-type resolvers without provided values
-	if params == nil {
-		params = make(map[string]any)
+	if resolverFilter != "" {
+		if _, exists := sol.Spec.Resolvers[resolverFilter]; !exists {
+			availableNames := make([]string, 0, len(sol.Spec.Resolvers))
+			for name, r := range sol.Spec.Resolvers {
+				if r != nil {
+					availableNames = append(availableNames, name)
+				}
+			}
+			sort.Strings(availableNames)
+			return newStructuredError(ErrCodeInvalidInput,
+				fmt.Sprintf("resolver %q not found. Available resolvers: %v", resolverFilter, availableNames),
+				WithField("resolver"),
+				WithSuggestion(fmt.Sprintf("Use one of the available resolver names: %v", availableNames)),
+				WithRelatedTools("inspect_solution"),
+			), nil
+		}
 	}
-	var missingParamNames []string
-	missingDescriptions := make(map[string]string)
-	for name, rslvr := range sol.Spec.Resolvers {
-		if rslvr == nil {
+
+	resolverNames := make([]string, 0, len(sol.Spec.Resolvers))
+	for name := range sol.Spec.Resolvers {
+		resolverNames = append(resolverNames, name)
+	}
+	sort.Strings(resolverNames)
+	for _, name := range resolverNames {
+		if sol.Spec.Resolvers[name] == nil {
 			return newStructuredError(ErrCodeLoadFailed,
 				fmt.Sprintf("invalid resolver %q: resolver definition is null", name),
 				WithField(fmt.Sprintf("resolvers.%s", name)),
 				WithSuggestion("Resolver entries must be objects, not null. Define the resolver steps or remove this entry."),
 				WithRelatedTools("lint_solution"),
 			), nil
-		}
-		if rslvr.Resolve != nil && len(rslvr.Resolve.With) > 0 && rslvr.Resolve.With[0].Provider == "parameter" {
-			// Map-mode parameter reads (all: true, or keys + as: map) do not map
-			// the resolver name to a single CLI parameter, and always produce a
-			// value, so there is nothing to elicit for them.
-			if resolverHasMapModeParameter(rslvr) {
-				continue
-			}
-			if _, provided := params[name]; !provided {
-				missingParamNames = append(missingParamNames, name)
-				if rslvr.Description != "" {
-					missingDescriptions[name] = rslvr.Description
-				}
-			}
-		}
-	}
-	if len(missingParamNames) > 0 {
-		sort.Strings(missingParamNames)
-		for k, v := range s.elicitMissingParams(ctx, missingParamNames, missingDescriptions) {
-			params[k] = v
 		}
 	}
 
@@ -904,16 +917,42 @@ func (s *Server) handlePreviewResolvers(_ context.Context, request mcp.CallToolR
 	// Validation failures must not withhold resolved values: enable non-fatal
 	// mode so resolver execution returns partial values plus diagnostics.
 	cfg.NonFatalValidation = true
-	// Check if we're debugging a single resolver
-	resolverFilter := request.GetString("resolver", "")
-	strict := request.GetBool("strict", false)
+
+	allResolvers := sol.Spec.ResolversToSlice()
+	activeResolvers := allResolvers
+	var targetSet map[string]struct{}
+	if resolverFilter != "" {
+		subgraph := execute.FilterResolversWithDependencies(allResolvers, []string{resolverFilter}, reg.DescriptorLookup())
+		cfg.Resolvers = subgraph
+		activeResolvers = subgraph
+		targetSet = make(map[string]struct{}, len(subgraph))
+		for _, r := range subgraph {
+			targetSet[r.Name] = struct{}{}
+		}
+	}
+
+	// Elicit missing parameter values only for active resolvers without provided values or defaults.
+	if params == nil {
+		params = make(map[string]any)
+	}
+	ctx = execute.ApplySolutionCELCostLimit(ctx, sol)
+	missingParamNames, missingDescriptions := inspect.MissingParameters(ctx, activeResolvers, params)
+	if len(missingParamNames) > 0 {
+		elicitCtx := reqCtx
+		if elicitCtx == nil {
+			elicitCtx = ctx
+		}
+		for k, v := range s.elicitMissingParams(elicitCtx, missingParamNames, missingDescriptions) {
+			params[k] = v
+		}
+	}
 
 	// Send progress notifications during execution
 	progress := newProgressReporter(s, request)
 	progress.setTotal(3)
 	progress.report(ctx, 1, "Loading and validating solution")
 
-	progress.report(ctx, 2, fmt.Sprintf("Executing %d resolvers", len(sol.Spec.Resolvers)))
+	progress.report(ctx, 2, fmt.Sprintf("Executing %d resolvers", len(activeResolvers)))
 	ctx = spec.WithCredentialResolver(ctx, spec.PlaceholderCredentialResolver())
 	result, err := execute.Resolvers(ctx, sol, params, reg, cfg)
 	if err != nil {
@@ -943,17 +982,19 @@ func (s *Server) handlePreviewResolvers(_ context.Context, request mcp.CallToolR
 		SourcePos    *sourcepos.Position `json:"sourcePos,omitempty"`
 	}
 
-	resolvers := make(map[string]resolverPreview, len(sol.Spec.Resolvers))
+	previewCap := len(sol.Spec.Resolvers)
+	if targetSet != nil {
+		previewCap = len(targetSet)
+	}
+	resolvers := make(map[string]resolverPreview, previewCap)
 	for name, rslvr := range sol.Spec.Resolvers {
-		// Note: nil resolvers are caught earlier in the param elicitation loop
-		// with a structured error, so we can safely skip them here.
+		// Note: nil resolvers are caught earlier before execution with a
+		// structured error, so we can safely skip them here.
 		if rslvr == nil {
 			continue
 		}
-		// If filtering to a single resolver, check if this one or its deps match
-		if resolverFilter != "" && name != resolverFilter {
-			// Include dependencies of the filtered resolver
-			if !isResolverDependency(sol, resolverFilter, name) {
+		if targetSet != nil {
+			if _, ok := targetSet[name]; !ok {
 				continue
 			}
 		}
@@ -1067,29 +1108,25 @@ func (s *Server) handlePreviewResolvers(_ context.Context, request mcp.CallToolR
 		resolvers[name] = preview
 	}
 
-	// Verify the filtered resolver exists
-	if resolverFilter != "" {
-		if _, ok := sol.Spec.Resolvers[resolverFilter]; !ok {
-			availableNames := make([]string, 0, len(sol.Spec.Resolvers))
-			for name := range sol.Spec.Resolvers {
-				availableNames = append(availableNames, name)
+	totalCount := len(sol.Spec.Resolvers)
+	resolvedCount := len(result.Data)
+	if targetSet != nil {
+		totalCount = len(targetSet)
+		resolvedCount = 0
+		for name := range targetSet {
+			if _, ok := result.Data[name]; ok {
+				resolvedCount++
 			}
-			sort.Strings(availableNames)
-			return newStructuredError(ErrCodeNotFound, fmt.Sprintf("resolver %q not found. Available resolvers: %v", resolverFilter, availableNames),
-				WithField("resolver"),
-				WithSuggestion(fmt.Sprintf("Use one of the available resolver names: %v", availableNames)),
-			), nil
 		}
 	}
 
 	response := map[string]any{
 		"resolvers": resolvers,
-		"total":     len(sol.Spec.Resolvers),
-		"resolved":  len(result.Data),
+		"total":     totalCount,
+		"resolved":  resolvedCount,
 	}
 	if resolverFilter != "" {
 		response["filter"] = resolverFilter
-		response["total"] = len(resolvers)
 	}
 	if outputDir != "" {
 		response["outputDir"] = outputDir
@@ -1501,10 +1538,4 @@ func buildResolverExecutionError(err error, sol *solution.Solution) *mcp.CallToo
 		fmt.Sprintf("resolver execution failed: %s", diag.Details),
 		opts...,
 	)
-}
-
-// isResolverDependency checks if candidateName is a direct or transitive dependency
-// of the targetResolver within the solution's resolver graph.
-func isResolverDependency(sol *solution.Solution, targetResolver, candidateName string) bool {
-	return resolver.IsTransitiveDependency(sol.Spec.Resolvers, targetResolver, candidateName)
 }
