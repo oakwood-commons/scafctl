@@ -260,14 +260,215 @@ func TestFixPlan_UnifiedDiff_HunkCountsMatch(t *testing.T) {
 
 func TestFixableRegistry(t *testing.T) {
 	assert.True(t, Fixable("hyphenated-name"))
+	assert.True(t, Fixable("unmarked-sensitive-credential-resolver"))
 	assert.False(t, Fixable("unused-resolver"))
 	assert.False(t, Fixable("nonexistent-rule"))
 
+	ruleMeta, ok := GetRule("unmarked-sensitive-credential-resolver")
+	require.True(t, ok)
+	assert.True(t, ruleMeta.Fixable)
+	assert.Equal(t, string(SeverityError), ruleMeta.Severity)
+
 	names := FixableRuleNames()
 	assert.Contains(t, names, "hyphenated-name")
+	assert.Contains(t, names, "unmarked-sensitive-credential-resolver")
 	// FixableRuleNames must be sorted.
 	sorted := append([]string(nil), names...)
 	require.True(t, isSorted(sorted))
+}
+
+func TestComputeFixPlan_UnmarkedSensitiveCredentialResolver(t *testing.T) {
+	t.Run("inserts sensitive true and replaces explicit false while preserving comments and leaving http untouched", func(t *testing.T) {
+		raw := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: cred-fix-test
+  version: 1.0.0
+spec:
+  resolvers:
+    # comment above resolver
+    apiKey: # inline resolver comment
+      description: Direct secret resolver
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                scrt: api-key
+    explicitFalseToken:
+      sensitive: false # keep inline note
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: hdr
+              template: "Bearer {{ .tok }}"
+              data:
+                tok:
+                  tkn: github
+    publicMetadata:
+      resolve:
+        with:
+          - provider: http
+            inputs:
+              url: https://api.example.com/meta
+              headers:
+                Authorization:
+                  tkn: github
+`
+		plan, err := ComputeFixPlan([]byte(raw), "solution.yaml", nil)
+		require.NoError(t, err)
+		require.NotNil(t, plan)
+		assert.True(t, plan.Changed)
+		assert.Equal(t, 2, plan.AppliedCount())
+		assert.Equal(t, 0, plan.SkippedCount())
+
+		fixed := string(plan.NewContent)
+		assert.Contains(t, fixed, "# comment above resolver\n    apiKey: # inline resolver comment\n      sensitive: true\n      description: Direct secret resolver")
+		assert.Contains(t, fixed, "explicitFalseToken:\n      sensitive: true # keep inline note")
+		assert.NotContains(t, fixed, "sensitive: false")
+		assert.NotContains(t, fixed, "publicMetadata:\n      sensitive: true")
+
+		// Re-running ComputeFixPlan on fixed content must be idempotent with 0 errors.
+		second, err := ComputeFixPlan(plan.NewContent, "solution.yaml", nil)
+		require.NoError(t, err)
+		assert.False(t, second.Changed)
+		assert.Empty(t, second.Outcomes)
+
+		fixedSol, err := LoadComposedFromBytes(plan.NewContent, "solution.yaml")
+		require.NoError(t, err)
+		res := Solution(fixedSol, "solution.yaml", nil)
+		for _, f := range res.Findings {
+			assert.NotEqual(t, "unmarked-sensitive-credential-resolver", f.RuleName)
+		}
+	})
+
+	t.Run("flow-style resolver mapping is safely skipped with ErrNotFixable", func(t *testing.T) {
+		raw := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: flow-cred
+  version: 1.0.0
+spec:
+  resolvers:
+    flowKey: { resolve: { with: [ { provider: static, inputs: { value: { scrt: api-key } } } ] } }
+`
+		plan, err := ComputeFixPlan([]byte(raw), "solution.yaml", nil)
+		require.NoError(t, err)
+		assert.False(t, plan.Changed)
+		assert.Equal(t, 0, plan.AppliedCount())
+		assert.Equal(t, 1, plan.SkippedCount())
+		assert.Contains(t, plan.Outcomes[0].Detail, ErrNotFixable.Error())
+		assert.Equal(t, raw, string(plan.NewContent))
+	})
+
+	t.Run("fixes hyphenated unmarked credential resolver in a single pass with 4-space indentation and CRLF", func(t *testing.T) {
+		lfRaw := "apiVersion: scafctl.io/v1\n" +
+			"kind: Solution\n" +
+			"metadata:\n" +
+			"    name: hyphen-and-cred\n" +
+			"    version: 1.0.0\n" +
+			"spec:\n" +
+			"    resolvers:\n" +
+			"        api-key:\n" +
+			"            resolve:\n" +
+			"                with:\n" +
+			"                    - provider: static\n" +
+			"                      inputs:\n" +
+			"                          value:\n" +
+			"                              scrt: api-key\n" +
+			"    workflow:\n" +
+			"        actions:\n" +
+			"            deploy:\n" +
+			"                provider: exec\n" +
+			"                inputs:\n" +
+			"                    command: echo ok\n" +
+			"                    key:\n" +
+			"                        rslvr: api-key\n"
+		crlfRaw := strings.ReplaceAll(lfRaw, "\n", "\r\n")
+
+		plan, err := ComputeFixPlan([]byte(crlfRaw), "solution.yaml", provider.NewRegistry())
+		require.NoError(t, err)
+		assert.True(t, plan.Changed)
+		assert.Equal(t, 2, plan.AppliedCount())
+		assert.Equal(t, 0, plan.SkippedCount())
+
+		fixed := string(plan.NewContent)
+		assert.Contains(t, fixed, "        apiKey:\r\n            sensitive: true\r\n            resolve:\r\n")
+		assert.Contains(t, fixed, "rslvr: apiKey\r\n")
+		assert.NotContains(t, fixed, "api-key:")
+
+		second, err := ComputeFixPlan(plan.NewContent, "solution.yaml", provider.NewRegistry())
+		require.NoError(t, err)
+		assert.False(t, second.Changed)
+		assert.Empty(t, second.Outcomes)
+	})
+
+	t.Run("anchored or aliased sensitive values are safely skipped with ErrNotFixable without breaking YAML", func(t *testing.T) {
+		raw := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: anchor-cred
+  version: 1.0.0
+spec:
+  resolvers:
+    anchoredSecret:
+      sensitive: &flag false
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                scrt: api-key
+    aliasedPublic:
+      sensitive: *flag
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: public-value
+`
+		plan, err := ComputeFixPlan([]byte(raw), "solution.yaml", provider.NewRegistry())
+		require.NoError(t, err)
+		assert.False(t, plan.Changed)
+		assert.Equal(t, 0, plan.AppliedCount())
+		assert.Equal(t, 1, plan.SkippedCount())
+		assert.Contains(t, plan.Outcomes[0].Detail, ErrNotFixable.Error())
+		assert.Equal(t, raw, string(plan.NewContent))
+	})
+
+	t.Run("anchored resolver mapping shared via YAML merge key is skipped with ErrNotFixable", func(t *testing.T) {
+		raw := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: anchored-resolver-mapping
+  version: 1.0.0
+spec:
+  resolvers:
+    sharedBase: &base
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                scrt: api-key
+    publicConsumer:
+      <<: *base
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: public-override
+`
+		plan, err := ComputeFixPlan([]byte(raw), "solution.yaml", provider.NewRegistry())
+		require.NoError(t, err)
+		assert.False(t, plan.Changed)
+		assert.Equal(t, 0, plan.AppliedCount())
+		assert.Equal(t, 1, plan.SkippedCount())
+		assert.Contains(t, plan.Outcomes[0].Detail, ErrNotFixable.Error())
+		assert.Equal(t, raw, string(plan.NewContent))
+	})
 }
 
 func isSorted(s []string) bool {

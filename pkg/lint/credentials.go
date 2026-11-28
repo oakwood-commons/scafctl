@@ -196,16 +196,27 @@ func lintCredentials(sol *solution.Solution, result *Result) {
 	lintUnmarkedSensitiveCredentialResolvers(sol, result)
 }
 
+func isValueShaperProvider(name string) bool {
+	switch name {
+	case "static", "cel", "go-template":
+		return true
+	default:
+		return false
+	}
+}
+
 func lintUnmarkedSensitiveCredentialResolvers(sol *solution.Solution, result *Result) {
 	if len(sol.Spec.Resolvers) == 0 {
 		return
 	}
 
 	callUsesCredentials := make(map[string]bool, len(sol.Spec.Calls))
+	callProviders := make(map[string]string, len(sol.Spec.Calls))
 	for cname, c := range sol.Spec.Calls {
 		if c == nil {
 			continue
 		}
+		callProviders[cname] = c.Provider
 		for _, vr := range c.Inputs {
 			if vr.ContainsCredentialRef() {
 				callUsesCredentials[cname] = true
@@ -225,34 +236,34 @@ func lintUnmarkedSensitiveCredentialResolvers(sol *solution.Solution, result *Re
 		if res == nil {
 			continue
 		}
-		refsCred := resolverReferencesCredentials(res, callUsesCredentials)
-		if (res.Persist || res.Immutable) && (res.Sensitive || refsCred) {
+		shapesCred := resolverShapesCredentials(res, callUsesCredentials, callProviders)
+		if (res.Persist || res.Immutable) && (res.Sensitive || shapesCred) {
 			result.addFinding(
 				SeverityWarning,
 				"security",
 				fmt.Sprintf("resolvers.%s", name),
-				fmt.Sprintf("resolver '%s' combines 'persist: true' or 'immutable: true' with 'sensitive: true' or credential references", name),
-				"Remove 'persist' / 'immutable' from sensitive or credential-backed resolvers (persisted state redacts credential values to [REDACTED])",
+				fmt.Sprintf("resolver '%s' combines 'persist: true' or 'immutable: true' with 'sensitive: true' or credential-shaping steps", name),
+				"Remove 'persist' / 'immutable' from sensitive or credential-shaping resolvers (persisted state redacts credential values to [REDACTED])",
 				"persisted-sensitive-resolver",
 			)
 		}
 		if res.Sensitive {
 			continue
 		}
-		if refsCred {
+		if shapesCred {
 			result.addFinding(
-				SeverityWarning,
+				SeverityError,
 				"security",
 				fmt.Sprintf("resolvers.%s", name),
-				fmt.Sprintf("resolver '%s' references credentials via scrt: or tkn: without 'sensitive: true'", name),
-				"Add 'sensitive: true' to the resolver so downstream steps receive the real credential while snapshots, tables, and state redact it",
+				fmt.Sprintf("resolver '%s' materializes or shapes credentials via scrt: or tkn: without 'sensitive: true' (output will be redacted to [REDACTED] at runtime)", name),
+				"Add 'sensitive: true' to the resolver (or run 'lint --fix') so downstream steps receive the raw credential while snapshots, tables, and state redact it",
 				"unmarked-sensitive-credential-resolver",
 			)
 		}
 	}
 }
 
-func resolverReferencesCredentials(res *resolver.Resolver, callUsesCredentials map[string]bool) bool {
+func resolverShapesCredentials(res *resolver.Resolver, callUsesCredentials map[string]bool, callProviders map[string]string) bool {
 	mapHasCred := func(m map[string]*spec.ValueRef) bool {
 		for _, vr := range m {
 			if vr.ContainsCredentialRef() {
@@ -262,35 +273,33 @@ func resolverReferencesCredentials(res *resolver.Resolver, callUsesCredentials m
 		return false
 	}
 
+	stepShapesCred := func(callName, providerName string, inputs, args map[string]*spec.ValueRef, forEach *spec.ForEachClause) bool {
+		effectiveProvider := providerName
+		if callName != "" {
+			effectiveProvider = callProviders[callName]
+		}
+		if !isValueShaperProvider(effectiveProvider) {
+			return false
+		}
+		if callUsesCredentials[callName] || mapHasCred(inputs) || mapHasCred(args) {
+			return true
+		}
+		return forEach != nil && forEach.In.ContainsCredentialRef()
+	}
+
 	if res.Resolve != nil {
 		for _, step := range res.Resolve.With {
-			if callUsesCredentials[step.Call] || mapHasCred(step.Inputs) || mapHasCred(step.Args) {
-				return true
-			}
-			if step.ForEach != nil && step.ForEach.In.ContainsCredentialRef() {
+			if stepShapesCred(step.Call, step.Provider, step.Inputs, step.Args, step.ForEach) {
 				return true
 			}
 		}
 	}
 	if res.Transform != nil {
 		for _, step := range res.Transform.With {
-			if callUsesCredentials[step.Call] || mapHasCred(step.Inputs) || mapHasCred(step.Args) {
-				return true
-			}
-			if step.ForEach != nil && step.ForEach.In.ContainsCredentialRef() {
+			if stepShapesCred(step.Call, step.Provider, step.Inputs, step.Args, step.ForEach) {
 				return true
 			}
 		}
-	}
-	if res.Validate != nil {
-		for _, step := range res.Validate.With {
-			if callUsesCredentials[step.Call] || mapHasCred(step.Inputs) || mapHasCred(step.Args) || step.Message.ContainsCredentialRef() {
-				return true
-			}
-		}
-	}
-	if res.Messages != nil && res.Messages.Error.ContainsCredentialRef() {
-		return true
 	}
 	return false
 }

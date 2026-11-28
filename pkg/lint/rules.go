@@ -820,11 +820,11 @@ var KnownRules = map[string]RuleMeta{
 	},
 	"unmarked-sensitive-credential-resolver": {
 		Rule:        "unmarked-sensitive-credential-resolver",
-		Severity:    string(SeverityWarning),
+		Severity:    string(SeverityError),
 		Category:    "security",
-		Description: "A resolver references a credential via 'scrt:' or 'tkn:' without setting 'sensitive: true'.",
-		Why:         "Non-sensitive resolvers scrub tracked secrets from their emitted output, and unredacted derived values would risk exposure in snapshots, tables, or persisted state. Marking the resolver 'sensitive: true' preserves the value in memory for downstream steps while redacting it in display and state outputs.",
-		Fix:         "Add 'sensitive: true' to the resolver definition, or move the 'scrt:' / 'tkn:' reference directly onto the consuming workflow action input.",
+		Description: "A resolver materializes or shapes a credential via 'scrt:' or 'tkn:' using a value-shaping provider ('static', 'cel', 'go-template') without setting 'sensitive: true'.",
+		Why:         "Non-sensitive resolvers scrub tracked secrets and credential-shaped outputs to '[REDACTED]' at runtime before downstream steps and workflow actions execute. Marking the resolver 'sensitive: true' preserves the raw credential in memory for downstream steps while redacting it across display, dry-run, snapshot, and state outputs. Resolvers using external I/O providers (such as 'http' or 'exec') that only consume credentials in inputs to fetch non-sensitive data are not flagged.",
+		Fix:         "Add 'sensitive: true' to the resolver definition (or run 'lint --fix'), or move the 'scrt:' / 'tkn:' reference directly onto the consuming workflow action input.",
 		Examples: []string{
 			"resolvers:\n  authHeader:\n    sensitive: true\n    resolve:\n      with:\n        - provider: static\n          inputs:\n            value:\n              tkn: github",
 		},
@@ -833,9 +833,9 @@ var KnownRules = map[string]RuleMeta{
 		Rule:        "persisted-sensitive-resolver",
 		Severity:    string(SeverityWarning),
 		Category:    "security",
-		Description: "A resolver combines 'persist: true' or 'immutable: true' with 'sensitive: true' or a 'scrt:'/'tkn:' credential reference.",
-		Why:         "State documents are stored in plaintext files or remote backends and must never persist live credentials. The state manager replaces sensitive and credential-backed values with '[REDACTED]' before saving, so persisting or locking them cannot replay or verify the real credential.",
-		Fix:         "Remove 'persist: true' and 'immutable: true' from resolvers that set 'sensitive: true' or reference 'scrt:' / 'tkn:'.",
+		Description: "A resolver combines 'persist: true' or 'immutable: true' with 'sensitive: true' or credential-shaping steps.",
+		Why:         "State documents are stored in plaintext files or remote backends and must never persist live credentials. The state manager replaces sensitive and credential-backed values with '[REDACTED]' before saving, so persisting or locking them cannot replay or verify the real credential. Non-sensitive external I/O resolvers (such as 'http' or 'exec') that only consume credentials in inputs to fetch public data are allowed.",
+		Fix:         "Remove 'persist: true' and 'immutable: true' from resolvers that set 'sensitive: true' or materialize/shape 'scrt:' / 'tkn:' credentials.",
 		Examples: []string{
 			"resolvers:\n  apiToken:\n    sensitive: true\n    resolve:\n      with:\n        - provider: static\n          inputs:\n            value:\n              scrt: api-token",
 		},
