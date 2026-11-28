@@ -29,6 +29,10 @@ func TestExtractResolverName(t *testing.T) {
 		{".__cwd", ""},
 		{".__self.field", ""},
 		{"._.__cwd", ""},
+		{".__filePath", ""},
+		{".__region", "__region"},
+		{"._.__region.zone", "__region"},
+		{"._internal", "_internal"},
 		{"_", ""},
 		{"", ""},
 	}
@@ -66,9 +70,9 @@ func TestExtractFromTemplate(t *testing.T) {
 			expected: []string{"config"},
 		},
 		{
-			name:     "skips __cwd and __self context variables",
-			template: "{{ .__cwd }}/out/{{ .__self }}:{{ ._.config.host }}",
-			expected: []string{"config"},
+			name:     "skips __cwd and __self context variables while keeping non-reserved __region",
+			template: "{{ .__cwd }}/out/{{ .__self }}:{{ .__region }}:{{ ._.config.host }}",
+			expected: []string{"__region", "config"},
 		},
 	}
 

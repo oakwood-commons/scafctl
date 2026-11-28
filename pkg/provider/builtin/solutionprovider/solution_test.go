@@ -337,6 +337,16 @@ func TestExtractDependencies(t *testing.T) {
 			want: []string{"name"},
 		},
 		{
+			name: "Go template preserves non-reserved __region while ignoring __cwd",
+			inputs: map[string]any{
+				"source": "{{ .__cwd }}/{{ .__region }}/child.yaml",
+				"inputs": map[string]any{
+					"msg": map[string]any{"tmpl": "{{ .__self }}:{{ .__region }}"},
+				},
+			},
+			want: []string{"__region"},
+		},
+		{
 			name: "multiple refs",
 			inputs: map[string]any{
 				"source": "_.base_path",

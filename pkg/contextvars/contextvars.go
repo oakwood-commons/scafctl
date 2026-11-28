@@ -258,6 +258,12 @@ func List() []ContextVariable {
 	return out
 }
 
+// Has reports whether name is a built-in engine context variable.
+func Has(name string) bool {
+	_, ok := registry[name]
+	return ok
+}
+
 // Get returns a context variable by exact name. The second return value is
 // false if no variable with that name exists. The returned value is deep-copied,
 // so mutating its slices cannot corrupt the package registry.

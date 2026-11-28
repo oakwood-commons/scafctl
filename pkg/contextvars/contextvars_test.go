@@ -208,3 +208,11 @@ func TestByPhase_ReturnsDeepCopy(t *testing.T) {
 		assert.NotContains(t, v.Phases, "mutated", "ByPhase must deep-copy Phases")
 	}
 }
+
+func TestHas(t *testing.T) {
+	assert.True(t, Has("_"))
+	assert.True(t, Has(celexp.VarCwd))
+	assert.True(t, Has("__filePath"))
+	assert.False(t, Has("__region"))
+	assert.False(t, Has("_internal"))
+}

@@ -18,6 +18,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/oakwood-commons/scafctl/pkg/action"
+	"github.com/oakwood-commons/scafctl/pkg/contextvars"
 	scafpath "github.com/oakwood-commons/scafctl/pkg/filepath"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
@@ -1319,7 +1320,7 @@ func extractRefsFromTemplate(tmpl string) []string {
 						j++
 					}
 					ident := content[k+1 : j]
-					if ident != "_" && !strings.HasPrefix(ident, "__") {
+					if !contextvars.Has(ident) {
 						refs = append(refs, ident)
 					}
 				}
