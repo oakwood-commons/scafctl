@@ -7,7 +7,7 @@ weight: 19
 
 ## Overview
 
-`scafctl render solution --effective` emits the **effective** solution document:
+`scafctl render --effective` (or `scafctl render solution --effective`) emits the **effective** solution document:
 the fully-composed, canonicalized solution as it exists after `compose:` partials
 are merged, serialized deterministically to YAML or JSON. It performs **no
 resolver execution and no provider calls** -- it is a pure document transform.
@@ -25,8 +25,8 @@ solution across multiple partial YAML files that are merged at load time. This i
 good for organization but creates a visibility and fidelity gap:
 
 1. **No canonical view of the merged result.** Nothing prints the post-compose
-   document. `inspect solution` is a lossy projection (metadata summary),
-   `render solution` (default/`--action-graph`/`--snapshot`) all **execute
+   document. `get solution` is a lossy projection (metadata and structure summary),
+   `render` / `render solution` (default/`--action-graph`/`--snapshot`) all **execute
    resolvers** and emit an execution plan -- not the source document.
 2. **No fidelity check for composition.** When a solution is refactored (e.g.
    inlining a partial, or reorganizing which file a resolver lives in), there is
@@ -41,7 +41,7 @@ good for organization but creates a visibility and fidelity gap:
 ### Command surface
 
 ```
-scafctl render solution --effective [--section all|workflow|resolvers] [-o yaml|json] [--compact]
+scafctl render --effective [--section all|workflow|resolvers] [-o yaml|json] [--compact]
 ```
 
 - `--effective` -- select effective-document mode. Mutually exclusive with
@@ -98,10 +98,10 @@ The intended use is golden-file diffing in CI:
 
 ```bash
 # Capture the effective document as a golden artifact (once, reviewed).
-scafctl render solution -f ./solution.yaml --effective -o yaml > golden.effective.yaml
+scafctl render -f ./solution.yaml --effective -o yaml > golden.effective.yaml
 
 # In CI, regenerate and diff. A non-empty diff means composition changed.
-scafctl render solution -f ./solution.yaml --effective -o yaml \
+scafctl render -f ./solution.yaml --effective -o yaml \
   | diff -u golden.effective.yaml -
 ```
 

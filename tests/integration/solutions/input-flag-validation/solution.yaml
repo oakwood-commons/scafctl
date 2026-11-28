@@ -36,10 +36,19 @@ spec:
         assertions:
           - expression: __exitCode == 0
 
-      inspect-with-auto-inject:
-        description: Verify inspect solution works with auto-injected -f flag
-        command: [inspect, solution]
+      get-solution-with-auto-inject:
+        description: Verify get solution works with auto-injected -f flag
+        command: [get, solution]
         tags: [input-flag]
+        assertions:
+          - expression: __exitCode == 0
+          - contains: "input-flag-validation"
+
+      render-direct-with-auto-inject:
+        description: Verify direct render works with auto-injected -f flag
+        command: [render]
+        args: ["--effective"]
+        tags: [input-flag, smoke]
         assertions:
           - expression: __exitCode == 0
           - contains: "input-flag-validation"

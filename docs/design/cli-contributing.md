@@ -134,10 +134,6 @@ pkg/cmd/scafctl/
 │   ├── pull.go
 │   ├── solution.go      # 'pull solution' from remote catalog
 │   └── plugin.go        # 'pull plugin' from remote catalog
-├── inspect/             # 'inspect' verb
-│   ├── inspect.go
-│   ├── solution.go      # 'inspect solution' metadata
-│   └── plugin.go        # 'inspect plugin' metadata/providers
 ├── save/                # 'save' verb (analogous to docker save)
 │   ├── save.go
 │   ├── solution.go      # 'save solution' export to tar
@@ -1255,7 +1251,7 @@ This section tracks which commands from the design are implemented and what work
 | `catalog prune` | ✅ | Prune unused catalog entries |
 | `catalog save` | ✅ | Export artifact to tar |
 | `catalog load` | ✅ | Import artifact from tar |
-| `inspect solution` | ✅ | Show solution structure/metadata (was `explain solution`; `--usage` for the usage view) |
+| `get solution` | ✅ | List catalog solutions or inspect solution structure/metadata (`--usage` for the usage view) |
 | `explain provider` | ✅ | Show provider schema/docs |
 | `get snapshot` | ✅ | Display saved snapshot |
 | `diff snapshot` | ✅ | Compare two snapshots |
@@ -1484,21 +1480,21 @@ scafctl pull solution example@1.7.0
 scafctl pull plugin aws-provider@1.5.0
 ```
 
-##### `inspect solution` / `inspect plugin`
+##### `get solution`
 
 ```go
-// pkg/cmd/scafctl/inspect/solution.go
+// pkg/cmd/scafctl/get/solution/solution.go
 
-type InspectOptions struct {
-    Name   string // From args (name@version)
-    Output string // Output format
+type CmdOptionsVersion struct {
+    File  string // -f flag or positional catalog ref
+    Usage bool   // --usage consumer projection
 }
 ```
 
 **Examples**:
 ```bash
-scafctl inspect solution example@1.7.0
-scafctl inspect plugin aws-provider@1.5.0
+scafctl get solution example@1.7.0
+scafctl get solution . --usage
 ```
 
 ##### `catalog save`

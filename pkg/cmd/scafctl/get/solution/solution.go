@@ -6,72 +6,107 @@ package solution
 import (
 	"context"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
+	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
+	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
+	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
-	"github.com/oakwood-commons/scafctl/pkg/terminal/output"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
 
-var ValidOutputTypes = []string{"json", "yaml", "table"}
-
-type GetLatestVersionFunc func(ctx context.Context) (string, error)
-
+// CmdOptionsVersion holds configuration for the 'get solution' command.
 type CmdOptionsVersion struct {
-	IOStreams *terminal.IOStreams
-	CliParams *settings.Run
-	Output    string
-	File      string
-	NoCache   bool
-	Local     bool
+	IOStreams  *terminal.IOStreams
+	CliParams  *settings.Run
+	BinaryName string
+	File       string
+	Dir        string
+	Catalog    string
+	NoCache    bool
+	Local      bool
+	Usage      bool
+
+	// kvx output integration (-o/--output, -i/--interactive, -e/--expression, -w/--where)
+	flags.KvxOutputFlags
 
 	// loader overrides solution loading; tests inject a fake.
 	loader load.Loader
 }
 
+// CommandSolution creates the 'get solution' subcommand.
 func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
 	options := &CmdOptionsVersion{}
+
+	binName := settings.CliBinaryName
+	if cliParams != nil && cliParams.BinaryName != "" {
+		binName = cliParams.BinaryName
+	} else if prefix := strings.SplitN(path, "/", 2)[0]; prefix != "" && prefix != "get" {
+		binName = prefix
+	}
+
 	cCmd := &cobra.Command{
-		Use:     "solution [name[@version]]",
-		Aliases: []string{"sol", "s", "solutions"},
-		Short:   fmt.Sprintf("List or get %s solutions", strings.SplitN(path, "/", 2)[0]),
-		Long: strings.ReplaceAll(`List solutions from the catalog or get details about a specific solution.
+		Use:     "solution [name[@version] | .]",
+		Aliases: []string{"solutions", "sol", "sols", "s"},
+		Short:   fmt.Sprintf("List or get %s solutions", binName),
+		Long: strings.ReplaceAll(heredoc.Doc(`
+			List solutions from the catalog or inspect a specific solution's structure and usage.
 
-Without arguments, lists solutions from the configured catalog (and local catalog).
-With a name argument or --file flag, shows details for a specific solution.
-Use --local to auto-discover and display a solution from the current directory.
+			Without arguments or target flags, lists solutions from the local catalog,
+			default catalog, and official catalog fallback. Use -i/--interactive to
+			browse solutions in the kvx TUI, or -c/--catalog to list from a single catalog.
 
-Examples:
-  # List all solutions in the catalog
-  scafctl get solutions
+			With a target -- a catalog name, '.' (or a directory path) to auto-discover
+			a local solution, --local, or -f/--file -- inspects the solution's structure
+			(metadata, resolvers, actions, file dependencies, and run command) in any
+			kvx output format (table, JSON, YAML, tree, mermaid, interactive).
 
-  # Get a specific solution from the catalog
-  scafctl get solution my-solution
+			Add --usage to render the consumer-facing usage view: synopsis, parameters
+			(with types, defaults, and discovered allowed values), and the exact command
+			to run each action.
+		`), settings.CliBinaryName, binName),
+		Example: heredoc.Docf(`
+			# List all solutions in the catalog
+			$ %[1]s get solutions
 
-  # Get a specific version
-  scafctl get solution my-solution@1.0.0
+			# Browse catalog solutions interactively
+			$ %[1]s get solutions -i
 
-  # Auto-discover and display a local solution
-  scafctl get solution --local
+			# Inspect the solution in the current directory
+			$ %[1]s get solution .
 
-  # Get a solution from a file
-  scafctl get solution -f ./solution.yaml
+			# Auto-discover and inspect a local solution via --local
+			$ %[1]s get solution --local
 
-  # Output as JSON
-  scafctl get solution my-solution -o json
-`, settings.CliBinaryName, cliParams.BinaryName),
+			# How do I run this solution? (consumer usage view)
+			$ %[1]s get solution . --usage
+			$ %[1]s get solution -f ./solution.yaml --usage
+
+			# Inspect a specific solution from the catalog
+			$ %[1]s get solution my-solution
+			$ %[1]s get solution my-solution@1.0.0 -o json
+
+			# Filter resolvers with a CEL expression and where clause
+			$ %[1]s get solution -f ./solution.yaml -o json -e '_.resolvers' -w '_.conditional'
+
+			# Tree view of solution structure
+			$ %[1]s get solution . -o tree
+		`, binName),
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cCmd *cobra.Command, args []string) error {
 			cliParams.EntryPointSettings.Path = filepath.Join(path, cCmd.Name())
@@ -80,52 +115,87 @@ Examples:
 			lgr := logger.FromContext(ctx)
 			lgr.V(3).Info("Solution command invoked")
 
-			options.IOStreams = ioStreams
-			options.CliParams = cliParams
-
-			bin := settings.CliBinaryName
+			bin := binName
 			if cliParams != nil && cliParams.BinaryName != "" {
 				bin = cliParams.BinaryName
 			}
-			cmdUsage := bin + " get solution"
-			if _, err := source.ValidateFileFlagPositional(options.File, cmdUsage); err != nil {
-				output.NewWriteMessageOptions(
-					options.IOStreams,
-					output.MessageTypeError,
-					options.CliParams.NoColor,
-					options.CliParams.ExitOnError,
-				).WriteMessage(err.Error())
-				return exitcode.WithCode(err, exitcode.InvalidInput)
+
+			options.IOStreams = ioStreams
+			options.CliParams = cliParams
+			options.BinaryName = bin
+			options.AppName = bin
+			options.Dir = ""
+
+			w := writer.FromContext(ctx)
+			if w == nil && ioStreams != nil {
+				w = writer.New(ioStreams, cliParams)
+				ctx = writer.WithWriter(ctx, w)
 			}
 
-			// Handle positional catalog name argument
-			if len(args) > 0 {
-				if _, err := source.ValidatePositionalRef(args[0], options.File, cmdUsage); err != nil {
-					output.NewWriteMessageOptions(
-						options.IOStreams,
-						output.MessageTypeError,
-						options.CliParams.NoColor,
-						options.CliParams.ExitOnError,
-					).WriteMessage(err.Error())
+			cmdUsage := bin + " get solution"
+			if options.Local {
+				switch {
+				case options.File != "":
+					err := fmt.Errorf("cannot use both --local and -f/--file")
+					if w != nil {
+						w.Errorf("%v", err)
+					}
+					return exitcode.WithCode(err, exitcode.InvalidInput)
+				case len(args) > 0:
+					err := fmt.Errorf("cannot use both --local and a positional argument")
+					if w != nil {
+						w.Errorf("%v", err)
+					}
+					return exitcode.WithCode(err, exitcode.InvalidInput)
+				case options.Catalog != "":
+					err := fmt.Errorf("cannot use both --local and -c/--catalog")
+					if w != nil {
+						w.Errorf("%v", err)
+					}
 					return exitcode.WithCode(err, exitcode.InvalidInput)
 				}
-				options.File = args[0]
 			}
 
-			err := output.ValidateOutputType(options.Output, ValidOutputTypes)
-			if err != nil {
-				output.NewWriteMessageOptions(
-					options.IOStreams,
-					output.MessageTypeError,
-					options.CliParams.NoColor,
-					options.CliParams.ExitOnError,
-				).WriteMessage(err.Error())
-
+			if _, err := source.ValidateFileFlagPositional(options.File, cmdUsage); err != nil {
+				if w != nil {
+					w.Errorf("%v", err)
+				}
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 
-			// No args, no --file, and not --local: list solutions from catalog
-			if len(args) == 0 && options.File == "" && !options.Local {
+			if len(args) > 0 {
+				if options.File != "" {
+					if w != nil {
+						w.Errorf("%v", source.ErrFileAndPositional)
+					}
+					return exitcode.WithCode(source.ErrFileAndPositional, exitcode.InvalidInput)
+				}
+
+				isDir, absTarget, dirErr := resolveDirectoryTarget(ctx, args[0], options.Catalog)
+				if dirErr != nil {
+					if w != nil {
+						w.Errorf("%v", dirErr)
+					}
+					code := exitcode.InvalidInput
+					if existing := exitcode.GetCode(dirErr); existing != exitcode.GeneralError {
+						code = existing
+					}
+					return exitcode.WithCode(dirErr, code)
+				}
+				if isDir {
+					options.Dir = absTarget
+				} else {
+					if _, err := source.ValidatePositionalRef(args[0], options.File, cmdUsage); err != nil {
+						if w != nil {
+							w.Errorf("%v", err)
+						}
+						return exitcode.WithCode(err, exitcode.InvalidInput)
+					}
+					options.File = args[0]
+				}
+			}
+
+			if len(args) == 0 && options.File == "" && options.Dir == "" && !options.Local && !options.Usage {
 				return options.ListSolutions(ctx)
 			}
 
@@ -133,60 +203,142 @@ Examples:
 		},
 		SilenceUsage: true,
 	}
-	cCmd.PersistentFlags().StringVarP(&options.Output, "output", "o", "", fmt.Sprintf("Output format. One of: (%s)", strings.Join(ValidOutputTypes, ", ")))
-	cCmd.PersistentFlags().StringVarP(&options.File, "file", "f", "", "Local path to the solution file. If not provided and no arguments given, lists catalog solutions.")
-	cCmd.PersistentFlags().BoolVar(&options.NoCache, "no-cache", false, "Bypass the artifact cache and fetch directly from the catalog")
-	cCmd.PersistentFlags().BoolVar(&options.Local, "local", false, "Auto-discover and display a solution from the current directory")
+
+	cCmd.Flags().StringVarP(&options.File, "file", "f", "", "Local path to the solution file (or '-' for stdin)")
+	flags.AddCatalogFlag(cCmd, &options.Catalog)
+	cCmd.Flags().BoolVar(&options.NoCache, "no-cache", false, "Bypass the artifact cache and fetch directly from the catalog")
+	cCmd.Flags().BoolVar(&options.Local, "local", false, "Auto-discover and inspect a solution from the current directory")
+	cCmd.Flags().BoolVar(&options.Usage, "usage", false, "Show the user-facing usage view (synopsis, parameters, and how to run each action)")
+	flags.AddKvxOutputFlagsToStruct(cCmd, &options.KvxOutputFlags)
+
 	return cCmd
 }
 
-// GetSolution loads the solution named by --file or a positional reference
-// (else a discovered file) and writes it in the requested output format.
+// resolveDirectoryTarget checks whether positional arg syntactically classifies
+// as a local filesystem path ('.', '..', './dir', '/abs/dir', 'sub/dir', 'dir/')
+// and resolves to an existing directory on disk. Bare single-segment names
+// classify as KindBareName and are never hijacked by same-named CWD folders.
+func resolveDirectoryTarget(ctx context.Context, arg, catalogFlag string) (bool, string, error) {
+	c, classifyErr := source.Classify(arg)
+	if classifyErr == nil && c.Kind == source.KindLocalFile {
+		isExplicitDir := arg == "." || arg == ".." || strings.HasSuffix(arg, "/") || strings.HasSuffix(arg, "\\")
+		absTarget, absErr := provider.AbsFromContext(ctx, arg)
+		switch {
+		case absErr != nil && isExplicitDir:
+			return false, "", absErr
+		case absErr == nil:
+			info, statErr := os.Stat(absTarget)
+			switch {
+			case statErr != nil && isExplicitDir:
+				return false, "", exitcode.WithCode(statErr, exitcode.FileNotFound)
+			case statErr == nil && info.IsDir():
+				if catalogFlag != "" {
+					return false, "", fmt.Errorf("--catalog cannot be used with local directory target %q", arg)
+				}
+				return true, absTarget, nil
+			}
+		}
+	}
+	return false, "", nil
+}
+
+// binaryName returns the configured embedder binary name or the default CLI name.
+func (o *CmdOptionsVersion) binaryName() string {
+	if o.BinaryName != "" {
+		return o.BinaryName
+	}
+	if o.CliParams != nil && o.CliParams.BinaryName != "" {
+		return o.CliParams.BinaryName
+	}
+	return settings.CliBinaryName
+}
+
+// stdin returns the command's stdin reader, or nil when unset.
+func (o *CmdOptionsVersion) stdin() io.Reader {
+	if o.IOStreams == nil || o.IOStreams.In == nil {
+		return nil
+	}
+	return o.IOStreams.In
+}
+
+// GetSolution loads the solution named by --file, a directory target, a
+// positional reference, or auto-discovery and renders its structure or usage view.
 func (o *CmdOptionsVersion) GetSolution(ctx context.Context) error {
 	w := writer.FromContext(ctx)
+	if w == nil && o.IOStreams != nil {
+		w = writer.New(o.IOStreams, o.CliParams)
+		ctx = writer.WithWriter(ctx, w)
+	}
+
+	if err := flags.ValidateKvxOutputFormat(o.Output); err != nil {
+		if w != nil {
+			w.Errorf("%v", err)
+		}
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
+	if o.Dir != "" {
+		ctx = provider.WithWorkingDirectory(ctx, o.Dir)
+	}
 
 	sol, err := o.loadSolution(ctx)
 	if err != nil {
 		if w != nil {
 			w.Errorf("%v", err)
 		}
-		return exitcode.WithCode(err, exitcode.FileNotFound)
-	}
-
-	// For json/yaml, use the direct output writer. For table or default,
-	// use kvx which provides table rendering.
-	switch o.Output {
-	case "json", "yaml":
-		err = output.WriteOutput(o.IOStreams, o.Output, sol, nil)
-	default:
-		// Default / table: use kvx for structured table output
-		format := o.Output
-		if format == "" {
-			format = "auto"
+		code := prepare.ErrorExitCode(err)
+		if existing := exitcode.GetCode(err); existing != exitcode.GeneralError {
+			code = existing
 		}
-		kvxOpts := flags.NewKvxOutputOptionsFromFlags(
-			format,
-			false,
-			"",
-			kvx.WithOutputContext(ctx),
-			kvx.WithOutputNoColor(o.CliParams.NoColor),
-			kvx.WithOutputAppName(o.CliParams.BinaryName+" get solution"),
-		)
-		kvxOpts.IOStreams = o.IOStreams
-		err = kvxOpts.Write(newSolutionSummary(sol))
+		return exitcode.WithCode(err, code)
 	}
 
-	if err != nil {
+	bin := o.binaryName()
+	noColor := o.CliParams != nil && o.CliParams.NoColor
+	kvxOpts := flags.ToKvxOutputOptions(&o.KvxOutputFlags,
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(noColor),
+		kvx.WithOutputAppName(bin+" get solution"),
+		kvx.WithIOStreams(o.IOStreams),
+	)
+
+	var runCmdOpts []inspect.RunCommandOption
+	if o.Catalog != "" {
+		runCmdOpts = append(runCmdOpts, inspect.WithCatalog(o.Catalog))
+	}
+
+	if o.Usage {
+		usage, uErr := inspect.BuildUsage(ctx, sol, o.File, bin, runCmdOpts...)
+		if uErr != nil {
+			if w != nil {
+				w.Errorf("%v", uErr)
+			}
+			return exitcode.WithCode(uErr, exitcode.InvalidInput)
+		}
+		if (o.Output == "" || o.Output == "auto") && !o.Interactive && o.Expression == "" && o.Where == "" {
+			return renderUsageText(w, usage)
+		}
+		if writeErr := kvxOpts.Write(usage); writeErr != nil {
+			if w != nil {
+				w.Errorf("%v", writeErr)
+			}
+			return exitcode.WithCode(writeErr, exitcode.GeneralError)
+		}
+		return nil
+	}
+
+	exp := inspect.BuildSolutionExplanation(sol)
+	result := buildInspectResult(exp, sol, o.File, bin, runCmdOpts...)
+	if writeErr := kvxOpts.Write(result); writeErr != nil {
 		if w != nil {
-			w.Errorf("%v", err)
+			w.Errorf("%v", writeErr)
 		}
-		return exitcode.WithCode(err, exitcode.GeneralError)
+		return exitcode.WithCode(writeErr, exitcode.GeneralError)
 	}
 	return nil
 }
 
-// loadSolution loads the solution from file, URL, catalog, or
-// auto-discovery.
+// loadSolution loads the solution from file, stdin, URL, catalog, or auto-discovery.
 func (o *CmdOptionsVersion) loadSolution(ctx context.Context) (*solution.Solution, error) {
 	loader, c, err := o.selectSource(ctx)
 	if err != nil {
@@ -207,146 +359,233 @@ func (o *CmdOptionsVersion) loadSolution(ctx context.Context) (*solution.Solutio
 // receives the classified -f value as-is.
 func (o *CmdOptionsVersion) selectSource(ctx context.Context) (load.Loader, source.Classification, error) {
 	if o.loader != nil {
-		c, err := source.Classify(o.File)
+		c, err := source.Classify(o.File, source.WithCatalog(o.Catalog))
 		return o.loader, c, err
 	}
 
-	router := load.NewRouterFromContext(ctx, *logger.FromContext(ctx),
-		load.CLIRouterOptions(nil, o.NoCache, settings.DiscoveryModeDefault)...)
+	lgr := *logger.FromContext(ctx)
+	routerOpts := load.CLIRouterOptions(o.stdin(), o.NoCache, settings.DiscoveryModeDefault)
+	if o.Catalog != "" && catalog.LooksLikeCatalogURL(o.Catalog) {
+		routerOpts = append(routerOpts, load.WithCatalog(
+			urlFallbackCatalogAliases{base: catalogindex.FromContext(ctx)},
+			load.SolutionFetcherFromContext(ctx, lgr, load.WithOnDemandRemotes()),
+		))
+	}
 
-	sel, err := router.Select(ctx, o.File, nil, load.ArgsAreNames)
+	router := load.NewRouterFromContext(ctx, lgr, routerOpts...)
+
+	sel, err := router.Select(ctx, o.File, nil, load.ArgsAreNames, source.WithCatalog(o.Catalog))
 	if err != nil {
 		return nil, source.Classification{}, err
 	}
 	return router.SelectionLoader(sel), sel.Source, nil
 }
 
-// ListSolutions lists solutions from the local and configured catalogs.
-func (o *CmdOptionsVersion) ListSolutions(ctx context.Context) error {
-	lgr := logger.FromContext(ctx)
-	w := writer.FromContext(ctx)
+// urlFallbackCatalogAliases delegates to configured catalog aliases first and
+// falls back to parsing registry URLs (such as oci://host/repo or host/repo)
+// into canonical remote catalog identifiers when --catalog specifies a URL.
+type urlFallbackCatalogAliases struct {
+	base load.CatalogAliases
+}
 
-	var artifacts []catalog.ArtifactInfo
+func (a urlFallbackCatalogAliases) AliasForRegistry(registry string) (string, bool) {
+	if a.base != nil {
+		return a.base.AliasForRegistry(registry)
+	}
+	return "", false
+}
 
-	// List from local catalog
-	localCatalog, err := catalog.NewLocalCatalog(*lgr)
-	if err == nil {
-		localArtifacts, listErr := localCatalog.List(ctx, catalog.ArtifactKindSolution, "")
-		if listErr != nil {
-			lgr.V(1).Info("failed to list local solutions", "error", listErr)
-		} else {
-			artifacts = append(artifacts, localArtifacts...)
+func (a urlFallbackCatalogAliases) RegistryForAlias(alias string) (string, bool) {
+	if a.base != nil {
+		if reg, ok := a.base.RegistryForAlias(alias); ok {
+			return reg, true
 		}
-	} else {
-		lgr.V(1).Info("local catalog not available", "error", err)
+	}
+	if strings.Contains(alias, "://") &&
+		!strings.HasPrefix(alias, "oci://") &&
+		!strings.HasPrefix(alias, "https://") &&
+		!strings.HasPrefix(alias, "http://") {
+		return "", false
+	}
+	if catalog.LooksLikeCatalogURL(alias) {
+		registry, repository := catalog.ParseCatalogURL(alias)
+		if registry != "" {
+			return catalog.CanonicalRemoteCatalogID(registry, repository), true
+		}
+	}
+	return "", false
+}
+
+// Result is the structured detail output for 'get solution <target>'.
+type Result struct {
+	Name         string `json:"name" yaml:"name"`
+	DisplayName  string `json:"displayName,omitempty" yaml:"displayName,omitempty"`
+	Version      string `json:"version" yaml:"version"`
+	Description  string `json:"description,omitempty" yaml:"description,omitempty"`
+	Category     string `json:"category,omitempty" yaml:"category,omitempty"`
+	Path         string `json:"path,omitempty" yaml:"path,omitempty"`
+	HasWorkflow  bool   `json:"hasWorkflow" yaml:"hasWorkflow"`
+	HasResolvers bool   `json:"hasResolvers" yaml:"hasResolvers"`
+
+	RunCommand string `json:"runCommand,omitempty" yaml:"runCommand,omitempty"`
+
+	Resolvers []inspect.ResolverInfo `json:"resolvers,omitempty" yaml:"resolvers,omitempty"`
+	Actions   []inspect.ActionInfo   `json:"actions,omitempty" yaml:"actions,omitempty"`
+	Finally   []inspect.ActionInfo   `json:"finally,omitempty" yaml:"finally,omitempty"`
+
+	Parameters []inspect.ParamInfo `json:"parameters,omitempty" yaml:"parameters,omitempty"`
+
+	State *inspect.StateInfo `json:"state,omitempty" yaml:"state,omitempty"`
+
+	Tags             []string                     `json:"tags,omitempty" yaml:"tags,omitempty"`
+	Links            []inspect.LinkInfo           `json:"links,omitempty" yaml:"links,omitempty"`
+	Maintainers      []inspect.MaintainerInfo     `json:"maintainers,omitempty" yaml:"maintainers,omitempty"`
+	FileDependencies []inspect.FileDependencyInfo `json:"fileDependencies,omitempty" yaml:"fileDependencies,omitempty"`
+
+	Catalog *inspect.CatalogInfo `json:"catalog,omitempty" yaml:"catalog,omitempty"`
+}
+
+func buildInspectResult(exp *inspect.SolutionExplanation, sol *solution.Solution, path, binaryName string, opts ...inspect.RunCommandOption) *Result {
+	result := &Result{
+		Name:             exp.Name,
+		DisplayName:      exp.DisplayName,
+		Version:          exp.Version,
+		Description:      exp.Description,
+		Category:         exp.Category,
+		Path:             exp.Path,
+		HasWorkflow:      sol.Spec.HasWorkflow(),
+		HasResolvers:     sol.Spec.HasResolvers(),
+		Resolvers:        exp.Resolvers,
+		Actions:          exp.Actions,
+		Finally:          exp.Finally,
+		State:            exp.State,
+		Tags:             exp.Tags,
+		Links:            exp.Links,
+		Maintainers:      exp.Maintainers,
+		FileDependencies: exp.FileDependencies,
+		Catalog:          exp.Catalog,
 	}
 
-	// List from remote catalogs
-	remoteCatalogs := catalog.RemoteCatalogsFromContext(ctx, *lgr)
-	for _, rc := range remoteCatalogs {
-		remoteArtifacts, listErr := rc.List(ctx, catalog.ArtifactKindSolution, "")
-		if listErr != nil {
-			lgr.V(1).Info("failed to list remote solutions", "catalog", rc.Name(), "error", listErr)
-			continue
-		}
-		artifacts = append(artifacts, remoteArtifacts...)
+	if cmdInfo, err := inspect.BuildRunCommand(sol, path, binaryName, opts...); err == nil {
+		result.RunCommand = cmdInfo.Command
+		result.Parameters = cmdInfo.Parameters
 	}
 
-	if len(artifacts) == 0 {
-		if w != nil {
-			w.Infof("No solutions found. Use '%s get solution --local' to auto-discover a local solution.", o.CliParams.BinaryName)
-		}
+	return result
+}
+
+// renderUsageText renders the usage view as human-friendly sectioned output.
+// Used for the default (auto) non-interactive format when no CEL filter is active;
+// structured formats and expression queries go through the kvx pipeline instead.
+func renderUsageText(w *writer.Writer, u *inspect.UsageInfo) error {
+	if w == nil {
 		return nil
 	}
 
-	items := deduplicateAndFormatSolutions(artifacts)
-
-	format := o.Output
-	if format == "" {
-		format = "auto"
+	displayTitle := u.Name
+	if u.DisplayName != "" {
+		displayTitle = u.DisplayName
 	}
-	kvxOpts := flags.NewKvxOutputOptionsFromFlags(
-		format,
-		false,
-		"",
-		kvx.WithOutputContext(ctx),
-		kvx.WithOutputNoColor(o.CliParams.NoColor),
-		kvx.WithOutputAppName(o.CliParams.BinaryName+" get solution"),
-	)
-	kvxOpts.IOStreams = o.IOStreams
-	return kvxOpts.Write(items)
-}
+	title := displayTitle
+	if u.Version != "" {
+		title = fmt.Sprintf("%s (%s)", displayTitle, u.Version)
+	}
+	w.Plainlnf("%s", title)
+	if u.Synopsis != "" {
+		w.Plainlnf("%s", u.Synopsis)
+	}
+	if len(u.Tags) > 0 {
+		w.Plainlnf("Tags: %s", strings.Join(u.Tags, ", "))
+	}
 
-// deduplicateAndFormatSolutions deduplicates artifacts by name (keeping the
-// highest version) and returns sorted display items.
-func deduplicateAndFormatSolutions(artifacts []catalog.ArtifactInfo) []solutionListItem {
-	latestByName := make(map[string]catalog.ArtifactInfo)
-	for _, a := range artifacts {
-		existing, ok := latestByName[a.Reference.Name]
-		if !ok {
-			latestByName[a.Reference.Name] = a
-			continue
-		}
-		if a.Reference.Version != nil && (existing.Reference.Version == nil || a.Reference.Version.GreaterThan(existing.Reference.Version)) {
-			latestByName[a.Reference.Name] = a
+	if u.Details != "" {
+		w.Plainln("")
+		for _, line := range strings.Split(strings.TrimRight(u.Details, "\n"), "\n") {
+			w.Plainlnf("%s", line)
 		}
 	}
 
-	items := make([]solutionListItem, 0, len(latestByName))
-	for _, a := range latestByName {
-		version := ""
-		if a.Reference.Version != nil {
-			version = a.Reference.Version.String()
+	if u.Run != "" {
+		w.Plainln("")
+		w.Plainlnf("Run: %s", u.Run)
+	}
+
+	if len(u.Params) > 0 {
+		w.Plainln("")
+		w.Plainln("PARAMETERS")
+		for _, p := range u.Params {
+			line := "  " + p.Name
+			if p.Type != "" {
+				line += " (" + p.Type + ")"
+			}
+			if p.Required {
+				line += " [required]"
+			} else if p.Default != nil {
+				line += fmt.Sprintf(" [default: %v]", p.Default)
+			}
+			w.Plainlnf("%s", line)
+			if p.Description != "" {
+				w.Plainlnf("      %s", p.Description)
+			}
+			if len(p.AllowedValues) > 0 {
+				w.Plainlnf("      values: %s", joinAny(p.AllowedValues))
+			}
+			if p.Example != nil {
+				w.Plainlnf("      example: %v", p.Example)
+			}
 		}
-		items = append(items, solutionListItem{
-			Name:    a.Reference.Name,
-			Version: version,
-			Kind:    string(a.Reference.Kind),
-			Catalog: a.Catalog,
-		})
 	}
 
-	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
-	return items
+	if len(u.Actions) > 0 {
+		w.Plainln("")
+		w.Plainln("ACTIONS")
+		for _, a := range u.Actions {
+			name := "  " + a.Name
+			if a.Alias != "" {
+				name += " (" + a.Alias + ")"
+			}
+			if a.Default {
+				name += " (default)"
+			}
+			w.Plainlnf("%s", name)
+			if a.Description != "" {
+				w.Plainlnf("      %s", a.Description)
+			}
+			w.Plainlnf("      %s", a.Command)
+		}
+	}
+
+	if len(u.Examples) > 0 {
+		w.Plainln("")
+		w.Plainln("EXAMPLES")
+		for _, ex := range u.Examples {
+			if ex.Description != "" {
+				w.Plainlnf("  # %s", ex.Description)
+			}
+			w.Plainlnf("  %s", ex.Command)
+		}
+	}
+
+	if len(u.Links) > 0 {
+		w.Plainln("")
+		w.Plainln("LINKS")
+		for _, l := range u.Links {
+			if l.Name != "" {
+				w.Plainlnf("  %s: %s", l.Name, l.URL)
+			} else {
+				w.Plainlnf("  %s", l.URL)
+			}
+		}
+	}
+
+	return nil
 }
 
-// solutionListItem is a display-friendly representation for solution listing.
-type solutionListItem struct {
-	Name    string `json:"name" yaml:"name"`
-	Version string `json:"version" yaml:"version"`
-	Kind    string `json:"kind" yaml:"kind"`
-	Catalog string `json:"catalog" yaml:"catalog"`
-}
-
-// solutionSummary is a display-friendly representation of a solution.
-type solutionSummary struct {
-	Name        string `json:"name" yaml:"name"`
-	Version     string `json:"version" yaml:"version"`
-	DisplayName string `json:"displayName,omitempty" yaml:"displayName,omitempty"`
-	Description string `json:"description,omitempty" yaml:"description,omitempty"`
-	Resolvers   int    `json:"resolvers" yaml:"resolvers"`
-	Actions     int    `json:"actions" yaml:"actions"`
-}
-
-func newSolutionSummary(sol *solution.Solution) *solutionSummary {
-	version := ""
-	if sol.Metadata.Version != nil {
-		version = sol.Metadata.Version.String()
+// joinAny formats a slice of literal values as a comma-separated string.
+func joinAny(vals []any) string {
+	parts := make([]string, len(vals))
+	for i, v := range vals {
+		parts[i] = fmt.Sprintf("%v", v)
 	}
-	resolverCount := 0
-	if sol.Spec.Resolvers != nil {
-		resolverCount = len(sol.Spec.Resolvers)
-	}
-	actionCount := 0
-	if sol.Spec.Workflow != nil && sol.Spec.Workflow.Actions != nil {
-		actionCount = len(sol.Spec.Workflow.Actions)
-	}
-	return &solutionSummary{
-		Name:        sol.Metadata.Name,
-		Version:     version,
-		DisplayName: sol.Metadata.DisplayName,
-		Description: sol.Metadata.Description,
-		Resolvers:   resolverCount,
-		Actions:     actionCount,
-	}
+	return strings.Join(parts, ", ")
 }

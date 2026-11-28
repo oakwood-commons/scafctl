@@ -26,19 +26,18 @@ func CommandGet(cliParams *settings.Run, ioStreams *terminal.IOStreams, path str
 	cCmd := cmdutil.MakeHelpOnlyGroup(&cobra.Command{
 		Use:     "get",
 		Aliases: []string{"g"},
-		Short:   "List resources, or show one by name",
+		Short:   "List resources, or inspect one in detail",
 		Long: heredoc.Doc(`
-			List resources of a kind, or show a single one by name.
+			List resources of a kind, or inspect a single instance in detail.
 
-			With no name, 'get' lists what exists (e.g. 'get solution' lists
-			catalog solutions). With a name, it shows that one item's summary
-			(e.g. 'get solution my-app').
+			With no target, 'get' lists available items (e.g. 'get solutions' lists
+			catalog solutions, 'get providers' lists registered providers). With a
+			name, directory ('.'), or -f/--file, it shows full details for that
+			instance (e.g. 'get solution my-app', 'get solution .',
+			'get solution --usage').
 
-			Related commands (for a solution):
-			  get solution              List/show solutions from the catalog
-			  inspect solution          Full structure of a specific solution file
-			  inspect solution --usage  How to run a solution (parameters + actions)
-			  explain solution          Schema of the Solution kind (what fields are valid)
+			See also:
+			  explain <kind>  Schema of a resource kind (valid fields and types)
 		`),
 		SilenceUsage: true,
 	})

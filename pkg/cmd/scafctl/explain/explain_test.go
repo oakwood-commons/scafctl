@@ -30,9 +30,8 @@ func TestCommandExplain(t *testing.T) {
 		assert.NotEmpty(t, cmd.Short)
 		assert.NotEmpty(t, cmd.Long)
 
-		// explain is schema-of-a-kind only; instance views live under 'inspect'.
-		// It has no subcommands (the former 'explain solution' was retired in
-		// favor of 'inspect solution').
+		// explain is schema-of-a-kind only; instance views live under 'get'
+		// (e.g. 'get solution').
 		assert.Empty(t, cmd.Commands())
 	})
 

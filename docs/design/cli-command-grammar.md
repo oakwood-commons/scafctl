@@ -116,10 +116,12 @@ learn the verb once, apply it to any object.
   `action`, `schema`, `plugin`, ... A new object type slots straight in
   (`diff <newthing>`, `validate <newthing>`).
 - **Single-target verbs** default to the solution -- the way `go test`,
-  `cargo build`, and `git commit` work. These are `lint` and `test`:
-  `scafctl test` tests the solution, `scafctl lint` lints it. A positional names
-  a specific target; `-f` always points at a file. A single-target verb may host
-  closely-related sub-verbs (`test list`, `lint rules`), git-stash-style.
+  `cargo build`, and `git commit` work. These are `render`, `validate`, `lint`,
+  and `test`: `scafctl render` renders the solution, `scafctl validate`
+  validates it, `scafctl test` tests it, and `scafctl lint` lints it. A
+  positional names a specific target; `-f` always points at a file. A
+  single-target verb may host closely-related sub-verbs (`test list`,
+  `lint rules`, `validate schema`), git-stash-style.
 - **Multi-noun verbs** span several objects, so the object is **explicit** and a
   bare invocation shows help (it lists the objects): `scafctl run` shows help;
   `scafctl run solution` runs a solution; `scafctl diff snapshot <a> <b>` diffs

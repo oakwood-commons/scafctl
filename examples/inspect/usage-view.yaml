@@ -2,7 +2,7 @@ apiVersion: scafctl.io/v1
 kind: Solution
 
 # Demonstrates the user-facing usage view:
-#   scafctl inspect solution -f examples/inspect/usage-view.yaml --usage
+#   scafctl get solution -f examples/inspect/usage-view.yaml --usage
 #
 # The `metadata.usage` block enriches the auto-generated view with a synopsis
 # and curated examples. Parameters, their defaults, discovered allowed values

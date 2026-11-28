@@ -187,13 +187,13 @@ func TestIntegration_RunAction_List_AllExplicitBareRun(t *testing.T) {
 		assert.Equal(t, "failed", envelope["status"])
 	})
 
-	t.Run("inspect solution --usage suggests run action <name> and displays aliases", func(t *testing.T) {
+	t.Run("get solution --usage suggests run action <name> and displays aliases", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		actionsFile := filepath.Join(dir, "actions.yaml")
 		require.NoError(t, os.WriteFile(actionsFile, []byte(integrationAllExplicitActionsYAML), 0o600))
 
-		stdout, stderr, code := runScafctl(t, "inspect", "solution", "-f", actionsFile, "--usage")
+		stdout, stderr, code := runScafctl(t, "get", "solution", "-f", actionsFile, "--usage")
 		require.Equal(t, exitcode.Success, code, "stderr: %s", stderr)
 		assert.Contains(t, stdout, "Run: scafctl run action <name>")
 		assert.Contains(t, stdout, "  build (b)\n")

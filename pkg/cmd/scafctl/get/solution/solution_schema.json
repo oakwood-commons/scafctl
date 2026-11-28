@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Solution Catalog List",
+  "description": "Schema for catalog solutions with kvx display extensions",
+  "type": "array",
+
+  "x-kvx-icon": "📦",
+  "x-kvx-collectionTitle": "Solutions",
+
+  "x-kvx-list": {
+    "titleField": "name",
+    "subtitleField": "description",
+    "subtitleMaxLines": 1,
+    "badgeFields": ["version", "catalog"]
+  },
+
+  "x-kvx-detail": {
+    "titleField": "displayName",
+    "hiddenFields": [],
+    "sections": [
+      {
+        "title": "",
+        "fields": ["name", "version", "catalog", "category"],
+        "layout": "inline"
+      },
+      {
+        "title": "Description",
+        "fields": ["description"],
+        "layout": "paragraph"
+      },
+      {
+        "title": "Metadata",
+        "fields": ["displayName", "kind"],
+        "layout": "table"
+      }
+    ]
+  },
+
+  "items": {
+    "type": "object",
+    "required": ["name", "version", "kind", "catalog"],
+    "properties": {
+      "name": {
+        "type": "string",
+        "title": "Name",
+        "description": "Solution artifact name"
+      },
+      "version": {
+        "type": "string",
+        "title": "Version",
+        "description": "Latest semantic version in catalog"
+      },
+      "displayName": {
+        "type": "string",
+        "title": "Display Name",
+        "description": "Human-readable solution title"
+      },
+      "description": {
+        "type": "string",
+        "title": "Description",
+        "description": "Summary of what the solution does"
+      },
+      "category": {
+        "type": "string",
+        "title": "Category",
+        "description": "Solution category"
+      },
+      "kind": {
+        "type": "string",
+        "title": "Kind",
+        "description": "Artifact kind"
+      },
+      "catalog": {
+        "type": "string",
+        "title": "Catalog",
+        "description": "Source catalog name"
+      }
+    }
+  }
+}

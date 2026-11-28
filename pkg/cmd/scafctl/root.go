@@ -31,7 +31,6 @@ import (
 	extractcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/extract"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/get"
 	gitcredcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/gitcredential"
-	inspectcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/inspect"
 	kubecmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/kube"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/lint"
 	lspcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/lsp"
@@ -984,7 +983,6 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 	cCmd.AddCommand(withGroup(groupInspect, get.CommandGet(cliParams, ioStreams, binaryName)))
 	cCmd.AddCommand(withGroup(groupInspect, explain.CommandExplain(cliParams, ioStreams, binaryName)))
 	cCmd.AddCommand(withGroup(groupInspect, eval.CommandEval(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupInspect, inspectcmd.CommandInspect(cliParams, ioStreams, binaryName)))
 	cCmd.AddCommand(withGroup(groupInspect, diffcmd.CommandDiff(cliParams, ioStreams, binaryName)))
 
 	// Packaging & Distribution Commands — build, store, and distribute artifacts
