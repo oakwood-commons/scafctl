@@ -17,6 +17,7 @@ import (
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 )
 
 // Compile-time interface checks.
@@ -37,6 +38,15 @@ type reentrantInitChecker interface {
 	checkReentrantInit(ctx context.Context) error
 }
 
+// lazyInitAttempt captures the immutable outcome of a single lazy plugin
+// startup attempt so concurrent waiters read a race-free result even if a
+// subsequent call retries after an error.
+type lazyInitAttempt struct {
+	done    chan struct{}
+	wrapper *AuthHandlerWrapper
+	err     error
+}
+
 // LazyAuthHandlerWrapper implements auth.Handler by deferring plugin subprocess
 // startup until the first method that requires it. Name() and DisplayName() are
 // served from static metadata, so registry.List() and registry.Has() work
@@ -47,16 +57,14 @@ type LazyAuthHandlerWrapper struct {
 	debugLogging bool
 
 	// initFn starts the plugin subprocess and returns the real wrapper.
-	// It is called at most once under initMu.
+	// Failed attempts do not latch initDone, allowing later calls to retry.
 	initFn func(ctx context.Context) (*AuthHandlerWrapper, error)
 
-	initMu       sync.Mutex
-	initializing bool
-	initDone     bool
-	initLineage  map[string]struct{}
-	initWaitCh   chan struct{}
-	wrapper      atomic.Pointer[AuthHandlerWrapper]
-	initErr      error
+	initMu      sync.Mutex
+	inflight    *lazyInitAttempt
+	initDone    bool
+	initLineage map[string]struct{}
+	wrapper     atomic.Pointer[AuthHandlerWrapper]
 
 	// baseCtx holds the wired application context captured from the first
 	// context-bearing call (Login, ApplyOverrides, etc.). It is used as a
@@ -207,7 +215,7 @@ func (l *LazyAuthHandlerWrapper) hasInitLineageLocked(lineage []string) bool {
 func (l *LazyAuthHandlerWrapper) checkReentrantInit(ctx context.Context) error {
 	l.initMu.Lock()
 	defer l.initMu.Unlock()
-	if l.initializing && l.hasInitLineageLocked(lineageFromContext(ctx)) {
+	if l.inflight != nil && l.hasInitLineageLocked(lineageFromContext(ctx)) {
 		return fmt.Errorf("plugin auth handler %s cannot invoke nested callback during lazy initialization", l.name)
 	}
 	return nil
@@ -215,7 +223,8 @@ func (l *LazyAuthHandlerWrapper) checkReentrantInit(ctx context.Context) error {
 
 // init starts the plugin if not already started. The provided context is used
 // for the initialization call only; reentrant callbacks arriving from the
-// active initialization lineage fail fast instead of deadlocking.
+// active initialization lineage fail fast instead of deadlocking. Failed
+// initialization attempts are not latched, allowing subsequent calls to retry.
 func (l *LazyAuthHandlerWrapper) init(ctx context.Context) (*AuthHandlerWrapper, error) {
 	l.storeBaseCtx(ctx)
 	if w := l.wrapper.Load(); w != nil {
@@ -224,30 +233,26 @@ func (l *LazyAuthHandlerWrapper) init(ctx context.Context) (*AuthHandlerWrapper,
 
 	l.initMu.Lock()
 	if l.initDone {
-		err := l.initErr
+		w := l.wrapper.Load()
 		l.initMu.Unlock()
-		return l.wrapper.Load(), err
+		return w, nil
 	}
-	if l.initializing {
+	if attempt := l.inflight; attempt != nil {
 		if l.hasInitLineageLocked(lineageFromContext(ctx)) {
 			l.initMu.Unlock()
 			return nil, fmt.Errorf("plugin auth handler %s cannot invoke nested callback during lazy initialization", l.name)
 		}
-		waitCh := l.initWaitCh
 		l.initMu.Unlock()
 		select {
-		case <-waitCh:
-			l.initMu.Lock()
-			err := l.initErr
-			l.initMu.Unlock()
-			return l.wrapper.Load(), err
+		case <-attempt.done:
+			return attempt.wrapper, attempt.err
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}
 
-	l.initializing = true
-	l.initWaitCh = make(chan struct{})
+	attempt := &lazyInitAttempt{done: make(chan struct{})}
+	l.inflight = attempt
 	initID := newCallLineageID()
 	initCtx := withCallbackLineage(ctx, initID)
 	ids := lineageFromContext(initCtx)
@@ -264,16 +269,20 @@ func (l *LazyAuthHandlerWrapper) init(ctx context.Context) (*AuthHandlerWrapper,
 	if l.initFn != nil {
 		w, err = l.initFn(initCtx)
 	}
+	if err == nil && w == nil {
+		err = fmt.Errorf("auth handler plugin %s initialization returned nil wrapper", l.name)
+	}
 
 	l.initMu.Lock()
-	l.initErr = err
-	if w != nil {
+	attempt.wrapper = w
+	attempt.err = err
+	if err == nil && w != nil {
 		l.wrapper.Store(w)
+		l.initDone = true
 	}
-	l.initializing = false
-	l.initDone = true
+	l.inflight = nil
 	l.initLineage = nil
-	close(l.initWaitCh)
+	close(attempt.done)
 	l.initMu.Unlock()
 
 	return w, err
@@ -491,4 +500,42 @@ func (l *LazyAuthHandlerWrapper) ActivateServerMode(ctx context.Context, setting
 		return err
 	}
 	return w.ActivateServerMode(ctx, settings)
+}
+
+// ResolveAuthHandlerCachedOrFetch resolves an auth-handler plugin binary by
+// consulting resolveCached first (with zero network I/O) before checking
+// cooldown or invoking fetchRemote. This allows out-of-band plugin
+// installations or logins to satisfy lookups immediately even when an earlier
+// network fetch recorded a failure cooldown.
+func ResolveAuthHandlerCachedOrFetch(
+	ctx context.Context,
+	name string,
+	dep solution.PluginDependency,
+	cooldown *FetchCooldown,
+	resolveCached func(ctx context.Context, dep solution.PluginDependency) (FetchResult, bool, error),
+	fetchRemote func(ctx context.Context, dep solution.PluginDependency) ([]FetchResult, error),
+) ([]FetchResult, error) {
+	if resolveCached != nil {
+		if cached, ok, err := resolveCached(ctx, dep); err == nil && ok {
+			return []FetchResult{cached}, nil
+		}
+	}
+	if cooldown != nil && cooldown.OnCooldown(name) {
+		return nil, fmt.Errorf("auth handler %q fetch on cooldown", name)
+	}
+	results, err := fetchRemote(ctx, dep)
+	if err != nil {
+		if cooldown != nil {
+			_ = cooldown.RecordFailure(name)
+		}
+		return nil, fmt.Errorf("fetching auth handler plugin %q: %w", name, err)
+	}
+	return results, nil
+}
+
+// EffectiveHostConfig returns the active host configuration for d, consulting
+// any live reload binding attached via BindAuthRegistryLiveHost before falling
+// back to the startup HostConfig.
+func (d *HostServiceDeps) EffectiveHostConfig() *config.Config {
+	return d.effectiveHostConfig()
 }

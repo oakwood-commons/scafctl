@@ -8,12 +8,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/oakwood-commons/scafctl-plugin-sdk/plugin/proto"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -168,22 +171,153 @@ func TestLazyAuthHandlerWrapper_InitError_PropagatesOnDetectFlows(t *testing.T) 
 }
 
 func TestLazyAuthHandlerWrapper_InitCalledOnce(t *testing.T) {
+	mockSvc := &mockAuthHandlerServiceClient{
+		getStatusResp: &proto.GetStatusResponse{Authenticated: true},
+	}
+	wrapper := NewAuthHandlerWrapper(
+		&AuthHandlerClient{plugin: &AuthHandlerGRPCClient{client: mockSvc}},
+		AuthHandlerInfo{Name: "counter", DisplayName: "Counter"},
+	)
+
 	callCount := 0
 	lazy := &LazyAuthHandlerWrapper{
 		name:        "counter",
 		displayName: "counter",
 		initFn: func(_ context.Context) (*AuthHandlerWrapper, error) {
 			callCount++
-			return nil, errors.New("fail")
+			return wrapper, nil
 		},
 	}
 
-	// Call multiple methods — initFn should only be invoked once.
-	_, _ = lazy.Login(context.Background(), auth.LoginOptions{})
-	_, _ = lazy.Status(context.Background())
-	_ = lazy.Logout(context.Background())
+	// Once initialization succeeds, subsequent calls reuse the wrapper.
+	st, err := lazy.Status(context.Background())
+	require.NoError(t, err)
+	assert.True(t, st.Authenticated)
+	_ = lazy.SupportedFlows()
+	_ = lazy.Capabilities()
 
 	assert.Equal(t, 1, callCount)
+}
+
+func TestLazyAuthHandlerWrapper_RetriesAfterTransientFailure(t *testing.T) {
+	t.Parallel()
+
+	mockSvc := &mockAuthHandlerServiceClient{
+		getStatusResp: &proto.GetStatusResponse{Authenticated: true},
+	}
+	wrapper := NewAuthHandlerWrapper(
+		&AuthHandlerClient{plugin: &AuthHandlerGRPCClient{client: mockSvc}},
+		AuthHandlerInfo{
+			Name:         "github",
+			DisplayName:  "GitHub",
+			Flows:        []auth.Flow{auth.FlowDeviceCode},
+			Capabilities: []auth.Capability{auth.CapScopesOnLogin},
+		},
+	)
+
+	var attempts int
+	lazy := &LazyAuthHandlerWrapper{
+		name:        "github",
+		displayName: "github",
+		initFn: func(_ context.Context) (*AuthHandlerWrapper, error) {
+			attempts++
+			if attempts == 1 {
+				return nil, errors.New("transient startup failure")
+			}
+			return wrapper, nil
+		},
+	}
+
+	// First attempt fails and does not permanently latch failure state.
+	_, err := lazy.Status(context.Background())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "transient startup failure")
+	assert.False(t, lazy.IsInitialized())
+
+	// Second attempt retries cleanly and latches the initialized wrapper.
+	st, err := lazy.Status(context.Background())
+	require.NoError(t, err)
+	assert.True(t, st.Authenticated)
+	assert.True(t, lazy.IsInitialized())
+	assert.Equal(t, "GitHub", lazy.DisplayName())
+
+	// Third call uses the latched wrapper without re-invoking initFn.
+	st2, err := lazy.Status(context.Background())
+	require.NoError(t, err)
+	assert.True(t, st2.Authenticated)
+	assert.Equal(t, 2, attempts)
+}
+
+func TestLazyAuthHandlerWrapper_ConcurrentWaitersShareFailedAttemptThenRetry(t *testing.T) {
+	t.Parallel()
+
+	mockSvc := &mockAuthHandlerServiceClient{
+		getStatusResp: &proto.GetStatusResponse{Authenticated: true},
+	}
+	wrapper := NewAuthHandlerWrapper(
+		&AuthHandlerClient{plugin: &AuthHandlerGRPCClient{client: mockSvc}},
+		AuthHandlerInfo{Name: "github", DisplayName: "GitHub"},
+	)
+
+	entered := make(chan struct{})
+	var enteredOnce sync.Once
+	release := make(chan struct{})
+	var allowSuccess atomic.Bool
+	var attempts atomic.Int32
+	lazy := &LazyAuthHandlerWrapper{
+		name:        "github",
+		displayName: "github",
+		initFn: func(_ context.Context) (*AuthHandlerWrapper, error) {
+			attempts.Add(1)
+			if !allowSuccess.Load() {
+				enteredOnce.Do(func() { close(entered) })
+				<-release
+				return nil, errors.New("binary mid-install")
+			}
+			return wrapper, nil
+		},
+	}
+
+	const callers = 8
+	errs := make([]error, callers)
+	doneCh := make(chan int, callers)
+	for i := range callers {
+		go func(idx int) {
+			_, errs[idx] = lazy.Status(context.Background())
+			doneCh <- idx
+		}(i)
+	}
+
+	<-entered
+	// Allow sibling goroutines to queue on the in-flight attempt before releasing.
+	time.Sleep(10 * time.Millisecond)
+	close(release)
+	for range callers {
+		<-doneCh
+	}
+	for i, err := range errs {
+		require.Error(t, err, "caller %d", i)
+		assert.Contains(t, err.Error(), "binary mid-install")
+	}
+	firstWaveAttempts := attempts.Load()
+	assert.GreaterOrEqual(t, firstWaveAttempts, int32(1))
+
+	// Retry concurrently once the underlying failure clears.
+	allowSuccess.Store(true)
+	retryErrs := make([]error, callers)
+	for i := range callers {
+		go func(idx int) {
+			_, retryErrs[idx] = lazy.Status(context.Background())
+			doneCh <- idx
+		}(i)
+	}
+	for range callers {
+		<-doneCh
+	}
+	for i, err := range retryErrs {
+		require.NoError(t, err, "retry caller %d", i)
+	}
+	assert.Equal(t, firstWaveAttempts+1, attempts.Load())
 }
 
 func TestLazyAuthHandlerWrapper_InjectAuth_PropagatesError(t *testing.T) {
@@ -887,4 +1021,146 @@ func TestLazyAuthHandlerWrapper_ReentrantCallbackDuringInit_FailsFastWithoutDead
 	}
 
 	assert.Contains(t, callbackSummary, "cannot invoke nested callback during lazy initialization")
+}
+
+func TestLazyAuthHandlerWrapper_NilWrapperWithoutErrorReturnsError(t *testing.T) {
+	t.Parallel()
+
+	lazy := &LazyAuthHandlerWrapper{
+		name:        "github",
+		displayName: "github",
+		initFn: func(_ context.Context) (*AuthHandlerWrapper, error) {
+			return nil, nil
+		},
+	}
+
+	_, err := lazy.Status(context.Background())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "returned nil wrapper")
+	assert.False(t, lazy.IsInitialized())
+}
+
+func TestResolveAuthHandlerCachedOrFetch_CooldownBypassAndColdFallback(t *testing.T) {
+	t.Parallel()
+
+	cacheDir := t.TempDir()
+	cache := NewCache(cacheDir)
+	platform := CurrentPlatform()
+	cooldown := NewFetchCooldown(t.TempDir(), 5*time.Minute)
+	dep := solution.PluginDependency{
+		Name:    "github",
+		Kind:    solution.PluginKindAuthHandler,
+		Version: "latest",
+	}
+
+	resolveCached := func(ctx context.Context, d solution.PluginDependency) (FetchResult, bool, error) {
+		return ResolveCachedPlugin(ctx, d, CachedResolveConfig{
+			Cache:      cache,
+			Platform:   platform,
+			BinaryName: "mycli",
+		})
+	}
+
+	var remoteCalls atomic.Int32
+
+	// 1. Cold cache + failing remote fetch records failure cooldown.
+	_, err := ResolveAuthHandlerCachedOrFetch(
+		context.Background(),
+		"github",
+		dep,
+		cooldown,
+		resolveCached,
+		func(_ context.Context, _ solution.PluginDependency) ([]FetchResult, error) {
+			remoteCalls.Add(1)
+			return nil, errors.New("network unreachable")
+		},
+	)
+	require.Error(t, err)
+	assert.Equal(t, int32(1), remoteCalls.Load())
+	assert.True(t, cooldown.OnCooldown("github"))
+
+	// 2. Cold cache while on cooldown blocks without calling fetchRemote.
+	_, err = ResolveAuthHandlerCachedOrFetch(
+		context.Background(),
+		"github",
+		dep,
+		cooldown,
+		resolveCached,
+		func(_ context.Context, _ solution.PluginDependency) ([]FetchResult, error) {
+			remoteCalls.Add(1)
+			return nil, errors.New("should not be called")
+		},
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "fetch on cooldown")
+	assert.Equal(t, int32(1), remoteCalls.Load())
+
+	// 3. Out-of-band install into plugin.Cache satisfies lookup immediately
+	//    even though cooldown is still active, with zero network calls.
+	cacheKey := PluginCacheKey("github", solution.PluginKindAuthHandler)
+	cachedPath, putErr := cache.Put(cacheKey, "1.2.0", platform, []byte("gh-auth-bin"))
+	require.NoError(t, putErr)
+
+	results, err := ResolveAuthHandlerCachedOrFetch(
+		context.Background(),
+		"github",
+		dep,
+		cooldown,
+		resolveCached,
+		func(_ context.Context, _ solution.PluginDependency) ([]FetchResult, error) {
+			remoteCalls.Add(1)
+			return nil, errors.New("should not be called when cached")
+		},
+	)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	assert.Equal(t, cachedPath, results[0].Path)
+	assert.Equal(t, "1.2.0", results[0].Version)
+	assert.Equal(t, int32(1), remoteCalls.Load())
+	if results[0].Release != nil {
+		results[0].Release()
+	}
+
+	// 4. Uncached handler without cooldown falls through to remote fetch.
+	freshCooldown := NewFetchCooldown(t.TempDir(), 5*time.Minute)
+	uncachedDep := solution.PluginDependency{
+		Name:    "openshift",
+		Kind:    solution.PluginKindAuthHandler,
+		Version: "latest",
+	}
+	fetched, err := ResolveAuthHandlerCachedOrFetch(
+		context.Background(),
+		"openshift",
+		uncachedDep,
+		freshCooldown,
+		resolveCached,
+		func(_ context.Context, d solution.PluginDependency) ([]FetchResult, error) {
+			remoteCalls.Add(1)
+			return []FetchResult{{Name: d.Name, Kind: d.Kind, Version: "0.4.0", Path: "/fetched/openshift"}}, nil
+		},
+	)
+	require.NoError(t, err)
+	require.Len(t, fetched, 1)
+	assert.Equal(t, "0.4.0", fetched[0].Version)
+	assert.Equal(t, int32(2), remoteCalls.Load())
+}
+
+func TestHostServiceDeps_EffectiveHostConfig_ReflectsLiveReload(t *testing.T) {
+	t.Parallel()
+
+	authReg := auth.NewRegistry()
+	deps := HostDepsFromAuthRegistry(authReg)
+	startupCfg := &config.Config{}
+	deps.HostConfig = startupCfg
+
+	assert.Same(t, startupCfg, deps.EffectiveHostConfig())
+
+	reloadedCfg := &config.Config{}
+	reloadedCfg.Plugins.Signatures.Mode = "enforce"
+	unbind := BindAuthRegistryLiveHost(authReg, context.Background(), func() *config.Config {
+		return reloadedCfg
+	}, nil)
+	defer unbind()
+
+	assert.Same(t, reloadedCfg, deps.EffectiveHostConfig())
 }

@@ -368,3 +368,162 @@ func TestRegistry_GetContext_InvokesFallback(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, resolved, handler)
 }
+
+func TestRegistry_DiscoveryFunc_OnDemandAndDeadlockSafe(t *testing.T) {
+	t.Parallel()
+
+	t.Run("discovers newly available handler across List, All, Has, and GetContext", func(t *testing.T) {
+		t.Parallel()
+
+		var cacheAvailable atomic.Bool
+		var discoveryCalls atomic.Int32
+		var fallbackCalls atomic.Int32
+
+		r := NewRegistry(WithFallbackResolver(func(_ context.Context, name string) (Handler, error) {
+			fallbackCalls.Add(1)
+			return NewMockHandler(name), nil
+		}))
+		require.NoError(t, r.Register(NewMockHandler("entra")))
+
+		r.SetDiscoveryFunc(func(_ context.Context) error {
+			discoveryCalls.Add(1)
+			// GetRegistered must not re-enter discovery.
+			if _, exists := r.GetRegistered("github"); exists {
+				return nil
+			}
+			if !cacheAvailable.Load() {
+				return nil
+			}
+			return r.Register(NewMockHandler("github"))
+		})
+
+		// Lookups for an already-registered handler skip discovery completely.
+		assert.True(t, r.Has("entra"))
+		gotEntra, err := r.GetContext(context.Background(), "entra")
+		require.NoError(t, err)
+		assert.Equal(t, "entra", gotEntra.Name())
+		assert.Equal(t, int32(0), discoveryCalls.Load())
+
+		// GetRegistered never triggers discovery or fallback.
+		_, exists := r.GetRegistered("github")
+		assert.False(t, exists)
+		assert.Equal(t, int32(0), discoveryCalls.Load())
+		assert.Equal(t, int32(0), fallbackCalls.Load())
+
+		// Before github is cached, List/Has check discovery and report absent.
+		assert.Equal(t, []string{"entra"}, r.List())
+		assert.False(t, r.Has("github"))
+		assert.Equal(t, int32(2), discoveryCalls.Load())
+
+		// Simulate out-of-band plugin installation into local cache.
+		cacheAvailable.Store(true)
+
+		all := r.All()
+		assert.Contains(t, all, "entra")
+		assert.Contains(t, all, "github")
+		assert.True(t, r.Has("github"))
+
+		gotGH, err := r.GetContext(context.Background(), "github")
+		require.NoError(t, err)
+		assert.Equal(t, "github", gotGH.Name())
+		assert.Equal(t, int32(0), fallbackCalls.Load(), "cached discovery must satisfy GetContext before fallback")
+
+		// Context-aware ListContext, AllContext, and HasContext propagate caller context.
+		type ctxKey struct{}
+		var capturedVal any
+		r.SetDiscoveryFunc(func(dCtx context.Context) error {
+			capturedVal = dCtx.Value(ctxKey{})
+			return nil
+		})
+		reqCtx := context.WithValue(context.Background(), ctxKey{}, "refreshed-cfg")
+		assert.Contains(t, r.ListContext(reqCtx), "github")
+		assert.Equal(t, "refreshed-cfg", capturedVal)
+		capturedVal = nil
+		assert.Contains(t, r.AllContext(reqCtx), "github")
+		assert.Equal(t, "refreshed-cfg", capturedVal)
+		capturedVal = nil
+		assert.False(t, r.HasContext(reqCtx, "nonexistent"))
+		assert.Equal(t, "refreshed-cfg", capturedVal)
+	})
+
+	t.Run("GetContext discovers on first call and falls back when uncached", func(t *testing.T) {
+		t.Parallel()
+
+		var fallbackCalls atomic.Int32
+		var r *Registry
+		r = NewRegistry(
+			WithDiscoveryFunc(func(_ context.Context) error {
+				if _, ok := r.GetRegistered("cached-only"); !ok {
+					_ = r.Register(NewMockHandler("cached-only"))
+				}
+				return nil
+			}),
+			WithFallbackResolver(func(_ context.Context, name string) (Handler, error) {
+				fallbackCalls.Add(1)
+				return NewMockHandler(name), nil
+			}),
+		)
+
+		h1, err := r.Get("cached-only")
+		require.NoError(t, err)
+		assert.Equal(t, "cached-only", h1.Name())
+		assert.Equal(t, int32(0), fallbackCalls.Load())
+
+		h2, err := r.Get("remote-only")
+		require.NoError(t, err)
+		assert.Equal(t, "remote-only", h2.Name())
+		assert.Equal(t, int32(1), fallbackCalls.Load())
+	})
+
+	t.Run("concurrent discovery and lookups do not race or deadlock", func(t *testing.T) {
+		t.Parallel()
+
+		r := NewRegistry()
+		r.SetDiscoveryFunc(func(_ context.Context) error {
+			for _, name := range []string{"github", "gcp", "openshift"} {
+				if _, ok := r.GetRegistered(name); !ok {
+					_ = r.Register(NewMockHandler(name))
+				}
+			}
+			return nil
+		})
+
+		var wg sync.WaitGroup
+		for i := range 24 {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				switch idx % 4 {
+				case 0:
+					assert.NotEmpty(t, r.List())
+				case 1:
+					assert.NotEmpty(t, r.All())
+				case 2:
+					assert.True(t, r.Has("github"))
+				default:
+					h, err := r.GetContext(context.Background(), "gcp")
+					assert.NoError(t, err)
+					if h != nil {
+						assert.Equal(t, "gcp", h.Name())
+					}
+				}
+			}(i)
+		}
+		wg.Wait()
+	})
+}
+
+func BenchmarkRegistry_HasAndGetContext_WithDiscovery(b *testing.B) {
+	r := NewRegistry(WithDiscoveryFunc(func(_ context.Context) error {
+		return nil
+	}))
+	_ = r.Register(NewMockHandler("github"))
+	ctx := context.Background()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = r.Has("github")
+		_, _ = r.GetContext(ctx, "github")
+	}
+}

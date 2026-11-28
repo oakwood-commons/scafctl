@@ -774,6 +774,19 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 					// Values like the official provider registry are added to
 					// ctx *after* this closure is defined.
 					liveCtx := cCmd.Context()
+					if auth.RegistryFromContext(liveCtx) == nil {
+						liveCtx = ctx
+					}
+					effectiveCfg := authHostDeps.EffectiveHostConfig()
+					if resolverCtx != nil {
+						if reqCfg := config.FromContext(resolverCtx); reqCfg != nil {
+							effectiveCfg = reqCfg
+						}
+					}
+					if effectiveCfg != nil && effectiveCfg != config.FromContext(liveCtx) {
+						liveCtx = config.WithConfig(liveCtx, effectiveCfg)
+						liveCtx = catalogindex.WithIndex(liveCtx, catalogindex.FromConfig(effectiveCfg))
+					}
 
 					// Resolve the name to a plugin dependency: config pin > official
 					// allowlist > bare catalog name. handlerdep enforces the
@@ -782,23 +795,42 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 					if resolveErr != nil {
 						return nil, resolveErr
 					}
-					if cooldown.OnCooldown(name) {
-						return nil, fmt.Errorf("auth handler %q fetch on cooldown", name)
-					}
-
-					lgr.V(0).Info("lazy-resolving auth handler", "handler", name, "source", source.String())
 
 					fetcher, fetcherErr := solprepare.BuildPluginFetcher(liveCtx)
 					if fetcherErr != nil {
+						if cooldown.OnCooldown(name) {
+							return nil, fmt.Errorf("auth handler %q fetch on cooldown", name)
+						}
 						_ = cooldown.RecordFailure(name)
 						return nil, fmt.Errorf("building plugin fetcher: %w", fetcherErr)
 					}
 
-					results, fetchErr := fetcher.FetchPlugins(resolverCtx, []solution.PluginDependency{dep}, nil)
+					// Check the local plugin cache before consulting the fetch
+					// cooldown so an out-of-band login or plugin install
+					// satisfies lookups immediately without network I/O.
+					results, fetchErr := plugin.ResolveAuthHandlerCachedOrFetch(
+						resolverCtx,
+						name,
+						dep,
+						cooldown,
+						func(_ context.Context, d solution.PluginDependency) (plugin.FetchResult, bool, error) {
+							return fetcher.ResolveCached(liveCtx, d)
+						},
+						func(fCtx context.Context, d solution.PluginDependency) ([]plugin.FetchResult, error) {
+							lgr.V(0).Info("lazy-resolving auth handler", "handler", name, "source", source.String())
+							return fetcher.FetchPlugins(fCtx, []solution.PluginDependency{d}, nil)
+						},
+					)
 					if fetchErr != nil {
-						_ = cooldown.RecordFailure(name)
-						return nil, fmt.Errorf("fetching auth handler plugin %q: %w", name, fetchErr)
+						return nil, fetchErr
 					}
+					defer func() {
+						for i := range results {
+							if results[i].Release != nil {
+								results[i].Release()
+							}
+						}
+					}()
 
 					// Register only the requested handler: the client is scoped to
 					// its namespace, so extra handlers the binary advertises would
@@ -825,30 +857,94 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			}
 
 			// ── Register lazy wrappers for cached official auth handler plugins ──
-			// If an official auth handler has a cached binary (previously
-			// downloaded via install or login), register a lazy wrapper now.
-			// This makes it visible in registry.List() without spawning any
-			// subprocesses. The plugin is started on first actual use.
+			// Discover official auth handlers present in the local plugin cache
+			// at startup and on demand before registry read lookups so binaries
+			// installed mid-session become visible without spawning subprocesses
+			// or performing network I/O.
 			if officialReg := authofficial.RegistryFromContext(ctx); officialReg != nil {
-				cache := plugin.NewCache(settings.PluginCacheDirFor(binaryName))
+				var (
+					fetcherMu        sync.Mutex
+					cachedFetcher    *plugin.Fetcher
+					cachedFetcherCfg *config.Config
+				)
+				discoverCachedAuth := func(discoverCtx context.Context) error {
+					liveCtx := cCmd.Context()
+					if auth.RegistryFromContext(liveCtx) == nil {
+						liveCtx = ctx
+					}
+					effectiveCfg := authHostDeps.EffectiveHostConfig()
+					if discoverCtx != nil {
+						if reqCfg := config.FromContext(discoverCtx); reqCfg != nil {
+							effectiveCfg = reqCfg
+						}
+					}
+					if effectiveCfg != nil && effectiveCfg != config.FromContext(liveCtx) {
+						liveCtx = config.WithConfig(liveCtx, effectiveCfg)
+						liveCtx = catalogindex.WithIndex(liveCtx, catalogindex.FromConfig(effectiveCfg))
+					}
+					liveCfg := config.FromContext(liveCtx)
+					if liveCfg != nil && liveCfg.Settings.DisableOfficialAuthHandlers {
+						return nil
+					}
 
-				for _, name := range officialReg.Names() {
-					if authRegistry.Has(name) {
-						continue // already registered (e.g., via config or plugin dir)
+					var missing []string
+					for _, name := range officialReg.Names() {
+						if _, exists := authRegistry.GetRegistered(name); !exists {
+							missing = append(missing, name)
+						}
 					}
-					cacheKey := plugin.PluginCacheKey(name, solution.PluginKindAuthHandler)
-					binPath, _, ok := cache.GetLatestBinary(cacheKey)
-					if !ok {
-						continue // not cached, skip (will use fallback on demand)
+					if len(missing) == 0 {
+						return nil
 					}
-					lazy := plugin.NewLazyAuthHandlerWrapper(cachedAuthHandlerConfig(name, binPath, authPluginCfg, baseAuthClientOpts, officialReg))
-					lazy.SetContext(ctx)
-					if err := authRegistry.Register(lazy); err != nil {
-						lgr.V(1).Info("failed to register lazy auth handler", "handler", name, "error", err)
-						continue
+
+					fetcherMu.Lock()
+					if cachedFetcher == nil || cachedFetcherCfg != liveCfg {
+						cachedFetcher = nil
+						cachedFetcherCfg = liveCfg
+						if built, buildErr := solprepare.BuildPluginFetcher(liveCtx); buildErr == nil {
+							cachedFetcher = built
+						}
 					}
-					authLazyHandlers = append(authLazyHandlers, lazy)
+					fetcher := cachedFetcher
+					fetcherMu.Unlock()
+
+					for _, name := range missing {
+						dep, _, resolveErr := handlerdep.Resolve(liveCtx, name)
+						if resolveErr != nil {
+							continue
+						}
+						var (
+							cached   plugin.FetchResult
+							found    bool
+							cacheErr error
+						)
+						if fetcher != nil {
+							cached, found, cacheErr = fetcher.ResolveCached(liveCtx, dep)
+						} else {
+							cached, found, cacheErr = plugin.ResolveCachedPlugin(liveCtx, dep, plugin.CachedResolveConfig{
+								BinaryName: binaryName,
+							})
+						}
+						if cached.Release != nil {
+							cached.Release()
+						}
+						if cacheErr != nil || !found {
+							continue
+						}
+						lazy := plugin.NewLazyAuthHandlerWrapper(cachedAuthHandlerConfig(name, cached.Path, authPluginCfg, baseAuthClientOpts, officialReg))
+						lazy.SetContext(liveCtx)
+						if err := authRegistry.Register(lazy); err != nil {
+							lgr.V(1).Info("failed to register lazy auth handler", "handler", name, "error", err)
+							continue
+						}
+						authClientsMu.Lock()
+						authLazyHandlers = append(authLazyHandlers, lazy)
+						authClientsMu.Unlock()
+					}
+					return nil
 				}
+				_ = discoverCachedAuth(ctx)
+				authRegistry.SetDiscoveryFunc(discoverCachedAuth)
 			}
 
 			// ── Wire official provider registry for auto-resolution ──
@@ -1022,8 +1118,13 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 	var cleanupOnce sync.Once
 	cleanup = func() {
 		cleanupOnce.Do(func() {
-			plugin.KillAllAuthHandlers(authPluginClients)
-			for _, lazy := range authLazyHandlers {
+			authClientsMu.Lock()
+			clients := slices.Clone(authPluginClients)
+			lazyHandlers := slices.Clone(authLazyHandlers)
+			authClientsMu.Unlock()
+
+			plugin.KillAllAuthHandlers(clients)
+			for _, lazy := range lazyHandlers {
 				if c := lazy.Client(); c != nil {
 					c.Kill()
 				}

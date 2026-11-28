@@ -6,13 +6,16 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
+	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	provdetail "github.com/oakwood-commons/scafctl/pkg/provider/detail"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
@@ -583,17 +586,54 @@ func (s *Server) handleRunProvider(ctx context.Context, request mcp.CallToolRequ
 	}
 
 	prov, ok := s.registry.Get(name)
-	if ok && pluginVersion != "" {
-		// Provider is already loaded -- verify version matches the requested pin.
+	var prevVersion string
+	if ok {
 		desc := prov.Descriptor()
-		if desc.Version == nil {
+		if desc != nil && desc.Version != nil {
+			prevVersion = desc.Version.String()
+		}
+		if pluginVersion != "" && (desc == nil || desc.Version == nil) {
 			return newStructuredError(ErrCodeVersionMismatch,
 				fmt.Sprintf("provider %q is a builtin and does not support version pinning", name),
 				WithField("plugin_version"),
 				WithSuggestion("Omit plugin_version for builtin providers, or use a plugin provider instead"),
 			), nil
 		}
-		if desc.Version.String() != pluginVersion {
+	}
+
+	var (
+		officialProv official.Provider
+		hasOfficial  bool
+		poolDep      solution.PluginDependency
+		inPool       bool
+	)
+	if s.pluginPool != nil {
+		if officialReg := official.RegistryFromContext(s.ctx); officialReg != nil {
+			officialProv, hasOfficial = officialReg.Get(name)
+		}
+		poolDep, inPool = s.pluginPool.DependencyForProvider(name)
+	}
+	if ok && !inPool && !hasOfficial && s.pluginPool != nil {
+		if _, isWrapper := prov.(*plugin.ProviderWrapper); isWrapper {
+			prov, ok = s.registry.Get(name)
+			poolDep, inPool = s.pluginPool.DependencyForProvider(name)
+			if !inPool {
+				return newStructuredError(ErrCodeLoadFailed,
+					fmt.Sprintf("provider %q is no longer backed by an active plugin pool entry", name),
+					WithField("provider"),
+					WithSuggestion("Retry the request or verify plugin pool availability"),
+					WithRelatedTools("list_providers"),
+				), nil
+			}
+		}
+	}
+
+	isOfficialPool := s.pluginPool != nil && hasOfficial
+	poolManaged := isOfficialPool || inPool
+	requestedVerNorm := strings.TrimPrefix(strings.TrimSpace(pluginVersion), "v")
+
+	if ok && pluginVersion != "" && !poolManaged {
+		if desc := prov.Descriptor(); desc != nil && desc.Version != nil && desc.Version.String() != requestedVerNorm {
 			return newStructuredError(ErrCodeVersionMismatch,
 				fmt.Sprintf("provider %q is loaded at version %s but version %s was requested", name, desc.Version, pluginVersion),
 				WithField("plugin_version"),
@@ -601,10 +641,41 @@ func (s *Server) handleRunProvider(ctx context.Context, request mcp.CallToolRequ
 			), nil
 		}
 	}
-	if !ok {
-		// Try auto-resolving via the plugin pool
-		release, resolveErr := s.ensureProvider(ctx, name, pluginVersion)
+
+	if !ok || poolManaged {
+		var (
+			release           func()
+			resolveErr        error
+			resolvedPluginKey string
+		)
+		if inPool {
+			dep := poolDep
+			if dep.Kind == "" {
+				dep.Kind = solution.PluginKindProvider
+			}
+			officialDep := officialProv.ToPluginDependency()
+			switch {
+			case pluginVersion != "":
+				dep.Version = pluginVersion
+			case hasOfficial && sameOfficialDependency(dep, officialDep) && officialDep.Version != "":
+				dep.Version = officialDep.Version
+			default:
+				dep.Version = "latest"
+			}
+			resolvedPluginKey = dep.LocalName()
+			release, resolveErr = s.pluginPool.EnsureAndAcquire(ctx, []solution.PluginDependency{dep})
+		} else {
+			resolvedPluginKey = officialProv.ToPluginDependency().LocalName()
+			release, resolveErr = s.ensureProvider(ctx, name, pluginVersion)
+		}
 		if resolveErr != nil {
+			if errors.Is(resolveErr, plugin.ErrPluginBusyVersionConflict) {
+				return newStructuredError(ErrCodeVersionMismatch,
+					fmt.Sprintf("provider %q cannot switch to version %s while another request is active: %v", name, pluginVersion, resolveErr),
+					WithField("plugin_version"),
+					WithSuggestion("Wait for in-flight provider requests to complete and retry"),
+				), nil
+			}
 			return newStructuredError(ErrCodeLoadFailed,
 				fmt.Sprintf("failed to load provider %q: %v", name, resolveErr),
 				WithField("provider"),
@@ -613,7 +684,32 @@ func (s *Server) handleRunProvider(ctx context.Context, request mcp.CallToolRequ
 			), nil
 		}
 		defer release()
+		s.syncPoolProviderDescriptors(resolvedPluginKey, name, prevVersion)
 		prov, ok = s.registry.Get(name)
+	}
+	if ok && s.pluginPool != nil {
+		if _, isWrapper := prov.(*plugin.ProviderWrapper); isWrapper {
+			if _, owned := s.pluginPool.DependencyForProvider(name); !owned {
+				if s.descriptorCache != nil {
+					s.descriptorCache.Invalidate(name)
+				}
+				return newStructuredError(ErrCodeLoadFailed,
+					fmt.Sprintf("provider %q is no longer backed by an active plugin pool entry", name),
+					WithField("provider"),
+					WithSuggestion("Retry the request or verify plugin pool availability"),
+					WithRelatedTools("list_providers"),
+				), nil
+			}
+		}
+	}
+	if ok && pluginVersion != "" {
+		if desc := prov.Descriptor(); desc != nil && desc.Version != nil && desc.Version.String() != requestedVerNorm {
+			return newStructuredError(ErrCodeVersionMismatch,
+				fmt.Sprintf("provider %q is loaded at version %s but version %s was requested", name, desc.Version, pluginVersion),
+				WithField("plugin_version"),
+				WithSuggestion("Restart the MCP session to load a different provider version"),
+			), nil
+		}
 	}
 	if !ok {
 		availableNames := ""
@@ -667,6 +763,49 @@ func (s *Server) handleRunProvider(ctx context.Context, request mcp.CallToolRequ
 	}
 
 	return mcp.NewToolResultJSON(result)
+}
+
+func sameOfficialDependency(poolDep, officialDep solution.PluginDependency) bool {
+	return poolDep.Name == officialDep.Name &&
+		poolDep.Catalog == officialDep.Catalog &&
+		poolDep.LocalName() == officialDep.LocalName() &&
+		poolDep.ArtifactName() == officialDep.ArtifactName() &&
+		poolDep.Registry() == officialDep.Registry() &&
+		poolDep.HasBuilt() == officialDep.HasBuilt()
+}
+
+func (s *Server) syncPoolProviderDescriptors(pluginKey, requestedName, prevVersion string) {
+	if s.descriptorCache == nil || s.registry == nil {
+		return
+	}
+	var candidates []string
+	if s.pluginPool != nil && pluginKey != "" {
+		candidates = s.pluginPool.ProvidersForPlugin(pluginKey)
+	}
+	if requestedName != "" && !slices.Contains(candidates, requestedName) {
+		candidates = append(candidates, requestedName)
+	}
+	for _, pName := range candidates {
+		curProv, curOK := s.registry.Get(pName)
+		if !curOK {
+			s.descriptorCache.Invalidate(pName)
+			continue
+		}
+		d := curProv.Descriptor()
+		if d == nil || d.Version == nil {
+			continue
+		}
+		newVer := d.Version.String()
+		staleCache := pName == requestedName && prevVersion != "" && newVer != prevVersion
+		if !staleCache {
+			if cachedDesc := s.descriptorCache.Get(pName); cachedDesc != nil && cachedDesc.Version != nil && cachedDesc.Version.String() != newVer {
+				staleCache = true
+			}
+		}
+		if staleCache {
+			s.descriptorCache.Invalidate(pName)
+		}
+	}
 }
 
 // structToMap converts a Go struct to a map[string]any via JSON round-trip

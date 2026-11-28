@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
+	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
@@ -1398,6 +1401,672 @@ func TestHandleRunProvider_VersionMatch_Proceeds(t *testing.T) {
 		text := result.Content[0].(mcp.TextContent).Text
 		assert.NotContains(t, text, "VERSION_MISMATCH")
 	}
+}
+
+type testInProcProviderPlugin struct {
+	name      string
+	providers []string
+	version   string
+	onExec    func(ctx context.Context) (*provider.Output, error)
+}
+
+func (p *testInProcProviderPlugin) GetProviders(_ context.Context) ([]string, error) {
+	if len(p.providers) > 0 {
+		return p.providers, nil
+	}
+	return []string{p.name}, nil
+}
+
+func (p *testInProcProviderPlugin) GetProviderDescriptor(_ context.Context, providerName string) (*provider.Descriptor, error) {
+	allowed := providerName == p.name
+	for _, n := range p.providers {
+		if n == providerName {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return nil, fmt.Errorf("unknown provider: %s", providerName)
+	}
+	return &provider.Descriptor{
+		Name:         providerName,
+		DisplayName:  providerName,
+		Description:  "Pooled test provider",
+		APIVersion:   "v1",
+		Version:      semver.MustParse(p.version),
+		Category:     "system",
+		Capabilities: []provider.Capability{provider.CapabilityFrom},
+		Schema: &jsonschema.Schema{
+			Type:       "object",
+			Properties: map[string]*jsonschema.Schema{},
+		},
+		OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+			provider.CapabilityFrom: {Type: "object"},
+		},
+	}, nil
+}
+
+func (p *testInProcProviderPlugin) ExecuteProvider(ctx context.Context, _ string, _ map[string]any) (*provider.Output, error) {
+	if p.onExec != nil {
+		return p.onExec(ctx)
+	}
+	return &provider.Output{Data: map[string]any{"version": p.version}}, nil
+}
+
+func (p *testInProcProviderPlugin) DescribeWhatIf(_ context.Context, providerName string, _ map[string]any) (string, error) {
+	return "what-if " + providerName, nil
+}
+
+func (p *testInProcProviderPlugin) ConfigureProvider(_ context.Context, _ string, _ plugin.ProviderConfig) error {
+	return nil
+}
+
+func (p *testInProcProviderPlugin) ExecuteProviderStream(_ context.Context, _ string, _ map[string]any, _ func(plugin.StreamChunk)) error {
+	return plugin.ErrStreamingNotSupported
+}
+
+func (p *testInProcProviderPlugin) StopProvider(_ context.Context, _ string) error {
+	return nil
+}
+
+func (p *testInProcProviderPlugin) ExtractDependencies(_ context.Context, _ string, _ map[string]any) ([]string, error) {
+	return nil, nil
+}
+
+func TestHandleRunProvider_PooledVersionSwapAcquireAndBusyConflict(t *testing.T) {
+	t.Parallel()
+
+	cacheDir := t.TempDir()
+	cache := plugin.NewCache(cacheDir)
+	platform := plugin.CurrentPlatform()
+	cacheKey := plugin.PluginCacheKey("exec", solution.PluginKindProvider)
+
+	pathV1, err := cache.Put(cacheKey, "1.0.0", platform, []byte("exec-v1"))
+	require.NoError(t, err)
+	pathV2, err := cache.Put(cacheKey, "2.0.0", platform, []byte("exec-v2"))
+	require.NoError(t, err)
+
+	fetcher := plugin.NewFetcher(plugin.FetcherConfig{
+		Cache:      cache,
+		Platform:   platform,
+		BinaryName: "mycli",
+		Logger:     logr.Discard(),
+	})
+
+	blockV1 := make(chan struct{})
+	enteredV1SecondCall := make(chan struct{})
+	var v1Calls int32
+
+	reg := provider.NewRegistry()
+	pool := plugin.NewPool(
+		context.Background(),
+		fetcher,
+		reg,
+		logr.Discard(),
+		plugin.WithIdleTimeout(0),
+		plugin.WithClientSpawner(func(path string, _ ...plugin.ClientOption) (*plugin.Client, error) {
+			switch path {
+			case pathV1:
+				return plugin.NewClientFromPlugin(&testInProcProviderPlugin{
+					name:    "exec",
+					version: "1.0.0",
+					onExec: func(_ context.Context) (*provider.Output, error) {
+						if n := atomic.AddInt32(&v1Calls, 1); n == 2 {
+							close(enteredV1SecondCall)
+							<-blockV1
+						}
+						return &provider.Output{Data: map[string]any{"version": "1.0.0"}}, nil
+					},
+				}, "exec"), nil
+			case pathV2:
+				return plugin.NewClientFromPlugin(&testInProcProviderPlugin{
+					name:    "exec",
+					version: "2.0.0",
+				}, "exec"), nil
+			default:
+				return plugin.NewClientFromPlugin(&testInProcProviderPlugin{
+					name:    "exec",
+					version: "3.0.0",
+				}, "exec"), nil
+			}
+		}),
+	)
+	defer pool.Shutdown()
+
+	srv, err := NewServer(
+		WithServerName("mycli"),
+		WithServerRegistry(reg),
+		WithServerVersion("test"),
+		WithServerPluginPool(pool),
+	)
+	require.NoError(t, err)
+	srv.descriptorCache = plugin.NewDescriptorCache(t.TempDir(), time.Hour)
+
+	runReq := func(ver string) (*mcp.CallToolResult, error) {
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "run_provider"
+		args := map[string]any{
+			"provider": "exec",
+			"inputs":   map[string]any{},
+		}
+		if ver != "" {
+			args["plugin_version"] = ver
+		}
+		req.Params.Arguments = args
+		return srv.handleRunProvider(context.Background(), req)
+	}
+
+	// Seed a stale persisted 0.9.0 descriptor before any pool entry is loaded:
+	// loading 1.0.0 must invalidate the stale persisted descriptor even when prevVersion == "".
+	require.NoError(t, srv.descriptorCache.Put("exec", provider.Descriptor{
+		Name:         "exec",
+		DisplayName:  "Exec",
+		APIVersion:   "v1",
+		Version:      semver.MustParse("0.9.0"),
+		Capabilities: []provider.Capability{provider.CapabilityFrom},
+	}))
+
+	// 1. Explicit pin to 1.0.0 loads 1.0.0 into pool, invalidating stale 0.9.0 descriptor.
+	res1, err := runReq("1.0.0")
+	require.NoError(t, err)
+	require.False(t, res1.IsError)
+	assert.Contains(t, res1.Content[0].(mcp.TextContent).Text, `"1.0.0"`)
+	assert.Nil(t, srv.descriptorCache.Get("exec"), "stale persisted descriptor must be invalidated on initial load of newer version")
+	provV1, ok := reg.Get("exec")
+	require.True(t, ok)
+	require.NoError(t, srv.descriptorCache.Put("exec", *provV1.Descriptor()))
+	require.NotNil(t, srv.descriptorCache.Get("exec"))
+
+	// 2. Second call to 1.0.0 acquires refCount while executing; a concurrent
+	//    request for 2.0.0 returns VERSION_MISMATCH without killing 1.0.0.
+	secondDone := make(chan *mcp.CallToolResult, 1)
+	go func() {
+		r, callErr := runReq("1.0.0")
+		require.NoError(t, callErr)
+		secondDone <- r
+	}()
+
+	<-enteredV1SecondCall
+	assert.Equal(t, 1, pool.Stats().Active, "2nd+ run_provider call must hold a pool reference during execution")
+
+	busyRes, err := runReq("2.0.0")
+	require.NoError(t, err)
+	require.True(t, busyRes.IsError)
+	assert.Contains(t, busyRes.Content[0].(mcp.TextContent).Text, "VERSION_MISMATCH")
+
+	close(blockV1)
+	res2 := <-secondDone
+	require.False(t, res2.IsError)
+	assert.Equal(t, 0, pool.Stats().Active)
+
+	// 3. Now idle (refCount == 0): requesting 2.0.0 swaps cleanly and invalidates
+	//    stale 1.0.0 descriptorCache entry.
+	resSwap, err := runReq("2.0.0")
+	require.NoError(t, err)
+	require.False(t, resSwap.IsError)
+	assert.Contains(t, resSwap.Content[0].(mcp.TextContent).Text, `"2.0.0"`)
+	assert.Nil(t, srv.descriptorCache.Get("exec"), "descriptorCache must be invalidated when pooled provider version changes")
+
+	// 4. Install 3.0.0 into plugin cache while idle: unpinned run_provider swaps
+	//    automatically to the newly cached 3.0.0 binary.
+	_, err = cache.Put(cacheKey, "3.0.0", platform, []byte("exec-v3"))
+	require.NoError(t, err)
+
+	resLatest, err := runReq("")
+	require.NoError(t, err)
+	require.False(t, resLatest.IsError)
+	assert.Contains(t, resLatest.Content[0].(mcp.TextContent).Text, `"3.0.0"`)
+}
+
+func TestMCPAuthDiscovery_MidSessionCachedOfficialHandler(t *testing.T) {
+	t.Parallel()
+
+	var githubInstalled atomic.Bool
+	authReg := auth.NewRegistry()
+	authReg.SetDiscoveryFunc(func(_ context.Context) error {
+		if _, ok := authReg.GetRegistered("github"); ok || !githubInstalled.Load() {
+			return nil
+		}
+		mock := auth.NewMockHandler("github")
+		mock.DisplayNameValue = "GitHub"
+		mock.FlowsValue = []auth.Flow{auth.FlowDeviceCode}
+		mock.CapabilitiesValue = []auth.Capability{auth.CapScopesOnLogin}
+		mock.SetAuthenticated(&auth.Claims{Username: "octocat"})
+		return authReg.Register(mock)
+	})
+
+	officialAuthReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
+		{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
+	})
+	ctx := authofficial.WithRegistry(context.Background(), officialAuthReg)
+
+	srv, err := NewServer(
+		WithServerName("mycli"),
+		WithServerRegistry(provider.NewRegistry()),
+		WithServerAuthRegistry(authReg),
+		WithServerContext(ctx),
+		WithServerVersion("test"),
+	)
+	require.NoError(t, err)
+
+	statusReq := mcp.CallToolRequest{}
+	statusReq.Params.Name = "auth_status"
+
+	// Initially github is not cached: auth_status reports it unauthenticated
+	// from static catalog metadata without failing.
+	resBefore, err := srv.handleAuthStatus(context.Background(), statusReq)
+	require.NoError(t, err)
+	require.False(t, resBefore.IsError)
+	assert.Contains(t, resBefore.Content[0].(mcp.TextContent).Text, `"authenticated":false`)
+
+	// Simulate user running 'mycli auth login github' in a separate terminal.
+	githubInstalled.Store(true)
+
+	resAfter, err := srv.handleAuthStatus(context.Background(), statusReq)
+	require.NoError(t, err)
+	require.False(t, resAfter.IsError)
+	textAfter := resAfter.Content[0].(mcp.TextContent).Text
+	assert.Contains(t, textAfter, `"authenticated":true`)
+	assert.Contains(t, textAfter, `"octocat"`)
+
+	listReq := mcp.CallToolRequest{}
+	listReq.Params.Name = "list_auth_handlers"
+	listRes, err := srv.handleListAuthHandlers(context.Background(), listReq)
+	require.NoError(t, err)
+	require.False(t, listRes.IsError)
+	assert.Contains(t, listRes.Content[0].(mcp.TextContent).Text, `"device_code"`)
+}
+
+func TestHandleRunProvider_AdoptedPoolMismatchAndCustomCatalogRef(t *testing.T) {
+	t.Parallel()
+
+	t.Run("adopted official provider in nil-fetcher pool rejects mismatched plugin_version", func(t *testing.T) {
+		t.Parallel()
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(&versionMismatchProvider{
+			desc: &provider.Descriptor{
+				Name:         "exec",
+				DisplayName:  "Exec",
+				Description:  "Adopted exec",
+				APIVersion:   "v1",
+				Version:      semver.MustParse("1.0.0"),
+				Capabilities: []provider.Capability{provider.CapabilityFrom},
+				OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+					provider.CapabilityFrom: {Type: "object"},
+				},
+			},
+		}))
+
+		pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard(), plugin.WithIdleTimeout(0))
+		defer pool.Shutdown()
+		pool.Adopt("exec", &plugin.Client{}, solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider}, []string{"exec"})
+
+		srv, err := NewServer(
+			WithServerName("mycli"),
+			WithServerRegistry(reg),
+			WithServerPluginPool(pool),
+			WithServerVersion("test"),
+		)
+		require.NoError(t, err)
+
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "run_provider"
+		req.Params.Arguments = map[string]any{
+			"provider":       "exec",
+			"plugin_version": "2.0.0",
+			"inputs":         map[string]any{},
+		}
+		res, err := srv.handleRunProvider(context.Background(), req)
+		require.NoError(t, err)
+		require.True(t, res.IsError)
+		assert.Contains(t, res.Content[0].(mcp.TextContent).Text, "VERSION_MISMATCH")
+	})
+
+	t.Run("embedder official provider with CatalogRef different from Name swaps cleanly", func(t *testing.T) {
+		t.Parallel()
+		cacheDir := t.TempDir()
+		cache := plugin.NewCache(cacheDir)
+		platform := plugin.CurrentPlatform()
+		cacheKey := plugin.PluginCacheKey("github-scm", solution.PluginKindProvider)
+
+		pathV1, err := cache.Put(cacheKey, "1.0.0", platform, []byte("scm-v1"))
+		require.NoError(t, err)
+		_, err = cache.Put(cacheKey, "2.0.0", platform, []byte("scm-v2"))
+		require.NoError(t, err)
+
+		fetcher := plugin.NewFetcher(plugin.FetcherConfig{
+			Cache:      cache,
+			Platform:   platform,
+			BinaryName: "mycli",
+			Logger:     logr.Discard(),
+		})
+
+		reg := provider.NewRegistry()
+		pool := plugin.NewPool(
+			context.Background(),
+			fetcher,
+			reg,
+			logr.Discard(),
+			plugin.WithIdleTimeout(0),
+			plugin.WithClientSpawner(func(path string, _ ...plugin.ClientOption) (*plugin.Client, error) {
+				ver := "2.0.0"
+				if path == pathV1 {
+					ver = "1.0.0"
+				}
+				return plugin.NewClientFromPlugin(&testInProcProviderPlugin{
+					name:    "scm",
+					version: ver,
+				}, "github-scm"), nil
+			}),
+		)
+		defer pool.Shutdown()
+
+		customOfficial := official.NewRegistryFrom([]official.Provider{
+			{Name: "scm", CatalogRef: "github-scm", DefaultVersion: "latest", Capabilities: []string{"from"}},
+		})
+		ctx := official.WithRegistry(context.Background(), customOfficial)
+
+		srv, err := NewServer(
+			WithServerName("mycli"),
+			WithServerRegistry(reg),
+			WithServerPluginPool(pool),
+			WithServerContext(ctx),
+			WithServerVersion("test"),
+		)
+		require.NoError(t, err)
+
+		req1 := mcp.CallToolRequest{}
+		req1.Params.Name = "run_provider"
+		req1.Params.Arguments = map[string]any{
+			"provider":       "scm",
+			"plugin_version": "1.0.0",
+			"inputs":         map[string]any{},
+		}
+		res1, err := srv.handleRunProvider(context.Background(), req1)
+		require.NoError(t, err)
+		require.False(t, res1.IsError)
+		assert.Contains(t, res1.Content[0].(mcp.TextContent).Text, `"1.0.0"`)
+
+		// v-prefixed pin swaps cleanly via poolKey "github-scm" even though provider name is "scm".
+		req2 := mcp.CallToolRequest{}
+		req2.Params.Name = "run_provider"
+		req2.Params.Arguments = map[string]any{
+			"provider":       "scm",
+			"plugin_version": "v2.0.0",
+			"inputs":         map[string]any{},
+		}
+		res2, err := srv.handleRunProvider(context.Background(), req2)
+		require.NoError(t, err)
+		require.False(t, res2.IsError)
+		assert.Contains(t, res2.Content[0].(mcp.TextContent).Text, `"2.0.0"`)
+	})
+
+	t.Run("non-official pooled plugin exporting differently named provider swaps version and holds reference", func(t *testing.T) {
+		t.Parallel()
+		cacheDir := t.TempDir()
+		cache := plugin.NewCache(cacheDir)
+		platform := plugin.CurrentPlatform()
+		cacheKey := plugin.PluginCacheKey("toolkit", solution.PluginKindProvider)
+
+		pathV1, err := cache.Put(cacheKey, "1.0.0", platform, []byte("toolkit-v1"))
+		require.NoError(t, err)
+		pathV2, err := cache.Put(cacheKey, "2.0.0", platform, []byte("toolkit-v2"))
+		require.NoError(t, err)
+
+		fetcher := plugin.NewFetcher(plugin.FetcherConfig{
+			Cache:      cache,
+			Platform:   platform,
+			BinaryName: "mycli",
+			Logger:     logr.Discard(),
+		})
+
+		var activeChecked atomic.Bool
+		reg := provider.NewRegistry()
+		var pool *plugin.Pool
+		pool = plugin.NewPool(
+			context.Background(),
+			fetcher,
+			reg,
+			logr.Discard(),
+			plugin.WithIdleTimeout(0),
+			plugin.WithClientSpawner(func(path string, _ ...plugin.ClientOption) (*plugin.Client, error) {
+				ver := "3.0.0"
+				switch path {
+				case pathV1:
+					ver = "1.0.0"
+				case pathV2:
+					ver = "2.0.0"
+				}
+				return plugin.NewClientFromPlugin(&testInProcProviderPlugin{
+					name:    "custom-provider",
+					version: ver,
+					onExec: func(_ context.Context) (*provider.Output, error) {
+						if pool.Stats().Active == 1 {
+							activeChecked.Store(true)
+						}
+						return &provider.Output{Data: map[string]any{"version": ver}}, nil
+					},
+				}, "toolkit"), nil
+			}),
+		)
+		defer pool.Shutdown()
+
+		// Pre-load non-official plugin "toolkit" pinned at 1.0.0 (as from a solution run).
+		require.NoError(t, pool.Ensure(context.Background(), []solution.PluginDependency{
+			{Name: "toolkit", Kind: solution.PluginKindProvider, Version: "1.0.0"},
+		}))
+
+		srv, err := NewServer(
+			WithServerName("mycli"),
+			WithServerRegistry(reg),
+			WithServerPluginPool(pool),
+			WithServerVersion("test"),
+		)
+		require.NoError(t, err)
+
+		// Explicit plugin_version 2.0.0 swaps non-official "toolkit" and holds pool ref during execution.
+		reqPin := mcp.CallToolRequest{}
+		reqPin.Params.Name = "run_provider"
+		reqPin.Params.Arguments = map[string]any{
+			"provider":       "custom-provider",
+			"plugin_version": "2.0.0",
+			"inputs":         map[string]any{},
+		}
+		resPin, err := srv.handleRunProvider(context.Background(), reqPin)
+		require.NoError(t, err)
+		require.False(t, resPin.IsError)
+		assert.True(t, activeChecked.Load(), "non-official pooled provider owned by differently named plugin must hold pool reference")
+		assert.Contains(t, resPin.Content[0].(mcp.TextContent).Text, `"2.0.0"`)
+
+		// Install 3.0.0 into cache: unpinned run_provider upgrades idle non-official plugin to 3.0.0.
+		_, err = cache.Put(cacheKey, "3.0.0", platform, []byte("toolkit-v3"))
+		require.NoError(t, err)
+
+		reqUnpinned := mcp.CallToolRequest{}
+		reqUnpinned.Params.Name = "run_provider"
+		reqUnpinned.Params.Arguments = map[string]any{
+			"provider": "custom-provider",
+			"inputs":   map[string]any{},
+		}
+		resUnpinned, err := srv.handleRunProvider(context.Background(), reqUnpinned)
+		require.NoError(t, err)
+		require.False(t, resUnpinned.IsError)
+		assert.Contains(t, resUnpinned.Content[0].(mcp.TextContent).Text, `"3.0.0"`)
+	})
+
+	t.Run("multi-provider swap invalidates removed sibling descriptors and custom plugin shadowing official name holds pool ref", func(t *testing.T) {
+		t.Parallel()
+		cacheDir := t.TempDir()
+		cache := plugin.NewCache(cacheDir)
+		platform := plugin.CurrentPlatform()
+
+		// 1. Custom plugin "my-exec" exports official provider name "exec" and "obsolete-helper" in v1,
+		//    and drops "obsolete-helper" in v2.
+		myExecKey := plugin.PluginCacheKey("my-exec", solution.PluginKindProvider)
+		myExecV1, err := cache.Put(myExecKey, "1.0.0", platform, []byte("my-exec-v1"))
+		require.NoError(t, err)
+		_, err = cache.Put(myExecKey, "2.0.0", platform, []byte("my-exec-v2"))
+		require.NoError(t, err)
+
+		// 2. Official provider "constrained-scm" has DefaultVersion "^1.0.0": unpinned calls must
+		//    preserve "^1.0.0" even when 2.0.0 is also present in cache.
+		scmKey := plugin.PluginCacheKey("constrained-scm", solution.PluginKindProvider)
+		scmV1, err := cache.Put(scmKey, "1.2.0", platform, []byte("scm-v1.2"))
+		require.NoError(t, err)
+		_, err = cache.Put(scmKey, "2.0.0", platform, []byte("scm-v2.0"))
+		require.NoError(t, err)
+
+		fetcher := plugin.NewFetcher(plugin.FetcherConfig{
+			Cache:      cache,
+			Platform:   platform,
+			BinaryName: "mycli",
+			Logger:     logr.Discard(),
+		})
+
+		var heldMyExecRef atomic.Bool
+		reg := provider.NewRegistry()
+		var pool *plugin.Pool
+		pool = plugin.NewPool(
+			context.Background(),
+			fetcher,
+			reg,
+			logr.Discard(),
+			plugin.WithIdleTimeout(0),
+			plugin.WithClientSpawner(func(path string, _ ...plugin.ClientOption) (*plugin.Client, error) {
+				switch path {
+				case myExecV1:
+					return plugin.NewClientFromPlugin(&testInProcProviderPlugin{
+						providers: []string{"exec", "obsolete-helper"},
+						version:   "1.0.0",
+						onExec: func(_ context.Context) (*provider.Output, error) {
+							if pool.Stats().Active == 1 {
+								heldMyExecRef.Store(true)
+							}
+							return &provider.Output{Data: map[string]any{"owner": "my-exec", "version": "1.0.0"}}, nil
+						},
+					}, "my-exec"), nil
+				case scmV1:
+					return plugin.NewClientFromPlugin(&testInProcProviderPlugin{
+						name:    "constrained-scm",
+						version: "1.2.0",
+					}, "constrained-scm"), nil
+				default:
+					return plugin.NewClientFromPlugin(&testInProcProviderPlugin{
+						providers: []string{"exec"},
+						version:   "2.0.0",
+						onExec: func(_ context.Context) (*provider.Output, error) {
+							if pool.Stats().Active == 1 {
+								heldMyExecRef.Store(true)
+							}
+							return &provider.Output{Data: map[string]any{"owner": "my-exec", "version": "2.0.0"}}, nil
+						},
+					}, "my-exec"), nil
+				}
+			}),
+		)
+		defer pool.Shutdown()
+
+		require.NoError(t, pool.Ensure(context.Background(), []solution.PluginDependency{
+			{Name: "my-exec", Kind: solution.PluginKindProvider, Version: "1.0.0"},
+		}))
+
+		customOfficial := official.NewRegistryFrom([]official.Provider{
+			{Name: "exec", CatalogRef: "exec", DefaultVersion: "latest", Capabilities: []string{"from"}},
+			{Name: "constrained-scm", CatalogRef: "constrained-scm", DefaultVersion: "^1.0.0", Capabilities: []string{"from"}},
+		})
+		ctx := official.WithRegistry(context.Background(), customOfficial)
+
+		srv, err := NewServer(
+			WithServerName("mycli"),
+			WithServerRegistry(reg),
+			WithServerPluginPool(pool),
+			WithServerContext(ctx),
+			WithServerVersion("test"),
+		)
+		require.NoError(t, err)
+		srv.descriptorCache = plugin.NewDescriptorCache(t.TempDir(), time.Hour)
+
+		// Cache both v1 descriptors before upgrading my-exec to 2.0.0.
+		execV1Prov, ok := reg.Get("exec")
+		require.True(t, ok)
+		helperV1Prov, ok := reg.Get("obsolete-helper")
+		require.True(t, ok)
+		require.NoError(t, srv.descriptorCache.Put("exec", *execV1Prov.Descriptor()))
+		require.NoError(t, srv.descriptorCache.Put("obsolete-helper", *helperV1Prov.Descriptor()))
+
+		// Running "exec" resolves its real pool owner "my-exec", swaps to 2.0.0, holds refCount,
+		// and invalidates both "exec" and the removed "obsolete-helper" descriptor!
+		reqExec := mcp.CallToolRequest{}
+		reqExec.Params.Name = "run_provider"
+		reqExec.Params.Arguments = map[string]any{
+			"provider":       "exec",
+			"plugin_version": "2.0.0",
+			"inputs":         map[string]any{},
+		}
+		resExec, err := srv.handleRunProvider(context.Background(), reqExec)
+		require.NoError(t, err)
+		require.False(t, resExec.IsError)
+		assert.True(t, heldMyExecRef.Load(), "custom plugin exporting official provider name must hold pool reference")
+		assert.Contains(t, resExec.Content[0].(mcp.TextContent).Text, `"my-exec"`)
+		assert.Contains(t, resExec.Content[0].(mcp.TextContent).Text, `"2.0.0"`)
+		assert.Nil(t, srv.descriptorCache.Get("exec"), "updated provider descriptor must be invalidated")
+		assert.Nil(t, srv.descriptorCache.Get("obsolete-helper"), "removed sibling provider descriptor must be invalidated")
+
+		// Official provider with DefaultVersion "^1.0.0" preserves its constraint across unpinned calls.
+		reqSCM := mcp.CallToolRequest{}
+		reqSCM.Params.Name = "run_provider"
+		reqSCM.Params.Arguments = map[string]any{
+			"provider": "constrained-scm",
+			"inputs":   map[string]any{},
+		}
+		resSCM1, err := srv.handleRunProvider(context.Background(), reqSCM)
+		require.NoError(t, err)
+		require.False(t, resSCM1.IsError)
+		assert.Contains(t, resSCM1.Content[0].(mcp.TextContent).Text, `"1.2.0"`)
+
+		resSCM2, err := srv.handleRunProvider(context.Background(), reqSCM)
+		require.NoError(t, err)
+		require.False(t, resSCM2.IsError)
+		assert.Contains(t, resSCM2.Content[0].(mcp.TextContent).Text, `"1.2.0"`, "second unpinned call must preserve DefaultVersion ^1.0.0")
+
+		// Unowned ProviderWrapper in a pooled server returns LOAD_FAILED instead of running unreferenced.
+		orphanWrapper, err := plugin.NewProviderWrapper(plugin.NewClientFromPlugin(&testInProcProviderPlugin{
+			name:    "orphan-prov",
+			version: "1.0.0",
+		}, "orphan"), "orphan-prov")
+		require.NoError(t, err)
+		require.NoError(t, reg.Register(orphanWrapper))
+
+		reqOrphan := mcp.CallToolRequest{}
+		reqOrphan.Params.Name = "run_provider"
+		reqOrphan.Params.Arguments = map[string]any{
+			"provider": "orphan-prov",
+			"inputs":   map[string]any{},
+		}
+		resOrphan, err := srv.handleRunProvider(context.Background(), reqOrphan)
+		require.NoError(t, err)
+		require.True(t, resOrphan.IsError)
+		assert.Contains(t, resOrphan.Content[0].(mcp.TextContent).Text, ErrCodeLoadFailed)
+
+		// Aliased custom source with official Name ("constrained-scm" -> Source.Artifact="custom-scm")
+		// is NOT treated as the official dependency, so unpinned calls do not apply official DefaultVersion.
+		assert.False(t, sameOfficialDependency(
+			solution.PluginDependency{
+				Name:   "constrained-scm",
+				Kind:   solution.PluginKindProvider,
+				Source: &solution.PluginSource{Artifact: "custom-scm", Registry: "ghcr.io/example"},
+			},
+			official.Provider{Name: "constrained-scm", CatalogRef: "constrained-scm", DefaultVersion: "^1.0.0"}.ToPluginDependency(),
+		))
+		assert.False(t, sameOfficialDependency(
+			solution.PluginDependency{
+				Name:   "constrained-scm",
+				Kind:   solution.PluginKindProvider,
+				Source: &solution.PluginSource{Built: true},
+			},
+			official.Provider{Name: "constrained-scm", CatalogRef: "constrained-scm", DefaultVersion: "^1.0.0"}.ToPluginDependency(),
+		))
+	})
 }
 
 func TestHandleGetProviderSchema_Operations(t *testing.T) {
