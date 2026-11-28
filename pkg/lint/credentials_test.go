@@ -10,6 +10,8 @@ import (
 	"github.com/Masterminds/semver/v3"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/celprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/gotmplprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/staticprovider"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/stretchr/testify/assert"
@@ -54,6 +56,36 @@ func (fakeEnvExecProvider) Descriptor() *provider.Descriptor {
 }
 
 func (fakeEnvExecProvider) Execute(_ context.Context, _ any) (*provider.Output, error) {
+	return &provider.Output{}, nil
+}
+
+type fakeHeaderHTTPProvider struct{}
+
+func (fakeHeaderHTTPProvider) Descriptor() *provider.Descriptor {
+	return &provider.Descriptor{
+		Name:         "http",
+		DisplayName:  "HTTP",
+		Description:  "HTTP requests",
+		APIVersion:   "v1",
+		Version:      semver.MustParse("1.0.0"),
+		Capabilities: []provider.Capability{provider.CapabilityFrom},
+		Schema: &jsonschema.Schema{
+			Type: "object",
+			Properties: map[string]*jsonschema.Schema{
+				"url": {Type: "string"},
+				"headers": {
+					Type:                 "object",
+					AdditionalProperties: &jsonschema.Schema{Type: "string"},
+				},
+			},
+		},
+		OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+			provider.CapabilityFrom: {Type: "object"},
+		},
+	}
+}
+
+func (fakeHeaderHTTPProvider) Execute(_ context.Context, _ any) (*provider.Output, error) {
 	return &provider.Output{}, nil
 }
 
@@ -159,6 +191,150 @@ spec:
 		}
 		assert.GreaterOrEqual(t, invalidCredCount, 4, "expected findings for internal prefix, traversal, handler, profile, and minValidFor")
 		assert.Equal(t, 1, unmarkedCount)
+	})
+
+	t.Run("errors on unmarked static, cel, and go-template credential shapers while allowing http and exec input credentials", func(t *testing.T) {
+		fullReg := provider.NewRegistry()
+		require.NoError(t, fullReg.Register(staticprovider.New()))
+		require.NoError(t, fullReg.Register(celprovider.NewCelProvider()))
+		require.NoError(t, fullReg.Register(gotmplprovider.NewGoTemplateProvider()))
+		require.NoError(t, fullReg.Register(fakeEnvExecProvider{}))
+		require.NoError(t, fullReg.Register(fakeHeaderHTTPProvider{}))
+
+		raw := `
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: shaper-vs-io-creds
+  version: 1.0.0
+state:
+  load:
+    provider: file
+    inputs:
+      path: state.json
+  save:
+    - extends: load
+spec:
+  calls:
+    shapeTokenCall:
+      provider: static
+      inputs:
+        value:
+          tkn: github
+    shapeArgCall:
+      provider: cel
+      args:
+        tok:
+          type: string
+          required: true
+      inputs:
+        expression: "'Bearer ' + _.args.tok"
+    execWithCredCall:
+      provider: exec
+      inputs:
+        command: echo ok
+        env:
+          API_TOKEN:
+            tkn: github
+  resolvers:
+    unmarkedStatic:
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                scrt: api-key
+    unmarkedCelTransform:
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: Bearer
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__self"
+              variables:
+                tok:
+                  tkn: github
+    unmarkedGoTemplate:
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: hdr
+              template: "Bearer {{ .tok }}"
+              data:
+                tok:
+                  scrt: api-key
+    unmarkedCallShaper:
+      resolve:
+        with:
+          - call: shapeTokenCall
+    unmarkedCallArgShaper:
+      resolve:
+        with:
+          - call: shapeArgCall
+            args:
+              tok:
+                tkn: github
+    unmarkedForEachShaper:
+      resolve:
+        with:
+          - provider: static
+            forEach:
+              in:
+                scrt: list-secret
+            inputs:
+              value: ok
+    allowedHTTPInputCred:
+      immutable: true
+      resolve:
+        with:
+          - provider: http
+            inputs:
+              url: https://api.example.com/version
+              headers:
+                Authorization:
+                  tkn: github
+    allowedExecInputCred:
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: curl -s https://api.example.com/version
+              env:
+                GH_TOKEN:
+                  tkn: github
+    allowedCallExecInputCred:
+      resolve:
+        with:
+          - call: execWithCredCall
+`
+		var sol solution.Solution
+		require.NoError(t, sol.FromYAML([]byte(raw)))
+
+		res := Solution(&sol, "solution.yaml", fullReg)
+		unmarkedByLoc := map[string]SeverityLevel{}
+		for _, f := range res.Findings {
+			assert.NotEqual(t, "persisted-sensitive-resolver", f.RuleName, "public immutable HTTP resolver using tkn header must not trigger persisted-sensitive-resolver: %+v", f)
+			if f.RuleName == "unmarked-sensitive-credential-resolver" {
+				unmarkedByLoc[f.Location] = f.Severity
+			}
+		}
+		assert.Equal(t, map[string]SeverityLevel{
+			"resolvers.unmarkedStatic":        SeverityError,
+			"resolvers.unmarkedCelTransform":  SeverityError,
+			"resolvers.unmarkedGoTemplate":    SeverityError,
+			"resolvers.unmarkedCallShaper":    SeverityError,
+			"resolvers.unmarkedCallArgShaper": SeverityError,
+			"resolvers.unmarkedForEachShaper": SeverityError,
+		}, unmarkedByLoc)
+		assert.NotContains(t, unmarkedByLoc, "resolvers.allowedHTTPInputCred")
+		assert.NotContains(t, unmarkedByLoc, "resolvers.allowedExecInputCred")
+		assert.NotContains(t, unmarkedByLoc, "resolvers.allowedCallExecInputCred")
+		assert.GreaterOrEqual(t, res.ErrorCount, 6)
 	})
 
 	t.Run("flags persist and immutable combined with sensitive or credential refs", func(t *testing.T) {
