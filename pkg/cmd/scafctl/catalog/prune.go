@@ -22,6 +22,7 @@ import (
 
 // PruneOptions holds options for the prune command.
 type PruneOptions struct {
+	Kind      string
 	CliParams *settings.Run
 	IOStreams *terminal.IOStreams
 	flags.KvxOutputFlags
@@ -48,6 +49,7 @@ var pruneColumnOrder = []string{"removedManifests", "removedBlobs", "reclaimedHu
 
 // CommandPrune creates the prune command.
 func CommandPrune(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	bin := cliBinaryName(cliParams)
 	options := &PruneOptions{
 		CliParams: cliParams,
 		IOStreams: ioStreams,
@@ -58,26 +60,30 @@ func CommandPrune(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 		Aliases:      []string{"gc", "clean"},
 		Short:        "Remove orphaned blobs from the catalog",
 		SilenceUsage: true,
-		Long: heredoc.Doc(`
+		Long: heredoc.Docf(`
 			Remove orphaned blobs and manifests from the local catalog.
 
 			When artifacts are deleted, the underlying blobs remain in the
 			catalog storage. This command removes any blobs that are no longer
-			referenced by a tagged artifact, reclaiming disk space.
+			referenced by a tagged artifact, reclaiming disk space. Use --kind
+			(-k) to prune orphaned manifests of a specific artifact kind only.
 
 			Examples:
 			  # Prune orphaned content
-			  scafctl catalog prune
+			  %[1]s catalog prune
 
-			  # Show what would be removed (JSON output)
-			  scafctl catalog prune -o json
-		`),
+			  # Prune orphaned provider manifests only
+			  %[1]s catalog prune -k provider
+
+			  # Show what was removed (JSON output)
+			  %[1]s catalog prune -o json
+		`, bin),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			options.AppName = cliParams.BinaryName
+			options.AppName = bin
 			kvxOpts := flags.ToKvxOutputOptions(&options.KvxOutputFlags,
 				kvx.WithIOStreams(ioStreams),
 				kvx.WithOutputContext(cmd.Context()),
-				kvx.WithOutputNoColor(cliParams.NoColor),
+				kvx.WithOutputNoColor(cliParams != nil && cliParams.NoColor),
 				kvx.WithOutputColumnHints(pruneColumnHints),
 				kvx.WithOutputColumnOrder(pruneColumnOrder),
 			)
@@ -85,14 +91,24 @@ func CommandPrune(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 		},
 	}
 
+	cmd.Flags().StringVarP(&options.Kind, "kind", "k", "", "Only prune orphaned manifests of this kind (solution, provider, auth-handler, or 'plugin')")
 	flags.AddKvxOutputFlagsToStruct(cmd, &options.KvxOutputFlags)
 
 	return cmd
 }
 
-func runPrune(ctx context.Context, _ *PruneOptions, outputOpts *kvx.OutputOptions) error {
+func runPrune(ctx context.Context, opts *PruneOptions, outputOpts *kvx.OutputOptions) error {
 	lgr := logger.FromContext(ctx)
 	w := writer.FromContext(ctx)
+
+	var kinds []catalog.ArtifactKind
+	if opts != nil && opts.Kind != "" {
+		parsedKinds, err := parseKindSelectorFlag(ctx, opts.Kind)
+		if err != nil {
+			return err
+		}
+		kinds = parsedKinds
+	}
 
 	// Create local catalog
 	localCatalog, err := catalog.NewLocalCatalog(*lgr)
@@ -102,7 +118,7 @@ func runPrune(ctx context.Context, _ *PruneOptions, outputOpts *kvx.OutputOption
 	}
 
 	// Run prune
-	result, err := localCatalog.Prune(ctx)
+	result, err := localCatalog.PruneKinds(ctx, kinds...)
 	if err != nil {
 		w.Errorf("failed to prune catalog: %v", err)
 		return exitcode.WithCode(err, exitcode.CatalogError)

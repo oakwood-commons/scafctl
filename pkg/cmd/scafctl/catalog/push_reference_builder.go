@@ -30,8 +30,9 @@ type pushReferenceBuild struct {
 	Target catalog.Reference
 
 	// Registry and Repository locate the destination catalog.
-	Registry   string
-	Repository string
+	Registry    string
+	Repository  string
+	CatalogName string
 }
 
 // remoteRef returns the artifact as it is named in the destination: the --as
@@ -72,8 +73,8 @@ func (b *pushReferenceBuilder) parseShortReference() *pushReferenceBuilder {
 	}
 
 	var kind catalog.ArtifactKind
-	if b.opts.Kind != "" {
-		kind, _ = catalog.ParseArtifactKind(b.opts.Kind)
+	if kinds, ok := catalog.ExpandKindSelector(b.opts.Kind); ok && len(kinds) == 1 {
+		kind = kinds[0]
 	}
 
 	ref, err := catalog.ParseReference(kind, b.opts.Reference)
@@ -109,6 +110,11 @@ func (b *pushReferenceBuilder) parseRemoteReference() *pushReferenceBuilder {
 	// ToReference stamps Remote with the destination. On push, Reference.Remote
 	// means "the origin of the local copy", which only --origin may set.
 	ref.Remote = ""
+	if ref.Kind == "" {
+		if kinds, ok := catalog.ExpandKindSelector(b.opts.Kind); ok && len(kinds) == 1 {
+			ref.Kind = kinds[0]
+		}
+	}
 
 	b.build.Reference = ref
 	b.build.Registry = remoteRef.Registry
@@ -187,6 +193,11 @@ func (b *pushReferenceBuilder) resolveCatalogLocation() *pushReferenceBuilder {
 	b.build.Registry, b.build.Repository = catalog.ParseCatalogURL(catalogURL)
 	if b.build.Registry == "" {
 		b.err = fmt.Errorf("invalid catalog URL: %s", catalogURL)
+		return b
+	}
+	b.build.CatalogName = b.opts.Catalog
+	if b.build.CatalogName == "" {
+		b.build.CatalogName = catalog.ResolveCatalogDisplayName(b.ctx, "")
 	}
 
 	return b

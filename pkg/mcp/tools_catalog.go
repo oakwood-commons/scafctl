@@ -133,7 +133,7 @@ func (s *Server) handleCatalogInspect(ctx context.Context, request mcp.CallToolR
 		return newStructuredError(ErrCodeInvalidInput, err.Error(),
 			WithField("reference"),
 			WithSuggestion("Provide a catalog reference (e.g., 'my-solution@1.0.0' or 'my-solution')"),
-			WithRelatedTools("list_catalog"),
+			WithRelatedTools("catalog_list"),
 		), nil
 	}
 
@@ -150,7 +150,7 @@ func (s *Server) handleCatalogInspect(ctx context.Context, request mcp.CallToolR
 		return newStructuredError(ErrCodeInvalidInput, fmt.Sprintf("invalid kind %q", kindStr),
 			WithField("kind"),
 			WithSuggestion("Valid kinds: solution, provider, auth-handler"),
-			WithRelatedTools("list_catalog"),
+			WithRelatedTools("catalog_list"),
 		), nil
 	}
 
@@ -159,7 +159,7 @@ func (s *Server) handleCatalogInspect(ctx context.Context, request mcp.CallToolR
 		return newStructuredError(ErrCodeInvalidInput, fmt.Sprintf("invalid reference %q: %v", reference, err),
 			WithField("reference"),
 			WithSuggestion("Use format 'name@version' or just 'name' for latest"),
-			WithRelatedTools("list_catalog"),
+			WithRelatedTools("catalog_list"),
 		), nil
 	}
 
@@ -183,8 +183,8 @@ func (s *Server) handleCatalogInspect(ctx context.Context, request mcp.CallToolR
 	if err != nil {
 		return newStructuredError(ErrCodeNotFound, fmt.Sprintf("artifact not found: %v", err),
 			WithField("reference"),
-			WithSuggestion("Use list_catalog to see available artifacts"),
-			WithRelatedTools("list_catalog"),
+			WithSuggestion("Use catalog_list to see available artifacts"),
+			WithRelatedTools("catalog_list"),
 		), nil
 	}
 

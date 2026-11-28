@@ -101,29 +101,36 @@ See [catalog-build-bundling.md](catalog-build-bundling.md) for the full design.
 
 ### Publishing Artifacts
 
-**Command**: `scafctl catalog push solution <name>@<version> --catalog <registry>` or `scafctl catalog push <registry>/<repository>/solutions/<name>@<version>` (analogous to `docker push`)
+**Command**: `scafctl catalog push <name[@version]> --catalog <registry> [--kind <kind>]` or `scafctl catalog push <registry>/<repository>/<kind>/<name>@<version>` (analogous to `docker push`)
 
-Publishes artifacts from the local catalog to a remote catalog, making them discoverable and accessible to other users. The artifact kind is automatically inferred from the local catalog. Use `--kind` to override if needed.
+Publishes artifacts from the local catalog to a remote catalog, making them discoverable and accessible to other users. The artifact kind is automatically inferred from the local catalog when unique; pass `--kind` (`-k`) or use a kind subcommand (`catalog push solution|provider|auth-handler`) to disambiguate dual-kind names.
 
 Authentication to remote catalogs is handled by the OCI specification.
 
 ### Pulling Artifacts
 
-**Command**: `scafctl catalog pull <registry>/<repo>/<kind>/<name>@<version>` (analogous to `docker pull`)
+**Command**: `scafctl catalog pull <name[@version]> [--catalog <registry>] [--kind <kind>]` or `scafctl catalog pull <registry>/<repo>/<kind>/<name>@<version>` (analogous to `docker pull`)
 
-Downloads artifacts from a remote catalog to the local catalog. Pulled artifacts are cached locally and can be used as dependencies or executed directly. Providers and auth handlers are dynamically loaded during solution execution when required.
+Downloads artifacts from a remote catalog to the local catalog. Short references resolve across the configured default catalog and official catalog fallback when `--catalog` is omitted, auto-detecting the artifact kind when unique and failing closed when `--kind` is needed to disambiguate. Pulled artifacts are cached locally and can be used as dependencies or executed directly. Providers and auth handlers are dynamically loaded during solution execution when required.
 
-### Inspecting Artifacts
+### Searching and Inspecting Artifacts
 
-**Command**: `scafctl inspect <name>@<version>`
+**Commands**:
+- `scafctl catalog search [query]` (alias: `find`): searches solutions, providers, and auth handlers across the local catalog and configured remote catalogs (using published catalog indexes when available and falling back to repository enumeration), deduplicating by `(kind, name)` -- or `(kind, name, version)` with `--all`.
+- `scafctl catalog inspect <name[@version]>`: displays catalog artifact metadata, digest, size, origin, and annotations across the ordered catalog chain (`local` -> default remote -> `official` fallback; pass `--local` for local-only lookup or `--catalog` for a single remote).
+- `scafctl get solution <name[@version]>`: displays a solution's full specification, resolvers, workflow actions, and dependencies without modifying local state.
 
-Displays artifact metadata, dependencies, structure, and platform requirements without downloading or building the artifact. For providers, shows available provider names. For auth handlers, shows available handler names.
+### Deleting Artifacts
+
+**Commands**:
+- Local deletion (default for short references): `scafctl catalog delete <name@version> [--kind <kind>]` or `scafctl catalog delete --all`. Short references without `--catalog` never delete from a remote registry.
+- Remote deletion: `scafctl catalog delete <name@version> --catalog <registry> [--kind <kind>]` or `scafctl catalog delete <registry>/<repo>/<kind>/<name>@<version>`.
 
 ### Offline Distribution
 
 **Commands**: `scafctl catalog save` / `scafctl catalog load` (analogous to `docker save/load`)
 
-Export solution artifacts and their bundled dependencies as tar archives for air-gapped or offline environments. This enables artifact transfer without direct registry access.
+Export catalog artifacts (solutions, providers, or auth handlers; pass `--kind` / `-k` when multiple kinds share a name) and their bundled dependencies as tar archives for air-gapped or offline environments. This enables artifact transfer without direct registry access.
 
 **Examples**:
 ```bash

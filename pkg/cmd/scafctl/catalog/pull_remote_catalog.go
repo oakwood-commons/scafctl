@@ -42,7 +42,7 @@ func newRemoteCatalog(ctx context.Context, catalogFlag string, insecure bool, re
 		CredentialStore: credStore,
 		AuthHandler:     authHandler,
 		AuthScope:       authScope,
-		Insecure:        insecure,
+		Insecure:        resolveCatalogInsecure(ctx, registry, catalogFlag, insecure),
 		Logger:          *lgr,
 	})
 	if err != nil {

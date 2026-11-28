@@ -23,7 +23,7 @@ type PushOptions struct {
 	Reference  string // Artifact reference (full remote reference, or short name[@version] with -c/--catalog or kind subcommands)
 	Catalog    string // Target catalog (URL or configured catalog name)
 	TargetName string // Optional name@version the artifact is published as in the remote (--as)
-	Kind       string // Artifact kind (set by the kind subcommands)
+	Kind       string // Artifact kind (--kind/-k or set by the kind subcommands)
 	Force      bool   // Overwrite existing (--force)
 	DryRun     bool   // Show what would be pushed without pushing (--dry-run)
 	Insecure   bool   // Allow HTTP (--insecure)
@@ -54,11 +54,11 @@ func CommandPush(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 			create artifacts from solution files or plugin binaries.
 
 			The root push command accepts full remote OCI references, or short
-			references (<name[@version]>) when --catalog (-c) specifies the target
-			catalog. When pushing a short reference on the root command, the artifact
-			kind is resolved automatically from the local catalog if unique. Use kind
-			subcommands to disambiguate when multiple kinds share the same name or to
-			push to the default catalog without -c:
+			references (<name[@version]>) when --catalog (-c) or --kind (-k) is
+			provided. When pushing a short reference on the root command, the artifact
+			kind is resolved automatically from the local catalog if unique. Pass
+			--kind (-k) or use kind subcommands to disambiguate when multiple kinds
+			share the same name or to push to the default catalog without -c:
 			  - %[1]s catalog push solution <name[@version]>
 			  - %[1]s catalog push provider <name[@version]>
 			  - %[1]s catalog push auth-handler <name[@version]>
@@ -108,6 +108,7 @@ func CommandPush(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 	cmd.PersistentFlags().BoolVar(&options.Insecure, "insecure", false, "Allow insecure HTTP connections")
 	cmd.PersistentFlags().BoolVar(&options.Latest, "latest", false, "Tag the pushed version as 'latest' in the remote registry")
 	cmd.Flags().StringVarP(&options.Catalog, "catalog", "c", "", "Destination catalog (registry URL or configured catalog name) for short references")
+	cmd.Flags().StringVarP(&options.Kind, "kind", "k", "", "Artifact kind (solution, provider, auth-handler, or 'plugin')")
 	cmd.Flags().BoolVar(&options.NoSBOM, "no-sbom", false, "Disable automatic SBOM generation (solutions generate SBOMs by default)")
 	addPushKindCommands(cmd, cliParams, ioStreams, options)
 
@@ -160,13 +161,22 @@ func buildPushRemoteReference(ctx context.Context, opts *pushKindOptions) (pushR
 }
 
 // validatePushRoot performs pure option checks for the root push command: a
-// full remote reference must name its artifact kind and cannot be combined with
-// --catalog, while a short reference requires --catalog on the root command. It
-// returns plain errors; runKind assigns the exit code.
+// full remote reference must name its artifact kind (in the path or via --kind)
+// and cannot be combined with --catalog, while a short reference requires
+// --catalog or --kind on the root command. It returns plain errors; runKind
+// assigns the exit code.
 func validatePushRoot(opts *pushKindOptions) error {
+	kinds, ok := catalog.ExpandKindSelector(opts.Kind)
+	if !ok {
+		return &catalog.InvalidReferenceError{
+			Input:   opts.Kind,
+			Message: fmt.Sprintf("invalid kind %q: must be 'solution', 'provider', 'auth-handler', or 'plugin'", opts.Kind),
+		}
+	}
+
 	if !looksLikeRemoteReference(opts.Reference) {
-		if opts.Catalog == "" {
-			return fmt.Errorf("%w; pass --catalog (-c) or use '%s catalog push <kind> <name[@version]>' for short references",
+		if opts.Catalog == "" && opts.Kind == "" {
+			return fmt.Errorf("%w; pass --catalog (-c), --kind (-k), or use '%s catalog push <kind> <name[@version]>' for short references",
 				ErrRemoteReferenceRequired, cliBinaryName(opts.CliParams))
 		}
 		return validateTargetName(catalog.Reference{}, opts.TargetName)
@@ -186,7 +196,17 @@ func validatePushRoot(opts *pushKindOptions) error {
 		return fmt.Errorf("invalid reference: %w", err)
 	}
 
-	if ref.Kind == "" {
+	if len(kinds) > 0 && ref.Kind != "" && !containsKind(kinds, ref.Kind) {
+		return &catalog.InvalidReferenceError{
+			Input:   opts.Reference,
+			Message: fmt.Sprintf("--kind %q conflicts with artifact kind %q in remote reference", opts.Kind, ref.Kind),
+		}
+	}
+	if len(kinds) == 1 && ref.Kind == "" {
+		ref.Kind = kinds[0]
+	}
+
+	if ref.Kind == "" && len(kinds) == 0 {
 		return &catalog.InvalidReferenceError{
 			Input:   opts.Reference,
 			Message: "reference must include the artifact kind, e.g. ghcr.io/myorg/solutions/my-solution@1.0.0",

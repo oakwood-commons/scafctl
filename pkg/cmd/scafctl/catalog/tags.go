@@ -7,6 +7,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/kvx/pkg/tui"
@@ -50,11 +51,12 @@ type TagsListItem struct {
 
 // CommandTags creates the tags command.
 func CommandTags(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	bin := cliBinaryName(cliParams)
 	options := &TagsOptions{
 		CliParams: cliParams,
 		IOStreams: ioStreams,
 	}
-	options.AppName = cliParams.BinaryName
+	options.AppName = bin
 
 	cmd := &cobra.Command{
 		Use:   "tags <registry/repository[/kind]/name>",
@@ -83,7 +85,7 @@ func CommandTags(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 
 			  # Output as JSON
 			  %[1]s catalog tags ghcr.io/myorg/scafctl/solutions/my-solution -o json
-		`, cliParams.BinaryName),
+		`, bin),
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -98,7 +100,7 @@ func CommandTags(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 		},
 	}
 
-	cmd.Flags().StringVar(&options.Kind, "kind", "", "Artifact kind override (solution, provider, auth-handler)")
+	cmd.Flags().StringVarP(&options.Kind, "kind", "k", "", "Artifact kind override (solution, provider, auth-handler, or 'plugin')")
 	cmd.Flags().BoolVar(&options.Insecure, "insecure", false, "Allow insecure HTTP connections")
 
 	flags.AddKvxOutputFlagsToStruct(cmd, &options.KvxOutputFlags)
@@ -117,20 +119,20 @@ func runTags(ctx context.Context, opts *TagsOptions, outputOpts *kvx.OutputOptio
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
-	// Validate --kind early
-	if opts.Kind != "" {
-		if _, ok := catalog.ParseArtifactKind(opts.Kind); !ok {
-			w.Errorf("invalid kind %q: must be 'solution', 'provider', or 'auth-handler'", opts.Kind)
-			return exitcode.Errorf("invalid kind")
-		}
+	// Validate --kind early and fail closed when it conflicts with a kind segment in the path.
+	kinds, err := parseKindSelectorFlag(ctx, opts.Kind)
+	if err != nil {
+		return err
+	}
+	if remoteRef.Kind != "" && len(kinds) > 0 && !containsKind(kinds, remoteRef.Kind) {
+		conflictErr := fmt.Errorf("--kind %q conflicts with artifact kind %q in remote reference %q", opts.Kind, remoteRef.Kind, opts.Reference)
+		w.Errorf("%v", conflictErr)
+		return exitcode.WithCode(conflictErr, exitcode.InvalidInput)
 	}
 
-	// Apply --kind only when the parsed reference has no kind segment.
-	// For Docker-style refs where kind is already in the path, --kind is
-	// metadata only and must not inject an extra path segment.
 	refKind := remoteRef.Kind
-	if opts.Kind != "" && refKind == "" {
-		refKind, _ = catalog.ParseArtifactKind(opts.Kind)
+	if len(kinds) == 1 && refKind == "" {
+		refKind = kinds[0]
 	}
 
 	// Convert to reference (ignore version/tag from the input)
@@ -157,13 +159,50 @@ func runTags(ctx context.Context, opts *TagsOptions, outputOpts *kvx.OutputOptio
 		CredentialStore: credStore,
 		AuthHandler:     authHandler,
 		AuthScope:       authScope,
-		Insecure:        opts.Insecure,
+		Insecure:        resolveCatalogInsecure(ctx, remoteRef.Registry, "", opts.Insecure),
 		Logger:          *lgr,
 	})
 	if err != nil {
 		err = fmt.Errorf("failed to create remote catalog: %w", err)
 		w.Errorf("%v", err)
 		return exitcode.WithCode(err, exitcode.CatalogError)
+	}
+
+	// When a multi-kind selector (such as --kind plugin) is supplied without a
+	// kind segment in the reference path, probe each candidate kind and fail
+	// closed if more than one has tags.
+	if ref.Kind == "" && len(kinds) > 1 {
+		var (
+			matchedKinds []catalog.ArtifactKind
+			matchedTags  []catalog.TagInfo
+			matchedPath  string
+		)
+		for _, k := range kinds {
+			cand := catalog.Reference{Kind: k, Name: remoteRef.Name}
+			candTags, listErr := remoteCatalog.ListTags(ctx, cand)
+			if listErr != nil {
+				if catalog.IsNotFound(listErr) || strings.Contains(listErr.Error(), "status code 404") {
+					continue
+				}
+				w.Errorf("failed to list tags: %v", listErr)
+				hintOnAuthError(ctx, w, remoteRef.Registry, listErr)
+				return exitcode.WithCode(listErr, exitcode.CatalogError)
+			}
+			if len(candTags) > 0 {
+				matchedKinds = append(matchedKinds, k)
+				matchedTags = candTags
+				matchedPath = remoteCatalog.RepositoryPath(cand)
+			}
+		}
+		if len(matchedKinds) > 1 {
+			ambErr := fmt.Errorf("artifact %q matches multiple kinds (%s); specify --kind", opts.Reference, joinKinds(matchedKinds))
+			w.Errorf("%v", ambErr)
+			return exitcode.WithCode(ambErr, exitcode.InvalidInput)
+		}
+		if len(matchedKinds) == 1 {
+			return writeTags(w, outputOpts, matchedPath, matchedTags)
+		}
+		return writeTags(w, outputOpts, remoteCatalog.RepositoryPath(catalog.Reference{Kind: kinds[0], Name: remoteRef.Name}), nil)
 	}
 
 	// List tags

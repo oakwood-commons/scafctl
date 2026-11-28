@@ -183,7 +183,7 @@ func TestIntegration_CatalogPushRootWithCatalogFlag(t *testing.T) {
 
 	stdout, stderr, exitCode = runScafctlWithEnv(t, env, "catalog", "push", "push-demo@1.0.0", "-c", "ghcr.io/example-org/catalog", "--dry-run")
 	assert.NotEqual(t, 0, exitCode)
-	assert.Contains(t, stdout+stderr, "specify kind:")
+	assert.Contains(t, stdout+stderr, "specify --kind")
 	assert.Contains(t, stdout+stderr, "<solution|provider>")
 
 	// Full remote reference combined with -c is rejected.

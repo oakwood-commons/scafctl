@@ -51,6 +51,7 @@ func TestCommandPrune_KvxOutputFlags(t *testing.T) {
 	}{
 		{"output", "o"},
 		{"interactive", "i"},
+		{"kind", "k"},
 	}
 
 	for _, tt := range flagTests {
@@ -75,6 +76,8 @@ func TestCommandPrune_EmbedderBinaryName(t *testing.T) {
 
 	require.NotNil(t, cmd)
 	assert.Equal(t, "prune", cmd.Use)
+	assert.Contains(t, cmd.Long, "mycli catalog prune")
+	assert.NotContains(t, cmd.Long, "scafctl catalog prune")
 }
 
 func TestCommandPrune_JSONOutput(t *testing.T) {
@@ -339,6 +342,28 @@ func TestCommandPrune_InteractiveRequiresTTY(t *testing.T) {
 	err := cmd.Execute()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "interactive mode requires a terminal")
+}
+
+func TestCommandPrune_KindSelectorAndInvalidKind(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+
+	cliParams := settings.NewCliParams()
+	ioStreams, outBuf, _ := terminal.NewTestIOStreams()
+	cmd := CommandPrune(cliParams, ioStreams, "scafctl/catalog")
+	cmd.SetContext(newCatalogTestCtx(t))
+	cmd.SetArgs([]string{"-k", "provider", "-o", "json"})
+	require.NoError(t, cmd.Execute())
+
+	var output PruneOutput
+	require.NoError(t, json.Unmarshal(outBuf.Bytes(), &output))
+	assert.Equal(t, 0, output.RemovedManifests)
+
+	cmdInvalid := CommandPrune(cliParams, ioStreams, "scafctl/catalog")
+	cmdInvalid.SetContext(newCatalogTestCtx(t))
+	cmdInvalid.SetArgs([]string{"-k", "bogus-kind"})
+	errInvalid := cmdInvalid.Execute()
+	require.Error(t, errInvalid)
+	assert.Contains(t, errInvalid.Error(), "invalid kind")
 }
 
 func BenchmarkCommandPrune(b *testing.B) {

@@ -1,14 +1,42 @@
 package catalog
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	catversion "github.com/oakwood-commons/scafctl/pkg/catalog/version"
+	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/shellexec"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 )
+
+// parseKindSelectorFlag parses a --kind (-k) CLI flag supporting concrete kinds
+// ("solution", "provider", "auth-handler") as well as the "plugin" alias.
+// An empty flag returns nil, nil (all kinds).
+func parseKindSelectorFlag(ctx context.Context, kindFlag string) ([]catalog.ArtifactKind, error) {
+	kinds, ok := catalog.ExpandKindSelector(kindFlag)
+	if !ok {
+		err := fmt.Errorf("invalid kind %q: must be 'solution', 'provider', 'auth-handler', or 'plugin'", kindFlag)
+		if w := writer.FromContext(ctx); w != nil {
+			w.Errorf("%v", err)
+		}
+		return nil, exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+	return kinds, nil
+}
+
+// formatAmbiguousKindHint formats a user-facing disambiguation hint when a
+// kindless lookup matches multiple artifact kinds.
+func formatAmbiguousKindHint(amb *catalog.AmbiguousKindError) string {
+	names := make([]string, len(amb.Kinds))
+	for i, k := range amb.Kinds {
+		names[i] = k.String()
+	}
+	return fmt.Sprintf("specify --kind (%s)", strings.Join(names, ", "))
+}
 
 // looksLikeRemoteReference returns true if the reference appears to be a remote registry URL.
 // Remote references contain a registry host with a dot (e.g., "ghcr.io", "docker.io")

@@ -5,6 +5,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -23,6 +24,7 @@ import (
 // SaveOptions holds options for the save command.
 type SaveOptions struct {
 	Reference  string
+	Kind       string
 	OutputPath string
 	CliParams  *settings.Run
 	IOStreams  *terminal.IOStreams
@@ -53,13 +55,16 @@ func CommandSave(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 		Short:        "Export an artifact to a tar archive",
 		SilenceUsage: true,
 		Long: heredoc.Docf(`
-			Export a catalog artifact to an OCI Image Layout tar archive.
+			Export a local catalog artifact to an OCI Image Layout tar archive.
 
 			The archive can be transferred to another machine and imported
 			using '%[1]s catalog load'. This is useful for air-gapped
-			environments or sharing solutions without a registry.
+			environments or sharing artifacts without a registry.
 
-			If no version is specified, the latest version is exported.
+			If no version is specified, the latest version is exported. The
+			artifact kind is inferred automatically when unique in the local
+			catalog; pass --kind (-k) to disambiguate when multiple kinds share
+			the same name.
 
 			The archive format is compatible with OCI tools like 'oras'.
 
@@ -69,6 +74,9 @@ func CommandSave(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 
 			  # Export specific version
 			  %[1]s catalog save my-solution@1.0.0 --output-file my-solution-v1.0.0.tar
+
+			  # Export a provider plugin
+			  %[1]s catalog save github@1.0.0 -k provider --output-file github-provider.tar
 
 			  # Output result as JSON
 			  %[1]s catalog save my-solution@1.0.0 --output-file my-solution-v1.0.0.tar -o json
@@ -86,6 +94,7 @@ func CommandSave(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 		},
 	}
 
+	cmd.Flags().StringVarP(&options.Kind, "kind", "k", "", "Artifact kind (solution, provider, auth-handler, or 'plugin')")
 	cmd.Flags().StringVar(&options.OutputPath, "output-file", "", "Output file path (required)")
 	_ = cmd.MarkFlagRequired("output-file")
 
@@ -118,10 +127,27 @@ func runSave(ctx context.Context, opts *SaveOptions, outputOpts *kvx.OutputOptio
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
-	// Parse reference
-	name, version := catalog.ParseNameVersion(opts.Reference)
+	kinds, ok := catalog.ExpandKindSelector(opts.Kind)
+	if !ok {
+		err := fmt.Errorf("invalid kind %q: must be 'solution', 'provider', 'auth-handler', or 'plugin'", opts.Kind)
+		if w != nil {
+			w.Errorf("%v", err)
+		}
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
 
-	// Create local catalog
+	ref, err := catalog.ParseReference("", opts.Reference)
+	if err != nil {
+		err = fmt.Errorf("invalid reference %q: %w", opts.Reference, err)
+		if w != nil {
+			w.Errorf("%v", err)
+		}
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+	if len(kinds) == 1 {
+		ref.Kind = kinds[0]
+	}
+
 	localCatalog, err := catalog.NewLocalCatalog(*lgr)
 	if err != nil {
 		err = fmt.Errorf("failed to open catalog: %w", err)
@@ -131,9 +157,23 @@ func runSave(ctx context.Context, opts *SaveOptions, outputOpts *kvx.OutputOptio
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 
-	// Save to archive
-	result, err := localCatalog.Save(ctx, name, version, opts.OutputPath)
+	result, err := localCatalog.SaveWithKinds(ctx, ref, kinds, opts.OutputPath)
 	if err != nil {
+		var ambKind *catalog.AmbiguousKindError
+		if errors.As(err, &ambKind) {
+			msgErr := fmt.Errorf("%w; %s", err, formatAmbiguousKindHint(ambKind))
+			if w != nil {
+				w.Errorf("%v", msgErr)
+			}
+			return exitcode.WithCode(msgErr, exitcode.InvalidInput)
+		}
+		var amb *catalog.AmbiguousArtifactError
+		if errors.As(err, &amb) {
+			if w != nil {
+				w.Errorf("%v\n%s", err, originHint(amb))
+			}
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
 		if catalog.IsNotFound(err) {
 			if w != nil {
 				w.Errorf("artifact %q not found in catalog", opts.Reference)
@@ -179,7 +219,7 @@ func runSave(ctx context.Context, opts *SaveOptions, outputOpts *kvx.OutputOptio
 }
 
 // validateSaveOutputOptions rejects unsupported reporting modes before
-// LocalCatalog.Save creates or truncates the destination archive.
+// LocalCatalog.SaveWithKinds creates or truncates the destination archive.
 func validateSaveOutputOptions(outputOpts *kvx.OutputOptions) error {
 	if outputOpts.Format == kvx.OutputFormatTest {
 		return fmt.Errorf("output format %q is not supported by this command", kvx.OutputFormatTest)

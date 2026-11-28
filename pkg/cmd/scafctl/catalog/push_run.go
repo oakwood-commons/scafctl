@@ -51,7 +51,11 @@ func runPushResolvedBuiltReference(ctx context.Context, opts *pushKindOptions, b
 		return nil
 	}
 
-	remoteCatalog, err := newRemoteCatalog(ctx, opts.Catalog, opts.Insecure, build.Registry, build.Repository)
+	catalogIdentity := opts.Catalog
+	if catalogIdentity == "" {
+		catalogIdentity = build.CatalogName
+	}
+	remoteCatalog, err := newRemoteCatalog(ctx, catalogIdentity, opts.Insecure, build.Registry, build.Repository)
 	if err != nil {
 		w.Errorf("%v", err)
 		return exitcode.WithCode(err, exitcode.CatalogError)
@@ -72,7 +76,8 @@ func resolvePushSource(ctx context.Context, opts *pushKindOptions, localCatalog 
 		err  error
 	)
 	if build.Reference.Kind == "" {
-		info, err = localCatalog.ResolveAnyKind(ctx, build.Reference)
+		kinds, _ := catalog.ExpandKindSelector(opts.Kind)
+		info, err = localCatalog.ResolveKinds(ctx, build.Reference, kinds)
 	} else {
 		info, err = localCatalog.Resolve(ctx, build.Reference)
 	}
@@ -109,7 +114,8 @@ func kindDisambiguationHint(opts *pushKindOptions, amb *catalog.AmbiguousKindErr
 	for i, k := range amb.Kinds {
 		kinds[i] = catalogKindName(k)
 	}
-	hint := fmt.Sprintf("specify kind: %s catalog push <%s> %s",
+	hint := fmt.Sprintf("specify --kind <%s> or use: %s catalog push <%s> %s",
+		strings.Join(kinds, "|"),
 		cliBinaryName(opts.CliParams),
 		strings.Join(kinds, "|"),
 		quoteIfNeeded(opts.Reference))

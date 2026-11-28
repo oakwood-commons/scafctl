@@ -5,9 +5,9 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
@@ -21,7 +21,8 @@ import (
 
 // AttachOptions holds options for the attach command.
 type AttachOptions struct {
-	Reference    string // Subject artifact reference (name@version)
+	Reference    string // Subject artifact reference (name@version or full OCI ref)
+	Kind         string // Artifact kind (--kind/-k: solution, provider, auth-handler, plugin)
 	File         string // Path to the file to attach (--file)
 	ArtifactType string // Media type of the attachment (--type)
 	Catalog      string // Target catalog (URL or config name, --catalog)
@@ -32,6 +33,7 @@ type AttachOptions struct {
 
 // CommandAttach creates the attach command.
 func CommandAttach(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	bin := cliBinaryName(cliParams)
 	options := &AttachOptions{
 		CliParams: cliParams,
 		IOStreams: ioStreams,
@@ -40,7 +42,7 @@ func CommandAttach(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 	cmd := &cobra.Command{
 		Use:   "attach <name@version>",
 		Short: "Attach an artifact (e.g., SBOM) to a remote catalog entry",
-		Long: strings.ReplaceAll(heredoc.Doc(`
+		Long: heredoc.Docf(`
 			Attach a file to an existing artifact in a remote OCI registry using
 			the OCI referrers mechanism.
 
@@ -49,6 +51,9 @@ func CommandAttach(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 			that support the OCI Referrers API automatically index these
 			relationships.
 
+			When --kind (-k) is omitted, the subject artifact's kind is resolved
+			automatically in the remote catalog if unique.
+
 			Common attachment types:
 			  - SBOM:       application/spdx+json
 			  - Signature:  application/vnd.cncf.notary.signature
@@ -56,11 +61,11 @@ func CommandAttach(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 
 			Examples:
 			  # Attach an SPDX SBOM
-			  scafctl catalog attach my-solution@1.0.0 --file sbom.spdx.json --type application/spdx+json
+			  %[1]s catalog attach my-solution@1.0.0 --file sbom.spdx.json --type application/spdx+json
 
-			  # Attach to a specific catalog
-			  scafctl catalog attach my-solution@1.0.0 --file sbom.spdx.json --type application/spdx+json --catalog ghcr.io/myorg
-		`), settings.CliBinaryName, cliParams.BinaryName),
+			  # Attach to a provider plugin in a specific catalog
+			  %[1]s catalog attach github@1.0.0 -k provider --file sbom.spdx.json --type application/spdx+json --catalog ghcr.io/myorg
+		`, bin),
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -69,6 +74,7 @@ func CommandAttach(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 		},
 	}
 
+	cmd.Flags().StringVarP(&options.Kind, "kind", "k", "", "Artifact kind (solution, provider, auth-handler, or 'plugin')")
 	cmd.Flags().StringVarP(&options.File, "file", "f", "", "Path to the file to attach (required)")
 	cmd.Flags().StringVarP(&options.ArtifactType, "type", "t", "", "Media type of the attachment (required)")
 	cmd.Flags().StringVarP(&options.Catalog, "catalog", "c", "", catalogFlagUsage)
@@ -84,59 +90,110 @@ func runAttach(ctx context.Context, opts *AttachOptions) error {
 	lgr := logger.FromContext(ctx)
 	w := writer.FromContext(ctx)
 
-	// Parse reference
-	name, version := catalog.ParseNameVersion(opts.Reference)
-	if version == "" {
-		w.Error("version required: use format 'name@version' (e.g., 'my-solution@1.0.0')")
-		return exitcode.Errorf("version required")
-	}
-
-	ref, err := catalog.ParseReference("", opts.Reference)
+	kinds, err := parseKindSelectorFlag(ctx, opts.Kind)
 	if err != nil {
-		w.Errorf("invalid reference %q: %v", opts.Reference, err)
-		return exitcode.WithCode(err, exitcode.InvalidInput)
+		return err
 	}
 
-	// Read attachment file
+	var (
+		ref           catalog.Reference
+		registry      string
+		repository    string
+		displayTarget string
+		allowKindless bool
+	)
+
+	if looksLikeRemoteReference(opts.Reference) {
+		if opts.Catalog != "" {
+			w.Errorf("%v", ErrCatalogWithRemoteReference)
+			return exitcode.WithCode(ErrCatalogWithRemoteReference, exitcode.InvalidInput)
+		}
+		remoteRef, parseErr := catalog.ParseRemoteReference(opts.Reference)
+		if parseErr != nil {
+			w.Errorf("invalid reference %q: %v", opts.Reference, parseErr)
+			return exitcode.WithCode(parseErr, exitcode.InvalidInput)
+		}
+		if remoteRef.Tag == "" {
+			w.Error("version required: use format 'registry/repo/kind/name@version'")
+			return exitcode.WithCode(errors.New("version required"), exitcode.InvalidInput)
+		}
+		if len(kinds) > 0 && remoteRef.Kind != "" && !containsKind(kinds, remoteRef.Kind) {
+			conflictErr := fmt.Errorf("--kind %q conflicts with artifact kind %q in remote reference %q", opts.Kind, remoteRef.Kind, opts.Reference)
+			w.Errorf("%v", conflictErr)
+			return exitcode.WithCode(conflictErr, exitcode.InvalidInput)
+		}
+		ref, parseErr = remoteRef.ToReference()
+		if parseErr != nil {
+			w.Errorf("invalid reference %q: %v", opts.Reference, parseErr)
+			return exitcode.WithCode(parseErr, exitcode.InvalidInput)
+		}
+		if len(kinds) == 1 && ref.Kind == "" {
+			ref.Kind = kinds[0]
+		}
+		allowKindless = remoteRef.Kind == "" && len(kinds) == 0
+		registry = remoteRef.Registry
+		repository = remoteRef.Repository
+		displayTarget = registry
+	} else {
+		_, version := catalog.ParseNameVersion(opts.Reference)
+		if version == "" {
+			w.Error("version required: use format 'name@version' (e.g., 'my-solution@1.0.0')")
+			return exitcode.Errorf("version required")
+		}
+
+		var singleKind catalog.ArtifactKind
+		if len(kinds) == 1 {
+			singleKind = kinds[0]
+		}
+		ref, err = catalog.ParseReference(singleKind, opts.Reference)
+		if err != nil {
+			w.Errorf("invalid reference %q: %v", opts.Reference, err)
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+	}
+
+	// Read attachment file before network operations.
 	data, err := os.ReadFile(opts.File)
 	if err != nil {
 		w.Errorf("failed to read file %q: %v", opts.File, err)
 		return exitcode.WithCode(err, exitcode.FileNotFound)
 	}
 
-	// Resolve catalog URL
-	catalogURL, err := catalog.ResolveCatalogURL(ctx, opts.Catalog)
-	if err != nil {
-		w.Errorf("%v", err)
-		return exitcode.WithCode(err, exitcode.InvalidInput)
-	}
-
-	registry, repository := catalog.ParseCatalogURL(catalogURL)
+	catalogIdentity := opts.Catalog
 	if registry == "" {
-		err = fmt.Errorf("invalid catalog URL: %s", catalogURL)
-		w.Errorf("%v", err)
-		return exitcode.WithCode(err, exitcode.InvalidInput)
+		catalogURL, resolveErr := catalog.ResolveCatalogURL(ctx, opts.Catalog)
+		if resolveErr != nil {
+			w.Errorf("%v", resolveErr)
+			return exitcode.WithCode(resolveErr, exitcode.InvalidInput)
+		}
+		registry, repository = catalog.ParseCatalogURL(catalogURL)
+		if registry == "" {
+			err = fmt.Errorf("invalid catalog URL: %s", catalogURL)
+			w.Errorf("%v", err)
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+		displayTarget = catalog.ResolveCatalogDisplayName(ctx, opts.Catalog)
+		if catalogIdentity == "" {
+			catalogIdentity = displayTarget
+		}
 	}
 
-	// Create credential store
 	credStore, err := catalog.NewCredentialStore(*lgr)
 	if err != nil {
 		lgr.V(1).Info("failed to create credential store, using anonymous auth", "error", err.Error())
 	}
 
-	// Resolve auth provider for automatic token bridging
-	authHandler := resolveAuthHandler(ctx, registry, opts.Catalog)
-	authScope := resolveAuthScope(ctx, registry, opts.Catalog)
+	authHandler := resolveAuthHandler(ctx, registry, catalogIdentity)
+	authScope := resolveAuthScope(ctx, registry, catalogIdentity)
 
-	// Create remote catalog
 	remoteCatalog, err := catalog.NewRemoteCatalog(catalog.RemoteCatalogConfig{
-		Name:            registry,
+		Name:            displayTarget,
 		Registry:        registry,
 		Repository:      repository,
 		CredentialStore: credStore,
 		AuthHandler:     authHandler,
 		AuthScope:       authScope,
-		Insecure:        opts.Insecure,
+		Insecure:        resolveCatalogInsecure(ctx, registry, catalogIdentity, opts.Insecure),
 		Logger:          *lgr,
 	})
 	if err != nil {
@@ -144,7 +201,31 @@ func runAttach(ctx context.Context, opts *AttachOptions) error {
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 
-	w.Infof("Attaching %s to %s@%s...", opts.ArtifactType, name, version)
+	// Resolve subject kind when not explicitly specified.
+	if ref.Kind == "" {
+		info, resolveErr := catalog.ResolveCatalogKinds(ctx, remoteCatalog, ref, effectiveInspectKinds(kinds))
+		if resolveErr == nil {
+			ref.Kind = info.Reference.Kind
+		} else {
+			var ambKind *catalog.AmbiguousKindError
+			if errors.As(resolveErr, &ambKind) {
+				ambErr := fmt.Errorf("artifact %q matches multiple kinds (%s); specify --kind", opts.Reference, joinKinds(ambKind.Kinds))
+				w.Errorf("%v", ambErr)
+				return exitcode.WithCode(ambErr, exitcode.InvalidInput)
+			}
+			if !catalog.IsNotFound(resolveErr) {
+				w.Errorf("failed to resolve artifact: %v", resolveErr)
+				hintOnAuthError(ctx, w, registry, resolveErr)
+				return exitcode.WithCode(resolveErr, exitcode.CatalogError)
+			}
+			if !allowKindless {
+				w.Errorf("artifact %q not found in remote catalog", opts.Reference)
+				return exitcode.WithCode(resolveErr, exitcode.FileNotFound)
+			}
+		}
+	}
+
+	w.Infof("Attaching %s to %s@%s...", opts.ArtifactType, ref.Name, ref.VersionOrDigest())
 
 	desc, err := remoteCatalog.Attach(ctx, ref, opts.ArtifactType, data, nil)
 	if err != nil {

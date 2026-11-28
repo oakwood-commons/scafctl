@@ -7,8 +7,10 @@ import (
 	"context"
 
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
 
@@ -66,15 +68,12 @@ func addPullKindCommands(parent *cobra.Command, cliParams *settings.Run, ioStrea
 }
 
 func runPullKind(ctx context.Context, opts *PullOptions) error {
-	return runKind(ctx, "pull", opts.Reference, opts,
-		Validate,
-		func(ctx context.Context, opts *PullOptions) (pullReferenceBuild, error) {
-			return newPullReferenceBuilder(ctx, opts).
-				parseShortReference().
-				resolveCatalogLocation().
-				Build()
-		},
-		runPullResolvedBuiltReference)
+	w := writer.FromContext(ctx)
+	if err := Validate(opts); err != nil {
+		w.Errorf("validation failed for pull %q: %v", opts.Reference, err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+	return runPull(ctx, opts)
 }
 
 func Validate(opts *PullOptions) error {

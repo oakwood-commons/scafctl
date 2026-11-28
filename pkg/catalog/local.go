@@ -1228,10 +1228,25 @@ type PruneResult struct {
 // Prune removes orphaned blobs and manifests from the catalog.
 // Orphaned content is any blob or manifest not referenced by a tagged artifact.
 func (c *LocalCatalog) Prune(ctx context.Context) (PruneResult, error) {
+	return c.PruneKinds(ctx)
+}
+
+// PruneKinds removes orphaned blobs and manifests from the catalog, optionally
+// restricting manifest removal to the specified artifact kinds. When kinds is
+// empty, orphaned manifests of every kind are pruned. Blobs referenced by any
+// tagged or retained manifest are always preserved.
+func (c *LocalCatalog) PruneKinds(ctx context.Context, kinds ...ArtifactKind) (PruneResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	result := PruneResult{}
+	var kindAllow map[ArtifactKind]bool
+	if len(kinds) > 0 {
+		kindAllow = make(map[ArtifactKind]bool, len(kinds))
+		for _, k := range kinds {
+			kindAllow[k] = true
+		}
+	}
 
 	// Step 1: Collect all digests referenced by tags
 	referencedDigests := make(map[string]bool)
@@ -1248,7 +1263,7 @@ func (c *LocalCatalog) Prune(ctx context.Context) (PruneResult, error) {
 
 			// Also mark all blobs referenced by this manifest
 			if err := c.markReferencedBlobs(ctx, desc, referencedDigests); err != nil {
-				c.logger.V(2).Info("failed to collect blob references", "digest", desc.Digest.String(), "error", err)
+				return fmt.Errorf("collecting referenced blobs for tagged manifest %s: %w", desc.Digest.String(), err)
 			}
 		}
 		return nil
@@ -1273,19 +1288,38 @@ func (c *LocalCatalog) Prune(ctx context.Context) (PruneResult, error) {
 		return result, fmt.Errorf("failed to parse index.json: %w", err)
 	}
 
-	// Step 3: Filter manifests to keep only referenced ones
+	// Step 3: Filter manifests to keep referenced ones and any unreferenced
+	// manifests outside the requested kind filter.
 	var keptManifests []ocispec.Descriptor
 	for _, manifest := range index.Manifests {
 		if referencedDigests[manifest.Digest.String()] {
 			keptManifests = append(keptManifests, manifest)
-		} else {
-			result.RemovedManifests++
-			result.ReclaimedBytes += manifest.Size
-			c.logger.V(1).Info("pruning orphaned manifest",
-				"digest", manifest.Digest.String(),
-				"name", manifest.Annotations[AnnotationArtifactName],
-				"version", manifest.Annotations[AnnotationVersion])
+			continue
 		}
+		if kindAllow != nil {
+			mKind := ArtifactKind(manifest.Annotations[AnnotationArtifactType])
+			if mKind == "" {
+				anns, annErr := c.getManifestAnnotations(ctx, manifest)
+				if annErr != nil {
+					return PruneResult{}, fmt.Errorf("reading annotations for manifest %s during prune: %w", manifest.Digest.String(), annErr)
+				}
+				mKind = ArtifactKind(anns[AnnotationArtifactType])
+			}
+			if !kindAllow[mKind] {
+				keptManifests = append(keptManifests, manifest)
+				referencedDigests[manifest.Digest.String()] = true
+				if err := c.markReferencedBlobs(ctx, manifest, referencedDigests); err != nil {
+					return PruneResult{}, fmt.Errorf("collecting referenced blobs for retained manifest %s: %w", manifest.Digest.String(), err)
+				}
+				continue
+			}
+		}
+		result.RemovedManifests++
+		result.ReclaimedBytes += manifest.Size
+		c.logger.V(1).Info("pruning orphaned manifest",
+			"digest", manifest.Digest.String(),
+			"name", manifest.Annotations[AnnotationArtifactName],
+			"version", manifest.Annotations[AnnotationVersion])
 	}
 
 	// Step 4: Write updated index if we removed anything
@@ -1350,15 +1384,11 @@ type SaveResult struct {
 	Digest string `json:"digest" yaml:"digest"`
 }
 
-// Save exports an artifact to an OCI Image Layout tar archive.
+// Save exports an artifact to an OCI Image Layout tar archive, inferring the
+// artifact kind across the local catalog when unambiguous.
 // If version is empty, exports the latest version.
 func (c *LocalCatalog) Save(ctx context.Context, name, version, outputPath string) (SaveResult, error) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-
-	// Build reference (kind is inferred from catalog lookup)
 	ref := Reference{
-		Kind: ArtifactKindSolution, // Default to solution
 		Name: name,
 	}
 	if version != "" {
@@ -1368,13 +1398,22 @@ func (c *LocalCatalog) Save(ctx context.Context, name, version, outputPath strin
 		}
 		ref.Version = v
 	}
+	return c.SaveWithKinds(ctx, ref, nil, outputPath)
+}
 
-	// Resolve the artifact (finds latest if no version specified)
-	info, err := c.resolveLocked(ctx, ref)
+// SaveWithKinds exports ref to an OCI Image Layout tar archive, resolving ref
+// across kinds (or all kinds when kinds is empty) when ref.Kind is unset.
+// Resolution uses resolveKindsLocked under the existing read lock so it never
+// re-acquires c.mu.RLock().
+func (c *LocalCatalog) SaveWithKinds(ctx context.Context, ref Reference, kinds []ArtifactKind, outputPath string) (SaveResult, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	info, err := c.resolveKindsLocked(ctx, ref, kinds)
 	if err != nil {
 		return SaveResult{}, err
 	}
-	ref = info.Reference // Update with resolved version
+	ref = info.Reference // Update with resolved kind, version, and origin
 
 	// Get manifest descriptor
 	tag := c.tagForRef(ref)
@@ -1655,13 +1694,12 @@ func (c *LocalCatalog) markReferencedBlobs(ctx context.Context, desc ocispec.Des
 	if IsImageIndex(desc) {
 		var index ocispec.Index
 		if err := json.Unmarshal(manifestData, &index); err != nil {
-			return nil // not a valid index, just mark the blob
+			return fmt.Errorf("parsing image index %s: %w", desc.Digest.String(), err)
 		}
 		// Recursively mark all referenced manifests in the index
 		for _, manifestDesc := range index.Manifests {
 			if err := c.markReferencedBlobs(ctx, manifestDesc, refs); err != nil {
-				c.logger.V(2).Info("failed to mark blobs for index manifest",
-					"digest", manifestDesc.Digest.String(), "error", err)
+				return fmt.Errorf("collecting blobs for index child manifest %s: %w", manifestDesc.Digest.String(), err)
 			}
 		}
 		return nil
@@ -1670,8 +1708,7 @@ func (c *LocalCatalog) markReferencedBlobs(ctx context.Context, desc ocispec.Des
 	// Parse as OCI manifest to get config and layers
 	var manifest ocispec.Manifest
 	if err := json.Unmarshal(manifestData, &manifest); err != nil {
-		// Not a valid manifest, just mark the blob
-		return nil
+		return fmt.Errorf("parsing manifest %s: %w", desc.Digest.String(), err)
 	}
 
 	// Mark config blob

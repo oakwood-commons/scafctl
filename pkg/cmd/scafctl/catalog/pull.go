@@ -5,13 +5,17 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/scafctl/pkg/cache"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	catversion "github.com/oakwood-commons/scafctl/pkg/catalog/version"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
+	appconfig "github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/paths"
@@ -27,10 +31,10 @@ import (
 
 // PullOptions holds options for the pull command.
 type PullOptions struct {
-	Reference         string // Artifact reference (short name or full remote)
+	Reference         string // Artifact reference (short name[@version] or full remote OCI ref)
 	Catalog           string // Source catalog (URL or config name, --catalog)
 	TargetName        string // Optional local name (--as)
-	Kind              string // Artifact kind override (--kind)
+	Kind              string // Artifact kind override (--kind/-k)
 	VersionConstraint string // Semver version constraint (--version)
 	Force             bool   // Overwrite existing (--force)
 	DryRun            bool   // Show what would be pulled without pulling (--dry-run)
@@ -44,6 +48,7 @@ type PullOptions struct {
 
 // CommandPull creates the pull command.
 func CommandPull(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	bin := cliBinaryName(cliParams)
 	options := &PullOptions{
 		CliParams: cliParams,
 		IOStreams: ioStreams,
@@ -55,8 +60,12 @@ func CommandPull(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 		Long: heredoc.Docf(`
 			Pull a catalog artifact from a remote OCI registry to the local catalog.
 
-			The root pull command only accepts full remote OCI references.
-			Use kind subcommands for short references:
+			Accepts either a full remote OCI reference or a short reference
+			(<name[@version]>). When pulling a short reference without --catalog
+			(-c), resolves across the configured default catalog and official
+			catalog fallback. When --kind (-k) is omitted on a short reference,
+			the artifact kind is detected automatically if unique; pass --kind
+			(or use the kind subcommands) to disambiguate dual-kind artifacts:
 			  - %[1]s catalog pull solution <name[@version]>
 			  - %[1]s catalog pull provider <name[@version]>
 			  - %[1]s catalog pull auth-handler <name[@version]>
@@ -67,6 +76,12 @@ func CommandPull(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 			If no version is specified, the latest version is pulled.
 
 			Examples:
+			  # Pull a short reference from the default/official catalog chain
+			  %[1]s catalog pull my-solution@1.0.0
+
+			  # Pull a provider plugin from a specific catalog
+			  %[1]s catalog pull github -k provider -c official
+
 			  # Pull using a full remote reference
 			  %[1]s catalog pull ghcr.io/myorg/solutions/my-solution@1.0.0
 
@@ -75,11 +90,11 @@ func CommandPull(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 
 			  # Force overwrite existing
 			  %[1]s catalog pull ghcr.io/myorg/solutions/my-solution@1.0.0 --force
-		`, cliParams.BinaryName),
-		Args:         rootArgs("pull", cliParams.BinaryName, cobra.ExactArgs(1)),
+		`, bin),
+		Args:         rootArgs("pull", bin, cobra.ExactArgs(1)),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := reportUnknownKind(cmd, "pull", cliParams.BinaryName, args); err != nil {
+			if err := reportUnknownKind(cmd, "pull", bin, args); err != nil {
 				return err
 			}
 			options.Reference = args[0]
@@ -93,6 +108,8 @@ func CommandPull(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 	cmd.PersistentFlags().BoolVar(&options.DryRun, "dry-run", false, "Show what would be pulled without actually pulling")
 	cmd.PersistentFlags().BoolVar(&options.Insecure, "insecure", false, "Allow insecure HTTP connections")
 	cmd.PersistentFlags().BoolVar(&options.NoCache, "no-cache", false, "Invalidate the artifact cache for this artifact after pulling")
+	cmd.Flags().StringVarP(&options.Catalog, "catalog", "c", "", catalogFlagUsage)
+	cmd.Flags().StringVarP(&options.Kind, "kind", "k", "", "Artifact kind (solution, provider, auth-handler, or 'plugin')")
 	cmd.Flags().BoolVar(&options.Strict, "strict", false, "Fail if the pulled bundle is incomplete")
 	cmd.Flags().BoolVar(&options.NoVerify, "no-verify", false, "Skip pulled-bundle completeness verification")
 	addPullKindCommands(cmd, cliParams, ioStreams, options)
@@ -101,10 +118,147 @@ func CommandPull(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 }
 
 func runPull(ctx context.Context, opts *PullOptions) error {
-	return runKind(ctx, "pull", opts.Reference, opts,
-		validatePullInternal,
-		buildPullRemoteReference,
-		runPullResolvedBuiltReference)
+	w := writer.FromContext(ctx)
+
+	if err := validatePullInternal(opts); err != nil {
+		w.Errorf("validation failed for pull %q: %v", opts.Reference, err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
+	if looksLikeRemoteReference(opts.Reference) {
+		built, err := buildPullRemoteReference(ctx, opts)
+		if err != nil {
+			w.Errorf("failed to build pull reference for %q: %v", opts.Reference, err)
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+		return runPullResolvedBuiltReference(ctx, opts, built)
+	}
+
+	if opts.Catalog != "" {
+		built, err := newPullReferenceBuilder(ctx, opts).
+			parseShortReference().
+			resolveCatalogLocation().
+			Build()
+		if err != nil {
+			w.Errorf("failed to build pull reference for %q: %v", opts.Reference, err)
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+		verboseRefInfo(w, built.Reference.Name, string(built.Reference.Kind), built.Tag)
+		return runPullResolvedBuiltReference(ctx, opts, built)
+	}
+
+	return runPullShortChain(ctx, opts)
+}
+
+func runPullShortChain(ctx context.Context, opts *PullOptions) error {
+	lgr := logger.FromContext(ctx)
+	w := writer.FromContext(ctx)
+
+	kinds, _ := catalog.ExpandKindSelector(opts.Kind)
+	probeKinds := effectiveInspectKinds(kinds)
+
+	baseBuild, err := newPullReferenceBuilder(ctx, opts).parseShortReference().Build()
+	if err != nil {
+		w.Errorf("failed to build pull reference for %q: %v", opts.Reference, err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
+	cfg := appconfig.FromContext(ctx)
+	candidates := catalog.DefaultListCatalogs(cfg)
+	if len(candidates) == 0 {
+		noCatErr := fmt.Errorf("no --catalog specified and no remote catalogs configured")
+		w.Errorf("%v", noCatErr)
+		return exitcode.WithCode(noCatErr, exitcode.InvalidInput)
+	}
+
+	var (
+		sawNotFound            bool
+		sawConstraintNoVersion bool
+		lastRemoteErr          error
+	)
+
+	for _, catCfg := range candidates {
+		catKinds, serves := catalog.FilterCatalogKinds(catCfg, probeKinds)
+		if !serves {
+			w.Verbosef("Skipping remote catalog %q (configured artifactKinds do not include requested kind).", catCfg.Name)
+			continue
+		}
+
+		registry, repository := catalog.ParseCatalogURL(catCfg.URL)
+		if registry == "" {
+			continue
+		}
+
+		catCtx := catalog.WithCredentialRejections(ctx)
+		remoteCatalog, rcErr := newRemoteCatalog(catCtx, catCfg.Name, opts.Insecure || catCfg.Insecure, registry, repository)
+		if rcErr != nil {
+			lastRemoteErr = rcErr
+			lgr.V(1).Info("failed to create remote catalog during pull chain", "catalog", catCfg.Name, "error", rcErr)
+			continue
+		}
+
+		resolvedRef, resolveErr := resolvePullFetchReferenceKinds(catCtx, opts, remoteCatalog, baseBuild.Reference, catKinds)
+		if resolveErr != nil {
+			var ambKind *catalog.AmbiguousKindError
+			if errors.As(resolveErr, &ambKind) {
+				ambErr := fmt.Errorf("artifact %q matches multiple kinds (%s) in catalog %q; specify --kind",
+					opts.Reference, joinKinds(ambKind.Kinds), catCfg.Name)
+				w.Errorf("%v", ambErr)
+				return exitcode.WithCode(ambErr, exitcode.InvalidInput)
+			}
+			if errors.Is(resolveErr, errNoMatchingPullVersion) {
+				sawConstraintNoVersion = true
+				sawNotFound = true
+				continue
+			}
+			if catalog.IsNotFound(resolveErr) {
+				sawNotFound = true
+				continue
+			}
+			lastRemoteErr = resolveErr
+			lgr.V(1).Info("remote catalog failed during pull chain, trying next fallback",
+				"catalog", catCfg.Name, "error", resolveErr)
+			continue
+		}
+
+		resolvedRef.Remote = catalog.CanonicalRemoteCatalogID(registry, repository)
+		if opts.DryRun {
+			writePullDryRun(w, opts, resolvedRef, registry, repository)
+			return nil
+		}
+
+		localCatalog, lcErr := catalog.NewLocalCatalog(*lgr)
+		if lcErr != nil {
+			lcErr = fmt.Errorf("failed to open local catalog: %w", lcErr)
+			w.Errorf("%v", lcErr)
+			return exitcode.WithCode(lcErr, exitcode.CatalogError)
+		}
+
+		copyOpts := newPullCopyOptions(lgr, opts)
+		repoPath := remoteCatalog.RepositoryPath(resolvedRef)
+		w.Infof("Pulling %s@%s from %s...", resolvedRef.Name, resolvedRef.VersionOrDigest(), repoPath)
+
+		result, copyErr := remoteCatalog.CopyToLocal(catCtx, resolvedRef, localCatalog, copyOpts)
+		if copyErr != nil {
+			return handlePullCopyError(w, copyErr)
+		}
+		return postPull(catCtx, opts, resolvedRef, result, localCatalog, remoteCatalog)
+	}
+
+	if sawConstraintNoVersion {
+		w.Errorf("no versions of %q match constraint %q", baseBuild.Reference.Name, opts.VersionConstraint)
+		return exitcode.WithCode(errNoMatchingPullVersion, exitcode.FileNotFound)
+	}
+
+	if !sawNotFound && lastRemoteErr != nil {
+		err = fmt.Errorf("failed to resolve artifact: %w", lastRemoteErr)
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.CatalogError)
+	}
+
+	notFound := &catalog.ArtifactNotFoundError{Reference: baseBuild.Reference}
+	w.Errorf("artifact %q not found in remote registry", opts.Reference)
+	return exitcode.WithCode(notFound, exitcode.FileNotFound)
 }
 
 func buildPullRemoteReference(ctx context.Context, opts *PullOptions) (pullReferenceBuild, error) {
@@ -138,17 +292,47 @@ func runPullResolvedBuiltReference(ctx context.Context, opts *PullOptions, build
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 
+	kinds, _ := catalog.ExpandKindSelector(opts.Kind)
+	allowKindlessFallback := looksLikeRemoteReference(opts.Reference) && ref.Kind == "" && len(kinds) == 0
+	probeKinds := effectiveInspectKinds(kinds)
+	if cfg := appconfig.FromContext(ctx); cfg != nil && opts.Catalog != "" {
+		if catCfg, ok := cfg.GetCatalog(opts.Catalog); ok {
+			var serves bool
+			probeKinds, serves = catalog.FilterCatalogKinds(*catCfg, probeKinds)
+			if !serves {
+				notFound := &catalog.ArtifactNotFoundError{Reference: ref, Catalog: opts.Catalog}
+				w.Errorf("artifact %q not found in remote registry", opts.Reference)
+				return exitcode.WithCode(notFound, exitcode.FileNotFound)
+			}
+		}
+	}
+
 	// Resolve the final concrete remote reference to fetch.
-	ref, err = resolvePullFetchReference(ctx, opts, remoteCatalog, ref)
+	resolvedRef, err := resolvePullFetchReferenceKinds(ctx, opts, remoteCatalog, ref, probeKinds)
+	if err != nil && allowKindlessFallback && catalog.IsNotFound(err) {
+		resolvedRef, err = resolvePullFetchReference(ctx, opts, remoteCatalog, ref)
+	}
 	if err != nil {
+		var ambKind *catalog.AmbiguousKindError
+		if errors.As(err, &ambKind) {
+			ambErr := fmt.Errorf("artifact %q matches multiple kinds (%s); specify --kind", opts.Reference, joinKinds(ambKind.Kinds))
+			w.Errorf("%v", ambErr)
+			return exitcode.WithCode(ambErr, exitcode.InvalidInput)
+		}
+		if errors.Is(err, errNoMatchingPullVersion) {
+			w.Errorf("no versions of %q match constraint %q", ref.Name, opts.VersionConstraint)
+			return exitcode.WithCode(err, exitcode.FileNotFound)
+		}
 		if catalog.IsNotFound(err) {
 			w.Errorf("artifact %q not found in remote registry", opts.Reference)
 			return exitcode.WithCode(err, exitcode.FileNotFound)
 		}
 		err = fmt.Errorf("failed to resolve artifact: %w", err)
 		w.Errorf("%v", err)
+		hintOnAuthError(ctx, w, registry, err)
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
+	ref = resolvedRef
 
 	// Dry-run mode: show what would be pulled and return
 	if opts.DryRun {
@@ -182,6 +366,79 @@ func runPullResolvedBuiltReference(ctx context.Context, opts *PullOptions, build
 	}
 
 	return postPull(ctx, opts, ref, result, localCatalog, remoteCatalog)
+}
+
+var errNoMatchingPullVersion = errors.New("no matching version")
+
+func resolvePullFetchReferenceKinds(
+	ctx context.Context,
+	opts *PullOptions,
+	remoteCatalog catalog.Catalog,
+	ref catalog.Reference,
+	probeKinds []catalog.ArtifactKind,
+) (catalog.Reference, error) {
+	if opts.VersionConstraint == "" {
+		if ref.Kind != "" {
+			return resolvePullFetchReference(ctx, opts, remoteCatalog, ref)
+		}
+		if len(probeKinds) == 1 {
+			candidate := ref
+			candidate.Kind = probeKinds[0]
+			return resolvePullFetchReference(ctx, opts, remoteCatalog, candidate)
+		}
+	} else if ref.Kind != "" {
+		probeKinds = []catalog.ArtifactKind{ref.Kind}
+	}
+
+	if opts.VersionConstraint != "" {
+		w := writer.FromContext(ctx)
+		var matches []catalog.ArtifactInfo
+		var matchedKinds []catalog.ArtifactKind
+		var sawAnyVersions bool
+		for _, k := range probeKinds {
+			artifacts, err := remoteCatalog.List(ctx, k, ref.Name)
+			if err != nil {
+				if catalog.IsNotFound(err) {
+					continue
+				}
+				return catalog.Reference{}, err
+			}
+			if len(artifacts) > 0 {
+				sawAnyVersions = true
+			}
+			filtered, filterErr := catversion.FilterArtifacts(artifacts, opts.VersionConstraint, false)
+			if filterErr != nil {
+				return catalog.Reference{}, filterErr
+			}
+			if len(filtered) > 0 {
+				matches = append(matches, filtered[0])
+				matchedKinds = append(matchedKinds, k)
+			}
+		}
+		if len(matches) == 0 {
+			if sawAnyVersions {
+				return catalog.Reference{}, errNoMatchingPullVersion
+			}
+			return catalog.Reference{}, &catalog.ArtifactNotFoundError{Reference: ref, Catalog: remoteCatalog.Name()}
+		}
+		if len(matches) > 1 {
+			return catalog.Reference{}, &catalog.AmbiguousKindError{Reference: ref, Kinds: matchedKinds}
+		}
+		if w != nil {
+			w.Verbosef("Version constraint %q resolved to %s", opts.VersionConstraint, matches[0].Reference.Version.Original())
+		}
+		info, err := remoteCatalog.Resolve(ctx, matches[0].Reference)
+		if err != nil {
+			return catalog.Reference{}, err
+		}
+		return info.Reference, nil
+	}
+
+	info, err := catalog.ResolveCatalogKinds(ctx, remoteCatalog, ref, probeKinds)
+	if err != nil {
+		return catalog.Reference{}, err
+	}
+	return info.Reference, nil
 }
 
 func newPullCopyOptions(lgr *logr.Logger, opts *PullOptions) catalog.CopyOptions {
@@ -266,7 +523,12 @@ func writePullDryRun(w *writer.Writer, opts *PullOptions, ref catalog.Reference,
 	if opts.TargetName != "" {
 		targetName = opts.TargetName
 	}
-	src := fmt.Sprintf("%s/%s/%s/%s", registry, repository, ref.Kind.Plural(), ref.Name)
+	var src string
+	if repository != "" {
+		src = fmt.Sprintf("%s/%s/%s/%s", registry, repository, ref.Kind.Plural(), ref.Name)
+	} else {
+		src = fmt.Sprintf("%s/%s/%s", registry, ref.Kind.Plural(), ref.Name)
+	}
 	w.Infof("Would pull %s@%s from %s to local catalog as %s", ref.Name, ref.VersionOrDigest(), src, targetName)
 }
 
@@ -339,20 +601,58 @@ func pullVerifyDecision(vr *bundler.VerifyResult, strict bool) (warnMsg string, 
 }
 
 func validatePullInternal(opts *PullOptions) error {
+	kinds, ok := catalog.ExpandKindSelector(opts.Kind)
+	if !ok {
+		return &catalog.InvalidReferenceError{
+			Input:   opts.Kind,
+			Message: fmt.Sprintf("invalid kind %q: must be 'solution', 'provider', 'auth-handler', or 'plugin'", opts.Kind),
+		}
+	}
+
 	if err := validateVersionConstraint(opts.Reference, opts.VersionConstraint); err != nil {
 		return err
 	}
 
-	if !looksLikeRemoteReference(opts.Reference) {
-		return fmt.Errorf("%w; use 'catalog pull <kind> <name[@version]>' for short references", ErrRemoteReferenceRequired)
+	if looksLikeRemoteReference(opts.Reference) {
+		if opts.Catalog != "" {
+			return ErrCatalogWithRemoteReference
+		}
+
+		remoteRef, err := catalog.ParseRemoteReference(opts.Reference)
+		if err != nil {
+			return fmt.Errorf("invalid reference: %w", err)
+		}
+
+		parsedRef, err := remoteRef.ToReference()
+		if err != nil {
+			return fmt.Errorf("invalid reference: %w", err)
+		}
+
+		if len(kinds) > 0 && parsedRef.Kind != "" && !containsKind(kinds, parsedRef.Kind) {
+			return &catalog.InvalidReferenceError{
+				Input:   opts.Reference,
+				Message: fmt.Sprintf("--kind %q conflicts with artifact kind %q in remote reference", opts.Kind, parsedRef.Kind),
+			}
+		}
+
+		if err := validateTargetName(parsedRef, opts.TargetName); err != nil {
+			return err
+		}
+		return nil
 	}
 
-	remoteRef, err := catalog.ParseRemoteReference(opts.Reference)
-	if err != nil {
-		return fmt.Errorf("invalid reference: %w", err)
+	if strings.EqualFold(opts.Catalog, catalog.LocalCatalogName) {
+		return &catalog.InvalidReferenceError{
+			Input:   opts.Catalog,
+			Message: "cannot pull from the local catalog; specify a remote catalog or omit --catalog",
+		}
 	}
 
-	parsedRef, err := remoteRef.ToReference()
+	var singleKind catalog.ArtifactKind
+	if len(kinds) == 1 {
+		singleKind = kinds[0]
+	}
+	parsedRef, err := catalog.ParseReference(singleKind, opts.Reference)
 	if err != nil {
 		return fmt.Errorf("invalid reference: %w", err)
 	}

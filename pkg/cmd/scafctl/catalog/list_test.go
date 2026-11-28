@@ -31,10 +31,102 @@ func TestCommandList(t *testing.T) {
 	cmd := CommandList(cliParams, ioStreams, "scafctl/catalog")
 
 	require.NotNil(t, cmd)
-	assert.Equal(t, "list", cmd.Use)
+	assert.Equal(t, "list [name]", cmd.Use)
 	assert.Contains(t, cmd.Aliases, "ls")
 	assert.NotEmpty(t, cmd.Short)
 	assert.NotNil(t, cmd.RunE)
+}
+
+func TestCommandList_PositionalNameAndOriginFlags(t *testing.T) {
+	t.Parallel()
+
+	t.Run("positional name conflicts with --name", func(t *testing.T) {
+		t.Parallel()
+		cliParams := settings.NewCliParams()
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		cmd := CommandList(cliParams, ioStreams, "scafctl/catalog")
+		cmd.SetContext(newCatalogTestCtx(t))
+		cmd.SetArgs([]string{"my-app", "--name", "other-app"})
+
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+		assert.Contains(t, err.Error(), "cannot specify both positional artifact name")
+	})
+
+	t.Run("kind shorthand -k and --origin flag exist on local flags", func(t *testing.T) {
+		t.Parallel()
+		cliParams := settings.NewCliParams()
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		cmd := CommandList(cliParams, ioStreams, "scafctl/catalog")
+
+		k := cmd.Flags().ShorthandLookup("k")
+		require.NotNil(t, k)
+		assert.Equal(t, "kind", k.Name)
+		assert.NotNil(t, cmd.Flags().Lookup("origin"))
+	})
+
+	t.Run("invalid --origin returns InvalidInput", func(t *testing.T) {
+		t.Parallel()
+		cliParams := settings.NewCliParams()
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		cmd := CommandList(cliParams, ioStreams, "scafctl/catalog")
+		cmd.SetContext(newCatalogTestCtx(t))
+		cmd.SetArgs([]string{"--origin", "pulled:"})
+
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+	})
+
+	t.Run("local-only --origin rejects direct remote OCI ref and unconfigured URL", func(t *testing.T) {
+		t.Parallel()
+		cliParams := settings.NewCliParams()
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+
+		cmdRef := CommandList(cliParams, ioStreams, "scafctl/catalog")
+		cmdRef.SetContext(newCatalogTestCtx(t))
+		cmdRef.SetArgs([]string{"ghcr.io/myorg/solutions/app", "--origin", "built"})
+		errRef := cmdRef.Execute()
+		require.Error(t, errRef)
+		assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(errRef))
+
+		cmdURL := CommandList(cliParams, ioStreams, "scafctl/catalog")
+		cmdURL.SetContext(newCatalogTestCtx(t))
+		cmdURL.SetArgs([]string{"app", "-c", "oci://registry.example.com/org", "--origin", "built"})
+		errURL := cmdURL.Execute()
+		require.Error(t, errURL)
+		assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(errURL))
+
+		cfg := &appconfig.Config{
+			Catalogs: []appconfig.CatalogConfig{
+				{Name: "team", Type: appconfig.CatalogTypeOCI, URL: "oci://registry.example.com/team"},
+			},
+		}
+		cmdConfigured := CommandList(cliParams, ioStreams, "scafctl/catalog")
+		cmdConfigured.SetContext(appconfig.WithConfig(newCatalogTestCtx(t), cfg))
+		cmdConfigured.SetArgs([]string{"-c", "team", "--origin", "built"})
+		errConfigured := cmdConfigured.Execute()
+		require.Error(t, errConfigured)
+		assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(errConfigured))
+	})
+
+	t.Run("resolveOriginFilter resolves configured catalog name to canonical target", func(t *testing.T) {
+		t.Parallel()
+		cfg := &appconfig.Config{
+			Catalogs: []appconfig.CatalogConfig{
+				{Name: "team", Type: appconfig.CatalogTypeOCI, URL: "oci://registry.example.com/team"},
+			},
+		}
+		ctx := appconfig.WithConfig(context.Background(), cfg)
+		f, err := resolveOriginFilter(ctx, "pulled:team")
+		require.NoError(t, err)
+		assert.Equal(t, "registry.example.com/team", f.CanonicalTarget)
+		assert.True(t, f.Matches(catalogpkg.ArtifactInfo{
+			Catalog:   catalogpkg.LocalCatalogName,
+			Reference: catalogpkg.Reference{Remote: "registry.example.com/team"},
+		}))
+	})
 }
 
 func TestCommandList_Flags(t *testing.T) {
@@ -196,7 +288,7 @@ func TestArtifactListSchema_ValidJSON(t *testing.T) {
 	require.True(t, ok, "items must have properties")
 
 	// Verify all ArtifactListItem fields are in the schema
-	expectedFields := []string{"name", "tag", "kind", "catalog", "version", "digest", "createdAt"}
+	expectedFields := []string{"name", "tag", "kind", "catalog", "origin", "version", "digest", "createdAt"}
 	for _, field := range expectedFields {
 		_, exists := props[field]
 		assert.True(t, exists, "schema missing field %q", field)
@@ -604,7 +696,9 @@ func TestCommandList_EmbedderBinaryName(t *testing.T) {
 	cmd := CommandList(cliParams, ioStreams, "mycli/catalog")
 
 	require.NotNil(t, cmd)
-	assert.Equal(t, "list", cmd.Use)
+	assert.Equal(t, "list [name]", cmd.Use)
+	assert.Contains(t, cmd.Long, "mycli catalog list")
+	assert.NotContains(t, cmd.Long, "scafctl catalog list")
 	assert.NotNil(t, cmd.RunE)
 }
 

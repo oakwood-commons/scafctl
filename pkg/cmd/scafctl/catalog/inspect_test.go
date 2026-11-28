@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,6 +58,7 @@ func TestCommandInspect_Flags(t *testing.T) {
 	}{
 		{"kind", ""},
 		{"catalog", ""},
+		{"local", "false"},
 		{"version", ""},
 		{"pre-release", "false"},
 		{"referrers", "false"},
@@ -333,8 +335,23 @@ func TestCommandInspect_ValidationErrors(t *testing.T) {
 	}{
 		{
 			name:     "invalid kind",
-			args:     []string{"exec", "--kind", "plugin"},
+			args:     []string{"exec", "--kind", "bogus-kind"},
 			wantText: "invalid kind",
+		},
+		{
+			name:     "local conflicts with catalog",
+			args:     []string{"exec", "--local", "--catalog", "official"},
+			wantText: "cannot use --local with --catalog",
+		},
+		{
+			name:     "local conflicts with full OCI reference",
+			args:     []string{"ghcr.io/myorg/solutions/my-solution@1.0.0", "--local"},
+			wantText: "cannot use --local with a full remote reference",
+		},
+		{
+			name:     "local conflicts with referrers",
+			args:     []string{"my-solution@1.0.0", "--local", "--referrers"},
+			wantText: "--referrers cannot be used with the local catalog",
 		},
 		{
 			name:     "pre-release with referrers",
@@ -465,11 +482,124 @@ func TestCommandInspect_LocalKindAndPreRelease(t *testing.T) {
 	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
 	assert.Contains(t, errOutVer, `artifact "shared" matches multiple kinds (solution, provider); specify --kind`)
 
-	// Specifying --kind disambiguates cleanly.
+	// Specifying --kind disambiguates cleanly, including the "plugin" selector.
 	gotDisambig, _, err := execInspect("shared", "--kind", "provider")
 	require.NoError(t, err)
 	assert.Equal(t, "provider", gotDisambig["kind"])
 	assert.Equal(t, "1.2.0", gotDisambig["version"])
+
+	gotPluginSelector, _, err := execInspect("shared", "-k", "plugin")
+	require.NoError(t, err)
+	assert.Equal(t, "provider", gotPluginSelector["kind"])
+	assert.Equal(t, "1.2.0", gotPluginSelector["version"])
+}
+
+func TestCommandInspect_DefaultCatalogChainAndOfflineGuard(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dataDir)
+
+	manifestDoc := `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},"layers":[{"mediaType":"application/octet-stream","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2}]}`
+	manifestDigest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(manifestDoc)))
+
+	var remoteHits atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		remoteHits.Add(1)
+		switch r.URL.Path {
+		case "/v2", "/v2/":
+			w.WriteHeader(http.StatusOK)
+		case "/v2/org/providers/remote-only/tags/list":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"name":"org/providers/remote-only","tags":["1.3.0"]}`))
+		case "/v2/org/providers/remote-only/manifests/1.3.0", "/v2/org/providers/remote-only/manifests/" + manifestDigest:
+			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+			w.Header().Set("Docker-Content-Digest", manifestDigest)
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(manifestDoc)))
+			_, _ = w.Write([]byte(manifestDoc))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	localCat, err := catalog.NewLocalCatalog(logr.Discard())
+	require.NoError(t, err)
+	_, err = localCat.Store(context.Background(), catalog.Reference{
+		Kind:    catalog.ArtifactKindSolution,
+		Name:    "local-first",
+		Version: semver.MustParse("1.0.0"),
+	}, []byte("name: local-first"), nil, nil, false)
+	require.NoError(t, err)
+
+	host := strings.TrimPrefix(srv.URL, "https://")
+	cfg := &appconfig.Config{
+		Settings: appconfig.Settings{DefaultCatalog: "dead-default"},
+		Catalogs: []appconfig.CatalogConfig{
+			{
+				Name:     "dead-default",
+				Type:     appconfig.CatalogTypeOCI,
+				URL:      "oci://127.0.0.1:1/unreachable",
+				Insecure: true,
+			},
+			{
+				Name:     appconfig.CatalogNameOfficial,
+				Type:     appconfig.CatalogTypeOCI,
+				URL:      "oci://" + host + "/org",
+				Insecure: true,
+			},
+		},
+	}
+
+	runCmd := func(args ...string) (string, string, error) {
+		t.Helper()
+		var outBuf, errBuf bytes.Buffer
+		cliParams := settings.NewCliParams()
+		ioStreams := terminal.NewIOStreams(nil, &outBuf, &errBuf, false)
+		w := writer.New(ioStreams, cliParams)
+		lgr := logr.Discard()
+		ctx := appconfig.WithConfig(logger.WithLogger(writer.WithWriter(context.Background(), w), &lgr), cfg)
+
+		cmd := CommandInspect(cliParams, ioStreams, "scafctl/catalog")
+		cmd.SetContext(ctx)
+		cmd.SetArgs(args)
+		execErr := cmd.Execute()
+		return outBuf.String(), errBuf.String(), execErr
+	}
+
+	// 1. Local hit performs zero network requests even with remotes configured.
+	remoteHits.Store(0)
+	outLocal, _, err := runCmd("local-first", "-o", "json")
+	require.NoError(t, err)
+	assert.Equal(t, int32(0), remoteHits.Load(), "local hit must incur zero network I/O")
+	assert.Contains(t, outLocal, `"catalog": "local"`)
+	assert.Contains(t, outLocal, `"origin": "built"`)
+
+	// 2. Remote artifact resolves across DefaultListCatalogs (skipping unreachable default -> official).
+	outRemote, _, err := runCmd("remote-only", "-o", "json")
+	require.NoError(t, err)
+	assert.Contains(t, outRemote, `"name": "remote-only"`)
+	assert.Contains(t, outRemote, `"kind": "provider"`)
+	assert.Contains(t, outRemote, `"catalog": "official"`)
+
+	// 3. --local restricts lookup to local catalog only (remote-only returns FileNotFound with zero network I/O).
+	remoteHits.Store(0)
+	_, errLocalOnly, err := runCmd("remote-only", "--local")
+	require.Error(t, err)
+	assert.Equal(t, int32(0), remoteHits.Load(), "--local must not contact remote catalogs")
+	assert.Equal(t, exitcode.FileNotFound, exitcode.GetCode(err))
+	assert.Contains(t, errLocalOnly, "not found")
+
+	// 4. Offline guard: when all fallback remotes are unreachable and -c was NOT passed,
+	// inspect returns FileNotFound ("not found") instead of CatalogError.
+	srv.Close()
+	_, errOffline, err := runCmd("nonexistent-offline")
+	require.Error(t, err)
+	assert.Equal(t, exitcode.FileNotFound, exitcode.GetCode(err))
+	assert.Contains(t, errOffline, "not found")
+
+	// 5. Explicit -c fails strictly when that catalog is unreachable.
+	_, _, errExplicit := runCmd("nonexistent-offline", "-c", "dead-default")
+	require.Error(t, errExplicit)
+	assert.Equal(t, exitcode.CatalogError, exitcode.GetCode(errExplicit))
 }
 
 func TestCommandInspect_RemoteCatalogAndFullOCIRef(t *testing.T) {

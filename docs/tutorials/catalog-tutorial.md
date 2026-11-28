@@ -223,20 +223,38 @@ Expected output:
   catalog: local
 ```
 
-### Step 2: Filter by Name
+### Step 2: Filter by Name or Origin
 
 ```shell
-scafctl catalog list --name greeting -o yaml
+# Positional artifact name (equivalent to --name greeting)
+scafctl catalog list greeting -o yaml
+
+# Filter by provenance in the local catalog (built, pulled, auto-cached)
+scafctl catalog list --origin built -o yaml
 ```
 
-This shows only artifacts with the name `greeting`.
+This shows only artifacts matching `greeting` or the selected local provenance (`built`/`local`, `pulled[:<catalog>]`, `auto-cached[:<catalog>]`, or `remote`).
+
+### Searching Across Catalogs
+
+Use `scafctl catalog search` (or `scafctl catalog find`) to search across solutions, providers, and auth handlers in the local catalog and configured remote catalogs:
+
+```shell
+# Search across all artifact kinds
+scafctl catalog search github
+
+# Search only plugins (providers + auth handlers) interactively
+scafctl catalog search github -k plugin -i
+
+# Emit structured JSON or show all matching versions
+scafctl catalog search deploy --all -o json
+```
 
 ### Filtering by kind
 
-Use `--kind` to restrict the listing to a single artifact kind (`solution`,
-`provider`, or `auth-handler`). The special selector `--kind plugin` is a
-convenience alias that lists **both** plugin kinds -- providers and auth
-handlers -- so you do not have to run the command twice:
+Use `--kind` (`-k`) across `list`, `search`, `inspect`, `tags`, `pull`, `push`, `delete`, `save`, `prune`, and `attach` to target a single artifact kind (`solution`, `provider`, or `auth-handler`). The special selector `--kind plugin` is a
+convenience alias that matches **both** plugin kinds -- providers and auth
+handlers -- so you do not have to run discovery commands twice:
 
 ```shell
 # List every plugin (providers + auth handlers) in the catalog
@@ -293,7 +311,7 @@ annotations:
     org.opencontainers.image.version: 1.0.1
 ```
 
-Without a version, `inspect` shows the highest version. Pin a version with `greeting@1.0.0`.
+Without a version, `inspect` shows the highest version across the ordered catalog chain (`local` -> default remote -> `official` fallback, matching `catalog list`). Pin a version with `greeting@1.0.0`, or pass `--local` to restrict lookup to the local catalog only.
 
 ### Step 4: Use a CEL Expression to Extract Fields
 
@@ -467,16 +485,16 @@ scafctl package solution -f greeting-v2.yaml --version 2.0.0 --force
 ### Step 1: Delete a Specific Version
 
 ```shell
-scafctl catalog delete solution greeting@1.0.1
+scafctl catalog delete greeting@1.0.1
 ```
 
 Expected output:
 
 ```
- ✅ Deleted greeting@1.0.1
+Deleted greeting@1.0.1 from local catalog
 ```
 
-You must specify both the name and version. The `--kind solution` flag tells scafctl which artifact kind to delete.
+You must specify both the name and version. Short references without `--catalog` always delete from the local catalog only; pass `--kind` (`-k`) or use `scafctl catalog delete <kind> <name@version>` when multiple artifact kinds share the same name.
 
 ### Step 2: Verify It's Gone
 
@@ -832,9 +850,13 @@ This pushes the same artifact under a different name in the remote registry. The
 
 ### Step 4: Pull from a Remote Registry
 
-On a different machine (or after deleting the local copy):
+On a different machine (or after deleting the local copy), pull using either a short reference (resolved across `--catalog` or your default/official catalog chain) or a full OCI reference:
 
 ```shell
+# Pull by short name (auto-detects kind when unique)
+scafctl catalog pull greeting@1.0.0 --catalog ghcr.io/myorg/scafctl
+
+# Or pull using a full OCI reference
 scafctl catalog pull ghcr.io/myorg/scafctl/solutions/greeting@1.0.0
 ```
 

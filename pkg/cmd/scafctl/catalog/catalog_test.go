@@ -217,14 +217,19 @@ func TestCommandCatalog_HasSubcommands(t *testing.T) {
 	t.Parallel()
 
 	cliParams := settings.NewCliParams()
+	cliParams.BinaryName = "mycli"
 	ioStreams, _, _ := terminal.NewTestIOStreams()
-	cmd := CommandCatalog(cliParams, ioStreams, "scafctl/catalog")
+	cmd := CommandCatalog(cliParams, ioStreams, "mycli/catalog")
 
 	require.NotNil(t, cmd)
 	assert.Equal(t, "catalog", cmd.Use)
+	assert.Contains(t, cmd.Short, "local and remote")
+	assert.Contains(t, cmd.Long, "'mycli run'")
+	assert.Contains(t, cmd.Long, "~/.local/share/mycli/catalog/")
+	assert.NotContains(t, cmd.Long, "scafctl")
 
 	// Verify expected subcommands exist
-	expectedSubs := []string{"list", "pull", "push", "delete", "login", "logout", "remote", "inspect", "tags", "attach"}
+	expectedSubs := []string{"list", "search", "pull", "push", "delete", "login", "logout", "remote", "inspect", "tags", "attach"}
 	for _, name := range expectedSubs {
 		found := false
 		for _, sub := range cmd.Commands() {
@@ -824,6 +829,28 @@ func TestResolveDiscoveryStrategy(t *testing.T) {
 	assert.Equal(t, appconfig.DiscoveryStrategy(""), resolveDiscoveryStrategy(ctx, "unknown"))
 	assert.Equal(t, appconfig.DiscoveryStrategy(""), resolveDiscoveryStrategy(ctx, ""))
 	assert.Equal(t, appconfig.DiscoveryStrategy(""), resolveDiscoveryStrategy(context.Background(), "official"))
+}
+
+func TestResolveCatalogInsecure(t *testing.T) {
+	t.Parallel()
+
+	cfg := &appconfig.Config{
+		Catalogs: []appconfig.CatalogConfig{
+			{Name: "dev", Type: appconfig.CatalogTypeOCI, URL: "oci://127.0.0.1:5000/org", Insecure: true},
+			{Name: "prod-same-host", Type: appconfig.CatalogTypeOCI, URL: "oci://127.0.0.1:5000/secure", Insecure: false},
+			{Name: "dev-only-host", Type: appconfig.CatalogTypeOCI, URL: "oci://127.0.0.1:5001/org", Insecure: true},
+			{Name: "prod", Type: appconfig.CatalogTypeOCI, URL: "oci://ghcr.io/org", Insecure: false},
+		},
+	}
+	ctx := appconfig.WithConfig(context.Background(), cfg)
+
+	assert.True(t, resolveCatalogInsecure(ctx, "", "", true))
+	assert.True(t, resolveCatalogInsecure(ctx, "", "dev", false))
+	assert.False(t, resolveCatalogInsecure(ctx, "127.0.0.1:5000", "prod-same-host", false), "explicitly selected secure catalog must not inherit insecure from sibling on same host")
+	assert.False(t, resolveCatalogInsecure(ctx, "127.0.0.1:5000", "", false), "mixed secure/insecure host must fail safe to TLS verification when catalog name is absent")
+	assert.True(t, resolveCatalogInsecure(ctx, "127.0.0.1:5001", "", false))
+	assert.False(t, resolveCatalogInsecure(ctx, "ghcr.io", "prod", false))
+	assert.False(t, resolveCatalogInsecure(context.Background(), "127.0.0.1:5000", "dev", false))
 }
 
 func TestDeduplicateArtifacts(t *testing.T) {

@@ -102,6 +102,7 @@ func CommandIndex(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 
 // commandIndexPush creates the index push subcommand.
 func commandIndexPush(cliParams *settings.Run, ioStreams *terminal.IOStreams) *cobra.Command {
+	bin := cliBinaryName(cliParams)
 	opts := &IndexPushOptions{
 		CliParams: cliParams,
 		IOStreams: ioStreams,
@@ -131,7 +132,7 @@ func commandIndexPush(cliParams *settings.Run, ioStreams *terminal.IOStreams) *c
 
 			  # Preview in JSON format
 			  %[1]s catalog index push --dry-run -o json
-		`, cliParams.BinaryName),
+		`, bin),
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -155,6 +156,7 @@ func commandIndexPush(cliParams *settings.Run, ioStreams *terminal.IOStreams) *c
 
 // commandIndexShow creates the index show subcommand.
 func commandIndexShow(cliParams *settings.Run, ioStreams *terminal.IOStreams) *cobra.Command {
+	bin := cliBinaryName(cliParams)
 	opts := &IndexShowOptions{
 		CliParams: cliParams,
 		IOStreams: ioStreams,
@@ -182,7 +184,7 @@ func commandIndexShow(cliParams *settings.Run, ioStreams *terminal.IOStreams) *c
 
 			  # Show in JSON format
 			  %[1]s catalog index show -o json
-		`, cliParams.BinaryName),
+		`, bin),
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -198,7 +200,7 @@ func commandIndexShow(cliParams *settings.Run, ioStreams *terminal.IOStreams) *c
 
 	cmd.Flags().StringVarP(&opts.Catalog, "catalog", "c", "", catalogFlagUsage)
 	cmd.Flags().BoolVar(&opts.Insecure, "insecure", false, "Allow insecure HTTP connections")
-	cmd.Flags().StringVarP(&opts.Kind, "kind", "k", "", "Filter by artifact kind (solution, provider, auth-handler)")
+	cmd.Flags().StringVarP(&opts.Kind, "kind", "k", "", "Filter by artifact kind (solution, provider, auth-handler, or 'plugin')")
 	cmd.Flags().StringVarP(&opts.Search, "search", "s", "", "Free-text search filter (matches name, display name, description, category)")
 	flags.AddKvxOutputFlagsToStruct(cmd, &opts.KvxOutputFlags)
 
@@ -280,6 +282,10 @@ func runIndexPush(ctx context.Context, opts *IndexPushOptions, outputOpts *kvx.O
 func runIndexShow(ctx context.Context, opts *IndexShowOptions, outputOpts *kvx.OutputOptions) error {
 	w := writer.FromContext(ctx)
 
+	if _, err := parseKindSelectorFlag(ctx, opts.Kind); err != nil {
+		return err
+	}
+
 	remoteCatalog, err := createIndexRemoteCatalog(ctx, opts.Catalog, opts.Insecure)
 	if err != nil {
 		w.Errorf("%v", err)
@@ -353,18 +359,28 @@ func createIndexRemoteCatalog(ctx context.Context, catalogFlag string, insecure 
 	})
 }
 
-// filterIndexArtifacts filters artifacts by kind and free-text search.
+// filterIndexArtifacts filters artifacts by kind selector (including "plugin") and free-text search.
 func filterIndexArtifacts(artifacts []catalog.DiscoveredArtifact, kind, search string) []catalog.DiscoveredArtifact {
 	if kind == "" && search == "" {
 		return artifacts
 	}
 
-	kindLower := strings.ToLower(kind)
+	kinds, ok := catalog.ExpandKindSelector(strings.ToLower(strings.TrimSpace(kind)))
+	if !ok {
+		return nil
+	}
+	var allowedKinds map[catalog.ArtifactKind]bool
+	if len(kinds) > 0 {
+		allowedKinds = make(map[catalog.ArtifactKind]bool, len(kinds))
+		for _, k := range kinds {
+			allowedKinds[k] = true
+		}
+	}
 	searchLower := strings.ToLower(search)
 
 	filtered := make([]catalog.DiscoveredArtifact, 0, len(artifacts))
 	for _, a := range artifacts {
-		if kindLower != "" && strings.ToLower(string(a.Kind)) != kindLower {
+		if allowedKinds != nil && !allowedKinds[a.Kind] {
 			continue
 		}
 		if searchLower != "" && !matchesSearch(a, searchLower) {

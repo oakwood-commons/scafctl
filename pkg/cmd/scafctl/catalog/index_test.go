@@ -373,6 +373,11 @@ func TestFilterIndexArtifacts(t *testing.T) {
 			wantNames: []string{"env"},
 		},
 		{
+			name:      "plugin selector matches provider and auth-handler",
+			kind:      "plugin",
+			wantCount: 3,
+		},
+		{
 			name:      "no match",
 			search:    "nonexistent",
 			wantCount: 0,
@@ -394,6 +399,13 @@ func TestFilterIndexArtifacts(t *testing.T) {
 			}
 		})
 	}
+
+	ioStreams, _, _ := terminal.NewTestIOStreams()
+	cmd := CommandIndex(settings.NewCliParams(), ioStreams, "scafctl/catalog")
+	cmd.SetContext(newCatalogTestCtx(t))
+	cmd.SetArgs([]string{"show", "-k", "bogus-kind"})
+	err := cmd.Execute()
+	require.Error(t, err)
 }
 
 func TestMatchesSearch(t *testing.T) {
