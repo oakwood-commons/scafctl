@@ -24,7 +24,6 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
-	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/messageprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/parameterprovider"
@@ -2060,10 +2059,6 @@ func TestBundledCatalogSolution_InvokingCwdAcrossRunCommands(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	xdg.Reload()
 	t.Cleanup(xdg.Reload)
-
-	origApp := paths.AppName()
-	paths.SetAppName("mycli")
-	t.Cleanup(func() { paths.SetAppName(origApp) })
 
 	origWd, err := os.Getwd()
 	require.NoError(t, err)
