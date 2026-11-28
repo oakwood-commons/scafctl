@@ -8192,19 +8192,19 @@ func TestIntegration_InspectSolution_FromCatalog_ByName(t *testing.T) {
 	_, _, exitCode := runScafctlWithEnv(t, env, "build", "solution", "-f", "examples/resolver-demo.yaml", "--version", "1.0.0")
 	require.Equal(t, 0, exitCode)
 
-	// Inspect the solution from catalog by name
-	stdout, _, exitCode := runScafctlWithEnv(t, env, "inspect", "solution", "resolver-demo")
+	// Inspect the solution from catalog by name via get solution
+	stdout, _, exitCode := runScafctlWithEnv(t, env, "get", "solution", "resolver-demo")
 	assert.Equal(t, 0, exitCode)
 	// Should have solution metadata
 	assert.Contains(t, stdout, "resolver-demo")
 }
 
-// Regression: inspecting a solution when none can be found must print a clear
-// error, not exit silently (the coded ExitError was previously swallowed).
+// Regression: inspecting a local directory when no solution can be found must
+// print a clear error, not exit silently (the coded ExitError was swallowed).
 func TestIntegration_InspectSolution_NoSolution_PrintsError(t *testing.T) {
 	t.Parallel()
 	tmpDir := t.TempDir()
-	_, stderr, exitCode := runScafctlInDir(t, tmpDir, "inspect", "solution")
+	_, stderr, exitCode := runScafctlInDir(t, tmpDir, "get", "solution", ".")
 	assert.NotEqual(t, 0, exitCode, "should fail when no solution is found")
 	assert.Contains(t, stderr, "no solution", "must surface a clear error message")
 }
@@ -8299,9 +8299,9 @@ func TestIntegration_GetSolution_FromCatalog_ByName(t *testing.T) {
 	// Get the solution from catalog by name (positional arg for catalog refs)
 	stdout, _, exitCode := runScafctlWithEnv(t, env, "get", "solution", "resolver-demo", "-o", "yaml")
 	assert.Equal(t, 0, exitCode)
-	// Should have solution YAML
+	// Should have inspected solution YAML structure
 	assert.Contains(t, stdout, "resolver-demo")
-	assert.Contains(t, stdout, "apiVersion")
+	assert.Contains(t, stdout, "hasResolvers:")
 }
 
 // =============================================================================
@@ -15050,7 +15050,7 @@ func TestIntegration_OldExtractSnapshotPaths_HardRemoved(t *testing.T) {
 func TestIntegration_BareGroups_ShowHelpExitZero(t *testing.T) {
 	t.Parallel()
 
-	cases := []string{"extract", "catalog", "config", "auth", "secrets", "cache", "render"}
+	cases := []string{"extract", "catalog", "config", "auth", "secrets", "cache"}
 
 	for _, group := range cases {
 		t.Run(group, func(t *testing.T) {
@@ -15085,13 +15085,11 @@ func TestIntegration_UnknownSubcommand_ErrorsNonZero(t *testing.T) {
 		{"new", "bogus-xyz"},
 		{"eval", "bogus-xyz"},
 		{"vendor", "bogus-xyz"},
-		{"inspect", "bogus-xyz"},
 		{"package", "bogus-xyz"},
 		{"credential-helper", "bogus-xyz"},
 		{"git-credential", "bogus-xyz"},
 		{"diff", "bogus-xyz"},
 		{"extract", "bogus-xyz"},
-		{"render", "bogus-xyz"},
 		// Nested groups.
 		{"auth", "alias", "bogus-xyz"},
 		{"auth", "oauth2", "bogus-xyz"},
@@ -15114,9 +15112,9 @@ func TestIntegration_UnknownSubcommand_ErrorsNonZero(t *testing.T) {
 // Positional Path Rejection Tests — Uniform -f/--file Input
 // ============================================================================
 
-func TestIntegration_InspectSolution_PositionalPathRejected(t *testing.T) {
+func TestIntegration_Render_PositionalPathRejected(t *testing.T) {
 	t.Parallel()
-	_, stderr, exitCode := runScafctl(t, "inspect", "solution", "./my-solution.yaml")
+	_, stderr, exitCode := runScafctl(t, "render", "./my-solution.yaml")
 	assert.NotEqual(t, 0, exitCode)
 	assert.Contains(t, stderr, "local file paths must use -f/--file flag")
 }
@@ -16247,7 +16245,7 @@ func TestIntegration_GetCommands_LeafOnly(t *testing.T) {
 func TestIntegration_InspectSolution_JSON(t *testing.T) {
 	t.Parallel()
 	stdout, _, exitCode := runScafctl(t,
-		"inspect", "solution",
+		"get", "solution",
 		"-f", "examples/resolver-demo.yaml",
 		"-o", "json",
 	)
@@ -16261,7 +16259,7 @@ func TestIntegration_InspectSolution_JSON(t *testing.T) {
 func TestIntegration_InspectSolution_YAML(t *testing.T) {
 	t.Parallel()
 	stdout, _, exitCode := runScafctl(t,
-		"inspect", "solution",
+		"get", "solution",
 		"-f", "examples/resolver-demo.yaml",
 		"-o", "yaml",
 	)
@@ -16273,7 +16271,7 @@ func TestIntegration_InspectSolution_YAML(t *testing.T) {
 
 func TestIntegration_InspectSolution_InvalidFile(t *testing.T) {
 	t.Parallel()
-	_, _, exitCode := runScafctl(t, "inspect", "solution", "-f", "/nonexistent.yaml")
+	_, _, exitCode := runScafctl(t, "get", "solution", "-f", "/nonexistent.yaml")
 
 	assert.NotEqual(t, 0, exitCode)
 }
@@ -16281,7 +16279,8 @@ func TestIntegration_InspectSolution_InvalidFile(t *testing.T) {
 func TestIntegration_InspectSolution_Alias(t *testing.T) {
 	t.Parallel()
 	stdout, _, exitCode := runScafctl(t,
-		"inspect", "sol",
+		"get", "sol",
+		"--usage",
 		"-f", "examples/resolver-demo.yaml",
 		"-o", "json",
 	)

@@ -242,8 +242,8 @@ Linting is advisory, not blocking. Output supports table, JSON, YAML, and quiet 
 
 - Resolver DAG visualization ✅ (`--graph` with ASCII, DOT, Mermaid, JSON)
 - Action DAG visualization ✅ (`--action-graph` with ASCII, DOT, Mermaid, JSON)
-- Rendered action graph inspection ✅ (`scafctl render solution`)
-- Dependency summaries ✅ (`scafctl inspect solution`)
+- Rendered action graph inspection ✅ (`scafctl render` / `scafctl render solution`)
+- Dependency summaries ✅ (`scafctl get solution`)
 
 Visualization operates on rendered graphs, not runtime execution.
 

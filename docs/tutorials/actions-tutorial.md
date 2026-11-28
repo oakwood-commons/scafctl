@@ -617,7 +617,7 @@ With the alias `config`, you can write `config.results.region` instead of `__act
 - Cannot start with `__` (reserved prefix)
 - Cannot conflict with action names or reserved names (`true`, `false`, `null`, etc.)
 - Must be unique across all actions in the workflow
-- Aliases can also be passed as target names to `scafctl run action <alias>` and appear alongside action names in `scafctl run action --list` and `scafctl inspect solution --usage`.
+- Aliases can also be passed as target names to `scafctl run action <alias>` and appear alongside action names in `scafctl run action --list` and `scafctl get solution --usage`.
 
 ### Opt-In Actions (`explicit: true`) and Listing Actions (`--list`)
 
@@ -1228,13 +1228,13 @@ Generate an executor-ready artifact:
 
 ```shell
 # Render to JSON (default)
-scafctl render solution -f hello-world.yaml
+scafctl render -f hello-world.yaml
 
 # Render to YAML
-scafctl render solution -f hello-world.yaml -o yaml
+scafctl render -f hello-world.yaml -o yaml
 
 # Write to file
-scafctl render solution -f hello-world.yaml -o json > graph.json
+scafctl render -f hello-world.yaml -o json > graph.json
 ```
 
 ### Working Directory Override

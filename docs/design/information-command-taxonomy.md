@@ -7,9 +7,9 @@ weight: 10
 
 ## Status
 
-Accepted and implemented. The cleanup (retire `explain solution`, delete dead
-`explain provider`, remove empty `get authhandler/`, relocate `get resolver
-refs` -> `eval refs`) and the `inspect solution --usage` view landed together.
+Accepted and implemented; subsequently refined by `docs/design/cli-command-grammar.md`
+(Rule 3), which folded top-level `inspect` into `get solution` (`get solution .`,
+`get solution -f <file>`, `get solution --usage`).
 
 ## Problem Statement
 

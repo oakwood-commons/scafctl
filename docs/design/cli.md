@@ -13,7 +13,7 @@ The general pattern for core domain operations is:
 scafctl <verb> <kind> [name[@version]] [key=value...] [flags]
 ~~~
 
-- `<verb>` describes what you want to do (`run`, `render`, `inspect`, `get`, `explain`, `package`, `diff`, `validate`, `new`)
+- `<verb>` describes what you want to do (`run`, `render`, `get`, `explain`, `package`, `diff`, `validate`, `new`)
 - `<kind>` identifies the resource type (`solution`, `action`, `resolver`, `provider`, `bundle`, `snapshot`, `schema`)
 - `<name>` identifies a catalog, OCI registry, or URL artifact
 - `@version` is optional for exact semver (`@1.0.0`) or digest (`@sha256:...`) pins; use `--version` (`--version "^1.2"`, `--version ">=1.0 <2.0"`) for semver range constraints
@@ -28,10 +28,9 @@ scafctl <verb> <kind> [name[@version]] [key=value...] [flags]
 | `run action` | Implemented | Executes named workflow actions (`-s/--solution` for catalog/remote/URL, `-f/--file` for local files, `-l/--list` to list actions) |
 | `run resolver` | Implemented | Resolver-only execution for debugging and inspection (`-s/--solution` for catalog/remote/URL, `-a/--action` scope, `--show-execution`, `--graph`, `--snapshot`) |
 | `run provider` | Implemented | Executes a single provider directly for isolated testing and debugging |
-| `render solution` | Implemented | Renders executor-ready action graphs, `--action-graph`, `--effective` post-compose YAML, or `--snapshot --snapshot-file` |
-| `get solution/provider/examples/snapshot/cel/template/commands` | Implemented | Lists resources or shows a single resource (`get examples` lists and prints embedded examples) |
+| `render` / `render solution` | Implemented | Renders executor-ready action graphs (`render` without subcommand runs `render solution` directly), `--action-graph`, `--effective` post-compose YAML, or `--snapshot --snapshot-file` |
+| `get solution/provider/examples/snapshot/cel/template/commands` | Implemented | Lists resources or inspects an instance in detail (`get solution .`, `get solution --usage`, `get examples`) |
 | `explain <kind>` | Implemented | Schema documentation for resource kinds (`solution`, `provider`, `action`, `resolver`, `workflow`, `spec`, `valueref`, `tokenref`, etc.) |
-| `inspect solution [--usage]` | Implemented | Instance structure; `--usage` renders the consumer-facing synopsis, parameters, and runnable action commands |
 | `diff solution/bundle/snapshot` | Implemented | Structural comparison of solutions, bundled solution versions, or execution snapshots |
 | `package solution/plugin` | Implemented | Packages solutions or multi-platform plugins into the local OCI catalog (`build` alias retained) |
 | `extract bundle` | Implemented | Lists or extracts files from a bundled solution artifact (`--list-only`, `--output-dir`, `--resolver`, `--action`) |
@@ -129,7 +128,7 @@ scafctl run resolver db config -s my-app@1.0.0
 
 ### Resource Subcommand Aliases
 
-Every `solution` subcommand (`run`, `render`, `inspect`, `validate`, `lint`, `get`, `package`, `diff`, `new`, `catalog push/pull/delete`) supports the aliases `sol`, `s`, and `solutions`. Top-level `plugins` also aliases `plugin` (matching `secrets` / `secret`).
+Every `solution` subcommand (`run`, `render`, `validate`, `lint`, `get`, `package`, `diff`, `new`, `catalog push/pull/delete`) supports the aliases `sol`, `s`, and `solutions` (`get solution` also aliases `sols`). Top-level `plugins` also aliases `plugin` (matching `secrets` / `secret`).
 
 ---
 
@@ -177,15 +176,19 @@ scafctl run action deploy -s my-app@1.2.0 env=prod
 
 ## Getting Resources (`get`)
 
-Show metadata of a catalog solution or list available resources:
+Inspect the structure or consumer usage of a specific solution, or list available resources:
 
 ~~~bash
 # Get latest or specific version from catalog
 scafctl get solution example
 scafctl get solution example@1.0.0
 
-# Inspect auto-discovered local solution summary
+# Inspect auto-discovered local solution in the current directory
+scafctl get solution .
 scafctl get solution --local
+
+# Show consumer-facing usage view (parameters, defaults, and action commands)
+scafctl get solution . --usage
 ~~~
 
 ### Listing Resources
@@ -215,31 +218,34 @@ The `get providers` output includes a `source` column indicating whether each pr
 
 ---
 
-## Rendering a Solution (`render solution`)
+## Rendering a Solution (`render` / `render solution`)
 
-`render solution` executes resolvers and builds an executor-ready action graph without performing action side effects.
+`render` (and its explicit subcommand `render solution`) executes resolvers and builds an executor-ready action graph without performing action side effects.
 
 ~~~bash
+# Auto-discover in the current directory
+scafctl render
+
 # From catalog (by name or version)
-scafctl render solution example
-scafctl render solution example@1.0.0
+scafctl render example
+scafctl render example@1.0.0
 
 # From local file or stdin
-scafctl render solution -f mysolution.yaml
-cat solution1.yaml | scafctl render solution -f -
+scafctl render -f mysolution.yaml
+cat solution1.yaml | scafctl render -f -
 
 # Write rendered output to a file instead of stdout
-scafctl render solution -f mysolution.yaml -o yaml --output-file rendered.yaml
+scafctl render -f mysolution.yaml -o yaml --output-file rendered.yaml
 
 # Visualize action dependency graph (ascii, dot, mermaid, json)
-scafctl render solution -f mysolution.yaml --action-graph --graph-format mermaid
+scafctl render -f mysolution.yaml --action-graph --graph-format mermaid
 
 # Emit the effective (post-compose) solution YAML without running resolvers
-scafctl render solution -f mysolution.yaml --effective -o yaml
+scafctl render -f mysolution.yaml --effective -o yaml
 ~~~
 
 > [!NOTE]
-> The `-f`/`--file` flag is used consistently across `run`, `render`, `inspect`, `validate`, `lint`, `test`, `package`, and `diff` to indicate a local file path rather than a catalog lookup.
+> The `-f`/`--file` flag is used consistently across `run`, `render`, `get`, `validate`, `lint`, `test`, `package`, and `diff` to indicate a local file path rather than a catalog lookup.
 
 ---
 
@@ -564,21 +570,23 @@ scafctl catalog list -c production
 
 ## Inspecting and Explaining Resources
 
-`scafctl` separates schema documentation from instance inspection (see `docs/design/information-command-taxonomy.md`):
+`scafctl` separates schema documentation from instance inspection (see `docs/design/cli-command-grammar.md`):
 
 - `explain <kind>` -- schema documentation for a resource *kind* (from Go struct tags), e.g. `explain solution`, `explain provider`, `explain action`, `explain resolver`, `explain valueref`. Drill into nested fields with `explain provider.schema`.
-- `inspect <resource>` -- structure and metadata of a specific *instance* (kvx-native), e.g. `inspect solution`.
+- `get <resource>` -- list available resources or inspect a specific *instance* in detail (kvx-native), e.g. `get solution .`, `get solution my-app`, `get provider http`.
 
-### Inspect Solution (structure and `--usage`)
+### Get Solution (structure and `--usage`)
 
 ~~~bash
-# Developer structure view (from local file or catalog)
-scafctl inspect solution -f solution.yaml
-scafctl inspect solution example@1.0.0 -o json
+# Developer structure view (from current directory, local file, or catalog)
+scafctl get solution .
+scafctl get solution -f solution.yaml
+scafctl get solution example@1.0.0 -o json
 
 # Consumer-facing "how do I run this?" usage view
-scafctl inspect solution -f solution.yaml --usage
-scafctl inspect solution example --usage -o json
+scafctl get solution . --usage
+scafctl get solution -f solution.yaml --usage
+scafctl get solution example --usage -o json
 ~~~
 
 Authors can enrich `--usage` with an optional `metadata.usage` block (`synopsis`, `details`, and `examples` containing `description`/`command` pairs) alongside parameter `description`/`example` fields and action `description` fields.
@@ -616,10 +624,10 @@ Run `scafctl options` to list all global flags inherited by every command:
 
 ### Common Per-Command Flag Conventions
 
-- **`-o` / `--output` (format) vs. `--output-file` (path)**: Across all commands, `-o` / `--output` is reserved exclusively for selecting the **data format** (`auto`, `table`, `json`, `yaml`, `quiet`, etc.) while `--output-file` (no `-o` shorthand) writes output to a **file path** instead of stdout (`render solution`, `new solution`, `catalog save`, `secrets export`, `serve openapi`).
+- **`-o` / `--output` (format) vs. `--output-file` (path)**: Across all commands, `-o` / `--output` is reserved exclusively for selecting the **data format** (`auto`, `table`, `json`, `yaml`, `quiet`, etc.) while `--output-file` (no `-o` shorthand) writes output to a **file path** instead of stdout (`render`, `render solution`, `new solution`, `catalog save`, `secrets export`, `serve openapi`).
 - **`-f` / `--file` vs. `--force`**: `-f` is reserved exclusively for `--file` across all commands; override and destructive flags (`--force`, `--force-refresh`) are always long-only without `-f`.
 - **`-i` / `--interactive` and `-e` / `-w` filtering**: `kvx`-backed commands support `-i` for interactive TUI browsing, `-e` / `--expression` for CEL projection over `_`, and `-w` / `--where` for per-item boolean filtering.
-- **`-c` / `--catalog`**: Per-command flag on `run`, `render`, `validate resolver`, and `catalog` commands targeting a configured catalog name or OCI registry URL.
+- **`-c` / `--catalog`**: Per-command flag on `run`, `render`, `get solution`, `validate resolver`, and `catalog` commands targeting a configured catalog name or OCI registry URL.
 
 ---
 
@@ -1061,7 +1069,6 @@ scafctl run solution --help
 | `scafctl run resolver` | run | resolver |
 | `scafctl run provider` | run | provider |
 | `scafctl render solution` | render | solution |
-| `scafctl inspect solution` | inspect | solution |
 | `scafctl get solution` | get | solution |
 | `scafctl get provider` | get | provider |
 | `scafctl get examples` | get | examples |
@@ -1117,6 +1124,7 @@ scafctl run solution --help
 
 | Command | Notes |
 |---------|-------|
+| `scafctl render` | Runs `render solution` when no subcommand is given |
 | `scafctl validate` | Runs `validate solution` when no subcommand is given |
 | `scafctl lint` | Runs `lint solution` when no subcommand is given |
 | `scafctl test` | Runs `test functional` when no subcommand is given |
@@ -1153,16 +1161,16 @@ The hybrid pattern follows a clear principle:
 
 | Category | Pattern | Rationale | `scafctl` examples |
 |----------|---------|-----------|--------------------|
-| **Core domain operations** | `<verb> <kind>` | The user thinks in terms of *what they want to do*: run, get, render, inspect, package, diff, validate. | `run solution`, `run action`, `get provider`, `render solution`, `package solution`, `new solution` |
+| **Core domain operations** | `<verb> <kind>` | The user thinks in terms of *what they want to do*: run, get, render, package, diff, validate. | `run solution`, `run action`, `get solution`, `get provider`, `render solution`, `package solution`, `new solution` |
 | **Infrastructure / services** | `<noun> <action>` | The user thinks in terms of *which subsystem* they need to manage. | `catalog push`, `catalog pull`, `catalog remote`, `vendor update`, `config set`, `secrets get`, `auth login`, `mcp init` |
-| **Standalone / default entrypoints** | `<verb>` or `<noun>` | Single-purpose servers, info commands, or top-level gates with a default subcommand. | `validate`, `lint`, `test`, `serve`, `lsp`, `version`, `options` |
+| **Standalone / default entrypoints** | `<verb>` or `<noun>` | Single-purpose servers, info commands, or top-level gates with a default subcommand. | `render`, `validate`, `lint`, `test`, `serve`, `lsp`, `version`, `options` |
 
 ### Verdict on `scafctl`
 
 `scafctl` follows the established delineation consistently:
 
-- **Verb-noun** for core domain operations -- `run`, `render`, `inspect`, `get`, `explain`, `package`, `extract`, `diff`, `validate`, and `new` act on domain kinds (`solution`, `action`, `resolver`, `provider`, `bundle`, `snapshot`, `schema`).
+- **Verb-noun** for core domain operations -- `run`, `render`, `get`, `explain`, `package`, `extract`, `diff`, `validate`, and `new` act on domain kinds (`solution`, `action`, `resolver`, `provider`, `bundle`, `snapshot`, `schema`).
 - **Noun-verb** for infrastructure and subsystems -- `catalog` (`list`, `inspect`, `push`, `pull`, `tags`, `remote`, `attach`, `index`), `vendor` (`update`), `config`, `secrets`, `state`, `auth`, `kube`, `cache`, `credential-helper`, `plugins`, `mcp` (`init`, `serve`, `list`), `lint`, `eval`, and `refactor` group related subsystem operations cleanly.
-- **Standalone / default-subcommand entrypoints** -- `validate`, `lint`, `test`, `serve`, `lsp`, `version`, and `options`.
+- **Standalone / default-subcommand entrypoints** -- `render`, `validate`, `lint`, `test`, `serve`, `lsp`, `version`, and `options`.
 
 When adding a new command, ask *"Is the user performing a core domain action on a kind, or managing a subsystem?"* -- use verb-noun for the former and noun-verb for the latter.

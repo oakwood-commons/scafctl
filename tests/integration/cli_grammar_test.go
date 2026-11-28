@@ -88,8 +88,8 @@ func TestIntegration_CLIGrammar_StrictFileFlagRejection(t *testing.T) {
 		{name: "lint -f catalog", args: []string{"lint", "-f", "my-app"}, wantHint: "scafctl lint my-app"},
 		{name: "lint solution -f catalog", args: []string{"lint", "solution", "-f", "my-app"}, wantHint: "scafctl lint solution my-app"},
 		{name: "test -f catalog", args: []string{"test", "-f", "my-app"}, wantHint: "scafctl test my-app"},
+		{name: "render -f catalog", args: []string{"render", "-f", "my-app"}, wantHint: "scafctl render my-app"},
 		{name: "render solution -f catalog", args: []string{"render", "solution", "-f", "my-app"}, wantHint: "scafctl render solution my-app"},
-		{name: "inspect solution -f catalog", args: []string{"inspect", "solution", "-f", "my-app"}, wantHint: "scafctl inspect solution my-app"},
 		{name: "get solution -f catalog", args: []string{"get", "solution", "-f", "my-app"}, wantHint: "scafctl get solution my-app"},
 		{name: "diff solution -f catalog", args: []string{"diff", "solution", "-f", "my-app@1.0.0", "-f", "./b.yaml"}, wantHint: "scafctl diff solution my-app@1.0.0"},
 	}
@@ -174,19 +174,16 @@ func TestIntegration_CLIGrammar_CatalogWorkflowAndSymmetry(t *testing.T) {
 	_, stderr, exitCode = runScafctlWithStdin(t, strings.NewReader(grammarCatalogSolutionYAML), "validate", "-f", "-", "-o", "quiet")
 	require.Equal(t, 0, exitCode, "validate -f - failed: %s", stderr)
 
-	inspectStdinOut, inspectStdinErr, inspectStdinCode := runScafctlWithStdin(t, strings.NewReader(grammarCatalogSolutionYAML), "inspect", "solution", "-f", "-", "-o", "json")
-	require.Equal(t, 0, inspectStdinCode, "inspect solution -f - failed: %s", inspectStdinErr)
-	assert.Contains(t, inspectStdinOut, `"name": "grammar-demo"`)
+	getStdinOut, getStdinErr, getStdinCode := runScafctlWithStdin(t, strings.NewReader(grammarCatalogSolutionYAML), "get", "solution", "-f", "-", "-o", "json")
+	require.Equal(t, 0, getStdinCode, "get solution -f - failed: %s", getStdinErr)
+	assert.Contains(t, getStdinOut, `"name": "grammar-demo"`)
 
 	// 8. root test with FunctionalOptions flags (-f and --dry-run)
 	_, stderr, exitCode = runScafctl(t, "test", "-f", solFile, "--dry-run", "-o", "quiet")
 	require.Equal(t, 0, exitCode, "test -f --dry-run failed: %s", stderr)
 
-	// 9. Normalized aliases across inspect, validate, get, diff, plugins
+	// 9. Normalized aliases across validate, get, diff, render, plugins
 	for _, alias := range []string{"sol", "s", "solutions"} {
-		_, stderr, exitCode = runScafctl(t, "inspect", alias, "-f", solFile, "-o", "quiet")
-		require.Equal(t, 0, exitCode, "inspect %s failed: %s", alias, stderr)
-
 		_, stderr, exitCode = runScafctl(t, "validate", alias, "-f", solFile, "-o", "quiet")
 		require.Equal(t, 0, exitCode, "validate %s failed: %s", alias, stderr)
 
@@ -195,6 +192,9 @@ func TestIntegration_CLIGrammar_CatalogWorkflowAndSymmetry(t *testing.T) {
 
 		_, stderr, exitCode = runScafctl(t, "diff", alias, "-f", solFile, "-f", solFile, "-o", "quiet")
 		require.Equal(t, 0, exitCode, "diff %s failed: %s", alias, stderr)
+
+		_, stderr, exitCode = runScafctl(t, "render", alias, "--effective", "-f", solFile, "-o", "yaml")
+		require.Equal(t, 0, exitCode, "render %s failed: %s", alias, stderr)
 	}
 
 	stdout, stderr, exitCode = runScafctlWithEnv(t, env, "plugin", "list", "-o", "json")

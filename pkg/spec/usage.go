@@ -5,7 +5,7 @@ package spec
 
 // Usage holds optional, author-curated documentation describing how to consume a
 // solution. It enriches the auto-generated usage view surfaced by
-// `inspect solution --usage`; when absent, the view is generated entirely from
+// `get solution --usage`; when absent, the view is generated entirely from
 // the solution's parameters and actions.
 type Usage struct {
 	// Synopsis is a one-line description of how to consume the solution.

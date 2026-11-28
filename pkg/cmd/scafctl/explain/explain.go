@@ -16,7 +16,7 @@ import (
 
 // CommandExplain creates the 'explain' command which provides detailed
 // schema documentation for resource kinds (from Go struct tags). Instance
-// views live under 'inspect' (e.g. 'inspect solution').
+// views live under 'get' (e.g. 'get solution').
 func CommandExplain(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
 	// Get available kinds for documentation
 	reg, err := schema.GetGlobalRegistry()
@@ -33,10 +33,6 @@ func CommandExplain(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 		Long: fmt.Sprintf(`Show the schema of a resource KIND -- the fields, types, and validation
 rules available when writing that kind of YAML. The information is extracted
 from Go struct tags.
-
-Note: 'explain' describes a KIND (a type), not a specific file. To inspect an
-actual solution file, use 'inspect solution'; for how to run it, use
-'inspect solution --usage'.
 
 AVAILABLE KINDS:
   %s
@@ -55,9 +51,9 @@ Examples:
   scafctl explain resolver
 
 See also:
-  inspect solution          Structure/metadata of a specific solution file
-  inspect solution --usage  Parameters and how to run a solution
-  get                       List resources or show one by name`, strings.Join(kindNames, ", ")),
+  get solution          List catalog solutions or inspect a specific solution
+  get solution --usage  Parameters and how to run a solution
+  get                   List resources or inspect one in detail`, strings.Join(kindNames, ", ")),
 		SilenceUsage: true,
 	}
 

@@ -35,7 +35,7 @@ flowchart LR
 | **Auto-discovery** | Discovered first by `scafctl run action <name>` | Discovered by `run solution`, `validate`, `lint`, `test`, `package` |
 | **Action `explicit` policy** | Tasks are invoked selectively (`scafctl run action test`); all actions may set `explicit: true` | **At least one default workflow action omits `explicit: true`** (`explicit: false`) so `scafctl run solution <name>` does real work; auxiliary tasks (`clean`, `teardown`) set `explicit: true` |
 | **Bundling & lockfile** | Not packaged; reads the working tree directly | Declares `bundle.include` + `bundle.plugins` and commits `solution.lock` |
-| **Consumer discovery** | `scafctl run action --list` | `metadata.usage` + `scafctl inspect solution <name> --usage` |
+| **Consumer discovery** | `scafctl run action --list` | `metadata.usage` + `scafctl get solution <name> --usage` |
 | **Distribution** | Checked out via `git clone` | Published to `ghcr.io/<org>/solutions/<name>:<version>` and run with zero clone |
 
 > [!IMPORTANT]
@@ -314,7 +314,7 @@ In the six steps below, you will create `sln-service-scaffold`, verify it locall
    scafctl test -f ./solution.yaml
 
    # 3. Consumer-facing usage projection
-   scafctl inspect solution -f ./solution.yaml --usage
+   scafctl get solution -f ./solution.yaml --usage
 
    # 4. Bundle discovery dry-run (confirms static + bundle.include coverage)
    scafctl package solution -f ./solution.yaml --dry-run
@@ -491,7 +491,7 @@ In the six steps below, you will create `sln-service-scaffold`, verify it locall
      --default
 
    # Discover parameters, actions, and curated examples before running
-   scafctl inspect solution service-scaffold --usage
+   scafctl get solution service-scaffold --usage
 
    # Run the default workflow in a fresh project directory with positional key=value params
    mkdir -p ~/work/billing-api && cd ~/work/billing-api

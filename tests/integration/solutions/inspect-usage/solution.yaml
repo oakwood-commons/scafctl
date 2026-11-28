@@ -50,8 +50,8 @@ spec:
       # The usage view (JSON) exposes synopsis, discovered allowed values, and
       # per-action run commands.
       usage-json:
-        description: inspect solution --usage returns a structured usage view
-        command: [inspect, solution]
+        description: get solution --usage returns a structured usage view
+        command: [get, solution]
         args: ["--usage", "-o", "json"]
         tags: [inspect, usage, smoke]
         assertions:
@@ -73,8 +73,8 @@ spec:
 
       # The default (human) usage view is readable text with the key sections.
       usage-text:
-        description: inspect solution --usage default output is human-readable
-        command: [inspect, solution]
+        description: get solution --usage default output is human-readable
+        command: [get, solution]
         args: ["--usage"]
         tags: [inspect, usage]
         assertions:

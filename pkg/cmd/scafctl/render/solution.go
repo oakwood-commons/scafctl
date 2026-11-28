@@ -107,6 +107,11 @@ type SolutionOptions struct {
 func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
 	options := &SolutionOptions{}
 
+	binName := settings.CliBinaryName
+	if cliParams != nil && cliParams.BinaryName != "" {
+		binName = cliParams.BinaryName
+	}
+
 	cCmd := &cobra.Command{
 		Use:     "solution [name[@version]]",
 		Aliases: []string{"sol", "s", "solutions"},
@@ -162,121 +167,130 @@ Examples:
   scafctl render solution my-app
 
   # Render with parameters
-  scafctl render solution -f ./solution.yaml -r env=prod`, settings.CliBinaryName, cliParams.BinaryName),
-		Args: cobra.MaximumNArgs(1),
-		PreRun: func(cCmd *cobra.Command, _ []string) {
-			// Track which flags were explicitly set by the user
-			options.flagsChanged = make(map[string]bool)
-			cCmd.Flags().Visit(func(f *pflag.Flag) {
-				options.flagsChanged[f.Name] = true
-			})
-		},
-		RunE: func(cCmd *cobra.Command, args []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cCmd.Name())
-			ctx := settings.IntoContext(cCmd.Context(), cliParams)
-
-			lgr := logger.FromContext(cCmd.Context())
-			if lgr != nil {
-				ctx = logger.WithLogger(ctx, lgr)
-			}
-
-			// Transfer config from parent context
-			if appCfg := config.FromContext(cCmd.Context()); appCfg != nil {
-				ctx = config.WithConfig(ctx, appCfg)
-			}
-
-			options.IOStreams = ioStreams
-			options.CliParams = cliParams
-
-			bin := settings.CliBinaryName
-			if cliParams != nil && cliParams.BinaryName != "" {
-				bin = cliParams.BinaryName
-			}
-			cmdUsage := bin + " render solution"
-			if _, err := source.ValidateFileFlagPositional(options.File, cmdUsage); err != nil {
-				writeSolutionError(options, err.Error())
-				return exitcode.WithCode(err, exitcode.InvalidInput)
-			}
-
-			// Handle positional catalog name argument
-			if len(args) > 0 {
-				if _, err := source.ValidatePositionalRef(args[0], options.File, cmdUsage); err != nil {
-					writeSolutionError(options, err.Error())
-					return exitcode.WithCode(err, exitcode.InvalidInput)
-				}
-				options.File = args[0]
-			}
-
-			// Validate mutually exclusive modes
-			modeCount := 0
-			if options.ActionGraph {
-				modeCount++
-			}
-			if options.Snapshot {
-				modeCount++
-			}
-			if options.Effective {
-				modeCount++
-			}
-			if modeCount > 1 {
-				err := fmt.Errorf("--action-graph, --snapshot, and --effective are mutually exclusive")
-				writeSolutionError(options, err.Error())
-				return exitcode.WithCode(err, exitcode.InvalidInput)
-			}
-
-			// --section is only meaningful in effective mode.
-			if options.flagsChanged["section"] && !options.Effective {
-				err := fmt.Errorf("--section is only applicable with --effective")
-				writeSolutionError(options, err.Error())
-				return exitcode.WithCode(err, exitcode.InvalidInput)
-			}
-
-			// Validate snapshot file requirement
-			if options.Snapshot && options.SnapshotFile == "" {
-				err := fmt.Errorf("--snapshot-file is required when using --snapshot")
-				writeSolutionError(options, err.Error())
-				return exitcode.WithCode(err, exitcode.InvalidInput)
-			}
-
-			// Validate output format
-			if options.ActionGraph && options.flagsChanged["output"] {
-				err := fmt.Errorf("--output is not applicable with --action-graph; use --graph-format to control the output format")
-				writeSolutionError(options, err.Error())
-				return exitcode.WithCode(err, exitcode.InvalidInput)
-			}
-			if options.ActionGraph && options.flagsChanged["output-file"] {
-				err := fmt.Errorf("--output-file is not applicable with --action-graph; graph output is written directly to stdout")
-				writeSolutionError(options, err.Error())
-				return exitcode.WithCode(err, exitcode.InvalidInput)
-			}
-			if options.Output != "" && !options.ActionGraph {
-				err := output.ValidateOutputType(options.Output, ValidOutputTypes)
-				if err != nil {
-					writeSolutionError(options, err.Error())
-					return exitcode.WithCode(err, exitcode.InvalidInput)
-				}
-			}
-
-			// Effective mode only supports json/yaml (not the test generator),
-			// and requires a valid --section.
-			if options.Effective {
-				if options.Output == "test" {
-					err := fmt.Errorf("--output test is not applicable with --effective; use json or yaml")
-					writeSolutionError(options, err.Error())
-					return exitcode.WithCode(err, exitcode.InvalidInput)
-				}
-				if err := output.ValidateOutputType(options.Section, effective.ValidSections); err != nil {
-					err = fmt.Errorf("invalid --section: %w", err)
-					writeSolutionError(options, err.Error())
-					return exitcode.WithCode(err, exitcode.InvalidInput)
-				}
-			}
-
-			return options.Run(ctx)
-		},
+  scafctl render solution -f ./solution.yaml -r env=prod`, settings.CliBinaryName, binName),
+		Args:         cobra.MaximumNArgs(1),
+		PreRun:       newSolutionPreRun(options),
+		RunE:         newSolutionRunE(options, cliParams, ioStreams, path, "render solution"),
 		SilenceUsage: true,
 	}
 
+	registerSolutionFlags(cCmd, options)
+
+	return cCmd
+}
+
+func newSolutionPreRun(options *SolutionOptions) func(*cobra.Command, []string) {
+	return func(cCmd *cobra.Command, _ []string) {
+		options.flagsChanged = make(map[string]bool)
+		cCmd.Flags().Visit(func(f *pflag.Flag) {
+			options.flagsChanged[f.Name] = true
+		})
+	}
+}
+
+func newSolutionRunE(options *SolutionOptions, cliParams *settings.Run, ioStreams *terminal.IOStreams, path, cmdSubpath string) func(*cobra.Command, []string) error {
+	return func(cCmd *cobra.Command, args []string) error {
+		cliParams.EntryPointSettings.Path = filepath.Join(path, cCmd.Name())
+		ctx := settings.IntoContext(cCmd.Context(), cliParams)
+
+		lgr := logger.FromContext(cCmd.Context())
+		if lgr != nil {
+			ctx = logger.WithLogger(ctx, lgr)
+		}
+
+		if appCfg := config.FromContext(cCmd.Context()); appCfg != nil {
+			ctx = config.WithConfig(ctx, appCfg)
+		}
+
+		if writer.FromContext(ctx) == nil && ioStreams != nil {
+			ctx = writer.WithWriter(ctx, writer.New(ioStreams, cliParams))
+		}
+
+		options.IOStreams = ioStreams
+		options.CliParams = cliParams
+
+		bin := settings.CliBinaryName
+		if cliParams != nil && cliParams.BinaryName != "" {
+			bin = cliParams.BinaryName
+		}
+		cmdUsage := bin + " " + cmdSubpath
+		if _, err := source.ValidateFileFlagPositional(options.File, cmdUsage); err != nil {
+			writeSolutionError(options, err.Error())
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+
+		if len(args) > 0 {
+			if _, err := source.ValidatePositionalRef(args[0], options.File, cmdUsage); err != nil {
+				writeSolutionError(options, err.Error())
+				return exitcode.WithCode(err, exitcode.InvalidInput)
+			}
+			options.File = args[0]
+		}
+
+		modeCount := 0
+		if options.ActionGraph {
+			modeCount++
+		}
+		if options.Snapshot {
+			modeCount++
+		}
+		if options.Effective {
+			modeCount++
+		}
+		if modeCount > 1 {
+			err := fmt.Errorf("--action-graph, --snapshot, and --effective are mutually exclusive")
+			writeSolutionError(options, err.Error())
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+
+		if options.flagsChanged["section"] && !options.Effective {
+			err := fmt.Errorf("--section is only applicable with --effective")
+			writeSolutionError(options, err.Error())
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+
+		if options.Snapshot && options.SnapshotFile == "" {
+			err := fmt.Errorf("--snapshot-file is required when using --snapshot")
+			writeSolutionError(options, err.Error())
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+
+		if options.ActionGraph && options.flagsChanged["output"] {
+			err := fmt.Errorf("--output is not applicable with --action-graph; use --graph-format to control the output format")
+			writeSolutionError(options, err.Error())
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+		if options.ActionGraph && options.flagsChanged["output-file"] {
+			err := fmt.Errorf("--output-file is not applicable with --action-graph; graph output is written directly to stdout")
+			writeSolutionError(options, err.Error())
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+		if options.Output != "" && !options.ActionGraph {
+			err := output.ValidateOutputType(options.Output, ValidOutputTypes)
+			if err != nil {
+				writeSolutionError(options, err.Error())
+				return exitcode.WithCode(err, exitcode.InvalidInput)
+			}
+		}
+
+		if options.Effective {
+			if options.Output == "test" {
+				err := fmt.Errorf("--output test is not applicable with --effective; use json or yaml")
+				writeSolutionError(options, err.Error())
+				return exitcode.WithCode(err, exitcode.InvalidInput)
+			}
+			if err := output.ValidateOutputType(options.Section, effective.ValidSections); err != nil {
+				err = fmt.Errorf("invalid --section: %w", err)
+				writeSolutionError(options, err.Error())
+				return exitcode.WithCode(err, exitcode.InvalidInput)
+			}
+		}
+
+		return options.Run(ctx)
+	}
+}
+
+func registerSolutionFlags(cCmd *cobra.Command, options *SolutionOptions) {
 	// File and output flags
 	cCmd.Flags().StringVarP(&options.File, "file", "f", "", "Solution file path (auto-discovered if not provided, use '-' for stdin)")
 	cCmd.Flags().StringArrayVarP(&options.ResolverParams, "resolver", "r", nil, "Resolver parameters (key=value, key=@- for raw stdin, @file.yaml, or @- for stdin)")
@@ -306,8 +320,6 @@ Examples:
 
 	// Test generation flag
 	cCmd.Flags().StringVar(&options.TestName, "test-name", "", "Test name for -o test output (derived from command and args when not set)")
-
-	return cCmd
 }
 
 // getEffectiveResolverConfig returns resolver config values, using app config

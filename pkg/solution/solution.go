@@ -167,7 +167,7 @@ type Metadata struct {
 	Annotations map[string]string `json:"annotations,omitempty" yaml:"annotations,omitempty" doc:"Free-form key-value annotations" required:"false"`
 
 	// Usage holds optional author-curated documentation for the user-facing
-	// usage view (inspect solution --usage). When absent, the view is generated
+	// usage view (get solution --usage). When absent, the view is generated
 	// from parameters and actions.
 	Usage *spec.Usage `json:"usage,omitempty" yaml:"usage,omitempty" doc:"Optional user-facing usage documentation" required:"false"`
 }

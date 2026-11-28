@@ -612,7 +612,7 @@ func (s *Server) handleListSolutions(ctx context.Context, request mcp.CallToolRe
 
 **Purpose:** Get full solution metadata — resolvers, actions, tags, links, maintainers, catalog info. This is the **merged** `inspect_solution` + `explain_solution` tool.
 
-**Maps to:** `scafctl inspect solution`
+**Maps to:** `scafctl get solution`
 
 **Input schema:**
 
