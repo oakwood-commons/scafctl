@@ -22,10 +22,15 @@ import (
 
 // Sentinel errors for Pool operations.
 var (
-	ErrPoolClosed       = errors.New("plugin pool is closed")
-	ErrPoolFull         = errors.New("plugin pool at maximum capacity")
-	ErrPluginNotAllowed = errors.New("plugin not in allowlist")
-	ErrExternalDisabled = errors.New("external plugins disabled")
+	ErrPoolClosed                = errors.New("plugin pool is closed")
+	ErrPoolFull                  = errors.New("plugin pool at maximum capacity")
+	ErrPluginNotAllowed          = errors.New("plugin not in allowlist")
+	ErrExternalDisabled          = errors.New("external plugins disabled")
+	ErrPluginBusyVersionConflict = errors.New("plugin has active in-flight requests at a different version")
+
+	// errEntryEvictedIdle marks an entry replaced or removed while idle so
+	// concurrent waiters can retry transparently instead of surfacing a dead-entry error.
+	errEntryEvictedIdle = errors.New("plugin evicted while idle")
 )
 
 // PoolErrorHTTPStatus maps pool errors to appropriate HTTP status codes.
@@ -38,6 +43,8 @@ func PoolErrorHTTPStatus(err error) int {
 		return 403 // Forbidden — the server does not serve that registry
 	case errors.Is(err, ErrCatalogConflict):
 		return 400 // Bad Request — the dependency's source and catalog contradict
+	case errors.Is(err, ErrPluginBusyVersionConflict):
+		return 409 // Conflict — active version in use
 	case errors.Is(err, ErrPoolFull):
 		return 503 // Service Unavailable — capacity exhaustion
 	case errors.Is(err, ErrPoolClosed):
@@ -108,6 +115,7 @@ type poolOptions struct {
 	clientOpts      []ClientOption   // extra options for spawned plugin clients
 	sanitizeEnv     bool             // prepend WithSanitizedEnv() on spawn
 	baseConfig      ProviderConfig   // host-static config delivered to each pooled provider at load
+	clientSpawner   func(path string, opts ...ClientOption) (*Client, error)
 }
 
 // defaultPoolOptions returns sensible defaults.
@@ -192,6 +200,19 @@ func WithClientOptions(opts ...ClientOption) PoolOption {
 	return func(o *poolOptions) { o.clientOpts = append(o.clientOpts, opts...) }
 }
 
+// WithClientSpawner overrides how the pool launches plugin clients from a
+// resolved binary path. When nil (the default), NewClient is used. Intended for
+// tests that back pooled providers with in-process ProviderPlugin mocks.
+func WithClientSpawner(fn func(path string, opts ...ClientOption) (*Client, error)) PoolOption {
+	return func(o *poolOptions) { o.clientSpawner = fn }
+}
+
+// NewClientFromPlugin wraps an in-process ProviderPlugin implementation in a
+// Client without starting a subprocess. Intended for unit tests.
+func NewClientFromPlugin(impl ProviderPlugin, name string) *Client {
+	return &Client{plugin: impl, name: name}
+}
+
 // WithSanitizeEnv controls whether spawned plugin clients get a sanitized
 // environment (true) or inherit the host environment (false). Defaults to true.
 // API server deployments should use true; MCP interactive sessions may use
@@ -257,16 +278,18 @@ type PoolStats struct {
 // initialization context died with a transient request. Per-request contexts
 // scope only per-operation Execute/ExecuteStream calls.
 type Pool struct {
-	mu       sync.Mutex
-	entries  map[string]*poolEntry // keyed by plugin name
-	fetcher  *Fetcher
-	registry *provider.Registry
-	opts     poolOptions
-	closed   bool
-	evicted  int
-	stopOnce sync.Once
-	stop     chan struct{}
-	logger   logr.Logger
+	mu                  sync.Mutex
+	entries             map[string]*poolEntry                // keyed by plugin name
+	providerOwners      map[string]solution.PluginDependency // provider name -> owning plugin dependency
+	knownEntryProviders map[string][]string                  // plugin name -> all provider names ever registered
+	fetcher             *Fetcher
+	registry            *provider.Registry
+	opts                poolOptions
+	closed              bool
+	evicted             int
+	stopOnce            sync.Once
+	stop                chan struct{}
+	logger              logr.Logger
 
 	// ctx is the pool-lifetime context; cancel tears it down on Shutdown.
 	// Long-lived plugin setup (spawn) derives its context from ctx so request
@@ -295,14 +318,16 @@ func NewPool(ctx context.Context, fetcher *Fetcher, registry *provider.Registry,
 	// the deferred ownership transfer across the struct field.
 	poolCtx, cancel := context.WithCancel(ctx) //nolint:gosec // G118: cancel stored in p.cancel, called by Shutdown
 	p := &Pool{
-		entries:  make(map[string]*poolEntry),
-		fetcher:  fetcher,
-		registry: registry,
-		opts:     o,
-		stop:     make(chan struct{}),
-		logger:   logger,
-		ctx:      poolCtx,
-		cancel:   cancel,
+		entries:             make(map[string]*poolEntry),
+		providerOwners:      make(map[string]solution.PluginDependency),
+		knownEntryProviders: make(map[string][]string),
+		fetcher:             fetcher,
+		registry:            registry,
+		opts:                o,
+		stop:                make(chan struct{}),
+		logger:              logger,
+		ctx:                 poolCtx,
+		cancel:              cancel,
 	}
 	if o.idleTimeout > 0 {
 		go p.evictionLoop()
@@ -380,45 +405,208 @@ func (p *Pool) EnsureAndAcquire(ctx context.Context, deps []solution.PluginDepen
 	}, nil
 }
 
+// maxEnsureAttempts bounds version-swap/eviction retries under heavy contention
+// so Ensure never spins indefinitely or falls back to an unchecked version.
+const maxEnsureAttempts = 8
+
 // ensureOne handles a single plugin dependency. When acquire is true, a
 // reference is atomically taken on the ready entry (under the entry lock) so
 // eviction cannot tear it down before the caller records the reference; the
 // returned bool reports whether a reference was actually taken (false for
 // builtins/pre-registered providers that are not pool-managed).
 func (p *Pool) ensureOne(ctx context.Context, dep solution.PluginDependency, acquire bool) (bool, error) {
-	p.mu.Lock()
-	if p.closed {
+	name := dep.LocalName()
+
+	for range maxEnsureAttempts {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return false, ErrPoolClosed
+		}
+
+		entry, ok := p.entries[name]
+		if !ok {
+			acq, err := p.spawnLocked(ctx, name, dep, acquire, nil)
+			if errors.Is(err, errEntryEvictedIdle) {
+				continue
+			}
+			return acq, err
+		}
+
+		entry.mu.Lock()
+		state := entry.state
+		loadedVer := entry.result.Version
+		entry.mu.Unlock()
+
+		// If another caller is currently spawning this plugin and a fetcher is
+		// configured, wait for spawn completion and re-check version freshness
+		// before acquiring so an incompatible version pin is never silently served.
+		if state == entryStarting && p.fetcher != nil {
+			p.mu.Unlock()
+			select {
+			case <-entry.ready:
+				continue
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+		}
+
+		// Pre-loaded Adopt entries (loadedVer == ""), nil-fetcher pools, and
+		// dead entries skip cache/version freshness checks.
+		if state != entryReady || loadedVer == "" || p.fetcher == nil {
+			p.mu.Unlock()
+			acq, err := p.waitForEntry(ctx, name, entry, acquire)
+			if errors.Is(err, errEntryEvictedIdle) {
+				continue
+			}
+			return acq, err
+		}
 		p.mu.Unlock()
-		return false, ErrPoolClosed
+
+		stale, versionConflict := p.checkEntryStale(ctx, dep, loadedVer)
+		if !stale {
+			p.mu.Lock()
+			if p.closed {
+				p.mu.Unlock()
+				return false, ErrPoolClosed
+			}
+			cur, stillThere := p.entries[name]
+			if !stillThere {
+				acq, err := p.spawnLocked(ctx, name, dep, acquire, nil)
+				if errors.Is(err, errEntryEvictedIdle) {
+					continue
+				}
+				return acq, err
+			}
+			if cur != entry {
+				p.mu.Unlock()
+				select {
+				case <-cur.ready:
+					continue
+				case <-ctx.Done():
+					return false, ctx.Err()
+				}
+			}
+			cur.mu.Lock()
+			if cur.state == entryReady {
+				cur.lastUsed = p.opts.clock()
+				if acquire {
+					atomic.AddInt32(&cur.refCount, 1)
+				}
+				cur.mu.Unlock()
+				p.mu.Unlock()
+				return acquire, nil
+			}
+			cur.mu.Unlock()
+			p.mu.Unlock()
+			acq, err := p.waitForEntry(ctx, name, cur, acquire)
+			if errors.Is(err, errEntryEvictedIdle) {
+				continue
+			}
+			return acq, err
+		}
+
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return false, ErrPoolClosed
+		}
+		cur, stillThere := p.entries[name]
+		if !stillThere {
+			acq, err := p.spawnLocked(ctx, name, dep, acquire, nil)
+			if errors.Is(err, errEntryEvictedIdle) {
+				continue
+			}
+			return acq, err
+		}
+		if cur != entry {
+			p.mu.Unlock()
+			select {
+			case <-cur.ready:
+				continue
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+		}
+
+		cur.mu.Lock()
+		refs := atomic.LoadInt32(&cur.refCount)
+		curState := cur.state
+		curVer := cur.result.Version
+		if curState == entryReady && refs == 0 {
+			registered := cur.registeredProviders
+			curDep := cur.dep
+			cur.registeredProviders = nil
+			cur.state = entryDead
+			cur.err = errEntryEvictedIdle
+			cur.mu.Unlock()
+			p.recordEntryProvidersLocked(name, curDep, registered, false)
+			delete(p.entries, name)
+			p.evicted++
+			p.unregisterProviders(registered)
+			acq, err := p.spawnLocked(ctx, name, dep, acquire, cur)
+			if errors.Is(err, errEntryEvictedIdle) {
+				continue
+			}
+			return acq, err
+		}
+		cur.mu.Unlock()
+		p.mu.Unlock()
+
+		if curState == entryReady && refs > 0 && versionConflict {
+			return false, fmt.Errorf("plugin %q is active at version %s (requested %s): %w",
+				dep.DisplayName(), curVer, dep.Version, ErrPluginBusyVersionConflict)
+		}
+		acq, err := p.waitForEntry(ctx, name, cur, acquire)
+		if errors.Is(err, errEntryEvictedIdle) {
+			continue
+		}
+		return acq, err
 	}
 
-	// Already in pool (pre-loaded or previously loaded)?
-	if entry, ok := p.entries[dep.LocalName()]; ok {
-		p.mu.Unlock()
-		return p.waitForEntry(ctx, dep.LocalName(), entry, acquire)
-	}
+	return false, fmt.Errorf("plugin %q: concurrent pool state changed repeatedly during acquisition", dep.DisplayName())
+}
 
+// spawnLocked validates pool policy and capacity, inserts an entryStarting
+// placeholder under p.mu, unlocks p.mu, tears down any replaced idle entry,
+// starts the background spawn, and waits for readiness. Callers must hold p.mu.
+func (p *Pool) spawnLocked(ctx context.Context, name string, dep solution.PluginDependency, acquire bool, replaced *poolEntry) (bool, error) {
 	// Check if already registered (builtin or pre-loaded without Adopt)
-	if p.registry.Has(dep.LocalName()) {
+	if p.registry.Has(name) {
 		p.mu.Unlock()
+		if replaced != nil {
+			p.teardownEntry(replaced)
+		}
 		return false, nil
 	}
 
 	// Security: reject if external plugins are disabled entirely.
 	if p.opts.disableExternal {
 		p.mu.Unlock()
+		if replaced != nil {
+			p.teardownEntry(replaced)
+		}
 		return false, fmt.Errorf("plugin %q: %w", dep.DisplayName(), ErrExternalDisabled)
 	}
 
 	// Security: reject if allowlist is configured and plugin is not on it.
-	if p.opts.allowedPlugins != nil && !p.opts.allowedPlugins[dep.LocalName()] {
+	if p.opts.allowedPlugins != nil && !p.opts.allowedPlugins[name] {
 		p.mu.Unlock()
+		if replaced != nil {
+			p.teardownEntry(replaced)
+		}
 		return false, fmt.Errorf("plugin %q: %w", dep.DisplayName(), ErrPluginNotAllowed)
 	}
 
 	// Capacity check
 	if p.opts.maxPlugins > 0 && len(p.entries) >= p.opts.maxPlugins {
 		p.mu.Unlock()
+		if replaced != nil {
+			p.teardownEntry(replaced)
+		}
 		return false, fmt.Errorf("plugin %q: %w", dep.DisplayName(), ErrPoolFull)
 	}
 
@@ -430,13 +618,74 @@ func (p *Pool) ensureOne(ctx context.Context, dep solution.PluginDependency, acq
 		dep:   dep,
 		ready: make(chan struct{}),
 	}
-	p.entries[dep.LocalName()] = entry
+	p.entries[name] = entry
 	p.mu.Unlock()
+
+	if replaced != nil {
+		p.teardownEntry(replaced)
+	}
 
 	spawnCtx, cancel := p.newSpawnContext()
 	go p.spawn(spawnCtx, entry, cancel)
 
-	return p.waitForEntry(ctx, dep.LocalName(), entry, acquire)
+	return p.waitForEntry(ctx, name, entry, acquire)
+}
+
+// checkEntryStale reports whether a ready pooled plugin at loadedVer should be
+// replaced for dep, and whether an inability to replace it while active
+// (refCount > 0) is a hard version conflict rather than a best-effort refresh.
+func (p *Pool) checkEntryStale(ctx context.Context, dep solution.PluginDependency, loadedVer string) (stale, versionConflict bool) {
+	if loadedVer == "" || p.fetcher == nil {
+		return false, false
+	}
+	constraint := dep.VersionConstraint()
+	if !isOpenVersionConstraint(constraint) {
+		if exactVer, exact := exactSemverSelector(constraint); exact {
+			if exactVer != loadedVer {
+				return true, true
+			}
+			return false, false
+		}
+		satisfies, err := cachedVersionSatisfies(constraint, loadedVer, catalog.IncludePreReleaseFromContext(ctx))
+		if err != nil || !satisfies {
+			return true, true
+		}
+	}
+
+	if preferredVer, ok := p.preferredLocalVersion(ctx, dep); ok && preferredVer != loadedVer {
+		return true, false
+	}
+	return false, false
+}
+
+// preferredLocalVersion mirrors Fetcher.resolveFromCatalog's non-network
+// selection order (local-build shadow check followed by tryCachedAcrossCatalogs
+// with offlineFallback=false) so checkEntryStale and Pool.spawn agree on which
+// cached version would be started without network I/O.
+func (p *Pool) preferredLocalVersion(ctx context.Context, dep solution.PluginDependency) (string, bool) {
+	if p.fetcher == nil || !p.fetcher.cacheReadsAllowed() {
+		return "", false
+	}
+	bound, err := p.fetcher.bindCatalog(dep)
+	if err != nil {
+		return "", false
+	}
+	kind := pluginKindToArtifactKind(bound.PluginKind())
+	if p.fetcher.localBuildShadows(ctx, bound, kind) {
+		info, lErr := p.fetcher.resolveCatalogPlugin(ctx, kind, bound.ArtifactName(), bound.VersionConstraint(), catalog.LocalCatalogName)
+		if lErr == nil && info.Reference.Version != nil && info.Reference.Version.String() != "" {
+			return info.Reference.Version.String(), true
+		}
+		return "", false
+	}
+	cached, ok := p.fetcher.tryCachedAcrossCatalogs(ctx, bound, false)
+	if cached.Release != nil {
+		cached.Release()
+	}
+	if ok && cached.Version != "" {
+		return cached.Version, true
+	}
+	return "", false
 }
 
 // waitForEntry waits for an entry to become ready (bounded by the caller's
@@ -450,11 +699,16 @@ func (p *Pool) waitForEntry(ctx context.Context, name string, entry *poolEntry, 
 		entry.mu.Lock()
 		dead := entry.state == entryDead
 		refs := atomic.LoadInt32(&entry.refCount)
+		var registered []string
+		if dead && refs == 0 && p.entries[name] == entry {
+			registered = entry.registeredProviders
+			entry.registeredProviders = nil
+		}
 		entry.mu.Unlock()
-		// Only remove entries that genuinely failed and are unreferenced.
-		// Referenced dead entries stay in the map so their final Release can
-		// finalize the deferred teardown.
-		if dead && refs == 0 {
+		// Only remove entries that genuinely failed, are unreferenced, and
+		// have not already been replaced at p.entries[name].
+		if dead && refs == 0 && p.entries[name] == entry {
+			p.unregisterProviders(registered)
 			delete(p.entries, name)
 			p.mu.Unlock()
 			p.teardownEntry(entry)
@@ -557,7 +811,11 @@ func (p *Pool) spawn(ctx context.Context, entry *poolEntry, cancel context.Cance
 
 	// Spawn client, optionally sanitizing the environment.
 	clientOpts := buildSpawnClientOpts(p.opts.sanitizeEnv, p.opts.clientOpts)
-	client, err := NewClient(result.Path, clientOpts...)
+	spawner := NewClient
+	if p.opts.clientSpawner != nil {
+		spawner = p.opts.clientSpawner
+	}
+	client, err := spawner(result.Path, clientOpts...)
 	if err != nil {
 		entry.failWith(fmt.Errorf("starting process: %w", err))
 		return
@@ -602,6 +860,10 @@ func (p *Pool) spawn(ctx context.Context, entry *poolEntry, cancel context.Cance
 		registered = append(registered, provName)
 	}
 
+	p.mu.Lock()
+	if !p.closed {
+		p.recordEntryProvidersLocked(entry.dep.LocalName(), entry.dep, registered, true)
+	}
 	entry.mu.Lock()
 	entry.client = client
 	entry.result = result
@@ -609,9 +871,38 @@ func (p *Pool) spawn(ctx context.Context, entry *poolEntry, cancel context.Cance
 	entry.state = entryReady
 	entry.lastUsed = p.opts.clock()
 	entry.mu.Unlock()
+	p.mu.Unlock()
 
 	p.logger.V(0).Info("plugin loaded into pool",
 		"plugin", entry.dep.DisplayName(), "version", result.Version, "providers", providers)
+}
+
+// recordEntryProvidersLocked updates the pool's provider ownership and
+// cumulative provider-name tables for pluginKey. When pruneMissing is true,
+// providers previously owned by pluginKey that are absent from providers are
+// removed from active ownership while retained in knownEntryProviders so callers
+// can invalidate obsolete cached descriptors. Callers must hold p.mu.
+func (p *Pool) recordEntryProvidersLocked(pluginKey string, dep solution.PluginDependency, providers []string, pruneMissing bool) {
+	if p.providerOwners == nil || p.knownEntryProviders == nil || pluginKey == "" {
+		return
+	}
+	if pruneMissing {
+		for provName, ownerDep := range p.providerOwners {
+			if ownerDep.LocalName() == pluginKey && !slices.Contains(providers, provName) {
+				delete(p.providerOwners, provName)
+			}
+		}
+	}
+	known := p.knownEntryProviders[pluginKey]
+	for _, provName := range providers {
+		p.providerOwners[provName] = dep
+		if !slices.Contains(known, provName) {
+			known = append(known, provName)
+		}
+	}
+	if len(known) > 0 {
+		p.knownEntryProviders[pluginKey] = known
+	}
 }
 
 // failWith marks the entry as dead with the given error.
@@ -620,6 +911,110 @@ func (e *poolEntry) failWith(err error) {
 	e.state = entryDead
 	e.err = err
 	e.mu.Unlock()
+}
+
+// Has reports whether a plugin with the given name is currently tracked in the pool.
+func (p *Pool) Has(name string) bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	_, ok := p.entries[name]
+	p.mu.Unlock()
+	return ok
+}
+
+// DependencyForProvider returns the stored PluginDependency for the pool entry
+// that manages providerName, checking active registered providers first,
+// preserved ownership across in-progress replacements second, and direct plugin
+// entry keys third. Returns (zero, false) when providerName is not pool-managed.
+func (p *Pool) DependencyForProvider(providerName string) (solution.PluginDependency, bool) {
+	if p == nil || providerName == "" {
+		return solution.PluginDependency{}, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, entry := range p.entries {
+		entry.mu.Lock()
+		owned := entry.state != entryDead && slices.Contains(entry.registeredProviders, providerName)
+		dep := entry.dep
+		entry.mu.Unlock()
+		if owned {
+			return dep, true
+		}
+	}
+	if dep, ok := p.providerOwners[providerName]; ok {
+		return dep, true
+	}
+	if entry, ok := p.entries[providerName]; ok {
+		entry.mu.Lock()
+		alive := entry.state != entryDead
+		dep := entry.dep
+		entry.mu.Unlock()
+		if alive {
+			return dep, true
+		}
+	}
+	return solution.PluginDependency{}, false
+}
+
+// ProvidersForPlugin returns all provider names currently or previously
+// registered by pluginName so callers can invalidate obsolete descriptor caches
+// across version swaps, including providers removed by a newer plugin version.
+func (p *Pool) ProvidersForPlugin(pluginName string) []string {
+	if p == nil || pluginName == "" {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := slices.Clone(p.knownEntryProviders[pluginName])
+	if entry, ok := p.entries[pluginName]; ok {
+		entry.mu.Lock()
+		reg := entry.registeredProviders
+		entry.mu.Unlock()
+		for _, name := range reg {
+			if !slices.Contains(out, name) {
+				out = append(out, name)
+			}
+		}
+	}
+	return out
+}
+
+// EvictIfIdle removes and stops a ready plugin entry when it has zero active
+// references (refCount == 0). Returns true when the entry was evicted, or false
+// when the plugin is absent, not ready, or actively referenced (refCount > 0).
+func (p *Pool) EvictIfIdle(name string) bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	entry, ok := p.entries[name]
+	if !ok {
+		p.mu.Unlock()
+		return false
+	}
+	entry.mu.Lock()
+	if entry.state != entryReady || atomic.LoadInt32(&entry.refCount) != 0 {
+		entry.mu.Unlock()
+		p.mu.Unlock()
+		return false
+	}
+	registered := entry.registeredProviders
+	dep := entry.dep
+	entry.registeredProviders = nil
+	entry.state = entryDead
+	entry.err = errEntryEvictedIdle
+	p.recordEntryProvidersLocked(name, dep, registered, false)
+	delete(p.entries, name)
+	p.evicted++
+	p.unregisterProviders(registered)
+	entry.mu.Unlock()
+	p.mu.Unlock()
+
+	p.teardownEntry(entry)
+	p.logger.V(1).Info("evicted idle plugin from pool", "plugin", name)
+	return true
 }
 
 // Acquire increments the reference count for a plugin, preventing eviction.
@@ -778,16 +1173,25 @@ func (p *Pool) evict() {
 			p.opts.idleTimeout > 0 &&
 			now.Sub(entry.lastUsed) > p.opts.idleTimeout
 		dead := entry.state == entryDead && refs == 0
+		if !idle && !dead {
+			entry.mu.Unlock()
+			continue
+		}
+		registered := entry.registeredProviders
+		dep := entry.dep
+		entry.registeredProviders = nil
+		if entry.state != entryDead {
+			entry.state = entryDead
+			entry.err = errEntryEvictedIdle
+		}
 		entry.mu.Unlock()
 
-		if idle || dead {
-			names = append(names, name)
-			entries = append(entries, entry)
-		}
-	}
-	for _, name := range names {
+		p.recordEntryProvidersLocked(name, dep, registered, false)
+		p.unregisterProviders(registered)
 		delete(p.entries, name)
 		p.evicted++
+		names = append(names, name)
+		entries = append(entries, entry)
 	}
 	p.mu.Unlock()
 
@@ -958,6 +1362,8 @@ func (p *Pool) Shutdown() {
 		entries[k] = v
 	}
 	p.entries = make(map[string]*poolEntry)
+	p.providerOwners = nil
+	p.knownEntryProviders = nil
 	p.mu.Unlock()
 
 	for _, entry := range entries {

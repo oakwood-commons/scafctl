@@ -18,6 +18,11 @@ import (
 // return them directly without invoking the fallback again.
 type FallbackResolverFunc func(ctx context.Context, name string) (Handler, error)
 
+// DiscoveryFunc is called before read lookups to discover and register
+// handlers that became available locally after startup (such as cached plugin
+// binaries) without performing network I/O.
+type DiscoveryFunc func(ctx context.Context) error
+
 // RegistryOption configures a Registry during construction.
 type RegistryOption func(*Registry)
 
@@ -31,11 +36,23 @@ func WithFallbackResolver(fn FallbackResolverFunc) RegistryOption {
 	}
 }
 
+// WithDiscoveryFunc sets a local discovery callback invoked before List, All,
+// and missing-handler Has/GetContext lookups.
+func WithDiscoveryFunc(fn DiscoveryFunc) RegistryOption {
+	return func(r *Registry) {
+		r.discover = fn
+	}
+}
+
 // Registry manages registered auth handlers.
 type Registry struct {
-	mu       sync.RWMutex
-	handlers map[string]Handler
-	fallback FallbackResolverFunc
+	// discoverMu serializes discovery callbacks and is always acquired before
+	// mu; mu is never held while invoking discover.
+	discoverMu sync.Mutex
+	mu         sync.RWMutex
+	handlers   map[string]Handler
+	fallback   FallbackResolverFunc
+	discover   DiscoveryFunc
 	// resolving tracks in-flight fallback resolutions to prevent recursive
 	// calls and duplicate fetches for the same handler name.
 	resolving sync.Map
@@ -57,6 +74,37 @@ func (r *Registry) SetFallbackResolver(fn FallbackResolverFunc) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.fallback = fn
+}
+
+// SetDiscoveryFunc sets or replaces the on-demand discovery callback invoked
+// before List, All, and missing-handler Has/GetContext lookups. Discovery is
+// never invoked by GetRegistered, so callbacks may safely inspect or register
+// entries on the same Registry without deadlocking.
+func (r *Registry) SetDiscoveryFunc(fn DiscoveryFunc) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.discover = fn
+}
+
+func (r *Registry) runDiscovery(ctx context.Context) {
+	r.mu.RLock()
+	fn := r.discover
+	r.mu.RUnlock()
+	if fn == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	r.discoverMu.Lock()
+	defer r.discoverMu.Unlock()
+
+	r.mu.RLock()
+	fn = r.discover
+	r.mu.RUnlock()
+	if fn != nil {
+		_ = fn(ctx)
+	}
 }
 
 // Sentinel errors for the registry.
@@ -138,11 +186,22 @@ func (r *Registry) Get(name string) (Handler, error) {
 }
 
 // GetContext retrieves an auth handler by name, propagating the given context
-// into the fallback resolver. This allows callers to cancel long-running
-// fallback operations (e.g., plugin downloads) via context cancellation.
+// into discovery and the fallback resolver. This allows callers to cancel
+// long-running fallback operations (e.g., plugin downloads) via context
+// cancellation.
 func (r *Registry) GetContext(ctx context.Context, name string) (Handler, error) {
 	r.mu.RLock()
 	handler, exists := r.handlers[name]
+	r.mu.RUnlock()
+
+	if exists {
+		return handler, nil
+	}
+
+	r.runDiscovery(ctx)
+
+	r.mu.RLock()
+	handler, exists = r.handlers[name]
 	fallback := r.fallback
 	r.mu.RUnlock()
 
@@ -212,6 +271,14 @@ func (r *Registry) resolveWithFallbackContext(ctx context.Context, name string, 
 
 // List returns the names of all registered handlers in sorted order.
 func (r *Registry) List() []string {
+	return r.ListContext(context.Background())
+}
+
+// ListContext returns the names of all registered handlers in sorted order,
+// propagating ctx into any configured discovery callback.
+func (r *Registry) ListContext(ctx context.Context) []string {
+	r.runDiscovery(ctx)
+
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
@@ -225,15 +292,30 @@ func (r *Registry) List() []string {
 
 // Has returns true if a handler with the given name is registered.
 func (r *Registry) Has(name string) bool {
+	return r.HasContext(context.Background(), name)
+}
+
+// HasContext reports whether a handler with the given name is registered,
+// propagating ctx into any configured discovery callback on a miss.
+func (r *Registry) HasContext(ctx context.Context, name string) bool {
 	r.mu.RLock()
-	defer r.mu.RUnlock()
 	_, exists := r.handlers[name]
+	r.mu.RUnlock()
+	if exists {
+		return true
+	}
+
+	r.runDiscovery(ctx)
+
+	r.mu.RLock()
+	_, exists = r.handlers[name]
+	r.mu.RUnlock()
 	return exists
 }
 
 // GetRegistered retrieves a handler by name from the registry without
-// invoking the fallback resolver. Returns the handler and true if found,
-// or nil and false if not registered.
+// invoking discovery or the fallback resolver. Returns the handler and true if
+// found, or nil and false if not registered.
 func (r *Registry) GetRegistered(name string) (Handler, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -250,6 +332,14 @@ func (r *Registry) Count() int {
 
 // All returns all registered handlers as a map.
 func (r *Registry) All() map[string]Handler {
+	return r.AllContext(context.Background())
+}
+
+// AllContext returns all registered handlers as a map, propagating ctx into
+// any configured discovery callback.
+func (r *Registry) AllContext(ctx context.Context) map[string]Handler {
+	r.runDiscovery(ctx)
+
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 

@@ -1146,6 +1146,7 @@ func TestPoolErrorHTTPStatus(t *testing.T) {
 		{"local build not allowed", fmt.Errorf("plugin %q: %w", "qux", ErrLocalBuildNotAllowed), 403},
 		{"unconfigured registry", fmt.Errorf("plugin %q: %w", "qux", ErrUnconfiguredRegistry), 403},
 		{"catalog conflict", fmt.Errorf("plugin %q: %w", "qux", ErrCatalogConflict), 400},
+		{"busy version conflict", fmt.Errorf("plugin %q: %w", "qux", ErrPluginBusyVersionConflict), 409},
 		{"pool full", fmt.Errorf("plugin %q: %w", "baz", ErrPoolFull), 503},
 		{"pool closed", ErrPoolClosed, 503},
 		{"context canceled", fmt.Errorf("fetching: %w", context.Canceled), 499},
@@ -1402,5 +1403,490 @@ func TestNewPool_NilContextDefaultsToBackground(t *testing.T) {
 	case <-p.ctx.Done():
 		t.Fatal("pool context should be live")
 	default:
+	}
+}
+
+func TestPool_Has_And_EvictIfIdle(t *testing.T) {
+	t.Parallel()
+
+	var nilPool *Pool
+	assert.False(t, nilPool.Has("exec"))
+	assert.False(t, nilPool.EvictIfIdle("exec"))
+
+	reg := provider.NewRegistry()
+	p := NewPool(context.Background(), nil, reg, logr.Discard(), WithIdleTimeout(0))
+	defer p.Shutdown()
+
+	assert.False(t, p.Has("missing"))
+	assert.False(t, p.EvictIfIdle("missing"))
+
+	mock := &MockProviderPlugin{
+		providers: []string{"exec"},
+		descriptors: map[string]*provider.Descriptor{
+			"exec": {
+				Name:         "exec",
+				DisplayName:  "Exec",
+				Description:  "Exec provider",
+				APIVersion:   "v1",
+				Version:      semver.MustParse("1.0.0"),
+				Category:     "system",
+				Capabilities: []provider.Capability{provider.CapabilityAction},
+				Schema:       schemahelper.ObjectSchema(nil, nil),
+			},
+		},
+	}
+	client := NewClientFromPlugin(mock, "exec")
+	wrapper, err := NewProviderWrapper(client, "exec")
+	require.NoError(t, err)
+	require.NoError(t, reg.Register(wrapper))
+
+	dep := solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider}
+	p.Adopt("exec", client, dep, []string{"exec"})
+	assert.True(t, p.Has("exec"))
+
+	// Active reference blocks idle eviction.
+	require.True(t, p.Acquire("exec"))
+	assert.False(t, p.EvictIfIdle("exec"))
+	assert.True(t, p.Has("exec"))
+	assert.True(t, reg.Has("exec"))
+
+	// Once released to zero references, EvictIfIdle tears down and unregisters.
+	p.Release("exec")
+	assert.True(t, p.EvictIfIdle("exec"))
+	assert.False(t, p.Has("exec"))
+	assert.False(t, reg.Has("exec"))
+	assert.Equal(t, 1, p.Stats().Evicted)
+}
+
+func TestPool_EnsureAndAcquire_IdleVersionSwapAndBusyConflict(t *testing.T) {
+	t.Parallel()
+
+	cacheDir := t.TempDir()
+	cache := NewCache(cacheDir)
+	platform := CurrentPlatform()
+	cacheKey := PluginCacheKey("exec", solution.PluginKindProvider)
+
+	pathV1, err := cache.Put(cacheKey, "1.0.0", platform, []byte("bin-v1"))
+	require.NoError(t, err)
+
+	fetcher := NewFetcher(FetcherConfig{
+		Cache:      cache,
+		Platform:   platform,
+		BinaryName: "mycli",
+		Logger:     logr.Discard(),
+	})
+
+	var spawnCalls atomic.Int32
+	versionByPath := sync.Map{}
+	versionByPath.Store(pathV1, "1.0.0")
+
+	reg := provider.NewRegistry()
+	p := NewPool(
+		context.Background(),
+		fetcher,
+		reg,
+		logr.Discard(),
+		WithIdleTimeout(0),
+		WithMaxPlugins(1),
+		WithClientSpawner(func(path string, _ ...ClientOption) (*Client, error) {
+			spawnCalls.Add(1)
+			verVal, ok := versionByPath.Load(path)
+			if !ok {
+				return nil, fmt.Errorf("unexpected binary path: %s", path)
+			}
+			verStr := verVal.(string)
+			impl := &MockProviderPlugin{
+				providers: []string{"exec"},
+				descriptors: map[string]*provider.Descriptor{
+					"exec": {
+						Name:         "exec",
+						DisplayName:  "Exec",
+						Description:  "Exec provider",
+						APIVersion:   "v1",
+						Version:      semver.MustParse(verStr),
+						Category:     "system",
+						Capabilities: []provider.Capability{provider.CapabilityFrom},
+						Schema:       schemahelper.ObjectSchema(nil, nil),
+					},
+				},
+			}
+			return NewClientFromPlugin(impl, "exec"), nil
+		}),
+	)
+	defer p.Shutdown()
+
+	openDep := solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Version: "latest"}
+
+	// Initial load fetches and spawns 1.0.0 from cache.
+	rel1, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{openDep})
+	require.NoError(t, err)
+	prov, ok := reg.Get("exec")
+	require.True(t, ok)
+	assert.Equal(t, "1.0.0", prov.Descriptor().Version.String())
+	assert.Equal(t, int32(1), spawnCalls.Load())
+	rel1()
+
+	// Unchanged cache reuses the idle 1.0.0 entry without respawning.
+	relReuse, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{openDep})
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), spawnCalls.Load())
+	relReuse()
+
+	// Install 2.0.0 into cache while idle: open lookup swaps cleanly to 2.0.0
+	// even with WithMaxPlugins(1).
+	pathV2, err := cache.Put(cacheKey, "2.0.0", platform, []byte("bin-v2"))
+	require.NoError(t, err)
+	versionByPath.Store(pathV2, "2.0.0")
+
+	rel2, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{openDep})
+	require.NoError(t, err)
+	prov, ok = reg.Get("exec")
+	require.True(t, ok)
+	assert.Equal(t, "2.0.0", prov.Descriptor().Version.String())
+	assert.Equal(t, int32(2), spawnCalls.Load())
+
+	// While 2.0.0 has an active reference (refCount == 1):
+	// 1) Explicit version pin to 1.0.0 fails with ErrPluginBusyVersionConflict
+	//    without disrupting the active 2.0.0 provider.
+	pinV1 := solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Version: "1.0.0"}
+	_, conflictErr := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{pinV1})
+	require.ErrorIs(t, conflictErr, ErrPluginBusyVersionConflict)
+	prov, ok = reg.Get("exec")
+	require.True(t, ok)
+	assert.Equal(t, "2.0.0", prov.Descriptor().Version.String())
+
+	// 2) Even if 3.0.0 lands in cache while 2.0.0 is active, an unpinned
+	//    open-constraint caller reuses active 2.0.0 without failing.
+	pathV3, err := cache.Put(cacheKey, "3.0.0", platform, []byte("bin-v3"))
+	require.NoError(t, err)
+	versionByPath.Store(pathV3, "3.0.0")
+
+	relConcurrentOpen, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{openDep})
+	require.NoError(t, err)
+	relConcurrentOpen()
+
+	// Release active 2.0.0 reference so refCount drops to 0.
+	rel2()
+
+	// Explicit pin to 1.0.0 now swaps cleanly while idle.
+	relPin1, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{pinV1})
+	require.NoError(t, err)
+	prov, ok = reg.Get("exec")
+	require.True(t, ok)
+	assert.Equal(t, "1.0.0", prov.Descriptor().Version.String())
+	relPin1()
+
+	// Next unpinned call swaps back to latest cached version (3.0.0).
+	relLatest, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{openDep})
+	require.NoError(t, err)
+	prov, ok = reg.Get("exec")
+	require.True(t, ok)
+	assert.Equal(t, "3.0.0", prov.Descriptor().Version.String())
+	relLatest()
+
+	// Pre-release 4.0.0-alpha.1 in cache without pre-release opt-in must not
+	// cause checkEntryStale to thrash/evict stable 3.0.0.
+	spawnsBeforePre := spawnCalls.Load()
+	_, err = cache.Put(cacheKey, "4.0.0-alpha.1", platform, []byte("bin-v4-pre"))
+	require.NoError(t, err)
+	relNoThrash, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{openDep})
+	require.NoError(t, err)
+	assert.Equal(t, spawnsBeforePre, spawnCalls.Load(), "cached pre-release must not trigger evict/respawn thrashing")
+	relNoThrash()
+}
+
+func TestPool_EnsureAndAcquire_ConcurrentStartingPinConflict(t *testing.T) {
+	t.Parallel()
+
+	cacheDir := t.TempDir()
+	cache := NewCache(cacheDir)
+	platform := CurrentPlatform()
+	cacheKey := PluginCacheKey("exec", solution.PluginKindProvider)
+
+	pathV1, err := cache.Put(cacheKey, "1.0.0", platform, []byte("bin-v1"))
+	require.NoError(t, err)
+	_, err = cache.Put(cacheKey, "2.0.0", platform, []byte("bin-v2"))
+	require.NoError(t, err)
+
+	fetcher := NewFetcher(FetcherConfig{
+		Cache:      cache,
+		Platform:   platform,
+		BinaryName: "mycli",
+		Logger:     logr.Discard(),
+	})
+
+	spawnEntered := make(chan struct{})
+	releaseSpawn := make(chan struct{})
+	var firstSpawn sync.Once
+
+	reg := provider.NewRegistry()
+	p := NewPool(
+		context.Background(),
+		fetcher,
+		reg,
+		logr.Discard(),
+		WithIdleTimeout(0),
+		WithClientSpawner(func(path string, _ ...ClientOption) (*Client, error) {
+			firstSpawn.Do(func() {
+				close(spawnEntered)
+				<-releaseSpawn
+			})
+			ver := "2.0.0"
+			if path == pathV1 {
+				ver = "1.0.0"
+			}
+			impl := &MockProviderPlugin{
+				providers: []string{"exec"},
+				descriptors: map[string]*provider.Descriptor{
+					"exec": {
+						Name:         "exec",
+						DisplayName:  "Exec",
+						Description:  "Exec provider",
+						APIVersion:   "v1",
+						Version:      semver.MustParse(ver),
+						Category:     "system",
+						Capabilities: []provider.Capability{provider.CapabilityFrom},
+						Schema:       schemahelper.ObjectSchema(nil, nil),
+					},
+				},
+			}
+			return NewClientFromPlugin(impl, "exec"), nil
+		}),
+	)
+	defer p.Shutdown()
+
+	// Goroutine A starts spawning 2.0.0 (latest) and holds its reference.
+	relACh := make(chan func(), 1)
+	errACh := make(chan error, 1)
+	go func() {
+		rel, e := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
+			{Name: "exec", Kind: solution.PluginKindProvider, Version: "2.0.0"},
+		})
+		relACh <- rel
+		errACh <- e
+	}()
+
+	<-spawnEntered
+
+	// Goroutine B arrives while entry is still entryStarting, pinning 1.0.0:
+	// it must NOT silently acquire 2.0.0!
+	errBCh := make(chan error, 1)
+	relBCh := make(chan func(), 1)
+	go func() {
+		rel, e := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
+			{Name: "exec", Kind: solution.PluginKindProvider, Version: "1.0.0"},
+		})
+		relBCh <- rel
+		errBCh <- e
+	}()
+
+	// Give B a brief moment to enter wait, then release the 2.0.0 spawn.
+	time.Sleep(15 * time.Millisecond)
+	close(releaseSpawn)
+
+	errA := <-errACh
+	relA := <-relACh
+	errB := <-errBCh
+	relB := <-relBCh
+
+	// Under concurrent scheduling either A acquires 2.0.0 first (blocking B with
+	// ErrPluginBusyVersionConflict) or B swaps idle 2.0.0 to 1.0.0 before A
+	// acquires (blocking A with ErrPluginBusyVersionConflict). Neither caller
+	// may ever silently receive the wrong version.
+	require.True(t, errA == nil || errB == nil, "at least one concurrent caller must succeed")
+	if errA != nil {
+		assert.ErrorIs(t, errA, ErrPluginBusyVersionConflict)
+	}
+	if errB != nil {
+		assert.ErrorIs(t, errB, ErrPluginBusyVersionConflict)
+	}
+	if relA != nil && relB == nil {
+		prov, ok := reg.Get("exec")
+		require.True(t, ok)
+		assert.Equal(t, "2.0.0", prov.Descriptor().Version.String())
+	}
+	if relB != nil && relA == nil {
+		prov, ok := reg.Get("exec")
+		require.True(t, ok)
+		assert.Equal(t, "1.0.0", prov.Descriptor().Version.String())
+	}
+	if relA != nil {
+		relA()
+	}
+	if relB != nil {
+		relB()
+	}
+}
+
+func TestPool_DependencyForProvider_PreservesOwnershipAcrossReplacementAndTracksRemovedProviders(t *testing.T) {
+	t.Parallel()
+
+	cacheDir := t.TempDir()
+	cache := NewCache(cacheDir)
+	platform := CurrentPlatform()
+	cacheKey := PluginCacheKey("toolkit", solution.PluginKindProvider)
+
+	pathV1, err := cache.Put(cacheKey, "1.0.0", platform, []byte("toolkit-v1"))
+	require.NoError(t, err)
+	pathV2, err := cache.Put(cacheKey, "2.0.0", platform, []byte("toolkit-v2"))
+	require.NoError(t, err)
+
+	fetcher := NewFetcher(FetcherConfig{
+		Cache:      cache,
+		Platform:   platform,
+		BinaryName: "mycli",
+		Logger:     logr.Discard(),
+	})
+
+	v2SpawnEntered := make(chan struct{})
+	releaseV2Spawn := make(chan struct{})
+
+	reg := provider.NewRegistry()
+	p := NewPool(
+		context.Background(),
+		fetcher,
+		reg,
+		logr.Discard(),
+		WithIdleTimeout(0),
+		WithClientSpawner(func(path string, _ ...ClientOption) (*Client, error) {
+			if path == pathV1 {
+				impl := &MockProviderPlugin{
+					providers: []string{"custom-provider", "legacy-provider"},
+					descriptors: map[string]*provider.Descriptor{
+						"custom-provider": {
+							Name:         "custom-provider",
+							DisplayName:  "Custom",
+							Description:  "Custom provider",
+							APIVersion:   "v1",
+							Version:      semver.MustParse("1.0.0"),
+							Capabilities: []provider.Capability{provider.CapabilityFrom},
+							Schema:       schemahelper.ObjectSchema(nil, nil),
+						},
+						"legacy-provider": {
+							Name:         "legacy-provider",
+							DisplayName:  "Legacy",
+							Description:  "Legacy provider",
+							APIVersion:   "v1",
+							Version:      semver.MustParse("1.0.0"),
+							Capabilities: []provider.Capability{provider.CapabilityFrom},
+							Schema:       schemahelper.ObjectSchema(nil, nil),
+						},
+					},
+				}
+				return NewClientFromPlugin(impl, "toolkit"), nil
+			}
+			if path == pathV2 {
+				close(v2SpawnEntered)
+				<-releaseV2Spawn
+			}
+			impl := &MockProviderPlugin{
+				providers: []string{"custom-provider"},
+				descriptors: map[string]*provider.Descriptor{
+					"custom-provider": {
+						Name:         "custom-provider",
+						DisplayName:  "Custom",
+						Description:  "Custom provider",
+						APIVersion:   "v1",
+						Version:      semver.MustParse("2.0.0"),
+						Capabilities: []provider.Capability{provider.CapabilityFrom},
+						Schema:       schemahelper.ObjectSchema(nil, nil),
+					},
+				},
+			}
+			return NewClientFromPlugin(impl, "toolkit"), nil
+		}),
+	)
+	defer p.Shutdown()
+
+	require.NoError(t, p.Ensure(context.Background(), []solution.PluginDependency{
+		{Name: "toolkit", Kind: solution.PluginKindProvider, Version: "1.0.0"},
+	}))
+
+	swapDone := make(chan error, 1)
+	go func() {
+		swapDone <- p.Ensure(context.Background(), []solution.PluginDependency{
+			{Name: "toolkit", Kind: solution.PluginKindProvider, Version: "2.0.0"},
+		})
+	}()
+
+	<-v2SpawnEntered
+	// While the v2 replacement is still starting (registeredProviders empty),
+	// DependencyForProvider preserves ownership from the replaced entry.
+	depDuringSwap, ok := p.DependencyForProvider("custom-provider")
+	require.True(t, ok, "ownership must remain visible while replacement entry is starting")
+	assert.Equal(t, "toolkit", depDuringSwap.LocalName())
+
+	close(releaseV2Spawn)
+	require.NoError(t, <-swapDone)
+
+	// After v2 completes without legacy-provider, active ownership drops legacy-provider
+	// while ProvidersForPlugin retains both names for cache invalidation.
+	_, legacyOwned := p.DependencyForProvider("legacy-provider")
+	assert.False(t, legacyOwned, "provider removed in v2 must no longer report active pool ownership")
+	allProviders := p.ProvidersForPlugin("toolkit")
+	assert.ElementsMatch(t, []string{"custom-provider", "legacy-provider"}, allProviders)
+}
+
+func BenchmarkPool_EnsureAndAcquire_CachedFreshCheck(b *testing.B) {
+	cacheDir := b.TempDir()
+	cache := NewCache(cacheDir)
+	platform := CurrentPlatform()
+	cacheKey := PluginCacheKey("exec", solution.PluginKindProvider)
+	_, err := cache.Put(cacheKey, "1.0.0", platform, []byte("bin-v1"))
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	fetcher := NewFetcher(FetcherConfig{
+		Cache:      cache,
+		Platform:   platform,
+		BinaryName: "mycli",
+		Logger:     logr.Discard(),
+	})
+
+	reg := provider.NewRegistry()
+	p := NewPool(
+		context.Background(),
+		fetcher,
+		reg,
+		logr.Discard(),
+		WithIdleTimeout(0),
+		WithClientSpawner(func(_ string, _ ...ClientOption) (*Client, error) {
+			impl := &MockProviderPlugin{
+				providers: []string{"exec"},
+				descriptors: map[string]*provider.Descriptor{
+					"exec": {
+						Name:         "exec",
+						DisplayName:  "Exec",
+						Description:  "Exec provider",
+						APIVersion:   "v1",
+						Version:      semver.MustParse("1.0.0"),
+						Category:     "system",
+						Capabilities: []provider.Capability{provider.CapabilityFrom},
+						Schema:       schemahelper.ObjectSchema(nil, nil),
+					},
+				},
+			}
+			return NewClientFromPlugin(impl, "exec"), nil
+		}),
+	)
+	defer p.Shutdown()
+
+	ctx := context.Background()
+	deps := []solution.PluginDependency{{Name: "exec", Kind: solution.PluginKindProvider, Version: "latest"}}
+	rel, err := p.EnsureAndAcquire(ctx, deps)
+	if err != nil {
+		b.Fatal(err)
+	}
+	rel()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		r, e := p.EnsureAndAcquire(ctx, deps)
+		if e != nil {
+			b.Fatal(e)
+		}
+		r()
 	}
 }
