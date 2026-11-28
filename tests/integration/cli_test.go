@@ -3824,12 +3824,12 @@ func TestIntegration_RunResolver_MultipleNamedResolvers(t *testing.T) {
 
 	assert.Equal(t, 0, exitCode)
 
-	// hostname depends on environment and region (via CEL: _.environment + '-server-' + _.region)
-	// Both requested resolvers and their transitive deps should be present
+	// hostname depends on environment and region, which execute transitively
+	// while output is scoped to the explicitly requested resolver names.
 	assert.Contains(t, stdout, "\"hostname\"")
 	assert.Contains(t, stdout, "\"port\"")
-	assert.Contains(t, stdout, "\"environment\"")
-	assert.Contains(t, stdout, "\"region\"")
+	assert.NotContains(t, stdout, "\"environment\"")
+	assert.NotContains(t, stdout, "\"region\"")
 
 	// exposedPort and config were not requested and are not dependencies
 	assert.NotContains(t, stdout, "\"exposedPort\"")

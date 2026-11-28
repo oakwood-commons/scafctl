@@ -23,6 +23,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
@@ -62,6 +63,7 @@ func TestCommandResolver(t *testing.T) {
 	assert.NotNil(t, ff.Lookup("phase-timeout"))
 
 	// Verify resolver-specific flags
+	assert.NotNil(t, ff.Lookup("include-deps"))
 	assert.NotNil(t, ff.Lookup("skip-transform"))
 
 	// Should NOT have solution-specific flags
@@ -84,6 +86,10 @@ func TestCommandResolver_FlagDefaults(t *testing.T) {
 	output, err := ff.GetString("output")
 	require.NoError(t, err)
 	assert.Equal(t, "auto", output)
+
+	includeDeps, err := ff.GetBool("include-deps")
+	require.NoError(t, err)
+	assert.False(t, includeDeps)
 
 	skipTransform, err := ff.GetBool("skip-transform")
 	require.NoError(t, err)
@@ -259,39 +265,81 @@ spec:
 	err := os.WriteFile(solutionPath, []byte(solutionContent), 0o600)
 	require.NoError(t, err)
 
-	var stdout, stderr bytes.Buffer
-	streams := &terminal.IOStreams{
-		In:     nil,
-		Out:    &stdout,
-		ErrOut: &stderr,
-	}
-	cliParams := settings.NewCliParams()
-	cliParams.ExitOnError = false
+	t.Run("default omits transitive dependencies from output", func(t *testing.T) {
+		t.Parallel()
 
-	opts := &ResolverOptions{
-		sharedResolverOptions: sharedResolverOptions{
-			IOStreams:       streams,
-			CliParams:       cliParams,
-			File:            solutionPath,
-			KvxOutputFlags:  flags.KvxOutputFlags{Output: "json"},
-			ResolverTimeout: 30 * time.Second,
-			PhaseTimeout:    5 * time.Minute,
-			registry:        testRegistry(),
-		},
-		Names: []string{"dependent"},
-	}
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{
+			In:     nil,
+			Out:    &stdout,
+			ErrOut: &stderr,
+		}
+		cliParams := settings.NewCliParams()
+		cliParams.ExitOnError = false
 
-	lgr := logger.Get(0)
-	ctx := logger.WithLogger(context.Background(), lgr)
+		opts := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				File:            solutionPath,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "json"},
+				ResolverTimeout: 30 * time.Second,
+				PhaseTimeout:    5 * time.Minute,
+				registry:        testRegistry(),
+			},
+			Names: []string{"dependent"},
+		}
 
-	err = opts.Run(ctx)
-	require.NoError(t, err)
+		lgr := logger.Get(0)
+		ctx := logger.WithLogger(context.Background(), lgr)
 
-	// Should have base (dependency of dependent) and dependent but not independent
-	output := stdout.String()
-	assert.Contains(t, output, "base")
-	assert.Contains(t, output, "dependent")
-	assert.NotContains(t, output, "independent-value")
+		runErr := opts.Run(ctx)
+		require.NoError(t, runErr)
+
+		var result map[string]any
+		require.NoError(t, json.Unmarshal(stdout.Bytes(), &result))
+		assert.Equal(t, map[string]any{"dependent": "base-value"}, result)
+	})
+
+	t.Run("include-deps emits transitive dependencies alongside requested resolver", func(t *testing.T) {
+		t.Parallel()
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{
+			In:     nil,
+			Out:    &stdout,
+			ErrOut: &stderr,
+		}
+		cliParams := settings.NewCliParams()
+		cliParams.ExitOnError = false
+
+		opts := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				File:            solutionPath,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "json"},
+				ResolverTimeout: 30 * time.Second,
+				PhaseTimeout:    5 * time.Minute,
+				registry:        testRegistry(),
+			},
+			Names:       []string{"dependent"},
+			IncludeDeps: true,
+		}
+
+		lgr := logger.Get(0)
+		ctx := logger.WithLogger(context.Background(), lgr)
+
+		runErr := opts.Run(ctx)
+		require.NoError(t, runErr)
+
+		var result map[string]any
+		require.NoError(t, json.Unmarshal(stdout.Bytes(), &result))
+		assert.Equal(t, map[string]any{
+			"base":      "base-value",
+			"dependent": "base-value",
+		}, result)
+	})
 }
 
 func TestResolverOptions_Run_MultipleNamedResolvers(t *testing.T) {
@@ -354,47 +402,90 @@ spec:
 	err := os.WriteFile(solutionPath, []byte(solutionContent), 0o600)
 	require.NoError(t, err)
 
-	var stdout, stderr bytes.Buffer
-	streams := &terminal.IOStreams{
-		In:     nil,
-		Out:    &stdout,
-		ErrOut: &stderr,
-	}
-	cliParams := settings.NewCliParams()
-	cliParams.ExitOnError = false
+	t.Run("default scopes output to requested resolver names", func(t *testing.T) {
+		t.Parallel()
 
-	opts := &ResolverOptions{
-		sharedResolverOptions: sharedResolverOptions{
-			IOStreams:       streams,
-			CliParams:       cliParams,
-			File:            solutionPath,
-			KvxOutputFlags:  flags.KvxOutputFlags{Output: "json"},
-			ResolverTimeout: 30 * time.Second,
-			PhaseTimeout:    5 * time.Minute,
-			registry:        testRegistry(),
-		},
-		Names: []string{"host", "port"},
-	}
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{
+			In:     nil,
+			Out:    &stdout,
+			ErrOut: &stderr,
+		}
+		cliParams := settings.NewCliParams()
+		cliParams.ExitOnError = false
 
-	lgr := logger.Get(0)
-	ctx := logger.WithLogger(context.Background(), lgr)
+		opts := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				File:            solutionPath,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "json"},
+				ResolverTimeout: 30 * time.Second,
+				PhaseTimeout:    5 * time.Minute,
+				registry:        testRegistry(),
+			},
+			Names: []string{"host", "port"},
+		}
 
-	err = opts.Run(ctx)
-	require.NoError(t, err)
+		lgr := logger.Get(0)
+		ctx := logger.WithLogger(context.Background(), lgr)
 
-	var result map[string]any
-	err = json.Unmarshal(stdout.Bytes(), &result)
-	require.NoError(t, err)
+		runErr := opts.Run(ctx)
+		require.NoError(t, runErr)
 
-	// Should include host, port, and transitive dep env (host -> env via rslvr:)
-	assert.Contains(t, result, "host")
-	assert.Contains(t, result, "port")
-	assert.Contains(t, result, "env")
+		var result map[string]any
+		require.NoError(t, json.Unmarshal(stdout.Bytes(), &result))
 
-	// Should NOT include url, unrelated, or region (not requested, not a dependency)
-	assert.NotContains(t, result, "url")
-	assert.NotContains(t, result, "unrelated")
-	assert.NotContains(t, result, "region")
+		assert.Equal(t, "production", result["host"])
+		assert.Equal(t, float64(8080), result["port"])
+		assert.NotContains(t, result, "env")
+		assert.NotContains(t, result, "url")
+		assert.NotContains(t, result, "unrelated")
+		assert.NotContains(t, result, "region")
+	})
+
+	t.Run("include-deps includes transitive dependency env", func(t *testing.T) {
+		t.Parallel()
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{
+			In:     nil,
+			Out:    &stdout,
+			ErrOut: &stderr,
+		}
+		cliParams := settings.NewCliParams()
+		cliParams.ExitOnError = false
+
+		opts := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				File:            solutionPath,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "json"},
+				ResolverTimeout: 30 * time.Second,
+				PhaseTimeout:    5 * time.Minute,
+				registry:        testRegistry(),
+			},
+			Names:       []string{"host", "port"},
+			IncludeDeps: true,
+		}
+
+		lgr := logger.Get(0)
+		ctx := logger.WithLogger(context.Background(), lgr)
+
+		runErr := opts.Run(ctx)
+		require.NoError(t, runErr)
+
+		var result map[string]any
+		require.NoError(t, json.Unmarshal(stdout.Bytes(), &result))
+
+		assert.Contains(t, result, "host")
+		assert.Contains(t, result, "port")
+		assert.Contains(t, result, "env")
+		assert.NotContains(t, result, "url")
+		assert.NotContains(t, result, "unrelated")
+		assert.NotContains(t, result, "region")
+	})
 }
 
 func TestResolverOptions_Run_UnknownName(t *testing.T) {
@@ -4010,4 +4101,818 @@ func TestCommandResolver_DynamicHelp_CatalogAndVersionSelectors(t *testing.T) {
 	require.NoError(t, cmd5.ExecuteContext(provider.WithWorkingDirectory(t.Context(), emptyDir)))
 	assert.Contains(t, out5.String(), "stdin_only_param")
 	assert.Contains(t, out5.String(), "parameter from stdin")
+}
+
+func TestResolverOptions_Run_PositionalScopeMatrix(t *testing.T) {
+	t.Parallel()
+
+	solutionYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: positional-scope-matrix
+  version: 1.0.0
+spec:
+  resolvers:
+    owner:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: platform-team
+    rawData:
+      type: string
+      internal: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: internal-payload
+    secretInternal:
+      type: string
+      internal: true
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: secret-internal-val
+    publicSecret:
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: top-secret-val
+    summary:
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "_.owner + ':' + _.rawData"
+    port:
+      type: int
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: 9090
+    unrelated:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: unused-value
+`
+
+	writeSolution := func(t *testing.T) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "solution.yaml")
+		require.NoError(t, os.WriteFile(p, []byte(solutionYAML), 0o600))
+		return p
+	}
+
+	t.Run("single target json omits internal and normal dependencies unless --include-deps", func(t *testing.T) {
+		t.Parallel()
+		solPath := writeSolution(t)
+
+		var stdout, stderr bytes.Buffer
+		cliParams := settings.NewCliParams()
+		cliParams.ExitOnError = false
+
+		opts := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       &terminal.IOStreams{Out: &stdout, ErrOut: &stderr},
+				CliParams:       cliParams,
+				File:            solPath,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "json"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+			Names: []string{"summary"},
+		}
+
+		ctx := redact.WithSuppressGitHubActionsMasks(logger.WithLogger(context.Background(), logger.Get(0)))
+		require.NoError(t, opts.Run(ctx))
+
+		var got map[string]any
+		require.NoError(t, json.Unmarshal(stdout.Bytes(), &got))
+		assert.Equal(t, map[string]any{"summary": "platform-team:internal-payload"}, got)
+	})
+
+	t.Run("single target with --include-deps json includes executed dependencies", func(t *testing.T) {
+		t.Parallel()
+		solPath := writeSolution(t)
+
+		var stdout, stderr bytes.Buffer
+		cliParams := settings.NewCliParams()
+		cliParams.ExitOnError = false
+
+		opts := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       &terminal.IOStreams{Out: &stdout, ErrOut: &stderr},
+				CliParams:       cliParams,
+				File:            solPath,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "json"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+			Names:       []string{"summary"},
+			IncludeDeps: true,
+		}
+
+		ctx := redact.WithSuppressGitHubActionsMasks(logger.WithLogger(context.Background(), logger.Get(0)))
+		require.NoError(t, opts.Run(ctx))
+
+		var got map[string]any
+		require.NoError(t, json.Unmarshal(stdout.Bytes(), &got))
+		assert.Equal(t, map[string]any{
+			"owner":   "platform-team",
+			"rawData": "internal-payload",
+			"summary": "platform-team:internal-payload",
+		}, got)
+	})
+
+	t.Run("single target with --resolve-all json includes all resolvers", func(t *testing.T) {
+		t.Parallel()
+		solPath := writeSolution(t)
+
+		var stdout, stderr bytes.Buffer
+		cliParams := settings.NewCliParams()
+		cliParams.ExitOnError = false
+
+		opts := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       &terminal.IOStreams{Out: &stdout, ErrOut: &stderr},
+				CliParams:       cliParams,
+				File:            solPath,
+				ResolveAll:      true,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "json"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+			Names: []string{"summary"},
+		}
+
+		ctx := redact.WithSuppressGitHubActionsMasks(logger.WithLogger(context.Background(), logger.Get(0)))
+		require.NoError(t, opts.Run(ctx))
+
+		var got map[string]any
+		require.NoError(t, json.Unmarshal(stdout.Bytes(), &got))
+		assert.Contains(t, got, "summary")
+		assert.Contains(t, got, "owner")
+		assert.Contains(t, got, "rawData")
+		assert.Contains(t, got, "unrelated")
+	})
+
+	t.Run("yaml table and quiet output formats honor positional scoping", func(t *testing.T) {
+		t.Parallel()
+		solPath := writeSolution(t)
+
+		for _, format := range []string{"yaml", "table", "quiet"} {
+			var stdout, stderr bytes.Buffer
+			cliParams := settings.NewCliParams()
+			cliParams.ExitOnError = false
+			cliParams.NoColor = true
+
+			opts := &ResolverOptions{
+				sharedResolverOptions: sharedResolverOptions{
+					IOStreams:       &terminal.IOStreams{Out: &stdout, ErrOut: &stderr},
+					CliParams:       cliParams,
+					File:            solPath,
+					KvxOutputFlags:  flags.KvxOutputFlags{Output: format},
+					ResolverTimeout: 10 * time.Second,
+					PhaseTimeout:    30 * time.Second,
+					registry:        actionScopedTestRegistry(),
+				},
+				Names: []string{"summary", "port"},
+			}
+
+			ctx := redact.WithSuppressGitHubActionsMasks(logger.WithLogger(context.Background(), logger.Get(0)))
+			require.NoError(t, opts.Run(ctx), "format=%s", format)
+
+			out := stdout.String()
+			if format == "quiet" {
+				assert.Empty(t, out)
+				continue
+			}
+			assert.Contains(t, out, "summary", "format=%s", format)
+			assert.Contains(t, out, "platform-team:internal-payload", "format=%s", format)
+			assert.Contains(t, out, "port", "format=%s", format)
+			assert.Contains(t, out, "9090", "format=%s", format)
+			assert.NotContains(t, out, "rawData", "format=%s", format)
+			assert.NotContains(t, out, "owner", "format=%s", format)
+			assert.NotContains(t, out, "unrelated", "format=%s", format)
+		}
+	})
+
+	t.Run("explicit internal target renders in json and table while preserving sensitive redaction", func(t *testing.T) {
+		t.Parallel()
+		solPath := writeSolution(t)
+
+		// Explicit non-sensitive internal target in table mode is shown.
+		var tableOut, tableErr bytes.Buffer
+		cliParams := settings.NewCliParams()
+		cliParams.ExitOnError = false
+		cliParams.NoColor = true
+
+		optsTable := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       &terminal.IOStreams{Out: &tableOut, ErrOut: &tableErr},
+				CliParams:       cliParams,
+				File:            solPath,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "table"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+			Names: []string{"rawData"},
+		}
+		ctx := redact.WithSuppressGitHubActionsMasks(logger.WithLogger(context.Background(), logger.Get(0)))
+		require.NoError(t, optsTable.Run(ctx))
+		assert.Contains(t, tableOut.String(), "rawData")
+		assert.Contains(t, tableOut.String(), "internal-payload")
+
+		// Explicit internal + sensitive target in table mode still redacts value.
+		var secOut, secErr bytes.Buffer
+		optsSec := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       &terminal.IOStreams{Out: &secOut, ErrOut: &secErr},
+				CliParams:       cliParams,
+				File:            solPath,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "table"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+			Names: []string{"secretInternal"},
+		}
+		require.NoError(t, optsSec.Run(ctx))
+		assert.Contains(t, secOut.String(), "secretInternal")
+		assert.Contains(t, secOut.String(), "[REDACTED]")
+		assert.NotContains(t, secOut.String(), "secret-internal-val")
+
+		// Non-targeted internal dependency stays omitted in table mode even with --include-deps.
+		var depsTableOut, depsTableErr bytes.Buffer
+		optsDepsTable := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       &terminal.IOStreams{Out: &depsTableOut, ErrOut: &depsTableErr},
+				CliParams:       cliParams,
+				File:            solPath,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "table"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+			Names:       []string{"summary"},
+			IncludeDeps: true,
+		}
+		require.NoError(t, optsDepsTable.Run(ctx))
+		assert.Contains(t, depsTableOut.String(), "summary")
+		assert.Contains(t, depsTableOut.String(), "owner")
+		assert.NotContains(t, depsTableOut.String(), "rawData")
+	})
+
+	t.Run("show-execution and snapshot retain full dependency metadata when target is scoped", func(t *testing.T) {
+		t.Parallel()
+		solPath := writeSolution(t)
+
+		var execOut, execErr bytes.Buffer
+		cliParams := settings.NewCliParams()
+		cliParams.ExitOnError = false
+
+		optsExec := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       &terminal.IOStreams{Out: &execOut, ErrOut: &execErr},
+				CliParams:       cliParams,
+				File:            solPath,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "json"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+			Names:         []string{"summary"},
+			ShowExecution: true,
+		}
+		ctx := redact.WithSuppressGitHubActionsMasks(logger.WithLogger(context.Background(), logger.Get(0)))
+		require.NoError(t, optsExec.Run(ctx))
+
+		var execResult map[string]any
+		require.NoError(t, json.Unmarshal(execOut.Bytes(), &execResult))
+		assert.Equal(t, "platform-team:internal-payload", execResult["summary"])
+		assert.NotContains(t, execResult, "owner")
+		assert.NotContains(t, execResult, "rawData")
+		execMeta, ok := execResult["__execution"].(map[string]any)
+		require.True(t, ok)
+		resolversMeta, ok := execMeta["resolvers"].(map[string]any)
+		require.True(t, ok)
+		assert.Contains(t, resolversMeta, "summary")
+		assert.Contains(t, resolversMeta, "owner")
+		assert.Contains(t, resolversMeta, "rawData")
+
+		snapFile := filepath.Join(t.TempDir(), "snapshot.json")
+		var snapOut, snapErr bytes.Buffer
+		optsSnap := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       &terminal.IOStreams{Out: &snapOut, ErrOut: &snapErr},
+				CliParams:       cliParams,
+				File:            solPath,
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+			Names:        []string{"summary"},
+			Snapshot:     true,
+			SnapshotFile: snapFile,
+		}
+		require.NoError(t, optsSnap.Run(ctx))
+		snapBytes, readErr := os.ReadFile(snapFile)
+		require.NoError(t, readErr)
+		var snapDoc map[string]any
+		require.NoError(t, json.Unmarshal(snapBytes, &snapDoc))
+		snapResolvers, ok := snapDoc["resolvers"].(map[string]any)
+		require.True(t, ok)
+		assert.Contains(t, snapResolvers, "summary")
+		assert.Contains(t, snapResolvers, "owner")
+		assert.Contains(t, snapResolvers, "rawData")
+	})
+
+	t.Run("failing transitive dependency preserves diagnostics in structured failure output", func(t *testing.T) {
+		t.Parallel()
+		brokenSolPath := filepath.Join(t.TempDir(), "broken.yaml")
+		brokenYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: broken-dep-scope
+  version: 1.0.0
+spec:
+  resolvers:
+    brokenDep:
+      internal: true
+      resolve:
+        with:
+          - provider: broken-from
+    summary:
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "string(_.brokenDep)"
+`
+		require.NoError(t, os.WriteFile(brokenSolPath, []byte(brokenYAML), 0o600))
+
+		var brokenCalls atomic.Int32
+		var stdout, stderr bytes.Buffer
+		cliParams := settings.NewCliParams()
+		cliParams.ExitOnError = false
+
+		opts := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       &terminal.IOStreams{Out: &stdout, ErrOut: &stderr},
+				CliParams:       cliParams,
+				File:            brokenSolPath,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "json"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(newCountingFailResolverProvider(&brokenCalls)),
+			},
+			Names: []string{"summary"},
+		}
+
+		ctx := redact.WithSuppressGitHubActionsMasks(logger.WithLogger(context.Background(), logger.Get(0)))
+		runErr := opts.Run(ctx)
+		require.Error(t, runErr)
+		assert.Equal(t, int32(1), brokenCalls.Load())
+
+		var failureDoc map[string]any
+		require.NoError(t, json.Unmarshal(stdout.Bytes(), &failureDoc))
+		assert.Equal(t, "failed", failureDoc["__status"])
+		diagsJSON, marshalErr := json.Marshal(failureDoc["__diagnostics"])
+		require.NoError(t, marshalErr)
+		assert.Contains(t, string(diagsJSON), "brokenDep")
+	})
+
+	t.Run("embedder custom binary name mycli wires --include-deps help and scoped execution", func(t *testing.T) {
+		t.Parallel()
+		solPath := writeSolution(t)
+
+		cliParams := settings.NewCliParams()
+		cliParams.BinaryName = "mycli"
+		cliParams.ExitOnError = false
+
+		helpStreams, _, _ := terminal.NewTestIOStreams()
+		var helpOut bytes.Buffer
+		cmd := CommandResolver(cliParams, helpStreams, "mycli/run")
+		cmd.SetOut(&helpOut)
+		cmd.SetArgs([]string{"--help"})
+		require.NoError(t, cmd.ExecuteContext(provider.WithWorkingDirectory(t.Context(), t.TempDir())))
+		assert.Contains(t, helpOut.String(), "mycli run resolver db config --include-deps")
+		assert.Contains(t, helpOut.String(), "--include-deps")
+
+		valCmd := CommandValidateResolver(cliParams, helpStreams, "mycli/validate")
+		require.NotNil(t, valCmd.Flags().Lookup("include-deps"))
+
+		var runOut, runErr bytes.Buffer
+		runStreams := &terminal.IOStreams{Out: &runOut, ErrOut: &runErr}
+		execCmd := CommandResolver(cliParams, runStreams, "mycli/run")
+		execCmd.SetArgs([]string{"summary", "-f", solPath, "-o", "json"})
+		ctx := redact.WithSuppressGitHubActionsMasks(logger.WithLogger(context.Background(), logger.Get(0)))
+		require.NoError(t, execCmd.ExecuteContext(ctx))
+
+		var got map[string]any
+		require.NoError(t, json.Unmarshal(runOut.Bytes(), &got))
+		assert.Equal(t, map[string]any{"summary": "platform-team:internal-payload"}, got)
+	})
+
+	t.Run("explicit internal target with tracked credential stays scrubbed in json --show-sensitive", func(t *testing.T) {
+		t.Parallel()
+		solPath := writeSolution(t)
+
+		var stdout, stderr bytes.Buffer
+		cliParams := settings.NewCliParams()
+		cliParams.ExitOnError = false
+
+		opts := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       &terminal.IOStreams{Out: &stdout, ErrOut: &stderr},
+				CliParams:       cliParams,
+				File:            solPath,
+				ShowSensitive:   true,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "json"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+			Names: []string{"secretInternal"},
+		}
+
+		tracker := redact.NewTracker()
+		ctx := redact.WithSuppressGitHubActionsMasks(
+			redact.WithTracker(logger.WithLogger(context.Background(), logger.Get(0)), tracker),
+		)
+		tracker.Track("secret-internal-val")
+
+		require.NoError(t, opts.Run(ctx))
+
+		var got map[string]any
+		require.NoError(t, json.Unmarshal(stdout.Bytes(), &got))
+		assert.Equal(t, map[string]any{"secretInternal": redact.RedactedPlaceholder}, got)
+		assert.NotContains(t, stdout.String(), "secret-internal-val")
+	})
+
+	t.Run("-o test reconstructs positional target --include-deps and --action args", func(t *testing.T) {
+		t.Parallel()
+
+		withActionYAML := solutionYAML + `  workflow:
+    actions:
+      announce:
+        provider: static
+        inputs:
+          value:
+            rslvr: summary
+`
+		solPath := filepath.Join(t.TempDir(), "solution.yaml")
+		require.NoError(t, os.WriteFile(solPath, []byte(withActionYAML), 0o600))
+
+		ctx := redact.WithSuppressGitHubActionsMasks(logger.WithLogger(context.Background(), logger.Get(0)))
+
+		// 1. Scoped positional target (-o test)
+		var outScoped, errScoped bytes.Buffer
+		cliScoped := settings.NewCliParams()
+		cliScoped.ExitOnError = false
+		iosScoped := &terminal.IOStreams{Out: &outScoped, ErrOut: &errScoped}
+		optsScoped := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       iosScoped,
+				CliParams:       cliScoped,
+				File:            solPath,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "test"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+			Names: []string{"summary"},
+		}
+		require.NoError(t, optsScoped.Run(writer.WithWriter(ctx, writer.New(iosScoped, cliScoped))))
+		assert.Contains(t, outScoped.String(), "- summary")
+		assert.NotContains(t, outScoped.String(), "--include-deps")
+		assert.Contains(t, outScoped.String(), `__output["summary"]`)
+		assert.NotContains(t, outScoped.String(), `__output["owner"]`)
+
+		// 2. Positional target with --include-deps (-o test) matches -o json policy (includes internal rawData)
+		var outDeps, errDeps bytes.Buffer
+		iosDeps := &terminal.IOStreams{Out: &outDeps, ErrOut: &errDeps}
+		optsDeps := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       iosDeps,
+				CliParams:       cliScoped,
+				File:            solPath,
+				TestName:        "summary-with-deps",
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "test"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+			Names:       []string{"summary"},
+			IncludeDeps: true,
+		}
+		require.NoError(t, optsDeps.Run(writer.WithWriter(ctx, writer.New(iosDeps, cliScoped))))
+		assert.Contains(t, outDeps.String(), "- summary")
+		assert.Contains(t, outDeps.String(), "- --include-deps")
+		assert.Contains(t, outDeps.String(), `__output["summary"]`)
+		assert.Contains(t, outDeps.String(), `__output["owner"]`)
+		assert.Contains(t, outDeps.String(), `__output["rawData"]`)
+
+		// 3. --action (-o test) preserves --action flag and includes internal transitive deps matching -o json
+		var outAct, errAct bytes.Buffer
+		iosAct := &terminal.IOStreams{Out: &outAct, ErrOut: &errAct}
+		optsAct := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       iosAct,
+				CliParams:       cliScoped,
+				File:            solPath,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "test"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+			Actions: []string{"announce"},
+		}
+		require.NoError(t, optsAct.Run(writer.WithWriter(ctx, writer.New(iosAct, cliScoped))))
+		assert.Contains(t, outAct.String(), "- --action")
+		assert.Contains(t, outAct.String(), "- announce")
+		assert.Contains(t, outAct.String(), `__output["owner"]`)
+		assert.Contains(t, outAct.String(), `__output["rawData"]`)
+
+		// 4. --resolve-all (-o test) includes internal and non-credential sensitive values matching -o json
+		var outAll, errAll bytes.Buffer
+		iosAll := &terminal.IOStreams{Out: &outAll, ErrOut: &errAll}
+		optsAll := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       iosAll,
+				CliParams:       cliScoped,
+				File:            solPath,
+				ResolveAll:      true,
+				TestName:        "summary-resolve-all",
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "test"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+			Names: []string{"summary"},
+		}
+		require.NoError(t, optsAll.Run(writer.WithWriter(ctx, writer.New(iosAll, cliScoped))))
+		assert.Contains(t, outAll.String(), "- --resolve-all")
+		assert.Contains(t, outAll.String(), `__output["rawData"]`)
+		assert.Contains(t, outAll.String(), `__output["publicSecret"] == "top-secret-val"`)
+
+		// 5. Explicit sensitive target (-o test) matches -o json when non-credential, while tracked credentials stay scrubbed
+		var outSens, errSens bytes.Buffer
+		iosSens := &terminal.IOStreams{Out: &outSens, ErrOut: &errSens}
+		optsSens := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       iosSens,
+				CliParams:       cliScoped,
+				File:            solPath,
+				TestName:        "public-secret-target",
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "test"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+			Names: []string{"publicSecret"},
+		}
+		require.NoError(t, optsSens.Run(writer.WithWriter(ctx, writer.New(iosSens, cliScoped))))
+		assert.Contains(t, outSens.String(), `__output["publicSecret"] == "top-secret-val"`)
+
+		var outCred, errCred bytes.Buffer
+		iosCred := &terminal.IOStreams{Out: &outCred, ErrOut: &errCred}
+		optsCred := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       iosCred,
+				CliParams:       cliScoped,
+				File:            solPath,
+				TestName:        "tracked-cred-target",
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "test"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+			Names: []string{"secretInternal"},
+		}
+		credTracker := redact.NewTracker()
+		credTracker.Track("secret-internal-val")
+		credCtx := redact.WithSuppressGitHubActionsMasks(
+			redact.WithTracker(logger.WithLogger(context.Background(), logger.Get(0)), credTracker),
+		)
+		require.NoError(t, optsCred.Run(writer.WithWriter(credCtx, writer.New(iosCred, cliScoped))))
+		assert.Contains(t, outCred.String(), redact.RedactedPlaceholder)
+		assert.NotContains(t, outCred.String(), "secret-internal-val")
+		snapBytes, snapReadErr := os.ReadFile(filepath.Join(filepath.Dir(solPath), "testdata", "tracked-cred-target.json"))
+		require.NoError(t, snapReadErr)
+		assert.Contains(t, string(snapBytes), redact.RedactedPlaceholder)
+		assert.NotContains(t, string(snapBytes), "secret-internal-val")
+
+		// 6. -o test with --show-execution excludes volatile __execution from both YAML assertions and golden snapshot
+		var outShowExec, errShowExec bytes.Buffer
+		iosShowExec := &terminal.IOStreams{Out: &outShowExec, ErrOut: &errShowExec}
+		optsShowExec := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       iosShowExec,
+				CliParams:       cliScoped,
+				File:            solPath,
+				TestName:        "summary-show-exec",
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "test"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+			Names:         []string{"summary"},
+			ShowExecution: true,
+		}
+		require.NoError(t, optsShowExec.Run(writer.WithWriter(ctx, writer.New(iosShowExec, cliScoped))))
+		assert.NotContains(t, outShowExec.String(), "__execution")
+		showExecSnap, showExecErr := os.ReadFile(filepath.Join(filepath.Dir(solPath), "testdata", "summary-show-exec.json"))
+		require.NoError(t, showExecErr)
+		assert.NotContains(t, string(showExecSnap), "__execution")
+		assert.Contains(t, string(showExecSnap), `"summary": "platform-team:internal-payload"`)
+
+		// 7. -o test rejects credential-bearing literals in positional DynamicArgs, -r ResolverParams, and --test-name
+		paramSolYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: param-cred-test
+  version: 1.0.0
+spec:
+  resolvers:
+    apiKey:
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: apiKey
+`
+		paramSolDir := t.TempDir()
+		paramSolPath := filepath.Join(paramSolDir, "solution.yaml")
+		require.NoError(t, os.WriteFile(paramSolPath, []byte(paramSolYAML), 0o600))
+
+		argTracker := redact.NewTracker()
+		argTracker.Track("cli-tracked-secret-999")
+		argCtx := redact.WithSuppressGitHubActionsMasks(
+			redact.WithTracker(logger.WithLogger(context.Background(), logger.Get(0)), argTracker),
+		)
+
+		for _, tc := range []struct {
+			name        string
+			dynamicArgs []string
+			flagParams  []string
+			testName    string
+		}{
+			{name: "positional key=value", dynamicArgs: []string{"apiKey=cli-tracked-secret-999"}},
+			{name: "-r key=value", flagParams: []string{"apiKey=cli-tracked-secret-999"}},
+			{name: "--test-name", flagParams: []string{"apiKey=safe-value"}, testName: "cli-tracked-secret-999"},
+		} {
+			var rejOut, rejErr bytes.Buffer
+			iosRej := &terminal.IOStreams{Out: &rejOut, ErrOut: &rejErr}
+			optsRej := &ResolverOptions{
+				sharedResolverOptions: sharedResolverOptions{
+					IOStreams:         iosRej,
+					CliParams:         cliScoped,
+					File:              paramSolPath,
+					ResolverParams:    tc.flagParams,
+					OnUnknownResolver: "ignore",
+					TestName:          tc.testName,
+					KvxOutputFlags:    flags.KvxOutputFlags{Output: "test"},
+					ResolverTimeout:   10 * time.Second,
+					PhaseTimeout:      30 * time.Second,
+					registry:          actionScopedTestRegistry(),
+				},
+				Names:       []string{"apiKey"},
+				DynamicArgs: tc.dynamicArgs,
+			}
+			err := optsRej.Run(writer.WithWriter(argCtx, writer.New(iosRej, cliScoped)))
+			require.Error(t, err, "case=%s", tc.name)
+			assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err), "case=%s", tc.name)
+			assert.Empty(t, rejOut.String(), "case=%s must not emit YAML on stdout", tc.name)
+			assert.NotContains(t, rejErr.String(), "cli-tracked-secret-999", "case=%s must not leak secret on stderr", tc.name)
+		}
+		_, statErr := os.Stat(filepath.Join(paramSolDir, "testdata"))
+		assert.True(t, os.IsNotExist(statErr), "rejected -o test runs must not create snapshot files")
+
+		// @file reference keeps only the file reference in args while scrubbing the resolved value in assertions and snapshot.
+		secretFile := filepath.Join(paramSolDir, "params.yaml")
+		require.NoError(t, os.WriteFile(secretFile, []byte("apiKey: cli-tracked-secret-999\n"), 0o600))
+		var fileOut, fileErr bytes.Buffer
+		iosFile := &terminal.IOStreams{Out: &fileOut, ErrOut: &fileErr}
+		optsFile := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:         iosFile,
+				CliParams:         cliScoped,
+				File:              paramSolPath,
+				OnUnknownResolver: "ignore",
+				TestName:          "file-ref-param",
+				KvxOutputFlags:    flags.KvxOutputFlags{Output: "test"},
+				ResolverTimeout:   10 * time.Second,
+				PhaseTimeout:      30 * time.Second,
+				registry:          actionScopedTestRegistry(),
+			},
+			Names:       []string{"apiKey"},
+			DynamicArgs: []string{"@" + secretFile},
+		}
+		require.NoError(t, optsFile.Run(writer.WithWriter(argCtx, writer.New(iosFile, cliScoped))))
+		assert.NotContains(t, fileOut.String(), "cli-tracked-secret-999")
+		assert.Contains(t, fileOut.String(), redact.RedactedPlaceholder)
+		fileSnap, fileSnapErr := os.ReadFile(filepath.Join(paramSolDir, "testdata", "file-ref-param.json"))
+		require.NoError(t, fileSnapErr)
+		assert.NotContains(t, string(fileSnap), "cli-tracked-secret-999")
+
+		// 8. -o test rejects stdin parameter references (@- and key=@-) in both positional DynamicArgs and -r ResolverParams
+		stdinDir := t.TempDir()
+		stdinSolPath := filepath.Join(stdinDir, "solution.yaml")
+		require.NoError(t, os.WriteFile(stdinSolPath, []byte(paramSolYAML), 0o600))
+
+		for _, tc := range []struct {
+			name        string
+			dynamicArgs []string
+			flagParams  []string
+			stdinBody   string
+		}{
+			{name: "positional @-", dynamicArgs: []string{"@-"}, stdinBody: "apiKey: from-stdin\n"},
+			{name: "positional key=@-", dynamicArgs: []string{"apiKey=@-"}, stdinBody: "from-stdin"},
+			{name: "-r @-", flagParams: []string{"@-"}, stdinBody: "apiKey: from-stdin\n"},
+			{name: "-r key=@-", flagParams: []string{"apiKey=@-"}, stdinBody: "from-stdin"},
+		} {
+			var stdinOut, stdinErr bytes.Buffer
+			iosStdin := &terminal.IOStreams{
+				In:     io.NopCloser(bytes.NewBufferString(tc.stdinBody)),
+				Out:    &stdinOut,
+				ErrOut: &stdinErr,
+			}
+			optsStdin := &ResolverOptions{
+				sharedResolverOptions: sharedResolverOptions{
+					IOStreams:         iosStdin,
+					CliParams:         cliScoped,
+					File:              stdinSolPath,
+					ResolverParams:    tc.flagParams,
+					OnUnknownResolver: "ignore",
+					KvxOutputFlags:    flags.KvxOutputFlags{Output: "test"},
+					ResolverTimeout:   10 * time.Second,
+					PhaseTimeout:      30 * time.Second,
+					registry:          actionScopedTestRegistry(),
+				},
+				Names:       []string{"apiKey"},
+				DynamicArgs: tc.dynamicArgs,
+			}
+			err := optsStdin.Run(writer.WithWriter(ctx, writer.New(iosStdin, cliScoped)))
+			require.Error(t, err, "case=%s", tc.name)
+			assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err), "case=%s", tc.name)
+			assert.Contains(t, err.Error(), "stdin parameter references", "case=%s", tc.name)
+			assert.Empty(t, stdinOut.String(), "case=%s must not emit YAML on stdout", tc.name)
+		}
+		_, stdinStatErr := os.Stat(filepath.Join(stdinDir, "testdata"))
+		assert.True(t, os.IsNotExist(stdinStatErr), "rejected stdin -o test runs must not create snapshot files")
+	})
+}
+
+func TestScopePositionalResolverOutput_Helpers(t *testing.T) {
+	t.Parallel()
+
+	raw := map[string]any{
+		"a":       "val-a",
+		"b":       nil,
+		"dep":     "val-dep",
+		"skipped": "val-skipped",
+	}
+
+	assert.Equal(t, raw, scopePositionalResolverOutput(raw, nil, false))
+	assert.Equal(t, raw, scopePositionalResolverOutput(raw, []string{"a"}, true))
+	assert.Equal(t, map[string]any{"a": "val-a", "b": nil}, scopePositionalResolverOutput(raw, []string{"a", "b", "missing"}, false))
+
+	assert.Nil(t, solutionWithVisibleTargets(nil, []string{"a"}))
+
+	origInternal := &resolver.Resolver{Name: "helper", Internal: true, Sensitive: true}
+	origPublic := &resolver.Resolver{Name: "pub", Internal: false}
+	sol := &solution.Solution{}
+	sol.Spec.Resolvers = map[string]*resolver.Resolver{
+		"helper": origInternal,
+		"pub":    origPublic,
+	}
+
+	// Non-internal target returns the original pointer untouched.
+	assert.Same(t, sol, solutionWithVisibleTargets(sol, []string{"pub"}))
+
+	// Internal target returns a shallow copy without mutating the original resolver struct.
+	adjusted := solutionWithVisibleTargets(sol, []string{"helper"})
+	require.NotSame(t, sol, adjusted)
+	assert.True(t, origInternal.Internal)
+	assert.False(t, adjusted.Spec.Resolvers["helper"].Internal)
+	assert.True(t, adjusted.Spec.Resolvers["helper"].Sensitive)
 }

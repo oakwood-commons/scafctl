@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	stdfilepath "path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +33,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
+	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 	"github.com/oakwood-commons/scafctl/pkg/state"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
@@ -53,6 +56,10 @@ type ResolverOptions struct {
 	// and the resolver execution is filtered to only those resolvers
 	// (plus their transitive dependencies). Multiple values are unioned.
 	Actions []string
+
+	// IncludeDeps includes resolved values of transitive dependencies in
+	// output when specific positional resolver names are requested.
+	IncludeDeps bool
 
 	// SkipTransform skips the transform and validation phases,
 	// returning raw resolved values.
@@ -134,12 +141,15 @@ SOLUTION SOURCE:
 
 RESOLVER SELECTION:
   Pass resolver names as positional arguments to execute only specific
-  resolvers and their transitive dependencies. When no names are provided,
-  all resolvers in the solution are executed.
+  resolvers and their transitive dependencies. By default, only the
+  explicitly requested resolver values are emitted in output; pass
+  --include-deps to include transitive dependency values as well. When no
+  names are provided, all resolvers in the solution are executed.
 
   Examples:
     scafctl run resolver                           Execute all resolvers (auto-discovery)
-    scafctl run resolver db config                 Execute 'db', 'config', and their deps
+    scafctl run resolver db config                 Execute 'db', 'config' (and deps), emit only db + config
+    scafctl run resolver db config --include-deps  Emit 'db', 'config', and their transitive dependencies
     scafctl run resolver db config -s my-app       Execute from catalog, filter to db + config
 
 SKIPPING PHASES:
@@ -204,8 +214,11 @@ Examples:
   # Run all resolvers (auto-discovery)
   scafctl run resolver
 
-  # Run specific resolvers (with their dependencies)
+  # Run specific resolvers (executes dependencies, emits only db and config)
   scafctl run resolver db config
+
+  # Run specific resolvers and include transitive dependencies in output
+  scafctl run resolver db config --include-deps
 
   # Run all resolvers from a solution file
   scafctl run resolver -f ./my-solution.yaml
@@ -296,6 +309,7 @@ Examples:
 	addSolutionRefFlag(cCmd, &options.sharedResolverOptions)
 
 	// Resolver-specific flags
+	cCmd.Flags().BoolVar(&options.IncludeDeps, "include-deps", false, "Include transitive dependency values in output when specific resolvers are requested")
 	cCmd.Flags().BoolVar(&options.SkipTransform, "skip-transform", false, "Skip transform and validation phases, returning raw resolved values")
 	cCmd.Flags().BoolVar(&options.Graph, "graph", false, "Show resolver dependency graph instead of executing")
 	cCmd.Flags().StringVar(&options.GraphFormat, "graph-format", "ascii", "Graph output format: ascii, dot, mermaid, json")
@@ -353,8 +367,10 @@ part of the gate: lint errors (including JSON Schema violations) fail; lint
 warnings are surfaced and, with --strict, are also fatal. Resolver-validation
 failures are reported before lint and are never masked by lint output.
 
-Resolved values are still printed so failures can be inspected. Input
-parameters and solution sources work exactly as in 'run resolver'.
+Resolved values are still printed so failures can be inspected (when specific
+resolver names are passed positionally, output defaults to those resolvers
+unless --include-deps is set). Input parameters and solution sources work
+exactly as in 'run resolver'.
 
 `+ResolverParametersHelp+`
 
@@ -381,8 +397,11 @@ Examples:
   # Treat lint warnings as fatal too
   scafctl validate resolver -f ./my-solution.yaml --strict
 
-  # Validate specific resolvers (with their dependencies)
-  scafctl validate resolver db config -f ./my-solution.yaml`, settings.CliBinaryName, cliParams.BinaryName),
+  # Validate specific resolvers (executes dependencies, emits only db and config)
+  scafctl validate resolver db config -f ./my-solution.yaml
+
+  # Validate specific resolvers and include transitive dependencies in output
+  scafctl validate resolver db config --include-deps -f ./my-solution.yaml`, settings.CliBinaryName, cliParams.BinaryName),
 		Args: cobra.ArbitraryArgs,
 		PreRun: func(cCmd *cobra.Command, args []string) {
 			options.flagsChanged = make(map[string]bool)
@@ -397,6 +416,7 @@ Examples:
 
 	addSharedResolverFlags(cCmd, &options.sharedResolverOptions)
 	addSolutionRefFlag(cCmd, &options.sharedResolverOptions)
+	cCmd.Flags().BoolVar(&options.IncludeDeps, "include-deps", false, "Include transitive dependency values in output when specific resolvers are requested")
 	cCmd.Flags().BoolVar(&options.ShowExecution, "show-execution", false, "Include __execution metadata (phases, timing, dependencies, providers) in output")
 	cCmd.Flags().StringArrayVarP(&options.Actions, "action", "a", nil, "Scope validation to the resolvers consumed by this action (repeatable)")
 	// --strict is registered by addSharedResolverFlags (it also disables
@@ -461,6 +481,7 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 		"file", o.File,
 		"output", o.Output,
 		"names", o.Names,
+		"includeDeps", o.IncludeDeps,
 		"skipTransform", o.SkipTransform,
 		"graph", o.Graph,
 		"snapshot", o.Snapshot,
@@ -490,6 +511,11 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 			fmt.Errorf("cannot use both -f - and @-: stdin can only be read once"),
 			exitcode.InvalidInput)
 	}
+	if strings.EqualFold(o.Output, "test") && (flags.ContainsStdinRef(o.ResolverParams) || flags.ContainsStdinRef(o.DynamicArgs)) {
+		return o.exitWithCode(ctx,
+			fmt.Errorf("cannot generate test (-o test): stdin parameter references (@- or key=@-) cannot be replayed by functional tests; use @file or key=@file instead"),
+			exitcode.InvalidInput)
+	}
 
 	subCmd := " run resolver"
 	if o.LintAfterValidate {
@@ -517,6 +543,7 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 	if err != nil {
 		return o.exitWithCode(ctx, err, prepare.ErrorExitCode(err))
 	}
+	positionalNames := slices.Clone(sel.Args)
 	names := sel.Args
 
 	if len(o.Actions) > 0 && len(names) > 0 {
@@ -728,7 +755,7 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 	}
 
 	// Build output and write
-	results := o.buildRedactedResolverOutputMap(ctx, resolverCtx, resolverData, sol)
+	results := o.buildScopedResolverOutputMap(ctx, resolverCtx, resolverData, sol, positionalNames)
 	if err := o.checkValueSizes(results, *lgr); err != nil {
 		return o.failStructured(ctx, results, err, exitcode.ValidationFailed)
 	}
@@ -780,7 +807,11 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 
 	// When -o test: generate a functional test definition instead of normal output.
 	if o.Output == "test" {
-		return o.generateTestOutput(ctx, []string{"run", "resolver"}, names,
+		cmdPath := []string{"run", "resolver"}
+		if o.LintAfterValidate {
+			cmdPath = []string{"validate", "resolver"}
+		}
+		return o.generateResolverTestOutput(ctx, cmdPath, positionalNames,
 			localSolutionFile(sel, invokingCwd), results)
 	}
 
@@ -818,6 +849,191 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// buildScopedResolverOutputMap builds the redacted output map for 'run resolver'
+// and 'validate resolver'. Functional test generation (-o test) replays with
+// '-o json', so test generation evaluates visibility and sensitivity rules
+// under JSON's output policy while retaining tracked-credential scrubbing.
+func (o *ResolverOptions) buildScopedResolverOutputMap(
+	ctx context.Context,
+	resolverCtx *resolver.Context,
+	resolverData map[string]any,
+	sol *solution.Solution,
+	positionalNames []string,
+) map[string]any {
+	outputData := scopePositionalResolverOutput(resolverData, positionalNames, o.IncludeDeps || o.ResolveAll)
+	outputSol := solutionWithVisibleTargets(sol, positionalNames)
+	evalOpts := o.sharedResolverOptions
+	if strings.EqualFold(o.Output, "test") {
+		evalOpts.Output = "json"
+	}
+	return evalOpts.buildRedactedResolverOutputMap(ctx, resolverCtx, outputData, outputSol)
+}
+
+// generateResolverTestOutput generates a functional test case and golden JSON
+// snapshot from results. Volatile __execution metadata is excluded from both
+// derived assertions and the golden snapshot so '-o test --show-execution' (or
+// '--verbose') replays cleanly against '-o json', RawJSON ends with a trailing
+// newline matching '-o json' stdout, and CLI arguments containing tracked
+// credentials are rejected before writing test artifacts.
+func (o *ResolverOptions) generateResolverTestOutput(
+	ctx context.Context,
+	command, positionalNames []string,
+	solutionFile string,
+	results map[string]any,
+) error {
+	tracker := redact.FromContext(ctx)
+	if tracker != nil && (tracker.ContainsTracked(o.ResolverParams) || tracker.ContainsTracked(o.DynamicArgs) || tracker.ContainsTracked(o.TestName)) {
+		return o.exitWithCode(ctx,
+			fmt.Errorf("cannot generate test (-o test): command arguments or test name contain a tracked credential"),
+			exitcode.InvalidInput)
+	}
+	if flags.ContainsStdinRef(o.ResolverParams) || flags.ContainsStdinRef(o.DynamicArgs) {
+		return o.exitWithCode(ctx,
+			fmt.Errorf("cannot generate test (-o test): stdin parameter references (@- or key=@-) cannot be replayed by functional tests; use @file or key=@file instead"),
+			exitcode.InvalidInput)
+	}
+
+	extraArgs := o.buildTestExtraArgs(positionalNames)
+	normalizedDynamic, err := flags.ParseDynamicInputArgs(o.DynamicArgs)
+	if err != nil {
+		if tracker != nil {
+			err = tracker.RedactError(err)
+		}
+		return o.exitWithCode(ctx, fmt.Errorf("failed to parse positional parameters for test generation: %w", err), exitcode.ValidationFailed)
+	}
+	if flags.ContainsStdinRef(normalizedDynamic) {
+		return o.exitWithCode(ctx,
+			fmt.Errorf("cannot generate test (-o test): stdin parameter references (@- or key=@-) cannot be replayed by functional tests; use @file or key=@file instead"),
+			exitcode.InvalidInput)
+	}
+	testArgs := make([]string, 0, len(extraArgs)+(len(o.ResolverParams)+len(normalizedDynamic))*2)
+	testArgs = append(testArgs, extraArgs...)
+	for _, param := range o.ResolverParams {
+		testArgs = append(testArgs, "-r", param)
+	}
+	for _, param := range normalizedDynamic {
+		testArgs = append(testArgs, "-r", param)
+	}
+	if tracker != nil && tracker.ContainsTracked(testArgs) {
+		return o.exitWithCode(ctx,
+			fmt.Errorf("cannot generate test (-o test): resolved parameter arguments contain a tracked credential"),
+			exitcode.InvalidInput)
+	}
+
+	snapshotData := make(map[string]any, len(results))
+	for k, v := range results {
+		if k != "__execution" {
+			snapshotData[k] = v
+		}
+	}
+
+	rawJSON, err := json.MarshalIndent(snapshotData, "", "  ")
+	if err != nil {
+		return o.exitWithCode(ctx, fmt.Errorf("failed to marshal resolver output for test generation: %w", err), exitcode.GeneralError)
+	}
+	rawJSON = append(rawJSON, '\n')
+
+	snapshotDir := "testdata"
+	if solutionFile != "" {
+		snapshotDir = stdfilepath.Join(stdfilepath.Dir(solutionFile), "testdata")
+	}
+
+	result, err := soltesting.Generate(&soltesting.GenerateInput{
+		Command:     command,
+		Args:        testArgs,
+		TestName:    o.TestName,
+		SnapshotDir: snapshotDir,
+		Data:        snapshotData,
+		RawJSON:     rawJSON,
+	})
+	if err != nil {
+		return o.exitWithCode(ctx, fmt.Errorf("failed to generate test: %w", err), exitcode.GeneralError)
+	}
+
+	yamlData, err := soltesting.GenerateToYAML(result)
+	if err != nil {
+		return o.exitWithCode(ctx, fmt.Errorf("failed to marshal test YAML: %w", err), exitcode.GeneralError)
+	}
+
+	if w := writer.FromContext(ctx); w != nil {
+		w.Plain(string(yamlData))
+		if result.SnapshotWritten {
+			w.WarnStderrf("Snapshot written: %s", result.SnapshotPath)
+		}
+	}
+	return nil
+}
+
+// buildTestExtraArgs reconstructs positional arguments and scoping flags for
+// '-o test' so the generated test case reproduces the rendered output map.
+func (o *ResolverOptions) buildTestExtraArgs(positionalNames []string) []string {
+	extra := slices.Clone(positionalNames)
+	for _, act := range o.Actions {
+		extra = append(extra, "--action", act)
+	}
+	if o.IncludeDeps {
+		extra = append(extra, "--include-deps")
+	}
+	if o.ResolveAll {
+		extra = append(extra, "--resolve-all")
+	}
+	if o.SkipTransform {
+		extra = append(extra, "--skip-transform")
+	}
+	return extra
+}
+
+// scopePositionalResolverOutput restricts the rendered resolver map to
+// positionalNames unless includeAll (--include-deps or --resolve-all) is set.
+// When positionalNames is empty (for example, bare 'run resolver' or '--action'),
+// resolverData is returned unchanged.
+func scopePositionalResolverOutput(resolverData map[string]any, positionalNames []string, includeAll bool) map[string]any {
+	if len(positionalNames) == 0 || includeAll {
+		return resolverData
+	}
+	scoped := make(map[string]any, len(positionalNames))
+	for _, name := range positionalNames {
+		if val, ok := resolverData[name]; ok {
+			scoped[name] = val
+		}
+	}
+	return scoped
+}
+
+// solutionWithVisibleTargets returns a shallow copy of sol in which any
+// resolver explicitly named in positionalNames is marked non-internal for
+// output rendering, so 'run resolver <internal-name>' displays the requested
+// resolver in human-facing formats while preserving Sensitive and credential
+// redaction. Returns sol unchanged when no adjustment is needed.
+func solutionWithVisibleTargets(sol *solution.Solution, positionalNames []string) *solution.Solution {
+	if sol == nil || len(positionalNames) == 0 {
+		return sol
+	}
+	hasInternalTarget := false
+	for _, name := range positionalNames {
+		if r, ok := sol.Spec.Resolvers[name]; ok && r != nil && r.Internal {
+			hasInternalTarget = true
+			break
+		}
+	}
+	if !hasInternalTarget {
+		return sol
+	}
+
+	resolversCopy := maps.Clone(sol.Spec.Resolvers)
+	for _, name := range positionalNames {
+		if r, ok := resolversCopy[name]; ok && r != nil && r.Internal {
+			rCopy := *r
+			rCopy.Internal = false
+			resolversCopy[name] = &rCopy
+		}
+	}
+
+	solCopy := *sol
+	solCopy.Spec.Resolvers = resolversCopy
+	return &solCopy
 }
 
 // runLintGate runs lint on the solution and applies the validate-gate policy:
