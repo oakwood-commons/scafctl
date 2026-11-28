@@ -20,7 +20,6 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
-	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -153,7 +152,7 @@ func TestResolveProviderPlugin_LocalBuildAndPolicyGuardrails(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", dataHome)
 	t.Setenv("XDG_CACHE_HOME", cacheHome)
 
-	localCat, err := catalog.NewLocalCatalogAt(filepath.Join(dataHome, settings.CliBinaryName, "catalog"), logr.Discard())
+	localCat, err := catalog.NewLocalCatalog(logr.Discard())
 	require.NoError(t, err)
 
 	ref := catalog.Reference{
