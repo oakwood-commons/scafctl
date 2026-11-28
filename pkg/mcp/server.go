@@ -398,6 +398,25 @@ func buildInstructions(name, supplemental string) string {
 	return base + "\n\n" + supplemental
 }
 
+// ResolveConfig returns the server's current effective configuration, reading
+// through the TTL-based reloader when active so long-lived hosts (such as
+// pooled plugin callbacks) observe mid-session config updates.
+func (s *Server) ResolveConfig() *config.Config {
+	return s.resolveConfig()
+}
+
+// ActiveProfileOverride returns the session-level auth profile override set
+// via auth_set_profile, or empty string when no override is active.
+func (s *Server) ActiveProfileOverride() string {
+	if s == nil {
+		return ""
+	}
+	if p, ok := s.profileOverride.Load().(*string); ok && p != nil {
+		return *p
+	}
+	return ""
+}
+
 // resolveConfig returns the effective configuration. When a config reloader
 // is present (normal operation), it delegates to the reloader which applies
 // TTL-based caching and re-reads from disk as needed. This ensures long-lived
@@ -1005,4 +1024,143 @@ func (m *mergedCtx) Value(key any) any {
 	}
 	// Fall back to parent
 	return m.Context.Value(key)
+}
+
+// fallbackContext returns a context and cleanup function that combine
+// cancellation and the earliest deadline from primary and fallback while
+// checking primary.Value(key) first and falling back to fallback.Value(key)
+// only when primary does not carry key. Callers must invoke the returned
+// CancelFunc when the call ends so forwarding hooks registered on long-lived
+// fallback contexts are released immediately.
+func fallbackContext(primary, fallback context.Context) (context.Context, context.CancelFunc) {
+	noopCancel := func() {}
+	if primary == nil {
+		primary = context.Background()
+	}
+	if fallback == nil {
+		return primary, noopCancel
+	}
+	if fallback.Done() == nil {
+		return &fallbackValueCtx{
+			Context:  primary,
+			fallback: fallback,
+		}, noopCancel
+	}
+	if primary.Done() == nil {
+		return &fallbackCancelCtx{
+			Context:       fallback,
+			primaryValues: primary,
+		}, noopCancel
+	}
+
+	base := context.Context(&fallbackValueCtx{
+		Context:  primary,
+		fallback: fallback,
+	})
+	var deadlineCancel context.CancelFunc
+	if fbDeadline, fbOk := fallback.Deadline(); fbOk {
+		if priDeadline, priOk := primary.Deadline(); !priOk || fbDeadline.Before(priDeadline) {
+			base, deadlineCancel = context.WithDeadline(base, fbDeadline)
+		}
+	}
+	combined, cancelCause := context.WithCancelCause(base)
+	out := &combinedFallbackCtx{
+		Context:  combined,
+		primary:  primary,
+		fallback: fallback,
+	}
+	if err := primary.Err(); err != nil {
+		out.recordErr(err)
+		return out, func() {
+			cancelCause(nil)
+			if deadlineCancel != nil {
+				deadlineCancel()
+			}
+		}
+	}
+	if err := fallback.Err(); err != nil {
+		out.recordErr(err)
+		cancelCause(context.Cause(fallback))
+		return out, func() {
+			cancelCause(nil)
+			if deadlineCancel != nil {
+				deadlineCancel()
+			}
+		}
+	}
+	stopPrimary := context.AfterFunc(primary, func() {
+		out.recordErr(primary.Err())
+	})
+	stopFallback := context.AfterFunc(fallback, func() {
+		out.recordErr(fallback.Err())
+		cancelCause(context.Cause(fallback))
+	})
+	return out, func() {
+		stopPrimary()
+		stopFallback()
+		cancelCause(nil)
+		if deadlineCancel != nil {
+			deadlineCancel()
+		}
+	}
+}
+
+type fallbackValueCtx struct {
+	context.Context
+	fallback context.Context
+}
+
+func (f *fallbackValueCtx) Value(key any) any {
+	if v := f.Context.Value(key); v != nil {
+		return v
+	}
+	return f.fallback.Value(key)
+}
+
+type fallbackCancelCtx struct {
+	context.Context
+	primaryValues context.Context
+}
+
+func (f *fallbackCancelCtx) Value(key any) any {
+	if v := f.primaryValues.Value(key); v != nil {
+		return v
+	}
+	return f.Context.Value(key)
+}
+
+type combinedFallbackCtx struct {
+	context.Context
+	primary  context.Context
+	fallback context.Context
+	latched  atomic.Pointer[error]
+}
+
+func (c *combinedFallbackCtx) recordErr(err error) {
+	if err == nil {
+		return
+	}
+	c.latched.CompareAndSwap(nil, &err)
+}
+
+func (c *combinedFallbackCtx) Err() error {
+	select {
+	case <-c.Done():
+	default:
+		return nil
+	}
+	if existing := c.latched.Load(); existing != nil {
+		return *existing
+	}
+	if err := c.primary.Err(); err != nil {
+		c.recordErr(err)
+	} else if err := c.fallback.Err(); err != nil {
+		c.recordErr(err)
+	} else {
+		c.recordErr(c.Context.Err())
+	}
+	if existing := c.latched.Load(); existing != nil {
+		return *existing
+	}
+	return nil
 }

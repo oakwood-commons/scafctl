@@ -70,7 +70,7 @@ func (s *Server) registerRunTools() {
 }
 
 // handleRunSolution executes a solution through the domain layer.
-func (s *Server) handleRunSolution(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (s *Server) handleRunSolution(reqCtx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	path, err := request.RequireString("path")
 	if err != nil {
 		return newStructuredError(ErrCodeInvalidInput, err.Error(),
@@ -81,13 +81,14 @@ func (s *Server) handleRunSolution(_ context.Context, request mcp.CallToolReques
 	}
 
 	cwd := request.GetString("cwd", "")
-	ctx, err := s.contextWithCwd(cwd)
+	ctx, cancel, err := s.requestContextWithCwd(reqCtx, cwd)
 	if err != nil {
 		return newStructuredError(ErrCodeInvalidInput, err.Error(),
 			WithField("cwd"),
 			WithSuggestion("Provide a valid existing directory path"),
 		), nil
 	}
+	defer cancel()
 
 	// Parse conflict strategy.
 	onConflict := request.GetString("on_conflict", "")
@@ -238,7 +239,11 @@ func (s *Server) handleRunSolution(_ context.Context, request mcp.CallToolReques
 		}
 		result, resolverErr := execute.Resolvers(ctx, sol, params, reg, cfg)
 		if resolverErr != nil {
-			return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("resolver execution failed: %v", resolverErr),
+			msg := fmt.Sprintf("resolver execution failed: %v", resolverErr)
+			if authRes, ok := s.authRequiredToolError(msg, resolverErr, ""); ok {
+				return authRes, nil
+			}
+			return newStructuredError(ErrCodeExecFailed, msg,
 				WithSuggestion("Check parameter values and resolver configuration. Use 'preview_resolvers' to debug resolver behavior."),
 				WithRelatedTools("preview_resolvers", "inspect_solution"),
 			), nil
@@ -274,7 +279,11 @@ func (s *Server) handleRunSolution(_ context.Context, request mcp.CallToolReques
 
 	actionResult, err := execute.Actions(actionCtx, sol, resolverData, reg, actionCfg)
 	if err != nil {
-		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("action execution failed: %v", err),
+		msg := fmt.Sprintf("action execution failed: %v", err)
+		if authRes, ok := s.authRequiredToolError(msg, err, ""); ok {
+			return authRes, nil
+		}
+		return newStructuredError(ErrCodeExecFailed, msg,
 			WithSuggestion("Use 'dry_run_solution' to preview what a solution does before running it."),
 			WithRelatedTools("dry_run_solution", "inspect_solution"),
 		), nil

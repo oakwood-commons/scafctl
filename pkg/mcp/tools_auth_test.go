@@ -11,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/oakwood-commons/scafctl-plugin-sdk/plugin/proto"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
+	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/stretchr/testify/assert"
@@ -921,5 +923,157 @@ func TestMCPAuthTools_PluginProfileResolution(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, res.IsError)
 		assert.Empty(t, fake.lastProfile)
+	})
+}
+
+func TestHandleAuthColdStartOfficialCatalog(t *testing.T) {
+	t.Parallel()
+
+	t.Run("cold start with zero cached binaries lists official handlers without triggering fallback downloads", func(t *testing.T) {
+		t.Parallel()
+
+		fallbackCalled := false
+		reg := auth.NewRegistry(auth.WithFallbackResolver(func(_ context.Context, name string) (auth.Handler, error) {
+			fallbackCalled = true
+			return nil, fmt.Errorf("unexpected eager fallback fetch for %q", name)
+		}))
+		ctx := authofficial.WithRegistry(context.Background(), authofficial.NewRegistry())
+
+		srv, err := NewServer(
+			WithServerVersion("test"),
+			WithServerContext(ctx),
+			WithServerAuthRegistry(reg),
+		)
+		require.NoError(t, err)
+
+		// Verify tools remain visible via server Info().
+		infoBytes, err := srv.Info()
+		require.NoError(t, err)
+		assert.Contains(t, string(infoBytes), `"name": "auth_status"`)
+		assert.Contains(t, string(infoBytes), `"name": "list_auth_handlers"`)
+
+		// list_auth_handlers returns all 4 official catalog handlers without calling fallback.
+		listRes, err := srv.handleListAuthHandlers(context.Background(), mcp.CallToolRequest{})
+		require.NoError(t, err)
+		require.False(t, listRes.IsError)
+		assert.False(t, fallbackCalled, "list_auth_handlers must not trigger fallback downloads")
+
+		var listPayload struct {
+			Handlers []struct {
+				Name         string   `json:"name"`
+				DisplayName  string   `json:"displayName"`
+				Flows        []string `json:"flows"`
+				Capabilities []string `json:"capabilities"`
+			} `json:"handlers"`
+			Count int `json:"count"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(listRes.Content[0].(mcp.TextContent).Text), &listPayload))
+		assert.Equal(t, 4, listPayload.Count)
+		gotNames := make([]string, 0, len(listPayload.Handlers))
+		for _, h := range listPayload.Handlers {
+			gotNames = append(gotNames, h.Name)
+			assert.NotNil(t, h.Flows)
+			assert.NotNil(t, h.Capabilities)
+		}
+		assert.Equal(t, []string{"entra", "gcp", "github", "openshift"}, gotNames)
+
+		// auth_status returns all 4 official handlers as unauthenticated without calling fallback.
+		statusRes, err := srv.handleAuthStatus(context.Background(), mcp.CallToolRequest{})
+		require.NoError(t, err)
+		require.False(t, statusRes.IsError)
+		assert.False(t, fallbackCalled, "auth_status must not trigger fallback downloads")
+
+		var statusPayload struct {
+			Handlers []authHandlerStatus `json:"handlers"`
+			Count    int                 `json:"count"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(statusRes.Content[0].(mcp.TextContent).Text), &statusPayload))
+		assert.Equal(t, 4, statusPayload.Count)
+		for _, h := range statusPayload.Handlers {
+			assert.False(t, h.Authenticated)
+			assert.Empty(t, h.Error)
+		}
+	})
+
+	t.Run("merges cached handler with uncached official handlers", func(t *testing.T) {
+		t.Parallel()
+
+		reg := auth.NewRegistry(auth.WithFallbackResolver(func(_ context.Context, name string) (auth.Handler, error) {
+			return nil, fmt.Errorf("unexpected fallback for %q", name)
+		}))
+		entraMock := auth.NewMockHandler("entra")
+		entraMock.DisplayNameValue = "Microsoft Entra ID"
+		entraMock.FlowsValue = []auth.Flow{auth.FlowDeviceCode}
+		entraMock.CapabilitiesValue = []auth.Capability{auth.CapScopesOnLogin}
+		entraMock.SetAuthenticated(&auth.Claims{Email: "dev@example.com"})
+		require.NoError(t, reg.Register(entraMock))
+
+		ctx := authofficial.WithRegistry(context.Background(), authofficial.NewRegistry())
+		srv, err := NewServer(
+			WithServerVersion("test"),
+			WithServerContext(ctx),
+			WithServerAuthRegistry(reg),
+		)
+		require.NoError(t, err)
+
+		statusRes, err := srv.handleAuthStatus(context.Background(), mcp.CallToolRequest{})
+		require.NoError(t, err)
+		require.False(t, statusRes.IsError)
+
+		var statusPayload struct {
+			Handlers []authHandlerStatus `json:"handlers"`
+			Count    int                 `json:"count"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(statusRes.Content[0].(mcp.TextContent).Text), &statusPayload))
+		require.Equal(t, 4, statusPayload.Count)
+		assert.Equal(t, "entra", statusPayload.Handlers[0].Name)
+		assert.True(t, statusPayload.Handlers[0].Authenticated)
+		assert.Equal(t, "Microsoft Entra ID", statusPayload.Handlers[0].DisplayName)
+		assert.Equal(t, "gcp", statusPayload.Handlers[1].Name)
+		assert.False(t, statusPayload.Handlers[1].Authenticated)
+		assert.Equal(t, "github", statusPayload.Handlers[2].Name)
+		assert.False(t, statusPayload.Handlers[2].Authenticated)
+		assert.Equal(t, "openshift", statusPayload.Handlers[3].Name)
+		assert.False(t, statusPayload.Handlers[3].Authenticated)
+	})
+
+	t.Run("reloaded config toggles DisableOfficialAuthHandlers and direct auth_status honors auth_set_profile", func(t *testing.T) {
+		t.Parallel()
+
+		reg := auth.NewRegistry()
+		ctx := authofficial.WithRegistry(context.Background(), authofficial.NewRegistry())
+		startupCfg := &config.Config{Settings: config.Settings{DisableOfficialAuthHandlers: true}}
+
+		srv, err := NewServer(
+			WithServerVersion("test"),
+			WithServerConfig(startupCfg),
+			WithServerContext(ctx),
+			WithServerAuthRegistry(reg),
+		)
+		require.NoError(t, err)
+		srv.cfgReloader = newConfigReloader(startupCfg, time.Minute, logr.Discard())
+
+		// While disabled, empty registry returns No auth handlers registered.
+		disabledRes, err := srv.handleListAuthHandlers(context.Background(), mcp.CallToolRequest{})
+		require.NoError(t, err)
+		assert.Contains(t, disabledRes.Content[0].(mcp.TextContent).Text, "No auth handlers registered")
+
+		// Live reload re-enabling official auth handlers must override startup s.config.
+		srv.cfgReloader = newConfigReloader(&config.Config{Settings: config.Settings{DisableOfficialAuthHandlers: false}}, time.Minute, logr.Discard())
+		enabledRes, err := srv.handleListAuthHandlers(context.Background(), mcp.CallToolRequest{})
+		require.NoError(t, err)
+		assert.Contains(t, enabledRes.Content[0].(mcp.TextContent).Text, `"count":4`)
+
+		// Register mock handler and verify direct bare-context handleAuthStatus honors auth_set_profile.
+		mock := auth.NewMockHandler("entra")
+		require.NoError(t, reg.Register(mock))
+		setReq := mcp.CallToolRequest{}
+		setReq.Params.Arguments = map[string]any{"profile": "work"}
+		_, err = srv.handleSetProfile(context.Background(), setReq)
+		require.NoError(t, err)
+
+		_, err = srv.handleAuthStatus(context.Background(), mcp.CallToolRequest{})
+		require.NoError(t, err)
+		assert.Equal(t, "work", mock.LastContextProfile)
 	})
 }

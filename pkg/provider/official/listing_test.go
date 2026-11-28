@@ -50,6 +50,10 @@ func TestListItems_DefaultRegistry(t *testing.T) {
 		assert.Equal(t, "official", item.Source)
 		assert.NotEmpty(t, item.Name)
 		assert.NotEmpty(t, item.Description)
+		assert.NotEmpty(t, item.Capabilities, "default official provider %q should expose capabilities", item.Name)
+		if item.Name == "github" {
+			assert.Equal(t, "github", item.AuthHandler)
+		}
 	}
 }
 
@@ -73,6 +77,8 @@ func TestDetail_CustomProvider(t *testing.T) {
 		Name:           "aws",
 		CatalogRef:     "aws-provider",
 		DefaultVersion: ">=1.0.0",
+		Capabilities:   []string{"from", "action"},
+		AuthHandler:    "aws-sso",
 	}
 
 	detail := Detail(p)
@@ -80,6 +86,12 @@ func TestDetail_CustomProvider(t *testing.T) {
 	assert.Equal(t, "official", detail["source"])
 	assert.Equal(t, "aws-provider", detail["catalogRef"])
 	assert.Equal(t, ">=1.0.0", detail["version"])
+	assert.Equal(t, []string{"from", "action"}, detail["capabilities"])
+	assert.Equal(t, "aws-sso", detail["authHandler"])
+
+	// Mutating returned detail slice must not mutate original Provider.Capabilities.
+	detail["capabilities"].([]string)[0] = "mutated"
+	assert.Equal(t, []string{"from", "action"}, p.Capabilities)
 }
 
 func BenchmarkListItems(b *testing.B) {
@@ -94,7 +106,13 @@ func BenchmarkListItems(b *testing.B) {
 }
 
 func BenchmarkDetail(b *testing.B) {
-	p := Provider{Name: "exec", CatalogRef: "exec", DefaultVersion: "latest"}
+	p := Provider{
+		Name:           "github",
+		CatalogRef:     "github",
+		DefaultVersion: "latest",
+		Capabilities:   []string{"from", "transform", "action", "state"},
+		AuthHandler:    "github",
+	}
 	b.ReportAllocs()
 	b.ResetTimer()
 

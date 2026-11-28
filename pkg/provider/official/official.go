@@ -10,6 +10,7 @@ package official
 
 import (
 	"context"
+	"slices"
 	"sort"
 
 	"github.com/oakwood-commons/scafctl/pkg/solution"
@@ -50,7 +51,15 @@ type Provider struct {
 	DefaultVersion string
 
 	// Description is a human-readable summary of what the provider does.
-	Description string `json:"description,omitempty" yaml:"description,omitempty" doc:"Human-readable summary of the provider"`
+	Description string `json:"description,omitempty" yaml:"description,omitempty" doc:"Human-readable summary of the provider" maxLength:"512" example:"Execute shell commands and capture their output"`
+
+	// Capabilities lists the capabilities declared by the provider so unloaded
+	// official plugins remain discoverable under capability filters.
+	Capabilities []string `json:"capabilities,omitempty" yaml:"capabilities,omitempty" doc:"Capabilities supported by the provider" maxItems:"16"`
+
+	// AuthHandler names the auth handler paired with this provider when
+	// authentication is supported (e.g., "github").
+	AuthHandler string `json:"authHandler,omitempty" yaml:"authHandler,omitempty" doc:"Associated auth handler name when authentication is supported" maxLength:"64" pattern:"^[a-z0-9][a-z0-9-]*$" patternDescription:"Lowercase alphanumeric with hyphens" example:"github"`
 }
 
 // defaultProviders is the canonical list of all first-party providers that the
@@ -64,17 +73,17 @@ type Provider struct {
 // performance overhead -- their sub-microsecond execution time was dominated
 // by gRPC serialization cost when used as plugins.
 var defaultProviders = []Provider{
-	{Name: "directory", CatalogRef: "directory", DefaultVersion: "latest", Description: "List and read files and directories from the local filesystem"},
-	{Name: "env", CatalogRef: "env", DefaultVersion: "latest", Description: "Read environment variables from the host system"},
-	{Name: "exec", CatalogRef: "exec", DefaultVersion: "latest", Description: "Execute shell commands and capture their output"},
-	{Name: "git", CatalogRef: "git", DefaultVersion: "latest", Description: "Query Git repository information (branches, tags, commits, status)"},
-	{Name: "github", CatalogRef: "github", DefaultVersion: "latest", Description: "Interact with the GitHub API (repos, issues, PRs, releases, and more)"},
-	{Name: "hcl", CatalogRef: "hcl", DefaultVersion: "latest", Description: "Parse and evaluate HCL/Terraform configuration files"},
-	{Name: "identity", CatalogRef: "identity", DefaultVersion: "latest", Description: "Retrieve authenticated identity claims and token metadata"},
-	{Name: "kubeconfig", CatalogRef: "kubeconfig", DefaultVersion: "latest", Description: "Write and manage kubeconfig exec-credential entries and probe cluster auth"},
-	{Name: "metadata", CatalogRef: "metadata", DefaultVersion: "latest", Description: "Access runtime metadata such as OS, architecture, and build info"},
-	{Name: "secret", CatalogRef: "secret", DefaultVersion: "latest", Description: "Store and retrieve encrypted secrets using the local credential store"},
-	{Name: "sleep", CatalogRef: "sleep", DefaultVersion: "latest", Description: "Pause execution for a specified duration"},
+	{Name: "directory", CatalogRef: "directory", DefaultVersion: "latest", Description: "List and read files and directories from the local filesystem", Capabilities: []string{"from", "action"}},
+	{Name: "env", CatalogRef: "env", DefaultVersion: "latest", Description: "Read environment variables from the host system", Capabilities: []string{"from"}},
+	{Name: "exec", CatalogRef: "exec", DefaultVersion: "latest", Description: "Execute shell commands and capture their output", Capabilities: []string{"action", "from", "transform"}},
+	{Name: "git", CatalogRef: "git", DefaultVersion: "latest", Description: "Query Git repository information (branches, tags, commits, status)", Capabilities: []string{"action", "from"}},
+	{Name: "github", CatalogRef: "github", DefaultVersion: "latest", Description: "Interact with the GitHub API (repos, issues, PRs, releases, and more)", Capabilities: []string{"from", "transform", "action", "state"}, AuthHandler: "github"},
+	{Name: "hcl", CatalogRef: "hcl", DefaultVersion: "latest", Description: "Parse and evaluate HCL/Terraform configuration files", Capabilities: []string{"from", "transform"}},
+	{Name: "identity", CatalogRef: "identity", DefaultVersion: "latest", Description: "Retrieve authenticated identity claims and token metadata", Capabilities: []string{"from"}},
+	{Name: "kubeconfig", CatalogRef: "kubeconfig", DefaultVersion: "latest", Description: "Write and manage kubeconfig exec-credential entries and probe cluster auth", Capabilities: []string{"kubeconfig"}},
+	{Name: "metadata", CatalogRef: "metadata", DefaultVersion: "latest", Description: "Access runtime metadata such as OS, architecture, and build info", Capabilities: []string{"from"}},
+	{Name: "secret", CatalogRef: "secret", DefaultVersion: "latest", Description: "Store and retrieve encrypted secrets using the local credential store", Capabilities: []string{"from"}},
+	{Name: "sleep", CatalogRef: "sleep", DefaultVersion: "latest", Description: "Pause execution for a specified duration", Capabilities: []string{"from", "transform", "validation", "authentication", "action"}},
 }
 
 // Registry holds the set of known official providers.
@@ -97,13 +106,18 @@ func (p Provider) descriptionOrFallback() string {
 	return "Official plugin provider (auto-fetched from catalog: " + p.CatalogRef + ")"
 }
 
+func cloneProvider(p Provider) Provider {
+	p.Capabilities = slices.Clone(p.Capabilities)
+	return p
+}
+
 // NewRegistryFrom creates a registry from a custom provider list.
 // Embedders use this via RootOptions.OfficialProviders to extend or
 // replace the default set.
 func NewRegistryFrom(providers []Provider) *Registry {
 	m := make(map[string]Provider, len(providers))
 	for _, p := range providers {
-		m[p.Name] = p
+		m[p.Name] = cloneProvider(p)
 	}
 	return &Registry{providers: m}
 }
@@ -113,7 +127,9 @@ func NewRegistryFrom(providers []Provider) *Registry {
 // NewRegistryFrom to extend rather than replace the defaults.
 func DefaultProviders() []Provider {
 	out := make([]Provider, len(defaultProviders))
-	copy(out, defaultProviders)
+	for i, p := range defaultProviders {
+		out[i] = cloneProvider(p)
+	}
 	return out
 }
 
@@ -121,7 +137,10 @@ func DefaultProviders() []Provider {
 // official provider, or a zero Provider and false otherwise.
 func (r *Registry) Get(name string) (Provider, bool) {
 	p, ok := r.providers[name]
-	return p, ok
+	if !ok {
+		return Provider{}, false
+	}
+	return cloneProvider(p), true
 }
 
 // Has returns true if name is a known official provider.

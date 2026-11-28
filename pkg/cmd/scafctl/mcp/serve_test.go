@@ -4,19 +4,25 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/oakwood-commons/scafctl-plugin-sdk/plugin/proto"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
+	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
+	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -210,5 +216,128 @@ func TestBuildMCPPluginPool(t *testing.T) {
 
 		// No extra client opts should be added when size is zero.
 		assert.Equal(t, 0, pool.ClientOptsLen(), "zero GRPCMaxMessageSize should not add a client opt")
+	})
+
+	t.Run("runServe --info exposes cold-start auth tools with empty auth registry", func(t *testing.T) {
+		var outBuf, errBuf bytes.Buffer
+		ios := &terminal.IOStreams{Out: &outBuf, ErrOut: &errBuf}
+		cliParams := &settings.Run{BinaryName: "mycli", NoColor: true}
+		lgr := logr.Discard()
+
+		ctx := context.Background()
+		ctx = logger.WithLogger(ctx, &lgr)
+		ctx = settings.IntoContext(ctx, cliParams)
+		ctx = auth.WithRegistry(ctx, auth.NewRegistry())
+		ctx = redact.WithSuppressGitHubActionsMasks(ctx)
+		ctx = writer.WithWriter(ctx, writer.New(ios, cliParams))
+
+		err := runServe(ctx, &ServeOptions{
+			Info:      true,
+			Transport: "stdio",
+			CliParams: cliParams,
+			IOStreams: ios,
+		})
+		require.NoError(t, err)
+
+		var parsed struct {
+			Name  string `json:"name"`
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		}
+		require.NoError(t, json.Unmarshal(outBuf.Bytes(), &parsed))
+		assert.Equal(t, "mycli", parsed.Name)
+
+		toolSet := make(map[string]bool, len(parsed.Tools))
+		for _, tool := range parsed.Tools {
+			toolSet[tool.Name] = true
+		}
+		assert.True(t, toolSet["auth_status"], "auth_status should be visible on cold start")
+		assert.True(t, toolSet["list_auth_handlers"], "list_auth_handlers should be visible on cold start")
+	})
+
+	t.Run("preserves embedder official registries and honors DisableOfficialAuthHandlers", func(t *testing.T) {
+		reg := provider.NewRegistry()
+		lgr := logr.Discard()
+		customProvReg := official.NewRegistryFrom([]official.Provider{
+			{Name: "custom-prov", CatalogRef: "custom-prov", DefaultVersion: "latest", Capabilities: []string{"from"}},
+		})
+		ctxWithProv := official.WithRegistry(context.Background(), customProvReg)
+		pool, resultCtx := buildMCPPluginPool(ctxWithProv, nil, reg, &lgr)
+		defer pool.Shutdown()
+		assert.Same(t, customProvReg, official.RegistryFromContext(resultCtx))
+
+		// DisableOfficialAuthHandlers hides auth_status/list_auth_handlers when authReg is empty.
+		var outBuf, errBuf bytes.Buffer
+		ios := &terminal.IOStreams{Out: &outBuf, ErrOut: &errBuf}
+		cliParams := &settings.Run{BinaryName: "mycli", NoColor: true}
+		disabledCfg := &config.Config{Settings: config.Settings{DisableOfficialAuthHandlers: true}}
+
+		ctx := context.Background()
+		ctx = logger.WithLogger(ctx, &lgr)
+		ctx = settings.IntoContext(ctx, cliParams)
+		ctx = config.WithConfig(ctx, disabledCfg)
+		ctx = auth.WithRegistry(ctx, auth.NewRegistry())
+		ctx = authofficial.WithRegistry(ctx, authofficial.NewRegistry())
+		ctx = redact.WithSuppressGitHubActionsMasks(ctx)
+		ctx = writer.WithWriter(ctx, writer.New(ios, cliParams))
+
+		err := runServe(ctx, &ServeOptions{
+			Info:      true,
+			Transport: "stdio",
+			CliParams: cliParams,
+			IOStreams: ios,
+		})
+		require.NoError(t, err)
+
+		var parsed struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		}
+		require.NoError(t, json.Unmarshal(outBuf.Bytes(), &parsed))
+		toolSet := make(map[string]bool, len(parsed.Tools))
+		for _, tool := range parsed.Tools {
+			toolSet[tool.Name] = true
+		}
+		assert.False(t, toolSet["auth_status"])
+		assert.False(t, toolSet["list_auth_handlers"])
+	})
+
+	t.Run("runServe detaches live auth host binding on exit", func(t *testing.T) {
+		var outBuf, errBuf bytes.Buffer
+		ios := &terminal.IOStreams{Out: &outBuf, ErrOut: &errBuf}
+		cliParams := &settings.Run{BinaryName: "mycli", NoColor: true}
+		lgr := logr.Discard()
+		authReg := auth.NewRegistry()
+		mock := auth.NewMockHandler("github")
+		mock.SetToken(&auth.Token{AccessToken: "tok", TokenType: "Bearer"})
+		require.NoError(t, authReg.Register(mock))
+
+		deps := plugin.HostDepsFromAuthRegistry(authReg)
+		require.NotNil(t, deps)
+		deps.ProfileResolverFunc = func(string) string { return "startup-only" }
+
+		ctx := context.Background()
+		ctx = logger.WithLogger(ctx, &lgr)
+		ctx = settings.IntoContext(ctx, cliParams)
+		ctx = auth.WithRegistry(ctx, authReg)
+		ctx = redact.WithSuppressGitHubActionsMasks(ctx)
+		ctx = writer.WithWriter(ctx, writer.New(ios, cliParams))
+
+		err := runServe(ctx, &ServeOptions{
+			Info:      true,
+			Transport: "stdio",
+			CliParams: cliParams,
+			IOStreams: ios,
+		})
+		require.NoError(t, err)
+
+		// After runServe returns, unbindLiveAuth must have restored static fallback.
+		hostSrv := &plugin.HostServiceServer{Deps: *deps}
+		tokResp, tokErr := hostSrv.GetAuthToken(context.Background(), &proto.GetAuthTokenRequest{HandlerName: "github"})
+		require.NoError(t, tokErr)
+		require.Empty(t, tokResp.Error)
+		assert.Equal(t, "startup-only", mock.LastContextProfile)
 	})
 }

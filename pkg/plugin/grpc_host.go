@@ -10,9 +10,12 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"weak"
 
 	sdkauth "github.com/oakwood-commons/scafctl-plugin-sdk/auth"
 	sdkplugin "github.com/oakwood-commons/scafctl-plugin-sdk/plugin"
@@ -332,6 +335,14 @@ type HostServiceDeps struct {
 	// GetAuthToken callbacks can resolve configured hostname aliases and
 	// dynamic hostname inventories.
 	HostConfig *config.Config `json:"-" yaml:"-" doc:"Host configuration for auth hostname resolution (not serialized)."`
+	// HostConfigFunc dynamically resolves the host's current configuration on
+	// each incoming HostService callback (for example, backed by a long-lived
+	// server's TTL config reloader). When nil or returning nil, HostConfig is used.
+	HostConfigFunc func() *config.Config `json:"-" yaml:"-" doc:"Dynamic host configuration callback (not serialized)."`
+	// liveSource shares dynamic config and session profile callbacks across all
+	// HostServiceDeps derived from the same auth.Registry (including pre-loaded,
+	// cached lazy, and demand-fetched auth-handler plugin clients).
+	liveSource *hostLiveSource
 	// trackerSlot associates incoming HostService GetSecret and GetAuthToken
 	// callbacks with the active execution's redaction tracker per plugin client.
 	trackerSlot *brokerTrackerSlot
@@ -472,6 +483,125 @@ func (s *brokerTrackerSlot) activeProfile() (string, bool) {
 
 func (d *HostServiceDeps) isPlaceholderMode() bool {
 	return d != nil && d.trackerSlot.isPlaceholder()
+}
+
+type hostLiveBinding struct {
+	globalProfile     string
+	cfgFn             func() *config.Config
+	profileOverrideFn func() string
+}
+
+type hostLiveSource struct {
+	binding atomic.Pointer[hostLiveBinding]
+}
+
+var authRegistryLiveSources sync.Map // map[weak.Pointer[auth.Registry]]*hostLiveSource
+
+func cleanupAuthRegistryLiveSource(key weak.Pointer[auth.Registry]) {
+	authRegistryLiveSources.Delete(key)
+}
+
+func liveSourceForAuthRegistry(reg *auth.Registry) *hostLiveSource {
+	if reg == nil {
+		return nil
+	}
+	key := weak.Make(reg)
+	if existing, ok := authRegistryLiveSources.Load(key); ok {
+		if src, ok := existing.(*hostLiveSource); ok {
+			return src
+		}
+	}
+	created := &hostLiveSource{}
+	actual, loaded := authRegistryLiveSources.LoadOrStore(key, created)
+	if !loaded {
+		runtime.AddCleanup(reg, cleanupAuthRegistryLiveSource, key)
+		return created
+	}
+	if src, ok := actual.(*hostLiveSource); ok {
+		return src
+	}
+	return created
+}
+
+// BindAuthRegistryLiveHost attaches dynamic configuration and session auth
+// profile callbacks to every HostServiceDeps constructed from authReg, so both
+// provider plugin clients and auth-handler plugin clients (pre-loaded, cached
+// lazy wrappers, and fallback-fetched handlers) observe mid-session config
+// reloads and session profile switches. Calling the returned cleanup function
+// detaches the active binding while preserving the shared source for future
+// rebinds; weak registry keys ensure unreachable registries are reclaimed.
+func BindAuthRegistryLiveHost(
+	authReg *auth.Registry,
+	baseCtx context.Context,
+	cfgFn func() *config.Config,
+	profileOverrideFn func() string,
+) func() {
+	src := liveSourceForAuthRegistry(authReg)
+	if src == nil {
+		return func() {}
+	}
+	var globalProfile string
+	if baseCtx != nil {
+		globalProfile = auth.GlobalProfileFromContext(baseCtx)
+	}
+	bound := &hostLiveBinding{
+		globalProfile:     globalProfile,
+		cfgFn:             cfgFn,
+		profileOverrideFn: profileOverrideFn,
+	}
+	src.binding.Store(bound)
+	return func() {
+		src.binding.CompareAndSwap(bound, nil)
+	}
+}
+
+func (d *HostServiceDeps) effectiveHostConfig() *config.Config {
+	if d == nil {
+		return nil
+	}
+	if d.HostConfigFunc != nil {
+		if cfg := d.HostConfigFunc(); cfg != nil {
+			return cfg
+		}
+	}
+	if d.liveSource != nil {
+		if b := d.liveSource.binding.Load(); b != nil && b.cfgFn != nil {
+			if cfg := b.cfgFn(); cfg != nil {
+				return cfg
+			}
+		}
+	}
+	return d.HostConfig
+}
+
+func (d *HostServiceDeps) resolveHostProfile(handlerName string) (string, bool) {
+	if d == nil {
+		return "", false
+	}
+	if d.liveSource != nil {
+		if b := d.liveSource.binding.Load(); b != nil {
+			resolveCtx := context.Background()
+			if b.globalProfile != "" {
+				resolveCtx = auth.WithGlobalProfile(resolveCtx, b.globalProfile)
+			}
+			if b.cfgFn != nil {
+				if liveCfg := b.cfgFn(); liveCfg != nil {
+					resolveCtx = config.WithConfig(resolveCtx, liveCfg)
+				}
+			}
+			if b.profileOverrideFn != nil {
+				if ov := b.profileOverrideFn(); ov != "" {
+					resolveCtx = auth.WithProfile(resolveCtx, ov)
+					resolveCtx = auth.WithProfileResolved(resolveCtx)
+				}
+			}
+			return auth.ResolveActiveProfile(resolveCtx, handlerName), true
+		}
+	}
+	if d.ProfileResolverFunc != nil {
+		return d.ProfileResolverFunc(handlerName), true
+	}
+	return "", false
 }
 
 func stringSlicesEqual(a, b []string) bool {
@@ -819,8 +949,8 @@ func (h *HostServiceServer) resolveHostAuthCallback(
 		} else if cbProfile, ok := h.Deps.activeCallbackProfile(effectiveHandler); ok {
 			rawProfile = cbProfile
 			resolved = true
-		} else if h.Deps.ProfileResolverFunc != nil {
-			rawProfile = h.Deps.ProfileResolverFunc(effectiveHandler)
+		} else if hostProfile, ok := h.Deps.resolveHostProfile(effectiveHandler); ok {
+			rawProfile = hostProfile
 			resolved = effectiveHandler != "" || rawProfile != ""
 		}
 	}
@@ -838,8 +968,8 @@ func (h *HostServiceServer) resolveHostAuthCallback(
 		ctx = auth.WithProfileResolved(ctx)
 	}
 
-	if h.Deps.HostConfig != nil && config.FromContext(ctx) == nil {
-		ctx = config.WithConfig(ctx, h.Deps.HostConfig)
+	if hostCfg := h.Deps.effectiveHostConfig(); hostCfg != nil && config.FromContext(ctx) == nil {
+		ctx = config.WithConfig(ctx, hostCfg)
 	}
 	return ctx, effectiveHandler, nil
 }
@@ -1440,6 +1570,7 @@ func HostDepsFromAuthRegistry(authReg *auth.Registry) *HostServiceDeps {
 		// survives the struct copies WithSecretScope makes).
 		PromptBroker:    &AuthPromptBroker{},
 		callbackLineage: newAuthCallbackLineage(),
+		liveSource:      liveSourceForAuthRegistry(authReg),
 		AuthTokenFunc: func(ctx context.Context, handler, scope string, minValidFor int64, forceRefresh bool) (*proto.GetAuthTokenResponse, error) {
 			return tokenWithHostname(ctx, handler, scope, "", minValidFor, forceRefresh), nil
 		},
@@ -1556,19 +1687,44 @@ func HostDepsFromAuthRegistry(authReg *auth.Registry) *HostServiceDeps {
 // and returns ClientOption(s) that wire host-side deps into plugin clients.
 // Returns nil when neither an auth registry nor a secret store is in context.
 func AuthClientOptsFromContext(ctx context.Context) []ClientOption {
+	return AuthClientOptsWithDynamicConfig(ctx, nil)
+}
+
+// AuthClientOptsWithDynamicConfig behaves like AuthClientOptsFromContext, but
+// resolves host configuration (and optional session auth profile overrides)
+// dynamically on each HostService callback via cfgFn and profileOverrideFn so
+// mid-session config edits and profile switches take effect in long-lived plugin
+// hosts without restarting.
+func AuthClientOptsWithDynamicConfig(ctx context.Context, cfgFn func() *config.Config, profileOverrideFn ...func() string) []ClientOption {
 	authReg := auth.RegistryFromContext(ctx)
 	secretStore := secrets.FromContext(ctx)
 	if authReg == nil && secretStore == nil {
 		return nil
+	}
+	var overrideFn func() string
+	if len(profileOverrideFn) > 0 {
+		overrideFn = profileOverrideFn[0]
 	}
 	var deps *HostServiceDeps
 	if authReg != nil {
 		deps = HostDepsFromAuthRegistry(authReg)
 		if deps != nil {
 			// Wire profile resolution so plugin providers inherit the host's active
-			// auth profile (from --auth-profile flag or config activeProfile).
+			// auth profile (from session override, --auth-profile flag, or config activeProfile).
 			deps.ProfileResolverFunc = func(handlerName string) string {
-				return auth.ResolveActiveProfile(ctx, handlerName)
+				resolveCtx := ctx
+				if cfgFn != nil {
+					if liveCfg := cfgFn(); liveCfg != nil {
+						resolveCtx = config.WithConfig(resolveCtx, liveCfg)
+					}
+				}
+				if overrideFn != nil {
+					if ov := overrideFn(); ov != "" {
+						resolveCtx = auth.WithProfile(resolveCtx, ov)
+						resolveCtx = auth.WithProfileResolved(resolveCtx)
+					}
+				}
+				return auth.ResolveActiveProfile(resolveCtx, handlerName)
 			}
 		}
 	}
@@ -1579,6 +1735,7 @@ func AuthClientOptsFromContext(ctx context.Context) []ClientOption {
 		deps.SecretStore = secretStore
 	}
 	deps.HostConfig = config.FromContext(ctx)
+	deps.HostConfigFunc = cfgFn
 	deps.providerDeniedPrefixes = deniedSecretPrefixesFromContext(ctx)
 	return []ClientOption{WithHostDeps(deps)}
 }

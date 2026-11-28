@@ -11,7 +11,36 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
+	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
+	"github.com/oakwood-commons/scafctl/pkg/config"
 )
+
+// officialAuthRegistry returns the official auth handler catalog from the
+// server context when official auth handlers are not disabled by the active
+// configuration.
+func (s *Server) officialAuthRegistry() *authofficial.Registry {
+	if s == nil || s.ctx == nil {
+		return nil
+	}
+	reg := authofficial.RegistryFromContext(s.ctx)
+	if reg == nil {
+		return nil
+	}
+	var cfg *config.Config
+	if s.cfgReloader != nil {
+		cfg = s.cfgReloader.Config()
+	}
+	if cfg == nil {
+		cfg = s.config
+	}
+	if cfg == nil {
+		cfg = config.FromContext(s.ctx)
+	}
+	if cfg != nil && cfg.Settings.DisableOfficialAuthHandlers {
+		return nil
+	}
+	return reg
+}
 
 // profileFromRequest extracts and validates an optional "profile" parameter
 // from an MCP tool request. Returns the normalized profile name and any
@@ -155,13 +184,24 @@ func (s *Server) handleAuthStatus(ctx context.Context, req mcp.CallToolRequest) 
 		})
 	}
 
+	ctx, cancel := s.requestContext(ctx)
+	defer cancel()
 	ctx, err := applyProfileFromRequest(ctx, req.GetArguments())
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
 	handlers := s.authReg.All()
-	if len(handlers) == 0 {
+	nameSet := make(map[string]struct{}, len(handlers))
+	for name := range handlers {
+		nameSet[name] = struct{}{}
+	}
+	if officialReg := s.officialAuthRegistry(); officialReg != nil {
+		for _, name := range officialReg.Names() {
+			nameSet[name] = struct{}{}
+		}
+	}
+	if len(nameSet) == 0 {
 		return mcp.NewToolResultJSON(map[string]any{
 			"handlers": []any{},
 			"message":  "No auth handlers registered",
@@ -169,15 +209,28 @@ func (s *Server) handleAuthStatus(ctx context.Context, req mcp.CallToolRequest) 
 	}
 
 	// Sort handler names for deterministic output
-	names := make([]string, 0, len(handlers))
-	for name := range handlers {
+	names := make([]string, 0, len(nameSet))
+	for name := range nameSet {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 
-	statuses := make([]authHandlerStatus, 0, len(handlers))
+	statuses := make([]authHandlerStatus, 0, len(names))
 	for _, name := range names {
-		handler := handlers[name]
+		handler, registered := handlers[name]
+		if !registered {
+			// Uncached official catalog handler: surface availability without
+			// calling authReg.Get(name), which would trigger network downloads.
+			statuses = append(statuses, authHandlerStatus{
+				Name:          name,
+				DisplayName:   name,
+				Authenticated: false,
+				Flows:         []string{},
+				Capabilities:  []string{},
+			})
+			continue
+		}
+
 		status := authHandlerStatus{
 			Name:        handler.Name(),
 			DisplayName: handler.DisplayName(),
@@ -222,7 +275,7 @@ func (s *Server) handleAuthStatus(ctx context.Context, req mcp.CallToolRequest) 
 	})
 }
 
-// handleListAuthHandlers lists all registered auth handlers with their flows and capabilities.
+// handleListAuthHandlers lists all registered and official auth handlers with their flows and capabilities.
 func (s *Server) handleListAuthHandlers(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	if s.authReg == nil {
 		return mcp.NewToolResultJSON(map[string]any{
@@ -231,13 +284,28 @@ func (s *Server) handleListAuthHandlers(_ context.Context, _ mcp.CallToolRequest
 		})
 	}
 
-	names := s.authReg.List()
-	if len(names) == 0 {
+	registered := s.authReg.All()
+	nameSet := make(map[string]struct{}, len(registered))
+	for name := range registered {
+		nameSet[name] = struct{}{}
+	}
+	if officialReg := s.officialAuthRegistry(); officialReg != nil {
+		for _, name := range officialReg.Names() {
+			nameSet[name] = struct{}{}
+		}
+	}
+	if len(nameSet) == 0 {
 		return mcp.NewToolResultJSON(map[string]any{
 			"handlers": []any{},
 			"message":  "No auth handlers registered",
 		})
 	}
+
+	names := make([]string, 0, len(nameSet))
+	for name := range nameSet {
+		names = append(names, name)
+	}
+	sort.Strings(names)
 
 	type handlerInfo struct {
 		Name         string   `json:"name"`
@@ -248,14 +316,22 @@ func (s *Server) handleListAuthHandlers(_ context.Context, _ mcp.CallToolRequest
 
 	handlers := make([]handlerInfo, 0, len(names))
 	for _, name := range names {
-		h, err := s.authReg.Get(name)
-		if err != nil {
+		h, ok := registered[name]
+		if !ok {
+			handlers = append(handlers, handlerInfo{
+				Name:         name,
+				DisplayName:  name,
+				Flows:        []string{},
+				Capabilities: []string{},
+			})
 			continue
 		}
 
 		info := handlerInfo{
-			Name:        h.Name(),
-			DisplayName: h.DisplayName(),
+			Name:         h.Name(),
+			DisplayName:  h.DisplayName(),
+			Flows:        []string{},
+			Capabilities: []string{},
 		}
 
 		for _, flow := range h.SupportedFlows() {
@@ -287,6 +363,8 @@ func (s *Server) handleListCachedTokens(ctx context.Context, req mcp.CallToolReq
 	args := req.GetArguments()
 	handlerFilter, _ := args["handler"].(string)
 
+	ctx, cancel := s.requestContext(ctx)
+	defer cancel()
 	ctx, err := applyProfileFromRequest(ctx, args)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
@@ -387,6 +465,8 @@ func (s *Server) handlePurgeExpiredTokens(ctx context.Context, req mcp.CallToolR
 	args := req.GetArguments()
 	handlerFilter, _ := args["handler"].(string)
 
+	ctx, cancel := s.requestContext(ctx)
+	defer cancel()
 	ctx, err := applyProfileFromRequest(ctx, args)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil

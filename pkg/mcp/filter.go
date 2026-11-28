@@ -15,7 +15,11 @@ import (
 func contextualToolFilter(s *Server) func(ctx context.Context, tools []mcp.Tool) []mcp.Tool {
 	return func(_ context.Context, tools []mcp.Tool) []mcp.Tool {
 		// Determine what's available
-		hasAuth := s.authReg != nil && len(s.authReg.List()) > 0
+		officialAuthCount := 0
+		if officialAuthReg := s.officialAuthRegistry(); officialAuthReg != nil {
+			officialAuthCount = officialAuthReg.Len()
+		}
+		hasAuth := s.authReg != nil && (len(s.authReg.List()) > 0 || officialAuthCount > 0)
 		hasCatalog := s.config != nil && len(s.config.Catalogs) > 0
 		hasRegistry := s.registry != nil
 
