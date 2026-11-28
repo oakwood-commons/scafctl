@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting"
@@ -904,6 +905,613 @@ spec:
 
 		bad := resolvers["bad"].(map[string]any)
 		assert.Equal(t, "failed", bad["status"], "the failed resolver must be reported as failed")
+	})
+}
+
+type recordingElicitationHandler struct {
+	calls     int
+	requests  []mcp.ElicitationRequest
+	responses map[string]any
+}
+
+func (h *recordingElicitationHandler) Elicit(_ context.Context, req mcp.ElicitationRequest) (*mcp.ElicitationResult, error) {
+	h.calls++
+	h.requests = append(h.requests, req)
+	return &mcp.ElicitationResult{
+		ElicitationResponse: mcp.ElicitationResponse{
+			Action:  mcp.ElicitationResponseActionAccept,
+			Content: h.responses,
+		},
+	}, nil
+}
+
+func TestHandlePreviewResolvers_SubgraphScoping(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	solFile := filepath.Join(tmpDir, "subgraph.yaml")
+	solContent := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: subgraph-test
+  version: 1.0.0
+spec:
+  resolvers:
+    orgBase:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: acme
+    owner:
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "_.orgBase + '-platform'"
+    allowedPrefix:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: acme-
+    validatedTarget:
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "_.owner"
+      validate:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__self.startsWith(_.allowedPrefix)"
+              message: "must start with allowedPrefix"
+    brokenOther:
+      type: int
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "1 / 0"
+    unrelatedRequiredParam:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: unused_secret_key
+    neededParam:
+      type: string
+      description: Required target input
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: needed_key
+    paramConsumer:
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "_.neededParam + '-ready'"
+`
+	require.NoError(t, os.WriteFile(solFile, []byte(solContent), 0o600))
+
+	t.Run("executes only target resolver and inferred dependencies while skipping unrelated failing resolver", func(t *testing.T) {
+		t.Parallel()
+
+		srv, err := NewServer(WithServerName("mycli"), WithServerVersion("test"))
+		require.NoError(t, err)
+
+		elicitHandler := &recordingElicitationHandler{}
+		c, err := mcpclient.NewInProcessClientWithOptions(
+			srv.mcpServer,
+			mcpclient.WithElicitationHandler(elicitHandler),
+		)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = c.Close() })
+
+		require.NoError(t, c.Start(t.Context()))
+		_, err = c.Initialize(t.Context(), mcp.InitializeRequest{
+			Params: mcp.InitializeParams{
+				ProtocolVersion: mcp.LATEST_PROTOCOL_VERSION,
+				ClientInfo:      mcp.Implementation{Name: "test-client", Version: "1.0.0"},
+			},
+		})
+		require.NoError(t, err)
+
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "preview_resolvers"
+		req.Params.Arguments = map[string]any{
+			"path":     solFile,
+			"resolver": "owner",
+			"strict":   true,
+		}
+
+		result, err := c.CallTool(t.Context(), req)
+		require.NoError(t, err)
+		require.False(t, result.IsError, "unrelated failing resolver must not fail targeted preview")
+		assert.Equal(t, 0, elicitHandler.calls, "unrelated missing parameter outside subgraph must not be elicited")
+
+		text := result.Content[0].(mcp.TextContent).Text
+		var parsed map[string]any
+		require.NoError(t, json.Unmarshal([]byte(text), &parsed))
+
+		assert.Equal(t, true, parsed["valid"])
+		assert.NotContains(t, parsed, "diagnostics")
+		assert.Equal(t, "owner", parsed["filter"])
+		assert.Equal(t, float64(2), parsed["total"])
+		assert.Equal(t, float64(2), parsed["resolved"])
+
+		resolvers := parsed["resolvers"].(map[string]any)
+		assert.Len(t, resolvers, 2)
+		assert.Contains(t, resolvers, "orgBase")
+		assert.Contains(t, resolvers, "owner")
+		assert.NotContains(t, resolvers, "brokenOther")
+		assert.NotContains(t, resolvers, "unrelatedRequiredParam")
+
+		owner := resolvers["owner"].(map[string]any)
+		assert.Equal(t, "acme-platform", owner["value"])
+		assert.Equal(t, "resolved", owner["status"])
+	})
+
+	t.Run("includes cross-resolver validation dependencies in subgraph", func(t *testing.T) {
+		t.Parallel()
+
+		srv, err := NewServer(WithServerVersion("test"))
+		require.NoError(t, err)
+
+		request := mcp.CallToolRequest{}
+		request.Params.Name = "preview_resolvers"
+		request.Params.Arguments = map[string]any{
+			"path":     solFile,
+			"resolver": "validatedTarget",
+			"strict":   true,
+		}
+
+		result, err := srv.handlePreviewResolvers(t.Context(), request)
+		require.NoError(t, err)
+		require.False(t, result.IsError)
+
+		text := result.Content[0].(mcp.TextContent).Text
+		var parsed map[string]any
+		require.NoError(t, json.Unmarshal([]byte(text), &parsed))
+
+		assert.Equal(t, true, parsed["valid"])
+		assert.Equal(t, float64(4), parsed["total"])
+		assert.Equal(t, float64(4), parsed["resolved"])
+
+		resolvers := parsed["resolvers"].(map[string]any)
+		assert.Contains(t, resolvers, "orgBase")
+		assert.Contains(t, resolvers, "owner")
+		assert.Contains(t, resolvers, "allowedPrefix")
+		assert.Contains(t, resolvers, "validatedTarget")
+		assert.NotContains(t, resolvers, "brokenOther")
+	})
+
+	t.Run("elicits in-subgraph missing parameter while skipping out-of-subgraph missing parameter", func(t *testing.T) {
+		t.Parallel()
+
+		srv, err := NewServer(WithServerName("mycli"), WithServerVersion("test"))
+		require.NoError(t, err)
+
+		elicitHandler := &recordingElicitationHandler{
+			responses: map[string]any{"needed_key": "supplied"},
+		}
+		c, err := mcpclient.NewInProcessClientWithOptions(
+			srv.mcpServer,
+			mcpclient.WithElicitationHandler(elicitHandler),
+		)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = c.Close() })
+
+		require.NoError(t, c.Start(t.Context()))
+		_, err = c.Initialize(t.Context(), mcp.InitializeRequest{
+			Params: mcp.InitializeParams{
+				ProtocolVersion: mcp.LATEST_PROTOCOL_VERSION,
+				ClientInfo:      mcp.Implementation{Name: "test-client", Version: "1.0.0"},
+			},
+		})
+		require.NoError(t, err)
+
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "preview_resolvers"
+		req.Params.Arguments = map[string]any{
+			"path":     solFile,
+			"resolver": "paramConsumer",
+			"strict":   true,
+		}
+
+		result, err := c.CallTool(t.Context(), req)
+		require.NoError(t, err)
+		require.False(t, result.IsError)
+		require.Equal(t, 1, elicitHandler.calls)
+
+		schemaJSON, err := json.Marshal(elicitHandler.requests[0].Params.RequestedSchema)
+		require.NoError(t, err)
+		var decodedSchema struct {
+			Required   []string                     `json:"required"`
+			Properties map[string]map[string]string `json:"properties"`
+		}
+		require.NoError(t, json.Unmarshal(schemaJSON, &decodedSchema))
+		assert.Equal(t, []string{"needed_key"}, decodedSchema.Required)
+		assert.Equal(t, "Required target input", decodedSchema.Properties["needed_key"]["description"])
+		assert.NotContains(t, decodedSchema.Properties, "unused_secret_key")
+
+		var parsed map[string]any
+		require.NoError(t, json.Unmarshal([]byte(result.Content[0].(mcp.TextContent).Text), &parsed))
+		assert.Equal(t, true, parsed["valid"])
+		assert.Equal(t, float64(2), parsed["total"])
+		assert.Equal(t, float64(2), parsed["resolved"])
+
+		resolvers := parsed["resolvers"].(map[string]any)
+		assert.Equal(t, "supplied-ready", resolvers["paramConsumer"].(map[string]any)["value"])
+	})
+
+	t.Run("unknown resolver returns ErrCodeInvalidInput upfront without executing broken resolvers", func(t *testing.T) {
+		t.Parallel()
+
+		srv, err := NewServer(WithServerVersion("test"))
+		require.NoError(t, err)
+
+		request := mcp.CallToolRequest{}
+		request.Params.Name = "preview_resolvers"
+		request.Params.Arguments = map[string]any{
+			"path":     solFile,
+			"resolver": "nonexistentResolver",
+		}
+
+		result, err := srv.handlePreviewResolvers(t.Context(), request)
+		require.NoError(t, err)
+		require.True(t, result.IsError)
+
+		text := result.Content[0].(mcp.TextContent).Text
+		var parsed map[string]any
+		require.NoError(t, json.Unmarshal([]byte(text), &parsed))
+		assert.Equal(t, ErrCodeInvalidInput, parsed["code"])
+		assert.Equal(t, "resolver", parsed["field"])
+		assert.Contains(t, parsed["message"], "nonexistentResolver")
+		assert.NotEmpty(t, parsed["suggestion"])
+	})
+
+	t.Run("workflow-only solution with explicit resolver filter returns ErrCodeInvalidInput", func(t *testing.T) {
+		t.Parallel()
+
+		wfDir := t.TempDir()
+		wfFile := filepath.Join(wfDir, "workflow-only.yaml")
+		wfContent := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: workflow-only
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      greet:
+        provider: message
+        inputs:
+          message: "hello"
+`
+		require.NoError(t, os.WriteFile(wfFile, []byte(wfContent), 0o600))
+
+		srv, err := NewServer(WithServerVersion("test"))
+		require.NoError(t, err)
+
+		request := mcp.CallToolRequest{}
+		request.Params.Name = "preview_resolvers"
+		request.Params.Arguments = map[string]any{
+			"path":     wfFile,
+			"resolver": "missingTarget",
+		}
+
+		result, err := srv.handlePreviewResolvers(t.Context(), request)
+		require.NoError(t, err)
+		require.True(t, result.IsError)
+
+		text := result.Content[0].(mcp.TextContent).Text
+		var parsed map[string]any
+		require.NoError(t, json.Unmarshal([]byte(text), &parsed))
+		assert.Equal(t, ErrCodeInvalidInput, parsed["code"])
+		assert.Equal(t, "resolver", parsed["field"])
+		assert.Contains(t, parsed["message"], "missingTarget")
+	})
+}
+
+func TestHandlePreviewResolvers_ParameterKeyAndDefaultElicitation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("falsy default is honored without elicitation and inputs.key matches provided params", func(t *testing.T) {
+		t.Parallel()
+
+		tmpDir := t.TempDir()
+		solFile := filepath.Join(tmpDir, "param-default.yaml")
+		solContent := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: param-default
+  version: 1.0.0
+spec:
+  resolvers:
+    pr_number:
+      type: int
+      description: Pull request number
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: pr
+              default: 0
+    label:
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "'item-' + string(_.pr_number)"
+`
+		require.NoError(t, os.WriteFile(solFile, []byte(solContent), 0o600))
+
+		srv, err := NewServer(WithServerName("mycli"), WithServerVersion("test"))
+		require.NoError(t, err)
+
+		elicitHandler := &recordingElicitationHandler{
+			responses: map[string]any{"pr_number": "999", "pr": "999"},
+		}
+		c, err := mcpclient.NewInProcessClientWithOptions(
+			srv.mcpServer,
+			mcpclient.WithElicitationHandler(elicitHandler),
+		)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = c.Close() })
+
+		require.NoError(t, c.Start(t.Context()))
+		_, err = c.Initialize(t.Context(), mcp.InitializeRequest{
+			Params: mcp.InitializeParams{
+				ProtocolVersion: mcp.LATEST_PROTOCOL_VERSION,
+				ClientInfo:      mcp.Implementation{Name: "test-client", Version: "1.0.0"},
+			},
+		})
+		require.NoError(t, err)
+
+		// Omitted parameter uses default: 0 and never triggers elicitation.
+		resDefault, err := c.CallTool(t.Context(), mcp.CallToolRequest{
+			Params: mcp.CallToolParams{
+				Name:      "preview_resolvers",
+				Arguments: map[string]any{"path": solFile},
+			},
+		})
+		require.NoError(t, err)
+		require.False(t, resDefault.IsError)
+		assert.Equal(t, 0, elicitHandler.calls, "default: 0 must skip elicitation")
+
+		var parsedDefault map[string]any
+		require.NoError(t, json.Unmarshal([]byte(resDefault.Content[0].(mcp.TextContent).Text), &parsedDefault))
+		resolversDefault := parsedDefault["resolvers"].(map[string]any)
+		assert.Equal(t, float64(0), resolversDefault["pr_number"].(map[string]any)["value"])
+		assert.Equal(t, "item-0", resolversDefault["label"].(map[string]any)["value"])
+
+		// Provided via inputs.key ("pr": 5) resolves cleanly without elicitation.
+		resProvided, err := c.CallTool(t.Context(), mcp.CallToolRequest{
+			Params: mcp.CallToolParams{
+				Name: "preview_resolvers",
+				Arguments: map[string]any{
+					"path":   solFile,
+					"params": map[string]any{"pr": 5},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.False(t, resProvided.IsError)
+		assert.Equal(t, 0, elicitHandler.calls)
+
+		var parsedProvided map[string]any
+		require.NoError(t, json.Unmarshal([]byte(resProvided.Content[0].(mcp.TextContent).Text), &parsedProvided))
+		resolversProvided := parsedProvided["resolvers"].(map[string]any)
+		assert.Equal(t, float64(5), resolversProvided["pr_number"].(map[string]any)["value"])
+		assert.Equal(t, "item-5", resolversProvided["label"].(map[string]any)["value"])
+	})
+
+	t.Run("elicits missing parameter under inputs.key rather than resolver name and respects aliases and fallbacks", func(t *testing.T) {
+		t.Parallel()
+
+		tmpDir := t.TempDir()
+		solFile := filepath.Join(tmpDir, "param-elicit.yaml")
+		solContent := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: param-elicit
+  version: 1.0.0
+spec:
+  resolvers:
+    pr_number:
+      type: int
+      description: Pull request number
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: pr
+    target_env:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              keys: [environment, env]
+    region_with_fallback:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: region
+          - provider: static
+            inputs:
+              value: us-east-1
+`
+		require.NoError(t, os.WriteFile(solFile, []byte(solContent), 0o600))
+
+		srv, err := NewServer(WithServerVersion("test"))
+		require.NoError(t, err)
+
+		elicitHandler := &recordingElicitationHandler{
+			responses: map[string]any{"pr": "42"},
+		}
+		c, err := mcpclient.NewInProcessClientWithOptions(
+			srv.mcpServer,
+			mcpclient.WithElicitationHandler(elicitHandler),
+		)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = c.Close() })
+
+		require.NoError(t, c.Start(t.Context()))
+		_, err = c.Initialize(t.Context(), mcp.InitializeRequest{
+			Params: mcp.InitializeParams{
+				ProtocolVersion: mcp.LATEST_PROTOCOL_VERSION,
+				ClientInfo:      mcp.Implementation{Name: "test-client", Version: "1.0.0"},
+			},
+		})
+		require.NoError(t, err)
+
+		res, err := c.CallTool(t.Context(), mcp.CallToolRequest{
+			Params: mcp.CallToolParams{
+				Name: "preview_resolvers",
+				Arguments: map[string]any{
+					"path":   solFile,
+					"params": map[string]any{"env": "staging"},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.False(t, res.IsError)
+		require.Equal(t, 1, elicitHandler.calls, "exactly one elicitation round expected for missing pr key")
+
+		schemaJSON, err := json.Marshal(elicitHandler.requests[0].Params.RequestedSchema)
+		require.NoError(t, err)
+		var decodedSchema struct {
+			Required   []string                     `json:"required"`
+			Properties map[string]map[string]string `json:"properties"`
+		}
+		require.NoError(t, json.Unmarshal(schemaJSON, &decodedSchema))
+		assert.Equal(t, []string{"pr"}, decodedSchema.Required)
+		assert.Equal(t, "Pull request number", decodedSchema.Properties["pr"]["description"])
+
+		var parsed map[string]any
+		require.NoError(t, json.Unmarshal([]byte(res.Content[0].(mcp.TextContent).Text), &parsed))
+		resolvers := parsed["resolvers"].(map[string]any)
+		assert.Equal(t, float64(42), resolvers["pr_number"].(map[string]any)["value"])
+		assert.Equal(t, "staging", resolvers["target_env"].(map[string]any)["value"])
+		assert.Equal(t, "us-east-1", resolvers["region_with_fallback"].(map[string]any)["value"])
+	})
+
+	t.Run("applies solution CEL cost limit and skips resolver-dependent dynamic selectors during elicitation", func(t *testing.T) {
+		t.Parallel()
+
+		tmpDir := t.TempDir()
+		costSolFile := filepath.Join(tmpDir, "cost-limit.yaml")
+		costSolContent := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: cost-limit-elicit
+  version: 1.0.0
+spec:
+  options:
+    cel:
+      costLimit: 1
+  resolvers:
+    expensive_param:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key:
+                expr: "[1, 2, 3, 4, 5].map(x, 'dynKey')[0]"
+`
+		require.NoError(t, os.WriteFile(costSolFile, []byte(costSolContent), 0o600))
+
+		depSolFile := filepath.Join(tmpDir, "resolver-dep-selector.yaml")
+		depSolContent := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: resolver-dep-selector
+  version: 1.0.0
+spec:
+  resolvers:
+    selector:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: actual
+    chosen:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key:
+                expr: "has(_.selector) ? _.selector : 'primary'"
+`
+		require.NoError(t, os.WriteFile(depSolFile, []byte(depSolContent), 0o600))
+
+		srv, err := NewServer(WithServerVersion("test"))
+		require.NoError(t, err)
+
+		elicitHandler := &recordingElicitationHandler{
+			responses: map[string]any{"dynKey": "val", "primary": "wrong"},
+		}
+		c, err := mcpclient.NewInProcessClientWithOptions(
+			srv.mcpServer,
+			mcpclient.WithElicitationHandler(elicitHandler),
+		)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = c.Close() })
+
+		require.NoError(t, c.Start(t.Context()))
+		_, err = c.Initialize(t.Context(), mcp.InitializeRequest{
+			Params: mcp.InitializeParams{
+				ProtocolVersion: mcp.LATEST_PROTOCOL_VERSION,
+				ClientInfo:      mcp.Implementation{Name: "test-client", Version: "1.0.0"},
+			},
+		})
+		require.NoError(t, err)
+
+		// Selector exceeding spec.options.cel.costLimit must not bypass the solution limit during inspection.
+		_, err = c.CallTool(t.Context(), mcp.CallToolRequest{
+			Params: mcp.CallToolParams{
+				Name:      "preview_resolvers",
+				Arguments: map[string]any{"path": costSolFile},
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 0, elicitHandler.calls, "cost-limited selector must not elicit under global limit")
+
+		// Resolver-dependent selector must not falsely elicit "primary" before _.selector runs.
+		resDep, err := c.CallTool(t.Context(), mcp.CallToolRequest{
+			Params: mcp.CallToolParams{
+				Name: "preview_resolvers",
+				Arguments: map[string]any{
+					"path":   depSolFile,
+					"params": map[string]any{"actual": "resolved-val", "selector": "collidingParam"},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.False(t, resDep.IsError)
+		assert.Equal(t, 0, elicitHandler.calls, "resolver-dependent selector must not trigger bogus elicitation")
+
+		var parsedDep map[string]any
+		require.NoError(t, json.Unmarshal([]byte(resDep.Content[0].(mcp.TextContent).Text), &parsedDep))
+		resolversDep := parsedDep["resolvers"].(map[string]any)
+		assert.Equal(t, "resolved-val", resolversDep["chosen"].(map[string]any)["value"])
 	})
 }
 

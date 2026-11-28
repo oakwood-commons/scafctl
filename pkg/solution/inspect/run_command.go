@@ -4,6 +4,7 @@
 package inspect
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -469,8 +470,228 @@ func isUnconditionalStep(step resolver.ProviderSource) bool {
 	return step.When == nil || step.When.Expr == nil || strings.TrimSpace(string(*step.When.Expr)) == "true"
 }
 
+func isStaticallyDisabledCondition(cond *resolver.Condition) bool {
+	return cond != nil && cond.Expr != nil && strings.TrimSpace(string(*cond.Expr)) == "false"
+}
+
 func isStaticallyDisabledStep(step resolver.ProviderSource) bool {
-	return step.When != nil && step.When.Expr != nil && strings.TrimSpace(string(*step.When.Expr)) == "false"
+	return isStaticallyDisabledCondition(step.When)
+}
+
+// MissingParameters inspects resolvers and returns the sorted list of missing
+// CLI parameter keys and their optional human-readable descriptions for any
+// active parameter-type resolver whose value is neither supplied in params nor
+// backed by a default or guaranteed fallback step. Dynamic key/keys selectors
+// that do not reference defined resolvers are evaluated under ctx (honoring
+// cancellation and any CEL cost limit carried on ctx).
+func MissingParameters(ctx context.Context, resolvers []*resolver.Resolver, params map[string]any) ([]string, map[string]string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return nil, nil
+	}
+
+	sorted := make([]*resolver.Resolver, 0, len(resolvers))
+	definedResolvers := make(map[string]struct{}, len(resolvers))
+	for _, r := range resolvers {
+		if r != nil {
+			sorted = append(sorted, r)
+			if r.Name != "" {
+				definedResolvers[r.Name] = struct{}{}
+			}
+		}
+	}
+	sort.Slice(sorted, func(i, j int) bool {
+		return sorted[i].Name < sorted[j].Name
+	})
+
+	var missingNames []string
+	seen := make(map[string]struct{})
+	descriptions := make(map[string]string)
+
+	for _, rslvr := range sorted {
+		if ctx.Err() != nil {
+			return nil, nil
+		}
+		if isStaticallyDisabledCondition(rslvr.When) || rslvr.Resolve == nil || isStaticallyDisabledCondition(rslvr.Resolve.When) {
+			continue
+		}
+		steps := trimLeadingDisabledSteps(rslvr.Resolve.With)
+		if len(steps) == 0 || steps[0].Provider != "parameter" {
+			continue
+		}
+		firstStep := steps[0]
+		if parameterStepIsMapMode(firstStep) {
+			continue
+		}
+		if firstStep.Inputs != nil && firstStep.Inputs["default"] != nil {
+			continue
+		}
+		if hasGuaranteedFallback(steps) {
+			continue
+		}
+
+		candidates := resolverCandidateKeys(ctx, steps, rslvr.Name, params, definedResolvers)
+		if len(candidates) == 0 || hasAnyProvidedParameter(candidates, params) {
+			continue
+		}
+
+		cliKey := candidates[0]
+		if _, dup := seen[cliKey]; !dup {
+			seen[cliKey] = struct{}{}
+			missingNames = append(missingNames, cliKey)
+		}
+		if _, hasDesc := descriptions[cliKey]; !hasDesc && rslvr.Description != "" {
+			descriptions[cliKey] = rslvr.Description
+		}
+	}
+
+	if len(missingNames) == 0 {
+		return nil, nil
+	}
+	sort.Strings(missingNames)
+	return missingNames, descriptions
+}
+
+func resolverCandidateKeys(
+	ctx context.Context,
+	steps []resolver.ProviderSource,
+	resolverName string,
+	params map[string]any,
+	definedResolvers map[string]struct{},
+) []string {
+	candidates := parameterCandidateKeys(ctx, steps[0].Inputs, resolverName, params, definedResolvers)
+	if len(steps) < 2 || !stepAllowsGuaranteedFallthrough(steps[0]) {
+		return candidates
+	}
+	seen := make(map[string]struct{}, len(candidates))
+	for _, k := range candidates {
+		seen[k] = struct{}{}
+	}
+	for _, step := range steps[1:] {
+		if isUnconditionalStep(step) && step.Provider == "parameter" && !parameterStepIsMapMode(step) {
+			for _, k := range parameterCandidateKeys(ctx, step.Inputs, resolverName, params, definedResolvers) {
+				if _, dup := seen[k]; !dup {
+					seen[k] = struct{}{}
+					candidates = append(candidates, k)
+				}
+			}
+		}
+		if !stepAllowsGuaranteedFallthrough(step) {
+			break
+		}
+	}
+	return candidates
+}
+
+func parameterCandidateKeys(
+	ctx context.Context,
+	inputs map[string]*resolver.ValueRef,
+	fallbackName string,
+	params map[string]any,
+	definedResolvers map[string]struct{},
+) []string {
+	seen := make(map[string]struct{})
+	var candidates []string
+	add := func(k string) {
+		if k == "" {
+			return
+		}
+		if _, dup := seen[k]; dup {
+			return
+		}
+		seen[k] = struct{}{}
+		candidates = append(candidates, k)
+	}
+
+	hasSelector := false
+	if inputs != nil {
+		if ref, ok := inputs["key"]; ok && ref != nil {
+			hasSelector = true
+			if val, resolved := resolveSelectorValue(ctx, ref, params, definedResolvers); resolved {
+				if s, isStr := val.(string); isStr {
+					add(s)
+				}
+			}
+		}
+		if ref, ok := inputs["keys"]; ok && ref != nil {
+			hasSelector = true
+			if val, resolved := resolveSelectorValue(ctx, ref, params, definedResolvers); resolved {
+				switch v := val.(type) {
+				case []any:
+					for _, e := range v {
+						if s, isStr := e.(string); isStr {
+							add(s)
+						}
+					}
+				case []string:
+					for _, s := range v {
+						add(s)
+					}
+				}
+			}
+		}
+	}
+
+	if !hasSelector && fallbackName != "" {
+		return []string{fallbackName}
+	}
+	return candidates
+}
+
+func resolveSelectorValue(
+	ctx context.Context,
+	ref *resolver.ValueRef,
+	params map[string]any,
+	definedResolvers map[string]struct{},
+) (any, bool) {
+	if ref == nil || ctx.Err() != nil || ref.ContainsCredentialRef() {
+		return nil, false
+	}
+	if isLiteralValueRef(ref) {
+		switch v := ref.Literal.(type) {
+		case string, []string:
+			return v, true
+		}
+	}
+	if selectorReferencesResolver(ref, definedResolvers) {
+		return nil, false
+	}
+	evalData := params
+	if evalData == nil {
+		evalData = map[string]any{}
+	}
+	val, err := ref.Resolve(ctx, evalData, nil)
+	if err != nil {
+		return nil, false
+	}
+	return val, true
+}
+
+func selectorReferencesResolver(ref *resolver.ValueRef, definedResolvers map[string]struct{}) bool {
+	deps := make(map[string]bool)
+	if resolver.ExtractWrapperRefsFromValueRef(ref, deps) {
+		return true
+	}
+	for dep := range deps {
+		if _, exists := definedResolvers[dep]; exists {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAnyProvidedParameter(candidates []string, params map[string]any) bool {
+	if len(params) == 0 {
+		return false
+	}
+	for _, name := range candidates {
+		if _, exists := params[name]; exists {
+			return true
+		}
+	}
+	return false
 }
 
 func trimLeadingDisabledSteps(steps []resolver.ProviderSource) []resolver.ProviderSource {

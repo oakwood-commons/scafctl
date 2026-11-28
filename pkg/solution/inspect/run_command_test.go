@@ -4,6 +4,7 @@
 package inspect
 
 import (
+	"context"
 	"testing"
 
 	"github.com/oakwood-commons/scafctl/pkg/action"
@@ -766,5 +767,468 @@ func BenchmarkBuildRunCommand_WithExplicitAndFallback(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		_, _ = BuildRunCommand(sol, "solution.yaml", "mycli")
+	}
+}
+
+func TestMissingParameters(t *testing.T) {
+	t.Parallel()
+
+	falseExpr := celexp.Expression("false")
+	dynExpr := celexp.Expression("'computed'")
+	condExpr := celexp.Expression("_.useFallback == true")
+
+	t.Run("nil and empty inputs return nil", func(t *testing.T) {
+		t.Parallel()
+		names, descs := MissingParameters(t.Context(), nil, nil)
+		assert.Nil(t, names)
+		assert.Nil(t, descs)
+	})
+
+	t.Run("skips falsy defaults dynamic defaults map mode disabled resolvers and fallbacks", func(t *testing.T) {
+		t.Parallel()
+
+		resolvers := []*resolver.Resolver{
+			{
+				Name: "zeroDefault",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{{
+						Provider: "parameter",
+						Inputs: map[string]*resolver.ValueRef{
+							"key":     {Literal: "pr"},
+							"default": {Literal: 0},
+						},
+					}},
+				},
+			},
+			{
+				Name: "emptyStringDefault",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{{
+						Provider: "parameter",
+						Inputs: map[string]*resolver.ValueRef{
+							"key":     {Literal: "prefix"},
+							"default": {Literal: ""},
+						},
+					}},
+				},
+			},
+			{
+				Name: "falseBoolDefault",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{{
+						Provider: "parameter",
+						Inputs: map[string]*resolver.ValueRef{
+							"key":     {Literal: "dryRun"},
+							"default": {Literal: false},
+						},
+					}},
+				},
+			},
+			{
+				Name: "dynamicDefault",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{{
+						Provider: "parameter",
+						Inputs: map[string]*resolver.ValueRef{
+							"key":     {Literal: "tag"},
+							"default": {Expr: &dynExpr},
+						},
+					}},
+				},
+			},
+			{
+				Name: "disabledResolver",
+				When: &resolver.Condition{Expr: &falseExpr},
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{{
+						Provider: "parameter",
+						Inputs:   map[string]*resolver.ValueRef{"key": {Literal: "neverRuns"}},
+					}},
+				},
+			},
+			{
+				Name: "disabledResolvePhase",
+				Resolve: &resolver.ResolvePhase{
+					When: &resolver.Condition{Expr: &falseExpr},
+					With: []resolver.ProviderSource{{
+						Provider: "parameter",
+						Inputs:   map[string]*resolver.ValueRef{"key": {Literal: "phaseDisabled"}},
+					}},
+				},
+			},
+			{
+				Name: "leadingDisabledStepBeforeStatic",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{
+						{
+							Provider: "parameter",
+							When:     &resolver.Condition{Expr: &falseExpr},
+							Inputs:   map[string]*resolver.ValueRef{"key": {Literal: "deadKey"}},
+						},
+						{
+							Provider: "static",
+							Inputs:   map[string]*resolver.ValueRef{"value": {Literal: "fixed"}},
+						},
+					},
+				},
+			},
+			{
+				Name: "mapAll",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{{
+						Provider: "parameter",
+						Inputs:   map[string]*resolver.ValueRef{"all": {Literal: true}},
+					}},
+				},
+			},
+			{
+				Name: "mapKeys",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{{
+						Provider: "parameter",
+						Inputs: map[string]*resolver.ValueRef{
+							"keys": {Literal: []string{"a", "b"}},
+							"as":   {Literal: "map"},
+						},
+					}},
+				},
+			},
+			{
+				Name: "guaranteedFallback",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{
+						{
+							Provider: "parameter",
+							Inputs:   map[string]*resolver.ValueRef{"key": {Literal: "region"}},
+						},
+						{
+							Provider: "static",
+							Inputs:   map[string]*resolver.ValueRef{"value": {Literal: "us-east-1"}},
+						},
+					},
+				},
+			},
+		}
+
+		names, descs := MissingParameters(t.Context(), resolvers, nil)
+		assert.Nil(t, names)
+		assert.Nil(t, descs)
+	})
+
+	t.Run("resolves CLI keys aliases fallback chains and deduplicates", func(t *testing.T) {
+		t.Parallel()
+
+		resolvers := []*resolver.Resolver{
+			{
+				Name:        "pr_number",
+				Description: "Pull request number",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{{
+						Provider: "parameter",
+						Inputs:   map[string]*resolver.ValueRef{"key": {Literal: "pr"}},
+					}},
+				},
+			},
+			{
+				Name:        "target_env",
+				Description: "Target deployment environment",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{{
+						Provider: "parameter",
+						Inputs:   map[string]*resolver.ValueRef{"keys": {Literal: []any{"environment", "e", "env"}}},
+					}},
+				},
+			},
+			{
+				Name: "bare_param",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{{Provider: "parameter"}},
+				},
+			},
+			{
+				Name: "chained_alias",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{
+						{
+							Provider: "parameter",
+							Inputs:   map[string]*resolver.ValueRef{"key": {Literal: "apiVersion"}},
+						},
+						{
+							Provider: "parameter",
+							Inputs:   map[string]*resolver.ValueRef{"key": {Literal: "legacyApiVersion"}},
+						},
+					},
+				},
+			},
+			{
+				Name:        "blocked_fallback",
+				Description: "Strict mode key",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{
+						{
+							Provider: "parameter",
+							OnError:  resolver.ErrorBehaviorFail,
+							Inputs:   map[string]*resolver.ValueRef{"key": {Literal: "strictKey"}},
+						},
+						{
+							Provider: "static",
+							Inputs:   map[string]*resolver.ValueRef{"value": {Literal: "unreachable"}},
+						},
+					},
+				},
+			},
+			{
+				Name: "conditional_fallback_only",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{
+						{
+							Provider: "parameter",
+							Inputs:   map[string]*resolver.ValueRef{"key": {Literal: "mode"}},
+						},
+						{
+							Provider: "static",
+							When:     &resolver.Condition{Expr: &condExpr},
+							Inputs:   map[string]*resolver.ValueRef{"value": {Literal: "conditional"}},
+						},
+					},
+				},
+			},
+			{
+				Name:        "z_duplicate_pr",
+				Description: "Ignored later description",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{{
+						Provider: "parameter",
+						Inputs:   map[string]*resolver.ValueRef{"key": {Literal: "pr"}},
+					}},
+				},
+			},
+		}
+
+		// Providing resolver name "pr_number" instead of CLI key "pr" does not satisfy "pr".
+		names, descs := MissingParameters(t.Context(), resolvers, map[string]any{
+			"pr_number":        99,
+			"env":              "prod",
+			"legacyApiVersion": "v1",
+		})
+		assert.Equal(t, []string{"bare_param", "mode", "pr", "strictKey"}, names)
+		assert.Equal(t, map[string]string{
+			"pr":        "Pull request number",
+			"strictKey": "Strict mode key",
+		}, descs)
+
+		// Providing "pr" (including falsy 0) and remaining keys satisfies all resolvers.
+		names2, descs2 := MissingParameters(t.Context(), resolvers, map[string]any{
+			"pr":         0,
+			"env":        "prod",
+			"bare_param": "ok",
+			"apiVersion": "v2",
+			"strictKey":  "yes",
+			"mode":       "fast",
+		})
+		assert.Nil(t, names2)
+		assert.Nil(t, descs2)
+	})
+
+	t.Run("does not fall back to resolver name on dynamic or empty key selectors", func(t *testing.T) {
+		t.Parallel()
+
+		unresolvedExpr := celexp.Expression("_.upstreamResolver")
+		dynamicAndEmpty := []*resolver.Resolver{
+			{
+				Name: "unresolvedDynamicKey",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{{
+						Provider: "parameter",
+						Inputs:   map[string]*resolver.ValueRef{"key": {Expr: &unresolvedExpr}},
+					}},
+				},
+			},
+			{
+				Name: "emptyKey",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{{
+						Provider: "parameter",
+						Inputs:   map[string]*resolver.ValueRef{"key": {Literal: ""}},
+					}},
+				},
+			},
+			{
+				Name: "emptyKeysSlice",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{{
+						Provider: "parameter",
+						Inputs:   map[string]*resolver.ValueRef{"keys": {Literal: []any{}}},
+					}},
+				},
+			},
+		}
+		names, descs := MissingParameters(t.Context(), dynamicAndEmpty, nil)
+		assert.Nil(t, names)
+		assert.Nil(t, descs)
+
+		chainedDynamicFallback := []*resolver.Resolver{
+			{
+				Name: "chainedDynamic",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{
+						{
+							Provider: "parameter",
+							Inputs:   map[string]*resolver.ValueRef{"key": {Literal: "primaryKey"}},
+						},
+						{
+							Provider: "parameter",
+							Inputs:   map[string]*resolver.ValueRef{"key": {Expr: &dynExpr}},
+						},
+					},
+				},
+			},
+		}
+
+		// When no parameters are supplied, elicit the primary static key.
+		namesNone, _ := MissingParameters(t.Context(), chainedDynamicFallback, nil)
+		assert.Equal(t, []string{"primaryKey"}, namesNone)
+
+		// Unrelated parameters must not suppress elicitation of primaryKey.
+		namesUnrelated, _ := MissingParameters(t.Context(), chainedDynamicFallback, map[string]any{"unrelated": "value"})
+		assert.Equal(t, []string{"primaryKey"}, namesUnrelated)
+
+		// Matching the evaluated dynamic fallback selector suppresses elicitation.
+		namesMatched, _ := MissingParameters(t.Context(), chainedDynamicFallback, map[string]any{"computed": "val"})
+		assert.Nil(t, namesMatched)
+	})
+
+	t.Run("leaves resolver-dependent selectors unresolved and honors CEL cost limit and cancellation", func(t *testing.T) {
+		t.Parallel()
+
+		hasSelectorExpr := celexp.Expression("has(_.selector) ? _.selector : 'primary'")
+		directSelectorExpr := celexp.Expression("_.selector")
+		expensiveExpr := celexp.Expression("[1, 2, 3, 4, 5].map(x, 'dynKey')[0]")
+
+		resolverDependent := []*resolver.Resolver{
+			{
+				Name: "selector",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{{
+						Provider: "static",
+						Inputs:   map[string]*resolver.ValueRef{"value": {Literal: "actual"}},
+					}},
+				},
+			},
+			{
+				Name: "conditionalKeyFromResolver",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{{
+						Provider: "parameter",
+						Inputs:   map[string]*resolver.ValueRef{"key": {Expr: &hasSelectorExpr}},
+					}},
+				},
+			},
+		}
+
+		// Empty request must not elicit "primary" when _.selector comes from a defined resolver.
+		namesEmpty, _ := MissingParameters(t.Context(), resolverDependent, nil)
+		assert.Nil(t, namesEmpty)
+
+		// Colliding parameter name "selector" must not mislead fallback or direct selector inspection.
+		collidingResolvers := []*resolver.Resolver{
+			{
+				Name: "selector",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{{
+						Provider: "static",
+						Inputs:   map[string]*resolver.ValueRef{"value": {Literal: "actual"}},
+					}},
+				},
+			},
+			{
+				Name: "directFromResolver",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{{
+						Provider: "parameter",
+						Inputs:   map[string]*resolver.ValueRef{"key": {Expr: &directSelectorExpr}},
+					}},
+				},
+			},
+			{
+				Name: "fallbackFromResolver",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{
+						{
+							Provider: "parameter",
+							Inputs:   map[string]*resolver.ValueRef{"key": {Literal: "primaryKey"}},
+						},
+						{
+							Provider: "parameter",
+							Inputs:   map[string]*resolver.ValueRef{"key": {Expr: &directSelectorExpr}},
+						},
+					},
+				},
+			},
+		}
+		namesColliding, _ := MissingParameters(t.Context(), collidingResolvers, map[string]any{
+			"selector": "wrongKey",
+			"wrongKey": "123",
+		})
+		assert.Equal(t, []string{"primaryKey"}, namesColliding)
+
+		// Context CEL cost limit and cancellation govern dynamic selector evaluation.
+		costResolvers := []*resolver.Resolver{
+			{
+				Name: "expensiveSelector",
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{{
+						Provider: "parameter",
+						Inputs:   map[string]*resolver.ValueRef{"key": {Expr: &expensiveExpr}},
+					}},
+				},
+			},
+		}
+		namesDefaultCost, _ := MissingParameters(t.Context(), costResolvers, nil)
+		assert.Equal(t, []string{"dynKey"}, namesDefaultCost)
+
+		lowCostCtx := celexp.ContextWithCostLimit(t.Context(), 1)
+		namesLowCost, _ := MissingParameters(lowCostCtx, costResolvers, nil)
+		assert.Nil(t, namesLowCost)
+
+		canceledCtx, cancel := context.WithCancel(t.Context())
+		cancel()
+		namesCanceled, _ := MissingParameters(canceledCtx, costResolvers, nil)
+		assert.Nil(t, namesCanceled)
+	})
+}
+
+func BenchmarkMissingParameters(b *testing.B) {
+	ctx := b.Context()
+	resolvers := []*resolver.Resolver{
+		{
+			Name:        "pr_number",
+			Description: "Pull request number",
+			Resolve: &resolver.ResolvePhase{
+				With: []resolver.ProviderSource{{
+					Provider: "parameter",
+					Inputs:   map[string]*resolver.ValueRef{"key": {Literal: "pr"}},
+				}},
+			},
+		},
+		{
+			Name: "env",
+			Resolve: &resolver.ResolvePhase{
+				With: []resolver.ProviderSource{{
+					Provider: "parameter",
+					Inputs: map[string]*resolver.ValueRef{
+						"keys":    {Literal: []any{"environment", "env"}},
+						"default": {Literal: "dev"},
+					},
+				}},
+			},
+		},
+	}
+	params := map[string]any{"other": "val"}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_, _ = MissingParameters(ctx, resolvers, params)
 	}
 }
