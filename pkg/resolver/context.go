@@ -97,6 +97,14 @@ func (c *Context) SetResult(name string, result *ExecutionResult) {
 	c.results.Store(name, result)
 }
 
+// SetContextVar stores an engine-injected context variable in the evaluation
+// data map without recording an ExecutionResult entry, keeping snapshots and
+// resolver result enumerations free of host-specific context keys.
+func (c *Context) SetContextVar(name string, value any) {
+	c.data.Store(name, value)
+	c.results.Delete(name)
+}
+
 // Get retrieves a resolver value (for CEL evaluation)
 func (c *Context) Get(name string) (any, bool) {
 	return c.data.Load(name)

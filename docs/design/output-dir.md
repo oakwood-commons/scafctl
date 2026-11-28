@@ -79,9 +79,9 @@ The CLI flag always overrides the configured default.
 
 ## The `__cwd` Escape Hatch
 
-When `--output-dir` is set, actions resolve relative paths against the output directory. But sometimes an action needs to reference the original working directory — for example, to read a script or reference source files.
+When `--output-dir` is set, actions resolve relative paths against the output directory. Similarly, when running a packaged catalog solution, bundled asset paths inside `spec.resolvers` resolve against the extracted bundle directory. Sometimes a resolver or action needs to reference the caller's original working directory -- for example, to inspect a repository in the caller's shell directory or run a local script.
 
-The `__cwd` built-in variable provides the original working directory path inside action expressions:
+The `__cwd` built-in variable provides the caller's invoking working directory path across both resolver phases (`resolve`, `transform`, `validate`, `forEach`) and action expressions:
 
 ```yaml
 workflow:
@@ -102,7 +102,7 @@ workflow:
           expr: '"Source: " + __cwd + "/README.md"'
 ```
 
-`__cwd` is available alongside `__actions` in all action CEL expressions and Go templates.
+`__cwd` is available in all resolver and action CEL expressions (`__cwd`) and Go templates (`{{ .__cwd }}`), captured before any bundle extraction or directory switch.
 
 ---
 
@@ -163,7 +163,7 @@ When `--output-dir` is specified, the directory is automatically created (includ
 |----------|-----------|
 | Phase-based model | Resolvers always CWD, actions always output-dir. No read/write distinction needed. |
 | Single `ResolvePath` helper | Checks execution mode + output-dir context. Same function used by all providers. |
-| `__cwd` escape hatch | Injected as built-in variable for action expressions needing original CWD. |
+| `__cwd` escape hatch | Injected as built-in variable in resolver and action expressions needing the caller's original CWD (captured before bundle extraction or `--output-dir` redirection). |
 | Exec default workingDir | Empty workingDir in action mode defaults to output-dir. |
 | Backward compatible | No `--output-dir` → all paths resolve via CWD, exactly as before. |
 | Catalog CWD | Catalog solutions inject the caller's CWD into the action context so relative paths resolve against the caller's directory, not the temporary bundle extraction directory. |

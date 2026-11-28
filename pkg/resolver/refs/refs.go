@@ -93,10 +93,19 @@ func ExtractResolverName(path string) string {
 		path = path[1:]
 	}
 
-	// Handle _.resolverName pattern
-	if len(path) > 2 && path[0] == '_' && path[1] == '.' {
+	// Engine-injected variables (__cwd, __self, __item, __actions, ...) and bare _
+	// are not resolver names; strip the _.resolverName prefix when present.
+	switch {
+	case path == "_" || path == "_.":
+		return ""
+	case strings.HasPrefix(path, "__"):
+		return ""
+	case strings.HasPrefix(path, "_."):
 		path = path[2:]
-	} else if len(path) > 1 && path[0] == '_' {
+		if strings.HasPrefix(path, "__") {
+			return ""
+		}
+	case len(path) > 1 && path[0] == '_':
 		path = path[1:]
 	}
 

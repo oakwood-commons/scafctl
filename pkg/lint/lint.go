@@ -521,6 +521,7 @@ func exprContainsMatches(ref *resolver.ValueRef) bool {
 // they are neither valid resolver names nor undefined-reference candidates.
 var reservedNames = map[string]bool{
 	"__actions": true,
+	"__cwd":     true,
 	"__error":   true,
 	"__item":    true,
 	"__index":   true,
@@ -707,6 +708,7 @@ func lintResolvers(sol *solution.Solution, result *Result, registry providerLook
 
 				lintNilInputs(step.Inputs, stepLocation, result)
 				lintExpressions(step.Inputs, stepLocation, result, declaredFuncs)
+				lintForEachAliases(step.ForEach, stepLocation, result)
 
 				// forEach on a resolve step is a valid fan-out, but it requires
 				// forEach.in: the resolve phase has no __self to default the
@@ -787,6 +789,7 @@ func lintResolvers(sol *solution.Solution, result *Result, registry providerLook
 			for i, step := range res.Transform.With {
 				stepLocation := fmt.Sprintf("%s.transform.with[%d]", location, i)
 				lintNilInputs(step.Inputs, stepLocation, result)
+				lintForEachAliases(step.ForEach, stepLocation, result)
 			}
 		}
 		if res.Validate != nil {
@@ -1510,6 +1513,7 @@ func lintAction(act *action.Action, location string, validDeps map[string]bool, 
 	}
 
 	lintExpressions(act.Inputs, location, result, declaredFuncs)
+	lintForEachAliases(act.ForEach, location, result)
 
 	if act.When != nil && act.When.Expr != nil {
 		if err := validateCELSyntax(string(*act.When.Expr)); err != nil {
@@ -1537,6 +1541,24 @@ func lintAction(act *action.Action, location string, validDeps map[string]bool, 
 				"Use 'all' (check files and inputs) or 'files' (check files only)",
 				"invalid-fingerprint-scope")
 		}
+	}
+}
+
+func lintForEachAliases(fe *spec.ForEachClause, stepLocation string, result *Result) {
+	if fe == nil {
+		return
+	}
+	if fe.Item != "" && (reservedNames[fe.Item] || spec.IsReservedForEachAlias(fe.Item)) {
+		result.addFinding(SeverityError, "naming", stepLocation+".forEach.item",
+			fmt.Sprintf("forEach item alias '%s' is reserved", fe.Item),
+			"Choose a different alias that doesn't conflict with built-in variables",
+			"reserved-name")
+	}
+	if fe.Index != "" && (reservedNames[fe.Index] || spec.IsReservedForEachAlias(fe.Index)) {
+		result.addFinding(SeverityError, "naming", stepLocation+".forEach.index",
+			fmt.Sprintf("forEach index alias '%s' is reserved", fe.Index),
+			"Choose a different alias that doesn't conflict with built-in variables",
+			"reserved-name")
 	}
 }
 

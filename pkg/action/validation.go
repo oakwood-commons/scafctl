@@ -26,16 +26,19 @@ var actionNameRegex = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]*$`)
 // reservedNames are variable names that cannot be used as action aliases.
 // These are reserved for the CEL expression context.
 var reservedNames = map[string]bool{
-	"_":         true,
-	"__actions": true,
-	"__item":    true,
-	"__index":   true,
-	"__error":   true,
-	"__self":    true,
-	"__result":  true,
-	"true":      true,
-	"false":     true,
-	"null":      true,
+	"_":           true,
+	"__actions":   true,
+	"__cwd":       true,
+	"__execution": true,
+	"__plan":      true,
+	"__item":      true,
+	"__index":     true,
+	"__error":     true,
+	"__self":      true,
+	"__result":    true,
+	"true":        true,
+	"false":       true,
+	"null":        true,
 }
 
 // ValidationError provides detailed validation failure information.
@@ -869,6 +872,24 @@ func validateForEach(action *Action, section string, errs *AggregatedValidationE
 			ActionName: action.Name,
 			Field:      "forEach.concurrency",
 			Message:    fmt.Sprintf("forEach.concurrency must be >= 0, got %d", forEach.Concurrency),
+		})
+	}
+
+	// Rule 15: forEach item/index aliases cannot shadow engine-owned variables
+	if err := (&spec.ForEachClause{Item: forEach.Item}).ValidateAliases(); err != nil {
+		errs.AddError(&ValidationError{
+			Section:    section,
+			ActionName: action.Name,
+			Field:      "forEach.item",
+			Message:    err.Error(),
+		})
+	}
+	if err := (&spec.ForEachClause{Index: forEach.Index}).ValidateAliases(); err != nil {
+		errs.AddError(&ValidationError{
+			Section:    section,
+			ActionName: action.Name,
+			Field:      "forEach.index",
+			Message:    err.Error(),
 		})
 	}
 }

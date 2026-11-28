@@ -1401,3 +1401,51 @@ func TestValidateWorkflow_InvalidFingerprintScope(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "fingerprint.scope must be")
 }
+
+func TestValidateWorkflow_AndBuildGraph_ForEachAliases(t *testing.T) {
+	t.Parallel()
+
+	emptyArr := celexp.Expression("[]")
+	deferredExpr := celexp.Expression("__cwd")
+	deferredTmpl := gotmpl.GoTemplatingContent("{{ .__cwd }}")
+
+	// Non-engine __region alias remains valid.
+	validW := &Workflow{
+		Actions: map[string]*Action{
+			"deploy": {
+				Provider: "exec",
+				ForEach: &spec.ForEachClause{
+					Item: "__region",
+					In:   &spec.ValueRef{Expr: &emptyArr},
+				},
+			},
+		},
+	}
+	require.NoError(t, ValidateWorkflow(validW, nil))
+	_, err := BuildGraph(context.Background(), validW, map[string]any{}, nil)
+	require.NoError(t, err)
+
+	// Reserved __cwd in item or index is rejected before graph expansion (including empty collections and deferred inputs).
+	for _, fe := range []*spec.ForEachClause{
+		{Item: "__cwd", In: &spec.ValueRef{Expr: &emptyArr}},
+		{Index: "__cwd", In: &spec.ValueRef{Expr: &emptyArr}},
+	} {
+		badW := &Workflow{
+			Actions: map[string]*Action{
+				"deploy": {
+					Provider: "exec",
+					ForEach:  fe,
+					Inputs: map[string]*spec.ValueRef{
+						"celDir":  {Expr: &deferredExpr},
+						"tmplDir": {Tmpl: &deferredTmpl},
+					},
+				},
+			},
+		}
+		valErr := ValidateWorkflow(badW, nil)
+		require.ErrorContains(t, valErr, "reserved")
+
+		_, graphErr := BuildGraph(context.Background(), badW, map[string]any{}, nil)
+		require.ErrorContains(t, graphErr, "reserved")
+	}
+}

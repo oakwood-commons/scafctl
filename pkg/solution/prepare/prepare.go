@@ -31,6 +31,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/solutionprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
+	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
@@ -221,6 +222,9 @@ type Result struct {
 	// Callers can use this to set provider.WithSolutionDirectory for relative
 	// path resolution during execution.
 	SolutionDir string `json:"solutionDir,omitempty" yaml:"solutionDir,omitempty" doc:"Directory containing the solution file"`
+	// BundleDir is the temporary bundle extraction directory when the solution
+	// carried an embedded bundle archive, or empty when no bundle was extracted.
+	BundleDir string `json:"-" yaml:"-"`
 	// Cleanup must be deferred by the caller. It handles temp directory
 	// removal, working directory restoration, and metrics output.
 	Cleanup func() `json:"-" yaml:"-"`
@@ -251,6 +255,16 @@ func finishPrepare(
 	discoveredFrom load.Discovery,
 ) (*Result, error) {
 	lgr := logger.FromContext(ctx)
+	invokingDir, hasInvokingDir := provider.InvokingDirectoryFromContext(ctx)
+	if runmode.FromContext(ctx) == runmode.API {
+		invokingDir = ""
+		hasInvokingDir = true
+	} else if !hasInvokingDir {
+		if wd, wdErr := provider.GetWorkingDirectory(ctx); wdErr == nil {
+			invokingDir = wd
+			hasInvokingDir = true
+		}
+	}
 
 	// Change to bundle directory if needed
 	if bundleDir != "" {
@@ -453,6 +467,11 @@ func finishPrepare(
 	}
 
 	providerCtx := func(ctx context.Context) context.Context {
+		if hasInvokingDir {
+			if _, alreadySet := provider.InvokingDirectoryFromContext(ctx); !alreadySet {
+				ctx = provider.WithInvokingDirectory(ctx, invokingDir)
+			}
+		}
 		if len(execSettings) > 0 {
 			ctx = provider.WithExecutionSettings(ctx, execSettings)
 		}
@@ -489,6 +508,7 @@ func finishPrepare(
 		Solution:       sol,
 		Registry:       resultRegistry,
 		SolutionDir:    solutionDir,
+		BundleDir:      bundleDir,
 		Cleanup:        cleanup,
 		DiscoveredFrom: discoveredFrom,
 		ProviderCtx:    providerCtx,
@@ -509,6 +529,16 @@ func SolutionFromLoader(ctx context.Context, loader load.Loader, c source.Classi
 
 	if cfg.showMetrics {
 		provider.GlobalMetrics.Enable()
+	}
+
+	// Capture the caller's invoking working directory before loader.Load or
+	// extractBundle/finishPrepare can mutate the process working directory.
+	if runmode.FromContext(ctx) == runmode.API {
+		ctx = provider.WithInvokingDirectory(ctx, "")
+	} else if _, ok := provider.InvokingDirectoryFromContext(ctx); !ok {
+		if wd, wdErr := provider.GetWorkingDirectory(ctx); wdErr == nil {
+			ctx = provider.WithInvokingDirectory(ctx, wd)
+		}
 	}
 
 	load.ReportSource(ctx, c)
@@ -594,7 +624,7 @@ func resolveSolutionDir(ctx context.Context, sol *solution.Solution, path, bundl
 	if resolvedPath == "" {
 		resolvedPath = path
 	}
-	isCatalogRef := strings.HasPrefix(resolvedPath, "catalog:")
+	isCatalogRef := strings.HasPrefix(resolvedPath, "catalog:") || strings.HasPrefix(resolvedPath, "remote:")
 	switch {
 	case bundleDir != "":
 		return bundleDir

@@ -890,17 +890,13 @@ func (o *sharedResolverOptions) stdin() io.Reader {
 
 // prepareSolutionFromSource loads c with loader and prepares it for execution
 // (registry, bundle extraction, provider context).
-func (o *sharedResolverOptions) prepareSolutionFromSource(ctx context.Context, loader load.Loader, c source.Classification) (*solution.Solution, providerLookup, string, func(), func(context.Context) context.Context, error) {
+func (o *sharedResolverOptions) prepareSolutionFromSource(ctx context.Context, loader load.Loader, c source.Classification) (*prepare.Result, error) {
 	opts, err := prepare.OptionsFromContext(ctx, o.cliWiring())
 	if err != nil {
-		return nil, nil, "", func() {}, nil, err
+		return nil, err
 	}
 
-	result, err := prepare.SolutionFromLoader(ctx, loader, c, opts...)
-	if err != nil {
-		return nil, nil, "", func() {}, nil, err
-	}
-	return result.Solution, result.Registry, result.SolutionDir, result.Cleanup, result.ProviderCtx, nil
+	return prepare.SolutionFromLoader(ctx, loader, c, opts...)
 }
 
 // cliWiring maps the run command's options onto the neutral prepare.CLIWiring

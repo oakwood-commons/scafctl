@@ -10,9 +10,14 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Masterminds/semver/v3"
+	"github.com/adrg/xdg"
+	"github.com/go-logr/logr"
 	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -2533,4 +2538,145 @@ spec:
 		require.NoError(t, err)
 		assert.True(t, result.IsError)
 	})
+}
+
+func TestHandlePreviewResolvers_BundledCatalogExposesInvokingCwd(t *testing.T) {
+	xdgData := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", xdgData)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	xdg.Reload()
+	t.Cleanup(xdg.Reload)
+
+	callerDir := t.TempDir()
+	realCallerDir, evalErr := filepath.EvalSymlinks(callerDir)
+	if evalErr != nil {
+		realCallerDir = callerDir
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(realCallerDir, "caller.txt"), []byte("from-caller-dir"), 0o600))
+
+	bundleSrc := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(bundleSrc, "templates"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(bundleSrc, "templates", "foo.tmpl"), []byte("from-bundle-template"), 0o600))
+
+	snap, err := bundler.ReadFileSnapshot(bundleSrc, []bundler.FileEntry{{RelPath: "templates/foo.tmpl"}})
+	require.NoError(t, err)
+	bundleTar, _, err := bundler.CreateBundleTar(snap, nil)
+	require.NoError(t, err)
+
+	const solYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: preview-cwd-bundle
+  version: 1.0.0
+spec:
+  resolvers:
+    callerCwd:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: "__cwd"
+    callerFile:
+      type: any
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path:
+                expr: '__cwd + "/caller.txt"'
+    bundledTemplate:
+      type: any
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: ./templates/foo.tmpl
+`
+
+	localCat, err := catalog.NewLocalCatalog(logr.Discard())
+	require.NoError(t, err)
+	_, err = localCat.Store(context.Background(), catalog.Reference{
+		Kind:    catalog.ArtifactKindSolution,
+		Name:    "preview-cwd-bundle",
+		Version: semver.MustParse("1.0.0"),
+	}, []byte(solYAML), bundleTar, nil, true)
+	require.NoError(t, err)
+
+	origWd, err := os.Getwd()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.Chdir(origWd) })
+
+	srv, err := NewServer(WithServerVersion("test"))
+	require.NoError(t, err)
+
+	request := mcp.CallToolRequest{}
+	request.Params.Name = "preview_resolvers"
+	request.Params.Arguments = map[string]any{
+		"path": "preview-cwd-bundle@1.0.0",
+		"cwd":  realCallerDir,
+	}
+
+	result, err := srv.handlePreviewResolvers(context.Background(), request)
+	require.NoError(t, err)
+	require.False(t, result.IsError, "unexpected tool error: %+v", result.Content)
+
+	text := result.Content[0].(mcp.TextContent).Text
+	var parsed map[string]any
+	require.NoError(t, json.Unmarshal([]byte(text), &parsed))
+
+	resolversMap := parsed["resolvers"].(map[string]any)
+	assert.Equal(t, realCallerDir, resolversMap["callerCwd"].(map[string]any)["value"])
+	assert.Equal(t, "from-caller-dir", resolversMap["callerFile"].(map[string]any)["value"].(map[string]any)["content"])
+	assert.Equal(t, "from-bundle-template", resolversMap["bundledTemplate"].(map[string]any)["value"].(map[string]any)["content"])
+
+	// Unbundled local solution with cwd != os.Getwd() must keep cwd for both
+	// __cwd and default CWD-relative file reads.
+	localSolDir := t.TempDir()
+	localSolPath := filepath.Join(localSolDir, "solution.yaml")
+	const localSolYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: preview-cwd-local
+  version: 1.0.0
+spec:
+  resolvers:
+    callerCwd:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: "__cwd"
+    relativeCallerFile:
+      type: any
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: caller.txt
+`
+	require.NoError(t, os.WriteFile(localSolPath, []byte(localSolYAML), 0o600))
+
+	localReq := mcp.CallToolRequest{}
+	localReq.Params.Name = "preview_resolvers"
+	localReq.Params.Arguments = map[string]any{
+		"path": localSolPath,
+		"cwd":  realCallerDir,
+	}
+
+	localRes, err := srv.handlePreviewResolvers(context.Background(), localReq)
+	require.NoError(t, err)
+	require.False(t, localRes.IsError, "unexpected tool error: %+v", localRes.Content)
+
+	var localParsed map[string]any
+	require.NoError(t, json.Unmarshal([]byte(localRes.Content[0].(mcp.TextContent).Text), &localParsed))
+	localResolvers := localParsed["resolvers"].(map[string]any)
+	assert.Equal(t, realCallerDir, localResolvers["callerCwd"].(map[string]any)["value"])
+	assert.Equal(t, "from-caller-dir", localResolvers["relativeCallerFile"].(map[string]any)["value"].(map[string]any)["content"])
 }

@@ -158,6 +158,32 @@ func SolutionDirectoryFromContext(ctx context.Context) (string, bool) {
 	return dir, ok
 }
 
+const invokingDirectoryKey scafctlContextKey = "scafctl.provider.invokingDirectory"
+
+// WithInvokingDirectory returns a new context carrying the caller's original
+// invoking working directory (captured before any bundle extraction or
+// directory switch) for exposure as __cwd in resolver evaluation. An explicit
+// empty string ("") is preserved so multi-tenant hosts such as the API server
+// can suppress host working-directory fallback.
+func WithInvokingDirectory(ctx context.Context, dir string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, invokingDirectoryKey, dir)
+}
+
+// InvokingDirectoryFromContext retrieves the caller's invoking working
+// directory from ctx. The boolean reports whether WithInvokingDirectory was
+// called on ctx, distinguishing an explicit empty binding ("", true) from an
+// unset context ("", false).
+func InvokingDirectoryFromContext(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	dir, ok := ctx.Value(invokingDirectoryKey).(string)
+	return dir, ok
+}
+
 // executionSettingsKey is a scafctl-only context key carrying the per-execution
 // host settings that the host serializes into ExecuteProviderRequest.settings.
 const executionSettingsKey scafctlContextKey = "scafctl.provider.executionSettings"

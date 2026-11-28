@@ -325,6 +325,12 @@ func (v *ValueRef) ResolveWithIterationContext(ctx context.Context, resolverData
 	// All iteration variables go in additionalVars
 	var additionalVars map[string]any
 	if iterCtx != nil {
+		if iterCtx.ItemAlias != "" && IsReservedForEachAlias(iterCtx.ItemAlias) {
+			return nil, fmt.Errorf("forEach.item alias %q is reserved", iterCtx.ItemAlias)
+		}
+		if iterCtx.IndexAlias != "" && IsReservedForEachAlias(iterCtx.IndexAlias) {
+			return nil, fmt.Errorf("forEach.index alias %q is reserved", iterCtx.IndexAlias)
+		}
 		additionalVars = make(map[string]any, 5)
 		additionalVars[celexp.VarSelf] = self
 		additionalVars[celexp.VarItem] = iterCtx.Item
@@ -337,6 +343,13 @@ func (v *ValueRef) ResolveWithIterationContext(ctx context.Context, resolverData
 		}
 	} else if self != nil {
 		additionalVars = map[string]any{celexp.VarSelf: self}
+	}
+	if cwd, ok := resolverData[celexp.VarCwd]; ok {
+		if additionalVars == nil {
+			additionalVars = map[string]any{celexp.VarCwd: cwd}
+		} else if _, exists := additionalVars[celexp.VarCwd]; !exists {
+			additionalVars[celexp.VarCwd] = cwd
+		}
 	}
 
 	// CEL expression

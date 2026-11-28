@@ -3,6 +3,8 @@
 
 package spec
 
+import "fmt"
+
 // ForEachClause defines iteration over an array.
 // When present, the associated operation is executed once per array element
 // and results are collected into an output array preserving order.
@@ -69,4 +71,32 @@ func (f *ForEachClause) EffectiveOnError() OnErrorBehavior {
 		}
 	}
 	return f.OnError.OrDefault()
+}
+
+// IsReservedForEachAlias reports whether alias conflicts with an engine-owned
+// expression or template context variable ("_", "__cwd", "__self", "__item",
+// "__index", "__actions", "__error", "__plan", "__execution", or "__result").
+// User-defined "__"-prefixed aliases (such as "__region") remain permitted.
+func IsReservedForEachAlias(alias string) bool {
+	switch alias {
+	case "_", "__cwd", "__self", "__item", "__index", "__actions", "__error", "__plan", "__execution", "__result":
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidateAliases rejects forEach item and index aliases that shadow reserved
+// engine context variables.
+func (f *ForEachClause) ValidateAliases() error {
+	if f == nil {
+		return nil
+	}
+	if f.Item != "" && IsReservedForEachAlias(f.Item) {
+		return fmt.Errorf("forEach.item alias %q is reserved", f.Item)
+	}
+	if f.Index != "" && IsReservedForEachAlias(f.Index) {
+		return fmt.Errorf("forEach.index alias %q is reserved", f.Index)
+	}
+	return nil
 }

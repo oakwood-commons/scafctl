@@ -96,13 +96,17 @@ func Stage(ctx context.Context, ms *load.MaterializedSolution, opts StageOptions
 }
 
 // Context returns ctx carrying the solution directory (when a bundle was
-// extracted) and the per-execution provider settings.
+// extracted), per-execution provider settings, and an explicit empty invoking
+// directory (when unset) so multi-tenant hosts never fall back to the host CWD.
 func (s *Staged) Context(ctx context.Context) context.Context {
 	if s.SolutionDir != "" {
 		ctx = provider.WithSolutionDirectory(ctx, s.SolutionDir)
 	}
 	if s.execSettings != nil {
 		ctx = provider.WithExecutionSettings(ctx, s.execSettings)
+	}
+	if _, ok := provider.InvokingDirectoryFromContext(ctx); !ok {
+		ctx = provider.WithInvokingDirectory(ctx, "")
 	}
 	return ctx
 }

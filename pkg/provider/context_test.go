@@ -432,3 +432,55 @@ func BenchmarkDeclaredScalarTypeFromContext(b *testing.B) {
 		_, _ = DeclaredScalarTypeFromContext(ctx)
 	}
 }
+
+func TestWithInvokingDirectory_AndFromContext(t *testing.T) {
+	t.Run("not set returns empty and false", func(t *testing.T) {
+		dir, ok := InvokingDirectoryFromContext(context.Background())
+		assert.False(t, ok)
+		assert.Empty(t, dir)
+	})
+
+	t.Run("nil context is safe", func(t *testing.T) {
+		var nilCtx context.Context
+		dir, ok := InvokingDirectoryFromContext(nilCtx)
+		assert.False(t, ok)
+		assert.Empty(t, dir)
+
+		setCtx := WithInvokingDirectory(nilCtx, "/caller/dir")
+		dir, ok = InvokingDirectoryFromContext(setCtx)
+		assert.True(t, ok)
+		assert.Equal(t, "/caller/dir", dir)
+	})
+
+	t.Run("non-empty directory", func(t *testing.T) {
+		ctx := WithInvokingDirectory(context.Background(), "/caller/repo")
+		dir, ok := InvokingDirectoryFromContext(ctx)
+		assert.True(t, ok)
+		assert.Equal(t, "/caller/repo", dir)
+	})
+
+	t.Run("explicit empty directory is distinguishable from unset", func(t *testing.T) {
+		ctx := WithInvokingDirectory(context.Background(), "")
+		dir, ok := InvokingDirectoryFromContext(ctx)
+		assert.True(t, ok)
+		assert.Empty(t, dir)
+	})
+}
+
+func BenchmarkWithInvokingDirectory(b *testing.B) {
+	ctx := context.Background()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = WithInvokingDirectory(ctx, "/caller/repo")
+	}
+}
+
+func BenchmarkInvokingDirectoryFromContext(b *testing.B) {
+	ctx := WithInvokingDirectory(context.Background(), "/caller/repo")
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_, _ = InvokingDirectoryFromContext(ctx)
+	}
+}

@@ -197,6 +197,9 @@ func expandSection(
 		}
 
 		if action.ForEach != nil {
+			if err := action.ForEach.ValidateAliases(); err != nil {
+				return nil, nil, fmt.Errorf("action %q: %w", name, err)
+			}
 			forEachActions[name] = true
 
 			// Evaluate the forEach.In array

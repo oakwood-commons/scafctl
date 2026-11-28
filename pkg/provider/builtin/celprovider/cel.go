@@ -14,6 +14,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 )
 
 const (
@@ -146,12 +147,20 @@ func (p *CelProvider) Execute(ctx context.Context, input any) (*provider.Output,
 	}
 
 	// Extract standard special variables from resolver data and make them top-level CEL variables.
-	// These include __self, __item, __index, and __plan (pre-execution topology).
+	// These include __self, __item, __index, __plan (pre-execution topology), and __cwd.
+	// Clone resolverData before removing internal keys so caller-owned maps are not mutated.
+	var evalData map[string]any
 	if resolverData != nil {
+		evalData = maps.Clone(resolverData)
 		for _, key := range []string{celexp.VarSelf, celexp.VarItem, celexp.VarIndex, celexp.VarPlan} {
-			if value, ok := resolverData[key]; ok {
+			if value, ok := evalData[key]; ok {
 				additionalVars[key] = value
-				delete(resolverData, key)
+				delete(evalData, key)
+			}
+		}
+		if cwd, ok := evalData[celexp.VarCwd]; ok {
+			if _, exists := additionalVars[celexp.VarCwd]; !exists {
+				additionalVars[celexp.VarCwd] = cwd
 			}
 		}
 	}
@@ -160,17 +169,23 @@ func (p *CelProvider) Execute(ctx context.Context, input any) (*provider.Output,
 	// The iteration context provides explicit alias information set by the executor.
 	if iterCtx, ok := provider.IterationContextFromContext(ctx); ok {
 		if iterCtx.ItemAlias != "" {
+			if spec.IsReservedForEachAlias(iterCtx.ItemAlias) {
+				return nil, fmt.Errorf("%s: forEach.item alias %q is reserved", ProviderName, iterCtx.ItemAlias)
+			}
 			additionalVars[iterCtx.ItemAlias] = iterCtx.Item
-			delete(resolverData, iterCtx.ItemAlias) // Remove from resolver data to avoid duplication
+			delete(evalData, iterCtx.ItemAlias) // Remove from resolver data to avoid duplication
 		}
 		if iterCtx.IndexAlias != "" {
+			if spec.IsReservedForEachAlias(iterCtx.IndexAlias) {
+				return nil, fmt.Errorf("%s: forEach.index alias %q is reserved", ProviderName, iterCtx.IndexAlias)
+			}
 			additionalVars[iterCtx.IndexAlias] = iterCtx.Index
-			delete(resolverData, iterCtx.IndexAlias) // Remove from resolver data to avoid duplication
+			delete(evalData, iterCtx.IndexAlias) // Remove from resolver data to avoid duplication
 		}
 	}
 
 	// Use helper to compile and evaluate the expression
-	convertedResult, err := celexp.EvaluateExpression(ctx, exprStr, resolverData, additionalVars)
+	convertedResult, err := celexp.EvaluateExpression(ctx, exprStr, evalData, additionalVars)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", ProviderName, err)
 	}

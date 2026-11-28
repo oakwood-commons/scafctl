@@ -376,3 +376,49 @@ func TestGetDeferredInputNames(t *testing.T) {
 func ptr[T any](v T) *T {
 	return &v
 }
+
+func TestDeferredValue_Evaluate_RejectsReservedCwdForEachAliases(t *testing.T) {
+	ctx := context.Background()
+	resolverData := map[string]any{}
+	additionalVars := map[string]any{celexp.VarCwd: "/caller/repo"}
+
+	celExpr := celexp.Expression("__cwd")
+	goTmpl := gotmpl.GoTemplatingContent("{{ .__cwd }}")
+
+	for _, iter := range []*spec.IterationContext{
+		{Item: "/spoofed", Index: 0, ItemAlias: "__cwd"},
+		{Item: "/spoofed", Index: 0, IndexAlias: "__cwd"},
+	} {
+		dvCel := &DeferredValue{
+			Deferred:         true,
+			OriginalValueRef: &spec.ValueRef{Expr: &celExpr},
+			IterCtx:          iter,
+		}
+		_, err := dvCel.Evaluate(ctx, resolverData, additionalVars)
+		require.ErrorContains(t, err, "reserved")
+
+		dvTmpl := &DeferredValue{
+			Deferred:         true,
+			OriginalValueRef: &spec.ValueRef{Tmpl: &goTmpl},
+			IterCtx:          iter,
+		}
+		_, err = dvTmpl.Evaluate(ctx, resolverData, additionalVars)
+		require.ErrorContains(t, err, "reserved")
+
+		dvOrigExpr := &DeferredValue{
+			Deferred:     true,
+			OriginalExpr: "__cwd",
+			IterCtx:      iter,
+		}
+		_, err = dvOrigExpr.Evaluate(ctx, resolverData, additionalVars)
+		require.ErrorContains(t, err, "reserved")
+
+		dvOrigTmpl := &DeferredValue{
+			Deferred:     true,
+			OriginalTmpl: "{{ .__cwd }}",
+			IterCtx:      iter,
+		}
+		_, err = dvOrigTmpl.Evaluate(ctx, resolverData, additionalVars)
+		require.ErrorContains(t, err, "reserved")
+	}
+}

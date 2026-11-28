@@ -67,12 +67,25 @@ func (d *DeferredValue) Summary() string {
 	return ""
 }
 
+func validateIterationAliases(iterCtx *spec.IterationContext) error {
+	if iterCtx == nil {
+		return nil
+	}
+	return (&spec.ForEachClause{
+		Item:  iterCtx.ItemAlias,
+		Index: iterCtx.IndexAlias,
+	}).ValidateAliases()
+}
+
 // Evaluate resolves the deferred value using the provided resolver data and additional variables.
 // The additionalVars should contain both the __actions namespace (keyed by celexp.VarActions)
 // and any alias top-level variables pointing to individual action result data.
 func (d *DeferredValue) Evaluate(ctx context.Context, resolverData, additionalVars map[string]any) (any, error) {
 	if d == nil || !d.Deferred {
 		return nil, fmt.Errorf("cannot evaluate non-deferred value")
+	}
+	if err := validateIterationAliases(d.IterCtx); err != nil {
+		return nil, err
 	}
 
 	if d.OriginalValueRef != nil {
@@ -156,6 +169,9 @@ func evaluateValueRefWithActionVars(
 ) (any, error) {
 	if vr == nil {
 		return nil, nil
+	}
+	if err := validateIterationAliases(iterCtx); err != nil {
+		return nil, err
 	}
 
 	if vr.Expr != nil {
