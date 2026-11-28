@@ -4,11 +4,21 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/go-logr/logr"
 	catalogpkg "github.com/oakwood-commons/scafctl/pkg/catalog"
+	appconfig "github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -27,6 +37,12 @@ func TestCommandPull(t *testing.T) {
 	assert.Equal(t, "pull <reference>", cmd.Use)
 	assert.NotEmpty(t, cmd.Short)
 	assert.NotNil(t, cmd.RunE)
+
+	embedderParams := settings.NewCliParams()
+	embedderParams.BinaryName = "mycli"
+	embedderCmd := CommandPull(embedderParams, ioStreams, "mycli/catalog")
+	assert.Contains(t, embedderCmd.Long, "mycli catalog pull")
+	assert.NotContains(t, embedderCmd.Long, "scafctl catalog pull")
 }
 
 func TestCommandPull_Flags(t *testing.T) {
@@ -90,11 +106,11 @@ func TestCommandPull_InvalidReference(t *testing.T) {
 	ioStreams, _, _ := terminal.NewTestIOStreams()
 	cmd := CommandPull(cliParams, ioStreams, "scafctl/catalog")
 	cmd.SetContext(newCatalogTestCtx(t))
-	cmd.SetArgs([]string{"not-a-valid-remote-reference"})
+	cmd.SetArgs([]string{"@@@not-a-valid-reference"})
 
 	err := cmd.Execute()
 	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrRemoteReferenceRequired)
+	assert.ErrorIs(t, err, catalogpkg.ErrInvalidReference)
 }
 
 func TestCommandPull_NoCacheFlag(t *testing.T) {
@@ -128,12 +144,18 @@ func TestCommandPull_ShortNameNoCatalog(t *testing.T) {
 	ioStreams, _, _ := terminal.NewTestIOStreams()
 	cmd := CommandPull(cliParams, ioStreams, "scafctl/catalog")
 	cmd.SetContext(newCatalogTestCtx(t))
-	// Short name without --catalog and no config
+	// Short name without --catalog and no configured catalogs
 	cmd.SetArgs([]string{"my-solution@1.0.0"})
 
 	err := cmd.Execute()
 	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrRemoteReferenceRequired)
+	assert.Contains(t, err.Error(), "no remote catalogs configured")
+
+	// Verify -c and -k are registered on local Flags(), not PersistentFlags()
+	assert.NotNil(t, cmd.Flags().ShorthandLookup("c"))
+	assert.NotNil(t, cmd.Flags().ShorthandLookup("k"))
+	assert.Nil(t, cmd.PersistentFlags().Lookup("catalog"))
+	assert.Nil(t, cmd.PersistentFlags().Lookup("kind"))
 }
 
 func TestRunPull_ValidatesVersionConstraintBeforeRemoteShape(t *testing.T) {
@@ -149,7 +171,7 @@ func TestRunPull_ValidatesVersionConstraintBeforeRemoteShape(t *testing.T) {
 	assert.ErrorIs(t, err, ErrVersionConstraintConflict)
 }
 
-func TestRunPull_IgnoresKindForRemoteOnlyGate(t *testing.T) {
+func TestRunPull_RejectsInvalidKind(t *testing.T) {
 	t.Parallel()
 
 	ctx := newCatalogTestCtx(t)
@@ -159,8 +181,7 @@ func TestRunPull_IgnoresKindForRemoteOnlyGate(t *testing.T) {
 	})
 
 	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrRemoteReferenceRequired)
-	assert.NotErrorIs(t, err, catalogpkg.ErrInvalidReference)
+	assert.ErrorIs(t, err, catalogpkg.ErrInvalidReference)
 }
 
 func TestRunPull_ValidatesTargetNameFromBuiltKind(t *testing.T) {
@@ -293,6 +314,108 @@ func TestHandlePullCopyError_Generic(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, errBuf.String(), "failed to pull artifact")
 	assert.False(t, catalogpkg.IsExists(err))
+}
+
+func TestCommandPull_ShortReferenceChainAndDryRun(t *testing.T) {
+	t.Parallel()
+
+	manifestDoc := `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},"layers":[{"mediaType":"application/octet-stream","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2}]}`
+	manifestDigest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(manifestDoc)))
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2", "/v2/":
+			w.WriteHeader(http.StatusOK)
+		case "/v2/org/providers/exec/tags/list":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"name":"org/providers/exec","tags":["0.4.0","0.5.0"]}`))
+		case "/v2/org/providers/exec/manifests/0.4.0", "/v2/org/providers/exec/manifests/0.5.0", "/v2/org/providers/exec/manifests/" + manifestDigest:
+			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+			w.Header().Set("Docker-Content-Digest", manifestDigest)
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(manifestDoc)))
+			_, _ = w.Write([]byte(manifestDoc))
+		case "/v2/org/solutions/multi/tags/list", "/v2/org/providers/multi/tags/list":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"name":"multi","tags":["1.0.0"]}`))
+		case "/v2/org/solutions/multi/manifests/1.0.0", "/v2/org/providers/multi/manifests/1.0.0",
+			"/v2/org/solutions/multi/manifests/" + manifestDigest, "/v2/org/providers/multi/manifests/" + manifestDigest,
+			"/v2/org/kindless-app/manifests/1.0.0", "/v2/org/kindless-app/manifests/" + manifestDigest:
+			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+			w.Header().Set("Docker-Content-Digest", manifestDigest)
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(manifestDoc)))
+			_, _ = w.Write([]byte(manifestDoc))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	host := strings.TrimPrefix(srv.URL, "https://")
+	cfg := &appconfig.Config{
+		Settings: appconfig.Settings{DefaultCatalog: "dead-default"},
+		Catalogs: []appconfig.CatalogConfig{
+			{Name: "dead-default", Type: appconfig.CatalogTypeOCI, URL: "oci://127.0.0.1:1/dead", Insecure: true},
+			{Name: appconfig.CatalogNameOfficial, Type: appconfig.CatalogTypeOCI, URL: "oci://" + host + "/org", Insecure: true},
+		},
+	}
+
+	execPull := func(args ...string) (string, error) {
+		t.Helper()
+		var buf bytes.Buffer
+		cliParams := settings.NewCliParams()
+		ioStreams := terminal.NewIOStreams(nil, &buf, &buf, false)
+		w := writer.New(ioStreams, cliParams)
+		lgr := logr.Discard()
+		ctx := appconfig.WithConfig(logger.WithLogger(writer.WithWriter(context.Background(), w), &lgr), cfg)
+
+		cmd := CommandPull(cliParams, ioStreams, "scafctl/catalog")
+		cmd.SetContext(ctx)
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		return buf.String(), err
+	}
+
+	// Short-ref pull across fallback chain resolves latest provider version in dry-run.
+	outChain, err := execPull("exec", "--dry-run")
+	require.NoError(t, err)
+	assert.Contains(t, outChain, "Would pull exec@0.5.0")
+	assert.Contains(t, outChain, "/org/providers/exec")
+
+	// Explicit -c with --version constraint resolves constrained version.
+	outExplicit, err := execPull("exec", "-c", "official", "--version", "<0.5.0", "--dry-run")
+	require.NoError(t, err)
+	assert.Contains(t, outExplicit, "Would pull exec@0.4.0")
+
+	// Ambiguous dual-kind artifact fails closed without --kind, then succeeds with -k provider.
+	outAmb, err := execPull("multi", "--dry-run")
+	require.Error(t, err)
+	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+	assert.Contains(t, outAmb, "matches multiple kinds (solution, provider)")
+
+	outDisamb, err := execPull("multi", "-k", "provider", "--dry-run")
+	require.NoError(t, err)
+	assert.Contains(t, outDisamb, "/org/providers/multi")
+
+	// Constraint mismatch when versions exist reports constraint mismatch instead of generic not-found (both kindless and single-kind).
+	outNoConstraintMatch, errNoMatch := execPull("exec", "--version", ">=9.0.0", "--dry-run")
+	require.Error(t, errNoMatch)
+	assert.Equal(t, exitcode.FileNotFound, exitcode.GetCode(errNoMatch))
+	assert.Contains(t, outNoConstraintMatch, `no versions of "exec" match constraint ">=9.0.0"`)
+
+	outSingleKindNoMatch, errSingleNoMatch := execPull("exec", "-k", "provider", "-c", "official", "--version", ">=9.0.0", "--dry-run")
+	require.Error(t, errSingleNoMatch)
+	assert.Equal(t, exitcode.FileNotFound, exitcode.GetCode(errSingleNoMatch))
+	assert.Contains(t, outSingleKindNoMatch, `no versions of "exec" match constraint ">=9.0.0"`)
+
+	// Docker-style kindless full remote reference falls back cleanly without /<plural-kind>/ prefix.
+	outKindlessRemote, errKindless := execPull(host+"/org/kindless-app@1.0.0", "--dry-run")
+	require.NoError(t, errKindless)
+	assert.Contains(t, outKindlessRemote, "Would pull kindless-app@1.0.0")
+
+	// Missing artifact across chain returns FileNotFound.
+	_, errMissing := execPull("nonexistent-xyz", "--dry-run")
+	require.Error(t, errMissing)
+	assert.Equal(t, exitcode.FileNotFound, exitcode.GetCode(errMissing))
 }
 
 func BenchmarkCommandPull(b *testing.B) {

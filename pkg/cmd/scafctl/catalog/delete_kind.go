@@ -141,21 +141,29 @@ func deleteFromLocal(ctx context.Context, opts *DeleteOptions, localCatalog *cat
 	w := writer.FromContext(ctx)
 	ref := build.Reference
 
-	if build.Source.Kind == catalog.SourceAny {
-		info, err := localCatalog.FindStrict(ctx, catalog.ArtifactQuery{
+	if ref.Kind == "" || build.Source.Kind == catalog.SourceAny {
+		kinds, _ := catalog.ExpandKindSelector(opts.Kind)
+		info, err := localCatalog.FindStrictKinds(ctx, catalog.ArtifactQuery{
 			Name:    ref.Name,
 			Kind:    ref.Kind,
 			Version: ref.Version.String(),
 			Source:  build.Source,
-		})
+		}, effectiveInspectKinds(kinds))
 		if err != nil {
+			var ambKind *catalog.AmbiguousKindError
+			if errors.As(err, &ambKind) {
+				ambErr := fmt.Errorf("artifact %q matches multiple kinds (%s) in local catalog; specify --kind",
+					opts.Reference, joinKinds(ambKind.Kinds))
+				w.Errorf("%v", ambErr)
+				return exitcode.WithCode(ambErr, exitcode.InvalidInput)
+			}
 			var ambiguous *catalog.AmbiguousArtifactError
 			if errors.As(err, &ambiguous) {
 				w.Errorf("%v\n%s", err, originHint(ambiguous))
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 			if catalog.IsNotFound(err) {
-				w.Errorf("artifact %q not found in catalog", opts.Reference)
+				w.Errorf("artifact %q not found in local catalog", opts.Reference)
 				return exitcode.WithCode(err, exitcode.FileNotFound)
 			}
 			w.Errorf("failed to resolve artifact: %v", err)
@@ -171,7 +179,7 @@ func deleteFromLocal(ctx context.Context, opts *DeleteOptions, localCatalog *cat
 			return exitcode.WithCode(err, exitcode.CatalogError)
 		}
 		if !exists {
-			err := fmt.Errorf("artifact %q not found in catalog", opts.Reference)
+			err := fmt.Errorf("artifact %q not found in local catalog", opts.Reference)
 			w.Errorf("%v", err)
 			return exitcode.WithCode(err, exitcode.FileNotFound)
 		}
@@ -181,13 +189,13 @@ func deleteFromLocal(ctx context.Context, opts *DeleteOptions, localCatalog *cat
 
 	if err := localCatalog.Delete(ctx, ref); err != nil {
 		if catalog.IsNotFound(err) {
-			w.Errorf("artifact %q not found in catalog", opts.Reference)
+			w.Errorf("artifact %q not found in local catalog", opts.Reference)
 			return exitcode.WithCode(err, exitcode.FileNotFound)
 		}
 		w.Errorf("failed to delete artifact: %v", err)
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 
-	w.Successf("Deleted %s", ref.String())
+	w.Successf("Deleted %s from local catalog", ref.String())
 	return nil
 }

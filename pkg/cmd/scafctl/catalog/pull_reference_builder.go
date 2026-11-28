@@ -43,8 +43,8 @@ func (b *pullReferenceBuilder) parseShortReference() *pullReferenceBuilder {
 	b.build.Tag = version
 
 	var artifactKind catalog.ArtifactKind
-	if b.opts.Kind != "" {
-		artifactKind, _ = catalog.ParseArtifactKind(b.opts.Kind)
+	if kinds, ok := catalog.ExpandKindSelector(b.opts.Kind); ok && len(kinds) == 1 {
+		artifactKind = kinds[0]
 	}
 
 	b.build.Reference = catalog.Reference{
@@ -85,6 +85,11 @@ func (b *pullReferenceBuilder) parseRemoteReference() *pullReferenceBuilder {
 	if err != nil {
 		b.err = fmt.Errorf("invalid reference: %w", err)
 		return b
+	}
+	if ref.Kind == "" {
+		if kinds, ok := catalog.ExpandKindSelector(b.opts.Kind); ok && len(kinds) == 1 {
+			ref.Kind = kinds[0]
+		}
 	}
 
 	b.build.Reference = ref

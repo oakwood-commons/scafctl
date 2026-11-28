@@ -148,7 +148,10 @@ func TestCommandPush_RootFlags(t *testing.T) {
 
 	assert.NotNil(t, cmd.PersistentFlags().Lookup("origin"))
 	assert.NotNil(t, cmd.Flags().Lookup("no-sbom"))
-	assert.Nil(t, cmd.Flags().Lookup("kind"), "the kind comes from the reference path")
+	kindFlag := cmd.Flags().Lookup("kind")
+	require.NotNil(t, kindFlag)
+	assert.Equal(t, "k", kindFlag.Shorthand)
+	assert.Nil(t, cmd.PersistentFlags().Lookup("kind"), "--kind must not leak onto kind subcommands")
 	assert.NotNil(t, cmd.Flags().Lookup("catalog"))
 }
 

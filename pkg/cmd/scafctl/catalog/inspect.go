@@ -5,6 +5,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	catversion "github.com/oakwood-commons/scafctl/pkg/catalog/version"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
+	appconfig "github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -24,8 +26,9 @@ import (
 // InspectOptions holds options for the inspect command.
 type InspectOptions struct {
 	Reference         string
-	Kind              string // Artifact kind (--kind: solution, provider, auth-handler)
+	Kind              string // Artifact kind (--kind/-k: solution, provider, auth-handler, plugin)
 	Catalog           string // Remote catalog (URL or config name, --catalog)
+	Local             bool   // Restrict lookup to local catalog only (--local)
 	VersionConstraint string // Semver version constraint (--version)
 	PreRelease        bool   // Include pre-release versions (--pre-release)
 	Referrers         bool   // Show referrers (--referrers)
@@ -51,11 +54,12 @@ type ArtifactDetail struct {
 
 // CommandInspect creates the inspect command.
 func CommandInspect(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	bin := cliBinaryName(cliParams)
 	options := &InspectOptions{
 		CliParams: cliParams,
 		IOStreams: ioStreams,
 	}
-	options.AppName = cliParams.BinaryName
+	options.AppName = bin
 
 	cmd := &cobra.Command{
 		Use:          "inspect <name[@version]>",
@@ -67,25 +71,28 @@ func CommandInspect(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ st
 
 			If no version is specified, shows the latest version.
 
-			By default, inspects from the local catalog. Use --catalog to inspect
-			from a named remote catalog, or provide a full OCI reference to inspect
-			directly from a remote registry.
+			By default, resolves short references across the ordered catalog chain
+			(local catalog first, then the configured default remote catalog, then
+			the official catalog fallback -- matching '%[1]s catalog list'). Use
+			--local to inspect only from the local catalog, --catalog to inspect
+			from a single named remote catalog, or provide a full OCI reference to
+			inspect directly from a remote registry.
 
 			Use --referrers to list all artifacts attached to this artifact
 			(SBOMs, signatures, provenance, etc.) via the OCI referrers mechanism.
 
 			Examples:
-			  # Inspect latest version
+			  # Inspect latest version across the catalog chain
 			  %[1]s catalog inspect my-solution
 
-			  # Inspect specific version
-			  %[1]s catalog inspect my-solution@1.0.0
+			  # Inspect specific version from the local catalog only
+			  %[1]s catalog inspect my-solution@1.0.0 --local
 
-			  # Inspect a provider plugin in the local catalog
+			  # Inspect a provider plugin
 			  %[1]s catalog inspect exec --kind provider
 
 			  # Include pre-release versions when resolving latest or a version range
-			  %[1]s catalog inspect exec --kind provider --pre-release
+			  %[1]s catalog inspect exec -k provider --pre-release
 
 			  # Inspect from a named remote catalog
 			  %[1]s catalog inspect my-solution@1.0.0 --catalog my-registry
@@ -101,13 +108,38 @@ func CommandInspect(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ st
 
 			  # Filter referrers by type
 			  %[1]s catalog inspect my-solution@1.0.0 --referrers --artifact-type application/spdx+json --catalog ghcr.io/myorg
-		`, cliParams.BinaryName),
+		`, bin),
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			options.Reference = args[0]
 
-			if _, err := parseInspectKind(cmd.Context(), options.Kind); err != nil {
+			if _, err := parseKindSelectorFlag(cmd.Context(), options.Kind); err != nil {
 				return err
+			}
+
+			if options.Local && options.Catalog != "" {
+				w := writer.FromContext(cmd.Context())
+				err := fmt.Errorf("cannot use --local with --catalog")
+				if w != nil {
+					w.Errorf("%v", err)
+				}
+				return exitcode.WithCode(err, exitcode.InvalidInput)
+			}
+			if options.Local && looksLikeRemoteReference(options.Reference) {
+				w := writer.FromContext(cmd.Context())
+				err := fmt.Errorf("cannot use --local with a full remote reference")
+				if w != nil {
+					w.Errorf("%v", err)
+				}
+				return exitcode.WithCode(err, exitcode.InvalidInput)
+			}
+			if options.Local && options.Referrers {
+				w := writer.FromContext(cmd.Context())
+				err := fmt.Errorf("--referrers cannot be used with the local catalog (referrers are a remote registry feature)")
+				if w != nil {
+					w.Errorf("%v", err)
+				}
+				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 
 			// Validate --version constraint vs @version early (before branching)
@@ -146,8 +178,9 @@ func CommandInspect(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ st
 	}
 
 	flags.AddKvxOutputFlagsToStruct(cmd, &options.KvxOutputFlags)
-	cmd.Flags().StringVar(&options.Kind, "kind", "", "Artifact kind (solution, provider, auth-handler)")
+	cmd.Flags().StringVarP(&options.Kind, "kind", "k", "", "Artifact kind (solution, provider, auth-handler, or 'plugin' for providers + auth handlers)")
 	cmd.Flags().StringVarP(&options.Catalog, "catalog", "c", "", catalogFlagUsage)
+	cmd.Flags().BoolVar(&options.Local, "local", false, "Inspect only from the local catalog")
 	cmd.Flags().StringVar(&options.VersionConstraint, "version", "", "Semver version constraint (e.g., ^1.0.0, ~2.1, >=1.0 <3.0)")
 	cmd.Flags().BoolVar(&options.PreRelease, "pre-release", false, "Include pre-release versions (e.g. 1.0.0-beta.1)")
 	cmd.Flags().BoolVar(&options.Referrers, "referrers", false, "List artifacts attached via OCI referrers (SBOMs, signatures, etc.)")
@@ -165,23 +198,15 @@ var allInspectKinds = []catalog.ArtifactKind{
 	catalog.ArtifactKindAuthHandler,
 }
 
-func parseInspectKind(ctx context.Context, kindFlag string) (catalog.ArtifactKind, error) {
-	if kindFlag == "" {
-		return "", nil
+func effectiveInspectKinds(kinds []catalog.ArtifactKind) []catalog.ArtifactKind {
+	if len(kinds) == 0 {
+		return allInspectKinds
 	}
-	k, ok := catalog.ParseArtifactKind(kindFlag)
-	if !ok {
-		err := fmt.Errorf("invalid kind %q: must be 'solution', 'provider', or 'auth-handler'", kindFlag)
-		if w := writer.FromContext(ctx); w != nil {
-			w.Errorf("%v", err)
-		}
-		return "", exitcode.WithCode(err, exitcode.InvalidInput)
-	}
-	return k, nil
+	return kinds
 }
 
 func runInspect(ctx context.Context, opts *InspectOptions, outputOpts *kvx.OutputOptions) error {
-	parsedKind, err := parseInspectKind(ctx, opts.Kind)
+	kinds, err := parseKindSelectorFlag(ctx, opts.Kind)
 	if err != nil {
 		return err
 	}
@@ -192,117 +217,278 @@ func runInspect(ctx context.Context, opts *InspectOptions, outputOpts *kvx.Outpu
 
 	// Full OCI reference: inspect directly from a remote registry.
 	if looksLikeRemoteReference(opts.Reference) {
-		return runInspectRemote(ctx, opts, parsedKind, outputOpts)
+		return runInspectRemote(ctx, opts, kinds, outputOpts)
 	}
 
-	// --catalog flag: inspect from a named remote catalog ("local" routes to local catalog).
-	if opts.Catalog != "" && !strings.EqualFold(opts.Catalog, catalog.LocalCatalogName) {
-		return runInspectFromCatalog(ctx, opts, parsedKind, outputOpts)
+	// Explicit --catalog flag: inspect from a named remote catalog ("local" routes to local-only).
+	if opts.Catalog != "" {
+		if strings.EqualFold(opts.Catalog, catalog.LocalCatalogName) {
+			return runInspectLocalOnly(ctx, opts, kinds, outputOpts)
+		}
+		return runInspectFromCatalog(ctx, opts, kinds, outputOpts)
 	}
 
-	return runInspectLocal(ctx, opts, parsedKind, outputOpts)
+	if opts.Local {
+		return runInspectLocalOnly(ctx, opts, kinds, outputOpts)
+	}
+
+	return runInspectChain(ctx, opts, kinds, outputOpts)
 }
 
-func runInspectLocal(ctx context.Context, opts *InspectOptions, parsedKind catalog.ArtifactKind, outputOpts *kvx.OutputOptions) error {
+func runInspectLocalOnly(ctx context.Context, opts *InspectOptions, kinds []catalog.ArtifactKind, outputOpts *kvx.OutputOptions) error {
+	w := writer.FromContext(ctx)
+
+	info, found, err := tryInspectLocal(ctx, opts, kinds)
+	if err != nil {
+		return err
+	}
+	if !found {
+		notFound := &catalog.ArtifactNotFoundError{
+			Reference: catalog.Reference{Name: opts.Reference},
+			Catalog:   catalog.LocalCatalogName,
+		}
+		if opts.VersionConstraint != "" {
+			name, _ := catalog.ParseNameVersion(opts.Reference)
+			w.Errorf("no versions of %q match constraint %q", name, opts.VersionConstraint)
+			return exitcode.WithCode(fmt.Errorf("no matching version"), exitcode.FileNotFound)
+		}
+		w.Errorf("artifact %q not found in catalog", opts.Reference)
+		return exitcode.WithCode(notFound, exitcode.FileNotFound)
+	}
+	return writeInspectDetail(info, outputOpts)
+}
+
+// runInspectChain checks the local catalog first (zero network I/O on local hit),
+// then walks DefaultListCatalogs (default -> official) as best-effort fallbacks
+// when -c/--catalog was not explicitly supplied.
+func runInspectChain(ctx context.Context, opts *InspectOptions, kinds []catalog.ArtifactKind, outputOpts *kvx.OutputOptions) error {
 	lgr := logger.FromContext(ctx)
 	w := writer.FromContext(ctx)
 
-	ref, err := catalog.ParseReference(parsedKind, opts.Reference)
+	info, found, err := tryInspectLocal(ctx, opts, kinds)
+	if err != nil {
+		return err
+	}
+	if found {
+		return writeInspectDetail(info, outputOpts)
+	}
+
+	if cfg := appconfig.FromContext(ctx); cfg != nil {
+		targetKinds := effectiveInspectKinds(kinds)
+		for _, catCfg := range catalog.DefaultListCatalogs(cfg) {
+			catKinds, serves := catalog.FilterCatalogKinds(catCfg, targetKinds)
+			if !serves {
+				w.Verbosef("Skipping remote catalog %q (configured artifactKinds do not include requested kind).", catCfg.Name)
+				continue
+			}
+
+			w.Verbosef("Checking remote catalog %q...", catCfg.Name)
+			remoteInfo, remoteFound, remoteErr := tryInspectFallbackRemote(ctx, opts, catCfg, catKinds)
+			if remoteErr != nil {
+				var ambKind *catalog.AmbiguousKindError
+				if errors.As(remoteErr, &ambKind) {
+					ambMsg := fmt.Errorf("artifact %q matches multiple kinds (%s); specify --kind", opts.Reference, joinKinds(ambKind.Kinds))
+					w.Errorf("%v", ambMsg)
+					return exitcode.WithCode(ambMsg, exitcode.InvalidInput)
+				}
+				// Implicit fallback remotes are best-effort so offline environments
+				// return FileNotFound rather than failing on network unreachable.
+				lgr.V(1).Info("skipping unreachable or failing fallback catalog during inspect",
+					"catalog", catCfg.Name, "error", remoteErr.Error())
+				continue
+			}
+			if remoteFound {
+				return writeInspectDetail(remoteInfo, outputOpts)
+			}
+		}
+	}
+
+	notFound := &catalog.ArtifactNotFoundError{
+		Reference: catalog.Reference{Name: opts.Reference},
+		Catalog:   catalog.LocalCatalogName,
+	}
+	if opts.VersionConstraint != "" {
+		name, _ := catalog.ParseNameVersion(opts.Reference)
+		w.Errorf("no versions of %q match constraint %q", name, opts.VersionConstraint)
+		return exitcode.WithCode(fmt.Errorf("no matching version"), exitcode.FileNotFound)
+	}
+	w.Errorf("artifact %q not found in catalog", opts.Reference)
+	return exitcode.WithCode(notFound, exitcode.FileNotFound)
+}
+
+func tryInspectLocal(ctx context.Context, opts *InspectOptions, kinds []catalog.ArtifactKind) (catalog.ArtifactInfo, bool, error) {
+	lgr := logger.FromContext(ctx)
+	w := writer.FromContext(ctx)
+
+	ref, err := catalog.ParseReference("", opts.Reference)
 	if err != nil {
 		w.Errorf("invalid reference %q: %v", opts.Reference, err)
-		return exitcode.WithCode(err, exitcode.InvalidInput)
+		return catalog.ArtifactInfo{}, false, exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
 	localCatalog, err := catalog.NewLocalCatalog(*lgr)
 	if err != nil {
 		w.Errorf("failed to open catalog: %v", err)
-		return exitcode.WithCode(err, exitcode.CatalogError)
+		return catalog.ArtifactInfo{}, false, exitcode.WithCode(err, exitcode.CatalogError)
 	}
 
-	kinds := allInspectKinds
-	if parsedKind != "" {
-		kinds = []catalog.ArtifactKind{parsedKind}
-	}
+	probeKinds := effectiveInspectKinds(kinds)
 
-	// When --version constraint is set, resolve the best matching version per kind.
 	if opts.VersionConstraint != "" {
 		var matches []catalog.ArtifactInfo
-		var matchedKinds []string
-		for _, k := range kinds {
+		var matchedKinds []catalog.ArtifactKind
+		for _, k := range probeKinds {
 			artifacts, listErr := localCatalog.List(ctx, k, ref.Name)
 			if listErr != nil {
 				w.Errorf("failed to list versions: %v", listErr)
-				return exitcode.WithCode(listErr, exitcode.CatalogError)
+				return catalog.ArtifactInfo{}, false, exitcode.WithCode(listErr, exitcode.CatalogError)
 			}
 			filtered, filterErr := catversion.FilterArtifacts(artifacts, opts.VersionConstraint, opts.PreRelease)
 			if filterErr != nil {
 				w.Errorf("%v", filterErr)
-				return exitcode.WithCode(filterErr, exitcode.InvalidInput)
+				return catalog.ArtifactInfo{}, false, exitcode.WithCode(filterErr, exitcode.InvalidInput)
 			}
 			if len(filtered) > 0 {
 				matches = append(matches, filtered[0])
-				matchedKinds = append(matchedKinds, string(k))
+				matchedKinds = append(matchedKinds, k)
 			}
 		}
 		if len(matches) == 0 {
-			w.Errorf("no versions of %q match constraint %q", ref.Name, opts.VersionConstraint)
-			return exitcode.WithCode(fmt.Errorf("no matching version"), exitcode.FileNotFound)
+			return catalog.ArtifactInfo{}, false, nil
 		}
 		if len(matches) > 1 {
-			ambErr := fmt.Errorf("artifact %q matches multiple kinds (%s); specify --kind", opts.Reference, strings.Join(matchedKinds, ", "))
+			ambErr := fmt.Errorf("%w; specify --kind", &catalog.AmbiguousKindError{Reference: ref, Kinds: matchedKinds})
 			w.Errorf("%v", ambErr)
-			return exitcode.WithCode(ambErr, exitcode.InvalidInput)
+			return catalog.ArtifactInfo{}, false, exitcode.WithCode(ambErr, exitcode.InvalidInput)
 		}
 		w.Verbosef("Version constraint %q resolved to %s", opts.VersionConstraint, matches[0].Reference.Version.Original())
 		info, resolveErr := localCatalog.Resolve(ctx, matches[0].Reference)
 		if resolveErr != nil {
 			if catalog.IsNotFound(resolveErr) {
-				w.Errorf("artifact %q not found in catalog", opts.Reference)
-				return exitcode.WithCode(resolveErr, exitcode.FileNotFound)
+				return catalog.ArtifactInfo{}, false, nil
+			}
+			var amb *catalog.AmbiguousArtifactError
+			if errors.As(resolveErr, &amb) {
+				w.Errorf("%v\n%s", resolveErr, originHint(amb))
+				return catalog.ArtifactInfo{}, false, exitcode.WithCode(resolveErr, exitcode.InvalidInput)
 			}
 			w.Errorf("failed to resolve artifact: %v", resolveErr)
-			return exitcode.WithCode(resolveErr, exitcode.CatalogError)
+			return catalog.ArtifactInfo{}, false, exitcode.WithCode(resolveErr, exitcode.CatalogError)
 		}
-		return writeInspectDetail(info, outputOpts)
+		return info, true, nil
 	}
 
-	var matches []catalog.ArtifactInfo
-	var matchedKinds []string
-	var lastNotFound error
-	for _, k := range kinds {
-		candidate := ref
-		candidate.Kind = k
-		info, resolveErr := localCatalog.Resolve(ctx, candidate)
+	info, resolveErr := localCatalog.ResolveKinds(ctx, ref, probeKinds)
+	if resolveErr != nil {
+		if catalog.IsNotFound(resolveErr) {
+			return catalog.ArtifactInfo{}, false, nil
+		}
+		var ambKind *catalog.AmbiguousKindError
+		if errors.As(resolveErr, &ambKind) {
+			ambErr := fmt.Errorf("artifact %q matches multiple kinds (%s); specify --kind", opts.Reference, joinKinds(ambKind.Kinds))
+			w.Errorf("%v", ambErr)
+			return catalog.ArtifactInfo{}, false, exitcode.WithCode(ambErr, exitcode.InvalidInput)
+		}
+		var amb *catalog.AmbiguousArtifactError
+		if errors.As(resolveErr, &amb) {
+			w.Errorf("%v\n%s", resolveErr, originHint(amb))
+			return catalog.ArtifactInfo{}, false, exitcode.WithCode(resolveErr, exitcode.InvalidInput)
+		}
+		w.Errorf("failed to resolve artifact: %v", resolveErr)
+		return catalog.ArtifactInfo{}, false, exitcode.WithCode(resolveErr, exitcode.CatalogError)
+	}
+
+	return info, true, nil
+}
+
+func tryInspectFallbackRemote(
+	ctx context.Context,
+	opts *InspectOptions,
+	catCfg appconfig.CatalogConfig,
+	kinds []catalog.ArtifactKind,
+) (catalog.ArtifactInfo, bool, error) {
+	lgr := logger.FromContext(ctx)
+
+	ref, err := catalog.ParseReference("", opts.Reference)
+	if err != nil {
+		return catalog.ArtifactInfo{}, false, err
+	}
+
+	registry, repository := catalog.ParseCatalogURL(catCfg.URL)
+	if registry == "" {
+		return catalog.ArtifactInfo{}, false, fmt.Errorf("invalid catalog URL %q", catCfg.URL)
+	}
+
+	credStore, err := catalog.NewCredentialStore(*lgr)
+	if err != nil {
+		lgr.V(1).Info("failed to create credential store, using anonymous auth", "error", err.Error())
+	}
+
+	authHandler := resolveAuthHandler(ctx, registry, catCfg.Name)
+	authScope := resolveAuthScope(ctx, registry, catCfg.Name)
+
+	remoteCatalog, err := catalog.NewRemoteCatalog(catalog.RemoteCatalogConfig{
+		Name:            catCfg.Name,
+		Registry:        registry,
+		Repository:      repository,
+		CredentialStore: credStore,
+		AuthHandler:     authHandler,
+		AuthScope:       authScope,
+		Insecure:        opts.Insecure || catCfg.Insecure,
+		Logger:          *lgr,
+	})
+	if err != nil {
+		return catalog.ArtifactInfo{}, false, err
+	}
+
+	if opts.VersionConstraint != "" {
+		var matches []catalog.ArtifactInfo
+		var matchedKinds []catalog.ArtifactKind
+		for _, k := range kinds {
+			artifacts, listErr := remoteCatalog.List(ctx, k, ref.Name)
+			if listErr != nil {
+				if catalog.IsNotFound(listErr) {
+					continue
+				}
+				return catalog.ArtifactInfo{}, false, listErr
+			}
+			filtered, filterErr := catversion.FilterArtifacts(artifacts, opts.VersionConstraint, opts.PreRelease)
+			if filterErr != nil {
+				return catalog.ArtifactInfo{}, false, filterErr
+			}
+			if len(filtered) > 0 {
+				matches = append(matches, filtered[0])
+				matchedKinds = append(matchedKinds, k)
+			}
+		}
+		if len(matches) == 0 {
+			return catalog.ArtifactInfo{}, false, nil
+		}
+		if len(matches) > 1 {
+			return catalog.ArtifactInfo{}, false, &catalog.AmbiguousKindError{Reference: ref, Kinds: matchedKinds}
+		}
+		info, resolveErr := remoteCatalog.Resolve(ctx, matches[0].Reference)
 		if resolveErr != nil {
 			if catalog.IsNotFound(resolveErr) {
-				lastNotFound = resolveErr
-				continue
+				return catalog.ArtifactInfo{}, false, nil
 			}
-			w.Errorf("failed to resolve artifact: %v", resolveErr)
-			return exitcode.WithCode(resolveErr, exitcode.CatalogError)
+			return catalog.ArtifactInfo{}, false, resolveErr
 		}
-		matches = append(matches, info)
-		matchedKinds = append(matchedKinds, string(k))
+		return info, true, nil
 	}
 
-	if len(matches) == 0 {
-		if lastNotFound == nil {
-			lastNotFound = &catalog.ArtifactNotFoundError{Reference: ref, Catalog: catalog.LocalCatalogName}
+	info, resolveErr := catalog.ResolveCatalogKinds(ctx, remoteCatalog, ref, kinds)
+	if resolveErr != nil {
+		if catalog.IsNotFound(resolveErr) {
+			return catalog.ArtifactInfo{}, false, nil
 		}
-		w.Errorf("artifact %q not found in catalog", opts.Reference)
-		return exitcode.WithCode(lastNotFound, exitcode.FileNotFound)
+		return catalog.ArtifactInfo{}, false, resolveErr
 	}
-	if len(matches) > 1 {
-		ambErr := fmt.Errorf("artifact %q matches multiple kinds (%s); specify --kind", opts.Reference, strings.Join(matchedKinds, ", "))
-		w.Errorf("%v", ambErr)
-		return exitcode.WithCode(ambErr, exitcode.InvalidInput)
-	}
-
-	return writeInspectDetail(matches[0], outputOpts)
+	return info, true, nil
 }
 
 // runInspectRemote inspects an artifact from a full OCI reference.
-func runInspectRemote(ctx context.Context, opts *InspectOptions, parsedKind catalog.ArtifactKind, outputOpts *kvx.OutputOptions) error {
+func runInspectRemote(ctx context.Context, opts *InspectOptions, kinds []catalog.ArtifactKind, outputOpts *kvx.OutputOptions) error {
 	lgr := logger.FromContext(ctx)
 	w := writer.FromContext(ctx)
 
@@ -325,8 +511,8 @@ func runInspectRemote(ctx context.Context, opts *InspectOptions, parsedKind cata
 		return exitcode.WithCode(conflictErr, exitcode.InvalidInput)
 	}
 
-	if parsedKind != "" && remoteRef.Kind != "" && remoteRef.Kind != parsedKind {
-		conflictErr := fmt.Errorf("--kind %q conflicts with artifact kind %q in remote reference %q", parsedKind, remoteRef.Kind, opts.Reference)
+	if len(kinds) > 0 && remoteRef.Kind != "" && !containsKind(kinds, remoteRef.Kind) {
+		conflictErr := fmt.Errorf("--kind %q conflicts with artifact kind %q in remote reference %q", opts.Kind, remoteRef.Kind, opts.Reference)
 		w.Errorf("%v", conflictErr)
 		return exitcode.WithCode(conflictErr, exitcode.InvalidInput)
 	}
@@ -336,8 +522,8 @@ func runInspectRemote(ctx context.Context, opts *InspectOptions, parsedKind cata
 		w.Errorf("invalid reference: %v", err)
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
-	if parsedKind != "" && ref.Kind == "" {
-		ref.Kind = parsedKind
+	if len(kinds) == 1 && ref.Kind == "" {
+		ref.Kind = kinds[0]
 	}
 
 	registry := remoteRef.Registry
@@ -362,7 +548,7 @@ func runInspectRemote(ctx context.Context, opts *InspectOptions, parsedKind cata
 		CredentialStore: credStore,
 		AuthHandler:     authHandler,
 		AuthScope:       authScope,
-		Insecure:        opts.Insecure,
+		Insecure:        resolveCatalogInsecure(ctx, registry, "", opts.Insecure),
 		Logger:          *lgr,
 	})
 	if err != nil {
@@ -370,10 +556,10 @@ func runInspectRemote(ctx context.Context, opts *InspectOptions, parsedKind cata
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 
-	// When --version constraint is set, resolve the best matching version
-	allowKindlessFallback := remoteRef.Kind == "" && parsedKind == ""
+	allowKindlessFallback := remoteRef.Kind == "" && len(kinds) == 0
+	probeKinds := effectiveInspectKinds(kinds)
 	if opts.VersionConstraint != "" {
-		resolved, constraintErr := resolveInspectRemoteConstraint(ctx, w, remoteCatalog, registry, opts.Reference, ref, opts.VersionConstraint, opts.PreRelease)
+		resolved, constraintErr := resolveInspectRemoteConstraint(ctx, w, remoteCatalog, registry, opts.Reference, ref, probeKinds, opts.VersionConstraint, opts.PreRelease)
 		if constraintErr != nil {
 			return constraintErr
 		}
@@ -389,6 +575,7 @@ func runInspectRemote(ctx context.Context, opts *InspectOptions, parsedKind cata
 		fmt.Sprintf("artifact %q not found in remote catalog", opts.Reference),
 		opts.Reference,
 		ref,
+		probeKinds,
 		allowKindlessFallback,
 	)
 	if err != nil {
@@ -398,14 +585,19 @@ func runInspectRemote(ctx context.Context, opts *InspectOptions, parsedKind cata
 	return writeInspectDetail(info, outputOpts)
 }
 
-// runInspectFromCatalog inspects an artifact from a named remote catalog.
-func runInspectFromCatalog(ctx context.Context, opts *InspectOptions, parsedKind catalog.ArtifactKind, outputOpts *kvx.OutputOptions) error {
+// runInspectFromCatalog inspects an artifact from an explicitly specified remote catalog.
+func runInspectFromCatalog(ctx context.Context, opts *InspectOptions, kinds []catalog.ArtifactKind, outputOpts *kvx.OutputOptions) error {
 	lgr := logger.FromContext(ctx)
 	w := writer.FromContext(ctx)
 
 	w.Verbosef("Inspecting from catalog %q", opts.Catalog)
 
-	ref, err := catalog.ParseReference(parsedKind, opts.Reference)
+	var singleKind catalog.ArtifactKind
+	if len(kinds) == 1 {
+		singleKind = kinds[0]
+	}
+
+	ref, err := catalog.ParseReference(singleKind, opts.Reference)
 	if err != nil {
 		w.Errorf("invalid reference %q: %v", opts.Reference, err)
 		return exitcode.WithCode(err, exitcode.InvalidInput)
@@ -440,14 +632,15 @@ func runInspectFromCatalog(ctx context.Context, opts *InspectOptions, parsedKind
 
 	verboseRemoteInfo(ctx, w, registry, repository, authHandlerName(authHandler), authScope)
 
+	displayName := catalog.ResolveCatalogDisplayName(ctx, opts.Catalog)
 	remoteCatalog, err := catalog.NewRemoteCatalog(catalog.RemoteCatalogConfig{
-		Name:            registry,
+		Name:            displayName,
 		Registry:        registry,
 		Repository:      repository,
 		CredentialStore: credStore,
 		AuthHandler:     authHandler,
 		AuthScope:       authScope,
-		Insecure:        opts.Insecure,
+		Insecure:        resolveCatalogInsecure(ctx, registry, opts.Catalog, opts.Insecure),
 		Logger:          *lgr,
 	})
 	if err != nil {
@@ -455,9 +648,9 @@ func runInspectFromCatalog(ctx context.Context, opts *InspectOptions, parsedKind
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 
-	// When --version constraint is set, resolve the best matching version
+	probeKinds := effectiveInspectKinds(kinds)
 	if opts.VersionConstraint != "" {
-		resolved, constraintErr := resolveInspectRemoteConstraint(ctx, w, remoteCatalog, registry, opts.Reference, ref, opts.VersionConstraint, opts.PreRelease)
+		resolved, constraintErr := resolveInspectRemoteConstraint(ctx, w, remoteCatalog, registry, opts.Reference, ref, probeKinds, opts.VersionConstraint, opts.PreRelease)
 		if constraintErr != nil {
 			return constraintErr
 		}
@@ -472,6 +665,7 @@ func runInspectFromCatalog(ctx context.Context, opts *InspectOptions, parsedKind
 		fmt.Sprintf("artifact %q not found in remote catalog %q", opts.Reference, opts.Catalog),
 		opts.Reference,
 		ref,
+		probeKinds,
 		false,
 	)
 	if err != nil {
@@ -487,69 +681,41 @@ func resolveInspectRemote(
 	remoteCatalog *catalog.RemoteCatalog,
 	registry, notFoundMsg, rawRef string,
 	ref catalog.Reference,
+	probeKinds []catalog.ArtifactKind,
 	allowKindlessFallback bool,
 ) (catalog.ArtifactInfo, error) {
-	if ref.Kind != "" {
-		info, err := remoteCatalog.Resolve(ctx, ref)
-		if err != nil {
-			if catalog.IsNotFound(err) {
-				w.Errorf("%s", notFoundMsg)
-				return catalog.ArtifactInfo{}, exitcode.WithCode(err, exitcode.FileNotFound)
-			}
-			w.Errorf("failed to resolve artifact: %v", err)
-			hintOnAuthError(ctx, w, registry, err)
-			return catalog.ArtifactInfo{}, exitcode.WithCode(err, exitcode.CatalogError)
-		}
+	info, err := catalog.ResolveCatalogKinds(ctx, remoteCatalog, ref, probeKinds)
+	if err == nil {
 		return info, nil
 	}
 
-	var matches []catalog.ArtifactInfo
-	var matchedKinds []string
-	var lastNotFound error
-	for _, k := range allInspectKinds {
-		candidate := ref
-		candidate.Kind = k
-		info, err := remoteCatalog.Resolve(ctx, candidate)
-		if err != nil {
-			if catalog.IsNotFound(err) {
-				lastNotFound = err
-				continue
-			}
-			w.Errorf("failed to resolve artifact: %v", err)
-			hintOnAuthError(ctx, w, registry, err)
-			return catalog.ArtifactInfo{}, exitcode.WithCode(err, exitcode.CatalogError)
-		}
-		matches = append(matches, info)
-		matchedKinds = append(matchedKinds, string(k))
-	}
-
-	if len(matches) > 1 {
-		ambErr := fmt.Errorf("artifact %q matches multiple kinds (%s); specify --kind", rawRef, strings.Join(matchedKinds, ", "))
+	var ambKind *catalog.AmbiguousKindError
+	if errors.As(err, &ambKind) {
+		ambErr := fmt.Errorf("artifact %q matches multiple kinds (%s); specify --kind", rawRef, joinKinds(ambKind.Kinds))
 		w.Errorf("%v", ambErr)
 		return catalog.ArtifactInfo{}, exitcode.WithCode(ambErr, exitcode.InvalidInput)
 	}
-	if len(matches) == 1 {
-		return matches[0], nil
+	if !catalog.IsNotFound(err) {
+		w.Errorf("failed to resolve artifact: %v", err)
+		hintOnAuthError(ctx, w, registry, err)
+		return catalog.ArtifactInfo{}, exitcode.WithCode(err, exitcode.CatalogError)
 	}
 
-	if allowKindlessFallback {
-		info, err := remoteCatalog.Resolve(ctx, ref)
-		if err == nil {
-			return info, nil
+	if allowKindlessFallback && ref.Kind == "" {
+		fallbackInfo, fallbackErr := remoteCatalog.Resolve(ctx, ref)
+		if fallbackErr == nil {
+			return fallbackInfo, nil
 		}
-		if !catalog.IsNotFound(err) {
-			w.Errorf("failed to resolve artifact: %v", err)
-			hintOnAuthError(ctx, w, registry, err)
-			return catalog.ArtifactInfo{}, exitcode.WithCode(err, exitcode.CatalogError)
+		if !catalog.IsNotFound(fallbackErr) {
+			w.Errorf("failed to resolve artifact: %v", fallbackErr)
+			hintOnAuthError(ctx, w, registry, fallbackErr)
+			return catalog.ArtifactInfo{}, exitcode.WithCode(fallbackErr, exitcode.CatalogError)
 		}
-		lastNotFound = err
+		err = fallbackErr
 	}
 
-	if lastNotFound == nil {
-		lastNotFound = &catalog.ArtifactNotFoundError{Reference: ref, Catalog: registry}
-	}
 	w.Errorf("%s", notFoundMsg)
-	return catalog.ArtifactInfo{}, exitcode.WithCode(lastNotFound, exitcode.FileNotFound)
+	return catalog.ArtifactInfo{}, exitcode.WithCode(err, exitcode.FileNotFound)
 }
 
 func resolveInspectRemoteConstraint(
@@ -558,10 +724,11 @@ func resolveInspectRemoteConstraint(
 	remoteCatalog *catalog.RemoteCatalog,
 	registry, rawRef string,
 	ref catalog.Reference,
+	probeKinds []catalog.ArtifactKind,
 	constraint string,
 	includePreRelease bool,
 ) (catalog.Reference, error) {
-	kinds := allInspectKinds
+	kinds := probeKinds
 	if ref.Kind != "" {
 		kinds = []catalog.ArtifactKind{ref.Kind}
 	}
@@ -619,7 +786,7 @@ func writeInspectDetail(info catalog.ArtifactInfo, outputOpts *kvx.OutputOptions
 		Digest:      info.Digest,
 		Size:        info.Size,
 		CreatedAt:   info.CreatedAt.Format("2006-01-02 15:04:05"),
-		Origin:      info.Annotations[catalog.AnnotationOrigin],
+		Origin:      catalog.ArtifactOrigin(info),
 		Catalog:     info.Catalog,
 		Annotations: info.Annotations,
 	}
@@ -638,7 +805,7 @@ func runInspectReferrers(ctx context.Context, opts *InspectOptions, outputOpts *
 	lgr := logger.FromContext(ctx)
 	w := writer.FromContext(ctx)
 
-	parsedKind, err := parseInspectKind(ctx, opts.Kind)
+	kinds, err := parseKindSelectorFlag(ctx, opts.Kind)
 	if err != nil {
 		return err
 	}
@@ -661,7 +828,12 @@ func runInspectReferrers(ctx context.Context, opts *InspectOptions, outputOpts *
 		return exitcode.WithCode(localErr, exitcode.InvalidInput)
 	}
 
-	ref, err := catalog.ParseReference(parsedKind, opts.Reference)
+	var singleKind catalog.ArtifactKind
+	if len(kinds) == 1 {
+		singleKind = kinds[0]
+	}
+
+	ref, err := catalog.ParseReference(singleKind, opts.Reference)
 	if err != nil {
 		w.Errorf("invalid reference %q: %v", opts.Reference, err)
 		return exitcode.WithCode(err, exitcode.InvalidInput)
@@ -689,13 +861,13 @@ func runInspectReferrers(ctx context.Context, opts *InspectOptions, outputOpts *
 	authScope := resolveAuthScope(ctx, registry, opts.Catalog)
 
 	remoteCatalog, err := catalog.NewRemoteCatalog(catalog.RemoteCatalogConfig{
-		Name:            registry,
+		Name:            catalog.ResolveCatalogDisplayName(ctx, opts.Catalog),
 		Registry:        registry,
 		Repository:      repository,
 		CredentialStore: credStore,
 		AuthHandler:     authHandler,
 		AuthScope:       authScope,
-		Insecure:        opts.Insecure,
+		Insecure:        resolveCatalogInsecure(ctx, registry, opts.Catalog, opts.Insecure),
 		Logger:          *lgr,
 	})
 	if err != nil {
@@ -703,6 +875,7 @@ func runInspectReferrers(ctx context.Context, opts *InspectOptions, outputOpts *
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 
+	probeKinds := effectiveInspectKinds(kinds)
 	if ref.Kind == "" || (!ref.HasVersion() && !ref.HasDigest()) {
 		info, resolveErr := resolveInspectRemote(
 			ctx,
@@ -712,7 +885,8 @@ func runInspectReferrers(ctx context.Context, opts *InspectOptions, outputOpts *
 			fmt.Sprintf("artifact %q not found in remote catalog", opts.Reference),
 			opts.Reference,
 			ref,
-			ref.Kind == "",
+			probeKinds,
+			ref.Kind == "" && len(kinds) == 0,
 		)
 		if resolveErr != nil {
 			return resolveErr
@@ -737,4 +911,21 @@ func runInspectReferrers(ctx context.Context, opts *InspectOptions, outputOpts *
 	}
 
 	return outputOpts.Write(referrers)
+}
+
+func containsKind(kinds []catalog.ArtifactKind, target catalog.ArtifactKind) bool {
+	for _, k := range kinds {
+		if k == target {
+			return true
+		}
+	}
+	return false
+}
+
+func joinKinds(kinds []catalog.ArtifactKind) string {
+	names := make([]string, len(kinds))
+	for i, k := range kinds {
+		names[i] = k.String()
+	}
+	return strings.Join(names, ", ")
 }

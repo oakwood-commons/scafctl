@@ -20,33 +20,43 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 )
 
-// SolutionEntry holds rich metadata for a catalog solution, extracted by
-// parsing the full solution YAML or from an enriched catalog index.
+// SolutionEntry holds rich metadata for a catalog artifact, extracted from
+// solution YAML, OCI annotations, or an enriched catalog index.
 type SolutionEntry struct {
-	Name        string   `json:"name"                     yaml:"name"                     doc:"Solution name" example:"cloud-run-deploy" maxLength:"255"`
-	Version     string   `json:"version"                  yaml:"version"                  doc:"Latest version" example:"1.0.0"`
-	Description string   `json:"description,omitempty"    yaml:"description,omitempty"    doc:"Solution description" maxLength:"5000"`
+	Name        string   `json:"name"                     yaml:"name"                     doc:"Artifact name" example:"cloud-run-deploy" maxLength:"255"`
+	Kind        string   `json:"kind,omitempty"           yaml:"kind,omitempty"           doc:"Artifact kind (solution, provider, auth-handler)" example:"solution" maxLength:"30"`
+	Version     string   `json:"version"                  yaml:"version"                  doc:"Artifact version" example:"1.0.0" maxLength:"64"`
+	Description string   `json:"description,omitempty"    yaml:"description,omitempty"    doc:"Artifact description" example:"Deploy a service to Cloud Run" maxLength:"5000"`
+	Origin      string   `json:"origin,omitempty"         yaml:"origin,omitempty"         doc:"Local artifact provenance" example:"built" maxLength:"255"`
 	Category    string   `json:"category,omitempty"       yaml:"category,omitempty"       doc:"Solution category" example:"deployment" maxLength:"30"`
 	Tags        []string `json:"tags,omitempty"           yaml:"tags,omitempty"           doc:"Solution tags" maxItems:"100"`
-	DisplayName string   `json:"displayName,omitempty"    yaml:"displayName,omitempty"    doc:"Human-friendly display name" maxLength:"80"`
+	DisplayName string   `json:"displayName,omitempty"    yaml:"displayName,omitempty"    doc:"Human-friendly display name" example:"Cloud Run Deployment" maxLength:"80"`
 	Parameters  []string `json:"parameters,omitempty"     yaml:"parameters,omitempty"     doc:"Parameter resolver names" maxItems:"50"`
 	Providers   []string `json:"providers,omitempty"      yaml:"providers,omitempty"      doc:"Providers used by the solution" maxItems:"50"`
 	Maintainers []string `json:"maintainers,omitempty"    yaml:"maintainers,omitempty"    doc:"Maintainer names" maxItems:"10"`
-	Catalog     string   `json:"catalog,omitempty"        yaml:"catalog,omitempty"        doc:"Source catalog name" example:"local"`
+	Catalog     string   `json:"catalog,omitempty"        yaml:"catalog,omitempty"        doc:"Source catalog name" example:"local" maxLength:"255"`
 }
 
 // Result is a single match from a catalog search.
 type Result struct {
 	SolutionEntry
-	Score float64 `json:"score" yaml:"score" doc:"Relevance score (0-1)" example:"0.95"`
+	Score float64 `json:"score,omitempty" yaml:"score,omitempty" doc:"Relevance score (0-1)" maximum:"1" example:"0.95"`
 }
 
-// Options configures a catalog search.
+// Options configures a catalog search across one or more artifact kinds and catalogs.
 type Options struct {
-	Query    string   `json:"query,omitempty"    yaml:"query,omitempty"    doc:"Free-text search" maxLength:"200"`
-	Tags     []string `json:"tags,omitempty"     yaml:"tags,omitempty"     doc:"Filter by tags (AND)" maxItems:"20"`
-	Category string   `json:"category,omitempty" yaml:"category,omitempty" doc:"Filter by category" maxLength:"100"`
-	Provider string   `json:"provider,omitempty" yaml:"provider,omitempty" doc:"Filter by provider" maxLength:"100"`
+	Query             string                 `json:"query,omitempty"             yaml:"query,omitempty"             doc:"Free-text search query" example:"github" maxLength:"200"`
+	Kinds             []catalog.ArtifactKind `json:"kinds,omitempty"             yaml:"kinds,omitempty"             doc:"Artifact kinds to include (empty searches all kinds)" maxItems:"3"`
+	Catalog           string                 `json:"catalog,omitempty"           yaml:"catalog,omitempty"           doc:"Target catalog name or registry URL" example:"official" maxLength:"255"`
+	IncludeLocal      bool                   `json:"includeLocal,omitempty"      yaml:"includeLocal,omitempty"      doc:"Include the local catalog when searching"`
+	AllCatalogs       bool                   `json:"allCatalogs,omitempty"       yaml:"allCatalogs,omitempty"       doc:"Search every configured catalog instead of the default chain"`
+	AllVersions       bool                   `json:"allVersions,omitempty"       yaml:"allVersions,omitempty"       doc:"Return all matching versions instead of only the latest per artifact"`
+	IncludePreRelease bool                   `json:"includePreRelease,omitempty" yaml:"includePreRelease,omitempty" doc:"Include pre-release versions"`
+	Insecure          bool                   `json:"insecure,omitempty"          yaml:"insecure,omitempty"          doc:"Allow insecure HTTP connections to remote registries"`
+	Tags              []string               `json:"tags,omitempty"              yaml:"tags,omitempty"              doc:"Filter by tags (AND)" maxItems:"20"`
+	Category          string                 `json:"category,omitempty"          yaml:"category,omitempty"          doc:"Filter by category" example:"deployment" maxLength:"100"`
+	Provider          string                 `json:"provider,omitempty"          yaml:"provider,omitempty"          doc:"Filter by provider" example:"http" maxLength:"100"`
+	LocalCatalog      *catalog.LocalCatalog  `json:"-"                           yaml:"-"`
 }
 
 // Catalog searches the local catalog for solutions matching the given
@@ -204,11 +214,16 @@ func EnrichArtifacts(ctx context.Context, lgr logr.Logger, rc catalog.Catalog, a
 func extractEntry(sol *solution.Solution, info catalog.ArtifactInfo) SolutionEntry {
 	entry := SolutionEntry{
 		Name:        info.Reference.Name,
+		Kind:        string(info.Reference.Kind),
 		Description: sol.Metadata.Description,
+		Origin:      catalog.ArtifactOrigin(info),
 		DisplayName: sol.Metadata.DisplayName,
 		Category:    sol.Metadata.Category,
 		Tags:        sol.Metadata.Tags,
 		Catalog:     info.Catalog,
+	}
+	if entry.Description == "" {
+		entry.Description = info.Annotations[catalog.AnnotationDescription]
 	}
 
 	if info.Reference.Version != nil {

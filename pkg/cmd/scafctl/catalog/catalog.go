@@ -1,7 +1,7 @@
 // Copyright 2025-2026 Oakwood Commons
 // SPDX-License-Identifier: Apache-2.0
 
-// Package catalog provides commands for inspecting and managing the local catalog.
+// Package catalog provides commands for inspecting and managing local and remote artifact catalogs.
 package catalog
 
 import (
@@ -23,25 +23,39 @@ import (
 
 // CommandCatalog creates the catalog command group.
 func CommandCatalog(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+	bin := cliBinaryName(cliParams)
 	cmd := cmdutil.MakeHelpOnlyGroup(&cobra.Command{
 		Use:          "catalog",
 		Aliases:      []string{"cat"},
-		Short:        "Manage the local artifact catalog",
+		Short:        "Manage local and remote artifact catalogs",
 		SilenceUsage: true,
-		Long: heredoc.Doc(`
-			Manage the local artifact catalog.
+		Long: heredoc.Docf(`
+			Manage local and remote OCI artifact catalogs.
 
-			The catalog stores solutions, providers, and auth handlers as versioned
-			OCI artifacts for later execution with 'scafctl run'.
+			Catalogs store and distribute solutions, providers, and auth handlers
+			as versioned OCI artifacts for execution with '%[1]s run'.
+
+			Catalog target scope by operation:
+			  - Discovery ('list', 'search', 'inspect'): queries the local catalog
+			    first, followed by the configured default remote catalog and official
+			    catalog fallback (use --local for local-only or --catalog for one remote).
+			  - Remote distribution ('pull', 'push', 'attach', 'tags', 'index'):
+			    transfers or inspects artifacts in remote OCI registries.
+			  - Local archive & cleanup ('save', 'load', 'prune'): operates on the
+			    local catalog only.
+			  - Deletion ('delete'): short references (<name@version>) and --all
+			    delete from the local catalog only; remote deletion requires an
+			    explicit --catalog <remote> or a full remote OCI reference.
 
 			The local catalog is stored at:
-			  - Linux: ~/.local/share/scafctl/catalog/
-			  - macOS: ~/.local/share/scafctl/catalog/
-			  - Windows: %LOCALAPPDATA%\scafctl\catalog\
-		`),
+			  - Linux: ~/.local/share/%[1]s/catalog/
+			  - macOS: ~/.local/share/%[1]s/catalog/
+			  - Windows: %%LOCALAPPDATA%%\%[1]s\catalog\
+		`, bin),
 	})
 
 	cmd.AddCommand(CommandList(cliParams, ioStreams, path))
+	cmd.AddCommand(CommandSearch(cliParams, ioStreams, path))
 	cmd.AddCommand(CommandInspect(cliParams, ioStreams, path))
 	cmd.AddCommand(CommandDelete(cliParams, ioStreams, path))
 	cmd.AddCommand(CommandPrune(cliParams, ioStreams, path))
@@ -210,6 +224,42 @@ func resolveDiscoveryStrategy(ctx context.Context, catalogFlag string) config.Di
 		return cat.DiscoveryStrategy
 	}
 	return ""
+}
+
+// resolveCatalogInsecure returns true when insecure TLS is enabled by CLI flag
+// or configured on the matching catalog entry in application config.
+func resolveCatalogInsecure(ctx context.Context, registry, catalogFlag string, flagInsecure bool) bool {
+	if flagInsecure {
+		return true
+	}
+	cfg := config.FromContext(ctx)
+	if cfg == nil {
+		return false
+	}
+	if catalogFlag != "" {
+		if cat, ok := cfg.GetCatalog(catalogFlag); ok {
+			return cat.Insecure
+		}
+	}
+	if registry != "" {
+		var sawInsecure, sawSecure bool
+		for _, cat := range cfg.Catalogs {
+			if cat.URL == "" {
+				continue
+			}
+			catHost, _ := catalog.ParseCatalogURL(cat.URL)
+			if catHost != registry {
+				continue
+			}
+			if cat.Insecure {
+				sawInsecure = true
+			} else {
+				sawSecure = true
+			}
+		}
+		return sawInsecure && !sawSecure
+	}
+	return false
 }
 
 // verboseRemoteInfo logs user-facing verbose diagnostics about how a remote

@@ -168,7 +168,7 @@ func TestRunPullKind(t *testing.T) {
 		{
 			name:     "unresolvable catalog fails the build",
 			opts:     &PullOptions{Reference: "demo@1.0.0", Kind: "solution"},
-			wantErr:  "no configuration loaded",
+			wantErr:  "no remote catalogs configured",
 			wantCode: exitcode.InvalidInput,
 		},
 	}

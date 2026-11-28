@@ -158,7 +158,14 @@ func TestRootCommands_UnknownKind(t *testing.T) {
 
 			require.Error(t, err)
 			assert.NotErrorIs(t, err, ErrUnknownKind)
-			assert.ErrorIs(t, err, ErrRemoteReferenceRequired)
+			switch root.verb {
+			case "push":
+				assert.ErrorIs(t, err, ErrRemoteReferenceRequired)
+			case "pull":
+				assert.Contains(t, err.Error(), "no remote catalogs configured")
+			case "delete":
+				assert.Contains(t, err.Error(), "version required")
+			}
 		})
 	}
 }

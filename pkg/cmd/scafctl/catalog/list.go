@@ -29,6 +29,7 @@ import (
 type ListOptions struct {
 	Kind              string
 	Name              string
+	Origin            string // Filter by provenance (built/local, pulled[:<catalog>], auto-cached[:<catalog>], remote)
 	Search            string // Case-insensitive substring to filter artifact names (e.g. "starter")
 	Catalog           string // Remote catalog (registry URL or config name)
 	VersionConstraint string // Semver version constraint (e.g., "^1.0.0", ">= 1.0, < 2.0")
@@ -51,6 +52,7 @@ type ArtifactListItem struct {
 	Category    string `json:"category" yaml:"category"`
 	Digest      string `json:"digest" yaml:"digest"`
 	CreatedAt   string `json:"createdAt" yaml:"createdAt"`
+	Origin      string `json:"origin,omitempty" yaml:"origin,omitempty"`
 	Catalog     string `json:"catalog" yaml:"catalog"`
 }
 
@@ -65,6 +67,7 @@ var listColumnHints = map[string]tui.ColumnHint{
 	"displayName": {MaxWidth: 25, Priority: 6, DisplayName: "display name"},
 	"category":    {MaxWidth: 15, Priority: 4},
 	"catalog":     {MaxWidth: 25, Priority: 8},
+	"origin":      {Hidden: true},
 	"createdAt":   {Hidden: true},
 	"digest":      {Hidden: true},
 	"version":     {Hidden: true},
@@ -72,13 +75,14 @@ var listColumnHints = map[string]tui.ColumnHint{
 
 // CommandList creates the list command.
 func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	bin := cliBinaryName(cliParams)
 	options := &ListOptions{
 		CliParams: cliParams,
 		IOStreams: ioStreams,
 	}
 
 	cmd := &cobra.Command{
-		Use:          "list",
+		Use:          "list [name]",
 		Aliases:      []string{"ls"},
 		Short:        "List artifacts in the catalog",
 		SilenceUsage: true,
@@ -92,23 +96,24 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 			list from every configured catalog.
 
 			By default, only the latest version of each artifact is shown.
-			Use --name to see all versions of a specific artifact, or
-			--all-versions to see everything.
+			Pass [name] (or --name <name>) to filter to a specific artifact, or
+			--all-versions to see every version.
 
-			Filter by kind (solution, provider, auth-handler) to narrow results.
-			When listing from a remote registry without --name, all artifacts
+			Filter by --kind (-k) (solution, provider, auth-handler, or plugin) or
+			--origin (built/local, pulled[:<catalog>], auto-cached[:<catalog>], remote).
+			When listing from a remote registry without a name filter, all artifacts
 			are enumerated via the OCI _catalog endpoint (requires registry support).
 
-			You can also pass a full OCI reference to --name to list directly from
-			a remote registry without --catalog:
-			  %[1]s catalog list --name ghcr.io/myorg/solutions/my-solution
+			You can also pass a full OCI reference to [name] or --name to list directly
+			from a remote registry without --catalog:
+			  %[1]s catalog list ghcr.io/myorg/solutions/my-solution
 
 			Examples:
 			  # List latest version of each artifact
 			  %[1]s catalog list
 
-			  # List all versions of a specific artifact
-			  %[1]s catalog list --name my-solution
+			  # List a specific artifact by positional name (equivalent to --name)
+			  %[1]s catalog list my-solution
 
 			  # List all versions of all artifacts
 			  %[1]s catalog list --all-versions
@@ -117,10 +122,13 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 			  %[1]s catalog list --kind solution
 
 			  # List only plugins (providers and auth handlers)
-			  %[1]s catalog list --kind plugin
+			  %[1]s catalog list -k plugin
+
+			  # List locally built artifacts only
+			  %[1]s catalog list --origin built
 
 			  # List all versions of a plugin
-			  %[1]s catalog list --kind plugin --name github --all-versions
+			  %[1]s catalog list -k plugin github --all-versions
 
 			  # List all artifacts in a remote catalog
 			  %[1]s catalog list --catalog my-registry
@@ -128,18 +136,22 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 			  # List all configured catalogs
 			  %[1]s catalog list --all
 
-			  # List remote versions of a specific artifact
-			  %[1]s catalog list --catalog my-registry --name my-solution
-
-			  # List via full OCI reference
-			  %[1]s catalog list --name ghcr.io/myorg/solutions/my-solution
-
 			  # Output as JSON
 			  %[1]s catalog list -o json
-		`, cliParams.BinaryName),
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			options.AppName = cliParams.BinaryName
+		`, bin),
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 {
+				if options.Name != "" {
+					err := fmt.Errorf("cannot specify both positional artifact name %q and --name %q", args[0], options.Name)
+					if w := writer.FromContext(cmd.Context()); w != nil {
+						w.Errorf("%v", err)
+					}
+					return exitcode.WithCode(err, exitcode.InvalidInput)
+				}
+				options.Name = args[0]
+			}
+			options.AppName = bin
 			kvxOpts := flags.ToKvxOutputOptions(&options.KvxOutputFlags,
 				kvx.WithIOStreams(ioStreams),
 				kvx.WithOutputColumnOrder([]string{"name", "tag", "kind", "displayName", "category", "digest", "catalog"}),
@@ -150,8 +162,9 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 		},
 	}
 
-	cmd.Flags().StringVar(&options.Kind, "kind", "", "Filter by artifact kind (solution, provider, auth-handler, or 'plugin' for providers + auth handlers)")
-	cmd.Flags().StringVar(&options.Name, "name", "", "Filter by artifact name (shows all versions when set)")
+	cmd.Flags().StringVarP(&options.Kind, "kind", "k", "", "Filter by artifact kind (solution, provider, auth-handler, or 'plugin' for providers + auth handlers)")
+	cmd.Flags().StringVar(&options.Name, "name", "", "Filter by artifact name")
+	cmd.Flags().StringVar(&options.Origin, "origin", "", "Filter by artifact origin (built/local, pulled[:<catalog>], auto-cached[:<catalog>], remote)")
 	cmd.Flags().StringVarP(&options.Search, "search", "s", "", "Filter artifacts by name (substring match)")
 	cmd.Flags().StringVarP(&options.Catalog, "catalog", "c", "", catalogFlagUsage)
 	cmd.Flags().BoolVar(&options.Insecure, "insecure", false, "Allow insecure HTTP connections")
@@ -165,9 +178,28 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 	return cmd
 }
 
+func resolveOriginFilter(ctx context.Context, raw string) (catalog.OriginFilter, error) {
+	f, err := catalog.ParseOriginFilter(raw)
+	if err != nil || f.Target == "" {
+		return f, err
+	}
+	if catalogURL, urlErr := catalog.ResolveCatalogURL(ctx, f.Target); urlErr == nil {
+		if registry, repository := catalog.ParseCatalogURL(catalogURL); registry != "" {
+			f = f.WithCanonicalTarget(catalog.CanonicalRemoteCatalogID(registry, repository))
+		}
+	}
+	return f, nil
+}
+
 func runList(ctx context.Context, opts *ListOptions, outputOpts *kvx.OutputOptions) error {
 	lgr := logger.FromContext(ctx)
 	w := writer.FromContext(ctx)
+
+	originFilter, err := resolveOriginFilter(ctx, opts.Origin)
+	if err != nil {
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
 
 	// Wire pre-release context flag
 	if opts.PreRelease {
@@ -191,6 +223,11 @@ func runList(ctx context.Context, opts *ListOptions, outputOpts *kvx.OutputOptio
 
 	// Full OCI reference in --name: list directly from a remote registry.
 	if opts.Name != "" && looksLikeRemoteReference(opts.Name) {
+		if originFilter.LocalOnly() {
+			conflictErr := fmt.Errorf("cannot combine local-only --origin %q with a remote OCI reference", opts.Origin)
+			w.Errorf("%v", conflictErr)
+			return exitcode.WithCode(conflictErr, exitcode.InvalidInput)
+		}
 		return runListFromRemoteRef(ctx, opts, outputOpts)
 	}
 
@@ -209,9 +246,18 @@ func runList(ctx context.Context, opts *ListOptions, outputOpts *kvx.OutputOptio
 		return exitcode.Errorf("invalid kind")
 	}
 
+	if strings.EqualFold(opts.Catalog, catalog.LocalCatalogName) {
+		opts.Catalog = catalog.LocalCatalogName
+	}
+	if opts.Catalog != "" && opts.Catalog != catalog.LocalCatalogName && originFilter.LocalOnly() {
+		conflictErr := fmt.Errorf("cannot combine local-only --origin %q with remote catalog %q", opts.Origin, opts.Catalog)
+		w.Errorf("%v", conflictErr)
+		return exitcode.WithCode(conflictErr, exitcode.InvalidInput)
+	}
+
 	// When --catalog names a catalog that is NOT in the user's config (e.g., a
 	// bare registry URL), delegate to the direct remote listing path.
-	if opts.Catalog != "" && !isConfiguredCatalog(ctx, opts.Catalog) {
+	if opts.Catalog != "" && opts.Catalog != catalog.LocalCatalogName && !isConfiguredCatalog(ctx, opts.Catalog) {
 		return runListRemote(ctx, opts, kinds, outputOpts)
 	}
 
@@ -239,7 +285,8 @@ func runList(ctx context.Context, opts *ListOptions, outputOpts *kvx.OutputOptio
 	// --all: all configured catalogs.
 	// default: the default catalog plus the built-in official catalog as an
 	//   ordered fallback (catalog.DefaultListCatalogs).
-	if cfg := appconfig.FromContext(ctx); cfg != nil {
+	// Skip remote queries when --origin restricts results to local provenance.
+	if cfg := appconfig.FromContext(ctx); cfg != nil && !originFilter.LocalOnly() {
 		var remoteCatalogs []appconfig.CatalogConfig
 		switch {
 		case opts.Catalog != "":
@@ -349,6 +396,17 @@ func runList(ctx context.Context, opts *ListOptions, outputOpts *kvx.OutputOptio
 		artifacts = filterArtifactsByCatalog(artifacts, opts.Catalog)
 	}
 
+	// Post-filter by origin when --origin is set.
+	if originFilter.Kind != catalog.OriginFilterAny {
+		filtered := make([]catalog.ArtifactInfo, 0, len(artifacts))
+		for _, a := range artifacts {
+			if originFilter.Matches(a) {
+				filtered = append(filtered, a)
+			}
+		}
+		artifacts = filtered
+	}
+
 	return writeArtifactList(ctx, w, artifacts, opts.AllVersions || opts.VersionConstraint != "", outputOpts, aggregateDegraded, rawResultCount)
 }
 
@@ -395,7 +453,7 @@ func runListFromRemoteRef(ctx context.Context, opts *ListOptions, outputOpts *kv
 		CredentialStore: credStore,
 		AuthHandler:     authHandler,
 		AuthScope:       authScope,
-		Insecure:        opts.Insecure,
+		Insecure:        resolveCatalogInsecure(ctx, registry, "", opts.Insecure),
 		Logger:          *lgr,
 	})
 	if err != nil {
@@ -544,7 +602,7 @@ func listRemoteArtifacts(ctx context.Context, opts *ListOptions, kinds []catalog
 		AuthHandler:       authHandler,
 		AuthScope:         authScope,
 		DiscoveryStrategy: discoveryStrategy,
-		Insecure:          opts.Insecure,
+		Insecure:          resolveCatalogInsecure(ctx, registry, opts.Catalog, opts.Insecure),
 		Logger:            *lgr,
 	})
 	if err != nil {
@@ -679,6 +737,7 @@ func writeArtifactList(ctx context.Context, w *writer.Writer, artifacts []catalo
 			Category:    a.Annotations[catalog.AnnotationCategory],
 			Digest:      a.Digest,
 			CreatedAt:   createdAt,
+			Origin:      catalog.ArtifactOrigin(a),
 			Catalog:     a.Catalog,
 		}
 	}

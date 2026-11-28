@@ -102,6 +102,7 @@ func EntriesFromIndex(artifacts []catalog.DiscoveredArtifact, catalogName string
 		}
 		entries = append(entries, SolutionEntry{
 			Name:        a.Name,
+			Kind:        string(a.Kind),
 			Version:     a.LatestVersion,
 			Description: a.Description,
 			DisplayName: a.DisplayName,

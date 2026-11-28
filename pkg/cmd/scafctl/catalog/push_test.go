@@ -4,13 +4,22 @@
 package catalog
 
 import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	appconfig "github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -64,7 +73,7 @@ func TestCommandPush_Flags(t *testing.T) {
 	assert.Equal(t, "false", noSBOM.DefValue, "flag %q default value", "no-sbom")
 }
 
-func TestCommandPush_CatalogAndNoKindFlags(t *testing.T) {
+func TestCommandPush_CatalogAndKindLocalFlags(t *testing.T) {
 	t.Parallel()
 
 	cliParams := settings.NewCliParams()
@@ -75,7 +84,11 @@ func TestCommandPush_CatalogAndNoKindFlags(t *testing.T) {
 	require.NotNil(t, catFlag, "root push command must register local --catalog flag")
 	assert.Equal(t, "c", catFlag.Shorthand)
 	assert.Nil(t, cmd.PersistentFlags().Lookup("catalog"), "--catalog must stay local so kind subcommands do not collide")
-	assert.Nil(t, cmd.Flags().Lookup("kind"), "the kind comes from the reference path or local auto-detection")
+
+	kindFlag := cmd.Flags().Lookup("kind")
+	require.NotNil(t, kindFlag, "root push command must register local --kind flag")
+	assert.Equal(t, "k", kindFlag.Shorthand)
+	assert.Nil(t, cmd.PersistentFlags().Lookup("kind"), "--kind must stay local so kind subcommands do not collide")
 }
 
 func TestCommandPush_PersistentFlags(t *testing.T) {
@@ -384,7 +397,7 @@ func TestCommandPush_RootShortRefErrors(t *testing.T) {
 
 		require.Error(t, err)
 		assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
-		assert.Contains(t, out.String(), "specify kind: mycli catalog push <solution|provider> shared@1.0.0 --catalog "+testPushCatalogURL)
+		assert.Contains(t, out.String(), "specify --kind <solution|provider> or use: mycli catalog push <solution|provider> shared@1.0.0 --catalog "+testPushCatalogURL)
 	})
 
 	t.Run("single-kind multi-origin preserves --origin hint", func(t *testing.T) {
@@ -552,6 +565,38 @@ func TestCommandPush_LatestFlag(t *testing.T) {
 	f := cmd.PersistentFlags().Lookup("latest")
 	require.NotNil(t, f, "latest flag should exist")
 	assert.Equal(t, "false", f.DefValue)
+}
+
+func TestCommandPush_OmittedCatalogHonorsDefaultSecureTLS(t *testing.T) {
+	cat := newXDGLocalCatalog(t)
+	seedLocal(t, cat, catalog.ArtifactKindProvider, "my-prov", "1.0.0", "")
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	host := strings.TrimPrefix(srv.URL, "https://")
+	cfg := &appconfig.Config{
+		Settings: appconfig.Settings{DefaultCatalog: "prod-default", DisableOfficialCatalog: true},
+		Catalogs: []appconfig.CatalogConfig{
+			{Name: "dev-sibling", Type: appconfig.CatalogTypeOCI, URL: "oci://" + host + "/dev", Insecure: true},
+			{Name: "prod-default", Type: appconfig.CatalogTypeOCI, URL: "oci://" + host + "/prod", Insecure: false},
+		},
+	}
+
+	var buf bytes.Buffer
+	ioStreams := terminal.NewIOStreams(nil, &buf, &buf, false)
+	w := writer.New(ioStreams, settings.NewCliParams())
+	lgr := logr.Discard()
+	ctx := appconfig.WithConfig(logger.WithLogger(writer.WithWriter(context.Background(), w), &lgr), cfg)
+
+	cmd := CommandPush(settings.NewCliParams(), ioStreams, "scafctl/catalog")
+	cmd.SetContext(ctx)
+	cmd.SetArgs([]string{"my-prov@1.0.0", "-k", "provider"})
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.Contains(t, buf.String()+err.Error(), "certificate")
 }
 
 func BenchmarkCommandPush(b *testing.B) {

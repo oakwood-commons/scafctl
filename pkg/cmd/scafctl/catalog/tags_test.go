@@ -5,11 +5,14 @@ package catalog
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	catalogpkg "github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
@@ -261,4 +264,57 @@ func TestWriteTags_TextColumnsNotKeyValue(t *testing.T) {
 	// Both tags appear as their own rows.
 	assert.Contains(t, out.String(), "1.0.0")
 	assert.Contains(t, out.String(), "stable")
+}
+
+func TestCommandTags_EmbedderShorthandConflictAndPluginSelector(t *testing.T) {
+	t.Parallel()
+
+	ioStreams, _, _ := terminal.NewTestIOStreams()
+	embedderCmd := CommandTags(&settings.Run{BinaryName: "mycli"}, ioStreams, "mycli/catalog")
+	assert.Contains(t, embedderCmd.Long, "mycli catalog tags")
+	assert.NotContains(t, embedderCmd.Long, "scafctl catalog tags")
+
+	k := embedderCmd.Flags().ShorthandLookup("k")
+	require.NotNil(t, k)
+	assert.Equal(t, "kind", k.Name)
+
+	// Conflicting --kind with path kind fails closed with InvalidInput.
+	cmdConflict := CommandTags(settings.NewCliParams(), ioStreams, "scafctl/catalog")
+	cmdConflict.SetContext(newCatalogTestCtx(t))
+	cmdConflict.SetArgs([]string{"ghcr.io/myorg/solutions/my-sol", "-k", "provider"})
+	errConflict := cmdConflict.Execute()
+	require.Error(t, errConflict)
+	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(errConflict))
+
+	// -k plugin resolves unique provider tags and fails closed when both provider and auth-handler exist.
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2", "/v2/":
+			w.WriteHeader(http.StatusOK)
+		case "/v2/org/providers/only-prov/tags/list":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"name":"org/providers/only-prov","tags":["1.0.0"]}`))
+		case "/v2/org/providers/dual/tags/list", "/v2/org/auth-handlers/dual/tags/list":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"name":"dual","tags":["1.0.0"]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	host := strings.TrimPrefix(srv.URL, "https://")
+
+	ioOK, outOK, _ := terminal.NewTestIOStreams()
+	cmdOK := CommandTags(settings.NewCliParams(), ioOK, "scafctl/catalog")
+	cmdOK.SetContext(newCatalogTestCtx(t))
+	cmdOK.SetArgs([]string{host + "/org/only-prov", "-k", "plugin", "--insecure", "-o", "json"})
+	require.NoError(t, cmdOK.Execute())
+	assert.Contains(t, outOK.String(), `"tag": "1.0.0"`)
+
+	cmdAmb := CommandTags(settings.NewCliParams(), ioStreams, "scafctl/catalog")
+	cmdAmb.SetContext(newCatalogTestCtx(t))
+	cmdAmb.SetArgs([]string{host + "/org/dual", "-k", "plugin", "--insecure"})
+	errAmb := cmdAmb.Execute()
+	require.Error(t, errAmb)
+	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(errAmb))
 }

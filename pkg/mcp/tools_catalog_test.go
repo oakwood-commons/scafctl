@@ -160,11 +160,25 @@ func TestHandleCatalogInspect_PreRelease(t *testing.T) {
 		assert.Equal(t, "0.5.0-dev", parsed["version"])
 	})
 
-	t.Run("validation and not-found errors", func(t *testing.T) {
-		assert.True(t, callInspect(map[string]any{"kind": "provider"}).IsError)
-		assert.True(t, callInspect(map[string]any{"reference": "exec"}).IsError)
-		assert.True(t, callInspect(map[string]any{"reference": "exec", "kind": "bad"}).IsError)
-		assert.True(t, callInspect(map[string]any{"reference": "@@@", "kind": "provider"}).IsError)
-		assert.True(t, callInspect(map[string]any{"reference": "missing", "kind": "provider"}).IsError)
+	t.Run("validation and not-found errors reference catalog_list", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			args          map[string]any
+			expectCatalog bool
+		}{
+			{name: "missing reference", args: map[string]any{"kind": "provider"}, expectCatalog: true},
+			{name: "missing kind", args: map[string]any{"reference": "exec"}, expectCatalog: false},
+			{name: "invalid kind", args: map[string]any{"reference": "exec", "kind": "bad"}, expectCatalog: true},
+			{name: "invalid reference", args: map[string]any{"reference": "@@@", "kind": "provider"}, expectCatalog: true},
+			{name: "not found", args: map[string]any{"reference": "missing", "kind": "provider"}, expectCatalog: true},
+		} {
+			res := callInspect(tc.args)
+			assert.True(t, res.IsError, tc.name)
+			text := res.Content[0].(mcp.TextContent).Text
+			assert.NotContains(t, text, "list_catalog", "%s must not reference nonexistent list_catalog", tc.name)
+			if tc.expectCatalog {
+				assert.Contains(t, text, "catalog_list", "%s should reference catalog_list", tc.name)
+			}
+		}
 	})
 }

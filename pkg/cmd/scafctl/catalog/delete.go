@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
@@ -25,9 +26,9 @@ type DeleteOptions struct {
 	All       bool   // Delete all local artifacts (--all, root command only)
 	Force     bool   // Skip the --all confirmation prompt (--force, root command only)
 	DryRun    bool   // Show what would be deleted without deleting (--dry-run)
-	Catalog   string // Target catalog for remote delete (URL or config name, --catalog, kind subcommands only)
-	Kind      string // Artifact kind (set by the kind subcommands)
-	Origin    string // Local artifact origin selector: "built" or a registry URL (--origin, kind subcommands only)
+	Catalog   string // Target catalog for remote delete (URL or config name, --catalog)
+	Kind      string // Artifact kind (--kind/-k or kind subcommand)
+	Origin    string // Local artifact origin selector: "built" or a registry URL (--origin)
 	Insecure  bool
 	CliParams *settings.Run
 	IOStreams *terminal.IOStreams
@@ -35,6 +36,7 @@ type DeleteOptions struct {
 
 // CommandDelete creates the delete command.
 func CommandDelete(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	bin := cliBinaryName(cliParams)
 	options := &DeleteOptions{
 		CliParams: cliParams,
 		IOStreams: ioStreams,
@@ -43,25 +45,43 @@ func CommandDelete(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 	cmd := &cobra.Command{
 		Use:          "delete <reference>",
 		Aliases:      []string{"rm", "remove"},
-		Short:        "Delete an artifact from a remote registry, or all local artifacts",
+		Short:        "Delete an artifact from the local catalog or a remote OCI registry",
 		SilenceUsage: true,
 		Long: heredoc.Docf(`
-			Delete a catalog artifact from a remote OCI registry.
+			Delete a catalog artifact from the local catalog or from a remote OCI registry.
 
-			The root delete command only accepts full remote OCI references.
-			Use kind subcommands to delete from the local catalog or to use a
-			short reference with --catalog:
+			Target scope is explicit and predictable:
+			  - Local catalog (default for short references):
+			      %[1]s catalog delete <name@version> [--kind <kind>]
+			    Short references without --catalog NEVER delete from a remote registry.
+			  - Remote OCI registry (requires --catalog or a full remote reference):
+			      %[1]s catalog delete <name@version> --catalog <remote> [--kind <kind>]
+			      %[1]s catalog delete <registry>/<repository>/<kind>/<name>@<version>
+
+			Kind subcommands remain available as convenience forms:
 			  - %[1]s catalog delete solution <name@version>
 			  - %[1]s catalog delete provider <name@version>
 			  - %[1]s catalog delete auth-handler <name@version>
 
-			You must specify the exact version to delete.
+			You must specify the exact version to delete. When --kind (-k) is
+			omitted and multiple kinds match <name@version>, deletion fails
+			closed without removing anything.
 
 			Use --all to delete all artifacts from the local catalog. --all cannot
-			be combined with a reference; --force skips its confirmation prompt.
+			be combined with a reference or --catalog; --force skips its
+			confirmation prompt.
 
 			Examples:
-			  # Delete from a remote registry (full reference)
+			  # Delete a short reference from the local catalog
+			  %[1]s catalog delete my-solution@1.0.0
+
+			  # Delete a specific kind from the local catalog
+			  %[1]s catalog delete github@1.0.0 --kind provider
+
+			  # Delete from a named remote catalog
+			  %[1]s catalog delete my-solution@1.0.0 --catalog my-registry
+
+			  # Delete from a remote registry using a full OCI reference
 			  %[1]s catalog delete ghcr.io/myorg/scafctl/solutions/my-solution@1.0.0
 
 			  # Delete all local artifacts
@@ -69,7 +89,7 @@ func CommandDelete(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 
 			  # Delete all local artifacts (skip confirmation)
 			  %[1]s catalog delete --all --force
-		`, cliParams.BinaryName),
+		`, bin),
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if options.All {
@@ -78,14 +98,24 @@ func CommandDelete(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 					reportCmdError(cmd, err)
 					return err
 				}
+				if options.Catalog != "" && !strings.EqualFold(options.Catalog, catalog.LocalCatalogName) {
+					err := exitcode.WithCode(errors.New("--all only applies to the local catalog and cannot be used with --catalog"), exitcode.InvalidInput)
+					reportCmdError(cmd, err)
+					return err
+				}
+				if options.Origin != "" {
+					err := exitcode.WithCode(errors.New("--all cannot be used with --origin"), exitcode.InvalidInput)
+					reportCmdError(cmd, err)
+					return err
+				}
 				return runDeleteAll(cmd.Context(), options)
 			}
 			if len(args) != 1 {
-				if err := reportUnknownKind(cmd, "delete", cliParams.BinaryName, args); err != nil {
+				if err := reportUnknownKind(cmd, "delete", bin, args); err != nil {
 					return err
 				}
 				err := exitcode.WithCode(
-					fmt.Errorf("requires exactly 1 argument: %s catalog delete <full-remote-reference>", cliParams.BinaryName),
+					fmt.Errorf("requires exactly 1 argument: %s catalog delete <name@version | full-remote-reference>", bin),
 					exitcode.InvalidInput,
 				)
 				reportCmdError(cmd, err)
@@ -98,6 +128,9 @@ func CommandDelete(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 
 	cmd.Flags().BoolVar(&options.All, "all", false, "Delete all artifacts from the local catalog")
 	cmd.Flags().BoolVar(&options.Force, "force", false, "Skip the --all confirmation prompt")
+	cmd.Flags().StringVarP(&options.Catalog, "catalog", "c", "", catalogFlagUsage)
+	cmd.Flags().StringVarP(&options.Kind, "kind", "k", "", "Artifact kind (solution, provider, auth-handler, or 'plugin')")
+	cmd.Flags().StringVar(&options.Origin, "origin", "", `Select the local artifact by origin: "built" or the registry URL it was pulled from (e.g. ghcr.io/org/plugins)`)
 	cmd.PersistentFlags().BoolVar(&options.DryRun, "dry-run", false, "Show what would be deleted without actually deleting")
 	cmd.PersistentFlags().BoolVar(&options.Insecure, "insecure", false, "Allow insecure HTTP connections")
 	addDeleteKindCommands(cmd, cliParams, ioStreams, options)
@@ -105,12 +138,36 @@ func CommandDelete(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 	return cmd
 }
 
-// validateDeleteRoot checks the root delete reference: it must be a full
-// remote reference carrying a version or digest. It returns plain errors;
-// runKind assigns the exit code.
+// validateDeleteRoot checks the root delete options for either a full remote
+// OCI reference or a short reference (<name@version>). Short references default
+// safely to the local catalog unless --catalog is explicitly set.
 func validateDeleteRoot(opts *DeleteOptions) error {
+	kinds, ok := catalog.ExpandKindSelector(opts.Kind)
+	if !ok {
+		return &catalog.InvalidReferenceError{
+			Input:   opts.Kind,
+			Message: fmt.Sprintf("invalid kind %q: must be 'solution', 'provider', 'auth-handler', or 'plugin'", opts.Kind),
+		}
+	}
+
 	if !looksLikeRemoteReference(opts.Reference) {
-		return fmt.Errorf("%w; use '%s catalog delete <kind> <name@version>' for short and local references", ErrRemoteReferenceRequired, cliBinaryName(opts.CliParams))
+		if opts.Reference == "" {
+			return errors.New(deleteVersionRequiredMsg)
+		}
+		if _, version := catalog.ParseNameVersion(opts.Reference); version == "" {
+			return errors.New(deleteVersionRequiredMsg)
+		}
+		if opts.Origin != "" && opts.Catalog != "" && !strings.EqualFold(opts.Catalog, catalog.LocalCatalogName) {
+			return ErrOriginWithCatalog
+		}
+		return nil
+	}
+
+	if opts.Catalog != "" {
+		return ErrCatalogWithRemoteReference
+	}
+	if opts.Origin != "" {
+		return ErrOriginWithCatalog
 	}
 
 	remoteRef, err := catalog.ParseRemoteReference(opts.Reference)
@@ -122,13 +179,19 @@ func validateDeleteRoot(opts *DeleteOptions) error {
 		return errors.New("version required: use format 'registry/repo/kind/name@version'")
 	}
 
+	if len(kinds) > 0 && remoteRef.Kind != "" && !containsKind(kinds, remoteRef.Kind) {
+		return &catalog.InvalidReferenceError{
+			Input:   opts.Reference,
+			Message: fmt.Sprintf("--kind %q conflicts with artifact kind %q in remote reference", opts.Kind, remoteRef.Kind),
+		}
+	}
+
 	return nil
 }
 
 // buildDeleteRemoteReference derives the delete target from a full remote
 // reference. Origin does not apply to remote artifacts, so Source stays unset.
 func buildDeleteRemoteReference(ctx context.Context, opts *DeleteOptions) (deleteReferenceBuild, error) {
-	// Full remote reference: ghcr.io/myorg/scafctl/solutions/my-solution@1.0.0
 	w := writer.FromContext(ctx)
 	w.Verbose("Deleting from full OCI reference")
 
@@ -141,8 +204,13 @@ func buildDeleteRemoteReference(ctx context.Context, opts *DeleteOptions) (delet
 	if err != nil {
 		return deleteReferenceBuild{}, fmt.Errorf("invalid reference: %w", err)
 	}
+	if ref.Kind == "" {
+		if kinds, ok := catalog.ExpandKindSelector(opts.Kind); ok && len(kinds) == 1 {
+			ref.Kind = kinds[0]
+		}
+	}
 
-	verboseRefInfo(w, remoteRef.Name, string(remoteRef.Kind), remoteRef.Tag)
+	verboseRefInfo(w, remoteRef.Name, string(ref.Kind), remoteRef.Tag)
 
 	return deleteReferenceBuild{
 		Reference:  ref,
@@ -151,22 +219,107 @@ func buildDeleteRemoteReference(ctx context.Context, opts *DeleteOptions) (delet
 	}, nil
 }
 
-// runDelete deletes the artifact named by a full remote reference. The remote
-// catalog is derived from the reference itself, so no --catalog is involved.
+// runDelete deletes an artifact on the root delete command:
+//   - Full remote OCI reference -> remote registry delete
+//   - Short reference with explicit --catalog <remote> -> remote registry delete
+//   - Short reference without --catalog (or --catalog local) -> LOCAL catalog ONLY
 func runDelete(ctx context.Context, opts *DeleteOptions) error {
-	return runKind(ctx, "delete", opts.Reference, opts,
-		validateDeleteRoot,
-		buildDeleteRemoteReference,
-		deleteFromRemoteCatalog)
+	w := writer.FromContext(ctx)
+
+	if err := validateDeleteRoot(opts); err != nil {
+		w.Errorf("validation failed for delete %q: %v", opts.Reference, err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
+	if looksLikeRemoteReference(opts.Reference) {
+		built, err := buildDeleteRemoteReference(ctx, opts)
+		if err != nil {
+			w.Errorf("failed to build delete reference for %q: %v", opts.Reference, err)
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+		return deleteFromRemoteCatalogResolved(ctx, opts, built)
+	}
+
+	// Safety guardrail: short references without an explicit non-local --catalog
+	// target ONLY the local catalog.
+	targetOpts := *opts
+	if strings.EqualFold(targetOpts.Catalog, catalog.LocalCatalogName) {
+		targetOpts.Catalog = ""
+	}
+
+	built, err := newDeleteReferenceBuilder(ctx, &targetOpts).
+		parseReference().
+		parseOrigin().
+		resolveCatalogLocation().
+		Build()
+	if err != nil {
+		w.Errorf("failed to build delete reference for %q: %v", opts.Reference, err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
+	if targetOpts.Catalog != "" {
+		return deleteFromRemoteCatalogResolved(ctx, &targetOpts, built)
+	}
+	return deleteFromLocalCatalog(ctx, &targetOpts, built)
 }
 
-// runDeleteAll deletes all artifacts from the local catalog.
+func deleteFromRemoteCatalogResolved(ctx context.Context, opts *DeleteOptions, build deleteReferenceBuild) error {
+	w := writer.FromContext(ctx)
+
+	remoteCatalog, err := newRemoteCatalog(ctx, opts.Catalog, opts.Insecure, build.Registry, build.Repository)
+	if err != nil {
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.CatalogError)
+	}
+
+	if build.Reference.Kind == "" {
+		kinds, _ := catalog.ExpandKindSelector(opts.Kind)
+		if !looksLikeRemoteReference(opts.Reference) || len(kinds) > 1 {
+			info, resolveErr := catalog.ResolveCatalogKinds(ctx, remoteCatalog, build.Reference, effectiveInspectKinds(kinds))
+			if resolveErr != nil {
+				var ambKind *catalog.AmbiguousKindError
+				if errors.As(resolveErr, &ambKind) {
+					ambErr := fmt.Errorf("artifact %q matches multiple kinds (%s) in remote catalog; specify --kind",
+						opts.Reference, joinKinds(ambKind.Kinds))
+					w.Errorf("%v", ambErr)
+					return exitcode.WithCode(ambErr, exitcode.InvalidInput)
+				}
+				if catalog.IsNotFound(resolveErr) {
+					w.Errorf("artifact %q not found in remote registry", opts.Reference)
+					return exitcode.WithCode(resolveErr, exitcode.FileNotFound)
+				}
+				w.Errorf("failed to resolve artifact: %v", resolveErr)
+				hintOnAuthError(ctx, w, build.Registry, resolveErr)
+				return exitcode.WithCode(resolveErr, exitcode.CatalogError)
+			}
+			build.Reference.Kind = info.Reference.Kind
+		}
+	}
+
+	return deleteFromRemote(ctx, opts, remoteCatalog, build, build.Registry, build.Repository)
+}
+
+// runDeleteAll deletes all artifacts (or all artifacts of --kind) from the local catalog.
 func runDeleteAll(ctx context.Context, opts *DeleteOptions) error {
 	lgr := logger.FromContext(ctx)
 	w := writer.FromContext(ctx)
 
+	if opts.Origin != "" {
+		err := errors.New("--all cannot be used with --origin")
+		if w != nil {
+			w.Errorf("%v", err)
+		}
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
+	kinds, err := parseKindSelectorFlag(ctx, opts.Kind)
+	if err != nil {
+		return err
+	}
+	targetKinds := effectiveInspectKinds(kinds)
+
 	// Confirm action (skip in force, dry-run, or quiet mode)
-	if !opts.Force && !opts.DryRun && !opts.CliParams.IsQuiet {
+	if !opts.Force && !opts.DryRun && (opts.CliParams == nil || !opts.CliParams.IsQuiet) {
 		in := input.FromContext(ctx)
 		if in == nil {
 			return fmt.Errorf("input not initialized in context")
@@ -191,14 +344,8 @@ func runDeleteAll(ctx context.Context, opts *DeleteOptions) error {
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 
-	allKinds := []catalog.ArtifactKind{
-		catalog.ArtifactKindSolution,
-		catalog.ArtifactKindProvider,
-		catalog.ArtifactKindAuthHandler,
-	}
-
 	var deleted, failed int
-	for _, kind := range allKinds {
+	for _, kind := range targetKinds {
 		artifacts, listErr := localCatalog.List(ctx, kind, "")
 		if listErr != nil {
 			lgr.V(1).Info("failed to list artifacts", "kind", kind, "error", listErr)
@@ -207,7 +354,7 @@ func runDeleteAll(ctx context.Context, opts *DeleteOptions) error {
 		}
 		for _, info := range artifacts {
 			if opts.DryRun {
-				w.Infof("Would delete %s", info.Reference.String())
+				w.Infof("Would delete %s from local catalog", info.Reference.String())
 				deleted++
 				continue
 			}
@@ -244,8 +391,3 @@ func runDeleteAll(ctx context.Context, opts *DeleteOptions) error {
 
 	return nil
 }
-
-/*
-	name ^ version| digest ^ kind ^ origin , we have expanded the identity of an artifact.
-
-*/

@@ -7808,20 +7808,19 @@ func TestIntegration_CatalogDeleteHelp(t *testing.T) {
 	stdout, _, exitCode := runScafctl(t, "catalog", "delete", "--help")
 
 	assert.Equal(t, 0, exitCode)
-	assert.Contains(t, stdout, "Delete a catalog artifact from a remote OCI registry")
+	assert.Contains(t, stdout, "Delete a catalog artifact from the local catalog or from a remote OCI registry")
 }
 
-// TestIntegration_CatalogDelete_RootRejectsShortReference verifies the root
-// command is remote-only (like pull) and points at the kind subcommands.
-func TestIntegration_CatalogDelete_RootRejectsShortReference(t *testing.T) {
+// TestIntegration_CatalogDelete_RootShortReferenceTargetsLocal verifies a short
+// reference on root delete targets the local catalog only (missing -> FileNotFound).
+func TestIntegration_CatalogDelete_RootShortReferenceTargetsLocal(t *testing.T) {
 	t.Parallel()
 	env := isolatedCatalogEnv(t)
 
 	stdout, stderr, exitCode := runScafctlWithEnv(t, env, "catalog", "delete", "resolver-demo@1.0.0")
 
-	// Validation errors are rendered on stdout, so check both streams.
-	assert.Equal(t, exitcode.InvalidInput, exitCode)
-	assert.Contains(t, stdout+stderr, "catalog delete <kind> <name@version>")
+	assert.Equal(t, exitcode.FileNotFound, exitCode)
+	assert.Contains(t, stdout+stderr, "not found in local catalog")
 }
 
 // TestIntegration_CatalogRoot_UnknownKind verifies a mistyped kind on the root
@@ -8647,12 +8646,10 @@ func TestIntegration_CatalogPull_InvalidReference(t *testing.T) {
 		"XDG_CONFIG_HOME": tmpDir,
 	}
 
-	// The root pull command only accepts full remote references; a bare name
-	// is rejected up front and points at the kind subcommands.
-	stdout, stderr, exitCode := runScafctlWithEnv(t, env, "catalog", "pull", "just-a-name")
+	// Malformed reference syntax is rejected up front with InvalidInput.
+	stdout, stderr, exitCode := runScafctlWithEnv(t, env, "catalog", "pull", "@@@invalid-ref")
 	assert.Equal(t, exitcode.InvalidInput, exitCode)
-	assert.Contains(t, stdout+stderr, "full remote references")
-	assert.Contains(t, stdout+stderr, "catalog pull <kind>")
+	assert.Contains(t, stdout+stderr, "invalid reference")
 }
 
 // TestIntegration_CatalogPull_StrictFailsOnIncompleteBundle verifies the
@@ -8698,7 +8695,7 @@ func TestIntegration_CatalogPull_StrictFailsOnIncompleteBundle(t *testing.T) {
 func TestIntegration_CatalogDeleteRemoteHelp(t *testing.T) {
 	t.Parallel()
 	stdout, _, _ := runScafctl(t, "catalog", "delete", "--help")
-	assert.Contains(t, stdout, "Delete a catalog artifact from a remote OCI registry")
+	assert.Contains(t, stdout, "Delete a catalog artifact from the local catalog or from a remote OCI registry")
 	assert.Contains(t, stdout, "ghcr.io/myorg/scafctl/solutions/my-solution")
 	assert.Contains(t, stdout, "--insecure")
 	assert.Contains(t, stdout, "--all")

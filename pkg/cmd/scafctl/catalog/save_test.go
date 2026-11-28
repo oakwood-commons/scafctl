@@ -50,6 +50,10 @@ func TestCommandSave(t *testing.T) {
 	assert.Equal(t, "auto", outFormatFlag.DefValue)
 
 	assert.Nil(t, cmd.Flags().ShorthandLookup("f"), "-f shorthand must not exist on catalog save")
+
+	kindFlag := cmd.Flags().Lookup("kind")
+	require.NotNil(t, kindFlag, "--kind flag must exist on catalog save")
+	assert.Equal(t, "k", kindFlag.Shorthand)
 }
 
 func TestCommandLoad_ForceFlagHasNoShorthand(t *testing.T) {
@@ -330,6 +334,51 @@ func TestCommandSave_OutputModes(t *testing.T) {
 		require.NoError(t, cmd.Execute())
 		assert.True(t, strings.HasPrefix(strings.TrimSpace(outBuf.String()), "sha256:"), "out=%q", outBuf.String())
 	})
+}
+
+func TestCommandSave_KindDisambiguationAndInvalidKind(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", tmpDir)
+
+	cat, err := catalog.NewLocalCatalog(logr.Discard())
+	require.NoError(t, err)
+	v1 := semver.MustParse("1.0.0")
+	_, err = cat.Store(context.Background(), catalog.Reference{Kind: catalog.ArtifactKindProvider, Name: "github", Version: v1}, []byte("prov"), nil, nil, false)
+	require.NoError(t, err)
+	_, err = cat.Store(context.Background(), catalog.Reference{Kind: catalog.ArtifactKindAuthHandler, Name: "github", Version: v1}, []byte("auth"), nil, nil, false)
+	require.NoError(t, err)
+
+	// Invalid --kind fails with InvalidInput.
+	cliParams := settings.NewCliParams()
+	ioStreams, _, _ := terminal.NewTestIOStreams()
+	cmdBadKind := CommandSave(cliParams, ioStreams, "scafctl/catalog")
+	cmdBadKind.SetContext(newCatalogTestCtx(t))
+	cmdBadKind.SetArgs([]string{"github@1.0.0", "-k", "bogus", "--output-file", filepath.Join(tmpDir, "bad.tar")})
+	errBad := cmdBadKind.Execute()
+	require.Error(t, errBad)
+	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(errBad))
+
+	// Dual-kind without --kind fails closed with AmbiguousKindError.
+	ioAmb, _, errBufAmb := terminal.NewTestIOStreams()
+	ctxAmb := writer.WithWriter(context.Background(), writer.New(ioAmb, cliParams))
+	cmdAmb := CommandSave(cliParams, ioAmb, "scafctl/catalog")
+	cmdAmb.SetContext(ctxAmb)
+	cmdAmb.SetArgs([]string{"github@1.0.0", "--output-file", filepath.Join(tmpDir, "amb.tar")})
+	errAmb := cmdAmb.Execute()
+	require.Error(t, errAmb)
+	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(errAmb))
+	assert.Contains(t, errBufAmb.String(), "matches multiple kinds (provider, auth-handler)")
+
+	// Passing -k provider saves the provider artifact cleanly.
+	outPath := filepath.Join(tmpDir, "github-provider.tar")
+	ioOK, outBufOK, _ := terminal.NewTestIOStreams()
+	ctxOK := writer.WithWriter(context.Background(), writer.New(ioOK, cliParams))
+	cmdOK := CommandSave(cliParams, ioOK, "scafctl/catalog")
+	cmdOK.SetContext(ctxOK)
+	cmdOK.SetArgs([]string{"github@1.0.0", "-k", "provider", "--output-file", outPath, "-o", "json"})
+	require.NoError(t, cmdOK.Execute())
+	assert.Contains(t, outBufOK.String(), `"kind": "provider"`)
+	assert.FileExists(t, outPath)
 }
 
 func BenchmarkCommandSave_Construction(b *testing.B) {

@@ -40,7 +40,7 @@
       },
       {
         "title": "Metadata",
-        "fields": ["version", "digest", "createdAt"],
+        "fields": ["version", "origin", "digest", "createdAt"],
         "layout": "table"
       }
     ]
@@ -85,6 +85,10 @@
         "title": "Catalog",
         "maxLength": 25,
         "x-kvx-priority": 8
+      },
+      "origin": {
+        "type": "string",
+        "title": "Origin"
       },
       "version": {
         "type": "string",

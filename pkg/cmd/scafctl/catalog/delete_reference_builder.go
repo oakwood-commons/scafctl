@@ -43,8 +43,8 @@ func (b *deleteReferenceBuilder) parseReference() *deleteReferenceBuilder {
 	}
 
 	var kind catalog.ArtifactKind
-	if b.opts.Kind != "" {
-		kind, _ = catalog.ParseArtifactKind(b.opts.Kind)
+	if kinds, ok := catalog.ExpandKindSelector(b.opts.Kind); ok && len(kinds) == 1 {
+		kind = kinds[0]
 	}
 
 	ref, err := catalog.ParseReference(kind, b.opts.Reference)

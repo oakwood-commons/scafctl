@@ -44,11 +44,11 @@ func deleteFromRemote(ctx context.Context, opts *DeleteOptions, remote remoteDel
 	// Remote existence is not checked in dry-run mode to avoid unnecessary
 	// network requests.
 	if opts.DryRun {
-		w.Infof("Would delete %s@%s from %s (remote existence not verified)", ref.Name, ref.VersionOrDigest(), repoPath)
+		w.Infof("Would delete %s@%s from remote registry %s (remote existence not verified)", ref.Name, ref.VersionOrDigest(), repoPath)
 		return nil
 	}
 
-	w.Infof("Deleting %s@%s from %s...", ref.Name, ref.VersionOrDigest(), repoPath)
+	w.Infof("Deleting %s@%s from remote registry %s...", ref.Name, ref.VersionOrDigest(), repoPath)
 
 	if err := remote.Delete(ctx, ref); err != nil {
 		if catalog.IsNotFound(err) {
@@ -67,6 +67,6 @@ func deleteFromRemote(ctx context.Context, opts *DeleteOptions, remote remoteDel
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 
-	w.Successf("Deleted %s@%s from %s", ref.Name, ref.VersionOrDigest(), repoPath)
+	w.Successf("Deleted %s@%s from remote registry %s", ref.Name, ref.VersionOrDigest(), repoPath)
 	return nil
 }
