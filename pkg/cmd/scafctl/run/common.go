@@ -25,7 +25,6 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
-	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -1602,49 +1601,26 @@ func buildPluginFetcher(ctx context.Context) (*plugin.Fetcher, error) {
 	return prepare.BuildPluginFetcher(ctx)
 }
 
-// errNotOfficialProvider indicates that a provider name is not in the official
-// provider registry (or official provider auto-resolution is unavailable).
-var errNotOfficialProvider = errors.New("not an official provider")
-
-// autoResolveProviderByName checks the official provider registry for a
-// provider name and, if found, auto-fetches it via the plugin fetcher.
-// This enables `run provider <name>` to work for extracted official providers
-// without requiring --plugin-dir or bundle.plugins.
-func autoResolveProviderByName(ctx context.Context, name string, reg *provider.Registry) ([]*plugin.Client, error) {
-	officialReg := official.RegistryFromContext(ctx)
-	if officialReg == nil {
-		return nil, fmt.Errorf("official registry not available: %w", errNotOfficialProvider)
+// autoResolveProviderByName resolves, verifies, and registers a provider plugin
+// (official or third-party, with or without an explicit version pin) via the
+// shared prepare.ResolveProviderPlugin helper.
+func autoResolveProviderByName(
+	ctx context.Context,
+	name, version string,
+	reg *provider.Registry,
+	pluginCfg *plugin.ProviderConfig,
+	clientOpts ...plugin.ClientOption,
+) (*prepare.ResolveProviderResult, error) {
+	var binName string
+	if pluginCfg != nil {
+		binName = pluginCfg.BinaryName
 	}
-
-	p, ok := officialReg.Get(name)
-	if !ok {
-		return nil, fmt.Errorf("provider %q is %w", name, errNotOfficialProvider)
-	}
-
-	lgr := logger.FromContext(ctx)
-	if lgr != nil {
-		lgr.V(0).Info("auto-resolving official provider", "provider", name)
-	}
-
-	fetcher, err := buildPluginFetcher(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("building plugin fetcher: %w", err)
-	}
-
-	dep := p.ToPluginDependency()
-	results, err := fetcher.FetchPlugins(ctx, []solution.PluginDependency{dep}, nil)
-	if err != nil {
-		return nil, fmt.Errorf("fetching provider %q: %w", name, err)
-	}
-
-	pluginCfg := &plugin.ProviderConfig{
-		BinaryName: settings.BinaryNameFromContext(ctx),
-	}
-	clientOpts := plugin.AuthClientOptsFromContext(ctx)
-	clients, err := plugin.RegisterFetchedPlugins(ctx, reg, results, pluginCfg, clientOpts...)
-	if err != nil {
-		return nil, fmt.Errorf("registering provider %q: %w", name, err)
-	}
-
-	return clients, nil
+	return prepare.ResolveProviderPlugin(ctx, prepare.ResolveProviderRequest{
+		Name:         name,
+		Version:      version,
+		BinaryName:   binName,
+		Registry:     reg,
+		PluginConfig: pluginCfg,
+		ClientOpts:   clientOpts,
+	})
 }
