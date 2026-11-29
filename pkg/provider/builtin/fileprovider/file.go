@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -649,19 +650,47 @@ func parseAuto(content []byte, ext string) (any, error) {
 	return nil, fmt.Errorf("content is neither valid JSON nor YAML: %w", lastErr)
 }
 
+// extractWriteContent resolves and validates the content input for write operations.
+// Because the shared content schema accepts both string and object, InputResolver
+// passes string-keyed map values uncoerced; write formats non-nil string-keyed maps
+// with fmt.Sprintf to match string-typed input coercion and rejects other non-string types.
+func extractWriteContent(inputs map[string]any) (string, error) {
+	contentRaw, hasContent := inputs["content"]
+	if !hasContent || contentRaw == nil {
+		return "", fmt.Errorf("content is required for write operation")
+	}
+	var content string
+	switch v := contentRaw.(type) {
+	case string:
+		content = v
+	case map[string]any:
+		if v == nil {
+			return "", fmt.Errorf("content is required for write operation")
+		}
+		content = fmt.Sprintf("%v", v)
+	default:
+		rv := reflect.ValueOf(contentRaw)
+		if rv.Kind() == reflect.Map && rv.Type().Key().Kind() == reflect.String {
+			if rv.IsNil() {
+				return "", fmt.Errorf("content is required for write operation")
+			}
+			content = fmt.Sprintf("%v", contentRaw)
+		} else {
+			return "", fmt.Errorf("content must be a string for write operation, got %T", contentRaw)
+		}
+	}
+	if len(content) > MaxContentBytes {
+		return "", fmt.Errorf("content exceeds maximum size of %d bytes (got %d)", MaxContentBytes, len(content))
+	}
+	return content, nil
+}
+
 func (p *FileProvider) executeWrite(ctx context.Context, absPath string, inputs map[string]any) (*provider.Output, error) {
 	lgr := logger.FromContext(ctx)
 
-	contentRaw, hasContent := inputs["content"]
-	if !hasContent || contentRaw == nil {
-		return nil, fmt.Errorf("content is required for write operation")
-	}
-	content, ok := contentRaw.(string)
-	if !ok {
-		return nil, fmt.Errorf("content must be a string for write operation, got %T", contentRaw)
-	}
-	if len(content) > MaxContentBytes {
-		return nil, fmt.Errorf("content exceeds maximum size of %d bytes (got %d)", MaxContentBytes, len(content))
+	content, err := extractWriteContent(inputs)
+	if err != nil {
+		return nil, err
 	}
 
 	// createDirs defaults to true when not explicitly set.
@@ -1401,16 +1430,9 @@ func (p *FileProvider) executeDryRun(ctx context.Context, operation, absPath str
 		return &provider.Output{Data: data}, nil
 
 	case "write":
-		contentRaw, hasContent := inputs["content"]
-		if !hasContent || contentRaw == nil {
-			return nil, fmt.Errorf("content is required for write operation")
-		}
-		content, ok := contentRaw.(string)
-		if !ok {
-			return nil, fmt.Errorf("content must be a string for write operation, got %T", contentRaw)
-		}
-		if len(content) > MaxContentBytes {
-			return nil, fmt.Errorf("content exceeds maximum size of %d bytes (got %d)", MaxContentBytes, len(content))
+		content, err := extractWriteContent(inputs)
+		if err != nil {
+			return nil, err
 		}
 
 		// Resolve conflict strategy and flags.

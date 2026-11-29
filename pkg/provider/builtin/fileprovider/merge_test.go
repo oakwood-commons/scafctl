@@ -1114,14 +1114,73 @@ func TestFileProvider_Merge_Security_Bounds_Symlinks_And_Contracts(t *testing.T)
 			assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 		}
 
-		// write operation rejects structured map content with clear error
+		// write operation coerces string-keyed map content via fmt.Sprintf through InputResolver and Execute
+		// in both live and dry-run modes, while rejecting nil maps, oversized content, and unsupported types.
+		writeMapTarget := filepath.Join(tmpDir, "w.txt")
+		rslvrCtx := provider.WithResolverContext(context.Background(), map[string]any{
+			"source-file": map[string]any{"a": 1},
+		})
+		inputResolver := provider.NewInputResolver(rslvrCtx, p.Descriptor().Schema, nil)
+		resolvedWriteInputs, err := inputResolver.ResolveInputs(map[string]any{
+			"operation": "write",
+			"path":      writeMapTarget,
+			"content":   map[string]any{"rslvr": "source-file"},
+		})
+		require.NoError(t, err)
+		require.NoError(t, provider.NewSchemaValidator().ValidateInputs(resolvedWriteInputs, p.Descriptor().Schema))
+
+		dryCtx := provider.WithDryRun(context.Background(), true)
+		dryOut, err := p.Execute(dryCtx, resolvedWriteInputs)
+		require.NoError(t, err)
+		dryData, ok := dryOut.Data.(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, true, dryData["_dryRun"])
+		assert.Contains(t, dryData["_message"], "8 bytes")
+
+		_, err = p.Execute(context.Background(), resolvedWriteInputs)
+		require.NoError(t, err)
+		writtenMapBytes, readErr := os.ReadFile(writeMapTarget)
+		require.NoError(t, readErr)
+		assert.Equal(t, "map[a:1]", string(writtenMapBytes))
+
+		typedMapTarget := filepath.Join(tmpDir, "w-typed.txt")
 		_, err = p.Execute(context.Background(), map[string]any{
 			"operation": "write",
-			"path":      filepath.Join(tmpDir, "w.json"),
-			"content":   map[string]any{"a": 1},
+			"path":      typedMapTarget,
+			"content":   map[string]string{"k": "v"},
+		})
+		require.NoError(t, err)
+		writtenTypedBytes, readTypedErr := os.ReadFile(typedMapTarget)
+		require.NoError(t, readTypedErr)
+		assert.Equal(t, "map[k:v]", string(writtenTypedBytes))
+
+		for _, nilMap := range []any{(map[string]any)(nil), (map[string]string)(nil)} {
+			_, err = p.Execute(context.Background(), map[string]any{
+				"operation": "write",
+				"path":      filepath.Join(tmpDir, "nil-map.txt"),
+				"content":   nilMap,
+			})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "content is required for write operation")
+		}
+
+		_, err = p.Execute(context.Background(), map[string]any{
+			"operation": "write",
+			"path":      filepath.Join(tmpDir, "oversized.txt"),
+			"content":   strings.Repeat("x", MaxContentBytes+1),
 		})
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "content must be a string for write operation")
+		assert.Contains(t, err.Error(), "exceeds maximum size")
+
+		for _, ctxCase := range []context.Context{context.Background(), dryCtx} {
+			_, err = p.Execute(ctxCase, map[string]any{
+				"operation": "write",
+				"path":      filepath.Join(tmpDir, "bad.txt"),
+				"content":   []any{"unsupported"},
+			})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "content must be a string for write operation")
+		}
 	})
 
 	t.Run("serializes concurrent merges to the same target file and merges deep trees linearly", func(t *testing.T) {

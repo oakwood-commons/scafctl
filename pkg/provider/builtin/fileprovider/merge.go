@@ -1011,7 +1011,7 @@ func mergeLinesContent(existingBytes []byte, fileExists bool, contentRaw any) ([
 	}
 
 	existingLines := splitMergeLines(string(existingBytes))
-	seen := make(map[string]bool, len(existingLines)+len(incomingLines))
+	seen := make(map[string]bool, len(existingLines))
 	for _, line := range existingLines {
 		seen[line] = true
 	}
@@ -1030,7 +1030,9 @@ func mergeLinesContent(existingBytes []byte, fileExists bool, contentRaw any) ([
 
 	eol := detectLineEnding(existingBytes)
 	var buf bytes.Buffer
-	buf.Grow(len(existingBytes) + len(incomingStr) + 4)
+	if len(existingBytes) <= MaxContentBytes && len(incomingStr) <= MaxContentBytes {
+		buf.Grow(len(existingBytes) + len(incomingStr) + 4)
+	}
 	buf.Write(existingBytes)
 	if len(existingBytes) > 0 && existingBytes[len(existingBytes)-1] != '\n' {
 		buf.WriteString(eol)
