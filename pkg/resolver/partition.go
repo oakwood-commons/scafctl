@@ -119,6 +119,52 @@ func TransitiveDependents(resolvers []*Resolver, lookup DescriptorLookup, calls 
 	return result
 }
 
+// SensitiveTransitiveDependents returns the seed set augmented with every
+// resolver that transitively depends on any seed member or conservatively
+// accesses the "_" resolver namespace as a whole or via a dynamic key in any
+// phase. Unlike TransitiveDependents, this closure is intended only for
+// sensitivity and redaction taint propagation and must not be used for
+// execution ordering or state partitioning.
+func SensitiveTransitiveDependents(resolvers []*Resolver, lookup DescriptorLookup, calls map[string]*spec.Call, seed map[string]bool) map[string]bool {
+	result := make(map[string]bool, len(seed))
+	for name := range seed {
+		result[name] = true
+	}
+	if len(result) == 0 {
+		return result
+	}
+
+	revDeps := make(map[string][]string)
+	for _, r := range resolvers {
+		if r == nil {
+			continue
+		}
+		if ReferencesWholeNamespace(r, calls) {
+			result[r.Name] = true
+			continue
+		}
+		for _, dep := range extractDependenciesWithCalls(r, lookup, calls) {
+			revDeps[dep] = append(revDeps[dep], r.Name)
+		}
+	}
+
+	queue := make([]string, 0, len(result))
+	for name := range result {
+		queue = append(queue, name)
+	}
+	for len(queue) > 0 {
+		current := queue[0]
+		queue = queue[1:]
+		for _, dependent := range revDeps[current] {
+			if !result[dependent] {
+				result[dependent] = true
+				queue = append(queue, dependent)
+			}
+		}
+	}
+	return result
+}
+
 // ProviderDependencyClosure returns the set of resolvers that cannot be resolved
 // before the named provider's prerequisite is satisfied: those that directly use
 // the provider plus all of their transitive dependents. It is the union of

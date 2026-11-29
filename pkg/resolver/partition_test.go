@@ -101,6 +101,36 @@ func TestTransitiveDependents_EmptySeed(t *testing.T) {
 	assert.Empty(t, got)
 }
 
+func TestSensitiveTransitiveDependents(t *testing.T) {
+	resolvers := []*Resolver{
+		{Name: "secret", Sensitive: true, Resolve: &ResolvePhase{With: []ProviderSource{{Provider: "static", Inputs: map[string]*ValueRef{"value": {Literal: "s"}}}}}},
+		{Name: "keyName", Resolve: &ResolvePhase{With: []ProviderSource{{Provider: "static", Inputs: map[string]*ValueRef{"value": {Literal: "secret"}}}}}},
+		{Name: "dynLookup", Resolve: &ResolvePhase{With: []ProviderSource{{Provider: "cel", Inputs: map[string]*ValueRef{"expression": {Literal: "_[_.keyName]"}}}}}},
+		{Name: "downstream", Resolve: &ResolvePhase{With: []ProviderSource{{Provider: "cel", Inputs: map[string]*ValueRef{"expression": {Literal: "_.dynLookup"}}}}}},
+		{
+			Name:    "validatedIndependent",
+			Resolve: &ResolvePhase{With: []ProviderSource{{Provider: "static", Inputs: map[string]*ValueRef{"value": {Literal: "state.json"}}}}},
+			Validate: &ValidatePhase{
+				With: []ProviderValidation{{
+					Provider: "validation",
+					Inputs:   map[string]*ValueRef{"expression": {Literal: "size(_) > 0"}},
+				}},
+			},
+		},
+		{Name: "plain", Resolve: &ResolvePhase{With: []ProviderSource{{Provider: "static", Inputs: map[string]*ValueRef{"value": {Literal: "ok"}}}}}},
+	}
+
+	// Execution-order TransitiveDependents ignores whole-namespace and deferred-validation reads.
+	execClosure := TransitiveDependents(resolvers, nil, nil, map[string]bool{"secret": true})
+	assert.Equal(t, []string{"secret"}, keys(execClosure))
+
+	// SensitiveTransitiveDependents conservatively taints dynamic/whole-namespace readers and their dependents.
+	sensClosure := SensitiveTransitiveDependents(resolvers, nil, nil, map[string]bool{"secret": true})
+	assert.Equal(t, []string{"downstream", "dynLookup", "secret", "validatedIndependent"}, keys(sensClosure))
+
+	assert.Empty(t, SensitiveTransitiveDependents(resolvers, nil, nil, nil))
+}
+
 func TestProviderDependencyClosure(t *testing.T) {
 	// b reads state; c depends on b; d depends on c; e is independent.
 	resolvers := []*Resolver{

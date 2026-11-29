@@ -1,0 +1,28 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: dryrun-nested-grandchild
+  version: 1.0.0
+  description: Grandchild workflow leaf action
+
+spec:
+  resolvers:
+    env:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+              default: "dev"
+
+  workflow:
+    actions:
+      finalizeLeaf:
+        provider: file
+        inputs:
+          operation: write
+          path: "rendered/grandchild-leaf.txt"
+          content:
+            expr: "'leaf:' + _.env"

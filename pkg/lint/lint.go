@@ -2250,16 +2250,31 @@ func discoverTemplateFiles(sol *solution.Solution, solutionDir string) []string 
 	}
 
 	// 1. Scan bundle.include patterns. Every matched file is a candidate
-	// go-template source; the include globs themselves scope what is considered.
+	// go-template source; matches are confined to the solution base directory.
+	cleanedBase, baseErr := filepath.Abs(solutionDir)
+	if baseErr != nil {
+		cleanedBase = filepath.Clean(solutionDir)
+	}
+	basePrefix := cleanedBase
+	if !strings.HasSuffix(basePrefix, string(filepath.Separator)) {
+		basePrefix += string(filepath.Separator)
+	}
 	for _, pattern := range sol.Bundle.Include {
-		absPattern := filepath.Join(solutionDir, pattern)
+		if filepath.IsAbs(pattern) || strings.HasPrefix(pattern, "/") || strings.HasPrefix(pattern, "\\") {
+			continue
+		}
+		absPattern := filepath.Join(cleanedBase, pattern)
 		matches, err := doublestar.FilepathGlob(absPattern)
 		if err != nil {
 			continue
 		}
 		for _, match := range matches {
-			if info, statErr := os.Stat(match); statErr == nil && !info.IsDir() {
-				addFile(match)
+			cleanedMatch := filepath.Clean(match)
+			if !strings.HasPrefix(cleanedMatch, basePrefix) {
+				continue
+			}
+			if info, statErr := os.Stat(cleanedMatch); statErr == nil && !info.IsDir() {
+				addFile(cleanedMatch)
 			}
 		}
 	}

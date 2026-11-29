@@ -922,6 +922,9 @@ func referencesActionsOrAlias(v *spec.ValueRef, aliasNames []string) bool {
 	if _, ok := vars[celexp.VarActions]; ok {
 		return true
 	}
+	if _, ok := vars["__dynamic_root"]; ok {
+		return true
+	}
 	if _, ok := vars[celexp.VarCwd]; ok {
 		return true
 	}

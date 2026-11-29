@@ -928,6 +928,49 @@ func TestLintUnknownResolverRefs(t *testing.T) {
 		assert.Empty(t, filterFindingsByRule(result, "unknown-resolver-reference"))
 	})
 
+	t.Run("dynamic index on ._ and $._ is not flagged as unknown resolver", func(t *testing.T) {
+		sol := &solution.Solution{
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"env": {
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "static",
+								Inputs:   map[string]*spec.ValueRef{"value": {Literal: "prod"}},
+							}},
+						},
+					},
+					"dynDotUnderscore": {
+						DependsOn: []string{"env"},
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "static",
+								Inputs: map[string]*spec.ValueRef{
+									"value": {Tmpl: tmplPtr(`{{$k := "env"}}{{ index ._ $k }}`)},
+								},
+							}},
+						},
+					},
+					"dynDollarUnderscore": {
+						DependsOn: []string{"env"},
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "static",
+								Inputs: map[string]*spec.ValueRef{
+									"value": {Tmpl: tmplPtr(`{{$k := "env"}}{{ index $._ $k }} {{ index ($._) $k }}`)},
+								},
+							}},
+						},
+					},
+				},
+			},
+		}
+
+		result := Solution(sol, "test.yaml", newReg())
+		assert.Empty(t, filterFindingsByRule(result, "unknown-resolver-reference"))
+		assert.Empty(t, filterFindingsByRule(result, "tmpl-underscore-prefix"))
+	})
+
 	t.Run("explicit template resolver accessor is flagged", func(t *testing.T) {
 		// {{ ._.name }} IS unambiguous, so a typo there is reported.
 		sol := &solution.Solution{

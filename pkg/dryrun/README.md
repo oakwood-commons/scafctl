@@ -1,15 +1,16 @@
-# dryrun — Structured WhatIf Report Generation
+# dryrun -- Structured WhatIf Report Generation
 
 Package `dryrun` generates structured WhatIf reports for scafctl solutions, showing what a solution execution would do without performing any side effects.
 
 ## Features
 
-- **WhatIf messages** — Each action includes a provider-generated description of what it would do with real resolved inputs (e.g., `Would execute command "./deploy.sh" via bash in /app`)
-- **Real resolver data** — Resolvers execute normally (they're side-effect-free), providing real data for accurate WhatIf messages
-- **Action plan** — Builds an execution-order action plan with phase assignments, WhatIf descriptions, deferred inputs, and dependencies
-- **Verbose mode** — Optionally includes MaterializedInputs for detailed inspection
-- **Warnings** — Collects issues like graph build failures
-- **JSON/YAML-friendly** — All types carry `json` and `yaml` struct tags for serialization
+- **WhatIf messages** -- Each action includes a provider-generated description of what it would do with real resolved inputs (e.g., `Would execute command "./deploy.sh" via bash in /app`)
+- **Nested composite plans** -- Providers implementing `NestedPlanProvider` (such as the `solution` provider) recursively resolve child resolvers and attach nested `Children` WhatIf plans without executing child action providers
+- **Real resolver data** -- Resolvers execute normally (they're side-effect-free), providing real data for accurate WhatIf messages
+- **Action plan** -- Builds an execution-order action plan with phase assignments, WhatIf descriptions, deferred inputs, and dependencies
+- **Verbose mode** -- Optionally includes MaterializedInputs for detailed inspection
+- **Warnings** -- Collects issues like graph build failures or degraded sub-solution plans
+- **JSON/YAML-friendly** -- All types carry `json` and `yaml` struct tags for serialization
 
 ## API
 
@@ -37,16 +38,30 @@ type WhatIfAction struct {
     Phase              int
     Section            string            // "actions" or "finally"
     Dependencies       []string
+    CrossSectionRefs   []string
     When               string
     MaterializedInputs map[string]any    // Only when Verbose is true
     DeferredInputs     map[string]string
+    FingerprintStatus  string
+    FingerprintReason  string
+    Children           []WhatIfAction    // Nested action plan for composite actions
+}
+
+// NestedPlanProvider expands composite actions recursively during dry-run.
+type NestedPlanProvider interface {
+    GenerateNestedPlan(ctx context.Context, inputs map[string]any, opts Options) ([]WhatIfAction, error)
 }
 
 // Options controls the dry-run generation.
 type Options struct {
-    Registry     *provider.Registry
-    ResolverData map[string]any
-    Verbose      bool
+    Registry           ProviderGetter
+    ResolverData       map[string]any
+    Verbose            bool
+    StateData          *state.Data
+    Cwd                string
+    Workflow           *action.Workflow
+    ResolverContext    *resolver.Context
+    SensitiveResolvers map[string]bool
 }
 ```
 
