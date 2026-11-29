@@ -60,7 +60,7 @@ func TestCommandList_NoTokens(t *testing.T) {
 	cliParams := settings.NewCliParams()
 	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
 
-	cmd := CommandList(cliParams, ioStreams, "scafctl/auth")
+	cmd := CommandTokenList(cliParams, ioStreams, "scafctl/auth/token")
 	cmd.SetContext(ctx)
 	cmd.SetArgs([]string{})
 
@@ -100,7 +100,7 @@ func TestCommandList_WithTokens(t *testing.T) {
 	cliParams := settings.NewCliParams()
 	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
 
-	cmd := CommandList(cliParams, ioStreams, "scafctl/auth")
+	cmd := CommandTokenList(cliParams, ioStreams, "scafctl/auth/token")
 	cmd.SetContext(ctx)
 	cmd.SetArgs([]string{"-o", "json"})
 
@@ -132,7 +132,7 @@ func TestCommandList_FilterByHandler(t *testing.T) {
 	cliParams := settings.NewCliParams()
 	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
 
-	cmd := CommandList(cliParams, ioStreams, "scafctl/auth")
+	cmd := CommandTokenList(cliParams, ioStreams, "scafctl/auth/token")
 	cmd.SetContext(ctx)
 	cmd.SetArgs([]string{"entra"})
 
@@ -147,7 +147,7 @@ func TestCommandList_NoHandlers(t *testing.T) {
 	cliParams := settings.NewCliParams()
 	ioStreams := terminal.NewIOStreams(nil, nil, nil, false)
 
-	cmd := CommandList(cliParams, ioStreams, "scafctl/auth")
+	cmd := CommandTokenList(cliParams, ioStreams, "scafctl/auth/token")
 	cmd.SetContext(ctx)
 	cmd.SetArgs([]string{})
 
@@ -165,7 +165,7 @@ func TestCommandList_TooManyArgs(t *testing.T) {
 	cliParams := settings.NewCliParams()
 	ioStreams := terminal.NewIOStreams(nil, nil, nil, false)
 
-	cmd := CommandList(cliParams, ioStreams, "scafctl/auth")
+	cmd := CommandTokenList(cliParams, ioStreams, "scafctl/auth/token")
 	cmd.SetContext(ctx)
 	cmd.SetArgs([]string{"entra", "github"})
 
@@ -194,7 +194,7 @@ func TestCommandList_JSONOutput(t *testing.T) {
 	cliParams := settings.NewCliParams()
 	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
 
-	cmd := CommandList(cliParams, ioStreams, "scafctl/auth")
+	cmd := CommandTokenList(cliParams, ioStreams, "scafctl/auth/token")
 	cmd.SetContext(ctx)
 	cmd.SetArgs([]string{"-o", "json"})
 
@@ -230,7 +230,7 @@ func TestCommandList_ExpiredToken(t *testing.T) {
 	cliParams := settings.NewCliParams()
 	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
 
-	cmd := CommandList(cliParams, ioStreams, "scafctl/auth")
+	cmd := CommandTokenList(cliParams, ioStreams, "scafctl/auth/token")
 	cmd.SetContext(ctx)
 	cmd.SetArgs([]string{})
 
@@ -273,7 +273,7 @@ func TestCommandList_NoEagerHandlers_ShowsOfficialHint(t *testing.T) {
 	cliParams := settings.NewCliParams()
 	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
 
-	cmd := CommandList(cliParams, ioStreams, "scafctl/auth")
+	cmd := CommandTokenList(cliParams, ioStreams, "scafctl/auth/token")
 	cmd.SetContext(ctx)
 	cmd.SetArgs([]string{})
 
@@ -296,7 +296,7 @@ func TestCommandList_NoOfficialRegistry_StillErrors(t *testing.T) {
 	cliParams := settings.NewCliParams()
 	ioStreams := terminal.NewIOStreams(nil, nil, nil, false)
 
-	cmd := CommandList(cliParams, ioStreams, "scafctl/auth")
+	cmd := CommandTokenList(cliParams, ioStreams, "scafctl/auth/token")
 	cmd.SetContext(ctx)
 	cmd.SetArgs([]string{})
 
@@ -332,7 +332,7 @@ func TestCommandList_WithTokens_ShowsRemainingHint(t *testing.T) {
 	cliParams := settings.NewCliParams()
 	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
 
-	cmd := CommandList(cliParams, ioStreams, "scafctl/auth")
+	cmd := CommandTokenList(cliParams, ioStreams, "scafctl/auth/token")
 	cmd.SetContext(ctx)
 	cmd.SetArgs([]string{})
 
@@ -352,7 +352,7 @@ func TestCommandList_ValidArgsFunction(t *testing.T) {
 	cliParams := settings.NewCliParams()
 	ioStreams := terminal.NewIOStreams(nil, nil, nil, false)
 
-	cmd := CommandList(cliParams, ioStreams, "scafctl/auth")
+	cmd := CommandTokenList(cliParams, ioStreams, "scafctl/auth/token")
 	cmd.SetContext(ctx)
 
 	completions, directive := cmd.ValidArgsFunction(cmd, []string{}, "")
@@ -381,7 +381,7 @@ func TestCommandList_WarningsGoToStderr(t *testing.T) {
 	ctx = auth.WithRegistry(ctx, reg)
 
 	cliParams := settings.NewCliParams()
-	cmd := CommandList(cliParams, ioStreams, "scafctl/auth")
+	cmd := CommandTokenList(cliParams, ioStreams, "scafctl/auth/token")
 	cmd.SetContext(ctx)
 	cmd.SetArgs([]string{"-o", "json"})
 
@@ -417,7 +417,7 @@ func (m *minimalHandler) InjectAuth(_ context.Context, _ *http.Request, _ auth.T
 }
 
 func TestCommandList_MultiHandler_ColumnarTable(t *testing.T) {
-	// When multiple handlers are registered, 'auth list -o text' must render
+	// When multiple handlers are registered, 'auth token list -o text' must render
 	// as a multi-column table (not a key/value array) even when handlers
 	// produce heterogeneous key sets.
 	var stdout bytes.Buffer
@@ -460,7 +460,7 @@ func TestCommandList_MultiHandler_ColumnarTable(t *testing.T) {
 	ctx = auth.WithRegistry(ctx, reg)
 
 	cliParams := settings.NewCliParams()
-	cmd := CommandList(cliParams, ioStreams, "scafctl/auth")
+	cmd := CommandTokenList(cliParams, ioStreams, "scafctl/auth/token")
 	cmd.SetContext(ctx)
 	cmd.SetArgs([]string{"-o", "text"})
 
@@ -489,4 +489,182 @@ func TestAuthListDisplaySchema_ParsesWithDisplay(t *testing.T) {
 	require.NoError(t, err, "auth_list_schema.json must parse without error")
 	assert.NotNil(t, hints, "should produce column hints")
 	assert.NotNil(t, ds, "should produce display schema")
+}
+
+func TestCommandTokenPurge_HumanAndJSON(t *testing.T) {
+	t.Run("human output across multiple handlers", func(t *testing.T) {
+		ctx, buf := newTestContext(t)
+		mockEntra := auth.NewMockHandler("entra")
+		mockEntra.PurgeExpiredResult = 2
+		mockGitHub := auth.NewMockHandler("github")
+		mockGitHub.PurgeExpiredResult = 0
+
+		reg := auth.NewRegistry()
+		require.NoError(t, reg.Register(mockEntra))
+		require.NoError(t, reg.Register(mockGitHub))
+		ctx = auth.WithRegistry(ctx, reg)
+
+		cliParams := settings.NewCliParams()
+		ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
+
+		cmd := CommandTokenPurge(cliParams, ioStreams, "scafctl/auth/token")
+		cmd.SetContext(ctx)
+		cmd.SetArgs([]string{})
+
+		require.NoError(t, cmd.Execute())
+		out := buf.String()
+		assert.Contains(t, out, "Purged 2 expired access token(s) from entra.")
+		assert.Contains(t, out, "No expired access tokens found in github.")
+		assert.Contains(t, out, "Total: purged 2 expired access token(s).")
+	})
+
+	t.Run("json output for single handler with profile", func(t *testing.T) {
+		ctx, buf := newTestContext(t)
+		mockEntra := auth.NewMockHandler("entra")
+		mockEntra.PurgeExpiredResult = 3
+
+		reg := auth.NewRegistry()
+		require.NoError(t, reg.Register(mockEntra))
+		ctx = auth.WithRegistry(ctx, reg)
+
+		cliParams := settings.NewCliParams()
+		ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
+
+		cmd := CommandTokenPurge(cliParams, ioStreams, "scafctl/auth/token")
+		cmd.SetContext(ctx)
+		cmd.SetArgs([]string{"entra", "--profile", "work", "-o", "json"})
+
+		require.NoError(t, cmd.Execute())
+		assert.Equal(t, "work", mockEntra.LastContextProfile)
+
+		var parsed struct {
+			Handlers    []map[string]any `json:"handlers"`
+			TotalPurged int              `json:"totalPurged"`
+		}
+		require.NoError(t, json.Unmarshal(buf.Bytes(), &parsed))
+		assert.Equal(t, 3, parsed.TotalPurged)
+		require.Len(t, parsed.Handlers, 1)
+		assert.Equal(t, "entra", parsed.Handlers[0]["handler"])
+	})
+
+	t.Run("cold start json output with zero active handlers emits purge object schema", func(t *testing.T) {
+		ctx, buf := newTestContext(t)
+		ctx = authofficial.WithRegistry(ctx, authofficial.NewRegistry())
+		ctx = auth.WithRegistry(ctx, auth.NewRegistry())
+
+		cliParams := &settings.Run{BinaryName: "mycli", NoColor: true}
+		ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
+
+		cmd := CommandTokenPurge(cliParams, ioStreams, "mycli/auth/token")
+		cmd.SetContext(ctx)
+		cmd.SetArgs([]string{"-o", "json"})
+
+		require.NoError(t, cmd.Execute())
+		var parsed struct {
+			Handlers    []map[string]any `json:"handlers"`
+			TotalPurged int              `json:"totalPurged"`
+		}
+		require.NoError(t, json.Unmarshal(buf.Bytes(), &parsed))
+		assert.Equal(t, 0, parsed.TotalPurged)
+		assert.Empty(t, parsed.Handlers)
+	})
+
+	t.Run("embedder binary name propagates to getTokenCommand and token get missing-arg hint", func(t *testing.T) {
+		ctx, buf := newTestContext(t)
+		mock := auth.NewMockHandler("github")
+		mock.ListCachedTokensResult = []*auth.CachedTokenInfo{
+			{
+				Handler:   "github",
+				TokenKind: "access",
+				ExpiresAt: time.Now().Add(time.Hour),
+			},
+		}
+		reg := auth.NewRegistry()
+		require.NoError(t, reg.Register(mock))
+		ctx = auth.WithRegistry(ctx, reg)
+
+		cliParams := &settings.Run{BinaryName: "mycli", NoColor: true}
+		ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
+		listCmd := CommandTokenList(cliParams, ioStreams, "mycli/auth/token")
+		listCmd.SetContext(ctx)
+		listCmd.SetArgs([]string{"-o", "json"})
+		require.NoError(t, listCmd.Execute())
+		assert.Contains(t, buf.String(), "mycli auth token github --raw")
+
+		getCmd := commandTokenGet(cliParams, ioStreams)
+		getCmd.SetContext(ctx)
+		getCmd.SetArgs([]string{})
+		err := getCmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "mycli auth token get gcp")
+	})
+}
+
+func TestCommandAuth_TokenSubcommandRouting(t *testing.T) {
+	ctx, buf := newTestContext(t)
+	mock := auth.NewMockHandler("github")
+	mock.ListCachedTokensResult = []*auth.CachedTokenInfo{
+		{
+			Handler:   "github",
+			TokenKind: "access",
+			ExpiresAt: time.Now().Add(time.Hour),
+		},
+	}
+	mock.PurgeExpiredResult = 1
+	mock.SetToken(&auth.Token{
+		AccessToken: "gho_direct_token_value",
+		TokenType:   "Bearer",
+		ExpiresAt:   time.Now().Add(time.Hour),
+	})
+
+	reg := auth.NewRegistry()
+	require.NoError(t, reg.Register(mock))
+	ctx = auth.WithRegistry(ctx, reg)
+
+	for _, argv := range [][]string{
+		{"token", "list", "-o", "json"},
+		{"token", "ls", "-o", "json"},
+		{"tokens", "list", "-o", "json"},
+	} {
+		buf.Reset()
+		cliParams := settings.NewCliParams()
+		ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
+		cmd := CommandAuth(cliParams, ioStreams, "scafctl")
+		cmd.SetContext(ctx)
+		cmd.SetArgs(argv)
+		require.NoError(t, cmd.Execute(), "args=%v", argv)
+		assert.Contains(t, buf.String(), `"github"`)
+	}
+
+	// Verify 'auth token purge' and 'auth tokens purge'
+	for _, argv := range [][]string{
+		{"token", "purge", "-o", "json"},
+		{"tokens", "purge", "-o", "json"},
+	} {
+		buf.Reset()
+		cliParams := settings.NewCliParams()
+		ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
+		cmd := CommandAuth(cliParams, ioStreams, "scafctl")
+		cmd.SetContext(ctx)
+		cmd.SetArgs(argv)
+		require.NoError(t, cmd.Execute(), "args=%v", argv)
+		assert.Contains(t, buf.String(), `"totalPurged": 1`)
+	}
+
+	// Verify 'auth token <handler>', 'auth tokens <handler>', and 'auth token get <handler>'
+	for _, argv := range [][]string{
+		{"token", "github"},
+		{"tokens", "github"},
+		{"token", "get", "github"},
+		{"tokens", "get", "github"},
+	} {
+		buf.Reset()
+		cliParams := settings.NewCliParams()
+		ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
+		cmd := CommandAuth(cliParams, ioStreams, "scafctl")
+		cmd.SetContext(ctx)
+		cmd.SetArgs(argv)
+		require.NoError(t, cmd.Execute(), "args=%v", argv)
+		assert.Equal(t, "gho_direct_token_value\n", buf.String(), "args=%v", argv)
+	}
 }

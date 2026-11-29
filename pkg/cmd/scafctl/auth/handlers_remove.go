@@ -12,6 +12,7 @@ import (
 
 	"github.com/MakeNowJust/heredoc/v2"
 	authpkg "github.com/oakwood-commons/scafctl/pkg/auth"
+	"github.com/oakwood-commons/scafctl/pkg/auth/handlerinfo"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
@@ -84,7 +85,7 @@ func removeAuthHandler(ctx context.Context, name string, cliParams *settings.Run
 	if _, err := os.Stat(handlerDir); os.IsNotExist(err) {
 		if authReg := authpkg.RegistryFromContext(ctx); authReg != nil {
 			if registered, ok := authReg.GetRegistered(name); ok && registered != nil {
-				if installedHandlerSource(ctx, registered) == "built-in" {
+				if handlerinfo.ClassifyHandlerSource(registered) == handlerinfo.SourceBuiltIn {
 					return fmt.Errorf("auth handler %q is a built-in handler (not a cached plugin)", name)
 				}
 			}
@@ -98,10 +99,12 @@ func removeAuthHandler(ctx context.Context, name string, cliParams *settings.Run
 		return fmt.Errorf("auth handler %q is not installed (no cached binaries found)", name)
 	}
 
-	// Remove the entire handler directory (all versions, all platforms).
+	// Remove the entire handler directory (all versions, all platforms) and
+	// invalidate any cached static handler metadata.
 	if err := os.RemoveAll(handlerDir); err != nil {
 		return fmt.Errorf("removing cached auth handler %q: %w", name, err)
 	}
+	plugin.NewAuthHandlerInfoCacheFor(resolveBinaryName(cliParams), 0).Invalidate(name)
 
 	w := writer.FromContext(ctx)
 	if w != nil {

@@ -139,23 +139,23 @@ prefix (`work / prod`); the built-in profile is omitted. See
 
 ```bash
 # List all cached tokens across all handlers
-scafctl auth list
+scafctl auth token list
 
 # Only expired tokens
-scafctl auth list --expired-only
+scafctl auth token list --expired-only
 
 # Valid tokens only, sorted soonest-expiring first
-scafctl auth list --valid-only --sort expires-at
+scafctl auth token list --valid-only --sort expires-at
 
 # Sort by handler name
-scafctl auth list --sort handler
+scafctl auth token list --sort handler
 
 # JSON output for scripting
-scafctl auth list -o json
+scafctl auth token list -o json
 
 # Remove expired access tokens from the cache (keeps valid tokens and the refresh token)
-scafctl auth list --purge-expired
-scafctl auth list entra --purge-expired
+scafctl auth token purge
+scafctl auth token purge entra
 ```
 
 The `getTokenCommand` column shows the exact `scafctl auth token` command to
@@ -248,8 +248,10 @@ scafctl kube login prod --handler oidc --current
 
 See [kube-login.md](kube-login.md) for the full login/logout workflow.
 
-> Note: `auth token` prints the **raw token by default**; `--raw` remains an
-> explicit alias. Use `-o json`/`-o yaml` for the structured metadata object.
+> Note: `auth token <handler>` (alias `auth tokens <handler>`, or explicit
+> `auth token get <handler>`) prints the **raw token by default**; `--raw`
+> remains an explicit alias. Use `-o json`/`-o yaml` for the structured metadata
+> object.
 
 ---
 
@@ -330,12 +332,13 @@ Official auth handler plugins are downloaded automatically on first use.
 You can also manage them explicitly:
 
 ```bash
-# List registered handlers with flows and capabilities
+# List registered and available handlers with flows and capabilities
+scafctl get auth-handlers
 scafctl auth handlers
-scafctl auth handlers -o json
+scafctl get auth-handlers -o json
 
 # Show details for a single handler
-scafctl auth handlers github
+scafctl get auth-handler github
 scafctl auth handlers github -o yaml
 
 # Pre-install a handler (useful for air-gapped environments)

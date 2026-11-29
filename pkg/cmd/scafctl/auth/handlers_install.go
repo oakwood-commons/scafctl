@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
-	authpkg "github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/auth/handlerdep"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
@@ -20,6 +19,10 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
+
+// probeInstalledAuthHandlerInfo probes static handler metadata directly from a
+// fetched plugin binary. Package-level variable for deterministic unit testing.
+var probeInstalledAuthHandlerInfo = plugin.ProbeAuthHandlerInfo
 
 // commandHandlersInstall creates the 'auth handlers install' command.
 func commandHandlersInstall(cliParams *settings.Run, ioStreams *terminal.IOStreams) *cobra.Command {
@@ -83,9 +86,10 @@ func commandHandlersInstall(cliParams *settings.Run, ioStreams *terminal.IOStrea
 				return fmt.Errorf("cannot install auth handler %q: %w", name, err)
 			}
 
+			binName := resolveBinaryName(cliParams)
 			// Check if already cached on disk (skip with --force).
 			cacheKey := plugin.PluginCacheKey(name, solution.PluginKindAuthHandler)
-			cache := plugin.NewCache(settings.PluginCacheDirFor(cliParams.BinaryName))
+			cache := plugin.NewCache(settings.PluginCacheDirFor(binName))
 			if !force {
 				if _, _, found := cache.GetLatestCached(cacheKey, plugin.CurrentPlatform()); found {
 					w := writer.FromContext(ctx)
@@ -106,7 +110,8 @@ func commandHandlersInstall(cliParams *settings.Run, ioStreams *terminal.IOStrea
 			}
 
 			fetcher, err := solprepare.BuildPluginFetcherWithConfig(ctx, solprepare.PluginFetcherOverrides{
-				NoCache: force,
+				NoCache:    force,
+				BinaryName: binName,
 			})
 			if err != nil {
 				return fmt.Errorf("building plugin fetcher: %w", err)
@@ -116,27 +121,34 @@ func commandHandlersInstall(cliParams *settings.Run, ioStreams *terminal.IOStrea
 			if err != nil {
 				return fmt.Errorf("downloading auth handler %q: %w", name, err)
 			}
+			defer func() {
+				for i := range results {
+					if results[i].Release != nil {
+						results[i].Release()
+					}
+				}
+			}()
 
 			if len(results) == 0 {
 				return fmt.Errorf("no results returned for auth handler %q", name)
 			}
 
-			result := results[0]
+			result, err := fetcher.VerifyCachedResult(ctx, results[0])
+			if err != nil {
+				return fmt.Errorf("verifying cached auth handler %q: %w", name, err)
+			}
 
-			// Register the handler so we can report its capabilities.
-			authReg := authpkg.RegistryFromContext(ctx)
-			if authReg != nil {
-				clients, regErr := plugin.RegisterFetchedAuthHandlerPlugins(ctx, authReg, results, nil, authInstallClientOpts(cliParams)...)
-				// Kill plugin processes — we only needed to inspect capabilities.
-				for _, c := range clients {
-					c.Kill()
+			// Probe static metadata directly from the fetched binary so the schema
+			// cache always describes result.Path even when an older wrapper is
+			// already registered in the runtime auth registry during --force upgrades.
+			fp, hasFP := plugin.StatBinaryFingerprint(result.Path)
+			info, probeErr := probeInstalledAuthHandlerInfo(ctx, result.Path, name, authInstallClientOpts(cliParams)...)
+			if probeErr != nil {
+				if w != nil {
+					w.Warningf("Handler cached but could not load for inspection: %v", probeErr)
 				}
-				if regErr != nil {
-					// Non-fatal: the handler is cached, just can't inspect capabilities now.
-					if w != nil {
-						w.Warningf("Handler cached but could not load for inspection: %v", regErr)
-					}
-				}
+			} else if info != nil && hasFP {
+				_ = plugin.NewAuthHandlerInfoCacheFor(binName, 0).PutForFingerprint(name, fp, *info)
 			}
 
 			if w != nil {

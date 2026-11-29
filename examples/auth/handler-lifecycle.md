@@ -11,22 +11,26 @@ same way -- by name -- with no official-allowlist gate. See
 ## Listing Handlers
 
 ~~~bash
-# Show all registered handlers with status, flows, and source
+# Show all registered and available handlers with status, flows, and source
+scafctl get auth-handlers
 scafctl auth handlers
 
 # Machine-readable output
-scafctl auth handlers -o json
+scafctl get auth-handlers -o json
 scafctl auth handlers -o yaml
+
+# Include uninstalled auth-handler artifacts from configured catalogs
+scafctl get auth-handlers --catalog
 ~~~
 
 Example table output:
 
 ~~~text
-NAME     DISPLAY NAME   STATUS      SOURCE         FLOWS                 LOGGED IN
-entra    Microsoft      installed   plugin         interactive,device    true
-github   GitHub         installed   plugin         interactive,device    true
-gcp      Google Cloud   available   catalog        interactive           false
-gitlab   GitLab         installed   custom-oauth2  interactive           true
+NAME     DISPLAY NAME   STATUS      SOURCE         VERSION   FLOWS
+entra    Microsoft      installed   plugin         0.4.1     interactive, device_code
+github   GitHub         installed   plugin         0.4.0     interactive, device_code
+gcp      Google Cloud   available   catalog                  
+gitlab   GitLab         installed   custom-oauth2            interactive
 ~~~
 
 > Note: `scafctl auth handlers` inspects all handlers and manages cached plugin
@@ -42,10 +46,11 @@ login state, supported flows, and capabilities):
 
 ~~~bash
 # Show details for one handler
+scafctl get auth-handler github
 scafctl auth handlers github
 
 # Machine-readable output
-scafctl auth handlers github -o json
+scafctl get auth-handler github -o json
 scafctl auth handlers github -o yaml
 ~~~
 
@@ -123,9 +128,8 @@ Auth handlers use lazy loading -- plugin subprocesses are started only when an
 operation requires I/O (login, token refresh, listing cached tokens). This
 means:
 
-- `scafctl auth handlers` lists registered handler names without network I/O
-- `scafctl auth list` queries all eagerly-registered handlers (initializing
-  them as needed) but does not trigger auto-download of unconfigured handlers
+- `scafctl get auth-handlers` and `scafctl auth handlers` list registered and available handler names without network I/O (serving static plugin metadata from the local cache)
+- `scafctl auth token list` queries active handlers (initializing them as needed) without triggering auto-download of uncached handlers
 - `scafctl auth login <handler>` triggers auto-download if not cached
 
 The optimization avoids surprise network I/O and plugin downloads unless the

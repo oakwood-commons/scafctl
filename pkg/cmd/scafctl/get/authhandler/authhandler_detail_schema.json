@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Auth Handler Detail",
-  "description": "Schema for a single scafctl authentication handler with display extensions",
+  "description": "Schema for a single authentication handler with display extensions",
   "type": "object",
 
   "x-kvx-icon": "🔐",
@@ -12,12 +12,7 @@
     "sections": [
       {
         "title": "",
-        "fields": ["name", "status"],
-        "layout": "inline"
-      },
-      {
-        "title": "Source",
-        "fields": ["source"],
+        "fields": ["name", "status", "source", "version"],
         "layout": "inline"
       },
       {
@@ -62,7 +57,12 @@
     "source": {
       "type": "string",
       "title": "Source",
-      "description": "Where the handler comes from (built-in, custom-oauth2, plugin, catalog)"
+      "description": "Handler origin (built-in, custom-oauth2, plugin, config, catalog)"
+    },
+    "version": {
+      "type": "string",
+      "title": "Version",
+      "description": "Cached or catalog version when known"
     },
     "loggedIn": {
       "type": "boolean",

@@ -67,10 +67,10 @@ You can always discover registered handlers and their capabilities at runtime:
 
 ```shell
 # List all handlers with flows and capabilities
-scafctl auth list
+scafctl get auth-handlers
 
 # Output as JSON for scripting
-scafctl auth list -o json
+scafctl get auth-handlers -o json
 ```
 
 ---
@@ -698,7 +698,7 @@ When WIF is active, the stored user refresh token (if any) is bypassed but **not
 
 - WIF is entirely env-var driven -- no reads or writes to `scafctl.auth.entra.refresh_token`
 - A prior interactive or device-code session silently coexists in the secret store while WIF is active
-- `scafctl auth list` will display both the WIF-sourced access tokens and any stored refresh token
+- `scafctl auth token list` will display both the WIF-sourced access tokens and any stored refresh token
 
 **Fallback behavior**: removing WIF env vars causes the handler to automatically fall through to the next available flow. If you have a stored refresh token, it resumes being used with no reconfiguration needed.
 
@@ -1477,40 +1477,40 @@ scafctl auth status -o json | jq '.[].cachedTokens'
 
 ## Listing and Sorting Cached Tokens
 
-The `auth list` command shows metadata for all cached tokens (refresh tokens and access tokens) without revealing the actual token values:
+The `auth token list` command (aliases `auth token ls` and `auth tokens list`) shows metadata for all cached tokens (refresh tokens and access tokens) without revealing the actual token values. To mint or print an access token value directly, use `scafctl auth token <handler>` (or explicit `scafctl auth token get <handler>`):
 
 ```shell
 # Show all cached tokens for all handlers
-scafctl auth list
+scafctl auth token list
 
 # Show cached tokens for a single handler
-scafctl auth list entra
-scafctl auth list github
-scafctl auth list gcp
+scafctl auth token list entra
+scafctl auth token list github
+scafctl auth token list gcp
 
 # Show only expired tokens
-scafctl auth list --expired-only
+scafctl auth token list --expired-only
 
 # Show only valid tokens
-scafctl auth list --valid-only
+scafctl auth token list --valid-only
 
 # Sort by expiry (soonest expiring first -- useful for spotting tokens about to expire)
-scafctl auth list --sort expires-at
+scafctl auth token list --sort expires-at
 
 # Sort by handler name
-scafctl auth list --sort handler
+scafctl auth token list --sort handler
 
 # Sort by scope
-scafctl auth list --sort scope
+scafctl auth token list --sort scope
 
 # Output as JSON for scripting
-scafctl auth list -o json
+scafctl auth token list -o json
 
 # Remove all expired access tokens from the cache (refresh tokens and valid tokens are preserved)
-scafctl auth list --purge-expired
+scafctl auth token purge
 
 # Purge expired tokens for a specific handler
-scafctl auth list entra --purge-expired
+scafctl auth token purge entra
 ```
 
 **Sort fields:**
@@ -1527,17 +1527,17 @@ The `getTokenCommand` column in the output shows the exact `scafctl auth token` 
 
 ### Purging Expired Tokens (--purge-expired)
 
-Over time the token cache can accumulate expired access tokens. Use `--purge-expired` to clean them up. Refresh tokens and still-valid access tokens are **not** affected:
+Over time the token cache can accumulate expired access tokens. Use `scafctl auth token purge` (or `scafctl auth token list --purge-expired`) to clean them up. Refresh tokens and still-valid access tokens are **not** affected:
 
 ```shell
 # Remove expired cache entries across all handlers
-scafctl auth list --purge-expired
+scafctl auth token purge
 # Output:
 # ✓ Purged 2 expired access token(s) from entra.
 # ✓ Purged 0 expired access token(s) from github.
 
 # Purge only for a specific handler
-scafctl auth list gcp --purge-expired
+scafctl auth token purge gcp
 ```
 
 > `--purge-expired` cannot be combined with `--expired-only` or `--valid-only` (it exits early without listing).
@@ -2935,9 +2935,13 @@ login github`). You can also manage them explicitly.
 ### Listing Available Handlers
 
 ```shell
-# Show all registered handlers with flows and capabilities
+# Show all registered and available handlers with flows and capabilities
+scafctl get auth-handlers
 scafctl auth handlers
-scafctl auth handlers -o json
+scafctl get auth-handlers -o json
+
+# Also include uninstalled auth-handler artifacts from configured catalogs
+scafctl get auth-handlers --catalog
 ```
 
 ### Pre-installing a Handler
@@ -2974,9 +2978,8 @@ Auth handlers are loaded lazily -- plugin subprocesses are started only when an
 operation requires I/O (login, token refresh, listing cached tokens). This
 means:
 
-- `scafctl auth handlers` lists registered handler names without network I/O
-- `scafctl auth list` queries all eagerly-registered handlers (initializing
-  them as needed) but does not trigger auto-download of unconfigured handlers
+- `scafctl get auth-handlers` and `scafctl auth handlers` list registered and available handler names without network I/O (serving cached plugin metadata from disk)
+- `scafctl auth token list` queries active handlers (initializing them as needed) without triggering auto-download of uncached handlers
 - Running `scafctl auth login <handler>` triggers auto-download if the handler
   is not yet cached locally
 

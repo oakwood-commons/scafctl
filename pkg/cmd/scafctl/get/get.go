@@ -8,6 +8,7 @@ import (
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/get/authhandler"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/get/cel"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/get/celfunction"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/get/commands"
@@ -31,8 +32,9 @@ func CommandGet(cliParams *settings.Run, ioStreams *terminal.IOStreams, path str
 			List resources of a kind, or inspect a single instance in detail.
 
 			With no target, 'get' lists available items (e.g. 'get solutions' lists
-			catalog solutions, 'get providers' lists registered providers). With a
-			name, directory ('.'), or -f/--file, it shows full details for that
+			catalog solutions, 'get providers' lists registered providers,
+			'get auth-handlers' lists authentication handlers). With a name,
+			directory ('.'), or -f/--file, it shows full details for that
 			instance (e.g. 'get solution my-app', 'get solution .',
 			'get solution --usage').
 
@@ -41,6 +43,7 @@ func CommandGet(cliParams *settings.Run, ioStreams *terminal.IOStreams, path str
 		`),
 		SilenceUsage: true,
 	})
+	cCmd.AddCommand(authhandler.CommandAuthHandler(cliParams, ioStreams, fmt.Sprintf("%s/%s", path, cCmd.Use)))
 	cCmd.AddCommand(provider.CommandProvider(cliParams, ioStreams, fmt.Sprintf("%s/%s", path, cCmd.Use)))
 	cCmd.AddCommand(solution.CommandSolution(cliParams, ioStreams, fmt.Sprintf("%s/%s", path, cCmd.Use)))
 	cCmd.AddCommand(snapshot.CommandSnapshot(cliParams, ioStreams, fmt.Sprintf("%s/%s", path, cCmd.Use)))

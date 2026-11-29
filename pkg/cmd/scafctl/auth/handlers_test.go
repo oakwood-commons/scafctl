@@ -6,149 +6,78 @@ package auth
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	authpkg "github.com/oakwood-commons/scafctl/pkg/auth"
+	"github.com/oakwood-commons/scafctl/pkg/auth/handlerinfo"
 	customoauth2 "github.com/oakwood-commons/scafctl/pkg/auth/oauth2"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/get/authhandler"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// TestAuthHandlerNameSet_EmbedderBinaryName is an embedder-scenario test: a
-// non-default binary name ("mycli") must scope the installed-plugin scan to the
-// embedder's own plugin cache (so 'auth handlers', completions, and root
-// enumeration surface it), and installed handlers must not leak across binary
-// names.
-func TestAuthHandlerNameSet_EmbedderBinaryName(t *testing.T) {
+func TestCommandHandlers_EmbedderBinaryNameIsolation(t *testing.T) {
 	t.Parallel()
 
-	// The package TestMain isolates xdg.CacheHome, so seeding under the embedder's
-	// binary-name subdir is hermetic. Layout: <cacheDir>/<key>/<ver>/<plat>/<key>.
-	const embedder = "mycli"
+	const embedder = "mycli-handlers-embedder"
 	cacheDir := settings.PluginCacheDirFor(embedder)
-	platformDir := runtime.GOOS + "-" + runtime.GOARCH
-	pluginDir := filepath.Join(cacheDir, "auth-handler-openshift", "0.1.0", platformDir)
-	require.NoError(t, os.MkdirAll(pluginDir, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(pluginDir, "auth-handler-openshift"), []byte("binary"), 0o600))
+	binPath, err := plugin.NewCache(cacheDir).Put("auth-handler-custom-idp", "0.1.0", plugin.CurrentPlatform(), []byte("binary"))
+	require.NoError(t, err)
 
-	// The embedder's binary name comes from the Run settings in context, exactly
-	// as the root command wires it for embedders like mycli.
-	embedderCtx := settings.IntoContext(context.Background(), &settings.Run{BinaryName: embedder})
-	assert.Contains(t, authHandlerNameSet(embedderCtx), "openshift",
-		"installed third-party plugin under the embedder's cache must surface")
+	require.NoError(t, plugin.NewAuthHandlerInfoCacheFor(embedder, 0).PutForBinary("custom-idp", binPath, plugin.AuthHandlerInfo{
+		Name:        "custom-idp",
+		DisplayName: "Custom IDP",
+		Flows:       []authpkg.Flow{authpkg.FlowDeviceCode},
+	}))
 
-	// Isolation: the same handler must NOT appear under the default binary name,
-	// since it lives only in the embedder's cache dir.
-	defaultCtx := settings.IntoContext(context.Background(), &settings.Run{BinaryName: "scafctl"})
-	assert.NotContains(t, authHandlerNameSet(defaultCtx), "openshift",
-		"handlers installed under an embedder's cache must not leak into the default binary")
+	// Embedder completion and listing discover custom-idp under "mycli-handlers-embedder".
+	embedderCtx, embedderBuf := newTestContext(t)
+	embedderParams := &settings.Run{BinaryName: embedder, NoColor: true}
+	embedderStreams := terminal.NewIOStreams(nil, embedderBuf, embedderBuf, false)
+	embedderCmd := CommandHandlers(embedderParams, embedderStreams, embedder+"/auth")
+	embedderCmd.SetContext(embedderCtx)
+
+	completions, dir := embedderCmd.ValidArgsFunction(embedderCmd, nil, "")
+	assert.Equal(t, cobra.ShellCompDirectiveNoFileComp, dir)
+	assert.Contains(t, completions, "custom-idp")
+
+	embedderCmd.SetArgs([]string{"-o", "json"})
+	require.NoError(t, embedderCmd.Execute())
+	var embedderRows []map[string]any
+	require.NoError(t, json.Unmarshal(embedderBuf.Bytes(), &embedderRows))
+	require.Len(t, embedderRows, 1)
+	assert.Equal(t, "custom-idp", embedderRows[0]["name"])
+	assert.Equal(t, "plugin", embedderRows[0]["source"])
+
+	// Default binary ("scafctl") does not see custom-idp from embedder's cache.
+	defaultCtx, defaultBuf := newTestContext(t)
+	defaultParams := &settings.Run{BinaryName: "scafctl", NoColor: true}
+	defaultStreams := terminal.NewIOStreams(nil, defaultBuf, defaultBuf, false)
+	defaultCmd := CommandHandlers(defaultParams, defaultStreams, "scafctl/auth")
+	defaultCmd.SetContext(defaultCtx)
+	defaultCmd.SetArgs([]string{"-o", "json"})
+	require.NoError(t, defaultCmd.Execute())
+	var defaultRows []map[string]any
+	require.NoError(t, json.Unmarshal(defaultBuf.Bytes(), &defaultRows))
+	assert.Empty(t, defaultRows)
 }
 
-func TestCollectHandlerInfo_EmptyRegistries(t *testing.T) {
-	ctx, _ := newTestContext(t)
+func TestClassifyHandlerSource_CustomOAuth2AndBuiltInAndLazyPlugin(t *testing.T) {
+	ctx, buf := newTestContext(t)
 
-	results := collectHandlerInfo(ctx)
-	assert.Empty(t, results)
-}
-
-func TestCollectHandlerInfo_WithRegisteredHandler(t *testing.T) {
-	ctx, _ := newTestContext(t)
-
-	registry := authpkg.NewRegistry()
-	mock := authpkg.NewMockHandler("github")
-	mock.StatusResult = &authpkg.Status{Authenticated: true}
-	require.NoError(t, registry.Register(mock))
-	ctx = authpkg.WithRegistry(ctx, registry)
-
-	results := collectHandlerInfo(ctx)
-	require.Len(t, results, 1)
-	assert.Equal(t, "github", results[0]["name"])
-	assert.Equal(t, "installed", results[0]["status"])
-	assert.Equal(t, true, results[0]["loggedIn"])
-}
-
-func TestCollectHandlerInfo_WithOfficialAndRegistered(t *testing.T) {
-	ctx, _ := newTestContext(t)
-
-	// Set up auth registry with one handler.
-	registry := authpkg.NewRegistry()
-	mock := authpkg.NewMockHandler("entra")
-	require.NoError(t, registry.Register(mock))
-	ctx = authpkg.WithRegistry(ctx, registry)
-
-	// Set up official registry with two handlers.
-	officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "entra", CatalogRef: "auth-entra"},
-		{Name: "gcp", CatalogRef: "auth-gcp"},
-	})
-	ctx = authofficial.WithRegistry(ctx, officialReg)
-
-	results := collectHandlerInfo(ctx)
-	require.Len(t, results, 2)
-
-	// Results should be sorted by name.
-	assert.Equal(t, "entra", results[0]["name"])
-	assert.Equal(t, "installed", results[0]["status"])
-
-	assert.Equal(t, "gcp", results[1]["name"])
-	assert.Equal(t, "available", results[1]["status"])
-	assert.Equal(t, "catalog", results[1]["source"])
-}
-
-func TestBuildHandlerInfoResult_NotFound(t *testing.T) {
-	ctx, _ := newTestContext(t)
-
-	result := buildHandlerInfoResult(ctx, "unknown", nil, nil)
-	assert.Equal(t, "unknown", result["name"])
-	assert.Equal(t, "not-found", result["status"])
-	assert.Equal(t, false, result["loggedIn"])
-}
-
-func TestBuildHandlerInfoResult_InstalledBuiltIn(t *testing.T) {
-	ctx, _ := newTestContext(t)
-
-	registry := authpkg.NewRegistry()
-	mock := authpkg.NewMockHandler("entra")
-	mock.DisplayNameValue = "Microsoft Entra ID"
-	mock.FlowsValue = []authpkg.Flow{authpkg.FlowDeviceCode, authpkg.FlowInteractive}
-	mock.StatusResult = &authpkg.Status{Authenticated: false}
-	require.NoError(t, registry.Register(mock))
-
-	result := buildHandlerInfoResult(ctx, "entra", registry, nil)
-	assert.Equal(t, "installed", result["status"])
-	assert.Equal(t, "Microsoft Entra ID", result["displayName"])
-	assert.Equal(t, "built-in", result["source"])
-	assert.Contains(t, result["flows"], "device_code")
-	assert.Equal(t, false, result["loggedIn"])
-}
-
-func TestBuildHandlerInfoResult_LazyPluginClassifiedAsPlugin(t *testing.T) {
-	ctx, _ := newTestContext(t)
-
-	registry := authpkg.NewRegistry()
 	lazy := plugin.NewLazyAuthHandlerWrapper(plugin.LazyAuthHandlerConfig{
 		Name:    "github",
 		BinPath: "/fake/path",
 	})
-	require.NoError(t, registry.Register(lazy))
-
-	result := buildHandlerInfoResult(ctx, "github", registry, nil)
-	assert.Equal(t, "installed", result["status"])
-	assert.Equal(t, "plugin", result["source"], "lazy wrappers should be classified as plugin, not built-in")
-}
-
-func TestBuildHandlerInfoResult_CustomOAuth2ClassifiedAsCustomOAuth2(t *testing.T) {
-	ctx, buf := newTestContext(t)
+	assert.Equal(t, "plugin", handlerinfo.ClassifyHandlerSource(lazy))
 
 	customHandler, err := customoauth2.New(config.CustomOAuth2Config{
 		Name:         "quay",
@@ -160,9 +89,6 @@ func TestBuildHandlerInfoResult_CustomOAuth2ClassifiedAsCustomOAuth2(t *testing.
 	}, customoauth2.WithSecretStore(secrets.NewMockStore()), customoauth2.WithCustomConfigSource())
 	require.NoError(t, err)
 
-	// Embedder BuiltinAuthHandlers constructed via oauth2.New without
-	// WithCustomConfigSource must report source: "built-in" even when
-	// cfg.Auth.CustomOAuth2 contains a stale entry with the same name.
 	embedderBuiltin, err := customoauth2.New(config.CustomOAuth2Config{
 		Name:         "corp-sso",
 		DisplayName:  "Corp SSO",
@@ -172,37 +98,12 @@ func TestBuildHandlerInfoResult_CustomOAuth2ClassifiedAsCustomOAuth2(t *testing.
 		ResponseType: "token",
 	}, customoauth2.WithSecretStore(secrets.NewMockStore()))
 	require.NoError(t, err)
-	ctxWithStaleCustom := config.WithConfig(ctx, &config.Config{
-		Auth: config.GlobalAuthConfig{
-			CustomOAuth2: []config.CustomOAuth2Config{
-				{Name: "corp-sso", DefaultFlow: "pat", Token: "env://STALE_TOKEN"},
-			},
-		},
-	})
-	assert.Equal(t, "built-in", installedHandlerSource(ctxWithStaleCustom, embedderBuiltin))
+	assert.Equal(t, "built-in", handlerinfo.ClassifyHandlerSource(embedderBuiltin))
 
 	registry := authpkg.NewRegistry()
 	require.NoError(t, registry.Register(customHandler))
 	ctx = authpkg.WithRegistry(ctx, registry)
 
-	// List row classification
-	result := buildHandlerInfoResult(ctx, "quay", registry, nil)
-	assert.Equal(t, "installed", result["status"])
-	assert.Equal(t, "Quay.io", result["displayName"])
-	assert.Equal(t, "custom-oauth2", result["source"])
-
-	// Detail map classification
-	detail := buildHandlerDetailMap(ctx, customHandler)
-	assert.Equal(t, "custom-oauth2", detail["source"])
-
-	// Interactive card classification
-	rows := collectHandlerInfoInteractive(ctx)
-	require.Len(t, rows, 1)
-	row, ok := rows[0].(map[string]any)
-	require.True(t, ok)
-	assert.Equal(t, "custom-oauth2", row["source"])
-
-	// Full CLI JSON output
 	cliParams := settings.NewCliParams()
 	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
 	cmd := CommandHandlers(cliParams, ioStreams, "scafctl/auth")
@@ -216,14 +117,12 @@ func TestBuildHandlerInfoResult_CustomOAuth2ClassifiedAsCustomOAuth2(t *testing.
 	assert.Equal(t, "quay", parsed[0]["name"])
 	assert.Equal(t, "custom-oauth2", parsed[0]["source"])
 
-	// Disabled custom-oauth2 handler still reports source: "custom-oauth2".
 	require.NoError(t, registry.Disable("quay", "server mode"))
 	disabledHandler, exists := registry.GetRegistered("quay")
 	require.True(t, exists)
-	assert.Equal(t, "custom-oauth2", installedHandlerSource(ctx, disabledHandler))
+	assert.Equal(t, "custom-oauth2", handlerinfo.ClassifyHandlerSource(disabledHandler))
 
-	// 'auth handlers remove <custom-name>' directs the user to 'auth oauth2 remove'.
-	cfgCtx := config.WithConfig(ctx, &config.Config{
+	cfgCtx := config.WithConfig(context.Background(), &config.Config{
 		Auth: config.GlobalAuthConfig{
 			CustomOAuth2: []config.CustomOAuth2Config{{Name: "quay"}},
 		},
@@ -232,6 +131,54 @@ func TestBuildHandlerInfoResult_CustomOAuth2ClassifiedAsCustomOAuth2(t *testing.
 	rmErr := removeAuthHandler(cfgCtx, "quay", mycliParams, plugin.NewCache(t.TempDir()))
 	require.Error(t, rmErr)
 	assert.Contains(t, rmErr.Error(), "mycli auth oauth2 remove quay")
+}
+
+func TestCommandHandlers_ConfigPinnedAndOfficialAndRegistered(t *testing.T) {
+	ctx, buf := newTestContext(t)
+
+	registry := authpkg.NewRegistry()
+	mock := authpkg.NewMockHandler("entra")
+	mock.DisplayNameValue = "Microsoft Entra ID"
+	mock.StatusResult = &authpkg.Status{Authenticated: true}
+	require.NoError(t, registry.Register(mock))
+	ctx = authpkg.WithRegistry(ctx, registry)
+
+	officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
+		{Name: "entra", CatalogRef: "auth-entra"},
+		{Name: "gcp", CatalogRef: "auth-gcp"},
+	})
+	ctx = authofficial.WithRegistry(ctx, officialReg)
+	ctx = config.WithConfig(ctx, &config.Config{
+		Auth: config.GlobalAuthConfig{
+			Handlers: map[string]config.HandlerConfig{
+				"pinned-vault": {Plugin: &config.HandlerPluginConfig{Ref: "vault"}},
+			},
+		},
+	})
+
+	cliParams := settings.NewCliParams()
+	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
+	cmd := CommandHandlers(cliParams, ioStreams, "scafctl/auth")
+	cmd.SetContext(ctx)
+	cmd.SetArgs([]string{"-o", "json"})
+	require.NoError(t, cmd.Execute())
+
+	var results []map[string]any
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &results))
+	require.Len(t, results, 3)
+
+	assert.Equal(t, "entra", results[0]["name"])
+	assert.Equal(t, "installed", results[0]["status"])
+	_, hasLoggedInOnList := results[0]["loggedIn"]
+	assert.False(t, hasLoggedInOnList, "0-arg list omits loggedIn; 1-arg detail checks live status")
+
+	assert.Equal(t, "gcp", results[1]["name"])
+	assert.Equal(t, "available", results[1]["status"])
+	assert.Equal(t, "catalog", results[1]["source"])
+
+	assert.Equal(t, "pinned-vault", results[2]["name"])
+	assert.Equal(t, "available", results[2]["status"])
+	assert.Equal(t, "config", results[2]["source"])
 }
 
 func TestCommandHandlers_WithRegisteredHandler(t *testing.T) {
@@ -251,9 +198,7 @@ func TestCommandHandlers_WithRegisteredHandler(t *testing.T) {
 	cmd.SetContext(ctx)
 	cmd.SetArgs([]string{})
 
-	err := cmd.Execute()
-	require.NoError(t, err)
-
+	require.NoError(t, cmd.Execute())
 	output := buf.String()
 	assert.Contains(t, output, "github")
 	assert.Contains(t, output, "installed")
@@ -269,11 +214,8 @@ func TestCommandHandlers_EmptyRegistries(t *testing.T) {
 	cmd.SetContext(ctx)
 	cmd.SetArgs([]string{})
 
-	err := cmd.Execute()
-	require.NoError(t, err)
-
+	require.NoError(t, cmd.Execute())
 	output := buf.String()
-	// With no registries, output should be empty (no rows) or an empty table header.
 	assert.NotContains(t, output, "installed")
 	assert.NotContains(t, output, "available")
 }
@@ -295,9 +237,7 @@ func TestCommandHandlers_JSONOutput(t *testing.T) {
 	cmd.SetContext(ctx)
 	cmd.SetArgs([]string{"-o", "json"})
 
-	err := cmd.Execute()
-	require.NoError(t, err)
-
+	require.NoError(t, cmd.Execute())
 	output := buf.String()
 	assert.Contains(t, output, "\"name\"")
 	assert.Contains(t, output, "entra")
@@ -320,8 +260,8 @@ func TestCommandHandlers_NonDefaultBinaryName(t *testing.T) {
 	cmd.SetContext(ctx)
 	cmd.SetArgs([]string{})
 
-	err := cmd.Execute()
-	require.NoError(t, err)
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, buf.String(), "mycli catalog list --kind auth-handler")
 }
 
 func TestCommandHandlers_Detail_InstalledFormatted(t *testing.T) {
@@ -344,7 +284,6 @@ func TestCommandHandlers_Detail_InstalledFormatted(t *testing.T) {
 	cmd.SetArgs([]string{"github"})
 
 	require.NoError(t, cmd.Execute())
-
 	output := buf.String()
 	assert.Contains(t, output, "GitHub")
 	assert.Contains(t, output, "device_code")
@@ -371,7 +310,6 @@ func TestCommandHandlers_Detail_InstalledJSON(t *testing.T) {
 	cmd.SetArgs([]string{"entra", "-o", "json"})
 
 	require.NoError(t, cmd.Execute())
-
 	output := buf.String()
 	assert.Contains(t, output, "\"name\"")
 	assert.Contains(t, output, "entra")
@@ -395,7 +333,6 @@ func TestCommandHandlers_Detail_AvailableHint(t *testing.T) {
 	cmd.SetArgs([]string{"gcp"})
 
 	require.NoError(t, cmd.Execute())
-
 	output := buf.String()
 	assert.Contains(t, output, "available")
 	assert.Contains(t, output, "auth handlers install gcp")
@@ -417,7 +354,6 @@ func TestCommandHandlers_Detail_AvailableJSON(t *testing.T) {
 	cmd.SetArgs([]string{"gcp", "-o", "json"})
 
 	require.NoError(t, cmd.Execute())
-
 	output := buf.String()
 	assert.Contains(t, output, "\"name\"")
 	assert.Contains(t, output, "\"gcp\"")
@@ -458,109 +394,32 @@ func TestCommandHandlers_Detail_NonDefaultBinaryName(t *testing.T) {
 	cmd.SetArgs([]string{"github"})
 
 	require.NoError(t, cmd.Execute())
-
 	output := buf.String()
 	assert.Contains(t, output, "mycli auth handlers install github")
 }
 
-// ── Display schema tests ─────────────────────────────────────────────────────
-
 func TestAuthHandlersDisplaySchema_IsValidJSON(t *testing.T) {
 	t.Parallel()
-	assert.True(t, json.Valid(authHandlersDisplaySchema), "auth_handlers_schema.json must be valid JSON")
+	assert.True(t, json.Valid(authhandler.DisplaySchemaJSON()), "display schema must be valid JSON")
 }
 
 func TestAuthHandlersDisplaySchema_ParsesWithDisplay(t *testing.T) {
 	t.Parallel()
-	hints, ds, err := tui.ParseSchemaWithDisplay(authHandlersDisplaySchema)
-	require.NoError(t, err, "auth_handlers_schema.json must parse without error")
+	hints, ds, err := tui.ParseSchemaWithDisplay(authhandler.DisplaySchemaJSON())
+	require.NoError(t, err, "display schema must parse without error")
 	assert.NotNil(t, hints, "should produce column hints")
 	assert.NotNil(t, ds, "should produce display schema")
 }
 
 func TestAuthHandlerDetailSchema_IsValidJSON(t *testing.T) {
 	t.Parallel()
-	assert.True(t, json.Valid(authHandlerDetailSchema), "auth_handler_detail_schema.json must be valid JSON")
+	assert.True(t, json.Valid(authhandler.DetailSchemaJSON()), "detail schema must be valid JSON")
 }
 
 func TestAuthHandlerDetailSchema_ParsesWithDisplay(t *testing.T) {
 	t.Parallel()
-	hints, ds, err := tui.ParseSchemaWithDisplay(authHandlerDetailSchema)
-	require.NoError(t, err, "auth_handler_detail_schema.json must parse without error")
+	hints, ds, err := tui.ParseSchemaWithDisplay(authhandler.DetailSchemaJSON())
+	require.NoError(t, err, "detail schema must parse without error")
 	assert.NotNil(t, hints, "should produce column hints")
 	assert.NotNil(t, ds, "should produce display schema")
-}
-
-// ── Interactive projection tests ─────────────────────────────────────────────
-
-func TestCollectHandlerInfoInteractive_InstalledHasArrays(t *testing.T) {
-	ctx, _ := newTestContext(t)
-
-	registry := authpkg.NewRegistry()
-	mock := authpkg.NewMockHandler("github")
-	mock.DisplayNameValue = "GitHub"
-	mock.FlowsValue = []authpkg.Flow{authpkg.FlowDeviceCode, authpkg.FlowInteractive}
-	mock.CapabilitiesValue = []authpkg.Capability{authpkg.CapScopesOnLogin}
-	mock.StatusResult = &authpkg.Status{Authenticated: true}
-	require.NoError(t, registry.Register(mock))
-	ctx = authpkg.WithRegistry(ctx, registry)
-
-	rows := collectHandlerInfoInteractive(ctx)
-	require.Len(t, rows, 1)
-
-	row, ok := rows[0].(map[string]any)
-	require.True(t, ok, "row should be a map")
-	assert.Equal(t, "github", row["name"])
-	assert.Equal(t, "installed", row["status"])
-	assert.Equal(t, true, row["loggedIn"])
-
-	flows, ok := row["flows"].([]string)
-	require.True(t, ok, "flows should be a []string array")
-	assert.Contains(t, flows, "device_code")
-
-	caps, ok := row["capabilities"].([]string)
-	require.True(t, ok, "capabilities should be a []string array")
-	assert.Contains(t, caps, string(authpkg.CapScopesOnLogin))
-}
-
-func TestCollectHandlerInfoInteractive_AvailableHasHint(t *testing.T) {
-	ctx, _ := newTestContext(t)
-
-	officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "gcp", CatalogRef: "auth-gcp"},
-	})
-	ctx = authofficial.WithRegistry(ctx, officialReg)
-
-	rows := collectHandlerInfoInteractive(ctx)
-	require.Len(t, rows, 1)
-
-	row, ok := rows[0].(map[string]any)
-	require.True(t, ok, "row should be a map")
-	assert.Equal(t, "gcp", row["name"])
-	assert.Equal(t, "available", row["status"])
-	assert.Equal(t, "catalog", row["source"])
-	assert.Contains(t, row["hint"], "auth handlers install gcp")
-}
-
-func TestBuildAvailableHandlerCard(t *testing.T) {
-	ctx, _ := newTestContext(t)
-
-	card := buildAvailableHandlerCard(ctx, "gcp")
-	assert.Equal(t, "gcp", card["name"])
-	assert.Equal(t, "available", card["status"])
-	assert.Equal(t, "catalog", card["source"])
-	assert.Equal(t, false, card["loggedIn"])
-	assert.Equal(t, []string{}, card["flows"])
-	assert.Equal(t, []string{}, card["capabilities"])
-	assert.Contains(t, card["hint"], "auth handlers install gcp")
-}
-
-func TestBuildHandlerInteractiveResult_NotFound(t *testing.T) {
-	ctx, _ := newTestContext(t)
-
-	result := buildHandlerInteractiveResult(ctx, "unknown", nil, nil)
-	assert.Equal(t, "unknown", result["name"])
-	assert.Equal(t, "not-found", result["status"])
-	assert.Equal(t, []string{}, result["flows"])
-	assert.Equal(t, []string{}, result["capabilities"])
 }

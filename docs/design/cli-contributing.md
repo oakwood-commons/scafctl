@@ -1291,8 +1291,8 @@ This section tracks which commands from the design are implemented and what work
 | `auth login` | ✅ | Authenticate with a handler |
 | `auth logout` | ✅ | Clear stored credentials |
 | `auth status` | ✅ | Show auth status |
-| `auth token` | ✅ | Get an access token |
-| `auth list` | ✅ | List auth handlers |
+| `auth token` | ✅ | Get an access token or manage cached tokens (`list`, `purge`, `get`) |
+| `get auth-handler` / `auth handlers` | ✅ | List or inspect auth handlers |
 | `mcp serve` | ✅ | Start MCP server |
 | `cache clear` | ✅ | Clear caches |
 
@@ -1303,6 +1303,7 @@ This section tracks which commands from the design are implemented and what work
 | `run workflow` | ✅ **Removed** | Merged into `run solution` (solution now runs resolvers + actions) |
 | `snapshot save` | ✅ **Removed** | Replaced with `render solution --snapshot` |
 | `resolver graph` | ✅ **Removed** | Replaced with `run resolver --graph` |
+| `auth list` | ✅ **Moved** | Replaced with `auth token list` (and `get auth-handler` for handler discovery) |
 
 ### Code Changes Required
 

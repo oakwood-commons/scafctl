@@ -339,7 +339,7 @@ func TestProfilePropagation_List(t *testing.T) {
 
 			cliParams := settings.NewCliParams()
 			ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
-			cmd := CommandList(cliParams, ioStreams, "scafctl/auth")
+			cmd := CommandTokenList(cliParams, ioStreams, "scafctl/auth/token")
 			cmd.SetContext(ctx)
 
 			args := []string{"github"}
@@ -398,7 +398,7 @@ func TestProfilePropagation_ListPurge(t *testing.T) {
 
 			cliParams := settings.NewCliParams()
 			ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
-			cmd := CommandList(cliParams, ioStreams, "scafctl/auth")
+			cmd := CommandTokenList(cliParams, ioStreams, "scafctl/auth/token")
 			cmd.SetContext(ctx)
 
 			args := []string{"github", "--purge-expired"}
@@ -484,19 +484,34 @@ func TestProfileValidation_AllCommands(t *testing.T) {
 			require.Error(t, err, "logout should reject invalid profile %q", badProfile)
 		})
 
-		t.Run("list/"+badProfile, func(t *testing.T) {
+		t.Run("token-list/"+badProfile, func(t *testing.T) {
 			ctx, buf := newTestContext(t)
 			mock := auth.NewMockHandler("github")
 			registry := auth.NewRegistry()
 			require.NoError(t, registry.Register(mock))
 			ctx = auth.WithRegistry(ctx, registry)
 
-			cmd := CommandList(settings.NewCliParams(), terminal.NewIOStreams(nil, buf, buf, false), "scafctl/auth")
+			cmd := CommandTokenList(settings.NewCliParams(), terminal.NewIOStreams(nil, buf, buf, false), "scafctl/auth/token")
 			cmd.SetContext(ctx)
 			cmd.SetArgs([]string{"github", "--profile", badProfile})
 
 			err := cmd.Execute()
-			require.Error(t, err, "list should reject invalid profile %q", badProfile)
+			require.Error(t, err, "token list should reject invalid profile %q", badProfile)
+		})
+
+		t.Run("token-purge/"+badProfile, func(t *testing.T) {
+			ctx, buf := newTestContext(t)
+			mock := auth.NewMockHandler("github")
+			registry := auth.NewRegistry()
+			require.NoError(t, registry.Register(mock))
+			ctx = auth.WithRegistry(ctx, registry)
+
+			cmd := CommandTokenPurge(settings.NewCliParams(), terminal.NewIOStreams(nil, buf, buf, false), "scafctl/auth/token")
+			cmd.SetContext(ctx)
+			cmd.SetArgs([]string{"github", "--profile", badProfile})
+
+			err := cmd.Execute()
+			require.Error(t, err, "token purge should reject invalid profile %q", badProfile)
 		})
 	}
 }

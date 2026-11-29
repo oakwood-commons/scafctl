@@ -15,6 +15,7 @@ import (
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/auth/handlerdep"
+	"github.com/oakwood-commons/scafctl/pkg/auth/handlerinfo"
 	customoauth2 "github.com/oakwood-commons/scafctl/pkg/auth/oauth2"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/authpage"
@@ -179,7 +180,7 @@ type RootOptions struct {
 	// BuiltinAuthHandlers are pre-built auth handler instances that the
 	// embedder compiles into the binary. They are registered eagerly at
 	// startup before config-based or plugin handlers, and appear in
-	// 'auth list' immediately.
+	// 'get auth-handler' and 'auth handlers' immediately.
 	BuiltinAuthHandlers []auth.Handler
 
 	// SecretStore overrides the shared secrets.Store used by auth handlers,
@@ -855,96 +856,32 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 				})
 			}
 
-			// ── Register lazy wrappers for cached official auth handler plugins ──
-			// Discover official auth handlers present in the local plugin cache
-			// at startup and on demand before registry read lookups so binaries
-			// installed mid-session become visible without spawning subprocesses
-			// or performing network I/O.
-			if officialReg := authofficial.RegistryFromContext(ctx); officialReg != nil {
-				var (
-					fetcherMu        sync.Mutex
-					cachedFetcher    *plugin.Fetcher
-					cachedFetcherCfg *config.Config
-				)
-				discoverCachedAuth := func(discoverCtx context.Context) error {
+			// ── Register lazy wrappers for cached auth handler plugins ──
+			// Discover official, config-pinned, and third-party auth handlers
+			// present in the local plugin cache at startup and on demand before
+			// registry read lookups so binaries installed mid-session become
+			// visible without spawning subprocesses or performing network I/O.
+			discoverCachedAuth := handlerinfo.NewCachedDiscoveryFunc(handlerinfo.CachedDiscoveryConfig{
+				Registry: authRegistry,
+				BaseContext: func() context.Context {
 					liveCtx := cCmd.Context()
 					if auth.RegistryFromContext(liveCtx) == nil {
-						liveCtx = ctx
+						return ctx
 					}
-					effectiveCfg := authHostDeps.EffectiveHostConfig()
-					if discoverCtx != nil {
-						if reqCfg := config.FromContext(discoverCtx); reqCfg != nil {
-							effectiveCfg = reqCfg
-						}
-					}
-					if effectiveCfg != nil && effectiveCfg != config.FromContext(liveCtx) {
-						liveCtx = config.WithConfig(liveCtx, effectiveCfg)
-						liveCtx = catalogindex.WithIndex(liveCtx, catalogindex.FromConfig(effectiveCfg))
-					}
-					liveCfg := config.FromContext(liveCtx)
-					if liveCfg != nil && liveCfg.Settings.DisableOfficialAuthHandlers {
-						return nil
-					}
-
-					var missing []string
-					for _, name := range officialReg.Names() {
-						if _, exists := authRegistry.GetRegistered(name); !exists {
-							missing = append(missing, name)
-						}
-					}
-					if len(missing) == 0 {
-						return nil
-					}
-
-					fetcherMu.Lock()
-					if cachedFetcher == nil || cachedFetcherCfg != liveCfg {
-						cachedFetcher = nil
-						cachedFetcherCfg = liveCfg
-						if built, buildErr := solprepare.BuildPluginFetcher(liveCtx); buildErr == nil {
-							cachedFetcher = built
-						}
-					}
-					fetcher := cachedFetcher
-					fetcherMu.Unlock()
-
-					for _, name := range missing {
-						dep, _, resolveErr := handlerdep.Resolve(liveCtx, name)
-						if resolveErr != nil {
-							continue
-						}
-						var (
-							cached   plugin.FetchResult
-							found    bool
-							cacheErr error
-						)
-						if fetcher != nil {
-							cached, found, cacheErr = fetcher.ResolveCached(liveCtx, dep)
-						} else {
-							cached, found, cacheErr = plugin.ResolveCachedPlugin(liveCtx, dep, plugin.CachedResolveConfig{
-								BinaryName: binaryName,
-							})
-						}
-						if cached.Release != nil {
-							cached.Release()
-						}
-						if cacheErr != nil || !found {
-							continue
-						}
-						lazy := plugin.NewLazyAuthHandlerWrapper(cachedAuthHandlerConfig(name, cached.Path, authPluginCfg, baseAuthClientOpts, officialReg))
-						lazy.SetContext(liveCtx)
-						if err := authRegistry.Register(lazy); err != nil {
-							lgr.V(1).Info("failed to register lazy auth handler", "handler", name, "error", err)
-							continue
-						}
-						authClientsMu.Lock()
-						authLazyHandlers = append(authLazyHandlers, lazy)
-						authClientsMu.Unlock()
-					}
-					return nil
-				}
-				_ = discoverCachedAuth(ctx)
-				authRegistry.SetDiscoveryFunc(discoverCachedAuth)
-			}
+					return liveCtx
+				},
+				EffectiveConfig: authHostDeps.EffectiveHostConfig,
+				BinaryName:      binaryName,
+				PluginCfgFn:     authPluginCfg,
+				BaseClientOpts:  baseAuthClientOpts,
+				OnRegister: func(lazy *plugin.LazyAuthHandlerWrapper) {
+					authClientsMu.Lock()
+					authLazyHandlers = append(authLazyHandlers, lazy)
+					authClientsMu.Unlock()
+				},
+			})
+			_ = discoverCachedAuth(ctx)
+			authRegistry.SetDiscoveryFunc(discoverCachedAuth)
 
 			// ── Wire official provider registry for auto-resolution ──
 			// When the embedder provides a custom registry, use it.

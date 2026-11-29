@@ -1597,6 +1597,7 @@ func RegisterFetchedAuthHandlerPluginsNamed(ctx context.Context, registry *auth.
 			continue
 		}
 
+		fp, hasFP := StatBinaryFingerprint(r.Path)
 		client, err := NewAuthHandlerClient(r.Path, clientOpts...)
 		if err != nil {
 			for _, c := range clients {
@@ -1626,6 +1627,20 @@ func RegisterFetchedAuthHandlerPluginsNamed(ctx context.Context, registry *auth.
 			// repeatedly do not leak plugin subprocesses.
 			client.Kill()
 			continue
+		}
+		if registry != nil && (r.Version != "" || hasFP) {
+			for _, hName := range registered {
+				if h, ok := registry.GetRegistered(hName); ok {
+					if aw, ok := auth.UnwrapHandler(h).(*AuthHandlerWrapper); ok {
+						if r.Version != "" {
+							aw.SetVersion(r.Version)
+						}
+						if hasFP {
+							aw.SetBinaryFingerprint(fp)
+						}
+					}
+				}
+			}
 		}
 		propagateStartupLatency(ctx, registry, client, registered)
 

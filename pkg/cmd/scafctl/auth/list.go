@@ -4,6 +4,7 @@
 package auth
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
 	"sort"
@@ -27,7 +28,7 @@ import (
 //go:embed auth_list_schema.json
 var authListDisplaySchema []byte
 
-// authListSchema controls table column display for 'auth list'. Columns in the
+// authListSchema controls table column display for 'auth token list'. Columns in the
 // "required" array resist truncation; "deprecated" fields are hidden in table
 // view but still emitted in json/yaml. Property order sets priority tiebreakers.
 var authListSchema = []byte(`{
@@ -52,20 +53,20 @@ var authListSchema = []byte(`{
 	}
 }`)
 
-// CommandList creates the 'auth list' command.
+// CommandTokenList creates the 'auth token list' command (alias 'ls').
 // It shows metadata for all cached tokens (refresh and minted access) for the
 // specified handler, or for all handlers when no argument is given.
-// Actual token values are never displayed; use 'auth token' for that.
-func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+// Actual token values are never displayed; use 'auth token <handler>' for that.
+func CommandTokenList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	var outputFlags flags.KvxOutputFlags
 	var (
 		expiredOnly  bool
 		validOnly    bool
 		purgeExpired bool
 		profile      string
+		sortBy       string
 	)
-
-	var sortBy string
+	binName := resolveBinaryName(cliParams)
 
 	cmd := &cobra.Command{
 		Use:   "list [handler]",
@@ -77,67 +78,48 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 			is provided only that handler's cached tokens are shown.
 
 			The output includes token kind (refresh/access), scope, type, expiry,
-			cache time, and whether the token is currently expired.  Actual token
-			values are never displayed here — use 'scafctl auth token <handler>'
+			cache time, and whether the token is currently expired. Actual token
+			values are never displayed here -- use 'scafctl auth token <handler>'
 			to retrieve a token value.
 
-			Official auth handlers are downloaded automatically on first use via
-			'scafctl auth login <handler>'. To discover additional auth handlers
-			from a catalog, run:
-
-			  scafctl catalog list --kind auth-handler
+			To inspect registered and available authentication handlers rather than
+			cached tokens, run 'scafctl get auth-handlers' or 'scafctl auth handlers'.
 
 			Examples:
-			  # Show tokens for all handlers
-			  scafctl auth list
+			  # Show cached tokens for all handlers
+			  scafctl auth token list
 
-			  # Show tokens for Entra only
-			  scafctl auth list entra
-
-			  # Show tokens for GCP only
-			  scafctl auth list gcp
+			  # Show cached tokens for Entra only
+			  scafctl auth token list entra
 
 			  # Show only expired tokens
-			  scafctl auth list --expired-only
+			  scafctl auth token list --expired-only
 
 			  # Show only valid (non-expired) tokens
-			  scafctl auth list --valid-only
+			  scafctl auth token list --valid-only
 
 			  # Output as JSON
-			  scafctl auth list -o json
-
-			  # Output as YAML
-			  scafctl auth list -o yaml
+			  scafctl auth token list -o json
 
 			  # Sort by expiry (soonest expiring first)
-			  scafctl auth list --sort expires-at
+			  scafctl auth token list --sort expires-at
 
-			  # Sort by handler name
-			  scafctl auth list --sort handler
-
-			  # Remove expired access tokens from the cache (keeps valid tokens and the refresh token)
-			  scafctl auth list --purge-expired
-			  scafctl auth list entra --purge-expired
-			`), settings.CliBinaryName, cliParams.BinaryName),
-		Aliases:      []string{"ls"},
-		SilenceUsage: true,
-		Args:         cobra.MaximumNArgs(1),
-		ValidArgsFunction: func(cmd *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
-			if len(args) > 0 {
-				return nil, cobra.ShellCompDirectiveNoFileComp
-			}
-			return listKnownHandlers(cmd.Context()), cobra.ShellCompDirectiveNoFileComp
-		},
+			  # Remove expired access tokens from the cache (or use 'scafctl auth token purge')
+			  scafctl auth token list --purge-expired
+		`), settings.CliBinaryName, binName),
+		Aliases:           []string{"ls"},
+		SilenceUsage:      true,
+		Args:              cobra.MaximumNArgs(1),
+		ValidArgsFunction: tokenValidArgsFunction,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			w := writer.FromContext(ctx)
 			if w == nil {
 				return fmt.Errorf("writer not initialized in context")
 			}
-			outputFlags.AppName = cliParams.BinaryName
+			outputFlags.AppName = binName
 
-			// Resolve effective profile: per-command --profile > global --auth-profile > config activeProfile.
-			ctx, _, profileExplicit, err := resolveCommandProfile(ctx, cmd, profile)
+			ctx, _, _, err := resolveCommandProfile(ctx, cmd, profile)
 			if err != nil {
 				w.Errorf("%v", err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
@@ -154,82 +136,13 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 
-			handlerNames := listActiveHandlers(ctx, cliParams.BinaryName)
-
-			// When a specific handler is provided, allow lazy resolution (user
-			// explicitly asked for it). Otherwise only iterate eagerly-registered
-			// handlers to avoid surprise network I/O.
-			if len(args) > 0 {
-				handlerName := args[0]
-				if err := validateHandlerName(ctx, handlerName); err != nil {
-					w.Errorf("%v", err)
-					return exitcode.WithCode(err, exitcode.InvalidInput)
-				}
-				handlerNames = []string{handlerName}
-
-				// Fall back to config activeProfile when no explicit profile was set.
-				if !profileExplicit {
-					ctx, _ = withHandlerActiveProfile(ctx, handlerName)
-				}
-			} else if len(handlerNames) == 0 {
-				// No eagerly-registered handlers. Check if official ones exist.
-				unconfigured := listUnconfiguredOfficialHandlers(ctx)
-				if len(unconfigured) == 0 {
-					err := fmt.Errorf("no auth handlers registered")
-					w.Errorf("%v", err)
-					return exitcode.WithCode(err, exitcode.GeneralError)
-				}
-				if outputFlags.Output == "json" || outputFlags.Output == "yaml" || outputFlags.Output == "quiet" {
-					opts := flags.ToKvxOutputOptions(&outputFlags,
-						kvx.WithIOStreams(ioStreams),
-						kvx.WithOutputContext(ctx),
-						kvx.WithOutputNoColor(cliParams.NoColor),
-						kvx.WithOutputAppName(cliParams.BinaryName+" auth list"),
-					)
-					return opts.Write([]map[string]any{})
-				}
-				w.Infof("No active authentication sessions.")
-				w.Infof("")
-				w.Infof("Official auth handlers: %s", strings.Join(unconfigured, ", "))
-				w.Infof("Run '%s auth login <handler>' to authenticate (downloads automatically on first use).", cliParams.BinaryName)
-				return nil
+			handlerNames, emptyDone, err := resolveTokenTargetHandlers(ctx, args, purgeExpired, binName, &outputFlags, ioStreams, cliParams)
+			if err != nil || emptyDone {
+				return err
 			}
 
-			// --purge-expired: remove expired access tokens and return a summary.
 			if purgeExpired {
-				total := 0
-				for _, name := range handlerNames {
-					handlerCtx, _ := withHandlerActiveProfile(ctx, name)
-					handler, err := getHandler(handlerCtx, name)
-					if err != nil {
-						w.WarnStderrf("Failed to initialize %s: %v", name, err)
-						continue
-					}
-					purger, ok := handler.(auth.TokenPurger)
-					if !ok {
-						w.WarnStderrf("%s does not support token purging", name)
-						continue
-					}
-					n, err := purger.PurgeExpiredTokens(handlerCtx)
-					if err != nil {
-						w.WarnStderrf("Failed to purge expired tokens for %s: %v", name, err)
-						continue
-					}
-					if n > 0 {
-						w.Successf("Purged %d expired access token(s) from %s.", n, name)
-					} else {
-						w.Infof("No expired access tokens found in %s.", name)
-					}
-					total += n
-				}
-				if len(handlerNames) > 1 {
-					if total > 0 {
-						w.Successf("Total: purged %d expired access token(s).", total)
-					} else {
-						w.Infof("No expired access tokens found in any handler.")
-					}
-				}
-				return nil
+				return runTokenPurge(ctx, handlerNames, binName, &outputFlags, ioStreams, cliParams)
 			}
 
 			results := make([]map[string]any, 0)
@@ -238,7 +151,7 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 				kvx.WithIOStreams(ioStreams),
 				kvx.WithOutputContext(ctx),
 				kvx.WithOutputNoColor(cliParams.NoColor),
-				kvx.WithOutputAppName(cliParams.BinaryName+" auth list"),
+				kvx.WithOutputAppName(binName+" auth token list"),
 				kvx.WithOutputColumnOrder([]string{"handler", "cluster", "tokenKind", "scope", "expiresIn", "isExpired"}),
 				kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
 				kvx.WithOutputSchemaJSON(authListSchema),
@@ -267,24 +180,23 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 
 				aliases := statusrows.InstanceAliases(handlerCtx, name)
 				for _, t := range tokens {
-					results = append(results, cachedTokenInfoToMap(t, cliParams.BinaryName, aliases))
+					results = append(results, cachedTokenInfoToMap(t, binName, aliases))
 				}
 			}
 
 			if len(results) == 0 {
-				if outputFlags.Output == "json" || outputFlags.Output == "yaml" || outputFlags.Output == "quiet" {
+				if kvx.IsStructuredFormat(outputOpts.Format) || kvx.IsQuietFormat(outputOpts.Format) {
 					return outputOpts.Write(results)
 				}
 				w.Infof("No cached tokens found.")
 				if unconfigured := listUnconfiguredOfficialHandlers(ctx); len(unconfigured) > 0 {
 					w.Infof("")
 					w.Infof("Hint: additional official auth handlers: %s", strings.Join(unconfigured, ", "))
-					w.Infof("      Run '%s auth login <handler>' to authenticate.", cliParams.BinaryName)
+					w.Infof("      Run '%s auth login <handler>' to authenticate.", binName)
 				}
 				return nil
 			}
 
-			// Apply --expired-only / --valid-only filters.
 			if expiredOnly || validOnly {
 				filtered := make([]map[string]any, 0, len(results))
 				for _, r := range results {
@@ -299,14 +211,13 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 			}
 
 			if len(results) == 0 {
-				if outputFlags.Output == "json" || outputFlags.Output == "yaml" || outputFlags.Output == "quiet" {
+				if kvx.IsStructuredFormat(outputOpts.Format) || kvx.IsQuietFormat(outputOpts.Format) {
 					return outputOpts.Write(results)
 				}
 				w.Infof("No cached tokens matched the filter.")
 				return nil
 			}
 
-			// Apply --sort
 			if sortBy != "" {
 				if err := sortTokenResults(results, sortBy); err != nil {
 					w.Errorf("%v", err)
@@ -325,6 +236,200 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 	cmd.Flags().BoolVar(&purgeExpired, "purge-expired", false, "Remove expired access tokens from the cache (the refresh token and valid tokens are preserved)")
 	cmd.Flags().StringVar(&profile, "profile", "", "Named profile for isolated credential storage (e.g. work, personal)")
 	return cmd
+}
+
+// CommandTokenPurge creates the 'auth token purge' subcommand.
+func CommandTokenPurge(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	var outputFlags flags.KvxOutputFlags
+	var profile string
+	binName := resolveBinaryName(cliParams)
+
+	cmd := &cobra.Command{
+		Use:   "purge [handler]",
+		Short: "Remove expired access tokens from the cache",
+		Long: strings.ReplaceAll(heredoc.Doc(`
+			Remove expired access tokens from the cache across all active auth
+			handlers, or for a single specified handler. Valid access tokens and
+			refresh tokens are preserved.
+
+			Examples:
+			  # Purge expired access tokens across all active handlers
+			  scafctl auth token purge
+
+			  # Purge expired access tokens for Entra only
+			  scafctl auth token purge entra
+
+			  # Purge expired access tokens for a named profile as JSON
+			  scafctl auth token purge entra --profile work -o json
+		`), settings.CliBinaryName, binName),
+		SilenceUsage:      true,
+		Args:              cobra.MaximumNArgs(1),
+		ValidArgsFunction: tokenValidArgsFunction,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			w := writer.FromContext(ctx)
+			if w == nil {
+				return fmt.Errorf("writer not initialized in context")
+			}
+			outputFlags.AppName = binName
+
+			ctx, _, _, err := resolveCommandProfile(ctx, cmd, profile)
+			if err != nil {
+				w.Errorf("%v", err)
+				return exitcode.WithCode(err, exitcode.InvalidInput)
+			}
+
+			handlerNames, emptyDone, err := resolveTokenTargetHandlers(ctx, args, true, binName, &outputFlags, ioStreams, cliParams)
+			if err != nil || emptyDone {
+				return err
+			}
+
+			return runTokenPurge(ctx, handlerNames, binName, &outputFlags, ioStreams, cliParams)
+		},
+	}
+
+	flags.AddKvxOutputFlagsToStruct(cmd, &outputFlags)
+	cmd.Flags().StringVar(&profile, "profile", "", "Named profile for isolated credential storage (e.g. work, personal)")
+	return cmd
+}
+
+func resolveTokenTargetHandlers(
+	ctx context.Context,
+	args []string,
+	isPurge bool,
+	binName string,
+	outputFlags *flags.KvxOutputFlags,
+	ioStreams *terminal.IOStreams,
+	cliParams *settings.Run,
+) ([]string, bool, error) {
+	w := writer.FromContext(ctx)
+	handlerNames := listActiveHandlers(ctx, binName)
+
+	if len(args) > 0 {
+		handlerName := args[0]
+		if err := validateHandlerName(ctx, handlerName); err != nil {
+			if w != nil {
+				w.Errorf("%v", err)
+			}
+			return nil, false, exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+		return []string{handlerName}, false, nil
+	}
+
+	if len(handlerNames) == 0 {
+		unconfigured := listUnconfiguredOfficialHandlers(ctx)
+		if len(unconfigured) == 0 {
+			err := fmt.Errorf("no auth handlers registered")
+			if w != nil {
+				w.Errorf("%v", err)
+			}
+			return nil, false, exitcode.WithCode(err, exitcode.GeneralError)
+		}
+		appSuffix := " auth token list"
+		if isPurge {
+			appSuffix = " auth token purge"
+		}
+		opts := flags.ToKvxOutputOptions(outputFlags,
+			kvx.WithIOStreams(ioStreams),
+			kvx.WithOutputContext(ctx),
+			kvx.WithOutputNoColor(cliParams.NoColor),
+			kvx.WithOutputAppName(binName+appSuffix),
+		)
+		if kvx.IsStructuredFormat(opts.Format) || kvx.IsQuietFormat(opts.Format) || outputFlags.Expression != "" || outputFlags.Where != "" {
+			if isPurge {
+				return nil, true, opts.Write(map[string]any{
+					"handlers":    []map[string]any{},
+					"totalPurged": 0,
+				})
+			}
+			return nil, true, opts.Write([]map[string]any{})
+		}
+		if w != nil {
+			w.Infof("No active authentication sessions.")
+			w.Infof("")
+			w.Infof("Official auth handlers: %s", strings.Join(unconfigured, ", "))
+			w.Infof("Run '%s auth login <handler>' to authenticate (downloads automatically on first use).", binName)
+		}
+		return nil, true, nil
+	}
+
+	return handlerNames, false, nil
+}
+
+func runTokenPurge(
+	ctx context.Context,
+	handlerNames []string,
+	binName string,
+	outputFlags *flags.KvxOutputFlags,
+	ioStreams *terminal.IOStreams,
+	cliParams *settings.Run,
+) error {
+	w := writer.FromContext(ctx)
+	opts := flags.ToKvxOutputOptions(outputFlags,
+		kvx.WithIOStreams(ioStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(cliParams.NoColor),
+		kvx.WithOutputAppName(binName+" auth token purge"),
+	)
+	structured := kvx.IsStructuredFormat(opts.Format) || kvx.IsQuietFormat(opts.Format) || outputFlags.Expression != "" || outputFlags.Where != ""
+
+	total := 0
+	rows := make([]map[string]any, 0, len(handlerNames))
+	for _, name := range handlerNames {
+		handlerCtx, _ := withHandlerActiveProfile(ctx, name)
+		handler, err := getHandler(handlerCtx, name)
+		if err != nil {
+			if structured {
+				rows = append(rows, map[string]any{"handler": name, "purged": 0, "error": err.Error()})
+			} else if w != nil {
+				w.WarnStderrf("Failed to initialize %s: %v", name, err)
+			}
+			continue
+		}
+		purger, ok := handler.(auth.TokenPurger)
+		if !ok {
+			if structured {
+				rows = append(rows, map[string]any{"handler": name, "purged": 0, "status": "skipped: does not support token purging"})
+			} else if w != nil {
+				w.WarnStderrf("%s does not support token purging", name)
+			}
+			continue
+		}
+		n, err := purger.PurgeExpiredTokens(handlerCtx)
+		if err != nil {
+			if structured {
+				rows = append(rows, map[string]any{"handler": name, "purged": 0, "error": err.Error()})
+			} else if w != nil {
+				w.WarnStderrf("Failed to purge expired tokens for %s: %v", name, err)
+			}
+			continue
+		}
+		total += n
+		rows = append(rows, map[string]any{"handler": name, "purged": n})
+		if !structured && w != nil {
+			if n > 0 {
+				w.Successf("Purged %d expired access token(s) from %s.", n, name)
+			} else {
+				w.Infof("No expired access tokens found in %s.", name)
+			}
+		}
+	}
+
+	if structured {
+		return opts.Write(map[string]any{
+			"handlers":    rows,
+			"totalPurged": total,
+		})
+	}
+
+	if len(handlerNames) > 1 && w != nil {
+		if total > 0 {
+			w.Successf("Total: purged %d expired access token(s).", total)
+		} else {
+			w.Infof("No expired access tokens found in any handler.")
+		}
+	}
+	return nil
 }
 
 // sortTokenResults sorts the list results in-place by the given field name.
@@ -347,13 +452,11 @@ func sortTokenResults(results []map[string]any, field string) error {
 
 	sort.Slice(results, func(i, j int) bool {
 		vi, vj := results[i][key], results[j][key]
-		// Time fields
 		if ti, ok := vi.(time.Time); ok {
 			if tj, ok := vj.(time.Time); ok {
 				return ti.Before(tj)
 			}
 		}
-		// String fields
 		si, _ := vi.(string)
 		sj, _ := vj.(string)
 		return si < sj
@@ -369,9 +472,6 @@ func cachedTokenInfoToMap(t *auth.CachedTokenInfo, binaryName string, aliases ma
 		"isExpired": t.IsExpired,
 	}
 
-	// Cluster label for per-instance handlers: reverse-mapped alias/selector when
-	// the token's hostname matches, else the trimmed host. Empty for handlers
-	// whose tokens carry no hostname.
 	if t.Hostname != "" {
 		if label, ok := hostname.AliasForURL(aliases, t.Hostname); ok {
 			row["cluster"] = label
@@ -402,8 +502,6 @@ func cachedTokenInfoToMap(t *auth.CachedTokenInfo, binaryName string, aliases ma
 		row["cachedAt"] = t.CachedAt
 	}
 
-	// Only access tokens can be retrieved via 'auth token'; refresh tokens are
-	// used internally and have no direct retrieval command.
 	if t.TokenKind == "access" {
 		if t.Scope != "" {
 			row["getTokenCommand"] = fmt.Sprintf("%s auth token %s --scope %q --raw", binaryName, t.Handler, t.Scope)

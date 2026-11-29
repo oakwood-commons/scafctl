@@ -29,7 +29,7 @@ scafctl <verb> <kind> [name[@version]] [key=value...] [flags]
 | `run resolver` | Implemented | Resolver-only execution for debugging and inspection (`-s/--solution` for catalog/remote/URL, `-a/--action` scope, `--show-execution`, `--graph`, `--snapshot`) |
 | `run provider` | Implemented | Executes a single provider directly for isolated testing and debugging |
 | `render` / `render solution` | Implemented | Renders executor-ready action graphs (`render` without subcommand runs `render solution` directly), `--action-graph`, `--effective` post-compose YAML, or `--snapshot --snapshot-file` |
-| `get solution/provider/examples/snapshot/cel/template/commands` | Implemented | Lists resources or inspects an instance in detail (`get solution .`, `get solution --usage`, `get examples`) |
+| `get solution/provider/auth-handler/examples/snapshot/cel/template/commands` | Implemented | Lists resources or inspects an instance in detail (`get solution .`, `get solution --usage`, `get auth-handlers`, `get examples`) |
 | `explain <kind>` | Implemented | Schema documentation for resource kinds (`solution`, `provider`, `action`, `resolver`, `workflow`, `spec`, `valueref`, `tokenref`, etc.) |
 | `diff solution/bundle/snapshot` | Implemented | Structural comparison of solutions, bundled solution versions, or execution snapshots |
 | `package solution/plugin` | Implemented | Packages solutions or multi-platform plugins into the local OCI catalog (`build` alias retained) |
@@ -39,7 +39,7 @@ scafctl <verb> <kind> [name[@version]] [key=value...] [flags]
 | `config *` | Implemented | `init`, `view`, `get`, `set`, `unset`, `paths`, `schema`, `validate`, `reset` |
 | `secrets *` | Implemented | `list`, `get`, `set`, `delete`, `exists`, `export`, `import`, `rotate` |
 | `state *` | Implemented | `list`, `show`, `get`, `set`, `delete`, `clear`, `fingerprints` |
-| `auth *` | Implemented | `login`, `logout`, `status`, `list`, `token`, `handlers`, `profile`, `switch`, `alias`, `oauth2`, `diagnose`, `migrate` |
+| `auth *` | Implemented | `login`, `logout`, `status`, `token` (`get`, `list`, `purge`), `handlers`, `profile`, `switch`, `alias`, `oauth2`, `diagnose`, `migrate` |
 | `kube *` | Implemented | `login`, `logout`, `list`, `status` |
 | `cache *` | Implemented | `info`, `clear` (aliases `clean`, `rm`) |
 | `credential-helper *` | Implemented | `install`, `uninstall`, `get`, `store`, `erase`, `list` |
@@ -202,6 +202,10 @@ scafctl get solutions
 # List all providers (built-in + official)
 scafctl get providers
 scafctl get providers -i
+
+# List registered and available auth handlers, or inspect one in detail
+scafctl get auth-handlers
+scafctl get auth-handler github
 
 # Inspect a single operation on an operation-based provider
 scafctl get provider github --operation create_issue
@@ -763,8 +767,10 @@ scafctl auth login entra
 
 # Inspect status, cached tokens, handlers, and diagnostics
 scafctl auth status
-scafctl auth list
+scafctl get auth-handlers
 scafctl auth handlers
+scafctl auth token list
+scafctl auth token purge
 scafctl auth diagnose
 
 # Manage named auth profiles and retrieve debug tokens
@@ -1071,6 +1077,7 @@ scafctl run solution --help
 | `scafctl render solution` | render | solution |
 | `scafctl get solution` | get | solution |
 | `scafctl get provider` | get | provider |
+| `scafctl get auth-handler` | get | auth-handler |
 | `scafctl get examples` | get | examples |
 | `scafctl get snapshot` | get | snapshot |
 | `scafctl explain <kind>` | explain | `<kind>` |
