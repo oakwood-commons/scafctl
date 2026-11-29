@@ -204,7 +204,20 @@ func TestPlanUpdates_AllWithCachedPlugins_UpToDate(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Empty(t, plan.Updates)
-	assert.Contains(t, plan.UpToDate, "exec")
+	assert.Contains(t, plan.UpToDate, UpToDateEntry{Name: "exec", Kind: string(solution.PluginKindProvider)})
+
+	// Dual-kind cached plugins preserve distinct kind identity in UpToDate.
+	seedUpdaterCache(t, cacheDir, "github", "1.5.0")
+	seedUpdaterCache(t, cacheDir, "auth-handler-github", "1.5.0")
+	dualPlan, err := PlanUpdates(t.Context(), cache, fetcher, UpdateOptions{
+		Names:  []string{"github"},
+		Target: UpdateTargetLatest,
+	})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []UpToDateEntry{
+		{Name: "github", Kind: string(solution.PluginKindProvider)},
+		{Name: "github", Kind: string(solution.PluginKindAuthHandler)},
+	}, dualPlan.UpToDate)
 }
 
 func TestPlanUpdates_CatalogResolutionFails(t *testing.T) {
@@ -284,8 +297,26 @@ func TestPlanUpdates_AuthHandlerCacheKey(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Len(t, plan.Updates, 1)
-	assert.Equal(t, "auth-handler-github", plan.Updates[0].Name)
+	assert.Equal(t, "github", plan.Updates[0].Name)
 	assert.Equal(t, string(solution.PluginKindAuthHandler), plan.Updates[0].Kind)
+
+	// Bare auth-handler name ("github") and Kind filter also resolve cleanly.
+	planBare, err := PlanUpdates(t.Context(), cache, fetcher, UpdateOptions{
+		Names:  []string{"github"},
+		Kind:   string(solution.PluginKindAuthHandler),
+		Target: UpdateTargetLatest,
+	})
+	require.NoError(t, err)
+	require.Len(t, planBare.Updates, 1)
+	assert.Equal(t, "github", planBare.Updates[0].Name)
+	assert.Equal(t, string(solution.PluginKindAuthHandler), planBare.Updates[0].Kind)
+
+	_, err = PlanUpdates(t.Context(), cache, fetcher, UpdateOptions{
+		All:  true,
+		Kind: "invalid-kind",
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid plugin kind")
 }
 
 func TestPlanUpdates_ResolvedVersionNotNewer(t *testing.T) {
@@ -314,7 +345,7 @@ func TestPlanUpdates_ResolvedVersionNotNewer(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Empty(t, plan.Updates)
-	assert.Contains(t, plan.UpToDate, "exec")
+	assert.Contains(t, plan.UpToDate, UpToDateEntry{Name: "exec", Kind: string(solution.PluginKindProvider)})
 }
 
 func TestPlanUpdates_EmptyResolvedVersion(t *testing.T) {
@@ -342,7 +373,7 @@ func TestPlanUpdates_EmptyResolvedVersion(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Empty(t, plan.Updates)
-	assert.Contains(t, plan.UpToDate, "github")
+	assert.Contains(t, plan.UpToDate, UpToDateEntry{Name: "github", Kind: string(solution.PluginKindProvider)})
 }
 
 func TestPlanUpdates_DefaultTarget(t *testing.T) {
@@ -371,4 +402,62 @@ func TestPlanUpdates_DefaultTarget(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, plan.Updates, 1)
 	assert.Equal(t, "2.0.0", plan.Updates[0].NewVersion)
+}
+
+func TestResolveCachedKeys_AndValidationGuards(t *testing.T) {
+	t.Parallel()
+
+	cacheDir := t.TempDir()
+	seedUpdaterCache(t, cacheDir, "github", "0.5.0")
+	seedUpdaterCache(t, cacheDir, "auth-handler-github", "0.4.0")
+	cache := NewCache(cacheDir)
+
+	assert.Nil(t, ResolveCachedKeys(nil, "github", "", ""))
+	for _, bad := range []string{"", ".", "..", "../etc", "foo/bar", `foo\bar`, "auth-handler-", "auth-handler-.."} {
+		assert.Nil(t, ResolveCachedKeys(cache, bad, "", ""), "name=%q", bad)
+		_, err := PlanUpdates(t.Context(), cache, nil, UpdateOptions{Names: []string{bad}})
+		require.Error(t, err, "name=%q", bad)
+	}
+	assert.Nil(t, ResolveCachedKeys(cache, "github", "", "../amd64"))
+	_, err := PlanUpdates(t.Context(), cache, nil, UpdateOptions{All: true, Platform: "../amd64"})
+	require.Error(t, err)
+
+	keys := ResolveCachedKeys(cache, "github", "", "")
+	assert.Equal(t, []string{"github", "auth-handler-github"}, keys)
+
+	// ExactCacheKeys selects only the specified cache key without expanding bare names to auth-handler-<name>.
+	mock := &mockCatalogForUpdater{
+		resolveFunc: func(_ context.Context, ref catalog.Reference) (catalog.ArtifactInfo, error) {
+			return catalog.ArtifactInfo{
+				Reference: catalog.Reference{Name: ref.Name, Version: semver.MustParse("1.0.0")},
+				Catalog:   "mock",
+			}, nil
+		},
+	}
+	exactPlan, err := PlanUpdates(t.Context(), cache, newUpdaterFetcher(t, mock.resolveFunc), UpdateOptions{
+		Names:          []string{"github"},
+		ExactCacheKeys: true,
+	})
+	require.NoError(t, err)
+	require.Len(t, exactPlan.Updates, 1)
+	assert.Equal(t, "provider", exactPlan.Updates[0].Kind)
+}
+
+func BenchmarkPluginKindFromCacheKey(b *testing.B) {
+	for b.Loop() {
+		_, _ = PluginKindFromCacheKey("auth-handler-github")
+		_, _ = PluginKindFromCacheKey("github")
+	}
+}
+
+func BenchmarkResolveCachedKeys(b *testing.B) {
+	cacheDir := b.TempDir()
+	c := NewCache(cacheDir)
+	plat := CurrentPlatform()
+	_, _ = c.Put("github", "0.5.0", plat, []byte("prov"))
+	_, _ = c.Put("auth-handler-github", "0.4.0", plat, []byte("auth"))
+	b.ResetTimer()
+	for b.Loop() {
+		_ = ResolveCachedKeys(c, "github", "", plat)
+	}
 }

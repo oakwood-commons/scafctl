@@ -18,7 +18,10 @@ import (
 	"github.com/Masterminds/semver/v3"
 	"github.com/adrg/xdg"
 	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
+	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	provdetail "github.com/oakwood-commons/scafctl/pkg/provider/detail"
@@ -663,21 +666,16 @@ func TestOptions_RunGetProvider_PluginCacheWithProbeFallback(t *testing.T) {
 	})
 }
 
-func TestOptions_filterProviders(t *testing.T) {
-	fromProvider := newMockProvider("from-only", "From capability only", []provider.Capability{provider.CapabilityFrom})
-	transformProvider := newMockProvider("transform-only", "Transform capability only", []provider.Capability{provider.CapabilityTransform})
-	multiCapProvider := newMockProvider("multi-cap", "Multiple capabilities", []provider.Capability{provider.CapabilityFrom, provider.CapabilityTransform})
-	multiCapProvider.descriptor.Category = "network"
-
-	networkProvider := newMockProvider("network-prov", "Network category", []provider.Capability{provider.CapabilityFrom})
-	networkProvider.descriptor.Category = "network"
-
-	storageProvider := newMockProvider("storage-prov", "Storage category", []provider.Capability{provider.CapabilityFrom})
-	storageProvider.descriptor.Category = "storage"
+func TestOptions_filterSummaries(t *testing.T) {
+	fromSummary := Summary{Name: "from-only", Description: "From capability only", Capabilities: "from"}
+	transformSummary := Summary{Name: "transform-only", Description: "Transform capability only", Capabilities: "transform"}
+	multiCapSummary := Summary{Name: "multi-cap", Description: "Multiple capabilities", Capabilities: "from, transform", Category: "network"}
+	networkSummary := Summary{Name: "network-prov", Description: "Network category", Capabilities: "from", Category: "network"}
+	storageSummary := Summary{Name: "storage-prov", Description: "Storage category", Capabilities: "from", Category: "storage"}
 
 	tests := []struct {
 		name       string
-		providers  []provider.Provider
+		summaries  []Summary
 		capability string
 		category   string
 		wantCount  int
@@ -685,7 +683,7 @@ func TestOptions_filterProviders(t *testing.T) {
 	}{
 		{
 			name:       "no_filters_returns_all",
-			providers:  []provider.Provider{fromProvider, transformProvider},
+			summaries:  []Summary{fromSummary, transformSummary},
 			capability: "",
 			category:   "",
 			wantCount:  2,
@@ -693,7 +691,7 @@ func TestOptions_filterProviders(t *testing.T) {
 		},
 		{
 			name:       "filter_by_from_capability",
-			providers:  []provider.Provider{fromProvider, transformProvider, multiCapProvider},
+			summaries:  []Summary{fromSummary, transformSummary, multiCapSummary},
 			capability: "from",
 			category:   "",
 			wantCount:  2,
@@ -701,7 +699,7 @@ func TestOptions_filterProviders(t *testing.T) {
 		},
 		{
 			name:       "filter_by_transform_capability",
-			providers:  []provider.Provider{fromProvider, transformProvider, multiCapProvider},
+			summaries:  []Summary{fromSummary, transformSummary, multiCapSummary},
 			capability: "transform",
 			category:   "",
 			wantCount:  2,
@@ -709,7 +707,7 @@ func TestOptions_filterProviders(t *testing.T) {
 		},
 		{
 			name:       "filter_by_category",
-			providers:  []provider.Provider{networkProvider, storageProvider},
+			summaries:  []Summary{networkSummary, storageSummary},
 			capability: "",
 			category:   "network",
 			wantCount:  1,
@@ -717,7 +715,7 @@ func TestOptions_filterProviders(t *testing.T) {
 		},
 		{
 			name:       "filter_by_both_capability_and_category",
-			providers:  []provider.Provider{fromProvider, multiCapProvider, networkProvider},
+			summaries:  []Summary{fromSummary, multiCapSummary, networkSummary},
 			capability: "from",
 			category:   "network",
 			wantCount:  2,
@@ -725,7 +723,7 @@ func TestOptions_filterProviders(t *testing.T) {
 		},
 		{
 			name:       "capability_filter_case_insensitive",
-			providers:  []provider.Provider{fromProvider, transformProvider},
+			summaries:  []Summary{fromSummary, transformSummary},
 			capability: "FROM",
 			category:   "",
 			wantCount:  1,
@@ -733,7 +731,7 @@ func TestOptions_filterProviders(t *testing.T) {
 		},
 		{
 			name:       "category_filter_case_insensitive",
-			providers:  []provider.Provider{networkProvider, storageProvider},
+			summaries:  []Summary{networkSummary, storageSummary},
 			capability: "",
 			category:   "NETWORK",
 			wantCount:  1,
@@ -741,7 +739,7 @@ func TestOptions_filterProviders(t *testing.T) {
 		},
 		{
 			name:       "no_matches_returns_empty",
-			providers:  []provider.Provider{fromProvider, transformProvider},
+			summaries:  []Summary{fromSummary, transformSummary},
 			capability: "validation",
 			category:   "",
 			wantCount:  0,
@@ -756,13 +754,13 @@ func TestOptions_filterProviders(t *testing.T) {
 				Category:   tc.category,
 			}
 
-			result := options.filterProviders(tc.providers)
+			result := options.filterSummaries(tc.summaries)
 
 			assert.Len(t, result, tc.wantCount)
 			for _, wantName := range tc.wantNames {
 				found := false
-				for _, p := range result {
-					if p.Descriptor().Name == wantName {
+				for _, s := range result {
+					if s.Name == wantName {
 						found = true
 						break
 					}
@@ -1042,6 +1040,10 @@ func TestOptions_getRegistry(t *testing.T) {
 }
 
 func TestOptions_RunListProviders_IncludesOfficialProviders(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	xdg.Reload()
+	t.Cleanup(xdg.Reload)
+
 	t.Run("includes_official_providers_when_registry_in_context", func(t *testing.T) {
 		var outBuf bytes.Buffer
 		ioStreams := &terminal.IOStreams{
@@ -1123,27 +1125,53 @@ func TestOptions_RunListProviders_IncludesOfficialProviders(t *testing.T) {
 		}
 	})
 
-	t.Run("excludes_official_providers_when_capability_filter_set", func(t *testing.T) {
+	t.Run("filters_official_and_cached_providers_by_capability", func(t *testing.T) {
+		tmpCache := t.TempDir()
+		t.Setenv("XDG_CACHE_HOME", tmpCache)
+		xdg.Reload()
+		t.Cleanup(xdg.Reload)
+
+		// Seed a cached plugin binary + warm DescriptorCache entry for "custom-action-prov".
+		cache := plugin.NewCache(settings.PluginCacheDirFor("mycli"))
+		customActionBin, putErr := cache.Put("custom-action-prov", "1.2.0", plugin.CurrentPlatform(), []byte("stub"))
+		require.NoError(t, putErr)
+
+		optsForCache := &Options{BinaryName: "mycli"}
+		require.NoError(t, optsForCache.descriptorCache().PutForBinary("custom-action-prov", customActionBin, provider.Descriptor{
+			Name:         "custom-action-prov",
+			DisplayName:  "Custom Action Provider",
+			APIVersion:   "v1",
+			Version:      semver.MustParse("1.2.0"),
+			Description:  "Cached custom action plugin",
+			Category:     "automation",
+			Capabilities: []provider.Capability{provider.CapabilityAction},
+		}))
+
 		var outBuf bytes.Buffer
 		ioStreams := &terminal.IOStreams{
 			Out:    &outBuf,
 			ErrOut: &outBuf,
 		}
-		cliParams := &settings.Run{}
+		cliParams := &settings.Run{BinaryName: "mycli"}
 		reg := provider.NewRegistry(provider.WithAllowOverwrite(true))
-		mp := newMockProvider("builtin-prov", "A built-in provider", []provider.Capability{provider.CapabilityFrom})
-		_ = reg.Register(mp)
+		mp := newMockProvider("builtin-prov", "A built-in provider", []provider.Capability{provider.CapabilityAction})
+		mp.descriptor.OutputSchemas[provider.CapabilityAction] = schemahelper.ObjectSchema(nil, map[string]*jsonschema.Schema{
+			"success": schemahelper.BoolProp("Success"),
+		})
+		require.NoError(t, reg.Register(mp))
 
 		options := &Options{
+			BinaryName:     "mycli",
 			IOStreams:      ioStreams,
 			CliParams:      cliParams,
 			registry:       reg,
-			Capability:     "from",
+			Capability:     "action",
 			KvxOutputFlags: flags.KvxOutputFlags{Output: "json"},
 		}
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
-			{Name: "exec", CatalogRef: "exec", DefaultVersion: "latest"},
+			{Name: "exec", CatalogRef: "exec", DefaultVersion: "latest", Capabilities: []string{"action", "from"}},
+			{Name: "env", CatalogRef: "env", DefaultVersion: "latest", Capabilities: []string{"from"}},
 		})
 
 		w := writer.New(ioStreams, cliParams)
@@ -1153,30 +1181,67 @@ func TestOptions_RunListProviders_IncludesOfficialProviders(t *testing.T) {
 		err := options.RunListProviders(ctx)
 		require.NoError(t, err)
 
-		output := outBuf.String()
-		assert.Contains(t, output, "builtin-prov")
-		assert.NotContains(t, output, "exec")
-
 		var items []map[string]any
-		require.NoError(t, json.Unmarshal([]byte(output), &items))
+		require.NoError(t, json.Unmarshal(outBuf.Bytes(), &items))
+
+		byName := make(map[string]map[string]any, len(items))
 		for _, item := range items {
-			assert.NotEqual(t, "official", item["source"], "should not contain official providers when capability filter set")
+			byName[item["name"].(string)] = item
 		}
+		assert.Contains(t, byName, "builtin-prov")
+		assert.Contains(t, byName, "exec", "official provider declaring action capability must be included")
+		assert.Equal(t, "action, from", byName["exec"]["capabilities"])
+		assert.Contains(t, byName, "custom-action-prov", "cached plugin declaring action capability must be included")
+		assert.Equal(t, "local", byName["custom-action-prov"]["source"])
+		assert.NotContains(t, byName, "env", "official provider without action capability must be excluded")
 	})
 
-	t.Run("excludes_official_providers_when_category_filter_set", func(t *testing.T) {
+	t.Run("filters_by_category_across_builtin_cached_official_and_local_providers", func(t *testing.T) {
+		tmpCache := t.TempDir()
+		t.Setenv("XDG_CACHE_HOME", tmpCache)
+		xdg.Reload()
+		t.Cleanup(xdg.Reload)
+
+		const bin = "mycli"
+		cache := plugin.NewCache(settings.PluginCacheDirFor(bin))
+		gitBinPath, err := cache.Put("git", "0.5.0", plugin.CurrentPlatform(), []byte("stub-git"))
+		require.NoError(t, err)
+		netBinPath, err := cache.Put("custom-net-prov", "1.0.0", plugin.CurrentPlatform(), []byte("stub-net"))
+		require.NoError(t, err)
+
+		optsForCache := &Options{BinaryName: bin}
+		require.NoError(t, optsForCache.descriptorCache().PutForBinary("git", gitBinPath, provider.Descriptor{
+			Name:         "git",
+			DisplayName:  "Git Provider",
+			APIVersion:   "v1",
+			Version:      semver.MustParse("0.5.0"),
+			Description:  "Git operations",
+			Category:     "network",
+			Capabilities: []provider.Capability{provider.CapabilityFrom},
+		}))
+		require.NoError(t, optsForCache.descriptorCache().PutForBinary("custom-net-prov", netBinPath, provider.Descriptor{
+			Name:         "custom-net-prov",
+			DisplayName:  "Custom Network Provider",
+			APIVersion:   "v1",
+			Version:      semver.MustParse("1.0.0"),
+			Description:  "Cached network plugin",
+			Category:     "network",
+			Capabilities: []provider.Capability{provider.CapabilityFrom},
+		}))
+
 		var outBuf bytes.Buffer
 		ioStreams := &terminal.IOStreams{
 			Out:    &outBuf,
 			ErrOut: &outBuf,
 		}
-		cliParams := &settings.Run{}
+		cliParams := &settings.Run{BinaryName: bin}
 		reg := provider.NewRegistry(provider.WithAllowOverwrite(true))
 		mp := newMockProvider("builtin-prov", "A built-in provider", []provider.Capability{provider.CapabilityFrom})
 		mp.descriptor.Category = "network"
 		_ = reg.Register(mp)
 
 		options := &Options{
+			BinaryName:     bin,
 			IOStreams:      ioStreams,
 			CliParams:      cliParams,
 			registry:       reg,
@@ -1186,24 +1251,77 @@ func TestOptions_RunListProviders_IncludesOfficialProviders(t *testing.T) {
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
 			{Name: "exec", CatalogRef: "exec", DefaultVersion: "latest"},
+			{Name: "git", CatalogRef: "git", DefaultVersion: "latest"},
 		})
 
 		w := writer.New(ioStreams, cliParams)
 		ctx := writer.WithWriter(context.Background(), w)
 		ctx = official.WithRegistry(ctx, officialReg)
 
-		err := options.RunListProviders(ctx)
+		err = options.RunListProviders(ctx)
 		require.NoError(t, err)
 
-		output := outBuf.String()
-		assert.Contains(t, output, "builtin-prov")
-		assert.NotContains(t, output, "exec")
-
 		var items []map[string]any
-		require.NoError(t, json.Unmarshal([]byte(output), &items))
+		require.NoError(t, json.Unmarshal(outBuf.Bytes(), &items))
+		byName := make(map[string]map[string]any, len(items))
 		for _, item := range items {
-			assert.NotEqual(t, "official", item["source"], "should not contain official providers when category filter set")
+			byName[item["name"].(string)] = item
 		}
+		assert.Contains(t, byName, "builtin-prov")
+		assert.Contains(t, byName, "git", "cached official provider with matching descriptor category must be included")
+		assert.Equal(t, "official", byName["git"]["source"])
+		assert.Equal(t, "0.5.0", byName["git"]["version"])
+		assert.Contains(t, byName, "custom-net-prov", "cached local provider with matching descriptor category must be included")
+		assert.Equal(t, "local", byName["custom-net-prov"]["source"])
+		assert.NotContains(t, byName, "exec", "uncached official provider without category metadata must be excluded")
+
+		// Constrained official provider (^1.0.0) with cached 1.2.0 and 2.0.0 does not enrich from warm 2.0.0 descriptor.
+		_, err = cache.Put("constrained", "1.2.0", plugin.CurrentPlatform(), []byte("stub-1.2"))
+		require.NoError(t, err)
+		constrainedV2Path, err := cache.Put("constrained", "2.0.0", plugin.CurrentPlatform(), []byte("stub-2.0"))
+		require.NoError(t, err)
+		require.NoError(t, optsForCache.descriptorCache().PutForBinary("constrained", constrainedV2Path, provider.Descriptor{
+			Name:         "constrained",
+			APIVersion:   "v1",
+			Version:      semver.MustParse("2.0.0"),
+			Category:     "network",
+			Capabilities: []provider.Capability{provider.CapabilityFrom},
+		}))
+		outBuf.Reset()
+		constrainedCtx := official.WithRegistry(writer.WithWriter(context.Background(), w), official.NewRegistryFrom([]official.Provider{
+			{Name: "constrained", CatalogRef: "constrained", DefaultVersion: "^1.0.0"},
+		}))
+		require.NoError(t, options.RunListProviders(constrainedCtx))
+		assert.NotContains(t, outBuf.String(), "constrained", "mismatched 2.0.0 warm descriptor must not be used when constraint resolves 1.2.0")
+
+		// Same-version binaries under different catalog hashes do not share warm descriptor entries across catalogs.
+		catA := config.CatalogConfig{Name: config.CatalogNameOfficial, Type: config.CatalogTypeOCI, URL: "https://cat-a.example.com/plugins"}
+		catB := config.CatalogConfig{Name: config.CatalogNameOfficial, Type: config.CatalogTypeOCI, URL: "https://cat-b.example.com/plugins"}
+		hashA, okA := catalogindex.FromConfig(&config.Config{Catalogs: []config.CatalogConfig{catA}}).IdentityForAlias(config.CatalogNameOfficial)
+		require.True(t, okA)
+		hashB, okB := catalogindex.FromConfig(&config.Config{Catalogs: []config.CatalogConfig{catB}}).IdentityForAlias(config.CatalogNameOfficial)
+		require.True(t, okB)
+
+		catABin, err := cache.Put("samever", "1.0.0", plugin.CurrentPlatform(), []byte("bin-a"), plugin.WithRegistryHash(hashA.RegistryHash()))
+		require.NoError(t, err)
+		_, err = cache.Put("samever", "1.0.0", plugin.CurrentPlatform(), []byte("bin-b-different"), plugin.WithRegistryHash(hashB.RegistryHash()))
+		require.NoError(t, err)
+		require.NoError(t, optsForCache.descriptorCache().PutForBinary("samever", catABin, provider.Descriptor{
+			Name:         "samever",
+			APIVersion:   "v1",
+			Version:      semver.MustParse("1.0.0"),
+			Category:     "network",
+			Capabilities: []provider.Capability{provider.CapabilityFrom},
+		}))
+		outBuf.Reset()
+		switchedCtx := config.WithConfig(
+			official.WithRegistry(writer.WithWriter(context.Background(), w), official.NewRegistryFrom([]official.Provider{
+				{Name: "samever", CatalogRef: "samever", DefaultVersion: "1.0.0"},
+			})),
+			&config.Config{Catalogs: []config.CatalogConfig{catB}},
+		)
+		require.NoError(t, options.RunListProviders(switchedCtx))
+		assert.NotContains(t, outBuf.String(), "samever", "descriptor bound to catalog A binary must not satisfy catalog B binary of the same version")
 	})
 }
 
@@ -2050,4 +2168,182 @@ func TestOptions_RunGetProvider_SingleOperation_UncachedOfficial(t *testing.T) {
 	require.Error(t, errCachedBroken)
 	assert.Contains(t, errCachedBroken.Error(), "failed to load cached plugin descriptor")
 	assert.NotContains(t, errCachedBroken.Error(), "plugin is not cached locally")
+}
+
+func TestOptions_DisableOfficialProviders_PreservesPolicyGatesAndOfficialIdentity(t *testing.T) {
+	cacheHome := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheHome)
+	xdg.Reload()
+	t.Cleanup(xdg.Reload)
+
+	markerDir := t.TempDir()
+	probePayload := func(markerName string) []byte {
+		markerPath := filepath.Join(markerDir, markerName)
+		return []byte("#!/bin/sh\necho probed > \"" + markerPath + "\"\nexit 1\n")
+	}
+
+	overriddenOfficialCfg := config.CatalogConfig{
+		Name: config.CatalogNameOfficial,
+		Type: config.CatalogTypeOCI,
+		URL:  "https://mirror.example.com/official-plugins",
+	}
+	corpCatalogCfg := config.CatalogConfig{
+		Name: "corp",
+		Type: config.CatalogTypeOCI,
+		URL:  "https://corp.example.com/plugins",
+	}
+
+	idx := catalogindex.FromConfig(&config.Config{
+		Catalogs: []config.CatalogConfig{overriddenOfficialCfg, corpCatalogCfg},
+	})
+	offID, ok := idx.IdentityForAlias(config.CatalogNameOfficial)
+	require.True(t, ok)
+	corpID, ok := idx.IdentityForAlias("corp")
+	require.True(t, ok)
+
+	cache := plugin.NewCache(settings.PluginCacheDirFor("mycli"))
+	platform := plugin.CurrentPlatform()
+
+	t.Run("restrictive_allowlist_with_only_official_permitted_blocks_all_cached_binaries_before_probe", func(t *testing.T) {
+		_, err := cache.Put("flat-forbidden", "1.0.0", platform, probePayload("allowlist-flat"))
+		require.NoError(t, err)
+		_, err = cache.Put("corp-forbidden", "1.0.0", platform, probePayload("allowlist-corp"), plugin.WithRegistryHash(corpID.RegistryHash()))
+		require.NoError(t, err)
+		_, err = cache.Put("off-forbidden", "1.0.0", platform, probePayload("allowlist-off"), plugin.WithRegistryHash(offID.RegistryHash()))
+		require.NoError(t, err)
+
+		cfg := &config.Config{
+			Settings: config.Settings{DisableOfficialProviders: true},
+			Catalogs: []config.CatalogConfig{overriddenOfficialCfg, corpCatalogCfg},
+		}
+		var outBuf bytes.Buffer
+		ioStreams := &terminal.IOStreams{Out: &outBuf, ErrOut: &outBuf}
+		cliParams := &settings.Run{BinaryName: "mycli", NoColor: true}
+		w := writer.New(ioStreams, cliParams)
+
+		ctx := writer.WithWriter(context.Background(), w)
+		ctx = config.WithConfig(ctx, cfg)
+		ctx = catalogindex.WithIndex(ctx, idx.WithAllowed([]string{config.CatalogNameOfficial}))
+
+		opts := &Options{
+			IOStreams:      ioStreams,
+			CliParams:      cliParams,
+			BinaryName:     "mycli",
+			KvxOutputFlags: flags.KvxOutputFlags{Output: "json"},
+			registry:       provider.NewRegistry(),
+		}
+
+		for _, forbiddenName := range []string{"flat-forbidden", "corp-forbidden", "off-forbidden"} {
+			getErr := opts.RunGetProvider(ctx, forbiddenName)
+			require.Error(t, getErr)
+			assert.Contains(t, getErr.Error(), "not found")
+		}
+
+		outBuf.Reset()
+		require.NoError(t, opts.RunListProviders(ctx))
+		assert.Equal(t, "[]", strings.TrimSpace(outBuf.String()))
+
+		for _, markerName := range []string{"allowlist-flat", "allowlist-corp", "allowlist-off"} {
+			assert.NoFileExists(t, filepath.Join(markerDir, markerName))
+		}
+	})
+
+	t.Run("restrictive_plugin_policy_preserved_when_official_excluded", func(t *testing.T) {
+		_, err := cache.Put("policy-blocked", "1.0.0", platform, probePayload("policy-blocked"), plugin.WithRegistryHash(corpID.RegistryHash()))
+		require.NoError(t, err)
+
+		cfg := &config.Config{
+			Settings: config.Settings{DisableOfficialProviders: true},
+			Catalogs: []config.CatalogConfig{overriddenOfficialCfg, corpCatalogCfg},
+		}
+		var outBuf bytes.Buffer
+		ioStreams := &terminal.IOStreams{Out: &outBuf, ErrOut: &outBuf}
+		cliParams := &settings.Run{BinaryName: "mycli", NoColor: true}
+		w := writer.New(ioStreams, cliParams)
+
+		ctx := writer.WithWriter(context.Background(), w)
+		ctx = config.WithConfig(ctx, cfg)
+		ctx = catalogindex.WithIndex(ctx, idx.WithPluginPolicies(map[string]catalog.PluginPolicy{
+			config.CatalogNameOfficial: {AllowAll: true},
+			"corp":                     {Plugins: []string{"explicitly-allowed"}},
+		}))
+
+		opts := &Options{
+			IOStreams:      ioStreams,
+			CliParams:      cliParams,
+			BinaryName:     "mycli",
+			KvxOutputFlags: flags.KvxOutputFlags{Output: "json"},
+			registry:       provider.NewRegistry(),
+		}
+
+		getErr := opts.RunGetProvider(ctx, "policy-blocked")
+		require.Error(t, getErr)
+		assert.Contains(t, getErr.Error(), "not found")
+		assert.NoFileExists(t, filepath.Join(markerDir, "policy-blocked"))
+	})
+
+	t.Run("config_only_overridden_official_url_retains_attribution_and_skips_probe", func(t *testing.T) {
+		_, err := cache.Put("mirror-official-only", "1.0.0", platform, probePayload("mirror-official-only"), plugin.WithRegistryHash(offID.RegistryHash()))
+		require.NoError(t, err)
+
+		cfg := &config.Config{
+			Settings: config.Settings{DisableOfficialProviders: true},
+			Catalogs: []config.CatalogConfig{overriddenOfficialCfg},
+		}
+		var outBuf bytes.Buffer
+		ioStreams := &terminal.IOStreams{Out: &outBuf, ErrOut: &outBuf}
+		cliParams := &settings.Run{BinaryName: "mycli", NoColor: true}
+		w := writer.New(ioStreams, cliParams)
+
+		ctx := writer.WithWriter(context.Background(), w)
+		ctx = config.WithConfig(ctx, cfg)
+
+		opts := &Options{
+			IOStreams:      ioStreams,
+			CliParams:      cliParams,
+			BinaryName:     "mycli",
+			KvxOutputFlags: flags.KvxOutputFlags{Output: "json"},
+			registry:       provider.NewRegistry(),
+		}
+
+		getErr := opts.RunGetProvider(ctx, "mirror-official-only")
+		require.Error(t, getErr)
+		assert.Contains(t, getErr.Error(), "not found")
+
+		outBuf.Reset()
+		require.NoError(t, opts.RunListProviders(ctx))
+		assert.NotContains(t, outBuf.String(), "mirror-official-only")
+		assert.NoFileExists(t, filepath.Join(markerDir, "mirror-official-only"))
+	})
+
+	t.Run("config_only_selects_non_official_catalog_over_higher_priority_overridden_official", func(t *testing.T) {
+		_, err := cache.Put("shared-prov", "2.0.0", platform, probePayload("shared-official"), plugin.WithRegistryHash(offID.RegistryHash()))
+		require.NoError(t, err)
+		corpPath, err := cache.Put("shared-prov", "1.5.0", platform, []byte("stub"), plugin.WithRegistryHash(corpID.RegistryHash()))
+		require.NoError(t, err)
+
+		cfg := &config.Config{
+			Settings: config.Settings{DisableOfficialProviders: true},
+			Catalogs: []config.CatalogConfig{overriddenOfficialCfg, corpCatalogCfg},
+		}
+		ctx := config.WithConfig(context.Background(), cfg)
+		resolveCtx, excludeOfficial := providerResolveContext(ctx)
+		assert.True(t, excludeOfficial)
+
+		res, found, resolveErr := plugin.ResolveCachedPlugin(
+			resolveCtx,
+			official.Provider{Name: "shared-prov", CatalogRef: "shared-prov"}.ToPluginDependency(),
+			plugin.CachedResolveConfig{Cache: cache, BinaryName: "mycli"},
+		)
+		if res.Release != nil {
+			defer res.Release()
+		}
+		require.NoError(t, resolveErr)
+		require.True(t, found)
+		assert.Equal(t, "corp", res.Catalog)
+		assert.Equal(t, "1.5.0", res.Version)
+		assert.Equal(t, corpPath, res.Path)
+		assert.False(t, isExcludedOfficialCacheHit(ctx, excludeOfficial, res))
+		assert.NoFileExists(t, filepath.Join(markerDir, "shared-official"))
+	})
 }

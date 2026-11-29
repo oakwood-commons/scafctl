@@ -158,3 +158,66 @@ func TestDescriptorCache_EmptyNameReturnsNil(t *testing.T) {
 	got := cache.Get("empty-name")
 	assert.Nil(t, got, "expected nil for entry with empty descriptor name")
 }
+
+func TestDescriptorCache_StaleFingerprintAfterBinaryReplacement(t *testing.T) {
+	t.Parallel()
+
+	cache := NewDescriptorCache(t.TempDir(), 24*time.Hour)
+	binPath := filepath.Join(t.TempDir(), "my-prov")
+
+	v1 := semver.MustParse("1.0.0")
+	v2 := semver.MustParse("2.0.0")
+	descV1 := provider.Descriptor{Name: "my-prov", Version: v1}
+	descV2 := provider.Descriptor{Name: "my-prov", Version: v2}
+
+	require.NoError(t, os.WriteFile(binPath, []byte("v1-bin"), 0o600))
+	fp1, ok := StatBinaryFingerprint(binPath)
+	require.True(t, ok)
+
+	require.NoError(t, cache.PutForFingerprint("my-prov", fp1, descV1))
+	got, hit := cache.GetForBinary("my-prov", binPath)
+	require.True(t, hit)
+	require.NotNil(t, got)
+	assert.Equal(t, "1.0.0", got.Version.String())
+
+	// Replace binary at the same path with a different byte size.
+	require.NoError(t, os.WriteFile(binPath, []byte("v2-binary-larger"), 0o600))
+	got, hit = cache.GetForBinary("my-prov", binPath)
+	assert.False(t, hit, "expected cache miss after in-place binary size change")
+	assert.Nil(t, got)
+
+	cache.Invalidate("my-prov")
+	require.NoError(t, cache.PutForFingerprint("my-prov", fp1, descV1))
+	assert.Nil(t, cache.Get("my-prov"), "PutForFingerprint must not persist stale size fingerprint")
+	_, hit = cache.GetForBinary("my-prov", binPath)
+	assert.False(t, hit)
+
+	// Bind fresh fingerprint for the 16-byte binary, then replace in-place with
+	// an equal-length binary and bumped modification timestamp.
+	fp2, ok := StatBinaryFingerprint(binPath)
+	require.True(t, ok)
+	require.NoError(t, cache.PutForFingerprint("my-prov", fp2, descV2))
+	got, hit = cache.GetForBinary("my-prov", binPath)
+	require.True(t, hit)
+	require.NotNil(t, got)
+	assert.Equal(t, "2.0.0", got.Version.String())
+
+	require.NoError(t, os.WriteFile(binPath, []byte("v2-binary-edited"), 0o600))
+	bumpedMod := time.Unix(0, fp2.ModNano).Add(2 * time.Second)
+	require.NoError(t, os.Chtimes(binPath, bumpedMod, bumpedMod))
+
+	fp3, ok := StatBinaryFingerprint(binPath)
+	require.True(t, ok)
+	require.Equal(t, fp2.Size, fp3.Size)
+	require.NotEqual(t, fp2.ModNano, fp3.ModNano)
+
+	got, hit = cache.GetForBinary("my-prov", binPath)
+	assert.False(t, hit, "expected cache miss after same-size modification-time change")
+	assert.Nil(t, got)
+
+	cache.Invalidate("my-prov")
+	require.NoError(t, cache.PutForFingerprint("my-prov", fp2, descV2))
+	assert.Nil(t, cache.Get("my-prov"), "PutForFingerprint must not persist stale mtime fingerprint")
+	_, hit = cache.GetForBinary("my-prov", binPath)
+	assert.False(t, hit)
+}

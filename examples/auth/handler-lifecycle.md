@@ -33,9 +33,10 @@ gcp      Google Cloud   available   catalog
 gitlab   GitLab         installed   custom-oauth2            interactive
 ~~~
 
-> Note: `scafctl auth handlers` inspects all handlers and manages cached plugin
-> binaries (`source: plugin` / `catalog`). Entries configured under
-> `auth.customOAuth2` show `source: custom-oauth2` and are managed via
+> Note: `scafctl auth handlers` (canonical alias: `scafctl get auth-handler`) is
+> read-only inspection across all handlers, while `scafctl plugins` manages
+> cached plugin binaries (`source: plugin` / `catalog`). Entries configured
+> under `auth.customOAuth2` show `source: custom-oauth2` and are managed via
 > `scafctl auth oauth2 add|remove|list` (see
 > [custom-oauth2-config.md](custom-oauth2-config.md)).
 
@@ -64,12 +65,12 @@ Download a handler plugin before first use. Useful for:
 - Ensuring a specific handler version is cached
 
 ~~~bash
-# Install a handler
-scafctl auth handlers install github
-scafctl auth handlers install entra
+# Install a handler (auto-detected; pass --kind auth-handler for dual-kind names like github when you only want the auth handler)
+scafctl plugins install entra
+scafctl plugins install github --kind auth-handler
 
-# Force re-download (replaces cached binary)
-scafctl auth handlers install entra --force
+# Bypass local cache and re-download
+scafctl plugins install entra --no-cache
 ~~~
 
 ## Third-Party Handlers
@@ -84,7 +85,7 @@ scafctl package plugin --name openshift --kind auth-handler --version 0.1.0 \
 
 # It is now resolvable by name
 scafctl catalog list --kind auth-handler   # shows: openshift
-scafctl auth handlers install openshift
+scafctl plugins install openshift
 scafctl auth login openshift
 scafctl kube login prod --handler openshift
 ~~~
@@ -115,8 +116,8 @@ download on next use:
 
 ~~~bash
 # Remove a handler's cached binary
-scafctl auth handlers remove github
-scafctl auth handlers remove entra
+scafctl plugins remove entra
+scafctl plugins remove github --kind auth-handler
 ~~~
 
 After removal, the handler will be re-downloaded automatically on next
@@ -152,8 +153,8 @@ scafctl auth logout <Tab>
 
 ~~~bash
 # On a machine with internet access:
-scafctl auth handlers install github
-scafctl auth handlers install entra
+scafctl plugins install entra
+scafctl plugins install github --kind auth-handler
 
 # Copy the plugin cache directory to the air-gapped machine:
 # Default location: ~/.cache/scafctl/plugins/

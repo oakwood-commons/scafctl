@@ -215,6 +215,14 @@ func TestDiskKey(t *testing.T) {
 		assert.Equal(t, "myplugin/a1b2c3d4e5f67890\x001.2.3\x00darwin/arm64", key.Key)
 		assert.Equal(t, "myplugin/a1b2c3d4e5f67890/1.2.3/darwin-arm64/myplugin", key.Path)
 	})
+
+	t.Run("windows platform appends exe suffix with and without registry hash", func(t *testing.T) {
+		plain := diskKey("myplugin", "1.2.3", "windows/amd64")
+		assert.Equal(t, "myplugin/1.2.3/windows-amd64/myplugin.exe", plain.Path)
+
+		hashed := diskKey("myplugin/a1b2c3d4e5f67890", "1.2.3", "windows/amd64")
+		assert.Equal(t, "myplugin/a1b2c3d4e5f67890/1.2.3/windows-amd64/myplugin.exe", hashed.Path)
+	})
 }
 
 func TestParseDiskKey(t *testing.T) {
@@ -266,6 +274,8 @@ func TestParseRelativePath(t *testing.T) {
 		// 5-segment paths with registry hash.
 		{"valid with registry hash", "aws-provider/a1b2c3d4e5f67890/1.5.3/darwin-arm64/aws-provider", "aws-provider/a1b2c3d4e5f67890", "1.5.3", "darwin/arm64", true},
 		{"valid with registry hash windows", "myplugin/deadbeef01234567/2.0.0/windows-amd64/myplugin.exe", "myplugin/deadbeef01234567", "2.0.0", "windows/amd64", true},
+		{"suffixless windows flat rejected", "myplugin/1.0.0/windows-amd64/myplugin", "", "", "", false},
+		{"suffixless windows registry hash rejected", "myplugin/deadbeef01234567/2.0.0/windows-amd64/myplugin", "", "", "", false},
 		{"5-segment binary mismatch", "myplugin/hash123/1.0.0/linux-amd64/other", "", "", "", false},
 	}
 	for _, tt := range tests {
@@ -347,6 +357,33 @@ func TestCache_WarmUp(t *testing.T) {
 		// No versions indexed.
 		_, ok := vc.Latest("random", "linux/amd64")
 		assert.False(t, ok)
+	})
+
+	t.Run("rejects suffixless windows binaries in flat and registry-hashed layouts", func(t *testing.T) {
+		dir := t.TempDir()
+
+		for _, rel := range []string{
+			"winplug/1.0.0/windows-amd64/winplug",
+			"winplug/a1b2c3d4e5f67890/1.0.0/windows-amd64/winplug",
+		} {
+			full := filepath.Join(dir, filepath.FromSlash(rel))
+			require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o700))
+			require.NoError(t, os.WriteFile(full, []byte("legacy-no-exe"), 0o600))
+		}
+
+		vc, err := New(dir, 4096)
+		require.NoError(t, err)
+		require.NoError(t, vc.WarmUp())
+
+		_, okFlat := vc.Latest("winplug", "windows/amd64")
+		assert.False(t, okFlat, "suffixless flat Windows file must not be indexed")
+		_, _, pinFlat := vc.Pin("winplug", "1.0.0", "windows/amd64")
+		assert.False(t, pinFlat, "Pin must not report a hit for a missing .exe path")
+
+		_, okHashed := vc.Latest("winplug/a1b2c3d4e5f67890", "windows/amd64")
+		assert.False(t, okHashed, "suffixless registry-hashed Windows file must not be indexed")
+		_, _, pinHashed := vc.Pin("winplug/a1b2c3d4e5f67890", "1.0.0", "windows/amd64")
+		assert.False(t, pinHashed, "Pin must not report a hit for a missing hashed .exe path")
 	})
 
 	t.Run("empty directory", func(t *testing.T) {

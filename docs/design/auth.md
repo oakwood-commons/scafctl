@@ -43,7 +43,7 @@ scafctl package plugin --name openshift --kind auth-handler --version 0.1.0 \
   --platform darwin/arm64=./dist/scafctl-plugin-auth-openshift
 
 # Resolve and use it by name -- no allowlist gate
-scafctl auth handlers install openshift
+scafctl plugins install openshift
 scafctl auth login openshift
 scafctl kube login prod --handler openshift
 ```
@@ -54,7 +54,7 @@ External auth handlers use the same go-plugin mechanism as providers. See
 ### Auth Handler Resolution
 
 When a handler name is requested (via `auth login`, `auth token`,
-`auth handlers install`, `kube login --handler`, or the `kubectl`/`oc`
+`plugins install`, `kube login --handler`, or the `kubectl`/`oc`
 exec-credential helper), scafctl resolves it by name in this order:
 
 1. **Config pin** -- if `auth.handlers.<name>.plugin` is set, its catalog

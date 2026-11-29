@@ -4,8 +4,8 @@
 package auth
 
 import (
-	"context"
 	"encoding/json"
+	"path/filepath"
 	"testing"
 
 	"github.com/oakwood-commons/kvx/pkg/tui"
@@ -25,7 +25,9 @@ import (
 )
 
 func TestCommandHandlers_EmbedderBinaryNameIsolation(t *testing.T) {
-	t.Parallel()
+	xdgRoot := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(xdgRoot, "cache"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(xdgRoot, "data"))
 
 	const embedder = "mycli-handlers-embedder"
 	cacheDir := settings.PluginCacheDirFor(embedder)
@@ -122,15 +124,7 @@ func TestClassifyHandlerSource_CustomOAuth2AndBuiltInAndLazyPlugin(t *testing.T)
 	require.True(t, exists)
 	assert.Equal(t, "custom-oauth2", handlerinfo.ClassifyHandlerSource(disabledHandler))
 
-	cfgCtx := config.WithConfig(context.Background(), &config.Config{
-		Auth: config.GlobalAuthConfig{
-			CustomOAuth2: []config.CustomOAuth2Config{{Name: "quay"}},
-		},
-	})
-	mycliParams := &settings.Run{BinaryName: "mycli"}
-	rmErr := removeAuthHandler(cfgCtx, "quay", mycliParams, plugin.NewCache(t.TempDir()))
-	require.Error(t, rmErr)
-	assert.Contains(t, rmErr.Error(), "mycli auth oauth2 remove quay")
+	assert.Empty(t, cmd.Commands(), "auth handlers is read-only inspection without install/remove subcommands")
 }
 
 func TestCommandHandlers_ConfigPinnedAndOfficialAndRegistered(t *testing.T) {
@@ -335,7 +329,7 @@ func TestCommandHandlers_Detail_AvailableHint(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 	output := buf.String()
 	assert.Contains(t, output, "available")
-	assert.Contains(t, output, "auth handlers install gcp")
+	assert.Contains(t, output, "plugins install gcp")
 }
 
 func TestCommandHandlers_Detail_AvailableJSON(t *testing.T) {
@@ -395,7 +389,7 @@ func TestCommandHandlers_Detail_NonDefaultBinaryName(t *testing.T) {
 
 	require.NoError(t, cmd.Execute())
 	output := buf.String()
-	assert.Contains(t, output, "mycli auth handlers install github")
+	assert.Contains(t, output, "mycli plugins install github")
 }
 
 func TestAuthHandlersDisplaySchema_IsValidJSON(t *testing.T) {

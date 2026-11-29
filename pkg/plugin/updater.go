@@ -30,9 +30,16 @@ const (
 
 // UpdateOptions configures an update operation.
 type UpdateOptions struct {
-	// Names limits updates to the specified plugin cache keys.
-	// If empty and All is true, all cached plugins are updated.
+	// Names limits updates to the specified plugin names or cache keys.
+	// If empty and All is true, all cached plugins (matching Kind, when set) are updated.
 	Names []string
+
+	// ExactCacheKeys treats each entry in Names as an already-resolved on-disk
+	// cache key instead of expanding bare names across both plugin kinds.
+	ExactCacheKeys bool
+
+	// Kind optionally restricts updates to "provider" or "auth-handler".
+	Kind string
 
 	// All updates all cached plugins. Required when Names is empty.
 	All bool
@@ -46,22 +53,29 @@ type UpdateOptions struct {
 
 // UpdatePlan describes what an update operation would do.
 type UpdatePlan struct {
-	Updates  []UpdateEntry `json:"updates" yaml:"updates" doc:"Plugins with available updates"`
-	UpToDate []string      `json:"upToDate" yaml:"upToDate" doc:"Plugins already at latest"`
-	Failed   []UpdateError `json:"failed,omitempty" yaml:"failed,omitempty" doc:"Plugins that failed resolution"`
+	Updates  []UpdateEntry   `json:"updates" yaml:"updates" doc:"Plugins with available updates"`
+	UpToDate []UpToDateEntry `json:"upToDate" yaml:"upToDate" doc:"Plugins already at latest"`
+	Failed   []UpdateError   `json:"failed,omitempty" yaml:"failed,omitempty" doc:"Plugins that failed resolution"`
+}
+
+// UpToDateEntry identifies a cached plugin that is already up to date.
+type UpToDateEntry struct {
+	Name string `json:"name" yaml:"name" doc:"Plugin name"`
+	Kind string `json:"kind" yaml:"kind" doc:"Plugin kind (provider or auth-handler)"`
 }
 
 // UpdateEntry describes a single pending update.
 type UpdateEntry struct {
-	Name       string `json:"name" yaml:"name" doc:"Plugin cache key"`
+	Name       string `json:"name" yaml:"name" doc:"Plugin name"`
+	Kind       string `json:"kind" yaml:"kind" doc:"Plugin kind (provider or auth-handler)"`
 	OldVersion string `json:"oldVersion" yaml:"oldVersion" doc:"Currently cached version"`
 	NewVersion string `json:"newVersion" yaml:"newVersion" doc:"Available version"`
-	Kind       string `json:"kind" yaml:"kind" doc:"Plugin kind (provider or auth-handler)"`
 }
 
 // UpdateError describes a resolution failure for a plugin.
 type UpdateError struct {
-	Name  string `json:"name" yaml:"name" doc:"Plugin cache key"`
+	Name  string `json:"name" yaml:"name" doc:"Plugin name"`
+	Kind  string `json:"kind,omitempty" yaml:"kind,omitempty" doc:"Plugin kind (provider or auth-handler)"`
 	Error string `json:"error" yaml:"error" doc:"Error message"`
 }
 
@@ -74,6 +88,68 @@ func PluginKindFromCacheKey(cacheKey string) (name string, kind solution.PluginK
 	return cacheKey, solution.PluginKindProvider
 }
 
+// IsValidPluginSegment reports whether s is a non-empty single path segment
+// with no directory separators or traversal components.
+func IsValidPluginSegment(s string) bool {
+	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, `/\`)
+}
+
+// ValidateTargetPlatform verifies that platform has the os/arch format and
+// neither segment contains path separators or traversal components.
+func ValidateTargetPlatform(platform string) error {
+	osName, arch, err := ParsePlatform(platform)
+	if err != nil {
+		return err
+	}
+	if !IsValidPluginSegment(osName) || !IsValidPluginSegment(arch) {
+		return fmt.Errorf("invalid platform %q: os and arch must be single path segments", platform)
+	}
+	return nil
+}
+
+// ResolveCachedKeys resolves a bare plugin name (or explicit cache key) to all
+// matching cache keys present in cache for platform, optionally restricted by
+// kindFilter ("provider" or "auth-handler").
+func ResolveCachedKeys(cache *Cache, rawName, kindFilter, platform string) []string {
+	if !IsValidPluginSegment(rawName) || cache == nil {
+		return nil
+	}
+	bareName, _ := PluginKindFromCacheKey(rawName)
+	if !IsValidPluginSegment(bareName) {
+		return nil
+	}
+	if platform == "" {
+		platform = CurrentPlatform()
+	} else if ValidateTargetPlatform(platform) != nil {
+		return nil
+	}
+
+	if strings.HasPrefix(rawName, "auth-handler-") {
+		if kindFilter != "" && kindFilter != string(solution.PluginKindAuthHandler) {
+			return nil
+		}
+		if _, _, ok := cache.GetLatestCached(rawName, platform); ok {
+			return []string{rawName}
+		}
+		return nil
+	}
+
+	var keys []string
+	if kindFilter == "" || kindFilter == string(solution.PluginKindProvider) {
+		provKey := PluginCacheKey(rawName, solution.PluginKindProvider)
+		if _, _, ok := cache.GetLatestCached(provKey, platform); ok {
+			keys = append(keys, provKey)
+		}
+	}
+	if kindFilter == "" || kindFilter == string(solution.PluginKindAuthHandler) {
+		authKey := PluginCacheKey(rawName, solution.PluginKindAuthHandler)
+		if _, _, ok := cache.GetLatestCached(authKey, platform); ok {
+			keys = append(keys, authKey)
+		}
+	}
+	return keys
+}
+
 // PlanUpdates checks the catalog for newer versions of cached plugins and
 // returns an UpdatePlan describing what would change.
 //
@@ -82,6 +158,20 @@ func PluginKindFromCacheKey(cacheKey string) (name string, kind solution.PluginK
 func PlanUpdates(ctx context.Context, cache *Cache, catalogFetcher CatalogFetcher, opts UpdateOptions) (*UpdatePlan, error) {
 	if len(opts.Names) == 0 && !opts.All {
 		return nil, fmt.Errorf("no plugin names specified; use positional args or --all")
+	}
+	if opts.Kind != "" && !solution.PluginKind(opts.Kind).IsValid() {
+		return nil, fmt.Errorf("invalid plugin kind %q (valid: provider, auth-handler)", opts.Kind)
+	}
+	if opts.Platform != "" {
+		if err := ValidateTargetPlatform(opts.Platform); err != nil {
+			return nil, err
+		}
+	}
+	for _, rawName := range opts.Names {
+		bareName, _ := PluginKindFromCacheKey(rawName)
+		if !IsValidPluginSegment(rawName) || !IsValidPluginSegment(bareName) {
+			return nil, fmt.Errorf("invalid plugin name %q: must be a single path segment", rawName)
+		}
 	}
 
 	platform := opts.Platform
@@ -104,14 +194,46 @@ func PlanUpdates(ctx context.Context, cache *Cache, catalogFetcher CatalogFetche
 		// Deduplicate names that have binaries for the target platform.
 		seen := make(map[string]bool)
 		for _, p := range all {
-			if p.Platform == platform && !seen[p.Name] {
-				seen[p.Name] = true
-				cacheKeys = append(cacheKeys, p.Name)
+			if p.Platform != platform || seen[p.Name] {
+				continue
 			}
+			if opts.Kind != "" {
+				_, kind := PluginKindFromCacheKey(p.Name)
+				if string(kind) != opts.Kind {
+					continue
+				}
+			}
+			seen[p.Name] = true
+			cacheKeys = append(cacheKeys, p.Name)
 		}
 		sort.Strings(cacheKeys)
 	} else {
-		cacheKeys = opts.Names
+		seen := make(map[string]bool)
+		for _, rawName := range opts.Names {
+			var matched []string
+			if opts.ExactCacheKeys {
+				_, keyKind := PluginKindFromCacheKey(rawName)
+				if opts.Kind == "" || string(keyKind) == opts.Kind {
+					if _, _, ok := cache.GetLatestCached(rawName, platform); ok {
+						matched = []string{rawName}
+					}
+				}
+			} else {
+				matched = ResolveCachedKeys(cache, rawName, opts.Kind, platform)
+			}
+			if len(matched) == 0 {
+				if opts.Kind != "" {
+					return nil, fmt.Errorf("plugin %q (%s) not found in cache; use 'plugins install' to add it", rawName, opts.Kind)
+				}
+				return nil, fmt.Errorf("plugin %q not found in cache; use 'plugins install' to add it", rawName)
+			}
+			for _, k := range matched {
+				if !seen[k] {
+					seen[k] = true
+					cacheKeys = append(cacheKeys, k)
+				}
+			}
+		}
 	}
 
 	plan := &UpdatePlan{}
@@ -124,7 +246,8 @@ func PlanUpdates(ctx context.Context, cache *Cache, catalogFetcher CatalogFetche
 				// exist for a different platform.
 				continue
 			}
-			return nil, fmt.Errorf("plugin %q not found in cache; use 'plugins install' to add it", cacheKey)
+			bareName, _ := PluginKindFromCacheKey(cacheKey)
+			return nil, fmt.Errorf("plugin %q not found in cache; use 'plugins install' to add it", bareName)
 		}
 
 		name, kind := PluginKindFromCacheKey(cacheKey)
@@ -132,7 +255,8 @@ func PlanUpdates(ctx context.Context, cache *Cache, catalogFetcher CatalogFetche
 
 		if catalogFetcher == nil {
 			plan.Failed = append(plan.Failed, UpdateError{
-				Name:  cacheKey,
+				Name:  name,
+				Kind:  string(kind),
 				Error: "no remote catalogs configured; cannot check for updates",
 			})
 			continue
@@ -144,7 +268,8 @@ func PlanUpdates(ctx context.Context, cache *Cache, catalogFetcher CatalogFetche
 		info, err := catalogFetcher.ResolvePlugin(ctx, name, artifactKind, constraint)
 		if err != nil {
 			plan.Failed = append(plan.Failed, UpdateError{
-				Name:  cacheKey,
+				Name:  name,
+				Kind:  string(kind),
 				Error: err.Error(),
 			})
 			continue
@@ -155,32 +280,33 @@ func PlanUpdates(ctx context.Context, cache *Cache, catalogFetcher CatalogFetche
 			resolvedVer = info.Reference.Version.String()
 		}
 
+		upToDateEntry := UpToDateEntry{Name: name, Kind: string(kind)}
 		if resolvedVer == "" || resolvedVer == currentVer {
-			plan.UpToDate = append(plan.UpToDate, cacheKey)
+			plan.UpToDate = append(plan.UpToDate, upToDateEntry)
 			continue
 		}
 
 		// Compare to ensure it's actually newer.
 		current, err := semver.NewVersion(currentVer)
 		if err != nil {
-			plan.UpToDate = append(plan.UpToDate, cacheKey)
+			plan.UpToDate = append(plan.UpToDate, upToDateEntry)
 			continue
 		}
 		resolved, err := semver.NewVersion(resolvedVer)
 		if err != nil {
-			plan.UpToDate = append(plan.UpToDate, cacheKey)
+			plan.UpToDate = append(plan.UpToDate, upToDateEntry)
 			continue
 		}
 		if !resolved.GreaterThan(current) {
-			plan.UpToDate = append(plan.UpToDate, cacheKey)
+			plan.UpToDate = append(plan.UpToDate, upToDateEntry)
 			continue
 		}
 
 		plan.Updates = append(plan.Updates, UpdateEntry{
-			Name:       cacheKey,
+			Name:       name,
+			Kind:       string(kind),
 			OldVersion: currentVer,
 			NewVersion: resolvedVer,
-			Kind:       string(kind),
 		})
 	}
 

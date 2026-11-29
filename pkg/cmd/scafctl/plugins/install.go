@@ -10,11 +10,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
+	"github.com/oakwood-commons/scafctl/pkg/auth/handlerdep"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
@@ -24,10 +27,19 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
+	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
+
+// probeInstalledAuthHandlerInfo probes static handler metadata directly from a
+// fetched plugin binary. Package-level variable for deterministic unit testing.
+var probeInstalledAuthHandlerInfo = plugin.ProbeAuthHandlerInfo
+
+// probeInstalledProviderDescriptor probes a provider descriptor from a fetched
+// plugin binary. Package-level variable for deterministic unit testing.
+var probeInstalledProviderDescriptor = plugin.ProbePluginDescriptor
 
 // InstallOptions holds options for the install command.
 type InstallOptions struct {
@@ -43,8 +55,33 @@ type InstallOptions struct {
 	DryRun     bool
 }
 
+type standaloneMode int
+
+const (
+	standaloneSingle standaloneMode = iota
+	standaloneDualBoth
+	standaloneUnknownFallback
+)
+
+type standaloneInstallPlan struct {
+	dep                 solution.PluginDependency
+	companion           *solution.PluginDependency
+	companionDisableErr error
+	mode                standaloneMode
+	providerName        string
+	handlerName         string
+}
+
+func (p standaloneInstallPlan) dryRunDeps() []solution.PluginDependency {
+	if p.mode == standaloneDualBoth && p.companion != nil {
+		return []solution.PluginDependency{p.dep, *p.companion}
+	}
+	return []solution.PluginDependency{p.dep}
+}
+
 // CommandInstall creates the install subcommand.
 func CommandInstall(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+	binName := resolveBinaryName(cliParams)
 	opts := &InstallOptions{
 		CliParams: cliParams,
 		IOStreams: ioStreams,
@@ -55,43 +92,55 @@ func CommandInstall(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 		Short:        "Pre-fetch plugin binaries by name or from a solution",
 		SilenceUsage: true,
 		Long: strings.ReplaceAll(heredoc.Doc(`
-			Pre-fetch and cache plugin binaries. Plugins can be specified
-			by name (standalone mode) or loaded from a solution's
-			bundle.plugins section (solution mode).
+			Pre-fetch and cache provider and auth-handler plugin binaries.
+			Plugins can be specified by name (standalone mode) or loaded from
+			a solution's bundle.plugins section (solution mode).
 
-			In standalone mode, plugin names are resolved against the
-			official provider and auth handler registries, then fetched
-			from the configured catalog.
+			In standalone mode, when --kind is omitted, scafctl automatically
+			detects whether each name refers to a provider, an auth-handler
+			(official allowlist or auth.handlers.<name>.plugin config pin), or
+			both. Unversioned dual-kind plugins (such as github) install both
+			the provider and auth-handler binaries; versioned dual-kind plugins
+			require an explicit --kind provider or --kind auth-handler flag.
 
 			Examples:
-			  # Install a single plugin by name
+			  # Install an auth-handler plugin (auto-detected)
+			  scafctl plugins install entra
+
+			  # Install both provider and auth-handler for github
 			  scafctl plugins install github
 
-			  # Install multiple plugins
-			  scafctl plugins install github exec env
+			  # Install a specific version of a dual-kind plugin
+			  scafctl plugins install github@0.5.0 --kind provider
 
-			  # Install a specific version
-			  scafctl plugins install github --version ">=0.3.0"
+			  # Install multiple plugins
+			  scafctl plugins install entra exec env
 
 			  # Install a pre-release version matching a constraint
-			  scafctl plugins install github --version ">=0.3.0" --pre-release
+			  scafctl plugins install exec --version ">=0.3.0" --pre-release
 
-			  # Install an auth handler plugin
-			  scafctl plugins install github --kind auth-handler
+			  # Bypass the local cache and re-fetch from the catalog
+			  scafctl plugins install entra --no-cache
 
 			  # Install plugins from a solution file
 			  scafctl plugins install -f solution.yaml
 
 			  # Install for a different platform (e.g., for CI)
 			  scafctl plugins install -f solution.yaml --platform linux/amd64
-		`), settings.CliBinaryName, cliParams.BinaryName),
+		`), settings.CliBinaryName, binName),
 		Args: cobra.ArbitraryArgs,
+		ValidArgsFunction: func(cmd *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+			return completeInstallPluginNames(cmd.Context(), opts.Kind, args), cobra.ShellCompDirectiveNoFileComp
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			w := writer.FromContext(cmd.Context())
 			if w == nil {
 				w = writer.New(ioStreams, cliParams)
 			}
 			ctx := writer.WithWriter(cmd.Context(), w)
+			if cliParams != nil {
+				ctx = settings.IntoContext(ctx, cliParams)
+			}
 
 			lgr := logger.FromContext(cmd.Context())
 			if lgr != nil {
@@ -106,12 +155,76 @@ func CommandInstall(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 	cmd.Flags().StringVar(&opts.Platform, "platform", "", "Target platform (default: current, e.g., linux/amd64)")
 	cmd.Flags().StringVar(&opts.CacheDir, "cache-dir", "", fmt.Sprintf("Plugin cache directory (default: $XDG_CACHE_HOME/%s/plugins/)", path))
 	cmd.Flags().BoolVar(&opts.NoCache, "no-cache", false, "Bypass the plugin cache and fetch directly from the catalog")
-	cmd.Flags().StringVar(&opts.Kind, "kind", "provider", "Plugin kind: provider or auth-handler")
+	cmd.Flags().StringVar(&opts.Kind, "kind", "", "Plugin kind: provider or auth-handler (auto-detected when omitted)")
 	cmd.Flags().StringVar(&opts.Version, "version", "", "Version constraint for standalone plugins (e.g., \">=0.3.0\", \"latest\")")
 	cmd.Flags().BoolVar(&opts.PreRelease, "pre-release", false, "Include pre-release versions when resolving unpinned or range constraints")
 	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Show what would be installed without fetching")
 
 	return cmd
+}
+
+func completeInstallPluginNames(ctx context.Context, kind string, existing []string) []string {
+	ctx = ensureDefaultOfficialRegistries(ctx)
+	cfg := config.FromContext(ctx)
+	taken := make(map[string]bool, len(existing))
+	for _, a := range existing {
+		n, _ := parseNameVersion(a)
+		taken[n] = true
+	}
+
+	candidates := make(map[string]bool)
+	if kind == "" || kind == string(solution.PluginKindProvider) {
+		if provReg := activeOfficialProviderRegistry(ctx); provReg != nil {
+			for _, n := range provReg.Names() {
+				if !taken[n] {
+					candidates[n] = true
+				}
+			}
+		}
+	}
+	if kind == "" || kind == string(solution.PluginKindAuthHandler) {
+		if cfg == nil || !cfg.Settings.DisableOfficialAuthHandlers {
+			if authReg := authofficial.RegistryFromContext(ctx); authReg != nil {
+				for _, n := range authReg.Names() {
+					if !taken[n] {
+						candidates[n] = true
+					}
+				}
+			}
+		}
+		if cfg != nil && !cfg.Settings.DisableThirdPartyAuthHandlers {
+			for n, hc := range cfg.Auth.Handlers {
+				if hc.Plugin != nil && !taken[n] {
+					candidates[n] = true
+				}
+			}
+		}
+	}
+
+	out := make([]string, 0, len(candidates))
+	for n := range candidates {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func ensureDefaultOfficialRegistries(ctx context.Context) context.Context {
+	cfg := config.FromContext(ctx)
+	if (cfg == nil || !cfg.Settings.DisableOfficialProviders) && official.RegistryFromContext(ctx) == nil {
+		ctx = official.WithRegistry(ctx, official.NewRegistry())
+	}
+	if (cfg == nil || !cfg.Settings.DisableOfficialAuthHandlers) && authofficial.RegistryFromContext(ctx) == nil {
+		ctx = authofficial.WithRegistry(ctx, authofficial.NewRegistry())
+	}
+	return ctx
+}
+
+func activeOfficialProviderRegistry(ctx context.Context) *official.Registry {
+	if cfg := config.FromContext(ctx); cfg != nil && cfg.Settings.DisableOfficialProviders {
+		return nil
+	}
+	return official.RegistryFromContext(ctx)
 }
 
 func runInstall(ctx context.Context, opts *InstallOptions, args []string) error {
@@ -120,32 +233,44 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 		return fmt.Errorf("writer not initialized in context")
 	}
 
+	if opts.Platform != "" {
+		if err := plugin.ValidateTargetPlatform(opts.Platform); err != nil {
+			w.Errorf("%v", err)
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+	}
+
+	ctx = ensureDefaultOfficialRegistries(ctx)
 	if opts.PreRelease {
 		ctx = catalog.WithIncludePreRelease(ctx)
 	}
 
-	// Determine plugins: from positional args (standalone) or solution file.
-	var plugins []solution.PluginDependency
+	binName := resolveBinaryName(opts.CliParams)
+	cacheDir := opts.CacheDir
+	if cacheDir == "" {
+		cacheDir = settings.PluginCacheDirFor(binName)
+	}
+
+	var standalonePlans []standaloneInstallPlan
+	var solutionDeps []solution.PluginDependency
 	var lockPlugins []bundler.LockPlugin
 
 	if len(args) > 0 {
-		// Standalone mode: build dependencies from plugin names.
 		w.Verbosef("Standalone mode: resolving %d plugin name(s)", len(args))
-		resolved, err := resolveStandalonePlugins(ctx, args, opts.Kind, opts.Version)
+		plans, err := planStandalonePlugins(ctx, args, opts.Kind, opts.Version)
 		if err != nil {
 			w.Errorf("%v", err)
-			return exitcode.WithCode(err, exitcode.InvalidInput)
+			return exitcode.WithCode(err, standaloneResolveExitCode(err))
 		}
-		plugins = resolved
+		standalonePlans = plans
 	} else {
-		// Solution mode: load from file.
 		w.Verbosef("Solution mode: loading plugins from file")
 		var err error
-		plugins, lockPlugins, err = loadPluginsFromSolution(ctx, opts)
+		solutionDeps, lockPlugins, err = loadPluginsFromSolution(ctx, opts)
 		if err != nil {
 			return reclassifyLoadError(err)
 		}
-		if len(plugins) > 0 && len(lockPlugins) == 0 {
+		if len(solutionDeps) > 0 && len(lockPlugins) == 0 {
 			if lockErr := checkAdjacentLockError(ctx, opts.File); lockErr != nil {
 				w.Errorf("failed to load lock file: %v", lockErr)
 				return exitcode.WithCode(lockErr, prepare.ErrorExitCode(lockErr))
@@ -153,17 +278,26 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 		}
 	}
 
-	if len(plugins) == 0 {
+	var dryRunList []solution.PluginDependency
+	if len(standalonePlans) > 0 {
+		for _, plan := range standalonePlans {
+			dryRunList = append(dryRunList, plan.dryRunDeps()...)
+		}
+	} else {
+		dryRunList = solutionDeps
+	}
+
+	if len(dryRunList) == 0 {
 		return nil
 	}
 
-	for _, p := range plugins {
+	for _, p := range dryRunList {
 		w.Verbosef("  Plugin: %s (kind=%s, version=%s)", p.DisplayName(), p.Kind, p.Version)
 	}
 
 	if opts.DryRun {
-		w.Infof("Dry run: would install %d plugin(s):", len(plugins))
-		for _, p := range plugins {
+		w.Infof("Dry run: would install %d plugin(s):", len(dryRunList))
+		for _, p := range dryRunList {
 			ver := p.Version
 			if ver == "" {
 				ver = "latest"
@@ -173,64 +307,339 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 		return nil
 	}
 
-	// When installing from a solution with an adjacent solution.lock, pin
-	// matching entries to their exact locked version so lock digest and catalog
-	// provenance are enforced and never fall through to another catalog.
-	if len(lockPlugins) > 0 {
-		lf := &bundler.LockFile{Version: bundler.LockFileVersion, Plugins: lockPlugins}
-		for i, dep := range plugins {
-			if lp := lf.FindPluginByVersionConstraint(dep); lp != nil && lp.Version != "" {
-				plugins[i].Version = lp.Version
-			}
-		}
+	cache := plugin.NewCache(cacheDir)
+	appCfg := config.FromContext(ctx)
+	excludeOfficialProv := appCfg != nil && appCfg.Settings.DisableOfficialProviders
+
+	buildFetcher := func(excludeOfficial bool) (*plugin.Fetcher, error) {
+		return prepare.BuildPluginFetcherWithConfig(ctx, prepare.PluginFetcherOverrides{
+			Cache:                  cache,
+			Platform:               opts.Platform,
+			NoCache:                opts.NoCache,
+			BinaryName:             binName,
+			ExcludeOfficialCatalog: excludeOfficial,
+		})
 	}
 
-	fetcher, err := prepare.BuildPluginFetcherWithConfig(ctx, prepare.PluginFetcherOverrides{
-		Cache:    plugin.NewCache(opts.CacheDir),
-		Platform: opts.Platform,
-		NoCache:  opts.NoCache,
-	})
+	defaultFetcher, err := buildFetcher(false)
 	if err != nil {
 		w.Errorf("failed to build plugin catalog fetcher: %v", err)
 		return exitcode.WithCode(err, installErrorExitCode(err))
 	}
-
-	// Fetch all plugins
-	w.Infof("Installing %d plugin(s)...", len(plugins))
-
-	results, err := fetcher.FetchPlugins(ctx, plugins, lockPlugins)
-	if err != nil {
-		w.Errorf("failed to install plugins: %v", err)
-		return exitcode.WithCode(err, installErrorExitCode(err))
+	provFetcher := defaultFetcher
+	if excludeOfficialProv {
+		provFetcher, err = buildFetcher(true)
+		if err != nil {
+			w.Errorf("failed to build plugin catalog fetcher: %v", err)
+			return exitcode.WithCode(err, installErrorExitCode(err))
+		}
 	}
 
-	// Report results
-	for _, r := range results {
+	fetcherForKind := func(kind solution.PluginKind) *plugin.Fetcher {
+		if kind == solution.PluginKindProvider {
+			return provFetcher
+		}
+		return defaultFetcher
+	}
+
+	effectivePlatform := opts.Platform
+	if effectivePlatform == "" {
+		effectivePlatform = plugin.CurrentPlatform()
+	}
+	canProbeHost := effectivePlatform == plugin.CurrentPlatform()
+	updateMetadataCaches := isDefaultPluginCacheDir(cacheDir, binName)
+
+	var descCache *plugin.DescriptorCache
+	var authInfoCache *plugin.AuthHandlerInfoCache
+	if updateMetadataCaches {
+		descCache = descriptorCacheFor(binName)
+		authInfoCache = authHandlerInfoCacheFor(binName)
+	}
+
+	invalidateResultMetadata := func(kind solution.PluginKind, artifactName, provName, handlerName string) {
+		if !updateMetadataCaches {
+			return
+		}
+		switch kind {
+		case solution.PluginKindAuthHandler:
+			targetHandler := handlerName
+			if targetHandler == "" {
+				targetHandler = artifactName
+			}
+			invalidateAuthHandlerInfoAliases(ctx, authInfoCache, targetHandler, artifactName)
+		case solution.PluginKindProvider:
+			targetProvider := provName
+			if targetProvider == "" {
+				targetProvider = artifactName
+			}
+			invalidateProviderDescriptorAliases(ctx, descCache, targetProvider, artifactName)
+		}
+	}
+
+	type fetchedEntry struct {
+		result       plugin.FetchResult
+		fetcher      *plugin.Fetcher
+		providerName string
+		handlerName  string
+	}
+	var fetched []fetchedEntry
+	defer func() {
+		for i := range fetched {
+			if fetched[i].result.Release != nil {
+				fetched[i].result.Release()
+			}
+		}
+	}()
+
+	recordFetched := func(r plugin.FetchResult, f *plugin.Fetcher, provName, handlerName string) {
+		if !r.FromCache || !canProbeHost {
+			invalidateResultMetadata(r.Kind, r.Name, provName, handlerName)
+		}
+		fetched = append(fetched, fetchedEntry{
+			result:       r,
+			fetcher:      f,
+			providerName: provName,
+			handlerName:  handlerName,
+		})
+	}
+
+	if len(standalonePlans) > 0 {
+		w.Infof("Installing %d plugin(s)...", len(dryRunList))
+		for _, plan := range standalonePlans {
+			switch plan.mode {
+			case standaloneSingle:
+				f := fetcherForKind(plan.dep.Kind)
+				res, fetchErr := f.FetchPlugins(ctx, []solution.PluginDependency{plan.dep}, nil)
+				if fetchErr != nil {
+					releaseFetchResults(res)
+					w.Errorf("failed to install plugins: %v", fetchErr)
+					return exitcode.WithCode(fetchErr, installErrorExitCode(fetchErr))
+				}
+				for _, r := range res {
+					recordFetched(r, f, plan.providerName, plan.handlerName)
+				}
+
+			case standaloneDualBoth:
+				resProv, errProv := provFetcher.FetchPlugins(ctx, []solution.PluginDependency{plan.dep}, nil)
+				if errProv != nil {
+					releaseFetchResults(resProv)
+				} else {
+					for _, r := range resProv {
+						if !r.FromCache || !canProbeHost {
+							invalidateResultMetadata(r.Kind, r.Name, plan.providerName, "")
+						}
+					}
+				}
+				var resAuth []plugin.FetchResult
+				var errAuth error
+				if plan.companion != nil {
+					resAuth, errAuth = defaultFetcher.FetchPlugins(ctx, []solution.PluginDependency{*plan.companion}, nil)
+					if errAuth != nil {
+						releaseFetchResults(resAuth)
+					} else {
+						for _, r := range resAuth {
+							if !r.FromCache || !canProbeHost {
+								invalidateResultMetadata(r.Kind, r.Name, "", plan.handlerName)
+							}
+						}
+					}
+				}
+				appendProv := func() {
+					for _, r := range resProv {
+						recordFetched(r, provFetcher, plan.providerName, "")
+					}
+				}
+				appendAuth := func() {
+					for _, r := range resAuth {
+						recordFetched(r, defaultFetcher, "", plan.handlerName)
+					}
+				}
+				switch {
+				case errProv == nil && errAuth == nil:
+					appendProv()
+					appendAuth()
+				case errProv == nil && catalog.IsNotFound(errAuth):
+					appendProv()
+					w.Verbosef("  Skipping %s (auth-handler): not present in configured catalogs", plan.dep.DisplayName())
+				case errAuth == nil && catalog.IsNotFound(errProv):
+					appendAuth()
+					w.Verbosef("  Skipping %s (provider): not present in configured catalogs", plan.dep.DisplayName())
+				case errProv != nil && !catalog.IsNotFound(errProv):
+					releaseFetchResults(resAuth)
+					w.Errorf("failed to install plugins: %v", errProv)
+					return exitcode.WithCode(errProv, installErrorExitCode(errProv))
+				case errAuth != nil && !catalog.IsNotFound(errAuth):
+					releaseFetchResults(resProv)
+					w.Errorf("failed to install plugins: %v", errAuth)
+					return exitcode.WithCode(errAuth, installErrorExitCode(errAuth))
+				default:
+					combined := errors.Join(errProv, errAuth)
+					w.Errorf("failed to install plugins: %v", combined)
+					return exitcode.WithCode(errProv, installErrorExitCode(errProv))
+				}
+
+			case standaloneUnknownFallback:
+				resProv, errProv := provFetcher.FetchPlugins(ctx, []solution.PluginDependency{plan.dep}, nil)
+				if errProv == nil {
+					for _, r := range resProv {
+						recordFetched(r, provFetcher, plan.providerName, "")
+					}
+					break
+				}
+				releaseFetchResults(resProv)
+				if !catalog.IsNotFound(errProv) {
+					w.Errorf("failed to install plugins: %v", errProv)
+					return exitcode.WithCode(errProv, installErrorExitCode(errProv))
+				}
+				if plan.companionDisableErr != nil {
+					combined := fmt.Errorf("plugin %q not found as provider in any catalog, and auth-handler resolution failed: %w", plan.dep.Name, plan.companionDisableErr)
+					w.Errorf("failed to install plugins: %v", combined)
+					return exitcode.WithCode(combined, standaloneResolveExitCode(plan.companionDisableErr))
+				}
+				if plan.companion == nil {
+					w.Errorf("failed to install plugins: %v", errProv)
+					return exitcode.WithCode(errProv, installErrorExitCode(errProv))
+				}
+				resAuth, errAuth := defaultFetcher.FetchPlugins(ctx, []solution.PluginDependency{*plan.companion}, nil)
+				if errAuth == nil {
+					for _, r := range resAuth {
+						recordFetched(r, defaultFetcher, "", plan.handlerName)
+					}
+					break
+				}
+				releaseFetchResults(resAuth)
+				if !catalog.IsNotFound(errAuth) {
+					w.Errorf("failed to install plugins: %v", errAuth)
+					return exitcode.WithCode(errAuth, installErrorExitCode(errAuth))
+				}
+				w.Errorf("failed to install plugins: %v", errProv)
+				return exitcode.WithCode(errProv, installErrorExitCode(errProv))
+			}
+		}
+	} else {
+		// When installing from a solution with an adjacent solution.lock, pin
+		// matching entries to their exact locked version so lock digest and catalog
+		// provenance are enforced and never fall through to another catalog.
+		if len(lockPlugins) > 0 {
+			lf := &bundler.LockFile{Version: bundler.LockFileVersion, Plugins: lockPlugins}
+			for i, dep := range solutionDeps {
+				if lp := lf.FindPluginByVersionConstraint(dep); lp != nil && lp.Version != "" {
+					solutionDeps[i].Version = lp.Version
+				}
+			}
+		}
+
+		w.Infof("Installing %d plugin(s)...", len(solutionDeps))
+		results, fetchErr := defaultFetcher.FetchPlugins(ctx, solutionDeps, lockPlugins)
+		if fetchErr != nil {
+			// Earlier dependencies in solutionDeps may already have been written to the
+			// binary cache before FetchPlugins failed on a later entry; invalidate their
+			// warm metadata so stale capabilities/schemas do not survive partial failure.
+			for _, dep := range solutionDeps {
+				invalidateResultMetadata(dep.PluginKind(), dep.ArtifactName(), dep.LocalName(), dep.LocalName())
+			}
+			releaseFetchResults(results)
+			w.Errorf("failed to install plugins: %v", fetchErr)
+			return exitcode.WithCode(fetchErr, installErrorExitCode(fetchErr))
+		}
+		for i, r := range results {
+			var localName string
+			if i < len(solutionDeps) {
+				localName = solutionDeps[i].LocalName()
+			}
+			recordFetched(r, defaultFetcher, localName, localName)
+		}
+	}
+
+	// Verify catalog-backed cache hits before reporting or probing metadata.
+	for i := range fetched {
+		verified, verifyErr := fetched[i].fetcher.VerifyCachedResult(ctx, fetched[i].result)
+		if verifyErr != nil {
+			w.Errorf("verifying cached plugin %q (%s): %v", fetched[i].result.Name, fetched[i].result.Kind, verifyErr)
+			return exitcode.WithCode(verifyErr, installErrorExitCode(verifyErr))
+		}
+		fetched[i].result = verified
+	}
+
+	for _, fe := range fetched {
+		r := fe.result
 		src := "catalog"
 		if r.FromCache {
 			src = "cache (already installed)"
 		}
-		w.Successf("  %s@%s (%s) → %s", r.Name, r.Version, src, r.Path)
-	}
+		w.Successf("  %s@%s (%s, %s) → %s", r.Name, r.Version, r.Kind, src, r.Path)
 
-	// Invalidate all cached provider descriptors when plugins are freshly installed.
-	// We invalidate everything because plugin names (used in catalog/solution) may
-	// differ from provider names (used as cache keys by MCP handlers), making
-	// targeted invalidation unreliable. The cache self-heals on next MCP access.
-	descCache := plugin.NewDescriptorCache("", 0)
-	hasNew := false
-	for _, r := range results {
-		if !r.FromCache {
-			hasNew = true
-			break
+		if !updateMetadataCaches {
+			continue
+		}
+
+		switch r.Kind {
+		case solution.PluginKindAuthHandler:
+			targetHandler := fe.handlerName
+			if targetHandler == "" {
+				targetHandler = r.Name
+			}
+			if !canProbeHost {
+				invalidateAuthHandlerInfoAliases(ctx, authInfoCache, targetHandler, r.Name)
+				continue
+			}
+			fp, hasFP := plugin.StatBinaryFingerprint(r.Path)
+			info, probeErr := probeInstalledAuthHandlerInfo(ctx, r.Path, targetHandler, installPluginClientOpts(opts.CliParams)...)
+			if probeErr != nil {
+				invalidateAuthHandlerInfoAliases(ctx, authInfoCache, targetHandler, r.Name)
+				w.Verbosef("  Skipped metadata cache probe for auth-handler %q: %v", targetHandler, probeErr)
+			} else if info != nil && hasFP {
+				_ = authInfoCache.PutForFingerprint(targetHandler, fp, *info)
+				if appCfg != nil {
+					for hName, hc := range appCfg.Auth.Handlers {
+						if hc.Plugin != nil && hc.Plugin.Ref == r.Name && hName != targetHandler {
+							aliasInfo := *info
+							aliasInfo.Name = hName
+							_ = authInfoCache.PutForFingerprint(hName, fp, aliasInfo)
+						}
+					}
+				}
+			}
+
+		case solution.PluginKindProvider:
+			targetProvider := fe.providerName
+			if targetProvider == "" {
+				targetProvider = r.Name
+			}
+			invalidateProviderDescriptorAliases(ctx, descCache, targetProvider, r.Name)
+			if !canProbeHost {
+				continue
+			}
+			fp, hasFP := plugin.StatBinaryFingerprint(r.Path)
+			if desc, probeErr := probeInstalledProviderDescriptor(ctx, r.Path, targetProvider); probeErr == nil && desc != nil && hasFP {
+				key := desc.Name
+				if key == "" {
+					key = targetProvider
+				}
+				_ = descCache.PutForFingerprint(key, fp, *desc)
+				if targetProvider != key {
+					_ = descCache.PutForFingerprint(targetProvider, fp, *desc)
+				}
+			}
 		}
 	}
-	if hasNew {
-		descCache.InvalidateAll()
-	}
 
-	w.Successf("Installed %d plugin(s).", len(results))
+	w.Successf("Installed %d plugin(s).", len(fetched))
 	return nil
+}
+
+func installPluginClientOpts(cliParams *settings.Run) []plugin.ClientOption {
+	if cliParams != nil && logger.IsDebugLevel(cliParams.MinLogLevel) {
+		return []plugin.ClientOption{plugin.WithDebugLogging()}
+	}
+	return nil
+}
+
+func standaloneResolveExitCode(err error) int {
+	if errors.Is(err, handlerdep.ErrOfficialDisabled) || errors.Is(err, handlerdep.ErrThirdPartyDisabled) {
+		return exitcode.ConfigError
+	}
+	return exitcode.InvalidInput
 }
 
 func reclassifyLoadError(err error) error {
@@ -270,83 +679,173 @@ func installErrorExitCode(err error) int {
 }
 
 func loadSolution(path string) (*solution.Solution, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("reading solution from %s: %w", path, err)
-	}
-	var sol solution.Solution
-	if err := sol.LoadFromBytes(data); err != nil {
-		return nil, fmt.Errorf("parsing solution from %s: %w", path, err)
-	}
-	return &sol, nil
+	return loadSolutionWithContext(context.Background(), path)
 }
 
-// resolveStandalonePlugins converts positional plugin name arguments into
-// PluginDependency entries by looking up each name in the official provider
-// and auth handler registries from context (falling back to default registries).
-// Names not found in any registry are still accepted -- catalog resolution
-// will determine if they exist.
+func loadSolutionWithContext(ctx context.Context, path string) (*solution.Solution, error) {
+	mat, err := load.NewFileLoader(load.WithParseOnly()).Load(ctx, source.Classification{
+		Kind: source.KindLocalFile,
+		Ref:  path,
+	})
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+			return nil, fmt.Errorf("reading solution from %s: %w", path, err)
+		}
+		return nil, fmt.Errorf("parsing solution from %s: %w", path, err)
+	}
+	return mat.Solution, nil
+}
+
+// resolveStandalonePlugins converts positional plugin name arguments into flat
+// PluginDependency entries using smart kind detection when kind is empty.
 func resolveStandalonePlugins(ctx context.Context, names []string, kind, version string) ([]solution.PluginDependency, error) {
-	pluginKind := solution.PluginKind(kind)
-	if !pluginKind.IsValid() {
+	plans, err := planStandalonePlugins(ensureDefaultOfficialRegistries(ctx), names, kind, version)
+	if err != nil {
+		return nil, err
+	}
+	deps := make([]solution.PluginDependency, 0, len(plans))
+	for _, p := range plans {
+		deps = append(deps, p.dryRunDeps()...)
+	}
+	return deps, nil
+}
+
+func planStandalonePlugins(ctx context.Context, names []string, kind, version string) ([]standaloneInstallPlan, error) {
+	if kind != "" && !solution.PluginKind(kind).IsValid() {
 		return nil, fmt.Errorf("invalid plugin kind %q (valid: provider, auth-handler)", kind)
 	}
 
-	provReg := official.RegistryFromContext(ctx)
-	if provReg == nil {
-		provReg = official.NewRegistry()
-	}
-	authReg := authofficial.RegistryFromContext(ctx)
-	if authReg == nil {
-		authReg = authofficial.NewRegistry()
-	}
-	deps := make([]solution.PluginDependency, 0, len(names))
+	provReg := activeOfficialProviderRegistry(ctx)
+	plans := make([]standaloneInstallPlan, 0, len(names))
 
-	for _, name := range names {
-		if strings.HasSuffix(name, "@") || strings.HasPrefix(name, "@") {
-			return nil, fmt.Errorf("invalid plugin reference %q: expected <name>[@<version>]", name)
+	for _, rawArg := range names {
+		if strings.HasSuffix(rawArg, "@") || strings.HasPrefix(rawArg, "@") {
+			return nil, fmt.Errorf("invalid plugin reference %q: expected <name>[@<version>]", rawArg)
 		}
-		// Parse optional name@version syntax.
-		pluginName, pluginVersion := parseNameVersion(name)
+		pluginName, pluginVersion := parseNameVersion(rawArg)
+		bareName, _ := plugin.PluginKindFromCacheKey(pluginName)
+		if !plugin.IsValidPluginSegment(pluginName) || !plugin.IsValidPluginSegment(bareName) {
+			return nil, fmt.Errorf("invalid plugin name %q: must be a single path segment", pluginName)
+		}
 		if version != "" {
-			pluginVersion = version // --version flag overrides inline version
+			pluginVersion = version
+		}
+		if pluginVersion != "" && (pluginVersion == "." || pluginVersion == ".." || strings.ContainsAny(pluginVersion, `/\`)) {
+			return nil, fmt.Errorf("invalid plugin version %q", pluginVersion)
 		}
 
-		var dep solution.PluginDependency
-
-		switch pluginKind {
-		case solution.PluginKindProvider:
-			if p, ok := provReg.Get(pluginName); ok {
-				dep = p.ToPluginDependency()
+		// Explicit --kind: resolve directly for the requested kind.
+		if kind != "" {
+			switch solution.PluginKind(kind) {
+			case solution.PluginKindProvider:
+				dep := buildProviderDependency(provReg, pluginName, pluginVersion)
+				plans = append(plans, standaloneInstallPlan{
+					dep:          dep,
+					mode:         standaloneSingle,
+					providerName: pluginName,
+				})
+			case solution.PluginKindAuthHandler:
+				dep, _, err := handlerdep.Resolve(ctx, pluginName)
+				if err != nil {
+					return nil, fmt.Errorf("cannot install auth handler %q: %w", pluginName, err)
+				}
 				if pluginVersion != "" {
 					dep.Version = pluginVersion
 				}
-			} else {
-				dep = solution.PluginDependency{
-					Name:    pluginName,
-					Kind:    solution.PluginKindProvider,
-					Version: pluginVersion,
-				}
+				plans = append(plans, standaloneInstallPlan{
+					dep:         dep,
+					mode:        standaloneSingle,
+					handlerName: pluginName,
+				})
 			}
-		case solution.PluginKindAuthHandler:
-			if h, ok := authReg.Get(pluginName); ok {
-				dep = h.ToPluginDependency()
-				if pluginVersion != "" {
-					dep.Version = pluginVersion
-				}
-			} else {
-				dep = solution.PluginDependency{
-					Name:    pluginName,
-					Kind:    solution.PluginKindAuthHandler,
-					Version: pluginVersion,
-				}
-			}
+			continue
 		}
 
-		deps = append(deps, dep)
+		// Auto-detect kind when --kind is omitted.
+		knownProv := provReg != nil && provReg.Has(pluginName)
+		knownAuth := handlerdep.IsKnown(ctx, pluginName)
+
+		switch {
+		case knownProv && knownAuth:
+			if pluginVersion != "" {
+				return nil, fmt.Errorf(
+					"plugin %q exists as both a provider and an auth-handler; specify --kind provider or --kind auth-handler when installing a specific version",
+					pluginName,
+				)
+			}
+			provDep := buildProviderDependency(provReg, pluginName, "")
+			authDep, _, err := handlerdep.Resolve(ctx, pluginName)
+			if err != nil {
+				return nil, fmt.Errorf("cannot install auth handler %q: %w", pluginName, err)
+			}
+			plans = append(plans, standaloneInstallPlan{
+				dep:          provDep,
+				companion:    &authDep,
+				mode:         standaloneDualBoth,
+				providerName: pluginName,
+				handlerName:  pluginName,
+			})
+
+		case knownProv:
+			plans = append(plans, standaloneInstallPlan{
+				dep:          buildProviderDependency(provReg, pluginName, pluginVersion),
+				mode:         standaloneSingle,
+				providerName: pluginName,
+			})
+
+		case knownAuth:
+			authDep, _, err := handlerdep.Resolve(ctx, pluginName)
+			if err != nil {
+				return nil, fmt.Errorf("cannot install auth handler %q: %w", pluginName, err)
+			}
+			if pluginVersion != "" {
+				authDep.Version = pluginVersion
+			}
+			plans = append(plans, standaloneInstallPlan{
+				dep:         authDep,
+				mode:        standaloneSingle,
+				handlerName: pluginName,
+			})
+
+		default:
+			provDep := buildProviderDependency(nil, pluginName, pluginVersion)
+			authDep, _, authErr := handlerdep.Resolve(ctx, pluginName)
+			if authErr == nil && pluginVersion != "" {
+				authDep.Version = pluginVersion
+			}
+			plan := standaloneInstallPlan{
+				dep:          provDep,
+				mode:         standaloneUnknownFallback,
+				providerName: pluginName,
+				handlerName:  pluginName,
+			}
+			if authErr != nil {
+				plan.companionDisableErr = authErr
+			} else {
+				plan.companion = &authDep
+			}
+			plans = append(plans, plan)
+		}
 	}
 
-	return deps, nil
+	return plans, nil
+}
+
+func buildProviderDependency(provReg *official.Registry, name, version string) solution.PluginDependency {
+	if provReg != nil {
+		if p, ok := provReg.Get(name); ok {
+			dep := p.ToPluginDependency()
+			if version != "" {
+				dep.Version = version
+			}
+			return dep
+		}
+	}
+	return solution.PluginDependency{
+		Name:    name,
+		Kind:    solution.PluginKindProvider,
+		Version: version,
+	}
 }
 
 // parseNameVersion splits "name@version" into (name, version).
@@ -373,7 +872,7 @@ func loadPluginsFromSolution(ctx context.Context, opts *InstallOptions) ([]solut
 		return nil, nil, exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
-	sol, err := loadSolution(filePath)
+	sol, err := loadSolutionWithContext(ctx, filePath)
 	if err != nil {
 		w.Errorf("failed to load solution: %v", err)
 		return nil, nil, exitcode.WithCode(err, exitcode.InvalidInput)
@@ -382,6 +881,24 @@ func loadPluginsFromSolution(ctx context.Context, opts *InstallOptions) ([]solut
 	if len(sol.Bundle.Plugins) == 0 {
 		w.Infof("No plugins declared in solution — nothing to install.")
 		return nil, nil, nil
+	}
+
+	for _, dep := range sol.Bundle.Plugins {
+		if !plugin.IsValidPluginSegment(dep.Name) || !plugin.IsValidPluginSegment(dep.ArtifactName()) {
+			err := fmt.Errorf("invalid plugin dependency name %q in solution: must be a single path segment", dep.DisplayName())
+			w.Errorf("%v", err)
+			return nil, nil, exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+		if dep.Kind != "" && !dep.Kind.IsValid() {
+			err := fmt.Errorf("invalid plugin kind %q for %q in solution", dep.Kind, dep.DisplayName())
+			w.Errorf("%v", err)
+			return nil, nil, exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+		if dep.Version != "" && (dep.Version == "." || dep.Version == ".." || strings.ContainsAny(dep.Version, `/\`)) {
+			err := fmt.Errorf("invalid plugin version %q for %q in solution", dep.Version, dep.DisplayName())
+			w.Errorf("%v", err)
+			return nil, nil, exitcode.WithCode(err, exitcode.InvalidInput)
+		}
 	}
 
 	lockFile, _ := bundler.LoadLockFile(filepath.Join(filepath.Dir(filePath), bundler.DefaultLockFileName))

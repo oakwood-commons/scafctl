@@ -11,6 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/oakwood-commons/kvx/pkg/core"
+	"github.com/oakwood-commons/kvx/pkg/tui"
+	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
@@ -51,6 +55,12 @@ func TestPluginListColumnHints_SizeHidden(t *testing.T) {
 	hint, ok := pluginListColumnHints["size"]
 	assert.True(t, ok, "size column hint should exist")
 	assert.True(t, hint.Hidden, "size (raw bytes) should be hidden in table view")
+}
+
+func TestPluginListColumnHints_RegistryHashHidden(t *testing.T) {
+	hint, ok := pluginListColumnHints["registryHash"]
+	assert.True(t, ok, "registryHash column hint should exist")
+	assert.True(t, hint.Hidden, "registryHash should be hidden in table view")
 }
 
 func TestPluginListColumnHints_NameVisible(t *testing.T) {
@@ -374,4 +384,192 @@ func TestRunList_InvalidCacheDir_ReturnsError(t *testing.T) {
 
 	err := runList(ctx, opts, outputOpts)
 	require.Error(t, err)
+}
+
+func TestRunList_AuthHandlerNormalizedAndKindFilter(t *testing.T) {
+	t.Parallel()
+
+	cacheDir := t.TempDir()
+	cache := plugin.NewCache(cacheDir)
+	plat := plugin.CurrentPlatform()
+
+	for _, entry := range []struct {
+		cacheKey string
+		ver      string
+	}{
+		{"github", "0.5.0"},
+		{"auth-handler-github", "0.4.0"},
+		{"auth-handler-entra", "0.3.1"},
+	} {
+		_, err := cache.Put(entry.cacheKey, entry.ver, plat, []byte("binary"))
+		require.NoError(t, err)
+	}
+
+	runWithKind := func(kind string) ([]pluginListItem, error) {
+		ioStreams, outBuf, _ := terminal.NewTestIOStreams()
+		cliParams := settings.NewCliParams()
+		w := writer.New(ioStreams, cliParams)
+		ctx := writer.WithWriter(t.Context(), w)
+		outputOpts := kvx.NewOutputOptions(ioStreams)
+		outputOpts.Format = "json"
+		err := runList(ctx, &ListOptions{
+			BinaryName: "mycli",
+			CacheDir:   cacheDir,
+			Kind:       kind,
+		}, outputOpts)
+		if err != nil {
+			return nil, err
+		}
+		var items []pluginListItem
+		require.NoError(t, json.Unmarshal(outBuf.Bytes(), &items))
+		return items, nil
+	}
+
+	allItems, err := runWithKind("")
+	require.NoError(t, err)
+	require.Len(t, allItems, 3)
+	assert.Equal(t, "entra", allItems[0].Name)
+	assert.Equal(t, "auth-handler", allItems[0].Kind)
+	assert.Equal(t, "github", allItems[1].Name)
+	assert.Equal(t, "auth-handler", allItems[1].Kind)
+	assert.Equal(t, "0.4.0", allItems[1].Version)
+	assert.Equal(t, "github", allItems[2].Name)
+	assert.Equal(t, "provider", allItems[2].Kind)
+	assert.Equal(t, "0.5.0", allItems[2].Version)
+
+	authItems, err := runWithKind("auth-handler")
+	require.NoError(t, err)
+	require.Len(t, authItems, 2)
+	assert.Equal(t, "entra", authItems[0].Name)
+	assert.Equal(t, "github", authItems[1].Name)
+
+	provItems, err := runWithKind("provider")
+	require.NoError(t, err)
+	require.Len(t, provItems, 1)
+	assert.Equal(t, "github", provItems[0].Name)
+	assert.Equal(t, "provider", provItems[0].Kind)
+
+	_, err = runWithKind("invalid-kind")
+	require.Error(t, err)
+	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+}
+
+func TestPluginsListDisplaySchema_ParsesAndRendersSnapshot(t *testing.T) {
+	t.Parallel()
+
+	schemaBytes := ListDisplaySchemaJSON()
+	require.True(t, json.Valid(schemaBytes))
+
+	hints, ds, err := tui.ParseSchemaWithDisplay(schemaBytes)
+	require.NoError(t, err)
+	require.NotNil(t, hints)
+	require.NotNil(t, ds)
+	assert.Equal(t, "name", ds.List.TitleField)
+	assert.Equal(t, "Registry Hash", hints["registryHash"].DisplayName)
+
+	items := []pluginListItem{
+		{Name: "entra", Kind: "auth-handler", Version: "0.4.0", Platform: "darwin/arm64", Size: 4096, SizeHuman: "4.0 KB", Path: "/cache/plugins/auth-handler-entra"},
+		{Name: "github", Kind: "provider", Version: "0.5.0", Platform: "darwin/arm64", Size: 8192, SizeHuman: "8.0 KB", Path: "/cache/plugins/github", RegistryHash: "0123456789abcdef"},
+	}
+	root, err := core.LoadObject(items)
+	require.NoError(t, err)
+
+	snapshot := tui.RenderSnapshot(root, tui.Config{
+		AppName:       "mycli plugins list",
+		Width:         110,
+		Height:        24,
+		NoColor:       true,
+		DisplaySchema: ds,
+	})
+	assert.Contains(t, snapshot, "entra")
+	assert.Contains(t, snapshot, "auth-handler")
+	assert.Contains(t, snapshot, "github")
+
+	rootItems, ok := root.([]any)
+	require.True(t, ok)
+	require.Len(t, rootItems, 2)
+
+	flatDetail := tui.RenderDetailView(rootItems[0], tui.DetailViewOptions{
+		Width:   100,
+		Height:  30,
+		Schema:  ds,
+		NoColor: true,
+	})
+	assert.Contains(t, flatDetail, "auth-handler")
+	assert.Contains(t, flatDetail, "Binary")
+	assert.Contains(t, flatDetail, "/cache/plugins/auth-handler-entra")
+	assert.NotContains(t, flatDetail, "registryHash")
+	assert.NotContains(t, flatDetail, "<nil>")
+
+	hashDetail := tui.RenderDetailView(rootItems[1], tui.DetailViewOptions{
+		Width:   100,
+		Height:  30,
+		Schema:  ds,
+		NoColor: true,
+	})
+	assert.Contains(t, hashDetail, "provider")
+	assert.Contains(t, hashDetail, "Binary")
+	assert.Contains(t, hashDetail, "registryHash")
+	assert.Contains(t, hashDetail, "0123456789abcdef")
+}
+
+func TestRunList_RegistryHash_JSONTableAndAllVersions(t *testing.T) {
+	t.Parallel()
+
+	cacheDir := t.TempDir()
+	cache := plugin.NewCache(cacheDir)
+	plat := plugin.CurrentPlatform()
+
+	_, err := cache.Put("shared-prov", "1.0.0", plat, []byte("bin-z"), plugin.WithRegistryHash("fedcba9876543210"))
+	require.NoError(t, err)
+	_, err = cache.Put("shared-prov", "1.0.0", plat, []byte("bin-a"), plugin.WithRegistryHash("0123456789abcdef"))
+	require.NoError(t, err)
+	_, err = cache.Put("flat-prov", "1.0.0", plat, []byte("bin-flat"))
+	require.NoError(t, err)
+
+	execCmd := func(args ...string) string {
+		ioStreams, outBuf, _ := terminal.NewTestIOStreams()
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		w := writer.New(ioStreams, cliParams)
+		ctx := writer.WithWriter(t.Context(), w)
+		cmd := CommandList(cliParams, ioStreams, "scafctl/plugins")
+		cmd.SetContext(ctx)
+		cmd.SetArgs(args)
+		require.NoError(t, cmd.Execute())
+		return outBuf.String()
+	}
+
+	jsonOut := execCmd("--cache-dir", cacheDir, "--all-versions", "-o", "json")
+	var items []pluginListItem
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &items))
+	require.Len(t, items, 3)
+
+	assert.Equal(t, "flat-prov", items[0].Name)
+	assert.Empty(t, items[0].RegistryHash)
+	assert.Equal(t, "shared-prov", items[1].Name)
+	assert.Equal(t, "0123456789abcdef", items[1].RegistryHash)
+	assert.Equal(t, "shared-prov", items[2].Name)
+	assert.Equal(t, "fedcba9876543210", items[2].RegistryHash)
+
+	var rawMaps []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &rawMaps))
+	require.Len(t, rawMaps, 3)
+	_, flatHasHash := rawMaps[0]["registryHash"]
+	assert.False(t, flatHasHash, "flat layout entry should omit empty registryHash in JSON")
+	assert.Equal(t, "0123456789abcdef", rawMaps[1]["registryHash"])
+	assert.Equal(t, "fedcba9876543210", rawMaps[2]["registryHash"])
+
+	filteredOut := execCmd("--cache-dir", cacheDir, "--all-versions", "-o", "json", "-w", `has(_.registryHash) && _.registryHash == "fedcba9876543210"`)
+	var filtered []pluginListItem
+	require.NoError(t, json.Unmarshal([]byte(filteredOut), &filtered))
+	require.Len(t, filtered, 1)
+	assert.Equal(t, "fedcba9876543210", filtered[0].RegistryHash)
+
+	tableOut := execCmd("--cache-dir", cacheDir, "--all-versions", "-o", "table")
+	assert.Contains(t, tableOut, "flat-prov")
+	assert.Contains(t, tableOut, "shared-prov")
+	assert.NotContains(t, tableOut, "0123456789abcdef")
+	assert.NotContains(t, tableOut, "fedcba9876543210")
+	assert.NotContains(t, strings.ToLower(tableOut), "registryhash")
 }

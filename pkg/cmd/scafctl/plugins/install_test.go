@@ -17,16 +17,22 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/go-logr/logr"
+	authpkg "github.com/oakwood-commons/scafctl/pkg/auth"
+	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -642,4 +648,392 @@ spec: {}
 		require.Error(t, err)
 		assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
 	})
+}
+
+func TestResolveStandalonePlugins_SmartKindDetection(t *testing.T) {
+	t.Parallel()
+
+	// 1. Official auth-handler only ("entra") -> auth-handler without --kind.
+	deps, err := resolveStandalonePlugins(t.Context(), []string{"entra"}, "", "")
+	require.NoError(t, err)
+	require.Len(t, deps, 1)
+	assert.Equal(t, solution.PluginKindAuthHandler, deps[0].Kind)
+	assert.Equal(t, "entra", deps[0].Name)
+
+	// 2. Official provider only ("exec") -> provider without --kind.
+	deps, err = resolveStandalonePlugins(t.Context(), []string{"exec@0.5.0"}, "", "")
+	require.NoError(t, err)
+	require.Len(t, deps, 1)
+	assert.Equal(t, solution.PluginKindProvider, deps[0].Kind)
+	assert.Equal(t, "0.5.0", deps[0].Version)
+
+	// 3. Dual-kind ("github") unversioned -> returns both provider and auth-handler.
+	deps, err = resolveStandalonePlugins(t.Context(), []string{"github"}, "", "")
+	require.NoError(t, err)
+	require.Len(t, deps, 2)
+	assert.Equal(t, solution.PluginKindProvider, deps[0].Kind)
+	assert.Equal(t, solution.PluginKindAuthHandler, deps[1].Kind)
+
+	// 4. Dual-kind ("github" and dual-registered "gcp") versioned without --kind -> InvalidInput error.
+	dualCtx := official.WithRegistry(
+		authofficial.WithRegistry(t.Context(), authofficial.NewRegistryFrom([]authofficial.AuthHandler{
+			{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
+			{Name: "gcp", CatalogRef: "gcp", DefaultVersion: "latest"},
+		})),
+		official.NewRegistryFrom([]official.Provider{
+			{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
+			{Name: "gcp", CatalogRef: "gcp", DefaultVersion: "latest"},
+		}),
+	)
+	for _, args := range []struct {
+		names   []string
+		version string
+	}{
+		{[]string{"github@0.5.0"}, ""},
+		{[]string{"github"}, ">=0.3.0"},
+		{[]string{"gcp@0.2.0"}, ""},
+	} {
+		_, err = resolveStandalonePlugins(dualCtx, args.names, "", args.version)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--kind provider or --kind auth-handler")
+	}
+
+	// 5. DisableOfficialProviders -> dual-kind "github" resolves only auth-handler.
+	provDisabledCtx := config.WithConfig(t.Context(), &config.Config{
+		Settings: config.Settings{DisableOfficialProviders: true},
+	})
+	deps, err = resolveStandalonePlugins(provDisabledCtx, []string{"github"}, "", "")
+	require.NoError(t, err)
+	require.Len(t, deps, 1)
+	assert.Equal(t, solution.PluginKindAuthHandler, deps[0].Kind)
+
+	// 6. DisableOfficialAuthHandlers -> dual-kind "github" resolves only provider.
+	authDisabledCtx := config.WithConfig(t.Context(), &config.Config{
+		Settings: config.Settings{DisableOfficialAuthHandlers: true},
+	})
+	deps, err = resolveStandalonePlugins(authDisabledCtx, []string{"github"}, "", "")
+	require.NoError(t, err)
+	require.Len(t, deps, 1)
+	assert.Equal(t, solution.PluginKindProvider, deps[0].Kind)
+
+	// 7. Config-pinned auth handler ("pinned-vault" -> ref "vault-auth") resolves as auth-handler.
+	pinCtx := config.WithConfig(t.Context(), &config.Config{
+		Auth: config.GlobalAuthConfig{
+			Handlers: map[string]config.HandlerConfig{
+				"pinned-vault": {Plugin: &config.HandlerPluginConfig{Ref: "vault-auth", Version: "^1.0.0"}},
+			},
+		},
+	})
+	deps, err = resolveStandalonePlugins(pinCtx, []string{"pinned-vault"}, "", "")
+	require.NoError(t, err)
+	require.Len(t, deps, 1)
+	assert.Equal(t, solution.PluginKindAuthHandler, deps[0].Kind)
+	assert.Equal(t, "vault-auth", deps[0].Name)
+	assert.Equal(t, "^1.0.0", deps[0].Version)
+}
+
+func TestRunInstall_DualKindPartialCustomCatalogAndAuthProbeCache(t *testing.T) {
+	xdgRoot := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", filepath.Join(xdgRoot, "data"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(xdgRoot, "cache"))
+
+	const bin = "mycli"
+	localCat, err := catalog.NewLocalCatalog(logr.Discard())
+	require.NoError(t, err)
+	plat := plugin.CurrentPlatform()
+
+	// Store ONLY provider "github" (no auth-handler "github") and auth-handler "entra" in custom catalog.
+	_, err = localCat.StoreMultiPlatform(context.Background(), catalog.Reference{
+		Kind:    catalog.ArtifactKindProvider,
+		Name:    "github",
+		Version: semver.MustParse("0.5.0"),
+	}, []catalog.PlatformBinary{{Platform: plat, Data: []byte("github-prov-bin")}}, nil, false)
+	require.NoError(t, err)
+
+	_, err = localCat.StoreMultiPlatform(context.Background(), catalog.Reference{
+		Kind:    catalog.ArtifactKindAuthHandler,
+		Name:    "entra",
+		Version: semver.MustParse("0.4.0"),
+	}, []catalog.PlatformBinary{{Platform: plat, Data: []byte("entra-auth-bin")}}, nil, false)
+	require.NoError(t, err)
+
+	var probedHandler string
+	origProbe := probeInstalledAuthHandlerInfo
+	probeInstalledAuthHandlerInfo = func(_ context.Context, _, handlerName string, _ ...plugin.ClientOption) (*plugin.AuthHandlerInfo, error) {
+		probedHandler = handlerName
+		return &plugin.AuthHandlerInfo{
+			Name:         handlerName,
+			DisplayName:  "Entra OAuth",
+			Flows:        []authpkg.Flow{authpkg.FlowDeviceCode},
+			Capabilities: []authpkg.Capability{authpkg.CapScopesOnLogin},
+		}, nil
+	}
+	t.Cleanup(func() { probeInstalledAuthHandlerInfo = origProbe })
+
+	appCfg := &config.Config{
+		Settings: config.Settings{DisableOfficialCatalog: true},
+		Catalogs: []config.CatalogConfig{{Name: "local", Type: config.CatalogTypeFilesystem}},
+	}
+
+	var outBuf, errBuf bytes.Buffer
+	ioStreams := terminal.NewIOStreams(nil, &outBuf, &errBuf, false)
+	cliParams := &settings.Run{BinaryName: bin, NoColor: true}
+	w := writer.New(ioStreams, cliParams)
+	lgr := logr.Discard()
+	ctx := config.WithConfig(logger.WithLogger(writer.WithWriter(context.Background(), w), &lgr), appCfg)
+
+	err = runInstall(ctx, &InstallOptions{
+		CliParams: cliParams,
+		IOStreams: ioStreams,
+		Platform:  plat,
+	}, []string{"github", "entra"})
+	require.NoError(t, err)
+	assert.Contains(t, outBuf.String(), "github@0.5.0 (provider")
+	assert.Contains(t, outBuf.String(), "entra@0.4.0 (auth-handler")
+	assert.Contains(t, outBuf.String(), "Installed 2 plugin(s).")
+	assert.NotContains(t, outBuf.String(), "@ (")
+	assert.Equal(t, "entra", probedHandler)
+
+	info := authHandlerInfoCacheFor(bin).Get("entra")
+	require.NotNil(t, info)
+	assert.Equal(t, "Entra OAuth", info.DisplayName)
+}
+
+func TestRunInstall_DualBothAuthOnlyUnknownFallbackAndGuards(t *testing.T) {
+	xdgRoot := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", filepath.Join(xdgRoot, "data"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(xdgRoot, "cache"))
+
+	const bin = "mycli"
+	localCat, err := catalog.NewLocalCatalog(logr.Discard())
+	require.NoError(t, err)
+	plat := plugin.CurrentPlatform()
+
+	// Seed auth-only "github" (no provider "github"), third-party auth-handler "custom-sso",
+	// and custom provider "custom-prov" across host and cross-platform targets.
+	crossPlat := "linux/arm64"
+	if plat == crossPlat {
+		crossPlat = "darwin/amd64"
+	}
+	for _, item := range []struct {
+		kind  catalog.ArtifactKind
+		name  string
+		ver   string
+		plats []string
+	}{
+		{catalog.ArtifactKindAuthHandler, "github", "0.6.0", []string{plat}},
+		{catalog.ArtifactKindAuthHandler, "custom-sso", "0.2.0", []string{plat}},
+		{catalog.ArtifactKindProvider, "custom-prov", "1.1.0", []string{plat, crossPlat}},
+		{catalog.ArtifactKindAuthHandler, "entra", "0.4.0", []string{crossPlat}},
+	} {
+		bins := make([]catalog.PlatformBinary, 0, len(item.plats))
+		for _, p := range item.plats {
+			bins = append(bins, catalog.PlatformBinary{Platform: p, Data: []byte("bin-" + item.name)})
+		}
+		_, storeErr := localCat.StoreMultiPlatform(context.Background(), catalog.Reference{
+			Kind:    item.kind,
+			Name:    item.name,
+			Version: semver.MustParse(item.ver),
+		}, bins, nil, true)
+		require.NoError(t, storeErr)
+	}
+
+	origAuthProbe := probeInstalledAuthHandlerInfo
+	probeInstalledAuthHandlerInfo = func(_ context.Context, _, handlerName string, _ ...plugin.ClientOption) (*plugin.AuthHandlerInfo, error) {
+		return &plugin.AuthHandlerInfo{
+			Name:        handlerName,
+			DisplayName: "Handler " + handlerName,
+			Flows:       []authpkg.Flow{authpkg.FlowDeviceCode},
+		}, nil
+	}
+	t.Cleanup(func() { probeInstalledAuthHandlerInfo = origAuthProbe })
+
+	origProvProbe := probeInstalledProviderDescriptor
+	probeInstalledProviderDescriptor = func(_ context.Context, _, provName string) (*provider.Descriptor, error) {
+		return &provider.Descriptor{
+			Name:         provName,
+			DisplayName:  "Provider " + provName,
+			APIVersion:   "v1",
+			Version:      semver.MustParse("1.1.0"),
+			Category:     "custom",
+			Capabilities: []provider.Capability{provider.CapabilityFrom},
+		}, nil
+	}
+	t.Cleanup(func() { probeInstalledProviderDescriptor = origProvProbe })
+
+	baseCfg := &config.Config{
+		Settings: config.Settings{DisableOfficialCatalog: true},
+		Catalogs: []config.CatalogConfig{{Name: "local", Type: config.CatalogTypeFilesystem}},
+	}
+
+	runWithCfg := func(cfg *config.Config, opts *InstallOptions, args ...string) (string, error) {
+		var outBuf bytes.Buffer
+		ioStreams := terminal.NewIOStreams(nil, &outBuf, &outBuf, false)
+		cliParams := &settings.Run{BinaryName: bin, NoColor: true}
+		opts.CliParams = cliParams
+		opts.IOStreams = ioStreams
+		lgr := logr.Discard()
+		ctx := config.WithConfig(logger.WithLogger(writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams)), &lgr), cfg)
+		runErr := runInstall(ctx, opts, args)
+		return outBuf.String(), runErr
+	}
+
+	// Seed an untouched descriptor entry to prove targeted invalidation keeps it intact.
+	descCache := descriptorCacheFor(bin)
+	require.NoError(t, descCache.Put("untouched-prov", provider.Descriptor{
+		Name:         "untouched-prov",
+		APIVersion:   "v1",
+		Version:      semver.MustParse("0.9.0"),
+		Capabilities: []provider.Capability{provider.CapabilityFrom},
+	}))
+
+	// 1. Dual-kind auth-only ("github") + unknown fallback auth-handler ("custom-sso") + unknown fallback provider ("custom-prov").
+	out, err := runWithCfg(baseCfg, &InstallOptions{Platform: plat}, "github", "custom-sso", "custom-prov")
+	require.NoError(t, err)
+	assert.Contains(t, out, "github@0.6.0 (auth-handler")
+	assert.Contains(t, out, "custom-sso@0.2.0 (auth-handler")
+	assert.Contains(t, out, "custom-prov@1.1.0 (provider")
+	assert.Contains(t, out, "Installed 3 plugin(s).")
+	assert.NotContains(t, out, "@ (")
+	assert.NotNil(t, descCache.Get("custom-prov"))
+	assert.NotNil(t, descCache.Get("untouched-prov"), "targeted descriptor invalidation must preserve untouched providers")
+	assert.NotNil(t, authHandlerInfoCacheFor(bin).Get("custom-sso"))
+
+	// 2. Unknown fallback when third-party auth handlers are disabled returns ConfigError.
+	disabledThirdPartyCfg := &config.Config{
+		Settings: config.Settings{
+			DisableOfficialCatalog:        true,
+			DisableThirdPartyAuthHandlers: true,
+		},
+		Catalogs: []config.CatalogConfig{{Name: "local", Type: config.CatalogTypeFilesystem}},
+	}
+	_, err = runWithCfg(disabledThirdPartyCfg, &InstallOptions{Platform: plat}, "missing-third-party")
+	require.Error(t, err)
+	assert.Equal(t, exitcode.ConfigError, exitcode.GetCode(err))
+
+	// 3. Unknown fallback when neither provider nor auth-handler exists in any catalog returns CatalogError.
+	_, err = runWithCfg(baseCfg, &InstallOptions{Platform: plat}, "completely-missing")
+	require.Error(t, err)
+	assert.Equal(t, exitcode.CatalogError, exitcode.GetCode(err))
+
+	// 4. Dual-kind when neither provider nor auth-handler exists in catalog returns CatalogError.
+	dualMissingCtx := official.WithRegistry(
+		authofficial.WithRegistry(context.Background(), authofficial.NewRegistryFrom([]authofficial.AuthHandler{
+			{Name: "gcp", CatalogRef: "gcp", DefaultVersion: "latest"},
+		})),
+		official.NewRegistryFrom([]official.Provider{
+			{Name: "gcp", CatalogRef: "gcp", DefaultVersion: "latest"},
+		}),
+	)
+	var dualBuf bytes.Buffer
+	dualStreams := terminal.NewIOStreams(nil, &dualBuf, &dualBuf, false)
+	dualParams := &settings.Run{BinaryName: bin, NoColor: true}
+	lgr := logr.Discard()
+	dualRunCtx := config.WithConfig(logger.WithLogger(writer.WithWriter(dualMissingCtx, writer.New(dualStreams, dualParams)), &lgr), baseCfg)
+	err = runInstall(dualRunCtx, &InstallOptions{CliParams: dualParams, IOStreams: dualStreams, Platform: plat}, []string{"gcp"})
+	require.Error(t, err)
+	assert.Equal(t, exitcode.CatalogError, exitcode.GetCode(err))
+
+	// 5. Cross-platform install invalidates metadata caches without executing host probe.
+	require.NoError(t, authHandlerInfoCacheFor(bin).Put("entra", plugin.AuthHandlerInfo{Name: "entra", Flows: []authpkg.Flow{authpkg.FlowDeviceCode}}))
+	_, err = runWithCfg(baseCfg, &InstallOptions{Platform: crossPlat}, "entra")
+	require.NoError(t, err)
+	assert.Nil(t, authHandlerInfoCacheFor(bin).Get("entra"), "cross-platform install must invalidate stale host auth-handler metadata")
+
+	// 5b. Multi-plugin install that refreshes the first plugin (--no-cache) and fails on a later plugin
+	// still invalidates stale metadata for the mutated first plugin immediately.
+	require.NoError(t, authHandlerInfoCacheFor(bin).Put("custom-sso", plugin.AuthHandlerInfo{Name: "custom-sso", Flows: []authpkg.Flow{authpkg.FlowDeviceCode}}))
+	_, err = runWithCfg(baseCfg, &InstallOptions{Platform: plat, NoCache: true}, "custom-sso", "completely-missing")
+	require.Error(t, err)
+	assert.Nil(t, authHandlerInfoCacheFor(bin).Get("custom-sso"), "stale metadata must be invalidated when earlier fetch succeeds before later failure")
+
+	// 6. Invalid --platform, standalone path traversal, and solution.yaml path traversal are rejected.
+	_, err = runWithCfg(baseCfg, &InstallOptions{Platform: "../evil"}, "entra")
+	require.Error(t, err)
+	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+
+	for _, bad := range []string{"../pwn", "auth-handler-", "exec@../1.0.0"} {
+		_, err = runWithCfg(baseCfg, &InstallOptions{Platform: plat}, bad)
+		require.Error(t, err, "arg=%q", bad)
+		assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+	}
+
+	badSolPath := filepath.Join(t.TempDir(), "solution.yaml")
+	require.NoError(t, os.WriteFile(badSolPath, []byte("apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: bad\n  version: 0.1.0\nbundle:\n  plugins:\n    - name: ../../../pwn\n      kind: provider\n      version: 1.0.0\n"), 0o600))
+	_, err = runWithCfg(baseCfg, &InstallOptions{File: badSolPath})
+	require.Error(t, err)
+	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+}
+
+func TestRunInstall_VerifiesCatalogBackedCacheHitBeforeProbing(t *testing.T) {
+	xdgRoot := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(xdgRoot, "cache"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(xdgRoot, "data"))
+
+	const bin = "testcli"
+	appCfg := &config.Config{
+		Settings: config.Settings{DisableOfficialCatalog: true},
+		Catalogs: []config.CatalogConfig{
+			{
+				Name: "corp-remote",
+				Type: config.CatalogTypeOCI,
+				URL:  "oci://127.0.0.1:1/scafctl",
+			},
+		},
+		Auth: config.GlobalAuthConfig{
+			Handlers: map[string]config.HandlerConfig{
+				"corp-vault": {
+					Plugin: &config.HandlerPluginConfig{Ref: "vault-auth", Version: "^1.0.0"},
+				},
+			},
+		},
+	}
+
+	remoteHash := catalogindex.FromConfig(appCfg).All()[0].RegistryHash()
+	pCache := plugin.NewCache(settings.PluginCacheDirFor(bin))
+	_, err := pCache.Put(
+		plugin.PluginCacheKey("vault-auth", solution.PluginKindAuthHandler),
+		"1.0.0",
+		plugin.CurrentPlatform(),
+		[]byte("unverified-cached-vault-binary"),
+		plugin.WithRegistryHash(remoteHash),
+	)
+	require.NoError(t, err)
+
+	probeCalled := false
+	origProbe := probeInstalledAuthHandlerInfo
+	probeInstalledAuthHandlerInfo = func(_ context.Context, _, _ string, _ ...plugin.ClientOption) (*plugin.AuthHandlerInfo, error) {
+		probeCalled = true
+		return nil, nil
+	}
+	t.Cleanup(func() { probeInstalledAuthHandlerInfo = origProbe })
+
+	var buf bytes.Buffer
+	ioStreams := terminal.NewIOStreams(nil, &buf, &buf, false)
+	cliParams := &settings.Run{BinaryName: bin, NoColor: true}
+	ctx := config.WithConfig(writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams)), appCfg)
+
+	execErr := runInstall(ctx, &InstallOptions{CliParams: cliParams, IOStreams: ioStreams}, []string{"corp-vault"})
+	require.Error(t, execErr)
+	assert.False(t, probeCalled, "unverified catalog-backed cache hit must never be executed by metadata probe")
+}
+
+func TestCommandInstall_ValidArgsFunction(t *testing.T) {
+	t.Parallel()
+
+	cliParams := settings.NewCliParams()
+	ioStreams, _, _ := terminal.NewTestIOStreams()
+	cmd := CommandInstall(cliParams, ioStreams, "scafctl")
+	cmd.SetContext(t.Context())
+
+	completions, directive := cmd.ValidArgsFunction(cmd, nil, "")
+	assert.Equal(t, cobra.ShellCompDirectiveNoFileComp, directive)
+	assert.Contains(t, completions, "entra")
+	assert.Contains(t, completions, "exec")
+	assert.Contains(t, completions, "github")
+
+	require.NoError(t, cmd.Flags().Set("kind", "auth-handler"))
+	authOnly, _ := cmd.ValidArgsFunction(cmd, nil, "")
+	assert.Contains(t, authOnly, "entra")
+	assert.NotContains(t, authOnly, "exec")
 }

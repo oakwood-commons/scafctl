@@ -15,9 +15,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// CommandHandlers creates the 'auth handlers' command, delegating list and
-// detail rendering to pkg/cmd/scafctl/get/authhandler while retaining the
-// 'install' and 'remove' lifecycle subcommands.
+// CommandHandlers creates the 'auth handlers' command, delegating read-only
+// list and detail inspection to pkg/cmd/scafctl/get/authhandler.
 func CommandHandlers(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	var outputFlags flags.KvxOutputFlags
 	var includeCatalog bool
@@ -46,8 +45,8 @@ func CommandHandlers(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 			Use -c/--catalog to also include uninstalled auth-handler artifacts from
 			local and configured remote catalogs.
 
-			Use 'scafctl auth handlers install <name>' to pre-fetch a handler.
-			Use 'scafctl auth handlers remove <name>' to delete a cached handler.
+			Use 'scafctl plugins install <name>' to pre-fetch a handler plugin.
+			Use 'scafctl plugins remove <name>' to delete a cached handler plugin.
 			Use 'scafctl get auth-handler' as the canonical inspection alias.
 
 			Note: 'scafctl auth token list' shows cached tokens, not handlers. This
@@ -68,12 +67,6 @@ func CommandHandlers(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 
 			  # Show handler details as YAML
 			  scafctl auth handlers github -o yaml
-
-			  # Install a handler from the catalog
-			  scafctl auth handlers install github
-
-			  # Remove a cached handler
-			  scafctl auth handlers remove github
 
 			  # Output as JSON
 			  scafctl auth handlers -o json
@@ -109,9 +102,6 @@ func CommandHandlers(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 
 	flags.AddKvxOutputFlagsToStruct(cmd, &outputFlags)
 	cmd.Flags().BoolVarP(&includeCatalog, "catalog", "c", false, "Include uninstalled auth-handler artifacts from local and configured remote catalogs")
-
-	cmd.AddCommand(commandHandlersInstall(cliParams, ioStreams))
-	cmd.AddCommand(commandHandlersRemove(cliParams, ioStreams))
 
 	return cmd
 }

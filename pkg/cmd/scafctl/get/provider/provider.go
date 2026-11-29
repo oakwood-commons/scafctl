@@ -15,15 +15,19 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/oakwood-commons/kvx/pkg/tui"
+	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
+	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
+	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
 	provdetail "github.com/oakwood-commons/scafctl/pkg/provider/detail"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -171,21 +175,10 @@ func (o *Options) RunListProviders(ctx context.Context) error {
 		w.Verbosef("Found %d built-in providers", len(providers))
 	}
 
-	// Apply filters
-	filtered := o.filterProviders(providers)
-	lgr.V(2).Info("applied filters to built-in providers",
-		"capability", o.Capability,
-		"category", o.Category,
-		"before", len(providers),
-		"after", len(filtered),
-	)
-	if w != nil && (o.Capability != "" || o.Category != "") {
-		w.Verbosef("After filtering (capability=%q, category=%q): %d providers", o.Capability, o.Category, len(filtered))
-	}
-
-	// Build structured output for kvx
-	output := make([]Summary, 0, len(filtered))
-	for _, p := range filtered {
+	// Build structured output across built-in, official, and cached plugin providers,
+	// then apply capability/category filters across the unified set.
+	output := make([]Summary, 0, len(providers))
+	for _, p := range providers {
 		desc := p.Descriptor()
 		lgr.V(3).Info("including built-in provider", "name", desc.Name)
 		output = append(output, Summary{
@@ -201,11 +194,19 @@ func (o *Options) RunListProviders(ctx context.Context) error {
 		})
 	}
 
-	// Include official providers only when no filters are active
-	// (official providers don't expose capability/category metadata).
-	if o.Capability == "" && o.Category == "" {
-		output = o.appendOfficialProviders(ctx, output)
-		output = o.appendCachedPlugins(ctx, output)
+	output = o.appendOfficialProviders(ctx, output)
+	output = o.appendCachedPlugins(ctx, output)
+
+	beforeCount := len(output)
+	output = o.filterSummaries(output)
+	lgr.V(2).Info("applied filters to providers",
+		"capability", o.Capability,
+		"category", o.Category,
+		"before", beforeCount,
+		"after", len(output),
+	)
+	if w != nil && (o.Capability != "" || o.Category != "") {
+		w.Verbosef("After filtering (capability=%q, category=%q): %d providers", o.Capability, o.Category, len(output))
 	}
 
 	if w != nil {
@@ -234,15 +235,28 @@ func (o *Options) RunGetProvider(ctx context.Context, name string) error {
 			if op, found := officialReg.Get(name); found {
 				lgr.V(1).Info("found provider in official registry", "name", name, "catalogRef", op.CatalogRef)
 
-				// Attempt to load full schema from cached binary.
+				// Attempt to load full schema from cached binary under active signature policy.
 				var cachedProbeErr error
-				cache := plugin.NewCache(settings.PluginCacheDirFor(o.BinaryName))
-				if binPath, version, cached := cache.GetLatestBinary(op.CatalogRef); cached {
-					lgr.V(1).Info("probing cached official plugin for full schema", "name", name, "catalogRef", op.CatalogRef, "path", binPath)
-					desc, probeErr := plugin.ProbePluginDescriptor(ctx, binPath, name)
-					if probeErr == nil {
+				res, cached, resolveErr := plugin.ResolveCachedPlugin(ctx, op.ToPluginDependency(), plugin.CachedResolveConfig{
+					BinaryName: o.BinaryName,
+					Logger:     *lgr,
+				})
+				if res.Release != nil {
+					defer res.Release()
+				}
+				if resolveErr != nil {
+					cachedProbeErr = resolveErr
+					lgr.V(1).Info("cached official plugin blocked by policy, falling back to minimal metadata", "name", name, "error", resolveErr)
+				} else if cached {
+					lgr.V(1).Info("probing cached official plugin for full schema", "name", name, "catalogRef", op.CatalogRef, "path", res.Path)
+					fp, hasFP := plugin.StatBinaryFingerprint(res.Path)
+					desc, probeErr := plugin.ProbePluginDescriptor(ctx, res.Path, name)
+					if probeErr == nil && desc != nil {
+						if hasFP {
+							_ = o.descriptorCache().PutForFingerprint(name, fp, *desc)
+						}
 						return o.renderResolvedDescriptor(ctx, desc, "official", map[string]any{
-							"version": version,
+							"version": res.Version,
 						})
 					}
 					cachedProbeErr = probeErr
@@ -255,7 +269,7 @@ func (o *Options) RunGetProvider(ctx context.Context, name string) error {
 						err = fmt.Errorf("cannot inspect operation %q for official provider %q: failed to load cached plugin descriptor: %w",
 							o.Operation, name, cachedProbeErr)
 					} else {
-						err = fmt.Errorf("cannot inspect operation %q for official provider %q: plugin is not cached locally (run '%s plugins install %s' first)",
+						err = fmt.Errorf("cannot inspect operation %q for official provider %q: plugin is not cached locally (run '%s plugins install %s --kind provider' first)",
 							o.Operation, name, o.BinaryName, op.CatalogRef)
 					}
 					if w := writer.FromContext(ctx); w != nil {
@@ -267,7 +281,7 @@ func (o *Options) RunGetProvider(ctx context.Context, name string) error {
 				// Fallback: minimal metadata with hint.
 				if !o.useDefaultDetailView() {
 					detail := official.Detail(op)
-					detail["hint"] = fmt.Sprintf("Run '%s plugins install %s' to fetch the plugin and view full schema", o.BinaryName, op.CatalogRef)
+					detail["hint"] = fmt.Sprintf("Run '%s plugins install %s --kind provider' to fetch the plugin and view full schema", o.BinaryName, op.CatalogRef)
 					return o.writeDetailOutput(ctx, detail)
 				}
 
@@ -275,7 +289,7 @@ func (o *Options) RunGetProvider(ctx context.Context, name string) error {
 				w := writer.FromContext(ctx)
 				if w != nil {
 					w.Plainlnf("Provider %q is an official plugin provider (catalog: %s, version: %s).\n"+
-						"It is auto-fetched on first use in a solution. Use '%s plugins install %s' to pre-fetch and view full schema.",
+						"It is auto-fetched on first use in a solution. Use '%s plugins install %s --kind provider' to pre-fetch and view full schema.",
 						name, op.CatalogRef, op.DefaultVersion, o.BinaryName, op.CatalogRef)
 				}
 				return nil
@@ -285,12 +299,28 @@ func (o *Options) RunGetProvider(ctx context.Context, name string) error {
 			lgr.V(1).Info("official registry not available in context")
 		}
 
-		// Fallback: check the local plugin cache.
-		cache := plugin.NewCache(settings.PluginCacheDirFor(o.BinaryName))
-		if binPath, version, found := cache.GetLatestBinary(name); found {
+		// Fallback: check the local plugin cache while honoring signature and official-catalog policy.
+		resolveCtx, excludeOfficial := providerResolveContext(ctx)
+		res, found, resolveErr := plugin.ResolveCachedPlugin(
+			resolveCtx,
+			solution.PluginDependency{Name: name, Kind: solution.PluginKindProvider},
+			plugin.CachedResolveConfig{
+				BinaryName: o.BinaryName,
+				Logger:     *lgr,
+			},
+		)
+		if res.Release != nil {
+			defer res.Release()
+		}
+		if resolveErr == nil && found && !isExcludedOfficialCacheHit(ctx, excludeOfficial, res) {
+			binPath, version := res.Path, res.Version
 			// Probe the cached binary for its full descriptor.
 			lgr.V(1).Info("probing cached plugin for full schema", "name", name, "path", binPath)
-			if desc, probeErr := plugin.ProbePluginDescriptor(ctx, binPath, name); probeErr == nil {
+			fp, hasFP := plugin.StatBinaryFingerprint(binPath)
+			if desc, probeErr := plugin.ProbePluginDescriptor(ctx, binPath, name); probeErr == nil && desc != nil {
+				if hasFP {
+					_ = o.descriptorCache().PutForFingerprint(name, fp, *desc)
+				}
 				lgr.V(1).Info("found provider in plugin cache with full descriptor", "name", name, "version", version)
 				return o.renderResolvedDescriptor(ctx, desc, "local", map[string]any{
 					"version": version,
@@ -1008,43 +1038,6 @@ func collectChildSchemaDetails(
 	}
 }
 
-// filterProviders applies capability and category filters
-func (o *Options) filterProviders(providers []provider.Provider) []provider.Provider {
-	if o.Capability == "" && o.Category == "" {
-		return providers
-	}
-
-	var filtered []provider.Provider
-	for _, p := range providers {
-		desc := p.Descriptor()
-
-		// Check capability filter
-		if o.Capability != "" {
-			hasCapability := false
-			for _, cp := range desc.Capabilities {
-				if strings.EqualFold(string(cp), o.Capability) {
-					hasCapability = true
-					break
-				}
-			}
-			if !hasCapability {
-				continue
-			}
-		}
-
-		// Check category filter
-		if o.Category != "" {
-			if !strings.EqualFold(desc.Category, o.Category) {
-				continue
-			}
-		}
-
-		filtered = append(filtered, p)
-	}
-
-	return filtered
-}
-
 // BuildProviderDetail delegates to pkg/provider/detail.BuildProviderDetail.
 func BuildProviderDetail(desc provider.Descriptor) map[string]any {
 	return provdetail.BuildProviderDetail(desc)
@@ -1102,19 +1095,61 @@ func (o *Options) appendOfficialProviders(ctx context.Context, output []Summary)
 		return output
 	}
 
+	seen := make(map[string]bool, len(output))
+	for _, s := range output {
+		seen[s.Name] = true
+	}
+
+	var nilPool *plugin.Pool
+	descCacheAllowed := nilPool.DescriptorCacheAllowed(ctx)
+	descCache := o.descriptorCache()
+	cache := plugin.NewCache(settings.PluginCacheDirFor(o.BinaryName))
+	officialReg := official.RegistryFromContext(ctx)
+
 	lgr.V(1).Info("loaded official provider registry", "count", len(items))
 	if w != nil {
 		w.Verbosef("Found %d official plugin providers (auto-fetched on first use)", len(items))
 	}
 	for _, item := range items {
+		if seen[item.Name] {
+			continue
+		}
 		lgr.V(3).Info("including official provider", "name", item.Name)
-		output = append(output, Summary{
-			Name:        item.Name,
-			DisplayName: item.DisplayName,
-			Version:     item.Version,
-			Source:      item.Source,
-			Description: item.Description,
-		})
+		summary := Summary{
+			Name:         item.Name,
+			DisplayName:  item.DisplayName,
+			Version:      item.Version,
+			Source:       item.Source,
+			Capabilities: strings.Join(item.Capabilities, ", "),
+			Description:  item.Description,
+		}
+		if descCacheAllowed && officialReg != nil {
+			if offProv, hasOffProv := officialReg.Get(item.Name); hasOffProv {
+				res, ok, err := plugin.ResolveCachedPlugin(ctx, offProv.ToPluginDependency(), plugin.CachedResolveConfig{
+					Cache:      cache,
+					BinaryName: o.BinaryName,
+					Logger:     *lgr,
+				})
+				if res.Release != nil {
+					res.Release()
+				}
+				if err == nil && ok {
+					normVer := strings.TrimPrefix(res.Version, "v")
+					if cached, warmOK := descCache.GetForBinary(item.Name, res.Path); warmOK && cached != nil && (normVer == "" || cached.Version == nil || cached.Version.String() == normVer) {
+						enrichSummaryFromDescriptor(&summary, cached)
+					} else if o.Category != "" || o.Capability != "" {
+						fp, hasFP := plugin.StatBinaryFingerprint(res.Path)
+						if probed, probeErr := plugin.ProbePluginDescriptor(ctx, res.Path, item.Name); probeErr == nil && probed != nil {
+							if hasFP {
+								_ = descCache.PutForFingerprint(item.Name, fp, *probed)
+							}
+							enrichSummaryFromDescriptor(&summary, probed)
+						}
+					}
+				}
+			}
+		}
+		output = append(output, summary)
 	}
 	return output
 }
@@ -1125,7 +1160,8 @@ func (o *Options) appendCachedPlugins(ctx context.Context, output []Summary) []S
 	lgr := logger.FromContext(ctx)
 	w := writer.FromContext(ctx)
 
-	cache := plugin.NewCache(settings.PluginCacheDirFor(o.BinaryName))
+	cacheDir := settings.PluginCacheDirFor(o.BinaryName)
+	cache := plugin.NewCache(cacheDir)
 	cached, err := cache.ListCurrentPlatform()
 	if err != nil {
 		lgr.V(1).Info("failed to list cached plugins", "error", err)
@@ -1135,28 +1171,268 @@ func (o *Options) appendCachedPlugins(ctx context.Context, output []Summary) []S
 		return output
 	}
 
-	// Build a set of already-listed names to avoid duplicates.
+	resolveCtx, excludeOfficial := providerResolveContext(ctx)
+
+	// Build a set of already-listed names (plus official CatalogRefs) to avoid duplicates.
 	seen := make(map[string]bool, len(output))
 	for _, s := range output {
 		seen[s.Name] = true
 	}
-
-	infos := plugin.DescribeCachedPlugins(ctx, cached, seen)
-	for _, info := range infos {
-		output = append(output, Summary{
-			Name:        info.Name,
-			Version:     info.Version,
-			Source:      "local",
-			Description: info.Description,
-		})
+	if officialReg := official.RegistryFromContext(ctx); officialReg != nil {
+		for _, name := range officialReg.Names() {
+			if op, ok := officialReg.Get(name); ok && op.CatalogRef != "" {
+				seen[op.CatalogRef] = true
+			}
+		}
 	}
 
-	lgr.V(1).Info("appended cached plugin providers", "count", len(infos))
-	if w != nil && len(infos) > 0 {
-		w.Verbosef("Found %d locally cached plugin providers", len(infos))
+	var nilPool *plugin.Pool
+	var descCache *plugin.DescriptorCache
+	if nilPool.DescriptorCacheAllowed(ctx) {
+		descCache = o.descriptorCache()
+	}
+
+	discovered := plugin.DiscoverCachedProviders(resolveCtx, plugin.CachedProviderProbeConfig{
+		Cache:                  cache,
+		CacheDir:               cacheDir,
+		DescriptorCache:        descCache,
+		BinaryName:             o.BinaryName,
+		ExcludeOfficialCatalog: excludeOfficial,
+		Logger:                 *lgr,
+	}, seen)
+
+	appended := 0
+	for _, dp := range discovered {
+		if seen[dp.Name] {
+			continue
+		}
+		seen[dp.Name] = true
+		desc := dp.Descriptor
+		output = append(output, Summary{
+			Name:         dp.Name,
+			DisplayName:  desc.DisplayName,
+			Version:      dp.Version,
+			Source:       "local",
+			Category:     desc.Category,
+			Capabilities: strings.Join(CapabilitiesToStrings(desc.Capabilities), ", "),
+			Description:  desc.Description,
+			Deprecated:   desc.IsDeprecated,
+			Beta:         desc.Beta,
+		})
+		appended++
+	}
+
+	// Fallback when a single-provider plugin binary exposes a provider name
+	// different from its filename: resolve under policy, then probe description.
+	for _, cp := range cached {
+		if strings.HasPrefix(cp.Name, "auth-handler-") || seen[cp.Name] || provider.IsBuiltinProvider(cp.Name) {
+			continue
+		}
+		res, ok, resolveErr := plugin.ResolveCachedPlugin(
+			resolveCtx,
+			solution.PluginDependency{Name: cp.Name, Kind: solution.PluginKindProvider},
+			plugin.CachedResolveConfig{
+				Cache:      cache,
+				CacheDir:   cacheDir,
+				BinaryName: o.BinaryName,
+				Logger:     *lgr,
+			},
+		)
+		if res.Release != nil {
+			res.Release()
+		}
+		if resolveErr != nil || !ok || isExcludedOfficialCacheHit(ctx, excludeOfficial, res) {
+			continue
+		}
+		description, ok := plugin.ProbePluginDescription(ctx, res.Path, cp.Name)
+		if !ok {
+			lgr.V(1).Info("skipping cached plugin (probe failed)", "name", cp.Name)
+			continue
+		}
+		seen[cp.Name] = true
+		output = append(output, Summary{
+			Name:        cp.Name,
+			DisplayName: cp.Name,
+			Version:     res.Version,
+			Source:      "local",
+			Description: description,
+		})
+		appended++
+	}
+
+	lgr.V(1).Info("appended cached plugin providers", "count", appended)
+	if w != nil && appended > 0 {
+		w.Verbosef("Found %d locally cached plugin providers", appended)
 	}
 
 	return output
+}
+
+// denyAllCatalogSentinel keeps a catalogindex allowlist gate closed when
+// excluding the official catalog leaves no permitted catalogs (passing an empty
+// slice to WithAllowed opens the gate instead of denying all).
+const denyAllCatalogSentinel = "\x00deny-all"
+
+func providerResolveContext(ctx context.Context) (context.Context, bool) {
+	cfg := config.FromContext(ctx)
+	if cfg == nil || !cfg.Settings.DisableOfficialProviders {
+		return ctx, false
+	}
+
+	ctxIdx := catalogindex.FromContext(ctx)
+	if ctxIdx.HasAllowlist() || ctxIdx.HasPluginPolicies() {
+		var allowed []string
+		for _, entry := range ctxIdx.All() {
+			if strings.EqualFold(entry.Alias, config.CatalogNameOfficial) {
+				continue
+			}
+			if ctxIdx.CheckAllowed(entry.Alias) == nil {
+				allowed = append(allowed, entry.Alias)
+			}
+		}
+		if len(allowed) == 0 {
+			allowed = []string{denyAllCatalogSentinel}
+		}
+		return catalogindex.WithIndex(ctx, ctxIdx.WithAllowed(allowed)), true
+	}
+
+	if reordered := prioritizeNonOfficialCatalogs(ctxIdx, cfg); reordered != nil {
+		return catalogindex.WithIndex(ctx, reordered), true
+	}
+	return ctx, true
+}
+
+func prioritizeNonOfficialCatalogs(baseIdx *catalogindex.Index, cfg *config.Config) *catalogindex.Index {
+	var nonOfficial []config.CatalogConfig
+	var officialEntries []config.CatalogConfig
+	seenAliases := make(map[string]bool)
+
+	appendIdentity := func(id catalogindex.CatalogIdentity) {
+		catCfg, ok := catalogConfigFromIdentity(id)
+		if !ok {
+			return
+		}
+		if aliasKey := strings.ToLower(id.Alias); aliasKey != "" {
+			if seenAliases[aliasKey] {
+				return
+			}
+			seenAliases[aliasKey] = true
+		}
+		if strings.EqualFold(id.Alias, config.CatalogNameOfficial) {
+			officialEntries = append(officialEntries, catCfg)
+			return
+		}
+		nonOfficial = append(nonOfficial, catCfg)
+	}
+
+	for _, id := range baseIdx.All() {
+		appendIdentity(id)
+	}
+	for _, id := range catalogindex.FromConfig(cfg).All() {
+		appendIdentity(id)
+	}
+
+	combined := make([]config.CatalogConfig, 0, len(nonOfficial)+len(officialEntries))
+	combined = append(combined, nonOfficial...)
+	combined = append(combined, officialEntries...)
+	if len(combined) == 0 {
+		return nil
+	}
+	return catalogindex.FromConfig(&config.Config{Catalogs: combined})
+}
+
+func catalogConfigFromIdentity(id catalogindex.CatalogIdentity) (config.CatalogConfig, bool) {
+	if id.IsZero() {
+		return config.CatalogConfig{}, false
+	}
+	if id.IsLocal() {
+		return config.CatalogConfig{
+			Name: id.Alias,
+			Type: config.CatalogTypeFilesystem,
+			Path: id.Canonical,
+		}, true
+	}
+	return config.CatalogConfig{
+		Name: id.Alias,
+		Type: config.CatalogTypeOCI,
+		URL:  "oci://" + id.Canonical,
+	}, true
+}
+
+func isExcludedOfficialCacheHit(ctx context.Context, excludeOfficial bool, res plugin.FetchResult) bool {
+	if !excludeOfficial {
+		return false
+	}
+	if strings.EqualFold(res.Catalog, config.CatalogNameOfficial) || plugin.IsOfficialCatalogCachePath(res.Path) {
+		return true
+	}
+	if id, ok := catalogindex.FromConfig(config.FromContext(ctx)).IdentityForAlias(config.CatalogNameOfficial); ok && id.RegistryHash() != "" {
+		return strings.Contains(strings.ReplaceAll(res.Path, "\\", "/"), "/"+id.RegistryHash()+"/")
+	}
+	return false
+}
+
+func (o *Options) descriptorCache() *plugin.DescriptorCache {
+	binName := o.BinaryName
+	if binName == "" {
+		binName = settings.CliBinaryName
+	}
+	return plugin.NewDescriptorCache(
+		filepath.Join(settings.CacheDirFor(binName), paths.ProviderSchemaCacheDirName),
+		0,
+	)
+}
+
+func enrichSummaryFromDescriptor(summary *Summary, desc *provider.Descriptor) {
+	if desc == nil {
+		return
+	}
+	if desc.Version != nil {
+		summary.Version = desc.Version.String()
+	}
+	if desc.DisplayName != "" {
+		summary.DisplayName = desc.DisplayName
+	}
+	if desc.Description != "" {
+		summary.Description = desc.Description
+	}
+	if desc.Category != "" {
+		summary.Category = desc.Category
+	}
+	if len(desc.Capabilities) > 0 {
+		summary.Capabilities = strings.Join(CapabilitiesToStrings(desc.Capabilities), ", ")
+	}
+	summary.Deprecated = desc.IsDeprecated
+	summary.Beta = desc.Beta
+}
+
+func (o *Options) filterSummaries(summaries []Summary) []Summary {
+	if o.Capability == "" && o.Category == "" {
+		return summaries
+	}
+	filtered := make([]Summary, 0, len(summaries))
+	for _, s := range summaries {
+		if o.Capability != "" && !summaryHasCapability(s.Capabilities, o.Capability) {
+			continue
+		}
+		if o.Category != "" && !strings.EqualFold(s.Category, o.Category) {
+			continue
+		}
+		filtered = append(filtered, s)
+	}
+	return filtered
+}
+
+func summaryHasCapability(capabilitiesCSV, target string) bool {
+	if capabilitiesCSV == "" || target == "" {
+		return false
+	}
+	for _, part := range strings.Split(capabilitiesCSV, ",") {
+		if strings.EqualFold(strings.TrimSpace(part), target) {
+			return true
+		}
+	}
+	return false
 }
 
 // writeOutput writes the provider list output using kvx with the array display schema.

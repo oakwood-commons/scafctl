@@ -460,3 +460,57 @@ func TestPruneSkipped_OmitsEmptyFields_JSON(t *testing.T) {
 	assert.Contains(t, string(data2), `"version"`)
 	assert.Contains(t, string(data2), `"platform"`)
 }
+
+func TestPrune_AuthHandlerNormalizedNameAndKindFilter(t *testing.T) {
+	t.Parallel()
+	cacheDir := t.TempDir()
+
+	seedCache(t, cacheDir, "auth-handler-entra", "0.3.0")
+	seedCache(t, cacheDir, "auth-handler-entra", "0.4.0")
+	seedCache(t, cacheDir, "exec", "0.1.0")
+	seedCache(t, cacheDir, "exec", "0.2.0")
+
+	cache := NewCache(cacheDir)
+	summary, err := cache.Prune(PruneOptions{Keep: 1, Names: []string{"entra"}, Kind: "auth-handler"}, false)
+	require.NoError(t, err)
+	require.Len(t, summary.Removed, 1)
+	assert.Equal(t, "entra", summary.Removed[0].Name)
+	assert.Equal(t, "auth-handler", summary.Removed[0].Kind)
+	assert.Equal(t, "0.3.0", summary.Removed[0].Version)
+
+	// Invalid kind returns error.
+	_, err = cache.Prune(PruneOptions{Keep: 1, Kind: "bogus"}, false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid plugin kind")
+
+	// Path traversal names and platforms are rejected.
+	for _, bad := range []string{"../etc", "foo/bar", ".", "auth-handler-", "auth-handler-.."} {
+		_, err = cache.Prune(PruneOptions{Keep: 1, Names: []string{bad}}, false)
+		require.Error(t, err, "name=%q", bad)
+	}
+	_, err = cache.Prune(PruneOptions{Keep: 1, Platform: "../amd64"}, false)
+	require.Error(t, err)
+
+	// Keep=0 on registry-hashed auth-handler cleans up empty hash and auth-handler-<name> directories,
+	// while exact-key pruning without --kind does not broaden "github" to "auth-handler-github".
+	hashCacheDir := t.TempDir()
+	hashCache := NewCache(hashCacheDir)
+	_, err = hashCache.Put("github", "0.5.0", CurrentPlatform(), []byte("prov"))
+	require.NoError(t, err)
+	_, err = hashCache.Put("auth-handler-github", "0.4.0", CurrentPlatform(), []byte("auth"))
+	require.NoError(t, err)
+	exactSummary, err := hashCache.Prune(PruneOptions{Keep: 0, Force: true, Names: []string{"github"}}, false)
+	require.NoError(t, err)
+	require.Len(t, exactSummary.Removed, 1)
+	assert.Equal(t, "provider", exactSummary.Removed[0].Kind)
+	_, _, authStillCached := hashCache.GetLatestCached("auth-handler-github", CurrentPlatform())
+	assert.True(t, authStillCached, "exact cache key 'github' must not prune 'auth-handler-github'")
+
+	_, err = hashCache.Put("auth-handler-entra", "0.4.0", CurrentPlatform(), []byte("bin"), WithRegistryHash("0123456789abcdef"))
+	require.NoError(t, err)
+	hashSummary, err := hashCache.Prune(PruneOptions{Keep: 0, Force: true, Names: []string{"auth-handler-entra"}}, false)
+	require.NoError(t, err)
+	require.Len(t, hashSummary.Removed, 1)
+	_, statErr := os.Stat(filepath.Join(hashCacheDir, "auth-handler-entra"))
+	assert.True(t, os.IsNotExist(statErr), "empty auth-handler-<name> directory should be cleaned up")
+}

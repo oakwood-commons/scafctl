@@ -10,20 +10,22 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/config"
-	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 )
 
 // registerPluginTools registers all plugin-related MCP tools.
 func (s *Server) registerPluginTools() {
 	listPluginsTool := mcp.NewTool("list_plugins",
 		mcp.WithDescription(fmt.Sprintf(
-			"List cached plugin binaries in the %s plugin cache. Returns name, version, platform, path, and size for each cached plugin. Plugins are cached after being fetched from catalogs or installed locally. "+
-				"By default, only the latest cached version of each plugin (per name+platform) is returned, matching the 'plugins list' CLI command; set 'all_versions' to true to return every cached version.",
+			"List cached plugin binaries in the %s plugin cache. Returns name, kind (provider or auth-handler), version, platform, path, and size for each cached plugin. Plugins are cached after being fetched from catalogs or installed locally. "+
+				"By default, only the latest cached version of each plugin (per name+kind+platform) is returned, matching the 'plugins list' CLI command; set 'all_versions' to true to return every cached version.",
 			s.name,
 		)),
 		mcp.WithTitleAnnotation("List Cached Plugins"),
@@ -32,8 +34,12 @@ func (s *Server) registerPluginTools() {
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(false),
+		mcp.WithString("kind",
+			mcp.Description("Optional plugin kind filter ('provider' or 'auth-handler'). Omit to return all cached plugins."),
+			enumOpt("provider", "auth-handler"),
+		),
 		mcp.WithBoolean("all_versions",
-			mcp.Description("Return every cached version of each plugin instead of just the latest (per name+platform). Defaults to false."),
+			mcp.Description("Return every cached version of each plugin instead of just the latest (per name+kind+platform). Defaults to false."),
 		),
 	)
 	s.addTool(listPluginsTool, s.handleListPlugins)
@@ -120,33 +126,105 @@ func (s *Server) registerPluginTools() {
 	s.addTool(getSignaturePolicyTool, s.handleGetSignaturePolicy)
 }
 
+// cachedPluginEntry is the normalized MCP output shape for a cached plugin binary.
+type cachedPluginEntry struct {
+	Name         string `json:"name"`
+	Kind         string `json:"kind"`
+	Version      string `json:"version"`
+	Platform     string `json:"platform"`
+	Path         string `json:"path"`
+	Size         int64  `json:"size"`
+	RegistryHash string `json:"registryHash,omitempty"`
+}
+
 // handleListPlugins lists cached plugin binaries. By default it returns only
-// the latest cached version of each plugin (per name+platform), matching the
+// the latest cached version of each plugin (per name+kind+platform), matching the
 // 'plugins list' CLI command; set 'all_versions' to true to return every
 // cached version.
 func (s *Server) handleListPlugins(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	allVersions := request.GetBool("all_versions", false)
+	kindFilter := request.GetString("kind", "")
 
-	cache := plugin.NewCache(paths.PluginCacheDir())
-	plugins, err := cache.List()
+	if kindFilter != "" && !solution.PluginKind(kindFilter).IsValid() {
+		return newStructuredError(ErrCodeInvalidInput,
+			fmt.Sprintf("invalid plugin kind %q (valid: provider, auth-handler)", kindFilter),
+			WithSuggestion("Use kind='provider' or kind='auth-handler', or omit 'kind' to list all cached plugins."),
+		), nil
+	}
+
+	cache := plugin.NewCache(s.pluginCacheDir())
+	cached, err := cache.List()
 	if err != nil {
 		return newStructuredError(ErrCodeConfigError, fmt.Sprintf("failed to list plugins: %v", err),
 			WithSuggestion("Check that the plugin cache directory exists and is readable"),
 		), nil
 	}
 
-	plugins = plugin.SortAndDedupeLatest(plugins, allVersions)
+	cached = plugin.SortAndDedupeLatest(cached, allVersions)
 
-	if len(plugins) == 0 {
-		// Return an empty envelope (not plain text) so strict MCP clients still
-		// receive a valid structuredContent record.
-		return mcp.NewToolResultJSON(map[string]any{
-			"plugins": []any{},
-			"message": "No cached plugins found. Use 'plugins install -f <solution>' to fetch plugins from catalogs, or copy plugin binaries to the plugin cache directory.",
+	entries := make([]cachedPluginEntry, 0, len(cached))
+	for _, p := range cached {
+		bareName, kind := plugin.PluginKindFromCacheKey(p.Name)
+		if kindFilter != "" && string(kind) != kindFilter {
+			continue
+		}
+		entries = append(entries, cachedPluginEntry{
+			Name:         bareName,
+			Kind:         string(kind),
+			Version:      p.Version,
+			Platform:     p.Platform,
+			Path:         p.Path,
+			Size:         p.Size,
+			RegistryHash: p.RegistryHash,
 		})
 	}
 
-	return mcp.NewToolResultJSON(map[string]any{"plugins": plugins})
+	if len(entries) == 0 {
+		binName := settings.CliBinaryName
+		if s != nil && s.name != "" {
+			binName = s.name
+		}
+		// Return an empty envelope (not plain text) so strict MCP clients still
+		// receive a valid structuredContent record.
+		return mcp.NewToolResultJSON(map[string]any{
+			"plugins": []cachedPluginEntry{},
+			"message": fmt.Sprintf("No cached plugins found. Use '%s plugins install' to fetch plugins from catalogs, or copy plugin binaries to the plugin cache directory.", binName),
+		})
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Name != entries[j].Name {
+			return entries[i].Name < entries[j].Name
+		}
+		if entries[i].Kind != entries[j].Kind {
+			return entries[i].Kind < entries[j].Kind
+		}
+		vi, iErr := semver.NewVersion(entries[i].Version)
+		vj, jErr := semver.NewVersion(entries[j].Version)
+		switch {
+		case iErr == nil && jErr == nil:
+			if !vi.Equal(vj) {
+				return vi.GreaterThan(vj)
+			}
+		case iErr == nil:
+			return true
+		case jErr == nil:
+			return false
+		default:
+			if entries[i].Version != entries[j].Version {
+				return entries[i].Version > entries[j].Version
+			}
+		}
+		if entries[i].Platform != entries[j].Platform {
+			return entries[i].Platform < entries[j].Platform
+		}
+		if entries[i].RegistryHash != entries[j].RegistryHash {
+			return entries[i].RegistryHash < entries[j].RegistryHash
+		}
+		return entries[i].Path < entries[j].Path
+	})
+
+	return mcp.NewToolResultJSON(map[string]any{"plugins": entries})
 }
 
 // pluginCatalogEntry is the MCP output shape for a plugin artifact discovered in
@@ -326,7 +404,7 @@ func (s *Server) handleCatalogListPlugins(ctx context.Context, request mcp.CallT
 
 // handleGetPluginCachePath returns the plugin cache directory path.
 func (s *Server) handleGetPluginCachePath(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return mcp.NewToolResultText(paths.PluginCacheDir()), nil
+	return mcp.NewToolResultText(s.pluginCacheDir()), nil
 }
 
 // officialProviderItem is the response structure for list_official_providers.

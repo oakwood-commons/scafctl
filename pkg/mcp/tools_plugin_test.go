@@ -15,6 +15,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -151,13 +152,79 @@ func TestHandleListPlugins(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(textAll), &envelopeAll))
 		assert.Equal(t, 2, countVersions(envelopeAll.Plugins), "all_versions=true should return every cached version")
 	})
+
+	t.Run("strips auth-handler prefix, emits kind, filters by kind, and honors embedder server name", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		t.Setenv("XDG_CACHE_HOME", tmpDir)
+		xdg.Reload()
+		t.Cleanup(xdg.Reload)
+
+		// Seed default scafctl cache with a decoy plugin that must not leak into mycli.
+		scafctlCache := settings.PluginCacheDirFor("scafctl")
+		_, err := plugin.NewCache(scafctlCache).Put("decoy-provider", "1.0.0", "linux/amd64", []byte("decoy"))
+		require.NoError(t, err)
+
+		// Seed embedder mycli cache with both provider and auth-handler plugins.
+		mycliCache := settings.PluginCacheDirFor("mycli")
+		_, err = plugin.NewCache(mycliCache).Put("github", "0.5.0", "linux/amd64", []byte("prov"))
+		require.NoError(t, err)
+		_, err = plugin.NewCache(mycliCache).Put("auth-handler-entra", "0.4.0", "linux/amd64", []byte("auth"))
+		require.NoError(t, err)
+
+		srv, err := NewServer(WithServerVersion("test"), WithServerName("mycli"))
+		require.NoError(t, err)
+
+		reqAll := mcp.CallToolRequest{}
+		reqAll.Params.Name = "list_plugins"
+		reqAll.Params.Arguments = map[string]any{}
+
+		resAll, err := srv.handleListPlugins(context.Background(), reqAll)
+		require.NoError(t, err)
+		assert.False(t, resAll.IsError)
+
+		var envAll struct {
+			Plugins []cachedPluginEntry `json:"plugins"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(extractJSONContent(t, resAll)), &envAll))
+		require.Len(t, envAll.Plugins, 2)
+		assert.Equal(t, "entra", envAll.Plugins[0].Name)
+		assert.Equal(t, "auth-handler", envAll.Plugins[0].Kind)
+		assert.Equal(t, "github", envAll.Plugins[1].Name)
+		assert.Equal(t, "provider", envAll.Plugins[1].Kind)
+
+		// Filter kind=auth-handler
+		reqAuth := mcp.CallToolRequest{}
+		reqAuth.Params.Name = "list_plugins"
+		reqAuth.Params.Arguments = map[string]any{"kind": "auth-handler"}
+		resAuth, err := srv.handleListPlugins(context.Background(), reqAuth)
+		require.NoError(t, err)
+		assert.False(t, resAuth.IsError)
+
+		var envAuth struct {
+			Plugins []cachedPluginEntry `json:"plugins"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(extractJSONContent(t, resAuth)), &envAuth))
+		require.Len(t, envAuth.Plugins, 1)
+		assert.Equal(t, "entra", envAuth.Plugins[0].Name)
+		assert.Equal(t, "auth-handler", envAuth.Plugins[0].Kind)
+
+		// Invalid kind returns structured error
+		reqBad := mcp.CallToolRequest{}
+		reqBad.Params.Name = "list_plugins"
+		reqBad.Params.Arguments = map[string]any{"kind": "invalid"}
+		resBad, err := srv.handleListPlugins(context.Background(), reqBad)
+		require.NoError(t, err)
+		assert.True(t, resBad.IsError)
+	})
 }
 
 func TestHandleGetPluginCachePath(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", tmpDir)
+	xdg.Reload()
+	t.Cleanup(xdg.Reload)
 
-	srv, err := NewServer(WithServerVersion("test"))
+	srv, err := NewServer(WithServerVersion("test"), WithServerName("mycli"))
 	require.NoError(t, err)
 
 	request := mcp.CallToolRequest{}
@@ -169,7 +236,7 @@ func TestHandleGetPluginCachePath(t *testing.T) {
 	assert.False(t, result.IsError)
 
 	text := result.Content[0].(mcp.TextContent).Text
-	assert.Contains(t, text, "plugins")
+	assert.Equal(t, settings.PluginCacheDirFor("mycli"), text)
 }
 
 func TestHandleListOfficialProviders(t *testing.T) {
