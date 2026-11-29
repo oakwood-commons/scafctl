@@ -12,10 +12,8 @@ import (
 	cachelib "github.com/oakwood-commons/scafctl/pkg/cache"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
-	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
-	"github.com/oakwood-commons/scafctl/pkg/terminal/format"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -30,6 +28,8 @@ type ClearOptions struct {
 	Name      string
 	Force     bool
 	flags.KvxOutputFlags
+
+	clearFn func(kind cachelib.Kind, binaryName, pattern string) (cachelib.ClearOutput, error)
 }
 
 const (
@@ -39,8 +39,8 @@ const (
 	KindHTTP cachelib.Kind = cachelib.KindHTTP
 	// KindBuild clears the build cache (incremental build fingerprints).
 	KindBuild cachelib.Kind = cachelib.KindBuild
-	// KindArtifact clears the artifact cache (downloaded catalog artifacts with TTL).
-	KindArtifact cachelib.Kind = cachelib.KindArtifact
+	// KindPlugins clears the plugin binary cache.
+	KindPlugins cachelib.Kind = cachelib.KindPlugins
 )
 
 // ValidKinds lists all valid cache kinds.
@@ -48,10 +48,11 @@ var ValidKinds = cachelib.ValidKinds
 
 // CommandClear creates the clear command.
 func CommandClear(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	bin := cliBinaryName(cliParams)
 	options := &ClearOptions{
 		CliParams:      cliParams,
 		IOStreams:      ioStreams,
-		KvxOutputFlags: flags.KvxOutputFlags{AppName: cliParams.BinaryName},
+		KvxOutputFlags: flags.KvxOutputFlags{AppName: bin},
 	}
 
 	cmd := &cobra.Command{
@@ -66,10 +67,10 @@ func CommandClear(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 			type of cache, or --name to clear cache entries matching a pattern.
 
 			Cache kinds:
-		  all      - Clear all caches (default)
-		  http     - Clear HTTP response cache
-		  build    - Clear build cache (incremental build fingerprints)
-		  artifact - Clear artifact cache (downloaded catalog artifacts)
+			  all     - Clear all caches (default)
+			  http    - Clear HTTP response cache
+			  build   - Clear build cache (incremental build fingerprints)
+			  plugins - Clear plugin cache (downloaded provider and auth-handler plugins)
 
 			Examples:
 			  # Clear all caches
@@ -77,17 +78,22 @@ func CommandClear(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 
 			  # Clear only HTTP cache
 			  scafctl cache clear --kind http
-		  # Clear only artifact cache
-		  scafctl cache clear --kind artifact
-			  # Clear cache entries matching a pattern
-			  scafctl cache clear --name "api.github.com*"
+
+			  # Clear only plugin cache
+			  scafctl cache clear --kind plugins
+
+			  # Clear cached plugins matching a pattern
+			  scafctl cache clear --kind plugins --name "aws*"
+
+			  # Clear HTTP cache entries matching a pattern
+			  scafctl cache clear --kind http --name "api.github.com*"
 
 			  # Skip confirmation prompt
 			  scafctl cache clear --force
 
-			  # Show what would be cleared (JSON output)
-			  scafctl cache clear -o json
-		`), settings.CliBinaryName, cliParams.BinaryName),
+			  # Show what was cleared as JSON
+			  scafctl cache clear --force -o json
+		`), settings.CliBinaryName, bin),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			kvxOpts := flags.ToKvxOutputOptions(&options.KvxOutputFlags, kvx.WithIOStreams(ioStreams))
@@ -109,27 +115,12 @@ func runClear(ctx context.Context, options *ClearOptions, outputOpts *kvx.Output
 		return fmt.Errorf("writer not initialized in context")
 	}
 
-	// Validate kind if provided
-	kind := KindAll
-	if options.Kind != "" {
-		normalizedKind := strings.ToLower(options.Kind)
-		switch normalizedKind {
-		case string(KindAll):
-			kind = KindAll
-		case string(KindHTTP):
-			kind = KindHTTP
-		case string(KindBuild):
-			kind = KindBuild
-		case string(KindArtifact):
-			kind = KindArtifact
-		default:
-			err := fmt.Errorf("invalid cache kind %q; valid kinds: %s", options.Kind, strings.Join(ValidKinds, ", "))
-			w.Errorf("%v", err)
-			return exitcode.WithCode(err, exitcode.InvalidInput)
-		}
+	kind, err := cachelib.ParseKind(options.Kind)
+	if err != nil {
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
-	// Build description for confirmation
 	description := "all cached content"
 	if kind != KindAll {
 		description = fmt.Sprintf("%s cache", kind)
@@ -138,20 +129,21 @@ func runClear(ctx context.Context, options *ClearOptions, outputOpts *kvx.Output
 		description += fmt.Sprintf(" matching %q", options.Name)
 	}
 
-	// Confirm action (skip in force mode or quiet mode)
-	skipConfirmation := options.Force || options.CliParams.IsQuiet
+	quietOutput := outputOpts != nil && kvx.IsQuietFormat(outputOpts.Format)
+	isQuiet := (options.CliParams != nil && options.CliParams.IsQuiet) || quietOutput
+	skipConfirmation := options.Force || isQuiet
 	if !skipConfirmation {
 		in := input.FromContext(ctx)
 		if in == nil {
 			return fmt.Errorf("input not initialized in context")
 		}
-		confirmed, err := in.Confirm(input.NewConfirmOptions().
+		confirmed, confirmErr := in.Confirm(input.NewConfirmOptions().
 			WithPrompt(fmt.Sprintf("Clear %s?", description)).
 			WithDefault(false))
-		if err != nil {
-			err := fmt.Errorf("failed to read confirmation: %w", err)
-			w.Errorf("%v", err)
-			return exitcode.WithCode(err, exitcode.GeneralError)
+		if confirmErr != nil {
+			wrappedErr := fmt.Errorf("failed to read confirmation: %w", confirmErr)
+			w.Errorf("%v", wrappedErr)
+			return exitcode.WithCode(wrappedErr, exitcode.GeneralError)
 		}
 		if !confirmed {
 			w.Info("Cache clear cancelled")
@@ -159,71 +151,42 @@ func runClear(ctx context.Context, options *ClearOptions, outputOpts *kvx.Output
 		}
 	}
 
-	// Perform the clear operation
-	var totalFiles int64
-	var totalBytes int64
-
-	switch kind {
-	case KindAll:
-		// Clear all cache directories
-		files, bytes, err := cachelib.ClearDirectory(paths.CacheDir(), options.Name)
-		if err != nil {
-			w.Errorf("failed to clear cache: %v", err)
-			return exitcode.WithCode(err, exitcode.GeneralError)
-		}
-		totalFiles += files
-		totalBytes += bytes
-
-	case KindHTTP:
-		files, bytes, err := cachelib.ClearDirectory(paths.HTTPCacheDir(), options.Name)
-		if err != nil {
-			w.Errorf("failed to clear HTTP cache: %v", err)
-			return exitcode.WithCode(err, exitcode.GeneralError)
-		}
-		totalFiles += files
-		totalBytes += bytes
-
-	case KindBuild:
-		files, bytes, err := cachelib.ClearDirectory(paths.BuildCacheDir(), options.Name)
-		if err != nil {
-			w.Errorf("failed to clear build cache: %v", err)
-			return exitcode.WithCode(err, exitcode.GeneralError)
-		}
-		totalFiles += files
-		totalBytes += bytes
-
-	case KindArtifact:
-		files, bytes, err := cachelib.ClearDirectory(paths.ArtifactCacheDir(), options.Name)
-		if err != nil {
-			w.Errorf("failed to clear artifact cache: %v", err)
-			return exitcode.WithCode(err, exitcode.GeneralError)
-		}
-		totalFiles += files
-		totalBytes += bytes
+	bin := cliBinaryName(options.CliParams)
+	clearFn := options.clearFn
+	if clearFn == nil {
+		clearFn = cachelib.ClearByKind
+	}
+	output, err := clearFn(kind, bin, options.Name)
+	if err != nil {
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
 
-	// Format output
-	output := cachelib.ClearOutput{
-		RemovedFiles: totalFiles,
-		RemovedBytes: totalBytes,
-		RemovedHuman: format.Bytes(totalBytes),
-		Kind:         string(kind),
-	}
-	if options.Name != "" {
-		output.Name = options.Name
+	if quietOutput {
+		return nil
 	}
 
-	// For structured output, use kvx
-	if outputOpts.Format == kvx.OutputFormatJSON || outputOpts.Format == kvx.OutputFormatYAML {
+	for _, s := range output.Skipped {
+		if s.Version != "" {
+			w.WarnStderrf("Skipped %s@%s (%s): %s", s.Name, s.Version, s.Platform, s.Reason)
+		} else {
+			w.WarnStderrf("Skipped %s: %s", s.Name, s.Reason)
+		}
+	}
+
+	if outputOpts != nil && (outputOpts.Format == kvx.OutputFormatJSON || outputOpts.Format == kvx.OutputFormatYAML || outputOpts.Format == kvx.OutputFormatTOML) {
 		return outputOpts.Write(output)
 	}
 
-	// For table/default output, print human-readable message
-	if totalFiles == 0 {
-		w.Infof("No cached content found")
+	if output.RemovedFiles == 0 {
+		if len(output.Skipped) > 0 {
+			w.Infof("No cached content removed (%d entry(s) skipped)", len(output.Skipped))
+		} else {
+			w.Infof("No cached content found")
+		}
 	} else {
 		w.Successf("Cleared cache")
-		w.Infof("  Removed files: %d", totalFiles)
+		w.Infof("  Removed files: %d", output.RemovedFiles)
 		w.Infof("  Reclaimed: %s", output.RemovedHuman)
 	}
 

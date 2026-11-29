@@ -20,6 +20,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
+	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
@@ -2304,6 +2305,8 @@ func verboseWriterCtx(ctx context.Context) (context.Context, *bytes.Buffer) {
 type fakeLoader struct {
 	sol    *solution.Solution
 	bundle []byte
+	served *catalog.Reference
+	pulled bool
 	err    error
 	got    source.Classification
 }
@@ -2313,7 +2316,97 @@ func (f *fakeLoader) Load(_ context.Context, c source.Classification) (*load.Mat
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &load.MaterializedSolution{Solution: f.sol, Bundle: f.bundle, Source: c}, nil
+	return &load.MaterializedSolution{
+		Solution: f.sol,
+		Bundle:   f.bundle,
+		Served:   f.served,
+		Pulled:   f.pulled,
+		Source:   c,
+	}, nil
+}
+
+func TestSolutionFromLoader_ReportsCatalogStatus(t *testing.T) {
+	t.Parallel()
+
+	served := &catalog.Reference{
+		Kind:    catalog.ArtifactKindSolution,
+		Name:    "starter-kit",
+		Version: semver.MustParse("1.4.0"),
+		Remote:  "ghcr.io/example/solutions",
+	}
+	catalogSrc := source.Classification{Kind: source.KindBareName, Ref: "starter-kit@1.4.0"}
+
+	runWithWriter := func(t *testing.T, verbose, quiet, pulled bool) (string, string) {
+		t.Helper()
+		outBuf := &bytes.Buffer{}
+		errBuf := &bytes.Buffer{}
+		cliParams := settings.NewCliParams()
+		cliParams.Verbose = verbose
+		cliParams.IsQuiet = quiet
+		cliParams.NoColor = true
+		w := writer.New(&terminal.IOStreams{Out: outBuf, ErrOut: errBuf}, cliParams)
+		ctx := writer.WithWriter(context.Background(), w)
+
+		sol := minimalSolution()
+		sol.SetPath("catalog:starter-kit@1.4.0")
+		res, err := SolutionFromLoader(ctx, &fakeLoader{sol: sol, served: served, pulled: pulled}, catalogSrc)
+		require.NoError(t, err)
+		defer res.Cleanup()
+		return outBuf.String(), errBuf.String()
+	}
+
+	t.Run("pulled writes to stderr with zero stdout output", func(t *testing.T) {
+		t.Parallel()
+		stdout, stderr := runWithWriter(t, false, false, true)
+		assert.Empty(t, stdout)
+		assert.Contains(t, stderr, "Pulled starter-kit@1.4.0 from ghcr.io/example/solutions")
+	})
+
+	t.Run("quiet suppresses pulled status", func(t *testing.T) {
+		t.Parallel()
+		stdout, stderr := runWithWriter(t, false, true, true)
+		assert.Empty(t, stdout)
+		assert.Empty(t, stderr)
+	})
+
+	t.Run("cached local catalog is silent without verbose", func(t *testing.T) {
+		t.Parallel()
+		stdout, stderr := runWithWriter(t, false, false, false)
+		assert.Empty(t, stdout)
+		assert.Empty(t, stderr)
+	})
+
+	t.Run("cached local catalog emits under verbose on stderr", func(t *testing.T) {
+		t.Parallel()
+		stdout, stderr := runWithWriter(t, true, false, false)
+		assert.Empty(t, stdout)
+		assert.Contains(t, stderr, "Using cached solution starter-kit@1.4.0 from local catalog")
+	})
+
+	t.Run("locally built catalog artifact emits built status under verbose", func(t *testing.T) {
+		t.Parallel()
+		outBuf := &bytes.Buffer{}
+		errBuf := &bytes.Buffer{}
+		cliParams := settings.NewCliParams()
+		cliParams.Verbose = true
+		cliParams.NoColor = true
+		w := writer.New(&terminal.IOStreams{Out: outBuf, ErrOut: errBuf}, cliParams)
+		ctx := writer.WithWriter(context.Background(), w)
+
+		sol := minimalSolution()
+		sol.SetPath("catalog:local:starter-kit@1.4.0")
+		servedBuilt := &catalog.Reference{
+			Kind:    catalog.ArtifactKindSolution,
+			Name:    "starter-kit",
+			Version: semver.MustParse("1.4.0"),
+			Built:   true,
+		}
+		res, err := SolutionFromLoader(ctx, &fakeLoader{sol: sol, served: servedBuilt, pulled: false}, catalogSrc)
+		require.NoError(t, err)
+		defer res.Cleanup()
+		assert.Empty(t, outBuf.String())
+		assert.Contains(t, errBuf.String(), "Using built solution starter-kit@1.4.0 from local catalog")
+	})
 }
 
 var _ load.Loader = (*fakeLoader)(nil)

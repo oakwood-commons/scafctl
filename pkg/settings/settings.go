@@ -132,21 +132,23 @@ const (
 	// DefaultHTTPCacheKeyPrefix is the default prefix for HTTP cache keys.
 	DefaultHTTPCacheKeyPrefix = "scafctl:"
 
-	// DefaultArtifactCacheTTL is the default TTL for the artifact cache.
-	// Catalog artifacts are cached for 24 hours by default.
-	DefaultArtifactCacheTTL = 24 * time.Hour
-
 	// DefaultRegistryConcurrency is the maximum number of concurrent OCI
 	// registry requests when listing artifacts. Bounded to avoid
 	// rate-limiting (429s) on registries like GHCR or Docker Hub.
 	DefaultRegistryConcurrency = 5
 )
 
+// CacheDirFor returns the root cache directory for the given binary name.
+// An empty binaryName defaults to CliBinaryName.
+func CacheDirFor(binaryName string) string {
+	binaryName = SanitizeBinaryName(binaryName)
+	return filepath.Join(paths.CacheHome(), binaryName)
+}
+
 // HTTPCacheDirFor returns the HTTP cache directory for the given binary name.
 // An empty binaryName defaults to CliBinaryName.
 func HTTPCacheDirFor(binaryName string) string {
-	binaryName = SanitizeBinaryName(binaryName)
-	return filepath.Join(paths.CacheHome(), binaryName, "http-cache")
+	return filepath.Join(CacheDirFor(binaryName), paths.HTTPCacheDirName)
 }
 
 // DefaultHTTPCacheDir returns the default directory for HTTP cache.
@@ -447,8 +449,7 @@ const (
 // BuildCacheDirFor returns the build cache directory for the given binary name.
 // An empty binaryName defaults to CliBinaryName.
 func BuildCacheDirFor(binaryName string) string {
-	binaryName = SanitizeBinaryName(binaryName)
-	return filepath.Join(paths.CacheHome(), binaryName, "build-cache")
+	return filepath.Join(CacheDirFor(binaryName), paths.BuildCacheDirName)
 }
 
 // DefaultBuildCacheDir returns the default directory for build cache.
@@ -463,8 +464,7 @@ func DefaultBuildCacheDir() string {
 // PluginCacheDirFor returns the plugin cache directory for the given binary name.
 // An empty binaryName defaults to CliBinaryName.
 func PluginCacheDirFor(binaryName string) string {
-	binaryName = SanitizeBinaryName(binaryName)
-	return filepath.Join(paths.CacheHome(), binaryName, "plugins")
+	return filepath.Join(CacheDirFor(binaryName), paths.PluginCacheDirName)
 }
 
 // DefaultPluginCacheDir returns the default directory for cached plugin binaries.

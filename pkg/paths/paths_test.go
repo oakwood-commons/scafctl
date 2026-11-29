@@ -493,12 +493,6 @@ func TestPluginCacheDir(t *testing.T) {
 	assert.Contains(t, dir, PluginCacheDirName)
 }
 
-func TestArtifactCacheDir(t *testing.T) {
-	dir := ArtifactCacheDir()
-	assert.NotEmpty(t, dir)
-	assert.Contains(t, dir, ArtifactCacheDirName)
-}
-
 func TestProviderSchemaCacheDir(t *testing.T) {
 	dir := ProviderSchemaCacheDir()
 	assert.NotEmpty(t, dir)

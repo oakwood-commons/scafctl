@@ -5,12 +5,19 @@ package cache
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	cachelib "github.com/oakwood-commons/scafctl/pkg/cache"
+	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -46,6 +53,8 @@ func TestCommandClear(t *testing.T) {
 	assert.Contains(t, cmd.Aliases, "rm")
 	assert.NotEmpty(t, cmd.Short)
 	assert.NotNil(t, cmd.RunE)
+	assert.Contains(t, cmd.Long, "plugins")
+	assert.NotContains(t, cmd.Long, "artifact")
 }
 
 func TestCommandClear_Flags(t *testing.T) {
@@ -68,6 +77,179 @@ func TestCommandClear_Flags(t *testing.T) {
 			assert.Equal(t, tt.defVal, f.DefValue, "flag %q default value", tt.flagName)
 		})
 	}
+
+	force := cmd.Flags().Lookup("force")
+	require.NotNil(t, force)
+	assert.Empty(t, force.Shorthand, "--force must remain long-only without -f")
+	assert.Nil(t, cmd.Flags().ShorthandLookup("f"), "shorthand -f must not be bound on cache clear")
+}
+
+func TestCommandClear_PluginsAndEmbedderIsolation(t *testing.T) {
+	cacheHome := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheHome)
+
+	// Populate mycli HTTP, build, and plugin caches plus scafctl plugin cache.
+	mycliHTTP := settings.HTTPCacheDirFor("mycli")
+	mycliBuild := settings.BuildCacheDirFor("mycli")
+	mycliPlugins := settings.PluginCacheDirFor("mycli")
+	scafctlPlugins := settings.PluginCacheDirFor(settings.CliBinaryName)
+
+	require.NoError(t, os.MkdirAll(mycliHTTP, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(mycliHTTP, "entry1"), []byte("http"), 0o600))
+	require.NoError(t, os.MkdirAll(mycliBuild, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(mycliBuild, "fp1"), []byte("build"), 0o600))
+
+	_, err := plugin.NewCache(mycliPlugins).Put("aws-provider", "1.0.0", plugin.CurrentPlatform(), []byte("aws"))
+	require.NoError(t, err)
+	_, err = plugin.NewCache(mycliPlugins).Put("github", "2.0.0", plugin.CurrentPlatform(), []byte("gh"))
+	require.NoError(t, err)
+	_, err = plugin.NewCache(scafctlPlugins).Put("keep-scafctl", "1.0.0", plugin.CurrentPlatform(), []byte("keep"))
+	require.NoError(t, err)
+
+	execClear := func(binaryName string, args ...string) (string, string, error) {
+		cliParams := settings.NewCliParams()
+		cliParams.BinaryName = binaryName
+		ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
+		w := writer.New(ioStreams, cliParams)
+		ctx := writer.WithWriter(t.Context(), w)
+		cmd := CommandClear(cliParams, ioStreams, binaryName+"/cache")
+		cmd.SetContext(ctx)
+		cmd.SetArgs(args)
+		execErr := cmd.Execute()
+		return outBuf.String(), errBuf.String(), execErr
+	}
+
+	// 1. Clear matching plugin via --kind plugins --name "aws*" in JSON mode.
+	outJSON, _, err := execClear("mycli", "--kind", "plugins", "--name", "aws*", "--force", "-o", "json")
+	require.NoError(t, err)
+	var parsed cachelib.ClearOutput
+	require.NoError(t, json.Unmarshal([]byte(outJSON), &parsed))
+	assert.Equal(t, int64(1), parsed.RemovedFiles)
+	assert.Equal(t, "plugins", parsed.Kind)
+	assert.Equal(t, "aws*", parsed.Name)
+
+	// github in mycli and keep-scafctl in scafctl remain intact; HTTP and build caches untouched.
+	mycliRemaining, err := plugin.NewCache(mycliPlugins).List()
+	require.NoError(t, err)
+	require.Len(t, mycliRemaining, 1)
+	assert.Equal(t, "github", mycliRemaining[0].Name)
+	assert.FileExists(t, filepath.Join(mycliHTTP, "entry1"))
+	assert.FileExists(t, filepath.Join(mycliBuild, "fp1"))
+
+	// 2. Clear all caches for mycli; scafctl plugin cache stays untouched.
+	outHuman, _, err := execClear("mycli", "--force")
+	require.NoError(t, err)
+	assert.Contains(t, outHuman, "Cleared cache")
+	assert.Contains(t, outHuman, "Removed files: 3")
+
+	scafctlRemaining, err := plugin.NewCache(scafctlPlugins).List()
+	require.NoError(t, err)
+	assert.Len(t, scafctlRemaining, 1, "clearing mycli cache must not touch scafctl cache")
+
+	// 3. Reject removed artifact kind with InvalidInput.
+	_, errOut, err := execClear("mycli", "--kind", "artifact", "--force")
+	require.Error(t, err)
+	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+	assert.Contains(t, errOut, `invalid cache kind "artifact"`)
+
+	// 4. -o quiet suppresses all stdout and stderr output and skips confirmation.
+	require.NoError(t, os.WriteFile(filepath.Join(mycliHTTP, "entry2"), []byte("http2"), 0o600))
+	outQuiet, errQuiet, err := execClear("mycli", "-o", "quiet")
+	require.NoError(t, err)
+	assert.Empty(t, outQuiet, "-o quiet must produce zero stdout")
+	assert.Empty(t, errQuiet, "-o quiet must produce zero stderr")
+	assert.NoFileExists(t, filepath.Join(mycliHTTP, "entry2"))
+}
+
+func TestCommandClear_ConfirmationAndSkippedBranches(t *testing.T) {
+	cacheHome := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheHome)
+
+	t.Run("missing writer in context returns error", func(t *testing.T) {
+		cliParams := settings.NewCliParams()
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		cmd := CommandClear(cliParams, ioStreams, "scafctl/cache")
+		cmd.SetContext(t.Context())
+		cmd.SetArgs([]string{"--force"})
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "writer not initialized")
+	})
+
+	t.Run("missing input in context without --force returns error", func(t *testing.T) {
+		cliParams := settings.NewCliParams()
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		w := writer.New(ioStreams, cliParams)
+		cmd := CommandClear(cliParams, ioStreams, "scafctl/cache")
+		cmd.SetContext(writer.WithWriter(t.Context(), w))
+		cmd.SetArgs([]string{})
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "input not initialized")
+	})
+
+	t.Run("non-TTY confirmation error returns GeneralError", func(t *testing.T) {
+		cliParams := settings.NewCliParams()
+		ioStreams, _, errBuf := terminal.NewTestIOStreams()
+		w := writer.New(ioStreams, cliParams)
+		in := input.New(ioStreams, cliParams)
+		ctx := input.WithInput(writer.WithWriter(t.Context(), w), in)
+		cmd := CommandClear(cliParams, ioStreams, "scafctl/cache")
+		cmd.SetContext(ctx)
+		cmd.SetArgs([]string{"--kind", "plugins", "--name", "aws*"})
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Equal(t, exitcode.GeneralError, exitcode.GetCode(err))
+		assert.Contains(t, errBuf.String(), "failed to read confirmation")
+	})
+
+	t.Run("human mode skipped locked plugin reports skipped count and stderr warning", func(t *testing.T) {
+		cliParams := settings.NewCliParams()
+		cliParams.BinaryName = "mycli"
+		ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
+		w := writer.New(ioStreams, cliParams)
+		ctx := writer.WithWriter(t.Context(), w)
+
+		opts := &ClearOptions{
+			CliParams: cliParams,
+			IOStreams: ioStreams,
+			Kind:      "plugins",
+			Force:     true,
+			clearFn: func(_ cachelib.Kind, _, _ string) (cachelib.ClearOutput, error) {
+				return cachelib.ClearOutput{
+					Kind: "plugins",
+					Skipped: []plugin.PruneSkipped{
+						{Name: "locked-only", Reason: "in use"},
+						{Name: "aws-provider", Version: "1.2.0", Platform: "linux/amd64", Reason: "busy"},
+					},
+				}, nil
+			},
+		}
+		require.NoError(t, runClear(ctx, opts, &kvx.OutputOptions{IOStreams: ioStreams}))
+		assert.Contains(t, errBuf.String(), "Skipped locked-only: in use")
+		assert.Contains(t, errBuf.String(), "Skipped aws-provider@1.2.0 (linux/amd64): busy")
+		assert.Contains(t, outBuf.String(), "No cached content removed (2 entry(s) skipped)")
+	})
+
+	t.Run("clear failure returns GeneralError", func(t *testing.T) {
+		cliParams := settings.NewCliParams()
+		ioStreams, _, errBuf := terminal.NewTestIOStreams()
+		w := writer.New(ioStreams, cliParams)
+		ctx := writer.WithWriter(t.Context(), w)
+
+		opts := &ClearOptions{
+			CliParams: cliParams,
+			IOStreams: ioStreams,
+			Force:     true,
+			clearFn: func(_ cachelib.Kind, _, _ string) (cachelib.ClearOutput, error) {
+				return cachelib.ClearOutput{}, assert.AnError
+			},
+		}
+		err := runClear(ctx, opts, &kvx.OutputOptions{IOStreams: ioStreams})
+		require.Error(t, err)
+		assert.Equal(t, exitcode.GeneralError, exitcode.GetCode(err))
+		assert.Contains(t, errBuf.String(), assert.AnError.Error())
+	})
 }
 
 func TestCommandInfo(t *testing.T) {
@@ -85,14 +267,13 @@ func TestCommandInfo(t *testing.T) {
 func BenchmarkCommandCache(b *testing.B) {
 	cliParams := settings.NewCliParams()
 	ioStreams, _, _ := terminal.NewTestIOStreams()
+	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		CommandCache(cliParams, ioStreams, "scafctl")
 	}
 }
 
-// TestCommandCache_UnknownSubcommandErrors verifies that an unknown
-// subcommand errors (non-zero) while a bare invocation shows help and exits 0.
 func TestCommandCache_UnknownSubcommandErrors(t *testing.T) {
 	cliParams := settings.NewCliParams()
 	ioStreams, _, _ := terminal.NewTestIOStreams()
@@ -112,8 +293,6 @@ func TestCommandCache_UnknownSubcommandErrors(t *testing.T) {
 	assert.NoError(t, cmd2.Execute())
 }
 
-// ── cache info output format tests ───────────────────────────────────────────
-
 func TestCommandInfo_JSON(t *testing.T) {
 	t.Parallel()
 	cliParams := settings.NewCliParams()
@@ -125,11 +304,15 @@ func TestCommandInfo_JSON(t *testing.T) {
 
 	var output cachelib.InfoOutput
 	require.NoError(t, json.Unmarshal(out.Bytes(), &output), "output must be valid JSON InfoOutput")
-	assert.Len(t, output.Caches, 3, "should have 3 cache entries")
+	require.Len(t, output.Caches, 3, "should have 3 cache entries")
+	assert.Equal(t, "HTTP Cache", output.Caches[0].Name)
+	assert.Equal(t, "Build Cache", output.Caches[1].Name)
+	assert.Equal(t, "Plugin Cache", output.Caches[2].Name)
 	for _, item := range output.Caches {
 		assert.NotEmpty(t, item.Name, "each cache must have a name")
 		assert.NotEmpty(t, item.Path, "each cache must have a path")
 		assert.NotEmpty(t, item.Description, "each cache must have a description")
+		assert.NotEqual(t, "Artifact Cache", item.Name)
 	}
 	assert.NotEmpty(t, output.TotalHuman, "totalHuman should be set")
 }
@@ -165,14 +348,14 @@ func TestCommandInfo_DefaultFormat(t *testing.T) {
 	cliParams := settings.NewCliParams()
 	ioStreams, out, _ := terminal.NewTestIOStreams()
 	cmd := CommandInfo(cliParams, ioStreams, "scafctl/cache")
-	// No -o flag: default auto format (non-TTY falls back to text)
 	cmd.SetArgs([]string{})
 
 	require.NoError(t, cmd.Execute())
 	output := out.String()
 	assert.Contains(t, output, "HTTP Cache", "default output should contain cache names")
 	assert.Contains(t, output, "Build Cache")
-	assert.Contains(t, output, "Artifact Cache")
+	assert.Contains(t, output, "Plugin Cache")
+	assert.NotContains(t, output, "Artifact Cache")
 }
 
 func TestCommandInfo_TotalsSummaryOnStderr(t *testing.T) {
@@ -224,11 +407,14 @@ func TestCommandInfo_CSV(t *testing.T) {
 	assert.NotEmpty(t, output, "CSV output should not be empty")
 	assert.Contains(t, output, "HTTP Cache", "CSV output should contain cache data")
 	assert.Contains(t, output, "Build Cache", "CSV output should contain all cache entries")
-	assert.Contains(t, output, "Artifact Cache", "CSV output should contain all cache entries")
+	assert.Contains(t, output, "Plugin Cache", "CSV output should contain all cache entries")
+	assert.NotContains(t, output, "Artifact Cache")
 }
 
 func TestCommandInfo_EmbedderBinaryName(t *testing.T) {
-	t.Parallel()
+	cacheHome := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheHome)
+
 	cliParams := settings.NewCliParams()
 	cliParams.BinaryName = "mycli"
 	ioStreams, out, _ := terminal.NewTestIOStreams()
@@ -239,10 +425,13 @@ func TestCommandInfo_EmbedderBinaryName(t *testing.T) {
 
 	var output cachelib.InfoOutput
 	require.NoError(t, json.Unmarshal(out.Bytes(), &output))
-	assert.Len(t, output.Caches, 3)
+	require.Len(t, output.Caches, 3)
+	for _, item := range output.Caches {
+		parts := strings.Split(item.Path, string(filepath.Separator))
+		assert.Contains(t, parts, "mycli")
+		assert.NotContains(t, parts, settings.CliBinaryName)
+	}
 }
-
-// ── Display schema tests ─────────────────────────────────────────────────────
 
 func TestCacheInfoDisplaySchema_IsValidJSON(t *testing.T) {
 	t.Parallel()

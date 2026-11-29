@@ -158,9 +158,14 @@ func TestCacheDirFor_HonorsEnvWithoutReload(t *testing.T) {
 	cacheHome := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cacheHome)
 
+	assert.Equal(t, filepath.Join(cacheHome, "mycli"), CacheDirFor("mycli"))
 	assert.Equal(t, filepath.Join(cacheHome, "mycli", "http-cache"), HTTPCacheDirFor("mycli"))
 	assert.Equal(t, filepath.Join(cacheHome, "mycli", "build-cache"), BuildCacheDirFor("mycli"))
 	assert.Equal(t, filepath.Join(cacheHome, "mycli", "plugins"), PluginCacheDirFor("mycli"))
+	assert.Equal(t, filepath.Join(cacheHome, CliBinaryName), CacheDirFor(""))
+	assert.Equal(t, filepath.Join(cacheHome, CliBinaryName, "http-cache"), HTTPCacheDirFor(""))
+	assert.Equal(t, filepath.Join(cacheHome, CliBinaryName, "build-cache"), BuildCacheDirFor(""))
+	assert.Equal(t, filepath.Join(cacheHome, CliBinaryName, "plugins"), PluginCacheDirFor(""))
 }
 
 func TestSanitizeBinaryName(t *testing.T) {
@@ -175,6 +180,14 @@ func TestSanitizeBinaryName(t *testing.T) {
 		{name: "with path", raw: "/usr/bin/mycli", want: "mycli"},
 		{name: "with extension", raw: "mycli.exe", want: "mycli"},
 		{name: "path and extension", raw: "/usr/local/bin/my-tool.exe", want: "my-tool"},
+		{name: "windows batch extension", raw: "mycli.bat", want: "mycli"},
+		{name: "dotted binary with exe", raw: "mycli.tools.exe", want: "mycli.tools"},
+		{name: "dotted cmd binary with exe", raw: "my.cmd.exe", want: "my.cmd"},
+		{name: "dotted binary already normalized", raw: "mycli.tools", want: "mycli.tools"},
+		{name: "repeated exe suffix", raw: "mycli.exe.exe", want: "mycli"},
+		{name: "alternating exe and underscore suffixes", raw: "mycli.exe_.exe_", want: "mycli"},
+		{name: "dotted binary with alternating suffixes and spaces", raw: "mycli.tools.exe .bat ", want: "mycli.tools"},
+		{name: "extension only after sanitization", raw: "_.exe_", want: CliBinaryName},
 		{name: "spaces replaced", raw: "my cli", want: "my_cli"},
 		{name: "empty string", raw: "", want: CliBinaryName},
 		{name: "dot only", raw: ".", want: CliBinaryName},
@@ -184,7 +197,9 @@ func TestSanitizeBinaryName(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tt.want, SanitizeBinaryName(tt.raw))
+			got := SanitizeBinaryName(tt.raw)
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, got, SanitizeBinaryName(got), "SanitizeBinaryName must be idempotent")
 		})
 	}
 }

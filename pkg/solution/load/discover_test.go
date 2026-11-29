@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
@@ -687,6 +689,104 @@ func TestReportSource(t *testing.T) {
 		t.Parallel()
 		assert.NotPanics(t, func() {
 			ReportSource(context.Background(), source.Classification{Kind: source.KindLocalFile, Ref: "x.yaml"})
+		})
+	})
+}
+
+func TestReportCatalogStatus(t *testing.T) {
+	t.Parallel()
+
+	servedWithRemote := &catalog.Reference{
+		Kind:    catalog.ArtifactKindSolution,
+		Name:    "my-app",
+		Version: semver.MustParse("1.2.0"),
+		Remote:  "ghcr.io/example/solutions",
+	}
+	servedNoRemote := &catalog.Reference{
+		Kind:    catalog.ArtifactKindSolution,
+		Name:    "my-app",
+		Version: semver.MustParse("1.2.0"),
+	}
+
+	newWriterCtx := func(verbose, quiet bool) (context.Context, *bytes.Buffer, *bytes.Buffer) {
+		outBuf := &bytes.Buffer{}
+		errBuf := &bytes.Buffer{}
+		cliParams := settings.NewCliParams()
+		cliParams.Verbose = verbose
+		cliParams.IsQuiet = quiet
+		cliParams.NoColor = true
+		w := writer.New(&terminal.IOStreams{Out: outBuf, ErrOut: errBuf}, cliParams)
+		return writer.WithWriter(context.Background(), w), outBuf, errBuf
+	}
+
+	t.Run("pulled with remote writes to stderr and keeps stdout empty", func(t *testing.T) {
+		t.Parallel()
+		ctx, outBuf, errBuf := newWriterCtx(false, false)
+		ReportCatalogStatus(ctx, &MaterializedSolution{Served: servedWithRemote, Pulled: true})
+		assert.Empty(t, outBuf.String(), "stdout must stay completely empty")
+		assert.Equal(t, "Pulled my-app@1.2.0 from ghcr.io/example/solutions\n", errBuf.String())
+	})
+
+	t.Run("pulled without remote omits from suffix", func(t *testing.T) {
+		t.Parallel()
+		ctx, outBuf, errBuf := newWriterCtx(false, false)
+		ReportCatalogStatus(ctx, &MaterializedSolution{Served: servedNoRemote, Pulled: true})
+		assert.Empty(t, outBuf.String())
+		assert.Equal(t, "Pulled my-app@1.2.0\n", errBuf.String())
+	})
+
+	t.Run("quiet suppresses pulled message", func(t *testing.T) {
+		t.Parallel()
+		ctx, outBuf, errBuf := newWriterCtx(false, true)
+		ReportCatalogStatus(ctx, &MaterializedSolution{Served: servedWithRemote, Pulled: true})
+		assert.Empty(t, outBuf.String())
+		assert.Empty(t, errBuf.String())
+	})
+
+	t.Run("cached local catalog is silent without verbose", func(t *testing.T) {
+		t.Parallel()
+		ctx, outBuf, errBuf := newWriterCtx(false, false)
+		ReportCatalogStatus(ctx, &MaterializedSolution{Served: servedNoRemote, Pulled: false})
+		assert.Empty(t, outBuf.String())
+		assert.Empty(t, errBuf.String())
+	})
+
+	t.Run("cached local catalog emits on stderr under verbose", func(t *testing.T) {
+		t.Parallel()
+		ctx, outBuf, errBuf := newWriterCtx(true, false)
+		ReportCatalogStatus(ctx, &MaterializedSolution{Served: servedNoRemote, Pulled: false})
+		assert.Empty(t, outBuf.String(), "stdout must stay completely empty")
+		assert.Contains(t, errBuf.String(), "Using cached solution my-app@1.2.0 from local catalog")
+	})
+
+	t.Run("locally built artifact reports built rather than cached under verbose", func(t *testing.T) {
+		t.Parallel()
+		servedBuilt := &catalog.Reference{
+			Kind:    catalog.ArtifactKindSolution,
+			Name:    "my-app",
+			Version: semver.MustParse("1.2.0"),
+			Built:   true,
+		}
+		ctx, outBuf, errBuf := newWriterCtx(true, false)
+		ReportCatalogStatus(ctx, &MaterializedSolution{Served: servedBuilt, Pulled: false})
+		assert.Empty(t, outBuf.String(), "stdout must stay completely empty")
+		assert.Contains(t, errBuf.String(), "Using built solution my-app@1.2.0 from local catalog")
+		assert.NotContains(t, errBuf.String(), "Using cached solution")
+	})
+
+	t.Run("nil solution or non-catalog source is a no-op", func(t *testing.T) {
+		t.Parallel()
+		ctx, outBuf, errBuf := newWriterCtx(true, false)
+		ReportCatalogStatus(ctx, nil)
+		ReportCatalogStatus(ctx, &MaterializedSolution{})
+		assert.Empty(t, outBuf.String())
+		assert.Empty(t, errBuf.String())
+	})
+
+	t.Run("no writer in context does not panic", func(t *testing.T) {
+		t.Parallel()
+		assert.NotPanics(t, func() {
+			ReportCatalogStatus(context.Background(), &MaterializedSolution{Served: servedWithRemote, Pulled: true})
 		})
 	})
 }

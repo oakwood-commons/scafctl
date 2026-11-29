@@ -11,14 +11,12 @@ import (
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/go-logr/logr"
-	"github.com/oakwood-commons/scafctl/pkg/cache"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	catversion "github.com/oakwood-commons/scafctl/pkg/catalog/version"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
 	appconfig "github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
-	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
@@ -39,7 +37,7 @@ type PullOptions struct {
 	Force             bool   // Overwrite existing (--force)
 	DryRun            bool   // Show what would be pulled without pulling (--dry-run)
 	Insecure          bool   // Allow HTTP (--insecure)
-	NoCache           bool   // Invalidate artifact cache after pull (--no-cache)
+	NoCache           bool   // Deprecated no-op; catalog pull always fetches from the remote registry (--no-cache)
 	Strict            bool   // Fail if the pulled bundle is incomplete (--strict)
 	NoVerify          bool   // Skip pulled-bundle completeness verification (--no-verify)
 	CliParams         *settings.Run
@@ -107,7 +105,8 @@ func CommandPull(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 	cmd.PersistentFlags().BoolVar(&options.Force, "force", false, "Overwrite existing local artifact")
 	cmd.PersistentFlags().BoolVar(&options.DryRun, "dry-run", false, "Show what would be pulled without actually pulling")
 	cmd.PersistentFlags().BoolVar(&options.Insecure, "insecure", false, "Allow insecure HTTP connections")
-	cmd.PersistentFlags().BoolVar(&options.NoCache, "no-cache", false, "Invalidate the artifact cache for this artifact after pulling")
+	cmd.PersistentFlags().BoolVar(&options.NoCache, "no-cache", false, "Deprecated: catalog pull always fetches directly from the remote registry")
+	_ = cmd.PersistentFlags().MarkDeprecated("no-cache", "catalog pull always fetches directly from the remote registry")
 	cmd.Flags().StringVarP(&options.Catalog, "catalog", "c", "", catalogFlagUsage)
 	cmd.Flags().StringVarP(&options.Kind, "kind", "k", "", "Artifact kind (solution, provider, auth-handler, or 'plugin')")
 	cmd.Flags().BoolVar(&options.Strict, "strict", false, "Fail if the pulled bundle is incomplete")
@@ -496,22 +495,6 @@ func postPull(
 		// local catalog at all.
 		if verr := verifyPulledBundle(ctx, localCatalog, storedRef, opts, w, lgr); verr != nil {
 			return verr
-		}
-	}
-
-	// When --no-cache is set, invalidate any stale artifact cache entry so that
-	// subsequent run/render/get commands fetch the freshly pulled artifact from
-	// the local catalog rather than a cached copy.
-	if opts.NoCache {
-		targetName := storedRef.Name
-		version := ""
-		if storedRef.Version != nil {
-			version = storedRef.Version.String()
-		}
-		if err := cache.InvalidateArtifact(paths.ArtifactCacheDir(), settings.DefaultArtifactCacheTTL, string(ref.Kind), targetName, version); err != nil {
-			lgr.V(1).Info("failed to invalidate artifact cache (ignoring)", "error", err)
-		} else {
-			lgr.V(1).Info("artifact cache invalidated", "kind", ref.Kind, "name", targetName, "version", version)
 		}
 	}
 

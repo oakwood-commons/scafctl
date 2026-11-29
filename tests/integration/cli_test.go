@@ -14951,7 +14951,7 @@ func TestIntegration_SolutionDiff_YAML(t *testing.T) {
 	assert.Contains(t, stdout, "changes:")
 }
 
-func TestIntegration_CacheInfo_ShowsArtifactCache(t *testing.T) {
+func TestIntegration_CacheInfo_ShowsPluginCache(t *testing.T) {
 	t.Parallel()
 	tmpDir := t.TempDir()
 	env := map[string]string{
@@ -14959,15 +14959,12 @@ func TestIntegration_CacheInfo_ShowsArtifactCache(t *testing.T) {
 		"XDG_DATA_HOME":  tmpDir,
 	}
 
-	// Build a solution to populate the artifact cache
-	_, _, exitCode := runScafctlWithEnv(t, env, "build", "solution", "-f", "examples/resolver-demo.yaml", "--version", "1.0.0")
-	require.Equal(t, 0, exitCode)
-
-	// Cache info should report artifact data
-	stdout, _, exitCode2 := runScafctlWithEnv(t, env, "cache", "info")
-	assert.Equal(t, 0, exitCode2)
-	// Verify the cache info output contains expected sections
-	assert.Contains(t, stdout, "Cache")
+	stdout, _, exitCode := runScafctlWithEnv(t, env, "cache", "info")
+	assert.Equal(t, 0, exitCode)
+	assert.Contains(t, stdout, "HTTP Cache")
+	assert.Contains(t, stdout, "Build Cache")
+	assert.Contains(t, stdout, "Plugin Cache")
+	assert.NotContains(t, stdout, "Artifact Cache")
 }
 
 func TestIntegration_SolutionDiff_MissingFile(t *testing.T) {

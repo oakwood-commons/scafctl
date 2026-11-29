@@ -93,8 +93,6 @@ func (p *Packager) publish(ctx context.Context, st *pipelineState) (bool, error)
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", ErrStoreFailed, err)
 	}
-	// TODO: no-op; remove with the artifact cache (see cache.ArtifactCache).
-	invalidateArtifactCache(ctx, info.Reference)
 	st.result.Stored = &StoreResult{Info: info}
 	return false, nil
 }

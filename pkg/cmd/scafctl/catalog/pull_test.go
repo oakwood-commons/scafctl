@@ -123,6 +123,7 @@ func TestCommandPull_NoCacheFlag(t *testing.T) {
 	f := cmd.Flag("no-cache")
 	require.NotNil(t, f, "no-cache flag should exist")
 	assert.Equal(t, "false", f.DefValue)
+	assert.NotEmpty(t, f.Deprecated, "no-cache flag should be marked deprecated")
 }
 
 func TestCommandPull_AsFlag(t *testing.T) {
