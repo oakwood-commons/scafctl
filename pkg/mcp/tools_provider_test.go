@@ -8,6 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,17 +23,22 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
+	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestHandleListProviders(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
 	t.Run("returns all providers", func(t *testing.T) {
 		reg, err := builtin.DefaultRegistry(context.Background())
 		require.NoError(t, err)
@@ -223,6 +233,8 @@ func TestHandleListProviders(t *testing.T) {
 }
 
 func TestHandleGetProviderSchema(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
 	t.Run("returns provider descriptor", func(t *testing.T) {
 		reg, err := builtin.DefaultRegistry(context.Background())
 		require.NoError(t, err)
@@ -751,6 +763,8 @@ func TestHandleRunProvider(t *testing.T) {
 }
 
 func TestEnsureProvider(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
 	t.Run("returns error when pool is nil", func(t *testing.T) {
 		srv, err := NewServer(
 			WithServerVersion("test"),
@@ -801,7 +815,7 @@ func TestEnsureProvider(t *testing.T) {
 		release, err := srv.ensureProvider(context.Background(), "nonexistent-provider")
 		assert.Error(t, err)
 		assert.Nil(t, release)
-		assert.Contains(t, err.Error(), "not a known official provider")
+		assert.Contains(t, err.Error(), "loading plugin")
 	})
 
 	t.Run("returns error when pool has no fetcher", func(t *testing.T) {
@@ -852,6 +866,7 @@ func TestHandleRunProvider_AutoResolve_NoPool(t *testing.T) {
 }
 
 func TestHandleGetProviderSchema_AutoResolve_NoPool(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	// When no pool is configured, unknown providers should still return NOT_FOUND
 	reg, err := builtin.DefaultRegistry(context.Background())
 	require.NoError(t, err)
@@ -875,6 +890,7 @@ func TestHandleGetProviderSchema_AutoResolve_NoPool(t *testing.T) {
 }
 
 func TestHandleGetProviderOutputShape_AutoResolve_NoPool(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	// When no pool is configured, unknown providers should still return NOT_FOUND
 	reg, err := builtin.DefaultRegistry(context.Background())
 	require.NoError(t, err)
@@ -995,6 +1011,7 @@ func TestHandleGetProviderOutputShape_MissingName(t *testing.T) {
 }
 
 func TestHandleRunProvider_AutoResolve_PoolError(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	// When pool exists with official registry but EnsureAndAcquire fails (no fetcher),
 	// handleRunProvider should return LOAD_FAILED with the pool error.
 	reg := provider.NewRegistry()
@@ -1063,6 +1080,7 @@ func TestHandleRunProvider_AutoResolve_RegistryMiss(t *testing.T) {
 }
 
 func TestHandleGetProviderSchema_AutoResolve_RegistryMiss(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	// When auto-resolve succeeds but provider is still not in the registry,
 	// handleGetProviderSchema should fall back to official registry info.
 	reg := provider.NewRegistry()
@@ -1099,6 +1117,7 @@ func TestHandleGetProviderSchema_AutoResolve_RegistryMiss(t *testing.T) {
 }
 
 func TestHandleGetProviderOutputShape_AutoResolve_RegistryMiss(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	// When auto-resolve succeeds but provider is still not in the registry,
 	// handleGetProviderOutputShape should return NOT_FOUND.
 	reg := provider.NewRegistry()
@@ -1138,6 +1157,8 @@ func TestHandleGetProviderOutputShape_AutoResolve_RegistryMiss(t *testing.T) {
 }
 
 func TestProviderSource(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
 	t.Run("returns official when auto-injected registry has provider", func(t *testing.T) {
 		// Official registry is always auto-injected; known providers
 		// are recognized even without an explicit WithServerContext.
@@ -2294,8 +2315,21 @@ func TestHandleListProviders_DedupSourceAndCapabilityFilter(t *testing.T) {
 		},
 	}))
 
+	isolatedPool := plugin.NewPool(
+		context.Background(),
+		plugin.NewFetcher(plugin.FetcherConfig{
+			Cache:  plugin.NewCache(t.TempDir()),
+			Logger: logr.Discard(),
+		}),
+		reg,
+		logr.Discard(),
+		plugin.WithIdleTimeout(0),
+	)
+	t.Cleanup(isolatedPool.Shutdown)
+
 	srv, err := NewServer(
 		WithServerRegistry(reg),
+		WithServerPluginPool(isolatedPool),
 		WithServerVersion("test"),
 	)
 	require.NoError(t, err)
@@ -2444,7 +2478,11 @@ func TestHandleListProviders_DedupSourceAndCapabilityFilter(t *testing.T) {
 		assert.Equal(t, "github", cachedDetail["authHandler"])
 
 		// Unloaded, uncached fallback uses official.Detail with capabilities + authHandler.
-		coldSrv, err := NewServer(WithServerRegistry(provider.NewRegistry()), WithServerVersion("test"))
+		coldSrv, err := NewServer(
+			WithServerName("mycli-cold-test"),
+			WithServerRegistry(provider.NewRegistry()),
+			WithServerVersion("test"),
+		)
 		require.NoError(t, err)
 		coldSrv.descriptorCache = plugin.NewDescriptorCache(t.TempDir(), time.Hour)
 		coldRes, err := coldSrv.handleGetProviderSchema(context.Background(), liveReq)
@@ -2681,5 +2719,396 @@ func TestHandleRunProvider_AuthRequiredErrors(t *testing.T) {
 		assert.Equal(t, ErrCodeExecFailed, te.Code)
 		assert.Contains(t, te.Message, "unknown input keys")
 		assert.Equal(t, []string{"get_provider_schema"}, te.Related)
+	})
+}
+
+var (
+	mcpEchoPluginOnce  sync.Once
+	mcpEchoPluginBytes []byte
+	mcpEchoPluginErr   error
+)
+
+func buildMCPEchoPluginBytes(t *testing.T) []byte {
+	t.Helper()
+	mcpEchoPluginOnce.Do(func() {
+		projectRoot, err := filepath.Abs(filepath.Join("..", ".."))
+		if err != nil {
+			mcpEchoPluginErr = err
+			return
+		}
+		tmpDir, err := os.MkdirTemp("", "scafctl-mcp-echo-*")
+		if err != nil {
+			mcpEchoPluginErr = err
+			return
+		}
+		defer os.RemoveAll(tmpDir)
+
+		binName := "scafctl-plugin-echo"
+		if runtime.GOOS == "windows" {
+			binName += ".exe"
+		}
+		binPath := filepath.Join(tmpDir, binName)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+
+		cmd := exec.CommandContext(ctx, "go", "build", "-o", binPath, "./examples/plugins/echo/main.go")
+		cmd.Dir = projectRoot
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+		if out, buildErr := cmd.CombinedOutput(); buildErr != nil {
+			mcpEchoPluginErr = fmt.Errorf("building echo plugin: %w\n%s", buildErr, out)
+			return
+		}
+		mcpEchoPluginBytes, mcpEchoPluginErr = os.ReadFile(binPath)
+	})
+	require.NoError(t, mcpEchoPluginErr)
+	require.NotEmpty(t, mcpEchoPluginBytes)
+	return mcpEchoPluginBytes
+}
+
+func TestThirdPartyPluginProviders_EndToEnd(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping compiled plugin MCP test in short mode")
+	}
+
+	echoBytes := buildMCPEchoPluginBytes(t)
+	cacheHome := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheHome)
+
+	// Install echo@1.0.0 and an auth-handler artifact under custom embedder binary name "mycli".
+	mycliCacheDir := settings.PluginCacheDirFor("mycli")
+	cache := plugin.NewCache(mycliCacheDir)
+	platform := plugin.CurrentPlatform()
+	_, err := cache.Put("echo", "1.0.0", platform, echoBytes)
+	require.NoError(t, err)
+	_, err = cache.Put(plugin.PluginCacheKey("corp-sso", solution.PluginKindAuthHandler), "1.0.0", platform, []byte("auth-bin"))
+	require.NoError(t, err)
+
+	t.Run("offline list_providers, get_provider_schema, and get_provider_output_shape without pluginPool", func(t *testing.T) {
+		reg := cloneBuiltinRegistry(t)
+		srv, err := NewServer(
+			WithServerName("mycli"),
+			WithServerRegistry(reg),
+			WithServerVersion("test"),
+		)
+		require.NoError(t, err)
+		descDir := t.TempDir()
+		srv.descriptorCache = plugin.NewDescriptorCache(descDir, time.Hour)
+
+		assert.Equal(t, "local", srv.providerSource("echo"))
+		assert.Equal(t, "builtin", srv.providerSource("cel"))
+
+		// 1. list_providers discovers echo with source="local", capabilities=["transform"], category="utility",
+		//    and ignores auth-handler-corp-sso.
+		listReq := mcp.CallToolRequest{}
+		listReq.Params.Name = "list_providers"
+		listReq.Params.Arguments = map[string]any{"capability": "transform", "category": "utility"}
+
+		listRes, err := srv.handleListProviders(context.Background(), listReq)
+		require.NoError(t, err)
+		require.False(t, listRes.IsError)
+
+		var listEnv struct {
+			Items []providerItem `json:"providers"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(listRes.Content[0].(mcp.TextContent).Text), &listEnv))
+		var foundEcho *providerItem
+		for i := range listEnv.Items {
+			assert.NotContains(t, listEnv.Items[i].Name, "corp-sso")
+			if listEnv.Items[i].Name == "echo" {
+				foundEcho = &listEnv.Items[i]
+			}
+		}
+		require.NotNil(t, foundEcho, "expected cached third-party provider 'echo' in filtered list_providers")
+		assert.Equal(t, "local", foundEcho.Source)
+		assert.Equal(t, "Echo Provider", foundEcho.DisplayName)
+		assert.Equal(t, "1.0.0", foundEcho.Version)
+		assert.Equal(t, []string{"transform"}, foundEcho.Capabilities)
+		assert.Equal(t, "utility", foundEcho.Category)
+
+		// 2. Offline get_provider_schema probes binary when descriptorCache is cold, returning source="local"
+		//    and persisting into descriptorCache.
+		coldDescDir := t.TempDir()
+		srv.descriptorCache = plugin.NewDescriptorCache(coldDescDir, time.Hour)
+
+		schemaReq := mcp.CallToolRequest{}
+		schemaReq.Params.Name = "get_provider_schema"
+		schemaReq.Params.Arguments = map[string]any{"name": "echo"}
+
+		schemaRes, err := srv.handleGetProviderSchema(context.Background(), schemaReq)
+		require.NoError(t, err)
+		require.False(t, schemaRes.IsError)
+
+		var schemaDetail map[string]any
+		require.NoError(t, json.Unmarshal([]byte(schemaRes.Content[0].(mcp.TextContent).Text), &schemaDetail))
+		assert.Equal(t, "echo", schemaDetail["name"])
+		assert.Equal(t, "local", schemaDetail["source"])
+		assert.NotNil(t, schemaDetail["schema"])
+
+		// Verify cachedAt timestamp is preserved on subsequent warm get_provider_schema
+		// and get_provider_output_shape hits (not re-written).
+		cachedFile := filepath.Join(coldDescDir, "echo.json")
+		beforeBytes, err := os.ReadFile(cachedFile)
+		require.NoError(t, err)
+		var beforeEntry struct {
+			CachedAt time.Time `json:"cachedAt"`
+		}
+		require.NoError(t, json.Unmarshal(beforeBytes, &beforeEntry))
+		require.False(t, beforeEntry.CachedAt.IsZero())
+
+		time.Sleep(5 * time.Millisecond)
+		warmSchemaRes, err := srv.handleGetProviderSchema(context.Background(), schemaReq)
+		require.NoError(t, err)
+		require.False(t, warmSchemaRes.IsError)
+		var warmSchemaDetail map[string]any
+		require.NoError(t, json.Unmarshal([]byte(warmSchemaRes.Content[0].(mcp.TextContent).Text), &warmSchemaDetail))
+		assert.Equal(t, "cached", warmSchemaDetail["source"])
+
+		// 3. Offline get_provider_output_shape reads descriptorCache without resetting cachedAt,
+		//    and also works from cold binary probe when descriptorCache is cleared.
+		shapeReq := mcp.CallToolRequest{}
+		shapeReq.Params.Name = "get_provider_output_shape"
+		shapeReq.Params.Arguments = map[string]any{"name": "echo", "capability": "transform"}
+
+		shapeRes, err := srv.handleGetProviderOutputShape(context.Background(), shapeReq)
+		require.NoError(t, err)
+		require.False(t, shapeRes.IsError)
+
+		afterBytes, err := os.ReadFile(cachedFile)
+		require.NoError(t, err)
+		var afterEntry struct {
+			CachedAt time.Time `json:"cachedAt"`
+		}
+		require.NoError(t, json.Unmarshal(afterBytes, &afterEntry))
+		assert.True(t, beforeEntry.CachedAt.Equal(afterEntry.CachedAt), "descriptorCache hit must not reset cachedAt")
+
+		srv.descriptorCache = plugin.NewDescriptorCache(t.TempDir(), time.Hour)
+		coldShapeRes, err := srv.handleGetProviderOutputShape(context.Background(), shapeReq)
+		require.NoError(t, err)
+		require.False(t, coldShapeRes.IsError)
+		var shapeDetail map[string]any
+		require.NoError(t, json.Unmarshal([]byte(coldShapeRes.Content[0].(mcp.TextContent).Text), &shapeDetail))
+		assert.Equal(t, "echo", shapeDetail["provider"])
+		assert.Equal(t, "transform", shapeDetail["capability"])
+		assert.NotNil(t, shapeDetail["outputSchema"])
+	})
+
+	t.Run("pooled run_provider, get_provider_schema, DisableOfficialProviders, and enforce signature policy", func(t *testing.T) {
+		// Also seed an official-catalog-attributed binary in the cache so we verify
+		// DisableOfficialProviders excludes cached official binaries while serving third-party 'echo'.
+		officialIdx := catalogindex.FromConfig(&config.Config{
+			Catalogs: []config.CatalogConfig{
+				{
+					Name: config.CatalogNameOfficial,
+					Type: config.CatalogTypeOCI,
+					URL:  config.DefaultOfficialCatalogURL,
+				},
+			},
+		})
+		officialID, hasOffID := officialIdx.IdentityForAlias(config.CatalogNameOfficial)
+		require.True(t, hasOffID)
+		officialHash := officialID.RegistryHash()
+		require.NotEmpty(t, officialHash)
+		_, err := cache.Put("official-cached-prov", "1.0.0", platform, echoBytes, plugin.WithRegistryHash(officialHash))
+		require.NoError(t, err)
+
+		reg := cloneBuiltinRegistry(t)
+		pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard(), plugin.WithIdleTimeout(0))
+		defer pool.Shutdown()
+
+		disabledOfficialCfg := &config.Config{
+			Settings: config.Settings{DisableOfficialProviders: true},
+		}
+		srv, err := NewServer(
+			WithServerName("mycli"),
+			WithServerRegistry(reg),
+			WithServerPluginPool(pool),
+			WithServerConfig(disabledOfficialCfg),
+			WithServerVersion("test"),
+		)
+		require.NoError(t, err)
+		srv.cfgReloader = nil
+		srv.descriptorCache = plugin.NewDescriptorCache(t.TempDir(), time.Hour)
+
+		// DisableOfficialProviders hides unloaded and cached official providers in list_providers while keeping cached third-party 'echo'.
+		listReq := mcp.CallToolRequest{}
+		listReq.Params.Name = "list_providers"
+		listReq.Params.Arguments = map[string]any{}
+		listRes, err := srv.handleListProviders(context.Background(), listReq)
+		require.NoError(t, err)
+		require.False(t, listRes.IsError)
+		var listEnv struct {
+			Items []providerItem `json:"providers"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(listRes.Content[0].(mcp.TextContent).Text), &listEnv))
+		byName := make(map[string]providerItem, len(listEnv.Items))
+		for _, it := range listEnv.Items {
+			byName[it.Name] = it
+		}
+		assert.Contains(t, byName, "echo", "cached third-party provider must remain visible when official providers are disabled")
+		assert.Equal(t, "local", byName["echo"].Source)
+		assert.NotContains(t, byName, "github", "unloaded official provider must be omitted when DisableOfficialProviders is true")
+		assert.NotContains(t, byName, "official-cached-prov", "cached official-hash binary must be omitted when DisableOfficialProviders is true")
+
+		// Cached official-hash binary is also blocked across schema, output shape, and run_provider when DisableOfficialProviders is true.
+		offSchemaReq := mcp.CallToolRequest{}
+		offSchemaReq.Params.Name = "get_provider_schema"
+		offSchemaReq.Params.Arguments = map[string]any{"name": "official-cached-prov"}
+		offSchemaRes, err := srv.handleGetProviderSchema(context.Background(), offSchemaReq)
+		require.NoError(t, err)
+		assert.True(t, offSchemaRes.IsError)
+
+		offShapeReq := mcp.CallToolRequest{}
+		offShapeReq.Params.Name = "get_provider_output_shape"
+		offShapeReq.Params.Arguments = map[string]any{"name": "official-cached-prov"}
+		offShapeRes, err := srv.handleGetProviderOutputShape(context.Background(), offShapeReq)
+		require.NoError(t, err)
+		assert.True(t, offShapeRes.IsError)
+
+		offRunReq := mcp.CallToolRequest{}
+		offRunReq.Params.Name = "run_provider"
+		offRunReq.Params.Arguments = map[string]any{"provider": "official-cached-prov"}
+		offRunRes, err := srv.handleRunProvider(context.Background(), offRunReq)
+		require.NoError(t, err)
+		assert.True(t, offRunRes.IsError)
+
+		// Third-party 'echo' output shape succeeds under DisableOfficialProviders.
+		echoShapeReq := mcp.CallToolRequest{}
+		echoShapeReq.Params.Name = "get_provider_output_shape"
+		echoShapeReq.Params.Arguments = map[string]any{"name": "echo", "capability": "transform"}
+		echoShapeRes, err := srv.handleGetProviderOutputShape(context.Background(), echoShapeReq)
+		require.NoError(t, err)
+		require.False(t, echoShapeRes.IsError)
+
+		// run_provider executes cached third-party 'echo' plugin via the pool and returns uppercase output.
+		runReq := mcp.CallToolRequest{}
+		runReq.Params.Name = "run_provider"
+		runReq.Params.Arguments = map[string]any{
+			"provider":       "echo",
+			"plugin_version": "1.0.0",
+			"inputs": map[string]any{
+				"message":   "hello mcp",
+				"uppercase": true,
+			},
+		}
+		runRes, err := srv.handleRunProvider(context.Background(), runReq)
+		require.NoError(t, err)
+		require.False(t, runRes.IsError)
+		var runOut map[string]any
+		require.NoError(t, json.Unmarshal([]byte(runRes.Content[0].(mcp.TextContent).Text), &runOut))
+		assert.Equal(t, "echo", runOut["provider"])
+		dataMap, ok := runOut["data"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "HELLO MCP", dataMap["echoed"])
+		assert.Equal(t, "local", srv.providerSource("echo"))
+
+		// Live get_provider_schema on now-pooled third-party provider reports source="local".
+		schemaReq := mcp.CallToolRequest{}
+		schemaReq.Params.Name = "get_provider_schema"
+		schemaReq.Params.Arguments = map[string]any{"name": "echo"}
+		schemaRes, err := srv.handleGetProviderSchema(context.Background(), schemaReq)
+		require.NoError(t, err)
+		require.False(t, schemaRes.IsError)
+		var schemaDetail map[string]any
+		require.NoError(t, json.Unmarshal([]byte(schemaRes.Content[0].(mcp.TextContent).Text), &schemaDetail))
+		assert.Equal(t, "local", schemaDetail["source"])
+
+		// Startup-scoped SignatureModeEnforce fails closed across run_provider, get_provider_schema, get_provider_output_shape, and list_providers.
+		enforceCfg := &config.Config{
+			Settings: config.Settings{DisableOfficialProviders: true},
+			Plugins: config.PluginsConfig{
+				Signatures: config.PluginSignaturesConfig{
+					Mode:              "enforce",
+					TrustedIssuers:    []string{"https://token.actions.githubusercontent.com"},
+					TrustedIdentities: []string{"https://github.com/example/*"},
+				},
+			},
+		}
+		enforceReg := cloneBuiltinRegistry(t)
+		enforcePool := plugin.NewPool(context.Background(), nil, enforceReg, logr.Discard(), plugin.WithIdleTimeout(0))
+		defer enforcePool.Shutdown()
+
+		enforceSrv, err := NewServer(
+			WithServerName("mycli"),
+			WithServerRegistry(enforceReg),
+			WithServerPluginPool(enforcePool),
+			WithServerConfig(enforceCfg),
+			WithServerVersion("test"),
+		)
+		require.NoError(t, err)
+		enforceSrv.cfgReloader = nil
+		enforceSrv.descriptorCache = plugin.NewDescriptorCache(t.TempDir(), time.Hour)
+
+		enfRunRes, err := enforceSrv.handleRunProvider(context.Background(), runReq)
+		require.NoError(t, err)
+		assert.True(t, enfRunRes.IsError)
+		assert.Contains(t, enfRunRes.Content[0].(mcp.TextContent).Text, ErrCodeLoadFailed)
+
+		enfSchemaRes, err := enforceSrv.handleGetProviderSchema(context.Background(), schemaReq)
+		require.NoError(t, err)
+		assert.True(t, enfSchemaRes.IsError)
+		assert.Contains(t, enfSchemaRes.Content[0].(mcp.TextContent).Text, ErrCodeNotFound)
+
+		enfShapeRes, err := enforceSrv.handleGetProviderOutputShape(context.Background(), echoShapeReq)
+		require.NoError(t, err)
+		assert.True(t, enfShapeRes.IsError)
+		assert.Contains(t, enfShapeRes.Content[0].(mcp.TextContent).Text, ErrCodeNotFound)
+
+		enfListRes, err := enforceSrv.handleListProviders(context.Background(), listReq)
+		require.NoError(t, err)
+		require.False(t, enfListRes.IsError)
+		var enfListEnv struct {
+			Items []providerItem `json:"providers"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(enfListRes.Content[0].(mcp.TextContent).Text), &enfListEnv))
+		for _, it := range enfListEnv.Items {
+			assert.NotEqual(t, "echo", it.Name, "unverified cached plugin must not appear in list_providers under enforce mode")
+		}
+
+		// WithDisableExternal, WithAllowedPlugins, FetcherConfig.SignaturePolicy, and plugin.WithSignaturePolicy
+		// all deny schema/output-shape even when descriptorCache holds a persisted descriptor.
+		persistedDescCache := srv.descriptorCache
+		require.NotNil(t, persistedDescCache.Get("echo"))
+		enforceSigPol := &plugin.SignaturePolicy{
+			Mode:              plugin.SignatureModeEnforce,
+			TrustedIssuers:    []string{"https://token.actions.githubusercontent.com"},
+			TrustedIdentities: []string{"https://github.com/example/*"},
+		}
+		sigCatFetcher, err := catalog.BuildPluginFetcher(&config.Config{Settings: config.Settings{DisableOfficialProviders: true}}, nil, logr.Discard())
+		require.NoError(t, err)
+		sigFetcher := plugin.NewFetcher(plugin.FetcherConfig{
+			CatalogFetcher:  sigCatFetcher,
+			Cache:           plugin.NewCache(settings.PluginCacheDirFor("mycli")),
+			BinaryName:      "mycli",
+			SignaturePolicy: enforceSigPol,
+			Logger:          logr.Discard(),
+		})
+		for _, tc := range []struct {
+			pool *plugin.Pool
+			ctx  context.Context
+		}{
+			{pool: plugin.NewPool(context.Background(), nil, cloneBuiltinRegistry(t), logr.Discard(), plugin.WithDisableExternal(true)), ctx: context.Background()},
+			{pool: plugin.NewPool(context.Background(), nil, cloneBuiltinRegistry(t), logr.Discard(), plugin.WithAllowedPlugins([]string{"other"})), ctx: context.Background()},
+			{pool: plugin.NewPool(context.Background(), sigFetcher, cloneBuiltinRegistry(t), logr.Discard()), ctx: context.Background()},
+			{pool: plugin.NewPool(context.Background(), nil, cloneBuiltinRegistry(t), logr.Discard()), ctx: plugin.WithSignaturePolicy(context.Background(), enforceSigPol)},
+		} {
+			defer tc.pool.Shutdown()
+			restrictedSrv, sErr := NewServer(
+				WithServerName("mycli"),
+				WithServerRegistry(cloneBuiltinRegistry(t)),
+				WithServerPluginPool(tc.pool),
+				WithServerContext(tc.ctx),
+				WithServerVersion("test"),
+			)
+			require.NoError(t, sErr)
+			restrictedSrv.descriptorCache = persistedDescCache
+
+			rSchema, rErr := restrictedSrv.handleGetProviderSchema(context.Background(), schemaReq)
+			require.NoError(t, rErr)
+			assert.True(t, rSchema.IsError)
+			rShape, rErr := restrictedSrv.handleGetProviderOutputShape(context.Background(), echoShapeReq)
+			require.NoError(t, rErr)
+			assert.True(t, rShape.IsError)
+		}
 	})
 }

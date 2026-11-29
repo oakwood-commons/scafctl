@@ -136,9 +136,9 @@ func runServe(ctx context.Context, opts *ServeOptions) error {
 		ctx = authofficial.WithRegistry(ctx, authofficial.NewRegistry())
 	}
 
-	// Build the plugin pool for on-demand official provider auto-resolution,
-	// wiring lazy closures over srv so HostService callbacks observe reloaded
-	// config and session-level auth_set_profile overrides without restarting.
+	// Build the plugin pool for on-demand official and third-party plugin provider
+	// resolution, wiring lazy closures over srv so HostService callbacks observe
+	// reloaded config and session-level auth_set_profile overrides without restarting.
 	var srvRef atomic.Pointer[mcpserver.Server]
 	hostCfgFn := func() *config.Config {
 		if s := srvRef.Load(); s != nil {
@@ -230,8 +230,9 @@ func runServe(ctx context.Context, opts *ServeOptions) error {
 	}
 }
 
-// buildMCPPluginPool creates the official provider registry, plugin fetcher,
-// and plugin pool for the MCP server. The returned context has the official
+// buildMCPPluginPool creates the official provider registry (unless disabled),
+// plugin fetcher, and plugin pool for on-demand official and third-party plugin
+// provider resolution. When enabled, the returned context has the official
 // registry injected. Pool defaults (5m idle timeout, 50 max plugins) are used.
 func buildMCPPluginPool(ctx context.Context, cfg *config.Config, reg *provider.Registry, lgr *logr.Logger) (*plugin.Pool, context.Context) {
 	return buildMCPPluginPoolWithDynamicHost(ctx, cfg, reg, lgr, nil, nil)
@@ -257,20 +258,27 @@ func buildMCPPluginPoolWithDynamicHost(
 		lgr.V(1).Info("official provider auto-resolution disabled by settings")
 	}
 
-	// Build plugin fetcher for on-demand plugin loading
+	// Build plugin fetcher for on-demand official and third-party plugin loading.
+	// When official providers are disabled, exclude the built-in official catalog
+	// while keeping local and user-configured catalogs active.
 	var pluginFetcher *plugin.Fetcher
-	if officialReg != nil {
-		if fetcher, fetchErr := prepare.BuildPluginFetcherWithConfig(ctx, prepare.PluginFetcherOverrides{}); fetchErr == nil {
-			pluginFetcher = fetcher
-		} else {
-			lgr.V(1).Info("plugin fetcher not available; official providers will only be available from cache", "error", fetchErr)
-		}
+	fetchCtx := ctx
+	if cfg != nil && config.FromContext(fetchCtx) == nil {
+		fetchCtx = config.WithConfig(fetchCtx, cfg)
+	}
+	fetcherOverrides := prepare.PluginFetcherOverrides{
+		ExcludeOfficialCatalog: cfg != nil && cfg.Settings.DisableOfficialProviders,
+	}
+	if fetcher, fetchErr := prepare.BuildPluginFetcherWithConfig(fetchCtx, fetcherOverrides); fetchErr == nil {
+		pluginFetcher = fetcher
+	} else {
+		lgr.V(1).Info("plugin fetcher not available; plugin providers will only be available from cache", "error", fetchErr)
 	}
 
-	// Create plugin pool for lazy auto-resolution of official providers.
-	// MCP is interactive so we allow all official plugins by default.
-	// Disable env sanitization so plugins can access host credentials
-	// (SSH_AUTH_SOCK, GITHUB_TOKEN, etc.) during interactive sessions.
+	// Create plugin pool for lazy on-demand resolution of official and third-party
+	// plugin providers. MCP is interactive so plugin providers are allowed unless
+	// restricted by config. Disable env sanitization so plugins can access host
+	// credentials (SSH_AUTH_SOCK, GITHUB_TOKEN, etc.) during interactive sessions.
 	var poolOpts []plugin.PoolOption
 	poolOpts = append(poolOpts, plugin.WithSanitizeEnv(false))
 	// Deliver host-static runtime metadata (build info, entrypoint, command,

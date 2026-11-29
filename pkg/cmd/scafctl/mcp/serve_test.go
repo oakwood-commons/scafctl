@@ -112,6 +112,9 @@ func TestBuildMCPPluginPool(t *testing.T) {
 	})
 
 	t.Run("DisableOfficialProviders skips official registry", func(t *testing.T) {
+		t.Setenv("XDG_DATA_HOME", t.TempDir())
+		t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
 		reg := provider.NewRegistry()
 		lgr := logr.Discard()
 		cfg := &config.Config{
@@ -120,9 +123,37 @@ func TestBuildMCPPluginPool(t *testing.T) {
 		pool, ctx := buildMCPPluginPool(context.Background(), cfg, reg, &lgr)
 		defer pool.Shutdown()
 
-		// Official registry should NOT be in context
+		// Official registry should NOT be in context, while plugin fetcher stays wired
+		// so third-party and local plugin providers still load on demand.
 		officialReg := official.RegistryFromContext(ctx)
 		assert.Nil(t, officialReg, "official registry should not be in context when disabled")
+		assert.True(t, pool.HasFetcher(), "plugin fetcher should remain wired when official providers are disabled")
+	})
+
+	t.Run("DisableOfficialProviders keeps third-party cached plugin resolution active for custom binary", func(t *testing.T) {
+		dataHome := t.TempDir()
+		cacheHome := t.TempDir()
+		t.Setenv("XDG_DATA_HOME", dataHome)
+		t.Setenv("XDG_CACHE_HOME", cacheHome)
+
+		cliParams := &settings.Run{BinaryName: "mycli", NoColor: true}
+		cfg := &config.Config{
+			Settings: config.Settings{DisableOfficialProviders: true},
+			Catalogs: []config.CatalogConfig{
+				{Name: "custom", Type: config.CatalogTypeOCI, URL: "oci://registry.example.com/plugins"},
+				{Name: config.CatalogNameOfficial, Type: config.CatalogTypeOCI, URL: "oci://127.0.0.1:1/scafctl", Insecure: true},
+			},
+		}
+		baseCtx := settings.IntoContext(config.WithConfig(context.Background(), cfg), cliParams)
+
+		reg := provider.NewRegistry()
+		lgr := logr.Discard()
+		pool, poolCtx := buildMCPPluginPool(baseCtx, cfg, reg, &lgr)
+		defer pool.Shutdown()
+
+		assert.Nil(t, official.RegistryFromContext(poolCtx))
+		assert.True(t, pool.HasFetcher())
+		assert.Equal(t, settings.PluginCacheDirFor("mycli"), pool.CacheDir())
 	})
 
 	t.Run("enabled config creates official registry", func(t *testing.T) {
