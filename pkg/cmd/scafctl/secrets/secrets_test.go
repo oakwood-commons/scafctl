@@ -28,6 +28,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
+	zkeyring "github.com/zalando/go-keyring"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
@@ -880,6 +881,8 @@ func TestCommandSecrets_UnknownSubcommandErrors(t *testing.T) {
 }
 
 func TestNewStoreFromContext_EmbedderEnvAndConfig(t *testing.T) {
+	_ = zkeyring.Delete("mycli", "master-key")
+	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
 	dataHome := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dataHome)
 	t.Setenv("MYCLI_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")

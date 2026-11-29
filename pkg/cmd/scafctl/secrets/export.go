@@ -6,9 +6,6 @@ package secrets
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -214,7 +211,7 @@ func runExport(ctx context.Context, cliParams *settings.Run, opts exportRunOptio
 	}
 
 	// Write to file with owner-only permissions even when overwriting an existing file.
-	if err := writeSecretExportFile(opts.outputFile, exportBytes); err != nil {
+	if err := secrets.WriteExportFile(opts.outputFile, exportBytes); err != nil {
 		err := fmt.Errorf("failed to write export file: %w", err)
 		w.Errorf("%v", err)
 		return exitcode.WithCode(err, exitcode.GeneralError)
@@ -229,41 +226,3 @@ func runExport(ctx context.Context, cliParams *settings.Run, opts exportRunOptio
 	return nil
 }
 
-// writeSecretExportFile writes data to filePath while enforcing 0600 permissions
-// before writing any bytes, even when overwriting an existing file with broader permissions.
-func writeSecretExportFile(filePath string, data []byte) error {
-	cleanPath := filepath.Clean(filePath)
-	baseName := filepath.Base(cleanPath)
-	if baseName == "." || baseName == ".." || baseName == string(filepath.Separator) {
-		return fmt.Errorf("invalid export file path %q", filePath)
-	}
-
-	root, err := os.OpenRoot(filepath.Dir(cleanPath))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Close() }()
-
-	f, err := root.OpenFile(baseName, os.O_WRONLY|os.O_CREATE, 0o600)
-	if err != nil {
-		return err
-	}
-
-	writeErr := func() error {
-		if runtime.GOOS != "windows" {
-			if err := f.Chmod(0o600); err != nil {
-				return err
-			}
-		}
-		if err := f.Truncate(0); err != nil {
-			return err
-		}
-		_, err := f.Write(data)
-		return err
-	}()
-	closeErr := f.Close()
-	if writeErr != nil {
-		return writeErr
-	}
-	return closeErr
-}

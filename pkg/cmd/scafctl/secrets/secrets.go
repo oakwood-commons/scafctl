@@ -7,7 +7,6 @@ package secrets
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -37,13 +36,14 @@ func newStoreFromContext(ctx context.Context, cliParams *settings.Run) (secrets.
 		return store, nil
 	}
 
-	opts := []secrets.Option{secrets.WithBinaryName(binName)}
-	if envVal, ok := os.LookupEnv(secrets.RequireSecureKeyringEnvVar(binName)); ok && strings.TrimSpace(envVal) != "" {
-		opts = append(opts, secrets.WithRequireSecureKeyring(strings.EqualFold(strings.TrimSpace(envVal), "true")))
-	} else if cfg := config.FromContext(ctx); cfg != nil {
-		opts = append(opts, secrets.WithRequireSecureKeyring(cfg.Settings.RequireSecureKeyring))
+	cfgFallback := false
+	if cfg := config.FromContext(ctx); cfg != nil {
+		cfgFallback = cfg.Settings.RequireSecureKeyring
 	}
-	return secrets.New(opts...)
+	return secrets.New(
+		secrets.WithBinaryName(binName),
+		secrets.WithRequireSecureKeyring(secrets.EffectiveRequireSecureKeyring(binName, cfgFallback)),
+	)
 }
 
 // CommandSecrets creates the 'secrets' command.

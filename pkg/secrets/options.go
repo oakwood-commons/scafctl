@@ -63,6 +63,16 @@ func RequireSecureKeyringEnvVar(binaryName string) string {
 	return requireSecureEnvVarNormalized(resolveBinaryName(binaryName))
 }
 
+// EffectiveRequireSecureKeyring returns the effective secure-keyring requirement
+// for binaryName, giving precedence to non-empty <BINARY>_REQUIRE_SECURE_KEYRING
+// over fallback.
+func EffectiveRequireSecureKeyring(binaryName string, fallback bool) bool {
+	if envVal, ok := os.LookupEnv(RequireSecureKeyringEnvVar(binaryName)); ok && strings.TrimSpace(envVal) != "" {
+		return strings.EqualFold(strings.TrimSpace(envVal), "true")
+	}
+	return fallback
+}
+
 // KeyringServiceFor returns the OS keyring service name for binaryName.
 func KeyringServiceFor(binaryName string) string {
 	return resolveBinaryName(binaryName)

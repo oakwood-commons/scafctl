@@ -5,6 +5,9 @@ package secrets
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/oakwood-commons/scafctl/pkg/secrets/secretcrypto"
@@ -343,4 +346,19 @@ func TestIsEncrypted(t *testing.T) {
 	assert.True(t, IsEncrypted([]byte(secretcrypto.EncryptedHeader+"rest")))
 	assert.False(t, IsEncrypted([]byte("plain text")))
 	assert.False(t, IsEncrypted([]byte{}))
+}
+
+func TestWriteExportFile_TightensPermissionsOnOverwrite(t *testing.T) {
+	outPath := filepath.Join(t.TempDir(), "exported-secrets.yaml")
+	require.NoError(t, os.WriteFile(outPath, []byte("old-wide-perms"), 0o644)) //nolint:gosec // intentional permissive seed
+	require.NoError(t, WriteExportFile(outPath, []byte("new-secret-payload")))
+
+	got, err := os.ReadFile(outPath)
+	require.NoError(t, err)
+	assert.Equal(t, "new-secret-payload", string(got))
+	if runtime.GOOS != "windows" {
+		info, statErr := os.Stat(outPath)
+		require.NoError(t, statErr)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	}
 }

@@ -12,11 +12,14 @@ import (
 type storeContextKey struct{}
 
 // WithStore returns a new context carrying store.
-func WithStore(ctx context.Context, store Store) context.Context {
-	if store == nil {
+func WithStore(ctx context.Context, st Store) context.Context {
+	if st == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, storeContextKey{}, store)
+	if s, ok := st.(*store); ok && s == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, storeContextKey{}, st)
 }
 
 // FromContext retrieves the secret Store attached to ctx, or nil if none is set.
@@ -40,6 +43,9 @@ func UsableContextStore(ctx context.Context, binaryName string) Store {
 		return nil
 	}
 	s, isBuiltin := candidate.(*store)
+	if isBuiltin && s == nil {
+		return nil
+	}
 	if !isBuiltin || s.explicitTarget || !s.cleanOrphans {
 		return candidate
 	}

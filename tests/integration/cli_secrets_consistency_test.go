@@ -18,6 +18,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/stretchr/testify/assert"
+	zkeyring "github.com/zalando/go-keyring"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
@@ -40,7 +41,7 @@ func isolatedSecretsEnv(t *testing.T) (string, []string, map[string]string) {
 }
 
 func TestIntegration_SecretsCLIConsistency(t *testing.T) {
-	t.Parallel()
+	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
 
 	tmpDir, unset, env := isolatedSecretsEnv(t)
 
@@ -139,6 +140,7 @@ secrets:
 }
 
 func TestIntegration_SecretsEmbedderIsolation(t *testing.T) {
+	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
 	// Anchor default application name via a default Root(nil) invocation first so
 	// subsequent custom BinaryName Root() calls cannot alter process-wide XDG defaults
 	// when tests run in shuffled order.
@@ -277,6 +279,13 @@ func TestIntegration_SecretsEmbedderIsolation(t *testing.T) {
 		gotOut, errOut, err := runRootWithoutInjectedStore("secrets", "get", "isolated-key", "--no-newline")
 		require.NoError(t, err, "stderr: %s", errOut)
 		assert.Equal(t, "v1", gotOut)
+
+		// Verify {scrt: isolated-key} ValueRefs inside mycli resolve from mycli's scoped shared store (not scafctl's).
+		solFile := filepath.Join(t.TempDir(), "solution.yaml")
+		solYAML := "apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: embedder-scrt-check\n  version: 0.1.0\nspec:\n  resolvers:\n    raw_secret:\n      sensitive: true\n      resolve:\n        with:\n          - provider: static\n            inputs:\n              value:\n                scrt: isolated-key\n      validate:\n        with:\n          - provider: validation\n            inputs:\n              expression: \"__self == 'v1'\"\n"
+		require.NoError(t, os.WriteFile(solFile, []byte(solYAML), 0o600))
+		_, errOut, err = runRootWithoutInjectedStore("run", "resolver", "raw_secret", "-f", solFile, "--on-validation-error", "error", "-o", "json")
+		require.NoError(t, err, "stderr: %s", errOut)
 
 		// Even when config.yaml sets requireSecureKeyring: false, MYCLI_REQUIRE_SECURE_KEYRING=true overrides it.
 		t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "true")

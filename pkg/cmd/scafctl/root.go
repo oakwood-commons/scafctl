@@ -575,11 +575,16 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			if opts.SecretStore != nil {
 				sharedSecretStore = opts.SecretStore
 			} else {
-				sharedSecretStore, secretErr = secrets.New(
-					secrets.WithRequireSecureKeyring(cfg.Settings.RequireSecureKeyring),
+				var defaultStore secrets.Store
+				defaultStore, secretErr = secrets.New(
+					secrets.WithBinaryName(binaryName),
+					secrets.WithRequireSecureKeyring(secrets.EffectiveRequireSecureKeyring(binaryName, cfg.Settings.RequireSecureKeyring)),
 					secrets.WithLogger(*lgr),
 					secrets.WithOrphanCleanup(true),
 				)
+				if secretErr == nil {
+					sharedSecretStore = defaultStore
+				}
 				if secretErr != nil {
 					lgr.V(1).Info("shared secrets store unavailable; auth handlers will create their own", "error", secretErr)
 				}
