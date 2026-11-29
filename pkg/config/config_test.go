@@ -17,6 +17,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func TestManager_Load_NoFile(t *testing.T) {
@@ -1718,5 +1719,283 @@ func TestManager_ActionCIOutput_SetSaveAndEnvOverride(t *testing.T) {
 		reloaded, err := NewManager(cfgPath).Load()
 		require.NoError(t, err)
 		assert.Equal(t, "none", reloaded.Action.CIOutput)
+	})
+}
+
+func TestManager_DiscoveryAdditionalFileNames(t *testing.T) {
+	// Cannot use t.Parallel with t.Setenv in env subtests.
+	t.Run("loads additionalFileNames from YAML and recognizes key schema", func(t *testing.T) {
+		cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+		yamlContent := "discovery:\n  actionFiles:\n    - deploy.yaml\n  additionalFileNames:\n    - pipeline.yaml\n    - workflow.yaml\n"
+		require.NoError(t, os.WriteFile(cfgPath, []byte(yamlContent), 0o600))
+
+		mgr := NewManager(cfgPath)
+		cfg, err := mgr.Load()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"deploy.yaml"}, cfg.Discovery.ActionFiles)
+		assert.Equal(t, []string{"pipeline.yaml", "workflow.yaml"}, cfg.Discovery.AdditionalFileNames)
+		assert.Empty(t, mgr.GetUnknownKeys())
+	})
+
+	t.Run("loads additionalFileNames from WithBaseConfig and config.d drop-in", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.yaml")
+		dropInDir := filepath.Join(dir, ConfigDirName)
+		require.NoError(t, os.MkdirAll(dropInDir, 0o700))
+		require.NoError(t, os.WriteFile(
+			filepath.Join(dropInDir, "10-discovery.yaml"),
+			[]byte("discovery:\n  additionalFileNames:\n    - dropin.yaml\n"),
+			0o600,
+		))
+
+		base := []byte("discovery:\n  additionalFileNames:\n    - base.yaml\n")
+		cfg, err := NewManager(cfgPath, WithBaseConfig(base)).Load()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"dropin.yaml"}, cfg.Discovery.AdditionalFileNames)
+	})
+
+	t.Run("loads additionalFileNames from default and embedder environment variables", func(t *testing.T) {
+		t.Setenv("SCAFCTL_DISCOVERY_ADDITIONALFILENAMES", "pipeline.yaml, workflow.yaml")
+		cfgPath := filepath.Join(t.TempDir(), "missing.yaml")
+		cfg, err := NewManager(cfgPath).Load()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"pipeline.yaml", "workflow.yaml"}, cfg.Discovery.AdditionalFileNames)
+
+		t.Setenv("MYCLI_DISCOVERY_ADDITIONALFILENAMES", "custom-pipeline.yaml")
+		embedCfg, err := NewManager(cfgPath, WithEnvPrefix("mycli")).Load()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"custom-pipeline.yaml"}, embedCfg.Discovery.AdditionalFileNames)
+	})
+
+	t.Run("rejects non-bare file names and over-limit lists", func(t *testing.T) {
+		invalidCases := []struct {
+			name    string
+			yaml    string
+			wantErr string
+		}{
+			{
+				name:    "parent traversal slash in additionalFileNames",
+				yaml:    "discovery:\n  additionalFileNames:\n    - \"../secret.yaml\"\n",
+				wantErr: "discovery: additionalFileNames[0]: must be a bare file name without path separators",
+			},
+			{
+				name:    "parent traversal backslash in additionalFileNames",
+				yaml:    "discovery:\n  additionalFileNames:\n    - '..\\secret.yaml'\n",
+				wantErr: "discovery: additionalFileNames[0]: must be a bare file name without path separators",
+			},
+			{
+				name:    "subdirectory in additionalFileNames",
+				yaml:    "discovery:\n  additionalFileNames:\n    - \"ci/pipeline.yaml\"\n",
+				wantErr: "discovery: additionalFileNames[0]: must be a bare file name without path separators",
+			},
+			{
+				name:    "dot-dot bare entry in additionalFileNames",
+				yaml:    "discovery:\n  additionalFileNames:\n    - \"..\"\n",
+				wantErr: `discovery: additionalFileNames[0]: must be a bare file name, not ".."`,
+			},
+			{
+				name:    "empty entry in additionalFileNames",
+				yaml:    "discovery:\n  additionalFileNames:\n    - \"pipeline.yaml\"\n    - \"   \"\n",
+				wantErr: "discovery: additionalFileNames[1]: must not be empty",
+			},
+			{
+				name:    "path separator in actionFiles",
+				yaml:    "discovery:\n  actionFiles:\n    - \"ci/actions.yaml\"\n",
+				wantErr: "discovery: actionFiles[0]: must be a bare file name without path separators",
+			},
+		}
+
+		for _, tc := range invalidCases {
+			t.Run(tc.name, func(t *testing.T) {
+				cfgPath := filepath.Join(t.TempDir(), "bad.yaml")
+				require.NoError(t, os.WriteFile(cfgPath, []byte(tc.yaml), 0o600))
+
+				_, loadErr := NewManager(cfgPath).Load()
+				require.Error(t, loadErr)
+				assert.ErrorContains(t, loadErr, tc.wantErr)
+			})
+		}
+
+		overLimit := make([]string, settings.MaxDiscoveryFileNames+1)
+		for i := range overLimit {
+			overLimit[i] = fmt.Sprintf("extra-%d.yaml", i)
+		}
+		err := (&Config{Discovery: DiscoveryConfig{AdditionalFileNames: overLimit}}).Validate()
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "discovery: additionalFileNames: 21 entries exceed the maximum of 20")
+
+		var nilDiscovery *DiscoveryConfig
+		assert.NoError(t, nilDiscovery.Validate())
+	})
+
+	t.Run("Set and Save keep discovery in sync and reject invalid entries", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.yaml")
+
+		mgr := NewManager(cfgPath)
+		_, err := mgr.Load()
+		require.NoError(t, err)
+
+		mgr.Set("discovery.additionalFileNames", "pipeline.yaml, workflow.yaml")
+		mgr.Set("discovery.actionFiles", []string{"deploy.yaml"})
+		require.NoError(t, mgr.Save())
+
+		reloaded, err := NewManager(cfgPath).Load()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"pipeline.yaml", "workflow.yaml"}, reloaded.Discovery.AdditionalFileNames)
+		assert.Equal(t, []string{"deploy.yaml"}, reloaded.Discovery.ActionFiles)
+
+		// Invalid entry via Set must fail Save before writing an unloadable file.
+		mgr.Set("discovery.additionalFileNames", "../evil.yaml")
+		saveErr := mgr.Save()
+		require.Error(t, saveErr)
+		assert.ErrorContains(t, saveErr, "refusing to save invalid config")
+
+		// Existing valid file on disk remains intact and loadable.
+		stillValid, err := NewManager(cfgPath).Load()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"pipeline.yaml", "workflow.yaml"}, stillValid.Discovery.AdditionalFileNames)
+
+		// Also verify Set + Save persists user overrides when config.d drop-ins exist.
+		dropDir := t.TempDir()
+		dropCfgPath := filepath.Join(dropDir, "config.yaml")
+		require.NoError(t, os.MkdirAll(filepath.Join(dropDir, ConfigDirName), 0o700))
+		require.NoError(t, os.WriteFile(
+			filepath.Join(dropDir, ConfigDirName, "10-logging.yaml"),
+			[]byte("logging:\n  level: info\n"),
+			0o600,
+		))
+		dropMgr := NewManager(dropCfgPath)
+		_, err = dropMgr.Load()
+		require.NoError(t, err)
+		dropMgr.Set("discovery.additionalFileNames", "custom.yaml")
+		require.NoError(t, dropMgr.Save())
+
+		dropReloaded, err := NewManager(dropCfgPath).Load()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"custom.yaml"}, dropReloaded.Discovery.AdditionalFileNames)
+	})
+
+	t.Run("clearing discovery lists via Set persists empty overrides over config.d and base config without unrelated keys", func(t *testing.T) {
+		// 1. Clear additionalFileNames inherited from config.d while leaving inherited actionFiles untouched.
+		dropDir := t.TempDir()
+		dropCfgPath := filepath.Join(dropDir, "config.yaml")
+		saveAsPath := filepath.Join(dropDir, "saved-as.yaml")
+		require.NoError(t, os.MkdirAll(filepath.Join(dropDir, ConfigDirName), 0o700))
+		require.NoError(t, os.WriteFile(
+			filepath.Join(dropDir, ConfigDirName, "10-discovery.yaml"),
+			[]byte("discovery:\n  actionFiles:\n    - dropin-actions.yaml\n  additionalFileNames:\n    - dropin-pipeline.yaml\n"),
+			0o600,
+		))
+
+		mgr := NewManager(dropCfgPath)
+		loaded, err := mgr.Load()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"dropin-actions.yaml"}, loaded.Discovery.ActionFiles)
+		assert.Equal(t, []string{"dropin-pipeline.yaml"}, loaded.Discovery.AdditionalFileNames)
+
+		mgr.Set("discovery.additionalFileNames", "")
+		require.NoError(t, mgr.SaveAs(saveAsPath))
+		require.NoError(t, mgr.Save())
+
+		// Verify raw persisted YAML keeps additionalFileNames: [] and omits untouched actionFiles.
+		for _, p := range []string{dropCfgPath, saveAsPath} {
+			rawBytes, readErr := os.ReadFile(p)
+			require.NoError(t, readErr)
+			var rawMap map[string]any
+			require.NoError(t, yaml.Unmarshal(rawBytes, &rawMap))
+			discMap, ok := rawMap["discovery"].(map[string]any)
+			require.True(t, ok, "expected discovery section in %s: %s", p, string(rawBytes))
+			assert.Equal(t, []any{}, discMap["additionalFileNames"])
+			_, hasActionFiles := discMap["actionFiles"]
+			assert.False(t, hasActionFiles, "untouched drop-in actionFiles must remain pruned in %s", p)
+
+			reloaded, reloadErr := NewManager(p).Load()
+			require.NoError(t, reloadErr)
+			assert.Empty(t, reloaded.Discovery.AdditionalFileNames)
+			assert.Equal(t, []string{"dropin-actions.yaml"}, reloaded.Discovery.ActionFiles)
+		}
+
+		// Subsequent unrelated Save must keep the persisted empty override intact.
+		mgr2 := NewManager(dropCfgPath)
+		_, err = mgr2.Load()
+		require.NoError(t, err)
+		mgr2.Set("logging.level", "debug")
+		require.NoError(t, mgr2.Save())
+
+		reloadedAfterUnrelated, err := NewManager(dropCfgPath).Load()
+		require.NoError(t, err)
+		assert.Empty(t, reloadedAfterUnrelated.Discovery.AdditionalFileNames)
+		assert.Equal(t, []string{"dropin-actions.yaml"}, reloadedAfterUnrelated.Discovery.ActionFiles)
+
+		// Delete removes the empty override so config.d names apply again.
+		removed, err := mgr2.Delete("discovery.additionalFileNames")
+		require.NoError(t, err)
+		assert.True(t, removed)
+		restored, err := NewManager(dropCfgPath).Load()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"dropin-pipeline.yaml"}, restored.Discovery.AdditionalFileNames)
+
+		// 2. Clear actionFiles inherited from config.d while leaving additionalFileNames untouched.
+		mgr3 := NewManager(dropCfgPath)
+		_, err = mgr3.Load()
+		require.NoError(t, err)
+		mgr3.Set("discovery.actionFiles", "")
+		require.NoError(t, mgr3.Save())
+
+		rawBytes3, err := os.ReadFile(dropCfgPath)
+		require.NoError(t, err)
+		var rawMap3 map[string]any
+		require.NoError(t, yaml.Unmarshal(rawBytes3, &rawMap3))
+		discMap3, ok := rawMap3["discovery"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, []any{}, discMap3["actionFiles"])
+		_, hasAdditional := discMap3["additionalFileNames"]
+		assert.False(t, hasAdditional, "untouched drop-in additionalFileNames must remain pruned")
+
+		reloadedActionCleared, err := NewManager(dropCfgPath).Load()
+		require.NoError(t, err)
+		assert.Empty(t, reloadedActionCleared.Discovery.ActionFiles)
+		assert.Equal(t, []string{"dropin-pipeline.yaml"}, reloadedActionCleared.Discovery.AdditionalFileNames)
+
+		// 3. Clear discovery lists inherited from WithBaseConfig (no config.d).
+		baseDir := t.TempDir()
+		baseCfgPath := filepath.Join(baseDir, "config.yaml")
+		baseYAML := []byte("discovery:\n  actionFiles:\n    - base-actions.yaml\n  additionalFileNames:\n    - base-pipeline.yaml\n")
+		baseMgr := NewManager(baseCfgPath, WithBaseConfig(baseYAML))
+		_, err = baseMgr.Load()
+		require.NoError(t, err)
+		baseMgr.Set("discovery.actionFiles", "")
+		baseMgr.Set("discovery.additionalFileNames", []string{})
+		require.NoError(t, baseMgr.Save())
+		assert.Empty(t, baseMgr.Get("discovery.actionFiles"))
+		assert.Empty(t, baseMgr.Get("discovery.additionalFileNames"))
+
+		baseReloaded, err := NewManager(baseCfgPath, WithBaseConfig(baseYAML)).Load()
+		require.NoError(t, err)
+		assert.Empty(t, baseReloaded.Discovery.ActionFiles)
+		assert.Empty(t, baseReloaded.Discovery.AdditionalFileNames)
+
+		// 4. Saving unrelated keys when discovery is absent writes no discovery section.
+		cleanDir := t.TempDir()
+		cleanCfgPath := filepath.Join(cleanDir, "config.yaml")
+		require.NoError(t, os.MkdirAll(filepath.Join(cleanDir, ConfigDirName), 0o700))
+		require.NoError(t, os.WriteFile(
+			filepath.Join(cleanDir, ConfigDirName, "10-logging.yaml"),
+			[]byte("logging:\n  level: info\n"),
+			0o600,
+		))
+		cleanMgr := NewManager(cleanCfgPath)
+		_, err = cleanMgr.Load()
+		require.NoError(t, err)
+		cleanMgr.Set("settings.quiet", true)
+		require.NoError(t, cleanMgr.Save())
+
+		cleanRaw, err := os.ReadFile(cleanCfgPath)
+		require.NoError(t, err)
+		var cleanMap map[string]any
+		require.NoError(t, yaml.Unmarshal(cleanRaw, &cleanMap))
+		_, hasDiscovery := cleanMap["discovery"]
+		assert.False(t, hasDiscovery, "absent discovery settings must not be written on unrelated save")
 	})
 }

@@ -2211,6 +2211,58 @@ spec:
 		assert.Contains(t, helpOut3.String(), "target deployment environment")
 	})
 
+	t.Run("help func discovers additional solution file names from cliParams and config", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		pipelineYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: mycli-pipeline-help
+  version: 1.0.0
+spec:
+  resolvers:
+    pipelineTarget:
+      type: string
+      description: target pipeline stage
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: stage
+`
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "mycli"), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "mycli", "pipeline.yaml"), []byte(pipelineYAML), 0o600))
+
+		// Embedder cliParams.SolutionDiscoveryFileNames.
+		var helpOut1 bytes.Buffer
+		streams, _, _ := terminal.NewTestIOStreams()
+		cliParams := settings.NewCliParams()
+		cliParams.BinaryName = "mycli"
+		cliParams.SolutionDiscoveryFileNames = []string{"pipeline.yaml"}
+
+		cmd1 := CommandResolver(cliParams, streams, "")
+		cmd1.SetOut(&helpOut1)
+		cmd1.SetContext(provider.WithWorkingDirectory(t.Context(), dir))
+		require.NoError(t, cmd1.Help())
+		assert.Contains(t, helpOut1.String(), "stage")
+		assert.Contains(t, helpOut1.String(), "target pipeline stage")
+
+		// Context-supplied config.Discovery.AdditionalFileNames fallback.
+		var helpOut2 bytes.Buffer
+		baseParams := settings.NewCliParams()
+		baseParams.BinaryName = "mycli"
+		cmd2 := CommandValidateResolver(baseParams, streams, "")
+		cmd2.SetOut(&helpOut2)
+		ctxWithCfg := config.WithConfig(
+			settings.IntoContext(provider.WithWorkingDirectory(t.Context(), dir), baseParams),
+			&config.Config{Discovery: config.DiscoveryConfig{AdditionalFileNames: []string{"pipeline.yaml"}}},
+		)
+		cmd2.SetContext(ctxWithCfg)
+		require.NoError(t, cmd2.Help())
+		assert.Contains(t, helpOut2.String(), "stage")
+		assert.Contains(t, helpOut2.String(), "target pipeline stage")
+	})
+
 	t.Run("extractSolutionPathWithArgs respects raw helpArgs for --action and -f", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()

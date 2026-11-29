@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"gopkg.in/yaml.v3"
 
+	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/fs"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
@@ -34,10 +35,6 @@ var (
 	// solution files and the loader is configured with DiscoveryRiskHigh.
 	ErrAmbiguousSolution = errors.New("multiple solution files found")
 )
-
-// actionFileNames are the default action file names, used to look for an
-// actions file next to a discovered solution file in solution mode.
-var actionFileNames = []string{"actions.yaml", "actions.yml"}
 
 // DiscoveryRisk controls how DiscoverLoader handles multiple matches.
 type DiscoveryRisk int
@@ -62,14 +59,16 @@ type Discovery struct {
 // directory (--cwd).
 // Supported kinds: KindAutoDiscover.
 type DiscoverLoader struct {
-	files             *FileLoader
-	statFunc          fs.StatFunc
-	mode              settings.DiscoveryMode
-	risk              DiscoveryRisk
-	customActionFiles []string
-	folders           []string
-	fileNames         []string
-	fallbackFileNames []string
+	files                   *FileLoader
+	statFunc                fs.StatFunc
+	mode                    settings.DiscoveryMode
+	risk                    DiscoveryRisk
+	customActionFiles       []string
+	additionalSolutionFiles []string
+	actionFileNames         []string
+	folders                 []string
+	fileNames               []string
+	fallbackFileNames       []string
 }
 
 var _ Loader = (*DiscoverLoader)(nil)
@@ -98,7 +97,16 @@ func WithDiscoveryMode(mode settings.DiscoveryMode) DiscoverOption {
 // settings.DiscoveryModeResolver. Matches are treated as action files.
 func WithCustomActionFiles(names []string) DiscoverOption {
 	return func(l *DiscoverLoader) {
-		l.customActionFiles = names
+		l.customActionFiles = slices.Clone(names)
+	}
+}
+
+// WithAdditionalSolutionFiles appends additional bare solution file names
+// (deduplicated) after settings.SolutionFileNamesFor(binaryName) across
+// discovery modes so standard solution file names continue to work.
+func WithAdditionalSolutionFiles(names []string) DiscoverOption {
+	return func(l *DiscoverLoader) {
+		l.additionalSolutionFiles = slices.Clone(names)
 	}
 }
 
@@ -130,11 +138,15 @@ func NewDiscoverLoader(files *FileLoader, binaryName string, opts ...DiscoverOpt
 		opt(l)
 	}
 	l.folders = settings.SolutionFoldersFor(binaryName)
+	l.actionFileNames = settings.ActionOnlyFileNames(l.customActionFiles)
 	if l.mode == settings.DiscoveryModeResolver {
-		l.fileNames = settings.SolutionFileNamesFor(binaryName)
-		l.fallbackFileNames = settings.ActionOnlyFileNames(l.customActionFiles)
+		l.fileNames = settings.AppendAdditionalFileNames(settings.SolutionFileNamesFor(binaryName), l.additionalSolutionFiles)
+		l.fallbackFileNames = l.actionFileNames
 	} else {
-		l.fileNames = settings.FileNamesForMode(l.mode, binaryName, l.customActionFiles)
+		l.fileNames = settings.AppendAdditionalFileNames(
+			settings.FileNamesForMode(l.mode, binaryName, l.customActionFiles),
+			l.additionalSolutionFiles,
+		)
 	}
 	return l
 }
@@ -265,19 +277,49 @@ func (l *DiscoverLoader) loadFound(ctx context.Context, found []Discovery) (*Mat
 	return m, nil
 }
 
+// DiscoveryOptionsFromContext extracts custom action and additional solution
+// discovery options from ctx. Embedder-supplied slices on settings.Run take
+// precedence over config.Config.Discovery when both are present, while slices
+// marked as config-derived refresh from config.FromContext(ctx) when available.
+func DiscoveryOptionsFromContext(ctx context.Context) []DiscoverOption {
+	var (
+		actionFiles, solutionFiles           []string
+		actionFromConfig, solutionFromConfig bool
+	)
+	if s, ok := settings.FromContext(ctx); ok && s != nil {
+		actionFiles = s.ActionDiscoveryFileNames
+		actionFromConfig = s.ActionDiscoveryFromConfig
+		solutionFiles = s.SolutionDiscoveryFileNames
+		solutionFromConfig = s.SolutionDiscoveryFromConfig
+	}
+	if cfg := config.FromContext(ctx); cfg != nil {
+		if len(actionFiles) == 0 || actionFromConfig {
+			actionFiles = cfg.Discovery.ActionFiles
+		}
+		if len(solutionFiles) == 0 || solutionFromConfig {
+			solutionFiles = cfg.Discovery.AdditionalFileNames
+		}
+	}
+	var opts []DiscoverOption
+	if len(actionFiles) > 0 {
+		opts = append(opts, WithCustomActionFiles(actionFiles))
+	}
+	if len(solutionFiles) > 0 {
+		opts = append(opts, WithAdditionalSolutionFiles(solutionFiles))
+	}
+	return opts
+}
+
 // DiscoverPath returns the path of the solution file auto-discovery finds
 // from the context working directory (--cwd), for commands that need the file
 // itself rather than the loaded solution. It searches the default folders and
-// file names for the binary name and custom action files in ctx unless
+// file names for the binary name and custom discovery file names in ctx unless
 // overridden by opts. With DiscoveryRiskHigh, more than one match fails with
 // ErrAmbiguousSolution; with DiscoveryRiskLow the first match wins. The choice
 // is reported in verbose mode, as ReportDiscovery does. Returns an error
 // wrapping ErrNoSolutionFound when nothing is found.
 func DiscoverPath(ctx context.Context, risk DiscoveryRisk, opts ...DiscoverOption) (string, error) {
-	var defaults []DiscoverOption
-	if s, ok := settings.FromContext(ctx); ok && len(s.ActionDiscoveryFileNames) > 0 {
-		defaults = append(defaults, WithCustomActionFiles(s.ActionDiscoveryFileNames))
-	}
+	defaults := DiscoveryOptionsFromContext(ctx)
 	found, err := NewDiscoverLoader(nil, settings.BinaryNameFromContext(ctx), append(defaults, opts...)...).Discover(ctx)
 	if err != nil {
 		return "", err
@@ -391,9 +433,17 @@ func (l *DiscoverLoader) mayBeSolution(path string) bool {
 	return doc.APIVersion == solution.DefaultAPIVersion || doc.Kind == solution.SolutionKind || doc.Spec != nil
 }
 
-// isActionFile reports whether name is a default or custom action file name.
+// effectiveActionFileNames returns the active action file names for this loader.
+func (l *DiscoverLoader) effectiveActionFileNames() []string {
+	if len(l.actionFileNames) > 0 {
+		return l.actionFileNames
+	}
+	return settings.ActionOnlyFileNames(l.customActionFiles)
+}
+
+// isActionFile reports whether name is an active default or custom action file name.
 func (l *DiscoverLoader) isActionFile(name string) bool {
-	return settings.IsActionFile(name) || slices.Contains(l.customActionFiles, name)
+	return slices.Contains(l.effectiveActionFileNames(), name)
 }
 
 // alternatePath returns a complementary file for the first match: in action
@@ -417,7 +467,7 @@ func (l *DiscoverLoader) alternatePath(found []Discovery) string {
 		// gives no hint even though `run action` would find ./actions.yaml.
 		// It should report the first action file across all search folders.
 		dir := filepath.Dir(found[0].Path)
-		for _, name := range actionFileNames {
+		for _, name := range l.effectiveActionFileNames() {
 			if path := filepath.Join(dir, name); l.isFile(path) {
 				return path
 			}

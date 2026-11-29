@@ -37,6 +37,9 @@ func TestHandleGetConfig(t *testing.T) {
 			Timeout:      "30s",
 			PhaseTimeout: "5m",
 		},
+		Discovery: config.DiscoveryConfig{
+			AdditionalFileNames: []string{"pipeline.yaml"},
+		},
 		Auth: config.GlobalAuthConfig{
 			GCP: &config.GCPAuthConfig{
 				ClientID:     "my-client-id",
@@ -89,6 +92,26 @@ func TestHandleGetConfig(t *testing.T) {
 
 		data := output["data"].(map[string]any)
 		assert.Equal(t, "official", data["defaultCatalog"])
+	})
+
+	t.Run("discovery section", func(t *testing.T) {
+		request := mcp.CallToolRequest{}
+		request.Params.Name = "get_config"
+		request.Params.Arguments = map[string]any{
+			"section": "discovery",
+		}
+
+		result, err := srv.handleGetConfig(context.Background(), request)
+		require.NoError(t, err)
+		assert.False(t, result.IsError)
+
+		text := result.Content[0].(mcp.TextContent).Text
+		var output map[string]any
+		require.NoError(t, json.Unmarshal([]byte(text), &output))
+		assert.Equal(t, "discovery", output["section"])
+
+		data := output["data"].(map[string]any)
+		assert.Equal(t, []any{"pipeline.yaml"}, data["additionalFileNames"])
 	})
 
 	t.Run("invalid section", func(t *testing.T) {

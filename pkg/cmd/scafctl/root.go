@@ -212,6 +212,16 @@ type RootOptions struct {
 	// ("actions.yaml", "actions.yml") are used.
 	ActionDiscoveryFileNames []string
 
+	// SolutionDiscoveryFileNames specifies additional solution file names
+	// appended (without duplicates) after the built-in solution file names
+	// during auto-discovery across all discovery modes. Unlike
+	// ActionDiscoveryFileNames, which replaces default action file names,
+	// SolutionDiscoveryFileNames extends the built-in list so standard names
+	// such as "solution.yaml" continue to work. When empty, falls back to
+	// discovery.additionalFileNames from configuration; when both are empty,
+	// only the built-in solution file names are searched.
+	SolutionDiscoveryFileNames []string
+
 	// OfficialProviders overrides the default official provider registry used
 	// for auto-resolution. When nil and DisableOfficialProviders is false,
 	// the default registry (all first-party providers) is used.
@@ -328,10 +338,13 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 		cliParams.EmbedderVersion = opts.VersionExtra.BuildVersion
 	}
 
-	// Wire embedder-supplied action discovery file names into cliParams
+	// Wire embedder-supplied discovery file names into cliParams
 	// so they are available via settings.FromContext during command execution.
 	if len(opts.ActionDiscoveryFileNames) > 0 {
-		cliParams.ActionDiscoveryFileNames = opts.ActionDiscoveryFileNames
+		cliParams.ActionDiscoveryFileNames = slices.Clone(opts.ActionDiscoveryFileNames)
+	}
+	if len(opts.SolutionDiscoveryFileNames) > 0 {
+		cliParams.SolutionDiscoveryFileNames = slices.Clone(opts.SolutionDiscoveryFileNames)
 	}
 
 	// Resolve IOStreams: use caller-provided or default to OS streams.
@@ -394,9 +407,22 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 				cliParams.IsQuiet = cfg.Settings.Quiet
 			}
 
-			// Apply discovery config: config file fills in when embedder didn't set it.
-			if len(cliParams.ActionDiscoveryFileNames) == 0 && len(cfg.Discovery.ActionFiles) > 0 {
-				cliParams.ActionDiscoveryFileNames = cfg.Discovery.ActionFiles
+			// Apply discovery config: embedder RootOptions take precedence; otherwise
+			// populate from configuration and mark as config-derived so reloaded
+			// configs in long-lived servers can supersede startup values.
+			if len(opts.ActionDiscoveryFileNames) > 0 {
+				cliParams.ActionDiscoveryFileNames = slices.Clone(opts.ActionDiscoveryFileNames)
+				cliParams.ActionDiscoveryFromConfig = false
+			} else {
+				cliParams.ActionDiscoveryFileNames = slices.Clone(cfg.Discovery.ActionFiles)
+				cliParams.ActionDiscoveryFromConfig = true
+			}
+			if len(opts.SolutionDiscoveryFileNames) > 0 {
+				cliParams.SolutionDiscoveryFileNames = slices.Clone(opts.SolutionDiscoveryFileNames)
+				cliParams.SolutionDiscoveryFromConfig = false
+			} else {
+				cliParams.SolutionDiscoveryFileNames = slices.Clone(cfg.Discovery.AdditionalFileNames)
+				cliParams.SolutionDiscoveryFromConfig = true
 			}
 
 			// Resolve log level with precedence: flag > --debug > env > config > default ("none")

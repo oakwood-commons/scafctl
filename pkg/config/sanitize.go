@@ -250,9 +250,12 @@ func SanitizeConfig(cfg *Config) SanitizedConfig {
 		Action:     cfg.Action,
 		Build:      cfg.Build,
 		APIServer:  sanitizeAPIServer(cfg.APIServer),
-		Discovery:  cfg.Discovery,
-		Plugins:    cfg.Plugins,
-		Kube:       sanitizeKube(cfg.Kube),
+		Discovery: DiscoveryConfig{
+			ActionFiles:         slices.Clone(cfg.Discovery.ActionFiles),
+			AdditionalFileNames: slices.Clone(cfg.Discovery.AdditionalFileNames),
+		},
+		Plugins: cfg.Plugins,
+		Kube:    sanitizeKube(cfg.Kube),
 	}
 
 	// Sanitize catalogs

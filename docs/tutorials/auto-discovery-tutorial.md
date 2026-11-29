@@ -102,6 +102,19 @@ pointing `-f` at such a file still reports the full validation error.
 
 > **Note:** Action files (`actions.yaml`, `actions.yml`) are excluded from the default 24-path search list and from `scafctl run solution`. In action discovery mode (`scafctl run action`, `scafctl run resolver --action`, `scafctl validate resolver --action`), action files are searched first across the 3 folders with solution files as fallback (and `taskfile.yaml` is excluded). In resolver discovery mode (`scafctl run resolver`, `scafctl validate resolver`), the 24 solution candidates above are searched first, falling back to `actions.yaml`/`actions.yml` across the 3 folders only when no solution file exists.
 
+### Custom Discovery File Names
+
+You can register additional bare solution file names in `~/.config/scafctl/config.yaml` (or via `SCAFCTL_DISCOVERY_ADDITIONALFILENAMES`):
+
+~~~yaml
+discovery:
+  additionalFileNames:
+    - pipeline.yaml
+    - workflow.yaml
+~~~
+
+Unlike `discovery.actionFiles` (which replaces `actions.yaml` and `actions.yml`), `discovery.additionalFileNames` appends deduplicated bare file names after the built-in solution file names across every search folder (`scafctl/`, `.scafctl/`, and `.`). Standard `solution.yaml` files keep higher priority within each folder and continue to work everywhere, including MCP `list_solutions`. Entries must be bare file names without path separators or `..` segments.
+
 ### Multi-Match Ambiguity Handling
 
 When multiple solution files exist in a project, scafctl handles them based on command risk level:

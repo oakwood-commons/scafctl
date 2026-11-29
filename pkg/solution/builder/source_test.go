@@ -16,7 +16,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 )
@@ -232,6 +234,25 @@ func TestLoadSolutionSource_Discovery(t *testing.T) {
 		ctx := provider.WithWorkingDirectory(t.Context(), dir)
 
 		_, err := LoadSolutionSource(ctx, "", "", nil)
+		require.ErrorIs(t, err, load.ErrAmbiguousSolution)
+	})
+
+	t.Run("discovers configured additionalFileNames and enforces high-risk ambiguity", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		pipelinePath := writeSourceFile(t, dir, "pipeline.yaml", sourceDoc)
+		ctx := config.WithConfig(
+			settings.IntoContext(provider.WithWorkingDirectory(t.Context(), dir), &settings.Run{BinaryName: "mycli"}),
+			&config.Config{Discovery: config.DiscoveryConfig{AdditionalFileNames: []string{"pipeline.yaml"}}},
+		)
+
+		src, err := LoadSolutionSource(ctx, "", "", nil)
+		require.NoError(t, err)
+		assert.Equal(t, pipelinePath, src.Path())
+
+		// Coexisting solution.yaml and pipeline.yaml fail under DiscoveryRiskHigh.
+		writeSourceFile(t, dir, "solution.yaml", sourceDoc)
+		_, err = LoadSolutionSource(ctx, "", "", nil)
 		require.ErrorIs(t, err, load.ErrAmbiguousSolution)
 	})
 }

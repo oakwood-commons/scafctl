@@ -310,6 +310,22 @@ catalogs:
 #   # browser: "msedge"
 
 # =============================================================================
+# Discovery - Auto-discovery file name customization
+# =============================================================================
+# discovery:
+#   # Additional bare solution file names appended (without duplicates) after
+#   # built-in names (solution.yaml, solution.yml, scafctl.yaml, etc.) so
+#   # standard solution.yaml continues to take priority (max 20 entries).
+#   # additionalFileNames:
+#   #   - pipeline.yaml
+#   #   - workflow.yaml
+#
+#   # Custom bare action file names replacing defaults (actions.yaml, actions.yml)
+#   # in action discovery mode and resolver fallback mode (max 20 entries).
+#   # actionFiles:
+#   #   - deploy.yaml
+
+# =============================================================================
 # Plugins - Plugin management configuration
 # =============================================================================
 plugins:

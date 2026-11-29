@@ -179,7 +179,8 @@ func NewRouter(binaryName string, opts ...RouterOption) *Router {
 }
 
 // NewRouterFromContext builds a Router wired from ctx: auto-discovery uses the
-// binary name and custom action file names in settings.Run, URLs use a shared client that enforces the app
+// binary name and custom action or additional solution file names from
+// settings.Run and config.Config, URLs use a shared client that enforces the app
 // config's HTTP policy, and catalog references use the catalog index plus the
 // local and configured remote catalogs, building unconfigured remotes on
 // demand (see WithOnDemandRemotes). The catalog is only opened if a catalog
@@ -196,8 +197,8 @@ func NewRouterFromContext(ctx context.Context, lgr logr.Logger, opts ...RouterOp
 		withAppConfigURL(config.FromContext(ctx)),
 		WithCatalog(catalogindex.FromContext(ctx), SolutionFetcherFromContext(ctx, lgr, WithOnDemandRemotes())),
 	}
-	if s, ok := settings.FromContext(ctx); ok && len(s.ActionDiscoveryFileNames) > 0 {
-		defaults = append(defaults, WithDiscoverOptions(WithCustomActionFiles(s.ActionDiscoveryFileNames)))
+	if discOpts := DiscoveryOptionsFromContext(ctx); len(discOpts) > 0 {
+		defaults = append(defaults, WithDiscoverOptions(discOpts...))
 	}
 	return NewRouter(settings.BinaryNameFromContext(ctx), append(defaults, opts...)...)
 }

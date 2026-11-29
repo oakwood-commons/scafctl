@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
@@ -262,6 +263,63 @@ func TestDiscoverLoader_Discover(t *testing.T) {
 			files: map[string]string{"solution.yaml": goTaskfile},
 			want:  []Discovery{{Path: "solution.yaml"}},
 		},
+		{
+			name:       "additional solution files append after built-ins and deduplicate",
+			binaryName: "mycli",
+			opts: []DiscoverOption{
+				WithAdditionalSolutionFiles([]string{"pipeline.yaml", "solution.yaml", "mycli.yaml", "workflow.yaml", "pipeline.yaml"}),
+			},
+			files: map[string]string{
+				"solution.yaml": "apiVersion: scafctl.io/v1\n",
+				"pipeline.yaml": "apiVersion: scafctl.io/v1\n",
+				"workflow.yaml": "apiVersion: scafctl.io/v1\n",
+			},
+			want: []Discovery{
+				{Path: "solution.yaml"},
+				{Path: "pipeline.yaml"},
+				{Path: "workflow.yaml"},
+			},
+		},
+		{
+			name:       "additional solution files honor folder priority with embedder binary name",
+			binaryName: "mycli",
+			opts: []DiscoverOption{
+				WithAdditionalSolutionFiles([]string{"pipeline.yaml"}),
+			},
+			files: map[string]string{
+				"mycli/pipeline.yaml": "apiVersion: scafctl.io/v1\n",
+				"solution.yaml":       "apiVersion: scafctl.io/v1\n",
+			},
+			want: []Discovery{
+				{Path: "mycli/pipeline.yaml"},
+				{Path: "solution.yaml"},
+			},
+		},
+		{
+			name:       "resolver mode searches additional solution files before action fallback",
+			binaryName: "mycli",
+			opts: []DiscoverOption{
+				WithDiscoveryMode(settings.DiscoveryModeResolver),
+				WithCustomActionFiles([]string{"deploy.yaml"}),
+				WithAdditionalSolutionFiles([]string{"pipeline.yaml"}),
+			},
+			files: map[string]string{
+				"mycli/deploy.yaml": "apiVersion: scafctl.io/v1\n",
+				"pipeline.yaml":     "apiVersion: scafctl.io/v1\n",
+			},
+			want: []Discovery{
+				{Path: "pipeline.yaml"},
+			},
+		},
+		{
+			name: "action mode falls back to additional solution files when no action file exists",
+			opts: []DiscoverOption{
+				WithDiscoveryMode(settings.DiscoveryModeAction),
+				WithAdditionalSolutionFiles([]string{"pipeline.yaml"}),
+			},
+			files: map[string]string{"pipeline.yaml": "apiVersion: scafctl.io/v1\n"},
+			want:  []Discovery{{Path: "pipeline.yaml"}},
+		},
 	}
 
 	for _, tt := range tests {
@@ -456,12 +514,14 @@ func TestNewDiscoverLoader(t *testing.T) {
 	t.Run("resolver mode splits solution and fallback action files", func(t *testing.T) {
 		t.Parallel()
 		custom := []string{"deploy.yaml"}
+		additional := []string{"pipeline.yaml", "mycli.yaml"}
 		dl := NewDiscoverLoader(nil, "mycli",
 			WithDiscoveryMode(settings.DiscoveryModeResolver),
 			WithCustomActionFiles(custom),
+			WithAdditionalSolutionFiles(additional),
 		)
 		assert.Equal(t, settings.DiscoveryModeResolver, dl.mode)
-		assert.Equal(t, settings.SolutionFileNamesFor("mycli"), dl.fileNames)
+		assert.Equal(t, append(settings.SolutionFileNamesFor("mycli"), "pipeline.yaml"), dl.fileNames)
 		assert.Equal(t, custom, dl.fallbackFileNames)
 	})
 }
@@ -657,6 +717,49 @@ func TestDiscoverPath(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, filepath.Join(dir, "mycli", "deploy.yaml"), got)
 	})
+
+	t.Run("uses SolutionDiscoveryFileNames and falls back to config.Discovery.AdditionalFileNames", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		writeTree(t, dir, map[string]string{
+			"mycli/pipeline.yaml": "",
+			"workflow.yaml":       "",
+		})
+
+		// Config fallback when settings.Run.SolutionDiscoveryFileNames is empty.
+		cfgCtx := config.WithConfig(
+			settings.IntoContext(provider.WithWorkingDirectory(t.Context(), dir), &settings.Run{BinaryName: "mycli"}),
+			&config.Config{Discovery: config.DiscoveryConfig{AdditionalFileNames: []string{"workflow.yaml"}}},
+		)
+		gotCfg, err := DiscoverPath(cfgCtx, DiscoveryRiskLow)
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(dir, "workflow.yaml"), gotCfg)
+
+		// Embedder settings.Run.SolutionDiscoveryFileNames takes precedence over config.
+		overrideCtx := config.WithConfig(
+			settings.IntoContext(provider.WithWorkingDirectory(t.Context(), dir), &settings.Run{
+				BinaryName:                 "mycli",
+				SolutionDiscoveryFileNames: []string{"pipeline.yaml"},
+			}),
+			&config.Config{Discovery: config.DiscoveryConfig{AdditionalFileNames: []string{"workflow.yaml"}}},
+		)
+		gotOverride, err := DiscoverPath(overrideCtx, DiscoveryRiskLow)
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(dir, "mycli", "pipeline.yaml"), gotOverride)
+
+		// Config-derived slices on settings.Run refresh when config.FromContext updates.
+		reloadedCtx := config.WithConfig(
+			settings.IntoContext(provider.WithWorkingDirectory(t.Context(), dir), &settings.Run{
+				BinaryName:                  "mycli",
+				SolutionDiscoveryFileNames:  []string{"pipeline.yaml"},
+				SolutionDiscoveryFromConfig: true,
+			}),
+			&config.Config{Discovery: config.DiscoveryConfig{AdditionalFileNames: []string{"workflow.yaml"}}},
+		)
+		gotReloaded, err := DiscoverPath(reloadedCtx, DiscoveryRiskLow)
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(dir, "workflow.yaml"), gotReloaded)
+	})
 }
 
 func TestReportSource(t *testing.T) {
@@ -796,6 +899,22 @@ func BenchmarkDiscoverLoader_Load(b *testing.B) {
 	writeTree(b, dir, map[string]string{"solution.yaml": validSolutionYAML})
 	ctx := provider.WithWorkingDirectory(b.Context(), dir)
 	dl := NewDiscoverLoader(nil, "scafctl")
+	c := source.Classification{Kind: source.KindAutoDiscover}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := dl.Load(ctx, c); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkDiscoverLoader_Load_AdditionalSolutionFiles(b *testing.B) {
+	dir := b.TempDir()
+	writeTree(b, dir, map[string]string{"pipeline.yaml": validSolutionYAML})
+	ctx := provider.WithWorkingDirectory(b.Context(), dir)
+	dl := NewDiscoverLoader(nil, "scafctl", WithAdditionalSolutionFiles([]string{"pipeline.yaml", "workflow.yaml"}))
 	c := source.Classification{Kind: source.KindAutoDiscover}
 
 	b.ReportAllocs()

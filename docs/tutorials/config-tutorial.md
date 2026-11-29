@@ -289,6 +289,8 @@ shown as `(not present)`.
 | `action.timeout` | duration | `10m` | Overall action timeout |
 | `action.concurrency` | int | `4` | Max parallel action execution |
 | `action.ciOutput` | string | `auto` | CI output format for action execution (`auto`, `none`, `github-actions`; overridden by `--ci-output` or `SCAFCTL_ACTION_CIOUTPUT`) |
+| `discovery.actionFiles` | []string | `[actions.yaml, actions.yml]` | Custom bare action file names replacing the built-in defaults in action mode and resolver fallback (max 20) |
+| `discovery.additionalFileNames` | []string | `[]` | Additional bare solution file names appended after built-in solution file names during auto-discovery (max 20) |
 | `plugins.grpcMaxMessageSize` | int | `67108864` | Max gRPC message size in bytes for plugin communication (64 MB default). Increase for very large provider inputs/outputs |
 | `plugins.fetchCooldown` | duration | `5m` | Cooldown between failed plugin auto-fetch retries |
 | `settings.disableOfficialAuthHandlers` | bool | `false` | Disable auto-resolution of the official auth handlers (`entra`, `github`, `gcp`) |

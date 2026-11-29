@@ -162,10 +162,11 @@ func LoadSolutionSource(ctx context.Context, path, baseDir string, stdin io.Read
 		fileOpts = append(fileOpts, load.WithParseOnly())
 	}
 
+	discoverOpts := append(load.DiscoveryOptionsFromContext(ctx), load.WithDiscoveryRisk(load.DiscoveryRiskHigh))
 	router := load.NewRouter(settings.BinaryNameFromContext(ctx),
 		load.WithStdin(stdin),
 		load.WithFileOptions(fileOpts...),
-		load.WithDiscoverOptions(load.WithDiscoveryRisk(load.DiscoveryRiskHigh)),
+		load.WithDiscoverOptions(discoverOpts...),
 	)
 
 	ms, err := router.Load(ctx, classifyLocal(path))

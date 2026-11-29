@@ -15,7 +15,7 @@ import (
 // registerConfigTools registers configuration-related MCP tools.
 func (s *Server) registerConfigTools() {
 	getConfigTool := mcp.NewTool("get_config",
-		mcp.WithDescription(fmt.Sprintf("Return the current %s configuration. Shows catalogs, settings, logging, HTTP client, CEL, resolver, action, auth, build, and apiServer configuration. Use the optional 'section' parameter to retrieve only a specific section. Sensitive fields (client secrets, tokens) are redacted.", s.name)),
+		mcp.WithDescription(fmt.Sprintf("Return the current %s configuration. Shows catalogs, settings, logging, HTTP client, CEL, resolver, action, auth, build, discovery, and apiServer configuration. Use the optional 'section' parameter to retrieve only a specific section. Sensitive fields (client secrets, tokens) are redacted.", s.name)),
 		mcp.WithTitleAnnotation("Get Configuration"),
 		mcp.WithToolIcons(toolIcons["config"]),
 		mcp.WithReadOnlyHintAnnotation(true),
@@ -24,7 +24,7 @@ func (s *Server) registerConfigTools() {
 		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithRawOutputSchema(outputSchemaGetConfig),
 		mcp.WithString("section",
-			mcp.Description("Optional section to retrieve: 'catalogs', 'settings', 'logging', 'httpClient', 'cel', 'resolver', 'action', 'auth', 'build', 'apiServer'. Omit to return the full configuration."),
+			mcp.Description("Optional section to retrieve: 'catalogs', 'settings', 'logging', 'httpClient', 'cel', 'resolver', 'action', 'auth', 'build', 'discovery', 'apiServer'. Omit to return the full configuration."),
 		),
 	)
 	s.addTool(getConfigTool, s.handleGetConfig)
@@ -70,6 +70,7 @@ func (s *Server) handleGetConfig(_ context.Context, request mcp.CallToolRequest)
 		"action":     sanitized.Action,
 		"auth":       sanitized.Auth,
 		"build":      sanitized.Build,
+		"discovery":  sanitized.Discovery,
 		"apiServer":  sanitized.APIServer,
 	}
 

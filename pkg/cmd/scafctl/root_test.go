@@ -27,6 +27,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 func TestRoot_CommandProperties(t *testing.T) {
@@ -1027,5 +1028,164 @@ func TestRoot_AuthPluginDebugLogging_EmbedderPrecedence(t *testing.T) {
 		t.Setenv("MYCLI_DEBUG", "")
 		t.Setenv("MYCLI_LOG_LEVEL", "")
 		assert.True(t, runCheck(t, infoCfg, "--debug"))
+	})
+}
+
+func TestRoot_SolutionDiscoveryFileNames(t *testing.T) {
+	// Cannot use t.Parallel with t.Setenv in env subtest.
+	t.Cleanup(func() {
+		_, resetCleanup := Root(nil)
+		resetCleanup()
+	})
+	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	const pipelineYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: custom-pipeline
+  version: 1.0.0
+spec:
+  resolvers:
+    pipelineEnv:
+      type: string
+      description: target pipeline environment
+      continueOnError: true
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: pipelineParam
+          - provider: static
+            inputs:
+              value: staging
+`
+
+	const defaultSolutionYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: builtin-solution
+  version: 1.0.0
+spec:
+  resolvers:
+    builtinEnv:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: prod
+`
+
+	t.Run("embedder RootOptions.SolutionDiscoveryFileNames and standard solution.yaml priority", func(t *testing.T) {
+		workDir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(workDir, "pipeline.yaml"), []byte(pipelineYAML), 0o600))
+		missingCfg := filepath.Join(t.TempDir(), "missing-config.yaml")
+
+		ioStreams, stdout, _ := terminal.NewTestIOStreams()
+		cmd, cleanup := Root(&RootOptions{
+			IOStreams:                  ioStreams,
+			BinaryName:                 "mycli",
+			ConfigPath:                 missingCfg,
+			SolutionDiscoveryFileNames: []string{"pipeline.yaml"},
+		})
+		defer cleanup()
+		cmd.SetArgs([]string{"--cwd", workDir, "run", "resolver", "-o", "json"})
+		require.NoError(t, cmd.Execute())
+		assert.Contains(t, stdout.String(), `"pipelineEnv": "staging"`)
+
+		// Adding solution.yaml in the same directory takes priority over pipeline.yaml.
+		require.NoError(t, os.WriteFile(filepath.Join(workDir, "solution.yaml"), []byte(defaultSolutionYAML), 0o600))
+		ioStreams2, stdout2, _ := terminal.NewTestIOStreams()
+		cmd2, cleanup2 := Root(&RootOptions{
+			IOStreams:                  ioStreams2,
+			BinaryName:                 "mycli",
+			ConfigPath:                 missingCfg,
+			SolutionDiscoveryFileNames: []string{"pipeline.yaml"},
+		})
+		defer cleanup2()
+		cmd2.SetArgs([]string{"--cwd", workDir, "run", "resolver", "-o", "json"})
+		require.NoError(t, cmd2.Execute())
+		assert.Contains(t, stdout2.String(), `"builtinEnv": "prod"`)
+	})
+
+	t.Run("config discovery.additionalFileNames fallback and RootOptions override", func(t *testing.T) {
+		workDir := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(workDir, "mycli"), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(workDir, "mycli", "pipeline.yaml"), []byte(pipelineYAML), 0o600))
+
+		cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(cfgPath, []byte("discovery:\n  additionalFileNames:\n    - pipeline.yaml\n"), 0o600))
+
+		ioStreams, stdout, _ := terminal.NewTestIOStreams()
+		var gotParams *settings.Run
+		cmd, cleanup := Root(&RootOptions{
+			IOStreams:  ioStreams,
+			BinaryName: "mycli",
+			ConfigPath: cfgPath,
+			PreRunHook: func(c *cobra.Command, _ []string) error {
+				gotParams, _ = settings.FromContext(c.Context())
+				return nil
+			},
+		})
+		defer cleanup()
+		cmd.SetArgs([]string{"--cwd", workDir, "run", "resolver", "-o", "json"})
+		require.NoError(t, cmd.Execute())
+		require.NotNil(t, gotParams)
+		assert.Equal(t, []string{"pipeline.yaml"}, gotParams.SolutionDiscoveryFileNames)
+		assert.Contains(t, stdout.String(), `"pipelineEnv": "staging"`)
+
+		// Dynamic --help on run resolver and validate resolver also honors discovery.additionalFileNames.
+		for _, args := range [][]string{
+			{"run", "resolver", "--help"},
+			{"validate", "resolver", "--help"},
+		} {
+			helpStreams, _, _ := terminal.NewTestIOStreams()
+			helpCmd, helpCleanup := Root(&RootOptions{
+				IOStreams:  helpStreams,
+				BinaryName: "mycli",
+				ConfigPath: cfgPath,
+			})
+			var helpBuf strings.Builder
+			helpCmd.SetOut(&helpBuf)
+			helpCmd.SetArgs(args)
+			require.NoError(t, helpCmd.ExecuteContext(provider.WithWorkingDirectory(t.Context(), workDir)))
+			helpCleanup()
+			assert.Contains(t, helpBuf.String(), "pipelineParam")
+			assert.Contains(t, helpBuf.String(), "target pipeline environment")
+		}
+
+		// Explicit RootOptions.SolutionDiscoveryFileNames overrides config.yaml.
+		require.NoError(t, os.WriteFile(filepath.Join(workDir, "override-sol.yaml"), []byte(defaultSolutionYAML), 0o600))
+		overrideStreams, overrideOut, _ := terminal.NewTestIOStreams()
+		overrideCmd, overrideCleanup := Root(&RootOptions{
+			IOStreams:                  overrideStreams,
+			BinaryName:                 "mycli",
+			ConfigPath:                 cfgPath,
+			SolutionDiscoveryFileNames: []string{"override-sol.yaml"},
+		})
+		defer overrideCleanup()
+		overrideCmd.SetArgs([]string{"--cwd", workDir, "run", "resolver", "-o", "json"})
+		require.NoError(t, overrideCmd.Execute())
+		assert.Contains(t, overrideOut.String(), `"builtinEnv": "prod"`)
+	})
+
+	t.Run("embedder env var MYCLI_DISCOVERY_ADDITIONALFILENAMES drives discovery", func(t *testing.T) {
+		workDir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(workDir, "workflow.yaml"), []byte(pipelineYAML), 0o600))
+		missingCfg := filepath.Join(t.TempDir(), "missing-config.yaml")
+		t.Setenv("MYCLI_DISCOVERY_ADDITIONALFILENAMES", "workflow.yaml")
+
+		ioStreams, stdout, _ := terminal.NewTestIOStreams()
+		cmd, cleanup := Root(&RootOptions{
+			IOStreams:  ioStreams,
+			BinaryName: "mycli",
+			ConfigPath: missingCfg,
+		})
+		defer cleanup()
+		cmd.SetArgs([]string{"--cwd", workDir, "run", "resolver", "-o", "json"})
+		require.NoError(t, cmd.Execute())
+		assert.Contains(t, stdout.String(), `"pipelineEnv": "staging"`)
 	})
 }

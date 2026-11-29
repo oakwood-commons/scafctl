@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -504,14 +505,26 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 		ctxOpts = append(ctxOpts, WithContextSecretStore(secretStore))
 	}
 	// Inject settings with BinaryName so domain packages can access the
-	// configured binary name via settings.BinaryNameFromContext.
+	// configured binary name via settings.BinaryNameFromContext, preserving
+	// any embedder-supplied discovery file names from the parent context.
 	// IsQuiet and NoColor are true because MCP output goes through JSON-RPC,
 	// not the terminal — terminal formatting must be suppressed.
-	ctxOpts = append(ctxOpts, WithSettings(&settings.Run{
+	runSettings := &settings.Run{
 		IsQuiet:    true,
 		NoColor:    true,
 		BinaryName: cfg.name,
-	}))
+	}
+	if cfg.ctx != nil {
+		if parentSettings, ok := settings.FromContext(cfg.ctx); ok && parentSettings != nil {
+			if !parentSettings.ActionDiscoveryFromConfig {
+				runSettings.ActionDiscoveryFileNames = slices.Clone(parentSettings.ActionDiscoveryFileNames)
+			}
+			if !parentSettings.SolutionDiscoveryFromConfig {
+				runSettings.SolutionDiscoveryFileNames = slices.Clone(parentSettings.SolutionDiscoveryFileNames)
+			}
+		}
+	}
+	ctxOpts = append(ctxOpts, WithSettings(runSettings))
 	mcpCtx := NewContext(ctxOpts...)
 
 	// If a parent context was provided, layer its cancellation

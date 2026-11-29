@@ -5,9 +5,15 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -208,4 +214,197 @@ func TestListCapabilities_EmbedderPrompts(t *testing.T) {
 		assert.Greater(t, corePrompts, 0, "should still have core prompts")
 		assert.Equal(t, 1, pluginPrompts, "should have exactly one plugin prompt")
 	})
+}
+
+func TestFindSolutionFiles_CustomDiscoveryAndEmbedder(t *testing.T) {
+	t.Parallel()
+
+	const solYAML = "apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: demo\n  version: 1.0.0\n"
+
+	write := func(t *testing.T, path, content string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	}
+
+	cwd := t.TempDir()
+	actionRoot := t.TempDir()
+
+	builtinSol := filepath.Join(cwd, "solution.yaml")
+	embedderPipeline := filepath.Join(cwd, "mycli", "pipeline.yaml")
+	rootWorkflow := filepath.Join(cwd, "workflow.yaml")
+	customAction := filepath.Join(actionRoot, "deploy.yaml")
+
+	write(t, builtinSol, solYAML)
+	write(t, embedderPipeline, solYAML)
+	write(t, rootWorkflow, solYAML)
+	write(t, customAction, solYAML)
+	// Unconfigured scafctl folder must be ignored for mycli.
+	write(t, filepath.Join(cwd, "scafctl", "solution.yaml"), solYAML)
+
+	ctx := settings.IntoContext(
+		provider.WithWorkingDirectory(context.Background(), cwd),
+		&settings.Run{
+			BinaryName:                 "mycli",
+			ActionDiscoveryFileNames:   []string{"deploy.yaml"},
+			SolutionDiscoveryFileNames: []string{"pipeline.yaml", "solution.yaml", "workflow.yaml"},
+		},
+	)
+
+	files := findSolutionFiles(ctx, "mycli", []string{actionRoot})
+	assert.Equal(t, []string{embedderPipeline, builtinSol, rootWorkflow, customAction}, files)
+}
+
+func TestHandleListSolutions_CustomDiscoveryAndEmbedder(t *testing.T) {
+	const solYAML = "apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: demo\n  version: 1.0.0\n"
+
+	write := func(t *testing.T, path, content string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	}
+
+	// Isolate XDG_DATA_HOME so the local catalog is empty and list_solutions
+	// exercises workspace auto-discovery end-to-end.
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	workDir := t.TempDir()
+	pipelinePath := filepath.Join(workDir, ".mycli", "pipeline.yaml")
+	write(t, pipelinePath, solYAML)
+
+	appCfg := &config.Config{
+		Settings: config.Settings{
+			DisableOfficialCatalog:      true,
+			DisableOfficialProviders:    true,
+			DisableOfficialAuthHandlers: true,
+		},
+		Discovery: config.DiscoveryConfig{
+			AdditionalFileNames: []string{"pipeline.yaml"},
+			ActionFiles:         []string{"deploy.yaml"},
+		},
+	}
+
+	baseCtx := provider.WithWorkingDirectory(context.Background(), workDir)
+	srv, err := NewServer(
+		WithServerName("mycli"),
+		WithServerConfig(appCfg),
+		WithServerContext(baseCtx),
+	)
+	require.NoError(t, err)
+	defer srv.Close()
+
+	req := mcp.CallToolRequest{}
+	req.Params.Name = "list_solutions"
+	req.Params.Arguments = map[string]any{}
+
+	res, err := srv.handleListSolutions(context.Background(), req)
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.False(t, res.IsError)
+	require.NotEmpty(t, res.Content)
+
+	textContent, ok := res.Content[0].(mcp.TextContent)
+	require.True(t, ok, "expected TextContent, got %T", res.Content[0])
+
+	var payload struct {
+		Source    string `json:"source"`
+		Solutions []struct {
+			Path   string `json:"path"`
+			Source string `json:"source"`
+		} `json:"solutions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(textContent.Text), &payload))
+	assert.Equal(t, "workspace_roots", payload.Source)
+	require.Len(t, payload.Solutions, 1)
+	assert.Equal(t, pipelinePath, payload.Solutions[0].Path)
+	assert.Equal(t, "workspace", payload.Solutions[0].Source)
+
+	// Also verify parent embedder settings.Run discovery slices flow through NewServer.
+	actionDir := t.TempDir()
+	deployPath := filepath.Join(actionDir, "deploy.yaml")
+	customSolPath := filepath.Join(actionDir, "release.yaml")
+	write(t, deployPath, solYAML)
+	write(t, customSolPath, solYAML)
+
+	embedderCtx := settings.IntoContext(
+		provider.WithWorkingDirectory(context.Background(), actionDir),
+		&settings.Run{
+			BinaryName:                 "mycli",
+			ActionDiscoveryFileNames:   []string{"deploy.yaml"},
+			SolutionDiscoveryFileNames: []string{"release.yaml"},
+		},
+	)
+	embedSrv, err := NewServer(
+		WithServerName("mycli"),
+		WithServerContext(embedderCtx),
+	)
+	require.NoError(t, err)
+	defer embedSrv.Close()
+
+	// Solution mode in Resolver discovery finds release.yaml before falling back to deploy.yaml.
+	assert.Equal(t, []string{customSolPath}, embedSrv.discoverSolutionFiles(embedSrv.ctx))
+
+	// Config-derived parent settings do not shadow updated server configuration.
+	reloadDir := t.TempDir()
+	updatedSolPath := filepath.Join(reloadDir, "workflow.yaml")
+	write(t, updatedSolPath, solYAML)
+	startupConfigCtx := settings.IntoContext(
+		provider.WithWorkingDirectory(context.Background(), reloadDir),
+		&settings.Run{
+			BinaryName:                  "mycli",
+			SolutionDiscoveryFileNames:  []string{"stale.yaml"},
+			SolutionDiscoveryFromConfig: true,
+		},
+	)
+	reloadedSrv, err := NewServer(
+		WithServerName("mycli"),
+		WithServerConfig(&config.Config{
+			Settings: config.Settings{
+				DisableOfficialCatalog:      true,
+				DisableOfficialProviders:    true,
+				DisableOfficialAuthHandlers: true,
+			},
+			Discovery: config.DiscoveryConfig{
+				AdditionalFileNames: []string{"workflow.yaml"},
+			},
+		}),
+		WithServerContext(startupConfigCtx),
+	)
+	require.NoError(t, err)
+	defer reloadedSrv.Close()
+
+	assert.Equal(t, []string{updatedSolPath}, reloadedSrv.discoverSolutionFiles(context.Background()))
+
+	// Request-scoped configuration on ctx is preserved over server-level config
+	// in both discoverSolutionFiles and handleListSolutions.
+	reqDir := t.TempDir()
+	reqCustomPath := filepath.Join(reqDir, "request-only.yaml")
+	write(t, reqCustomPath, solYAML)
+	reqCfg := &config.Config{
+		Settings: config.Settings{
+			DisableOfficialCatalog:      true,
+			DisableOfficialProviders:    true,
+			DisableOfficialAuthHandlers: true,
+		},
+		Discovery: config.DiscoveryConfig{
+			AdditionalFileNames: []string{"request-only.yaml"},
+		},
+	}
+	callerCtx := config.WithConfig(
+		provider.WithWorkingDirectory(context.Background(), reqDir),
+		reqCfg,
+	)
+	assert.Equal(t, []string{reqCustomPath}, srv.discoverSolutionFiles(callerCtx))
+
+	reqRes, err := srv.handleListSolutions(callerCtx, req)
+	require.NoError(t, err)
+	require.NotNil(t, reqRes)
+	assert.False(t, reqRes.IsError)
+	reqText, ok := reqRes.Content[0].(mcp.TextContent)
+	require.True(t, ok)
+	require.NoError(t, json.Unmarshal([]byte(reqText.Text), &payload))
+	require.Len(t, payload.Solutions, 1)
+	assert.Equal(t, reqCustomPath, payload.Solutions[0].Path)
 }

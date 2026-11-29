@@ -1375,7 +1375,10 @@ func helpDiscoveryContext(ctx context.Context, c *cobra.Command, cliParams *sett
 	}
 	if cfg != nil {
 		if len(effective.ActionDiscoveryFileNames) == 0 {
-			effective.ActionDiscoveryFileNames = cfg.Discovery.ActionFiles
+			effective.ActionDiscoveryFileNames = append([]string(nil), cfg.Discovery.ActionFiles...)
+		}
+		if len(effective.SolutionDiscoveryFileNames) == 0 {
+			effective.SolutionDiscoveryFileNames = append([]string(nil), cfg.Discovery.AdditionalFileNames...)
 		}
 		if loadedCfg {
 			ctx = config.WithConfig(ctx, cfg)

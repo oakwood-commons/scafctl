@@ -90,6 +90,11 @@ type Manager struct {
 	// userCustomOAuth2 tracks handler names explicitly owned by config.yaml.
 	lowerCustomOAuth2 []CustomOAuth2Config
 	userCustomOAuth2  map[string]struct{}
+
+	// setDiscoveryFields tracks discovery subkeys ("actionFiles",
+	// "additionalFileNames") mutated via Set during the current session so an
+	// explicitly cleared slice is persisted as [] rather than omitted.
+	setDiscoveryFields map[string]struct{}
 }
 
 // NewManager creates a new configuration manager.
@@ -153,6 +158,7 @@ func (m *Manager) Load() (*Config, error) {
 	m.lowerCustomOAuth2 = extractViperCustomOAuth2(m.v)
 	m.userSettings = readUserSettings(configPath)
 	m.userCustomOAuth2 = extractUserCustomOAuth2Names(m.userSettings)
+	m.setDiscoveryFields = nil
 
 	// Read user config file (not an error if it doesn't exist).
 	// MergeInConfig is used unconditionally so that when a base config layer
@@ -183,6 +189,7 @@ func (m *Manager) Load() (*Config, error) {
 	// would otherwise be lost when config.yaml supplies its own slice.
 	mergeLowerLayerCustomOAuth2(&cfg, m.lowerCustomOAuth2, m.userSettings)
 	mergeDefaultCatalogEntries(&cfg)
+	normalizeDiscoveryEntries(&cfg.Discovery)
 
 	// Validate configuration
 	if err := cfg.Validate(); err != nil {
@@ -342,6 +349,7 @@ func (m *Manager) setDefaults() {
 		"auth.browser",
 		"auth.git.allowInsecureHttp",
 		"discovery.actionFiles",
+		"discovery.additionalFileNames",
 	} {
 		// Errors only when called with no key, which cannot happen here.
 		_ = m.v.BindEnv(key)
@@ -473,6 +481,24 @@ func mergeDefaultCatalogEntries(cfg *Config) {
 		}
 		cfg.Catalogs = append(cfg.Catalogs, dc)
 	}
+}
+
+// normalizeDiscoveryEntries trims incidental whitespace around comma-separated
+// environment-variable entries (e.g. "pipeline.yaml, workflow.yaml") while
+// preserving empty or whitespace-only elements so Validate rejects them cleanly.
+func normalizeDiscoveryEntries(d *DiscoveryConfig) {
+	if d == nil {
+		return
+	}
+	trimList := func(entries []string) {
+		for i, entry := range entries {
+			if trimmed := strings.TrimSpace(entry); trimmed != "" {
+				entries[i] = trimmed
+			}
+		}
+	}
+	trimList(d.ActionFiles)
+	trimList(d.AdditionalFileNames)
 }
 
 // restoreAuthProfileEntries fixes up auth handler configs and profile entries
@@ -663,6 +689,10 @@ func (m *Manager) Save() error {
 	m.v.Set("auth", m.persistedAuthConfig())
 	m.v.Set("kube", m.config.Kube)
 	m.v.Set("build", m.config.Build)
+	if persistedDisc, hasDisc := m.persistedDiscoveryConfig(); hasDisc {
+		m.v.Set("discovery", persistedDisc)
+		defer m.restoreEffectiveDiscoveryToViper()
+	}
 	defer m.restoreEffectiveAuthToViper(hadCustomOAuth2)
 
 	return m.writeConfig(m.v, "")
@@ -701,6 +731,10 @@ func (m *Manager) SaveAs(path string) error {
 	m.v.Set("auth", m.persistedAuthConfig())
 	m.v.Set("kube", m.config.Kube)
 	m.v.Set("build", m.config.Build)
+	if persistedDisc, hasDisc := m.persistedDiscoveryConfig(); hasDisc {
+		m.v.Set("discovery", persistedDisc)
+		defer m.restoreEffectiveDiscoveryToViper()
+	}
 	defer m.restoreEffectiveAuthToViper(hadCustomOAuth2)
 
 	return m.writeConfig(m.v, path)
@@ -731,6 +765,7 @@ func (m *Manager) writeConfig(v *viper.Viper, path string) error {
 		if path == "" {
 			m.userSettings = readUserSettings(target)
 			m.userCustomOAuth2 = extractUserCustomOAuth2Names(m.userSettings)
+			m.setDiscoveryFields = nil
 		}
 		return nil
 	}
@@ -749,6 +784,7 @@ func (m *Manager) writeConfig(v *viper.Viper, path string) error {
 	}
 
 	userForPrune := userSettingsWithPersistedAuth(m.userSettings, effMap, len(cfgForSave.Auth.CustomOAuth2) > 0)
+	m.applyPersistedDiscovery(effMap, userForPrune)
 	pruned := pruneDropIn(effMap, m.dropIn, userForPrune)
 	outBytes, err := yaml.Marshal(pruned)
 	if err != nil {
@@ -761,6 +797,7 @@ func (m *Manager) writeConfig(v *viper.Viper, path string) error {
 	if path == "" {
 		m.userSettings = pruned
 		m.userCustomOAuth2 = extractUserCustomOAuth2Names(pruned)
+		m.setDiscoveryFields = nil
 	}
 	return nil
 }
@@ -812,6 +849,147 @@ func userSettingsWithPersistedAuth(userSettings, effMap map[string]any, hasPersi
 		out["auth"] = authCopy
 	}
 	return out
+}
+
+type persistedDiscoveryConfig struct {
+	ActionFiles         *[]string `yaml:"actionFiles,omitempty"`
+	AdditionalFileNames *[]string `yaml:"additionalFileNames,omitempty"`
+}
+
+func (m *Manager) markSetDiscoveryField(field string) {
+	if m.setDiscoveryFields == nil {
+		m.setDiscoveryFields = make(map[string]struct{}, 2)
+	}
+	m.setDiscoveryFields[field] = struct{}{}
+}
+
+func (m *Manager) isSetDiscoveryField(field string) bool {
+	if m.setDiscoveryFields == nil {
+		return false
+	}
+	_, ok := m.setDiscoveryFields[field]
+	return ok
+}
+
+func (m *Manager) isUserDiscoveryField(field string) bool {
+	return m.isSetDiscoveryField(field) || userHasDiscoveryField(m.userSettings, field)
+}
+
+func userHasDiscoveryField(userSettings map[string]any, field string) bool {
+	if len(userSettings) == 0 {
+		return false
+	}
+	for k, v := range userSettings {
+		if !strings.EqualFold(k, "discovery") {
+			continue
+		}
+		discMap, ok := v.(map[string]any)
+		if !ok {
+			return false
+		}
+		for fk := range discMap {
+			if strings.EqualFold(fk, field) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+func (m *Manager) persistedDiscoveryConfig() (persistedDiscoveryConfig, bool) {
+	var out persistedDiscoveryConfig
+	if len(m.config.Discovery.ActionFiles) > 0 {
+		entries := make([]string, len(m.config.Discovery.ActionFiles))
+		copy(entries, m.config.Discovery.ActionFiles)
+		out.ActionFiles = &entries
+	} else if m.config.Discovery.ActionFiles != nil || m.isUserDiscoveryField("actionFiles") {
+		empty := []string{}
+		out.ActionFiles = &empty
+	}
+
+	if len(m.config.Discovery.AdditionalFileNames) > 0 {
+		entries := make([]string, len(m.config.Discovery.AdditionalFileNames))
+		copy(entries, m.config.Discovery.AdditionalFileNames)
+		out.AdditionalFileNames = &entries
+	} else if m.config.Discovery.AdditionalFileNames != nil || m.isUserDiscoveryField("additionalFileNames") {
+		empty := []string{}
+		out.AdditionalFileNames = &empty
+	}
+
+	return out, out.ActionFiles != nil || out.AdditionalFileNames != nil
+}
+
+func (m *Manager) restoreEffectiveDiscoveryToViper() {
+	if m == nil || m.v == nil || m.config == nil {
+		return
+	}
+	discMap := make(map[string]any, 2)
+	if len(m.config.Discovery.ActionFiles) > 0 {
+		discMap["actionfiles"] = m.config.Discovery.ActionFiles
+	} else if m.config.Discovery.ActionFiles != nil || m.isUserDiscoveryField("actionFiles") {
+		discMap["actionfiles"] = []string{}
+	}
+	if len(m.config.Discovery.AdditionalFileNames) > 0 {
+		discMap["additionalfilenames"] = m.config.Discovery.AdditionalFileNames
+	} else if m.config.Discovery.AdditionalFileNames != nil || m.isUserDiscoveryField("additionalFileNames") {
+		discMap["additionalfilenames"] = []string{}
+	}
+	if len(discMap) > 0 {
+		m.v.Set("discovery", discMap)
+	}
+}
+
+func (m *Manager) applyPersistedDiscovery(effMap, userForPrune map[string]any) {
+	ensureSubMap := func(root map[string]any, key string) map[string]any {
+		if existing, ok := root[key].(map[string]any); ok {
+			return existing
+		}
+		sub := make(map[string]any, 2)
+		root[key] = sub
+		return sub
+	}
+
+	var origUserDisc map[string]any
+	for k, v := range userForPrune {
+		if strings.EqualFold(k, "discovery") {
+			origUserDisc, _ = v.(map[string]any)
+			delete(userForPrune, k)
+		}
+	}
+	if len(origUserDisc) > 0 {
+		normDisc := make(map[string]any, len(origUserDisc))
+		for k, v := range origUserDisc {
+			switch {
+			case strings.EqualFold(k, "actionFiles"):
+				normDisc["actionFiles"] = v
+			case strings.EqualFold(k, "additionalFileNames"):
+				normDisc["additionalFileNames"] = v
+			default:
+				normDisc[k] = v
+			}
+		}
+		userForPrune["discovery"] = normDisc
+	}
+
+	applyField := func(field string, current []string) {
+		if len(current) == 0 && (current != nil || m.isUserDiscoveryField(field)) {
+			effDisc := ensureSubMap(effMap, "discovery")
+			effDisc[field] = []any{}
+		}
+		if m.isSetDiscoveryField(field) {
+			effDisc, _ := effMap["discovery"].(map[string]any)
+			userDisc := ensureSubMap(userForPrune, "discovery")
+			if val, exists := effDisc[field]; exists {
+				userDisc[field] = val
+			} else {
+				userDisc[field] = []any{}
+			}
+		}
+	}
+
+	applyField("actionFiles", m.config.Discovery.ActionFiles)
+	applyField("additionalFileNames", m.config.Discovery.AdditionalFileNames)
 }
 
 func extractViperCustomOAuth2(v *viper.Viper) []CustomOAuth2Config {
@@ -1162,7 +1340,80 @@ func (m *Manager) Set(key string, value any) {
 			}
 			b := boolPtrFromValue(value)
 			m.config.Auth.Git.AllowInsecureHTTP = b != nil && *b
+		case "discovery.actionFiles", "discovery.actionfiles":
+			entries := discoverySliceFromValue(value)
+			m.config.Discovery.ActionFiles = entries
+			m.markSetDiscoveryField("actionFiles")
+			m.v.Set("discovery.actionFiles", entries)
+		case "discovery.additionalFileNames", "discovery.additionalfilenames":
+			entries := discoverySliceFromValue(value)
+			m.config.Discovery.AdditionalFileNames = entries
+			m.markSetDiscoveryField("additionalFileNames")
+			m.v.Set("discovery.additionalFileNames", entries)
 		}
+	}
+}
+
+// discoverySliceFromValue coerces a value passed to Manager.Set into the
+// []string slice stored on DiscoveryConfig. Comma-separated strings have
+// incidental whitespace trimmed around non-empty elements while preserving
+// empty or whitespace-only segments so Config.Validate rejects malformed input.
+// Explicit empty inputs ("", nil, []string{}) yield a non-nil empty slice so
+// Save and SaveAs preserve cleared overrides over lower configuration layers.
+func discoverySliceFromValue(value any) []string {
+	switch v := value.(type) {
+	case nil:
+		return []string{}
+	case []string:
+		if len(v) == 0 {
+			return []string{}
+		}
+		entries := make([]string, len(v))
+		for i, item := range v {
+			if trimmed := strings.TrimSpace(item); trimmed != "" {
+				entries[i] = trimmed
+			} else {
+				entries[i] = item
+			}
+		}
+		return entries
+	case []any:
+		if len(v) == 0 {
+			return []string{}
+		}
+		entries := make([]string, len(v))
+		for i, item := range v {
+			s, ok := item.(string)
+			if !ok {
+				return []string{""}
+			}
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				entries[i] = trimmed
+			} else {
+				entries[i] = s
+			}
+		}
+		return entries
+	case string:
+		if v == "" {
+			return []string{}
+		}
+		parts := strings.Split(v, ",")
+		entries := make([]string, len(parts))
+		for i, part := range parts {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				entries[i] = trimmed
+			} else {
+				entries[i] = part
+			}
+		}
+		return entries
+	case bool:
+		return []string{strconv.FormatBool(v)}
+	case int:
+		return []string{strconv.Itoa(v)}
+	default:
+		return []string{""}
 	}
 }
 
@@ -1278,6 +1529,15 @@ func (m *Manager) Delete(key string) (bool, error) {
 	}
 	if err := writePrivateConfigFileAtomic(configPath, out); err != nil {
 		return false, fmt.Errorf("writing config file: %w", err)
+	}
+	m.userSettings = rawCfg
+	switch strings.ToLower(key) {
+	case "discovery":
+		m.setDiscoveryFields = nil
+	case "discovery.actionfiles":
+		delete(m.setDiscoveryFields, "actionFiles")
+	case "discovery.additionalfilenames":
+		delete(m.setDiscoveryFields, "additionalFileNames")
 	}
 	return true, nil
 }

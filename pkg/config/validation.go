@@ -135,6 +135,37 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("plugins: %w", err)
 	}
 
+	// Validate auto-discovery config
+	if err := c.Discovery.Validate(); err != nil {
+		return fmt.Errorf("discovery: %w", err)
+	}
+
+	return nil
+}
+
+// Validate validates auto-discovery configuration.
+func (d *DiscoveryConfig) Validate() error {
+	if d == nil {
+		return nil
+	}
+	if err := validateDiscoveryFileNameList("actionFiles", d.ActionFiles); err != nil {
+		return err
+	}
+	if err := validateDiscoveryFileNameList("additionalFileNames", d.AdditionalFileNames); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateDiscoveryFileNameList(field string, names []string) error {
+	if len(names) > settings.MaxDiscoveryFileNames {
+		return fmt.Errorf("%s: %d entries exceed the maximum of %d", field, len(names), settings.MaxDiscoveryFileNames)
+	}
+	for i, name := range names {
+		if err := settings.ValidateDiscoveryFileName(name); err != nil {
+			return fmt.Errorf("%s[%d]: %w", field, i, err)
+		}
+	}
 	return nil
 }
 

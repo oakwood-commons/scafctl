@@ -4,6 +4,7 @@
 package settings
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/oakwood-commons/scafctl/pkg/paths"
 )
@@ -476,6 +479,18 @@ func DefaultPluginCacheDir() string {
 	return PluginCacheDirFor(CliBinaryName)
 }
 
+// Discovery configuration limits. Kept in sync with the maxItems struct tags
+// on config.DiscoveryConfig.
+const (
+	// MaxDiscoveryFileNames is the maximum number of file name entries allowed
+	// in each discovery configuration list (actionFiles and additionalFileNames).
+	MaxDiscoveryFileNames = 20
+
+	// MaxDiscoveryFileNameLength is the maximum length in bytes of a single
+	// configured discovery file name.
+	MaxDiscoveryFileNameLength = 255
+)
+
 // DiscoveryMode controls which file names auto-discovery searches for.
 type DiscoveryMode int
 
@@ -532,12 +547,96 @@ func SolutionFileNamesFor(binaryName string) []string {
 	}
 }
 
-// ActionOnlyFileNames returns customActionFiles when non-empty (cloned so
-// callers cannot mutate the input slice), otherwise the default action file
-// names (actions.yaml, actions.yml) without solution file fallbacks.
+// ValidateDiscoveryFileName checks that name is a safe bare file name suitable
+// for auto-discovery: non-empty, no leading or trailing whitespace, valid UTF-8
+// without control characters, within MaxDiscoveryFileNameLength bytes, not "."
+// or "..", and free of path or volume separators ('/', '\\', ':').
+func ValidateDiscoveryFileName(name string) error {
+	if name == "" || strings.TrimSpace(name) == "" {
+		return errors.New("must not be empty")
+	}
+	if len(name) > MaxDiscoveryFileNameLength {
+		return fmt.Errorf("exceeds maximum length of %d characters", MaxDiscoveryFileNameLength)
+	}
+	if !utf8.ValidString(name) {
+		return errors.New("contains invalid UTF-8")
+	}
+	if name != strings.TrimSpace(name) {
+		return errors.New("must not have leading or trailing whitespace")
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) {
+			return errors.New("must not contain control characters")
+		}
+	}
+	if name == "." || name == ".." {
+		return fmt.Errorf("must be a bare file name, not %q", name)
+	}
+	if strings.ContainsAny(name, `/\:`) || filepath.Base(name) != name {
+		return fmt.Errorf("must be a bare file name without path separators (got %q)", name)
+	}
+	return nil
+}
+
+// AppendAdditionalFileNames returns base followed by any valid bare file names
+// from additional that do not already appear in base or earlier in additional.
+// Invalid entries (empty, whitespace-padded, ".", "..", or containing path
+// separators) are skipped so programmatic callers cannot escape the discovery
+// root. Neither input slice is mutated.
+func AppendAdditionalFileNames(base, additional []string) []string {
+	if len(additional) == 0 {
+		return slices.Clone(base)
+	}
+	seen := make(map[string]struct{}, len(base)+len(additional))
+	out := make([]string, 0, len(base)+len(additional))
+	for _, name := range base {
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	for _, name := range additional {
+		if ValidateDiscoveryFileName(name) != nil {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	return out
+}
+
+// sanitizeDiscoveryFileNames filters names down to valid, deduplicated bare
+// file names while preserving order.
+func sanitizeDiscoveryFileNames(names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(names))
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		if ValidateDiscoveryFileName(name) != nil {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	return out
+}
+
+// ActionOnlyFileNames returns valid entries from customActionFiles when
+// non-empty (cloned so callers cannot mutate the input slice), otherwise the
+// default action file names (actions.yaml, actions.yml) without solution file
+// fallbacks.
 func ActionOnlyFileNames(customActionFiles []string) []string {
-	if len(customActionFiles) > 0 {
-		return slices.Clone(customActionFiles)
+	if valid := sanitizeDiscoveryFileNames(customActionFiles); len(valid) > 0 {
+		return valid
 	}
 	return []string{
 		"actions.yaml",
@@ -561,16 +660,17 @@ func ActionFileNamesFor(binaryName string) []string {
 }
 
 // FileNamesForMode returns the appropriate file name list based on mode and binary name.
-// When customActionFiles is non-empty and mode is DiscoveryModeAction or
-// DiscoveryModeResolver, those file names replace the default action file names.
+// When customActionFiles contains valid bare file names and mode is
+// DiscoveryModeAction or DiscoveryModeResolver, those file names replace the
+// default action file names.
 func FileNamesForMode(mode DiscoveryMode, binaryName string, customActionFiles []string) []string {
 	switch mode {
 	case DiscoveryModeDefault, DiscoveryModeSolution:
 		return SolutionFileNamesFor(binaryName)
 	case DiscoveryModeAction:
-		if len(customActionFiles) > 0 {
+		if valid := sanitizeDiscoveryFileNames(customActionFiles); len(valid) > 0 {
 			// Concat avoids mutating the caller's backing array.
-			return slices.Concat(customActionFiles, SolutionFileNamesFor(binaryName))
+			return slices.Concat(valid, SolutionFileNamesFor(binaryName))
 		}
 		return ActionFileNamesFor(binaryName)
 	case DiscoveryModeResolver:
@@ -652,6 +752,23 @@ type Run struct {
 	// ("run resolver", "validate resolver"). When empty, defaults ("actions.yaml",
 	// "actions.yml") are used.
 	ActionDiscoveryFileNames []string `json:"-" yaml:"-"`
+
+	// ActionDiscoveryFromConfig indicates that ActionDiscoveryFileNames was
+	// populated from configuration rather than an embedder RootOptions override,
+	// allowing long-lived servers to refresh from reloaded config in context.
+	ActionDiscoveryFromConfig bool `json:"-" yaml:"-"`
+
+	// SolutionDiscoveryFileNames specifies additional solution file names
+	// appended (without duplicates) after the built-in solution file names
+	// during auto-discovery. Unlike ActionDiscoveryFileNames, which replaces
+	// default action file names, SolutionDiscoveryFileNames extends the
+	// built-in list so standard names such as "solution.yaml" continue to work.
+	SolutionDiscoveryFileNames []string `json:"-" yaml:"-"`
+
+	// SolutionDiscoveryFromConfig indicates that SolutionDiscoveryFileNames was
+	// populated from configuration rather than an embedder RootOptions override,
+	// allowing long-lived servers to refresh from reloaded config in context.
+	SolutionDiscoveryFromConfig bool `json:"-" yaml:"-"`
 }
 
 // NewCliParams initializes and returns a pointer to a Run struct with default CLI parameters.
