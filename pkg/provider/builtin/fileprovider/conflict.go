@@ -65,6 +65,9 @@ const (
 	// StatusOverwritten means an existing file was replaced.
 	StatusOverwritten FileWriteStatus = "overwritten"
 
+	// StatusUpdated means an existing file was updated via format-aware merge.
+	StatusUpdated FileWriteStatus = "updated"
+
 	// StatusSkipped means the existing file was left untouched.
 	StatusSkipped FileWriteStatus = "skipped"
 
