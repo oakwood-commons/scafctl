@@ -739,9 +739,9 @@ scafctl state fingerprints -f state.yaml
 scafctl state delete --key region -f state.yaml
 scafctl state clear -f state.yaml
 
-# View or clear HTTP, build, and artifact caches
+# View or clear HTTP, build, and plugin caches
 scafctl cache info
-scafctl cache clear --kind artifact --force
+scafctl cache clear --kind plugins --force
 
 # Pre-fetch, list, update, or prune cached plugin binaries
 scafctl plugins install -f ./solution.yaml
