@@ -690,3 +690,28 @@ func BenchmarkListDetails(b *testing.B) {
 		_ = ListDetails(ctx, Options{BinaryName: "scafctl"})
 	}
 }
+
+func TestAuthHandlerRemoteCatalogs_IncludesNonDefaultConfiguredCatalogsInResolutionOrder(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{
+		Catalogs: []config.CatalogConfig{
+			{Name: "primary", Type: config.CatalogTypeOCI, URL: "oci://reg.example.com/primary"},
+			{Name: "solutions-only", Type: config.CatalogTypeOCI, URL: "oci://reg.example.com/slns", ArtifactKinds: []string{"solution"}},
+			{Name: "secondary-auth", Type: config.CatalogTypeOCI, URL: "oci://reg.example.com/auth", ArtifactKinds: []string{"auth-handler"}},
+			{Name: config.CatalogNameOfficial, Type: config.CatalogTypeOCI, URL: "oci://ghcr.io/oakwood-commons"},
+		},
+	}
+	cfg.Settings.DefaultCatalog = "primary"
+
+	got := authHandlerRemoteCatalogs(cfg)
+	require.Len(t, got, 3)
+	assert.Equal(t, "primary", got[0].Name)
+	assert.Equal(t, "secondary-auth", got[1].Name)
+	assert.Equal(t, config.CatalogNameOfficial, got[2].Name)
+
+	cfg.Settings.DisableOfficialCatalog = true
+	gotNoOfficial := authHandlerRemoteCatalogs(cfg)
+	require.Len(t, gotNoOfficial, 2)
+	assert.Equal(t, "primary", gotNoOfficial[0].Name)
+	assert.Equal(t, "secondary-auth", gotNoOfficial[1].Name)
+}

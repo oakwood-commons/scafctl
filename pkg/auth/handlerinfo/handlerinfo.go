@@ -717,7 +717,7 @@ func listCatalogAuthHandlers(
 		return out
 	}
 
-	remoteCatalogs := catalog.DefaultListCatalogs(cfg)
+	remoteCatalogs := authHandlerRemoteCatalogs(cfg)
 	if len(remoteCatalogs) == 0 {
 		return out
 	}
@@ -745,5 +745,34 @@ func listCatalogAuthHandlers(
 		mergeCatalogArtifacts(ctx, out, items)
 	}
 
+	return out
+}
+
+// authHandlerRemoteCatalogs returns configured OCI catalogs that can serve auth
+// handlers in plugin-resolution priority order: user/embedder OCI catalogs in
+// configuration order (excluding reserved local/official names), followed by
+// the official catalog unless disabled.
+func authHandlerRemoteCatalogs(cfg *config.Config) []config.CatalogConfig {
+	if cfg == nil {
+		return nil
+	}
+	var out []config.CatalogConfig
+	for _, catCfg := range cfg.Catalogs {
+		if catCfg.Name == config.CatalogNameLocal || catCfg.Name == config.CatalogNameOfficial {
+			continue
+		}
+		if catCfg.Type != config.CatalogTypeOCI || catCfg.URL == "" || !catCfg.ServesArtifactKind(config.CatalogArtifactKindAuthHandler) {
+			continue
+		}
+		out = append(out, catCfg)
+	}
+	if !cfg.Settings.DisableOfficialCatalog {
+		if officialCfg, ok := cfg.GetCatalog(config.CatalogNameOfficial); ok &&
+			officialCfg.Type == config.CatalogTypeOCI &&
+			officialCfg.URL != "" &&
+			officialCfg.ServesArtifactKind(config.CatalogArtifactKindAuthHandler) {
+			out = append(out, *officialCfg)
+		}
+	}
 	return out
 }
