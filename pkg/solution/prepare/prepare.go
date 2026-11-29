@@ -547,6 +547,7 @@ func SolutionFromLoader(ctx context.Context, loader load.Loader, c source.Classi
 		return nil, err
 	}
 	load.ReportDiscovery(ctx, ms)
+	load.ReportCatalogStatus(ctx, ms)
 	sol := ms.Solution
 
 	// Parse the lock before extracting the bundle so an invalid lock layer

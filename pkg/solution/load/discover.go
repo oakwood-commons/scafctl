@@ -299,6 +299,34 @@ func ReportDiscovery(ctx context.Context, ms *MaterializedSolution) {
 	reportDiscovery(ctx, ms.Discovery.Path, ms.OtherMatches)
 }
 
+// ReportCatalogStatus writes catalog pull or local-catalog status for ms to
+// stderr via the writer in ctx. Fresh remote pulls emit a status line on stderr
+// unless quiet mode is active; local-catalog hits distinguish locally built
+// artifacts from cached remote artifacts and emit only under verbose mode.
+// No-op when ms was not served from a catalog or ctx has no writer.
+func ReportCatalogStatus(ctx context.Context, ms *MaterializedSolution) {
+	if ms == nil || ms.Served == nil {
+		return
+	}
+	w := writer.FromContext(ctx)
+	if w == nil || w.IsQuiet() {
+		return
+	}
+	if ms.Pulled {
+		if ms.Served.Remote != "" {
+			w.PlainStderrf("Pulled %s@%s from %s", ms.Served.Name, ms.Served.VersionOrDigest(), ms.Served.Remote)
+		} else {
+			w.PlainStderrf("Pulled %s@%s", ms.Served.Name, ms.Served.VersionOrDigest())
+		}
+		return
+	}
+	if ms.Served.Built {
+		w.Verbosef("Using built solution %s@%s from local catalog", ms.Served.Name, ms.Served.VersionOrDigest())
+		return
+	}
+	w.Verbosef("Using cached solution %s@%s from local catalog", ms.Served.Name, ms.Served.VersionOrDigest())
+}
+
 // reportDiscovery writes the verbose lines for the chosen path and the other
 // matches. No-op when ctx has no writer.
 func reportDiscovery(ctx context.Context, path string, others []string) {

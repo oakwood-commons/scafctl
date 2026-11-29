@@ -12,11 +12,8 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras-go/v2/content/memory"
 
-	"github.com/oakwood-commons/scafctl/pkg/cache"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
-	"github.com/oakwood-commons/scafctl/pkg/paths"
-	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 )
@@ -170,19 +167,6 @@ func publishArtifact(ctx context.Context, store builtStore, staged *stagedArtifa
 	}
 	info.Size = int64(contentSize)
 	return info, nil
-}
-
-// invalidateArtifactCache drops the artifact cache entry for ref, so later
-// runs read the freshly built artifact. Failures are logged, not returned.
-func invalidateArtifactCache(ctx context.Context, ref catalog.Reference) {
-	lgr := logger.FromContext(ctx)
-	version := ref.Version.String()
-	err := cache.InvalidateArtifact(paths.ArtifactCacheDir(), settings.DefaultArtifactCacheTTL, string(ref.Kind), ref.Name, version)
-	if err != nil {
-		lgr.V(1).Info("failed to invalidate artifact cache (non-fatal)", "error", err)
-		return
-	}
-	lgr.V(1).Info("invalidated artifact cache entry", "name", ref.Name, "version", version)
 }
 
 // writeBuildCacheEntry records info in the build cache in dir under the

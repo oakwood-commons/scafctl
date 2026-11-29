@@ -13,7 +13,6 @@ import (
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	cachelib "github.com/oakwood-commons/scafctl/pkg/cache"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
-	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/format"
@@ -34,10 +33,11 @@ type InfoOptions struct {
 
 // CommandInfo creates the info command.
 func CommandInfo(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	bin := cliBinaryName(cliParams)
 	options := &InfoOptions{
 		CliParams:      cliParams,
 		IOStreams:      ioStreams,
-		KvxOutputFlags: flags.KvxOutputFlags{AppName: cliParams.BinaryName},
+		KvxOutputFlags: flags.KvxOutputFlags{AppName: bin},
 	}
 
 	cmd := &cobra.Command{
@@ -62,7 +62,7 @@ func CommandInfo(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 
 			  # Browse caches interactively
 			  scafctl cache info -i
-		`), settings.CliBinaryName, cliParams.BinaryName),
+		`), settings.CliBinaryName, bin),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runInfo(cmd.Context(), options)
@@ -75,14 +75,11 @@ func CommandInfo(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 }
 
 func runInfo(ctx context.Context, opts *InfoOptions) error {
-	// Collect cache info
-	caches := []cachelib.Info{
-		cachelib.GetCacheInfo("HTTP Cache", paths.HTTPCacheDir(), "HTTP response cache"),
-		cachelib.GetCacheInfo("Build Cache", paths.BuildCacheDir(), "Incremental build fingerprints"),
-		cachelib.GetCacheInfo("Artifact Cache", paths.ArtifactCacheDir(), "Downloaded catalog artifacts (TTL-based)"),
-	}
+	bin := cliBinaryName(opts.CliParams)
+	noColor := opts.CliParams != nil && opts.CliParams.NoColor
 
-	// Calculate totals
+	caches := cachelib.CollectInfoFor(bin)
+
 	var totalSize int64
 	var totalFiles int64
 	for _, c := range caches {
@@ -92,8 +89,8 @@ func runInfo(ctx context.Context, opts *InfoOptions) error {
 
 	kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
 		kvx.WithOutputContext(ctx),
-		kvx.WithOutputNoColor(opts.CliParams.NoColor),
-		kvx.WithOutputAppName(opts.CliParams.BinaryName+" cache info"),
+		kvx.WithOutputNoColor(noColor),
+		kvx.WithOutputAppName(bin+" cache info"),
 		kvx.WithOutputDisplaySchemaJSON(cacheInfoSchemaJSON),
 		kvx.WithIOStreams(opts.IOStreams),
 		kvx.WithOutputColumnOrder([]string{"name", "sizeHuman", "fileCount", "description"}),
@@ -101,7 +98,7 @@ func runInfo(ctx context.Context, opts *InfoOptions) error {
 			"name":        {MaxWidth: 20, Priority: 10, DisplayName: "Name"},
 			"sizeHuman":   {MaxWidth: 12, Priority: 9, DisplayName: "Size"},
 			"fileCount":   {MaxWidth: 10, Priority: 8, DisplayName: "Files", Align: "right"},
-			"description": {MaxWidth: 40, Priority: 5, Flex: true, DisplayName: "Description"},
+			"description": {MaxWidth: 45, Priority: 5, Flex: true, DisplayName: "Description"},
 			"path":        {Hidden: true},
 			"size":        {Hidden: true},
 		}),
@@ -136,4 +133,11 @@ func runInfo(ctx context.Context, opts *InfoOptions) error {
 	}
 
 	return nil
+}
+
+func cliBinaryName(cliParams *settings.Run) string {
+	if cliParams != nil && cliParams.BinaryName != "" {
+		return cliParams.BinaryName
+	}
+	return settings.CliBinaryName
 }
