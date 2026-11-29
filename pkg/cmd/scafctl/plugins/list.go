@@ -127,6 +127,7 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, path st
 				kvx.WithOutputNoColor(cliParams != nil && cliParams.NoColor),
 				kvx.WithOutputAppName(binName+" plugins list"),
 				kvx.WithOutputDisplaySchemaJSON(pluginsListSchemaJSON),
+				kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
 				kvx.WithOutputColumnHints(pluginListColumnHints),
 				kvx.WithOutputColumnOrder([]string{"name", "kind", "version", "platform", "sizeHuman"}),
 			)

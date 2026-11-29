@@ -567,9 +567,17 @@ func TestRunList_RegistryHash_JSONTableAndAllVersions(t *testing.T) {
 	assert.Equal(t, "fedcba9876543210", filtered[0].RegistryHash)
 
 	tableOut := execCmd("--cache-dir", cacheDir, "--all-versions", "-o", "table")
+	headerLine := strings.SplitN(tableOut, "\n", 2)[0]
+	assert.Contains(t, strings.ToUpper(headerLine), "NAME")
+	assert.Contains(t, strings.ToUpper(headerLine), "KIND")
+	assert.Contains(t, strings.ToUpper(headerLine), "VERSION")
+	assert.Contains(t, strings.ToUpper(headerLine), "PLATFORM")
+	assert.Contains(t, strings.ToUpper(headerLine), "SIZE")
+	assert.NotContains(t, strings.ToLower(headerLine), "registryhash")
 	assert.Contains(t, tableOut, "flat-prov")
 	assert.Contains(t, tableOut, "shared-prov")
+	assert.NotContains(t, tableOut, cacheDir)
 	assert.NotContains(t, tableOut, "0123456789abcdef")
 	assert.NotContains(t, tableOut, "fedcba9876543210")
-	assert.NotContains(t, strings.ToLower(tableOut), "registryhash")
+	assert.NotContains(t, strings.ToLower(strings.ReplaceAll(tableOut, cacheDir, "")), "registryhash")
 }
