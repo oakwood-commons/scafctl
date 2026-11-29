@@ -28,7 +28,7 @@ spec:
   workflow:
     actions:
       # Retry only on specific exit codes (e.g., temporary failures)
-      retry-on-exit-code:
+      retryOnExitCode:
         description: Retry only when exit code indicates a temporary failure
         displayName: Exit Code Retry
         provider: exec
@@ -43,12 +43,12 @@ spec:
           command: "echo 'Conditional retry test passed'"
 
       # Retry based on attempt number (fail fast after 2 attempts)
-      limited-retries:
+      limitedRetries:
         description: Stop retrying after a certain number of attempts
         displayName: Limited Retries
         provider: exec
         dependsOn:
-          - retry-on-exit-code
+          - retryOnExitCode
         retry:
           maxAttempts: 5
           backoff: fixed
@@ -59,12 +59,12 @@ spec:
           command: "echo 'Limited retry test passed'"
 
       # Combine multiple conditions
-      complex-retry-condition:
+      complexRetryCondition:
         description: Retry with complex conditions
         displayName: Complex Conditions
         provider: exec
         dependsOn:
-          - limited-retries
+          - limitedRetries
         retry:
           maxAttempts: 3
           backoff: exponential
@@ -76,12 +76,12 @@ spec:
           command: "echo 'Complex retry condition test passed'"
 
       # Always retry (equivalent to no retryIf)
-      always-retry:
+      alwaysRetry:
         description: Always retry on any failure
         displayName: Always Retry
         provider: exec
         dependsOn:
-          - complex-retry-condition
+          - complexRetryCondition
         retry:
           maxAttempts: 3
           backoff: fixed
@@ -92,12 +92,12 @@ spec:
           command: "echo 'Always retry test passed'"
 
       # Never retry (disable retry with condition)
-      never-retry:
+      neverRetry:
         description: Never retry, even with retry config
         displayName: Never Retry
         provider: exec
         dependsOn:
-          - always-retry
+          - alwaysRetry
         retry:
           maxAttempts: 3
           backoff: fixed

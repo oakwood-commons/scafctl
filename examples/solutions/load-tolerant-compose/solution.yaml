@@ -4,8 +4,8 @@
 # with the solution provider so that a missing or broken child solution degrades
 # gracefully instead of aborting the parent.
 #
-# The child-data resolver references a non-existent file. Because
-# propagateErrors is false, the parent continues and child-data resolves to an
+# The childData resolver references a non-existent file. Because
+# propagateErrors is false, the parent continues and childData resolves to an
 # envelope with status "failed" and the error detail in errors[].
 
 apiVersion: scafctl.io/v1
@@ -24,7 +24,7 @@ metadata:
 
 spec:
   resolvers:
-    child-data:
+    childData:
       description: >-
         Attempts to load an optional child solution. If the child is missing
         or malformed, the envelope reports status "failed" with error details
@@ -38,7 +38,7 @@ spec:
 
     fallback:
       description: >-
-        Provides a fallback value when child-data fails to load.
+        Provides a fallback value when childData fails to load.
       resolve:
         with:
           - provider: static

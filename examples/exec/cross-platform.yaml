@@ -15,7 +15,7 @@ metadata:
 
 spec:
   resolvers:
-    project-name:
+    projectName:
       type: string
       resolve:
         with:
@@ -27,7 +27,7 @@ spec:
     actions:
       # The embedded shell provides coreutils on Windows via Go-native implementations.
       # These commands work identically on all platforms:
-      create-structure:
+      createStructure:
         description: Create a directory structure (mkdir works on all platforms)
         provider: exec
         inputs:
@@ -37,10 +37,10 @@ spec:
             echo "Created project structure"
 
       # Write files using echo/cat — works on all platforms
-      write-files:
+      writeFiles:
         description: Create files with content
         provider: exec
-        dependsOn: [create-structure]
+        dependsOn: [createStructure]
         inputs:
           command: |
             echo '{"name": "demo", "version": "1.0.0"}' > /tmp/scafctl-demo/package.json
@@ -48,10 +48,10 @@ spec:
             echo "Files created"
 
       # Read and process files
-      read-files:
+      readFiles:
         description: Read and display file contents
         provider: exec
-        dependsOn: [write-files]
+        dependsOn: [writeFiles]
         inputs:
           command: |
             echo "=== package.json ==="
@@ -61,10 +61,10 @@ spec:
             cat /tmp/scafctl-demo/docs/README.md
 
       # List files — ls and find work on all platforms
-      list-files:
+      listFiles:
         description: List directory contents
         provider: exec
-        dependsOn: [read-files]
+        dependsOn: [readFiles]
         inputs:
           command: "ls -la /tmp/scafctl-demo/"
 
@@ -72,6 +72,6 @@ spec:
       cleanup:
         description: Remove temporary files
         provider: exec
-        dependsOn: [list-files]
+        dependsOn: [listFiles]
         inputs:
           command: "rm -rf /tmp/scafctl-demo && echo 'Cleaned up'"

@@ -33,7 +33,7 @@ spec:
 
   workflow:
     actions:
-      fetch-data:
+      fetchData:
         description: Simulate fetching data
         provider: exec
         inputs:
@@ -47,15 +47,15 @@ spec:
           command: "echo 'deployed to staging'"
           raw: true
 
-      format-summary:
+      formatSummary:
         description: Format action results using tmpl with __actions
         provider: message
-        dependsOn: [fetch-data, deploy]
+        dependsOn: [fetchData, deploy]
         inputs:
           message:
             tmpl: |
               Summary:
-              - Fetch: {{ index .__actions "fetch-data" "status" }} -> {{ index .__actions "fetch-data" "results" "stdout" | trim }}
+              - Fetch: {{ index .__actions "fetchData" "status" }} -> {{ index .__actions "fetchData" "results" "stdout" | trim }}
               - Deploy: {{ index .__actions "deploy" "status" }} -> {{ index .__actions "deploy" "results" "stdout" | trim }}
               - Action count: {{ len .__actions }}
           type: info

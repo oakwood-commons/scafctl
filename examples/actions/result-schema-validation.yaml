@@ -17,7 +17,7 @@ metadata:
 
 spec:
   resolvers:
-    user-id:
+    userId:
       description: The user ID to look up
       type: int
       resolve:
@@ -30,7 +30,7 @@ spec:
     actions:
       # Example 1: Basic result schema with required properties
       # Uses the CEL provider to return structured data that gets validated.
-      fetch-user:
+      fetchUser:
         description: Fetch user details with validated result schema
         displayName: Fetch User
         provider: cel
@@ -61,7 +61,7 @@ spec:
               description: Whether the user is active
 
       # Example 2: Array result with item validation
-      list-tags:
+      listTags:
         description: List tags with array schema validation
         provider: cel
         inputs:
@@ -77,7 +77,7 @@ spec:
             description: Tag name
 
       # Example 3: Nested object validation
-      get-deployment-info:
+      getDeploymentInfo:
         description: Get deployment status with nested schema
         provider: cel
         inputs:
@@ -116,7 +116,7 @@ spec:
                     - production
 
       # Example 4: additionalProperties: false rejects unexpected properties
-      strict-config:
+      strictConfig:
         description: Configuration with strict schema (no extra properties)
         provider: cel
         inputs:
@@ -143,6 +143,6 @@ spec:
         inputs:
           command:
             expr: |
-              'echo "User: ' + __actions['fetch-user'].results.name + '"' +
-              ' && echo "Tags: ' + string(size(__actions['list-tags'].results)) + ' items"' +
-              ' && echo "Deployment: ' + __actions['get-deployment-info'].results.status + '"'
+              'echo "User: ' + __actions.fetchUser.results.name + '"' +
+              ' && echo "Tags: ' + string(size(__actions.listTags.results)) + ' items"' +
+              ' && echo "Deployment: ' + __actions.getDeploymentInfo.results.status + '"'

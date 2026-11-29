@@ -111,7 +111,7 @@ Actions can be conditional:
 ```yaml
 workflow:
   actions:
-    prod-deploy:
+    prodDeploy:
       provider: exec
       when:
         expr: "_.environment == 'prod'"
@@ -126,7 +126,7 @@ Actions can continue on failure:
 ```yaml
 workflow:
   actions:
-    optional-step:
+    optionalStep:
       provider: exec
       continueOnError: true
       inputs:
@@ -140,7 +140,7 @@ Actions can retry on failure:
 ```yaml
 workflow:
   actions:
-    flaky-api-call:
+    flakyApiCall:
       provider: http
       retry:
         maxAttempts: 3
@@ -158,7 +158,7 @@ Actions can have timeouts:
 ```yaml
 workflow:
   actions:
-    slow-operation:
+    slowOperation:
       provider: exec
       timeout: 5m
       inputs:
@@ -172,7 +172,7 @@ Cleanup actions that always run:
 ```yaml
 workflow:
   actions:
-    main-work:
+    mainWork:
       provider: exec
       inputs:
         command: "work.sh"

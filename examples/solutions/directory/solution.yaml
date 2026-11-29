@@ -25,7 +25,7 @@ spec:
     # -------------------------------------------------------------------------
     # Example 1: Simple flat directory listing
     # -------------------------------------------------------------------------
-    project-files:
+    projectFiles:
       description: List files in the current directory
       type: any
       resolve:
@@ -38,7 +38,7 @@ spec:
     # -------------------------------------------------------------------------
     # Example 2: Recursive listing with glob filter
     # -------------------------------------------------------------------------
-    go-source-files:
+    goSourceFiles:
       description: Find all Go source files recursively
       type: any
       resolve:
@@ -54,7 +54,7 @@ spec:
     # -------------------------------------------------------------------------
     # Example 3: Find config files with content and checksums
     # -------------------------------------------------------------------------
-    config-files:
+    configFiles:
       description: Read all YAML config files with integrity checksums
       type: any
       resolve:
@@ -72,7 +72,7 @@ spec:
     # -------------------------------------------------------------------------
     # Example 4: Filter with regex
     # -------------------------------------------------------------------------
-    test-files:
+    testFiles:
       description: Find all test files using regex
       type: any
       resolve:
@@ -88,20 +88,20 @@ spec:
     # -------------------------------------------------------------------------
     # Example 5: Count files using CEL transform
     # -------------------------------------------------------------------------
-    file-summary:
+    fileSummary:
       description: Summarize directory contents
       type: any
       dependsOn:
-        - go-source-files
+        - goSourceFiles
       resolve:
         with:
           - provider: cel
             inputs:
               expression: |
                 {
-                  "totalFiles": _["go-source-files"].fileCount,
-                  "totalSize": _["go-source-files"].totalSize,
-                  "files": _["go-source-files"].entries.map(e, e.name)
+                  "totalFiles": _.goSourceFiles.fileCount,
+                  "totalSize": _.goSourceFiles.totalSize,
+                  "files": _.goSourceFiles.entries.map(e, e.name)
                 }
 
   # ============================================================================
@@ -112,7 +112,7 @@ spec:
       # -----------------------------------------------------------------------
       # Create output directory structure
       # -----------------------------------------------------------------------
-      create-output-dirs:
+      createOutputDirs:
         provider: directory
         inputs:
           operation: mkdir
@@ -122,9 +122,9 @@ spec:
       # -----------------------------------------------------------------------
       # Copy config to backup location
       # -----------------------------------------------------------------------
-      backup-configs:
+      backupConfigs:
         provider: directory
-        dependsOn: [create-output-dirs]
+        dependsOn: [createOutputDirs]
         inputs:
           operation: copy
           path: ./config
@@ -133,9 +133,9 @@ spec:
       # -----------------------------------------------------------------------
       # Clean up temporary build artifacts
       # -----------------------------------------------------------------------
-      cleanup-temp:
+      cleanupTemp:
         provider: directory
-        dependsOn: [backup-configs]
+        dependsOn: [backupConfigs]
         when:
           expr: "false"  # Disabled by default — set to true to enable cleanup
         inputs:

@@ -21,7 +21,7 @@ bundle:
 spec:
   resolvers:
     # Source data
-    project-name:
+    projectName:
       resolve:
         with:
           - provider: static
@@ -59,8 +59,8 @@ spec:
                   port: 5432
 
     # slugify — convert any string to a DNS-safe slug
-    slugified-name:
-      dependsOn: [project-name]
+    slugifiedName:
+      dependsOn: [projectName]
       resolve:
         with:
           - provider: static
@@ -70,25 +70,25 @@ spec:
         with:
           - provider: go-template
             inputs:
-              template: '{{ slugify (index . "project-name") }}'
+              template: '{{ slugify .projectName }}'
               name: slugify-demo
       # Result: "my-cool-project"
 
     # strings.slugify — the same DNS-safe slug via a CEL expression.
     # The CEL strings.slugify and the Go template slugify share one
     # implementation (pkg/dnslabel), so their output is identical.
-    cel-slugified-name:
-      dependsOn: [project-name]
+    celSlugifiedName:
+      dependsOn: [projectName]
       resolve:
         with:
           - provider: cel
             inputs:
-              expression: 'strings.slugify(_["project-name"])'
+              expression: 'strings.slugify(_.projectName)'
       # Result: "my-cool-project"
 
     # toDnsString — strict RFC 1123 DNS label
-    dns-label:
-      dependsOn: [project-name]
+    dnsLabel:
+      dependsOn: [projectName]
       resolve:
         with:
           - provider: static
@@ -98,12 +98,12 @@ spec:
         with:
           - provider: go-template
             inputs:
-              template: '{{ toDnsString (index . "project-name") }}'
+              template: '{{ toDnsString .projectName }}'
               name: dns-demo
       # Result: "my-cool-project"
 
     # where — filter a list by field value
-    active-services:
+    activeServices:
       dependsOn: [services]
       resolve:
         with:
@@ -119,7 +119,7 @@ spec:
       # Returns only services where active == true
 
     # selectField — extract a single field from each item
-    service-names:
+    serviceNames:
       dependsOn: [services]
       resolve:
         with:
@@ -135,7 +135,7 @@ spec:
       # Returns: ["api-gateway", "auth-service", "legacy-proxy"]
 
     # selectField on a map — existence check + dotted key path
-    has-tags:
+    hasTags:
       dependsOn: [metadata]
       resolve:
         with:
@@ -150,7 +150,7 @@ spec:
               name: select-map-demo
       # Returns "yes": a map input yields a one-element list (empty if absent)
 
-    db-host:
+    dbHost:
       dependsOn: [metadata]
       resolve:
         with:
@@ -166,7 +166,7 @@ spec:
       # Returns "db.example.com": dotted paths descend into nested maps
 
     # cel — inline CEL expression in a Go template
-    active-count:
+    activeCount:
       dependsOn: [services]
       resolve:
         with:
@@ -182,7 +182,7 @@ spec:
       # Returns: "2"
 
     # toYaml / fromYaml — round-trip YAML serialization
-    yaml-roundtrip:
+    yamlRoundtrip:
       dependsOn: [services]
       resolve:
         with:
@@ -201,7 +201,7 @@ spec:
               name: yaml-demo
 
     # Runtime metadata via metadata provider (no inputs needed)
-    solution-meta:
+    solutionMeta:
       resolve:
         with:
           - provider: metadata

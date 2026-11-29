@@ -74,7 +74,7 @@ spec:
         with:
           - provider: cel
             inputs:
-              expression: "_.child_data.resolvers['echo-param']"
+              expression: "_.child_data.resolvers.echoParam"
 
     # The child's effective labels, enriched with the parent's overrides.
     # Contains the child's internal keys (app, tier) plus the parent's

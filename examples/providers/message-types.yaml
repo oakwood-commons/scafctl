@@ -14,7 +14,7 @@ metadata:
 
 spec:
   resolvers:
-    success-msg:
+    successMsg:
       description: Output a success message
       resolve:
         with:
@@ -23,9 +23,9 @@ spec:
               message: "Deployment completed successfully"
               type: success
 
-    warning-msg:
+    warningMsg:
       description: Output a warning message
-      dependsOn: [success-msg]
+      dependsOn: [successMsg]
       resolve:
         with:
           - provider: message
@@ -33,9 +33,9 @@ spec:
               message: "API version v1 is deprecated, please upgrade to v2"
               type: warning
 
-    error-msg:
+    errorMsg:
       description: Output an error message to stderr
-      dependsOn: [warning-msg]
+      dependsOn: [warningMsg]
       resolve:
         with:
           - provider: message
@@ -44,18 +44,18 @@ spec:
               type: error
               destination: stderr
 
-    info-msg:
+    infoMsg:
       description: Output an informational message (default type)
-      dependsOn: [error-msg]
+      dependsOn: [errorMsg]
       resolve:
         with:
           - provider: message
             inputs:
               message: "Processing 42 items in batch mode"
 
-    debug-msg:
+    debugMsg:
       description: Output a debug message
-      dependsOn: [info-msg]
+      dependsOn: [infoMsg]
       resolve:
         with:
           - provider: message
@@ -63,9 +63,9 @@ spec:
               message: "Cache hit ratio: 0.95"
               type: debug
 
-    plain-msg:
+    plainMsg:
       description: Output a plain message without any styling
-      dependsOn: [debug-msg]
+      dependsOn: [debugMsg]
       resolve:
         with:
           - provider: message

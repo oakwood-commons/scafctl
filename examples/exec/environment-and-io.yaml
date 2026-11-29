@@ -14,7 +14,7 @@ metadata:
 
 spec:
   resolvers:
-    app-name:
+    appName:
       type: string
       resolve:
         with:
@@ -25,7 +25,7 @@ spec:
   workflow:
     actions:
       # Environment variables are merged with the parent process environment
-      custom-env:
+      customEnv:
         description: Set custom environment variables
         provider: exec
         inputs:
@@ -40,19 +40,19 @@ spec:
             REGION: "us-east-1"
 
       # Stdin piping
-      stdin-input:
+      stdinInput:
         description: Pipe content to stdin
         provider: exec
-        dependsOn: [custom-env]
+        dependsOn: [customEnv]
         inputs:
           command: "cat | tr a-z A-Z"
           stdin: "this text will be uppercased"
 
       # Stdin with a multi-line script
-      stdin-multiline:
+      stdinMultiline:
         description: Process multi-line stdin
         provider: exec
-        dependsOn: [stdin-input]
+        dependsOn: [stdinInput]
         inputs:
           command: "wc -l"
           stdin: |
@@ -61,23 +61,23 @@ spec:
             line three
 
       # Timeout — command is killed if it exceeds the limit
-      timeout-example:
+      timeoutExample:
         description: Run a command with a timeout (will succeed within the limit)
         provider: exec
-        dependsOn: [stdin-multiline]
+        dependsOn: [stdinMultiline]
         inputs:
           command: "echo 'Starting...'; sleep 1; echo 'Done!'"
           timeout: 5
 
       # Combining env with resolved values using rslvr, expr, and tmpl
-      resolved-env:
+      resolvedEnv:
         description: Use resolved values in environment variables
         provider: exec
-        dependsOn: [timeout-example]
+        dependsOn: [timeoutExample]
         inputs:
           command: 'echo "Deploying $APP_NAME to $DEPLOY_URL"'
           env:
             APP_NAME:
-              rslvr: app-name
+              rslvr: appName
             DEPLOY_URL:
-              tmpl: 'https://{{ index . "app-name" }}.example.com'
+              tmpl: 'https://{{ .appName }}.example.com'

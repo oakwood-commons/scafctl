@@ -50,7 +50,7 @@ metadata:
 
 spec:
   resolvers:
-    cache-info:
+    cacheInfo:
       description: Static resolver showing cache location info
       resolve:
         with:

@@ -27,17 +27,17 @@ spec:
   workflow:
     actions:
       # Simple echo command
-      echo-hello:
+      echoHello:
         description: Run a simple echo command
         provider: exec
         inputs:
           command: "echo 'Hello, World!'"
 
       # Command with explicit arguments (auto-quoted for safety)
-      echo-args:
+      echoArgs:
         description: Pass arguments separately — they are shell-quoted automatically
         provider: exec
-        dependsOn: [echo-hello]
+        dependsOn: [echoHello]
         inputs:
           command: echo
           args:
@@ -46,19 +46,19 @@ spec:
             - "from args"
 
       # Using resolved values in commands via CEL expressions
-      echo-resolved:
+      echoResolved:
         description: Use a resolved value in a command
         provider: exec
-        dependsOn: [echo-args]
+        dependsOn: [echoArgs]
         inputs:
           command:
             expr: "'echo ' + _.greeting"
 
       # Working directory
-      list-tmp:
+      listTmp:
         description: Run a command in a specific directory
         provider: exec
-        dependsOn: [echo-resolved]
+        dependsOn: [echoResolved]
         inputs:
           command: "pwd && ls -la"
           workingDir: /tmp

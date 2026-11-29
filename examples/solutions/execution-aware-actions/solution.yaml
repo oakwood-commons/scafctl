@@ -54,7 +54,7 @@ spec:
   workflow:
     actions:
       # Always runs -- shows basic resolver info from __execution
-      print-summary:
+      printSummary:
         description: Print a deployment summary using resolver execution metadata
         provider: message
         inputs:
@@ -65,22 +65,22 @@ spec:
           type: info
 
       # Only runs in the 'production' environment
-      prod-gate:
+      prodGate:
         description: Gate that only runs when environment is production
         provider: message
-        dependsOn: [print-summary]
+        dependsOn: [printSummary]
         when:
           expr: "_.environment == 'production'"
         inputs:
           message: "Running production-only checks..."
           type: warning
 
-      # Runs when prod-gate was SKIPPED (i.e., non-production)
+      # Runs when prodGate was SKIPPED (i.e., non-production)
       # Demonstrates __execution combined with action status
-      non-prod-deploy:
+      nonProdDeploy:
         description: Deploy to non-production target
         provider: message
-        dependsOn: [print-summary]
+        dependsOn: [printSummary]
         when:
           expr: "_.environment != 'production'"
         inputs:
@@ -91,10 +91,10 @@ spec:
           type: success
 
       # Show resolver phase metadata from __execution
-      show-phases:
+      showPhases:
         description: Display resolver execution phase information
         provider: message
-        dependsOn: [prod-gate, non-prod-deploy]
+        dependsOn: [prodGate, nonProdDeploy]
         inputs:
           message:
             expr: >

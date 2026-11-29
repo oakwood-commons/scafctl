@@ -26,7 +26,7 @@ metadata:
 
 spec:
   resolvers:
-    app-config:
+    appConfig:
       description: Generate new config content
       resolve:
         with:
@@ -37,7 +37,7 @@ spec:
                 version: 2.0.0
                 environment: production
 
-    readme-content:
+    readmeContent:
       description: Generate README content
       resolve:
         with:
@@ -57,28 +57,28 @@ spec:
       # -----------------------------------------------------------------------
       # If config.yaml exists with the same content, it is left untouched.
       # If the content differs, the file is overwritten.
-      write-config:
+      writeConfig:
         description: Write config with skip-unchanged (default strategy)
         provider: file
         inputs:
           operation: write
           path: config.yaml
           content:
-            rslvr: app-config
+            rslvr: appConfig
           # onConflict defaults to skip-unchanged
 
       # -----------------------------------------------------------------------
       # 2. overwrite — always replace, with backup
       # -----------------------------------------------------------------------
       # README.md is always replaced. The original is saved as README.md.bak.
-      overwrite-readme:
+      overwriteReadme:
         description: Overwrite README with backup
         provider: file
         inputs:
           operation: write
           path: README.md
           content:
-            rslvr: readme-content
+            rslvr: readmeContent
           onConflict: overwrite
           backup: true
 
@@ -86,7 +86,7 @@ spec:
       # 3. skip — never overwrite existing files
       # -----------------------------------------------------------------------
       # If LICENSE already exists, it is left untouched. Only writes on first run.
-      skip-license:
+      skipLicense:
         description: Write LICENSE only if it does not exist
         provider: file
         inputs:
@@ -101,7 +101,7 @@ spec:
       # Appends only lines not already present in .gitignore.
       # If .gitignore already has dist/ and .env, only build/ and node_modules/
       # are added. If all lines exist, the file is unchanged.
-      update-gitignore:
+      updateGitignore:
         description: Append unique entries to .gitignore
         provider: file
         inputs:
@@ -119,7 +119,7 @@ spec:
       # 5. write-tree with per-entry overrides
       # -----------------------------------------------------------------------
       # Mixed strategies: each entry can override the invocation default.
-      write-project-files:
+      writeProjectFiles:
         description: Write multiple files with per-entry strategy overrides
         provider: file
         inputs:
@@ -158,4 +158,4 @@ spec:
         args: ["-o", "json"]
         assertions:
           - expression: __exitCode == 0
-          - contains: write-config
+          - contains: writeConfig

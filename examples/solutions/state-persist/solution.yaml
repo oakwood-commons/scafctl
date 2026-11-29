@@ -129,7 +129,7 @@ spec:
 
   workflow:
     actions:
-      show-tokens:
+      showTokens:
         description: Display the current and previous token values
         provider: message
         inputs:

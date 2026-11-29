@@ -40,7 +40,7 @@ spec:
 
   workflow:
     actions:
-      start-banner:
+      startBanner:
         description: Display deployment start banner
         provider: message
         inputs:
@@ -51,9 +51,9 @@ spec:
             icon: "\U0001F680"
             color: cyan
 
-      validate-env:
+      validateEnv:
         description: Validate environment and show status
-        dependsOn: [start-banner]
+        dependsOn: [startBanner]
         provider: message
         inputs:
           message:
@@ -68,9 +68,9 @@ spec:
                 ? 'success'
                 : 'error'
 
-      show-config:
+      showConfig:
         description: Display deployment configuration
-        dependsOn: [validate-env]
+        dependsOn: [validateEnv]
         provider: message
         inputs:
           message:
@@ -80,9 +80,9 @@ spec:
             color: "#87CEEB"
             icon: "\U0001F4E6"
 
-      deploy-complete:
+      deployComplete:
         description: Show deployment completion
-        dependsOn: [show-config]
+        dependsOn: [showConfig]
         provider: message
         inputs:
           message:

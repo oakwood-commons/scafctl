@@ -19,7 +19,7 @@ metadata:
 
 spec:
   resolvers:
-    scoped-status:
+    scopedStatus:
       description: Scoped token status with metadata and identity details
       type: any
       resolve:

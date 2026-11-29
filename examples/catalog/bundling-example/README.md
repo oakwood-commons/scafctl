@@ -62,7 +62,7 @@ scafctl run resolver bundling-example -r environment=dev
 
 ### Dynamic Paths
 
-The `config-file` resolver uses a CEL expression to compute the file path:
+The `configFile` resolver uses a CEL expression to compute the file path:
 
 ```yaml
 inputs:

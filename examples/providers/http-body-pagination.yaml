@@ -22,7 +22,7 @@ metadata:
 spec:
   resolvers:
     # GraphQL page-number pagination with bodyTemplate
-    graphql-items:
+    graphqlItems:
       description: Fetch all items via GraphQL with page-number pagination in the request body
       type: any
       resolve:
@@ -44,7 +44,7 @@ spec:
                 stopWhen: "size(body.data.items.results) == 0"
 
     # Elasticsearch offset pagination with bodyTemplate
-    elasticsearch-results:
+    elasticsearchResults:
       description: Fetch all search results from Elasticsearch using offset-based body pagination
       type: any
       resolve:
@@ -65,7 +65,7 @@ spec:
                 stopWhen: "size(body.hits.hits) == 0"
 
     # Cursor-based GraphQL pagination (e.g., GitHub GraphQL API)
-    cursor-graphql:
+    cursorGraphql:
       description: Fetch repositories via cursor-based GraphQL pagination
       type: any
       resolve:
@@ -88,7 +88,7 @@ spec:
                 stopWhen: "body.data.viewer.repositories.pageInfo.hasNextPage == false"
 
     # bodyTemplate returning a map (auto-marshaled to JSON)
-    map-body-template:
+    mapBodyTemplate:
       description: Demonstrates bodyTemplate returning a map instead of a string
       type: any
       resolve:

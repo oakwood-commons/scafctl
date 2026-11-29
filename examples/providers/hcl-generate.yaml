@@ -15,7 +15,7 @@ metadata:
 
 spec:
   resolvers:
-    generated-hcl:
+    generatedHcl:
       description: Generated Terraform HCL content
       type: any
       resolve:

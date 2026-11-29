@@ -82,7 +82,7 @@ spec:
   # Display the greeting to verify state-backed values
   workflow:
     actions:
-      show-greeting:
+      showGreeting:
         description: Display the greeting built from stateful resolvers
         provider: message
         inputs:

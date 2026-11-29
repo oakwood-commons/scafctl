@@ -28,7 +28,7 @@ spec:
 
   workflow:
     actions:
-      display-greeting:
+      displayGreeting:
         description: Display the greeting message
         provider: message
         inputs:

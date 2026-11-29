@@ -23,7 +23,7 @@ spec:
 
   workflow:
     actions:
-      say-hello:
+      sayHello:
         description: Print hello message
         provider: message
         inputs:

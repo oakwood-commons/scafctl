@@ -21,7 +21,7 @@ spec:
             inputs:
               value: Hello from cwd example
 
-    local-data:
+    localData:
       description: Read data.txt from the working directory
       resolve:
         with:
@@ -32,11 +32,11 @@ spec:
 
   workflow:
     actions:
-      write-result:
+      writeResult:
         description: Write resolver results to a file
         provider: file
         inputs:
           operation: write
           path: result.txt
           content:
-            expr: '"greeting=" + _.greeting + "\ndata=" + _["local-data"].content'
+            expr: '"greeting=" + _.greeting + "\ndata=" + _.localData.content'

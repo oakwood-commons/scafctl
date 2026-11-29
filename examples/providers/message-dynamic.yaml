@@ -27,7 +27,7 @@ spec:
                 version: 2.5.0
                 replicas: 3
 
-    go-template-msg:
+    goTemplateMsg:
       description: Message using Go template interpolation with resolver data
       resolve:
         with:
@@ -37,7 +37,7 @@ spec:
                 tmpl: "Deploying {{ .config.appName }} v{{ .config.version }} with {{ .config.replicas }} replicas"
               type: info
 
-    cel-expression-msg:
+    celExpressionMsg:
       description: Message using CEL expression for dynamic text
       resolve:
         with:

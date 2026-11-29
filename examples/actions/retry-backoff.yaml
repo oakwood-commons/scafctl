@@ -35,7 +35,7 @@ spec:
   workflow:
     actions:
       # Demonstrate fixed backoff (constant delay between retries)
-      fixed-retry:
+      fixedRetry:
         description: Operation with fixed retry delay
         displayName: Fixed Retry
         provider: exec
@@ -47,12 +47,12 @@ spec:
           command: "echo 'Attempting fixed-retry operation...'"
 
       # Demonstrate linear backoff (delay increases linearly)
-      linear-retry:
+      linearRetry:
         description: Operation with linear backoff
         displayName: Linear Retry
         provider: exec
         dependsOn:
-          - fixed-retry
+          - fixedRetry
         retry:
           maxAttempts: 4
           backoff: linear
@@ -63,12 +63,12 @@ spec:
 
       # Demonstrate exponential backoff (delay doubles each retry)
       # This is ideal for external API calls
-      exponential-retry:
+      exponentialRetry:
         description: API call with exponential backoff
         displayName: API Call
         provider: exec
         dependsOn:
-          - linear-retry
+          - linearRetry
         retry:
           # Using resolver value for maxAttempts
           maxAttempts: 5
@@ -82,12 +82,12 @@ spec:
             expr: "'echo Calling API at ' + _.api_url + '...'"
 
       # Combine retry with timeout
-      retry-with-timeout:
+      retryWithTimeout:
         description: Operation with both retry and timeout
         displayName: Retry + Timeout
         provider: exec
         dependsOn:
-          - exponential-retry
+          - exponentialRetry
         timeout: 30s
         retry:
           maxAttempts: 3

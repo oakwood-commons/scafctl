@@ -22,7 +22,7 @@ spec:
   resolvers:
     # Read content from a file in the current working directory.
     # This demonstrates that resolvers always use CWD regardless of --output-dir.
-    source-content:
+    sourceContent:
       description: Read source file from CWD
       type: any
       resolve:
@@ -33,7 +33,7 @@ spec:
               path: source.txt
 
     # Static data for template rendering
-    project-config:
+    projectConfig:
       description: Project configuration data
       type: any
       resolve:
@@ -54,10 +54,10 @@ spec:
           - provider: cel
             inputs:
               expression: >-
-                "Hello from " + _["project-config"].name + " v" + _["project-config"].version +
-                " (" + _["project-config"].environment + ")"
+                "Hello from " + _.projectConfig.name + " v" + _.projectConfig.version +
+                " (" + _.projectConfig.environment + ")"
       dependsOn:
-        - project-config
+        - projectConfig
 
   # ===========================================================================
   # WORKFLOW: Actions operate in --output-dir (producing output)
@@ -65,7 +65,7 @@ spec:
   workflow:
     actions:
       # Write the greeting to a file in the output directory.
-      write-greeting:
+      writeGreeting:
         description: Write greeting to output directory
         provider: file
         inputs:
@@ -76,7 +76,7 @@ spec:
 
       # Write a structured config file into a subdirectory of the output directory.
       # The config/ subdirectory is auto-created by the file provider.
-      write-config:
+      writeConfig:
         description: Write project config to output directory
         provider: file
         inputs:
@@ -86,15 +86,15 @@ spec:
           content:
             expr: >-
               "# Auto-generated project configuration\n" +
-              "name: " + _["project-config"].name + "\n" +
-              "version: " + _["project-config"].version + "\n" +
-              "environment: " + _["project-config"].environment + "\n" +
-              "replicas: " + string(_["project-config"].replicas)
+              "name: " + _.projectConfig.name + "\n" +
+              "version: " + _.projectConfig.version + "\n" +
+              "environment: " + _.projectConfig.environment + "\n" +
+              "replicas: " + string(_.projectConfig.replicas)
 
       # Demonstrate the __cwd escape hatch.
       # When you need to reference the original working directory from an action,
       # use the __cwd built-in variable.
-      write-cwd-ref:
+      writeCwdRef:
         description: Write a file that references __cwd
         provider: file
         inputs:

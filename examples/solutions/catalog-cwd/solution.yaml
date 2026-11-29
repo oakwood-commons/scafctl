@@ -31,7 +31,7 @@ spec:
             inputs:
               value: my-project
 
-    bundled-license:
+    bundledLicense:
       description: Read license template from bundle
       type: any
       resolve:
@@ -43,7 +43,7 @@ spec:
 
   workflow:
     actions:
-      write-readme:
+      writeReadme:
         description: Write README to caller's CWD
         provider: file
         inputs:
@@ -53,7 +53,7 @@ spec:
             expr: '"# " + _.project_name + "\n\nScaffolded by scafctl catalog-cwd-demo.\n"'
 
 
-      write-config:
+      writeConfig:
         description: Write config with bundled data
         provider: file
         inputs:
@@ -62,4 +62,4 @@ spec:
           createDirs: true
           content:
             expr: |
-              "# " + string(_["bundled-license"].content) + "\nproject:\n  name: " + _.project_name + "\n  version: 0.1.0\n"
+              "# " + string(_.bundledLicense.content) + "\nproject:\n  name: " + _.project_name + "\n  version: 0.1.0\n"
