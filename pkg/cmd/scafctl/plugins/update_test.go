@@ -962,6 +962,8 @@ func TestCommandUpdate_MixedSuccess_PartialFailure(t *testing.T) {
 		defCache := plugin.NewCache(settings.PluginCacheDirFor(bin))
 		_, err := defCache.Put("acme-prov", "1.0.0", "linux/amd64", []byte("fake-acme-prov-1.0.0"))
 		require.NoError(t, err)
+		untouchedBinPath, err := defCache.Put("untouched-prov", "1.0.0", "linux/amd64", []byte("fake-untouched-prov-1.0.0"))
+		require.NoError(t, err)
 
 		descCache := descriptorCacheFor(bin)
 		require.NoError(t, descCache.Put("acme-prov", provider.Descriptor{
@@ -970,7 +972,7 @@ func TestCommandUpdate_MixedSuccess_PartialFailure(t *testing.T) {
 			Version:      semver.MustParse("1.0.0"),
 			Capabilities: []provider.Capability{provider.CapabilityFrom},
 		}))
-		require.NoError(t, descCache.Put("untouched-prov", provider.Descriptor{
+		require.NoError(t, descCache.PutForBinary("untouched-prov", untouchedBinPath, provider.Descriptor{
 			Name:         "untouched-prov",
 			APIVersion:   "v1",
 			Version:      semver.MustParse("1.0.0"),

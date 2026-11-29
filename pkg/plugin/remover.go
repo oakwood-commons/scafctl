@@ -472,26 +472,43 @@ func InvalidateAuthHandlerInfoAliases(ctx context.Context, authInfoCache *AuthHa
 }
 
 // InvalidateProviderDescriptorAliases invalidates warm DescriptorCache entries
-// for names as well as any official provider aliases referencing those catalog
-// artifacts.
+// for names, any official provider aliases referencing those catalog artifacts,
+// and any cached descriptors bound to those plugin artifacts or lacking binary
+// identity metadata.
 func InvalidateProviderDescriptorAliases(ctx context.Context, descCache *DescriptorCache, names ...string) {
 	if descCache == nil {
 		return
 	}
 	seen := make(map[string]bool, len(names))
+	artifacts := make(map[string]bool, len(names))
 	for _, n := range names {
 		if n == "" || seen[n] {
 			continue
 		}
 		seen[n] = true
 		descCache.Invalidate(n)
+		if !strings.HasPrefix(n, "auth-handler-") {
+			artifacts[n] = true
+		}
 	}
 	if provReg := activeOfficialProvidersForLifecycle(ensureDefaultOfficialRegistriesForLifecycle(ctx)); provReg != nil {
 		for _, pName := range provReg.Names() {
-			if op, ok := provReg.Get(pName); ok && seen[op.CatalogRef] {
+			op, ok := provReg.Get(pName)
+			if !ok {
+				continue
+			}
+			if seen[op.CatalogRef] || seen[pName] {
 				descCache.Invalidate(pName)
+				artifacts[pName] = true
+				if op.CatalogRef != "" {
+					descCache.Invalidate(op.CatalogRef)
+					artifacts[op.CatalogRef] = true
+				}
 			}
 		}
+	}
+	for artifact := range artifacts {
+		descCache.InvalidateByPluginArtifact(artifact)
 	}
 }
 

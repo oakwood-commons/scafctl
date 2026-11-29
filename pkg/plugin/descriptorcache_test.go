@@ -221,3 +221,35 @@ func TestDescriptorCache_StaleFingerprintAfterBinaryReplacement(t *testing.T) {
 	_, hit = cache.GetForBinary("my-prov", binPath)
 	assert.False(t, hit)
 }
+
+func TestDescriptorCache_InvalidateByPluginArtifact_AndAliases(t *testing.T) {
+	t.Parallel()
+
+	cacheRoot := t.TempDir()
+	descCache := NewDescriptorCache(filepath.Join(cacheRoot, "provider-schemas"), 0)
+
+	bundleBin := filepath.Join(cacheRoot, "provider", "bundle-x", "1.0.0", "bundle-x")
+	require.NoError(t, os.MkdirAll(filepath.Dir(bundleBin), 0o755))
+	require.NoError(t, os.WriteFile(bundleBin, []byte("bundle-x-bin"), 0o755))
+
+	pluginCacheBundleBin := filepath.Join(cacheRoot, "plugins", "bundle-x", "0123456789abcdef", "1.0.0", "linux-amd64", "bundle-x")
+	require.NoError(t, os.MkdirAll(filepath.Dir(pluginCacheBundleBin), 0o755))
+	require.NoError(t, os.WriteFile(pluginCacheBundleBin, []byte("bundle-x-hashed-bin"), 0o755))
+
+	otherBin := filepath.Join(cacheRoot, "provider", "other-prov", "1.0.0", "other-prov")
+	require.NoError(t, os.MkdirAll(filepath.Dir(otherBin), 0o755))
+	require.NoError(t, os.WriteFile(otherBin, []byte("other-prov-bin"), 0o755))
+
+	ver := semver.MustParse("1.0.0")
+	require.NoError(t, descCache.PutForBinary("sub-prov-a", bundleBin, provider.Descriptor{Name: "sub-prov-a", Version: ver}))
+	require.NoError(t, descCache.PutForBinary("sub-prov-b", pluginCacheBundleBin, provider.Descriptor{Name: "sub-prov-b", Version: ver}))
+	require.NoError(t, descCache.Put("legacy-unbound", provider.Descriptor{Name: "legacy-unbound", Version: ver}))
+	require.NoError(t, descCache.PutForBinary("other-prov", otherBin, provider.Descriptor{Name: "other-prov", Version: ver}))
+
+	InvalidateProviderDescriptorAliases(t.Context(), descCache, "bundle-x")
+
+	assert.Nil(t, descCache.Get("sub-prov-a"), "provider exported by bundle-x under /provider/bundle-x/ must be evicted")
+	assert.Nil(t, descCache.Get("sub-prov-b"), "provider exported by bundle-x under /plugins/bundle-x/ must be evicted")
+	assert.Nil(t, descCache.Get("legacy-unbound"), "unbound legacy entry lacking BinaryPath must be evicted")
+	assert.NotNil(t, descCache.Get("other-prov"), "descriptor bound to other-prov binary must remain cached")
+}

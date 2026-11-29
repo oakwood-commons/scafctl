@@ -12,8 +12,6 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
-	"github.com/oakwood-commons/scafctl/pkg/auth/handlerdep"
-	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/config"
@@ -143,127 +141,6 @@ func CommandUpdate(cliParams *settings.Run, ioStreams *terminal.IOStreams, path 
 	return cmd
 }
 
-type policyCatalogFetcher struct {
-	ctx            context.Context
-	defaultFetcher *catalog.PluginFetcher
-	provFetcher    *catalog.PluginFetcher
-	excludeOffProv bool
-}
-
-func (p *policyCatalogFetcher) selectFetcher(name string, kind catalog.ArtifactKind) (*catalog.PluginFetcher, error) {
-	if kind == catalog.ArtifactKindAuthHandler {
-		if err := checkAuthHandlerUpdatePolicy(p.ctx, name); err != nil {
-			return nil, err
-		}
-		if p.defaultFetcher == nil {
-			return nil, fmt.Errorf("no remote catalogs configured; cannot check for updates")
-		}
-		return p.defaultFetcher, nil
-	}
-	if p.excludeOffProv {
-		if p.provFetcher == nil {
-			return nil, fmt.Errorf("official providers are disabled in settings (disableOfficialProviders) and no custom remote catalogs are configured")
-		}
-		return p.provFetcher, nil
-	}
-	if p.defaultFetcher == nil {
-		return nil, fmt.Errorf("no remote catalogs configured; cannot check for updates")
-	}
-	return p.defaultFetcher, nil
-}
-
-func (p *policyCatalogFetcher) ResolvePlugin(ctx context.Context, name string, kind catalog.ArtifactKind, versionConstraint string, opts ...catalog.Option) (catalog.ArtifactInfo, error) {
-	f, err := p.selectFetcher(name, kind)
-	if err != nil {
-		return catalog.ArtifactInfo{}, err
-	}
-	return f.ResolvePlugin(ctx, name, kind, versionConstraint, opts...)
-}
-
-func (p *policyCatalogFetcher) FetchPlugin(ctx context.Context, name string, kind catalog.ArtifactKind, version, platform string, opts ...catalog.Option) ([]byte, catalog.ArtifactInfo, error) {
-	f, err := p.selectFetcher(name, kind)
-	if err != nil {
-		return nil, catalog.ArtifactInfo{}, err
-	}
-	return f.FetchPlugin(ctx, name, kind, version, platform, opts...)
-}
-
-func (p *policyCatalogFetcher) ResolveContentDigest(ctx context.Context, name string, kind catalog.ArtifactKind, version, platform, mediaType string, opts ...catalog.Option) (catalog.ContentDigestInfo, error) {
-	f, err := p.selectFetcher(name, kind)
-	if err != nil {
-		return catalog.ContentDigestInfo{}, err
-	}
-	return f.ResolveContentDigest(ctx, name, kind, version, platform, mediaType, opts...)
-}
-
-func (p *policyCatalogFetcher) Catalogs() []catalog.Catalog {
-	if p.excludeOffProv {
-		if p.provFetcher != nil {
-			return p.provFetcher.Catalogs()
-		}
-		return nil
-	}
-	if p.defaultFetcher != nil {
-		return p.defaultFetcher.Catalogs()
-	}
-	return nil
-}
-
-func checkAuthHandlerUpdatePolicy(ctx context.Context, artifactOrHandlerName string) error {
-	ctx = ensureDefaultOfficialRegistries(ctx)
-	target := artifactOrHandlerName
-	resolved := false
-	if cfg := config.FromContext(ctx); cfg != nil {
-		if _, ok := cfg.Auth.Handlers[target]; ok {
-			resolved = true
-		} else {
-			for hName, hc := range cfg.Auth.Handlers {
-				if hc.Plugin != nil && hc.Plugin.Ref == artifactOrHandlerName {
-					target = hName
-					resolved = true
-					break
-				}
-			}
-		}
-	}
-	if !resolved {
-		if authReg := authofficial.RegistryFromContext(ctx); authReg != nil {
-			if _, ok := authReg.Get(target); !ok {
-				for _, hName := range authReg.Names() {
-					if oh, ok := authReg.Get(hName); ok && oh.CatalogRef == artifactOrHandlerName {
-						target = hName
-						break
-					}
-				}
-			}
-		}
-	}
-	_, _, err := handlerdep.Resolve(ctx, target)
-	return err
-}
-
-func resolveUpdateCachedKeys(ctx context.Context, cache *plugin.Cache, rawName, kindFilter, platform string) []string {
-	if cache == nil {
-		return nil
-	}
-	if platform == "" {
-		platform = plugin.CurrentPlatform()
-	}
-	candidates := expandPluginCacheKeys(ctx, rawName, kindFilter)
-	seen := make(map[string]bool, len(candidates))
-	var out []string
-	for _, candKey := range candidates {
-		if seen[candKey] {
-			continue
-		}
-		if _, _, ok := cache.GetLatestCached(candKey, platform); ok {
-			seen[candKey] = true
-			out = append(out, candKey)
-		}
-	}
-	return out
-}
-
 func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts *kvx.OutputOptions) error {
 	w := writer.FromContext(ctx)
 	if w == nil {
@@ -292,7 +169,7 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 			w.Errorf("%s", err)
 			return exitcode.WithCode(err, exitcode.InvalidInput)
 		}
-		name, ver := parseNameVersion(arg)
+		name, ver := plugin.ParseNameVersion(arg)
 		bareName, _ := plugin.PluginKindFromCacheKey(name)
 		if !plugin.IsValidPluginSegment(name) || !plugin.IsValidPluginSegment(bareName) {
 			err := fmt.Errorf("invalid plugin name %q: must be a single path segment", name)
@@ -355,7 +232,7 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 
 	// Reject ambiguous version pins when both provider and auth-handler are cached without --kind.
 	for _, rawName := range pinnedOrder {
-		matchedKeys := resolveUpdateCachedKeys(ctx, cache, rawName, opts.Kind, pinnedPlatform)
+		matchedKeys := plugin.ResolveUpdateCachedKeys(ctx, cache, rawName, opts.Kind, pinnedPlatform)
 		if len(matchedKeys) > 1 {
 			bareName, _ := plugin.PluginKindFromCacheKey(rawName)
 			err := fmt.Errorf("plugin %q has both provider and auth-handler cached; specify --kind provider or --kind auth-handler when pinning a version", bareName)
@@ -369,7 +246,7 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 	if !opts.All {
 		seenPlanNames := make(map[string]bool, len(names))
 		for _, rawName := range names {
-			matched := resolveUpdateCachedKeys(ctx, cache, rawName, opts.Kind, pinnedPlatform)
+			matched := plugin.ResolveUpdateCachedKeys(ctx, cache, rawName, opts.Kind, pinnedPlatform)
 			if len(matched) == 0 {
 				if !seenPlanNames[rawName] {
 					seenPlanNames[rawName] = true
@@ -424,12 +301,11 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 
 	var catalogFetcher plugin.CatalogFetcher
 	if remoteFetcher != nil || provRemoteFetcher != nil || excludeOfficialProv || (appCfg != nil && (appCfg.Settings.DisableOfficialAuthHandlers || appCfg.Settings.DisableThirdPartyAuthHandlers)) {
-		catalogFetcher = &policyCatalogFetcher{
-			ctx:            ctx,
-			defaultFetcher: remoteFetcher,
-			provFetcher:    provRemoteFetcher,
-			excludeOffProv: excludeOfficialProv,
-		}
+		catalogFetcher = plugin.NewPolicyCatalogFetcher(ctx, plugin.PolicyCatalogFetcherConfig{
+			DefaultFetcher:           remoteFetcher,
+			ProviderFetcher:          provRemoteFetcher,
+			ExcludeOfficialProviders: excludeOfficialProv,
+		})
 	}
 
 	// Plan updates.
@@ -449,7 +325,7 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 	// Apply pinned versions in deterministic argument order.
 	for _, rawName := range pinnedOrder {
 		ver := pinned[rawName]
-		matchedKeys := resolveUpdateCachedKeys(ctx, cache, rawName, opts.Kind, pinnedPlatform)
+		matchedKeys := plugin.ResolveUpdateCachedKeys(ctx, cache, rawName, opts.Kind, pinnedPlatform)
 		bareRaw, _ := plugin.PluginKindFromCacheKey(rawName)
 		if len(matchedKeys) == 0 {
 			plan.Failed = removeFailedByNameAndKind(plan.Failed, bareRaw, opts.Kind)
@@ -466,7 +342,7 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 		plan.Failed = removeFailedByNameAndKind(plan.Failed, bareName, string(inferredKind))
 
 		if inferredKind == solution.PluginKindAuthHandler {
-			if policyErr := checkAuthHandlerUpdatePolicy(ctx, bareName); policyErr != nil {
+			if policyErr := plugin.CheckAuthHandlerUpdatePolicy(ctx, bareName); policyErr != nil {
 				plan.Updates = removeUpdateByNameAndKind(plan.Updates, bareName, string(inferredKind))
 				plan.Failed = append(plan.Failed, plugin.UpdateError{
 					Name:  bareName,
@@ -578,18 +454,16 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 		})
 	}
 
-	authFetcher := newKindFetcher(&policyCatalogFetcher{
-		ctx:            ctx,
-		defaultFetcher: remoteFetcher,
-	})
+	authFetcher := newKindFetcher(plugin.NewPolicyCatalogFetcher(ctx, plugin.PolicyCatalogFetcherConfig{
+		DefaultFetcher: remoteFetcher,
+	}))
 	provFetcher := authFetcher
 	if excludeOfficialProv {
-		provFetcher = newKindFetcher(&policyCatalogFetcher{
-			ctx:            ctx,
-			defaultFetcher: provRemoteFetcher,
-			provFetcher:    provRemoteFetcher,
-			excludeOffProv: true,
-		})
+		provFetcher = newKindFetcher(plugin.NewPolicyCatalogFetcher(ctx, plugin.PolicyCatalogFetcherConfig{
+			DefaultFetcher:           provRemoteFetcher,
+			ProviderFetcher:          provRemoteFetcher,
+			ExcludeOfficialProviders: true,
+		}))
 	}
 
 	invalidateDefaultCaches := isDefaultPluginCacheDir(cacheDir, binaryName)

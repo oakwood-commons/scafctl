@@ -187,7 +187,7 @@ func TestLoadSolution_InvalidContent(t *testing.T) {
 func TestResolveStandalonePlugins_OfficialProvider(t *testing.T) {
 	t.Parallel()
 
-	deps, err := resolveStandalonePlugins(t.Context(), []string{"github"}, "provider", "")
+	deps, err := plugin.ResolveStandalonePlugins(t.Context(), []string{"github"}, "provider", "")
 	require.NoError(t, err)
 	require.Len(t, deps, 1)
 	assert.Equal(t, "provider", string(deps[0].Kind))
@@ -197,7 +197,7 @@ func TestResolveStandalonePlugins_OfficialProvider(t *testing.T) {
 func TestResolveStandalonePlugins_MultiplePlugins(t *testing.T) {
 	t.Parallel()
 
-	deps, err := resolveStandalonePlugins(t.Context(), []string{"github", "exec", "env"}, "provider", "")
+	deps, err := plugin.ResolveStandalonePlugins(t.Context(), []string{"github", "exec", "env"}, "provider", "")
 	require.NoError(t, err)
 	assert.Len(t, deps, 3)
 }
@@ -205,7 +205,7 @@ func TestResolveStandalonePlugins_MultiplePlugins(t *testing.T) {
 func TestResolveStandalonePlugins_VersionOverride(t *testing.T) {
 	t.Parallel()
 
-	deps, err := resolveStandalonePlugins(t.Context(), []string{"github"}, "provider", ">=0.3.0")
+	deps, err := plugin.ResolveStandalonePlugins(t.Context(), []string{"github"}, "provider", ">=0.3.0")
 	require.NoError(t, err)
 	require.Len(t, deps, 1)
 	assert.Equal(t, ">=0.3.0", deps[0].Version)
@@ -214,7 +214,7 @@ func TestResolveStandalonePlugins_VersionOverride(t *testing.T) {
 func TestResolveStandalonePlugins_InlineVersion(t *testing.T) {
 	t.Parallel()
 
-	deps, err := resolveStandalonePlugins(t.Context(), []string{"github@0.2.0"}, "provider", "")
+	deps, err := plugin.ResolveStandalonePlugins(t.Context(), []string{"github@0.2.0"}, "provider", "")
 	require.NoError(t, err)
 	require.Len(t, deps, 1)
 	assert.Equal(t, "0.2.0", deps[0].Version)
@@ -224,7 +224,7 @@ func TestResolveStandalonePlugins_UnknownPlugin(t *testing.T) {
 	t.Parallel()
 
 	// Unknown names should still produce a dependency (catalog will resolve or fail)
-	deps, err := resolveStandalonePlugins(t.Context(), []string{"my-custom-plugin"}, "provider", "")
+	deps, err := plugin.ResolveStandalonePlugins(t.Context(), []string{"my-custom-plugin"}, "provider", "")
 	require.NoError(t, err)
 	require.Len(t, deps, 1)
 	assert.Equal(t, "my-custom-plugin", deps[0].Name)
@@ -234,7 +234,7 @@ func TestResolveStandalonePlugins_UnknownPlugin(t *testing.T) {
 func TestResolveStandalonePlugins_AuthHandler(t *testing.T) {
 	t.Parallel()
 
-	deps, err := resolveStandalonePlugins(t.Context(), []string{"github"}, "auth-handler", "")
+	deps, err := plugin.ResolveStandalonePlugins(t.Context(), []string{"github"}, "auth-handler", "")
 	require.NoError(t, err)
 	require.Len(t, deps, 1)
 	assert.Equal(t, "auth-handler", string(deps[0].Kind))
@@ -243,7 +243,7 @@ func TestResolveStandalonePlugins_AuthHandler(t *testing.T) {
 func TestResolveStandalonePlugins_InvalidKind(t *testing.T) {
 	t.Parallel()
 
-	_, err := resolveStandalonePlugins(t.Context(), []string{"github"}, "invalid-kind", "")
+	_, err := plugin.ResolveStandalonePlugins(t.Context(), []string{"github"}, "invalid-kind", "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid plugin kind")
 }
@@ -266,7 +266,7 @@ func TestParseNameVersion(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
 			t.Parallel()
-			name, version := parseNameVersion(tt.input)
+			name, version := plugin.ParseNameVersion(tt.input)
 			assert.Equal(t, tt.name, name)
 			assert.Equal(t, tt.version, version)
 		})
@@ -654,21 +654,21 @@ func TestResolveStandalonePlugins_SmartKindDetection(t *testing.T) {
 	t.Parallel()
 
 	// 1. Official auth-handler only ("entra") -> auth-handler without --kind.
-	deps, err := resolveStandalonePlugins(t.Context(), []string{"entra"}, "", "")
+	deps, err := plugin.ResolveStandalonePlugins(t.Context(), []string{"entra"}, "", "")
 	require.NoError(t, err)
 	require.Len(t, deps, 1)
 	assert.Equal(t, solution.PluginKindAuthHandler, deps[0].Kind)
 	assert.Equal(t, "entra", deps[0].Name)
 
 	// 2. Official provider only ("exec") -> provider without --kind.
-	deps, err = resolveStandalonePlugins(t.Context(), []string{"exec@0.5.0"}, "", "")
+	deps, err = plugin.ResolveStandalonePlugins(t.Context(), []string{"exec@0.5.0"}, "", "")
 	require.NoError(t, err)
 	require.Len(t, deps, 1)
 	assert.Equal(t, solution.PluginKindProvider, deps[0].Kind)
 	assert.Equal(t, "0.5.0", deps[0].Version)
 
 	// 3. Dual-kind ("github") unversioned -> returns both provider and auth-handler.
-	deps, err = resolveStandalonePlugins(t.Context(), []string{"github"}, "", "")
+	deps, err = plugin.ResolveStandalonePlugins(t.Context(), []string{"github"}, "", "")
 	require.NoError(t, err)
 	require.Len(t, deps, 2)
 	assert.Equal(t, solution.PluginKindProvider, deps[0].Kind)
@@ -693,7 +693,7 @@ func TestResolveStandalonePlugins_SmartKindDetection(t *testing.T) {
 		{[]string{"github"}, ">=0.3.0"},
 		{[]string{"gcp@0.2.0"}, ""},
 	} {
-		_, err = resolveStandalonePlugins(dualCtx, args.names, "", args.version)
+		_, err = plugin.ResolveStandalonePlugins(dualCtx, args.names, "", args.version)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "--kind provider or --kind auth-handler")
 	}
@@ -702,7 +702,7 @@ func TestResolveStandalonePlugins_SmartKindDetection(t *testing.T) {
 	provDisabledCtx := config.WithConfig(t.Context(), &config.Config{
 		Settings: config.Settings{DisableOfficialProviders: true},
 	})
-	deps, err = resolveStandalonePlugins(provDisabledCtx, []string{"github"}, "", "")
+	deps, err = plugin.ResolveStandalonePlugins(provDisabledCtx, []string{"github"}, "", "")
 	require.NoError(t, err)
 	require.Len(t, deps, 1)
 	assert.Equal(t, solution.PluginKindAuthHandler, deps[0].Kind)
@@ -711,7 +711,7 @@ func TestResolveStandalonePlugins_SmartKindDetection(t *testing.T) {
 	authDisabledCtx := config.WithConfig(t.Context(), &config.Config{
 		Settings: config.Settings{DisableOfficialAuthHandlers: true},
 	})
-	deps, err = resolveStandalonePlugins(authDisabledCtx, []string{"github"}, "", "")
+	deps, err = plugin.ResolveStandalonePlugins(authDisabledCtx, []string{"github"}, "", "")
 	require.NoError(t, err)
 	require.Len(t, deps, 1)
 	assert.Equal(t, solution.PluginKindProvider, deps[0].Kind)
@@ -724,7 +724,7 @@ func TestResolveStandalonePlugins_SmartKindDetection(t *testing.T) {
 			},
 		},
 	})
-	deps, err = resolveStandalonePlugins(pinCtx, []string{"pinned-vault"}, "", "")
+	deps, err = plugin.ResolveStandalonePlugins(pinCtx, []string{"pinned-vault"}, "", "")
 	require.NoError(t, err)
 	require.Len(t, deps, 1)
 	assert.Equal(t, solution.PluginKindAuthHandler, deps[0].Kind)
@@ -878,9 +878,11 @@ func TestRunInstall_DualBothAuthOnlyUnknownFallbackAndGuards(t *testing.T) {
 		return outBuf.String(), runErr
 	}
 
-	// Seed an untouched descriptor entry to prove targeted invalidation keeps it intact.
+	// Seed an untouched binary-bound descriptor entry to prove targeted invalidation keeps it intact.
+	untouchedBinPath, err := plugin.NewCache(settings.PluginCacheDirFor(bin)).Put("untouched-prov", "0.9.0", plat, []byte("untouched-bin"))
+	require.NoError(t, err)
 	descCache := descriptorCacheFor(bin)
-	require.NoError(t, descCache.Put("untouched-prov", provider.Descriptor{
+	require.NoError(t, descCache.PutForBinary("untouched-prov", untouchedBinPath, provider.Descriptor{
 		Name:         "untouched-prov",
 		APIVersion:   "v1",
 		Version:      semver.MustParse("0.9.0"),
@@ -1036,4 +1038,87 @@ func TestCommandInstall_ValidArgsFunction(t *testing.T) {
 	authOnly, _ := cmd.ValidArgsFunction(cmd, nil, "")
 	assert.Contains(t, authOnly, "entra")
 	assert.NotContains(t, authOnly, "exec")
+}
+
+func TestRunInstall_MultiHandlerSharedArtifact_DoesNotCopySiblingMetadata(t *testing.T) {
+	xdgRoot := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", filepath.Join(xdgRoot, "data"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(xdgRoot, "cache"))
+
+	const bin = "mycli"
+	localCat, err := catalog.NewLocalCatalog(logr.Discard())
+	require.NoError(t, err)
+	plat := plugin.CurrentPlatform()
+
+	_, err = localCat.StoreMultiPlatform(context.Background(), catalog.Reference{
+		Kind:    catalog.ArtifactKindAuthHandler,
+		Name:    "multi-sso",
+		Version: semver.MustParse("1.0.0"),
+	}, []catalog.PlatformBinary{{Platform: plat, Data: []byte("multi-sso-bin")}}, nil, false)
+	require.NoError(t, err)
+
+	origProbe := probeInstalledAuthHandlerInfo
+	probeInstalledAuthHandlerInfo = func(_ context.Context, _, handlerName string, _ ...plugin.ClientOption) (*plugin.AuthHandlerInfo, error) {
+		switch handlerName {
+		case "alpha-sso":
+			return &plugin.AuthHandlerInfo{
+				Name:         "alpha-sso",
+				DisplayName:  "Alpha Interactive SSO",
+				Flows:        []authpkg.Flow{authpkg.FlowDeviceCode},
+				Capabilities: []authpkg.Capability{authpkg.CapScopesOnLogin},
+			}, nil
+		case "beta-sso":
+			return &plugin.AuthHandlerInfo{
+				Name:         "beta-sso",
+				DisplayName:  "Beta Machine SSO",
+				Flows:        []authpkg.Flow{authpkg.FlowServicePrincipal},
+				Capabilities: []authpkg.Capability{authpkg.CapTenantID},
+			}, nil
+		default:
+			return nil, fmt.Errorf("handler %q not exported by binary", handlerName)
+		}
+	}
+	t.Cleanup(func() { probeInstalledAuthHandlerInfo = origProbe })
+
+	infoCache := authHandlerInfoCacheFor(bin)
+	require.NoError(t, infoCache.Put("missing-sso", plugin.AuthHandlerInfo{
+		Name:  "missing-sso",
+		Flows: []authpkg.Flow{authpkg.FlowDeviceCode},
+	}))
+
+	appCfg := &config.Config{
+		Settings: config.Settings{DisableOfficialCatalog: true},
+		Catalogs: []config.CatalogConfig{{Name: "local", Type: config.CatalogTypeFilesystem}},
+		Auth: config.GlobalAuthConfig{
+			Handlers: map[string]config.HandlerConfig{
+				"alpha-sso":   {Plugin: &config.HandlerPluginConfig{Ref: "multi-sso", Version: "^1.0.0"}},
+				"beta-sso":    {Plugin: &config.HandlerPluginConfig{Ref: "multi-sso", Version: "^1.0.0"}},
+				"missing-sso": {Plugin: &config.HandlerPluginConfig{Ref: "multi-sso", Version: "^1.0.0"}},
+			},
+		},
+	}
+
+	var outBuf, errBuf bytes.Buffer
+	ioStreams := terminal.NewIOStreams(nil, &outBuf, &errBuf, false)
+	cliParams := &settings.Run{BinaryName: bin, NoColor: true}
+	w := writer.New(ioStreams, cliParams)
+	lgr := logr.Discard()
+	ctx := config.WithConfig(logger.WithLogger(writer.WithWriter(context.Background(), w), &lgr), appCfg)
+
+	require.NoError(t, runInstall(ctx, &InstallOptions{
+		CliParams: cliParams,
+		IOStreams: ioStreams,
+		Platform:  plat,
+	}, []string{"alpha-sso"}))
+
+	alphaInfo := infoCache.Get("alpha-sso")
+	require.NotNil(t, alphaInfo)
+	assert.Equal(t, []authpkg.Flow{authpkg.FlowDeviceCode}, alphaInfo.Flows)
+
+	betaInfo := infoCache.Get("beta-sso")
+	require.NotNil(t, betaInfo)
+	assert.Equal(t, []authpkg.Flow{authpkg.FlowServicePrincipal}, betaInfo.Flows, "sibling handler must not inherit alpha-sso's flows")
+	assert.Equal(t, "Beta Machine SSO", betaInfo.DisplayName)
+
+	assert.Nil(t, infoCache.Get("missing-sso"), "sibling handler failing probe must be invalidated rather than inheriting alpha-sso metadata")
 }

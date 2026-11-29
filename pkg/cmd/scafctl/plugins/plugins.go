@@ -12,13 +12,10 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
-	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
-	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
-	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/spf13/cobra"
@@ -91,58 +88,12 @@ func invalidateProviderDescriptorAliases(ctx context.Context, descCache *plugin.
 	plugin.InvalidateProviderDescriptorAliases(ctx, descCache, names...)
 }
 
-// expandPluginCacheKeys expands a user-supplied plugin name or cache key into
-// kind-specific on-disk cache keys, preserving the kind of each official or
-// config-pinned alias so an auth-handler alias never matches a provider key
-// and vice versa.
 func expandPluginCacheKeys(ctx context.Context, rawName, kindFilter string) []string {
-	if strings.HasPrefix(rawName, "auth-handler-") {
-		if kindFilter != "" && kindFilter != string(solution.PluginKindAuthHandler) {
-			return nil
-		}
-		return []string{rawName}
-	}
-
-	ctx = ensureDefaultOfficialRegistries(ctx)
-	var out []string
-	seen := make(map[string]bool, 4)
-	add := func(key string) {
-		if key != "" && !seen[key] {
-			seen[key] = true
-			out = append(out, key)
-		}
-	}
-
-	if kindFilter == "" || kindFilter == string(solution.PluginKindProvider) {
-		add(plugin.PluginCacheKey(rawName, solution.PluginKindProvider))
-		if provReg := activeOfficialProviderRegistry(ctx); provReg != nil {
-			if op, ok := provReg.Get(rawName); ok && op.CatalogRef != "" {
-				add(plugin.PluginCacheKey(op.CatalogRef, solution.PluginKindProvider))
-			}
-		}
-	}
-	if kindFilter == "" || kindFilter == string(solution.PluginKindAuthHandler) {
-		add(plugin.PluginCacheKey(rawName, solution.PluginKindAuthHandler))
-		if cfg := config.FromContext(ctx); cfg != nil {
-			if hc, ok := cfg.Auth.Handlers[rawName]; ok && hc.Plugin != nil && hc.Plugin.Ref != "" {
-				add(plugin.PluginCacheKey(hc.Plugin.Ref, solution.PluginKindAuthHandler))
-			}
-		}
-		if authReg := authofficial.RegistryFromContext(ctx); authReg != nil {
-			if oh, ok := authReg.Get(rawName); ok && oh.CatalogRef != "" {
-				add(plugin.PluginCacheKey(oh.CatalogRef, solution.PluginKindAuthHandler))
-			}
-		}
-	}
-	return out
+	return plugin.ExpandPluginCacheKeys(ctx, rawName, kindFilter)
 }
 
 func releaseFetchResults(results []plugin.FetchResult) {
-	for i := range results {
-		if results[i].Release != nil {
-			results[i].Release()
-		}
-	}
+	plugin.ReleaseFetchResults(results)
 }
 
 // writeEmptySliceResults writes [] to real stdout for structured, interactive,

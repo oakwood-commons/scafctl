@@ -460,6 +460,8 @@ func TestRunPrune_AuthHandlerNormalizedAndInvalidatesCaches(t *testing.T) {
 	seedTestCache(t, cacheDir, "auth-handler-entra", "0.4.0")
 	seedTestCache(t, cacheDir, "exec", "0.1.0")
 	seedTestCache(t, cacheDir, "exec", "0.2.0")
+	untouchedBinPath, putErr := plugin.NewCache(cacheDir).Put("untouched-prov", "0.1.0", plugin.CurrentPlatform(), []byte("untouched-bin"))
+	require.NoError(t, putErr)
 
 	descCache := descriptorCacheFor(bin)
 	require.NoError(t, descCache.Put("exec", provider.Descriptor{
@@ -468,7 +470,7 @@ func TestRunPrune_AuthHandlerNormalizedAndInvalidatesCaches(t *testing.T) {
 		Version:      semver.MustParse("0.2.0"),
 		Capabilities: []provider.Capability{provider.CapabilityAction},
 	}))
-	require.NoError(t, descCache.Put("untouched-prov", provider.Descriptor{
+	require.NoError(t, descCache.PutForBinary("untouched-prov", untouchedBinPath, provider.Descriptor{
 		Name:         "untouched-prov",
 		APIVersion:   "v1",
 		Version:      semver.MustParse("0.1.0"),

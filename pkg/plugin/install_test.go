@@ -1,0 +1,254 @@
+// Copyright 2025-2026 Oakwood Commons
+// SPDX-License-Identifier: Apache-2.0
+
+package plugin
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/Masterminds/semver/v3"
+	"github.com/go-logr/logr"
+	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
+	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	"github.com/oakwood-commons/scafctl/pkg/provider/official"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+type stubInstallCatalogFetcher struct {
+	artifacts map[string][]byte
+	resolveFn func(name string, kind catalog.ArtifactKind) error
+}
+
+func (s *stubInstallCatalogFetcher) key(kind catalog.ArtifactKind, name string) string {
+	return string(kind) + "/" + name
+}
+
+func (s *stubInstallCatalogFetcher) ResolvePlugin(_ context.Context, name string, kind catalog.ArtifactKind, _ string, _ ...catalog.Option) (catalog.ArtifactInfo, error) {
+	if s.resolveFn != nil {
+		if err := s.resolveFn(name, kind); err != nil {
+			return catalog.ArtifactInfo{}, err
+		}
+	}
+	if _, ok := s.artifacts[s.key(kind, name)]; !ok {
+		return catalog.ArtifactInfo{}, &catalog.ArtifactNotFoundError{
+			Reference: catalog.Reference{Kind: kind, Name: name},
+		}
+	}
+	return catalog.ArtifactInfo{
+		Reference: catalog.Reference{
+			Kind:    kind,
+			Name:    name,
+			Version: semver.MustParse("1.0.0"),
+		},
+		Catalog: "test-cat",
+	}, nil
+}
+
+func (s *stubInstallCatalogFetcher) FetchPlugin(_ context.Context, name string, kind catalog.ArtifactKind, _, _ string, _ ...catalog.Option) ([]byte, catalog.ArtifactInfo, error) {
+	data, ok := s.artifacts[s.key(kind, name)]
+	if !ok {
+		return nil, catalog.ArtifactInfo{}, &catalog.ArtifactNotFoundError{
+			Reference: catalog.Reference{Kind: kind, Name: name},
+		}
+	}
+	return data, catalog.ArtifactInfo{
+		Reference: catalog.Reference{
+			Kind:    kind,
+			Name:    name,
+			Version: semver.MustParse("1.0.0"),
+		},
+		Catalog: "test-cat",
+	}, nil
+}
+
+func (s *stubInstallCatalogFetcher) ResolveContentDigest(_ context.Context, name string, kind catalog.ArtifactKind, _, _, _ string, _ ...catalog.Option) (catalog.ContentDigestInfo, error) {
+	data, ok := s.artifacts[s.key(kind, name)]
+	if !ok {
+		return catalog.ContentDigestInfo{}, &catalog.ArtifactNotFoundError{
+			Reference: catalog.Reference{Kind: kind, Name: name},
+		}
+	}
+	return catalog.ContentDigestInfo{ContentDigest: fmt.Sprintf("sha256:%x", sha256.Sum256(data))}, nil
+}
+
+func TestParseNameVersion_AndCompletionAndKeyExpansion(t *testing.T) {
+	t.Parallel()
+
+	n, v := ParseNameVersion("github@0.5.0")
+	assert.Equal(t, "github", n)
+	assert.Equal(t, "0.5.0", v)
+
+	n, v = ParseNameVersion("@invalid")
+	assert.Equal(t, "@invalid", n)
+	assert.Empty(t, v)
+
+	cfg := &config.Config{
+		Auth: config.GlobalAuthConfig{
+			Handlers: map[string]config.HandlerConfig{
+				"pinned-sso": {Plugin: &config.HandlerPluginConfig{Ref: "sso-artifact", Version: "^1.0.0"}},
+			},
+		},
+	}
+	ctx := config.WithConfig(t.Context(), cfg)
+
+	names := CompleteInstallPluginNames(ctx, "", []string{"entra@0.4.0"})
+	assert.Contains(t, names, "exec")
+	assert.Contains(t, names, "github")
+	assert.Contains(t, names, "pinned-sso")
+	assert.NotContains(t, names, "entra")
+
+	cacheDir := t.TempDir()
+	cache := NewCache(cacheDir)
+	plat := CurrentPlatform()
+	_, err := cache.Put("auth-handler-sso-artifact", "1.0.0", plat, []byte("bin"))
+	require.NoError(t, err)
+
+	matched := ResolveUpdateCachedKeys(ctx, cache, "pinned-sso", "", plat)
+	assert.Equal(t, []string{"auth-handler-sso-artifact"}, matched)
+	assert.Nil(t, ResolveUpdateCachedKeys(ctx, nil, "pinned-sso", "", plat))
+	assert.Nil(t, ExpandPluginCacheKeys(ctx, "auth-handler-sso-artifact", "provider"))
+}
+
+func TestPlanStandalonePlugins_AndInstallStandalonePlans(t *testing.T) {
+	t.Parallel()
+
+	// Validation & dual-kind version guard.
+	_, err := PlanStandalonePlugins(t.Context(), []string{"github@0.5.0"}, "", "")
+	require.Error(t, err)
+	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+
+	_, err = PlanStandalonePlugins(t.Context(), []string{"../bad"}, "", "")
+	require.Error(t, err)
+	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+
+	// Disabled official auth handlers returns ConfigError when explicitly requested.
+	disabledAuthCtx := config.WithConfig(t.Context(), &config.Config{
+		Settings: config.Settings{DisableOfficialAuthHandlers: true},
+	})
+	_, err = PlanStandalonePlugins(disabledAuthCtx, []string{"entra"}, "auth-handler", "")
+	require.Error(t, err)
+	assert.Equal(t, exitcode.ConfigError, exitcode.GetCode(err))
+
+	// Build standalone plans covering single, dual-both (partial catalog), and unknown fallback.
+	ctx := official.WithRegistry(
+		authofficial.WithRegistry(t.Context(), authofficial.NewRegistryFrom([]authofficial.AuthHandler{
+			{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
+			{Name: "entra", CatalogRef: "entra", DefaultVersion: "latest"},
+		})),
+		official.NewRegistryFrom([]official.Provider{
+			{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
+			{Name: "exec", CatalogRef: "exec", DefaultVersion: "latest"},
+		}),
+	)
+
+	plans, err := PlanStandalonePlugins(ctx, []string{"exec", "github", "custom-auth"}, "", "")
+	require.NoError(t, err)
+	require.Len(t, plans, 3)
+	assert.Equal(t, StandaloneInstallSingle, plans[0].Mode)
+	assert.Equal(t, StandaloneInstallDualBoth, plans[1].Mode)
+	assert.Len(t, plans[1].DryRunDependencies(), 2)
+	assert.Equal(t, StandaloneInstallUnknownFallback, plans[2].Mode)
+
+	stubCat := &stubInstallCatalogFetcher{
+		artifacts: map[string][]byte{
+			"provider/exec":            []byte("exec-bin"),
+			"provider/github":          []byte("github-prov-bin"),
+			"auth-handler/custom-auth": []byte("custom-auth-bin"),
+		},
+	}
+	fetcher := NewFetcher(FetcherConfig{
+		CatalogFetcher: stubCat,
+		Cache:          NewCache(t.TempDir()),
+		Platform:       CurrentPlatform(),
+		Logger:         logr.Discard(),
+	})
+
+	var notified []string
+	var skipped []string
+	installed, err := InstallStandalonePlans(ctx, plans, StandaloneInstallConfig{
+		DefaultFetcher: fetcher,
+		OnFetched: func(r FetchResult, _, _ string) {
+			notified = append(notified, string(r.Kind)+"/"+r.Name)
+		},
+		OnSkippedCompanion: func(displayName string, skippedKind solution.PluginKind) {
+			skipped = append(skipped, displayName+":"+string(skippedKind))
+		},
+	})
+	require.NoError(t, err)
+	defer ReleaseStandaloneFetchedPlugins(installed)
+
+	require.Len(t, installed, 3)
+	assert.Equal(t, []string{"provider/exec", "provider/github", "auth-handler/custom-auth"}, notified)
+	assert.Equal(t, []string{"github:auth-handler"}, skipped)
+
+	// Unknown fallback with DisableThirdPartyAuthHandlers returns ConfigError.
+	thirdPartyOffCtx := config.WithConfig(ctx, &config.Config{
+		Settings: config.Settings{DisableThirdPartyAuthHandlers: true},
+	})
+	fallbackPlans, err := PlanStandalonePlugins(thirdPartyOffCtx, []string{"unknown-third-party"}, "", "")
+	require.NoError(t, err)
+	_, err = InstallStandalonePlans(thirdPartyOffCtx, fallbackPlans, StandaloneInstallConfig{
+		DefaultFetcher: fetcher,
+	})
+	require.Error(t, err)
+	assert.Equal(t, exitcode.ConfigError, exitcode.GetCode(err))
+}
+
+func TestPolicyCatalogFetcher_EnforcesKindPoliciesAndTypedNilSafety(t *testing.T) {
+	t.Parallel()
+
+	// Typed-nil *catalog.PluginFetcher must normalize to nil rather than panicking.
+	var typedNil *catalog.PluginFetcher
+	pfNil := NewPolicyCatalogFetcher(t.Context(), PolicyCatalogFetcherConfig{
+		DefaultFetcher:           typedNil,
+		ProviderFetcher:          typedNil,
+		ExcludeOfficialProviders: true,
+	})
+	_, err := pfNil.ResolvePlugin(t.Context(), "exec", catalog.ArtifactKindProvider, "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "disableOfficialProviders")
+	assert.Nil(t, pfNil.Catalogs())
+
+	// Third-party auth-handler blocked while official CatalogRef alias is allowed.
+	cfg := &config.Config{
+		Settings: config.Settings{DisableThirdPartyAuthHandlers: true},
+	}
+	ctx := authofficial.WithRegistry(config.WithConfig(t.Context(), cfg), authofficial.NewRegistryFrom([]authofficial.AuthHandler{
+		{Name: "okta", CatalogRef: "okta-handler", DefaultVersion: "latest"},
+	}))
+	stubCat := &stubInstallCatalogFetcher{
+		artifacts: map[string][]byte{
+			"auth-handler/okta-handler": []byte("okta-bin"),
+			"auth-handler/rogue-idp":    []byte("rogue-bin"),
+			"provider/custom-prov":      []byte("prov-bin"),
+		},
+	}
+	pf := NewPolicyCatalogFetcher(ctx, PolicyCatalogFetcherConfig{
+		DefaultFetcher: stubCat,
+	})
+
+	info, err := pf.ResolvePlugin(ctx, "okta-handler", catalog.ArtifactKindAuthHandler, "")
+	require.NoError(t, err)
+	assert.Equal(t, "1.0.0", info.Reference.Version.String())
+
+	_, err = pf.ResolvePlugin(ctx, "rogue-idp", catalog.ArtifactKindAuthHandler, "")
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrExternalDisabled) || strings.Contains(err.Error(), "third-party auth handlers are disabled"))
+
+	data, _, err := pf.FetchPlugin(ctx, "custom-prov", catalog.ArtifactKindProvider, "1.0.0", CurrentPlatform())
+	require.NoError(t, err)
+	assert.Equal(t, []byte("prov-bin"), data)
+
+	dgst, err := pf.ResolveContentDigest(ctx, "custom-prov", catalog.ArtifactKindProvider, "1.0.0", CurrentPlatform(), "")
+	require.NoError(t, err)
+	assert.Equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("prov-bin"))), dgst.ContentDigest)
+}

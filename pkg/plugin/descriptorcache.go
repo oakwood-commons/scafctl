@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -176,6 +177,58 @@ func (c *DescriptorCache) Invalidate(name string) {
 	if p, err := c.safePath(name); err == nil {
 		os.Remove(p)
 	}
+}
+
+// InvalidateByPluginArtifact removes cached descriptor entries bound to the
+// named plugin artifact's binary directory or filename (such as providers
+// exported under distinct names by a multi-provider plugin bundle), as well as
+// legacy or unbound entries lacking binary identity metadata.
+func (c *DescriptorCache) InvalidateByPluginArtifact(artifactName string) {
+	if c == nil || c.dir == "" || !IsValidPluginSegment(artifactName) {
+		return
+	}
+	entries, err := os.ReadDir(c.dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		p := filepath.Join(c.dir, entry.Name())
+		data, readErr := os.ReadFile(p) //nolint:gosec // G304: entry.Name() comes from os.ReadDir(c.dir)
+		if readErr != nil {
+			continue
+		}
+		var cached descriptorCacheEntry
+		if jsonErr := json.Unmarshal(data, &cached); jsonErr != nil {
+			_ = os.Remove(p)
+			continue
+		}
+		if descriptorEntryMatchesArtifact(cached.BinaryPath, artifactName) {
+			_ = os.Remove(p)
+		}
+	}
+}
+
+func descriptorEntryMatchesArtifact(binaryPath, artifactName string) bool {
+	if binaryPath == "" {
+		return true
+	}
+	slashed := filepath.ToSlash(filepath.Clean(binaryPath))
+	base := path.Base(slashed)
+	if ext := path.Ext(base); strings.EqualFold(ext, ".exe") {
+		base = base[:len(base)-len(ext)]
+	}
+	if base == artifactName {
+		return true
+	}
+	for _, seg := range []string{"/provider/", "/providers/", "/plugins/"} {
+		if strings.Contains(slashed, seg+artifactName+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // InvalidateAll removes all cached entries.
