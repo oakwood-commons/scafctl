@@ -1979,6 +1979,36 @@ func TestCollectTemplateFileResolverRefs_BundleNonTplExtension(t *testing.T) {
 	assert.True(t, refs["appName"], "should find appName reference in a bundle-included .yaml template")
 }
 
+func TestCollectTemplateFileResolverRefs_BundleIncludeConfinedToSolutionDir(t *testing.T) {
+	// Patterns that escape solutionDir via traversal or absolute paths must be
+	// ignored rather than stat'ing or reading files outside the bundle root.
+	outerDir := t.TempDir()
+	solDir := filepath.Join(outerDir, "sub")
+	siblingDir := filepath.Join(outerDir, "sub-sibling")
+	require.NoError(t, os.MkdirAll(solDir, 0o755))
+	require.NoError(t, os.MkdirAll(siblingDir, 0o755))
+
+	outsideFile := filepath.Join(outerDir, "outside.tpl")
+	require.NoError(t, os.WriteFile(outsideFile, []byte(`{{ .escapedRef }}`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(siblingDir, "sib.tpl"), []byte(`{{ .siblingRef }}`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(solDir, "inside.tpl"), []byte(`{{ .insideRef }}`), 0o644))
+
+	sol := &solution.Solution{}
+	sol.Bundle = solution.Bundle{
+		Include: []string{
+			"../outside.tpl",
+			"../sub-sibling/*.tpl",
+			outsideFile,
+			"*.tpl",
+		},
+	}
+
+	refs := collectTemplateFileResolverRefs(sol, solDir)
+	assert.True(t, refs["insideRef"], "should find reference inside solutionDir")
+	assert.False(t, refs["escapedRef"], "must not read parent directory file outside solutionDir")
+	assert.False(t, refs["siblingRef"], "must not read sibling directory sharing prefix")
+}
+
 func TestCollectTemplateFileResolverRefs_SkipsNonTemplateFiles(t *testing.T) {
 	// Binary/non-template files reached via a directory provider must be skipped
 	// gracefully (no panic, no spurious references) rather than crashing the scan.
