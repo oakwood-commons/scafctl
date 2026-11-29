@@ -52,9 +52,12 @@ type lazyInitAttempt struct {
 // served from static metadata, so registry.List() and registry.Has() work
 // without any I/O.
 type LazyAuthHandlerWrapper struct {
-	name         string
-	displayName  string
-	debugLogging bool
+	name              string
+	displayName       string
+	binPath           string
+	version           string
+	debugLogging      bool
+	verifyBeforeStart func(ctx context.Context) error
 
 	// initFn starts the plugin subprocess and returns the real wrapper.
 	// Failed attempts do not latch initDone, allowing later calls to retry.
@@ -83,6 +86,14 @@ type LazyAuthHandlerConfig struct {
 	// BinPath is the absolute path to the cached plugin binary.
 	BinPath string
 
+	// Version is the resolved plugin version for the cached binary when known.
+	Version string
+
+	// VerifyBeforeStart, when non-nil, is invoked before starting or probing
+	// the plugin binary so catalog-backed cache hits verify their content
+	// digest and signature policy prior to execution.
+	VerifyBeforeStart func(ctx context.Context) error
+
 	// PluginCfg is passed to ConfigureAuthHandler after startup.
 	// Ignored when PluginCfgFn is set.
 	PluginCfg *ProviderConfig
@@ -103,13 +114,23 @@ type LazyAuthHandlerConfig struct {
 // startup until a method requiring the plugin is called.
 func NewLazyAuthHandlerWrapper(cfg LazyAuthHandlerConfig) *LazyAuthHandlerWrapper {
 	return &LazyAuthHandlerWrapper{
-		name:         cfg.Name,
-		displayName:  cfg.Name, // best we can do without starting the plugin
-		debugLogging: DebugLoggingEnabled(cfg.ClientOpts...),
+		name:              cfg.Name,
+		displayName:       cfg.Name, // best we can do without starting the plugin
+		binPath:           cfg.BinPath,
+		version:           cfg.Version,
+		debugLogging:      DebugLoggingEnabled(cfg.ClientOpts...),
+		verifyBeforeStart: cfg.VerifyBeforeStart,
 		initFn: func(ctx context.Context) (*AuthHandlerWrapper, error) {
+			if cfg.VerifyBeforeStart != nil {
+				if err := cfg.VerifyBeforeStart(ctx); err != nil {
+					return nil, fmt.Errorf("verifying auth handler plugin %s: %w", cfg.Name, err)
+				}
+			}
+
 			lgr := logger.FromContext(ctx)
 			lgr.V(1).Info("lazy-starting auth handler plugin", "handler", cfg.Name, "path", cfg.BinPath)
 
+			fp, hasFP := StatBinaryFingerprint(cfg.BinPath)
 			client, err := NewAuthHandlerClient(cfg.BinPath, cfg.ClientOpts...)
 			if err != nil {
 				return nil, fmt.Errorf("starting auth handler plugin %s: %w", cfg.Name, err)
@@ -126,7 +147,11 @@ func NewLazyAuthHandlerWrapper(cfg LazyAuthHandlerConfig) *LazyAuthHandlerWrappe
 			// Find the handler matching our name.
 			for _, info := range handlers {
 				if info.Name == cfg.Name {
-					return configureLazyWrapper(ctx, client, info, cfg), nil
+					w := configureLazyWrapper(ctx, client, info, cfg)
+					if hasFP {
+						w.SetBinaryFingerprint(fp)
+					}
+					return w, nil
 				}
 			}
 
@@ -141,6 +166,9 @@ func NewLazyAuthHandlerWrapper(cfg LazyAuthHandlerConfig) *LazyAuthHandlerWrappe
 func configureLazyWrapper(ctx context.Context, client *AuthHandlerClient, info AuthHandlerInfo, cfg LazyAuthHandlerConfig) *AuthHandlerWrapper {
 	lgr := logger.FromContext(ctx)
 	wrapper := NewAuthHandlerWrapper(client, info)
+	if cfg.Version != "" {
+		wrapper.SetVersion(cfg.Version)
+	}
 
 	// Resolve trusted domains (official + operator config) and fail
 	// closed on device-code verification when none resolve. Official
@@ -337,6 +365,52 @@ func (l *LazyAuthHandlerWrapper) IsInitialized() bool {
 // options enable debug logging when the subprocess starts.
 func (l *LazyAuthHandlerWrapper) DebugLoggingEnabled() bool {
 	return l.debugLogging
+}
+
+// BinPath returns the plugin binary path backing this lazy wrapper.
+func (l *LazyAuthHandlerWrapper) BinPath() string {
+	if w := l.wrapper.Load(); w != nil {
+		if p := w.BinPath(); p != "" {
+			return p
+		}
+	}
+	return l.binPath
+}
+
+// Version returns the resolved plugin version backing this lazy wrapper, or empty when unknown.
+func (l *LazyAuthHandlerWrapper) Version() string {
+	if w := l.wrapper.Load(); w != nil {
+		if v := w.Version(); v != "" {
+			return v
+		}
+	}
+	return l.version
+}
+
+// HasVerifyBeforeStart reports whether a pre-execution verification callback is configured.
+func (l *LazyAuthHandlerWrapper) HasVerifyBeforeStart() bool {
+	return l != nil && l.verifyBeforeStart != nil
+}
+
+// VerifyBinary runs any configured pre-execution verification callback for the
+// backing binary without starting the long-lived plugin subprocess.
+func (l *LazyAuthHandlerWrapper) VerifyBinary(ctx context.Context) error {
+	if l == nil || l.verifyBeforeStart == nil {
+		return nil
+	}
+	return l.verifyBeforeStart(ctx)
+}
+
+// BinaryFingerprint returns the startup BinaryFingerprint of the initialized
+// underlying wrapper when available.
+func (l *LazyAuthHandlerWrapper) BinaryFingerprint() (BinaryFingerprint, bool) {
+	if l == nil {
+		return BinaryFingerprint{}, false
+	}
+	if w := l.wrapper.Load(); w != nil {
+		return w.BinaryFingerprint()
+	}
+	return BinaryFingerprint{}, false
 }
 
 // --- auth.Handler (static, no plugin needed) ---

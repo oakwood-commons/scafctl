@@ -171,6 +171,36 @@ func TestContextualToolFilter(t *testing.T) {
 		assert.NotContains(t, names, "list_auth_handlers")
 		assert.Contains(t, names, "lint_solution")
 	})
+
+	t.Run("DisableOfficialAuthHandlers keeps auth tools visible for eligible config-pinned handler", func(t *testing.T) {
+		ctx := authofficial.WithRegistry(context.Background(), authofficial.NewRegistry())
+		srv := &Server{
+			ctx:     ctx,
+			authReg: auth.NewRegistry(),
+			config: &config.Config{
+				Settings: config.Settings{DisableOfficialAuthHandlers: true},
+				Auth: config.GlobalAuthConfig{
+					Handlers: map[string]config.HandlerConfig{
+						"pinned-vault": {Plugin: &config.HandlerPluginConfig{Ref: "vault-auth"}},
+					},
+				},
+			},
+			registry: provider.NewRegistry(),
+		}
+
+		filter := contextualToolFilter(srv)
+		tools := []mcp.Tool{
+			{Name: "auth_status"},
+			{Name: "list_auth_handlers"},
+			{Name: "lint_solution"},
+		}
+
+		filtered := filter(context.Background(), tools)
+		names := toolNames(filtered)
+		assert.Contains(t, names, "auth_status")
+		assert.Contains(t, names, "list_auth_handlers")
+		assert.Contains(t, names, "lint_solution")
+	})
 }
 
 func toolNames(tools []mcp.Tool) []string {

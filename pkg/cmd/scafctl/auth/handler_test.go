@@ -5,14 +5,12 @@ package auth
 
 import (
 	"context"
-	"os"
-	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -111,10 +109,8 @@ func TestListActiveHandlers_SurfacesInstalledAuthPlugin(t *testing.T) {
 	// Layout: <cacheDir>/<key>/<ver>/<plat>/<key>.
 	const binaryName = "mycli-surfaces-test"
 	cacheDir := settings.PluginCacheDirFor(binaryName)
-	platformDir := runtime.GOOS + "-" + runtime.GOARCH
-	pluginDir := filepath.Join(cacheDir, "auth-handler-openshift", "0.1.0", platformDir)
-	require.NoError(t, os.MkdirAll(pluginDir, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(pluginDir, "auth-handler-openshift"), []byte("binary"), 0o600))
+	_, err := plugin.NewCache(cacheDir).Put("auth-handler-openshift", "0.1.0", plugin.CurrentPlatform(), []byte("binary"))
+	require.NoError(t, err)
 
 	registry := auth.NewRegistry()
 	require.NoError(t, registry.Register(auth.NewMockHandler("gcp")))

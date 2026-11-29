@@ -107,7 +107,7 @@ func TestRootOptions_AuthPageRendererAndAlternateBinaryName(t *testing.T) {
 		})
 		defer cleanup()
 
-		cmd.SetArgs([]string{"auth", "list", "-o", "json"})
+		cmd.SetArgs([]string{"auth", "token", "list", "-o", "json"})
 		require.NoError(t, cmd.Execute(), "stderr: %s", errBuf.String())
 		assert.ElementsMatch(t, []authpage.Data{
 			{BinaryName: "mycli", State: authpage.StateSuccess},

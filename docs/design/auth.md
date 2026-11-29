@@ -172,7 +172,7 @@ Auth handlers are managed via a thread-safe registry (`auth.Registry`). CLI comm
 
 - Built-in handlers registered at startup
 - Plugin-loaded handlers registered after discovery
-- Dynamic handler enumeration for commands like `auth list` and `auth status` (shows all registered handlers)
+- Dynamic handler enumeration for commands like `get auth-handler`, `auth handlers`, `auth token list`, and `auth status` (shows all registered and locally cached handlers)
 
 ---
 
@@ -337,7 +337,7 @@ WIF and the device-code refresh token are **completely independent** and stored 
 
 - WIF reads only environment variables and the projected token file -- it never reads, writes, or modifies `scafctl.auth.entra.refresh_token`
 - Running `scafctl auth login entra` with WIF env vars present does **not** clear or replace any stored refresh token
-- A refresh token from a prior device-code login may silently coexist in the secret store while WIF is active; `scafctl auth list` will display both
+- A refresh token from a prior device-code login may silently coexist in the secret store while WIF is active; `scafctl auth token list` will display both
 
 ### Fallback Behavior
 
@@ -347,7 +347,7 @@ This is useful in migration scenarios, for example when bootstrapping WIF on a c
 
 ### Stale Stored Credentials
 
-Because WIF never clears the secret store, a refresh token from a previous device-code login may remain stored after WIF is deployed. While this token is never used while WIF is active, it still appears in `scafctl auth list` and counts against the 90-day idle expiry.
+Because WIF never clears the secret store, a refresh token from a previous device-code login may remain stored after WIF is deployed. While this token is never used while WIF is active, it still appears in `scafctl auth token list` and counts against the 90-day idle expiry.
 
 If you want a clean state after switching to WIF, explicitly clear stored credentials:
 

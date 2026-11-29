@@ -99,6 +99,9 @@ func hostInTrustedDomains(rawURL string, trusted []string) bool {
 type AuthHandlerWrapper struct {
 	client         *AuthHandlerClient
 	handlerName    string
+	version        string
+	binFingerprint BinaryFingerprint
+	hasFingerprint bool
 	info           AuthHandlerInfo
 	trustedDomains []string
 	// requireTrustedDomains, when true, makes device-code verification fail
@@ -184,6 +187,48 @@ func (w *AuthHandlerWrapper) Name() string {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	return w.info.Name
+}
+
+// SetVersion records the resolved plugin version backing this wrapper.
+func (w *AuthHandlerWrapper) SetVersion(version string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.version = version
+}
+
+// Version returns the resolved plugin version backing this wrapper, or empty when unknown.
+func (w *AuthHandlerWrapper) Version() string {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.version
+}
+
+// BinPath returns the binary path of the underlying plugin client, or empty when unset.
+func (w *AuthHandlerWrapper) BinPath() string {
+	if w == nil || w.client == nil {
+		return ""
+	}
+	return w.client.Path()
+}
+
+// SetBinaryFingerprint records the BinaryFingerprint captured when the backing
+// plugin binary was started.
+func (w *AuthHandlerWrapper) SetBinaryFingerprint(fp BinaryFingerprint) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.binFingerprint = fp
+	w.hasFingerprint = fp.Path != ""
+}
+
+// BinaryFingerprint returns the BinaryFingerprint captured when the backing
+// plugin binary started, if known.
+func (w *AuthHandlerWrapper) BinaryFingerprint() (BinaryFingerprint, bool) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if !w.hasFingerprint {
+		return BinaryFingerprint{}, false
+	}
+	return w.binFingerprint, true
 }
 
 // DisplayName implements auth.Handler.

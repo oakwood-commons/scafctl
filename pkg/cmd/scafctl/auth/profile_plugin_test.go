@@ -523,10 +523,10 @@ func TestExplicitProfileDefault_NeverTargetsActiveWorkProfile(t *testing.T) {
 		assert.Contains(t, sb.b.String(), "tok:built-in:default-client:default-tenant")
 	}
 
-	// 5. auth list entra --profile default
+	// 5. auth token list entra --profile default
 	{
 		ctx, ioStreams, sb := newWiredCtx(t)
-		cmd := CommandList(settings.NewCliParams(), ioStreams, "scafctl/auth")
+		cmd := CommandTokenList(settings.NewCliParams(), ioStreams, "scafctl/auth/token")
 		cmd.SetContext(ctx)
 		cmd.SetArgs([]string{"entra", "--profile", "default", "-o", "json"})
 		require.NoError(t, cmd.Execute())

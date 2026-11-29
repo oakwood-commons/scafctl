@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -15,9 +16,12 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/oakwood-commons/scafctl-plugin-sdk/plugin/proto"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
+	"github.com/oakwood-commons/scafctl/pkg/auth/handlerinfo"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -1076,4 +1080,184 @@ func TestHandleAuthColdStartOfficialCatalog(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "work", mock.LastContextProfile)
 	})
+}
+
+func TestHandleAuth_ConfigPinnedAndCachedThirdParty(t *testing.T) {
+	xdgRoot := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(xdgRoot, "cache"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(xdgRoot, "data"))
+
+	const embedder = "mycli"
+
+	// Seed a cached third-party auth-handler plugin under "mycli" with warm static metadata.
+	pluginCache := plugin.NewCache(settings.PluginCacheDirFor(embedder))
+	cacheKey := plugin.PluginCacheKey("custom-sso", solution.PluginKindAuthHandler)
+	binPath, err := pluginCache.Put(cacheKey, "0.5.0", plugin.CurrentPlatform(), []byte("#!/bin/sh\nexit 1\n"))
+	require.NoError(t, err)
+
+	require.NoError(t, plugin.NewAuthHandlerInfoCacheFor(embedder, 0).PutForBinary("custom-sso", binPath, plugin.AuthHandlerInfo{
+		Name:         "custom-sso",
+		DisplayName:  "Custom SSO",
+		Flows:        []auth.Flow{auth.FlowDeviceCode},
+		Capabilities: []auth.Capability{auth.CapHostname},
+	}))
+
+	appCfg := &config.Config{
+		Auth: config.GlobalAuthConfig{
+			Handlers: map[string]config.HandlerConfig{
+				"pinned-vault": {
+					Plugin: &config.HandlerPluginConfig{Ref: "vault-auth", Version: "^1.0.0"},
+				},
+			},
+		},
+	}
+
+	fallbackCalled := false
+	reg := auth.NewRegistry(auth.WithFallbackResolver(func(_ context.Context, name string) (auth.Handler, error) {
+		fallbackCalled = true
+		return nil, fmt.Errorf("unexpected fallback download for %q", name)
+	}))
+	baseCtx := config.WithConfig(context.Background(), appCfg)
+	baseCtx = settings.IntoContext(baseCtx, &settings.Run{BinaryName: embedder})
+	baseCtx = auth.WithRegistry(baseCtx, reg)
+
+	var lazyWrappers []*plugin.LazyAuthHandlerWrapper
+	reg.SetDiscoveryFunc(handlerinfo.NewCachedDiscoveryFunc(handlerinfo.CachedDiscoveryConfig{
+		Registry:    reg,
+		BaseContext: func() context.Context { return baseCtx },
+		BinaryName:  embedder,
+		OnRegister: func(l *plugin.LazyAuthHandlerWrapper) {
+			lazyWrappers = append(lazyWrappers, l)
+		},
+	}))
+
+	srv, err := NewServer(
+		WithServerName(embedder),
+		WithServerVersion("test"),
+		WithServerConfig(appCfg),
+		WithServerContext(baseCtx),
+		WithServerAuthRegistry(reg),
+	)
+	require.NoError(t, err)
+	srv.cfgReloader = nil
+
+	// 1. list_auth_handlers discovers cached custom-sso (from warm AuthHandlerInfoCache without starting subprocess)
+	// and uncached config-pinned pinned-vault (status: available, source: config) with zero fallback fetches.
+	listRes, err := srv.handleListAuthHandlers(context.Background(), mcp.CallToolRequest{})
+	require.NoError(t, err)
+	require.False(t, listRes.IsError)
+	assert.False(t, fallbackCalled)
+	require.Len(t, lazyWrappers, 1)
+	assert.False(t, lazyWrappers[0].IsInitialized(), "list_auth_handlers must not start lazy plugin subprocess when AuthHandlerInfoCache is warm")
+
+	var listPayload struct {
+		Handlers []struct {
+			Name         string   `json:"name"`
+			DisplayName  string   `json:"displayName"`
+			Status       string   `json:"status"`
+			Source       string   `json:"source"`
+			Version      string   `json:"version"`
+			Flows        []string `json:"flows"`
+			Capabilities []string `json:"capabilities"`
+		} `json:"handlers"`
+		Count int `json:"count"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(listRes.Content[0].(mcp.TextContent).Text), &listPayload))
+	require.Equal(t, 2, listPayload.Count)
+
+	assert.Equal(t, "custom-sso", listPayload.Handlers[0].Name)
+	assert.Equal(t, "Custom SSO", listPayload.Handlers[0].DisplayName)
+	assert.Equal(t, "installed", listPayload.Handlers[0].Status)
+	assert.Equal(t, "plugin", listPayload.Handlers[0].Source)
+	assert.Equal(t, "0.5.0", listPayload.Handlers[0].Version)
+	assert.Equal(t, []string{"device_code"}, listPayload.Handlers[0].Flows)
+	assert.Equal(t, []string{"hostname"}, listPayload.Handlers[0].Capabilities)
+
+	assert.Equal(t, "pinned-vault", listPayload.Handlers[1].Name)
+	assert.Equal(t, "available", listPayload.Handlers[1].Status)
+	assert.Equal(t, "config", listPayload.Handlers[1].Source)
+	assert.Equal(t, []string{}, listPayload.Handlers[1].Flows)
+	assert.Equal(t, []string{}, listPayload.Handlers[1].Capabilities)
+
+	// 2. auth_status includes pinned-vault as unauthenticated without triggering fallback download.
+	statusReq := mcp.CallToolRequest{}
+	statusReq.Params.Name = "auth_status"
+	statusRes, err := srv.handleAuthStatus(context.Background(), statusReq)
+	require.NoError(t, err)
+	require.False(t, statusRes.IsError)
+	assert.False(t, fallbackCalled, "auth_status must not trigger fallback downloads for uncached config-pinned handlers")
+
+	// 3. With DisableOfficialAuthHandlers enabled and an empty runtime registry (only uncached pinned-vault configured),
+	// the advertised MCP tool list (Info / ListCapabilities) still exposes list_auth_handlers and auth_status.
+	pinnedOnlyCfg := &config.Config{
+		Settings: config.Settings{DisableOfficialAuthHandlers: true},
+		Auth: config.GlobalAuthConfig{
+			Handlers: map[string]config.HandlerConfig{
+				"pinned-vault": {
+					Plugin: &config.HandlerPluginConfig{Ref: "vault-auth", Version: "^1.0.0"},
+				},
+			},
+		},
+	}
+	pinnedOnlyCtx := config.WithConfig(context.Background(), pinnedOnlyCfg)
+	pinnedOnlyReg := auth.NewRegistry()
+	pinnedOnlyCtx = auth.WithRegistry(pinnedOnlyCtx, pinnedOnlyReg)
+	pinnedOnlySrv, err := NewServer(
+		WithServerName("empty-embedder"),
+		WithServerVersion("test"),
+		WithServerConfig(pinnedOnlyCfg),
+		WithServerContext(pinnedOnlyCtx),
+		WithServerAuthRegistry(pinnedOnlyReg),
+	)
+	require.NoError(t, err)
+	pinnedOnlySrv.cfgReloader = nil
+
+	infoBytes, err := pinnedOnlySrv.Info()
+	require.NoError(t, err)
+	var advertised struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	require.NoError(t, json.Unmarshal(infoBytes, &advertised))
+	advertisedNames := make([]string, 0, len(advertised.Tools))
+	for _, tool := range advertised.Tools {
+		advertisedNames = append(advertisedNames, tool.Name)
+	}
+	assert.Contains(t, advertisedNames, "list_auth_handlers")
+	assert.Contains(t, advertisedNames, "auth_status")
+
+	// When DisableThirdPartyAuthHandlers is also set, no handlers are eligible so auth tools are hidden.
+	bothDisabledCfg := &config.Config{
+		Settings: config.Settings{
+			DisableOfficialAuthHandlers:   true,
+			DisableThirdPartyAuthHandlers: true,
+		},
+		Auth: pinnedOnlyCfg.Auth,
+	}
+	bothDisabledCtx := auth.WithRegistry(config.WithConfig(context.Background(), bothDisabledCfg), auth.NewRegistry())
+	bothDisabledSrv, err := NewServer(
+		WithServerName("empty-embedder"),
+		WithServerVersion("test"),
+		WithServerConfig(bothDisabledCfg),
+		WithServerContext(bothDisabledCtx),
+		WithServerAuthRegistry(auth.NewRegistry()),
+	)
+	require.NoError(t, err)
+	bothDisabledSrv.cfgReloader = nil
+
+	disabledInfoBytes, err := bothDisabledSrv.Info()
+	require.NoError(t, err)
+	var disabledAdvertised struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	require.NoError(t, json.Unmarshal(disabledInfoBytes, &disabledAdvertised))
+	disabledNames := make([]string, 0, len(disabledAdvertised.Tools))
+	for _, tool := range disabledAdvertised.Tools {
+		disabledNames = append(disabledNames, tool.Name)
+	}
+	assert.NotContains(t, disabledNames, "list_auth_handlers")
+	assert.NotContains(t, disabledNames, "auth_status")
 }

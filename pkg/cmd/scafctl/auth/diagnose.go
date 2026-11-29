@@ -13,6 +13,7 @@ import (
 	"github.com/MakeNowJust/heredoc/v2"
 	authpkg "github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/auth/diagnose"
+	"github.com/oakwood-commons/scafctl/pkg/auth/handlerinfo"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/config"
@@ -200,7 +201,7 @@ func CommandDiagnose(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 							Category: "startup",
 							Name:     fmt.Sprintf("%s: startup latency", name),
 							Status:   diagnose.StatusOK,
-							Message:  fmt.Sprintf("Handler startup: n/a (%s, not measured)", installedHandlerSource(ctx, h)),
+							Message:  fmt.Sprintf("Handler startup: n/a (%s, not measured)", handlerinfo.ClassifyHandlerSource(h)),
 						})
 					}
 				}
@@ -470,12 +471,12 @@ func CommandDiagnose(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 //   - "plugin" if the handler is a plugin wrapper
 //   - "not found" if the handler is not registered
 func handlerSource(ctx context.Context, authReg *authpkg.Registry, name string) string {
-	if authReg == nil || !authReg.Has(name) {
+	if authReg == nil || !authReg.HasContext(ctx, name) {
 		return "not found"
 	}
 	handler, ok := authReg.GetRegistered(name)
 	if !ok || handler == nil {
 		return "not found"
 	}
-	return installedHandlerSource(ctx, handler)
+	return handlerinfo.ClassifyHandlerSource(handler)
 }

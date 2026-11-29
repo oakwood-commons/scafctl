@@ -5521,7 +5521,7 @@ func TestIntegration_AuthHandlersHelp(t *testing.T) {
 
 func TestIntegration_AuthList(t *testing.T) {
 	t.Parallel()
-	stdout, stderr, exitCode := runScafctl(t, "auth", "list", "-o", "json")
+	stdout, stderr, exitCode := runScafctl(t, "auth", "token", "list", "-o", "json")
 	combined := stdout + stderr
 
 	// With lazy auth handler loading, no handlers are registered until
@@ -5535,7 +5535,7 @@ func TestIntegration_AuthList(t *testing.T) {
 
 func TestIntegration_AuthListJSON(t *testing.T) {
 	t.Parallel()
-	stdout, stderr, exitCode := runScafctl(t, "auth", "list", "-o", "json")
+	stdout, stderr, exitCode := runScafctl(t, "auth", "token", "list", "-o", "json")
 	combined := stdout + stderr
 
 	// With lazy auth handler loading, the command may exit 1 with
@@ -5553,7 +5553,7 @@ func TestIntegration_AuthListJSON(t *testing.T) {
 
 func TestIntegration_AuthListHelp(t *testing.T) {
 	t.Parallel()
-	stdout, _, exitCode := runScafctl(t, "auth", "list", "--help")
+	stdout, _, exitCode := runScafctl(t, "auth", "token", "list", "--help")
 
 	assert.Equal(t, 0, exitCode)
 	assert.Contains(t, stdout, "handler")
@@ -6134,7 +6134,7 @@ func TestIntegration_AuthHandlersRemoveNotInstalled(t *testing.T) {
 
 func TestIntegration_AuthListJSONNoStdoutWarnings(t *testing.T) {
 	t.Parallel()
-	stdout, _, exitCode := runScafctl(t, "auth", "list", "-o", "json")
+	stdout, _, exitCode := runScafctl(t, "auth", "token", "list", "-o", "json")
 
 	// When exit code is 0 and there is stdout output, it must be valid JSON
 	// (no warnings mixed into stdout). Warnings should go to stderr.
@@ -6156,7 +6156,7 @@ func TestIntegration_AuthListJSONNoStdoutWarnings(t *testing.T) {
 
 func TestIntegration_AuthListPurgeHelp(t *testing.T) {
 	t.Parallel()
-	stdout, _, exitCode := runScafctl(t, "auth", "list", "--help")
+	stdout, _, exitCode := runScafctl(t, "auth", "token", "list", "--help")
 
 	assert.Equal(t, 0, exitCode)
 	assert.Contains(t, stdout, "purge-expired")
@@ -7314,8 +7314,8 @@ func TestIntegration_CustomOAuth2Handler_AuthList(t *testing.T) {
 `
 	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0o600))
 
-	// auth list should succeed (no tokens for custom handler, but no error)
-	_, _, exitCode := runScafctl(t, "--config", configPath, "auth", "list")
+	// auth token list should succeed (no tokens for custom handler, but no error)
+	_, _, exitCode := runScafctl(t, "--config", configPath, "auth", "token", "list")
 	assert.Equal(t, 0, exitCode)
 
 	// Verify the custom handler is registered via auth handlers
@@ -7558,7 +7558,7 @@ func TestIntegration_CustomOAuth2Handler_NameConflict(t *testing.T) {
 
 			// With debug logging on, the startup skip is observable. The CLI
 			// must not crash, and the conflicting handler must be skipped.
-			_, stderr, exitCode := runScafctl(t, "--config", configPath, "--log-level", "debug", "auth", "list")
+			_, stderr, exitCode := runScafctl(t, "--config", configPath, "--log-level", "debug", "auth", "token", "list")
 			assert.Equal(t, 0, exitCode)
 			assert.Containsf(t, stderr, "skipping", "reserved first-party name %q must be skipped", name)
 			assert.Contains(t, stderr, name)

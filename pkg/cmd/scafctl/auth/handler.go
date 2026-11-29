@@ -11,11 +11,10 @@ import (
 
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/auth/handlerdep"
+	"github.com/oakwood-commons/scafctl/pkg/auth/handlerinfo"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/config"
-	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
-	"github.com/oakwood-commons/scafctl/pkg/solution"
 )
 
 // handlerContextKey is used for test injection of handlers.
@@ -41,7 +40,6 @@ func handlerFromContext(ctx context.Context) auth.Handler {
 // For production use, it looks up the handler by name from the auth registry.
 // For tests, it returns the test-injected handler.
 func getHandler(ctx context.Context, handlerName string) (auth.Handler, error) {
-	// Check for test-injected handler first
 	if h := handlerFromContext(ctx); h != nil {
 		return h, nil
 	}
@@ -50,12 +48,12 @@ func getHandler(ctx context.Context, handlerName string) (auth.Handler, error) {
 	if registry == nil {
 		return nil, fmt.Errorf("%w: no auth registry in context", auth.ErrHandlerNotFound)
 	}
-	return registry.Get(handlerName)
+	return registry.GetContext(ctx, handlerName)
 }
 
-// listHandlers returns the names of eagerly-registered (installed) handlers.
-// Use this for bulk operations (status, list, logout --all, diagnose) that
-// call getHandler on each name — it avoids triggering lazy plugin resolution.
+// listHandlers returns the names of registered (installed) handlers in the
+// registry, invoking any configured local cache discovery callback without
+// triggering remote fallback fetches.
 func listHandlers(ctx context.Context) []string {
 	if h := handlerFromContext(ctx); h != nil {
 		return []string{h.Name()}
@@ -65,36 +63,31 @@ func listHandlers(ctx context.Context) []string {
 	if registry == nil {
 		return nil
 	}
-	return registry.List()
+	return registry.ListContext(ctx)
 }
 
-// listActiveHandlers returns the handler names to enumerate for root ("no
-// handler") bulk operations (status, list, diagnose): the union of
-// eagerly-registered handlers and locally-installed auth-handler plugins.
-//
-// Unlike listHandlers it also surfaces third-party plugin handlers the user
-// actually uses (e.g. openshift) that are resolved lazily by name and so are not
-// eagerly registered. The installed-plugin cache is a host-owned, handler-
-// agnostic signal that requires no config pin, no fragile credential-file
-// parsing, and no network fetch (only already-cached plugins are included).
-//
-// Policy applies: installed third-party plugins are omitted when
-// settings.disableThirdPartyAuthHandlers is set (official handlers still surface
-// via the eager registry). Results are deduplicated and sorted.
+// listActiveHandlers returns the handler names to enumerate for bulk operations
+// (status, token list, token purge, logout --all, diagnose): the union of
+// registered handlers and policy-eligible auth-handler binaries present in the
+// binary-scoped plugin cache, with zero network I/O.
 func listActiveHandlers(ctx context.Context, binaryName string) []string {
 	if h := handlerFromContext(ctx); h != nil {
 		return []string{h.Name()}
 	}
 
 	seen := make(map[string]struct{})
-	if registry := auth.RegistryFromContext(ctx); registry != nil {
-		for _, name := range registry.List() {
+	registry := auth.RegistryFromContext(ctx)
+	if registry != nil {
+		for _, name := range registry.ListContext(ctx) {
 			seen[name] = struct{}{}
 		}
 	}
 
-	for _, name := range installedAuthHandlerNames(ctx, binaryName) {
-		seen[name] = struct{}{}
+	cfg := config.FromContext(ctx)
+	for _, name := range handlerinfo.CandidateCachedHandlerNames(ctx, cfg, registry, binaryName) {
+		if _, _, ok := handlerinfo.ResolveCachedBinary(ctx, name, binaryName); ok {
+			seen[name] = struct{}{}
+		}
 	}
 
 	if len(seen) == 0 {
@@ -108,81 +101,26 @@ func listActiveHandlers(ctx context.Context, binaryName string) []string {
 	return names
 }
 
-// installedAuthHandlerNames returns the names of auth-handler plugins present in
-// the local plugin cache (i.e. already fetched/used). This is a host-owned,
-// handler-agnostic, network-free signal for surfacing lazily-resolved
-// third-party handlers (e.g. openshift). It returns nil when third-party
-// resolution is disabled by policy or nothing is cached. Names are not sorted.
-func installedAuthHandlerNames(ctx context.Context, binaryName string) []string {
-	if cfg := config.FromContext(ctx); cfg != nil && cfg.Settings.DisableThirdPartyAuthHandlers {
-		return nil
-	}
-	cache := plugin.NewCache(settings.PluginCacheDirFor(binaryName))
-	cached, err := cache.List()
-	if err != nil {
-		return nil
-	}
-	var names []string
-	for _, p := range cached {
-		if name, kind := plugin.PluginKindFromCacheKey(p.Name); kind == solution.PluginKindAuthHandler && name != "" {
-			names = append(names, name)
-		}
-	}
-	return names
-}
-
-// listKnownHandlers returns the names of all registered and officially-known
-// handlers. It merges eagerly-registered handlers with the official handler
-// registry so that lazy-resolvable handlers appear in validation error messages
-// and shell completions. Do NOT iterate this set with getHandler — official
-// names that are not yet installed would trigger network I/O.
+// listKnownHandlers returns the sorted union of registered, official, and
+// config-pinned auth handler names without network I/O. Do NOT iterate this set
+// with getHandler because uninstalled official or config-pinned names would
+// trigger remote fetches.
 func listKnownHandlers(ctx context.Context) []string {
 	if h := handlerFromContext(ctx); h != nil {
 		return []string{h.Name()}
 	}
 
-	seen := make(map[string]struct{})
-
-	if registry := auth.RegistryFromContext(ctx); registry != nil {
-		for _, name := range registry.List() {
-			seen[name] = struct{}{}
-		}
-	}
-
-	if official := authofficial.RegistryFromContext(ctx); official != nil {
-		for _, name := range official.Names() {
-			seen[name] = struct{}{}
-		}
-	}
-
-	// Config-pinned third-party handlers (auth.handlers.<name>.plugin) are also
-	// lazily resolvable and should surface in completions and error hints --
-	// but only when policy actually allows resolving them. handlerdep.IsKnown
-	// honors settings.disableThirdPartyAuthHandlers, so pins are omitted when
-	// third-party resolution is disabled.
-	if appCfg := config.FromContext(ctx); appCfg != nil {
-		for name, hc := range appCfg.Auth.Handlers {
-			if hc.Plugin != nil && handlerdep.IsKnown(ctx, name) {
-				seen[name] = struct{}{}
-			}
-		}
-	}
-
-	if len(seen) == 0 {
+	names := handlerinfo.DiscoverNames(ctx, handlerinfo.Options{
+		BinaryName: settings.BinaryNameFromContext(ctx),
+	})
+	if len(names) == 0 {
 		return nil
 	}
-
-	names := make([]string, 0, len(seen))
-	for name := range seen {
-		names = append(names, name)
-	}
-	sort.Strings(names)
 	return names
 }
 
 // listUnconfiguredOfficialHandlers returns official handler names that are NOT
-// eagerly registered. These are available via lazy resolution but the user has
-// not yet used them. Use this for hint messages in CLI output.
+// currently registered. Use this for hint messages in CLI output.
 func listUnconfiguredOfficialHandlers(ctx context.Context) []string {
 	official := authofficial.RegistryFromContext(ctx)
 	if official == nil {
@@ -191,7 +129,7 @@ func listUnconfiguredOfficialHandlers(ctx context.Context) []string {
 
 	var eager map[string]struct{}
 	if registry := auth.RegistryFromContext(ctx); registry != nil {
-		names := registry.List()
+		names := registry.ListContext(ctx)
 		eager = make(map[string]struct{}, len(names))
 		for _, n := range names {
 			eager[n] = struct{}{}
@@ -209,30 +147,21 @@ func listUnconfiguredOfficialHandlers(ctx context.Context) []string {
 
 // isHandlerRegistered checks if a handler name is registered or known to be
 // lazily resolvable (official allowlist or a config pin under
-// auth.handlers.<name>.plugin). It does not probe catalogs, so a bare catalog
-// name is not reported as known here.
+// auth.handlers.<name>.plugin). It does not probe catalogs.
 func isHandlerRegistered(ctx context.Context, name string) bool {
-	// Test-injected handlers match any name (since tests inject a single mock)
 	if h := handlerFromContext(ctx); h != nil {
-		return true // Let the test handler respond regardless of name
-	}
-
-	if registry := auth.RegistryFromContext(ctx); registry != nil && registry.Has(name) {
 		return true
 	}
 
-	// Official handlers and config-pinned third-party handlers are lazily
-	// resolvable via the registry fallback.
+	if registry := auth.RegistryFromContext(ctx); registry != nil && registry.HasContext(ctx, name) {
+		return true
+	}
+
 	return handlerdep.IsKnown(ctx, name)
 }
 
 // validateHandlerName checks if a handler name is plausibly resolvable and
-// returns a formatted error if not. A name that is registered, official, or
-// config-pinned passes immediately. Any other non-empty name is deferred to
-// getHandler, which performs the authoritative existence check by resolving the
-// handler against configured catalogs via the registry fallback. Only an empty
-// name or a name that policy forbids (e.g. third-party resolution disabled) is
-// rejected here.
+// returns a formatted error if not.
 func validateHandlerName(ctx context.Context, handlerName string) error {
 	if handlerName == "" {
 		return fmt.Errorf("auth handler name is required")
@@ -240,9 +169,6 @@ func validateHandlerName(ctx context.Context, handlerName string) error {
 	if isHandlerRegistered(ctx, handlerName) {
 		return nil
 	}
-	// Not eagerly known. Defer to getHandler unless policy forbids resolving
-	// this name (handlerdep.Resolve returns an error when the matching
-	// official/third-party resolution is disabled).
 	if _, _, err := handlerdep.Resolve(ctx, handlerName); err != nil {
 		handlers := listKnownHandlers(ctx)
 		if len(handlers) == 0 {

@@ -33,9 +33,11 @@ func CommandAuth(cliParams *settings.Run, ioStreams *terminal.IOStreams, path st
 
 			Use 'scafctl auth login <handler>' to authenticate.
 			Use 'scafctl auth status' to check current authentication status.
-			Use 'scafctl auth list' to show cached refresh and access token metadata.
-			Use 'scafctl auth logout <handler>' to clear credentials.
+			Use 'scafctl auth handlers' (or 'scafctl get auth-handler') to inspect handlers.
 			Use 'scafctl auth token <handler>' to retrieve a token value (for debugging).
+			Use 'scafctl auth token list' to show cached refresh and access token metadata.
+			Use 'scafctl auth token purge' to remove expired cached access tokens.
+			Use 'scafctl auth logout <handler>' to clear credentials.
 			Use 'scafctl auth oauth2' to manage custom OAuth2 handlers in config.
 			Use 'scafctl auth diagnose' to run health checks and troubleshoot issues.
 		`), settings.CliBinaryName, cliParams.BinaryName),
@@ -46,7 +48,6 @@ func CommandAuth(cliParams *settings.Run, ioStreams *terminal.IOStreams, path st
 	cmd.AddCommand(CommandAlias(cliParams, ioStreams, cmdPath))
 	cmd.AddCommand(CommandDiagnose(cliParams, ioStreams, cmdPath))
 	cmd.AddCommand(CommandHandlers(cliParams, ioStreams, cmdPath))
-	cmd.AddCommand(CommandList(cliParams, ioStreams, cmdPath))
 	cmd.AddCommand(CommandLogin(cliParams, ioStreams, cmdPath))
 	cmd.AddCommand(CommandLogout(cliParams, ioStreams, cmdPath))
 	cmd.AddCommand(CommandMigrate(cliParams, ioStreams, cmdPath))

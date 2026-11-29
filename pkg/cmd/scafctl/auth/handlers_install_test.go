@@ -4,11 +4,17 @@
 package auth
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/Masterminds/semver/v3"
+	"github.com/go-logr/logr"
+	authpkg "github.com/oakwood-commons/scafctl/pkg/auth"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
+	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -314,4 +320,142 @@ func TestAuthInstallClientOpts(t *testing.T) {
 			assert.Equal(t, tc.wantDebug, plugin.DebugLoggingEnabled(authInstallClientOpts(params)...))
 		})
 	}
+}
+
+func TestCommandHandlersInstall_ForceUpgradeProbesFetchedBinaryDirectly(t *testing.T) {
+	xdgRoot := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(xdgRoot, "cache"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(xdgRoot, "data"))
+
+	const bin = "testcli"
+	localCat, err := catalog.NewLocalCatalog(logr.Discard())
+	require.NoError(t, err)
+
+	v2Payload := []byte("fetched-v2-binary-payload")
+	_, err = localCat.StoreMultiPlatform(
+		context.Background(),
+		catalog.Reference{
+			Kind:    catalog.ArtifactKindAuthHandler,
+			Name:    "github",
+			Version: semver.MustParse("2.0.0"),
+		},
+		[]catalog.PlatformBinary{{Platform: plugin.CurrentPlatform(), Data: v2Payload}},
+		nil,
+		false,
+	)
+	require.NoError(t, err)
+
+	// Seed v1 in cache AND register an old v1 handler in authReg to simulate a
+	// startup-registered lazy wrapper present during `auth handlers install github --force`.
+	pCache := plugin.NewCache(settings.PluginCacheDirFor(bin))
+	_, err = pCache.Put(plugin.PluginCacheKey("github", solution.PluginKindAuthHandler), "1.0.0", plugin.CurrentPlatform(), []byte("old-v1"))
+	require.NoError(t, err)
+
+	oldWrapper := authpkg.NewMockHandler("github")
+	oldWrapper.DisplayNameValue = "Stale GitHub v1"
+	oldWrapper.FlowsValue = []authpkg.Flow{authpkg.FlowPAT}
+	authReg := authpkg.NewRegistry()
+	require.NoError(t, authReg.Register(oldWrapper))
+
+	var probedPath string
+	origProbe := probeInstalledAuthHandlerInfo
+	probeInstalledAuthHandlerInfo = func(_ context.Context, binaryPath, handlerName string, _ ...plugin.ClientOption) (*plugin.AuthHandlerInfo, error) {
+		probedPath = binaryPath
+		return &plugin.AuthHandlerInfo{
+			Name:         handlerName,
+			DisplayName:  "GitHub v2 OAuth",
+			Flows:        []authpkg.Flow{authpkg.FlowDeviceCode, authpkg.FlowInteractive},
+			Capabilities: []authpkg.Capability{authpkg.CapHostname, authpkg.CapScopesOnLogin},
+		}, nil
+	}
+	t.Cleanup(func() { probeInstalledAuthHandlerInfo = origProbe })
+
+	ctx, buf := newTestContext(t)
+	officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{{Name: "github", CatalogRef: "github"}})
+	ctx = authofficial.WithRegistry(authpkg.WithRegistry(ctx, authReg), officialReg)
+	ctx = config.WithConfig(ctx, &config.Config{
+		Settings: config.Settings{DisableOfficialCatalog: true},
+	})
+
+	cliParams := settings.NewCliParams()
+	cliParams.BinaryName = bin
+	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
+
+	cmd := commandHandlersInstall(cliParams, ioStreams)
+	cmd.SetContext(ctx)
+	cmd.SetArgs([]string{"github", "--force"})
+	require.NoError(t, cmd.Execute())
+
+	require.NotEmpty(t, probedPath)
+	assert.Contains(t, probedPath, "2.0.0")
+
+	cachedInfo, ok := plugin.NewAuthHandlerInfoCacheFor(bin, 0).GetForBinary("github", probedPath)
+	require.True(t, ok)
+	assert.Equal(t, "GitHub v2 OAuth", cachedInfo.DisplayName)
+	assert.Equal(t, []authpkg.Flow{authpkg.FlowDeviceCode, authpkg.FlowInteractive}, cachedInfo.Flows)
+	assert.Equal(t, []authpkg.Capability{authpkg.CapHostname, authpkg.CapScopesOnLogin}, cachedInfo.Capabilities)
+}
+
+func TestCommandHandlersInstall_VerifiesCatalogBackedCacheHitBeforeProbing(t *testing.T) {
+	xdgRoot := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(xdgRoot, "cache"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(xdgRoot, "data"))
+
+	const bin = "testcli"
+	appCfg := &config.Config{
+		Settings: config.Settings{DisableOfficialCatalog: true},
+		Catalogs: []config.CatalogConfig{
+			{
+				Name: "corp-remote",
+				Type: "oci",
+				URL:  "oci://127.0.0.1:1/scafctl",
+			},
+		},
+		Auth: config.GlobalAuthConfig{
+			Handlers: map[string]config.HandlerConfig{
+				"corp-vault": {
+					Plugin: &config.HandlerPluginConfig{Ref: "vault-auth", Version: "^1.0.0"},
+				},
+			},
+		},
+	}
+
+	// Cache an unverified binary under the remote catalog's registry hash and the
+	// artifact's cache key ("auth-handler-vault-auth") while installing via
+	// config-pinned handler name "corp-vault" so FetchPlugins returns a
+	// catalog-backed cache hit with an empty Digest.
+	remoteHash := catalogindex.FromConfig(appCfg).All()[0].RegistryHash()
+	pCache := plugin.NewCache(settings.PluginCacheDirFor(bin))
+	_, err := pCache.Put(
+		plugin.PluginCacheKey("vault-auth", solution.PluginKindAuthHandler),
+		"1.0.0",
+		plugin.CurrentPlatform(),
+		[]byte("unverified-cached-vault-binary"),
+		plugin.WithRegistryHash(remoteHash),
+	)
+	require.NoError(t, err)
+
+	probeCalled := false
+	origProbe := probeInstalledAuthHandlerInfo
+	probeInstalledAuthHandlerInfo = func(_ context.Context, _, _ string, _ ...plugin.ClientOption) (*plugin.AuthHandlerInfo, error) {
+		probeCalled = true
+		return nil, nil
+	}
+	t.Cleanup(func() { probeInstalledAuthHandlerInfo = origProbe })
+
+	ctx, buf := newTestContext(t)
+	ctx = config.WithConfig(ctx, appCfg)
+
+	cliParams := settings.NewCliParams()
+	cliParams.BinaryName = bin
+	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
+
+	cmd := commandHandlersInstall(cliParams, ioStreams)
+	cmd.SetContext(ctx)
+	cmd.SetArgs([]string{"corp-vault"})
+
+	execErr := cmd.Execute()
+	require.Error(t, execErr)
+	assert.Contains(t, execErr.Error(), "verifying cached auth handler")
+	assert.False(t, probeCalled, "unverified catalog-backed cache hit must never be executed by metadata probe")
 }
