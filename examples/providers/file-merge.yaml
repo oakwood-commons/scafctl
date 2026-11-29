@@ -1,0 +1,106 @@
+# Setup:
+#   mkdir -p /tmp/merge-demo/.vscode
+#   printf '{\n  "servers": {\n    "existing": {\n      "type": "stdio",\n      "command": "npx"\n    }\n  }\n}\n' > /tmp/merge-demo/.vscode/mcp.json
+#   printf 'app:\n  name: demo-service\n  logLevel: info\n' > /tmp/merge-demo/settings.yaml
+#   printf 'node_modules/\n.env\n' > /tmp/merge-demo/.gitignore
+#
+# Run: scafctl run solution -f examples/providers/file-merge.yaml --output-dir /tmp/merge-demo -o json
+# Run: scafctl run solution -f examples/providers/file-merge.yaml --output-dir /tmp/merge-demo --dry-run -o json
+
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: file-merge-demo
+  version: 1.0.0
+  displayName: File Merge Operation Demo
+  category: providers
+  tags:
+    - file
+    - merge
+    - provider-example
+  description: |
+    Format-aware file merging with the file provider's merge operation across
+    JSON (.vscode/mcp.json), YAML (settings.yaml), and line-based (.gitignore)
+    configuration files.
+
+spec:
+  resolvers:
+    mcpServerConfig:
+      description: Structured MCP server configuration to merge into .vscode/mcp.json
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                servers:
+                  localWorkflow:
+                    type: stdio
+                    command: my-tool
+                    args:
+                      - mcp
+                      - serve
+
+    telemetrySettings:
+      description: YAML settings fragment merged via auto-detected format
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                app:
+                  metricsEnabled: true
+                telemetry:
+                  exporter: otlp
+
+  workflow:
+    actions:
+      mergeMcpConfig:
+        description: Deep-merge MCP server entry into .vscode/mcp.json
+        provider: file
+        inputs:
+          operation: merge
+          path: .vscode/mcp.json
+          format: json
+          content:
+            rslvr: mcpServerConfig
+
+      mergeSettingsYaml:
+        description: Deep-merge telemetry settings into settings.yaml using auto format detection
+        provider: file
+        inputs:
+          operation: merge
+          path: settings.yaml
+          content:
+            rslvr: telemetrySettings
+
+      mergeGitignore:
+        description: Append deduplicated ignore patterns to .gitignore
+        provider: file
+        inputs:
+          operation: merge
+          path: .gitignore
+          format: lines
+          content: |
+            # local outputs
+            .cache/
+            dist/
+            out/
+
+  testing:
+    cases:
+      basic-merge:
+        description: Verify merge actions succeed on clean directory
+        command: [run, solution]
+        args: ["-o", "json"]
+        cleanup:
+          - command: "rm -rf .vscode settings.yaml .gitignore"
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.actions.mergeMcpConfig.results.status == "created"
+          - expression: __output.actions.mergeSettingsYaml.results.status == "created"
+          - expression: __output.actions.mergeGitignore.results.status == "created"
+          - expression: __files[".vscode/mcp.json"].exists
+          - expression: __files[".vscode/mcp.json"].content.contains("localWorkflow")
+          - expression: __files["settings.yaml"].content.contains("metricsEnabled")
+          - expression: __files[".gitignore"].content.contains(".cache/")

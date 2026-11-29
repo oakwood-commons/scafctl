@@ -11,8 +11,10 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/google/jsonschema-go/jsonschema"
@@ -43,6 +45,8 @@ const encodingBinary = "binary"
 // FileProvider provides filesystem operations.
 type FileProvider struct {
 	descriptor *provider.Descriptor
+	mergeMu    sync.Mutex
+	mergeLocks map[string]*mergePathLock
 }
 
 // NewFileProvider creates a new file provider instance.
@@ -53,7 +57,7 @@ func NewFileProvider() *FileProvider {
 		descriptor: &provider.Descriptor{
 			Name:        "file",
 			DisplayName: "File Provider",
-			Description: "Provider for filesystem operations (read, write, exists, delete)",
+			Description: "Provider for filesystem operations (read, write, merge, exists, delete)",
 			APIVersion:  "v1",
 			Version:     version,
 			Category:    "filesystem",
@@ -67,6 +71,12 @@ func NewFileProvider() *FileProvider {
 				switch operation {
 				case "write":
 					return fmt.Sprintf("Would write file %s", path), nil
+				case "merge":
+					format, _ := inputs["format"].(string)
+					if format == "" {
+						format = string(DefaultMergeFormat)
+					}
+					return fmt.Sprintf("Would merge file %s (format: %s)", path, format), nil
 				case "delete":
 					return fmt.Sprintf("Would delete file %s", path), nil
 				case "read":
@@ -88,22 +98,44 @@ func NewFileProvider() *FileProvider {
 			},
 			Capabilities: []provider.Capability{
 				provider.CapabilityFrom,      // read, exists operations
-				provider.CapabilityAction,    // write, delete operations
+				provider.CapabilityAction,    // write, merge, delete operations
 				provider.CapabilityTransform, // transform operations on file content
 				provider.CapabilityState,     // state_load, state_save, state_delete operations
 			},
+			WriteOperations: []string{"write", "merge", "delete", "write-tree", "state_save", "state_delete"},
 			Schema: schemahelper.ObjectSchema([]string{"operation"}, map[string]*jsonschema.Schema{
 				"operation": schemahelper.StringProp("Operation to perform",
 					schemahelper.WithExample("read"),
-					schemahelper.WithEnum("read", "write", "exists", "delete", "write-tree", "state_load", "state_save", "state_delete")),
+					schemahelper.WithEnum("read", "write", "merge", "exists", "delete", "write-tree", "state_load", "state_save", "state_delete")),
 				"data": schemahelper.AnyProp("The full StateData object to persist (required for state_save operation)"),
-				"path": schemahelper.StringProp("File path (absolute or relative). Required for read, write, exists, delete operations.",
+				"path": schemahelper.StringProp("File path (absolute or relative). Required for read, write, merge, exists, delete operations.",
 					schemahelper.WithExample("./config.yaml"),
 					schemahelper.WithMaxLength(4096)),
-				"content": schemahelper.StringProp("Content to write (required for write operation)",
-					schemahelper.WithExample("data: value"),
-					schemahelper.WithMaxLength(10485760)),
-				"createDirs": schemahelper.BoolProp("Create parent directories if they don't exist (for write operation). Defaults to true.",
+				"content": func() *jsonschema.Schema {
+					maxLen := MaxContentBytes
+					return &jsonschema.Schema{
+						Types:       []string{"string", "object"},
+						Description: "Content to write or merge (required for write and merge operations). Accepts a string for write and all merge formats, or a structured object/map for json and yaml merge operations.",
+						Examples:    []any{"data: value"},
+						MaxLength:   &maxLen,
+					}
+				}(),
+				"format": schemahelper.StringProp(
+					"Format strategy for the merge operation. "+
+						"auto (default): detect from file extension (.json -> json, .yaml/.yml -> yaml, otherwise lines). "+
+						"json: parse JSON object, recursively deep-merge maps, and format with indentation. "+
+						"yaml: parse YAML mapping via map[string]any, recursively deep-merge maps (comments are not preserved), and marshal YAML. "+
+						"lines: preserve existing line order and append incoming lines not already present.",
+					schemahelper.WithExample(string(DefaultMergeFormat)),
+					schemahelper.WithDefault(string(DefaultMergeFormat)),
+					schemahelper.WithEnum(
+						string(MergeFormatAuto),
+						string(MergeFormatJSON),
+						string(MergeFormatYAML),
+						string(MergeFormatLines),
+					),
+				),
+				"createDirs": schemahelper.BoolProp("Create parent directories if they don't exist (for write and merge operations). Defaults to true.",
 					schemahelper.WithExample(true),
 					schemahelper.WithDefault(true)),
 				"encoding": schemahelper.StringProp("File encoding for read/write operations",
@@ -143,19 +175,19 @@ func NewFileProvider() *FileProvider {
 					"Sprig functions are available. If omitted, the original entry path is used unchanged.",
 					schemahelper.WithExample("{{ .__fileDir }}/{{ .__fileStem }}"),
 					schemahelper.WithMaxLength(4096)),
-				"permissions": schemahelper.StringProp("Unix file permissions as an octal string (write and write-tree operations). Defaults to 0600 (owner read/write only).",
+				"permissions": schemahelper.StringProp("Unix file permissions as an octal string (write, merge, and write-tree operations). Defaults to 0600 for newly created files; merge preserves existing file permissions when omitted.",
 					schemahelper.WithExample("0600"),
 					schemahelper.WithPattern(`^0[0-7]{3}$`),
 					schemahelper.WithMaxLength(4)),
 				"onConflict": schemahelper.StringProp(
-					"Conflict resolution strategy when the target file already exists. "+
+					"Conflict resolution strategy when the target file already exists (write and write-tree operations). "+
 						"Defaults to skip-unchanged when not overridden by the --on-conflict CLI flag.",
 					schemahelper.WithExample("skip-unchanged"),
 					schemahelper.WithEnum("error", "overwrite", "skip", "skip-unchanged", "append"),
 				),
 				"backup": schemahelper.BoolProp(
 					"Create a .bak backup of existing files before mutating them. " +
-						"Applies to overwrite, skip-unchanged (when content differs), and append (when content is appended).",
+						"Applies to overwrite, skip-unchanged (when content differs), append (when content is appended), and merge (when content is updated).",
 				),
 				"dedupe": schemahelper.BoolProp(
 					"When onConflict is append, perform line-level deduplication. "+
@@ -186,7 +218,7 @@ func NewFileProvider() *FileProvider {
 						"cwd: resolve relative to the process working directory. "+
 						"auto (default): uses --output-dir as anchor in action mode when set (with containment "+
 						"validation); otherwise WorkingDirectory takes precedence over SolutionDirectory. "+
-						"Note: for mutating action operations (write, write-tree, delete), solution and cwd anchors "+
+						"Note: for mutating action operations (write, merge, write-tree, delete), solution and cwd anchors "+
 						"enforce --output-dir containment when --output-dir is set; for read-only operations (read, exists), "+
 						"solution and cwd anchors validate containment against the anchor directory itself.",
 					schemahelper.WithEnum("auto", "solution", "cwd"),
@@ -214,9 +246,11 @@ func NewFileProvider() *FileProvider {
 					"found":   schemahelper.BoolProp("Whether a state object exists (state_load operation). False on a first run when no state file exists yet; the loader then starts from fresh empty state. Absent defaults to true."),
 				}),
 				provider.CapabilityAction: schemahelper.ObjectSchema(nil, map[string]*jsonschema.Schema{
-					"success":      schemahelper.BoolProp("Whether the operation succeeded (for write/delete operations)"),
-					"path":         schemahelper.StringProp("Absolute path to the file (write operation)"),
-					"status":       schemahelper.StringProp("Outcome of the write operation (created, overwritten, skipped, unchanged, appended). The error strategy returns a Go error, not a status value."),
+					"success":      schemahelper.BoolProp("Whether the operation succeeded (for write, merge, and delete operations)"),
+					"path":         schemahelper.StringProp("Absolute path to the file (write, merge, and delete operations)"),
+					"status":       schemahelper.StringProp("Outcome of the write or merge operation (created, updated, overwritten, skipped, unchanged, appended). The error strategy returns a Go error, not a status value."),
+					"modified":     schemahelper.BoolProp("Whether the file on disk was modified (merge operation: true when created or updated, false when unchanged)"),
+					"format":       schemahelper.StringProp("Effective merge format applied: json, yaml, or lines (merge operation)"),
 					"backupPath":   schemahelper.StringProp("Path to the backup file, if one was created"),
 					"operation":    schemahelper.StringProp("Operation performed (write-tree)"),
 					"basePath":     schemahelper.StringProp("Absolute destination root directory (write-tree operation)"),
@@ -310,6 +344,35 @@ inputs:
     rslvr: rendered-templates
   outputPath: "{{ .__fileDir }}/{{ .__fileStem }}"`,
 				},
+				{
+					Name:        "Merge structured JSON config",
+					Description: "Recursively deep-merge keys into an existing JSON file (or create it if missing) while preserving untouched keys",
+					YAML: `name: mergeMcpConfig
+provider: file
+inputs:
+  operation: merge
+  path: .vscode/mcp.json
+  format: json
+  content:
+    servers:
+      app:
+        type: stdio
+        command: my-tool`,
+				},
+				{
+					Name:        "Merge deduplicated lines into .gitignore",
+					Description: "Append only lines not already present while preserving existing file order",
+					YAML: `name: mergeGitignore
+provider: file
+inputs:
+  operation: merge
+  path: .gitignore
+  format: lines
+  content: |
+    # build outputs
+    dist/
+    out/`,
+				},
 			},
 		},
 	}
@@ -340,9 +403,9 @@ func isReadOnlyOperation(operation string) bool {
 //     within the anchor directory itself (preventing "../" traversal and
 //     symlink escapes out of SolutionDirectory or WorkingDirectory), without
 //     rejecting reads when the anchor directory lies outside --output-dir.
-//   - Mutating operations ("write", "write-tree", "delete"): when running in
+//   - Mutating operations ("write", "merge", "write-tree", "delete"): when running in
 //     CapabilityAction mode with an output-dir set, validate containment within
-//     that output-dir so writes and deletes never escape --output-dir.
+//     that output-dir so writes, merges, and deletes never escape --output-dir.
 func resolvePathRel(ctx context.Context, path, relativeTo, operation string) (string, error) {
 	if filepath.IsAbs(path) || scafpath.HasWindowsDrivePrefix(path) ||
 		strings.HasPrefix(path, "/") || strings.HasPrefix(path, "\\") {
@@ -408,6 +471,11 @@ func resolvePathRel(ctx context.Context, path, relativeTo, operation string) (st
 		}
 	}
 
+	if err := provider.ValidatePathContainment(anchorDir, resolved); err != nil {
+		return "", fmt.Errorf("path %q resolves to %q which is outside %s directory %q: %w",
+			path, resolved, anchorLabel, anchorDir, err)
+	}
+
 	return resolved, nil
 }
 
@@ -467,10 +535,17 @@ func (p *FileProvider) Execute(ctx context.Context, input any) (*provider.Output
 		result, err = p.executeRead(absPath, inputs)
 	case "write":
 		result, err = p.executeWrite(ctx, absPath, inputs)
+	case "merge":
+		result, err = p.executeMerge(ctx, absPath, inputs)
 	case "exists":
 		result, err = p.executeExists(absPath)
 	case "delete":
-		result, err = p.executeDelete(absPath)
+		var unlock func()
+		unlock, err = p.lockMergeTarget(ctx, absPath)
+		if err == nil {
+			defer unlock()
+			result, err = p.executeDelete(absPath)
+		}
 	default:
 		return nil, fmt.Errorf("%s: unsupported operation: %s", ProviderName, operation)
 	}
@@ -575,12 +650,47 @@ func parseAuto(content []byte, ext string) (any, error) {
 	return nil, fmt.Errorf("content is neither valid JSON nor YAML: %w", lastErr)
 }
 
+// extractWriteContent resolves and validates the content input for write operations.
+// Because the shared content schema accepts both string and object, InputResolver
+// passes string-keyed map values uncoerced; write formats non-nil string-keyed maps
+// with fmt.Sprintf to match string-typed input coercion and rejects other non-string types.
+func extractWriteContent(inputs map[string]any) (string, error) {
+	contentRaw, hasContent := inputs["content"]
+	if !hasContent || contentRaw == nil {
+		return "", fmt.Errorf("content is required for write operation")
+	}
+	var content string
+	switch v := contentRaw.(type) {
+	case string:
+		content = v
+	case map[string]any:
+		if v == nil {
+			return "", fmt.Errorf("content is required for write operation")
+		}
+		content = fmt.Sprintf("%v", v)
+	default:
+		rv := reflect.ValueOf(contentRaw)
+		if rv.Kind() == reflect.Map && rv.Type().Key().Kind() == reflect.String {
+			if rv.IsNil() {
+				return "", fmt.Errorf("content is required for write operation")
+			}
+			content = fmt.Sprintf("%v", contentRaw)
+		} else {
+			return "", fmt.Errorf("content must be a string for write operation, got %T", contentRaw)
+		}
+	}
+	if len(content) > MaxContentBytes {
+		return "", fmt.Errorf("content exceeds maximum size of %d bytes (got %d)", MaxContentBytes, len(content))
+	}
+	return content, nil
+}
+
 func (p *FileProvider) executeWrite(ctx context.Context, absPath string, inputs map[string]any) (*provider.Output, error) {
 	lgr := logger.FromContext(ctx)
 
-	content, ok := inputs["content"].(string)
-	if !ok {
-		return nil, fmt.Errorf("content is required for write operation")
+	content, err := extractWriteContent(inputs)
+	if err != nil {
+		return nil, err
 	}
 
 	// createDirs defaults to true when not explicitly set.
@@ -594,7 +704,7 @@ func (p *FileProvider) executeWrite(ctx context.Context, absPath string, inputs 
 	fileMode := os.FileMode(0o600)
 	if permStr, ok := inputs["permissions"].(string); ok && permStr != "" {
 		parsed, err := strconv.ParseUint(permStr, 8, 32)
-		if err != nil {
+		if err != nil || parsed > 0o777 {
 			return nil, fmt.Errorf("invalid permissions %q: must be an octal string like \"0600\"", permStr)
 		}
 		fileMode = os.FileMode(parsed)
@@ -612,6 +722,12 @@ func (p *FileProvider) executeWrite(ctx context.Context, absPath string, inputs 
 	}
 
 	lgr.V(1).Info("file write", "path", absPath, "strategy", string(strategy), "backup", backupFlag)
+
+	unlock, lockErr := p.lockMergeTarget(ctx, absPath)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	// Create parent directories if requested.
 	if createDirs {
@@ -916,104 +1032,117 @@ func (p *FileProvider) executeWriteTree(ctx context.Context, absBasePath string,
 	for i, re := range resolved {
 		lgr.V(1).Info("file write", "path", re.absDest, "strategy", string(re.strategy), "backup", re.backup)
 
-		contentBytes := []byte(re.content)
-		result := FileWriteResult{Path: re.outputPath}
+		result, wrote, entryErr := func() (FileWriteResult, bool, error) {
+			unlock, lockErr := p.lockMergeTarget(ctx, re.absDest)
+			if lockErr != nil {
+				return FileWriteResult{}, false, lockErr
+			}
+			defer unlock()
 
-		statInfo, statErr := os.Stat(re.absDest)
-		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-			return nil, fmt.Errorf("entries[%d] (%s): failed to stat file: %w", i, re.outputPath, statErr)
-		}
-		fileExists := statErr == nil
+			contentBytes := []byte(re.content)
+			res := FileWriteResult{Path: re.outputPath}
 
-		if fileExists && statInfo.IsDir() {
-			return nil, fmt.Errorf("entries[%d] (%s): path is a directory, not a file: %s", i, re.outputPath, re.absDest)
-		}
+			statInfo, statErr := os.Stat(re.absDest)
+			if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+				return FileWriteResult{}, false, fmt.Errorf("entries[%d] (%s): failed to stat file: %w", i, re.outputPath, statErr)
+			}
+			fileExists := statErr == nil
 
-		if !fileExists {
-			if re.strategy == ConflictAppend && len(contentBytes) == 0 {
-				result.Status = StatusUnchanged
-			} else {
+			if fileExists && statInfo.IsDir() {
+				return FileWriteResult{}, false, fmt.Errorf("entries[%d] (%s): path is a directory, not a file: %s", i, re.outputPath, re.absDest)
+			}
+
+			if !fileExists {
+				if re.strategy == ConflictAppend && len(contentBytes) == 0 {
+					res.Status = StatusUnchanged
+					return res, false, nil
+				}
 				if err := ensureParentDir(re.absDest, re.outputPath); err != nil {
-					return nil, err
+					return FileWriteResult{}, false, err
 				}
 				if err := writeFileWithMode(re.absDest, contentBytes, fileMode); err != nil {
-					return nil, fmt.Errorf("entries[%d] (%s): %w", i, re.outputPath, err)
+					return FileWriteResult{}, false, fmt.Errorf("entries[%d] (%s): %w", i, re.outputPath, err)
 				}
-				result.Status = StatusCreated
-				writtenPaths = append(writtenPaths, re.outputPath)
+				res.Status = StatusCreated
+				return res, true, nil
 			}
-		} else {
+
 			switch re.strategy {
 			case ConflictError:
 				// Safety net: Phase 2 pre-scan should have already caught changed files.
 				// If we reach here, the file has identical content (unchanged).
-				result.Status = StatusUnchanged
+				res.Status = StatusUnchanged
+				return res, false, nil
 
 			case ConflictSkip:
-				result.Status = StatusSkipped
+				res.Status = StatusSkipped
+				return res, false, nil
 
 			case ConflictSkipUnchanged:
 				match, err := contentMatchesFile(re.absDest, contentBytes)
 				if err != nil {
-					return nil, fmt.Errorf("entries[%d] (%s): content comparison failed: %w", i, re.outputPath, err)
+					return FileWriteResult{}, false, fmt.Errorf("entries[%d] (%s): content comparison failed: %w", i, re.outputPath, err)
 				}
 				if match {
-					result.Status = StatusUnchanged
-				} else {
-					if re.backup {
-						bp, err := backupFile(re.absDest)
-						if err != nil {
-							return nil, fmt.Errorf("entries[%d] (%s): backup failed: %w", i, re.outputPath, err)
-						}
-						result.BackupPath = bp
-					}
-					if err := writeFileWithMode(re.absDest, contentBytes, fileMode); err != nil {
-						return nil, fmt.Errorf("entries[%d] (%s): %w", i, re.outputPath, err)
-					}
-					result.Status = StatusOverwritten
-					writtenPaths = append(writtenPaths, re.outputPath)
+					res.Status = StatusUnchanged
+					return res, false, nil
 				}
+				if re.backup {
+					bp, err := backupFile(re.absDest)
+					if err != nil {
+						return FileWriteResult{}, false, fmt.Errorf("entries[%d] (%s): backup failed: %w", i, re.outputPath, err)
+					}
+					res.BackupPath = bp
+				}
+				if err := writeFileWithMode(re.absDest, contentBytes, fileMode); err != nil {
+					return FileWriteResult{}, false, fmt.Errorf("entries[%d] (%s): %w", i, re.outputPath, err)
+				}
+				res.Status = StatusOverwritten
+				return res, true, nil
 
 			case ConflictOverwrite:
 				if re.backup {
 					bp, err := backupFile(re.absDest)
 					if err != nil {
-						return nil, fmt.Errorf("entries[%d] (%s): backup failed: %w", i, re.outputPath, err)
+						return FileWriteResult{}, false, fmt.Errorf("entries[%d] (%s): backup failed: %w", i, re.outputPath, err)
 					}
-					result.BackupPath = bp
+					res.BackupPath = bp
 				}
 				if err := writeFileWithMode(re.absDest, contentBytes, fileMode); err != nil {
-					return nil, fmt.Errorf("entries[%d] (%s): %w", i, re.outputPath, err)
+					return FileWriteResult{}, false, fmt.Errorf("entries[%d] (%s): %w", i, re.outputPath, err)
 				}
-				result.Status = StatusOverwritten
-				writtenPaths = append(writtenPaths, re.outputPath)
+				res.Status = StatusOverwritten
+				return res, true, nil
 
 			case ConflictAppend:
 				if len(contentBytes) == 0 {
-					result.Status = StatusUnchanged
-				} else {
-					if re.backup {
-						bp, err := backupFile(re.absDest)
-						if err != nil {
-							return nil, fmt.Errorf("entries[%d] (%s): backup failed: %w", i, re.outputPath, err)
-						}
-						result.BackupPath = bp
-					}
-					status, err := appendToFile(re.absDest, contentBytes, fileMode, re.dedupe)
-					if err != nil {
-						return nil, fmt.Errorf("entries[%d] (%s): append failed: %w", i, re.outputPath, err)
-					}
-					result.Status = status
-					if status == StatusAppended || status == StatusCreated {
-						writtenPaths = append(writtenPaths, re.outputPath)
-					}
+					res.Status = StatusUnchanged
+					return res, false, nil
 				}
+				if re.backup {
+					bp, err := backupFile(re.absDest)
+					if err != nil {
+						return FileWriteResult{}, false, fmt.Errorf("entries[%d] (%s): backup failed: %w", i, re.outputPath, err)
+					}
+					res.BackupPath = bp
+				}
+				status, err := appendToFile(re.absDest, contentBytes, fileMode, re.dedupe)
+				if err != nil {
+					return FileWriteResult{}, false, fmt.Errorf("entries[%d] (%s): append failed: %w", i, re.outputPath, err)
+				}
+				res.Status = status
+				return res, status == StatusAppended || status == StatusCreated, nil
 
 			default:
-				return nil, fmt.Errorf("entries[%d] (%s): unsupported conflict strategy: %s", i, re.outputPath, re.strategy)
+				return FileWriteResult{}, false, fmt.Errorf("entries[%d] (%s): unsupported conflict strategy: %s", i, re.outputPath, re.strategy)
 			}
+		}()
+		if entryErr != nil {
+			return nil, entryErr
 		}
-
+		if wrote {
+			writtenPaths = append(writtenPaths, re.outputPath)
+		}
 		results = append(results, result)
 	}
 
@@ -1301,9 +1430,9 @@ func (p *FileProvider) executeDryRun(ctx context.Context, operation, absPath str
 		return &provider.Output{Data: data}, nil
 
 	case "write":
-		content, ok := inputs["content"].(string)
-		if !ok {
-			return nil, fmt.Errorf("content is required for write operation")
+		content, err := extractWriteContent(inputs)
+		if err != nil {
+			return nil, err
 		}
 
 		// Resolve conflict strategy and flags.
@@ -1333,6 +1462,9 @@ func (p *FileProvider) executeDryRun(ctx context.Context, operation, absPath str
 			data["_backup"] = true
 		}
 		return &provider.Output{Data: data}, nil
+
+	case "merge":
+		return p.executeDryRunMerge(ctx, absPath, inputs)
 
 	case "exists":
 		// Exists operation is read-only, so actually check
@@ -1366,6 +1498,8 @@ func dryRunWriteMessage(planned FileWriteStatus, contentLen int, absPath string)
 	switch planned {
 	case StatusCreated:
 		return fmt.Sprintf("Would create %s (%d bytes)", absPath, contentLen)
+	case StatusUpdated:
+		return fmt.Sprintf("Would update %s (%d bytes)", absPath, contentLen)
 	case StatusOverwritten:
 		return fmt.Sprintf("Would overwrite %s (%d bytes)", absPath, contentLen)
 	case StatusSkipped:

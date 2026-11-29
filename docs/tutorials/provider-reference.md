@@ -447,8 +447,8 @@ inputs:
 
 ## file
 
-Filesystem operations: read, write, check existence, delete, and batch write
-a tree of files.
+Filesystem operations: read, write, format-aware merge, check existence, delete,
+and batch write a tree of files.
 
 ### Capabilities
 
@@ -458,10 +458,13 @@ a tree of files.
 
 | Field | Type | Required | Description |
 | ------- | ------ | :--------: | ------------- |
-| `operation` | string | ✅ | Operation: `read`, `write`, `exists`, `delete`, `write-tree` |
-| `path` | string | ❌ | File path — required for `read`, `write`, `exists`, `delete` |
-| `content` | string | ❌ | Content to write (required for `write`) |
-| `createDirs` | bool | ❌ | Create parent directories if missing (for `write`) |
+| `operation` | string | ✅ | Operation: `read`, `write`, `merge`, `exists`, `delete`, `write-tree` |
+| `path` | string | ❌ | File path -- required for `read`, `write`, `merge`, `exists`, `delete` |
+| `content` | string or object | ❌ | Content to write or merge (required for `write` and `merge`). Accepts a string for `write` and all `merge` formats, or a structured object/map for `json` and `yaml` `merge` operations. |
+| `format` | string | ❌ | Merge format strategy (for `merge`): `auto` (default -- `.json` -> `json`, `.yaml`/`.yml` -> `yaml`, otherwise `lines`), `json` (recursive map deep-merge, indented JSON + trailing newline), `yaml` (recursive map deep-merge via `map[string]any`, `yaml.Marshal`; comments are not preserved), or `lines` (preserve existing line order and append incoming lines not already present). |
+| `createDirs` | bool | ❌ | Create parent directories if missing (for `write` and `merge`, default: `true`) |
+| `permissions` | string | ❌ | Octal Unix file mode (for `write`, `merge`, and `write-tree`, e.g. `"0600"`). Defaults to `0600` on newly created files; `merge` preserves existing permissions when omitted. |
+| `backup` | bool | ❌ | Create a `.bak` backup before mutating an existing file (`write`, `merge`, and `write-tree`) |
 | `encoding` | string | ❌ | File encoding: `utf-8`, `binary` (default: `utf-8`) |
 | `parse` | string | ❌ | Parse file content into a structured `object` (for `read`): `json`, `yaml`, or `auto` (decoder chosen by file extension `.json`/`.yaml`/`.yml`, else content-sniffed). Malformed content errors. Omitted returns raw `content` only. Ignored when `encoding` is `binary`. |
 | `basePath` | string | ❌ | Destination root directory (required for `write-tree`) |
@@ -477,6 +480,11 @@ a tree of files.
 | `exists` | bool | Whether file exists |
 | `size` | int | File size in bytes |
 | `success` | bool | Operation success (action only) |
+| `path` | string | Resolved absolute file path |
+| `status` | string | Outcome for `write` (`created`, `overwritten`, `skipped`, `unchanged`, `appended`) or `merge` (`created`, `updated`, `unchanged`) |
+| `modified` | bool | Whether the target file was modified on disk (`merge` only: `true` when `created` or `updated`, `false` when `unchanged`) |
+| `format` | string | Effective merge format applied: `json`, `yaml`, or `lines` (`merge` only) |
+| `backupPath` | string | Path to the `.bak` backup file when created |
 | `operation` | string | Operation performed (`write-tree` only) |
 | `basePath` | string | Resolved base path (`write-tree` only) |
 | `filesWritten` | int | Number of files written (`write-tree` only) |
@@ -502,6 +510,30 @@ inputs:
     expr: "_.processedData"
   createDirs: true
 
+# Deep-merge structured keys into an existing JSON file (or create if missing)
+provider: file
+inputs:
+  operation: merge
+  path: .vscode/mcp.json
+  format: json
+  content:
+    servers:
+      local:
+        type: stdio
+        command: scafctl
+        args: [mcp, serve]
+
+# Merge deduplicated entries into .gitignore while preserving existing order
+provider: file
+inputs:
+  operation: merge
+  path: .gitignore
+  format: lines
+  content: |
+    # scafctl
+    .scafctl/
+    out/
+
 # Check if file exists
 resolve:
   with:
@@ -525,6 +557,8 @@ inputs:
 
 The file provider enforces several security measures:
 
+- **Output directory containment**: Mutating operations (`write`, `merge`, `write-tree`, and `delete`) enforce `--output-dir` containment in action mode so relative and anchored paths cannot escape the target directory.
+- **Atomic file updates on merge**: The `merge` operation rejects symbolic links, enforces size and YAML alias-expansion bounds, writes to a temporary file in the target file's parent directory, and atomically renames it into place, skipping disk writes altogether when merged bytes already match existing content.
 - **Path traversal protection**: The `write-tree` operation validates that every output file resolves to a path **inside** the declared `basePath`. Entries containing `..` segments that escape the base directory are rejected with an error.
 - **outputPath traversal protection**: When `outputPath` is specified, the final templated path is also validated to remain within `basePath`. This prevents a crafted Go template from writing files outside the intended output directory.
 

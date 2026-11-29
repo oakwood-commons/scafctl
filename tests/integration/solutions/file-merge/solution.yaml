@@ -1,0 +1,188 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: test-file-merge
+  version: 1.0.0
+  description: |
+    Integration tests for the file provider merge operation across json, yaml,
+    lines, and auto format strategies, including idempotency and dry-run.
+
+spec:
+  resolvers:
+    mcpConfigPatch:
+      description: Structured MCP configuration patch for .vscode/mcp.json
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                servers:
+                  workflowServer:
+                    type: stdio
+                    command: workflow-cli
+                    args:
+                      - mcp
+                      - serve
+
+    appSettingsPatch:
+      description: Structured YAML configuration patch
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                service:
+                  port: 9090
+                  tls: true
+
+  workflow:
+    actions:
+      mergeMcpJson:
+        description: Merge structured object into .vscode/mcp.json via auto format
+        provider: file
+        inputs:
+          operation: merge
+          path: .vscode/mcp.json
+          content:
+            rslvr: mcpConfigPatch
+
+      mergePackageJsonString:
+        description: Merge JSON string into package.json
+        provider: file
+        dependsOn: [mergeMcpJson]
+        inputs:
+          operation: merge
+          path: package.json
+          format: json
+          content: '{"scripts":{"lint":"golangci-lint run && go vet ./..."}}'
+
+      mergeSettingsYaml:
+        description: Merge structured object into config/settings.yaml via auto format
+        provider: file
+        dependsOn: [mergePackageJsonString]
+        inputs:
+          operation: merge
+          path: config/settings.yaml
+          content:
+            rslvr: appSettingsPatch
+
+      mergeGitignoreLines:
+        description: Merge deduplicated lines into .gitignore
+        provider: file
+        dependsOn: [mergeSettingsYaml]
+        inputs:
+          operation: merge
+          path: .gitignore
+          format: lines
+          content: |
+            # local artifacts
+            dist/
+            out/
+
+  testing:
+    cases:
+      _base:
+        description: Base template for file merge integration tests
+        command: [run, solution]
+        args: ["-o", "json"]
+        tags: [provider, file, merge]
+        cleanup:
+          - command: "rm -rf .vscode package.json config .gitignore"
+
+      merge-create-missing:
+        description: Verify merge creates missing JSON, YAML, and lines files
+        extends: [_base]
+        tags: [smoke]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.status == "succeeded"
+            message: "Solution should succeed"
+          - expression: __output.actions.mergeMcpJson.results.status == "created"
+            message: "Missing .vscode/mcp.json should be created"
+          - expression: __output.actions.mergeMcpJson.results.modified == true
+          - expression: __output.actions.mergeMcpJson.results.format == "json"
+          - expression: __output.actions.mergePackageJsonString.results.status == "created"
+          - expression: __output.actions.mergeSettingsYaml.results.status == "created"
+          - expression: __output.actions.mergeSettingsYaml.results.format == "yaml"
+          - expression: __output.actions.mergeGitignoreLines.results.status == "created"
+          - expression: __output.actions.mergeGitignoreLines.results.format == "lines"
+          - expression: __files[".vscode/mcp.json"].exists
+          - expression: __files[".vscode/mcp.json"].content.contains("workflowServer")
+          - expression: '__files["package.json"].content.contains("golangci-lint run && go vet ./...")'
+          - expression: __files["config/settings.yaml"].content.contains("port:")
+          - expression: '__files[".gitignore"].content == "# local artifacts\ndist/\nout/\n"'
+
+      merge-update-existing:
+        description: Verify merge deep-merges existing JSON and YAML and deduplicates lines
+        extends: [_base]
+        init:
+          - command: >-
+              mkdir -p .vscode config &&
+              printf '{\n  "servers": {\n    "existing": {\n      "command": "node"\n    }\n  }\n}\n' > .vscode/mcp.json &&
+              printf '{\n  "name": "demo-pkg",\n  "scripts": {\n    "test": "go test ./..."\n  }\n}\n' > package.json &&
+              printf 'service:\n  name: api\n  port: 8080\n' > config/settings.yaml &&
+              printf 'node_modules/\ndist/\n' > .gitignore
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.status == "succeeded"
+          - expression: __output.actions.mergeMcpJson.results.status == "updated"
+          - expression: __output.actions.mergeMcpJson.results.modified == true
+          - expression: __output.actions.mergePackageJsonString.results.status == "updated"
+          - expression: __output.actions.mergeSettingsYaml.results.status == "updated"
+          - expression: __output.actions.mergeGitignoreLines.results.status == "updated"
+          - expression: __output.actions.mergeGitignoreLines.results.modified == true
+          - expression: __files[".vscode/mcp.json"].content.contains('"existing"')
+          - expression: __files[".vscode/mcp.json"].content.contains('"workflowServer"')
+          - expression: __files["package.json"].content.contains('"demo-pkg"')
+          - expression: __files["package.json"].content.contains('"test"')
+          - expression: '__files["package.json"].content.contains("golangci-lint run && go vet ./...")'
+          - expression: '__files["config/settings.yaml"].content.contains("name: api")'
+          - expression: '__files["config/settings.yaml"].content.contains("port: 9090")'
+          - expression: '__files["config/settings.yaml"].content.contains("tls: true")'
+          - expression: '__files[".gitignore"].content == "node_modules/\ndist/\n# local artifacts\nout/\n"'
+
+      merge-idempotent-unchanged:
+        description: Verify second run with already-merged content skips writes and reports unchanged
+        extends: [_base]
+        init:
+          - command: >-
+              mkdir -p .vscode config &&
+              printf '{\n  "servers": {\n    "workflowServer": {\n      "args": [\n        "mcp",\n        "serve"\n      ],\n      "command": "workflow-cli",\n      "type": "stdio"\n    }\n  }\n}\n' > .vscode/mcp.json &&
+              printf '{\n  "scripts": {\n    "lint": "golangci-lint run && go vet ./..."\n  }\n}\n' > package.json &&
+              printf 'service:\n    port: 9090\n    tls: true\n' > config/settings.yaml &&
+              printf '# local artifacts\ndist/\nout/\n' > .gitignore
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.status == "succeeded"
+          - expression: __output.actions.mergeMcpJson.results.status == "unchanged"
+          - expression: __output.actions.mergeMcpJson.results.modified == false
+          - expression: __output.actions.mergePackageJsonString.results.status == "unchanged"
+          - expression: __output.actions.mergePackageJsonString.results.modified == false
+          - expression: __output.actions.mergeSettingsYaml.results.status == "unchanged"
+          - expression: __output.actions.mergeSettingsYaml.results.modified == false
+          - expression: __output.actions.mergeGitignoreLines.results.status == "unchanged"
+          - expression: __output.actions.mergeGitignoreLines.results.modified == false
+          - expression: size(__files) == 0
+
+      merge-dry-run-whatif:
+        description: Verify dry-run emits WhatIf merge messages without creating files
+        extends: [_base]
+        args: ["--dry-run", "-o", "json"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__output.actionPlan.exists(a, a.name == "mergeMcpJson" && a.wouldDo.contains("Would merge file .vscode/mcp.json (format: auto)"))'
+            message: "Dry-run plan should include mergeMcpJson WhatIf message with default auto format"
+          - expression: '__output.actionPlan.exists(a, a.name == "mergeGitignoreLines" && a.wouldDo.contains("Would merge file .gitignore (format: lines)"))'
+            message: "Dry-run plan should include mergeGitignoreLines WhatIf message"
+          - expression: size(__files) == 0
+
+      merge-invalid-existing-json:
+        description: Verify merge fails clearly when existing JSON file is malformed
+        extends: [_base]
+        tags: [edge-case, negative]
+        expectFailure: true
+        init:
+          - command: "mkdir -p .vscode && printf '{invalid-json' > .vscode/mcp.json"
+        assertions:
+          - expression: __exitCode != 0
