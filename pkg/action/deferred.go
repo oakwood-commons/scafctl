@@ -271,8 +271,8 @@ func Materialize(ctx context.Context, v *spec.ValueRef, resolverData map[string]
 		return nil, nil
 	}
 
-	// Defer if the value references __actions or contains scrt:/tkn: credentials.
-	if v.ReferencesVariable(celexp.VarActions) || v.ContainsCredentialRef() {
+	// Defer if the value references __actions, dynamic root lookups, or contains scrt:/tkn: credentials.
+	if v.ReferencesVariable(celexp.VarActions) || v.ReferencesVariable("__dynamic_root") || v.ContainsCredentialRef() {
 		return materializeDeferredWithIter(v, nil)
 	}
 

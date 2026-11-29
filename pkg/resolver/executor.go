@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -439,8 +440,7 @@ func (e *Executor) Execute(ctx context.Context, resolvers []*Resolver, params ma
 		if phaseErr != nil {
 			if !e.collectErrors() {
 				phaseWrapErr := fmt.Errorf("phase %d failed: %w", phase.Phase, phaseErr)
-				span.RecordError(phaseWrapErr)
-				span.SetStatus(codes.Error, phaseWrapErr.Error())
+				recordSpanError(span, phaseWrapErr, "resolver phase failed", errorTouchesSensitiveResolver(phaseErr, sensitiveResolvers))
 				return ctx, phaseWrapErr
 			}
 			// In collect-errors mode, continue to next phase
@@ -490,8 +490,7 @@ func (e *Executor) Execute(ctx context.Context, resolvers []*Resolver, params ma
 					Failures:   summary.Results,
 					Suppressed: summary.Suppressed,
 				}
-				span.RecordError(derr)
-				span.SetStatus(codes.Error, derr.Error())
+				recordSpanError(span, derr, "deferred validation failed", deferredSummaryHasSensitive(summary))
 				return ctx, derr
 			}
 		}
@@ -499,8 +498,7 @@ func (e *Executor) Execute(ctx context.Context, resolvers []*Resolver, params ma
 
 	// In collect-errors mode, return aggregated error if there were any failures
 	if e.collectErrors() && aggregatedError != nil && aggregatedError.HasErrors() {
-		span.RecordError(aggregatedError)
-		span.SetStatus(codes.Error, aggregatedError.Error())
+		recordSpanError(span, aggregatedError, "resolver execution failed", aggregatedErrHasSensitive(aggregatedError, sensitiveResolvers))
 		return ctx, aggregatedError
 	}
 
@@ -825,8 +823,7 @@ func (e *Executor) executeResolver(ctx context.Context, r *Resolver, phaseNum in
 				"error", errorMsg)
 			// Record failure on the span (never expose redacted messages to telemetry).
 			if result.Error != nil {
-				span.RecordError(result.Error)
-				span.SetStatus(codes.Error, "resolver failed")
+				recordSpanError(span, result.Error, "resolver failed", r.Sensitive)
 			}
 		}
 	}()
@@ -2282,6 +2279,75 @@ func resolveCustomErrorMessage(ctx context.Context, r *Resolver, originalErr err
 		return msg
 	}
 	return fmt.Sprintf("%v", resolved)
+}
+
+func recordSpanError(span trace.Span, err error, redactedDesc string, sensitive bool) {
+	if err == nil {
+		return
+	}
+	if sensitive {
+		span.RecordError(RedactError(err, true))
+		span.SetStatus(codes.Error, redactedDesc)
+		return
+	}
+	span.RecordError(err)
+	span.SetStatus(codes.Error, err.Error())
+}
+
+func errorTouchesSensitiveResolver(err error, sensitiveResolvers map[string]bool) bool {
+	if err == nil || len(sensitiveResolvers) == 0 {
+		return false
+	}
+	var execErr *ExecutionError
+	if errors.As(err, &execErr) && sensitiveResolvers[execErr.ResolverName] {
+		return true
+	}
+	var coerceErr *TypeCoercionError
+	if errors.As(err, &coerceErr) && sensitiveResolvers[coerceErr.ResolverName] {
+		return true
+	}
+	var sizeErr *ValueSizeError
+	if errors.As(err, &sizeErr) && sensitiveResolvers[sizeErr.ResolverName] {
+		return true
+	}
+	var valErr *AggregatedValidationError
+	if errors.As(err, &valErr) && (valErr.Sensitive || sensitiveResolvers[valErr.ResolverName]) {
+		return true
+	}
+	msg := err.Error()
+	for name, isSens := range sensitiveResolvers {
+		if isSens && strings.Contains(msg, fmt.Sprintf("resolver %q", name)) {
+			return true
+		}
+	}
+	return false
+}
+
+func deferredSummaryHasSensitive(summary *DeferredValidationSummary) bool {
+	if summary == nil {
+		return false
+	}
+	for _, rf := range summary.Results {
+		if rf.Sensitive {
+			return true
+		}
+	}
+	return false
+}
+
+func aggregatedErrHasSensitive(agg *AggregatedExecutionError, sensitiveResolvers map[string]bool) bool {
+	if agg == nil {
+		return false
+	}
+	for _, fr := range agg.Errors {
+		if fr == nil {
+			continue
+		}
+		if sensitiveResolvers[fr.ResolverName] || errorTouchesSensitiveResolver(fr.Err, sensitiveResolvers) {
+			return true
+		}
+	}
+	return false
 }
 
 type (

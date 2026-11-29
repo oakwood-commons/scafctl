@@ -195,9 +195,74 @@ func walkCommand(cmd *parse.CommandNode, references *[]TemplateReference, visite
 		return
 	}
 
+	if path, ok := extractIndexRootPath(cmd, scopeDepth); ok {
+		if !isTemplateVariable(path) {
+			addOrUpgradeRef(references, visited, path, fmt.Sprintf("pos:%d", pos), false)
+		}
+		for _, arg := range cmd.Args[2:] {
+			walkArg(arg, references, visited, pos, scopeDepth)
+		}
+		return
+	}
+
 	for _, arg := range cmd.Args {
 		walkArg(arg, references, visited, pos, scopeDepth)
 	}
+}
+
+// extractIndexRootPath recognizes built-in `index` lookups against the root
+// template context (`index . "foo"`, `index (.) "foo"`, `index $ "foo"`,
+// `index ._ "foo"`, `index ($._) "foo"`). When the first key is non-literal
+// (e.g. `index ._ $k` or `index . $k`), it emits an internal `.__dynamic_*`
+// marker so callers can treat dynamic root-map lookups conservatively without
+// registering synthetic resolver names in lint or dependency extractors.
+func extractIndexRootPath(cmd *parse.CommandNode, scopeDepth int) (string, bool) {
+	if len(cmd.Args) < 3 {
+		return "", false
+	}
+	ident, ok := cmd.Args[0].(*parse.IdentifierNode)
+	if !ok || ident.Ident != "index" {
+		return "", false
+	}
+	var keys []string
+	for _, arg := range cmd.Args[2:] {
+		sn, isStr := arg.(*parse.StringNode)
+		if !isStr || sn.Text == "" {
+			break
+		}
+		keys = append(keys, sn.Text)
+	}
+
+	switch target := unwrapSinglePipeArg(cmd.Args[1]).(type) {
+	case *parse.DotNode:
+		if scopeDepth == 0 {
+			if len(keys) == 0 {
+				return ".__dynamic_root", true
+			}
+			return "." + strings.Join(keys, "."), true
+		}
+	case *parse.FieldNode:
+		if scopeDepth == 0 && len(target.Ident) == 1 && target.Ident[0] == "_" {
+			if len(keys) == 0 {
+				return ".__dynamic_resolvers", true
+			}
+			return "._." + strings.Join(keys, "."), true
+		}
+	case *parse.VariableNode:
+		if len(target.Ident) == 1 && target.Ident[0] == "$" {
+			if len(keys) == 0 {
+				return ".__dynamic_root", true
+			}
+			return "." + strings.Join(keys, "."), true
+		}
+		if len(target.Ident) == 2 && target.Ident[0] == "$" && target.Ident[1] == "_" {
+			if len(keys) == 0 {
+				return ".__dynamic_resolvers", true
+			}
+			return "._." + strings.Join(keys, "."), true
+		}
+	}
+	return "", false
 }
 
 // addOrUpgradeRef adds a new reference or upgrades an existing scoped

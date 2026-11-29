@@ -22,14 +22,18 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/dryrun"
+	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/fileprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/httpprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
@@ -39,6 +43,8 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/oakwood-commons/scafctl/pkg/state"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
 // --- Mock Loader ---
@@ -4472,4 +4478,1501 @@ func TestExecute_ActionTargets_ConcurrentSharedSolutionAndCustomBinary(t *testin
 		assetMap := resolversMap["bundledAsset"].(map[string]any)
 		assert.Equal(t, "bundled-child-asset", assetMap["content"])
 	})
+}
+
+func TestGenerateNestedPlan(t *testing.T) {
+	t.Parallel()
+
+	newDryRunRegistry := func(t *testing.T, actionCalls *atomic.Int32) (*provider.Registry, *SolutionProvider) {
+		t.Helper()
+		reg := provider.NewRegistry(provider.WithAllowOverwrite(true))
+		require.NoError(t, reg.Register(&callbackProvider{
+			name: "static-val",
+			fn: func(_ context.Context, input any) (*provider.Output, error) {
+				m, _ := input.(map[string]any)
+				return &provider.Output{Data: m["value"]}, nil
+			},
+		}))
+		require.NoError(t, reg.Register(&callbackProvider{
+			name: "parameter",
+			fn: func(ctx context.Context, input any) (*provider.Output, error) {
+				m, _ := input.(map[string]any)
+				key, _ := m["key"].(string)
+				params, _ := provider.ParametersFromContext(ctx)
+				if v, ok := params[key]; ok {
+					return &provider.Output{Data: v}, nil
+				}
+				return &provider.Output{Data: m["default"]}, nil
+			},
+		}))
+		ver := semver.MustParse("1.0.0")
+		sideEffectProv := &callbackProvider{
+			name: "deploy-step",
+			fn: func(_ context.Context, _ any) (*provider.Output, error) {
+				if actionCalls != nil {
+					actionCalls.Add(1)
+				}
+				return nil, errors.New("child action provider must never execute during dry-run")
+			},
+		}
+		require.NoError(t, reg.Register(&mockProviderWithDesc{
+			desc: &provider.Descriptor{
+				Name:         "deploy-step",
+				APIVersion:   "v1",
+				Version:      ver,
+				Description:  "Side-effecting action provider for dry-run tests",
+				Capabilities: []provider.Capability{provider.CapabilityAction},
+				Schema: schemahelper.ObjectSchema(nil, map[string]*jsonschema.Schema{
+					"target": schemahelper.StringProp("target"),
+				}),
+				OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+					provider.CapabilityAction: schemahelper.ObjectSchema(nil, map[string]*jsonschema.Schema{
+						"success": schemahelper.BoolProp("success"),
+					}),
+				},
+				WhatIf: func(_ context.Context, input any) (string, error) {
+					m, _ := input.(map[string]any)
+					return fmt.Sprintf("Would deploy to %v", m["target"]), nil
+				},
+			},
+			execFn: sideEffectProv.Execute,
+		}))
+		solProv := New(WithRegistry(reg))
+		require.NoError(t, reg.Register(solProv))
+		return reg, solProv
+	}
+
+	t.Run("multi-level nesting resolves resolvers and plans actions without executing action providers", func(t *testing.T) {
+		t.Parallel()
+		var actionCalls atomic.Int32
+		reg, solProv := newDryRunRegistry(t, &actionCalls)
+
+		envRef := "env"
+		grandchild := &solution.Solution{
+			Metadata: solution.Metadata{Name: "grandchild"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"env": {
+						Type: resolver.TypeString,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "parameter",
+								Inputs: map[string]*spec.ValueRef{
+									"key":     {Literal: "env"},
+									"default": {Literal: "dev"},
+								},
+							}},
+						},
+					},
+				},
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"applyLeaf": {
+							Provider: "deploy-step",
+							Inputs:   map[string]*spec.ValueRef{"target": {Resolver: &envRef}},
+						},
+					},
+				},
+			},
+		}
+
+		regionRef := "region"
+		child := &solution.Solution{
+			Metadata: solution.Metadata{Name: "child"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"region": {
+						Type: resolver.TypeString,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "parameter",
+								Inputs: map[string]*spec.ValueRef{
+									"key":     {Literal: "region"},
+									"default": {Literal: "us-east"},
+								},
+							}},
+						},
+					},
+				},
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"prepChild": {
+							Provider: "deploy-step",
+							Inputs:   map[string]*spec.ValueRef{"target": {Resolver: &regionRef}},
+						},
+						"callGrandchild": {
+							Provider:  ProviderName,
+							DependsOn: []string{"prepChild"},
+							Inputs: map[string]*spec.ValueRef{
+								"source": {Literal: "grandchild@1.0.0"},
+								"inputs": {Literal: map[string]any{"env": map[string]any{"rslvr": "region"}}},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		parent := &solution.Solution{
+			Metadata: solution.Metadata{Name: "parent"},
+			Spec: solution.Spec{
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"callChild": {
+							Provider: ProviderName,
+							Inputs: map[string]*spec.ValueRef{
+								"source": {Literal: "child@1.0.0"},
+								"inputs": {Literal: map[string]any{"region": "eu-west"}},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		solProv.Configure(WithLoader(&mockLoader{
+			solutions: map[string]*solution.Solution{
+				"child@1.0.0":      child,
+				"grandchild@1.0.0": grandchild,
+			},
+		}))
+
+		ctx := settings.IntoContext(testContext(), &settings.Run{BinaryName: "mycli"})
+		report, err := dryrun.Generate(ctx, parent, dryrun.Options{
+			Registry: reg,
+			Verbose:  true,
+		})
+		require.NoError(t, err)
+		assert.Zero(t, actionCalls.Load(), "no child or grandchild action provider may execute during dry-run")
+		assert.Equal(t, 1, report.TotalActions)
+		require.Len(t, report.ActionPlan, 1)
+
+		childPlan := report.ActionPlan[0].Children
+		require.Len(t, childPlan, 2)
+		assert.Equal(t, "prepChild", childPlan[0].Name)
+		assert.Equal(t, "Would deploy to eu-west", childPlan[0].WhatIf)
+		assert.Equal(t, "eu-west", childPlan[0].MaterializedInputs["target"])
+
+		assert.Equal(t, "callGrandchild", childPlan[1].Name)
+		require.Len(t, childPlan[1].Children, 1)
+		assert.Equal(t, "applyLeaf", childPlan[1].Children[0].Name)
+		assert.Equal(t, "Would deploy to eu-west", childPlan[1].Children[0].WhatIf)
+	})
+
+	t.Run("honors actions target filter and explicit exclusion while scoping child resolvers", func(t *testing.T) {
+		t.Parallel()
+		var actionCalls atomic.Int32
+		reg, solProv := newDryRunRegistry(t, &actionCalls)
+
+		var unusedResolverCalls atomic.Int32
+		require.NoError(t, reg.Register(&callbackProvider{
+			name: "broken-resolver",
+			fn: func(_ context.Context, _ any) (*provider.Output, error) {
+				unusedResolverCalls.Add(1)
+				return nil, errors.New("unused resolver should not run when actions target filter scopes it out")
+			},
+		}))
+
+		targetRef := "targetEnv"
+		brokenRef := "unusedBroken"
+		child := &solution.Solution{
+			Metadata: solution.Metadata{Name: "selective-child"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"targetEnv": {
+						Type: resolver.TypeString,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "static-val",
+								Inputs:   map[string]*spec.ValueRef{"value": {Literal: "staging"}},
+							}},
+						},
+					},
+					"unusedBroken": {
+						Type: resolver.TypeString,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "broken-resolver",
+							}},
+						},
+					},
+				},
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"defaultUntargeted": {
+							Provider: "deploy-step",
+							Inputs:   map[string]*spec.ValueRef{"target": {Resolver: &brokenRef}},
+						},
+						"sharedPrep": {
+							Explicit: true,
+							Provider: "deploy-step",
+							Inputs:   map[string]*spec.ValueRef{"target": {Literal: "prep"}},
+						},
+						"explicitRelease": {
+							Explicit:  true,
+							DependsOn: []string{"sharedPrep"},
+							Provider:  "deploy-step",
+							Inputs:    map[string]*spec.ValueRef{"target": {Resolver: &targetRef}},
+						},
+						"unselectedExplicit": {
+							Explicit: true,
+							Provider: "deploy-step",
+							Inputs:   map[string]*spec.ValueRef{"target": {Literal: "ignored"}},
+						},
+					},
+					Finally: map[string]*action.Action{
+						"cleanup": {
+							Provider: "deploy-step",
+							Inputs:   map[string]*spec.ValueRef{"target": {Literal: "clean"}},
+						},
+					},
+				},
+			},
+		}
+
+		bareChild := &solution.Solution{
+			Metadata: solution.Metadata{Name: "bare-child"},
+			Spec: solution.Spec{
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"defaultRun": {
+							Provider: "deploy-step",
+							Inputs:   map[string]*spec.ValueRef{"target": {Literal: "default"}},
+						},
+						"optInOnly": {
+							Explicit: true,
+							Provider: "deploy-step",
+							Inputs:   map[string]*spec.ValueRef{"target": {Literal: "explicit"}},
+						},
+					},
+				},
+			},
+		}
+
+		solProv.Configure(WithLoader(&mockLoader{
+			solutions: map[string]*solution.Solution{
+				"selective@1.0.0": child,
+				"bare@1.0.0":      bareChild,
+			},
+		}))
+
+		parent := &solution.Solution{
+			Metadata: solution.Metadata{Name: "parent-selective"},
+			Spec: solution.Spec{
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"aTargeted": {
+							Provider: ProviderName,
+							Inputs: map[string]*spec.ValueRef{
+								"source":  {Literal: "selective@1.0.0"},
+								"actions": {Literal: []any{"explicitRelease"}},
+							},
+						},
+						"bBare": {
+							Provider: ProviderName,
+							Inputs: map[string]*spec.ValueRef{
+								"source": {Literal: "bare@1.0.0"},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		report, err := dryrun.Generate(testContext(), parent, dryrun.Options{Registry: reg})
+		require.NoError(t, err)
+		assert.Zero(t, unusedResolverCalls.Load())
+		assert.Zero(t, actionCalls.Load())
+		require.Len(t, report.ActionPlan, 2)
+
+		targetedChildren := report.ActionPlan[0].Children
+		require.Len(t, targetedChildren, 3)
+		assert.Equal(t, "sharedPrep", targetedChildren[0].Name)
+		assert.Equal(t, "explicitRelease", targetedChildren[1].Name)
+		assert.Equal(t, "Would deploy to staging", targetedChildren[1].WhatIf)
+		assert.Equal(t, "cleanup", targetedChildren[2].Name)
+
+		bareChildren := report.ActionPlan[1].Children
+		require.Len(t, bareChildren, 1)
+		assert.Equal(t, "defaultRun", bareChildren[0].Name)
+	})
+
+	t.Run("enforces cycle detection and maxDepth even when propagateErrors is false", func(t *testing.T) {
+		t.Parallel()
+		reg, solProv := newDryRunRegistry(t, nil)
+
+		solA := &solution.Solution{
+			Metadata: solution.Metadata{Name: "sol-a"},
+			Spec: solution.Spec{
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"toB": {
+							Provider: ProviderName,
+							Inputs: map[string]*spec.ValueRef{
+								"source":          {Literal: "sol-b@1.0.0"},
+								"propagateErrors": {Literal: false},
+							},
+						},
+					},
+				},
+			},
+		}
+		solB := &solution.Solution{
+			Metadata: solution.Metadata{Name: "sol-b"},
+			Spec: solution.Spec{
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"backToA": {
+							Provider: ProviderName,
+							Inputs: map[string]*spec.ValueRef{
+								"source":          {Literal: "sol-a@1.0.0"},
+								"propagateErrors": {Literal: false},
+							},
+						},
+					},
+				},
+			},
+		}
+		solProv.Configure(WithLoader(&mockLoader{
+			solutions: map[string]*solution.Solution{
+				"sol-a@1.0.0": solA,
+				"sol-b@1.0.0": solB,
+			},
+		}))
+
+		_, cycleErr := dryrun.Generate(testContext(), solA, dryrun.Options{Registry: reg})
+		require.Error(t, cycleErr)
+		assert.Contains(t, cycleErr.Error(), "circular reference detected")
+
+		depthParent := &solution.Solution{
+			Metadata: solution.Metadata{Name: "depth-parent"},
+			Spec: solution.Spec{
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"tooDeep": {
+							Provider: ProviderName,
+							Inputs: map[string]*spec.ValueRef{
+								"source":          {Literal: "sol-a@1.0.0"},
+								"maxDepth":        {Literal: 1},
+								"propagateErrors": {Literal: false},
+							},
+						},
+					},
+				},
+			},
+		}
+		_, depthErr := dryrun.Generate(testContext(), depthParent, dryrun.Options{Registry: reg})
+		require.Error(t, depthErr)
+		assert.Contains(t, depthErr.Error(), "max nesting depth 1 exceeded")
+	})
+
+	t.Run("load failure respects propagateErrors true vs false", func(t *testing.T) {
+		t.Parallel()
+		reg, solProv := newDryRunRegistry(t, nil)
+		solProv.Configure(WithLoader(&mockLoader{solutions: map[string]*solution.Solution{}}))
+
+		makeParent := func(propagate bool) *solution.Solution {
+			return &solution.Solution{
+				Metadata: solution.Metadata{Name: "load-fail-parent"},
+				Spec: solution.Spec{
+					Workflow: &action.Workflow{
+						Actions: map[string]*action.Action{
+							"missingChild": {
+								Provider: ProviderName,
+								Inputs: map[string]*spec.ValueRef{
+									"source":          {Literal: "missing@1.0.0"},
+									"propagateErrors": {Literal: propagate},
+								},
+							},
+							"keepGoing": {
+								Provider: "deploy-step",
+								Inputs:   map[string]*spec.ValueRef{"target": {Literal: "prod"}},
+							},
+						},
+					},
+				},
+			}
+		}
+
+		_, err := dryrun.Generate(testContext(), makeParent(true), dryrun.Options{Registry: reg})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "failed to load")
+
+		report, err := dryrun.Generate(testContext(), makeParent(false), dryrun.Options{Registry: reg})
+		require.NoError(t, err)
+		require.Len(t, report.ActionPlan, 2)
+		assert.Contains(t, report.ActionPlan[1].WhatIf, "failed to load")
+		assert.Empty(t, report.ActionPlan[1].Children)
+		require.NotEmpty(t, report.Warnings)
+		assert.Contains(t, report.Warnings[0], "failed to load")
+	})
+
+	t.Run("masks sensitive numeric parent inputs across child resolvers without tainting unrelated grandchild params", func(t *testing.T) {
+		t.Parallel()
+		reg, solProv := newDryRunRegistry(t, nil)
+
+		grandPinRef := "pin"
+		grandchild := &solution.Solution{
+			Metadata: solution.Metadata{Name: "grandchild-public"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"pin": {
+						Type: resolver.TypeString,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "parameter",
+								Inputs:   map[string]*spec.ValueRef{"key": {Literal: "pin"}},
+							}},
+						},
+					},
+				},
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"publicStep": {
+							Provider: "deploy-step",
+							Inputs:   map[string]*spec.ValueRef{"target": {Resolver: &grandPinRef}},
+						},
+					},
+				},
+			},
+		}
+
+		derivedExpr := celexp.Expression("'port-' + string(_.pin)")
+		derivedRef := "derivedEndpoint"
+		child := &solution.Solution{
+			Metadata: solution.Metadata{Name: "child-unmarked-param"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"pin": {
+						Type: resolver.TypeInt,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "parameter",
+								Inputs:   map[string]*spec.ValueRef{"key": {Literal: "pin"}},
+							}},
+						},
+					},
+					"derivedEndpoint": {
+						Type:      resolver.TypeString,
+						DependsOn: []string{"pin"},
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "static-val",
+								Inputs:   map[string]*spec.ValueRef{"value": {Expr: &derivedExpr}},
+							}},
+						},
+					},
+				},
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"secretStep": {
+							Provider: "deploy-step",
+							Inputs:   map[string]*spec.ValueRef{"target": {Resolver: &derivedRef}},
+						},
+						"publicGrandchild": {
+							Provider: ProviderName,
+							Inputs: map[string]*spec.ValueRef{
+								"source": {Literal: "grandchild-public@1.0.0"},
+								"inputs": {Literal: map[string]any{"pin": "public-value"}},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		solProv.Configure(WithLoader(&mockLoader{
+			solutions: map[string]*solution.Solution{
+				"child-unmarked@1.0.0":    child,
+				"grandchild-public@1.0.0": grandchild,
+			},
+		}))
+
+		parentPinRef := "secretPin"
+		parent := &solution.Solution{
+			Metadata: solution.Metadata{Name: "parent-sensitive"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"secretPin": {Name: "secretPin", Sensitive: true},
+				},
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"callChild": {
+							Provider: ProviderName,
+							Inputs: map[string]*spec.ValueRef{
+								"source": {Literal: "child-unmarked@1.0.0"},
+								"inputs": {Literal: map[string]any{
+									"pin": map[string]any{"rslvr": parentPinRef},
+								}},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		report, err := dryrun.Generate(testContext(), parent, dryrun.Options{
+			Registry:     reg,
+			Verbose:      true,
+			ResolverData: map[string]any{"secretPin": 94},
+		})
+		require.NoError(t, err)
+		require.Len(t, report.ActionPlan, 1)
+		children := report.ActionPlan[0].Children
+		require.Len(t, children, 2)
+
+		assert.Equal(t, "publicGrandchild", children[0].Name)
+		require.Len(t, children[0].Children, 1)
+		assert.Equal(t, "Would deploy to public-value", children[0].Children[0].WhatIf)
+
+		assert.Equal(t, "secretStep", children[1].Name)
+		assert.Equal(t, "Would deploy to [REDACTED]", children[1].WhatIf)
+		assert.NotContains(t, children[1].WhatIf, "94")
+		assert.Equal(t, redact.RedactedPlaceholder, children[1].MaterializedInputs["target"])
+	})
+
+	t.Run("propagates sensitive taint across rslvr direct ref, keys alias fallback, and child resolver failure redaction", func(t *testing.T) {
+		t.Parallel()
+		reg, solProv := newDryRunRegistry(t, nil)
+		require.NoError(t, reg.Register(&callbackProvider{
+			name: "fail-with-val",
+			fn: func(_ context.Context, input any) (*provider.Output, error) {
+				m, _ := input.(map[string]any)
+				return nil, fmt.Errorf("failed connecting to pin=%v", m["val"])
+			},
+		}))
+		require.NoError(t, reg.Register(&callbackProvider{
+			name: "parameter-keys",
+			fn: func(ctx context.Context, input any) (*provider.Output, error) {
+				m, _ := input.(map[string]any)
+				params, _ := provider.ParametersFromContext(ctx)
+				if key, ok := m["key"].(string); ok {
+					if v, exists := params[key]; exists {
+						return &provider.Output{Data: v}, nil
+					}
+				}
+				if keys, ok := m["keys"].([]any); ok {
+					for _, k := range keys {
+						if ks, isStr := k.(string); isStr {
+							if v, exists := params[ks]; exists {
+								return &provider.Output{Data: v}, nil
+							}
+						}
+					}
+				}
+				return nil, errors.New("missing parameter")
+			},
+		}))
+
+		pinRef := "pin"
+		copyRef := "directCopy"
+		child := &solution.Solution{
+			Metadata: solution.Metadata{Name: "child-rslvr-taint"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"pin": {
+						Type: resolver.TypeInt,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "parameter",
+								Inputs: map[string]*spec.ValueRef{
+									"key":  {Literal: "primaryPin"},
+									"keys": {Literal: []any{"legacyPin"}},
+								},
+							}},
+						},
+					},
+					"directCopy": {
+						Type:      resolver.TypeInt,
+						DependsOn: []string{"pin"},
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "static-val",
+								Inputs:   map[string]*spec.ValueRef{"value": {Resolver: &pinRef}},
+							}},
+						},
+					},
+					"failingStep": {
+						Type:      resolver.TypeString,
+						DependsOn: []string{"directCopy"},
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "fail-with-val",
+								Inputs:   map[string]*spec.ValueRef{"val": {Resolver: &copyRef}},
+							}},
+						},
+					},
+				},
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"useCopy": {
+							Provider: "deploy-step",
+							Inputs:   map[string]*spec.ValueRef{"target": {Resolver: &copyRef}},
+						},
+					},
+				},
+			},
+		}
+		// Override parameter provider in reg with keys-aware mock for this subtest.
+		require.NoError(t, reg.Register(&callbackProvider{
+			name: "parameter",
+			fn: func(ctx context.Context, input any) (*provider.Output, error) {
+				p, _ := reg.Get("parameter-keys")
+				return p.Execute(ctx, input)
+			},
+		}))
+
+		solProv.Configure(WithLoader(&mockLoader{
+			solutions: map[string]*solution.Solution{"child-rslvr@1.0.0": child},
+		}))
+
+		secretRef := "legacySecretPin"
+		parent := &solution.Solution{
+			Metadata: solution.Metadata{Name: "parent-rslvr-taint"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"legacySecretPin": {Name: "legacySecretPin", Sensitive: true},
+				},
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"runChild": {
+							Provider: ProviderName,
+							Inputs: map[string]*spec.ValueRef{
+								"source": {Literal: "child-rslvr@1.0.0"},
+								"inputs": {Literal: map[string]any{
+									"legacyPin": map[string]any{"rslvr": secretRef},
+								}},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		report, err := dryrun.Generate(testContext(), parent, dryrun.Options{
+			Registry:     reg,
+			Verbose:      true,
+			ResolverData: map[string]any{"legacySecretPin": 77},
+		})
+		require.NoError(t, err, "child resolver failure during dry-run should degrade to warning/note")
+		require.Len(t, report.ActionPlan, 1)
+		assert.NotContains(t, report.ActionPlan[0].WhatIf, "77")
+		assert.Contains(t, report.ActionPlan[0].WhatIf, redact.RedactedPlaceholder)
+		for _, wn := range report.Warnings {
+			assert.NotContains(t, wn, "77")
+		}
+		require.Len(t, report.ActionPlan[0].Children, 1)
+		assert.Equal(t, "Would deploy to [REDACTED]", report.ActionPlan[0].Children[0].WhatIf)
+		assert.NotContains(t, report.ActionPlan[0].Children[0].WhatIf, "77")
+	})
+
+	t.Run("caller context cancellation propagates even when propagateErrors is false", func(t *testing.T) {
+		t.Parallel()
+		reg, solProv := newDryRunRegistry(t, nil)
+
+		canceledCtx, cancel := context.WithCancel(testContext())
+		solProv.Configure(WithLoader(&callbackLoader{
+			fn: func(_ context.Context, _ string) (*solution.Solution, error) {
+				cancel()
+				return nil, context.Canceled
+			},
+		}))
+
+		parent := &solution.Solution{
+			Metadata: solution.Metadata{Name: "cancel-parent"},
+			Spec: solution.Spec{
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"callChild": {
+							Provider: ProviderName,
+							Inputs: map[string]*spec.ValueRef{
+								"source":          {Literal: "slow@1.0.0"},
+								"propagateErrors": {Literal: false},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		_, err := dryrun.Generate(canceledCtx, parent, dryrun.Options{Registry: reg})
+		require.Error(t, err)
+		assert.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("preserves public sibling parameters across child conditions and grandchildren when sibling input is sensitive", func(t *testing.T) {
+		t.Parallel()
+		reg, solProv := newDryRunRegistry(t, nil)
+
+		grandEnvRef := "env"
+		grandchild := &solution.Solution{
+			Metadata: solution.Metadata{Name: "grand-sibling"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"env": {
+						Type: resolver.TypeString,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "parameter",
+								Inputs:   map[string]*spec.ValueRef{"key": {Literal: "env"}},
+							}},
+						},
+					},
+				},
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"leafDeploy": {
+							Provider: "deploy-step",
+							Inputs:   map[string]*spec.ValueRef{"target": {Resolver: &grandEnvRef}},
+						},
+					},
+				},
+			},
+		}
+
+		prodCond := celexp.Expression("_.env == 'production'")
+		bannerExpr := celexp.Expression("'banner-' + _.env")
+		bannerRef := "publicBanner"
+		pinRef := "pin"
+		child := &solution.Solution{
+			Metadata: solution.Metadata{Name: "child-sibling"},
+			Spec: solution.Spec{
+				Functions: map[string]*spec.Function{
+					"renderName": {
+						Params: []*spec.ParamDef{{Name: "e", Type: spec.TypeString, Required: true}},
+						Cel:    "'child-fn-' + _.args.e",
+					},
+				},
+				Resolvers: map[string]*resolver.Resolver{
+					"env": {
+						Type: resolver.TypeString,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "parameter",
+								Inputs:   map[string]*spec.ValueRef{"key": {Literal: "env"}},
+							}},
+						},
+					},
+					"pin": {
+						Type: resolver.TypeInt,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "parameter",
+								Inputs:   map[string]*spec.ValueRef{"key": {Literal: "pin"}},
+							}},
+						},
+					},
+					"publicBanner": {
+						Type:      resolver.TypeString,
+						DependsOn: []string{"env"},
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "static-val",
+								Inputs:   map[string]*spec.ValueRef{"value": {Expr: &bannerExpr}},
+							}},
+						},
+					},
+				},
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"conditionalPublic": {
+							Provider: "deploy-step",
+							When:     &spec.Condition{Expr: &prodCond},
+							Inputs:   map[string]*spec.ValueRef{"target": {Resolver: &bannerRef}},
+						},
+						"secretChildStep": {
+							Provider: "deploy-step",
+							Inputs:   map[string]*spec.ValueRef{"target": {Resolver: &pinRef}},
+						},
+						"forwardGrand": {
+							Provider: ProviderName,
+							Inputs: map[string]*spec.ValueRef{
+								"source": {Literal: "grand-sibling@1.0.0"},
+								"inputs": {Literal: map[string]any{
+									"env": map[string]any{"rslvr": "env"},
+								}},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		// Verify child spec.functions binder (not parent's) is bound on child WhatIf context.
+		var sawChildFnResult any
+		require.NoError(t, reg.Register(&mockProviderWithDesc{
+			desc: &provider.Descriptor{
+				Name:         "fn-probe",
+				APIVersion:   "v1",
+				Version:      semver.MustParse("1.0.0"),
+				Description:  "Probes TemplateFuncBinder on WhatIf context",
+				Capabilities: []provider.Capability{provider.CapabilityAction},
+				Schema:       schemahelper.ObjectSchema(nil, nil),
+				OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+					provider.CapabilityAction: schemahelper.ObjectSchema(nil, map[string]*jsonschema.Schema{
+						"success": schemahelper.BoolProp("success"),
+					}),
+				},
+				WhatIf: func(ctx context.Context, _ any) (string, error) {
+					if binder, ok := provider.TemplateFuncBinderFromContext(ctx); ok && binder != nil {
+						if fn, exists := binder.Bind(ctx)["renderName"]; exists {
+							if typedFn, ok := fn.(func(...any) (any, error)); ok {
+								sawChildFnResult, _ = typedFn("prod")
+							}
+						}
+					}
+					return "Would probe fn", nil
+				},
+			},
+		}))
+		child.Spec.Workflow.Actions["probeFn"] = &action.Action{Provider: "fn-probe"}
+
+		solProv.Configure(WithLoader(&mockLoader{
+			solutions: map[string]*solution.Solution{
+				"child-sibling@1.0.0": child,
+				"grand-sibling@1.0.0": grandchild,
+			},
+		}))
+
+		parentPinRef := "secretPin"
+		parentTokRef := "secretToken"
+		parent := &solution.Solution{
+			Metadata: solution.Metadata{Name: "parent-sibling"},
+			Spec: solution.Spec{
+				Functions: map[string]*spec.Function{
+					"renderName": {
+						Params: []*spec.ParamDef{{Name: "e", Type: spec.TypeString, Required: true}},
+						Cel:    "'parent-fn-' + _.args.e",
+					},
+				},
+				Resolvers: map[string]*resolver.Resolver{
+					"secretPin":   {Name: "secretPin", Sensitive: true},
+					"secretToken": {Name: "secretToken", Sensitive: true},
+				},
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"callChild": {
+							Provider: ProviderName,
+							Inputs: map[string]*spec.ValueRef{
+								"source": {Literal: "child-sibling@1.0.0"},
+								"inputs": {Literal: map[string]any{
+									"env":   "production",
+									"pin":   map[string]any{"rslvr": parentPinRef},
+									"token": map[string]any{"rslvr": parentTokRef},
+								}},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		report, err := dryrun.Generate(testContext(), parent, dryrun.Options{
+			Registry: reg,
+			Verbose:  true,
+			ResolverData: map[string]any{
+				"secretPin":   77,
+				"secretToken": "secret-token-xyz",
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "child-fn-prod", sawChildFnResult, "child spec.functions binder must override isolated parent binder")
+
+		children := report.ActionPlan[0].Children
+		require.Len(t, children, 4)
+
+		byName := make(map[string]dryrun.WhatIfAction, len(children))
+		for _, c := range children {
+			byName[c.Name] = c
+		}
+
+		assert.Equal(t, "Would deploy to banner-production", byName["conditionalPublic"].WhatIf,
+			"public sibling env='production' must not be scrubbed or pre-skipped")
+		assert.Equal(t, "Would deploy to [REDACTED]", byName["secretChildStep"].WhatIf)
+		require.Len(t, byName["forwardGrand"].Children, 1)
+		assert.Equal(t, "Would deploy to production", byName["forwardGrand"].Children[0].WhatIf)
+	})
+
+	t.Run("propagates inherited numeric sensitivity through dynamic _[_.lookup] child resolver reads", func(t *testing.T) {
+		t.Parallel()
+		reg, solProv := newDryRunRegistry(t, nil)
+
+		dynExpr := celexp.Expression("string(_[_.lookup])")
+		selectedRef := "selected"
+		child := &solution.Solution{
+			Metadata: solution.Metadata{Name: "child-dyn-lookup"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"pin": {
+						Type: resolver.TypeInt,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "parameter",
+								Inputs:   map[string]*spec.ValueRef{"key": {Literal: "pin"}},
+							}},
+						},
+					},
+					"lookup": {
+						Type: resolver.TypeString,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "parameter",
+								Inputs:   map[string]*spec.ValueRef{"key": {Literal: "lookup"}},
+							}},
+						},
+					},
+					"selected": {
+						Type:      resolver.TypeString,
+						DependsOn: []string{"pin", "lookup"},
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "static-val",
+								Inputs:   map[string]*spec.ValueRef{"value": {Expr: &dynExpr}},
+							}},
+						},
+					},
+				},
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"deployDyn": {
+							Provider: "deploy-step",
+							Inputs:   map[string]*spec.ValueRef{"target": {Resolver: &selectedRef}},
+						},
+					},
+				},
+			},
+		}
+		solProv.Configure(WithLoader(&mockLoader{
+			solutions: map[string]*solution.Solution{"child-dyn-lookup@1.0.0": child},
+		}))
+
+		parentPinRef := "secretPin"
+		parent := &solution.Solution{
+			Metadata: solution.Metadata{Name: "parent-dyn-lookup"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"secretPin": {Name: "secretPin", Sensitive: true},
+				},
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"callChild": {
+							Provider: ProviderName,
+							Inputs: map[string]*spec.ValueRef{
+								"source": {Literal: "child-dyn-lookup@1.0.0"},
+								"inputs": {Literal: map[string]any{
+									"pin":    map[string]any{"rslvr": parentPinRef},
+									"lookup": "pin",
+								}},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		report, err := dryrun.Generate(testContext(), parent, dryrun.Options{
+			Registry:     reg,
+			Verbose:      true,
+			ResolverData: map[string]any{"secretPin": 77},
+		})
+		require.NoError(t, err)
+		require.Len(t, report.ActionPlan, 1)
+		require.Len(t, report.ActionPlan[0].Children, 1)
+		childAct := report.ActionPlan[0].Children[0]
+		assert.Equal(t, "Would deploy to [REDACTED]", childAct.WhatIf)
+		assert.Equal(t, redact.RedactedPlaceholder, childAct.MaterializedInputs["target"])
+	})
+
+	t.Run("coerces stringified template inputs via schema before decoding", func(t *testing.T) {
+		t.Parallel()
+		reg, solProv := newDryRunRegistry(t, nil)
+
+		child := &solution.Solution{
+			Metadata: solution.Metadata{Name: "child-coerce"},
+			Spec: solution.Spec{
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"step": {
+							Provider: "deploy-step",
+							Inputs:   map[string]*spec.ValueRef{"target": {Literal: "coerced-ok"}},
+						},
+					},
+				},
+			},
+		}
+		solProv.Configure(WithLoader(&mockLoader{
+			solutions: map[string]*solution.Solution{"child-coerce@1.0.0": child},
+		}))
+
+		maxDepthTmpl := gotmpl.GoTemplatingContent("5")
+		propErrTmpl := gotmpl.GoTemplatingContent("false")
+		parent := &solution.Solution{
+			Metadata: solution.Metadata{Name: "parent-coerce"},
+			Spec: solution.Spec{
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"callChild": {
+							Provider: ProviderName,
+							Inputs: map[string]*spec.ValueRef{
+								"source":          {Literal: "child-coerce@1.0.0"},
+								"maxDepth":        {Tmpl: &maxDepthTmpl},
+								"propagateErrors": {Tmpl: &propErrTmpl},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		report, err := dryrun.Generate(testContext(), parent, dryrun.Options{Registry: reg})
+		require.NoError(t, err)
+		require.Len(t, report.ActionPlan, 1)
+		require.Len(t, report.ActionPlan[0].Children, 1)
+		assert.Equal(t, "Would deploy to coerced-ok", report.ActionPlan[0].Children[0].WhatIf)
+	})
+
+	t.Run("redacts inherited numeric and short-string parameters in logs and telemetry while preserving continueOnError", func(t *testing.T) {
+		reg, solProv := newDryRunRegistry(t, nil)
+		httpProv := httpprovider.NewHTTPProvider()
+		defer func() { _ = httpProv.Close() }()
+		require.NoError(t, reg.Register(httpProv))
+		require.NoError(t, reg.Register(fileprovider.NewFileProvider()))
+		require.NoError(t, reg.Register(&callbackProvider{
+			name: "fail-diag",
+			fn: func(ctx context.Context, input any) (*provider.Output, error) {
+				m, _ := input.(map[string]any)
+				bound := logger.FromContext(ctx).WithValues("boundSecret", fmt.Sprintf("pin=%v code=%v", m["pin"], m["code"]))
+				bound.V(1).Info("bound diagnostic check", "extraField", fmt.Sprintf("code=%v", m["code"]))
+				return nil, fmt.Errorf("auth failed pin=%v code=%v", m["pin"], m["code"])
+			},
+		}))
+		require.NoError(t, reg.Register(&callbackProvider{
+			name: "bad-coercion",
+			fn: func(_ context.Context, input any) (*provider.Output, error) {
+				m, _ := input.(map[string]any)
+				return &provider.Output{Data: fmt.Sprintf("bad-int-%v", m["pin"])}, nil
+			},
+		}))
+
+		tmpDir := t.TempDir()
+		secretFilePath := filepath.Join(tmpDir, "xy.txt")
+		require.NoError(t, os.WriteFile(secretFilePath, []byte("payload"), 0o600))
+
+		var logMu sync.Mutex
+		var logBuf bytes.Buffer
+		debugLogger := funcr.New(func(prefix, args string) {
+			logMu.Lock()
+			defer logMu.Unlock()
+			logBuf.WriteString(prefix)
+			logBuf.WriteByte(' ')
+			logBuf.WriteString(args)
+			logBuf.WriteByte('\n')
+		}, funcr.Options{Verbosity: 10})
+
+		spanRecorder := &inMemorySpanProcessor{}
+		prevTP := otel.GetTracerProvider()
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spanRecorder))
+		otel.SetTracerProvider(tp)
+		defer func() {
+			_ = tp.Shutdown(context.Background())
+			otel.SetTracerProvider(prevTP)
+		}()
+
+		pinRef := "pin"
+		codeRef := "shortCode"
+		recoverRef := "recoveredConn"
+		contExpr := celexp.Expression("__error.contains('pin=77')")
+		urlExpr := celexp.Expression("'http://127.0.0.1:1/pin/' + string(_.pin)")
+		pathExpr := celexp.Expression("'" + filepath.ToSlash(tmpDir) + "/' + _.shortCode + '.txt'")
+		subSolSrcExpr := celexp.Expression("'./sub/' + _.shortCode + '.yaml'")
+		customErrExpr := celexp.Expression("'custom-err pin=' + string(_.pin) + ' code=' + _.shortCode")
+
+		leafFromSol := &solution.Solution{
+			Metadata: solution.Metadata{Name: "leaf-from"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"out": {
+						Type: resolver.TypeString,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "static-val",
+								Inputs:   map[string]*spec.ValueRef{"value": {Literal: "leaf-ok"}},
+							}},
+						},
+					},
+				},
+			},
+		}
+
+		// Child 1 verifies HTTP/file log redaction AND continueOnError fallback preservation.
+		childFallback := &solution.Solution{
+			Metadata: solution.Metadata{Name: "child-fallback"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"pin": {
+						Type: resolver.TypeInt,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "parameter",
+								Inputs:   map[string]*spec.ValueRef{"key": {Literal: "pin"}},
+							}},
+						},
+					},
+					"shortCode": {
+						Type: resolver.TypeString,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "parameter",
+								Inputs:   map[string]*spec.ValueRef{"key": {Literal: "code"}},
+							}},
+						},
+					},
+					"fileProbe": {
+						Type:      resolver.TypeAny,
+						DependsOn: []string{"shortCode"},
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "file",
+								Inputs: map[string]*spec.ValueRef{
+									"operation": {Literal: "read"},
+									"path":      {Expr: &pathExpr},
+								},
+							}},
+						},
+					},
+					"solProbe": {
+						Type:      resolver.TypeAny,
+						DependsOn: []string{"shortCode"},
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: ProviderName,
+								Inputs: map[string]*spec.ValueRef{
+									"source": {Expr: &subSolSrcExpr},
+								},
+							}},
+						},
+					},
+					"httpProbe": {
+						Type:      resolver.TypeAny,
+						DependsOn: []string{"pin"},
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{
+								{
+									Provider: "http",
+									Inputs: map[string]*spec.ValueRef{
+										"url": {Expr: &urlExpr},
+									},
+								},
+								{
+									Provider: "static-val",
+									Inputs:   map[string]*spec.ValueRef{"value": {Literal: "http-fallback"}},
+								},
+							},
+						},
+					},
+					"recoveredConn": {
+						Type:      resolver.TypeString,
+						DependsOn: []string{"pin", "shortCode"},
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{
+								{
+									Provider:        "fail-diag",
+									ContinueOnError: &resolver.Condition{Expr: &contExpr},
+									Inputs: map[string]*spec.ValueRef{
+										"pin":  {Resolver: &pinRef},
+										"code": {Resolver: &codeRef},
+									},
+								},
+								{
+									Provider: "static-val",
+									Inputs:   map[string]*spec.ValueRef{"value": {Literal: "recovered-via-error-match"}},
+								},
+							},
+						},
+					},
+				},
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"deployRecovered": {
+							Provider: "deploy-step",
+							Inputs:   map[string]*spec.ValueRef{"target": {Resolver: &recoverRef}},
+						},
+					},
+				},
+			},
+		}
+
+		// Child 2 fails via TypeCoercionError; Child 3 fails with custom messages.error.
+		childCoerce := &solution.Solution{
+			Metadata: solution.Metadata{Name: "child-coerce-err"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"pin": {
+						Type: resolver.TypeInt,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "parameter",
+								Inputs:   map[string]*spec.ValueRef{"key": {Literal: "pin"}},
+							}},
+						},
+					},
+					"badInt": {
+						Type:      resolver.TypeInt,
+						DependsOn: []string{"pin"},
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "bad-coercion",
+								Inputs:   map[string]*spec.ValueRef{"pin": {Resolver: &pinRef}},
+							}},
+						},
+					},
+				},
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"noop": {Provider: "deploy-step", Inputs: map[string]*spec.ValueRef{"target": {Literal: "noop"}}},
+					},
+				},
+			},
+		}
+
+		childCustomMsg := &solution.Solution{
+			Metadata: solution.Metadata{Name: "child-custom-msg"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"pin": {
+						Type: resolver.TypeInt,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "parameter",
+								Inputs:   map[string]*spec.ValueRef{"key": {Literal: "pin"}},
+							}},
+						},
+					},
+					"shortCode": {
+						Type: resolver.TypeString,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "parameter",
+								Inputs:   map[string]*spec.ValueRef{"key": {Literal: "code"}},
+							}},
+						},
+					},
+					"customFail": {
+						Type:      resolver.TypeString,
+						DependsOn: []string{"pin", "shortCode"},
+						Messages:  &resolver.Messages{Error: &spec.ValueRef{Expr: &customErrExpr}},
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "fail-diag",
+								Inputs: map[string]*spec.ValueRef{
+									"pin":  {Resolver: &pinRef},
+									"code": {Resolver: &codeRef},
+								},
+							}},
+						},
+					},
+				},
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"noop": {Provider: "deploy-step", Inputs: map[string]*spec.ValueRef{"target": {Literal: "noop"}}},
+					},
+				},
+			},
+		}
+
+		solProv.Configure(WithLoader(&mockLoader{
+			solutions: map[string]*solution.Solution{
+				"child-fallback@1.0.0":               childFallback,
+				"child-coerce-err@1.0.0":             childCoerce,
+				"child-custom-msg@1.0.0":             childCustomMsg,
+				"./sub/xy.yaml":                      leafFromSol,
+				filepath.Join(tmpDir, "sub/xy.yaml"): leafFromSol,
+			},
+		}))
+
+		pPin := "parentPin"
+		pCode := "parentCode"
+		sharedInputs := map[string]any{
+			"pin":  map[string]any{"rslvr": pPin},
+			"code": map[string]any{"rslvr": pCode},
+		}
+		parent := &solution.Solution{
+			Metadata: solution.Metadata{Name: "parent-diag"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"parentPin":  {Name: "parentPin", Sensitive: true},
+					"parentCode": {Name: "parentCode", Sensitive: true},
+				},
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"1-fallback": {
+							Provider: ProviderName,
+							Inputs: map[string]*spec.ValueRef{
+								"source": {Literal: "child-fallback@1.0.0"},
+								"inputs": {Literal: sharedInputs},
+							},
+						},
+						"2-coerce": {
+							Provider: ProviderName,
+							Inputs: map[string]*spec.ValueRef{
+								"source": {Literal: "child-coerce-err@1.0.0"},
+								"inputs": {Literal: sharedInputs},
+							},
+						},
+						"3-custom": {
+							Provider: ProviderName,
+							Inputs: map[string]*spec.ValueRef{
+								"source": {Literal: "child-custom-msg@1.0.0"},
+								"inputs": {Literal: sharedInputs},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		ctx := logger.WithLogger(provider.WithWorkingDirectory(context.Background(), tmpDir), &debugLogger)
+		report, err := dryrun.Generate(ctx, parent, dryrun.Options{
+			Registry: reg,
+			ResolverData: map[string]any{
+				"parentPin":  77,
+				"parentCode": "xy",
+			},
+		})
+		require.NoError(t, err)
+
+		// Verify continueOnError inspected the real __error and recovered via source 2
+		// (while recoveredConn remains tainted because it depends on pin/shortCode).
+		byParent := make(map[string]dryrun.WhatIfAction, len(report.ActionPlan))
+		for _, a := range report.ActionPlan {
+			byParent[a.Name] = a
+		}
+		require.Len(t, byParent["1-fallback"].Children, 1)
+		assert.NotContains(t, byParent["1-fallback"].WhatIf, "resolver phase failed")
+		assert.Equal(t, "Would deploy to [REDACTED]", byParent["1-fallback"].Children[0].WhatIf)
+
+		logStr := logBuf.String()
+		for _, leak := range []string{"pin=77", "code=xy", `"value"=77`, `"value"="xy"`, "/pin/77", "xy.txt", "xy.yaml", "bad-int-77"} {
+			assert.NotContains(t, logStr, leak)
+		}
+
+		spans := spanRecorder.Snapshot()
+		sawSensitiveResolverSpan := false
+		for _, sp := range spans {
+			for _, attr := range sp.Attributes() {
+				s := fmt.Sprint(attr.Value.AsInterface())
+				for _, leak := range []string{"pin=77", "code=xy", "bad-int-77", "custom-err"} {
+					assert.NotContains(t, s, leak)
+				}
+				if string(attr.Key) == "resolver.sensitive" && attr.Value.AsBool() {
+					sawSensitiveResolverSpan = true
+				}
+			}
+			for _, ev := range sp.Events() {
+				for _, attr := range ev.Attributes {
+					s := fmt.Sprint(attr.Value.AsInterface())
+					for _, leak := range []string{"pin=77", "code=xy", "bad-int-77", "custom-err"} {
+						assert.NotContains(t, s, leak)
+					}
+				}
+			}
+			for _, leak := range []string{"pin=77", "code=xy", "bad-int-77", "custom-err"} {
+				assert.NotContains(t, sp.Status().Description, leak)
+			}
+		}
+		assert.True(t, sawSensitiveResolverSpan, "expected child resolver telemetry spans to carry resolver.sensitive=true")
+	})
+}
+
+type inMemorySpanProcessor struct {
+	mu    sync.Mutex
+	spans []sdktrace.ReadOnlySpan
+}
+
+func (p *inMemorySpanProcessor) OnStart(_ context.Context, _ sdktrace.ReadWriteSpan) {}
+func (p *inMemorySpanProcessor) OnEnd(s sdktrace.ReadOnlySpan) {
+	p.mu.Lock()
+	p.spans = append(p.spans, s)
+	p.mu.Unlock()
+}
+func (p *inMemorySpanProcessor) Shutdown(_ context.Context) error   { return nil }
+func (p *inMemorySpanProcessor) ForceFlush(_ context.Context) error { return nil }
+func (p *inMemorySpanProcessor) Snapshot() []sdktrace.ReadOnlySpan {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	cp := make([]sdktrace.ReadOnlySpan, len(p.spans))
+	copy(cp, p.spans)
+	return cp
+}
+
+type callbackLoader struct {
+	fn func(context.Context, string) (*solution.Solution, error)
+}
+
+func (c *callbackLoader) Get(ctx context.Context, path string) (*solution.Solution, error) {
+	return c.fn(ctx, path)
+}
+
+func BenchmarkSolutionProvider_GenerateNestedPlan(b *testing.B) {
+	reg := provider.NewRegistry(provider.WithAllowOverwrite(true))
+	_ = reg.Register(&callbackProvider{
+		name: "static-val",
+		fn: func(_ context.Context, input any) (*provider.Output, error) {
+			m, _ := input.(map[string]any)
+			return &provider.Output{Data: m["value"]}, nil
+		},
+	})
+	envRef := "env"
+	child := &solution.Solution{
+		Metadata: solution.Metadata{Name: "bench-child"},
+		Spec: solution.Spec{
+			Resolvers: map[string]*resolver.Resolver{
+				"env": {
+					Type: resolver.TypeString,
+					Resolve: &resolver.ResolvePhase{
+						With: []resolver.ProviderSource{{
+							Provider: "static-val",
+							Inputs:   map[string]*spec.ValueRef{"value": {Literal: "prod"}},
+						}},
+					},
+				},
+			},
+			Workflow: &action.Workflow{
+				Actions: map[string]*action.Action{
+					"deploy": {
+						Provider: "static-val",
+						Inputs:   map[string]*spec.ValueRef{"value": {Resolver: &envRef}},
+					},
+				},
+			},
+		},
+	}
+	solProv := New(
+		WithRegistry(reg),
+		WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"child@1.0.0": child}}),
+	)
+	_ = reg.Register(solProv)
+
+	ctx := testContext()
+	inputs := map[string]any{"source": "child@1.0.0"}
+	opts := dryrun.Options{Registry: reg}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_, _ = solProv.GenerateNestedPlan(ctx, inputs, opts)
+	}
+}
+
+type mockProviderWithDesc struct {
+	desc   *provider.Descriptor
+	execFn func(context.Context, any) (*provider.Output, error)
+}
+
+func (m *mockProviderWithDesc) Descriptor() *provider.Descriptor { return m.desc }
+func (m *mockProviderWithDesc) Execute(ctx context.Context, input any) (*provider.Output, error) {
+	if m.execFn != nil {
+		return m.execFn(ctx, input)
+	}
+	return nil, nil
 }

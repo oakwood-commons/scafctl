@@ -367,7 +367,7 @@ func exprOrTmplIsTainted(vr *spec.ValueRef, sensitiveResolvers, taintedArgs map[
 	}
 	if len(sensitiveResolvers) > 0 {
 		for varName := range vr.ReferencedVariables() {
-			if sensitiveResolvers[varName] {
+			if sensitiveResolvers[varName] || varName == "__dynamic_root" || varName == "__dynamic_resolvers" {
 				return true
 			}
 		}

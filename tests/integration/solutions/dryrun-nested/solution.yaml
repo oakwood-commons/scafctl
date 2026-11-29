@@ -1,0 +1,64 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: test-dryrun-nested
+  version: 1.0.0
+  description: Functional tests for nested solution WhatIf dry-run plans
+
+spec:
+  resolvers:
+    targetEnv:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: targetEnv
+              default: "staging"
+
+  workflow:
+    actions:
+      deployComponent:
+        provider: solution
+        inputs:
+          source: "./sub/child.yaml"
+          inputs:
+            env:
+              rslvr: targetEnv
+
+  testing:
+    config:
+      skipBuiltins: [resolve-defaults]
+
+    cases:
+      nestedJsonPlan:
+        description: Dry-run JSON output includes nested child and grandchild action plans without side effects
+        command: [run, solution]
+        args: ["--dry-run", "-o", "json"]
+        tags: [dryrun, nested, smoke]
+        files: ["sub/**"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.dryRun == true
+          - expression: __output.totalActions == 1
+          - expression: size(__output.actionPlan) == 1
+          - expression: __output.actionPlan[0].name == "deployComponent"
+          - expression: size(__output.actionPlan[0].children) == 2
+          - expression: __output.actionPlan[0].children[0].name == "prepareConfig"
+          - expression: __output.actionPlan[0].children[1].name == "deployGrandchild"
+          - expression: size(__output.actionPlan[0].children[1].children) == 1
+          - expression: __output.actionPlan[0].children[1].children[0].name == "finalizeLeaf"
+
+      nestedHumanTable:
+        description: Human dry-run table renders nested plans indented under parent action
+        command: [run, solution]
+        args: ["--dry-run"]
+        tags: [dryrun, nested]
+        files: ["sub/**"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__stdout.contains("  What if: [deployComponent]")'
+          - expression: '__stdout.contains("    What if: [prepareConfig]")'
+          - expression: '__stdout.contains("    What if: [deployGrandchild]")'
+          - expression: '__stdout.contains("      What if: [finalizeLeaf]")'

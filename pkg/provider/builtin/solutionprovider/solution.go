@@ -15,10 +15,12 @@ import (
 	"time"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/go-logr/logr"
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/contextvars"
+	"github.com/oakwood-commons/scafctl/pkg/dryrun"
 	scafpath "github.com/oakwood-commons/scafctl/pkg/filepath"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
@@ -372,6 +374,762 @@ func (p *SolutionProvider) Execute(ctx context.Context, input any) (*provider.Ou
 	return p.executeSubSolution(subCtx, mode, displayName, displaySource, parentWorkDir, sol, in, reg, filteredWorkflow, timeoutDur)
 }
 
+var _ dryrun.NestedPlanProvider = (*SolutionProvider)(nil)
+
+type nonRecoverableNestedError struct {
+	err error
+}
+
+func (e *nonRecoverableNestedError) Error() string { return e.err.Error() }
+func (e *nonRecoverableNestedError) Unwrap() error { return e.err }
+
+// GenerateNestedPlan loads the referenced sub-solution, executes its resolvers
+// side-effect-free, and builds its recursive WhatIf action plan without invoking
+// any child action provider.
+func (p *SolutionProvider) GenerateNestedPlan(
+	ctx context.Context,
+	inputs map[string]any,
+	opts dryrun.Options,
+) ([]dryrun.WhatIfAction, error) {
+	callerCtx := ctx
+	ctx = spec.WithCredentialResolver(ctx, spec.PlaceholderCredentialResolver())
+
+	if inputs == nil {
+		inputs = map[string]any{}
+	}
+
+	tracker := redact.FromContext(ctx)
+	if tracker == nil {
+		tracker = redact.NewTracker()
+		ctx = redact.WithTracker(ctx, tracker)
+	}
+
+	secretProps := provider.SecretPropertiesFromContext(ctx)
+	rawSecretVals := collectSecretPropertyStrings(inputs, secretProps)
+	for _, s := range rawSecretVals {
+		tracker.Track(s)
+	}
+	hasSecretProp := len(secretProps) > 0
+
+	desc := p.Descriptor()
+	coercedInputs, err := provider.NewInputResolver(
+		provider.WithPreResolvedInputs(ctx),
+		desc.Schema,
+		desc.SensitiveFields,
+	).ResolveInputs(inputs)
+	if err != nil {
+		return nil, &nonRecoverableNestedError{err: scrubSourceError(err, tracker, hasSecretProp, rawSecretVals...)}
+	}
+	if desc.Schema != nil && desc.Schema.Properties != nil {
+		for k, v := range inputs {
+			if _, declared := desc.Schema.Properties[k]; !declared {
+				coercedInputs[k] = v
+			}
+		}
+	}
+
+	decoded, err := decodeInput(coercedInputs)
+	if err != nil {
+		return nil, &nonRecoverableNestedError{err: scrubSourceError(err, tracker, hasSecretProp, rawSecretVals...)}
+	}
+	in, ok := decoded.(*Input)
+	if !ok {
+		return nil, &nonRecoverableNestedError{err: fmt.Errorf("%s: decodeInput returned unexpected type %T", ProviderName, decoded)}
+	}
+	if len(in.Actions) > MaxActionTargets {
+		return nil, &nonRecoverableNestedError{
+			err: fmt.Errorf("%s: 'actions' exceeds maximum of %d items (got %d)", ProviderName, MaxActionTargets, len(in.Actions)),
+		}
+	}
+	timeoutDur, _, timeoutErr := in.timeoutDuration()
+	if timeoutErr != nil {
+		return nil, &nonRecoverableNestedError{err: scrubSourceError(timeoutErr, tracker, hasSecretProp, rawSecretVals...)}
+	}
+
+	loader, reg, lookup := p.resolveNestedPlanRuntime(ctx, opts)
+	if loader == nil {
+		return nil, nil
+	}
+
+	parentSensitiveParams := dryrun.SensitiveInputKeysFromContext(ctx)
+	hasDeferredInputs := dryrun.HasDeferredChildInputsFromContext(ctx)
+	trackSensitiveParamStrings(tracker, in.Inputs, parentSensitiveParams)
+
+	resolvedSource := in.Source
+	isLocalFile := isLocalFileSource(resolvedSource)
+	if isLocalFile {
+		resolvedSource = resolveLocalSourcePath(ctx, resolvedSource)
+	}
+
+	canonicalName := Canonicalize(ctx, resolvedSource)
+	secretSource := secretProps["source"]
+	if secretSource {
+		tracker.Track(in.Source)
+		tracker.Track(resolvedSource)
+		tracker.Track(canonicalName)
+	}
+	rawSourceVals := append([]string{canonicalName, resolvedSource, in.Source}, rawSecretVals...)
+	scrubAll := secretSource || hasSecretProp
+	displayName := redactSourceDisplay(ctx, canonicalName)
+	displaySource := redactSourceDisplay(ctx, in.Source)
+	displayResolvedSource := redactSourceDisplay(ctx, resolvedSource)
+
+	// Circular reference detection and max nesting depth are always hard errors
+	// regardless of propagateErrors.
+	ctx, err = PushAncestor(ctx, canonicalName)
+	if err != nil {
+		return nil, &nonRecoverableNestedError{err: scrubSourceError(err, tracker, scrubAll, rawSourceVals...)}
+	}
+	if err := CheckDepth(ctx, in.maxDepthOrDefault()); err != nil {
+		return nil, &nonRecoverableNestedError{err: scrubSourceError(err, tracker, scrubAll, rawSourceVals...)}
+	}
+
+	if timeoutDur > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeoutDur)
+		defer cancel()
+	}
+
+	lgr := logger.FromContext(ctx)
+	lgr.V(1).Info("loading sub-solution for dry-run", "source", displayResolvedSource)
+
+	shouldPropagate := in.shouldPropagateErrors() && !dryrun.IsPropagateErrorsDeferred(ctx)
+
+	degradeOrFail := func(errTarget, phase string, rawErr error) ([]dryrun.WhatIfAction, error) {
+		if callerCtx.Err() != nil {
+			return nil, &nonRecoverableNestedError{
+				err: fmt.Errorf("solution %q: %w", displaySource, callerCtx.Err()),
+			}
+		}
+		scrubbed := scrubSourceError(rawErr, tracker, scrubAll, rawSourceVals...)
+		if shouldPropagate {
+			if phase == "" {
+				return nil, fmt.Errorf("solution %q: %w", errTarget, scrubbed)
+			}
+			return nil, fmt.Errorf("solution %q: %s: %w", errTarget, phase, scrubbed)
+		}
+		note := scrubbed.Error()
+		if phase != "" {
+			note = fmt.Sprintf("%s: %s", phase, scrubbed.Error())
+		}
+		dryrun.RecordNestedEntryNote(ctx, note)
+		dryrun.RecordNestedWarning(ctx, fmt.Sprintf("sub-solution %q: %s", errTarget, note))
+		return nil, nil
+	}
+
+	sol, bundleData, loadErr := loadSubSolution(ctx, loader, resolvedSource)
+	if loadErr != nil {
+		return degradeOrFail(displayResolvedSource, "failed to load", loadErr)
+	}
+	p.normalizeSolutionNames(sol)
+
+	if reg != nil {
+		if err := p.autoResolveChildProviders(ctx, sol, reg); err != nil {
+			return degradeOrFail(displayResolvedSource, "", err)
+		}
+	}
+
+	// Validate requested child action targets and filter explicit actions ahead of
+	// bundle extraction and child resolver execution.
+	var filteredWorkflow *action.Workflow
+	switch {
+	case len(in.Actions) > 0:
+		var filterErr error
+		filteredWorkflow, filterErr = filterChildActionTargets(sol, in.Actions)
+		if filterErr != nil {
+			return degradeOrFail(displaySource, "workflow failed", filterErr)
+		}
+	case sol.Spec.HasWorkflow():
+		var filterErr error
+		filteredWorkflow, filterErr = action.FilterWorkflowActions(sol.Spec.Workflow, nil)
+		if filterErr != nil {
+			return degradeOrFail(displaySource, "workflow failed", filterErr)
+		}
+	}
+
+	var bundleDir string
+	if len(bundleData) > 0 && (sol.Spec.HasResolvers() || sol.Spec.HasWorkflow()) {
+		var cleanupBundle func()
+		var extractErr error
+		bundleDir, cleanupBundle, extractErr = extractChildBundle(ctx, bundleData)
+		if extractErr != nil {
+			return degradeOrFail(displayResolvedSource, "failed to load", extractErr)
+		}
+		defer cleanupBundle()
+	}
+
+	childSolutionDir := resolveChildSolutionDir(ctx, sol, canonicalName, isLocalFile, bundleDir)
+	parentWorkDir := resolveParentWorkingDir(ctx)
+
+	subCtx := buildIsolatedContext(ctx, displayName, in.Inputs, childSolutionDir)
+	subCtx = dryrun.WithSensitiveInputKeys(subCtx, nil)
+	subCtx = dryrun.WithDeferredChildInputs(subCtx, false, false)
+	subCtx = spec.WithCredentialResolver(subCtx, spec.PlaceholderCredentialResolver())
+
+	var descLookup resolver.DescriptorLookup
+	if lookup != nil {
+		descLookup = lookup.DescriptorLookup()
+	}
+
+	childSensitive := taintedChildResolvers(sol, descLookup, parentSensitiveParams)
+
+	executedResolvers := sol.Spec.ResolversToSlice()
+	resolverCfg := buildChildResolverConfig(subCtx, executedResolvers)
+	switch {
+	case in.Resolvers != nil:
+		executedResolvers, err = filterResolvers(executedResolvers, in.Resolvers)
+		if err != nil {
+			return nil, &nonRecoverableNestedError{err: scrubSourceError(err, tracker, scrubAll, rawSourceVals...)}
+		}
+		resolverCfg.Resolvers = executedResolvers
+	case len(in.Actions) > 0 && filteredWorkflow != nil:
+		skipOpt := execute.WithSkipValidationDeps(resolverCfg.SkipValidation || resolverCfg.SkipTransform)
+		executedResolvers = execute.ResolversForWorkflow(sol, filteredWorkflow, nil, descLookup, skipOpt)
+		resolverCfg.Resolvers = executedResolvers
+	}
+
+	if len(childSensitive) > 0 && len(executedResolvers) > 0 {
+		marked := make([]*resolver.Resolver, len(executedResolvers))
+		for i, r := range executedResolvers {
+			if r != nil && childSensitive[r.Name] && !r.Sensitive {
+				cp := *r
+				cp.Sensitive = true
+				marked[i] = &cp
+			} else {
+				marked[i] = r
+			}
+		}
+		executedResolvers = marked
+		resolverCfg.Resolvers = executedResolvers
+	}
+
+	resolverData := make(map[string]any)
+	var resolverCtx *resolver.Context
+	if len(executedResolvers) > 0 {
+		if lookup == nil {
+			return nil, &nonRecoverableNestedError{
+				err: fmt.Errorf("%s: no provider registry configured; "+
+					"inject a registry via context (WithProviderRegistry) or call Configure(WithRegistry(...))", ProviderName),
+			}
+		}
+		resExecCtx := wrapChildSensitiveDiagnostics(subCtx, childSensitive)
+		resResult, resErr := execute.Resolvers(resExecCtx, sol, in.Inputs, lookup, resolverCfg)
+		if resErr != nil {
+			if callerCtx.Err() != nil {
+				return nil, &nonRecoverableNestedError{
+					err: fmt.Errorf("solution %q: %w", displaySource, callerCtx.Err()),
+				}
+			}
+			var execErr *execute.ResolverExecutionError
+			if errors.As(resErr, &execErr) && execErr.PartialResult != nil {
+				if execErr.PartialResult.Data != nil {
+					resolverData = execErr.PartialResult.Data
+				}
+				resolverCtx = execErr.PartialResult.Context
+			}
+
+			hasSensitiveChild := len(childSensitive) > 0 || len(execute.SensitiveResolverNames(sol, resolverCtx)) > 0
+			var errDetail string
+			if hasSensitiveChild {
+				errDetail = redact.RedactedPlaceholder
+			} else {
+				errDetail = scrubSourceError(resErr, tracker, scrubAll, rawSourceVals...).Error()
+			}
+
+			// Child timeout expiration leaves subCtx canceled; handle per shouldPropagate
+			// and return before invoking dryrun.Generate on an expired context.
+			if subCtx.Err() != nil {
+				if shouldPropagate && !hasDeferredInputs {
+					return nil, fmt.Errorf("solution %q: resolver phase failed: %s", displaySource, errDetail)
+				}
+				note := fmt.Sprintf("resolver phase failed: %s", errDetail)
+				dryrun.RecordNestedEntryNote(ctx, note)
+				dryrun.RecordNestedWarning(ctx, fmt.Sprintf("sub-solution %q: %s", displaySource, note))
+				return nil, nil
+			}
+
+			// Degrade child resolver errors to warnings/notes and continue generating the
+			// child's partial action plan, matching parent dry-run behavior across CLI/MCP/API.
+			note := fmt.Sprintf("resolver phase failed: %s", errDetail)
+			dryrun.RecordNestedEntryNote(ctx, note)
+			dryrun.RecordNestedWarning(ctx, fmt.Sprintf("sub-solution %q: %s", displaySource, note))
+		} else if resResult != nil {
+			resolverData = resResult.Data
+			resolverCtx = resResult.Context
+		}
+	}
+
+	if !sol.Spec.HasWorkflow() || filteredWorkflow == nil {
+		return nil, nil
+	}
+
+	childActionCtx := subCtx
+	if parentWorkDir != "" {
+		childActionCtx = provider.WithWorkingDirectory(childActionCtx, parentWorkDir)
+	}
+	var childReg dryrun.ProviderGetter
+	if reg != nil {
+		childReg = reg
+	} else {
+		childReg = opts.Registry
+	}
+
+	childReport, genErr := dryrun.Generate(childActionCtx, sol, dryrun.Options{
+		Registry:           childReg,
+		ResolverData:       resolverData,
+		ResolverContext:    resolverCtx,
+		Verbose:            opts.Verbose,
+		Cwd:                parentWorkDir,
+		Workflow:           filteredWorkflow,
+		SensitiveResolvers: childSensitive,
+	})
+	if genErr != nil {
+		if callerCtx.Err() != nil {
+			return nil, &nonRecoverableNestedError{
+				err: fmt.Errorf("solution %q: %w", displaySource, callerCtx.Err()),
+			}
+		}
+		var nonRec *nonRecoverableNestedError
+		if errors.As(genErr, &nonRec) || shouldPropagate {
+			return nil, scrubSourceError(genErr, tracker, scrubAll, rawSourceVals...)
+		}
+		return degradeOrFail(displaySource, "workflow failed", genErr)
+	}
+
+	for _, wn := range childReport.Warnings {
+		if strings.HasPrefix(wn, "sub-solution ") {
+			dryrun.RecordNestedWarning(ctx, wn)
+		} else {
+			dryrun.RecordNestedWarning(ctx, fmt.Sprintf("sub-solution %q: %s", displaySource, wn))
+		}
+	}
+
+	return childReport.ActionPlan, nil
+}
+
+func (p *SolutionProvider) resolveNestedPlanRuntime(ctx context.Context, opts dryrun.Options) (
+	loader Loader,
+	reg *provider.Registry,
+	lookup execute.ProviderLookup,
+) {
+	loader = LoaderFromContext(ctx)
+	reg = ProviderRegistryFromContext(ctx)
+
+	if loader == nil || reg == nil {
+		p.mu.Lock()
+		if loader == nil {
+			loader = p.loader
+		}
+		if reg == nil {
+			reg = p.registry
+		}
+		p.mu.Unlock()
+	}
+
+	if reg == nil && opts.Registry != nil {
+		if pr, ok := opts.Registry.(*provider.Registry); ok {
+			reg = pr
+		}
+	}
+
+	if reg != nil {
+		lookup = reg
+	} else if opts.Registry != nil {
+		if pl, ok := opts.Registry.(execute.ProviderLookup); ok {
+			lookup = pl
+		}
+	}
+
+	return loader, reg, lookup
+}
+
+func collectSecretPropertyStrings(inputs map[string]any, secretProps map[string]bool) []string {
+	if len(inputs) == 0 || len(secretProps) == 0 {
+		return nil
+	}
+	var out []string
+	var walk func(v any)
+	walk = func(v any) {
+		switch typed := v.(type) {
+		case string:
+			if typed != "" {
+				out = append(out, typed)
+			}
+		case []string:
+			for _, s := range typed {
+				if s != "" {
+					out = append(out, s)
+				}
+			}
+		case []any:
+			for _, item := range typed {
+				walk(item)
+			}
+		case map[string]any:
+			for _, elem := range typed {
+				walk(elem)
+			}
+		case map[string]string:
+			for _, elem := range typed {
+				if elem != "" {
+					out = append(out, elem)
+				}
+			}
+		}
+	}
+	for k, isSec := range secretProps {
+		if !isSec || k == "inputs" {
+			continue
+		}
+		walk(inputs[k])
+	}
+	return out
+}
+
+func trackSensitiveParamStrings(tracker *redact.Tracker, params map[string]any, sensitiveKeys map[string]bool) {
+	if tracker == nil || len(params) == 0 || len(sensitiveKeys) == 0 {
+		return
+	}
+	for k, v := range params {
+		if sensitiveKeys[k] {
+			tracker.TrackValue(v)
+		}
+	}
+}
+
+var errRedactedDiagnostic = errors.New(redact.RedactedPlaceholder)
+
+// wrapChildSensitiveDiagnostics wraps ctx's structured logger so child resolvers
+// marked sensitive (or tainted by sensitive parent parameters) mask data-bearing
+// log fields and bound WithValues fields even for numeric or sub-MinSecretLength
+// parameter values, without altering provider errors returned to execution logic.
+func wrapChildSensitiveDiagnostics(
+	ctx context.Context,
+	sensitiveResolvers map[string]bool,
+) context.Context {
+	var baseSink logr.LogSink
+	if baseLgr := logger.FromContext(ctx); baseLgr != nil {
+		baseSink = baseLgr.GetSink()
+	}
+	wrappedLgr := logr.New(&childSensitiveLogSink{
+		sink:               baseSink,
+		sensitiveResolvers: sensitiveResolvers,
+	})
+	return logger.WithLogger(ctx, &wrappedLgr)
+}
+
+type childSensitiveLogSink struct {
+	sink               logr.LogSink
+	sensitiveResolvers map[string]bool
+	pendingNames       []string
+	pendingKVs         []any
+	sensitive          bool
+}
+
+var _ logr.LogSink = (*childSensitiveLogSink)(nil)
+
+func (s *childSensitiveLogSink) Init(info logr.RuntimeInfo) {
+	if s.sink != nil {
+		s.sink.Init(info)
+	}
+}
+
+func (s *childSensitiveLogSink) Enabled(level int) bool {
+	if s.sink == nil {
+		return false
+	}
+	return s.sink.Enabled(level)
+}
+
+func (s *childSensitiveLogSink) targetSink() logr.LogSink {
+	if s.sink == nil {
+		return nil
+	}
+	target := s.sink
+	for _, n := range s.pendingNames {
+		target = target.WithName(n)
+	}
+	if len(s.pendingKVs) > 0 {
+		target = target.WithValues(s.pendingKVs...)
+	}
+	return target
+}
+
+func (s *childSensitiveLogSink) Info(level int, msg string, keysAndValues ...any) {
+	target := s.targetSink()
+	if target == nil {
+		return
+	}
+	if s.sensitive && len(keysAndValues) > 0 {
+		keysAndValues = redactSensitiveLogKVs(keysAndValues)
+	}
+	target.Info(level, msg, keysAndValues...)
+}
+
+func (s *childSensitiveLogSink) Error(err error, msg string, keysAndValues ...any) {
+	target := s.targetSink()
+	if target == nil {
+		return
+	}
+	if s.sensitive {
+		if err != nil {
+			err = errRedactedDiagnostic
+		}
+		if len(keysAndValues) > 0 {
+			keysAndValues = redactSensitiveLogKVs(keysAndValues)
+		}
+	}
+	target.Error(err, msg, keysAndValues...)
+}
+
+func (s *childSensitiveLogSink) WithValues(keysAndValues ...any) logr.LogSink {
+	nextSensitive := s.sensitive
+	for i := 0; i+1 < len(keysAndValues); i += 2 {
+		key, ok := keysAndValues[i].(string)
+		if !ok {
+			continue
+		}
+		switch key {
+		case "sensitive":
+			if b, ok := keysAndValues[i+1].(bool); ok && b {
+				nextSensitive = true
+			}
+		case "resolver":
+			if name, ok := keysAndValues[i+1].(string); ok && s.sensitiveResolvers[name] {
+				nextSensitive = true
+			}
+		}
+	}
+
+	if !nextSensitive {
+		var cpNames []string
+		if len(s.pendingNames) > 0 {
+			cpNames = make([]string, len(s.pendingNames))
+			copy(cpNames, s.pendingNames)
+		}
+		combined := make([]any, 0, len(s.pendingKVs)+len(keysAndValues))
+		combined = append(combined, s.pendingKVs...)
+		combined = append(combined, keysAndValues...)
+		return &childSensitiveLogSink{
+			sink:               s.sink,
+			sensitiveResolvers: s.sensitiveResolvers,
+			pendingNames:       cpNames,
+			pendingKVs:         combined,
+			sensitive:          false,
+		}
+	}
+
+	nextInner := s.sink
+	if nextInner != nil {
+		for _, n := range s.pendingNames {
+			nextInner = nextInner.WithName(redactSensitiveLoggerName(n))
+		}
+		if len(s.pendingKVs) > 0 {
+			nextInner = nextInner.WithValues(redactSensitiveLogKVs(s.pendingKVs)...)
+		}
+		if len(keysAndValues) > 0 {
+			nextInner = nextInner.WithValues(redactSensitiveLogKVs(keysAndValues)...)
+		}
+	}
+	return &childSensitiveLogSink{
+		sink:               nextInner,
+		sensitiveResolvers: s.sensitiveResolvers,
+		sensitive:          true,
+	}
+}
+
+func (s *childSensitiveLogSink) WithName(name string) logr.LogSink {
+	if !s.sensitive {
+		cpNames := make([]string, len(s.pendingNames)+1)
+		copy(cpNames, s.pendingNames)
+		cpNames[len(s.pendingNames)] = name
+		var cpPending []any
+		if len(s.pendingKVs) > 0 {
+			cpPending = make([]any, len(s.pendingKVs))
+			copy(cpPending, s.pendingKVs)
+		}
+		return &childSensitiveLogSink{
+			sink:               s.sink,
+			sensitiveResolvers: s.sensitiveResolvers,
+			pendingNames:       cpNames,
+			pendingKVs:         cpPending,
+			sensitive:          false,
+		}
+	}
+	var nextInner logr.LogSink
+	if s.sink != nil {
+		nextInner = s.sink.WithName(redactSensitiveLoggerName(name))
+	}
+	return &childSensitiveLogSink{
+		sink:               nextInner,
+		sensitiveResolvers: s.sensitiveResolvers,
+		sensitive:          true,
+	}
+}
+
+func redactSensitiveLoggerName(name string) string {
+	if strings.HasPrefix(name, "solution:") {
+		return "solution:" + redact.RedactedPlaceholder
+	}
+	return redact.RedactedPlaceholder
+}
+
+func redactSensitiveLogKVs(keysAndValues []any) []any {
+	cp := make([]any, len(keysAndValues))
+	copy(cp, keysAndValues)
+	for i := 0; i+1 < len(cp); i += 2 {
+		key, ok := cp[i].(string)
+		if !ok || !isSafeSensitiveLogMetadataKey(key) {
+			cp[i+1] = redact.RedactedPlaceholder
+		}
+	}
+	return cp
+}
+
+func isSafeSensitiveLogMetadataKey(key string) bool {
+	switch key {
+	case "resolver", "phase", "sensitive", "step",
+		"provider", "operation", "method", "statusCode", "status",
+		"duration", "providerCalls", "failedAttempts", "onError",
+		"index", "itemCount", "concurrency", "attempt", "maxAttempts",
+		"interval", "page", "strategy", "backup", "count", "selected",
+		"targetActions", "phases", "total_phases", "resolvedCount":
+		return true
+	default:
+		return false
+	}
+}
+
+func taintedChildResolvers(sol *solution.Solution, descLookup resolver.DescriptorLookup, sensitiveParams map[string]bool) map[string]bool {
+	if sol == nil || len(sol.Spec.Resolvers) == 0 {
+		return nil
+	}
+
+	seed := make(map[string]bool)
+	for rName, r := range sol.Spec.Resolvers {
+		if r == nil {
+			continue
+		}
+		if r.Sensitive || (len(sensitiveParams) > 0 && resolverReadsSensitiveParam(rName, r, sol.Spec.Calls, sensitiveParams)) {
+			seed[rName] = true
+		}
+	}
+	if len(seed) == 0 {
+		return nil
+	}
+
+	return resolver.SensitiveTransitiveDependents(sol.Spec.ResolversToSlice(), descLookup, sol.Spec.Calls, seed)
+}
+
+func resolverReadsSensitiveParam(
+	resolverName string,
+	r *resolver.Resolver,
+	calls map[string]*spec.Call,
+	sensitiveParams map[string]bool,
+) bool {
+	checkStep := func(prov, callName string, inputs, args map[string]*spec.ValueRef) bool {
+		switch {
+		case prov == "parameter":
+			return parameterStepReadsSensitive(resolverName, inputs, sensitiveParams)
+		case callName != "":
+			if def, ok := calls[callName]; ok && def != nil && def.Provider == "parameter" {
+				return parameterCallReadsSensitive(resolverName, def, args, sensitiveParams)
+			}
+		}
+		return false
+	}
+
+	if r.Resolve != nil {
+		for i := range r.Resolve.With {
+			s := &r.Resolve.With[i]
+			if checkStep(s.Provider, s.Call, s.Inputs, s.Args) {
+				return true
+			}
+		}
+	}
+	if r.Transform != nil {
+		for i := range r.Transform.With {
+			s := &r.Transform.With[i]
+			if checkStep(s.Provider, s.Call, s.Inputs, s.Args) {
+				return true
+			}
+		}
+	}
+	if r.Validate != nil {
+		for i := range r.Validate.With {
+			s := &r.Validate.With[i]
+			if checkStep(s.Provider, s.Call, s.Inputs, s.Args) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func parameterCallReadsSensitive(
+	resolverName string,
+	def *spec.Call,
+	args map[string]*spec.ValueRef,
+	sensitiveParams map[string]bool,
+) bool {
+	if parameterStepReadsSensitive(resolverName, def.Inputs, sensitiveParams) {
+		return true
+	}
+	for _, argVR := range args {
+		if argVR == nil {
+			continue
+		}
+		if s, ok := argVR.Literal.(string); ok && sensitiveParams[s] {
+			return true
+		}
+	}
+	return false
+}
+
+func parameterStepReadsSensitive(resolverName string, inputs map[string]*spec.ValueRef, sensitiveParams map[string]bool) bool {
+	if len(inputs) == 0 {
+		return sensitiveParams[resolverName]
+	}
+	if allVR := inputs["all"]; allVR != nil {
+		if b, ok := allVR.Literal.(bool); !ok || b {
+			return true
+		}
+	}
+	keyVR := inputs["key"]
+	keysVR := inputs["keys"]
+	if keyVR == nil && keysVR == nil {
+		return sensitiveParams[resolverName]
+	}
+	if keyVR != nil {
+		s, ok := keyVR.Literal.(string)
+		if !ok || sensitiveParams[s] {
+			return true
+		}
+	}
+	if keysVR != nil {
+		switch arr := keysVR.Literal.(type) {
+		case []any:
+			for _, item := range arr {
+				s, ok := item.(string)
+				if !ok || sensitiveParams[s] {
+					return true
+				}
+			}
+			return false
+		case []string:
+			for _, s := range arr {
+				if sensitiveParams[s] {
+					return true
+				}
+			}
+			return false
+		default:
+			return true
+		}
+	}
+	return false
+}
+
 func loadSubSolution(ctx context.Context, loader Loader, path string) (*solution.Solution, []byte, error) {
 	if bl, ok := loader.(BundleLoader); ok {
 		return bl.GetWithBundle(ctx, path)
@@ -410,7 +1168,9 @@ func resolveLocalSourcePath(ctx context.Context, p string) string {
 	if solDir, ok := provider.SolutionDirectoryFromContext(ctx); ok && solDir != "" {
 		baseDir := solDir
 		if !isAnchoredPath(baseDir) {
-			if absBase, absErr := filepath.Abs(baseDir); absErr == nil {
+			if absBase, absErr := provider.AbsFromContext(ctx, baseDir); absErr == nil {
+				baseDir = absBase
+			} else if absBase, absErr := filepath.Abs(baseDir); absErr == nil {
 				baseDir = absBase
 			}
 		}
@@ -437,7 +1197,10 @@ func resolveChildSolutionDir(
 		return ""
 	}
 	if sol != nil {
-		if solPath := sol.GetPath(); solPath != "" && !strings.HasPrefix(solPath, "catalog:") && isLocalFileSource(solPath) {
+		if solPath := sol.GetPath(); solPath != "" &&
+			!strings.HasPrefix(solPath, "catalog:") &&
+			!strings.HasPrefix(solPath, "remote:") &&
+			isLocalFileSource(solPath) {
 			resolvedSolPath := resolveLocalSourcePath(ctx, solPath)
 			if absPath, err := provider.AbsFromContext(ctx, resolvedSolPath); err == nil {
 				return filepath.Dir(absPath)

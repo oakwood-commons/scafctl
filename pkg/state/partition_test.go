@@ -88,6 +88,37 @@ func TestValidateStateRefs_AllowsStateIndependent(t *testing.T) {
 	assert.NoError(t, ValidateStateRefs(cfg, part))
 }
 
+func TestValidateStateRefs_DeferredValidationWholeNamespaceDoesNotCreateStateCycle(t *testing.T) {
+	statePath := staticResolver("statePath")
+	statePath.Validate = &resolver.ValidatePhase{
+		When: &resolver.Condition{Expr: exprPtr("size(_) > 0")},
+		With: []resolver.ProviderValidation{{
+			Provider: "validation",
+			Inputs:   map[string]*resolver.ValueRef{"expression": {Literal: "size(_) > 0"}},
+		}},
+	}
+
+	resolvers := []*resolver.Resolver{
+		statePath,
+		stateReadingResolver("saved"),
+	}
+	part := BuildPartition(resolvers, nil, nil, ReadProviderName)
+
+	assert.False(t, part.IsStateDependent("statePath"))
+	assert.True(t, part.IsStateDependent("saved"))
+
+	cfg := &Config{
+		Enabled: &spec.ValueRef{Literal: true},
+		Load: &LoadConfig{
+			Provider: "file",
+			Inputs:   map[string]*spec.ValueRef{"path": rslvrRef("statePath")},
+		},
+	}
+
+	require.NoError(t, ValidateStateRefs(cfg, part))
+	assert.Equal(t, []string{"statePath"}, sortedKeys(PhaseARoots(cfg, part)))
+}
+
 func TestValidateStateRefs_RejectsStateDependent(t *testing.T) {
 	resolvers := []*resolver.Resolver{stateReadingResolver("saved")}
 	part := BuildPartition(resolvers, nil, nil, ReadProviderName)

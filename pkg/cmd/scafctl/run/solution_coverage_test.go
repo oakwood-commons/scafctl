@@ -634,6 +634,57 @@ func TestSolutionOptions_writeDryRunTable(t *testing.T) {
 		// cleanup has no fingerprint status — should not show fingerprint line
 		assert.NotContains(t, output, "fingerprint: )")
 	})
+
+	t.Run("with multi-level nested children", func(t *testing.T) {
+		t.Parallel()
+		var buf bytes.Buffer
+		streams := &terminal.IOStreams{Out: &buf, ErrOut: &buf}
+		cliParams := settings.NewCliParams()
+		w := writer.New(streams, cliParams)
+		ctx := writer.WithWriter(context.Background(), w)
+
+		opts := &SolutionOptions{}
+		report := &dryrun.Report{
+			Solution:    "nested-parent",
+			HasWorkflow: true,
+			ActionPlan: []dryrun.WhatIfAction{
+				{
+					Name:   "deployInfra",
+					Phase:  1,
+					WhatIf: `Would execute solution "./child.yaml"`,
+					Children: []dryrun.WhatIfAction{
+						{
+							Name:   "renderManifest",
+							Phase:  1,
+							WhatIf: "Would write file manifest.yaml",
+						},
+						{
+							Name:         "deploySubComponent",
+							Phase:        2,
+							WhatIf:       `Would execute solution "./grandchild.yaml"`,
+							Dependencies: []string{"renderManifest"},
+							Children: []dryrun.WhatIfAction{
+								{
+									Name:   "applyManifest",
+									Phase:  1,
+									WhatIf: "Would execute command kubectl apply -f manifest.yaml",
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		err := opts.writeDryRunTable(ctx, report)
+		require.NoError(t, err)
+		output := buf.String()
+		assert.Contains(t, output, "  What if: [deployInfra] Would execute solution \"./child.yaml\"")
+		assert.Contains(t, output, "    What if: [renderManifest] Would write file manifest.yaml")
+		assert.Contains(t, output, "    What if: [deploySubComponent] Would execute solution \"./grandchild.yaml\"")
+		assert.Contains(t, output, "      (depends on: renderManifest)")
+		assert.Contains(t, output, "      What if: [applyManifest] Would execute command kubectl apply -f manifest.yaml")
+	})
 }
 
 // Benchmarks

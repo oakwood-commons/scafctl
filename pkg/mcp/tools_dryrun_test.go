@@ -1271,3 +1271,227 @@ spec:
 		}
 	})
 }
+
+func TestHandleDryRunSolution_NestedSolutionPlan(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", tmpDir)
+	t.Setenv("XDG_CACHE_HOME", tmpDir)
+	xdg.Reload()
+	t.Cleanup(func() { xdg.Reload() })
+
+	srv, err := NewServer(WithServerVersion("test"))
+	require.NoError(t, err)
+
+	rootDir := filepath.Join(tmpDir, "workspace")
+	grandDir := filepath.Join(rootDir, "sub", "grand")
+	require.NoError(t, os.MkdirAll(filepath.Join(rootDir, "sub", "templates"), 0o750))
+	require.NoError(t, os.MkdirAll(grandDir, 0o750))
+
+	require.NoError(t, os.WriteFile(
+		filepath.Join(rootDir, "sub", "templates", "banner.txt"),
+		[]byte("reusable-banner"),
+		0o600,
+	))
+
+	sideEffectPath := filepath.Join(tmpDir, "must-not-exist.txt")
+
+	grandchildYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: mcp-grandchild
+  version: 1.0.0
+spec:
+  resolvers:
+    env:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+              default: "dev"
+  workflow:
+    actions:
+      writeLeaf:
+        provider: file
+        inputs:
+          operation: write
+          path: "` + filepath.ToSlash(sideEffectPath) + `"
+          content:
+            expr: "'leaf-' + _.env"
+`
+	require.NoError(t, os.WriteFile(filepath.Join(grandDir, "grandchild.yaml"), []byte(grandchildYAML), 0o600))
+
+	childYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: mcp-child
+  version: 1.0.0
+spec:
+  resolvers:
+    env:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+              default: "staging"
+    pin:
+      type: int
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: pin
+              default: 10
+    banner:
+      type: string
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: "templates/banner.txt"
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__self.content"
+  workflow:
+    actions:
+      emitBanner:
+        provider: message
+        inputs:
+          message:
+            expr: "_.banner + ':' + _.env + ':' + string(_.pin)"
+      invokeGrandchild:
+        provider: solution
+        dependsOn: [emitBanner]
+        inputs:
+          source: "./grand/grandchild.yaml"
+          inputs:
+            env:
+              rslvr: env
+      optInOnly:
+        explicit: true
+        provider: message
+        inputs:
+          message: "must-be-excluded"
+`
+	require.NoError(t, os.WriteFile(filepath.Join(rootDir, "sub", "child.yaml"), []byte(childYAML), 0o600))
+
+	parentYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: mcp-parent
+  version: 1.0.0
+spec:
+  resolvers:
+    secretPin:
+      type: int
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: 42
+  workflow:
+    actions:
+      runChild:
+        provider: solution
+        inputs:
+          source: "./sub/child.yaml"
+          inputs:
+            env: "prod"
+            pin:
+              rslvr: secretPin
+      optionalMissing:
+        provider: solution
+        dependsOn: [runChild]
+        inputs:
+          source: "./sub/does-not-exist.yaml"
+          propagateErrors: false
+`
+	parentPath := filepath.Join(rootDir, "parent.yaml")
+	require.NoError(t, os.WriteFile(parentPath, []byte(parentYAML), 0o600))
+
+	t.Run("expands multi-level child plans, masks sensitive inputs, degrades propagateErrors false, and executes zero side effects", func(t *testing.T) {
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "dry_run_solution"
+		req.Params.Arguments = map[string]any{
+			"path":    parentPath,
+			"verbose": true,
+		}
+
+		res, callErr := srv.handleDryRunSolution(redact.WithSuppressGitHubActionsMasks(context.Background()), req)
+		require.NoError(t, callErr)
+		require.False(t, res.IsError, "expected dry_run_solution success, got: %+v", res.Content)
+		assert.NoFileExists(t, sideEffectPath, "dry-run must never execute child or grandchild file write actions")
+
+		rawJSON := res.Content[0].(mcp.TextContent).Text
+		assert.NotContains(t, rawJSON, ":42", "sensitive numeric parent resolver must remain redacted in child WhatIf")
+
+		var report map[string]any
+		require.NoError(t, json.Unmarshal([]byte(rawJSON), &report))
+		assert.Equal(t, true, report["dryRun"])
+		assert.Equal(t, float64(2), report["totalActions"])
+
+		plan, ok := report["actionPlan"].([]any)
+		require.True(t, ok)
+		require.Len(t, plan, 2)
+
+		runChild := plan[0].(map[string]any)
+		assert.Equal(t, "runChild", runChild["name"])
+		children, ok := runChild["children"].([]any)
+		require.True(t, ok, "expected nested children array under solution action")
+		require.Len(t, children, 2, "explicit child action must be excluded from bare invocation")
+
+		emitBanner := children[0].(map[string]any)
+		assert.Equal(t, "emitBanner", emitBanner["name"])
+		assert.Contains(t, emitBanner["wouldDo"], "[REDACTED]")
+
+		invokeGrand := children[1].(map[string]any)
+		assert.Equal(t, "invokeGrandchild", invokeGrand["name"])
+		grandChildren, ok := invokeGrand["children"].([]any)
+		require.True(t, ok)
+		require.Len(t, grandChildren, 1)
+		assert.Equal(t, "writeLeaf", grandChildren[0].(map[string]any)["name"])
+
+		optionalMissing := plan[1].(map[string]any)
+		assert.Equal(t, "optionalMissing", optionalMissing["name"])
+		assert.Contains(t, optionalMissing["wouldDo"], "failed to load")
+
+		warnings, ok := report["warnings"].([]any)
+		require.True(t, ok)
+		require.NotEmpty(t, warnings)
+	})
+
+	t.Run("propagateErrors true surfaces child load error as tool error", func(t *testing.T) {
+		strictParentPath := filepath.Join(rootDir, "strict-parent.yaml")
+		strictYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: mcp-strict-parent
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      brokenChild:
+        provider: solution
+        inputs:
+          source: "./sub/does-not-exist.yaml"
+          propagateErrors: true
+`
+		require.NoError(t, os.WriteFile(strictParentPath, []byte(strictYAML), 0o600))
+
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "dry_run_solution"
+		req.Params.Arguments = map[string]any{"path": strictParentPath}
+
+		res, callErr := srv.handleDryRunSolution(context.Background(), req)
+		require.NoError(t, callErr)
+		require.True(t, res.IsError)
+		assert.Contains(t, res.Content[0].(mcp.TextContent).Text, "failed to load")
+	})
+}

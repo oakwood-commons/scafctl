@@ -974,36 +974,45 @@ func (o *SolutionOptions) writeDryRunTable(ctx context.Context, report *dryrun.R
 	// Action plan grouped by phase
 	if len(report.ActionPlan) > 0 {
 		w.Plainln("")
+		var writeAction func(act dryrun.WhatIfAction, indent string)
+		writeAction = func(act dryrun.WhatIfAction, indent string) {
+			detailIndent := indent + "  "
+			w.Plainlnf("%sWhat if: [%s] %s", indent, act.Name, act.WhatIf)
+			if act.When != "" {
+				w.Plainlnf("%s(when: %s)", detailIndent, act.When)
+			}
+			if len(act.Dependencies) > 0 {
+				w.Plainlnf("%s(depends on: %s)", detailIndent, strings.Join(act.Dependencies, ", "))
+			}
+			if len(act.CrossSectionRefs) > 0 {
+				w.Plainlnf("%s(reads from: %s)", detailIndent, strings.Join(act.CrossSectionRefs, ", "))
+			}
+			if len(act.DeferredInputs) > 0 {
+				for _, k := range slices.Sorted(maps.Keys(act.DeferredInputs)) {
+					w.Plainlnf("%s(deferred: %s = %s)", detailIndent, k, act.DeferredInputs[k])
+				}
+			}
+			if act.FingerprintStatus != "" {
+				w.Plainlnf("%s(fingerprint: %s \u2014 %s)", detailIndent, act.FingerprintStatus, act.FingerprintReason)
+			}
+			if len(act.MaterializedInputs) > 0 {
+				w.Plainlnf("%sInputs:", detailIndent)
+				for _, k := range slices.Sorted(maps.Keys(act.MaterializedInputs)) {
+					w.Plainlnf("%s  %s: %v", detailIndent, k, act.MaterializedInputs[k])
+				}
+			}
+			for _, child := range act.Children {
+				writeAction(child, detailIndent)
+			}
+		}
+
 		currentPhase := -1
 		for _, act := range report.ActionPlan {
 			if act.Phase != currentPhase {
 				currentPhase = act.Phase
 				w.Plainlnf("Phase %d:", currentPhase)
 			}
-			w.Plainlnf("  What if: [%s] %s", act.Name, act.WhatIf)
-			if act.When != "" {
-				w.Plainlnf("    (when: %s)", act.When)
-			}
-			if len(act.Dependencies) > 0 {
-				w.Plainlnf("    (depends on: %s)", strings.Join(act.Dependencies, ", "))
-			}
-			if len(act.CrossSectionRefs) > 0 {
-				w.Plainlnf("    (reads from: %s)", strings.Join(act.CrossSectionRefs, ", "))
-			}
-			if len(act.DeferredInputs) > 0 {
-				for k, v := range act.DeferredInputs {
-					w.Plainlnf("    (deferred: %s = %s)", k, v)
-				}
-			}
-			if act.FingerprintStatus != "" {
-				w.Plainlnf("    (fingerprint: %s \u2014 %s)", act.FingerprintStatus, act.FingerprintReason)
-			}
-			if len(act.MaterializedInputs) > 0 {
-				w.Plainlnf("    Inputs:")
-				for k, v := range act.MaterializedInputs {
-					w.Plainlnf("      %s: %v", k, v)
-				}
-			}
+			writeAction(act, "  ")
 		}
 	} else if !report.HasWorkflow {
 		w.Plainln("")

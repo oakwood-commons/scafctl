@@ -18,6 +18,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/fingerprint"
+	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
@@ -769,4 +770,489 @@ func TestGenerate_RedactsSensitiveGraphBuildWarnings(t *testing.T) {
 		assert.NotContains(t, report.Warnings[0], "super-secret-token")
 		assert.Contains(t, report.Warnings[0], redact.RedactedPlaceholder)
 	})
+}
+
+type mockNestedPlanProvider struct {
+	*mockProvider
+	nestedFn func(ctx context.Context, inputs map[string]any, opts Options) ([]WhatIfAction, error)
+}
+
+func (m *mockNestedPlanProvider) GenerateNestedPlan(ctx context.Context, inputs map[string]any, opts Options) ([]WhatIfAction, error) {
+	if m.nestedFn == nil {
+		return nil, nil
+	}
+	return m.nestedFn(ctx, inputs, opts)
+}
+
+func TestGenerate_NestedPlanProvider(t *testing.T) {
+	t.Parallel()
+
+	t.Run("attaches multi-level children without flattening into parent actionPlan", func(t *testing.T) {
+		t.Parallel()
+
+		sol := minimalSolution("parent-app")
+		sol.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{
+				"invokeChild": {
+					Provider: "composite",
+					Inputs: map[string]*spec.ValueRef{
+						"source": {Literal: "./child.yaml"},
+					},
+				},
+				"localStep": {
+					Provider:  "shell",
+					DependsOn: []string{"invokeChild"},
+					Inputs: map[string]*spec.ValueRef{
+						"command": {Literal: "echo done"},
+					},
+				},
+			},
+		}
+
+		reg := provider.NewRegistry(provider.WithAllowOverwrite(true))
+		require.NoError(t, reg.Register(newMockProvider("shell")))
+		require.NoError(t, reg.Register(&mockNestedPlanProvider{
+			mockProvider: newMockProviderWithWhatIf("composite", func(_ context.Context, input any) (string, error) {
+				in, _ := input.(map[string]any)
+				return fmt.Sprintf("Would execute solution %q", in["source"]), nil
+			}),
+			nestedFn: func(_ context.Context, inputs map[string]any, opts Options) ([]WhatIfAction, error) {
+				assert.Equal(t, "./child.yaml", inputs["source"])
+				assert.Nil(t, opts.Workflow, "parent workflow override must not leak into nested plan options")
+				return []WhatIfAction{
+					{
+						Name:     "childStep",
+						Provider: "composite",
+						WhatIf:   `Would execute solution "./grandchild.yaml"`,
+						Phase:    1,
+						Section:  "actions",
+						Children: []WhatIfAction{
+							{
+								Name:     "grandchildStep",
+								Provider: "shell",
+								WhatIf:   "Would execute ./init.sh",
+								Phase:    1,
+								Section:  "actions",
+							},
+						},
+					},
+				}, nil
+			},
+		}))
+
+		report, err := Generate(context.Background(), sol, Options{
+			Registry: reg,
+			Workflow: sol.Spec.Workflow,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 2, report.TotalActions, "TotalActions counts parent workflow actions without flattening children")
+		require.Len(t, report.ActionPlan, 2)
+
+		parentAct := report.ActionPlan[0]
+		assert.Equal(t, "invokeChild", parentAct.Name)
+		assert.Equal(t, `Would execute solution "./child.yaml"`, parentAct.WhatIf)
+		require.Len(t, parentAct.Children, 1)
+		assert.Equal(t, "childStep", parentAct.Children[0].Name)
+		require.Len(t, parentAct.Children[0].Children, 1)
+		assert.Equal(t, "grandchildStep", parentAct.Children[0].Children[0].Name)
+	})
+
+	t.Run("propagates error when NestedPlanProvider returns error", func(t *testing.T) {
+		t.Parallel()
+
+		sol := minimalSolution("parent-fail")
+		sol.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{
+				"invokeChild": {
+					Provider: "composite",
+					Inputs:   map[string]*spec.ValueRef{"source": {Literal: "./missing.yaml"}},
+				},
+			},
+		}
+
+		reg := provider.NewRegistry(provider.WithAllowOverwrite(true))
+		require.NoError(t, reg.Register(&mockNestedPlanProvider{
+			mockProvider: newMockProvider("composite"),
+			nestedFn: func(_ context.Context, _ map[string]any, _ Options) ([]WhatIfAction, error) {
+				return nil, fmt.Errorf("solution \"./missing.yaml\": failed to load: file not found")
+			},
+		}))
+
+		report, err := Generate(context.Background(), sol, Options{Registry: reg})
+		require.Error(t, err)
+		assert.Nil(t, report)
+		assert.Contains(t, err.Error(), "failed to load")
+	})
+
+	t.Run("records warning and entry note when nested plan degrades gracefully", func(t *testing.T) {
+		t.Parallel()
+
+		sol := minimalSolution("parent-degrade")
+		sol.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{
+				"invokeChild": {
+					Provider: "composite",
+					Inputs:   map[string]*spec.ValueRef{"source": {Literal: "./missing.yaml"}},
+				},
+				"afterChild": {
+					Provider:  "shell",
+					DependsOn: []string{"invokeChild"},
+				},
+			},
+		}
+
+		reg := provider.NewRegistry(provider.WithAllowOverwrite(true))
+		require.NoError(t, reg.Register(newMockProvider("shell")))
+		require.NoError(t, reg.Register(&mockNestedPlanProvider{
+			mockProvider: newMockProviderWithWhatIf("composite", func(_ context.Context, _ any) (string, error) {
+				return `Would execute solution "./missing.yaml"`, nil
+			}),
+			nestedFn: func(ctx context.Context, _ map[string]any, _ Options) ([]WhatIfAction, error) {
+				RecordNestedEntryNote(ctx, "failed to load: file not found")
+				RecordNestedWarning(ctx, `sub-solution "./missing.yaml": failed to load: file not found`)
+				return nil, nil
+			},
+		}))
+
+		report, err := Generate(context.Background(), sol, Options{Registry: reg})
+		require.NoError(t, err)
+		require.Len(t, report.ActionPlan, 2)
+		assert.Equal(t, `Would execute solution "./missing.yaml" (failed to load: file not found)`, report.ActionPlan[0].WhatIf)
+		assert.Empty(t, report.ActionPlan[0].Children)
+		require.Len(t, report.Warnings, 1)
+		assert.Contains(t, report.Warnings[0], "failed to load: file not found")
+	})
+
+	t.Run("passes raw inputs with secret metadata to NestedPlanProvider while redacting parent report", func(t *testing.T) {
+		t.Parallel()
+
+		srcRef := "secretSource"
+		sol := minimalSolution("parent-secret")
+		sol.Spec.Resolvers = map[string]*resolver.Resolver{
+			"sensitivePin": {Name: "sensitivePin", Sensitive: true},
+			"secretSource": {Name: "secretSource", Sensitive: true},
+		}
+		sol.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{
+				"invokeChild": {
+					Provider: "composite",
+					Inputs: map[string]*spec.ValueRef{
+						"source": {Resolver: &srcRef},
+						"inputs": {
+							Literal: map[string]any{
+								"pin": map[string]any{"rslvr": "sensitivePin"},
+								"env": "prod",
+							},
+						},
+					},
+				},
+			},
+		}
+
+		var (
+			sawRawSource      any
+			sawRawPin         any
+			sawSecretProps    map[string]bool
+			sawSensitiveInput map[string]bool
+		)
+		reg := provider.NewRegistry(provider.WithAllowOverwrite(true))
+		require.NoError(t, reg.Register(&mockNestedPlanProvider{
+			mockProvider: newMockProviderWithWhatIf("composite", func(_ context.Context, input any) (string, error) {
+				in, _ := input.(map[string]any)
+				return fmt.Sprintf("Would execute solution %v", in["source"]), nil
+			}),
+			nestedFn: func(ctx context.Context, inputs map[string]any, _ Options) ([]WhatIfAction, error) {
+				sawRawSource = inputs["source"]
+				subIn, _ := inputs["inputs"].(map[string]any)
+				sawRawPin = subIn["pin"]
+				sawSecretProps = provider.SecretPropertiesFromContext(ctx)
+				sawSensitiveInput = SensitiveInputKeysFromContext(ctx)
+				return nil, nil
+			},
+		}))
+
+		report, err := Generate(context.Background(), sol, Options{
+			Registry: reg,
+			Verbose:  true,
+			ResolverData: map[string]any{
+				"sensitivePin": 94,
+				"secretSource": "s9",
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "s9", sawRawSource)
+		assert.Equal(t, 94, sawRawPin)
+		assert.True(t, sawSecretProps["source"])
+		assert.True(t, sawSensitiveInput["pin"])
+		assert.False(t, sawSensitiveInput["env"])
+
+		require.Len(t, report.ActionPlan, 1)
+		act := report.ActionPlan[0]
+		assert.Equal(t, "Would execute solution [REDACTED]", act.WhatIf)
+		assert.Equal(t, redact.RedactedPlaceholder, act.MaterializedInputs["source"])
+		subMat, ok := act.MaterializedInputs["inputs"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, redact.RedactedPlaceholder, subMat["pin"])
+		assert.Equal(t, "prod", subMat["env"])
+	})
+
+	t.Run("skips NestedPlanProvider when source is deferred or action is pre-skipped", func(t *testing.T) {
+		t.Parallel()
+
+		deferredExpr := celexp.Expression("__actions.prep.results.childPath")
+		falseExpr := celexp.Expression("false")
+		sol := minimalSolution("parent-skip")
+		sol.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{
+				"prep": {Provider: "shell"},
+				"deferredChild": {
+					Provider:  "composite",
+					DependsOn: []string{"prep"},
+					Inputs:    map[string]*spec.ValueRef{"source": {Expr: &deferredExpr}},
+				},
+				"skippedChild": {
+					Provider: "composite",
+					When:     &spec.Condition{Expr: &falseExpr},
+					Inputs:   map[string]*spec.ValueRef{"source": {Literal: "./child.yaml"}},
+				},
+			},
+		}
+
+		called := false
+		reg := provider.NewRegistry(provider.WithAllowOverwrite(true))
+		require.NoError(t, reg.Register(newMockProvider("shell")))
+		require.NoError(t, reg.Register(&mockNestedPlanProvider{
+			mockProvider: newMockProvider("composite"),
+			nestedFn: func(_ context.Context, _ map[string]any, _ Options) ([]WhatIfAction, error) {
+				called = true
+				return nil, nil
+			},
+		}))
+
+		report, err := Generate(context.Background(), sol, Options{Registry: reg})
+		require.NoError(t, err)
+		assert.False(t, called, "NestedPlanProvider must not be invoked for deferred source or pre-skipped action")
+		require.Len(t, report.ActionPlan, 3)
+	})
+
+	t.Run("leaves runtime-deferred inputs unexpanded while expanding credential-only deferred inputs and sensitive forEach items", func(t *testing.T) {
+		t.Parallel()
+
+		deferredActions := celexp.Expression("__actions.prep.results.targets")
+		pinsRef := "secretPins"
+		sol := minimalSolution("parent-deferred-subinputs")
+		sol.Spec.Resolvers = map[string]*resolver.Resolver{
+			"secretPins": {Name: "secretPins", Sensitive: true},
+			"secretCode": {Name: "secretCode", Sensitive: true},
+			"publicEnv":  {Name: "publicEnv", Sensitive: false},
+			"lookupKey":  {Name: "lookupKey", Sensitive: false},
+		}
+		dynDotNoCredTmpl := gotmpl.GoTemplatingContent(`{{$k := "__actions"}}{{if index . $k}}prod{{else}}dev{{end}}`)
+		dynDollarNoCredTmpl := gotmpl.GoTemplatingContent(`{{$k := "__actions"}}{{if index $ $k}}./prod.yaml{{else}}./dev.yaml{{end}}`)
+		sol.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{
+				"prep": {Provider: "shell", Alias: "build"},
+				"deferredTargets": {
+					Provider:  "composite",
+					DependsOn: []string{"prep"},
+					Inputs: map[string]*spec.ValueRef{
+						"source":  {Literal: "./child.yaml"},
+						"actions": {Expr: &deferredActions},
+					},
+				},
+				"aliasFallbackDeferred": {
+					Provider:  "composite",
+					DependsOn: []string{"prep"},
+					Inputs: map[string]*spec.ValueRef{
+						"source": {Literal: "./child.yaml"},
+						"inputs": {
+							Literal: map[string]any{
+								"apiKey":  map[string]any{"scrt": "my-api-key"},
+								"enabled": map[string]any{"tmpl": `{{ if index . "build" }}true{{ else }}false{{ end }}`},
+							},
+						},
+					},
+				},
+				"dynDotRootNoCred": {
+					Provider:  "composite",
+					DependsOn: []string{"prep"},
+					Inputs: map[string]*spec.ValueRef{
+						"source": {Literal: "./child.yaml"},
+						"inputs": {
+							Literal: map[string]any{
+								"env": map[string]any{"tmpl": string(dynDotNoCredTmpl)},
+							},
+						},
+					},
+				},
+				"dynDollarRootNoCred": {
+					Provider:  "composite",
+					DependsOn: []string{"prep"},
+					Inputs: map[string]*spec.ValueRef{
+						"source": {Tmpl: &dynDollarNoCredTmpl},
+					},
+				},
+				"runtimeParamDeferred": {
+					Provider:  "composite",
+					DependsOn: []string{"prep"},
+					Inputs: map[string]*spec.ValueRef{
+						"source": {Literal: "./child.yaml"},
+						"inputs": {
+							Literal: map[string]any{
+								"env":     "prod",
+								"enabled": map[string]any{"expr": "__actions.prep.results.enabled"},
+							},
+						},
+					},
+				},
+				"tmplFallbackDeferred": {
+					Provider:  "composite",
+					DependsOn: []string{"prep"},
+					Inputs: map[string]*spec.ValueRef{
+						"source": {Literal: "./child.yaml"},
+						"inputs": {
+							Literal: map[string]any{
+								"apiKey":  map[string]any{"scrt": "my-api-key"},
+								"enabled": map[string]any{"tmpl": `{{ if index (.) "__actions" }}{{ .__actions.prep.results.enabled }}{{ else }}false{{ end }}`},
+							},
+						},
+					},
+				},
+				"credAndSensitiveForEach": {
+					Provider: "composite",
+					ForEach: &spec.ForEachClause{
+						Item: "pinVal",
+						In:   &spec.ValueRef{Resolver: &pinsRef},
+					},
+					Inputs: map[string]*spec.ValueRef{
+						"source": {Literal: "./child.yaml"},
+						"inputs": {
+							Literal: map[string]any{
+								"env":         "production",
+								"apiKey":      map[string]any{"scrt": "my-api-key"},
+								"pin":         map[string]any{"expr": "__item"},
+								"alias":       map[string]any{"expr": "pinVal"},
+								"explicitRef": map[string]any{"tmpl": "{{ ._.secretCode }}"},
+								"parenRef":    map[string]any{"tmpl": `{{ index ($._) "secretCode" }}`},
+								"dynMapRef":   map[string]any{"tmpl": `{{$k := "secretCode"}}{{ index ._ $k }}`},
+								"publicIdx1":  map[string]any{"tmpl": `{{ index ._ "publicEnv" }}`},
+								"publicIdx2":  map[string]any{"tmpl": `{{ index ($._) "publicEnv" }}`},
+								"mixedWhole":  map[string]any{"expr": "_.publicEnv == 'staging' ? _ : {}"},
+								"mixedDynKey": map[string]any{"expr": "string(_[_.lookupKey])"},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		var (
+			calls          int
+			sawPins        []any
+			sawTaintedKeys map[string]bool
+			sawSecretProps map[string]bool
+		)
+		reg := provider.NewRegistry(provider.WithAllowOverwrite(true))
+		require.NoError(t, reg.Register(newMockProvider("shell")))
+		require.NoError(t, reg.Register(&mockNestedPlanProvider{
+			mockProvider: newMockProvider("composite"),
+			nestedFn: func(ctx context.Context, inputs map[string]any, _ Options) ([]WhatIfAction, error) {
+				calls++
+				sub, _ := inputs["inputs"].(map[string]any)
+				sawPins = append(sawPins, sub["pin"])
+				assert.Equal(t, "production", sub["env"])
+				assert.Equal(t, "<redacted:scrt:my-api-key>", sub["apiKey"])
+				sawTaintedKeys = SensitiveInputKeysFromContext(ctx)
+				sawSecretProps = provider.SecretPropertiesFromContext(ctx)
+				return nil, nil
+			},
+		}))
+
+		report, err := Generate(context.Background(), sol, Options{
+			Registry: reg,
+			ResolverData: map[string]any{
+				"secretPins": []any{91, 92},
+				"secretCode": "xy",
+				"publicEnv":  "staging",
+				"lookupKey":  "secretCode",
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 2, calls, "all __actions and dynamic-root actions (including no-credential . and $ lookups) must remain deferred while 2 credAndSensitiveForEach iterations expand")
+		assert.Equal(t, []any{int64(91), int64(92)}, sawPins)
+		assert.True(t, sawTaintedKeys["apiKey"], "scrt: sub-input must be tainted")
+		assert.True(t, sawTaintedKeys["pin"], "__item over sensitive forEach must be tainted")
+		assert.True(t, sawTaintedKeys["alias"], "custom forEach alias over sensitive forEach must be tainted")
+		assert.True(t, sawTaintedKeys["explicitRef"], "{{ ._.secretCode }} sub-input must be tainted")
+		assert.True(t, sawTaintedKeys["parenRef"], "{{ index ($._) \"secretCode\" }} sub-input must be tainted")
+		assert.True(t, sawTaintedKeys["dynMapRef"], "dynamic {{ index ._ $k }} sub-input must be tainted conservatively")
+		assert.True(t, sawTaintedKeys["mixedWhole"], "mixed static + whole-map CEL expression must be tainted")
+		assert.True(t, sawTaintedKeys["mixedDynKey"], "mixed static + dynamic-key CEL expression must be tainted")
+		assert.False(t, sawTaintedKeys["env"], "public sibling parameter must not be tainted")
+		assert.False(t, sawTaintedKeys["publicIdx1"], "static {{ index ._ \"publicEnv\" }} must not be tainted by unrelated sensitive resolvers")
+		assert.False(t, sawTaintedKeys["publicIdx2"], "static {{ index ($._) \"publicEnv\" }} must not be tainted by unrelated sensitive resolvers")
+		assert.False(t, sawSecretProps["inputs"], "top-level inputs map must not be marked wholesale secret")
+		require.Len(t, report.ActionPlan, 9)
+	})
+
+	t.Run("does not set SolutionDirectory for remote catalog refs or API runmode", func(t *testing.T) {
+		t.Parallel()
+
+		sol := minimalSolution("remote-parent")
+		sol.SetPath("remote:ghcr.io/example/remote-parent@1.0.0")
+		sol.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{
+				"invokeChild": {
+					Provider: "composite",
+					Inputs:   map[string]*spec.ValueRef{"source": {Literal: "./child.yaml"}},
+				},
+			},
+		}
+
+		var sawSolDir bool
+		reg := provider.NewRegistry(provider.WithAllowOverwrite(true))
+		require.NoError(t, reg.Register(&mockNestedPlanProvider{
+			mockProvider: newMockProvider("composite"),
+			nestedFn: func(ctx context.Context, _ map[string]any, _ Options) ([]WhatIfAction, error) {
+				_, sawSolDir = provider.SolutionDirectoryFromContext(ctx)
+				return nil, nil
+			},
+		}))
+
+		_, err := Generate(context.Background(), sol, Options{Registry: reg})
+		require.NoError(t, err)
+		assert.False(t, sawSolDir, "remote: solution path must not set SolutionDirectory")
+	})
+}
+
+func BenchmarkGenerate_NestedPlan(b *testing.B) {
+	sol := minimalSolution("bench-nested")
+	sol.Spec.Workflow = &action.Workflow{
+		Actions: map[string]*action.Action{
+			"invokeChild": {
+				Provider: "composite",
+				Inputs:   map[string]*spec.ValueRef{"source": {Literal: "./child.yaml"}},
+			},
+		},
+	}
+
+	reg := provider.NewRegistry(provider.WithAllowOverwrite(true))
+	_ = reg.Register(&mockNestedPlanProvider{
+		mockProvider: newMockProvider("composite"),
+		nestedFn: func(_ context.Context, _ map[string]any, _ Options) ([]WhatIfAction, error) {
+			return []WhatIfAction{
+				{Name: "stepA", Provider: "shell", WhatIf: "Would run stepA", Phase: 1, Section: "actions"},
+				{Name: "stepB", Provider: "shell", WhatIf: "Would run stepB", Phase: 2, Section: "actions"},
+			}, nil
+		},
+	})
+
+	opts := Options{Registry: reg}
+	ctx := context.Background()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_, _ = Generate(ctx, sol, opts)
+	}
 }

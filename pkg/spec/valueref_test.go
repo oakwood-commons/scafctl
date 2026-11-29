@@ -407,8 +407,17 @@ func TestValueRef_ReferencesVariable(t *testing.T) {
 	actionExpr := celexp.Expression("__actions.build.result")
 	nestedExpr := celexp.Expression("__actions")
 	noMatchExpr := celexp.Expression("_.env")
+	mixedWholeMapExpr := celexp.Expression("_.env == 'prod' ? _ : {}")
+	mixedDynKeyExpr := celexp.Expression("string(_[_.lookup])")
 	actionTmpl := gotmpl.GoTemplatingContent("{{.__actions.build.result}}")
+	indexActionTmpl := gotmpl.GoTemplatingContent(`{{ if index . "__actions" }}{{ .__actions.build.result }}{{ else }}false{{ end }}`)
 	noMatchTmpl := gotmpl.GoTemplatingContent("{{._.env}}")
+	dollarUnderscoreTmpl := gotmpl.GoTemplatingContent("{{$._.secretPin.code}}")
+	indexUnderscoreTmpl := gotmpl.GoTemplatingContent(`{{ index ._ "secretPin" }}`)
+	parenDotActionTmpl := gotmpl.GoTemplatingContent(`{{ index (.) "__actions" }}`)
+	parenDollarUnderscoreTmpl := gotmpl.GoTemplatingContent(`{{ index ($._) "secretPin" }}`)
+	dynUnderscoreIndexTmpl := gotmpl.GoTemplatingContent(`{{$k := "secretPin"}}{{ index ._ $k }}`)
+	dynDotIndexTmpl := gotmpl.GoTemplatingContent(`{{$k := "__actions"}}{{ index . $k }}`)
 
 	tests := []struct {
 		name     string
@@ -456,6 +465,84 @@ func TestValueRef_ReferencesVariable(t *testing.T) {
 			name:     "tmpl does not reference __actions",
 			vr:       ValueRef{Tmpl: &noMatchTmpl},
 			varName:  "__actions",
+			expected: false,
+		},
+		{
+			name:     "tmpl index lookup references __actions",
+			vr:       ValueRef{Tmpl: &indexActionTmpl},
+			varName:  "__actions",
+			expected: true,
+		},
+		{
+			name:     "tmpl explicit ._.env references env",
+			vr:       ValueRef{Tmpl: &noMatchTmpl},
+			varName:  "env",
+			expected: true,
+		},
+		{
+			name:     "tmpl explicit $._.secretPin.code references secretPin",
+			vr:       ValueRef{Tmpl: &dollarUnderscoreTmpl},
+			varName:  "secretPin",
+			expected: true,
+		},
+		{
+			name:     "tmpl index ._ lookup references secretPin",
+			vr:       ValueRef{Tmpl: &indexUnderscoreTmpl},
+			varName:  "secretPin",
+			expected: true,
+		},
+		{
+			name:     "tmpl parenthesized dot index lookup references __actions",
+			vr:       ValueRef{Tmpl: &parenDotActionTmpl},
+			varName:  "__actions",
+			expected: true,
+		},
+		{
+			name:     "tmpl parenthesized $._ index lookup references secretPin",
+			vr:       ValueRef{Tmpl: &parenDollarUnderscoreTmpl},
+			varName:  "secretPin",
+			expected: true,
+		},
+		{
+			name:     "tmpl index ._ lookup does not set resolver wildcard marker",
+			vr:       ValueRef{Tmpl: &indexUnderscoreTmpl},
+			varName:  "__dynamic_resolvers",
+			expected: false,
+		},
+		{
+			name:     "tmpl parenthesized $._ index lookup does not set resolver wildcard marker",
+			vr:       ValueRef{Tmpl: &parenDollarUnderscoreTmpl},
+			varName:  "__dynamic_resolvers",
+			expected: false,
+		},
+		{
+			name:     "tmpl dynamic index on ._ sets resolver wildcard marker",
+			vr:       ValueRef{Tmpl: &dynUnderscoreIndexTmpl},
+			varName:  "__dynamic_resolvers",
+			expected: true,
+		},
+		{
+			name:     "tmpl dynamic index on root dot sets root wildcard marker",
+			vr:       ValueRef{Tmpl: &dynDotIndexTmpl},
+			varName:  "__dynamic_root",
+			expected: true,
+		},
+		{
+			name:     "cel mixed static and whole-map _ sets resolver wildcard marker",
+			vr:       ValueRef{Expr: &mixedWholeMapExpr},
+			varName:  "__dynamic_resolvers",
+			expected: true,
+		},
+		{
+			name:     "cel mixed static and dynamic key _[_.lookup] sets resolver wildcard marker",
+			vr:       ValueRef{Expr: &mixedDynKeyExpr},
+			varName:  "__dynamic_resolvers",
+			expected: true,
+		},
+		{
+			name:     "cel static _.env does not set resolver wildcard marker",
+			vr:       ValueRef{Expr: &noMatchExpr},
+			varName:  "__dynamic_resolvers",
 			expected: false,
 		},
 	}

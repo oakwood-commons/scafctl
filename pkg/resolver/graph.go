@@ -11,13 +11,11 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/google/cel-go/cel"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/gotmplprovider"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
-	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 )
 
 // IsTransitiveDependency checks if candidateName is a direct or transitive dependency
@@ -181,6 +179,120 @@ func validationRuleReferencesWholeNamespace(v ProviderValidation) bool {
 		}
 	case gotmplprovider.ProviderName:
 		if gotmplprovider.ReferencesWholeNamespace(buildProviderRawInputs(v.Inputs, nil)) {
+			return true
+		}
+	}
+	return false
+}
+
+// ReferencesWholeNamespace reports whether r accesses the "_" resolver
+// namespace as a whole or via a dynamic key in any phase (when, resolve,
+// transform, validate, or messages).
+func ReferencesWholeNamespace(r *Resolver, calls map[string]*spec.Call) bool {
+	if r == nil {
+		return false
+	}
+	if r.When != nil && r.When.Expr != nil && ExpressionReferencesWholeNamespace(string(*r.When.Expr)) {
+		return true
+	}
+	if r.Messages != nil && ExtractWrapperRefsFromValueRef(r.Messages.Error, nil) {
+		return true
+	}
+	if r.Resolve != nil {
+		if r.Resolve.When != nil && r.Resolve.When.Expr != nil && ExpressionReferencesWholeNamespace(string(*r.Resolve.When.Expr)) {
+			return true
+		}
+		if r.Resolve.Until != nil && r.Resolve.Until.Expr != nil && ExpressionReferencesWholeNamespace(string(*r.Resolve.Until.Expr)) {
+			return true
+		}
+		for i := range r.Resolve.With {
+			src := &r.Resolve.With[i]
+			if src.When != nil && src.When.Expr != nil && ExpressionReferencesWholeNamespace(string(*src.When.Expr)) {
+				return true
+			}
+			if src.ContinueOnError != nil && src.ContinueOnError.Expr != nil && ExpressionReferencesWholeNamespace(string(*src.ContinueOnError.Expr)) {
+				return true
+			}
+			if src.ForEach != nil && ExtractWrapperRefsFromValueRef(src.ForEach.In, nil) {
+				return true
+			}
+			if stepInputsReferenceWholeNamespace(src.Provider, src.Call, src.Inputs, src.Args, calls) {
+				return true
+			}
+		}
+	}
+	if r.Transform != nil {
+		if r.Transform.When != nil && r.Transform.When.Expr != nil && ExpressionReferencesWholeNamespace(string(*r.Transform.When.Expr)) {
+			return true
+		}
+		for i := range r.Transform.With {
+			tr := &r.Transform.With[i]
+			if tr.When != nil && tr.When.Expr != nil && ExpressionReferencesWholeNamespace(string(*tr.When.Expr)) {
+				return true
+			}
+			if tr.ContinueOnError != nil && tr.ContinueOnError.Expr != nil && ExpressionReferencesWholeNamespace(string(*tr.ContinueOnError.Expr)) {
+				return true
+			}
+			if tr.ForEach != nil && ExtractWrapperRefsFromValueRef(tr.ForEach.In, nil) {
+				return true
+			}
+			if stepInputsReferenceWholeNamespace(tr.Provider, tr.Call, tr.Inputs, tr.Args, calls) {
+				return true
+			}
+		}
+	}
+	return ValidateReferencesWholeNamespace(r)
+}
+
+func stepInputsReferenceWholeNamespace(
+	provName, callName string,
+	inputs, args map[string]*ValueRef,
+	calls map[string]*spec.Call,
+) bool {
+	for _, vr := range args {
+		if ExtractWrapperRefsFromValueRef(vr, nil) {
+			return true
+		}
+	}
+	for _, vr := range inputs {
+		if ExtractWrapperRefsFromValueRef(vr, nil) {
+			return true
+		}
+	}
+	effectiveInputs := inputs
+	if callName != "" && calls != nil {
+		if def := calls[callName]; def != nil {
+			for _, vr := range def.Inputs {
+				if ExtractWrapperRefsFromValueRef(vr, nil) {
+					return true
+				}
+			}
+			if provName == "" {
+				provName = def.Provider
+			}
+			if len(def.Inputs) > 0 {
+				effectiveInputs = make(map[string]*ValueRef, len(def.Inputs)+len(inputs))
+				for k, v := range def.Inputs {
+					effectiveInputs[k] = v
+				}
+				for k, v := range inputs {
+					effectiveInputs[k] = v
+				}
+			}
+		}
+	}
+	switch provName {
+	case "cel", "debug":
+		if exprRef := effectiveInputs["expression"]; exprRef != nil {
+			if exprStr, ok := exprRef.Literal.(string); ok {
+				return ExpressionReferencesWholeNamespace(exprStr)
+			}
+			if exprRef.Resolver != nil || exprRef.Tmpl != nil {
+				return true
+			}
+		}
+	case gotmplprovider.ProviderName:
+		if gotmplprovider.ReferencesWholeNamespace(buildProviderRawInputs(effectiveInputs, nil)) {
 			return true
 		}
 	}
@@ -593,7 +705,9 @@ func extractWrapperRefsDepth(ref *ValueRef, deps map[string]bool, whole *bool, d
 				deps[name] = true
 			}
 		}
-		if gotmpl.ReferencesWholeResolverNamespace(in) {
+		if gotmpl.ReferencesWholeResolverNamespace(in) ||
+			ref.ReferencesVariable("__dynamic_resolvers") ||
+			ref.ReferencesVariable("__dynamic_root") {
 			*whole = true
 		}
 	case ref.Literal != nil:
@@ -626,7 +740,11 @@ func extractWrapperRefsLiteral(val any, deps map[string]bool, whole *bool, depth
 						deps[name] = true
 					}
 				}
-				if gotmpl.ReferencesWholeResolverNamespace(in) {
+				tmplContent := gotmpl.GoTemplatingContent(tmpl)
+				tmplVR := ValueRef{Tmpl: &tmplContent}
+				if gotmpl.ReferencesWholeResolverNamespace(in) ||
+					tmplVR.ReferencesVariable("__dynamic_resolvers") ||
+					tmplVR.ReferencesVariable("__dynamic_root") {
 					*whole = true
 				}
 			}
@@ -643,100 +761,9 @@ func extractWrapperRefsLiteral(val any, deps map[string]bool, whole *bool, depth
 }
 
 // ExpressionReferencesWholeNamespace reports whether a CEL expression accesses
-// the "_" resolver map as a whole or via a dynamic key (for example
-// json.marshal(_), size(_), or _[dynKey]) rather than solely through static
-// field/key accesses (_.name, _["name"], _.?name, _[?"name"]).
+// the "_" resolver map as a whole or via a dynamic key. See celexp.ExpressionReferencesWholeNamespace.
 func ExpressionReferencesWholeNamespace(exprStr string) bool {
-	if !strings.Contains(exprStr, "_") {
-		return false
-	}
-	env, err := celexp.NewParseEnv(context.Background())
-	if err != nil {
-		return false
-	}
-	parsed, issues := env.Parse(exprStr)
-	if issues != nil && issues.Err() != nil {
-		return false
-	}
-	parsedExpr, err := cel.AstToParsedExpr(parsed)
-	if err != nil {
-		return false
-	}
-	return astReferencesWholeUnderscore(parsedExpr.GetExpr(), nil)
-}
-
-func astReferencesWholeUnderscore(expr *exprpb.Expr, shadowed map[string]bool) bool {
-	if expr == nil {
-		return false
-	}
-	switch expr.GetExprKind().(type) {
-	case *exprpb.Expr_IdentExpr:
-		name := expr.GetIdentExpr().GetName()
-		return name == "_" && !shadowed["_"]
-	case *exprpb.Expr_SelectExpr:
-		op := expr.GetSelectExpr().GetOperand()
-		if op != nil && op.GetIdentExpr() != nil && op.GetIdentExpr().GetName() == "_" && !shadowed["_"] {
-			return false
-		}
-		return astReferencesWholeUnderscore(op, shadowed)
-	case *exprpb.Expr_CallExpr:
-		call := expr.GetCallExpr()
-		fn := call.GetFunction()
-		args := call.GetArgs()
-		if (fn == "_[_]" || fn == "_[?_]" || fn == "_?._") && len(args) == 2 {
-			if args[0].GetIdentExpr() != nil && args[0].GetIdentExpr().GetName() == "_" && !shadowed["_"] {
-				if c := args[1].GetConstExpr(); c != nil {
-					if _, isStr := c.GetConstantKind().(*exprpb.Constant_StringValue); isStr {
-						return false
-					}
-				}
-			}
-		}
-		if astReferencesWholeUnderscore(call.GetTarget(), shadowed) {
-			return true
-		}
-		for _, arg := range args {
-			if astReferencesWholeUnderscore(arg, shadowed) {
-				return true
-			}
-		}
-	case *exprpb.Expr_ListExpr:
-		for _, elem := range expr.GetListExpr().GetElements() {
-			if astReferencesWholeUnderscore(elem, shadowed) {
-				return true
-			}
-		}
-	case *exprpb.Expr_StructExpr:
-		for _, entry := range expr.GetStructExpr().GetEntries() {
-			if astReferencesWholeUnderscore(entry.GetMapKey(), shadowed) ||
-				astReferencesWholeUnderscore(entry.GetValue(), shadowed) {
-				return true
-			}
-		}
-	case *exprpb.Expr_ComprehensionExpr:
-		comp := expr.GetComprehensionExpr()
-		if astReferencesWholeUnderscore(comp.GetIterRange(), shadowed) ||
-			astReferencesWholeUnderscore(comp.GetAccuInit(), shadowed) {
-			return true
-		}
-		local := make(map[string]bool, len(shadowed)+3)
-		for k, v := range shadowed {
-			local[k] = v
-		}
-		if v := comp.GetIterVar(); v != "" {
-			local[v] = true
-		}
-		if v := comp.GetIterVar2(); v != "" {
-			local[v] = true
-		}
-		if v := comp.GetAccuVar(); v != "" {
-			local[v] = true
-		}
-		return astReferencesWholeUnderscore(comp.GetLoopCondition(), local) ||
-			astReferencesWholeUnderscore(comp.GetLoopStep(), local) ||
-			astReferencesWholeUnderscore(comp.GetResult(), local)
-	}
-	return false
+	return celexp.ExpressionReferencesWholeNamespace(exprStr)
 }
 
 // ExtractOptionalRefsFromValueRef collects resolver names that a ValueRef

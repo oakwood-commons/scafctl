@@ -570,15 +570,22 @@ func (v *ValueRef) ReferencedVariables() map[string]struct{} {
 	}
 
 	if v.Expr != nil {
+		hasUnderscoreRoot := false
 		if topLevel, err := v.Expr.RequiredVariables(context.TODO()); err == nil {
 			for _, vn := range topLevel {
 				vars[vn] = struct{}{}
+				if vn == "_" {
+					hasUnderscoreRoot = true
+				}
 			}
 		}
 		if underscore, err := v.Expr.GetUnderscoreVariables(context.TODO()); err == nil {
 			for _, vn := range underscore {
 				vars[vn] = struct{}{}
 			}
+		}
+		if hasUnderscoreRoot && celexp.ExpressionReferencesWholeNamespace(string(*v.Expr)) {
+			vars["__dynamic_resolvers"] = struct{}{}
 		}
 	}
 
@@ -591,11 +598,28 @@ func (v *ValueRef) ReferencedVariables() map[string]struct{} {
 				}
 
 				path := strings.TrimPrefix(ref.Path, ".")
-				// Extract the root variable name (before the first dot)
+				// Extract the root variable name (before the first dot).
+				// Normalize explicit resolver accessors (`._.<name>`) so `<name>`
+				// is included alongside `_` for dependency and sensitivity checks,
+				// and preserve `__dynamic_*` markers for dynamic map lookups.
 				if idx := strings.Index(path, "."); idx >= 0 {
-					vars[path[:idx]] = struct{}{}
+					root := path[:idx]
+					vars[root] = struct{}{}
+					if root == "_" {
+						rest := path[idx+1:]
+						if subIdx := strings.Index(rest, "."); subIdx >= 0 {
+							if rest[:subIdx] != "" {
+								vars[rest[:subIdx]] = struct{}{}
+							}
+						} else if rest != "" {
+							vars[rest] = struct{}{}
+						}
+					}
 				} else {
 					vars[path] = struct{}{}
+					if path == "_" {
+						vars["__dynamic_resolvers"] = struct{}{}
+					}
 				}
 			}
 		}
