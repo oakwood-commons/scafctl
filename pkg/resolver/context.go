@@ -51,6 +51,9 @@ type ExecutionResult struct {
 
 	// Metadata (internal use only, not accessible in CEL)
 	Status            ExecutionStatus   `json:"status" yaml:"status" doc:"Execution status" example:"success"`
+	Provider          string            `json:"provider,omitempty" yaml:"provider,omitempty" doc:"Primary provider name that executed in the resolve phase" maxLength:"256" example:"static"`
+	ProviderVersion   string            `json:"providerVersion,omitempty" yaml:"providerVersion,omitempty" doc:"Resolved version of the primary provider" maxLength:"64" example:"1.0.0"`
+	ProviderSource    string            `json:"providerSource,omitempty" yaml:"providerSource,omitempty" doc:"Source provenance of the primary provider (builtin or catalog/origin)" maxLength:"256" example:"builtin"`
 	Phase             int               `json:"phase" yaml:"phase" doc:"Execution phase number (1-based)" example:"1"`
 	TotalDuration     time.Duration     `json:"totalDuration" yaml:"totalDuration" doc:"Total execution time across all phases" example:"250ms"`
 	StartTime         time.Time         `json:"startTime" yaml:"startTime" doc:"When resolver execution started"`

@@ -73,6 +73,7 @@ type SolutionProvider struct {
 	registry          *provider.Registry
 	descriptor        *provider.Descriptor
 	officialProviders *official.Registry
+	pluginPool        *plugin.Pool
 	pluginFetcher     *plugin.Fetcher
 	pluginConfig      *plugin.ProviderConfig
 	clientOpts        []plugin.ClientOption
@@ -98,6 +99,11 @@ func WithRegistry(r *provider.Registry) Option {
 // WithOfficialProviders sets the official provider registry for child auto-resolution.
 func WithOfficialProviders(r *official.Registry) Option {
 	return func(p *SolutionProvider) { p.officialProviders = r }
+}
+
+// WithPluginPool sets the shared plugin pool used when auto-resolving child official providers.
+func WithPluginPool(pool *plugin.Pool) Option {
+	return func(p *SolutionProvider) { p.pluginPool = pool }
 }
 
 // WithPluginFetcher sets the fetcher used to download plugins for child solutions.
@@ -191,21 +197,26 @@ func (p *SolutionProvider) resolveRuntime(ctx context.Context) (loader Loader, r
 // context first (per-execution override), then falls back to struct fields.
 func (p *SolutionProvider) resolvePluginRuntime(ctx context.Context) (
 	officialProviders *official.Registry,
+	pluginPool *plugin.Pool,
 	pluginFetcher *plugin.Fetcher,
 	pluginConfig *plugin.ProviderConfig,
 	clientOpts []plugin.ClientOption,
 ) {
 	// Context takes priority.
 	officialProviders = OfficialProvidersFromContext(ctx)
+	pluginPool = PluginPoolFromContext(ctx)
 	pluginFetcher = PluginFetcherFromContext(ctx)
 	pluginConfig = PluginConfigFromContext(ctx)
 	clientOpts = ClientOptionsFromContext(ctx)
 
 	// Fall back to struct fields for anything not provided via context.
-	if officialProviders == nil || pluginFetcher == nil || pluginConfig == nil || len(clientOpts) == 0 {
+	if officialProviders == nil || pluginPool == nil || pluginFetcher == nil || pluginConfig == nil || len(clientOpts) == 0 {
 		p.mu.Lock()
 		if officialProviders == nil {
 			officialProviders = p.officialProviders
+		}
+		if pluginPool == nil {
+			pluginPool = p.pluginPool
 		}
 		if pluginFetcher == nil {
 			pluginFetcher = p.pluginFetcher
@@ -219,7 +230,7 @@ func (p *SolutionProvider) resolvePluginRuntime(ctx context.Context) (
 		p.mu.Unlock()
 	}
 
-	return officialProviders, pluginFetcher, pluginConfig, clientOpts
+	return officialProviders, pluginPool, pluginFetcher, pluginConfig, clientOpts
 }
 
 // Execute runs the sub-solution and returns its results as a structured envelope.
@@ -318,15 +329,17 @@ func (p *SolutionProvider) Execute(ctx context.Context, input any) (*provider.Ou
 	p.normalizeSolutionNames(sol)
 
 	// Auto-resolve official providers needed by the child solution.
-	// Clients are tracked at the struct level and cleaned up via Close()
-	// to avoid killing shared plugins while parallel Execute calls are in flight.
-	if err := p.autoResolveChildProviders(ctx, sol, reg); err != nil {
+	// In pool mode, plugins are acquired through the shared pool for the child's
+	// duration; otherwise clients are tracked and cleaned up via Close().
+	releaseChildPool, err := p.autoResolveChildProviders(ctx, sol, reg)
+	if err != nil {
 		scrubbedPluginErr := scrubSourceError(err, tracker, secretSource, rawSourceVals...)
 		if in.shouldPropagateErrors() {
 			return nil, fmt.Errorf("solution %q: %w", displayResolvedSource, scrubbedPluginErr)
 		}
 		return buildLoadFailureOutput(ctx, displayResolvedSource, scrubbedPluginErr), nil
 	}
+	defer releaseChildPool()
 
 	timeoutDur, _, timeoutErr := in.timeoutDuration()
 	if timeoutErr != nil {
@@ -524,9 +537,11 @@ func (p *SolutionProvider) GenerateNestedPlan(
 	p.normalizeSolutionNames(sol)
 
 	if reg != nil {
-		if err := p.autoResolveChildProviders(ctx, sol, reg); err != nil {
+		releaseChildPool, err := p.autoResolveChildProviders(ctx, sol, reg)
+		if err != nil {
 			return degradeOrFail(displayResolvedSource, "", err)
 		}
+		defer releaseChildPool()
 	}
 
 	// Validate requested child action targets and filter explicit actions ahead of
@@ -2230,11 +2245,54 @@ inputs:
 // solution that are not yet in the parent registry.
 // Clients are appended to p.childClients for deferred cleanup via Close().
 // Returns an error if fetching or registering plugins fails.
-func (p *SolutionProvider) autoResolveChildProviders(ctx context.Context, sol *solution.Solution, reg *provider.Registry) error {
-	officialProviders, pluginFetcher, pluginCfg, clientOpts := p.resolvePluginRuntime(ctx)
+func (p *SolutionProvider) autoResolveChildProviders(ctx context.Context, sol *solution.Solution, reg *provider.Registry) (func(), error) {
+	noop := func() {}
+	officialProviders, pluginPool, pluginFetcher, pluginCfg, clientOpts := p.resolvePluginRuntime(ctx)
+
+	if pluginPool != nil {
+		var poolDeps []solution.PluginDependency
+		seen := make(map[string]bool)
+		addDep := func(dep solution.PluginDependency) {
+			if dep.Kind == "" {
+				dep.Kind = solution.PluginKindProvider
+			}
+			key := dep.LocalName()
+			if key == "" || seen[key] {
+				return
+			}
+			seen[key] = true
+			poolDeps = append(poolDeps, dep)
+		}
+
+		for _, name := range sol.ReferencedProviderNames() {
+			if reg.Has(name) {
+				if dep, inPool := pluginPool.DependencyForProvider(name); inPool {
+					if ver, _, hasVer := pluginPool.ProvenanceForProvider(name); hasVer && ver != "" {
+						dep.Version = ver
+					}
+					addDep(dep)
+				}
+				continue
+			}
+			if officialProviders != nil {
+				if op, ok := officialProviders.Get(name); ok {
+					addDep(op.ToPluginDependency())
+				}
+			}
+		}
+
+		if len(poolDeps) == 0 {
+			return noop, nil
+		}
+		rel, err := pluginPool.EnsureAndAcquire(ctx, poolDeps)
+		if err != nil {
+			return nil, fmt.Errorf("auto-fetching child solution providers: %w", err)
+		}
+		return rel, nil
+	}
 
 	if officialProviders == nil || officialProviders.Len() == 0 || pluginFetcher == nil {
-		return nil
+		return noop, nil
 	}
 
 	// Use Solution.ReferencedProviderNames() to collect all provider references
@@ -2251,7 +2309,7 @@ func (p *SolutionProvider) autoResolveChildProviders(ctx context.Context, sol *s
 	}
 
 	if len(missing) == 0 {
-		return nil
+		return noop, nil
 	}
 
 	lgr := logger.FromContext(ctx)
@@ -2270,7 +2328,7 @@ func (p *SolutionProvider) autoResolveChildProviders(ctx context.Context, sol *s
 
 	results, err := pluginFetcher.FetchPlugins(ctx, deps, nil)
 	if err != nil {
-		return fmt.Errorf("auto-fetching child solution providers: %w", err)
+		return nil, fmt.Errorf("auto-fetching child solution providers: %w", err)
 	}
 
 	cfg := pluginCfg
@@ -2280,7 +2338,7 @@ func (p *SolutionProvider) autoResolveChildProviders(ctx context.Context, sol *s
 
 	pClients, err := plugin.RegisterFetchedPlugins(ctx, reg, results, cfg, clientOpts...)
 	if err != nil {
-		return fmt.Errorf("registering child solution providers: %w", err)
+		return nil, fmt.Errorf("registering child solution providers: %w", err)
 	}
 
 	if len(pClients) > 0 {
@@ -2294,5 +2352,5 @@ func (p *SolutionProvider) autoResolveChildProviders(ctx context.Context, sol *s
 			p.mu.Unlock()
 		}
 	}
-	return nil
+	return noop, nil
 }

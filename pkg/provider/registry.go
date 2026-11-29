@@ -145,11 +145,32 @@ func (r *Registry) ShallowClone() *Registry {
 // Get retrieves a provider by name.
 // Returns the provider and true if found, nil and false otherwise.
 func (r *Registry) Get(name string) (Provider, bool) {
+	if r == nil {
+		return nil, false
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
 	p, exists := r.providers[name]
 	return p, exists
+}
+
+// GetWithInfo atomically retrieves a provider alongside its version and source provenance.
+func (r *Registry) GetWithInfo(name string) (Provider, string, string, bool) {
+	p, ok := r.Get(name)
+	if !ok || p == nil {
+		return nil, "", "", false
+	}
+	v, s := providerInfoFromInstance(name, p)
+	return p, v, s, true
+}
+
+// ProviderInfo returns the version and source provenance for a registered provider.
+// Built-in providers report SourceBuiltin ("builtin"); wrapped plugin providers
+// report SourcePlugin ("plugin") unless overridden by ProviderSource().
+func (r *Registry) ProviderInfo(name string) (version, source string, found bool) {
+	_, version, source, found = r.GetWithInfo(name)
+	return version, source, found
 }
 
 // Has checks if a provider with the given name is registered or marked as known.

@@ -576,6 +576,9 @@ The `fetch-user` action uses the `cel` provider to return structured data. The `
 |-------|-------------|
 | `results` | The action's output data |
 | `status` | Execution status (`succeeded`, `failed`, `skipped`) |
+| `provider` | Executed provider name |
+| `providerVersion` | Resolved provider version (e.g. `"1.0.0"`) |
+| `providerSource` | Provider origin (`"builtin"`, `"local"`, `"plugin"`, or catalog name) |
 | `inputs` | Resolved input values |
 | `error` | Error message (if failed) |
 
@@ -697,7 +700,12 @@ After resolvers run and before any action executes, the full resolver execution 
 | `__execution["resolvers"]["name"].status` | Resolver outcome: `"success"`, `"failed"`, or `"skipped"` |
 | `__execution["resolvers"]["name"].phase` | Execution phase number (int) |
 | `__execution["resolvers"]["name"].duration` | Duration string, e.g. `"3ms"` |
+| `__execution["resolvers"]["name"].provider` | Executed provider name |
+| `__execution["resolvers"]["name"].providerVersion` | Resolved provider version |
+| `__execution["resolvers"]["name"].providerSource` | Provider origin (`"builtin"`, `"local"`, or catalog name) |
 | `__execution["resolvers"]["name"].dependencyCount` | Number of dependencies |
+| `__execution["providerSummary"]["provider"].version` | Resolved version for a provider used during resolution |
+| `__execution["providerSummary"]["provider"].source` | Origin (`"builtin"` or catalog) for a provider used during resolution |
 | `__execution["summary"].phaseCount` | Total number of resolver phases |
 | `__execution["summary"].resolverCount` | Number of resolvers that executed |
 | `__execution["summary"].totalDuration` | Total resolver execution duration |

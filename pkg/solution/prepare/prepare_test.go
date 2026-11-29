@@ -324,18 +324,25 @@ func TestWriteMetrics_WithData(t *testing.T) {
 		provider.GlobalMetrics.Disable()
 	}()
 
-	// Record some metrics
+	// Record some metrics, including two distinct versions of test-provider-c
 	provider.GlobalMetrics.Record(context.Background(), "test-provider-a", 100*time.Millisecond, true)
 	provider.GlobalMetrics.Record(context.Background(), "test-provider-a", 200*time.Millisecond, false)
 	provider.GlobalMetrics.Record(context.Background(), "test-provider-b", 50*time.Millisecond, true)
+	provider.GlobalMetrics.RecordWithVersion(context.Background(), "test-provider-c", "1.4.2", 25*time.Millisecond, true)
+	provider.GlobalMetrics.RecordWithVersion(context.Background(), "test-provider-c", "2.0.0", 35*time.Millisecond, true)
 
 	var buf bytes.Buffer
 	writeMetrics(&buf)
 
 	output := buf.String()
 	assert.Contains(t, output, "Provider Execution Metrics:")
+	assert.Contains(t, output, "Version")
 	assert.Contains(t, output, "test-provider-a")
 	assert.Contains(t, output, "test-provider-b")
+	assert.Contains(t, output, "test-provider-c")
+	assert.Contains(t, output, "1.4.2")
+	assert.Contains(t, output, "2.0.0")
+	assert.Contains(t, output, "-")
 	// Provider A: 2 total, 1 success, 1 failure
 	assert.Contains(t, output, "50.0%") // 1/2 success rate for provider A
 }

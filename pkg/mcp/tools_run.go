@@ -222,13 +222,16 @@ func (s *Server) handleRunSolution(reqCtx context.Context, request mcp.CallToolR
 
 	// Step 1: Execute resolvers.
 	var (
-		resolverData    map[string]any
-		resolverExecCtx *resolver.Context
+		resolverData     map[string]any
+		resolverExecCtx  *resolver.Context
+		resolverElapsed  = execute.ResolverExecutionResult{}.Elapsed
+		executedResSlice []*resolver.Resolver
 	)
 	if sol.Spec.HasResolvers() {
 		progress.report(ctx, 1, "Executing resolvers")
 
 		cfg := execute.ResolverExecutionConfigFromContext(ctx)
+		executedResSlice = sol.Spec.ResolversToSlice()
 		if len(targetActions) > 0 {
 			var lookup resolver.DescriptorLookup
 			if reg != nil {
@@ -236,6 +239,7 @@ func (s *Server) handleRunSolution(reqCtx context.Context, request mcp.CallToolR
 			}
 			skipOpt := execute.WithSkipValidationDeps(cfg.SkipValidation || cfg.SkipTransform)
 			cfg.Resolvers = execute.ResolversForWorkflow(sol, filteredWorkflow, nil, lookup, skipOpt)
+			executedResSlice = cfg.Resolvers
 		}
 		result, resolverErr := execute.Resolvers(ctx, sol, params, reg, cfg)
 		if resolverErr != nil {
@@ -250,20 +254,31 @@ func (s *Server) handleRunSolution(reqCtx context.Context, request mcp.CallToolR
 		}
 		resolverData = result.Data
 		resolverExecCtx = result.Context
+		resolverElapsed = result.Elapsed
 	} else {
 		resolverData = make(map[string]any)
+	}
+
+	showExecution := request.GetBool("show_execution", false)
+	var executionData map[string]any
+	if resolverExecCtx != nil {
+		executionData = execute.BuildExecutionData(resolverExecCtx, executedResSlice, resolverElapsed)
 	}
 
 	// Step 2: Execute actions (if workflow exists).
 	if !sol.Spec.HasWorkflow() {
 		progress.report(ctx, 2, "Complete -- resolver-only solution")
 
-		return mcp.NewToolResultJSON(map[string]any{
+		resp := map[string]any{
 			"status":       "success",
 			"type":         "resolver-only",
 			"resolverData": execute.SanitizeResolverDataForResponse(sol, resolverExecCtx, resolverData, runTracker),
 			"solution":     sol.Metadata.Name,
-		})
+		}
+		if showExecution && executionData != nil {
+			resp["__execution"] = executionData
+		}
+		return mcp.NewToolResultJSON(resp)
 	}
 
 	progress.report(ctx, 2, "Executing actions")
@@ -276,6 +291,7 @@ func (s *Server) handleRunSolution(reqCtx context.Context, request mcp.CallToolR
 	actionCfg.TargetActions = targetActions
 	actionCfg.Cwd = originalCwd
 	actionCfg.ResolverContext = resolverExecCtx
+	actionCfg.ExecutionData = executionData
 
 	actionResult, err := execute.Actions(actionCtx, sol, resolverData, reg, actionCfg)
 	if err != nil {
@@ -291,7 +307,18 @@ func (s *Server) handleRunSolution(reqCtx context.Context, request mcp.CallToolR
 
 	progress.report(ctx, 3, "Execution complete")
 
-	return mcp.NewToolResultJSON(buildRunResult(sol, execute.SanitizeResolverDataForResponse(sol, resolverExecCtx, resolverData, runTracker), actionResult.Result, request.GetBool("show_execution", false)))
+	runResp := buildRunResult(sol, execute.SanitizeResolverDataForResponse(sol, resolverExecCtx, resolverData, runTracker), actionResult.Result, showExecution)
+	if showExecution {
+		if executionData == nil {
+			executionData = make(map[string]any)
+		}
+		if out := action.BuildOutputData(actionResult.Result, executionData); out != nil {
+			if execMeta, ok := out["__execution"]; ok {
+				runResp["__execution"] = execMeta
+			}
+		}
+	}
+	return mcp.NewToolResultJSON(runResp)
 }
 
 // buildRunResult constructs the structured response from a solution execution.
@@ -314,6 +341,15 @@ func buildRunResult(sol *solution.Solution, resolverData map[string]any, result 
 		entry := map[string]any{
 			"name":   name,
 			"status": string(ar.Status),
+		}
+		if ar.Provider != "" {
+			entry["provider"] = ar.Provider
+		}
+		if ar.ProviderVersion != "" {
+			entry["providerVersion"] = ar.ProviderVersion
+		}
+		if ar.ProviderSource != "" {
+			entry["providerSource"] = ar.ProviderSource
 		}
 		if ar.Error != "" {
 			entry["error"] = ar.Error

@@ -42,8 +42,10 @@
         "callCount": 1,
         "failedCount": 0,
         "resolverCount": 1,
+        "source": "builtin",
         "successCount": 1,
-        "totalDuration": "0s"
+        "totalDuration": "0s",
+        "version": "1.0.0"
       }
     },
     "resolvers": {
@@ -60,6 +62,8 @@
         ],
         "provider": "static",
         "providerCallCount": 1,
+        "providerSource": "builtin",
+        "providerVersion": "1.0.0",
         "status": "success",
         "valueSizeBytes": 15
       }

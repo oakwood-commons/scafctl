@@ -395,6 +395,15 @@ type ActionResult struct {
 	// Status is the final execution status.
 	Status ActionStatus `json:"status" yaml:"status" doc:"Execution status" maxLength:"16" example:"success"`
 
+	// Provider is the name of the provider that executed the action.
+	Provider string `json:"provider,omitempty" yaml:"provider,omitempty" doc:"Action provider name" maxLength:"256" example:"exec"`
+
+	// ProviderVersion is the resolved version of the provider that executed the action.
+	ProviderVersion string `json:"providerVersion,omitempty" yaml:"providerVersion,omitempty" doc:"Resolved provider version" maxLength:"64" example:"1.2.0"`
+
+	// ProviderSource is the source provenance of the provider (builtin or catalog/origin).
+	ProviderSource string `json:"providerSource,omitempty" yaml:"providerSource,omitempty" doc:"Provider source provenance (builtin or catalog/origin)" maxLength:"256" example:"builtin"`
+
 	// SkipReason explains why the action was skipped (if Status is StatusSkipped).
 	SkipReason SkipReason `json:"skipReason,omitempty" yaml:"skipReason,omitempty" doc:"Reason for skipping (if skipped)" maxLength:"32" example:"condition"`
 

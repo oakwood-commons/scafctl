@@ -538,6 +538,156 @@ func TestBuildProviderSummary(t *testing.T) {
 	assert.Equal(t, 0, staticSummary["failedCount"])
 }
 
+func TestBuildExecutionData_ProviderProvenance(t *testing.T) {
+	t.Parallel()
+
+	resolverCtx := resolver.NewContext()
+	resolverCtx.SetResult("builtinRes", &resolver.ExecutionResult{
+		Value:           "ok",
+		Status:          resolver.ExecutionStatusSuccess,
+		Phase:           1,
+		TotalDuration:   5 * time.Millisecond,
+		Provider:        "static",
+		ProviderVersion: "1.0.0",
+		ProviderSource:  "builtin",
+	})
+	resolverCtx.SetResult("pluginRes", &resolver.ExecutionResult{
+		Value:           "fetched",
+		Status:          resolver.ExecutionStatusSuccess,
+		Phase:           1,
+		TotalDuration:   15 * time.Millisecond,
+		Provider:        "custom-fetch",
+		ProviderVersion: "2.3.1",
+		ProviderSource:  "team-catalog",
+	})
+
+	resolvers := []*resolver.Resolver{
+		{
+			Name:    "builtinRes",
+			Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "http"}}},
+		},
+		{
+			Name:    "pluginRes",
+			Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{}}},
+		},
+	}
+
+	data := BuildExecutionData(resolverCtx, resolvers, 20*time.Millisecond)
+	resolversMeta, ok := data["resolvers"].(map[string]any)
+	require.True(t, ok)
+
+	builtinMeta := resolversMeta["builtinRes"].(map[string]any)
+	assert.Equal(t, "static", builtinMeta["provider"], "winning executed provider should override static step[0]")
+	assert.Equal(t, "1.0.0", builtinMeta["providerVersion"])
+	assert.Equal(t, "builtin", builtinMeta["providerSource"])
+
+	pluginMeta := resolversMeta["pluginRes"].(map[string]any)
+	assert.Equal(t, "custom-fetch", pluginMeta["provider"])
+	assert.Equal(t, "2.3.1", pluginMeta["providerVersion"])
+	assert.Equal(t, "team-catalog", pluginMeta["providerSource"])
+}
+
+func TestBuildProviderSummary_VersionAndSource(t *testing.T) {
+	t.Parallel()
+
+	resolverCtx := resolver.NewContext()
+	resolverCtx.SetResult("a", &resolver.ExecutionResult{
+		Status:            resolver.ExecutionStatusSuccess,
+		TotalDuration:     10 * time.Millisecond,
+		ProviderCallCount: 1,
+		Provider:          "static",
+		ProviderVersion:   "1.0.0",
+		ProviderSource:    "builtin",
+	})
+	resolverCtx.SetResult("b", &resolver.ExecutionResult{
+		Status:            resolver.ExecutionStatusSuccess,
+		TotalDuration:     25 * time.Millisecond,
+		ProviderCallCount: 1,
+		Provider:          "ext-plugin",
+		ProviderVersion:   "1.4.2",
+		ProviderSource:    "local",
+	})
+
+	resolvers := []*resolver.Resolver{
+		{Name: "a", Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "static"}}}},
+		{Name: "b", Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{}}}},
+	}
+
+	summary := BuildProviderSummary(resolverCtx, resolvers)
+
+	staticEntry, ok := summary["static"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "1.0.0", staticEntry["version"])
+	assert.Equal(t, "builtin", staticEntry["source"])
+
+	extEntry, ok := summary["ext-plugin"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "1.4.2", extEntry["version"])
+	assert.Equal(t, "local", extEntry["source"])
+
+	// Mixed versions/sources on one provider key report VersionMultiple.
+	resolverCtx.SetResult("c", &resolver.ExecutionResult{
+		Status:            resolver.ExecutionStatusSuccess,
+		TotalDuration:     15 * time.Millisecond,
+		ProviderCallCount: 1,
+		Provider:          "ext-plugin",
+		ProviderVersion:   "2.0.0",
+		ProviderSource:    "remote-cat",
+	})
+	mixedResolvers := []*resolver.Resolver{
+		{Name: "a", Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "static"}}}},
+		{Name: "b", Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{}}}},
+		{Name: "c", Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{}}}},
+	}
+	mixedSummary := BuildProviderSummary(resolverCtx, mixedResolvers)
+	mixedExt, ok := mixedSummary["ext-plugin"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "multiple", mixedExt["version"])
+	assert.Equal(t, "multiple", mixedExt["source"])
+}
+
+func BenchmarkBuildExecutionData(b *testing.B) {
+	resolverCtx := resolver.NewContext()
+	resolverCtx.SetResult("a", &resolver.ExecutionResult{
+		Value:             "val",
+		Status:            resolver.ExecutionStatusSuccess,
+		Phase:             1,
+		TotalDuration:     5 * time.Millisecond,
+		ProviderCallCount: 1,
+		Provider:          "static",
+		ProviderVersion:   "1.0.0",
+		ProviderSource:    "builtin",
+	})
+	resolvers := []*resolver.Resolver{
+		{Name: "a", Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "static"}}}},
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = BuildExecutionData(resolverCtx, resolvers, 5*time.Millisecond)
+	}
+}
+
+func BenchmarkBuildProviderSummary(b *testing.B) {
+	resolverCtx := resolver.NewContext()
+	resolverCtx.SetResult("a", &resolver.ExecutionResult{
+		Status:            resolver.ExecutionStatusSuccess,
+		TotalDuration:     5 * time.Millisecond,
+		ProviderCallCount: 1,
+		Provider:          "static",
+		ProviderVersion:   "1.0.0",
+		ProviderSource:    "builtin",
+	})
+	resolvers := []*resolver.Resolver{
+		{Name: "a", Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "static"}}}},
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = BuildProviderSummary(resolverCtx, resolvers)
+	}
+}
+
 func TestRenderGraph_JSON(t *testing.T) {
 	t.Parallel()
 

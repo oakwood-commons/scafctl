@@ -4,12 +4,21 @@
 package run
 
 import (
+	"bytes"
+	"context"
 	"os"
 	"testing"
+	"time"
 
+	"github.com/Masterminds/semver/v3"
+	"github.com/oakwood-commons/scafctl/pkg/plugin"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCommandProvider(t *testing.T) {
@@ -172,4 +181,118 @@ func TestParseProviderAtVersion(t *testing.T) {
 			assert.Equal(t, tt.wantVersion, version)
 		})
 	}
+}
+
+type runProviderStub struct {
+	name    string
+	version string
+	dyn     bool
+}
+
+func (s *runProviderStub) Descriptor() *provider.Descriptor {
+	return &provider.Descriptor{
+		Name:         s.name,
+		APIVersion:   "v1",
+		Version:      semver.MustParse(s.version),
+		Description:  "stub",
+		Capabilities: []provider.Capability{provider.CapabilityFrom},
+	}
+}
+
+func (s *runProviderStub) Execute(_ context.Context, _ any) (*provider.Output, error) {
+	return &provider.Output{Data: map[string]any{"ok": true}}, nil
+}
+
+func (s *runProviderStub) UsesDynamicHostCredentials() bool { return s.dyn }
+
+func TestProviderOptions_BuildOutput_ShowMetricsProvenance(t *testing.T) {
+	t.Parallel()
+
+	opts := &ProviderOptions{ShowMetrics: true}
+
+	builtinOut := opts.buildOutput(&provider.ExecutionResult{
+		Provider: &runProviderStub{name: "static", version: "1.0.0"},
+		Output:   provider.Output{Data: "v"},
+	}, 12*time.Millisecond, "", "")
+	execMeta, ok := builtinOut["__execution"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "static", execMeta["provider"])
+	assert.Equal(t, "1.0.0", execMeta["providerVersion"])
+	assert.Equal(t, provider.SourceBuiltin, execMeta["providerSource"])
+
+	pluginOut := opts.buildOutput(&provider.ExecutionResult{
+		Provider: &runProviderStub{name: "custom-exec", version: "0.7.1", dyn: true},
+		Output:   provider.Output{Data: "v"},
+	}, 8*time.Millisecond, "", "")
+	pluginMeta, ok := pluginOut["__execution"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "custom-exec", pluginMeta["provider"])
+	assert.Equal(t, "0.7.1", pluginMeta["providerVersion"])
+	assert.Equal(t, provider.SourcePlugin, pluginMeta["providerSource"])
+
+	catalogOut := opts.buildOutput(&provider.ExecutionResult{
+		Provider: &runProviderStub{name: "custom-exec", version: "0.1.0", dyn: true},
+		Output:   provider.Output{Data: "v"},
+	}, 6*time.Millisecond, "1.4.2", "local")
+	catalogMeta, ok := catalogOut["__execution"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "custom-exec", catalogMeta["provider"])
+	assert.Equal(t, "1.4.2", catalogMeta["providerVersion"])
+	assert.Equal(t, "local", catalogMeta["providerSource"])
+}
+
+func TestResolvedPluginProvenance(t *testing.T) {
+	t.Parallel()
+
+	ver, src := resolvedPluginProvenance(nil)
+	assert.Empty(t, ver)
+	assert.Empty(t, src)
+
+	ver, src = resolvedPluginProvenance(&prepare.ResolveProviderResult{
+		IsOfficial: true,
+		Fetch: plugin.FetchResult{
+			Version:   "1.2.3",
+			FromCache: true,
+		},
+	})
+	assert.Equal(t, "1.2.3", ver)
+	assert.Equal(t, provider.SourcePlugin, src)
+
+	ver, src = resolvedPluginProvenance(&prepare.ResolveProviderResult{
+		IsOfficial: true,
+		Fetch: plugin.FetchResult{
+			Version: "1.2.3",
+			Catalog: "official",
+		},
+	})
+	assert.Equal(t, "1.2.3", ver)
+	assert.Equal(t, "official", src)
+}
+
+func TestWriteMetrics_IncludesVersionColumn(t *testing.T) {
+	provider.GlobalMetrics.Reset()
+	provider.GlobalMetrics.Enable()
+	t.Cleanup(func() {
+		provider.GlobalMetrics.Reset()
+		provider.GlobalMetrics.Disable()
+	})
+
+	provider.GlobalMetrics.RecordWithVersion(context.Background(), "static", "1.0.0", 5*time.Millisecond, true)
+	provider.GlobalMetrics.RecordWithVersion(context.Background(), "ext-plugin", "2.1.0", 25*time.Millisecond, true)
+
+	var outBuf, errBuf bytes.Buffer
+	cliParams := settings.NewCliParams()
+	cliParams.NoColor = true
+	w := writer.New(&terminal.IOStreams{Out: &outBuf, ErrOut: &errBuf}, cliParams)
+	ctx := writer.WithWriter(context.Background(), w)
+
+	writeMetrics(ctx)
+
+	stderr := errBuf.String()
+	assert.Contains(t, stderr, "Provider Execution Metrics:")
+	assert.Contains(t, stderr, "Version")
+	assert.Contains(t, stderr, "static")
+	assert.Contains(t, stderr, "1.0.0")
+	assert.Contains(t, stderr, "ext-plugin")
+	assert.Contains(t, stderr, "2.1.0")
 }

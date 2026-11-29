@@ -860,6 +860,27 @@ func (e *Executor) executeResolver(ctx context.Context, r *Resolver, phaseNum in
 	if seeded, ok := e.seededResult(r.Name); ok {
 		result.Value = seeded.Value
 		result.CredentialBacked = seeded.CredentialBacked
+		result.Provider = seeded.Provider
+		result.ProviderVersion = seeded.ProviderVersion
+		result.ProviderSource = seeded.ProviderSource
+		if result.Provider == "" && r.Resolve != nil && len(r.Resolve.With) > 0 {
+			step := r.Resolve.With[0]
+			if step.Provider != "" {
+				result.Provider = step.Provider
+			} else if step.Call != "" && e.calls != nil {
+				if c, ok := e.calls[step.Call]; ok && c != nil {
+					result.Provider = c.Provider
+				}
+			}
+		}
+		if result.Provider != "" && result.ProviderVersion == "" {
+			if v, s, ok := provider.ResolveProviderInfo(e.registry, result.Provider); ok {
+				result.ProviderVersion = v
+				if result.ProviderSource == "" {
+					result.ProviderSource = s
+				}
+			}
+		}
 		// Preserve the seeded status/error rather than assuming success. A
 		// seeded ExecutionResult carries its own outcome, and forcing success
 		// here would mask a failed pre-pass result and let the main run proceed
@@ -917,6 +938,9 @@ func (e *Executor) executeResolver(ctx context.Context, r *Resolver, phaseNum in
 	}
 	value, providerCalls, err := e.executeResolvePhase(resolveContext, r.Resolve)
 	providerCallCount += providerCalls
+	if snap := credState.lastResolveProvider.Load(); snap != nil && snap.name != "" {
+		populateResultProviderSnapshot(result, snap)
+	}
 	result.PhaseMetrics = append(result.PhaseMetrics, PhaseMetrics{
 		Phase:    "resolve",
 		Duration: time.Since(phaseStart),
@@ -1303,6 +1327,7 @@ func (e *Executor) executeResolvePhase(ctx context.Context, phase *ResolvePhase)
 
 		// Handle forEach iteration on resolve sources
 		if source.ForEach != nil {
+			e.recordResolveStepProvider(ctx, source.CallRef, source.Provider)
 			stepTracker := redact.NewChildTracker(redact.FromContext(ctx))
 			stepCtx := redact.WithTracker(ctx, stepTracker)
 			result, calls, err := e.executeForEachSource(stepCtx, &phase.With[i], i)
@@ -1328,6 +1353,7 @@ func (e *Executor) executeResolvePhase(ctx context.Context, phase *ResolvePhase)
 
 		// Execute provider in resolve (from) mode. When the source invokes a
 		// call definition, dispatch through the call expansion path.
+		e.recordResolveStepProvider(ctx, source.CallRef, source.Provider)
 		stepTracker := redact.NewChildTracker(redact.FromContext(ctx))
 		stepCtx := redact.WithTracker(ctx, stepTracker)
 		value, err := e.runStepProvider(provider.WithExecutionMode(stepCtx, provider.CapabilityFrom), source.CallRef, source.Provider, source.Inputs, nil)
@@ -1892,10 +1918,11 @@ func (e *Executor) evaluateConditionWithIterationContext(ctx context.Context, co
 func (e *Executor) executeProviderWithIterationContext(ctx context.Context, providerName string, inputRefs map[string]*ValueRef, self any, iterCtx *IterationContext) (any, error) {
 	resolverCtx, _ := FromContext(ctx)
 
-	prov, ok := e.registry.Get(providerName)
-	if !ok {
-		return nil, fmt.Errorf("provider %q not found", providerName)
+	prov, snap, err := e.resolveStepProvider(ctx, providerName)
+	if err != nil {
+		return nil, err
 	}
+	provVer := snap.version
 
 	// Resolve all inputs with iteration context
 	inputs := make(map[string]any)
@@ -1935,6 +1962,9 @@ func (e *Executor) executeProviderWithIterationContext(ctx context.Context, prov
 		IndexAlias: iterCtx.IndexAlias,
 	}
 	ctxWithResolvers = provider.WithIterationContext(ctxWithResolvers, provIterCtx)
+	if provVer != "" {
+		ctxWithResolvers = provider.WithResolvedVersion(ctxWithResolvers, provVer)
+	}
 
 	output, err := invokeResolverProvider(ctxWithResolvers, prov, inputs)
 	if err != nil {
@@ -2098,11 +2128,12 @@ func (e *Executor) executeProviderWithSelf(ctx context.Context, providerName str
 	// Get resolver context from context
 	resolverCtx, _ := FromContext(ctx)
 
-	// Get provider from registry
-	prov, ok := e.registry.Get(providerName)
-	if !ok {
-		return nil, fmt.Errorf("provider %q not found", providerName)
+	// Resolve provider and snapshot its concrete version/source once
+	prov, snap, err := e.resolveStepProvider(ctx, providerName)
+	if err != nil {
+		return nil, err
 	}
+	provVer := snap.version
 
 	// Resolve all inputs with __self if provided
 	inputs := make(map[string]any)
@@ -2129,6 +2160,9 @@ func (e *Executor) executeProviderWithSelf(ctx context.Context, providerName str
 	if err := provider.ValidateWriteOperation(ctxWithResolvers, prov, inputs); err != nil {
 		return nil, err
 	}
+	if provVer != "" {
+		ctxWithResolvers = provider.WithResolvedVersion(ctxWithResolvers, provVer)
+	}
 
 	// Execute provider
 	output, err := invokeResolverProvider(ctxWithResolvers, prov, inputs)
@@ -2154,7 +2188,7 @@ func calculateValueSize(value any) int64 {
 }
 
 // invokeResolverProvider executes prov with stream-level redaction, GitHub Actions
-// masking, and output warning/metadata/error scrubbing.
+// masking, global provider metrics recording, and output warning/metadata/error scrubbing.
 func invokeResolverProvider(ctx context.Context, prov provider.Provider, inputs map[string]any) (*provider.Output, error) {
 	tracker := redact.FromContext(ctx)
 	if tracker == nil {
@@ -2163,8 +2197,17 @@ func invokeResolverProvider(ctx context.Context, prov provider.Provider, inputs 
 	}
 	execCtx, flushStreams := provider.WrapRedactingIOStreams(ctx, tracker, prov)
 
+	startTime := time.Now()
 	output, err := prov.Execute(execCtx, inputs)
 	flushStreams()
+	executionDuration := time.Since(startTime)
+	if desc := prov.Descriptor(); desc != nil && desc.Name != "" {
+		provVersion := provider.ResolvedVersionFromContext(ctx)
+		if provVersion == "" && desc.Version != nil {
+			provVersion = desc.Version.String()
+		}
+		provider.GlobalMetrics.RecordWithVersion(ctx, desc.Name, provVersion, executionDuration, err == nil && output != nil)
+	}
 	if err != nil {
 		return nil, tracker.RedactError(err)
 	}
@@ -2359,8 +2402,126 @@ type (
 
 func (forceStreamWrap) UsesDynamicHostCredentials() bool { return true }
 
+type resolvedProviderSnapshot struct {
+	name     string
+	version  string
+	source   string
+	executed bool
+}
+
 type resolverCredState struct {
 	hadCredential, valueShaperUsedCred atomic.Bool
+	lastResolveProvider                atomic.Pointer[resolvedProviderSnapshot]
+}
+
+func (cs *resolverCredState) recordExecutedProvider(name, version, source string) {
+	if cs == nil || name == "" {
+		return
+	}
+	for {
+		cur := cs.lastResolveProvider.Load()
+		if cur == nil || !cur.executed || cur.name != name {
+			next := &resolvedProviderSnapshot{
+				name:     name,
+				version:  version,
+				source:   source,
+				executed: true,
+			}
+			if cs.lastResolveProvider.CompareAndSwap(cur, next) {
+				return
+			}
+			continue
+		}
+		if cur.version == version && cur.source == source {
+			return
+		}
+		nextVer := cur.version
+		if version != "" {
+			if nextVer == "" {
+				nextVer = version
+			} else if nextVer != version {
+				nextVer = provider.VersionMultiple
+			}
+		}
+		nextSrc := cur.source
+		if source != "" {
+			if nextSrc == "" {
+				nextSrc = source
+			} else if nextSrc != source {
+				nextSrc = provider.VersionMultiple
+			}
+		}
+		next := &resolvedProviderSnapshot{
+			name:     name,
+			version:  nextVer,
+			source:   nextSrc,
+			executed: true,
+		}
+		if cs.lastResolveProvider.CompareAndSwap(cur, next) {
+			return
+		}
+	}
+}
+
+func (e *Executor) stepProviderName(ref spec.CallRef, providerName string) string {
+	if ref.HasCall() {
+		if def := e.calls[ref.Call]; def != nil {
+			return def.Provider
+		}
+	}
+	return providerName
+}
+
+func (e *Executor) recordResolveStepProvider(ctx context.Context, ref spec.CallRef, providerName string) {
+	cs, _ := ctx.Value(resolverCredStateKey{}).(*resolverCredState)
+	if cs == nil {
+		return
+	}
+	resolved := e.stepProviderName(ref, providerName)
+	if resolved == "" {
+		return
+	}
+	_, ver, src, _ := provider.ResolveProvider(e.registry, resolved)
+	cs.lastResolveProvider.Store(&resolvedProviderSnapshot{
+		name:    resolved,
+		version: ver,
+		source:  src,
+	})
+}
+
+func (e *Executor) resolveStepProvider(ctx context.Context, providerName string) (provider.Provider, resolvedProviderSnapshot, error) {
+	prov, ver, src, ok := provider.ResolveProvider(e.registry, providerName)
+	if !ok {
+		return nil, resolvedProviderSnapshot{}, fmt.Errorf("provider %q not found", providerName)
+	}
+	snap := resolvedProviderSnapshot{
+		name:     providerName,
+		version:  ver,
+		source:   src,
+		executed: true,
+	}
+	e.applyResolveProviderSnapshot(ctx, snap)
+	return prov, snap, nil
+}
+
+func (e *Executor) applyResolveProviderSnapshot(ctx context.Context, snap resolvedProviderSnapshot) {
+	if snap.name == "" {
+		return
+	}
+	if mode, hasMode := provider.ExecutionModeFromContext(ctx); hasMode && mode == provider.CapabilityFrom {
+		if cs, _ := ctx.Value(resolverCredStateKey{}).(*resolverCredState); cs != nil {
+			cs.recordExecutedProvider(snap.name, snap.version, snap.source)
+		}
+	}
+}
+
+func populateResultProviderSnapshot(result *ExecutionResult, snap *resolvedProviderSnapshot) {
+	if result == nil || snap == nil || snap.name == "" {
+		return
+	}
+	result.Provider = snap.name
+	result.ProviderVersion = snap.version
+	result.ProviderSource = snap.source
 }
 
 func (e *Executor) recordStepCredentialUsage(ctx context.Context, stepTracker *redact.Tracker, ref spec.CallRef, providerName string, inputs map[string]*ValueRef, forEach *ForEachClause, succeeded bool) {

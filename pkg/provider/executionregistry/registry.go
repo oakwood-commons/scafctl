@@ -40,10 +40,8 @@ func NewExecutionRegistry[T PluginArtifact](shared *provider.CompositeRegistry, 
 }
 
 func (sr *ExecutionRegistry[T]) Get(name string) (provider.Provider, bool) {
-	if dep, ok := sr.resolution[name]; ok {
-		return sr.getExternal(dep)
-	}
-	return sr.composite.GetBase(name)
+	p, _, _, ok := sr.GetWithInfo(name)
+	return p, ok
 }
 
 func (sr *ExecutionRegistry[T]) Has(name string) bool {
@@ -51,6 +49,69 @@ func (sr *ExecutionRegistry[T]) Has(name string) bool {
 		return sr.hasExternal(dep)
 	}
 	return sr.composite.HasBase(name)
+}
+
+// GetWithInfo atomically resolves a provider alongside its concrete registration
+// version and source provenance in a single registry lookup.
+func (sr *ExecutionRegistry[T]) GetWithInfo(name string) (p provider.Provider, version, source string, found bool) {
+	if sr == nil || sr.composite == nil {
+		return nil, "", "", false
+	}
+	if dep, ok := sr.resolution[name]; ok {
+		p, regVer, ok := sr.composite.GetExternalWithVersion(
+			dep.ArtifactName(),
+			provider.WithCatalogName(dep.CatalogName()),
+			provider.WithVersionOrConstraint(dep.VersionConstraint()),
+		)
+		if !ok || p == nil {
+			return nil, "", "", false
+		}
+		if regVer != nil {
+			version = regVer.String()
+		} else {
+			version = provider.DescriptorVersion(p)
+		}
+		return p, version, artifactSource(dep), true
+	}
+
+	p, ok := sr.composite.GetBase(name)
+	if !ok || p == nil {
+		return nil, "", "", false
+	}
+	version, source = provider.InfoFromInstance(name, p)
+	if source == "" {
+		source = provider.SourceBuiltin
+	}
+	return p, version, source, true
+}
+
+// ProviderInfo returns the resolved version and source provenance for a provider.
+// Providers in the resolution map resolve against the external versioned tier
+// and report the resolved catalog/origin alongside the concrete version; names
+// absent from the resolution map resolve against the base tier and derive
+// provenance from the selected instance (honoring bound ProviderVersion() and
+// ProviderSource() hooks on preloaded plugin wrappers, defaulting to
+// provider.SourceBuiltin for built-in providers). Mirrors Get: a resolved
+// external reference missing from the external tier reports found=false without
+// falling back to a same-named built-in.
+func (sr *ExecutionRegistry[T]) ProviderInfo(name string) (version, source string, found bool) {
+	_, version, source, found = sr.GetWithInfo(name)
+	return version, source, found
+}
+
+func artifactSource[T PluginArtifact](dep T) string {
+	if c := dep.CatalogName(); c != "" {
+		return c
+	}
+	if regInfo, ok := any(dep).(interface{ Registry() string }); ok {
+		if r := regInfo.Registry(); r != "" {
+			return r
+		}
+	}
+	if builtInfo, ok := any(dep).(interface{ HasBuilt() bool }); ok && builtInfo.HasBuilt() {
+		return "local"
+	}
+	return provider.SourcePlugin
 }
 
 // DescriptorLookup returns a function that looks up provider descriptors by

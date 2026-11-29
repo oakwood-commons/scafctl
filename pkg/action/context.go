@@ -78,6 +78,15 @@ func actionResultToMap(r *ActionResult) map[string]any {
 		"results": r.Results,
 		"status":  string(r.Status),
 	}
+	if r.Provider != "" {
+		m["provider"] = r.Provider
+	}
+	if r.ProviderVersion != "" {
+		m["providerVersion"] = r.ProviderVersion
+	}
+	if r.ProviderSource != "" {
+		m["providerSource"] = r.ProviderSource
+	}
 	if r.SkipReason != "" {
 		m["skipReason"] = string(r.SkipReason)
 	}
@@ -267,6 +276,28 @@ func (c *Context) RecordAttempts(name string, attempts int) {
 	}
 }
 
+// RecordProviderInfo stores the resolved provider name, version, and source
+// provenance on an action's result entry.
+func (c *Context) RecordProviderInfo(name, providerName, providerVersion, providerSource string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if existing, ok := c.actions[name]; ok {
+		existing.Provider = providerName
+		existing.ProviderVersion = providerVersion
+		existing.ProviderSource = providerSource
+		return
+	}
+	now := time.Now()
+	c.actions[name] = &ActionResult{
+		Provider:        providerName,
+		ProviderVersion: providerVersion,
+		ProviderSource:  providerSource,
+		Status:          StatusRunning,
+		StartTime:       &now,
+	}
+}
+
 // MarkFailed marks an action as failed with an error message.
 func (c *Context) MarkFailed(name, errMsg string) {
 	c.mu.Lock()
@@ -377,13 +408,16 @@ func (c *Context) Clone() *Context {
 	for name, result := range c.actions {
 		// Create a copy of the result
 		clonedResult := &ActionResult{
-			Inputs:     copyMap(result.Inputs),
-			Results:    result.Results, // Shallow copy for results
-			Status:     result.Status,
-			SkipReason: result.SkipReason,
-			Error:      result.Error,
-			Attempts:   result.Attempts,
-			Streamed:   result.Streamed,
+			Inputs:          copyMap(result.Inputs),
+			Results:         result.Results, // Shallow copy for results
+			Status:          result.Status,
+			Provider:        result.Provider,
+			ProviderVersion: result.ProviderVersion,
+			ProviderSource:  result.ProviderSource,
+			SkipReason:      result.SkipReason,
+			Error:           result.Error,
+			Attempts:        result.Attempts,
+			Streamed:        result.Streamed,
 		}
 		if result.StartTime != nil {
 			t := *result.StartTime

@@ -2462,7 +2462,7 @@ func TestAutoResolveChildProviders_NilOfficialProviders(t *testing.T) {
 		},
 	}
 	// Should return immediately — no panic, no error, nothing fetched.
-	err := p.autoResolveChildProviders(context.Background(), sol, reg)
+	_, err := p.autoResolveChildProviders(context.Background(), sol, reg)
 	assert.NoError(t, err)
 	assert.Empty(t, p.childClients)
 }
@@ -2482,7 +2482,7 @@ func TestAutoResolveChildProviders_NilPluginFetcher(t *testing.T) {
 			},
 		},
 	}
-	err := p.autoResolveChildProviders(context.Background(), sol, reg)
+	_, err := p.autoResolveChildProviders(context.Background(), sol, reg)
 	assert.NoError(t, err)
 	assert.Empty(t, p.childClients)
 }
@@ -2505,7 +2505,7 @@ func TestAutoResolveChildProviders_AllRegistered(t *testing.T) {
 			},
 		},
 	}
-	err := p.autoResolveChildProviders(context.Background(), sol, reg)
+	_, err := p.autoResolveChildProviders(context.Background(), sol, reg)
 	assert.NoError(t, err)
 	assert.Empty(t, p.childClients)
 }
@@ -2527,7 +2527,7 @@ func TestAutoResolveChildProviders_NoMissing(t *testing.T) {
 		},
 	}
 	// "cel" is not in the official registry so nothing to resolve.
-	err := p.autoResolveChildProviders(context.Background(), sol, reg)
+	_, err := p.autoResolveChildProviders(context.Background(), sol, reg)
 	assert.NoError(t, err)
 	assert.Empty(t, p.childClients)
 }
@@ -2550,7 +2550,7 @@ func TestAutoResolveChildProviders_DeduplicatesProviders(t *testing.T) {
 			},
 		},
 	}
-	err := p.autoResolveChildProviders(context.Background(), sol, reg)
+	_, err := p.autoResolveChildProviders(context.Background(), sol, reg)
 	assert.NoError(t, err)
 	assert.Empty(t, p.childClients)
 }
@@ -2586,7 +2586,7 @@ func TestAutoResolveChildProviders_FetchFails(t *testing.T) {
 			},
 		},
 	}
-	err = p.autoResolveChildProviders(context.Background(), sol, reg)
+	_, err = p.autoResolveChildProviders(context.Background(), sol, reg)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "auto-fetching child solution providers")
 }
@@ -2632,7 +2632,7 @@ func TestAutoResolveChildProviders_WorkflowActions(t *testing.T) {
 	}
 
 	// "git" is official but not registered and not in any catalog — errors on fetch.
-	err = p.autoResolveChildProviders(context.Background(), sol, reg)
+	_, err = p.autoResolveChildProviders(context.Background(), sol, reg)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "auto-fetching child solution providers")
 }

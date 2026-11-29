@@ -285,3 +285,226 @@ func TestIsBuiltinProvider(t *testing.T) {
 		}
 	})
 }
+
+type sourceHookProvider struct {
+	desc    *Descriptor
+	version string
+	source  string
+}
+
+func (p *sourceHookProvider) Descriptor() *Descriptor { return p.desc }
+func (p *sourceHookProvider) Execute(_ context.Context, _ any) (*Output, error) {
+	return &Output{}, nil
+}
+func (p *sourceHookProvider) ProviderVersion() string { return p.version }
+func (p *sourceHookProvider) ProviderSource() string  { return p.source }
+
+type dynStreamTestProvider struct {
+	desc   *Descriptor
+	useDyn bool
+}
+
+func (p *dynStreamTestProvider) Descriptor() *Descriptor { return p.desc }
+func (p *dynStreamTestProvider) Execute(_ context.Context, _ any) (*Output, error) {
+	return &Output{}, nil
+}
+func (p *dynStreamTestProvider) UsesDynamicHostCredentials() bool { return p.useDyn }
+
+type getOnlyLookup struct {
+	items map[string]Provider
+}
+
+func (g *getOnlyLookup) Get(name string) (Provider, bool) {
+	p, ok := g.items[name]
+	return p, ok
+}
+
+func TestDescriptorVersion(t *testing.T) {
+	t.Parallel()
+
+	assert.Empty(t, DescriptorVersion(nil))
+	assert.Empty(t, DescriptorVersion(&sourceHookProvider{desc: nil}))
+	assert.Empty(t, DescriptorVersion(&sourceHookProvider{desc: &Descriptor{Name: "noversion"}}))
+	assert.Equal(t, "1.2.3", DescriptorVersion(&sourceHookProvider{
+		desc: &Descriptor{Name: "ver", Version: semver.MustParse("1.2.3")},
+	}))
+}
+
+func TestRegistry_ProviderInfo_And_ResolveProviderInfo(t *testing.T) {
+	t.Parallel()
+
+	validSchema := schemahelper.ObjectSchema(nil, map[string]*jsonschema.Schema{"x": {Type: "string"}})
+	mkDesc := func(name, ver string) *Descriptor {
+		return &Descriptor{
+			Name:          name,
+			APIVersion:    "v1",
+			Version:       semver.MustParse(ver),
+			Description:   "test provider",
+			Capabilities:  []Capability{CapabilityFrom},
+			OutputSchemas: map[Capability]*jsonschema.Schema{CapabilityFrom: validSchema},
+		}
+	}
+
+	reg := NewRegistry()
+	require.NoError(t, reg.Register(&sourceHookProvider{desc: mkDesc("static", "1.0.0")}))
+	require.NoError(t, reg.Register(&dynStreamTestProvider{desc: mkDesc("ext-plugin", "0.4.2"), useDyn: true}))
+	require.NoError(t, reg.Register(&sourceHookProvider{desc: mkDesc("catalog-prov", "2.1.0"), source: "team-catalog"}))
+	require.NoError(t, reg.Register(&sourceHookProvider{desc: mkDesc("custom-inproc", "0.9.0")}))
+
+	t.Run("builtin provider in plain registry", func(t *testing.T) {
+		t.Parallel()
+		ver, src, ok := ResolveProviderInfo(reg, "static")
+		require.True(t, ok)
+		assert.Equal(t, "1.0.0", ver)
+		assert.Equal(t, SourceBuiltin, src)
+	})
+
+	t.Run("plugin wrapper in plain registry", func(t *testing.T) {
+		t.Parallel()
+		ver, src, ok := ResolveProviderInfo(reg, "ext-plugin")
+		require.True(t, ok)
+		assert.Equal(t, "0.4.2", ver)
+		assert.Equal(t, SourcePlugin, src)
+	})
+
+	t.Run("explicit ProviderSource hook wins", func(t *testing.T) {
+		t.Parallel()
+		ver, src, ok := ResolveProviderInfo(reg, "catalog-prov")
+		require.True(t, ok)
+		assert.Equal(t, "2.1.0", ver)
+		assert.Equal(t, "team-catalog", src)
+	})
+
+	t.Run("explicit ProviderVersion and ProviderSource hooks override descriptor", func(t *testing.T) {
+		t.Parallel()
+		hookReg := NewRegistry()
+		require.NoError(t, hookReg.Register(&sourceHookProvider{
+			desc: &Descriptor{
+				Name:         "bound-plugin",
+				APIVersion:   "v1",
+				Version:      semver.MustParse("0.1.0"),
+				Description:  "Self-reports 0.1.0 while fetched as 3.2.1",
+				Capabilities: []Capability{CapabilityFrom},
+				OutputSchemas: map[Capability]*jsonschema.Schema{
+					CapabilityFrom: {Type: "object"},
+				},
+			},
+			version: "3.2.1",
+			source:  "official",
+		}))
+		p, ver, src, ok := ResolveProvider(hookReg, "bound-plugin")
+		require.True(t, ok)
+		require.NotNil(t, p)
+		assert.Equal(t, "3.2.1", ver)
+		assert.Equal(t, "official", src)
+	})
+
+	t.Run("non-builtin in-process provider reports version with empty source", func(t *testing.T) {
+		t.Parallel()
+		ver, src, ok := ResolveProviderInfo(reg, "custom-inproc")
+		require.True(t, ok)
+		assert.Equal(t, "0.9.0", ver)
+		assert.Empty(t, src)
+	})
+
+	t.Run("unknown provider returns not found", func(t *testing.T) {
+		t.Parallel()
+		ver, src, ok := ResolveProviderInfo(reg, "missing")
+		assert.False(t, ok)
+		assert.Empty(t, ver)
+		assert.Empty(t, src)
+	})
+
+	t.Run("nil and typed-nil registries are safe", func(t *testing.T) {
+		t.Parallel()
+		var nilReg *Registry
+		ver, src, ok := nilReg.ProviderInfo("static")
+		assert.False(t, ok)
+		assert.Empty(t, ver)
+		assert.Empty(t, src)
+
+		ver, src, ok = ResolveProviderInfo(nil, "static")
+		assert.False(t, ok)
+		assert.Empty(t, ver)
+		assert.Empty(t, src)
+
+		ver, src, ok = ResolveProviderInfo(nilReg, "static")
+		assert.False(t, ok)
+		assert.Empty(t, ver)
+		assert.Empty(t, src)
+
+		var nilGetOnly *getOnlyLookup
+		ver, src, ok = ResolveProviderInfo(nilGetOnly, "static")
+		assert.False(t, ok)
+		assert.Empty(t, ver)
+		assert.Empty(t, src)
+	})
+
+	t.Run("fallback Get lookup supports builtin and plugin inference", func(t *testing.T) {
+		t.Parallel()
+		lookup := &getOnlyLookup{
+			items: map[string]Provider{
+				"cel":        &sourceHookProvider{desc: mkDesc("cel", "1.0.0")},
+				"wrapped":    &dynStreamTestProvider{desc: mkDesc("wrapped", "3.0.0"), useDyn: true},
+				"attributed": &sourceHookProvider{desc: mkDesc("attributed", "1.1.0"), source: "oci-reg"},
+			},
+		}
+
+		ver, src, ok := ResolveProviderInfo(lookup, "cel")
+		require.True(t, ok)
+		assert.Equal(t, "1.0.0", ver)
+		assert.Equal(t, SourceBuiltin, src)
+
+		ver, src, ok = ResolveProviderInfo(lookup, "wrapped")
+		require.True(t, ok)
+		assert.Equal(t, "3.0.0", ver)
+		assert.Equal(t, SourcePlugin, src)
+
+		ver, src, ok = ResolveProviderInfo(lookup, "attributed")
+		require.True(t, ok)
+		assert.Equal(t, "1.1.0", ver)
+		assert.Equal(t, "oci-reg", src)
+
+		_, _, ok = ResolveProviderInfo(lookup, "unknown")
+		assert.False(t, ok)
+
+		p, ver, src, ok := ResolveProvider(lookup, "attributed")
+		require.True(t, ok)
+		require.NotNil(t, p)
+		assert.Equal(t, "1.1.0", ver)
+		assert.Equal(t, "oci-reg", src)
+
+		p, ver, src, ok = ResolveProvider(reg, "catalog-prov")
+		require.True(t, ok)
+		require.NotNil(t, p)
+		assert.Equal(t, "2.1.0", ver)
+		assert.Equal(t, "team-catalog", src)
+
+		var nilReg *Registry
+		_, _, _, ok = ResolveProvider(nilReg, "static")
+		assert.False(t, ok)
+		_, _, _, ok = ResolveProvider(nil, "static")
+		assert.False(t, ok)
+		_, _, _, ok = ResolveProvider(reg, "")
+		assert.False(t, ok)
+	})
+}
+
+func BenchmarkResolveProviderInfo(b *testing.B) {
+	reg := NewRegistry()
+	_ = reg.Register(&sourceHookProvider{
+		desc: &Descriptor{
+			Name:          "static",
+			APIVersion:    "v1",
+			Version:       semver.MustParse("1.0.0"),
+			Description:   "bench",
+			Capabilities:  []Capability{CapabilityFrom},
+			OutputSchemas: map[Capability]*jsonschema.Schema{CapabilityFrom: {Type: "object"}},
+		},
+	})
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_, _, _ = ResolveProviderInfo(reg, "static")
+	}
+}

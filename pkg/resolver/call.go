@@ -30,6 +30,11 @@ func (e *Executor) runStepProviderIter(ctx context.Context, ref spec.CallRef, pr
 	return e.executeProviderWithIterationContext(ctx, providerName, inputs, self, iterCtx)
 }
 
+type dedupCallResult struct {
+	data any
+	snap resolvedProviderSnapshot
+}
+
 // expandAndRunCall resolves a call site's arguments, binds them against the
 // referenced definition, and runs the definition's provider with the arguments
 // exposed under the args namespace. When iterCtx is non-nil, arguments and the
@@ -69,24 +74,30 @@ func (e *Executor) expandAndRunCall(ctx context.Context, ref spec.CallRef, self 
 		return nil, err
 	}
 
-	run := func() (any, error) {
-		return e.runCallProvider(ctx, def, bound, self, iterCtx, resolverData)
-	}
-
 	// Opt-in de-duplication: identical bound args within a single run reuse the
-	// first result instead of re-invoking the provider.
+	// first result and its snapshotted provider provenance instead of re-invoking
+	// the provider.
 	if def.Dedup && e.dedupMemo != nil {
 		key, keyErr := call.DedupKey(ref.Call, bound)
 		if keyErr == nil {
-			return e.dedupMemo.Do(key, run)
+			raw, callErr := e.dedupMemo.Do(key, func() (any, error) {
+				data, snap, runErr := e.runCallProvider(ctx, def, bound, self, iterCtx, resolverData)
+				return dedupCallResult{data: data, snap: snap}, runErr
+			})
+			if res, isDedup := raw.(dedupCallResult); isDedup {
+				e.applyResolveProviderSnapshot(ctx, res.snap)
+				return res.data, callErr
+			}
+			return raw, callErr
 		}
 	}
-	return run()
+	data, _, runErr := e.runCallProvider(ctx, def, bound, self, iterCtx, resolverData)
+	return data, runErr
 }
 
 // runCallProvider expands the resolver data with the bound arguments and runs
 // the call definition's provider.
-func (e *Executor) runCallProvider(ctx context.Context, def *spec.Call, bound map[string]any, self any, iterCtx *IterationContext, resolverData map[string]any) (any, error) {
+func (e *Executor) runCallProvider(ctx context.Context, def *spec.Call, bound map[string]any, self any, iterCtx *IterationContext, resolverData map[string]any) (any, resolvedProviderSnapshot, error) {
 	enriched := call.ExpandData(resolverData, bound)
 	if iterCtx != nil {
 		return e.executeProviderWithDataAndIteration(ctx, def.Provider, def.Inputs, self, iterCtx, enriched)
@@ -97,20 +108,21 @@ func (e *Executor) runCallProvider(ctx context.Context, def *spec.Call, bound ma
 // executeProviderWithData mirrors executeProviderWithSelf but resolves inputs
 // against an explicitly enriched data map (carrying the args namespace) instead
 // of the resolver context's map.
-func (e *Executor) executeProviderWithData(ctx context.Context, providerName string, inputRefs map[string]*ValueRef, self any, enrichedData map[string]any) (any, error) {
-	prov, ok := e.registry.Get(providerName)
-	if !ok {
-		return nil, fmt.Errorf("provider %q not found", providerName)
+func (e *Executor) executeProviderWithData(ctx context.Context, providerName string, inputRefs map[string]*ValueRef, self any, enrichedData map[string]any) (any, resolvedProviderSnapshot, error) {
+	prov, snap, err := e.resolveStepProvider(ctx, providerName)
+	if err != nil {
+		return nil, snap, err
 	}
+	provVer := snap.version
 
 	inputs := make(map[string]any)
 	for key, valueRef := range inputRefs {
 		if valueRef == nil {
-			return nil, fmt.Errorf("input %q has no value (nil); check for dangling YAML keys with no value", key)
+			return nil, snap, fmt.Errorf("input %q has no value (nil); check for dangling YAML keys with no value", key)
 		}
 		resolved, err := valueRef.Resolve(ctx, enrichedData, self)
 		if err != nil {
-			return nil, fmt.Errorf("failed to resolve input %q: %w", key, err)
+			return nil, snap, fmt.Errorf("failed to resolve input %q: %w", key, err)
 		}
 		inputs[key] = resolved
 	}
@@ -121,33 +133,37 @@ func (e *Executor) executeProviderWithData(ctx context.Context, providerName str
 	ctxWithResolvers := provider.WithResolverContext(ctx, enrichedData)
 
 	if err := provider.ValidateWriteOperation(ctxWithResolvers, prov, inputs); err != nil {
-		return nil, err
+		return nil, snap, err
+	}
+	if provVer != "" {
+		ctxWithResolvers = provider.WithResolvedVersion(ctxWithResolvers, provVer)
 	}
 
 	output, err := invokeResolverProvider(ctxWithResolvers, prov, inputs)
 	if err != nil {
-		return nil, err
+		return nil, snap, err
 	}
-	return output.Data, nil
+	return output.Data, snap, nil
 }
 
 // executeProviderWithDataAndIteration mirrors executeProviderWithIterationContext
 // but resolves inputs against an explicitly enriched data map (carrying the args
 // namespace).
-func (e *Executor) executeProviderWithDataAndIteration(ctx context.Context, providerName string, inputRefs map[string]*ValueRef, self any, iterCtx *IterationContext, enrichedData map[string]any) (any, error) {
-	prov, ok := e.registry.Get(providerName)
-	if !ok {
-		return nil, fmt.Errorf("provider %q not found", providerName)
+func (e *Executor) executeProviderWithDataAndIteration(ctx context.Context, providerName string, inputRefs map[string]*ValueRef, self any, iterCtx *IterationContext, enrichedData map[string]any) (any, resolvedProviderSnapshot, error) {
+	prov, snap, err := e.resolveStepProvider(ctx, providerName)
+	if err != nil {
+		return nil, snap, err
 	}
+	provVer := snap.version
 
 	inputs := make(map[string]any)
 	for key, valueRef := range inputRefs {
 		if valueRef == nil {
-			return nil, fmt.Errorf("input %q has no value (nil); check for dangling YAML keys with no value", key)
+			return nil, snap, fmt.Errorf("input %q has no value (nil); check for dangling YAML keys with no value", key)
 		}
 		resolved, err := valueRef.ResolveWithIterationContext(ctx, enrichedData, self, iterCtx)
 		if err != nil {
-			return nil, fmt.Errorf("failed to resolve input %q: %w", key, err)
+			return nil, snap, fmt.Errorf("failed to resolve input %q: %w", key, err)
 		}
 		inputs[key] = resolved
 	}
@@ -164,7 +180,7 @@ func (e *Executor) executeProviderWithDataAndIteration(ctx context.Context, prov
 
 	ctxWithResolvers := provider.WithResolverContext(ctx, enrichedData)
 	if err := provider.ValidateWriteOperation(ctxWithResolvers, prov, inputs); err != nil {
-		return nil, err
+		return nil, snap, err
 	}
 
 	provIterCtx := &provider.IterationContext{
@@ -174,10 +190,13 @@ func (e *Executor) executeProviderWithDataAndIteration(ctx context.Context, prov
 		IndexAlias: iterCtx.IndexAlias,
 	}
 	ctxWithResolvers = provider.WithIterationContext(ctxWithResolvers, provIterCtx)
+	if provVer != "" {
+		ctxWithResolvers = provider.WithResolvedVersion(ctxWithResolvers, provVer)
+	}
 
 	output, err := invokeResolverProvider(ctxWithResolvers, prov, inputs)
 	if err != nil {
-		return nil, err
+		return nil, snap, err
 	}
-	return output.Data, nil
+	return output.Data, snap, nil
 }

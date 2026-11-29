@@ -196,6 +196,22 @@ func TestSolutionRun_NoOutputDir_WritesToWorkingDirectory(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(cwd, "out.txt"))
 	require.NoError(t, err, "action output must outlive the request")
 	assert.Equal(t, bundledGreeting, string(got), "the resolver must still read the bundled input")
+
+	var runBody struct {
+		ActionResult struct {
+			Actions map[string]struct {
+				Provider        string `json:"provider"`
+				ProviderVersion string `json:"providerVersion"`
+				ProviderSource  string `json:"providerSource"`
+			} `json:"actions"`
+		} `json:"actionResult"`
+	}
+	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &runBody))
+	writeAct, ok := runBody.ActionResult.Actions["writeGreeting"]
+	require.True(t, ok)
+	assert.Equal(t, "file", writeAct.Provider)
+	assert.Equal(t, "1.0.0", writeAct.ProviderVersion)
+	assert.Equal(t, provider.SourceBuiltin, writeAct.ProviderSource)
 }
 
 func TestLoadAndPrepareSolution_BundleCleanedUpOnEnsureError(t *testing.T) {

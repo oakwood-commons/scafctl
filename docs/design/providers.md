@@ -171,16 +171,17 @@ When running with `--show-metrics`, scafctl collects per-provider execution stat
 
 ```
 Provider Execution Metrics:
---------------------------------------------------------------------------------
-Provider                    Total  Success  Failure  Avg Duration    Success %
---------------------------------------------------------------------------------
-cel                             5        5        0          1ms       100.0%
-http                            3        2        1         250ms       66.7%
-static                          2        2        0          0ms       100.0%
---------------------------------------------------------------------------------
+-------------------------------------------------------------------------------------------
+Provider                  Version         Total  Success  Failure Avg Duration    Success %
+-------------------------------------------------------------------------------------------
+cel                       1.0.0               5        5        0          1ms       100.0%
+http                      1.0.0               3        2        1        250ms        66.7%
+static                    1.0.0               2        2        0          0ms       100.0%
+-------------------------------------------------------------------------------------------
 ```
 
 **Tracked metrics per provider:**
+- `Version` - Resolved provider version (`1.0.0` for built-in providers, catalog/pinned semver for plugins, `-` when unknown; distinct plugin versions emit separate rows in `--show-metrics`, while name-keyed `GetMetrics` aggregates report `multiple`)
 - `ExecutionCount` - Total number of invocations
 - `SuccessCount` - Number of successful executions
 - `FailureCount` - Number of failed executions

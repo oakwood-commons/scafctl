@@ -9,6 +9,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 )
 
@@ -227,6 +228,15 @@ func BuildExecutionData(
 		}
 
 		if result, ok := allResults[r.Name]; ok {
+			if result.Provider != "" {
+				entry["provider"] = result.Provider
+			}
+			if result.ProviderVersion != "" {
+				entry["providerVersion"] = result.ProviderVersion
+			}
+			if result.ProviderSource != "" {
+				entry["providerSource"] = result.ProviderSource
+			}
 			entry["phase"] = result.Phase
 			entry["duration"] = result.TotalDuration.Round(time.Millisecond).String()
 			entry["status"] = string(result.Status)
@@ -293,6 +303,9 @@ func BuildExecutionData(
 		"resolvers": resolverMeta,
 		"summary":   summary,
 	}
+	if len(resolvers) > 0 {
+		data["providerSummary"] = BuildProviderSummary(resolverCtx, resolvers)
+	}
 
 	if dv := buildDeferredValidationData(resolverCtx.DeferredValidation()); dv != nil {
 		data["deferredValidation"] = dv
@@ -352,12 +365,18 @@ func BuildProviderSummary(
 		callCount     int
 		successCount  int
 		failedCount   int
+		version       string
+		source        string
 	}
 
 	stats := make(map[string]*providerStats)
 
 	for _, r := range resolvers {
 		provName := ResolverProviderName(r)
+		result, hasResult := allResults[r.Name]
+		if hasResult && result.Provider != "" {
+			provName = result.Provider
+		}
 		ps, ok := stats[provName]
 		if !ok {
 			ps = &providerStats{}
@@ -365,7 +384,21 @@ func BuildProviderSummary(
 		}
 		ps.count++
 
-		if result, ok := allResults[r.Name]; ok {
+		if hasResult {
+			if result.ProviderVersion != "" {
+				if ps.version == "" {
+					ps.version = result.ProviderVersion
+				} else if ps.version != result.ProviderVersion {
+					ps.version = provider.VersionMultiple
+				}
+			}
+			if result.ProviderSource != "" {
+				if ps.source == "" {
+					ps.source = result.ProviderSource
+				} else if ps.source != result.ProviderSource {
+					ps.source = provider.VersionMultiple
+				}
+			}
 			ps.totalDuration += result.TotalDuration
 			ps.callCount += result.ProviderCallCount
 			if result.Status == resolver.ExecutionStatusSuccess {
@@ -384,6 +417,12 @@ func BuildProviderSummary(
 			"callCount":     ps.callCount,
 			"successCount":  ps.successCount,
 			"failedCount":   ps.failedCount,
+		}
+		if ps.version != "" {
+			entry["version"] = ps.version
+		}
+		if ps.source != "" {
+			entry["source"] = ps.source
 		}
 		if ps.count > 0 {
 			entry["avgDuration"] = (ps.totalDuration / time.Duration(ps.count)).Round(time.Millisecond).String()

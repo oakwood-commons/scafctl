@@ -499,6 +499,7 @@ func (o *ProviderOptions) Run(ctx context.Context) error {
 	}
 
 	// Look up the provider
+	var resolvedVersion, resolvedSource string
 	prov, ok := reg.Get(o.ProviderName)
 	if ok && o.PluginVersion != "" {
 		// Provider is already loaded -- verify its version satisfies the requested pin or constraint.
@@ -521,6 +522,7 @@ func (o *ProviderOptions) Run(ctx context.Context) error {
 		case resolveErr == nil:
 			if res != nil {
 				defer plugin.KillAll(res.Clients)
+				resolvedVersion, resolvedSource = resolvedPluginProvenance(res)
 			}
 			prov, ok = reg.Get(o.ProviderName)
 			if ok && w != nil && res != nil {
@@ -546,7 +548,11 @@ func (o *ProviderOptions) Run(ctx context.Context) error {
 
 	// Emit verbose provider summary
 	if w != nil && w.VerboseEnabled() {
-		w.Verbosef("Provider: %s (version=%s, capabilities=%v)", desc.Name, desc.Version, desc.Capabilities)
+		verForLog := desc.Version.String()
+		if resolvedVersion != "" {
+			verForLog = resolvedVersion
+		}
+		w.Verbosef("Provider: %s (version=%s, capabilities=%v)", desc.Name, verForLog, desc.Capabilities)
 		if desc.Description != "" {
 			w.Verbosef("  %s", desc.Description)
 		}
@@ -572,6 +578,9 @@ func (o *ProviderOptions) Run(ctx context.Context) error {
 	ctx, err = o.configureExecutionContext(ctx, capability)
 	if err != nil {
 		return err
+	}
+	if resolvedVersion != "" {
+		ctx = provider.WithResolvedVersion(ctx, resolvedVersion)
 	}
 	tracker := redact.FromContext(ctx)
 
@@ -599,7 +608,7 @@ func (o *ProviderOptions) Run(ctx context.Context) error {
 	result.Output.Data = tracker.RedactAny(result.Output.Data)
 
 	// Build output
-	output := o.buildOutput(result, elapsed)
+	output := o.buildOutput(result, elapsed, resolvedVersion, resolvedSource)
 
 	// Redact sensitive fields if requested
 	if o.Redact && len(desc.SensitiveFields) > 0 {
@@ -815,8 +824,22 @@ func (o *ProviderOptions) configureExecutionContext(ctx context.Context, capabil
 	return ctx, nil
 }
 
+func resolvedPluginProvenance(res *prepare.ResolveProviderResult) (version, source string) {
+	if res == nil {
+		return "", ""
+	}
+	version = res.Fetch.Version
+	switch {
+	case res.Fetch.Catalog != "":
+		source = res.Fetch.Catalog
+	case res.Fetch.Path != "" || res.Fetch.Version != "" || res.Fetch.FromCache:
+		source = provider.SourcePlugin
+	}
+	return version, source
+}
+
 // buildOutput constructs the output map from an execution result
-func (o *ProviderOptions) buildOutput(result *provider.ExecutionResult, elapsed time.Duration) map[string]any {
+func (o *ProviderOptions) buildOutput(result *provider.ExecutionResult, elapsed time.Duration, resolvedVersion, resolvedSource string) map[string]any {
 	output := map[string]any{
 		"data": result.Output.Data,
 	}
@@ -834,11 +857,26 @@ func (o *ProviderOptions) buildOutput(result *provider.ExecutionResult, elapsed 
 	}
 
 	if o.ShowMetrics {
-		output["__execution"] = map[string]any{
-			"provider": result.Provider.Descriptor().Name,
+		provName := result.Provider.Descriptor().Name
+		instVer, instSrc := provider.InfoFromInstance(provName, result.Provider)
+		if resolvedVersion == "" {
+			resolvedVersion = instVer
+		}
+		if resolvedSource == "" {
+			resolvedSource = instSrc
+		}
+		execMeta := map[string]any{
+			"provider": provName,
 			"duration": elapsed.Round(time.Millisecond).String(),
 			"dryRun":   result.DryRun,
 		}
+		if resolvedVersion != "" {
+			execMeta["providerVersion"] = resolvedVersion
+		}
+		if resolvedSource != "" {
+			execMeta["providerSource"] = resolvedSource
+		}
+		output["__execution"] = execMeta
 	}
 
 	return output

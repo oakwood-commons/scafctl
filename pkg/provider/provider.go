@@ -6,6 +6,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"reflect"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/google/jsonschema-go/jsonschema"
@@ -90,6 +91,119 @@ var builtinProviderNames = map[string]bool{
 	"parameter":   true,
 	"solution":    true,
 	"state":       true,
+}
+
+// SourceBuiltin identifies a provider compiled into the host binary.
+const SourceBuiltin = "builtin"
+
+// SourcePlugin identifies an external plugin provider when no specific catalog
+// or registry origin is attached (for example, flat registry or --plugin-dir).
+const SourcePlugin = "plugin"
+
+// InfoLookup is implemented by registries (such as ExecutionRegistry and Registry)
+// that expose resolved provider version and source provenance by provider name.
+type InfoLookup interface {
+	ProviderInfo(name string) (version, source string, found bool)
+}
+
+// WithInfoLookup is implemented by registries (such as ExecutionRegistry
+// and Registry) that atomically resolve a Provider alongside its concrete
+// registration version and source provenance in a single lookup.
+type WithInfoLookup interface {
+	GetWithInfo(name string) (p Provider, version, source string, found bool)
+}
+
+// DescriptorVersion extracts the stringified semver from a provider's descriptor,
+// returning an empty string when the provider, descriptor, or version is nil.
+func DescriptorVersion(p Provider) string {
+	if p == nil {
+		return ""
+	}
+	desc := p.Descriptor()
+	if desc == nil || desc.Version == nil {
+		return ""
+	}
+	return desc.Version.String()
+}
+
+// InfoFromInstance derives version and source provenance from a single
+// provider instance in a flat registry, honoring optional ProviderVersion()
+// and ProviderSource() hooks bound to external plugin wrappers.
+func InfoFromInstance(name string, p Provider) (version, source string) {
+	version = DescriptorVersion(p)
+	if vp, ok := p.(interface{ ProviderVersion() string }); ok {
+		if v := vp.ProviderVersion(); v != "" {
+			version = v
+		}
+	}
+	if sp, ok := p.(interface{ ProviderSource() string }); ok {
+		if s := sp.ProviderSource(); s != "" {
+			return version, s
+		}
+	}
+	if dyn, ok := p.(DynamicCredentialStreamingProvider); ok && dyn.UsesDynamicHostCredentials() {
+		return version, SourcePlugin
+	}
+	if IsBuiltinProvider(name) {
+		return version, SourceBuiltin
+	}
+	return version, ""
+}
+
+func providerInfoFromInstance(name string, p Provider) (version, source string) {
+	return InfoFromInstance(name, p)
+}
+
+func isNilRegistry(reg any) bool {
+	if reg == nil {
+		return true
+	}
+	rv := reflect.ValueOf(reg)
+	if k := rv.Kind(); k == reflect.Pointer || k == reflect.Interface || k == reflect.Map || k == reflect.Func || k == reflect.Chan || k == reflect.Slice {
+		return rv.IsNil()
+	}
+	return false
+}
+
+// ResolveProvider atomically looks up a provider alongside its concrete
+// registration version and source provenance so concurrent registrations in a
+// shared registry cannot cause version drift between lookup and reporting.
+func ResolveProvider(reg any, name string) (p Provider, version, source string, found bool) {
+	if name == "" || isNilRegistry(reg) {
+		return nil, "", "", false
+	}
+	if pwil, ok := reg.(WithInfoLookup); ok {
+		return pwil.GetWithInfo(name)
+	}
+	if getter, ok := reg.(interface{ Get(string) (Provider, bool) }); ok {
+		p, ok := getter.Get(name)
+		if !ok || p == nil {
+			return nil, "", "", false
+		}
+		if il, ok := reg.(InfoLookup); ok {
+			if v, s, infoOK := il.ProviderInfo(name); infoOK {
+				return p, v, s, true
+			}
+		}
+		v, s := providerInfoFromInstance(name, p)
+		return p, v, s, true
+	}
+	return nil, "", "", false
+}
+
+// ResolveProviderInfo returns the resolved version and source provenance for
+// provider name in reg. It prefers InfoLookup when implemented (preserving
+// per-execution catalog origin from ExecutionRegistry) and falls back to
+// Get(name) + descriptor/builtin inspection for plain or mock registries.
+func ResolveProviderInfo(reg any, name string) (version, source string, found bool) {
+	if name == "" || isNilRegistry(reg) {
+		return "", "", false
+	}
+	if il, ok := reg.(InfoLookup); ok {
+		return il.ProviderInfo(name)
+	}
+	_, version, source, found = ResolveProvider(reg, name)
+	return version, source, found
 }
 
 // IsBuiltinProvider reports whether name is a built-in provider shipped with

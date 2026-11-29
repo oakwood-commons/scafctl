@@ -643,7 +643,14 @@ func (vp *VersionPool) registerProviders(ctx context.Context, entry *poolEntry, 
 		if vp.registry == nil || vp.registry.HasExternal(provName, idOpts...) {
 			continue // no registry, or this exact identity is already registered
 		}
-		wrapper, wErr := vp.opts.newWrapper(client, provName, WithContext(ctx))
+		var entryVer string
+		if entry.version != nil {
+			entryVer = entry.version.String()
+		}
+		wrapper, wErr := vp.opts.newWrapper(client, provName,
+			WithContext(ctx),
+			WithFetchedProvenance(entryVer, entry.id.Catalog()),
+		)
 		if wErr != nil {
 			vp.logger.V(1).Info("failed to create provider wrapper",
 				"plugin", entry.id.Name(), "provider", provName, "error", wErr)
