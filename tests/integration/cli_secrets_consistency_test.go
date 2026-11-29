@@ -18,8 +18,8 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/stretchr/testify/assert"
-	zkeyring "github.com/zalando/go-keyring"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 	"gopkg.in/yaml.v3"
 )
 
