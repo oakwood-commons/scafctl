@@ -22,6 +22,7 @@ type Cache struct {
 	mu           sync.Mutex
 	fileMode     *os.FileMode
 	hashFunc     func([]byte) (uint64, error)
+	removeFunc   func(string) error
 	onEviction   func(key Key)
 }
 type Key struct {
@@ -74,6 +75,12 @@ func WithMaxEntrySize(maxEntrySize int64) CacheOption {
 func WithFileMode(mode os.FileMode) CacheOption {
 	return func(c *Cache) {
 		c.fileMode = &mode
+	}
+}
+
+func WithRemoveFunc(removeFunc func(string) error) CacheOption {
+	return func(c *Cache) {
+		c.removeFunc = removeFunc
 	}
 }
 
@@ -357,19 +364,27 @@ func (c *Cache) evictFromBack(target int64, stop *list.Element, evicted *[]Key) 
 // if the file cannot be deleted, the entry is marked as invalid and will attempt deletion on the next access. not thread-safe,
 // should be called with the cache's mutex locked.
 func (c *Cache) removeEntry(entry *entry, evicted *[]Key) {
+	_, _ = c.removeEntryWithStatus(entry, evicted)
+}
+
+func (c *Cache) removeEntryWithStatus(entry *entry, evicted *[]Key) (deferred bool, err error) {
 	if entry == nil {
-		return
+		return false, nil
 	}
 
 	if entry.refCount > 0 {
 		entry.pendingEvict = true
-		return
+		return true, nil
 	}
 	fullPath := filepath.Join(c.baseDir, entry.key.Path)
-	err := os.Remove(fullPath)
-	if err != nil && !os.IsNotExist(err) {
+	removeFn := os.Remove
+	if c.removeFunc != nil {
+		removeFn = c.removeFunc
+	}
+	rmErr := removeFn(fullPath)
+	if rmErr != nil && !os.IsNotExist(rmErr) {
 		entry.valid = false
-		return
+		return false, rmErr
 	}
 	if evicted != nil {
 		*evicted = append(*evicted, entry.key)
@@ -380,6 +395,7 @@ func (c *Cache) removeEntry(entry *entry, evicted *[]Key) {
 		c.order.Remove(elem)
 		delete(c.items, entry.key)
 	}
+	return false, nil
 }
 
 func (c *Cache) availableSpace() int64 {
@@ -436,18 +452,26 @@ func (c *Cache) Pin(key Key) (path string, release func(), ok bool) {
 // Returns true if the entry was found and deleted, false if the key was not found in the cache.
 // If the file cannot be deleted, the entry will be marked as invalid and will attempt deletion on the next access.
 func (c *Cache) Delete(key Key) bool {
+	found, _, _ := c.DeleteEntry(key)
+	return found
+}
+
+// DeleteEntry removes key from the cache, reporting whether the entry existed,
+// whether deletion was deferred because active pins still hold the entry, and
+// any filesystem unlink error when the entry was unpinned.
+func (c *Cache) DeleteEntry(key Key) (found, deferred bool, err error) {
 	c.mu.Lock()
 	elem, ok := c.items[key]
 	if !ok {
 		c.mu.Unlock()
-		return false
+		return false, false, nil
 	}
 	var evicted []Key
 	e, _ := elem.Value.(*entry)
-	c.removeEntry(e, &evicted)
+	deferred, err = c.removeEntryWithStatus(e, &evicted)
 	c.mu.Unlock()
 	c.notifyEvicted(evicted)
-	return true
+	return true, deferred, err
 }
 
 // Adopt attempts to take ownership of an existing file on disk and add it to the cache under the given key, without copying the file content.

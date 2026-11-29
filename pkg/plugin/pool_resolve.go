@@ -344,15 +344,16 @@ func ProbeCachedProviderDescriptor(ctx context.Context, name string, cfg CachedP
 		return nil, err
 	}
 	if normVer := strings.TrimPrefix(res.Version, "v"); cfg.useWarmCache && cfg.DescriptorCache != nil && normVer != "" {
-		if d := cfg.DescriptorCache.Get(name); d != nil && (d.Version == nil || d.Version.String() == normVer) {
+		if d, warmOK := cfg.DescriptorCache.GetForBinary(name, res.Path); warmOK && d != nil && (d.Version == nil || d.Version.String() == normVer) {
 			return d, nil
 		}
 	}
+	fp, hasFP := StatBinaryFingerprint(res.Path)
 	probeCtx, cancel := context.WithTimeout(ctx, cmp.Or(max(cfg.ProbeTimeout, 0), DefaultCachedPluginProbeTimeout))
 	defer cancel()
 	desc, probeErr := ProbePluginDescriptor(probeCtx, res.Path, name)
-	if desc != nil && probeErr == nil && cfg.DescriptorCache != nil {
-		_ = cfg.DescriptorCache.Put(name, *desc)
+	if desc != nil && probeErr == nil && cfg.DescriptorCache != nil && hasFP {
+		_ = cfg.DescriptorCache.PutForFingerprint(name, fp, *desc)
 	}
 	return desc, probeErr
 }

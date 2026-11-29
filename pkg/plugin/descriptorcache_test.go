@@ -158,3 +158,98 @@ func TestDescriptorCache_EmptyNameReturnsNil(t *testing.T) {
 	got := cache.Get("empty-name")
 	assert.Nil(t, got, "expected nil for entry with empty descriptor name")
 }
+
+func TestDescriptorCache_StaleFingerprintAfterBinaryReplacement(t *testing.T) {
+	t.Parallel()
+
+	cache := NewDescriptorCache(t.TempDir(), 24*time.Hour)
+	binPath := filepath.Join(t.TempDir(), "my-prov")
+
+	v1 := semver.MustParse("1.0.0")
+	v2 := semver.MustParse("2.0.0")
+	descV1 := provider.Descriptor{Name: "my-prov", Version: v1}
+	descV2 := provider.Descriptor{Name: "my-prov", Version: v2}
+
+	require.NoError(t, os.WriteFile(binPath, []byte("v1-bin"), 0o600))
+	fp1, ok := StatBinaryFingerprint(binPath)
+	require.True(t, ok)
+
+	require.NoError(t, cache.PutForFingerprint("my-prov", fp1, descV1))
+	got, hit := cache.GetForBinary("my-prov", binPath)
+	require.True(t, hit)
+	require.NotNil(t, got)
+	assert.Equal(t, "1.0.0", got.Version.String())
+
+	// Replace binary at the same path with a different byte size.
+	require.NoError(t, os.WriteFile(binPath, []byte("v2-binary-larger"), 0o600))
+	got, hit = cache.GetForBinary("my-prov", binPath)
+	assert.False(t, hit, "expected cache miss after in-place binary size change")
+	assert.Nil(t, got)
+
+	cache.Invalidate("my-prov")
+	require.NoError(t, cache.PutForFingerprint("my-prov", fp1, descV1))
+	assert.Nil(t, cache.Get("my-prov"), "PutForFingerprint must not persist stale size fingerprint")
+	_, hit = cache.GetForBinary("my-prov", binPath)
+	assert.False(t, hit)
+
+	// Bind fresh fingerprint for the 16-byte binary, then replace in-place with
+	// an equal-length binary and bumped modification timestamp.
+	fp2, ok := StatBinaryFingerprint(binPath)
+	require.True(t, ok)
+	require.NoError(t, cache.PutForFingerprint("my-prov", fp2, descV2))
+	got, hit = cache.GetForBinary("my-prov", binPath)
+	require.True(t, hit)
+	require.NotNil(t, got)
+	assert.Equal(t, "2.0.0", got.Version.String())
+
+	require.NoError(t, os.WriteFile(binPath, []byte("v2-binary-edited"), 0o600))
+	bumpedMod := time.Unix(0, fp2.ModNano).Add(2 * time.Second)
+	require.NoError(t, os.Chtimes(binPath, bumpedMod, bumpedMod))
+
+	fp3, ok := StatBinaryFingerprint(binPath)
+	require.True(t, ok)
+	require.Equal(t, fp2.Size, fp3.Size)
+	require.NotEqual(t, fp2.ModNano, fp3.ModNano)
+
+	got, hit = cache.GetForBinary("my-prov", binPath)
+	assert.False(t, hit, "expected cache miss after same-size modification-time change")
+	assert.Nil(t, got)
+
+	cache.Invalidate("my-prov")
+	require.NoError(t, cache.PutForFingerprint("my-prov", fp2, descV2))
+	assert.Nil(t, cache.Get("my-prov"), "PutForFingerprint must not persist stale mtime fingerprint")
+	_, hit = cache.GetForBinary("my-prov", binPath)
+	assert.False(t, hit)
+}
+
+func TestDescriptorCache_InvalidateByPluginArtifact_AndAliases(t *testing.T) {
+	t.Parallel()
+
+	cacheRoot := t.TempDir()
+	descCache := NewDescriptorCache(filepath.Join(cacheRoot, "provider-schemas"), 0)
+
+	bundleBin := filepath.Join(cacheRoot, "provider", "bundle-x", "1.0.0", "bundle-x")
+	require.NoError(t, os.MkdirAll(filepath.Dir(bundleBin), 0o755))
+	require.NoError(t, os.WriteFile(bundleBin, []byte("bundle-x-bin"), 0o755))
+
+	pluginCacheBundleBin := filepath.Join(cacheRoot, "plugins", "bundle-x", "0123456789abcdef", "1.0.0", "linux-amd64", "bundle-x")
+	require.NoError(t, os.MkdirAll(filepath.Dir(pluginCacheBundleBin), 0o755))
+	require.NoError(t, os.WriteFile(pluginCacheBundleBin, []byte("bundle-x-hashed-bin"), 0o755))
+
+	otherBin := filepath.Join(cacheRoot, "provider", "other-prov", "1.0.0", "other-prov")
+	require.NoError(t, os.MkdirAll(filepath.Dir(otherBin), 0o755))
+	require.NoError(t, os.WriteFile(otherBin, []byte("other-prov-bin"), 0o755))
+
+	ver := semver.MustParse("1.0.0")
+	require.NoError(t, descCache.PutForBinary("sub-prov-a", bundleBin, provider.Descriptor{Name: "sub-prov-a", Version: ver}))
+	require.NoError(t, descCache.PutForBinary("sub-prov-b", pluginCacheBundleBin, provider.Descriptor{Name: "sub-prov-b", Version: ver}))
+	require.NoError(t, descCache.Put("legacy-unbound", provider.Descriptor{Name: "legacy-unbound", Version: ver}))
+	require.NoError(t, descCache.PutForBinary("other-prov", otherBin, provider.Descriptor{Name: "other-prov", Version: ver}))
+
+	InvalidateProviderDescriptorAliases(t.Context(), descCache, "bundle-x")
+
+	assert.Nil(t, descCache.Get("sub-prov-a"), "provider exported by bundle-x under /provider/bundle-x/ must be evicted")
+	assert.Nil(t, descCache.Get("sub-prov-b"), "provider exported by bundle-x under /plugins/bundle-x/ must be evicted")
+	assert.Nil(t, descCache.Get("legacy-unbound"), "unbound legacy entry lacking BinaryPath must be evicted")
+	assert.NotNil(t, descCache.Get("other-prov"), "descriptor bound to other-prov binary must remain cached")
+}

@@ -55,7 +55,7 @@ type Summary struct {
 	Version      string `json:"version" yaml:"version" doc:"Cached or catalog version when known" maxLength:"64" example:"0.4.0"`
 	Flows        string `json:"flows" yaml:"flows" doc:"Comma-separated supported authentication flows" maxLength:"256" example:"device_code, interactive"`
 	Capabilities string `json:"capabilities" yaml:"capabilities" doc:"Comma-separated handler capabilities" maxLength:"256" example:"scopes_on_login"`
-	Hint         string `json:"hint" yaml:"hint" doc:"Actionable hint when the handler is not yet installed" maxLength:"256" example:"Run 'scafctl auth handlers install github' to fetch and inspect it."`
+	Hint         string `json:"hint" yaml:"hint" doc:"Actionable hint when the handler is not yet installed" maxLength:"256" example:"Run 'scafctl plugins install github --kind auth-handler' to fetch and inspect it."`
 }
 
 // Detail is the structured representation of an auth handler with array-typed
@@ -72,7 +72,7 @@ type Detail struct {
 	Flows        []string `json:"flows" yaml:"flows" doc:"Supported authentication flows" maxItems:"16"`
 	Capabilities []string `json:"capabilities" yaml:"capabilities" doc:"Handler capabilities" maxItems:"32"`
 	LoggedIn     *bool    `json:"loggedIn,omitempty" yaml:"loggedIn,omitempty" doc:"Whether the handler is currently authenticated"`
-	Hint         string   `json:"hint,omitempty" yaml:"hint,omitempty" doc:"Actionable hint when the handler is not yet installed" maxLength:"256" example:"Run 'scafctl auth handlers install github' to fetch and inspect it."`
+	Hint         string   `json:"hint,omitempty" yaml:"hint,omitempty" doc:"Actionable hint when the handler is not yet installed" maxLength:"256" example:"Run 'scafctl plugins install github --kind auth-handler' to fetch and inspect it."`
 }
 
 // ToSummary converts d into its flat table-friendly Summary form.
@@ -403,7 +403,7 @@ func BuildAvailableDetail(name, source, version, binaryName, displayName string,
 		Flows:        []string{},
 		Capabilities: []string{},
 		LoggedIn:     loggedIn,
-		Hint:         fmt.Sprintf("Run '%s auth handlers install %s' to fetch and inspect it.", binaryName, name),
+		Hint:         fmt.Sprintf("Run '%s plugins install %s --kind auth-handler' to fetch and inspect it.", binaryName, name),
 	}
 }
 

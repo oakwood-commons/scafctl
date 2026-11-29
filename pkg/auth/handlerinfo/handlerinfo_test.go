@@ -144,7 +144,7 @@ func TestListDetails_AllSourcesAndPolicyGuards(t *testing.T) {
 	assert.Equal(t, StatusAvailable, byName["pinned-vault"].Status)
 	assert.Equal(t, SourceConfig, byName["pinned-vault"].Source)
 	assert.Empty(t, byName["pinned-vault"].Flows)
-	assert.Contains(t, byName["pinned-vault"].Hint, "mycli auth handlers install pinned-vault")
+	assert.Contains(t, byName["pinned-vault"].Hint, "mycli plugins install pinned-vault")
 
 	// 5. Uncached official handler surfaces as available / catalog.
 	assert.Equal(t, StatusAvailable, byName["github"].Status)

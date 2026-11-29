@@ -228,9 +228,9 @@ explicitly (`run`, `get`, `diff`, ...).
    `template` and `go-template` as command tokens.
 5. **`package` builds; `plugins` manages.** `package solution` and
    `package plugin` are the polymorphic *build-into-catalog* verb. The `plugins`
-   subsystem manages the *local plugin cache* (`plugins install/update/prune/
-   list/search`). They are different concerns (build vs. cache management), so
-   both are correct; use `plugin` (singular) for the object, `plugins` for the
+   subsystem manages the *local plugin cache* (`plugins install/remove/update/
+   prune/list/search`). They are different concerns (build vs. cache management),
+   so both are correct; use `plugin` (singular) for the object, `plugins` for the
    management group.
 6. **Ambiguity rule for sub-verbs.** A positional argument to an operation verb is
    a **target** unless it exactly matches a known subcommand; `-f` always forces a
@@ -255,7 +255,7 @@ explicitly (`run`, `get`, `diff`, ...).
 | snapshot creation | `snapshot save` | `render solution --snapshot [file]` | Creating a snapshot is a *render output*, not an action on an existing snapshot; render already executes-and-captures. |
 | lint ergonomics | `lint [name]` + `lint rules` + `lint explain <rule>` | `lint [solution]` (acts) + `lint rules` (list) + `lint rule <name>` (detail) | `lint` acts by default; rule-metadata stay as sub-verbs; de-hyphenate `explain <rule>` -> `rule <name>`. |
 | test ergonomics | `test [ref]` + `test functional/init/list` | `test [solution]` (acts, runs functional) + `test list` + `test init` | `test` acts by default like `go test`; `functional` folds into the default (aliased). |
-| `auth handlers` dual-mode | `auth handlers [name]` (lists) + install/remove | `auth handlers list` / `install <h>` / `remove <h>` | `auth` is a subsystem; `handlers` is a sub-subsystem whose children are verbs. |
+| `auth handlers` dual-mode | `auth handlers [name]` (lists) + install/remove | `get auth-handler [name]` (canonical, `auth handlers [name]` alias); lifecycle unified under `plugins install` / `plugins remove` | Inspection belongs under `get`; plugin binary cache lifecycle belongs under `plugins` (Rule 3, Rule 5). |
 | `serve` + openapi | `serve` + `serve openapi` | `serve` (leaf, starts server); export moves to `get openapi` | Exporting the spec is a `get` of an artifact, not a sub-mode of the server. |
 | terminology | `eval template` vs `get go-template-functions` | `eval template` + `get template functions` | One term (`template`) per concept (Rule 4); de-hyphenate (Rule 7). |
 | hyphenated `get cel-functions` | verb + hyphenated token | `get cel functions` (nested) | Rule 7. |

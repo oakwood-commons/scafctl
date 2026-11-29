@@ -13,9 +13,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Masterminds/semver/v3"
+	authpkg "github.com/oakwood-commons/scafctl/pkg/auth"
+	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
@@ -878,6 +882,7 @@ func TestCommandUpdate_MixedSuccess_PartialFailure(t *testing.T) {
 		require.Len(t, items, 1)
 		assert.Equal(t, updateResultItem{
 			Name:       "acme-prov",
+			Kind:       "provider",
 			OldVersion: "1.0.0",
 			NewVersion: "2.0.0",
 			Status:     "pending",
@@ -907,6 +912,7 @@ func TestCommandUpdate_MixedSuccess_PartialFailure(t *testing.T) {
 		require.Len(t, items, 1)
 		assert.Equal(t, updateResultItem{
 			Name:       "acme-prov",
+			Kind:       "provider",
 			OldVersion: "1.0.0",
 			NewVersion: "2.0.0",
 			Status:     "updated",
@@ -949,4 +955,154 @@ func TestCommandUpdate_MixedSuccess_PartialFailure(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, "2.0.0", latestVer)
 	})
+
+	t.Run("default cache live update invalidates targeted descriptor cache while preserving untouched entries", func(t *testing.T) {
+		t.Setenv("XDG_CACHE_HOME", t.TempDir())
+		const bin = "mycli"
+		defCache := plugin.NewCache(settings.PluginCacheDirFor(bin))
+		_, err := defCache.Put("acme-prov", "1.0.0", "linux/amd64", []byte("fake-acme-prov-1.0.0"))
+		require.NoError(t, err)
+		untouchedBinPath, err := defCache.Put("untouched-prov", "1.0.0", "linux/amd64", []byte("fake-untouched-prov-1.0.0"))
+		require.NoError(t, err)
+
+		descCache := descriptorCacheFor(bin)
+		require.NoError(t, descCache.Put("acme-prov", provider.Descriptor{
+			Name:         "acme-prov",
+			APIVersion:   "v1",
+			Version:      semver.MustParse("1.0.0"),
+			Capabilities: []provider.Capability{provider.CapabilityFrom},
+		}))
+		require.NoError(t, descCache.PutForBinary("untouched-prov", untouchedBinPath, provider.Descriptor{
+			Name:         "untouched-prov",
+			APIVersion:   "v1",
+			Version:      semver.MustParse("1.0.0"),
+			Capabilities: []provider.Capability{provider.CapabilityFrom},
+		}))
+
+		streams, _, _ := terminal.NewTestIOStreams()
+		ctx := config.WithConfig(t.Context(), appCfg)
+		cmd := CommandUpdate(&settings.Run{BinaryName: bin, NoColor: true}, streams, bin)
+		cmd.SetArgs([]string{"acme-prov", "--platform", "linux/amd64", "-o", "json"})
+		require.NoError(t, cmd.ExecuteContext(ctx))
+
+		assert.Nil(t, descCache.Get("acme-prov"), "updated provider descriptor must be invalidated")
+		assert.NotNil(t, descCache.Get("untouched-prov"), "untouched provider descriptor must remain cached")
+
+		// Pinning an already-cached older auth-handler version also invalidates its AuthHandlerInfoCache entry.
+		_, err = defCache.Put("auth-handler-entra", "0.2.0", "linux/amd64", []byte("entra-0.2.0"))
+		require.NoError(t, err)
+		_, err = defCache.Put("auth-handler-entra", "0.3.0", "linux/amd64", []byte("entra-0.3.0"))
+		require.NoError(t, err)
+		infoCache := authHandlerInfoCacheFor(bin)
+		require.NoError(t, infoCache.Put("entra", plugin.AuthHandlerInfo{
+			Name:  "entra",
+			Flows: []authpkg.Flow{authpkg.FlowDeviceCode},
+		}))
+
+		authStreams, _, _ := terminal.NewTestIOStreams()
+		authCmd := CommandUpdate(&settings.Run{BinaryName: bin, NoColor: true}, authStreams, bin)
+		authCmd.SetArgs([]string{"entra@0.2.0", "--kind", "auth-handler", "--platform", "linux/amd64", "-o", "json"})
+		require.NoError(t, authCmd.ExecuteContext(ctx))
+		assert.Nil(t, infoCache.Get("entra"), "updated auth-handler info cache entry must be invalidated")
+	})
+}
+
+func TestRunUpdate_PolicyGatesAndInputValidation(t *testing.T) {
+	t.Parallel()
+
+	cacheDir := t.TempDir()
+	seedTestCache(t, cacheDir, "auth-handler-custom-idp", "0.1.0")
+
+	ioStreams, _, _ := terminal.NewTestIOStreams()
+	cliParams := settings.NewCliParams()
+	kvxOpts := kvx.NewOutputOptions(ioStreams)
+	kvxOpts.Format = "json"
+
+	// 1. Malformed @, invalid --platform, and path traversal fail with InvalidInput.
+	baseCtx := writer.WithWriter(t.Context(), writer.New(ioStreams, cliParams))
+	for _, bad := range []string{"exec@", "@1.0.0", "../pwn", "auth-handler-", "exec@../1.0.0"} {
+		err := runUpdate(baseCtx, &UpdateOptions{CliParams: cliParams, IOStreams: ioStreams, CacheDir: cacheDir, Target: "latest"}, []string{bad}, kvxOpts)
+		require.Error(t, err, "arg=%q", bad)
+		assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+	}
+	err := runUpdate(baseCtx, &UpdateOptions{CliParams: cliParams, IOStreams: ioStreams, CacheDir: cacheDir, Target: "latest", Platform: "../amd64", All: true}, nil, kvxOpts)
+	require.Error(t, err)
+	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+
+	// 2. DisableThirdPartyAuthHandlers blocks updating a cached third-party auth handler.
+	disabledCfg := &config.Config{
+		Settings: config.Settings{
+			DisableOfficialCatalog:        true,
+			DisableThirdPartyAuthHandlers: true,
+		},
+	}
+	policyCtx := config.WithConfig(writer.WithWriter(t.Context(), writer.New(ioStreams, cliParams)), disabledCfg)
+	err = runUpdate(policyCtx, &UpdateOptions{
+		CliParams: cliParams,
+		IOStreams: ioStreams,
+		CacheDir:  cacheDir,
+		Target:    "latest",
+		DryRun:    true,
+	}, []string{"custom-idp@0.2.0"}, kvxOpts)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "third-party auth handlers are disabled")
+
+	// 3. Official handler with CatalogRef != Name ("okta" -> "okta-handler") is recognized as official under DisableThirdPartyAuthHandlers.
+	seedTestCache(t, cacheDir, "auth-handler-okta-handler", "0.1.0")
+	oktaCtx := authofficial.WithRegistry(policyCtx, authofficial.NewRegistryFrom([]authofficial.AuthHandler{
+		{Name: "okta", CatalogRef: "okta-handler", DefaultVersion: "latest"},
+	}))
+	err = runUpdate(oktaCtx, &UpdateOptions{
+		CliParams: cliParams,
+		IOStreams: ioStreams,
+		CacheDir:  cacheDir,
+		Target:    "latest",
+		DryRun:    true,
+	}, []string{"okta@0.2.0"}, kvxOpts)
+	require.NoError(t, err)
+}
+
+func TestRunUpdate_DualKindPinnedRequiresKindAndAuthHandlerDryRun(t *testing.T) {
+	t.Parallel()
+
+	cacheDir := t.TempDir()
+	seedTestCache(t, cacheDir, "github", "0.4.0")
+	seedTestCache(t, cacheDir, "auth-handler-github", "0.3.0")
+
+	ioStreams, outBuf, _ := terminal.NewTestIOStreams()
+	cliParams := settings.NewCliParams()
+	ctx := writer.WithWriter(t.Context(), writer.New(ioStreams, cliParams))
+	kvxOpts := kvx.NewOutputOptions(ioStreams)
+	kvxOpts.Format = "json"
+
+	// Pinned version without --kind fails with InvalidInput when both kinds are cached.
+	err := runUpdate(ctx, &UpdateOptions{
+		CliParams: cliParams,
+		IOStreams: ioStreams,
+		CacheDir:  cacheDir,
+		Target:    "latest",
+		DryRun:    true,
+	}, []string{"github@0.5.0"}, kvxOpts)
+	require.Error(t, err)
+	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+	assert.Contains(t, err.Error(), "--kind provider or --kind auth-handler")
+
+	// With --kind auth-handler, pinned dry-run succeeds with normalized Name + Kind.
+	outBuf.Reset()
+	err = runUpdate(ctx, &UpdateOptions{
+		CliParams: cliParams,
+		IOStreams: ioStreams,
+		CacheDir:  cacheDir,
+		Kind:      "auth-handler",
+		Target:    "latest",
+		DryRun:    true,
+	}, []string{"github@0.5.0"}, kvxOpts)
+	require.NoError(t, err)
+	var items []updateResultItem
+	require.NoError(t, json.Unmarshal(outBuf.Bytes(), &items))
+	require.Len(t, items, 1)
+	assert.Equal(t, "github", items[0].Name)
+	assert.Equal(t, "auth-handler", items[0].Kind)
+	assert.Equal(t, "0.3.0", items[0].OldVersion)
+	assert.Equal(t, "0.5.0", items[0].NewVersion)
 }

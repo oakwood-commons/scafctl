@@ -244,7 +244,7 @@ func TestCommandAuthHandler_AllSourcesFormatsFiltersAndEmbedderIsolation(t *test
 	assert.Equal(t, "device_code", byName["custom-sso"]["flows"])
 	assert.Equal(t, "config", byName["pinned-vault"]["source"])
 	assert.Equal(t, "available", byName["pinned-vault"]["status"])
-	assert.Contains(t, byName["pinned-vault"]["hint"], "mycli auth handlers install pinned-vault")
+	assert.Contains(t, byName["pinned-vault"]["hint"], "mycli plugins install pinned-vault")
 	assert.Equal(t, "catalog", byName["github"]["source"])
 
 	// 2. --catalog includes catalog-oidc.
@@ -306,7 +306,7 @@ func TestCommandAuthHandler_AllSourcesFormatsFiltersAndEmbedderIsolation(t *test
 	stdout, stderr, err := runWithArgs(embedder, reg, "pinned-vault")
 	require.NoError(t, err)
 	assert.Contains(t, stdout+stderr, "available (config)")
-	assert.Contains(t, stdout+stderr, "mycli auth handlers install pinned-vault")
+	assert.Contains(t, stdout+stderr, "mycli plugins install pinned-vault")
 
 	stdout, _, err = runWithArgs(embedder, reg, "pinned-vault", "-o", "json")
 	require.NoError(t, err)

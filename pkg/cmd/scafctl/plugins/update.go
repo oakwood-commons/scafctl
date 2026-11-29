@@ -6,7 +6,6 @@ package plugins
 import (
 	"context"
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -33,6 +32,7 @@ type UpdateOptions struct {
 	CliParams *settings.Run
 	IOStreams *terminal.IOStreams
 	CacheDir  string
+	Kind      string
 	Target    string
 	Platform  string
 	NoCache   bool
@@ -44,6 +44,7 @@ type UpdateOptions struct {
 // updateResultItem is the display-friendly representation of an update entry.
 type updateResultItem struct {
 	Name       string `json:"name" yaml:"name"`
+	Kind       string `json:"kind" yaml:"kind"`
 	OldVersion string `json:"oldVersion" yaml:"oldVersion"`
 	NewVersion string `json:"newVersion" yaml:"newVersion"`
 	Status     string `json:"status" yaml:"status"`
@@ -52,17 +53,15 @@ type updateResultItem struct {
 // updateColumnHints controls table column display for update results.
 var updateColumnHints = map[string]tui.ColumnHint{
 	"name":       {MaxWidth: 25, Priority: 10},
-	"oldVersion": {MaxWidth: 15, Priority: 9, DisplayName: "FROM"},
-	"newVersion": {MaxWidth: 15, Priority: 8, DisplayName: "TO"},
-	"status":     {MaxWidth: 12, Priority: 7},
+	"kind":       {MaxWidth: 14, Priority: 9},
+	"oldVersion": {MaxWidth: 15, Priority: 8, DisplayName: "FROM"},
+	"newVersion": {MaxWidth: 15, Priority: 7, DisplayName: "TO"},
+	"status":     {MaxWidth: 12, Priority: 6},
 }
 
 // CommandUpdate creates the update subcommand.
 func CommandUpdate(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
-	binaryName := settings.CliBinaryName
-	if cliParams != nil && cliParams.BinaryName != "" {
-		binaryName = cliParams.BinaryName
-	}
+	binaryName := resolveBinaryName(cliParams)
 
 	opts := &UpdateOptions{
 		CliParams:      cliParams,
@@ -75,10 +74,12 @@ func CommandUpdate(cliParams *settings.Run, ioStreams *terminal.IOStreams, path 
 		Short:        "Update cached plugins to newer versions",
 		SilenceUsage: true,
 		Long: strings.ReplaceAll(heredoc.Doc(`
-			Check for and install newer versions of cached plugins.
+			Check for and install newer versions of cached provider and
+			auth-handler plugins.
 
 			Plugin names can include an exact version (name@version) to pin
-			to a specific release. Use --target to constrain how far updates
+			to a specific release. Use --kind to scope updates to provider or
+			auth-handler plugins, and --target to constrain how far updates
 			are allowed to move (latest, minor, patch).
 
 			Examples:
@@ -89,7 +90,10 @@ func CommandUpdate(cliParams *settings.Run, ioStreams *terminal.IOStreams, path 
 			  scafctl plugins update --all --dry-run
 
 			  # Update specific plugins
-			  scafctl plugins update github exec
+			  scafctl plugins update github entra exec
+
+			  # Update only auth-handler plugins
+			  scafctl plugins update --all --kind auth-handler
 
 			  # Update to exact version
 			  scafctl plugins update exec@0.6.0
@@ -115,8 +119,10 @@ func CommandUpdate(cliParams *settings.Run, ioStreams *terminal.IOStreams, path 
 
 			kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
 				kvx.WithIOStreams(ioStreams),
+				kvx.WithOutputContext(ctx),
+				kvx.WithOutputNoColor(cliParams != nil && cliParams.NoColor),
 				kvx.WithOutputColumnHints(updateColumnHints),
-				kvx.WithOutputColumnOrder([]string{"name", "oldVersion", "newVersion", "status"}),
+				kvx.WithOutputColumnOrder([]string{"name", "kind", "oldVersion", "newVersion", "status"}),
 			)
 
 			return runUpdate(ctx, opts, args, kvxOpts)
@@ -124,6 +130,7 @@ func CommandUpdate(cliParams *settings.Run, ioStreams *terminal.IOStreams, path 
 	}
 
 	cmd.Flags().BoolVar(&opts.All, "all", false, "Update all cached plugins (required when no positional args)")
+	cmd.Flags().StringVar(&opts.Kind, "kind", "", "Filter by plugin kind: provider or auth-handler")
 	cmd.Flags().StringVar(&opts.Target, "target", "latest", "Version boundary: latest, minor (same major/^), patch (same minor/~)")
 	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Preview what would change without downloading")
 	cmd.Flags().StringVar(&opts.Platform, "platform", "", "Target platform override")
@@ -140,15 +147,52 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 		return fmt.Errorf("writer not initialized in context")
 	}
 
-	// Parse name@version from args.
+	if opts.Kind != "" && !solution.PluginKind(opts.Kind).IsValid() {
+		err := fmt.Errorf("invalid plugin kind %q (valid: provider, auth-handler)", opts.Kind)
+		w.Errorf("%s", err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+	if opts.Platform != "" {
+		if err := plugin.ValidateTargetPlatform(opts.Platform); err != nil {
+			w.Errorf("%s", err)
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+	}
+
+	// Parse and validate name@version from args, preserving argument order.
 	var names []string
 	var pinned map[string]string // name -> exact version
+	var pinnedOrder []string
 	for _, arg := range args {
-		name, ver := parseNameVersion(arg)
+		if strings.HasPrefix(arg, "@") || strings.HasSuffix(arg, "@") {
+			err := fmt.Errorf("invalid plugin reference %q: expected <name>[@<version>]", arg)
+			w.Errorf("%s", err)
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+		name, ver := plugin.ParseNameVersion(arg)
+		bareName, _ := plugin.PluginKindFromCacheKey(name)
+		if !plugin.IsValidPluginSegment(name) || !plugin.IsValidPluginSegment(bareName) {
+			err := fmt.Errorf("invalid plugin name %q: must be a single path segment", name)
+			w.Errorf("%s", err)
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+		if strings.HasPrefix(name, "auth-handler-") && opts.Kind != "" && opts.Kind != string(solution.PluginKindAuthHandler) {
+			err := fmt.Errorf("plugin %q conflicts with --kind %s", name, opts.Kind)
+			w.Errorf("%s", err)
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+		if ver != "" && (ver == "." || ver == ".." || strings.ContainsAny(ver, `/\`)) {
+			err := fmt.Errorf("invalid plugin version %q", ver)
+			w.Errorf("%s", err)
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
 		names = append(names, name)
 		if ver != "" {
 			if pinned == nil {
 				pinned = make(map[string]string)
+			}
+			if _, exists := pinned[name]; !exists {
+				pinnedOrder = append(pinnedOrder, name)
 			}
 			pinned[name] = ver
 		}
@@ -171,20 +215,57 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
+	binaryName := resolveBinaryName(opts.CliParams)
 	cacheDir := opts.CacheDir
 	if cacheDir == "" {
-		var binaryName string
-		if opts.CliParams != nil {
-			binaryName = opts.CliParams.BinaryName
-		}
 		cacheDir = settings.PluginCacheDirFor(binaryName)
 	}
 
 	cache := plugin.NewCache(cacheDir)
 	quietOutput := kvxOpts != nil && kvx.IsQuietFormat(kvxOpts.Format)
 
-	// Build catalog chain.
+	// Resolve effective platform for pinned version lookups before building remote catalogs.
+	pinnedPlatform := opts.Platform
+	if pinnedPlatform == "" {
+		pinnedPlatform = plugin.CurrentPlatform()
+	}
+
+	// Reject ambiguous version pins when both provider and auth-handler are cached without --kind.
+	for _, rawName := range pinnedOrder {
+		matchedKeys := plugin.ResolveUpdateCachedKeys(ctx, cache, rawName, opts.Kind, pinnedPlatform)
+		if len(matchedKeys) > 1 {
+			bareName, _ := plugin.PluginKindFromCacheKey(rawName)
+			err := fmt.Errorf("plugin %q has both provider and auth-handler cached; specify --kind provider or --kind auth-handler when pinning a version", bareName)
+			w.Errorf("%s", err)
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+	}
+
+	// Expand aliased handler/provider names to their cached keys when present on disk.
+	var planNames []string
+	if !opts.All {
+		seenPlanNames := make(map[string]bool, len(names))
+		for _, rawName := range names {
+			matched := plugin.ResolveUpdateCachedKeys(ctx, cache, rawName, opts.Kind, pinnedPlatform)
+			if len(matched) == 0 {
+				if !seenPlanNames[rawName] {
+					seenPlanNames[rawName] = true
+					planNames = append(planNames, rawName)
+				}
+				continue
+			}
+			for _, k := range matched {
+				if !seenPlanNames[k] {
+					seenPlanNames[k] = true
+					planNames = append(planNames, k)
+				}
+			}
+		}
+	}
+
+	// Build catalog chain(s) honoring provider and auth-handler policy flags.
 	appCfg := config.FromContext(ctx)
+	excludeOfficialProv := appCfg != nil && appCfg.Settings.DisableOfficialProviders
 	lgr := logger.FromContext(ctx)
 	var chainLogger logr.Logger
 	if lgr != nil {
@@ -193,78 +274,109 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 		chainLogger = logr.Discard()
 	}
 
+	warnOpt := catalog.WithPluginWarningHandler(func(msg string) {
+		if !quietOutput {
+			w.WarnStderrf("%s", msg)
+		}
+	})
+
 	remoteFetcher, err := catalog.BuildRemotePluginFetcher(
 		appCfg,
 		auth.RegistryFromContext(ctx),
 		chainLogger,
-		catalog.WithPluginWarningHandler(func(msg string) {
-			if !quietOutput {
-				w.WarnStderrf("%s", msg)
-			}
-		}),
+		warnOpt,
 	)
 	if err != nil {
-		// Remote catalogs may not be configured (e.g. offline, no config).
-		// Proceed without a catalog — pinned versions and empty caches still
-		// work. PlanUpdates will fail for non-pinned plugins that need
-		// catalog resolution, which is the correct behavior.
 		chainLogger.V(1).Info("remote catalogs not available, proceeding without catalog", "error", err)
 	}
 
+	var provRemoteFetcher *catalog.PluginFetcher
+	if excludeOfficialProv {
+		cfgNoOfficial := *appCfg
+		cfgNoOfficial.Settings.DisableOfficialCatalog = true
+		if pf, pfErr := catalog.BuildRemotePluginFetcher(&cfgNoOfficial, auth.RegistryFromContext(ctx), chainLogger, warnOpt); pfErr == nil && pf != nil {
+			provRemoteFetcher = pf
+		}
+	}
+
 	var catalogFetcher plugin.CatalogFetcher
-	if remoteFetcher != nil {
-		catalogFetcher = remoteFetcher
+	if remoteFetcher != nil || provRemoteFetcher != nil || excludeOfficialProv || (appCfg != nil && (appCfg.Settings.DisableOfficialAuthHandlers || appCfg.Settings.DisableThirdPartyAuthHandlers)) {
+		catalogFetcher = plugin.NewPolicyCatalogFetcher(ctx, plugin.PolicyCatalogFetcherConfig{
+			DefaultFetcher:           remoteFetcher,
+			ProviderFetcher:          provRemoteFetcher,
+			ExcludeOfficialProviders: excludeOfficialProv,
+		})
 	}
 
 	// Plan updates.
 	plan, err := plugin.PlanUpdates(ctx, cache, catalogFetcher, plugin.UpdateOptions{
-		Names:    names,
-		All:      opts.All,
-		Target:   target,
-		Platform: opts.Platform,
+		Names:          planNames,
+		ExactCacheKeys: true,
+		Kind:           opts.Kind,
+		All:            opts.All,
+		Target:         target,
+		Platform:       opts.Platform,
 	})
 	if err != nil {
 		w.Errorf("failed to plan updates: %v", err)
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 
-	// Resolve effective platform for pinned version lookups.
-	pinnedPlatform := opts.Platform
-	if pinnedPlatform == "" {
-		pinnedPlatform = plugin.CurrentPlatform()
-	}
+	// Apply pinned versions in deterministic argument order.
+	for _, rawName := range pinnedOrder {
+		ver := pinned[rawName]
+		matchedKeys := plugin.ResolveUpdateCachedKeys(ctx, cache, rawName, opts.Kind, pinnedPlatform)
+		bareRaw, _ := plugin.PluginKindFromCacheKey(rawName)
+		if len(matchedKeys) == 0 {
+			plan.Failed = removeFailedByNameAndKind(plan.Failed, bareRaw, opts.Kind)
+			plan.Failed = append(plan.Failed, plugin.UpdateError{
+				Name:  bareRaw,
+				Kind:  opts.Kind,
+				Error: "not found in cache; use 'plugins install' to add it",
+			})
+			continue
+		}
 
-	// Apply pinned versions — override plan entries.
-	for name, ver := range pinned {
-		// Pinned versions bypass catalog lookup; drop any catalog-resolution
-		// failure recorded for this plugin before evaluating the pin against cache.
-		plan.Failed = removeFailedByName(plan.Failed, name)
+		cacheKey := matchedKeys[0]
+		bareName, inferredKind := plugin.PluginKindFromCacheKey(cacheKey)
+		plan.Failed = removeFailedByNameAndKind(plan.Failed, bareName, string(inferredKind))
+
+		if inferredKind == solution.PluginKindAuthHandler {
+			if policyErr := plugin.CheckAuthHandlerUpdatePolicy(ctx, bareName); policyErr != nil {
+				plan.Updates = removeUpdateByNameAndKind(plan.Updates, bareName, string(inferredKind))
+				plan.Failed = append(plan.Failed, plugin.UpdateError{
+					Name:  bareName,
+					Kind:  string(inferredKind),
+					Error: policyErr.Error(),
+				})
+				continue
+			}
+		}
 
 		found := false
 		for i := range plan.Updates {
-			if plan.Updates[i].Name == name {
+			if plan.Updates[i].Name == bareName && plan.Updates[i].Kind == string(inferredKind) {
 				plan.Updates[i].NewVersion = ver
 				found = true
 				break
 			}
 		}
 		if !found {
-			// Add pinned version even if plan didn't detect it as an update.
-			_, currentVer, ok := cache.GetLatestCached(name, pinnedPlatform)
+			_, currentVer, ok := cache.GetLatestCached(cacheKey, pinnedPlatform)
 			if !ok {
 				plan.Failed = append(plan.Failed, plugin.UpdateError{
-					Name:  name,
+					Name:  bareName,
+					Kind:  string(inferredKind),
 					Error: "not found in cache; use 'plugins install' to add it",
 				})
 				continue
 			}
-			_, inferredKind := plugin.PluginKindFromCacheKey(name)
 			if ver != currentVer {
 				plan.Updates = append(plan.Updates, plugin.UpdateEntry{
-					Name:       name,
+					Name:       bareName,
+					Kind:       string(inferredKind),
 					OldVersion: currentVer,
 					NewVersion: ver,
-					Kind:       string(inferredKind),
 				})
 			}
 		}
@@ -278,7 +390,7 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 	}
 
 	if len(plan.Updates) == 0 {
-		if err := writeEmptyUpdateResults(kvxOpts); err != nil {
+		if err := writeEmptySliceResults[updateResultItem](kvxOpts); err != nil {
 			return err
 		}
 		if len(plan.Failed) > 0 {
@@ -293,12 +405,12 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 	// Build display items.
 	items := make([]updateResultItem, 0, len(plan.Updates))
 	for _, u := range plan.Updates {
-		status := "pending"
 		items = append(items, updateResultItem{
 			Name:       u.Name,
+			Kind:       u.Kind,
 			OldVersion: u.OldVersion,
 			NewVersion: u.NewVersion,
-			Status:     status,
+			Status:     "pending",
 		})
 	}
 
@@ -312,8 +424,8 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 		return failedPlanError(plan.Failed)
 	}
 
-	// Guard: downloading requires a remote catalog chain.
-	if catalogFetcher == nil {
+	// Guard: downloading requires an active remote catalog chain.
+	if remoteFetcher == nil && provRemoteFetcher == nil {
 		err := fmt.Errorf("cannot download updates: no remote catalogs available")
 		w.Errorf("%v", err)
 		return exitcode.WithCode(err, exitcode.CatalogError)
@@ -330,33 +442,78 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 		w.PlainStderrf("Updating %d plugin(s)...", len(plan.Updates))
 	}
 
-	fetcher := plugin.NewFetcher(plugin.FetcherConfig{
-		CatalogFetcher:  catalogFetcher,
-		Cache:           cache,
-		Platform:        opts.Platform,
-		NoCache:         opts.NoCache,
-		BinaryName:      settings.BinaryNameFromContext(ctx),
-		Logger:          chainLogger,
-		SignaturePolicy: sigPolicy,
-	})
-
-	var deps []solution.PluginDependency
-	for _, u := range plan.Updates {
-		bareName, kind := plugin.PluginKindFromCacheKey(u.Name)
-		deps = append(deps, solution.PluginDependency{
-			Name:    bareName,
-			Kind:    kind,
-			Version: u.NewVersion,
+	newKindFetcher := func(cf plugin.CatalogFetcher) *plugin.Fetcher {
+		return plugin.NewFetcher(plugin.FetcherConfig{
+			CatalogFetcher:  cf,
+			Cache:           cache,
+			Platform:        opts.Platform,
+			NoCache:         opts.NoCache,
+			BinaryName:      binaryName,
+			Logger:          chainLogger,
+			SignaturePolicy: sigPolicy,
 		})
 	}
 
-	results, err := fetcher.FetchPlugins(ctx, deps, nil)
-	if err != nil {
-		w.Errorf("failed to fetch updates: %v", err)
-		return exitcode.WithCode(err, exitcode.CatalogError)
+	authFetcher := newKindFetcher(plugin.NewPolicyCatalogFetcher(ctx, plugin.PolicyCatalogFetcherConfig{
+		DefaultFetcher: remoteFetcher,
+	}))
+	provFetcher := authFetcher
+	if excludeOfficialProv {
+		provFetcher = newKindFetcher(plugin.NewPolicyCatalogFetcher(ctx, plugin.PolicyCatalogFetcherConfig{
+			DefaultFetcher:           provRemoteFetcher,
+			ProviderFetcher:          provRemoteFetcher,
+			ExcludeOfficialProviders: true,
+		}))
 	}
 
-	// Build result display.
+	invalidateDefaultCaches := isDefaultPluginCacheDir(cacheDir, binaryName)
+	var descCache *plugin.DescriptorCache
+	var authInfoCache *plugin.AuthHandlerInfoCache
+	if invalidateDefaultCaches {
+		descCache = descriptorCacheFor(binaryName)
+		authInfoCache = authHandlerInfoCacheFor(binaryName)
+	}
+
+	results := make([]plugin.FetchResult, 0, len(plan.Updates))
+	defer func() {
+		releaseFetchResults(results)
+	}()
+
+	for _, u := range plan.Updates {
+		dep := solution.PluginDependency{
+			Name:    u.Name,
+			Kind:    solution.PluginKind(u.Kind),
+			Version: u.NewVersion,
+		}
+		f := authFetcher
+		if dep.Kind == solution.PluginKindProvider {
+			f = provFetcher
+		}
+		batch, fetchErr := f.FetchPlugins(ctx, []solution.PluginDependency{dep}, nil)
+		if fetchErr != nil {
+			releaseFetchResults(batch)
+			w.Errorf("failed to fetch updates: %v", fetchErr)
+			return exitcode.WithCode(fetchErr, exitcode.CatalogError)
+		}
+		for i := range batch {
+			if invalidateDefaultCaches && batch[i].Path != "" {
+				switch batch[i].Kind {
+				case solution.PluginKindProvider:
+					invalidateProviderDescriptorAliases(ctx, descCache, batch[i].Name)
+				case solution.PluginKindAuthHandler:
+					invalidateAuthHandlerInfoAliases(ctx, authInfoCache, batch[i].Name)
+				}
+			}
+			verified, verifyErr := f.VerifyCachedResult(ctx, batch[i])
+			if verifyErr != nil {
+				releaseFetchResults(batch[i:])
+				w.Errorf("verifying cached plugin %q (%s): %v", batch[i].Name, batch[i].Kind, verifyErr)
+				return exitcode.WithCode(verifyErr, exitcode.CatalogError)
+			}
+			results = append(results, verified)
+		}
+	}
+
 	resultItems := make([]updateResultItem, 0, len(results))
 	for i, r := range results {
 		status := "updated"
@@ -365,6 +522,7 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 		}
 		resultItems = append(resultItems, updateResultItem{
 			Name:       r.Name,
+			Kind:       string(r.Kind),
 			OldVersion: plan.Updates[i].OldVersion,
 			NewVersion: r.Version,
 			Status:     status,
@@ -375,25 +533,36 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 		return fmt.Errorf("rendering output: %w", err)
 	}
 
-	// Invalidate descriptor cache.
-	descCache := plugin.NewDescriptorCache("", 0)
-	descCache.InvalidateAll()
-
 	if !quietOutput {
 		w.PlainStderrf("Updated %d plugin(s).", len(results))
 	}
 	return failedPlanError(plan.Failed)
 }
 
-func removeFailedByName(failed []plugin.UpdateError, name string) []plugin.UpdateError {
+func removeUpdateByNameAndKind(updates []plugin.UpdateEntry, name, kind string) []plugin.UpdateEntry {
+	if len(updates) == 0 {
+		return updates
+	}
+	out := updates[:0]
+	for _, u := range updates {
+		if u.Name == name && (kind == "" || u.Kind == "" || u.Kind == kind) {
+			continue
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
+func removeFailedByNameAndKind(failed []plugin.UpdateError, name, kind string) []plugin.UpdateError {
 	if len(failed) == 0 {
 		return failed
 	}
 	out := failed[:0]
 	for _, f := range failed {
-		if f.Name != name {
-			out = append(out, f)
+		if f.Name == name && (kind == "" || f.Kind == "" || f.Kind == kind) {
+			continue
 		}
+		out = append(out, f)
 	}
 	return out
 }
@@ -409,26 +578,4 @@ func failedPlanError(failed []plugin.UpdateError) error {
 		fmt.Errorf("failed to resolve %d plugins (first: %s: %s)", len(failed), failed[0].Name, failed[0].Error),
 		exitcode.CatalogError,
 	)
-}
-
-// writeEmptyUpdateResults writes [] to real stdout for structured, interactive,
-// and expression modes, and routes human/quiet modes through an io.Discard stream
-// so unsupported formats (-o test) and malformed --where filters still fail validation
-// without rendering an empty kvx box on stdout.
-func writeEmptyUpdateResults(kvxOpts *kvx.OutputOptions) error {
-	if kvxOpts == nil {
-		return nil
-	}
-	if kvx.IsStructuredFormat(kvxOpts.Format) || kvxOpts.Interactive || kvxOpts.Expression != "" {
-		return kvxOpts.Write([]updateResultItem{})
-	}
-	discardOpts := *kvxOpts
-	discardStreams := &terminal.IOStreams{Out: io.Discard, ErrOut: io.Discard}
-	if kvxOpts.IOStreams != nil {
-		cp := *kvxOpts.IOStreams
-		cp.Out = io.Discard
-		discardStreams = &cp
-	}
-	discardOpts.IOStreams = discardStreams
-	return discardOpts.Write([]updateResultItem{})
 }

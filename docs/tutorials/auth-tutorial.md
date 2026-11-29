@@ -2950,12 +2950,12 @@ Download a handler plugin before first use (e.g., for air-gapped environments or
 to inspect capabilities):
 
 ```shell
-# Install a specific handler
-scafctl auth handlers install github
-scafctl auth handlers install entra
+# Install a specific handler (auto-detects auth-handler; dual-kind 'github' installs both unless --kind is passed)
+scafctl plugins install entra
+scafctl plugins install github --kind auth-handler
 
-# Force re-download (replaces cached binary)
-scafctl auth handlers install entra --force
+# Bypass local cache and re-download from catalog
+scafctl plugins install entra --no-cache
 ```
 
 ### Removing a Handler
@@ -2965,8 +2965,8 @@ download on next use:
 
 ```shell
 # Remove a handler's cached binary
-scafctl auth handlers remove github
-scafctl auth handlers remove entra
+scafctl plugins remove entra
+scafctl plugins remove github --kind auth-handler
 ```
 
 After removal, the handler will be re-downloaded automatically on next

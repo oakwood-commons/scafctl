@@ -10,6 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Masterminds/semver/v3"
+	authpkg "github.com/oakwood-commons/scafctl/pkg/auth"
+	"github.com/oakwood-commons/scafctl/pkg/plugin"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
@@ -444,4 +448,64 @@ func TestRunPrune_SkippedWithoutVersion_ShowsNameOnly(t *testing.T) {
 	// pruneAll skips with Name only (no version), so the warning should
 	// use the name-only format.
 	assert.Contains(t, stderrOut, "Skipped github:")
+}
+
+func TestRunPrune_AuthHandlerNormalizedAndInvalidatesCaches(t *testing.T) {
+	xdgCache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", xdgCache)
+
+	const bin = "mycli"
+	cacheDir := settings.PluginCacheDirFor(bin)
+	seedTestCache(t, cacheDir, "auth-handler-entra", "0.3.0")
+	seedTestCache(t, cacheDir, "auth-handler-entra", "0.4.0")
+	seedTestCache(t, cacheDir, "exec", "0.1.0")
+	seedTestCache(t, cacheDir, "exec", "0.2.0")
+	untouchedBinPath, putErr := plugin.NewCache(cacheDir).Put("untouched-prov", "0.1.0", plugin.CurrentPlatform(), []byte("untouched-bin"))
+	require.NoError(t, putErr)
+
+	descCache := descriptorCacheFor(bin)
+	require.NoError(t, descCache.Put("exec", provider.Descriptor{
+		Name:         "exec",
+		APIVersion:   "v1",
+		Version:      semver.MustParse("0.2.0"),
+		Capabilities: []provider.Capability{provider.CapabilityAction},
+	}))
+	require.NoError(t, descCache.PutForBinary("untouched-prov", untouchedBinPath, provider.Descriptor{
+		Name:         "untouched-prov",
+		APIVersion:   "v1",
+		Version:      semver.MustParse("0.1.0"),
+		Capabilities: []provider.Capability{provider.CapabilityFrom},
+	}))
+	infoCache := authHandlerInfoCacheFor(bin)
+	require.NoError(t, infoCache.Put("entra", plugin.AuthHandlerInfo{
+		Name:  "entra",
+		Flows: []authpkg.Flow{authpkg.FlowDeviceCode},
+	}))
+
+	ioStreams, outBuf, _ := terminal.NewTestIOStreams()
+	cliParams := &settings.Run{BinaryName: bin, NoColor: true}
+	ctx := writer.WithWriter(t.Context(), writer.New(ioStreams, cliParams))
+	kvxOpts := kvx.NewOutputOptions(ioStreams)
+	kvxOpts.Format = "json"
+
+	err := runPrune(ctx, &PruneOptions{
+		CliParams: cliParams,
+		IOStreams: ioStreams,
+		Keep:      1,
+	}, nil, kvxOpts)
+	require.NoError(t, err)
+	assert.Contains(t, outBuf.String(), `"name": "entra"`)
+	assert.Contains(t, outBuf.String(), `"kind": "auth-handler"`)
+	assert.Nil(t, descCache.Get("exec"), "descriptor cache should be invalidated when provider is pruned")
+	assert.NotNil(t, descCache.Get("untouched-prov"), "untouched provider descriptor must remain cached")
+	assert.Nil(t, infoCache.Get("entra"), "auth handler info cache should be invalidated when auth-handler is pruned")
+
+	// Conflicting cache key + --kind fails fast instead of falling back to pruning all providers.
+	err = runPrune(ctx, &PruneOptions{
+		CliParams: cliParams,
+		IOStreams: ioStreams,
+		Keep:      1,
+		Kind:      "provider",
+	}, []string{"auth-handler-entra"}, kvxOpts)
+	require.Error(t, err)
 }

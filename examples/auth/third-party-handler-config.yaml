@@ -10,7 +10,7 @@
 #     --platform darwin/arm64=./dist/scafctl-plugin-auth-openshift
 #
 #   # Then use it by name, exactly like an official handler:
-#   scafctl auth handlers install openshift
+#   scafctl plugins install openshift
 #   scafctl auth login openshift
 #   scafctl kube login prod --handler openshift
 #

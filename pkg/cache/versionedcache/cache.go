@@ -106,6 +106,13 @@ func (vc *Cache) Delete(name, version, platform string) bool {
 	return vc.cache.Delete(key)
 }
 
+// DeleteEntry removes an entry from the diskcache, reporting whether it was
+// indexed, whether unlink was deferred due to active pins, and any unlink error.
+func (vc *Cache) DeleteEntry(name, version, platform string) (found, deferred bool, err error) {
+	key := diskKey(name, version, platform)
+	return vc.cache.DeleteEntry(key)
+}
+
 // Versions returns all indexed versions for a name+platform, sorted descending.
 // The returned slice is a copy.
 func (vc *Cache) Versions(name, platform string) []string {
@@ -135,10 +142,14 @@ func (vc *Cache) WarmUp() error {
 		if !ok {
 			return diskcache.Key{}, false
 		}
+		key := diskKey(name, version, platform)
+		if filepath.ToSlash(relativePath) != key.Path {
+			return diskcache.Key{}, false
+		}
 		if sv, err := semver.NewVersion(version); err == nil {
 			vc.addVersion(name, platform, sv)
 		}
-		return diskKey(name, version, platform), true
+		return key, true
 	})
 }
 
@@ -171,6 +182,9 @@ func parseRelativePath(relativePath string) (name, version, platform string, ok 
 			return "", "", "", false
 		}
 		platform = fsPlatform[:dashIdx] + "/" + fsPlatform[dashIdx+1:]
+		if normalized != diskKey(name, version, platform).Path {
+			return "", "", "", false
+		}
 		return name, version, platform, true
 
 	case 5:
@@ -189,6 +203,9 @@ func parseRelativePath(relativePath string) (name, version, platform string, ok 
 			return "", "", "", false
 		}
 		platform = fsPlatform[:dashIdx] + "/" + fsPlatform[dashIdx+1:]
+		if normalized != diskKey(name, version, platform).Path {
+			return "", "", "", false
+		}
 		return name, version, platform, true
 
 	default:
@@ -273,9 +290,13 @@ func diskKey(name, version, platform string) diskcache.Key {
 	if idx := strings.Index(name, "/"); idx >= 0 {
 		bareName = name[:idx]
 	}
+	bin := bareName
+	if strings.HasPrefix(platform, "windows/") || strings.HasPrefix(platform, "windows-") {
+		bin += ".exe"
+	}
 	return diskcache.Key{
 		Key:  name + keySep + version + keySep + platform,
-		Path: fmt.Sprintf("%s/%s/%s/%s", name, version, fsPlatform, bareName),
+		Path: fmt.Sprintf("%s/%s/%s/%s", name, version, fsPlatform, bin),
 	}
 }
 

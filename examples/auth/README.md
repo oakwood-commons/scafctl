@@ -341,16 +341,16 @@ scafctl get auth-handlers -o json
 scafctl get auth-handler github
 scafctl auth handlers github -o yaml
 
-# Pre-install a handler (useful for air-gapped environments)
-scafctl auth handlers install github
-scafctl auth handlers install entra
+# Pre-install a handler plugin (useful for air-gapped environments)
+scafctl plugins install entra
+scafctl plugins install github --kind auth-handler
 
-# Force re-download
-scafctl auth handlers install entra --force
+# Bypass local cache and re-download
+scafctl plugins install entra --no-cache
 
 # Remove cached handler binary (will be re-downloaded on next login)
-scafctl auth handlers remove github
-scafctl auth handlers remove entra
+scafctl plugins remove entra
+scafctl plugins remove github --kind auth-handler
 ```
 
 Third-party handlers published to a configured catalog resolve by name too --
@@ -358,7 +358,7 @@ no allowlist entry needed:
 
 ```bash
 scafctl catalog list --kind auth-handler   # shows: openshift
-scafctl auth handlers install openshift
+scafctl plugins install openshift
 scafctl auth login openshift
 ```
 

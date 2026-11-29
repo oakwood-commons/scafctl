@@ -6095,38 +6095,36 @@ func TestIntegration_AuthLogoutEntra(t *testing.T) {
 	}
 }
 
-func TestIntegration_AuthHandlersInstallHelp(t *testing.T) {
+func TestIntegration_AuthHandlersRetiredLifecycleSubcommands(t *testing.T) {
 	t.Parallel()
-	stdout, _, exitCode := runScafctl(t, "auth", "handlers", "install", "--help")
 
-	assert.Equal(t, 0, exitCode)
-	assert.Contains(t, stdout, "Download an official auth handler plugin")
+	_, _, exitInstall := runScafctl(t, "auth", "handlers", "install", "github")
+	assert.NotEqual(t, 0, exitInstall)
+
+	_, _, exitRemove := runScafctl(t, "auth", "handlers", "remove", "github")
+	assert.NotEqual(t, 0, exitRemove)
 }
 
-func TestIntegration_AuthHandlersRemoveHelp(t *testing.T) {
+func TestIntegration_PluginsRemoveHelp(t *testing.T) {
 	t.Parallel()
-	stdout, _, exitCode := runScafctl(t, "auth", "handlers", "remove", "--help")
+	stdout, _, exitCode := runScafctl(t, "plugins", "remove", "--help")
 
 	assert.Equal(t, 0, exitCode)
-	assert.Contains(t, stdout, "Remove a cached auth handler plugin")
+	assert.Contains(t, stdout, "Remove cached provider and auth-handler plugin binaries")
 }
 
-func TestIntegration_AuthHandlersInstallUnknown(t *testing.T) {
+func TestIntegration_PluginsInstallUnknownAuthHandler(t *testing.T) {
 	t.Parallel()
-	// An unknown handler name is no longer rejected against the official
-	// allowlist; it is resolved by name against configured catalogs (issue
-	// #576). With only an empty local catalog configured, resolution fails
-	// cleanly with a not-found error and no network access.
 	env := isolatedCatalogEnv(t)
-	_, stderr, exitCode := runScafctlWithEnv(t, env, "auth", "handlers", "install", "nonexistent-handler-xyz")
+	_, stderr, exitCode := runScafctlWithEnv(t, env, "plugins", "install", "nonexistent-handler-xyz")
 
 	assert.NotEqual(t, 0, exitCode)
 	assert.Contains(t, stderr, "not found in any catalog")
 }
 
-func TestIntegration_AuthHandlersRemoveNotInstalled(t *testing.T) {
+func TestIntegration_PluginsRemoveNotInstalled(t *testing.T) {
 	t.Parallel()
-	_, stderr, exitCode := runScafctl(t, "auth", "handlers", "remove", "nonexistent-handler-xyz")
+	_, stderr, exitCode := runScafctl(t, "plugins", "remove", "nonexistent-handler-xyz")
 
 	assert.NotEqual(t, 0, exitCode)
 	assert.Contains(t, stderr, "is not installed")
@@ -10935,11 +10933,8 @@ func TestIntegration_AuthHandlersInstall_ThirdPartyFromCatalog(t *testing.T) {
 	require.Equal(t, 0, listExit)
 	assert.Contains(t, listOut, "openshift")
 
-	// 'auth handlers install openshift' must get PAST the official allowlist and
-	// resolve the handler from the catalog, exiting 0. Previously this failed
-	// immediately with 'unknown auth handler "openshift"; available: entra, gcp,
-	// github'.
-	stdout, stderr, exitCode := runScafctlWithEnv(t, env, "auth", "handlers", "install", "openshift")
+	// 'plugins install openshift' resolves the auth handler from the catalog and exits 0.
+	stdout, stderr, exitCode := runScafctlWithEnv(t, env, "plugins", "install", "openshift")
 	combined := stdout + stderr
 	require.Equal(t, 0, exitCode,
 		"third-party handler install should succeed; stdout=%s stderr=%s", stdout, stderr)
@@ -10985,7 +10980,7 @@ settings:
 	require.Equal(t, 0, buildExit, "build plugin failed: %s", buildErr)
 
 	// Policy blocks resolution of the third-party handler.
-	_, stderr, exitCode := runScafctlWithEnv(t, env, "auth", "handlers", "install", "acme")
+	_, stderr, exitCode := runScafctlWithEnv(t, env, "plugins", "install", "acme")
 	assert.NotEqual(t, 0, exitCode)
 	assert.Contains(t, stderr, "acme")
 	assert.Contains(t, stderr, "disabled")
