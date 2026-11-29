@@ -23,68 +23,93 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func isolatedSecretsEnv(t *testing.T) (string, []string, map[string]string) {
-	t.Helper()
-	tmpDir := t.TempDir()
-	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("s"), 32))
-	env := map[string]string{
-		"XDG_DATA_HOME":                  filepath.Join(tmpDir, "data"),
-		"XDG_CONFIG_HOME":                filepath.Join(tmpDir, "cfg"),
-		"XDG_CACHE_HOME":                 filepath.Join(tmpDir, "cache"),
-		"SCAFCTL_SECRETS_DIR":            filepath.Join(tmpDir, "data", "scafctl", "secrets"),
-		"SCAFCTL_SECRET_KEY":             key,
-		"SCAFCTL_REQUIRE_SECURE_KEYRING": "false",
-		"GITHUB_ACTIONS":                 "false",
-	}
-	unset := []string{"MYCLI_SECRET_KEY", "MYCLI_SECRETS_DIR", "MYCLI_REQUIRE_SECURE_KEYRING"}
-	return tmpDir, unset, env
-}
-
 func TestIntegration_SecretsCLIConsistency(t *testing.T) {
 	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
 
-	tmpDir, unset, env := isolatedSecretsEnv(t)
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.yaml")
+	cfgYAML := `settings:
+  disableOfficialCatalog: true
+  disableThirdPartyAuthHandlers: true
+  requireSecureKeyring: false
+  noColor: true
+`
+	require.NoError(t, os.WriteFile(cfgPath, []byte(cfgYAML), 0o600))
+
+	dataHome := filepath.Join(tmpDir, "data")
+	t.Setenv("XDG_DATA_HOME", dataHome)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, "cfg"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmpDir, "cache"))
+	t.Setenv("SCAFCTL_SECRETS_DIR", filepath.Join(dataHome, "scafctl", "secrets"))
+	t.Setenv("SCAFCTL_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("s"), 32)))
+	t.Setenv("SCAFCTL_REQUIRE_SECURE_KEYRING", "false")
+	t.Setenv("GITHUB_ACTIONS", "false")
+	t.Setenv("MYCLI_SECRET_KEY", "")
+	t.Setenv("MYCLI_SECRETS_DIR", "")
+	t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "")
+
+	runCLI := func(stdin string, args ...string) (string, string, int) {
+		t.Helper()
+		var outBuf, errBuf bytes.Buffer
+		exitCode := 0
+		rootCmd, cleanup := scafctl.Root(&scafctl.RootOptions{
+			ConfigPath: cfgPath,
+			ExitFunc:   func(c int) { exitCode = c },
+			IOStreams: &terminal.IOStreams{
+				In:     io.NopCloser(strings.NewReader(stdin)),
+				Out:    &outBuf,
+				ErrOut: &errBuf,
+			},
+		})
+		defer cleanup()
+		rootCmd.SetArgs(args)
+		err := rootCmd.Execute()
+		if err != nil && exitCode == 0 {
+			exitCode = exitcode.GetCode(err)
+		}
+		return outBuf.String(), errBuf.String(), exitCode
+	}
 
 	// 1. Empty store: `secrets list -o json` and `secrets ls -o yaml` emit valid [] on stdout and nothing on stdout from human warnings.
-	jsonOut, jsonErr, code := runScafctlIsolatedEnv(t, unset, env, "secrets", "list", "-o", "json")
+	jsonOut, jsonErr, code := runCLI("", "secrets", "list", "-o", "json")
 	require.Equal(t, 0, code, "stderr: %s", jsonErr)
 	var emptyItems []secrets.SecretListItem
 	require.NoError(t, json.Unmarshal([]byte(jsonOut), &emptyItems), "stdout: %q", jsonOut)
 	assert.Empty(t, emptyItems)
 	assert.Empty(t, jsonErr)
 
-	yamlOut, yamlErr, code := runScafctlIsolatedEnv(t, unset, env, "secrets", "ls", "-o", "yaml")
+	yamlOut, yamlErr, code := runCLI("", "secrets", "ls", "-o", "yaml")
 	require.Equal(t, 0, code, "stderr: %s", yamlErr)
 	require.NoError(t, yaml.Unmarshal([]byte(yamlOut), &emptyItems))
 	assert.Empty(t, emptyItems)
 
-	humanOut, humanErr, code := runScafctlIsolatedEnv(t, unset, env, "secrets", "list")
+	humanOut, humanErr, code := runCLI("", "secrets", "list")
 	require.Equal(t, 0, code)
 	assert.NotContains(t, humanOut, "No secrets found")
 	assert.Contains(t, humanErr, "No secrets found.")
 
-	// 2. Set secret via piped stdin and via --value.
-	_, setErr, code := runScafctlWithOpts(t, findProjectRoot(), strings.NewReader("piped-val"), env, "secrets", "set", "piped-secret")
+	// 2. Set secret via non-TTY io.Reader stdin and via --value.
+	_, setErr, code := runCLI("piped-val", "secrets", "set", "piped-secret")
 	require.Equal(t, 0, code, "stderr: %s", setErr)
 
-	_, setErr, code = runScafctlIsolatedEnv(t, unset, env, "secrets", "set", "api-token", "--value", "tok-123")
+	_, setErr, code = runCLI("", "secrets", "set", "api-token", "--value", "tok-123")
 	require.Equal(t, 0, code, "stderr: %s", setErr)
 
 	// 3. `secrets get` validates -o before writing any secret bytes.
-	badGetOut, _, badGetCode := runScafctlIsolatedEnv(t, unset, env, "secrets", "get", "api-token", "-o", "table")
+	badGetOut, _, badGetCode := runCLI("", "secrets", "get", "api-token", "-o", "table")
 	assert.Equal(t, exitcode.InvalidInput, badGetCode)
 	assert.Empty(t, badGetOut, "invalid -o must never print decrypted secret bytes")
 
-	quietGetOut, _, quietGetCode := runScafctlIsolatedEnv(t, unset, env, "secrets", "get", "api-token", "-o", "quiet")
+	quietGetOut, _, quietGetCode := runCLI("", "secrets", "get", "api-token", "-o", "quiet")
 	assert.Equal(t, 0, quietGetCode)
 	assert.Empty(t, quietGetOut)
 
-	rawGetOut, _, rawGetCode := runScafctlIsolatedEnv(t, unset, env, "secrets", "get", "piped-secret", "--no-newline")
+	rawGetOut, _, rawGetCode := runCLI("", "secrets", "get", "piped-secret", "--no-newline")
 	assert.Equal(t, 0, rawGetCode)
 	assert.Equal(t, "piped-val", rawGetOut)
 
 	// 4. `secrets list` returns sorted items and supports -w and -e CEL filtering.
-	listOut, listErr, code := runScafctlIsolatedEnv(t, unset, env, "secrets", "ls", "-o", "json")
+	listOut, listErr, code := runCLI("", "secrets", "ls", "-o", "json")
 	require.Equal(t, 0, code, "stderr: %s", listErr)
 	var listed []secrets.SecretListItem
 	require.NoError(t, json.Unmarshal([]byte(listOut), &listed))
@@ -93,29 +118,29 @@ func TestIntegration_SecretsCLIConsistency(t *testing.T) {
 		{Name: "piped-secret", Type: "user"},
 	}, listed)
 
-	filteredOut, _, code := runScafctlIsolatedEnv(t, unset, env, "secrets", "list", "-w", `_.name == "api-token"`, "-o", "json")
+	filteredOut, _, code := runCLI("", "secrets", "list", "-w", `_.name == "api-token"`, "-o", "json")
 	require.Equal(t, 0, code)
 	require.NoError(t, json.Unmarshal([]byte(filteredOut), &listed))
 	require.Len(t, listed, 1)
 	assert.Equal(t, "api-token", listed[0].Name)
 
-	exprOut, _, code := runScafctlIsolatedEnv(t, unset, env, "secrets", "list", "-e", `_.map(x, x.name)`, "-o", "json")
+	exprOut, _, code := runCLI("", "secrets", "list", "-e", `_.map(x, x.name)`, "-o", "json")
 	require.Equal(t, 0, code)
 	var exprNames []string
 	require.NoError(t, json.Unmarshal([]byte(exprOut), &exprNames))
 	assert.Equal(t, []string{"api-token", "piped-secret"}, exprNames)
 
 	// 5. `secrets exists` and `secrets delete` exit codes.
-	_, _, existsCode := runScafctlIsolatedEnv(t, unset, env, "secrets", "exists", "api-token")
+	_, _, existsCode := runCLI("", "secrets", "exists", "api-token")
 	assert.Equal(t, 0, existsCode)
 
-	_, _, missingExistsCode := runScafctlIsolatedEnv(t, unset, env, "secrets", "exists", "does-not-exist")
+	_, _, missingExistsCode := runCLI("", "secrets", "exists", "does-not-exist")
 	assert.Equal(t, exitcode.FileNotFound, missingExistsCode)
 
-	_, _, missingDelCode := runScafctlIsolatedEnv(t, unset, env, "secrets", "delete", "does-not-exist")
+	_, _, missingDelCode := runCLI("", "secrets", "delete", "does-not-exist")
 	assert.Equal(t, exitcode.FileNotFound, missingDelCode)
 
-	_, _, ignoreDelCode := runScafctlIsolatedEnv(t, unset, env, "secrets", "delete", "does-not-exist", "--ignore-not-found")
+	_, _, ignoreDelCode := runCLI("", "secrets", "delete", "does-not-exist", "--ignore-not-found")
 	assert.Equal(t, 0, ignoreDelCode)
 
 	// 6. `secrets import -f <file>` and mutual-exclusion check.
@@ -128,13 +153,13 @@ secrets:
 `
 	require.NoError(t, os.WriteFile(importFixture, []byte(fixtureYAML), 0o600))
 
-	_, _, bothCode := runScafctlIsolatedEnv(t, unset, env, "secrets", "import", importFixture, "-f", importFixture)
+	_, _, bothCode := runCLI("", "secrets", "import", importFixture, "-f", importFixture)
 	assert.Equal(t, exitcode.InvalidInput, bothCode)
 
-	_, impErr, impCode := runScafctlIsolatedEnv(t, unset, env, "secrets", "import", "-f", importFixture)
+	_, impErr, impCode := runCLI("", "secrets", "import", "-f", importFixture)
 	require.Equal(t, 0, impCode, "stderr: %s", impErr)
 
-	impVal, _, impGetCode := runScafctlIsolatedEnv(t, unset, env, "secrets", "get", "imported-secret", "--no-newline")
+	impVal, _, impGetCode := runCLI("", "secrets", "get", "imported-secret", "--no-newline")
 	require.Equal(t, 0, impGetCode)
 	assert.Equal(t, "imported-val", impVal)
 }

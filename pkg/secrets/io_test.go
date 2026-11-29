@@ -350,7 +350,11 @@ func TestIsEncrypted(t *testing.T) {
 
 func TestWriteExportFile_TightensPermissionsOnOverwrite(t *testing.T) {
 	outPath := filepath.Join(t.TempDir(), "exported-secrets.yaml")
-	require.NoError(t, os.WriteFile(outPath, []byte("old-wide-perms"), 0o644)) //nolint:gosec // intentional permissive seed
+	f, createErr := os.Create(outPath)
+	require.NoError(t, createErr)
+	_, writeErr := f.WriteString("old-wide-perms")
+	require.NoError(t, writeErr)
+	require.NoError(t, f.Close())
 	require.NoError(t, WriteExportFile(outPath, []byte("new-secret-payload")))
 
 	got, err := os.ReadFile(outPath)
