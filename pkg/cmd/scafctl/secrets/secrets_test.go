@@ -881,7 +881,6 @@ func TestCommandSecrets_UnknownSubcommandErrors(t *testing.T) {
 }
 
 func TestNewStoreFromContext_EmbedderEnvAndConfig(t *testing.T) {
-	_ = zkeyring.Delete("mycli", "master-key")
 	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
 	dataHome := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dataHome)
