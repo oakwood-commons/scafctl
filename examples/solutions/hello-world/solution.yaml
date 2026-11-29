@@ -24,9 +24,7 @@ spec:
           - provider: parameter
             inputs:
               key: greeting
-          - provider: static
-            inputs:
-              value: Hello, World!
+              default: Hello, World!
 
   workflow:
     actions:

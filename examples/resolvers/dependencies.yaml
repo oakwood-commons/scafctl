@@ -24,12 +24,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: env
-          - provider: static
-            inputs:
-              value: development
+              default: development
     
     region:
       description: Deployment region
@@ -37,12 +34,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: region
-          - provider: static
-            inputs:
-              value: us-west-2
+              default: us-west-2
     
     # Phase 2: Depends on phase 1
     port:

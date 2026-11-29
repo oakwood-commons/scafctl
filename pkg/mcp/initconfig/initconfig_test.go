@@ -445,6 +445,8 @@ func TestDryRunSkillDirEmbedderAndSymlinkGuard(t *testing.T) {
 		skillStr := string(skillRaw)
 		assert.Contains(t, skillStr, `name: "mycli"`)
 		assert.Contains(t, skillStr, "## Platform Notes")
+		assert.Contains(t, skillStr, `inputs: {key: myParam, default: "val"}`)
+		assert.Contains(t, skillStr, "Parameter defaults vs fallback chains")
 		assert.NotContains(t, skillStr, "scafctl")
 	})
 

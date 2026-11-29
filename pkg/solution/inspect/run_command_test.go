@@ -1232,3 +1232,62 @@ func BenchmarkMissingParameters(b *testing.B) {
 		_, _ = MissingParameters(ctx, resolvers, params)
 	}
 }
+
+func TestIsLiteralValueRefAndParameterHelpers(t *testing.T) {
+	t.Parallel()
+
+	exprVal := celexp.Expression("'dyn'")
+	scrtName := "api-key"
+
+	assert.False(t, IsLiteralValueRef(nil))
+	assert.False(t, IsLiteralValueRef(&resolver.ValueRef{}))
+	assert.False(t, IsLiteralValueRef(&resolver.ValueRef{Expr: &exprVal}))
+	assert.False(t, IsLiteralValueRef(&resolver.ValueRef{Secret: &scrtName}))
+
+	assert.True(t, IsLiteralValueRef(&resolver.ValueRef{Literal: "plain"}))
+	assert.True(t, IsLiteralValueRef(&resolver.ValueRef{Literal: map[string]any{
+		"host": "localhost",
+		"port": 5432,
+	}}))
+	assert.True(t, IsLiteralValueRef(&resolver.ValueRef{Literal: []any{"a", "b"}}))
+
+	// Nested ValueRef wrappers inside maps or arrays are dynamic, not static literals.
+	assert.False(t, IsLiteralValueRef(&resolver.ValueRef{Literal: map[string]any{
+		"endpoint": map[string]any{"expr": "_.baseUrl"},
+	}}))
+	assert.False(t, IsLiteralValueRef(&resolver.ValueRef{Literal: []any{
+		map[string]any{"scrt": "token"},
+	}}))
+
+	assert.True(t, ParameterStepIsMapMode(resolver.ProviderSource{
+		Provider: "parameter",
+		Inputs:   map[string]*resolver.ValueRef{"all": {Literal: true}},
+	}))
+	assert.True(t, ParameterStepIsMapMode(resolver.ProviderSource{
+		Provider: "parameter",
+		Inputs: map[string]*resolver.ValueRef{
+			"keys": {Literal: []any{"a", "b"}},
+			"as":   {Literal: "map"},
+		},
+	}))
+	assert.False(t, ParameterStepIsMapMode(resolver.ProviderSource{
+		Provider: "parameter",
+		Inputs:   map[string]*resolver.ValueRef{"key": {Literal: "a"}},
+	}))
+
+	trueExpr := celexp.Expression("true")
+	falseExpr := celexp.Expression("false")
+	assert.True(t, StepAllowsGuaranteedFallthrough(resolver.ProviderSource{Provider: "parameter"}))
+	assert.True(t, StepAllowsGuaranteedFallthrough(resolver.ProviderSource{
+		Provider:        "parameter",
+		ContinueOnError: &resolver.Condition{Expr: &trueExpr},
+	}))
+	assert.False(t, StepAllowsGuaranteedFallthrough(resolver.ProviderSource{
+		Provider:        "parameter",
+		ContinueOnError: &resolver.Condition{Expr: &falseExpr},
+	}))
+	assert.False(t, StepAllowsGuaranteedFallthrough(resolver.ProviderSource{
+		Provider: "parameter",
+		OnError:  resolver.ErrorBehaviorFail,
+	}))
+}

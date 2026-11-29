@@ -63,9 +63,7 @@ spec:
           - provider: parameter
             inputs:
               key: "env"
-          - provider: static
-            inputs:
-              value: "dev"
+              default: "dev"
 
     # =========================================================================
     # Computed value using replayed parameters in expressions

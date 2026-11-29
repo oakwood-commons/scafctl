@@ -57,9 +57,7 @@ spec:
           - provider: parameter
             inputs:
               key: "app_name"
-          - provider: static
-            inputs:
-              value: "demo"
+              default: "demo"
 
     # Whether to persist state -- a parameter coerced to a boolean.
     # Referenced by state.enabled.
@@ -71,9 +69,7 @@ spec:
           - provider: parameter
             inputs:
               key: "persist"
-          - provider: static
-            inputs:
-              value: "true"
+              default: "true"
 
     # The per-app state file path -- referenced by state.load.inputs.path.
     # Depends on app_name, so Phase A includes app_name transitively.

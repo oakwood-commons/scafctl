@@ -101,9 +101,9 @@ spec:
               key: "project_name"
 
     # =========================================================================
-    # PARAMETER REPLAY: With static default fallback
+    # PARAMETER REPLAY: With inline default
     # =========================================================================
-    # Demonstrates the fallback chain: parameter (replayed or CLI) -> static default
+    # Demonstrates parameter replay (from state or CLI) with an inline default
     author:
       description: Author name for generated file headers
       type: string
@@ -112,9 +112,7 @@ spec:
           - provider: parameter
             inputs:
               key: "author"
-          - provider: static
-            inputs:
-              value: "anonymous"
+              default: "anonymous"
 
     # =========================================================================
     # COMPUTED RESOLVER: Uses replayed parameters in expressions

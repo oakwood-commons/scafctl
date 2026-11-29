@@ -22,6 +22,7 @@ Always query the `{{BINARY_NAME}}` MCP server before writing YAML -- never guess
 ## 3. ValueRef, CEL, and Shell Idioms
 
 - **ValueRefs**: Use literals for static values; `{rslvr: myResolver}` for raw values; `{expr: "_.myResolver.trim()"}` for CEL data logic; `{tmpl: "..."}` for multi-line text; `{scrt: name}` and `{tkn: handler}` for credentials so outputs, dry-runs, and snapshots stay redacted.
+- **Parameter defaults vs fallback chains**: Set literal defaults directly on `provider: parameter` via `inputs: {key: myParam, default: "val"}` (never pair an unconditional `parameter` step with a literal `provider: static` step). Reserve multi-step `resolve.with` chains for lazy or dynamic fallbacks such as `parameter` -> `env` -> `static`, `parameter` -> `cel`, or `parameter` (`type: fetch`) -> `static`.
 - **Naming and error flow**: Name resolvers in `camelCase` so CEL reads `_.myResolver` cleanly. Use `continueOnError` on actions (never deprecated `onError`).
 - **Portable `exec` shell (`mvdan/sh`)**: The `exec` provider runs an embedded cross-OS POSIX shell by default. Stick to POSIX `sh` syntax -- avoid bashisms (`[[`, arrays, `set -o pipefail`) unless `shell: bash` or `shell: pwsh` is explicitly set. Set `failOnError: true` on non-final `exec` steps in resolver fallback chains.
 

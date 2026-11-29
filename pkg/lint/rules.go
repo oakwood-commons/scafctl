@@ -485,6 +485,17 @@ var KnownRules = map[string]RuleMeta{
 			"# Problem: bare numeric default stays an int, matches() fails\nresolve:\n  with:\n    - provider: parameter\n      inputs:\n        key: version\n        default: 1\nvalidate:\n  with:\n    - provider: validation\n      inputs:\n        expression: '__self.matches(\"^[0-9]+$\")'\n\n# Fix: quote the default so it stays a string\nresolve:\n  with:\n    - provider: parameter\n      inputs:\n        key: version\n        default: \"1\"",
 		},
 	},
+	preferParameterDefaultRule: {
+		Rule:        preferParameterDefaultRule,
+		Severity:    string(SeverityWarning),
+		Category:    "best-practice",
+		Description: "A resolver uses an unconditional 'parameter' source immediately followed by a literal 'static' fallback source instead of setting 'default' directly on the parameter source.",
+		Why:         "The 'parameter' provider natively supports a literal 'default' input for single-key and alias ('keys') reads. Writing a separate 'provider: static' step for a static literal adds unnecessary boilerplate, obscures the parameter's default value, and causes malformed supplied CLI values (such as coercion or 'file://' read errors) to silently fall through to the static value instead of failing fast. Reserve multi-step resolve.with chains for lazy or dynamic fallbacks (such as 'env', 'cel', 'http', or 'type: fetch'), or suppress this warning when fallback recovery on invalid supplied input is intentional.",
+		Fix:         "Move the static literal 'inputs.value' into 'inputs.default' on the 'parameter' source and remove the redundant 'static' step (or run 'lint --fix'). Note that 'inputs.default' applies only when the parameter is omitted; keep the 'static' step with an explicit 'continueOnError' condition or '# scafctl-lint-ignore: prefer-parameter-default' if malformed CLI values should fall back.",
+		Examples: []string{
+			"# Redundant 2-step fallback:\nresolve:\n  with:\n    - provider: parameter\n      inputs:\n        key: region\n    - provider: static\n      inputs:\n        value: us-east-1\n\n# Preferred inline default:\nresolve:\n  with:\n    - provider: parameter\n      inputs:\n        key: region\n        default: us-east-1",
+		},
+	},
 	"null-resolver": {
 		Rule:        "null-resolver",
 		Severity:    string(SeverityError),

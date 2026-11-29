@@ -19,7 +19,7 @@ var builtinConcepts = []Concept{
 
 Resolvers can depend on each other via 'dependsOn' or implicit CEL references (_.otherResolver). The dependency graph must be a DAG — circular references in resolve/transform/when are rejected at lint time (cross-resolver validation references do not count).`,
 		Examples: []string{
-			"spec:\n  resolvers:\n    region:\n      type: string\n      resolve:\n        with:\n          - provider: parameter\n            inputs:\n              name: region\n              default: us-east-1",
+			"spec:\n  resolvers:\n    region:\n      type: string\n      resolve:\n        with:\n          - provider: parameter\n            inputs:\n              key: region\n              default: us-east-1",
 		},
 		SeeAlso: []string{"provider", "cel-expression", "depends-on"},
 	},
@@ -381,7 +381,7 @@ Both are optional: load + save persists across runs; load only is a read-only re
 
 **CLI overrides** -- each flag replaces exactly one half of the configuration. '--state-file PATH' replaces the load block with a read of an existing file; the declared save targets still run, and an 'extends: load' target keeps writing to the load location the solution declared, so the file passed in is never overwritten. '--state-output PATH' replaces every save target with one full-format file. Both force state on for the run (a notice says so when the solution's 'enabled' could have turned it off), and relative paths resolve against the invoking working directory. '--no-state-output' disables saving (immutable values are still verified). '--no-state' disables state entirely. Replaying a document that has parameters but no immutable locks (such as an intent document) through a solution with immutable resolvers fails unless '--allow-missing-locks' is given, because those values would be re-derived and any saved locks replaced.`,
 		Examples: []string{
-			"# Persist state in a local file; parameters replay automatically\nstate:\n  enabled: true\n  load:\n    provider: file\n    inputs:\n      path: \"my-app-state.json\"\n  save:\n    - extends: load   # write back to the same file (full format)\n\nspec:\n  resolvers:\n    # Locked after the first run -- value is saved and verified on later runs\n    deployment_id:\n      type: string\n      immutable: true\n      resolve:\n        with:\n          - provider: parameter\n            inputs:\n              key: \"deployment_id\"\n    # Mutable -- replayed from saved parameters, overridable via -r\n    region:\n      type: string\n      resolve:\n        with:\n          - provider: parameter\n            inputs:\n              key: \"region\"\n          - provider: static\n            inputs:\n              value: \"us-west-2\"",
+			"# Persist state in a local file; parameters replay automatically\nstate:\n  enabled: true\n  load:\n    provider: file\n    inputs:\n      path: \"my-app-state.json\"\n  save:\n    - extends: load   # write back to the same file (full format)\n\nspec:\n  resolvers:\n    # Locked after the first run -- value is saved and verified on later runs\n    deployment_id:\n      type: string\n      immutable: true\n      resolve:\n        with:\n          - provider: parameter\n            inputs:\n              key: \"deployment_id\"\n    # Mutable -- replayed from saved parameters, overridable via -r\n    region:\n      type: string\n      resolve:\n        with:\n          - provider: parameter\n            inputs:\n              key: \"region\"\n              default: \"us-west-2\"",
 			"# Dynamic state config: enable flag and file path come from resolver outputs.\n# app_name/persist_state run in Phase A, then are reused in the main run.\nstate:\n  enabled:\n    rslvr: persist_state\n  load:\n    provider: file\n    inputs:\n      path:\n        expr: \"'state/' + _.app_name + '.json'\"\n  save:\n    - extends: load\n\nspec:\n  resolvers:\n    app_name:\n      type: string\n      resolve:\n        with:\n          - provider: parameter\n            inputs: { key: app_name }\n    persist_state:\n      type: bool\n      resolve:\n        with:\n          - provider: parameter\n            inputs: { key: persist }",
 			"# Full state locally, plus a lean signable intent with a run-control param narrowed out.\nstate:\n  enabled: true\n  load:\n    provider: file\n    inputs:\n      path: \".scafctl/state.json\"\n  save:\n    - extends: load\n    - provider: file\n      format: intent\n      parameters:\n        exclude: [\"mode\"]\n      inputs:\n        path: \"intent/sandbox.json\"",
 			"# GitHub: load from main, save to the PR branch.\nstate:\n  load:\n    provider: github\n    inputs:\n      owner: { literal: acme }\n      repo: { literal: infra }\n      path: { literal: state/app.json }\n      ref: { literal: main }\n  save:\n    - extends: load\n      inputs:\n        branch: { rslvr: featureBranch }",
@@ -413,7 +413,7 @@ Both are optional: load + save persists across runs; load only is a read-only re
 
 Decision guide: prefer _.other to reference another resolver (it also wires the dependency); use __self only to talk about the value currently being built.`,
 		Examples: []string{
-			"# __self in a transform, __plan in a resolver when\nresolvers:\n  name:\n    resolve:\n      with:\n        - provider: parameter\n          inputs: { name: name }\n    transform:\n      with:\n        - provider: cel\n          inputs: { expression: \"__self.trim()\" }\n  gated:\n    when: '__plan[\"name\"].phase == 1'\n    resolve:\n      with:\n        - provider: static\n          inputs: { value: ok }",
+			"# __self in a transform, __plan in a resolver when\nresolvers:\n  name:\n    resolve:\n      with:\n        - provider: parameter\n          inputs: { key: name, default: world }\n    transform:\n      with:\n        - provider: cel\n          inputs: { expression: \"__self.trim()\" }\n  gated:\n    when: '__plan[\"name\"].phase == 1'\n    resolve:\n      with:\n        - provider: static\n          inputs: { value: ok }",
 		},
 		SeeAlso: []string{"cel-expression", "resolver", "action", "foreach", "go-template-provider"},
 	},
@@ -424,7 +424,7 @@ Decision guide: prefer _.other to reference another resolver (it also wires the 
 		Summary:  "How the resolve, transform, and validate phases actually execute at runtime — ordering, fallback, and fatality — which the schema shape does not describe.",
 		Explanation: `A resolver runs up to three phases with distinct runtime behavior:
 
-**resolve** — the 'with' steps are tried in order and the FIRST step that produces a value wins and stops the chain; a step that fails is treated as a fallback and evaluation continues to the next step. An optional 'until' condition (which can read __self) can stop earlier. This makes 'with' a fallback chain: parameter first, static default last.
+**resolve** — the 'with' steps are tried in order and the FIRST step that produces a value wins and stops the chain; a step that fails is treated as a fallback and evaluation continues to the next step. An optional 'until' condition (which can read __self) can stop earlier. This makes 'with' a lazy fallback chain across multiple sources (for example: parameter first, environment variable second, static default last; when there is no intermediate source, set 'default' directly on the parameter step).
 
 **transform** — steps run SEQUENTIALLY, each seeing the previous value via __self. Transform steps default to FAIL on error (a broken transform is fatal to that resolver).
 
@@ -434,7 +434,7 @@ Decision guide: prefer _.other to reference another resolver (it also wires the 
 
 **DAG** — resolvers are topologically sorted into phases from explicit dependsOn plus implicit CEL/template references; cycles in resolve/transform/when are rejected at lint.`,
 		Examples: []string{
-			"# resolve = first-success fallback chain; static default is the floor\nresolvers:\n  region:\n    resolve:\n      with:\n        - provider: parameter\n          inputs: { name: region }\n        - provider: static\n          inputs: { value: us-east-1 }",
+			"# resolve = first-success fallback chain across multiple sources\nresolvers:\n  region:\n    resolve:\n      with:\n        - provider: parameter\n          inputs: { key: region }\n        - provider: env\n          inputs: { name: AWS_REGION }\n        - provider: static\n          inputs: { value: us-east-1 }",
 		},
 		SeeAlso: []string{"resolver", "foreach", "dag", "cel-expression"},
 	},

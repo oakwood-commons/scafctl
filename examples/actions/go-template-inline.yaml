@@ -27,9 +27,7 @@ spec:
           - provider: parameter
             inputs:
               key: name
-          - provider: static
-            inputs:
-              value: "my-project"
+              default: "my-project"
 
     language:
       description: Programming language
@@ -39,9 +37,7 @@ spec:
           - provider: parameter
             inputs:
               key: lang
-          - provider: static
-            inputs:
-              value: "Go"
+              default: "Go"
 
     features:
       description: List of project features

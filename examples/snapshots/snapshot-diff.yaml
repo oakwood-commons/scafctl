@@ -27,9 +27,7 @@ spec:
           - provider: parameter
             inputs:
               key: env
-          - provider: static
-            inputs:
-              value: "staging"
+              default: "staging"
 
     replicas:
       description: Number of replicas (varies by environment)

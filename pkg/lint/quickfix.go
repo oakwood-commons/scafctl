@@ -30,12 +30,13 @@ import (
 // divergent generic recompute.
 //
 // Supported rules: "deprecated-field" (replace the deprecated key with its
-// tagged replacement, translating the value), "redundant-depends-on" (remove the
-// redundant dependsOn entry or entries), and "unused-resolver" (remove the whole
-// resolver block). Any other rule -- or any finding whose fix cannot be computed
-// deterministically from sol -- yields (nil, false). It never panics on odd
-// input: a fix that cannot be built safely is reported as "no fix" rather than a
-// broken edit.
+// tagged replacement, translating the value), "prefer-parameter-default" (move
+// the literal static fallback value into parameter inputs.default and remove the
+// static step), "redundant-depends-on" (remove the redundant dependsOn entry or
+// entries), and "unused-resolver" (remove the whole resolver block). Any other
+// rule -- or any finding whose fix cannot be computed deterministically from
+// sol -- yields (nil, false). It never panics on odd input: a fix that cannot
+// be built safely is reported as "no fix" rather than a broken edit.
 func QuickFixFor(sol *solution.Solution, f *Finding, registry *provider.Registry) (edits []refactor.TextEdit, ok bool) {
 	if sol == nil || f == nil {
 		return nil, false
@@ -48,6 +49,8 @@ func QuickFixFor(sol *solution.Solution, f *Finding, registry *provider.Registry
 	switch f.RuleName {
 	case "deprecated-field":
 		return quickFixDeprecatedField(raw, f)
+	case preferParameterDefaultRule:
+		return quickFixPreferParameterDefault(sol, f)
 	case "redundant-depends-on":
 		return quickFixRedundantDependsOn(sol, raw, f, registry)
 	case "unused-resolver":

@@ -22,9 +22,7 @@ spec:
           - provider: parameter
             inputs:
               key: projectName
-          - provider: static
-            inputs:
-              value: my-project
+              default: my-project
 
     language:
       description: Programming language
@@ -33,9 +31,7 @@ spec:
           - provider: parameter
             inputs:
               key: language
-          - provider: static
-            inputs:
-              value: go
+              default: go
       validate:
         with:
           - provider: validation
@@ -50,9 +46,7 @@ spec:
           - provider: parameter
             inputs:
               key: version
-          - provider: static
-            inputs:
-              value: "0.1.0"
+              default: "0.1.0"
       validate:
         with:
           - provider: validation

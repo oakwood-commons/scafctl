@@ -273,6 +273,8 @@ func TestHandleAddTestsPrompt(t *testing.T) {
 		assert.Contains(t, text, "lint_solution")
 		assert.Contains(t, text, "run_solution_tests")
 		assert.Contains(t, text, "explain_kind")
+		assert.Contains(t, text, "scafctl test -f ./<filename>.yaml")
+		assert.NotContains(t, text, "NOT 'scafctl test -f <file>'")
 	})
 
 	t.Run("with default scope", func(t *testing.T) {
@@ -331,6 +333,9 @@ func TestHandleComposeSolutionPrompt(t *testing.T) {
 		assert.Contains(t, text, "compose")
 		assert.Contains(t, text, "partial")
 		assert.Contains(t, text, "deep-merge")
+		assert.Contains(t, text, "key: environment")
+		assert.Contains(t, text, "default: dev")
+		assert.NotContains(t, text, "name: environment")
 	})
 }
 

@@ -23,9 +23,7 @@ spec:
           - provider: parameter
             inputs:
               key: app
-          - provider: static
-            inputs:
-              value: my-app
+              default: my-app
       validate:
         with:
           - provider: validation
@@ -41,9 +39,7 @@ spec:
           - provider: parameter
             inputs:
               key: environments
-          - provider: static
-            inputs:
-              value: "dev,qa,prod"
+              default: "dev,qa,prod"
 
       transform:
         with:

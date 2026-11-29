@@ -6,9 +6,11 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -287,8 +289,137 @@ func TestBuildInstructions(t *testing.T) {
 		assert.Contains(t, result, "./actions.yaml")
 		assert.Contains(t, result, "explicit: true")
 		assert.Contains(t, result, "mycli run solution <name>")
+		assert.Contains(t, result, "mycli test -f <file>")
+		assert.NotContains(t, result, "NOT 'mycli test -f <file>'")
 		assert.Contains(t, result, "package_solution")
 		assert.NotContains(t, result, settings.CliBinaryName)
+	})
+}
+
+func TestFallbackContext_LatchesDeadlineErrorBeforeDoneCloses(t *testing.T) {
+	t.Parallel()
+
+	for range 100 {
+		fbParent, cancelFb := context.WithTimeout(context.Background(), 200*time.Microsecond)
+		priParent, cancelPri := context.WithCancel(context.Background())
+
+		merged, release := fallbackContext(priParent, fbParent)
+		<-merged.Done()
+		// Immediately cancel primary before inspecting Err(); the fallback
+		// deadline expired first and must always remain the latched error.
+		cancelPri()
+		assert.ErrorIs(t, merged.Err(), context.DeadlineExceeded)
+
+		release()
+		cancelFb()
+	}
+}
+
+func TestFallbackContext_DerivedChildrenPreserveDeadlineAndCause(t *testing.T) {
+	t.Parallel()
+
+	t.Run("derived WithCancel and WithTimeout report DeadlineExceeded when primary expires", func(t *testing.T) {
+		t.Parallel()
+		causeErr := errors.New("request budget exhausted")
+		priParent, cancelPri := context.WithDeadlineCause(context.Background(), time.Now().Add(5*time.Millisecond), causeErr)
+		defer cancelPri()
+		fbParent, cancelFb := context.WithCancel(context.Background())
+		defer cancelFb()
+
+		merged, release := fallbackContext(priParent, fbParent)
+		defer release()
+
+		childCancel, stopChildCancel := context.WithCancel(merged)
+		defer stopChildCancel()
+		childTimeout, stopChildTimeout := context.WithTimeout(merged, time.Minute)
+		defer stopChildTimeout()
+
+		<-childCancel.Done()
+		<-childTimeout.Done()
+
+		assert.ErrorIs(t, merged.Err(), context.DeadlineExceeded)
+		assert.ErrorIs(t, childCancel.Err(), context.DeadlineExceeded)
+		assert.ErrorIs(t, childTimeout.Err(), context.DeadlineExceeded)
+		assert.ErrorIs(t, context.Cause(merged), causeErr)
+		assert.ErrorIs(t, context.Cause(childCancel), causeErr)
+		assert.ErrorIs(t, context.Cause(childTimeout), causeErr)
+
+		// Children derived after expiration also inherit DeadlineExceeded and cause.
+		postCancel, stopPostCancel := context.WithCancel(merged)
+		defer stopPostCancel()
+		postTimeout, stopPostTimeout := context.WithTimeout(merged, time.Minute)
+		defer stopPostTimeout()
+		assert.ErrorIs(t, postCancel.Err(), context.DeadlineExceeded)
+		assert.ErrorIs(t, postTimeout.Err(), context.DeadlineExceeded)
+		assert.ErrorIs(t, context.Cause(postCancel), causeErr)
+		assert.ErrorIs(t, context.Cause(postTimeout), causeErr)
+	})
+
+	t.Run("derived WithCancel and WithTimeout report DeadlineExceeded when fallback expires", func(t *testing.T) {
+		t.Parallel()
+		priParent, cancelPri := context.WithCancel(context.Background())
+		defer cancelPri()
+		fbParent, cancelFb := context.WithTimeout(context.Background(), 5*time.Millisecond)
+		defer cancelFb()
+
+		merged, release := fallbackContext(priParent, fbParent)
+		defer release()
+
+		childCancel, stopChildCancel := context.WithCancel(merged)
+		defer stopChildCancel()
+		childTimeout, stopChildTimeout := context.WithTimeout(merged, time.Minute)
+		defer stopChildTimeout()
+
+		<-childCancel.Done()
+		<-childTimeout.Done()
+
+		assert.ErrorIs(t, merged.Err(), context.DeadlineExceeded)
+		assert.ErrorIs(t, childCancel.Err(), context.DeadlineExceeded)
+		assert.ErrorIs(t, childTimeout.Err(), context.DeadlineExceeded)
+		assert.ErrorIs(t, context.Cause(childTimeout), context.DeadlineExceeded)
+	})
+
+	t.Run("derived children preserve custom cancel cause", func(t *testing.T) {
+		t.Parallel()
+		shutdownCause := errors.New("server shutting down")
+		priParent, cancelPri := context.WithCancel(context.Background())
+		defer cancelPri()
+		fbParent, cancelFb := context.WithCancelCause(context.Background())
+
+		merged, release := fallbackContext(priParent, fbParent)
+		defer release()
+
+		child, stopChild := context.WithCancel(merged)
+		defer stopChild()
+
+		cancelFb(shutdownCause)
+		<-child.Done()
+
+		assert.ErrorIs(t, merged.Err(), context.Canceled)
+		assert.ErrorIs(t, child.Err(), context.Canceled)
+		assert.ErrorIs(t, context.Cause(merged), shutdownCause)
+		assert.ErrorIs(t, context.Cause(child), shutdownCause)
+	})
+
+	t.Run("mergeContext does not let cancelable values context shadow parent cause or deadline", func(t *testing.T) {
+		t.Parallel()
+		type key struct{}
+		valuesBase, cancelValues := context.WithCancelCause(context.Background())
+		defer cancelValues(errors.New("values cause"))
+		valuesCtx := context.WithValue(valuesBase, key{}, "dep")
+
+		parentCause := errors.New("parent timeout cause")
+		parentCtx, cancelParent := context.WithDeadlineCause(context.Background(), time.Now().Add(5*time.Millisecond), parentCause)
+		defer cancelParent()
+
+		merged := mergeContext(parentCtx, valuesCtx)
+		child, stopChild := context.WithTimeout(merged, time.Minute)
+		defer stopChild()
+
+		<-child.Done()
+		assert.Equal(t, "dep", child.Value(key{}))
+		assert.ErrorIs(t, child.Err(), context.DeadlineExceeded)
+		assert.ErrorIs(t, context.Cause(child), parentCause)
 	})
 }
 

@@ -28,12 +28,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: environment
-          - provider: static
-            inputs:
-              value: staging
+              default: staging
 
     app_version:
       description: Application version

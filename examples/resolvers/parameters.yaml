@@ -57,21 +57,20 @@ spec:
               key: uppercase
               default: false
 
-    # String parameter using fallback chain (alternative pattern)
-    # Use continueOnError: true + static provider when you need a dynamic
-    # fallback (e.g. a ValueRef or expression) instead of a literal default.
+    # String parameter using fallback chain (for dynamic defaults)
+    # Because parameter "default" must be a literal value, use a fallback
+    # step (such as cel or env) when the fallback is computed dynamically.
     region:
-      description: Deployment region from CLI or fallback chain
+      description: Deployment region from CLI or dynamic fallback chain
       type: string
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: region
-          - provider: static
+          - provider: cel
             inputs:
-              value: "us-east-1"
+              expression: "_.environment == 'prod' ? 'us-west-2' : 'us-east-1'"
 
     # Parameter with alias keys (first-match-wins)
     # "keys" accepts the same logical parameter under several flag names.
