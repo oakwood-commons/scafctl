@@ -27,7 +27,7 @@ For this solution, `test init` produces:
 | `resolver-projectName` | Verify resolver "projectName" produces expected output |
 | `resolver-version` | Verify resolver "version" produces expected output |
 | `resolver-version-invalid` | Verify version validation rejects bad input |
-| `action-create-dir` | Verify action "create-dir" executes successfully |
+| `action-createDir` | Verify action "createDir" executes successfully |
 | `action-generate` | Verify action "generate" executes successfully |
 | `action-release` | Verify conditional action "release" (tagged `conditional`) |
 

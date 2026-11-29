@@ -37,7 +37,7 @@ spec:
 
     # STATIC PATH: This file reference is auto-discovered during build
     # No bundle.include needed - scafctl finds it automatically
-    deployment-template:
+    deploymentTemplate:
       type: string
       description: "Kubernetes deployment template"
       resolve:
@@ -49,7 +49,7 @@ spec:
     # DYNAMIC PATH: This path is computed at runtime using CEL
     # Requires bundle.include pattern because scafctl can't analyze it
     # The dry-run output will show a "dynamic path warning" for this
-    config-file:
+    configFile:
       type: any
       description: "Environment-specific configuration"
       dependsOn:
@@ -62,17 +62,17 @@ spec:
                 expr: "'configs/' + _.environment + '.yaml'"
 
     # Combine template with config values
-    rendered-deployment:
+    renderedDeployment:
       type: string
       description: "Rendered deployment manifest"
       dependsOn:
-        - deployment-template
-        - config-file
+        - deploymentTemplate
+        - configFile
       resolve:
         with:
           - provider: go-template
             inputs:
               template:
-                rslvr: deployment-template
+                rslvr: deploymentTemplate
               data:
-                rslvr: config-file
+                rslvr: configFile

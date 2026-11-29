@@ -82,7 +82,7 @@ spec:
 
   workflow:
     actions:
-      write-rendered-files:
+      writeRenderedFiles:
         description: Write the rendered .tf files under ./output
         provider: file
         inputs:

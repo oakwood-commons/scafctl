@@ -40,7 +40,7 @@ spec:
             GREETING: "Hello from env"
 
       # Command substitution
-      command-sub:
+      commandSub:
         description: Use command substitution with $(...)
         provider: exec
         dependsOn: [variables]
@@ -51,7 +51,7 @@ spec:
       conditional:
         description: Use if/then/else in commands
         provider: exec
-        dependsOn: [command-sub]
+        dependsOn: [commandSub]
         inputs:
           command: |
             if [ -d /tmp ]; then
@@ -72,7 +72,7 @@ spec:
             done
 
       # Stderr redirection
-      stderr-redirect:
+      stderrRedirect:
         description: Redirect to stderr
         provider: exec
         dependsOn: [loop]
@@ -83,7 +83,7 @@ spec:
       multiline:
         description: Run a multi-step script
         provider: exec
-        dependsOn: [stderr-redirect]
+        dependsOn: [stderrRedirect]
         inputs:
           command: |
             echo "=== Step 1: Gather info ==="

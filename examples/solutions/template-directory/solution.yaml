@@ -93,7 +93,7 @@ spec:
       # -----------------------------------------------------------------------
       # Step 4: Write all rendered files, stripping the .tpl extension
       # -----------------------------------------------------------------------
-      write-rendered-files:
+      writeRenderedFiles:
         description: >
           Write the rendered templates under ./output, preserving the directory
           structure and removing the .tpl suffix from each file name.

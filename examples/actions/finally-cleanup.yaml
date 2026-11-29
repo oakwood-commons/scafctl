@@ -38,7 +38,7 @@ spec:
     # Main actions section
     actions:
       # Create test resources
-      create-test-db:
+      createTestDb:
         description: Create temporary test database
         displayName: Create Test DB
         provider: exec
@@ -49,29 +49,29 @@ spec:
             expr: "'echo Creating test database: ' + _.test_database"
 
       # Run tests (might fail)
-      run-tests:
+      runTests:
         description: Run test suite
         displayName: Run Tests
         provider: exec
         dependsOn:
-          - create-test-db
+          - createTestDb
         inputs:
           command: "echo 'Running tests against test database...'"
 
       # Generate reports
-      generate-reports:
+      generateReports:
         description: Generate test reports
         displayName: Reports
         provider: exec
         dependsOn:
-          - run-tests
+          - runTests
         inputs:
           command: "echo 'Generating test reports...'"
 
     # Finally section - ALWAYS runs, even if main actions fail
     finally:
       # Clean up test database
-      cleanup-db:
+      cleanupDb:
         description: Drop test database
         displayName: Cleanup DB
         provider: exec
@@ -82,7 +82,7 @@ spec:
             expr: "'echo Dropping test database: ' + _.test_database"
 
       # Clean up temporary files
-      cleanup-temp:
+      cleanupTemp:
         description: Remove temporary files
         displayName: Cleanup Temp
         provider: exec
@@ -93,25 +93,25 @@ spec:
             expr: "'echo Cleaning up ' + string(size(_.temp_resources)) + ' temp resources'"
 
       # Notification action - runs in finally section
-      notify-complete:
+      notifyComplete:
         description: Send completion notification
         displayName: Notify
         provider: exec
         # Finally actions can depend on other finally actions
         dependsOn:
-          - cleanup-db
-          - cleanup-temp
+          - cleanupDb
+          - cleanupTemp
         inputs:
           command: "echo 'Workflow completed, all cleanup finished'"
 
       # Upload logs regardless of test outcome.
-      # This finally action reads the run-tests result via __actions (cross-section reference).
+      # This finally action reads the runTests result via __actions (cross-section reference).
       # No dependsOn is needed — all main actions complete before finally begins.
-      # The reference to run-tests appears in crossSectionRefs on the rendered graph (informational).
-      upload-logs:
+      # The reference to runTests appears in crossSectionRefs on the rendered graph (informational).
+      uploadLogs:
         description: Upload execution logs with test outcome
         displayName: Upload Logs
         provider: exec
         inputs:
           command:
-            expr: "'echo \"Uploading logs (tests: ' + string(__actions['run-tests'].status) + ')\"'"
+            expr: "'echo \"Uploading logs (tests: ' + string(__actions.runTests.status) + ')\"'"

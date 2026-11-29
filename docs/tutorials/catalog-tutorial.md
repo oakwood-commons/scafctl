@@ -1037,7 +1037,7 @@ spec:
                 expr: "'configs/' + _.environment + '.yaml'"
               format: yaml
 
-    deployment-template:
+    deploymentTemplate:
       type: string
       description: "Kubernetes deployment template"
       resolve:
@@ -1046,25 +1046,25 @@ spec:
             inputs:
               path: "templates/deployment.yaml"
 
-    rendered-deployment:
+    renderedDeployment:
       type: string
       description: "Rendered deployment manifest"
       dependsOn:
-        - deployment-template
+        - deploymentTemplate
         - config
       resolve:
         with:
           - provider: go-template
             inputs:
               template:
-                rslvr: deployment-template
+                rslvr: deploymentTemplate
               data:
                 rslvr: config
 ```
 
 Notice the `bundle.include` section -- this is needed because `config` uses a **dynamic path** (computed via CEL expression at runtime). scafctl can't statically discover which config files to bundle, so you tell it to include all YAML files under `configs/`.
 
-The `deployment-template` resolver uses a **static path** (`templates/deployment.yaml`), so scafctl discovers it automatically -- no `bundle.include` entry needed.
+The `deploymentTemplate` resolver uses a **static path** (`templates/deployment.yaml`), so scafctl discovers it automatically -- no `bundle.include` entry needed.
 
 ### Step 3: Preview What Gets Bundled
 
@@ -1110,7 +1110,7 @@ Expected output:
 ### Step 5: Run from the Catalog with Dev Config
 
 ```shell
-scafctl run resolver -s deploy-app -o yaml -e '_.["rendered-deployment"]' -r environment=dev
+scafctl run resolver -s deploy-app -o yaml -e '_.renderedDeployment' -r environment=dev
 ```
 
 Expected output:
@@ -1141,7 +1141,7 @@ spec:
 ### Step 6: Switch to Prod
 
 ```shell
-scafctl run resolver -s deploy-app -o yaml -e '_.["rendered-deployment"]' -r environment=prod
+scafctl run resolver -s deploy-app -o yaml -e '_.renderedDeployment' -r environment=prod
 ```
 
 Expected output:

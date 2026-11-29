@@ -114,7 +114,7 @@ spec:
           command:
             expr: "'echo Building ' + _.project + '...'"
 
-      unit-tests:
+      unitTests:
         description: Run unit tests
         displayName: Unit Tests
         provider: exec
@@ -139,25 +139,25 @@ spec:
       # =========================================
       # Phase 2: Integration Tests (after build)
       # =========================================
-      integration-tests:
+      integrationTests:
         description: Run integration tests
         displayName: Integration Tests
         provider: exec
         dependsOn:
           - build
-          - unit-tests
+          - unitTests
         timeout: 20m
         inputs:
           command: "echo 'Running integration tests...'"
 
       # Conditional: E2E tests (only if enabled)
-      e2e-tests:
+      e2eTests:
         description: Run end-to-end tests
         displayName: E2E Tests
         provider: exec
         dependsOn:
           - build
-          - unit-tests
+          - unitTests
         timeout: 30m
         when:
           expr: "_.features.run_e2e_tests == true"
@@ -167,7 +167,7 @@ spec:
       # =========================================
       # Phase 3: Security Scan (parallel with tests)
       # =========================================
-      security-scan:
+      securityScan:
         description: Run security vulnerability scan
         displayName: Security Scan
         provider: exec
@@ -192,8 +192,8 @@ spec:
         displayName: Deploy
         provider: exec
         dependsOn:
-          - integration-tests
-          - security-scan
+          - integrationTests
+          - securityScan
         # ForEach: deploy to multiple regions
         forEach:
           in:
@@ -261,7 +261,7 @@ spec:
           command: "echo 'Cleaning up temporary resources...'"
 
       # Send Slack notification
-      notify-slack:
+      notifySlack:
         description: Send Slack notification
         displayName: Notify Slack
         provider: exec
@@ -278,7 +278,7 @@ spec:
             expr: "'echo Sending notification for ' + _.project + ' to ' + _.environment"
 
       # Upload artifacts and logs
-      upload-artifacts:
+      uploadArtifacts:
         description: Upload build artifacts and logs
         displayName: Upload Artifacts
         provider: exec

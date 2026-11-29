@@ -18,7 +18,7 @@ metadata:
 
 spec:
   resolvers:
-    paginated-items:
+    paginatedItems:
       description: All items fetched via cursor-based pagination
       type: any
       resolve:

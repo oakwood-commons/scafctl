@@ -7,8 +7,8 @@
 #
 # Run:  scafctl run solution -f examples/solutions/github-provider-validation/solution.yaml
 # Run:  scafctl run solution -f examples/solutions/github-provider-validation/solution.yaml -r org=my-org -r repo=my-repo
-# Test: scafctl run action -f examples/solutions/github-provider-validation/solution.yaml test-pr
-# Clean: scafctl run action -f examples/solutions/github-provider-validation/solution.yaml clean-pr
+# Test: scafctl run action -f examples/solutions/github-provider-validation/solution.yaml testPr
+# Clean: scafctl run action -f examples/solutions/github-provider-validation/solution.yaml cleanPr
 # Lint: scafctl lint -f examples/solutions/github-provider-validation/solution.yaml
 
 apiVersion: scafctl.io/v1
@@ -115,7 +115,7 @@ spec:
               owner: {rslvr: org}
               repo: {rslvr: repo}
 
-    workflow-runs:
+    workflowRuns:
       description: List recent workflow runs
       type: any
       resolve:
@@ -138,7 +138,7 @@ spec:
               owner: {rslvr: org}
               repo: {rslvr: repo}
 
-    repo-variables:
+    repoVariables:
       description: List repository action variables
       type: any
       resolve:
@@ -149,7 +149,7 @@ spec:
               owner: {rslvr: org}
               repo: {rslvr: repo}
 
-    repo-info:
+    repoInfo:
       description: Fetch repo metadata
       type: any
       resolve:
@@ -160,7 +160,7 @@ spec:
               owner: {rslvr: org}
               repo: {rslvr: repo}
 
-    custom-properties:
+    customProperties:
       description: List custom properties set on the repository
       type: any
       resolve:
@@ -185,7 +185,7 @@ spec:
 
     # ─── Derived data ─────────────────────────────────────────────────────
 
-    label-count:
+    labelCount:
       description: Count of labels before changes
       type: int
       dependsOn: [labels]
@@ -195,7 +195,7 @@ spec:
             inputs:
               expression: "size(_['labels'].result)"
 
-    topic-names:
+    topicNames:
       description: Current topic names
       type: any
       dependsOn: [topics]
@@ -212,7 +212,7 @@ spec:
     actions:
       # ─── Step 1: Create test resources ──────────────────────────────────
 
-      create-label:
+      createLabel:
         description: Create a test label
         displayName: Create Label
         provider: github
@@ -225,7 +225,7 @@ spec:
           color: "1d76db"
           label_description: "Created by github-provider-validation solution"
 
-      create-milestone:
+      createMilestone:
         description: Create a test milestone
         displayName: Create Milestone
         provider: github
@@ -237,7 +237,7 @@ spec:
           title: validation-milestone
           description: "Created by github-provider-validation solution"
 
-      set-topics:
+      setTopics:
         description: Set repository topics
         displayName: Set Topics
         provider: github
@@ -252,7 +252,7 @@ spec:
             - cel
             - validation-test
 
-      set-custom-properties:
+      setCustomProperties:
         description: Set custom properties on the repository
         displayName: Set Custom Properties
         provider: github
@@ -267,11 +267,11 @@ spec:
 
       # ─── Step 2: Update resources ──────────────────────────────────────
 
-      update-label:
+      updateLabel:
         description: Update the test label
         displayName: Update Label
         provider: github
-        dependsOn: [create-label]
+        dependsOn: [createLabel]
         inputs:
           operation: update_label
           owner: {rslvr: org}
@@ -280,7 +280,7 @@ spec:
           color: "e4e669"
           new_label_name: scafctl-validation-updated
 
-      update-repo:
+      updateRepo:
         description: Update repository description
         displayName: Update Repo Settings
         provider: github
@@ -294,11 +294,11 @@ spec:
 
       # ─── Step 3: Clean up ──────────────────────────────────────────────
 
-      delete-label:
+      deleteLabel:
         description: Delete the test label
         displayName: Cleanup Label
         provider: github
-        dependsOn: [update-label]
+        dependsOn: [updateLabel]
         continueOnError: true
         inputs:
           operation: delete_label
@@ -306,11 +306,11 @@ spec:
           repo: {rslvr: repo}
           label_name: scafctl-validation-updated
 
-      restore-topics:
+      restoreTopics:
         description: Restore topics to clean state
         displayName: Restore Topics
         provider: github
-        dependsOn: [set-topics]
+        dependsOn: [setTopics]
         inputs:
           operation: replace_topics
           owner: {rslvr: org}
@@ -322,11 +322,11 @@ spec:
             - cel
             - devops
 
-      restore-custom-properties:
+      restoreCustomProperties:
         description: Restore custom properties to defaults
         displayName: Restore Custom Properties
         provider: github
-        dependsOn: [set-custom-properties]
+        dependsOn: [setCustomProperties]
         continueOnError: true
         inputs:
           operation: set_custom_properties
@@ -336,23 +336,23 @@ spec:
             environment: sandbox
             team: scafctl
 
-      restore-repo:
+      restoreRepo:
         description: Restore repository description
         displayName: Restore Repo Settings
         provider: github
-        dependsOn: [update-repo]
+        dependsOn: [updateRepo]
         inputs:
           operation: update_repo
           owner: {rslvr: org}
           repo: {rslvr: repo}
           description: "Sandbox repo for scafctl GitHub provider validation"
 
-      # ─── test-pr: Create branch, commit file, open PR ──────────────────
+      # ─── testPr: Create branch, commit file, open PR ───────────────────
       #
-      # Usage: scafctl run action -f solution.yaml test-pr
+      # Usage: scafctl run action -f solution.yaml testPr
       #   (runs the full chain via dependencies)
 
-      msg-pr-start:
+      msgPrStart:
         description: Announce PR workflow
         displayName: Start
         provider: message
@@ -360,52 +360,52 @@ spec:
           message: "🚀 Starting PR workflow: get HEAD → create branch → commit → open PR"
           type: info
 
-      get-main-head:
+      getMainHead:
         description: Get the HEAD OID of main branch
         displayName: Get Main HEAD
         provider: github
-        dependsOn: [msg-pr-start]
+        dependsOn: [msgPrStart]
         inputs:
           operation: get_head_oid
           owner: {rslvr: org}
           repo: {rslvr: repo}
           branch: main
 
-      msg-head-oid:
+      msgHeadOid:
         description: Show the HEAD OID
         displayName: Show HEAD
         provider: message
-        dependsOn: [get-main-head]
+        dependsOn: [getMainHead]
         inputs:
-          message: {expr: "'📌 Got main HEAD: ' + __actions['get-main-head'].results.result.oid"}
+          message: {expr: "'📌 Got main HEAD: ' + __actions.getMainHead.results.result.oid"}
           type: success
 
-      create-feature-branch:
+      createFeatureBranch:
         description: Create a feature branch from main
         displayName: Create Branch
         provider: github
-        dependsOn: [msg-head-oid]
+        dependsOn: [msgHeadOid]
         inputs:
           operation: create_branch
           owner: {rslvr: org}
           repo: {rslvr: repo}
           branch: scafctl-validation-branch
-          oid: {expr: "__actions['get-main-head'].results.result.oid"}
+          oid: {expr: "__actions.getMainHead.results.result.oid"}
 
-      msg-branch-created:
+      msgBranchCreated:
         description: Confirm branch creation
         displayName: Branch Created
         provider: message
-        dependsOn: [create-feature-branch]
+        dependsOn: [createFeatureBranch]
         inputs:
           message: "🌿 Created branch: scafctl-validation-branch"
           type: success
 
-      commit-file:
+      commitFile:
         description: Commit a new file to the feature branch
         displayName: Commit File
         provider: github
-        dependsOn: [msg-branch-created]
+        dependsOn: [msgBranchCreated]
         inputs:
           operation: create_commit
           owner: {rslvr: org}
@@ -413,26 +413,26 @@ spec:
           branch: scafctl-validation-branch
           message: "chore: add validation test file"
           message_body: "Created by github-provider-validation solution"
-          expected_head_oid: {expr: "__actions['get-main-head'].results.result.oid"}
+          expected_head_oid: {expr: "__actions.getMainHead.results.result.oid"}
           additions:
             - path: validation/test.txt
               content: |
                 This file was created by scafctl github-provider-validation.
 
-      msg-file-committed:
+      msgFileCommitted:
         description: Confirm file commit
         displayName: File Committed
         provider: message
-        dependsOn: [commit-file]
+        dependsOn: [commitFile]
         inputs:
           message: "📄 Committed validation/test.txt to scafctl-validation-branch"
           type: success
 
-      open-pr:
+      openPr:
         description: Open a pull request for the feature branch
         displayName: Open PR
         provider: github
-        dependsOn: [msg-file-committed]
+        dependsOn: [msgFileCommitted]
         inputs:
           operation: create_pull_request
           owner: {rslvr: org}
@@ -442,23 +442,23 @@ spec:
           base: main
           body: |
             Automated PR created by `github-provider-validation` solution.
-            Run `scafctl run action -f solution.yaml clean-pr` to clean up.
+            Run `scafctl run action -f solution.yaml cleanPr` to clean up.
 
-      test-pr:
+      testPr:
         description: Show PR result
         displayName: Test PR
         provider: message
-        dependsOn: [open-pr]
+        dependsOn: [openPr]
         inputs:
-          message: {expr: "'🔗 Opened PR #' + string(__actions['open-pr'].results.result.number) + ': ' + __actions['open-pr'].results.result.url"}
+          message: {expr: "'🔗 Opened PR #' + string(__actions.openPr.results.result.number) + ': ' + __actions.openPr.results.result.url"}
           type: success
 
-      # ─── clean-pr: Close any open validation PR and delete branch ──────
+      # ─── cleanPr: Close any open validation PR and delete branch ───────
       #
-      # Usage: scafctl run action -f solution.yaml clean-pr
-      #   (runs independently -- no dependency on test-pr)
+      # Usage: scafctl run action -f solution.yaml cleanPr
+      #   (runs independently -- no dependency on testPr)
 
-      msg-clean-start:
+      msgCleanStart:
         description: Announce cleanup
         displayName: Cleanup Start
         provider: message
@@ -466,11 +466,11 @@ spec:
           message: "🧹 Cleaning up: finding PR, closing, and deleting branch..."
           type: info
 
-      find-validation-pr:
+      findValidationPr:
         description: Find open PR from validation branch
         displayName: Find PR
         provider: github
-        dependsOn: [msg-clean-start]
+        dependsOn: [msgCleanStart]
         inputs:
           operation: list_pull_requests
           owner: {rslvr: org}
@@ -478,24 +478,24 @@ spec:
           state: open
           head: scafctl-validation-branch
 
-      close-validation-pr:
+      closeValidationPr:
         description: Close the validation PR (if found)
         displayName: Close PR
         provider: github
-        dependsOn: [find-validation-pr]
+        dependsOn: [findValidationPr]
         continueOnError: true
-        when: {expr: "size(__actions['find-validation-pr'].results.result) > 0"}
+        when: {expr: "size(__actions.findValidationPr.results.result) > 0"}
         inputs:
           operation: close_pull_request
           owner: {rslvr: org}
           repo: {rslvr: repo}
-          number: {expr: "int(__actions['find-validation-pr'].results.result[0].number)"}
+          number: {expr: "int(__actions.findValidationPr.results.result[0].number)"}
 
-      delete-validation-branch:
+      deleteValidationBranch:
         description: Delete the validation branch
         displayName: Delete Branch
         provider: github
-        dependsOn: [close-validation-pr]
+        dependsOn: [closeValidationPr]
         continueOnError: true
         inputs:
           operation: delete_branch
@@ -503,11 +503,11 @@ spec:
           repo: {rslvr: repo}
           branch: scafctl-validation-branch
 
-      clean-pr:
+      cleanPr:
         description: Cleanup complete
         displayName: Clean PR
         provider: message
-        dependsOn: [delete-validation-branch]
+        dependsOn: [deleteValidationBranch]
         inputs:
           message: "✅ Cleaned up: validation PR closed and branch deleted"
           type: success

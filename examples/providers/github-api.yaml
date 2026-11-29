@@ -19,7 +19,7 @@ metadata:
 
 spec:
   resolvers:
-    github-user:
+    githubUser:
       description: Authenticated GitHub user profile
       type: any
       resolve:

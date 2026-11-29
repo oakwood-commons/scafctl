@@ -19,7 +19,7 @@ metadata:
 
 spec:
   resolvers:
-    scoped-claims:
+    scopedClaims:
       description: Claims parsed from a scoped access token
       type: any
       resolve:

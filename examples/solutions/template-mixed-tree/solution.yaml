@@ -84,7 +84,7 @@ spec:
   # ===========================================================================
   workflow:
     actions:
-      write-files:
+      writeFiles:
         description: >
           Write every entry under ./output, preserving directory structure and
           stripping the trailing extension (config.yaml.tpl -> config.yaml,

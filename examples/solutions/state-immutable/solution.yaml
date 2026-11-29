@@ -119,7 +119,7 @@ spec:
 
   workflow:
     actions:
-      show-deployment:
+      showDeployment:
         description: Display deployment info with immutable ID
         provider: message
         inputs:

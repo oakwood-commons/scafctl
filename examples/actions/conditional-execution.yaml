@@ -65,7 +65,7 @@ spec:
             expr: "'echo Setting up for ' + _.environment + ' environment'"
 
       # Only runs in production
-      prod-approval:
+      prodApproval:
         description: Request production approval
         displayName: Production Approval
         provider: exec
@@ -78,7 +78,7 @@ spec:
           command: "echo 'Requesting production deployment approval...'"
 
       # Only runs in staging
-      staging-deploy:
+      stagingDeploy:
         description: Deploy to staging
         displayName: Staging Deploy
         provider: exec
@@ -91,7 +91,7 @@ spec:
           command: "echo 'Deploying to staging environment...'"
 
       # Only runs when canary is enabled
-      canary-deploy:
+      canaryDeploy:
         description: Deploy canary version
         displayName: Canary Deploy
         provider: exec
@@ -104,7 +104,7 @@ spec:
           command: "echo 'Deploying canary version...'"
 
       # Only runs when blue-green is enabled
-      blue-green-deploy:
+      blueGreenDeploy:
         description: Blue-green deployment
         displayName: Blue-Green Deploy
         provider: exec
@@ -117,7 +117,7 @@ spec:
           command: "echo 'Performing blue-green deployment...'"
 
       # Only runs in debug mode
-      debug-logs:
+      debugLogs:
         description: Enable verbose debug logging
         displayName: Debug Logs
         provider: exec
@@ -130,13 +130,13 @@ spec:
           command: "echo 'Debug logging enabled...'"
 
       # Complex condition with multiple checks
-      full-deploy:
+      fullDeploy:
         description: Full production deployment
         displayName: Full Deploy
         provider: exec
         dependsOn:
           - setup
-          - prod-approval
+          - prodApproval
         # Complex condition: prod env, approval not required, or staging
         when:
           expr: "_.environment == 'prod' || _.environment == 'staging'"

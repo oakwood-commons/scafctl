@@ -104,7 +104,7 @@ spec:
   # ===========================================================================
   workflow:
     actions:
-      write-rendered-files:
+      writeRenderedFiles:
         description: >
           Write the rendered tree under ./output, preserving each entry's
           environment-scoped path (envs/<name>/...).

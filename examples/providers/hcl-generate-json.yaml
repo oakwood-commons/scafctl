@@ -15,7 +15,7 @@ metadata:
 
 spec:
   resolvers:
-    generated-json:
+    generatedJson:
       description: Generated Terraform JSON content
       type: any
       resolve:

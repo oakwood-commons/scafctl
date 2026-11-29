@@ -20,8 +20,8 @@ when source files haven't changed.
 
 | Feature | Where |
 | --------- | ------- |
-| `sources` glob patterns | `generate-code` action tracks `templates/**/*.tpl` |
-| `generates` glob patterns | `generate-code` action tracks `output/**/*.go` |
+| `sources` glob patterns | `generateCode` action tracks `templates/**/*.tpl` |
+| `generates` glob patterns | `generateCode` action tracks `output/**/*.go` |
 | Skip on unchanged sources | Second run skips with "up-to-date" |
 | Re-execute on modified generates | Editing output triggers re-generation |
 | `--skip-fingerprint` bypass | Force flag ignores stored hashes |
@@ -113,12 +113,12 @@ scafctl state clear --path state-fingerprint-demo.json
 |     +-- CLI -r parameters merged into state                     |
 |                                                                 |
 |  4. Action Execution                                            |
-|     +-- generate-code:                                          |
+|     +-- generateCode:                                           |
 |     |   +-- Check fingerprint (sources SHA-256)                 |
 |     |   +-- If up-to-date -> SKIP                               |
 |     |   +-- If stale -> write rendered files to output/         |
 |     |   +-- Record new fingerprint (sources + generates)        |
-|     +-- show-summary:                                           |
+|     +-- showSummary:                                            |
 |         +-- Display results using resolved values               |
 |                                                                 |
 |  5. State Final Save                                            |

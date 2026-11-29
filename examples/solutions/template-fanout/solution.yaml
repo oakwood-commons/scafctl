@@ -90,7 +90,7 @@ spec:
   # ===========================================================================
   workflow:
     actions:
-      write-rendered-files:
+      writeRenderedFiles:
         description: >
           Write one backend.tf per environment under ./output/envs/<name>/,
           preserving the path each entry declared in render-tree.

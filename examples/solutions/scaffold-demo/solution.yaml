@@ -64,7 +64,7 @@ spec:
 
   workflow:
     actions:
-      create-dir:
+      createDir:
         description: Create output directory
         provider: exec
         inputs:
@@ -74,7 +74,7 @@ spec:
       generate:
         description: Generate project files
         provider: exec
-        dependsOn: [create-dir]
+        dependsOn: [createDir]
         inputs:
           command: 'echo "Generating $PROJECT_NAME ($LANGUAGE v$VERSION)"'
           env:

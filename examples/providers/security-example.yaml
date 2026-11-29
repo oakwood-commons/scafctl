@@ -28,7 +28,7 @@ spec:
     # (^[A-Za-z_][A-Za-z0-9_]*$) and capped at 256 chars, preventing injection
     # via crafted variable names.
     # -----------------------------------------------------------------------
-    app-config:
+    appConfig:
       description: List only app-prefixed environment variables (safe)
       resolve:
         with:
@@ -47,7 +47,7 @@ spec:
     #   filterGlob / filterRegex     -- limits returned entries (regex max 500 chars)
     #   symlinks are always skipped  -- prevents symlink-escape attacks
     # -----------------------------------------------------------------------
-    project-files:
+    projectFiles:
       description: List project files with safe recursion limits
       resolve:
         with:
@@ -78,7 +78,7 @@ spec:
     #   shell: auto        -- uses embedded POSIX interpreter (no external shell needed)
     #   workingDir         -- restricts where the command executes
     # -----------------------------------------------------------------------
-    safe-exec:
+    safeExec:
       description: Execute with timeout and embedded POSIX shell
       resolve:
         with:
@@ -113,7 +113,7 @@ spec:
     #   TLS verification               -- enabled by default (InsecureSkipVerify=false)
     #   authProvider / hostname        -- auto-injects OAuth/per-endpoint token with freshness buffer
     # -----------------------------------------------------------------------
-    safe-http:
+    safeHttp:
       description: Fetch from a public URL with timeout and SSRF protection
       resolve:
         with:
@@ -137,7 +137,7 @@ spec:
     #   no reflection: cannot escape the sandbox
     #   context cancellation: respects parent timeout
     # -----------------------------------------------------------------------
-    validated-input:
+    validatedInput:
       description: Validate a value using regex and sandboxed CEL
       resolve:
         with:
@@ -164,7 +164,7 @@ spec:
     # The `required: false` + `fallback` pattern provides safe degradation
     # without exposing whether a secret exists.
     # -----------------------------------------------------------------------
-    api-key:
+    apiKey:
       description: Retrieve an API key with safe fallback
       resolve:
         with:
@@ -189,7 +189,7 @@ spec:
       # The onConflict strategy controls behavior when files already exist.
       # backup: true creates a .bak copy before any mutation.
       # -----------------------------------------------------------------------
-      write-output:
+      writeOutput:
         description: Write files with path safety and restrictive permissions
         provider: file
         inputs:
@@ -214,12 +214,12 @@ spec:
       # level via context.WithTimeout(). If the command exceeds the deadline,
       # the process is killed and context.DeadlineExceeded is returned.
       # -----------------------------------------------------------------------
-      timed-command:
+      timedCommand:
         description: Run a command with safe dynamic args and timeout
         provider: exec
-        dependsOn: [write-output]
+        dependsOn: [writeOutput]
         inputs:
           command: echo
           args:
-            - rslvr: safe-exec
+            - rslvr: safeExec
           timeout: 10

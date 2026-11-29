@@ -17,7 +17,7 @@ spec:
           - provider: static
             inputs:
               value: "hello from child"
-    echo-param:
+    echoParam:
       type: string
       description: "Echoes back the 'message' parameter passed from the parent"
       resolve:

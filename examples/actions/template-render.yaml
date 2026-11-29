@@ -134,7 +134,7 @@ spec:
   workflow:
     actions:
       # Ensure output directory exists
-      create-output-dir:
+      createOutputDir:
         description: Create the output directory
         displayName: Create Output Directory
         provider: exec
@@ -143,12 +143,12 @@ spec:
             expr: "'mkdir -p ' + _.output_dir"
       
       # Write the rendered configuration to file
-      write-config:
+      writeConfig:
         description: Write rendered config to filesystem
         displayName: Write Configuration
         provider: file
         dependsOn:
-          - create-output-dir
+          - createOutputDir
         inputs:
           operation: "write"
           path:
@@ -158,12 +158,12 @@ spec:
           createDirs: true
       
       # Verify the file was written successfully
-      verify-output:
+      verifyOutput:
         description: Verify the output file exists and show content
         displayName: Verify Output
         provider: exec
         dependsOn:
-          - write-config
+          - writeConfig
         inputs:
           command:
             expr: "'echo \"=== Generated Config ===\"; cat ' + _.output_dir + '/config.yaml'"

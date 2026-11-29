@@ -19,7 +19,7 @@ metadata:
 
 spec:
   resolvers:
-    repo-info:
+    repoInfo:
       description: Repository information from GitHub GraphQL API
       type: any
       resolve:

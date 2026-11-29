@@ -213,7 +213,7 @@ spec:
       # It re-executes when:
       #   - A template file is added, removed, or modified
       #   - An output file is deleted or manually edited (tamper detection)
-      generate-code:
+      generateCode:
         description: Render templates into output directory
         displayName: Generate Code
         provider: file
@@ -232,11 +232,11 @@ spec:
       # -----------------------------------------------------------------------
       # DISPLAY: Show summary using replayed values
       # -----------------------------------------------------------------------
-      show-summary:
+      showSummary:
         description: Display generation summary
         displayName: Generation Summary
         provider: message
-        dependsOn: [generate-code]
+        dependsOn: [generateCode]
         inputs:
           message:
             expr: >

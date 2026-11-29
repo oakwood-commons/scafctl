@@ -46,7 +46,7 @@ bundle:
 
 spec:
   resolvers:
-    pinned-result:
+    pinnedResult:
       description: Run a command using the pinned plugin version
       resolve:
         with:

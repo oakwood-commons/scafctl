@@ -18,7 +18,7 @@ metadata:
 
 spec:
   resolvers:
-    user-profile:
+    userProfile:
       description: Current user profile from Microsoft Graph
       type: any
       resolve:

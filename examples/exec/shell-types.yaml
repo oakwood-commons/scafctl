@@ -23,36 +23,36 @@ spec:
     actions:
       # Default: embedded POSIX shell (auto)
       # Works on Linux, macOS, and Windows without requiring /bin/sh or any external shell.
-      embedded-default:
+      embeddedDefault:
         description: "Embedded shell (auto) — cross-platform, no external dependencies"
         provider: exec
         inputs:
           command: "echo 'Running in embedded POSIX shell' | tr a-z A-Z"
 
       # Explicit 'auto' — same as default
-      embedded-explicit:
+      embeddedExplicit:
         description: "Explicitly request the embedded shell"
         provider: exec
-        dependsOn: [embedded-default]
+        dependsOn: [embeddedDefault]
         inputs:
           command: "echo 'Explicitly using auto shell'"
           shell: auto
 
       # 'sh' is an alias for 'auto'
-      embedded-sh:
+      embeddedSh:
         description: "'sh' is an alias for the embedded shell"
         provider: exec
-        dependsOn: [embedded-explicit]
+        dependsOn: [embeddedExplicit]
         inputs:
           command: "echo 'sh is an alias for auto'"
           shell: sh
 
       # External bash — for bash-specific features like arrays, globstar, etc.
       # Requires bash to be installed and in PATH.
-      external-bash:
+      externalBash:
         description: "External bash for bash-specific features"
         provider: exec
-        dependsOn: [embedded-sh]
+        dependsOn: [embeddedSh]
         inputs:
           command: |
             # Bash-specific features that the embedded POSIX shell doesn't support
@@ -64,10 +64,10 @@ spec:
       # External PowerShell Core (pwsh) — for PowerShell cmdlets
       # Requires pwsh to be installed and in PATH.
       # Great for Windows administration, Azure, and cross-platform PowerShell scripts.
-      external-pwsh:
+      externalPwsh:
         description: "PowerShell Core for cmdlet-based operations"
         provider: exec
-        dependsOn: [external-bash]
+        dependsOn: [externalBash]
         inputs:
           command: |
             $info = @{

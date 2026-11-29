@@ -17,7 +17,7 @@ metadata:
 
 spec:
   resolvers:
-    parsed-response:
+    parsedResponse:
       description: Parsed JSON response from httpbin
       type: any
       resolve:

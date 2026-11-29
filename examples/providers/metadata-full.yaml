@@ -17,7 +17,7 @@ metadata:
 
 spec:
   resolvers:
-    runtime-meta:
+    runtimeMeta:
       description: Full runtime metadata (version, args, cwd, entrypoint, solution)
       type: any
       resolve:

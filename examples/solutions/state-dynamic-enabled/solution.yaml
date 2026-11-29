@@ -96,7 +96,7 @@ spec:
 
   workflow:
     actions:
-      show-config:
+      showConfig:
         description: Display the dynamically resolved state configuration
         provider: message
         inputs:

@@ -17,9 +17,9 @@ When `--output-dir` is not set, actions use CWD (backward compatible).
 
 | Feature | Description |
 |---------|-------------|
-| Resolver reads from CWD | `source-content` reads a file relative to the current directory |
-| Action writes to output-dir | `write-greeting` and `write-config` write files into the output directory |
-| `__cwd` escape hatch | `write-cwd-ref` uses the `__cwd` built-in to reference the original directory |
+| Resolver reads from CWD | `sourceContent` reads a file relative to the current directory |
+| Action writes to output-dir | `writeGreeting` and `writeConfig` write files into the output directory |
+| `__cwd` escape hatch | `writeCwdRef` uses the `__cwd` built-in to reference the original directory |
 | Template rendering | Resolvers render a template; actions write the result to output-dir |
 
 ## Running

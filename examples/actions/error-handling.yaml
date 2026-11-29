@@ -37,7 +37,7 @@ spec:
   workflow:
     actions:
       # This action fails but workflow continues
-      optional-cleanup:
+      optionalCleanup:
         description: Optional cleanup that might fail
         displayName: Optional Cleanup
         provider: exec
@@ -47,22 +47,22 @@ spec:
           # This command will fail (exit code 1)
           command: "echo 'Attempting optional cleanup...' && exit 1"
 
-      # This action runs even though optional-cleanup failed
-      required-setup:
+      # This action runs even though optionalCleanup failed
+      requiredSetup:
         description: Required setup step
         displayName: Setup
         provider: exec
-        # No dependency on optional-cleanup, runs in same phase
+        # No dependency on optionalCleanup, runs in same phase
         inputs:
           command: "echo 'Running required setup...'"
 
       # Demonstrate forEach with continueOnError
-      health-checks:
+      healthChecks:
         description: Run health checks
         displayName: Health Checks
         provider: exec
         dependsOn:
-          - required-setup
+          - requiredSetup
         forEach:
           in:
             expr: "_.checks"
@@ -81,7 +81,7 @@ spec:
         displayName: Report
         provider: exec
         dependsOn:
-          - health-checks
+          - healthChecks
         inputs:
           command:
             expr: "'echo Health check report for ' + string(size(_.checks)) + ' services'"
