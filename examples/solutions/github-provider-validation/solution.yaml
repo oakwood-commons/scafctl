@@ -46,9 +46,7 @@ spec:
           - provider: parameter
             inputs:
               key: org
-          - provider: static
-            inputs:
-              value: oakwood-commons
+              default: oakwood-commons
 
     repo:
       description: GitHub repository name
@@ -58,9 +56,7 @@ spec:
           - provider: parameter
             inputs:
               key: repo
-          - provider: static
-            inputs:
-              value: scafctl-test-sandbox
+              default: scafctl-test-sandbox
 
     # ─── GitHub data resolvers ────────────────────────────────────────────
 

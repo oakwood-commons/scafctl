@@ -693,10 +693,9 @@ STEP 4 — VALIDATE the tests:
 7. Call run_solution_tests with path %q to execute the tests and verify they pass
 
 After adding tests, tell the user how to run them from the CLI:
-  scafctl test functional -f ./<filename>.yaml
-  scafctl test functional -f ./<filename>.yaml -v   # verbose output
-IMPORTANT: The CLI command is 'scafctl test functional -f <file>', NOT 'scafctl test -f <file>'.
-The 'functional' subcommand is REQUIRED. 'scafctl test -f' will FAIL.
+  scafctl test -f ./<filename>.yaml
+  scafctl test -f ./<filename>.yaml -v   # verbose output
+('scafctl test functional -f <file>' is an equivalent alias.)
 
 IMPORTANT:
 - Test names must be lowercase with hyphens (no spaces, underscores, or uppercase)
@@ -759,7 +758,8 @@ Partial file example (resolvers/common.yaml):
           with:
             - provider: parameter
               inputs:
-                name: environment
+                key: environment
+                default: dev
 
 STEP 2 — PLAN the file structure:
 3. Identify natural groupings:

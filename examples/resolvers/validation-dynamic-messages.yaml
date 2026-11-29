@@ -27,12 +27,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: name
-          - provider: static
-            inputs:
-              value: my-valid-app
+              default: my-valid-app
       validate:
         with:
           - provider: validation
@@ -51,12 +48,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: port
-          - provider: static
-            inputs:
-              value: 8080
+              default: 8080
       validate:
         with:
           - provider: validation

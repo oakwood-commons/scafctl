@@ -30,6 +30,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/schema"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
+	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
 	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting"
 	"github.com/oakwood-commons/scafctl/pkg/solution/walk"
@@ -155,6 +156,7 @@ func Solution(sol *solution.Solution, filePath string, registry providerLookup) 
 		lintDeprecatedFields(sol, result)
 		lintBundlePlugins(sol, result)
 		lintExecFallbackSources(sol, result)
+		lintPreferParameterDefault(sol, result)
 	}
 
 	// Apply suppression directives parsed from inline YAML comments in the
@@ -324,38 +326,13 @@ func parameterSourceHasDefault(step resolver.ProviderSource) bool {
 	return ok
 }
 
-// parameterMapModeInputs are the input keys that switch the parameter provider
-// into map mode, where a 'default' is neither valid nor needed: absent keys are
-// simply omitted from the returned map, so the read always produces a value.
-const (
-	parameterAllInput  = "all"
-	parameterAsInput   = "as"
-	parameterAsMap     = "map"
-	parameterKeysInput = "keys"
-)
-
 // parameterSourceIsMapMode reports whether a parameter provider source reads a
 // map instead of a single scalar -- either "all: true" (every supplied
 // parameter) or "keys" + "as: map" (a distinct key set). Map-mode reads never
 // fail on a missing parameter (absent keys are omitted), so they act as a
 // guaranteed producer and do not need a 'default'.
 func parameterSourceIsMapMode(step resolver.ProviderSource) bool {
-	if allRef, ok := step.Inputs[parameterAllInput]; ok && allRef != nil {
-		if b, ok := allRef.Literal.(bool); ok && b {
-			return true
-		}
-	}
-	if asRef, ok := step.Inputs[parameterAsInput]; ok && asRef != nil {
-		if s, ok := asRef.Literal.(string); ok && s == parameterAsMap {
-			// "as: map" only selects map mode when the required "keys" input is
-			// present; without it the provider rejects the config ("as: map"
-			// requires "keys"), so it is not a valid map-mode read.
-			if _, hasKeys := step.Inputs[parameterKeysInput]; hasKeys {
-				return true
-			}
-		}
-	}
-	return false
+	return inspect.ParameterStepIsMapMode(step)
 }
 
 // parameterTypeInput is the input key the parameter provider reads to select an

@@ -38,9 +38,7 @@ spec:
           - provider: parameter
             inputs:
               key: region
-          - provider: static
-            inputs:
-              value: us-east
+              default: us-east
 
     # ─────────────────────────────────────────────
     # Pattern 1: Inline table (static) + keyed lookup

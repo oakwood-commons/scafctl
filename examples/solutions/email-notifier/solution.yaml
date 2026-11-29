@@ -22,9 +22,7 @@ spec:
           - provider: parameter
             inputs:
               key: dry-run
-          - provider: static
-            inputs:
-              value: false
+              default: false
 
     environment:
       description: Deployment environment
@@ -33,9 +31,7 @@ spec:
           - provider: parameter
             inputs:
               key: environment
-          - provider: static
-            inputs:
-              value: dev
+              default: dev
       transform:
         with:
           - provider: cel
@@ -55,9 +51,7 @@ spec:
           - provider: parameter
             inputs:
               key: emailFrom
-          - provider: static
-            inputs:
-              value: noreply@example.com
+              default: noreply@example.com
       validate:
         with:
           - provider: validation
@@ -72,9 +66,7 @@ spec:
           - provider: parameter
             inputs:
               key: emailTo
-          - provider: static
-            inputs:
-              value: team@example.com
+              default: team@example.com
       validate:
         with:
           - provider: validation
@@ -89,9 +81,7 @@ spec:
           - provider: parameter
             inputs:
               key: subject
-          - provider: static
-            inputs:
-              value: "Notification"
+              default: "Notification"
 
     body:
       description: Email body content
@@ -100,9 +90,7 @@ spec:
           - provider: parameter
             inputs:
               key: body
-          - provider: static
-            inputs:
-              value: "Hello from scafctl"
+              default: "Hello from scafctl"
 
   workflow:
     actions:

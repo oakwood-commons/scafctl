@@ -14,6 +14,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 )
 
 // ExplicitActionInfo describes an opt-in workflow action (explicit: true) and
@@ -177,7 +178,7 @@ func BuildRunCommand(sol *solution.Solution, path, binaryName string, opts ...Ru
 					continue
 				}
 				inputs := firstStep.Inputs
-				hasInputDefault := (inputs != nil && inputs["default"] != nil) || parameterStepIsMapMode(firstStep)
+				hasInputDefault := (inputs != nil && inputs["default"] != nil) || ParameterStepIsMapMode(firstStep)
 				hasFallback := hasGuaranteedFallback(steps)
 				def := resolverDefaultValue(steps)
 				cliKey := parameterCLIKey(inputs, name)
@@ -387,21 +388,51 @@ func resolveSolutionSource(sol *solution.Solution, rawPath string) (string, bool
 	return filePath, true
 }
 
-// isLiteralValueRef reports whether ref holds a plain static literal rather
-// than a dynamic expression, template, resolver, or credential reference.
-func isLiteralValueRef(ref *resolver.ValueRef) bool {
+// maxLiteralInspectDepth bounds recursion when checking nested maps and slices
+// for embedded ValueRef wrappers.
+const maxLiteralInspectDepth = 32
+
+// IsLiteralValueRef reports whether ref holds a plain static literal rather
+// than a dynamic expression, template, resolver, or credential reference
+// (including nested ValueRef wrappers inside literal maps or slices).
+func IsLiteralValueRef(ref *resolver.ValueRef) bool {
 	return ref != nil &&
 		ref.Expr == nil && ref.Tmpl == nil && ref.Resolver == nil &&
-		ref.Secret == nil && ref.Token == nil && ref.Literal != nil
+		ref.Secret == nil && ref.Token == nil && ref.Literal != nil &&
+		!containsNestedValueRef(ref.Literal, 0)
 }
 
-// stepAllowsGuaranteedFallthrough reports whether a resolve source continues to
+func containsNestedValueRef(val any, depth int) bool {
+	if depth > maxLiteralInspectDepth {
+		return true
+	}
+	switch v := val.(type) {
+	case map[string]any:
+		if spec.IsValueRefMap(v) {
+			return true
+		}
+		for _, elem := range v {
+			if containsNestedValueRef(elem, depth+1) {
+				return true
+			}
+		}
+	case []any:
+		for _, elem := range v {
+			if containsNestedValueRef(elem, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// StepAllowsGuaranteedFallthrough reports whether a resolve source continues to
 // the next fallback source when it is skipped or fails. Statically disabled
 // sources (when: false) skip directly to the next source regardless of error
 // policy; otherwise errors continue by default unless onError is "fail" or
 // continueOnError is set to a non-"true" expression (continueOnError wins when
 // both are set).
-func stepAllowsGuaranteedFallthrough(step resolver.ProviderSource) bool {
+func StepAllowsGuaranteedFallthrough(step resolver.ProviderSource) bool {
 	if isStaticallyDisabledStep(step) {
 		return true
 	}
@@ -423,18 +454,18 @@ func resolverDefaultValue(steps []resolver.ProviderSource) any {
 	}
 	if steps[0].Inputs != nil {
 		if defRef, ok := steps[0].Inputs["default"]; ok && defRef != nil {
-			if isLiteralValueRef(defRef) {
+			if IsLiteralValueRef(defRef) {
 				return defRef.Literal
 			}
 			return nil
 		}
 	}
-	if parameterStepIsMapMode(steps[0]) || !stepAllowsGuaranteedFallthrough(steps[0]) {
+	if ParameterStepIsMapMode(steps[0]) || !StepAllowsGuaranteedFallthrough(steps[0]) {
 		return nil
 	}
 	for _, step := range steps[1:] {
 		if !isUnconditionalStep(step) {
-			if !stepAllowsGuaranteedFallthrough(step) {
+			if !StepAllowsGuaranteedFallthrough(step) {
 				return nil
 			}
 			continue
@@ -442,7 +473,7 @@ func resolverDefaultValue(steps []resolver.ProviderSource) any {
 		switch step.Provider {
 		case "static":
 			if step.Inputs != nil {
-				if valRef, ok := step.Inputs["value"]; ok && isLiteralValueRef(valRef) {
+				if valRef, ok := step.Inputs["value"]; ok && IsLiteralValueRef(valRef) {
 					return valRef.Literal
 				}
 			}
@@ -450,13 +481,13 @@ func resolverDefaultValue(steps []resolver.ProviderSource) any {
 		case "parameter":
 			if step.Inputs != nil {
 				if defRef, ok := step.Inputs["default"]; ok && defRef != nil {
-					if isLiteralValueRef(defRef) {
+					if IsLiteralValueRef(defRef) {
 						return defRef.Literal
 					}
 					return nil
 				}
 			}
-			if parameterStepIsMapMode(step) || !stepAllowsGuaranteedFallthrough(step) {
+			if ParameterStepIsMapMode(step) || !StepAllowsGuaranteedFallthrough(step) {
 				return nil
 			}
 		default:
@@ -522,7 +553,7 @@ func MissingParameters(ctx context.Context, resolvers []*resolver.Resolver, para
 			continue
 		}
 		firstStep := steps[0]
-		if parameterStepIsMapMode(firstStep) {
+		if ParameterStepIsMapMode(firstStep) {
 			continue
 		}
 		if firstStep.Inputs != nil && firstStep.Inputs["default"] != nil {
@@ -562,7 +593,7 @@ func resolverCandidateKeys(
 	definedResolvers map[string]struct{},
 ) []string {
 	candidates := parameterCandidateKeys(ctx, steps[0].Inputs, resolverName, params, definedResolvers)
-	if len(steps) < 2 || !stepAllowsGuaranteedFallthrough(steps[0]) {
+	if len(steps) < 2 || !StepAllowsGuaranteedFallthrough(steps[0]) {
 		return candidates
 	}
 	seen := make(map[string]struct{}, len(candidates))
@@ -570,7 +601,7 @@ func resolverCandidateKeys(
 		seen[k] = struct{}{}
 	}
 	for _, step := range steps[1:] {
-		if isUnconditionalStep(step) && step.Provider == "parameter" && !parameterStepIsMapMode(step) {
+		if isUnconditionalStep(step) && step.Provider == "parameter" && !ParameterStepIsMapMode(step) {
 			for _, k := range parameterCandidateKeys(ctx, step.Inputs, resolverName, params, definedResolvers) {
 				if _, dup := seen[k]; !dup {
 					seen[k] = struct{}{}
@@ -578,7 +609,7 @@ func resolverCandidateKeys(
 				}
 			}
 		}
-		if !stepAllowsGuaranteedFallthrough(step) {
+		if !StepAllowsGuaranteedFallthrough(step) {
 			break
 		}
 	}
@@ -649,7 +680,7 @@ func resolveSelectorValue(
 	if ref == nil || ctx.Err() != nil || ref.ContainsCredentialRef() {
 		return nil, false
 	}
-	if isLiteralValueRef(ref) {
+	if IsLiteralValueRef(ref) {
 		switch v := ref.Literal.(type) {
 		case string, []string:
 			return v, true
@@ -715,10 +746,10 @@ func parameterStepIsAllMode(step resolver.ProviderSource) bool {
 	return false
 }
 
-// parameterStepIsMapMode reports whether a parameter step reads a map instead
+// ParameterStepIsMapMode reports whether a parameter step reads a map instead
 // of a required scalar ("all: true" or "keys" + "as: map"), which never fails
 // when keys are omitted on the CLI.
-func parameterStepIsMapMode(step resolver.ProviderSource) bool {
+func ParameterStepIsMapMode(step resolver.ProviderSource) bool {
 	if parameterStepIsAllMode(step) {
 		return true
 	}
@@ -740,7 +771,7 @@ func parameterStepIsMapMode(step resolver.ProviderSource) bool {
 // steps[0] and every preceding step) whose provider is either non-parameter or
 // a parameter step with a default/map-mode configuration.
 func hasGuaranteedFallback(steps []resolver.ProviderSource) bool {
-	if len(steps) < 2 || !stepAllowsGuaranteedFallthrough(steps[0]) {
+	if len(steps) < 2 || !StepAllowsGuaranteedFallthrough(steps[0]) {
 		return false
 	}
 	for _, step := range steps[1:] {
@@ -748,11 +779,11 @@ func hasGuaranteedFallback(steps []resolver.ProviderSource) bool {
 			if step.Provider != "parameter" {
 				return true
 			}
-			if (step.Inputs != nil && step.Inputs["default"] != nil) || parameterStepIsMapMode(step) {
+			if (step.Inputs != nil && step.Inputs["default"] != nil) || ParameterStepIsMapMode(step) {
 				return true
 			}
 		}
-		if !stepAllowsGuaranteedFallthrough(step) {
+		if !StepAllowsGuaranteedFallthrough(step) {
 			return false
 		}
 	}

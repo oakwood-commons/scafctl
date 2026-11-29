@@ -67,9 +67,7 @@ spec:
           - provider: parameter
             inputs:
               key: "token"
-          - provider: static
-            inputs:
-              value: "default-token"
+              default: "default-token"
 
     # =========================================================================
     # Read-back resolver -- reads the PRIOR run's persisted value

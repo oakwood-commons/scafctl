@@ -105,9 +105,7 @@ spec:
           - provider: parameter
             inputs:
               key: "appName"
-          - provider: static
-            inputs:
-              value: "demo-app"
+              default: "demo-app"
 
     # =========================================================================
     # Run-control resolver -- saved to the full local state (so it replays for
@@ -123,9 +121,7 @@ spec:
           - provider: parameter
             inputs:
               key: "mode"
-          - provider: static
-            inputs:
-              value: "publish"
+              default: "publish"
 
     # =========================================================================
     # Immutable resolver -- locked in the FULL state, absent from the intent

@@ -60,6 +60,7 @@ const unmarkedSensitiveCredentialResolverRule = "unmarked-sensitive-credential-r
 // layer lets CLI, MCP, and future API consumers share one source of truth for
 // which rules are fixable.
 var defaultFixers = map[string]Fixer{
+	preferParameterDefaultRule:              fixPreferParameterDefault,
 	unmarkedSensitiveCredentialResolverRule: fixUnmarkedSensitiveCredentialResolver,
 }
 
@@ -361,7 +362,7 @@ func ComputeFixPlan(raw []byte, filePath string, registry *provider.Registry) (*
 		if fixable[i].RuleName != fixable[j].RuleName {
 			return fixable[i].RuleName < fixable[j].RuleName
 		}
-		return fixable[i].Location < fixable[j].Location
+		return compareFixLocations(fixable[i].Location, fixable[j].Location)
 	})
 
 	current := append([]byte(nil), raw...)

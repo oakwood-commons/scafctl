@@ -24,12 +24,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: email
-          - provider: static
-            inputs:
-              value: "user@example.com"
+              default: "user@example.com"
       validate:
         with:
           - provider: validation
@@ -52,12 +49,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: port
-          - provider: static
-            inputs:
-              value: 8080
+              default: 8080
       validate:
         with:
           - provider: validation
@@ -77,12 +71,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: password
-          - provider: static
-            inputs:
-              value: "DefaultP@ss1"
+              default: "DefaultP@ss1"
       validate:
         with:
           - provider: validation
@@ -117,12 +108,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: url
-          - provider: static
-            inputs:
-              value: "https://api.example.com/v1"
+              default: "https://api.example.com/v1"
       validate:
         with:
           - provider: validation
@@ -141,12 +129,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: tags
-          - provider: static
-            inputs:
-              value:
+              default:
                 - production
                 - web
                 - api

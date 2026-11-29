@@ -24,9 +24,7 @@ spec:
           - provider: parameter
             inputs:
               key: environment
-          - provider: static
-            inputs:
-              value: staging
+              default: staging
 
     config:
       description: Application configuration

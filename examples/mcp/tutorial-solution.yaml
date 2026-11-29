@@ -25,9 +25,7 @@ spec:
           - provider: parameter
             inputs:
               key: username
-          - provider: static
-            inputs:
-              value: World
+              default: World
       validate:
         with:
           - provider: validation
@@ -43,9 +41,7 @@ spec:
           - provider: parameter
             inputs:
               key: style
-          - provider: static
-            inputs:
-              value: friendly
+              default: friendly
       transform:
         with:
           - provider: cel

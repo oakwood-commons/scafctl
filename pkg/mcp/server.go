@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -362,8 +363,8 @@ IMPORTANT gotchas (not obvious from tool names, keep these in mind):
     (list of {resolver, phase, message}); 'run solution'/'run action' emit a
     {status: "failed", diagnostics: [...]} envelope (or the full action-result envelope for
     an action-execution failure). Human formats (table/quiet) keep stderr-only errors.
-  • The test command is 'scafctl test functional -f <file>', NOT 'scafctl test -f <file>' —
-    'functional' is a required subcommand and the -f flag belongs to it.
+  • Run functional tests from the CLI with 'scafctl test -f <file>' (add '-v' for verbose
+    output; 'scafctl test functional -f <file>' is an equivalent alias).
   • 'scafctl run solution' REQUIRES spec.workflow.actions and fails without it; use
     'scafctl run resolver' for solutions with resolvers but no workflow.
   • Resolver parameters use -r/--resolver or positional key=value — there is NO -p flag.
@@ -1003,10 +1004,13 @@ func (s *Server) registerAllPrompts() {
 }
 
 // mergeContext returns a context that inherits cancellation/deadline from
-// parent but carries all values from values. This lets us layer the parent
-// command's cancellation onto the MCP context that has all the scafctl
-// dependencies injected.
+// parent but carries all values from values. Wrapping values with WithoutCancel
+// ensures internal cancellation keys on values never shadow parent's
+// cancellation state or cause.
 func mergeContext(parent, values context.Context) context.Context {
+	if values != nil {
+		values = context.WithoutCancel(values)
+	}
 	return &mergedCtx{
 		Context: parent,
 		values:  values,
@@ -1022,8 +1026,10 @@ type mergedCtx struct {
 
 func (m *mergedCtx) Value(key any) any {
 	// Try the values context first (has our injected deps)
-	if v := m.values.Value(key); v != nil {
-		return v
+	if m.values != nil {
+		if v := m.values.Value(key); v != nil {
+			return v
+		}
 	}
 	// Fall back to parent
 	return m.Context.Value(key)
@@ -1046,65 +1052,54 @@ func fallbackContext(primary, fallback context.Context) (context.Context, contex
 	if fallback.Done() == nil {
 		return &fallbackValueCtx{
 			Context:  primary,
-			fallback: fallback,
+			fallback: context.WithoutCancel(fallback),
 		}, noopCancel
 	}
 	if primary.Done() == nil {
 		return &fallbackCancelCtx{
 			Context:       fallback,
-			primaryValues: primary,
+			primaryValues: context.WithoutCancel(primary),
 		}, noopCancel
 	}
 
 	base := context.Context(&fallbackValueCtx{
-		Context:  primary,
-		fallback: fallback,
+		Context:  context.WithoutCancel(primary),
+		fallback: context.WithoutCancel(fallback),
 	})
-	var deadlineCancel context.CancelFunc
-	if fbDeadline, fbOk := fallback.Deadline(); fbOk {
-		if priDeadline, priOk := primary.Deadline(); !priOk || fbDeadline.Before(priDeadline) {
-			base, deadlineCancel = context.WithDeadline(base, fbDeadline)
-		}
-	}
-	combined, cancelCause := context.WithCancelCause(base)
+	causeHolder, setCause := context.WithCancelCause(base)
 	out := &combinedFallbackCtx{
-		Context:  combined,
+		Context:  causeHolder,
 		primary:  primary,
 		fallback: fallback,
+		done:     make(chan struct{}),
+		setCause: setCause,
 	}
 	if err := primary.Err(); err != nil {
-		out.recordErr(err)
-		return out, func() {
-			cancelCause(nil)
-			if deadlineCancel != nil {
-				deadlineCancel()
-			}
-		}
+		out.finish(err, context.Cause(primary))
+		return out, noopCancel
 	}
 	if err := fallback.Err(); err != nil {
-		out.recordErr(err)
-		cancelCause(context.Cause(fallback))
-		return out, func() {
-			cancelCause(nil)
-			if deadlineCancel != nil {
-				deadlineCancel()
-			}
-		}
+		out.finish(err, context.Cause(fallback))
+		return out, noopCancel
 	}
 	stopPrimary := context.AfterFunc(primary, func() {
-		out.recordErr(primary.Err())
+		out.finish(primary.Err(), context.Cause(primary))
 	})
 	stopFallback := context.AfterFunc(fallback, func() {
-		out.recordErr(fallback.Err())
-		cancelCause(context.Cause(fallback))
+		out.finish(fallback.Err(), context.Cause(fallback))
 	})
 	return out, func() {
 		stopPrimary()
 		stopFallback()
-		cancelCause(nil)
-		if deadlineCancel != nil {
-			deadlineCancel()
+		if err := primary.Err(); err != nil {
+			out.finish(err, context.Cause(primary))
+			return
 		}
+		if err := fallback.Err(); err != nil {
+			out.finish(err, context.Cause(fallback))
+			return
+		}
+		out.finish(context.Canceled, context.Canceled)
 	}
 }
 
@@ -1132,38 +1127,65 @@ func (f *fallbackCancelCtx) Value(key any) any {
 	return f.Context.Value(key)
 }
 
+// combinedFallbackCtx owns its own done channel distinct from the embedded
+// causeHolder so Go's parentCancelCtx never bypasses this wrapper when deriving
+// child contexts via WithCancel or WithTimeout. Children therefore observe the
+// latched error (such as context.DeadlineExceeded) and preserved cancellation
+// cause rather than causeHolder's generic context.Canceled.
 type combinedFallbackCtx struct {
 	context.Context
 	primary  context.Context
 	fallback context.Context
+	done     chan struct{}
+	setCause context.CancelCauseFunc
+	once     sync.Once
 	latched  atomic.Pointer[error]
 }
 
-func (c *combinedFallbackCtx) recordErr(err error) {
+func (c *combinedFallbackCtx) Done() <-chan struct{} {
+	return c.done
+}
+
+func (c *combinedFallbackCtx) Deadline() (time.Time, bool) {
+	priDeadline, priOK := c.primary.Deadline()
+	fbDeadline, fbOK := c.fallback.Deadline()
+	switch {
+	case priOK && fbOK:
+		if fbDeadline.Before(priDeadline) {
+			return fbDeadline, true
+		}
+		return priDeadline, true
+	case priOK:
+		return priDeadline, true
+	case fbOK:
+		return fbDeadline, true
+	default:
+		return time.Time{}, false
+	}
+}
+
+func (c *combinedFallbackCtx) finish(err, cause error) {
 	if err == nil {
 		return
 	}
-	c.latched.CompareAndSwap(nil, &err)
+	if cause == nil {
+		cause = err
+	}
+	c.once.Do(func() {
+		c.latched.Store(&err)
+		c.setCause(cause)
+		close(c.done)
+	})
 }
 
 func (c *combinedFallbackCtx) Err() error {
 	select {
-	case <-c.Done():
+	case <-c.done:
+		if existing := c.latched.Load(); existing != nil {
+			return *existing
+		}
+		return context.Canceled
 	default:
 		return nil
 	}
-	if existing := c.latched.Load(); existing != nil {
-		return *existing
-	}
-	if err := c.primary.Err(); err != nil {
-		c.recordErr(err)
-	} else if err := c.fallback.Err(); err != nil {
-		c.recordErr(err)
-	} else {
-		c.recordErr(c.Context.Err())
-	}
-	if existing := c.latched.Load(); existing != nil {
-		return *existing
-	}
-	return nil
 }

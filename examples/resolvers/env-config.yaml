@@ -23,12 +23,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: env
-          - provider: static
-            inputs:
-              value: development
+              default: development
       validate:
         with:
           - provider: validation

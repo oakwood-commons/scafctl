@@ -108,9 +108,7 @@ func BuildYAML(name, description, version string, features map[string]bool, prov
 			b.WriteString("          - provider: parameter\n")
 			b.WriteString("            inputs:\n")
 			b.WriteString("              key: inputName\n")
-			b.WriteString("          - provider: cel\n")
-			b.WriteString("            inputs:\n")
-			b.WriteString("              expression: \"'my-value'\"\n")
+			b.WriteString("              default: \"my-value\"\n")
 
 			if features["validation"] {
 				b.WriteString("      validate:\n")

@@ -92,7 +92,7 @@ spec:
     # =========================================================================
     # This resolver is NOT immutable. Parameters are replayed from state,
     # but passing -r region=<value> always overrides the replayed value.
-    # On the very first run with no parameter, the static default is used.
+    # On the very first run with no parameter, the inline default is used.
     region:
       description: Target deployment region (can be changed between runs)
       type: string
@@ -101,9 +101,7 @@ spec:
           - provider: parameter
             inputs:
               key: "region"
-          - provider: static
-            inputs:
-              value: "us-west-2"
+              default: "us-west-2"
 
     # =========================================================================
     # Computed resolver -- uses the immutable deployment_id

@@ -33,9 +33,7 @@ spec:
           - provider: parameter
             inputs:
               key: environment
-          - provider: static
-            inputs:
-              value: dev
+              default: dev
 
     # STATIC PATH: This file reference is auto-discovered during build
     # No bundle.include needed - scafctl finds it automatically

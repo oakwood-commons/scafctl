@@ -88,6 +88,4 @@ spec:
           - provider: parameter
             inputs:
               key: "environment"
-          - provider: static
-            inputs:
-              value: "dev"
+              default: "dev"

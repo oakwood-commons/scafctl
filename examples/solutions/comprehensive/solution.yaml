@@ -32,21 +32,18 @@ spec:
   # ============================================================================
   resolvers:
     # -------------------------------------------------------------------------
-    # Example 1: Parameter with static fallback
-    # Uses: parameter provider, static provider
+    # Example 1: Parameter with inline default
+    # Uses: parameter provider
     # -------------------------------------------------------------------------
     environment:
       description: Target deployment environment
       resolve:
         with:
-          # Try parameter first (from CLI: -r environment=prod)
+          # Try parameter first (from CLI: -r environment=prod), else use default
           - provider: parameter
             inputs:
               key: environment
-          # Final fallback to literal default
-          - provider: static
-            inputs:
-              value: dev
+              default: dev
       # Transform: normalize to lowercase
       transform:
         with:
@@ -201,9 +198,7 @@ spec:
           - provider: parameter
             inputs:
               key: regions
-          - provider: static
-            inputs:
-              value:
+              default:
                 - us-east-1
                 - us-west-2
       validate:
@@ -251,9 +246,7 @@ spec:
           - provider: parameter
             inputs:
               key: dryRun
-          - provider: static
-            inputs:
-              value: true
+              default: true
       validate:
         with:
           - provider: validation
@@ -271,9 +264,7 @@ spec:
           - provider: parameter
             inputs:
               key: replicas
-          - provider: static
-            inputs:
-              value: 3
+              default: 3
       validate:
         with:
           - provider: validation
