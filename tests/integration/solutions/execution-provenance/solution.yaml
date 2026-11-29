@@ -1,0 +1,220 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: test-execution-provenance
+  version: 1.0.0
+  description: |
+    Functional tests for resolved provider provenance in execution metadata,
+    providerSummary, metrics output, and downstream action CEL expressions.
+
+spec:
+  calls:
+    renderBanner:
+      description: Render a formatted service banner via go-template with deduplication.
+      dedup: true
+      provider: go-template
+      args:
+        label:
+          type: string
+          required: true
+      inputs:
+        template: "service={{ .args.label }}"
+
+  resolvers:
+    appName:
+      description: Application name resolved by static provider.
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "demo-app"
+
+    environment:
+      description: Target environment resolved by static provider.
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "staging"
+
+    serviceTag:
+      description: Combined service tag computed by cel provider.
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "_.appName + '-' + _.environment"
+
+    primaryBanner:
+      description: First deduplicated go-template call site.
+      type: string
+      resolve:
+        with:
+          - call: renderBanner
+            args:
+              label:
+                expr: _.serviceTag
+
+    secondaryBanner:
+      description: Second deduplicated go-template call site replaying provenance.
+      type: string
+      resolve:
+        with:
+          - call: renderBanner
+            args:
+              label:
+                expr: _.serviceTag
+
+  workflow:
+    actions:
+      renderSummary:
+        description: Render summary when resolver provenance matches expected builtin versions.
+        provider: go-template
+        when:
+          expr: >
+            __execution['resolvers']['appName']['provider'] == 'static' &&
+            __execution['resolvers']['appName']['providerVersion'] == '1.0.0' &&
+            __execution['resolvers']['appName']['providerSource'] == 'builtin' &&
+            __execution['providerSummary']['go-template']['version'] == '2.0.0' &&
+            __execution['providerSummary']['go-template']['source'] == 'builtin'
+        inputs:
+          template:
+            expr: "_.primaryBanner + '|' + _.secondaryBanner"
+
+      captureProvenance:
+        description: Capture downstream __execution and __actions provenance via CEL expressions.
+        provider: static
+        inputs:
+          value:
+            expr: >
+              {
+                'appResolverProvider': __execution['resolvers']['appName']['provider'],
+                'appResolverVersion': __execution['resolvers']['appName']['providerVersion'],
+                'appResolverSource': __execution['resolvers']['appName']['providerSource'],
+                'dedupResolverProvider': __execution['resolvers']['secondaryBanner']['provider'],
+                'dedupResolverVersion': __execution['resolvers']['secondaryBanner']['providerVersion'],
+                'dedupResolverSource': __execution['resolvers']['secondaryBanner']['providerSource'],
+                'staticSummaryVersion': __execution['providerSummary']['static']['version'],
+                'staticSummarySource': __execution['providerSummary']['static']['source'],
+                'gotmplSummaryVersion': __execution['providerSummary']['go-template']['version'],
+                'gotmplSummarySource': __execution['providerSummary']['go-template']['source'],
+                'upstreamActionProvider': __actions.renderSummary.provider,
+                'upstreamActionVersion': __actions.renderSummary.providerVersion,
+                'upstreamActionSource': __actions.renderSummary.providerSource
+              }
+
+  testing:
+    cases:
+      _resolver-base:
+        description: Base template for resolver provenance tests
+        command: [run, resolver]
+        args: ["--show-execution", "--show-metrics", "-o", "json"]
+        tags: [resolver, execution]
+        assertions:
+          - expression: __exitCode == 0
+
+      _solution-base:
+        description: Base template for workflow provenance tests
+        command: [run, solution]
+        args: ["--show-execution", "--show-metrics", "-o", "json"]
+        tags: [action, execution]
+        assertions:
+          - expression: __exitCode == 0
+
+      resolver-execution-provenance:
+        description: Resolver execution metadata records provider, providerVersion, and providerSource
+        extends: [_resolver-base]
+        tags: [smoke]
+        assertions:
+          - expression: __output.__execution.resolvers.appName.provider == "static"
+          - expression: __output.__execution.resolvers.appName.providerVersion == "1.0.0"
+          - expression: __output.__execution.resolvers.appName.providerSource == "builtin"
+          - expression: __output.__execution.resolvers.serviceTag.provider == "cel"
+          - expression: __output.__execution.resolvers.serviceTag.providerVersion == "1.0.0"
+          - expression: __output.__execution.resolvers.serviceTag.providerSource == "builtin"
+          - expression: __output.__execution.resolvers.primaryBanner.provider == "go-template"
+          - expression: __output.__execution.resolvers.primaryBanner.providerVersion == "2.0.0"
+          - expression: __output.__execution.resolvers.primaryBanner.providerSource == "builtin"
+          - expression: __output.__execution.resolvers.secondaryBanner.provider == "go-template"
+          - expression: __output.__execution.resolvers.secondaryBanner.providerVersion == "2.0.0"
+          - expression: __output.__execution.resolvers.secondaryBanner.providerSource == "builtin"
+
+      resolver-provider-summary:
+        description: providerSummary aggregates per-provider version, source, and counts
+        extends: [_resolver-base]
+        assertions:
+          - expression: __output.__execution.providerSummary["static"].version == "1.0.0"
+          - expression: __output.__execution.providerSummary["static"].source == "builtin"
+          - expression: __output.__execution.providerSummary["static"].resolverCount == 2
+          - expression: __output.__execution.providerSummary["cel"].version == "1.0.0"
+          - expression: __output.__execution.providerSummary["cel"].source == "builtin"
+          - expression: __output.__execution.providerSummary["go-template"].version == "2.0.0"
+          - expression: __output.__execution.providerSummary["go-template"].source == "builtin"
+          - expression: __output.__execution.providerSummary["go-template"].resolverCount == 2
+
+      resolver-metrics-stderr:
+        description: Metrics table on stderr includes Version column and resolved versions
+        extends: [_resolver-base]
+        assertions:
+          - expression: __stderr.contains("Provider Execution Metrics:")
+          - expression: __stderr.contains("Version")
+          - expression: __stderr.contains("1.0.0")
+          - expression: __stderr.contains("2.0.0")
+
+      solution-execution-provenance:
+        description: Solution output records provenance on actions, __execution.actions, and __execution.resolvers
+        extends: [_solution-base]
+        tags: [smoke]
+        assertions:
+          - expression: __output.status == "succeeded"
+          - expression: __output.actions.renderSummary.status == "succeeded"
+          - expression: __output.actions.renderSummary.provider == "go-template"
+          - expression: __output.actions.renderSummary.providerVersion == "2.0.0"
+          - expression: __output.actions.renderSummary.providerSource == "builtin"
+          - expression: __output.actions.captureProvenance.status == "succeeded"
+          - expression: __output.actions.captureProvenance.provider == "static"
+          - expression: __output.actions.captureProvenance.providerVersion == "1.0.0"
+          - expression: __output.actions.captureProvenance.providerSource == "builtin"
+          - expression: __output.__execution.actions.renderSummary.providerVersion == "2.0.0"
+          - expression: __output.__execution.actions.renderSummary.providerSource == "builtin"
+          - expression: __output.__execution.actions.captureProvenance.providerVersion == "1.0.0"
+          - expression: __output.__execution.actions.captureProvenance.providerSource == "builtin"
+          - expression: __output.__execution.resolvers.appName.providerVersion == "1.0.0"
+          - expression: __output.__execution.resolvers.appName.providerSource == "builtin"
+          - expression: __output.__execution.providerSummary["go-template"].version == "2.0.0"
+          - expression: __output.__execution.providerSummary["go-template"].source == "builtin"
+
+      downstream-expressions-provenance:
+        description: Downstream action CEL expressions read provenance from __execution and __actions
+        extends: [_solution-base]
+        tags: [smoke]
+        assertions:
+          - expression: __output.actions.captureProvenance.results.appResolverProvider == "static"
+          - expression: __output.actions.captureProvenance.results.appResolverVersion == "1.0.0"
+          - expression: __output.actions.captureProvenance.results.appResolverSource == "builtin"
+          - expression: __output.actions.captureProvenance.results.dedupResolverProvider == "go-template"
+          - expression: __output.actions.captureProvenance.results.dedupResolverVersion == "2.0.0"
+          - expression: __output.actions.captureProvenance.results.dedupResolverSource == "builtin"
+          - expression: __output.actions.captureProvenance.results.staticSummaryVersion == "1.0.0"
+          - expression: __output.actions.captureProvenance.results.staticSummarySource == "builtin"
+          - expression: __output.actions.captureProvenance.results.gotmplSummaryVersion == "2.0.0"
+          - expression: __output.actions.captureProvenance.results.gotmplSummarySource == "builtin"
+          - expression: __output.actions.captureProvenance.results.upstreamActionProvider == "go-template"
+          - expression: __output.actions.captureProvenance.results.upstreamActionVersion == "2.0.0"
+          - expression: __output.actions.captureProvenance.results.upstreamActionSource == "builtin"
+
+      action-command-provenance:
+        description: run action --show-execution emits resolver and action provenance
+        command: [run, action]
+        args: ["--show-execution", "-o", "json"]
+        tags: [action, execution]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.actions.renderSummary.providerVersion == "2.0.0"
+          - expression: __output.actions.renderSummary.providerSource == "builtin"
+          - expression: __output.__execution.providerSummary["static"].version == "1.0.0"
+          - expression: __output.__execution.providerSummary["static"].source == "builtin"
