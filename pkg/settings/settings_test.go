@@ -515,3 +515,102 @@ func TestIsNoColorEnv(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateDiscoveryFileName(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		input   string
+		wantErr string
+	}{
+		{name: "valid yaml name", input: "pipeline.yaml"},
+		{name: "valid yml name", input: "workflow.yml"},
+		{name: "valid json name", input: "my-app_v2.json"},
+		{name: "valid leading dot file", input: ".pipeline.yaml"},
+		{name: "valid max length", input: strings.Repeat("a", MaxDiscoveryFileNameLength)},
+		{name: "empty", input: "", wantErr: "must not be empty"},
+		{name: "whitespace only", input: "   ", wantErr: "must not be empty"},
+		{name: "leading whitespace", input: " pipeline.yaml", wantErr: "leading or trailing whitespace"},
+		{name: "trailing whitespace", input: "pipeline.yaml ", wantErr: "leading or trailing whitespace"},
+		{name: "exceeds max length", input: strings.Repeat("a", MaxDiscoveryFileNameLength+1), wantErr: "exceeds maximum length"},
+		{name: "invalid utf8", input: string([]byte{0xff, 0xfe}), wantErr: "invalid UTF-8"},
+		{name: "nul byte", input: "pipeline\x00.yaml", wantErr: "control characters"},
+		{name: "newline", input: "pipeline\n.yaml", wantErr: "control characters"},
+		{name: "single dot", input: ".", wantErr: "must be a bare file name"},
+		{name: "double dot", input: "..", wantErr: "must be a bare file name"},
+		{name: "parent traversal slash", input: "../secret.yaml", wantErr: "without path separators"},
+		{name: "parent traversal backslash", input: `..\secret.yaml`, wantErr: "without path separators"},
+		{name: "subdirectory slash", input: "sub/pipeline.yaml", wantErr: "without path separators"},
+		{name: "subdirectory backslash", input: `sub\pipeline.yaml`, wantErr: "without path separators"},
+		{name: "absolute path", input: "/etc/passwd", wantErr: "without path separators"},
+		{name: "dot slash prefix", input: "./pipeline.yaml", wantErr: "without path separators"},
+		{name: "windows volume prefix", input: "C:pipeline.yaml", wantErr: "without path separators"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			err := ValidateDiscoveryFileName(tt.input)
+			if tt.wantErr != "" {
+				assert.Error(t, err)
+				assert.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			assert.NoError(t, err)
+		})
+	}
+}
+
+func TestAppendAdditionalFileNames(t *testing.T) {
+	t.Parallel()
+
+	t.Run("appends deduplicated bare names after built-ins and preserves solution.yaml priority", func(t *testing.T) {
+		t.Parallel()
+		base := SolutionFileNamesFor("mycli")
+		baseOrig := append([]string(nil), base...)
+		additional := []string{"pipeline.yaml", "solution.yaml", "mycli.yaml", "workflow.yaml", "pipeline.yaml"}
+		addOrig := append([]string(nil), additional...)
+
+		got := AppendAdditionalFileNames(base, additional)
+		assert.Equal(t, append(baseOrig, "pipeline.yaml", "workflow.yaml"), got)
+		assert.Equal(t, "solution.yaml", got[0], "solution.yaml must remain highest priority")
+		assert.Equal(t, baseOrig, base, "base slice must not be mutated")
+		assert.Equal(t, addOrig, additional, "additional slice must not be mutated")
+	})
+
+	t.Run("empty additional returns independent clone of base", func(t *testing.T) {
+		t.Parallel()
+		base := []string{"solution.yaml", "mycli.yaml"}
+		got := AppendAdditionalFileNames(base, nil)
+		assert.Equal(t, base, got)
+		got[0] = "mutated.yaml"
+		assert.Equal(t, "solution.yaml", base[0])
+	})
+
+	t.Run("skips invalid traversal entries defensively", func(t *testing.T) {
+		t.Parallel()
+		base := []string{"solution.yaml"}
+		got := AppendAdditionalFileNames(base, []string{"../evil.yaml", "", "..", `sub\bad.yaml`, "pipeline.yaml"})
+		assert.Equal(t, []string{"solution.yaml", "pipeline.yaml"}, got)
+	})
+}
+
+func TestActionOnlyFileNames_SkipsInvalidEntries(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, []string{"deploy.yaml"}, ActionOnlyFileNames([]string{"../evil.yaml", "deploy.yaml", "deploy.yaml"}))
+	assert.Equal(t, []string{"actions.yaml", "actions.yml"}, ActionOnlyFileNames([]string{"../evil.yaml", ".."}))
+	assert.Equal(t, ActionFileNamesFor("mycli"), FileNamesForMode(DiscoveryModeAction, "mycli", []string{"../evil.yaml"}))
+}
+
+func BenchmarkAppendAdditionalFileNames(b *testing.B) {
+	base := SolutionFileNamesFor(CliBinaryName)
+	additional := []string{"pipeline.yaml", "workflow.yaml", "solution.yaml", "release.yaml"}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = AppendAdditionalFileNames(base, additional)
+	}
+}

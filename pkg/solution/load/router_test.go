@@ -613,6 +613,38 @@ func TestNewRouterFromContext(t *testing.T) {
 		require.NotNil(t, got.Discovery)
 		assert.True(t, got.Discovery.IsActionFile)
 	})
+
+	t.Run("additional solution file names from settings and config fallback", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		writeTree(t, dir, map[string]string{
+			".mycli/pipeline.yaml": validSolutionYAML,
+			"workflow.yaml":        validSolutionYAML,
+		})
+
+		// Config fallback when settings.Run does not set SolutionDiscoveryFileNames.
+		cfgCtx := config.WithConfig(
+			settings.IntoContext(provider.WithWorkingDirectory(t.Context(), dir), &settings.Run{BinaryName: "mycli"}),
+			&config.Config{Discovery: config.DiscoveryConfig{AdditionalFileNames: []string{"workflow.yaml"}}},
+		)
+		gotCfg, err := NewRouterFromContext(cfgCtx, logr.Discard()).
+			Load(cfgCtx, source.Classification{Kind: source.KindAutoDiscover})
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(dir, "workflow.yaml"), gotCfg.Solution.GetPath())
+
+		// Embedder settings.Run.SolutionDiscoveryFileNames overrides config.
+		embedCtx := config.WithConfig(
+			settings.IntoContext(provider.WithWorkingDirectory(t.Context(), dir), &settings.Run{
+				BinaryName:                 "mycli",
+				SolutionDiscoveryFileNames: []string{"pipeline.yaml"},
+			}),
+			&config.Config{Discovery: config.DiscoveryConfig{AdditionalFileNames: []string{"workflow.yaml"}}},
+		)
+		gotEmbed, err := NewRouterFromContext(embedCtx, logr.Discard()).
+			Load(embedCtx, source.Classification{Kind: source.KindAutoDiscover})
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(dir, ".mycli", "pipeline.yaml"), gotEmbed.Solution.GetPath())
+	})
 }
 
 func BenchmarkNewRouterFromContext(b *testing.B) {

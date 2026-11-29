@@ -11,8 +11,10 @@ import (
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 )
 
@@ -42,16 +44,28 @@ func (s *Server) discoverWorkspaceRoots(ctx context.Context) []string {
 // the MCP client's workspace roots. Returns the absolute paths, or nil if none
 // are found.
 func (s *Server) discoverSolutionFiles(ctx context.Context) []string {
-	return findSolutionFiles(ctx, s.name, s.discoverWorkspaceRoots(ctx))
+	reqCtx, cancel := s.requestContext(ctx)
+	defer cancel()
+	if config.FromContext(reqCtx) == nil {
+		if cfg := s.resolveConfig(); cfg != nil {
+			reqCtx = config.WithConfig(reqCtx, cfg)
+		}
+	}
+	return findSolutionFiles(reqCtx, s.name, s.discoverWorkspaceRoots(reqCtx))
 }
 
 // findSolutionFiles runs auto-discovery (load.DiscoverLoader) in ctx's working
 // directory and then in each of roots, and returns the absolute paths of every
-// solution file found, in priority order and without duplicates. Taskfiles that
-// are not solutions (such as go-task files) are skipped. Returns nil when
-// nothing is found.
+// solution file found, in priority order and without duplicates. Custom
+// solution and action discovery file names from settings and config in ctx are
+// honored. Taskfiles that are not solutions (such as go-task files) are
+// skipped. Returns nil when nothing is found.
 func findSolutionFiles(ctx context.Context, binaryName string, roots []string) []string {
-	discoverer := load.NewDiscoverLoader(nil, binaryName)
+	opts := append(
+		[]load.DiscoverOption{load.WithDiscoveryMode(settings.DiscoveryModeResolver)},
+		load.DiscoveryOptionsFromContext(ctx)...,
+	)
+	discoverer := load.NewDiscoverLoader(nil, binaryName, opts...)
 	lgr := logger.FromContext(ctx)
 
 	var files []string

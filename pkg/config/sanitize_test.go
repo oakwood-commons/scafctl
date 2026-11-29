@@ -272,14 +272,22 @@ func TestSanitizeConfig(t *testing.T) {
 		cfg := &Config{
 			Telemetry:  TelemetryConfig{Endpoint: "https://otlp.example.com", ServiceName: "svc"},
 			GoTemplate: GoTemplateConfig{CacheSize: 500},
-			Discovery:  DiscoveryConfig{ActionFiles: []string{"actions.yaml"}},
-			Plugins:    PluginsConfig{FetchCooldown: "30s"},
+			Discovery: DiscoveryConfig{
+				ActionFiles:         []string{"actions.yaml"},
+				AdditionalFileNames: []string{"pipeline.yaml", "workflow.yaml"},
+			},
+			Plugins: PluginsConfig{FetchCooldown: "30s"},
 		}
 		sanitized := SanitizeConfig(cfg)
 		assert.Equal(t, "https://otlp.example.com", sanitized.Telemetry.Endpoint)
 		assert.Equal(t, "svc", sanitized.Telemetry.ServiceName)
 		assert.Equal(t, 500, sanitized.GoTemplate.CacheSize)
 		assert.Equal(t, []string{"actions.yaml"}, sanitized.Discovery.ActionFiles)
+		assert.Equal(t, []string{"pipeline.yaml", "workflow.yaml"}, sanitized.Discovery.AdditionalFileNames)
+		sanitized.Discovery.ActionFiles[0] = "mutated-action.yaml"
+		sanitized.Discovery.AdditionalFileNames[0] = "mutated-sol.yaml"
+		assert.Equal(t, "actions.yaml", cfg.Discovery.ActionFiles[0], "sanitized ActionFiles slice must be cloned")
+		assert.Equal(t, "pipeline.yaml", cfg.Discovery.AdditionalFileNames[0], "sanitized AdditionalFileNames slice must be cloned")
 		assert.Equal(t, "30s", sanitized.Plugins.FetchCooldown)
 	})
 }

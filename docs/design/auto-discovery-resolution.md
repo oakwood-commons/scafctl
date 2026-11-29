@@ -91,9 +91,14 @@ The search combines folder prefixes with file names in this order:
 8. `taskfile.yml`
 
 This produces 24 candidate paths checked in priority order (3 folders x 8 names).
+Additional bare solution file names configured via `discovery.additionalFileNames`
+in `config.yaml` (or `RootOptions.SolutionDiscoveryFileNames` for embedders) are
+appended without duplicates after these 8 built-in names per folder so standard
+names such as `solution.yaml` continue to take priority.
 
-Action file names (`actions.yaml`, `actions.yml`, or embedder-configured
-`ActionDiscoveryFileNames`) are not included in the default 24-path list:
+Action file names (`actions.yaml`, `actions.yml`, `discovery.actionFiles`, or
+embedder-configured `ActionDiscoveryFileNames`) are not included in the default
+solution candidate list:
 
 - **`DiscoveryModeDefault` / `DiscoveryModeSolution`** (e.g., `lint`, `render`,
   `run solution`) -- Searches only the 24 solution/taskfile candidate paths.
@@ -185,7 +190,9 @@ type Discovery struct {
 func NewDiscoverLoader(files *FileLoader, binaryName string, opts ...DiscoverOption) *DiscoverLoader
 func WithDiscoveryMode(mode settings.DiscoveryMode) DiscoverOption
 func WithCustomActionFiles(names []string) DiscoverOption
+func WithAdditionalSolutionFiles(names []string) DiscoverOption
 func WithDiscoveryRisk(risk DiscoveryRisk) DiscoverOption
+func DiscoveryOptionsFromContext(ctx context.Context) []DiscoverOption
 func DiscoverPath(ctx context.Context, risk DiscoveryRisk, opts ...DiscoverOption) (string, error)
 
 func (l *DiscoverLoader) Discover(ctx context.Context) ([]Discovery, error)

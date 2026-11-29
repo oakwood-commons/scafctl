@@ -1100,6 +1100,13 @@ type DiscoveryConfig struct {
 	// and as the fallback in resolver mode ("run resolver", "validate resolver").
 	// When empty, the built-in defaults ("actions.yaml", "actions.yml") are used.
 	ActionFiles []string `json:"actionFiles,omitempty" yaml:"actionFiles,omitempty" mapstructure:"actionFiles" doc:"Action file names for action-mode and resolver-fallback auto-discovery" maxItems:"20"`
+
+	// AdditionalFileNames lists additional solution file names appended (without
+	// duplicates) after the built-in solution file names during auto-discovery.
+	// Unlike ActionFiles, which replaces the default action file names,
+	// AdditionalFileNames extends the built-in list so standard names such as
+	// "solution.yaml" continue to work everywhere.
+	AdditionalFileNames []string `json:"additionalFileNames,omitempty" yaml:"additionalFileNames,omitempty" mapstructure:"additionalFileNames" doc:"Additional solution file names appended to built-in auto-discovery defaults" maxItems:"20"`
 }
 
 // APIServerConfig holds REST API server configuration.

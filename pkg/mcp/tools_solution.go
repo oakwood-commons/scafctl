@@ -273,8 +273,10 @@ func (s *Server) registerSolutionTools() {
 }
 
 // handleListSolutions lists available solutions from the local catalog.
-func (s *Server) handleListSolutions(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (s *Server) handleListSolutions(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	name := request.GetString("name", "")
+	reqCtx, cancel := s.requestContext(ctx)
+	defer cancel()
 
 	localCatalog, err := catalog.NewLocalCatalog(s.logger)
 	if err != nil {
@@ -284,7 +286,7 @@ func (s *Server) handleListSolutions(_ context.Context, request mcp.CallToolRequ
 		), nil
 	}
 
-	items, err := localCatalog.List(s.ctx, catalog.ArtifactKindSolution, name)
+	items, err := localCatalog.List(reqCtx, catalog.ArtifactKindSolution, name)
 	if err != nil {
 		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("failed to list solutions: %v", err),
 			WithSuggestion("Check your catalog configuration with get_config"),
@@ -294,7 +296,7 @@ func (s *Server) handleListSolutions(_ context.Context, request mcp.CallToolRequ
 
 	if len(items) == 0 {
 		// If catalog has no solutions, try discovering from workspace roots
-		workspaceFiles := s.discoverSolutionFiles(s.ctx)
+		workspaceFiles := s.discoverSolutionFiles(reqCtx)
 		if len(workspaceFiles) > 0 {
 			type discoveredSolution struct {
 				Path   string `json:"path"`
