@@ -85,3 +85,10 @@ type Store interface {
 func New(opts ...Option) (Store, error) {
 	return newStore(opts...)
 }
+
+// ListNamesReadOnly returns the names of stored secrets without creating directories,
+// accessing the OS keyring, or generating a master encryption key. If the secrets
+// directory does not exist yet, an empty slice is returned without error.
+func ListNamesReadOnly(ctx context.Context, opts ...Option) ([]string, error) {
+	return listNamesReadOnly(ctx, opts...)
+}

@@ -268,18 +268,37 @@ type Store interface {
 }
 ```
 
-### Constructor
+### Constructors and Context Helpers
 
 ```go
 func New(opts ...Option) (Store, error)
+func ListNamesReadOnly(ctx context.Context, opts ...Option) ([]string, error)
+func WithStore(ctx context.Context, store Store) context.Context
+func FromContext(ctx context.Context) Store
+func UsableContextStore(ctx context.Context, binaryName string) Store
 ```
 
 ### Options
 
 ```go
+func WithBinaryName(name string) Option
 func WithSecretsDir(dir string) Option
 func WithKeyring(kr Keyring) Option
 func WithLogger(logger logr.Logger) Option
+func WithRequireSecureKeyring(require bool) Option
+func WithOrphanCleanup(clean bool) Option
+```
+
+### Embedder Naming Helpers
+
+```go
+func SecretKeyEnvVar(binaryName string) string
+func DirEnvVar(binaryName string) string
+func RequireSecureKeyringEnvVar(binaryName string) string
+func KeyringServiceFor(binaryName string) string
+func InternalSecretPrefixFor(binaryName string) string
+func SecretTypeFor(name, prefix string) string
+func ListSecretItems(names []string, includeInternal bool, binaryName string) []SecretListItem
 ```
 
 ### Errors

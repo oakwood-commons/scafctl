@@ -4,157 +4,212 @@
 package secrets
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 )
 
+type importRunOptions struct {
+	inputFile    string
+	dryRun       bool
+	overwrite    bool
+	readPassword func(ctx context.Context) (string, error)
+}
+
 // CommandImport creates the 'secrets import' command.
-func CommandImport(_ *settings.Run, _ *terminal.IOStreams, _ string) *cobra.Command {
+func CommandImport(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *cobra.Command {
 	var (
+		fileFlag      string
 		dryRunFlag    bool
 		overwriteFlag bool
 	)
 
+	binName := effectiveBinaryName(cliParams)
+
 	cmd := &cobra.Command{
-		Use:   "import <file>",
+		Use:   "import [file]",
 		Short: "Import secrets from a file",
-		Long: `Import secrets from a file created by 'secrets export'.
+		Long: strings.ReplaceAll(`Import secrets from a file created by 'secrets export'.
 
 Supports both plaintext (YAML/JSON) and encrypted formats.
 Format is auto-detected from file content.
 
 Internal secrets (scafctl.*) in the import file are automatically skipped.
 
+Pass the file path either positionally or via -f/--file.
 Use --dry-run to preview what would be imported without making changes.
-Use --overwrite to replace existing secrets.`,
-		Args: cobra.ExactArgs(1),
+Use --overwrite to replace existing secrets.`, settings.CliBinaryName, binName),
+		Args:         cobra.MaximumNArgs(1),
+		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			w := writer.FromContext(ctx)
 			if w == nil {
 				return fmt.Errorf("writer not initialized in context")
 			}
-			inputFile := args[0]
 
-			store, err := newStoreFromContext(ctx)
-			if err != nil {
-				err := fmt.Errorf("failed to initialize secrets store: %w", err)
-				w.Errorf("%v", err)
-				return exitcode.WithCode(err, exitcode.ConfigError)
-			}
-
-			// Read file
-			fileData, err := os.ReadFile(inputFile)
-			if err != nil {
-				err := fmt.Errorf("failed to read file '%s': %w", inputFile, err)
-				w.Errorf("%v", err)
-				return exitcode.WithCode(err, exitcode.FileNotFound)
-			}
-
-			// Read password for encrypted files if needed
-			var password string
-			if secrets.IsEncrypted(fileData) {
-				w.WarnStderrf("Enter decryption password: ")
-				passwordBytes, err := term.ReadPassword(int(os.Stdin.Fd())) //nolint:gosec // G115: Fd() fits in int on all supported platforms
-				if err != nil {
-					err := fmt.Errorf("failed to read password: %w", err)
-					w.Errorf("%v", err)
-					return exitcode.WithCode(err, exitcode.GeneralError)
-				}
-				password = string(passwordBytes)
-				w.Plainln("")
-			}
-
-			// Parse and validate import data
-			importResult, err := secrets.Import(fileData, secrets.ImportOptions{
-				Password: password,
-			})
-			if err != nil {
+			if len(args) == 1 && fileFlag != "" {
+				err := fmt.Errorf("cannot specify both positional file argument and -f/--file flag")
 				w.Errorf("%v", err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 
-			if importResult.VersionMismatch {
-				w.Warningf("Warning: Import file version '%s' does not match expected version\n",
-					importResult.Version)
+			inputFile := fileFlag
+			if len(args) == 1 {
+				inputFile = args[0]
+			}
+			if inputFile == "" {
+				err := fmt.Errorf("import file is required (pass <file> or -f/--file)")
+				w.Errorf("%v", err)
+				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 
-			if len(importResult.Secrets) == 0 {
-				w.Warning("No user secrets found in import file")
-				return nil
-			}
-
-			// Dry run - just preview
-			if dryRunFlag {
-				w.Info("Dry run - would import:")
-				for _, secret := range importResult.Secrets {
-					w.Infof("  - %s (%d bytes)\n", secret.Name, len(secret.Value))
-				}
-				if importResult.SkippedInternal > 0 {
-					w.Warningf("Skipped %d internal secret(s)\n", importResult.SkippedInternal)
-				}
-				return nil
-			}
-
-			// Import secrets
-			imported := 0
-			updated := 0
-			skipped := 0
-
-			for _, secret := range importResult.Secrets {
-				exists, err := store.Exists(ctx, secret.Name)
-				if err != nil {
-					w.Warningf("Failed to check if '%s' exists: %v\n", secret.Name, err)
-					continue
-				}
-
-				if exists && !overwriteFlag {
-					w.Warningf("Skipping existing secret: %s (use --overwrite to replace)\n", secret.Name)
-					skipped++
-					continue
-				}
-
-				if err := store.Set(ctx, secret.Name, []byte(secret.Value)); err != nil {
-					w.Warningf("Failed to import '%s': %v\n", secret.Name, err)
-					continue
-				}
-
-				if exists {
-					updated++
-				} else {
-					imported++
-				}
-			}
-
-			// Summary
-			w.Successf("Import complete:\n")
-			if imported > 0 {
-				w.Successf("  - Created: %d\n", imported)
-			}
-			if updated > 0 {
-				w.Successf("  - Updated: %d\n", updated)
-			}
-			if skipped > 0 {
-				w.Warningf("  - Skipped: %d\n", skipped)
-			}
-			if importResult.SkippedInternal > 0 {
-				w.Warningf("  - Skipped internal: %d\n", importResult.SkippedInternal)
-			}
-
-			return nil
+			return runImport(ctx, cliParams, importRunOptions{
+				inputFile: inputFile,
+				dryRun:    dryRunFlag,
+				overwrite: overwriteFlag,
+			})
 		},
 	}
 
+	cmd.Flags().StringVarP(&fileFlag, "file", "f", "", "Import file path")
 	cmd.Flags().BoolVar(&dryRunFlag, "dry-run", false, "Preview import without making changes")
 	cmd.Flags().BoolVar(&overwriteFlag, "overwrite", false, "Overwrite existing secrets")
 
 	return cmd
+}
+
+func runImport(ctx context.Context, cliParams *settings.Run, opts importRunOptions) error {
+	w := writer.FromContext(ctx)
+	if w == nil {
+		return fmt.Errorf("writer not initialized in context")
+	}
+
+	store, err := newStoreFromContext(ctx, cliParams)
+	if err != nil {
+		err := fmt.Errorf("failed to initialize secrets store: %w", err)
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.ConfigError)
+	}
+
+	// Read file
+	fileData, err := os.ReadFile(opts.inputFile)
+	if err != nil {
+		err := fmt.Errorf("failed to read file '%s': %w", opts.inputFile, err)
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.FileNotFound)
+	}
+
+	// Read password for encrypted files if needed
+	var password string
+	if secrets.IsEncrypted(fileData) {
+		if opts.readPassword != nil {
+			password, err = opts.readPassword(ctx)
+		} else {
+			in := input.FromContext(ctx)
+			if in == nil {
+				return fmt.Errorf("input not initialized in context")
+			}
+			password, err = in.ReadPassword(input.NewPasswordOptions().
+				WithPrompt("Enter decryption password: ").
+				WithConfirmation(false).
+				WithMinLength(1))
+		}
+		if err != nil {
+			err := fmt.Errorf("failed to read password: %w", err)
+			w.Errorf("%v", err)
+			return exitcode.WithCode(err, exitcode.GeneralError)
+		}
+	}
+
+	// Parse and validate import data
+	binName := effectiveBinaryName(cliParams)
+	importResult, err := secrets.Import(fileData, secrets.ImportOptions{
+		Password:       password,
+		InternalPrefix: secrets.InternalSecretPrefixFor(binName),
+	})
+	if err != nil {
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
+	if importResult.VersionMismatch {
+		w.Warningf("Warning: Import file version '%s' does not match expected version\n",
+			importResult.Version)
+	}
+
+	if len(importResult.Secrets) == 0 {
+		w.Warning("No user secrets found in import file")
+		return nil
+	}
+
+	// Dry run - just preview
+	if opts.dryRun {
+		w.Info("Dry run - would import:")
+		for _, secret := range importResult.Secrets {
+			w.Infof("  - %s (%d bytes)\n", secret.Name, len(secret.Value))
+		}
+		if importResult.SkippedInternal > 0 {
+			w.Warningf("Skipped %d internal secret(s)\n", importResult.SkippedInternal)
+		}
+		return nil
+	}
+
+	// Import secrets
+	imported := 0
+	updated := 0
+	skipped := 0
+
+	for _, secret := range importResult.Secrets {
+		exists, err := store.Exists(ctx, secret.Name)
+		if err != nil {
+			w.Warningf("Failed to check if '%s' exists: %v\n", secret.Name, err)
+			continue
+		}
+
+		if exists && !opts.overwrite {
+			w.Warningf("Skipping existing secret: %s (use --overwrite to replace)\n", secret.Name)
+			skipped++
+			continue
+		}
+
+		if err := store.Set(ctx, secret.Name, []byte(secret.Value)); err != nil {
+			w.Warningf("Failed to import '%s': %v\n", secret.Name, err)
+			continue
+		}
+
+		if exists {
+			updated++
+		} else {
+			imported++
+		}
+	}
+
+	// Summary
+	if cliParams == nil || !cliParams.IsQuiet {
+		w.Successf("Import complete:\n")
+		if imported > 0 {
+			w.Successf("  - Created: %d\n", imported)
+		}
+		if updated > 0 {
+			w.Successf("  - Updated: %d\n", updated)
+		}
+		if skipped > 0 {
+			w.Warningf("  - Skipped: %d\n", skipped)
+		}
+		if importResult.SkippedInternal > 0 {
+			w.Warningf("  - Skipped internal: %d\n", importResult.SkippedInternal)
+		}
+	}
+
+	return nil
 }

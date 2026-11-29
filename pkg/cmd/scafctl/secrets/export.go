@@ -6,7 +6,6 @@ package secrets
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -38,10 +37,7 @@ func CommandExport(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 		allFlag     bool
 	)
 
-	binaryName := settings.CliBinaryName
-	if cliParams != nil && cliParams.BinaryName != "" {
-		binaryName = cliParams.BinaryName
-	}
+	binaryName := effectiveBinaryName(cliParams)
 
 	cmd := &cobra.Command{
 		Use:   "export",
@@ -104,7 +100,7 @@ func runExport(ctx context.Context, cliParams *settings.Run, opts exportRunOptio
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
-	store, err := newStoreFromContext(ctx)
+	store, err := newStoreFromContext(ctx, cliParams)
 	if err != nil {
 		err := fmt.Errorf("failed to initialize secrets store: %w", err)
 		w.Errorf("%v", err)
@@ -121,10 +117,7 @@ func runExport(ctx context.Context, cliParams *settings.Run, opts exportRunOptio
 
 	// Filter secrets based on --all flag across both the configured binary
 	// namespace and the default internal namespace.
-	var binaryName string
-	if cliParams != nil {
-		binaryName = cliParams.BinaryName
-	}
+	binaryName := effectiveBinaryName(cliParams)
 	prefix := secrets.InternalSecretPrefixFor(binaryName)
 	filtered := secrets.FilterSecretsFor(names, opts.all, prefix)
 	if prefix != secrets.InternalSecretPrefix {
@@ -217,8 +210,8 @@ func runExport(ctx context.Context, cliParams *settings.Run, opts exportRunOptio
 		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
 
-	// Write to file
-	if err := os.WriteFile(opts.outputFile, exportBytes, 0o600); err != nil {
+	// Write to file with owner-only permissions even when overwriting an existing file.
+	if err := secrets.WriteExportFile(opts.outputFile, exportBytes); err != nil {
 		err := fmt.Errorf("failed to write export file: %w", err)
 		w.Errorf("%v", err)
 		return exitcode.WithCode(err, exitcode.GeneralError)

@@ -7,6 +7,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 
 	"github.com/oakwood-commons/scafctl/pkg/secrets/secretcrypto"
 	"gopkg.in/yaml.v3"
@@ -21,6 +24,9 @@ func IsEncrypted(data []byte) bool {
 type ImportOptions struct {
 	// Password for decrypting encrypted imports. Required when data is encrypted.
 	Password string `json:"-"` // nosec G117 -- not serialized, used only as function parameter
+	// InternalPrefix is an optional internal secret prefix (e.g. "mycli.") to skip
+	// in addition to the default internal prefix.
+	InternalPrefix string `json:"-"`
 }
 
 // ImportResult holds the result of parsing an import file.
@@ -63,7 +69,7 @@ func Import(data []byte, opts ImportOptions) (*ImportResult, error) {
 	userSecrets := make([]secretcrypto.ExportedSecret, 0, len(importData.Secrets))
 	skippedInternal := 0
 	for _, secret := range importData.Secrets {
-		if err := ValidateUserSecretName(secret.Name); err != nil {
+		if err := ValidateUserSecretNameFor(secret.Name, opts.InternalPrefix); err != nil {
 			skippedInternal++
 			continue
 		}
@@ -135,4 +141,44 @@ func parseSecretData(data []byte, out *secretcrypto.ExportFormat) error {
 		}
 	}
 	return nil
+}
+
+// WriteExportFile writes serialized secret export data to filePath while
+// enforcing 0600 permissions before writing any bytes, even when overwriting
+// an existing file with broader permissions.
+func WriteExportFile(filePath string, data []byte) error {
+	cleanPath := filepath.Clean(filePath)
+	baseName := filepath.Base(cleanPath)
+	if baseName == "." || baseName == ".." || baseName == string(filepath.Separator) {
+		return fmt.Errorf("invalid export file path %q", filePath)
+	}
+
+	root, err := os.OpenRoot(filepath.Dir(cleanPath))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+
+	f, err := root.OpenFile(baseName, os.O_WRONLY|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+
+	writeErr := func() error {
+		if runtime.GOOS != "windows" {
+			if err := f.Chmod(0o600); err != nil {
+				return err
+			}
+		}
+		if err := f.Truncate(0); err != nil {
+			return err
+		}
+		_, err := f.Write(data)
+		return err
+	}()
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
 }

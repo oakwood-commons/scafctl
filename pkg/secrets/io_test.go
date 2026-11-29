@@ -5,6 +5,9 @@ package secrets
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/oakwood-commons/scafctl/pkg/secrets/secretcrypto"
@@ -69,6 +72,23 @@ func TestImport_FiltersInternalSecrets(t *testing.T) {
 	assert.Equal(t, "user-secret", result.Secrets[0].Name)
 	assert.Equal(t, "other-secret", result.Secrets[1].Name)
 	assert.Equal(t, 1, result.SkippedInternal)
+
+	embedderData := secretcrypto.ExportFormat{
+		Version: secretcrypto.ExportVersion,
+		Secrets: []secretcrypto.ExportedSecret{
+			{Name: "user-secret", Value: "value1"},
+			{Name: "mycli.auth.token", Value: "embedder-internal"},
+			{Name: "scafctl.auth.token", Value: "default-internal"},
+		},
+	}
+	embedderJSON, err := json.Marshal(embedderData)
+	require.NoError(t, err)
+
+	embedderResult, err := Import(embedderJSON, ImportOptions{InternalPrefix: "mycli."})
+	require.NoError(t, err)
+	require.Len(t, embedderResult.Secrets, 1)
+	assert.Equal(t, "user-secret", embedderResult.Secrets[0].Name)
+	assert.Equal(t, 2, embedderResult.SkippedInternal)
 }
 
 func TestImport_VersionMismatch(t *testing.T) {
@@ -326,4 +346,19 @@ func TestIsEncrypted(t *testing.T) {
 	assert.True(t, IsEncrypted([]byte(secretcrypto.EncryptedHeader+"rest")))
 	assert.False(t, IsEncrypted([]byte("plain text")))
 	assert.False(t, IsEncrypted([]byte{}))
+}
+
+func TestWriteExportFile_TightensPermissionsOnOverwrite(t *testing.T) {
+	outPath := filepath.Join(t.TempDir(), "exported-secrets.yaml")
+	require.NoError(t, os.WriteFile(outPath, []byte("old-wide-perms"), 0o644)) //nolint:gosec // intentional permissive seed
+	require.NoError(t, WriteExportFile(outPath, []byte("new-secret-payload")))
+
+	got, err := os.ReadFile(outPath)
+	require.NoError(t, err)
+	assert.Equal(t, "new-secret-payload", string(got))
+	if runtime.GOOS != "windows" {
+		info, statErr := os.Stat(outPath)
+		require.NoError(t, statErr)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	}
 }

@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"sync"
 
 	"github.com/go-logr/logr"
@@ -14,12 +16,16 @@ import (
 
 // store implements the Store interface.
 type store struct {
+	binaryName     string
+	keyringService string
 	secretsDir     string
 	keyring        Keyring
 	masterKey      []byte
 	logger         logr.Logger
 	keyringBackend string
 	cleanOrphans   bool
+	requireSecure  bool
+	explicitTarget bool
 	mu             sync.RWMutex
 }
 
@@ -30,11 +36,19 @@ func newStore(opts ...Option) (*store, error) {
 		opt(cfg)
 	}
 
+	binName := resolveBinaryName(cfg.binaryName)
+	keyringService := binName
+
+	requireSecure := cfg.requireSecureKeyring
+	if !cfg.requireSecureKeyringSet {
+		requireSecure = strings.EqualFold(strings.TrimSpace(os.Getenv(requireSecureEnvVarNormalized(binName))), "true")
+	}
+
 	// Determine secrets directory
 	secretsDir := cfg.secretsDir
 	if secretsDir == "" {
 		var err error
-		secretsDir, err = getSecretsDir()
+		secretsDir, err = getSecretsDirForNormalized(binName)
 		if err != nil {
 			return nil, fmt.Errorf("determining secrets directory: %w", err)
 		}
@@ -48,14 +62,18 @@ func newStore(opts ...Option) (*store, error) {
 	// Set up keyring
 	keyring := cfg.keyring
 	if keyring == nil {
-		keyring = NewDefaultKeyring()
+		keyring = newDefaultKeyringForNormalized(binName)
 	}
 
 	s := &store{
-		secretsDir:   secretsDir,
-		keyring:      keyring,
-		logger:       cfg.logger,
-		cleanOrphans: cfg.cleanOrphans,
+		binaryName:     binName,
+		keyringService: keyringService,
+		secretsDir:     secretsDir,
+		keyring:        keyring,
+		logger:         cfg.logger,
+		cleanOrphans:   cfg.cleanOrphans,
+		requireSecure:  requireSecure,
+		explicitTarget: cfg.binaryNameExplicit || cfg.secretsDirExplicit || cfg.keyringExplicit,
 	}
 
 	// Initialize master key
@@ -71,7 +89,7 @@ func newStore(opts ...Option) (*store, error) {
 	// Warn when falling back to an insecure backend — the master encryption key is stored
 	// in a plaintext file or environment variable rather than the OS keychain.
 	if s.keyringBackend == KeyringBackendFile || s.keyringBackend == KeyringBackendEnv {
-		if cfg.requireSecureKeyring {
+		if requireSecure {
 			return nil, fmt.Errorf(
 				"OS keyring is unavailable and settings.requireSecureKeyring is enabled; "+
 					"insecure keyring backend %q would be used — refusing to proceed. "+
@@ -96,11 +114,11 @@ func (s *store) SecretsDir() string {
 
 // initMasterKey retrieves or creates the master encryption key.
 // If the key doesn't exist in the keyring:
-//   - If there are existing secrets, they are orphaned and deleted
+//   - If there are existing secrets and cleanOrphans is enabled, they are deleted
 //   - A new key is generated and stored in the keyring
 func (s *store) initMasterKey() error {
 	// Try to get existing master key
-	key, err := GetMasterKeyFromKeyring(s.keyring)
+	key, err := GetMasterKeyFromKeyringFor(s.keyring, s.keyringService)
 	if err == nil {
 		s.masterKey = key
 		s.logger.V(1).Info("loaded existing master key from keyring")
@@ -127,10 +145,10 @@ func (s *store) initMasterKey() error {
 				"use WithOrphanCleanup(true) to auto-delete or manually remove the directory",
 				ErrOrphanedSecrets, len(existingSecrets), s.secretsDir)
 		}
-		s.logger.Info("WARNING: found orphaned secrets due to missing master key — these secrets "+
+		s.logger.Info(fmt.Sprintf("WARNING: found orphaned secrets due to missing master key — these secrets "+
 			"are no longer decryptable and will be deleted. This typically happens after an OS "+
-			"keychain reset or reinstall. Use 'scafctl secrets export' before clearing the keychain "+
-			"to create a recoverable backup.",
+			"keychain reset or reinstall. Use '%s secrets export' before clearing the keychain "+
+			"to create a recoverable backup.", s.binaryName),
 			"count", len(existingSecrets),
 			"secretsDir", s.secretsDir,
 		)
@@ -147,7 +165,7 @@ func (s *store) initMasterKey() error {
 	}
 
 	// Store in keyring
-	if err := SetMasterKeyInKeyring(s.keyring, newKey); err != nil {
+	if err := SetMasterKeyInKeyringFor(s.keyring, s.keyringService, newKey); err != nil {
 		return fmt.Errorf("storing master key in keyring: %w", err)
 	}
 
@@ -413,7 +431,7 @@ func (s *store) Rotate(ctx context.Context) error {
 	}
 
 	// Step 6: Update keyring with new key
-	if err := SetMasterKeyInKeyring(s.keyring, newKey); err != nil {
+	if err := SetMasterKeyInKeyringFor(s.keyring, s.keyringService, newKey); err != nil {
 		s.logger.Error(err, "failed to update keyring, rolling back all secrets")
 
 		// Rollback all secrets to old key

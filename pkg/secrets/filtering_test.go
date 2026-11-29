@@ -44,6 +44,90 @@ func TestSecretType(t *testing.T) {
 	assert.Equal(t, "user", SecretType(""))
 }
 
+func TestSecretTypeFor(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "internal", SecretTypeFor("mycli.auth.token", "mycli."))
+	assert.Equal(t, "internal", SecretTypeFor("scafctl.auth.token", "mycli."))
+	assert.Equal(t, "internal", SecretTypeFor("scafctl.auth.token", ""))
+	assert.Equal(t, "user", SecretTypeFor("api-token", "mycli."))
+}
+
+func TestValidateUserSecretNameFor(t *testing.T) {
+	t.Parallel()
+
+	assert.Error(t, ValidateUserSecretNameFor("mycli.auth.token", "mycli."))
+	assert.Error(t, ValidateUserSecretNameFor("scafctl.auth.token", "mycli."))
+	assert.NoError(t, ValidateUserSecretNameFor("api-token", "mycli."))
+
+	assert.Error(t, ValidateSecretNameFor("scafctl.auth.token", false, "mycli."))
+	assert.NoError(t, ValidateSecretNameFor("scafctl.auth.token", true, "mycli."))
+	assert.Error(t, ValidateSecretNameFor("mycli.auth.token", false, "mycli."))
+	assert.NoError(t, ValidateSecretNameFor("mycli.auth.token", true, "mycli."))
+}
+
+func TestListSecretItems(t *testing.T) {
+	t.Parallel()
+
+	t.Run("empty input returns non-nil empty slice", func(t *testing.T) {
+		t.Parallel()
+		items := ListSecretItems(nil, false, "mycli")
+		assert.NotNil(t, items)
+		assert.Empty(t, items)
+	})
+
+	t.Run("excludes internal secrets by default and sorts alphabetically", func(t *testing.T) {
+		t.Parallel()
+		names := []string{"zeta", "mycli.auth.token", "alpha", "scafctl.auth.token"}
+		items := ListSecretItems(names, false, "mycli")
+		assert.Equal(t, []SecretListItem{
+			{Name: "alpha", Type: "user"},
+			{Name: "zeta", Type: "user"},
+		}, items)
+	})
+
+	t.Run("includes and classifies internal secrets when requested", func(t *testing.T) {
+		t.Parallel()
+		names := []string{"zeta", "mycli.auth.token", "alpha", "scafctl.auth.token"}
+		items := ListSecretItems(names, true, "mycli")
+		assert.Equal(t, []SecretListItem{
+			{Name: "alpha", Type: "user"},
+			{Name: "mycli.auth.token", Type: "internal"},
+			{Name: "scafctl.auth.token", Type: "internal"},
+			{Name: "zeta", Type: "user"},
+		}, items)
+	})
+
+	t.Run("normalizes executable suffix and dotted binary names consistently with WithBinaryName", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "my.tool.cli.", InternalSecretPrefixFor("my.tool.cli.exe"))
+		names := []string{"api-key", "my.tool.cli.auth.token", "scafctl.auth.token"}
+		assert.Equal(t, []SecretListItem{
+			{Name: "api-key", Type: "user"},
+		}, ListSecretItems(names, false, "my.tool.cli.exe"))
+		assert.Equal(t, []SecretListItem{
+			{Name: "api-key", Type: "user"},
+			{Name: "my.tool.cli.auth.token", Type: "internal"},
+			{Name: "scafctl.auth.token", Type: "internal"},
+		}, ListSecretItems(names, true, "my.tool.cli.exe"))
+	})
+}
+
+func BenchmarkListSecretItems(b *testing.B) {
+	names := []string{
+		"zeta-token",
+		"mycli.auth.entra.refresh_token",
+		"alpha-token",
+		"scafctl.auth.github.token",
+		"db-password",
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = ListSecretItems(names, true, "mycli")
+	}
+}
+
 func TestValidateSecretName(t *testing.T) {
 	t.Parallel()
 

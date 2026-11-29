@@ -18,43 +18,66 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// newStoreFromContext creates a secrets.Store, honoring the RequireSecureKeyring
-// setting from the application config when available in ctx.
-func newStoreFromContext(ctx context.Context) (secrets.Store, error) {
-	var opts []secrets.Option
-	if cfg := config.FromContext(ctx); cfg != nil {
-		opts = append(opts, secrets.WithRequireSecureKeyring(cfg.Settings.RequireSecureKeyring))
+// effectiveBinaryName returns the canonical CLI binary name from cliParams,
+// falling back to settings.CliBinaryName when unset.
+func effectiveBinaryName(cliParams *settings.Run) string {
+	if cliParams != nil && strings.TrimSpace(cliParams.BinaryName) != "" {
+		return secrets.KeyringServiceFor(cliParams.BinaryName)
 	}
-	return secrets.New(opts...)
+	return settings.CliBinaryName
+}
+
+// newStoreFromContext returns a usable secrets.Store from ctx when present
+// (e.g. via RootOptions.SecretStore), or initializes a store scoped to the
+// configured binary name and RequireSecureKeyring setting.
+func newStoreFromContext(ctx context.Context, cliParams *settings.Run) (secrets.Store, error) {
+	binName := effectiveBinaryName(cliParams)
+	if store := secrets.UsableContextStore(ctx, binName); store != nil {
+		return store, nil
+	}
+
+	cfgFallback := false
+	if cfg := config.FromContext(ctx); cfg != nil {
+		cfgFallback = cfg.Settings.RequireSecureKeyring
+	}
+	return secrets.New(
+		secrets.WithBinaryName(binName),
+		secrets.WithRequireSecureKeyring(secrets.EffectiveRequireSecureKeyring(binName, cfgFallback)),
+	)
 }
 
 // CommandSecrets creates the 'secrets' command.
 func CommandSecrets(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+	binName := effectiveBinaryName(cliParams)
+	envPrefix := settings.SafeEnvPrefix(binName)
+	longHelp := strings.ReplaceAll(heredoc.Doc(`
+		Securely manage encrypted secrets for authentication and configuration.
+
+		Secrets are encrypted with AES-256-GCM and stored in XDG-compliant locations:
+		  - Linux:   ~/.local/share/scafctl/secrets/
+		  - macOS:   ~/.local/share/scafctl/secrets/
+		  - Windows: %LOCALAPPDATA%\scafctl\secrets\
+
+		The master encryption key is stored in your OS keychain when available
+		(macOS Keychain, Windows Credential Manager, or the Linux Secret Service).
+		When no OS keychain is available (common on headless, WSL, or CI Linux),
+		the key falls back to the SCAFCTL_SECRET_KEY environment variable, and then
+		to a 0600-permission file under the data directory (master.key). File and
+		environment backends are less secure than the OS keychain; set
+		settings.requireSecureKeyring in config (or the SCAFCTL_REQUIRE_SECURE_KEYRING
+		environment variable) to require the OS keychain and refuse the fallback.
+
+		Internal secrets:
+		  Secret names starting with the binary name followed by "." are used internally (e.g. auth tokens).
+		  By default they are hidden. Use --all on subcommands to include them.
+	`), "SCAFCTL_", envPrefix+"_")
+	longHelp = strings.ReplaceAll(longHelp, settings.CliBinaryName, binName)
+
 	cmd := cmdutil.MakeHelpOnlyGroup(&cobra.Command{
-		Use:     "secrets",
-		Aliases: []string{"secret"},
-		Short:   "Manage encrypted secrets",
-		Long: strings.ReplaceAll(heredoc.Doc(`
-			Securely manage encrypted secrets for authentication and configuration.
-
-			Secrets are encrypted with AES-256-GCM and stored in XDG-compliant locations:
-			  - Linux:   ~/.local/share/scafctl/secrets/
-			  - macOS:   ~/.local/share/scafctl/secrets/
-			  - Windows: %LOCALAPPDATA%\scafctl\secrets\
-
-			The master encryption key is stored in your OS keychain when available
-			(macOS Keychain, Windows Credential Manager, or the Linux Secret Service).
-			When no OS keychain is available (common on headless, WSL, or CI Linux),
-			the key falls back to the SCAFCTL_SECRET_KEY environment variable, and then
-			to a 0600-permission file under the data directory (master.key). File and
-			environment backends are less secure than the OS keychain; set
-			settings.requireSecureKeyring in config (or the SCAFCTL_REQUIRE_SECURE_KEYRING
-			environment variable) to require the OS keychain and refuse the fallback.
-
-			Internal secrets:
-			  Secret names starting with the binary name followed by "." are used internally (e.g. auth tokens).
-			  By default they are hidden. Use --all on subcommands to include them.
-		`), settings.CliBinaryName, cliParams.BinaryName),
+		Use:          "secrets",
+		Aliases:      []string{"secret"},
+		Short:        "Manage encrypted secrets",
+		Long:         longHelp,
 		SilenceUsage: true,
 	})
 

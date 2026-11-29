@@ -4,8 +4,10 @@
 package secrets
 
 import (
+	_ "embed"
 	"fmt"
 
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
@@ -16,6 +18,15 @@ import (
 	"github.com/spf13/cobra"
 )
 
+//go:embed secrets_list_schema.json
+var secretsListSchemaJSON []byte
+
+// secretsListColumnHints configures table column widths and priority for secrets list.
+var secretsListColumnHints = map[string]tui.ColumnHint{
+	"name": {MaxWidth: 48, Priority: 10, Flex: true},
+	"type": {MaxWidth: 12, Priority: 8},
+}
+
 // listOptions holds the options for the list command.
 type listOptions struct {
 	flags.KvxOutputFlags
@@ -24,14 +35,18 @@ type listOptions struct {
 
 // CommandList creates the 'secrets list' command.
 func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	binName := effectiveBinaryName(cliParams)
 	opts := &listOptions{
-		KvxOutputFlags: flags.KvxOutputFlags{AppName: cliParams.BinaryName},
+		KvxOutputFlags: flags.KvxOutputFlags{AppName: binName},
 	}
 
 	cmd := &cobra.Command{
-		Use:   "list",
-		Short: "List secrets",
-		Long:  fmt.Sprintf("List the names of all stored secrets. By default, internal %s.* secrets are excluded. Use --all to include them.", cliParams.BinaryName),
+		Use:          "list",
+		Aliases:      []string{"ls"},
+		Short:        "List secrets",
+		Long:         fmt.Sprintf("List the names of all stored secrets. By default, internal %s.* secrets are excluded. Use --all to include them.", binName),
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 			w := writer.FromContext(ctx)
@@ -39,49 +54,71 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 				return fmt.Errorf("writer not initialized in context")
 			}
 
-			store, err := newStoreFromContext(ctx)
-			if err != nil {
-				err := fmt.Errorf("failed to initialize secrets store: %w", err)
+			if err := flags.ValidateKvxOutputFormat(opts.Output); err != nil {
 				w.Errorf("%v", err)
-				return exitcode.WithCode(err, exitcode.ConfigError)
+				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 
-			names, err := store.List(ctx)
+			activeBin := effectiveBinaryName(cliParams)
+			var (
+				names []string
+				err   error
+			)
+			if store := secrets.UsableContextStore(ctx, activeBin); store != nil {
+				names, err = store.List(ctx)
+			} else {
+				names, err = secrets.ListNamesReadOnly(ctx, secrets.WithBinaryName(activeBin))
+			}
 			if err != nil {
 				err := fmt.Errorf("failed to list secrets: %w", err)
 				w.Errorf("%v", err)
 				return exitcode.WithCode(err, exitcode.GeneralError)
 			}
 
-			// Filter secrets based on --all flag
-			prefix := secrets.InternalSecretPrefixFor(cliParams.BinaryName)
-			filtered := secrets.FilterSecretsFor(names, opts.All, prefix)
+			items := secrets.ListSecretItems(names, opts.All, activeBin)
 
-			// Prepare output with kvx flags
-			kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags, kvx.WithIOStreams(ioStreams))
+			kvxOpts := flags.ToKvxOutputOptionsFromCmd(cmd, &opts.KvxOutputFlags,
+				kvx.WithOutputContext(ctx),
+				kvx.WithOutputNoColor(cliParams != nil && cliParams.NoColor),
+				kvx.WithOutputAppName(activeBin+" secrets list"),
+				kvx.WithOutputDisplaySchemaJSON(secretsListSchemaJSON),
+				kvx.WithIOStreams(ioStreams),
+				kvx.WithOutputColumnOrder([]string{"name", "type"}),
+				kvx.WithOutputColumnHints(secretsListColumnHints),
+			)
 
-			// Convert to slice of maps for table output
-			data := make([]map[string]interface{}, len(filtered))
-			for i, name := range filtered {
-				data[i] = map[string]interface{}{
-					"name": name,
-					"type": secrets.SecretType(name),
-				}
+			isQuiet := (cliParams != nil && cliParams.IsQuiet) || kvx.IsQuietFormat(kvxOpts.Format)
+			showEmptyNotice := len(items) == 0 &&
+				!kvx.IsStructuredFormat(kvxOpts.Format) &&
+				!isQuiet &&
+				!opts.Interactive &&
+				opts.Expression == "" &&
+				opts.Where == ""
+			if showEmptyNotice {
+				w.PlainStderr("No secrets found.")
 			}
 
-			if err := kvxOpts.Write(data); err != nil {
-				return err
+			if err := kvxOpts.Write(items); err != nil {
+				w.Errorf("%v", err)
+				return exitcode.WithCode(err, exitcode.GeneralError)
 			}
-
-			if len(filtered) == 0 && !cliParams.IsQuiet {
-				w.Warning("No secrets found")
-			}
-
 			return nil
 		},
 	}
 
 	flags.AddKvxOutputFlagsToStruct(cmd, &opts.KvxOutputFlags)
+	prevPreRunE := cmd.PreRunE
+	cmd.PreRunE = func(cmd *cobra.Command, args []string) error {
+		if prevPreRunE != nil {
+			if err := prevPreRunE(cmd, args); err != nil {
+				if w := writer.FromContext(cmd.Context()); w != nil {
+					w.Errorf("%v", err)
+				}
+				return exitcode.WithCode(err, exitcode.InvalidInput)
+			}
+		}
+		return nil
+	}
 	cmd.Flags().BoolVarP(&opts.All, "all", "a", false, "Include internal secrets (e.g. auth tokens)")
 
 	return cmd

@@ -18,16 +18,18 @@ import (
 // CommandDelete creates the 'secrets delete' command.
 func CommandDelete(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *cobra.Command {
 	var (
-		forceFlag bool
-		allFlag   bool
+		forceFlag      bool
+		allFlag        bool
+		ignoreNotFound bool
 	)
 
 	cmd := &cobra.Command{
-		Use:     "delete <name>",
-		Aliases: []string{"rm", "remove"},
-		Short:   "Delete a secret",
-		Long:    "Delete a secret by name. Use --force to skip confirmation.\nUse --all to allow deleting internal secrets (e.g. auth tokens).",
-		Args:    cobra.ExactArgs(1),
+		Use:          "delete <name>",
+		Aliases:      []string{"rm", "remove"},
+		Short:        "Delete a secret",
+		Long:         "Delete a secret by name. Use --force to skip confirmation.\nUse --ignore-not-found to exit 0 when the secret does not exist.\nUse --all to allow deleting internal secrets (e.g. auth tokens).",
+		Args:         cobra.ExactArgs(1),
+		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			w := writer.FromContext(ctx)
@@ -35,15 +37,17 @@ func CommandDelete(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 				return fmt.Errorf("writer not initialized in context")
 			}
 			name := args[0]
+			binName := effectiveBinaryName(cliParams)
+			isQuiet := cliParams != nil && cliParams.IsQuiet
 
 			// Validate name
-			prefix := secrets.InternalSecretPrefixFor(cliParams.BinaryName)
+			prefix := secrets.InternalSecretPrefixFor(binName)
 			if err := secrets.ValidateSecretNameFor(name, allFlag, prefix); err != nil {
 				w.Errorf("%v", err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 
-			store, err := newStoreFromContext(ctx)
+			store, err := newStoreFromContext(ctx, cliParams)
 			if err != nil {
 				err := fmt.Errorf("failed to initialize secrets store: %w", err)
 				w.Errorf("%v", err)
@@ -59,13 +63,20 @@ func CommandDelete(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 			}
 
 			if !exists {
-				w.Warningf("Secret '%s' does not exist\n", name)
-				return nil
+				if ignoreNotFound {
+					if !isQuiet {
+						w.PlainStderrf("Secret '%s' does not exist.", name)
+					}
+					return nil
+				}
+				err := fmt.Errorf("secret %q does not exist", name)
+				w.Errorf("%v", err)
+				return exitcode.WithCode(err, exitcode.FileNotFound)
 			}
 
 			// Warn about internal secret deletion
-			if secrets.IsInternalSecretFor(name, prefix) {
-				w.Warningf("⚠️  WARNING: This is an internal secret managed by %s.", cliParams.BinaryName)
+			if !isQuiet && (secrets.IsInternalSecretFor(name, prefix) || secrets.IsInternalSecret(name)) {
+				w.Warningf("⚠️  WARNING: This is an internal secret managed by %s.", binName)
 				w.Warning("   Deleting it may break authentication or other functionality.")
 			}
 
@@ -74,10 +85,10 @@ func CommandDelete(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 			if in == nil {
 				return fmt.Errorf("input not initialized in context")
 			}
-			skipConfirmation := forceFlag || cliParams.IsQuiet
+			skipConfirmation := forceFlag || isQuiet
 			confirmed, err := in.Confirm(input.NewConfirmOptions().
 				WithPrompt(fmt.Sprintf("Are you sure you want to delete secret '%s'?", name)).
-				WithDefault(skipConfirmation). // Default to true when skipping
+				WithDefault(skipConfirmation).
 				WithSkipCondition(skipConfirmation))
 			if err != nil {
 				err := fmt.Errorf("failed to read confirmation: %w", err)
@@ -85,7 +96,9 @@ func CommandDelete(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 				return exitcode.WithCode(err, exitcode.GeneralError)
 			}
 			if !confirmed {
-				w.Info("Deletion cancelled")
+				if !isQuiet {
+					w.Info("Deletion cancelled")
+				}
 				return nil
 			}
 
@@ -96,12 +109,15 @@ func CommandDelete(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 				return exitcode.WithCode(err, exitcode.GeneralError)
 			}
 
-			w.Successf("Deleted secret '%s'\n", name)
+			if !isQuiet {
+				w.Successf("Deleted secret '%s'\n", name)
+			}
 			return nil
 		},
 	}
 
 	cmd.Flags().BoolVar(&forceFlag, "force", false, "Skip confirmation prompt")
+	cmd.Flags().BoolVar(&ignoreNotFound, "ignore-not-found", false, "Treat a missing secret as a no-op instead of returning an error")
 	cmd.Flags().BoolVarP(&allFlag, "all", "a", false, "Include internal secrets (e.g. auth tokens)")
 
 	return cmd

@@ -18,6 +18,41 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// isNonInteractiveOSFile reports whether f is a readable non-TTY file or pipe.
+func isNonInteractiveOSFile(f *os.File) bool {
+	stat, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return (stat.Mode() & os.ModeCharDevice) == 0
+}
+
+// readPipedSecretInput reads secret bytes from in when in is not nil and not an
+// interactive character device. For non-file readers (e.g. bytes.Reader in test
+// harnesses), an empty buffer reports ok=false so missing-value invocations fail
+// cleanly; real OS pipes/file redirects report ok=true regardless of byte length.
+func readPipedSecretInput(in io.Reader) ([]byte, bool, error) {
+	if in == nil {
+		return nil, false, nil
+	}
+	isOSFile := false
+	if f, ok := in.(*os.File); ok {
+		isOSFile = true
+		if !isNonInteractiveOSFile(f) {
+			return nil, false, nil
+		}
+	}
+
+	data, err := io.ReadAll(bufio.NewReader(in))
+	if err != nil {
+		return nil, false, err
+	}
+	if !isOSFile && len(data) == 0 {
+		return nil, false, nil
+	}
+	return data, true, nil
+}
+
 // CommandSet creates the 'secrets set' command.
 func CommandSet(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	var (
@@ -26,10 +61,7 @@ func CommandSet(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string
 		overwriteFlag bool
 	)
 
-	binaryName := settings.CliBinaryName
-	if cliParams != nil && cliParams.BinaryName != "" {
-		binaryName = cliParams.BinaryName
-	}
+	binaryName := effectiveBinaryName(cliParams)
 
 	cmd := &cobra.Command{
 		Use:   "set <name> [value]",
@@ -41,7 +73,8 @@ func CommandSet(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string
   - Stdin:    echo value | scafctl secrets set name
 
 If the secret already exists, use --overwrite to replace it.`, settings.CliBinaryName, binaryName),
-		Args: cobra.RangeArgs(1, 2),
+		Args:         cobra.RangeArgs(1, 2),
+		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			w := writer.FromContext(ctx)
@@ -50,13 +83,14 @@ If the secret already exists, use --overwrite to replace it.`, settings.CliBinar
 			}
 			name := args[0]
 
-			// Validate name
-			if err := secrets.ValidateUserSecretName(name); err != nil {
+			// Validate name against both the embedder internal prefix and default internal prefix
+			prefix := secrets.InternalSecretPrefixFor(effectiveBinaryName(cliParams))
+			if err := secrets.ValidateUserSecretNameFor(name, prefix); err != nil {
 				w.Errorf("%v", err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 
-			store, err := newStoreFromContext(ctx)
+			store, err := newStoreFromContext(ctx, cliParams)
 			if err != nil {
 				err := fmt.Errorf("failed to initialize secrets store: %w", err)
 				w.Errorf("%v", err)
@@ -88,7 +122,7 @@ If the secret already exists, use --overwrite to replace it.`, settings.CliBinar
 			}
 
 			// From --value flag
-			if valueFlag != "" {
+			if cmd.Flags().Changed("value") {
 				value = []byte(valueFlag)
 				sourceCount++
 			}
@@ -106,22 +140,16 @@ If the secret already exists, use --overwrite to replace it.`, settings.CliBinar
 			}
 
 			// From stdin (if not a terminal and no other source)
-			if sourceCount == 0 {
-				// Check if stdin is a file (pipe or redirect)
-				if f, ok := ioStreams.In.(*os.File); ok {
-					stat, err := f.Stat()
-					if err == nil && (stat.Mode()&os.ModeCharDevice) == 0 {
-						// Not a terminal, read from stdin
-						reader := bufio.NewReader(ioStreams.In)
-						stdinData, err := io.ReadAll(reader)
-						if err != nil {
-							err := fmt.Errorf("failed to read from stdin: %w", err)
-							w.Errorf("%v", err)
-							return exitcode.WithCode(err, exitcode.GeneralError)
-						}
-						value = stdinData
-						sourceCount++
-					}
+			if sourceCount == 0 && ioStreams != nil {
+				stdinData, ok, err := readPipedSecretInput(ioStreams.In)
+				if err != nil {
+					err := fmt.Errorf("failed to read from stdin: %w", err)
+					w.Errorf("%v", err)
+					return exitcode.WithCode(err, exitcode.GeneralError)
+				}
+				if ok {
+					value = stdinData
+					sourceCount++
 				}
 			}
 
@@ -144,10 +172,12 @@ If the secret already exists, use --overwrite to replace it.`, settings.CliBinar
 				return exitcode.WithCode(err, exitcode.GeneralError)
 			}
 
-			if exists {
-				w.Successf("Updated secret '%s' (%d bytes)\n", name, len(value))
-			} else {
-				w.Successf("Created secret '%s' (%d bytes)\n", name, len(value))
+			if cliParams == nil || !cliParams.IsQuiet {
+				if exists {
+					w.Successf("Updated secret '%s' (%d bytes)\n", name, len(value))
+				} else {
+					w.Successf("Created secret '%s' (%d bytes)\n", name, len(value))
+				}
 			}
 
 			return nil
