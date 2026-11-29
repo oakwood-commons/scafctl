@@ -963,6 +963,9 @@ func (s *Server) registerTools() {
 	// State inspection tools
 	s.registerStateTools()
 
+	// Secret metadata discovery tools
+	s.registerSecretsTools()
+
 	// CLI introspection tools
 	s.registerCLITools()
 }

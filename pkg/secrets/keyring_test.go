@@ -736,6 +736,50 @@ func TestNewDefaultKeyring(t *testing.T) {
 		_, ok := kr.(*chainKeyring)
 		assert.True(t, ok, "NewDefaultKeyring should return a *chainKeyring")
 	})
+
+	t.Run("NewDefaultKeyringFor scopes env and file backends to custom binary service", func(t *testing.T) {
+		dataHome := t.TempDir()
+		t.Setenv("XDG_DATA_HOME", dataHome)
+		t.Setenv("MYCLI_SECRET_KEY", "")
+
+		kr := NewDefaultKeyringFor("mycli")
+		_, ok := kr.(*chainKeyring)
+		require.True(t, ok)
+
+		// Exercise custom-service file keyring directly to avoid touching OS keychain.
+		fileKr := newFileKeyringForService(filepath.Join(dataHome, "mycli"), "mycli")
+		key := make([]byte, masterKeySize)
+		for i := range key {
+			key[i] = byte(i + 1)
+		}
+
+		require.NoError(t, SetMasterKeyInKeyringFor(fileKr, "mycli", key))
+		_, err := fileKr.Get(KeyringService, KeyringMasterKeyAccount)
+		assert.ErrorIs(t, err, ErrKeyNotFound)
+		assert.Error(t, fileKr.Set(KeyringService, KeyringMasterKeyAccount, "x"))
+		require.NoError(t, fileKr.Delete(KeyringService, KeyringMasterKeyAccount))
+
+		got, err := GetMasterKeyFromKeyringFor(fileKr, "mycli")
+		require.NoError(t, err)
+		assert.Equal(t, key, got)
+
+		require.NoError(t, DeleteMasterKeyFromKeyringFor(fileKr, "mycli"))
+		_, err = GetMasterKeyFromKeyringFor(fileKr, "mycli")
+		assert.ErrorIs(t, err, ErrKeyNotFound)
+
+		// Empty service falls back to KeyringServiceFor("") matching NewDefaultKeyring().
+		defaultSvc := KeyringServiceFor("")
+		mockKr := newMockKeyringForTest()
+		require.NoError(t, SetMasterKeyInKeyring(mockKr, key))
+		_, rawErr := mockKr.Get(defaultSvc, KeyringMasterKeyAccount)
+		require.NoError(t, rawErr)
+		gotDefault, err := GetMasterKeyFromKeyring(mockKr)
+		require.NoError(t, err)
+		assert.Equal(t, key, gotDefault)
+		require.NoError(t, DeleteMasterKeyFromKeyring(mockKr))
+		_, rawErr = mockKr.Get(defaultSvc, KeyringMasterKeyAccount)
+		assert.ErrorIs(t, rawErr, ErrKeyNotFound)
+	})
 }
 
 func TestKeyringError_Error_And_Unwrap(t *testing.T) {

@@ -4,6 +4,7 @@
 package secrets
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -14,7 +15,6 @@ import (
 	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/paths"
-	"github.com/oakwood-commons/scafctl/pkg/settings"
 )
 
 const (
@@ -28,24 +28,90 @@ const (
 	filePermissions = 0o600
 )
 
-// secretsDirEnvVar returns the environment variable name to override the secrets directory.
-// The variable name is derived from the configured binary name (e.g., SCAFCTL_SECRETS_DIR).
+// secretsDirEnvVar returns the environment variable name to override the secrets directory
+// for the default application name.
 func secretsDirEnvVar() string {
-	return settings.SafeEnvPrefix(paths.AppName()) + "_SECRETS_DIR"
+	return DirEnvVar("")
 }
 
-// getSecretsDir returns the secrets directory path.
-// The directory is determined in the following order:
-//  1. <BINARY>_SECRETS_DIR environment variable (if set)
-//  2. XDG-compliant path via paths.SecretsDir()
+// getSecretsDir returns the secrets directory path for the default application name.
 func getSecretsDir() (string, error) {
-	// Check environment variable override first
-	if envDir := os.Getenv(secretsDirEnvVar()); envDir != "" {
+	return getSecretsDirFor("")
+}
+
+// getSecretsDirFor returns the secrets directory path scoped to binaryName.
+func getSecretsDirFor(binaryName string) (string, error) {
+	return getSecretsDirForNormalized(resolveBinaryName(binaryName))
+}
+
+// secretsDirPathNormalized resolves the secrets directory path without creating directories.
+func secretsDirPathNormalized(binName string) string {
+	if envDir := os.Getenv(dirEnvVarNormalized(binName)); envDir != "" {
+		return envDir
+	}
+	if binName != "" && binName != paths.AppName() {
+		return filepath.Join(paths.DataHome(), binName, paths.SecretsDirName)
+	}
+	return paths.SecretsDirPath()
+}
+
+// getSecretsDirForNormalized returns and creates the secrets directory path for an already-normalized binName.
+func getSecretsDirForNormalized(binName string) (string, error) {
+	if envDir := os.Getenv(dirEnvVarNormalized(binName)); envDir != "" {
 		return envDir, nil
 	}
 
-	// Use XDG-compliant path
+	if binName != "" && binName != paths.AppName() {
+		dir := filepath.Join(paths.DataHome(), binName, paths.SecretsDirName)
+		if err := os.MkdirAll(dir, dirPermissions); err != nil {
+			return "", fmt.Errorf("create secrets directory %s: %w", dir, err)
+		}
+		return dir, nil
+	}
+
 	return paths.SecretsDir()
+}
+
+// dataDirFor returns the XDG data directory scoped to binaryName.
+func dataDirFor(binaryName string) string {
+	return dataDirForNormalized(resolveBinaryName(binaryName))
+}
+
+func dataDirForNormalized(binName string) string {
+	if binName != "" && binName != paths.AppName() {
+		return filepath.Join(paths.DataHome(), binName)
+	}
+	return paths.DataDir()
+}
+
+func listNamesReadOnly(ctx context.Context, opts ...Option) ([]string, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	cfg := defaultConfig()
+	for _, opt := range opts {
+		opt(cfg)
+	}
+
+	secretsDir := cfg.secretsDir
+	if secretsDir == "" {
+		secretsDir = secretsDirPathNormalized(resolveBinaryName(cfg.binaryName))
+	}
+
+	info, err := os.Stat(secretsDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return []string{}, nil
+		}
+		return nil, fmt.Errorf("checking secrets directory: %w", err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("secrets path exists but is not a directory: %s", secretsDir)
+	}
+
+	return listSecrets(secretsDir)
 }
 
 // ensureSecretsDir creates the secrets directory if it doesn't exist

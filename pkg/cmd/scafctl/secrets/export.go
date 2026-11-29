@@ -7,6 +7,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -38,10 +40,7 @@ func CommandExport(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 		allFlag     bool
 	)
 
-	binaryName := settings.CliBinaryName
-	if cliParams != nil && cliParams.BinaryName != "" {
-		binaryName = cliParams.BinaryName
-	}
+	binaryName := effectiveBinaryName(cliParams)
 
 	cmd := &cobra.Command{
 		Use:   "export",
@@ -104,7 +103,7 @@ func runExport(ctx context.Context, cliParams *settings.Run, opts exportRunOptio
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
-	store, err := newStoreFromContext(ctx)
+	store, err := newStoreFromContext(ctx, cliParams)
 	if err != nil {
 		err := fmt.Errorf("failed to initialize secrets store: %w", err)
 		w.Errorf("%v", err)
@@ -121,10 +120,7 @@ func runExport(ctx context.Context, cliParams *settings.Run, opts exportRunOptio
 
 	// Filter secrets based on --all flag across both the configured binary
 	// namespace and the default internal namespace.
-	var binaryName string
-	if cliParams != nil {
-		binaryName = cliParams.BinaryName
-	}
+	binaryName := effectiveBinaryName(cliParams)
 	prefix := secrets.InternalSecretPrefixFor(binaryName)
 	filtered := secrets.FilterSecretsFor(names, opts.all, prefix)
 	if prefix != secrets.InternalSecretPrefix {
@@ -217,8 +213,8 @@ func runExport(ctx context.Context, cliParams *settings.Run, opts exportRunOptio
 		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
 
-	// Write to file
-	if err := os.WriteFile(opts.outputFile, exportBytes, 0o600); err != nil {
+	// Write to file with owner-only permissions even when overwriting an existing file.
+	if err := writeSecretExportFile(opts.outputFile, exportBytes); err != nil {
 		err := fmt.Errorf("failed to write export file: %w", err)
 		w.Errorf("%v", err)
 		return exitcode.WithCode(err, exitcode.GeneralError)
@@ -231,4 +227,43 @@ func runExport(ctx context.Context, cliParams *settings.Run, opts exportRunOptio
 	}
 
 	return nil
+}
+
+// writeSecretExportFile writes data to filePath while enforcing 0600 permissions
+// before writing any bytes, even when overwriting an existing file with broader permissions.
+func writeSecretExportFile(filePath string, data []byte) error {
+	cleanPath := filepath.Clean(filePath)
+	baseName := filepath.Base(cleanPath)
+	if baseName == "." || baseName == ".." || baseName == string(filepath.Separator) {
+		return fmt.Errorf("invalid export file path %q", filePath)
+	}
+
+	root, err := os.OpenRoot(filepath.Dir(cleanPath))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+
+	f, err := root.OpenFile(baseName, os.O_WRONLY|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+
+	writeErr := func() error {
+		if runtime.GOOS != "windows" {
+			if err := f.Chmod(0o600); err != nil {
+				return err
+			}
+		}
+		if err := f.Truncate(0); err != nil {
+			return err
+		}
+		_, err := f.Write(data)
+		return err
+	}()
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
 }

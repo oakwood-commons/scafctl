@@ -8,24 +8,74 @@ import (
 	"strings"
 
 	"github.com/go-logr/logr"
+	"github.com/oakwood-commons/scafctl/pkg/paths"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 )
 
 // config holds the configuration for the secrets Store.
 type config struct {
-	secretsDir           string
-	keyring              Keyring
-	logger               logr.Logger
-	requireSecureKeyring bool
-	cleanOrphans         bool
+	binaryName              string
+	binaryNameExplicit      bool
+	secretsDir              string
+	secretsDirExplicit      bool
+	keyring                 Keyring
+	keyringExplicit         bool
+	logger                  logr.Logger
+	requireSecureKeyring    bool
+	requireSecureKeyringSet bool
+	cleanOrphans            bool
+}
+
+// resolveBinaryName normalizes binaryName into a canonical identifier via
+// settings.SanitizeBinaryName, falling back to paths.AppName() when empty.
+func resolveBinaryName(binaryName string) string {
+	trimmed := strings.TrimSpace(binaryName)
+	if trimmed == "" {
+		return settings.SanitizeBinaryName(strings.TrimSpace(paths.AppName()))
+	}
+	return settings.SanitizeBinaryName(trimmed)
+}
+
+func secretKeyEnvVarNormalized(binName string) string {
+	return settings.SafeEnvPrefix(binName) + "_SECRET_KEY"
+}
+
+func dirEnvVarNormalized(binName string) string {
+	return settings.SafeEnvPrefix(binName) + "_SECRETS_DIR"
+}
+
+func requireSecureEnvVarNormalized(binName string) string {
+	return settings.SafeEnvPrefix(binName) + "_REQUIRE_SECURE_KEYRING"
+}
+
+// SecretKeyEnvVar returns the master-key fallback environment variable name for binaryName.
+func SecretKeyEnvVar(binaryName string) string {
+	return secretKeyEnvVarNormalized(resolveBinaryName(binaryName))
+}
+
+// DirEnvVar returns the secrets-directory override environment variable name for binaryName.
+func DirEnvVar(binaryName string) string {
+	return dirEnvVarNormalized(resolveBinaryName(binaryName))
+}
+
+// RequireSecureKeyringEnvVar returns the require-secure-keyring environment variable name for binaryName.
+func RequireSecureKeyringEnvVar(binaryName string) string {
+	return requireSecureEnvVarNormalized(resolveBinaryName(binaryName))
+}
+
+// KeyringServiceFor returns the OS keyring service name for binaryName.
+func KeyringServiceFor(binaryName string) string {
+	return resolveBinaryName(binaryName)
 }
 
 // defaultConfig returns a config with default values.
 func defaultConfig() *config {
 	return &config{
+		binaryName:           "",
 		secretsDir:           "", // Will be determined by platform if empty
 		keyring:              nil,
 		logger:               logr.Discard(),
-		requireSecureKeyring: strings.EqualFold(os.Getenv("SCAFCTL_REQUIRE_SECURE_KEYRING"), "true"),
+		requireSecureKeyring: strings.EqualFold(strings.TrimSpace(os.Getenv(RequireSecureKeyringEnvVar(""))), "true"),
 		cleanOrphans:         false,
 	}
 }
@@ -33,16 +83,27 @@ func defaultConfig() *config {
 // Option configures the Store.
 type Option func(*config)
 
+// WithBinaryName scopes default XDG paths, environment variable prefixes, and
+// the OS keyring service name to the given CLI binary name. When empty, the
+// default application name is used.
+func WithBinaryName(name string) Option {
+	return func(c *config) {
+		c.binaryName = name
+		c.binaryNameExplicit = strings.TrimSpace(name) != ""
+	}
+}
+
 // WithSecretsDir overrides the default secrets directory.
 // If empty, the XDG-compliant default will be used:
-//   - Linux: ~/.local/share/scafctl/secrets/ (XDG_DATA_HOME)
-//   - macOS: ~/.local/share/scafctl/secrets/
-//   - Windows: %LOCALAPPDATA%\scafctl\secrets\
+//   - Linux: ~/.local/share/<binary>/secrets/ (XDG_DATA_HOME)
+//   - macOS: ~/.local/share/<binary>/secrets/
+//   - Windows: %LOCALAPPDATA%\<binary>\secrets\
 //
-// This can also be overridden by the SCAFCTL_SECRETS_DIR environment variable.
+// This can also be overridden by the <BINARY>_SECRETS_DIR environment variable.
 func WithSecretsDir(dir string) Option {
 	return func(c *config) {
 		c.secretsDir = dir
+		c.secretsDirExplicit = dir != ""
 	}
 }
 
@@ -52,6 +113,7 @@ func WithSecretsDir(dir string) Option {
 func WithKeyring(kr Keyring) Option {
 	return func(c *config) {
 		c.keyring = kr
+		c.keyringExplicit = kr != nil
 	}
 }
 
@@ -64,12 +126,13 @@ func WithLogger(logger logr.Logger) Option {
 }
 
 // WithRequireSecureKeyring makes store initialization fail if the OS keyring
-// is unavailable and scafctl would have to fall back to an insecure file-based
+// is unavailable and the store would have to fall back to an insecure file-based
 // or environment-variable-based master key. Enable this in production or shared
 // environments to prevent silent degradation of secret protection.
 func WithRequireSecureKeyring(require bool) Option {
 	return func(c *config) {
 		c.requireSecureKeyring = require
+		c.requireSecureKeyringSet = true
 	}
 }
 

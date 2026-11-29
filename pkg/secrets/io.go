@@ -21,6 +21,9 @@ func IsEncrypted(data []byte) bool {
 type ImportOptions struct {
 	// Password for decrypting encrypted imports. Required when data is encrypted.
 	Password string `json:"-"` // nosec G117 -- not serialized, used only as function parameter
+	// InternalPrefix is an optional internal secret prefix (e.g. "mycli.") to skip
+	// in addition to the default internal prefix.
+	InternalPrefix string `json:"-"`
 }
 
 // ImportResult holds the result of parsing an import file.
@@ -63,7 +66,7 @@ func Import(data []byte, opts ImportOptions) (*ImportResult, error) {
 	userSecrets := make([]secretcrypto.ExportedSecret, 0, len(importData.Secrets))
 	skippedInternal := 0
 	for _, secret := range importData.Secrets {
-		if err := ValidateUserSecretName(secret.Name); err != nil {
+		if err := ValidateUserSecretNameFor(secret.Name, opts.InternalPrefix); err != nil {
 			skippedInternal++
 			continue
 		}

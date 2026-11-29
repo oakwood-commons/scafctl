@@ -69,6 +69,23 @@ func TestImport_FiltersInternalSecrets(t *testing.T) {
 	assert.Equal(t, "user-secret", result.Secrets[0].Name)
 	assert.Equal(t, "other-secret", result.Secrets[1].Name)
 	assert.Equal(t, 1, result.SkippedInternal)
+
+	embedderData := secretcrypto.ExportFormat{
+		Version: secretcrypto.ExportVersion,
+		Secrets: []secretcrypto.ExportedSecret{
+			{Name: "user-secret", Value: "value1"},
+			{Name: "mycli.auth.token", Value: "embedder-internal"},
+			{Name: "scafctl.auth.token", Value: "default-internal"},
+		},
+	}
+	embedderJSON, err := json.Marshal(embedderData)
+	require.NoError(t, err)
+
+	embedderResult, err := Import(embedderJSON, ImportOptions{InternalPrefix: "mycli."})
+	require.NoError(t, err)
+	require.Len(t, embedderResult.Secrets, 1)
+	assert.Equal(t, "user-secret", embedderResult.Secrets[0].Name)
+	assert.Equal(t, 2, embedderResult.SkippedInternal)
 }
 
 func TestImport_VersionMismatch(t *testing.T) {

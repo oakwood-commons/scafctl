@@ -19,10 +19,11 @@ func CommandExists(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 	var allFlag bool
 
 	cmd := &cobra.Command{
-		Use:   "exists <name>",
-		Short: "Check if a secret exists",
-		Long:  "Check if a secret exists. Exits with code 0 if it exists, 1 if not.\nUse --all to check internal secrets (e.g. auth tokens).",
-		Args:  cobra.ExactArgs(1),
+		Use:          "exists <name>",
+		Short:        "Check if a secret exists",
+		Long:         "Check if a secret exists. Exits with code 0 if it exists, 4 if not.\nUse --all to check internal secrets (e.g. auth tokens).",
+		Args:         cobra.ExactArgs(1),
+		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			w := writer.FromContext(ctx)
@@ -32,13 +33,13 @@ func CommandExists(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 			name := args[0]
 
 			// Validate name
-			prefix := secrets.InternalSecretPrefixFor(cliParams.BinaryName)
+			prefix := secrets.InternalSecretPrefixFor(effectiveBinaryName(cliParams))
 			if err := secrets.ValidateSecretNameFor(name, allFlag, prefix); err != nil {
 				w.Errorf("%v", err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 
-			store, err := newStoreFromContext(ctx)
+			store, err := newStoreFromContext(ctx, cliParams)
 			if err != nil {
 				err := fmt.Errorf("failed to initialize secrets store: %w", err)
 				w.Errorf("%v", err)
@@ -53,13 +54,13 @@ func CommandExists(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 			}
 
 			// Print result
-			if !cliParams.IsQuiet {
+			if cliParams == nil || !cliParams.IsQuiet {
 				w.Plainlnf("%v", exists)
 			}
 
 			// Set exit code
 			if !exists {
-				return exitcode.WithCode(fmt.Errorf("secret %q does not exist", name), exitcode.GeneralError)
+				return exitcode.WithCode(fmt.Errorf("secret %q does not exist", name), exitcode.FileNotFound)
 			}
 
 			return nil

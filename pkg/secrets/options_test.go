@@ -118,6 +118,34 @@ func TestWithOrphanCleanup(t *testing.T) {
 	assert.True(t, cfg.cleanOrphans)
 }
 
+func TestWithBinaryNameAndEnvHelpers(t *testing.T) {
+	cfg := defaultConfig()
+	WithBinaryName("mycli")(cfg)
+	assert.Equal(t, "mycli", cfg.binaryName)
+
+	assert.Equal(t, "MYCLI_SECRET_KEY", SecretKeyEnvVar("mycli"))
+	assert.Equal(t, "MYCLI_SECRETS_DIR", DirEnvVar("mycli"))
+	assert.Equal(t, "MYCLI_REQUIRE_SECURE_KEYRING", RequireSecureKeyringEnvVar("mycli"))
+	assert.Equal(t, "mycli", KeyringServiceFor("mycli"))
+
+	assert.Equal(t, "MY_CLI_SECRET_KEY", SecretKeyEnvVar("my-cli"))
+	assert.Equal(t, "SCAFCTL_SECRET_KEY", SecretKeyEnvVar(""))
+	assert.Equal(t, "scafctl", KeyringServiceFor(""))
+
+	for _, launcher := range []string{"mycli.sh", "mycli.ps1", "mycli.exe"} {
+		assert.Equal(t, "mycli", KeyringServiceFor(launcher))
+		assert.Equal(t, "MYCLI_SECRET_KEY", SecretKeyEnvVar(launcher))
+		assert.Equal(t, "MYCLI_SECRETS_DIR", DirEnvVar(launcher))
+		assert.Equal(t, "MYCLI_REQUIRE_SECURE_KEYRING", RequireSecureKeyringEnvVar(launcher))
+		assert.Equal(t, "mycli.", InternalSecretPrefixFor(launcher))
+	}
+	for _, dotted := range []string{"my.tool.cli.sh", "my.tool.cli.ps1", "my.tool.cli"} {
+		assert.Equal(t, "my.tool.cli", KeyringServiceFor(dotted))
+		assert.Equal(t, "MY_TOOL_CLI_SECRET_KEY", SecretKeyEnvVar(dotted))
+		assert.Equal(t, "my.tool.cli.", InternalSecretPrefixFor(dotted))
+	}
+}
+
 // mockKeyring is a simple mock implementation of the Keyring interface for testing.
 type mockKeyring struct {
 	data map[string]string

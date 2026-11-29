@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/zalando/go-keyring"
 )
 
@@ -157,22 +156,34 @@ func (k *OSKeyring) Delete(service, account string) error {
 
 // envKeyring implements Keyring using environment variables.
 // This is a fallback for environments where the OS keyring is not available.
-// It only supports reading the master key from SCAFCTL_SECRET_KEY.
+// It only supports reading the master key from the configured <PREFIX>_SECRET_KEY variable.
 type envKeyring struct {
-	envKey string
+	envKey  string
+	service string
 }
 
-// newEnvKeyring creates a new environment variable keyring.
+// newEnvKeyring creates a new environment variable keyring for the default service.
 // envKey is the name of the environment variable to read from.
 func newEnvKeyring(envKey string) *envKeyring {
-	return &envKeyring{envKey: envKey}
+	return newEnvKeyringForService(envKey, KeyringService)
+}
+
+// newEnvKeyringForService creates a new environment variable keyring scoped to service.
+func newEnvKeyringForService(envKey, service string) *envKeyring {
+	if service == "" {
+		service = KeyringService
+	}
+	return &envKeyring{envKey: envKey, service: service}
 }
 
 // Get retrieves the secret key from the environment variable.
-// Only supports the master key account; other accounts return ErrKeyNotFound.
+// Only supports the configured service and master key account; other accounts return ErrKeyNotFound.
 func (k *envKeyring) Get(service, account string) (string, error) {
-	// Only support the master key
-	if service != KeyringService || account != KeyringMasterKeyAccount {
+	expectedService := k.service
+	if expectedService == "" {
+		expectedService = KeyringService
+	}
+	if service != expectedService || account != KeyringMasterKeyAccount {
 		return "", ErrKeyNotFound
 	}
 
@@ -201,19 +212,35 @@ func (k *envKeyring) Delete(_, _ string) error {
 // nor the environment variable is available. The master key is stored in a file
 // at the XDG data directory with 0600 permissions.
 type fileKeyring struct {
-	dir string // directory where the key file is stored
+	dir     string // directory where the key file is stored
+	service string // expected keyring service name
 }
 
-// newFileKeyring creates a new file-based keyring.
+// newFileKeyring creates a new file-based keyring for the default service.
 // dir is the directory under which the master key file will be stored.
 func newFileKeyring(dir string) *fileKeyring {
-	return &fileKeyring{dir: dir}
+	return newFileKeyringForService(dir, KeyringService)
+}
+
+// newFileKeyringForService creates a new file-based keyring scoped to service.
+func newFileKeyringForService(dir, service string) *fileKeyring {
+	if service == "" {
+		service = KeyringService
+	}
+	return &fileKeyring{dir: dir, service: service}
+}
+
+func (k *fileKeyring) expectedService() string {
+	if k.service == "" {
+		return KeyringService
+	}
+	return k.service
 }
 
 // Get retrieves the secret key from a file.
-// Only supports the master key account; other accounts return ErrKeyNotFound.
+// Only supports the configured service and master key account; other accounts return ErrKeyNotFound.
 func (k *fileKeyring) Get(service, account string) (string, error) {
-	if service != KeyringService || account != KeyringMasterKeyAccount {
+	if service != k.expectedService() || account != KeyringMasterKeyAccount {
 		return "", ErrKeyNotFound
 	}
 
@@ -236,7 +263,7 @@ func (k *fileKeyring) Get(service, account string) (string, error) {
 // Set stores a value in a key file with restricted permissions.
 // Uses atomic write (temp file + rename) to prevent corruption.
 func (k *fileKeyring) Set(service, account, value string) error {
-	if service != KeyringService || account != KeyringMasterKeyAccount {
+	if service != k.expectedService() || account != KeyringMasterKeyAccount {
 		return NewKeyringError("set", errors.New("file keyring only supports master key"))
 	}
 
@@ -287,7 +314,7 @@ func (k *fileKeyring) Set(service, account, value string) error {
 
 // Delete removes the key file.
 func (k *fileKeyring) Delete(service, account string) error {
-	if service != KeyringService || account != KeyringMasterKeyAccount {
+	if service != k.expectedService() || account != KeyringMasterKeyAccount {
 		return nil // Idempotent for unsupported accounts
 	}
 
@@ -431,17 +458,38 @@ func (k *chainKeyring) Backend() string {
 //  2. Environment variable SCAFCTL_SECRET_KEY (explicit user intent, e.g. CI)
 //  3. File-based key storage (auto-fallback, less secure but "just works")
 func NewDefaultKeyring() Keyring {
+	return NewDefaultKeyringFor("")
+}
+
+// NewDefaultKeyringFor creates the default keyring chain scoped to binaryName:
+//  1. OS keyring (service = sanitized binaryName)
+//  2. Environment variable <PREFIX>_SECRET_KEY
+//  3. File-based key storage under <XDG_DATA_HOME>/<binaryName>/master.key
+func NewDefaultKeyringFor(binaryName string) Keyring {
+	return newDefaultKeyringForNormalized(resolveBinaryName(binaryName))
+}
+
+func newDefaultKeyringForNormalized(binName string) Keyring {
 	return newChainKeyring(
 		keyringEntry{keyring: NewOSKeyring(), backend: KeyringBackendOS},
-		keyringEntry{keyring: newEnvKeyring(EnvSecretKey), backend: KeyringBackendEnv},
-		keyringEntry{keyring: newFileKeyring(paths.DataDir()), backend: KeyringBackendFile},
+		keyringEntry{keyring: newEnvKeyringForService(secretKeyEnvVarNormalized(binName), binName), backend: KeyringBackendEnv},
+		keyringEntry{keyring: newFileKeyringForService(dataDirForNormalized(binName), binName), backend: KeyringBackendFile},
 	)
 }
 
-// GetMasterKeyFromKeyring retrieves the master encryption key from the keyring.
-// The key is stored as base64-encoded string in the keyring.
+// GetMasterKeyFromKeyring retrieves the master encryption key from the keyring
+// using the default application keyring service.
 func GetMasterKeyFromKeyring(kr Keyring) ([]byte, error) {
-	encoded, err := kr.Get(KeyringService, KeyringMasterKeyAccount)
+	return GetMasterKeyFromKeyringFor(kr, KeyringServiceFor(""))
+}
+
+// GetMasterKeyFromKeyringFor retrieves the master encryption key from the keyring
+// for the specified service name.
+func GetMasterKeyFromKeyringFor(kr Keyring, service string) ([]byte, error) {
+	if service == "" {
+		service = KeyringServiceFor("")
+	}
+	encoded, err := kr.Get(service, KeyringMasterKeyAccount)
 	if err != nil {
 		return nil, err
 	}
@@ -458,18 +506,37 @@ func GetMasterKeyFromKeyring(kr Keyring) ([]byte, error) {
 	return key, nil
 }
 
-// SetMasterKeyInKeyring stores the master encryption key in the keyring.
-// The key is stored as base64-encoded string.
+// SetMasterKeyInKeyring stores the master encryption key in the keyring
+// using the default application keyring service.
 func SetMasterKeyInKeyring(kr Keyring, key []byte) error {
+	return SetMasterKeyInKeyringFor(kr, KeyringServiceFor(""), key)
+}
+
+// SetMasterKeyInKeyringFor stores the master encryption key in the keyring
+// for the specified service name.
+func SetMasterKeyInKeyringFor(kr Keyring, service string, key []byte) error {
+	if service == "" {
+		service = KeyringServiceFor("")
+	}
 	if len(key) != masterKeySize {
 		return fmt.Errorf("invalid master key size: expected %d bytes, got %d", masterKeySize, len(key))
 	}
 
 	encoded := base64.StdEncoding.EncodeToString(key)
-	return kr.Set(KeyringService, KeyringMasterKeyAccount, encoded)
+	return kr.Set(service, KeyringMasterKeyAccount, encoded)
 }
 
-// DeleteMasterKeyFromKeyring removes the master encryption key from the keyring.
+// DeleteMasterKeyFromKeyring removes the master encryption key from the keyring
+// using the default application keyring service.
 func DeleteMasterKeyFromKeyring(kr Keyring) error {
-	return kr.Delete(KeyringService, KeyringMasterKeyAccount)
+	return DeleteMasterKeyFromKeyringFor(kr, KeyringServiceFor(""))
+}
+
+// DeleteMasterKeyFromKeyringFor removes the master encryption key from the keyring
+// for the specified service name.
+func DeleteMasterKeyFromKeyringFor(kr Keyring, service string) error {
+	if service == "" {
+		service = KeyringServiceFor("")
+	}
+	return kr.Delete(service, KeyringMasterKeyAccount)
 }

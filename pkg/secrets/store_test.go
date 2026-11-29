@@ -5,8 +5,11 @@ package secrets
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -659,5 +662,197 @@ func TestStore_RoundTrip(t *testing.T) {
 		dp, ok := s.(interface{ SecretsDir() string })
 		require.True(t, ok)
 		assert.Equal(t, dir, dp.SecretsDir())
+	})
+}
+
+func TestStore_EmbedderBinaryNameIsolation(t *testing.T) {
+	t.Run("scopes keyring service on init and rotate", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		kr := newTestKeyring()
+
+		s, err := New(
+			WithBinaryName("mycli"),
+			WithSecretsDir(tmpDir),
+			WithKeyring(kr),
+		)
+		require.NoError(t, err)
+
+		// Master key is stored under "mycli", not "scafctl".
+		_, err = kr.Get("mycli", KeyringMasterKeyAccount)
+		require.NoError(t, err)
+		_, err = kr.Get(KeyringService, KeyringMasterKeyAccount)
+		assert.ErrorIs(t, err, ErrKeyNotFound)
+
+		ctx := context.Background()
+		require.NoError(t, s.Set(ctx, "api-key", []byte("val1")))
+		require.NoError(t, s.Rotate(ctx))
+
+		got, err := s.Get(ctx, "api-key")
+		require.NoError(t, err)
+		assert.Equal(t, []byte("val1"), got)
+		_, err = kr.Get("mycli", KeyringMasterKeyAccount)
+		require.NoError(t, err)
+	})
+
+	t.Run("scopes XDG data dir, MYCLI_SECRETS_DIR, MYCLI_SECRET_KEY, and MYCLI_REQUIRE_SECURE_KEYRING", func(t *testing.T) {
+		dataHome := t.TempDir()
+		scafctlOverrideDir := t.TempDir()
+		mycliKey := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
+		scafctlKey := base64.StdEncoding.EncodeToString([]byte("fedcba9876543210fedcba9876543210"))
+
+		t.Setenv("XDG_DATA_HOME", dataHome)
+		t.Setenv("SCAFCTL_SECRETS_DIR", scafctlOverrideDir)
+		t.Setenv("SCAFCTL_SECRET_KEY", scafctlKey)
+		t.Setenv("SCAFCTL_REQUIRE_SECURE_KEYRING", "true")
+		t.Setenv("MYCLI_SECRETS_DIR", "")
+		t.Setenv("MYCLI_SECRET_KEY", mycliKey)
+		t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "")
+
+		unavailable := "The name org.freedesktop.secrets was not provided by any .service files"
+		osKr := newTestKeyring()
+		osKr.getErr = fmt.Errorf("%w: %s", ErrKeyringUnavailable, unavailable)
+		osKr.setErr = fmt.Errorf("%w: %s", ErrKeyringUnavailable, unavailable)
+
+		chain := newChainKeyring(
+			keyringEntry{keyring: newUnavailableKeyring(osKr), backend: KeyringBackendOS},
+			keyringEntry{keyring: newEnvKeyringForService(SecretKeyEnvVar("mycli"), "mycli"), backend: KeyringBackendEnv},
+			keyringEntry{keyring: newFileKeyringForService(dataDirFor("mycli"), "mycli"), backend: KeyringBackendFile},
+		)
+
+		// SCAFCTL_REQUIRE_SECURE_KEYRING=true does not block mycli when MYCLI_REQUIRE_SECURE_KEYRING is unset.
+		s, err := New(
+			WithBinaryName("mycli"),
+			WithKeyring(chain),
+		)
+		require.NoError(t, err)
+		assert.Equal(t, KeyringBackendEnv, s.KeyringBackend())
+
+		dp, ok := s.(interface{ SecretsDir() string })
+		require.True(t, ok)
+		assert.Equal(t, filepath.Join(dataHome, "mycli", "secrets"), dp.SecretsDir())
+
+		// Setting MYCLI_SECRETS_DIR overrides the XDG default for mycli.
+		customMycliDir := t.TempDir()
+		t.Setenv("MYCLI_SECRETS_DIR", customMycliDir)
+		s2, err := New(
+			WithBinaryName("mycli"),
+			WithKeyring(chain),
+		)
+		require.NoError(t, err)
+		dp2 := s2.(interface{ SecretsDir() string })
+		assert.Equal(t, customMycliDir, dp2.SecretsDir())
+
+		// Setting MYCLI_REQUIRE_SECURE_KEYRING=true rejects insecure env fallback for mycli.
+		t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "true")
+		_, err = New(
+			WithBinaryName("mycli"),
+			WithKeyring(chain),
+		)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "requireSecureKeyring")
+	})
+
+	t.Run("dotted binary name with executable suffix normalizes idempotently", func(t *testing.T) {
+		dataHome := t.TempDir()
+		dottedKey := base64.StdEncoding.EncodeToString([]byte("abcdef0123456789abcdef0123456789"))
+
+		t.Setenv("XDG_DATA_HOME", dataHome)
+		t.Setenv("MY_TOOL_CLI_SECRET_KEY", dottedKey)
+		t.Setenv("MY_TOOL_CLI_SECRETS_DIR", "")
+		t.Setenv("MY_TOOL_CLI_REQUIRE_SECURE_KEYRING", "")
+
+		assert.Equal(t, "my.tool.cli", KeyringServiceFor("my.tool.cli.exe"))
+		assert.Equal(t, "my.tool.cli", KeyringServiceFor("my.tool.cli"))
+		assert.Equal(t, "MY_TOOL_CLI_SECRET_KEY", SecretKeyEnvVar("my.tool.cli.exe"))
+		assert.Equal(t, "MY_TOOL_CLI_SECRETS_DIR", DirEnvVar("my.tool.cli.exe"))
+		assert.Equal(t, "MY_TOOL_CLI_REQUIRE_SECURE_KEYRING", RequireSecureKeyringEnvVar("my.tool.cli.exe"))
+
+		s, err := New(
+			WithBinaryName("my.tool.cli.exe"),
+			WithKeyring(NewDefaultKeyringFor("my.tool.cli.exe")),
+		)
+		require.NoError(t, err)
+		assert.Equal(t, KeyringBackendEnv, s.KeyringBackend())
+
+		dp, ok := s.(interface{ SecretsDir() string })
+		require.True(t, ok)
+		assert.Equal(t, filepath.Join(dataHome, "my.tool.cli", "secrets"), dp.SecretsDir())
+
+		ctx := context.Background()
+		require.NoError(t, s.Set(ctx, "dotted-secret", []byte("dotted-val")))
+		got, err := s.Get(ctx, "dotted-secret")
+		require.NoError(t, err)
+		assert.Equal(t, []byte("dotted-val"), got)
+	})
+
+	t.Run("ListNamesReadOnly inspects directory without creating files or requiring master key", func(t *testing.T) {
+		dataHome := t.TempDir()
+		t.Setenv("XDG_DATA_HOME", dataHome)
+		t.Setenv("MYCLI_SECRETS_DIR", "")
+		t.Setenv("MYCLI_SECRET_KEY", "")
+		t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "true")
+
+		ctx := context.Background()
+		names, err := ListNamesReadOnly(ctx, WithBinaryName("mycli"))
+		require.NoError(t, err)
+		assert.Empty(t, names)
+
+		_, statErr := os.Stat(filepath.Join(dataHome, "mycli"))
+		assert.True(t, os.IsNotExist(statErr), "read-only listing must not create data or secrets directories")
+
+		secretsDir := filepath.Join(dataHome, "mycli", "secrets")
+		require.NoError(t, os.MkdirAll(secretsDir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(secretsDir, "alpha.enc"), []byte("ciphertext"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(secretsDir, "mycli.token.enc"), []byte("ciphertext"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(secretsDir, "ignore.txt"), []byte("note"), 0o600))
+
+		names, err = ListNamesReadOnly(ctx, WithBinaryName("mycli"))
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []string{"alpha", "mycli.token"}, names)
+	})
+
+	t.Run("UsableContextStore preserves explicit stores and rejects mismatched implicit stores", func(t *testing.T) {
+		ctx := context.Background()
+		assert.Nil(t, UsableContextStore(ctx, "mycli"))
+
+		mockStore := NewMockStore()
+		assert.Same(t, mockStore, UsableContextStore(WithStore(ctx, mockStore), "mycli"))
+
+		explicitStore, err := New(WithSecretsDir(t.TempDir()), WithKeyring(newTestKeyring()))
+		require.NoError(t, err)
+		assert.Equal(t, explicitStore, UsableContextStore(WithStore(ctx, explicitStore), "mycli"))
+
+		// A built-in store created via New() without target options (cleanOrphans == false)
+		// and supplied explicitly via RootOptions.SecretStore or MCP WithSecretStore is preserved.
+		t.Setenv("SCAFCTL_SECRETS_DIR", t.TempDir())
+		t.Setenv("SCAFCTL_SECRET_KEY", base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")))
+		t.Setenv("SCAFCTL_REQUIRE_SECURE_KEYRING", "false")
+		defaultConstructedStore, err := New()
+		require.NoError(t, err)
+		assert.Equal(t, defaultConstructedStore, UsableContextStore(WithStore(ctx, defaultConstructedStore), "mycli"))
+
+		implicitEnvStore := &store{
+			binaryName:     "scafctl",
+			keyringBackend: KeyringBackendEnv,
+			cleanOrphans:   true,
+			requireSecure:  false,
+			explicitTarget: false,
+		}
+		assert.Nil(t, UsableContextStore(WithStore(ctx, implicitEnvStore), "mycli"))
+
+		t.Setenv("SCAFCTL_REQUIRE_SECURE_KEYRING", "false")
+		assert.Equal(t, Store(implicitEnvStore), UsableContextStore(WithStore(ctx, implicitEnvStore), "scafctl"))
+
+		t.Setenv("SCAFCTL_REQUIRE_SECURE_KEYRING", "true")
+		assert.Nil(t, UsableContextStore(WithStore(ctx, implicitEnvStore), "scafctl"))
+
+		implicitOSStore := &store{
+			binaryName:     "scafctl",
+			keyringBackend: KeyringBackendOS,
+			cleanOrphans:   true,
+			requireSecure:  false,
+			explicitTarget: false,
+		}
+		assert.Equal(t, Store(implicitOSStore), UsableContextStore(WithStore(ctx, implicitOSStore), "scafctl"))
 	})
 }

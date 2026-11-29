@@ -5,6 +5,7 @@ package secrets
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -16,10 +17,12 @@ import (
 
 // CommandRotate creates the 'secrets rotate' command.
 func CommandRotate(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *cobra.Command {
+	binName := effectiveBinaryName(cliParams)
+
 	cmd := &cobra.Command{
 		Use:   "rotate",
 		Short: "Rotate master encryption key",
-		Long: `Rotate the master encryption key used to encrypt all secrets.
+		Long: strings.ReplaceAll(`Rotate the master encryption key used to encrypt all secrets.
 
 This operation:
   1. Decrypts all secrets with the current master key
@@ -35,16 +38,18 @@ master key remains in use.
 This is useful for:
   - Periodic key rotation for security compliance
   - After suspected key compromise
-  - Before sharing a device or system`,
-		Args: cobra.NoArgs,
+  - Before sharing a device or system`, settings.CliBinaryName, binName),
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 			w := writer.FromContext(ctx)
 			if w == nil {
 				return fmt.Errorf("writer not initialized in context")
 			}
+			isQuiet := cliParams != nil && cliParams.IsQuiet
 
-			store, err := newStoreFromContext(ctx)
+			store, err := newStoreFromContext(ctx, cliParams)
 			if err != nil {
 				err := fmt.Errorf("failed to initialize secrets store: %w", err)
 				w.Errorf("%v", err)
@@ -60,12 +65,14 @@ This is useful for:
 			}
 
 			// Confirm rotation
-			if len(names) == 0 {
-				w.Info("No secrets to rotate, but the master key will be rotated.")
-			} else {
-				w.Infof("This will rotate the master encryption key and re-encrypt %d secret(s):\n", len(names))
-				for _, name := range names {
-					w.Infof("  - %s\n", name)
+			if !isQuiet {
+				if len(names) == 0 {
+					w.Info("No secrets to rotate, but the master key will be rotated.")
+				} else {
+					w.Infof("This will rotate the master encryption key and re-encrypt %d secret(s):\n", len(names))
+					for _, name := range names {
+						w.Infof("  - %s\n", name)
+					}
 				}
 			}
 
@@ -75,19 +82,23 @@ This is useful for:
 			}
 			confirmed, err := in.Confirm(input.NewConfirmOptions().
 				WithPrompt("Continue?").
-				WithDefault(false).
-				WithSkipCondition(cliParams.IsQuiet))
+				WithDefault(isQuiet).
+				WithSkipCondition(isQuiet))
 			if err != nil {
 				err := fmt.Errorf("failed to read confirmation: %w", err)
 				w.Errorf("%v", err)
 				return exitcode.WithCode(err, exitcode.GeneralError)
 			}
 			if !confirmed {
-				w.Info("Rotation cancelled")
+				if !isQuiet {
+					w.Info("Rotation cancelled")
+				}
 				return nil
 			}
 
-			w.Info("Rotating master key...")
+			if !isQuiet {
+				w.Info("Rotating master key...")
+			}
 
 			// Perform rotation
 			if err := store.Rotate(ctx); err != nil {
@@ -96,7 +107,9 @@ This is useful for:
 				return exitcode.WithCode(err, exitcode.GeneralError)
 			}
 
-			w.Successf("Master key rotated successfully (%d secret(s) re-encrypted)\n", len(names))
+			if !isQuiet {
+				w.Successf("Master key rotated successfully (%d secret(s) re-encrypted)\n", len(names))
+			}
 
 			return nil
 		},
