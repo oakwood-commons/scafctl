@@ -25,7 +25,7 @@ var safeNameRe = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 // executableExtensions lists platform executable and launcher suffixes stripped
 // by SanitizeBinaryName so dotted binary names (e.g. "mycli.tools") remain
 // intact and normalization is idempotent.
-var executableExtensions = []string{".exe", ".cmd", ".bat", ".ps1", ".com", ".sh"}
+var executableExtensions = []string{".exe", ".bat", ".ps1", ".sh"}
 
 // SanitizeBinaryName normalizes a raw binary name into a safe identifier.
 // It strips directory components and trailing executable extensions, replaces
