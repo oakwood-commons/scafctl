@@ -830,8 +830,12 @@ func (p *Pool) spawn(ctx context.Context, entry *poolEntry, cancel context.Cance
 	}
 
 	var registered []string
+	entrySrc := poolEntrySource(result, entry.dep)
 	for _, provName := range providers {
-		wrapper, wErr := NewProviderWrapper(client, provName, WithContext(ctx))
+		wrapper, wErr := NewProviderWrapper(client, provName,
+			WithContext(ctx),
+			WithFetchedProvenance(result.Version, entrySrc),
+		)
 		if wErr != nil {
 			p.logger.V(1).Info("failed to create provider wrapper",
 				"plugin", entry.dep.DisplayName(), "provider", provName, "error", wErr)
@@ -956,6 +960,53 @@ func (p *Pool) DependencyForProvider(providerName string) (solution.PluginDepend
 		}
 	}
 	return solution.PluginDependency{}, false
+}
+
+// ProvenanceForProvider returns the fetched version and catalog/origin source
+// for the ready pool entry managing providerName, or ("", "", false) when
+// providerName is not backed by a ready pool entry.
+func (p *Pool) ProvenanceForProvider(providerName string) (version, source string, ok bool) {
+	if p == nil || providerName == "" {
+		return "", "", false
+	}
+	p.mu.Lock()
+	var (
+		matched bool
+		dep     solution.PluginDependency
+		res     FetchResult
+	)
+	for _, entry := range p.entries {
+		entry.mu.Lock()
+		if entry.state == entryReady && slices.Contains(entry.registeredProviders, providerName) {
+			matched = true
+			dep = entry.dep
+			res = entry.result
+		}
+		entry.mu.Unlock()
+		if matched {
+			break
+		}
+	}
+	p.mu.Unlock()
+	if !matched {
+		return "", "", false
+	}
+	return res.Version, poolEntrySource(res, dep), true
+}
+
+func poolEntrySource(res FetchResult, dep solution.PluginDependency) string {
+	switch {
+	case res.Catalog != "":
+		return res.Catalog
+	case dep.CatalogName() != "":
+		return dep.CatalogName()
+	case dep.Registry() != "":
+		return dep.Registry()
+	case dep.HasBuilt():
+		return "local"
+	default:
+		return provider.SourcePlugin
+	}
 }
 
 // ProvidersForPlugin returns all provider names currently or previously

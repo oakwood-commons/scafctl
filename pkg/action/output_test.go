@@ -145,6 +145,53 @@ func TestBuildOutputData(t *testing.T) {
 		validate := actions["validate"].(map[string]any)
 		_, hasResults := validate["results"]
 		assert.False(t, hasResults)
+		_, hasProv := validate["provider"]
+		assert.False(t, hasProv)
+		_, hasVer := validate["providerVersion"]
+		assert.False(t, hasVer)
+		_, hasSrc := validate["providerSource"]
+		assert.False(t, hasSrc)
+	})
+
+	t.Run("provider provenance included in actions and __execution without mutating caller map", func(t *testing.T) {
+		result := &ExecutionResult{
+			FinalStatus: ExecutionSucceeded,
+			StartTime:   now,
+			EndTime:     now.Add(2 * time.Second),
+			Actions: map[string]*ActionResult{
+				"deploy": {
+					Status:          StatusSucceeded,
+					Provider:        "k8s-deploy",
+					ProviderVersion: "1.4.2",
+					ProviderSource:  "platform-catalog",
+					Results:         map[string]any{"ok": true},
+				},
+			},
+		}
+		execData := map[string]any{
+			"resolvers": map[string]any{"env": map[string]any{"provider": "static", "providerVersion": "1.0.0"}},
+		}
+
+		output := BuildOutputData(result, execData)
+
+		// Caller map must remain unmodified.
+		assert.NotContains(t, execData, "actions")
+
+		actions := output["actions"].(map[string]any)
+		deploy := actions["deploy"].(map[string]any)
+		assert.Equal(t, "k8s-deploy", deploy["provider"])
+		assert.Equal(t, "1.4.2", deploy["providerVersion"])
+		assert.Equal(t, "platform-catalog", deploy["providerSource"])
+
+		exec, ok := output["__execution"].(map[string]any)
+		require.True(t, ok)
+		execActions, ok := exec["actions"].(map[string]any)
+		require.True(t, ok)
+		execDeploy, ok := execActions["deploy"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "k8s-deploy", execDeploy["provider"])
+		assert.Equal(t, "1.4.2", execDeploy["providerVersion"])
+		assert.Equal(t, "platform-catalog", execDeploy["providerSource"])
 	})
 }
 
@@ -163,6 +210,8 @@ func BenchmarkBuildOutputData(b *testing.B) {
 	}
 	execData := map[string]any{"resolvers": map[string]any{"env": "prod"}}
 
+	b.ReportAllocs()
+	b.ResetTimer()
 	for b.Loop() {
 		BuildOutputData(result, execData)
 	}

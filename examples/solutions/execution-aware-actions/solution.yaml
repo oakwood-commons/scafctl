@@ -14,11 +14,15 @@ metadata:
   description: |
     Using __execution metadata in action when conditions and inputs.
     After resolvers run, the full execution metadata is available via __execution:
-      __execution["resolvers"]["name"].status   -- "success" | "failed" | "skipped"
-      __execution["resolvers"]["name"].phase    -- execution phase number
-      __execution["resolvers"]["name"].duration -- duration string
-      __execution["summary"].phaseCount         -- total number of phases
-      __execution["summary"].resolverCount      -- number of resolvers that ran
+      __execution["resolvers"]["name"].status          -- "success" | "failed" | "skipped"
+      __execution["resolvers"]["name"].phase           -- execution phase number
+      __execution["resolvers"]["name"].duration        -- duration string
+      __execution["resolvers"]["name"].provider        -- executed provider name
+      __execution["resolvers"]["name"].providerVersion -- resolved provider version
+      __execution["resolvers"]["name"].providerSource  -- "builtin" or catalog origin
+      __execution["providerSummary"]                   -- per-provider version, source, and call stats
+      __execution["summary"].phaseCount                -- total number of phases
+      __execution["summary"].resolverCount             -- number of resolvers that ran
 
 spec:
   resolvers:

@@ -303,7 +303,11 @@ func (e *Executor) Execute(ctx context.Context, provider Provider, inputs map[st
 	executionDuration := time.Since(startTime)
 
 	// Record metrics (no-op if metrics collection is disabled)
-	GlobalMetrics.Record(ctx, desc.Name, executionDuration, err == nil)
+	provVersion := ResolvedVersionFromContext(ctx)
+	if provVersion == "" {
+		provVersion, _ = InfoFromInstance(desc.Name, provider)
+	}
+	GlobalMetrics.RecordWithVersion(ctx, desc.Name, provVersion, executionDuration, err == nil)
 
 	if err != nil {
 		wrappedErr := err

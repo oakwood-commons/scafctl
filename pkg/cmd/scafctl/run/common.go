@@ -1017,38 +1017,31 @@ func writeMetrics(ctx context.Context) {
 	if w == nil {
 		return
 	}
-	allMetrics := provider.GlobalMetrics.GetAllMetrics()
-	if len(allMetrics) == 0 {
+	rows := provider.GlobalMetrics.GetVersionedMetrics()
+	if len(rows) == 0 {
 		return
 	}
 
+	sep := strings.Repeat("-", provider.MetricsTableSeparatorWidth)
 	w.WarnStderrf("")
 	w.WarnStderrf("Provider Execution Metrics:")
-	w.WarnStderrf("%s", strings.Repeat("-", 80))
-	w.WarnStderrf("%-25s %8s %8s %8s %12s %12s",
-		"Provider", "Total", "Success", "Failure", "Avg Duration", "Success %")
-	w.WarnStderrf("%s", strings.Repeat("-", 80))
+	w.WarnStderrf("%s", sep)
+	w.WarnStderrf("%s", provider.FormatMetricsHeader())
+	w.WarnStderrf("%s", sep)
 
-	// Sort provider names for consistent output
-	names := make([]string, 0, len(allMetrics))
-	for name := range allMetrics {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-
-	for _, name := range names {
-		m := allMetrics[name]
-		avgDuration := m.AverageDuration()
-		successRate := m.SuccessRate()
-		w.WarnStderrf("%-25s %8d %8d %8d %12s %11.1f%%",
-			name,
+	for row := range slices.Values(rows) {
+		m := row.Metrics
+		w.WarnStderrf("%s", provider.FormatMetricsRow(
+			row.Provider,
+			m.Version,
 			m.ExecutionCount,
 			m.SuccessCount,
 			m.FailureCount,
-			avgDuration.Round(time.Millisecond),
-			successRate)
+			m.AverageDuration().Round(time.Millisecond),
+			m.SuccessRate(),
+		))
 	}
-	w.WarnStderrf("%s", strings.Repeat("-", 80))
+	w.WarnStderrf("%s", sep)
 }
 
 // solutionMetaFromSolution converts a solution's metadata to a provider.SolutionMeta.

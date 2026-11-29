@@ -20,16 +20,20 @@ import (
 
 // ProviderWrapper wraps a plugin provider to implement the provider.Provider interface
 type ProviderWrapper struct {
-	client       *Client
-	providerName string
-	descriptor   *provider.Descriptor
-	configured   bool
-	mu           sync.RWMutex
+	client         *Client
+	providerName   string
+	descriptor     *provider.Descriptor
+	fetchedVersion string
+	fetchedSource  string
+	configured     bool
+	mu             sync.RWMutex
 }
 
 // wrapperConfig holds configuration for NewProviderWrapper.
 type wrapperConfig struct {
-	ctx context.Context
+	ctx            context.Context
+	fetchedVersion string
+	fetchedSource  string
 }
 
 // WrapperOption configures NewProviderWrapper.
@@ -43,6 +47,16 @@ func WithContext(ctx context.Context) WrapperOption {
 		if ctx != nil {
 			c.ctx = ctx
 		}
+	}
+}
+
+// WithFetchedProvenance binds the resolved catalog/fetch version and origin
+// source directly to the constructed ProviderWrapper instance so flat-registry
+// lookups return atomic (instance, version, source) provenance.
+func WithFetchedProvenance(version, source string) WrapperOption {
+	return func(c *wrapperConfig) {
+		c.fetchedVersion = version
+		c.fetchedSource = source
 	}
 }
 
@@ -70,9 +84,11 @@ func NewProviderWrapper(client *Client, providerName string, opts ...WrapperOpti
 	}
 
 	w := &ProviderWrapper{
-		client:       client,
-		providerName: providerName,
-		descriptor:   desc,
+		client:         client,
+		providerName:   providerName,
+		descriptor:     desc,
+		fetchedVersion: wCfg.fetchedVersion,
+		fetchedSource:  wCfg.fetchedSource,
 	}
 
 	// Wire up WhatIf to call the plugin over gRPC
@@ -109,6 +125,24 @@ func NewProviderWrapper(client *Client, providerName string, opts ...WrapperOpti
 	}
 
 	return w, nil
+}
+
+// ProviderVersion returns the catalog/fetch version bound to this wrapper
+// instance, or empty string when constructed without fetched provenance.
+func (w *ProviderWrapper) ProviderVersion() string {
+	if w == nil {
+		return ""
+	}
+	return w.fetchedVersion
+}
+
+// ProviderSource returns the catalog/origin source bound to this wrapper
+// instance, or empty string when constructed without fetched provenance.
+func (w *ProviderWrapper) ProviderSource() string {
+	if w == nil {
+		return ""
+	}
+	return w.fetchedSource
 }
 
 func fallbackOutputSchemas(capabilities []provider.Capability) map[provider.Capability]*jsonschema.Schema {

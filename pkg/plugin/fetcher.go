@@ -1434,7 +1434,10 @@ func RegisterFetchedPlugins(ctx context.Context, registry *provider.Registry, re
 		}
 
 		for _, providerName := range providers {
-			wrapper, err := NewProviderWrapper(client, providerName, WithContext(ctx))
+			wrapper, err := NewProviderWrapper(client, providerName,
+				WithContext(ctx),
+				WithFetchedProvenance(r.Version, r.Catalog),
+			)
 			if err != nil {
 				lgr := logr.FromContextOrDiscard(ctx)
 				lgr.V(1).Info("failed to create plugin provider wrapper",
@@ -1540,7 +1543,10 @@ func RegisterFetchedVersionedPlugins(
 		}
 
 		for _, providerName := range providers {
-			wrapper, err := newWrapper(client, providerName, WithContext(ctx))
+			wrapper, err := newWrapper(client, providerName,
+				WithContext(ctx),
+				WithFetchedProvenance(r.Version, r.Catalog),
+			)
 			if err != nil {
 				lgr := logr.FromContextOrDiscard(ctx)
 				lgr.V(1).Info("failed to create plugin provider wrapper",

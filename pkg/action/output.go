@@ -4,6 +4,7 @@
 package action
 
 import (
+	"maps"
 	"time"
 )
 
@@ -14,7 +15,7 @@ import (
 //   - "status": the final execution status string
 //   - "startTime", "endTime": RFC3339 timestamps
 //   - "duration": human-readable duration
-//   - "actions": map of action name → {status, results?, error?, skipReason?}
+//   - "actions": map of action name → {status, provider?, providerVersion?, providerSource?, results?, error?, skipReason?}
 //   - "failedActions", "skippedActions": lists (if non-empty)
 //   - "__execution": execution metadata (if provided)
 func BuildOutputData(result *ExecutionResult, executionData map[string]any) map[string]any {
@@ -29,6 +30,15 @@ func BuildOutputData(result *ExecutionResult, executionData map[string]any) map[
 	for name, ar := range result.Actions {
 		actionOutput := map[string]any{
 			"status": string(ar.Status),
+		}
+		if ar.Provider != "" {
+			actionOutput["provider"] = ar.Provider
+		}
+		if ar.ProviderVersion != "" {
+			actionOutput["providerVersion"] = ar.ProviderVersion
+		}
+		if ar.ProviderSource != "" {
+			actionOutput["providerSource"] = ar.ProviderSource
 		}
 		if ar.Results != nil {
 			actionOutput["results"] = ar.Results
@@ -51,7 +61,34 @@ func BuildOutputData(result *ExecutionResult, executionData map[string]any) map[
 	}
 
 	if executionData != nil {
-		output["__execution"] = executionData
+		execMeta := maps.Clone(executionData)
+		if len(result.Actions) > 0 && execMeta["actions"] == nil {
+			actionExec := make(map[string]any, len(result.Actions))
+			for name, ar := range result.Actions {
+				meta := map[string]any{
+					"status":   string(ar.Status),
+					"duration": ar.Duration().Round(time.Millisecond).String(),
+				}
+				if ar.Provider != "" {
+					meta["provider"] = ar.Provider
+				}
+				if ar.ProviderVersion != "" {
+					meta["providerVersion"] = ar.ProviderVersion
+				}
+				if ar.ProviderSource != "" {
+					meta["providerSource"] = ar.ProviderSource
+				}
+				if ar.Attempts > 0 {
+					meta["attempts"] = ar.Attempts
+				}
+				if ar.SkipReason != "" {
+					meta["skipReason"] = string(ar.SkipReason)
+				}
+				actionExec[name] = meta
+			}
+			execMeta["actions"] = actionExec
+		}
+		output["__execution"] = execMeta
 	}
 
 	return output

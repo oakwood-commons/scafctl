@@ -224,10 +224,10 @@ scafctl run resolver -f dep-demo.yaml -o json --show-execution
 
 Current sections:
 
-- **`resolvers`**: Per-resolver metadata including phase, duration, status, provider, dependencies, and phase metrics (resolve/transform/validate breakdown)
-- **`summary`**: Aggregate stats — total duration, resolver count, phase count
+- **`resolvers`**: Per-resolver metadata including phase, duration, status, provider, `providerVersion`, `providerSource` (`"builtin"`, `"local"`, or catalog name), dependencies, and phase metrics (resolve/transform/validate breakdown)
+- **`summary`**: Aggregate stats -- total duration, resolver count, phase count
 - **`dependencyGraph`**: Full dependency graph with nodes, edges, phases, stats, and pre-rendered **diagrams** (ASCII, DOT, Mermaid)
-- **`providerSummary`**: Per-provider usage statistics (resolver count, total duration, call count, success/failure counts, average duration)
+- **`providerSummary`**: Per-provider usage statistics (version, source, resolver count, total duration, call count, success/failure counts, average duration)
 
 Example JSON output:
 
@@ -243,6 +243,8 @@ Example JSON output:
         "duration": "2ms",
         "status": "success",
         "provider": "static",
+        "providerVersion": "1.0.0",
+        "providerSource": "builtin",
         "dependencies": [],
         "providerCallCount": 1,
         "valueSizeBytes": 26,
@@ -253,6 +255,8 @@ Example JSON output:
         "duration": "3ms",
         "status": "success",
         "provider": "static",
+        "providerVersion": "1.0.0",
+        "providerSource": "builtin",
         "dependencies": ["base_url"],
         "providerCallCount": 1,
         "valueSizeBytes": 38,
@@ -261,6 +265,18 @@ Example JSON output:
           { "phase": "resolve", "duration": "2ms" },
           { "phase": "validate", "duration": "1ms" }
         ]
+      }
+    },
+    "providerSummary": {
+      "static": {
+        "version": "1.0.0",
+        "source": "builtin",
+        "resolverCount": 2,
+        "totalDuration": "5ms",
+        "avgDuration": "3ms",
+        "callCount": 2,
+        "successCount": 2,
+        "failedCount": 0
       }
     },
     "summary": {

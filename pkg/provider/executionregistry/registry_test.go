@@ -443,3 +443,238 @@ func TestExecutionRegistry_List(t *testing.T) {
 		assert.Empty(t, sr.List())
 	})
 }
+
+func TestExecutionRegistry_ProviderInfo(t *testing.T) {
+	t.Parallel()
+
+	shared := provider.NewCompositeRegistry()
+	require.NoError(t, shared.RegisterBase(
+		&fakeProvider{name: "cel", version: "1.0.0", tag: "builtin-cel"},
+	))
+	require.NoError(t, shared.RegisterBase(
+		&fakeProvider{name: "shadowed", version: "1.0.0", tag: "builtin-shadowed"},
+	))
+	require.NoError(t, shared.RegisterBase(
+		&fakeProvider{name: "missing-ext", version: "1.0.0", tag: "builtin-missing-ext"},
+	))
+	require.NoError(t, shared.RegisterExternal(
+		&fakeProvider{name: "pinned-ext", version: "1.2.0", tag: "ext-1.2.0"},
+		provider.WithCatalogName("ghcr.io/org"),
+		provider.WithRegistrationVersion(semver.MustParse("1.2.0")),
+	))
+	require.NoError(t, shared.RegisterExternal(
+		&fakeProvider{name: "range-ext", version: "1.0.0", tag: "ext-1.0.0"},
+		provider.WithCatalogName("ghcr.io/org"),
+		provider.WithRegistrationVersion(semver.MustParse("1.0.0")),
+	))
+	require.NoError(t, shared.RegisterExternal(
+		&fakeProvider{name: "range-ext", version: "1.5.0", tag: "ext-1.5.0"},
+		provider.WithCatalogName("ghcr.io/org"),
+		provider.WithRegistrationVersion(semver.MustParse("1.5.0")),
+	))
+	require.NoError(t, shared.RegisterExternal(
+		&fakeProvider{name: "regver-ext", version: "0.1.0", tag: "self-0.1.0"},
+		provider.WithCatalogName("local"),
+		provider.WithRegistrationVersion(semver.MustParse("2.3.1")),
+	))
+	require.NoError(t, shared.RegisterExternal(
+		&fakeProvider{name: "origin-reg", version: "0.8.0", tag: "origin-reg"},
+		provider.WithRegistrationVersion(semver.MustParse("0.8.0")),
+	))
+	require.NoError(t, shared.RegisterExternal(
+		&fakeProvider{name: "origin-built", version: "0.3.0", tag: "origin-built"},
+		provider.WithRegistrationVersion(semver.MustParse("0.3.0")),
+	))
+	require.NoError(t, shared.RegisterExternal(
+		&fakeProvider{name: "bare-ext", version: "0.5.0", tag: "bare-ext"},
+		provider.WithRegistrationVersion(semver.MustParse("0.5.0")),
+	))
+	require.NoError(t, shared.RegisterExternal(
+		&fakeProvider{name: "shadowed", version: "3.0.0", tag: "ext-shadowed"},
+		provider.WithCatalogName("custom-cat"),
+		provider.WithRegistrationVersion(semver.MustParse("3.0.0")),
+	))
+
+	originRegDep := providerDep("origin-reg", "", "0.8.0")
+	originRegDep.Source = &solution.PluginSource{Registry: "ghcr.io/team/plugins"}
+
+	originBuiltDep := providerDep("origin-built", "", "0.3.0")
+	originBuiltDep.Source = &solution.PluginSource{Built: true}
+
+	sr := NewExecutionRegistry(shared, map[string]PluginArtifact{
+		"pinned-ext":   providerDep("pinned-ext", "ghcr.io/org", "1.2.0"),
+		"range-ext":    providerDep("range-ext", "ghcr.io/org", "^1.0.0"),
+		"regver-ext":   providerDep("regver-ext", "local", "2.3.1"),
+		"origin-reg":   originRegDep,
+		"origin-built": originBuiltDep,
+		"bare-ext":     providerDep("bare-ext", "", "0.5.0"),
+		"shadowed":     providerDep("shadowed", "custom-cat", "3.0.0"),
+		"missing-ext":  providerDep("missing-ext", "ghcr.io/org", "9.9.9"),
+	})
+
+	tests := []struct {
+		name       string
+		provider   string
+		wantVer    string
+		wantSource string
+		wantFound  bool
+	}{
+		{
+			name:       "pinned external provider",
+			provider:   "pinned-ext",
+			wantVer:    "1.2.0",
+			wantSource: "ghcr.io/org",
+			wantFound:  true,
+		},
+		{
+			name:       "semver constraint resolves concrete version",
+			provider:   "range-ext",
+			wantVer:    "1.5.0",
+			wantSource: "ghcr.io/org",
+			wantFound:  true,
+		},
+		{
+			name:       "registration version overrides self-reported descriptor version",
+			provider:   "regver-ext",
+			wantVer:    "2.3.1",
+			wantSource: "local",
+			wantFound:  true,
+		},
+		{
+			name:       "dependency origin registry used when catalog empty",
+			provider:   "origin-reg",
+			wantVer:    "0.8.0",
+			wantSource: "ghcr.io/team/plugins",
+			wantFound:  true,
+		},
+		{
+			name:       "locally built dependency reports local source",
+			provider:   "origin-built",
+			wantVer:    "0.3.0",
+			wantSource: "local",
+			wantFound:  true,
+		},
+		{
+			name:       "external dependency without catalog or origin defaults to plugin",
+			provider:   "bare-ext",
+			wantVer:    "0.5.0",
+			wantSource: provider.SourcePlugin,
+			wantFound:  true,
+		},
+		{
+			name:       "external resolution shadows builtin of same name",
+			provider:   "shadowed",
+			wantVer:    "3.0.0",
+			wantSource: "custom-cat",
+			wantFound:  true,
+		},
+		{
+			name:       "missing external ref does not fall back to builtin",
+			provider:   "missing-ext",
+			wantVer:    "",
+			wantSource: "",
+			wantFound:  false,
+		},
+		{
+			name:       "base builtin provider reports builtin source",
+			provider:   "cel",
+			wantVer:    "1.0.0",
+			wantSource: provider.SourceBuiltin,
+			wantFound:  true,
+		},
+		{
+			name:       "unknown provider returns false",
+			provider:   "nonexistent",
+			wantVer:    "",
+			wantSource: "",
+			wantFound:  false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ver, src, found := sr.ProviderInfo(tt.provider)
+			assert.Equal(t, tt.wantFound, found)
+			assert.Equal(t, tt.wantVer, ver)
+			assert.Equal(t, tt.wantSource, src)
+
+			// Verify ResolveProviderInfo delegates through InfoLookup identically.
+			rVer, rSrc, rFound := provider.ResolveProviderInfo(sr, tt.provider)
+			assert.Equal(t, tt.wantFound, rFound)
+			assert.Equal(t, tt.wantVer, rVer)
+			assert.Equal(t, tt.wantSource, rSrc)
+		})
+	}
+
+	t.Run("nil receiver is safe", func(t *testing.T) {
+		t.Parallel()
+		var nilReg *ExecutionRegistry[PluginArtifact]
+		ver, src, found := nilReg.ProviderInfo("cel")
+		assert.False(t, found)
+		assert.Empty(t, ver)
+		assert.Empty(t, src)
+	})
+
+	t.Run("preloaded plugin wrapper in base tier preserves bound provenance", func(t *testing.T) {
+		t.Parallel()
+		baseReg := provider.NewRegistry()
+		require.NoError(t, baseReg.Register(&boundFakeBaseProvider{
+			fakeProvider: fakeProvider{name: "preloaded-ext", version: "0.1.0", tag: "preloaded"},
+			boundVer:     "1.4.2",
+			boundSrc:     "official",
+		}))
+		comp := provider.NewCompositeRegistryFromBase(baseReg)
+		execReg := NewExecutionRegistry(comp, map[string]PluginArtifact{})
+
+		gotProv, ver, src, found := execReg.GetWithInfo("preloaded-ext")
+		require.True(t, found)
+		require.NotNil(t, gotProv)
+		assert.Equal(t, "1.4.2", ver)
+		assert.Equal(t, "official", src)
+	})
+}
+
+type boundFakeBaseProvider struct {
+	fakeProvider
+	boundVer string
+	boundSrc string
+}
+
+func (b *boundFakeBaseProvider) ProviderVersion() string { return b.boundVer }
+func (b *boundFakeBaseProvider) ProviderSource() string  { return b.boundSrc }
+
+func BenchmarkExecutionRegistry_ProviderInfo(b *testing.B) {
+	shared := provider.NewCompositeRegistry()
+	_ = shared.RegisterBase(&fakeProvider{name: "cel", version: "1.0.0", tag: "builtin"})
+	_ = shared.RegisterExternal(
+		&fakeProvider{name: "echo", version: "1.2.0", tag: "external"},
+		provider.WithCatalogName("ghcr.io/org"),
+		provider.WithRegistrationVersion(semver.MustParse("1.2.0")),
+	)
+	sr := NewExecutionRegistry(shared, map[string]PluginArtifact{
+		"echo": providerDep("echo", "ghcr.io/org", "1.2.0"),
+	})
+
+	b.Run("external", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			_, _, _ = sr.ProviderInfo("echo")
+		}
+	})
+	b.Run("builtin", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			_, _, _ = sr.ProviderInfo("cel")
+		}
+	})
+	b.Run("miss", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			_, _, _ = sr.ProviderInfo("unknown")
+		}
+	})
+}

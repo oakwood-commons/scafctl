@@ -150,14 +150,14 @@ var builtinVariables = []ContextVariable{
 		Name:        celexp.VarExecution, // "__execution"
 		Languages:   langBoth,
 		Phases:      []string{PhaseAction},
-		Description: "Resolver execution metadata available to actions: __execution.resolvers.<name>.status/phase/duration and __execution.summary.{phaseCount,resolverCount,totalDuration}. Available in CEL and Go templates.",
+		Description: "Resolver execution metadata available to actions: __execution.resolvers.<name>.{status,phase,duration,provider,providerVersion,providerSource}, __execution.providerSummary.<provider>.{version,source,callCount,resolverCount,totalDuration}, and __execution.summary.{phaseCount,resolverCount,totalDuration}. Available in CEL and Go templates.",
 		Example:     "__execution.resolvers.build.status",
 	},
 	{
 		Name:        celexp.VarActions, // "__actions"
 		Languages:   langBoth,
 		Phases:      []string{PhaseAction},
-		Description: "Results of completed actions, keyed by action name: __actions.<name>.results and __actions.<name>.status. Available in downstream action when conditions and inputs, in both CEL (__actions.build.results) and Go templates ({{ .__actions.build.results }}).",
+		Description: "Results of completed actions, keyed by action name: __actions.<name>.{results,status,provider,providerVersion,providerSource}. Available in downstream action when conditions and inputs, in both CEL (__actions.build.results) and Go templates ({{ .__actions.build.results }}).",
 		Example:     "__actions.build.results.exitCode",
 	},
 	{

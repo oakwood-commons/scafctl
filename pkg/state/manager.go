@@ -217,7 +217,7 @@ func (m *Manager) load(ctx context.Context, resolverData, params map[string]any,
 		return nil, fmt.Errorf("state: resolve load inputs: %w", err)
 	}
 
-	loadProvider, err := m.getStateProvider(m.config.Load.Provider)
+	loadProvider, loadVer, err := m.getStateProvider(m.config.Load.Provider)
 	if err != nil {
 		return nil, err
 	}
@@ -227,6 +227,9 @@ func (m *Manager) load(ctx context.Context, resolverData, params map[string]any,
 
 	loadInputs["operation"] = "state_load"
 	execCtx := m.providerContext(ctx)
+	if loadVer != "" {
+		execCtx = provider.WithResolvedVersion(execCtx, loadVer)
+	}
 	result, err := provider.Execute(execCtx, loadProvider, loadInputs)
 	if err != nil {
 		return nil, fmt.Errorf("state: load: %w", err)
@@ -435,7 +438,7 @@ func (m *Manager) writeTarget(ctx context.Context, target SaveTarget, stateData 
 		return TargetWrite{}, fmt.Errorf("resolve inputs: %w", tracker.RedactError(err))
 	}
 
-	saveProvider, err := m.getStateProvider(target.Provider)
+	saveProvider, saveVer, err := m.getStateProvider(target.Provider)
 	if err != nil {
 		return TargetWrite{}, err
 	}
@@ -460,6 +463,9 @@ func (m *Manager) writeTarget(ctx context.Context, target SaveTarget, stateData 
 	inputs["operation"] = "state_save"
 	inputs["data"] = dataMap
 	execCtx := m.providerContext(ctx)
+	if saveVer != "" {
+		execCtx = provider.WithResolvedVersion(execCtx, saveVer)
+	}
 	if _, err := provider.Execute(execCtx, saveProvider, inputs); err != nil {
 		return TargetWrite{}, fmt.Errorf("write: %w", err)
 	}
@@ -615,16 +621,16 @@ func (m *Manager) providerContext(ctx context.Context) context.Context {
 	return ctx
 }
 
-// getStateProvider looks up a state provider by name from the registry.
-// Used for the load block and every save target.
-func (m *Manager) getStateProvider(name string) (provider.Provider, error) {
+// getStateProvider looks up a state provider and its resolved version by name
+// from the registry. Used for the load block and every save target.
+func (m *Manager) getStateProvider(name string) (provider.Provider, string, error) {
 	if name == "" {
-		return nil, fmt.Errorf("state: provider name is empty")
+		return nil, "", fmt.Errorf("state: provider name is empty")
 	}
 
-	prov, exists := m.registry.Get(name)
+	prov, ver, _, exists := provider.ResolveProvider(m.registry, name)
 	if !exists {
-		return nil, fmt.Errorf("state: provider %q not found in registry: %w", name, ErrInvalidProvider)
+		return nil, "", fmt.Errorf("state: provider %q not found in registry: %w", name, ErrInvalidProvider)
 	}
 
 	// Verify it has CapabilityState
@@ -637,10 +643,10 @@ func (m *Manager) getStateProvider(name string) (provider.Provider, error) {
 		}
 	}
 	if !hasState {
-		return nil, fmt.Errorf("state: provider %q does not have CapabilityState: %w", name, ErrInvalidProvider)
+		return nil, "", fmt.Errorf("state: provider %q does not have CapabilityState: %w", name, ErrInvalidProvider)
 	}
 
-	return prov, nil
+	return prov, ver, nil
 }
 
 // extractStateData extracts *Data from a provider execution result.

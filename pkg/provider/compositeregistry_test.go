@@ -638,3 +638,70 @@ func TestProviderRegistry_HasExternal(t *testing.T) {
 	assert.False(t, r.HasExternal("http"),
 		"built-in must not satisfy an external presence check")
 }
+
+func TestCompositeRegistry_GetExternalWithVersion(t *testing.T) {
+	t.Parallel()
+
+	r := NewCompositeRegistry()
+	// Self-reported descriptor version is 0.1.0 while catalog registration pins 1.4.2.
+	selfReported := newMockProvider("mockexec", "0.1.0")
+	require.NoError(t, r.RegisterExternal(
+		selfReported,
+		WithCatalogName("local"),
+		withRegVer("1.4.2"),
+	))
+	require.NoError(t, r.RegisterExternal(
+		newMockProvider("mockexec", "1.6.0"),
+		WithCatalogName("local"),
+		withRegVer("1.6.0"),
+	))
+
+	t.Run("exact registration version overrides self-reported descriptor version", func(t *testing.T) {
+		t.Parallel()
+		got, ver, ok := r.GetExternalWithVersion(
+			"mockexec",
+			WithCatalogName("local"),
+			WithVersionOrConstraint("1.4.2"),
+		)
+		require.True(t, ok)
+		assert.Same(t, selfReported, got)
+		require.NotNil(t, ver)
+		assert.Equal(t, "1.4.2", ver.String())
+		assert.Equal(t, "0.1.0", got.Descriptor().Version.String())
+	})
+
+	t.Run("constraint resolves highest matching registration version", func(t *testing.T) {
+		t.Parallel()
+		_, ver, ok := r.GetExternalWithVersion(
+			"mockexec",
+			WithCatalogName("local"),
+			WithVersionOrConstraint("^1.0.0"),
+		)
+		require.True(t, ok)
+		require.NotNil(t, ver)
+		assert.Equal(t, "1.6.0", ver.String())
+	})
+
+	t.Run("latest resolves highest registration version", func(t *testing.T) {
+		t.Parallel()
+		_, ver, ok := r.GetExternalWithVersion(
+			"mockexec",
+			WithCatalogName("local"),
+		)
+		require.True(t, ok)
+		require.NotNil(t, ver)
+		assert.Equal(t, "1.6.0", ver.String())
+	})
+
+	t.Run("missing provider returns nil version and false", func(t *testing.T) {
+		t.Parallel()
+		got, ver, ok := r.GetExternalWithVersion(
+			"missing",
+			WithCatalogName("local"),
+			WithVersionOrConstraint("1.0.0"),
+		)
+		assert.False(t, ok)
+		assert.Nil(t, got)
+		assert.Nil(t, ver)
+	})
+}

@@ -83,6 +83,8 @@ type loaderKey struct{}
 
 type registryKey struct{}
 
+type pluginPoolKey struct{}
+
 type officialProvidersKey struct{}
 
 type pluginFetcherKey struct{}
@@ -112,6 +114,19 @@ func WithProviderRegistry(ctx context.Context, r *provider.Registry) context.Con
 func ProviderRegistryFromContext(ctx context.Context) *provider.Registry {
 	r, _ := ctx.Value(registryKey{}).(*provider.Registry)
 	return r
+}
+
+// WithPluginPoolCtx returns a context carrying a shared plugin Pool so child
+// solution official-provider auto-resolution registers and acquires through the
+// pool rather than spawning unpooled per-request clients.
+func WithPluginPoolCtx(ctx context.Context, p *plugin.Pool) context.Context {
+	return context.WithValue(ctx, pluginPoolKey{}, p)
+}
+
+// PluginPoolFromContext retrieves the shared plugin Pool from context.
+func PluginPoolFromContext(ctx context.Context) *plugin.Pool {
+	p, _ := ctx.Value(pluginPoolKey{}).(*plugin.Pool)
+	return p
 }
 
 // WithOfficialProvidersCtx returns a context carrying an official provider Registry.

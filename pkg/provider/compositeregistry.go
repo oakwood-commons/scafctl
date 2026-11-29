@@ -121,6 +121,13 @@ func (vr *VersionedRegistry) Register(provider Provider, opts ...VersionedRegist
 // version, an exact version returns that version, and a constraint returns the
 // highest satisfying version.
 func (vr *VersionedRegistry) Get(name string, opts ...VersionedRegistryOptionFunc) (Provider, bool) {
+	p, _, ok := vr.GetWithVersion(name, opts...)
+	return p, ok
+}
+
+// GetWithVersion resolves a provider by name alongside the concrete registration
+// version selected from the version index.
+func (vr *VersionedRegistry) GetWithVersion(name string, opts ...VersionedRegistryOptionFunc) (Provider, *semver.Version, bool) {
 	optStruct := applyOpts(opts)
 
 	id := identity{
@@ -136,7 +143,7 @@ func (vr *VersionedRegistry) Get(name string, opts ...VersionedRegistryOptionFun
 	}
 	v, c, err := versionindex.ParseVersionOrConstraint(versionStr)
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 
 	switch {
@@ -145,7 +152,7 @@ func (vr *VersionedRegistry) Get(name string, opts ...VersionedRegistryOptionFun
 	case c != nil:
 		return vr.getByConstraints(id, c)
 	}
-	return nil, false
+	return nil, nil, false
 }
 
 // Has reports whether a provider is registered under name that satisfies the
@@ -158,38 +165,46 @@ func (vr *VersionedRegistry) Has(name string, opts ...VersionedRegistryOptionFun
 	return ok
 }
 
-func (vr *VersionedRegistry) getByVersion(id identity, v *semver.Version) (Provider, bool) {
+func (vr *VersionedRegistry) getByVersion(id identity, v *semver.Version) (Provider, *semver.Version, bool) {
 	vr.mu.RLock()
 	defer vr.mu.RUnlock()
 	resolvedVersion := vr.index.GetVersion(id, v)
 	if resolvedVersion == nil {
-		return nil, false
+		return nil, nil, false
 	}
 	provider, ok := vr.store.Get(versionIdentity{identity: id, version: resolvedVersion.String()})
-
-	return provider, ok
+	if !ok {
+		return nil, nil, false
+	}
+	return provider, resolvedVersion, true
 }
 
-func (vr *VersionedRegistry) getByConstraints(id identity, c *semver.Constraints) (Provider, bool) {
+func (vr *VersionedRegistry) getByConstraints(id identity, c *semver.Constraints) (Provider, *semver.Version, bool) {
 	vr.mu.RLock()
 	defer vr.mu.RUnlock()
 	resolvedVersion := vr.index.GetConstraints(id, c)
 	if resolvedVersion == nil {
-		return nil, false
+		return nil, nil, false
 	}
 	provider, ok := vr.store.Get(versionIdentity{identity: id, version: resolvedVersion.String()})
-	return provider, ok
+	if !ok {
+		return nil, nil, false
+	}
+	return provider, resolvedVersion, true
 }
 
-func (vr *VersionedRegistry) getLatest(id identity) (Provider, bool) {
+func (vr *VersionedRegistry) getLatest(id identity) (Provider, *semver.Version, bool) {
 	vr.mu.RLock()
 	defer vr.mu.RUnlock()
 	v := vr.index.GetLatest(id)
 	if v == nil {
-		return nil, false
+		return nil, nil, false
 	}
 	provider, ok := vr.store.Get(versionIdentity{identity: id, version: v.String()})
-	return provider, ok
+	if !ok {
+		return nil, nil, false
+	}
+	return provider, v, true
 }
 
 // Unregister removes the provider registered under name at the given version.
@@ -274,6 +289,12 @@ func (r *CompositeRegistry) RegisterExternal(p Provider, opts ...VersionedRegist
 // version/constraint.
 func (r *CompositeRegistry) GetExternal(name string, opts ...VersionedRegistryOptionFunc) (Provider, bool) {
 	return r.external.Get(name, opts...)
+}
+
+// GetExternalWithVersion resolves an external provider alongside the concrete
+// registration version matched in the versioned tier.
+func (r *CompositeRegistry) GetExternalWithVersion(name string, opts ...VersionedRegistryOptionFunc) (Provider, *semver.Version, bool) {
+	return r.external.GetWithVersion(name, opts...)
 }
 
 // HasExternal reports whether an external provider satisfying the requested

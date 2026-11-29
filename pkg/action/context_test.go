@@ -596,3 +596,41 @@ func TestContext_RecordOutput(t *testing.T) {
 	assert.False(t, lateRes.Streamed)
 	assert.Equal(t, map[string]any{"stdout": "timeout partial"}, lateRes.Results)
 }
+
+func TestContext_RecordProviderInfo(t *testing.T) {
+	t.Parallel()
+
+	ctx := NewContext()
+	ctx.MarkRunning("deploy", map[string]any{"env": "prod"})
+	ctx.RecordProviderInfo("deploy", "k8s", "2.1.0", "team-catalog")
+	ctx.MarkSucceeded("deploy", map[string]any{"ok": true})
+
+	// Also record on an action that has not called MarkRunning yet.
+	ctx.RecordProviderInfo("early", "file", "1.0.0", "builtin")
+
+	res, ok := ctx.GetResult("deploy")
+	require.True(t, ok)
+	assert.Equal(t, "k8s", res.Provider)
+	assert.Equal(t, "2.1.0", res.ProviderVersion)
+	assert.Equal(t, "team-catalog", res.ProviderSource)
+
+	earlyRes, ok := ctx.GetResult("early")
+	require.True(t, ok)
+	assert.Equal(t, "file", earlyRes.Provider)
+	assert.Equal(t, "1.0.0", earlyRes.ProviderVersion)
+	assert.Equal(t, "builtin", earlyRes.ProviderSource)
+
+	ns := ctx.GetNamespace()
+	deployMap, ok := ns["deploy"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "k8s", deployMap["provider"])
+	assert.Equal(t, "2.1.0", deployMap["providerVersion"])
+	assert.Equal(t, "team-catalog", deployMap["providerSource"])
+
+	cloned := ctx.Clone()
+	clonedRes, ok := cloned.GetResult("deploy")
+	require.True(t, ok)
+	assert.Equal(t, "k8s", clonedRes.Provider)
+	assert.Equal(t, "2.1.0", clonedRes.ProviderVersion)
+	assert.Equal(t, "team-catalog", clonedRes.ProviderSource)
+}

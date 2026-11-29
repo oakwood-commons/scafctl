@@ -2225,3 +2225,100 @@ func TestManager_VerifyImmutables(t *testing.T) {
 	disabled := NewManager(nil, provider.NewRegistry(), settings.RuntimeProvenance{})
 	assert.NoError(t, disabled.VerifyImmutables(sd, rctx, resolvers), "no state config is a no-op")
 }
+
+type versionedStateBackend struct {
+	mockBackendProvider
+	selfVer  string
+	boundVer string
+}
+
+func (v *versionedStateBackend) Descriptor() *provider.Descriptor {
+	desc := v.mockBackendProvider.Descriptor()
+	desc.Version = semver.MustParse(v.selfVer)
+	return desc
+}
+
+func (v *versionedStateBackend) ProviderVersion() string { return v.boundVer }
+
+type withInfoStateLookup struct {
+	base    *provider.Registry
+	version string
+	source  string
+}
+
+func (w *withInfoStateLookup) Get(name string) (provider.Provider, bool) { return w.base.Get(name) }
+func (w *withInfoStateLookup) Has(name string) bool                      { return w.base.Has(name) }
+func (w *withInfoStateLookup) DescriptorLookup() provider.DescriptorLookup {
+	return w.base.DescriptorLookup()
+}
+
+func (w *withInfoStateLookup) GetWithInfo(name string) (provider.Provider, string, string, bool) {
+	p, ok := w.base.Get(name)
+	if !ok {
+		return nil, "", "", false
+	}
+	return p, w.version, w.source, true
+}
+
+func TestManager_PropagatesResolvedVersionToMetrics(t *testing.T) {
+	provider.GlobalMetrics.Reset()
+	provider.GlobalMetrics.Enable()
+	t.Cleanup(func() {
+		provider.GlobalMetrics.Reset()
+		provider.GlobalMetrics.Disable()
+	})
+
+	solMeta := SolutionMeta{Name: "test-sol", Version: "1.0.0"}
+
+	t.Run("WithInfoLookup registry propagates registration version across Load and Save", func(t *testing.T) {
+		provider.GlobalMetrics.Reset()
+		backend := &versionedStateBackend{
+			mockBackendProvider: mockBackendProvider{loadData: NewData()},
+			selfVer:             "0.1.0",
+		}
+		baseReg := newTestRegistry(t, backend)
+		lookup := &withInfoStateLookup{base: baseReg, version: "2.4.0", source: "team-catalog"}
+
+		cfg := &Config{
+			Load: &LoadConfig{Provider: "mock-state", Inputs: pathInputs("state.json")},
+			Save: []SaveTarget{{Extends: ExtendsLoad}},
+		}
+		mgr := NewManager(cfg, lookup, settings.RuntimeProvenance{})
+
+		loaded, err := mgr.Load(context.Background(), nil, CommandInfo{})
+		require.NoError(t, err)
+		_, err = mgr.Save(context.Background(), loaded.Data, resolver.NewContext(), nil, nil, nil, solMeta, nil)
+		require.NoError(t, err)
+
+		m240 := provider.GlobalMetrics.GetMetricsForVersion("mock-state", "2.4.0")
+		require.NotNil(t, m240)
+		assert.Equal(t, uint64(2), m240.ExecutionCount)
+		assert.Nil(t, provider.GlobalMetrics.GetMetricsForVersion("mock-state", "0.1.0"))
+	})
+
+	t.Run("flat registry falls back to bound ProviderVersion in direct executor", func(t *testing.T) {
+		provider.GlobalMetrics.Reset()
+		backend := &versionedStateBackend{
+			mockBackendProvider: mockBackendProvider{loadData: NewData()},
+			selfVer:             "0.1.0",
+			boundVer:            "1.4.2",
+		}
+		flatReg := newTestRegistry(t, backend)
+
+		cfg := &Config{
+			Load: &LoadConfig{Provider: "mock-state", Inputs: pathInputs("state.json")},
+			Save: []SaveTarget{{Extends: ExtendsLoad}},
+		}
+		mgr := NewManager(cfg, flatReg, settings.RuntimeProvenance{})
+
+		loaded, err := mgr.Load(context.Background(), nil, CommandInfo{})
+		require.NoError(t, err)
+		_, err = mgr.Save(context.Background(), loaded.Data, resolver.NewContext(), nil, nil, nil, solMeta, nil)
+		require.NoError(t, err)
+
+		m142 := provider.GlobalMetrics.GetMetricsForVersion("mock-state", "1.4.2")
+		require.NotNil(t, m142)
+		assert.Equal(t, uint64(2), m142.ExecutionCount)
+		assert.Nil(t, provider.GlobalMetrics.GetMetricsForVersion("mock-state", "0.1.0"))
+	})
+}

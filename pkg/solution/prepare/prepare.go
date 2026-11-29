@@ -210,12 +210,13 @@ type Result struct {
 	// Solution is the loaded and prepared solution.
 	Solution *solution.Solution `json:"solution" yaml:"solution" doc:"The loaded solution"`
 	// Registry is the provider registry with all providers registered,
-	// including the solution provider. In per-call mode this is a
+	// including the solution provider. In per-call mode this is an
 	// ExecutionRegistry backed by a CompositeRegistry; in pool mode or when no
-	// plugins are involved it may be the flat builtin *provider.Registry.
-	// Callers that only need lookup (Get/Has/DescriptorLookup) should use
-	// this field. Callers that need mutation (Register) should use the flat
-	// registry from ProviderCtx instead.
+	// plugins are involved it is the flat *provider.Registry whose plugin
+	// wrappers carry bound fetched provenance. Callers that only need lookup
+	// (Get/Has/DescriptorLookup) should use this field. Callers that need
+	// mutation (Register) should use the flat registry from ProviderCtx
+	// instead.
 	Registry providerLookup `json:"-" yaml:"-"`
 	// SolutionDir is the directory containing the solution file, resolved to
 	// an absolute path. Empty when loaded from stdin or a catalog reference.
@@ -336,8 +337,9 @@ func finishPrepare(
 	// official-provider auto-resolution on this path).
 	//
 	// resultRegistry is the registry exposed via Result.Registry for downstream
-	// lookup (Get/Has/DescriptorLookup). In pool mode it is the flat builtin
-	// registry; in per-call mode it is the ExecutionRegistry.
+	// lookup (Get/Has/DescriptorLookup). In pool mode it is the shared
+	// *provider.Registry (with fetched provenance bound directly to each
+	// registered ProviderWrapper); in per-call mode it is the ExecutionRegistry.
 	var resultRegistry providerLookup = reg
 	if cfg.pluginPool != nil {
 		deps := providerPoolDeps(sol, cfg)
@@ -478,6 +480,9 @@ func finishPrepare(
 		if hasSolutionProvider {
 			ctx = solutionprovider.WithLoaderCtx(ctx, subLoader)
 			ctx = solutionprovider.WithProviderRegistry(ctx, reg)
+			if cfg.pluginPool != nil {
+				ctx = solutionprovider.WithPluginPoolCtx(ctx, cfg.pluginPool)
+			}
 			ctx = solutionprovider.WithChildClientTracker(ctx, tracker)
 			if cfg.officialProviders != nil {
 				ctx = solutionprovider.WithOfficialProvidersCtx(ctx, cfg.officialProviders)
@@ -755,38 +760,31 @@ func applyDefaultLockMode(cfg *prepareConfig, path string, isCatalogOrRemote boo
 
 // writeMetrics writes provider execution metrics to the given writer.
 func writeMetrics(out io.Writer) {
-	allMetrics := provider.GlobalMetrics.GetAllMetrics()
-	if len(allMetrics) == 0 {
+	rows := provider.GlobalMetrics.GetVersionedMetrics()
+	if len(rows) == 0 {
 		return
 	}
 
+	sep := strings.Repeat("-", provider.MetricsTableSeparatorWidth)
 	fmt.Fprintln(out, "")
 	fmt.Fprintln(out, "Provider Execution Metrics:")
-	fmt.Fprintln(out, strings.Repeat("-", 80))
-	fmt.Fprintf(out, "%-25s %8s %8s %8s %12s %12s\n",
-		"Provider", "Total", "Success", "Failure", "Avg Duration", "Success %")
-	fmt.Fprintln(out, strings.Repeat("-", 80))
+	fmt.Fprintln(out, sep)
+	fmt.Fprintln(out, provider.FormatMetricsHeader())
+	fmt.Fprintln(out, sep)
 
-	// Sort provider names for consistent output
-	names := make([]string, 0, len(allMetrics))
-	for name := range allMetrics {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-
-	for _, name := range names {
-		m := allMetrics[name]
-		avgDuration := m.AverageDuration()
-		successRate := m.SuccessRate()
-		fmt.Fprintf(out, "%-25s %8d %8d %8d %12s %11.1f%%\n",
-			name,
+	for row := range slices.Values(rows) {
+		m := row.Metrics
+		fmt.Fprintln(out, provider.FormatMetricsRow(
+			row.Provider,
+			m.Version,
 			m.ExecutionCount,
 			m.SuccessCount,
 			m.FailureCount,
-			avgDuration.Round(time.Millisecond),
-			successRate)
+			m.AverageDuration().Round(time.Millisecond),
+			m.SuccessRate(),
+		))
 	}
-	fmt.Fprintln(out, strings.Repeat("-", 80))
+	fmt.Fprintln(out, sep)
 }
 
 // autoResolveOfficialProviders scans the solution's resolvers for provider

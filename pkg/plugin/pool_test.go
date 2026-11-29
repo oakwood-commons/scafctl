@@ -1827,6 +1827,83 @@ func TestPool_DependencyForProvider_PreservesOwnershipAcrossReplacementAndTracks
 	assert.ElementsMatch(t, []string{"custom-provider", "legacy-provider"}, allProviders)
 }
 
+func TestPool_ProvenanceForProvider(t *testing.T) {
+	t.Parallel()
+
+	var nilPool *Pool
+	ver, src, ok := nilPool.ProvenanceForProvider("custom-provider")
+	assert.False(t, ok)
+	assert.Empty(t, ver)
+	assert.Empty(t, src)
+
+	cacheDir := t.TempDir()
+	cache := NewCache(cacheDir)
+	platform := CurrentPlatform()
+	cacheKey := PluginCacheKey("custom-provider", solution.PluginKindProvider)
+	_, err := cache.Put(cacheKey, "1.4.2", platform, []byte("bin-v142"))
+	require.NoError(t, err)
+
+	fetcher := NewFetcher(FetcherConfig{
+		Cache:      cache,
+		Platform:   platform,
+		BinaryName: "mycli",
+		Logger:     logr.Discard(),
+	})
+
+	reg := provider.NewRegistry()
+	p := NewPool(
+		context.Background(),
+		fetcher,
+		reg,
+		logr.Discard(),
+		WithIdleTimeout(0),
+		WithClientSpawner(func(_ string, _ ...ClientOption) (*Client, error) {
+			impl := &MockProviderPlugin{
+				providers: []string{"custom-provider"},
+				descriptors: map[string]*provider.Descriptor{
+					"custom-provider": {
+						Name:         "custom-provider",
+						DisplayName:  "Custom",
+						Description:  "Self-reports 0.1.0 while fetched as 1.4.2",
+						APIVersion:   "v1",
+						Version:      semver.MustParse("0.1.0"),
+						Capabilities: []provider.Capability{provider.CapabilityFrom},
+						Schema:       schemahelper.ObjectSchema(nil, nil),
+					},
+				},
+			}
+			return NewClientFromPlugin(impl, "custom-provider"), nil
+		}),
+	)
+	defer p.Shutdown()
+
+	_, _, ok = p.ProvenanceForProvider("custom-provider")
+	assert.False(t, ok)
+
+	require.NoError(t, p.Ensure(context.Background(), []solution.PluginDependency{
+		{Name: "custom-provider", Kind: solution.PluginKindProvider, Version: "1.4.2"},
+	}))
+
+	ver, src, ok = p.ProvenanceForProvider("custom-provider")
+	require.True(t, ok)
+	assert.Equal(t, "1.4.2", ver)
+	assert.Equal(t, provider.SourcePlugin, src)
+
+	p.Adopt("unregistered-entry", NewClientFromPlugin(&MockProviderPlugin{}, "unregistered-entry"), solution.PluginDependency{
+		Name: "unregistered-entry",
+		Kind: solution.PluginKindProvider,
+	}, nil)
+	_, _, ok = p.ProvenanceForProvider("unregistered-entry")
+	assert.False(t, ok, "entry without registered providers must not claim provenance by name")
+
+	assert.Equal(t, "team-catalog", poolEntrySource(FetchResult{Catalog: "team-catalog"}, solution.PluginDependency{}))
+	assert.Equal(t, "local", poolEntrySource(FetchResult{Catalog: "local", FromCache: true}, solution.PluginDependency{}))
+	assert.Equal(t, "dep-catalog", poolEntrySource(FetchResult{}, solution.PluginDependency{Catalog: "dep-catalog"}))
+	assert.Equal(t, "local", poolEntrySource(FetchResult{}, solution.PluginDependency{Source: &solution.PluginSource{Built: true}}))
+	assert.Equal(t, provider.SourcePlugin, poolEntrySource(FetchResult{FromCache: true}, solution.PluginDependency{}))
+	assert.Equal(t, provider.SourcePlugin, poolEntrySource(FetchResult{}, solution.PluginDependency{}))
+}
+
 func BenchmarkPool_EnsureAndAcquire_CachedFreshCheck(b *testing.B) {
 	cacheDir := b.TempDir()
 	cache := NewCache(cacheDir)

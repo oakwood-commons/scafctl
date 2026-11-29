@@ -815,17 +815,24 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 	}
 
 	if action.HasCall() {
+		if def := e.calls[action.Call]; def != nil {
+			providerName = def.Provider
+		}
 		callPlan, err = e.expandActionCall(ctx, action, graph.AliasMap)
 		if err == nil {
 			resolvedInputs = callPlan.Inputs
 			providerName = callPlan.ProviderName
 		}
 	} else {
-		resolvedInputs, err = e.resolveInputs(ctx, action, graph.AliasMap)
 		providerName = action.Provider
+		resolvedInputs, err = e.resolveInputs(ctx, action, graph.AliasMap)
 	}
 	if err != nil {
 		err = actionTracker.RedactError(err)
+		if providerName != "" {
+			_, provVer, provSrc, _ := provider.ResolveProvider(e.registry, providerName)
+			e.actionContext.RecordProviderInfo(actionName, providerName, provVer, provSrc)
+		}
 		e.actionContext.MarkFailed(actionName, fmt.Sprintf("input resolution failed: %v", err))
 		if cb != nil {
 			cb.OnActionFailed(actionName, err)
@@ -844,9 +851,22 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 		}
 	}
 
+	var (
+		resolvedProv provider.Provider
+		provVer      string
+		provSrc      string
+		provFound    bool
+	)
+	if e.registry != nil && providerName != "" {
+		resolvedProv, provVer, provSrc, provFound = provider.ResolveProvider(e.registry, providerName)
+	}
+
 	// Mark as running with redacted inputs so plaintext credentials never leak
 	// into __actions.<name>.inputs or API/CLI execution envelopes.
 	e.actionContext.MarkRunning(actionName, redactedInputs)
+	if providerName != "" {
+		e.actionContext.RecordProviderInfo(actionName, providerName, provVer, provSrc)
+	}
 	if cb != nil {
 		cb.OnActionStart(actionName, action.Description)
 	}
@@ -889,7 +909,7 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 		if len(secretProps) > 0 {
 			execCtx = provider.WithSecretProperties(execCtx, secretProps)
 		}
-		return e.callProvider(execCtx, providerName, resolvedInputs)
+		return e.callResolvedProvider(execCtx, providerName, resolvedProv, provVer, provFound, resolvedInputs)
 	}
 
 	// Opt-in de-duplication: identical call args within a run run the provider once.
@@ -900,7 +920,12 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 		callFn = func(execCtx context.Context) (*provider.Output, provider.CapturedStreamLogs, error) {
 			val, dedupErr := e.dedupMemo.Do(callPlan.DedupKey, func() (any, error) {
 				out, logs, callErr := inner(execCtx)
-				return dedupProviderResult{output: out, logs: logs}, callErr
+				return dedupProviderResult{
+					output:  out,
+					logs:    logs,
+					provVer: provVer,
+					provSrc: provSrc,
+				}, callErr
 			})
 			var res dedupProviderResult
 			if val != nil {
@@ -908,6 +933,9 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 				res, ok = val.(dedupProviderResult)
 				if !ok && dedupErr == nil {
 					return nil, provider.CapturedStreamLogs{}, fmt.Errorf("action %q: dedup memo returned unexpected type %T (want dedupProviderResult)", actionName, val)
+				}
+				if ok && providerName != "" {
+					e.actionContext.RecordProviderInfo(actionName, providerName, res.provVer, res.provSrc)
 				}
 			}
 			return res.output, res.logs, dedupErr
@@ -1117,8 +1145,10 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 }
 
 type dedupProviderResult struct {
-	output *provider.Output
-	logs   provider.CapturedStreamLogs
+	output  *provider.Output
+	logs    provider.CapturedStreamLogs
+	provVer string
+	provSrc string
 }
 
 type streamChunkRecord struct {
@@ -1541,16 +1571,13 @@ func (e *Executor) buildActionEvalVars(action *ExpandedAction, aliasMap map[stri
 	return vars
 }
 
-// callProvider executes the provider for an action. providerName is the
-// effective provider (the action's own provider, or a call definition's provider
-// for call-based actions).
-func (e *Executor) callProvider(ctx context.Context, providerName string, inputs map[string]any) (*provider.Output, provider.CapturedStreamLogs, error) {
+// callResolvedProvider executes a pre-resolved provider snapshot for an action,
+// ensuring results and metrics report the exact version selected at lookup time.
+func (e *Executor) callResolvedProvider(ctx context.Context, providerName string, prov provider.Provider, provVer string, provFound bool, inputs map[string]any) (*provider.Output, provider.CapturedStreamLogs, error) {
 	if e.registry == nil {
 		return nil, provider.CapturedStreamLogs{}, fmt.Errorf("no provider registry configured")
 	}
-
-	prov, ok := e.registry.Get(providerName)
-	if !ok {
+	if !provFound || prov == nil {
 		return nil, provider.CapturedStreamLogs{}, fmt.Errorf("provider %q not found", providerName)
 	}
 
@@ -1579,6 +1606,9 @@ func (e *Executor) callProvider(ctx context.Context, providerName string, inputs
 	// Pass through IOStreams from context if available (set by executePhase)
 	if streams, ok := provider.IOStreamsFromContext(ctx); ok && streams != nil {
 		execCtx = provider.WithIOStreams(execCtx, streams)
+	}
+	if provVer != "" {
+		execCtx = provider.WithResolvedVersion(execCtx, provVer)
 	}
 
 	// Create executor and run
