@@ -610,6 +610,24 @@ Example WhatIf output in the dry-run report:
 }
 ~~~
 
+### Static Offline Lint Validation
+
+`lint` (and the `lint_solution` MCP tool) statically validates `provider: solution` steps across resolver phases (`resolve.with`, `transform.with`, `validate.with`) and workflow sections (`workflow.actions`, `workflow.finally`) when `inputs.source` is a literal string:
+
+| Rule | Severity | Check |
+|------|----------|-------|
+| `solution-source-unresolved` | `info` | Literal `inputs.source` cannot be resolved offline (missing file, path outside parent solution directory, HTTP(S) URL, or catalog reference absent from the local catalog) |
+| `solution-input-unknown` | `warning` | Literal key in `inputs.inputs` is not a declared parameter of the child solution (`inspect.BuildUsage` and `parameter` resolver steps) |
+| `solution-input-missing` | `error` | Executed child resolver declares an unconditional required `parameter` (no `default` or guaranteed fallback) omitted from `inputs.inputs` (downgraded to `warning` when `propagateErrors: false`) |
+| `solution-target-unknown` | `error` | Literal entry in `inputs.actions` (name or `alias` in `spec.workflow.actions`) or `inputs.resolvers` does not exist in the child solution (`inputs.actions` mismatches downgrade to `warning` when `propagateErrors: false`; `inputs.resolvers` mismatches remain `error`) |
+
+Key invariants:
+
+- **Strictly offline:** Local file paths resolve relative to `filepath.Dir(sol.GetPath())` via `load.NewFileLoader` within an `os.Root`-contained directory handle (rejecting `..` traversal, escaping symlinks, and non-regular files). Catalog references resolve exclusively against an already-initialized local catalog via `catalog.NewLocalCatalogAt` (including pure in-memory `compose` merging from bundled tar layers) -- lint never performs network or remote OCI requests and never creates catalog files on disk.
+- **Dynamic ValueRef skips:** Dynamic `inputs.source` (`expr`, `tmpl`, `rslvr`, `scrt`, `tkn`) skips child validation completely. A whole-map dynamic `inputs.inputs` (`expr`, `tmpl`, `rslvr`, `scrt`, `tkn`) skips `solution-input-unknown` and `solution-input-missing`, while literal map keys whose values use nested `expr`/`rslvr`/`tmpl`/`scrt`/`tkn` wrappers are still checked. Child solutions using `parameter` `all: true` (or dynamic `key`/`keys`) skip `solution-input-unknown`.
+- **Selective target scoping:** `solution-input-missing` scopes required child parameter checks to the child resolvers selected by `inputs.resolvers` or `inputs.actions` (via `action.FilterWorkflowActions` and `execute.ResolversForWorkflow`), matching runtime execution.
+- **Cycle guard:** Recursive child references (`A -> A` and `A -> B -> A`) are tracked via a canonical visited set so cyclic composition terminates cleanly without infinite recursion.
+
 ---
 
 ## Usage Examples
@@ -799,8 +817,10 @@ spec:
 | `pkg/provider/builtin/solutionprovider/solution_test.go` | Unit tests with mock loader |
 | `pkg/provider/builtin/solutionprovider/context.go` | Ancestor stack + depth context helpers |
 | `pkg/provider/builtin/solutionprovider/envelope.go` | Envelope construction for `from` and `action` |
+| `pkg/lint/solution_provider.go` | Static offline lint validation of parent `inputs`, `actions`, and `resolvers` against child solutions |
 | `pkg/cmd/scafctl/run/solution.go` | Registration wiring |
 | `tests/integration/cli_test.go` | Integration tests |
+| `tests/integration/solutions/lint-child-solution/solution.yaml` | Declarative child-solution lint integration tests |
 
 ### Provider Structure
 

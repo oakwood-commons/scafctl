@@ -862,6 +862,50 @@ var KnownRules = map[string]RuleMeta{
 			"# Problem: bare 'run solution' runs zero actions\nspec:\n  workflow:\n    actions:\n      deploy:\n        explicit: true\n        provider: exec\n        inputs:\n          command: ./deploy.sh\n\n# Fix: keep the primary action default and mark only auxiliary tasks explicit\nspec:\n  workflow:\n    actions:\n      deploy:\n        provider: exec\n        inputs:\n          command: ./deploy.sh\n      teardown:\n        explicit: true\n        provider: exec\n        inputs:\n          command: ./teardown.sh",
 		},
 	},
+	ruleSolutionSourceUnresolved: {
+		Rule:        ruleSolutionSourceUnresolved,
+		Severity:    string(SeverityInfo),
+		Category:    "provider",
+		Description: "A 'solution' provider step specifies a literal 'inputs.source' file path or catalog reference that cannot be resolved offline during lint.",
+		Why:         "Lint runs strictly offline without network requests or out-of-tree filesystem reads. When a literal child solution path is missing, escapes the parent solution directory, uses an HTTP(S) URL, or names a catalog artifact not present in the local catalog, child parameter and target validation is skipped and surfaced at INFO so authors know the child contract was not verified.",
+		Fix:         "Ensure a local 'inputs.source' file exists within the parent solution directory tree, or build/pull catalog child solutions into the local catalog ('build solution' or 'catalog pull') before linting. Dynamic 'expr', 'tmpl', 'rslvr', 'scrt', or 'tkn' sources are skipped automatically.",
+		Examples: []string{
+			"# Local child solution within the parent directory tree:\n- provider: solution\n  inputs:\n    source: ./sub/child.yaml\n\n# Catalog child solution resolved from the local catalog:\n- provider: solution\n  inputs:\n    source: deploy-app@1.0.0",
+		},
+	},
+	ruleSolutionInputUnknown: {
+		Rule:        ruleSolutionInputUnknown,
+		Severity:    string(SeverityWarning),
+		Category:    "provider",
+		Description: "A 'solution' provider step passes a literal key in 'inputs.inputs' that is not a declared parameter of the statically resolved child solution.",
+		Why:         "Keys under 'inputs.inputs' are injected into the child solution's parameter namespace. Passing a key that no 'parameter' resolver in the child reads is silently ignored by the child -- typically indicating a misspelled parameter name or a stale override while the child falls back to its default value.",
+		Fix:         "Check the child solution's declared parameters (via 'get_solution_usage' or 'inspect_solution') and fix the key name in 'inputs.inputs', or declare a matching 'parameter' resolver in the child solution. Whole-map dynamic 'expr', 'tmpl', 'rslvr', 'scrt', or 'tkn' inputs and child solutions using 'all: true' parameter reads are exempt.",
+		Examples: []string{
+			"# Problem: child declares 'environment', not 'targetEnv'\n- provider: solution\n  inputs:\n    source: ./child.yaml\n    inputs:\n      targetEnv: prod\n\n# Fix: match the child's declared parameter key\n- provider: solution\n  inputs:\n    source: ./child.yaml\n    inputs:\n      environment: prod",
+		},
+	},
+	ruleSolutionInputMissing: {
+		Rule:        ruleSolutionInputMissing,
+		Severity:    string(SeverityError),
+		Category:    "provider",
+		Description: "A statically resolved child solution declares a required parameter with no default or guaranteed fallback, and the parent 'solution' step omits it from 'inputs.inputs'.",
+		Why:         "Parent CLI parameters never leak into a child solution; the child receives only what the parent passes in 'inputs.inputs'. When an executed child resolver reads an unconditional 'parameter' source with no 'default' and no unconditional fallback step, omitting that key fails at runtime with 'parameter not provided' (downgraded to WARNING when the step explicitly sets 'propagateErrors: false'). Selective 'inputs.resolvers' and 'inputs.actions' scoping is honored so parameters consumed only by unselected child resolvers or actions are not flagged.",
+		Fix:         "Supply the required parameter key under 'inputs.inputs' on the parent 'solution' step, or add a 'default' (or unconditional fallback source) to the 'parameter' resolver in the child solution.",
+		Examples: []string{
+			"# Problem: child requires 'clusterName' (no default), parent omits it\n- provider: solution\n  inputs:\n    source: ./deploy-child.yaml\n    inputs:\n      region: us-east-1\n\n# Fix: supply every required child parameter\n- provider: solution\n  inputs:\n    source: ./deploy-child.yaml\n    inputs:\n      clusterName: prod-us-east-1\n      region: us-east-1",
+		},
+	},
+	ruleSolutionTargetUnknown: {
+		Rule:        ruleSolutionTargetUnknown,
+		Severity:    string(SeverityError),
+		Category:    "provider",
+		Description: "A 'solution' provider step lists a literal name in 'inputs.actions' or 'inputs.resolvers' that does not exist in the statically resolved child solution.",
+		Why:         "Targeting a non-existent action name/alias in 'inputs.actions' (or targeting actions on a workflow-less child solution) fails child workflow execution (downgraded to WARNING when the step explicitly sets 'propagateErrors: false'), and targeting a non-existent resolver name in 'inputs.resolvers' always fails before 'propagateErrors' is consulted (remaining an ERROR). Validating literal target lists offline catches typos before runtime.",
+		Fix:         "Update 'inputs.actions' to reference valid action names or aliases declared under the child solution's 'spec.workflow.actions', and update 'inputs.resolvers' to reference valid resolver names declared under the child solution's 'spec.resolvers'.",
+		Examples: []string{
+			"# Problem: child workflow defines 'deploy' (alias 'd'), not 'deply'\nworkflow:\n  actions:\n    runDeploy:\n      provider: solution\n      inputs:\n        source: ./child.yaml\n        actions:\n          - deply\n\n# Fix: use a valid child action name or alias\nworkflow:\n  actions:\n    runDeploy:\n      provider: solution\n      inputs:\n        source: ./child.yaml\n        actions:\n          - deploy",
+		},
+	},
 }
 
 // ListRules returns all known lint rules sorted by severity (error > warning > info)

@@ -1,0 +1,125 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: test-lint-child-solution
+  version: 1.0.0
+  description: |
+    Integration tests for static offline lint validation of parent 'solution'
+    provider steps against statically known child solutions:
+    solution-source-unresolved, solution-input-unknown, solution-input-missing,
+    and solution-target-unknown.
+
+spec:
+  resolvers:
+    dynamicPath:
+      type: string
+      description: Dynamic source path skipped by static child lint
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: ./child.yaml
+
+    fromDynamicSource:
+      description: Dynamic source is skipped without findings
+      resolve:
+        with:
+          - provider: solution
+            inputs:
+              source:
+                rslvr: dynamicPath
+
+    unresolvedChild:
+      description: Missing optional local child surfaces solution-source-unresolved at info
+      resolve:
+        with:
+          - provider: solution
+            inputs:
+              source: ./missing-child.yaml
+              propagateErrors: false
+
+  workflow:
+    actions:
+      deployWithUnknownInput:
+        description: Valid target alias and required input, plus one unknown input warning
+        when:
+          expr: true || _.fromDynamicSource != null || _.unresolvedChild != null
+        provider: solution
+        inputs:
+          source: ./child.yaml
+          actions:
+            - d
+          inputs:
+            clusterName: prod-cluster
+            typoRegion: us-west-2
+
+  testing:
+    config:
+      skipBuiltins: [resolve-defaults]
+
+    cases:
+      unknown-input-and-unresolved-source:
+        description: Lint emits solution-input-unknown warning and solution-source-unresolved info while exiting 0
+        command: [lint]
+        args: ["-o", "json"]
+        files: ["child.yaml"]
+        tags: [lint, solution-provider]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: >
+              __output.findings.exists(f, f.ruleName == "solution-input-unknown"
+                && f.severity == "warning"
+                && f.message.contains("typoRegion"))
+          - expression: >
+              __output.findings.exists(f, f.ruleName == "solution-source-unresolved"
+                && f.severity == "info"
+                && f.message.contains("missing-child.yaml"))
+          - expression: >
+              !__output.findings.exists(f, f.location.contains("fromDynamicSource")
+                && f.ruleName.startsWith("solution-"))
+
+      missing-required-input-is-error:
+        description: Lint fails with solution-input-missing error when required child parameter is omitted
+        command: [lint]
+        args: ["--cwd", "missing-input", "-o", "json"]
+        injectFile: false
+        expectFailure: true
+        files: ["missing-input/**"]
+        tags: [lint, solution-provider]
+        assertions:
+          - expression: __exitCode != 0
+          - expression: >
+              __output.findings.exists(f, f.ruleName == "solution-input-missing"
+                && f.severity == "error"
+                && f.message.contains("clusterName"))
+
+      unknown-targets-are-errors:
+        description: Lint fails with solution-target-unknown errors for unknown child actions and resolvers
+        command: [lint]
+        args: ["--cwd", "unknown-target", "-o", "json"]
+        injectFile: false
+        expectFailure: true
+        files: ["unknown-target/**"]
+        tags: [lint, solution-provider]
+        assertions:
+          - expression: __exitCode != 0
+          - expression: >
+              __output.findings.exists(f, f.ruleName == "solution-target-unknown"
+                && f.severity == "error"
+                && f.message.contains("nonexistentAction"))
+          - expression: >
+              __output.findings.exists(f, f.ruleName == "solution-target-unknown"
+                && f.severity == "error"
+                && f.message.contains("nonexistentResolver"))
+
+      explain-child-lint-rules:
+        description: Verify lint rule explain metadata is registered for the child solution rules
+        command: [lint, rule, solution-input-missing]
+        args: ["-o", "json"]
+        injectFile: false
+        tags: [lint, solution-provider]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.rule == "solution-input-missing"
+          - expression: __output.severity == "error"
