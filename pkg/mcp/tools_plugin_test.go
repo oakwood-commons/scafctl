@@ -267,7 +267,8 @@ func TestHandleListOfficialProviders(t *testing.T) {
 		for i, item := range items {
 			names[i] = item.Name
 		}
-		assert.Equal(t, "directory", names[0])
+		assert.Equal(t, "cosign", names[0])
+		assert.Contains(t, names, "oci")
 		assert.Equal(t, "sleep", names[len(names)-1])
 
 		// Verify structure
@@ -310,6 +311,33 @@ func TestHandleListOfficialProviders(t *testing.T) {
 		assert.Equal(t, "^2.0.0", items[0].DefaultVersion)
 		assert.Equal(t, "custom-two", items[1].Name)
 		assert.Equal(t, "my-custom-two", items[1].CatalogRef)
+	})
+
+	t.Run("returns default official providers including cosign and oci for custom embedder binary name", func(t *testing.T) {
+		srv, err := NewServer(WithServerName("mycli"), WithServerVersion("test"))
+		require.NoError(t, err)
+
+		request := mcp.CallToolRequest{}
+		request.Params.Name = "list_official_providers"
+		request.Params.Arguments = map[string]any{}
+
+		result, err := srv.handleListOfficialProviders(context.Background(), request)
+		require.NoError(t, err)
+		assert.False(t, result.IsError)
+
+		text := result.Content[0].(mcp.TextContent).Text
+		var envelope struct {
+			Items []officialProviderItem `json:"providers"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(text), &envelope))
+
+		gotNames := make([]string, len(envelope.Items))
+		for i, item := range envelope.Items {
+			gotNames[i] = item.Name
+		}
+		assert.Equal(t, official.NewRegistry().Names(), gotNames)
+		assert.Contains(t, gotNames, "cosign")
+		assert.Contains(t, gotNames, "oci")
 	})
 }
 

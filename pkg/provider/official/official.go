@@ -73,6 +73,7 @@ type Provider struct {
 // performance overhead -- their sub-microsecond execution time was dominated
 // by gRPC serialization cost when used as plugins.
 var defaultProviders = []Provider{
+	{Name: "cosign", CatalogRef: "cosign", DefaultVersion: "latest", Description: "Sign OCI artifacts using Sigstore/Cosign without external binaries", Capabilities: []string{"action"}},
 	{Name: "directory", CatalogRef: "directory", DefaultVersion: "latest", Description: "List and read files and directories from the local filesystem", Capabilities: []string{"from", "action"}},
 	{Name: "env", CatalogRef: "env", DefaultVersion: "latest", Description: "Read environment variables from the host system", Capabilities: []string{"from"}},
 	{Name: "exec", CatalogRef: "exec", DefaultVersion: "latest", Description: "Execute shell commands and capture their output", Capabilities: []string{"action", "from", "transform"}},
@@ -82,6 +83,7 @@ var defaultProviders = []Provider{
 	{Name: "identity", CatalogRef: "identity", DefaultVersion: "latest", Description: "Retrieve authenticated identity claims and token metadata", Capabilities: []string{"from"}},
 	{Name: "kubeconfig", CatalogRef: "kubeconfig", DefaultVersion: "latest", Description: "Write and manage kubeconfig exec-credential entries and probe cluster auth", Capabilities: []string{"kubeconfig"}},
 	{Name: "metadata", CatalogRef: "metadata", DefaultVersion: "latest", Description: "Access runtime metadata such as OS, architecture, and build info", Capabilities: []string{"from"}},
+	{Name: "oci", CatalogRef: "oci", DefaultVersion: "latest", Description: "Perform daemonless OCI image and artifact operations", Capabilities: []string{"from", "action"}},
 	{Name: "secret", CatalogRef: "secret", DefaultVersion: "latest", Description: "Store and retrieve encrypted secrets using the local credential store", Capabilities: []string{"from"}},
 	{Name: "sleep", CatalogRef: "sleep", DefaultVersion: "latest", Description: "Pause execution for a specified duration", Capabilities: []string{"from", "transform", "validation", "authentication", "action"}},
 }
