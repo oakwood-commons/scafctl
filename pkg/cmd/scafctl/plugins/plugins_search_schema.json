@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Plugin Search Results",
+  "description": "Schema for catalog plugin search results with kvx display extensions",
+  "type": "array",
+
+  "x-kvx-icon": "🔌",
+  "x-kvx-collectionTitle": "Available Plugins",
+
+  "x-kvx-list": {
+    "titleField": "name",
+    "subtitleField": "description",
+    "subtitleMaxLines": 1,
+    "badgeFields": ["kind", "version", "catalog", "installed"]
+  },
+
+  "x-kvx-detail": {
+    "titleField": "name",
+    "hiddenFields": [],
+    "sections": [
+      {
+        "title": "",
+        "fields": ["name", "displayName", "kind", "version", "catalog", "category"],
+        "layout": "inline"
+      },
+      {
+        "title": "Description",
+        "fields": ["description"],
+        "layout": "paragraph"
+      },
+      {
+        "title": "Local Cache",
+        "fields": ["installed", "installedVersion"],
+        "layout": "table"
+      },
+      {
+        "title": "Provenance",
+        "fields": ["origin"],
+        "layout": "table"
+      }
+    ]
+  },
+
+  "items": {
+    "type": "object",
+    "required": ["name", "kind", "version", "installed", "catalog"],
+    "properties": {
+      "name": {
+        "type": "string",
+        "title": "Name",
+        "description": "Plugin artifact identifier",
+        "maxLength": 24,
+        "x-kvx-priority": 10
+      },
+      "kind": {
+        "type": "string",
+        "title": "Kind",
+        "description": "Plugin kind (provider or auth-handler)",
+        "maxLength": 14,
+        "x-kvx-priority": 10
+      },
+      "version": {
+        "type": "string",
+        "title": "Version",
+        "description": "Available semantic version in catalog",
+        "maxLength": 12,
+        "x-kvx-priority": 9
+      },
+      "installed": {
+        "type": "boolean",
+        "title": "Installed",
+        "description": "Whether the plugin is cached locally for the current platform",
+        "x-kvx-priority": 8
+      },
+      "installedVersion": {
+        "type": "string",
+        "title": "Installed Version",
+        "description": "Locally cached semantic version for the current platform"
+      },
+      "catalog": {
+        "type": "string",
+        "title": "Catalog",
+        "description": "Source catalog name(s)",
+        "maxLength": 16,
+        "x-kvx-priority": 7
+      },
+      "description": {
+        "type": "string",
+        "title": "Description",
+        "description": "Plugin summary",
+        "maxLength": 60,
+        "x-kvx-priority": 6
+      },
+      "displayName": {
+        "type": "string",
+        "title": "Display Name",
+        "description": "Human-friendly plugin name"
+      },
+      "category": {
+        "type": "string",
+        "title": "Category",
+        "description": "Plugin category"
+      },
+      "origin": {
+        "type": "string",
+        "title": "Origin",
+        "description": "Local catalog artifact provenance"
+      }
+    }
+  }
+}

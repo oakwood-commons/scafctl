@@ -545,7 +545,7 @@ func loadPluginsFromSolution(ctx context.Context, opts *InstallOptions) ([]solut
 	}
 
 	for _, dep := range sol.Bundle.Plugins {
-		if !plugin.IsValidPluginSegment(dep.Name) || !plugin.IsValidPluginSegment(dep.ArtifactName()) {
+		if !plugin.IsValidPluginSegment(dep.ArtifactName()) || (dep.IsAliased() && !plugin.IsValidPluginSegment(dep.LocalName())) {
 			err := fmt.Errorf("invalid plugin dependency name %q in solution: must be a single path segment", dep.DisplayName())
 			w.Errorf("%v", err)
 			return nil, nil, exitcode.WithCode(err, exitcode.InvalidInput)

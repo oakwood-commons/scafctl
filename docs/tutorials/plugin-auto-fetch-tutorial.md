@@ -62,6 +62,29 @@ Version constraints follow [semver](https://semver.org/) conventions:
 - `>=2.0.0` — 2.0.0 or higher
 - `1.2.3` — exact match
 
+## Searching Available Plugins
+
+Use `scafctl plugins search` to discover installable provider and auth-handler plugins across your local catalog and configured remote catalogs, alongside whether each plugin is already cached for your current platform:
+
+```shell
+# List all available plugins across catalogs
+scafctl plugins search
+
+# Search by keyword (matches name, displayName, description, tags, category)
+scafctl plugins search github
+
+# Narrow to provider or auth-handler plugins
+scafctl plugins search --kind provider
+scafctl plugins search --kind auth-handler
+
+# Scope to one configured catalog or browse interactively
+scafctl plugins search github --catalog official
+scafctl plugins search github -i
+
+# Structured JSON output (emits [] when nothing matches)
+scafctl plugins search github -o json
+```
+
 ## Pre-Fetching Plugins
 
 Use `scafctl plugins install` to download plugin binaries before running a solution:

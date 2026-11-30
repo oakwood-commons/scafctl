@@ -33,11 +33,12 @@ func TestCommandPlugins(t *testing.T) {
 	assert.True(t, cmd.SilenceUsage)
 	assert.NotNil(t, cmd.RunE, "parent plugins command needs a help-only RunE so NoArgs rejects unknown subcommands")
 	subCmds := cmd.Commands()
-	require.Len(t, subCmds, 5, "should have 5 subcommands: install, remove, list, update, prune")
+	require.Len(t, subCmds, 6, "should have 6 subcommands: search, install, remove, list, update, prune")
 	cmdNames := make([]string, len(subCmds))
 	for i, c := range subCmds {
 		cmdNames[i] = c.Name()
 	}
+	assert.Contains(t, cmdNames, "search")
 	assert.Contains(t, cmdNames, "install")
 	assert.Contains(t, cmdNames, "remove")
 	assert.Contains(t, cmdNames, "list")

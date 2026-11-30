@@ -528,7 +528,7 @@ func InstallStandalonePlans(ctx context.Context, plans []StandaloneInstallPlan, 
 			if plan.CompanionDisableErr != nil {
 				combined := fmt.Errorf(
 					"plugin %q not found as provider in any catalog, and auth-handler resolution failed: %w",
-					plan.Dependency.Name,
+					plan.Dependency.DisplayName(),
 					plan.CompanionDisableErr,
 				)
 				return failAndRelease(exitcode.WithCode(combined, StandaloneResolveExitCode(plan.CompanionDisableErr)))
