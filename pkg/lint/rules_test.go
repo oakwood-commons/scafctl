@@ -34,8 +34,8 @@ func TestKnownRulesHaveRequiredFields(t *testing.T) {
 }
 
 func TestKnownRulesCount(t *testing.T) {
-	// We expect exactly 86 rules -- update this when new rules are added
-	assert.Equal(t, 86, len(KnownRules), "expected 86 known lint rules")
+	// We expect exactly 90 rules -- update this when new rules are added
+	assert.Equal(t, 90, len(KnownRules), "expected 90 known lint rules")
 }
 
 func TestListRules(t *testing.T) {
@@ -180,6 +180,11 @@ func TestRuleSummaryTextRegressionPins(t *testing.T) {
 	noDefaultRule, ok := GetRule("no-default-action")
 	require.True(t, ok)
 	assert.Contains(t, noDefaultRule.Why, "bundle.plugins")
+
+	assert.True(t, tiers["Errors"]["solution-input-missing"])
+	assert.True(t, tiers["Errors"]["solution-target-unknown"])
+	assert.True(t, tiers["Warnings"]["solution-input-unknown"])
+	assert.True(t, tiers["Info"]["solution-source-unresolved"])
 }
 
 func BenchmarkRuleSummaryText(b *testing.B) {

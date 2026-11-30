@@ -1,0 +1,20 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: lint-child-missing-input
+  version: 1.0.0
+  description: Parent fixture omitting required child parameter clusterName
+
+spec:
+  workflow:
+    actions:
+      runChild:
+        description: Calls child without supplying required clusterName
+        provider: solution
+        inputs:
+          source: ./child.yaml
+          actions:
+            - deploy
+          inputs:
+            region: us-west-2

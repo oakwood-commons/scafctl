@@ -96,9 +96,19 @@ type providerLookup interface {
 	Has(name string) bool
 }
 
-// Solution validates a solution and returns structured lint findings.
-// This function is reusable by both CLI and MCP.
+// Solution validates a solution and returns structured lint findings, using
+// paths.AppName() and read-only XDG config when no context overrides are needed.
 func Solution(sol *solution.Solution, filePath string, registry providerLookup) *Result {
+	return SolutionWithContext(context.Background(), sol, filePath, registry)
+}
+
+// SolutionWithContext validates a solution using settings carried on ctx (such
+// as an embedder's configured binary name for XDG catalog paths and remediation
+// command hints) and returns structured lint findings.
+func SolutionWithContext(ctx context.Context, sol *solution.Solution, filePath string, registry providerLookup) *Result {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if registry == nil {
 		registry = provider.NewRegistry()
 	}
@@ -157,6 +167,7 @@ func Solution(sol *solution.Solution, filePath string, registry providerLookup) 
 		lintBundlePlugins(sol, result)
 		lintExecFallbackSources(sol, result)
 		lintPreferParameterDefault(sol, result)
+		lintChildSolutions(ctx, sol, filePath, result, registry)
 	}
 
 	// Apply suppression directives parsed from inline YAML comments in the

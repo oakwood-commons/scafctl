@@ -1,0 +1,39 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: lint-child-target
+  version: 1.0.0
+  description: Reusable child solution fixture for child-solution lint rule integration tests
+
+spec:
+  resolvers:
+    clusterName:
+      type: string
+      description: Target cluster name required by deploy
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: clusterName
+
+    region:
+      type: string
+      description: Optional deployment region
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: region
+              default: us-east-1
+
+  workflow:
+    actions:
+      deploy:
+        description: Deploy workload to cluster
+        explicit: true
+        alias: d
+        provider: message
+        inputs:
+          message:
+            expr: '"deploying to " + _.clusterName + " in " + _.region'

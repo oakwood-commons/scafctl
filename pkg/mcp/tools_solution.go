@@ -473,7 +473,7 @@ func (s *Server) handleLintSolution(_ context.Context, request mcp.CallToolReque
 	}
 
 	// Run linting
-	result := pkglint.Solution(prepResult.Solution, file, prepResult.Registry)
+	result := pkglint.SolutionWithContext(ctx, prepResult.Solution, file, prepResult.Registry)
 
 	// Filter by severity
 	if severity != "info" {
