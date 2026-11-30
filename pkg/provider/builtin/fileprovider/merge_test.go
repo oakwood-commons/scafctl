@@ -1502,9 +1502,10 @@ func TestFileProvider_Merge_Security_Bounds_Symlinks_And_Contracts(t *testing.T)
 
 		sharedRaw, err := os.ReadFile(sharedLines)
 		require.NoError(t, err)
+		gotLines := strings.Split(strings.TrimRight(string(sharedRaw), "\n"), "\n")
 		for i := range pairs {
-			assert.Contains(t, string(sharedRaw), fmt.Sprintf("append-%02d\n", i))
-			assert.Contains(t, string(sharedRaw), fmt.Sprintf("merge-%02d\n", i))
+			assert.Contains(t, gotLines, fmt.Sprintf("append-%02d", i))
+			assert.Contains(t, gotLines, fmt.Sprintf("merge-%02d", i))
 		}
 	})
 
