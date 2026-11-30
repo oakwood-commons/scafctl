@@ -6,7 +6,6 @@
 package lsp
 
 import (
-	"path/filepath"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -19,7 +18,7 @@ import (
 )
 
 // CommandLsp creates the `lsp` command.
-func CommandLsp(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandLsp(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	binaryName := cliParams.BinaryName
 	if binaryName == "" {
 		binaryName = settings.CliBinaryName
@@ -53,7 +52,6 @@ func CommandLsp(cliParams *settings.Run, ioStreams *terminal.IOStreams, path str
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cmd.Name())
 			ctx := settings.IntoContext(cmd.Context(), cliParams)
 			ctx = logger.WithLogger(ctx, logger.FromContext(cmd.Context()))
 

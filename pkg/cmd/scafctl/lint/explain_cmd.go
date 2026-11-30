@@ -7,7 +7,6 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
@@ -34,26 +33,26 @@ type RuleOptions struct {
 }
 
 // CommandRule creates the canonical 'lint rule' command.
-func CommandRule(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
-	return newRuleCommand(cliParams, ioStreams, path, "rule <rule-name>", "", false)
+func CommandRule(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	return newRuleCommand(cliParams, ioStreams, "rule <rule-name>", "", false)
 }
 
 // CommandExplainRuleDeprecated creates the hidden, deprecated 'lint explain'
 // alias. It shares the same RunE/flags as the canonical 'lint rule' command via
 // newRuleCommand.
-func CommandExplainRuleDeprecated(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandExplainRuleDeprecated(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	name := cliParams.BinaryName
 	if name == "" {
 		name = settings.CliBinaryName
 	}
 	deprecated := fmt.Sprintf(`use "%s lint rule" instead`, name)
-	return newRuleCommand(cliParams, ioStreams, path, "explain <rule-name>", deprecated, true)
+	return newRuleCommand(cliParams, ioStreams, "explain <rule-name>", deprecated, true)
 }
 
 // newRuleCommand is the shared builder for both the canonical 'lint rule'
 // command and the deprecated 'lint explain' alias. Both forms wire identical
 // Options, RunE, and flags so their behavior is guaranteed to match.
-func newRuleCommand(cliParams *settings.Run, ioStreams *terminal.IOStreams, path, use, deprecated string, hidden bool) *cobra.Command {
+func newRuleCommand(cliParams *settings.Run, ioStreams *terminal.IOStreams, use, deprecated string, hidden bool) *cobra.Command {
 	opts := &RuleOptions{}
 
 	name := cliParams.BinaryName
@@ -78,7 +77,6 @@ Examples:
 		Hidden:     hidden,
 		Args:       cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cmd.Name())
 			ctx := settings.IntoContext(cmd.Context(), cliParams)
 
 			if lgr := logger.FromContext(cmd.Context()); lgr != nil {

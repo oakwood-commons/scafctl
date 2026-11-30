@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -41,7 +40,7 @@ type SchemaOptions struct {
 }
 
 // CommandSchema creates the 'config schema' command.
-func CommandSchema(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandSchema(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &SchemaOptions{}
 
 	cCmd := &cobra.Command{
@@ -85,7 +84,6 @@ func CommandSchema(cliParams *settings.Run, ioStreams *terminal.IOStreams, path 
 			  # yaml-language-server: $schema=~/.config/scafctl/config-schema.json
 		`), settings.CliBinaryName, cliParams.BinaryName),
 		RunE: func(cCmd *cobra.Command, _ []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cCmd.Use)
 			ctx := settings.IntoContext(cCmd.Context(), cliParams)
 
 			if lgr := logger.FromContext(cCmd.Context()); lgr != nil {

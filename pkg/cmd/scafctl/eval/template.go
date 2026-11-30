@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -45,7 +44,7 @@ type TemplateResult struct {
 }
 
 // CommandTemplate creates the 'eval template' command.
-func CommandTemplate(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandTemplate(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &TemplateOptions{}
 
 	binaryName := settings.CliBinaryName
@@ -80,7 +79,6 @@ func CommandTemplate(cliParams *settings.Run, ioStreams *terminal.IOStreams, pat
 		`), settings.CliBinaryName, binaryName),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cmd.Use)
 			ctx := settings.IntoContext(cmd.Context(), cliParams)
 
 			if lgr := logger.FromContext(cmd.Context()); lgr != nil {

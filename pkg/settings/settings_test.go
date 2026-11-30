@@ -23,7 +23,6 @@ func TestNewCliParams(t *testing.T) {
 				EntryPointSettings: EntryPointSettings{
 					FromAPI: false,
 					FromCli: true,
-					Path:    "",
 				},
 				IsQuiet:     false,
 				NoColor:     false,

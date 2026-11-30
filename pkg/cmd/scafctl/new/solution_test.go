@@ -145,7 +145,6 @@ func TestCommandSolution_Execution(t *testing.T) {
 		require.NoError(t, cmd.Execute())
 		assert.Contains(t, out.String(), "name: my-deploy")
 		assert.Contains(t, out.String(), "Deploy to Kubernetes")
-		assert.Equal(t, filepath.Join("scafctl/new", "solution"), cliParams.EntryPointSettings.Path)
 	})
 
 	t.Run("flag -n and -d shorthand", func(t *testing.T) {

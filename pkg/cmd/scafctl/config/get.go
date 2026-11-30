@@ -6,7 +6,6 @@ package config
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -35,7 +34,7 @@ type GetOptions struct {
 // CommandGet creates the 'config get' command.
 //
 //nolint:dupl // Cobra command boilerplate is intentionally similar across commands
-func CommandGet(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandGet(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &GetOptions{
 		BinaryName: cliParams.BinaryName,
 	}
@@ -60,7 +59,6 @@ func CommandGet(cliParams *settings.Run, ioStreams *terminal.IOStreams, path str
 		`), settings.CliBinaryName, cliParams.BinaryName),
 		Args: cobra.ExactArgs(1),
 		RunE: func(cCmd *cobra.Command, args []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cCmd.Use)
 			ctx := settings.IntoContext(cCmd.Context(), cliParams)
 
 			if lgr := logger.FromContext(cCmd.Context()); lgr != nil {

@@ -62,8 +62,6 @@ func TestCommandTest_RunE_NoSolutionFile(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no solution path provided")
 
-	// Verify EntryPointSettings.Path was set via filepath.Join
-	assert.Equal(t, filepath.Join("mycli", "test"), cliParams.EntryPointSettings.Path)
 	assert.Equal(t, "mycli", cliParams.BinaryName)
 }
 

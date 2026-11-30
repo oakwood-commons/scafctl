@@ -6,7 +6,6 @@ package eval
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -40,7 +39,7 @@ type CELResult struct {
 }
 
 // CommandCEL creates the 'eval cel' command.
-func CommandCEL(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandCEL(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &CELOptions{}
 
 	binaryName := settings.CliBinaryName
@@ -75,7 +74,6 @@ func CommandCEL(cliParams *settings.Run, ioStreams *terminal.IOStreams, path str
 		`), settings.CliBinaryName, binaryName),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cmd.Use)
 			ctx := settings.IntoContext(cmd.Context(), cliParams)
 
 			if lgr := logger.FromContext(cmd.Context()); lgr != nil {

@@ -188,9 +188,8 @@ func newSolutionPreRun(options *SolutionOptions) func(*cobra.Command, []string) 
 	}
 }
 
-func newSolutionRunE(options *SolutionOptions, cliParams *settings.Run, ioStreams *terminal.IOStreams, path, cmdSubpath string) func(*cobra.Command, []string) error {
+func newSolutionRunE(options *SolutionOptions, cliParams *settings.Run, ioStreams *terminal.IOStreams, _, cmdSubpath string) func(*cobra.Command, []string) error {
 	return func(cCmd *cobra.Command, args []string) error {
-		cliParams.EntryPointSettings.Path = filepath.Join(path, cCmd.Name())
 		ctx := settings.IntoContext(cCmd.Context(), cliParams)
 
 		lgr := logger.FromContext(cCmd.Context())

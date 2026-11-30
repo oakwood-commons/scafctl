@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -31,7 +30,7 @@ type InitOptions struct {
 }
 
 // CommandInit creates the 'test init' subcommand that generates a starter test suite.
-func CommandInit(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandInit(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &InitOptions{}
 
 	cCmd := &cobra.Command{
@@ -62,7 +61,6 @@ Examples:
 		SilenceUsage: true,
 		PreRunE:      newVersionedPositionalPreRunE(&opts.File, cliParams, ioStreams, "test init"),
 		RunE: func(cCmd *cobra.Command, _ []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cCmd.Name())
 			ctx := settings.IntoContext(cCmd.Context(), cliParams)
 
 			opts.IOStreams = ioStreams

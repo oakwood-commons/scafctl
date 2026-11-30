@@ -704,11 +704,10 @@ var VersionInformation = VersionInfo{
 }
 
 // EntryPointSettings holds configuration options for determining the entry point source.
-// It specifies whether the entry point is provided via an API or CLI, and the path to the entry point.
+// It specifies whether the entry point is provided via an API or CLI.
 type EntryPointSettings struct {
-	FromAPI bool   `json:"fromAPI" yaml:"fromAPI" doc:"Whether the entry point is provided via API"`
-	FromCli bool   `json:"fromCli" yaml:"fromCli" doc:"Whether the entry point is provided via CLI"`
-	Path    string `json:"path,omitempty" yaml:"path,omitempty" doc:"Path to the entry point" maxLength:"512" example:"./solution.yaml"`
+	FromAPI bool `json:"fromAPI" yaml:"fromAPI" doc:"Whether the entry point is provided via API"`
+	FromCli bool `json:"fromCli" yaml:"fromCli" doc:"Whether the entry point is provided via CLI"`
 }
 
 // VersionInfo holds metadata about the build, including the commit hash,

@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
@@ -51,7 +50,7 @@ func resolvedBinaryName(cliParams *settings.Run) string {
 }
 
 // CommandInit creates the `scafctl mcp init` command.
-func CommandInit(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandInit(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &InitOptions{
 		CliParams: cliParams,
 		IOStreams: ioStreams,
@@ -112,9 +111,6 @@ func CommandInit(cliParams *settings.Run, ioStreams *terminal.IOStreams, path st
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if opts.CliParams != nil {
-				opts.CliParams.EntryPointSettings.Path = filepath.Join(path, cmd.Name())
-			}
 			ctx := cmd.Context()
 			if ctx == nil {
 				ctx = context.Background()

@@ -39,7 +39,7 @@ type InitOptions struct {
 // CommandInit creates the 'config init' command.
 //
 //nolint:dupl // Cobra command boilerplate is intentionally similar across commands
-func CommandInit(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandInit(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &InitOptions{}
 
 	binaryName := settings.CliBinaryName
@@ -76,7 +76,6 @@ func CommandInit(cliParams *settings.Run, ioStreams *terminal.IOStreams, path st
 		`), settings.CliBinaryName, binaryName),
 		Args: cobra.NoArgs,
 		RunE: func(cCmd *cobra.Command, _ []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cCmd.Use)
 			ctx := settings.IntoContext(cCmd.Context(), cliParams)
 
 			if lgr := logger.FromContext(cCmd.Context()); lgr != nil {

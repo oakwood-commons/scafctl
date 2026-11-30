@@ -6,7 +6,6 @@ package eval
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"text/template"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -41,7 +40,7 @@ type ValidateResult struct {
 }
 
 // CommandValidate creates the 'eval validate' command.
-func CommandValidate(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandValidate(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &ValidateOptions{}
 
 	cCmd := &cobra.Command{
@@ -65,7 +64,6 @@ func CommandValidate(cliParams *settings.Run, ioStreams *terminal.IOStreams, pat
 		`),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cmd.Use)
 			ctx := settings.IntoContext(cmd.Context(), cliParams)
 
 			if lgr := logger.FromContext(cmd.Context()); lgr != nil {
