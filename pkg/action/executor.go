@@ -952,6 +952,7 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 		var capture *attemptStreamCapture
 		if pollingUntil {
 			capture = &attemptStreamCapture{}
+			execCtx = withSuppressDisplayTracker(execCtx)
 			execCtx = redact.WithSuppressGitHubActionsMasks(execCtx)
 			execCtx = provider.WithIOStreams(execCtx, capture.providerStreams())
 			inheritedCfg, ok := InheritedExecutorConfigFromContext(execCtx)
@@ -1313,8 +1314,9 @@ func (e *Executor) flushFinalActionOutput(
 
 	// Share one boundary-safe redacting writer per channel across captured chunks
 	// and trailing buffered stdout/stderr, flushing only after both sources write.
+	dispStreams, flushDisplay := wrapStreamsForDisplay(streams, DisplayTrackerFromContext(ctx))
 	flushCtx, flushRedacting := provider.WrapDirectiveAlignedRedactingIOStreams(
-		provider.WithIOStreams(ctx, streams),
+		provider.WithIOStreams(ctx, dispStreams),
 		actionTracker,
 		nil,
 	)
@@ -1362,6 +1364,7 @@ func (e *Executor) flushFinalActionOutput(
 	}
 
 	flushRedacting()
+	flushDisplay()
 
 	if !flushedOut && !flushedErr {
 		return e.flushBufferedActionOutput(ctx, output, capturedLogs, actionTracker)
@@ -1427,11 +1430,12 @@ func (e *Executor) flushBufferedActionOutput(
 		return results, false
 	}
 
+	dt := DisplayTrackerFromContext(ctx)
 	if stdout != "" && streams.Out != nil {
-		_, _ = io.WriteString(streams.Out, stdout)
+		_, _ = io.WriteString(streams.Out, dt.RedactString(stdout))
 	}
 	if stderr != "" && streams.ErrOut != nil {
-		_, _ = io.WriteString(streams.ErrOut, stderr)
+		_, _ = io.WriteString(streams.ErrOut, dt.RedactString(stderr))
 	}
 
 	return results, true
@@ -1604,7 +1608,11 @@ func (e *Executor) callResolvedProvider(ctx context.Context, providerName string
 	)
 
 	// Pass through IOStreams from context if available (set by executePhase)
+	flushDisplay := func() {}
 	if streams, ok := provider.IOStreamsFromContext(ctx); ok && streams != nil {
+		if !provider.IsFallbackIOStreams(ctx) {
+			streams, flushDisplay = wrapStreamsForDisplay(streams, DisplayTrackerFromContext(ctx))
+		}
 		execCtx = provider.WithIOStreams(execCtx, streams)
 	}
 	if provVer != "" {
@@ -1614,6 +1622,7 @@ func (e *Executor) callResolvedProvider(ctx context.Context, providerName string
 	// Create executor and run
 	providerExecutor := provider.NewExecutor()
 	result, err := providerExecutor.Execute(execCtx, prov, inputs)
+	flushDisplay()
 	logs := sink.Logs()
 	if err != nil {
 		if result != nil {
@@ -1623,6 +1632,89 @@ func (e *Executor) callResolvedProvider(ctx context.Context, providerName string
 	}
 
 	return &result.Output, logs, nil
+}
+
+type (
+	displayTrackerKey         struct{}
+	suppressDisplayTrackerKey struct{}
+)
+
+// WithDisplayTracker attaches a display-only secret Tracker to ctx so live and
+// buffered terminal output streams scrub non-credential sensitive values per
+// action producer and flush before completion/failure callbacks without mutating
+// structured action results or state persistence.
+func WithDisplayTracker(ctx context.Context, t *redact.Tracker) context.Context {
+	if ctx == nil || t == nil || t.Count() == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, displayTrackerKey{}, t)
+}
+
+func withSuppressDisplayTracker(ctx context.Context) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	return context.WithValue(ctx, suppressDisplayTrackerKey{}, true)
+}
+
+// DisplayTrackerFromContext returns the display-only Tracker stored in ctx,
+// unless ctx is inside an internal retry.until attempt capture scope where
+// streams feed condition evaluation and structured results rather than terminal
+// output.
+func DisplayTrackerFromContext(ctx context.Context) *redact.Tracker {
+	if ctx == nil {
+		return nil
+	}
+	if suppressed, _ := ctx.Value(suppressDisplayTrackerKey{}).(bool); suppressed {
+		return nil
+	}
+	t, _ := ctx.Value(displayTrackerKey{}).(*redact.Tracker)
+	return t
+}
+
+type displayStreamSink struct {
+	sw     *redact.StreamWriter
+	target io.Writer
+}
+
+func (d *displayStreamSink) Write(p []byte) (int, error) { return d.sw.Write(p) }
+
+// WriteDirectiveLine forwards CI workflow directives (such as ::add-mask::) to
+// the underlying synchronized target without flushing held-back bytes in d.sw,
+// so dynamic mask emission between streamed chunks cannot expose split secrets
+// before the producer finishes.
+func (d *displayStreamSink) WriteDirectiveLine(line string) error {
+	if dlw, ok := d.target.(interface{ WriteDirectiveLine(string) error }); ok {
+		return dlw.WriteDirectiveLine(line)
+	}
+	_, err := io.WriteString(d.target, strings.TrimRight(line, "\r\n")+"\n")
+	return err
+}
+
+func wrapStreamsForDisplay(streams *provider.IOStreams, dt *redact.Tracker) (*provider.IOStreams, func()) {
+	if streams == nil || dt == nil || dt.Count() == 0 {
+		return streams, func() {}
+	}
+	cp := *streams
+	var outSW, errSW *redact.StreamWriter
+	if streams.Out != nil {
+		outTarget := wrapSyncWriter(streams.Out)
+		outSW = redact.NewStreamWriter(outTarget, dt)
+		cp.Out = &displayStreamSink{sw: outSW, target: outTarget}
+	}
+	if streams.ErrOut != nil {
+		if sameUnderlyingWriter(streams.Out, streams.ErrOut) && outSW != nil {
+			cp.ErrOut = cp.Out
+		} else {
+			errTarget := wrapSyncWriter(streams.ErrOut)
+			errSW = redact.NewStreamWriter(errTarget, dt)
+			cp.ErrOut = &displayStreamSink{sw: errSW, target: errTarget}
+		}
+	}
+	return &cp, func() {
+		_ = outSW.Flush()
+		_ = errSW.Flush()
+	}
 }
 
 // syncWriter serializes concurrent writes to an underlying io.Writer while

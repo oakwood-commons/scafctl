@@ -139,6 +139,11 @@ type SolutionOptions struct {
 // CommandSolution creates the 'run solution' subcommand
 func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
 	options := &SolutionOptions{}
+	binName := settings.CliBinaryName
+	if cliParams != nil && cliParams.BinaryName != "" {
+		binName = cliParams.BinaryName
+	}
+	detailedDefault := cliParams != nil && cliParams.DetailedExitCode
 
 	cfg := runCommandConfig{
 		cliParams: cliParams,
@@ -149,10 +154,15 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, pat
 			return options.Output
 		},
 		setIOStreamFn: func(ios *terminal.IOStreams, cli *settings.Run) {
-			options.BinaryName = cli.BinaryName
+			options.BinaryName = settings.CliBinaryName
+			if cli != nil {
+				if cli.BinaryName != "" {
+					options.BinaryName = cli.BinaryName
+				}
+				options.Verbose = cli.Verbose
+			}
 			options.IOStreams = ios
 			options.CliParams = cli
-			options.Verbose = cli.Verbose
 		},
 	}
 
@@ -205,8 +215,8 @@ FAILURE OUTPUT (json/yaml):
   {status: "failed", diagnostics: [...]} envelope in json/yaml (table/tree/quiet
   keep stderr-only behavior); an action-execution failure emits the full action
   result envelope in json/yaml/tree (status: "failed" with per-action error
-  detail), flushes buffered action output in table mode, and suppresses stdout
-  under --quiet.
+  detail). In default human output, buffered stdout/stderr from a failing action
+  is flushed before the failure diagnostic on stderr; --quiet suppresses stdout.
 
 INTERACTIVE MODE:
   Use -i/--interactive to launch a TUI for exploring results:
@@ -282,7 +292,7 @@ Examples:
   scafctl run solution --progress
 
   # Include resolver execution metadata in output
-  scafctl run solution --show-execution -f ./my-solution.yaml -o json`, settings.CliBinaryName, cliParams.BinaryName),
+  scafctl run solution --show-execution -f ./my-solution.yaml -o json`, settings.CliBinaryName, binName),
 		Args: cobra.ArbitraryArgs,
 		PreRun: func(cCmd *cobra.Command, args []string) {
 			options.positionalPathErr = nil
@@ -343,7 +353,7 @@ Examples:
 
 	// Detailed exit code: opt-in distinct exit code (12) on partial success.
 	// Defaults from cliParams (embedder/config); the flag overrides it.
-	cCmd.Flags().BoolVar(&options.DetailedExitCode, "detailed-exit-code", cliParams.DetailedExitCode, "Return a distinct exit code (12) when the run completes with partial success (some continueOnError actions failed); default off (partial success exits 0)")
+	cCmd.Flags().BoolVar(&options.DetailedExitCode, "detailed-exit-code", detailedDefault, "Return a distinct exit code (12) when the run completes with partial success (some continueOnError actions failed); default off (partial success exits 0)")
 	cCmd.Flags().StringVar(&options.CIOutput, "ci-output", settings.DefaultActionCIOutput, "CI output format for action banners and annotations (auto|none|github-actions)")
 
 	return cCmd
@@ -402,11 +412,19 @@ func (o *SolutionOptions) getEffectiveActionConfig(ctx context.Context) config.A
 	return result
 }
 
+func (o *SolutionOptions) effectiveBinaryName(ctx context.Context) string {
+	if o.BinaryName != "" {
+		return o.BinaryName
+	}
+	if o.CliParams != nil && o.CliParams.BinaryName != "" {
+		return o.CliParams.BinaryName
+	}
+	return settings.BinaryNameFromContext(ctx)
+}
+
 // Run executes the solution
 func (o *SolutionOptions) Run(ctx context.Context) error {
-	if o.BinaryName == "" {
-		o.BinaryName = settings.CliBinaryName
-	}
+	o.BinaryName = o.effectiveBinaryName(ctx)
 
 	// Reset per-run warn state so a previous non-fatal validation run cannot
 	// leak diagnostics/resolvers into a later successful run when the same
@@ -751,10 +769,7 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 	// Build action graph
 	graph, err := action.BuildGraph(ctx, workflow, resolverData, nil)
 	if err != nil {
-		if t := redact.FromContext(ctx); t != nil {
-			err = t.RedactError(err)
-		}
-		return o.exitWithCode(ctx, fmt.Errorf("failed to build action graph: %w", err), exitcode.InvalidInput)
+		return o.exitWithCode(ctx, o.redactDisplayError(ctx, fmt.Errorf("failed to build action graph: %w", err)), exitcode.InvalidInput)
 	}
 
 	lgr.V(1).Info("action graph built",
@@ -766,15 +781,18 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 	// writer.FromContext returns nil when no writer is in context (e.g. direct Run calls in tests);
 	// in that case we skip the callback so the executor's nil-guard suppresses output safely.
 	actionStreams := o.getActionIOStreams()
+	displayTracker := o.displayRedactionTracker()
 	var progressCB *ActionProgressCallback
 	var actionProgressCallback action.ProgressCallback
-	if w := writer.FromContext(ctx); w != nil && o.Output != "quiet" {
+	if w := writer.FromContext(ctx); w != nil && !o.isQuietFormatOnly() {
 		cbWriter, syncedStreams := synchronizeActionStreams(w, actionStreams)
 		actionStreams = syncedStreams
 		actionCtx = writer.WithWriter(actionCtx, cbWriter)
 		progressCB = NewActionProgressCallbackWithDialect(cbWriter, ciDialect)
+		progressCB.tracker = displayTracker
 		actionProgressCallback = progressCB
 	}
+	actionCtx = action.WithDisplayTracker(actionCtx, displayTracker)
 
 	// Build execution metadata before constructing the action executor so it can be
 	// injected as __execution into action when conditions and provider inputs,
@@ -810,13 +828,17 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 		o.hasProgressCallback = true
 		o.progressPrintedFailure = progressCB.PrintedFailure()
 	}
-	if err != nil && result != nil && result.FinalStatus != action.ExecutionPartialSuccess {
+	if err != nil && (result == nil || result.FinalStatus != action.ExecutionPartialSuccess) {
+		wrappedErr := o.redactDisplayError(ctx, fmt.Errorf("action execution failed: %w", err))
+		if result == nil {
+			return o.failStructured(ctx, nil, wrappedErr, exitcode.ActionFailed)
+		}
 		var executionData map[string]any
 		if o.ShowExecution {
 			executionData = resolverExecutionData
 		}
 		alreadyPrinted := o.progressPrintedFailure && result.FinalStatus != action.ExecutionCancelled
-		errMsg := fmt.Sprintf("action execution failed: %v", err)
+		errMsg := wrappedErr.Error()
 		if ciDialect != nil {
 			errMsg = ciDialect.SanitizeMultiline(errMsg)
 		}
@@ -830,18 +852,18 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 						w.Error(errMsg)
 					}
 				}
-				return exitcode.WithCode(fmt.Errorf("action execution failed: %w", err), exitcode.ActionFailed)
+				return exitcode.WithCode(wrappedErr, exitcode.ActionFailed)
 			}
-		} else {
+		} else if o.shouldRenderActionFailureOutput() {
 			_ = o.writeActionOutput(ctx, result, executionData)
 		}
 		if alreadyPrinted {
-			return exitcode.WithCode(fmt.Errorf("action execution failed: %w", err), exitcode.ActionFailed)
+			return exitcode.WithCode(wrappedErr, exitcode.ActionFailed)
 		}
 		if w := writer.FromContext(ctx); w != nil {
 			w.Error(errMsg)
 		}
-		return exitcode.WithCode(fmt.Errorf("action execution failed: %w", err), exitcode.ActionFailed)
+		return exitcode.WithCode(wrappedErr, exitcode.ActionFailed)
 	}
 
 	// State lifecycle: write every save target after successful action
@@ -1031,25 +1053,40 @@ func (o *SolutionOptions) writeDryRunTable(ctx context.Context, report *dryrun.R
 	return nil
 }
 
+func (o *SolutionOptions) isQuietFormatOnly() bool {
+	f, ok := kvx.ParseOutputFormat(strings.ToLower(strings.TrimSpace(o.Output)))
+	return ok && kvx.IsQuietFormat(f)
+}
+
+func (o *SolutionOptions) isQuietActionOutput() bool {
+	return o.isQuietFormatOnly() || (o.CliParams != nil && o.CliParams.IsQuiet)
+}
+
+func (o *SolutionOptions) isHumanActionOutput() bool {
+	if o.isQuietActionOutput() {
+		return false
+	}
+	if strings.TrimSpace(o.Output) == "" {
+		return true
+	}
+	f, ok := kvx.ParseOutputFormat(strings.ToLower(strings.TrimSpace(o.Output)))
+	return ok && !kvx.IsStructuredFormat(f) && !kvx.IsQuietFormat(f) && f != kvx.OutputFormatTree && f != kvx.OutputFormatTest
+}
+
+func (o *SolutionOptions) shouldRenderActionFailureOutput() bool {
+	f, ok := kvx.ParseOutputFormat(strings.ToLower(strings.TrimSpace(o.Output)))
+	return !o.isQuietActionOutput() && (o.isHumanActionOutput() || (ok && (f == kvx.OutputFormatTree || f == kvx.OutputFormatTest)))
+}
+
 // getActionIOStreams returns the provider IO streams for action execution.
-// For the default/table output format, IO streams are provided so providers can
-// stream output directly to the terminal. For json/yaml/tree/quiet/test, no streams are
-// provided so all output is captured and rendered in the output document.
+// For human output formats (when --quiet is unset), IO streams are provided so
+// providers can stream output directly to the terminal. For structured/envelope
+// modes and --quiet, nil is returned so stdout stays clean.
 func (o *SolutionOptions) getActionIOStreams() *provider.IOStreams {
-	if o.IOStreams == nil {
+	if o.IOStreams == nil || !o.isHumanActionOutput() {
 		return nil
 	}
-	switch o.Output {
-	case "json", "yaml", "tree", "quiet", "test":
-		// Structured/formatted envelope modes: don't stream, capture everything for rendering
-		return nil
-	default:
-		// Default/table: stream output directly to terminal
-		return &provider.IOStreams{
-			Out:    o.IOStreams.Out,
-			ErrOut: o.IOStreams.ErrOut,
-		}
-	}
+	return &provider.IOStreams{Out: o.IOStreams.Out, ErrOut: o.IOStreams.ErrOut}
 }
 
 // resolveOutputDir validates and prepares the output directory.
@@ -1067,7 +1104,7 @@ func (o *SolutionOptions) resolveOutputDir(ctx context.Context, dryRun bool) (st
 	}
 
 	if !dryRun {
-		if err := os.MkdirAll(absDir, 0o755); err != nil {
+		if err := os.MkdirAll(absDir, 0o700); err != nil {
 			return "", fmt.Errorf("failed to create output directory %q: %w", absDir, err)
 		}
 	}
@@ -1080,21 +1117,32 @@ func (o *SolutionOptions) resolveOutputDir(ctx context.Context, dryRun bool) (st
 // streaming (e.g., exec) already wrote their output directly to the terminal.
 // For json/yaml/tree, the full execution envelope is rendered.
 func (o *SolutionOptions) writeActionOutput(ctx context.Context, result *action.ExecutionResult, executionData map[string]any) error {
-	if o.Output == "quiet" {
+	if result == nil || o.isQuietActionOutput() {
 		return nil
 	}
-
-	switch o.Output {
-	case "auto", "table", "list", "":
+	trimmed := strings.TrimSpace(o.Output)
+	if trimmed == "" {
 		return o.writeActionOutputDefault(ctx, result)
-	case "json":
+	}
+	format, ok := kvx.ParseOutputFormat(strings.ToLower(trimmed))
+	if !ok {
+		return fmt.Errorf("unsupported output format: %s", o.Output)
+	}
+	switch format {
+	case kvx.OutputFormatQuiet:
+		return nil
+	case kvx.OutputFormatAuto, kvx.OutputFormatTable, kvx.OutputFormatList, kvx.OutputFormatText:
+		return o.writeActionOutputDefault(ctx, result)
+	case kvx.OutputFormatJSON:
 		return o.writeActionOutputStructured(ctx, result, executionData, "json")
-	case "yaml":
+	case kvx.OutputFormatYAML:
 		return o.writeActionOutputStructured(ctx, result, executionData, "yaml")
-	case "tree":
-		return o.writeTreeData(ctx, o.buildStructuredActionOutput(result, executionData))
-	case "test":
+	case kvx.OutputFormatTree:
+		return o.writeTreeData(ctx, o.buildStructuredActionOutput(ctx, result, executionData))
+	case kvx.OutputFormatTest:
 		return o.writeActionTestOutput(ctx, result, executionData)
+	case kvx.OutputFormatMermaid, kvx.OutputFormatCSV, kvx.OutputFormatTOML:
+		return fmt.Errorf("unsupported output format: %s", o.Output)
 	default:
 		return fmt.Errorf("unsupported output format: %s", o.Output)
 	}
@@ -1107,54 +1155,88 @@ func (o *SolutionOptions) effectiveCIDialect() output.CIDialect {
 	return output.PlainCIDialect()
 }
 
+func (o *SolutionOptions) displayRedactionTracker() *redact.Tracker {
+	if o.ShowSensitive || len(o.sensitiveValues) == 0 {
+		return nil
+	}
+	t := redact.NewTracker()
+	for _, sv := range o.sensitiveValues {
+		t.TrackValue(sv)
+	}
+	if t.Count() == 0 {
+		return nil
+	}
+	return t
+}
+
+func (o *SolutionOptions) redactDisplayString(ctx context.Context, s string) string {
+	return o.displayRedactionTracker().RedactString(redact.FromContext(ctx).RedactString(s))
+}
+
+func (o *SolutionOptions) redactDisplayError(ctx context.Context, err error) error {
+	return o.displayRedactionTracker().RedactError(redact.FromContext(ctx).RedactError(err))
+}
+
+func extractActionResultStreams(raw any) (stdout, stderr string) {
+	switch r := raw.(type) {
+	case map[string]any:
+		stdout, _ = r["stdout"].(string)
+		stderr, _ = r["stderr"].(string)
+	case map[string]string:
+		stdout, stderr = r["stdout"], r["stderr"]
+	case []any:
+		for _, elem := range r {
+			o, e := extractActionResultStreams(elem)
+			stdout += o
+			stderr += e
+		}
+	}
+	return stdout, stderr
+}
+
 // writeActionOutputDefault writes the default/table output for action execution.
 // Actions that already streamed to the terminal are skipped. For non-streamed actions,
-// any stdout/stderr from the results is printed. Failed/skipped actions show a status line.
-// When verbose is enabled, a status line for every action is written to stderr.
+// any stdout/stderr from the results is printed with secret redaction applied.
+// Failed/skipped actions show a status line. When verbose is enabled, a status line
+// for every action is written to stderr.
 func (o *SolutionOptions) writeActionOutputDefault(ctx context.Context, result *action.ExecutionResult) error {
 	w := writer.FromContext(ctx)
-	if w == nil {
+	if w == nil || result == nil || w.IsQuiet() || o.isQuietActionOutput() {
 		return nil
 	}
 	dialect := o.effectiveCIDialect()
 	names := slices.Sorted(maps.Keys(result.Actions))
 	for _, name := range names {
 		ar := result.Actions[name]
+		if ar == nil {
+			continue
+		}
 		safeName := dialect.SanitizeInline(name)
 		// Verbose: show a status line for every action on stderr
 		if o.Verbose {
-			o.writeVerboseActionStatus(w, name, ar)
+			o.writeVerboseActionStatus(w, name, ar, o.redactDisplayString(ctx, ar.Error))
 		}
 
 		// Skip actions that already streamed or flushed their output to the terminal
 		if ar.Streamed {
 			if (ar.Status == action.StatusFailed || ar.Status == action.StatusTimeout) && !o.progressPrintedFailure {
-				w.Errorf("Error [%s]: %s", safeName, dialect.SanitizeMultiline(ar.Error))
+				w.Errorf("Error [%s]: %s", safeName, dialect.SanitizeMultiline(o.redactDisplayString(ctx, ar.Error)))
 			}
 			continue
 		}
 
 		// For non-streamed actions, show results based on status
+		stdout, stderr := extractActionResultStreams(ar.Results)
 		switch ar.Status {
-		case action.StatusSucceeded:
-			// Print stdout if available in results
-			if results, ok := ar.Results.(map[string]any); ok {
-				if stdout, ok := results["stdout"].(string); ok && stdout != "" {
-					w.Plain(stdout)
-				}
+		case action.StatusSucceeded, action.StatusFailed, action.StatusTimeout:
+			if stdout != "" {
+				w.Plain(o.redactDisplayString(ctx, stdout))
 			}
-		case action.StatusFailed, action.StatusTimeout:
-			// Preserve buffered stdout first, then stderr, then error (unless progress callback already reported it)
-			if results, ok := ar.Results.(map[string]any); ok {
-				if stdout, ok := results["stdout"].(string); ok && stdout != "" {
-					w.Plain(stdout)
-				}
-				if stderr, ok := results["stderr"].(string); ok && stderr != "" {
-					w.WarnStderrf("%s", dialect.SanitizeMultiline(stderr))
-				}
+			if stderr != "" {
+				w.WarnStderrf("%s", dialect.SanitizeMultiline(o.redactDisplayString(ctx, stderr)))
 			}
-			if !o.progressPrintedFailure {
-				w.Errorf("Error [%s]: %s", safeName, dialect.SanitizeMultiline(ar.Error))
+			if (ar.Status == action.StatusFailed || ar.Status == action.StatusTimeout) && !o.progressPrintedFailure {
+				w.Errorf("Error [%s]: %s", safeName, dialect.SanitizeMultiline(o.redactDisplayString(ctx, ar.Error)))
 			}
 		case action.StatusSkipped:
 			// Verbose mode already shows skip status via writeVerboseActionStatus, and
@@ -1171,13 +1253,17 @@ func (o *SolutionOptions) writeActionOutputDefault(ctx context.Context, result *
 }
 
 // writeVerboseActionStatus writes a single action status line to stderr.
-func (o *SolutionOptions) writeVerboseActionStatus(w *writer.Writer, name string, ar *action.ActionResult) {
+func (o *SolutionOptions) writeVerboseActionStatus(w *writer.Writer, name string, ar *action.ActionResult, errText ...string) {
 	dur := ar.Duration()
 	noColor := w.NoColor()
 	dialect := o.effectiveCIDialect()
 	safeName := dialect.SanitizeInline(name)
 	safeSkip := dialect.SanitizeInline(string(ar.SkipReason))
-	safeErr := dialect.SanitizeMultiline(ar.Error)
+	rawErr := ar.Error
+	if len(errText) > 0 {
+		rawErr = errText[0]
+	}
+	safeErr := dialect.SanitizeMultiline(rawErr)
 	switch ar.Status {
 	case action.StatusSucceeded:
 		if noColor {
@@ -1216,7 +1302,7 @@ func (o *SolutionOptions) writeVerboseActionStatus(w *writer.Writer, name string
 
 // buildStructuredActionOutput builds the action execution output map, embedding
 // non-fatal validation diagnostics and resolved values when present.
-func (o *SolutionOptions) buildStructuredActionOutput(result *action.ExecutionResult, executionData map[string]any) map[string]any {
+func (o *SolutionOptions) buildStructuredActionOutput(ctx context.Context, result *action.ExecutionResult, executionData map[string]any) map[string]any {
 	outputData := action.BuildOutputData(result, executionData)
 	// Under the "warn" validation policy a validation-only failure did not abort
 	// the run: embed its diagnostics and the resolved values so the warning is
@@ -1224,12 +1310,15 @@ func (o *SolutionOptions) buildStructuredActionOutput(result *action.ExecutionRe
 	if o.validationWarn != nil {
 		outputData = execute.InjectSolutionDiagnostics(outputData, o.validationWarn, o.validationWarnResolvers)
 	}
+	if t := redact.FromContext(ctx); t != nil {
+		outputData = t.RedactMap(outputData)
+	}
 	return outputData
 }
 
 // writeActionOutputStructured writes action results as JSON or YAML (the full execution envelope).
 func (o *SolutionOptions) writeActionOutputStructured(ctx context.Context, result *action.ExecutionResult, executionData map[string]any, format string) error {
-	return o.writeStructuredData(ctx, o.buildStructuredActionOutput(result, executionData), format)
+	return o.writeStructuredData(ctx, o.buildStructuredActionOutput(ctx, result, executionData), format)
 }
 
 // writeTreeData renders structured data as an ASCII tree through kvx, honoring
@@ -1251,14 +1340,7 @@ func (o *SolutionOptions) writeTreeData(ctx context.Context, data any) error {
 	}
 
 	noColor := (o.CliParams != nil && o.CliParams.NoColor) || (w != nil && w.NoColor())
-	binName := o.BinaryName
-	if binName == "" {
-		if o.CliParams != nil && o.CliParams.BinaryName != "" {
-			binName = o.CliParams.BinaryName
-		} else {
-			binName = settings.CliBinaryName
-		}
-	}
+	binName := o.effectiveBinaryName(ctx)
 	appName := o.AppName
 	if appName == "" {
 		appName = binName + " run solution"
@@ -1514,6 +1596,7 @@ func synchronizeActionStreams(w *writer.Writer, actionStreams *provider.IOStream
 type ActionProgressCallback struct {
 	w           *writer.Writer
 	dialect     output.CIDialect
+	tracker     *redact.Tracker
 	mu          sync.Mutex
 	activeGroup string
 	printedFail bool
@@ -1566,6 +1649,7 @@ func (a *ActionProgressCallback) OnActionStart(actionName, description string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	description = a.tracker.RedactString(description)
 	if !a.w.IsQuiet() && a.activeGroup == "" {
 		if grp := a.dialect.GroupStart(actionName, description); grp != "" {
 			a.w.PlainStderrDirective(grp)
@@ -1599,7 +1683,7 @@ func (a *ActionProgressCallback) OnActionFailed(actionName string, err error) {
 	safeName := a.dialect.SanitizeInline(actionName)
 	errText := ""
 	if err != nil {
-		errText = err.Error()
+		errText = a.tracker.RedactString(err.Error())
 	}
 	a.w.Errorf("    failed: %s (%s): %s", safeName, formatElapsed(elapsed), a.dialect.SanitizeMultiline(errText))
 	a.forceCloseGroupLocked()
@@ -1643,7 +1727,7 @@ func (a *ActionProgressCallback) OnActionCancelled(actionName string) {
 func (a *ActionProgressCallback) OnRetryAttempt(actionName string, attempt, maxAttempts int, err error) {
 	errText := ""
 	if err != nil {
-		errText = a.dialect.SanitizeMultiline(err.Error())
+		errText = a.dialect.SanitizeMultiline(a.tracker.RedactString(err.Error()))
 	}
 	a.w.PlainStderrf("    retry %d/%d: %s: %s", attempt, maxAttempts, a.dialect.SanitizeInline(actionName), errText)
 }
