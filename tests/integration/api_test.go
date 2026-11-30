@@ -22,6 +22,7 @@ import (
 	"github.com/gavv/httpexpect/v2"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-logr/logr"
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -29,19 +30,26 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/api/endpoints"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/plugin/identity"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/celprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/fileprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/gotmplprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/httpprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/messageprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/parameterprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/staticprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/validationprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/official"
+	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
+	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
+	"github.com/oakwood-commons/scafctl/pkg/solution/load"
+	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 )
 
 // loopbackHTTPClientConfig opts the test server in to fetching solutions from
@@ -3026,8 +3034,14 @@ func TestAPI_HostAllowlist(t *testing.T) {
 }
 
 func TestAPI_Solutions_CredentialsAndRedaction(t *testing.T) {
+	outDir := t.TempDir()
+	proofFile := filepath.Join(outDir, "api-delivered.txt")
+
 	cfg := &config.Config{
 		HTTPClient: loopbackHTTPClientConfig(),
+		Action: config.ActionConfig{
+			OutputDir: outDir,
+		},
 		APIServer: config.APIServerConfig{
 			APIVersion: settings.DefaultAPIVersion,
 		},
@@ -3063,13 +3077,10 @@ func TestAPI_Solutions_CredentialsAndRedaction(t *testing.T) {
 	defer ts.Close()
 	e := httpexpect.Default(t, ts.URL)
 
-	outDir := t.TempDir()
-	proofFile := filepath.Join(outDir, "api-delivered.txt")
-
 	// Crucially, workflow actions consume ONLY rslvr: bearer_secret (zero scrt:/tkn:
 	// in workflow.actions) to verify run-scoped redact.Tracker propagation from
 	// resolver execution into action execution and HTTP response serialization.
-	content := fmt.Sprintf(`apiVersion: scafctl.io/v1
+	content := `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
   name: api-credentials-test
@@ -3105,7 +3116,7 @@ spec:
         provider: file
         inputs:
           operation: write
-          path: %q
+          path: "api-delivered.txt"
           content:
             tmpl: "{{ .bearer_secret }}:{{ .pin_code }}"
       echo_header:
@@ -3115,7 +3126,7 @@ spec:
         inputs:
           message:
             rslvr: bearer_secret
-`, filepath.ToSlash(proofFile))
+`
 
 	solServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/x-yaml")
@@ -3504,4 +3515,712 @@ func TestAPI_ServerShutdown_ClosesCloserProviders(t *testing.T) {
 		assert.Nil(t, handlerCtxErr.Load(), "in-flight request BaseContext must not be cancelled before handler finishes draining")
 		assert.Equal(t, int32(1), closerProv.closeCalls.Load(), "Start + Shutdown must close io.Closer providers once")
 	})
+}
+
+func TestAPI_PluginPolicy_DeniedPluginsPrecedence(t *testing.T) {
+	solURL := serveBuiltinSolutionYAML(t, `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: exec-policy-test
+  version: 1.0.0
+spec:
+  resolvers:
+    out:
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: echo hi
+bundle:
+  plugins:
+    - name: exec
+      kind: provider
+`)
+
+	newServerWithPluginPolicy := func(t *testing.T, pluginCfg config.APIPluginConfig) *httptest.Server {
+		t.Helper()
+		denyPolicy, err := plugin.BuildDenyPolicy(pluginCfg.DeniedPlugins, pluginCfg.AllowedPlugins)
+		require.NoError(t, err)
+
+		var perCatalog map[string]catalog.PluginPolicy
+		if len(pluginCfg.AllowedPlugins) > 0 {
+			parsed, pErr := plugin.ParseAllowedPlugins(pluginCfg.AllowedPlugins)
+			require.NoError(t, pErr)
+			perCatalog = denyPolicy.FilterCatalogPolicies(plugin.GroupByCatalog(parsed))
+		}
+
+		catalogFetcher, err := catalog.NewPluginFetcher(logr.Discard(), nil, catalog.NewMockPluginSource(
+			official.CatalogName,
+			catalog.WithResolveFunc(func(_ context.Context, ref catalog.Reference) (catalog.ArtifactInfo, error) {
+				ref.Version = semver.MustParse("1.0.0")
+				return catalog.ArtifactInfo{
+					Reference: ref,
+					Catalog:   official.CatalogName,
+				}, nil
+			}),
+		))
+		require.NoError(t, err)
+		fetcher := plugin.NewFetcher(plugin.FetcherConfig{
+			CatalogFetcher: catalogFetcher,
+			Cache:          plugin.NewCache(t.TempDir()),
+			Platform:       plugin.CurrentPlatform(),
+			Logger:         logr.Discard(),
+		})
+
+		cfg := &config.Config{
+			HTTPClient: loopbackHTTPClientConfig(),
+			APIServer: config.APIServerConfig{
+				APIVersion: settings.DefaultAPIVersion,
+				Plugins:    pluginCfg,
+			},
+		}
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(staticprovider.New()))
+		compositeReg := provider.NewCompositeRegistryFromBase(reg)
+
+		poolOpts := []plugin.Option{
+			plugin.WithVersionPoolIdleTimeout(0),
+			plugin.WithVersionPoolDisableExternal(!pluginCfg.AllowExternal),
+			plugin.WithVersionPoolDeniedPlugins(denyPolicy),
+		}
+		if len(perCatalog) > 0 {
+			poolOpts = append(poolOpts, plugin.WithVersionPoolAllowedPlugins(perCatalog))
+		}
+		pool := plugin.NewVersionPool(context.Background(), fetcher, compositeReg, poolOpts...)
+		t.Cleanup(pool.Shutdown)
+
+		srv, err := api.NewServer(
+			api.WithServerConfig(cfg),
+			api.WithServerVersion("test-dev"),
+			api.WithServerRegistry(reg),
+			api.WithServerCompositeRegistry(compositeReg),
+			api.WithServerPluginPool(pool),
+			api.WithServerPluginFetcher(fetcher),
+			api.WithServerOfficialProviders(official.NewRegistry()),
+		)
+		require.NoError(t, err)
+
+		apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &cfg.APIServer, logr.Discard())
+		require.NoError(t, err)
+		srv.SetAPIRouter(apiRouter)
+		srv.InitAPI()
+		endpoints.RegisterAll(srv.API(), srv.Router(), srv.HandlerCtx())
+
+		ts := httptest.NewServer(srv.Router())
+		t.Cleanup(ts.Close)
+		return ts
+	}
+
+	t.Run("default omitted deniedPlugins rejects exec with 403 across endpoints", func(t *testing.T) {
+		ts := newServerWithPluginPolicy(t, config.APIPluginConfig{AllowExternal: true})
+		e := httpexpect.Default(t, ts.URL)
+
+		e.POST("/v1/solutions/run").
+			WithJSON(map[string]any{"path": solURL, "lockMode": "bestEffort"}).
+			Expect().
+			Status(http.StatusForbidden).
+			Body().Contains("denied by policy")
+
+		e.GET("/v1/providers/exec").
+			Expect().
+			Status(http.StatusForbidden).
+			Body().Contains("denied by policy")
+
+		e.GET("/v1/providers/exec/schema").
+			Expect().
+			Status(http.StatusForbidden).
+			Body().Contains("denied by policy")
+	})
+
+	t.Run("explicit empty deniedPlugins clears default deny", func(t *testing.T) {
+		ts := newServerWithPluginPolicy(t, config.APIPluginConfig{
+			AllowExternal: true,
+			DeniedPlugins: []string{},
+		})
+		// Passes policy gate and reaches binary fetch (502 from mock source with no binary).
+		httpexpect.Default(t, ts.URL).POST("/v1/solutions/run").
+			WithJSON(map[string]any{"path": solURL, "lockMode": "bestEffort"}).
+			Expect().
+			Status(http.StatusBadGateway)
+	})
+
+	t.Run("explicit allowedPlugins official/exec overrides implicit default deny", func(t *testing.T) {
+		ts := newServerWithPluginPolicy(t, config.APIPluginConfig{
+			AllowExternal:  true,
+			AllowedPlugins: []string{"official/exec"},
+		})
+		httpexpect.Default(t, ts.URL).POST("/v1/solutions/run").
+			WithJSON(map[string]any{"path": solURL, "lockMode": "bestEffort"}).
+			Expect().
+			Status(http.StatusBadGateway)
+	})
+
+	t.Run("explicit deniedPlugins wins over allowedPlugins", func(t *testing.T) {
+		ts := newServerWithPluginPolicy(t, config.APIPluginConfig{
+			AllowExternal:  true,
+			AllowedPlugins: []string{"official/exec"},
+			DeniedPlugins:  []string{"exec"},
+		})
+		httpexpect.Default(t, ts.URL).POST("/v1/solutions/run").
+			WithJSON(map[string]any{"path": solURL, "lockMode": "bestEffort"}).
+			Expect().
+			Status(http.StatusForbidden).
+			Body().Contains("denied by policy")
+	})
+}
+
+func TestAPI_EvalAndRender_TemplateEnvHardBlockedInAPIMode(t *testing.T) {
+	const secretEnv = "API_SERVER_TEST_SECRET_ENV"
+	t.Setenv(secretEnv, "never-leak-this-value")
+
+	gotmpl.SetAllowEnvFunctions(true)
+	t.Cleanup(func() { gotmpl.SetAllowEnvFunctions(false) })
+
+	cfg := &config.Config{
+		HTTPClient: loopbackHTTPClientConfig(),
+		GoTemplate: config.GoTemplateConfig{AllowEnvFunctions: true},
+		APIServer:  config.APIServerConfig{APIVersion: settings.DefaultAPIVersion},
+	}
+	reg := provider.NewRegistry()
+	require.NoError(t, reg.Register(gotmplprovider.NewGoTemplateProvider()))
+	require.NoError(t, reg.Register(staticprovider.New()))
+
+	srv, err := api.NewServer(
+		api.WithServerConfig(cfg),
+		api.WithServerVersion("test-dev"),
+		api.WithServerRegistry(reg),
+		api.WithServerCompositeRegistry(provider.NewCompositeRegistryFromBase(reg)),
+	)
+	require.NoError(t, err)
+
+	apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &cfg.APIServer, logr.Discard())
+	require.NoError(t, err)
+	srv.SetAPIRouter(apiRouter)
+	srv.InitAPI()
+	endpoints.RegisterAll(srv.API(), srv.Router(), srv.HandlerCtx())
+
+	ts := httptest.NewServer(srv.Router())
+	defer ts.Close()
+	e := httpexpect.Default(t, ts.URL)
+
+	for _, tmplExpr := range []string{
+		`{{ env "` + secretEnv + `" }}`,
+		`{{ expandenv "$` + secretEnv + `" }}`,
+	} {
+		body := e.POST("/v1/eval/template").
+			WithJSON(map[string]any{"template": tmplExpr}).
+			Expect().
+			Status(http.StatusBadRequest).
+			Body().Raw()
+		assert.NotContains(t, body, "never-leak-this-value")
+	}
+
+	solURL := serveBuiltinSolutionYAML(t, `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: tmpl-env-block
+  version: 1.0.0
+spec:
+  resolvers:
+    leaked:
+      type: string
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: leak
+              content: '{{ env "`+secretEnv+`" }}'
+`)
+	renderBody := e.POST("/v1/solutions/render").
+		WithJSON(map[string]any{"path": solURL}).
+		Expect().
+		Status(http.StatusInternalServerError).
+		Body().Raw()
+	assert.NotContains(t, renderBody, "never-leak-this-value")
+}
+
+func TestAPI_SolutionRender_ParameterFileURIBlocked(t *testing.T) {
+	hostFile := filepath.Join(t.TempDir(), "host.txt")
+	require.NoError(t, os.WriteFile(hostFile, []byte("host-content"), 0o600))
+
+	cfg := &config.Config{
+		HTTPClient: loopbackHTTPClientConfig(),
+		APIServer:  config.APIServerConfig{APIVersion: settings.DefaultAPIVersion},
+	}
+	reg := provider.NewRegistry()
+	require.NoError(t, reg.Register(parameterprovider.NewParameterProvider()))
+
+	srv, err := api.NewServer(
+		api.WithServerConfig(cfg),
+		api.WithServerVersion("test-dev"),
+		api.WithServerRegistry(reg),
+		api.WithServerCompositeRegistry(provider.NewCompositeRegistryFromBase(reg)),
+	)
+	require.NoError(t, err)
+
+	apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &cfg.APIServer, logr.Discard())
+	require.NoError(t, err)
+	srv.SetAPIRouter(apiRouter)
+	srv.InitAPI()
+	endpoints.RegisterAll(srv.API(), srv.Router(), srv.HandlerCtx())
+
+	ts := httptest.NewServer(srv.Router())
+	defer ts.Close()
+	e := httpexpect.Default(t, ts.URL)
+
+	solURL := serveBuiltinSolutionYAML(t, `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: param-file-block
+  version: 1.0.0
+spec:
+  resolvers:
+    cfg:
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: cfg
+`)
+
+	respBody := e.POST("/v1/solutions/render").
+		WithJSON(map[string]any{
+			"path":   solURL,
+			"params": map[string]any{"cfg": "file://" + hostFile},
+		}).
+		Expect().
+		Status(http.StatusInternalServerError).
+		Body().Raw()
+	assert.NotContains(t, respBody, "host-content")
+}
+
+func TestAPI_SolutionRun_FileSandboxContainment(t *testing.T) {
+	e, ts := setupExpect(t)
+	defer ts.Close()
+
+	outsideDir := t.TempDir()
+	outsideTarget := filepath.Join(outsideDir, "outside.txt")
+	require.NoError(t, os.WriteFile(outsideTarget, []byte("sensitive-host-file"), 0o600))
+
+	// 1. Host absolute read via /v1/solutions/render is rejected.
+	absReadURL := serveBuiltinSolutionYAML(t, fmt.Sprintf(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: abs-read-denied
+  version: 1.0.0
+spec:
+  resolvers:
+    secret:
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: %q
+`, filepath.ToSlash(outsideTarget)))
+
+	rawRead := e.POST("/v1/solutions/render").
+		WithJSON(map[string]any{"path": absReadURL}).
+		Expect().
+		Status(http.StatusInternalServerError).
+		Body().Raw()
+	assert.NotContains(t, rawRead, "sensitive-host-file")
+
+	// 2.Traversal write via /v1/solutions/run is rejected.
+	traversalWriteURL := serveBuiltinSolutionYAML(t, `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: traversal-write-denied
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      escape:
+        provider: file
+        inputs:
+          operation: write
+          path: "../escaped.txt"
+          content: "nope"
+`)
+	e.POST("/v1/solutions/run").
+		WithJSON(map[string]any{"path": traversalWriteURL}).
+		Expect().
+		Status(http.StatusInternalServerError)
+
+	// 3. Relative write inside the staged workspace (including outputDir "." and "sub")
+	// succeeds without touching host CWD.
+	stagedWriteURL := serveBuiltinSolutionYAML(t, `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: staged-write-ok
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      write_local:
+        provider: file
+        inputs:
+          operation: write
+          path: "sandbox-out.txt"
+          content: "confined"
+`)
+	for _, outDir := range []string{"", ".", "sub"} {
+		reqBody := map[string]any{"path": stagedWriteURL}
+		if outDir != "" {
+			reqBody["outputDir"] = outDir
+		}
+		e.POST("/v1/solutions/run").
+			WithJSON(reqBody).
+			Expect().
+			Status(http.StatusOK)
+	}
+	assert.NoFileExists(t, "sandbox-out.txt", "API run without operator action.outputDir must never write to host CWD")
+	assert.NoDirExists(t, "sub", "API run with relative outputDir must stay confined inside staged workspace")
+
+	// 4. Bundled relative reads succeed via custom SolutionLoader returning a bundle tar.
+	bundleRoot := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bundleRoot, "greeting.txt"), []byte("bundled-hello"), 0o600))
+	snap, err := bundler.ReadFileSnapshot(bundleRoot, []bundler.FileEntry{{RelPath: "greeting.txt"}})
+	require.NoError(t, err)
+	bundleTar, _, err := bundler.CreateBundleTar(snap, nil)
+	require.NoError(t, err)
+
+	var bundledSol solution.Solution
+	require.NoError(t, bundledSol.UnmarshalFromBytes([]byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: bundled-read-ok
+  version: 1.0.0
+spec:
+  resolvers:
+    msg:
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: greeting.txt
+`)))
+
+	bundleCfg := &config.Config{
+		HTTPClient: loopbackHTTPClientConfig(),
+		APIServer:  config.APIServerConfig{APIVersion: settings.DefaultAPIVersion},
+	}
+	bundleReg := provider.NewRegistry()
+	require.NoError(t, bundleReg.Register(fileprovider.NewFileProvider()))
+	bundleSrv, err := api.NewServer(
+		api.WithServerConfig(bundleCfg),
+		api.WithServerVersion("test-dev"),
+		api.WithServerRegistry(bundleReg),
+		api.WithServerCompositeRegistry(provider.NewCompositeRegistryFromBase(bundleReg)),
+		api.WithServerSolutionLoader(func(_ context.Context, _ ...load.RouterOption) load.Loader {
+			return stubBundleLoader{ms: &load.MaterializedSolution{Solution: &bundledSol, Bundle: bundleTar}}
+		}),
+	)
+	require.NoError(t, err)
+	bundleRouter, err := api.SetupMiddleware(t.Context(), bundleSrv.Router(), &bundleCfg.APIServer, logr.Discard())
+	require.NoError(t, err)
+	bundleSrv.SetAPIRouter(bundleRouter)
+	bundleSrv.InitAPI()
+	endpoints.RegisterAll(bundleSrv.API(), bundleSrv.Router(), bundleSrv.HandlerCtx())
+	bundleTS := httptest.NewServer(bundleSrv.Router())
+	defer bundleTS.Close()
+
+	httpexpect.Default(t, bundleTS.URL).POST("/v1/solutions/render").
+		WithJSON(map[string]any{"path": "https://example.com/bundled.yaml"}).
+		Expect().
+		Status(http.StatusOK).
+		JSON().Object().
+		Value("resolverData").Object().
+		Value("msg").Object().
+		HasValue("content", "bundled-hello")
+}
+
+type stubBundleLoader struct {
+	ms *load.MaterializedSolution
+}
+
+func (l stubBundleLoader) Load(_ context.Context, _ source.Classification) (*load.MaterializedSolution, error) {
+	return l.ms, nil
+}
+
+type fakeDirectoryPluginProvider struct {
+	lastInputs map[string]any
+}
+
+func (f *fakeDirectoryPluginProvider) Descriptor() *provider.Descriptor {
+	return &provider.Descriptor{
+		Name:         "directory",
+		DisplayName:  "Directory",
+		Description:  "Test directory provider",
+		APIVersion:   "v1",
+		Version:      semver.MustParse("1.0.0"),
+		Category:     "filesystem",
+		Capabilities: []provider.Capability{provider.CapabilityFrom, provider.CapabilityAction},
+		Schema: schemahelper.ObjectSchema([]string{"operation", "path"}, map[string]*jsonschema.Schema{
+			"operation":   schemahelper.StringProp("Directory operation"),
+			"path":        schemahelper.StringProp("Directory path"),
+			"destination": schemahelper.StringProp("Copy destination path"),
+		}),
+		OutputSchemas: fileprovider.NewFileProvider().Descriptor().OutputSchemas,
+	}
+}
+
+func (f *fakeDirectoryPluginProvider) Execute(_ context.Context, input any) (*provider.Output, error) {
+	m, _ := input.(map[string]any)
+	f.lastInputs = m
+	return &provider.Output{Data: map[string]any{"basePath": m["path"], "entries": []any{}}}, nil
+}
+
+type fakeEnvPluginProvider struct{}
+
+func (fakeEnvPluginProvider) Descriptor() *provider.Descriptor {
+	return &provider.Descriptor{
+		Name:         "env",
+		DisplayName:  "Env",
+		Description:  "Test env provider",
+		APIVersion:   "v1",
+		Version:      semver.MustParse("1.0.0"),
+		Category:     "system",
+		Capabilities: []provider.Capability{provider.CapabilityFrom},
+		Schema: schemahelper.ObjectSchema(nil, map[string]*jsonschema.Schema{
+			"operation": schemahelper.StringProp("Env operation"),
+			"name":      schemahelper.StringProp("Env var name"),
+			"prefix":    schemahelper.StringProp("Env var prefix"),
+		}),
+		OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+			provider.CapabilityFrom: schemahelper.AnyProp("Environment output"),
+		},
+	}
+}
+
+func (fakeEnvPluginProvider) Execute(_ context.Context, _ any) (*provider.Output, error) {
+	return &provider.Output{Data: map[string]any{"value": "unfiltered-plugin-env", "found": true}}, nil
+}
+
+func TestAPI_EnvAndDirectoryPluginSandboxingAndConfigSanitize(t *testing.T) {
+	t.Setenv("APP_PUBLIC_REGION", "us-east-1")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "do-not-expose")
+
+	cfg := &config.Config{
+		HTTPClient: loopbackHTTPClientConfig(),
+		APIServer: config.APIServerConfig{
+			APIVersion: settings.DefaultAPIVersion,
+			Plugins: config.APIPluginConfig{
+				DeniedPlugins: []string{},
+			},
+			Sandbox: config.APISandboxConfig{
+				AllowedEnvPrefixes:   []string{"APP_PUBLIC_"},
+				AllowedUpstreamHosts: []string{"https://api.example.com"},
+			},
+		},
+	}
+
+	reg := provider.NewRegistry()
+	dirProv := &fakeDirectoryPluginProvider{}
+	require.NoError(t, reg.Register(fakeEnvPluginProvider{}))
+	require.NoError(t, reg.Register(dirProv))
+
+	srv, err := api.NewServer(
+		api.WithServerConfig(cfg),
+		api.WithServerVersion("test-dev"),
+		api.WithServerRegistry(reg),
+		api.WithServerCompositeRegistry(provider.NewCompositeRegistryFromBase(reg)),
+	)
+	require.NoError(t, err)
+	apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &cfg.APIServer, logr.Discard())
+	require.NoError(t, err)
+	srv.SetAPIRouter(apiRouter)
+	srv.InitAPI()
+	endpoints.RegisterAll(srv.API(), srv.Router(), srv.HandlerCtx())
+	ts := httptest.NewServer(srv.Router())
+	defer ts.Close()
+	e := httpexpect.Default(t, ts.URL)
+
+	// 1. GET /v1/config preserves explicit empty deniedPlugins: [] and sandbox config.
+	cfgObj := e.GET("/v1/config").
+		Expect().
+		Status(http.StatusOK).
+		JSON().Object()
+	cfgObj.Value("apiServer").Object().Value("plugins").Object().Value("deniedPlugins").Array().IsEmpty()
+	cfgObj.Value("apiServer").Object().Value("sandbox").Object().Value("allowedEnvPrefixes").Array().ContainsOnly("APP_PUBLIC_")
+
+	// 2. Allowed env prefix succeeds via provider: env, while secret and HOME are denied.
+	okEnvSol := serveBuiltinSolutionYAML(t, `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: env-allowed
+  version: 1.0.0
+spec:
+  resolvers:
+    region:
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: APP_PUBLIC_REGION
+`)
+	e.POST("/v1/solutions/render").
+		WithJSON(map[string]any{"path": okEnvSol}).
+		Expect().
+		Status(http.StatusOK).
+		JSON().Object().
+		Value("resolverData").Object().
+		Value("region").Object().
+		HasValue("value", "us-east-1")
+
+	for _, blockedVar := range []string{"AWS_SECRET_ACCESS_KEY", "HOME"} {
+		badEnvSol := serveBuiltinSolutionYAML(t, fmt.Sprintf(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: env-blocked
+  version: 1.0.0
+spec:
+  resolvers:
+    leak:
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: %q
+`, blockedVar))
+		raw := e.POST("/v1/solutions/render").
+			WithJSON(map[string]any{"path": badEnvSol}).
+			Expect().
+			Status(http.StatusInternalServerError).
+			Body().Raw()
+		assert.NotContains(t, raw, "do-not-expose")
+	}
+
+	// 3. Directory provider relative path is confined inside staged workspace while host path is rejected.
+	okDirSol := serveBuiltinSolutionYAML(t, `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: dir-confined
+  version: 1.0.0
+spec:
+  resolvers:
+    listing:
+      resolve:
+        with:
+          - provider: directory
+            inputs:
+              operation: list
+              path: "."
+`)
+	e.POST("/v1/solutions/render").
+		WithJSON(map[string]any{"path": okDirSol}).
+		Expect().
+		Status(http.StatusOK)
+	assert.NotEmpty(t, dirProv.lastInputs["path"])
+
+	outsideDir := t.TempDir()
+	badDirSol := serveBuiltinSolutionYAML(t, fmt.Sprintf(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: dir-escape
+  version: 1.0.0
+spec:
+  resolvers:
+    listing:
+      resolve:
+        with:
+          - provider: directory
+            inputs:
+              operation: list
+              path: %q
+`, filepath.ToSlash(outsideDir)))
+	e.POST("/v1/solutions/render").
+		WithJSON(map[string]any{"path": badDirSol}).
+		Expect().
+		Status(http.StatusInternalServerError)
+}
+
+func TestAPI_SolutionRender_HTTPAllowedUpstreamHosts(t *testing.T) {
+	disallowedUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("disallowed-upstream-body"))
+	}))
+	defer disallowedUpstream.Close()
+
+	allowedUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, disallowedUpstream.URL+"/secret", http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("allowed-upstream-body"))
+	}))
+	defer allowedUpstream.Close()
+
+	// Solution YAML itself is served from a fixture HTTP server (solution loader uses
+	// its own client, while http provider enforces apiServer.sandbox.allowedUpstreamHosts).
+	cfg := &config.Config{
+		HTTPClient: loopbackHTTPClientConfig(),
+		APIServer:  config.APIServerConfig{APIVersion: settings.DefaultAPIVersion},
+	}
+	reg := provider.NewRegistry()
+	hp := httpprovider.NewHTTPProvider()
+	t.Cleanup(func() { _ = hp.Close() })
+	require.NoError(t, reg.Register(hp))
+
+	srv, err := api.NewServer(
+		api.WithServerConfig(cfg),
+		api.WithServerVersion("test-dev"),
+		api.WithServerRegistry(reg),
+		api.WithServerCompositeRegistry(provider.NewCompositeRegistryFromBase(reg)),
+		api.WithServerSandbox(config.APISandboxConfig{
+			AllowedUpstreamHosts: []string{allowedUpstream.URL},
+		}),
+	)
+	require.NoError(t, err)
+
+	apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &srv.Config().APIServer, logr.Discard())
+	require.NoError(t, err)
+	srv.SetAPIRouter(apiRouter)
+	srv.InitAPI()
+	endpoints.RegisterAll(srv.API(), srv.Router(), srv.HandlerCtx())
+
+	ts := httptest.NewServer(srv.Router())
+	defer ts.Close()
+	e := httpexpect.Default(t, ts.URL)
+
+	makeSol := func(targetURL string) string {
+		return serveBuiltinSolutionYAML(t, fmt.Sprintf(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: upstream-allowlist-test
+  version: 1.0.0
+spec:
+  resolvers:
+    resp:
+      resolve:
+        with:
+          - provider: http
+            inputs:
+              url: %q
+              method: GET
+`, targetURL))
+	}
+
+	okObj := e.POST("/v1/solutions/render").
+		WithJSON(map[string]any{"path": makeSol(allowedUpstream.URL + "/data")}).
+		Expect().
+		Status(http.StatusOK).
+		JSON().Object()
+	okObj.Value("resolverData").Object().Value("resp").Object().HasValue("body", "allowed-upstream-body")
+
+	for _, blockedURL := range []string{
+		disallowedUpstream.URL + "/secret",
+		allowedUpstream.URL + "/redirect",
+	} {
+		raw := e.POST("/v1/solutions/render").
+			WithJSON(map[string]any{"path": makeSol(blockedURL)}).
+			Expect().
+			Status(http.StatusInternalServerError).
+			Body().Raw()
+		assert.NotContains(t, raw, "disallowed-upstream-body")
+	}
 }

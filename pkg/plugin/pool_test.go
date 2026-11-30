@@ -818,6 +818,48 @@ func TestPool_Evict_IdleEntries(t *testing.T) {
 	assert.Equal(t, 1, evicted)
 }
 
+func TestPool_Evict_SkipsPinnedAdoptedEntries(t *testing.T) {
+	now := time.Now()
+	current := now.Add(-10 * time.Minute)
+	clock := func() time.Time { return current }
+
+	reg := provider.NewRegistry()
+	p := NewPool(context.Background(), nil, reg, logr.Discard(),
+		WithIdleTimeout(5*time.Minute),
+		withClock(clock),
+	)
+	defer p.Shutdown()
+
+	p.Adopt("git", &Client{name: "git", path: "/fake/git"},
+		solution.PluginDependency{Name: "git", Kind: solution.PluginKindProvider}, nil)
+
+	current = now
+	p.evict()
+
+	assert.True(t, p.Has("git"), "startup-adopted entry must be pinned against idle eviction")
+	assert.Equal(t, 0, p.Stats().Evicted)
+}
+
+func TestPool_Ensure_DeniedPlugins(t *testing.T) {
+	denyPol, err := BuildDenyPolicy(nil, nil)
+	require.NoError(t, err)
+
+	reg := provider.NewRegistry()
+	p := NewPool(context.Background(), nil, reg, logr.Discard(),
+		WithIdleTimeout(0),
+		WithDeniedPlugins(denyPol),
+	)
+	defer p.Shutdown()
+
+	p.Adopt("exec", &Client{name: "exec", path: "/fake/exec"},
+		solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider}, nil)
+
+	_, err = p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
+		{Name: "exec", Kind: solution.PluginKindProvider},
+	})
+	require.ErrorIs(t, err, ErrPluginDenied)
+}
+
 func TestPool_Evict_SkipsActiveEntries(t *testing.T) {
 	now := time.Now()
 	clock := func() time.Time { return now }

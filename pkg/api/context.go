@@ -16,6 +16,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
+	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 )
@@ -90,6 +91,34 @@ type HandlerContext struct {
 	// reads only remote sources. Use SolutionLoader rather than calling this
 	// field directly so the nil default applies.
 	NewSolutionLoader SolutionLoaderFactory
+
+	// DenyPolicy holds the server's effective plugin deny policy built from
+	// apiServer.plugins configuration. Endpoints consult EffectiveDenyPolicy so
+	// both NewServer callers and direct HandlerContext callers in API mode
+	// enforce the configured deny list independently of pool options.
+	DenyPolicy *plugin.DenyPolicy
+}
+
+// EffectiveDenyPolicy returns the active plugin deny policy for ctx. When
+// DenyPolicy was pre-built by NewServer it is returned directly; otherwise, when
+// running in runmode.API or when Config explicitly configures DeniedPlugins, the
+// policy is derived from Config.
+func (hc *HandlerContext) EffectiveDenyPolicy(ctx context.Context) *plugin.DenyPolicy {
+	if hc == nil {
+		return nil
+	}
+	if hc.DenyPolicy != nil {
+		return hc.DenyPolicy
+	}
+	if runmode.FromContext(ctx) == runmode.API ||
+		(hc.Config != nil && hc.Config.APIServer.Plugins.DeniedPlugins != nil) {
+		pol, err := EffectiveDenyPolicy(hc.Config)
+		if err != nil {
+			return plugin.NewDenyPolicy(plugin.DeniedPlugin("exec"))
+		}
+		return pol
+	}
+	return nil
 }
 
 // NewHandlerContext creates a new HandlerContext with the given dependencies.

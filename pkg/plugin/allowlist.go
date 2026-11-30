@@ -16,6 +16,236 @@ import (
 // Also accepts "catalog/*" as a wildcard (all plugins from that catalog).
 var allowedPluginPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*[a-z0-9]/(\*|[a-z0-9][a-z0-9-]*[a-z0-9])$`)
 
+// unqualifiedPluginPattern validates an unqualified plugin name (e.g. "exec")
+// that applies across all catalogs in DeniedPlugin rules.
+var unqualifiedPluginPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*[a-z0-9]$`)
+
+// defaultAPIDeniedPlugin is the plugin blocked by default in API server mode
+// when apiServer.plugins.deniedPlugins is nil (omitted).
+const defaultAPIDeniedPlugin = "exec"
+
+// DeniedPlugin represents an API server plugin denylist entry. It may be either
+// an unqualified plugin name ("exec", denying that plugin across all catalogs)
+// or a catalog-qualified entry ("official/exec" or "official/*").
+type DeniedPlugin string
+
+// Validate checks that the DeniedPlugin matches either the unqualified "plugin"
+// pattern or the catalog-qualified "catalog/plugin" / "catalog/*" pattern.
+func (d DeniedPlugin) Validate() error {
+	s := string(d)
+	if s == "" {
+		return fmt.Errorf("denied plugin must not be empty")
+	}
+	if strings.Contains(s, "/") {
+		if !allowedPluginPattern.MatchString(s) {
+			return fmt.Errorf("denied plugin %q does not match required pattern (lowercase alphanumeric and hyphens, e.g. exec or official/exec)", s)
+		}
+		return nil
+	}
+	if !unqualifiedPluginPattern.MatchString(s) {
+		return fmt.Errorf("denied plugin %q does not match required pattern (lowercase alphanumeric and hyphens, e.g. exec or official/exec)", s)
+	}
+	return nil
+}
+
+// Catalog returns the catalog segment when qualified ("official/exec" -> "official"),
+// or "" when unqualified ("exec" -> "").
+func (d DeniedPlugin) Catalog() string {
+	idx := strings.IndexByte(string(d), '/')
+	if idx < 0 {
+		return ""
+	}
+	return string(d)[:idx]
+}
+
+// Plugin returns the plugin segment ("official/exec" -> "exec", "official/*" -> "*",
+// "exec" -> "exec").
+func (d DeniedPlugin) Plugin() string {
+	idx := strings.IndexByte(string(d), '/')
+	if idx < 0 {
+		return string(d)
+	}
+	return string(d)[idx+1:]
+}
+
+// IsWildcard reports whether this entry denies every plugin in its catalog ("catalog/*").
+func (d DeniedPlugin) IsWildcard() bool {
+	return d.Plugin() == "*"
+}
+
+// Matches reports whether this rule denies pluginName from catalogName.
+// Unqualified rules match regardless of catalogName; catalog-qualified rules
+// match catalogName case-insensitively.
+func (d DeniedPlugin) Matches(catalogName, pluginName string) bool {
+	if pluginName == "" {
+		return false
+	}
+	if cat := d.Catalog(); cat != "" {
+		if !strings.EqualFold(cat, catalogName) {
+			return false
+		}
+	}
+	if d.IsWildcard() {
+		return true
+	}
+	return d.Plugin() == pluginName
+}
+
+// ParseDeniedPlugins parses and validates a slice of raw denied-plugin entries.
+func ParseDeniedPlugins(raw []string) ([]DeniedPlugin, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	result := make([]DeniedPlugin, 0, len(raw))
+	for _, s := range raw {
+		dp := DeniedPlugin(s)
+		if err := dp.Validate(); err != nil {
+			return nil, fmt.Errorf("parsing denied plugins: %w", err)
+		}
+		result = append(result, dp)
+	}
+	return result, nil
+}
+
+// DenyPolicy evaluates whether a plugin is denied in API server mode.
+// A nil or empty *DenyPolicy permits all plugins.
+type DenyPolicy struct {
+	rules            []DeniedPlugin
+	allowedOverrides map[string]bool
+}
+
+// NewDenyPolicy constructs an explicit DenyPolicy from pre-validated DeniedPlugin
+// rules. Explicit rules always take precedence over allowlists.
+func NewDenyPolicy(rules ...DeniedPlugin) *DenyPolicy {
+	if len(rules) == 0 {
+		return &DenyPolicy{}
+	}
+	copied := make([]DeniedPlugin, len(rules))
+	copy(copied, rules)
+	return &DenyPolicy{rules: copied}
+}
+
+// BuildDenyPolicy constructs the effective API server DenyPolicy from raw
+// deniedPlugins and allowedPlugins configuration slices:
+//   - When rawDenied == nil (omitted in config), the implicit default ["exec"]
+//     applies. An explicit non-wildcard entry in rawAllowed ("exec" or
+//     "<catalog>/exec") overrides that implicit default (across all catalogs
+//     for bare "exec", or for "<catalog>" when catalog-qualified). Wildcard
+//     allowlist entries ("official/*") do not override the implicit default.
+//   - When rawDenied != nil and empty (deniedPlugins: []), the default is
+//     cleared and no plugins are denied.
+//   - When rawDenied != nil and non-empty, those explicit rules unconditionally
+//     take precedence over rawAllowed.
+func BuildDenyPolicy(rawDenied, rawAllowed []string) (*DenyPolicy, error) {
+	if rawDenied != nil {
+		if len(rawDenied) == 0 {
+			return &DenyPolicy{}, nil
+		}
+		parsed, err := ParseDeniedPlugins(rawDenied)
+		if err != nil {
+			return nil, err
+		}
+		return &DenyPolicy{rules: parsed}, nil
+	}
+
+	var overrides map[string]bool
+	for _, raw := range rawAllowed {
+		entry := strings.TrimSpace(raw)
+		if entry == "" {
+			continue
+		}
+		if idx := strings.IndexByte(entry, '/'); idx >= 0 {
+			cat := strings.ToLower(entry[:idx])
+			plug := entry[idx+1:]
+			if cat != "" && plug != "" && plug != "*" {
+				if overrides == nil {
+					overrides = make(map[string]bool)
+				}
+				overrides[cat+"/"+plug] = true
+			}
+			continue
+		}
+		if entry != "*" {
+			if overrides == nil {
+				overrides = make(map[string]bool)
+			}
+			overrides["*/"+entry] = true
+		}
+	}
+
+	return &DenyPolicy{
+		rules:            []DeniedPlugin{defaultAPIDeniedPlugin},
+		allowedOverrides: overrides,
+	}, nil
+}
+
+// IsDenied reports whether pluginName from catalogName is blocked by p.
+// Safe to call on a nil receiver (returns false).
+func (p *DenyPolicy) IsDenied(catalogName, pluginName string) bool {
+	if p == nil || len(p.rules) == 0 || pluginName == "" {
+		return false
+	}
+	matched := false
+	for _, rule := range p.rules {
+		if rule.Matches(catalogName, pluginName) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return false
+	}
+	if len(p.allowedOverrides) > 0 {
+		if p.allowedOverrides["*/"+pluginName] {
+			return false
+		}
+		if catalogName != "" && p.allowedOverrides[strings.ToLower(catalogName)+"/"+pluginName] {
+			return false
+		}
+	}
+	return true
+}
+
+// FilterCatalogPolicies removes explicitly denied plugin names from a
+// per-catalog allowlist policy map so catalog-chain fetchers do not permit
+// plugins that DenyPolicy blocks. Wildcard catalogs (AllowAll: true) remain
+// enforced by Pool, VersionPool, and startup preload via DenyPolicy.
+func (p *DenyPolicy) FilterCatalogPolicies(policies map[string]catalog.PluginPolicy) map[string]catalog.PluginPolicy {
+	if p == nil || len(p.rules) == 0 || len(policies) == 0 {
+		return policies
+	}
+	out := make(map[string]catalog.PluginPolicy, len(policies))
+	for cat, pol := range policies {
+		if pol.AllowAll {
+			// If the entire catalog is wildcard-denied ("cat/*"), collapse AllowAll
+			// to an empty deny-all list so the catalog chain rejects it up front.
+			if p.isCatalogWildcardDenied(cat) {
+				out[cat] = catalog.PluginPolicy{Plugins: []string{}}
+				continue
+			}
+			out[cat] = pol
+			continue
+		}
+		filtered := make([]string, 0, len(pol.Plugins))
+		for _, plug := range pol.Plugins {
+			if !p.IsDenied(cat, plug) {
+				filtered = append(filtered, plug)
+			}
+		}
+		out[cat] = catalog.PluginPolicy{Plugins: filtered}
+	}
+	return out
+}
+
+func (p *DenyPolicy) isCatalogWildcardDenied(catalogName string) bool {
+	for _, rule := range p.rules {
+		if rule.IsWildcard() && strings.EqualFold(rule.Catalog(), catalogName) {
+			return true
+		}
+	}
+	return false
+}
+
 // AllowedPlugin represents a qualified plugin reference in "catalog/pluginName" format.
 // It encodes both the catalog a plugin may be fetched from and the plugin name.
 type AllowedPlugin string
@@ -134,6 +364,32 @@ func BareNames(plugins []AllowedPlugin) []string {
 		return nil
 	}
 	return names
+}
+
+// MatchesAllowedPlugins reports whether pluginName in catalogName is permitted
+// by rawAllowed. An empty rawAllowed slice imposes no allowlist restriction and
+// returns true. Entries may be catalog-qualified ("official/git", "official/*")
+// or bare plugin names ("git").
+func MatchesAllowedPlugins(rawAllowed []string, catalogName, pluginName string) bool {
+	if len(rawAllowed) == 0 {
+		return true
+	}
+	if pluginName == "" {
+		return false
+	}
+	for _, entry := range rawAllowed {
+		if strings.Contains(entry, "/") {
+			ap := AllowedPlugin(entry)
+			if strings.EqualFold(ap.Catalog(), catalogName) && (ap.IsWildcard() || ap.Plugin() == pluginName) {
+				return true
+			}
+			continue
+		}
+		if entry == pluginName {
+			return true
+		}
+	}
+	return false
 }
 
 // CatalogNames extracts the unique catalog names from the plugin list.

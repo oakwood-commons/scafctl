@@ -81,6 +81,32 @@ func TestStage_NoBundle(t *testing.T) {
 	requireEmptyDir(t, tmp)
 }
 
+func TestStage_EnsureWorkspace(t *testing.T) {
+	t.Parallel()
+
+	staged, err := Stage(context.Background(), &load.MaterializedSolution{Solution: minimalSolution()}, StageOptions{Entrypoint: EntrypointAPI})
+	require.NoError(t, err)
+	assert.Empty(t, staged.SolutionDir)
+
+	wsDir, err := staged.EnsureWorkspace()
+	require.NoError(t, err)
+	require.NotEmpty(t, wsDir)
+	assert.DirExists(t, wsDir)
+
+	// Calling EnsureWorkspace again returns the same directory.
+	wsDir2, err := staged.EnsureWorkspace()
+	require.NoError(t, err)
+	assert.Equal(t, wsDir, wsDir2)
+
+	ctx := staged.Context(context.Background())
+	solDir, ok := provider.SolutionDirectoryFromContext(ctx)
+	require.True(t, ok)
+	assert.Equal(t, wsDir, solDir)
+
+	staged.Cleanup()
+	assert.NoDirExists(t, wsDir)
+}
+
 func TestStage_ExtractsBundle(t *testing.T) {
 	t.Parallel()
 	ms := &load.MaterializedSolution{

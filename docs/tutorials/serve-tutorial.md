@@ -95,6 +95,15 @@ apiServer:
       window: "1m"
   audit:
     enabled: true
+  plugins:
+    allowExternal: false
+    # Blocks "exec" by default when omitted; set [] to clear.
+    deniedPlugins:
+      - "exec"
+  sandbox:
+    allowedEnvPrefixes: []
+    allowedUpstreamHosts:
+      - "https://api.example.com"
 ```
 
 ## API Endpoints

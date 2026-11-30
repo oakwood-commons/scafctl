@@ -140,26 +140,53 @@ func (p *FileProvider) dispatchStateOperation(ctx context.Context, operation str
 	}
 
 	if provider.DryRunFromContext(ctx) {
+		if isAPIMode(ctx) {
+			if _, err := resolveAPISandboxPath(ctx, statePath, "", operation); err != nil {
+				return nil, fmt.Errorf("%s: %w", ProviderName, err)
+			}
+		}
 		return p.executeStateDryRun(operation)
 	}
 
-	// Resolve relative state paths against the effective working directory
-	// (context working directory if set, else the process CWD) -- the same
-	// base every `scafctl state` CLI subcommand already uses (state show,
-	// state get, state delete, state clear, state fingerprints). Previously
-	// this resolved against the solution's directory instead, which put a
-	// relative state path in a different location than those subcommands
-	// would look for it -- for a catalog solution (extracted to a temp
-	// directory), the solution directory isn't even a location the user has
-	// access to.
-	baseDir, err := provider.GetWorkingDirectory(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("%s: resolve working directory: %w", ProviderName, err)
+	var absPath string
+	if isAPIMode(ctx) {
+		var err error
+		absPath, err = resolveAPISandboxPath(ctx, statePath, "", operation)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", ProviderName, err)
+		}
+	} else {
+		// Resolve relative state paths against the effective working directory
+		// (context working directory if set, else the process CWD) -- the same
+		// base every `scafctl state` CLI subcommand already uses (state show,
+		// state get, state delete, state clear, state fingerprints). Previously
+		// this resolved against the solution's directory instead, which put a
+		// relative state path in a different location than those subcommands
+		// would look for it -- for a catalog solution (extracted to a temp
+		// directory), the solution directory isn't even a location the user has
+		// access to.
+		baseDir, err := provider.GetWorkingDirectory(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("%s: resolve working directory: %w", ProviderName, err)
+		}
+
+		absPath, err = state.ResolveStatePath(statePath, baseDir)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", ProviderName, err)
+		}
 	}
 
-	absPath, err := state.ResolveStatePath(statePath, baseDir)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", ProviderName, err)
+	if isAPIMode(ctx) {
+		switch operation {
+		case "state_load":
+			return p.executeStateLoadInSandbox(ctx, absPath)
+		case "state_save":
+			return p.executeStateSaveInSandbox(ctx, absPath, inputs)
+		case "state_delete":
+			return p.executeStateDeleteInSandbox(ctx, absPath)
+		default:
+			return nil, fmt.Errorf("%s: unsupported state operation: %s", ProviderName, operation)
+		}
 	}
 
 	switch operation {

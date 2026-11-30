@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -78,6 +79,10 @@ type Server struct {
 	// solutionLoader builds per-request solution loaders; nil uses the
 	// remote-only default (see HandlerContext.SolutionLoader).
 	solutionLoader SolutionLoaderFactory
+
+	// denyPolicy enforces apiServer.plugins.deniedPlugins (and its default ["exec"]
+	// deny rule) across API endpoints and injected plugin pools.
+	denyPolicy *plugin.DenyPolicy
 }
 
 // serverConfig collects all configuration options before building the server.
@@ -97,7 +102,8 @@ type serverConfig struct {
 
 	catalogIndex *catalogindex.Index
 
-	solutionLoader SolutionLoaderFactory
+	solutionLoader  SolutionLoaderFactory
+	sandboxOverride *config.APISandboxConfig
 }
 
 // ServerOption configures the API server.
@@ -218,6 +224,18 @@ func WithServerSolutionLoader(f SolutionLoaderFactory) ServerOption {
 	}
 }
 
+// WithServerSandbox overrides the API server's provider and template sandboxing
+// policy without mutating the caller's *config.Config.
+func WithServerSandbox(sandbox config.APISandboxConfig) ServerOption {
+	return func(c *serverConfig) {
+		copied := config.APISandboxConfig{
+			AllowedEnvPrefixes:   slices.Clone(sandbox.AllowedEnvPrefixes),
+			AllowedUpstreamHosts: slices.Clone(sandbox.AllowedUpstreamHosts),
+		}
+		c.sandboxOverride = &copied
+	}
+}
+
 // NewServer creates a new API server with the given options.
 func NewServer(opts ...ServerOption) (*Server, error) {
 	sc := &serverConfig{}
@@ -234,6 +252,14 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
+	if sc.sandboxOverride != nil {
+		cfgCopy := *cfg
+		cfgCopy.APIServer.Sandbox = config.APISandboxConfig{
+			AllowedEnvPrefixes:   slices.Clone(sc.sandboxOverride.AllowedEnvPrefixes),
+			AllowedUpstreamHosts: slices.Clone(sc.sandboxOverride.AllowedUpstreamHosts),
+		}
+		cfg = &cfgCopy
+	}
 
 	// Validate the API section here, not just in the config loader.
 	// config.Manager.Load is the only other caller of Validate, so an embedder
@@ -244,6 +270,10 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 	// start a server.
 	if err := cfg.APIServer.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid apiServer configuration: %w", err)
+	}
+	denyPolicy, err := EffectiveDenyPolicy(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("invalid apiServer plugin deny policy: %w", err)
 	}
 
 	baseCtx := sc.ctx
@@ -267,6 +297,15 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 		version = settings.VersionInformation.BuildVersion
 	}
 
+	if sc.registry != nil {
+		for _, provName := range []string{"env", "directory"} {
+			if p, ok := sc.registry.Get(provName); ok {
+				sc.registry.Unregister(provName)
+				_ = sc.registry.Register(plugin.WrapAPISandboxedProvider(p))
+			}
+		}
+	}
+
 	s := &Server{
 		cfg:               cfg,
 		router:            chi.NewRouter(),
@@ -288,6 +327,7 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 
 		catalogIndex:   sc.catalogIndex,
 		solutionLoader: sc.solutionLoader,
+		denyPolicy:     denyPolicy,
 	}
 
 	// Attach the application config to every request context, matching what the
@@ -330,12 +370,28 @@ func withServerRuntimeDeps(authReg *auth.Registry, secretStore secrets.Store) fu
 			if spec.CredentialResolverFromContext(rctx) == nil {
 				rctx = credentials.WithResolver(rctx, resolver)
 			}
+			rctx = runmode.WithMode(rctx, runmode.API)
 			rctx = redact.WithTracker(rctx, redact.NewTracker())
 			rctx = redact.WithSuppressGitHubActionsMasks(rctx)
 			rctx = provider.WithFallbackWriters(rctx, io.Discard, io.Discard)
 			next.ServeHTTP(w, r.WithContext(rctx))
 		})
 	}
+}
+
+// IsEnvVarAllowed reports whether reading host environment variable name is
+// permitted under ctx's execution mode and API sandbox policy. Outside
+// runmode.API it returns true; in runmode.API it enforces deny-by-default unless
+// name matches one of apiServer.sandbox.allowedEnvPrefixes.
+func IsEnvVarAllowed(ctx context.Context, name string) bool {
+	if runmode.FromContext(ctx) != runmode.API {
+		return true
+	}
+	cfg := config.FromContext(ctx)
+	if cfg == nil {
+		return false
+	}
+	return cfg.APIServer.Sandbox.IsEnvAllowed(name)
 }
 
 // Router returns the root chi router for global middleware setup.
@@ -411,7 +467,37 @@ func (s *Server) HandlerCtx() *HandlerContext {
 	hctx.CompositeRegistry = s.compositeReg
 	hctx.CatalogIndex = s.catalogIndex
 	hctx.NewSolutionLoader = s.solutionLoader
+	hctx.DenyPolicy = s.denyPolicy
 	return hctx
+}
+
+// EffectiveDenyPolicy constructs the server's plugin deny policy from cfg. When
+// apiServer.plugins.deniedPlugins is nil (omitted), DefaultAPIDeniedPlugins()
+// applies unless explicitly overridden by allowedPlugins; when non-nil
+// (including an explicit empty slice), the configured rules govern.
+func EffectiveDenyPolicy(cfg *config.Config) (*plugin.DenyPolicy, error) {
+	if cfg == nil {
+		return plugin.BuildDenyPolicy(nil, nil)
+	}
+	return plugin.BuildDenyPolicy(cfg.APIServer.Plugins.DeniedPlugins, cfg.APIServer.Plugins.AllowedPlugins)
+}
+
+// IsProviderDenied reports whether provider provName from source is blocked by
+// policy. Built-in providers check unqualified rules; catalog-bound providers
+// check their concrete catalog; unattributed external/base providers check
+// official.CatalogName so both unqualified ("exec") and official-qualified
+// ("official/exec") policies match consistently.
+func IsProviderDenied(policy *plugin.DenyPolicy, provName, source string) bool {
+	if policy == nil || provName == "" {
+		return false
+	}
+	if source != "" && source != provider.SourceBuiltin && source != provider.SourcePlugin && source != "local" {
+		return policy.IsDenied(source, provName)
+	}
+	if provider.IsBuiltinProvider(provName) {
+		return policy.IsDenied("", provName)
+	}
+	return policy.IsDenied(official.CatalogName, provName)
 }
 
 func (s *Server) ensureLifecycleLocked() (initiated, done chan struct{}) {

@@ -328,6 +328,12 @@ The API server is configured via the `apiServer` section in the scafctl config f
 | `rateLimit.global.trustProxy` | bool | `false` | Key the limiter on `X-Forwarded-For`/`X-Real-IP` instead of `RemoteAddr`. Only enable behind a proxy that sanitizes those headers, or clients can spoof their IP to bypass the limit |
 | `audit.enabled` | bool | `false` | Enable audit logging |
 | `tracing.enabled` | bool | `false` | Enable OpenTelemetry tracing |
+| `plugins.allowExternal` | bool | `false` | Allow loading external plugins declared in `bundle.plugins` |
+| `plugins.allowedPlugins` | []string | -- | Catalog-qualified plugin allowlist (`catalog/plugin` or `catalog/*`); capped at 200 entries |
+| `plugins.deniedPlugins` | []string | `["exec"]` | Plugin denylist (`plugin`, `catalog/plugin`, or `catalog/*`); set `[]` to clear default; capped at 200 entries |
+| `plugins.allowedCatalogs` | []string | -- | Permitted catalog names for plugin fetches; capped at 50 entries |
+| `sandbox.allowedEnvPrefixes` | []string | `[]` | Environment variable name prefixes readable via `env` provider in API mode (empty = deny all; capped at 100 entries) |
+| `sandbox.allowedUpstreamHosts` | []string | `[]` | Outbound upstream host or `scheme://host` allowlist for `http` and `parameter` `fetch` in API mode (capped at 200 entries) |
 
 ### Where these bounds are enforced
 

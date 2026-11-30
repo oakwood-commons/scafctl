@@ -371,8 +371,8 @@ scafctl secrets set github-app-private-key < private-key.pem
 ### Go Template Safety
 
 - The `env` and `expandenv` Sprig functions are **disabled by default** to prevent templates from reading process environment variables
-- Enable with `goTemplate.allowEnvFunctions: true` in config only if needed
-- Templates use `text/template` (not `html/template`) — do not use for generating HTML
+- Enable with `goTemplate.allowEnvFunctions: true` in config only if needed for CLI runs; in API server mode (`scafctl serve`), `env` and `expandenv` are **always hard-disabled** regardless of `goTemplate.allowEnvFunctions`
+- Templates use `text/template` (not `html/template`) -- do not use for generating HTML
 
 ### CEL Expression Limits
 
@@ -447,6 +447,19 @@ apiServer:
 
   audit:
     enabled: true
+
+  plugins:
+    allowExternal: false
+    # ["exec"] is denied by default when omitted; set [] only if command execution is explicitly required.
+    deniedPlugins:
+      - "exec"
+
+  sandbox:
+    # Deny all host env reads by default; list only safe public prefixes if needed.
+    allowedEnvPrefixes: []
+    # Optional allowlist restricting outbound provider HTTP requests and redirects.
+    allowedUpstreamHosts:
+      - "https://api.example.com"
 ```
 
 - [ ] Use lock files for all solutions (`scafctl package solution`)
@@ -462,9 +475,18 @@ apiServer:
 build runner, not a read-only API: anyone who can reach the port and pass
 authentication can make the server run a solution.
 
+Built-in API server sandboxing enforces the following automatically on every request:
+- `exec` is blocked by default via `apiServer.plugins.deniedPlugins` (unless explicitly opted in via `deniedPlugins: []` or `allowedPlugins: ["official/exec"]`).
+- Go template `env` and `expandenv` functions are hard-disabled even if `goTemplate.allowEnvFunctions: true` is set globally.
+- `parameter` provider `file://` values are rejected.
+- `file` provider operations are confined strictly within the request's staged bundle/workspace directory (and configured action output directory), blocking host absolute paths, `..` traversal, and symlink escapes.
+- `apiServer.sandbox.allowedUpstreamHosts` optionally restricts outbound `http` provider and `parameter` `type: fetch` requests (including redirects) to listed hosts or `scheme://host` origins.
+
 - [ ] Enable `apiServer.auth.azureOIDC` before binding a non-loopback address
 - [ ] Keep `apiServer.host` at `127.0.0.1` unless the server is deliberately exposed
 - [ ] Set `apiServer.allowedHosts` -- empty accepts any `Host` (no DNS-rebinding protection)
+- [ ] Configure `apiServer.sandbox.allowedUpstreamHosts` when outbound HTTP calls should reach only known services
+- [ ] Keep `apiServer.plugins.deniedPlugins` blocking `exec` unless arbitrary command execution is deliberately intended
 - [ ] Enable `apiServer.tls`, or terminate TLS at an authenticating proxy
 - [ ] Tune `apiServer.rateLimit.global` -- a 100-request/minute per-IP limit applies by default
 - [ ] Block the admin routes at the proxy when fronting the server with one -- the

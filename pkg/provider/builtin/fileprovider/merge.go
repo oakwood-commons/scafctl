@@ -344,6 +344,27 @@ func resolveMergeRootSpec(ctx context.Context, absPath string, inputs map[string
 	}
 	resolvedTargetKeepLeaf := filepath.Join(resolvedParent, baseName)
 
+	if isAPIMode(ctx) {
+		allowedRoots, rootErr := apiSandboxAllowedRoots(ctx, "merge")
+		if rootErr != nil {
+			return "", "", rootErr
+		}
+		for _, cand := range allowedRoots {
+			realCand, rcErr := evalSymlinksLongestExisting(cand)
+			if rcErr != nil {
+				realCand = cand
+			}
+			rel, okRel, relErr := relWithinAnchor(realCand, resolvedTargetKeepLeaf)
+			if relErr != nil {
+				return "", "", relErr
+			}
+			if okRel {
+				return realCand, rel, nil
+			}
+		}
+		return "", "", fmt.Errorf("path %q escapes the API server workspace sandbox", absPath)
+	}
+
 	rawPath, _ := inputs["path"].(string)
 	relativeTo, _ := inputs["relativeTo"].(string)
 	mode, modeOK := provider.ExecutionModeFromContext(ctx)

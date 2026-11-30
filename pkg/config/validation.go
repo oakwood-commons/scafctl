@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -847,12 +848,413 @@ func (c *APIServerConfig) Validate() error {
 		return fmt.Errorf("allowedHosts: %w", err)
 	}
 
+	if err := c.Plugins.Validate(); err != nil {
+		return fmt.Errorf("plugins: %w", err)
+	}
+
+	if err := c.Sandbox.Validate(); err != nil {
+		return fmt.Errorf("sandbox: %w", err)
+	}
+
 	if c.TokenPassThrough != nil {
 		if err := c.TokenPassThrough.Validate(); err != nil {
 			return fmt.Errorf("tokenPassThrough: %w", err)
 		}
 	}
 	return nil
+}
+
+// Validate validates API server plugin security configuration.
+func (c *APIPluginConfig) Validate() error {
+	if c == nil {
+		return nil
+	}
+	if len(c.AllowedPlugins) > MaxAPIPluginListEntries {
+		return fmt.Errorf("allowedPlugins: %d entries exceed the maximum of %d", len(c.AllowedPlugins), MaxAPIPluginListEntries)
+	}
+	for i, entry := range c.AllowedPlugins {
+		if strings.TrimSpace(entry) == "" {
+			return fmt.Errorf("allowedPlugins[%d]: must not be empty", i)
+		}
+	}
+	if len(c.DeniedPlugins) > MaxAPIPluginListEntries {
+		return fmt.Errorf("deniedPlugins: %d entries exceed the maximum of %d", len(c.DeniedPlugins), MaxAPIPluginListEntries)
+	}
+	for i, entry := range c.DeniedPlugins {
+		if err := ValidateDeniedPluginEntry(entry); err != nil {
+			return fmt.Errorf("deniedPlugins[%d]: %w", i, err)
+		}
+	}
+	if len(c.AllowedCatalogs) > MaxAPIAllowedCatalogs {
+		return fmt.Errorf("allowedCatalogs: %d entries exceed the maximum of %d", len(c.AllowedCatalogs), MaxAPIAllowedCatalogs)
+	}
+	for i, cat := range c.AllowedCatalogs {
+		if strings.TrimSpace(cat) == "" {
+			return fmt.Errorf("allowedCatalogs[%d]: must not be empty", i)
+		}
+	}
+	return nil
+}
+
+// ValidateDeniedPluginEntry validates a single apiServer.plugins.deniedPlugins
+// entry ("plugin", "catalog/plugin", or "catalog/*").
+func ValidateDeniedPluginEntry(entry string) error {
+	if entry == "" {
+		return errors.New("must not be empty")
+	}
+	if idx := strings.IndexByte(entry, '/'); idx >= 0 {
+		cat := entry[:idx]
+		plug := entry[idx+1:]
+		if !validPluginIdentifierSegment(cat) {
+			return fmt.Errorf("invalid catalog segment in %q (expected lowercase alphanumeric with hyphens)", entry)
+		}
+		if plug != "*" && !validPluginIdentifierSegment(plug) {
+			return fmt.Errorf("invalid plugin segment in %q (expected '*' or lowercase alphanumeric with hyphens)", entry)
+		}
+		return nil
+	}
+	if !validPluginIdentifierSegment(entry) {
+		return fmt.Errorf("invalid plugin name %q (expected lowercase alphanumeric with hyphens, e.g. exec or official/exec)", entry)
+	}
+	return nil
+}
+
+func validPluginIdentifierSegment(seg string) bool {
+	if len(seg) < 2 {
+		return false
+	}
+	first := seg[0]
+	last := seg[len(seg)-1]
+	if !isLowerAlnum(first) || !isLowerAlnum(last) {
+		return false
+	}
+	for i := 1; i < len(seg)-1; i++ {
+		c := seg[i]
+		if !isLowerAlnum(c) && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func isLowerAlnum(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+}
+
+// Validate validates API server provider and template sandboxing configuration.
+func (c *APISandboxConfig) Validate() error {
+	if c == nil {
+		return nil
+	}
+	if len(c.AllowedEnvPrefixes) > MaxAPISandboxEnvPrefixes {
+		return fmt.Errorf("allowedEnvPrefixes: %d entries exceed the maximum of %d", len(c.AllowedEnvPrefixes), MaxAPISandboxEnvPrefixes)
+	}
+	for i, prefix := range c.AllowedEnvPrefixes {
+		if err := ValidateEnvVarPrefix(prefix); err != nil {
+			return fmt.Errorf("allowedEnvPrefixes[%d]: %w", i, err)
+		}
+	}
+	if len(c.AllowedUpstreamHosts) > MaxAPISandboxUpstreamHosts {
+		return fmt.Errorf("allowedUpstreamHosts: %d entries exceed the maximum of %d", len(c.AllowedUpstreamHosts), MaxAPISandboxUpstreamHosts)
+	}
+	for i, pattern := range c.AllowedUpstreamHosts {
+		if err := ValidateAllowedUpstreamHost(pattern); err != nil {
+			return fmt.Errorf("allowedUpstreamHosts[%d]: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// IsEnvAllowed reports whether reading environment variable name is permitted
+// under the API server sandbox policy. An empty AllowedEnvPrefixes list denies
+// all environment variable reads by default.
+func (c APISandboxConfig) IsEnvAllowed(name string) bool {
+	if name == "" || len(c.AllowedEnvPrefixes) == 0 {
+		return false
+	}
+	for _, prefix := range c.AllowedEnvPrefixes {
+		if prefix != "" && strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateEnvVarPrefix validates an environment variable prefix entry in
+// apiServer.sandbox.allowedEnvPrefixes.
+func ValidateEnvVarPrefix(prefix string) error {
+	if prefix == "" {
+		return errors.New("must not be empty")
+	}
+	if len(prefix) > MaxAPISandboxEnvPrefixLength {
+		return fmt.Errorf("exceeds maximum length of %d characters", MaxAPISandboxEnvPrefixLength)
+	}
+	first := prefix[0]
+	if (first < 'a' || first > 'z') && (first < 'A' || first > 'Z') && first != '_' {
+		return fmt.Errorf("must start with an ASCII letter or underscore (got %q)", prefix)
+	}
+	for i := 1; i < len(prefix); i++ {
+		ch := prefix[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' {
+			continue
+		}
+		return fmt.Errorf("contains invalid character %q in %q (allowed: A-Z, a-z, 0-9, _)", ch, prefix)
+	}
+	return nil
+}
+
+type parsedUpstreamHostPattern struct {
+	scheme   string
+	host     string
+	wildcard string
+	ip       net.IP
+	port     string
+}
+
+// ValidateAllowedUpstreamHost validates a single pattern in
+// apiServer.sandbox.allowedUpstreamHosts. Accepted forms:
+//   - "api.example.com" or "api.example.com:8443" (http or https)
+//   - "*.example.com" or "*.example.com:8443" (subdomain wildcard, http or https)
+//   - "https://api.example.com" or "https://api.example.com:8443" (scheme + host + port)
+//   - "https://*.example.com" or "http://127.0.0.1:8080" or "http://[::1]:8080"
+func ValidateAllowedUpstreamHost(pattern string) error {
+	_, err := parseUpstreamHostPattern(pattern)
+	return err
+}
+
+func parseUpstreamHostPattern(raw string) (parsedUpstreamHostPattern, error) {
+	if len(raw) > MaxAPISandboxUpstreamHostLength {
+		return parsedUpstreamHostPattern{}, fmt.Errorf("exceeds maximum length of %d characters", MaxAPISandboxUpstreamHostLength)
+	}
+	if !utf8.ValidString(raw) {
+		return parsedUpstreamHostPattern{}, errors.New("contains invalid UTF-8")
+	}
+	if raw != strings.TrimSpace(raw) {
+		return parsedUpstreamHostPattern{}, errors.New("must not have leading or trailing whitespace")
+	}
+	if raw == "" {
+		return parsedUpstreamHostPattern{}, errors.New("must not be empty")
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) || unicode.IsSpace(r) {
+			return parsedUpstreamHostPattern{}, errors.New("must not contain whitespace or control characters")
+		}
+	}
+
+	var scheme string
+	authority := raw
+	if schemePart, rest, hasScheme := strings.Cut(raw, "://"); hasScheme {
+		scheme = strings.ToLower(schemePart)
+		if scheme != "http" && scheme != "https" {
+			return parsedUpstreamHostPattern{}, fmt.Errorf("scheme in %q must be http or https", raw)
+		}
+		authority = rest
+	}
+	if authority == "" {
+		return parsedUpstreamHostPattern{}, fmt.Errorf("missing host in %q", raw)
+	}
+	if strings.ContainsAny(authority, "/?#@\\") {
+		return parsedUpstreamHostPattern{}, fmt.Errorf("must not contain path, query, fragment, or userinfo in %q", raw)
+	}
+
+	pat, err := parseHostPortOrWildcard(authority)
+	if err != nil {
+		return parsedUpstreamHostPattern{}, err
+	}
+	pat.scheme = scheme
+	if scheme != "" && pat.port == "" {
+		pat.port = defaultPortForScheme(scheme)
+	}
+	return pat, nil
+}
+
+func parseHostPortOrWildcard(authority string) (parsedUpstreamHostPattern, error) {
+	if strings.HasPrefix(authority, "[") {
+		var hostStr, portStr string
+		if strings.HasSuffix(authority, "]") {
+			hostStr = authority[1 : len(authority)-1]
+		} else {
+			h, p, err := net.SplitHostPort(authority)
+			if err != nil {
+				return parsedUpstreamHostPattern{}, fmt.Errorf("invalid bracketed host %q: %w", authority, err)
+			}
+			if err := validatePortNumber(p); err != nil {
+				return parsedUpstreamHostPattern{}, err
+			}
+			hostStr = h
+			portStr = p
+		}
+		ip := net.ParseIP(hostStr)
+		if ip == nil {
+			return parsedUpstreamHostPattern{}, fmt.Errorf("invalid IPv6 literal %q", hostStr)
+		}
+		return parsedUpstreamHostPattern{
+			host: ip.String(),
+			ip:   ip,
+			port: portStr,
+		}, nil
+	}
+
+	hostPart := authority
+	var portStr string
+	switch strings.Count(authority, ":") {
+	case 0:
+	case 1:
+		h, p, err := net.SplitHostPort(authority)
+		if err != nil || h == "" {
+			return parsedUpstreamHostPattern{}, fmt.Errorf("invalid host:port %q", authority)
+		}
+		if err := validatePortNumber(p); err != nil {
+			return parsedUpstreamHostPattern{}, err
+		}
+		hostPart = h
+		portStr = p
+	default:
+		return parsedUpstreamHostPattern{}, fmt.Errorf("IPv6 host %q must be enclosed in brackets", authority)
+	}
+
+	if strings.HasPrefix(hostPart, "*.") {
+		suffix := strings.ToLower(hostPart[2:])
+		if suffix == "" || strings.Contains(suffix, "*") {
+			return parsedUpstreamHostPattern{}, fmt.Errorf("invalid wildcard host %q", authority)
+		}
+		if net.ParseIP(suffix) != nil {
+			return parsedUpstreamHostPattern{}, fmt.Errorf("wildcard host %q must not target an IP literal", authority)
+		}
+		if err := validateDNSName(suffix, authority); err != nil {
+			return parsedUpstreamHostPattern{}, err
+		}
+		return parsedUpstreamHostPattern{
+			host:     "*." + suffix,
+			wildcard: "." + suffix,
+			port:     portStr,
+		}, nil
+	}
+	if strings.Contains(hostPart, "*") {
+		return parsedUpstreamHostPattern{}, fmt.Errorf("wildcard '*' is only supported as a leading '*.' subdomain prefix (got %q)", authority)
+	}
+
+	if ip := net.ParseIP(hostPart); ip != nil {
+		return parsedUpstreamHostPattern{
+			host: ip.String(),
+			ip:   ip,
+			port: portStr,
+		}, nil
+	}
+
+	lowerHost := strings.ToLower(hostPart)
+	if err := validateDNSName(lowerHost, authority); err != nil {
+		return parsedUpstreamHostPattern{}, err
+	}
+	return parsedUpstreamHostPattern{
+		host: lowerHost,
+		port: portStr,
+	}, nil
+}
+
+func validateDNSName(host, raw string) error {
+	if host == "" || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.Contains(host, "..") {
+		return fmt.Errorf("invalid hostname %q", raw)
+	}
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if label == "" || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return fmt.Errorf("invalid hostname label in %q", raw)
+		}
+		for i := range len(label) {
+			c := label[i]
+			if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+				continue
+			}
+			return fmt.Errorf("invalid character %q in host %q", c, raw)
+		}
+	}
+	// Reject all-numeric rightmost labels (e.g. "*.0.0.1" or partial IPv4 octets)
+	// per RFC 3696 section 2.
+	tld := labels[len(labels)-1]
+	allDigits := true
+	for i := range len(tld) {
+		if tld[i] < '0' || tld[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return fmt.Errorf("hostname %q top-level label must not be all-numeric", raw)
+	}
+	return nil
+}
+
+func defaultPortForScheme(scheme string) string {
+	switch scheme {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	default:
+		return ""
+	}
+}
+
+// MatchAllowedUpstreamURL checks rawURL against patterns when patterns is non-empty.
+// Returns nil when patterns is empty (unrestricted) or when at least one pattern
+// matches rawURL's scheme, host, and port.
+func MatchAllowedUpstreamURL(rawURL string, patterns []string) error {
+	if len(patterns) == 0 {
+		return nil
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("invalid upstream URL %q: %w", rawURL, err)
+	}
+	reqScheme := strings.ToLower(u.Scheme)
+	if reqScheme != "http" && reqScheme != "https" {
+		return fmt.Errorf("upstream URL %q scheme %q is not permitted (expected http or https)", rawURL, u.Scheme)
+	}
+	if u.User != nil {
+		return fmt.Errorf("upstream URL %q must not contain userinfo", rawURL)
+	}
+	rawHostname := strings.TrimSuffix(u.Hostname(), ".")
+	if rawHostname == "" {
+		return fmt.Errorf("upstream URL %q has no host", rawURL)
+	}
+	reqHost := strings.ToLower(rawHostname)
+	reqIP := net.ParseIP(reqHost)
+	reqPort := u.Port()
+	if reqPort == "" {
+		reqPort = defaultPortForScheme(reqScheme)
+	} else if err := validatePortNumber(reqPort); err != nil {
+		return fmt.Errorf("upstream URL %q: %w", rawURL, err)
+	}
+
+	for _, rawPat := range patterns {
+		pat, pErr := parseUpstreamHostPattern(rawPat)
+		if pErr != nil {
+			return fmt.Errorf("invalid allowedUpstreamHosts pattern %q: %w", rawPat, pErr)
+		}
+		if pat.scheme != "" && pat.scheme != reqScheme {
+			continue
+		}
+		if pat.port != "" && pat.port != reqPort {
+			continue
+		}
+		switch {
+		case pat.ip != nil:
+			if reqIP != nil && pat.ip.Equal(reqIP) {
+				return nil
+			}
+		case pat.wildcard != "":
+			if reqIP == nil && len(reqHost) > len(pat.wildcard) && strings.HasSuffix(reqHost, pat.wildcard) {
+				return nil
+			}
+		default:
+			if reqIP == nil && reqHost == pat.host {
+				return nil
+			}
+		}
+	}
+
+	return fmt.Errorf("upstream host %q is not in apiServer.sandbox.allowedUpstreamHosts", u.Host)
 }
 
 // Validate validates token pass-through configuration.

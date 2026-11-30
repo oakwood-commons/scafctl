@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -181,6 +182,12 @@ func (p *SolutionProvider) resolveRuntime(ctx context.Context) (loader Loader, r
 		p.mu.Unlock()
 	}
 
+	if reg == nil {
+		if policy := ChildRuntimePolicyFromContext(ctx); policy != nil {
+			reg = policy.FallbackRegistry
+		}
+	}
+
 	if loader == nil {
 		return nil, nil, fmt.Errorf("%s: no solution loader configured; "+
 			"inject a loader via context (WithLoaderCtx) or call Configure(WithLoader(...))", ProviderName)
@@ -228,6 +235,15 @@ func (p *SolutionProvider) resolvePluginRuntime(ctx context.Context) (
 			clientOpts = p.clientOpts
 		}
 		p.mu.Unlock()
+	}
+
+	if policy := ChildRuntimePolicyFromContext(ctx); policy != nil {
+		if officialProviders == nil {
+			officialProviders = policy.FallbackOfficialProviders
+		}
+		if pluginFetcher == nil {
+			pluginFetcher = policy.FallbackFetcher
+		}
 	}
 
 	return officialProviders, pluginPool, pluginFetcher, pluginConfig, clientOpts
@@ -331,7 +347,8 @@ func (p *SolutionProvider) Execute(ctx context.Context, input any) (*provider.Ou
 	// Auto-resolve official providers needed by the child solution.
 	// In pool mode, plugins are acquired through the shared pool for the child's
 	// duration; otherwise clients are tracked and cleaned up via Close().
-	releaseChildPool, err := p.autoResolveChildProviders(ctx, sol, reg)
+	var releaseChildPool func()
+	releaseChildPool, reg, err = p.resolveChildProvidersWithPolicy(ctx, sol, reg)
 	if err != nil {
 		scrubbedPluginErr := scrubSourceError(err, tracker, secretSource, rawSourceVals...)
 		if in.shouldPropagateErrors() {
@@ -537,11 +554,14 @@ func (p *SolutionProvider) GenerateNestedPlan(
 	p.normalizeSolutionNames(sol)
 
 	if reg != nil {
-		releaseChildPool, err := p.autoResolveChildProviders(ctx, sol, reg)
+		var releaseChildPool func()
+		var err error
+		releaseChildPool, reg, err = p.resolveChildProvidersWithPolicy(ctx, sol, reg)
 		if err != nil {
 			return degradeOrFail(displayResolvedSource, "", err)
 		}
 		defer releaseChildPool()
+		lookup = reg
 	}
 
 	// Validate requested child action targets and filter explicit actions ahead of
@@ -744,6 +764,11 @@ func (p *SolutionProvider) resolveNestedPlanRuntime(ctx context.Context, opts dr
 	if reg == nil && opts.Registry != nil {
 		if pr, ok := opts.Registry.(*provider.Registry); ok {
 			reg = pr
+		}
+	}
+	if reg == nil {
+		if policy := ChildRuntimePolicyFromContext(ctx); policy != nil {
+			reg = policy.FallbackRegistry
 		}
 	}
 
@@ -2328,6 +2353,11 @@ func (p *SolutionProvider) autoResolveChildProviders(ctx context.Context, sol *s
 
 	results, err := pluginFetcher.FetchPlugins(ctx, deps, nil)
 	if err != nil {
+		for i := range results {
+			if results[i].Release != nil {
+				results[i].Release()
+			}
+		}
 		return nil, fmt.Errorf("auto-fetching child solution providers: %w", err)
 	}
 
@@ -2336,7 +2366,12 @@ func (p *SolutionProvider) autoResolveChildProviders(ctx context.Context, sol *s
 		cfg = &plugin.ProviderConfig{}
 	}
 
-	pClients, err := plugin.RegisterFetchedPlugins(ctx, reg, results, cfg, clientOpts...)
+	spawnOpts := clientOpts
+	if runmode.FromContext(ctx) == runmode.API {
+		spawnOpts = append(slices.Clone(clientOpts), plugin.WithSanitizedEnv())
+	}
+
+	pClients, err := plugin.RegisterFetchedPlugins(ctx, reg, results, cfg, spawnOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("registering child solution providers: %w", err)
 	}
@@ -2353,4 +2388,385 @@ func (p *SolutionProvider) autoResolveChildProviders(ctx context.Context, sol *s
 		}
 	}
 	return noop, nil
+}
+
+type childServerDep struct {
+	provName string
+	dep      solution.PluginDependency
+}
+
+type childPoolOwnerLookup interface {
+	OwnsProviderInstance(p provider.Provider) (solution.PluginDependency, bool)
+}
+
+func (p *SolutionProvider) hasInstancePluginRuntime() bool {
+	p.mu.Lock()
+	has := p.pluginPool != nil || p.pluginFetcher != nil
+	p.mu.Unlock()
+	return has
+}
+
+func bindOfficialCatalogIfEmpty(dep solution.PluginDependency) solution.PluginDependency {
+	if dep.CatalogName() == "" {
+		dep.Catalog = official.CatalogName
+	}
+	return dep
+}
+
+func (p *SolutionProvider) resolveChildProvidersWithPolicy(
+	ctx context.Context,
+	sol *solution.Solution,
+	baseReg *provider.Registry,
+) (func(), *provider.Registry, error) {
+	policy := ChildRuntimePolicyFromContext(ctx)
+	if policy == nil {
+		rel, err := p.autoResolveChildProviders(ctx, sol, baseReg)
+		return rel, baseReg, err
+	}
+
+	workReg := provider.NewRegistry(provider.WithAllowOverwrite(true))
+	if baseReg != nil {
+		for _, prov := range baseReg.ListProviders() {
+			_ = workReg.Register(prov)
+		}
+	}
+
+	officialProviders, pluginPool, pluginFetcher, _, _ := p.resolvePluginRuntime(ctx)
+	hasExplicitChildRuntime := p.hasInstancePluginRuntime()
+	var releases []func()
+	releaseAll := func() {
+		for i := len(releases) - 1; i >= 0; i-- {
+			if releases[i] != nil {
+				releases[i]()
+			}
+		}
+	}
+
+	if policy.ServerPool != nil {
+		var serverDeps []childServerDep
+		seen := make(map[string]bool)
+		ownerLookup, _ := policy.ServerPool.(childPoolOwnerLookup)
+		bindCatalog := false
+		if binder, ok := policy.ServerPool.(interface{ RequiresCatalogBinding() bool }); ok {
+			bindCatalog = binder.RequiresCatalogBinding()
+		}
+
+		for _, name := range sol.ReferencedProviderNames() {
+			if prov, inReg := workReg.Get(name); inReg {
+				if ownerLookup != nil {
+					if dep, inPool := ownerLookup.OwnsProviderInstance(prov); inPool {
+						if bindCatalog {
+							dep = bindOfficialCatalogIfEmpty(dep)
+						}
+						key := dep.LocalName() + "@" + dep.Version
+						if !seen[key] {
+							if policy.CheckDependency != nil {
+								if err := policy.CheckDependency(dep, true); err != nil {
+									return nil, nil, err
+								}
+							}
+							seen[key] = true
+							serverDeps = append(serverDeps, childServerDep{provName: name, dep: dep})
+						}
+					}
+				}
+				continue
+			}
+			if officialProviders == nil {
+				continue
+			}
+			op, ok := officialProviders.Get(name)
+			if !ok {
+				continue
+			}
+			dep := op.ToPluginDependency()
+			if bindCatalog {
+				dep = bindOfficialCatalogIfEmpty(dep)
+			}
+			cached := isChildExternalCached(policy.CompositeRegistry, policy.PoolRegistry, name, dep)
+			if hasExplicitChildRuntime && !cached {
+				continue
+			}
+			if policy.CheckDependency != nil {
+				if err := policy.CheckDependency(dep, cached); err != nil {
+					return nil, nil, err
+				}
+			}
+			key := dep.LocalName()
+			if key != "" && !seen[key] {
+				seen[key] = true
+				serverDeps = append(serverDeps, childServerDep{provName: name, dep: dep})
+			}
+		}
+
+		if len(serverDeps) > 0 {
+			rawDeps := make([]solution.PluginDependency, len(serverDeps))
+			for i, sd := range serverDeps {
+				rawDeps[i] = sd.dep
+			}
+			rel, err := policy.ServerPool.EnsureAndAcquire(ctx, rawDeps)
+			if err != nil {
+				if !hasExplicitChildRuntime {
+					return nil, nil, fmt.Errorf("auto-fetching child solution providers: %w", err)
+				}
+			} else {
+				releases = append(releases, rel)
+				for _, sd := range serverDeps {
+					if extP, ok := lookupChildExternal(policy.CompositeRegistry, policy.PoolRegistry, sd.provName, sd.dep); ok {
+						_ = workReg.Register(extP)
+					}
+				}
+			}
+		}
+	} else if policy.CompositeRegistry != nil && !hasExplicitChildRuntime {
+		for _, name := range sol.ReferencedProviderNames() {
+			if workReg.Has(name) {
+				continue
+			}
+			var dep solution.PluginDependency
+			if officialProviders != nil {
+				if op, ok := officialProviders.Get(name); ok {
+					dep = bindOfficialCatalogIfEmpty(op.ToPluginDependency())
+				}
+			}
+			if extP, ok := lookupChildExternal(policy.CompositeRegistry, nil, name, dep); ok {
+				if dep.Name != "" && policy.CheckDependency != nil {
+					if err := policy.CheckDependency(dep, true); err != nil {
+						return nil, nil, err
+					}
+				}
+				_ = workReg.Register(extP)
+			}
+		}
+	}
+
+	if pluginPool != nil || pluginFetcher != nil {
+		var checkedDeps []solution.PluginDependency
+		seenChecked := make(map[string]bool)
+		refreshPoolNames := make(map[string]bool)
+		for _, name := range sol.ReferencedProviderNames() {
+			if prov, inReg := workReg.Get(name); inReg {
+				if pluginPool != nil {
+					if dep, inPool := pluginPool.OwnsProviderInstance(prov); inPool {
+						if _, src, hasProv := pluginPool.ProvenanceForProvider(name); hasProv && src != "" && src != provider.SourcePlugin && dep.CatalogName() == "" {
+							dep.Catalog = src
+						}
+						dep = bindOfficialCatalogIfEmpty(dep)
+						if policy.CheckDependency != nil {
+							if err := policy.CheckDependency(dep, true); err != nil {
+								releaseAll()
+								return nil, nil, err
+							}
+						}
+						refreshPoolNames[name] = true
+						if key := dep.LocalName(); key != "" && !seenChecked[key] {
+							seenChecked[key] = true
+							checkedDeps = append(checkedDeps, dep)
+						}
+					}
+				}
+				continue
+			}
+			if officialProviders != nil {
+				if op, ok := officialProviders.Get(name); ok {
+					dep := bindOfficialCatalogIfEmpty(op.ToPluginDependency())
+					cached := false
+					if pluginPool != nil {
+						if _, inPool := pluginPool.DependencyForProvider(name); inPool {
+							cached = true
+							if _, src, hasProv := pluginPool.ProvenanceForProvider(name); hasProv && src != "" && src != provider.SourcePlugin {
+								dep.Catalog = src
+							}
+						}
+					}
+					if policy.CheckDependency != nil {
+						if err := policy.CheckDependency(dep, cached); err != nil {
+							releaseAll()
+							return nil, nil, err
+						}
+					}
+					if key := dep.LocalName(); key != "" && !seenChecked[key] {
+						seenChecked[key] = true
+						checkedDeps = append(checkedDeps, dep)
+					}
+				}
+			}
+		}
+		if len(checkedDeps) > 0 {
+			rel, err := p.executeCheckedChildDeps(ctx, sol, checkedDeps, refreshPoolNames, workReg, policy)
+			if err != nil {
+				releaseAll()
+				return nil, nil, err
+			}
+			releases = append(releases, rel)
+		}
+	}
+
+	if policy.FilterAndWrap != nil {
+		for _, refName := range sol.ReferencedProviderNames() {
+			prov, ok := workReg.Get(refName)
+			if !ok {
+				continue
+			}
+			wrapped, err := policy.FilterAndWrap(prov)
+			if err != nil {
+				releaseAll()
+				return nil, nil, err
+			}
+			_ = workReg.Register(wrapped)
+		}
+		for _, prov := range workReg.ListProviders() {
+			if prov == nil || prov.Descriptor() == nil {
+				continue
+			}
+			wrapped, err := policy.FilterAndWrap(prov)
+			if err != nil {
+				workReg.Unregister(prov.Descriptor().Name)
+				continue
+			}
+			_ = workReg.Register(wrapped)
+		}
+	}
+
+	return releaseAll, workReg, nil
+}
+
+func (p *SolutionProvider) executeCheckedChildDeps(
+	ctx context.Context,
+	sol *solution.Solution,
+	checkedDeps []solution.PluginDependency,
+	refreshPoolNames map[string]bool,
+	workReg *provider.Registry,
+	policy *ChildRuntimePolicy,
+) (func(), error) {
+	noop := func() {}
+	_, pluginPool, pluginFetcher, pluginCfg, clientOpts := p.resolvePluginRuntime(ctx)
+
+	if pluginPool != nil {
+		if runmode.FromContext(ctx) == runmode.API && !pluginPool.SanitizeEnv() {
+			return nil, errors.New("solution: child plugin pool must enable environment sanitization in API server mode")
+		}
+		rel, err := pluginPool.EnsureAndAcquire(ctx, checkedDeps)
+		if err != nil {
+			return nil, fmt.Errorf("auto-fetching child solution providers: %w", err)
+		}
+		for _, provName := range sol.ReferencedProviderNames() {
+			if !workReg.Has(provName) || refreshPoolNames[provName] {
+				if prov, ok := pluginPool.RegisteredProvider(provName); ok {
+					_ = workReg.Register(prov)
+				}
+			}
+		}
+		return rel, nil
+	}
+
+	if pluginFetcher == nil {
+		return noop, nil
+	}
+	results, err := pluginFetcher.FetchPlugins(ctx, checkedDeps, nil)
+	releasePins := func() {
+		for i := range results {
+			if results[i].Release != nil {
+				results[i].Release()
+			}
+		}
+	}
+	if err != nil {
+		releasePins()
+		return nil, fmt.Errorf("auto-fetching child solution providers: %w", err)
+	}
+	for _, res := range results {
+		wantCat := official.CatalogName
+		for _, dep := range checkedDeps {
+			if dep.ArtifactName() == res.Name || dep.LocalName() == res.Name {
+				if c := dep.CatalogName(); c != "" {
+					wantCat = c
+				}
+				break
+			}
+		}
+		resolvedCat := res.Catalog
+		if resolvedCat == "" && !res.FromCache {
+			releasePins()
+			return nil, fmt.Errorf("plugin %q: resolved without catalog provenance (expected %q): %w", res.Name, wantCat, plugin.ErrPluginNotAllowed)
+		}
+		if resolvedCat != "" {
+			if wantCat != "" && !strings.EqualFold(resolvedCat, wantCat) {
+				releasePins()
+				return nil, fmt.Errorf("plugin %q: resolved from catalog %q instead of %q: %w", res.Name, resolvedCat, wantCat, plugin.ErrPluginNotAllowed)
+			}
+			if policy != nil && policy.CheckDependency != nil {
+				verifiedDep := solution.PluginDependency{Name: res.Name, Catalog: resolvedCat, Kind: res.Kind, Version: res.Version}
+				if err := policy.CheckDependency(verifiedDep, res.FromCache); err != nil {
+					releasePins()
+					return nil, err
+				}
+			}
+		}
+	}
+
+	cfg := pluginCfg
+	if cfg == nil {
+		cfg = &plugin.ProviderConfig{}
+	}
+	spawnOpts := clientOpts
+	if runmode.FromContext(ctx) == runmode.API {
+		spawnOpts = append(slices.Clone(clientOpts), plugin.WithSanitizedEnv())
+	}
+	pClients, err := plugin.RegisterFetchedPlugins(ctx, workReg, results, cfg, spawnOpts...)
+	releasePins()
+	if err != nil {
+		return nil, fmt.Errorf("registering child solution providers: %w", err)
+	}
+	if len(pClients) > 0 {
+		if tracker := ChildClientTrackerFromContext(ctx); tracker != nil {
+			tracker.Add(pClients...)
+		} else {
+			p.mu.Lock()
+			p.childClients = append(p.childClients, pClients...)
+			p.mu.Unlock()
+		}
+	}
+	return noop, nil
+}
+
+func childExternalLookupOpts(dep solution.PluginDependency) []provider.VersionedRegistryOptionFunc {
+	cat := dep.CatalogName()
+	if cat == "" {
+		cat = official.CatalogName
+	}
+	opts := []provider.VersionedRegistryOptionFunc{provider.WithCatalogName(cat)}
+	if dep.Version != "" && dep.Version != "latest" {
+		opts = append(opts, provider.WithVersionOrConstraint(dep.Version))
+	}
+	return opts
+}
+
+func isChildExternalCached(comp *provider.CompositeRegistry, poolReg *provider.Registry, provName string, dep solution.PluginDependency) bool {
+	if comp != nil && comp.HasExternal(provName, childExternalLookupOpts(dep)...) {
+		return true
+	}
+	if poolReg != nil && poolReg.Has(provName) {
+		return true
+	}
+	return false
+}
+
+func lookupChildExternal(
+	comp *provider.CompositeRegistry,
+	fallback *provider.Registry,
+	provName string,
+	dep solution.PluginDependency,
+) (provider.Provider, bool) {
+	if comp != nil {
+		if extP, ok := comp.GetExternal(provName, childExternalLookupOpts(dep)...); ok {
+			return extP, true
+		}
+	}
+	if fallback != nil {
+		if p, ok := fallback.Get(provName); ok {
+			return p, true
+		}
+	}
+	return nil, false
 }

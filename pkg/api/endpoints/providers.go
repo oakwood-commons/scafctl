@@ -14,6 +14,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	provdetail "github.com/oakwood-commons/scafctl/pkg/provider/detail"
+	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 )
 
@@ -31,17 +32,32 @@ func ensureAPIProvider(ctx context.Context, hctx *api.HandlerContext, name strin
 		return nil, nil, api.NotFoundError("provider", name)
 	}
 	dep := op.ToPluginDependency()
+	if dep.Catalog == "" {
+		dep.Catalog = official.CatalogName
+	}
+	denyPolicy := hctx.EffectiveDenyPolicy(ctx)
+	if denyPolicy.IsDenied(dep.Catalog, dep.ArtifactName()) || api.IsProviderDenied(denyPolicy, name, dep.Catalog) {
+		return nil, nil, huma.NewError(http.StatusForbidden,
+			fmt.Sprintf("failed to load plugin for provider %q: plugin %q: %v", name, dep.ArtifactName(), plugin.ErrPluginDenied))
+	}
 	release, err := hctx.PluginPool.EnsureAndAcquire(ctx, []solution.PluginDependency{dep})
 	if err != nil {
 		status := plugin.PoolErrorHTTPStatus(err)
 		return nil, nil, huma.NewError(status, fmt.Sprintf("failed to load plugin for provider %q: %v", name, err))
 	}
 	p, ok := hctx.ProviderRegistry.Get(name)
+	if !ok && hctx.CompositeRegistry != nil {
+		p, ok = hctx.CompositeRegistry.GetExternal(
+			name,
+			provider.WithCatalogName(dep.Catalog),
+			provider.WithVersionOrConstraint(dep.Version),
+		)
+	}
 	if !ok {
 		release()
 		return nil, nil, api.NotFoundError("provider", name)
 	}
-	return p, release, nil
+	return plugin.WrapAPISandboxedProvider(p), release, nil
 }
 
 // ProviderListItem represents a provider in API responses.
@@ -105,7 +121,7 @@ func RegisterProviderEndpoints(humaAPI huma.API, hctx *api.HandlerContext, prefi
 			return resp, nil
 		}
 
-		items := buildProviderList(hctx.ProviderRegistry)
+		items := buildFilteredProviderList(hctx.ProviderRegistry, hctx.EffectiveDenyPolicy(ctx))
 
 		// Apply CEL filter
 		if input.Filter != "" {
@@ -141,8 +157,15 @@ func RegisterProviderEndpoints(humaAPI huma.API, hctx *api.HandlerContext, prefi
 			return nil, api.NotFoundError("provider", input.Name)
 		}
 
+		denyPolicy := hctx.EffectiveDenyPolicy(ctx)
 		p, ok := hctx.ProviderRegistry.Get(input.Name)
-		if !ok {
+		if ok {
+			_, src := provider.InfoFromInstance(input.Name, p)
+			if api.IsProviderDenied(denyPolicy, input.Name, src) {
+				return nil, huma.NewError(http.StatusForbidden,
+					fmt.Sprintf("failed to load plugin for provider %q: plugin %q: %v", input.Name, input.Name, plugin.ErrPluginDenied))
+			}
+		} else {
 			// Try auto-resolving via the plugin pool
 			resolved, release, err := ensureAPIProvider(ctx, hctx, input.Name)
 			if err != nil {
@@ -185,8 +208,15 @@ func RegisterProviderEndpoints(humaAPI huma.API, hctx *api.HandlerContext, prefi
 			return nil, api.NotFoundError("provider", input.Name)
 		}
 
+		denyPolicy := hctx.EffectiveDenyPolicy(ctx)
 		p, ok := hctx.ProviderRegistry.Get(input.Name)
-		if !ok {
+		if ok {
+			_, src := provider.InfoFromInstance(input.Name, p)
+			if api.IsProviderDenied(denyPolicy, input.Name, src) {
+				return nil, huma.NewError(http.StatusForbidden,
+					fmt.Sprintf("failed to load plugin for provider %q: plugin %q: %v", input.Name, input.Name, plugin.ErrPluginDenied))
+			}
+		} else {
 			// Try auto-resolving via the plugin pool
 			resolved, release, err := ensureAPIProvider(ctx, hctx, input.Name)
 			if err != nil {
@@ -205,10 +235,18 @@ func RegisterProviderEndpoints(humaAPI huma.API, hctx *api.HandlerContext, prefi
 }
 
 func buildProviderList(reg *provider.Registry) []ProviderListItem {
+	return buildFilteredProviderList(reg, nil)
+}
+
+func buildFilteredProviderList(reg *provider.Registry, denyPolicy *plugin.DenyPolicy) []ProviderListItem {
 	providers := reg.ListProviders()
 	items := make([]ProviderListItem, 0, len(providers))
 	for _, p := range providers {
 		desc := p.Descriptor()
+		_, src := provider.InfoFromInstance(desc.Name, p)
+		if api.IsProviderDenied(denyPolicy, desc.Name, src) {
+			continue
+		}
 		items = append(items, ProviderListItem{
 			Name:         desc.Name,
 			Version:      versionString(desc.Version),

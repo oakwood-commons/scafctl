@@ -214,6 +214,7 @@ type SanitizedAPIServer struct {
 	Tracing          APITracingConfig        `json:"tracing,omitempty" yaml:"tracing,omitempty" doc:"Tracing configuration"`
 	MaxConcurrent    int                     `json:"maxConcurrent,omitempty" yaml:"maxConcurrent,omitempty" doc:"Max concurrent requests"`
 	Plugins          APIPluginConfig         `json:"plugins,omitempty" yaml:"plugins,omitempty" doc:"Plugin security configuration"`
+	Sandbox          APISandboxConfig        `json:"sandbox,omitempty" yaml:"sandbox,omitempty" doc:"Execution sandboxing configuration"`
 	TokenPassThrough *TokenPassThroughConfig `json:"tokenPassThrough,omitempty" yaml:"tokenPassThrough,omitempty" doc:"Token pass-through configuration"`
 }
 
@@ -483,13 +484,24 @@ func sanitizeAPIServer(api APIServerConfig) SanitizedAPIServer {
 		Auth: SanitizedAPIAuthConfig{
 			AzureOIDC: api.Auth.AzureOIDC,
 		},
-		Compression:      api.Compression,
-		OpenAPI:          api.OpenAPI,
-		Profiler:         api.Profiler,
-		Audit:            api.Audit,
-		Tracing:          api.Tracing,
-		MaxConcurrent:    api.MaxConcurrent,
-		Plugins:          api.Plugins,
+		Compression:   api.Compression,
+		OpenAPI:       api.OpenAPI,
+		Profiler:      api.Profiler,
+		Audit:         api.Audit,
+		Tracing:       api.Tracing,
+		MaxConcurrent: api.MaxConcurrent,
+		Plugins: APIPluginConfig{
+			AllowExternal:    api.Plugins.AllowExternal,
+			AllowedPlugins:   slices.Clone(api.Plugins.AllowedPlugins),
+			DeniedPlugins:    slices.Clone(api.Plugins.DeniedPlugins),
+			AllowedCatalogs:  slices.Clone(api.Plugins.AllowedCatalogs),
+			DisableDiskCache: api.Plugins.DisableDiskCache,
+			DiskCacheMaxSize: api.Plugins.DiskCacheMaxSize,
+		},
+		Sandbox: APISandboxConfig{
+			AllowedEnvPrefixes:   slices.Clone(api.Sandbox.AllowedEnvPrefixes),
+			AllowedUpstreamHosts: slices.Clone(api.Sandbox.AllowedUpstreamHosts),
+		},
 		TokenPassThrough: api.TokenPassThrough,
 	}
 	if api.TLS.Key != "" {

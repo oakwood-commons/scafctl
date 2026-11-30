@@ -1238,17 +1238,82 @@ func TestVersionPool_ensureOneByLatest(t *testing.T) {
 
 	t.Run("adding a new version at capacity returns ErrPoolFull before fetching", func(t *testing.T) {
 		t.Parallel()
-		// The pool is full of a different version, so committing the resolved
+		// The pool is full of an older version, so committing the newer resolved
 		// version would exceed capacity: reject before the download.
 		ff := &fakePluginFetcher{resolveInfo: resolvedInfo("1.5.0")}
 		vp := NewVersionPool(context.Background(), ff, &fakeProviderRegistry{},
 			WithVersionPoolMaxPlugins(1))
-		seedEntry(vp, id, "2.0.0", dep)
+		seedEntry(vp, id, "1.0.0", dep)
 
 		_, acquired, err := vp.ensureOneByLatest(context.Background(), dep, true)
 		assert.False(t, acquired)
 		require.ErrorIs(t, err, ErrPoolFull)
 		assert.Equal(t, int32(0), ff.callCount(), "a capacity rejection must not fetch")
+	})
+
+	t.Run("catalog rollback with only higher version pooled reuses higher version even at capacity", func(t *testing.T) {
+		t.Parallel()
+		ff := &fakePluginFetcher{resolveInfo: resolvedInfo("1.5.0")}
+		vp := NewVersionPool(context.Background(), ff, &fakeProviderRegistry{},
+			WithVersionPoolMaxPlugins(1))
+		v2 := seedEntry(vp, id, "2.0.0", dep)
+
+		got, acquired, err := vp.ensureOneByLatest(context.Background(), dep, true)
+		require.NoError(t, err)
+		assert.True(t, acquired)
+		assert.Same(t, v2, got)
+		assert.Equal(t, int32(1), atomic.LoadInt32(&v2.refCount))
+		assert.Equal(t, int32(0), ff.callCount(), "higher registered version must be reused without fetching rolled-back v1")
+	})
+
+	t.Run("OwnsProviderInstance matches pooled instance across multiple same-version plugins and ignores distinct provider", func(t *testing.T) {
+		t.Parallel()
+		ver := semver.MustParse("1.2.0")
+		baseReg := provider.NewRegistry()
+		compReg := provider.NewCompositeRegistryFromBase(baseReg)
+
+		envProv := &stubPoolProviderPlugin{name: "env", version: "1.2.0"}
+		envWrapper, envErr := NewProviderWrapper(NewClientFromPlugin(envProv, "env"), "env")
+		require.NoError(t, envErr)
+		require.NoError(t, compReg.RegisterExternal(WrapAPISandboxedProvider(envWrapper),
+			provider.WithCatalogName("official"),
+			provider.WithRegistrationVersion(ver),
+		))
+
+		pooledProv := &stubPoolProviderPlugin{name: "git", version: "1.2.0"}
+		wrapper, wErr := NewProviderWrapper(NewClientFromPlugin(pooledProv, "git"), "git")
+		require.NoError(t, wErr)
+		require.NoError(t, compReg.RegisterExternal(WrapAPISandboxedProvider(wrapper),
+			provider.WithCatalogName("official"),
+			provider.WithRegistrationVersion(ver),
+		))
+
+		vp := NewVersionPool(context.Background(), nil, compReg)
+		envID := identity.NewPluginIdentity("env", "official")
+		envEntry := seedEntry(vp, envID, "1.2.0", solution.PluginDependency{Name: "env", Catalog: "official", Kind: solution.PluginKindProvider})
+		envEntry.registeredProviders = []string{"env"}
+
+		gitID := identity.NewPluginIdentity("git", "official")
+		gitEntry := seedEntry(vp, gitID, "1.2.0", solution.PluginDependency{Name: "git", Catalog: "official", Kind: solution.PluginKindProvider})
+		gitEntry.registeredProviders = []string{"git"}
+
+		// Repeat several times so map iteration order over vp.index.All() cannot mask cross-plugin matching.
+		for range 20 {
+			gotGit, ownedGit := vp.OwnsProviderInstance(wrapper)
+			require.True(t, ownedGit)
+			assert.Equal(t, "git", gotGit.ArtifactName())
+			assert.Equal(t, "official", gotGit.CatalogName())
+			assert.Equal(t, "1.2.0", gotGit.Version)
+
+			gotEnv, ownedEnv := vp.OwnsProviderInstance(envWrapper)
+			require.True(t, ownedEnv)
+			assert.Equal(t, "env", gotEnv.ArtifactName())
+		}
+
+		distinctWrapper, wErr2 := NewProviderWrapper(NewClientFromPlugin(pooledProv, "git"), "git")
+		require.NoError(t, wErr2)
+		_, distinctOwned := vp.OwnsProviderInstance(distinctWrapper)
+		assert.False(t, distinctOwned)
 	})
 
 	t.Run("resolves then fetches, spawns, indexes, and acquires", func(t *testing.T) {
@@ -1900,6 +1965,93 @@ func TestVersionPool_evict(t *testing.T) {
 			"with idleTimeout==0 a ready entry must never be evicted for age")
 		assert.Equal(t, 0, fc.killCount())
 	})
+
+	t.Run("pinned Adopt entries survive idle eviction while unpinned entries evict", func(t *testing.T) {
+		t.Parallel()
+		reg := &fakeProviderRegistry{}
+		vp := NewVersionPool(context.Background(), nil, reg,
+			WithVersionPoolIdleTimeout(time.Minute), clockAt(fixed.Add(-10*time.Minute)))
+
+		adoptedID := identity.NewPluginIdentity("git", "official")
+		vp.Adopt(adoptedID, semver.MustParse("1.0.0"), &Client{name: "git", path: "/fake/git"},
+			providerDep("git", "1.0.0"), []string{"git"})
+
+		unpinnedClient := &fakePluginClient{}
+		seedEntry(vp, id, "1.0.0", providerDep("plugin", "1.0.0"),
+			withLastUsed(fixed.Add(-10*time.Minute)), withClient(unpinnedClient))
+
+		// Advance clock past idleTimeout.
+		vp.opts.clock = func() time.Time { return fixed }
+		vp.evict()
+
+		assert.NotNil(t, vp.GetByVersion(adoptedID, semver.MustParse("1.0.0")),
+			"startup-preloaded Adopt entry must be pinned against idle eviction")
+		assert.Nil(t, vp.GetByVersion(id, semver.MustParse("1.0.0")),
+			"unpinned idle entry must still be evicted")
+		assert.Equal(t, 1, unpinnedClient.killCount())
+		assert.Equal(t, 1, vp.evicted)
+
+		// Shutdown still tears down and unregisters pinned entries cleanly.
+		vp.Shutdown()
+		assert.Nil(t, vp.GetByVersion(adoptedID, semver.MustParse("1.0.0")))
+		assert.Contains(t, reg.unregisteredNames(), "git")
+	})
+}
+
+func TestVersionPool_DeniedPluginsAndAdoptedExternalBypass(t *testing.T) {
+	t.Parallel()
+
+	execID := identity.NewPluginIdentity("exec", "official")
+	gitID := identity.NewPluginIdentity("git", "official")
+
+	t.Run("denied plugin is rejected with ErrPluginDenied even when adopted or AllowExternal is true", func(t *testing.T) {
+		t.Parallel()
+		denyPol, err := BuildDenyPolicy(nil, nil) // default ["exec"]
+		require.NoError(t, err)
+
+		vp := NewVersionPool(context.Background(), &fakePluginFetcher{}, &fakeProviderRegistry{},
+			WithVersionPoolDeniedPlugins(denyPol))
+		t.Cleanup(vp.Shutdown)
+
+		vp.Adopt(execID, semver.MustParse("1.0.0"), &Client{name: "exec", path: "/fake/exec"},
+			providerDep("exec", "1.0.0"), []string{"exec"})
+
+		_, err = vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
+			providerDep("exec", "1.0.0"),
+		})
+		require.ErrorIs(t, err, ErrPluginDenied)
+		assert.Equal(t, 403, PoolErrorHTTPStatus(err))
+	})
+
+	t.Run("non-denied adopted plugin succeeds when external plugins are disabled", func(t *testing.T) {
+		t.Parallel()
+		denyPol, err := BuildDenyPolicy(nil, nil)
+		require.NoError(t, err)
+		ff := &fakePluginFetcher{}
+
+		vp := NewVersionPool(context.Background(), ff, &fakeProviderRegistry{},
+			WithVersionPoolDisableExternal(true),
+			WithVersionPoolDeniedPlugins(denyPol))
+		t.Cleanup(vp.Shutdown)
+
+		vp.Adopt(gitID, semver.MustParse("1.2.0"), &Client{name: "git", path: "/fake/git"},
+			providerDep("git", "1.2.0"), []string{"git"})
+
+		for _, ver := range []string{"1.2.0", "^1.0.0", "latest", ""} {
+			rel, aErr := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
+				{Name: "git", Catalog: "official", Kind: solution.PluginKindProvider, Version: ver},
+			})
+			require.NoErrorf(t, aErr, "adopted plugin must be usable for version=%q", ver)
+			rel()
+		}
+		assert.Equal(t, int32(0), ff.callCount(), "adopted plugin must not trigger catalog fetches")
+
+		// Un-adopted external plugin is still rejected with ErrExternalDisabled.
+		_, err = vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
+			{Name: "other", Catalog: "official", Kind: solution.PluginKindProvider, Version: "1.0.0"},
+		})
+		require.ErrorIs(t, err, ErrExternalDisabled)
+	})
 }
 
 func TestVersionPool_evictionLoop(t *testing.T) {
@@ -2058,4 +2210,93 @@ func TestVersionPool_Shutdown(t *testing.T) {
 			t.Fatal("Shutdown must cancel the pool context")
 		}
 	})
+}
+
+func TestVersionPool_EnsureAndAcquire_PinnedV1AndUnpinnedV2Latest(t *testing.T) {
+	t.Parallel()
+
+	fixed := time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)
+	v1 := semver.MustParse("1.0.0")
+	v2 := semver.MustParse("2.0.0")
+
+	fetcher := &fakePluginFetcher{
+		resolveInfo: catalog.ArtifactInfo{
+			Reference: catalog.Reference{
+				Kind:    catalog.ArtifactKindProvider,
+				Name:    "echo",
+				Version: v2,
+			},
+			Catalog: "official",
+		},
+	}
+	reg := &fakeProviderRegistry{}
+	vp := NewVersionPool(
+		context.Background(),
+		fetcher,
+		reg,
+		WithVersionPoolIdleTimeout(5*time.Minute),
+		clockAt(fixed),
+	)
+	t.Cleanup(vp.Shutdown)
+
+	clientV2 := &fakePluginClient{providers: []string{"echo"}}
+
+	depV1 := solution.PluginDependency{
+		Name:    "echo",
+		Kind:    solution.PluginKindProvider,
+		Catalog: "official",
+		Version: "1.0.0",
+	}
+	depV2 := solution.PluginDependency{
+		Name:    "echo",
+		Kind:    solution.PluginKindProvider,
+		Catalog: "official",
+		Version: "2.0.0",
+	}
+
+	id := identity.DependencyToPluginIdentity(depV1)
+	vp.Adopt(id, v1, new(Client), depV1, []string{"echo"})
+	seedEntry(vp, id, "2.0.0", depV2,
+		withClient(clientV2),
+		withProviders([]string{"echo"}),
+		withLastUsed(fixed.Add(-10*time.Minute)),
+	)
+
+	// Requesting latest/empty version must acquire a reference on v2 (the highest
+	// version that ExecutionRegistry.GetWithInfo resolves), NOT pinned v1, so idle
+	// eviction cannot kill v2 mid-request.
+	release, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
+		{Name: "echo", Kind: solution.PluginKindProvider, Catalog: "official", Version: ""},
+	})
+	require.NoError(t, err)
+
+	entryV1 := vp.GetByVersion(id, v1)
+	entryV2 := vp.GetByVersion(id, v2)
+	require.NotNil(t, entryV1)
+	require.NotNil(t, entryV2)
+	assert.Equal(t, int32(0), atomic.LoadInt32(&entryV1.refCount))
+	assert.Equal(t, int32(1), atomic.LoadInt32(&entryV2.refCount))
+
+	vp.evict()
+	assert.Equal(t, 0, clientV2.killCount(), "acquired v2 entry must not be evicted while in use")
+
+	release()
+	assert.Equal(t, int32(0), atomic.LoadInt32(&entryV2.refCount))
+
+	// Even if catalog tag rollback resolves v1 while unpinned v2 remains
+	// registered in the pool, latest acquisition must still protect v2 because
+	// ExecutionRegistry.GetWithInfo selects the highest registered version.
+	fetcher.resolveInfo.Reference.Version = v1
+	releaseRollback, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
+		{Name: "echo", Kind: solution.PluginKindProvider, Catalog: "official", Version: "latest"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int32(0), atomic.LoadInt32(&entryV1.refCount))
+	assert.Equal(t, int32(1), atomic.LoadInt32(&entryV2.refCount))
+
+	vp.evict()
+	assert.Equal(t, 0, clientV2.killCount(), "v2 must stay protected even when catalog resolves v1")
+
+	releaseRollback()
+	assert.Equal(t, int32(0), atomic.LoadInt32(&entryV2.refCount))
 }

@@ -6,6 +6,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -1132,7 +1133,35 @@ type APIServerConfig struct {
 	Tracing          APITracingConfig        `json:"tracing,omitempty" yaml:"tracing,omitempty" mapstructure:"tracing" doc:"OpenTelemetry tracing configuration"`
 	MaxConcurrent    int                     `json:"maxConcurrent,omitempty" yaml:"maxConcurrent,omitempty" mapstructure:"maxConcurrent" doc:"Maximum concurrent in-flight requests (chi Throttle, not TCP connections)" maximum:"100000" example:"1000"`
 	Plugins          APIPluginConfig         `json:"plugins,omitempty" yaml:"plugins,omitempty" mapstructure:"plugins" doc:"Plugin security configuration"`
+	Sandbox          APISandboxConfig        `json:"sandbox,omitempty" yaml:"sandbox,omitempty" mapstructure:"sandbox" doc:"Execution sandboxing configuration for providers and templates in API server mode"`
 	TokenPassThrough *TokenPassThroughConfig `json:"tokenPassThrough,omitempty" yaml:"tokenPassThrough,omitempty" mapstructure:"tokenPassThrough" doc:"Token pass-through configuration for delegating tokens to plugin providers"`
+}
+
+// API plugin and sandbox configuration limits matching struct validation tags.
+const (
+	// MaxAPIPluginListEntries is the maximum number of entries in apiServer.plugins.allowedPlugins or deniedPlugins.
+	MaxAPIPluginListEntries = 200
+
+	// MaxAPIAllowedCatalogs is the maximum number of entries in apiServer.plugins.allowedCatalogs.
+	MaxAPIAllowedCatalogs = 50
+
+	// MaxAPISandboxEnvPrefixes is the maximum number of entries in apiServer.sandbox.allowedEnvPrefixes.
+	MaxAPISandboxEnvPrefixes = 100
+
+	// MaxAPISandboxEnvPrefixLength is the maximum length of a single allowedEnvPrefixes entry.
+	MaxAPISandboxEnvPrefixLength = 128
+
+	// MaxAPISandboxUpstreamHosts is the maximum number of entries in apiServer.sandbox.allowedUpstreamHosts.
+	MaxAPISandboxUpstreamHosts = 200
+
+	// MaxAPISandboxUpstreamHostLength is the maximum length of a single allowedUpstreamHosts pattern.
+	MaxAPISandboxUpstreamHostLength = 256
+)
+
+// DefaultAPIDeniedPlugins returns a fresh copy of the default plugin denylist
+// enforced in API server mode when apiServer.plugins.deniedPlugins is omitted.
+func DefaultAPIDeniedPlugins() []string {
+	return []string{"exec"}
 }
 
 // APIPluginConfig holds security settings for plugin execution in the API server.
@@ -1145,6 +1174,15 @@ type APIPluginConfig struct {
 	// loaded. Empty means all plugins are permitted (when AllowExternal is true).
 	AllowedPlugins []string `json:"allowedPlugins,omitempty" yaml:"allowedPlugins,omitempty" mapstructure:"allowedPlugins" doc:"Explicit plugin name allowlist (empty = allow all when allowExternal is true)" maxItems:"200"`
 
+	// DeniedPlugins is a denylist of unqualified plugin names ("exec") or
+	// catalog-qualified entries ("official/exec", "official/*") blocked from
+	// pre-loading and execution in API server mode. When nil (omitted in
+	// configuration), defaults to ["exec"] unless an explicit allowedPlugins
+	// entry opts that plugin back in. Set an explicit empty slice
+	// (deniedPlugins: []) to clear the default denylist. Explicit deniedPlugins
+	// entries always take precedence over allowedPlugins.
+	DeniedPlugins []string `json:"deniedPlugins,omitempty" yaml:"deniedPlugins,omitempty" mapstructure:"deniedPlugins" doc:"Plugin denylist supporting bare names (exec) and catalog/plugin entries (default when omitted: [exec]; set [] to allow all)" maxItems:"200"`
+
 	// AllowedCatalogs restricts which configured catalogs plugins may be
 	// fetched from. Catalog names are matched against catalog config entries.
 	// Empty means all configured catalogs are permitted.
@@ -1156,6 +1194,64 @@ type APIPluginConfig struct {
 	// Accepts human-readable byte strings (e.g., "512MB", "1GB").
 	// When empty, defaults to settings.DefaultPluginCacheMaxSize (512MB).
 	DiskCacheMaxSize string `json:"diskCacheMaxSize,omitempty" yaml:"diskCacheMaxSize,omitempty" mapstructure:"diskCacheMaxSize" doc:"Maximum size for the plugin binary disk cache (e.g., '512MB', '1GB')" example:"512MB" maxLength:"20"`
+}
+
+type apiPluginConfigExplicitEmptyDenied struct {
+	AllowExternal    bool     `json:"allowExternal,omitempty" yaml:"allowExternal,omitempty"`
+	AllowedPlugins   []string `json:"allowedPlugins,omitempty" yaml:"allowedPlugins,omitempty"`
+	DeniedPlugins    []string `json:"deniedPlugins" yaml:"deniedPlugins"`
+	AllowedCatalogs  []string `json:"allowedCatalogs,omitempty" yaml:"allowedCatalogs,omitempty"`
+	DisableDiskCache bool     `json:"disableDiskCache,omitempty" yaml:"disableDiskCache,omitempty"`
+	DiskCacheMaxSize string   `json:"diskCacheMaxSize,omitempty" yaml:"diskCacheMaxSize,omitempty"`
+}
+
+// MarshalJSON preserves the distinction between a nil DeniedPlugins slice
+// (omitted -> implicit default ["exec"]) and an explicit empty slice
+// ([]string{} -> marshal "deniedPlugins":[] so reload/sanitization never
+// collapses an explicit clear back to nil).
+func (a APIPluginConfig) MarshalJSON() ([]byte, error) {
+	if a.DeniedPlugins != nil && len(a.DeniedPlugins) == 0 {
+		return json.Marshal(apiPluginConfigExplicitEmptyDenied(a))
+	}
+	type alias APIPluginConfig
+	return json.Marshal(alias(a))
+}
+
+// IsZero implements yaml.IsZeroer so yaml.v3's omitempty on APIServerConfig.Plugins
+// does not omit an explicit empty DeniedPlugins slice ([]string{}) before
+// MarshalYAML runs.
+func (a APIPluginConfig) IsZero() bool {
+	return !a.AllowExternal &&
+		len(a.AllowedPlugins) == 0 &&
+		a.DeniedPlugins == nil &&
+		len(a.AllowedCatalogs) == 0 &&
+		!a.DisableDiskCache &&
+		a.DiskCacheMaxSize == ""
+}
+
+// MarshalYAML preserves an explicit empty DeniedPlugins slice (deniedPlugins: [])
+// across YAML serialization while omitting DeniedPlugins when nil.
+func (a APIPluginConfig) MarshalYAML() (any, error) {
+	if a.DeniedPlugins != nil && len(a.DeniedPlugins) == 0 {
+		return apiPluginConfigExplicitEmptyDenied(a), nil
+	}
+	type alias APIPluginConfig
+	return alias(a), nil
+}
+
+// APISandboxConfig holds host-state, filesystem, and outbound network sandboxing
+// settings enforced when providers and templates execute in API server mode.
+type APISandboxConfig struct {
+	// AllowedEnvPrefixes lists environment variable name prefixes permitted when
+	// reading host environment variables in API server mode. Empty (default)
+	// denies all host environment variable reads in API server mode.
+	AllowedEnvPrefixes []string `json:"allowedEnvPrefixes,omitempty" yaml:"allowedEnvPrefixes,omitempty" mapstructure:"allowedEnvPrefixes" doc:"Environment variable prefixes allowed in API server mode (empty = deny all)" maxItems:"100"`
+
+	// AllowedUpstreamHosts restricts outbound HTTP requests made by providers
+	// in API server mode to matching hosts or scheme://host origins (supports
+	// '*.example.com' subdomain wildcards and optional ':port'). Empty (default)
+	// permits any upstream host allowed by the HTTP client SSRF policy.
+	AllowedUpstreamHosts []string `json:"allowedUpstreamHosts,omitempty" yaml:"allowedUpstreamHosts,omitempty" mapstructure:"allowedUpstreamHosts" doc:"Optional upstream host or scheme://host allowlist for outbound provider HTTP requests in API server mode" maxItems:"200"`
 }
 
 // APITLSConfig holds TLS configuration for the API server.
