@@ -33,7 +33,7 @@ scafctl providers are split into two categories:
 
 **Built-in providers** (11): `cel`, `debug`, `file`, `go-template`, `http`, `message`, `parameter`, `solution`, `state`, `static`, `validation`
 
-**Official plugin providers** (11): `directory`, `env`, `exec`, `git`, `github`, `hcl`, `identity`, `kubeconfig`, `metadata`, `secret`, `sleep`
+**Official plugin providers** (13): `cosign`, `directory`, `env`, `exec`, `git`, `github`, `hcl`, `identity`, `kubeconfig`, `metadata`, `oci`, `secret`, `sleep`
 
 Built-in providers are always available. Official plugin providers are external
 binaries, so **any solution that references one must declare it in
@@ -51,6 +51,7 @@ demand (for example, `scafctl run provider exec command='ls'`). See
 | Provider | Type | from | transform | validation | action |
 | ---------- | :----: | :----: | :---------: | :----------: | :------: |
 | [cel](#cel) | built-in | ❌ | ✅ | ❌ | ✅ |
+| [cosign](#cosign) | official | ❌ | ❌ | ❌ | ✅ |
 | [debug](#debug) | built-in | ✅ | ✅ | ✅ | ✅ |
 | [directory](#directory) | official | ✅ | ❌ | ❌ | ✅ |
 | [env](#env) | official | ✅ | ❌ | ❌ | ❌ |
@@ -65,6 +66,7 @@ demand (for example, `scafctl run provider exec command='ls'`). See
 | [kubeconfig](#kubeconfig) | official | ❌ | ❌ | ❌ | ❌\* |
 | [message](#message) | built-in | ❌ | ❌ | ❌ | ✅ |
 | [metadata](#metadata) | official | ✅ | ❌ | ❌ | ❌ |
+| [oci](#oci) | official | ✅ | ❌ | ❌ | ✅ |
 | [parameter](#parameter) | built-in | ✅ | ❌ | ❌ | ❌ |
 | [secret](#secret) | official | ✅ | ❌ | ❌ | ❌ |
 | [sleep](#sleep) | official | ✅ | ✅ | ✅ | ✅ |
@@ -110,6 +112,135 @@ transform:
 provider: cel
 inputs:
   expression: "_.items.map(i, i.price).sum()"
+```
+
+---
+
+## cosign
+
+Sign OCI artifacts by digest (`v0.1.0+`) and sign or verify detached blobs *(unreleased on `main`, post-`v0.1.0`)* in-process using embedded Sigstore/Cosign libraries, without requiring an external `cosign` binary or container runtime.
+
+### Capabilities
+
+`action`
+
+### Operations
+
+> [!NOTE]
+> **Published release scope (`v0.1.0`):** The latest published catalog release (`v0.1.0`) supports the `sign` operation with file, `env://`, and `k8s://` keys or keyless OIDC. The `sign-blob` and `verify-blob` operations, their blob-specific inputs/outputs/examples, and in-process KMS URI registration (`gcpkms://`, `awskms://`, `azurekms://`, `hashivault://`) marked *(unreleased)* below are implemented on `main` and require the next `cosign` plugin release (`> v0.1.0`).
+
+| Operation | Description |
+| ----------- | ------------- |
+| `sign` | Sign a pushed OCI artifact by digest (resolving tag references to their digest first without mutating the subject manifest) and attach the signature to the registry as an OCI 1.1 referrer or legacy tag |
+| `sign-blob` *(unreleased)* | Sign a local file (`path`) or inline `content` and emit a detached base64 signature, optional certificate PEM, and optional `legacy` or `sigstore` bundle *(requires `> v0.1.0`)* |
+| `verify-blob` *(unreleased)* | Verify a detached blob signature against a public key, certificate + pinned keyless identity/issuer, or bundle; returns an error on verification failure so workflow execution stops *(requires `> v0.1.0`)* |
+
+### Inputs
+
+| Field | Type | Required | Description |
+| ------- | ------ | :--------: | ------------- |
+| `operation` | string | Yes | Operation: `sign` (`v0.1.0+`), or `sign-blob` / `verify-blob` *(unreleased, requires `> v0.1.0`)* |
+| `ref` | string | Conditional | Artifact reference to sign (`sign` operation; digest or tag reference) |
+| `path` *(unreleased)* | string | Conditional | Local blob file path (`sign-blob` and `verify-blob`; mutually exclusive with `content`) |
+| `content` *(unreleased)* | string | Conditional | Inline blob content (`sign-blob` and `verify-blob`; mutually exclusive with `path`) |
+| `key` | string | No | Key reference for key-based signing (`sign`, or unreleased `sign-blob`/`verify-blob`): file path, `env://VAR`, `k8s://namespace/secret`, or KMS URI (`gcpkms://`, `awskms://`, `azurekms://`, `hashivault://`; *in-process KMS support is unreleased, requires `> v0.1.0`*). Omit for keyless signing |
+| `keyless` | bool | No | Force keyless (OIDC) signing. Defaults to `true` when `key` is absent; cannot be combined with `key` |
+| `oidc_handler` | string | No | Auth handler name to source an OIDC token from when no ambient OIDC provider (`SIGSTORE_ID_TOKEN`, GitHub Actions, SPIFFE) is available |
+| `fulcio_url` | string | Conditional | Fulcio CA URL that issues ephemeral signing certificates (required for keyless signing, e.g. `https://fulcio.sigstore.dev`) |
+| `rekor_url` | string | Conditional | Rekor transparency log endpoint (required when `tlog_upload` is enabled, including keyless signing unless `tlog_upload: false`; no default URL is hardcoded, e.g. `https://rekor.sigstore.dev`) |
+| `tlog_upload` | bool | No | Upload signature entry to Rekor. Defaults to `true` for keyless, `true` for key-based when `rekor_url` is set, `false` otherwise |
+| `referrers_mode` | string | No | Signature storage mode for `sign`: `oci-1-1` (default, OCI 1.1 referrer artifact) or `legacy` (`sha256-<digest>.sig` tag) |
+| `annotations` | object or string | No | Signature payload annotations (`sign` operation; map or comma-separated `key=value` pairs) |
+| `recursive` | bool | No | Sign child manifests of a multi-arch image index in addition to the index digest (`sign` operation) |
+| `fulcio_insecure_skip_verify` | bool | No | Skip Fulcio client-side SCT verification for private Fulcio deployments |
+| `retry` | bool, int, or object | No | Retry tuning for registry signature writes (`sign`): `true`, attempt count, or `{attempts, backoff, maxBackoff}` |
+| `output_signature` *(unreleased)* | string | No | Output file path for the detached base64 signature (`sign-blob`) |
+| `output_certificate` *(unreleased)* | string | No | Output file path for the Fulcio certificate PEM (`sign-blob`, keyless only) |
+| `bundle` *(unreleased)* | string | No | Bundle file path written by `sign-blob` or read by `verify-blob` |
+| `bundle_format` *(unreleased)* | string | No | Bundle format: `legacy` (default JSON) or `sigstore` (protobuf bundle; requires `trusted_root` on `verify-blob`) |
+| `signature` *(unreleased)* | string | No | Inline base64 detached signature (`verify-blob`) |
+| `signature_path` *(unreleased)* | string | No | Path to detached signature file (`verify-blob`) |
+| `certificate` *(unreleased)* | string | No | PEM certificate file to verify a keyless signature against (`verify-blob`) |
+| `certificate_identity` *(unreleased)* | string | Conditional | Expected SAN identity in the signing certificate (`verify-blob` keyless; or use `certificate_identity_regexp`) |
+| `certificate_identity_regexp` *(unreleased)* | string | Conditional | Go regular expression matching the certificate identity (`verify-blob` keyless) |
+| `certificate_oidc_issuer` *(unreleased)* | string | Conditional | Expected OIDC issuer in the signing certificate (`verify-blob` keyless; or use `certificate_oidc_issuer_regexp`) |
+| `certificate_oidc_issuer_regexp` *(unreleased)* | string | Conditional | Go regular expression matching the OIDC issuer (`verify-blob` keyless) |
+| `ca_roots` *(unreleased)* | string | No | PEM file of CA roots for private Fulcio verification (`verify-blob` legacy path) |
+| `ca_intermediates` *(unreleased)* | string | No | PEM file of intermediate CA certificates (`verify-blob` legacy path) |
+| `certificate_chain` *(unreleased)* | string | No | PEM certificate chain file (`verify-blob` legacy path) |
+| `trusted_root` *(unreleased)* | string | Conditional | Path to Sigstore `trusted_root.json` (required with `bundle_format: sigstore` on `verify-blob`) |
+| `ignore_tlog` *(unreleased)* | bool | No | Skip Rekor transparency log verification (`verify-blob`, e.g. for key-based signatures created without `tlog_upload`) |
+
+### Output
+
+| Field | Type | Description |
+| ------- | ------ | ------------- |
+| `success` | bool | Whether the operation succeeded |
+| `ref` | string | Signed artifact reference (`sign`) |
+| `digest` | string | Signed subject manifest digest (`sign`) or blob digest (`sign-blob`, *unreleased*), formatted as `sha256:...` |
+| `mediaType` | string | Subject manifest media type (`sign`) |
+| `signature_digest` | string | Digest of the signature referrer manifest or signature tag image (`sign`) |
+| `signed_digests` | array | All digests signed, including child manifests when `recursive: true` (`sign`) |
+| `referrers_mode` | string | Effective referrers storage mode (`oci-1-1` or `legacy`) |
+| `tlog_index` | int | Rekor transparency log entry index (when uploaded) |
+| `tlog_url` | string | Rekor transparency log entry URL (when uploaded) |
+| `certificate` | string | Ephemeral Fulcio signing certificate PEM (keyless signing) |
+| `error` | string | Error message on failure |
+| `verified` *(unreleased)* | bool | `true` when blob verification succeeded (`verify-blob`) |
+| `bundle_verified` *(unreleased)* | bool | Whether bundle/Rekor verification was performed (`verify-blob`) |
+| `path` *(unreleased)* | string | Signed blob file path (`sign-blob`) |
+| `signature` *(unreleased)* | string | Detached base64 signature (`sign-blob`) |
+| `signature_path` *(unreleased)* | string | File path written for `output_signature` (`sign-blob`) |
+| `certificate_path` *(unreleased)* | string | File path written for `output_certificate` (`sign-blob`) |
+| `bundle_path` *(unreleased)* | string | File path written for `bundle` (`sign-blob`) |
+| `bundle_format` *(unreleased)* | string | Bundle format written (`legacy` or `sigstore`) |
+
+### Examples
+
+```yaml
+# Sign a pushed OCI image using a key from an environment variable
+workflow:
+  actions:
+    sign-image:
+      provider: cosign
+      inputs:
+        operation: sign
+        ref: ghcr.io/myorg/myapp:v1.0.0
+        key: env://COSIGN_SIGNING_KEY
+        annotations:
+          org.opencontainers.image.source: https://github.com/myorg/myapp
+
+# Keyless OCI signing in CI with Sigstore Fulcio + Rekor
+workflow:
+  actions:
+    sign-keyless:
+      provider: cosign
+      inputs:
+        operation: sign
+        ref: ghcr.io/myorg/myapp@sha256:abc123...
+        fulcio_url: https://fulcio.sigstore.dev
+        rekor_url: https://rekor.sigstore.dev
+
+# Unreleased (requires cosign plugin > v0.1.0): sign a release checksums file
+# and verify the detached signature
+workflow:
+  actions:
+    sign-checksums:
+      provider: cosign
+      inputs:
+        operation: sign-blob
+        path: ./dist/SHA256SUMS
+        key: ./cosign.key
+        output_signature: ./dist/SHA256SUMS.sig
+    verify-checksums:
+      dependsOn: [sign-checksums]
+      provider: cosign
+      inputs:
+        operation: verify-blob
+        path: ./dist/SHA256SUMS
+        key: ./cosign.pub
+        signature_path: ./dist/SHA256SUMS.sig
+        ignore_tlog: true
 ```
 
 ---
@@ -2419,6 +2550,168 @@ workflow:
           rslvr: registry_index_json
         type: raw
         newline: false
+```
+
+---
+
+## oci
+
+Perform daemonless OCI container image and artifact operations -- inspect digests, manifests, configs, tags, and catalogs, or copy, build, mutate, push, and sign-ready publish OCI 1.1 artifacts -- without requiring Docker, Podman, or external `crane`/`oras` binaries.
+
+### Capabilities
+
+`from`, `action`
+
+### Operations
+
+**Read operations** (capabilities: `from`, `action`):
+
+| Operation | Description |
+| ----------- | ------------- |
+| `digest` | Resolve the digest, size, and media type of a remote image |
+| `manifest` | Fetch the raw manifest JSON for a remote image |
+| `config` | Fetch the OCI image configuration JSON (entrypoint, cmd, env, labels) |
+| `ls` | List tags in a remote repository |
+| `catalog` | List repositories in a registry |
+| `validate` | Validate remote image or index integrity (manifest, config, and layer digests) |
+| `blob` | Inspect or download an individual blob (layer) by digest |
+
+**Write operations** (capability: `action`):
+
+| Operation | Description |
+| ----------- | ------------- |
+| `pull` | Pull a remote image to a local Docker-style tarball |
+| `push` | Push a local tarball to a remote registry |
+| `push-artifact` | Assemble and push an arbitrary OCI 1.1 artifact (`artifactType`, optional config blob, raw-file layers) |
+| `copy` | Copy an image or multi-arch index between registries (blobs before manifest, optional `skipIfExists` and referrer mirroring) |
+| `append` | Append file, directory, or tarball layers onto a base image (or `scratch`) |
+| `mutate` | Modify image config, annotations, or layers and push to a registry or write to a local tarball |
+| `tag` | Add a new tag to an existing remote image without re-pushing blobs |
+| `index` | Create a multi-arch OCI image index from per-platform manifests |
+| `export` | Export the flattened image filesystem to a local tarball |
+| `flatten` | Squash all image layers into a single layer |
+| `rebase` | Swap base layers of an image onto a new base image |
+| `delete` | Delete an image reference from a registry |
+
+### Inputs
+
+| Field | Type | Required | Description |
+| ------- | ------ | :--------: | ------------- |
+| `operation` | string | Yes | Operation to execute (see tables above) |
+| `ref` | string | Conditional | Image or artifact reference (e.g. `ghcr.io/myorg/myapp:v1`, or `scratch` for `append`/`mutate`) |
+| `src` | string | Conditional | Source image reference (`copy` operation) |
+| `dst` | string | Conditional | Destination image reference (`copy`, `append`, `mutate`, `flatten`, `rebase`; required when `ref` is `scratch`) |
+| `repository` | string | Conditional | Repository path (`ls` operation, e.g. `ghcr.io/myorg/myapp`) |
+| `registry` | string | Conditional | Registry hostname (`catalog` operation, e.g. `ghcr.io`) |
+| `path` | string | Conditional | Local file path for `pull`, `push`, `export`, or optional `blob` download |
+| `platform` | string | No | Target `os/arch[/variant]` for multi-arch images (`all` copies the full index in `copy`) |
+| `skipIfExists` | bool | No | Skip `copy` when the destination already holds the matching digest (`force: false` is an alias) |
+| `force` | bool | No | Set to `false` as an alias for `skipIfExists: true` in `copy` |
+| `preserveReferrers` | bool | No | Mirror attached OCI referrers (signatures, attestations, SBOMs) during `copy` (default: `true`) |
+| `retry` | bool, int, or object | No | Retry transient registry errors (`408`/`429`/`5xx`) on `pull`, `push`, `push-artifact`, and `copy` |
+| `layers` | array | Conditional | File, directory, or tarball paths to append as layers (`append` and `mutate`) |
+| `layer_root` | string | No | Container path prefix for raw files/directories in `layers` (e.g. `/usr/local/bin`) |
+| `layer_mode` | string or int | No | Octal Unix file mode for regular files in appended layers (e.g. `"0755"`, useful when building on Windows) |
+| `artifact_type` | string | Conditional | Top-level OCI 1.1 `artifactType` (`push-artifact` operation) |
+| `artifact_layers` | array | Conditional | Array of `{path, media_type, annotations?}` raw-file blobs for `push-artifact` (`>= 1` required) |
+| `config_media_type` | string | Conditional | Config descriptor media type for `push-artifact` (required when `config_path` or `config_inline` is set; defaults to `application/vnd.oci.empty.v1+json`) |
+| `config_path` | string | No | Path to config blob file for `push-artifact` (mutually exclusive with `config_inline`) |
+| `config_inline` | string | No | Inline config blob content for `push-artifact` (mutually exclusive with `config_path`) |
+| `manifests` | array | Conditional | Array of `{ref, platform?}` per-platform images for `index` |
+| `config` | object | No | Nested image config mutations (`env`, `labels`, `entrypoint`, `cmd`, `user`, `workdir`) for `mutate` |
+| `entrypoint` | string or array | No | Container entrypoint override (`mutate`) |
+| `cmd` | string or array | No | Container command override (`mutate`) |
+| `user` | string | No | Container user override (`mutate`) |
+| `workdir` | string | No | Container working directory override (`mutate`) |
+| `env` | string, array, or object | No | Environment variables for `mutate` (`KEY=VALUE` list, map, or comma-separated string) |
+| `labels` | object or string | No | Image config labels (`mutate`) |
+| `annotations` | object or string | No | OCI manifest annotations (`mutate` and `push-artifact`) |
+| `exposed_ports` | array | No | Exposed ports for `mutate` (e.g. `["8080/tcp"]`) |
+| `set_platform` | string | No | Target `os/arch[/variant]` written to image config (`mutate`) |
+| `output` | string | No | Write result of `append` or `mutate` to a local tarball instead of pushing |
+| `tag` | string | Conditional | New tag name to apply (`tag` operation) |
+| `old_base` | string | Conditional | Original base image reference (`rebase` operation) |
+| `new_base` | string | Conditional | Replacement base image reference (`rebase` operation) |
+| `digest` | string | Conditional | Blob digest (`sha256:...`) to read (`blob` operation) |
+
+### Output
+
+| Field | Type | Description |
+| ------- | ------ | ------------- |
+| `success` | bool | Whether the operation succeeded |
+| `skipped` | bool | Whether `copy` was skipped because the destination digest already matched |
+| `ref` | string | Resolved or destination image reference |
+| `src` | string | Source image reference (`copy`) |
+| `dst` | string | Destination image reference (`copy`) |
+| `digest` | string | Manifest or blob digest (`sha256:...`) |
+| `size` | int | Image, artifact, or blob size in bytes |
+| `mediaType` | string | OCI manifest or blob media type |
+| `artifactType` | string | Top-level OCI 1.1 `artifactType` (`push-artifact`) |
+| `layerDigests` | array | Digests of pushed raw-file layers in manifest order (`push-artifact`) |
+| `manifest` | string | Raw manifest JSON (`manifest`) |
+| `config` | string | Raw image config JSON (`config`) |
+| `repository` | string | Repository path (`ls`) |
+| `tags` | array | Repository tag names (`ls`) |
+| `registry` | string | Registry hostname (`catalog`) |
+| `repositories` | array | Registry repository names (`catalog`) |
+| `path` | string | Local tarball output path (`pull`, `export`, local `append`/`mutate`) |
+| `tag` | string | Applied tag reference (`tag`) |
+| `layerCount` | int | Number of image layers (`validate`) |
+| `referrersCopied` | int | Number of attached referrer manifests mirrored (`copy`) |
+| `error` | string | Validation failure message when `success` is `false` (`validate`) |
+
+### Examples
+
+```yaml
+# Resolve an image digest in a resolver (from capability)
+resolvers:
+  base_image:
+    resolve:
+      with:
+        - provider: oci
+          inputs:
+            operation: digest
+            ref: cgr.dev/chainguard/static:latest
+
+# Build and push a container image from a compiled binary without Docker
+workflow:
+  actions:
+    publish-image:
+      provider: oci
+      inputs:
+        operation: mutate
+        ref: cgr.dev/chainguard/static:latest
+        layers:
+          - ./dist/myapp
+        layer_root: /usr/local/bin
+        layer_mode: "0755"
+        entrypoint: ["/usr/local/bin/myapp"]
+        dst: ghcr.io/myorg/myapp:v1.0.0
+
+# Mirror an image across registries idempotently, preserving signatures
+workflow:
+  actions:
+    mirror-release:
+      provider: oci
+      inputs:
+        operation: copy
+        src: ghcr.io/myorg/myapp:v1.0.0
+        dst: registry.example.com/myorg/myapp:v1.0.0
+        skipIfExists: true
+        preserveReferrers: true
+
+# Push a custom OCI 1.1 artifact with raw-file layers
+workflow:
+  actions:
+    push-bundle:
+      provider: oci
+      inputs:
+        operation: push-artifact
+        ref: ghcr.io/myorg/policies:v1.0.0
+        artifact_type: application/vnd.example.policy.v1
+        artifact_layers:
+          - path: ./policy.yaml
+            media_type: application/vnd.example.policy.layer.v1+yaml
 ```
 
 ---

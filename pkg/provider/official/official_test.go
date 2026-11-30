@@ -20,10 +20,19 @@ func TestNewRegistry_AllNamesPresent(t *testing.T) {
 	r := NewRegistry()
 
 	expected := []string{
-		"directory", "env", "exec", "git", "github", "hcl",
-		"identity", "kubeconfig", "metadata", "secret", "sleep",
+		"cosign", "directory", "env", "exec", "git", "github", "hcl",
+		"identity", "kubeconfig", "metadata", "oci", "secret", "sleep",
 	}
 	assert.Equal(t, expected, r.Names())
+}
+
+func TestDefaultProviders_SortedUniqueNames(t *testing.T) {
+	providers := DefaultProviders()
+	require.NotEmpty(t, providers)
+
+	for i := 1; i < len(providers); i++ {
+		assert.Less(t, providers[i-1].Name, providers[i].Name, "DefaultProviders() must remain strictly sorted by Name")
+	}
 }
 
 func TestRegistry_Get(t *testing.T) {
@@ -35,6 +44,8 @@ func TestRegistry_Get(t *testing.T) {
 	}{
 		{name: "known provider", query: "exec", wantFound: true, wantName: "exec"},
 		{name: "another known provider", query: "github", wantFound: true, wantName: "github"},
+		{name: "cosign provider", query: "cosign", wantFound: true, wantName: "cosign"},
+		{name: "oci provider", query: "oci", wantFound: true, wantName: "oci"},
 		{name: "unknown provider", query: "nonexistent", wantFound: false},
 		{name: "empty string", query: "", wantFound: false},
 		{name: "builtin provider not in list", query: "cel", wantFound: false},
@@ -62,6 +73,8 @@ func TestRegistry_Has(t *testing.T) {
 		want  bool
 	}{
 		{name: "known", query: "exec", want: true},
+		{name: "cosign", query: "cosign", want: true},
+		{name: "oci", query: "oci", want: true},
 		{name: "unknown", query: "terraform", want: false},
 		{name: "builtin not extracted", query: "file", want: false},
 	}
@@ -154,6 +167,22 @@ func TestDefaultProviders_CapabilitiesAndAuthHandlers(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "github", gh.AuthHandler)
 	assert.Equal(t, []string{"from", "transform", "action", "state"}, gh.Capabilities)
+
+	cosignProv, ok := r.Get("cosign")
+	require.True(t, ok)
+	assert.Equal(t, "cosign", cosignProv.CatalogRef)
+	assert.Equal(t, "latest", cosignProv.DefaultVersion)
+	assert.NotEmpty(t, cosignProv.Description)
+	assert.Empty(t, cosignProv.AuthHandler)
+	assert.Equal(t, []string{"action"}, cosignProv.Capabilities)
+
+	ociProv, ok := r.Get("oci")
+	require.True(t, ok)
+	assert.Equal(t, "oci", ociProv.CatalogRef)
+	assert.Equal(t, "latest", ociProv.DefaultVersion)
+	assert.NotEmpty(t, ociProv.Description)
+	assert.Empty(t, ociProv.AuthHandler)
+	assert.Equal(t, []string{"from", "action"}, ociProv.Capabilities)
 }
 
 func TestDefaultProviders_Count(t *testing.T) {
