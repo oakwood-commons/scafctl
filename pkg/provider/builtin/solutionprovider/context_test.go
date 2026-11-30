@@ -5,10 +5,9 @@ package solutionprovider
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
-
-	"errors"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/oakwood-commons/scafctl/pkg/action"
