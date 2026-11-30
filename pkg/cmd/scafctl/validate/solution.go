@@ -6,7 +6,6 @@ package validate
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
@@ -120,9 +119,8 @@ func newValidateSolutionPreRunE(opts *solutionOptions, cliParams *settings.Run, 
 	}
 }
 
-func newValidateSolutionRunE(opts *solutionOptions, cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) func(*cobra.Command, []string) error {
+func newValidateSolutionRunE(opts *solutionOptions, cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, _ []string) error {
-		cliParams.EntryPointSettings.Path = filepath.Join(path, cmd.Name())
 		ctx := settings.IntoContext(cmd.Context(), cliParams)
 		if lgr := logger.FromContext(cmd.Context()); lgr != nil {
 			ctx = logger.WithLogger(ctx, lgr)

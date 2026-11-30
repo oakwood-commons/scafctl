@@ -6,7 +6,6 @@ package config
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -40,7 +39,7 @@ type ViewOptions struct {
 // CommandView creates the 'config view' command.
 //
 //nolint:dupl // Cobra command boilerplate is intentionally similar across commands
-func CommandView(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandView(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &ViewOptions{}
 
 	cCmd := &cobra.Command{
@@ -78,7 +77,6 @@ func CommandView(cliParams *settings.Run, ioStreams *terminal.IOStreams, path st
 			  scafctl config view --source=env
 		`), settings.CliBinaryName, cliParams.BinaryName),
 		RunE: func(cCmd *cobra.Command, _ []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cCmd.Use)
 			ctx := settings.IntoContext(cCmd.Context(), cliParams)
 
 			if lgr := logger.FromContext(cCmd.Context()); lgr != nil {

@@ -58,9 +58,9 @@ type runCommandConfig struct {
 }
 
 // makeRunEFunc creates a RunE function for run subcommands
-func makeRunEFunc(cfg runCommandConfig, cmdName string) func(*cobra.Command, []string) error {
+func makeRunEFunc(cfg runCommandConfig, _ string) func(*cobra.Command, []string) error {
+	_ = cfg.path
 	return func(cCmd *cobra.Command, args []string) error {
-		cfg.cliParams.EntryPointSettings.Path = filepath.Join(cfg.path, cmdName)
 		ctx := settings.IntoContext(cCmd.Context(), cfg.cliParams)
 
 		lgr := logger.FromContext(cCmd.Context())

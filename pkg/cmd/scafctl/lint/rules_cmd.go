@@ -7,7 +7,6 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -34,7 +33,7 @@ type RulesOptions struct {
 }
 
 // CommandRules creates the 'lint rules' command.
-func CommandRules(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandRules(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &RulesOptions{}
 
 	cCmd := &cobra.Command{
@@ -61,7 +60,6 @@ func CommandRules(cliParams *settings.Run, ioStreams *terminal.IOStreams, path s
 			  scafctl lint rules -o json
 		`),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cmd.Use)
 			ctx := settings.IntoContext(cmd.Context(), cliParams)
 
 			if lgr := logger.FromContext(cmd.Context()); lgr != nil {

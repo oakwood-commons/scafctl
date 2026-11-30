@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -45,7 +44,7 @@ type renameCommandConfig struct {
 // newRenameCommand builds a `refactor rename <kind>` subcommand. All rename
 // subcommands share identical flag/context wiring and differ only by the
 // kind-specific config, so the logic lives here once.
-func newRenameCommand(cliParams *settings.Run, path string, cfg renameCommandConfig) *cobra.Command {
+func newRenameCommand(cliParams *settings.Run, _ string, cfg renameCommandConfig) *cobra.Command {
 	opts := &renameOptions{CliParams: cliParams}
 
 	binaryName := cliParams.BinaryName
@@ -61,7 +60,6 @@ func newRenameCommand(cliParams *settings.Run, path string, cfg renameCommandCon
 		Args:         cobra.ExactArgs(2),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cmd.Name())
 			ctx := settings.IntoContext(cmd.Context(), cliParams)
 			ctx = logger.WithLogger(ctx, logger.FromContext(cmd.Context()))
 			return runRename(ctx, opts, cfg.kind, cfg.rename, args[0], args[1])

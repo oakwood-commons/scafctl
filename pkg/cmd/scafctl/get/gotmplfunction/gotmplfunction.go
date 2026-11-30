@@ -7,7 +7,6 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/oakwood-commons/kvx/pkg/tui"
@@ -58,27 +57,27 @@ type Options struct {
 
 // CommandFunctions creates the canonical 'get template functions' subcommand,
 // wired as a child of the 'get template' group.
-func CommandFunctions(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
-	return newCommand(cliParams, ioStreams, path, "functions", nil, "", false)
+func CommandFunctions(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	return newCommand(cliParams, ioStreams, "functions", nil, "", false)
 }
 
 // CommandGotmplFunctionDeprecated creates the hidden, deprecated
 // 'get go-template-functions' leaf command. It shares the same RunE/flags as the
 // canonical 'get template functions' child via newCommand.
-func CommandGotmplFunctionDeprecated(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandGotmplFunctionDeprecated(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	name := cliParams.BinaryName
 	if name == "" {
 		name = settings.CliBinaryName
 	}
 	deprecated := fmt.Sprintf(`use "%s get template functions" instead`, name)
-	return newCommand(cliParams, ioStreams, path, "go-template-functions", []string{"gotmpl-funcs", "gotmpl", "gtf"}, deprecated, true)
+	return newCommand(cliParams, ioStreams, "go-template-functions", []string{"gotmpl-funcs", "gotmpl", "gtf"}, deprecated, true)
 }
 
 // newCommand is the shared builder for both the canonical
 // 'get template functions' child and the deprecated 'get go-template-functions'
 // leaf. Both forms wire identical Options, RunE, and flags so their behavior is
 // guaranteed to match.
-func newCommand(cliParams *settings.Run, ioStreams *terminal.IOStreams, path, use string, aliases []string, deprecated string, hidden bool) *cobra.Command {
+func newCommand(cliParams *settings.Run, ioStreams *terminal.IOStreams, use string, aliases []string, deprecated string, hidden bool) *cobra.Command {
 	options := &Options{}
 
 	name := cliParams.BinaryName
@@ -125,7 +124,6 @@ Examples:
 		Deprecated: deprecated,
 		Hidden:     hidden,
 		RunE: func(cCmd *cobra.Command, args []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cCmd.Use)
 			ctx := settings.IntoContext(cCmd.Context(), cliParams)
 
 			options.IOStreams = ioStreams

@@ -5,7 +5,6 @@ package options
 
 import (
 	"fmt"
-	"path/filepath"
 
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
@@ -15,7 +14,7 @@ import (
 
 // CommandOptions returns a cobra.Command that prints global (persistent) flags
 // applicable to all commands, similar to kubectl options.
-func CommandOptions(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandOptions(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	return &cobra.Command{
 		Use:          "options",
 		Short:        "List global command-line options (applies to all commands)",
@@ -23,7 +22,6 @@ func CommandOptions(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cmd.Use)
 			ctx := settings.IntoContext(cmd.Context(), cliParams)
 
 			w := writer.FromContext(cmd.Context())

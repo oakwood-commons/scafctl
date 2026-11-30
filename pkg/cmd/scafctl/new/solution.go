@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -34,7 +33,7 @@ type SolutionOptions struct {
 }
 
 // CommandSolution creates the 'new solution' command.
-func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &SolutionOptions{}
 
 	binaryName := settings.CliBinaryName
@@ -85,7 +84,6 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, pat
 		`), settings.CliBinaryName, binaryName),
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cmd.Name())
 			ctx := settings.IntoContext(cmd.Context(), cliParams)
 
 			if lgr := logger.FromContext(cmd.Context()); lgr != nil {

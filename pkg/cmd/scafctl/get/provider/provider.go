@@ -56,7 +56,7 @@ type Options struct {
 }
 
 // CommandProvider creates the 'get provider' subcommand
-func CommandProvider(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandProvider(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	options := &Options{}
 	binName := cliParams.BinaryName
 	if binName == "" {
@@ -113,7 +113,6 @@ Examples:
   # Get provider details as JSON
   scafctl get provider http -o json`, settings.CliBinaryName, binName),
 		RunE: func(cCmd *cobra.Command, args []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cCmd.Use)
 			ctx := settings.IntoContext(cCmd.Context(), cliParams)
 
 			options.IOStreams = ioStreams

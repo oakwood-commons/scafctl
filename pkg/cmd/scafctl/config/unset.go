@@ -6,7 +6,6 @@ package config
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	appconfig "github.com/oakwood-commons/scafctl/pkg/config"
@@ -29,7 +28,7 @@ type UnsetOptions struct {
 // CommandUnset creates the 'config unset' command.
 //
 //nolint:dupl // Cobra command boilerplate is intentionally similar across commands
-func CommandUnset(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandUnset(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &UnsetOptions{}
 
 	cCmd := &cobra.Command{
@@ -49,7 +48,6 @@ func CommandUnset(cliParams *settings.Run, ioStreams *terminal.IOStreams, path s
 		`),
 		Args: cobra.ExactArgs(1),
 		RunE: func(cCmd *cobra.Command, args []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cCmd.Use)
 			ctx := settings.IntoContext(cCmd.Context(), cliParams)
 
 			if lgr := logger.FromContext(cCmd.Context()); lgr != nil {

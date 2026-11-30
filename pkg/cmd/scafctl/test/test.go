@@ -59,7 +59,6 @@ under a tests/ directory.`, path, path),
 			}
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, "test")
 			ctx := settings.IntoContext(cmd.Context(), cliParams)
 
 			opts.IOStreams = ioStreams

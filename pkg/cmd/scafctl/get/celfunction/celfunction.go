@@ -7,7 +7,6 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/oakwood-commons/kvx/pkg/tui"
@@ -56,26 +55,26 @@ type Options struct {
 
 // CommandFunctions creates the canonical 'get cel functions' subcommand,
 // wired as a child of the 'get cel' group.
-func CommandFunctions(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
-	return newCommand(cliParams, ioStreams, path, "functions", nil, "", false)
+func CommandFunctions(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	return newCommand(cliParams, ioStreams, "functions", nil, "", false)
 }
 
 // CommandCelFunctionDeprecated creates the hidden, deprecated 'get cel-functions'
 // leaf command. It shares the same RunE/flags as the canonical
 // 'get cel functions' child via newCommand.
-func CommandCelFunctionDeprecated(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandCelFunctionDeprecated(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	name := cliParams.BinaryName
 	if name == "" {
 		name = settings.CliBinaryName
 	}
 	deprecated := fmt.Sprintf(`use "%s get cel functions" instead`, name)
-	return newCommand(cliParams, ioStreams, path, "cel-functions", []string{"cel-funcs", "cf"}, deprecated, true)
+	return newCommand(cliParams, ioStreams, "cel-functions", []string{"cel-funcs", "cf"}, deprecated, true)
 }
 
 // newCommand is the shared builder for both the canonical 'get cel functions'
 // child and the deprecated 'get cel-functions' leaf. Both forms wire identical
 // Options, RunE, and flags so their behavior is guaranteed to match.
-func newCommand(cliParams *settings.Run, ioStreams *terminal.IOStreams, path, use string, aliases []string, deprecated string, hidden bool) *cobra.Command {
+func newCommand(cliParams *settings.Run, ioStreams *terminal.IOStreams, use string, aliases []string, deprecated string, hidden bool) *cobra.Command {
 	options := &Options{}
 
 	name := cliParams.BinaryName
@@ -119,7 +118,6 @@ Examples:
 		Deprecated: deprecated,
 		Hidden:     hidden,
 		RunE: func(cCmd *cobra.Command, args []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cCmd.Use)
 			ctx := settings.IntoContext(cCmd.Context(), cliParams)
 
 			options.IOStreams = ioStreams

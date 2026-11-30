@@ -6,7 +6,6 @@ package config
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -30,7 +29,7 @@ type SetOptions struct {
 }
 
 // CommandSet creates the 'config set' command.
-func CommandSet(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandSet(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &SetOptions{}
 
 	cCmd := &cobra.Command{
@@ -58,7 +57,6 @@ func CommandSet(cliParams *settings.Run, ioStreams *terminal.IOStreams, path str
 		`),
 		Args: cobra.ExactArgs(2),
 		RunE: func(cCmd *cobra.Command, args []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cCmd.Use)
 			ctx := settings.IntoContext(cCmd.Context(), cliParams)
 
 			if lgr := logger.FromContext(cCmd.Context()); lgr != nil {

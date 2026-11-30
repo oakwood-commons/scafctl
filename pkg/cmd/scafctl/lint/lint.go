@@ -10,7 +10,6 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -131,7 +130,7 @@ func CommandLint(cliParams *settings.Run, ioStreams *terminal.IOStreams, path st
 		`), settings.CliBinaryName, bin),
 		Args:         cobra.MaximumNArgs(1),
 		PreRunE:      newLintPreRunE(options, cliParams, ioStreams, "lint"),
-		RunE:         newLintRunE(options, cliParams, path),
+		RunE:         newLintRunE(options, cliParams),
 		SilenceUsage: true,
 	}
 
@@ -148,7 +147,7 @@ func CommandLint(cliParams *settings.Run, ioStreams *terminal.IOStreams, path st
 
 // CommandLintSolution creates the 'lint solution' subcommand so 'lint solution'
 // works symmetrically alongside bare 'lint'.
-func CommandLintSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandLintSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	options := &Options{
 		CliParams: cliParams,
 		IOStreams: ioStreams,
@@ -183,7 +182,7 @@ func CommandLintSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams,
 		`), settings.CliBinaryName, bin),
 		Args:         cobra.MaximumNArgs(1),
 		PreRunE:      newLintPreRunE(options, cliParams, ioStreams, "lint solution"),
-		RunE:         newLintRunE(options, cliParams, path),
+		RunE:         newLintRunE(options, cliParams),
 		SilenceUsage: true,
 	}
 
@@ -233,9 +232,8 @@ func newLintPreRunE(options *Options, cliParams *settings.Run, ioStreams *termin
 	}
 }
 
-func newLintRunE(options *Options, cliParams *settings.Run, path string) func(*cobra.Command, []string) error {
+func newLintRunE(options *Options, cliParams *settings.Run) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, _ []string) error {
-		cliParams.EntryPointSettings.Path = filepath.Join(path, cmd.Name())
 		ctx := settings.IntoContext(cmd.Context(), cliParams)
 		lgr := logger.FromContext(cmd.Context())
 		ctx = logger.WithLogger(ctx, lgr)

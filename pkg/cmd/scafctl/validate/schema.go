@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
@@ -31,7 +30,7 @@ type schemaOptions struct {
 // CommandValidateSchema creates the 'validate schema' subcommand. It validates
 // arbitrary data (JSON or YAML) against a JSON Schema (JSON or YAML). It does
 // NOT run lint -- it operates on arbitrary data, not on a scafctl solution.
-func CommandValidateSchema(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandValidateSchema(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &schemaOptions{}
 
 	binaryName := cliParams.BinaryName
@@ -92,7 +91,6 @@ Examples:
 				return exitcode.WithCode(fmt.Errorf("missing required flags: %s", strings.Join(missing, ", ")), exitcode.InvalidInput)
 			}
 
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cmd.Name())
 			ctx := settings.IntoContext(cmd.Context(), cliParams)
 			if lgr := logger.FromContext(cmd.Context()); lgr != nil {
 				ctx = logger.WithLogger(ctx, lgr)

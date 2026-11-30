@@ -6,7 +6,6 @@ package explain
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -31,7 +30,7 @@ type SchemaOptions struct {
 }
 
 // CommandSchema creates the 'explain <kind>' subcommand for schema browsing
-func CommandSchema(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandSchema(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	options := &SchemaOptions{}
 
 	// Get available kinds for documentation
@@ -81,7 +80,6 @@ Examples:
   scafctl explain resolver`, strings.Join(kindNames, ", ")),
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cCmd *cobra.Command, args []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cCmd.Use)
 			ctx := settings.IntoContext(cCmd.Context(), cliParams)
 
 			options.IOStreams = ioStreams

@@ -1066,8 +1066,6 @@ func TestCommandSchema_RunE_Executes(t *testing.T) {
 	assert.Equal(t, `"scafctl Configuration"`,
 		strings.TrimRight(stdout.String(), "\n"),
 		"RunE must route through SchemaOptions.Run and emit CEL-filtered output")
-	assert.Equal(t, filepath.Join("mycli", "schema"), cliParams.EntryPointSettings.Path,
-		"RunE must record the entrypoint path for telemetry")
 }
 
 func TestSchemaOptions_Run_MissingWriter(t *testing.T) {

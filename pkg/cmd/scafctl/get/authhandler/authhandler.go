@@ -9,7 +9,6 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -88,7 +87,7 @@ type Options struct {
 }
 
 // CommandAuthHandler creates the 'get auth-handler' subcommand.
-func CommandAuthHandler(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandAuthHandler(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	options := &Options{}
 	binName := cliParams.BinaryName
 	if binName == "" {
@@ -150,7 +149,6 @@ func CommandAuthHandler(cliParams *settings.Run, ioStreams *terminal.IOStreams, 
 			return names, cobra.ShellCompDirectiveNoFileComp
 		},
 		RunE: func(cCmd *cobra.Command, args []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cCmd.Use)
 			ctx := settings.IntoContext(cCmd.Context(), cliParams)
 
 			options.IOStreams = ioStreams

@@ -228,7 +228,6 @@ package foo
 import (
     "context"
     "fmt"
-    "path/filepath"
 
     "github.com/oakwood-commons/scafctl/pkg/cmd/flags"
     "github.com/oakwood-commons/scafctl/pkg/logger"
@@ -254,7 +253,7 @@ type BarOptions struct {
 }
 
 // CommandBar creates the 'foo bar' subcommand.
-func CommandBar(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandBar(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
     options := &BarOptions{}
 
     cCmd := &cobra.Command{
@@ -270,8 +269,6 @@ Examples:
   # With verbose output
   scafctl foo bar -f config.yaml --verbose`,
         RunE: func(cCmd *cobra.Command, args []string) error {
-            // Set up entry point path for tracing
-            cliParams.EntryPointSettings.Path = filepath.Join(path, cCmd.Use)
             ctx := settings.IntoContext(context.Background(), cliParams)
 
             // Get logger from parent context
@@ -752,7 +749,6 @@ if err := cCmd.Flags().MarkHidden("internal-flag"); err != nil {
 ```go
 func RunE(cCmd *cobra.Command, args []string) error {
     // 1. Create base context with settings
-    cliParams.EntryPointSettings.Path = filepath.Join(path, cCmd.Use)
     ctx := settings.IntoContext(context.Background(), cliParams)
 
     // 2. Attach logger from parent (or create new)
@@ -995,15 +991,13 @@ For consistent command setup across related subcommands:
 type runCommandConfig struct {
     cliParams     *settings.Run
     ioStreams     *terminal.IOStreams
-    path          string
     runner        interface{ Run(context.Context) error }
     getOutputFn   func() string
     setIOStreamFn func(*terminal.IOStreams, *settings.Run)
 }
 
-func makeRunEFunc(cfg runCommandConfig, cmdUse string) func(*cobra.Command, []string) error {
+func makeRunEFunc(cfg runCommandConfig) func(*cobra.Command, []string) error {
     return func(cCmd *cobra.Command, args []string) error {
-        cfg.cliParams.EntryPointSettings.Path = filepath.Join(cfg.path, cmdUse)
         ctx := settings.IntoContext(context.Background(), cfg.cliParams)
 
         lgr := logger.FromContext(cCmd.Context())
@@ -1117,7 +1111,6 @@ package mycommand
 
 import (
     "context"
-    "path/filepath"
 
     "github.com/oakwood-commons/scafctl/pkg/logger"
     "github.com/oakwood-commons/scafctl/pkg/settings"
@@ -1132,7 +1125,7 @@ type Options struct {
     Name      string `json:"name" yaml:"name" doc:"Name" example:"example" maxLength:"255"`
 }
 
-func Command(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func Command(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
     opts := &Options{}
     
     cmd := &cobra.Command{
@@ -1140,7 +1133,6 @@ func Command(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string
         Short:        "Does something",
         SilenceUsage: true,
         RunE: func(cmd *cobra.Command, args []string) error {
-            cliParams.EntryPointSettings.Path = filepath.Join(path, cmd.Use)
             ctx := settings.IntoContext(context.Background(), cliParams)
             
             if lgr := logger.FromContext(cmd.Context()); lgr != nil {

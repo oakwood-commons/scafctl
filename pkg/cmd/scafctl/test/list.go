@@ -6,7 +6,6 @@ package test
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
@@ -38,7 +37,7 @@ type ListOptions struct {
 }
 
 // CommandList creates the 'test list' subcommand.
-func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &ListOptions{}
 
 	cCmd := &cobra.Command{
@@ -75,7 +74,6 @@ Examples:
 		SilenceUsage: true,
 		PreRunE:      newVersionedPositionalPreRunE(&opts.File, cliParams, ioStreams, "test list"),
 		RunE: func(cCmd *cobra.Command, _ []string) error {
-			cliParams.EntryPointSettings.Path = filepath.Join(path, cCmd.Name())
 			ctx := settings.IntoContext(cCmd.Context(), cliParams)
 
 			opts.IOStreams = ioStreams
