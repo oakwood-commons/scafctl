@@ -6,15 +6,14 @@ package plugins
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
-	"github.com/oakwood-commons/scafctl/pkg/catalog/search"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
@@ -69,19 +68,8 @@ type SearchOptions struct {
 	flags.KvxOutputFlags
 }
 
-// SearchItem is a single row rendered by the plugins search command.
-type SearchItem struct {
-	Name             string `json:"name"                       yaml:"name"                       doc:"Plugin artifact name" example:"github" maxLength:"255"`
-	Kind             string `json:"kind"                       yaml:"kind"                       doc:"Plugin kind (provider or auth-handler)" example:"provider" maxLength:"30"`
-	Version          string `json:"version"                    yaml:"version"                    doc:"Available catalog version" example:"1.2.0" maxLength:"64"`
-	Installed        bool   `json:"installed"                  yaml:"installed"                  doc:"Whether the plugin is cached locally for the current platform"`
-	InstalledVersion string `json:"installedVersion,omitempty" yaml:"installedVersion,omitempty" doc:"Locally cached plugin version for the current platform" example:"1.2.0" maxLength:"64"`
-	Catalog          string `json:"catalog"                    yaml:"catalog"                    doc:"Source catalog name(s)" example:"official" maxLength:"255"`
-	Description      string `json:"description"                yaml:"description"                doc:"Plugin summary description" example:"Interact with the GitHub API" maxLength:"5000"`
-	DisplayName      string `json:"displayName,omitempty"      yaml:"displayName,omitempty"      doc:"Human-friendly plugin name" example:"GitHub" maxLength:"128"`
-	Category         string `json:"category,omitempty"         yaml:"category,omitempty"         doc:"Plugin category" example:"scm" maxLength:"64"`
-	Origin           string `json:"origin,omitempty"           yaml:"origin,omitempty"           doc:"Local catalog artifact provenance" example:"built" maxLength:"255"`
-}
+// SearchItem aliases plugin.SearchResult for CLI rendering and tests.
+type SearchItem = plugin.SearchResult
 
 // CommandSearch creates the 'plugins search' subcommand.
 func CommandSearch(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
@@ -234,16 +222,6 @@ func runSearch(ctx context.Context, opts *SearchOptions, kvxOpts *kvx.OutputOpti
 	if cacheDir == "" {
 		cacheDir = settings.PluginCacheDirFor(binName)
 	}
-	cache := plugin.NewCache(cacheDir)
-	cachedKeys, cacheErr := inspectPluginCacheRoot(cache)
-	if cacheErr != nil {
-		if opts.CacheDir != "" {
-			err := fmt.Errorf("failed to read plugin cache: %w", cacheErr)
-			w.Errorf("%v", err)
-			return exitcode.WithCode(err, exitcode.InvalidInput)
-		}
-		log.V(1).Info("plugin cache unavailable during search, skipping install status enrichment", "error", cacheErr)
-	}
 
 	targetCatalog := strings.TrimSpace(opts.Catalog)
 	if opts.Local {
@@ -251,7 +229,7 @@ func runSearch(ctx context.Context, opts *SearchOptions, kvxOpts *kvx.OutputOpti
 	}
 	isAllCatalogs := opts.AllCatalogs || strings.EqualFold(targetCatalog, "all")
 
-	results, err := search.Search(ctx, log, search.Options{
+	items, err := plugin.SearchCatalog(ctx, log, plugin.SearchCatalogOptions{
 		Query:             opts.Query,
 		Kinds:             kinds,
 		Catalog:           targetCatalog,
@@ -260,13 +238,18 @@ func runSearch(ctx context.Context, opts *SearchOptions, kvxOpts *kvx.OutputOpti
 		AllVersions:       opts.AllVersions,
 		IncludePreRelease: opts.PreRelease,
 		Insecure:          opts.Insecure,
+		Cache:             plugin.NewCache(cacheDir),
+		StrictCache:       opts.CacheDir != "",
 	})
 	if err != nil {
 		w.Errorf("%v", err)
+		if errors.Is(err, plugin.ErrCacheRead) {
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 
-	if len(results) == 0 {
+	if len(items) == 0 {
 		if writeErr := writeEmptySliceResults[SearchItem](kvxOpts); writeErr != nil {
 			return writeErr
 		}
@@ -284,94 +267,5 @@ func runSearch(ctx context.Context, opts *SearchOptions, kvxOpts *kvx.OutputOpti
 		return nil
 	}
 
-	hostPlatform := plugin.CurrentPlatform()
-	items := make([]SearchItem, len(results))
-	for i, r := range results {
-		var installed bool
-		var installedVer string
-		if len(cachedKeys) > 0 && plugin.IsValidPluginSegment(r.Name) {
-			cacheKey := plugin.PluginCacheKey(r.Name, solution.PluginKind(r.Kind))
-			if _, present := cachedKeys[cacheKey]; present {
-				installed, installedVer = resolveCachedPluginVersion(cache, cacheKey, r.Version, hostPlatform, opts.AllVersions)
-			}
-		}
-		items[i] = SearchItem{
-			Name:             r.Name,
-			Kind:             r.Kind,
-			Version:          r.Version,
-			Installed:        installed,
-			InstalledVersion: installedVer,
-			Catalog:          r.Catalog,
-			Description:      r.Description,
-			DisplayName:      r.DisplayName,
-			Category:         r.Category,
-			Origin:           r.Origin,
-		}
-	}
-
 	return kvxOpts.Write(items)
-}
-
-// inspectPluginCacheRoot validates that the root plugin cache directory is
-// either absent or a readable directory and returns the set of top-level
-// cached plugin keys without descending into version or platform directories.
-func inspectPluginCacheRoot(cache *plugin.Cache) (map[string]struct{}, error) {
-	if cache == nil {
-		return nil, nil
-	}
-	dir := cache.Dir()
-	info, err := os.Stat(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("reading plugin cache: %w", err)
-	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("reading plugin cache: not a directory: %s", dir)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, fmt.Errorf("reading plugin cache: %w", err)
-	}
-	if len(entries) == 0 {
-		return nil, nil
-	}
-	keys := make(map[string]struct{}, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-			keys[entry.Name()] = struct{}{}
-		}
-	}
-	return keys, nil
-}
-
-// resolveCachedPluginVersion checks whether cacheKey is cached for hostPlatform,
-// validating every untrusted catalog name, version (including the v-trimmed
-// fallback), and platform segment before probing on-disk paths.
-func resolveCachedPluginVersion(cache *plugin.Cache, cacheKey, resultVersion, hostPlatform string, allVersions bool) (bool, string) {
-	baseName, _ := plugin.PluginKindFromCacheKey(cacheKey)
-	if cache == nil || !plugin.IsValidPluginSegment(cacheKey) || !plugin.IsValidPluginSegment(baseName) {
-		return false, ""
-	}
-	if plugin.ValidateTargetPlatform(hostPlatform) != nil {
-		return false, ""
-	}
-	if allVersions && resultVersion != "" && resultVersion != "latest" {
-		if plugin.IsValidPluginSegment(resultVersion) {
-			if _, ok, err := cache.ResolveVersion(cacheKey, resultVersion, hostPlatform); err == nil && ok {
-				return true, resultVersion
-			}
-		}
-		if trimmed := strings.TrimPrefix(resultVersion, "v"); trimmed != resultVersion && plugin.IsValidPluginSegment(trimmed) {
-			if _, ok, err := cache.ResolveVersion(cacheKey, trimmed, hostPlatform); err == nil && ok {
-				return true, trimmed
-			}
-		}
-		return false, ""
-	}
-	if _, cachedVer, ok := cache.GetLatestCached(cacheKey, hostPlatform); ok {
-		return true, cachedVer
-	}
-	return false, ""
 }

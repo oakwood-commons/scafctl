@@ -539,7 +539,7 @@ func TestRunSearch_NoWriterAndBinaryNameFallbacks(t *testing.T) {
 	plat := plugin.CurrentPlatform()
 	_, putErr := cache.Put("demo", "1.2.3", plat, []byte("bin"))
 	require.NoError(t, putErr)
-	installed, ver := resolveCachedPluginVersion(cache, "demo", "v1.2.3", plat, true)
+	installed, ver := plugin.ResolveCachedVersion(cache, "demo", "v1.2.3", plat, true)
 	assert.True(t, installed)
 	assert.Equal(t, "1.2.3", ver)
 
@@ -550,7 +550,7 @@ func TestRunSearch_NoWriterAndBinaryNameFallbacks(t *testing.T) {
 	_, outsidePutErr := outsideCache.Put("outside", "1.0.0", plat, []byte("bin"))
 	require.NoError(t, outsidePutErr)
 
-	installedNil, verNil := resolveCachedPluginVersion(nil, "demo", "1.2.3", plat, false)
+	installedNil, verNil := plugin.ResolveCachedVersion(nil, "demo", "1.2.3", plat, false)
 	assert.False(t, installedNil)
 	assert.Empty(t, verNil)
 
@@ -565,7 +565,7 @@ func TestRunSearch_NoWriterAndBinaryNameFallbacks(t *testing.T) {
 		"auth-handler-../outside",
 	} {
 		for _, all := range []bool{false, true} {
-			ok, gotVer := resolveCachedPluginVersion(cache, badKey, "1.0.0", plat, all)
+			ok, gotVer := plugin.ResolveCachedVersion(cache, badKey, "1.0.0", plat, all)
 			assert.Falsef(t, ok, "expected false for cacheKey=%q all=%v", badKey, all)
 			assert.Empty(t, gotVer)
 		}
@@ -582,14 +582,14 @@ func TestRunSearch_NoWriterAndBinaryNameFallbacks(t *testing.T) {
 		"v../outside",
 		"v../../outside",
 	} {
-		ok, gotVer := resolveCachedPluginVersion(cache, "demo", badVer, plat, true)
+		ok, gotVer := plugin.ResolveCachedVersion(cache, "demo", badVer, plat, true)
 		assert.Falsef(t, ok, "expected false for resultVersion=%q", badVer)
 		assert.Empty(t, gotVer)
 	}
 
 	for _, badPlat := range []string{"", "darwin", "../arm64", "darwin/.."} {
 		for _, all := range []bool{false, true} {
-			ok, gotVer := resolveCachedPluginVersion(cache, "demo", "1.2.3", badPlat, all)
+			ok, gotVer := plugin.ResolveCachedVersion(cache, "demo", "1.2.3", badPlat, all)
 			assert.Falsef(t, ok, "expected false for hostPlatform=%q all=%v", badPlat, all)
 			assert.Empty(t, gotVer)
 		}
@@ -599,17 +599,17 @@ func TestRunSearch_NoWriterAndBinaryNameFallbacks(t *testing.T) {
 func TestInspectPluginCacheRoot(t *testing.T) {
 	t.Parallel()
 
-	keys, err := inspectPluginCacheRoot(nil)
+	keys, err := plugin.InspectCacheRoot(nil)
 	require.NoError(t, err)
 	assert.Nil(t, keys)
 
 	missingCache := plugin.NewCache(filepath.Join(t.TempDir(), "does-not-exist"))
-	keys, err = inspectPluginCacheRoot(missingCache)
+	keys, err = plugin.InspectCacheRoot(missingCache)
 	require.NoError(t, err)
 	assert.Nil(t, keys)
 
 	emptyDir := t.TempDir()
-	keys, err = inspectPluginCacheRoot(plugin.NewCache(emptyDir))
+	keys, err = plugin.InspectCacheRoot(plugin.NewCache(emptyDir))
 	require.NoError(t, err)
 	assert.Nil(t, keys)
 
@@ -620,7 +620,7 @@ func TestInspectPluginCacheRoot(t *testing.T) {
 	symlinkTarget := t.TempDir()
 	require.NoError(t, os.Symlink(symlinkTarget, filepath.Join(populatedDir, "linked-provider")))
 
-	keys, err = inspectPluginCacheRoot(plugin.NewCache(populatedDir))
+	keys, err = plugin.InspectCacheRoot(plugin.NewCache(populatedDir))
 	require.NoError(t, err)
 	assert.Equal(t, map[string]struct{}{
 		"github":             {},
