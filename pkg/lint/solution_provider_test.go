@@ -2021,3 +2021,20 @@ spec:
 	require.Len(t, unresolved, 1)
 	assert.Contains(t, unresolved[0].Message, "exceeds metadata size limit")
 }
+
+func TestHasBoundedOCILayout_RejectsOversizedManifestBlob(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "oci-layout"), []byte(`{"imageLayoutVersion":"1.0.0"}`), 0o600))
+	blobDir := filepath.Join(dir, "blobs", "sha256")
+	require.NoError(t, os.MkdirAll(blobDir, 0o700))
+	hexDigest := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	bigBlob := make([]byte, maxCatalogMetadataBytes+16)
+	require.NoError(t, os.WriteFile(filepath.Join(blobDir, hexDigest), bigBlob, 0o600))
+	idxJSON := fmt.Sprintf(`{"schemaVersion":2,"manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:%s","size":128}]}`, hexDigest)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "index.json"), []byte(idxJSON), 0o600))
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer func() { _ = root.Close() }()
+	assert.False(t, hasBoundedOCILayout(root))
+}

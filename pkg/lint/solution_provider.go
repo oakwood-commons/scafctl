@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	iofs "io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -157,13 +158,8 @@ func mergeStepDefaultsForLint(
 	if !allowDefaults || len(defaults) == 0 {
 		return inputs
 	}
-	merged := make(map[string]*spec.ValueRef, len(inputs)+len(defaults))
-	for k, v := range defaults {
-		merged[k] = v
-	}
-	for k, v := range inputs {
-		merged[k] = v
-	}
+	merged := maps.Clone(defaults)
+	maps.Copy(merged, inputs)
 	return merged
 }
 
@@ -651,7 +647,40 @@ func hasBoundedOCILayout(root *os.Root) bool {
 		return false
 	}
 	blobsInfo, err := root.Stat("blobs")
-	return err == nil && blobsInfo.IsDir()
+	if err != nil || !blobsInfo.IsDir() {
+		return false
+	}
+	idxFile, err := root.Open(ocispec.ImageIndexFile)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = idxFile.Close() }()
+	idxData, err := io.ReadAll(io.LimitReader(idxFile, maxCatalogMetadataBytes+1))
+	if err != nil || int64(len(idxData)) > maxCatalogMetadataBytes {
+		return false
+	}
+	var idx ocispec.Index
+	if err := json.Unmarshal(idxData, &idx); err != nil {
+		return false
+	}
+	for _, desc := range idx.Manifests {
+		if desc.Size < 0 || desc.Size > maxCatalogMetadataBytes {
+			return false
+		}
+		dgst, dgstErr := digest.Parse(string(desc.Digest))
+		if dgstErr != nil {
+			return false
+		}
+		relPath := filepath.Join("blobs", string(dgst.Algorithm()), dgst.Encoded())
+		if strings.Contains(relPath, "..") || !filepath.IsLocal(relPath) {
+			return false
+		}
+		blobInfo, statErr := root.Stat(relPath)
+		if statErr != nil || !blobInfo.Mode().IsRegular() || blobInfo.Size() < 0 || blobInfo.Size() > maxCatalogMetadataBytes {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *childSolutionAnalyzer) ensureLocalCatalog() (*catalog.LocalCatalog, error) {

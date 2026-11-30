@@ -307,7 +307,7 @@ func runLint(ctx context.Context, opts *Options) error {
 	lgr.V(1).Info("linting solution", "file", opts.File, "name", sol.Metadata.Name)
 
 	registry := getRegistry(ctx)
-	result := pkglint.Solution(sol, opts.File, registry)
+	result := pkglint.SolutionWithContext(ctx, sol, opts.File, registry)
 	result = pkglint.FilterBySeverity(result, opts.Severity)
 
 	if opts.KvxOutputFlags.Output == "quiet" {
