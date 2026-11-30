@@ -2819,3 +2819,11 @@ spec:
 	assert.NotContains(t, actErr.String(), "very-long-sensitive-resolver-secret-token-value-exceeding-short-output")
 	assert.NotContains(t, runActErr.Error(), "very-long-sensitive-resolver-secret-token-value-exceeding-short-output")
 }
+
+func TestShouldRenderActionFailureOutput_IncludesTestFormat(t *testing.T) {
+	t.Parallel()
+	assert.True(t, (&SolutionOptions{Output: "test"}).shouldRenderActionFailureOutput())
+	assert.True(t, (&SolutionOptions{Output: "tree"}).shouldRenderActionFailureOutput())
+	assert.False(t, (&SolutionOptions{Output: "json"}).shouldRenderActionFailureOutput())
+	assert.False(t, (&SolutionOptions{Output: "test", CliParams: &settings.Run{IsQuiet: true}}).shouldRenderActionFailureOutput())
+}

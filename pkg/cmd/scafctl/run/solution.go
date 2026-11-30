@@ -1075,7 +1075,7 @@ func (o *SolutionOptions) isHumanActionOutput() bool {
 
 func (o *SolutionOptions) shouldRenderActionFailureOutput() bool {
 	f, ok := kvx.ParseOutputFormat(strings.ToLower(strings.TrimSpace(o.Output)))
-	return !o.isQuietActionOutput() && (o.isHumanActionOutput() || (ok && f == kvx.OutputFormatTree))
+	return !o.isQuietActionOutput() && (o.isHumanActionOutput() || (ok && (f == kvx.OutputFormatTree || f == kvx.OutputFormatTest)))
 }
 
 // getActionIOStreams returns the provider IO streams for action execution.
