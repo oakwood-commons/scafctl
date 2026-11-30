@@ -19,11 +19,13 @@ import (
 	"github.com/Masterminds/semver/v3"
 	"github.com/go-logr/logr"
 	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/httpc"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
 	"github.com/oakwood-commons/scafctl/pkg/ptrs"
+	"github.com/oakwood-commons/scafctl/pkg/runmode"
 )
 
 const (
@@ -664,7 +666,7 @@ func coerceCSV(value any) any {
 // purely local (no network I/O); http(s):// values are not fetched under auto
 // -- use TypeFetch for that. The context parameter is retained for signature
 // symmetry with the rest of the value-resolution pipeline.
-func (p *ParameterProvider) parseValue(_ context.Context, value any) (any, error) {
+func (p *ParameterProvider) parseValue(ctx context.Context, value any) (any, error) {
 	// If value is already parsed (not a string), return as-is
 	str, ok := value.(string)
 	if !ok {
@@ -678,6 +680,9 @@ func (p *ParameterProvider) parseValue(_ context.Context, value any) (any, error
 
 	// 2. File protocol
 	if strings.HasPrefix(str, "file://") {
+		if runmode.FromContext(ctx) == runmode.API {
+			return nil, fmt.Errorf("file:// parameter values are not allowed in API server mode")
+		}
 		path := strings.TrimPrefix(str, "file://")
 		content, err := p.fileOps.ReadFile(path)
 		if err != nil {
@@ -736,7 +741,46 @@ func isHTTPURL(s string) bool {
 // check runs against the resolved address it also covers hostnames pointing at
 // internal infrastructure and redirects into it.
 func (p *ParameterProvider) fetchURL(ctx context.Context, url string) (string, error) {
-	resp, err := p.httpClient.Get(ctx, url)
+	var allowedHosts []string
+	appCfg := config.FromContext(ctx)
+	if runmode.FromContext(ctx) == runmode.API && appCfg != nil {
+		allowedHosts = appCfg.APIServer.Sandbox.AllowedUpstreamHosts
+	}
+	client := p.httpClient
+	if len(allowedHosts) > 0 {
+		if err := config.MatchAllowedUpstreamURL(url, allowedHosts); err != nil {
+			return "", fmt.Errorf("failed to fetch URL %q: %w", url, err)
+		}
+		var httpCfg config.HTTPClientConfig
+		if appCfg != nil {
+			httpCfg = appCfg.HTTPClient
+		}
+		noCache := false
+		httpCfg.EnableCache = &noCache
+		lgr := logr.Discard()
+		if ctxLgr := logger.FromContext(ctx); ctxLgr != nil {
+			lgr = *ctxLgr
+		}
+		sandboxClient := httpc.NewClientFromAppConfig(&httpCfg, lgr)
+		defer func() { _ = sandboxClient.Close() }()
+		if rc := sandboxClient.RetryableClient(); rc != nil && rc.HTTPClient != nil {
+			prev := rc.HTTPClient.CheckRedirect
+			rc.HTTPClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+				if req != nil && req.URL != nil {
+					if err := config.MatchAllowedUpstreamURL(req.URL.String(), allowedHosts); err != nil {
+						return err
+					}
+				}
+				if prev != nil {
+					return prev(req, via)
+				}
+				return nil
+			}
+		}
+		client = sandboxClient
+	}
+
+	resp, err := client.Get(ctx, url)
 	if err != nil {
 		return "", fmt.Errorf("failed to fetch URL %q: %w", url, httpc.ExplainBlocked(err))
 	}

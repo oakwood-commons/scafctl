@@ -181,7 +181,14 @@ func (p *HTTPProvider) dispatchStateOperation(ctx context.Context, operation str
 	}
 
 	if provider.DryRunFromContext(ctx) {
+		if err := validateUpstreamURL(ctx, urlStr); err != nil {
+			return nil, fmt.Errorf("%s: %w", ProviderName, err)
+		}
 		return p.executeStateDryRun(operation)
+	}
+
+	if err := validateUpstreamURL(ctx, urlStr); err != nil {
+		return nil, fmt.Errorf("%s: %w", ProviderName, err)
 	}
 
 	// Build timeout

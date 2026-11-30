@@ -1999,3 +1999,222 @@ func TestManager_DiscoveryAdditionalFileNames(t *testing.T) {
 		assert.False(t, hasDiscovery, "absent discovery settings must not be written on unrelated save")
 	})
 }
+
+func TestAPIServerConfig_PluginsAndSandboxValidation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("omitted deniedPlugins loads as nil while empty slice loads as non-nil empty", func(t *testing.T) {
+		t.Parallel()
+		omittedPath := filepath.Join(t.TempDir(), "omitted.yaml")
+		require.NoError(t, os.WriteFile(omittedPath, []byte("version: 1\napiServer:\n  port: 8080\n"), 0o600))
+		cfgOmitted, err := NewManager(omittedPath).Load()
+		require.NoError(t, err)
+		assert.Nil(t, cfgOmitted.APIServer.Plugins.DeniedPlugins)
+		assert.Equal(t, []string{"exec"}, DefaultAPIDeniedPlugins())
+
+		emptyPath := filepath.Join(t.TempDir(), "empty.yaml")
+		require.NoError(t, os.WriteFile(emptyPath, []byte("version: 1\napiServer:\n  plugins:\n    deniedPlugins: []\n"), 0o600))
+		cfgEmpty, err := NewManager(emptyPath).Load()
+		require.NoError(t, err)
+		require.NotNil(t, cfgEmpty.APIServer.Plugins.DeniedPlugins)
+		assert.Empty(t, cfgEmpty.APIServer.Plugins.DeniedPlugins)
+	})
+
+	t.Run("validates deniedPlugins, allowedEnvPrefixes, and allowedUpstreamHosts", func(t *testing.T) {
+		t.Parallel()
+		validCfg := APIServerConfig{
+			Plugins: APIPluginConfig{
+				DeniedPlugins: []string{"exec", "official/exec", "internal/*"},
+			},
+			Sandbox: APISandboxConfig{
+				AllowedEnvPrefixes: []string{settings.SafeEnvPrefix("mycli") + "_", "APP_PUBLIC_"},
+				AllowedUpstreamHosts: []string{
+					"api.example.com",
+					"api.example.com:8443",
+					"*.internal.example.com",
+					"https://graph.example.com",
+					"https://*.corp.example.com:9443",
+					"http://127.0.0.1:18080",
+					"http://[::1]:18080",
+				},
+			},
+		}
+		require.NoError(t, validCfg.Validate())
+		assert.True(t, validCfg.Sandbox.IsEnvAllowed("MYCLI_REGION"))
+		assert.True(t, validCfg.Sandbox.IsEnvAllowed("APP_PUBLIC_NAME"))
+		assert.False(t, validCfg.Sandbox.IsEnvAllowed("AWS_SECRET_ACCESS_KEY"))
+
+		// Verify SanitizeConfig preserves Plugins.DeniedPlugins and Sandbox slices without aliasing.
+		sanitized := SanitizeConfig(&Config{APIServer: validCfg})
+		assert.Equal(t, validCfg.Plugins.DeniedPlugins, sanitized.APIServer.Plugins.DeniedPlugins)
+		assert.Equal(t, validCfg.Sandbox.AllowedEnvPrefixes, sanitized.APIServer.Sandbox.AllowedEnvPrefixes)
+		assert.Equal(t, validCfg.Sandbox.AllowedUpstreamHosts, sanitized.APIServer.Sandbox.AllowedUpstreamHosts)
+	})
+
+	t.Run("rejects malformed deniedPlugins and sandbox entries", func(t *testing.T) {
+		t.Parallel()
+		badCases := []struct {
+			name string
+			cfg  APIServerConfig
+		}{
+			{
+				name: "uppercase denied plugin",
+				cfg:  APIServerConfig{Plugins: APIPluginConfig{DeniedPlugins: []string{"Exec"}}},
+			},
+			{
+				name: "wildcard without catalog",
+				cfg:  APIServerConfig{Plugins: APIPluginConfig{DeniedPlugins: []string{"*"}}},
+			},
+			{
+				name: "invalid env prefix starting with digit",
+				cfg:  APIServerConfig{Sandbox: APISandboxConfig{AllowedEnvPrefixes: []string{"1BAD"}}},
+			},
+			{
+				name: "upstream host with path",
+				cfg:  APIServerConfig{Sandbox: APISandboxConfig{AllowedUpstreamHosts: []string{"https://api.example.com/v1"}}},
+			},
+			{
+				name: "upstream host with unsupported scheme",
+				cfg:  APIServerConfig{Sandbox: APISandboxConfig{AllowedUpstreamHosts: []string{"ftp://api.example.com"}}},
+			},
+			{
+				name: "upstream host with wildcard IP",
+				cfg:  APIServerConfig{Sandbox: APISandboxConfig{AllowedUpstreamHosts: []string{"*.0.0.1"}}},
+			},
+		}
+		for _, tc := range badCases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				require.Error(t, tc.cfg.Validate())
+			})
+		}
+	})
+
+	t.Run("MatchAllowedUpstreamURL enforces scheme, host, wildcard, and port", func(t *testing.T) {
+		t.Parallel()
+		patterns := []string{
+			"https://api.example.com",
+			"https://*.sub.example.com:8443",
+			"bare.example.com",
+			"http://127.0.0.1:18080",
+		}
+		assert.NoError(t, MatchAllowedUpstreamURL("https://api.example.com/v1/users", patterns))
+		assert.NoError(t, MatchAllowedUpstreamURL("https://api.example.com:443/v1/users", patterns))
+		assert.Error(t, MatchAllowedUpstreamURL("http://api.example.com/v1/users", patterns), "http downgrade must fail https pattern")
+		assert.Error(t, MatchAllowedUpstreamURL("https://api.example.com:8443/v1/users", patterns), "non-default port must fail")
+		assert.NoError(t, MatchAllowedUpstreamURL("https://a.b.sub.example.com:8443/ok", patterns))
+		assert.Error(t, MatchAllowedUpstreamURL("https://sub.example.com:8443/apex", patterns), "apex must not match *.sub.example.com")
+		assert.NoError(t, MatchAllowedUpstreamURL("http://bare.example.com:9090/any", patterns))
+		assert.NoError(t, MatchAllowedUpstreamURL("http://127.0.0.1:18080/local", patterns))
+		assert.Error(t, MatchAllowedUpstreamURL("http://127.0.0.1:19999/local", patterns))
+	})
+}
+
+func TestAPIPluginConfig_DeniedPluginsMarshalRoundTripAndBounds(t *testing.T) {
+	t.Parallel()
+
+	t.Run("JSON and YAML round-trip distinguish nil vs explicit empty slice", func(t *testing.T) {
+		t.Parallel()
+
+		// Nil (omitted) stays nil across JSON and YAML marshal/unmarshal.
+		omitted := APIPluginConfig{}
+		jsonBytes, err := json.Marshal(omitted)
+		require.NoError(t, err)
+		assert.Equal(t, "{}", string(jsonBytes))
+		var fromJSONOmitted APIPluginConfig
+		require.NoError(t, json.Unmarshal(jsonBytes, &fromJSONOmitted))
+		assert.Nil(t, fromJSONOmitted.DeniedPlugins)
+
+		yamlBytes, err := yaml.Marshal(omitted)
+		require.NoError(t, err)
+		var fromYAMLOmitted APIPluginConfig
+		require.NoError(t, yaml.Unmarshal(yamlBytes, &fromYAMLOmitted))
+		assert.Nil(t, fromYAMLOmitted.DeniedPlugins)
+
+		// Explicit empty slice ([]string{}) emits deniedPlugins: [] and reloads non-nil.
+		explicitClear := APIPluginConfig{DeniedPlugins: []string{}}
+		jsonClear, err := json.Marshal(explicitClear)
+		require.NoError(t, err)
+		assert.Contains(t, string(jsonClear), `"deniedPlugins":[]`)
+		var fromJSONClear APIPluginConfig
+		require.NoError(t, json.Unmarshal(jsonClear, &fromJSONClear))
+		require.NotNil(t, fromJSONClear.DeniedPlugins)
+		assert.Empty(t, fromJSONClear.DeniedPlugins)
+
+		yamlClear, err := yaml.Marshal(explicitClear)
+		require.NoError(t, err)
+		assert.Contains(t, string(yamlClear), "deniedPlugins: []")
+		var fromYAMLClear APIPluginConfig
+		require.NoError(t, yaml.Unmarshal(yamlClear, &fromYAMLClear))
+		require.NotNil(t, fromYAMLClear.DeniedPlugins)
+		assert.Empty(t, fromYAMLClear.DeniedPlugins)
+
+		// Full Config YAML round-trip must also preserve an explicit empty
+		// DeniedPlugins slice despite omitempty on APIServerConfig.Plugins.
+		fullWithEmptyDeny := Config{
+			APIServer: APIServerConfig{
+				Plugins: APIPluginConfig{DeniedPlugins: []string{}},
+			},
+		}
+		fullYAML, err := yaml.Marshal(fullWithEmptyDeny)
+		require.NoError(t, err)
+		assert.Contains(t, string(fullYAML), "deniedPlugins: []")
+		var roundTripCfg Config
+		require.NoError(t, yaml.Unmarshal(fullYAML, &roundTripCfg))
+		require.NotNil(t, roundTripCfg.APIServer.Plugins.DeniedPlugins)
+		assert.Empty(t, roundTripCfg.APIServer.Plugins.DeniedPlugins)
+
+		defaultYAML, err := yaml.Marshal(Config{})
+		require.NoError(t, err)
+		var roundTripDefault Config
+		require.NoError(t, yaml.Unmarshal(defaultYAML, &roundTripDefault))
+		assert.Nil(t, roundTripDefault.APIServer.Plugins.DeniedPlugins)
+	})
+
+	t.Run("enforces MaxAPI slice and string length bounds and IPv6 syntax", func(t *testing.T) {
+		t.Parallel()
+
+		tooManyPlugins := make([]string, MaxAPIPluginListEntries+1)
+		for i := range tooManyPlugins {
+			tooManyPlugins[i] = fmt.Sprintf("official/p%d", i)
+		}
+		require.Error(t, (&APIPluginConfig{AllowedPlugins: tooManyPlugins}).Validate())
+		require.Error(t, (&APIPluginConfig{DeniedPlugins: tooManyPlugins}).Validate())
+
+		tooManyCats := make([]string, MaxAPIAllowedCatalogs+1)
+		for i := range tooManyCats {
+			tooManyCats[i] = fmt.Sprintf("cat-%d", i)
+		}
+		require.Error(t, (&APIPluginConfig{AllowedCatalogs: tooManyCats}).Validate())
+
+		tooManyEnv := make([]string, MaxAPISandboxEnvPrefixes+1)
+		for i := range tooManyEnv {
+			tooManyEnv[i] = fmt.Sprintf("P%d_", i)
+		}
+		require.Error(t, (&APISandboxConfig{AllowedEnvPrefixes: tooManyEnv}).Validate())
+
+		tooManyHosts := make([]string, MaxAPISandboxUpstreamHosts+1)
+		for i := range tooManyHosts {
+			tooManyHosts[i] = fmt.Sprintf("h%d.example.com", i)
+		}
+		require.Error(t, (&APISandboxConfig{AllowedUpstreamHosts: tooManyHosts}).Validate())
+
+		assert.NoError(t, ValidateAllowedUpstreamHost("[::1]"))
+		assert.NoError(t, ValidateAllowedUpstreamHost("[::1]:8443"))
+		assert.Error(t, ValidateAllowedUpstreamHost("::1"))
+		assert.Error(t, ValidateAllowedUpstreamHost("[not-an-ip]:8443"))
+	})
+}
+
+func BenchmarkMatchAllowedUpstreamURL(b *testing.B) {
+	patterns := []string{
+		"https://api.example.com",
+		"https://*.internal.example.com",
+		"http://127.0.0.1:18080",
+	}
+	for b.Loop() {
+		if err := MatchAllowedUpstreamURL("https://svc.internal.example.com/v1/items", patterns); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

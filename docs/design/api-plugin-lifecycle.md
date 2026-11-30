@@ -31,8 +31,8 @@ long-lived plugin processes with lazy initialization and idle eviction.
 
 ~~~text
 Server Start
-  |-- Pre-load official providers (exec, directory, git, ...)
-  |-- Adopt pre-loaded clients into the Pool
+  |-- Pre-load official providers (directory, env, git, ...; exec denied by default)
+  |-- Adopt pre-loaded clients into the VersionPool as pinned entries
   '-- Start idle eviction goroutine
 
 Request (POST /solutions/run, /render, /dryrun)
@@ -55,15 +55,18 @@ Server Shutdown
 
 ## Two Categories of Plugins
 
-### Official Providers (Eager)
+### Official Providers (Eager & Pinned)
 
-The 10 official providers extracted from the monorepo (directory, env, exec,
-git, github, hcl, identity, metadata, secret, sleep) are pre-loaded at server
-startup. Their gRPC processes start immediately and live for the server's
-lifetime (unless idle-evicted).
+The official providers extracted from the monorepo (directory, env, git,
+github, hcl, identity, metadata, secret, sleep; `exec` is denied by default in
+API server mode unless explicitly opted in) are pre-loaded at server startup.
+Their gRPC processes start immediately, are registered via `Adopt` as **pinned**
+entries so the 5-minute idle eviction sweep never evicts them, and live for the
+server's lifetime until `Shutdown()` terminates all child processes cleanly.
 
-This ensures zero latency on first request and fail-fast behavior -- if a
-provider binary is missing or broken, the server logs a warning at startup.
+This ensures zero cold-start latency across idle periods and fail-fast behavior
+-- if a provider binary is missing or broken, the server logs a warning at
+startup.
 
 ### External Plugins (Lazy)
 
@@ -130,7 +133,7 @@ The pool accepts three options, which can be tuned via server options:
 | Scenario | Behavior | HTTP Status |
 |----------|----------|-------------|
 | Plugin binary not in catalog | `Ensure()` returns error | 502 Bad Gateway |
-| Plugin not allowed, external plugins disabled, or a local build (`ErrPluginNotAllowed`, `ErrExternalDisabled`, `ErrLocalBuildNotAllowed`) | Rejected before fetch | 403 Forbidden |
+| Plugin not allowed, denied by policy, external plugins disabled, or a local build (`ErrPluginNotAllowed`, `ErrPluginDenied`, `ErrExternalDisabled`, `ErrLocalBuildNotAllowed`) | Rejected before fetch | 403 Forbidden |
 | Dependency names a registry the server has no catalog for (`prepare.ErrUnconfiguredCatalog`, `ErrUnconfiguredRegistry`) | Rejected before fetch | 403 Forbidden |
 | Dependency's source is malformed or contradicts its catalog (`solution.ErrInvalidPluginSource`, `ErrCatalogConflict`) | Rejected before fetch | 400 Bad Request |
 | Plugin process crashes on spawn | Entry marked dead, error returned | 502 Bad Gateway |
@@ -187,37 +190,59 @@ The first-loaded-wins behavior for version conflicts matches CLI semantics.
 
 ## Security
 
-Running external executables from HTTP requests introduces significant risk.
-The API server applies six layered mitigations, most of them configured under
-`apiServer.plugins` in `config.yaml`:
+Running external executables and host-facing providers from HTTP requests
+introduces significant risk. The API server applies layered mitigations
+configured under `apiServer.plugins` and `apiServer.sandbox` in `config.yaml`:
 
 ~~~yaml
 apiServer:
   plugins:
-    allowExternal: false          # default -- only official providers
-    allowedPlugins: [my-plugin]   # explicit name allowlist
-    allowedCatalogs: [internal]   # restrict fetch sources
+    allowExternal: false                   # default -- only pre-loaded official providers
+    deniedPlugins: [exec]                  # default when omitted; set [] to clear
+    allowedPlugins: [internal/my-plugin]   # explicit catalog/plugin allowlist
+    allowedCatalogs: [internal]            # restrict fetch sources
+  sandbox:
+    allowedEnvPrefixes: [APP_PUBLIC_]      # empty (default) denies all host env reads
+    allowedUpstreamHosts:                  # optional outbound HTTP host allowlist
+      - https://api.example.com
+      - "*.internal.example.com"
 ~~~
 
 ### 1. External Plugins Disabled by Default
 
-`allowExternal: false` (the default) causes `pool.Ensure()` to reject any
-plugin not pre-loaded (adopted) at startup. Official providers are adopted
-unconditionally and bypass this check.
+`allowExternal: false` (the default) causes the pool to reject any plugin not
+pre-loaded (adopted) at startup. Pre-loaded official providers that pass the
+`deniedPlugins` check are adopted as pinned entries and remain usable while
+external plugin loading is disabled.
 
-### 2. Plugin Name Allowlist
+### 2. Default Plugin Denylist (`deniedPlugins`)
 
-When `allowedPlugins` is non-empty, only listed names may be loaded. Requests
-referencing unlisted plugins receive a `403 Forbidden` response. Adopted
-(official) plugins always bypass the allowlist.
+When `deniedPlugins` is omitted (`nil`), the API server defaults to
+`["exec"]`, preventing `exec` from being pre-loaded at startup or loaded on
+demand (`403 Forbidden` via `ErrPluginDenied`). Entries support both
+unqualified names (`"exec"`, blocking across all catalogs) and
+catalog-qualified patterns (`"official/exec"`, `"official/*"`).
 
-### 3. Catalog Allowlist
+Precedence rules:
+- Setting `deniedPlugins: []` clears the implicit default denylist.
+- Listing an explicit non-wildcard entry (`"exec"` or `"official/exec"`) in
+  `allowedPlugins` overrides the **implicit** default deny without clearing
+  other protections.
+- An **explicit** `deniedPlugins` entry always wins over `allowedPlugins`.
+
+### 3. Plugin Name Allowlist (`allowedPlugins`)
+
+When `allowedPlugins` is non-empty, only listed `catalog/plugin` (or
+`catalog/*`) entries may be loaded. Requests referencing unlisted plugins
+receive a `403 Forbidden` response.
+
+### 4. Catalog Allowlist (`allowedCatalogs`)
 
 `allowedCatalogs` restricts which configured catalogs the fetcher may pull
 binaries from. If a solution references a plugin in an unlisted catalog, the
 fetch is rejected before any download occurs.
 
-### 4. Locally Built Plugins Rejected
+### 5. Locally Built Plugins Rejected
 
 The server's fetcher is built with `DisallowLocalBuilds`, so it only runs
 plugins published to a registry, never ones built on the server host (for
@@ -232,28 +257,42 @@ only when attributable to a configured remote catalog -- a cache entry with no
 recorded origin, or a lock entry whose origin is empty or not a configured
 remote, is fetched fresh and re-checked instead. This is not configurable.
 
-### 5. Environment Variable Sanitization
+### 6. Environment Variable Sanitization & API Runtime Sandboxing
 
 Plugin processes spawned by the pool inherit only a fixed allowlist of
 environment variables: PATH, HOME, TMPDIR, USER, LANG, TZ, and the
 go-plugin protocol variables (ports, magic cookie). All other variables
-(including credentials, tokens, and application-prefixed vars) are stripped.
-This prevents credential leakage from the server environment into untrusted
-plugin binaries. Controlled by the `WithSanitizedEnv()` client option, applied
-automatically in `pool.spawn()`.
+(including credentials, tokens, and application-prefixed vars) are stripped via
+`WithSanitizedEnv()`.
 
-### 6. Adopted Plugins Bypass Security Checks
-
-Official providers adopted at startup (`pool.Adopt()`) are trusted and skip
-the allowlist/external checks. This ensures they always work regardless of
-security policy configuration.
+In addition, every HTTP request handled by `api.Server` executes under
+`runmode.API` with built-in sandboxing:
+- **Go templates (`pkg/gotmpl`)**: `env` and `expandenv` functions are
+  hard-disabled regardless of global `goTemplate.allowEnvFunctions`.
+- **`env` provider (`apiServer.sandbox.allowedEnvPrefixes`)**: host environment
+  variable reads and prefix listings are denied by default when
+  `allowedEnvPrefixes` is empty, and restricted strictly to matching variable
+  name prefixes when configured (also exposed programmatically via
+  `api.IsEnvVarAllowed`).
+- **`parameter` provider**: `file://` parameter values are rejected in API mode.
+- **`file` and `directory` providers**: `read`, `exists`, `write`, `merge`,
+  `delete`, `write-tree`, `state_*`, `list`, `mkdir`, `rmdir`, and `copy` paths
+  are confined strictly within the request's staged workspace/bundle directory
+  (and configured `action.outputDir`), rejecting host absolute paths, `..`
+  traversal, and symlink escapes.
+- **`http` provider and `parameter` `type: fetch`**: when
+  `apiServer.sandbox.allowedUpstreamHosts` is configured, initial requests,
+  redirects (checked prior to dialing each hop), pagination, and HTTP state
+  operations are restricted to matching hosts or `scheme://host` origins.
 
 ### Key Files
 
 | File | Security Role |
 |------|---------------|
-| `pkg/plugin/pool.go` | `WithDisableExternal`, `WithAllowedPlugins` options |
+| `pkg/plugin/allowlist.go` | `AllowedPlugin`, `DeniedPlugin`, `DenyPolicy` precedence |
+| `pkg/plugin/versionpool.go` | `VersionPool`, `WithVersionPoolDeniedPlugins`, pinned `Adopt` entries |
+| `pkg/plugin/pool.go` | `Pool`, `WithDisableExternal`, `WithAllowedPlugins`, `WithDeniedPlugins` |
 | `pkg/plugin/client.go` | `WithSanitizedEnv`, `safePluginEnv`, `pluginCmdSanitized` |
 | `pkg/plugin/fetcher.go` | `AllowedCatalogs`, `checkCatalogAllowed`, `DisallowLocalBuilds` |
-| `pkg/config/types.go` | `APIPluginConfig` struct |
-| `pkg/cmd/scafctl/serve/serve.go` | Wires config values into pool and fetcher |
+| `pkg/config/types.go` | `APIPluginConfig` and `APISandboxConfig` structs |
+| `pkg/cmd/scafctl/serve/serve.go` | Wires config values into pool, preload, and fetcher |

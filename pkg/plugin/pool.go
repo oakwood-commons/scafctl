@@ -8,7 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,7 +21,10 @@ import (
 	"github.com/Masterminds/semver/v3"
 	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/config"
+	scafpath "github.com/oakwood-commons/scafctl/pkg/filepath"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 )
 
@@ -25,6 +33,7 @@ var (
 	ErrPoolClosed                = errors.New("plugin pool is closed")
 	ErrPoolFull                  = errors.New("plugin pool at maximum capacity")
 	ErrPluginNotAllowed          = errors.New("plugin not in allowlist")
+	ErrPluginDenied              = errors.New("plugin is denied by policy")
 	ErrExternalDisabled          = errors.New("external plugins disabled")
 	ErrPluginBusyVersionConflict = errors.New("plugin has active in-flight requests at a different version")
 
@@ -37,7 +46,7 @@ var (
 // Returns 0 if the error is not a recognized pool error.
 func PoolErrorHTTPStatus(err error) int {
 	switch {
-	case errors.Is(err, ErrPluginNotAllowed), errors.Is(err, ErrExternalDisabled), errors.Is(err, ErrLocalBuildNotAllowed), errors.Is(err, catalog.ErrCatalogPolicyDenied):
+	case errors.Is(err, ErrPluginNotAllowed), errors.Is(err, ErrPluginDenied), errors.Is(err, ErrExternalDisabled), errors.Is(err, ErrLocalBuildNotAllowed), errors.Is(err, catalog.ErrCatalogPolicyDenied):
 		return 403 // Forbidden — policy rejection
 	case errors.Is(err, ErrUnconfiguredRegistry):
 		return 403 // Forbidden — the server does not serve that registry
@@ -100,7 +109,10 @@ type poolEntry struct {
 	// but the process Kill is deferred until the final Release drains the last
 	// reference. This prevents tearing down a plugin mid-request.
 	pendingKill bool
-	version     *semver.Version
+	// pinned marks startup-preloaded (Adopt) entries so periodic idle eviction
+	// sweeps never evict them; Shutdown still tears down all entries cleanly.
+	pinned  bool
+	version *semver.Version
 }
 
 // poolOptions holds Pool configuration.
@@ -111,6 +123,7 @@ type poolOptions struct {
 	spawnTimeout    time.Duration    // bounds the whole spawn (fetch+handshake+configure)
 	clock           func() time.Time // for testing
 	allowedPlugins  map[string]bool  // nil means allow all
+	deniedPlugins   *DenyPolicy      // nil means deny none
 	disableExternal bool             // reject all non-adopted plugins
 	clientOpts      []ClientOption   // extra options for spawned plugin clients
 	sanitizeEnv     bool             // prepend WithSanitizedEnv() on spawn
@@ -183,6 +196,15 @@ func WithAllowedPlugins(names []string) PoolOption {
 		for _, n := range names {
 			o.allowedPlugins[n] = true
 		}
+	}
+}
+
+// WithDeniedPlugins sets a DenyPolicy enforced across Ensure and EnsureAndAcquire.
+// Denied plugins fail with ErrPluginDenied even if AllowExternal is true or an
+// entry was adopted.
+func WithDeniedPlugins(policy *DenyPolicy) PoolOption {
+	return func(o *poolOptions) {
+		o.deniedPlugins = policy
 	}
 }
 
@@ -336,8 +358,8 @@ func NewPool(ctx context.Context, fetcher *Fetcher, registry *provider.Registry,
 }
 
 // Adopt registers an already-running plugin client into the pool so that its
-// lifecycle (idle eviction, shutdown) is managed by the pool. This is used
-// for official providers pre-loaded at startup.
+// lifecycle (shutdown, explicit eviction) is managed by the pool. Startup-adopted
+// entries are marked pinned so periodic idle eviction sweeps never reap them.
 func (p *Pool) Adopt(name string, client *Client, dep solution.PluginDependency, registeredProviders []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -353,6 +375,7 @@ func (p *Pool) Adopt(name string, client *Client, dep solution.PluginDependency,
 		dep:                 dep,
 		registeredProviders: registeredProviders,
 		ready:               ready,
+		pinned:              true,
 	}
 }
 
@@ -414,8 +437,40 @@ const maxEnsureAttempts = 8
 // eviction cannot tear it down before the caller records the reference; the
 // returned bool reports whether a reference was actually taken (false for
 // builtins/pre-registered providers that are not pool-managed).
+func (p *Pool) isEntryDenied(entry *poolEntry, reqDep solution.PluginDependency, localName string) bool {
+	if p.opts.deniedPlugins == nil || entry == nil {
+		return false
+	}
+	entry.mu.Lock()
+	resCat := entry.result.Catalog
+	resName := entry.result.Name
+	entryCat := entry.dep.CatalogName()
+	entryArt := entry.dep.ArtifactName()
+	if entryCat == "" {
+		if idx := strings.IndexByte(entryArt, '/'); idx > 0 && idx < len(entryArt)-1 {
+			entryCat = entryArt[:idx]
+			entryArt = entryArt[idx+1:]
+		}
+	}
+	entry.mu.Unlock()
+	for _, cat := range []string{resCat, entryCat, reqDep.CatalogName()} {
+		if cat == "" {
+			continue
+		}
+		for _, candidate := range []string{resName, entryArt, reqDep.ArtifactName(), localName} {
+			if candidate != "" && p.opts.deniedPlugins.IsDenied(cat, candidate) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (p *Pool) ensureOne(ctx context.Context, dep solution.PluginDependency, acquire bool) (bool, error) {
 	name := dep.LocalName()
+	if p.opts.deniedPlugins.IsDenied(dep.CatalogName(), dep.ArtifactName()) || p.opts.deniedPlugins.IsDenied(dep.CatalogName(), name) {
+		return false, fmt.Errorf("plugin %q: %w", dep.DisplayName(), ErrPluginDenied)
+	}
 
 	for range maxEnsureAttempts {
 		if err := ctx.Err(); err != nil {
@@ -434,6 +489,10 @@ func (p *Pool) ensureOne(ctx context.Context, dep solution.PluginDependency, acq
 				continue
 			}
 			return acq, err
+		}
+		if p.isEntryDenied(entry, dep, name) {
+			p.mu.Unlock()
+			return false, fmt.Errorf("plugin %q: %w", dep.DisplayName(), ErrPluginDenied)
 		}
 
 		entry.mu.Lock()
@@ -489,6 +548,10 @@ func (p *Pool) ensureOne(ctx context.Context, dep solution.PluginDependency, acq
 				case <-ctx.Done():
 					return false, ctx.Err()
 				}
+			}
+			if p.isEntryDenied(cur, dep, name) {
+				p.mu.Unlock()
+				return false, fmt.Errorf("plugin %q: %w", dep.DisplayName(), ErrPluginDenied)
 			}
 			cur.mu.Lock()
 			if cur.state == entryReady {
@@ -593,7 +656,7 @@ func (p *Pool) spawnLocked(ctx context.Context, name string, dep solution.Plugin
 	}
 
 	// Security: reject if allowlist is configured and plugin is not on it.
-	if p.opts.allowedPlugins != nil && !p.opts.allowedPlugins[name] {
+	if !isAllowedByPoolMap(p.opts.allowedPlugins, dep, name) {
 		p.mu.Unlock()
 		if replaced != nil {
 			p.teardownEntry(replaced)
@@ -686,6 +749,30 @@ func (p *Pool) preferredLocalVersion(ctx context.Context, dep solution.PluginDep
 		return cached.Version, true
 	}
 	return "", false
+}
+
+func isAllowedByPoolMap(allowed map[string]bool, dep solution.PluginDependency, localName string) bool {
+	if allowed == nil {
+		return true
+	}
+	if allowed[localName] || allowed[dep.ArtifactName()] {
+		return true
+	}
+	cat := dep.CatalogName()
+	if cat == "" {
+		cat = "official"
+	}
+	for entry, ok := range allowed {
+		if !ok || !strings.Contains(entry, "/") {
+			continue
+		}
+		ap := AllowedPlugin(entry)
+		if strings.EqualFold(ap.Catalog(), cat) &&
+			(ap.IsWildcard() || ap.Plugin() == dep.ArtifactName() || ap.Plugin() == localName) {
+			return true
+		}
+	}
+	return false
 }
 
 // waitForEntry waits for an entry to become ready (bounded by the caller's
@@ -808,6 +895,30 @@ func (p *Pool) spawn(ctx context.Context, entry *poolEntry, cancel context.Cance
 	}
 
 	result := results[0]
+	if wantCat := entry.dep.CatalogName(); wantCat != "" {
+		if result.Catalog == "" && !result.FromCache {
+			entry.failWith(fmt.Errorf("plugin %q resolved without catalog provenance (expected %q): %w", entry.dep.DisplayName(), wantCat, ErrPluginNotAllowed))
+			return
+		}
+		if result.Catalog != "" && !strings.EqualFold(result.Catalog, wantCat) {
+			entry.failWith(fmt.Errorf("plugin %q resolved from catalog %q instead of %q: %w", entry.dep.DisplayName(), result.Catalog, wantCat, ErrPluginNotAllowed))
+			return
+		}
+	}
+	if result.Catalog != "" && (p.opts.deniedPlugins.IsDenied(result.Catalog, result.Name) ||
+		p.opts.deniedPlugins.IsDenied(result.Catalog, entry.dep.ArtifactName()) ||
+		p.opts.deniedPlugins.IsDenied(result.Catalog, entry.dep.LocalName())) {
+		entry.failWith(fmt.Errorf("plugin %q from catalog %q: %w", entry.dep.DisplayName(), result.Catalog, ErrPluginDenied))
+		return
+	}
+	if result.Catalog != "" && !isAllowedByPoolMap(p.opts.allowedPlugins, solution.PluginDependency{
+		Name:    result.Name,
+		Catalog: result.Catalog,
+		Kind:    result.Kind,
+	}, entry.dep.LocalName()) {
+		entry.failWith(fmt.Errorf("plugin %q from catalog %q: %w", entry.dep.DisplayName(), result.Catalog, ErrPluginNotAllowed))
+		return
+	}
 
 	// Spawn client, optionally sanitizing the environment.
 	clientOpts := buildSpawnClientOpts(p.opts.sanitizeEnv, p.opts.clientOpts)
@@ -841,7 +952,7 @@ func (p *Pool) spawn(ctx context.Context, entry *poolEntry, cancel context.Cance
 				"plugin", entry.dep.DisplayName(), "provider", provName, "error", wErr)
 			continue
 		}
-		if rErr := p.registry.Register(wrapper); rErr != nil {
+		if rErr := p.registry.Register(WrapAPISandboxedProvider(wrapper)); rErr != nil {
 			p.logger.V(1).Info("provider not registered (name taken)",
 				"plugin", entry.dep.DisplayName(), "provider", provName, "error", rErr)
 			continue
@@ -1219,7 +1330,8 @@ func (p *Pool) evict() {
 	for name, entry := range p.entries {
 		entry.mu.Lock()
 		refs := atomic.LoadInt32(&entry.refCount)
-		idle := entry.state == entryReady &&
+		idle := !entry.pinned &&
+			entry.state == entryReady &&
 			refs == 0 &&
 			p.opts.idleTimeout > 0 &&
 			now.Sub(entry.lastUsed) > p.opts.idleTimeout
@@ -1431,4 +1543,403 @@ func (p *Pool) Shutdown() {
 			client.Kill()
 		}
 	}
+}
+
+// apiSandboxedProvider wraps external/official plugin providers ("env" and
+// "directory") so API server mode enforces host environment prefix gating and
+// per-request workspace path containment before delegating to the plugin.
+type apiSandboxedProvider struct {
+	provider.Provider
+}
+
+// WrapAPISandboxedProvider wraps p when p is an "env" or "directory" provider
+// so runmode.API requests enforce apiServer.sandbox.allowedEnvPrefixes and
+// staged workspace path containment. Other providers and already-wrapped
+// instances are returned unchanged.
+func WrapAPISandboxedProvider(p provider.Provider) provider.Provider {
+	if p == nil {
+		return nil
+	}
+	if _, already := p.(*apiSandboxedProvider); already {
+		return p
+	}
+	desc := p.Descriptor()
+	if desc == nil || (desc.Name != "env" && desc.Name != "directory") {
+		return p
+	}
+	return &apiSandboxedProvider{Provider: p}
+}
+
+// UnwrapAPISandboxedProvider strips any apiSandboxedProvider decorator around p.
+func UnwrapAPISandboxedProvider(p provider.Provider) provider.Provider {
+	for {
+		s, ok := p.(*apiSandboxedProvider)
+		if !ok || s == nil {
+			return p
+		}
+		p = s.Provider
+	}
+}
+
+// OwnsProviderInstance reports whether prov is the exact provider instance
+// currently registered by p, returning its owning PluginDependency.
+func (p *Pool) OwnsProviderInstance(prov provider.Provider) (solution.PluginDependency, bool) {
+	if p == nil || prov == nil || prov.Descriptor() == nil {
+		return solution.PluginDependency{}, false
+	}
+	name := prov.Descriptor().Name
+	dep, ok := p.DependencyForProvider(name)
+	if !ok || p.registry == nil {
+		return solution.PluginDependency{}, false
+	}
+	regProv, regOK := p.registry.Get(name)
+	if !regOK || UnwrapAPISandboxedProvider(regProv) != UnwrapAPISandboxedProvider(prov) {
+		return solution.PluginDependency{}, false
+	}
+	if ver, _, hasVer := p.ProvenanceForProvider(name); hasVer && ver != "" {
+		dep.Version = ver
+	}
+	return dep, true
+}
+
+// RegisteredProvider returns the provider currently registered in the pool's
+// backing registry under name when owned by p.
+func (p *Pool) RegisteredProvider(name string) (provider.Provider, bool) {
+	if p == nil || p.registry == nil {
+		return nil, false
+	}
+	if _, ok := p.DependencyForProvider(name); !ok {
+		return nil, false
+	}
+	return p.registry.Get(name)
+}
+
+func (s *apiSandboxedProvider) ProviderVersion() string {
+	if vp, ok := s.Provider.(interface{ ProviderVersion() string }); ok {
+		return vp.ProviderVersion()
+	}
+	return provider.DescriptorVersion(s.Provider)
+}
+
+func (s *apiSandboxedProvider) ProviderSource() string {
+	if sp, ok := s.Provider.(interface{ ProviderSource() string }); ok {
+		return sp.ProviderSource()
+	}
+	return ""
+}
+
+func (s *apiSandboxedProvider) UsesDynamicHostCredentials() bool {
+	if dyn, ok := s.Provider.(provider.DynamicCredentialStreamingProvider); ok {
+		return dyn.UsesDynamicHostCredentials()
+	}
+	return false
+}
+
+func (s *apiSandboxedProvider) Configure(ctx context.Context, cfg ProviderConfig) error {
+	if c, ok := s.Provider.(interface {
+		Configure(context.Context, ProviderConfig) error
+	}); ok {
+		return c.Configure(ctx, cfg)
+	}
+	return nil
+}
+
+func (s *apiSandboxedProvider) Close() error {
+	if closer, ok := s.Provider.(io.Closer); ok {
+		return closer.Close()
+	}
+	return nil
+}
+
+func (s *apiSandboxedProvider) Execute(ctx context.Context, input any) (*provider.Output, error) {
+	if runmode.FromContext(ctx) != runmode.API {
+		return s.Provider.Execute(ctx, input)
+	}
+	switch s.Descriptor().Name {
+	case "env":
+		return executeSandboxedEnv(ctx, input)
+	case "directory":
+		sanitizedInput, err := sanitizeDirectoryInputs(ctx, input)
+		if err != nil {
+			return nil, err
+		}
+		return s.Provider.Execute(ctx, sanitizedInput)
+	default:
+		return s.Provider.Execute(ctx, input)
+	}
+}
+
+func (s *apiSandboxedProvider) ExecuteStream(ctx context.Context, input any, stdout, stderr io.Writer) (*provider.Output, error) {
+	if runmode.FromContext(ctx) == runmode.API {
+		switch s.Descriptor().Name {
+		case "env":
+			return executeSandboxedEnv(ctx, input)
+		case "directory":
+			sanitizedInput, err := sanitizeDirectoryInputs(ctx, input)
+			if err != nil {
+				return nil, err
+			}
+			input = sanitizedInput
+		}
+	}
+	if sp, ok := s.Provider.(interface {
+		ExecuteStream(context.Context, any, io.Writer, io.Writer) (*provider.Output, error)
+	}); ok {
+		return sp.ExecuteStream(ctx, input, stdout, stderr)
+	}
+	return s.Provider.Execute(ctx, input)
+}
+
+func executeSandboxedEnv(ctx context.Context, input any) (*provider.Output, error) {
+	inputs, ok := input.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("env: expected map[string]any, got %T", input)
+	}
+	operation, _ := inputs["operation"].(string)
+	cfg := config.FromContext(ctx)
+
+	switch operation {
+	case "get":
+		name, _ := inputs["name"].(string)
+		if name == "" {
+			return nil, errors.New("env: name is required for get operation")
+		}
+		if cfg == nil || !cfg.APIServer.Sandbox.IsEnvAllowed(name) {
+			return nil, fmt.Errorf("env: environment variable %q is not permitted in API server mode (configure apiServer.sandbox.allowedEnvPrefixes)", name)
+		}
+		if provider.DryRunFromContext(ctx) {
+			return &provider.Output{Data: map[string]any{"value": "", "found": false}}, nil
+		}
+		val, found := os.LookupEnv(name)
+		if !found {
+			if def, hasDef := inputs["default"].(string); hasDef {
+				val = def
+			}
+		}
+		return &provider.Output{
+			Data: map[string]any{
+				"value": val,
+				"found": found,
+			},
+		}, nil
+
+	case "list":
+		if cfg == nil || len(cfg.APIServer.Sandbox.AllowedEnvPrefixes) == 0 {
+			return nil, errors.New("env: listing environment variables is not permitted in API server mode (configure apiServer.sandbox.allowedEnvPrefixes)")
+		}
+		prefix, _ := inputs["prefix"].(string)
+		if prefix == "" {
+			return nil, errors.New("env: prefix is required for list operation")
+		}
+		overlaps := false
+		for _, allowed := range cfg.APIServer.Sandbox.AllowedEnvPrefixes {
+			if allowed != "" && (strings.HasPrefix(prefix, allowed) || strings.HasPrefix(allowed, prefix)) {
+				overlaps = true
+				break
+			}
+		}
+		if !overlaps {
+			return nil, fmt.Errorf("env: prefix %q is not permitted in API server mode (configure apiServer.sandbox.allowedEnvPrefixes)", prefix)
+		}
+		if provider.DryRunFromContext(ctx) {
+			return &provider.Output{Data: map[string]any{"variables": map[string]any{}, "found": false}}, nil
+		}
+		vars := make(map[string]any)
+		for _, kv := range os.Environ() {
+			k, v, hasEq := strings.Cut(kv, "=")
+			if !hasEq {
+				continue
+			}
+			if strings.HasPrefix(k, prefix) && cfg.APIServer.Sandbox.IsEnvAllowed(k) {
+				vars[k] = v
+			}
+		}
+		return &provider.Output{
+			Data: map[string]any{
+				"variables": vars,
+				"found":     len(vars) > 0,
+			},
+		}, nil
+
+	default:
+		return nil, fmt.Errorf("env: unsupported operation %q", operation)
+	}
+}
+
+func sanitizeDirectoryInputs(ctx context.Context, input any) (map[string]any, error) {
+	inputs, ok := input.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("directory: expected map[string]any, got %T", input)
+	}
+	operation, _ := inputs["operation"].(string)
+	rawPath, _ := inputs["path"].(string)
+	if rawPath == "" {
+		return nil, errors.New("directory: path is required")
+	}
+
+	cloned := maps.Clone(inputs)
+	switch operation {
+	case "list":
+		absPath, err := resolveAPISandboxPluginPath(ctx, rawPath, true, false)
+		if err != nil {
+			return nil, fmt.Errorf("directory: %w", err)
+		}
+		cloned["path"] = absPath
+	case "mkdir":
+		absPath, err := resolveAPISandboxPluginPath(ctx, rawPath, false, false)
+		if err != nil {
+			return nil, fmt.Errorf("directory: %w", err)
+		}
+		cloned["path"] = absPath
+	case "rmdir":
+		absPath, err := resolveAPISandboxPluginPath(ctx, rawPath, false, true)
+		if err != nil {
+			return nil, fmt.Errorf("directory: %w", err)
+		}
+		cloned["path"] = absPath
+	case "copy":
+		absSrc, err := resolveAPISandboxPluginPath(ctx, rawPath, true, false)
+		if err != nil {
+			return nil, fmt.Errorf("directory: %w", err)
+		}
+		rawDst, _ := inputs["destination"].(string)
+		if rawDst == "" {
+			return nil, errors.New("directory: destination is required for copy operation")
+		}
+		absDst, err := resolveAPISandboxPluginPath(ctx, rawDst, false, false)
+		if err != nil {
+			return nil, fmt.Errorf("directory: %w", err)
+		}
+		cloned["path"] = absSrc
+		cloned["destination"] = absDst
+	default:
+		return nil, fmt.Errorf("directory: unsupported operation %q", operation)
+	}
+	return cloned, nil
+}
+
+func resolveAPISandboxPluginPath(ctx context.Context, rawPath string, readOnly, forbidRoot bool) (string, error) {
+	solDir, _ := provider.SolutionDirectoryFromContext(ctx)
+	outDir, _ := provider.OutputDirectoryFromContext(ctx)
+	mode, modeOK := provider.ExecutionModeFromContext(ctx)
+	isActionWithOutDir := modeOK && mode == provider.CapabilityAction && outDir != ""
+
+	var rawRoots []string
+	if readOnly {
+		if solDir != "" {
+			rawRoots = append(rawRoots, solDir)
+		}
+		if isActionWithOutDir {
+			rawRoots = append(rawRoots, outDir)
+		}
+	} else {
+		if isActionWithOutDir {
+			rawRoots = append(rawRoots, outDir)
+		} else if solDir != "" {
+			rawRoots = append(rawRoots, solDir)
+		}
+	}
+
+	roots := make([]string, 0, len(rawRoots))
+	for _, r := range rawRoots {
+		if r == "" {
+			continue
+		}
+		absRoot, err := filepath.Abs(filepath.Clean(r))
+		if err != nil {
+			return "", err
+		}
+		roots = append(roots, absRoot)
+	}
+	if len(roots) == 0 {
+		return "", errors.New("filesystem operations in API server mode require a staged workspace directory")
+	}
+
+	var resolved string
+	if filepath.IsAbs(rawPath) || scafpath.HasWindowsDrivePrefix(rawPath) ||
+		strings.HasPrefix(rawPath, "/") || strings.HasPrefix(rawPath, "\\") {
+		absClean, err := filepath.Abs(filepath.Clean(rawPath))
+		if err != nil {
+			return "", err
+		}
+		resolved = absClean
+	} else {
+		anchor := roots[0]
+		if cwd, ok := provider.WorkingDirectoryFromContext(ctx); ok && cwd != "" {
+			if absCwd, err := filepath.Abs(filepath.Clean(cwd)); err == nil {
+				for _, root := range roots {
+					if provider.ValidatePathContainment(root, absCwd) == nil {
+						anchor = absCwd
+						break
+					}
+				}
+			}
+		}
+		resolved = filepath.Clean(filepath.Join(anchor, rawPath))
+	}
+
+	matchedRoot := ""
+	for _, root := range roots {
+		if provider.ValidatePathContainment(root, resolved) == nil &&
+			rejectDanglingPluginSymlink(root, resolved) == nil {
+			matchedRoot = root
+			break
+		}
+	}
+	if matchedRoot == "" {
+		return "", fmt.Errorf("path %q escapes the API server workspace sandbox", rawPath)
+	}
+	if forbidRoot {
+		realRoot, rErr := filepath.EvalSymlinks(matchedRoot)
+		if rErr != nil {
+			realRoot = matchedRoot
+		}
+		realTarget, tErr := filepath.EvalSymlinks(resolved)
+		if tErr != nil {
+			realTarget = resolved
+		}
+		if realTarget == realRoot || resolved == matchedRoot {
+			return "", fmt.Errorf("cannot remove workspace root directory %q in API server mode", rawPath)
+		}
+	}
+	return resolved, nil
+}
+
+func rejectDanglingPluginSymlink(root, candidate string) error {
+	cleanRoot := filepath.Clean(root)
+	realRoot := cleanRoot
+	if resolvedRoot, err := filepath.EvalSymlinks(cleanRoot); err == nil {
+		realRoot = resolvedRoot
+	}
+	for cur := filepath.Clean(candidate); ; {
+		if cur == cleanRoot || cur == realRoot {
+			break
+		}
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		} else if fi.Mode()&os.ModeSymlink != 0 {
+			target, evalErr := filepath.EvalSymlinks(cur)
+			if evalErr != nil {
+				return fmt.Errorf("dangling or unresolvable symlink %q is not permitted", cur)
+			}
+			rel, relErr := filepath.Rel(realRoot, target)
+			if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return fmt.Errorf("symlink %q resolves outside sandbox root", cur)
+			}
+			if target == realRoot {
+				break
+			}
+		} else if evalCur, evalErr := filepath.EvalSymlinks(cur); evalErr == nil && evalCur == realRoot {
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return nil
 }

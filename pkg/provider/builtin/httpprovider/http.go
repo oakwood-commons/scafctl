@@ -642,7 +642,7 @@ func (p *HTTPProvider) Close() error {
 }
 
 func (p *HTTPProvider) clientFor(ctx context.Context, timeoutDuration time.Duration, retryCfg *retryConfig) *httpc.Client {
-	key := httpc.ConfigKey(config.FromContext(ctx)) + "|" + timeoutDuration.String() + "|" + retryConfigKey(retryCfg)
+	key := httpc.ConfigKey(config.FromContext(ctx)) + "|" + timeoutDuration.String() + "|" + retryConfigKey(retryCfg) + "|" + upstreamAllowlistKey(ctx)
 	return p.pool().GetOrBuild(key, func() *httpc.Client {
 		return newHTTPClient(buildHTTPClientConfig(ctx, timeoutDuration, retryCfg))
 	})
@@ -678,6 +678,9 @@ func (p *HTTPProvider) Execute(ctx context.Context, input any) (*provider.Output
 
 	// Extract inputs
 	urlStr, _ := inputs[fieldURL].(string)
+	if err := validateUpstreamURL(ctx, urlStr); err != nil {
+		return nil, fmt.Errorf("%s: %w", ProviderName, err)
+	}
 	method, _ := inputs[fieldMethod].(string)
 	if method == "" {
 		method = "GET"
@@ -933,11 +936,12 @@ func deriveOriginHostname(rawURL string) (string, error) {
 }
 
 // newHTTPClient creates an httpc.Client whose redirect hook strips Authorization
-// headers whenever a redirect leaves the initial request's exact origin.
+// headers whenever a redirect leaves the initial request's exact origin and
+// enforces any active API-mode upstream host allowlist on redirect hops.
 func newHTTPClient(cfg *httpc.ClientConfig) *httpc.Client {
 	client := httpc.NewClient(cfg)
 	if rc := client.RetryableClient(); rc != nil && rc.HTTPClient != nil {
-		rc.HTTPClient.CheckRedirect = stripCrossOriginAuthOnRedirect(rc.HTTPClient.CheckRedirect)
+		rc.HTTPClient.CheckRedirect = enforceUpstreamAllowlistOnRedirect(stripCrossOriginAuthOnRedirect(rc.HTTPClient.CheckRedirect))
 	}
 	return client
 }

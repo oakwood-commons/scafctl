@@ -13,6 +13,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/state"
 )
 
@@ -272,4 +273,39 @@ func Canonicalize(ctx context.Context, src string) string {
 		return abs
 	}
 	return src
+}
+
+type childRuntimePolicyKey struct{}
+
+// ChildAcquirePool is the subset of a server plugin pool (such as *plugin.Pool
+// or *plugin.VersionPool) used by ChildRuntimePolicy to acquire preloaded or
+// lazily-resolved child providers with active reference counting.
+type ChildAcquirePool interface {
+	EnsureAndAcquire(ctx context.Context, deps []solution.PluginDependency) (release func(), err error)
+}
+
+// ChildRuntimePolicy enforces host-level provider access rules, pool reference
+// acquisition, and provider sandboxing across nested solution executions
+// without overriding an embedded SolutionProvider's own configured registry or
+// plugin fetcher.
+type ChildRuntimePolicy struct {
+	FallbackRegistry          *provider.Registry
+	FallbackOfficialProviders *official.Registry
+	FallbackFetcher           *plugin.Fetcher
+	ServerPool                ChildAcquirePool
+	PoolRegistry              *provider.Registry
+	CompositeRegistry         *provider.CompositeRegistry
+	CheckDependency           func(dep solution.PluginDependency, alreadyCached bool) error
+	FilterAndWrap             func(p provider.Provider) (provider.Provider, error)
+}
+
+// WithChildRuntimePolicy attaches a ChildRuntimePolicy to ctx.
+func WithChildRuntimePolicy(ctx context.Context, policy *ChildRuntimePolicy) context.Context {
+	return context.WithValue(ctx, childRuntimePolicyKey{}, policy)
+}
+
+// ChildRuntimePolicyFromContext retrieves any ChildRuntimePolicy attached to ctx.
+func ChildRuntimePolicyFromContext(ctx context.Context) *ChildRuntimePolicy {
+	p, _ := ctx.Value(childRuntimePolicyKey{}).(*ChildRuntimePolicy)
+	return p
 }

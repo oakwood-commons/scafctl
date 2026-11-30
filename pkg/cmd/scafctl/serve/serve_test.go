@@ -1087,3 +1087,81 @@ func TestDisableNonServerModeHandlers_NoAuthHandlers(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, auth.IsDisabled(h))
 }
+
+func TestBuildVersionedPreloadDeps_DeniedPluginsAndPrecedence(t *testing.T) {
+	t.Parallel()
+
+	officialReg := official.NewRegistryFrom([]official.Provider{
+		{Name: "exec", CatalogRef: "exec", DefaultVersion: "1.0.0"},
+		{Name: "git", CatalogRef: "git", DefaultVersion: "1.0.0"},
+		{Name: "directory", CatalogRef: "directory", DefaultVersion: "1.0.0"},
+	})
+	lgr := logr.Discard()
+
+	t.Run("default nil deniedPlugins skips exec during preload", func(t *testing.T) {
+		t.Parallel()
+		pol, err := plugin.BuildDenyPolicy(nil, nil)
+		require.NoError(t, err)
+		opts := &preLoadOptions{denyPolicy: pol}
+
+		deps := buildVersionedPreloadDeps(officialReg, opts, &lgr)
+		assert.ElementsMatch(t, []string{"git", "directory"}, []string{deps[0].Name, deps[1].Name})
+	})
+
+	t.Run("explicit empty deniedPlugins allows exec preload", func(t *testing.T) {
+		t.Parallel()
+		pol, err := plugin.BuildDenyPolicy([]string{}, nil)
+		require.NoError(t, err)
+		opts := &preLoadOptions{denyPolicy: pol}
+
+		deps := buildVersionedPreloadDeps(officialReg, opts, &lgr)
+		require.Len(t, deps, 3)
+	})
+
+	t.Run("explicit allowedPlugins official/exec overrides implicit default deny", func(t *testing.T) {
+		t.Parallel()
+		rawAllowed := []string{"official/exec"}
+		pol, err := plugin.BuildDenyPolicy(nil, rawAllowed)
+		require.NoError(t, err)
+		opts := &preLoadOptions{
+			allowedPlugins: map[string]bool{"exec": true},
+			denyPolicy:     pol,
+		}
+
+		deps := buildVersionedPreloadDeps(officialReg, opts, &lgr)
+		require.Len(t, deps, 1)
+		assert.Equal(t, "exec", deps[0].Name)
+	})
+
+	t.Run("normalizeServerAllowedPlugins qualifies bare official provider names", func(t *testing.T) {
+		t.Parallel()
+		got := normalizeServerAllowedPlugins([]string{"exec", "internal/custom"}, officialReg)
+		assert.Equal(t, []string{"official/exec", "internal/custom"}, got)
+	})
+}
+
+func TestBuildVersionedPluginPool_DeniedPluginsAndEmbedderBinaryName(t *testing.T) {
+	t.Parallel()
+
+	ctx := settings.IntoContext(context.Background(), &settings.Run{BinaryName: "mycli"})
+	reg := provider.NewCompositeRegistry()
+	lgr := logr.Discard()
+
+	// Default config (DeniedPlugins == nil) rejects exec with ErrPluginDenied.
+	cfg := &config.Config{
+		APIServer: config.APIServerConfig{
+			Plugins: config.APIPluginConfig{
+				AllowExternal: true,
+			},
+		},
+	}
+	pool := buildVersionedPluginPool(ctx, cfg, nil, reg, &lgr, nil, nil)
+	defer pool.Shutdown()
+
+	assert.Equal(t, "mycli", pool.BaseProviderConfig().BinaryName)
+
+	_, err := pool.EnsureAndAcquire(ctx, []solution.PluginDependency{
+		{Name: "exec", Catalog: "official", Kind: solution.PluginKindProvider, Version: "1.0.0"},
+	})
+	require.ErrorIs(t, err, plugin.ErrPluginDenied)
+}

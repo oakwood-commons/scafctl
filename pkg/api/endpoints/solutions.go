@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -19,9 +21,12 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/lint"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/solutionprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/executionregistry"
+	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
+	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
@@ -261,23 +266,32 @@ func RegisterSolutionEndpoints(humaAPI huma.API, hctx *api.HandlerContext, prefi
 			}
 		}
 
-		// Capture the server working directory and resolve the output directory
-		// before staging: the staged context anchors relative paths to the
-		// per-request bundle directory, which is deleted when the request ends.
-		cwd, err := provider.GetWorkingDirectory(ctx)
-		if err != nil {
-			return nil, api.HandleError(ctx, err, "solution-run", http.StatusInternalServerError, "failed to determine working directory")
-		}
+		isAPI := runmode.FromContext(ctx) == runmode.API
+
+		// Outside runmode.API (e.g. local/CLI humatest callers), preserve working
+		// directory resolution prior to staging. In runmode.API, never resolve
+		// caller-supplied outputDir against the server host's CWD; confine it
+		// strictly inside the operator-configured action.outputDir (when set) or
+		// the per-request staged workspace directory allocated below.
+		var cwd string
 		actionCfg := execute.ActionExecutionConfigFromContext(ctx)
-		if input.Body.OutputDir != "" {
-			actionCfg.OutputDir = input.Body.OutputDir
-		}
-		if actionCfg.OutputDir != "" {
-			absDir, err := provider.AbsFromContext(ctx, actionCfg.OutputDir)
+		operatorOutputDir := actionCfg.OutputDir
+		if !isAPI {
+			var err error
+			cwd, err = provider.GetWorkingDirectory(ctx)
 			if err != nil {
-				return nil, api.HandleError(ctx, err, "solution-run", http.StatusInternalServerError, "failed to resolve output directory")
+				return nil, api.HandleError(ctx, err, "solution-run", http.StatusInternalServerError, "failed to determine working directory")
 			}
-			actionCfg.OutputDir = absDir
+			if input.Body.OutputDir != "" {
+				actionCfg.OutputDir = input.Body.OutputDir
+			}
+			if actionCfg.OutputDir != "" {
+				absDir, err := provider.AbsFromContext(ctx, actionCfg.OutputDir)
+				if err != nil {
+					return nil, api.HandleError(ctx, err, "solution-run", http.StatusInternalServerError, "failed to resolve output directory")
+				}
+				actionCfg.OutputDir = absDir
+			}
 		}
 
 		ctx, sol, executionRegistry, release, err := loadAndPrepareSolution(ctx, hctx, input.Body.Path, input.Body.LockMode, "solution-run")
@@ -285,6 +299,50 @@ func RegisterSolutionEndpoints(humaAPI huma.API, hctx *api.HandlerContext, prefi
 		if err != nil {
 			return nil, err
 		}
+
+		if isAPI {
+			baseActionRoot := operatorOutputDir
+			if baseActionRoot != "" {
+				absRoot, absErr := filepath.Abs(filepath.Clean(baseActionRoot))
+				if absErr != nil {
+					return nil, api.HandleError(ctx, absErr, "solution-run", http.StatusInternalServerError, "failed to resolve configured action output directory")
+				}
+				baseActionRoot = absRoot
+			} else if solDir, ok := provider.SolutionDirectoryFromContext(ctx); ok && solDir != "" {
+				baseActionRoot = solDir
+			} else {
+				return nil, api.HandleError(ctx, errors.New("missing staged workspace directory"), "solution-run", http.StatusInternalServerError, "failed to stage solution workspace")
+			}
+
+			targetOutDir := baseActionRoot
+			if input.Body.OutputDir != "" {
+				relOut := filepath.Clean(input.Body.OutputDir)
+				targetOutDir = filepath.Clean(filepath.Join(baseActionRoot, relOut))
+				if err := provider.ValidatePathContainment(baseActionRoot, targetOutDir); err != nil {
+					return nil, huma.NewError(http.StatusBadRequest, "solution-run outputDir: resolves outside allowed workspace")
+				}
+				if mkErr := os.MkdirAll(baseActionRoot, 0o700); mkErr != nil {
+					return nil, api.HandleError(ctx, mkErr, "solution-run", http.StatusInternalServerError, "failed to initialize action output directory")
+				}
+				baseRoot, openErr := os.OpenRoot(baseActionRoot)
+				if openErr != nil {
+					return nil, api.HandleError(ctx, openErr, "solution-run", http.StatusInternalServerError, "failed to open action output directory")
+				}
+				if mkSubErr := baseRoot.MkdirAll(relOut, 0o700); mkSubErr != nil {
+					_ = baseRoot.Close()
+					return nil, huma.NewError(http.StatusBadRequest, "solution-run outputDir: resolves outside allowed workspace")
+				}
+				subRoot, subErr := baseRoot.OpenRoot(relOut)
+				_ = baseRoot.Close()
+				if subErr != nil {
+					return nil, huma.NewError(http.StatusBadRequest, "solution-run outputDir: resolves outside allowed workspace")
+				}
+				_ = subRoot.Close()
+			}
+			actionCfg.OutputDir = baseActionRoot
+			cwd = targetOutDir
+		}
+
 		// Validate solution first
 		validation := execute.ValidateSolution(ctx, sol, executionRegistry)
 		if !validation.Valid {
@@ -305,10 +363,9 @@ func RegisterSolutionEndpoints(humaAPI huma.API, hctx *api.HandlerContext, prefi
 		resp := &SolutionRunResponse{}
 		resp.Body.ResolverData = execute.SanitizeResolverDataForResponse(sol, resolverResult.Context, resolverResult.Data, redact.FromContext(ctx))
 
-		// Execute actions if workflow exists. Like the CLI, actions resolve
-		// relative output paths against the caller's working directory, while
-		// resolvers (above) keep resolving bundle-relative inputs against the
-		// staged solution directory.
+		// Execute actions if workflow exists. In API server mode, action working
+		// and output directories are confined to the configured action.outputDir
+		// or the per-request staged workspace directory (never the host CWD).
 		if sol.Spec.HasWorkflow() {
 			actionCfg.ResolverContext = resolverResult.Context
 			actionCtx := provider.WithWorkingDirectory(ctx, cwd)
@@ -426,7 +483,7 @@ func loadAndPrepareSolution(
 	ctx context.Context,
 	hctx *api.HandlerContext,
 	path, lockModeStr, operation string,
-) (context.Context, *solution.Solution, *executionregistry.ExecutionRegistry[solution.PluginDependency], func(), error) {
+) (context.Context, *solution.Solution, *apiExecutionRegistry, func(), error) {
 	lockMode, err := parseLockMode(lockModeStr)
 	if err != nil {
 		return ctx, nil, nil, nil, err
@@ -441,23 +498,208 @@ func loadAndPrepareSolution(
 	if err != nil {
 		return ctx, nil, nil, nil, handleStageError(ctx, err, operation)
 	}
+	if runmode.FromContext(ctx) == runmode.API {
+		if _, wsErr := staged.EnsureWorkspace(); wsErr != nil {
+			staged.Cleanup()
+			return ctx, nil, nil, nil, handleStageError(ctx, wsErr, operation)
+		}
+	}
+
+	denyPolicy := hctx.EffectiveDenyPolicy(ctx)
+	if denyPolicy != nil {
+		for _, dep := range staged.Solution.Bundle.Plugins {
+			if dep.Kind != solution.PluginKindProvider {
+				continue
+			}
+			if cat := dep.CatalogName(); cat != "" && denyPolicy.IsDenied(cat, dep.ArtifactName()) {
+				staged.Cleanup()
+				return ctx, nil, nil, nil, handleEnsureError(
+					ctx,
+					fmt.Errorf("plugin %q: %w", dep.ArtifactName(), plugin.ErrPluginDenied),
+					operation,
+				)
+			}
+		}
+	}
 
 	catIndex := hctx.CatalogIndex
 	if hctx.PluginFetcher != nil && hctx.PluginFetcher.CatalogIndex() != nil {
 		catIndex = hctx.PluginFetcher.CatalogIndex()
 	}
-	executionRegistry, releasePlugins, err := ensureProviderDependencies(
+	var pool ensureAndAcquire = hctx.PluginPool
+	if pool != nil && denyPolicy != nil {
+		pool = &denyPolicyAcquire{inner: pool, policy: denyPolicy}
+	}
+	rawExecReg, releasePlugins, err := ensureProviderDependencies(
 		ctx, staged.Solution, hctx.CompositeRegistry, catIndex,
-		hctx.PluginFetcher, hctx.PluginPool, staged.Lock, lockMode,
+		hctx.PluginFetcher, pool, staged.Lock, lockMode,
 	)
+	var childRelease func()
+	var releaseOnce sync.Once
 	release := func() {
-		releaseFunc(releasePlugins)
-		staged.Cleanup()
+		releaseOnce.Do(func() {
+			releaseFunc(childRelease)
+			releaseFunc(releasePlugins)
+			staged.Cleanup()
+		})
 	}
 	if err != nil {
 		return ctx, nil, nil, release, handleEnsureError(ctx, err, operation)
 	}
-	return staged.Context(ctx), staged.Solution, executionRegistry, release, nil
+
+	if denyPolicy != nil {
+		for _, refName := range staged.Solution.ReferencedProviderNames() {
+			p, _, src, found := rawExecReg.GetWithInfo(refName)
+			provName := refName
+			if found && p != nil {
+				if desc := p.Descriptor(); desc != nil && desc.Name != "" {
+					provName = desc.Name
+				}
+			}
+			if api.IsProviderDenied(denyPolicy, provName, src) {
+				release()
+				return ctx, nil, nil, release, handleEnsureError(
+					ctx,
+					fmt.Errorf("plugin %q: %w", provName, plugin.ErrPluginDenied),
+					operation,
+				)
+			}
+		}
+	}
+
+	sandboxedReg := &apiExecutionRegistry{
+		inner:      rawExecReg,
+		denyPolicy: denyPolicy,
+	}
+	execCtx := staged.Context(ctx)
+	var policyOpts solutionprovider.APIChildPolicyOptions
+	if hctx != nil {
+		policyOpts = solutionprovider.APIChildPolicyOptions{
+			Config:            hctx.Config,
+			ProviderRegistry:  hctx.ProviderRegistry,
+			CompositeRegistry: hctx.CompositeRegistry,
+			OfficialProviders: hctx.OfficialProviders,
+			PluginFetcher:     hctx.PluginFetcher,
+			PluginPool:        hctx.PluginPool,
+		}
+	}
+	policyOpts.ServerPool = pool
+	policyOpts.ParentExecution = sandboxedReg
+	policyOpts.DenyPolicy = denyPolicy
+	execCtx, childRelease = solutionprovider.AttachAPIChildRuntimePolicy(execCtx, policyOpts)
+	return execCtx, staged.Solution, sandboxedReg, release, nil
+}
+
+type denyPolicyAcquire struct {
+	inner  ensureAndAcquire
+	policy *plugin.DenyPolicy
+}
+
+func (d *denyPolicyAcquire) EnsureAndAcquire(ctx context.Context, deps []solution.PluginDependency) (func(), error) {
+	for _, dep := range deps {
+		if dep.Kind != solution.PluginKindProvider {
+			continue
+		}
+		cat := dep.CatalogName()
+		if cat == "" {
+			cat = official.CatalogName
+		}
+		if d.policy.IsDenied(cat, dep.ArtifactName()) {
+			return nil, fmt.Errorf("plugin %q: %w", dep.ArtifactName(), plugin.ErrPluginDenied)
+		}
+	}
+	return d.inner.EnsureAndAcquire(ctx, deps)
+}
+
+func (d *denyPolicyAcquire) OwnsProviderInstance(p provider.Provider) (solution.PluginDependency, bool) {
+	if owner, ok := d.inner.(interface {
+		OwnsProviderInstance(provider.Provider) (solution.PluginDependency, bool)
+	}); ok {
+		return owner.OwnsProviderInstance(p)
+	}
+	return solution.PluginDependency{}, false
+}
+
+func (d *denyPolicyAcquire) RequiresCatalogBinding() bool {
+	if binder, ok := d.inner.(interface{ RequiresCatalogBinding() bool }); ok {
+		return binder.RequiresCatalogBinding()
+	}
+	return false
+}
+
+// apiExecutionRegistry wraps a per-request ExecutionRegistry so every resolved
+// provider (whether from the base tier or preloaded/adopted in the external
+// composite tier) passes through WrapAPISandboxedProvider and respects the
+// server's effective plugin deny policy.
+type apiExecutionRegistry struct {
+	inner      *executionregistry.ExecutionRegistry[solution.PluginDependency]
+	denyPolicy *plugin.DenyPolicy
+}
+
+func (r *apiExecutionRegistry) Get(name string) (provider.Provider, bool) {
+	p, _, _, ok := r.GetWithInfo(name)
+	return p, ok
+}
+
+func (r *apiExecutionRegistry) Has(name string) bool {
+	_, ok := r.Get(name)
+	return ok
+}
+
+func (r *apiExecutionRegistry) GetWithInfo(name string) (provider.Provider, string, string, bool) {
+	if r == nil || r.inner == nil {
+		return nil, "", "", false
+	}
+	p, ver, src, found := r.inner.GetWithInfo(name)
+	if !found || p == nil {
+		return nil, "", "", false
+	}
+	provName := name
+	if desc := p.Descriptor(); desc != nil && desc.Name != "" {
+		provName = desc.Name
+	}
+	if api.IsProviderDenied(r.denyPolicy, provName, src) {
+		return nil, "", "", false
+	}
+	return plugin.WrapAPISandboxedProvider(p), ver, src, true
+}
+
+func (r *apiExecutionRegistry) ProviderInfo(name string) (string, string, bool) {
+	_, ver, src, found := r.GetWithInfo(name)
+	return ver, src, found
+}
+
+func (r *apiExecutionRegistry) DescriptorLookup() provider.DescriptorLookup {
+	return func(name string) *provider.Descriptor {
+		p, ok := r.Get(name)
+		if !ok || p == nil {
+			return nil
+		}
+		return p.Descriptor()
+	}
+}
+
+func (r *apiExecutionRegistry) List() []provider.Provider {
+	if r == nil || r.inner == nil {
+		return nil
+	}
+	raw := r.inner.List()
+	out := make([]provider.Provider, 0, len(raw))
+	for _, p := range raw {
+		if p == nil || p.Descriptor() == nil {
+			continue
+		}
+		name := p.Descriptor().Name
+		_, src := provider.InfoFromInstance(name, p)
+		if _, infoSrc, ok := r.inner.ProviderInfo(name); ok && infoSrc != "" {
+			src = infoSrc
+		}
+		if api.IsProviderDenied(r.denyPolicy, name, src) {
+			continue
+		}
+		out = append(out, plugin.WrapAPISandboxedProvider(p))
+	}
+	return out
 }
 
 // handleStageError maps errors from prepare.Stage to an HTTP status. A bad lock

@@ -274,3 +274,163 @@ func TestPolicyPlugins(t *testing.T) {
 	// Nil map returns nil
 	assert.Nil(t, PolicyPlugins(nil, "official"))
 }
+
+func TestDeniedPlugin_ValidateAndMatches(t *testing.T) {
+	t.Parallel()
+
+	validCases := []struct {
+		input   DeniedPlugin
+		wantCat string
+		wantPlg string
+		wantWC  bool
+	}{
+		{input: "exec", wantCat: "", wantPlg: "exec", wantWC: false},
+		{input: "my-plugin", wantCat: "", wantPlg: "my-plugin", wantWC: false},
+		{input: "official/exec", wantCat: "official", wantPlg: "exec", wantWC: false},
+		{input: "internal/custom-1", wantCat: "internal", wantPlg: "custom-1", wantWC: false},
+		{input: "official/*", wantCat: "official", wantPlg: "*", wantWC: true},
+	}
+	for _, tc := range validCases {
+		t.Run("valid_"+string(tc.input), func(t *testing.T) {
+			t.Parallel()
+			require.NoError(t, tc.input.Validate())
+			assert.Equal(t, tc.wantCat, tc.input.Catalog())
+			assert.Equal(t, tc.wantPlg, tc.input.Plugin())
+			assert.Equal(t, tc.wantWC, tc.input.IsWildcard())
+		})
+	}
+
+	invalidInputs := []DeniedPlugin{
+		"",
+		"*",
+		"a",
+		"Exec",
+		"official/Exec",
+		"*/exec",
+		"*/*",
+		"official/",
+		"/exec",
+		"-exec",
+		"exec-",
+		"my_plugin",
+	}
+	for _, bad := range invalidInputs {
+		t.Run("invalid_"+string(bad), func(t *testing.T) {
+			t.Parallel()
+			require.Error(t, bad.Validate())
+		})
+	}
+
+	assert.True(t, DeniedPlugin("exec").Matches("official", "exec"))
+	assert.True(t, DeniedPlugin("exec").Matches("internal", "exec"))
+	assert.True(t, DeniedPlugin("exec").Matches("", "exec"))
+	assert.False(t, DeniedPlugin("exec").Matches("official", "git"))
+	assert.True(t, DeniedPlugin("official/exec").Matches("Official", "exec"))
+	assert.False(t, DeniedPlugin("official/exec").Matches("internal", "exec"))
+	assert.True(t, DeniedPlugin("official/*").Matches("official", "git"))
+	assert.False(t, DeniedPlugin("official/*").Matches("internal", "git"))
+	assert.False(t, DeniedPlugin("exec").Matches("official", ""))
+}
+
+func TestBuildDenyPolicy_Precedence(t *testing.T) {
+	t.Parallel()
+
+	t.Run("nil deniedPlugins defaults to blocking exec across catalogs", func(t *testing.T) {
+		t.Parallel()
+		pol, err := BuildDenyPolicy(nil, nil)
+		require.NoError(t, err)
+		assert.True(t, pol.IsDenied("official", "exec"))
+		assert.True(t, pol.IsDenied("custom", "exec"))
+		assert.True(t, pol.IsDenied("", "exec"))
+		assert.False(t, pol.IsDenied("official", "git"))
+	})
+
+	t.Run("wildcard allowedPlugins does not override implicit default deny", func(t *testing.T) {
+		t.Parallel()
+		pol, err := BuildDenyPolicy(nil, []string{"official/*"})
+		require.NoError(t, err)
+		assert.True(t, pol.IsDenied("official", "exec"))
+		assert.False(t, pol.IsDenied("official", "git"))
+	})
+
+	t.Run("explicit catalog-qualified allowedPlugins overrides implicit default for that catalog only", func(t *testing.T) {
+		t.Parallel()
+		pol, err := BuildDenyPolicy(nil, []string{"official/exec", "other/*"})
+		require.NoError(t, err)
+		assert.False(t, pol.IsDenied("official", "exec"))
+		assert.True(t, pol.IsDenied("other", "exec"))
+	})
+
+	t.Run("explicit unqualified allowedPlugins overrides implicit default across catalogs", func(t *testing.T) {
+		t.Parallel()
+		pol, err := BuildDenyPolicy(nil, []string{"exec"})
+		require.NoError(t, err)
+		assert.False(t, pol.IsDenied("official", "exec"))
+		assert.False(t, pol.IsDenied("other", "exec"))
+		assert.False(t, pol.IsDenied("", "exec"))
+	})
+
+	t.Run("explicit empty deniedPlugins slice clears default deny", func(t *testing.T) {
+		t.Parallel()
+		pol, err := BuildDenyPolicy([]string{}, nil)
+		require.NoError(t, err)
+		assert.False(t, pol.IsDenied("official", "exec"))
+		assert.False(t, pol.IsDenied("custom", "exec"))
+	})
+
+	t.Run("explicit deniedPlugins always wins over allowedPlugins", func(t *testing.T) {
+		t.Parallel()
+		pol, err := BuildDenyPolicy([]string{"exec"}, []string{"official/exec", "exec"})
+		require.NoError(t, err)
+		assert.True(t, pol.IsDenied("official", "exec"))
+		assert.True(t, pol.IsDenied("custom", "exec"))
+
+		qualPol, err := BuildDenyPolicy([]string{"official/exec"}, []string{"official/exec", "internal/exec"})
+		require.NoError(t, err)
+		assert.True(t, qualPol.IsDenied("official", "exec"))
+		assert.False(t, qualPol.IsDenied("internal", "exec"))
+	})
+
+	t.Run("FilterCatalogPolicies strips denied entries and wildcard-denied catalogs", func(t *testing.T) {
+		t.Parallel()
+		pol, err := BuildDenyPolicy([]string{"exec", "blocked/*"}, nil)
+		require.NoError(t, err)
+
+		filtered := pol.FilterCatalogPolicies(map[string]catalog.PluginPolicy{
+			"official": {Plugins: []string{"exec", "git"}},
+			"blocked":  {AllowAll: true},
+			"open":     {AllowAll: true},
+		})
+		assert.Equal(t, []string{"git"}, filtered["official"].Plugins)
+		assert.False(t, filtered["blocked"].AllowAll)
+		assert.Empty(t, filtered["blocked"].Plugins)
+		assert.True(t, filtered["open"].AllowAll)
+	})
+
+	t.Run("NewDenyPolicy and ParseDeniedPlugins error handling", func(t *testing.T) {
+		t.Parallel()
+		empty := NewDenyPolicy()
+		assert.False(t, empty.IsDenied("official", "exec"))
+
+		explicit := NewDenyPolicy(DeniedPlugin("exec"), DeniedPlugin("internal/*"))
+		assert.True(t, explicit.IsDenied("official", "exec"))
+		assert.True(t, explicit.IsDenied("internal", "custom"))
+		assert.False(t, explicit.IsDenied("official", "git"))
+
+		_, err := ParseDeniedPlugins([]string{"exec", "BAD_UPPER"})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "parsing denied plugins")
+
+		_, err = BuildDenyPolicy([]string{"BAD_UPPER"}, nil)
+		require.Error(t, err)
+	})
+}
+
+func BenchmarkDenyPolicy_IsDenied(b *testing.B) {
+	pol, err := BuildDenyPolicy(nil, []string{"internal/custom"})
+	require.NoError(b, err)
+	for b.Loop() {
+		_ = pol.IsDenied("official", "exec")
+		_ = pol.IsDenied("official", "git")
+	}
+}

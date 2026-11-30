@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
+	"github.com/oakwood-commons/scafctl/pkg/runmode"
 )
 
 var (
@@ -481,8 +482,13 @@ func (s *Service) createTemplate(ctx context.Context, name, content string, opts
 		return nil, fmt.Errorf("invalid missingKey value %q: must be 'default', 'zero', or 'error'", missingKey)
 	}
 
+	// In API server mode, hard-override allowEnvFunctions to false regardless of
+	// process-global configuration or override registrations so remote callers
+	// can never exfiltrate server host environment variables via env/expandenv.
+	denyEnv := runmode.FromContext(ctx) == runmode.API
+
 	// Build the effective function map keys for cache key generation.
-	funcMapKeys := s.collectFuncMapKeys(opts)
+	funcMapKeys := s.collectFuncMapKeys(opts, denyEnv)
 
 	// Context-bound functions (author-defined helpers, cel, ...) supplied by the
 	// registered binder factory must be known at PARSE time too -- otherwise a
@@ -497,9 +503,12 @@ func (s *Service) createTemplate(ctx context.Context, name, content string, opts
 		for _, k := range funcMapKeys {
 			present[k] = struct{}{}
 		}
-		for name := range ctxFuncs {
-			if _, ok := present[name]; !ok {
-				funcMapKeys = append(funcMapKeys, name)
+		for fname := range ctxFuncs {
+			if denyEnv && isEnvFunctionName(fname) {
+				continue
+			}
+			if _, ok := present[fname]; !ok {
+				funcMapKeys = append(funcMapKeys, fname)
 			}
 		}
 	}
@@ -567,6 +576,11 @@ func (s *Service) createTemplate(ctx context.Context, name, content string, opts
 		}
 	}
 
+	if denyEnv {
+		delete(funcMap, "env")
+		delete(funcMap, "expandenv")
+	}
+
 	if len(funcMap) > 0 {
 		lgr.V(2).Info("adding template functions",
 			"name", name,
@@ -591,17 +605,27 @@ func (s *Service) createTemplate(ctx context.Context, name, content string, opts
 	return parsedTmpl, nil
 }
 
+func isEnvFunctionName(name string) bool {
+	return name == "env" || name == "expandenv"
+}
+
 // collectFuncMapKeys returns the sorted list of function names that will be in
 // the effective FuncMap for a given set of template options.
-func (s *Service) collectFuncMapKeys(opts TemplateOptions) []string {
+func (s *Service) collectFuncMapKeys(opts TemplateOptions, denyEnv bool) []string {
 	seen := make(map[string]struct{})
 
 	if !opts.DisableBuiltinFuncs {
 		for k := range s.defaultFuncs {
+			if denyEnv && isEnvFunctionName(k) {
+				continue
+			}
 			seen[k] = struct{}{}
 		}
 	}
 	for k := range opts.Funcs {
+		if denyEnv && isEnvFunctionName(k) {
+			continue
+		}
 		seen[k] = struct{}{}
 	}
 
@@ -625,12 +649,18 @@ func (s *Service) executeTemplate(ctx context.Context, tmpl *template.Template, 
 	// respected without mutating the shared cached instance (which would
 	// introduce a data race under concurrent execution).
 	if ctxFuncs := getContextFuncBinder(ctx); len(ctxFuncs) > 0 {
-		var cloneErr error
-		tmpl, cloneErr = tmpl.Clone()
-		if cloneErr != nil {
-			return "", fmt.Errorf("cloning template for context-aware funcs: %w", cloneErr)
+		if runmode.FromContext(ctx) == runmode.API {
+			delete(ctxFuncs, "env")
+			delete(ctxFuncs, "expandenv")
 		}
-		tmpl = tmpl.Funcs(ctxFuncs)
+		if len(ctxFuncs) > 0 {
+			var cloneErr error
+			tmpl, cloneErr = tmpl.Clone()
+			if cloneErr != nil {
+				return "", fmt.Errorf("cloning template for context-aware funcs: %w", cloneErr)
+			}
+			tmpl = tmpl.Funcs(ctxFuncs)
+		}
 	}
 
 	var buf bytes.Buffer

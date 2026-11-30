@@ -111,6 +111,24 @@ func (s *Staged) Context(ctx context.Context) context.Context {
 	return ctx
 }
 
+// EnsureWorkspace guarantees Staged has a private directory on disk, creating an
+// empty per-request workspace directory when the solution had no bundle. Cleanup
+// removes the directory when execution finishes.
+func (s *Staged) EnsureWorkspace() (string, error) {
+	if s == nil {
+		return "", errStageNilSolution
+	}
+	if s.SolutionDir != "" {
+		return s.SolutionDir, nil
+	}
+	dir, err := os.MkdirTemp("", paths.AppName()+"-workspace-*")
+	if err != nil {
+		return "", fmt.Errorf("failed to create temp workspace directory: %w", err)
+	}
+	s.SolutionDir = dir
+	return dir, nil
+}
+
 // Cleanup removes the extracted bundle directory. It is idempotent and safe on
 // a nil receiver.
 func (s *Staged) Cleanup() {

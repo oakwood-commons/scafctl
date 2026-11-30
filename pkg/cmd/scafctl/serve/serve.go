@@ -145,10 +145,26 @@ func runServe(ctx context.Context, opts *Options) error {
 		return fmt.Errorf("configuring auth server mode: %w", err)
 	}
 
+	// Build official provider registry for auto-resolution before parsing
+	// plugin allow/deny policies so unqualified official plugin names in
+	// allowedPlugins (e.g. "exec") normalize cleanly to "official/exec".
+	var officialReg *official.Registry
+	if cfg.Settings.DisableOfficialProviders {
+		lgr.V(1).Info("official provider auto-resolution disabled by settings")
+	} else {
+		officialReg = official.NewRegistry()
+	}
+
+	denyPolicy, denyErr := plugin.BuildDenyPolicy(cfg.APIServer.Plugins.DeniedPlugins, cfg.APIServer.Plugins.AllowedPlugins)
+	if denyErr != nil {
+		return fmt.Errorf("invalid plugin denylist: %w", denyErr)
+	}
+
 	// Parse plugin allowlist at startup boundary (validates "catalog/plugin" format).
 	var perCatalog map[string]catalog.PluginPolicy
 	if len(cfg.APIServer.Plugins.AllowedPlugins) > 0 {
-		parsed, parseErr := plugin.ParseAllowedPlugins(cfg.APIServer.Plugins.AllowedPlugins)
+		normalizedAllowed := normalizeServerAllowedPlugins(cfg.APIServer.Plugins.AllowedPlugins, officialReg)
+		parsed, parseErr := plugin.ParseAllowedPlugins(normalizedAllowed)
 		if parseErr != nil {
 			return fmt.Errorf("invalid plugin allowlist: %w", parseErr)
 		}
@@ -162,14 +178,7 @@ func runServe(ctx context.Context, opts *Options) error {
 	// allowedPlugins, backfill it with a deny-all policy so
 	// BuildCatalogChain wraps it with an empty allowlist.
 	perCatalog = populateCatalogPolicies(catalogNames, perCatalog)
-
-	// Build official provider registry for auto-resolution
-	var officialReg *official.Registry
-	if cfg.Settings.DisableOfficialProviders {
-		lgr.V(1).Info("official provider auto-resolution disabled by settings")
-	} else {
-		officialReg = official.NewRegistry()
-	}
+	perCatalog = denyPolicy.FilterCatalogPolicies(perCatalog)
 	// Build plugin fetcher for auto-fetching plugin binaries from catalogs.
 	// Chain construction respects catalog and per-catalog artifact allowlists.
 	var pluginFetcher *plugin.Fetcher
@@ -298,10 +307,13 @@ func emitStartupWarnings(w *writer.Writer, warnings []string) {
 }
 
 func createPluginPool(ctx context.Context, officialReg *official.Registry, pluginFetcher *plugin.Fetcher, perCatalog map[string]catalog.PluginPolicy, reg *provider.Registry, lgr *logr.Logger, cfg *config.Config, bareNames []string) *plugin.Pool { //nolint:unused //will remove when versioned pool is fully integrated
+	denyPolicy := resolveServeDenyPolicy(cfg)
 	var pluginClients []*plugin.Client
 	if officialReg != nil && pluginFetcher != nil {
-		var preloadOpts []PreLoadOption
-		preloadOpts = configurePreloadOptions(perCatalog, preloadOpts, official.CatalogName)
+		preloadOpts := configurePreloadOptions(perCatalog, []PreLoadOption{
+			WithDeniedPlugins(denyPolicy),
+			withPreloadConfig(cfg),
+		}, official.CatalogName)
 		clients, preloadErr := preloadOfficialProviders(ctx, reg, officialReg, pluginFetcher, preloadOpts...)
 		if preloadErr != nil {
 			lgr.V(0).Info("warning: some official providers could not be pre-loaded", "error", preloadErr)
@@ -321,10 +333,13 @@ func createPluginPool(ctx context.Context, officialReg *official.Registry, plugi
 // *plugin.VersionPool keyed by {catalog, name, version}. Pre-load failures are
 // logged and do not abort server startup.
 func createVersionedPluginPool(ctx context.Context, officialReg *official.Registry, pluginFetcher *plugin.Fetcher, perCatalog map[string]catalog.PluginPolicy, reg *provider.CompositeRegistry, lgr *logr.Logger, cfg *config.Config) *plugin.VersionPool {
+	denyPolicy := resolveServeDenyPolicy(cfg)
 	var pluginClients []*plugin.VersionedClient
 	if officialReg != nil && pluginFetcher != nil {
-		var preloadOpts []PreLoadOption
-		preloadOpts = configurePreloadOptions(perCatalog, preloadOpts, official.CatalogName)
+		preloadOpts := configurePreloadOptions(perCatalog, []PreLoadOption{
+			WithDeniedPlugins(denyPolicy),
+			withPreloadConfig(cfg),
+		}, official.CatalogName)
 		clients, preloadErr := preloadVersionedOfficialProviders(ctx, reg, officialReg, pluginFetcher.FetchPlugins, buildVersionedPreloadDeps, preloadOpts...)
 		if preloadErr != nil {
 			lgr.V(0).Info("warning: some official providers could not be pre-loaded", "error", preloadErr)
@@ -335,6 +350,38 @@ func createVersionedPluginPool(ctx context.Context, officialReg *official.Regist
 	// Create versioned plugin pool (catalog-aware per-catalog allowlist fast-reject).
 	pluginPool := buildVersionedPluginPool(ctx, cfg, pluginFetcher, reg, lgr, pluginClients, perCatalog)
 	return pluginPool
+}
+
+// resolveServeDenyPolicy builds the effective DenyPolicy from cfg, failing
+// closed (default ["exec"] deny) if an unvalidated Config carries malformed
+// entries rather than returning nil.
+func resolveServeDenyPolicy(cfg *config.Config) *plugin.DenyPolicy {
+	if cfg == nil {
+		pol, _ := plugin.BuildDenyPolicy(nil, nil)
+		return pol
+	}
+	pol, err := plugin.BuildDenyPolicy(cfg.APIServer.Plugins.DeniedPlugins, cfg.APIServer.Plugins.AllowedPlugins)
+	if err != nil {
+		return plugin.NewDenyPolicy(plugin.DeniedPlugin("exec"))
+	}
+	return pol
+}
+
+func normalizeServerAllowedPlugins(raw []string, officialReg *official.Registry) []string {
+	if len(raw) == 0 || officialReg == nil {
+		return raw
+	}
+	out := make([]string, len(raw))
+	for i, entry := range raw {
+		if !strings.Contains(entry, "/") {
+			if _, ok := officialReg.Get(entry); ok {
+				out[i] = official.CatalogName + "/" + entry
+				continue
+			}
+		}
+		out[i] = entry
+	}
+	return out
 }
 
 func populateCatalogPolicies(catalogNames []string, perCatalog map[string]catalog.PluginPolicy) map[string]catalog.PluginPolicy {
@@ -381,10 +428,43 @@ func configurePreloadOptions(perCatalog map[string]catalog.PluginPolicy, preload
 }
 
 type preLoadOptions struct {
-	allowedPlugins map[string]bool
+	allowedPlugins     map[string]bool
+	denyPolicy         *plugin.DenyPolicy
+	grpcMaxMessageSize int
 }
 
 type PreLoadOption func(*preLoadOptions)
+
+func WithDeniedPlugins(policy *plugin.DenyPolicy) PreLoadOption {
+	return func(opts *preLoadOptions) {
+		opts.denyPolicy = policy
+	}
+}
+
+func withPreloadConfig(cfg *config.Config) PreLoadOption {
+	return func(opts *preLoadOptions) {
+		if cfg != nil && cfg.Plugins.GRPCMaxMessageSize > 0 {
+			opts.grpcMaxMessageSize = cfg.Plugins.GRPCMaxMessageSize
+		}
+	}
+}
+
+type sandboxWrappingExternalRegistry struct {
+	inner *provider.CompositeRegistry
+}
+
+func (r sandboxWrappingExternalRegistry) RegisterExternal(p provider.Provider, opts ...provider.VersionedRegistryOptionFunc) error {
+	return r.inner.RegisterExternal(plugin.WrapAPISandboxedProvider(p), opts...)
+}
+
+func preloadServerClientOpts(ctx context.Context, grpcMaxMsgSize int) []plugin.ClientOption {
+	opts := []plugin.ClientOption{plugin.WithSanitizedEnv()}
+	opts = append(opts, plugin.AuthClientOptsFromContext(ctx)...)
+	if grpcMaxMsgSize > 0 {
+		opts = append(opts, plugin.WithGRPCMaxMessageSize(grpcMaxMsgSize))
+	}
+	return opts
+}
 
 func WithAllowedPlugins(plugins []string) PreLoadOption {
 	return func(opts *preLoadOptions) {
@@ -461,11 +541,18 @@ func preloadOfficialProviders(
 		return nil, fmt.Errorf("fetching official providers: %w", fetchErr)
 	}
 
-	clientOpts := plugin.AuthClientOptsFromContext(ctx)
+	clientOpts := preloadServerClientOpts(ctx, options.grpcMaxMessageSize)
+	baseCfg := prepare.HostStaticProviderConfig(settings.BinaryNameFromContext(ctx), prepare.EntrypointAPI)
 
-	clients, regErr := plugin.RegisterFetchedPlugins(ctx, reg, fetchResults, nil, clientOpts...)
+	clients, regErr := plugin.RegisterFetchedPlugins(ctx, reg, fetchResults, &baseCfg, clientOpts...)
 	if regErr != nil {
 		return nil, fmt.Errorf("registering official providers: %w", regErr)
+	}
+	for _, provName := range []string{"env", "directory"} {
+		if p, ok := reg.Get(provName); ok {
+			reg.Unregister(provName)
+			_ = reg.Register(plugin.WrapAPISandboxedProvider(p))
+		}
 	}
 
 	if lgr != nil {
@@ -486,6 +573,12 @@ func buildPreloadDeps(
 	providers := officialReg.Names()
 	deps := make([]solution.PluginDependency, 0, len(providers))
 	for _, name := range providers {
+		if options.denyPolicy.IsDenied(official.CatalogName, name) {
+			if lgr != nil {
+				lgr.V(1).Info("official provider denied by policy, skipping pre-load", "provider", name)
+			}
+			continue
+		}
 		if options.allowedPlugins != nil && !options.allowedPlugins[name] {
 			if lgr != nil {
 				lgr.V(1).Info("official provider not allowed, skipping pre-load", "provider", name)
@@ -579,9 +672,10 @@ func preloadVersionedOfficialProviders(
 		return nil, fmt.Errorf("fetching official providers: %w", fetchErr)
 	}
 
-	clientOpts := plugin.AuthClientOptsFromContext(ctx)
+	clientOpts := preloadServerClientOpts(ctx, options.grpcMaxMessageSize)
+	baseCfg := prepare.HostStaticProviderConfig(settings.BinaryNameFromContext(ctx), prepare.EntrypointAPI)
 
-	clients, regErr := plugin.RegisterFetchedVersionedPlugins(ctx, reg, fetchResults, nil, nil, nil, clientOpts...)
+	clients, regErr := plugin.RegisterFetchedVersionedPlugins(ctx, sandboxWrappingExternalRegistry{inner: reg}, fetchResults, &baseCfg, nil, nil, clientOpts...)
 	if regErr != nil {
 		return nil, fmt.Errorf("registering official providers: %w", regErr)
 	}
@@ -608,6 +702,12 @@ func buildVersionedPreloadDeps(
 	deps := make([]solution.PluginDependency, 0, len(providers))
 	prev := ""
 	for _, name := range providers {
+		if options.denyPolicy.IsDenied(official.CatalogName, name) {
+			if lgr != nil {
+				lgr.V(1).Info("official provider denied by policy, skipping pre-load", "provider", name)
+			}
+			continue
+		}
 		if options.allowedPlugins != nil && !options.allowedPlugins[name] {
 			if lgr != nil {
 				lgr.V(1).Info("official provider not allowed, skipping pre-load", "provider", name)
@@ -634,10 +734,12 @@ func buildVersionedPreloadDeps(
 // buildPluginPool creates a Pool configured from the API server settings and
 // adopts any pre-loaded official plugin clients into it.
 func buildPluginPool(ctx context.Context, cfg *config.Config, fetcher *plugin.Fetcher, reg *provider.Registry, lgr *logr.Logger, preloaded []*plugin.Client, allowedPluginNames []string) *plugin.Pool {
+	denyPolicy := resolveServeDenyPolicy(cfg)
 	poolOpts := []plugin.PoolOption{
 		plugin.WithIdleTimeout(5 * time.Minute),
 		plugin.WithMaxPlugins(50),
 		plugin.WithDisableExternal(!cfg.APIServer.Plugins.AllowExternal),
+		plugin.WithDeniedPlugins(denyPolicy),
 		// Deliver host-static runtime metadata (build info, entrypoint,
 		// command, args) to pooled plugins so the metadata provider and any
 		// other Settings-driven plugin behave the same under this long-lived
@@ -681,10 +783,13 @@ func buildPluginPool(ctx context.Context, cfg *config.Config, fetcher *plugin.Fe
 // recorded version is not a concrete semver is skipped (it cannot be keyed in
 // the version index) and logged.
 func buildVersionedPluginPool(ctx context.Context, cfg *config.Config, fetcher *plugin.Fetcher, reg *provider.CompositeRegistry, lgr *logr.Logger, preloaded []*plugin.VersionedClient, perCatalog map[string]catalog.PluginPolicy) *plugin.VersionPool {
+	denyPolicy := resolveServeDenyPolicy(cfg)
+	perCatalog = denyPolicy.FilterCatalogPolicies(perCatalog)
 	poolOpts := []plugin.Option{
 		plugin.WithVersionPoolIdleTimeout(5 * time.Minute),
 		plugin.WithVersionPoolMaxPlugins(50),
 		plugin.WithVersionPoolDisableExternal(!cfg.APIServer.Plugins.AllowExternal),
+		plugin.WithVersionPoolDeniedPlugins(denyPolicy),
 		plugin.WithLogger(*lgr),
 		// Deliver host-static runtime metadata (build info, entrypoint,
 		// command, args) to pooled plugins so the metadata provider and any

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -168,6 +169,7 @@ type options struct {
 	newWrapper      wrapperFactory
 	disableExternal bool
 	allowedPlugins  map[string]catalog.PluginPolicy
+	deniedPlugins   *DenyPolicy
 	clientOpts      []ClientOption // extra options for spawned plugin clients
 	sanitizeEnv     bool           // prepend WithSanitizedEnv() on spawn
 	baseConfig      ProviderConfig // host-static config delivered to each pooled provider at load
@@ -191,6 +193,14 @@ func WithLogger(logger logr.Logger) Option {
 func WithVersionPoolDisableExternal(disable bool) Option {
 	return func(o *options) {
 		o.disableExternal = disable
+	}
+}
+
+// WithVersionPoolDeniedPlugins sets a catalog-aware plugin denylist enforced
+// before any lookup, fetch, or spawn. Denied plugins fail with ErrPluginDenied.
+func WithVersionPoolDeniedPlugins(policy *DenyPolicy) Option {
+	return func(o *options) {
+		o.deniedPlugins = policy
 	}
 }
 
@@ -436,10 +446,26 @@ func (vp *VersionPool) ensureOneByLatest(ctx context.Context, dep solution.Plugi
 		return nil, false, fmt.Errorf("resolving latest for plugin %q: resolved reference has no version", dep.DisplayName())
 	}
 
-	// Fast path: we already hold the resolved version. Reuse it without
-	// downloading, even when the pool is at capacity (reuse is net-zero).
+	// Fast path: reuse an already-pooled version without downloading, even when
+	// the pool is at capacity (reuse is net-zero). Always prefer the highest
+	// registered non-dead version when it exceeds the catalog-resolved version
+	// (including after a catalog rollback where the rolled-back version was
+	// evicted while a higher version remains registered), because
+	// ExecutionRegistry.GetWithInfo selects GetLatest for latest/empty constraints.
 	vp.mu.Lock()
-	if entry := vp.GetByVersion(id, version); entry != nil {
+	entry := vp.GetByVersion(id, version)
+	if highest := vp.index.GetLatest(id); highest != nil && highest.GreaterThan(version) {
+		if highestEntry := vp.GetByVersion(id, highest); highestEntry != nil {
+			highestEntry.mu.Lock()
+			notDead := highestEntry.state != entryDead
+			highestEntry.mu.Unlock()
+			if notDead {
+				entry = highestEntry
+				version = highest
+			}
+		}
+	}
+	if entry != nil {
 		vp.mu.Unlock()
 		recordAcquire(ctx, existingEntryOutcome(entry), version)
 		return vp.waitForEntry(ctx, id, entry, acquire)
@@ -656,7 +682,7 @@ func (vp *VersionPool) registerProviders(ctx context.Context, entry *poolEntry, 
 				"plugin", entry.id.Name(), "provider", provName, "error", wErr)
 			continue
 		}
-		if rErr := vp.registry.RegisterExternal(wrapper, idOpts...); rErr != nil {
+		if rErr := vp.registry.RegisterExternal(WrapAPISandboxedProvider(wrapper), idOpts...); rErr != nil {
 			vp.logger.V(1).Info("failed to register provider",
 				"plugin", entry.id.Name(), "provider", provName, "error", rErr)
 			continue
@@ -730,6 +756,19 @@ func (vp *VersionPool) ensureOne(ctx context.Context, dep solution.PluginDepende
 
 	if vp.closed.Load() {
 		return nil, false, ErrPoolClosed
+	}
+	if dep.CatalogName() == "" {
+		return nil, false, fmt.Errorf("plugin %q: %w", dep.ArtifactName(), ErrUnresolvedDependency)
+	}
+	if vp.opts.deniedPlugins.IsDenied(dep.CatalogName(), dep.ArtifactName()) {
+		return nil, false, fmt.Errorf("plugin %q: %w", dep.ArtifactName(), ErrPluginDenied)
+	}
+	// Startup-adopted (pinned) entries remain usable even when external plugin
+	// loading is disabled or restricted by an allowlist, matching Pool.Adopt
+	// semantics, unless explicitly blocked by deniedPlugins above.
+	if pinnedEntry, ok := vp.lookupPinnedEntry(id, dep.Version); ok {
+		recordAcquire(ctx, existingEntryOutcome(pinnedEntry), pinnedEntry.version)
+		return vp.waitForEntry(ctx, id, pinnedEntry, acquire)
 	}
 	if err := vp.validateEnsure(dep); err != nil {
 		return nil, false, err
@@ -816,6 +855,20 @@ func (vp *VersionPool) EnsureAndAcquire(ctx context.Context, deps []solution.Plu
 		}
 		if ok {
 			acquired = append(acquired, entry)
+			if isLatestConstraint(dep.Version) && entry != nil && entry.version != nil {
+				id := identity.DependencyToPluginIdentity(dep)
+				vp.mu.RLock()
+				var extra *poolEntry
+				if highest := vp.index.GetLatest(id); highest != nil && highest.GreaterThan(entry.version) {
+					extra = vp.GetByVersion(id, highest)
+				}
+				vp.mu.RUnlock()
+				if extra != nil && extra != entry {
+					if extraEntry, extraOK, extraErr := vp.waitForEntry(ctx, id, extra, true); extraErr == nil && extraOK {
+						acquired = append(acquired, extraEntry)
+					}
+				}
+			}
 		}
 	}
 	return func() {
@@ -868,6 +921,9 @@ func (vp *VersionPool) validateEnsure(dep pluginArtifact) error {
 	if dep.CatalogName() == "" {
 		return fmt.Errorf("plugin %q: %w", dep.ArtifactName(), ErrUnresolvedDependency)
 	}
+	if vp.opts.deniedPlugins.IsDenied(dep.CatalogName(), dep.ArtifactName()) {
+		return fmt.Errorf("plugin %q: %w", dep.ArtifactName(), ErrPluginDenied)
+	}
 	if vp.opts.disableExternal {
 		return fmt.Errorf("plugin %q: %w", dep.ArtifactName(), ErrExternalDisabled)
 	}
@@ -878,6 +934,42 @@ func (vp *VersionPool) validateEnsure(dep pluginArtifact) error {
 		return fmt.Errorf("plugin %q: %w: %w", dep.ArtifactName(), ErrPluginNotAllowed, err)
 	}
 	return nil
+}
+
+// lookupPinnedEntry returns an already-adopted (pinned) poolEntry that
+// satisfies versionSpec without touching the catalog fetcher. Returns (_, false)
+// when no pinned entry matches or versionSpec is malformed (leaving parse error
+// reporting to ensureOne).
+func (vp *VersionPool) lookupPinnedEntry(id pluginIdentity, versionSpec string) (*poolEntry, bool) {
+	vp.mu.RLock()
+	defer vp.mu.RUnlock()
+
+	if isLatestConstraint(versionSpec) {
+		sv := vp.index.GetLatest(id)
+		if sv == nil {
+			return nil, false
+		}
+		entry, ok := vp.store.Get(identity.IdentityWithVersion(id, sv.String()))
+		if ok && entry != nil && entry.pinned {
+			return entry, true
+		}
+		return nil, false
+	}
+
+	v, c, err := parseVersionOrConstraint(versionSpec)
+	if err != nil {
+		return nil, false
+	}
+	var entry *poolEntry
+	if v != nil {
+		entry = vp.GetByVersion(id, v)
+	} else {
+		entry = vp.GetByConstraint(id, c)
+	}
+	if entry != nil && entry.pinned {
+		return entry, true
+	}
+	return nil, false
 }
 
 // checkCapacity reports ErrPoolFull when loading a new plugin version would
@@ -938,7 +1030,8 @@ func (vp *VersionPool) evict() {
 			}
 			entry.mu.Lock()
 			refs := atomic.LoadInt32(&entry.refCount)
-			idle := entry.state == entryReady &&
+			idle := !entry.pinned &&
+				entry.state == entryReady &&
 				refs == 0 &&
 				vp.opts.idleTimeout > 0 &&
 				now.Sub(entry.lastUsed) > vp.opts.idleTimeout
@@ -1096,8 +1189,8 @@ func (vp *VersionPool) unregisterProviders(entry *poolEntry, providers []string)
 }
 
 // Adopt registers an already-running plugin client into the pool so that its
-// lifecycle (idle eviction, shutdown) is managed by the pool. This is used
-// for official providers pre-loaded at startup.
+// shutdown lifecycle is managed by the pool. Pre-loaded entries registered via
+// Adopt are marked pinned so periodic idle eviction sweeps never evict them.
 func (vp *VersionPool) Adopt(
 	id pluginIdentity,
 	version *semver.Version,
@@ -1119,6 +1212,7 @@ func (vp *VersionPool) Adopt(
 		registeredProviders: registeredProviders,
 		ready:               ready,
 		client:              client,
+		pinned:              true,
 	}
 	vp.mu.Lock()
 	defer vp.mu.Unlock()
@@ -1228,4 +1322,64 @@ func (vp *VersionPool) Shutdown() {
 			client.Kill()
 		}
 	}
+}
+
+// RequiresCatalogBinding reports that VersionPool requires every dependency's
+// Catalog field to be explicitly populated before EnsureAndAcquire.
+func (vp *VersionPool) RequiresCatalogBinding() bool { return true }
+
+// OwnsProviderInstance reports whether prov is a pooled provider registered by
+// vp, returning the concrete PluginDependency (with Catalog and Version bound)
+// needed to acquire its reference.
+func (vp *VersionPool) OwnsProviderInstance(prov provider.Provider) (solution.PluginDependency, bool) {
+	if vp == nil || prov == nil || prov.Descriptor() == nil {
+		return solution.PluginDependency{}, false
+	}
+	extGetter, ok := vp.registry.(interface {
+		GetExternal(name string, opts ...provider.VersionedRegistryOptionFunc) (provider.Provider, bool)
+	})
+	if !ok {
+		return solution.PluginDependency{}, false
+	}
+	raw := UnwrapAPISandboxedProvider(prov)
+	name := raw.Descriptor().Name
+
+	vp.mu.RLock()
+	defer vp.mu.RUnlock()
+
+	for id, versions := range vp.index.All() {
+		for _, sv := range versions {
+			entry, exists := vp.store.Get(identity.IdentityWithVersion(id, sv.String()))
+			if !exists || entry == nil {
+				continue
+			}
+			entry.mu.Lock()
+			ownsName := slices.Contains(entry.registeredProviders, name)
+			dep := entry.dep
+			entry.mu.Unlock()
+			if !ownsName {
+				continue
+			}
+			extP, found := extGetter.GetExternal(
+				name,
+				provider.WithCatalogName(id.Catalog()),
+				provider.WithRegistrationVersion(sv),
+			)
+			if !found || UnwrapAPISandboxedProvider(extP) != raw {
+				continue
+			}
+			if dep.Kind == "" {
+				dep.Kind = solution.PluginKindProvider
+			}
+			if dep.CatalogName() == "" {
+				dep.Catalog = id.Catalog()
+			}
+			if dep.Name == "" {
+				dep.Name = id.Name()
+			}
+			dep.Version = sv.String()
+			return dep, true
+		}
+	}
+	return solution.PluginDependency{}, false
 }

@@ -407,6 +407,10 @@ func isReadOnlyOperation(operation string) bool {
 //     CapabilityAction mode with an output-dir set, validate containment within
 //     that output-dir so writes, merges, and deletes never escape --output-dir.
 func resolvePathRel(ctx context.Context, path, relativeTo, operation string) (string, error) {
+	if isAPIMode(ctx) {
+		return resolveAPISandboxPath(ctx, path, relativeTo, operation)
+	}
+
 	if filepath.IsAbs(path) || scafpath.HasWindowsDrivePrefix(path) ||
 		strings.HasPrefix(path, "/") || strings.HasPrefix(path, "\\") {
 		return filepath.Clean(path), nil
@@ -530,24 +534,46 @@ func (p *FileProvider) Execute(ctx context.Context, input any) (*provider.Output
 	}
 
 	var result *provider.Output
-	switch operation {
-	case "read":
-		result, err = p.executeRead(absPath, inputs)
-	case "write":
-		result, err = p.executeWrite(ctx, absPath, inputs)
-	case "merge":
-		result, err = p.executeMerge(ctx, absPath, inputs)
-	case "exists":
-		result, err = p.executeExists(absPath)
-	case "delete":
-		var unlock func()
-		unlock, err = p.lockMergeTarget(ctx, absPath)
-		if err == nil {
-			defer unlock()
-			result, err = p.executeDelete(absPath)
+	if isAPIMode(ctx) {
+		switch operation {
+		case "read":
+			result, err = p.executeReadInSandbox(ctx, absPath, inputs)
+		case "write":
+			result, err = p.executeWriteInSandbox(ctx, absPath, inputs)
+		case "merge":
+			result, err = p.executeMerge(ctx, absPath, inputs)
+		case "exists":
+			result, err = p.executeExistsInSandbox(ctx, absPath)
+		case "delete":
+			var unlock func()
+			unlock, err = p.lockMergeTarget(ctx, absPath)
+			if err == nil {
+				defer unlock()
+				result, err = p.executeDeleteInSandbox(ctx, absPath)
+			}
+		default:
+			return nil, fmt.Errorf("%s: unsupported operation: %s", ProviderName, operation)
 		}
-	default:
-		return nil, fmt.Errorf("%s: unsupported operation: %s", ProviderName, operation)
+	} else {
+		switch operation {
+		case "read":
+			result, err = p.executeRead(absPath, inputs)
+		case "write":
+			result, err = p.executeWrite(ctx, absPath, inputs)
+		case "merge":
+			result, err = p.executeMerge(ctx, absPath, inputs)
+		case "exists":
+			result, err = p.executeExists(absPath)
+		case "delete":
+			var unlock func()
+			unlock, err = p.lockMergeTarget(ctx, absPath)
+			if err == nil {
+				defer unlock()
+				result, err = p.executeDelete(absPath)
+			}
+		default:
+			return nil, fmt.Errorf("%s: unsupported operation: %s", ProviderName, operation)
+		}
 	}
 
 	if err != nil {
@@ -970,6 +996,9 @@ func (p *FileProvider) executeWriteTree(ctx context.Context, absBasePath string,
 		if !isSubPath(absBasePath, absDest) {
 			return nil, fmt.Errorf("path traversal detected: entries[%d] path %q resolves outside basePath %q", i, outputPath, absBasePath)
 		}
+		if err := validatePathContainmentStrict(absBasePath, absDest); err != nil {
+			return nil, fmt.Errorf("path traversal detected: entries[%d] path %q resolves outside basePath %q: %w", i, outputPath, absBasePath, err)
+		}
 
 		strategy := resolveConflictStrategy(ctx, entry.onConflict, invOnConflict)
 		backup := resolveBackup(ctx, entry.backup, invBackup)
@@ -989,6 +1018,16 @@ func (p *FileProvider) executeWriteTree(ctx context.Context, absBasePath string,
 		})
 	}
 
+	var treeRoot *os.Root
+	if isAPIMode(ctx) {
+		var rootErr error
+		treeRoot, rootErr = openAPISandboxTreeRoot(ctx, absBasePath, true)
+		if rootErr != nil {
+			return nil, fmt.Errorf("failed to open basePath %s: %w", absBasePath, rootErr)
+		}
+		defer func() { _ = treeRoot.Close() }()
+	}
+
 	// Phase 2: Pre-scan for error strategy — runs unconditionally before any writes.
 	// Checksum-aware: files with identical content are silently skipped (unchanged),
 	// only files with actual content differences trigger the error.
@@ -999,7 +1038,13 @@ func (p *FileProvider) executeWriteTree(ctx context.Context, absBasePath string,
 			if re.strategy != ConflictError {
 				continue
 			}
-			_, statErr := os.Stat(re.absDest)
+			var statErr error
+			if treeRoot != nil {
+				relOut := filepath.Clean(re.outputPath)
+				_, statErr = treeRoot.Stat(relOut)
+			} else {
+				_, statErr = os.Stat(re.absDest)
+			}
 			if statErr != nil {
 				if errors.Is(statErr, os.ErrNotExist) {
 					continue
@@ -1007,7 +1052,15 @@ func (p *FileProvider) executeWriteTree(ctx context.Context, absBasePath string,
 				return nil, fmt.Errorf("failed to stat file %s: %w", re.absDest, statErr)
 			}
 			// File exists — check if content matches.
-			match, matchErr := contentMatchesFile(re.absDest, []byte(re.content))
+			var (
+				match    bool
+				matchErr error
+			)
+			if treeRoot != nil {
+				match, matchErr = contentMatchesInRoot(treeRoot, filepath.Clean(re.outputPath), []byte(re.content))
+			} else {
+				match, matchErr = contentMatchesFile(re.absDest, []byte(re.content))
+			}
 			if matchErr != nil {
 				return nil, fmt.Errorf("content comparison failed for %s: %w", re.absDest, matchErr)
 			}
@@ -1041,6 +1094,28 @@ func (p *FileProvider) executeWriteTree(ctx context.Context, absBasePath string,
 
 			contentBytes := []byte(re.content)
 			res := FileWriteResult{Path: re.outputPath}
+
+			if treeRoot != nil {
+				relOut := filepath.Clean(re.outputPath)
+				if parentRel := filepath.Dir(relOut); parentRel != "." && parentRel != "" {
+					if mkErr := treeRoot.MkdirAll(parentRel, 0o700); mkErr != nil {
+						return FileWriteResult{}, false, fmt.Errorf("entries[%d] (%s): failed to create parent directory: %w", i, re.outputPath, mkErr)
+					}
+				}
+				status, bp, wErr := writeEntryInRoot(
+					treeRoot, relOut, re.absDest, re.outputPath, contentBytes, fileMode, re.strategy, re.backup, re.dedupe,
+				)
+				if wErr != nil {
+					if _, isConflict := errors.AsType[*FileConflictError](wErr); isConflict {
+						return FileWriteResult{}, false, wErr
+					}
+					return FileWriteResult{}, false, fmt.Errorf("entries[%d] (%s): %w", i, re.outputPath, wErr)
+				}
+				res.Status = status
+				res.BackupPath = bp
+				wroteFile := status == StatusCreated || status == StatusOverwritten || status == StatusAppended
+				return res, wroteFile, nil
+			}
 
 			statInfo, statErr := os.Stat(re.absDest)
 			if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
@@ -1332,6 +1407,18 @@ func (p *FileProvider) executeDryRunWriteTree(ctx context.Context, absBasePath s
 	invBackup := boolPtrFromInputs(inputs, "backup")
 	invDedupe := boolPtrFromInputs(inputs, "dedupe")
 
+	var dryTreeRoot *os.Root
+	if isAPIMode(ctx) {
+		r, openErr := openAPISandboxTreeRoot(ctx, absBasePath, false)
+		if openErr != nil {
+			return nil, fmt.Errorf("%s: failed to open basePath %s: %w", ProviderName, absBasePath, openErr)
+		}
+		if r != nil {
+			dryTreeRoot = r
+			defer func() { _ = dryTreeRoot.Close() }()
+		}
+	}
+
 	var outputPaths []string
 	filesStatus := make([]map[string]any, 0, len(entries))
 	counts := map[FileWriteStatus]int{}
@@ -1360,6 +1447,9 @@ func (p *FileProvider) executeDryRunWriteTree(ctx context.Context, absBasePath s
 		if !isSubPath(absBasePath, absDest) {
 			return nil, fmt.Errorf("%s: path traversal detected: entries[%d] path %q resolves outside basePath %q", ProviderName, i, outputPath, absBasePath)
 		}
+		if err := validatePathContainmentStrict(absBasePath, absDest); err != nil {
+			return nil, fmt.Errorf("%s: path traversal detected: entries[%d] path %q resolves outside basePath %q: %w", ProviderName, i, outputPath, absBasePath, err)
+		}
 		strategy := resolveConflictStrategy(ctx, entry.onConflict, invOnConflict)
 		backup := resolveBackup(ctx, entry.backup, invBackup)
 		dedupe := resolveDedupe(entry.dedupe, invDedupe)
@@ -1368,9 +1458,17 @@ func (p *FileProvider) executeDryRunWriteTree(ctx context.Context, absBasePath s
 			return nil, fmt.Errorf("%s: entries[%d] (%s): dedupe can only be used with append strategy, got %q", ProviderName, i, outputPath, strategy)
 		}
 
-		planned, err := computePlannedStatus(absDest, []byte(entry.content), strategy, dedupe)
-		if err != nil {
-			return nil, fmt.Errorf("%s: entries[%d] (%s): %w", ProviderName, i, outputPath, err)
+		var (
+			planned FileWriteStatus
+			planErr error
+		)
+		if isAPIMode(ctx) {
+			planned, planErr = computePlannedStatusInRoot(dryTreeRoot, filepath.Clean(outputPath), absDest, []byte(entry.content), strategy, dedupe)
+		} else {
+			planned, planErr = computePlannedStatus(absDest, []byte(entry.content), strategy, dedupe)
+		}
+		if planErr != nil {
+			return nil, fmt.Errorf("%s: entries[%d] (%s): %w", ProviderName, i, outputPath, planErr)
 		}
 
 		statusEntry := map[string]any{
@@ -1445,9 +1543,27 @@ func (p *FileProvider) executeDryRun(ctx context.Context, operation, absPath str
 			return nil, fmt.Errorf("dedupe can only be used with append strategy, got %q", strategy)
 		}
 
-		planned, err := computePlannedStatus(absPath, []byte(content), strategy, dedupeFlag)
-		if err != nil {
-			return nil, err
+		var (
+			planned FileWriteStatus
+			planErr error
+		)
+		if isAPIMode(ctx) {
+			root, relPath, rootErr := openAPISandboxTarget(ctx, absPath, "write", false)
+			if rootErr != nil {
+				return nil, rootErr
+			}
+			if root != nil {
+				defer func() { _ = root.Close() }()
+			}
+			if relPath == "." {
+				return nil, fmt.Errorf("path is a directory, not a file: %s", absPath)
+			}
+			planned, planErr = computePlannedStatusInRoot(root, relPath, absPath, []byte(content), strategy, dedupeFlag)
+		} else {
+			planned, planErr = computePlannedStatus(absPath, []byte(content), strategy, dedupeFlag)
+		}
+		if planErr != nil {
+			return nil, planErr
 		}
 
 		data := map[string]any{
@@ -1468,6 +1584,9 @@ func (p *FileProvider) executeDryRun(ctx context.Context, operation, absPath str
 
 	case "exists":
 		// Exists operation is read-only, so actually check
+		if isAPIMode(ctx) {
+			return p.executeExistsInSandbox(ctx, absPath)
+		}
 		_, err := os.Stat(absPath)
 		exists := err == nil
 		return &provider.Output{
