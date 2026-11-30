@@ -2392,6 +2392,190 @@ func TestExecutor_LazyGitHubActionsMasks_AlignDynamicAndKeepSilentActionsClean(t
 		require.NoError(t, err)
 		assert.Equal(t, "unterminated-prefix\n::add-mask::dyn-tok-987654\ntoken=[REDACTED]\n", outBuf.String())
 	})
+
+	t.Run("dynamic mask emission between split chunks does not flush display redactor prematurely", func(t *testing.T) {
+		var outBuf, errBuf bytes.Buffer
+		registry := newExecMockRegistry()
+		registry.register(&dynamicCredMockProvider{
+			execMockProvider: execMockProvider{
+				name: "dyn-split-stream",
+				execute: func(ctx context.Context, _ any) (*provider.Output, error) {
+					streams, ok := provider.IOStreamsFromContext(ctx)
+					require.True(t, ok)
+					_, _ = streams.Out.Write([]byte("prefix: live-stream-"))
+
+					tracker := redact.FromContext(ctx)
+					require.NotNil(t, tracker)
+					tracker.Track("dyn-tok-987654")
+
+					_, _ = streams.Out.Write([]byte("secret-xyz token=dyn-tok-987654"))
+					return &provider.Output{Streamed: true}, nil
+				},
+			},
+		})
+
+		displayTracker := redact.NewTracker()
+		displayTracker.Track("live-stream-secret-xyz")
+		ctx := WithDisplayTracker(context.Background(), displayTracker)
+
+		executor := NewExecutor(
+			WithRegistry(registry),
+			WithIOStreams(&provider.IOStreams{Out: &outBuf, ErrOut: &errBuf}),
+		)
+		_, err := executor.Execute(ctx, &Workflow{
+			Actions: map[string]*Action{
+				"stream": {Provider: "dyn-split-stream"},
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "::add-mask::dyn-tok-987654\nprefix: [REDACTED] token=[REDACTED]", outBuf.String())
+		assert.NotContains(t, outBuf.String(), "live-stream-")
+		assert.NotContains(t, outBuf.String(), "secret-xyz")
+	})
+}
+
+func TestExecutor_DisplayTracker_RetryUntilPreservesInternalResultsAndRedactsTerminalReplay(t *testing.T) {
+	t.Parallel()
+
+	const sensitiveVal = "sensitive-poll-value"
+
+	t.Run("chunk-only provider polling matches unredacted stdout and redacts final terminal replay", func(t *testing.T) {
+		t.Parallel()
+
+		var mu sync.Mutex
+		attempts := 0
+		registry := newExecMockRegistry()
+		registry.register(&execMockProvider{
+			name: "chunk-poller",
+			execute: func(ctx context.Context, _ any) (*provider.Output, error) {
+				mu.Lock()
+				attempts++
+				n := attempts
+				mu.Unlock()
+
+				streams, ok := provider.IOStreamsFromContext(ctx)
+				require.True(t, ok)
+				if n == 1 {
+					_, _ = streams.Out.Write([]byte("warming-up\n"))
+				} else {
+					_, _ = streams.Out.Write([]byte(sensitiveVal + "\n"))
+				}
+				return &provider.Output{Streamed: true}, nil
+			},
+		})
+
+		displayTracker := redact.NewTracker()
+		displayTracker.Track(sensitiveVal)
+		ctx := WithDisplayTracker(redact.WithSuppressGitHubActionsMasks(context.Background()), displayTracker)
+
+		var outBuf, errBuf bytes.Buffer
+		executor := NewExecutor(
+			WithRegistry(registry),
+			WithResolverData(map[string]any{"secret": sensitiveVal}),
+			WithIOStreams(&provider.IOStreams{Out: &outBuf, ErrOut: &errBuf}),
+		)
+
+		oneMilli := duration.New(time.Millisecond)
+		untilExpr := celexp.Expression(`__result.stdout == _.secret + "\n"`)
+		res, err := executor.Execute(ctx, &Workflow{
+			Actions: map[string]*Action{
+				"poll": {
+					Provider: "chunk-poller",
+					Retry: &RetryConfig{
+						MaxAttempts:  3,
+						Backoff:      BackoffFixed,
+						InitialDelay: &oneMilli,
+						Until:        &untilExpr,
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		assert.Equal(t, 2, res.Actions["poll"].Attempts)
+		assert.Equal(t, map[string]any{"stdout": sensitiveVal + "\n"}, res.Actions["poll"].Results)
+		assert.Equal(t, "[REDACTED]\n", outBuf.String())
+	})
+
+	t.Run("inherited child executor inside retry.until suppresses display redaction during capture and redacts replay", func(t *testing.T) {
+		t.Parallel()
+
+		var mu sync.Mutex
+		attempts := 0
+		registry := newExecMockRegistry()
+		registry.register(&execMockProvider{
+			name: "child-emitter",
+			execute: func(ctx context.Context, _ any) (*provider.Output, error) {
+				// Even if a nested caller attaches its own DisplayTracker, polling capture must stay raw.
+				nestedDT := redact.NewTracker()
+				nestedDT.Track(sensitiveVal)
+				nestedCtx := WithDisplayTracker(ctx, nestedDT)
+				assert.Nil(t, DisplayTrackerFromContext(nestedCtx))
+
+				streams, ok := provider.IOStreamsFromContext(nestedCtx)
+				require.True(t, ok)
+				_, _ = streams.Out.Write([]byte("child=" + sensitiveVal + "\n"))
+				return &provider.Output{Streamed: true}, nil
+			},
+		})
+		registry.register(&execMockProvider{
+			name: "parent-wrapper",
+			execute: func(ctx context.Context, _ any) (*provider.Output, error) {
+				mu.Lock()
+				attempts++
+				n := attempts
+				mu.Unlock()
+
+				var childStreams *provider.IOStreams
+				if inherited, ok := InheritedExecutorConfigFromContext(ctx); ok && inherited.IOStreams != nil {
+					childStreams = inherited.IOStreams
+				}
+				childExec := NewExecutor(
+					WithRegistry(registry),
+					WithIOStreams(childStreams),
+				)
+				_, childErr := childExec.Execute(ctx, &Workflow{
+					Actions: map[string]*Action{
+						"emit": {Provider: "child-emitter"},
+					},
+				})
+				if childErr != nil {
+					return nil, childErr
+				}
+				return &provider.Output{Data: map[string]any{"attempt": n}}, nil
+			},
+		})
+
+		displayTracker := redact.NewTracker()
+		displayTracker.Track(sensitiveVal)
+		ctx := WithDisplayTracker(redact.WithSuppressGitHubActionsMasks(context.Background()), displayTracker)
+
+		var outBuf, errBuf bytes.Buffer
+		executor := NewExecutor(
+			WithRegistry(registry),
+			WithIOStreams(&provider.IOStreams{Out: &outBuf, ErrOut: &errBuf}),
+		)
+
+		oneMilli := duration.New(time.Millisecond)
+		untilExpr := celexp.Expression(`__result.attempt == 2`)
+		res, err := executor.Execute(ctx, &Workflow{
+			Actions: map[string]*Action{
+				"parent": {
+					Provider: "parent-wrapper",
+					Retry: &RetryConfig{
+						MaxAttempts:  3,
+						Backoff:      BackoffFixed,
+						InitialDelay: &oneMilli,
+						Until:        &untilExpr,
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		assert.Equal(t, 2, res.Actions["parent"].Attempts)
+		assert.Equal(t, "child=[REDACTED]\n", outBuf.String())
+	})
 }
 
 type orderCheckingCallback struct {

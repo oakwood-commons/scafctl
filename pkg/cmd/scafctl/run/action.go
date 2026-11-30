@@ -653,6 +653,7 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 	// writer.FromContext returns nil when no writer is in context (e.g. direct Run calls in tests);
 	// in that case we skip the callback so the executor's nil-guard suppresses output safely.
 	actionStreams := o.getActionIOStreams()
+	displayTracker := (&SolutionOptions{sharedResolverOptions: o.sharedResolverOptions}).displayRedactionTracker()
 	var progressCB *ActionProgressCallback
 	var actionProgressCallback action.ProgressCallback
 	if w := writer.FromContext(ctx); w != nil && o.Output != "quiet" {
@@ -660,8 +661,10 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		actionStreams = syncedStreams
 		actionCtx = writer.WithWriter(actionCtx, cbWriter)
 		progressCB = NewActionProgressCallbackWithDialect(cbWriter, ciDialect)
+		progressCB.tracker = displayTracker
 		actionProgressCallback = progressCB
 	}
+	actionCtx = action.WithDisplayTracker(actionCtx, displayTracker)
 
 	resolverExecutionData := execute.BuildExecutionData(resolverCtx, resolvers, resolverElapsed)
 
@@ -695,6 +698,7 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		o.progressPrintedFailure = progressCB.PrintedFailure()
 	}
 	if err != nil && result != nil && result.FinalStatus != action.ExecutionPartialSuccess {
+		err = (&SolutionOptions{sharedResolverOptions: o.sharedResolverOptions}).redactDisplayError(ctx, err)
 		var executionData map[string]any
 		if o.ShowExecution {
 			executionData = resolverExecutionData

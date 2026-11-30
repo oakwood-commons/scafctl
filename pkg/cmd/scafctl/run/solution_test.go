@@ -18,6 +18,7 @@ import (
 	"github.com/Masterminds/semver/v3"
 	"github.com/adrg/xdg"
 	"github.com/go-logr/logr"
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
@@ -1110,7 +1111,7 @@ func BenchmarkSolutionOptions_resolveOutputDir(b *testing.B) {
 	opts.OutputDir = target
 
 	// Create once so the benchmark measures the resolve path, not mkdir
-	_ = os.MkdirAll(target, 0o755)
+	_ = os.MkdirAll(target, 0o700)
 	b.ResetTimer()
 	for b.Loop() {
 		_, _ = opts.resolveOutputDir(context.Background(), false)
@@ -2072,7 +2073,7 @@ func TestBundledCatalogSolution_InvokingCwdAcrossRunCommands(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(realCallerDir, "caller-marker.txt"), []byte("caller-marker-ok"), 0o600))
 
 	bundleSrc := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(bundleSrc, "templates"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(bundleSrc, "templates"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(bundleSrc, "templates", "foo.tmpl"), []byte("bundled-template-ok"), 0o600))
 	snap, err := bundler.ReadFileSnapshot(bundleSrc, []bundler.FileEntry{{RelPath: "templates/foo.tmpl"}})
 	require.NoError(t, err)
@@ -2261,4 +2262,560 @@ spec:
 		assert.Equal(t, realCallerDir, got["info"])
 		assert.Equal(t, "caller-marker-ok", got["relativeCallerMarker"].(map[string]any)["content"])
 	}
+}
+
+type bufferedOrStreamExecTestProvider struct {
+	name string
+}
+
+func newBufferedOrStreamExecTestProvider(t *testing.T, name string) provider.Provider {
+	t.Helper()
+	return &bufferedOrStreamExecTestProvider{name: name}
+}
+
+func (p *bufferedOrStreamExecTestProvider) Descriptor() *provider.Descriptor {
+	return &provider.Descriptor{
+		Name:         p.name,
+		DisplayName:  "Test Exec Provider",
+		APIVersion:   "v1",
+		Version:      semver.MustParse("0.1.0"),
+		Category:     "system",
+		Description:  "Test action provider for buffered and streamed failure output",
+		Capabilities: []provider.Capability{provider.CapabilityAction},
+		Schema: &jsonschema.Schema{
+			Type: "object",
+			Properties: map[string]*jsonschema.Schema{
+				"stdout":      {Type: "string"},
+				"stderr":      {Type: "string"},
+				"error":       {Type: "string"},
+				"passthrough": {Type: "boolean"},
+			},
+		},
+		OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+			provider.CapabilityAction: {
+				Type: "object",
+				Properties: map[string]*jsonschema.Schema{
+					"stdout":   {Type: "string"},
+					"stderr":   {Type: "string"},
+					"exitCode": {Type: "integer"},
+					"success":  {Type: "boolean"},
+				},
+			},
+		},
+	}
+}
+
+func (p *bufferedOrStreamExecTestProvider) Execute(ctx context.Context, input any) (*provider.Output, error) {
+	inMap, _ := input.(map[string]any)
+	stdoutStr, _ := inMap["stdout"].(string)
+	stderrStr, _ := inMap["stderr"].(string)
+	errMsg, _ := inMap["error"].(string)
+	passthrough, _ := inMap["passthrough"].(bool)
+
+	if passthrough {
+		if streams, ok := provider.IOStreamsFromContext(ctx); ok && streams != nil && !provider.IsFallbackIOStreams(ctx) {
+			if stdoutStr != "" && streams.Out != nil {
+				_, _ = io.WriteString(streams.Out, stdoutStr)
+			}
+			if stderrStr != "" && streams.ErrOut != nil {
+				_, _ = io.WriteString(streams.ErrOut, stderrStr)
+			}
+			out := &provider.Output{
+				Streamed: true,
+				Data: map[string]any{
+					"stdout":   stdoutStr,
+					"stderr":   stderrStr,
+					"exitCode": 1,
+					"success":  errMsg == "",
+				},
+			}
+			if errMsg != "" {
+				return out, &customActionError{msg: errMsg}
+			}
+			return out, nil
+		}
+	}
+
+	exitVal := 0
+	if errMsg != "" {
+		exitVal = 1
+	}
+	out := &provider.Output{
+		Streamed: false,
+		Data: map[string]any{
+			"stdout":   stdoutStr,
+			"stderr":   stderrStr,
+			"exitCode": exitVal,
+			"success":  errMsg == "",
+		},
+	}
+	if errMsg != "" {
+		return out, &customActionError{msg: errMsg}
+	}
+	return out, nil
+}
+
+type customActionError struct {
+	msg string
+}
+
+func (e *customActionError) Error() string { return e.msg }
+
+func TestSolutionOptions_Run_BufferedActionFailureOutput(t *testing.T) {
+	t.Parallel()
+
+	const bufferedFailSolYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: buffered-failure-unit
+  version: 1.0.0
+spec:
+  resolvers:
+    apiSecret:
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: sensitive-resolver-secret-token
+  workflow:
+    actions:
+      compile:
+        provider: testexec
+        inputs:
+          stdout: "compile step ok\n"
+      test:
+        dependsOn: [compile]
+        provider: testexec
+        inputs:
+          stdout:
+            expr: '"--- FAIL: TestAuth (token=" + _.apiSecret + ", cred=tracked-cred-value-9999)\n"'
+          stderr:
+            expr: '"FAIL\tpkg/auth\t(token=" + _.apiSecret + ", cred=tracked-cred-value-9999)\n"'
+          error: "exit status 1: cred=tracked-cred-value-9999"
+`
+
+	runCase := func(t *testing.T, solYAML, format string, quiet, showSensitive bool, binName string) (string, string, error) {
+		t.Helper()
+		solPath := filepath.Join(t.TempDir(), "solution.yaml")
+		require.NoError(t, os.WriteFile(solPath, []byte(solYAML), 0o600))
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		cliParams.ExitOnError = false
+		cliParams.IsQuiet = quiet
+		if binName != "" {
+			cliParams.BinaryName = binName
+		}
+
+		reg := testRegistry(newBufferedOrStreamExecTestProvider(t, "testexec"))
+		opts := &SolutionOptions{
+			BinaryName:    binName,
+			ActionTimeout: 10 * time.Second,
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				File:            solPath,
+				ShowSensitive:   showSensitive,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: format},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        reg,
+			},
+		}
+
+		tracker := redact.NewTracker()
+		tracker.Track("tracked-cred-value-9999")
+		ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+		ctx = redact.WithTracker(ctx, tracker)
+		ctx = settings.IntoContext(ctx, cliParams)
+		ctx = logger.WithLogger(ctx, logger.Get(0))
+		ctx = writer.WithWriter(ctx, writer.New(streams, cliParams))
+
+		err := opts.Run(ctx)
+		return stdout.String(), stderr.String(), err
+	}
+
+	t.Run("human default mode prints completed and failed buffered stdout and stderr with secrets redacted", func(t *testing.T) {
+		t.Parallel()
+		stdout, stderr, err := runCase(t, bufferedFailSolYAML, "auto", false, false, "")
+		require.Error(t, err)
+		assert.Equal(t, exitcode.ActionFailed, exitcode.GetCode(err))
+
+		assert.Contains(t, stdout, "compile step ok\n")
+		assert.Contains(t, stdout, "--- FAIL: TestAuth (token=[REDACTED], cred=[REDACTED])\n")
+		assert.NotContains(t, stdout, "sensitive-resolver-secret-token")
+		assert.NotContains(t, stdout, "tracked-cred-value-9999")
+
+		assert.Contains(t, stderr, "FAIL\tpkg/auth\t(token=[REDACTED], cred=[REDACTED])\n")
+		assert.Contains(t, stderr, "cred=[REDACTED]")
+		assert.NotContains(t, stderr, "sensitive-resolver-secret-token")
+		assert.NotContains(t, stderr, "tracked-cred-value-9999")
+		assert.NotContains(t, err.Error(), "tracked-cred-value-9999")
+	})
+
+	t.Run("show-sensitive reveals sensitive resolver value in human output while keeping tracked credentials redacted", func(t *testing.T) {
+		t.Parallel()
+		stdout, stderr, err := runCase(t, bufferedFailSolYAML, "table", false, true, "")
+		require.Error(t, err)
+		assert.Contains(t, stdout, "sensitive-resolver-secret-token")
+		assert.NotContains(t, stdout, "tracked-cred-value-9999")
+		assert.NotContains(t, stderr, "tracked-cred-value-9999")
+	})
+
+	t.Run("streamed passthrough action is not printed twice on failure and scrubs sensitive directives", func(t *testing.T) {
+		t.Parallel()
+		const passthroughFailYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: passthrough-failure-unit
+  version: 1.0.0
+spec:
+  resolvers:
+    streamSecret:
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: live-stream-secret-xyz
+  workflow:
+    actions:
+      test:
+        provider: testexec
+        inputs:
+          passthrough: true
+          stdout:
+            expr: '"streamed-line-once " + _.streamSecret + "\n"'
+          stderr:
+            expr: '"streamed-err-once " + _.streamSecret + "\n"'
+          error:
+            expr: '"exit status 1: " + _.streamSecret'
+`
+		solPath := filepath.Join(t.TempDir(), "solution.yaml")
+		require.NoError(t, os.WriteFile(solPath, []byte(passthroughFailYAML), 0o600))
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		cliParams.ExitOnError = false
+
+		opts := &SolutionOptions{
+			ActionTimeout: 10 * time.Second,
+			CIOutput:      "github-actions",
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				File:            solPath,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "auto"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        testRegistry(newBufferedOrStreamExecTestProvider(t, "testexec")),
+			},
+		}
+		opts.flagsChanged = map[string]bool{"ci-output": true}
+
+		ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+		ctx = settings.IntoContext(ctx, cliParams)
+		ctx = logger.WithLogger(ctx, logger.Get(0))
+		ctx = writer.WithWriter(ctx, writer.New(streams, cliParams))
+
+		err := opts.Run(ctx)
+		require.Error(t, err)
+		assert.Equal(t, exitcode.ActionFailed, exitcode.GetCode(err))
+		assert.Equal(t, 1, strings.Count(stdout.String(), "streamed-line-once"), "stdout:\n%s", stdout.String())
+		assert.Equal(t, 1, strings.Count(stderr.String(), "streamed-err-once"), "stderr:\n%s", stderr.String())
+		assert.Contains(t, stdout.String(), "streamed-line-once [REDACTED]\n")
+		assert.Contains(t, stderr.String(), "streamed-err-once [REDACTED]\n")
+		assert.Contains(t, stderr.String(), "::error title=test::")
+		assert.NotContains(t, stdout.String(), "live-stream-secret-xyz")
+		assert.NotContains(t, stderr.String(), "live-stream-secret-xyz")
+	})
+
+	t.Run("json and yaml output modes stay clean and parseable on buffered action failure", func(t *testing.T) {
+		t.Parallel()
+		for _, format := range []string{"json", "yaml"} {
+			t.Run(format, func(t *testing.T) {
+				t.Parallel()
+				stdout, _, err := runCase(t, bufferedFailSolYAML, format, false, false, "")
+				require.Error(t, err)
+				assert.Equal(t, exitcode.ActionFailed, exitcode.GetCode(err))
+				assert.NotContains(t, stdout, "tracked-cred-value-9999")
+
+				decoded := decodeStructured(t, format, []byte(stdout))
+				assert.Equal(t, "failed", decoded["status"])
+				actionsMap, ok := decoded["actions"].(map[string]any)
+				require.True(t, ok)
+				testEntry, ok := actionsMap["test"].(map[string]any)
+				require.True(t, ok)
+				resultsMap, ok := testEntry["results"].(map[string]any)
+				require.True(t, ok)
+				assert.Contains(t, resultsMap["stdout"], "--- FAIL: TestAuth")
+				assert.Contains(t, resultsMap["stdout"], "[REDACTED]")
+			})
+		}
+	})
+
+	t.Run("-o quiet and global --quiet keep stdout completely empty on failure", func(t *testing.T) {
+		t.Parallel()
+		stdoutFmt, stderrFmt, errFmt := runCase(t, bufferedFailSolYAML, "quiet", false, false, "")
+		require.Error(t, errFmt)
+		assert.Equal(t, exitcode.ActionFailed, exitcode.GetCode(errFmt))
+		assert.Empty(t, stdoutFmt)
+		assert.NotEmpty(t, stderrFmt)
+		assert.NotContains(t, stderrFmt, "tracked-cred-value-9999")
+
+		stdoutFlag, stderrFlag, errFlag := runCase(t, bufferedFailSolYAML, "auto", true, false, "")
+		require.Error(t, errFlag)
+		assert.Equal(t, exitcode.ActionFailed, exitcode.GetCode(errFlag))
+		assert.Empty(t, stdoutFlag)
+		assert.NotEmpty(t, stderrFlag)
+		assert.NotContains(t, stderrFlag, "tracked-cred-value-9999")
+	})
+
+	t.Run("embedder binary name mycli preserves failure output and help contract", func(t *testing.T) {
+		t.Parallel()
+		stdout, stderr, err := runCase(t, bufferedFailSolYAML, "auto", false, false, "mycli")
+		require.Error(t, err)
+		assert.Equal(t, exitcode.ActionFailed, exitcode.GetCode(err))
+		assert.Contains(t, stdout, "compile step ok\n")
+		assert.Contains(t, stdout, "--- FAIL: TestAuth")
+		assert.Contains(t, stderr, "FAIL\tpkg/auth")
+
+		// Zero-value and nil settings.Run fall back cleanly to settings.CliBinaryName.
+		streams, _, _ := terminal.NewTestIOStreams()
+		zeroCmd := CommandSolution(&settings.Run{}, streams, "")
+		assert.Contains(t, zeroCmd.Long, settings.CliBinaryName+" run resolver")
+		assert.Contains(t, zeroCmd.Long, "buffered stdout/stderr from a failing action")
+
+		nilCmd := CommandSolution(nil, streams, "")
+		assert.Contains(t, nilCmd.Long, settings.CliBinaryName+" run resolver")
+	})
+}
+
+func BenchmarkWriteActionOutputDefault(b *testing.B) {
+	streams := &terminal.IOStreams{Out: io.Discard, ErrOut: io.Discard}
+	cliParams := settings.NewCliParams()
+	cliParams.NoColor = true
+	tracker := redact.NewTracker()
+	tracker.Track("bench-tracked-secret")
+	ctx := writer.WithWriter(redact.WithTracker(context.Background(), tracker), writer.New(streams, cliParams))
+
+	opts := &SolutionOptions{
+		progressPrintedFailure: true,
+		sharedResolverOptions: sharedResolverOptions{
+			IOStreams:       streams,
+			CliParams:       cliParams,
+			KvxOutputFlags:  flags.KvxOutputFlags{Output: "auto"},
+			sensitiveValues: []any{"bench-sensitive-value"},
+		},
+	}
+	res := &action.ExecutionResult{
+		FinalStatus: action.ExecutionFailed,
+		Actions: map[string]*action.ActionResult{
+			"compile": {
+				Status:  action.StatusSucceeded,
+				Results: map[string]any{"stdout": "compile ok\n"},
+			},
+			"test": {
+				Status:  action.StatusFailed,
+				Error:   "exit status 1",
+				Results: map[string]any{"stdout": "FAIL pkg/foo bench-sensitive-value\n", "stderr": "err bench-tracked-secret\n"},
+			},
+		},
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = opts.writeActionOutputDefault(ctx, res)
+	}
+}
+
+func TestWriteActionOutputDefault_RedactsSecretsAndHandlesUnstreamedFallback(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+	streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+	cliParams := settings.NewCliParams()
+	cliParams.NoColor = true
+	cliParams.Verbose = true
+
+	tracker := redact.NewTracker()
+	tracker.Track("super-secret-jwt-token")
+	ctx := redact.WithTracker(context.Background(), tracker)
+	ctx = writer.WithWriter(ctx, writer.New(streams, cliParams))
+
+	opts := &SolutionOptions{
+		Verbose: true,
+		sharedResolverOptions: sharedResolverOptions{
+			IOStreams:       streams,
+			CliParams:       cliParams,
+			KvxOutputFlags:  flags.KvxOutputFlags{Output: "auto"},
+			sensitiveValues: []any{"pin-secret-1234", "sensitive-db-password"},
+		},
+	}
+
+	result := &action.ExecutionResult{
+		FinalStatus: action.ExecutionFailed,
+		Actions: map[string]*action.ActionResult{
+			"a-ok": {
+				Status:   action.StatusSucceeded,
+				Streamed: false,
+				Results: map[string]string{
+					"stdout": "built with sensitive-db-password\n",
+					"stderr": "warn: super-secret-jwt-token\n",
+				},
+			},
+			"b-pin": {
+				Status:   action.StatusFailed,
+				Streamed: false,
+				Error:    "pin leaked super-secret-jwt-token",
+				Results: []any{
+					map[string]any{
+						"stdout": "pin-secret-1234\n",
+						"stderr": "err with sensitive-db-password and super-secret-jwt-token\n",
+					},
+				},
+			},
+			"c-streamed": {
+				Status:   action.StatusFailed,
+				Streamed: true,
+				Error:    "stream error super-secret-jwt-token",
+				Results: map[string]any{
+					"stdout": "MUST_NOT_REPEAT_STDOUT\n",
+					"stderr": "MUST_NOT_REPEAT_STDERR\n",
+				},
+			},
+		},
+	}
+
+	require.NoError(t, opts.writeActionOutputDefault(ctx, result))
+
+	outStr := stdout.String()
+	errStr := stderr.String()
+
+	assert.Contains(t, outStr, "built with [REDACTED]\n")
+	assert.Contains(t, outStr, "[REDACTED]\n")
+	assert.NotContains(t, outStr, "MUST_NOT_REPEAT_STDOUT")
+	assert.NotContains(t, outStr, "sensitive-db-password")
+	assert.NotContains(t, outStr, "super-secret-jwt-token")
+	assert.NotContains(t, outStr, "pin-secret-1234")
+
+	assert.Contains(t, errStr, "warn: [REDACTED]")
+	assert.Contains(t, errStr, "err with [REDACTED] and [REDACTED]")
+	assert.NotContains(t, errStr, "MUST_NOT_REPEAT_STDERR")
+	assert.NotContains(t, errStr, "sensitive-db-password")
+	assert.NotContains(t, errStr, "super-secret-jwt-token")
+}
+
+func TestActionRetryAndPerProducerDisplayFlush(t *testing.T) {
+	t.Parallel()
+
+	const retryAndFlushYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: retry-and-flush-unit
+  version: 1.0.0
+spec:
+  resolvers:
+    longSecret:
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: very-long-sensitive-resolver-secret-token-value-exceeding-short-output
+  workflow:
+    actions:
+      stepA:
+        provider: retryexec
+        retry:
+          maxAttempts: 2
+          initialDelay: 1ms
+        inputs:
+          passthrough: true
+          stdout: "visible-output"
+          error:
+            expr: '"transient failure: " + _.longSecret'
+      stepB:
+        provider: retryexec
+        inputs:
+          passthrough: true
+          stdout: "parallel-visible"
+`
+	solPath := filepath.Join(t.TempDir(), "solution.yaml")
+	require.NoError(t, os.WriteFile(solPath, []byte(retryAndFlushYAML), 0o600))
+
+	// 1. Shared sink (Out == ErrOut) under SolutionOptions.Run: race-free lock sharing,
+	// OnRetryAttempt redaction, and unterminated stdout flushed before failure callback.
+	var combined bytes.Buffer
+	sameStreams := &terminal.IOStreams{Out: &combined, ErrOut: &combined}
+	cliParams := settings.NewCliParams()
+	cliParams.NoColor = true
+	cliParams.ExitOnError = false
+
+	solOpts := &SolutionOptions{
+		ActionTimeout: 10 * time.Second,
+		CIOutput:      "github-actions",
+		sharedResolverOptions: sharedResolverOptions{
+			IOStreams:       sameStreams,
+			CliParams:       cliParams,
+			File:            solPath,
+			KvxOutputFlags:  flags.KvxOutputFlags{Output: "auto"},
+			ResolverTimeout: 10 * time.Second,
+			PhaseTimeout:    30 * time.Second,
+			registry:        testRegistry(newBufferedOrStreamExecTestProvider(t, "retryexec")),
+		},
+	}
+	solOpts.flagsChanged = map[string]bool{"ci-output": true}
+
+	ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+	ctx = settings.IntoContext(ctx, cliParams)
+	ctx = logger.WithLogger(ctx, logger.Get(0))
+	ctx = writer.WithWriter(ctx, writer.New(sameStreams, cliParams))
+
+	err := solOpts.Run(ctx)
+	require.Error(t, err)
+	out := combined.String()
+	assert.Contains(t, out, "retry 2/2: stepA: provider execution failed: transient failure: [REDACTED]\n")
+	assert.Contains(t, out, "visible-output")
+	assert.Contains(t, out, "parallel-visible")
+	assert.NotContains(t, out, "very-long-sensitive-resolver-secret-token-value-exceeding-short-output")
+	assert.NotContains(t, err.Error(), "very-long-sensitive-resolver-secret-token-value-exceeding-short-output")
+	assert.Less(t, strings.Index(out, "visible-output"), strings.Index(out, "failed: stepA"),
+		"unterminated producer output must flush before OnActionFailed:\n%s", out)
+
+	// 2. ActionOptions.Run (run action) drains unterminated streamed output before OnActionFailed.
+	var actOut, actErr bytes.Buffer
+	actStreams := &terminal.IOStreams{Out: &actOut, ErrOut: &actErr}
+	actOpts := &ActionOptions{
+		Names:         []string{"stepA"},
+		ActionTimeout: 10 * time.Second,
+		CIOutput:      "none",
+		sharedResolverOptions: sharedResolverOptions{
+			IOStreams:       actStreams,
+			CliParams:       cliParams,
+			File:            solPath,
+			KvxOutputFlags:  flags.KvxOutputFlags{Output: "auto"},
+			ResolverTimeout: 10 * time.Second,
+			PhaseTimeout:    30 * time.Second,
+			registry:        testRegistry(newBufferedOrStreamExecTestProvider(t, "retryexec")),
+		},
+	}
+	actOpts.flagsChanged = map[string]bool{"ci-output": true}
+	actCtx := redact.WithSuppressGitHubActionsMasks(context.Background())
+	actCtx = settings.IntoContext(actCtx, cliParams)
+	actCtx = logger.WithLogger(actCtx, logger.Get(0))
+	actCtx = writer.WithWriter(actCtx, writer.New(actStreams, cliParams))
+
+	runActErr := actOpts.Run(actCtx)
+	require.Error(t, runActErr)
+	assert.Contains(t, actOut.String(), "visible-output")
+	assert.Contains(t, actErr.String(), "retry 2/2: stepA: provider execution failed: transient failure: [REDACTED]")
+	assert.NotContains(t, actErr.String(), "very-long-sensitive-resolver-secret-token-value-exceeding-short-output")
+	assert.NotContains(t, runActErr.Error(), "very-long-sensitive-resolver-secret-token-value-exceeding-short-output")
 }
