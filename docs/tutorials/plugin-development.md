@@ -73,6 +73,10 @@ Copy-Item my-plugin $pluginDir
 ## Plugin CLI Commands
 
 ```shell
+# Search catalogs for installable provider and auth-handler plugins
+scafctl plugins search
+scafctl plugins search github --kind provider
+
 # Pre-fetch plugins declared in a solution
 scafctl plugins install -f my-solution.yaml
 
@@ -86,9 +90,9 @@ scafctl catalog push provider my-plugin@1.0.0 --catalog ghcr.io/myorg
 > **Note:** `plugins list` shows only plugins fetched from the remote catalog
 > cache. Local builds loaded via `--plugin-dir` are not listed. By default it
 > shows only the latest cached version of each plugin; pass `--all-versions`
-> (or `--all`) to see every cached version. To see all available versions
-> from the catalog (including pre-release), use:
-> `scafctl catalog list --kind provider --pre-release --all-versions`
+> (or `--all`) to see every cached version. To discover all available versions
+> from catalogs (including pre-release), use:
+> `scafctl plugins search --all --pre-release`
 
 ## Next Steps
 

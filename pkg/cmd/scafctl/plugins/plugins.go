@@ -37,6 +37,7 @@ func CommandPlugins(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 			distributed as binary artifacts through OCI catalogs.
 
 			Commands:
+			  search   - Search catalogs for installable plugins
 			  install  - Pre-fetch provider and auth-handler plugin binaries
 			  remove   - Remove cached plugin binaries
 			  list     - List cached plugin binaries
@@ -45,6 +46,7 @@ func CommandPlugins(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 		`), settings.CliBinaryName, binName),
 	})
 
+	cmd.AddCommand(CommandSearch(cliParams, ioStreams, path))
 	cmd.AddCommand(CommandInstall(cliParams, ioStreams, path))
 	cmd.AddCommand(CommandRemove(cliParams, ioStreams, path))
 	cmd.AddCommand(CommandList(cliParams, ioStreams, path))

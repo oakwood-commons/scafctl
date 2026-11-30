@@ -2942,6 +2942,9 @@ scafctl get auth-handlers -o json
 
 # Also include uninstalled auth-handler artifacts from configured catalogs
 scafctl get auth-handlers --catalog
+
+# Search catalogs for installable auth-handler plugins
+scafctl plugins search --kind auth-handler
 ```
 
 ### Pre-installing a Handler

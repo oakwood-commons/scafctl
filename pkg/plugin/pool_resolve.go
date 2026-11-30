@@ -60,7 +60,7 @@ func IsOfficialCatalogCachePath(binPath string) bool {
 
 // SamePluginDependency reports whether a and b refer to the same plugin artifact, kind, source, and catalog.
 func SamePluginDependency(a, b solution.PluginDependency) bool {
-	return a.Name == b.Name && a.PluginKind() == b.PluginKind() && strings.EqualFold(a.Catalog, b.Catalog) &&
+	return a.DisplayName() == b.DisplayName() && a.PluginKind() == b.PluginKind() && strings.EqualFold(a.Catalog, b.Catalog) &&
 		a.ArtifactName() == b.ArtifactName() && a.Registry() == b.Registry() && a.HasBuilt() == b.HasBuilt()
 }
 
