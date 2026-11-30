@@ -2259,22 +2259,31 @@ func discoverTemplateFiles(sol *solution.Solution, solutionDir string) []string 
 	if !strings.HasSuffix(basePrefix, string(filepath.Separator)) {
 		basePrefix += string(filepath.Separator)
 	}
-	for _, pattern := range sol.Bundle.Include {
-		if filepath.IsAbs(pattern) || strings.HasPrefix(pattern, "/") || strings.HasPrefix(pattern, "\\") {
-			continue
-		}
-		absPattern := filepath.Join(cleanedBase, pattern)
-		matches, err := doublestar.FilepathGlob(absPattern)
-		if err != nil {
-			continue
-		}
-		for _, match := range matches {
-			cleanedMatch := filepath.Clean(match)
-			if !strings.HasPrefix(cleanedMatch, basePrefix) {
-				continue
-			}
-			if info, statErr := os.Stat(cleanedMatch); statErr == nil && !info.IsDir() {
-				addFile(cleanedMatch)
+	if len(sol.Bundle.Include) > 0 {
+		if baseRoot, rootErr := os.OpenRoot(cleanedBase); rootErr == nil {
+			defer func() { _ = baseRoot.Close() }()
+			for _, pattern := range sol.Bundle.Include {
+				if filepath.IsAbs(pattern) || strings.HasPrefix(pattern, "/") || strings.HasPrefix(pattern, "\\") {
+					continue
+				}
+				absPattern := filepath.Join(cleanedBase, pattern)
+				matches, err := doublestar.FilepathGlob(absPattern)
+				if err != nil {
+					continue
+				}
+				for _, match := range matches {
+					cleanedMatch := filepath.Clean(match)
+					if !strings.HasPrefix(cleanedMatch, basePrefix) {
+						continue
+					}
+					rel, relErr := filepath.Rel(cleanedBase, cleanedMatch)
+					if relErr != nil || !filepath.IsLocal(rel) {
+						continue
+					}
+					if info, statErr := baseRoot.Stat(rel); statErr == nil && !info.IsDir() {
+						addFile(cleanedMatch)
+					}
+				}
 			}
 		}
 	}
