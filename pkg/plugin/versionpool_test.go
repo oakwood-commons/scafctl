@@ -1314,6 +1314,21 @@ func TestVersionPool_ensureOneByLatest(t *testing.T) {
 		require.NoError(t, wErr2)
 		_, distinctOwned := vp.OwnsProviderInstance(distinctWrapper)
 		assert.False(t, distinctOwned)
+
+		emptyProv := &stubPoolProviderPlugin{name: "oci", version: "1.2.0"}
+		emptyWrapper, ewErr := NewProviderWrapper(NewClientFromPlugin(emptyProv, "oci"), "oci")
+		require.NoError(t, ewErr)
+		require.NoError(t, compReg.RegisterExternal(WrapAPISandboxedProvider(emptyWrapper),
+			provider.WithCatalogName("official"),
+			provider.WithRegistrationVersion(ver),
+		))
+		emptyID := identity.NewPluginIdentity("oci", "official")
+		emptyEntry := seedEntry(vp, emptyID, "1.2.0", solution.PluginDependency{})
+		emptyEntry.registeredProviders = []string{"oci"}
+		gotEmpty, ownedEmpty := vp.OwnsProviderInstance(emptyWrapper)
+		require.True(t, ownedEmpty)
+		assert.Equal(t, "oci", gotEmpty.LocalName())
+		assert.Equal(t, "1.2.0", gotEmpty.Version)
 	})
 
 	t.Run("resolves then fetches, spawns, indexes, and acquires", func(t *testing.T) {

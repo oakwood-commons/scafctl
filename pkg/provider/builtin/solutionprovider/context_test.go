@@ -5,10 +5,16 @@ package solutionprovider
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 
+	"github.com/Masterminds/semver/v3"
+	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/official"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -198,4 +204,52 @@ func TestIsolatedContext_MasksParentDirectories(t *testing.T) {
 	outDir, hasOut := provider.OutputDirectoryFromContext(isolated)
 	assert.True(t, hasOut)
 	assert.Equal(t, "/parent/output", outDir)
+}
+
+func TestResolveChildProvidersWithPolicy_CompositeRegistryFallbackChecksDependency(t *testing.T) {
+	baseReg := provider.NewRegistry()
+	compReg := provider.NewCompositeRegistryFromBase(baseReg)
+	extGit := &mockProviderWithDesc{
+		desc: &provider.Descriptor{
+			Name:    "git",
+			Version: semver.MustParse("0.4.1"),
+		},
+	}
+	require.NoError(t, compReg.RegisterExternal(extGit,
+		provider.WithCatalogName("official"),
+		provider.WithRegistrationVersion(semver.MustParse("0.4.1")),
+	))
+
+	child := &solution.Solution{
+		Metadata: solution.Metadata{Name: "child-git"},
+		Spec: solution.Spec{
+			Workflow: &action.Workflow{
+				Actions: map[string]*action.Action{
+					"status": {
+						Provider: "git",
+						Inputs:   map[string]*spec.ValueRef{"operation": {Literal: "status"}},
+					},
+				},
+			},
+		},
+	}
+
+	sentinel := errors.New("denied by policy")
+	var checkedArtifact string
+	ctx := WithChildRuntimePolicy(context.Background(), &ChildRuntimePolicy{
+		CompositeRegistry: compReg,
+		CheckDependency: func(dep solution.PluginDependency, cached bool) error {
+			checkedArtifact = dep.ArtifactName()
+			if cached {
+				return sentinel
+			}
+			return nil
+		},
+	})
+	ctx = WithOfficialProvidersCtx(ctx, official.NewRegistry())
+
+	solProv := New()
+	_, _, err := solProv.resolveChildProvidersWithPolicy(ctx, child, baseReg)
+	require.ErrorIs(t, err, sentinel)
+	assert.Equal(t, "git", checkedArtifact)
 }
