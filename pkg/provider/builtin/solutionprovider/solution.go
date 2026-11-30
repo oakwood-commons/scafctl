@@ -2530,7 +2530,7 @@ func (p *SolutionProvider) resolveChildProvidersWithPolicy(
 				}
 			}
 			if extP, ok := lookupChildExternal(policy.CompositeRegistry, nil, name, dep); ok {
-				if dep.Name != "" && policy.CheckDependency != nil {
+				if dep.ArtifactName() != "" && policy.CheckDependency != nil {
 					if err := policy.CheckDependency(dep, true); err != nil {
 						return nil, nil, err
 					}

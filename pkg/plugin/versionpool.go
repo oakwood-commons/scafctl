@@ -1374,8 +1374,8 @@ func (vp *VersionPool) OwnsProviderInstance(prov provider.Provider) (solution.Pl
 			if dep.CatalogName() == "" {
 				dep.Catalog = id.Catalog()
 			}
-			if dep.Name == "" {
-				dep.Name = id.Name()
+			if dep.LocalName() == "" {
+				dep = solution.PluginDependency{Name: id.Name(), Kind: dep.Kind, Version: dep.Version, Catalog: dep.Catalog, Defaults: dep.Defaults, Source: dep.Source}
 			}
 			dep.Version = sv.String()
 			return dep, true
