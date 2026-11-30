@@ -437,6 +437,35 @@ const maxEnsureAttempts = 8
 // eviction cannot tear it down before the caller records the reference; the
 // returned bool reports whether a reference was actually taken (false for
 // builtins/pre-registered providers that are not pool-managed).
+func (p *Pool) isEntryDenied(entry *poolEntry, reqDep solution.PluginDependency, localName string) bool {
+	if p.opts.deniedPlugins == nil || entry == nil {
+		return false
+	}
+	entry.mu.Lock()
+	resCat := entry.result.Catalog
+	resName := entry.result.Name
+	entryCat := entry.dep.CatalogName()
+	entryArt := entry.dep.ArtifactName()
+	if entryCat == "" {
+		if idx := strings.IndexByte(entryArt, '/'); idx > 0 && idx < len(entryArt)-1 {
+			entryCat = entryArt[:idx]
+			entryArt = entryArt[idx+1:]
+		}
+	}
+	entry.mu.Unlock()
+	for _, cat := range []string{resCat, entryCat, reqDep.CatalogName()} {
+		if cat == "" {
+			continue
+		}
+		for _, candidate := range []string{resName, entryArt, reqDep.ArtifactName(), localName} {
+			if candidate != "" && p.opts.deniedPlugins.IsDenied(cat, candidate) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (p *Pool) ensureOne(ctx context.Context, dep solution.PluginDependency, acquire bool) (bool, error) {
 	name := dep.LocalName()
 	if p.opts.deniedPlugins.IsDenied(dep.CatalogName(), dep.ArtifactName()) || p.opts.deniedPlugins.IsDenied(dep.CatalogName(), name) {
@@ -460,6 +489,10 @@ func (p *Pool) ensureOne(ctx context.Context, dep solution.PluginDependency, acq
 				continue
 			}
 			return acq, err
+		}
+		if p.isEntryDenied(entry, dep, name) {
+			p.mu.Unlock()
+			return false, fmt.Errorf("plugin %q: %w", dep.DisplayName(), ErrPluginDenied)
 		}
 
 		entry.mu.Lock()
@@ -515,6 +548,10 @@ func (p *Pool) ensureOne(ctx context.Context, dep solution.PluginDependency, acq
 				case <-ctx.Done():
 					return false, ctx.Err()
 				}
+			}
+			if p.isEntryDenied(cur, dep, name) {
+				p.mu.Unlock()
+				return false, fmt.Errorf("plugin %q: %w", dep.DisplayName(), ErrPluginDenied)
 			}
 			cur.mu.Lock()
 			if cur.state == entryReady {
@@ -867,6 +904,12 @@ func (p *Pool) spawn(ctx context.Context, entry *poolEntry, cancel context.Cance
 			entry.failWith(fmt.Errorf("plugin %q resolved from catalog %q instead of %q: %w", entry.dep.DisplayName(), result.Catalog, wantCat, ErrPluginNotAllowed))
 			return
 		}
+	}
+	if result.Catalog != "" && (p.opts.deniedPlugins.IsDenied(result.Catalog, result.Name) ||
+		p.opts.deniedPlugins.IsDenied(result.Catalog, entry.dep.ArtifactName()) ||
+		p.opts.deniedPlugins.IsDenied(result.Catalog, entry.dep.LocalName())) {
+		entry.failWith(fmt.Errorf("plugin %q from catalog %q: %w", entry.dep.DisplayName(), result.Catalog, ErrPluginDenied))
+		return
 	}
 	if result.Catalog != "" && !isAllowedByPoolMap(p.opts.allowedPlugins, solution.PluginDependency{
 		Name:    result.Name,

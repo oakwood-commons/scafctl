@@ -2009,3 +2009,21 @@ func BenchmarkPool_EnsureAndAcquire_CachedFreshCheck(b *testing.B) {
 		r()
 	}
 }
+
+func TestPool_CatalogQualifiedDeny_AdoptedEntryWithUnqualifiedAcquire(t *testing.T) {
+	denyPol := NewDenyPolicy(DeniedPlugin("official/exec"))
+	reg := provider.NewRegistry()
+	p := NewPool(context.Background(), nil, reg, logr.Discard(),
+		WithIdleTimeout(0),
+		WithDeniedPlugins(denyPol),
+	)
+	defer p.Shutdown()
+
+	p.Adopt("exec", &Client{name: "exec", path: "/fake/exec"},
+		solution.PluginDependency{Name: "exec", Catalog: "official", Kind: solution.PluginKindProvider}, nil)
+
+	_, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
+		{Name: "exec", Kind: solution.PluginKindProvider},
+	})
+	require.ErrorIs(t, err, ErrPluginDenied)
+}

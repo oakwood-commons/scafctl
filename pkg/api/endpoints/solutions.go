@@ -16,7 +16,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/oakwood-commons/scafctl/pkg/api"
-	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/dryrun"
 	scafpath "github.com/oakwood-commons/scafctl/pkg/filepath"
 	"github.com/oakwood-commons/scafctl/pkg/lint"
@@ -573,148 +572,22 @@ func loadAndPrepareSolution(
 		denyPolicy: denyPolicy,
 	}
 	execCtx := staged.Context(ctx)
-	execCtx, childRelease = attachChildSolutionPolicy(execCtx, hctx, pool, sandboxedReg, denyPolicy)
-	return execCtx, staged.Solution, sandboxedReg, release, nil
-}
-
-// attachChildSolutionPolicy propagates the server's deny policy, catalog-aware
-// allowlist, pool reference acquisition, and API provider sandboxing into
-// nested solution executions via ChildRuntimePolicy without clobbering an
-// embedded SolutionProvider's own configured registry or plugin fetcher.
-func attachChildSolutionPolicy(
-	ctx context.Context,
-	hctx *api.HandlerContext,
-	pool ensureAndAcquire,
-	sandboxedReg *apiExecutionRegistry,
-	denyPolicy *plugin.DenyPolicy,
-) (context.Context, func()) {
-	var trackerRelease func()
-	if solutionprovider.ChildClientTrackerFromContext(ctx) == nil {
-		tracker := solutionprovider.NewChildClientTracker()
-		ctx = solutionprovider.WithChildClientTracker(ctx, tracker)
-		trackerRelease = tracker.Close
-	}
-
-	type poolOwnerChecker interface {
-		OwnsProviderInstance(p provider.Provider) (solution.PluginDependency, bool)
-	}
-	var poolOwners poolOwnerChecker
-	if hctx != nil && hctx.PluginPool != nil {
-		poolOwners, _ = hctx.PluginPool.(poolOwnerChecker)
-	}
-
-	fallbackReg := provider.NewRegistry(provider.WithAllowOverwrite(true))
-	if hctx != nil && hctx.ProviderRegistry != nil {
-		for _, p := range hctx.ProviderRegistry.ListProviders() {
-			if p == nil || p.Descriptor() == nil {
-				continue
-			}
-			if poolOwners != nil {
-				if _, ownedByPool := poolOwners.OwnsProviderInstance(p); ownedByPool {
-					continue
-				}
-			}
-			name := p.Descriptor().Name
-			_, src := provider.InfoFromInstance(name, p)
-			if !api.IsProviderDenied(denyPolicy, name, src) {
-				_ = fallbackReg.Register(plugin.WrapAPISandboxedProvider(p))
-			}
-		}
-	}
-	if sandboxedReg != nil {
-		for _, p := range sandboxedReg.List() {
-			if p == nil || p.Descriptor() == nil {
-				continue
-			}
-			_, src, _ := sandboxedReg.ProviderInfo(p.Descriptor().Name)
-			if !api.IsProviderDenied(denyPolicy, p.Descriptor().Name, src) {
-				_ = fallbackReg.Register(plugin.WrapAPISandboxedProvider(p))
-			}
-		}
-	}
-
-	filteredOfficial := filterOfficialProvidersForAPI(hctx, denyPolicy)
-	isAPI := runmode.FromContext(ctx) == runmode.API
-
-	var poolReg *provider.Registry
-	var compReg *provider.CompositeRegistry
-	var fallbackFetcher *plugin.Fetcher
+	var policyOpts solutionprovider.APIChildPolicyOptions
 	if hctx != nil {
-		poolReg = hctx.ProviderRegistry
-		compReg = hctx.CompositeRegistry
-		fallbackFetcher = hctx.PluginFetcher
-	}
-
-	policy := &solutionprovider.ChildRuntimePolicy{
-		FallbackRegistry:          fallbackReg,
-		FallbackOfficialProviders: filteredOfficial,
-		FallbackFetcher:           fallbackFetcher,
-		ServerPool:                pool,
-		PoolRegistry:              poolReg,
-		CompositeRegistry:         compReg,
-		CheckDependency: func(dep solution.PluginDependency, alreadyCached bool) error {
-			cat := dep.CatalogName()
-			if cat == "" {
-				cat = official.CatalogName
-			}
-			if denyPolicy != nil && (denyPolicy.IsDenied(cat, dep.ArtifactName()) || denyPolicy.IsDenied(cat, dep.LocalName())) {
-				return fmt.Errorf("plugin %q: %w", dep.DisplayName(), plugin.ErrPluginDenied)
-			}
-			if !alreadyCached && isAPI && hctx != nil && hctx.Config != nil {
-				if !hctx.Config.APIServer.Plugins.AllowExternal {
-					return fmt.Errorf("plugin %q: %w", dep.DisplayName(), plugin.ErrExternalDisabled)
-				}
-				if allowedCats := hctx.Config.APIServer.Plugins.AllowedCatalogs; len(allowedCats) > 0 {
-					if err := catalogindex.FromConfig(nil).WithAllowed(allowedCats).CheckAllowed(cat); err != nil {
-						return fmt.Errorf("plugin %q: %w: %w", dep.DisplayName(), plugin.ErrPluginNotAllowed, err)
-					}
-				}
-				allowed := hctx.Config.APIServer.Plugins.AllowedPlugins
-				if len(allowed) > 0 &&
-					!plugin.MatchesAllowedPlugins(allowed, cat, dep.ArtifactName()) &&
-					!plugin.MatchesAllowedPlugins(allowed, cat, dep.LocalName()) {
-					return fmt.Errorf("plugin %q: %w", dep.DisplayName(), plugin.ErrPluginNotAllowed)
-				}
-			}
-			return nil
-		},
-		FilterAndWrap: func(p provider.Provider) (provider.Provider, error) {
-			if p == nil || p.Descriptor() == nil {
-				return p, nil
-			}
-			name := p.Descriptor().Name
-			_, src := provider.InfoFromInstance(name, p)
-			if api.IsProviderDenied(denyPolicy, name, src) {
-				return nil, fmt.Errorf("plugin %q: %w", name, plugin.ErrPluginDenied)
-			}
-			return plugin.WrapAPISandboxedProvider(p), nil
-		},
-	}
-
-	ctx = solutionprovider.WithChildRuntimePolicy(ctx, policy)
-	return ctx, trackerRelease
-}
-
-func filterOfficialProvidersForAPI(hctx *api.HandlerContext, denyPolicy *plugin.DenyPolicy) *official.Registry {
-	var srcReg *official.Registry
-	if hctx != nil && hctx.OfficialProviders != nil {
-		srcReg = hctx.OfficialProviders
-	} else {
-		srcReg = official.NewRegistry()
-	}
-	if denyPolicy == nil {
-		return srcReg
-	}
-	allowed := make([]official.Provider, 0, srcReg.Len())
-	for _, name := range srcReg.Names() {
-		if api.IsProviderDenied(denyPolicy, name, official.CatalogName) {
-			continue
-		}
-		if op, ok := srcReg.Get(name); ok {
-			allowed = append(allowed, op)
+		policyOpts = solutionprovider.APIChildPolicyOptions{
+			Config:            hctx.Config,
+			ProviderRegistry:  hctx.ProviderRegistry,
+			CompositeRegistry: hctx.CompositeRegistry,
+			OfficialProviders: hctx.OfficialProviders,
+			PluginFetcher:     hctx.PluginFetcher,
+			PluginPool:        hctx.PluginPool,
 		}
 	}
-	return official.NewRegistryFrom(allowed)
+	policyOpts.ServerPool = pool
+	policyOpts.ParentExecution = sandboxedReg
+	policyOpts.DenyPolicy = denyPolicy
+	execCtx, childRelease = solutionprovider.AttachAPIChildRuntimePolicy(execCtx, policyOpts)
+	return execCtx, staged.Solution, sandboxedReg, release, nil
 }
 
 type denyPolicyAcquire struct {
