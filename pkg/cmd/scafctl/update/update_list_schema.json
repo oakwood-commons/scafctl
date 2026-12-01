@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Available Releases",
+  "description": "Schema for available CLI release versions with kvx display extensions",
+  "type": "array",
+
+  "x-kvx-icon": "🚀",
+  "x-kvx-collectionTitle": "Releases",
+
+  "x-kvx-list": {
+    "titleField": "version",
+    "subtitleField": "publishedAt",
+    "subtitleMaxLines": 1,
+    "badgeFields": ["installed", "prerelease"]
+  },
+
+  "x-kvx-detail": {
+    "titleField": "tag",
+    "hiddenFields": [],
+    "sections": [
+      {
+        "title": "",
+        "fields": ["version", "tag", "installed", "prerelease", "publishedAt"],
+        "layout": "inline"
+      },
+      {
+        "title": "Release URL",
+        "fields": ["url"],
+        "layout": "table"
+      },
+      {
+        "title": "Release Notes",
+        "fields": ["notes"],
+        "layout": "paragraph"
+      }
+    ]
+  },
+
+  "items": {
+    "type": "object",
+    "required": ["version", "tag"],
+    "properties": {
+      "version": {
+        "type": "string",
+        "title": "Version",
+        "description": "Normalized semantic version"
+      },
+      "tag": {
+        "type": "string",
+        "title": "Tag",
+        "description": "Git release tag"
+      },
+      "installed": {
+        "type": "boolean",
+        "title": "Installed",
+        "description": "Whether this version matches the currently running binary"
+      },
+      "prerelease": {
+        "type": "boolean",
+        "title": "Pre-release",
+        "description": "Whether the release is marked as a pre-release"
+      },
+      "publishedAt": {
+        "type": "string",
+        "title": "Published",
+        "description": "Release publication date (YYYY-MM-DD)"
+      },
+      "url": {
+        "type": "string",
+        "title": "URL",
+        "description": "Browser URL for the release page"
+      },
+      "notes": {
+        "type": "string",
+        "title": "Notes",
+        "description": "Release changelog notes"
+      }
+    }
+  }
+}

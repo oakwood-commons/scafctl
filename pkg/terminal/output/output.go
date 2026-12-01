@@ -124,6 +124,25 @@ func VerboseMessage(msg string, noColor bool) string {
 	return styles.VerboseStyle.Render("▸") + msg
 }
 
+// SublineMessage formats a secondary detail or remediation line indented to
+// align beneath the text column of an icon-prefixed headline (SuccessMessage,
+// InfoMessage, WarningMessage, ErrorMessage). When noColor is true, a 2-space
+// indent is used; otherwise a 4-space indent aligns under the text column
+// following the 1-space left pad + 2-cell icon + 1-space right pad.
+func SublineMessage(msg string, noColor bool) string {
+	if noColor {
+		return "  " + msg
+	}
+	return "    " + msg
+}
+
+// StepMessage formats an in-progress execution step for stderr output.
+// When noColor is false, it renders a subtle gray "▸" prefix; when noColor is
+// true, it returns the plain message text.
+func StepMessage(msg string, noColor bool) string {
+	return VerboseMessage(msg, noColor)
+}
+
 // WriteDebug writes a debug message to the output stream.
 // The message is formatted with a debug icon and styled in magenta if color is enabled.
 // A newline is appended to the message by default.

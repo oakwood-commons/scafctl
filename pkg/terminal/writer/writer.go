@@ -9,7 +9,11 @@ package writer
 import (
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"sync"
+
+	"golang.org/x/term"
 
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -23,6 +27,7 @@ type Writer struct {
 	ioStreams *terminal.IOStreams
 	cliParams *settings.Run
 	exitFunc  func(code int)
+	isErrTTY  func() bool
 
 	// humanToStderr routes human-facing messages (success/info/warning/
 	// section-header/debug/plain) to stderr instead of stdout. It is set via
@@ -196,6 +201,85 @@ func (w *Writer) Info(msg string) {
 // Respects --quiet and --no-color flags.
 func (w *Writer) Infof(format string, args ...any) {
 	w.Info(fmt.Sprintf(format, args...))
+}
+
+// Subline writes an indented secondary detail or remediation line aligned
+// beneath a preceding icon-prefixed headline to stdout (or stderr when
+// WithHumanToStderr is set). Respects --quiet and --no-color flags.
+func (w *Writer) Subline(msg string) {
+	if w == nil || w.IsQuiet() || w.ioStreams == nil {
+		return
+	}
+	out := w.humanOut()
+	if out == nil {
+		return
+	}
+	fmt.Fprintln(out, output.SublineMessage(msg, w.NoColor()))
+}
+
+// Sublinef writes a formatted indented secondary line to stdout (or stderr
+// when WithHumanToStderr is set). Respects --quiet and --no-color flags.
+func (w *Writer) Sublinef(format string, args ...any) {
+	w.Subline(fmt.Sprintf(format, args...))
+}
+
+// Step writes a high-signal in-progress execution step to stderr so stdout
+// remains clean for primary command output. Respects --quiet and --no-color.
+func (w *Writer) Step(msg string) {
+	if w == nil || w.IsQuiet() || w.ioStreams == nil || w.ioStreams.ErrOut == nil {
+		return
+	}
+	fmt.Fprintln(w.ioStreams.ErrOut, output.StepMessage(msg, w.NoColor()))
+}
+
+// Stepf writes a formatted high-signal execution step to stderr.
+// Respects --quiet and --no-color.
+func (w *Writer) Stepf(format string, args ...any) {
+	w.Step(fmt.Sprintf(format, args...))
+}
+
+// TransientStep displays an ephemeral status message on stderr when stderr is
+// an interactive color-capable terminal, returning an idempotent cleanup
+// function that erases the transient line ("\r\x1b[K") once the operation
+// completes. On non-TTY streams, dumb terminals, or --no-color, it stays
+// silent unless --verbose is enabled (in which case it delegates to Verbose).
+func (w *Writer) TransientStep(msg string) func() {
+	noop := func() {}
+	if w == nil || w.IsQuiet() || w.ioStreams == nil || w.ioStreams.ErrOut == nil {
+		return noop
+	}
+	if !w.NoColor() && os.Getenv("TERM") != "dumb" && w.errOutIsTTY() {
+		errOut := w.ioStreams.ErrOut
+		fmt.Fprintf(errOut, "\r%s", output.StepMessage(msg, false))
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				fmt.Fprint(errOut, "\r\x1b[K")
+			})
+		}
+	}
+	if w.VerboseEnabled() {
+		w.Verbose(msg)
+	}
+	return noop
+}
+
+func (w *Writer) errOutIsTTY() bool {
+	if w == nil || w.ioStreams == nil || w.ioStreams.ErrOut == nil {
+		return false
+	}
+	if w.isErrTTY != nil {
+		return w.isErrTTY()
+	}
+	f, ok := w.ioStreams.ErrOut.(*os.File)
+	if !ok {
+		return false
+	}
+	fd := f.Fd()
+	if fd > uintptr(math.MaxInt) {
+		return false
+	}
+	return term.IsTerminal(int(fd))
 }
 
 // SectionHeader writes a bold section header to stdout (or stderr when WithHumanToStderr is set).

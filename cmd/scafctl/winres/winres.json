@@ -1,0 +1,53 @@
+{
+  "RT_MANIFEST": {
+    "#1": {
+      "0409": {
+        "identity": {
+          "name": "OakwoodCommons.scafctl",
+          "version": ""
+        },
+        "description": "scafctl CLI and workflow engine",
+        "minimum-os": "win10",
+        "execution-level": "as invoker",
+        "ui-access": false,
+        "auto-elevate": false,
+        "dpi-awareness": "system",
+        "disable-theming": false,
+        "disable-window-filtering": false,
+        "high-resolution-scrolling-aware": false,
+        "ultra-high-resolution-scrolling-aware": false,
+        "long-path-aware": true,
+        "printer-driver-isolation": false,
+        "gdi-scaling": false,
+        "segment-heap": false,
+        "use-common-controls-v6": false
+      }
+    }
+  },
+  "RT_VERSION": {
+    "#1": {
+      "0000": {
+        "fixed": {
+          "file_version": "0.0.0.0",
+          "product_version": "0.0.0.0"
+        },
+        "info": {
+          "0409": {
+            "Comments": "Declaratively discover data, shape configuration, and run portable workflows",
+            "CompanyName": "Oakwood Commons",
+            "FileDescription": "scafctl CLI and workflow engine",
+            "FileVersion": "",
+            "InternalName": "scafctl",
+            "LegalCopyright": "Copyright Oakwood Commons. Licensed under Apache-2.0.",
+            "LegalTrademarks": "",
+            "OriginalFilename": "scafctl.exe",
+            "PrivateBuild": "",
+            "ProductName": "scafctl",
+            "ProductVersion": "",
+            "SpecialBuild": ""
+          }
+        }
+      }
+    }
+  }
+}

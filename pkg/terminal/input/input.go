@@ -31,6 +31,21 @@ func New(ioStreams *terminal.IOStreams, cliParams *settings.Run) *Input {
 	}
 }
 
+// NewWithTestResponses creates an Input backed by ioStreams that returns
+// canned responses without requiring a real PTY on stdin, allowing callers to
+// verify prompt routing (for example stderr vs stdout) in tests.
+func NewWithTestResponses(ioStreams *terminal.IOStreams, cliParams *settings.Run, responses ...string) *Input {
+	if cliParams == nil {
+		cliParams = settings.NewCliParams()
+	}
+	return &Input{
+		ioStreams:     ioStreams,
+		cliParams:     cliParams,
+		testMode:      true,
+		testResponses: responses,
+	}
+}
+
 func (i *Input) Confirm(opts *ConfirmOptions) (bool, error) {
 	if opts == nil {
 		opts = NewConfirmOptions()
@@ -49,7 +64,7 @@ func (i *Input) Confirm(opts *ConfirmOptions) (bool, error) {
 		promptSuffix = " (Y/n): "
 	}
 	fullPrompt := opts.Prompt + promptSuffix
-	fmt.Fprint(i.ioStreams.Out, fullPrompt)
+	fmt.Fprint(i.ioStreams.ErrOut, fullPrompt)
 	response, err := i.readLine()
 	if err != nil {
 		return opts.Default, fmt.Errorf("failed to read confirmation: %w", err)
@@ -109,7 +124,7 @@ func (i *Input) ReadLine(opts *LineOptions) (string, error) {
 	if opts.Default != "" {
 		fullPrompt = fmt.Sprintf("%s [%s]: ", strings.TrimSuffix(opts.Prompt, ": "), opts.Default)
 	}
-	fmt.Fprint(i.ioStreams.Out, fullPrompt)
+	fmt.Fprint(i.ioStreams.ErrOut, fullPrompt)
 	line, err := i.readLine()
 	if err != nil {
 		return "", fmt.Errorf("failed to read input: %w", err)

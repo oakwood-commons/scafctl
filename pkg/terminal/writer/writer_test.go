@@ -7,12 +7,14 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func newTestWriter(opts ...Option) (*Writer, *bytes.Buffer, *bytes.Buffer) {
@@ -672,4 +674,217 @@ func TestDirectiveStderr_AlignsViaDirectiveLineWriterAndRespectsQuiet(t *testing
 	var nilWriter *Writer
 	nilWriter.PlainStderrDirective("::group::noop")
 	nilWriter.StderrDirective("::error::noop")
+}
+
+func TestSublineAndSublinef(t *testing.T) {
+	tests := []struct {
+		name          string
+		noColor       bool
+		isQuiet       bool
+		humanToStderr bool
+		useFormat     bool
+		wantOut       string
+		wantErr       string
+	}{
+		{
+			name:    "color enabled indents 4 spaces on stdout",
+			noColor: false,
+			wantOut: "    Run 'scafctl update' to upgrade.\n",
+		},
+		{
+			name:    "no-color indents 2 spaces on stdout",
+			noColor: true,
+			wantOut: "  Run 'scafctl update' to upgrade.\n",
+		},
+		{
+			name:      "Sublinef formats with color indent",
+			noColor:   false,
+			useFormat: true,
+			wantOut:   "    Run 'scafctl update' to upgrade.\n",
+		},
+		{
+			name:          "WithHumanToStderr routes subline to stderr",
+			noColor:       false,
+			humanToStderr: true,
+			wantErr:       "    Run 'scafctl update' to upgrade.\n",
+		},
+		{
+			name:    "quiet suppresses subline",
+			noColor: false,
+			isQuiet: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var opts []Option
+			if tt.humanToStderr {
+				opts = append(opts, WithHumanToStderr())
+			}
+			w, outBuf, errBuf := newTestWriter(opts...)
+			w.cliParams.NoColor = tt.noColor
+			w.cliParams.IsQuiet = tt.isQuiet
+
+			if tt.useFormat {
+				w.Sublinef("Run '%s update' to upgrade.", "scafctl")
+			} else {
+				w.Subline("Run 'scafctl update' to upgrade.")
+			}
+
+			assert.Equal(t, tt.wantOut, outBuf.String())
+			assert.Equal(t, tt.wantErr, errBuf.String())
+		})
+	}
+
+	var nilWriter *Writer
+	nilWriter.Subline("ignored")
+}
+
+func TestStepAndStepf(t *testing.T) {
+	tests := []struct {
+		name      string
+		noColor   bool
+		isQuiet   bool
+		useFormat bool
+		wantErr   string
+	}{
+		{
+			name:    "color enabled writes chevron prefix to stderr",
+			noColor: false,
+			wantErr: " ▸ Verifying release authenticity...\n",
+		},
+		{
+			name:    "no-color writes plain step to stderr",
+			noColor: true,
+			wantErr: "Verifying release authenticity...\n",
+		},
+		{
+			name:      "Stepf formats arguments to stderr",
+			noColor:   false,
+			useFormat: true,
+			wantErr:   " ▸ Downloading scafctl_1.2.0.tar.gz...\n",
+		},
+		{
+			name:    "quiet suppresses step output",
+			noColor: false,
+			isQuiet: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w, outBuf, errBuf := newTestWriter()
+			w.cliParams.NoColor = tt.noColor
+			w.cliParams.IsQuiet = tt.isQuiet
+
+			if tt.useFormat {
+				w.Stepf("Downloading %s...", "scafctl_1.2.0.tar.gz")
+			} else {
+				w.Step("Verifying release authenticity...")
+			}
+
+			assert.Empty(t, outBuf.String(), "Step must never write to stdout")
+			assert.Equal(t, tt.wantErr, errBuf.String())
+		})
+	}
+
+	var nilWriter *Writer
+	nilWriter.Step("ignored")
+}
+
+func TestTransientStep(t *testing.T) {
+	tests := []struct {
+		name        string
+		isTTY       bool
+		noColor     bool
+		isQuiet     bool
+		verbose     bool
+		termEnv     string
+		wantDuring  string
+		wantCleaned string
+	}{
+		{
+			name:        "interactive TTY writes transient step and clears idempotently",
+			isTTY:       true,
+			termEnv:     "xterm-256color",
+			wantDuring:  "\r ▸ Checking releases for scafctl...",
+			wantCleaned: "\r ▸ Checking releases for scafctl...\r\x1b[K",
+		},
+		{
+			name:        "non-TTY without verbose emits nothing",
+			isTTY:       false,
+			termEnv:     "xterm-256color",
+			wantDuring:  "",
+			wantCleaned: "",
+		},
+		{
+			name:        "non-TTY with verbose falls back to Verbose line",
+			isTTY:       false,
+			verbose:     true,
+			noColor:     true,
+			termEnv:     "xterm-256color",
+			wantDuring:  "Checking releases for scafctl...\n",
+			wantCleaned: "Checking releases for scafctl...\n",
+		},
+		{
+			name:        "TERM=dumb suppresses transient escape codes",
+			isTTY:       true,
+			termEnv:     "dumb",
+			wantDuring:  "",
+			wantCleaned: "",
+		},
+		{
+			name:        "no-color suppresses transient escape codes",
+			isTTY:       true,
+			noColor:     true,
+			termEnv:     "xterm-256color",
+			wantDuring:  "",
+			wantCleaned: "",
+		},
+		{
+			name:        "quiet suppresses transient step even on TTY",
+			isTTY:       true,
+			isQuiet:     true,
+			termEnv:     "xterm-256color",
+			wantDuring:  "",
+			wantCleaned: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("TERM", tt.termEnv)
+			w, outBuf, errBuf := newTestWriter()
+			w.cliParams.NoColor = tt.noColor
+			w.cliParams.IsQuiet = tt.isQuiet
+			w.cliParams.Verbose = tt.verbose
+			isTTY := tt.isTTY
+			w.isErrTTY = func() bool { return isTTY }
+
+			stop := w.TransientStep("Checking releases for scafctl...")
+			assert.Empty(t, outBuf.String(), "TransientStep must never write to stdout")
+			assert.Equal(t, tt.wantDuring, errBuf.String())
+
+			// Calling stop multiple times must be idempotent.
+			stop()
+			stop()
+			assert.Equal(t, tt.wantCleaned, errBuf.String())
+		})
+	}
+
+	t.Run("default errOutIsTTY detects non-terminal os.Pipe file", func(t *testing.T) {
+		r, pipeW, err := os.Pipe()
+		require.NoError(t, err)
+		defer r.Close()
+		defer pipeW.Close()
+
+		w := New(&terminal.IOStreams{Out: &bytes.Buffer{}, ErrOut: pipeW}, settings.NewCliParams())
+		assert.False(t, w.errOutIsTTY())
+		stop := w.TransientStep("Checking...")
+		stop()
+	})
+
+	var nilWriter *Writer
+	stopNil := nilWriter.TransientStep("ignored")
+	stopNil()
 }

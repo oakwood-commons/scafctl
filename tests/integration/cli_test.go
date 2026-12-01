@@ -288,6 +288,80 @@ func TestIntegration_VersionJSON(t *testing.T) {
 	assert.Contains(t, stdout, "buildTime")
 }
 
+func TestIntegration_VersionOffline(t *testing.T) {
+	t.Parallel()
+	for _, flag := range []string{"--offline", "--client"} {
+		stdout, stderr, exitCode := runScafctl(t, "version", flag, "-o", "json")
+		assert.Equal(t, 0, exitCode)
+		assert.Empty(t, stderr)
+
+		var parsed map[string]any
+		require.NoError(t, json.Unmarshal([]byte(stdout), &parsed))
+		assert.Equal(t, "skipped", parsed["latestVersion"])
+		assert.Equal(t, false, parsed["updateRequired"])
+	}
+}
+
+func TestIntegration_UpdateCommandAndEmbedderSafety(t *testing.T) {
+	t.Parallel()
+
+	t.Run("help and upgrade alias expose expected Lane 3 flags", func(t *testing.T) {
+		t.Parallel()
+		for _, verb := range []string{"update", "upgrade"} {
+			stdout, stderr, exitCode := runScafctl(t, verb, "--help")
+			assert.Equal(t, 0, exitCode)
+			assert.Empty(t, stderr)
+			for _, want := range []string{"--check", "--list", "--version", "--pre-release", "--rollback", "--dry-run", "-y, --yes", "--force"} {
+				assert.Contains(t, stdout, want)
+			}
+		}
+	})
+
+	t.Run("mutually exclusive flags return InvalidInput and leave stdout empty", func(t *testing.T) {
+		t.Parallel()
+		stdout, stderr, exitCode := runScafctl(t, "update", "--check", "--list", "-o", "json")
+		assert.Equal(t, exitcode.InvalidInput, exitCode)
+		assert.Empty(t, stdout)
+		assert.Contains(t, stderr, "--check and --list cannot be used together")
+	})
+
+	t.Run("rollback with empty XDG_DATA_HOME returns FileNotFound and leaves stdout empty", func(t *testing.T) {
+		t.Parallel()
+		xdgDir := t.TempDir()
+		stdout, stderr, exitCode := runScafctlWithEnv(t, map[string]string{
+			"XDG_DATA_HOME":  filepath.Join(xdgDir, "data"),
+			"XDG_CACHE_HOME": filepath.Join(xdgDir, "cache"),
+		}, "update", "--rollback", "--yes", "-o", "json")
+		assert.Equal(t, exitcode.FileNotFound, exitCode)
+		assert.Empty(t, stdout)
+		assert.Contains(t, stderr, "no previous binary backup found")
+	})
+
+	t.Run("embedder binary without UpdateConfig omits update and runs version offline", func(t *testing.T) {
+		t.Parallel()
+		xdgDir := t.TempDir()
+		env := map[string]string{
+			"XDG_CONFIG_HOME": filepath.Join(xdgDir, "config"),
+			"XDG_DATA_HOME":   filepath.Join(xdgDir, "data"),
+			"XDG_CACHE_HOME":  filepath.Join(xdgDir, "cache"),
+		}
+		helpOut, _, helpExit := runEmbedderMyCLI(t, findProjectRoot(), nil, env, "--help")
+		assert.Equal(t, 0, helpExit)
+		assert.Contains(t, helpOut, "mycli")
+		assert.NotContains(t, helpOut, "\n  update ")
+
+		_, upErr, upExit := runEmbedderMyCLI(t, findProjectRoot(), nil, env, "update")
+		assert.NotEqual(t, 0, upExit, "mycli update must be rejected when UpdateConfig is nil")
+		assert.Contains(t, upErr, `unknown command "update"`)
+
+		verOut, _, verExit := runEmbedderMyCLI(t, findProjectRoot(), nil, env, "version", "-o", "json")
+		assert.Equal(t, 0, verExit)
+		var verParsed map[string]any
+		require.NoError(t, json.Unmarshal([]byte(verOut), &verParsed))
+		assert.Equal(t, "skipped", verParsed["latestVersion"])
+	})
+}
+
 // ============================================================================
 // Help Command Tests
 // ============================================================================
@@ -10230,7 +10304,14 @@ func runEmbedderHelperProcess() {
 		defer cleanup()
 		rootCmd.SetArgs(cliArgs)
 		if err := rootCmd.Execute(); err != nil {
-			return exitcode.GetCode(err)
+			code := exitcode.GetCode(err)
+			if code == exitcode.GeneralError {
+				var exitErr *exitcode.ExitError
+				if !errors.As(err, &exitErr) {
+					fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				}
+			}
+			return code
 		}
 		return 0
 	}()
