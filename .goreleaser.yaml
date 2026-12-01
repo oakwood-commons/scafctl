@@ -1,4 +1,7 @@
 version: 2
+before:
+  hooks:
+    - go run github.com/tc-hib/go-winres@v0.3.3 make --in cmd/scafctl/winres/winres.json --out cmd/scafctl/rsrc --arch amd64,arm64 --product-version={{.Version}} --file-version={{.Version}}
 builds:
   - env:
       - CGO_ENABLED=0
@@ -62,6 +65,11 @@ release:
   header: |
     <details>
     <summary><strong>📦 Quick Install / Upgrade to {{ .Tag }}</strong> (macOS · Linux · Windows)</summary>
+
+    **Standalone Binary Self-Update**
+    ```bash
+    scafctl update
+    ```
 
     **macOS / Linux (Homebrew)**
     ```bash

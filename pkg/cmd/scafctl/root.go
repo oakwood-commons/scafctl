@@ -47,6 +47,7 @@ import (
 	servecmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/serve"
 	statecmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/state"
 	testcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/test"
+	updatecmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/update"
 	validatecmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/validate"
 	vendorcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/vendor"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/version"
@@ -75,6 +76,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/output"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
+	"github.com/oakwood-commons/scafctl/pkg/update"
 	"github.com/spf13/cobra"
 )
 
@@ -275,6 +277,18 @@ type RootOptions struct {
 	// the built-in authoring skill intact. When empty, only the built-in
 	// skill template is emitted.
 	MCPSkillSupplement string
+
+	// UpdateConfig configures the built-in '<binary> update' (alias 'upgrade')
+	// command and remote latest-version lookups in '<binary> version'.
+	//
+	// Default behavior when nil:
+	//   - When BinaryName is empty or "scafctl" and VersionExtra is nil, defaults
+	//     to upstream oakwood-commons/scafctl GitHub Releases with keyless
+	//     Sigstore OIDC + Rekor verification.
+	//   - When BinaryName is set to a custom CLI name or VersionExtra is non-nil,
+	//     self-update and remote version checks are automatically disabled so an
+	//     embedder binary can never overwrite itself with upstream scafctl.
+	UpdateConfig *update.Config
 }
 
 // NewRootOptions returns a RootOptions with production defaults
@@ -376,6 +390,10 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 		SilenceUsage:  false,
 		SilenceErrors: true,
 		PersistentPreRun: func(cCmd *cobra.Command, args []string) {
+			// Opportunistically clean up leftover Windows '<exe>.old.exe' from a
+			// prior self-update (no-op on Unix and on hot credential/MCP/LSP/serve paths).
+			update.CleanupStaleOldExecutable(os.Args)
+
 			// Load configuration first (before logger setup so config can influence log level)
 			// Build config manager options from RootOptions.
 			var configOpts []config.ManagerOption
@@ -1074,7 +1092,27 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 	cCmd.AddCommand(withGroup(groupServer, lspcmd.CommandLsp(cliParams, ioStreams, binaryName)))
 
 	// Other Commands (no group — shown under "Additional Commands:")
-	cCmd.AddCommand(version.CommandVersion(cliParams, ioStreams, binaryName, opts.VersionExtra))
+	effectiveUpdateCfg, updateEnabled := update.ResolveEffectiveConfig(binaryName, opts.VersionExtra, opts.UpdateConfig)
+	var versionOpts []version.Option
+	if updateEnabled {
+		versionOpts = append(versionOpts,
+			version.WithComparedVersion(effectiveUpdateCfg.CurrentVersion),
+			version.WithLatestVersionFunc(func(vCtx context.Context) (string, error) {
+				return update.LatestVersionNonInteractive(vCtx, effectiveUpdateCfg, update.WithGitHubIOStreams(ioStreams, cliParams))
+			}),
+		)
+	} else {
+		versionOpts = append(versionOpts,
+			version.WithDefaultOffline(true),
+			version.WithLatestVersionFunc(func(context.Context) (string, error) {
+				return "skipped", nil
+			}),
+		)
+	}
+	cCmd.AddCommand(version.CommandVersion(cliParams, ioStreams, binaryName, opts.VersionExtra, versionOpts...))
+	if updateEnabled {
+		cCmd.AddCommand(updatecmd.CommandUpdate(cliParams, ioStreams, binaryName, effectiveUpdateCfg))
+	}
 	cCmd.AddCommand(options.CommandOptions(cliParams, ioStreams, binaryName))
 
 	// cleanup releases auth handler plugins and telemetry. It is safe to call

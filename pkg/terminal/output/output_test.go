@@ -404,6 +404,92 @@ func TestVerboseMessage(t *testing.T) {
 	}
 }
 
+func TestSublineMessage(t *testing.T) {
+	tests := []struct {
+		name     string
+		msg      string
+		noColor  bool
+		expected string
+	}{
+		{
+			name:     "noColor false indents 4 spaces under icon headline text",
+			msg:      "Run 'scafctl update' to upgrade.",
+			noColor:  false,
+			expected: "    Run 'scafctl update' to upgrade.",
+		},
+		{
+			name:     "noColor true indents 2 spaces",
+			msg:      "Run 'scafctl update' to upgrade.",
+			noColor:  true,
+			expected: "  Run 'scafctl update' to upgrade.",
+		},
+		{
+			name:     "empty message with noColor false",
+			msg:      "",
+			noColor:  false,
+			expected: "    ",
+		},
+		{
+			name:     "empty message with noColor true",
+			msg:      "",
+			noColor:  true,
+			expected: "  ",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := SublineMessage(tt.msg, tt.noColor)
+			if got != tt.expected {
+				t.Errorf("SublineMessage(%q, %v) = %q; want %q", tt.msg, tt.noColor, got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestStepMessage(t *testing.T) {
+	tests := []struct {
+		name     string
+		msg      string
+		noColor  bool
+		expected string
+	}{
+		{
+			name:     "noColor false renders subtle chevron prefix",
+			msg:      "Verifying release authenticity...",
+			noColor:  false,
+			expected: " ▸ Verifying release authenticity...",
+		},
+		{
+			name:     "noColor true returns plain message",
+			msg:      "Verifying release authenticity...",
+			noColor:  true,
+			expected: "Verifying release authenticity...",
+		},
+		{
+			name:     "empty message with noColor false",
+			msg:      "",
+			noColor:  false,
+			expected: " ▸ ",
+		},
+		{
+			name:     "empty message with noColor true",
+			msg:      "",
+			noColor:  true,
+			expected: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := StepMessage(tt.msg, tt.noColor)
+			if got != tt.expected {
+				t.Errorf("StepMessage(%q, %v) = %q; want %q", tt.msg, tt.noColor, got, tt.expected)
+			}
+		})
+	}
+}
+
 func TestWriteDebug(t *testing.T) {
 	tests := []struct {
 		name     string

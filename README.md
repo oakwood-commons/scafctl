@@ -75,6 +75,17 @@ Extract `scafctl.exe` and add its directory to your `PATH` (`Windows_arm64.zip` 
 go install github.com/oakwood-commons/scafctl/cmd/scafctl@latest
 ```
 
+### Upgrading
+
+Standalone binaries can check for new releases and upgrade in place with cryptographic checksum and Sigstore bundle verification:
+
+```bash
+scafctl update --check
+scafctl update
+```
+
+Homebrew installations are detected automatically and directed to `brew upgrade oakwood-commons/tap/scafctl`. To restore the previous binary after an in-place upgrade, run `scafctl update --rollback`.
+
 ### Shell Completion
 
 Generate completions for your shell and add them to your profile:
