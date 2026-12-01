@@ -330,3 +330,123 @@ func packageExecutableArchive(t *testing.T, archiveName, binaryEntryName string,
 	require.NoError(t, gz.Close())
 	return buf.Bytes()
 }
+
+func TestStageBackup_ExclusiveUniquePathsAndConcurrentBinaryChangeAbort(t *testing.T) {
+	tmpRoot := t.TempDir()
+	t.Setenv(paths.EnvCacheHome, filepath.Join(tmpRoot, "cache"))
+	t.Setenv(paths.EnvDataHome, filepath.Join(tmpRoot, "data"))
+
+	// 1. Concurrent StageBackup calls in the same millisecond never collide on filename or truncate payloads.
+	const workers = 12
+	srcPaths := make([]string, workers)
+	for i := range workers {
+		p := filepath.Join(tmpRoot, fmt.Sprintf("install-%d", i), "scafctl")
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
+		require.NoError(t, os.WriteFile(p, []byte(fmt.Sprintf("payload-%d", i)), 0o600))
+		srcPaths[i] = p
+	}
+
+	entries := make([]BackupEntry, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := range workers {
+		go func(idx int) {
+			defer wg.Done()
+			entries[idx], errs[idx] = StageBackup("scafctl", srcPaths[idx], "1.0.0", "1.1.0")
+		}(i)
+	}
+	wg.Wait()
+
+	seenPaths := make(map[string]struct{}, workers)
+	for i := range workers {
+		require.NoError(t, errs[i])
+		_, dup := seenPaths[entries[i].BackupPath]
+		assert.False(t, dup, "duplicate backup path generated: %s", entries[i].BackupPath)
+		seenPaths[entries[i].BackupPath] = struct{}{}
+		gotBytes, readErr := os.ReadFile(entries[i].BackupPath)
+		require.NoError(t, readErr)
+		assert.Equal(t, fmt.Sprintf("payload-%d", i), string(gotBytes))
+	}
+
+	// 2. Concurrent modification of installed executable while downloading aborts cleanly under lock.
+	binDir := filepath.Join(tmpRoot, "race-bin")
+	require.NoError(t, os.MkdirAll(binDir, 0o700))
+	installedBin := filepath.Join(binDir, "scafctl")
+	require.NoError(t, os.WriteFile(installedBin, []byte("v1.0.0-original"), 0o600))
+
+	archName := ExpectedArchiveNames("scafctl", "1.1.0", "linux", "amd64")[0]
+	archBytes := packageExecutableArchive(t, archName, "scafctl", []byte("v1.1.0-new"))
+	sum := sha256.Sum256(archBytes)
+	sumName := "scafctl_1.1.0_SHA256SUMS"
+	sumBytes := []byte(fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), archName))
+
+	fb := &mutatingDownloadBackend{
+		release: Release{
+			Tag:     "v1.1.0",
+			Version: "1.1.0",
+			Assets: []Asset{
+				{Name: archName, Size: int64(len(archBytes))},
+				{Name: sumName, Size: int64(len(sumBytes))},
+			},
+		},
+		assets: map[string][]byte{
+			archName: archBytes,
+			sumName:  sumBytes,
+		},
+		onDownloadArchive: func() {
+			// Simulate another updater replacing installedBin with v1.2.0 mid-download!
+			replacementTmp := filepath.Join(binDir, "scafctl.concurrent")
+			_ = os.WriteFile(replacementTmp, []byte("v1.2.0-concurrently-installed"), 0o600)
+			_ = os.Rename(replacementTmp, installedBin)
+		},
+		archiveName: archName,
+	}
+
+	u, err := NewUpdater(
+		&Config{
+			BinaryName:     "scafctl",
+			CurrentVersion: "1.0.0",
+			Backend:        fb,
+		},
+		WithPlatform("linux", "amd64"),
+		WithExecutableInspector(func(_ string) (ExecutableInfo, error) {
+			return InspectExecutablePath(installedBin, installedBin, "scafctl"), nil
+		}),
+		WithSmokeCheck(func(_ context.Context, _ string) error { return nil }),
+	)
+	require.NoError(t, err)
+
+	_, upErr := u.Update(context.Background(), RunOptions{SkipConfirm: true})
+	require.Error(t, upErr)
+	assert.Contains(t, upErr.Error(), "changed while downloading")
+
+	// Verify the concurrent v1.2.0 binary on disk was NOT overwritten!
+	afterBytes, err := os.ReadFile(installedBin)
+	require.NoError(t, err)
+	assert.Equal(t, "v1.2.0-concurrently-installed", string(afterBytes))
+}
+
+type mutatingDownloadBackend struct {
+	release           Release
+	assets            map[string][]byte
+	archiveName       string
+	onDownloadArchive func()
+}
+
+func (m *mutatingDownloadBackend) Latest(_ context.Context, _ ResolveOptions) (*Release, error) {
+	r := m.release
+	return &r, nil
+}
+
+func (m *mutatingDownloadBackend) ListReleases(_ context.Context, _ ListOptions) ([]Release, error) {
+	return []Release{m.release}, nil
+}
+
+func (m *mutatingDownloadBackend) Download(_ context.Context, asset Asset, dst io.Writer) error {
+	if asset.Name == m.archiveName && m.onDownloadArchive != nil {
+		m.onDownloadArchive()
+	}
+	_, err := dst.Write(m.assets[asset.Name])
+	return err
+}

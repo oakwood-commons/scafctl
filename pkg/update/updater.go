@@ -393,11 +393,14 @@ func (u *Updater) ListVersions(ctx context.Context, opts ListVersionsOptions) ([
 func (u *Updater) Update(ctx context.Context, opts RunOptions) (*Result, error) {
 	cleanupPlatformStaleArtifacts()
 
-	// 1. Inspect executable symlinks & external package-manager ownership first.
+	// 1. Inspect executable symlinks & external package-manager ownership first,
+	// and snapshot the resolved target file identity so we can detect concurrent
+	// updates after acquiring the install lock.
 	exeInfo, err := u.inspectExeFn(u.cfg.BinaryName)
 	if err != nil {
 		return nil, err
 	}
+	preLockStat, preLockStatErr := os.Stat(exeInfo.ResolvedPath)
 	if exeInfo.PackageManager != PackageManagerNone && !opts.Force {
 		return nil, &ExternalManagerError{
 			Manager:     exeInfo.PackageManager,
@@ -598,6 +601,24 @@ func (u *Updater) Update(ctx context.Context, opts RunOptions) (*Result, error) 
 	}
 	defer releaseLock()
 
+	if !opts.Force {
+		lockedExeInfo, reErr := u.inspectExeFn(u.cfg.BinaryName)
+		if reErr != nil {
+			return nil, reErr
+		}
+		postLockStat, postLockStatErr := os.Stat(lockedExeInfo.ResolvedPath)
+		if lockedExeInfo.ResolvedPath != exeInfo.ResolvedPath ||
+			(preLockStatErr == nil && (postLockStatErr != nil || !sameInstalledFile(preLockStat, postLockStat))) {
+			return nil, fmt.Errorf(
+				"installed %s executable at %s changed while downloading %s; re-run '%s update' to verify the current version",
+				u.cfg.BinaryName,
+				exeInfo.ResolvedPath,
+				targetVer,
+				u.cfg.BinaryName,
+			)
+		}
+	}
+
 	backupEntry, err := StageBackup(u.cfg.BinaryName, exeInfo.ResolvedPath, u.cfg.CurrentVersion, targetVer)
 	if err != nil {
 		return nil, err
@@ -758,4 +779,13 @@ func compareVersions(currentVer, targetVer string) int {
 
 func isNewerVersion(currentVer, latestVer string) bool {
 	return compareVersions(currentVer, latestVer) > 0
+}
+
+func sameInstalledFile(before, after os.FileInfo) bool {
+	if before == nil || after == nil {
+		return false
+	}
+	return os.SameFile(before, after) &&
+		before.Size() == after.Size() &&
+		before.ModTime().Equal(after.ModTime())
 }

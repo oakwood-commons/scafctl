@@ -246,11 +246,22 @@ func StageBackup(binaryName, currentExecutablePath, previousVersion, updatedToVe
 		ext = ".exe"
 	}
 	now := time.Now().UTC()
-	backupFileName := fmt.Sprintf("%s-%s-%d%s", sanitizedBin, safeVer, now.UnixMilli(), ext)
-	backupPath := filepath.Join(backupsDir, backupFileName)
-
-	if err := copyFileExact(currentExecutablePath, backupPath, 0o600); err != nil {
-		return BackupEntry{}, fmt.Errorf("backing up current executable: %w", err)
+	var backupPath string
+	var copyErr error
+	for range 5 {
+		var rnd [sessionRandomByteLen]byte
+		if _, randErr := rand.Read(rnd[:]); randErr != nil {
+			return BackupEntry{}, fmt.Errorf("generating unique backup suffix: %w", randErr)
+		}
+		backupFileName := fmt.Sprintf("%s-%s-%d-%s%s", sanitizedBin, safeVer, now.UnixMilli(), hex.EncodeToString(rnd[:]), ext)
+		backupPath = filepath.Join(backupsDir, backupFileName)
+		copyErr = copyFileWithFlags(currentExecutablePath, backupPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+		if !errors.Is(copyErr, os.ErrExist) {
+			break
+		}
+	}
+	if copyErr != nil {
+		return BackupEntry{}, fmt.Errorf("backing up current executable: %w", copyErr)
 	}
 
 	return BackupEntry{
@@ -487,6 +498,10 @@ func writeBackupEntries(backupsDir string, entries []BackupEntry) error {
 }
 
 func copyFileExact(srcPath, dstPath string, perm os.FileMode) error {
+	return copyFileWithFlags(srcPath, dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+}
+
+func copyFileWithFlags(srcPath, dstPath string, openFlags int, perm os.FileMode) error {
 	srcRoot, err := os.OpenRoot(filepath.Dir(srcPath))
 	if err != nil {
 		return err
@@ -506,7 +521,7 @@ func copyFileExact(srcPath, dstPath string, perm os.FileMode) error {
 	defer func() { _ = dstRoot.Close() }()
 
 	dstName := filepath.Base(dstPath)
-	dst, err := dstRoot.OpenFile(dstName, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	dst, err := dstRoot.OpenFile(dstName, openFlags, perm)
 	if err != nil {
 		return err
 	}
