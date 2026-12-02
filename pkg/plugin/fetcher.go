@@ -193,6 +193,10 @@ type FetcherConfig struct {
 	// with ErrLocalBuildNotAllowed.
 	DisallowLocalBuilds bool
 
+	// ReadOnly configures the default Cache opened by NewFetcher (when Cache is
+	// nil) to avoid renaming legacy extensionless Windows binaries during lookup.
+	ReadOnly bool
+
 	// TracerProvider is the source of plugin.fetch spans. When nil, the global
 	// OpenTelemetry provider is used.
 	TracerProvider trace.TracerProvider
@@ -210,7 +214,12 @@ func NewFetcher(cfg FetcherConfig) *Fetcher {
 
 	cache := cfg.Cache
 	if cache == nil {
-		cache = NewCache(settings.PluginCacheDirFor(binaryName))
+		cacheDir := settings.PluginCacheDirFor(binaryName)
+		if cfg.ReadOnly {
+			cache = NewReadOnlyCache(cacheDir)
+		} else {
+			cache = NewCache(cacheDir)
+		}
 	}
 
 	platform := cfg.Platform

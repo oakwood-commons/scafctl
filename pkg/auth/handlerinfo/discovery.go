@@ -54,6 +54,10 @@ type CachedDiscoveryConfig struct {
 
 	// OnRegister is invoked whenever a new LazyAuthHandlerWrapper is registered.
 	OnRegister func(*plugin.LazyAuthHandlerWrapper)
+
+	// ReadOnly configures catalog and credential-store initialization to avoid
+	// creating XDG directories, OCI index files, or secrets master keys.
+	ReadOnly bool
 }
 
 // NewCachedDiscoveryFunc builds an auth.DiscoveryFunc that registers
@@ -83,7 +87,7 @@ func NewCachedDiscoveryFunc(cfg CachedDiscoveryConfig) auth.DiscoveryFunc {
 			cachedFetcher = nil
 			cachedFetcherCfg = fCfg
 			cachedFetcherBin = fBin
-			if built, buildErr := buildCachedPluginFetcher(fCtx, fBin); buildErr == nil {
+			if built, buildErr := buildCachedPluginFetcherWithMode(fCtx, fBin, cfg.ReadOnly); buildErr == nil {
 				cachedFetcher = built
 			}
 		}
@@ -142,7 +146,7 @@ func NewCachedDiscoveryFunc(cfg CachedDiscoveryConfig) auth.DiscoveryFunc {
 			if resolveErr != nil {
 				continue
 			}
-			cached, found, cacheErr := resolveCachedFetchResult(liveCtx, dep, fetcher, binName)
+			cached, found, cacheErr := resolveCachedFetchResultWithMode(liveCtx, dep, fetcher, binName, cfg.ReadOnly)
 			if cacheErr != nil || !found {
 				continue
 			}
@@ -156,7 +160,7 @@ func NewCachedDiscoveryFunc(cfg CachedDiscoveryConfig) auth.DiscoveryFunc {
 				// Build a fresh fetcher at verification time so remote catalogs
 				// configured with an authProvider registered later in this
 				// discovery pass resolve with authenticated credentials.
-				return verifyCachedFetchResult(callCtx, cachedSnapshot, nil, binName)
+				return verifyCachedFetchResultWithMode(callCtx, cachedSnapshot, nil, binName, cfg.ReadOnly)
 			}
 
 			lazy := plugin.NewLazyAuthHandlerWrapper(plugin.LazyAuthHandlerConfig{
@@ -239,7 +243,7 @@ func CandidateCachedHandlerNames(
 		candidates = append(candidates, pinnedNames...)
 	}
 
-	cache := plugin.NewCache(settings.PluginCacheDirFor(binaryName))
+	cache := plugin.NewReadOnlyCache(settings.PluginCacheDirFor(binaryName))
 	cachedEntries, err := cache.List()
 	if err != nil || len(cachedEntries) == 0 {
 		return candidates
@@ -305,8 +309,13 @@ func ResolveCachedBinary(ctx context.Context, handlerName, binaryName string) (p
 }
 
 func buildCachedPluginFetcher(ctx context.Context, binaryName string) (*plugin.Fetcher, error) {
+	return buildCachedPluginFetcherWithMode(ctx, binaryName, true)
+}
+
+func buildCachedPluginFetcherWithMode(ctx context.Context, binaryName string, readOnly bool) (*plugin.Fetcher, error) {
 	return solprepare.BuildPluginFetcherWithConfig(ctx, solprepare.PluginFetcherOverrides{
 		BinaryName: binaryName,
+		ReadOnly:   readOnly,
 	})
 }
 
@@ -315,6 +324,16 @@ func resolveCachedFetchResult(
 	dep solution.PluginDependency,
 	fetcher *plugin.Fetcher,
 	binaryName string,
+) (plugin.FetchResult, bool, error) {
+	return resolveCachedFetchResultWithMode(ctx, dep, fetcher, binaryName, true)
+}
+
+func resolveCachedFetchResultWithMode(
+	ctx context.Context,
+	dep solution.PluginDependency,
+	fetcher *plugin.Fetcher,
+	binaryName string,
+	readOnly bool,
 ) (plugin.FetchResult, bool, error) {
 	var (
 		res      plugin.FetchResult
@@ -326,6 +345,7 @@ func resolveCachedFetchResult(
 	} else {
 		res, found, cacheErr = plugin.ResolveCachedPlugin(ctx, dep, plugin.CachedResolveConfig{
 			BinaryName: binaryName,
+			ReadOnly:   readOnly,
 		})
 	}
 	if res.Release != nil {
@@ -341,6 +361,16 @@ func verifyCachedFetchResult(
 	fetcher *plugin.Fetcher,
 	binaryName string,
 ) error {
+	return verifyCachedFetchResultWithMode(ctx, res, fetcher, binaryName, true)
+}
+
+func verifyCachedFetchResultWithMode(
+	ctx context.Context,
+	res plugin.FetchResult,
+	fetcher *plugin.Fetcher,
+	binaryName string,
+	readOnly bool,
+) error {
 	if !res.FromCache || res.Digest != "" {
 		return nil
 	}
@@ -352,7 +382,7 @@ func verifyCachedFetchResult(
 	}
 	if fetcher == nil {
 		var err error
-		fetcher, err = buildCachedPluginFetcher(ctx, binaryName)
+		fetcher, err = buildCachedPluginFetcherWithMode(ctx, binaryName, readOnly)
 		if err != nil {
 			return fmt.Errorf("building plugin fetcher to verify cached %s: %w", res.Name, err)
 		}

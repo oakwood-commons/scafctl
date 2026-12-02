@@ -41,7 +41,7 @@ func TestMain(m *testing.M) {
 
 	// Replace the clock skew check with a fast, offline stub so tests
 	// don't make real HTTPS calls (~3 s each).
-	clockSkewCheckFunc = func() diagnose.Check {
+	clockSkewCheckFunc = func(_ context.Context) diagnose.Check {
 		return diagnose.Check{
 			Category: "clock",
 			Name:     "clock skew",

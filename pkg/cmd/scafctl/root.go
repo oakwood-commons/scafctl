@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"text/template"
@@ -27,6 +28,7 @@ import (
 	configcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/config"
 	credhelpercmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/credentialhelper"
 	diffcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/diff"
+	doctorcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/doctor"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/eval"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/explain"
 	extractcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/extract"
@@ -54,6 +56,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/credentialhelper"
 	"github.com/oakwood-commons/scafctl/pkg/credentials"
+	"github.com/oakwood-commons/scafctl/pkg/doctor"
 	"github.com/oakwood-commons/scafctl/pkg/gitcredential"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/kube"
@@ -289,6 +292,10 @@ type RootOptions struct {
 	//     self-update and remote version checks are automatically disabled so an
 	//     embedder binary can never overwrite itself with upstream scafctl.
 	UpdateConfig *update.Config
+
+	// DoctorChecks registers additional environment diagnostic checks executed by
+	// '<binary> doctor'. When empty, only the built-in diagnostic categories run.
+	DoctorChecks []doctor.Check
 }
 
 // NewRootOptions returns a RootOptions with production defaults
@@ -390,9 +397,16 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 		SilenceUsage:  false,
 		SilenceErrors: true,
 		PersistentPreRun: func(cCmd *cobra.Command, args []string) {
+			isDoctorCmd := cCmd.Name() == "doctor"
+			isAuthDiagnose := cCmd.Name() == "diagnose" && cCmd.Parent() != nil && cCmd.Parent().Name() == "auth"
+			liveTokenDiag, _ := cCmd.Flags().GetBool("live-token")
+			isReadOnlyDiag := isDoctorCmd || (isAuthDiagnose && !liveTokenDiag)
+
 			// Opportunistically clean up leftover Windows '<exe>.old.exe' from a
-			// prior self-update (no-op on Unix and on hot credential/MCP/LSP/serve paths).
-			update.CleanupStaleOldExecutable(os.Args)
+			// prior self-update (no-op on Unix and on hot/read-only diagnostic paths).
+			if !isReadOnlyDiag {
+				update.CleanupStaleOldExecutable(os.Args)
+			}
 
 			// Load configuration first (before logger setup so config can influence log level)
 			// Build config manager options from RootOptions.
@@ -403,12 +417,18 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			if envPrefix != config.EnvPrefix {
 				configOpts = append(configOpts, config.WithEnvPrefix(envPrefix))
 			}
-			mgr := config.NewManager(configPath, configOpts...)
+			effectiveConfigPath := configPath
+			if effectiveConfigPath == "" && isReadOnlyDiag {
+				effectiveConfigPath = filepath.Join(paths.ConfigHome(), binaryName, paths.ConfigFileName)
+			}
+			mgr := config.NewManager(effectiveConfigPath, configOpts...)
 			cfg, err := mgr.Load()
 			configLoadErr := err
 			if configLoadErr != nil {
-				// Use stderr directly since writer isn't set up yet
-				_, _ = ioStreams.ErrOut.Write([]byte("Warning: failed to load config: " + configLoadErr.Error() + "\n"))
+				if !isDoctorCmd {
+					// Use stderr directly since writer isn't set up yet
+					_, _ = ioStreams.ErrOut.Write([]byte("Warning: failed to load config: " + configLoadErr.Error() + "\n"))
+				}
 				// Continue with defaults so config repair/inspection commands stay runnable;
 				// commands that require valid configuration check config.LoadErrorFromContext(ctx).
 				cfg = &config.Config{}
@@ -488,6 +508,11 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			if cCmd.Flags().Changed("otel-endpoint") {
 				otelEndpoint, _ = cCmd.Flags().GetString("otel-endpoint")
 			}
+			isOfflineCmd := false
+			if offlineFlag := cCmd.Flags().Lookup("offline"); offlineFlag != nil && offlineFlag.Value.String() == "true" {
+				isOfflineCmd = true
+				otelEndpoint = ""
+			}
 			// Priority for insecure: CLI flag > config file > default (false)
 			resolvedOtelInsecure := cfg.Telemetry.Insecure
 			if cCmd.Flags().Changed("otel-insecure") {
@@ -502,6 +527,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 				ServiceName:      serviceName,
 				ServiceVersion:   settings.VersionInformation.BuildVersion,
 				ExporterEndpoint: otelEndpoint,
+				DisableExporter:  isOfflineCmd,
 				ExporterInsecure: resolvedOtelInsecure,
 				SamplerType:      cfg.Telemetry.SamplerType,
 				SamplerArg:       cfg.Telemetry.SamplerArg,
@@ -625,7 +651,8 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 					secrets.WithBinaryName(binaryName),
 					secrets.WithRequireSecureKeyring(secrets.EffectiveRequireSecureKeyring(binaryName, cfg.Settings.RequireSecureKeyring)),
 					secrets.WithLogger(*lgr),
-					secrets.WithOrphanCleanup(true),
+					secrets.WithOrphanCleanup(!isReadOnlyDiag),
+					secrets.WithReadOnly(isReadOnlyDiag),
 				)
 				if secretErr == nil {
 					sharedSecretStore = defaultStore
@@ -845,12 +872,16 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 						return nil, resolveErr
 					}
 
-					fetcher, fetcherErr := solprepare.BuildPluginFetcher(liveCtx)
+					fetcher, fetcherErr := solprepare.BuildPluginFetcherWithConfig(liveCtx, solprepare.PluginFetcherOverrides{
+						ReadOnly: isReadOnlyDiag,
+					})
 					if fetcherErr != nil {
 						if cooldown.OnCooldown(name) {
 							return nil, fmt.Errorf("auth handler %q fetch on cooldown", name)
 						}
-						_ = cooldown.RecordFailure(name)
+						if !isReadOnlyDiag {
+							_ = cooldown.RecordFailure(name)
+						}
 						return nil, fmt.Errorf("building plugin fetcher: %w", fetcherErr)
 					}
 
@@ -886,7 +917,9 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 					// be denied their own secrets.
 					clients, regErr := plugin.RegisterFetchedAuthHandlerPluginsNamed(liveCtx, authRegistry, results, authPluginCfg(), name, scopedOpts...)
 					if regErr != nil {
-						_ = cooldown.RecordFailure(name)
+						if !isReadOnlyDiag {
+							_ = cooldown.RecordFailure(name)
+						}
 						return nil, fmt.Errorf("registering auth handler plugin %q: %w", name, regErr)
 					}
 
@@ -923,6 +956,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 				BinaryName:      binaryName,
 				PluginCfgFn:     authPluginCfg,
 				BaseClientOpts:  baseAuthClientOpts,
+				ReadOnly:        isReadOnlyDiag,
 				OnRegister: func(lazy *plugin.LazyAuthHandlerWrapper) {
 					authClientsMu.Lock()
 					authLazyHandlers = append(authLazyHandlers, lazy)
@@ -1113,6 +1147,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 	if updateEnabled {
 		cCmd.AddCommand(updatecmd.CommandUpdate(cliParams, ioStreams, binaryName, effectiveUpdateCfg))
 	}
+	cCmd.AddCommand(doctorcmd.CommandDoctor(cliParams, ioStreams, binaryName, opts.DoctorChecks...))
 	cCmd.AddCommand(options.CommandOptions(cliParams, ioStreams, binaryName))
 
 	// cleanup releases auth handler plugins and telemetry. It is safe to call

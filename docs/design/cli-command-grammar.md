@@ -153,8 +153,8 @@ noun-first. The subsystem is a group; its children are verbs.
 Commands that operate on *the tool itself or the user's environment* -- not on an
 object (Lane 1), not on a subsystem (Lane 2) -- are flat top-level verbs.
 
-- Verbs: `version`, `update` (self-update), `completion`, `options`, and future
-  diagnostics such as `doctor` / `env` / `status`.
+- Verbs: `version`, `update` (self-update), `doctor` (alias `diagnose`, environment diagnostics), `completion`, `options`, and future
+  diagnostics such as `env` / `status`.
 - Prior art: `brew doctor`, `gh extension upgrade`, `rustup update`,
   `kubectl completion`.
 - Keep this lane small; if a command grows sub-verbs or a managed resource, it
@@ -275,7 +275,7 @@ via the object-vs-subsystem test. Illustrative, not a commitment to build.
 | Anticipated capability | Lane / form | Prior art |
 |------------------------|-------------|-----------|
 | Self-update (#239) | Lane 3: `update` (alias `upgrade`) | `brew upgrade`, `rustup update` |
-| Setup diagnostics | Lane 3: `doctor` / `env` | `brew doctor`, `npm doctor` |
+| Setup diagnostics | Lane 3: `doctor` (alias `diagnose`) / `env` | `brew doctor`, `npm doctor` |
 | Inspect a provider (#319) | Lane 1: `get provider <name>` (with `--detail`) | `kubectl get -o yaml` |
 | Drift / replay (#242) | Lane 1: `diff solution` (against a snapshot), `replay solution` | `terraform plan` |
 | Format a solution file | Lane 1 single-target: `fmt` (defaults to solution) | `gofmt`, `terraform fmt` |

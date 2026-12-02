@@ -5,7 +5,9 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -65,6 +67,8 @@ type ChainCatalogOptions struct {
 	perCatalogArtifacts  map[string]PluginPolicy
 	withoutLocalBuilds   bool
 	withoutRemoteCache   bool
+	readOnly             bool
+	binaryName           string
 	localCatalog         *LocalCatalog
 	pluginChainMode      ChainMode
 	hasPluginChainMode   bool
@@ -72,6 +76,16 @@ type ChainCatalogOptions struct {
 }
 
 type ChainCatalogOption func(*ChainCatalogOptions)
+
+// WithReadOnlyChain configures BuildCatalogChain and BuildPluginFetcher to
+// avoid creating XDG catalog directories, OCI index layouts, or secrets master
+// keys when inspecting an uninitialized environment.
+func WithReadOnlyChain(binaryName string) ChainCatalogOption {
+	return func(opt *ChainCatalogOptions) {
+		opt.readOnly = true
+		opt.binaryName = binaryName
+	}
+}
 
 // WithPluginChainMode sets the ChainMode used by BuildPluginFetcher and
 // BuildRemotePluginFetcher when walking unpinned plugin sources. When unset,
@@ -194,7 +208,7 @@ func BuildCatalogChain(cfg *config.Config, authRegistry *auth.Registry, logger l
 	options := applyChainCatalogOptions(opts)
 
 	// 1. Local catalog always comes first.
-	localCat, localAllowed, err := resolveLocalCatalog(logger, options.allowedCatalogs, options.localCatalog)
+	localCat, localAllowed, err := resolveLocalCatalog(logger, options.allowedCatalogs, options.localCatalog, options.readOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +221,7 @@ func BuildCatalogChain(cfg *config.Config, authRegistry *auth.Registry, logger l
 	}
 
 	// 2-3. Embedder/user catalogs from config, then the official catalog.
-	remotes, err := buildConfiguredRemoteCatalogs(cfg, authRegistry, logger, options.allowedCatalogs, true, nil)
+	remotes, err := buildConfiguredRemoteCatalogs(cfg, authRegistry, logger, options.allowedCatalogs, true, options.readOnly, options.binaryName, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -245,12 +259,12 @@ func BuildCatalogChain(cfg *config.Config, authRegistry *auth.Registry, logger l
 func BuildPluginFetcher(cfg *config.Config, authRegistry *auth.Registry, logger logr.Logger, opts ...ChainCatalogOption) (*PluginFetcher, error) {
 	options := applyChainCatalogOptions(opts)
 
-	localCat, localAllowed, err := resolveLocalCatalog(logger, options.allowedCatalogs, options.localCatalog)
+	localCat, localAllowed, err := resolveLocalCatalog(logger, options.allowedCatalogs, options.localCatalog, options.readOnly)
 	if err != nil {
 		return nil, err
 	}
 
-	remotes, err := buildConfiguredRemoteCatalogs(cfg, authRegistry, logger, options.allowedCatalogs, true, func(catCfg config.CatalogConfig) bool {
+	remotes, err := buildConfiguredRemoteCatalogs(cfg, authRegistry, logger, options.allowedCatalogs, true, options.readOnly, options.binaryName, func(catCfg config.CatalogConfig) bool {
 		return catCfg.ServesPluginKinds()
 	})
 	if err != nil {
@@ -305,7 +319,7 @@ func BuildPluginFetcher(cfg *config.Config, authRegistry *auth.Registry, logger 
 func BuildRemotePluginFetcher(cfg *config.Config, authRegistry *auth.Registry, logger logr.Logger, opts ...ChainCatalogOption) (*PluginFetcher, error) {
 	options := applyChainCatalogOptions(opts)
 
-	remotes, err := buildConfiguredRemoteCatalogs(cfg, authRegistry, logger, options.allowedCatalogs, false, func(catCfg config.CatalogConfig) bool {
+	remotes, err := buildConfiguredRemoteCatalogs(cfg, authRegistry, logger, options.allowedCatalogs, false, options.readOnly, options.binaryName, func(catCfg config.CatalogConfig) bool {
 		return catCfg.ServesPluginKinds()
 	})
 	if err != nil {
@@ -397,7 +411,7 @@ func applyChainCatalogOptions(opts []ChainCatalogOption) ChainCatalogOptions {
 
 // resolveLocalCatalog uses provided when non-nil and otherwise opens the
 // default local catalog on disk.
-func resolveLocalCatalog(logger logr.Logger, allowedCatalogs map[string]bool, provided *LocalCatalog) (*LocalCatalog, bool, error) {
+func resolveLocalCatalog(logger logr.Logger, allowedCatalogs map[string]bool, provided *LocalCatalog, readOnly bool) (*LocalCatalog, bool, error) {
 	if provided != nil {
 		allowed := isCatalogAllowed(provided.Name(), allowedCatalogs)
 		if !allowed {
@@ -405,15 +419,26 @@ func resolveLocalCatalog(logger logr.Logger, allowedCatalogs map[string]bool, pr
 		}
 		return provided, allowed, nil
 	}
-	return buildLocalCatalog(logger, allowedCatalogs)
+	return buildLocalCatalog(logger, allowedCatalogs, readOnly)
 }
 
 // buildLocalCatalog opens the local catalog and reports whether it is an
 // allowed source. A build failure is an error only when local is allowed;
 // otherwise it is logged and a nil catalog is returned.
-func buildLocalCatalog(logger logr.Logger, allowedCatalogs map[string]bool) (*LocalCatalog, bool, error) {
+func buildLocalCatalog(logger logr.Logger, allowedCatalogs map[string]bool, readOnly bool) (*LocalCatalog, bool, error) {
 	allowed := isCatalogAllowed(config.CatalogNameLocal, allowedCatalogs)
-	localCat, err := NewLocalCatalog(logger)
+	var (
+		localCat *LocalCatalog
+		err      error
+	)
+	if readOnly {
+		localCat, err = OpenExistingLocalCatalog(logger)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+	} else {
+		localCat, err = NewLocalCatalog(logger)
+	}
 	switch {
 	case err != nil && allowed:
 		return nil, false, &CatalogBuildError{Catalog: config.CatalogNameLocal, Err: err}
@@ -444,6 +469,8 @@ func buildConfiguredRemoteCatalogs(
 	logger logr.Logger,
 	allowedCatalogs map[string]bool,
 	strict bool,
+	readOnly bool,
+	binaryName string,
 	filter func(config.CatalogConfig) bool,
 ) ([]configuredRemoteCatalog, error) {
 	if cfg == nil {
@@ -451,7 +478,15 @@ func buildConfiguredRemoteCatalogs(
 	}
 
 	var credStore *CredentialStore
-	cs, credErr := NewCredentialStore(logger)
+	var (
+		cs      *CredentialStore
+		credErr error
+	)
+	if readOnly {
+		cs, credErr = NewCredentialStoreReadOnly(logger, binaryName)
+	} else {
+		cs, credErr = NewCredentialStore(logger)
+	}
 	if credErr != nil {
 		logger.V(1).Info("credential store not available, remote catalogs will use anonymous auth", "error", credErr)
 	} else {
@@ -464,7 +499,7 @@ func buildConfiguredRemoteCatalogs(
 			logger.V(1).Info("catalog excluded by artifact kind filter, skipping", "catalog", catCfg.Name, "artifactKinds", catCfg.ArtifactKinds)
 			return nil
 		}
-		remoteCat, err := buildRemoteCatalog(catCfg, credStore, authRegistry, logger)
+		remoteCat, err := buildRemoteCatalogWithMode(catCfg, credStore, authRegistry, logger, readOnly)
 		if err != nil {
 			if strict {
 				return &CatalogBuildError{Catalog: catCfg.Name, Err: err}
@@ -535,7 +570,7 @@ func artifactAllowlist(catalogName string, perCatalog map[string]PluginPolicy) (
 // versions without being shadowed by locally cached artifacts (e.g. plugin
 // update checks).
 func BuildRemoteCatalogChain(cfg *config.Config, authRegistry *auth.Registry, logger logr.Logger) (*ChainCatalog, error) {
-	remotes, err := buildConfiguredRemoteCatalogs(cfg, authRegistry, logger, nil, false, nil)
+	remotes, err := buildConfiguredRemoteCatalogs(cfg, authRegistry, logger, nil, false, false, "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -555,13 +590,17 @@ func BuildRemoteCatalogChain(cfg *config.Config, authRegistry *auth.Registry, lo
 
 // buildRemoteCatalog creates a RemoteCatalog from a CatalogConfig.
 func buildRemoteCatalog(catCfg config.CatalogConfig, credStore *CredentialStore, authRegistry *auth.Registry, logger logr.Logger) (*RemoteCatalog, error) {
-	return BuildRemoteCatalogFromConfig(catCfg, credStore, authRegistry, logger)
+	return buildRemoteCatalogWithMode(catCfg, credStore, authRegistry, logger, false)
 }
 
 // BuildRemoteCatalogFromConfig creates a RemoteCatalog from a CatalogConfig.
 // Exported for use by packages that need to construct remote catalogs outside
 // the catalog chain (e.g. MCP tools for index-based search).
 func BuildRemoteCatalogFromConfig(catCfg config.CatalogConfig, credStore *CredentialStore, authRegistry *auth.Registry, logger logr.Logger) (*RemoteCatalog, error) {
+	return buildRemoteCatalogWithMode(catCfg, credStore, authRegistry, logger, false)
+}
+
+func buildRemoteCatalogWithMode(catCfg config.CatalogConfig, credStore *CredentialStore, authRegistry *auth.Registry, logger logr.Logger, readOnly bool) (*RemoteCatalog, error) {
 	registry, repository := ParseCatalogURL(catCfg.URL)
 
 	remoteCfg := RemoteCatalogConfig{
@@ -587,6 +626,9 @@ func BuildRemoteCatalogFromConfig(catCfg config.CatalogConfig, credStore *Creden
 					"catalog", catCfg.Name,
 					"authProvider", catCfg.AuthProvider)
 			} else {
+				if readOnly {
+					handler = newReadOnlyCatalogAuthHandler(handler)
+				}
 				remoteCfg.AuthHandler = handler
 				remoteCfg.AuthScope = catCfg.AuthScope
 			}

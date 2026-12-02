@@ -177,7 +177,7 @@ func ShouldSkipOldExeCleanup(args []string) bool {
 			continue
 		}
 		switch strings.ToLower(tok) {
-		case "credential-helper", "git-credential", "mcp", "lsp", "serve":
+		case "credential-helper", "git-credential", "mcp", "lsp", "serve", "doctor", "diagnose":
 			return true
 		default:
 			return false
