@@ -139,6 +139,7 @@ type Manager struct {
 	// explicitly cleared slice is persisted as [] rather than omitted.
 	setDiscoveryFields map[string]struct{}
 	setTelemetryFields map[string]bool
+	setUserOverrides   map[string]any
 }
 
 // NewManager creates a new configuration manager.
@@ -213,6 +214,7 @@ func (m *Manager) Load() (*Config, error) {
 	m.userCustomOAuth2 = extractUserCustomOAuth2Names(m.userSettings)
 	m.setDiscoveryFields = nil
 	m.setTelemetryFields = nil
+	m.setUserOverrides = nil
 
 	// Read user config file (not an error if it doesn't exist).
 	// MergeInConfig is used unconditionally so that when a base config layer
@@ -943,6 +945,7 @@ func (m *Manager) writeConfig(v *viper.Viper, path string) error {
 			m.userCustomOAuth2 = extractUserCustomOAuth2Names(m.userSettings)
 			m.setDiscoveryFields = nil
 			m.setTelemetryFields = nil
+			m.setUserOverrides = nil
 		}
 		return nil
 	}
@@ -963,8 +966,16 @@ func (m *Manager) writeConfig(v *viper.Viper, path string) error {
 		effMap["telemetry"] = tm
 	}
 
-	userForPrune := userSettingsWithPersistedAuth(m.userSettings, effMap, len(cfgForSave.Auth.CustomOAuth2) > 0)
+	mergedUser := cloneNestedMap(m.userSettings)
+	if len(m.setUserOverrides) > 0 {
+		if mergedUser == nil {
+			mergedUser = map[string]any{}
+		}
+		deepMergeFoldMap(mergedUser, m.setUserOverrides)
+	}
+	userForPrune := userSettingsWithPersistedAuth(mergedUser, effMap, len(cfgForSave.Auth.CustomOAuth2) > 0)
 	m.applyPersistedDiscovery(effMap, userForPrune)
+	restoreUserZeroOverrides(effMap, m.dropIn, userForPrune)
 	pruned := pruneDropIn(effMap, m.dropIn, userForPrune)
 	outBytes, err := yaml.Marshal(pruned)
 	if err != nil {
@@ -979,6 +990,7 @@ func (m *Manager) writeConfig(v *viper.Viper, path string) error {
 		m.userCustomOAuth2 = extractUserCustomOAuth2Names(pruned)
 		m.setDiscoveryFields = nil
 		m.setTelemetryFields = nil
+		m.setUserOverrides = nil
 	}
 	return nil
 }
@@ -1436,16 +1448,211 @@ func lowercaseMapKeys(v any) any {
 // equals the drop-in value and the user's own config file did not set it; keys
 // the user set, or values that differ from the drop-in, are always kept. Nested
 // maps are pruned recursively.
+func lookupMapFold(m map[string]any, target string) (string, any, bool) {
+	if m == nil {
+		return "", nil, false
+	}
+	if v, ok := m[target]; ok {
+		return target, v, true
+	}
+	for k, v := range m {
+		if strings.EqualFold(k, target) {
+			return k, v, true
+		}
+	}
+	return "", nil, false
+}
+
+func cloneNestedMap(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	out := make(map[string]any, len(src))
+	for k, v := range src {
+		if sub, ok := v.(map[string]any); ok {
+			out[k] = cloneNestedMap(sub)
+		} else {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func deepMergeFoldMap(dst, src map[string]any) {
+	for k, sv := range src {
+		existingKey, dv, exists := lookupMapFold(dst, k)
+		destKey := k
+		if exists {
+			destKey = existingKey
+		}
+		if sm, sOK := sv.(map[string]any); sOK {
+			if dm, dOK := dv.(map[string]any); dOK {
+				deepMergeFoldMap(dm, sm)
+				continue
+			}
+			dst[destKey] = cloneNestedMap(sm)
+			continue
+		}
+		dst[destKey] = sv
+	}
+}
+
+func (m *Manager) recordUserOverride(key string, value any) {
+	if key == "" {
+		return
+	}
+	if hk, ok := TelemetryHeaderKey(key); ok {
+		key = "telemetry.headers." + hk
+	}
+	parts := strings.Split(key, ".")
+	if value == nil {
+		if m.userSettings != nil {
+			deleteNestedKeyCaseInsensitive(m.userSettings, parts)
+		}
+		if m.setUserOverrides != nil {
+			deleteNestedKeyCaseInsensitive(m.setUserOverrides, parts)
+		}
+		return
+	}
+	if m.setUserOverrides == nil {
+		m.setUserOverrides = map[string]any{}
+	}
+	cur := m.setUserOverrides
+	for _, seg := range parts[:len(parts)-1] {
+		existingKey, nextVal, ok := lookupMapFold(cur, seg)
+		if ok {
+			if nextMap, mOK := nextVal.(map[string]any); mOK {
+				cur = nextMap
+				continue
+			}
+		} else {
+			existingKey = seg
+		}
+		nextMap := map[string]any{}
+		cur[existingKey] = nextMap
+		cur = nextMap
+	}
+	last := parts[len(parts)-1]
+	if existingKey, _, ok := lookupMapFold(cur, last); ok {
+		cur[existingKey] = value
+	} else {
+		cur[last] = value
+	}
+}
+
+func deleteNestedKeyCaseInsensitive(m map[string]any, parts []string) bool {
+	if len(parts) == 0 || m == nil {
+		return false
+	}
+	k, val, exists := lookupMapFold(m, parts[0])
+	if !exists {
+		return false
+	}
+	if len(parts) == 1 {
+		delete(m, k)
+		return true
+	}
+	next, ok := val.(map[string]any)
+	if !ok {
+		return false
+	}
+	deleted := deleteNestedKeyCaseInsensitive(next, parts[1:])
+	if deleted && len(next) == 0 {
+		delete(m, k)
+	}
+	return deleted
+}
+
+func isYAMLZeroScalarOrEmpty(v any) bool {
+	switch val := v.(type) {
+	case bool:
+		return !val
+	case int:
+		return val == 0
+	case int64:
+		return val == 0
+	case uint64:
+		return val == 0
+	case float64:
+		return val == 0
+	case string:
+		return val == "" || strings.EqualFold(val, "false") || val == "0"
+	case []string:
+		return len(val) == 0
+	case []any:
+		return len(val) == 0
+	case map[string]any:
+		return len(val) == 0
+	default:
+		return false
+	}
+}
+
+func normalizeZeroOverrideValue(dropVal, userVal any) any {
+	if s, ok := userVal.(string); ok {
+		switch dropVal.(type) {
+		case bool:
+			if strings.EqualFold(s, "false") {
+				return false
+			}
+		case int, int64, float64:
+			if s == "0" {
+				return 0
+			}
+		}
+	}
+	return userVal
+}
+
+// restoreUserZeroOverrides re-inserts explicit zero-valued user overrides
+// (false, 0, "", []) that yaml.Marshal omitted from effective via omitempty
+// when those keys override a non-zero value in dropIn.
+func restoreUserZeroOverrides(effective, dropIn, user map[string]any) {
+	if effective == nil || len(dropIn) == 0 || len(user) == 0 {
+		return
+	}
+	for uk, uv := range user {
+		dk, dv, inDrop := lookupMapFold(dropIn, uk)
+		if !inDrop {
+			continue
+		}
+		if um, uOK := uv.(map[string]any); uOK && len(um) > 0 {
+			if dm, dOK := dv.(map[string]any); dOK {
+				ek, ev, inEff := lookupMapFold(effective, dk)
+				var em map[string]any
+				if inEff {
+					em, _ = ev.(map[string]any)
+				}
+				if em == nil {
+					em = map[string]any{}
+					recurseCopy := em
+					restoreUserZeroOverrides(recurseCopy, dm, um)
+					if len(recurseCopy) > 0 {
+						effective[dk] = recurseCopy
+					}
+					continue
+				}
+				_ = ek
+				restoreUserZeroOverrides(em, dm, um)
+				continue
+			}
+		}
+		if _, _, inEff := lookupMapFold(effective, dk); !inEff && isYAMLZeroScalarOrEmpty(uv) {
+			effective[dk] = normalizeZeroOverrideValue(dv, uv)
+		}
+	}
+}
+
 func pruneDropIn(effective, dropIn, user map[string]any) map[string]any {
 	out := make(map[string]any, len(effective))
 	for k, v := range effective {
-		dv, inDrop := dropIn[k]
+		_, dv, inDrop := lookupMapFold(dropIn, k)
 		if !inDrop {
 			out[k] = v
 			continue
 		}
 
-		uv, inUser := user[k]
+		_, uv, inUser := lookupMapFold(user, k)
 
 		// Recurse into nested maps so partially user-owned subtrees survive.
 		if vm, ok := v.(map[string]any); ok {
@@ -1481,6 +1688,7 @@ func (m *Manager) Get(key string) any {
 // "catalogs", only viper is updated (the caller should modify cfg directly instead).
 func (m *Manager) Set(key string, value any) {
 	m.v.Set(key, value)
+	m.recordUserOverride(key, value)
 
 	// Keep m.config in sync for individual settings fields
 	if m.config != nil {
@@ -1853,6 +2061,9 @@ func (m *Manager) Delete(key string) (bool, error) {
 		return false, fmt.Errorf("writing config file: %w", err)
 	}
 	m.userSettings = rawCfg
+	if m.setUserOverrides != nil {
+		deleteNestedKeyCaseInsensitive(m.setUserOverrides, strings.Split(key, "."))
+	}
 	switch strings.ToLower(key) {
 	case "discovery":
 		m.setDiscoveryFields = nil

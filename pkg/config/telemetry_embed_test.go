@@ -601,3 +601,32 @@ func TestSanitizeConfig_CatalogsAuthProfilesAndZeroValueLookup(t *testing.T) {
 	assert.Equal(t, false, RedactConfigValueForKey("apiServer.tls.enabled", false))
 	assert.Equal(t, "enterprise", RedactConfigValueForKey("auth.github.activeProfile", "enterprise"))
 }
+
+func TestWithBaseConfig_PreservesUserZeroValuedSettingsOverrideAcrossSave(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("settings:\n  quiet: false\n"), 0o600))
+
+	baseYAML := []byte("settings:\n  quiet: true\n  noColor: true\n")
+	mgr := NewManager(cfgPath, WithBaseConfig(baseYAML))
+	cfg, err := mgr.Load()
+	require.NoError(t, err)
+	assert.False(t, cfg.Settings.Quiet)
+	assert.True(t, cfg.Settings.NoColor)
+
+	// Editing an unrelated setting must keep settings.quiet: false in config.yaml
+	// without baking settings.noColor: true into config.yaml.
+	mgr.Set("logging.level", "debug")
+	require.NoError(t, mgr.Save())
+
+	reloadedMgr := NewManager(cfgPath, WithBaseConfig(baseYAML))
+	reloadedCfg, err := reloadedMgr.Load()
+	require.NoError(t, err)
+	assert.False(t, reloadedCfg.Settings.Quiet, "explicit false override in config.yaml must survive Save")
+	assert.Equal(t, "debug", reloadedCfg.Logging.Level)
+
+	rawSaved, err := os.ReadFile(cfgPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(rawSaved), "quiet: false")
+	assert.NotContains(t, string(rawSaved), "noColor")
+}

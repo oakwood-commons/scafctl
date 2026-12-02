@@ -341,14 +341,6 @@ func isSafeCommandPrefixToken(s string) bool {
 	return true
 }
 
-// writeShim writes a forwarding shim at shimPath pointing to target. An existing
-// symlink or a previously generated managed shim is replaced; any other regular
-// file is left untouched and an error is returned, so an unrelated helper the
-// user placed at this path is never clobbered.
-func writeShim(target, shimPath, goos string) error {
-	return writeShimWithOptions(target, shimPath, goos, "", nil)
-}
-
 func writeShimWithOptions(target, shimPath, goos, binaryName string, commandPrefix []string) error {
 	if _, err := exec.LookPath(target); err != nil {
 		return fmt.Errorf("target %s is not executable: %w", target, err)

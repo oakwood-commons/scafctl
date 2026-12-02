@@ -646,3 +646,7 @@ func TestCommandInstallUninstall_DockerRoundTrip(t *testing.T) {
 	_, hasCredsStore := cfg["credsStore"]
 	assert.False(t, hasCredsStore, "credsStore should be removed from docker config")
 }
+
+func writeShim(target, shimPath, goos string) error {
+	return writeShimWithOptions(target, shimPath, goos, "", nil)
+}

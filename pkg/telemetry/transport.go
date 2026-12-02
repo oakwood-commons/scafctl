@@ -441,25 +441,11 @@ func readCAFileBounded(rawPath string) ([]byte, error) {
 		return nil, fmt.Errorf("resolving telemetry CA file %q: %w", rawPath, err)
 	}
 
-	root, err := os.OpenRoot(filepath.Dir(resolvedPath))
+	f, err := openRegularCAFile(resolvedPath, rawPath)
 	if err != nil {
-		return nil, fmt.Errorf("opening telemetry CA directory for %q: %w", rawPath, err)
-	}
-	defer func() { _ = root.Close() }()
-
-	f, err := root.Open(filepath.Base(resolvedPath))
-	if err != nil {
-		return nil, fmt.Errorf("opening telemetry CA file %q: %w", rawPath, err)
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("stat telemetry CA file %q: %w", rawPath, err)
-	}
-	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("telemetry CA file %q must be a regular file", rawPath)
-	}
 
 	data, err := io.ReadAll(io.LimitReader(f, settings.MaxOTelCAFileBytes+1))
 	if err != nil {

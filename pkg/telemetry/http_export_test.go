@@ -15,7 +15,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"io"
-	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -27,15 +26,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/contrib/bridges/otellogr"
 	"go.opentelemetry.io/otel"
 	otellog "go.opentelemetry.io/otel/log"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/oakwood-commons/scafctl/pkg/auth"
-	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 )
 
@@ -196,11 +196,9 @@ func TestSetup_HTTPProtobuf_TLS_AuthAndResourceAttributes(t *testing.T) {
 	require.NoError(t, err)
 	counter.Add(ctx, 1)
 
-	// Emit log record through logger otellogr bridge.
-	lgr := logger.GetWithOptions(logger.Options{
-		Level:    slog.LevelInfo,
-		FilePath: filepath.Join(t.TempDir(), "test.log"),
-	})
+	// Emit log record through otellogr bridge bound to the active LoggerProvider
+	// (avoids logger.GetWithOptions process-wide sync.Once under -shuffle=on).
+	lgr := logr.New(otellogr.NewLogSink("acme", otellogr.WithLoggerProvider(otel.GetLoggerProvider())))
 	lgr.Info("hello otlp http")
 
 	shutCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -673,10 +671,7 @@ func TestTransportValidationEnvFallbacksAndGRPC(t *testing.T) {
 		counter, err := otel.Meter("unauth-http").Int64Counter("acme.unauth")
 		require.NoError(t, err)
 		counter.Add(ctx, 1)
-		lgr := logger.GetWithOptions(logger.Options{
-			Level:    slog.LevelInfo,
-			FilePath: filepath.Join(t.TempDir(), "unauth-http.log"),
-		})
+		lgr := logr.New(otellogr.NewLogSink("acme", otellogr.WithLoggerProvider(otel.GetLoggerProvider())))
 		lgr.Info("unauth log")
 
 		shutCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
