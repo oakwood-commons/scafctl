@@ -40,9 +40,18 @@ spec:
       refresh:
         description: Fetch fresh data and update the index
         when: '_.action == "refresh"'
+        dependsOn: [prepareCache]
         provider: message
         inputs:
           message: "REFRESH_RAN"
+          type: info
+      prepareCache:
+        description: Prepare internal cache directory
+        explicit: true
+        internal: true
+        provider: message
+        inputs:
+          message: "CACHE_PREPARED"
           type: info
 
   testing:
@@ -70,6 +79,28 @@ spec:
           - expression: __output.parameters[0].allowedValues.exists(v, v == "show")
           - expression: __output.actions.exists(a, a.name == "refresh" && a.command.contains("action=refresh"))
             message: "Each action should carry the command that triggers it"
+          - expression: '!__output.actions.exists(a, a.name == "prepareCache")'
+            message: "Internal actions should be omitted from default usage output"
+
+      usage-all-json:
+        description: get solution --usage --all includes internal workflow actions
+        command: [get, solution]
+        args: ["--usage", "--all", "-o", "json"]
+        tags: [inspect, usage]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.actions.exists(a, a.name == "prepareCache" && a.internal == true)
+
+      usage-action-drilldown:
+        description: get solution --usage -a refresh scopes usage to the target action
+        command: [get, solution]
+        args: ["--usage", "-a", "refresh", "-o", "json"]
+        tags: [inspect, usage]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: size(__output.actions) == 1 && __output.actions[0].name == "refresh"
+          - expression: __output.parameters.exists(p, p.name == "action")
+          - expression: __output.run.contains("--action refresh") && __output.run.contains("action=refresh")
 
       # The default (human) usage view is readable text with the key sections.
       usage-text:

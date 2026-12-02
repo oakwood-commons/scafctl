@@ -1495,3 +1495,81 @@ spec:
 		assert.Contains(t, res.Content[0].(mcp.TextContent).Text, "failed to load")
 	})
 }
+
+func TestHandleDryRunSolution_AllExplicitWarningOmitsInternalActions(t *testing.T) {
+	t.Parallel()
+
+	srv, err := NewServer(WithServerVersion("test"))
+	require.NoError(t, err)
+
+	tmpDir := t.TempDir()
+	solFile := filepath.Join(tmpDir, "all-explicit-internal.yaml")
+	solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: dryrun-explicit-internal
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      initRepo:
+        explicit: true
+        dependsOn: [prepareStage]
+        provider: message
+        inputs:
+          message: "init"
+      prepareStage:
+        explicit: true
+        internal: true
+        provider: message
+        inputs:
+          message: "stage"
+`
+	require.NoError(t, os.WriteFile(solFile, []byte(solYAML), 0o600))
+
+	req := mcp.CallToolRequest{}
+	req.Params.Name = "dry_run_solution"
+	req.Params.Arguments = map[string]any{"path": solFile}
+
+	res, err := srv.handleDryRunSolution(context.Background(), req)
+	require.NoError(t, err)
+	require.False(t, res.IsError)
+
+	var report map[string]any
+	require.NoError(t, json.Unmarshal([]byte(res.Content[0].(mcp.TextContent).Text), &report))
+	warnings, ok := report["warnings"].([]any)
+	require.True(t, ok)
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0].(string), "[initRepo]")
+	assert.NotContains(t, warnings[0].(string), "prepareStage")
+
+	// Fallback: when every explicit action is internal, warning still names them.
+	allIntFile := filepath.Join(tmpDir, "all-internal.yaml")
+	allIntYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: dryrun-all-internal
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      prepareStage:
+        explicit: true
+        internal: true
+        provider: message
+        inputs:
+          message: "stage"
+`
+	require.NoError(t, os.WriteFile(allIntFile, []byte(allIntYAML), 0o600))
+	fbReq := mcp.CallToolRequest{}
+	fbReq.Params.Name = "dry_run_solution"
+	fbReq.Params.Arguments = map[string]any{"path": allIntFile}
+	fbRes, err := srv.handleDryRunSolution(context.Background(), fbReq)
+	require.NoError(t, err)
+	require.False(t, fbRes.IsError)
+	var fbReport map[string]any
+	require.NoError(t, json.Unmarshal([]byte(fbRes.Content[0].(mcp.TextContent).Text), &fbReport))
+	fbWarnings := fbReport["warnings"].([]any)
+	require.Len(t, fbWarnings, 1)
+	assert.Contains(t, fbWarnings[0].(string), "[prepareStage]")
+}

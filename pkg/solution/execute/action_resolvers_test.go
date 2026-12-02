@@ -456,6 +456,47 @@ func TestNamedActionsResolverRefs(t *testing.T) {
 		assert.Contains(t, err.Error(), `action "missing" not found (available: build, clean, notify)`)
 	})
 
+	t.Run("unknown action omits internal and nil actions unless all are internal", func(t *testing.T) {
+		t.Parallel()
+		withInternal := &solution.Solution{
+			Metadata: solution.Metadata{Name: "int-test"},
+			Spec: solution.Spec{
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"deploy":       {Provider: "message"},
+						"internalStep": {Provider: "message", Explicit: true, Internal: true},
+						"nilStep":      nil,
+					},
+					Finally: map[string]*action.Action{
+						"cleanup": {Provider: "message"},
+						"nilFin":  nil,
+					},
+				},
+			},
+		}
+		_, err := NamedActionsResolverRefs(withInternal, []string{"nilStep"}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `action "nilStep" not found (available: cleanup, deploy)`)
+		assert.NotContains(t, err.Error(), "internalStep")
+		assert.NotContains(t, err.Error(), "(available: nilStep")
+
+		allInternal := &solution.Solution{
+			Metadata: solution.Metadata{Name: "all-int"},
+			Spec: solution.Spec{
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"stepB":   {Provider: "message", Explicit: true, Internal: true},
+						"stepA":   {Provider: "message", Explicit: true, Internal: true},
+						"nilStep": nil,
+					},
+				},
+			},
+		}
+		_, err = NamedActionsResolverRefs(allInternal, []string{"missing"}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `action "missing" not found (available: stepA, stepB)`)
+	})
+
 	t.Run("solution without workflow returns error", func(t *testing.T) {
 		t.Parallel()
 		noWf := &solution.Solution{Metadata: solution.Metadata{Name: "no-wf"}}

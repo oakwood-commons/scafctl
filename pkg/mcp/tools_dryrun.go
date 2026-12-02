@@ -292,10 +292,17 @@ func (s *Server) handleDryRunSolution(reqCtx context.Context, request mcp.CallTo
 	if len(targetActions) == 0 && sol.Spec.HasWorkflow() && filteredWorkflow != nil &&
 		len(sol.Spec.Workflow.Actions) > 0 && len(filteredWorkflow.Actions) == 0 {
 		explicitNames := make([]string, 0, len(sol.Spec.Workflow.Actions))
+		allExplicitNames := make([]string, 0, len(sol.Spec.Workflow.Actions))
 		for name, act := range sol.Spec.Workflow.Actions {
 			if act != nil && act.Explicit {
-				explicitNames = append(explicitNames, name)
+				allExplicitNames = append(allExplicitNames, name)
+				if !act.Internal {
+					explicitNames = append(explicitNames, name)
+				}
 			}
+		}
+		if len(explicitNames) == 0 {
+			explicitNames = allExplicitNames
 		}
 		sort.Strings(explicitNames)
 		example := "<name>"

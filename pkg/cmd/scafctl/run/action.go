@@ -781,8 +781,15 @@ func (o *ActionOptions) exitWithCode(ctx context.Context, err error, code int) e
 // regular actions are all marked explicit: true.
 func (o *ActionOptions) failNoDefaultActions(ctx context.Context, sol *solution.Solution, src source.Classification) error {
 	var actions []inspect.ActionUsage
-	if usage, err := inspect.BuildUsage(ctx, sol, src.Ref, o.BinaryName, o.usageCommandOptions(src)...); err == nil {
+	opts := o.usageCommandOptions(src)
+	if usage, err := inspect.BuildUsage(ctx, sol, src.Ref, o.BinaryName, opts...); err == nil {
 		actions = usage.Actions
+	}
+	if len(actions) == 0 {
+		fallbackOpts := append(append([]inspect.RunCommandOption(nil), opts...), inspect.WithIncludeInternal(true))
+		if usage, err := inspect.BuildUsage(ctx, sol, src.Ref, o.BinaryName, fallbackOpts...); err == nil {
+			actions = usage.Actions
+		}
 	}
 
 	actionNames := make([]string, 0, len(actions))

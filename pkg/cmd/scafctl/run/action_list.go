@@ -13,6 +13,9 @@ import (
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	cmdflags "github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	provdetail "github.com/oakwood-commons/scafctl/pkg/provider/detail"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
@@ -76,17 +79,17 @@ func (o *ActionOptions) runList(ctx context.Context) error {
 	load.ReportDiscovery(ctx, ms)
 
 	sol := ms.Solution
-	entries := inspect.BuildActionList(ctx, sol, sel.Source.Ref, o.BinaryName, o.usageCommandOptions(sel.Source)...)
+	cmdOpts := o.usageCommandOptions(sel.Source)
+	if ms.Served != nil && ms.Served.Version != nil {
+		cmdOpts = append(cmdOpts, inspect.WithResolvedVersion(ms.Served.Version.String()))
+	}
+	entries := inspect.BuildActionList(ctx, sol, sel.Source.Ref, o.BinaryName, cmdOpts...)
 	outputOpts := o.actionListOutputOptions(ctx)
 
 	if len(entries) == 0 && !o.Interactive && o.Expression == "" && o.Where == "" &&
 		!kvx.IsStructuredFormat(outputOpts.Format) && !kvx.IsQuietFormat(outputOpts.Format) {
 		if w := writer.FromContext(ctx); w != nil {
-			if sol != nil && sol.Metadata.Name != "" {
-				w.WarnStderrf("No actions defined in solution %q.", sol.Metadata.Name)
-			} else {
-				w.WarnStderr("No actions defined in solution.")
-			}
+			warnEmptyActionList(w, sol, sel.Source.Ref, o.BinaryName, cmdOpts)
 		}
 		return nil
 	}
@@ -95,6 +98,43 @@ func (o *ActionOptions) runList(ctx context.Context) error {
 		return o.exitWithCode(ctx, err, exitcode.InvalidInput)
 	}
 	return nil
+}
+
+func warnEmptyActionList(w *writer.Writer, sol *solution.Solution, rawPath, binaryName string, cmdOpts []inspect.RunCommandOption) {
+	if w == nil {
+		return
+	}
+	hasNonNilActions := false
+	if sol != nil && sol.Spec.HasWorkflow() && sol.Spec.Workflow != nil {
+		for _, act := range sol.Spec.Workflow.Actions {
+			if act != nil {
+				hasNonNilActions = true
+				break
+			}
+		}
+	}
+	binName := binaryName
+	if binName == "" {
+		binName = settings.CliBinaryName
+	}
+	usageOpts := append(append([]inspect.RunCommandOption(nil), cmdOpts...), inspect.WithIncludeInternal(true))
+	usageCmd := provdetail.SanitizeCommandText(
+		inspect.BuildUsageCommand(sol, rawPath, binName, usageOpts...),
+	)
+	solName := ""
+	if sol != nil {
+		solName = provdetail.SanitizeInlineText(sol.Metadata.Name)
+	}
+	switch {
+	case hasNonNilActions && solName != "":
+		w.WarnStderrf("No public actions defined in solution %q; to include internal actions, run: %s", solName, usageCmd)
+	case hasNonNilActions:
+		w.WarnStderrf("No public actions defined in solution; to include internal actions, run: %s", usageCmd)
+	case solName != "":
+		w.WarnStderrf("No actions defined in solution %q.", solName)
+	default:
+		w.WarnStderr("No actions defined in solution.")
+	}
 }
 
 // usageCommandOptions translates the selected source's catalog, version, and

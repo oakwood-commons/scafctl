@@ -5,16 +5,23 @@ package inspect
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/oakwood-commons/scafctl/pkg/action"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
 	provdetail "github.com/oakwood-commons/scafctl/pkg/provider/detail"
+	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
+	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
+	"github.com/oakwood-commons/scafctl/pkg/state"
 )
 
 // UsageInfo is the user-facing "how do I consume this solution" view. It is a
@@ -48,11 +55,13 @@ type ParamUsage struct {
 
 // ActionUsage describes a runnable action and the command to invoke it.
 type ActionUsage struct {
-	Name        string `json:"name" yaml:"name" doc:"Action name" maxLength:"150"`
-	Alias       string `json:"alias,omitempty" yaml:"alias,omitempty" doc:"Short alias accepted in place of the action name" maxLength:"100" example:"b" pattern:"^[a-zA-Z_][a-zA-Z0-9_-]*$" patternDescription:"Must start with letter/underscore, followed by alphanumerics, underscores, or hyphens"`
-	Description string `json:"description,omitempty" yaml:"description,omitempty" doc:"What the action does" maxLength:"512"`
-	Default     bool   `json:"default,omitempty" yaml:"default,omitempty" doc:"Runs on a bare invocation (not explicit, not gated by a when clause)"`
-	Command     string `json:"command" yaml:"command" doc:"CLI command to run this action" maxLength:"2048"`
+	Name        string   `json:"name" yaml:"name" doc:"Action name" maxLength:"150"`
+	Alias       string   `json:"alias,omitempty" yaml:"alias,omitempty" doc:"Short alias accepted in place of the action name" maxLength:"100" example:"b" pattern:"^[a-zA-Z_][a-zA-Z0-9_-]*$" patternDescription:"Must start with letter/underscore, followed by alphanumerics, underscores, or hyphens"`
+	Description string   `json:"description,omitempty" yaml:"description,omitempty" doc:"What the action does" maxLength:"512"`
+	Default     bool     `json:"default,omitempty" yaml:"default,omitempty" doc:"Runs on a bare invocation (not explicit, not gated by a when clause)"`
+	Internal    bool     `json:"internal,omitempty" yaml:"internal,omitempty" doc:"Whether the action is an internal helper step"`
+	Command     string   `json:"command" yaml:"command" doc:"CLI command to run this action" maxLength:"2048"`
+	Parameters  []string `json:"parameters,omitempty" yaml:"parameters,omitempty" doc:"CLI parameter names consumed by this action and its dependencies" maxItems:"100"`
 }
 
 // ActionListEntry is a single row in 'run action --list' output. Fields
@@ -156,15 +165,64 @@ func FormatAvailableActions(actions []ActionUsage) []string {
 	return lines
 }
 
+// FormatParamDefault formats a parameter default value for human-readable
+// usage output. It returns ("", false) when val is nil or an empty string,
+// slice, array, or map so callers never render empty badges such as
+// "[default: ]", "[default: []]", or "[default: map[]]". Non-empty slices and
+// maps are formatted as compact JSON for deterministic display.
+func FormatParamDefault(val any) (string, bool) {
+	if val == nil {
+		return "", false
+	}
+	if s, ok := val.(string); ok {
+		if s == "" {
+			return "", false
+		}
+		return s, true
+	}
+	rv := reflect.ValueOf(val)
+	kind := rv.Kind()
+	if kind == reflect.Slice || kind == reflect.Array || kind == reflect.Map {
+		if rv.Len() == 0 {
+			return "", false
+		}
+		if raw, err := json.Marshal(val); err == nil {
+			return string(raw), true
+		}
+		return fmt.Sprintf("%v", val), true
+	}
+	if kind == reflect.Pointer || kind == reflect.Interface {
+		if rv.IsNil() {
+			return "", false
+		}
+		return FormatParamDefault(rv.Elem().Interface())
+	}
+	return fmt.Sprintf("%v", val), true
+}
+
 // BuildUsage assembles the user-facing usage view for a solution. It never fails
-// on best-effort discovery (allowed-value inference); it returns an error only
-// when the solution cannot be run at all (no resolvers and no workflow).
+// on best-effort discovery (allowed-value inference); it returns an error when
+// the solution cannot be run at all (no resolvers and no workflow) or when a
+// requested WithAction target does not exist in workflow.actions.
 //
 // binaryName is used to generate embedder-safe commands; it falls back to the
 // default CLI binary name when empty.
 func BuildUsage(ctx context.Context, sol *solution.Solution, path, binaryName string, opts ...RunCommandOption) (*UsageInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if binaryName == "" {
 		binaryName = settings.CliBinaryName
+	}
+
+	var cfg runCommandConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
 	}
 
 	runInfo, err := BuildRunCommand(sol, path, binaryName, opts...)
@@ -172,7 +230,7 @@ func BuildUsage(ctx context.Context, sol *solution.Solution, path, binaryName st
 		return nil, fmt.Errorf("building usage view: %w", err)
 	}
 
-	runSubcommand := runInfo.Subcommand
+	runSubcommand := runInfo.BaseCommand
 	if AllActionsExplicit(sol.Spec.Workflow) {
 		runSubcommand = binaryName + " run action <name>"
 	}
@@ -194,10 +252,6 @@ func BuildUsage(ctx context.Context, sol *solution.Solution, path, binaryName st
 		info.Examples = sol.Metadata.Usage.Examples
 	}
 
-	// Discover allowed parameter values from action when-clauses (best-effort).
-	// These are keyed by RESOLVER name (what `_.x` references in a when-clause).
-	allowed := discoverAllowedValues(ctx, sol)
-
 	// Map resolver name -> CLI parameter key so allowed values (discovered by
 	// resolver name) attach to the right parameter and commands use the right
 	// `-r <key>=`.
@@ -208,10 +262,145 @@ func BuildUsage(ctx context.Context, sol *solution.Solution, path, binaryName st
 		}
 	}
 
-	info.Params = buildParamUsage(runInfo.Parameters, allowed)
-	info.Actions = buildActionUsage(ctx, sol, runInfo.BaseCommand, runInfo.actionSource, binaryName, resolverToKey)
+	lookup := cfg.lookup
+	if lookup == nil && sol.Spec.HasResolvers() {
+		if reg, regErr := builtin.DefaultRegistry(ctx); regErr == nil && reg != nil {
+			lookup = reg.DescriptorLookup()
+		}
+	}
+
+	if cfg.actionName != "" {
+		if !sol.Spec.HasWorkflow() || sol.Spec.Workflow == nil || len(sol.Spec.Workflow.Actions) == 0 {
+			if sol.Metadata.Name != "" {
+				return nil, fmt.Errorf("solution %q has no workflow actions defined", sol.Metadata.Name)
+			}
+			return nil, fmt.Errorf("solution has no workflow actions defined")
+		}
+		targetName, targetAct, resolveErr := resolveUsageAction(sol.Spec.Workflow, cfg.actionName, cfg.includeInternal)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		filteredWf, filterErr := action.FilterWorkflowActions(sol.Spec.Workflow, []string{targetName})
+		if filterErr != nil {
+			return nil, fmt.Errorf("filtering workflow for action %q: %w", targetName, filterErr)
+		}
+
+		allowed := discoverAllowedValuesForWorkflow(ctx, filteredWf)
+		var scopedParams []ParamInfo
+		var paramNames []string
+		if len(runInfo.Parameters) > 0 {
+			scopedResolvers := resolversForUsageWorkflow(sol, filteredWf, sol.State, lookup)
+			scopedParams = filterParamInfosByResolvers(runInfo.Parameters, scopedResolvers, false)
+			paramNames = paramNamesFromInfos(scopedParams)
+		}
+
+		drillBase := runInfo.BaseCommand + " --action " + shellQuote(targetName)
+		actUsage := ActionUsage{
+			Name:        targetName,
+			Alias:       targetAct.Alias,
+			Description: targetAct.Description,
+			Default:     !targetAct.Explicit && targetAct.When == nil,
+			Internal:    targetAct.Internal,
+			Command:     actionCommand(ctx, sol, binaryName, drillBase, runInfo.actionSource, targetName, targetAct, resolverToKey, cfg.includeInternal),
+			Parameters:  paramNames,
+		}
+		info.Params = buildParamUsage(scopedParams, allowed)
+		info.Actions = []ActionUsage{actUsage}
+		info.Run = actUsage.Command
+		return info, nil
+	}
+
+	// Discover allowed parameter values from action when-clauses (best-effort).
+	// These are keyed by RESOLVER name (what `_.x` references in a when-clause).
+	allowed := discoverAllowedValues(ctx, sol)
+
+	visibleParams := runInfo.Parameters
+	if !cfg.includeInternal && len(visibleParams) > 0 && sol.Spec.HasWorkflow() &&
+		sol.Spec.Workflow != nil && workflowHasExplicitAction(sol.Spec.Workflow) {
+		if defaultWf, wfErr := action.FilterWorkflowActions(sol.Spec.Workflow, nil); wfErr == nil && defaultWf != nil {
+			defaultResolvers := resolversForUsageWorkflow(sol, defaultWf, sol.State, lookup)
+			// Bare 'run solution' and 'run action' execute all resolvers unless
+			// explicit action names are passed, so retain required parameters
+			// whenever a bare workflow command is advertised.
+			retainRequired := !AllActionsExplicit(sol.Spec.Workflow)
+			visibleParams = filterParamInfosByResolvers(visibleParams, defaultResolvers, retainRequired)
+		}
+	}
+
+	info.Params = buildParamUsage(visibleParams, allowed)
+	info.Actions = buildActionUsage(ctx, sol, runInfo.BaseCommand, runInfo.actionSource, binaryName, resolverToKey, lookup, cfg.includeInternal)
 
 	return info, nil
+}
+
+func workflowHasExplicitAction(w *action.Workflow) bool {
+	if w == nil {
+		return false
+	}
+	for _, act := range w.Actions {
+		if act != nil && act.Explicit {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveUsageAction(w *action.Workflow, requested string, includeInternal bool) (string, *action.Action, error) {
+	if act, ok := w.Actions[requested]; ok && act != nil {
+		return requested, act, nil
+	}
+	for name, act := range w.Actions {
+		if act != nil && act.Alias != "" && act.Alias == requested {
+			return name, act, nil
+		}
+	}
+	available := action.VisibleActionNames(w.Actions, includeInternal)
+	return "", nil, fmt.Errorf("action %q not found in workflow (available: %s)", requested, strings.Join(available, ", "))
+}
+
+func filterParamInfosByResolvers(params []ParamInfo, resolvers []*resolver.Resolver, retainRequired bool) []ParamInfo {
+	if len(params) == 0 || (len(resolvers) == 0 && !retainRequired) {
+		return nil
+	}
+	allowedResolvers := make(map[string]struct{}, len(resolvers))
+	for _, r := range resolvers {
+		if r != nil && r.Name != "" {
+			allowedResolvers[r.Name] = struct{}{}
+		}
+	}
+	out := make([]ParamInfo, 0, len(params))
+	for _, p := range params {
+		if _, ok := allowedResolvers[p.ResolverName]; ok || (retainRequired && p.Required) {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func paramNamesFromInfos(params []ParamInfo) []string {
+	if len(params) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(params))
+	names := make([]string, 0, len(params))
+	for _, p := range params {
+		if p.Name == "" {
+			continue
+		}
+		if _, dup := seen[p.Name]; dup {
+			continue
+		}
+		seen[p.Name] = struct{}{}
+		names = append(names, p.Name)
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return nil
+	}
+	return names
 }
 
 // usageSynopsis picks the best available one-line description: an explicit
@@ -234,6 +423,13 @@ func discoverAllowedValues(ctx context.Context, sol *solution.Solution) map[stri
 	if !sol.Spec.HasWorkflow() || sol.Spec.Workflow == nil {
 		return nil
 	}
+	return discoverAllowedValuesForWorkflow(ctx, sol.Spec.Workflow)
+}
+
+func discoverAllowedValuesForWorkflow(ctx context.Context, wf *action.Workflow) map[string][]any {
+	if wf == nil {
+		return nil
+	}
 	agg := make(map[string][]any)
 	collect := func(actions map[string]*action.Action) {
 		for _, act := range actions {
@@ -249,8 +445,8 @@ func discoverAllowedValues(ctx context.Context, sol *solution.Solution) map[stri
 			}
 		}
 	}
-	collect(sol.Spec.Workflow.Actions)
-	collect(sol.Spec.Workflow.Finally)
+	collect(wf.Actions)
+	collect(wf.Finally)
 
 	// Deduplicate/sort each list for stable output.
 	for name, vals := range agg {
@@ -296,15 +492,26 @@ func buildParamUsage(params []ParamInfo, allowedByResolver map[string][]any) []P
 
 // buildActionUsage produces the per-action command list. An action is "default"
 // when it runs on a bare invocation: not explicit, and not gated by a when
-// clause. Explicit actions and when-gated actions get an explanatory command
-// that names the action or the parameter that enables it. base is the run
-// command with the solution source already included (e.g. "... -f ./sol.yaml").
-func buildActionUsage(ctx context.Context, sol *solution.Solution, base, actionSource, binaryName string, resolverToKey map[string]string) []ActionUsage {
+// clause. Internal helper actions are omitted unless includeInternal is true.
+// Each entry carries the sorted CLI parameter keys consumed by that action and
+// its transitive workflow.actions dependencies (excluding global finally/state
+// references so per-entrypoint summaries remain concise).
+func buildActionUsage(
+	ctx context.Context,
+	sol *solution.Solution,
+	base, actionSource, binaryName string,
+	resolverToKey map[string]string,
+	lookup resolver.DescriptorLookup,
+	includeInternal bool,
+) []ActionUsage {
 	if !sol.Spec.HasWorkflow() || sol.Spec.Workflow == nil {
 		return nil
 	}
 	names := make([]string, 0, len(sol.Spec.Workflow.Actions))
-	for name := range sol.Spec.Workflow.Actions {
+	for name, act := range sol.Spec.Workflow.Actions {
+		if act == nil || (!includeInternal && act.Internal) {
+			continue
+		}
 		names = append(names, name)
 	}
 	sort.Strings(names)
@@ -312,19 +519,87 @@ func buildActionUsage(ctx context.Context, sol *solution.Solution, base, actionS
 	out := make([]ActionUsage, 0, len(names))
 	for _, name := range names {
 		act := sol.Spec.Workflow.Actions[name]
-		if act == nil {
-			continue
-		}
 		isDefault := !act.Explicit && act.When == nil
 		out = append(out, ActionUsage{
 			Name:        name,
 			Alias:       act.Alias,
 			Description: act.Description,
 			Default:     isDefault,
-			Command:     actionCommand(ctx, binaryName, base, actionSource, name, act, resolverToKey),
+			Internal:    act.Internal,
+			Command:     actionCommand(ctx, sol, binaryName, base, actionSource, name, act, resolverToKey, includeInternal),
+			Parameters:  actionScopedParameterNames(sol, name, resolverToKey, lookup),
 		})
 	}
 	return out
+}
+
+func actionScopedParameterNames(
+	sol *solution.Solution,
+	actionName string,
+	resolverToKey map[string]string,
+	lookup resolver.DescriptorLookup,
+) []string {
+	if len(resolverToKey) == 0 || sol == nil || sol.Spec.Workflow == nil {
+		return nil
+	}
+	filteredWf, err := action.FilterWorkflowActions(sol.Spec.Workflow, []string{actionName})
+	if err != nil || filteredWf == nil {
+		return nil
+	}
+	wfNoFinally := &action.Workflow{
+		Actions:          filteredWf.Actions,
+		ResultSchemaMode: filteredWf.ResultSchemaMode,
+	}
+	resolvers := resolversForUsageWorkflow(sol, wfNoFinally, nil, lookup)
+	if len(resolvers) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(resolvers))
+	var keys []string
+	for _, r := range resolvers {
+		if r == nil {
+			continue
+		}
+		if key, ok := resolverToKey[r.Name]; ok && key != "" {
+			if _, dup := seen[key]; !dup {
+				seen[key] = struct{}{}
+				keys = append(keys, key)
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// resolversForUsageWorkflow computes the transitive resolver closure required
+// by workflow and stateCfg without mutating sol.Spec.Resolvers in-place (unlike
+// sol.Spec.ResolversToSlice, which writes r.Name on the caller's pointers).
+func resolversForUsageWorkflow(
+	sol *solution.Solution,
+	workflow *action.Workflow,
+	stateCfg *state.Config,
+	lookup resolver.DescriptorLookup,
+) []*resolver.Resolver {
+	if sol == nil || len(sol.Spec.Resolvers) == 0 {
+		return nil
+	}
+	roots := execute.WorkflowResolverRefs(sol, workflow, stateCfg, lookup)
+	if len(roots) == 0 {
+		return nil
+	}
+	copied := make([]*resolver.Resolver, 0, len(sol.Spec.Resolvers))
+	for name, r := range sol.Spec.Resolvers {
+		if r == nil {
+			continue
+		}
+		cp := *r
+		cp.Name = name
+		copied = append(copied, &cp)
+	}
+	return execute.FilterResolversWithDependencies(copied, roots, lookup)
 }
 
 // actionCommand generates the CLI command that triggers a specific action.
@@ -335,7 +610,14 @@ func buildActionUsage(ctx context.Context, sol *solution.Solution, base, actionS
 //     `_.param == value` (or membership with one value) do we suggest the
 //     enabling `-r <key>=value`; otherwise we fall back to the base command so
 //     we never print a command that would not actually satisfy the gate.
-func actionCommand(ctx context.Context, binaryName, base, actionSource, name string, act *action.Action, resolverToKey map[string]string) string {
+func actionCommand(
+	ctx context.Context,
+	sol *solution.Solution,
+	binaryName, base, actionSource, name string,
+	act *action.Action,
+	resolverToKey map[string]string,
+	includeInternal bool,
+) string {
 	if act.Explicit {
 		return fmt.Sprintf("%s run action %s%s", binaryName, shellQuote(name), actionSource)
 	}
@@ -346,6 +628,11 @@ func actionCommand(ctx context.Context, binaryName, base, actionSource, name str
 		if ok && reducible && len(eqs) == 1 {
 			for resolverName, vals := range eqs {
 				if len(vals) == 1 {
+					if sol != nil {
+						if r := sol.Spec.Resolvers[resolverName]; r != nil && r.Internal && !includeInternal {
+							return base
+						}
+					}
 					key := resolverName
 					if k, mapped := resolverToKey[resolverName]; mapped {
 						key = k
@@ -358,18 +645,67 @@ func actionCommand(ctx context.Context, binaryName, base, actionSource, name str
 	return base
 }
 
-// shellQuote wraps a value in single quotes when it contains characters that
-// would break shell word-splitting (spaces, quotes, shell metacharacters), so
-// generated commands are copy-paste safe. Simple safe tokens are left as-is.
+// shellQuote quotes s for safe shell copy-paste. Control characters (C0/C1,
+// ESC, CR, LF, TAB) and invalid UTF-8 bytes are encoded using POSIX ANSI-C
+// $'...' escapes so generated commands never emit raw terminal control bytes
+// or lose closing quotes during terminal sanitization. Printable values with
+// spaces or shell metacharacters are wrapped in single quotes.
 func shellQuote(s string) string {
 	if s == "" {
 		return "''"
 	}
-	if !strings.ContainsAny(s, " \t\n\"'`$&|;<>(){}[]*?!#~\\^") {
+	hasControl := !utf8.ValidString(s)
+	if !hasControl {
+		for _, r := range s {
+			if unicode.IsControl(r) {
+				hasControl = true
+				break
+			}
+		}
+	}
+	if hasControl {
+		return ansiCQuote(s)
+	}
+	if !strings.ContainsAny(s, " \"'`$&|;<>(){}[]*?!#~\\^") {
 		return s
 	}
 	// Single-quote and escape embedded single quotes as '\''.
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func ansiCQuote(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 6)
+	b.WriteString("$'")
+	for i := 0; i < len(s); {
+		r, width := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && width == 1 {
+			fmt.Fprintf(&b, "\\x%02x", s[i])
+			i++
+			continue
+		}
+		i += width
+		switch {
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r == '\'':
+			b.WriteString(`\'`)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, "\\x%02x", r)
+		case unicode.IsControl(r):
+			fmt.Fprintf(&b, "\\u%04x", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('\'')
+	return b.String()
 }
 
 // dedupeSortAny removes duplicate literal values and sorts them for stable output.

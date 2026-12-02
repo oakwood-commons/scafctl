@@ -7,6 +7,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
@@ -1290,4 +1291,100 @@ func TestIsLiteralValueRefAndParameterHelpers(t *testing.T) {
 		Provider: "parameter",
 		OnError:  resolver.ErrorBehaviorFail,
 	}))
+}
+
+func TestBuildRunCommand_InternalExclusionAndIncludeInternal(t *testing.T) {
+	t.Parallel()
+
+	internalParam := paramResolver("internalOverride", "default-val")
+	internalParam.Internal = true
+
+	sol := &solution.Solution{
+		Metadata: solution.Metadata{Name: "my-sol"},
+		Spec: solution.Spec{
+			Resolvers: map[string]*resolver.Resolver{
+				"env":              paramResolver("env", "dev"),
+				"internalOverride": internalOverrideResolver(internalParam),
+			},
+			Workflow: &action.Workflow{
+				Actions: map[string]*action.Action{
+					"deploy":       {Name: "deploy"},
+					"clean":        {Name: "clean", Explicit: true, Description: "Clean workspace"},
+					"prepareStage": {Name: "prepareStage", Explicit: true, Internal: true, Description: "Internal stage"},
+				},
+			},
+		},
+	}
+
+	defaultInfo, err := BuildRunCommand(sol, "solution.yaml", "scafctl")
+	require.NoError(t, err)
+	require.Len(t, defaultInfo.Parameters, 1)
+	assert.Equal(t, "env", defaultInfo.Parameters[0].Name)
+	require.Len(t, defaultInfo.ExplicitActions, 1)
+	assert.Equal(t, "clean", defaultInfo.ExplicitActions[0].Name)
+
+	allInfo, err := BuildRunCommand(sol, "solution.yaml", "scafctl", WithIncludeInternal(true))
+	require.NoError(t, err)
+	require.Len(t, allInfo.Parameters, 2)
+	assert.Equal(t, "env", allInfo.Parameters[0].Name)
+	assert.Equal(t, "internalOverride", allInfo.Parameters[1].Name)
+	require.Len(t, allInfo.ExplicitActions, 2)
+	assert.Equal(t, "clean", allInfo.ExplicitActions[0].Name)
+	assert.Equal(t, "prepareStage", allInfo.ExplicitActions[1].Name)
+}
+
+func internalOverrideResolver(r *resolver.Resolver) *resolver.Resolver {
+	return r
+}
+
+func TestBuildUsageCommand(t *testing.T) {
+	t.Parallel()
+
+	catSol := &solution.Solution{
+		Metadata: solution.Metadata{
+			Name:    "my-app",
+			Version: semver.MustParse("1.2.0-beta.1"),
+		},
+	}
+	catSol.SetPath("catalog:corp:my-app")
+
+	assert.Equal(
+		t,
+		"scafctl get solution --usage --all -f '/tmp/my dir/all-internal.yaml'",
+		BuildUsageCommand(&solution.Solution{}, "/tmp/my dir/all-internal.yaml", "", WithIncludeInternal(true)),
+	)
+	assert.Equal(
+		t,
+		"mycli get solution --usage --all my-app@1.2.0-beta.1 --catalog corp",
+		BuildUsageCommand(
+			catSol,
+			"my-app",
+			"mycli",
+			WithCatalog("corp"),
+			WithVersionConstraint("^1.0.0"),
+			WithPreRelease(true),
+			WithResolvedVersion("1.2.0-beta.1"),
+			WithIncludeInternal(true),
+		),
+	)
+	assert.Equal(
+		t,
+		"scafctl get solution --usage my-app@1.0.0 --catalog corp",
+		BuildUsageCommand(catSol, "my-app@1.0.0", "scafctl", WithCatalog("corp"), WithVersionConstraint("^1.0.0")),
+	)
+	assert.Equal(
+		t,
+		"scafctl get solution --usage oci://ghcr.io/org/solutions/my-app:1.0.0",
+		BuildUsageCommand(&solution.Solution{}, "oci://ghcr.io/org/solutions/my-app:1.0.0", "scafctl", WithPreRelease(true)),
+	)
+	assert.Equal(
+		t,
+		"scafctl get solution --usage --all my-app@1.2.0-beta.1 --catalog corp",
+		BuildUsageCommand(catSol, "my-app@latest", "scafctl", WithCatalog("corp"), WithPreRelease(true), WithIncludeInternal(true)),
+	)
+	assert.Equal(
+		t,
+		"scafctl get solution --usage --all oci://ghcr.io/org/solutions/my-app@1.2.0-beta.1",
+		BuildUsageCommand(catSol, "oci://ghcr.io/org/solutions/my-app:latest", "scafctl", WithPreRelease(true), WithIncludeInternal(true)),
+	)
 }

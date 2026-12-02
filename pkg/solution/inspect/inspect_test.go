@@ -178,7 +178,9 @@ func TestBuildResolverInfos_WithResolvers(t *testing.T) {
 		Spec: solution.Spec{
 			Resolvers: map[string]*resolver.Resolver{
 				"alpha": {
-					Name: "alpha",
+					Name:     "alpha",
+					Explicit: true,
+					Internal: true,
 					Resolve: &resolver.ResolvePhase{
 						With: []resolver.ProviderSource{{Provider: "parameter"}},
 					},
@@ -190,6 +192,8 @@ func TestBuildResolverInfos_WithResolvers(t *testing.T) {
 	require.Len(t, infos, 1)
 	assert.Equal(t, "alpha", infos[0].Name)
 	assert.Contains(t, infos[0].Providers, "parameter")
+	assert.True(t, infos[0].Explicit)
+	assert.True(t, infos[0].Internal)
 }
 
 func TestBuildActionInfos_Empty(t *testing.T) {
@@ -202,12 +206,16 @@ func TestBuildActionInfos_WithActions(t *testing.T) {
 		"deploy": {
 			Name:     "deploy",
 			Provider: "shell",
+			Explicit: true,
+			Internal: true,
 		},
 	}
 	infos := buildActionInfos(actions, nil, "spec.workflow.actions")
 	require.Len(t, infos, 1)
 	assert.Equal(t, "deploy", infos[0].Name)
 	assert.Equal(t, "shell", infos[0].Provider)
+	assert.True(t, infos[0].Explicit)
+	assert.True(t, infos[0].Internal)
 }
 
 func TestBuildActionInfos_UnknownProvider(t *testing.T) {

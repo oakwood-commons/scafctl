@@ -68,6 +68,8 @@ type ResolverInfo struct {
 	Providers   []string            `json:"providers,omitempty" yaml:"providers,omitempty" doc:"Provider names used" maxItems:"20"`
 	DependsOn   []string            `json:"dependsOn,omitempty" yaml:"dependsOn,omitempty" doc:"Resolver dependencies" maxItems:"100"`
 	Conditional bool                `json:"conditional,omitempty" yaml:"conditional,omitempty" doc:"Whether resolver has a when condition"`
+	Explicit    bool                `json:"explicit,omitempty" yaml:"explicit,omitempty" doc:"Whether resolver only runs when explicitly named on the CLI"`
+	Internal    bool                `json:"internal,omitempty" yaml:"internal,omitempty" doc:"Whether resolver is internal and excluded from default output"`
 	Phases      []string            `json:"phases,omitempty" yaml:"phases,omitempty" doc:"Configured phases (resolve, transform, validate)" maxItems:"3"`
 	SourcePos   *sourcepos.Position `json:"sourcePos,omitempty" yaml:"sourcePos,omitempty" doc:"Source file location"`
 }
@@ -78,6 +80,8 @@ type ActionInfo struct {
 	Provider    string              `json:"provider" yaml:"provider" doc:"Provider used by this action" maxLength:"128" example:"shell"`
 	DependsOn   []string            `json:"dependsOn,omitempty" yaml:"dependsOn,omitempty" doc:"Action dependencies" maxItems:"100"`
 	Conditional bool                `json:"conditional,omitempty" yaml:"conditional,omitempty" doc:"Whether action has a when condition"`
+	Explicit    bool                `json:"explicit,omitempty" yaml:"explicit,omitempty" doc:"Whether action only runs when explicitly named on the CLI"`
+	Internal    bool                `json:"internal,omitempty" yaml:"internal,omitempty" doc:"Whether action is an internal helper step"`
 	HasRetry    bool                `json:"hasRetry,omitempty" yaml:"hasRetry,omitempty" doc:"Whether retry is configured"`
 	HasForEach  bool                `json:"hasForEach,omitempty" yaml:"hasForEach,omitempty" doc:"Whether forEach is configured"`
 	SourcePos   *sourcepos.Position `json:"sourcePos,omitempty" yaml:"sourcePos,omitempty" doc:"Source file location"`
@@ -284,6 +288,8 @@ func buildResolverInfos(sol *solution.Solution, sm *sourcepos.SourceMap) []Resol
 			Providers:   extractProviderNames(r),
 			DependsOn:   r.DependsOn,
 			Conditional: r.When != nil,
+			Explicit:    r.Explicit,
+			Internal:    r.Internal,
 			Phases:      extractPhases(r),
 		}
 
@@ -329,6 +335,8 @@ func buildActionInfos(actions map[string]*action.Action, sm *sourcepos.SourceMap
 			Provider:    prov,
 			DependsOn:   act.DependsOn,
 			Conditional: act.When != nil,
+			Explicit:    act.Explicit,
+			Internal:    act.Internal,
 			HasRetry:    act.Retry != nil,
 			HasForEach:  act.ForEach != nil,
 		}
