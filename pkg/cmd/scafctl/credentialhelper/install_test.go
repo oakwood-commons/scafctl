@@ -378,7 +378,7 @@ func TestWriteShimAndIsManagedShim(t *testing.T) {
 	dir := t.TempDir()
 	shimPath := filepath.Join(dir, "shim.sh")
 
-	require.NoError(t, writeShim(target, shimPath, "linux"))
+	require.NoError(t, writeShimWithOptions(target, shimPath, "linux", "", nil))
 
 	data, err := os.ReadFile(shimPath)
 	require.NoError(t, err)
@@ -405,8 +405,8 @@ func TestWriteShim_ReplacesManagedShim(t *testing.T) {
 	shimPath := filepath.Join(dir, "shim.sh")
 
 	// A previously generated managed shim may be replaced.
-	require.NoError(t, writeShim(target, shimPath, "linux"))
-	require.NoError(t, writeShim(target, shimPath, "linux"))
+	require.NoError(t, writeShimWithOptions(target, shimPath, "linux", "", nil))
+	require.NoError(t, writeShimWithOptions(target, shimPath, "linux", "", nil))
 
 	data, err := os.ReadFile(shimPath)
 	require.NoError(t, err)
@@ -421,7 +421,7 @@ func TestWriteShim_RefusesForeignFile(t *testing.T) {
 	shimPath := filepath.Join(dir, "shim.sh")
 	require.NoError(t, os.WriteFile(shimPath, []byte("user data"), 0o644))
 
-	err = writeShim(target, shimPath, "linux")
+	err = writeShimWithOptions(target, shimPath, "linux", "", nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not a managed shim")
 
@@ -442,7 +442,7 @@ func TestWriteShim_ReplacesSymlink(t *testing.T) {
 	shimPath := filepath.Join(dir, "shim.sh")
 	require.NoError(t, os.Symlink(filepath.FromSlash("/nonexistent"), shimPath))
 
-	require.NoError(t, writeShim(target, shimPath, "linux"))
+	require.NoError(t, writeShimWithOptions(target, shimPath, "linux", "", nil))
 
 	data, err := os.ReadFile(shimPath)
 	require.NoError(t, err)
@@ -454,7 +454,7 @@ func TestWriteShim_NonExecutableTarget(t *testing.T) {
 	target := filepath.Join(dir, "does-not-exist")
 	shimPath := filepath.Join(dir, "shim.sh")
 
-	err := writeShim(target, shimPath, "linux")
+	err := writeShimWithOptions(target, shimPath, "linux", "", nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not executable")
 }
@@ -554,7 +554,7 @@ func TestCommandUninstall_RemovesManagedShim(t *testing.T) {
 
 	dir := t.TempDir()
 	shimPath := filepath.Join(dir, credHelperFileName("scafctl", runtime.GOOS))
-	require.NoError(t, writeShim(target, shimPath, runtime.GOOS))
+	require.NoError(t, writeShimWithOptions(target, shimPath, runtime.GOOS, "", nil))
 
 	ioStreams, _, _ := terminal.NewTestIOStreams()
 	cmd := commandUninstall(ioStreams, "scafctl")
@@ -645,8 +645,4 @@ func TestCommandInstallUninstall_DockerRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	_, hasCredsStore := cfg["credsStore"]
 	assert.False(t, hasCredsStore, "credsStore should be removed from docker config")
-}
-
-func writeShim(target, shimPath, goos string) error {
-	return writeShimWithOptions(target, shimPath, goos, "", nil)
 }
