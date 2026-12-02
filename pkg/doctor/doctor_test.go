@@ -1829,3 +1829,26 @@ func TestRun_RelocatedXDGConfigHomeUserMCP(t *testing.T) {
 	assert.Equal(t, StatusWarn, cfgChk.Status)
 	assert.Contains(t, cfgChk.Message, "unrecognized keys")
 }
+
+func TestRun_AuthHandler_ResolvesActiveProfileForTokenScan(t *testing.T) {
+	reg := auth.NewRegistry()
+	h := auth.NewMockHandler("entra")
+	h.SetAuthenticated(&auth.Claims{Email: "dev@example.com"})
+	h.ListCachedTokensResult = []*auth.CachedTokenInfo{
+		{Handler: "entra", TokenKind: "access", IsExpired: false},
+	}
+	require.NoError(t, reg.Register(h))
+
+	ctx := auth.WithRegistry(context.Background(), reg)
+	ctx = auth.WithGlobalProfile(ctx, "work")
+
+	results, err := Run(ctx, Options{
+		BinaryName: "scafctl",
+		Category:   CategoryAuth,
+		Offline:    true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "work", h.LastContextProfile)
+	require.NotEmpty(t, results)
+	assert.Equal(t, StatusPass, results[0].Status)
+}

@@ -116,6 +116,8 @@ func runAuthChecks(ctx context.Context, r *runner) []CheckResult {
 
 func checkRegisteredAuthHandler(ctx context.Context, handler auth.Handler, cfg *config.Config, binName string, offline bool) (CheckResult, bool) {
 	name := handler.Name()
+	profile := auth.ResolveActiveProfile(ctx, name)
+	ctx = auth.WithProfileResolved(auth.WithProfile(ctx, profile))
 	checkName := fmt.Sprintf("auth: %s", name)
 	loginRemediation := fmt.Sprintf("%s auth login %s", binName, name)
 

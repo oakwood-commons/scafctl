@@ -1388,6 +1388,7 @@ func (h *Handler) Logout(ctx context.Context) error {
 
 // ListCachedTokens returns all cached tokens for this handler.
 func (h *Handler) ListCachedTokens(ctx context.Context) ([]*auth.CachedTokenInfo, error) {
+	ctx = h.resolveContextProfile(ctx)
 	tc := h.profileTokenCache(ctx)
 	if tc == nil {
 		return nil, nil
@@ -1432,6 +1433,7 @@ func (h *Handler) ListCachedTokens(ctx context.Context) ([]*auth.CachedTokenInfo
 
 // PurgeExpiredTokens removes all expired access tokens from the cache.
 func (h *Handler) PurgeExpiredTokens(ctx context.Context) (int, error) {
+	ctx = h.resolveContextProfile(ctx)
 	tc := h.profileTokenCache(ctx)
 	if tc == nil {
 		return 0, nil
