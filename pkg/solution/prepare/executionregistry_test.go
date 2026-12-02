@@ -5,9 +5,12 @@ package prepare
 
 import (
 	"context"
+	"slices"
 	"testing"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/stretchr/testify/require"
@@ -64,8 +67,8 @@ func TestBuildExecutionRegistryAPIPreconditions(t *testing.T) {
 	validPluginResolver := func(context.Context, []solution.PluginDependency) ([]catalog.ArtifactInfo, error) {
 		return nil, nil
 	}
-	validAcquire := func(context.Context, []solution.PluginDependency) (func(), error) {
-		return func() {}, nil
+	validAcquire := func(_ context.Context, deps []solution.PluginDependency) (*plugin.Acquisition, error) {
+		return plugin.NewAcquisition(deps, nil), nil
 	}
 
 	tests := []struct {
@@ -124,20 +127,107 @@ func TestPoolBinderNilAcquire(t *testing.T) {
 
 	t.Run("no deps is a valid no-op", func(t *testing.T) {
 		t.Parallel()
-		reg, release, err := PoolBinder(shared, nil)(context.Background(), nil, nil)
+		reg, acq, err := PoolBinder(shared, nil)(context.Background(), nil, nil)
 		require.NoError(t, err)
 		require.Same(t, shared, reg)
-		require.NotNil(t, release)
-		release()
+		require.NotNil(t, acq)
+		acq.Release()
 	})
 
 	t.Run("errors when deps need pinning", func(t *testing.T) {
 		t.Parallel()
-		reg, release, err := PoolBinder(shared, nil)(
+		reg, acq, err := PoolBinder(shared, nil)(
 			context.Background(), []solution.PluginDependency{{Name: "exec"}}, nil,
 		)
 		require.ErrorIs(t, err, errNilAcquire)
 		require.Nil(t, reg)
-		require.Nil(t, release)
+		require.Nil(t, acq)
 	})
+}
+
+// PoolBinder must reject an acquisition that violates the EnsureAndAcquire
+// contract (nil, or deps not index-aligned) instead of panicking downstream,
+// releasing whatever the misbehaving pool did acquire.
+func TestPoolBinderInvalidAcquisition(t *testing.T) {
+	t.Parallel()
+
+	deps := []solution.PluginDependency{{Name: "exec"}}
+	tests := []struct {
+		name         string
+		acquire      func(released *int) EnsureAndAcquireFunc
+		wantReleased int
+	}{
+		{
+			name: "nil acquisition",
+			acquire: func(*int) EnsureAndAcquireFunc {
+				return func(context.Context, []solution.PluginDependency) (*plugin.Acquisition, error) { return nil, nil }
+			},
+		},
+		{
+			name: "mismatched deps",
+			acquire: func(released *int) EnsureAndAcquireFunc {
+				return func(context.Context, []solution.PluginDependency) (*plugin.Acquisition, error) {
+					return plugin.NewAcquisition(nil, func() { (*released)++ }), nil
+				}
+			},
+			wantReleased: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var released int
+			reg, acq, err := PoolBinder(provider.NewCompositeRegistry(), tt.acquire(&released))(context.Background(), deps, nil)
+			require.ErrorIs(t, err, plugin.ErrInvalidAcquisition)
+			require.Nil(t, reg)
+			require.Nil(t, acq)
+			require.Equal(t, tt.wantReleased, released)
+		})
+	}
+}
+
+// The execution registry must route on the deps the pool pinned, not the
+// declared ones: a "latest" declaration resolves to the exact version the
+// request acquired even when a newer version is registered in the shared
+// composite.
+func TestBuildExecutionRegistryAPIRoutesOnPinnedDeps(t *testing.T) {
+	t.Parallel()
+
+	const cat = "test-cat"
+	shared := provider.NewCompositeRegistry()
+	for _, v := range []string{"1.0.0", "2.0.0"} {
+		require.NoError(t, shared.RegisterExternal(
+			&provider.MockProvider{Name: "echo"},
+			provider.WithCatalogName(cat),
+			provider.WithRegistrationVersion(semver.MustParse(v)),
+		))
+	}
+
+	echo := solution.PluginDependency{Name: "echo", Kind: solution.PluginKindProvider, Catalog: cat, Version: "latest"}
+	sol := solReferencing([]string{"echo"}, echo)
+
+	var released int
+	var gotDeps []solution.PluginDependency
+	acquire := func(_ context.Context, deps []solution.PluginDependency) (*plugin.Acquisition, error) {
+		gotDeps = deps
+		pinned := slices.Clone(deps)
+		pinned[0].Version = "1.0.0"
+		return plugin.NewAcquisition(pinned, func() { released++ }), nil
+	}
+
+	reg, cleanup, err := BuildExecutionRegistryAPI(
+		context.Background(), sol, shared, fakeAliasResolver{}, nil, nil, acquire, LockModeBestEffort, nil,
+	)
+	require.NoError(t, err)
+	require.Len(t, gotDeps, 1)
+	require.Equal(t, "latest", gotDeps[0].Version)
+
+	version, source, found := reg.ProviderInfo("echo")
+	require.True(t, found)
+	require.Equal(t, "1.0.0", version)
+	require.Equal(t, cat, source)
+
+	cleanup()
+	cleanup()
+	require.Equal(t, 1, released)
 }

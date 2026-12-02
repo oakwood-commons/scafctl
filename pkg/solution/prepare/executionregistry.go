@@ -22,14 +22,16 @@ import (
 )
 
 // EnsureAndAcquireFunc loads every plugin dependency in deps and pins a
-// reference on each for the duration of a unit of work, returning a release
-// function that drops all acquired references and must be called when the caller
-// is done (typically via defer). Both *plugin.Pool.EnsureAndAcquire and
-// *plugin.VersionPool.EnsureAndAcquire satisfy this signature, so a caller can
-// pass the method value directly. Passing nil is valid only when there are no
-// external plugins to pin; PoolBinder errors with errNilAcquire if a nil
-// acquire is reached with a non-empty dependency set.
-type EnsureAndAcquireFunc func(ctx context.Context, deps []solution.PluginDependency) (release func(), err error)
+// reference on each for the duration of a unit of work. The returned
+// Acquisition carries deps index-aligned with the input, with each acquired
+// provider pinned to the exact version that was loaded, and must be released
+// when the caller is done (typically via defer). Both
+// *plugin.Pool.EnsureAndAcquire and *plugin.VersionPool.EnsureAndAcquire
+// satisfy this signature, so a caller can pass the method value directly.
+// Passing nil is valid only when there are no external plugins to pin;
+// PoolBinder errors with errNilAcquire if a nil acquire is reached with a
+// non-empty dependency set.
+type EnsureAndAcquireFunc func(ctx context.Context, deps []solution.PluginDependency) (*plugin.Acquisition, error)
 
 // fetchPluginFunc fetches a single plugin dependency. *plugin.Fetcher.FetchPlugin
 // satisfies this signature, so callers pass the method value directly and tests

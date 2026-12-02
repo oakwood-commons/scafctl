@@ -2313,11 +2313,11 @@ func (p *SolutionProvider) autoResolveChildProviders(ctx context.Context, sol *s
 		if len(poolDeps) == 0 {
 			return noop, nil
 		}
-		rel, err := pluginPool.EnsureAndAcquire(ctx, poolDeps)
+		acq, err := pluginPool.EnsureAndAcquire(ctx, poolDeps)
 		if err != nil {
 			return nil, fmt.Errorf("auto-fetching child solution providers: %w", err)
 		}
-		return rel, nil
+		return acq.Release, nil
 	}
 
 	if officialProviders == nil || officialProviders.Len() == 0 || pluginFetcher == nil {
@@ -2565,21 +2565,30 @@ func (p *SolutionProvider) resolveChildProvidersWithPolicy(
 			for i, sd := range serverDeps {
 				rawDeps[i] = sd.dep
 			}
-			rel, err := policy.ServerPool.EnsureAndAcquire(ctx, rawDeps)
+			acq, err := policy.ServerPool.EnsureAndAcquire(ctx, rawDeps)
 			if err != nil {
 				if !hasExplicitChildRuntime {
 					return nil, nil, fmt.Errorf("auto-fetching child solution providers: %w", err)
 				}
 			} else {
-				releases = append(releases, rel)
-				for _, sd := range serverDeps {
-					lookupName := sd.dep.ArtifactName()
+				releases = append(releases, acq.Release)
+				// A misbehaving pool is a contract violation, not a load
+				// failure, so fail even under an explicit child runtime.
+				if err := plugin.CheckAcquisition(acq, len(rawDeps)); err != nil {
+					releaseAll()
+					return nil, nil, fmt.Errorf("auto-fetching child solution providers: %w", err)
+				}
+				// acq.Deps is index-aligned with rawDeps and pins the exact
+				// version acquired, so lookups hit the referenced instance.
+				for i, sd := range serverDeps {
+					dep := acq.Deps[i]
+					lookupName := dep.ArtifactName()
 					if lookupName == "" {
 						lookupName = sd.provName
 					}
-					extP, ok := lookupChildExternal(policy.CompositeRegistry, policy.PoolRegistry, lookupName, sd.dep)
+					extP, ok := lookupChildExternal(policy.CompositeRegistry, policy.PoolRegistry, lookupName, dep)
 					if !ok && lookupName != sd.provName {
-						extP, ok = lookupChildExternal(policy.CompositeRegistry, policy.PoolRegistry, sd.provName, sd.dep)
+						extP, ok = lookupChildExternal(policy.CompositeRegistry, policy.PoolRegistry, sd.provName, dep)
 					}
 					if ok {
 						_ = workReg.Register(aliasChildProviderIfNeeded(extP, sd.provName))
@@ -2773,7 +2782,7 @@ func (p *SolutionProvider) executeCheckedChildDeps(
 		if policy != nil && policy.CheckFetched != nil {
 			poolCtx = plugin.WithFetchedPluginCheck(ctx, policy.CheckFetched)
 		}
-		rel, err := pluginPool.EnsureAndAcquire(poolCtx, checkedDeps)
+		acq, err := pluginPool.EnsureAndAcquire(poolCtx, checkedDeps)
 		if err != nil {
 			return nil, fmt.Errorf("auto-fetching child solution providers: %w", err)
 		}
@@ -2793,7 +2802,7 @@ func (p *SolutionProvider) executeCheckedChildDeps(
 				}
 			}
 		}
-		return rel, nil
+		return acq.Release, nil
 	}
 
 	if pluginFetcher == nil {

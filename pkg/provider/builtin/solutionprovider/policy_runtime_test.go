@@ -661,7 +661,7 @@ func TestRuntimeProviderPolicy_CatalogMismatchAliasedChildAndInheritedPinConflic
 			{Name: "env", Kind: solution.PluginKindProvider, Version: "1.0.0"},
 		})
 		require.NoError(t, seedErr)
-		defer relSeed()
+		defer relSeed.Release()
 
 		apiCfg := &config.Config{}
 		apiCfg.APIServer.Plugins.AllowExternal = true

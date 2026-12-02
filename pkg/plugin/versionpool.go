@@ -813,22 +813,25 @@ func (vp *VersionPool) Ensure(ctx context.Context, deps []solution.PluginDepende
 
 // EnsureAndAcquire loads every provider dependency and takes a reference on each
 // ready entry, preventing idle eviction or teardown for the duration of the
-// caller's work. It returns a release function that drops all acquired
-// references and must be called when the caller is done (typically via defer).
+// caller's work. The returned Acquisition must be released when the caller is
+// done (typically via defer).
+//
+// Acquisition.Deps is index-aligned with deps: each acquired provider dep has
+// Version pinned to the exact version the pool resolved (so "latest" and ranges
+// are resolved once per request, here), and every other dep is copied
+// unchanged. Callers must route execution through Acquisition.Deps rather than
+// re-resolving the original constraint, which could select a newer version this
+// acquisition holds no reference on. deps itself is never mutated.
 //
 // Acquisition is atomic with readiness validation (under the entry lock), so a
 // just-readied plugin cannot be torn down before its reference is recorded. If
-// any dependency fails, references already taken in this call are released
-// before the error is returned.
-//
-// Because a constraint dependency resolves its concrete version internally, the
-// release closure captures the resolved entry handles directly; callers never
-// need to name the version that was selected.
+// any dependency fails, references already taken in this call are released and
+// a nil Acquisition is returned with the error.
 //
 // Precondition: every provider dependency must already be resolved to a
 // concrete catalog (dep.Catalog != ""). Callers bind short names via ResolveDeps
 // first; an unresolved dependency fails with ErrUnresolvedDependency.
-func (vp *VersionPool) EnsureAndAcquire(ctx context.Context, deps []solution.PluginDependency) (release func(), err error) {
+func (vp *VersionPool) EnsureAndAcquire(ctx context.Context, deps []solution.PluginDependency) (acq *Acquisition, err error) {
 	ctx, span := vp.tracer().Start(ctx, spanEnsure)
 	defer func() { endSpan(span, err) }()
 	if span.IsRecording() {
@@ -841,8 +844,9 @@ func (vp *VersionPool) EnsureAndAcquire(ctx context.Context, deps []solution.Plu
 		)
 	}
 
+	pinned := slices.Clone(deps)
 	var acquired []*poolEntry
-	for _, dep := range deps {
+	for i, dep := range deps {
 		if dep.Kind != solution.PluginKindProvider {
 			continue
 		}
@@ -853,29 +857,21 @@ func (vp *VersionPool) EnsureAndAcquire(ctx context.Context, deps []solution.Plu
 			}
 			return nil, eErr
 		}
-		if ok {
-			acquired = append(acquired, entry)
-			if isLatestConstraint(dep.Version) && entry != nil && entry.version != nil {
-				id := identity.DependencyToPluginIdentity(dep)
-				vp.mu.RLock()
-				var extra *poolEntry
-				if highest := vp.index.GetLatest(id); highest != nil && highest.GreaterThan(entry.version) {
-					extra = vp.GetByVersion(id, highest)
-				}
-				vp.mu.RUnlock()
-				if extra != nil && extra != entry {
-					if extraEntry, extraOK, extraErr := vp.waitForEntry(ctx, id, extra, true); extraErr == nil && extraOK {
-						acquired = append(acquired, extraEntry)
-					}
-				}
-			}
+		if !ok {
+			continue
+		}
+		acquired = append(acquired, entry)
+		// An entry with no version (an adopted, unversioned plugin) keeps the
+		// declared constraint: there is only one instance to route to.
+		if entry != nil && entry.version != nil {
+			pinned[i].Version = entry.version.String()
 		}
 	}
-	return func() {
+	return NewAcquisition(pinned, func() {
 		for _, e := range acquired {
 			vp.releaseEntry(e)
 		}
-	}, nil
+	}), nil
 }
 
 // countProviderDeps returns how many of deps are provider plugins, the only

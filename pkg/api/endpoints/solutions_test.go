@@ -36,8 +36,8 @@ import (
 // the nil-guard paths of ensureProviderDependencies without a real plugin pool.
 type fakeEnsureAndAcquire struct{}
 
-func (fakeEnsureAndAcquire) EnsureAndAcquire(context.Context, []solution.PluginDependency) (func(), error) {
-	return func() {}, nil
+func (fakeEnsureAndAcquire) EnsureAndAcquire(_ context.Context, deps []solution.PluginDependency) (*plugin.Acquisition, error) {
+	return plugin.NewAcquisition(deps, nil), nil
 }
 
 func newTestHandlerContext(t *testing.T) *api.HandlerContext {

@@ -112,7 +112,10 @@ func (p *Pool) EnsureProvider(ctx context.Context, opts PoolProviderOptions) (re
 		return nil, "", fmt.Errorf("loading plugin for provider %q: %w", opts.Name, catalog.ErrArtifactNotFound)
 	}
 	if p.fetcher != nil {
-		rel, err = p.EnsureAndAcquire(ctx, []solution.PluginDependency{dep})
+		var acq *Acquisition
+		if acq, err = p.EnsureAndAcquire(ctx, []solution.PluginDependency{dep}); err == nil {
+			rel = acq.Release
+		}
 	} else {
 		rel, err = p.ensureCacheOnly(ctx, dep, p.cachedResolveConfig(ctx, opts.BinaryName, opts.CacheDir, nil, logr.Logger{}), opts.ExcludeOfficialCatalog)
 	}

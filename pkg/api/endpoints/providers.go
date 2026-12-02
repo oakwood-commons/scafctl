@@ -40,24 +40,31 @@ func ensureAPIProvider(ctx context.Context, hctx *api.HandlerContext, name strin
 		return nil, nil, huma.NewError(http.StatusForbidden,
 			fmt.Sprintf("failed to load plugin for provider %q: plugin %q: %v", name, dep.ArtifactName(), plugin.ErrPluginDenied))
 	}
-	release, err := hctx.PluginPool.EnsureAndAcquire(ctx, []solution.PluginDependency{dep})
+	acq, err := hctx.PluginPool.EnsureAndAcquire(ctx, []solution.PluginDependency{dep})
 	if err != nil {
 		status := plugin.PoolErrorHTTPStatus(err)
 		return nil, nil, huma.NewError(status, fmt.Sprintf("failed to load plugin for provider %q: %v", name, err))
 	}
+	if err := plugin.CheckAcquisition(acq, 1); err != nil {
+		acq.Release()
+		return nil, nil, huma.NewError(http.StatusInternalServerError, fmt.Sprintf("failed to load plugin for provider %q: %v", name, err))
+	}
+	// Look up the exact version the pool acquired, not the declared
+	// constraint, so a concurrently loaded newer version is never returned.
+	pinned := acq.Deps[0]
 	p, ok := hctx.ProviderRegistry.Get(name)
 	if !ok && hctx.CompositeRegistry != nil {
 		p, ok = hctx.CompositeRegistry.GetExternal(
 			name,
-			provider.WithCatalogName(dep.Catalog),
-			provider.WithVersionOrConstraint(dep.Version),
+			provider.WithCatalogName(pinned.Catalog),
+			provider.WithVersionOrConstraint(pinned.Version),
 		)
 	}
 	if !ok {
-		release()
+		acq.Release()
 		return nil, nil, api.NotFoundError("provider", name)
 	}
-	return plugin.WrapAPISandboxedProvider(p), release, nil
+	return plugin.WrapAPISandboxedProvider(p), acq.Release, nil
 }
 
 // ProviderListItem represents a provider in API responses.

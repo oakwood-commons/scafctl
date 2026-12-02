@@ -279,9 +279,10 @@ type childRuntimePolicyKey struct{}
 
 // ChildAcquirePool is the subset of a server plugin pool (such as *plugin.Pool
 // or *plugin.VersionPool) used by ChildRuntimePolicy to acquire preloaded or
-// lazily-resolved child providers with active reference counting.
+// lazily-resolved child providers with active reference counting. The returned
+// Acquisition's Deps are index-aligned with deps and pin the acquired versions.
 type ChildAcquirePool interface {
-	EnsureAndAcquire(ctx context.Context, deps []solution.PluginDependency) (release func(), err error)
+	EnsureAndAcquire(ctx context.Context, deps []solution.PluginDependency) (*plugin.Acquisition, error)
 }
 
 // ChildRuntimePolicy enforces host-level provider access rules, pool reference

@@ -57,8 +57,8 @@ func (s *stubExternalProvider) Execute(ctx context.Context, in any) (*provider.O
 
 type noopAcquirePool struct{}
 
-func (noopAcquirePool) EnsureAndAcquire(_ context.Context, _ []solution.PluginDependency) (func(), error) {
-	return func() {}, nil
+func (noopAcquirePool) EnsureAndAcquire(_ context.Context, deps []solution.PluginDependency) (*plugin.Acquisition, error) {
+	return plugin.NewAcquisition(deps, nil), nil
 }
 func (noopAcquirePool) Shutdown() {}
 
@@ -1898,7 +1898,7 @@ func (r *replacingAcquirePool) OwnsProviderInstance(p provider.Provider) (soluti
 
 func (r *replacingAcquirePool) RequiresCatalogBinding() bool { return true }
 
-func (r *replacingAcquirePool) EnsureAndAcquire(_ context.Context, _ []solution.PluginDependency) (func(), error) {
+func (r *replacingAcquirePool) EnsureAndAcquire(_ context.Context, deps []solution.PluginDependency) (*plugin.Acquisition, error) {
 	_ = r.compReg.UnregisterExternal("git", r.ver, provider.WithCatalogName(official.CatalogName))
 	if err := r.compReg.RegisterExternal(r.fresh,
 		provider.WithCatalogName(official.CatalogName),
@@ -1906,7 +1906,7 @@ func (r *replacingAcquirePool) EnsureAndAcquire(_ context.Context, _ []solution.
 	); err != nil {
 		return nil, err
 	}
-	return func() {}, nil
+	return plugin.NewAcquisition(deps, nil), nil
 }
 
 func (r *replacingAcquirePool) Shutdown() {}

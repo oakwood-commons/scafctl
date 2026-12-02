@@ -431,13 +431,14 @@ func (p *Pool) Ensure(ctx context.Context, deps []solution.PluginDependency) err
 
 // EnsureAndAcquire ensures all plugins are available and acquires them
 // (increments their refcounts), preventing idle eviction for the duration
-// of the caller's work. Returns a release function that must be called when
-// the caller is done using the plugins (typically via defer).
+// of the caller's work. The returned Acquisition must be released when the
+// caller is done using the plugins (typically via defer). Pool keeps one
+// version per local name, so Acquisition.Deps is an unmodified copy of deps.
 //
 // Acquisition happens atomically with readiness validation (under the entry
 // lock), closing the window where a just-readied plugin could be evicted or
 // torn down before the caller records its reference.
-func (p *Pool) EnsureAndAcquire(ctx context.Context, deps []solution.PluginDependency) (release func(), err error) {
+func (p *Pool) EnsureAndAcquire(ctx context.Context, deps []solution.PluginDependency) (*Acquisition, error) {
 	var acquired []string
 	for _, dep := range deps {
 		if dep.Kind != solution.PluginKindProvider {
@@ -456,11 +457,11 @@ func (p *Pool) EnsureAndAcquire(ctx context.Context, deps []solution.PluginDepen
 		}
 	}
 
-	return func() {
+	return NewAcquisition(slices.Clone(deps), func() {
 		for _, name := range acquired {
 			p.Release(name)
 		}
-	}, nil
+	}), nil
 }
 
 // maxEnsureAttempts bounds version-swap/eviction retries under heavy contention

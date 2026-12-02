@@ -6,10 +6,12 @@ package endpoints
 import (
 	"context"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/humatest"
 	"github.com/go-logr/logr"
 	"github.com/google/jsonschema-go/jsonschema"
@@ -385,6 +387,117 @@ func TestEnsureAPIProvider_Success(t *testing.T) {
 	require.NotNil(t, release)
 	assert.Equal(t, "exec", p.Descriptor().Name)
 	release()
+}
+
+// pinningPool is an api.PluginPool fake whose acquisition pins every dep to a
+// fixed version, regardless of the declared constraint, and counts releases.
+type pinningPool struct {
+	pinVersion string
+	// invalid makes EnsureAndAcquire return an acquisition with no deps,
+	// violating the index-alignment contract.
+	invalid  bool
+	gotDeps  []solution.PluginDependency
+	releases atomic.Int32
+}
+
+func (p *pinningPool) EnsureAndAcquire(_ context.Context, deps []solution.PluginDependency) (*plugin.Acquisition, error) {
+	p.gotDeps = append(p.gotDeps, deps...)
+	if p.invalid {
+		return plugin.NewAcquisition(nil, func() { p.releases.Add(1) }), nil
+	}
+	pinned := make([]solution.PluginDependency, len(deps))
+	copy(pinned, deps)
+	for i := range pinned {
+		pinned[i].Version = p.pinVersion
+	}
+	return plugin.NewAcquisition(pinned, func() { p.releases.Add(1) }), nil
+}
+
+func (p *pinningPool) Shutdown() {}
+
+func newVersionedTestProvider(name, version, inputProp string) *testProvider {
+	return &testProvider{
+		desc: &provider.Descriptor{
+			Name:         name,
+			DisplayName:  name,
+			Description:  "A versioned test provider for unit tests",
+			APIVersion:   "v1",
+			Version:      semver.MustParse(version),
+			Capabilities: []provider.Capability{provider.CapabilityFrom},
+			Category:     "test",
+			Schema:       schemahelper.ObjectSchema(nil, map[string]*jsonschema.Schema{inputProp: schemahelper.StringProp("Input")}),
+			OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+				provider.CapabilityFrom: schemahelper.ObjectSchema(nil, map[string]*jsonschema.Schema{"output": schemahelper.StringProp("Output")}),
+			},
+		},
+	}
+}
+
+// TestProviderEndpoints_UseAcquiredVersion verifies that when the declared
+// dependency is "latest" but the pool acquired v1, detail and schema responses
+// come from v1 even though a newer v2 is also registered.
+func TestProviderEndpoints_UseAcquiredVersion(t *testing.T) {
+	const name = "exec"
+	comp := provider.NewCompositeRegistry()
+	for _, v := range []struct{ version, prop string }{{"1.0.0", "v1Input"}, {"2.0.0", "v2Input"}} {
+		require.NoError(t, comp.RegisterExternal(
+			newVersionedTestProvider(name, v.version, v.prop),
+			provider.WithCatalogName(official.CatalogName),
+			provider.WithRegistrationVersion(semver.MustParse(v.version)),
+		))
+	}
+
+	pool := &pinningPool{pinVersion: "1.0.0"}
+	_, testAPI := humatest.New(t)
+	var shutting int32
+	hctx := &api.HandlerContext{
+		Config:            &config.Config{},
+		IsShuttingDown:    &shutting,
+		StartTime:         time.Now(),
+		ProviderRegistry:  provider.NewRegistry(),
+		CompositeRegistry: comp,
+		PluginPool:        pool,
+		OfficialProviders: official.NewRegistry(),
+	}
+	RegisterProviderEndpoints(testAPI, hctx, "/v1")
+
+	resp := testAPI.Get("/v1/providers/" + name)
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	assert.Contains(t, resp.Body.String(), `"version":"1.0.0"`)
+	assert.Contains(t, resp.Body.String(), "v1Input")
+	assert.NotContains(t, resp.Body.String(), "v2Input")
+
+	resp = testAPI.Get("/v1/providers/" + name + "/schema")
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	assert.Contains(t, resp.Body.String(), "v1Input")
+	assert.NotContains(t, resp.Body.String(), "v2Input")
+
+	require.Len(t, pool.gotDeps, 2)
+	for _, dep := range pool.gotDeps {
+		assert.Equal(t, "latest", dep.Version, "endpoint must request the declared constraint")
+	}
+	assert.Equal(t, int32(2), pool.releases.Load(), "each request must release its acquisition")
+}
+
+// TestEnsureAPIProvider_InvalidAcquisition verifies that a pool returning an
+// acquisition that is not index-aligned yields a 500 instead of a panic, and
+// the acquisition is still released.
+func TestEnsureAPIProvider_InvalidAcquisition(t *testing.T) {
+	pool := &pinningPool{invalid: true}
+	hctx := &api.HandlerContext{
+		ProviderRegistry:  provider.NewRegistry(),
+		PluginPool:        pool,
+		OfficialProviders: official.NewRegistry(),
+	}
+	p, release, err := ensureAPIProvider(context.Background(), hctx, "exec")
+	require.Error(t, err)
+	assert.Nil(t, p)
+	assert.Nil(t, release)
+	var se huma.StatusError
+	require.ErrorAs(t, err, &se)
+	assert.Equal(t, http.StatusInternalServerError, se.GetStatus())
+	assert.Contains(t, err.Error(), plugin.ErrInvalidAcquisition.Error())
+	assert.Equal(t, int32(1), pool.releases.Load())
 }
 
 func TestGetProvider_AutoResolve_Adopted(t *testing.T) {

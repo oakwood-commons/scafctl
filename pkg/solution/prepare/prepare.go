@@ -406,14 +406,14 @@ func finishPrepare(
 			}
 			poolCtx = plugin.WithFetchedPluginCheck(poolCtx, runtimePolicy.CheckFetchedPlugin)
 		}
-		release, ensErr := cfg.pluginPool.EnsureAndAcquire(poolCtx, deps)
+		acq, ensErr := cfg.pluginPool.EnsureAndAcquire(poolCtx, deps)
 		if ensErr != nil {
 			cleanup()
 			return nil, fmt.Errorf("ensuring provider plugins via pool: %w", ensErr)
 		}
 		origCleanup := cleanup
 		cleanup = func() {
-			release()
+			acq.Release()
 			origCleanup()
 		}
 		if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
