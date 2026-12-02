@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl"
+	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -203,7 +204,10 @@ func TestIntegration_CLIGrammar_CatalogWorkflowAndSymmetry(t *testing.T) {
 }
 
 func TestIntegration_CLIGrammar_EmbedderBinaryName(t *testing.T) {
-	t.Parallel()
+	origApp := paths.AppName()
+	t.Cleanup(func() {
+		paths.SetAppName(origApp)
+	})
 
 	streams, _, _ := terminal.NewTestIOStreams()
 	root, cleanup := scafctl.Root(&scafctl.RootOptions{

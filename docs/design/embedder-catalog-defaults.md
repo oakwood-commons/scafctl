@@ -130,12 +130,29 @@ default entries after Viper's merge is complete.
 | Function | Purpose |
 |----------|---------|
 | `config.EnsureDefaults(path)` | Write/merge config file with defaults |
+| `config.EnsureDefaultsWithOptions(path, custom, opts)` | Write/merge defaults while optionally stripping `official` catalog or built-in OAuth client IDs |
 | `config.NewManager(path, opts...)` | Create a config manager |
+| `config.WithAppName(name)` | Scope XDG config/catalog/cache defaults to an embedder binary name |
 | `config.WithBaseConfig(data)` | Inject embedder config layer |
 | `config.WithEnvPrefix(prefix)` | Override env var prefix (e.g., `MYCLI`) |
+| `config.WithDisableOfficialCatalog(true)` | Omit the built-in `official` catalog by default |
+| `config.WithDisableEmbeddedAuthDefaults(true)` | Omit built-in GitHub/Entra OAuth client defaults |
+| `config.WithDisableOfficialProviders(true)` | Disable auto-resolution of official first-party providers |
+| `config.WithDisableOfficialAuthHandlers(true)` | Disable auto-resolution of official first-party auth handlers |
 | `config.IsReservedCatalogName(name)` | Check if a catalog name is reserved |
 | `config.DefaultsYAML()` | Get a copy of the embedded defaults |
 | `config.EmbeddedCatalogDefaults()` | Get parsed default catalog entries |
+
+## Air-Gapped & Enterprise RootOptions
+
+When building a CLI via `scafctl.Root(&scafctl.RootOptions{...})`, set
+`DisableOfficialCatalog`, `DisableEmbeddedAuthDefaults`,
+`DisableOfficialProviders`, and `DisableOfficialAuthHandlers` directly on
+`RootOptions` so runtime config loading, `config reset`, and `auth login` all
+honor your organization's air-gapped policy without extra boilerplate. For
+complete white-label root (`acme ...`), subcommand-mounted (`acme platform ...`),
+and authenticated OTLP/HTTP telemetry examples, see
+[Embedding Guide](embedding.md).
 
 ## Migration Checklist
 

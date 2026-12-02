@@ -94,8 +94,8 @@ func CommandView(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 			opts.AppName = cliParams.BinaryName
 			opts.BinaryName = cliParams.BinaryName
 
-			// Get config path from parent command context
-			if configFlag := cCmd.Root().Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
+			// Get config path from inherited command flags (supports subcommand mounts)
+			if configFlag := cCmd.Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
 				opts.ConfigPath = configFlag.Value.String()
 			}
 

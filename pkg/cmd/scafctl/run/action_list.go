@@ -46,7 +46,8 @@ func (o *ActionOptions) runList(ctx context.Context) error {
 			exitcode.InvalidInput)
 	}
 
-	explicitSource, err := o.resolveExplicitSource(o.BinaryName+" run action", o.Names)
+	invPrefix := settings.InvocationPrefix(o.BinaryName, settings.CommandPrefixFromContext(ctx))
+	explicitSource, err := o.resolveExplicitSource(invPrefix+" run action", o.Names)
 	if err != nil {
 		return o.exitWithCode(ctx, err, exitcode.InvalidInput)
 	}
@@ -83,13 +84,13 @@ func (o *ActionOptions) runList(ctx context.Context) error {
 	if ms.Served != nil && ms.Served.Version != nil {
 		cmdOpts = append(cmdOpts, inspect.WithResolvedVersion(ms.Served.Version.String()))
 	}
-	entries := inspect.BuildActionList(ctx, sol, sel.Source.Ref, o.BinaryName, cmdOpts...)
+	entries := inspect.BuildActionList(ctx, sol, sel.Source.Ref, invPrefix, cmdOpts...)
 	outputOpts := o.actionListOutputOptions(ctx)
 
 	if len(entries) == 0 && !o.Interactive && o.Expression == "" && o.Where == "" &&
 		!kvx.IsStructuredFormat(outputOpts.Format) && !kvx.IsQuietFormat(outputOpts.Format) {
 		if w := writer.FromContext(ctx); w != nil {
-			warnEmptyActionList(w, sol, sel.Source.Ref, o.BinaryName, cmdOpts)
+			warnEmptyActionList(w, sol, sel.Source.Ref, invPrefix, cmdOpts)
 		}
 		return nil
 	}

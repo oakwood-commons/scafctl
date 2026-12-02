@@ -3,7 +3,13 @@
 
 package config
 
-import "slices"
+import (
+	"maps"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+)
 
 // RedactedValue is the placeholder inserted for sensitive fields.
 const RedactedValue = "***REDACTED***"
@@ -14,34 +20,57 @@ const RedactedValue = "***REDACTED***"
 // fields) or as a sanitized mirror. New Config fields do NOT flow through
 // automatically -- they must be added here explicitly.
 type SanitizedConfig struct {
-	Version    int                 `json:"version,omitempty" yaml:"version,omitempty" doc:"Config file version" maximum:"10" example:"1"`
-	Catalogs   []SanitizedCatalog  `json:"catalogs" yaml:"catalogs" doc:"Configured solution catalogs" maxItems:"50"`
-	Settings   Settings            `json:"settings" yaml:"settings" doc:"General application settings"`
-	Logging    LoggingConfig       `json:"logging" yaml:"logging" doc:"Logging configuration"`
-	Telemetry  TelemetryConfig     `json:"telemetry,omitempty" yaml:"telemetry,omitempty" doc:"OpenTelemetry configuration"`
-	HTTPClient HTTPClientConfig    `json:"httpClient" yaml:"httpClient" doc:"HTTP client configuration"`
-	CEL        CELConfig           `json:"cel" yaml:"cel" doc:"CEL expression engine configuration"`
-	GoTemplate GoTemplateConfig    `json:"goTemplate,omitempty" yaml:"goTemplate,omitempty" doc:"Go template engine configuration"`
-	Resolver   ResolverConfig      `json:"resolver" yaml:"resolver" doc:"Resolver execution configuration"`
-	Action     ActionConfig        `json:"action" yaml:"action" doc:"Action execution configuration"`
-	Auth       SanitizedAuth       `json:"auth" yaml:"auth" doc:"Authentication configuration (redacted)"`
-	Build      BuildConfig         `json:"build" yaml:"build" doc:"Build configuration"`
-	APIServer  SanitizedAPIServer  `json:"apiServer,omitempty" yaml:"apiServer,omitempty" doc:"REST API server configuration (TLS key path and opaque auth handler map redacted)"`
-	Discovery  DiscoveryConfig     `json:"discovery,omitempty" yaml:"discovery,omitempty" doc:"Auto-discovery configuration"`
-	Plugins    PluginsConfig       `json:"plugins,omitempty" yaml:"plugins,omitempty" doc:"Plugin management configuration"`
-	Kube       SanitizedKubeConfig `json:"kube,omitempty" yaml:"kube,omitempty" doc:"Kubernetes cluster resolution (resolver headers redacted)"`
+	Version    int                      `json:"version,omitempty" yaml:"version,omitempty" doc:"Config file version" maximum:"10" example:"1"`
+	Catalogs   []SanitizedCatalog       `json:"catalogs" yaml:"catalogs" doc:"Configured solution catalogs" maxItems:"50"`
+	Settings   Settings                 `json:"settings" yaml:"settings" doc:"General application settings"`
+	Logging    LoggingConfig            `json:"logging" yaml:"logging" doc:"Logging configuration"`
+	Telemetry  SanitizedTelemetryConfig `json:"telemetry,omitempty" yaml:"telemetry,omitempty" doc:"OpenTelemetry configuration (headers redacted)"`
+	HTTPClient HTTPClientConfig         `json:"httpClient" yaml:"httpClient" doc:"HTTP client configuration"`
+	CEL        CELConfig                `json:"cel" yaml:"cel" doc:"CEL expression engine configuration"`
+	GoTemplate GoTemplateConfig         `json:"goTemplate,omitempty" yaml:"goTemplate,omitempty" doc:"Go template engine configuration"`
+	Resolver   ResolverConfig           `json:"resolver" yaml:"resolver" doc:"Resolver execution configuration"`
+	Action     ActionConfig             `json:"action" yaml:"action" doc:"Action execution configuration"`
+	Auth       SanitizedAuth            `json:"auth" yaml:"auth" doc:"Authentication configuration (redacted)"`
+	Build      BuildConfig              `json:"build" yaml:"build" doc:"Build configuration"`
+	APIServer  SanitizedAPIServer       `json:"apiServer,omitempty" yaml:"apiServer,omitempty" doc:"REST API server configuration (TLS key path and opaque auth handler map redacted)"`
+	Discovery  DiscoveryConfig          `json:"discovery,omitempty" yaml:"discovery,omitempty" doc:"Auto-discovery configuration"`
+	Plugins    PluginsConfig            `json:"plugins,omitempty" yaml:"plugins,omitempty" doc:"Plugin management configuration"`
+	Kube       SanitizedKubeConfig      `json:"kube,omitempty" yaml:"kube,omitempty" doc:"Kubernetes cluster resolution (resolver headers redacted)"`
 }
 
-// SanitizedCatalog redacts auth tokens from catalog config.
+// SanitizedTelemetryConfig mirrors TelemetryConfig with static request header
+// values redacted -- they can carry bearer tokens or shared collector API keys.
+type SanitizedTelemetryConfig struct {
+	Enabled         *bool             `json:"enabled,omitempty" yaml:"enabled,omitempty" doc:"Enable or disable OpenTelemetry export"`
+	Endpoint        string            `json:"endpoint,omitempty" yaml:"endpoint,omitempty" doc:"OTLP collector endpoint" maxLength:"2048"`
+	Protocol        string            `json:"protocol,omitempty" yaml:"protocol,omitempty" doc:"OTLP transport protocol (grpc or http/protobuf)" enum:"grpc,http/protobuf" maxLength:"32"`
+	Insecure        bool              `json:"insecure,omitempty" yaml:"insecure,omitempty" doc:"Disable TLS for OTLP connection"`
+	ServiceName     string            `json:"serviceName,omitempty" yaml:"serviceName,omitempty" doc:"OTel resource service.name override" maxLength:"255"`
+	SamplerType     string            `json:"samplerType,omitempty" yaml:"samplerType,omitempty" doc:"Trace sampler type" maxLength:"50"`
+	SamplerArg      float64           `json:"samplerArg,omitempty" yaml:"samplerArg,omitempty" doc:"Sampler argument"`
+	Headers         map[string]string `json:"headers,omitempty" yaml:"headers,omitempty" sensitiveMapValues:"true" doc:"Static request headers sent with OTLP exports (values redacted)"`
+	CAFile          string            `json:"caFile,omitempty" yaml:"caFile,omitempty" doc:"Path to PEM-encoded CA certificate bundle" maxLength:"4096"`
+	CACert          string            `json:"caCert,omitempty" yaml:"caCert,omitempty" doc:"Inline PEM-encoded CA certificate bundle" maxLength:"65536"`
+	AuthProvider    string            `json:"authProvider,omitempty" yaml:"authProvider,omitempty" doc:"Registered auth handler selector for OTLP token injection" maxLength:"129"`
+	AuthScope       string            `json:"authScope,omitempty" yaml:"authScope,omitempty" doc:"OAuth scope requested from authProvider" maxLength:"1024"`
+	ShutdownTimeout string            `json:"shutdownTimeout,omitempty" yaml:"shutdownTimeout,omitempty" doc:"Maximum duration to wait when flushing telemetry at process exit" maxLength:"20"`
+}
+
+// SanitizedCatalog redacts auth tokens from catalog config while preserving
+// non-secret catalog connection, discovery, and auth-provider settings.
 type SanitizedCatalog struct {
-	Name          string            `json:"name" yaml:"name" doc:"Catalog name" maxLength:"256" example:"my-catalog"`
-	Type          string            `json:"type" yaml:"type" doc:"Catalog type" maxLength:"64" example:"git"`
-	Path          string            `json:"path,omitempty" yaml:"path,omitempty" doc:"Local filesystem path" maxLength:"1024" example:"/path/to/catalog"`
-	URL           string            `json:"url,omitempty" yaml:"url,omitempty" doc:"Remote URL" maxLength:"2048" example:"https://github.com/org/catalog"`
-	Insecure      bool              `json:"insecure,omitempty" yaml:"insecure,omitempty" doc:"Allow insecure TLS/HTTP for local development and test registries"`
-	Auth          *SanitizedCatAuth `json:"auth,omitempty" yaml:"auth,omitempty" doc:"Authentication settings (redacted)"`
-	ArtifactKinds []string          `json:"artifactKinds,omitempty" yaml:"artifactKinds,omitempty" doc:"Artifact kinds served by this catalog (solution, provider, auth-handler); empty means all kinds" maxItems:"3"`
-	Metadata      map[string]string `json:"metadata,omitempty" yaml:"metadata,omitempty" doc:"Additional metadata"`
+	Name              string            `json:"name" yaml:"name" doc:"Catalog name" maxLength:"256" example:"my-catalog"`
+	Type              string            `json:"type" yaml:"type" doc:"Catalog type" maxLength:"64" example:"git"`
+	Path              string            `json:"path,omitempty" yaml:"path,omitempty" doc:"Local filesystem path" maxLength:"4096" example:"/path/to/catalog"`
+	URL               string            `json:"url,omitempty" yaml:"url,omitempty" doc:"Remote URL" maxLength:"2048" example:"https://github.com/org/catalog"`
+	Insecure          bool              `json:"insecure,omitempty" yaml:"insecure,omitempty" doc:"Allow insecure TLS/HTTP for local development and test registries"`
+	Auth              *SanitizedCatAuth `json:"auth,omitempty" yaml:"auth,omitempty" doc:"Authentication settings (redacted)"`
+	AuthProvider      string            `json:"authProvider,omitempty" yaml:"authProvider,omitempty" doc:"Auth handler name for automatic token injection" maxLength:"64" example:"github"`
+	AuthScope         string            `json:"authScope,omitempty" yaml:"authScope,omitempty" doc:"OAuth scope for auth provider token requests" maxLength:"1024" example:"https://management.azure.com/.default"`
+	DiscoveryStrategy DiscoveryStrategy `json:"discoveryStrategy,omitempty" yaml:"discoveryStrategy,omitempty" doc:"Artifact discovery strategy" maxLength:"10" example:"auto"`
+	ArtifactKinds     []string          `json:"artifactKinds,omitempty" yaml:"artifactKinds,omitempty" doc:"Artifact kinds served by this catalog (solution, provider, auth-handler); empty means all kinds" maxItems:"3"`
+	Metadata          map[string]string `json:"metadata,omitempty" yaml:"metadata,omitempty" doc:"Additional metadata"`
+	HTTPClient        *HTTPClientConfig `json:"httpClient,omitempty" yaml:"httpClient,omitempty" doc:"Per-catalog HTTP client overrides"`
 }
 
 // SanitizedCatAuth contains only non-sensitive catalog auth fields.
@@ -63,28 +92,88 @@ type SanitizedAuth struct {
 	TrustedVerificationDomains []string                        `json:"trustedVerificationDomains,omitempty" yaml:"trustedVerificationDomains,omitempty" doc:"Additional trusted domains for device code verification URIs" maxItems:"50"`
 }
 
-// SanitizedEntraAuth contains only non-sensitive Entra ID fields.
+// SanitizedEntraAuth contains non-sensitive Entra ID fields and redacted credential placeholders.
 type SanitizedEntraAuth struct {
-	ClientID      string   `json:"clientId,omitempty" yaml:"clientId,omitempty" doc:"Entra ID application client ID" maxLength:"256" example:"00000000-0000-0000-0000-000000000000"`
-	TenantID      string   `json:"tenantId,omitempty" yaml:"tenantId,omitempty" doc:"Entra ID tenant ID" maxLength:"256" example:"00000000-0000-0000-0000-000000000000"`
-	DefaultScopes []string `json:"defaultScopes,omitempty" yaml:"defaultScopes,omitempty" doc:"Default OAuth scopes" maxItems:"20"`
-	DefaultFlow   string   `json:"defaultFlow,omitempty" yaml:"defaultFlow,omitempty" doc:"Default interactive auth flow. Defaults to interactive; set device_code for headless environments." maxLength:"32" example:"interactive"`
+	HTTPClient         *HTTPClientConfig                 `json:"httpClient,omitempty" yaml:"httpClient,omitempty" doc:"HTTP client overrides for Entra"`
+	ClientID           string                            `json:"clientId,omitempty" yaml:"clientId,omitempty" doc:"Entra ID application client ID" maxLength:"256" example:"00000000-0000-0000-0000-000000000000"`
+	TenantID           string                            `json:"tenantId,omitempty" yaml:"tenantId,omitempty" doc:"Entra ID tenant ID" maxLength:"256" example:"00000000-0000-0000-0000-000000000000"`
+	Authority          string                            `json:"authority,omitempty" yaml:"authority,omitempty" doc:"Azure AD authority URL" maxLength:"256" example:"https://login.microsoftonline.com"`
+	DefaultScopes      []string                          `json:"defaultScopes,omitempty" yaml:"defaultScopes,omitempty" doc:"Default OAuth scopes" maxItems:"20"`
+	DefaultFlow        string                            `json:"defaultFlow,omitempty" yaml:"defaultFlow,omitempty" doc:"Default interactive auth flow. Defaults to interactive; set device_code for headless environments." maxLength:"32" example:"interactive"`
+	FederatedTokenFile string                            `json:"federatedTokenFile,omitempty" yaml:"federatedTokenFile,omitempty" doc:"Path to workload identity federation token file" maxLength:"1024" example:"/var/run/secrets/tokens/oidc-token"` //nolint:gosec // G101: file path, not a credential
+	FederatedToken     string                            `json:"federatedToken,omitempty" yaml:"federatedToken,omitempty" sensitive:"true" doc:"Federated token (redacted)" maxLength:"8192" example:"***REDACTED***"`                                 //nolint:gosec // G101: holds RedactedValue placeholder, never plaintext
+	ClientSecret       string                            `json:"clientSecret,omitempty" yaml:"clientSecret,omitempty" sensitive:"true" doc:"Client secret (redacted)" maxLength:"128" example:"***REDACTED***"`                                        //nolint:gosec // G101/G117: holds RedactedValue placeholder, never plaintext
+	ActiveProfile      string                            `json:"activeProfile,omitempty" yaml:"activeProfile,omitempty" doc:"Default auth profile" maxLength:"64" example:"work"`
+	Profiles           map[string]*SanitizedEntraProfile `json:"profiles,omitempty" yaml:"profiles,omitempty" doc:"Named auth profiles (credentials redacted)"`
 }
 
-// SanitizedGitHubAuth contains only non-sensitive GitHub auth fields.
+// SanitizedEntraProfile mirrors EntraProfileConfig with credentials redacted.
+type SanitizedEntraProfile struct {
+	HTTPClient         *HTTPClientConfig `json:"httpClient,omitempty" yaml:"httpClient,omitempty" doc:"HTTP client overrides for Entra"`
+	ClientID           string            `json:"clientId,omitempty" yaml:"clientId,omitempty" doc:"Entra ID application client ID" maxLength:"256" example:"00000000-0000-0000-0000-000000000000"`
+	TenantID           string            `json:"tenantId,omitempty" yaml:"tenantId,omitempty" doc:"Entra ID tenant ID" maxLength:"256" example:"00000000-0000-0000-0000-000000000000"`
+	Authority          string            `json:"authority,omitempty" yaml:"authority,omitempty" doc:"Azure AD authority URL" maxLength:"256" example:"https://login.microsoftonline.com"`
+	DefaultScopes      []string          `json:"defaultScopes,omitempty" yaml:"defaultScopes,omitempty" doc:"Default OAuth scopes" maxItems:"20"`
+	DefaultFlow        string            `json:"defaultFlow,omitempty" yaml:"defaultFlow,omitempty" doc:"Default interactive auth flow" maxLength:"32" example:"interactive"`
+	FederatedTokenFile string            `json:"federatedTokenFile,omitempty" yaml:"federatedTokenFile,omitempty" doc:"Path to workload identity federation token file" maxLength:"1024" example:"/var/run/secrets/tokens/oidc-token"` //nolint:gosec // G101: file path, not a credential
+	FederatedToken     string            `json:"federatedToken,omitempty" yaml:"federatedToken,omitempty" sensitive:"true" doc:"Federated token (redacted)" maxLength:"8192" example:"***REDACTED***"`                                 //nolint:gosec // G101: holds RedactedValue placeholder, never plaintext
+	ClientSecret       string            `json:"clientSecret,omitempty" yaml:"clientSecret,omitempty" sensitive:"true" doc:"Client secret (redacted)" maxLength:"128" example:"***REDACTED***"`                                        //nolint:gosec // G101/G117: holds RedactedValue placeholder, never plaintext
+}
+
+// SanitizedGitHubAuth contains non-sensitive GitHub auth fields and redacted credential placeholders.
 type SanitizedGitHubAuth struct {
-	ClientID      string   `json:"clientId,omitempty" yaml:"clientId,omitempty" doc:"GitHub OAuth app client ID" maxLength:"256" example:"Iv1.abc123"`
-	Hostname      string   `json:"hostname,omitempty" yaml:"hostname,omitempty" doc:"GitHub hostname" maxLength:"256" example:"github.com"`
-	DefaultScopes []string `json:"defaultScopes,omitempty" yaml:"defaultScopes,omitempty" doc:"Default OAuth scopes" maxItems:"20"`
+	HTTPClient           *HTTPClientConfig                  `json:"httpClient,omitempty" yaml:"httpClient,omitempty" doc:"HTTP client overrides for GitHub"`
+	ClientID             string                             `json:"clientId,omitempty" yaml:"clientId,omitempty" doc:"GitHub OAuth app client ID" maxLength:"256" example:"Iv1.abc123"`
+	ClientSecret         string                             `json:"clientSecret,omitempty" yaml:"clientSecret,omitempty" sensitive:"true" doc:"GitHub OAuth app client secret (redacted)" maxLength:"64" example:"***REDACTED***"` //nolint:gosec // G117: holds RedactedValue placeholder, never plaintext
+	Hostname             string                             `json:"hostname,omitempty" yaml:"hostname,omitempty" doc:"GitHub hostname" maxLength:"256" example:"github.com"`
+	DefaultScopes        []string                           `json:"defaultScopes,omitempty" yaml:"defaultScopes,omitempty" doc:"Default OAuth scopes" maxItems:"20"`
+	AppID                int64                              `json:"appId,omitempty" yaml:"appId,omitempty" doc:"GitHub App ID" maximum:"1000000000" example:"123456"`
+	InstallationID       int64                              `json:"installationId,omitempty" yaml:"installationId,omitempty" doc:"GitHub App installation ID" maximum:"1000000000" example:"78901234"`
+	PrivateKeyPath       string                             `json:"privateKeyPath,omitempty" yaml:"privateKeyPath,omitempty" sensitive:"true" doc:"Path to GitHub App private key file (redacted)" maxLength:"1024" example:"***REDACTED***"`
+	PrivateKey           string                             `json:"privateKey,omitempty" yaml:"privateKey,omitempty" sensitive:"true" doc:"Inline GitHub App private key (redacted)" maxLength:"8192" example:"***REDACTED***"` //nolint:gosec // G101/G117: holds RedactedValue placeholder, never plaintext
+	PrivateKeySecretName string                             `json:"privateKeySecretName,omitempty" yaml:"privateKeySecretName,omitempty" doc:"Secret store key for the GitHub App private key" maxLength:"255" example:"github-app-key"`
+	ActiveProfile        string                             `json:"activeProfile,omitempty" yaml:"activeProfile,omitempty" doc:"Default auth profile" maxLength:"64" example:"work"`
+	Profiles             map[string]*SanitizedGitHubProfile `json:"profiles,omitempty" yaml:"profiles,omitempty" doc:"Named auth profiles (credentials redacted)"`
 }
 
-// SanitizedGCPAuth contains only non-sensitive GCP auth fields.
+// SanitizedGitHubProfile mirrors GitHubProfileConfig with credentials redacted.
+type SanitizedGitHubProfile struct {
+	HTTPClient           *HTTPClientConfig `json:"httpClient,omitempty" yaml:"httpClient,omitempty" doc:"HTTP client overrides for GitHub"`
+	ClientID             string            `json:"clientId,omitempty" yaml:"clientId,omitempty" doc:"GitHub OAuth app client ID" maxLength:"256" example:"Iv1.abc123"`
+	ClientSecret         string            `json:"clientSecret,omitempty" yaml:"clientSecret,omitempty" sensitive:"true" doc:"GitHub OAuth app client secret (redacted)" maxLength:"64" example:"***REDACTED***"` //nolint:gosec // G117: holds RedactedValue placeholder, never plaintext
+	Hostname             string            `json:"hostname,omitempty" yaml:"hostname,omitempty" doc:"GitHub hostname" maxLength:"256" example:"github.com"`
+	DefaultScopes        []string          `json:"defaultScopes,omitempty" yaml:"defaultScopes,omitempty" doc:"Default OAuth scopes" maxItems:"20"`
+	AppID                int64             `json:"appId,omitempty" yaml:"appId,omitempty" doc:"GitHub App ID" maximum:"1000000000" example:"123456"`
+	InstallationID       int64             `json:"installationId,omitempty" yaml:"installationId,omitempty" doc:"GitHub App installation ID" maximum:"1000000000" example:"78901234"`
+	PrivateKeyPath       string            `json:"privateKeyPath,omitempty" yaml:"privateKeyPath,omitempty" sensitive:"true" doc:"Path to GitHub App private key file (redacted)" maxLength:"1024" example:"***REDACTED***"`
+	PrivateKey           string            `json:"privateKey,omitempty" yaml:"privateKey,omitempty" sensitive:"true" doc:"Inline GitHub App private key (redacted)" maxLength:"8192" example:"***REDACTED***"` //nolint:gosec // G101/G117: holds RedactedValue placeholder, never plaintext
+	PrivateKeySecretName string            `json:"privateKeySecretName,omitempty" yaml:"privateKeySecretName,omitempty" doc:"Secret store key for the GitHub App private key" maxLength:"255" example:"github-app-key"`
+}
+
+// SanitizedGCPAuth contains non-sensitive GCP auth fields and redacted credential placeholders.
 type SanitizedGCPAuth struct {
-	ClientID                  string   `json:"clientId,omitempty" yaml:"clientId,omitempty" doc:"GCP OAuth client ID" maxLength:"256" example:"123456789.apps.googleusercontent.com"`
-	GCPClientCredential       string   `json:"gcpClientCredential,omitempty" yaml:"gcpClientCredential,omitempty" doc:"GCP client credential file path" maxLength:"1024" example:"/path/to/credentials.json"`
-	DefaultScopes             []string `json:"defaultScopes,omitempty" yaml:"defaultScopes,omitempty" doc:"Default OAuth scopes" maxItems:"20"`
-	ImpersonateServiceAccount string   `json:"impersonateServiceAccount,omitempty" yaml:"impersonateServiceAccount,omitempty" doc:"Service account to impersonate" maxLength:"512" example:"sa@project.iam.gserviceaccount.com"`
-	Project                   string   `json:"project,omitempty" yaml:"project,omitempty" doc:"GCP project ID" maxLength:"256" example:"my-gcp-project"`
+	HTTPClient                *HTTPClientConfig               `json:"httpClient,omitempty" yaml:"httpClient,omitempty" doc:"HTTP client overrides for GCP"`
+	ClientID                  string                          `json:"clientId,omitempty" yaml:"clientId,omitempty" doc:"GCP OAuth client ID" maxLength:"256" example:"123456789.apps.googleusercontent.com"`
+	GCPClientCredential       string                          `json:"gcpClientCredential,omitempty" yaml:"gcpClientCredential,omitempty" sensitive:"true" doc:"GCP client credential (redacted)" maxLength:"1024" example:"***REDACTED***"`
+	DefaultScopes             []string                        `json:"defaultScopes,omitempty" yaml:"defaultScopes,omitempty" doc:"Default OAuth scopes" maxItems:"20"`
+	ImpersonateServiceAccount string                          `json:"impersonateServiceAccount,omitempty" yaml:"impersonateServiceAccount,omitempty" doc:"Service account to impersonate" maxLength:"512" example:"sa@project.iam.gserviceaccount.com"`
+	Project                   string                          `json:"project,omitempty" yaml:"project,omitempty" doc:"GCP project ID" maxLength:"256" example:"my-gcp-project"`
+	ServiceAccountKeyFile     string                          `json:"serviceAccountKeyFile,omitempty" yaml:"serviceAccountKeyFile,omitempty" sensitive:"true" doc:"Path to GCP service account key JSON file (redacted)" maxLength:"1024" example:"***REDACTED***"`
+	ExternalAccountFile       string                          `json:"externalAccountFile,omitempty" yaml:"externalAccountFile,omitempty" doc:"Path to GCP workload identity federation config file" maxLength:"1024" example:"/etc/gcp/wif.json"`
+	ActiveProfile             string                          `json:"activeProfile,omitempty" yaml:"activeProfile,omitempty" doc:"Default auth profile" maxLength:"64" example:"work"`
+	Profiles                  map[string]*SanitizedGCPProfile `json:"profiles,omitempty" yaml:"profiles,omitempty" doc:"Named auth profiles (credentials redacted)"`
+}
+
+// SanitizedGCPProfile mirrors GCPProfileConfig with credentials redacted.
+type SanitizedGCPProfile struct {
+	HTTPClient                *HTTPClientConfig `json:"httpClient,omitempty" yaml:"httpClient,omitempty" doc:"HTTP client overrides for GCP"`
+	ClientID                  string            `json:"clientId,omitempty" yaml:"clientId,omitempty" doc:"GCP OAuth client ID" maxLength:"256" example:"123456789.apps.googleusercontent.com"`
+	ClientSecret              string            `json:"clientSecret,omitempty" yaml:"clientSecret,omitempty" sensitive:"true" doc:"OAuth 2.0 client secret (redacted)" maxLength:"255" example:"***REDACTED***"` //nolint:gosec // G117: holds RedactedValue placeholder, never plaintext
+	DefaultScopes             []string          `json:"defaultScopes,omitempty" yaml:"defaultScopes,omitempty" doc:"Default OAuth scopes" maxItems:"20"`
+	ImpersonateServiceAccount string            `json:"impersonateServiceAccount,omitempty" yaml:"impersonateServiceAccount,omitempty" doc:"Service account to impersonate" maxLength:"512" example:"sa@project.iam.gserviceaccount.com"`
+	Project                   string            `json:"project,omitempty" yaml:"project,omitempty" doc:"GCP project ID" maxLength:"256" example:"my-gcp-project"`
+	ServiceAccountKeyFile     string            `json:"serviceAccountKeyFile,omitempty" yaml:"serviceAccountKeyFile,omitempty" sensitive:"true" doc:"Path to GCP service account key JSON file (redacted)" maxLength:"1024" example:"***REDACTED***"`
+	ExternalAccountFile       string            `json:"externalAccountFile,omitempty" yaml:"externalAccountFile,omitempty" doc:"Path to GCP workload identity federation config file" maxLength:"1024" example:"/etc/gcp/wif.json"`
 }
 
 // SanitizedCustomOAuth2 mirrors CustomOAuth2Config with sensitive credential
@@ -96,13 +185,13 @@ type SanitizedCustomOAuth2 struct {
 	TokenURL                  string                              `json:"tokenURL,omitempty" yaml:"tokenURL,omitempty" doc:"OAuth2 token endpoint" maxLength:"2048"`
 	DeviceAuthURL             string                              `json:"deviceAuthURL,omitempty" yaml:"deviceAuthURL,omitempty" doc:"OAuth2 device authorization endpoint" maxLength:"2048"`
 	ClientID                  string                              `json:"clientID,omitempty" yaml:"clientID,omitempty" doc:"OAuth2 client ID" maxLength:"256" example:"my-app-client-id"`
-	ClientSecret              string                              `json:"clientSecret,omitempty" yaml:"clientSecret,omitempty" doc:"OAuth2 client secret (redacted)" maxLength:"4096" example:"[REDACTED]"`                                            //nolint:gosec // G117: holds RedactedValue placeholder, never plaintext
-	FederatedToken            string                              `json:"federatedToken,omitempty" yaml:"federatedToken,omitempty" doc:"Federated token reference (redacted)" maxLength:"4096" example:"[REDACTED]"`                                   //nolint:gosec // G101: holds RedactedValue placeholder
+	ClientSecret              string                              `json:"clientSecret,omitempty" yaml:"clientSecret,omitempty" sensitive:"true" doc:"OAuth2 client secret (redacted)" maxLength:"4096" example:"[REDACTED]"`                           //nolint:gosec // G117: holds RedactedValue placeholder, never plaintext
+	FederatedToken            string                              `json:"federatedToken,omitempty" yaml:"federatedToken,omitempty" sensitive:"true" doc:"Federated token reference (redacted)" maxLength:"4096" example:"[REDACTED]"`                  //nolint:gosec // G101: holds RedactedValue placeholder
 	FederatedTokenFile        string                              `json:"federatedTokenFile,omitempty" yaml:"federatedTokenFile,omitempty" doc:"Path to projected federated token file" maxLength:"4096" example:"/var/run/secrets/tokens/oidc-token"` //nolint:gosec // G101: file path, not credential
 	Audience                  string                              `json:"audience,omitempty" yaml:"audience,omitempty" doc:"Target audience for workload identity" maxLength:"1024" example:"api://my-target-service"`
 	WorkloadIdentityGrantType string                              `json:"workloadIdentityGrantType,omitempty" yaml:"workloadIdentityGrantType,omitempty" doc:"Workload identity grant type" maxLength:"32" enum:"client_credentials,token_exchange" example:"client_credentials"`
 	SubjectTokenType          string                              `json:"subjectTokenType,omitempty" yaml:"subjectTokenType,omitempty" doc:"RFC 8693 subject token type" maxLength:"256" example:"urn:ietf:params:oauth:token-type:jwt"`
-	Token                     string                              `json:"token,omitempty" yaml:"token,omitempty" doc:"Static bearer token reference (redacted)" maxLength:"4096" example:"[REDACTED]"` //nolint:gosec // G101: holds RedactedValue placeholder
+	Token                     string                              `json:"token,omitempty" yaml:"token,omitempty" sensitive:"true" doc:"Static bearer token reference (redacted)" maxLength:"4096" example:"[REDACTED]"` //nolint:gosec // G101: holds RedactedValue placeholder
 	Username                  string                              `json:"username,omitempty" yaml:"username,omitempty" doc:"Static/robot username" maxLength:"4096" example:"myorg+ci_robot"`
 	Scopes                    []string                            `json:"scopes,omitempty" yaml:"scopes,omitempty" doc:"Default OAuth scopes" maxItems:"20"`
 	DefaultFlow               string                              `json:"defaultFlow,omitempty" yaml:"defaultFlow,omitempty" doc:"Default OAuth2 flow" maxLength:"32" enum:"interactive,device_code,client_credentials,workload_identity,pat" example:"interactive"`
@@ -137,7 +226,7 @@ type SanitizedTokenExchange struct {
 // authorize the registration request.
 type SanitizedDynamicClientRegistration struct {
 	RegistrationEndpoint string         `json:"registrationEndpoint,omitempty" yaml:"registrationEndpoint,omitempty" doc:"RFC 7591 Dynamic Client Registration endpoint" maxLength:"2048" example:"https://idp.example.com/register"`
-	InitialAccessToken   string         `json:"initialAccessToken,omitempty" yaml:"initialAccessToken,omitempty" doc:"Initial access token (redacted)" maxLength:"4096" example:"[REDACTED]"` //nolint:gosec // G101: holds RedactedValue placeholder
+	InitialAccessToken   string         `json:"initialAccessToken,omitempty" yaml:"initialAccessToken,omitempty" sensitive:"true" doc:"Initial access token (redacted)" maxLength:"4096" example:"[REDACTED]"` //nolint:gosec // G101: holds RedactedValue placeholder
 	ClientMetadata       map[string]any `json:"clientMetadata,omitempty" yaml:"clientMetadata,omitempty" doc:"Client metadata for dynamic registration"`
 }
 
@@ -171,7 +260,7 @@ type SanitizedHostnameResolverSource struct {
 	URL          string            `json:"url,omitempty" yaml:"url,omitempty" doc:"Inventory endpoint URL" maxLength:"2048"`
 	AuthProvider string            `json:"authProvider,omitempty" yaml:"authProvider,omitempty" doc:"Auth handler name" maxLength:"64"`
 	AuthScope    string            `json:"authScope,omitempty" yaml:"authScope,omitempty" doc:"OAuth scope" maxLength:"1024"`
-	Headers      map[string]string `json:"headers,omitempty" yaml:"headers,omitempty" doc:"Additional static request headers (values redacted)"`
+	Headers      map[string]string `json:"headers,omitempty" yaml:"headers,omitempty" sensitiveMapValues:"true" doc:"Additional static request headers (values redacted)"`
 }
 
 // SanitizedKubeConfig mirrors KubeConfig.
@@ -223,7 +312,7 @@ type SanitizedAPIServer struct {
 type SanitizedAPITLSConfig struct {
 	Enabled bool   `json:"enabled,omitempty" yaml:"enabled,omitempty" doc:"Enable TLS"`
 	Cert    string `json:"cert,omitempty" yaml:"cert,omitempty" doc:"Path to TLS certificate file" maxLength:"4096"`
-	Key     string `json:"key,omitempty" yaml:"key,omitempty" doc:"Path to TLS private key file (redacted)" maxLength:"4096"`
+	Key     string `json:"key,omitempty" yaml:"key,omitempty" sensitive:"true" doc:"Path to TLS private key file (redacted)" maxLength:"4096"`
 }
 
 // SanitizedAPIAuthConfig mirrors APIAuthConfig with the opaque Handlers plugin
@@ -231,7 +320,7 @@ type SanitizedAPITLSConfig struct {
 // carry credentials.
 type SanitizedAPIAuthConfig struct {
 	AzureOIDC APIAzureOIDCConfig `json:"azureOIDC,omitempty" yaml:"azureOIDC,omitempty" doc:"Azure AD OIDC configuration"`
-	Handlers  map[string]string  `json:"handlers,omitempty" yaml:"handlers,omitempty" doc:"Auth handler plugin settings keyed by handler name (values redacted)"`
+	Handlers  map[string]string  `json:"handlers,omitempty" yaml:"handlers,omitempty" sensitiveMapValues:"true" doc:"Auth handler plugin settings keyed by handler name (values redacted)"`
 }
 
 // SanitizeConfig creates a sanitized copy of the config with sensitive values
@@ -243,8 +332,8 @@ func SanitizeConfig(cfg *Config) SanitizedConfig {
 		Version:    cfg.Version,
 		Settings:   cfg.Settings,
 		Logging:    cfg.Logging,
-		Telemetry:  cfg.Telemetry,
-		HTTPClient: cfg.HTTPClient,
+		Telemetry:  sanitizeTelemetry(cfg.Telemetry),
+		HTTPClient: *cloneHTTPClientConfig(&cfg.HTTPClient),
 		CEL:        cfg.CEL,
 		GoTemplate: cfg.GoTemplate,
 		Resolver:   cfg.Resolver,
@@ -263,13 +352,17 @@ func SanitizeConfig(cfg *Config) SanitizedConfig {
 	s.Catalogs = make([]SanitizedCatalog, 0, len(cfg.Catalogs))
 	for _, cat := range cfg.Catalogs {
 		sc := SanitizedCatalog{
-			Name:          cat.Name,
-			Type:          cat.Type,
-			Path:          cat.Path,
-			URL:           cat.URL,
-			Insecure:      cat.Insecure,
-			ArtifactKinds: slices.Clone(cat.ArtifactKinds),
-			Metadata:      cat.Metadata,
+			Name:              cat.Name,
+			Type:              cat.Type,
+			Path:              cat.Path,
+			URL:               cat.URL,
+			Insecure:          cat.Insecure,
+			AuthProvider:      cat.AuthProvider,
+			AuthScope:         cat.AuthScope,
+			DiscoveryStrategy: cat.DiscoveryStrategy,
+			ArtifactKinds:     slices.Clone(cat.ArtifactKinds),
+			Metadata:          maps.Clone(cat.Metadata),
+			HTTPClient:        cloneHTTPClientConfig(cat.HTTPClient),
 		}
 		if cat.Auth != nil {
 			sc.Auth = &SanitizedCatAuth{
@@ -282,34 +375,16 @@ func SanitizeConfig(cfg *Config) SanitizedConfig {
 
 	// Sanitize auth -- redact secrets
 	s.Auth.Browser = cfg.Auth.Browser
-	s.Auth.HTTPClient = cfg.Auth.HTTPClient
-	s.Auth.TrustedVerificationDomains = cfg.Auth.TrustedVerificationDomains
+	s.Auth.HTTPClient = cloneHTTPClientConfig(cfg.Auth.HTTPClient)
+	s.Auth.TrustedVerificationDomains = slices.Clone(cfg.Auth.TrustedVerificationDomains)
 	if cfg.Auth.Entra != nil {
-		s.Auth.Entra = &SanitizedEntraAuth{
-			ClientID:      cfg.Auth.Entra.ClientID,
-			TenantID:      cfg.Auth.Entra.TenantID,
-			DefaultScopes: cfg.Auth.Entra.DefaultScopes,
-			DefaultFlow:   cfg.Auth.Entra.DefaultFlow,
-		}
+		s.Auth.Entra = sanitizeEntraAuth(cfg.Auth.Entra)
 	}
 	if cfg.Auth.GitHub != nil {
-		s.Auth.GitHub = &SanitizedGitHubAuth{
-			ClientID:      cfg.Auth.GitHub.ClientID,
-			Hostname:      cfg.Auth.GitHub.Hostname,
-			DefaultScopes: cfg.Auth.GitHub.DefaultScopes,
-		}
+		s.Auth.GitHub = sanitizeGitHubAuth(cfg.Auth.GitHub)
 	}
 	if cfg.Auth.GCP != nil {
-		gcp := &SanitizedGCPAuth{
-			ClientID:                  cfg.Auth.GCP.ClientID,
-			DefaultScopes:             cfg.Auth.GCP.DefaultScopes,
-			ImpersonateServiceAccount: cfg.Auth.GCP.ImpersonateServiceAccount,
-			Project:                   cfg.Auth.GCP.Project,
-		}
-		if cfg.Auth.GCP.ClientSecret != "" {
-			gcp.GCPClientCredential = RedactedValue
-		}
-		s.Auth.GCP = gcp
+		s.Auth.GCP = sanitizeGCPAuth(cfg.Auth.GCP)
 	}
 	if len(cfg.Auth.CustomOAuth2) > 0 {
 		s.Auth.CustomOAuth2 = make([]SanitizedCustomOAuth2, 0, len(cfg.Auth.CustomOAuth2))
@@ -514,4 +589,390 @@ func sanitizeAPIServer(api APIServerConfig) SanitizedAPIServer {
 		}
 	}
 	return out
+}
+
+// sanitizeTelemetry preserves all non-sensitive telemetry fields and redacts
+// static OTLP header values.
+func sanitizeTelemetry(t TelemetryConfig) SanitizedTelemetryConfig {
+	var enabled *bool
+	if t.Enabled != nil {
+		v := *t.Enabled
+		enabled = &v
+	}
+	out := SanitizedTelemetryConfig{
+		Enabled:         enabled,
+		Endpoint:        t.Endpoint,
+		Protocol:        t.Protocol,
+		Insecure:        t.Insecure,
+		ServiceName:     t.ServiceName,
+		SamplerType:     t.SamplerType,
+		SamplerArg:      t.SamplerArg,
+		CAFile:          t.CAFile,
+		CACert:          t.CACert,
+		AuthProvider:    t.AuthProvider,
+		AuthScope:       t.AuthScope,
+		ShutdownTimeout: t.ShutdownTimeout,
+	}
+	if len(t.Headers) > 0 {
+		out.Headers = make(map[string]string, len(t.Headers))
+		for k := range t.Headers {
+			out.Headers[k] = RedactedValue
+		}
+	}
+	return out
+}
+
+func cloneHTTPClientConfig(in *HTTPClientConfig) *HTTPClientConfig {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	if in.AllowedPrivateCIDRs != nil {
+		cidrs := slices.Clone(*in.AllowedPrivateCIDRs)
+		cp.AllowedPrivateCIDRs = &cidrs
+	}
+	return &cp
+}
+
+func sanitizeEntraAuth(in *EntraAuthConfig) *SanitizedEntraAuth {
+	out := &SanitizedEntraAuth{
+		HTTPClient:         cloneHTTPClientConfig(in.HTTPClient),
+		ClientID:           in.ClientID,
+		TenantID:           in.TenantID,
+		Authority:          in.Authority,
+		DefaultScopes:      slices.Clone(in.DefaultScopes),
+		DefaultFlow:        in.DefaultFlow,
+		FederatedTokenFile: in.FederatedTokenFile,
+		ActiveProfile:      in.ActiveProfile,
+	}
+	if in.FederatedToken != "" {
+		out.FederatedToken = RedactedValue
+	}
+	if in.ClientSecret != "" {
+		out.ClientSecret = RedactedValue
+	}
+	if len(in.Profiles) > 0 {
+		out.Profiles = make(map[string]*SanitizedEntraProfile, len(in.Profiles))
+		for name, p := range in.Profiles {
+			if p == nil {
+				out.Profiles[name] = &SanitizedEntraProfile{}
+				continue
+			}
+			sp := &SanitizedEntraProfile{
+				HTTPClient:         cloneHTTPClientConfig(p.HTTPClient),
+				ClientID:           p.ClientID,
+				TenantID:           p.TenantID,
+				Authority:          p.Authority,
+				DefaultScopes:      slices.Clone(p.DefaultScopes),
+				DefaultFlow:        p.DefaultFlow,
+				FederatedTokenFile: p.FederatedTokenFile,
+			}
+			if p.FederatedToken != "" {
+				sp.FederatedToken = RedactedValue
+			}
+			if p.ClientSecret != "" {
+				sp.ClientSecret = RedactedValue
+			}
+			out.Profiles[name] = sp
+		}
+	}
+	return out
+}
+
+func sanitizeGitHubAuth(in *GitHubAuthConfig) *SanitizedGitHubAuth {
+	out := &SanitizedGitHubAuth{
+		HTTPClient:           cloneHTTPClientConfig(in.HTTPClient),
+		ClientID:             in.ClientID,
+		Hostname:             in.Hostname,
+		DefaultScopes:        slices.Clone(in.DefaultScopes),
+		AppID:                in.AppID,
+		InstallationID:       in.InstallationID,
+		PrivateKeySecretName: in.PrivateKeySecretName,
+		ActiveProfile:        in.ActiveProfile,
+	}
+	if in.ClientSecret != "" {
+		out.ClientSecret = RedactedValue
+	}
+	if in.PrivateKeyPath != "" {
+		out.PrivateKeyPath = RedactedValue
+	}
+	if in.PrivateKey != "" {
+		out.PrivateKey = RedactedValue
+	}
+	if len(in.Profiles) > 0 {
+		out.Profiles = make(map[string]*SanitizedGitHubProfile, len(in.Profiles))
+		for name, p := range in.Profiles {
+			if p == nil {
+				out.Profiles[name] = &SanitizedGitHubProfile{}
+				continue
+			}
+			sp := &SanitizedGitHubProfile{
+				HTTPClient:           cloneHTTPClientConfig(p.HTTPClient),
+				ClientID:             p.ClientID,
+				Hostname:             p.Hostname,
+				DefaultScopes:        slices.Clone(p.DefaultScopes),
+				AppID:                p.AppID,
+				InstallationID:       p.InstallationID,
+				PrivateKeySecretName: p.PrivateKeySecretName,
+			}
+			if p.ClientSecret != "" {
+				sp.ClientSecret = RedactedValue
+			}
+			if p.PrivateKeyPath != "" {
+				sp.PrivateKeyPath = RedactedValue
+			}
+			if p.PrivateKey != "" {
+				sp.PrivateKey = RedactedValue
+			}
+			out.Profiles[name] = sp
+		}
+	}
+	return out
+}
+
+func sanitizeGCPAuth(in *GCPAuthConfig) *SanitizedGCPAuth {
+	out := &SanitizedGCPAuth{
+		HTTPClient:                cloneHTTPClientConfig(in.HTTPClient),
+		ClientID:                  in.ClientID,
+		DefaultScopes:             slices.Clone(in.DefaultScopes),
+		ImpersonateServiceAccount: in.ImpersonateServiceAccount,
+		Project:                   in.Project,
+		ExternalAccountFile:       in.ExternalAccountFile,
+		ActiveProfile:             in.ActiveProfile,
+	}
+	if in.ClientSecret != "" {
+		out.GCPClientCredential = RedactedValue
+	}
+	if in.ServiceAccountKeyFile != "" {
+		out.ServiceAccountKeyFile = RedactedValue
+	}
+	if len(in.Profiles) > 0 {
+		out.Profiles = make(map[string]*SanitizedGCPProfile, len(in.Profiles))
+		for name, p := range in.Profiles {
+			if p == nil {
+				out.Profiles[name] = &SanitizedGCPProfile{}
+				continue
+			}
+			sp := &SanitizedGCPProfile{
+				HTTPClient:                cloneHTTPClientConfig(p.HTTPClient),
+				ClientID:                  p.ClientID,
+				DefaultScopes:             slices.Clone(p.DefaultScopes),
+				ImpersonateServiceAccount: p.ImpersonateServiceAccount,
+				Project:                   p.Project,
+				ExternalAccountFile:       p.ExternalAccountFile,
+			}
+			if p.ClientSecret != "" {
+				sp.ClientSecret = RedactedValue
+			}
+			if p.ServiceAccountKeyFile != "" {
+				sp.ServiceAccountKeyFile = RedactedValue
+			}
+			out.Profiles[name] = sp
+		}
+	}
+	return out
+}
+
+// LookupSanitizedValue resolves dottedKey against the fail-closed SanitizedConfig
+// struct graph without JSON round-tripping, preserving zero-valued safe fields
+// (such as false booleans, 0 numbers, and empty strings) while returning
+// (nil, false) for any field excluded from the sanitized allowlist.
+func LookupSanitizedValue(cfg *Config, dottedKey string) (any, bool) {
+	if cfg == nil {
+		return nil, false
+	}
+	trimmed := strings.TrimSpace(dottedKey)
+	if trimmed == "" {
+		return nil, false
+	}
+	parts := strings.Split(trimmed, ".")
+	sanitized := SanitizeConfig(cfg)
+	return lookupSanitizedReflect(reflect.ValueOf(sanitized), parts)
+}
+
+func lookupSanitizedReflect(v reflect.Value, parts []string) (any, bool) {
+	if !v.IsValid() {
+		return nil, false
+	}
+	if len(parts) == 0 {
+		for v.Kind() == reflect.Interface {
+			if v.IsNil() {
+				return nil, false
+			}
+			v = v.Elem()
+		}
+		if v.Kind() == reflect.Pointer {
+			if v.IsNil() {
+				if v.Type().Elem().Kind() == reflect.Struct {
+					return reflect.Zero(v.Type().Elem()).Interface(), true
+				}
+				return nil, false
+			}
+			return v.Interface(), true
+		}
+		if v.Kind() == reflect.Map && v.IsNil() {
+			return reflect.MakeMap(v.Type()).Interface(), true
+		}
+		if v.Kind() == reflect.Slice && v.IsNil() {
+			return reflect.MakeSlice(v.Type(), 0, 0).Interface(), true
+		}
+		return v.Interface(), true
+	}
+
+	for v.Kind() == reflect.Interface || v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			if v.Kind() == reflect.Pointer && v.Type().Elem().Kind() == reflect.Struct {
+				v = reflect.Zero(v.Type().Elem())
+				break
+			}
+			return nil, false
+		}
+		v = v.Elem()
+	}
+
+	head, rest := parts[0], parts[1:]
+	if v.Kind() == reflect.Struct {
+		idx, sf, ok := findSanitizedStructField(v.Type(), head)
+		if !ok {
+			return nil, false
+		}
+		if sf.Tag.Get("sensitive") == "true" {
+			if len(rest) == 0 {
+				return RedactedValue, true
+			}
+			return nil, false
+		}
+		if sf.Tag.Get("sensitiveMapValues") == "true" && len(rest) > 0 {
+			return RedactedValue, true
+		}
+		return lookupSanitizedReflect(v.Field(idx), rest)
+	}
+	if v.Kind() == reflect.Map {
+		if v.IsNil() || v.Type().Key().Kind() != reflect.String {
+			return nil, false
+		}
+		mv := v.MapIndex(reflect.ValueOf(head))
+		if !mv.IsValid() {
+			iter := v.MapRange()
+			for iter.Next() {
+				if strings.EqualFold(iter.Key().String(), head) {
+					mv = iter.Value()
+					break
+				}
+			}
+		}
+		if !mv.IsValid() {
+			return nil, false
+		}
+		return lookupSanitizedReflect(mv, rest)
+	}
+	if v.Kind() == reflect.Slice {
+		idx, err := strconv.Atoi(head)
+		if err != nil || idx < 0 || idx >= v.Len() {
+			return nil, false
+		}
+		return lookupSanitizedReflect(v.Index(idx), rest)
+	}
+	return nil, false
+}
+
+func findSanitizedStructField(t reflect.Type, key string) (int, reflect.StructField, bool) {
+	ciIdx := -1
+	var ciField reflect.StructField
+	for i := range t.NumField() {
+		sf := t.Field(i)
+		if !sf.IsExported() {
+			continue
+		}
+		name := sanitizedFieldTagName(sf)
+		if name == "" || name == "-" {
+			continue
+		}
+		if name == key {
+			return i, sf, true
+		}
+		if ciIdx == -1 && strings.EqualFold(name, key) {
+			ciIdx = i
+			ciField = sf
+		}
+	}
+	if ciIdx >= 0 {
+		return ciIdx, ciField, true
+	}
+	return -1, reflect.StructField{}, false
+}
+
+func sanitizedFieldTagName(sf reflect.StructField) string {
+	if jt := sf.Tag.Get("json"); jt != "" {
+		name, _, _ := strings.Cut(jt, ",")
+		if name != "" && name != "-" {
+			return name
+		}
+	}
+	if yt := sf.Tag.Get("yaml"); yt != "" {
+		name, _, _ := strings.Cut(yt, ",")
+		if name != "" && name != "-" {
+			return name
+		}
+	}
+	return sf.Name
+}
+
+// IsSensitiveConfigKey reports whether dottedKey targets or traverses a
+// credential-bearing or excluded field according to the SanitizedConfig allowlist.
+func IsSensitiveConfigKey(dottedKey string) bool {
+	trimmed := strings.TrimSpace(dottedKey)
+	if trimmed == "" {
+		return false
+	}
+	parts := strings.Split(trimmed, ".")
+	t := reflect.TypeFor[SanitizedConfig]()
+	for _, part := range parts {
+		for t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		if t.Kind() == reflect.Struct {
+			_, sf, ok := findSanitizedStructField(t, part)
+			if !ok {
+				return true
+			}
+			if sf.Tag.Get("sensitive") == "true" || sf.Tag.Get("sensitiveMapValues") == "true" {
+				return true
+			}
+			t = sf.Type
+			continue
+		}
+		if t.Kind() == reflect.Map {
+			if t.Key().Kind() != reflect.String {
+				return true
+			}
+			t = t.Elem()
+			if t.Kind() == reflect.Interface {
+				return true
+			}
+			continue
+		}
+		if t.Kind() == reflect.Slice {
+			if _, err := strconv.Atoi(part); err != nil {
+				return true
+			}
+			t = t.Elem()
+			continue
+		}
+		return false
+	}
+	return false
+}
+
+// RedactConfigValueForKey returns RedactedValue when key targets a sensitive or
+// excluded configuration path (such as telemetry.headers.*) or when value is a
+// secret reference, and returns value unchanged otherwise.
+func RedactConfigValueForKey(key string, value any) any {
+	if IsSensitiveConfigKey(key) {
+		return RedactedValue
+	}
+	if s, ok := value.(string); ok && IsSecretRef(s) {
+		return RedactedValue
+	}
+	return value
 }

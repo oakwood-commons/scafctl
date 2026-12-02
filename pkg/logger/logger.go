@@ -169,88 +169,102 @@ func Get(logLevel slog.Level) *logr.Logger {
 // If telemetry.Setup has been called before this function, the otellogr sink
 // will forward log records to the configured OTel LoggerProvider. Otherwise
 // the noop provider is used, which is safe for unit tests.
+// NewWithOptions creates a fresh logr.Logger with the given options, binding its
+// otellogr sink to the currently registered OTel LoggerProvider so multiple
+// in-process CLI invocations each honor their own log level and exporter lifecycle.
+// On the first call in a process it also seeds the fallback global logger.
+func NewWithOptions(opts Options) *logr.Logger {
+	lgr := buildLogger(opts)
+	once.Do(func() {
+		globalLogrLogger = lgr
+	})
+	return lgr
+}
+
 func GetWithOptions(opts Options) *logr.Logger {
 	once.Do(func() {
-		// If level is set to LogLevelNone, return a noop logger
-		if opts.Level >= LogLevelNone {
-			gl := logr.Discard()
-			globalLogrLogger = &gl
-			return
-		}
-
-		buildInfo, _ := debug.ReadBuildInfo()
-		goVersion := ""
-		if buildInfo != nil {
-			goVersion = buildInfo.GoVersion
-		}
-
-		// ── Sink 1: slog handler for local console/file output ───────────────
-		slogLevel := &slog.LevelVar{}
-		slogLevel.Set(opts.Level)
-
-		// Determine output destination
-		var slogWriter io.Writer = os.Stderr
-		if opts.FilePath != "" {
-			f, err := os.OpenFile(opts.FilePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-			switch {
-			case err != nil:
-				fmt.Fprintf(os.Stderr, "WARNING: failed to open log file %q: %v, falling back to stderr\n", opts.FilePath, err)
-			case opts.AlsoStderr:
-				slogWriter = io.MultiWriter(os.Stderr, f)
-			default:
-				slogWriter = f
-			}
-		}
-
-		handlerOpts := &slog.HandlerOptions{
-			Level:     slogLevel,
-			AddSource: true,
-			ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
-				if a.Key == slog.TimeKey && !opts.Timestamps {
-					return slog.Attr{} // drop timestamp
-				}
-				if a.Key == slog.TimeKey {
-					a.Key = TimeStampKey
-				}
-				if a.Key == slog.MessageKey {
-					a.Key = MessageKey
-				}
-				return a
-			},
-		}
-
-		var slogHandler slog.Handler
-		if opts.Format == FormatJSON {
-			slogHandler = slog.NewJSONHandler(slogWriter, handlerOpts)
-		} else {
-			slogHandler = slog.NewTextHandler(slogWriter, handlerOpts)
-		}
-
-		// Add static fields (commit, version, build time, go version)
-		slogHandler = slogHandler.WithAttrs([]slog.Attr{
-			slog.String(CommitKey, settings.VersionInformation.Commit),
-			slog.String(VersionKey, settings.VersionInformation.BuildVersion),
-			slog.String(BuildTimeKey, settings.VersionInformation.BuildTime),
-			slog.String(GoVersionKey, goVersion),
-		})
-
-		consoleSink := logr.FromSlogHandler(slogHandler).GetSink()
-
-		// ── Sink 2: otellogr forwarding to global OTel LoggerProvider ────────
-		// Uses otel.GetLoggerProvider() which returns the provider set by
-		// telemetry.Setup(). If Setup has not been called, this is the noop provider
-		// and nothing is exported — safe for unit tests.
-		otelSink := otellogr.NewLogSink(settings.CliBinaryName,
-			otellogr.WithLoggerProvider(otel.GetLoggerProvider()),
-		)
-
-		gl := logr.New(newMultiSink(consoleSink, otelSink))
-		globalLogrLogger = &gl
+		globalLogrLogger = buildLogger(opts)
 	})
 	if globalLogrLogger == nil {
 		return &defaultNoopLogger
 	}
 	return globalLogrLogger
+}
+
+func buildLogger(opts Options) *logr.Logger {
+	if opts.Level >= LogLevelNone {
+		gl := logr.Discard()
+		return &gl
+	}
+
+	buildInfo, _ := debug.ReadBuildInfo()
+	goVersion := ""
+	if buildInfo != nil {
+		goVersion = buildInfo.GoVersion
+	}
+
+	// ── Sink 1: slog handler for local console/file output ───────────────
+	slogLevel := &slog.LevelVar{}
+	slogLevel.Set(opts.Level)
+
+	// Determine output destination
+	var slogWriter io.Writer = os.Stderr
+	if opts.FilePath != "" {
+		f, err := os.OpenFile(opts.FilePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		switch {
+		case err != nil:
+			fmt.Fprintf(os.Stderr, "WARNING: failed to open log file %q: %v, falling back to stderr\n", opts.FilePath, err)
+		case opts.AlsoStderr:
+			slogWriter = io.MultiWriter(os.Stderr, f)
+		default:
+			slogWriter = f
+		}
+	}
+
+	handlerOpts := &slog.HandlerOptions{
+		Level:     slogLevel,
+		AddSource: true,
+		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+			if a.Key == slog.TimeKey && !opts.Timestamps {
+				return slog.Attr{} // drop timestamp
+			}
+			if a.Key == slog.TimeKey {
+				a.Key = TimeStampKey
+			}
+			if a.Key == slog.MessageKey {
+				a.Key = MessageKey
+			}
+			return a
+		},
+	}
+
+	var slogHandler slog.Handler
+	if opts.Format == FormatJSON {
+		slogHandler = slog.NewJSONHandler(slogWriter, handlerOpts)
+	} else {
+		slogHandler = slog.NewTextHandler(slogWriter, handlerOpts)
+	}
+
+	// Add static fields (commit, version, build time, go version)
+	slogHandler = slogHandler.WithAttrs([]slog.Attr{
+		slog.String(CommitKey, settings.VersionInformation.Commit),
+		slog.String(VersionKey, settings.VersionInformation.BuildVersion),
+		slog.String(BuildTimeKey, settings.VersionInformation.BuildTime),
+		slog.String(GoVersionKey, goVersion),
+	})
+
+	consoleSink := logr.FromSlogHandler(slogHandler).GetSink()
+
+	// ── Sink 2: otellogr forwarding to global OTel LoggerProvider ────────
+	// Uses otel.GetLoggerProvider() which returns the provider set by
+	// telemetry.Setup(). If Setup has not been called, this is the noop provider
+	// and nothing is exported — safe for unit tests.
+	otelSink := otellogr.NewLogSink(settings.CliBinaryName,
+		otellogr.WithLoggerProvider(otel.GetLoggerProvider()),
+	)
+
+	gl := logr.New(newMultiSink(consoleSink, otelSink))
+	return &gl
 }
 
 // WithLogger returns a new context with the provided logr.Logger attached.

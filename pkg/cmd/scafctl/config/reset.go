@@ -74,7 +74,7 @@ func CommandReset(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 			opts.IOStreams = ioStreams
 			opts.CliParams = cliParams
 
-			if configFlag := cCmd.Root().Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
+			if configFlag := cCmd.Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
 				opts.ConfigPath = configFlag.Value.String()
 			}
 
@@ -102,10 +102,18 @@ func (o *ResetOptions) Run(ctx context.Context) error {
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
+	binName := ""
+	if o.CliParams != nil {
+		binName = o.CliParams.BinaryName
+	}
+	if binName == "" {
+		binName = paths.AppNameFromContext(ctx)
+	}
+
 	configPath := o.ConfigPath
 	if configPath == "" {
 		var err error
-		configPath, err = paths.ConfigFile()
+		configPath, err = paths.ConfigFileFor(binName)
 		if err != nil {
 			err = fmt.Errorf("failed to determine config path: %w", err)
 			w.Errorf("%v", err)
@@ -120,16 +128,20 @@ func (o *ResetOptions) Run(ctx context.Context) error {
 		return exitcode.WithCode(err, exitcode.ConfigError)
 	}
 
-	// Re-create from defaults. Use embedder defaults when available so
-	// that an embedding CLI (e.g. mycli) resets to its own defaults
-	// rather than scafctl's built-in defaults.
+	// Re-create from defaults. Use embedder defaults and toggle options when
+	// available so that an embedding CLI resets to its own defaults rather
+	// than scafctl's built-in defaults.
 	baseDefaults := appconfig.BaseDefaultsFromContext(ctx)
-	var ensureErr error
-	if len(baseDefaults) > 0 {
-		ensureErr = appconfig.EnsureDefaultsWith(configPath, baseDefaults)
-	} else {
-		ensureErr = appconfig.EnsureDefaults(configPath)
+	ensureOpts := appconfig.EnsureDefaultsOptionsFromContext(ctx)
+	if cfg := appconfig.FromContext(ctx); cfg != nil {
+		if cfg.Settings.DisableOfficialCatalog {
+			ensureOpts.DisableOfficialCatalog = true
+		}
+		if cfg.Settings.DisableEmbeddedAuthDefaults {
+			ensureOpts.DisableEmbeddedAuthDefaults = true
+		}
 	}
+	ensureErr := appconfig.EnsureDefaultsWithOptions(configPath, baseDefaults, ensureOpts)
 	if ensureErr != nil {
 		err := fmt.Errorf("writing default config: %w", ensureErr)
 		w.Errorf("%v", err)
@@ -143,8 +155,8 @@ func (o *ResetOptions) Run(ctx context.Context) error {
 			name string
 			path string
 		}{
-			{"cache", paths.CacheDir()},
-			{"data", paths.DataDir()},
+			{"cache", paths.CacheDirFor(binName)},
+			{"data", paths.DataDirFor(binName)},
 		}
 
 		for _, d := range dirs {

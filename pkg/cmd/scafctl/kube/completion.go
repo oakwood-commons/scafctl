@@ -66,10 +66,10 @@ func clusterNames(infos []kubeapi.ClusterInfo) []string {
 	return names
 }
 
-// configPathFromCmd returns the value of the root --config flag, or "" when the
+// configPathFromCmd returns the value of the inherited --config flag, or "" when the
 // flag is absent (config then resolves via the default XDG path).
 func configPathFromCmd(cmd *cobra.Command) string {
-	if f := cmd.Root().Flag("config"); f != nil {
+	if f := cmd.Flag("config"); f != nil {
 		return f.Value.String()
 	}
 	return ""

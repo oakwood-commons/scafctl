@@ -18,6 +18,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 )
 
@@ -51,6 +52,8 @@ type HandlerContext struct {
 	Logger           logr.Logger
 	IsShuttingDown   *int32
 	StartTime        time.Time
+	Version          string
+	EngineVersion    string
 
 	// PluginFetcher enables auto-fetching of plugin binaries from catalogs
 	// at request time. Used by the solution test endpoint (planned) to resolve
@@ -147,4 +150,26 @@ func (hc *HandlerContext) ShuttingDown() bool {
 		return false
 	}
 	return atomic.LoadInt32(hc.IsShuttingDown) == 1
+}
+
+// EffectiveVersion returns the server's primary version (embedder VersionExtra
+// when configured, falling back to EngineVersion).
+func (hc *HandlerContext) EffectiveVersion() string {
+	if hc != nil {
+		if hc.Version != "" {
+			return hc.Version
+		}
+		if hc.ServerContext != nil {
+			return settings.EffectiveVersionFromContext(hc.ServerContext)
+		}
+	}
+	return settings.EngineVersion()
+}
+
+// EffectiveEngineVersion returns the underlying scafctl engine version.
+func (hc *HandlerContext) EffectiveEngineVersion() string {
+	if hc != nil && hc.EngineVersion != "" {
+		return hc.EngineVersion
+	}
+	return settings.EngineVersion()
 }

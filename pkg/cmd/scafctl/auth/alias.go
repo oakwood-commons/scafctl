@@ -86,9 +86,9 @@ func requireHostnameCapability(cmd *cobra.Command, handlerName string) error {
 	return nil
 }
 
-// configPathFromCmd returns the value of the root --config flag, if set.
+// configPathFromCmd returns the value of the inherited --config flag, if set.
 func configPathFromCmd(cmd *cobra.Command) string {
-	if f := cmd.Root().Flag("config"); f != nil {
+	if f := cmd.Flag("config"); f != nil {
 		return f.Value.String()
 	}
 	return ""
@@ -115,7 +115,7 @@ func commandAliasSet(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *
 				return err
 			}
 
-			mgr := config.NewManager(configPathFromCmd(cmd))
+			mgr := config.NewManager(configPathFromCmd(cmd), config.ManagerOptionsFromContext(cmd.Context())...)
 			cfg, err := mgr.Load()
 			if err != nil {
 				return exitcode.WithCode(fmt.Errorf("loading config: %w", err), exitcode.GeneralError)
@@ -155,7 +155,7 @@ func commandAliasList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ 
 			outputFlags.AppName = cliParams.BinaryName
 			handlerName := args[0]
 
-			mgr := config.NewManager(configPathFromCmd(cmd))
+			mgr := config.NewManager(configPathFromCmd(cmd), config.ManagerOptionsFromContext(cmd.Context())...)
 			cfg, err := mgr.Load()
 			if err != nil {
 				return exitcode.WithCode(fmt.Errorf("loading config: %w", err), exitcode.GeneralError)
@@ -208,7 +208,7 @@ func commandAliasRemove(cliParams *settings.Run, _ *terminal.IOStreams, _ string
 				return err
 			}
 
-			mgr := config.NewManager(configPathFromCmd(cmd))
+			mgr := config.NewManager(configPathFromCmd(cmd), config.ManagerOptionsFromContext(cmd.Context())...)
 			cfg, err := mgr.Load()
 			if err != nil {
 				return exitcode.WithCode(fmt.Errorf("loading config: %w", err), exitcode.GeneralError)

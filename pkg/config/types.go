@@ -185,6 +185,13 @@ type Settings struct {
 	// not fall back to the scafctl community catalog.
 	DisableOfficialCatalog bool `json:"disableOfficialCatalog,omitempty" yaml:"disableOfficialCatalog,omitempty" mapstructure:"disableOfficialCatalog" doc:"Disable the built-in official catalog"`
 
+	// DisableEmbeddedAuthDefaults prevents built-in OAuth client defaults
+	// (auth.github and auth.entra from defaults.yaml) from being written to or
+	// backfilled into on-disk configuration or used as runtime login scope
+	// fallbacks. Embedders set this when shipping organization-specific OAuth
+	// client registrations via ConfigDefaults.
+	DisableEmbeddedAuthDefaults bool `json:"disableEmbeddedAuthDefaults,omitempty" yaml:"disableEmbeddedAuthDefaults,omitempty" mapstructure:"disableEmbeddedAuthDefaults" doc:"Disable built-in GitHub and Entra OAuth client defaults"`
+
 	// DisableOfficialProviders prevents auto-resolution of official first-party
 	// providers (published to ghcr.io/oakwood-commons).
 	// When true, providers must be either built-in or explicitly declared in
@@ -218,14 +225,24 @@ type VersionCheckConfig struct {
 
 // TelemetryConfig holds OpenTelemetry configuration.
 type TelemetryConfig struct {
-	// Endpoint is the OTLP gRPC exporter endpoint (e.g. localhost:4317).
-	// Equivalent to the OTEL_EXPORTER_OTLP_ENDPOINT environment variable.
-	// When empty, tracing and OTel log export are disabled (noop providers).
-	Endpoint string `json:"endpoint,omitempty" yaml:"endpoint,omitempty" mapstructure:"endpoint" doc:"OTLP gRPC exporter endpoint" example:"localhost:4317" maxLength:"2048"`
+	// Enabled explicitly enables or disables OpenTelemetry export. When nil,
+	// telemetry is active whenever Endpoint (or OTEL_EXPORTER_OTLP_ENDPOINT) is
+	// non-empty and no opt-out environment variable is set. Setting Enabled to
+	// false disables even an embedder-configured default endpoint.
+	Enabled *bool `json:"enabled,omitempty" yaml:"enabled,omitempty" mapstructure:"enabled" doc:"Enable or disable OpenTelemetry export (nil defaults to enabled when an endpoint is configured)"`
 
-	// Insecure disables TLS for the OTLP gRPC connection. Useful for local
+	// Endpoint is the OTLP collector endpoint (e.g. localhost:4317 or
+	// https://otel.example.com). Equivalent to OTEL_EXPORTER_OTLP_ENDPOINT.
+	// When empty, tracing, metrics, and OTel log export use noop providers.
+	Endpoint string `json:"endpoint,omitempty" yaml:"endpoint,omitempty" mapstructure:"endpoint" doc:"OTLP collector endpoint (host:port or http(s):// URL)" example:"https://otel.example.com" maxLength:"2048"`
+
+	// Protocol selects the OTLP transport protocol: "grpc" (default) or "http/protobuf".
+	// Equivalent to OTEL_EXPORTER_OTLP_PROTOCOL.
+	Protocol string `json:"protocol,omitempty" yaml:"protocol,omitempty" mapstructure:"protocol" doc:"OTLP transport protocol (grpc or http/protobuf)" enum:"grpc,http/protobuf" example:"http/protobuf" maxLength:"32"`
+
+	// Insecure disables TLS for the OTLP connection. Useful for local
 	// development setups where the collector has no TLS configured.
-	Insecure bool `json:"insecure,omitempty" yaml:"insecure,omitempty" mapstructure:"insecure" doc:"Disable TLS for OTLP gRPC connection (development only)"`
+	Insecure bool `json:"insecure,omitempty" yaml:"insecure,omitempty" mapstructure:"insecure" doc:"Disable TLS for OTLP connection (development only)"`
 
 	// ServiceName overrides the OTel resource service.name attribute.
 	// Defaults to the binary name (scafctl).
@@ -237,6 +254,48 @@ type TelemetryConfig struct {
 
 	// SamplerArg is the argument passed to the sampler (e.g. ratio for traceidratio).
 	SamplerArg float64 `json:"samplerArg,omitempty" yaml:"samplerArg,omitempty" mapstructure:"samplerArg" doc:"Sampler argument (e.g. 0.1 for 10% sampling ratio)" example:"1.0"`
+
+	// Headers holds static request headers sent with OTLP exports. Header values
+	// are redacted in sanitized config views. Equivalent to OTEL_EXPORTER_OTLP_HEADERS.
+	Headers map[string]string `json:"headers,omitempty" yaml:"headers,omitempty" mapstructure:"headers" doc:"Static request headers sent with OTLP exports (values redacted in config show)"`
+
+	// CAFile is a filesystem path to a PEM-encoded CA certificate bundle appended
+	// to the system root pool when verifying the OTLP collector's TLS certificate.
+	// Equivalent to OTEL_EXPORTER_OTLP_CERTIFICATE.
+	CAFile string `json:"caFile,omitempty" yaml:"caFile,omitempty" mapstructure:"caFile" doc:"Path to PEM-encoded CA certificate bundle for OTLP TLS verification" maxLength:"4096" example:"/etc/ssl/certs/internal-ca.pem"`
+
+	// CACert is an inline PEM-encoded CA certificate bundle appended to the
+	// system root pool when verifying the OTLP collector's TLS certificate,
+	// allowing embedders to ship an internal root CA inside ConfigDefaults.
+	CACert string `json:"caCert,omitempty" yaml:"caCert,omitempty" mapstructure:"caCert" doc:"Inline PEM-encoded CA certificate bundle for OTLP TLS verification" maxLength:"65536" example:"-----BEGIN CERTIFICATE-----\n..."`
+
+	// AuthProvider names a registered auth handler (e.g. entra, entra@work, github,
+	// or a customOAuth2 handler) used to inject a non-interactive Authorization
+	// Bearer token on OTLP exports when credentials are already cached.
+	AuthProvider string `json:"authProvider,omitempty" yaml:"authProvider,omitempty" mapstructure:"authProvider" doc:"Registered auth handler selector (handler or handler@profile) for non-interactive OTLP bearer token injection" maxLength:"129" example:"entra"`
+
+	// AuthScope specifies the OAuth scope requested from AuthProvider for OTLP export.
+	AuthScope string `json:"authScope,omitempty" yaml:"authScope,omitempty" mapstructure:"authScope" doc:"OAuth scope requested from authProvider for OTLP export" maxLength:"1024" example:"api://otel-collector/.default"`
+
+	// ShutdownTimeout bounds how long CLI exit waits to flush pending telemetry
+	// batches to the collector before giving up silently (default: 1500ms).
+	ShutdownTimeout string `json:"shutdownTimeout,omitempty" yaml:"shutdownTimeout,omitempty" mapstructure:"shutdownTimeout" doc:"Maximum duration to wait when flushing telemetry at process exit" maxLength:"20" example:"1500ms"`
+}
+
+// IsEnabled reports whether telemetry is enabled in configuration. A nil Enabled
+// pointer defaults to true (meaning telemetry activates when an endpoint is set).
+func (t *TelemetryConfig) IsEnabled() bool {
+	return t == nil || t.Enabled == nil || *t.Enabled
+}
+
+// ValidTelemetryProtocols returns the supported OTLP transport protocols.
+func ValidTelemetryProtocols() []string {
+	return []string{settings.OTelProtocolGRPC, settings.OTelProtocolHTTPProtobuf}
+}
+
+// ValidTelemetrySamplerTypes returns the supported OTel trace sampler types.
+func ValidTelemetrySamplerTypes() []string {
+	return []string{"always_on", "always_off", "traceidratio"}
 }
 
 // LoggingConfig holds logging configuration.

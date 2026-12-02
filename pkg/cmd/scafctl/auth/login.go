@@ -343,7 +343,7 @@ func CommandLogin(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *cob
 						hasConfiguredScopes = true
 					}
 				}
-				if supportsLoginScopes && !hasConfiguredScopes {
+				if supportsLoginScopes && !hasConfiguredScopes && (cfg == nil || !cfg.Settings.DisableEmbeddedAuthDefaults) {
 					if ghDefaults := config.EmbeddedGitHubDefaults(); ghDefaults != nil && len(ghDefaults.DefaultScopes) > 0 {
 						scopes = append([]string(nil), ghDefaults.DefaultScopes...)
 					}
@@ -433,10 +433,10 @@ func CommandLogin(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *cob
 			// auth status, auth switch, and ListConfiguredProfiles.
 			if effectiveProfile != "" {
 				var configPathOpt string
-				if configFlag := cmd.Root().Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
+				if configFlag := cmd.Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
 					configPathOpt = configFlag.Value.String()
 				}
-				mgr := config.NewManager(configPathOpt)
+				mgr := config.NewManager(configPathOpt, config.ManagerOptionsFromContext(ctx)...)
 				cfg, loadErr := mgr.Load()
 				if loadErr == nil {
 					if handlerName != "entra" && handlerName != "github" && handlerName != "gcp" {
@@ -469,7 +469,7 @@ func CommandLogin(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *cob
 					_, existed := hn.Aliases[saveAlias]
 					hn.Aliases[saveAlias] = resolvedURL
 					return existed
-				})
+				}, config.ManagerOptionsFromContext(ctx)...)
 			}
 
 			// Post-login registry bridge.

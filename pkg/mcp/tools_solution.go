@@ -1276,11 +1276,13 @@ func (s *Server) handleRunSolutionTests(_ context.Context, request mcp.CallToolR
 	// each test captures its output in a buffer -- so os.Stdout here does not
 	// reach the stdio MCP stream today, but it would if Runner started using it.
 	runner := &soltesting.Runner{
-		BinaryPath:  binaryPath,
-		Concurrency: 1, // Sequential for MCP to keep output clean
-		FailFast:    false,
-		TestTimeout: 30 * time.Second,
-		IOStreams:   &terminal.IOStreams{Out: os.Stdout, ErrOut: os.Stderr},
+		BinaryPath:    binaryPath,
+		BinaryName:    s.name,
+		CommandPrefix: settings.CommandPrefixFromContext(ctx),
+		Concurrency:   1, // Sequential for MCP to keep output clean
+		FailFast:      false,
+		TestTimeout:   30 * time.Second,
+		IOStreams:     &terminal.IOStreams{Out: os.Stdout, ErrOut: os.Stderr},
 	}
 
 	// Apply filters
@@ -1401,7 +1403,7 @@ func (s *Server) handleGetRunCommand(_ context.Context, request mcp.CallToolRequ
 		), nil
 	}
 
-	cmdInfo, err := inspect.BuildRunCommand(sol, path, settings.BinaryNameFromContext(ctx))
+	cmdInfo, err := inspect.BuildRunCommand(sol, path, settings.InvocationPrefixFromContext(ctx))
 	if err != nil {
 		return mcp.NewToolResultJSON(map[string]any{
 			"error":       err.Error(),
@@ -1550,7 +1552,7 @@ func (s *Server) handleGetSolutionUsage(reqCtx context.Context, request mcp.Call
 		opts = append(opts, inspect.WithIncludeInternal(true))
 	}
 
-	usage, err := inspect.BuildUsage(ctx, sol, path, settings.BinaryNameFromContext(ctx), opts...)
+	usage, err := inspect.BuildUsage(ctx, sol, path, settings.InvocationPrefixFromContext(ctx), opts...)
 	if err != nil {
 		field := "path"
 		suggestion := "The solution needs either resolvers or a workflow section to have a usage view"

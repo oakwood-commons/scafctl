@@ -53,11 +53,26 @@ func EmbeddedCatalogDefaults() []CatalogConfig {
 	return cfg.Catalogs
 }
 
+// EnsureDefaultsOptions configures how EnsureDefaultsWithOptions filters
+// built-in catalog and OAuth client defaults when writing or merging on-disk
+// configuration.
+type EnsureDefaultsOptions struct {
+	// DisableOfficialCatalog strips the built-in "official" catalog entry and
+	// prevents defaultCatalog from falling back to "official".
+	DisableOfficialCatalog bool
+
+	// DisableEmbeddedAuthDefaults omits the built-in auth.github and auth.entra
+	// OAuth client sections when bootstrapping or merging from the embedded
+	// defaults.yaml. Explicit auth sections in caller-supplied customDefaults
+	// are preserved.
+	DisableEmbeddedAuthDefaults bool
+}
+
 // EnsureDefaults writes the embedded default config to configPath when no
 // config file exists. When a config file already exists, it merges in any
 // missing catalog entries without overwriting values the user has customised.
 func EnsureDefaults(configPath string) error {
-	return EnsureDefaultsWith(configPath, defaultsYAML)
+	return EnsureDefaultsWithOptions(configPath, nil, EnsureDefaultsOptions{})
 }
 
 // EnsureDefaultsWith is like EnsureDefaults but uses caller-supplied defaults
@@ -70,19 +85,127 @@ func EnsureDefaults(configPath string) error {
 //   - If config exists, merge missing catalog entries and settings according
 //     to the same rules as EnsureDefaults (reserved-catalog protection, etc.).
 func EnsureDefaultsWith(configPath string, customDefaults []byte) error {
+	return EnsureDefaultsWithOptions(configPath, customDefaults, EnsureDefaultsOptions{})
+}
+
+// EnsureDefaultsWithOptions creates or merges configPath from customDefaults
+// (or the embedded defaults.yaml when customDefaults is empty), applying opts
+// to omit the official catalog or embedded OAuth client defaults when requested.
+func EnsureDefaultsWithOptions(configPath string, customDefaults []byte, opts EnsureDefaultsOptions) error {
+	usingBuiltin := len(customDefaults) == 0
+	sourceYAML := customDefaults
+	if usingBuiltin {
+		sourceYAML = defaultsYAML
+	}
+
+	var parsedDefs map[string]any
+	needFilter := opts.DisableOfficialCatalog || (opts.DisableEmbeddedAuthDefaults && usingBuiltin)
+	if !needFilter && len(sourceYAML) > 0 {
+		var probe map[string]any
+		if yaml.Unmarshal(sourceYAML, &probe) == nil {
+			if s, ok := probe["settings"].(map[string]any); ok {
+				if v, ok := s["disableOfficialCatalog"].(bool); ok && v {
+					opts.DisableOfficialCatalog = true
+					needFilter = true
+				}
+				if usingBuiltin {
+					if v, ok := s["disableEmbeddedAuthDefaults"].(bool); ok && v {
+						opts.DisableEmbeddedAuthDefaults = true
+						needFilter = true
+					}
+				}
+			}
+		}
+	}
+
+	if needFilter {
+		if err := yaml.Unmarshal(sourceYAML, &parsedDefs); err != nil {
+			return fmt.Errorf("parsing provided defaults: %w", err)
+		}
+		if parsedDefs == nil {
+			parsedDefs = make(map[string]any)
+		}
+		applyEnsureDefaultsFilter(parsedDefs, opts, usingBuiltin)
+	}
+
 	if _, err := os.Stat(configPath); err != nil {
 		if !os.IsNotExist(err) {
 			return fmt.Errorf("checking config file: %w", err)
 		}
-		// No config file -- write the full defaults.
+		// No config file -- write the defaults.
 		if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
 			return fmt.Errorf("creating config directory: %w", err)
 		}
-		return writeDefaultsFile(configPath, customDefaults)
+		if !needFilter {
+			return writeDefaultsFile(configPath, sourceYAML)
+		}
+		out, mErr := yaml.Marshal(parsedDefs)
+		if mErr != nil {
+			return fmt.Errorf("marshaling filtered defaults: %w", mErr)
+		}
+		return writeDefaultsFile(configPath, out)
 	}
 
 	// Config exists -- merge missing defaults into it.
-	return mergeDefaults(configPath, customDefaults)
+	if needFilter {
+		return mergeDefaultsMap(configPath, parsedDefs, opts)
+	}
+	return mergeDefaults(configPath, sourceYAML)
+}
+
+func applyEnsureDefaultsFilter(defs map[string]any, opts EnsureDefaultsOptions, usingBuiltin bool) {
+	if opts.DisableEmbeddedAuthDefaults && usingBuiltin {
+		if authMap, ok := defs["auth"].(map[string]any); ok {
+			delete(authMap, "github")
+			delete(authMap, "entra")
+			if len(authMap) == 0 {
+				delete(defs, "auth")
+			}
+		}
+	}
+	if opts.DisableOfficialCatalog {
+		rawCats := toSlice(defs["catalogs"])
+		filtered := make([]any, 0, len(rawCats))
+		var firstNonLocal string
+		var hasLocal bool
+		for _, c := range rawCats {
+			m, ok := c.(map[string]any)
+			if !ok {
+				filtered = append(filtered, c)
+				continue
+			}
+			name, _ := m["name"].(string)
+			if name == CatalogNameOfficial {
+				continue
+			}
+			if name == CatalogNameLocal {
+				hasLocal = true
+			} else if firstNonLocal == "" && name != "" {
+				firstNonLocal = name
+			}
+			filtered = append(filtered, c)
+		}
+		if len(filtered) > 0 {
+			defs["catalogs"] = filtered
+		} else {
+			delete(defs, "catalogs")
+		}
+		if s, ok := defs["settings"].(map[string]any); ok {
+			if dc, _ := s["defaultCatalog"].(string); dc == CatalogNameOfficial {
+				switch {
+				case firstNonLocal != "":
+					s["defaultCatalog"] = firstNonLocal
+				case hasLocal:
+					s["defaultCatalog"] = CatalogNameLocal
+				default:
+					delete(s, "defaultCatalog")
+				}
+				if len(s) == 0 {
+					delete(defs, "settings")
+				}
+			}
+		}
+	}
 }
 
 // writeDefaultsFile writes data atomically with 0600 permissions.
@@ -97,23 +220,31 @@ func writeDefaultsFile(path string, data []byte) error {
 // any missing catalog entries (by name) from the defaults. Existing entries
 // are never modified.
 func mergeDefaults(configPath string, defsYAML []byte) error {
+	var defs map[string]any
+	if err := yaml.Unmarshal(defsYAML, &defs); err != nil {
+		return fmt.Errorf("parsing provided defaults: %w", err)
+	}
+	return mergeDefaultsMap(configPath, defs, EnsureDefaultsOptions{})
+}
+
+func mergeDefaultsMap(configPath string, defs map[string]any, opts EnsureDefaultsOptions) error {
 	existingData, err := os.ReadFile(configPath) //nolint:gosec // config path from trusted source
 	if err != nil {
 		return fmt.Errorf("reading existing config: %w", err)
 	}
 
-	var existing, defs map[string]any
+	var existing map[string]any
 	if err := yaml.Unmarshal(existingData, &existing); err != nil {
 		return fmt.Errorf("parsing existing config: %w", err)
-	}
-	if err := yaml.Unmarshal(defsYAML, &defs); err != nil {
-		return fmt.Errorf("parsing provided defaults: %w", err)
 	}
 	if existing == nil {
 		existing = make(map[string]any)
 	}
 
 	changed := false
+	if opts.DisableOfficialCatalog {
+		changed = removeOfficialCatalogFromMap(existing) || changed
+	}
 	changed = mergeCatalogDefaults(existing, defs) || changed
 	changed = mergeDefaultCatalogSetting(existing, defs) || changed
 	changed = mergeAuthDefaults(existing, defs) || changed
@@ -127,6 +258,33 @@ func mergeDefaults(configPath string, defsYAML []byte) error {
 		return fmt.Errorf("marshaling merged config: %w", err)
 	}
 	return writeDefaultsFile(configPath, out)
+}
+
+func removeOfficialCatalogFromMap(existing map[string]any) bool {
+	changed := false
+	existingCatalogs := toSlice(existing["catalogs"])
+	if len(existingCatalogs) > 0 {
+		filtered := make([]any, 0, len(existingCatalogs))
+		for _, c := range existingCatalogs {
+			if m, ok := c.(map[string]any); ok {
+				if name, _ := m["name"].(string); name == CatalogNameOfficial {
+					changed = true
+					continue
+				}
+			}
+			filtered = append(filtered, c)
+		}
+		if changed {
+			existing["catalogs"] = filtered
+		}
+	}
+	if s, ok := existing["settings"].(map[string]any); ok {
+		if dc, _ := s["defaultCatalog"].(string); dc == CatalogNameOfficial {
+			delete(s, "defaultCatalog")
+			changed = true
+		}
+	}
+	return changed
 }
 
 // mergeCatalogDefaults adds any catalog entries from defaults that are not

@@ -56,6 +56,7 @@ type EnvOverride struct {
 var sensitiveEnvKeywords = []string{ //nolint:gochecknoglobals // shared allowlist
 	"secret", "password", "token", "credential", "apikey", "api_key",
 	"private_key", "privatekey", "bearer", "session", "cookie", "passphrase",
+	"telemetry_headers", "otlp_headers",
 }
 
 // RedactSensitiveEnv returns RedactedValue when key contains a sensitive

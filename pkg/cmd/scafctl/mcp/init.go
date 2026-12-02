@@ -149,11 +149,27 @@ func runInit(ctx context.Context, opts *InitOptions) error {
 	if opts.CliParams == nil || opts.CliParams.BinaryName == "" {
 		binName = settings.BinaryNameFromContext(ctx)
 	}
+	var cmdPrefix []string
+	var embedderVer string
+	if existing, ok := settings.FromContext(ctx); ok && existing != nil {
+		cmdPrefix = existing.CommandPrefix
+		embedderVer = existing.EmbedderVersion
+	}
+	if opts.CliParams != nil {
+		if len(opts.CliParams.CommandPrefix) > 0 {
+			cmdPrefix = opts.CliParams.CommandPrefix
+		}
+		if opts.CliParams.EmbedderVersion != "" {
+			embedderVer = opts.CliParams.EmbedderVersion
+		}
+	}
 	ctx = settings.IntoContext(ctx, &settings.Run{
-		BinaryName: binName,
-		NoColor:    opts.CliParams != nil && opts.CliParams.NoColor,
-		IsQuiet:    opts.CliParams != nil && opts.CliParams.IsQuiet,
-		Verbose:    opts.CliParams != nil && opts.CliParams.Verbose,
+		BinaryName:      binName,
+		EmbedderVersion: embedderVer,
+		CommandPrefix:   cmdPrefix,
+		NoColor:         opts.CliParams != nil && opts.CliParams.NoColor,
+		IsQuiet:         opts.CliParams != nil && opts.CliParams.IsQuiet,
+		Verbose:         opts.CliParams != nil && opts.CliParams.Verbose,
 	})
 
 	var env initconfig.Env
@@ -162,13 +178,14 @@ func runInit(ctx context.Context, opts *InitOptions) error {
 	}
 
 	domainOpts := initconfig.Options{
-		Targets:  opts.Targets,
-		Scope:    opts.Scope,
-		SkillDir: opts.SkillDir,
-		NoSkill:  opts.NoSkill,
-		DryRun:   opts.DryRun,
-		Backup:   opts.Backup,
-		Env:      env,
+		Targets:       opts.Targets,
+		Scope:         opts.Scope,
+		SkillDir:      opts.SkillDir,
+		NoSkill:       opts.NoSkill,
+		DryRun:        opts.DryRun,
+		Backup:        opts.Backup,
+		CommandPrefix: cmdPrefix,
+		Env:           env,
 	}
 
 	kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,

@@ -64,8 +64,8 @@ func CommandUnset(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 			opts.CliParams = cliParams
 			opts.Key = args[0]
 
-			// Get config path from parent command context
-			if configFlag := cCmd.Root().Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
+			// Get config path from inherited command flags (supports subcommand mounts)
+			if configFlag := cCmd.Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
 				opts.ConfigPath = configFlag.Value.String()
 			}
 
@@ -84,7 +84,7 @@ func (o *UnsetOptions) Run(ctx context.Context) error {
 		return fmt.Errorf("writer not initialized in context")
 	}
 
-	mgr := appconfig.NewManager(o.ConfigPath)
+	mgr := appconfig.NewManager(o.ConfigPath, appconfig.ManagerOptionsFromContext(ctx)...)
 
 	// Delete operates directly on the YAML file and does not require a
 	// successful Load(). This allows unset to repair broken config files

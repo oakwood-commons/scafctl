@@ -247,3 +247,31 @@ func TestFunctionalTestReplayContextAndEnv(t *testing.T) {
 		t.Fatal("IsFunctionalTestReplayForBinary should detect explicit binary env var")
 	}
 }
+
+func TestCommandAndInvocationPrefixFromContext(t *testing.T) {
+	t.Parallel()
+
+	if got := InvocationPrefixFromContext(context.Background()); got != CliBinaryName {
+		t.Fatalf("InvocationPrefixFromContext(empty) = %q; want %q", got, CliBinaryName)
+	}
+
+	rootRun := &Run{BinaryName: "acme"}
+	rootCtx := IntoContext(context.Background(), rootRun)
+	if got := InvocationPrefixFromContext(rootCtx); got != "acme" {
+		t.Fatalf("InvocationPrefixFromContext(root) = %q; want acme", got)
+	}
+	if prefix := CommandPrefixFromContext(rootCtx); len(prefix) != 0 {
+		t.Fatalf("CommandPrefixFromContext(root) = %v; want empty", prefix)
+	}
+
+	subRun := &Run{BinaryName: "acme", CommandPrefix: []string{"platform", "ops"}}
+	subCtx := IntoContext(context.Background(), subRun)
+	if got := InvocationPrefixFromContext(subCtx); got != "acme platform ops" {
+		t.Fatalf("InvocationPrefixFromContext(sub) = %q; want 'acme platform ops'", got)
+	}
+	cloned := CommandPrefixFromContext(subCtx)
+	cloned[0] = "mutated"
+	if subRun.CommandPrefix[0] != "platform" {
+		t.Fatal("CommandPrefixFromContext must return a defensive copy")
+	}
+}

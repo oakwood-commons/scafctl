@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 )
@@ -92,10 +93,10 @@ for Docker/Podman to discover the helper.`, credHelperName(path), path),
 				return fmt.Errorf("create bin directory %s: %w", resolvedBinDir, err)
 			}
 
-			// Install the helper: a symlink on Unix, or an elevation-free forwarding
-			// shim on Windows (or as a fallback when symlinking is not permitted).
+			// Install the helper: a symlink on Unix (when Root is not subcommand-mounted),
+			// or an elevation-free forwarding shim on Windows / subcommand mounts.
 			linkPath := filepath.Join(resolvedBinDir, credHelperFileName(path, runtime.GOOS))
-			method, err := installHelper(scafctlPath, linkPath, runtime.GOOS)
+			method, err := installHelperWithOptions(scafctlPath, linkPath, runtime.GOOS, path, settings.CommandPrefixFromContext(ctx))
 			if err != nil {
 				return fmt.Errorf("install credential helper: %w", err)
 			}
@@ -170,7 +171,7 @@ func commandUninstall(_ *terminal.IOStreams, path string) *cobra.Command {
 				}
 				w.Successf("Removed symlink %s\n", linkPath)
 			default:
-				managed, shimErr := isManagedShim(linkPath)
+				managed, shimErr := isManagedShimFor(linkPath, path)
 				if shimErr != nil {
 					return fmt.Errorf("inspect %s: %w", linkPath, shimErr)
 				}
@@ -264,14 +265,18 @@ func credHelperFileName(binaryName, goos string) string {
 // shim (symlinks require elevation). On Unix it prefers a symlink and falls back
 // to a shim when symlink creation is not permitted.
 func installHelper(target, linkPath, goos string) (string, error) {
-	if goos == "windows" {
-		if err := writeShim(target, linkPath, goos); err != nil {
+	return installHelperWithOptions(target, linkPath, goos, "", nil)
+}
+
+func installHelperWithOptions(target, linkPath, goos, binaryName string, commandPrefix []string) (string, error) {
+	if goos == "windows" || len(commandPrefix) > 0 {
+		if err := writeShimWithOptions(target, linkPath, goos, binaryName, commandPrefix); err != nil {
 			return "", err
 		}
 		return methodShim, nil
 	}
 	if err := createSymlink(target, linkPath); err != nil {
-		if shimErr := writeShim(target, linkPath, goos); shimErr != nil {
+		if shimErr := writeShimWithOptions(target, linkPath, goos, binaryName, commandPrefix); shimErr != nil {
 			return "", fmt.Errorf("symlink failed (%w) and shim fallback failed: %w", err, shimErr)
 		}
 		return methodShim, nil
@@ -283,23 +288,70 @@ func installHelper(target, linkPath, goos string) (string, error) {
 // delegates to the resolved binary's "credential-helper" subcommand and carries
 // a signature line so uninstall can recognize files it generated.
 func shimContent(target, goos string) string {
-	if goos == "windows" {
-		return "@echo off\r\n" + shimSignatureLineWindows + "\r\n\"" + target + "\" credential-helper %*\r\n"
-	}
-	return "#!/bin/sh\n" + shimSignatureLinePOSIX + "\nexec \"" + target + "\" credential-helper \"$@\"\n"
+	s, _ := shimContentWithOptions(target, goos, "", nil)
+	return s
 }
 
-// writeShim writes a forwarding shim at shimPath pointing to target. An existing
-// symlink or a previously generated managed shim is replaced; any other regular
-// file is left untouched and an error is returned, so an unrelated helper the
-// user placed at this path is never clobbered.
-func writeShim(target, shimPath, goos string) error {
+func shimSignatureFor(binaryName string) string {
+	bin := strings.TrimSpace(binaryName)
+	if bin == "" {
+		return shimSignature
+	}
+	return settings.SanitizeBinaryName(bin) + "-managed forwarding shim"
+}
+
+func shimContentWithOptions(target, goos, binaryName string, commandPrefix []string) (string, error) {
+	if goos == "windows" {
+		if strings.ContainsAny(target, "\"\r\n\x00") {
+			return "", fmt.Errorf("target executable path %q contains unsafe characters for shim", target)
+		}
+	} else if strings.ContainsAny(target, "\"$`\\\r\n\x00") {
+		return "", fmt.Errorf("target executable path %q contains unsafe characters for shim", target)
+	}
+	sig := shimSignatureFor(binaryName)
+	prefixPart := ""
+	for _, seg := range commandPrefix {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		if !isSafeCommandPrefixToken(seg) {
+			return "", fmt.Errorf("invalid command prefix %q for shim", seg)
+		}
+		prefixPart += " " + seg
+	}
+	if goos == "windows" {
+		escapedTarget := strings.ReplaceAll(target, "%", "%%")
+		return "@echo off\r\nREM " + sig + "\r\n\"" + escapedTarget + "\"" + prefixPart + " credential-helper %*\r\n", nil
+	}
+	return "#!/bin/sh\n# " + sig + "\nexec \"" + target + "\"" + prefixPart + " credential-helper \"$@\"\n", nil
+}
+
+func isSafeCommandPrefixToken(s string) bool {
+	if s == "" || strings.HasPrefix(s, "-") {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func writeShimWithOptions(target, shimPath, goos, binaryName string, commandPrefix []string) error {
 	if _, err := exec.LookPath(target); err != nil {
 		return fmt.Errorf("target %s is not executable: %w", target, err)
 	}
-	if fi, err := os.Lstat(shimPath); err == nil {
+	content, err := shimContentWithOptions(target, goos, binaryName, commandPrefix)
+	if err != nil {
+		return err
+	}
+	if fi, lErr := os.Lstat(shimPath); lErr == nil {
 		if fi.Mode()&os.ModeSymlink == 0 {
-			managed, mErr := isManagedShim(shimPath)
+			managed, mErr := isManagedShimFor(shimPath, binaryName)
 			if mErr != nil {
 				return fmt.Errorf("inspect existing %s: %w", shimPath, mErr)
 			}
@@ -307,25 +359,34 @@ func writeShim(target, shimPath, goos string) error {
 				return fmt.Errorf("%s exists and is not a managed shim", shimPath)
 			}
 		}
-		if err := os.Remove(shimPath); err != nil {
-			return fmt.Errorf("remove existing %s: %w", shimPath, err)
+		if rmErr := os.Remove(shimPath); rmErr != nil {
+			return fmt.Errorf("remove existing %s: %w", shimPath, rmErr)
 		}
 	}
 	mode := os.FileMode(0o755)
 	if goos == "windows" {
 		mode = 0o644
 	}
-	if err := os.WriteFile(shimPath, []byte(shimContent(target, goos)), mode); err != nil {
-		return fmt.Errorf("write shim %s: %w", shimPath, err)
+	if wErr := os.WriteFile(shimPath, []byte(content), mode); wErr != nil {
+		return fmt.Errorf("write shim %s: %w", shimPath, wErr)
 	}
 	return nil
 }
 
 // isManagedShim reports whether path is a forwarding shim generated by this
-// command, identified by an exact signature line within the file header. Only a
-// bounded header is read, so large unrelated files are cheap to reject and
-// cannot be mis-identified by an incidental substring match deeper in the file.
+// command, identified by an exact signature line within the file header.
 func isManagedShim(path string) (bool, error) {
+	return isManagedShimFor(path, "")
+}
+
+func isManagedShimFor(path, binaryName string) (bool, error) {
+	fi, statErr := os.Lstat(path)
+	if statErr != nil {
+		return false, fmt.Errorf("stat %s: %w", path, statErr)
+	}
+	if !fi.Mode().IsRegular() {
+		return false, nil
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return false, fmt.Errorf("open %s: %w", path, err)
@@ -337,9 +398,12 @@ func isManagedShim(path string) (bool, error) {
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return false, fmt.Errorf("read %s: %w", path, err)
 	}
+	customSig := shimSignatureFor(binaryName)
+	customPOSIX := "# " + customSig
+	customWin := "REM " + customSig
 	for _, line := range strings.Split(string(header[:n]), "\n") {
 		line = strings.TrimRight(line, "\r")
-		if line == shimSignatureLinePOSIX || line == shimSignatureLineWindows {
+		if line == shimSignatureLinePOSIX || line == shimSignatureLineWindows || line == customPOSIX || line == customWin {
 			return true, nil
 		}
 	}

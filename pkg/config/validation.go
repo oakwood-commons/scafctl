@@ -4,6 +4,7 @@
 package config
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -92,6 +93,11 @@ func (c *Config) Validate() error {
 	// Validate global HTTP client config
 	if err := c.HTTPClient.Validate(); err != nil {
 		return fmt.Errorf("httpClient: %w", err)
+	}
+
+	// Validate telemetry config
+	if err := c.Telemetry.Validate(); err != nil {
+		return fmt.Errorf("telemetry: %w", err)
 	}
 
 	// Validate CEL config
@@ -796,6 +802,137 @@ func (l *LoggingConfig) Validate() error {
 	// Validate format
 	if l.Format != "" && l.Format != LoggingFormatJSON && l.Format != LoggingFormatText && l.Format != LoggingFormatConsole {
 		return fmt.Errorf("format: must be %q, %q, or %q, got %q", LoggingFormatConsole, LoggingFormatJSON, LoggingFormatText, l.Format)
+	}
+
+	return nil
+}
+
+// Validate validates the OpenTelemetry configuration.
+func (t *TelemetryConfig) Validate() error {
+	if t == nil {
+		return nil
+	}
+
+	if ep := strings.TrimSpace(t.Endpoint); ep != "" {
+		if len(ep) > 2048 {
+			return errors.New("endpoint: exceeds maximum length of 2048 bytes")
+		}
+		if strings.Contains(ep, "://") {
+			u, err := url.Parse(ep)
+			if err != nil {
+				return errors.New("endpoint: invalid URL")
+			}
+			scheme := strings.ToLower(u.Scheme)
+			if scheme != "http" && scheme != "https" {
+				return fmt.Errorf("endpoint: unsupported scheme %q (expected http or https)", u.Scheme)
+			}
+			if u.User != nil {
+				return errors.New("endpoint: must not contain userinfo")
+			}
+			if u.Host == "" {
+				return errors.New("endpoint: missing host")
+			}
+		} else if strings.ContainsAny(ep, "/?#@\\") {
+			return errors.New("endpoint: bare host:port must not contain userinfo, path, or query components without http(s):// scheme")
+		}
+	}
+
+	switch t.Protocol {
+	case "", settings.OTelProtocolGRPC, settings.OTelProtocolHTTPProtobuf:
+	default:
+		return fmt.Errorf("protocol: invalid value %q, must be one of: %s",
+			t.Protocol, strings.Join(ValidTelemetryProtocols(), ", "))
+	}
+
+	switch t.SamplerType {
+	case "", "always_on", "always_off":
+	case "traceidratio":
+		if !(t.SamplerArg >= 0 && t.SamplerArg <= 1) {
+			return fmt.Errorf("samplerArg: traceidratio requires a value between 0 and 1, got %v", t.SamplerArg)
+		}
+	default:
+		return fmt.Errorf("samplerType: invalid value %q, must be one of: %s",
+			t.SamplerType, strings.Join(ValidTelemetrySamplerTypes(), ", "))
+	}
+
+	if t.ShutdownTimeout != "" {
+		d, err := time.ParseDuration(t.ShutdownTimeout)
+		if err != nil {
+			return fmt.Errorf("shutdownTimeout: invalid duration %q: %w", t.ShutdownTimeout, err)
+		}
+		if d <= 0 {
+			return fmt.Errorf("shutdownTimeout: must be positive, got %q", t.ShutdownTimeout)
+		}
+	}
+
+	if len(t.Headers) > settings.MaxTelemetryHeaders {
+		return fmt.Errorf("headers: %d entries exceed the maximum of %d", len(t.Headers), settings.MaxTelemetryHeaders)
+	}
+	for k, v := range t.Headers {
+		if k == "" || k != strings.TrimSpace(k) || len(k) > 256 || !validHTTPHeaderFieldName(k) {
+			return fmt.Errorf("headers[%q]: invalid HTTP header name", k)
+		}
+		if len(v) > 8192 {
+			return fmt.Errorf("headers[%q]: value exceeds maximum length of 8192 bytes", k)
+		}
+		if !utf8.ValidString(v) {
+			return fmt.Errorf("headers[%q]: value contains invalid UTF-8", k)
+		}
+		for _, r := range v {
+			if (r < 0x20 && r != '\t') || r == 0x7f || (r != '\t' && unicode.IsControl(r)) {
+				return fmt.Errorf("headers[%q]: value must not contain control characters", k)
+			}
+		}
+	}
+
+	if t.CAFile != "" {
+		if len(t.CAFile) > 4096 {
+			return fmt.Errorf("caFile: exceeds maximum length of 4096 bytes")
+		}
+		if strings.TrimSpace(t.CAFile) == "" {
+			return errors.New("caFile: must not be whitespace-only")
+		}
+		if strings.ContainsRune(t.CAFile, 0) {
+			return errors.New("caFile: must not contain NUL bytes")
+		}
+	}
+
+	if t.CACert != "" {
+		if len(t.CACert) > 65536 {
+			return fmt.Errorf("caCert: exceeds maximum length of 65536 bytes")
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM([]byte(t.CACert)) {
+			return errors.New("caCert: failed to parse PEM certificate")
+		}
+	}
+
+	if t.AuthProvider != "" {
+		if len(t.AuthProvider) > 129 {
+			return errors.New("authProvider: exceeds maximum length of 129 bytes")
+		}
+		handlerPart := t.AuthProvider
+		if h, p, hasAt := strings.Cut(t.AuthProvider, "@"); hasAt {
+			handlerPart = h
+			if p == "" {
+				return fmt.Errorf("authProvider: profile name after '@' must not be empty in %q", t.AuthProvider)
+			}
+			if err := validateGitRuleProfileName(p); err != nil {
+				return fmt.Errorf("authProvider: invalid profile in %q: %w", t.AuthProvider, err)
+			}
+		}
+		if err := validateGitRuleHandlerName(handlerPart); err != nil {
+			return fmt.Errorf("authProvider: %w", err)
+		}
+	}
+
+	if t.AuthScope != "" {
+		if strings.TrimSpace(t.AuthProvider) == "" {
+			return errors.New("authScope: requires authProvider to be set")
+		}
+		if err := validateGitAttrString(t.AuthScope, 1024); err != nil {
+			return fmt.Errorf("authScope: %w", err)
+		}
 	}
 
 	return nil

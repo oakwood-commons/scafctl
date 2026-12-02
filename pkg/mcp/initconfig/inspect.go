@@ -44,6 +44,7 @@ func InspectConfigs(ctx context.Context, env Env, binaryName string) []ConfigIns
 		bin = cleanBin(binaryName, true)
 	}
 	skillID := SkillName(bin)
+	cmdPrefix := settings.CommandPrefixFromContext(ctx)
 	resolved := resolveEnv(env)
 
 	out := make([]ConfigInspection, 0, len(harnesses)*2)
@@ -54,7 +55,7 @@ func InspectConfigs(ctx context.Context, env Env, binaryName string) []ConfigIns
 			if ctx.Err() != nil {
 				return out
 			}
-			plan, err := resolveTargetPlan(h.target, scope, bin, skillID, resolved)
+			plan, err := resolveTargetPlan(h.target, scope, bin, skillID, cmdPrefix, resolved)
 			if err != nil || plan.configPath == "" {
 				continue
 			}

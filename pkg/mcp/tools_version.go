@@ -25,11 +25,21 @@ func (s *Server) registerVersionTools() {
 	s.addTool(getVersionTool, s.handleGetVersion)
 }
 
-// handleGetVersion returns the scafctl version information.
+// handleGetVersion returns the effective CLI/embedder version alongside the
+// underlying scafctl engine version.
 func (s *Server) handleGetVersion(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	ver := s.version
+	if ver == "" || ver == "dev" {
+		ver = settings.EffectiveVersionFromContext(s.ctx)
+	}
+	engineVer := s.engineVersion
+	if engineVer == "" {
+		engineVer = settings.EngineVersion()
+	}
 	return mcp.NewToolResultJSON(map[string]any{
-		"version":   settings.VersionInformation.BuildVersion,
-		"commit":    settings.VersionInformation.Commit,
-		"buildTime": settings.VersionInformation.BuildTime,
+		"version":       ver,
+		"engineVersion": engineVer,
+		"commit":        settings.VersionInformation.Commit,
+		"buildTime":     settings.VersionInformation.BuildTime,
 	})
 }

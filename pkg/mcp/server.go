@@ -24,6 +24,7 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
@@ -56,15 +57,16 @@ const listCacheTTLMs int64 = 5 * 60 * 1000 // 5 minutes
 // Server wraps the mcp-go MCPServer and holds shared dependencies
 // that tool handlers need.
 type Server struct {
-	mcpServer *server.MCPServer
-	ctx       context.Context
-	logger    logr.Logger
-	registry  *provider.Registry
-	authReg   *auth.Registry
-	config    *config.Config
-	version   string
-	name      string
-	rootCmd   *cobra.Command
+	mcpServer     *server.MCPServer
+	ctx           context.Context
+	logger        logr.Logger
+	registry      *provider.Registry
+	authReg       *auth.Registry
+	config        *config.Config
+	version       string
+	engineVersion string
+	name          string
+	rootCmd       *cobra.Command
 
 	// prompts tracks registered prompts for listing. The mcp-go SDK
 	// does not expose a public ListPrompts method, so we maintain our
@@ -124,6 +126,8 @@ type serverConfig struct {
 	secretStore              secrets.Store
 	config                   *config.Config
 	version                  string
+	versionExplicit          bool
+	engineVersion            string
 	name                     string
 	ctx                      context.Context
 	paginationLimit          int
@@ -226,6 +230,15 @@ func WithServerConfig(cfg *config.Config) ServerOption {
 func WithServerVersion(version string) ServerOption {
 	return func(c *serverConfig) {
 		c.version = version
+		c.versionExplicit = true
+	}
+}
+
+// WithServerEngineVersion sets the underlying scafctl engine version reported
+// alongside the server's primary version.
+func WithServerEngineVersion(version string) ServerOption {
+	return func(c *serverConfig) {
+		c.engineVersion = version
 	}
 }
 
@@ -516,6 +529,11 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 	}
 	if cfg.ctx != nil {
 		if parentSettings, ok := settings.FromContext(cfg.ctx); ok && parentSettings != nil {
+			runSettings.EmbedderVersion = parentSettings.EmbedderVersion
+			runSettings.CommandPrefix = slices.Clone(parentSettings.CommandPrefix)
+			if !cfg.versionExplicit && parentSettings.EmbedderVersion != "" {
+				cfg.version = parentSettings.EmbedderVersion
+			}
 			if !parentSettings.ActionDiscoveryFromConfig {
 				runSettings.ActionDiscoveryFileNames = slices.Clone(parentSettings.ActionDiscoveryFileNames)
 			}
@@ -523,6 +541,9 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 				runSettings.SolutionDiscoveryFileNames = slices.Clone(parentSettings.SolutionDiscoveryFileNames)
 			}
 		}
+	}
+	if strings.TrimSpace(cfg.engineVersion) == "" {
+		cfg.engineVersion = settings.EngineVersion()
 	}
 	ctxOpts = append(ctxOpts, WithSettings(runSettings))
 	mcpCtx := NewContext(ctxOpts...)
@@ -533,17 +554,18 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 	}
 
 	s := &Server{
-		ctx:         mcpCtx,
-		version:     cfg.version,
-		name:        cfg.name,
-		registry:    cfg.registry,
-		authReg:     cfg.authReg,
-		config:      cfg.config,
-		rootCmd:     cfg.rootCmd,
-		pluginPool:  cfg.pluginPool,
-		entrypoint:  cfg.entrypoint,
-		coreTools:   make(map[string]struct{}, 64),
-		corePrompts: make(map[string]struct{}, 16),
+		ctx:           mcpCtx,
+		version:       cfg.version,
+		engineVersion: cfg.engineVersion,
+		name:          cfg.name,
+		registry:      cfg.registry,
+		authReg:       cfg.authReg,
+		config:        cfg.config,
+		rootCmd:       cfg.rootCmd,
+		pluginPool:    cfg.pluginPool,
+		entrypoint:    cfg.entrypoint,
+		coreTools:     make(map[string]struct{}, 64),
+		corePrompts:   make(map[string]struct{}, 16),
 	}
 
 	// Ensure the official provider registry is available in the server
@@ -562,7 +584,7 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 	}
 
 	// Always initialize a descriptor cache for offline schema access.
-	s.descriptorCache = plugin.NewDescriptorCache("", 24*time.Hour)
+	s.descriptorCache = plugin.NewDescriptorCache(paths.ProviderSchemaCacheDirFor(cfg.name), 24*time.Hour)
 	if cfg.logger != nil {
 		s.logger = *cfg.logger
 	} else {
@@ -570,13 +592,31 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 	}
 
 	// Initialize the config reloader so long-lived MCP sessions pick up
-	// config changes from disk (e.g. auth profile switches via CLI).
-	// Seed with the best available initial config: explicit → context → nil.
+	// config changes from disk (e.g. auth profile switches via CLI) while
+	// preserving embedder ManagerOptions (ConfigDefaults, DisableOfficial*).
 	initialCfg := cfg.config
 	if initialCfg == nil {
 		initialCfg = config.FromContext(s.ctx)
 	}
-	s.cfgReloader = newConfigReloader(initialCfg, configReloaderTTL, s.logger)
+	var reloadFn func() (*config.Config, error)
+	if ctxOpts := config.ManagerOptionsFromContext(s.ctx); len(ctxOpts) > 0 || cfg.name != settings.CliBinaryName {
+		reloadOpts := append([]config.ManagerOption{
+			config.WithAppName(cfg.name),
+			config.WithEnvPrefix(settings.SafeEnvPrefix(cfg.name)),
+		}, ctxOpts...)
+		var reloadCfgPath string
+		if cfg.rootCmd != nil {
+			if f := cfg.rootCmd.Flag("config"); f != nil && f.Value.String() != "" {
+				reloadCfgPath = f.Value.String()
+			} else if f := cfg.rootCmd.Root().Flag("config"); f != nil && f.Value.String() != "" {
+				reloadCfgPath = f.Value.String()
+			}
+		}
+		reloadFn = func() (*config.Config, error) {
+			return config.NewManager(reloadCfgPath, reloadOpts...).Load()
+		}
+	}
+	s.cfgReloader = newConfigReloaderWithLoader(initialCfg, configReloaderTTL, s.logger, reloadFn)
 
 	// Build observability hooks and add subscription lifecycle hooks so the
 	// server can deliver live resources/updated notifications. The hooks
@@ -586,13 +626,14 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 	s.registerSubscriptionHooks(obsHooks)
 
 	// Build server options for mcp-go
+	invPrefix := settings.InvocationPrefix(cfg.name, settings.CommandPrefixFromContext(s.ctx))
 	serverOpts := []server.ServerOption{
 		server.WithToolCapabilities(true),
 		server.WithResourceCapabilities(true, true),
 		server.WithPromptCapabilities(true),
 		server.WithRecovery(),
 		server.WithResourceRecovery(),
-		server.WithInstructions(buildInstructions(cfg.name, cfg.supplementalInstructions)),
+		server.WithInstructions(buildInstructions(invPrefix, cfg.supplementalInstructions)),
 		// Enable advanced protocol capabilities
 		server.WithLogging(),
 		server.WithRoots(),
@@ -856,14 +897,16 @@ func (s *Server) Info() ([]byte, error) {
 		Description string `json:"description"`
 	}
 	type serverInfo struct {
-		Name    string     `json:"name"`
-		Version string     `json:"version"`
-		Tools   []toolInfo `json:"tools"`
+		Name          string     `json:"name"`
+		Version       string     `json:"version"`
+		EngineVersion string     `json:"engineVersion"`
+		Tools         []toolInfo `json:"tools"`
 	}
 
 	info := serverInfo{
-		Name:    s.name,
-		Version: s.version,
+		Name:          s.name,
+		Version:       s.version,
+		EngineVersion: s.engineVersion,
 	}
 
 	// Extract tool info from registered tools, applying the contextual
