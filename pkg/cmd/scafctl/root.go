@@ -685,7 +685,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 				AlsoStderr: resolvedLogFile != "" && debugFlag,
 			}
 
-			lgr := logger.GetWithOptions(logOpts)
+			lgr := logger.NewWithOptions(logOpts)
 
 			// Create centralized writer and input, then attach to context.
 			// Uses the same ioStreams instance passed to subcommand constructors.
