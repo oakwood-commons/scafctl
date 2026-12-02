@@ -1,0 +1,323 @@
+// Copyright 2025-2026 Oakwood Commons
+// SPDX-License-Identifier: Apache-2.0
+
+package doctor_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/oakwood-commons/kvx/pkg/core"
+	"github.com/oakwood-commons/kvx/pkg/tui"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl"
+	doctorcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/doctor"
+	"github.com/oakwood-commons/scafctl/pkg/doctor"
+	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	"github.com/oakwood-commons/scafctl/pkg/secrets"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestCommandDoctor_HumanJSONStrictAndExitCodes(t *testing.T) {
+	t.Parallel()
+
+	stubChecks := []doctor.CheckResult{
+		{
+			Status:   doctor.StatusPass,
+			Category: doctor.CategoryConfig,
+			Check:    "config file",
+			Message:  "valid configuration loaded",
+		},
+		{
+			Status:   doctor.StatusInfo,
+			Category: doctor.CategoryAuth,
+			Check:    "not logged in",
+			Message:  "entra, github (run 'scafctl auth login <handler>' when needed)",
+		},
+		{
+			Status:      doctor.StatusWarn,
+			Category:    doctor.CategoryMCP,
+			Check:       "mcp: vscode (project)",
+			Message:     ".vscode/mcp.json points to outdated binary",
+			Remediation: "scafctl mcp init --target vscode --scope project",
+		},
+	}
+
+	t.Run("default human view prints grouped sections, quiet remediation sublines, and exits 0 on warnings", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, stdout, stderr := terminal.NewTestIOStreams()
+		cliParams := settings.NewCliParams()
+
+		opts := &doctorcmd.Options{
+			IOStreams: ioStreams,
+			CliParams: cliParams,
+			DomainRunner: func(_ context.Context, _ doctor.Options) ([]doctor.CheckResult, error) {
+				return stubChecks, nil
+			},
+		}
+
+		err := opts.Run(context.Background())
+		require.NoError(t, err)
+
+		combined := stdout.String() + stderr.String()
+		assert.Contains(t, combined, "Configuration")
+		assert.Contains(t, combined, "config file: valid configuration loaded")
+		assert.Contains(t, combined, "Authentication")
+		assert.Contains(t, combined, "ℹ️")
+		assert.Contains(t, combined, "not logged in: entra, github")
+		assert.Contains(t, combined, "MCP")
+		assert.Contains(t, combined, "vscode (project): .vscode/mcp.json points to outdated binary")
+		assert.Contains(t, combined, "     -> scafctl mcp init --target vscode --scope project")
+		assert.NotContains(t, combined, "[pass]")
+		assert.NotContains(t, combined, "[warn]")
+		assert.NotContains(t, combined, "💡")
+		assert.Contains(t, combined, "1 warning(s), 1 passed, 1 info")
+	})
+
+	t.Run("--strict exits 0 when only pass and info checks exist", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, stdout, _ := terminal.NewTestIOStreams()
+		params := settings.NewCliParams()
+		params.NoColor = true
+		opts := &doctorcmd.Options{
+			IOStreams: ioStreams,
+			CliParams: params,
+			Strict:    true,
+			DomainRunner: func(_ context.Context, _ doctor.Options) ([]doctor.CheckResult, error) {
+				return stubChecks[:2], nil
+			},
+		}
+
+		require.NoError(t, opts.Run(context.Background()))
+		assert.Contains(t, stdout.String(), "  ✅ config file: valid configuration loaded")
+		assert.Contains(t, stdout.String(), "  ℹ️ not logged in:")
+		assert.Contains(t, stdout.String(), "1 passed, 1 info (0 warnings, 0 failures)")
+	})
+
+	t.Run("--strict exits ValidationFailed on warnings", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		opts := &doctorcmd.Options{
+			IOStreams: ioStreams,
+			CliParams: settings.NewCliParams(),
+			Strict:    true,
+			DomainRunner: func(_ context.Context, _ doctor.Options) ([]doctor.CheckResult, error) {
+				return stubChecks, nil
+			},
+		}
+
+		err := opts.Run(context.Background())
+		require.Error(t, err)
+		assert.Equal(t, exitcode.ValidationFailed, exitcode.GetCode(err))
+	})
+
+	t.Run("failure check exits ValidationFailed even with -o json", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, stdout, _ := terminal.NewTestIOStreams()
+		opts := &doctorcmd.Options{
+			IOStreams: ioStreams,
+			CliParams: settings.NewCliParams(),
+			DomainRunner: func(_ context.Context, _ doctor.Options) ([]doctor.CheckResult, error) {
+				return []doctor.CheckResult{{
+					Status:      doctor.StatusFail,
+					Category:    doctor.CategoryConfig,
+					Check:       "config file",
+					Message:     "syntax error",
+					Remediation: "scafctl config validate",
+				}}, nil
+			},
+		}
+		opts.Output = "json"
+		opts.FormatExplicit = true
+
+		err := opts.Run(context.Background())
+		require.Error(t, err)
+		assert.Equal(t, exitcode.ValidationFailed, exitcode.GetCode(err))
+
+		var decoded []doctor.CheckResult
+		require.NoError(t, json.Unmarshal(stdout.Bytes(), &decoded))
+		require.Len(t, decoded, 1)
+		assert.Equal(t, doctor.StatusFail, decoded[0].Status)
+		assert.Equal(t, "scafctl config validate", decoded[0].Remediation)
+	})
+
+	t.Run("unexpected positional argument hints --category and exits InvalidInput", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		cmd := doctorcmd.CommandDoctor(settings.NewCliParams(), ioStreams, "scafctl")
+		cmd.SetArgs([]string{"mcp"})
+
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+		assert.Contains(t, err.Error(), "--category mcp")
+	})
+
+	t.Run("unknown or empty --category exits InvalidInput", func(t *testing.T) {
+		t.Parallel()
+		for _, badVal := range []string{"nonexistent", "", "   "} {
+			ioStreams, _, _ := terminal.NewTestIOStreams()
+			cmd := doctorcmd.CommandDoctor(settings.NewCliParams(), ioStreams, "scafctl")
+			cmd.SetArgs([]string{"--category", badVal})
+
+			err := cmd.Execute()
+			require.Error(t, err, "expected error for --category %q", badVal)
+			assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+		}
+	})
+}
+
+func TestDoctorDisplaySchemaAndSnapshot(t *testing.T) {
+	t.Parallel()
+
+	schemaBytes, err := os.ReadFile("doctor_schema.json")
+	require.NoError(t, err)
+
+	_, ds, err := tui.ParseSchemaWithDisplay(schemaBytes)
+	require.NoError(t, err)
+	require.NotNil(t, ds)
+	require.NotNil(t, ds.List)
+	assert.Equal(t, "check", ds.List.TitleField)
+
+	rows := []doctor.CheckResult{
+		{
+			Status:      doctor.StatusPass,
+			Category:    doctor.CategoryConfig,
+			Check:       "config file",
+			Message:     "valid configuration loaded",
+			Remediation: "",
+		},
+		{
+			Status:      doctor.StatusWarn,
+			Category:    doctor.CategoryMCP,
+			Check:       "mcp: vscode (project)",
+			Message:     ".vscode/mcp.json points to missing binary /opt/old/scafctl",
+			Remediation: "scafctl mcp init --target vscode --scope project",
+		},
+	}
+
+	rootObj, err := core.LoadObject(rows)
+	require.NoError(t, err)
+
+	snapshot := tui.RenderSnapshot(rootObj, tui.Config{
+		AppName:       "scafctl doctor",
+		Width:         120,
+		Height:        28,
+		NoColor:       true,
+		DisplaySchema: ds,
+	})
+	assert.Contains(t, snapshot, "config file")
+	assert.Contains(t, snapshot, "mcp: vscode (project)")
+
+	tableOut := tui.RenderTable(rootObj, tui.TableOptions{
+		AppName:     "scafctl doctor",
+		Width:       100,
+		NoColor:     true,
+		ColumnOrder: []string{"status", "category", "check", "message", "remediation"},
+		ColumnHints: map[string]tui.ColumnHint{
+			"status":      {DisplayName: "Status", MaxWidth: 6, Priority: 10},
+			"category":    {DisplayName: "Category", MaxWidth: 9, Priority: 9},
+			"check":       {DisplayName: "Check", MaxWidth: 20, Priority: 8},
+			"message":     {DisplayName: "Message", MaxWidth: 26, Priority: 7, Flex: true},
+			"remediation": {DisplayName: "Remediation", MaxWidth: 22, Priority: 6},
+		},
+	})
+	assert.Contains(t, tableOut, "Status")
+	assert.Contains(t, tableOut, "Remediation")
+}
+
+func TestRootOptions_EmbedderDoctorChecksAndBinaryName(t *testing.T) {
+	cfgDir := t.TempDir()
+	dataDir := t.TempDir()
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	t.Setenv("XDG_DATA_HOME", dataDir)
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	cfgPath := filepath.Join(cfgDir, "mycli", "config.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(cfgPath), 0o700))
+	require.NoError(t, os.WriteFile(cfgPath, []byte("{}\n"), 0o600))
+
+	ioStreams, stdout, _ := terminal.NewTestIOStreams()
+	rootCmd, cleanup := scafctl.Root(&scafctl.RootOptions{
+		BinaryName:  "mycli",
+		ConfigPath:  cfgPath,
+		IOStreams:   ioStreams,
+		SecretStore: secrets.NewMockStore(),
+		DoctorChecks: []doctor.Check{
+			{
+				Name:     "acme-gateway",
+				Category: "platform",
+				Run: func(_ context.Context, opts doctor.RunOptions) []doctor.CheckResult {
+					return []doctor.CheckResult{{
+						Status:      doctor.StatusWarn,
+						Message:     "gateway token missing",
+						Remediation: opts.BinaryName + " auth login gateway",
+					}}
+				},
+			},
+		},
+	})
+	defer cleanup()
+
+	doctorSubCmd, _, findErr := rootCmd.Find([]string{"doctor"})
+	require.NoError(t, findErr)
+	assert.Empty(t, doctorSubCmd.GroupID, "doctor must be a Lane 3 ungrouped command next to version, update, and options")
+	assert.Contains(t, doctorSubCmd.Aliases, "diagnose")
+
+	rootCmd.SetArgs([]string{"diagnose", "--offline", "--category", "cli,platform", "-o", "json"})
+	require.NoError(t, rootCmd.Execute())
+
+	var multiResults []doctor.CheckResult
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &multiResults))
+	var sawCLI, sawPlatform bool
+	for _, r := range multiResults {
+		if r.Category == doctor.CategoryCLI {
+			sawCLI = true
+		}
+		if r.Category == "platform" {
+			sawPlatform = true
+		}
+	}
+	assert.True(t, sawCLI)
+	assert.True(t, sawPlatform)
+	stdout.Reset()
+
+	rootCmd.SetArgs([]string{"doctor", "--offline", "--category", "cli", "--category", "platform", "-o", "json"})
+	require.NoError(t, rootCmd.Execute())
+	var repeatedResults []doctor.CheckResult
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &repeatedResults))
+	assert.Len(t, repeatedResults, len(multiResults))
+	stdout.Reset()
+
+	rootCmd.SetArgs([]string{"doctor", "--offline", "--category", "platform", "-o", "json"})
+	require.NoError(t, rootCmd.Execute())
+
+	var results []doctor.CheckResult
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &results))
+	require.Len(t, results, 1)
+	assert.Equal(t, doctor.StatusWarn, results[0].Status)
+	assert.Equal(t, "platform", results[0].Category)
+	assert.Equal(t, "acme-gateway", results[0].Check)
+	assert.Equal(t, "mycli auth login gateway", results[0].Remediation)
+
+	// Cached-auth startup discovery must not create local catalog or cache directories.
+	_, catStatErr := os.Stat(filepath.Join(dataDir, "mycli", "catalog"))
+	assert.True(t, os.IsNotExist(catStatErr), "doctor startup must not create XDG_DATA_HOME/mycli/catalog")
+	_, cacheStatErr := os.Stat(filepath.Join(cacheDir, "mycli"))
+	assert.True(t, os.IsNotExist(cacheStatErr), "doctor startup must not create XDG_CACHE_HOME/mycli")
+
+	// Nil ctx and nil IOStreams safety on (*Options).Run
+	nilOpts := &doctorcmd.Options{
+		DomainRunner: func(_ context.Context, _ doctor.Options) ([]doctor.CheckResult, error) {
+			return []doctor.CheckResult{{Status: doctor.StatusPass, Category: doctor.CategoryCLI, Check: "ok", Message: "ok"}}, nil
+		},
+	}
+	nilOpts.FormatExplicit = true
+	require.NoError(t, nilOpts.Run(nil)) //nolint:staticcheck // intentionally testing nil context guard
+}

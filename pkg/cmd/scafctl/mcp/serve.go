@@ -99,7 +99,7 @@ func CommandServe(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			opts.rootCmd = cmd.Root()
+			opts.rootCmd = scafctlSubtreeRoot(cmd)
 			return runServe(cmd.Context(), opts)
 		},
 	}
@@ -112,6 +112,16 @@ func CommandServe(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 	cmd.Flags().IntVar(&opts.QueueSize, "queue-size", 0, "Stdio message queue size (0 = SDK default)")
 
 	return cmd
+}
+
+func scafctlSubtreeRoot(cmd *cobra.Command) *cobra.Command {
+	if cmd != nil && cmd.Parent() != nil && cmd.Parent().Parent() != nil {
+		return cmd.Parent().Parent()
+	}
+	if cmd != nil {
+		return cmd.Root()
+	}
+	return nil
 }
 
 func runServe(ctx context.Context, opts *ServeOptions) error {
@@ -163,7 +173,8 @@ func runServe(ctx context.Context, opts *ServeOptions) error {
 		mcpserver.WithServerLogger(*lgr),
 		mcpserver.WithServerRegistry(reg),
 		mcpserver.WithServerContext(ctx),
-		mcpserver.WithServerVersion(settings.VersionInformation.BuildVersion),
+		mcpserver.WithServerVersion(settings.EffectiveVersionFromContext(ctx)),
+		mcpserver.WithServerEngineVersion(settings.EngineVersion()),
 		mcpserver.WithServerPluginPool(pluginPool),
 	}
 	if s, ok := settings.FromContext(ctx); ok && s.BinaryName != "" {

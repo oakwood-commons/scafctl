@@ -33,6 +33,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
+	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
@@ -2826,4 +2827,925 @@ func TestShouldRenderActionFailureOutput_IncludesTestFormat(t *testing.T) {
 	assert.True(t, (&SolutionOptions{Output: "tree"}).shouldRenderActionFailureOutput())
 	assert.False(t, (&SolutionOptions{Output: "json"}).shouldRenderActionFailureOutput())
 	assert.False(t, (&SolutionOptions{Output: "test", CliParams: &settings.Run{IsQuiet: true}}).shouldRenderActionFailureOutput())
+}
+
+func TestSolutionOptions_Run_TestOutputRedactsSensitiveOnFailedWorkflow(t *testing.T) {
+	t.Parallel()
+
+	const failingSensitiveSolYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: failing-sensitive-test-output
+  version: 1.0.0
+spec:
+  resolvers:
+    apiSecret:
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: top-secret-resolver-token-987654
+  workflow:
+    actions:
+      echo-and-fail:
+        provider: retryexec
+        inputs:
+          passthrough: true
+          stdout:
+            expr: '"token=" + _.apiSecret + " bearer=tracked-bearer-credential-xyz"'
+          error:
+            expr: '"deploy failed with " + _.apiSecret + " and tracked-bearer-credential-xyz"'
+`
+
+	t.Run("redacts sensitive resolver and tracked credentials in snapshot and YAML by default", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		solPath := filepath.Join(dir, "solution.yaml")
+		require.NoError(t, os.WriteFile(solPath, []byte(failingSensitiveSolYAML), 0o600))
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		cliParams.ExitOnError = false
+
+		tracker := redact.NewTracker()
+		tracker.Track("tracked-bearer-credential-xyz")
+		ctx := redact.WithTracker(context.Background(), tracker)
+		ctx = settings.IntoContext(ctx, cliParams)
+		ctx = logger.WithLogger(ctx, logger.Get(0))
+		ctx = writer.WithWriter(ctx, writer.New(streams, cliParams))
+
+		opts := &SolutionOptions{
+			ActionTimeout: 10 * time.Second,
+			CIOutput:      "none",
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				File:            solPath,
+				TestName:        "failed-run",
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "test"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        testRegistry(newBufferedOrStreamExecTestProvider(t, "retryexec")),
+			},
+		}
+		opts.flagsChanged = map[string]bool{"ci-output": true}
+
+		err := opts.Run(ctx)
+		require.Error(t, err)
+		assert.Contains(t, stdout.String(), "failed-run:")
+		assert.Contains(t, stdout.String(), "status")
+		assert.NotContains(t, stdout.String(), "top-secret-resolver-token-987654")
+		assert.NotContains(t, stdout.String(), "tracked-bearer-credential-xyz")
+		assert.NotContains(t, stderr.String(), "top-secret-resolver-token-987654")
+		assert.NotContains(t, stderr.String(), "tracked-bearer-credential-xyz")
+
+		entries, readErr := os.ReadDir(filepath.Join(dir, "testdata"))
+		require.NoError(t, readErr)
+		require.NotEmpty(t, entries)
+		for _, entry := range entries {
+			snapBytes, fErr := os.ReadFile(filepath.Join(dir, "testdata", entry.Name()))
+			require.NoError(t, fErr)
+			snapStr := string(snapBytes)
+			assert.NotContains(t, snapStr, "top-secret-resolver-token-987654")
+			assert.NotContains(t, snapStr, "tracked-bearer-credential-xyz")
+			assert.Contains(t, snapStr, redact.RedactedPlaceholder)
+		}
+	})
+
+	t.Run("reveals sensitive resolver when --show-sensitive is set while keeping tracked credentials redacted", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		solPath := filepath.Join(dir, "solution.yaml")
+		require.NoError(t, os.WriteFile(solPath, []byte(failingSensitiveSolYAML), 0o600))
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+
+		tracker := redact.NewTracker()
+		tracker.Track("tracked-bearer-credential-xyz")
+		ctx := redact.WithTracker(context.Background(), tracker)
+		ctx = writer.WithWriter(ctx, writer.New(streams, cliParams))
+
+		opts := &SolutionOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				File:            solPath,
+				TestName:        "show-sensitive-run",
+				ShowSensitive:   true,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "test"},
+				sensitiveValues: []any{"top-secret-resolver-token-987654"},
+			},
+		}
+		res := &action.ExecutionResult{
+			FinalStatus: action.ExecutionFailed,
+			Actions: map[string]*action.ActionResult{
+				"echo-and-fail": {
+					Status:  action.StatusFailed,
+					Error:   "auth failed: tracked-bearer-credential-xyz",
+					Results: map[string]string{"stdout": "token=top-secret-resolver-token-987654"},
+				},
+			},
+		}
+		require.NoError(t, opts.writeActionTestOutput(ctx, res, nil))
+		assert.Contains(t, stdout.String(), "show-sensitive-run:")
+		assert.NotContains(t, stdout.String(), "tracked-bearer-credential-xyz")
+
+		entries, readErr := os.ReadDir(filepath.Join(dir, "testdata"))
+		require.NoError(t, readErr)
+		require.NotEmpty(t, entries)
+		for _, entry := range entries {
+			snapBytes, fErr := os.ReadFile(filepath.Join(dir, "testdata", entry.Name()))
+			require.NoError(t, fErr)
+			snapStr := string(snapBytes)
+			assert.Contains(t, snapStr, "top-secret-resolver-token-987654")
+			assert.NotContains(t, snapStr, "tracked-bearer-credential-xyz")
+			assert.Contains(t, snapStr, redact.RedactedPlaceholder)
+		}
+	})
+
+	t.Run("rejects secret-bearing CLI arguments before writing testdata", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		solPath := filepath.Join(dir, "solution.yaml")
+		require.NoError(t, os.WriteFile(solPath, []byte(failingSensitiveSolYAML), 0o600))
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+
+		tracker := redact.NewTracker()
+		tracker.Track("tracked-cli-secret-999")
+		ctx := redact.WithTracker(context.Background(), tracker)
+		ctx = writer.WithWriter(ctx, writer.New(streams, cliParams))
+
+		actOpts := &ActionOptions{
+			Names:       []string{"echo-and-fail"},
+			DynamicArgs: []string{"apiSecret=tracked-cli-secret-999"},
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				File:            solPath,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "test"},
+				sensitiveValues: []any{"top-secret-resolver-token-987654"},
+			},
+		}
+		res := &action.ExecutionResult{
+			FinalStatus: action.ExecutionFailed,
+			Actions:     map[string]*action.ActionResult{"echo-and-fail": {Status: action.StatusFailed}},
+		}
+		err := actOpts.writeActionOutput(ctx, res, nil)
+		require.Error(t, err)
+		assert.Contains(t, stderr.String(), "cannot generate test (-o test)")
+		_, statErr := os.Stat(filepath.Join(dir, "testdata"))
+		assert.True(t, os.IsNotExist(statErr), "testdata must not be created when CLI args contain secrets")
+	})
+}
+
+func TestWriteActionTestOutput_ShortAndNumericSensitiveArguments(t *testing.T) {
+	t.Parallel()
+
+	const shortNumericSolYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: short-numeric-sensitive-args
+  version: 1.0.0
+spec:
+  resolvers:
+    shortPin:
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: shortPin
+          - provider: static
+            inputs:
+              value: xy
+    numericCode:
+      type: int
+      sensitive: true
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: numericCode
+          - provider: static
+            inputs:
+              value: 12345
+    env:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+          - provider: static
+            inputs:
+              value: dev
+  workflow:
+    actions:
+      echo:
+        provider: static
+        inputs:
+          value:
+            env:
+              rslvr: env
+            pin:
+              rslvr: shortPin
+            code:
+              rslvr: numericCode
+`
+
+	rejectedCases := []struct {
+		name        string
+		dynamicArgs []string
+		flagParams  []string
+		testName    string
+	}{
+		{name: "positional short string", dynamicArgs: []string{"shortPin=xy"}},
+		{name: "double-dash short string", dynamicArgs: []string{"--shortPin=xy"}},
+		{name: "-r short string", flagParams: []string{"shortPin=xy"}},
+		{name: "quoted short string", flagParams: []string{`shortPin="xy"`}},
+		{name: "csv containing short string", flagParams: []string{"env=dev,xy"}},
+		{name: "quoted csv containing short string", flagParams: []string{`env="dev,xy"`}},
+		{name: "csv with second key=val short string", flagParams: []string{"env=dev,other=xy"}},
+		{name: "csv with apostrophe and short string", flagParams: []string{"env=don't,xy"}},
+		{name: "--test-name short string", testName: "xy"},
+		{name: "positional numeric", dynamicArgs: []string{"numericCode=12345"}},
+		{name: "leading-zero numeric", dynamicArgs: []string{"numericCode=012345"}},
+		{name: "float-formatted numeric", flagParams: []string{"numericCode=12345.0"}},
+		{name: "json-structured numeric", flagParams: []string{`env=json://{"pin":12345}`}},
+		{name: "quote-wrapped json numeric", flagParams: []string{`env="{\"pin\":12345}"`}},
+		{name: "--test-name numeric", testName: "12345"},
+	}
+
+	for _, tc := range rejectedCases {
+		t.Run("rejects "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			solPath := filepath.Join(dir, "solution.yaml")
+			require.NoError(t, os.WriteFile(solPath, []byte(shortNumericSolYAML), 0o600))
+
+			var stdout, stderr bytes.Buffer
+			streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+			cliParams := settings.NewCliParams()
+			cliParams.NoColor = true
+			cliParams.ExitOnError = false
+
+			ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+			ctx = settings.IntoContext(ctx, cliParams)
+			ctx = logger.WithLogger(ctx, logger.Get(0))
+			ctx = writer.WithWriter(ctx, writer.New(streams, cliParams))
+
+			opts := &SolutionOptions{
+				ActionTimeout: 10 * time.Second,
+				CIOutput:      "none",
+				DynamicArgs:   tc.dynamicArgs,
+				sharedResolverOptions: sharedResolverOptions{
+					IOStreams:       streams,
+					CliParams:       cliParams,
+					File:            solPath,
+					ResolverParams:  tc.flagParams,
+					TestName:        tc.testName,
+					KvxOutputFlags:  flags.KvxOutputFlags{Output: "test"},
+					ResolverTimeout: 10 * time.Second,
+					PhaseTimeout:    30 * time.Second,
+				},
+			}
+			opts.flagsChanged = map[string]bool{"ci-output": true}
+
+			err := opts.Run(ctx)
+			require.Error(t, err)
+			assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+			assert.Empty(t, stdout.String())
+			assert.NotContains(t, stderr.String(), "12345")
+			_, statErr := os.Stat(filepath.Join(dir, "testdata"))
+			assert.True(t, os.IsNotExist(statErr), "testdata must not be created on rejected argument")
+		})
+	}
+
+	t.Run("allows non-secret substring overlap and @file parameter references", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		solPath := filepath.Join(dir, "solution.yaml")
+		require.NoError(t, os.WriteFile(solPath, []byte(shortNumericSolYAML), 0o600))
+		paramsPath := filepath.Join(dir, "params.yaml")
+		require.NoError(t, os.WriteFile(paramsPath, []byte("shortPin: xy\nnumericCode: 12345\n"), 0o600))
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		cliParams.ExitOnError = false
+
+		ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+		ctx = settings.IntoContext(ctx, cliParams)
+		ctx = logger.WithLogger(ctx, logger.Get(0))
+		ctx = writer.WithWriter(ctx, writer.New(streams, cliParams))
+
+		// "proxy" contains "xy" as a 2-byte substring, which must not trigger a false positive.
+		opts := &SolutionOptions{
+			ActionTimeout: 10 * time.Second,
+			CIOutput:      "none",
+			DynamicArgs:   []string{"env=proxy", "@" + paramsPath},
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				File:            solPath,
+				TestName:        "safe-file-ref",
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "test"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+			},
+		}
+		opts.flagsChanged = map[string]bool{"ci-output": true}
+
+		require.NoError(t, opts.Run(ctx), "stderr: %s", stderr.String())
+		assert.Contains(t, stdout.String(), "env=proxy")
+		assert.Contains(t, stdout.String(), "@"+paramsPath)
+		assert.NotContains(t, stdout.String(), "12345")
+
+		snapBytes, err := os.ReadFile(filepath.Join(dir, "testdata", "safe-file-ref.json"))
+		require.NoError(t, err)
+		assert.NotContains(t, string(snapBytes), `"xy"`)
+		assert.NotContains(t, string(snapBytes), "12345")
+		assert.Contains(t, string(snapBytes), redact.RedactedPlaceholder)
+	})
+}
+
+func TestWriteActionTestOutput_RenderTreeTypedMapSliceRedaction(t *testing.T) {
+	t.Parallel()
+
+	t.Run("redacts both display-sensitive and tracked credentials in []map[string]any snapshots", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		solPath := filepath.Join(dir, "solution.yaml")
+		require.NoError(t, os.WriteFile(solPath, []byte("apiVersion: scafctl.io/v1\n"), 0o600))
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+
+		tracker := redact.NewTracker()
+		tracker.Track("tracked-tree-credential-7777")
+		ctx := redact.WithTracker(context.Background(), tracker)
+		ctx = writer.WithWriter(ctx, writer.New(streams, cliParams))
+
+		opts := &SolutionOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:        streams,
+				CliParams:        cliParams,
+				File:             solPath,
+				TestName:         "render-tree-default",
+				KvxOutputFlags:   flags.KvxOutputFlags{Output: "test"},
+				sensitiveValues:  []any{"display-sensitive-token-8888", "xy", int(98765)},
+				credentialValues: []any{"zq"},
+			},
+		}
+		res := &action.ExecutionResult{
+			FinalStatus: action.ExecutionSucceeded,
+			Actions: map[string]*action.ActionResult{
+				"render": {
+					Status: action.StatusSucceeded,
+					Results: []map[string]any{
+						{
+							"path":    "app.yaml",
+							"content": "token=display-sensitive-token-8888 bearer=tracked-tree-credential-7777",
+							"short":   "xy",
+							"pin":     float64(98765),
+							"cred":    "zq",
+						},
+					},
+				},
+			},
+		}
+
+		require.NoError(t, opts.writeActionTestOutput(ctx, res, nil))
+		snapBytes, err := os.ReadFile(filepath.Join(dir, "testdata", "render-tree-default.json"))
+		require.NoError(t, err)
+		snapStr := string(snapBytes)
+		assert.NotContains(t, snapStr, "display-sensitive-token-8888")
+		assert.NotContains(t, snapStr, "tracked-tree-credential-7777")
+		assert.NotContains(t, snapStr, `"xy"`)
+		assert.NotContains(t, snapStr, "98765")
+		assert.NotContains(t, snapStr, `"zq"`)
+		assert.Contains(t, snapStr, `"token=[REDACTED] bearer=[REDACTED]"`)
+	})
+
+	t.Run("credential-only path under --show-sensitive redacts tracked credentials in []map[string]any", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		solPath := filepath.Join(dir, "solution.yaml")
+		require.NoError(t, os.WriteFile(solPath, []byte("apiVersion: scafctl.io/v1\n"), 0o600))
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+
+		tracker := redact.NewTracker()
+		tracker.Track("tracked-tree-credential-7777")
+		ctx := redact.WithTracker(context.Background(), tracker)
+		ctx = writer.WithWriter(ctx, writer.New(streams, cliParams))
+
+		opts := &SolutionOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:        streams,
+				CliParams:        cliParams,
+				File:             solPath,
+				TestName:         "render-tree-show-sensitive",
+				ShowSensitive:    true,
+				KvxOutputFlags:   flags.KvxOutputFlags{Output: "test"},
+				sensitiveValues:  []any{"display-sensitive-token-8888", "zq"},
+				credentialValues: []any{"zq"},
+			},
+		}
+		res := &action.ExecutionResult{
+			FinalStatus: action.ExecutionSucceeded,
+			Actions: map[string]*action.ActionResult{
+				"render": {
+					Status: action.StatusSucceeded,
+					Results: []map[string]any{
+						{
+							"path":    "app.yaml",
+							"content": "token=display-sensitive-token-8888 bearer=tracked-tree-credential-7777",
+							"cred":    "zq",
+						},
+					},
+				},
+			},
+		}
+
+		require.NoError(t, opts.writeActionTestOutput(ctx, res, nil))
+		assert.Contains(t, stdout.String(), "--show-sensitive")
+		assert.NotContains(t, stdout.String(), "tracked-tree-credential-7777")
+
+		snapBytes, err := os.ReadFile(filepath.Join(dir, "testdata", "render-tree-show-sensitive.json"))
+		require.NoError(t, err)
+		snapStr := string(snapBytes)
+		assert.Contains(t, snapStr, "display-sensitive-token-8888")
+		assert.NotContains(t, snapStr, "tracked-tree-credential-7777")
+		assert.NotContains(t, snapStr, `"zq"`)
+		assert.Contains(t, snapStr, `"token=display-sensitive-token-8888 bearer=[REDACTED]"`)
+	})
+}
+
+func TestActionTestGeneration_StripsPositionalSolutionRefAndReplaysEndToEnd(t *testing.T) {
+	xdgData := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", xdgData)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	xdg.Reload()
+	t.Cleanup(xdg.Reload)
+
+	const replaySolYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: sensitive-replay-app
+  version: 1.2.3
+spec:
+  resolvers:
+    apiSecret:
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: sensitive-replay-secret-token
+    shortPin:
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: xy
+    envName:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+          - provider: static
+            inputs:
+              value: staging
+  workflow:
+    actions:
+      renderTree:
+        provider: go-template
+        inputs:
+          operation: render-tree
+          entries:
+            - path: config.yaml
+              content: "env={{ .envName }} secret={{ .apiSecret }}"
+      deploy:
+        dependsOn: [renderTree]
+        provider: static
+        inputs:
+          value:
+            env:
+              rslvr: envName
+            secret:
+              rslvr: apiSecret
+            pin:
+              rslvr: shortPin
+`
+
+	localCat, err := catalog.NewLocalCatalog(logr.Discard())
+	require.NoError(t, err)
+	_, err = localCat.Store(context.Background(), catalog.Reference{
+		Kind:    catalog.ArtifactKindSolution,
+		Name:    "sensitive-replay-app",
+		Version: semver.MustParse("1.2.3"),
+	}, []byte(replaySolYAML), nil, nil, true)
+	require.NoError(t, err)
+
+	workDir := t.TempDir()
+	solFile := filepath.Join(workDir, "solution.yaml")
+	require.NoError(t, os.WriteFile(solFile, []byte(replaySolYAML), 0o600))
+
+	makeCtx := func(streams *terminal.IOStreams, cliParams *settings.Run) context.Context {
+		ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+		ctx = settings.IntoContext(ctx, cliParams)
+		ctx = logger.WithLogger(ctx, logger.Get(0))
+		ctx = writer.WithWriter(ctx, writer.New(streams, cliParams))
+		return provider.WithWorkingDirectory(ctx, workDir)
+	}
+
+	// 1. Standalone -o json outside functional test replay preserves sensitive resolver values.
+	{
+		var jsonOut, jsonErr bytes.Buffer
+		streams := &terminal.IOStreams{Out: &jsonOut, ErrOut: &jsonErr}
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		cliParams.ExitOnError = false
+
+		cmd := CommandSolution(cliParams, streams, "scafctl/run")
+		cmd.SetArgs([]string{"-f", solFile, "-o", "json"})
+		cmd.SetContext(makeCtx(streams, cliParams))
+		require.NoError(t, cmd.Execute(), "stderr: %s", jsonErr.String())
+		assert.Contains(t, jsonOut.String(), "sensitive-replay-secret-token")
+	}
+
+	// 2. Generate three functional tests:
+	//    a) mycli run action sensitive-replay-app@1.2.3 deploy env=prod -o test (positional ref must be stripped!)
+	//    b) mycli run solution -f solution.yaml -o test (default redacted sensitive values)
+	//    c) mycli run solution -f solution.yaml --show-sensitive -o test (--show-sensitive preserved on replay)
+	var genActionOut, genActionErr bytes.Buffer
+	{
+		streams := &terminal.IOStreams{Out: &genActionOut, ErrOut: &genActionErr}
+		cliParams := settings.NewCliParams()
+		cliParams.BinaryName = "mycli"
+		cliParams.NoColor = true
+		cliParams.ExitOnError = false
+
+		origWd, wdErr := os.Getwd()
+		require.NoError(t, wdErr)
+		require.NoError(t, os.Chdir(workDir))
+		defer func() { _ = os.Chdir(origWd) }()
+
+		actCmd := CommandAction(cliParams, streams, "mycli/run")
+		actCmd.SetArgs([]string{"sensitive-replay-app@1.2.3", "deploy", "env=prod", "-o", "test", "--test-name", "gen-action-deploy"})
+		actCmd.SetContext(makeCtx(streams, cliParams))
+		require.NoError(t, actCmd.Execute(), "stderr: %s", genActionErr.String())
+
+		assert.NotContains(t, genActionOut.String(), "sensitive-replay-app@1.2.3", "positional solution ref must be stripped from generated test args")
+		assert.Contains(t, genActionOut.String(), "- deploy")
+		assert.Contains(t, genActionOut.String(), "env=prod")
+		assert.NotContains(t, genActionOut.String(), "sensitive-replay-secret-token")
+	}
+
+	var genSolOut, genSolErr bytes.Buffer
+	{
+		streams := &terminal.IOStreams{Out: &genSolOut, ErrOut: &genSolErr}
+		cliParams := settings.NewCliParams()
+		cliParams.BinaryName = "mycli"
+		cliParams.NoColor = true
+		cliParams.ExitOnError = false
+
+		solCmd := CommandSolution(cliParams, streams, "mycli/run")
+		solCmd.SetArgs([]string{"-f", solFile, "-o", "test", "--test-name", "gen-solution-redacted"})
+		solCmd.SetContext(makeCtx(streams, cliParams))
+		require.NoError(t, solCmd.Execute(), "stderr: %s", genSolErr.String())
+		assert.NotContains(t, genSolOut.String(), "sensitive-replay-secret-token")
+
+		snapBytes, readErr := os.ReadFile(filepath.Join(workDir, "testdata", "gen-solution-redacted.json"))
+		require.NoError(t, readErr)
+		assert.NotContains(t, string(snapBytes), "sensitive-replay-secret-token")
+		assert.NotContains(t, string(snapBytes), `"xy"`)
+		assert.Contains(t, string(snapBytes), redact.RedactedPlaceholder)
+	}
+
+	var genShowOut, genShowErr bytes.Buffer
+	{
+		streams := &terminal.IOStreams{Out: &genShowOut, ErrOut: &genShowErr}
+		cliParams := settings.NewCliParams()
+		cliParams.BinaryName = "mycli"
+		cliParams.NoColor = true
+		cliParams.ExitOnError = false
+
+		showCmd := CommandSolution(cliParams, streams, "mycli/run")
+		showCmd.SetArgs([]string{"-f", solFile, "--show-sensitive", "-o", "test", "--test-name", "gen-solution-revealed"})
+		showCmd.SetContext(makeCtx(streams, cliParams))
+		require.NoError(t, showCmd.Execute(), "stderr: %s", genShowErr.String())
+		assert.Contains(t, genShowOut.String(), "--show-sensitive")
+	}
+
+	// 3. Append all three generated YAML cases verbatim into solution.yaml and execute soltesting.Runner!
+	var suiteBuf strings.Builder
+	suiteBuf.WriteString(replaySolYAML)
+	suiteBuf.WriteString("  testing:\n    config:\n      skipBuiltins: true\n    cases:\n")
+	for _, block := range []string{genActionOut.String(), genSolOut.String(), genShowOut.String()} {
+		for _, line := range strings.Split(strings.TrimRight(block, "\n"), "\n") {
+			suiteBuf.WriteString("      " + line + "\n")
+		}
+	}
+	require.NoError(t, os.WriteFile(solFile, []byte(suiteBuf.String()), 0o600))
+
+	discovered, err := soltesting.DiscoverSolutions(solFile)
+	require.NoError(t, err)
+	require.Len(t, discovered, 1)
+
+	runner := &soltesting.Runner{
+		BinaryName: "mycli",
+		NewCommand: func(ios *terminal.IOStreams, _ func(int)) *cobra.Command {
+			cp := settings.NewCliParams()
+			cp.BinaryName = "mycli"
+			cp.NoColor = true
+			cp.ExitOnError = false
+			root := &cobra.Command{
+				Use:          "mycli",
+				SilenceUsage: true,
+				PersistentPreRun: func(c *cobra.Command, _ []string) {
+					ctx := c.Context()
+					ctx = settings.IntoContext(ctx, cp)
+					ctx = logger.WithLogger(ctx, logger.Get(0))
+					ctx = writer.WithWriter(ctx, writer.New(ios, cp))
+					c.SetContext(ctx)
+				},
+			}
+			root.AddCommand(CommandRun(cp, ios, "mycli"))
+			return root
+		},
+	}
+
+	results, runErr := runner.Run(context.Background(), discovered)
+	require.NoError(t, runErr)
+	require.Len(t, results, 3)
+	for _, r := range results {
+		assert.Equal(t, soltesting.StatusPass, r.Status, "test %q failed: %s\nstdout:\n%s\nstderr:\n%s", r.Test, r.Message, r.Stdout, r.Stderr)
+	}
+}
+
+func TestWriteActionTestOutput_WarnValidationDiagnosticsMapKeysAndCwdReplay(t *testing.T) {
+	t.Parallel()
+
+	outerDir := t.TempDir()
+	subDir := filepath.Join(outerDir, "sub")
+	require.NoError(t, os.MkdirAll(subDir, 0o700))
+	solFile := filepath.Join(subDir, "solution.yaml")
+
+	warnSolYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: warn-cwd-replay
+  version: 1.0.0
+spec:
+  resolvers:
+    apiToken:
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "sensitive-warn-secret-4321"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              match: "^prod-"
+              message:
+                tmpl: "token {{ .__self }} must start with prod-"
+    shortKey:
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "xy"
+    unusedCheck:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "draft"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              match: "^published$"
+  workflow:
+    actions:
+      emit:
+        provider: static
+        inputs:
+          value:
+            expr: '{"leaked": {_.shortKey: "public"}, "banner": "using " + _.apiToken, "duration": "30s"}'
+`
+	require.NoError(t, os.WriteFile(solFile, []byte(warnSolYAML), 0o600))
+
+	makeCwdCtx := func(streams *terminal.IOStreams, cliParams *settings.Run) context.Context {
+		ctx := provider.WithWorkingDirectory(context.Background(), subDir)
+		ctx = settings.IntoContext(ctx, cliParams)
+		ctx = logger.WithLogger(ctx, logger.Get(0))
+		ctx = redact.WithSuppressGitHubActionsMasks(ctx)
+		return writer.WithWriter(ctx, writer.New(streams, cliParams))
+	}
+
+	// 1. Auto-discover subDir/solution.yaml via logical --cwd (without os.Chdir) on 'run solution --on-validation-error warn -o test'
+	var genSolOut, genSolErr bytes.Buffer
+	{
+		streams := &terminal.IOStreams{Out: &genSolOut, ErrOut: &genSolErr}
+		cliParams := settings.NewCliParams()
+		cliParams.BinaryName = "mycli"
+		cliParams.NoColor = true
+		cliParams.ExitOnError = false
+
+		solCmd := CommandSolution(cliParams, streams, "mycli/run")
+		solCmd.SetArgs([]string{"--on-validation-error", "warn", "-o", "test", "--test-name", "warn-sol-case"})
+		solCmd.SetContext(makeCwdCtx(streams, cliParams))
+		require.NoError(t, solCmd.Execute(), "stderr: %s", genSolErr.String())
+		assert.Contains(t, genSolOut.String(), "--on-validation-error")
+		assert.Contains(t, genSolOut.String(), "warn")
+		assert.NotContains(t, genSolOut.String(), "sensitive-warn-secret-4321")
+		assert.NotContains(t, genSolOut.String(), `"xy"`)
+		assert.NotContains(t, genSolErr.String(), "sensitive-warn-secret-4321")
+
+		snapPath := filepath.Join(subDir, "testdata", "warn-sol-case.json")
+		snapBytes, err := os.ReadFile(snapPath)
+		require.NoError(t, err, "snapshot must be written under logical --cwd subDir/testdata")
+		snapStr := string(snapBytes)
+		assert.NotContains(t, snapStr, "sensitive-warn-secret-4321")
+		assert.NotContains(t, snapStr, `"xy"`)
+		assert.Contains(t, snapStr, `"diagnostics"`)
+		assert.Contains(t, snapStr, redact.RedactedPlaceholder)
+		assert.Contains(t, snapStr, `"duration": "<DURATION>"`)
+		assert.Contains(t, snapStr, `"duration": "30s"`, "provider result duration must not be masked by top-level envelope duration mask")
+	}
+
+	// Verify fatal validation error under '-o test' scrubs numeric sensitive resolver from stderr.
+	{
+		numSolFile := filepath.Join(outerDir, "num-fail.yaml")
+		numSolYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: num-fail
+  version: 1.0.0
+spec:
+  resolvers:
+    secretPin:
+      type: int
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: 12345
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "__self > 99999"
+              message:
+                tmpl: "pin {{ .__self }} rejected"
+  workflow:
+    actions:
+      noop:
+        provider: static
+        inputs:
+          value: "ok"
+`
+		require.NoError(t, os.WriteFile(numSolFile, []byte(numSolYAML), 0o600))
+
+		var failOut, failErr bytes.Buffer
+		streams := &terminal.IOStreams{Out: &failOut, ErrOut: &failErr}
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		cliParams.ExitOnError = false
+
+		failCmd := CommandSolution(cliParams, streams, "mycli/run")
+		failCmd.SetArgs([]string{"-f", numSolFile, "-o", "test"})
+		failCmd.SetContext(makeCwdCtx(streams, cliParams))
+		err := failCmd.Execute()
+		require.Error(t, err)
+		assert.Equal(t, exitcode.ValidationFailed, exitcode.GetCode(err))
+		assert.NotContains(t, failErr.String(), "12345")
+		assert.Contains(t, failErr.String(), redact.RedactedPlaceholder)
+	}
+
+	// 2. Same via 'run action emit --on-validation-error warn -o test'
+	var genActOut, genActErr bytes.Buffer
+	{
+		streams := &terminal.IOStreams{Out: &genActOut, ErrOut: &genActErr}
+		cliParams := settings.NewCliParams()
+		cliParams.BinaryName = "mycli"
+		cliParams.NoColor = true
+		cliParams.ExitOnError = false
+
+		actCmd := CommandAction(cliParams, streams, "mycli/run")
+		actCmd.SetArgs([]string{"emit", "--resolve-all", "--on-validation-error", "warn", "-o", "test", "--test-name", "warn-act-case"})
+		actCmd.SetContext(makeCwdCtx(streams, cliParams))
+		require.NoError(t, actCmd.Execute(), "stderr: %s", genActErr.String())
+		assert.Contains(t, genActOut.String(), "--resolve-all")
+		assert.Contains(t, genActOut.String(), "--on-validation-error")
+		assert.Contains(t, genActOut.String(), "warn")
+		assert.NotContains(t, genActOut.String(), "sensitive-warn-secret-4321")
+		assert.NotContains(t, genActOut.String(), `"xy"`)
+		assert.NotContains(t, genActErr.String(), "sensitive-warn-secret-4321")
+
+		snapPath := filepath.Join(subDir, "testdata", "warn-act-case.json")
+		snapBytes, err := os.ReadFile(snapPath)
+		require.NoError(t, err)
+		assert.NotContains(t, string(snapBytes), "sensitive-warn-secret-4321")
+		assert.NotContains(t, string(snapBytes), `"xy"`)
+	}
+
+	// 2b. Also generate 'run resolver apiToken -o test' under default warn validation so __status/__diagnostics replay cleanly.
+	var genResOut, genResErr bytes.Buffer
+	{
+		streams := &terminal.IOStreams{Out: &genResOut, ErrOut: &genResErr}
+		cliParams := settings.NewCliParams()
+		cliParams.BinaryName = "mycli"
+		cliParams.NoColor = true
+		cliParams.ExitOnError = false
+
+		resCmd := CommandResolver(cliParams, streams, "mycli/run")
+		resCmd.SetArgs([]string{"apiToken", "-o", "test", "--test-name", "warn-res-case"})
+		resCmd.SetContext(makeCwdCtx(streams, cliParams))
+		require.NoError(t, resCmd.Execute(), "stderr: %s", genResErr.String())
+
+		snapPath := filepath.Join(subDir, "testdata", "warn-res-case.json")
+		snapBytes, err := os.ReadFile(snapPath)
+		require.NoError(t, err)
+		assert.Contains(t, string(snapBytes), `"__status": "failed"`)
+		assert.Contains(t, string(snapBytes), `"__diagnostics"`)
+	}
+
+	// 3. Replay all three generated test cases end-to-end with soltesting.Runner.
+	var suiteBuf strings.Builder
+	suiteBuf.WriteString(warnSolYAML)
+	suiteBuf.WriteString("  testing:\n    config:\n      skipBuiltins: true\n    cases:\n")
+	for _, block := range []string{genSolOut.String(), genActOut.String(), genResOut.String()} {
+		for _, line := range strings.Split(strings.TrimRight(block, "\n"), "\n") {
+			suiteBuf.WriteString("      " + line + "\n")
+		}
+	}
+	require.NoError(t, os.WriteFile(solFile, []byte(suiteBuf.String()), 0o600))
+
+	discovered, err := soltesting.DiscoverSolutions(solFile)
+	require.NoError(t, err)
+	require.Len(t, discovered, 1)
+
+	runner := &soltesting.Runner{
+		BinaryName: "mycli",
+		NewCommand: func(ios *terminal.IOStreams, _ func(int)) *cobra.Command {
+			cp := settings.NewCliParams()
+			cp.BinaryName = "mycli"
+			cp.NoColor = true
+			cp.ExitOnError = false
+			root := &cobra.Command{
+				Use:          "mycli",
+				SilenceUsage: true,
+				PersistentPreRun: func(c *cobra.Command, _ []string) {
+					ctx := c.Context()
+					ctx = settings.IntoContext(ctx, cp)
+					ctx = logger.WithLogger(ctx, logger.Get(0))
+					ctx = writer.WithWriter(ctx, writer.New(ios, cp))
+					c.SetContext(ctx)
+				},
+			}
+			root.AddCommand(CommandRun(cp, ios, "mycli"))
+			return root
+		},
+	}
+
+	results, runErr := runner.Run(context.Background(), discovered)
+	require.NoError(t, runErr)
+	require.Len(t, results, 3)
+	for _, r := range results {
+		assert.Equal(t, soltesting.StatusPass, r.Status, "test %q failed: %s\nstdout:\n%s\nstderr:\n%s", r.Test, r.Message, r.Stdout, r.Stderr)
+	}
 }

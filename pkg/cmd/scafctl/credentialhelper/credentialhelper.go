@@ -53,17 +53,29 @@ Or add manually to ~/.docker/config.json:
 	return cmd
 }
 
-func newHelper(opts ...credentialhelper.Option) (*credentialhelper.Helper, error) {
-	store, err := secrets.New()
-	if err != nil {
-		return nil, fmt.Errorf("initialize secrets store: %w", err)
+func newHelper(ctx context.Context, opts ...credentialhelper.Option) (*credentialhelper.Helper, error) {
+	store := secrets.FromContext(ctx)
+	if store == nil {
+		var storeOpts []secrets.Option
+		bin := settings.BinaryNameFromContext(ctx)
+		if bin != "" {
+			storeOpts = append(storeOpts, secrets.WithBinaryName(bin))
+		}
+		var cfgRequireSecure bool
+		if cfg := config.FromContext(ctx); cfg != nil {
+			cfgRequireSecure = cfg.Settings.RequireSecureKeyring
+		}
+		storeOpts = append(storeOpts, secrets.WithRequireSecureKeyring(secrets.EffectiveRequireSecureKeyring(bin, cfgRequireSecure)))
+		var err error
+		store, err = secrets.New(storeOpts...)
+		if err != nil {
+			return nil, fmt.Errorf("initialize secrets store: %w", err)
+		}
 	}
 	// Inject the already-initialised secrets store so the native credential store
 	// uses the same backend as the credential helper, avoiding a second keyring init.
 	nativeStore := catalog.NewNativeCredentialStoreWithSecretsStore(store)
-	allOpts := make([]credentialhelper.Option, 0, 1+len(opts))
-	allOpts = append(allOpts, credentialhelper.WithNativeStore(nativeStore))
-	allOpts = append(allOpts, opts...)
+	allOpts := append([]credentialhelper.Option{credentialhelper.WithNativeStore(nativeStore)}, opts...)
 	return credentialhelper.New(store, allOpts...), nil
 }
 
@@ -100,7 +112,7 @@ func commandGet() *cobra.Command {
 			if resolver := buildTokenResolver(cmd.Context()); resolver != nil {
 				helperOpts = append(helperOpts, credentialhelper.WithTokenResolver(resolver))
 			}
-			helper, err := newHelper(helperOpts...)
+			helper, err := newHelper(cmd.Context(), helperOpts...)
 			if err != nil {
 				return writeError(os.Stdout, err.Error())
 			}
@@ -130,7 +142,7 @@ func commandStore() *cobra.Command {
 			if err := json.Unmarshal(input, &cred); err != nil {
 				return writeError(os.Stdout, "invalid JSON input")
 			}
-			helper, err := newHelper()
+			helper, err := newHelper(cmd.Context())
 			if err != nil {
 				return writeError(os.Stdout, err.Error())
 			}
@@ -155,7 +167,7 @@ func commandErase() *cobra.Command {
 			if err != nil {
 				return writeError(os.Stdout, "failed to read input")
 			}
-			helper, err := newHelper()
+			helper, err := newHelper(cmd.Context())
 			if err != nil {
 				return writeError(os.Stdout, err.Error())
 			}
@@ -176,7 +188,7 @@ func commandList() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			helper, err := newHelper()
+			helper, err := newHelper(cmd.Context())
 			if err != nil {
 				return writeError(os.Stdout, err.Error())
 			}
@@ -202,15 +214,15 @@ func writeError(w io.Writer, message string) error {
 // response. When the failure is a ReauthRequiredError — a handler was inferred
 // but no usable token could be acquired non-interactively — it produces an
 // actionable hint naming the exact `auth login` command to run, derived from
-// the configured binary name so embedders get the correct command too.
+// the configured binary name and any subcommand mount prefix.
 func formatGetError(ctx context.Context, err error) string {
 	var reauth *credentialhelper.ReauthRequiredError
 	if errors.As(err, &reauth) {
-		bin := settings.BinaryNameFromContext(ctx)
+		inv := settings.InvocationPrefixFromContext(ctx)
 		return fmt.Sprintf(
 			"no valid credentials for %s: run '%s auth login %s' to re-authenticate "+
 				"(interactive login cannot run inside a credential-helper subprocess)",
-			reauth.ServerURL, bin, reauth.Handler,
+			reauth.ServerURL, inv, reauth.Handler,
 		)
 	}
 	return err.Error()

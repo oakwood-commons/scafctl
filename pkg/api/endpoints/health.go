@@ -28,7 +28,6 @@ func RegisterHealthEndpoints(humaAPI huma.API, hctx *api.HandlerContext) {
 		Description: "Returns API name, version, and available endpoints.",
 		Tags:        []string{"Health"},
 	}, hctx, http.StatusOK), func(_ context.Context, _ *struct{}) (*api.RootResponse, error) {
-		version := settings.VersionInformation.BuildVersion
 		apiVersion := settings.DefaultAPIVersion
 		if hctx.Config != nil && hctx.Config.APIServer.APIVersion != "" {
 			apiVersion = hctx.Config.APIServer.APIVersion
@@ -36,7 +35,8 @@ func RegisterHealthEndpoints(humaAPI huma.API, hctx *api.HandlerContext) {
 
 		resp := &api.RootResponse{}
 		resp.Body.Name = "scafctl API"
-		resp.Body.Version = version
+		resp.Body.Version = hctx.EffectiveVersion()
+		resp.Body.EngineVersion = hctx.EffectiveEngineVersion()
 		resp.Body.Links = []api.Link{
 			{Href: "/health", Rel: "health"},
 			{Href: fmt.Sprintf("/%s/solutions/lint", apiVersion), Rel: "lint"},
@@ -70,7 +70,8 @@ func RegisterHealthEndpoints(humaAPI huma.API, hctx *api.HandlerContext) {
 
 		resp := &api.HealthResponse{}
 		resp.Body.Status = status
-		resp.Body.Version = settings.VersionInformation.BuildVersion
+		resp.Body.Version = hctx.EffectiveVersion()
+		resp.Body.EngineVersion = hctx.EffectiveEngineVersion()
 		resp.Body.Uptime = time.Since(hctx.StartTime).Round(time.Second).String()
 		resp.Body.Components = components
 		return resp, nil

@@ -73,10 +73,11 @@ type Link struct {
 
 // HealthResponseBody is the response body for the /health endpoint.
 type HealthResponseBody struct {
-	Status     string            `json:"status" maxLength:"20" example:"healthy" doc:"Overall health status"`
-	Version    string            `json:"version" maxLength:"50" doc:"Server version"`
-	Uptime     string            `json:"uptime" maxLength:"50" doc:"Server uptime"`
-	Components []ComponentStatus `json:"components,omitempty" maxItems:"50" doc:"Component health statuses"`
+	Status        string            `json:"status" maxLength:"20" example:"healthy" doc:"Overall health status"`
+	Version       string            `json:"version" maxLength:"64" doc:"Server version"`
+	EngineVersion string            `json:"engineVersion,omitempty" maxLength:"64" doc:"Underlying scafctl engine version"`
+	Uptime        string            `json:"uptime" maxLength:"50" doc:"Server uptime"`
+	Components    []ComponentStatus `json:"components,omitempty" maxItems:"50" doc:"Component health statuses"`
 }
 
 // ComponentStatus describes the health of a single component.
@@ -88,9 +89,10 @@ type ComponentStatus struct {
 
 // RootResponseBody is the response body for the API root endpoint.
 type RootResponseBody struct {
-	Name    string `json:"name" maxLength:"100" doc:"API name"`
-	Version string `json:"version" maxLength:"50" doc:"API version"`
-	Links   []Link `json:"links,omitempty" maxItems:"50" doc:"Available endpoints"`
+	Name          string `json:"name" maxLength:"100" doc:"API name"`
+	Version       string `json:"version" maxLength:"64" doc:"API version"`
+	EngineVersion string `json:"engineVersion,omitempty" maxLength:"64" doc:"Underlying scafctl engine version"`
+	Links         []Link `json:"links,omitempty" maxItems:"50" doc:"Available endpoints"`
 }
 
 // HealthResponse wraps the health response for Huma.

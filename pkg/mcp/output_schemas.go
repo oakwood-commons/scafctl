@@ -98,11 +98,9 @@ var outputSchemaVersion = json.RawMessage(`{
 	"type": "object",
 	"properties": {
 		"version": { "type": "string" },
+		"engineVersion": { "type": "string" },
 		"commit": { "type": "string" },
-		"build_time": { "type": "string" },
-		"go_version": { "type": "string" },
-		"os": { "type": "string" },
-		"arch": { "type": "string" }
+		"buildTime": { "type": "string" }
 	}
 }`)
 

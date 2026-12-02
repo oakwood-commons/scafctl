@@ -128,20 +128,21 @@ func commandInstall(cliParams *settings.Run, ioStreams *terminal.IOStreams, binN
 			}
 
 			res, err := gitcredential.Install(ctx, gitcredential.InstallOptions{
-				BinaryName:   binName,
-				ConfigPath:   explicitConfigPathFromCmd(cmd),
-				Hosts:        hosts,
-				Local:        local,
-				File:         file,
-				GlobalHelper: globalHelper,
-				Force:        force,
-				Shim:         shim,
-				BinDir:       binDir,
-				WorkingDir:   workingDir,
-				Config:       config.FromContext(ctx),
-				AuthRegistry: auth.RegistryFromContext(ctx),
-				Profile:      profile,
-				Handler:      handler,
+				BinaryName:    binName,
+				CommandPrefix: settings.CommandPrefixFromContext(ctx),
+				ConfigPath:    explicitConfigPathFromCmd(cmd),
+				Hosts:         hosts,
+				Local:         local,
+				File:          file,
+				GlobalHelper:  globalHelper,
+				Force:         force,
+				Shim:          shim,
+				BinDir:        binDir,
+				WorkingDir:    workingDir,
+				Config:        config.FromContext(ctx),
+				AuthRegistry:  auth.RegistryFromContext(ctx),
+				Profile:       profile,
+				Handler:       handler,
 			})
 			if err != nil {
 				if w != nil {

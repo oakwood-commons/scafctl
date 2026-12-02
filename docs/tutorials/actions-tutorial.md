@@ -685,6 +685,15 @@ scafctl run action -l -i
 
 When **every** regular action in a workflow is marked `explicit: true`, running bare `scafctl run action` with no target names prints the available actions to stderr and exits with code `3` (`InvalidInput`) rather than silently doing nothing.
 
+### Internal Helper Actions (`internal: true`) and Scoped Usage (`--usage -a`)
+
+Multi-stage workflows often break work into internal DAG helper steps (`prepare-stage`, `write-checksum`, `fetch-metadata`) that consumers should not see as top-level commands in `scafctl get solution --usage` or `scafctl run action --list`. Set `internal: true` on helper steps in `spec.workflow.actions`:
+
+- **DAG execution unchanged**: `internal: true` actions execute normally when part of the default workflow (`explicit: false`) or when pulled in via `dependsOn` / `__actions` by a selected entrypoint (`explicit: true` + `internal: true`). Direct CLI invocation (`scafctl run action <internal-step>`) also remains available for debugging and testing.
+- **Hidden from consumer listings by default**: `scafctl get solution --usage`, `scafctl run action --list`, `get_run_command` (`explicitActions`), and CLI `available:` error hints omit `internal: true` actions by default. Pass `--all` to `scafctl get solution` (`scafctl get solution --usage --all` or `scafctl get solution --all`) or `all: true` on MCP `get_solution_usage` to include internal actions and internal parameters; raw structure inspection (`scafctl get solution <target>` and `inspect_solution`) always includes all actions with their `internal` and `explicit` flags.
+- **Action-scoped parameter drill-down**: `scafctl get solution <target> --usage` summarizes the parameters consumed by each public entrypoint, omits empty `""` / `[]` / `{}` default badges, and accepts `-a <action>` (or `--action <action>`) to show full parameter descriptions scoped to that action and its transitive dependencies.
+- **Lint checks**: Setting `internal: true` on `workflow.finally` triggers `internal-on-finally` (`WARNING`), and setting both `internal: true` and `explicit: true` on an action never referenced via `dependsOn` or `__actions` triggers `unused-internal-action` (`WARNING`).
+
 ---
 
 ## Resolver Execution Metadata (`__execution`)

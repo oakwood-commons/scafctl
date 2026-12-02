@@ -517,6 +517,38 @@ settings:
 	assert.Contains(t, output, "2")
 }
 
+func TestGetOptions_Run_RedactsTelemetryHeaders(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte(`
+telemetry:
+  endpoint: https://otel.example.com
+  protocol: http/protobuf
+  headers:
+    X-Honeycomb-Team: raw-team-secret
+`), 0o600))
+
+	for _, key := range []string{"telemetry", "telemetry.headers", "telemetry.headers.X-Honeycomb-Team"} {
+		var stdout, stderr bytes.Buffer
+		ioStreams := terminal.NewIOStreams(nil, &stdout, &stderr, false)
+		cliParams := settings.NewCliParams()
+		opts := &GetOptions{
+			IOStreams:  ioStreams,
+			CliParams:  cliParams,
+			ConfigPath: configPath,
+			Key:        key,
+		}
+		opts.Output = "json"
+		w := writer.New(ioStreams, cliParams)
+		ctx := writer.WithWriter(context.Background(), w)
+		require.NoError(t, opts.Run(ctx), "config get %s", key)
+		assert.NotContains(t, stdout.String(), "raw-team-secret", "config get %s must not leak header secret", key)
+		assert.Contains(t, stdout.String(), appconfig.RedactedValue, "config get %s must redact header secret", key)
+	}
+}
+
 func TestGetOptions_Run_NotFound(t *testing.T) {
 	t.Parallel()
 
@@ -544,6 +576,48 @@ func TestGetOptions_Run_NotFound(t *testing.T) {
 	err = opts.Run(ctx)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "not found")
+}
+
+func TestSetOptions_Run_PreservesTelemetryHeaderStringsAndRedactsOutput(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte(""), 0o600))
+
+	for _, tc := range []struct {
+		key string
+		val string
+	}{
+		{key: "telemetry.headers.X-Tenant-ID", val: "123"},
+		{key: "telemetry.headers.X-Debug", val: "true"},
+		{key: "telemetry.headers.Authorization", val: "Bearer initial-secret"},
+		{key: "telemetry.headers.authorization", val: "Bearer updated-secret"},
+	} {
+		var stdout, stderr bytes.Buffer
+		ioStreams := terminal.NewIOStreams(nil, &stdout, &stderr, false)
+		cliParams := settings.NewCliParams()
+		opts := &SetOptions{
+			IOStreams:  ioStreams,
+			CliParams:  cliParams,
+			ConfigPath: configPath,
+			Key:        tc.key,
+			Value:      tc.val,
+		}
+		w := writer.New(ioStreams, cliParams)
+		ctx := writer.WithWriter(context.Background(), w)
+		require.NoError(t, opts.Run(ctx))
+		assert.Contains(t, stdout.String(), appconfig.RedactedValue)
+		assert.NotContains(t, stdout.String(), "initial-secret")
+		assert.NotContains(t, stdout.String(), "updated-secret")
+	}
+
+	loaded, err := appconfig.NewManager(configPath).Load()
+	require.NoError(t, err)
+	assert.Equal(t, "123", loaded.Telemetry.Headers["x-tenant-id"])
+	assert.Equal(t, "true", loaded.Telemetry.Headers["x-debug"])
+	assert.Equal(t, "Bearer updated-secret", loaded.Telemetry.Headers["authorization"])
+	assert.Len(t, loaded.Telemetry.Headers, 3)
 }
 
 func TestSetOptions_Run(t *testing.T) {
@@ -1103,4 +1177,81 @@ func runSchema(t *testing.T, mutate func(*SchemaOptions)) (stdout, stderr string
 	require.NoError(t, opts.Run(ctx), "stderr: %s", stderrBuf.String())
 
 	return stdoutBuf.String(), stderrBuf.String()
+}
+
+func TestSetOptions_Run_RedactsSensitiveConfirmationValues(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte(""), 0o600))
+
+	var stdout, stderr bytes.Buffer
+	ioStreams := terminal.NewIOStreams(nil, &stdout, &stderr, false)
+	cliParams := settings.NewCliParams()
+
+	opts := &SetOptions{
+		IOStreams:  ioStreams,
+		CliParams:  cliParams,
+		ConfigPath: configPath,
+		Key:        "telemetry.headers.Authorization",
+		Value:      "Bearer super-secret-collector-token",
+	}
+
+	w := writer.New(ioStreams, cliParams)
+	ctx := writer.WithWriter(context.Background(), w)
+	require.NoError(t, opts.Run(ctx))
+
+	assert.NotContains(t, stdout.String(), "super-secret-collector-token")
+	assert.Contains(t, stdout.String(), appconfig.RedactedValue)
+}
+
+func TestGetOptions_Run_PreservesZeroValuesAndAuthProfiles(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte(`
+apiServer:
+  tls:
+    enabled: false
+    key: /etc/ssl/private.key
+auth:
+  github:
+    clientId: gh-public-id
+    clientSecret: gh-secret-val
+    activeProfile: work
+    profiles:
+      work:
+        hostname: ghe.example.com
+        clientSecret: gh-work-secret
+`), 0o600))
+
+	runGet := func(key string) string {
+		var stdout, stderr bytes.Buffer
+		ioStreams := terminal.NewIOStreams(nil, &stdout, &stderr, false)
+		cliParams := settings.NewCliParams()
+		opts := &GetOptions{
+			IOStreams:  ioStreams,
+			CliParams:  cliParams,
+			ConfigPath: configPath,
+			Key:        key,
+		}
+		opts.Output = "json"
+		w := writer.New(ioStreams, cliParams)
+		ctx := writer.WithWriter(context.Background(), w)
+		require.NoError(t, opts.Run(ctx), "config get %s", key)
+		return strings.TrimSpace(stdout.String())
+	}
+
+	assert.Equal(t, "false", runGet("apiServer.tls.enabled"))
+	assert.Equal(t, `"`+appconfig.RedactedValue+`"`, runGet("apiServer.tls.key"))
+	assert.Equal(t, `"work"`, runGet("auth.github.activeProfile"))
+	assert.Equal(t, `"`+appconfig.RedactedValue+`"`, runGet("auth.github.clientSecret"))
+
+	ghJSON := runGet("auth.github")
+	assert.Contains(t, ghJSON, `"activeProfile": "work"`)
+	assert.Contains(t, ghJSON, `"ghe.example.com"`)
+	assert.NotContains(t, ghJSON, "gh-secret-val")
+	assert.NotContains(t, ghJSON, "gh-work-secret")
 }

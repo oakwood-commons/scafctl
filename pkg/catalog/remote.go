@@ -24,6 +24,7 @@ import (
 	"github.com/go-logr/logr"
 	scafctlauth "github.com/oakwood-commons/scafctl/pkg/auth"
 	config "github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -143,6 +144,9 @@ func NewRemoteCatalog(cfg RemoteCatalogConfig) (*RemoteCatalog, error) {
 					rc.credentialSource.Store(source)
 					return cred, nil
 				}
+				if errors.Is(bridgeErr, secrets.ErrReadOnlyStore) {
+					return auth.EmptyCredential, bridgeErr
+				}
 				return auth.EmptyCredential, nil
 			}
 		} else {
@@ -150,6 +154,9 @@ func NewRemoteCatalog(cfg RemoteCatalogConfig) (*RemoteCatalog, error) {
 			client.Credential = func(ctx context.Context, host string) (auth.Credential, error) {
 				username, password, bridgeErr := BridgeAuthToRegistry(ctx, cfg.AuthHandler, host, cfg.AuthScope)
 				if bridgeErr != nil {
+					if errors.Is(bridgeErr, secrets.ErrReadOnlyStore) {
+						return auth.EmptyCredential, bridgeErr
+					}
 					cfg.Logger.V(1).Info("auth handler bridge failed, using anonymous",
 						"handler", cfg.AuthHandler.Name(),
 						"host", host,
@@ -445,7 +452,8 @@ func (c *RemoteCatalog) sendsCredentialsWith(ctx context.Context, client *auth.C
 // authoritative one.
 func retryAnonymously[T any](ctx context.Context, c *RemoteCatalog, op string, ref Reference, fn func(*auth.Client) (T, error)) (T, error) {
 	result, err := fn(c.client)
-	if err == nil || !isOCIAuthError(err) || errors.Is(err, ErrCredentialsRejected) {
+	isReadOnlyAuth := errors.Is(err, secrets.ErrReadOnlyStore)
+	if err == nil || (!isOCIAuthError(err) && !isReadOnlyAuth) || errors.Is(err, ErrCredentialsRejected) {
 		return result, err
 	}
 	if !c.sendsCredentials(ctx) {
@@ -454,11 +462,13 @@ func retryAnonymously[T any](ctx context.Context, c *RemoteCatalog, op string, r
 
 	c.logger.V(1).Info(op+" rejected by registry, retrying anonymously",
 		"kind", ref.Kind, "name", ref.Name, "error", err.Error())
-	RecordCredentialRejection(ctx, AuthDegradedError{
-		Registry:         c.registry,
-		Handler:          c.AuthHandlerUsed(),
-		CredentialSource: c.CredentialSource(),
-	})
+	if !isReadOnlyAuth {
+		RecordCredentialRejection(ctx, AuthDegradedError{
+			Registry:         c.registry,
+			Handler:          c.AuthHandlerUsed(),
+			CredentialSource: c.CredentialSource(),
+		})
+	}
 
 	anon, release := c.anonymousClient()
 	defer release()

@@ -643,6 +643,75 @@ func TestSanitizeAndFormatAvailableOperations(t *testing.T) {
 
 	assert.Equal(t, "Hello world test", SanitizeInlineText(" \x1b[1;31mHello\x1b[0m\r\n\tworld\x1b]0;title\x07 \x00test "))
 	assert.Equal(t, "line one\nline two", SanitizeMultilineText(" \x1b[32mline one\x1b[0m\r\nline two\x07 \n"))
+	assert.Equal(
+		t,
+		"scafctl run solution -f '/tmp/my  project/solution.yaml ' -r msg='a  b\tc'",
+		SanitizeCommandText("  \x1b[31mscafctl\x1b[0m run solution -f '/tmp/my  project/solution.yaml ' -r msg='a  b\tc'\x1b]52;c;dGVzdA==\x07  \t"),
+	)
+	assert.Equal(t, "scafctl version echo next", SanitizeCommandText("scafctl version\r\necho next"))
+	// Trailing ESC or unterminated CSI/OSC before a closing quote must never consume the quote.
+	assert.Equal(
+		t,
+		"scafctl run solution -f '/tmp/sol' -r mode='; printf CHECK; #'",
+		SanitizeCommandText("scafctl run solution -f '/tmp/sol\x1b' -r mode='; printf CHECK; #'"),
+	)
+	assert.Equal(
+		t,
+		"scafctl run solution -f '/tmp/sol' -r mode='; printf CHECK; #'",
+		SanitizeCommandText("scafctl run solution -f '/tmp/sol\x1b[' -r mode='; printf CHECK; #'"),
+	)
+	assert.Equal(
+		t,
+		"scafctl run solution -f '/tmp/sol' -r mode='; printf CHECK; #'",
+		SanitizeCommandText("scafctl run solution -f '/tmp/sol\x1b]' -r mode='; printf CHECK; #\x07'"),
+	)
+	// Complete CSI and OSC sequences containing quotes are stripped in full rather than exposing payloads.
+	assert.Equal(
+		t,
+		"printf SAFE",
+		SanitizeCommandText("printf SAFE \x1b]0;printf INJECTED # '\x07"),
+	)
+	assert.Equal(
+		t,
+		"printf SAFE",
+		SanitizeCommandText("printf SAFE \x1b]0;printf \"INJECTED\" # '\x1b\\"),
+	)
+	assert.Equal(
+		t,
+		"printf SAFE",
+		SanitizeCommandText("printf SAFE \x1b[1\"q\x1b[0'z\x1b[5`"),
+	)
+	assert.Equal(
+		t,
+		`printf "SAFE "`,
+		SanitizeCommandText("printf \"SAFE \x1b]0;say \\\"hi\\\"\x07\""),
+	)
+	assert.Equal(
+		t,
+		"SAFE",
+		SanitizeInlineText("SAFE \x1b]0;printf INJECTED # '\x07 \x1b[1\"q\x1b[5`"),
+	)
+	// Backslash-escape, ST-terminator, dangling-\, and ANSI-C $'...' edge cases preserve quoting.
+	assert.Equal(
+		t,
+		`printf "a\"; echo INJECTED #"`,
+		SanitizeCommandText("printf \"a\x1b\\\"; echo INJECTED #\""),
+	)
+	assert.Equal(
+		t,
+		`printf "SAFE "`,
+		SanitizeCommandText("printf \"SAFE \x1b]0;hi\x1b\\\\\""),
+	)
+	assert.Equal(
+		t,
+		`printf "path\\" 'next'`,
+		SanitizeCommandText("printf \"path\\\x07\" 'next'"),
+	)
+	assert.Equal(
+		t,
+		`scafctl run solution -f $'/tmp/it\'s' -r mode='; printf CHECK; #'`,
+		SanitizeCommandText("scafctl run solution -f $'/tmp/it\\'s\x1b]' -r mode='; printf CHECK; #\x07'"),
+	)
 }
 
 func TestParseIntegralJSONNumber(t *testing.T) {

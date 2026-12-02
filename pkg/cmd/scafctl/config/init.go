@@ -92,8 +92,8 @@ func CommandInit(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 			opts.CliParams = cliParams
 			opts.BinaryName = binaryName
 
-			// Get config path from parent command context
-			if configFlag := cCmd.Root().Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
+			// Get config path from inherited command flags (supports subcommand mounts)
+			if configFlag := cCmd.Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
 				opts.ConfigPath = configFlag.Value.String()
 			}
 
@@ -128,7 +128,7 @@ func (o *InitOptions) Run(ctx context.Context) error {
 			outputPath = o.ConfigPath
 		} else {
 			var err error
-			outputPath, err = paths.ConfigFile()
+			outputPath, err = paths.ConfigFileFor(o.BinaryName)
 			if err != nil {
 				err = fmt.Errorf("failed to determine config path: %w", err)
 				w.Errorf("%v", err)

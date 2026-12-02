@@ -24,6 +24,7 @@ type store struct {
 	logger         logr.Logger
 	keyringBackend string
 	cleanOrphans   bool
+	readOnly       bool
 	requireSecure  bool
 	explicitTarget bool
 	mu             sync.RWMutex
@@ -47,16 +48,22 @@ func newStore(opts ...Option) (*store, error) {
 	// Determine secrets directory
 	secretsDir := cfg.secretsDir
 	if secretsDir == "" {
-		var err error
-		secretsDir, err = getSecretsDirForNormalized(binName)
-		if err != nil {
-			return nil, fmt.Errorf("determining secrets directory: %w", err)
+		if cfg.readOnly {
+			secretsDir = secretsDirPathNormalized(binName)
+		} else {
+			var err error
+			secretsDir, err = getSecretsDirForNormalized(binName)
+			if err != nil {
+				return nil, fmt.Errorf("determining secrets directory: %w", err)
+			}
 		}
 	}
 
-	// Ensure secrets directory exists
-	if err := ensureSecretsDir(secretsDir); err != nil {
-		return nil, fmt.Errorf("ensuring secrets directory: %w", err)
+	// Ensure secrets directory exists unless opened read-only
+	if !cfg.readOnly {
+		if err := ensureSecretsDir(secretsDir); err != nil {
+			return nil, fmt.Errorf("ensuring secrets directory: %w", err)
+		}
 	}
 
 	// Set up keyring
@@ -71,7 +78,8 @@ func newStore(opts ...Option) (*store, error) {
 		secretsDir:     secretsDir,
 		keyring:        keyring,
 		logger:         cfg.logger,
-		cleanOrphans:   cfg.cleanOrphans,
+		cleanOrphans:   cfg.cleanOrphans && !cfg.readOnly,
+		readOnly:       cfg.readOnly,
 		requireSecure:  requireSecure,
 		explicitTarget: cfg.binaryNameExplicit || cfg.secretsDirExplicit || cfg.keyringExplicit,
 	}
@@ -139,6 +147,14 @@ func (s *store) initMasterKey() error {
 		return fmt.Errorf("listing existing secrets: %w", err)
 	}
 
+	if s.readOnly {
+		if len(existingSecrets) > 0 {
+			return fmt.Errorf("%w: %d secret(s) encrypted with a missing master key in %s",
+				ErrOrphanedSecrets, len(existingSecrets), s.secretsDir)
+		}
+		return nil
+	}
+
 	if len(existingSecrets) > 0 {
 		if !s.cleanOrphans {
 			return fmt.Errorf("%w: %d secret(s) encrypted with a lost master key in %s; "+
@@ -198,15 +214,20 @@ func (s *store) Get(ctx context.Context, name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(s.masterKey) == 0 {
+		return nil, ErrKeyNotFound
+	}
 
 	// Decrypt
 	plaintext, err := decrypt(s.masterKey, encryptedData)
 	if err != nil {
 		s.logger.Error(err, "failed to decrypt secret, file may be corrupted", "name", name)
 
-		// Delete corrupted file
-		if delErr := deleteSecret(s.secretsDir, name); delErr != nil {
-			s.logger.Error(delErr, "failed to delete corrupted secret file", "name", name)
+		// Delete corrupted file unless opened read-only
+		if !s.readOnly {
+			if delErr := deleteSecret(s.secretsDir, name); delErr != nil {
+				s.logger.Error(delErr, "failed to delete corrupted secret file", "name", name)
+			}
 		}
 
 		return nil, NewCorruptedSecretError(name, "decryption failed", err)
@@ -219,6 +240,9 @@ func (s *store) Get(ctx context.Context, name string) ([]byte, error) {
 func (s *store) Set(ctx context.Context, name string, value []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if s.readOnly {
+		return ErrReadOnlyStore
 	}
 
 	if err := ValidateName(name); err != nil {
@@ -248,6 +272,9 @@ func (s *store) Set(ctx context.Context, name string, value []byte) error {
 func (s *store) Delete(ctx context.Context, name string) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if s.readOnly {
+		return ErrReadOnlyStore
 	}
 
 	if err := ValidateName(name); err != nil {
@@ -310,6 +337,9 @@ func (s *store) Exists(ctx context.Context, name string) (bool, error) {
 func (s *store) Rotate(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if s.readOnly {
+		return ErrReadOnlyStore
 	}
 
 	s.mu.Lock()
@@ -458,4 +488,20 @@ func (s *store) Rotate(ctx context.Context) error {
 	s.logger.Info("master key rotation completed successfully", "secrets_rotated", len(secrets))
 
 	return nil
+}
+
+type readOnlyChecker interface {
+	isReadOnly() bool
+}
+
+func (s *store) isReadOnly() bool {
+	return s != nil && s.readOnly
+}
+
+// IsReadOnly reports whether s was opened in non-mutating diagnostic mode via WithReadOnly(true).
+func IsReadOnly(s Store) bool {
+	if rc, ok := s.(readOnlyChecker); ok {
+		return rc.isReadOnly()
+	}
+	return false
 }

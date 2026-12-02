@@ -20,6 +20,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
+	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
@@ -36,7 +37,9 @@ var authDiagnoseDisplaySchema []byte
 
 // clockSkewCheckFunc is the function used to perform the clock skew check.
 // Tests can replace this to avoid real network calls.
-var clockSkewCheckFunc = diagnose.RunClockSkewCheck
+var clockSkewCheckFunc = func(ctx context.Context) diagnose.Check {
+	return diagnose.RunClockSkewCheck(ctx, nil)
+}
 
 // CommandDiagnose creates the 'auth diagnose' command.
 func CommandDiagnose(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
@@ -208,7 +211,7 @@ func CommandDiagnose(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 			}
 
 			// ── 2. Config file ────────────────────────────────────────────────
-			cfgPath, cfgPathErr := paths.SearchConfigFile()
+			cfgPath, cfgPathErr := paths.SearchConfigFileFor(cliParams.BinaryName)
 			if cfgPathErr != nil {
 				addCheck(diagnose.Check{
 					Category: "config",
@@ -262,17 +265,13 @@ func CommandDiagnose(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 			// ── 3.4. Secrets store (master-key acquisition) ───────────────────
 			// Auth persists tokens by encrypting them with the master key held
 			// in the secrets store's keyring. If the store cannot init, every
-			// login and token-cache operation fails, so this must be probed
-			// (issue #684). The probe is read-only: it never generates or
-			// persists a key.
-			requireSecureKeyring := false
-			if cfg != nil {
-				requireSecureKeyring = cfg.Settings.RequireSecureKeyring
-			}
-			addCheck(diagnose.RunSecretsStoreCheck(requireSecureKeyring))
+			// login and token-cache operation fails. The probe is read-only: it
+			// never generates or persists a key.
+			requireSecureKeyring := secrets.EffectiveRequireSecureKeyring(cliParams.BinaryName, cfg != nil && cfg.Settings.RequireSecureKeyring)
+			addCheck(diagnose.RunSecretsStoreCheckFor(cliParams.BinaryName, requireSecureKeyring))
 
 			// ── 3.5. Clock skew ───────────────────────────────────────────────
-			addCheck(clockSkewCheckFunc())
+			addCheck(clockSkewCheckFunc(ctx))
 
 			// ── 4. Handler authentication status & token health ───────────────
 			// When a handler name is provided, scope checks to that handler only.

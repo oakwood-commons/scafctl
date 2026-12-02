@@ -295,3 +295,55 @@ func TestGenerateToYAML(t *testing.T) {
 	assert.Contains(t, string(data), "my-test:")
 	assert.Contains(t, string(data), "test desc")
 }
+
+func TestGenerate_MasksAndVolatileKeys(t *testing.T) {
+	t.Parallel()
+	solDir := t.TempDir()
+	snapDir := filepath.Join(solDir, "testdata")
+	rawJSON := []byte("{\n  \"duration\": \"1.234ms\",\n  \"startTime\": \"2026-01-01T00:00:00Z\",\n  \"status\": \"succeeded\"\n}\n")
+	var data map[string]any
+	require.NoError(t, json.Unmarshal(rawJSON, &data))
+
+	masks := []Mask{
+		{
+			Name:        "duration",
+			Pattern:     `"duration":\s*"[^"]*"`,
+			Placeholder: `"duration": "` + DurationPlaceholder + `"`,
+		},
+	}
+	res, err := Generate(&GenerateInput{
+		Command:      []string{"run", "solution"},
+		SnapshotDir:  snapDir,
+		Data:         data,
+		RawJSON:      rawJSON,
+		Masks:        masks,
+		VolatileKeys: map[string]bool{"duration": true, "startTime": true},
+	})
+	require.NoError(t, err)
+	require.Len(t, res.TestCase.Masks, 1)
+	assert.Equal(t, "duration", res.TestCase.Masks[0].Name)
+	assert.Equal(t, "testdata/run-solution.json", res.TestCase.Snapshot)
+	assert.Equal(t, filepath.Join(snapDir, "run-solution.json"), res.SnapshotPath)
+
+	snapBytes, err := os.ReadFile(res.SnapshotPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(snapBytes), `"duration": "`+DurationPlaceholder+`"`)
+	assert.Contains(t, string(snapBytes), `"startTime": "`+TimestampPlaceholder+`"`)
+
+	exprs := make([]string, len(res.TestCase.Assertions))
+	for i, a := range res.TestCase.Assertions {
+		exprs[i] = string(a.Expression)
+	}
+	assert.Contains(t, exprs, `size(__output) == 3`)
+	assert.Contains(t, exprs, `__output["status"] == "succeeded"`)
+	for _, e := range exprs {
+		assert.NotContains(t, e, "duration")
+		assert.NotContains(t, e, "startTime")
+	}
+
+	// Replay comparison with a different duration and timestamp matches the golden snapshot.
+	replayOut := "{\n  \"duration\": \"987.654µs\",\n  \"startTime\": \"2026-06-15T12:34:56Z\",\n  \"status\": \"succeeded\"\n}\n"
+	match, diff, _, err := CompareSnapshot(replayOut, res.SnapshotPath, "", res.TestCase.Masks)
+	require.NoError(t, err)
+	assert.True(t, match, "expected snapshot match, got diff:\n%s", diff)
+}

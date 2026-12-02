@@ -76,8 +76,8 @@ func CommandGet(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string
 			opts.AppName = cliParams.BinaryName
 			opts.Key = args[0]
 
-			// Get config path from parent command context
-			if configFlag := cCmd.Root().Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
+			// Get config path from inherited command flags (supports subcommand mounts)
+			if configFlag := cCmd.Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
 				opts.ConfigPath = configFlag.Value.String()
 			}
 
@@ -103,13 +103,13 @@ func (o *GetOptions) Run(ctx context.Context) error {
 	}
 
 	mgr := appconfig.NewManager(o.ConfigPath, appconfig.ManagerOptionsFromContext(ctx)...)
-	_, err := mgr.Load()
+	cfg, err := mgr.Load()
 	if err != nil {
 		w.Errorf("%v", err)
 		return exitcode.WithCode(err, exitcode.ConfigError)
 	}
 
-	value := mgr.Get(o.Key)
+	value := lookupSanitizedOrManagerValue(cfg, mgr, o.Key)
 	if value == nil {
 		err := fmt.Errorf("key %q not found in configuration", o.Key)
 		w.Errorf("%v", err)
@@ -117,6 +117,16 @@ func (o *GetOptions) Run(ctx context.Context) error {
 	}
 
 	return o.writeOutput(ctx, value)
+}
+
+func lookupSanitizedOrManagerValue(cfg *appconfig.Config, mgr *appconfig.Manager, key string) any {
+	if mgr.Get(key) == nil {
+		return nil
+	}
+	if v, ok := appconfig.LookupSanitizedValue(cfg, key); ok {
+		return v
+	}
+	return appconfig.RedactedValue
 }
 
 func (o *GetOptions) writeOutput(ctx context.Context, data any) error {

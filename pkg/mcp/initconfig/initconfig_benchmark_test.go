@@ -4,6 +4,9 @@
 package initconfig
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -20,7 +23,7 @@ func BenchmarkUpsertJSONC(b *testing.B) {
   }
 }
 `)
-	spec := serverEntrySpec(TargetOpenCode, "scafctl")
+	spec := serverEntrySpec(TargetOpenCode, "scafctl", nil)
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -36,5 +39,26 @@ func BenchmarkRenderSkill(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		_ = RenderSkill("scafctl", "## Extra\n\nCustom guidance.")
+	}
+}
+
+func BenchmarkInspectConfigs(b *testing.B) {
+	workDir := b.TempDir()
+	homeDir := b.TempDir()
+	vscodeDir := filepath.Join(workDir, ".vscode")
+	if err := os.MkdirAll(vscodeDir, 0o700); err != nil {
+		b.Fatal(err)
+	}
+	payload := []byte(`{"servers":{"scafctl":{"type":"stdio","command":"scafctl","args":["mcp","serve"]}}}`)
+	if err := os.WriteFile(filepath.Join(vscodeDir, "mcp.json"), payload, 0o600); err != nil {
+		b.Fatal(err)
+	}
+	env := Env{WorkDir: workDir, HomeDir: homeDir, GOOS: "linux"}
+	ctx := context.Background()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = InspectConfigs(ctx, env, "scafctl")
 	}
 }

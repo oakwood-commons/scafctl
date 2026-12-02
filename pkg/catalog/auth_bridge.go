@@ -6,10 +6,13 @@ package catalog
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
+	"time"
 
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/secrets"
 )
 
 // RegistryUsernameDefault is the default username for OAuth2 token-based registry auth.
@@ -189,4 +192,66 @@ func InferDefaultScope(registryHost string) string {
 		return "https://www.googleapis.com/auth/cloud-platform"
 	}
 	return ""
+}
+
+// readOnlyCatalogAuthHandler wraps an auth.Handler during read-only catalog
+// operations so expired credentials never trigger token refreshes, lock files,
+// or refresh-token rotation against a read-only secrets store.
+type readOnlyCatalogAuthHandler struct {
+	auth.Handler
+}
+
+func newReadOnlyCatalogAuthHandler(h auth.Handler) auth.Handler {
+	if h == nil {
+		return nil
+	}
+	return &readOnlyCatalogAuthHandler{Handler: h}
+}
+
+func (r *readOnlyCatalogAuthHandler) GetToken(ctx context.Context, opts auth.TokenOptions) (*auth.Token, error) {
+	if opts.ForceRefresh {
+		return nil, secrets.ErrReadOnlyStore
+	}
+	st, err := r.Status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if st == nil || !st.Authenticated {
+		return nil, auth.ErrNotAuthenticated
+	}
+	minValid := opts.MinValidFor
+	if minValid <= 0 {
+		minValid = auth.DefaultMinValidFor
+	}
+	if !st.ExpiresAt.IsZero() && !st.ExpiresAt.After(time.Now().Add(minValid)) {
+		return nil, secrets.ErrReadOnlyStore
+	}
+	return r.Handler.GetToken(ctx, opts)
+}
+
+func (r *readOnlyCatalogAuthHandler) InjectAuth(ctx context.Context, req *http.Request, opts auth.TokenOptions) error {
+	tok, err := r.GetToken(ctx, opts)
+	if err != nil {
+		return err
+	}
+	tokenType := tok.TokenType
+	if tokenType == "" {
+		tokenType = "Bearer"
+	}
+	req.Header.Set("Authorization", tokenType+" "+tok.AccessToken)
+	return nil
+}
+
+func (r *readOnlyCatalogAuthHandler) RegistryUsername() string {
+	if p, ok := r.Handler.(RegistryUsernameProvider); ok {
+		return p.RegistryUsername()
+	}
+	return ""
+}
+
+func (r *readOnlyCatalogAuthHandler) RegistryUsernameForContext(ctx context.Context) string {
+	if p, ok := r.Handler.(ContextualRegistryUsernameProvider); ok {
+		return p.RegistryUsernameForContext(ctx)
+	}
+	return r.RegistryUsername()
 }

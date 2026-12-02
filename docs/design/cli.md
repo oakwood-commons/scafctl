@@ -53,6 +53,9 @@ scafctl <verb> <kind> [name[@version]] [key=value...] [flags]
 | `test` / `test functional/init/list` | Implemented | Functional test execution (`test` without subcommand runs `test functional` with full flag parity) |
 | `refactor rename` | Implemented | Source-preserving rename across `resolver`, `action`, `call`, and `function` symbols |
 | `new solution` | Implemented | Scaffolds a new solution YAML from built-in templates |
+| `update` (alias `upgrade`) | Implemented | Checks for new releases, lists versions, rolls back backups, or upgrades the binary in place with SHA-256 + Sigstore verification |
+| `doctor` (alias `diagnose`) | Implemented | Runs categorized read-only environment and setup diagnostics across CLI shims, config, XDG paths, secrets, auth, catalogs, plugins, `solution.lock`, and MCP harnesses (`--offline`, `--category`, `--strict`) |
+| `version` (`--offline` / `--client`) | Implemented | Prints build metadata and latest release version (`--offline` skips remote lookup) |
 | `-c` / `--catalog` flag | Implemented | Targets a configured catalog name or OCI registry URL (`run`, `render`, `validate resolver`, `catalog *`) |
 | Version constraints (`--version "^1.2"`) | Implemented | Resolves semver ranges (`^1.2`, `~2.1`, `>=1.0 <2.0`) via `--version` on CLI commands (and `@^1.2` / `version: "^1.2"` in YAML dependencies) |
 | `resolver graph` | Removed | Use `run resolver --graph` instead |
@@ -590,6 +593,8 @@ scafctl get solution example@1.0.0 -o json
 # Consumer-facing "how do I run this?" usage view
 scafctl get solution . --usage
 scafctl get solution -f solution.yaml --usage
+scafctl get solution example --usage -a deploy
+scafctl get solution example --usage --all
 scafctl get solution example --usage -o json
 ~~~
 
@@ -1141,8 +1146,61 @@ scafctl run solution --help
 | `scafctl test` | Runs `test functional` when no subcommand is given |
 | `scafctl serve` | Starts the REST API server |
 | `scafctl lsp` | Starts the LSP server over stdio |
-| `scafctl version` | Prints version metadata |
+| `scafctl update` | Checks for updates, lists versions, rolls back, or upgrades the CLI binary in place (`upgrade` alias) |
+| `scafctl doctor` | Runs categorized read-only environment and setup diagnostics (`cli`, `config`, `secrets`, `auth`, `catalog`, `plugins`, `mcp`; `diagnose` alias) |
+| `scafctl version` | Prints version metadata (`--offline` / `--client` skips remote latest-version check) |
 | `scafctl options` | Lists global flags |
+
+### Self-Update (`update` / `upgrade`)
+
+`scafctl update` (alias `upgrade`) is a flat Lane 3 command that checks for newer GitHub Releases, lists available versions via `kvx`, rolls back prior updates, or atomically replaces a standalone `scafctl` binary in place across macOS, Linux, and Windows:
+
+~~~bash
+# Check whether a newer version is available without modifying disk
+scafctl update --check
+
+# List available releases (supports -o json|yaml, -i, -e, -w)
+scafctl update --list
+
+# Preview upgrading to a specific version without downloading or modifying disk
+scafctl update --version 1.2.0 --dry-run
+
+# Upgrade in place without interactive confirmation
+scafctl update --yes
+
+# Restore the previous binary backed up in XDG_DATA_HOME/scafctl/backups/
+scafctl update --rollback --yes
+~~~
+
+Key behaviors:
+
+- **Package-manager guard**: Homebrew, Winget/MSIX, Nix, Snap, and `go run` executables are detected before any download and display the appropriate upgrade command unless `--force` is specified.
+- **Cryptographic verification**: Archives are verified against `<ProjectName>_<Version>_SHA256SUMS` before extraction, with three `RootOptions.UpdateConfig.Sigstore` modes: keyless OIDC + Rekor `.bundle` (default for `scafctl`), offline static `PublicKeyPEM` `.bundle` (`IgnoreTlog: true`), or checksum-only (`Sigstore: nil`).
+- **Stream hygiene**: All progress, confirmation, and authentication prompts write strictly to `stderr` so `-o json` and `-o yaml` on `stdout` remain machine-parseable.
+- **Safe-by-default embedder contract**: Downstream CLIs setting a custom `RootOptions.BinaryName` or `RootOptions.VersionExtra` have `update` automatically omitted when `RootOptions.UpdateConfig` is `nil`, preventing an embedded binary from ever overwriting itself with upstream `scafctl`. When `RootOptions.UpdateConfig` is configured, both `<binary> update` and `<binary> version` share its backend automatically.
+
+### Environment Diagnostics (`doctor` / `diagnose`)
+
+`scafctl doctor` (alias `diagnose`) runs read-only environment checks and prints remediation commands across `cli`, `config`, `secrets`, `auth`, `catalog`, `plugins`, and `mcp`:
+
+~~~bash
+# Run all diagnostics (or 'scafctl diagnose')
+scafctl doctor
+
+# Skip network-dependent probes (clock skew and remote catalog /v2/ reachability)
+scafctl doctor --offline
+
+# Scope to one or more categories or fail on warnings in CI
+scafctl doctor --category mcp
+scafctl doctor --category cli,mcp
+scafctl doctor --offline --strict
+
+# Structured JSON/YAML output or interactive kvx card explorer
+scafctl doctor -o json
+scafctl doctor -i
+~~~
+
+Downstream CLIs embedding `scafctl` via `RootOptions` inherit `<binary> doctor` with binary-scoped paths and remediation strings, and can append custom checks via `RootOptions.DoctorChecks`.
 
 ---
 

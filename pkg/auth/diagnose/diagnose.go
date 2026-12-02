@@ -7,15 +7,35 @@
 package diagnose
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
+	"github.com/oakwood-commons/scafctl/pkg/httpc"
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
 )
+
+const (
+	// DefaultClockSkewTimeout bounds how long RunClockSkewCheck waits for an HTTPS Date header.
+	DefaultClockSkewTimeout = 4 * time.Second
+
+	// DefaultClockSkewEndpoint is the default HTTPS endpoint probed for clock skew.
+	DefaultClockSkewEndpoint = "https://cloudflare.com"
+
+	// maxCredentialsFileBytes bounds credential JSON files read during environment checks.
+	maxCredentialsFileBytes = 1 << 20
+)
+
+// HTTPDoer executes an HTTP request. Satisfied by *httpc.Client and *http.Client.
+type HTTPDoer interface {
+	Do(req *http.Request) (*http.Response, error)
+}
 
 // CheckStatus represents the result of a single diagnostic check.
 type CheckStatus string
@@ -133,13 +153,50 @@ func RunEnvVarChecks() []Check {
 	return checks
 }
 
+func readBoundedLocalFile(filePath string, maxBytes int64) ([]byte, error) {
+	cleanPath := filepath.Clean(filePath)
+	resolvedPath, evalErr := filepath.EvalSymlinks(cleanPath)
+	if evalErr != nil {
+		return nil, evalErr
+	}
+	root, err := os.OpenRoot(filepath.Dir(resolvedPath))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+
+	base := filepath.Base(resolvedPath)
+	info, err := root.Stat(base)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", cleanPath)
+	}
+
+	f, err := root.Open(base)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("file exceeds maximum size of %d bytes", maxBytes)
+	}
+	return data, nil
+}
+
 // validateGCPExternalAccountFile checks whether the file pointed to by
 // GOOGLE_EXTERNAL_ACCOUNT exists, is readable, and contains an
 // external_account JSON type. Returns a diagnostic Check with the result.
 func validateGCPExternalAccountFile(extPath string) Check {
 	const checkName = "env gcp: workload-identity credentials"
 
-	data, err := os.ReadFile(extPath) //nolint:gosec // path comes from the user's own env var
+	data, err := readBoundedLocalFile(extPath, maxCredentialsFileBytes)
 	if err != nil {
 		return Check{
 			Category: "env",
@@ -184,7 +241,7 @@ func validateGCPExternalAccountFile(extPath string) Check {
 func validateGCPCredentialsFile(credPath string) Check {
 	const checkName = "env gcp: service-account credentials"
 
-	data, err := os.ReadFile(credPath) //nolint:gosec // path comes from the user's own env var
+	data, err := readBoundedLocalFile(credPath, maxCredentialsFileBytes)
 	if err != nil {
 		return Check{
 			Category: "env",
@@ -224,18 +281,41 @@ func validateGCPCredentialsFile(credPath string) Check {
 }
 
 // RunClockSkewCheck compares the local system clock against the Date header
-// returned by a well-known HTTPS endpoint (cloudflare.com).
-// A skew > 5 minutes can cause token validation failures.
-func RunClockSkewCheck() Check {
-	return runClockSkewCheck(&http.Client{Timeout: 4 * time.Second}, "https://cloudflare.com")
+// returned by DefaultClockSkewEndpoint using client (defaulting to
+// httpc.FetchClient(ctx) when nil). A skew > 5 minutes can cause token
+// validation failures.
+func RunClockSkewCheck(ctx context.Context, client HTTPDoer) Check {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if client == nil {
+		client = httpc.FetchClient(ctx)
+	}
+	return runClockSkewCheck(ctx, client, DefaultClockSkewEndpoint)
 }
 
 // runClockSkewCheck is the testable implementation of RunClockSkewCheck.
-func runClockSkewCheck(client *http.Client, endpoint string) Check {
+func runClockSkewCheck(ctx context.Context, client HTTPDoer, endpoint string) Check {
 	const maxSkew = 5 * time.Minute
 
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, DefaultClockSkewTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodHead, endpoint, nil)
+	if err != nil {
+		return Check{
+			Category: "clock",
+			Name:     "clock skew",
+			Status:   StatusWarn,
+			Message:  fmt.Sprintf("could not construct clock skew request for %s: %v", endpoint, err),
+		}
+	}
+
 	before := time.Now()
-	resp, err := client.Head(endpoint) //nolint:noctx // no context needed for a simple diagnostic probe
+	resp, err := client.Do(req)
 	if err != nil {
 		return Check{
 			Category: "clock",
@@ -278,7 +358,7 @@ func runClockSkewCheck(client *http.Client, endpoint string) Check {
 			Category: "clock",
 			Name:     "clock skew",
 			Status:   StatusFail,
-			Message:  fmt.Sprintf("clock skew is %s (local: %s, server: %s) \u2014 token validation may fail (JWT nbf/exp checks require skew < 5m)", skew.Round(time.Second), localMid.UTC().Format(time.RFC3339), serverTime.UTC().Format(time.RFC3339)),
+			Message:  fmt.Sprintf("clock skew is %s (local: %s, server: %s) -- token validation may fail (JWT nbf/exp checks require skew < 5m)", skew.Round(time.Second), localMid.UTC().Format(time.RFC3339), serverTime.UTC().Format(time.RFC3339)),
 		}
 	}
 
@@ -295,6 +375,9 @@ func runClockSkewCheck(client *http.Client, endpoint string) Check {
 // touching the real OS keyring / filesystem.
 var secretsProbeFunc = probeSecretsStore
 
+// secretsProbeForFunc probes the master-key acquisition path scoped to a binary name.
+var secretsProbeForFunc = probeSecretsStoreFor
+
 // secretsProbeResult captures the read-only outcome of a master-key probe.
 type secretsProbeResult struct {
 	// backend is the keyring backend that satisfied the read (os/env/file), or
@@ -302,6 +385,12 @@ type secretsProbeResult struct {
 	backend string
 	// found is true when an existing master key was successfully read.
 	found bool
+	// orphanedCount is the number of encrypted .enc secret files on disk when
+	// no master key is present (ErrKeyNotFound).
+	orphanedCount int
+	// orphanErr records a filesystem error encountered while checking for
+	// orphaned encrypted secrets when no master key is present.
+	orphanErr error
 	// err is a genuine hard access error (never ErrKeyNotFound); nil otherwise.
 	err error
 }
@@ -313,8 +402,12 @@ type secretsProbeResult struct {
 // the store would create one on first real use. Any other error is a genuine
 // keyring access failure that would break login.
 func probeSecretsStore() secretsProbeResult {
-	kr := secrets.NewDefaultKeyring()
-	_, err := secrets.GetMasterKeyFromKeyring(kr)
+	return probeSecretsStoreFor("")
+}
+
+func probeSecretsStoreFor(binaryName string) secretsProbeResult {
+	kr := secrets.NewDefaultKeyringFor(binaryName)
+	_, err := secrets.GetMasterKeyFromKeyringFor(kr, secrets.KeyringServiceFor(binaryName))
 	if err == nil {
 		backend := ""
 		if br, ok := kr.(secrets.BackendReporter); ok {
@@ -323,27 +416,38 @@ func probeSecretsStore() secretsProbeResult {
 		return secretsProbeResult{backend: backend, found: true}
 	}
 	if errors.Is(err, secrets.ErrKeyNotFound) {
-		return secretsProbeResult{found: false}
+		names, listErr := secrets.ListNamesReadOnly(context.Background(), secrets.WithBinaryName(binaryName))
+		return secretsProbeResult{
+			found:         false,
+			orphanedCount: len(names),
+			orphanErr:     listErr,
+		}
 	}
 	return secretsProbeResult{err: err}
 }
 
-// RunSecretsStoreCheck performs a read-only health check of the secrets store's
-// master-key acquisition path. Auth depends on this store: login persists the
-// OAuth token by encrypting it with the master key held in the OS keyring (or
-// its env/file fallbacks). When the store cannot initialise -- e.g. no reachable
-// OS keyring and, on some hosts, permission-denied errors -- every login and
-// token cache operation fails, so a green auth diagnose without this check is a
-// false all-clear (issue #684).
+// RunSecretsStoreCheck performs a read-only health check of the default secrets
+// store's master-key acquisition path. See RunSecretsStoreCheckFor.
+func RunSecretsStoreCheck(requireSecureKeyring bool) Check {
+	return formatSecretsStoreCheck("", requireSecureKeyring, secretsProbeFunc())
+}
+
+// RunSecretsStoreCheckFor performs a read-only health check of the secrets
+// store's master-key acquisition path scoped to binaryName. Auth depends on
+// this store: login persists OAuth tokens by encrypting them with the master
+// key held in the OS keyring (or its env/file fallbacks).
 //
 // The check is non-mutating: it reads the master key if present but never
-// generates or persists one. requireSecureKeyring mirrors
-// settings.requireSecureKeyring: when true, an insecure env/file backend is a
-// failure because secrets.New() would refuse to proceed.
-func RunSecretsStoreCheck(requireSecureKeyring bool) Check {
-	const checkName = "secrets store"
+// generates or persists one. When requireSecureKeyring is true, an insecure
+// env/file backend is reported as a failure because secrets.New() refuses to proceed.
+func RunSecretsStoreCheckFor(binaryName string, requireSecureKeyring bool) Check {
+	return formatSecretsStoreCheck(binaryName, requireSecureKeyring, secretsProbeForFunc(binaryName))
+}
 
-	res := secretsProbeFunc()
+func formatSecretsStoreCheck(binaryName string, requireSecureKeyring bool, res secretsProbeResult) Check {
+	const checkName = "secrets store"
+	secretKeyEnv := secrets.SecretKeyEnvVar(binaryName)
+	requireSecureEnv := secrets.RequireSecureKeyringEnvVar(binaryName)
 
 	if res.err != nil {
 		return Check{
@@ -353,9 +457,10 @@ func RunSecretsStoreCheck(requireSecureKeyring bool) Check {
 			Message: fmt.Sprintf(
 				"cannot access the master-key keyring: %v -- login and token caching will fail. "+
 					"Ensure the OS keychain (Keychain/Credential Manager/Secret Service) is reachable, "+
-					"set SCAFCTL_SECRET_KEY to supply the master key explicitly (e.g. on headless/CI hosts), "+
+					"set %s to supply the master key explicitly (e.g. on headless/CI hosts), "+
 					"or check the file-backend master key under the data dir (master.key, expected mode 0600) is readable",
 				res.err,
+				secretKeyEnv,
 			),
 		}
 	}
@@ -371,9 +476,10 @@ func RunSecretsStoreCheck(requireSecureKeyring bool) Check {
 			Status:   StatusFail,
 			Message: fmt.Sprintf(
 				"master key resolved via the insecure %q backend but settings.requireSecureKeyring is enabled "+
-					"(SCAFCTL_REQUIRE_SECURE_KEYRING) -- the store will refuse to initialise. "+
+					"(%s) -- the store will refuse to initialise. "+
 					"Make the OS keychain reachable or disable requireSecureKeyring",
 				res.backend,
+				requireSecureEnv,
 			),
 		}
 	}
@@ -393,10 +499,30 @@ func RunSecretsStoreCheck(requireSecureKeyring bool) Check {
 		}
 	}
 
-	// No master key yet: the store would generate one on first use. Healthy,
-	// but if requireSecureKeyring is set and no OS keyring is reachable, that
-	// generation would land on an insecure backend and be refused -- we cannot
-	// know the write backend without mutating, so surface an informational note.
+	if res.orphanErr != nil {
+		return Check{
+			Category: "secrets",
+			Name:     checkName,
+			Status:   StatusFail,
+			Message:  fmt.Sprintf("no master key found and failed to inspect encrypted secrets directory: %v", res.orphanErr),
+		}
+	}
+
+	if res.orphanedCount > 0 {
+		return Check{
+			Category: "secrets",
+			Name:     checkName,
+			Status:   StatusFail,
+			Message: fmt.Sprintf(
+				"%d encrypted secret(s) exist without a master key (%v) -- stored credentials cannot be decrypted. "+
+					"Restore the original master key in the OS keychain or %s (existing .enc files were preserved)",
+				res.orphanedCount,
+				secrets.ErrOrphanedSecrets,
+				secretKeyEnv,
+			),
+		}
+	}
+
 	if requireSecureKeyring {
 		return Check{
 			Category: "secrets",

@@ -86,7 +86,7 @@ func runOpenAPI(cmd *cobra.Command, cliParams *settings.Run, ioStreams *terminal
 	if cfg != nil && cfg.APIServer.APIVersion != "" {
 		apiVersion = cfg.APIServer.APIVersion
 	}
-	humaConfig := api.BuildHumaConfig(apiVersion, cfg)
+	humaConfig := api.BuildHumaConfigWithVersion(apiVersion, cfg, settings.EffectiveVersionFromContext(cmd.Context()))
 
 	humaAPI := humachi.New(router, humaConfig)
 

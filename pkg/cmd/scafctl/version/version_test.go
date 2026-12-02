@@ -5,6 +5,7 @@ package version
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -301,4 +302,79 @@ func TestGetLatestVersionFromURL(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "decoding response")
 	})
+}
+
+func TestCommandVersion_OfflineAndClientAlias(t *testing.T) {
+	t.Parallel()
+
+	for _, flagName := range []string{"--offline", "--client"} {
+		t.Run(flagName+" skips GetLatestVersion and emits valid JSON", func(t *testing.T) {
+			t.Parallel()
+			called := false
+			ioStreams, stdout, stderr := terminal.NewTestIOStreams()
+			cliParams := settings.NewCliParams()
+
+			cmd := CommandVersion(cliParams, ioStreams, "scafctl", nil, WithLatestVersionFunc(func(_ context.Context) (string, error) {
+				called = true
+				return "9.9.9", nil
+			}))
+			cmd.SetArgs([]string{flagName, "-o", "json"})
+
+			require.NoError(t, cmd.Execute())
+			assert.False(t, called, "%s must skip remote GetLatestVersion call", flagName)
+			assert.Empty(t, stderr.String())
+
+			var got map[string]any
+			require.NoError(t, json.Unmarshal(stdout.Bytes(), &got))
+			assert.Equal(t, "skipped", got["latestVersion"])
+			assert.Equal(t, false, got["updateRequired"])
+		})
+	}
+}
+
+func TestCommandVersion_JSONStdoutCleanWhenLookupFails(t *testing.T) {
+	t.Parallel()
+
+	ioStreams, stdout, stderr := terminal.NewTestIOStreams()
+	cliParams := settings.NewCliParams()
+
+	cmd := CommandVersion(cliParams, ioStreams, "scafctl", nil, WithLatestVersionFunc(func(_ context.Context) (string, error) {
+		return "", errors.New("network unreachable")
+	}))
+	cmd.SetArgs([]string{"-o", "json"})
+
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, stderr.String(), "network unreachable", "warning must be routed to stderr")
+	assert.NotContains(t, stdout.String(), "network unreachable", "stdout JSON must not contain human warning text")
+
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &got))
+	assert.Equal(t, "<unable to determine>", got["latestVersion"])
+	assert.Equal(t, false, got["updateRequired"])
+}
+
+func TestCommandVersion_WithComparedVersion(t *testing.T) {
+	t.Parallel()
+
+	ioStreams, stdout, _ := terminal.NewTestIOStreams()
+	cliParams := settings.NewCliParams()
+	cliParams.BinaryName = "mycli"
+
+	cmd := CommandVersion(
+		cliParams,
+		ioStreams,
+		"mycli",
+		&settings.VersionInfo{BuildVersion: "2.3.0"},
+		WithComparedVersion("2.3.0"),
+		WithLatestVersionFunc(func(_ context.Context) (string, error) {
+			return "2.3.0", nil
+		}),
+	)
+	cmd.SetArgs([]string{"-o", "json"})
+
+	require.NoError(t, cmd.Execute())
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &got))
+	assert.Equal(t, "2.3.0", got["latestVersion"])
+	assert.Equal(t, false, got["updateRequired"])
 }

@@ -21,12 +21,17 @@ type PathInfo struct {
 
 // AllPaths returns the actual resolved paths for the current platform.
 func AllPaths() []PathInfo {
-	configPath, err := ConfigFile()
+	return AllPathsFor("")
+}
+
+// AllPathsFor returns the actual resolved paths for appName (or AppName() when empty).
+func AllPathsFor(appName string) []PathInfo {
+	configPath, err := ConfigFileFor(appName)
 	if err != nil {
 		configPath = fmt.Sprintf("(error: %v)", err)
 	}
 
-	secretsPath, err := SecretsDir()
+	secretsPath, err := SecretsDirFor(appName)
 	if err != nil {
 		secretsPath = fmt.Sprintf("(error: %v)", err)
 	}
@@ -46,25 +51,25 @@ func AllPaths() []PathInfo {
 		},
 		{
 			Name:        "Data",
-			Path:        DataDir(),
+			Path:        DataDirFor(appName),
 			Description: "User data directory",
 			XDGVariable: "XDG_DATA_HOME",
 		},
 		{
 			Name:        "Catalog",
-			Path:        CatalogDir(),
+			Path:        CatalogDirFor(appName),
 			Description: "Default local catalog",
 			XDGVariable: "XDG_DATA_HOME",
 		},
 		{
 			Name:        "Cache",
-			Path:        CacheDir(),
+			Path:        CacheDirFor(appName),
 			Description: "Cache directory",
 			XDGVariable: "XDG_CACHE_HOME",
 		},
 		{
 			Name:        "HTTP Cache",
-			Path:        HTTPCacheDir(),
+			Path:        HTTPCacheDirFor(appName),
 			Description: "HTTP response cache",
 			XDGVariable: "XDG_CACHE_HOME",
 		},
@@ -74,6 +79,12 @@ func AllPaths() []PathInfo {
 // IllustrativePaths returns illustrative default paths for a given platform.
 // These are the XDG defaults when no environment variables are set.
 func IllustrativePaths(platform string) []PathInfo {
+	return IllustrativePathsFor(platform, "")
+}
+
+// IllustrativePathsFor returns illustrative default paths for platform and
+// appName (or AppName() when appName is empty).
+func IllustrativePathsFor(platform, appName string) []PathInfo {
 	var configHome, dataHome, cacheHome string
 
 	switch platform {
@@ -106,7 +117,7 @@ func IllustrativePaths(platform string) []PathInfo {
 		return strings.Join(parts, sep)
 	}
 
-	name := AppName()
+	name := resolveAppName(appName)
 
 	return []PathInfo{
 		{

@@ -199,3 +199,35 @@ func TestLineOptions_WithValidator(t *testing.T) {
 	opts.WithValidator(validator)
 	assert.NotNil(t, opts.Validator)
 }
+
+func TestPromptsWriteToStderrOnly(t *testing.T) {
+	t.Run("Confirm writes prompt to ErrOut and leaves Out empty", func(t *testing.T) {
+		ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
+		in := &Input{
+			ioStreams:     ioStreams,
+			cliParams:     settings.NewCliParams(),
+			testMode:      true,
+			testResponses: []string{"yes"},
+		}
+		confirmed, err := in.Confirm(NewConfirmOptions().WithPrompt("Proceed with update?"))
+		require.NoError(t, err)
+		assert.True(t, confirmed)
+		assert.Empty(t, outBuf.String(), "stdout must stay clean for structured output")
+		assert.Contains(t, errBuf.String(), "Proceed with update? (y/N): ")
+	})
+
+	t.Run("ReadLine writes prompt to ErrOut and leaves Out empty", func(t *testing.T) {
+		ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
+		in := &Input{
+			ioStreams:     ioStreams,
+			cliParams:     settings.NewCliParams(),
+			testMode:      true,
+			testResponses: []string{"custom-val"},
+		}
+		got, err := in.ReadLine(NewLineOptions().WithPrompt("Value: "))
+		require.NoError(t, err)
+		assert.Equal(t, "custom-val", got)
+		assert.Empty(t, outBuf.String(), "stdout must stay clean for structured output")
+		assert.Contains(t, errBuf.String(), "Value: ")
+	})
+}

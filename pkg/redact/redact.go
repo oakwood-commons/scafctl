@@ -227,6 +227,16 @@ func (t *Tracker) trackValueDepth(v any, depth int) {
 		for _, item := range val {
 			t.trackValueDepth(item, depth+1)
 		}
+	case []map[string]string:
+		for _, m := range val {
+			for _, item := range m {
+				t.Track(item)
+			}
+		}
+	case []map[string]any:
+		for _, m := range val {
+			t.trackValueDepth(m, depth+1)
+		}
 	}
 }
 
@@ -350,6 +360,18 @@ func (t *Tracker) containsTrackedDepth(v any, depth int) bool {
 				return true
 			}
 		}
+	case []map[string]string:
+		for _, m := range val {
+			if t.containsTrackedDepth(m, depth+1) {
+				return true
+			}
+		}
+	case []map[string]any:
+		for _, m := range val {
+			if t.containsTrackedDepth(m, depth+1) {
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -388,9 +410,21 @@ func (t *Tracker) RedactError(err error) error {
 	if scrubbed == orig {
 		return err
 	}
+	return WrapRedactedError(scrubbed, err)
+}
+
+// WrapRedactedError wraps inner with a pre-scrubbed display message while
+// preserving errors.Is and errors.As matching without exposing raw Unwrap().
+func WrapRedactedError(msg string, inner error) error {
+	if inner == nil {
+		return nil
+	}
+	if msg == inner.Error() {
+		return inner
+	}
 	return &RedactedError{
-		msg:   scrubbed,
-		inner: err,
+		msg:   msg,
+		inner: inner,
 	}
 }
 
@@ -461,6 +495,26 @@ func (t *Tracker) redactAnyDepth(v any, depth int) any {
 		out := make(map[string]any, len(val))
 		for k, item := range val {
 			out[t.RedactString(k)] = t.redactAnyDepth(item, depth+1)
+		}
+		return out
+	case []map[string]string:
+		out := make([]map[string]string, len(val))
+		for i, item := range val {
+			if item == nil {
+				continue
+			}
+			redacted, _ := t.redactAnyDepth(item, depth+1).(map[string]string)
+			out[i] = redacted
+		}
+		return out
+	case []map[string]any:
+		out := make([]map[string]any, len(val))
+		for i, item := range val {
+			if item == nil {
+				continue
+			}
+			redacted, _ := t.redactAnyDepth(item, depth+1).(map[string]any)
+			out[i] = redacted
 		}
 		return out
 	default:

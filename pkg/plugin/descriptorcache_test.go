@@ -229,16 +229,16 @@ func TestDescriptorCache_InvalidateByPluginArtifact_AndAliases(t *testing.T) {
 	descCache := NewDescriptorCache(filepath.Join(cacheRoot, "provider-schemas"), 0)
 
 	bundleBin := filepath.Join(cacheRoot, "provider", "bundle-x", "1.0.0", "bundle-x")
-	require.NoError(t, os.MkdirAll(filepath.Dir(bundleBin), 0o755))
-	require.NoError(t, os.WriteFile(bundleBin, []byte("bundle-x-bin"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Dir(bundleBin), 0o700))
+	require.NoError(t, os.WriteFile(bundleBin, []byte("bundle-x-bin"), 0o600))
 
 	pluginCacheBundleBin := filepath.Join(cacheRoot, "plugins", "bundle-x", "0123456789abcdef", "1.0.0", "linux-amd64", "bundle-x")
-	require.NoError(t, os.MkdirAll(filepath.Dir(pluginCacheBundleBin), 0o755))
-	require.NoError(t, os.WriteFile(pluginCacheBundleBin, []byte("bundle-x-hashed-bin"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Dir(pluginCacheBundleBin), 0o700))
+	require.NoError(t, os.WriteFile(pluginCacheBundleBin, []byte("bundle-x-hashed-bin"), 0o600))
 
 	otherBin := filepath.Join(cacheRoot, "provider", "other-prov", "1.0.0", "other-prov")
-	require.NoError(t, os.MkdirAll(filepath.Dir(otherBin), 0o755))
-	require.NoError(t, os.WriteFile(otherBin, []byte("other-prov-bin"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Dir(otherBin), 0o700))
+	require.NoError(t, os.WriteFile(otherBin, []byte("other-prov-bin"), 0o600))
 
 	ver := semver.MustParse("1.0.0")
 	require.NoError(t, descCache.PutForBinary("sub-prov-a", bundleBin, provider.Descriptor{Name: "sub-prov-a", Version: ver}))

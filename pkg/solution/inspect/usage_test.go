@@ -15,6 +15,8 @@ import (
 
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
+	provdetail "github.com/oakwood-commons/scafctl/pkg/provider/detail"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
@@ -91,7 +93,7 @@ func TestBuildUsage(t *testing.T) {
 	assert.Equal(t, "Registry index for Terraform modules", usage.Synopsis)
 	assert.Equal(t, "tf-registry", usage.Name)
 	assert.Equal(t, "1.2.3", usage.Version)
-	assert.Equal(t, "scafctl run solution", usage.Run)
+	assert.Equal(t, "scafctl run solution -f ./solution.yaml", usage.Run)
 	require.Len(t, usage.Examples, 1)
 
 	// Parameter 'action' has default "show" and discovered allowed values.
@@ -150,7 +152,7 @@ func TestBuildUsage_EmbedderBinaryName(t *testing.T) {
 	}
 	usage, err := BuildUsage(context.Background(), sol, "solution.yaml", "mycli")
 	require.NoError(t, err)
-	assert.Equal(t, "mycli run solution", usage.Run)
+	assert.Equal(t, "mycli run solution -f ./solution.yaml", usage.Run)
 	require.Len(t, usage.Actions, 1)
 	// Default action (not explicit, no when) -> base run command (with source)
 	// and the embedder binary name.
@@ -207,7 +209,7 @@ func TestBuildUsage_ResolverOnly(t *testing.T) {
 	}
 	usage, err := BuildUsage(context.Background(), sol, "solution.yaml", "scafctl")
 	require.NoError(t, err)
-	assert.Equal(t, "scafctl run resolver", usage.Run)
+	assert.Equal(t, "scafctl run resolver -f ./solution.yaml", usage.Run)
 	assert.Empty(t, usage.Actions)
 	require.Len(t, usage.Params, 1)
 	assert.Empty(t, usage.Params[0].AllowedValues)
@@ -230,6 +232,7 @@ func BenchmarkBuildUsage(b *testing.B) {
 	}
 	ctx := context.Background()
 	b.ReportAllocs()
+	b.ResetTimer()
 	for b.Loop() {
 		_, _ = BuildUsage(ctx, sol, "solution.yaml", "scafctl")
 	}
@@ -766,5 +769,476 @@ func BenchmarkBuildActionList(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		_ = BuildActionList(ctx, sol, "actions.yaml", "scafctl")
+	}
+}
+
+func TestFormatParamDefault(t *testing.T) {
+	t.Parallel()
+
+	var nilSlice []string
+	var nilPtr *string
+	strVal := "hello"
+
+	omitted := []any{
+		nil,
+		"",
+		[]any{},
+		[]string{},
+		nilSlice,
+		map[string]any{},
+		map[string]string{},
+		nilPtr,
+	}
+	for _, v := range omitted {
+		got, ok := FormatParamDefault(v)
+		assert.False(t, ok, "expected empty/nil default %#v to be omitted", v)
+		assert.Empty(t, got)
+	}
+
+	valStr, ok := FormatParamDefault("prod")
+	require.True(t, ok)
+	assert.Equal(t, "prod", valStr)
+
+	ptrStr, ok := FormatParamDefault(&strVal)
+	require.True(t, ok)
+	assert.Equal(t, "hello", ptrStr)
+
+	boolStr, ok := FormatParamDefault(false)
+	require.True(t, ok)
+	assert.Equal(t, "false", boolStr)
+
+	intStr, ok := FormatParamDefault(0)
+	require.True(t, ok)
+	assert.Equal(t, "0", intStr)
+
+	sliceStr, ok := FormatParamDefault([]any{"amd64", "arm64"})
+	require.True(t, ok)
+	assert.Equal(t, `["amd64","arm64"]`, sliceStr)
+
+	mapStr, ok := FormatParamDefault(map[string]any{"env": "dev"})
+	require.True(t, ok)
+	assert.Equal(t, `{"env":"dev"}`, mapStr)
+}
+
+func TestBuildUsage_ScopedParamsInternalActionsAndActionDrilldown(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// Build a multi-entrypoint solution with:
+	// - default workflow action "scaffold" -> internal step "writeFiles" -> param "projectName"
+	// - explicit action "initRepo" (alias "ir") -> dependsOn internal explicit "prepareRepo" -> internal resolver "repoEndpoint" -> param "repoName"
+	// - explicit action "bakeImage" -> param "baseImage"
+	// - internal parameter "internalDebug" (hidden unless --all)
+	// - finally action referencing "auditTag" (excluded from per-action rows, included in -a drill-down)
+	projectExpr := celexp.Expression("_.projectName")
+	endpointExpr := celexp.Expression("'https://git.example.com/' + _.repoName")
+	prepInputExpr := celexp.Expression("_.repoEndpoint + ':' + _.internalDebug")
+	bakeInputExpr := celexp.Expression("_.baseImage")
+	auditExpr := celexp.Expression("_.auditTag")
+
+	internalParam := paramResolver("internalDebug", "off")
+	internalParam.Internal = true
+
+	sol := &solution.Solution{
+		Metadata: solution.Metadata{
+			Name:        "starter-kit",
+			Description: "Starter kit workflow",
+		},
+		Spec: solution.Spec{
+			Resolvers: map[string]*resolver.Resolver{
+				"projectName":   paramResolver("projectName", "demo"),
+				"repoName":      paramResolver("repoName", nil),
+				"baseImage":     paramResolver("baseImage", "registry.access.redhat.com/ubi9/ubi-minimal"),
+				"auditTag":      paramResolver("auditTag", "ci"),
+				"internalDebug": internalParam,
+				"repoEndpoint": {
+					Name:     "repoEndpoint",
+					Type:     "string",
+					Internal: true,
+					Resolve: &resolver.ResolvePhase{
+						With: []resolver.ProviderSource{
+							{
+								Provider: "cel",
+								Inputs: map[string]*resolver.ValueRef{
+									"expression": {Literal: string(endpointExpr)},
+								},
+							},
+						},
+					},
+				},
+			},
+			Workflow: &action.Workflow{
+				Actions: map[string]*action.Action{
+					"scaffold": {
+						Name:        "scaffold",
+						Alias:       "sc",
+						Description: "Generate starter files",
+						DependsOn:   []string{"writeFiles"},
+					},
+					"writeFiles": {
+						Name:        "writeFiles",
+						Description: "Internal file writer",
+						Internal:    true,
+						Inputs:      map[string]*spec.ValueRef{"msg": {Expr: &projectExpr}},
+					},
+					"initRepo": {
+						Name:        "initRepo",
+						Alias:       "ir",
+						Description: "Initialize repository",
+						Explicit:    true,
+						DependsOn:   []string{"prepareRepo"},
+					},
+					"prepareRepo": {
+						Name:        "prepareRepo",
+						Description: "Internal repo prep",
+						Explicit:    true,
+						Internal:    true,
+						Inputs:      map[string]*spec.ValueRef{"msg": {Expr: &prepInputExpr}},
+					},
+					"bakeImage": {
+						Name:        "bakeImage",
+						Description: "Build container image",
+						Explicit:    true,
+						Inputs:      map[string]*spec.ValueRef{"msg": {Expr: &bakeInputExpr}},
+					},
+				},
+				Finally: map[string]*action.Action{
+					"audit": {
+						Name:        "audit",
+						Description: "Emit audit log",
+						Inputs:      map[string]*spec.ValueRef{"msg": {Expr: &auditExpr}},
+					},
+				},
+			},
+		},
+	}
+	sol.SetPath("catalog:starter-kit")
+
+	// 1. Default top-level usage:
+	// - Run includes catalog target ("starter-kit")
+	// - Internal steps (writeFiles, prepareRepo) are hidden
+	// - Top-level Params retain default-workflow + finally params (projectName, auditTag) AND required parameters (repoName) that bare 'run solution' resolves, while omitting optional explicit-only (baseImage) and internal (internalDebug) parameters
+	// - Each entrypoint lists its own transitive parameters (without repeating global finally auditTag)
+	usage, err := BuildUsage(ctx, sol, "starter-kit", "mycli")
+	require.NoError(t, err)
+	assert.Equal(t, "mycli run solution starter-kit", usage.Run)
+
+	topParamNames := make([]string, 0, len(usage.Params))
+	for _, p := range usage.Params {
+		topParamNames = append(topParamNames, p.Name)
+	}
+	assert.Equal(t, []string{"auditTag", "projectName", "repoName"}, topParamNames)
+
+	actByName := make(map[string]ActionUsage, len(usage.Actions))
+	for _, a := range usage.Actions {
+		actByName[a.Name] = a
+	}
+	require.Len(t, usage.Actions, 3)
+	assert.NotContains(t, actByName, "writeFiles")
+	assert.NotContains(t, actByName, "prepareRepo")
+	assert.Equal(t, []string{"projectName"}, actByName["scaffold"].Parameters)
+	// initRepo -> prepareRepo (internal action) -> repoEndpoint (internal resolver) -> repoName (public param); internalDebug hidden!
+	assert.Equal(t, []string{"repoName"}, actByName["initRepo"].Parameters)
+	assert.Equal(t, []string{"baseImage"}, actByName["bakeImage"].Parameters)
+
+	// BuildActionList also excludes internal actions by default and includes them with WithIncludeInternal(true).
+	listDefault := BuildActionList(ctx, sol, "starter-kit", "mycli")
+	assert.Len(t, listDefault, 3)
+	listAll := BuildActionList(ctx, sol, "starter-kit", "mycli", WithIncludeInternal(true))
+	assert.Len(t, listAll, 5)
+
+	// 2. Drill-down by alias (-a ir): scopes Params to initRepo + prepareRepo + finally (auditTag, repoName), sets Run to action command.
+	drillUsage, err := BuildUsage(ctx, sol, "starter-kit", "mycli", WithAction("ir"))
+	require.NoError(t, err)
+	assert.Equal(t, "mycli run action initRepo -s starter-kit", drillUsage.Run)
+	require.Len(t, drillUsage.Actions, 1)
+	assert.Equal(t, "initRepo", drillUsage.Actions[0].Name)
+	drillParams := make([]string, 0, len(drillUsage.Params))
+	for _, p := range drillUsage.Params {
+		drillParams = append(drillParams, p.Name)
+	}
+	assert.Equal(t, []string{"auditTag", "repoName"}, drillParams)
+
+	// 2b. Drill-down on non-explicit action by alias (-a sc): appends canonical --action scaffold and excludes explicit-only required repoName.
+	scaffoldDrill, err := BuildUsage(ctx, sol, "starter-kit", "mycli", WithAction("sc"))
+	require.NoError(t, err)
+	assert.Equal(t, "mycli run solution starter-kit --action scaffold", scaffoldDrill.Run)
+	require.Len(t, scaffoldDrill.Actions, 1)
+	assert.Equal(t, "mycli run solution starter-kit --action scaffold", scaffoldDrill.Actions[0].Command)
+	scaffoldDrillParams := make([]string, 0, len(scaffoldDrill.Params))
+	for _, p := range scaffoldDrill.Params {
+		scaffoldDrillParams = append(scaffoldDrillParams, p.Name)
+	}
+	assert.Equal(t, []string{"auditTag", "projectName"}, scaffoldDrillParams)
+
+	// 2c. When every action is explicit (Run is 'run action <name>'), action-specific required params are not promoted to top-level.
+	allExplicitSol := &solution.Solution{
+		Metadata: solution.Metadata{Name: "all-exp"},
+		Spec: solution.Spec{
+			Resolvers: map[string]*resolver.Resolver{
+				"repoName": paramResolver("repoName", nil),
+			},
+			Workflow: &action.Workflow{
+				Actions: map[string]*action.Action{
+					"initRepo": {
+						Name:     "initRepo",
+						Explicit: true,
+						Inputs:   map[string]*spec.ValueRef{"msg": {Expr: &endpointExpr}},
+					},
+				},
+			},
+		},
+	}
+	allExplicitUsage, err := BuildUsage(ctx, allExplicitSol, "actions.yaml", "mycli")
+	require.NoError(t, err)
+	assert.Equal(t, "mycli run action <name>", allExplicitUsage.Run)
+	assert.Empty(t, allExplicitUsage.Params)
+
+	// 2d. Default action with zero resolver refs still retains required explicit-action params for bare 'run solution'.
+	zeroDefaultRefsSol := &solution.Solution{
+		Metadata: solution.Metadata{Name: "zero-default-refs"},
+		Spec: solution.Spec{
+			Resolvers: map[string]*resolver.Resolver{
+				"repoName":  paramResolver("repoName", nil),
+				"baseImage": paramResolver("baseImage", "registry.access.redhat.com/ubi9/ubi-minimal"),
+			},
+			Workflow: &action.Workflow{
+				Actions: map[string]*action.Action{
+					"check": {Name: "check", Description: "Zero-ref default check"},
+					"initRepo": {
+						Name:     "initRepo",
+						Explicit: true,
+						Inputs:   map[string]*spec.ValueRef{"msg": {Expr: &endpointExpr}},
+					},
+					"bakeImage": {
+						Name:     "bakeImage",
+						Explicit: true,
+						Inputs:   map[string]*spec.ValueRef{"msg": {Expr: &bakeInputExpr}},
+					},
+				},
+			},
+		},
+	}
+	zeroDefaultUsage, err := BuildUsage(ctx, zeroDefaultRefsSol, "solution.yaml", "mycli")
+	require.NoError(t, err)
+	require.Len(t, zeroDefaultUsage.Params, 1)
+	assert.Equal(t, "repoName", zeroDefaultUsage.Params[0].Name)
+
+	// 3. Drill-down on internal action directly succeeds; adding WithIncludeInternal(true) also reveals internalDebug.
+	internalDrill, err := BuildUsage(ctx, sol, "starter-kit", "mycli", WithAction("prepareRepo"), WithIncludeInternal(true))
+	require.NoError(t, err)
+	require.Len(t, internalDrill.Actions, 1)
+	assert.True(t, internalDrill.Actions[0].Internal)
+	internalDrillParams := make([]string, 0, len(internalDrill.Params))
+	for _, p := range internalDrill.Params {
+		internalDrillParams = append(internalDrillParams, p.Name)
+	}
+	assert.Equal(t, []string{"auditTag", "internalDebug", "repoName"}, internalDrillParams)
+
+	// 4. Unknown action error hides internal actions by default, reveals them with WithIncludeInternal(true).
+	_, err = BuildUsage(ctx, sol, "starter-kit", "mycli", WithAction("unknown"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "available: bakeImage, initRepo, scaffold")
+	assert.NotContains(t, err.Error(), "prepareRepo")
+
+	_, err = BuildUsage(ctx, sol, "starter-kit", "mycli", WithAction("unknown"), WithIncludeInternal(true))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "prepareRepo")
+
+	// 5. WithAction on resolver-only solution fails cleanly.
+	resolverOnly := &solution.Solution{
+		Metadata: solution.Metadata{Name: "res-only"},
+		Spec:     solution.Spec{Resolvers: map[string]*resolver.Resolver{"x": paramResolver("x", "1")}},
+	}
+	_, err = BuildUsage(ctx, resolverOnly, "solution.yaml", "scafctl", WithAction("deploy"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no workflow actions defined")
+}
+
+func TestBuildUsage_ConcurrentRaceSafeAndContextAndLookup(t *testing.T) {
+	t.Parallel()
+
+	const rawYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: race-test
+  version: 1.0.0
+spec:
+  resolvers:
+    env:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+              default: dev
+    imageTag:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: imageTag
+              default: latest
+    internalGate:
+      type: string
+      internal: true
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: hiddenGateKey
+              default: open
+  workflow:
+    actions:
+      deploy:
+        description: Deploy service
+        when: '_.internalGate == "closed"'
+        provider: custom-act
+        inputs:
+          payload: "static"
+      bake:
+        description: Bake image
+        explicit: true
+        provider: message
+        inputs:
+          message:
+            expr: "_.imageTag"
+`
+	var sol solution.Solution
+	require.NoError(t, sol.FromYAML([]byte(rawYAML)))
+	assert.Empty(t, sol.Spec.Resolvers["env"].Name, "FromYAML leaves Resolver.Name empty on map entries")
+
+	// Custom descriptor lookup extracts synthetic dependency on "env" from custom-act.
+	lookup := func(name string) *provider.Descriptor {
+		if name == "custom-act" {
+			return &provider.Descriptor{
+				ExtractDependencies: func(_ map[string]any) []string {
+					return []string{"env"}
+				},
+			}
+		}
+		return nil
+	}
+
+	// Nil context defaults cleanly; canceled context fails fast.
+	//nolint:staticcheck // Intentionally testing nil context guard.
+	nilCtxUsage, err := BuildUsage(nil, &sol, "solution.yaml", "scafctl", WithDescriptorLookup(lookup))
+	require.NoError(t, err)
+	require.Len(t, nilCtxUsage.Actions, 2)
+	// Internal parameter referenced in when-clause does not synthesize -r hiddenGateKey=closed without --all.
+	assert.Equal(t, "scafctl run solution -f ./solution.yaml", nilCtxUsage.Actions[1].Command)
+	// WithDescriptorLookup extracted "env" for custom-act.
+	assert.Equal(t, []string{"env"}, nilCtxUsage.Actions[1].Parameters)
+
+	withInternalUsage, err := BuildUsage(context.Background(), &sol, "solution.yaml", "scafctl", WithIncludeInternal(true))
+	require.NoError(t, err)
+	assert.Equal(t, "scafctl run solution -f ./solution.yaml -r hiddenGateKey=closed", withInternalUsage.Actions[1].Command)
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = BuildUsage(canceledCtx, &sol, "solution.yaml", "scafctl")
+	require.ErrorIs(t, err, context.Canceled)
+
+	// Concurrent BuildUsage and BuildActionList calls on the same shared FromYAML
+	// solution must not race or mutate sol.Spec.Resolvers[*].Name.
+	done := make(chan struct{})
+	for range 12 {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			u, uErr := BuildUsage(context.Background(), &sol, "solution.yaml", "scafctl", WithDescriptorLookup(lookup))
+			assert.NoError(t, uErr)
+			assert.NotNil(t, u)
+			uAct, uActErr := BuildUsage(context.Background(), &sol, "solution.yaml", "scafctl", WithAction("bake"))
+			assert.NoError(t, uActErr)
+			assert.NotNil(t, uAct)
+			list := BuildActionList(context.Background(), &sol, "solution.yaml", "scafctl")
+			assert.Len(t, list, 2)
+		}()
+	}
+	for range 12 {
+		<-done
+	}
+	assert.Empty(t, sol.Spec.Resolvers["env"].Name, "BuildUsage must not mutate caller's Resolver structs")
+
+	// Control characters in shellQuote are encoded with ANSI-C $'...' escapes so
+	// generated commands never contain raw ESC/control bytes or lose closing quotes.
+	assert.Equal(t, "$'hello\\x1bworld'", shellQuote("hello\x1bworld"))
+	assert.Equal(t, "$'line\\rbreak\\nnext\\ttab\\\\quote\\''", shellQuote("line\rbreak\nnext\ttab\\quote'"))
+
+	// Source path ending in ESC combined with a shell-metacharacter gate value
+	// preserves balanced quoting on every generated command.
+	escGateSol := &solution.Solution{
+		Metadata: solution.Metadata{Name: "esc-gate"},
+		Spec: solution.Spec{
+			Resolvers: map[string]*resolver.Resolver{
+				"mode": paramResolver("mode", "safe"),
+			},
+			Workflow: &action.Workflow{
+				Actions: map[string]*action.Action{
+					"probe": {
+						Description: "Gated probe",
+						When:        whenCondition(`_.mode == "; printf CHECK; #"`),
+					},
+				},
+			},
+		},
+	}
+	escUsage, err := BuildUsage(context.Background(), escGateSol, "/tmp/sol\x1b", "scafctl")
+	require.NoError(t, err)
+	assert.Equal(t, "scafctl run solution -f $'/tmp/sol\\x1b'", escUsage.Run)
+	require.Len(t, escUsage.Actions, 1)
+	assert.Equal(t, "scafctl run solution -f $'/tmp/sol\\x1b' -r mode='; printf CHECK; #'", escUsage.Actions[0].Command)
+	assert.Equal(
+		t,
+		escUsage.Actions[0].Command,
+		provdetail.SanitizeCommandText(escUsage.Actions[0].Command),
+	)
+}
+
+func BenchmarkBuildUsage_ScopedAction(b *testing.B) {
+	tagExpr := celexp.Expression("_.imageTag")
+	sol := &solution.Solution{
+		Metadata: solution.Metadata{Name: "bench-scoped"},
+		Spec: solution.Spec{
+			Resolvers: map[string]*resolver.Resolver{
+				"env":      paramResolver("env", "dev"),
+				"imageTag": paramResolver("imageTag", "latest"),
+			},
+			Workflow: &action.Workflow{
+				Actions: map[string]*action.Action{
+					"deploy": {Description: "Deploy"},
+					"bake": {
+						Description: "Bake",
+						Explicit:    true,
+						DependsOn:   []string{"prep"},
+					},
+					"prep": {
+						Description: "Prep",
+						Explicit:    true,
+						Internal:    true,
+						Inputs:      map[string]*spec.ValueRef{"msg": {Expr: &tagExpr}},
+					},
+				},
+			},
+		},
+	}
+	ctx := context.Background()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_, _ = BuildUsage(ctx, sol, "solution.yaml", "scafctl", WithAction("bake"))
+	}
+}
+
+func BenchmarkFormatParamDefault(b *testing.B) {
+	vals := []any{"", "prod", []any{}, []any{"amd64", "arm64"}, map[string]any{}, map[string]any{"env": "dev"}}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		for _, v := range vals {
+			_, _ = FormatParamDefault(v)
+		}
 	}
 }

@@ -758,7 +758,7 @@ All 77 registered MCP tools across solution authoring, catalog discovery, provid
 | `get_run_command` | Get the exact CLI command to run a solution (determines `run solution` vs `run resolver`, omits optional fallback-defaulted parameters from `-r` flags, and includes `catalogCommand` and `explicitActions` when applicable) |
 | `get_signature_policy` | Return the effective plugin signature verification policy (`off`, `warn`, `enforce`), trusted OIDC issuers/identities, and cosign availability |
 | `get_solution_schema` | Get the full JSON Schema for the solution YAML file format. Optionally drill into a specific field (e.g., `metadata`, `spec`) |
-| `get_solution_usage` | Get the user-facing usage synopsis for a solution: parameters (types, defaults, allowed values) and runnable actions with exact invocation commands |
+| `get_solution_usage` | Get the user-facing usage synopsis for a solution: parameters (types, defaults, allowed values) and runnable actions with exact invocation commands and scoped parameters (`action` drills into one action; `all: true` includes internal steps and parameters) |
 | `get_version` | Return scafctl version, commit SHA, and build timestamp |
 | `inspect_solution` | Full solution metadata -- resolvers, actions, tags, links, maintainers, and file dependencies |
 | `lint_solution` | Validate a solution YAML file and return structured findings |

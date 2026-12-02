@@ -535,7 +535,18 @@ func FormatAvailableOperations(names []string) string {
 // characters from s and collapses whitespace (including newlines and tabs)
 // into single spaces for safe single-line terminal rendering.
 func SanitizeInlineText(s string) string {
-	return strings.Join(strings.Fields(stripTerminalEscapes(s, false)), " ")
+	return strings.Join(strings.Fields(stripTerminalEscapes(s, false, false)), " ")
+}
+
+// SanitizeCommandText strips ANSI CSI/OSC escape sequences and C0/C1 control
+// characters from s while preserving internal spaces and tabs so quoted shell
+// arguments (paths and parameter values) keep their exact whitespace on a
+// single terminal line. Line breaks are replaced with single spaces and outer
+// spaces and tabs are trimmed.
+func SanitizeCommandText(s string) string {
+	normalized := strings.ReplaceAll(s, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	return strings.Trim(stripTerminalEscapes(normalized, false, true), " \t")
 }
 
 // SanitizeMultilineText strips ANSI CSI/OSC escape sequences and C0/C1 control
@@ -544,41 +555,218 @@ func SanitizeInlineText(s string) string {
 func SanitizeMultilineText(s string) string {
 	normalized := strings.ReplaceAll(s, "\r\n", "\n")
 	normalized = strings.ReplaceAll(normalized, "\r", "\n")
-	return strings.TrimSpace(stripTerminalEscapes(normalized, true))
+	return strings.TrimSpace(stripTerminalEscapes(normalized, true, false))
 }
 
-func stripTerminalEscapes(s string, keepNewlines bool) string {
+func isShellQuoteByte(b byte) bool {
+	return b == '\'' || b == '"' || b == '`'
+}
+
+// stopsAtClosingQuote reports whether s[idx] closes activeQuote in a shell
+// command string. Plain POSIX single quotes have no backslash escapes; inside
+// double quotes, backticks, or ANSI-C $'...' quotes an odd run of preceding
+// backslashes escapes the delimiter so complete escape sequences containing
+// escaped quotes are still recognized and stripped.
+func stopsAtClosingQuote(s string, idx int, commandMode bool, activeQuote byte, ansiCSingleQuote bool) bool {
+	if !commandMode || activeQuote == 0 || s[idx] != activeQuote {
+		return false
+	}
+	if activeQuote == '\'' && !ansiCSingleQuote {
+		return true
+	}
+	backslashes := 0
+	for k := idx - 1; k >= 0 && s[k] == '\\'; k-- {
+		backslashes++
+	}
+	return backslashes%2 == 0
+}
+
+// consumeEscapeBackslash validates and advances past a '\' (0x5c) terminator
+// byte of ESC \, CSI ... \, or OSC ... \x1b\. In commandMode it consumes both
+// bytes of an escaped '\\' inside double quotes/backticks/ANSI-C quotes and
+// refuses to consume a single '\' that escapes a following quote or expansion
+// delimiter.
+func consumeEscapeBackslash(s string, bsIdx int, commandMode bool, activeQuote byte, ansiCSingleQuote bool) (int, bool) {
+	if !commandMode || (activeQuote == '\'' && !ansiCSingleQuote) {
+		return bsIdx + 1, true
+	}
+	if bsIdx+1 >= len(s) {
+		return bsIdx + 1, true
+	}
+	next := s[bsIdx+1]
+	if next == '\\' {
+		return bsIdx + 2, true
+	}
+	switch activeQuote {
+	case 0:
+		if isShellQuoteByte(next) || next == '$' || next == ';' || next == '&' || next == '|' || next == ' ' || next == '\t' {
+			return 0, false
+		}
+	case '\'': // ansiCSingleQuote
+		if next == '\'' {
+			return 0, false
+		}
+	default: // '"' or '`'
+		if next == activeQuote || next == '$' || next == '`' {
+			return 0, false
+		}
+	}
+	return bsIdx + 1, true
+}
+
+func stripTerminalEscapes(s string, keepNewlines, commandMode bool) string {
 	var b strings.Builder
 	b.Grow(len(s))
+	var activeQuote byte
+	ansiCSingleQuote := false
+	dollarPending := false
+	escaped := false
+	droppedAfterEscape := false
+
+	flushDanglingEscape := func(next rune) {
+		if !commandMode || !escaped || !droppedAfterEscape {
+			return
+		}
+		needSecondBackslash := false
+		switch activeQuote {
+		case 0:
+			needSecondBackslash = true
+		case '\'':
+			needSecondBackslash = ansiCSingleQuote
+		case '"':
+			needSecondBackslash = next == '"' || next == '\\' || next == '$' || next == '`' || next == '\n'
+		case '`':
+			needSecondBackslash = next == '`' || next == '\\' || next == '$'
+		}
+		if needSecondBackslash {
+			b.WriteByte('\\')
+		}
+		escaped = false
+		droppedAfterEscape = false
+	}
+
+	advanceQuoteState := func(r rune) {
+		if !commandMode {
+			return
+		}
+		switch activeQuote {
+		case 0:
+			if escaped {
+				escaped = false
+				dollarPending = false
+				return
+			}
+			if dollarPending && r == '\'' {
+				activeQuote = '\''
+				ansiCSingleQuote = true
+				dollarPending = false
+				return
+			}
+			dollarPending = false
+			switch r {
+			case '$':
+				dollarPending = true
+			case '\\':
+				escaped = true
+			case '\'', '"', '`':
+				activeQuote = byte(r)
+			}
+		case '\'':
+			if !ansiCSingleQuote {
+				if r == '\'' {
+					activeQuote = 0
+				}
+				return
+			}
+			if escaped {
+				escaped = false
+				return
+			}
+			switch r {
+			case '\\':
+				escaped = true
+			case '\'':
+				activeQuote = 0
+				ansiCSingleQuote = false
+			}
+		default:
+			if escaped {
+				escaped = false
+				return
+			}
+			if r == '\\' {
+				escaped = true
+			} else if r == rune(activeQuote) {
+				activeQuote = 0
+			}
+		}
+	}
+
+	emitRune := func(r rune) {
+		flushDanglingEscape(r)
+		b.WriteRune(r)
+		advanceQuoteState(r)
+	}
+
 	for i := 0; i < len(s); {
 		if s[i] == 0x1b {
+			if commandMode && escaped {
+				droppedAfterEscape = true
+			}
 			i++
-			if i < len(s) {
+			if i < len(s) && !stopsAtClosingQuote(s, i, commandMode, activeQuote, ansiCSingleQuote) {
 				switch s[i] {
 				case '[':
-					i++
-					for i < len(s) && s[i] >= 0x20 && s[i] <= 0x3f {
-						i++
+					j := i + 1
+					for j < len(s) && s[j] >= 0x30 && s[j] <= 0x3f && !stopsAtClosingQuote(s, j, commandMode, activeQuote, ansiCSingleQuote) {
+						j++
 					}
-					if i < len(s) && s[i] >= 0x40 && s[i] <= 0x7e {
+					for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2f && !stopsAtClosingQuote(s, j, commandMode, activeQuote, ansiCSingleQuote) {
+						j++
+					}
+					if j < len(s) && s[j] >= 0x40 && s[j] <= 0x7e && !stopsAtClosingQuote(s, j, commandMode, activeQuote, ansiCSingleQuote) {
+						if s[j] == '\\' {
+							if nextIdx, ok := consumeEscapeBackslash(s, j, commandMode, activeQuote, ansiCSingleQuote); ok {
+								i = nextIdx
+							} else {
+								i++
+							}
+						} else {
+							i = j + 1
+						}
+					} else {
 						i++
 					}
 				case ']':
-					i++
-					for i < len(s) {
-						if s[i] == 0x07 {
-							i++
+					j := i + 1
+					closed := false
+					for j < len(s) && !stopsAtClosingQuote(s, j, commandMode, activeQuote, ansiCSingleQuote) && s[j] != '\n' && s[j] != '\r' {
+						if s[j] == 0x07 {
+							i = j + 1
+							closed = true
 							break
 						}
-						if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
-							i += 2
+						if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
+							if nextIdx, ok := consumeEscapeBackslash(s, j+1, commandMode, activeQuote, ansiCSingleQuote); ok {
+								i = nextIdx
+								closed = true
+							}
 							break
 						}
+						j++
+					}
+					if !closed {
 						i++
 					}
 				default:
-					if s[i] >= 0x20 && s[i] <= 0x7e {
-						i++
+					if !commandMode || !isShellQuoteByte(s[i]) {
+						if s[i] == '\\' {
+							if nextIdx, ok := consumeEscapeBackslash(s, i, commandMode, activeQuote, ansiCSingleQuote); ok {
+								i = nextIdx
+							}
+						} else if (s[i] >= 0x40 && s[i] <= 0x7e) || s[i] == '7' || s[i] == '8' || s[i] == '=' || s[i] == '>' {
+							i++
+						}
 					}
 				}
 			}
@@ -589,17 +777,28 @@ func stripTerminalEscapes(s string, keepNewlines bool) string {
 		switch {
 		case r == '\n':
 			if keepNewlines {
-				b.WriteByte('\n')
+				emitRune('\n')
 			} else {
-				b.WriteByte(' ')
+				emitRune(' ')
 			}
-		case r == '\r' || r == '\t':
-			b.WriteByte(' ')
+		case r == '\t':
+			if commandMode {
+				emitRune('\t')
+			} else {
+				emitRune(' ')
+			}
+		case r == '\r':
+			emitRune(' ')
 		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
-			// Drop C0/C1 control characters.
+			if commandMode && escaped {
+				droppedAfterEscape = true
+			}
 		default:
-			b.WriteRune(r)
+			emitRune(r)
 		}
+	}
+	if commandMode && escaped && droppedAfterEscape && (activeQuote == 0 || (activeQuote == '\'' && ansiCSingleQuote)) {
+		b.WriteByte('\\')
 	}
 	return b.String()
 }

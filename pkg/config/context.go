@@ -16,6 +16,9 @@ type managerOptsContextKey struct{}
 // baseDefaultsContextKey is the context key for storing embedder defaults bytes.
 type baseDefaultsContextKey struct{}
 
+// ensureDefaultsOptsContextKey is the context key for storing EnsureDefaultsOptions.
+type ensureDefaultsOptsContextKey struct{}
+
 // loadErrorContextKey is the context key for storing a configuration load error
 // encountered during root initialization.
 type loadErrorContextKey struct{}
@@ -81,6 +84,26 @@ func WithBaseDefaults(ctx context.Context, data []byte) context.Context {
 // context. Returns nil when no embedder defaults were stored (i.e. plain
 // scafctl usage).
 func BaseDefaultsFromContext(ctx context.Context) []byte {
+	if ctx == nil {
+		return nil
+	}
 	data, _ := ctx.Value(baseDefaultsContextKey{}).([]byte)
 	return data
+}
+
+// WithEnsureDefaultsOptions stores EnsureDefaultsOptions in the context so
+// commands that bootstrap or reset on-disk configuration (e.g. config reset)
+// honor the embedder's DisableOfficialCatalog and DisableEmbeddedAuthDefaults settings.
+func WithEnsureDefaultsOptions(ctx context.Context, opts EnsureDefaultsOptions) context.Context {
+	return context.WithValue(ctx, ensureDefaultsOptsContextKey{}, opts)
+}
+
+// EnsureDefaultsOptionsFromContext retrieves EnsureDefaultsOptions from the
+// context, returning the zero value when none were stored.
+func EnsureDefaultsOptionsFromContext(ctx context.Context) EnsureDefaultsOptions {
+	if ctx == nil {
+		return EnsureDefaultsOptions{}
+	}
+	opts, _ := ctx.Value(ensureDefaultsOptsContextKey{}).(EnsureDefaultsOptions)
+	return opts
 }

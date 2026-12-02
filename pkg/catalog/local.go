@@ -175,6 +175,37 @@ func NewLocalCatalog(logger logr.Logger) (*LocalCatalog, error) {
 	return NewLocalCatalogAt(catalogPath, logger)
 }
 
+// OpenExistingLocalCatalog opens the local catalog at paths.CatalogDir() only
+// when an initialized OCI layout (index.json) already exists on disk. Unlike
+// NewLocalCatalog, it never creates directories or initializes OCI files.
+func OpenExistingLocalCatalog(logger logr.Logger) (*LocalCatalog, error) {
+	return OpenExistingLocalCatalogAt(paths.CatalogDir(), logger)
+}
+
+// OpenExistingLocalCatalogAt opens an existing local catalog at path without
+// creating directories or initializing OCI metadata. Returns os.ErrNotExist
+// when path or its index.json is absent.
+func OpenExistingLocalCatalogAt(path string, logger logr.Logger) (*LocalCatalog, error) {
+	indexInfo, err := os.Stat(filepath.Join(path, ocispec.ImageIndexFile))
+	if err != nil {
+		return nil, err
+	}
+	if !indexInfo.Mode().IsRegular() {
+		return nil, os.ErrNotExist
+	}
+
+	store, err := sharedLocalStore(path)
+	if err != nil {
+		return nil, err
+	}
+
+	return &LocalCatalog{
+		localStore: store,
+		path:       path,
+		logger:     logger.WithName("catalog").WithValues("catalog", LocalCatalogName),
+	}, nil
+}
+
 // NewLocalCatalogAt creates a catalog at a custom path.
 // Use this for testing or custom installations.
 func NewLocalCatalogAt(path string, logger logr.Logger) (*LocalCatalog, error) {

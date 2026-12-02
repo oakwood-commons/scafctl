@@ -6,7 +6,9 @@ package telemetry
 import (
 	"bytes"
 	"context"
+	"net"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -184,4 +186,42 @@ func TestTracer(t *testing.T) {
 
 	tr2 := Tracer(TracerProvider)
 	assert.NotNil(t, tr2)
+}
+
+func TestSetup_DisableExporter_SuppressesOutboundOTLP(t *testing.T) {
+	ctx := context.Background()
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+
+	var accepted atomic.Int32
+	go func() {
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			accepted.Add(1)
+			_ = conn.Close()
+		}
+	}()
+
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", ln.Addr().String())
+	shutdown, err := Setup(ctx, Options{
+		ServiceName:      "offline-test",
+		ExporterEndpoint: ln.Addr().String(),
+		ExporterInsecure: true,
+		DisableExporter:  true,
+	})
+	require.NoError(t, err)
+
+	tracer := otel.Tracer(TracerRoot)
+	_, span := tracer.Start(ctx, "offline-span")
+	span.End()
+
+	shutCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	require.NoError(t, shutdown(shutCtx))
+	assert.Equal(t, int32(0), accepted.Load(), "DisableExporter must suppress all outbound OTLP connections")
 }

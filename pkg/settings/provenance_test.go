@@ -5,6 +5,7 @@ package settings
 
 import (
 	"context"
+	"runtime/debug"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -83,4 +84,35 @@ func TestRuntimeProvenanceFromContext(t *testing.T) {
 		p := RuntimeProvenanceFromContext(context.Background(), "")
 		assert.Equal(t, VersionInformation.BuildVersion, p.EngineVersion)
 	})
+}
+
+func TestEngineAndEffectiveVersion(t *testing.T) {
+	origVer := VersionInformation
+	origRead := readBuildInfo
+	t.Cleanup(func() {
+		VersionInformation = origVer
+		readBuildInfo = origRead
+	})
+
+	VersionInformation.BuildVersion = DefaultBuildVersion
+	readBuildInfo = func() (*debug.BuildInfo, bool) {
+		return &debug.BuildInfo{
+			Main: debug.Module{Path: "github.com/example/acme-cli", Version: "(devel)"},
+			Deps: []*debug.Module{
+				{Path: ModulePath, Version: "v0.21.0"},
+			},
+		}, true
+	}
+
+	assert.Equal(t, "v0.21.0", EngineVersion())
+	assert.Equal(t, "v0.21.0", EffectiveServiceVersion(nil))
+	assert.Equal(t, "v3.4.5", EffectiveServiceVersion(&VersionInfo{BuildVersion: "v3.4.5"}))
+
+	embedCtx := IntoContext(context.Background(), &Run{BinaryName: "acme", EmbedderVersion: "v3.4.5"})
+	assert.Equal(t, "v3.4.5", EffectiveVersionFromContext(embedCtx))
+	assert.Equal(t, "v0.21.0", EffectiveVersionFromContext(context.Background()))
+
+	// Explicit ldflags override wins over module build info.
+	VersionInformation.BuildVersion = "v1.9.0"
+	assert.Equal(t, "v1.9.0", EngineVersion())
 }

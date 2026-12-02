@@ -1103,6 +1103,9 @@ type PluginFetcherOverrides struct {
 	// remote catalog chain while keeping the local catalog and any
 	// user-configured remote catalogs active.
 	ExcludeOfficialCatalog bool
+	// ReadOnly builds the catalog chain and credential store strictly read-only
+	// without creating XDG catalog directories or secrets master keys.
+	ReadOnly bool
 }
 
 // BuildPluginFetcherWithConfig creates a plugin.Fetcher from the context's
@@ -1119,7 +1122,15 @@ func BuildPluginFetcherWithConfig(ctx context.Context, override PluginFetcherOve
 	appCfg := config.FromContext(ctx)
 	authReg := auth.RegistryFromContext(ctx)
 
+	binName := override.BinaryName
+	if binName == "" {
+		binName = settings.BinaryNameFromContext(ctx)
+	}
+
 	var chainOpts []catalog.ChainCatalogOption
+	if override.ReadOnly {
+		chainOpts = append(chainOpts, catalog.WithReadOnlyChain(binName))
+	}
 	if override.ChainAllowedCatalogs != nil {
 		chainOpts = append(chainOpts, catalog.WithAllowedCatalogs(override.ChainAllowedCatalogs))
 	}
@@ -1164,11 +1175,6 @@ func BuildPluginFetcherWithConfig(ctx context.Context, override PluginFetcherOve
 		}
 	}
 
-	binName := override.BinaryName
-	if binName == "" {
-		binName = settings.BinaryNameFromContext(ctx)
-	}
-
 	cfg := plugin.FetcherConfig{
 		CatalogFetcher:      catalogFetcher,
 		Cache:               override.Cache,
@@ -1178,6 +1184,7 @@ func BuildPluginFetcherWithConfig(ctx context.Context, override PluginFetcherOve
 		PerCatalogArtifacts: override.PerCatalogArtifacts,
 		SignaturePolicy:     sigPolicy,
 		DisallowLocalBuilds: override.DisallowLocalBuilds,
+		ReadOnly:            override.ReadOnly,
 	}
 	if override.Platform != "" {
 		cfg.Platform = override.Platform

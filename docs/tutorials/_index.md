@@ -49,6 +49,7 @@ Step-by-step guides for learning scafctl features.
 - [Serve Tutorial](serve-tutorial.md) — Start and configure the REST API server
 - [API Mode Authentication](api-authentication.md) -- Authenticate requests to the REST API server
 - [Configuration Tutorial](config-tutorial.md) — Manage application configuration
+- [Environment Diagnostics Tutorial](doctor-tutorial.md) -- Check local setup health across config, secrets, auth, catalogs, plugins, and MCP with `scafctl doctor`
 - [Logging & Debugging Tutorial](logging-tutorial.md) — Control log verbosity, format, and output
 - [Telemetry Tutorial](telemetry-tutorial.md) — Ship traces and metrics to Jaeger / Prometheus
 - [Cache Tutorial](cache-tutorial.md) — Manage cached data and reclaim disk space

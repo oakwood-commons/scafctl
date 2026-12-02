@@ -855,4 +855,63 @@ func TestStore_EmbedderBinaryNameIsolation(t *testing.T) {
 		}
 		assert.Equal(t, Store(implicitOSStore), UsableContextStore(WithStore(ctx, implicitOSStore), "scafctl"))
 	})
+
+	t.Run("WithReadOnly never creates directories or keys and never deletes secrets", func(t *testing.T) {
+		dataHome := t.TempDir()
+		t.Setenv("XDG_DATA_HOME", dataHome)
+		t.Setenv("MYCLI_SECRETS_DIR", "")
+		t.Setenv("MYCLI_SECRET_KEY", "")
+		t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "false")
+
+		emptyKR := newTestKeyring()
+		ctx := context.Background()
+
+		roEmpty, err := New(
+			WithBinaryName("mycli"),
+			WithKeyring(emptyKR),
+			WithOrphanCleanup(true),
+			WithReadOnly(true),
+		)
+		require.NoError(t, err)
+		_, statErr := os.Stat(filepath.Join(dataHome, "mycli"))
+		assert.True(t, os.IsNotExist(statErr), "WithReadOnly must not create XDG data or secrets directories")
+		_, krErr := GetMasterKeyFromKeyringFor(emptyKR, "mycli")
+		assert.ErrorIs(t, krErr, ErrKeyNotFound, "WithReadOnly must not generate or store a master key")
+
+		_, err = roEmpty.Get(ctx, "missing")
+		assert.ErrorIs(t, err, ErrNotFound)
+		assert.ErrorIs(t, roEmpty.Set(ctx, "k", []byte("v")), ErrReadOnlyStore)
+		assert.ErrorIs(t, roEmpty.Delete(ctx, "k"), ErrReadOnlyStore)
+		assert.ErrorIs(t, roEmpty.Rotate(ctx), ErrReadOnlyStore)
+
+		// Seed an orphaned .enc file and ensure WithReadOnly(true) + WithOrphanCleanup(true) preserves it.
+		secretsDir := filepath.Join(dataHome, "mycli", "secrets")
+		require.NoError(t, os.MkdirAll(secretsDir, 0o700))
+		orphanFile := filepath.Join(secretsDir, "token.enc")
+		require.NoError(t, os.WriteFile(orphanFile, []byte("corrupted-or-orphaned-ciphertext"), 0o600))
+
+		_, orphanErr := New(
+			WithBinaryName("mycli"),
+			WithKeyring(emptyKR),
+			WithOrphanCleanup(true),
+			WithReadOnly(true),
+		)
+		require.ErrorIs(t, orphanErr, ErrOrphanedSecrets)
+		_, statAfter := os.Stat(orphanFile)
+		assert.NoError(t, statAfter, "orphaned secret file must be preserved in read-only mode")
+
+		// With a valid master key, decryption failure on corrupted ciphertext also preserves the file.
+		keyBytes := []byte("0123456789abcdef0123456789abcdef")
+		require.NoError(t, SetMasterKeyInKeyringFor(emptyKR, "mycli", keyBytes))
+		roKeyed, err := New(
+			WithBinaryName("mycli"),
+			WithKeyring(emptyKR),
+			WithReadOnly(true),
+		)
+		require.NoError(t, err)
+		_, getErr := roKeyed.Get(ctx, "token")
+		require.ErrorIs(t, getErr, ErrCorrupted)
+		_, statAfterGet := os.Stat(orphanFile)
+		assert.NoError(t, statAfterGet, "corrupted secret file must not be deleted on read-only Get")
+	})
 }

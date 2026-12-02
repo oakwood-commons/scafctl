@@ -270,6 +270,22 @@ func formatAvailableVersions(artifacts []catalog.ArtifactInfo) string {
 	return strings.Join(versions, ", ")
 }
 
+// LockedDepMatchesRef reports whether dep satisfies rawRef and returns the
+// resolved key ("name@version" or "name") and expected constraint string.
+func LockedDepMatchesRef(dep *LockDependency, rawRef string) (resolvedKey, constraint string, ok bool) {
+	return lockedDepMatchesRef(dep, rawRef)
+}
+
+// CatalogRefsFromSolution returns the direct catalog dependency references
+// declared in sol's provider inputs.
+func CatalogRefsFromSolution(sol *solution.Solution) []CatalogRefEntry {
+	if sol == nil {
+		return nil
+	}
+	_, refs := analyzeProviderInputs(sol)
+	return refs
+}
+
 func lockedDepMatchesRef(dep *LockDependency, rawRef string) (resolvedKey, constraint string, ok bool) {
 	if dep == nil {
 		return "", "", false

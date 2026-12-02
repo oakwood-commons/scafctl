@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -94,6 +95,11 @@ type ActionOptions struct {
 	progressPrintedFailure bool
 	hasProgressCallback    bool
 	ciDialect              output.CIDialect
+
+	// selectedNames holds the action target names remaining after source
+	// selection strips any leading positional solution reference (e.g. app@1.2.3).
+	selectedNames    []string
+	hasSelectedNames bool
 }
 
 // CommandAction creates the 'run action' subcommand.
@@ -316,9 +322,7 @@ func (o *ActionOptions) getEffectiveActionConfig(ctx context.Context) config.Act
 
 // Run executes the selected actions from the solution.
 func (o *ActionOptions) Run(ctx context.Context) error {
-	if o.BinaryName == "" {
-		o.BinaryName = settings.CliBinaryName
-	}
+	o.BinaryName = o.resolveBinaryName(ctx, o.BinaryName)
 
 	// Reset per-run warn state so a previous non-fatal validation run cannot
 	// leak diagnostics/resolvers into a later successful run when the same
@@ -328,6 +332,11 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 	o.progressPrintedFailure = false
 	o.hasProgressCallback = false
 	o.ciDialect = nil
+	o.selectedNames = nil
+	o.hasSelectedNames = false
+	o.selectedLocalFile = ""
+	o.hasSelectedSource = false
+	o.invokingCwd = ""
 
 	// Include pre-release versions in catalog resolution when --pre-release is set.
 	if o.PreRelease {
@@ -399,6 +408,7 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 	if err != nil {
 		return o.exitWithCode(ctx, fmt.Errorf("failed to get working directory: %w", err), exitcode.GeneralError)
 	}
+	o.invokingCwd = originalCwd
 
 	// Decide where the solution comes from: -f/-s, a solution reference in the
 	// first positional arg, or a discovered file. The remaining args are
@@ -409,6 +419,10 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		return o.exitWithCode(ctx, err, prepare.ErrorExitCode(err))
 	}
 	names := sel.Args
+	o.selectedNames = slices.Clone(names)
+	o.hasSelectedNames = true
+	o.selectedLocalFile = localSolutionFile(sel, originalCwd)
+	o.hasSelectedSource = true
 
 	prepResult, err := o.prepareSolutionFromSource(ctx, loader.SelectionLoader(sel), sel.Source)
 	if err != nil {
@@ -604,7 +618,7 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 			// as fatal.
 			o.renderResolverDiagnostics(ctx, err)
 			o.validationWarn = err
-			o.validationWarnResolvers = o.buildRedactedResolverOutputMap(ctx, resolverCtx, resolverData, sol)
+			o.validationWarnResolvers = o.buildWarnResolverOutputMap(ctx, o.BinaryName, resolverCtx, resolverData, sol)
 		} else {
 			// Fatal: resolve/transform failures under any policy, and
 			// validation failures under the "error" policy. Preserve the
@@ -781,8 +795,16 @@ func (o *ActionOptions) exitWithCode(ctx context.Context, err error, code int) e
 // regular actions are all marked explicit: true.
 func (o *ActionOptions) failNoDefaultActions(ctx context.Context, sol *solution.Solution, src source.Classification) error {
 	var actions []inspect.ActionUsage
-	if usage, err := inspect.BuildUsage(ctx, sol, src.Ref, o.BinaryName, o.usageCommandOptions(src)...); err == nil {
+	invPrefix := settings.InvocationPrefix(o.BinaryName, settings.CommandPrefixFromContext(ctx))
+	opts := o.usageCommandOptions(src)
+	if usage, err := inspect.BuildUsage(ctx, sol, src.Ref, invPrefix, opts...); err == nil {
 		actions = usage.Actions
+	}
+	if len(actions) == 0 {
+		fallbackOpts := append(append([]inspect.RunCommandOption(nil), opts...), inspect.WithIncludeInternal(true))
+		if usage, err := inspect.BuildUsage(ctx, sol, src.Ref, invPrefix, fallbackOpts...); err == nil {
+			actions = usage.Actions
+		}
 	}
 
 	actionNames := make([]string, 0, len(actions))
@@ -855,9 +877,15 @@ func (o *ActionOptions) resolveOutputDir(ctx context.Context, dryRun bool) (stri
 
 // writeActionOutput writes the action execution results using the shared implementation.
 func (o *ActionOptions) writeActionOutput(ctx context.Context, result *action.ExecutionResult, executionData map[string]any) error {
+	actionNames := o.Names
+	if o.hasSelectedNames {
+		actionNames = o.selectedNames
+	}
 	s := &SolutionOptions{
 		BinaryName:              o.BinaryName,
 		sharedResolverOptions:   o.sharedResolverOptions,
+		ActionNames:             actionNames,
+		DynamicArgs:             o.DynamicArgs,
 		Verbose:                 o.Verbose,
 		ShowExecution:           o.ShowExecution,
 		validationWarn:          o.validationWarn,

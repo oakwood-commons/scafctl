@@ -1978,13 +1978,13 @@ func TestCollectTemplateFileResolverRefs_BundleIncludeConfinedToSolutionDir(t *t
 	outerDir := t.TempDir()
 	solDir := filepath.Join(outerDir, "sub")
 	siblingDir := filepath.Join(outerDir, "sub-sibling")
-	require.NoError(t, os.MkdirAll(solDir, 0o755))
-	require.NoError(t, os.MkdirAll(siblingDir, 0o755))
+	require.NoError(t, os.MkdirAll(solDir, 0o700))
+	require.NoError(t, os.MkdirAll(siblingDir, 0o700))
 
 	outsideFile := filepath.Join(outerDir, "outside.tpl")
-	require.NoError(t, os.WriteFile(outsideFile, []byte(`{{ .escapedRef }}`), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(siblingDir, "sib.tpl"), []byte(`{{ .siblingRef }}`), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(solDir, "inside.tpl"), []byte(`{{ .insideRef }}`), 0o644))
+	require.NoError(t, os.WriteFile(outsideFile, []byte(`{{ .escapedRef }}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(siblingDir, "sib.tpl"), []byte(`{{ .siblingRef }}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(solDir, "inside.tpl"), []byte(`{{ .insideRef }}`), 0o600))
 
 	sol := &solution.Solution{}
 	sol.Bundle = solution.Bundle{
@@ -2797,4 +2797,132 @@ func newFakeProviderWithCapabilities(name string, caps []provider.Capability) *f
 			Capabilities:  caps,
 		},
 	}
+}
+
+func TestLintWorkflow_InternalOnFinallyAndUnusedInternalAction(t *testing.T) {
+	t.Parallel()
+
+	reg := provider.NewRegistry()
+	require.NoError(t, reg.Register(&fakeProvider{
+		desc: &provider.Descriptor{
+			Name:       "message",
+			APIVersion: "v1",
+			Version:    semver.MustParse("1.0.0"),
+			Schema:     &jsonschema.Schema{Type: "object"},
+			OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+				provider.CapabilityAction: {
+					Type: "object",
+					Properties: map[string]*jsonschema.Schema{
+						"success": {Type: "boolean"},
+					},
+				},
+			},
+			Description:  "Test action provider",
+			Capabilities: []provider.Capability{provider.CapabilityAction},
+		},
+	}))
+
+	t.Run("internal-on-finally warns on finally action with internal true", func(t *testing.T) {
+		t.Parallel()
+		sol := &solution.Solution{
+			Spec: solution.Spec{
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"deploy": {
+							Name:        "deploy",
+							Description: "Deploy service",
+							Provider:    "message",
+							Inputs:      map[string]*spec.ValueRef{"message": {Literal: "deploy"}},
+						},
+					},
+					Finally: map[string]*action.Action{
+						"cleanup": {
+							Name:        "cleanup",
+							Description: "Cleanup resources",
+							Internal:    true,
+							Provider:    "message",
+							Inputs:      map[string]*spec.ValueRef{"message": {Literal: "clean"}},
+						},
+					},
+				},
+			},
+		}
+
+		res := Solution(sol, "solution.yaml", reg)
+		var matched []*Finding
+		for _, f := range res.Findings {
+			if f.RuleName == "internal-on-finally" {
+				matched = append(matched, f)
+			}
+		}
+		require.Len(t, matched, 1)
+		assert.Equal(t, SeverityWarning, matched[0].Severity)
+		assert.Equal(t, "workflow.finally.cleanup", matched[0].Location)
+	})
+
+	t.Run("unused-internal-action matrix", func(t *testing.T) {
+		t.Parallel()
+
+		refExpr := celexp.Expression("__actions.usedByExpr.results")
+		sol := &solution.Solution{
+			Spec: solution.Spec{
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"defaultInternalStep": {
+							Name:        "defaultInternalStep",
+							Description: "Runs on default workflow",
+							Internal:    true,
+							Explicit:    false,
+							Provider:    "message",
+							Inputs:      map[string]*spec.ValueRef{"message": {Literal: "step"}},
+						},
+						"publicExplicit": {
+							Name:        "publicExplicit",
+							Description: "Public opt-in action",
+							Explicit:    true,
+							Internal:    false,
+							DependsOn:   []string{"usedByDep"},
+							Provider:    "message",
+							Inputs:      map[string]*spec.ValueRef{"message": {Expr: &refExpr}},
+						},
+						"usedByDep": {
+							Name:        "usedByDep",
+							Description: "Referenced via dependsOn",
+							Explicit:    true,
+							Internal:    true,
+							Provider:    "message",
+							Inputs:      map[string]*spec.ValueRef{"message": {Literal: "dep"}},
+						},
+						"usedByExpr": {
+							Name:        "usedByExpr",
+							Description: "Referenced via __actions",
+							Explicit:    true,
+							Internal:    true,
+							Provider:    "message",
+							Inputs:      map[string]*spec.ValueRef{"message": {Literal: "expr"}},
+						},
+						"orphanInternalExplicit": {
+							Name:        "orphanInternalExplicit",
+							Description: "Unreachable internal explicit helper",
+							Explicit:    true,
+							Internal:    true,
+							Provider:    "message",
+							Inputs:      map[string]*spec.ValueRef{"message": {Literal: "orphan"}},
+						},
+					},
+				},
+			},
+		}
+
+		res := Solution(sol, "solution.yaml", reg)
+		var unused []*Finding
+		for _, f := range res.Findings {
+			if f.RuleName == "unused-internal-action" {
+				unused = append(unused, f)
+			}
+		}
+		require.Len(t, unused, 1)
+		assert.Equal(t, SeverityWarning, unused[0].Severity)
+		assert.Equal(t, "workflow.actions.orphanInternalExplicit", unused[0].Location)
+	})
 }

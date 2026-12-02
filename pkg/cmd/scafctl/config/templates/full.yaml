@@ -58,6 +58,51 @@ logging:
   # enableProfiling: true
 
 # =============================================================================
+# Telemetry - OpenTelemetry trace, metric, and log export
+# =============================================================================
+# telemetry:
+#   # Explicitly enable or disable OpenTelemetry export.
+#   # Users and CI can also opt out via DO_NOT_TRACK=1, OTEL_SDK_DISABLED=true,
+#   # or SCAFCTL_TELEMETRY_DISABLED=true.
+#   # enabled: true
+#
+#   # OTLP collector endpoint (host:port or http(s):// URL).
+#   # Equivalent to OTEL_EXPORTER_OTLP_ENDPOINT.
+#   # endpoint: "https://otel.example.com"
+#
+#   # OTLP transport protocol: "grpc" (default) or "http/protobuf".
+#   # Equivalent to OTEL_EXPORTER_OTLP_PROTOCOL.
+#   # protocol: "http/protobuf"
+#
+#   # Disable TLS for OTLP export (local development only).
+#   # Default: false
+#   # insecure: false
+#
+#   # Override the OTel resource service.name attribute (defaults to binary name).
+#   # serviceName: "scafctl"
+#
+#   # Trace sampler ("always_on", "always_off", or "traceidratio") and argument.
+#   # samplerType: "always_on"
+#   # samplerArg: 1.0
+#
+#   # Static headers sent with OTLP exports (values redacted in config show).
+#   # Equivalent to OTEL_EXPORTER_OTLP_HEADERS.
+#   # headers:
+#   #   X-Tenant-ID: "platform"
+#
+#   # Custom CA certificate bundle file or inline PEM for private PKI collectors.
+#   # Equivalent to OTEL_EXPORTER_OTLP_CERTIFICATE.
+#   # caFile: "/etc/ssl/certs/internal-ca.pem"
+#   # caCert: ""
+#
+#   # Non-interactive bearer token injection via a registered auth handler.
+#   # authProvider: "entra"
+#   # authScope: "api://otel-collector/.default"
+#
+#   # Maximum time to wait when flushing telemetry on CLI exit (default: "1500ms").
+#   # shutdownTimeout: "1500ms"
+
+# =============================================================================
 # HTTP Client - Global HTTP behavior for all network operations
 # =============================================================================
 httpClient:

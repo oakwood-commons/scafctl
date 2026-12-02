@@ -74,8 +74,8 @@ func CommandSet(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string
 			opts.Key = args[0]
 			opts.Value = args[1]
 
-			// Get config path from parent command context
-			if configFlag := cCmd.Root().Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
+			// Get config path from inherited command flags (supports subcommand mounts)
+			if configFlag := cCmd.Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
 				opts.ConfigPath = configFlag.Value.String()
 			}
 
@@ -94,15 +94,17 @@ func (o *SetOptions) Run(ctx context.Context) error {
 		return fmt.Errorf("writer not initialized in context")
 	}
 
-	mgr := appconfig.NewManager(o.ConfigPath)
+	mgr := appconfig.NewManager(o.ConfigPath, appconfig.ManagerOptionsFromContext(ctx)...)
 	_, err := mgr.Load()
 	if err != nil {
 		w.Errorf("%v", err)
 		return exitcode.WithCode(err, exitcode.ConfigError)
 	}
 
-	// Parse value to appropriate type
-	value := o.parseValue(o.Value)
+	var value any = o.Value
+	if _, isHdr := appconfig.TelemetryHeaderKey(o.Key); !isHdr {
+		value = o.parseValue(o.Value)
+	}
 
 	mgr.Set(o.Key, value)
 
@@ -111,7 +113,7 @@ func (o *SetOptions) Run(ctx context.Context) error {
 		return exitcode.WithCode(err, exitcode.ConfigError)
 	}
 
-	w.Successf("Set %s = %v", o.Key, value)
+	w.Successf("Set %s = %v", o.Key, appconfig.RedactConfigValueForKey(o.Key, value))
 	return nil
 }
 

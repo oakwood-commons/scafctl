@@ -49,6 +49,7 @@ func DefaultGitHosts() []string {
 // InstallOptions configures Install.
 type InstallOptions struct {
 	BinaryName     string
+	CommandPrefix  []string
 	ExecutablePath string
 	ConfigPath     string
 	Hosts          []string
@@ -122,12 +123,19 @@ func CredHelperFileName(binaryName, goos string) string {
 // slashes in exePath so Windows Git / MSYS2 subshells never strip backslashes,
 // rejecting characters that trigger double-quoted /bin/sh expansion.
 func BuildHelperCommand(exePath, profile, handler string) (string, error) {
-	return BuildHelperCommandWithConfig(exePath, "", profile, handler)
+	return BuildHelperCommandWithOptions(exePath, "", nil, profile, handler)
 }
 
 // BuildHelperCommandWithConfig builds the gitconfig helper command string,
 // preserving an explicit --config path when configPath is non-empty.
 func BuildHelperCommandWithConfig(exePath, configPath, profile, handler string) (string, error) {
+	return BuildHelperCommandWithOptions(exePath, configPath, nil, profile, handler)
+}
+
+// BuildHelperCommandWithOptions builds the gitconfig helper command string,
+// inserting optional subcommand prefix segments (e.g. ["platform"] for a
+// subcommand-mounted embedder) before git-credential.
+func BuildHelperCommandWithOptions(exePath, configPath string, commandPrefix []string, profile, handler string) (string, error) {
 	if strings.TrimSpace(exePath) == "" {
 		return "", fmt.Errorf("executable path must not be empty")
 	}
@@ -135,7 +143,21 @@ func BuildHelperCommandWithConfig(exePath, configPath, profile, handler string) 
 		return "", fmt.Errorf("%w: executable path %q contains characters unsafe for gitconfig", ErrInvalidProtocolInput, exePath)
 	}
 	forwardExe := strings.ReplaceAll(exePath, `\`, `/`)
-	cmd := fmt.Sprintf(`!"%s" %s`, forwardExe, CommandName)
+	prefixPart := ""
+	for _, seg := range commandPrefix {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		if strings.HasPrefix(seg, "-") {
+			return "", fmt.Errorf("invalid command prefix %q: must not start with '-'", seg)
+		}
+		if err := validateSafeCLIToken(seg); err != nil {
+			return "", fmt.Errorf("invalid command prefix %q: %w", seg, err)
+		}
+		prefixPart += " " + seg
+	}
+	cmd := fmt.Sprintf(`!"%s"%s %s`, forwardExe, prefixPart, CommandName)
 
 	if cfg := strings.TrimSpace(configPath); cfg != "" {
 		if strings.ContainsAny(cfg, "\"`$\r\n\x00") {
@@ -219,7 +241,7 @@ func Install(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
 		return nil, err
 	}
 
-	helperCmd, err := BuildHelperCommandWithConfig(exePath, resolvedConfigPath, opts.Profile, opts.Handler)
+	helperCmd, err := BuildHelperCommandWithOptions(exePath, resolvedConfigPath, opts.CommandPrefix, opts.Profile, opts.Handler)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +328,7 @@ func Install(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
 		if err := os.MkdirAll(filepath.Dir(resolvedShimPath), 0o750); err != nil {
 			return nil, fmt.Errorf("create bin directory %s: %w", filepath.Dir(resolvedShimPath), err)
 		}
-		method, shimErr := installShimOrSymlink(exePath, resolvedConfigPath, resolvedShimPath, binName, goos, opts.Force)
+		method, shimErr := installShimOrSymlink(exePath, resolvedConfigPath, opts.CommandPrefix, resolvedShimPath, binName, goos, opts.Force)
 		if shimErr != nil {
 			return nil, shimErr
 		}
@@ -314,7 +336,8 @@ func Install(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
 		result.ShimMethod = method
 	}
 
-	if warn := checkGitHubScopesWarning(ctx, opts.AuthRegistry, binName, opts.Profile, opts.GlobalHelper, targetURLs, opts.Config); warn != "" {
+	invPrefix := settings.InvocationPrefix(binName, opts.CommandPrefix)
+	if warn := checkGitHubScopesWarning(ctx, opts.AuthRegistry, invPrefix, opts.Profile, opts.GlobalHelper, targetURLs, opts.Config); warn != "" {
 		result.Warnings = append(result.Warnings, warn)
 	}
 
@@ -501,8 +524,14 @@ func IsManagedHelperValue(val, binaryName string) bool {
 	if exeBase == alias {
 		return true
 	}
-	if len(tokens) >= 2 && tokens[1] == CommandName {
-		return isManagedExecutableBase(exeBase, bin)
+	for idx := 1; idx < len(tokens); idx++ {
+		if tokens[idx] == CommandName {
+			return isManagedExecutableBase(exeBase, bin)
+		}
+		// Allow safe subcommand prefix tokens (e.g. "platform") before git-credential.
+		if strings.HasPrefix(tokens[idx], "-") || validateSafeCLIToken(tokens[idx]) != nil {
+			break
+		}
 	}
 	return false
 }
@@ -1111,16 +1140,27 @@ func runGit(ctx context.Context, workingDir string, args ...string) ([]byte, int
 // --- Shim & Symlink Management ---
 
 func shimContent(target, binName, goos string) (string, error) {
-	return shimContentWithConfig(target, "", binName, goos)
+	return shimContentWithOptions(target, "", nil, binName, goos)
 }
 
-func shimContentWithConfig(target, configPath, binName, goos string) (string, error) {
+func shimContentWithOptions(target, configPath string, commandPrefix []string, binName, goos string) (string, error) {
 	if strings.ContainsAny(target, "\"\r\n\x00") {
 		return "", fmt.Errorf("%w: target executable path %q contains unsafe characters for shim", ErrInvalidProtocolInput, target)
 	}
 	cfg := strings.TrimSpace(configPath)
 	if strings.ContainsAny(cfg, "\"\r\n\x00") {
 		return "", fmt.Errorf("%w: config path %q contains unsafe characters for shim", ErrInvalidProtocolInput, configPath)
+	}
+	prefixPart := ""
+	for _, seg := range commandPrefix {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		if strings.HasPrefix(seg, "-") || validateSafeCLIToken(seg) != nil {
+			return "", fmt.Errorf("invalid command prefix %q for shim", seg)
+		}
+		prefixPart += " " + seg
 	}
 	sig := ShimSignatureFor(binName)
 	if goos == "windows" {
@@ -1130,7 +1170,7 @@ func shimContentWithConfig(target, configPath, binName, goos string) (string, er
 			escapedCfg := strings.ReplaceAll(strings.ReplaceAll(cfg, `\`, `/`), "%", "%%")
 			cfgArg = ` --config "` + escapedCfg + `"`
 		}
-		return "@echo off\r\nREM " + sig + "\r\n\"" + escapedTarget + "\" " + CommandName + cfgArg + " %*\r\n", nil
+		return "@echo off\r\nREM " + sig + "\r\n\"" + escapedTarget + "\"" + prefixPart + " " + CommandName + cfgArg + " %*\r\n", nil
 	}
 	singleQuoted := "'" + strings.ReplaceAll(target, "'", "'\\''") + "'"
 	cfgArg := ""
@@ -1138,7 +1178,7 @@ func shimContentWithConfig(target, configPath, binName, goos string) (string, er
 		singleQuotedCfg := "'" + strings.ReplaceAll(cfg, "'", "'\\''") + "'"
 		cfgArg = " --config " + singleQuotedCfg
 	}
-	return "#!/bin/sh\n# " + sig + "\nexec " + singleQuoted + " " + CommandName + cfgArg + " \"$@\"\n", nil
+	return "#!/bin/sh\n# " + sig + "\nexec " + singleQuoted + prefixPart + " " + CommandName + cfgArg + " \"$@\"\n", nil
 }
 
 // IsManagedShimFile reports whether path is a regular file starting with a
@@ -1259,7 +1299,7 @@ func prevalidateShimRemoval(shimPath, binName string) error {
 	return nil
 }
 
-func installShimOrSymlink(targetExe, configPath, shimPath, binName, goos string, force bool) (string, error) {
+func installShimOrSymlink(targetExe, configPath string, commandPrefix []string, shimPath, binName, goos string, force bool) (string, error) {
 	if _, err := os.Lstat(shimPath); err == nil {
 		if err := prevalidateShimTarget(shimPath, binName, force); err != nil {
 			return "", err
@@ -1267,13 +1307,13 @@ func installShimOrSymlink(targetExe, configPath, shimPath, binName, goos string,
 	}
 
 	dir := filepath.Dir(shimPath)
-	if goos != "windows" && strings.TrimSpace(configPath) == "" {
+	if goos != "windows" && strings.TrimSpace(configPath) == "" && len(commandPrefix) == 0 {
 		if err := atomicWriteSymlink(targetExe, dir, shimPath); err == nil {
 			return ShimMethodSymlink, nil
 		}
 	}
 
-	content, err := shimContentWithConfig(targetExe, configPath, binName, goos)
+	content, err := shimContentWithOptions(targetExe, configPath, commandPrefix, binName, goos)
 	if err != nil {
 		return "", err
 	}

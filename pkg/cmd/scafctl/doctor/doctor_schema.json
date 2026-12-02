@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Environment Diagnostics",
+  "description": "Diagnostic health check results for scafctl environment setup",
+  "type": "array",
+
+  "x-kvx-icon": "🩺",
+  "x-kvx-collectionTitle": "Environment Checks",
+
+  "x-kvx-list": {
+    "titleField": "check",
+    "subtitleField": "message",
+    "subtitleMaxLines": 2,
+    "badgeFields": ["status", "category"]
+  },
+
+  "x-kvx-detail": {
+    "titleField": "check",
+    "hiddenFields": [],
+    "sections": [
+      {
+        "title": "",
+        "fields": ["status", "category", "check"],
+        "layout": "inline"
+      },
+      {
+        "title": "Details",
+        "fields": ["message"],
+        "layout": "paragraph"
+      },
+      {
+        "title": "Remediation",
+        "fields": ["remediation"],
+        "layout": "paragraph"
+      }
+    ]
+  },
+
+  "items": {
+    "type": "object",
+    "required": ["status", "category", "check", "message", "remediation"],
+    "properties": {
+      "status": {
+        "type": "string",
+        "title": "Status",
+        "description": "Diagnostic outcome (pass, info, warn, or fail)",
+        "maxLength": 6
+      },
+      "category": {
+        "type": "string",
+        "title": "Category",
+        "description": "Diagnostic subsystem category",
+        "maxLength": 64
+      },
+      "check": {
+        "type": "string",
+        "title": "Check",
+        "description": "Name of the diagnostic check"
+      },
+      "message": {
+        "type": "string",
+        "title": "Message",
+        "description": "Detailed diagnostic check result"
+      },
+      "remediation": {
+        "type": "string",
+        "title": "Remediation",
+        "description": "Copy-pasteable command or action to resolve warnings or failures"
+      }
+    }
+  }
+}

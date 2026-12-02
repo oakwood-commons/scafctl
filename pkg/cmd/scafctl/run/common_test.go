@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
@@ -14,6 +16,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
+	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
@@ -778,4 +781,52 @@ func TestResolveExplicitSource(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHasDisallowedTestArgs_OpaqueFileRefsAndInlineParams(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	paramFile := filepath.Join(tmpDir, "params.yaml")
+	require.NoError(t, os.WriteFile(paramFile, []byte("pin: 12345\ntoken: credential-alpha-1234\n"), 0o600))
+
+	scalars := redact.NewScalarSet([]any{"xy", int(12345)})
+	tr := redact.NewTracker()
+	tr.Track("credential-alpha-1234")
+
+	// Opaque @file and key=@file references do not inspect referenced file contents.
+	assert.False(t, hasDisallowedTestArgs(
+		[]string{"@" + paramFile, "pin=@" + paramFile, "env=prod"},
+		[]string{"--region=us-east1"},
+		[]string{"deploy"},
+		"clean-test",
+		scalars,
+		tr,
+	))
+
+	// Inline parameter values parsed via ParseResolverFlags reject short/numeric scalars and JSON-escaped tracked secrets.
+	assert.True(t, hasDisallowedTestArgs(
+		[]string{"env=prod"},
+		[]string{"--code=012345"},
+		nil,
+		"",
+		scalars,
+		tr,
+	))
+	assert.True(t, hasDisallowedTestArgs(
+		[]string{" shortPin=xy"},
+		nil,
+		nil,
+		"",
+		scalars,
+		tr,
+	))
+	assert.True(t, hasDisallowedTestArgs(
+		[]string{`cfg={"authorization":"Bearer cred\u0065ntial-alpha-1234"}`},
+		nil,
+		nil,
+		"",
+		redact.NewScalarSet(),
+		tr,
+	))
 }

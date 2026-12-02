@@ -256,7 +256,7 @@ func (s *Server) registerSolutionTools() {
 
 	// get_solution_usage
 	getSolutionUsageTool := mcp.NewTool("get_solution_usage",
-		mcp.WithDescription("Get the user-facing usage view for a solution: a synopsis, the user-supplied parameters (with types, defaults, and discovered allowed values), and each runnable action with the exact command to invoke it. Answers 'what can I do with this solution and how do I run it?' Accepts a local file path, catalog name, or URL."),
+		mcp.WithDescription("Get the user-facing usage view for a solution: a synopsis, the user-supplied parameters (with types, defaults, and discovered allowed values), and each runnable action with the exact command to invoke it and its scoped parameters. Internal helper actions and internal parameters are omitted by default unless 'all' is true. Pass 'action' to drill into a single workflow action and its parameters. Accepts a local file path, catalog name, or URL."),
 		mcp.WithTitleAnnotation("Get Solution Usage"),
 		mcp.WithToolIcons(toolIcons["solution"]),
 		mcp.WithReadOnlyHintAnnotation(true),
@@ -266,6 +266,12 @@ func (s *Server) registerSolutionTools() {
 		mcp.WithString("path",
 			mcp.Required(),
 			mcp.Description("Path to solution file, catalog name, or URL"),
+		),
+		mcp.WithString("action",
+			mcp.Description("Optional workflow action name or alias to scope parameters and usage output to a single action and its transitive dependencies"),
+		),
+		mcp.WithBoolean("all",
+			mcp.Description("Include internal workflow actions and internal parameters (default: false)"),
 		),
 		mcp.WithString("cwd",
 			mcp.Description(cwdDescDefault),
@@ -1299,11 +1305,13 @@ func (s *Server) handleRunSolutionTests(_ context.Context, request mcp.CallToolR
 	// each test captures its output in a buffer -- so os.Stdout here does not
 	// reach the stdio MCP stream today, but it would if Runner started using it.
 	runner := &soltesting.Runner{
-		BinaryPath:  binaryPath,
-		Concurrency: 1, // Sequential for MCP to keep output clean
-		FailFast:    false,
-		TestTimeout: 30 * time.Second,
-		IOStreams:   &terminal.IOStreams{Out: os.Stdout, ErrOut: os.Stderr},
+		BinaryPath:    binaryPath,
+		BinaryName:    s.name,
+		CommandPrefix: settings.CommandPrefixFromContext(ctx),
+		Concurrency:   1, // Sequential for MCP to keep output clean
+		FailFast:      false,
+		TestTimeout:   30 * time.Second,
+		IOStreams:     &terminal.IOStreams{Out: os.Stdout, ErrOut: os.Stderr},
 	}
 
 	// Apply filters
@@ -1424,7 +1432,7 @@ func (s *Server) handleGetRunCommand(_ context.Context, request mcp.CallToolRequ
 		), nil
 	}
 
-	cmdInfo, err := inspect.BuildRunCommand(sol, path, settings.BinaryNameFromContext(ctx))
+	cmdInfo, err := inspect.BuildRunCommand(sol, path, settings.InvocationPrefixFromContext(ctx))
 	if err != nil {
 		return mcp.NewToolResultJSON(map[string]any{
 			"error":       err.Error(),
@@ -1531,7 +1539,7 @@ func (s *Server) handleGetRunCommand(_ context.Context, request mcp.CallToolRequ
 }
 
 // handleGetSolutionUsage returns the user-facing usage view for a solution.
-func (s *Server) handleGetSolutionUsage(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (s *Server) handleGetSolutionUsage(reqCtx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	path, err := request.RequireString("path")
 	if err != nil {
 		return newStructuredError(ErrCodeInvalidInput, err.Error(),
@@ -1541,13 +1549,14 @@ func (s *Server) handleGetSolutionUsage(_ context.Context, request mcp.CallToolR
 	}
 	cwd := request.GetString("cwd", "")
 
-	ctx, err := s.contextWithCwd(cwd)
+	ctx, cancel, err := s.requestContextWithCwd(reqCtx, cwd)
 	if err != nil {
 		return newStructuredError(ErrCodeInvalidInput, err.Error(),
 			WithField("cwd"),
 			WithSuggestion("Provide a valid existing directory path"),
 		), nil
 	}
+	defer cancel()
 
 	sol, err := inspect.LoadSolution(ctx, path)
 	if err != nil {
@@ -1558,11 +1567,31 @@ func (s *Server) handleGetSolutionUsage(_ context.Context, request mcp.CallToolR
 		), nil
 	}
 
-	usage, err := inspect.BuildUsage(ctx, sol, path, settings.BinaryNameFromContext(ctx))
+	actionName := request.GetString("action", "")
+	includeAll := request.GetBool("all", false)
+
+	var opts []inspect.RunCommandOption
+	if reg := s.providerLookup(); reg != nil {
+		opts = append(opts, inspect.WithDescriptorLookup(reg.DescriptorLookup()))
+	}
+	if actionName != "" {
+		opts = append(opts, inspect.WithAction(actionName))
+	}
+	if includeAll {
+		opts = append(opts, inspect.WithIncludeInternal(true))
+	}
+
+	usage, err := inspect.BuildUsage(ctx, sol, path, settings.InvocationPrefixFromContext(ctx), opts...)
 	if err != nil {
+		field := "path"
+		suggestion := "The solution needs either resolvers or a workflow section to have a usage view"
+		if actionName != "" && (sol.Spec.HasResolvers() || sol.Spec.HasWorkflow()) {
+			field = "action"
+			suggestion = "Use get_solution_usage without 'action' or inspect_solution to list available workflow actions"
+		}
 		return newStructuredError(ErrCodeInvalidInput, err.Error(),
-			WithField("path"),
-			WithSuggestion("The solution needs either resolvers or a workflow section to have a usage view"),
+			WithField(field),
+			WithSuggestion(suggestion),
 			WithRelatedTools("inspect_solution"),
 		), nil
 	}

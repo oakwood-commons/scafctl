@@ -73,6 +73,9 @@ type Runner struct {
 	// Must match the name used by settings.BinaryNameFromContext inside the
 	// target binary so writer and reader agree on env var names.
 	BinaryName string
+	// CommandPrefix holds optional subcommand mount segments (e.g. ["platform"]
+	// for "acme platform") prepended to subprocess CLI invocations when embedded.
+	CommandPrefix []string
 	// Progress receives notifications as tests execute.
 	// When nil, no progress output is emitted.
 	Progress TestProgressCallback
@@ -785,8 +788,9 @@ func (r *Runner) executeCommandSubprocess(ctx context.Context, tc *TestCase, st 
 		defer cancel()
 	}
 
-	// Build command args
-	args := make([]string, 0, len(tc.Command)+len(tc.Args)+len(tc.Inputs)*2+4)
+	// Build command args (prepending any subcommand mount prefix for subprocess runs)
+	var args []string
+	args = append(args, r.CommandPrefix...)
 	args = append(args, tc.Command...)
 	args = append(args, tc.Args...)
 	args = append(args, inputsToArgs(tc.Inputs)...)
@@ -815,6 +819,11 @@ func (r *Runner) executeCommandSubprocess(ctx context.Context, tc *TestCase, st 
 	for k, v := range envMap {
 		cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%v", k, v))
 	}
+
+	// Mark subprocess execution as functional test replay so structured action
+	// output applies the same sensitivity masking as test generation.
+	replayEnvVar := settings.SafeEnvPrefix(r.appName()) + settings.FunctionalTestEnvSuffix
+	cmd.Env = append(cmd.Env, fmt.Sprintf("%s=1", replayEnvVar))
 
 	// Write mocked resolvers to a temp JSON file and set the env var so the
 	// child process picks them up via loadMockedResolvers().
@@ -880,8 +889,9 @@ func (r *Runner) executeCommandInProcess(ctx context.Context, tc *TestCase, st *
 	restore := setEnvVars(envMap)
 	defer restore()
 
-	// Build command args
-	args := make([]string, 0, len(tc.Command)+len(tc.Args)+len(tc.Inputs)*2+4)
+	// Build command args (prepending any subcommand mount prefix for subprocess runs)
+	var args []string
+	args = append(args, r.CommandPrefix...)
 	args = append(args, tc.Command...)
 	args = append(args, tc.Args...)
 	args = append(args, inputsToArgs(tc.Inputs)...)
@@ -924,8 +934,10 @@ func (r *Runner) executeCommandInProcess(ctx context.Context, tc *TestCase, st *
 		ctx = settings.WithMockedResolversFile(ctx, mocksFile)
 	}
 
-	// Suppress ::add-mask:: workflow command emission into in-memory test capture buffers.
+	// Suppress ::add-mask:: workflow command emission into in-memory test capture buffers
+	// and mark in-process execution as functional test replay.
 	ctx = redact.WithSuppressGitHubActionsMasks(ctx)
+	ctx = settings.WithFunctionalTestReplay(ctx)
 
 	// Execute command
 	cmdErr := rootCmd.ExecuteContext(ctx)

@@ -47,6 +47,8 @@ type Cache struct {
 	// managed is the bounded LRU cache with pinning (API server mode).
 	// When nil, the cache operates in unbounded CLI mode.
 	managed *versionedcache.Cache
+	// readOnly disables on-disk legacy-filename migrations during lookups.
+	readOnly bool
 }
 
 // CacheOption configures cache operations.
@@ -91,6 +93,15 @@ func NewCache(cacheDir string) *Cache {
 	return &Cache{dir: cacheDir}
 }
 
+// NewReadOnlyCache creates a Cache whose read lookups never rename or mutate
+// legacy on-disk entries (such as extensionless Windows binaries).
+func NewReadOnlyCache(cacheDir string) *Cache {
+	if cacheDir == "" {
+		cacheDir = paths.PluginCacheDir()
+	}
+	return &Cache{dir: cacheDir, readOnly: true}
+}
+
 // NewManagedCache creates a Cache backed by a bounded LRU with pinning.
 // This is intended for API server mode where concurrent access and eviction
 // control are required. maxSize is the total byte budget for cached binaries.
@@ -124,8 +135,8 @@ func (c *Cache) Pin(name, version, platform string, opts ...CacheOption) (path s
 		mn := managedName(name, o.registryHash)
 		return c.managed.Pin(mn, version, platform)
 	}
-	p := c.binaryPath(name, version, platform, o.registryHash)
-	if _, err := os.Stat(p); err != nil {
+	p, found := c.statCachedBinary(name, version, platform, o.registryHash)
+	if !found {
 		return "", nil, false
 	}
 	return p, func() {}, true
@@ -248,6 +259,9 @@ func (c *Cache) statCachedBinary(name, version, platform, registryHash string) (
 		li, lerr := os.Stat(legacy)
 		if lerr != nil || li.IsDir() {
 			return "", false
+		}
+		if c.readOnly {
+			return legacy, true
 		}
 		// Rename legacy binary to new .exe path for future lookups.
 		if mkErr := os.MkdirAll(filepath.Dir(p), 0o755); mkErr != nil {
@@ -568,7 +582,16 @@ func (c *Cache) listPlatforms(name, version, registryHash string) []CachedPlugin
 			bin += ".exe"
 		}
 		binaryPath := filepath.Join(baseDir, platformEntry.Name(), bin)
-		if info, err := os.Stat(binaryPath); err == nil && !info.IsDir() {
+		info, err := os.Stat(binaryPath)
+		if (err != nil || info.IsDir()) && platformIsWindows(platform) && os.IsNotExist(err) {
+			legacyPath := filepath.Join(baseDir, platformEntry.Name(), name)
+			if lInfo, lErr := os.Stat(legacyPath); lErr == nil && !lInfo.IsDir() {
+				binaryPath = legacyPath
+				info = lInfo
+				err = nil
+			}
+		}
+		if err == nil && !info.IsDir() {
 			results = append(results, CachedPlugin{
 				Name:         name,
 				Version:      version,

@@ -58,12 +58,30 @@ type credHelperResponse struct {
 // 4. ~/.config/containers/auth.json (podman)
 // 5. /run/containers/$UID/auth.json (podman rootless fallback)
 func NewCredentialStore(logger logr.Logger) (*CredentialStore, error) {
+	return newCredentialStore(logger, "", false)
+}
+
+// NewCredentialStoreReadOnly creates a credential store whose backing secrets
+// store is opened strictly read-only without orphan cleanup, key generation, or
+// directory creation.
+func NewCredentialStoreReadOnly(logger logr.Logger, binaryName string) (*CredentialStore, error) {
+	return newCredentialStore(logger, binaryName, true)
+}
+
+func newCredentialStore(logger logr.Logger, binaryName string, readOnly bool) (*CredentialStore, error) {
 	configPath := findDockerConfig()
 
 	// Initialize an encrypted secrets store for the native credential store.
 	// Errors are non-fatal: the native store degrades gracefully to plaintext JSON.
 	var nativeStore *NativeCredentialStore
-	if ss, err := secrets.New(secrets.WithLogger(logger)); err == nil {
+	secretOpts := []secrets.Option{secrets.WithLogger(logger)}
+	if binaryName != "" {
+		secretOpts = append(secretOpts, secrets.WithBinaryName(binaryName))
+	}
+	if readOnly {
+		secretOpts = append(secretOpts, secrets.WithOrphanCleanup(false), secrets.WithReadOnly(true))
+	}
+	if ss, err := secrets.New(secretOpts...); err == nil {
 		nativeStore = NewNativeCredentialStoreWithSecretsStore(ss)
 	} else {
 		logger.V(1).Info("secrets store unavailable; native credentials will be stored as plaintext", "error", err)

@@ -17,6 +17,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	provdetail "github.com/oakwood-commons/scafctl/pkg/provider/detail"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
@@ -40,6 +41,8 @@ type CmdOptionsVersion struct {
 	NoCache    bool
 	Local      bool
 	Usage      bool
+	Action     string
+	All        bool
 
 	// kvx output integration (-o/--output, -i/--interactive, -e/--expression, -w/--where)
 	flags.KvxOutputFlags
@@ -75,9 +78,11 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, pat
 			(metadata, resolvers, actions, file dependencies, and run command) in any
 			kvx output format (table, JSON, YAML, tree, mermaid, interactive).
 
-			Add --usage to render the consumer-facing usage view: synopsis, parameters
-			(with types, defaults, and discovered allowed values), and the exact command
-			to run each action.
+			Add --usage to render the consumer-facing usage view: synopsis, examples,
+			parameters (with types, non-empty defaults, and discovered allowed values),
+			and the exact command and scoped parameters for each entrypoint action. Pass
+			-a/--action with --usage to drill into full parameter details for a single
+			workflow action, or --all to include internal actions and parameters.
 		`), settings.CliBinaryName, binName),
 		Example: heredoc.Docf(`
 			# List all solutions in the catalog
@@ -95,6 +100,12 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, pat
 			# How do I run this solution? (consumer usage view)
 			$ %[1]s get solution . --usage
 			$ %[1]s get solution -f ./solution.yaml --usage
+
+			# Drill into full parameter details for a single action
+			$ %[1]s get solution my-solution --usage -a deploy
+
+			# Include internal helper actions and internal parameters
+			$ %[1]s get solution my-solution --usage --all
 
 			# Inspect a specific solution from the catalog
 			$ %[1]s get solution my-solution
@@ -193,7 +204,7 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, pat
 				}
 			}
 
-			if len(args) == 0 && options.File == "" && options.Dir == "" && !options.Local && !options.Usage {
+			if len(args) == 0 && options.File == "" && options.Dir == "" && !options.Local && !options.Usage && !options.All && options.Action == "" {
 				return options.ListSolutions(ctx)
 			}
 
@@ -207,6 +218,8 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, pat
 	cCmd.Flags().BoolVar(&options.NoCache, "no-cache", false, "Bypass the artifact cache and fetch directly from the catalog")
 	cCmd.Flags().BoolVar(&options.Local, "local", false, "Auto-discover and inspect a solution from the current directory")
 	cCmd.Flags().BoolVar(&options.Usage, "usage", false, "Show the user-facing usage view (synopsis, parameters, and how to run each action)")
+	cCmd.Flags().StringVarP(&options.Action, "action", "a", "", "Scope the --usage view to a single workflow action (by name or alias)")
+	cCmd.Flags().BoolVar(&options.All, "all", false, "Include internal actions and internal parameters")
 	flags.AddKvxOutputFlagsToStruct(cCmd, &options.KvxOutputFlags)
 
 	return cCmd
@@ -268,6 +281,14 @@ func (o *CmdOptionsVersion) GetSolution(ctx context.Context) error {
 		ctx = writer.WithWriter(ctx, w)
 	}
 
+	if o.Action != "" && !o.Usage {
+		err := fmt.Errorf("cannot use -a/--action without --usage")
+		if w != nil {
+			w.Errorf("%v", err)
+		}
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
 	if err := flags.ValidateKvxOutputFormat(o.Output); err != nil {
 		if w != nil {
 			w.Errorf("%v", err)
@@ -292,11 +313,12 @@ func (o *CmdOptionsVersion) GetSolution(ctx context.Context) error {
 	}
 
 	bin := o.binaryName()
+	invPrefix := settings.InvocationPrefix(bin, settings.CommandPrefixFromContext(ctx))
 	noColor := o.CliParams != nil && o.CliParams.NoColor
 	kvxOpts := flags.ToKvxOutputOptions(&o.KvxOutputFlags,
 		kvx.WithOutputContext(ctx),
 		kvx.WithOutputNoColor(noColor),
-		kvx.WithOutputAppName(bin+" get solution"),
+		kvx.WithOutputAppName(invPrefix+" get solution"),
 		kvx.WithIOStreams(o.IOStreams),
 	)
 
@@ -304,9 +326,15 @@ func (o *CmdOptionsVersion) GetSolution(ctx context.Context) error {
 	if o.Catalog != "" {
 		runCmdOpts = append(runCmdOpts, inspect.WithCatalog(o.Catalog))
 	}
+	if o.All {
+		runCmdOpts = append(runCmdOpts, inspect.WithIncludeInternal(true))
+	}
+	if o.Action != "" {
+		runCmdOpts = append(runCmdOpts, inspect.WithAction(o.Action))
+	}
 
 	if o.Usage {
-		usage, uErr := inspect.BuildUsage(ctx, sol, o.File, bin, runCmdOpts...)
+		usage, uErr := inspect.BuildUsage(ctx, sol, o.File, invPrefix, runCmdOpts...)
 		if uErr != nil {
 			if w != nil {
 				w.Errorf("%v", uErr)
@@ -326,7 +354,7 @@ func (o *CmdOptionsVersion) GetSolution(ctx context.Context) error {
 	}
 
 	exp := inspect.BuildSolutionExplanation(sol)
-	result := buildInspectResult(exp, sol, o.File, bin, runCmdOpts...)
+	result := buildInspectResult(exp, sol, o.File, invPrefix, runCmdOpts...)
 	if writeErr := kvxOpts.Write(result); writeErr != nil {
 		if w != nil {
 			w.Errorf("%v", writeErr)
@@ -480,56 +508,78 @@ func renderUsageText(w *writer.Writer, u *inspect.UsageInfo) error {
 		return nil
 	}
 
-	displayTitle := u.Name
+	displayTitle := provdetail.SanitizeInlineText(u.Name)
 	if u.DisplayName != "" {
-		displayTitle = u.DisplayName
+		displayTitle = provdetail.SanitizeInlineText(u.DisplayName)
 	}
 	title := displayTitle
 	if u.Version != "" {
-		title = fmt.Sprintf("%s (%s)", displayTitle, u.Version)
+		title = fmt.Sprintf("%s (%s)", displayTitle, provdetail.SanitizeInlineText(u.Version))
 	}
 	w.Plainlnf("%s", title)
-	if u.Synopsis != "" {
-		w.Plainlnf("%s", u.Synopsis)
+	if synopsis := provdetail.SanitizeInlineText(u.Synopsis); synopsis != "" {
+		w.Plainlnf("%s", synopsis)
 	}
 	if len(u.Tags) > 0 {
-		w.Plainlnf("Tags: %s", strings.Join(u.Tags, ", "))
+		tags := make([]string, 0, len(u.Tags))
+		for _, t := range u.Tags {
+			tags = append(tags, provdetail.SanitizeInlineText(t))
+		}
+		w.Plainlnf("Tags: %s", strings.Join(tags, ", "))
 	}
 
-	if u.Details != "" {
+	if details := provdetail.SanitizeMultilineText(u.Details); details != "" {
 		w.Plainln("")
-		for _, line := range strings.Split(strings.TrimRight(u.Details, "\n"), "\n") {
+		for _, line := range strings.Split(strings.TrimRight(details, "\n"), "\n") {
 			w.Plainlnf("%s", line)
 		}
 	}
 
-	if u.Run != "" {
+	runLine := provdetail.SanitizeCommandText(u.Run)
+	if runLine != "" {
 		w.Plainln("")
-		w.Plainlnf("Run: %s", u.Run)
+		w.Plainlnf("Run: %s", runLine)
+	}
+
+	if len(u.Examples) > 0 {
+		w.Plainln("")
+		w.Plainln("EXAMPLES")
+		for _, ex := range u.Examples {
+			if desc := provdetail.SanitizeInlineText(ex.Description); desc != "" {
+				w.Plainlnf("  # %s", desc)
+			}
+			if exCmd := provdetail.SanitizeCommandText(ex.Command); exCmd != "" {
+				w.Plainlnf("  %s", exCmd)
+			}
+		}
 	}
 
 	if len(u.Params) > 0 {
 		w.Plainln("")
 		w.Plainln("PARAMETERS")
 		for _, p := range u.Params {
-			line := "  " + p.Name
-			if p.Type != "" {
-				line += " (" + p.Type + ")"
+			line := "  " + provdetail.SanitizeCommandText(p.Name)
+			if pType := provdetail.SanitizeInlineText(p.Type); pType != "" {
+				line += " (" + pType + ")"
 			}
 			if p.Required {
 				line += " [required]"
-			} else if p.Default != nil {
-				line += fmt.Sprintf(" [default: %v]", p.Default)
+			} else if defStr, ok := inspect.FormatParamDefault(p.Default); ok {
+				if cleanDef := provdetail.SanitizeCommandText(defStr); cleanDef != "" {
+					line += fmt.Sprintf(" [default: %s]", cleanDef)
+				}
 			}
 			w.Plainlnf("%s", line)
-			if p.Description != "" {
-				w.Plainlnf("      %s", p.Description)
+			if desc := provdetail.SanitizeInlineText(p.Description); desc != "" {
+				w.Plainlnf("      %s", desc)
 			}
 			if len(p.AllowedValues) > 0 {
 				w.Plainlnf("      values: %s", joinAny(p.AllowedValues))
 			}
-			if p.Example != nil {
-				w.Plainlnf("      example: %v", p.Example)
+			if exStr, ok := inspect.FormatParamDefault(p.Example); ok {
+				if cleanEx := provdetail.SanitizeCommandText(exStr); cleanEx != "" {
+					w.Plainlnf("      example: %s", cleanEx)
+				}
 			}
 		}
 	}
@@ -538,29 +588,31 @@ func renderUsageText(w *writer.Writer, u *inspect.UsageInfo) error {
 		w.Plainln("")
 		w.Plainln("ACTIONS")
 		for _, a := range u.Actions {
-			name := "  " + a.Name
-			if a.Alias != "" {
-				name += " (" + a.Alias + ")"
+			name := "  " + provdetail.SanitizeInlineText(a.Name)
+			if alias := provdetail.SanitizeInlineText(a.Alias); alias != "" {
+				name += " (" + alias + ")"
 			}
 			if a.Default {
 				name += " (default)"
 			}
+			if a.Internal {
+				name += " [internal]"
+			}
 			w.Plainlnf("%s", name)
-			if a.Description != "" {
-				w.Plainlnf("      %s", a.Description)
+			if desc := provdetail.SanitizeInlineText(a.Description); desc != "" {
+				w.Plainlnf("      %s", desc)
 			}
-			w.Plainlnf("      %s", a.Command)
-		}
-	}
-
-	if len(u.Examples) > 0 {
-		w.Plainln("")
-		w.Plainln("EXAMPLES")
-		for _, ex := range u.Examples {
-			if ex.Description != "" {
-				w.Plainlnf("  # %s", ex.Description)
+			cmdLine := provdetail.SanitizeCommandText(a.Command)
+			if cmdLine != "" && cmdLine != runLine {
+				w.Plainlnf("      %s", cmdLine)
 			}
-			w.Plainlnf("  %s", ex.Command)
+			if len(a.Parameters) > 0 {
+				params := make([]string, 0, len(a.Parameters))
+				for _, pn := range a.Parameters {
+					params = append(params, provdetail.SanitizeCommandText(pn))
+				}
+				w.Plainlnf("      parameters: %s", strings.Join(params, ", "))
+			}
 		}
 	}
 
@@ -568,10 +620,12 @@ func renderUsageText(w *writer.Writer, u *inspect.UsageInfo) error {
 		w.Plainln("")
 		w.Plainln("LINKS")
 		for _, l := range u.Links {
-			if l.Name != "" {
-				w.Plainlnf("  %s: %s", l.Name, l.URL)
+			lName := provdetail.SanitizeInlineText(l.Name)
+			lURL := provdetail.SanitizeCommandText(l.URL)
+			if lName != "" {
+				w.Plainlnf("  %s: %s", lName, lURL)
 			} else {
-				w.Plainlnf("  %s", l.URL)
+				w.Plainlnf("  %s", lURL)
 			}
 		}
 	}
@@ -579,11 +633,11 @@ func renderUsageText(w *writer.Writer, u *inspect.UsageInfo) error {
 	return nil
 }
 
-// joinAny formats a slice of literal values as a comma-separated string.
+// joinAny formats a slice of literal values as a sanitized comma-separated string.
 func joinAny(vals []any) string {
 	parts := make([]string, len(vals))
 	for i, v := range vals {
-		parts[i] = fmt.Sprintf("%v", v)
+		parts[i] = provdetail.SanitizeCommandText(fmt.Sprintf("%v", v))
 	}
 	return strings.Join(parts, ", ")
 }

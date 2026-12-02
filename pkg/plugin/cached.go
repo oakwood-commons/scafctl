@@ -74,6 +74,9 @@ type CachedResolveConfig struct {
 	// local-catalog cache entries, failing closed with ErrLocalBuildNotAllowed.
 	DisallowLocalBuilds bool
 
+	// ReadOnly prevents legacy Windows binary filename migrations during lookup.
+	ReadOnly bool
+
 	// Logger records diagnostic messages during cache resolution.
 	Logger logr.Logger
 }
@@ -150,7 +153,11 @@ func ResolveCachedPlugin(ctx context.Context, dep solution.PluginDependency, cfg
 		if cacheDir == "" {
 			cacheDir = settings.PluginCacheDirFor(binName)
 		}
-		cache = NewCache(cacheDir)
+		if cfg.ReadOnly {
+			cache = NewReadOnlyCache(cacheDir)
+		} else {
+			cache = NewCache(cacheDir)
+		}
 	}
 
 	platform := cfg.Platform

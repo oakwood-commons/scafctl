@@ -48,7 +48,7 @@ func (s *Server) registerAPITools() {
 func (s *Server) handleGetOpenAPISpec(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	router := chi.NewRouter()
 	apiVersion := s.apiVersion()
-	humaConfig := api.BuildHumaConfig(apiVersion, s.config)
+	humaConfig := api.BuildHumaConfigWithVersion(apiVersion, s.config, s.effectiveSpecVersion())
 
 	humaAPI := humachi.New(router, humaConfig)
 	endpoints.RegisterAllForExport(humaAPI, apiVersion, s.config)
@@ -61,7 +61,7 @@ func (s *Server) handleGetOpenAPISpec(_ context.Context, _ mcp.CallToolRequest) 
 func (s *Server) handleListAPIEndpoints(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	router := chi.NewRouter()
 	apiVersion := s.apiVersion()
-	humaConfig := api.BuildHumaConfig(apiVersion, s.config)
+	humaConfig := api.BuildHumaConfigWithVersion(apiVersion, s.config, s.effectiveSpecVersion())
 
 	humaAPI := humachi.New(router, humaConfig)
 	endpoints.RegisterAllForExport(humaAPI, apiVersion, s.config)
@@ -117,4 +117,11 @@ func (s *Server) apiVersion() string {
 		return s.config.APIServer.APIVersion
 	}
 	return settings.DefaultAPIVersion
+}
+
+func (s *Server) effectiveSpecVersion() string {
+	if s.version != "" && s.version != "dev" {
+		return s.version
+	}
+	return settings.EffectiveVersionFromContext(s.ctx)
 }

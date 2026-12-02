@@ -1393,8 +1393,9 @@ func buildChildSolutionInfo(ctx context.Context, sol *solution.Solution, binName
 	}
 
 	// Seed declared parameters from inspect.BuildUsage so usage view discovery
-	// and lint parameter checks share the same baseline.
-	if usage, err := inspect.BuildUsage(ctx, sol, sol.GetPath(), binName); err == nil && usage != nil {
+	// and lint parameter checks share the same baseline (including internal and
+	// explicit-action parameters).
+	if usage, err := inspect.BuildUsage(ctx, sol, sol.GetPath(), binName, inspect.WithIncludeInternal(true)); err == nil && usage != nil {
 		for _, p := range usage.Params {
 			if p.Name != "" {
 				info.declaredParams[p.Name] = true

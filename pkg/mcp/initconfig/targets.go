@@ -150,16 +150,25 @@ type (
 	}
 )
 
-func serverEntrySpec(target Target, bin string) entrySpec {
+func serverEntrySpec(target Target, bin string, cmdPrefix []string) entrySpec {
+	args := make([]any, 0, len(cmdPrefix)+2)
+	for _, seg := range cmdPrefix {
+		if seg != "" {
+			args = append(args, seg)
+		}
+	}
+	args = append(args, "mcp", "serve")
+
 	switch target { //nolint:exhaustive // Cursor, AGY, and standard share mcpServers command+args schema
 	case TargetVSCode:
-		return entrySpec{"servers", "", map[string]any{"type": "stdio", "command": bin, "args": []any{"mcp", "serve"}}, []string{"type", "command", "args"}}
+		return entrySpec{"servers", "", map[string]any{"type": "stdio", "command": bin, "args": args}, []string{"type", "command", "args"}}
 	case TargetClaude:
-		return entrySpec{"mcpServers", "", map[string]any{"type": "stdio", "command": bin, "args": []any{"mcp", "serve"}}, []string{"type", "command", "args"}}
+		return entrySpec{"mcpServers", "", map[string]any{"type": "stdio", "command": bin, "args": args}, []string{"type", "command", "args"}}
 	case TargetOpenCode:
-		return entrySpec{"mcp", "https://opencode.ai/config.json", map[string]any{"type": "local", "command": []any{bin, "mcp", "serve"}, "enabled": true}, []string{"type", "command", "enabled"}}
+		cmd := append([]any{bin}, args...)
+		return entrySpec{"mcp", "https://opencode.ai/config.json", map[string]any{"type": "local", "command": cmd, "enabled": true}, []string{"type", "command", "enabled"}}
 	default:
-		return entrySpec{"mcpServers", "", map[string]any{"command": bin, "args": []any{"mcp", "serve"}}, []string{"command", "args"}}
+		return entrySpec{"mcpServers", "", map[string]any{"command": bin, "args": args}, []string{"command", "args"}}
 	}
 }
 
@@ -175,12 +184,12 @@ func pickExistingRel(base, preferred, fallback string) string {
 	return preferred
 }
 
-func resolveTargetPlan(t Target, scope Scope, bin, skillID string, env Env) (targetPlan, error) {
+func resolveTargetPlan(t Target, scope Scope, bin, skillID string, cmdPrefix []string, env Env) (targetPlan, error) {
 	idx := slices.IndexFunc(harnesses, func(h harnessSpec) bool { return h.target == t })
 	if idx < 0 {
 		return targetPlan{}, fmt.Errorf("unsupported target %q", t)
 	}
-	h, spec, skillLeaf := harnesses[idx], serverEntrySpec(t, bin), filepath.Join("skills", skillID, "SKILL.md")
+	h, spec, skillLeaf := harnesses[idx], serverEntrySpec(t, bin, cmdPrefix), filepath.Join("skills", skillID, "SKILL.md")
 	if scope == ScopeProject {
 		if env.WorkDir == "" {
 			return targetPlan{}, fmt.Errorf("working directory is required for project scope")

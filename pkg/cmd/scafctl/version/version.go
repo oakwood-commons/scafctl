@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/go-logr/logr"
 
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/httpc"
@@ -24,21 +25,62 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const (
+	unableToDetermineVersion = "<unable to determine>"
+	skippedLatestVersion     = "skipped"
+)
+
 var ValidOutputTypes = []string{"json", "yaml"}
 
 type GetLatestVersionFunc func(ctx context.Context) (string, error)
+
+// Option configures CommandVersion.
+type Option func(*CmdOptionsVersion)
+
+// WithLatestVersionFunc overrides the latest-version lookup function wired into
+// the version command (for example using pkg/update's configured Backend).
+func WithLatestVersionFunc(fn GetLatestVersionFunc) Option {
+	return func(o *CmdOptionsVersion) {
+		o.GetLatestVersion = fn
+	}
+}
+
+// WithDefaultOffline sets the default for --offline / --client (for example
+// when remote version checks are disabled for an embedded CLI).
+func WithDefaultOffline(offline bool) Option {
+	return func(o *CmdOptionsVersion) {
+		o.Offline = offline
+	}
+}
+
+// WithComparedVersion overrides the installed version string compared against
+// LatestVersion when computing updateRequired (for example an embedder's own
+// VersionExtra.BuildVersion).
+func WithComparedVersion(ver string) Option {
+	return func(o *CmdOptionsVersion) {
+		o.ComparedVersion = ver
+	}
+}
 
 type CmdOptionsVersion struct {
 	IOStreams        *terminal.IOStreams
 	CliParams        *settings.Run
 	Output           string
+	Offline          bool
+	ComparedVersion  string
 	GetLatestVersion GetLatestVersionFunc
 	BinaryName       string
 	VersionExtra     *settings.VersionInfo
 }
 
-func CommandVersion(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string, versionExtra *settings.VersionInfo) *cobra.Command {
+func CommandVersion(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string, versionExtra *settings.VersionInfo, opts ...Option) *cobra.Command {
 	options := &CmdOptionsVersion{}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(options)
+		}
+	}
+
 	cCmd := &cobra.Command{
 		Use:     "version",
 		Aliases: []string{"v"},
@@ -78,41 +120,44 @@ func CommandVersion(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 		SilenceUsage: true,
 	}
 	cCmd.PersistentFlags().StringVarP(&options.Output, "output", "o", "", fmt.Sprintf("Output format. One of: (%s)", strings.Join(ValidOutputTypes, ", ")))
+	cCmd.Flags().BoolVar(&options.Offline, "offline", options.Offline, "Skip remote latest-version check")
+	cCmd.Flags().BoolVar(&options.Offline, "client", options.Offline, "Skip remote latest-version check (alias for --offline)")
 	return cCmd
 }
 
 func (options *CmdOptionsVersion) PrintVersion(ctx context.Context) error {
 	lgr := logger.FromContext(ctx)
 	w := writer.FromContext(ctx)
-	if options.GetLatestVersion == nil {
-		options.GetLatestVersion = GetLatestVersion
+
+	engineVer := settings.EngineVersion()
+	comparedVersion := options.ComparedVersion
+	if comparedVersion == "" {
+		comparedVersion = engineVer
 	}
-	latestVersion, err := options.GetLatestVersion(ctx)
-	if err != nil {
-		if w != nil {
-			w.Warning(err.Error())
+
+	var latestVersion string
+	if options.Offline {
+		latestVersion = skippedLatestVersion
+	} else {
+		if options.GetLatestVersion == nil {
+			options.GetLatestVersion = GetLatestVersion
 		}
-		latestVersion = "<unable to determine>"
-	}
-	lgr = logger.WithValues(lgr, "latest_version", latestVersion, "current_version", settings.VersionInformation.BuildVersion)
-	outOfDate := false
-	if latestVersion != "" && latestVersion != "<unable to determine>" && settings.VersionInformation.BuildVersion != "" {
-		l, err := semver.NewVersion(latestVersion)
-		if err == nil {
-			c, err := semver.NewVersion(settings.VersionInformation.BuildVersion)
-			if err == nil {
-				outOfDate = l.GreaterThan(c)
-			} else {
-				lgr.V(1).Info(fmt.Sprintf("unable to parse current version: %v", err))
+		var err error
+		latestVersion, err = options.GetLatestVersion(ctx)
+		if err != nil {
+			if w != nil {
+				w.WarnStderr(err.Error())
 			}
-		} else {
-			lgr.V(1).Info(fmt.Sprintf("unable to parse latest version: %v", err))
+			latestVersion = unableToDetermineVersion
 		}
 	}
+
+	lgr = logger.WithValues(lgr, "latest_version", latestVersion, "current_version", comparedVersion)
+	outOfDate := computeUpdateRequired(comparedVersion, latestVersion, lgr)
 	if outOfDate {
 		lgr.V(0).Info("a newer version is available, consider updating", "binary", options.BinaryName)
 	}
-	verDetails := newVersionDetails(latestVersion, options.BinaryName, options.VersionExtra)
+	verDetails := newVersionDetailsWithCompared(latestVersion, comparedVersion, options.BinaryName, options.VersionExtra, outOfDate)
 	customOutputFn := func(_ *terminal.IOStreams, data map[string]any) error {
 		if w != nil {
 			if options.VersionExtra != nil {
@@ -120,14 +165,14 @@ func (options *CmdOptionsVersion) PrintVersion(ctx context.Context) error {
 				w.Plainf("%s  %s\n", styles.SuccessStyle.Render("  Commit:"), options.VersionExtra.Commit)
 				w.Plainf("%s  %s\n\n", styles.SuccessStyle.Render("  Built:"), options.VersionExtra.BuildTime)
 			}
-			w.Plainf("%s        %s\n", styles.SuccessStyle.Render("Version:"), settings.VersionInformation.BuildVersion)
+			w.Plainf("%s        %s\n", styles.SuccessStyle.Render("Version:"), engineVer)
 			w.Plainf("%s %s\n", styles.SuccessStyle.Render("Latest Version:"), data["latestVersion"])
 			w.Plainf("%s         %s\n", styles.SuccessStyle.Render("Commit:"), settings.VersionInformation.Commit)
 			w.Plainf("%s     %s\n\n", styles.SuccessStyle.Render("Build Time:"), settings.VersionInformation.BuildTime)
 		}
 		return nil
 	}
-	err = output.WriteOutput(options.IOStreams, options.Output, verDetails, customOutputFn)
+	err := output.WriteOutput(options.IOStreams, options.Output, verDetails, customOutputFn)
 	if err != nil {
 		if w != nil {
 			w.Errorf("%v", err)
@@ -136,6 +181,26 @@ func (options *CmdOptionsVersion) PrintVersion(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+func computeUpdateRequired(currentVersion, latestVersion string, lgr *logr.Logger) bool {
+	if latestVersion == "" || latestVersion == unableToDetermineVersion || latestVersion == skippedLatestVersion {
+		return false
+	}
+	if currentVersion == "" {
+		return false
+	}
+	l, lErr := semver.NewVersion(strings.TrimPrefix(latestVersion, "v"))
+	if lErr != nil {
+		lgr.V(1).Info(fmt.Sprintf("unable to parse latest version: %v", lErr))
+		return currentVersion != latestVersion
+	}
+	c, cErr := semver.NewVersion(strings.TrimPrefix(currentVersion, "v"))
+	if cErr != nil {
+		lgr.V(1).Info(fmt.Sprintf("unable to parse current version: %v", cErr))
+		return currentVersion != latestVersion
+	}
+	return l.GreaterThan(c)
 }
 
 const latestReleaseURL = "https://api.github.com/repos/oakwood-commons/scafctl/releases/latest"
@@ -187,12 +252,21 @@ func getLatestVersionFromURL(ctx context.Context, releaseURL string) (string, er
 }
 
 func newVersionDetails(latestVersion, binaryName string, versionExtra *settings.VersionInfo) map[string]any {
+	engineVer := settings.EngineVersion()
+	updateReq := latestVersion != "" &&
+		latestVersion != unableToDetermineVersion &&
+		latestVersion != skippedLatestVersion &&
+		engineVer != latestVersion
+	return newVersionDetailsWithCompared(latestVersion, engineVer, binaryName, versionExtra, updateReq)
+}
+
+func newVersionDetailsWithCompared(latestVersion, _, binaryName string, versionExtra *settings.VersionInfo, updateRequired bool) map[string]any {
 	details := map[string]any{
-		"version":        settings.VersionInformation.BuildVersion,
+		"version":        settings.EngineVersion(),
 		"commit":         settings.VersionInformation.Commit,
 		"buildTime":      settings.VersionInformation.BuildTime,
 		"latestVersion":  latestVersion,
-		"updateRequired": (settings.VersionInformation.BuildVersion != latestVersion),
+		"updateRequired": updateRequired,
 	}
 	if versionExtra != nil {
 		details["embedder"] = map[string]any{

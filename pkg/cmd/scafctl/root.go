@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"text/template"
@@ -27,6 +28,7 @@ import (
 	configcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/config"
 	credhelpercmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/credentialhelper"
 	diffcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/diff"
+	doctorcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/doctor"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/eval"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/explain"
 	extractcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/extract"
@@ -47,12 +49,14 @@ import (
 	servecmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/serve"
 	statecmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/state"
 	testcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/test"
+	updatecmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/update"
 	validatecmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/validate"
 	vendorcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/vendor"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/version"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/credentialhelper"
 	"github.com/oakwood-commons/scafctl/pkg/credentials"
+	"github.com/oakwood-commons/scafctl/pkg/doctor"
 	"github.com/oakwood-commons/scafctl/pkg/gitcredential"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/kube"
@@ -75,6 +79,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/output"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
+	"github.com/oakwood-commons/scafctl/pkg/update"
 	"github.com/spf13/cobra"
 )
 
@@ -109,17 +114,25 @@ Additional help topics:{{range .Commands}}{{if .IsAdditionalHelpTopicCommand}}
   {{rpad .CommandPath .CommandPathPadding}} {{.Short}}{{end}}{{end}}{{end}}{{if .HasAvailableSubCommands}}
 
 Use "{{.CommandPath}} [command] --help" for more information about a command.{{end}}
-Use "{{.Root.Name}} options" for a list of global command-line options (applies to all commands).
+Use "{{if and .Annotations (eq (index .Annotations "commandType") "main")}}{{.CommandPath}}{{else if and .Parent .Parent.Annotations (eq (index .Parent.Annotations "commandType") "main")}}{{.Parent.CommandPath}}{{else if and .Parent .Parent.Parent .Parent.Parent.Annotations (eq (index .Parent.Parent.Annotations "commandType") "main")}}{{.Parent.Parent.CommandPath}}{{else if and .Parent .Parent.Parent .Parent.Parent.Parent .Parent.Parent.Parent.Annotations (eq (index .Parent.Parent.Parent.Annotations "commandType") "main")}}{{.Parent.Parent.Parent.CommandPath}}{{else}}{{.Root.CommandPath}}{{end}} options" for a list of global command-line options (applies to all commands).
 `
 
-// Command group IDs for organizing subcommands in help output.
+// Command group IDs for organizing subcommands in help output. Exported so
+// embedders adding custom subcommands can place them in standard groups.
 const (
-	groupCore     = "core"
-	groupInspect  = "inspect"
-	groupArtifact = "artifact"
-	groupConfig   = "config"
-	groupPlugin   = "plugin"
-	groupServer   = "server"
+	GroupCore     = "core"
+	GroupInspect  = "inspect"
+	GroupArtifact = "artifact"
+	GroupConfig   = "config"
+	GroupPlugin   = "plugin"
+	GroupServer   = "server"
+
+	groupCore     = GroupCore
+	groupInspect  = GroupInspect
+	groupArtifact = GroupArtifact
+	groupConfig   = GroupConfig
+	groupPlugin   = GroupPlugin
+	groupServer   = GroupServer
 )
 
 // RootOptions configures a Root() invocation. All fields are optional;
@@ -142,11 +155,55 @@ type RootOptions struct {
 	ConfigPath string
 
 	// BinaryName overrides the default CLI binary name used by this command
-	// tree: root command Use field, subcommand Short descriptions, env var
-	// prefix, telemetry service name, and version output. Solution discovery
-	// and cache paths are wired through settings.Run.BinaryName.
+	// tree: root command Use field (unless Use is explicitly set), subcommand
+	// Short descriptions, env var prefix, telemetry service name, and version
+	// output. Solution discovery and cache paths are wired through
+	// settings.Run.BinaryName.
 	// When empty, defaults to settings.CliBinaryName ("scafctl").
 	BinaryName string
+
+	// Use overrides the Cobra Use field on the returned command while leaving
+	// BinaryName responsible for XDG paths, environment variable prefixes, and
+	// telemetry service.name. Set Use when mounting Root() as a subcommand under
+	// a parent CLI (e.g. BinaryName: "acme", Use: "platform"). When empty,
+	// defaults to the sanitized BinaryName.
+	Use string
+
+	// Short overrides the one-line Cobra Short description on the returned
+	// command. When empty, the default scafctl Short description is used.
+	Short string
+
+	// Long overrides the multi-line Cobra Long description on the returned
+	// command. When empty, the default scafctl Long description is used.
+	Long string
+
+	// DisabledCommands lists top-level subcommand names (e.g. "serve", "lsp",
+	// "vendor") to omit from the returned command tree. Groups with no remaining
+	// commands are omitted automatically so help output stays clean.
+	DisabledCommands []string
+
+	// DisableOfficialCatalog prevents the built-in "official" catalog
+	// (oci://ghcr.io/oakwood-commons) from being added to the catalog chain or
+	// written during config reset. Equivalent to setting
+	// settings.disableOfficialCatalog: true at the embedder base layer.
+	DisableOfficialCatalog bool
+
+	// DisableEmbeddedAuthDefaults omits built-in auth.github and auth.entra
+	// OAuth client registrations when bootstrapping/resetting configuration or
+	// resolving fallback login scopes. Embedders set this when providing
+	// organization-owned OAuth client IDs via ConfigDefaults.
+	DisableEmbeddedAuthDefaults bool
+
+	// DisableOfficialProviders disables automatic resolution of first-party
+	// providers from ghcr.io/oakwood-commons by default. Equivalent to setting
+	// settings.disableOfficialProviders: true at the embedder base layer.
+	DisableOfficialProviders bool
+
+	// DisableOfficialAuthHandlers disables automatic resolution of first-party
+	// auth handler plugins from ghcr.io/oakwood-commons by default. Equivalent
+	// to setting settings.disableOfficialAuthHandlers: true at the embedder base
+	// layer.
+	DisableOfficialAuthHandlers bool
 
 	// PreRunHook is called within PersistentPreRun after scafctl's standard
 	// setup (config, logger, auth, telemetry) is complete but before the
@@ -275,6 +332,22 @@ type RootOptions struct {
 	// the built-in authoring skill intact. When empty, only the built-in
 	// skill template is emitted.
 	MCPSkillSupplement string
+
+	// UpdateConfig configures the built-in '<binary> update' (alias 'upgrade')
+	// command and remote latest-version lookups in '<binary> version'.
+	//
+	// Default behavior when nil:
+	//   - When BinaryName is empty or "scafctl" and VersionExtra is nil, defaults
+	//     to upstream oakwood-commons/scafctl GitHub Releases with keyless
+	//     Sigstore OIDC + Rekor verification.
+	//   - When BinaryName is set to a custom CLI name or VersionExtra is non-nil,
+	//     self-update and remote version checks are automatically disabled so an
+	//     embedder binary can never overwrite itself with upstream scafctl.
+	UpdateConfig *update.Config
+
+	// DoctorChecks registers additional environment diagnostic checks executed by
+	// '<binary> doctor'. When empty, only the built-in diagnostic categories run.
+	DoctorChecks []doctor.Check
 }
 
 // NewRootOptions returns a RootOptions with production defaults
@@ -289,8 +362,9 @@ func NewRootOptions() *RootOptions {
 // data, shape configuration, and run portable workflows.
 //
 // opts may be nil, in which case production defaults are used.
-// Each invocation creates its own isolated state so multiple Root()
-// calls can execute concurrently without data races.
+// Each invocation constructs an isolated command tree and updates
+// paths.SetAppName(binaryName) as the process default (callers querying
+// multiple app names in one process should use paths.*For(appName)).
 //
 // The returned cleanup function releases auth handler plugins and telemetry
 // resources. Callers must defer it after Execute() returns so that resources
@@ -304,17 +378,19 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 	// Per-invocation state — no package-level mutable variables.
 	cliParams := settings.NewCliParams()
 	var (
-		configPath        = opts.ConfigPath
-		cwdFlag           string
-		authProfileFlag   string
-		debugFlag         bool
-		logFormat         = "console"
-		logFile           string
-		otelInsecure      bool
-		telShutdown       func(context.Context) error
-		authPluginClients []*plugin.AuthHandlerClient
-		authLazyHandlers  []*plugin.LazyAuthHandlerWrapper
-		authClientsMu     sync.Mutex // guards authPluginClients from concurrent fallback resolvers
+		configPath         = opts.ConfigPath
+		cwdFlag            string
+		authProfileFlag    string
+		debugFlag          bool
+		logFormat          = "console"
+		logFile            string
+		otelInsecure       bool
+		telShutdown        func(context.Context) error
+		telShutdownTimeout = settings.DefaultOTelShutdownTimeout
+		telTokenHolder     *telemetry.TokenHolder
+		authPluginClients  []*plugin.AuthHandlerClient
+		authLazyHandlers   []*plugin.LazyAuthHandlerWrapper
+		authClientsMu      sync.Mutex // guards authPluginClients from concurrent fallback resolvers
 	)
 
 	// Resolve binary name: use caller-provided or default to settings.CliBinaryName ("scafctl").
@@ -365,45 +441,101 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 	// real implementation is wired up at the end of Root().
 	cleanup := func() {}
 
-	cCmd := &cobra.Command{
-		Use:   binaryName,
-		Short: "Declaratively discover data, shape configuration, and run portable workflows for humans and AI agents",
-		Long: heredoc.Doc(`
-			Declaratively discover data, shape configuration, and run portable workflows for humans and AI agents.
+	rootUse := binaryName
+	if opts.Use != "" {
+		rootUse = opts.Use
+	}
+	rootShort := "Declaratively discover data, shape configuration, and run portable workflows for humans and AI agents"
+	if opts.Short != "" {
+		rootShort = opts.Short
+	}
+	rootLong := heredoc.Doc(`
+		Declaratively discover data, shape configuration, and run portable workflows for humans and AI agents.
 
-			Define testable Solutions that gather values from APIs, files, Git, and environments, transform data safely with CEL, execute parallel cross-platform action graphs, share versioned bundles via OCI registries, and expose live schemas and dry-run validation to AI assistants over MCP.
-		`),
+		Define testable Solutions that gather values from APIs, files, Git, and environments, transform data safely with CEL, execute parallel cross-platform action graphs, share versioned bundles via OCI registries, and expose live schemas and dry-run validation to AI assistants over MCP.
+	`)
+	if opts.Long != "" {
+		rootLong = opts.Long
+	}
+
+	var cCmd *cobra.Command
+	cCmd = &cobra.Command{
+		Use:           rootUse,
+		Short:         rootShort,
+		Long:          rootLong,
 		SilenceUsage:  false,
 		SilenceErrors: true,
-		PersistentPreRun: func(cCmd *cobra.Command, args []string) {
+		PersistentPreRun: func(execCmd *cobra.Command, args []string) {
+			isDoctorCmd := execCmd.Name() == "doctor"
+			isAuthDiagnose := execCmd.Name() == "diagnose" && execCmd.Parent() != nil && execCmd.Parent().Name() == "auth"
+			liveTokenDiag, _ := execCmd.Flags().GetBool("live-token")
+			isReadOnlyDiag := isDoctorCmd || (isAuthDiagnose && !liveTokenDiag)
+
+			// Opportunistically clean up leftover Windows '<exe>.old.exe' from a
+			// prior self-update (no-op on Unix and on hot/read-only diagnostic paths).
+			if !isReadOnlyDiag {
+				update.CleanupStaleOldExecutable(os.Args)
+			}
+
+			// Capture the subcommand path prefix when Root() is mounted underneath a
+			// parent CLI (e.g. ["platform"] for "acme platform ...").
+			cliParams.CommandPrefix = resolveCommandPrefix(cCmd)
+
 			// Load configuration first (before logger setup so config can influence log level)
 			// Build config manager options from RootOptions.
-			var configOpts []config.ManagerOption
+			configOpts := []config.ManagerOption{
+				config.WithAppName(binaryName),
+			}
+			if opts.DisableOfficialCatalog {
+				configOpts = append(configOpts, config.WithDisableOfficialCatalog(true))
+			}
+			if opts.DisableEmbeddedAuthDefaults {
+				configOpts = append(configOpts, config.WithDisableEmbeddedAuthDefaults(true))
+			}
+			if opts.DisableOfficialProviders {
+				configOpts = append(configOpts, config.WithDisableOfficialProviders(true))
+			}
+			if opts.DisableOfficialAuthHandlers {
+				configOpts = append(configOpts, config.WithDisableOfficialAuthHandlers(true))
+			}
 			if len(opts.ConfigDefaults) > 0 {
 				configOpts = append(configOpts, config.WithBaseConfig(opts.ConfigDefaults))
 			}
 			if envPrefix != config.EnvPrefix {
 				configOpts = append(configOpts, config.WithEnvPrefix(envPrefix))
 			}
-			mgr := config.NewManager(configPath, configOpts...)
+			effectiveConfigPath := configPath
+			if effectiveConfigPath == "" && isReadOnlyDiag {
+				effectiveConfigPath = filepath.Join(paths.ConfigHome(), binaryName, paths.ConfigFileName)
+			}
+			mgr := config.NewManager(effectiveConfigPath, configOpts...)
 			cfg, err := mgr.Load()
 			configLoadErr := err
 			if configLoadErr != nil {
-				// Use stderr directly since writer isn't set up yet
-				_, _ = ioStreams.ErrOut.Write([]byte("Warning: failed to load config: " + configLoadErr.Error() + "\n"))
+				if !isDoctorCmd {
+					// Use stderr directly since writer isn't set up yet
+					_, _ = ioStreams.ErrOut.Write([]byte("Warning: failed to load config: " + configLoadErr.Error() + "\n"))
+				}
 				// Continue with defaults so config repair/inspection commands stay runnable;
 				// commands that require valid configuration check config.LoadErrorFromContext(ctx).
-				cfg = &config.Config{}
+				cfg = &config.Config{
+					Settings: config.Settings{
+						DisableOfficialCatalog:      opts.DisableOfficialCatalog,
+						DisableEmbeddedAuthDefaults: opts.DisableEmbeddedAuthDefaults,
+						DisableOfficialProviders:    opts.DisableOfficialProviders,
+						DisableOfficialAuthHandlers: opts.DisableOfficialAuthHandlers,
+					},
+				}
 			}
 
 			// Apply config settings and NO_COLOR environment variable to cliParams (CLI flags take precedence)
-			if !cCmd.Flags().Changed("no-color") {
+			if !execCmd.Flags().Changed("no-color") {
 				cliParams.NoColor = cfg.Settings.NoColor || settings.IsNoColorEnv()
 			}
 			if cliParams.NoColor {
 				ioStreams.ColorEnabled = false
 			}
-			if !cCmd.Flags().Changed("quiet") {
+			if !execCmd.Flags().Changed("quiet") {
 				cliParams.IsQuiet = cfg.Settings.Quiet
 			}
 
@@ -427,7 +559,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 
 			// Resolve log level with precedence: flag > --debug > env > config > default ("none")
 			resolvedLogLevel := cliParams.MinLogLevel // flag value or default
-			if !cCmd.Flags().Changed("log-level") {
+			if !execCmd.Flags().Changed("log-level") {
 				// Flag not explicitly set — check env vars, then config
 				if envLevel := os.Getenv(envPrefix + "_LOG_LEVEL"); envLevel != "" {
 					resolvedLogLevel = envLevel
@@ -445,7 +577,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 
 			// Resolve log format with precedence: flag > env > config > default ("console")
 			resolvedFormat := logFormat // flag value or default
-			if !cCmd.Flags().Changed("log-format") {
+			if !execCmd.Flags().Changed("log-format") {
 				if envFormat := os.Getenv(envPrefix + "_LOG_FORMAT"); envFormat != "" {
 					resolvedFormat = envFormat
 				} else if cfg.Logging.Format != "" {
@@ -455,7 +587,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 
 			// Resolve log file with precedence: flag > env > default (empty = stderr)
 			resolvedLogFile := logFile
-			if !cCmd.Flags().Changed("log-file") {
+			if !execCmd.Flags().Changed("log-file") {
 				if envPath := os.Getenv(envPrefix + "_LOG_PATH"); envPath != "" {
 					resolvedLogFile = envPath
 				}
@@ -467,26 +599,55 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			if envEndpoint := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"); envEndpoint != "" {
 				otelEndpoint = envEndpoint
 			}
-			if cCmd.Flags().Changed("otel-endpoint") {
-				otelEndpoint, _ = cCmd.Flags().GetString("otel-endpoint")
+			if execCmd.Flags().Changed("otel-endpoint") {
+				otelEndpoint, _ = execCmd.Flags().GetString("otel-endpoint")
 			}
-			// Priority for insecure: CLI flag > config file > default (false)
+			isOfflineCmd := false
+			if offlineFlag := execCmd.Flags().Lookup("offline"); offlineFlag != nil && offlineFlag.Value.String() == "true" && (isDoctorCmd || offlineFlag.Changed) {
+				isOfflineCmd = true
+				otelEndpoint = ""
+			}
+			// Priority for insecure: CLI flag > config file > ambient OTEL_EXPORTER_OTLP_INSECURE (bare host:port only) > default (false)
 			resolvedOtelInsecure := cfg.Telemetry.Insecure
-			if cCmd.Flags().Changed("otel-insecure") {
+			otelInsecureSet := configLoadErr == nil && mgr.Sources()["telemetry.insecure"] != config.SourceDefault
+			if execCmd.Flags().Changed("otel-insecure") {
 				resolvedOtelInsecure = otelInsecure
+				otelInsecureSet = true
 			}
 			// Service name: CLI has no override flag; config file > default (binary name)
 			serviceName := binaryName
 			if cfg.Telemetry.ServiceName != "" {
 				serviceName = cfg.Telemetry.ServiceName
 			}
+			if cfg.Telemetry.ShutdownTimeout != "" {
+				if parsedTimeout, tErr := time.ParseDuration(cfg.Telemetry.ShutdownTimeout); tErr == nil && parsedTimeout > 0 {
+					telShutdownTimeout = parsedTimeout
+				}
+			}
+			var tokenHolder *telemetry.TokenHolder
+			if cfg.Telemetry.AuthProvider != "" {
+				tokenHolder = telemetry.NewTokenHolder()
+			}
+			telTokenHolder = tokenHolder
 			telShutdown, err = telemetry.Setup(context.Background(), telemetry.Options{
-				ServiceName:      serviceName,
-				ServiceVersion:   settings.VersionInformation.BuildVersion,
-				ExporterEndpoint: otelEndpoint,
-				ExporterInsecure: resolvedOtelInsecure,
-				SamplerType:      cfg.Telemetry.SamplerType,
-				SamplerArg:       cfg.Telemetry.SamplerArg,
+				ServiceName:         serviceName,
+				ServiceVersion:      settings.EffectiveServiceVersion(opts.VersionExtra),
+				EngineVersion:       settings.EngineVersion(),
+				ExporterEndpoint:    otelEndpoint,
+				DisableExporter:     isOfflineCmd,
+				Protocol:            cfg.Telemetry.Protocol,
+				ExporterInsecure:    resolvedOtelInsecure,
+				ExporterInsecureSet: otelInsecureSet,
+				Enabled:             cfg.Telemetry.Enabled,
+				EnvPrefix:           envPrefix,
+				Headers:             cfg.Telemetry.Headers,
+				CAFile:              cfg.Telemetry.CAFile,
+				CACert:              cfg.Telemetry.CACert,
+				TokenHolder:         tokenHolder,
+				SamplerType:         cfg.Telemetry.SamplerType,
+				SamplerArg:          cfg.Telemetry.SamplerArg,
+				Debug:               logger.IsDebugLevel(resolvedLogLevel),
+				ErrorWriter:         ioStreams.ErrOut,
 			})
 			if err != nil {
 				_, _ = ioStreams.ErrOut.Write([]byte("Warning: failed to initialize telemetry: " + err.Error() + "\n"))
@@ -524,13 +685,14 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 				AlsoStderr: resolvedLogFile != "" && debugFlag,
 			}
 
-			lgr := logger.GetWithOptions(logOpts)
+			lgr := logger.NewWithOptions(logOpts)
 
 			// Create centralized writer and input, then attach to context.
 			// Uses the same ioStreams instance passed to subcommand constructors.
 			w := writer.New(ioStreams, cliParams, writerOpts...)
 			in := input.New(ioStreams, cliParams)
 			ctx := context.Background()
+			ctx = paths.WithAppName(ctx, binaryName)
 			ctx = settings.IntoContext(ctx, cliParams)
 			ctx = logger.WithLogger(ctx, lgr)
 			ctx = writer.WithWriter(ctx, w)
@@ -541,6 +703,10 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			}
 			ctx = catalogindex.WithIndex(ctx, catalogindex.FromConfig(cfg))
 			ctx = config.WithManagerOptions(ctx, configOpts)
+			ctx = config.WithEnsureDefaultsOptions(ctx, config.EnsureDefaultsOptions{
+				DisableOfficialCatalog:      cfg.Settings.DisableOfficialCatalog,
+				DisableEmbeddedAuthDefaults: cfg.Settings.DisableEmbeddedAuthDefaults,
+			})
 			if len(opts.ConfigDefaults) > 0 {
 				ctx = config.WithBaseDefaults(ctx, opts.ConfigDefaults)
 			}
@@ -607,7 +773,8 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 					secrets.WithBinaryName(binaryName),
 					secrets.WithRequireSecureKeyring(secrets.EffectiveRequireSecureKeyring(binaryName, cfg.Settings.RequireSecureKeyring)),
 					secrets.WithLogger(*lgr),
-					secrets.WithOrphanCleanup(true),
+					secrets.WithOrphanCleanup(!isReadOnlyDiag),
+					secrets.WithReadOnly(isReadOnlyDiag),
 				)
 				if secretErr == nil {
 					sharedSecretStore = defaultStore
@@ -698,7 +865,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			// Root() execution so commands that never configure an auth handler
 			// plugin incur zero HTML template work.
 			authPluginCfg := sync.OnceValue(func() *plugin.ProviderConfig {
-				renderCtx := cCmd.Context()
+				renderCtx := execCmd.Context()
 				if renderCtx == nil {
 					renderCtx = ctx
 				}
@@ -721,7 +888,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			if authHostDeps != nil {
 				authHostDeps.HostConfig = cfg
 				authHostDeps.ProfileResolverFunc = func(handlerName string) string {
-					return auth.ResolveActiveProfile(cCmd.Context(), handlerName)
+					return auth.ResolveActiveProfile(execCmd.Context(), handlerName)
 				}
 			}
 			baseAuthClientOpts := buildBaseAuthClientOpts(authHostDeps, resolvedLogLevel)
@@ -754,7 +921,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			// ── Resolve global auth profile ──
 			// Precedence: --auth-profile flag > env var > (per-handler config is resolved later)
 			rawAuthProfile := authProfileFlag
-			if !cCmd.Flags().Changed("auth-profile") {
+			if !execCmd.Flags().Changed("auth-profile") {
 				if envProfile := os.Getenv(envPrefix + "_AUTH_PROFILE"); envProfile != "" {
 					rawAuthProfile = envProfile
 				}
@@ -800,11 +967,11 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 
 				authRegistry.SetFallbackResolver(func(resolverCtx context.Context, name string) (auth.Handler, error) {
 					scopedOpts := scopedAuthClientOpts(baseAuthClientOpts, name)
-					// Use cCmd.Context() to capture the fully-wired context at
+					// Use execCmd.Context() to capture the fully-wired context at
 					// call time, not the stale ctx from closure capture time.
 					// Values like the official provider registry are added to
 					// ctx *after* this closure is defined.
-					liveCtx := cCmd.Context()
+					liveCtx := execCmd.Context()
 					if auth.RegistryFromContext(liveCtx) == nil {
 						liveCtx = ctx
 					}
@@ -827,12 +994,16 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 						return nil, resolveErr
 					}
 
-					fetcher, fetcherErr := solprepare.BuildPluginFetcher(liveCtx)
+					fetcher, fetcherErr := solprepare.BuildPluginFetcherWithConfig(liveCtx, solprepare.PluginFetcherOverrides{
+						ReadOnly: isReadOnlyDiag,
+					})
 					if fetcherErr != nil {
 						if cooldown.OnCooldown(name) {
 							return nil, fmt.Errorf("auth handler %q fetch on cooldown", name)
 						}
-						_ = cooldown.RecordFailure(name)
+						if !isReadOnlyDiag {
+							_ = cooldown.RecordFailure(name)
+						}
 						return nil, fmt.Errorf("building plugin fetcher: %w", fetcherErr)
 					}
 
@@ -868,7 +1039,9 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 					// be denied their own secrets.
 					clients, regErr := plugin.RegisterFetchedAuthHandlerPluginsNamed(liveCtx, authRegistry, results, authPluginCfg(), name, scopedOpts...)
 					if regErr != nil {
-						_ = cooldown.RecordFailure(name)
+						if !isReadOnlyDiag {
+							_ = cooldown.RecordFailure(name)
+						}
 						return nil, fmt.Errorf("registering auth handler plugin %q: %w", name, regErr)
 					}
 
@@ -895,7 +1068,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			discoverCachedAuth := handlerinfo.NewCachedDiscoveryFunc(handlerinfo.CachedDiscoveryConfig{
 				Registry: authRegistry,
 				BaseContext: func() context.Context {
-					liveCtx := cCmd.Context()
+					liveCtx := execCmd.Context()
 					if auth.RegistryFromContext(liveCtx) == nil {
 						return ctx
 					}
@@ -905,6 +1078,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 				BinaryName:      binaryName,
 				PluginCfgFn:     authPluginCfg,
 				BaseClientOpts:  baseAuthClientOpts,
+				ReadOnly:        isReadOnlyDiag,
 				OnRegister: func(lazy *plugin.LazyAuthHandlerWrapper) {
 					authClientsMu.Lock()
 					authLazyHandlers = append(authLazyHandlers, lazy)
@@ -913,6 +1087,18 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			})
 			_ = discoverCachedAuth(ctx)
 			authRegistry.SetDiscoveryFunc(discoverCachedAuth)
+
+			// Bind non-interactive bearer token lookup for telemetry exports now
+			// that built-in, custom OAuth2, and locally-cached plugin auth handlers
+			// are registered.
+			if tokenHolder != nil && cfg.Telemetry.AuthProvider != "" {
+				tokenHolder.Set(telemetry.NewAuthRegistryTokenSupplier(
+					ctx,
+					authRegistry,
+					cfg.Telemetry.AuthProvider,
+					cfg.Telemetry.AuthScope,
+				))
+			}
 
 			// ── Wire official provider registry for auto-resolution ──
 			// When the embedder provides a custom registry, use it.
@@ -937,9 +1123,12 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			}
 
 			cCmd.SetContext(ctx)
+			if execCmd != cCmd {
+				execCmd.SetContext(ctx)
+			}
 
 			// Only validate args for the root command itself, not subcommands
-			if cCmd.Use == binaryName {
+			if execCmd == cCmd {
 				err := output.ValidateCommands(args)
 				if err != nil {
 					cleanup()
@@ -960,16 +1149,16 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 
 			// Call embedder's pre-run hook after all standard setup is complete.
 			if opts.PreRunHook != nil {
-				if hookErr := opts.PreRunHook(cCmd, args); hookErr != nil {
+				if hookErr := opts.PreRunHook(execCmd, args); hookErr != nil {
 					cleanup()
 					w.ErrorWithExit(hookErr.Error())
 					return
 				}
 			}
 
-			if cCmd.Flags().Changed("pprof") {
-				profileType, _ := cCmd.Flags().GetString("pprof")
-				profilePath, _ := cCmd.Flags().GetString("pprof-output-dir")
+			if execCmd.Flags().Changed("pprof") {
+				profileType, _ := execCmd.Flags().GetString("pprof")
+				profilePath, _ := execCmd.Flags().GetString("pprof-output-dir")
 				p, err := profiler.GetProfiler(profileType, profilePath, lgr)
 				if err != nil {
 					cleanup()
@@ -998,17 +1187,6 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 
 	cCmd.SetUsageTemplate(rootUsageTemplate)
 
-	// Command groups — organizes subcommands into logical categories
-	// in the help output, similar to kubectl's grouped help display.
-	cCmd.AddGroup(
-		&cobra.Group{ID: groupCore, Title: "Core Commands:"},
-		&cobra.Group{ID: groupInspect, Title: "Inspection Commands:"},
-		&cobra.Group{ID: groupArtifact, Title: "Packaging & Distribution Commands:"},
-		&cobra.Group{ID: groupConfig, Title: "Configuration & Security Commands:"},
-		&cobra.Group{ID: groupPlugin, Title: "Plugin Commands:"},
-		&cobra.Group{ID: groupServer, Title: "Server Commands:"},
-	)
-
 	cCmd.PersistentFlags().StringVar(&cliParams.MinLogLevel, "log-level", "none", "Set the log level (none, error, warn, info, debug, trace, or a numeric V-level)")
 	cCmd.PersistentFlags().BoolVarP(&debugFlag, "debug", "D", false, "Enable debug logging (shorthand for --log-level debug)")
 	cCmd.PersistentFlags().StringVar(&logFormat, "log-format", "console", "Set the log output format (console, json)")
@@ -1025,7 +1203,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 	cCmd.PersistentFlags().String("pprof", "", "Enable profiling (options: memory, cpu)")
 	cCmd.PersistentFlags().String("pprof-output-dir", "./", "directory path to save the profiler.prof file (default: current working directory)")
 	cCmd.PersistentFlags().String("otel-endpoint", "", "OpenTelemetry OTLP exporter endpoint (e.g. localhost:4317). Overrides OTEL_EXPORTER_OTLP_ENDPOINT")
-	cCmd.PersistentFlags().BoolVar(&otelInsecure, "otel-insecure", false, "Disable TLS for OTLP gRPC connection (development only)")
+	cCmd.PersistentFlags().BoolVar(&otelInsecure, "otel-insecure", false, "Disable TLS for OTLP connection (development only)")
 	cCmd.PersistentFlags().StringVar(&authProfileFlag, "auth-profile", "", "Override the auth profile for all auth operations (e.g. work, personal)")
 
 	if err := cCmd.PersistentFlags().MarkHidden("pprof"); err != nil {
@@ -1034,56 +1212,132 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 	if err := cCmd.PersistentFlags().MarkHidden("pprof-output-dir"); err != nil {
 		return nil, func() {}
 	}
+
+	disabledSet := make(map[string]bool, len(opts.DisabledCommands))
+	for _, name := range opts.DisabledCommands {
+		if name != "" {
+			disabledSet[name] = true
+		}
+	}
+
+	type groupedSubcommand struct {
+		group string
+		cmd   *cobra.Command
+	}
+	var subcommands []groupedSubcommand
+	usedGroups := make(map[string]bool, 6)
+	addSubcommand := func(group string, sub *cobra.Command) {
+		if sub == nil || disabledSet[sub.Name()] {
+			return
+		}
+		if group != "" {
+			usedGroups[group] = true
+		}
+		subcommands = append(subcommands, groupedSubcommand{group: group, cmd: sub})
+	}
+
 	// Core Commands — primary workflows
-	cCmd.AddCommand(withGroup(groupCore, newcmd.CommandNew(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupCore, run.CommandRun(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupCore, render.CommandRender(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupCore, lint.CommandLint(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupCore, testcmd.CommandTest(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupCore, validatecmd.CommandValidate(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupCore, refactorcmd.CommandRefactor(cliParams, ioStreams, binaryName)))
+	addSubcommand(groupCore, newcmd.CommandNew(cliParams, ioStreams, binaryName))
+	addSubcommand(groupCore, run.CommandRun(cliParams, ioStreams, binaryName))
+	addSubcommand(groupCore, render.CommandRender(cliParams, ioStreams, binaryName))
+	addSubcommand(groupCore, lint.CommandLint(cliParams, ioStreams, binaryName))
+	addSubcommand(groupCore, testcmd.CommandTest(cliParams, ioStreams, binaryName))
+	addSubcommand(groupCore, validatecmd.CommandValidate(cliParams, ioStreams, binaryName))
+	addSubcommand(groupCore, refactorcmd.CommandRefactor(cliParams, ioStreams, binaryName))
 
 	// Inspection Commands — explore and understand solutions
-	cCmd.AddCommand(withGroup(groupInspect, get.CommandGet(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupInspect, explain.CommandExplain(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupInspect, eval.CommandEval(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupInspect, diffcmd.CommandDiff(cliParams, ioStreams, binaryName)))
+	addSubcommand(groupInspect, get.CommandGet(cliParams, ioStreams, binaryName))
+	addSubcommand(groupInspect, explain.CommandExplain(cliParams, ioStreams, binaryName))
+	addSubcommand(groupInspect, eval.CommandEval(cliParams, ioStreams, binaryName))
+	addSubcommand(groupInspect, diffcmd.CommandDiff(cliParams, ioStreams, binaryName))
 
 	// Packaging & Distribution Commands — build, store, and distribute artifacts
-	cCmd.AddCommand(withGroup(groupArtifact, packagecmd.CommandPackage(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupArtifact, extractcmd.CommandExtract(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupArtifact, vendorcmd.CommandVendor(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupArtifact, catalogcmd.CommandCatalog(cliParams, ioStreams, binaryName)))
+	addSubcommand(groupArtifact, packagecmd.CommandPackage(cliParams, ioStreams, binaryName))
+	addSubcommand(groupArtifact, extractcmd.CommandExtract(cliParams, ioStreams, binaryName))
+	addSubcommand(groupArtifact, vendorcmd.CommandVendor(cliParams, ioStreams, binaryName))
+	addSubcommand(groupArtifact, catalogcmd.CommandCatalog(cliParams, ioStreams, binaryName))
 
 	// Configuration & Security Commands
-	cCmd.AddCommand(withGroup(groupConfig, configcmd.CommandConfig(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupConfig, secretscmd.CommandSecrets(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupConfig, statecmd.CommandState(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupConfig, authcmd.CommandAuth(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupConfig, kubecmd.CommandKube(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupConfig, cachecmd.CommandCache(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupConfig, credhelpercmd.CommandCredentialHelper(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupConfig, gitcredcmd.CommandGitCredential(cliParams, ioStreams, binaryName)))
+	addSubcommand(groupConfig, configcmd.CommandConfig(cliParams, ioStreams, binaryName))
+	addSubcommand(groupConfig, secretscmd.CommandSecrets(cliParams, ioStreams, binaryName))
+	addSubcommand(groupConfig, statecmd.CommandState(cliParams, ioStreams, binaryName))
+	addSubcommand(groupConfig, authcmd.CommandAuth(cliParams, ioStreams, binaryName))
+	addSubcommand(groupConfig, kubecmd.CommandKube(cliParams, ioStreams, binaryName))
+	addSubcommand(groupConfig, cachecmd.CommandCache(cliParams, ioStreams, binaryName))
+	addSubcommand(groupConfig, credhelpercmd.CommandCredentialHelper(cliParams, ioStreams, binaryName))
+	addSubcommand(groupConfig, gitcredcmd.CommandGitCredential(cliParams, ioStreams, binaryName))
 
 	// Plugin Commands
-	cCmd.AddCommand(withGroup(groupPlugin, pluginscmd.CommandPlugins(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupPlugin, mcpcmd.CommandMCP(cliParams, ioStreams, binaryName)))
+	addSubcommand(groupPlugin, pluginscmd.CommandPlugins(cliParams, ioStreams, binaryName))
+	addSubcommand(groupPlugin, mcpcmd.CommandMCP(cliParams, ioStreams, binaryName))
 
 	// Server Commands
-	cCmd.AddCommand(withGroup(groupServer, servecmd.CommandServe(cliParams, ioStreams, binaryName)))
-	cCmd.AddCommand(withGroup(groupServer, lspcmd.CommandLsp(cliParams, ioStreams, binaryName)))
+	addSubcommand(groupServer, servecmd.CommandServe(cliParams, ioStreams, binaryName))
+	addSubcommand(groupServer, lspcmd.CommandLsp(cliParams, ioStreams, binaryName))
 
 	// Other Commands (no group — shown under "Additional Commands:")
-	cCmd.AddCommand(version.CommandVersion(cliParams, ioStreams, binaryName, opts.VersionExtra))
-	cCmd.AddCommand(options.CommandOptions(cliParams, ioStreams, binaryName))
+	effectiveUpdateCfg, updateEnabled := update.ResolveEffectiveConfig(binaryName, opts.VersionExtra, opts.UpdateConfig)
+	var versionOpts []version.Option
+	if updateEnabled {
+		versionOpts = append(versionOpts,
+			version.WithComparedVersion(effectiveUpdateCfg.CurrentVersion),
+			version.WithLatestVersionFunc(func(vCtx context.Context) (string, error) {
+				return update.LatestVersionNonInteractive(vCtx, effectiveUpdateCfg, update.WithGitHubIOStreams(ioStreams, cliParams))
+			}),
+		)
+	} else {
+		versionOpts = append(versionOpts,
+			version.WithDefaultOffline(true),
+			version.WithLatestVersionFunc(func(context.Context) (string, error) {
+				return "skipped", nil
+			}),
+		)
+	}
+	addSubcommand("", version.CommandVersion(cliParams, ioStreams, binaryName, opts.VersionExtra, versionOpts...))
+	if updateEnabled {
+		addSubcommand("", updatecmd.CommandUpdate(cliParams, ioStreams, binaryName, effectiveUpdateCfg))
+	}
+	addSubcommand("", doctorcmd.CommandDoctor(cliParams, ioStreams, binaryName, opts.DoctorChecks...))
+	addSubcommand("", options.CommandOptions(cliParams, ioStreams, binaryName))
 
-	// cleanup releases auth handler plugins and telemetry. It is safe to call
-	// multiple times (idempotent via sync.Once). PersistentPostRun calls it on
-	// success; callers must defer it to cover the error path where cobra skips
-	// PersistentPostRun.
+	// Command groups — only register groups that have at least one non-disabled
+	// command so help output never renders empty group headers.
+	allGroups := []*cobra.Group{
+		{ID: groupCore, Title: "Core Commands:"},
+		{ID: groupInspect, Title: "Inspection Commands:"},
+		{ID: groupArtifact, Title: "Packaging & Distribution Commands:"},
+		{ID: groupConfig, Title: "Configuration & Security Commands:"},
+		{ID: groupPlugin, Title: "Plugin Commands:"},
+		{ID: groupServer, Title: "Server Commands:"},
+	}
+	for _, g := range allGroups {
+		if usedGroups[g.ID] {
+			cCmd.AddGroup(g)
+		}
+	}
+	for _, entry := range subcommands {
+		if entry.group != "" {
+			cCmd.AddCommand(withGroup(entry.group, entry.cmd))
+		} else {
+			cCmd.AddCommand(entry.cmd)
+		}
+	}
+
+	// cleanup flushes pending telemetry within telShutdownTimeout first (while
+	// plugin-backed auth handlers remain alive to serve non-interactive tokens)
+	// and then terminates auth handler plugin processes.
 	var cleanupOnce sync.Once
 	cleanup = func() {
 		cleanupOnce.Do(func() {
+			if telShutdown != nil {
+				shutCtx, cancel := context.WithTimeout(context.Background(), telShutdownTimeout)
+				defer cancel()
+				_ = telShutdown(shutCtx)
+			}
+			if telTokenHolder != nil {
+				telTokenHolder.Set(nil)
+			}
+
 			authClientsMu.Lock()
 			clients := slices.Clone(authPluginClients)
 			lazyHandlers := slices.Clone(authLazyHandlers)
@@ -1095,11 +1349,6 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 					c.Kill()
 				}
 			}
-			if telShutdown != nil {
-				shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				_ = telShutdown(shutCtx)
-			}
 		})
 	}
 
@@ -1110,10 +1359,12 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 	// Podman credential helper with no extra wiring. os.Args[0] carries the alias
 	// name as exec'd; cobra otherwise ignores it. SetArgs expects args without
 	// the program name, so pass rewritten[1:].
-	if rewritten, isAlias := credentialhelper.RewriteAliasArgs(os.Args); isAlias {
-		cCmd.SetArgs(rewritten[1:])
-	} else if rewrittenGit, isGitAlias := gitcredential.RewriteAliasArgs(os.Args); isGitAlias {
-		cCmd.SetArgs(rewrittenGit[1:])
+	if opts.Use == "" || opts.Use == binaryName {
+		if rewritten, isAlias := credentialhelper.RewriteAliasArgs(os.Args); isAlias {
+			cCmd.SetArgs(rewritten[1:])
+		} else if rewrittenGit, isGitAlias := gitcredential.RewriteAliasArgs(os.Args); isGitAlias {
+			cCmd.SetArgs(rewrittenGit[1:])
+		}
 	}
 
 	return cCmd, cleanup
@@ -1123,6 +1374,20 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 func withGroup(group string, cmd *cobra.Command) *cobra.Command {
 	cmd.GroupID = group
 	return cmd
+}
+
+// resolveCommandPrefix returns the subcommand path segments between the
+// top-level Cobra root and scafctlRoot (empty when scafctlRoot is itself the
+// top-level root command).
+func resolveCommandPrefix(scafctlRoot *cobra.Command) []string {
+	var prefix []string
+	for cur := scafctlRoot; cur != nil && cur.HasParent(); cur = cur.Parent() {
+		if name := cur.Name(); name != "" {
+			prefix = append(prefix, name)
+		}
+	}
+	slices.Reverse(prefix)
+	return prefix
 }
 
 // buildRootAnnotations constructs the root command annotations that preserve

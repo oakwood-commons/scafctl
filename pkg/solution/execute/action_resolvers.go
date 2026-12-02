@@ -255,12 +255,27 @@ func NamedActionsResolverRefs(
 			act, found = workflow.Finally[canonical]
 		}
 		if !found || act == nil {
-			var available []string
-			for name := range workflow.Actions {
-				available = append(available, name)
+			var available, allNames []string
+			for name, a := range workflow.Actions {
+				if a == nil {
+					continue
+				}
+				allNames = append(allNames, name)
+				if !a.Internal {
+					available = append(available, name)
+				}
 			}
-			for name := range workflow.Finally {
-				available = append(available, name)
+			for name, a := range workflow.Finally {
+				if a == nil {
+					continue
+				}
+				allNames = append(allNames, name)
+				if !a.Internal {
+					available = append(available, name)
+				}
+			}
+			if len(available) == 0 {
+				available = allNames
 			}
 			sort.Strings(available)
 			return nil, fmt.Errorf("action %q not found (available: %s)", requested, strings.Join(available, ", "))

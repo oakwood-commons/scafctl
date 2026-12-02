@@ -1388,6 +1388,7 @@ func (h *Handler) Logout(ctx context.Context) error {
 
 // ListCachedTokens returns all cached tokens for this handler.
 func (h *Handler) ListCachedTokens(ctx context.Context) ([]*auth.CachedTokenInfo, error) {
+	ctx = h.resolveContextProfile(ctx)
 	tc := h.profileTokenCache(ctx)
 	if tc == nil {
 		return nil, nil
@@ -1432,6 +1433,7 @@ func (h *Handler) ListCachedTokens(ctx context.Context) ([]*auth.CachedTokenInfo
 
 // PurgeExpiredTokens removes all expired access tokens from the cache.
 func (h *Handler) PurgeExpiredTokens(ctx context.Context) (int, error) {
+	ctx = h.resolveContextProfile(ctx)
 	tc := h.profileTokenCache(ctx)
 	if tc == nil {
 		return 0, nil
@@ -1657,10 +1659,13 @@ func (h *Handler) headlessStatus(ctx context.Context) *auth.Status {
 // -> pat) when no interactive session is stored.
 // If tokenExchange is configured (on non-PAT flows), returns the derived token.
 func (h *Handler) GetToken(ctx context.Context, opts auth.TokenOptions) (*auth.Token, error) {
+	if opts.ForceRefresh && secrets.IsReadOnly(h.secretStore) {
+		return nil, auth.NewError(h.cfg.Name, "get_token", secrets.ErrReadOnlyStore)
+	}
 	tok, err := h.getTokenOnce(ctx, opts)
 	if err != nil {
 		var replErr *sessionReplacedError
-		if errors.As(err, &replErr) && h.secretStore != nil {
+		if errors.As(err, &replErr) && h.secretStore != nil && !secrets.IsReadOnly(h.secretStore) {
 			resolvedCtx := h.resolveContextProfile(ctx)
 			profile := auth.ProfileFromContext(resolvedCtx)
 			var shouldRetry bool
@@ -1782,6 +1787,12 @@ func (h *Handler) getTokenOnce(ctx context.Context, opts auth.TokenOptions) (*au
 					return cached, nil
 				}
 			}
+		}
+
+		// In read-only diagnostic mode, never acquire lock files, rotate/refresh
+		// tokens, perform dynamic client registration, or persist new credentials.
+		if secrets.IsReadOnly(h.secretStore) {
+			return nil, auth.NewError(h.cfg.Name, "get_token", secrets.ErrReadOnlyStore)
 		}
 
 		// Try stored OAuth refresh token if present and matching the current

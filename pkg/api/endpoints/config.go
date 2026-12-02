@@ -12,6 +12,7 @@ import (
 
 	"github.com/oakwood-commons/scafctl/pkg/api"
 	apimw "github.com/oakwood-commons/scafctl/pkg/api/middleware"
+	"github.com/oakwood-commons/scafctl/pkg/config"
 )
 
 // ConfigResponse wraps configuration data.
@@ -52,15 +53,16 @@ func RegisterConfigEndpoints(humaAPI huma.API, hctx *api.HandlerContext, prefix 
 		}
 
 		cfg := hctx.Config
+		sanitized := config.SanitizeConfig(cfg)
 		resp := &ConfigResponse{}
-		resp.Body.Settings = apimw.RedactJSON(cfg.Settings)
-		resp.Body.Catalogs = apimw.RedactJSON(cfg.Catalogs)
-		resp.Body.Logging = apimw.RedactJSON(cfg.Logging)
-		resp.Body.Telemetry = apimw.RedactJSON(cfg.Telemetry)
-		resp.Body.HTTPClient = apimw.RedactJSON(cfg.HTTPClient)
-		resp.Body.CEL = apimw.RedactJSON(cfg.CEL)
-		resp.Body.GoTemplate = apimw.RedactJSON(cfg.GoTemplate)
-		resp.Body.APIServer = apimw.RedactJSON(cfg.APIServer)
+		resp.Body.Settings = apimw.RedactJSON(sanitized.Settings)
+		resp.Body.Catalogs = apimw.RedactJSON(sanitized.Catalogs)
+		resp.Body.Logging = apimw.RedactJSON(sanitized.Logging)
+		resp.Body.Telemetry = apimw.RedactJSON(sanitized.Telemetry)
+		resp.Body.HTTPClient = apimw.RedactJSON(sanitized.HTTPClient)
+		resp.Body.CEL = apimw.RedactJSON(sanitized.CEL)
+		resp.Body.GoTemplate = apimw.RedactJSON(sanitized.GoTemplate)
+		resp.Body.APIServer = apimw.RedactJSON(sanitized.APIServer)
 		return resp, nil
 	})
 
