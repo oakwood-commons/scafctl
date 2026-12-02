@@ -741,6 +741,25 @@ var KnownRules = map[string]RuleMeta{
 		Why:         "Finally actions execute unconditionally after all regular actions complete. Setting explicit: true is misleading because the action cannot be excluded from execution.",
 		Fix:         "Remove explicit: true from the finally action, or move the action to workflow.actions if it should be opt-in.",
 	},
+	"internal-on-finally": {
+		Rule:        "internal-on-finally",
+		Severity:    string(SeverityWarning),
+		Category:    "workflow",
+		Description: "A finally action has internal: true, which has no effect because finally actions are never listed as runnable entrypoints.",
+		Why:         "Finally actions execute automatically after regular actions complete and are already omitted from consumer usage and action listings. Setting internal: true on a finally action has no effect.",
+		Fix:         "Remove internal: true from the finally action, or move the action to workflow.actions if it is an internal regular workflow step.",
+	},
+	"unused-internal-action": {
+		Rule:        "unused-internal-action",
+		Severity:    string(SeverityWarning),
+		Category:    "workflow",
+		Description: "An action in spec.workflow.actions sets both internal: true and explicit: true, and is not reachable from any default or public workflow action via dependsOn or __actions.",
+		Why:         "Marking an action explicit: true excludes it from bare workflow execution, while internal: true hides it from consumer usage views and action listings. If no default or public workflow.actions entrypoint reaches it transitively via dependsOn or __actions, the step is unreachable in normal execution.",
+		Fix:         "Reference the helper action from a reachable workflow.actions entrypoint via dependsOn or __actions, clear explicit: true if it belongs to the default workflow, clear internal: true if it is a public opt-in entrypoint, or remove the unused action.",
+		Examples: []string{
+			"# Problem: unreachable internal explicit helper\nspec:\n  workflow:\n    actions:\n      prepareStage:\n        explicit: true\n        internal: true\n        provider: message\n        inputs:\n          message: staging\n\n# Fix: reference it from a public entrypoint\nspec:\n  workflow:\n    actions:\n      prepareStage:\n        explicit: true\n        internal: true\n        provider: message\n        inputs:\n          message: staging\n      deploy:\n        explicit: true\n        dependsOn: [prepareStage]\n        provider: message\n        inputs:\n          message: deploying",
+		},
+	},
 	"redundant-depends-on": {
 		Rule:        "redundant-depends-on",
 		Severity:    string(SeverityInfo),

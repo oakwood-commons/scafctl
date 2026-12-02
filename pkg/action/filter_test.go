@@ -337,3 +337,184 @@ func TestFilterWorkflowActions_InferredRetryReferences(t *testing.T) {
 	assert.NotNil(t, bare.Actions["waitJob"])
 	assert.Nil(t, bare.Actions["otherExplicit"])
 }
+
+func TestFilterWorkflowActions_InternalVisibilityAndHints(t *testing.T) {
+	t.Parallel()
+
+	w := &Workflow{
+		Actions: map[string]*Action{
+			"deploy": {
+				Name:      "deploy",
+				DependsOn: []string{"prepareStage"},
+			},
+			"initRepo": {
+				Name:      "initRepo",
+				Alias:     "init",
+				Explicit:  true,
+				DependsOn: []string{"fetchMeta"},
+			},
+			"prepareStage": {
+				Name:     "prepareStage",
+				Internal: true,
+			},
+			"fetchMeta": {
+				Name:     "fetchMeta",
+				Explicit: true,
+				Internal: true,
+			},
+		},
+	}
+
+	// Direct execution of an internal action remains allowed for debugging/testing.
+	directInternal, err := FilterWorkflowActions(w, []string{"fetchMeta"})
+	require.NoError(t, err)
+	assert.Contains(t, directInternal.Actions, "fetchMeta")
+
+	// Bare invocation runs default workflow including internal non-explicit steps,
+	// and excludes explicit internal steps not needed by default actions.
+	bare, err := FilterWorkflowActions(w, nil)
+	require.NoError(t, err)
+	assert.Contains(t, bare.Actions, "deploy")
+	assert.Contains(t, bare.Actions, "prepareStage")
+	assert.NotContains(t, bare.Actions, "initRepo")
+	assert.NotContains(t, bare.Actions, "fetchMeta")
+
+	// Unknown action error omits internal actions when public actions exist.
+	_, err = FilterWorkflowActions(w, []string{"typo"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "available: [deploy initRepo]")
+	assert.NotContains(t, err.Error(), "prepareStage")
+	assert.NotContains(t, err.Error(), "fetchMeta")
+
+	// VisibleActionNames with includeInternal=true returns all actions.
+	assert.Equal(t, []string{"deploy", "fetchMeta", "initRepo", "prepareStage"}, VisibleActionNames(w.Actions, true))
+
+	// When all actions are internal, fallback still lists them instead of an empty list,
+	// while nil entries are omitted and rejected as targets.
+	allInternal := &Workflow{
+		Actions: map[string]*Action{
+			"stepB":  {Name: "stepB", Internal: true},
+			"stepA":  {Name: "stepA", Internal: true},
+			"nilAct": nil,
+		},
+	}
+	_, err = FilterWorkflowActions(allInternal, []string{"nilAct"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "available: [stepA stepB]")
+	assert.NotContains(t, err.Error(), "available: [nilAct")
+	assert.Empty(t, VisibleActionNames(nil, false))
+}
+
+func TestReferencedActionNames(t *testing.T) {
+	t.Parallel()
+
+	assert.Empty(t, ReferencedActionNames(nil))
+	assert.Empty(t, ReferencedActionNames(&Workflow{}))
+
+	inputExpr := celexp.Expression("__actions.fromInput.results")
+	argExpr := celexp.Expression("__actions.fromArg.results")
+	whenExpr := celexp.Expression("__actions.fromWhen.results.ready == true")
+	retryIfExpr := celexp.Expression("__actions.fromRetryIf.results.retry == true")
+	untilExpr := celexp.Expression("__actions.fromUntil.results.done == true")
+	finExpr := celexp.Expression("__actions.finallyOnly.status == 'succeeded'")
+	selfExpr := celexp.Expression("__actions.orphanSelf.results")
+
+	w := &Workflow{
+		Actions: map[string]*Action{
+			"byDepChainRoot": {
+				Name:      "byDepChainRoot",
+				Explicit:  true,
+				Internal:  true,
+				DependsOn: []string{"byDepChainLeaf"},
+			},
+			"byDepChainLeaf": {Name: "byDepChainLeaf", Explicit: true, Internal: true},
+			"fromInput":      {Name: "fromInput", Explicit: true, Internal: true},
+			"fromArg":        {Name: "fromArg", Explicit: true, Internal: true},
+			"fromWhen":       {Name: "fromWhen", Explicit: true, Internal: true},
+			"fromRetryIf":    {Name: "fromRetryIf", Explicit: true, Internal: true},
+			"fromUntil":      {Name: "fromUntil", Explicit: true, Internal: true},
+			"finallyOnly":    {Name: "finallyOnly", Explicit: true, Internal: true},
+			"deadCycleA": {
+				Name:      "deadCycleA",
+				Explicit:  true,
+				Internal:  true,
+				DependsOn: []string{"deadCycleB"},
+			},
+			"deadCycleB": {
+				Name:      "deadCycleB",
+				Explicit:  true,
+				Internal:  true,
+				DependsOn: []string{"deadCycleA"},
+			},
+			"orphanSelf": {
+				Name:     "orphanSelf",
+				Explicit: true,
+				Internal: true,
+				Inputs: map[string]*spec.ValueRef{
+					"x": {Expr: &selfExpr},
+				},
+			},
+			"unreferenced": {Name: "unreferenced", Explicit: true, Internal: true},
+			"consumer": {
+				Name:      "consumer",
+				DependsOn: []string{"byDepChainRoot"},
+				Inputs: map[string]*spec.ValueRef{
+					"in": {Expr: &inputExpr},
+				},
+				CallRef: spec.CallRef{
+					Args: map[string]*spec.ValueRef{
+						"arg": {Expr: &argExpr},
+					},
+				},
+				When: &spec.Condition{Expr: &whenExpr},
+				Retry: &RetryConfig{
+					MaxAttempts: 2,
+					RetryIf:     &retryIfExpr,
+					Until:       &untilExpr,
+				},
+			},
+		},
+		Finally: map[string]*Action{
+			"audit": {
+				Name: "audit",
+				When: &spec.Condition{Expr: &finExpr},
+			},
+		},
+	}
+
+	refs := ReferencedActionNames(w)
+	assert.True(t, refs["byDepChainRoot"])
+	assert.True(t, refs["byDepChainLeaf"], "transitive internal+explicit dependency must be marked reachable")
+	assert.True(t, refs["fromInput"])
+	assert.True(t, refs["fromArg"])
+	assert.True(t, refs["fromWhen"])
+	assert.True(t, refs["fromRetryIf"])
+	assert.True(t, refs["fromUntil"])
+	assert.False(t, refs["finallyOnly"], "finally-only references never schedule explicit actions")
+	assert.False(t, refs["deadCycleA"], "disconnected internal+explicit cycle must not mark actions reachable")
+	assert.False(t, refs["deadCycleB"], "disconnected internal+explicit cycle must not mark actions reachable")
+	assert.False(t, refs["orphanSelf"], "self-references must not mark an action reachable")
+	assert.False(t, refs["unreferenced"])
+}
+
+func BenchmarkReferencedActionNames(b *testing.B) {
+	inputExpr := celexp.Expression("__actions.helperB.results")
+	w := &Workflow{
+		Actions: map[string]*Action{
+			"entrypoint": {
+				Name:      "entrypoint",
+				Explicit:  true,
+				DependsOn: []string{"helperA"},
+				Inputs:    map[string]*spec.ValueRef{"x": {Expr: &inputExpr}},
+			},
+			"helperA": {Name: "helperA", Explicit: true, Internal: true},
+			"helperB": {Name: "helperB", Explicit: true, Internal: true},
+			"orphan":  {Name: "orphan", Explicit: true, Internal: true},
+		},
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = ReferencedActionNames(w)
+	}
+}

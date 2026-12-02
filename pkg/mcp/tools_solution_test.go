@@ -18,6 +18,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
+	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -2537,6 +2538,150 @@ spec:
 		result, err := srv.handleGetSolutionUsage(context.Background(), request)
 		require.NoError(t, err)
 		assert.True(t, result.IsError)
+	})
+
+	t.Run("supports action drilldown and all flag for internal steps", func(t *testing.T) {
+		t.Parallel()
+		const scopedUsageSol = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: usage-scoped
+  version: 1.0.0
+  description: Scoped usage test
+spec:
+  resolvers:
+    env:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+              default: dev
+    imageTag:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: imageTag
+    registry:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: registry
+              default: ghcr.io/example
+    debugToken:
+      type: string
+      internal: true
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: debugToken
+              default: off
+  workflow:
+    actions:
+      deploy:
+        description: Deploy service
+        provider: message
+        inputs:
+          message:
+            expr: "_.env"
+      bake:
+        description: Bake image
+        explicit: true
+        dependsOn: [prepareBake]
+        provider: message
+        inputs:
+          message: "baking"
+      prepareBake:
+        description: Internal bake helper
+        explicit: true
+        internal: true
+        provider: message
+        inputs:
+          message:
+            expr: "_.registry + '/' + _.imageTag + ':' + _.debugToken"
+`
+		tmpDir := t.TempDir()
+		solFile := filepath.Join(tmpDir, "scoped.yaml")
+		require.NoError(t, os.WriteFile(solFile, []byte(scopedUsageSol), 0o600))
+
+		srv, err := NewServer(WithServerVersion("test"))
+		require.NoError(t, err)
+
+		// Default: internal action and optional explicit-only param excluded; required param retained for bare runs.
+		defReq := mcp.CallToolRequest{}
+		defReq.Params.Name = "get_solution_usage"
+		defReq.Params.Arguments = map[string]any{"path": solFile}
+		defRes, err := srv.handleGetSolutionUsage(context.Background(), defReq)
+		require.NoError(t, err)
+		require.False(t, defRes.IsError)
+		var defUsage inspect.UsageInfo
+		require.NoError(t, json.Unmarshal([]byte(defRes.Content[0].(mcp.TextContent).Text), &defUsage))
+		require.Len(t, defUsage.Params, 2)
+		assert.Equal(t, "env", defUsage.Params[0].Name)
+		assert.Equal(t, "imageTag", defUsage.Params[1].Name)
+		require.Len(t, defUsage.Actions, 2)
+
+		// Action drilldown on explicit action: scopes to bake -> prepareBake -> imageTag, registry.
+		actReq := mcp.CallToolRequest{}
+		actReq.Params.Name = "get_solution_usage"
+		actReq.Params.Arguments = map[string]any{"path": solFile, "action": "bake"}
+		actRes, err := srv.handleGetSolutionUsage(context.Background(), actReq)
+		require.NoError(t, err)
+		require.False(t, actRes.IsError)
+		var actUsage inspect.UsageInfo
+		require.NoError(t, json.Unmarshal([]byte(actRes.Content[0].(mcp.TextContent).Text), &actUsage))
+		require.Len(t, actUsage.Params, 2)
+		assert.Equal(t, "imageTag", actUsage.Params[0].Name)
+		assert.Equal(t, "registry", actUsage.Params[1].Name)
+		require.Len(t, actUsage.Actions, 1)
+		assert.Equal(t, "bake", actUsage.Actions[0].Name)
+
+		// Action drilldown on non-explicit action: selects --action deploy and scopes to env only.
+		deployReq := mcp.CallToolRequest{}
+		deployReq.Params.Name = "get_solution_usage"
+		deployReq.Params.Arguments = map[string]any{"path": solFile, "action": "deploy"}
+		deployRes, err := srv.handleGetSolutionUsage(context.Background(), deployReq)
+		require.NoError(t, err)
+		require.False(t, deployRes.IsError)
+		var deployUsage inspect.UsageInfo
+		require.NoError(t, json.Unmarshal([]byte(deployRes.Content[0].(mcp.TextContent).Text), &deployUsage))
+		require.Len(t, deployUsage.Params, 1)
+		assert.Equal(t, "env", deployUsage.Params[0].Name)
+		assert.Contains(t, deployUsage.Run, "--action deploy")
+
+		// All: includes prepareBake and debugToken.
+		allReq := mcp.CallToolRequest{}
+		allReq.Params.Name = "get_solution_usage"
+		allReq.Params.Arguments = map[string]any{"path": solFile, "all": true}
+		allRes, err := srv.handleGetSolutionUsage(context.Background(), allReq)
+		require.NoError(t, err)
+		require.False(t, allRes.IsError)
+		var allUsage inspect.UsageInfo
+		require.NoError(t, json.Unmarshal([]byte(allRes.Content[0].(mcp.TextContent).Text), &allUsage))
+		assert.Len(t, allUsage.Params, 4)
+		assert.Len(t, allUsage.Actions, 3)
+
+		// Unknown action returns structured error on "action" field.
+		badReq := mcp.CallToolRequest{}
+		badReq.Params.Name = "get_solution_usage"
+		badReq.Params.Arguments = map[string]any{"path": solFile, "action": "missing"}
+		badRes, err := srv.handleGetSolutionUsage(context.Background(), badReq)
+		require.NoError(t, err)
+		assert.True(t, badRes.IsError)
+		assert.Contains(t, badRes.Content[0].(mcp.TextContent).Text, `"field":"action"`)
+
+		// Canceled request context propagates cleanly.
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		cancelRes, err := srv.handleGetSolutionUsage(canceledCtx, defReq)
+		require.NoError(t, err)
+		assert.True(t, cancelRes.IsError)
 	})
 }
 

@@ -164,7 +164,7 @@ There is no MCP library in `go.mod` today. We would add one:
 |------|---------|-------------|
 | `list_solutions` | `scafctl get solutions` | List available solutions from local catalog |
 | `inspect_solution` | `scafctl get solution <name>` | Get solution metadata, resolvers, actions |
-| `get_solution_usage` | `scafctl get solution --usage` | User-facing usage view: synopsis, parameters (defaults + allowed values), per-action commands |
+| `get_solution_usage` | `scafctl get solution --usage` | User-facing usage view: synopsis, parameters (defaults + allowed values), per-action commands and scoped parameters (`action`, `all`) |
 | `run_solution` | `scafctl run solution` | Execute a solution with parameters and optional selective `actions` |
 | `package_solution` | `scafctl package solution` | Verify bundle discovery (`dry_run: true` default) or package a solution into the local catalog |
 | `run_resolver` | `scafctl run resolver` | Run resolvers only (no actions) |

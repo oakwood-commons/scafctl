@@ -95,6 +95,13 @@ type Action struct {
 	// Default is false (action runs normally). Not meaningful on finally actions.
 	Explicit bool `json:"explicit,omitempty" yaml:"explicit,omitempty" doc:"If true, action only runs when explicitly named on the CLI"`
 
+	// Internal marks this action as an internal workflow helper step. When true,
+	// the action executes normally in the workflow DAG (or when directly named on
+	// the CLI for debugging), remains visible under raw solution inspection and
+	// --all, and is excluded from default usage views, action listings, and
+	// available-action CLI hints. Not meaningful on finally actions.
+	Internal bool `json:"internal,omitempty" yaml:"internal,omitempty" doc:"If true, action is an internal helper step excluded from default usage and action listings"`
+
 	// Provider specifies which action provider to use for execution.
 	// The provider must have CapabilityAction. It is a short local name (shell)
 	// resolved via the builtins or a bundle.plugins declaration. Remote source and

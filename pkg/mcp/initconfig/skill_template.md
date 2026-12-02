@@ -17,7 +17,7 @@ Always query the `{{BINARY_NAME}}` MCP server before writing YAML -- never guess
 
 - **`actions.yaml` (task runner)**: Repo-local build/test/lint/release tasks discovered automatically by `{{BINARY_NAME}} run action <name>`. Keep focused on `spec.resolvers` + `spec.workflow.actions`.
 - **`solution.yaml` (reusable package)**: Distributable scaffolding or automation with `metadata.name`, `metadata.version` (semver), `bundle.include` / `bundle.plugins`, `spec.resolvers`, `spec.workflow`, and `spec.testing.cases`.
-- **`explicit` action gating**: Actions default to `explicit: false` and run together during `run solution` or `run action` with no target names. Set `explicit: true` on opt-in tasks (such as `release`, `clean`, or `deploy`) so they run only when explicitly named on the CLI or pulled in via `dependsOn`.
+- **`explicit` & `internal` action gating**: Actions default to `explicit: false` and run together during `run solution` or `run action` with no target names. Set `explicit: true` on opt-in tasks (such as `release`, `clean`, or `deploy`) so they run only when explicitly named on the CLI or pulled in via `dependsOn`, and set `internal: true` on internal DAG helper steps so consumer `--usage` and `--list` views stay focused on public entrypoints.
 
 ## 3. ValueRef, CEL, and Shell Idioms
 

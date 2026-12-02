@@ -1343,15 +1343,27 @@ func lintWorkflow(sol *solution.Solution, result *Result, registry providerLooku
 
 	// Computed once and reused for every action below (see lintResolvers).
 	declaredFuncs := declaredFunctionNames(sol)
+	referencedActions := action.ReferencedActionNames(workflow)
 
 	for name, act := range workflow.Actions {
 		location := fmt.Sprintf("workflow.actions.%s", name)
 		lintAction(act, location, actionNames, result, registry, declaredFuncs)
+
+		if act != nil && act.Internal && act.Explicit && !referencedActions[name] {
+			result.addFinding(SeverityWarning, "workflow", location,
+				fmt.Sprintf("action '%s' sets both internal: true and explicit: true, and is not reachable from any default or public workflow action via dependsOn or __actions", name),
+				"Reference the action via dependsOn or __actions from a reachable workflow action, clear explicit: true or internal: true, or remove the unused action",
+				"unused-internal-action")
+		}
 	}
 
 	for name, act := range workflow.Finally {
 		location := fmt.Sprintf("workflow.finally.%s", name)
 		lintAction(act, location, finallyNames, result, registry, declaredFuncs)
+
+		if act == nil {
+			continue
+		}
 
 		if act.ForEach != nil {
 			result.addFinding(SeverityError, "validation", location,
@@ -1365,6 +1377,13 @@ func lintWorkflow(sol *solution.Solution, result *Result, registry providerLooku
 				"explicit: true has no effect on finally actions",
 				"Remove explicit: true or move the action to workflow.actions",
 				"explicit-on-finally")
+		}
+
+		if act.Internal {
+			result.addFinding(SeverityWarning, "workflow", location,
+				"internal: true has no effect on finally actions",
+				"Remove internal: true or move the action to workflow.actions",
+				"internal-on-finally")
 		}
 	}
 

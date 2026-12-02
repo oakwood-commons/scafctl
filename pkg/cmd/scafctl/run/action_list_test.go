@@ -28,6 +28,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -833,4 +834,209 @@ func BenchmarkActionOptions_RunList(b *testing.B) {
 		ctx := writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(streams, cliParams))
 		_ = opts.Run(ctx)
 	}
+}
+
+func TestActionOptions_InternalActionsOmittedFromListAndNoDefaultHint(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	solPath := filepath.Join(tmpDir, "actions.yaml")
+	solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: internal-tasks
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      initRepo:
+        description: Initialize repository
+        explicit: true
+        dependsOn: [prepareStage]
+        provider: message
+        inputs:
+          message: "init"
+      prepareStage:
+        description: Internal stage helper
+        explicit: true
+        internal: true
+        provider: message
+        inputs:
+          message: "stage"
+`
+	require.NoError(t, os.WriteFile(solPath, []byte(solYAML), 0o600))
+
+	cliParams := settings.NewCliParams()
+	cliParams.ExitOnError = false
+
+	// --list omits prepareStage
+	var listOut, listErr bytes.Buffer
+	listStreams := &terminal.IOStreams{Out: &listOut, ErrOut: &listErr}
+	listOpts := &ActionOptions{
+		List:       true,
+		BinaryName: "mycli",
+		sharedResolverOptions: sharedResolverOptions{
+			IOStreams:      listStreams,
+			CliParams:      cliParams,
+			File:           solPath,
+			KvxOutputFlags: flags.KvxOutputFlags{Output: "json"},
+		},
+	}
+	ctxList := writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(listStreams, cliParams))
+	require.NoError(t, listOpts.Run(ctxList))
+	var entries []inspect.ActionListEntry
+	require.NoError(t, json.Unmarshal(listOut.Bytes(), &entries))
+	require.Len(t, entries, 1)
+	assert.Equal(t, "initRepo", entries[0].Name)
+
+	// Bare 'run action' omits prepareStage from stderr/error hint
+	var runOut, runErr bytes.Buffer
+	runStreams := &terminal.IOStreams{Out: &runOut, ErrOut: &runErr}
+	runOpts := &ActionOptions{
+		BinaryName: "mycli",
+		sharedResolverOptions: sharedResolverOptions{
+			IOStreams: runStreams,
+			CliParams: cliParams,
+			File:      solPath,
+		},
+	}
+	ctxRun := writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(runStreams, cliParams))
+	err := runOpts.Run(ctxRun)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no default actions; specify one of: initRepo")
+	assert.NotContains(t, err.Error(), "prepareStage")
+	assert.NotContains(t, runErr.String(), "prepareStage")
+
+	// Degenerate all-internal explicit workflow falls back to listing internal actions
+	allIntPath := filepath.Join(tmpDir, "all-internal.yaml")
+	allIntYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: all-internal
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      onlyStep:
+        description: Only internal step
+        explicit: true
+        internal: true
+        provider: message
+        inputs:
+          message: "only"
+`
+	require.NoError(t, os.WriteFile(allIntPath, []byte(allIntYAML), 0o600))
+	var fbOut, fbErr bytes.Buffer
+	fbStreams := &terminal.IOStreams{Out: &fbOut, ErrOut: &fbErr}
+	fbOpts := &ActionOptions{
+		BinaryName: "mycli",
+		sharedResolverOptions: sharedResolverOptions{
+			IOStreams: fbStreams,
+			CliParams: cliParams,
+			File:      allIntPath,
+		},
+	}
+	ctxFb := writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(fbStreams, cliParams))
+	err = fbOpts.Run(ctxFb)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no default actions; specify one of: onlyStep")
+
+	// --list on all-internal workflow points to 'get solution --usage --all' with the selected source on stderr
+	var allIntListOut, allIntListErr bytes.Buffer
+	allIntListStreams := &terminal.IOStreams{Out: &allIntListOut, ErrOut: &allIntListErr}
+	allIntListOpts := &ActionOptions{
+		List:       true,
+		BinaryName: "mycli",
+		sharedResolverOptions: sharedResolverOptions{
+			IOStreams: allIntListStreams,
+			CliParams: cliParams,
+			File:      allIntPath,
+		},
+	}
+	ctxAllIntList := writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(allIntListStreams, cliParams))
+	require.NoError(t, allIntListOpts.Run(ctxAllIntList))
+	assert.Contains(t, allIntListErr.String(), "No public actions defined in solution \"all-internal\"")
+	assert.Contains(t, allIntListErr.String(), "mycli get solution --usage --all -f "+allIntPath)
+
+	// All-internal actions.yaml in path with spaces quotes the source path, and unnamed fallback also preserves it.
+	spacedDir := filepath.Join(t.TempDir(), "with spaces")
+	require.NoError(t, os.MkdirAll(spacedDir, 0o755))
+	spacedIntPath := filepath.Join(spacedDir, "actions.yaml")
+	spacedIntYAML := "apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: spaced-internal\n  version: 1.0.0\nspec:\n  workflow:\n    actions:\n      onlyStep:\n        explicit: true\n        internal: true\n        provider: message\n        inputs:\n          message: \"only\"\n"
+	require.NoError(t, os.WriteFile(spacedIntPath, []byte(spacedIntYAML), 0o600))
+
+	var spacedOut, spacedErr bytes.Buffer
+	spacedStreams := &terminal.IOStreams{Out: &spacedOut, ErrOut: &spacedErr}
+	spacedOpts := &ActionOptions{
+		List: true,
+		sharedResolverOptions: sharedResolverOptions{
+			IOStreams: spacedStreams,
+			CliParams: cliParams,
+			File:      spacedIntPath,
+		},
+	}
+	ctxSpaced := writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(spacedStreams, cliParams))
+	require.NoError(t, spacedOpts.Run(ctxSpaced))
+	assert.Contains(t, spacedErr.String(), "No public actions defined in solution \"spaced-internal\"; to include internal actions, run: scafctl get solution --usage --all -f '"+spacedIntPath+"'")
+
+	var unnamedErr bytes.Buffer
+	unnamedStreams := &terminal.IOStreams{Out: &bytes.Buffer{}, ErrOut: &unnamedErr}
+	unnamedSol := &solution.Solution{}
+	require.NoError(t, unnamedSol.FromYAML([]byte("apiVersion: scafctl.io/v1\nkind: Solution\nspec:\n  workflow:\n    actions:\n      onlyStep:\n        explicit: true\n        internal: true\n        provider: message\n")))
+	warnEmptyActionList(writer.New(unnamedStreams, cliParams), unnamedSol, spacedIntPath, "", nil)
+	assert.Contains(t, unnamedErr.String(), "No public actions defined in solution; to include internal actions, run: scafctl get solution --usage --all -f '"+spacedIntPath+"'")
+}
+
+func TestActionOptions_RunList_AllInternalCatalogPreservesSelectors(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", tmpDir)
+
+	localCat, err := catalog.NewLocalCatalogAt(filepath.Join(tmpDir, "scafctl", "catalog"), logr.Discard())
+	require.NoError(t, err)
+
+	catalogSolYAML := []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: internal-tasks
+  version: 1.3.0-beta.1
+spec:
+  workflow:
+    actions:
+      prep:
+        explicit: true
+        internal: true
+        provider: message
+        inputs:
+          message: "prep"
+`)
+	ref := catalog.Reference{
+		Kind:    catalog.ArtifactKindSolution,
+		Name:    "internal-tasks",
+		Version: semver.MustParse("1.3.0-beta.1"),
+	}
+	_, err = localCat.Store(context.Background(), ref, catalogSolYAML, nil, nil, false)
+	require.NoError(t, err)
+
+	var stdout, stderr bytes.Buffer
+	cliParams := settings.NewCliParams()
+	cliParams.ExitOnError = false
+	streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+
+	opts := &ActionOptions{
+		List: true,
+		sharedResolverOptions: sharedResolverOptions{
+			IOStreams:         streams,
+			CliParams:         cliParams,
+			Solution:          "internal-tasks",
+			Catalog:           "local",
+			VersionConstraint: "^1.0.0-0",
+			PreRelease:        true,
+		},
+	}
+	ctx := provider.WithWorkingDirectory(
+		writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(streams, cliParams)),
+		t.TempDir(),
+	)
+	require.NoError(t, opts.Run(ctx))
+	assert.Contains(t, stderr.String(), "scafctl get solution --usage --all internal-tasks@1.3.0-beta.1 --catalog local")
 }

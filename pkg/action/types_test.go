@@ -351,3 +351,32 @@ func TestWorkflow_SectionActions(t *testing.T) {
 	var nilWorkflow *Workflow
 	assert.Nil(t, nilWorkflow.SectionActions(SectionActions), "nil workflow is safe")
 }
+
+func TestAction_InternalSerialization(t *testing.T) {
+	t.Parallel()
+
+	rawYAML := `
+name: prepare-stage
+explicit: true
+internal: true
+provider: message
+`
+	var act Action
+	require.NoError(t, yaml.Unmarshal([]byte(rawYAML), &act))
+	assert.True(t, act.Explicit)
+	assert.True(t, act.Internal)
+
+	encodedJSON, err := json.Marshal(act)
+	require.NoError(t, err)
+	assert.Contains(t, string(encodedJSON), `"internal":true`)
+
+	// Default false omits internal from JSON and YAML.
+	publicAct := Action{Name: "deploy", Provider: "message"}
+	pubJSON, err := json.Marshal(publicAct)
+	require.NoError(t, err)
+	assert.NotContains(t, string(pubJSON), `"internal"`)
+
+	pubYAML, err := yaml.Marshal(publicAct)
+	require.NoError(t, err)
+	assert.NotContains(t, string(pubYAML), "internal:")
+}

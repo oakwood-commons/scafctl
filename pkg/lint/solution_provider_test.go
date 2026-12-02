@@ -2038,3 +2038,89 @@ func TestHasBoundedOCILayout_RejectsOversizedManifestBlob(t *testing.T) {
 	defer func() { _ = root.Close() }()
 	assert.False(t, hasBoundedOCILayout(root))
 }
+
+func TestSolutionProviderLint_ChildExplicitAndInternalParams(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	subDir := filepath.Join(dir, "child")
+	require.NoError(t, os.MkdirAll(subDir, 0o750))
+
+	writeTestYAML(t, filepath.Join(subDir, "solution.yaml"), `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: child-with-internal-params
+  version: 1.0.0
+  description: Child solution with explicit-only and internal parameters
+spec:
+  resolvers:
+    defaultEnv:
+      description: Default workflow parameter
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: defaultEnv
+              default: dev
+    bakeTag:
+      description: Explicit action parameter
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: bakeTag
+    internalOverride:
+      description: Internal override parameter
+      type: string
+      internal: true
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: internalOverride
+              default: off
+  workflow:
+    actions:
+      deploy:
+        description: Default deploy action
+        provider: message
+        inputs:
+          message:
+            expr: "_.defaultEnv"
+      bake:
+        description: Explicit bake action
+        explicit: true
+        provider: message
+        inputs:
+          message:
+            expr: "_.bakeTag + ':' + _.internalOverride"
+`)
+
+	parentPath := filepath.Join(dir, "solution.yaml")
+	writeTestYAML(t, parentPath, `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: parent-caller
+  version: 1.0.0
+  description: Calls child solution passing explicit and internal params
+spec:
+  workflow:
+    actions:
+      invokeBake:
+        description: Run child bake action
+        provider: solution
+        inputs:
+          source: ./child/solution.yaml
+          actions: [bake]
+          inputs:
+            bakeTag: v1.0.0
+            internalOverride: debug
+`)
+
+	sol := loadLenientLocalSolution(t, parentPath)
+	res := Solution(sol, parentPath, newSolutionLintRegistry(t))
+	assert.Empty(t, findingsByRule(res, ruleSolutionInputUnknown))
+	assert.Empty(t, findingsByRule(res, ruleSolutionInputMissing))
+}

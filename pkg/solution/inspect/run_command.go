@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -69,13 +70,17 @@ type RunCommandInfo struct {
 }
 
 // RunCommandOption configures source selector flags in BuildRunCommand,
-// BuildUsage, and BuildActionList.
+// BuildUsage, BuildUsageCommand, and BuildActionList.
 type RunCommandOption func(*runCommandConfig)
 
 type runCommandConfig struct {
-	catalog    string
-	version    string
-	preRelease bool
+	catalog         string
+	version         string
+	resolvedVersion string
+	preRelease      bool
+	includeInternal bool
+	actionName      string
+	lookup          resolver.DescriptorLookup
 }
 
 // WithCatalog appends '--catalog <name>' to generated commands when the
@@ -90,10 +95,36 @@ func WithVersionConstraint(constraint string) RunCommandOption {
 	return func(c *runCommandConfig) { c.version = constraint }
 }
 
+// WithResolvedVersion records the concrete artifact version resolved from a
+// catalog or registry so commands that accept 'name@version' rather than
+// '--version' / '--pre-release' (such as 'get solution') target the exact
+// inspected version when a constraint or pre-release selector was active.
+func WithResolvedVersion(version string) RunCommandOption {
+	return func(c *runCommandConfig) { c.resolvedVersion = version }
+}
+
 // WithPreRelease appends '--pre-release' to generated commands for catalog and
 // remote registry sources when pre-release resolution was enabled.
 func WithPreRelease(enabled bool) RunCommandOption {
 	return func(c *runCommandConfig) { c.preRelease = enabled }
+}
+
+// WithIncludeInternal includes internal workflow actions and internal parameter
+// resolvers in BuildRunCommand, BuildUsage, BuildUsageCommand, and BuildActionList.
+func WithIncludeInternal(include bool) RunCommandOption {
+	return func(c *runCommandConfig) { c.includeInternal = include }
+}
+
+// WithAction scopes BuildUsage to a single workflow action (matched by name or
+// alias) and the parameters consumed by its transitive execution closure.
+func WithAction(name string) RunCommandOption {
+	return func(c *runCommandConfig) { c.actionName = name }
+}
+
+// WithDescriptorLookup supplies a custom provider descriptor lookup for static
+// action-to-resolver dependency extraction in BuildUsage.
+func WithDescriptorLookup(lookup resolver.DescriptorLookup) RunCommandOption {
+	return func(c *runCommandConfig) { c.lookup = lookup }
 }
 
 // ParamInfo describes a parameter-type resolver that requires a user-provided value.
@@ -168,6 +199,9 @@ func BuildRunCommand(sol *solution.Solution, path, binaryName string, opts ...Ru
 			if rslvr == nil || rslvr.Resolve == nil {
 				continue
 			}
+			if rslvr.Internal && !cfg.includeInternal {
+				continue
+			}
 			steps := trimLeadingDisabledSteps(rslvr.Resolve.With)
 			if len(steps) == 0 {
 				continue
@@ -237,7 +271,7 @@ func BuildRunCommand(sol *solution.Solution, path, binaryName string, opts ...Ru
 	if hasWorkflow && sol.Spec.Workflow != nil && len(sol.Spec.Workflow.Actions) > 0 {
 		explicitNames := make([]string, 0)
 		for name, act := range sol.Spec.Workflow.Actions {
-			if act != nil && act.Explicit {
+			if act != nil && act.Explicit && (cfg.includeInternal || !act.Internal) {
 				explicitNames = append(explicitNames, name)
 			}
 		}
@@ -310,6 +344,81 @@ func formatSourceArg(sourceVal string, useFileFlag bool) string {
 		return "-f " + shellQuote(sourceVal)
 	}
 	return shellQuote(sourceVal)
+}
+
+// BuildUsageCommand returns the shell-safe 'get solution --usage' CLI command
+// targeting the given solution source, including any catalog or version
+// selectors. Pass WithIncludeInternal(true) to append '--all'.
+func BuildUsageCommand(sol *solution.Solution, path, binaryName string, opts ...RunCommandOption) string {
+	if binaryName == "" {
+		binaryName = settings.CliBinaryName
+	}
+	var cfg runCommandConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	cmd := binaryName + " get solution --usage"
+	if cfg.includeInternal {
+		cmd += " --all"
+	}
+
+	sourceVal, useFileFlag := resolveSolutionSource(sol, path)
+	if sourceVal == "" {
+		return cmd
+	}
+
+	var selectorFlags string
+	if isCatalogOrRemoteSource(sol, sourceVal, useFileFlag) {
+		if cfg.version != "" || cfg.preRelease {
+			if base, unpinned := unpinnedRefBase(sourceVal); unpinned {
+				if pinned := usagePinnedVersion(sol, cfg); pinned != "" {
+					sourceVal = base + "@" + pinned
+				}
+			}
+		}
+		if cfg.catalog != "" {
+			selectorFlags = " --catalog " + shellQuote(cfg.catalog)
+		}
+	}
+
+	return cmd + " " + formatSourceArg(sourceVal, useFileFlag) + selectorFlags
+}
+
+func unpinnedRefBase(sourceVal string) (string, bool) {
+	ref := strings.TrimPrefix(sourceVal, "oci://")
+	if atIdx := strings.LastIndex(ref, "@"); atIdx >= 0 {
+		if strings.EqualFold(ref[atIdx+1:], "latest") {
+			return sourceVal[:len(sourceVal)-len(ref[atIdx:])], true
+		}
+		return "", false
+	}
+	if slashIdx := strings.LastIndex(ref, "/"); slashIdx >= 0 {
+		if colonIdx := strings.LastIndex(ref, ":"); colonIdx > slashIdx {
+			if strings.EqualFold(ref[colonIdx+1:], "latest") {
+				return sourceVal[:len(sourceVal)-len(ref[colonIdx:])], true
+			}
+			return "", false
+		}
+	}
+	return sourceVal, true
+}
+
+func usagePinnedVersion(sol *solution.Solution, cfg runCommandConfig) string {
+	if cfg.resolvedVersion != "" {
+		return cfg.resolvedVersion
+	}
+	if sol != nil && sol.Metadata.Version != nil {
+		return sol.Metadata.Version.String()
+	}
+	if cfg.version != "" {
+		if v, err := semver.NewVersion(cfg.version); err == nil {
+			return v.String()
+		}
+	}
+	return ""
 }
 
 func buildActionSourceFlags(sourceVal, selectorFlags string) string {

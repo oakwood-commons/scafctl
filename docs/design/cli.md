@@ -592,6 +592,8 @@ scafctl get solution example@1.0.0 -o json
 # Consumer-facing "how do I run this?" usage view
 scafctl get solution . --usage
 scafctl get solution -f solution.yaml --usage
+scafctl get solution example --usage -a deploy
+scafctl get solution example --usage --all
 scafctl get solution example --usage -o json
 ~~~
 

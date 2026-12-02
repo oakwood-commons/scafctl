@@ -35,6 +35,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
@@ -632,7 +633,7 @@ func TestCommandSolution_LocalFlag(t *testing.T) {
 		ioStreams, _, _ := terminal.NewTestIOStreams()
 		cmd := CommandSolution(cliParams, ioStreams, "get")
 
-		for _, name := range []string{"local", "usage", "file", "catalog", "no-cache", "output", "interactive", "expression", "where"} {
+		for _, name := range []string{"local", "usage", "action", "all", "file", "catalog", "no-cache", "output", "interactive", "expression", "where"} {
 			f := cmd.Flags().Lookup(name)
 			require.NotNilf(t, f, "--%s flag should be registered on local Flags()", name)
 			assert.Nilf(t, cmd.PersistentFlags().Lookup(name), "--%s must not be registered on PersistentFlags()", name)
@@ -1638,4 +1639,270 @@ func TestListSolutions_CredentialRejectionDegraded(t *testing.T) {
 		assert.Contains(t, errBuf.String(), "Catalog listing is incomplete")
 		assert.Contains(t, errBuf.String(), `"degraded":true`)
 	})
+}
+
+func TestCommandSolution_UsageScopedActionsEmptyDefaultsAndAll(t *testing.T) {
+	t.Parallel()
+
+	const multiEntryYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: starter-suite
+  displayName: Starter Suite
+  version: 1.0.0
+  description: Multi-entrypoint starter workflow
+  usage:
+    synopsis: Bootstrap and maintain repositories
+    examples:
+      - description: Run default bootstrap
+        command: mycli run solution starter-suite --action bootstrap
+      - description: Initialize repo settings
+        command: mycli run action init-repo -s starter-suite -r repoName=demo
+spec:
+  resolvers:
+    projectName:
+      type: string
+      description: Project identifier
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: projectName
+              default: ""
+    extraLabels:
+      type: object
+      description: Optional key-value labels
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: extraLabels
+              default: {}
+    extraTags:
+      type: array
+      description: Optional tag list
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: extraTags
+              default: []
+    repoName:
+      type: string
+      description: Target repository slug
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: repoName
+    internalToken:
+      type: string
+      internal: true
+      description: Internal override token
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: internalToken
+              default: "none"
+  workflow:
+    actions:
+      bootstrap:
+        description: Generate base files
+        dependsOn: [writeChecksum]
+        provider: message
+        inputs:
+          message:
+            expr: "_.projectName"
+      writeChecksum:
+        description: Write internal checksum file
+        internal: true
+        provider: message
+        inputs:
+          message:
+            expr: "string(size(_.extraLabels)) + ':' + string(size(_.extraTags))"
+      init-repo:
+        alias: ir
+        description: Configure repository settings
+        explicit: true
+        dependsOn: [prepareStage]
+        provider: message
+        inputs:
+          message: "init"
+      prepareStage:
+        description: Prepare internal staging directory
+        explicit: true
+        internal: true
+        provider: message
+        inputs:
+          message:
+            expr: "_.repoName + ':' + _.internalToken"
+`
+
+	dir := t.TempDir()
+	solFile := filepath.Join(dir, "solution.yaml")
+	require.NoError(t, os.WriteFile(solFile, []byte(multiEntryYAML), 0o600))
+
+	runCmd := func(args ...string) (string, string, error) {
+		outBuf := &bytes.Buffer{}
+		errBuf := &bytes.Buffer{}
+		ioStreams := &terminal.IOStreams{Out: outBuf, ErrOut: errBuf}
+		cliParams := &settings.Run{NoColor: true, BinaryName: "mycli"}
+		cmd := CommandSolution(cliParams, ioStreams, "mycli/get")
+		cmd.SetArgs(args)
+		ctx := provider.WithWorkingDirectory(context.Background(), dir)
+		ctx = writer.WithWriter(ctx, writer.New(ioStreams, cliParams))
+		cmd.SetContext(ctx)
+		err := cmd.Execute()
+		return outBuf.String(), errBuf.String(), err
+	}
+
+	// 1. Default --usage: Run includes source, EXAMPLES is above PARAMETERS/ACTIONS,
+	// empty defaults ("", {}, []) are omitted, internal steps hidden, required param retained, redundant default command omitted.
+	stdout, _, err := runCmd("-f", solFile, "--usage")
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "Run: mycli run solution -f "+solFile)
+	assert.Contains(t, stdout, "repoName (string) [required]")
+	assert.NotContains(t, stdout, "[default: ]")
+	assert.NotContains(t, stdout, "[default: map[]]")
+	assert.NotContains(t, stdout, "[default: []]")
+	assert.NotContains(t, stdout, "writeChecksum")
+	assert.NotContains(t, stdout, "prepareStage")
+	assert.NotContains(t, stdout, "internalToken")
+	assert.Contains(t, stdout, "parameters: extraLabels, extraTags, projectName")
+	assert.Contains(t, stdout, "parameters: repoName")
+
+	runIdx := strings.Index(stdout, "Run:")
+	examplesIdx := strings.Index(stdout, "EXAMPLES")
+	paramsIdx := strings.Index(stdout, "PARAMETERS")
+	actionsIdx := strings.Index(stdout, "ACTIONS")
+	require.Greater(t, examplesIdx, runIdx, "EXAMPLES must appear after Run:")
+	require.Less(t, examplesIdx, paramsIdx, "EXAMPLES must appear before PARAMETERS")
+	require.Less(t, paramsIdx, actionsIdx, "PARAMETERS must appear before ACTIONS")
+	// Default action omits redundant command equal to Run:
+	assert.Equal(t, 1, strings.Count(stdout, "mycli run solution -f "+solFile))
+
+	// 2. -a init-repo: drills into full parameter details scoped to init-repo + prepareStage.
+	drillOut, _, err := runCmd("-f", solFile, "--usage", "-a", "init-repo")
+	require.NoError(t, err)
+	assert.Contains(t, drillOut, "Run: mycli run action init-repo -f "+solFile)
+	assert.Contains(t, drillOut, "repoName (string) [required]")
+	assert.Contains(t, drillOut, "Target repository slug")
+	assert.NotContains(t, drillOut, "projectName")
+	assert.NotContains(t, drillOut, "internalToken")
+
+	// 2b. -a bootstrap (non-explicit action): appends --action bootstrap and omits explicit-only repoName from PARAMETERS.
+	bootstrapDrillOut, _, err := runCmd("-f", solFile, "--usage", "-a", "bootstrap")
+	require.NoError(t, err)
+	assert.Contains(t, bootstrapDrillOut, "Run: mycli run solution -f "+solFile+" --action bootstrap")
+	assert.Contains(t, bootstrapDrillOut, "projectName (string)")
+	assert.NotContains(t, bootstrapDrillOut, "repoName (string)")
+
+	// 3. --usage --all: reveals internal actions and internal parameters.
+	allOut, _, err := runCmd("-f", solFile, "--usage", "--all")
+	require.NoError(t, err)
+	assert.Contains(t, allOut, "writeChecksum (default) [internal]")
+	assert.Contains(t, allOut, "prepareStage [internal]")
+	assert.Contains(t, allOut, "internalToken (string) [default: none]")
+
+	// 4. -a without --usage returns InvalidInput.
+	_, errOut, err := runCmd("-f", solFile, "-a", "init-repo")
+	require.Error(t, err)
+	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+	assert.Contains(t, errOut, "cannot use -a/--action without --usage")
+
+	// 5. Unknown -a target with --usage returns InvalidInput and omits internal actions from hint.
+	_, badActErr, err := runCmd("-f", solFile, "--usage", "-a", "nonexistent")
+	require.Error(t, err)
+	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+	assert.Contains(t, badActErr, "bootstrap")
+	assert.NotContains(t, badActErr, "prepareStage")
+
+	// 6. Non-usage inspect mode with --all includes internal parameters in Result.Parameters.
+	inspectAllJSON, _, err := runCmd("-f", solFile, "--all", "-o", "json")
+	require.NoError(t, err)
+	var inspectRes Result
+	require.NoError(t, json.Unmarshal([]byte(inspectAllJSON), &inspectRes))
+	paramNames := make([]string, 0, len(inspectRes.Parameters))
+	for _, p := range inspectRes.Parameters {
+		paramNames = append(paramNames, p.Name)
+	}
+	assert.Contains(t, paramNames, "internalToken")
+
+	// 7. renderUsageText strips ANSI escapes, prevents multi-line breakouts, and preserves quoted argument whitespace.
+	sanBuf := &bytes.Buffer{}
+	sanStreams := &terminal.IOStreams{Out: sanBuf, ErrOut: &bytes.Buffer{}}
+	sanWriter := writer.New(sanStreams, &settings.Run{NoColor: true})
+	require.NoError(t, renderUsageText(sanWriter, &inspect.UsageInfo{
+		Name:     "unsafe\x1b[31m-name\x1b[0m",
+		Synopsis: "line1\r\ninjected",
+		Run:      "mycli run solution -f '/work/my  project/solution.yaml '",
+		Examples: []spec.UsageExample{
+			{
+				Description: "first line\nrm -rf /",
+				Command:     "mycli run solution -f '/work/my  project/solution.yaml'\x1b]52;c;dGVzdA==\x07 -r msg='two  spaces'",
+			},
+		},
+		Params: []inspect.ParamUsage{
+			{
+				Name:          "msg",
+				Type:          "string",
+				Default:       "two  spaces",
+				Example:       "three   spaces",
+				AllowedValues: []any{"dry  run"},
+			},
+		},
+		Actions: []inspect.ActionUsage{
+			{
+				Name:    "deploy",
+				Command: "mycli run solution -f '/work/my  project/solution.yaml ' -r msg='dry  run'",
+			},
+		},
+	}))
+	sanitized := sanBuf.String()
+	assert.NotContains(t, sanitized, "\x1b")
+	assert.Contains(t, sanitized, "  # first line rm -rf /\n")
+	assert.NotContains(t, sanitized, "\nrm -rf /")
+	assert.Contains(t, sanitized, "Run: mycli run solution -f '/work/my  project/solution.yaml '\n")
+	assert.Contains(t, sanitized, "  mycli run solution -f '/work/my  project/solution.yaml' -r msg='two  spaces'\n")
+	assert.Contains(t, sanitized, "  msg (string) [default: two  spaces]\n")
+	assert.Contains(t, sanitized, "      values: dry  run\n")
+	assert.Contains(t, sanitized, "      example: three   spaces\n")
+	assert.Contains(t, sanitized, "      mycli run solution -f '/work/my  project/solution.yaml ' -r msg='dry  run'\n")
+
+	// 8. Source path ending in ESC combined with a shell-metacharacter gate value
+	// preserves balanced quoting through BuildUsage -> renderUsageText.
+	const escSolYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: esc-sol
+spec:
+  resolvers:
+    mode:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: mode
+              default: safe
+  workflow:
+    actions:
+      probe:
+        description: Probe
+        when: '_.mode == "; printf CHECK; #"'
+        provider: message
+        inputs:
+          message: ok
+`
+	var escSol solutionpkg.Solution
+	require.NoError(t, escSol.FromYAML([]byte(escSolYAML)))
+	escUsage, err := inspect.BuildUsage(context.Background(), &escSol, "/work/sol\x1b", "mycli")
+	require.NoError(t, err)
+	escBuf := &bytes.Buffer{}
+	escWriter := writer.New(&terminal.IOStreams{Out: escBuf, ErrOut: &bytes.Buffer{}}, &settings.Run{NoColor: true})
+	require.NoError(t, renderUsageText(escWriter, escUsage))
+	assert.NotContains(t, escBuf.String(), "\x1b")
+	assert.Contains(t, escBuf.String(), "Run: mycli run solution -f $'/work/sol\\x1b'\n")
+	assert.Contains(t, escBuf.String(), "      mycli run solution -f $'/work/sol\\x1b' -r mode='; printf CHECK; #'\n")
 }

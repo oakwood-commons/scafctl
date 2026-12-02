@@ -25,31 +25,6 @@ func FilterWorkflowActions(w *Workflow, targetNames []string) (*Workflow, error)
 		return w, nil
 	}
 
-	collectClosure := func(roots []string) map[string]bool {
-		needed := make(map[string]bool)
-		var collectDeps func(name string)
-		collectDeps = func(name string) {
-			if needed[name] {
-				return
-			}
-			a, exists := w.Actions[name]
-			if !exists || a == nil {
-				return
-			}
-			needed[name] = true
-			for _, dep := range a.DependsOn {
-				collectDeps(dep)
-			}
-			for _, dep := range inferredActionDeps(a, name, w.Actions) {
-				collectDeps(dep)
-			}
-		}
-		for _, root := range roots {
-			collectDeps(root)
-		}
-		return needed
-	}
-
 	if len(targetNames) == 0 {
 		// Exclude explicit actions from bare invocations, but preserve
 		// dependency closure: start from all non-explicit actions, then
@@ -71,7 +46,7 @@ func FilterWorkflowActions(w *Workflow, targetNames []string) (*Workflow, error)
 				roots = append(roots, name)
 			}
 		}
-		needed := collectClosure(roots)
+		needed := collectActionClosure(w.Actions, roots)
 
 		filtered := &Workflow{
 			Actions:          make(map[string]*Action, len(needed)),
@@ -99,18 +74,14 @@ func FilterWorkflowActions(w *Workflow, targetNames []string) (*Workflow, error)
 		if canonical, ok := aliasMap[t]; ok {
 			name = canonical
 		}
-		if _, exists := w.Actions[name]; !exists {
-			available := make([]string, 0, len(w.Actions))
-			for n := range w.Actions {
-				available = append(available, n)
-			}
-			sort.Strings(available)
+		if act, exists := w.Actions[name]; !exists || act == nil {
+			available := VisibleActionNames(w.Actions, false)
 			return nil, fmt.Errorf("action %q not found in workflow (available: %v)", t, available)
 		}
 		resolved = append(resolved, name)
 	}
 
-	needed := collectClosure(resolved)
+	needed := collectActionClosure(w.Actions, resolved)
 
 	// Build filtered actions map preserving only needed actions
 	filtered := make(map[string]*Action, len(needed))
@@ -123,6 +94,80 @@ func FilterWorkflowActions(w *Workflow, targetNames []string) (*Workflow, error)
 		Finally:          w.Finally,
 		ResultSchemaMode: w.ResultSchemaMode,
 	}, nil
+}
+
+func collectActionClosure(actions map[string]*Action, roots []string) map[string]bool {
+	needed := make(map[string]bool)
+	var collectDeps func(name string)
+	collectDeps = func(name string) {
+		if needed[name] {
+			return
+		}
+		a, exists := actions[name]
+		if !exists || a == nil {
+			return
+		}
+		needed[name] = true
+		for _, dep := range a.DependsOn {
+			collectDeps(dep)
+		}
+		for _, dep := range inferredActionDeps(a, name, actions) {
+			collectDeps(dep)
+		}
+	}
+	for _, root := range roots {
+		collectDeps(root)
+	}
+	return needed
+}
+
+// VisibleActionNames returns sorted non-nil action names from actions. When
+// includeInternal is false, actions with Internal set to true are omitted
+// whenever at least one non-internal action exists; if every non-nil action is
+// internal, all non-nil action names are returned as a fallback.
+func VisibleActionNames(actions map[string]*Action, includeInternal bool) []string {
+	if len(actions) == 0 {
+		return []string{}
+	}
+	available := make([]string, 0, len(actions))
+	allNames := make([]string, 0, len(actions))
+	for name, act := range actions {
+		if act == nil {
+			continue
+		}
+		allNames = append(allNames, name)
+		if includeInternal || !act.Internal {
+			available = append(available, name)
+		}
+	}
+	if len(available) == 0 {
+		available = allNames
+	}
+	sort.Strings(available)
+	return available
+}
+
+// ReferencedActionNames returns the set of regular workflow action names in
+// w.Actions that are transitively reachable via dependsOn or __actions starting
+// from default or public entrypoints (actions where Explicit is false or
+// Internal is false). Disconnected internal+explicit cycles, dead chains, and
+// w.Finally-only references are excluded because FilterWorkflowActions never
+// schedules them on bare or public-entrypoint invocations.
+func ReferencedActionNames(w *Workflow) map[string]bool {
+	if w == nil || len(w.Actions) == 0 {
+		return map[string]bool{}
+	}
+
+	roots := make([]string, 0, len(w.Actions))
+	for name, act := range w.Actions {
+		if act != nil && (!act.Explicit || !act.Internal) {
+			roots = append(roots, name)
+		}
+	}
+	if len(roots) == 0 {
+		return map[string]bool{}
+	}
+	return collectActionClosure(w.Actions, roots)
 }
 
 // inferredActionDeps returns sorted same-section action names referenced via
