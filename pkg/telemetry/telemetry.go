@@ -43,6 +43,9 @@ type Options struct {
 	// Overrides the OTEL_EXPORTER_OTLP_ENDPOINT environment variable.
 	// When empty and the env var is also unset, tracing is disabled (noop).
 	ExporterEndpoint string
+	// DisableExporter forces noop exporter initialization even when
+	// ExporterEndpoint or OTEL_EXPORTER_OTLP_ENDPOINT is set.
+	DisableExporter bool
 	// ExporterInsecure disables TLS for the OTLP gRPC connection.
 	// Useful for local development against an OTel collector without TLS.
 	ExporterInsecure bool
@@ -74,10 +77,13 @@ func Setup(ctx context.Context, opts Options) (shutdown func(context.Context) er
 		opts.ServiceVersion = settings.VersionInformation.BuildVersion
 	}
 
-	// Resolve OTLP endpoint: option > env var.
+	// Resolve OTLP endpoint: option > env var (unless explicitly disabled).
 	endpoint := opts.ExporterEndpoint
 	if endpoint == "" {
 		endpoint = os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+	}
+	if opts.DisableExporter {
+		endpoint = ""
 	}
 
 	// ── Shared resource ───────────────────────────────────────────────────────

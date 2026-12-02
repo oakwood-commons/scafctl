@@ -5,6 +5,8 @@ package catalog
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -402,4 +404,60 @@ func TestInferDefaultScope(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func TestReadOnlyStoreAndCatalogAuth_NeverRefreshOrCreateLocks(t *testing.T) {
+	secretsDir := filepath.Join(t.TempDir(), "secrets")
+	t.Setenv("MYCLI_SECRETS_DIR", secretsDir)
+	t.Setenv("MYCLI_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+
+	var tokenEndpointHits int
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		tokenEndpointHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	rwStore, err := secrets.New(secrets.WithBinaryName("mycli"))
+	require.NoError(t, err)
+
+	oauthCfg := config.CustomOAuth2Config{
+		Name:         "corp-reg",
+		ClientID:     "cid",
+		TokenURL:     srv.URL + "/token",
+		AuthorizeURL: srv.URL + "/auth",
+		Scopes:       []string{"registry"},
+	}
+
+	// Seed an expired metadata + refresh token in rwStore, then reopen with WithReadOnly(true).
+	require.NoError(t, rwStore.Set(ctx, "scafctl.auth.corp-reg.refresh_token", []byte(`{"value":"rotating-rt-1","flow":"interactive"}`)))
+	require.NoError(t, rwStore.Set(ctx, "scafctl.auth.corp-reg.metadata", []byte(`{"expiresAt":"2020-01-01T00:00:00Z","lastLoginFlow":"interactive"}`)))
+
+	roStore, err := secrets.New(secrets.WithBinaryName("mycli"), secrets.WithReadOnly(true))
+	require.NoError(t, err)
+	assert.True(t, secrets.IsReadOnly(roStore))
+
+	roHandler, err := oauth2.New(oauthCfg, oauth2.WithSecretStore(roStore), oauth2.WithHTTPClient(srv.Client()), oauth2.WithLogger(logr.Discard()))
+	require.NoError(t, err)
+
+	_, tokErr := roHandler.GetToken(ctx, auth.TokenOptions{Scope: "registry"})
+	require.ErrorIs(t, tokErr, secrets.ErrReadOnlyStore)
+	assert.Equal(t, 0, tokenEndpointHits, "read-only GetToken must never hit the OAuth2 refresh endpoint")
+
+	entries, err := os.ReadDir(secretsDir)
+	require.NoError(t, err)
+	for _, e := range entries {
+		assert.NotContains(t, e.Name(), ".lock", "read-only GetToken must never create lock files")
+	}
+
+	// Also verify readOnlyCatalogAuthHandler blocks GetToken on expired external/mock handlers.
+	expiredExt := auth.NewMockHandler("ext-plugin")
+	expiredExt.StatusResult = &auth.Status{Authenticated: true, ExpiresAt: time.Now().Add(-time.Minute)}
+	expiredExt.GetTokenResult = &auth.Token{AccessToken: "rotated"}
+
+	wrapped := newReadOnlyCatalogAuthHandler(expiredExt)
+	_, _, bridgeErr := BridgeAuthToRegistry(ctx, wrapped, "registry.example.com", "pull")
+	require.ErrorIs(t, bridgeErr, secrets.ErrReadOnlyStore)
+	assert.Empty(t, expiredExt.GetTokenCalls, "expired handler GetToken must not be called in read-only mode")
 }

@@ -411,6 +411,8 @@ func TestShouldSkipOldExeCleanup(t *testing.T) {
 	assert.True(t, ShouldSkipOldExeCleanup([]string{"scafctl", "--config", "cfg.yaml", "mcp", "serve"}))
 	assert.True(t, ShouldSkipOldExeCleanup([]string{"scafctl", "lsp"}))
 	assert.True(t, ShouldSkipOldExeCleanup([]string{"scafctl", "serve"}))
+	assert.True(t, ShouldSkipOldExeCleanup([]string{"scafctl", "doctor", "--offline"}))
+	assert.True(t, ShouldSkipOldExeCleanup([]string{"scafctl", "diagnose", "--offline"}))
 
 	assert.False(t, ShouldSkipOldExeCleanup([]string{"scafctl", "version"}))
 	assert.False(t, ShouldSkipOldExeCleanup([]string{"scafctl", "update"}))

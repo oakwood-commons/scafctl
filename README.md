@@ -576,6 +576,10 @@ scafctl vendor update -f solution.yaml
 scafctl cache info
 scafctl cache clear
 
+# Environment diagnostics
+scafctl doctor
+scafctl doctor --offline
+
 # Version
 scafctl version
 ```

@@ -24,6 +24,7 @@ type config struct {
 	requireSecureKeyring    bool
 	requireSecureKeyringSet bool
 	cleanOrphans            bool
+	readOnly                bool
 }
 
 // resolveBinaryName normalizes binaryName into a canonical identifier via
@@ -153,6 +154,17 @@ func WithRequireSecureKeyring(require bool) Option {
 func WithOrphanCleanup(clean bool) Option {
 	return func(c *config) {
 		c.cleanOrphans = clean
+	}
+}
+
+// WithReadOnly opens the secrets store in non-mutating diagnostic mode:
+// the secrets directory is not created or chmodded on disk, a missing master
+// key neither deletes existing encrypted files nor generates or persists a new
+// master key, decryption errors during Get do not delete encrypted files, and
+// mutating operations (Set, Delete, Rotate) return ErrReadOnlyStore.
+func WithReadOnly(readOnly bool) Option {
+	return func(c *config) {
+		c.readOnly = readOnly
 	}
 }
 

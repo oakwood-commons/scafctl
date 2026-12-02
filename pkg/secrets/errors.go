@@ -25,6 +25,10 @@ var (
 	// ErrOrphanedSecrets is returned when orphaned secrets are detected and
 	// automatic cleanup is not enabled (see WithOrphanCleanup).
 	ErrOrphanedSecrets = errors.New("orphaned secrets detected")
+
+	// ErrReadOnlyStore is returned when a mutating operation is called on a
+	// store opened with WithReadOnly(true).
+	ErrReadOnlyStore = errors.New("secrets store opened in read-only mode")
 )
 
 // KeyringError wraps a keyring access error with additional context.

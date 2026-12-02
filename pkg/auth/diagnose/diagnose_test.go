@@ -1,6 +1,7 @@
 package diagnose
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"net/http"
@@ -105,6 +106,12 @@ func TestValidateGCPCredentialsFile_Valid(t *testing.T) {
 	check := validateGCPCredentialsFile(saFile)
 	assert.Equal(t, StatusOK, check.Status)
 	assert.Contains(t, check.Message, "valid service account key")
+
+	// Symlink targeting a credential file in another directory must also pass.
+	linkPath := filepath.Join(t.TempDir(), "mounted-sa.json")
+	require.NoError(t, os.Symlink(saFile, linkPath))
+	linkCheck := validateGCPCredentialsFile(linkPath)
+	assert.Equal(t, StatusOK, linkCheck.Status)
 }
 
 func TestValidateGCPCredentialsFile_MissingFile(t *testing.T) {
@@ -197,7 +204,7 @@ func TestRunClockSkewCheck_NoNetwork(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	check := runClockSkewCheck(srv.Client(), srv.URL)
+	check := runClockSkewCheck(t.Context(), srv.Client(), srv.URL)
 	assert.Equal(t, "clock", check.Category)
 	assert.Equal(t, "clock skew", check.Name)
 	assert.Equal(t, StatusOK, check.Status)
@@ -212,7 +219,7 @@ func TestRunClockSkewCheck_LargeSkew(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	check := runClockSkewCheck(srv.Client(), srv.URL)
+	check := runClockSkewCheck(t.Context(), srv.Client(), srv.URL)
 	assert.Equal(t, "clock", check.Category)
 	assert.Equal(t, StatusFail, check.Status)
 }
@@ -225,7 +232,7 @@ func TestRunClockSkewCheck_NoDateHeader(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	check := runClockSkewCheck(srv.Client(), srv.URL)
+	check := runClockSkewCheck(t.Context(), srv.Client(), srv.URL)
 	assert.Equal(t, StatusInfo, check.Status)
 	assert.Contains(t, check.Message, "no Date header")
 }
@@ -236,7 +243,7 @@ func TestRunClockSkewCheck_UnreachableEndpoint(t *testing.T) {
 	url := srv.URL
 	srv.Close()
 
-	check := runClockSkewCheck(&http.Client{Timeout: time.Second}, url)
+	check := runClockSkewCheck(t.Context(), &http.Client{Timeout: time.Second}, url)
 	assert.Equal(t, StatusWarn, check.Status)
 	assert.Contains(t, check.Message, "could not reach")
 }
@@ -248,7 +255,7 @@ func TestRunClockSkewCheck_BadDateHeader(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	check := runClockSkewCheck(srv.Client(), srv.URL)
+	check := runClockSkewCheck(t.Context(), srv.Client(), srv.URL)
 	assert.Equal(t, StatusWarn, check.Status)
 	assert.Contains(t, check.Message, "could not parse Date header")
 }
@@ -257,7 +264,7 @@ func TestRunClockSkewCheck_RealNetwork(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping clock skew check in short mode (requires network)")
 	}
-	check := RunClockSkewCheck()
+	check := RunClockSkewCheck(context.Background(), nil)
 	// Regardless of network availability, should return a valid Check struct
 	assert.Equal(t, "clock", check.Category)
 	assert.Equal(t, "clock skew", check.Name)
@@ -275,9 +282,10 @@ func BenchmarkRunClockSkewCheck(b *testing.B) {
 	defer srv.Close()
 	client := srv.Client()
 	url := srv.URL
+	ctx := context.Background()
 
 	for b.Loop() {
-		_ = runClockSkewCheck(client, url)
+		_ = runClockSkewCheck(ctx, client, url)
 	}
 }
 
@@ -337,6 +345,18 @@ func TestRunSecretsStoreCheck(t *testing.T) {
 			requireSecureKeyring: true,
 			wantStatus:           StatusInfo,
 			wantMsgContains:      "requireSecureKeyring is enabled",
+		},
+		{
+			name:            "missing key with orphaned encrypted secrets fails",
+			probe:           secretsProbeResult{found: false, orphanedCount: 2},
+			wantStatus:      StatusFail,
+			wantMsgContains: "2 encrypted secret(s) exist without a master key",
+		},
+		{
+			name:            "missing key with secrets directory inspection error fails",
+			probe:           secretsProbeResult{found: false, orphanErr: errors.New("permission denied")},
+			wantStatus:      StatusFail,
+			wantMsgContains: "failed to inspect encrypted secrets directory",
 		},
 	}
 
@@ -405,7 +425,28 @@ func TestFormatSkewMessage(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	check := runClockSkewCheck(srv.Client(), srv.URL)
+	check := runClockSkewCheck(t.Context(), srv.Client(), srv.URL)
 	assert.Contains(t, check.Message, "clock skew is")
 	assert.Contains(t, check.Message, "within acceptable range")
+}
+
+func TestRunSecretsStoreCheckFor_CustomBinaryName(t *testing.T) {
+	origProbeFor := secretsProbeForFunc
+	t.Cleanup(func() { secretsProbeForFunc = origProbeFor })
+
+	secretsProbeForFunc = func(bin string) secretsProbeResult {
+		assert.Equal(t, "mycli", bin)
+		return secretsProbeResult{err: errors.New("keyring locked")}
+	}
+
+	check := RunSecretsStoreCheckFor("mycli", false)
+	assert.Equal(t, StatusFail, check.Status)
+	assert.Contains(t, check.Message, "MYCLI_SECRET_KEY")
+
+	secretsProbeForFunc = func(_ string) secretsProbeResult {
+		return secretsProbeResult{found: true, backend: secrets.KeyringBackendFile}
+	}
+	checkStrict := RunSecretsStoreCheckFor("mycli", true)
+	assert.Equal(t, StatusFail, checkStrict.Status)
+	assert.Contains(t, checkStrict.Message, "MYCLI_REQUIRE_SECURE_KEYRING")
 }
