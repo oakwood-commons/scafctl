@@ -66,17 +66,60 @@ func WithEnvPrefix(prefix string) ManagerOption {
 	}
 }
 
+// WithAppName scopes default XDG config, catalog, and cache paths on Manager
+// to the given binary/application name without requiring global paths.SetAppName.
+func WithAppName(name string) ManagerOption {
+	return func(m *Manager) {
+		if name != "" {
+			m.appName = settings.SanitizeBinaryName(name)
+		}
+	}
+}
+
+// WithDisableOfficialCatalog sets the embedder default for Settings.DisableOfficialCatalog.
+func WithDisableOfficialCatalog(disable bool) ManagerOption {
+	return func(m *Manager) {
+		m.disableOfficialCatalog = disable
+	}
+}
+
+// WithDisableEmbeddedAuthDefaults sets the embedder default for Settings.DisableEmbeddedAuthDefaults.
+func WithDisableEmbeddedAuthDefaults(disable bool) ManagerOption {
+	return func(m *Manager) {
+		m.disableEmbeddedAuthDefaults = disable
+	}
+}
+
+// WithDisableOfficialProviders sets the embedder default for Settings.DisableOfficialProviders.
+func WithDisableOfficialProviders(disable bool) ManagerOption {
+	return func(m *Manager) {
+		m.disableOfficialProviders = disable
+	}
+}
+
+// WithDisableOfficialAuthHandlers sets the embedder default for Settings.DisableOfficialAuthHandlers.
+func WithDisableOfficialAuthHandlers(disable bool) ManagerOption {
+	return func(m *Manager) {
+		m.disableOfficialAuthHandlers = disable
+	}
+}
+
 // Manager handles configuration loading and access.
 //
 // Manager is not safe for concurrent use by multiple goroutines. Load, Save,
 // Set, Delete, Sources, and EnvOverrides all read or write shared state
 // without synchronization; callers must ensure single-goroutine access.
 type Manager struct {
-	v          *viper.Viper
-	configPath string
-	baseConfig []byte
-	envPrefix  string
-	config     *Config
+	v                           *viper.Viper
+	configPath                  string
+	baseConfig                  []byte
+	envPrefix                   string
+	appName                     string
+	disableOfficialCatalog      bool
+	disableEmbeddedAuthDefaults bool
+	disableOfficialProviders    bool
+	disableOfficialAuthHandlers bool
+	config                      *Config
 
 	// dropIn holds the merged config.d fragment values (lowercased keys), and
 	// userSettings holds the values read from the user's config file alone. Save
@@ -95,6 +138,7 @@ type Manager struct {
 	// "additionalFileNames") mutated via Set during the current session so an
 	// explicitly cleared slice is persisted as [] rather than omitted.
 	setDiscoveryFields map[string]struct{}
+	setTelemetryFields map[string]bool
 }
 
 // NewManager creates a new configuration manager.
@@ -125,7 +169,7 @@ func (m *Manager) Load() (*Config, error) {
 	configPath := m.configPath
 	if configPath == "" {
 		var err error
-		configPath, err = paths.ConfigFile()
+		configPath, err = paths.ConfigFileFor(m.appName)
 		if err != nil {
 			return nil, fmt.Errorf("failed to determine config path: %w", err)
 		}
@@ -137,10 +181,19 @@ func (m *Manager) Load() (*Config, error) {
 	// Set defaults
 	m.setDefaults()
 
-	// Merge embedder base config (after defaults, before user file)
+	// Merge embedder base config (after defaults, before user file) and record
+	// its YAML map in m.dropIn so Save/SaveAs prune unchanged embedder defaults
+	// (such as telemetry.headers or caCert) instead of baking them into the
+	// user's config.yaml.
+	m.dropIn = nil
 	if len(m.baseConfig) > 0 {
 		if err := m.v.MergeConfig(bytes.NewReader(m.baseConfig)); err != nil {
 			return nil, fmt.Errorf("failed to merge base config: %w", err)
+		}
+		var baseMap map[string]any
+		if err := yaml.Unmarshal(m.baseConfig, &baseMap); err == nil && len(baseMap) > 0 {
+			normalizeRawTelemetryHeaders(baseMap)
+			m.dropIn = baseMap
 		}
 	}
 
@@ -159,6 +212,7 @@ func (m *Manager) Load() (*Config, error) {
 	m.userSettings = readUserSettings(configPath)
 	m.userCustomOAuth2 = extractUserCustomOAuth2Names(m.userSettings)
 	m.setDiscoveryFields = nil
+	m.setTelemetryFields = nil
 
 	// Read user config file (not an error if it doesn't exist).
 	// MergeInConfig is used unconditionally so that when a base config layer
@@ -188,8 +242,9 @@ func (m *Manager) Load() (*Config, error) {
 	// customOAuth2 entries (WithBaseConfig / config.d) and default catalogs
 	// would otherwise be lost when config.yaml supplies its own slice.
 	mergeLowerLayerCustomOAuth2(&cfg, m.lowerCustomOAuth2, m.userSettings)
-	mergeDefaultCatalogEntries(&cfg)
+	mergeDefaultCatalogEntriesFor(&cfg, m.appName)
 	normalizeDiscoveryEntries(&cfg.Discovery)
+	cfg.Telemetry.Headers = lowerHeaderMap(cfg.Telemetry.Headers)
 
 	// Validate configuration
 	if err := cfg.Validate(); err != nil {
@@ -243,9 +298,13 @@ func (m *Manager) mergeConfigDir(baseDir string) error {
 	}
 
 	// Track drop-in values (parsed with documented yaml-tag casing) so Save can
-	// identify and skip them, keeping config.d fragments out of the persisted
-	// user config file. Deep-merged in lexical order to mirror the viper merge.
+	// identify and skip them, keeping WithBaseConfig and config.d fragments out
+	// of the persisted user config file. Deep-merged in lexical order to mirror
+	// the viper merge.
 	dropMap := map[string]any{}
+	if len(m.dropIn) > 0 {
+		deepMergeMap(dropMap, m.dropIn)
+	}
 
 	for _, fragment := range fragments {
 		data, err := os.ReadFile(fragment) //nolint:gosec // path derived from trusted config dir
@@ -259,6 +318,7 @@ func (m *Manager) mergeConfigDir(baseDir string) error {
 		if err := yaml.Unmarshal(data, &fragMap); err != nil {
 			return fmt.Errorf("failed to parse config fragment %s: %w", fragment, err)
 		}
+		normalizeRawTelemetryHeaders(fragMap)
 		deepMergeMap(dropMap, fragMap)
 	}
 	m.dropIn = dropMap
@@ -294,16 +354,70 @@ func readUserSettings(configPath string) map[string]any {
 	if err := yaml.Unmarshal(data, &settings); err != nil {
 		return nil
 	}
+	normalizeRawTelemetryHeaders(settings)
 	return settings
+}
+
+// TelemetryHeaderKey extracts the normalized header name for "telemetry.headers.<name>".
+func TelemetryHeaderKey(key string) (string, bool) {
+	k, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(key)), "telemetry.headers.")
+	k = strings.TrimSpace(k)
+	return k, ok && k != ""
+}
+
+func lowerHeaderMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[strings.ToLower(strings.TrimSpace(k))] = v
+	}
+	return out
+}
+
+func normalizeRawTelemetryHeaders(root map[string]any) {
+	for tk, tv := range root {
+		tm, ok := tv.(map[string]any)
+		if !ok || !strings.EqualFold(tk, "telemetry") {
+			continue
+		}
+		for hk, hv := range tm {
+			if hm, isMap := hv.(map[string]any); isMap && strings.EqualFold(hk, "headers") {
+				norm := make(map[string]any, len(hm))
+				for k, v := range hm {
+					if v != nil {
+						norm[strings.ToLower(strings.TrimSpace(k))] = fmt.Sprint(v)
+					}
+				}
+				delete(tm, hk)
+				tm["headers"] = norm
+				break
+			}
+		}
+		if tk != "telemetry" {
+			delete(root, tk)
+			root["telemetry"] = tm
+		}
+		return
+	}
 }
 
 // setDefaults sets default configuration values.
 func (m *Manager) setDefaults() {
 	// Settings defaults
-	m.v.SetDefault("settings.defaultCatalog", "official")
+	if m.disableOfficialCatalog {
+		m.v.SetDefault("settings.defaultCatalog", "")
+	} else {
+		m.v.SetDefault("settings.defaultCatalog", CatalogNameOfficial)
+	}
 	m.v.SetDefault("settings.noColor", false)
 	m.v.SetDefault("settings.quiet", false)
-	m.v.SetDefault("catalogs", defaultCatalogs())
+	m.v.SetDefault("settings.disableOfficialCatalog", m.disableOfficialCatalog)
+	m.v.SetDefault("settings.disableEmbeddedAuthDefaults", m.disableEmbeddedAuthDefaults)
+	m.v.SetDefault("settings.disableOfficialProviders", m.disableOfficialProviders)
+	m.v.SetDefault("settings.disableOfficialAuthHandlers", m.disableOfficialAuthHandlers)
+	m.v.SetDefault("catalogs", defaultCatalogsFor(m.appName, m.disableOfficialCatalog))
 
 	// Logging defaults
 	m.v.SetDefault("logging.level", "none")
@@ -313,10 +427,27 @@ func (m *Manager) setDefaults() {
 
 	// Telemetry defaults
 	m.v.SetDefault("telemetry.endpoint", "")
+	m.v.SetDefault("telemetry.protocol", "")
 	m.v.SetDefault("telemetry.insecure", false)
 	m.v.SetDefault("telemetry.serviceName", "")
 	m.v.SetDefault("telemetry.samplerType", settings.DefaultOTelSamplerType)
 	m.v.SetDefault("telemetry.samplerArg", settings.DefaultOTelSamplerArg)
+	m.v.SetDefault("telemetry.caFile", "")
+	m.v.SetDefault("telemetry.caCert", "")
+	m.v.SetDefault("telemetry.authProvider", "")
+	m.v.SetDefault("telemetry.authScope", "")
+	m.v.SetDefault("telemetry.shutdownTimeout", "")
+
+	httpCacheDir := settings.DefaultHTTPCacheDir()
+	httpCacheKeyPrefix := settings.DefaultHTTPCacheKeyPrefix
+	buildCacheDir := settings.DefaultBuildCacheDir()
+	pluginCacheDir := settings.DefaultPluginCacheDir()
+	if m.appName != "" {
+		httpCacheDir = settings.HTTPCacheDirFor(m.appName)
+		httpCacheKeyPrefix = settings.HTTPCacheKeyPrefixFor(m.appName)
+		buildCacheDir = settings.BuildCacheDirFor(m.appName)
+		pluginCacheDir = settings.PluginCacheDirFor(m.appName)
+	}
 
 	// HTTP client defaults - all values from settings package
 	m.v.SetDefault("httpClient.timeout", settings.DefaultHTTPTimeout.String())
@@ -325,9 +456,9 @@ func (m *Manager) setDefaults() {
 	m.v.SetDefault("httpClient.retryWaitMax", settings.DefaultHTTPRetryWaitMaximum.String())
 	m.v.SetDefault("httpClient.enableCache", true)
 	m.v.SetDefault("httpClient.cacheType", HTTPClientCacheTypeFilesystem)
-	m.v.SetDefault("httpClient.cacheDir", settings.DefaultHTTPCacheDir())
+	m.v.SetDefault("httpClient.cacheDir", httpCacheDir)
 	m.v.SetDefault("httpClient.cacheTTL", settings.DefaultHTTPCacheTTL.String())
-	m.v.SetDefault("httpClient.cacheKeyPrefix", settings.DefaultHTTPCacheKeyPrefix)
+	m.v.SetDefault("httpClient.cacheKeyPrefix", httpCacheKeyPrefix)
 	m.v.SetDefault("httpClient.maxCacheFileSize", settings.DefaultMaxCacheFileSize)
 	m.v.SetDefault("httpClient.memoryCacheSize", settings.DefaultMemoryCacheSize)
 	m.v.SetDefault("httpClient.enableCircuitBreaker", false)
@@ -346,6 +477,8 @@ func (m *Manager) setDefaults() {
 		"httpClient.allowedPrivateCIDRs",
 		"httpClient.trustProxyResolution",
 		"httpClient.trustedProxy",
+		"telemetry.enabled",
+		"telemetry.headers",
 		"auth.browser",
 		"auth.git.allowInsecureHttp",
 		"discovery.actionFiles",
@@ -383,7 +516,7 @@ func (m *Manager) setDefaults() {
 
 	// Build defaults - all values from settings package
 	m.v.SetDefault("build.enableCache", true)
-	m.v.SetDefault("build.cacheDir", settings.DefaultBuildCacheDir())
+	m.v.SetDefault("build.cacheDir", buildCacheDir)
 	m.v.SetDefault("build.autoCacheRemoteArtifacts", true)
 
 	// API Server defaults
@@ -392,55 +525,74 @@ func (m *Manager) setDefaults() {
 		Window:      settings.DefaultAPIRateLimitWindow,
 		TrustProxy:  false,
 	})
-	m.v.SetDefault("build.pluginCacheDir", settings.DefaultPluginCacheDir())
+	m.v.SetDefault("build.pluginCacheDir", pluginCacheDir)
 }
 
-// defaultCatalogs returns the built-in default catalog entries.
+// defaultCatalogsFor returns the built-in default catalog entries for appName.
 // Values are read from the embedded defaults.yaml; hardcoded constants serve
 // as fallbacks when the embedded config is missing or unparseable.
-func defaultCatalogs() []CatalogConfig {
+func defaultCatalogsFor(appName string, disableOfficial bool) []CatalogConfig {
+	catalogDir := paths.CatalogDirFor(appName)
+	var list []CatalogConfig
 	if embedded := EmbeddedCatalogDefaults(); len(embedded) > 0 {
-		// Backfill the local catalog path which cannot be expressed in YAML
-		// (it depends on XDG runtime resolution).
+		list = make([]CatalogConfig, 0, len(embedded))
 		for i := range embedded {
-			if embedded[i].Type == CatalogTypeFilesystem && embedded[i].Path == "" {
-				embedded[i].Path = paths.CatalogDir()
+			if disableOfficial && embedded[i].Name == CatalogNameOfficial {
+				continue
 			}
+			if embedded[i].Type == CatalogTypeFilesystem && embedded[i].Path == "" {
+				embedded[i].Path = catalogDir
+			}
+			list = append(list, embedded[i])
 		}
-		return embedded
+		return list
 	}
 
 	// Fallback when embedded defaults are absent.
-	return []CatalogConfig{
+	list = []CatalogConfig{
 		{
-			Name: "local",
+			Name: CatalogNameLocal,
 			Type: CatalogTypeFilesystem,
-			Path: paths.CatalogDir(),
+			Path: catalogDir,
 		},
-		{
-			Name:         "official",
+	}
+	if !disableOfficial {
+		list = append(list, CatalogConfig{
+			Name:         CatalogNameOfficial,
 			Type:         CatalogTypeOCI,
 			URL:          DefaultOfficialCatalogURL,
 			AuthProvider: "github",
-		},
+		})
 	}
+	return list
 }
 
 // mergeDefaultCatalogEntries ensures built-in default catalog entries are
-// present in cfg.Catalogs. Viper replaces arrays entirely when merging config
-// layers, so defaults may be lost.
-//
-// Reserved catalog names ("local", "official") are fully enforced: all
-// fields are overwritten with the default values so that users cannot redirect
-// them to arbitrary registries. Non-reserved entries that match a default by
-// name get missing fields backfilled without overwriting user values.
-//
-// The "official" catalog is skipped when DisableOfficialCatalog is set.
+// present in cfg.Catalogs.
 func mergeDefaultCatalogEntries(cfg *Config) {
-	defaults := defaultCatalogs()
+	mergeDefaultCatalogEntriesFor(cfg, "")
+}
+
+// mergeDefaultCatalogEntriesFor ensures built-in default catalog entries are
+// present in cfg.Catalogs while honoring cfg.Settings.DisableOfficialCatalog
+// regardless of which layer (RootOptions, ConfigDefaults, config.yaml, or env)
+// enabled it.
+func mergeDefaultCatalogEntriesFor(cfg *Config, appName string) {
+	defaults := defaultCatalogsFor(appName, false)
 	defaultsByName := make(map[string]CatalogConfig, len(defaults))
 	for _, dc := range defaults {
 		defaultsByName[dc.Name] = dc
+	}
+
+	if cfg.Settings.DisableOfficialCatalog {
+		filtered := cfg.Catalogs[:0]
+		for _, cat := range cfg.Catalogs {
+			if cat.Name == CatalogNameOfficial {
+				continue
+			}
+			filtered = append(filtered, cat)
+		}
+		cfg.Catalogs = filtered
 	}
 
 	// Enforce reserved entries and backfill non-reserved entries.
@@ -480,6 +632,28 @@ func mergeDefaultCatalogEntries(cfg *Config) {
 			continue
 		}
 		cfg.Catalogs = append(cfg.Catalogs, dc)
+	}
+
+	// When the official catalog is disabled and defaultCatalog was left unset
+	// or still pointed at "official", select a valid fallback catalog.
+	if cfg.Settings.DisableOfficialCatalog &&
+		(cfg.Settings.DefaultCatalog == "" || cfg.Settings.DefaultCatalog == CatalogNameOfficial) {
+		var fallback string
+		for _, cat := range cfg.Catalogs {
+			if cat.Name != CatalogNameLocal && cat.Name != "" {
+				fallback = cat.Name
+				break
+			}
+		}
+		if fallback == "" {
+			for _, cat := range cfg.Catalogs {
+				if cat.Name == CatalogNameLocal {
+					fallback = CatalogNameLocal
+					break
+				}
+			}
+		}
+		cfg.Settings.DefaultCatalog = fallback
 	}
 }
 
@@ -660,7 +834,7 @@ func (m *Manager) Save() error {
 	configPath := m.v.ConfigFileUsed()
 	if configPath == "" {
 		var err error
-		configPath, err = paths.ConfigFile()
+		configPath, err = paths.ConfigFileFor(m.appName)
 		if err != nil {
 			return fmt.Errorf("failed to determine config path: %w", err)
 		}
@@ -681,7 +855,8 @@ func (m *Manager) Save() error {
 	m.v.Set("catalogs", m.config.Catalogs)
 	m.v.Set("settings", m.config.Settings)
 	m.v.Set("logging", m.config.Logging)
-	m.v.Set("telemetry", m.config.Telemetry)
+	m.v.Set("telemetry", persistedTelemetry(m.persistedTelemetryMap()))
+	defer m.v.Set("telemetry", m.persistedTelemetryMap())
 	m.v.Set("httpClient", m.config.HTTPClient)
 	m.v.Set("cel", m.config.CEL)
 	m.v.Set("resolver", m.config.Resolver)
@@ -723,7 +898,8 @@ func (m *Manager) SaveAs(path string) error {
 	m.v.Set("catalogs", m.config.Catalogs)
 	m.v.Set("settings", m.config.Settings)
 	m.v.Set("logging", m.config.Logging)
-	m.v.Set("telemetry", m.config.Telemetry)
+	m.v.Set("telemetry", persistedTelemetry(m.persistedTelemetryMap()))
+	defer m.v.Set("telemetry", m.persistedTelemetryMap())
 	m.v.Set("httpClient", m.config.HTTPClient)
 	m.v.Set("cel", m.config.CEL)
 	m.v.Set("resolver", m.config.Resolver)
@@ -766,6 +942,7 @@ func (m *Manager) writeConfig(v *viper.Viper, path string) error {
 			m.userSettings = readUserSettings(target)
 			m.userCustomOAuth2 = extractUserCustomOAuth2Names(m.userSettings)
 			m.setDiscoveryFields = nil
+			m.setTelemetryFields = nil
 		}
 		return nil
 	}
@@ -781,6 +958,9 @@ func (m *Manager) writeConfig(v *viper.Viper, path string) error {
 	var effMap map[string]any
 	if err := yaml.Unmarshal(effBytes, &effMap); err != nil {
 		return fmt.Errorf("failed to normalize config for save: %w", err)
+	}
+	if tm := m.persistedTelemetryMap(); len(tm) > 0 {
+		effMap["telemetry"] = tm
 	}
 
 	userForPrune := userSettingsWithPersistedAuth(m.userSettings, effMap, len(cfgForSave.Auth.CustomOAuth2) > 0)
@@ -798,8 +978,40 @@ func (m *Manager) writeConfig(v *viper.Viper, path string) error {
 		m.userSettings = pruned
 		m.userCustomOAuth2 = extractUserCustomOAuth2Names(pruned)
 		m.setDiscoveryFields = nil
+		m.setTelemetryFields = nil
 	}
 	return nil
+}
+
+type persistedTelemetry map[string]any
+
+func hasFoldKey(m map[string]any, target string) bool {
+	for k, v := range m {
+		if strings.EqualFold(k, target) && v != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) markUserTelemetryKey(field string, set bool) {
+	if m.setTelemetryFields == nil {
+		m.setTelemetryFields = map[string]bool{}
+	}
+	m.setTelemetryFields[field] = set
+}
+
+func (m *Manager) persistedTelemetryMap() map[string]any {
+	b, _ := yaml.Marshal(&m.config.Telemetry)
+	tm := map[string]any{}
+	_ = yaml.Unmarshal(b, &tm)
+	ut, _ := m.userSettings["telemetry"].(map[string]any)
+	for k, v := range map[string]any{"insecure": m.config.Telemetry.Insecure, "samplerArg": m.config.Telemetry.SamplerArg} {
+		if set, ok := m.setTelemetryFields[k]; (ok && set) || (!ok && hasFoldKey(ut, k)) {
+			tm[k] = v
+		}
+	}
+	return tm
 }
 
 func writeViperConfigToBuffer(v *viper.Viper, target string, buf *bytes.Buffer) error {
@@ -1304,6 +1516,99 @@ func (m *Manager) Set(key string, value any) {
 			if v, ok := value.(string); ok {
 				m.config.Settings.DefaultCatalog = v
 			}
+		case "settings.disableOfficialCatalog", "settings.disableofficialcatalog":
+			b := boolPtrFromValue(value)
+			m.config.Settings.DisableOfficialCatalog = b != nil && *b
+		case "settings.disableEmbeddedAuthDefaults", "settings.disableembeddedauthdefaults":
+			b := boolPtrFromValue(value)
+			m.config.Settings.DisableEmbeddedAuthDefaults = b != nil && *b
+		case "settings.disableOfficialProviders", "settings.disableofficialproviders":
+			b := boolPtrFromValue(value)
+			m.config.Settings.DisableOfficialProviders = b != nil && *b
+		case "settings.disableOfficialAuthHandlers", "settings.disableofficialauthhandlers":
+			b := boolPtrFromValue(value)
+			m.config.Settings.DisableOfficialAuthHandlers = b != nil && *b
+		case "telemetry.enabled":
+			m.config.Telemetry.Enabled = boolPtrFromValue(value)
+		case "telemetry.endpoint":
+			if v, ok := value.(string); ok {
+				m.config.Telemetry.Endpoint = v
+			} else if value == nil {
+				m.config.Telemetry.Endpoint = ""
+			}
+		case "telemetry.protocol":
+			if v, ok := value.(string); ok {
+				m.config.Telemetry.Protocol = v
+			} else if value == nil {
+				m.config.Telemetry.Protocol = ""
+			}
+		case "telemetry.insecure":
+			b := boolPtrFromValue(value)
+			m.config.Telemetry.Insecure = b != nil && *b
+			m.markUserTelemetryKey("insecure", value != nil)
+		case "telemetry.serviceName", "telemetry.servicename":
+			if v, ok := value.(string); ok {
+				m.config.Telemetry.ServiceName = v
+			} else if value == nil {
+				m.config.Telemetry.ServiceName = ""
+			}
+		case "telemetry.samplerType", "telemetry.samplertype":
+			if v, ok := value.(string); ok {
+				m.config.Telemetry.SamplerType = v
+			} else if value == nil {
+				m.config.Telemetry.SamplerType = ""
+			}
+		case "telemetry.samplerArg", "telemetry.samplerarg":
+			switch v := value.(type) {
+			case float64:
+				m.config.Telemetry.SamplerArg = v
+			case int:
+				m.config.Telemetry.SamplerArg = float64(v)
+			case string:
+				if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+					m.config.Telemetry.SamplerArg = f
+				}
+			case nil:
+				m.config.Telemetry.SamplerArg = 0
+			}
+			m.markUserTelemetryKey("samplerArg", value != nil)
+		case "telemetry.headers":
+			if value == nil {
+				m.config.Telemetry.Headers = nil
+			} else if rawMap, ok := value.(map[string]string); ok {
+				m.config.Telemetry.Headers = lowerHeaderMap(rawMap)
+			}
+			m.v.Set("telemetry", m.persistedTelemetryMap())
+		case "telemetry.caFile", "telemetry.cafile":
+			if v, ok := value.(string); ok {
+				m.config.Telemetry.CAFile = v
+			} else if value == nil {
+				m.config.Telemetry.CAFile = ""
+			}
+		case "telemetry.caCert", "telemetry.cacert":
+			if v, ok := value.(string); ok {
+				m.config.Telemetry.CACert = v
+			} else if value == nil {
+				m.config.Telemetry.CACert = ""
+			}
+		case "telemetry.authProvider", "telemetry.authprovider":
+			if v, ok := value.(string); ok {
+				m.config.Telemetry.AuthProvider = v
+			} else if value == nil {
+				m.config.Telemetry.AuthProvider = ""
+			}
+		case "telemetry.authScope", "telemetry.authscope":
+			if v, ok := value.(string); ok {
+				m.config.Telemetry.AuthScope = v
+			} else if value == nil {
+				m.config.Telemetry.AuthScope = ""
+			}
+		case "telemetry.shutdownTimeout", "telemetry.shutdowntimeout":
+			if v, ok := value.(string); ok {
+				m.config.Telemetry.ShutdownTimeout = v
+			} else if value == nil {
+				m.config.Telemetry.ShutdownTimeout = ""
+			}
 		case "httpClient.allowPrivateIPs":
 			m.config.HTTPClient.AllowPrivateIPs = boolPtrFromValue(value)
 		case "httpClient.trustProxyResolution":
@@ -1350,6 +1655,19 @@ func (m *Manager) Set(key string, value any) {
 			m.config.Discovery.AdditionalFileNames = entries
 			m.markSetDiscoveryField("additionalFileNames")
 			m.v.Set("discovery.additionalFileNames", entries)
+		default:
+			if hk, ok := TelemetryHeaderKey(key); ok {
+				m.config.Telemetry.Headers = lowerHeaderMap(m.config.Telemetry.Headers)
+				if value == nil {
+					delete(m.config.Telemetry.Headers, hk)
+				} else {
+					if m.config.Telemetry.Headers == nil {
+						m.config.Telemetry.Headers = map[string]string{}
+					}
+					m.config.Telemetry.Headers[hk] = fmt.Sprint(value)
+				}
+				m.v.Set("telemetry", m.persistedTelemetryMap())
+			}
 		}
 	}
 }
@@ -1519,6 +1837,10 @@ func (m *Manager) Delete(key string) (bool, error) {
 		return false, nil // nothing to delete
 	}
 
+	normalizeRawTelemetryHeaders(rawCfg)
+	if hk, ok := TelemetryHeaderKey(key); ok {
+		key = "telemetry.headers." + hk
+	}
 	if !deleteNestedKey(rawCfg, strings.Split(key, ".")) {
 		return false, nil // key not present, nothing to do
 	}
@@ -1538,6 +1860,12 @@ func (m *Manager) Delete(key string) (bool, error) {
 		delete(m.setDiscoveryFields, "actionFiles")
 	case "discovery.additionalfilenames":
 		delete(m.setDiscoveryFields, "additionalFileNames")
+	case "telemetry":
+		m.setTelemetryFields = nil
+	case "telemetry.insecure":
+		delete(m.setTelemetryFields, "insecure")
+	case "telemetry.samplerarg":
+		delete(m.setTelemetryFields, "samplerArg")
 	}
 	return true, nil
 }
@@ -1603,7 +1931,7 @@ func (m *Manager) configPathOrError() (string, error) {
 		return m.configPath, nil
 	}
 	// Return default XDG path
-	defaultPath, err := paths.ConfigFile()
+	defaultPath, err := paths.ConfigFileFor(m.appName)
 	if err != nil {
 		return "", fmt.Errorf("failed to determine config path: %w", err)
 	}

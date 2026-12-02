@@ -130,8 +130,8 @@ func CommandValidate(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 				opts.File = args[0]
 			}
 
-			// Get config path from parent command context
-			if configFlag := cCmd.Root().Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
+			// Get config path from inherited command flags (supports subcommand mounts)
+			if configFlag := cCmd.Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
 				opts.ConfigPath = configFlag.Value.String()
 			}
 
@@ -162,6 +162,13 @@ func (o *ValidateOptions) Run(ctx context.Context) error {
 	// format is a serialization that kvx should emit.
 	structured := kvxOpts.Format != kvx.OutputFormatAuto
 
+	binName := settings.CliBinaryName
+	if o.CliParams != nil && o.CliParams.BinaryName != "" {
+		binName = o.CliParams.BinaryName
+	} else if ctxBin := settings.BinaryNameFromContext(ctx); ctxBin != "" {
+		binName = ctxBin
+	}
+
 	// Determine file to validate
 	filePath := o.File
 	if filePath == "" {
@@ -169,7 +176,7 @@ func (o *ValidateOptions) Run(ctx context.Context) error {
 			filePath = o.ConfigPath
 		} else {
 			var err error
-			filePath, err = paths.ConfigFile()
+			filePath, err = paths.ConfigFileFor(binName)
 			if err != nil {
 				err = fmt.Errorf("failed to determine config path: %w", err)
 				o.emitFailure(w, kvxOpts, structured, "", err)
@@ -190,7 +197,7 @@ func (o *ValidateOptions) Run(ctx context.Context) error {
 	}
 
 	// Load and validate using the manager
-	mgr := appconfig.NewManager(filePath)
+	mgr := appconfig.NewManager(filePath, appconfig.ManagerOptionsFromContext(ctx)...)
 	cfg, err := mgr.Load()
 	if err != nil {
 		o.emitFailure(w, kvxOpts, structured, filePath, err)
@@ -202,10 +209,6 @@ func (o *ValidateOptions) Run(ctx context.Context) error {
 		wrapped := fmt.Errorf("validation error: %w", err)
 		o.emitFailure(w, kvxOpts, structured, filePath, wrapped)
 		return exitcode.WithCode(wrapped, exitcode.ValidationFailed)
-	}
-	binName := settings.CliBinaryName
-	if o.CliParams != nil && o.CliParams.BinaryName != "" {
-		binName = o.CliParams.BinaryName
 	}
 	for i, oc := range cfg.Auth.CustomOAuth2 {
 		if err := customoauth2.ValidateConfigFor(oc, binName); err != nil {

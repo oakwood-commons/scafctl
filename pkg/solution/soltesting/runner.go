@@ -73,6 +73,9 @@ type Runner struct {
 	// Must match the name used by settings.BinaryNameFromContext inside the
 	// target binary so writer and reader agree on env var names.
 	BinaryName string
+	// CommandPrefix holds optional subcommand mount segments (e.g. ["platform"]
+	// for "acme platform") prepended to subprocess CLI invocations when embedded.
+	CommandPrefix []string
 	// Progress receives notifications as tests execute.
 	// When nil, no progress output is emitted.
 	Progress TestProgressCallback
@@ -785,8 +788,9 @@ func (r *Runner) executeCommandSubprocess(ctx context.Context, tc *TestCase, st 
 		defer cancel()
 	}
 
-	// Build command args
-	args := make([]string, 0, len(tc.Command)+len(tc.Args)+len(tc.Inputs)*2+4)
+	// Build command args (prepending any subcommand mount prefix for subprocess runs)
+	var args []string
+	args = append(args, r.CommandPrefix...)
 	args = append(args, tc.Command...)
 	args = append(args, tc.Args...)
 	args = append(args, inputsToArgs(tc.Inputs)...)
@@ -885,8 +889,9 @@ func (r *Runner) executeCommandInProcess(ctx context.Context, tc *TestCase, st *
 	restore := setEnvVars(envMap)
 	defer restore()
 
-	// Build command args
-	args := make([]string, 0, len(tc.Command)+len(tc.Args)+len(tc.Inputs)*2+4)
+	// Build command args (prepending any subcommand mount prefix for subprocess runs)
+	var args []string
+	args = append(args, r.CommandPrefix...)
 	args = append(args, tc.Command...)
 	args = append(args, tc.Args...)
 	args = append(args, inputsToArgs(tc.Inputs)...)

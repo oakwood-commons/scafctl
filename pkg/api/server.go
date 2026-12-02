@@ -69,6 +69,7 @@ type Server struct {
 	pluginClients     []*plugin.Client
 	pluginPool        PluginPool
 	version           string
+	engineVersion     string
 	ctx               context.Context
 	cancel            context.CancelFunc
 
@@ -98,6 +99,7 @@ type serverConfig struct {
 	pluginPool        PluginPool
 	config            *config.Config
 	version           string
+	engineVersion     string
 	ctx               context.Context
 
 	catalogIndex *catalogindex.Index
@@ -160,6 +162,13 @@ func WithServerConfig(cfg *config.Config) ServerOption {
 func WithServerVersion(version string) ServerOption {
 	return func(c *serverConfig) {
 		c.version = version
+	}
+}
+
+// WithServerEngineVersion sets the underlying scafctl engine version string.
+func WithServerEngineVersion(version string) ServerOption {
+	return func(c *serverConfig) {
+		c.engineVersion = version
 	}
 }
 
@@ -294,7 +303,11 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 
 	version := sc.version
 	if version == "" {
-		version = settings.VersionInformation.BuildVersion
+		version = settings.EffectiveVersionFromContext(baseCtx)
+	}
+	engineVersion := sc.engineVersion
+	if engineVersion == "" {
+		engineVersion = settings.EngineVersion()
 	}
 
 	if sc.registry != nil {
@@ -319,6 +332,7 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 		pluginClients:     sc.pluginClients,
 		pluginPool:        sc.pluginPool,
 		version:           version,
+		engineVersion:     engineVersion,
 		ctx:               ctx,
 		cancel:            cancel,
 		shutdownInitiated: make(chan struct{}),
@@ -431,6 +445,11 @@ func (s *Server) Version() string {
 	return s.version
 }
 
+// EngineVersion returns the underlying scafctl engine version string.
+func (s *Server) EngineVersion() string {
+	return s.engineVersion
+}
+
 // IsShuttingDown returns true if the server is in graceful shutdown.
 func (s *Server) IsShuttingDown() bool {
 	return atomic.LoadInt32(&s.isShuttingDown) == 1
@@ -468,6 +487,8 @@ func (s *Server) HandlerCtx() *HandlerContext {
 	hctx.CatalogIndex = s.catalogIndex
 	hctx.NewSolutionLoader = s.solutionLoader
 	hctx.DenyPolicy = s.denyPolicy
+	hctx.Version = s.version
+	hctx.EngineVersion = s.engineVersion
 	return hctx
 }
 

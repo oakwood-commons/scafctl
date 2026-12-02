@@ -113,7 +113,7 @@ func commandRemoteAdd(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ 
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.Name = args[0]
 
-			if configFlag := cmd.Root().Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
+			if configFlag := cmd.Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
 				opts.ConfigPath = configFlag.Value.String()
 			}
 
@@ -251,7 +251,7 @@ func commandRemoteRemove(cliParams *settings.Run, ioStreams *terminal.IOStreams,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.Name = args[0]
 
-			if configFlag := cmd.Root().Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
+			if configFlag := cmd.Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
 				opts.ConfigPath = configFlag.Value.String()
 			}
 
@@ -336,7 +336,7 @@ func commandRemoteDefault(cliParams *settings.Run, ioStreams *terminal.IOStreams
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.Name = args[0]
 
-			if configFlag := cmd.Root().Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
+			if configFlag := cmd.Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
 				opts.ConfigPath = configFlag.Value.String()
 			}
 
@@ -380,7 +380,7 @@ func commandRemoteSetDefaultDeprecated(cliParams *settings.Run, ioStreams *termi
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.Name = args[0]
 
-			if configFlag := cmd.Root().Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
+			if configFlag := cmd.Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
 				opts.ConfigPath = configFlag.Value.String()
 			}
 
@@ -479,7 +479,7 @@ func commandRemoteList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _
 			)
 
 			configPath := ""
-			if configFlag := cmd.Root().Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
+			if configFlag := cmd.Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
 				configPath = configFlag.Value.String()
 			}
 

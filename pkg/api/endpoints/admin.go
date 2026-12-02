@@ -18,10 +18,11 @@ import (
 // AdminInfoResponse wraps admin server info.
 type AdminInfoResponse struct {
 	Body struct {
-		Version   string `json:"version" maxLength:"50" doc:"Server version"`
-		Uptime    string `json:"uptime" maxLength:"50" doc:"Server uptime"`
-		StartTime string `json:"startTime" maxLength:"50" doc:"Server start time"`
-		Providers int    `json:"providers" doc:"Number of registered providers"`
+		Version       string `json:"version" maxLength:"64" doc:"Server version"`
+		EngineVersion string `json:"engineVersion,omitempty" maxLength:"64" doc:"Underlying scafctl engine version"`
+		Uptime        string `json:"uptime" maxLength:"50" doc:"Server uptime"`
+		StartTime     string `json:"startTime" maxLength:"50" doc:"Server start time"`
+		Providers     int    `json:"providers" doc:"Number of registered providers"`
 	}
 }
 
@@ -62,7 +63,8 @@ func RegisterAdminEndpoints(humaAPI huma.API, hctx *api.HandlerContext, prefix s
 		}
 
 		resp := &AdminInfoResponse{}
-		resp.Body.Version = settings.VersionInformation.BuildVersion
+		resp.Body.Version = hctx.EffectiveVersion()
+		resp.Body.EngineVersion = hctx.EffectiveEngineVersion()
 		resp.Body.Uptime = time.Since(hctx.StartTime).Round(time.Second).String()
 		resp.Body.StartTime = hctx.StartTime.Format(time.RFC3339)
 		resp.Body.Providers = providerCount

@@ -283,15 +283,17 @@ func commandCapability() *cobra.Command {
 func formatGetError(ctx context.Context, fallbackBin string, err error) string {
 	var reauth *gitcredential.ReauthRequiredError
 	if errors.As(err, &reauth) {
-		bin := settings.BinaryNameFromContext(ctx)
-		if strings.TrimSpace(bin) == "" {
-			bin = fallbackBin
+		inv := fallbackBin
+		if s, ok := settings.FromContext(ctx); ok && s != nil && strings.TrimSpace(s.BinaryName) != "" {
+			inv = settings.InvocationPrefix(s.BinaryName, s.CommandPrefix)
+		} else if strings.TrimSpace(inv) == "" {
+			inv = settings.CliBinaryName
 		}
 		profileArg := reauth.Profile
 		if profileArg == "" {
 			profileArg = auth.BuiltinProfileName
 		}
-		loginCmd := fmt.Sprintf("%s auth login %s --profile %s", bin, reauth.Handler, profileArg)
+		loginCmd := fmt.Sprintf("%s auth login %s --profile %s", inv, reauth.Handler, profileArg)
 		return fmt.Sprintf(
 			"no valid credentials for %s: run '%s' to re-authenticate (interactive login cannot run inside a credential-helper subprocess)",
 			reauth.ServerURL, loginCmd,

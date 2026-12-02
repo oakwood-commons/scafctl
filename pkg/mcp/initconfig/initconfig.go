@@ -66,6 +66,7 @@ type (
 		Scope, SkillDir             string
 		NoSkill, DryRun, Backup     bool
 		BinaryName, SkillSupplement string
+		CommandPrefix               []string
 		Env                         Env
 	}
 	FileAction struct {
@@ -117,8 +118,9 @@ func SkillName(binaryName string) string {
 	return cmp.Or(strings.TrimRight(s[:min(len(s), 64)], "-"), settings.CliBinaryName)
 }
 
-func renderSkillResolved(bin, skillID, supplement string) string {
-	out := strings.TrimRight(strings.NewReplacer("{{SKILL_NAME}}", skillID, "{{BINARY_NAME}}", bin).Replace(embeddedSkillTemplate), "\r\n") + "\n"
+func renderSkillResolved(bin, skillID, supplement string, cmdPrefix []string) string {
+	inv := settings.InvocationPrefix(bin, cmdPrefix)
+	out := strings.TrimRight(strings.NewReplacer("{{SKILL_NAME}}", skillID, "{{BINARY_NAME}}", inv).Replace(embeddedSkillTemplate), "\r\n") + "\n"
 	if extra := strings.TrimSpace(supplement); extra != "" {
 		out += "\n" + extra + "\n"
 	}
@@ -127,28 +129,64 @@ func renderSkillResolved(bin, skillID, supplement string) string {
 
 // RenderSkill renders the embedded authoring SKILL.md for binaryName and optional supplement.
 func RenderSkill(binaryName, supplement string) string {
-	return renderSkillResolved(cleanBin(binaryName, true), SkillName(cleanBin(binaryName, true)), supplement)
+	return renderSkillResolved(cleanBin(binaryName, true), SkillName(cleanBin(binaryName, true)), supplement, nil)
 }
 
-func resolveInputs(ctx context.Context, opts Options) (Scope, []Target, string, string, string, error) {
+func validateCommandPrefix(prefix []string) ([]string, error) {
+	if len(prefix) == 0 {
+		return nil, nil
+	}
+	cleaned := make([]string, 0, len(prefix))
+	for _, raw := range prefix {
+		seg := strings.TrimSpace(raw)
+		if seg == "" {
+			continue
+		}
+		if strings.HasPrefix(seg, "-") {
+			return nil, fmt.Errorf("invalid command prefix segment %q: must not start with '-'", seg)
+		}
+		for i := range len(seg) {
+			c := seg[i]
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' {
+				continue
+			}
+			return nil, fmt.Errorf("invalid command prefix segment %q: contains unsafe character", seg)
+		}
+		cleaned = append(cleaned, seg)
+	}
+	return cleaned, nil
+}
+
+func resolveInputs(ctx context.Context, opts Options) (Scope, []Target, string, string, string, []string, error) {
 	if opts.NoSkill && opts.SkillDir != "" {
-		return "", nil, "", "", "", fmt.Errorf("--no-skill and --skill-dir cannot be used together")
+		return "", nil, "", "", "", nil, fmt.Errorf("--no-skill and --skill-dir cannot be used together")
 	}
 	scope, err := ParseScope(opts.Scope)
 	if err != nil {
-		return "", nil, "", "", "", err
+		return "", nil, "", "", "", nil, err
 	}
 	targets, err := ParseTargets(opts.Targets)
+	if err != nil {
+		return "", nil, "", "", "", nil, err
+	}
 	bin := cleanBin(settings.BinaryNameFromContext(ctx), false)
 	if opts.BinaryName != "" {
 		bin = cleanBin(opts.BinaryName, true)
 	}
-	return scope, targets, bin, SkillName(bin), cmp.Or(opts.SkillSupplement, SkillSupplementFromContext(ctx)), err
+	rawPrefix := opts.CommandPrefix
+	if len(rawPrefix) == 0 {
+		rawPrefix = settings.CommandPrefixFromContext(ctx)
+	}
+	cmdPrefix, prefixErr := validateCommandPrefix(rawPrefix)
+	if prefixErr != nil {
+		return "", nil, "", "", "", nil, prefixErr
+	}
+	return scope, targets, bin, SkillName(bin), cmp.Or(opts.SkillSupplement, SkillSupplementFromContext(ctx)), cmdPrefix, nil
 }
 
 // RenderPrint builds a PrintOutput for stdout inspection without writing files.
 func RenderPrint(ctx context.Context, opts Options) (*PrintOutput, error) {
-	_, targets, bin, skillID, supp, err := resolveInputs(ctx, opts)
+	_, targets, bin, skillID, supp, cmdPrefix, err := resolveInputs(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +197,7 @@ func RenderPrint(ctx context.Context, opts Options) (*PrintOutput, error) {
 	if len(targets) == 1 {
 		chosen, targetLabel = targets[0], string(targets[0])
 	}
-	cfgBytes, err := marshalNewConfig(bin, serverEntrySpec(chosen, bin))
+	cfgBytes, err := marshalNewConfig(bin, serverEntrySpec(chosen, bin, cmdPrefix))
 	if err != nil {
 		return nil, err
 	}
@@ -167,14 +205,14 @@ func RenderPrint(ctx context.Context, opts Options) (*PrintOutput, error) {
 	_ = json.Unmarshal(cfgBytes, &parsed)
 	var skill string
 	if !opts.NoSkill {
-		skill = renderSkillResolved(bin, skillID, supp)
+		skill = renderSkillResolved(bin, skillID, supp, cmdPrefix)
 	}
 	return &PrintOutput{Target: targetLabel, ServerKey: bin, ConfigJSON: string(cfgBytes), Config: parsed, Skill: skill}, nil
 }
 
 // Run idempotently creates or updates MCP configuration files and SKILL.md files.
 func Run(ctx context.Context, opts Options) (*Result, error) {
-	scope, targets, bin, skillID, supp, err := resolveInputs(ctx, opts)
+	scope, targets, bin, skillID, supp, cmdPrefix, err := resolveInputs(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +222,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 	}
 
 	res := &Result{Scope: scope, Targets: targets, DryRun: opts.DryRun, Files: make([]FileAction, 0, len(targets)*2+1)}
-	skillBytes := []byte(renderSkillResolved(bin, skillID, supp))
+	skillBytes := []byte(renderSkillResolved(bin, skillID, supp, cmdPrefix))
 	seenSkills := make(map[string]bool, len(targets)+1)
 	staticSkill := func([]byte, bool) ([]byte, error) { return skillBytes, nil }
 	record := func(fullPath string, t Target, kind string, fn func([]byte, bool) ([]byte, error)) error {
@@ -199,7 +237,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		plan, err := resolveTargetPlan(t, scope, bin, skillID, env)
+		plan, err := resolveTargetPlan(t, scope, bin, skillID, cmdPrefix, env)
 		if err != nil {
 			return nil, err
 		}

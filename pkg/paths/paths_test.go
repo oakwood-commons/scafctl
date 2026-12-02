@@ -4,6 +4,7 @@
 package paths
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -497,4 +498,87 @@ func TestProviderSchemaCacheDir(t *testing.T) {
 	dir := ProviderSchemaCacheDir()
 	assert.NotEmpty(t, dir)
 	assert.Contains(t, dir, ProviderSchemaCacheDirName)
+}
+
+func TestSetAppName_RepeatableAndContext(t *testing.T) {
+	orig := AppName()
+	t.Cleanup(func() { SetAppName(orig) })
+
+	SetAppName("acme")
+	assert.Equal(t, "acme", AppName())
+
+	SetAppName("other-cli")
+	assert.Equal(t, "other-cli", AppName())
+
+	SetAppName("scafctl")
+	assert.Equal(t, "scafctl", AppName())
+
+	// Empty SetAppName is ignored.
+	SetAppName("")
+	assert.Equal(t, "scafctl", AppName())
+
+	ctx := WithAppName(context.Background(), "ctx-cli")
+	assert.Equal(t, "ctx-cli", AppNameFromContext(ctx))
+	assert.Equal(t, "scafctl", AppNameFromContext(context.Background()))
+}
+
+func TestPathsFor_ExplicitAppNameDoesNotMutateGlobal(t *testing.T) {
+	cfgHome := t.TempDir()
+	dataHome := t.TempDir()
+	cacheHome := t.TempDir()
+	rtDir := t.TempDir()
+	t.Setenv(EnvConfigHome, cfgHome)
+	t.Setenv(EnvDataHome, dataHome)
+	t.Setenv(EnvCacheHome, cacheHome)
+	t.Setenv("XDG_RUNTIME_DIR", rtDir)
+	xdg.Reload()
+	defer xdg.Reload()
+
+	orig := AppName()
+	assert.Equal(t, filepath.Join(cfgHome, "acme"), ConfigDirFor("acme"))
+	assert.Equal(t, filepath.Join(dataHome, "acme"), DataDirFor("acme"))
+	assert.Equal(t, filepath.Join(dataHome, "acme", SecretsDirName), SecretsDirPathFor("acme"))
+	assert.Equal(t, filepath.Join(dataHome, "acme", CatalogDirName), CatalogDirFor("acme"))
+	assert.Equal(t, filepath.Join(cacheHome, "acme"), CacheDirFor("acme"))
+	assert.Equal(t, filepath.Join(cacheHome, "acme", HTTPCacheDirName), HTTPCacheDirFor("acme"))
+	assert.Equal(t, filepath.Join(cacheHome, "acme", BuildCacheDirName), BuildCacheDirFor("acme"))
+	assert.Equal(t, filepath.Join(cacheHome, "acme", PluginCacheDirName), PluginCacheDirFor("acme"))
+	assert.Equal(t, filepath.Join(cacheHome, "acme", ProviderSchemaCacheDirName), ProviderSchemaCacheDirFor("acme"))
+	assert.Equal(t, filepath.Join(rtDir, "acme"), RuntimeDirFor("acme"))
+
+	cfgFile, err := ConfigFileFor("acme")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(cfgHome, "acme", ConfigFileName), cfgFile)
+	require.NoError(t, os.WriteFile(cfgFile, []byte("version: 1\n"), 0o600))
+
+	found, err := SearchConfigFileFor("acme")
+	require.NoError(t, err)
+	assert.Equal(t, cfgFile, found)
+
+	secDir, err := SecretsDirFor("acme")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dataHome, "acme", SecretsDirName), secDir)
+
+	all := AllPathsFor("acme")
+	require.NotEmpty(t, all)
+	for _, info := range all {
+		assert.Contains(t, info.Path, "acme")
+	}
+	for _, osName := range []string{"linux", "darwin", "windows"} {
+		ill := IllustrativePathsFor(osName, "acme")
+		require.NotEmpty(t, ill)
+		for _, info := range ill {
+			assert.Contains(t, info.Path, "acme")
+		}
+	}
+
+	assert.Equal(t, orig, AppName())
+}
+
+func BenchmarkConfigDirFor(b *testing.B) {
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = ConfigDirFor("acme")
+	}
 }

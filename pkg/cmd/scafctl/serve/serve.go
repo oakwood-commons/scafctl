@@ -151,7 +151,7 @@ func runServe(ctx context.Context, opts *Options) error {
 	var officialReg *official.Registry
 	if cfg.Settings.DisableOfficialProviders {
 		lgr.V(1).Info("official provider auto-resolution disabled by settings")
-	} else {
+	} else if officialReg = official.RegistryFromContext(ctx); officialReg == nil {
 		officialReg = official.NewRegistry()
 	}
 
@@ -224,7 +224,8 @@ func runServe(ctx context.Context, opts *Options) error {
 		api.WithServerRegistry(reg),
 		api.WithServerCompositeRegistry(compositeReg),
 		api.WithServerContext(ctx),
-		api.WithServerVersion(settings.VersionInformation.BuildVersion),
+		api.WithServerVersion(settings.EffectiveVersionFromContext(ctx)),
+		api.WithServerEngineVersion(settings.EngineVersion()),
 		api.WithServerPluginPool(pluginPool),
 		api.WithServerCatalogIndex(catalogIndex),
 	}

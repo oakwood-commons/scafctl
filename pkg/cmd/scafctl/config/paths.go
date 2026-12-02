@@ -150,9 +150,9 @@ func (o *PathsOptions) Run(ctx context.Context) error {
 
 	var pathInfos []paths.PathInfo
 	if isIllustrative {
-		pathInfos = paths.IllustrativePaths(targetPlatform)
+		pathInfos = paths.IllustrativePathsFor(targetPlatform, o.BinaryName)
 	} else {
-		pathInfos = paths.AllPaths()
+		pathInfos = paths.AllPathsFor(o.BinaryName)
 	}
 
 	rows := buildPathRows(pathInfos, targetPlatform, isIllustrative)
@@ -291,7 +291,7 @@ type configSource struct {
 // config, and SCAFCTL_* environment overrides) are surfaced separately by the
 // stderr note. Returns nil when the config path cannot be resolved.
 func (o *PathsOptions) configSourceInfos() []configSource {
-	configPath, err := paths.ConfigFile()
+	configPath, err := paths.ConfigFileFor(o.BinaryName)
 	if err != nil {
 		return nil
 	}

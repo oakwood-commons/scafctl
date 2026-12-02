@@ -13,11 +13,11 @@ OTLP endpoint every signal is exported for backend analysis.
 
 ## Overview
 
-| Signal  | Default output | With `--otel-endpoint` |
-|---------|---------------|------------------------|
-| Logs    | slog text/JSON → stderr (via `--log-level`) | Also batched via OTLP gRPC |
-| Traces  | Disabled (noop) | Exported via OTLP gRPC |
-| Metrics | Prometheus `/metrics` (MCP server) | Also pushed via OTLP gRPC |
+| Signal  | Default output | With `--otel-endpoint` or `telemetry.endpoint` |
+|---------|---------------|-------------------------------------------------|
+| Logs    | slog text/JSON -> stderr (via `--log-level`) | Also batched via OTLP (`grpc` or `http/protobuf`) |
+| Traces  | Disabled (noop) | Exported via OTLP (`grpc` or `http/protobuf`) |
+| Metrics | Prometheus `/metrics` (MCP server) | Also pushed via OTLP (`grpc` or `http/protobuf`) |
 
 ---
 
@@ -27,16 +27,17 @@ OTLP endpoint every signal is exported for backend analysis.
 
 {{< shell-toggle >}}
 {{< shell-pane "bash" >}}
-```bash
-# Point at a local OTel Collector
+~~~bash
+# Point at a local OTel Collector (gRPC default)
 scafctl run solution -f solution.yaml \
   --otel-endpoint localhost:4317 \
   --otel-insecure          # disable TLS (development only)
 
-# Override with environment variable instead
-OTEL_EXPORTER_OTLP_ENDPOINT=localhost:4317 \
+# Override with environment variables (OTLP/HTTP)
+OTEL_EXPORTER_OTLP_ENDPOINT=https://otel.example.com \
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf \
   scafctl run solution -f solution.yaml
-```
+~~~
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
 ~~~powershell
@@ -52,10 +53,39 @@ scafctl run solution -f solution.yaml
 {{< /shell-pane >}}
 {{< /shell-toggle >}}
 
-| Flag | Env override | Default | Description |
-|------|-------------|---------|-------------|
-| `--otel-endpoint` | `OTEL_EXPORTER_OTLP_ENDPOINT` | _(none)_ | OTLP gRPC endpoint. When unset, tracing is disabled (noop). |
-| `--otel-insecure` | _(none)_ | `false` | Skip TLS verification. Use in local dev only. |
+| Flag / Env | Env override | Default | Description |
+|------------|-------------|---------|-------------|
+| `--otel-endpoint` | `OTEL_EXPORTER_OTLP_ENDPOINT` | _(none)_ | OTLP collector endpoint (`host:port` or `http(s)://host[:port][/path]`). When unset, remote export is disabled (noop). |
+| `--otel-insecure` | `OTEL_EXPORTER_OTLP_INSECURE` | `false` | Skip TLS verification. Use in local dev only. |
+| _(config)_ | `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` | OTLP transport protocol: `grpc` or `http/protobuf`. |
+| _(config)_ | `OTEL_EXPORTER_OTLP_HEADERS` | _(none)_ | Comma-separated `key=value` request headers (values redacted in `config view`). |
+| _(config)_ | `OTEL_EXPORTER_OTLP_CERTIFICATE` | _(none)_ | Path to PEM-encoded CA bundle appended to system roots. |
+
+### Persistent `config.yaml` (OTLP/HTTP, Private PKI & Non-Interactive Auth)
+
+~~~yaml
+telemetry:
+  enabled: true
+  endpoint: "https://otel-gateway.example.com"
+  protocol: "http/protobuf"
+  caFile: "/etc/ssl/certs/internal-ca.pem"
+  headers:
+    X-Tenant: "platform"
+  authProvider: "entra"              # or "entra@work" for a named profile
+  authScope: "api://otel/.default"
+  shutdownTimeout: "1500ms"
+~~~
+
+When `telemetry.protocol: http/protobuf` is configured, scafctl honors `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY`. When `telemetry.authProvider` is set, cached OAuth tokens are injected non-interactively (never prompting for login or blocking CLI startup). Unreachable collectors time out silently within `shutdownTimeout` (`1500ms` default) unless `--debug` is active.
+
+### Opting Out (`DO_NOT_TRACK` & `OTEL_SDK_DISABLED`)
+
+Users and CI environments can disable remote telemetry export (including defaults shipped by an embedded CLI) via any of:
+
+- `telemetry.enabled: false` in `config.yaml` or `config.d/*.yaml`
+- `DO_NOT_TRACK=1` (any non-empty value other than `0` or `false`)
+- `OTEL_SDK_DISABLED=true`
+- `SCAFCTL_TELEMETRY_DISABLED=true` (or `<BINARY>_TELEMETRY_DISABLED=true` for embedded CLIs)
 
 ---
 
@@ -66,8 +96,8 @@ scafctl run solution -f solution.yaml
 Logs use the `go-logr/logr` interface throughout the codebase. The underlying
 sink is a `multiSink` that fans out to:
 
-1. **slog handler** → stderr (text or JSON via `--log-format`)
-2. **otellogr bridge** → OTel `LoggerProvider` → OTLP when `--otel-endpoint` is set
+1. **slog handler** -> stderr (text or JSON via `--log-format`)
+2. **otellogr bridge** -> OTel `LoggerProvider` -> OTLP when an endpoint is set
 
 When no OTLP endpoint is configured, only the slog handler is active -- no OTel
 log records are emitted to stderr. When an active span is in scope, the OTLP log
@@ -147,8 +177,8 @@ scafctl run solution -f solution.yaml --otel-insecure
 ### Metrics
 
 Metrics are exported via the Prometheus bridge exporter. The MCP server exposes
-a `/metrics` endpoint (Prometheus scrape format). When `--otel-endpoint` is set,
-the same metrics are also pushed via OTLP gRPC at the default push interval.
+a `/metrics` endpoint (Prometheus scrape format). When an OTLP endpoint is set,
+the same metrics are also pushed via OTLP (`grpc` or `http/protobuf`).
 
 Key metrics:
 
@@ -266,8 +296,9 @@ Every span, metric, and log record produced by scafctl includes:
 
 | Attribute | Value |
 |-----------|-------|
-| `service.name` | `scafctl` |
-| `service.version` | Build version (e.g. `1.2.3`) |
+| `service.name` | `scafctl` (or embedder `BinaryName` / `telemetry.serviceName`) |
+| `service.version` | Build version or embedder `VersionExtra.BuildVersion` (e.g. `1.2.3`) |
+| `scafctl.engine.version` | Underlying `scafctl` Go module build version |
 | `commit` | Git commit SHA |
 | `build_time` | Binary build timestamp |
 | `os.type` | Host OS (e.g. `darwin`, `linux`) |

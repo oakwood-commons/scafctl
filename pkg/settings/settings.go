@@ -19,7 +19,14 @@ import (
 )
 
 const (
+	// CliBinaryName is the default standalone binary name.
 	CliBinaryName = "scafctl"
+
+	// ModulePath is the Go module path for the scafctl engine.
+	ModulePath = "github.com/oakwood-commons/scafctl"
+
+	// DefaultBuildVersion is the uninjected default value of VersionInformation.BuildVersion.
+	DefaultBuildVersion = "v0.0.0-nightly"
 )
 
 // safeNameRe matches characters that are NOT alphanumeric, underscore, hyphen, or dot.
@@ -286,13 +293,37 @@ func ParseValidationErrorPolicy(s string) (ValidationErrorPolicy, error) {
 
 // OTel / telemetry defaults
 const (
+	// OTelProtocolGRPC is the OTLP/gRPC transport protocol identifier.
+	OTelProtocolGRPC = "grpc"
+
+	// OTelProtocolHTTPProtobuf is the OTLP/HTTP protobuf transport protocol identifier.
+	OTelProtocolHTTPProtobuf = "http/protobuf"
+
+	// DefaultOTelProtocol is the default OTLP transport protocol when unset.
+	DefaultOTelProtocol = OTelProtocolGRPC
+
 	// DefaultOTelSamplerType is the default trace sampler. always_on means every
 	// span is recorded (appropriate for a CLI tool with low call volume).
 	DefaultOTelSamplerType = "always_on"
 
 	// DefaultOTelSamplerArg is the default argument for the sampler.
-	// For traceidratio this is the sampling probability (0.0–1.0).
+	// For traceidratio this is the sampling probability (0.0-1.0).
 	DefaultOTelSamplerArg = 1.0
+
+	// DefaultOTelShutdownTimeout bounds CLI exit flush time when a collector is unreachable.
+	DefaultOTelShutdownTimeout = 1500 * time.Millisecond
+
+	// DefaultOTelExportTimeout is the per-batch OTLP HTTP export timeout.
+	DefaultOTelExportTimeout = 10 * time.Second
+
+	// DefaultOTelAuthTokenTimeout bounds non-interactive auth token lookup during telemetry export.
+	DefaultOTelAuthTokenTimeout = 1 * time.Second
+
+	// MaxOTelCAFileBytes caps custom CA bundle file reads (1 MiB).
+	MaxOTelCAFileBytes = 1 << 20
+
+	// MaxTelemetryHeaders caps static telemetry.headers map entries.
+	MaxTelemetryHeaders = 32
 )
 
 // CEL defaults
@@ -699,7 +730,7 @@ func HTTPCacheKeyPrefixFor(binaryName string) string {
 
 var VersionInformation = VersionInfo{
 	Commit:       "unknown",
-	BuildVersion: "v0.0.0-nightly",
+	BuildVersion: DefaultBuildVersion,
 	BuildTime:    "unknown",
 }
 
@@ -768,6 +799,12 @@ type Run struct {
 	// populated from configuration rather than an embedder RootOptions override,
 	// allowing long-lived servers to refresh from reloaded config in context.
 	SolutionDiscoveryFromConfig bool `json:"-" yaml:"-"`
+
+	// CommandPrefix holds the parent subcommand path segments when Root() is
+	// mounted beneath an embedding CLI's parent Cobra command (for example
+	// []string{"workflow"} when invoked as "acme workflow ..."). Empty when
+	// Root() is the top-level CLI command.
+	CommandPrefix []string `json:"-" yaml:"-"`
 }
 
 // NewCliParams initializes and returns a pointer to a Run struct with default CLI parameters.

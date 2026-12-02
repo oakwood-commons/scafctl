@@ -20,16 +20,22 @@ type configReloader struct {
 	loadedAt time.Time
 	ttl      time.Duration
 	logger   logr.Logger
+	loadFn   func() (*config.Config, error)
 }
 
 // newConfigReloader creates a reloader that caches config for the given TTL.
 // An initial config snapshot may be provided; if nil, the first call to
 // Config() will load from disk.
 func newConfigReloader(initial *config.Config, ttl time.Duration, logger logr.Logger) *configReloader {
+	return newConfigReloaderWithLoader(initial, ttl, logger, nil)
+}
+
+func newConfigReloaderWithLoader(initial *config.Config, ttl time.Duration, logger logr.Logger, loadFn func() (*config.Config, error)) *configReloader {
 	r := &configReloader{
 		cached: initial,
 		ttl:    ttl,
 		logger: logger,
+		loadFn: loadFn,
 	}
 	if initial != nil {
 		r.loadedAt = time.Now()
@@ -49,11 +55,18 @@ func (r *configReloader) Config() *config.Config {
 		return r.cached
 	}
 
-	// Reset the global singleton first so Global() re-reads from disk
-	// instead of returning its cached in-memory value.
-	config.ResetGlobal()
-
-	cfg, err := config.Global()
+	var (
+		cfg *config.Config
+		err error
+	)
+	if r.loadFn != nil {
+		cfg, err = r.loadFn()
+	} else {
+		// Reset the global singleton first so Global() re-reads from disk
+		// instead of returning its cached in-memory value.
+		config.ResetGlobal()
+		cfg, err = config.Global()
+	}
 	if err != nil {
 		r.logger.V(1).Info("config reload failed, using cached value", "error", err)
 		return r.cached

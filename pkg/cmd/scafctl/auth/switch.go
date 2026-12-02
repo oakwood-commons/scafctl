@@ -113,10 +113,10 @@ func CommandSwitch(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 
 			// Load config manager and set activeProfile
 			var configPathOpt string
-			if configFlag := cmd.Root().Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
+			if configFlag := cmd.Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
 				configPathOpt = configFlag.Value.String()
 			}
-			mgr := appconfig.NewManager(configPathOpt)
+			mgr := appconfig.NewManager(configPathOpt, appconfig.ManagerOptionsFromContext(ctx)...)
 			cfg, err := mgr.Load()
 			if err != nil {
 				err = fmt.Errorf("failed to load config: %w", err)

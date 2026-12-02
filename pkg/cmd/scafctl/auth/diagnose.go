@@ -211,7 +211,7 @@ func CommandDiagnose(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 			}
 
 			// ── 2. Config file ────────────────────────────────────────────────
-			cfgPath, cfgPathErr := paths.SearchConfigFile()
+			cfgPath, cfgPathErr := paths.SearchConfigFileFor(cliParams.BinaryName)
 			if cfgPathErr != nil {
 				addCheck(diagnose.Check{
 					Category: "config",

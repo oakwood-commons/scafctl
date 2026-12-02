@@ -84,7 +84,7 @@ Use --kind to filter by capability type:
 			}
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			opts.rootCmd = cmd.Root()
+			opts.rootCmd = scafctlSubtreeRoot(cmd)
 			return runList(cmd.Context(), opts)
 		},
 	}
@@ -157,7 +157,8 @@ func buildListServer(ctx context.Context, opts *ListOptions) (*mcpserver.Server,
 		mcpserver.WithServerLogger(*lgr),
 		mcpserver.WithServerRegistry(reg),
 		mcpserver.WithServerContext(ctx),
-		mcpserver.WithServerVersion(settings.VersionInformation.BuildVersion),
+		mcpserver.WithServerVersion(settings.EffectiveVersionFromContext(ctx)),
+		mcpserver.WithServerEngineVersion(settings.EngineVersion()),
 	}
 	if s, ok := settings.FromContext(ctx); ok && s.BinaryName != "" {
 		serverOpts = append(serverOpts, mcpserver.WithServerName(s.BinaryName))

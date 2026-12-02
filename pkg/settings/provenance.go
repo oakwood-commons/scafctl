@@ -3,7 +3,84 @@
 
 package settings
 
-import "context"
+import (
+	"context"
+	"runtime/debug"
+	"strings"
+)
+
+var readBuildInfo = debug.ReadBuildInfo
+
+// EngineVersion returns the effective scafctl engine version.
+//
+// When scafctl is built directly with ldflags (setting VersionInformation.BuildVersion
+// to a value other than DefaultBuildVersion), that build version takes precedence.
+// When scafctl is imported as a Go library by an embedder (leaving
+// VersionInformation.BuildVersion at DefaultBuildVersion), EngineVersion reads
+// the dependency version for github.com/oakwood-commons/scafctl from Go module
+// build metadata via runtime/debug.ReadBuildInfo(), falling back to
+// VersionInformation.BuildVersion when module info is unavailable.
+func EngineVersion() string {
+	return engineVersionFrom(VersionInformation.BuildVersion, readBuildInfo)
+}
+
+func engineVersionFrom(buildVer string, buildInfoFn func() (*debug.BuildInfo, bool)) string {
+	trimmed := strings.TrimSpace(buildVer)
+	if trimmed != "" && trimmed != DefaultBuildVersion && trimmed != "dev" {
+		return trimmed
+	}
+	if buildInfoFn != nil {
+		if bi, ok := buildInfoFn(); ok && bi != nil {
+			for _, dep := range bi.Deps {
+				if dep == nil || dep.Path != ModulePath {
+					continue
+				}
+				if dep.Replace != nil {
+					if rv := strings.TrimSpace(dep.Replace.Version); rv != "" && rv != "(devel)" {
+						return rv
+					}
+				}
+				if dv := strings.TrimSpace(dep.Version); dv != "" && dv != "(devel)" {
+					return dv
+				}
+			}
+			if bi.Main.Path == ModulePath {
+				if mv := strings.TrimSpace(bi.Main.Version); mv != "" && mv != "(devel)" {
+					return mv
+				}
+			}
+		}
+	}
+	if trimmed != "" {
+		return trimmed
+	}
+	return DefaultBuildVersion
+}
+
+// EffectiveServiceVersion returns the version string to advertise for the
+// running CLI or server: versionExtra.BuildVersion when supplied by an embedder,
+// otherwise EngineVersion().
+func EffectiveServiceVersion(versionExtra *VersionInfo) string {
+	if versionExtra != nil {
+		if v := strings.TrimSpace(versionExtra.BuildVersion); v != "" {
+			return v
+		}
+	}
+	return EngineVersion()
+}
+
+// EffectiveVersionFromContext returns the embedder version stored on ctx when
+// non-empty, falling back to EngineVersion().
+func EffectiveVersionFromContext(ctx context.Context) string {
+	if ctx != nil {
+		if s, ok := FromContext(ctx); ok && s != nil {
+			if v := strings.TrimSpace(s.EmbedderVersion); v != "" {
+				return v
+			}
+		}
+	}
+	return EngineVersion()
+}
 
 // RuntimeProvenance is the primitive, dependency-free description of who
 // performed a run: the execution engine (the scafctl library) and the invoking
@@ -49,10 +126,10 @@ func (p RuntimeProvenance) ResolvedCLIVersion() string {
 //
 // engineVersion is passed explicitly so callers that already hold a build
 // version string (e.g. snapshot capture) stay authoritative; when empty it
-// falls back to VersionInformation.BuildVersion.
+// falls back to EngineVersion().
 func RuntimeProvenanceFromContext(ctx context.Context, engineVersion string) RuntimeProvenance {
 	if engineVersion == "" {
-		engineVersion = VersionInformation.BuildVersion
+		engineVersion = EngineVersion()
 	}
 	p := RuntimeProvenance{
 		EngineName:    CliBinaryName,

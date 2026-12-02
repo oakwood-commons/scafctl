@@ -248,6 +248,7 @@ func runFunctional(ctx context.Context, opts *FunctionalOptions) error {
 	runner := &soltesting.Runner{
 		BinaryPath:      binaryPath,
 		BinaryName:      settings.BinaryNameFromContext(ctx),
+		CommandPrefix:   settings.CommandPrefixFromContext(ctx),
 		Concurrency:     concurrency,
 		FailFast:        opts.FailFast,
 		UpdateSnapshots: opts.UpdateSnapshots,
@@ -365,6 +366,7 @@ func runWatchMode(ctx context.Context, opts *FunctionalOptions, w *writer.Writer
 	runner := &soltesting.Runner{
 		BinaryPath:      binaryPath,
 		BinaryName:      settings.BinaryNameFromContext(ctx),
+		CommandPrefix:   settings.CommandPrefixFromContext(ctx),
 		Concurrency:     concurrency,
 		FailFast:        opts.FailFast,
 		UpdateSnapshots: opts.UpdateSnapshots,

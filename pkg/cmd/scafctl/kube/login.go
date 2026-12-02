@@ -294,7 +294,7 @@ func saveClusterAlias(cmd *cobra.Command, w *writer.Writer, name string, res *ku
 		_, existed := cfg.Kube.Clusters.Aliases[name]
 		cfg.Kube.Clusters.Aliases[name] = alias
 		return existed
-	})
+	}, config.ManagerOptionsFromContext(cmd.Context())...)
 }
 
 // loginTUIEligibleFormat reports whether the requested output format permits the

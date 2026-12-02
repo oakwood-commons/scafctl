@@ -23,7 +23,7 @@ func BenchmarkUpsertJSONC(b *testing.B) {
   }
 }
 `)
-	spec := serverEntrySpec(TargetOpenCode, "scafctl")
+	spec := serverEntrySpec(TargetOpenCode, "scafctl", nil)
 
 	b.ReportAllocs()
 	b.ResetTimer()

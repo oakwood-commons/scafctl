@@ -74,3 +74,39 @@ func TestGenerateConfigSchema_HTTPClientProperties(t *testing.T) {
 		assert.Contains(t, httpClientProps, prop, "httpClient should have %s property", prop)
 	}
 }
+
+func TestGenerateConfigSchema_TelemetryProperties(t *testing.T) {
+	t.Parallel()
+
+	schemaBytes, err := GenerateConfigSchema()
+	require.NoError(t, err)
+
+	var schema map[string]any
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(schemaBytes, &schema))
+
+	props := schema["properties"].(map[string]any)
+	tel, ok := props["telemetry"].(map[string]any)
+	require.True(t, ok, "schema should have telemetry property")
+
+	telProps, ok := tel["properties"].(map[string]any)
+	require.True(t, ok, "telemetry should have properties")
+
+	for _, prop := range []string{
+		"enabled",
+		"endpoint",
+		"protocol",
+		"insecure",
+		"serviceName",
+		"samplerType",
+		"samplerArg",
+		"headers",
+		"caFile",
+		"caCert",
+		"authProvider",
+		"authScope",
+		"shutdownTimeout",
+	} {
+		assert.Contains(t, telProps, prop, "telemetry should have %s property", prop)
+	}
+}

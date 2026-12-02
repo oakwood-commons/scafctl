@@ -313,11 +313,12 @@ func (o *CmdOptionsVersion) GetSolution(ctx context.Context) error {
 	}
 
 	bin := o.binaryName()
+	invPrefix := settings.InvocationPrefix(bin, settings.CommandPrefixFromContext(ctx))
 	noColor := o.CliParams != nil && o.CliParams.NoColor
 	kvxOpts := flags.ToKvxOutputOptions(&o.KvxOutputFlags,
 		kvx.WithOutputContext(ctx),
 		kvx.WithOutputNoColor(noColor),
-		kvx.WithOutputAppName(bin+" get solution"),
+		kvx.WithOutputAppName(invPrefix+" get solution"),
 		kvx.WithIOStreams(o.IOStreams),
 	)
 
@@ -333,7 +334,7 @@ func (o *CmdOptionsVersion) GetSolution(ctx context.Context) error {
 	}
 
 	if o.Usage {
-		usage, uErr := inspect.BuildUsage(ctx, sol, o.File, bin, runCmdOpts...)
+		usage, uErr := inspect.BuildUsage(ctx, sol, o.File, invPrefix, runCmdOpts...)
 		if uErr != nil {
 			if w != nil {
 				w.Errorf("%v", uErr)
@@ -353,7 +354,7 @@ func (o *CmdOptionsVersion) GetSolution(ctx context.Context) error {
 	}
 
 	exp := inspect.BuildSolutionExplanation(sol)
-	result := buildInspectResult(exp, sol, o.File, bin, runCmdOpts...)
+	result := buildInspectResult(exp, sol, o.File, invPrefix, runCmdOpts...)
 	if writeErr := kvxOpts.Write(result); writeErr != nil {
 		if w != nil {
 			w.Errorf("%v", writeErr)

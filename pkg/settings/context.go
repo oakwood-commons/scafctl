@@ -6,6 +6,8 @@ package settings
 import (
 	"context"
 	"os"
+	"slices"
+	"strings"
 )
 
 type contextKey string
@@ -35,10 +37,51 @@ func FromContext(ctx context.Context) (*Run, bool) {
 // BinaryNameFromContext returns the configured binary name from context.
 // Returns CliBinaryName when settings are absent or BinaryName is empty.
 func BinaryNameFromContext(ctx context.Context) string {
-	if s, ok := FromContext(ctx); ok && s.BinaryName != "" {
+	if ctx == nil {
+		return CliBinaryName
+	}
+	if s, ok := FromContext(ctx); ok && s != nil && s.BinaryName != "" {
 		return s.BinaryName
 	}
 	return CliBinaryName
+}
+
+// CommandPrefixFromContext returns a copy of the subcommand mount prefix stored
+// on ctx (for example []string{"workflow"} when mounted as "acme workflow").
+// Returns nil when Root() is unmounted or settings are absent.
+func CommandPrefixFromContext(ctx context.Context) []string {
+	if ctx == nil {
+		return nil
+	}
+	if s, ok := FromContext(ctx); ok && s != nil && len(s.CommandPrefix) > 0 {
+		return slices.Clone(s.CommandPrefix)
+	}
+	return nil
+}
+
+// InvocationPrefix formats the human/CLI command prefix combining binaryName
+// and optional subcommand mount segments (e.g., "acme" or "acme workflow").
+func InvocationPrefix(binaryName string, commandPrefix []string) string {
+	bin := strings.TrimSpace(binaryName)
+	if bin == "" {
+		bin = CliBinaryName
+	}
+	if len(commandPrefix) == 0 {
+		return bin
+	}
+	parts := []string{bin}
+	for _, seg := range commandPrefix {
+		if t := strings.TrimSpace(seg); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+// InvocationPrefixFromContext returns the full CLI invocation prefix from ctx
+// (e.g., "scafctl", "acme", or "acme workflow").
+func InvocationPrefixFromContext(ctx context.Context) string {
+	return InvocationPrefix(BinaryNameFromContext(ctx), CommandPrefixFromContext(ctx))
 }
 
 // WithMockedResolversFile stores the path to a mocked resolvers JSON file in the context.

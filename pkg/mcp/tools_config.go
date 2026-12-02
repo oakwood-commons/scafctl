@@ -15,7 +15,7 @@ import (
 // registerConfigTools registers configuration-related MCP tools.
 func (s *Server) registerConfigTools() {
 	getConfigTool := mcp.NewTool("get_config",
-		mcp.WithDescription(fmt.Sprintf("Return the current %s configuration. Shows catalogs, settings, logging, HTTP client, CEL, resolver, action, auth, build, discovery, and apiServer configuration. Use the optional 'section' parameter to retrieve only a specific section. Sensitive fields (client secrets, tokens) are redacted.", s.name)),
+		mcp.WithDescription(fmt.Sprintf("Return the current %s configuration. Shows catalogs, settings, logging, telemetry, HTTP client, CEL, goTemplate, resolver, action, auth, build, discovery, plugins, kube, and apiServer configuration. Use the optional 'section' parameter to retrieve only a specific section. Sensitive fields (client secrets, tokens, static headers) are redacted.", s.name)),
 		mcp.WithTitleAnnotation("Get Configuration"),
 		mcp.WithToolIcons(toolIcons["config"]),
 		mcp.WithReadOnlyHintAnnotation(true),
@@ -24,7 +24,7 @@ func (s *Server) registerConfigTools() {
 		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithRawOutputSchema(outputSchemaGetConfig),
 		mcp.WithString("section",
-			mcp.Description("Optional section to retrieve: 'catalogs', 'settings', 'logging', 'httpClient', 'cel', 'resolver', 'action', 'auth', 'build', 'discovery', 'apiServer'. Omit to return the full configuration."),
+			mcp.Description("Optional section to retrieve: 'catalogs', 'settings', 'logging', 'telemetry', 'httpClient', 'cel', 'goTemplate', 'resolver', 'action', 'auth', 'build', 'discovery', 'plugins', 'kube', 'apiServer'. Omit to return the full configuration."),
 		),
 	)
 	s.addTool(getConfigTool, s.handleGetConfig)
@@ -64,13 +64,17 @@ func (s *Server) handleGetConfig(_ context.Context, request mcp.CallToolRequest)
 		"catalogs":   sanitized.Catalogs,
 		"settings":   sanitized.Settings,
 		"logging":    sanitized.Logging,
+		"telemetry":  sanitized.Telemetry,
 		"httpClient": sanitized.HTTPClient,
 		"cel":        sanitized.CEL,
+		"goTemplate": sanitized.GoTemplate,
 		"resolver":   sanitized.Resolver,
 		"action":     sanitized.Action,
 		"auth":       sanitized.Auth,
 		"build":      sanitized.Build,
 		"discovery":  sanitized.Discovery,
+		"plugins":    sanitized.Plugins,
+		"kube":       sanitized.Kube,
 		"apiServer":  sanitized.APIServer,
 	}
 
@@ -92,7 +96,7 @@ func (s *Server) handleGetConfig(_ context.Context, request mcp.CallToolRequest)
 	})
 }
 
-// handleGetConfigPaths returns all XDG-compliant filesystem paths used by scafctl.
+// handleGetConfigPaths returns all XDG-compliant filesystem paths used by the configured application.
 func (s *Server) handleGetConfigPaths(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	type pathEntry struct {
 		Name        string `json:"name"`
@@ -102,16 +106,16 @@ func (s *Server) handleGetConfigPaths(_ context.Context, _ mcp.CallToolRequest) 
 	}
 
 	entries := []pathEntry{
-		{Name: "config", Path: paths.ConfigDir(), Description: "Configuration files (config.yaml)", XDGVariable: "XDG_CONFIG_HOME"},
-		{Name: "data", Path: paths.DataDir(), Description: "Application data", XDGVariable: "XDG_DATA_HOME"},
-		{Name: "cache", Path: paths.CacheDir(), Description: "Cache root", XDGVariable: "XDG_CACHE_HOME"},
-		{Name: "catalog", Path: paths.CatalogDir(), Description: "Local artifact catalogs", XDGVariable: "XDG_DATA_HOME"},
-		{Name: "secrets", Path: paths.SecretsDirPath(), Description: "Credential storage", XDGVariable: "XDG_DATA_HOME"},
-		{Name: "httpCache", Path: paths.HTTPCacheDir(), Description: "HTTP response cache", XDGVariable: "XDG_CACHE_HOME"},
-		{Name: "buildCache", Path: paths.BuildCacheDir(), Description: "Build cache for solutions", XDGVariable: "XDG_CACHE_HOME"},
-		{Name: "plugins", Path: paths.PluginCacheDir(), Description: "Plugin cache", XDGVariable: "XDG_CACHE_HOME"},
-		{Name: "providerSchemas", Path: paths.ProviderSchemaCacheDir(), Description: "Cached provider descriptor schemas for offline access", XDGVariable: "XDG_CACHE_HOME"},
-		{Name: "runtime", Path: paths.RuntimeDir(), Description: "Runtime sockets and pipes", XDGVariable: "XDG_RUNTIME_DIR"},
+		{Name: "config", Path: paths.ConfigDirFor(s.name), Description: "Configuration files (config.yaml)", XDGVariable: "XDG_CONFIG_HOME"},
+		{Name: "data", Path: paths.DataDirFor(s.name), Description: "Application data", XDGVariable: "XDG_DATA_HOME"},
+		{Name: "cache", Path: paths.CacheDirFor(s.name), Description: "Cache root", XDGVariable: "XDG_CACHE_HOME"},
+		{Name: "catalog", Path: paths.CatalogDirFor(s.name), Description: "Local artifact catalogs", XDGVariable: "XDG_DATA_HOME"},
+		{Name: "secrets", Path: paths.SecretsDirPathFor(s.name), Description: "Credential storage", XDGVariable: "XDG_DATA_HOME"},
+		{Name: "httpCache", Path: paths.HTTPCacheDirFor(s.name), Description: "HTTP response cache", XDGVariable: "XDG_CACHE_HOME"},
+		{Name: "buildCache", Path: paths.BuildCacheDirFor(s.name), Description: "Build cache for solutions", XDGVariable: "XDG_CACHE_HOME"},
+		{Name: "plugins", Path: paths.PluginCacheDirFor(s.name), Description: "Plugin cache", XDGVariable: "XDG_CACHE_HOME"},
+		{Name: "providerSchemas", Path: paths.ProviderSchemaCacheDirFor(s.name), Description: "Cached provider descriptor schemas for offline access", XDGVariable: "XDG_CACHE_HOME"},
+		{Name: "runtime", Path: paths.RuntimeDirFor(s.name), Description: "Runtime sockets and pipes", XDGVariable: "XDG_RUNTIME_DIR"},
 	}
 
 	return mcp.NewToolResultJSON(map[string]any{

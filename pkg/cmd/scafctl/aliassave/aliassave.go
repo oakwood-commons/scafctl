@@ -26,7 +26,7 @@ type Mutator func(cfg *config.Config) (overwrote bool)
 // status messages go to stderr so they never corrupt structured stdout (e.g.
 // `-o json`). Overwriting an existing alias warns (and still updates); a fresh
 // alias reports success.
-func Persist(w *writer.Writer, configPath, name string, mutate Mutator) {
+func Persist(w *writer.Writer, configPath, name string, mutate Mutator, opts ...config.ManagerOption) {
 	if w == nil || mutate == nil {
 		return
 	}
@@ -34,7 +34,7 @@ func Persist(w *writer.Writer, configPath, name string, mutate Mutator) {
 		w.WarnStderrf("logged in, but could not save alias: no alias name was provided")
 		return
 	}
-	mgr := config.NewManager(configPath)
+	mgr := config.NewManager(configPath, opts...)
 	cfg, err := mgr.Load()
 	if err != nil {
 		w.WarnStderrf("logged in, but could not load config to save alias %q: %v", name, err)

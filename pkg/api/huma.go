@@ -21,7 +21,7 @@ func (s *Server) InitAPI() {
 		apiVersion = settings.DefaultAPIVersion
 	}
 
-	cfg := BuildHumaConfig(apiVersion, s.cfg)
+	cfg := BuildHumaConfigWithVersion(apiVersion, s.cfg, s.version)
 	s.api = humachi.New(s.router, cfg)
 }
 
@@ -32,9 +32,18 @@ func (s *Server) InitAPI() {
 // appCfg is optional; when non-nil, OpenAPI server entries are derived from the
 // active APIServer configuration (host, port, TLS) instead of hard-coded defaults.
 func BuildHumaConfig(apiVersion string, appCfg *config.Config) huma.Config {
-	cfg := huma.DefaultConfig("scafctl API", settings.VersionInformation.BuildVersion)
+	return BuildHumaConfigWithVersion(apiVersion, appCfg, settings.EngineVersion())
+}
 
-	configureOpenAPIInfo(&cfg)
+// BuildHumaConfigWithVersion creates a Huma config stamped with the provided
+// OpenAPI info.version (falling back to settings.EngineVersion() when empty).
+func BuildHumaConfigWithVersion(apiVersion string, appCfg *config.Config, version string) huma.Config {
+	if version == "" {
+		version = settings.EngineVersion()
+	}
+	cfg := huma.DefaultConfig("scafctl API", version)
+
+	configureOpenAPIInfo(&cfg, version)
 	configureOpenAPIServers(&cfg, appCfg)
 	configureSecuritySchemes(&cfg)
 	configureDocsPaths(&cfg, apiVersion)
@@ -43,10 +52,10 @@ func BuildHumaConfig(apiVersion string, appCfg *config.Config) huma.Config {
 }
 
 // configureOpenAPIInfo sets top-level OpenAPI metadata.
-func configureOpenAPIInfo(cfg *huma.Config) {
+func configureOpenAPIInfo(cfg *huma.Config, version string) {
 	cfg.Info = &huma.Info{
 		Title:       "scafctl API",
-		Version:     settings.VersionInformation.BuildVersion,
+		Version:     version,
 		Description: "REST API to declaratively discover data, shape configuration, and run portable workflows",
 		Contact: &huma.Contact{
 			Name: "scafctl maintainers",

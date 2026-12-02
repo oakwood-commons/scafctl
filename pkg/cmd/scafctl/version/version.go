@@ -129,9 +129,10 @@ func (options *CmdOptionsVersion) PrintVersion(ctx context.Context) error {
 	lgr := logger.FromContext(ctx)
 	w := writer.FromContext(ctx)
 
+	engineVer := settings.EngineVersion()
 	comparedVersion := options.ComparedVersion
 	if comparedVersion == "" {
-		comparedVersion = settings.VersionInformation.BuildVersion
+		comparedVersion = engineVer
 	}
 
 	var latestVersion string
@@ -164,7 +165,7 @@ func (options *CmdOptionsVersion) PrintVersion(ctx context.Context) error {
 				w.Plainf("%s  %s\n", styles.SuccessStyle.Render("  Commit:"), options.VersionExtra.Commit)
 				w.Plainf("%s  %s\n\n", styles.SuccessStyle.Render("  Built:"), options.VersionExtra.BuildTime)
 			}
-			w.Plainf("%s        %s\n", styles.SuccessStyle.Render("Version:"), settings.VersionInformation.BuildVersion)
+			w.Plainf("%s        %s\n", styles.SuccessStyle.Render("Version:"), engineVer)
 			w.Plainf("%s %s\n", styles.SuccessStyle.Render("Latest Version:"), data["latestVersion"])
 			w.Plainf("%s         %s\n", styles.SuccessStyle.Render("Commit:"), settings.VersionInformation.Commit)
 			w.Plainf("%s     %s\n\n", styles.SuccessStyle.Render("Build Time:"), settings.VersionInformation.BuildTime)
@@ -251,16 +252,17 @@ func getLatestVersionFromURL(ctx context.Context, releaseURL string) (string, er
 }
 
 func newVersionDetails(latestVersion, binaryName string, versionExtra *settings.VersionInfo) map[string]any {
+	engineVer := settings.EngineVersion()
 	updateReq := latestVersion != "" &&
 		latestVersion != unableToDetermineVersion &&
 		latestVersion != skippedLatestVersion &&
-		settings.VersionInformation.BuildVersion != latestVersion
-	return newVersionDetailsWithCompared(latestVersion, settings.VersionInformation.BuildVersion, binaryName, versionExtra, updateReq)
+		engineVer != latestVersion
+	return newVersionDetailsWithCompared(latestVersion, engineVer, binaryName, versionExtra, updateReq)
 }
 
 func newVersionDetailsWithCompared(latestVersion, _, binaryName string, versionExtra *settings.VersionInfo, updateRequired bool) map[string]any {
 	details := map[string]any{
-		"version":        settings.VersionInformation.BuildVersion,
+		"version":        settings.EngineVersion(),
 		"commit":         settings.VersionInformation.Commit,
 		"buildTime":      settings.VersionInformation.BuildTime,
 		"latestVersion":  latestVersion,
