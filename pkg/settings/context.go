@@ -5,13 +5,19 @@ package settings
 
 import (
 	"context"
+	"os"
 )
 
 type contextKey string
 
 const (
-	settingsContextKey contextKey = "settings"
-	mockedResolversKey contextKey = "mocked_resolvers_file"
+	settingsContextKey         contextKey = "settings"
+	mockedResolversKey         contextKey = "mocked_resolvers_file"
+	functionalTestReplayCtxKey contextKey = "functional_test_replay"
+
+	// FunctionalTestEnvSuffix is appended to SafeEnvPrefix(binaryName) to mark
+	// subprocess executions spawned by the functional test runner.
+	FunctionalTestEnvSuffix = "_FUNCTIONAL_TEST"
 )
 
 // IntoContext stores a Settings object in the context
@@ -47,4 +53,35 @@ func WithMockedResolversFile(ctx context.Context, path string) context.Context {
 func MockedResolversFileFromContext(ctx context.Context) (string, bool) {
 	val, ok := ctx.Value(mockedResolversKey).(string)
 	return val, ok && val != ""
+}
+
+// WithFunctionalTestReplay marks ctx as an in-process functional test replay
+// execution so structured outputs apply the same sensitivity masking as test
+// generation without mutating process-global environment variables.
+func WithFunctionalTestReplay(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, functionalTestReplayCtxKey, true)
+}
+
+// IsFunctionalTestReplay reports whether the current execution is running under
+// the functional test runner, checking ctx first and then the binary-scoped
+// environment variable set for subprocess test runs.
+func IsFunctionalTestReplay(ctx context.Context) bool {
+	return IsFunctionalTestReplayForBinary(ctx, BinaryNameFromContext(ctx))
+}
+
+// IsFunctionalTestReplayForBinary reports whether the current execution is
+// running under the functional test runner for the given binary name.
+func IsFunctionalTestReplayForBinary(ctx context.Context, binaryName string) bool {
+	if ctx != nil {
+		if v, ok := ctx.Value(functionalTestReplayCtxKey).(bool); ok && v {
+			return true
+		}
+	}
+	if binaryName == "" {
+		binaryName = BinaryNameFromContext(ctx)
+	}
+	return os.Getenv(SafeEnvPrefix(binaryName)+FunctionalTestEnvSuffix) == "1"
 }

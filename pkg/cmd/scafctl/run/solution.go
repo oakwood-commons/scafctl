@@ -413,13 +413,7 @@ func (o *SolutionOptions) getEffectiveActionConfig(ctx context.Context) config.A
 }
 
 func (o *SolutionOptions) effectiveBinaryName(ctx context.Context) string {
-	if o.BinaryName != "" {
-		return o.BinaryName
-	}
-	if o.CliParams != nil && o.CliParams.BinaryName != "" {
-		return o.CliParams.BinaryName
-	}
-	return settings.BinaryNameFromContext(ctx)
+	return o.resolveBinaryName(ctx, o.BinaryName)
 }
 
 // Run executes the solution
@@ -434,6 +428,9 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 	o.progressPrintedFailure = false
 	o.hasProgressCallback = false
 	o.ciDialect = nil
+	o.selectedLocalFile = ""
+	o.hasSelectedSource = false
+	o.invokingCwd = ""
 
 	// Fail early if PreRun detected a local file path as positional arg
 	if o.positionalPathErr != nil {
@@ -517,6 +514,7 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 	if err != nil {
 		return o.exitWithCode(ctx, fmt.Errorf("failed to get working directory: %w", err), exitcode.GeneralError)
 	}
+	o.invokingCwd = originalCwd
 
 	// Prepare solution: select the source (-f or the positional ref, else a
 	// discovered file), load it, set up the registry, and handle bundles.
@@ -525,6 +523,8 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 	if err != nil {
 		return o.exitWithCode(ctx, err, prepare.ErrorExitCode(err))
 	}
+	o.selectedLocalFile = localSolutionFile(sel, originalCwd)
+	o.hasSelectedSource = true
 	prepResult, err := o.prepareSolutionFromSource(ctx, loader.SelectionLoader(sel), sel.Source)
 	if err != nil {
 		return o.exitWithCode(ctx, err, prepare.ErrorExitCode(err))
@@ -733,7 +733,7 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 			// as fatal.
 			o.renderResolverDiagnostics(ctx, err)
 			o.validationWarn = err
-			o.validationWarnResolvers = o.buildRedactedResolverOutputMap(ctx, resolverCtx, resolverData, sol)
+			o.validationWarnResolvers = o.buildWarnResolverOutputMap(ctx, o.BinaryName, resolverCtx, resolverData, sol)
 		} else {
 			// Fatal: resolve/transform failures under any policy, and
 			// validation failures under the "error" policy. Preserve the
@@ -1156,25 +1156,16 @@ func (o *SolutionOptions) effectiveCIDialect() output.CIDialect {
 }
 
 func (o *SolutionOptions) displayRedactionTracker() *redact.Tracker {
-	if o.ShowSensitive || len(o.sensitiveValues) == 0 {
-		return nil
-	}
-	t := redact.NewTracker()
-	for _, sv := range o.sensitiveValues {
-		t.TrackValue(sv)
-	}
-	if t.Count() == 0 {
-		return nil
-	}
-	return t
+	return redact.NewDisplayTracker(o.humanDisplaySensitiveValues())
 }
 
 func (o *SolutionOptions) redactDisplayString(ctx context.Context, s string) string {
-	return o.displayRedactionTracker().RedactString(redact.FromContext(ctx).RedactString(s))
+	out, _ := execute.RedactDisplayValue(s, o.humanDisplaySensitiveValues(), redact.FromContext(ctx)).(string)
+	return out
 }
 
 func (o *SolutionOptions) redactDisplayError(ctx context.Context, err error) error {
-	return o.displayRedactionTracker().RedactError(redact.FromContext(ctx).RedactError(err))
+	return redact.DisplayError(err, o.humanDisplaySensitiveValues(), redact.FromContext(ctx))
 }
 
 func extractActionResultStreams(raw any) (stdout, stderr string) {
@@ -1300,8 +1291,25 @@ func (o *SolutionOptions) writeVerboseActionStatus(w *writer.Writer, name string
 	}
 }
 
+func (o *SolutionOptions) isFunctionalTestReplay(ctx context.Context) bool {
+	return settings.IsFunctionalTestReplayForBinary(ctx, o.effectiveBinaryName(ctx))
+}
+
+func (o *SolutionOptions) redactCredentialData(ctx context.Context, data map[string]any) map[string]any {
+	if data == nil {
+		return nil
+	}
+	if redacted, ok := execute.RedactDisplayValue(data, o.credentialValues, redact.FromContext(ctx)).(map[string]any); ok {
+		return redacted
+	}
+	return data
+}
+
 // buildStructuredActionOutput builds the action execution output map, embedding
-// non-fatal validation diagnostics and resolved values when present.
+// non-fatal validation diagnostics and resolved values when present. During
+// functional test replay (-o json without --show-sensitive), display-sensitive
+// resolver values are redacted identically to writeActionTestOutput so generated
+// snapshots and assertions replay without plaintext secrets.
 func (o *SolutionOptions) buildStructuredActionOutput(ctx context.Context, result *action.ExecutionResult, executionData map[string]any) map[string]any {
 	outputData := action.BuildOutputData(result, executionData)
 	// Under the "warn" validation policy a validation-only failure did not abort
@@ -1310,10 +1318,12 @@ func (o *SolutionOptions) buildStructuredActionOutput(ctx context.Context, resul
 	if o.validationWarn != nil {
 		outputData = execute.InjectSolutionDiagnostics(outputData, o.validationWarn, o.validationWarnResolvers)
 	}
-	if t := redact.FromContext(ctx); t != nil {
-		outputData = t.RedactMap(outputData)
+	if o.isFunctionalTestReplay(ctx) && !o.ShowSensitive {
+		if redacted, ok := o.redactTreeDisplayData(ctx, outputData).(map[string]any); ok {
+			return redacted
+		}
 	}
-	return outputData
+	return o.redactCredentialData(ctx, outputData)
 }
 
 // writeActionOutputStructured writes action results as JSON or YAML (the full execution envelope).
@@ -1395,57 +1405,146 @@ func (o *SolutionOptions) writeStructuredData(ctx context.Context, outputData ma
 // under "resolvers" so successfully-resolved values are never dropped. For human
 // formats (table/tree/quiet) it falls back to the stderr-only exitWithCode behavior.
 func (o *SolutionOptions) failStructured(ctx context.Context, resolverOut map[string]any, err error, code int) error {
+	redactedErr := o.redactDisplayError(ctx, err)
 	if !o.isStructuredOutput() {
-		return o.exitWithCode(ctx, err, code)
+		return o.exitWithCode(ctx, redactedErr, code)
 	}
 	envelope := execute.BuildFailureEnvelope(err, resolverOut)
+	if o.isFunctionalTestReplay(ctx) && !o.ShowSensitive {
+		if redacted, ok := o.redactTreeDisplayData(ctx, envelope).(map[string]any); ok {
+			envelope = redacted
+		}
+	} else {
+		envelope = o.redactCredentialData(ctx, envelope)
+	}
 	if writeErr := o.writeStructuredData(ctx, envelope, o.Output); writeErr != nil {
-		return o.exitWithCode(ctx, err, code)
+		return o.exitWithCode(ctx, redactedErr, code)
 	}
 	if w := writer.FromContext(ctx); w != nil {
-		w.Errorf("%v", err)
+		w.Errorf("%v", redactedErr)
 	}
-	return exitcode.WithCode(err, code)
+	return exitcode.WithCode(redactedErr, code)
 }
 
 // writeActionTestOutput generates a functional test definition from the action execution
 // result and writes test YAML to stdout. A snapshot golden file is written to testdata/.
-func (o *SolutionOptions) writeActionTestOutput(ctx context.Context, result *action.ExecutionResult, executionData map[string]any) error {
-	// Full output (including __execution) for the snapshot.
-	fullData := action.BuildOutputData(result, executionData)
+// Sensitive resolver outputs are redacted unless --show-sensitive is set; tracked
+// credentials in context are always redacted before writing snapshots or assertions.
+func (o *SolutionOptions) writeActionTestOutput(ctx context.Context, result *action.ExecutionResult, _ map[string]any) error {
+	ctxTracker := redact.FromContext(ctx)
+	dispTracker := o.displayRedactionTracker()
+	var disallowedValueLists [][]any
+	if len(o.credentialValues) > 0 {
+		disallowedValueLists = append(disallowedValueLists, o.credentialValues)
+	}
+	if !o.ShowSensitive && len(o.sensitiveValues) > 0 {
+		disallowedValueLists = append(disallowedValueLists, o.sensitiveValues)
+	}
+	disallowedScalars := redact.NewScalarSet(disallowedValueLists...)
 
-	// Assertion data excludes __execution to avoid volatile timing assertions.
-	assertionData := action.BuildOutputData(result, nil)
-
-	rawJSON, err := json.MarshalIndent(fullData, "", "  ")
-	if err != nil {
-		return fmt.Errorf("failed to marshal output for test generation: %w", err)
+	if hasDisallowedTestArgs(o.ResolverParams, o.DynamicArgs, o.ActionNames, o.TestName, disallowedScalars, ctxTracker, dispTracker) {
+		return o.exitWithCode(ctx,
+			fmt.Errorf("cannot generate test (-o test): command arguments or test name contain a sensitive or tracked secret"),
+			exitcode.InvalidInput)
+	}
+	if flags.ContainsStdinRef(o.ResolverParams) || flags.ContainsStdinRef(o.DynamicArgs) {
+		return o.exitWithCode(ctx,
+			fmt.Errorf("cannot generate test (-o test): stdin parameter references (@- or key=@-) cannot be replayed by functional tests; use @file or key=@file instead"),
+			exitcode.InvalidInput)
 	}
 
 	normalizedDynamic, err := flags.ParseDynamicInputArgs(o.DynamicArgs)
 	if err != nil {
-		return fmt.Errorf("failed to parse positional parameters for test generation: %w", err)
+		err = o.redactDisplayError(ctx, err)
+		return o.exitWithCode(ctx, fmt.Errorf("failed to parse positional parameters for test generation: %w", err), exitcode.ValidationFailed)
 	}
+	if flags.ContainsStdinRef(normalizedDynamic) {
+		return o.exitWithCode(ctx,
+			fmt.Errorf("cannot generate test (-o test): stdin parameter references (@- or key=@-) cannot be replayed by functional tests; use @file or key=@file instead"),
+			exitcode.InvalidInput)
+	}
+
+	command := []string{"run", "solution"}
 	var testArgs []string
+	if strings.HasSuffix(o.AppName, " run action") {
+		command = []string{"run", "action"}
+		testArgs = append(testArgs, o.ActionNames...)
+	} else {
+		for _, name := range o.ActionNames {
+			testArgs = append(testArgs, "-a", name)
+		}
+	}
 	for _, param := range o.ResolverParams {
 		testArgs = append(testArgs, "-r", param)
 	}
 	for _, param := range normalizedDynamic {
 		testArgs = append(testArgs, "-r", param)
 	}
-
-	snapshotDir := "testdata"
-	if o.File != "" && o.File != "-" {
-		snapshotDir = filepath.Join(filepath.Dir(o.File), "testdata")
+	if o.ResolveAll {
+		testArgs = append(testArgs, "--resolve-all")
+	}
+	if o.SkipTransform {
+		testArgs = append(testArgs, "--skip-transform")
+	}
+	if o.ShowSensitive {
+		testArgs = append(testArgs, "--show-sensitive")
+	}
+	effectiveValidationPolicy := o.validationPolicy
+	if effectiveValidationPolicy == "" && o.OnValidationError != "" {
+		if parsed, parseErr := settings.ParseValidationErrorPolicy(o.OnValidationError); parseErr == nil {
+			effectiveValidationPolicy = parsed
+		}
+	}
+	if (effectiveValidationPolicy != "" && effectiveValidationPolicy != settings.ValidationError) ||
+		(o.flagsChanged != nil && o.flagsChanged["on-validation-error"] && effectiveValidationPolicy != "") {
+		testArgs = append(testArgs, "--on-validation-error", string(effectiveValidationPolicy))
+	}
+	if (ctxTracker != nil && ctxTracker.ContainsTracked(testArgs)) ||
+		(dispTracker != nil && dispTracker.ContainsTracked(testArgs)) {
+		return o.exitWithCode(ctx,
+			fmt.Errorf("cannot generate test (-o test): resolved parameter arguments contain a sensitive or tracked secret"),
+			exitcode.InvalidInput)
 	}
 
+	// Exclude volatile __execution metadata from both snapshot and derived
+	// assertions so generated tests replay cleanly against '-o json'.
+	rawOutput := action.BuildOutputData(result, nil)
+	if o.validationWarn != nil {
+		rawOutput = execute.InjectSolutionDiagnostics(rawOutput, o.validationWarn, o.validationWarnResolvers)
+	}
+	redactedData := o.redactActionTestData(ctx, rawOutput)
+
+	rawJSON, err := json.MarshalIndent(redactedData, "", "  ")
+	if err != nil {
+		return o.exitWithCode(ctx, fmt.Errorf("failed to marshal output for test generation: %w", err), exitcode.GeneralError)
+	}
+	rawJSON = append(rawJSON, '\n')
+
+	solFile := o.File
+	if o.hasSelectedSource {
+		solFile = o.selectedLocalFile
+	}
+	snapshotDir := resolveTestSnapshotDir(ctx, solFile, o.invokingCwd)
+
 	genResult, err := soltesting.Generate(&soltesting.GenerateInput{
-		Command:     []string{"run", "solution"},
+		Command:     command,
 		Args:        testArgs,
 		TestName:    o.TestName,
 		SnapshotDir: snapshotDir,
-		Data:        assertionData,
+		Data:        redactedData,
 		RawJSON:     rawJSON,
+		Masks: []soltesting.Mask{
+			{
+				Name:        "duration",
+				Pattern:     `(?m)^  "duration":\s*"[^"]*"`,
+				Placeholder: `  "duration": "` + soltesting.DurationPlaceholder + `"`,
+			},
+		},
+		VolatileKeys: map[string]bool{
+			"duration":  true,
+			"endTime":   true,
+			"startTime": true,
+		},
 	})
 	if err != nil {
 		return fmt.Errorf("failed to generate test: %w", err)
@@ -1760,51 +1859,25 @@ func formatElapsed(d time.Duration) string {
 	return fmt.Sprintf("%.1fs", d.Seconds())
 }
 
+// redactActionTestData returns a redacted copy of action output data before test
+// generation serializes snapshots to disk or derives YAML assertions.
+func (o *SolutionOptions) redactActionTestData(ctx context.Context, data map[string]any) map[string]any {
+	if data == nil {
+		return nil
+	}
+	if o.shouldRedactSensitive() {
+		if redacted, ok := o.redactTreeDisplayData(ctx, data).(map[string]any); ok {
+			return redacted
+		}
+	}
+	return o.redactCredentialData(ctx, data)
+}
+
 // redactTreeDisplayData returns a display-only copy of data with tracked
 // credentials and sensitive resolver outputs masked by redact.RedactedPlaceholder.
 func (o *SolutionOptions) redactTreeDisplayData(ctx context.Context, data any) any {
-	var sensitiveTracker *redact.Tracker
-	if len(o.sensitiveValues) > 0 {
-		sensitiveTracker = redact.NewTracker()
-		for _, sv := range o.sensitiveValues {
-			sensitiveTracker.TrackValue(sv)
-		}
-	}
-	masked := maskTreeSensitiveValues(data, o.sensitiveValues, 0)
-	if ctxTracker := redact.FromContext(ctx); ctxTracker != nil {
-		masked = ctxTracker.RedactAny(masked)
-	}
-	if sensitiveTracker != nil {
-		masked = sensitiveTracker.RedactAny(masked)
-	}
-	return masked
-}
-
-func maskTreeSensitiveValues(v any, sensitiveValues []any, depth int) any {
-	if v == nil || len(sensitiveValues) == 0 || depth > 32 {
-		return v
-	}
-	if _, isBool := v.(bool); !isBool {
-		for _, sv := range sensitiveValues {
-			if sv != nil && reflect.DeepEqual(v, sv) {
-				return redact.RedactedPlaceholder
-			}
-		}
-	}
-	switch typed := v.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(typed))
-		for k, elem := range typed {
-			out[k] = maskTreeSensitiveValues(elem, sensitiveValues, depth+1)
-		}
-		return out
-	case []any:
-		out := make([]any, len(typed))
-		for i, elem := range typed {
-			out[i] = maskTreeSensitiveValues(elem, sensitiveValues, depth+1)
-		}
-		return out
-	default:
-		return v
-	}
+	combined := make([]any, 0, len(o.sensitiveValues)+len(o.credentialValues))
+	combined = append(combined, o.sensitiveValues...)
+	combined = append(combined, o.credentialValues...)
+	return execute.RedactDisplayValue(data, combined, redact.FromContext(ctx))
 }

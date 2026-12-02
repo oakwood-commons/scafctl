@@ -816,6 +816,11 @@ func (r *Runner) executeCommandSubprocess(ctx context.Context, tc *TestCase, st 
 		cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%v", k, v))
 	}
 
+	// Mark subprocess execution as functional test replay so structured action
+	// output applies the same sensitivity masking as test generation.
+	replayEnvVar := settings.SafeEnvPrefix(r.appName()) + settings.FunctionalTestEnvSuffix
+	cmd.Env = append(cmd.Env, fmt.Sprintf("%s=1", replayEnvVar))
+
 	// Write mocked resolvers to a temp JSON file and set the env var so the
 	// child process picks them up via loadMockedResolvers().
 	if len(tc.Mocks) > 0 {
@@ -924,8 +929,10 @@ func (r *Runner) executeCommandInProcess(ctx context.Context, tc *TestCase, st *
 		ctx = settings.WithMockedResolversFile(ctx, mocksFile)
 	}
 
-	// Suppress ::add-mask:: workflow command emission into in-memory test capture buffers.
+	// Suppress ::add-mask:: workflow command emission into in-memory test capture buffers
+	// and mark in-process execution as functional test replay.
 	ctx = redact.WithSuppressGitHubActionsMasks(ctx)
+	ctx = settings.WithFunctionalTestReplay(ctx)
 
 	// Execute command
 	cmdErr := rootCmd.ExecuteContext(ctx)
