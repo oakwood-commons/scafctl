@@ -206,7 +206,7 @@ Contract notes:
 - `pkg/kubeconfig/` (new) -- the manager, typed input/output structs, sentinels,
   and a `mock.go` provider for tests. Mirrors `pkg/state` file layout.
 - `pkg/provider/official/official.go` -- add
-  `{Name: "kubeconfig", CatalogRef: "kubeconfig", DefaultVersion: "latest",
+  `{Name: "kubeconfig", DefaultVersion: "latest",
   Description: "..."}` to `defaultProviders`. This makes it auto-fetchable via
   the existing `Fetcher` pipeline (`ToPluginDependency`).
 

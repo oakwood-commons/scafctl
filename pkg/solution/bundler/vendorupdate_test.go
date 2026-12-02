@@ -287,7 +287,9 @@ func TestUpdateVendoredDependencies_PluginsAndAdapters(t *testing.T) {
 
 	t.Run("resolves targeted plugins, preserves cross-OS digest and signature when unchanged, and prunes on full update", func(t *testing.T) {
 		t.Parallel()
-		src := newFakeRemoteSource("myorg", "ghcr.io/myorg", "exec", "1.2.3")
+		// my-tool is not an official name, so the declared short name resolves
+		// through the catalog chain (an official name would bind to official).
+		src := newFakeRemoteSource("myorg", "ghcr.io/myorg", "my-tool", "1.2.3")
 		pf, err := catalog.NewPluginFetcher(logr.Discard(), nil, src)
 		require.NoError(t, err)
 		aliasResolver := newTestAliasResolver("myorg", "oci://ghcr.io/myorg")
@@ -299,7 +301,7 @@ func TestUpdateVendoredDependencies_PluginsAndAdapters(t *testing.T) {
 			Version: LockFileVersion,
 			Plugins: []LockPlugin{
 				{
-					Name:              "exec",
+					Name:              "my-tool",
 					Kind:              "provider",
 					Version:           "1.2.3",
 					Constraint:        "^1.0.0",
@@ -319,11 +321,13 @@ func TestUpdateVendoredDependencies_PluginsAndAdapters(t *testing.T) {
 			},
 		}
 
-		sol := &solution.Solution{Bundle: solution.Bundle{Plugins: []solution.PluginDependency{shortExecDep()}}}
+		myTool := shortExecDep()
+		myTool.Name = "my-tool"
+		sol := &solution.Solution{Bundle: solution.Bundle{Plugins: []solution.PluginDependency{myTool}}}
 		dir := t.TempDir()
 		lockPath := filepath.Join(dir, DefaultLockFileName)
 
-		// Running on darwin/arm64 when exec@1.2.3 is unchanged preserves linuxDigest + Signature, while pruning stale-plugin!
+		// Running on darwin/arm64 when my-tool@1.2.3 is unchanged preserves linuxDigest + Signature, while pruning stale-plugin!
 		res, err := UpdateVendoredDependencies(t.Context(), sol, existingLock, VendorUpdateRunOptions{
 			BundleRoot: dir,
 			LockPath:   lockPath,
@@ -334,7 +338,7 @@ func TestUpdateVendoredDependencies_PluginsAndAdapters(t *testing.T) {
 			},
 		})
 		require.NoError(t, err)
-		assert.Equal(t, 1, res.UpdateCount, "only stale-plugin should be pruned; exec stays unchanged across OS/arch")
+		assert.Equal(t, 1, res.UpdateCount, "only stale-plugin should be pruned; my-tool stays unchanged across OS/arch")
 		require.Len(t, res.PluginEntries, 2)
 		assert.Equal(t, UpdateStatusUnchanged, res.PluginEntries[0].Status)
 		assert.Equal(t, UpdateStatusPruned, res.PluginEntries[1].Status)
@@ -466,4 +470,134 @@ func TestUpdateVendoredDependencies_PluginsAndAdapters(t *testing.T) {
 		_, err = nilChain.ListSolutions(t.Context(), "shared")
 		require.Error(t, err)
 	})
+}
+
+// TestUpdateVendoredDependencies_ImplicitOfficialNotPruned pins that a full
+// vendor update updates a packaging-created implicit official provider pin
+// instead of pruning it as undeclared (bundle.plugins has no entry for it).
+func TestUpdateVendoredDependencies_ImplicitOfficialNotPruned(t *testing.T) {
+	t.Parallel()
+
+	officialSrc := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "exec", "1.2.3")
+	pf, err := catalog.NewPluginFetcher(logr.Discard(), nil, officialSrc)
+	require.NoError(t, err)
+	aliasResolver := newTestAliasResolver("official", "oci://ghcr.io/oakwood-commons")
+
+	// The solution only references exec; it is not declared in bundle.plugins.
+	sol := &solution.Solution{Spec: solution.Spec{
+		Resolvers: map[string]*resolver.Resolver{
+			"r": {Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "exec"}}}},
+		},
+	}}
+	require.Empty(t, sol.Bundle.Plugins)
+
+	digest := officialSrc.digestByPlat["linux/amd64"]
+	existingLock := &LockFile{
+		Version: LockFileVersion,
+		Plugins: []LockPlugin{{
+			Name: "exec", Kind: "provider", Version: "1.2.3", Constraint: "latest",
+			Digest: digest, Digests: map[string]string{"linux/amd64": digest},
+			ResolvedFrom: "official", ResolvedCanonical: "ghcr.io/oakwood-commons",
+		}},
+	}
+	dir := t.TempDir()
+	lockPath := filepath.Join(dir, DefaultLockFileName)
+
+	res, err := UpdateVendoredDependencies(t.Context(), sol, existingLock, VendorUpdateRunOptions{
+		BundleRoot: dir,
+		LockPath:   lockPath,
+		PluginOptions: &VendorAllPluginsOptions{
+			CatalogResolver: aliasResolver,
+			PluginFetcher:   pf,
+			Platform:        "linux/amd64",
+		},
+	})
+	require.NoError(t, err)
+
+	for _, e := range res.PluginEntries {
+		assert.NotEqual(t, UpdateStatusPruned, e.Status, "implicit official plugin %q must not be pruned", e.Name)
+	}
+	savedLock, err := LoadLockFile(lockPath)
+	require.NoError(t, err)
+	require.Len(t, savedLock.Plugins, 1)
+	assert.Equal(t, "exec", savedLock.Plugins[0].Name)
+	assert.Equal(t, "official", savedLock.Plugins[0].ResolvedFrom)
+}
+
+// TestUpdateVendoredDependencies_DeclaredOfficialStaysBound pins that a full
+// vendor update keeps a declared official short name (no source) bound to the
+// official catalog, the same way packaging does: a same-name artifact in an
+// earlier catalog of the chain must not replace the official pin.
+func TestUpdateVendoredDependencies_DeclaredOfficialStaysBound(t *testing.T) {
+	t.Parallel()
+
+	corp := newFakeRemoteSource("corp", "ghcr.io/corp", "exec", "1.9.0")
+	officialSrc := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "exec", "1.2.3")
+	pf, err := catalog.NewPluginFetcher(logr.Discard(), nil, corp, officialSrc)
+	require.NoError(t, err)
+	aliasResolver := newMultiAliasResolver("corp", "oci://ghcr.io/corp", "official", "oci://ghcr.io/oakwood-commons")
+
+	sol := &solution.Solution{Bundle: solution.Bundle{Plugins: []solution.PluginDependency{shortExecDep()}}}
+	digest := officialSrc.digestByPlat["linux/amd64"]
+	existingLock := &LockFile{
+		Version: LockFileVersion,
+		Plugins: []LockPlugin{{
+			Name: "exec", Kind: "provider", Version: "1.2.3", Constraint: "^1.0.0",
+			Digest: digest, Digests: map[string]string{"linux/amd64": digest},
+			ResolvedFrom: "official", ResolvedCanonical: "ghcr.io/oakwood-commons",
+		}},
+	}
+	dir := t.TempDir()
+	lockPath := filepath.Join(dir, DefaultLockFileName)
+
+	_, err = UpdateVendoredDependencies(t.Context(), sol, existingLock, VendorUpdateRunOptions{
+		BundleRoot: dir,
+		LockPath:   lockPath,
+		PluginOptions: &VendorAllPluginsOptions{
+			CatalogResolver: aliasResolver,
+			PluginFetcher:   pf,
+			Platform:        "linux/amd64",
+		},
+	})
+	require.NoError(t, err)
+	assert.Zero(t, corp.findCalls, "a declared official short name must not search other catalogs")
+
+	savedLock, err := LoadLockFile(lockPath)
+	require.NoError(t, err)
+	require.Len(t, savedLock.Plugins, 1)
+	assert.Equal(t, "1.2.3", savedLock.Plugins[0].Version)
+	assert.Equal(t, "official", savedLock.Plugins[0].ResolvedFrom)
+	assert.Equal(t, "ghcr.io/oakwood-commons", savedLock.Plugins[0].ResolvedCanonical)
+}
+
+func TestHasPluginDependencies(t *testing.T) {
+	t.Parallel()
+
+	referencing := func(name string) *solution.Solution {
+		return &solution.Solution{Spec: solution.Spec{
+			Resolvers: map[string]*resolver.Resolver{
+				"r": {Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: name}}}},
+			},
+		}}
+	}
+	tests := []struct {
+		name string
+		sol  *solution.Solution
+		lock *LockFile
+		want bool
+	}{
+		{name: "nil solution and lock", want: false},
+		{name: "no plugins anywhere", sol: &solution.Solution{}, lock: &LockFile{}, want: false},
+		{name: "lock pins plugins", sol: &solution.Solution{}, lock: &LockFile{Plugins: []LockPlugin{{Name: "exec"}}}, want: true},
+		{name: "declared plugins", sol: &solution.Solution{Bundle: solution.Bundle{Plugins: []solution.PluginDependency{shortExecDep()}}}, want: true},
+		{name: "implicit official provider", sol: referencing("exec"), want: true},
+		{name: "builtin provider only", sol: referencing("static"), want: false},
+		{name: "unknown provider only", sol: referencing("does-not-exist"), want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, HasPluginDependencies(t.Context(), tt.sol, tt.lock))
+		})
+	}
 }

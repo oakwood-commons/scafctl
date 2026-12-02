@@ -2560,7 +2560,7 @@ func TestAutoResolveChildProviders_FetchFails(t *testing.T) {
 	// error (no catalog has the binary), the function should surface the error.
 	reg := provider.NewRegistry()
 	officialReg := official.NewRegistryFrom([]official.Provider{
-		{Name: "fake-provider", CatalogRef: "fake-provider", DefaultVersion: "latest"},
+		{Name: "fake-provider", DefaultVersion: "latest"},
 	})
 
 	// Create a fetcher with an empty local catalog — resolution will fail.
@@ -2597,8 +2597,8 @@ func TestAutoResolveChildProviders_WorkflowActions(t *testing.T) {
 	_ = reg.Register(&mockProvider{name: "exec"})
 
 	officialReg := official.NewRegistryFrom([]official.Provider{
-		{Name: "exec", CatalogRef: "exec", DefaultVersion: "latest"},
-		{Name: "git", CatalogRef: "git", DefaultVersion: "latest"},
+		{Name: "exec", DefaultVersion: "latest"},
+		{Name: "git", DefaultVersion: "latest"},
 	})
 
 	local, err := catalog.NewLocalCatalogAt(t.TempDir(), logr.Discard())

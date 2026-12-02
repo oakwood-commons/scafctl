@@ -274,15 +274,14 @@ func TestHandleListOfficialProviders(t *testing.T) {
 		// Verify structure
 		for _, item := range items {
 			assert.NotEmpty(t, item.Name)
-			assert.NotEmpty(t, item.CatalogRef)
 			assert.NotEmpty(t, item.DefaultVersion)
 		}
 	})
 
 	t.Run("uses registry from context when available", func(t *testing.T) {
 		customProviders := []official.Provider{
-			{Name: "custom-one", CatalogRef: "custom-one", DefaultVersion: "^2.0.0"},
-			{Name: "custom-two", CatalogRef: "my-custom-two", DefaultVersion: "latest"},
+			{Name: "custom-one", DefaultVersion: "^2.0.0"},
+			{Name: "custom-two", DefaultVersion: "latest"},
 		}
 		reg := official.NewRegistryFrom(customProviders)
 		ctx := official.WithRegistry(context.Background(), reg)
@@ -307,10 +306,8 @@ func TestHandleListOfficialProviders(t *testing.T) {
 
 		assert.Len(t, items, 2)
 		assert.Equal(t, "custom-one", items[0].Name)
-		assert.Equal(t, "custom-one", items[0].CatalogRef)
 		assert.Equal(t, "^2.0.0", items[0].DefaultVersion)
 		assert.Equal(t, "custom-two", items[1].Name)
-		assert.Equal(t, "my-custom-two", items[1].CatalogRef)
 	})
 
 	t.Run("returns default official providers including cosign and oci for custom embedder binary name", func(t *testing.T) {

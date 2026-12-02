@@ -244,3 +244,142 @@ func TestBuildPluginFetcherWithConfig_WarningAndStrictChainMode(t *testing.T) {
 	_, err = registerBundleAuthHandlers(ctx, sol, prepCfg)
 	require.Error(t, err, "locked auth-handler must fail closed when its locked catalog is unreachable")
 }
+
+func TestRegisterBundleAuthHandlers_LockModes(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+
+	unreachSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(unreachSrv.Close)
+	host := strings.TrimPrefix(unreachSrv.URL, "http://")
+
+	appCfg := &config.Config{
+		Settings: config.Settings{DisableOfficialCatalog: true},
+		Catalogs: []config.CatalogConfig{
+			{Name: "broken", Type: config.CatalogTypeOCI, URL: "oci://" + host + "/broken", Insecure: true},
+		},
+	}
+	var stdout, stderr bytes.Buffer
+	ios := terminal.NewIOStreams(nil, &stdout, &stderr, false)
+	ctx := config.WithConfig(writer.WithWriter(context.Background(), writer.New(ios, settings.NewCliParams())), appCfg)
+
+	fetcher, err := BuildPluginFetcherWithConfig(ctx, PluginFetcherOverrides{DisallowLocalBuilds: true})
+	require.NoError(t, err)
+
+	sol := &solution.Solution{}
+	sol.Bundle.Plugins = []solution.PluginDependency{
+		{Name: "corp-auth", Kind: solution.PluginKindAuthHandler, Version: "^1.0.0"},
+	}
+	// The lock was written for an older constraint, so it is stale.
+	staleLock := []bundler.LockPlugin{{
+		Name:              "corp-auth",
+		Kind:              string(solution.PluginKindAuthHandler),
+		Version:           "0.9.3",
+		Constraint:        "^0.9.0",
+		ResolvedFrom:      "broken",
+		ResolvedCanonical: host + "/broken",
+	}}
+
+	t.Run("strict rejects a stale entry before fetching", func(t *testing.T) {
+		_, err := registerBundleAuthHandlers(ctx, sol, &prepareConfig{
+			pluginFetcher: fetcher,
+			lockMode:      LockModeStrict,
+			lockPlugins:   staleLock,
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "no lock entry matches constraint")
+	})
+
+	t.Run("best-effort withholds a stale entry from the fetcher", func(t *testing.T) {
+		stderr.Reset()
+		_, err := registerBundleAuthHandlers(ctx, sol, &prepareConfig{
+			pluginFetcher: fetcher,
+			lockMode:      LockModeBestEffort,
+			lockPlugins:   staleLock,
+		})
+		// The catalog is unreachable, so the fetch still fails -- but by
+		// resolving through the chain, not by tripping over the stale entry.
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, plugin.ErrLockStale)
+		assert.Contains(t, stderr.String(), `ignoring out-of-date lock entry for auth handler "corp-auth"`)
+		assert.Empty(t, stdout.String(), "warnings must never write to stdout")
+	})
+}
+
+// A lock entry resolved from the official catalog must not reach it once the
+// official catalog is disabled, even if config still lists the reserved entry.
+func TestResolveLockMode_OfficialCatalogDisabled(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+
+	appCfg := &config.Config{
+		Settings: config.Settings{DisableOfficialCatalog: true},
+		Catalogs: []config.CatalogConfig{
+			{Name: config.CatalogNameOfficial, Type: config.CatalogTypeOCI, URL: config.DefaultOfficialCatalogURL},
+			{Name: "corp", Type: config.CatalogTypeOCI, URL: "oci://registry.example.com/corp"},
+		},
+	}
+	var stdout, stderr bytes.Buffer
+	ios := terminal.NewIOStreams(nil, &stdout, &stderr, false)
+	ctx := config.WithConfig(writer.WithWriter(context.Background(), writer.New(ios, settings.NewCliParams())), appCfg)
+
+	fetcher, err := BuildPluginFetcherWithConfig(ctx, PluginFetcherOverrides{DisallowLocalBuilds: true})
+	require.NoError(t, err)
+	resolver := pluginCatalogResolver(ctx, fetcher)
+
+	registry, repository := catalog.ParseCatalogURL(config.DefaultOfficialCatalogURL)
+	officialCanonical := registry + "/" + repository
+	_, ok := resolver.AliasForRegistry(officialCanonical)
+	require.False(t, ok, "a disabled official catalog must not be in the fetcher's catalog index")
+
+	lock := &bundler.LockFile{Version: bundler.LockFileVersion, Plugins: []bundler.LockPlugin{{
+		Name:              "exec",
+		Kind:              string(solution.PluginKindProvider),
+		Version:           "1.4.2",
+		Constraint:        "^1.0.0",
+		ResolvedFrom:      config.CatalogNameOfficial,
+		ResolvedCanonical: officialCanonical,
+	}}}
+	// With the official catalog disabled, providerdeps leaves a declared
+	// official short name unbound, so it resolves through the catalog chain.
+	dep := func() []providerDependency {
+		return []providerDependency{{
+			reference:        "exec",
+			PluginDependency: solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Version: "^1.0.0"},
+		}}
+	}
+
+	for _, mode := range []LockMode{LockModeStrict, LockModeConstrained} {
+		t.Run(mode.String()+" fails closed", func(t *testing.T) {
+			_, _, err := resolveLockMode(ctx, dep(), lock, mode, resolver)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "which is not a configured catalog")
+		})
+	}
+
+	t.Run("bestEffort ignores the entry and withholds it", func(t *testing.T) {
+		stderr.Reset()
+		got, lockPlugins, err := resolveLockMode(ctx, dep(), lock, LockModeBestEffort, resolver)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Empty(t, got[0].Catalog, "the dep must resolve through the chain, not the official catalog")
+		assert.Equal(t, "^1.0.0", got[0].Version)
+		assert.Empty(t, lockPlugins, "the fetcher must not see the official entry")
+		assert.Contains(t, stderr.String(), `ignoring out-of-date lock entry for provider "exec"`)
+	})
+}
+
+func TestEffectiveLockFile(t *testing.T) {
+	t.Parallel()
+
+	plugins := []bundler.LockPlugin{{Name: "echo", Kind: string(solution.PluginKindProvider)}}
+	lock := &bundler.LockFile{Version: bundler.LockFileVersion}
+
+	assert.Nil(t, (&prepareConfig{}).effectiveLockFile())
+	assert.Same(t, lock, (&prepareConfig{lockFile: lock, lockPlugins: plugins}).effectiveLockFile())
+
+	got := (&prepareConfig{lockPlugins: plugins}).effectiveLockFile()
+	require.NotNil(t, got)
+	assert.Equal(t, bundler.LockFileVersion, got.Version)
+	assert.Equal(t, plugins, got.Plugins)
+}

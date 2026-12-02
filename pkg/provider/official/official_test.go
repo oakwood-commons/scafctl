@@ -16,6 +16,17 @@ func TestNewRegistry_ContainsAllProviders(t *testing.T) {
 	assert.Equal(t, len(DefaultProviders()), r.Len())
 }
 
+func TestRegistry_NilIsEmpty(t *testing.T) {
+	var r *Registry
+	assert.False(t, r.Has("exec"))
+	p, ok := r.Get("exec")
+	assert.False(t, ok)
+	assert.Equal(t, Provider{}, p)
+	assert.Equal(t, 0, r.Len())
+	assert.Empty(t, r.Names())
+	assert.NotNil(t, r.Names())
+}
+
 func TestNewRegistry_AllNamesPresent(t *testing.T) {
 	r := NewRegistry()
 
@@ -59,7 +70,6 @@ func TestRegistry_Get(t *testing.T) {
 			assert.Equal(t, tt.wantFound, ok)
 			if tt.wantFound {
 				assert.Equal(t, tt.wantName, p.Name)
-				assert.NotEmpty(t, p.CatalogRef)
 				assert.NotEmpty(t, p.DefaultVersion)
 			}
 		})
@@ -100,8 +110,8 @@ func TestRegistry_Names_Sorted(t *testing.T) {
 func TestNewRegistryFrom_CustomProviders(t *testing.T) {
 	caps := []string{"from", "action"}
 	custom := []Provider{
-		{Name: "aws", CatalogRef: "aws", DefaultVersion: ">=1.0.0", Capabilities: caps},
-		{Name: "vault", CatalogRef: "vault", DefaultVersion: ">=2.0.0"},
+		{Name: "aws", DefaultVersion: ">=1.0.0", Capabilities: caps},
+		{Name: "vault", DefaultVersion: ">=2.0.0"},
 	}
 
 	r := NewRegistryFrom(custom)
@@ -125,8 +135,8 @@ func TestNewRegistryFrom_Empty(t *testing.T) {
 
 func TestNewRegistryFrom_Deduplicates(t *testing.T) {
 	dupes := []Provider{
-		{Name: "foo", CatalogRef: "foo-v1", DefaultVersion: ">=1.0.0"},
-		{Name: "foo", CatalogRef: "foo-v2", DefaultVersion: ">=2.0.0"},
+		{Name: "foo", DefaultVersion: ">=1.0.0"},
+		{Name: "foo", DefaultVersion: ">=2.0.0"},
 	}
 
 	r := NewRegistryFrom(dupes)
@@ -134,7 +144,7 @@ func TestNewRegistryFrom_Deduplicates(t *testing.T) {
 
 	p, ok := r.Get("foo")
 	require.True(t, ok)
-	assert.Equal(t, "foo-v2", p.CatalogRef, "last entry wins on duplicate name")
+	assert.Equal(t, ">=2.0.0", p.DefaultVersion, "last entry wins on duplicate name")
 }
 
 func TestDefaultProviders_ReturnsCopy(t *testing.T) {
@@ -170,7 +180,7 @@ func TestDefaultProviders_CapabilitiesAndAuthHandlers(t *testing.T) {
 
 	cosignProv, ok := r.Get("cosign")
 	require.True(t, ok)
-	assert.Equal(t, "cosign", cosignProv.CatalogRef)
+	assert.Equal(t, "cosign", cosignProv.ToPluginDependency().Name)
 	assert.Equal(t, "latest", cosignProv.DefaultVersion)
 	assert.NotEmpty(t, cosignProv.Description)
 	assert.Empty(t, cosignProv.AuthHandler)
@@ -178,7 +188,7 @@ func TestDefaultProviders_CapabilitiesAndAuthHandlers(t *testing.T) {
 
 	ociProv, ok := r.Get("oci")
 	require.True(t, ok)
-	assert.Equal(t, "oci", ociProv.CatalogRef)
+	assert.Equal(t, "oci", ociProv.ToPluginDependency().Name)
 	assert.Equal(t, "latest", ociProv.DefaultVersion)
 	assert.NotEmpty(t, ociProv.Description)
 	assert.Empty(t, ociProv.AuthHandler)
@@ -191,7 +201,7 @@ func TestDefaultProviders_Count(t *testing.T) {
 
 func TestDefaultProviders_ExtendPattern(t *testing.T) {
 	extended := append(DefaultProviders(),
-		Provider{Name: "aws", CatalogRef: "aws", DefaultVersion: ">=1.0.0"},
+		Provider{Name: "aws", DefaultVersion: ">=1.0.0"},
 	)
 
 	r := NewRegistryFrom(extended)
@@ -208,7 +218,7 @@ func TestProvider_ToPluginDependency(t *testing.T) {
 	}{
 		{
 			name:     "standard provider",
-			provider: Provider{Name: "static", CatalogRef: "static", DefaultVersion: "latest"},
+			provider: Provider{Name: "static", DefaultVersion: "latest"},
 			want: solution.PluginDependency{
 				Name:    "static",
 				Kind:    solution.PluginKindProvider,
@@ -216,10 +226,10 @@ func TestProvider_ToPluginDependency(t *testing.T) {
 			},
 		},
 		{
-			name:     "custom catalog ref",
-			provider: Provider{Name: "aws", CatalogRef: "aws-provider", DefaultVersion: ">=1.0.0"},
+			name:     "custom provider",
+			provider: Provider{Name: "aws", DefaultVersion: ">=1.0.0"},
 			want: solution.PluginDependency{
-				Name:    "aws-provider",
+				Name:    "aws",
 				Kind:    solution.PluginKindProvider,
 				Version: ">=1.0.0",
 			},
@@ -241,7 +251,7 @@ func TestProvider_ToPluginDependency_AllDefaults(t *testing.T) {
 	for _, p := range DefaultProviders() {
 		t.Run(p.Name, func(t *testing.T) {
 			dep := p.ToPluginDependency()
-			assert.Equal(t, p.CatalogRef, dep.Name)
+			assert.Equal(t, p.Name, dep.Name, "artifact name must equal the provider name")
 			assert.Equal(t, solution.PluginKindProvider, dep.Kind)
 			assert.Equal(t, p.DefaultVersion, dep.Version)
 		})
@@ -321,7 +331,7 @@ func TestWithRegistry_CustomRegistry(t *testing.T) {
 	t.Parallel()
 
 	custom := NewRegistryFrom([]Provider{
-		{Name: "mycli-extra", CatalogRef: "mycli-extra", DefaultVersion: ">=1.0.0"},
+		{Name: "mycli-extra", DefaultVersion: ">=1.0.0"},
 	})
 	ctx := WithRegistry(t.Context(), custom)
 	got := RegistryFromContext(ctx)

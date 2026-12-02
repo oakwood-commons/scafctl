@@ -273,6 +273,15 @@ scafctl lint rule deprecated-field-conflict
     done
 ```
 
+Add `--strict` to also require every official provider a solution references to
+be declared in `bundle.plugins`, matching `run --strict` and
+`package solution --strict`. An undeclared one is reported as a
+`missing-provider` error:
+
+~~~text
+strict mode: official provider 'exec' must be declared in bundle.plugins
+~~~
+
 ### Pre-commit Hook
 
 {{< shell-toggle >}}

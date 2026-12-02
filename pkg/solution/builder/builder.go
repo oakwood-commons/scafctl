@@ -8,6 +8,7 @@ package builder
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
+	"github.com/oakwood-commons/scafctl/pkg/solution/providerdeps"
 )
 
 // BuildResult holds the bundle produced for a bundled solution.
@@ -50,10 +52,10 @@ type BuildResult struct {
 	Discovery *bundler.DiscoveryResult
 }
 
-// collectPluginEntries converts solution bundle plugins to bundler entries.
-func collectPluginEntries(sol *solution.Solution) []bundler.BundlePluginEntry {
-	plugins := make([]bundler.BundlePluginEntry, 0, len(sol.Bundle.Plugins))
-	for _, p := range sol.Bundle.Plugins {
+// collectPluginEntries converts plugin dependencies to bundler entries.
+func collectPluginEntries(deps []solution.PluginDependency) []bundler.BundlePluginEntry {
+	plugins := make([]bundler.BundlePluginEntry, 0, len(deps))
+	for _, p := range deps {
 		plugins = append(plugins, bundler.BundlePluginEntry{
 			Name:     p.ArtifactName(),
 			Kind:     string(p.Kind),
@@ -129,58 +131,38 @@ func (a *RegistryFetcherAdapter) ListSolutions(ctx context.Context, name string)
 	return a.Registry.List(ctx, catalog.ArtifactKindSolution, name)
 }
 
-// validateProviderCoverage checks that every provider referenced in the
-// solution's resolvers, actions, and calls is either a builtin (compiled into
-// the binary) or explicitly declared in bundle.plugins. Returns an actionable
-// error listing missing providers and suggesting the YAML to add.
-func validateProviderCoverage(sol *solution.Solution, builtins []string, officialReg *official.Registry) error {
-	referenced := sol.ReferencedProviderNames()
-	if len(referenced) == 0 {
-		return nil
-	}
-
+// pluginDependencies returns the plugin dependencies to vendor, classifying the
+// solution's providers with providerdeps.Effective: builtins need nothing,
+// official short names bind to the official catalog (implicitly when
+// undeclared), and every other provider must be declared in bundle.plugins --
+// with a source to pin its catalog, or without one to resolve it through the
+// catalog chain. Declared entries keep their bundle.plugins order, with auth
+// handlers passed through unchanged; implicit official providers follow. With
+// strict, official providers no longer resolve implicitly and must be declared
+// too, matching 'run --strict'. An undeclared provider error carries a
+// paste-ready bundle.plugins snippet.
+func pluginDependencies(ctx context.Context, sol *solution.Solution, builtins []string, strict bool) ([]solution.PluginDependency, error) {
 	builtinSet := make(map[string]struct{}, len(builtins))
 	for _, name := range builtins {
 		builtinSet[name] = struct{}{}
 	}
-
-	declared := make(map[string]struct{}, len(sol.Bundle.Plugins))
-	for _, p := range sol.Bundle.Plugins {
-		declared[p.LocalName()] = struct{}{}
+	isBuiltin := func(name string) bool {
+		_, ok := builtinSet[name]
+		return ok
 	}
-
-	var missing []string
-	for _, name := range referenced {
-		if _, isBuiltin := builtinSet[name]; isBuiltin {
-			continue
-		}
-		if _, isDeclared := declared[name]; isDeclared {
-			continue
-		}
-		missing = append(missing, name)
-	}
-	if len(missing) == 0 {
-		return nil
-	}
-
-	// Build actionable suggestion.
-	var suggestions []string
-	for _, name := range missing {
-		version := "<version constraint>"
-		if officialReg != nil {
-			if p, ok := officialReg.Get(name); ok {
-				version = p.DefaultVersion
-			}
-		}
-		suggestions = append(suggestions, fmt.Sprintf("    - name: %s\n      kind: provider\n      version: %s", name, version))
-	}
-
-	return fmt.Errorf(
-		"providers %v are referenced in the solution but not declared in bundle.plugins;\n"+
-			"add to your solution:\n\n"+
-			"bundle:\n  plugins:\n%s",
-		missing, strings.Join(suggestions, "\n"),
+	providers, err := providerdeps.Effective(sol,
+		providerdeps.WithHostProvided(isBuiltin),
+		providerdeps.WithOfficial(official.ViewFromContext(ctx)),
+		providerdeps.WithStrict(strict),
 	)
+	if err != nil {
+		var undeclared *providerdeps.UndeclaredProviderError
+		if errors.As(err, &undeclared) && undeclared.Snippet() != "" {
+			return nil, fmt.Errorf("%w;\nadd to your solution (source.registry is optional; set it to pin the catalog):\n\n%s", err, undeclared.Snippet())
+		}
+		return nil, err
+	}
+	return providerdeps.BundlePlugins(sol, providers), nil
 }
 
 // BuildLockSignatureVerifier returns a VerifySignature callback for the bundler

@@ -187,7 +187,7 @@ spec:
     out:
       resolve:
         with:
-          - provider: exec
+          - provider: custom-exec
             inputs:
               command: "echo hi"
 `
@@ -196,6 +196,33 @@ spec:
 		env := setupOfflineXDGEnv(t, "scafctl", "")
 		_, stderr, code := runBinaryIsolatedEnv(t, binaryPath, dir, nil, env, "run", "solution", "-f", solPath)
 		assert.Equal(t, exitcode.InvalidInput, code, "stderr: %s", stderr)
+		assert.Contains(t, stderr, "bundle.plugins")
+	})
+
+	t.Run("undeclared official provider with official catalog disabled exits ConfigError", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		solPath := filepath.Join(dir, "solution.yaml")
+		undeclared := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: undeclared-official-demo
+  version: 1.0.0
+spec:
+  resolvers:
+    out:
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: "echo hi"
+`
+		require.NoError(t, os.WriteFile(solPath, []byte(undeclared), 0o600))
+
+		env := setupOfflineXDGEnv(t, "scafctl", "")
+		_, stderr, code := runBinaryIsolatedEnv(t, binaryPath, dir, nil, env, "run", "solution", "-f", solPath)
+		assert.Equal(t, exitcode.ConfigError, code, "stderr: %s", stderr)
+		assert.Contains(t, stderr, "disableOfficialCatalog")
 		assert.Contains(t, stderr, "bundle.plugins")
 	})
 

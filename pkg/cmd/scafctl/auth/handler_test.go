@@ -215,8 +215,8 @@ func TestGetHandler_NoContext(t *testing.T) {
 
 func TestIsHandlerRegistered_WithOfficialRegistry(t *testing.T) {
 	official := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "entra", CatalogRef: "entra", DefaultVersion: "latest"},
-		{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
+		{Name: "entra", DefaultVersion: "latest"},
+		{Name: "github", DefaultVersion: "latest"},
 	})
 	ctx := authofficial.WithRegistry(context.Background(), official)
 
@@ -230,7 +230,7 @@ func TestIsHandlerRegistered_BothRegistries(t *testing.T) {
 	registry := auth.NewRegistry()
 	require.NoError(t, registry.Register(auth.NewMockHandler("custom")))
 	official := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "entra", CatalogRef: "entra", DefaultVersion: "latest"},
+		{Name: "entra", DefaultVersion: "latest"},
 	})
 	ctx := auth.WithRegistry(context.Background(), registry)
 	ctx = authofficial.WithRegistry(ctx, official)
@@ -243,8 +243,8 @@ func TestIsHandlerRegistered_BothRegistries(t *testing.T) {
 func TestListHandlers_WithOfficialRegistry(t *testing.T) {
 	// listHandlers should NOT include official-only handlers (not installed).
 	official := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "entra", CatalogRef: "entra", DefaultVersion: "latest"},
-		{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
+		{Name: "entra", DefaultVersion: "latest"},
+		{Name: "github", DefaultVersion: "latest"},
 	})
 	ctx := authofficial.WithRegistry(context.Background(), official)
 
@@ -257,7 +257,7 @@ func TestListHandlers_OnlyEagerRegistry(t *testing.T) {
 	registry := auth.NewRegistry()
 	require.NoError(t, registry.Register(auth.NewMockHandler("custom")))
 	official := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "entra", CatalogRef: "entra", DefaultVersion: "latest"},
+		{Name: "entra", DefaultVersion: "latest"},
 	})
 	ctx := auth.WithRegistry(context.Background(), registry)
 	ctx = authofficial.WithRegistry(ctx, official)
@@ -268,8 +268,8 @@ func TestListHandlers_OnlyEagerRegistry(t *testing.T) {
 
 func TestListKnownHandlers_WithOfficialRegistry(t *testing.T) {
 	official := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "entra", CatalogRef: "entra", DefaultVersion: "latest"},
-		{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
+		{Name: "entra", DefaultVersion: "latest"},
+		{Name: "github", DefaultVersion: "latest"},
 	})
 	ctx := authofficial.WithRegistry(context.Background(), official)
 
@@ -283,7 +283,7 @@ func TestListKnownHandlers_MergesBothRegistries(t *testing.T) {
 	registry := auth.NewRegistry()
 	require.NoError(t, registry.Register(auth.NewMockHandler("custom")))
 	official := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "entra", CatalogRef: "entra", DefaultVersion: "latest"},
+		{Name: "entra", DefaultVersion: "latest"},
 	})
 	ctx := auth.WithRegistry(context.Background(), registry)
 	ctx = authofficial.WithRegistry(ctx, official)
@@ -298,8 +298,8 @@ func TestListKnownHandlers_DeduplicatesOverlap(t *testing.T) {
 	registry := auth.NewRegistry()
 	require.NoError(t, registry.Register(auth.NewMockHandler("entra")))
 	official := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "entra", CatalogRef: "entra", DefaultVersion: "latest"},
-		{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
+		{Name: "entra", DefaultVersion: "latest"},
+		{Name: "github", DefaultVersion: "latest"},
 	})
 	ctx := auth.WithRegistry(context.Background(), registry)
 	ctx = authofficial.WithRegistry(ctx, official)
@@ -360,7 +360,7 @@ func TestListKnownHandlers_NoContext(t *testing.T) {
 func TestValidateHandlerName_OfficialHandler(t *testing.T) {
 	// No auth registry, but official registry has "entra"
 	official := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "entra", CatalogRef: "entra", DefaultVersion: "latest"},
+		{Name: "entra", DefaultVersion: "latest"},
 	})
 	ctx := authofficial.WithRegistry(context.Background(), official)
 

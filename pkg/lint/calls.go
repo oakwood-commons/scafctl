@@ -27,7 +27,7 @@ type callLintSite struct {
 // solution, emitting findings that mirror the structural call validation while
 // adding advisory notices (unregistered definition provider) and enforcing the
 // isolation contract (definition inputs referencing solution resolvers).
-func lintCalls(sol *solution.Solution, result *Result, registry providerLookup) {
+func lintCalls(sol *solution.Solution, result *Result) {
 	if sol == nil || !sol.Spec.HasCalls() {
 		// Call sites can still exist without any definitions; those surface as
 		// call-not-found below, so keep walking even with no definitions.
@@ -36,7 +36,7 @@ func lintCalls(sol *solution.Solution, result *Result, registry providerLookup) 
 		}
 	}
 
-	lintCallDefinitions(sol, result, registry)
+	lintCallDefinitions(sol, result)
 
 	for _, site := range collectCallLintSites(sol) {
 		lintCallSite(sol, site, result)
@@ -46,7 +46,7 @@ func lintCalls(sol *solution.Solution, result *Result, registry providerLookup) 
 // lintCallDefinitions checks each definition's provider registration and flags
 // definition inputs that reference solution resolvers, which violate the strict
 // isolation contract (definitions may reference only their declared args).
-func lintCallDefinitions(sol *solution.Solution, result *Result, registry providerLookup) {
+func lintCallDefinitions(sol *solution.Solution, result *Result) {
 	if !sol.Spec.HasCalls() {
 		return
 	}
@@ -63,12 +63,8 @@ func lintCallDefinitions(sol *solution.Solution, result *Result, registry provid
 		}
 		location := fmt.Sprintf("spec.calls.%s", name)
 
-		if registry != nil && def.Provider != "" && !registry.Has(def.Provider) {
-			result.addFinding(SeverityWarning, "call", location,
-				fmt.Sprintf("call '%s' names provider '%s' which is not registered", name, def.Provider),
-				"Check spelling or register the provider; run list_providers to see available providers",
-				"call-provider-not-found")
-		}
+		// The definition provider is classified by lintProviderReferences
+		// (missing-provider), which also covers strict official providers.
 
 		// The reserved args namespace is exempt: inputs referencing _.args.x or
 		// {{ .args.x }} extract a root of "args", which must not be treated as a

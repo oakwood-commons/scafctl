@@ -5,6 +5,7 @@ package endpoints
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -20,11 +21,14 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/api"
 	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/lint"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
+	"github.com/oakwood-commons/scafctl/pkg/solution/providerdeps"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 )
 
@@ -501,6 +505,69 @@ func TestSolutionEndpoints_UseHandlerLoader(t *testing.T) {
 	}
 }
 
+func TestSolutionLint_OfficialProviderParity(t *testing.T) {
+	t.Parallel()
+
+	const solYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: official-parity
+  version: 1.0.0
+spec:
+  resolvers:
+    tf:
+      resolve:
+        with:
+          - provider: terraform
+`
+	officialReg := official.NewRegistryFrom([]official.Provider{{Name: "terraform", DefaultVersion: ">=1.0.0"}})
+
+	tests := []struct {
+		name        string
+		official    *official.Registry
+		disabled    bool
+		wantMissing string
+	}{
+		{name: "official short name needs no entry", official: officialReg},
+		{name: "no official registry treats the name as unknown", wantMissing: "not an official provider"},
+		{name: "disabled official catalog does not affect lint", official: officialReg, disabled: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			sol := &solution.Solution{}
+			require.NoError(t, sol.FromYAML([]byte(solYAML)))
+			loader := &recordingLoader{ms: &load.MaterializedSolution{Solution: sol}}
+
+			_, testAPI := humatest.New(t)
+			hctx := newTestHandlerContext(t)
+			hctx.ProviderRegistry = provider.NewRegistry()
+			hctx.OfficialProviders = tt.official
+			hctx.Config.Settings.DisableOfficialCatalog = tt.disabled
+			hctx.NewSolutionLoader = loader.factory()
+			RegisterSolutionEndpoints(testAPI, hctx, "/v1")
+
+			resp := testAPI.Post("/v1/solutions/lint", map[string]any{"path": "my-solution@1.0.0"})
+			require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+
+			var result lint.Result
+			require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &result))
+			var missing []*lint.Finding
+			for _, f := range result.Findings {
+				if f.RuleName == "missing-provider" {
+					missing = append(missing, f)
+				}
+			}
+			if tt.wantMissing == "" {
+				assert.Empty(t, missing)
+				return
+			}
+			require.Len(t, missing, 1)
+			assert.Contains(t, missing[0].Message, tt.wantMissing)
+		})
+	}
+}
+
 func TestSolutionRun_CatalogNameReachesLoader(t *testing.T) {
 	t.Parallel()
 
@@ -600,7 +667,7 @@ func TestEnsureProviderDependencies_NilArgs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			scoped, release, err := ensureProviderDependencies(
-				context.Background(), tt.sol, tt.reg, nil, tt.fetcher, tt.ensure, nil, prepare.LockModeStrict,
+				context.Background(), tt.sol, tt.reg, nil, nil, tt.fetcher, tt.ensure, nil, prepare.LockModeStrict,
 			)
 			assert.ErrorIs(t, err, tt.wantErr)
 			assert.Nil(t, scoped)
@@ -621,7 +688,7 @@ func TestEnsureProviderDependencies_NilAliasAllowed(t *testing.T) {
 	fetcher := &plugin.Fetcher{}
 
 	scoped, release, err := ensureProviderDependencies(
-		context.Background(), sol, reg, (*catalogindex.Index)(nil), fetcher, fakeEnsureAndAcquire{}, nil, prepare.LockModeStrict,
+		context.Background(), sol, reg, (*catalogindex.Index)(nil), nil, fetcher, fakeEnsureAndAcquire{}, nil, prepare.LockModeStrict,
 	)
 	assert.NoError(t, err)
 	assert.NotNil(t, scoped)
@@ -656,6 +723,8 @@ func TestHandleEnsureError_PluginSourceErrors(t *testing.T) {
 	}{
 		{name: "invalid source", err: fmt.Errorf("resolving: %w", solution.ErrInvalidPluginSource), want: http.StatusBadRequest},
 		{name: "unconfigured catalog", err: &prepare.UnconfiguredCatalogError{Registries: []string{"registry.example.com"}}, want: http.StatusForbidden},
+		{name: "undeclared provider", err: &prepare.UndeclaredProviderError{Providers: []string{"x"}}, want: http.StatusBadRequest},
+		{name: "official catalog disabled", err: fmt.Errorf("deps: %w", providerdeps.ErrOfficialCatalogDisabled), want: http.StatusForbidden},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

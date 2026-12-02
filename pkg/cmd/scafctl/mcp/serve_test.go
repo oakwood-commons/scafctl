@@ -291,7 +291,7 @@ func TestBuildMCPPluginPool(t *testing.T) {
 		reg := provider.NewRegistry()
 		lgr := logr.Discard()
 		customProvReg := official.NewRegistryFrom([]official.Provider{
-			{Name: "custom-prov", CatalogRef: "custom-prov", DefaultVersion: "latest", Capabilities: []string{"from"}},
+			{Name: "custom-prov", DefaultVersion: "latest", Capabilities: []string{"from"}},
 		})
 		ctxWithProv := official.WithRegistry(context.Background(), customProvReg)
 		pool, resultCtx := buildMCPPluginPool(ctxWithProv, nil, reg, &lgr)

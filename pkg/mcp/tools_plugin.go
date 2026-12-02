@@ -93,8 +93,8 @@ func (s *Server) registerPluginTools() {
 				"These providers are auto-fetched from the OCI catalog when a solution references them. "+
 				"Returns name, catalog reference, and default version for each. "+
 				"Use this to determine whether a provider is built-in (compiled into %s) or official "+
-				"(auto-fetched as a plugin). Solutions should declare official providers in bundle.plugins "+
-				"for reproducibility.",
+				"(auto-fetched as a plugin). Official providers need no bundle.plugins entry; declare one "+
+				"only to pin a version or set defaults (required under --strict).",
 			s.name,
 		)),
 		mcp.WithTitleAnnotation("List Official Providers"),
@@ -410,7 +410,6 @@ func (s *Server) handleGetPluginCachePath(_ context.Context, _ mcp.CallToolReque
 // officialProviderItem is the response structure for list_official_providers.
 type officialProviderItem struct {
 	Name           string `json:"name"`
-	CatalogRef     string `json:"catalogRef"`
 	DefaultVersion string `json:"defaultVersion"`
 }
 
@@ -428,7 +427,6 @@ func (s *Server) handleListOfficialProviders(_ context.Context, _ mcp.CallToolRe
 		p, _ := reg.Get(name)
 		items = append(items, officialProviderItem{
 			Name:           p.Name,
-			CatalogRef:     p.CatalogRef,
 			DefaultVersion: p.DefaultVersion,
 		})
 	}

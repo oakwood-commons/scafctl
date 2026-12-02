@@ -204,7 +204,7 @@ func TestCommandAuthHandler_AllSourcesFormatsFiltersAndEmbedderIsolation(t *test
 		},
 	}
 	officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
+		{Name: "github", DefaultVersion: "latest"},
 	})
 
 	runWithArgs := func(bin string, useReg *auth.Registry, args ...string) (string, string, error) {

@@ -57,7 +57,7 @@ func (s *Server) registerPackageTools() {
 			mcp.Description("Allow overriding metadata.name and overwriting an existing version in the local catalog (default: false)"),
 		),
 		mcp.WithBoolean("strict",
-			mcp.Description("Fail when bundle verification or dry-run discovery produces completeness warnings such as unmatched bundle.include globs or unbundled file/catalog references (default: false)"),
+			mcp.Description("Fail when bundle verification or dry-run discovery produces completeness warnings such as unmatched bundle.include globs or unbundled file/catalog references, and require official providers to be declared in bundle.plugins (default: false)"),
 		),
 		mcp.WithBoolean("skip_lint",
 			mcp.Description("Skip the pre-flight lint check (default: false)"),

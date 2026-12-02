@@ -103,6 +103,7 @@ func TestCommandLint_Flags(t *testing.T) {
 		{"severity", "severity", "info"},
 		{"interactive", "interactive", "false"},
 		{"where", "where", ""},
+		{"strict", "strict", "false"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

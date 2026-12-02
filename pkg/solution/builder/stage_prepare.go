@@ -12,7 +12,6 @@ import (
 
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
-	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 )
@@ -72,9 +71,11 @@ func discoverBundleFiles(sol *solution.Solution, bundleRoot string) (*bundler.Di
 	return discovery, nil
 }
 
-// checkPlugins validates bundle.plugins, applies plugin defaults, and checks
-// every referenced provider is built in, official, or declared as a plugin.
-func (p *Packager) checkPlugins(ctx context.Context, _ *pipelineState) (bool, error) {
+// checkPlugins validates bundle.plugins, applies plugin defaults, and records
+// the plugin dependencies to vendor: every referenced provider must be built
+// in, official, or declared in bundle.plugins. Under --strict, official
+// providers must be declared too.
+func (p *Packager) checkPlugins(ctx context.Context, st *pipelineState) (bool, error) {
 	sol := p.src.Solution
 	if len(sol.Bundle.Plugins) > 0 {
 		if err := bundler.ValidatePlugins(sol); err != nil {
@@ -82,7 +83,12 @@ func (p *Packager) checkPlugins(ctx context.Context, _ *pipelineState) (bool, er
 		}
 		bundler.MergePluginDefaults(sol)
 	}
-	return false, validateProviderCoverage(sol, builtin.ProviderNames(), official.RegistryFromContext(ctx))
+	deps, err := pluginDependencies(ctx, sol, builtin.ProviderNames(), p.verify.Strict)
+	if err != nil {
+		return false, err
+	}
+	st.pluginDeps = deps
+	return false, nil
 }
 
 // stopDryRun ends the pipeline before the first write.

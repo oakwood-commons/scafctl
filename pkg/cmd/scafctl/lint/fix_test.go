@@ -11,6 +11,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
@@ -61,6 +62,39 @@ func fixOptions(solPath string, ioStreams *terminal.IOStreams) *Options {
 		CliParams:      testCliParams(),
 		IOStreams:      ioStreams,
 		BinaryName:     "scafctl",
+	}
+}
+
+func TestRunLint_Strict(t *testing.T) {
+	solPath := filepath.Join(t.TempDir(), "solution.yaml")
+	require.NoError(t, os.WriteFile(solPath, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: strict-test
+  version: 1.0.0
+spec:
+  resolvers:
+    host:
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: hostname
+`), 0o600))
+
+	for _, strict := range []bool{false, true} {
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		opts := fixOptions(solPath, ioStreams)
+		opts.KvxOutputFlags.Output = "quiet"
+		opts.Strict = strict
+
+		err := runLint(official.WithRegistry(testContext(ioStreams), official.NewRegistry()), opts)
+		if !strict {
+			require.NoError(t, err, "an undeclared official provider is clean without --strict")
+			continue
+		}
+		require.Error(t, err, "an undeclared official provider is an error with --strict")
+		assert.Equal(t, exitcode.ValidationFailed, exitcode.GetCode(err))
 	}
 }
 

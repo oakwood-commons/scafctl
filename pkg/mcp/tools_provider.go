@@ -310,9 +310,6 @@ func (s *Server) handleListProviders(ctx context.Context, request mcp.CallToolRe
 	if officialReg := s.officialProviderRegistry(reqCtx); officialReg != nil {
 		for _, oi := range official.ListItems(official.WithRegistry(reqCtx, officialReg)) {
 			skip[oi.Name] = true
-			if op, found := officialReg.Get(oi.Name); found && op.CatalogRef != "" {
-				skip[op.CatalogRef] = true
-			}
 			if _, seen := emitted[oi.Name]; seen || s.registry.Has(oi.Name) {
 				continue
 			}
@@ -510,7 +507,7 @@ func (s *Server) handleGetProviderSchema(ctx context.Context, request mcp.CallTo
 					return newStructuredError(ErrCodeNotFound,
 						fmt.Sprintf("cannot inspect operation %q for official provider %q: full descriptor is unavailable because the plugin could not be auto-fetched", operation, name),
 						WithField("operation"),
-						WithSuggestion(fmt.Sprintf("Run '%s plugins install %s' to fetch the plugin manually", s.name, op.CatalogRef)),
+						WithSuggestion(fmt.Sprintf("Run '%s plugins install %s' to fetch the plugin manually", s.name, op.Name)),
 						WithRelatedTools("get_provider_schema"),
 					), nil
 				}
@@ -520,7 +517,7 @@ func (s *Server) handleGetProviderSchema(ctx context.Context, request mcp.CallTo
 					"Full input/output schemas and examples are unavailable. "+
 						"The plugin could not be auto-fetched (check network/catalog config). "+
 						"Run '%s plugins install %s' to fetch it manually.",
-					s.name, op.CatalogRef,
+					s.name, op.Name,
 				)
 				return mcp.NewToolResultJSON(detail)
 			}

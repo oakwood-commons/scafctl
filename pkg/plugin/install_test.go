@@ -141,12 +141,12 @@ func TestPlanStandalonePlugins_AndInstallStandalonePlans(t *testing.T) {
 	// Build standalone plans covering single, dual-both (partial catalog), and unknown fallback.
 	ctx := official.WithRegistry(
 		authofficial.WithRegistry(t.Context(), authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-			{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
-			{Name: "entra", CatalogRef: "entra", DefaultVersion: "latest"},
+			{Name: "github", DefaultVersion: "latest"},
+			{Name: "entra", DefaultVersion: "latest"},
 		})),
 		official.NewRegistryFrom([]official.Provider{
-			{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
-			{Name: "exec", CatalogRef: "exec", DefaultVersion: "latest"},
+			{Name: "github", DefaultVersion: "latest"},
+			{Name: "exec", DefaultVersion: "latest"},
 		}),
 	)
 
@@ -218,25 +218,25 @@ func TestPolicyCatalogFetcher_EnforcesKindPoliciesAndTypedNilSafety(t *testing.T
 	assert.Contains(t, err.Error(), "disableOfficialProviders")
 	assert.Nil(t, pfNil.Catalogs())
 
-	// Third-party auth-handler blocked while official CatalogRef alias is allowed.
+	// Third-party auth-handler blocked while the official handler name is allowed.
 	cfg := &config.Config{
 		Settings: config.Settings{DisableThirdPartyAuthHandlers: true},
 	}
 	ctx := authofficial.WithRegistry(config.WithConfig(t.Context(), cfg), authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "okta", CatalogRef: "okta-handler", DefaultVersion: "latest"},
+		{Name: "okta", DefaultVersion: "latest"},
 	}))
 	stubCat := &stubInstallCatalogFetcher{
 		artifacts: map[string][]byte{
-			"auth-handler/okta-handler": []byte("okta-bin"),
-			"auth-handler/rogue-idp":    []byte("rogue-bin"),
-			"provider/custom-prov":      []byte("prov-bin"),
+			"auth-handler/okta":      []byte("okta-bin"),
+			"auth-handler/rogue-idp": []byte("rogue-bin"),
+			"provider/custom-prov":   []byte("prov-bin"),
 		},
 	}
 	pf := NewPolicyCatalogFetcher(ctx, PolicyCatalogFetcherConfig{
 		DefaultFetcher: stubCat,
 	})
 
-	info, err := pf.ResolvePlugin(ctx, "okta-handler", catalog.ArtifactKindAuthHandler, "")
+	info, err := pf.ResolvePlugin(ctx, "okta", catalog.ArtifactKindAuthHandler, "")
 	require.NoError(t, err)
 	assert.Equal(t, "1.0.0", info.Reference.Version.String())
 

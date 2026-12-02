@@ -33,6 +33,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
+	"github.com/oakwood-commons/scafctl/pkg/solution/providerdeps"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 )
@@ -188,7 +189,8 @@ func RegisterSolutionEndpoints(humaAPI huma.API, hctx *api.HandlerContext, prefi
 			return nil, err
 		}
 
-		result := lint.Solution(ms.Solution, input.Body.Path, hctx.ProviderRegistry)
+		result := lint.Solution(ms.Solution, input.Body.Path, hctx.ProviderRegistry,
+			lint.WithOfficial(official.NewView(hctx.OfficialProviders, nil)))
 		return &SolutionLintResponse{Body: result}, nil
 	})
 
@@ -531,7 +533,7 @@ func loadAndPrepareSolution(
 		pool = &denyPolicyAcquire{inner: pool, policy: denyPolicy}
 	}
 	rawExecReg, releasePlugins, err := ensureProviderDependencies(
-		ctx, staged.Solution, hctx.CompositeRegistry, catIndex,
+		ctx, staged.Solution, hctx.CompositeRegistry, catIndex, hctx.OfficialProviders,
 		hctx.PluginFetcher, pool, staged.Lock, lockMode,
 	)
 	var childRelease func()
@@ -723,6 +725,7 @@ func ensureProviderDependencies(
 	sol *solution.Solution,
 	compositeRegistry *provider.CompositeRegistry,
 	resolver prepare.RegistryAliasResolver,
+	officialProviders *official.Registry,
 	fetcher *plugin.Fetcher,
 	ensureAndAcquire ensureAndAcquire,
 	locked *bundler.LockFile,
@@ -744,7 +747,7 @@ func ensureProviderDependencies(
 		resolvePlugin = fetcher.ResolvePlugins
 	}
 	return prepare.BuildExecutionRegistryAPI(
-		ctx, sol, compositeRegistry, resolver,
+		ctx, sol, compositeRegistry, resolver, officialProviders,
 		resolvePlugin, ensureFunc,
 		mode.OrDefault(), locked,
 	)
@@ -767,12 +770,13 @@ func handleEnsureError(ctx context.Context, err error, operation string) error {
 	if errors.Is(err, prepare.ErrMissingLockFile) {
 		return api.HandleError(ctx, err, operation, http.StatusBadRequest, err.Error())
 	}
-	// A malformed plugin source is a client error; a registry the server has no
-	// catalog for is refused like plugin.ErrUnconfiguredRegistry.
-	if errors.Is(err, solution.ErrInvalidPluginSource) {
+	// A malformed plugin source, or a provider reference bundle.plugins does not
+	// cover, is a client error; a registry the server has no catalog for (or
+	// the disabled official catalog) is refused like plugin.ErrUnconfiguredRegistry.
+	if errors.Is(err, solution.ErrInvalidPluginSource) || errors.Is(err, providerdeps.ErrUndeclaredProvider) {
 		return api.HandleError(ctx, err, operation, http.StatusBadRequest, err.Error())
 	}
-	if errors.Is(err, prepare.ErrUnconfiguredCatalog) {
+	if errors.Is(err, prepare.ErrUnconfiguredCatalog) || errors.Is(err, providerdeps.ErrOfficialCatalogDisabled) {
 		return api.HandleError(ctx, err, operation, http.StatusForbidden, err.Error())
 	}
 	if status := plugin.PoolErrorHTTPStatus(err); status != 0 {

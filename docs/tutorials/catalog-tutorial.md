@@ -1331,7 +1331,8 @@ verify command. When you `scafctl package solution`, the build checks that all
 files referenced in the solution exist in the bundle and that `bundle.include`
 glob patterns cover the expected files; the build fails if the bundle is
 incomplete (use `--strict` to make warnings fatal, or `--no-verify` to skip the
-check). Completeness is re-checked when a consumer runs `scafctl catalog pull`
+check). `--strict` also requires every official provider the solution uses to
+be declared in `bundle.plugins`. Completeness is re-checked when a consumer runs `scafctl catalog pull`
 (warns by default, or fails with `--strict`). After building, you can examine
 the bundle's contents.
 

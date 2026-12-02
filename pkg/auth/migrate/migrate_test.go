@@ -32,8 +32,8 @@ func TestHandlers(t *testing.T) {
 		{
 			name: "all handlers fetched successfully with cached tokens",
 			officialNames: []authofficial.AuthHandler{
-				{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
-				{Name: "entra", CatalogRef: "entra", DefaultVersion: "latest"},
+				{Name: "github", DefaultVersion: "latest"},
+				{Name: "entra", DefaultVersion: "latest"},
 			},
 			authHandlers: map[string]*auth.MockHandler{
 				"github": func() *auth.MockHandler {
@@ -72,7 +72,7 @@ func TestHandlers(t *testing.T) {
 		{
 			name: "handler not in auth registry - no cached tokens",
 			officialNames: []authofficial.AuthHandler{
-				{Name: "gcp", CatalogRef: "gcp", DefaultVersion: "latest"},
+				{Name: "gcp", DefaultVersion: "latest"},
 			},
 			authHandlers: map[string]*auth.MockHandler{},
 			fetchResults: []plugin.FetchResult{
@@ -91,7 +91,7 @@ func TestHandlers(t *testing.T) {
 		{
 			name: "fetch error - all handlers fail",
 			officialNames: []authofficial.AuthHandler{
-				{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
+				{Name: "github", DefaultVersion: "latest"},
 			},
 			authHandlers: map[string]*auth.MockHandler{},
 			fetchResults: nil,
@@ -106,7 +106,7 @@ func TestHandlers(t *testing.T) {
 		{
 			name: "handler with expired tokens",
 			officialNames: []authofficial.AuthHandler{
-				{Name: "entra", CatalogRef: "entra", DefaultVersion: "latest"},
+				{Name: "entra", DefaultVersion: "latest"},
 			},
 			authHandlers: map[string]*auth.MockHandler{
 				"entra": func() *auth.MockHandler {
@@ -131,7 +131,7 @@ func TestHandlers(t *testing.T) {
 		{
 			name: "handler with token list error",
 			officialNames: []authofficial.AuthHandler{
-				{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
+				{Name: "github", DefaultVersion: "latest"},
 			},
 			authHandlers: map[string]*auth.MockHandler{
 				"github": func() *auth.MockHandler {
@@ -153,7 +153,7 @@ func TestHandlers(t *testing.T) {
 		{
 			name: "handler not found in catalog",
 			officialNames: []authofficial.AuthHandler{
-				{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
+				{Name: "github", DefaultVersion: "latest"},
 			},
 			authHandlers: map[string]*auth.MockHandler{},
 			fetchResults: []plugin.FetchResult{},
@@ -165,9 +165,9 @@ func TestHandlers(t *testing.T) {
 			},
 		},
 		{
-			name: "embedder handler where Name differs from CatalogRef",
+			name: "embedder handler fetched by its name",
 			officialNames: []authofficial.AuthHandler{
-				{Name: "my-auth", CatalogRef: "my-auth-oci-ref", DefaultVersion: "latest"},
+				{Name: "my-auth", DefaultVersion: "latest"},
 			},
 			authHandlers: map[string]*auth.MockHandler{
 				"my-auth": func() *auth.MockHandler {
@@ -179,7 +179,7 @@ func TestHandlers(t *testing.T) {
 				}(),
 			},
 			fetchResults: []plugin.FetchResult{
-				{Name: "my-auth-oci-ref", Version: "1.0.0", FromCache: false},
+				{Name: "my-auth", Version: "1.0.0", FromCache: false},
 			},
 			expectStatuses: map[string]Status{
 				"my-auth": StatusReady,

@@ -422,9 +422,9 @@ func ResolveAuthHandlerLogoutNames(ctx context.Context, primaryName string, extr
 		}
 	}
 	if authReg != nil {
-		for _, hName := range authReg.Names() {
-			if oh, ok := authReg.Get(hName); ok && refs[oh.CatalogRef] {
-				mappedSet[hName] = true
+		for n := range refs {
+			if authReg.Has(n) {
+				mappedSet[n] = true
 			}
 		}
 	}
@@ -440,8 +440,8 @@ func ResolveAuthHandlerLogoutNames(ctx context.Context, primaryName string, extr
 }
 
 // InvalidateAuthHandlerInfoAliases invalidates warm AuthHandlerInfoCache
-// entries for names as well as any official or config-pinned handler aliases
-// referencing those plugin artifacts.
+// entries for names as well as any config-pinned handler aliases referencing
+// those plugin artifacts.
 func InvalidateAuthHandlerInfoAliases(ctx context.Context, authInfoCache *AuthHandlerInfoCache, names ...string) {
 	if authInfoCache == nil {
 		return
@@ -454,7 +454,6 @@ func InvalidateAuthHandlerInfoAliases(ctx context.Context, authInfoCache *AuthHa
 		seen[n] = true
 		authInfoCache.Invalidate(n)
 	}
-	ctx = ensureDefaultOfficialRegistriesForLifecycle(ctx)
 	if cfg := config.FromContext(ctx); cfg != nil {
 		for hName, hc := range cfg.Auth.Handlers {
 			if hc.Plugin != nil && seen[hc.Plugin.Ref] {
@@ -462,20 +461,12 @@ func InvalidateAuthHandlerInfoAliases(ctx context.Context, authInfoCache *AuthHa
 			}
 		}
 	}
-	if authReg := authofficial.RegistryFromContext(ctx); authReg != nil {
-		for _, hName := range authReg.Names() {
-			if oh, ok := authReg.Get(hName); ok && seen[oh.CatalogRef] {
-				authInfoCache.Invalidate(hName)
-			}
-		}
-	}
 }
 
 // InvalidateProviderDescriptorAliases invalidates warm DescriptorCache entries
-// for names, any official provider aliases referencing those catalog artifacts,
-// and any cached descriptors bound to those plugin artifacts or lacking binary
-// identity metadata.
-func InvalidateProviderDescriptorAliases(ctx context.Context, descCache *DescriptorCache, names ...string) {
+// for names and any cached descriptors bound to those plugin artifacts or
+// lacking binary identity metadata.
+func InvalidateProviderDescriptorAliases(_ context.Context, descCache *DescriptorCache, names ...string) {
 	if descCache == nil {
 		return
 	}
@@ -489,22 +480,6 @@ func InvalidateProviderDescriptorAliases(ctx context.Context, descCache *Descrip
 		descCache.Invalidate(n)
 		if !strings.HasPrefix(n, "auth-handler-") {
 			artifacts[n] = true
-		}
-	}
-	if provReg := activeOfficialProvidersForLifecycle(ensureDefaultOfficialRegistriesForLifecycle(ctx)); provReg != nil {
-		for _, pName := range provReg.Names() {
-			op, ok := provReg.Get(pName)
-			if !ok {
-				continue
-			}
-			if seen[op.CatalogRef] || seen[pName] {
-				descCache.Invalidate(pName)
-				artifacts[pName] = true
-				if op.CatalogRef != "" {
-					descCache.Invalidate(op.CatalogRef)
-					artifacts[op.CatalogRef] = true
-				}
-			}
 		}
 	}
 	for artifact := range artifacts {
@@ -561,21 +536,14 @@ func findRemoveTargetsInDirs(ctx context.Context, validDirs map[string]string, r
 
 	var targets []RemoveTarget
 	if kindFilter == "" || kindFilter == string(solution.PluginKindProvider) {
-		provKeys := []string{PluginCacheKey(rawName, solution.PluginKindProvider)}
-		if provReg := activeOfficialProvidersForLifecycle(ctx); provReg != nil {
-			if op, ok := provReg.Get(rawName); ok && op.CatalogRef != "" && op.CatalogRef != rawName {
-				provKeys = append(provKeys, PluginCacheKey(op.CatalogRef, solution.PluginKindProvider))
-			}
-		}
-		for _, k := range provKeys {
-			if dir, ok := statDir(k); ok {
-				targets = append(targets, RemoveTarget{
-					Name:     rawName,
-					CacheKey: k,
-					Kind:     solution.PluginKindProvider,
-					Dir:      dir,
-				})
-			}
+		k := PluginCacheKey(rawName, solution.PluginKindProvider)
+		if dir, ok := statDir(k); ok {
+			targets = append(targets, RemoveTarget{
+				Name:     rawName,
+				CacheKey: k,
+				Kind:     solution.PluginKindProvider,
+				Dir:      dir,
+			})
 		}
 	}
 
@@ -584,11 +552,6 @@ func findRemoveTargetsInDirs(ctx context.Context, validDirs map[string]string, r
 		if cfg := config.FromContext(ctx); cfg != nil {
 			if hc, ok := cfg.Auth.Handlers[rawName]; ok && hc.Plugin != nil && hc.Plugin.Ref != "" && hc.Plugin.Ref != rawName {
 				authKeys = append(authKeys, PluginCacheKey(hc.Plugin.Ref, solution.PluginKindAuthHandler))
-			}
-		}
-		if authReg := authofficial.RegistryFromContext(ctx); authReg != nil {
-			if oh, ok := authReg.Get(rawName); ok && oh.CatalogRef != "" && oh.CatalogRef != rawName {
-				authKeys = append(authKeys, PluginCacheKey(oh.CatalogRef, solution.PluginKindAuthHandler))
 			}
 		}
 		for _, k := range authKeys {

@@ -18,6 +18,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	pkglint "github.com/oakwood-commons/scafctl/pkg/lint"
+	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/fileprovider"
@@ -29,6 +30,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution/effective"
 	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
+	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting"
 	"github.com/oakwood-commons/scafctl/pkg/sourcepos"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
@@ -438,8 +440,26 @@ func (s *Server) handleLintSolution(_ context.Context, request mcp.CallToolReque
 		), nil
 	}
 
-	// Load and prepare the solution (catalog resolution and registry setup).
-	prepResult, err := s.prepareSolution(ctx, file)
+	// Lint must not prepare/execute the solution. Execution preparation
+	// classifies providers and fetches plugins, which turns an undeclared
+	// provider into a load error instead of a structured missing-provider
+	// finding, and rejects disabled official dependencies before lint's
+	// machine-independent rules run. Load leniently, then lint with the host
+	// registry plus the official view.
+	//
+	// A URL, registry, or catalog reference is materialized with its bundle
+	// into a temporary directory first, so file-based rules (test fixtures,
+	// templates, child solutions) inspect the bundled files rather than the
+	// server's working directory.
+	lintPath := file
+	router := load.NewRouterFromContext(ctx, *logger.FromContext(ctx), load.WithLenient())
+	local, err := load.Local(ctx, router, file, load.DiscoveryRiskLow)
+	var sol *solution.Solution
+	if err == nil {
+		defer func() { _ = local.Close() }()
+		lintPath = local.Path
+		sol, err = inspect.LoadSolution(ctx, lintPath, load.WithLenient())
+	}
 	if err != nil {
 		errMsg := err.Error()
 
@@ -474,12 +494,21 @@ func (s *Server) handleLintSolution(_ context.Context, request mcp.CallToolReque
 			WithRelatedTools("inspect_solution"),
 		), nil
 	}
-	if prepResult.Cleanup != nil {
-		defer prepResult.Cleanup()
+	reg := s.registry
+	if reg == nil {
+		// The CLI supplies a builtin registry; an embedder that did not pass
+		// one still needs builtins treated as host providers.
+		if builtinReg, builtinErr := builtin.DefaultRegistry(ctx); builtinErr == nil {
+			reg = builtinReg
+		}
 	}
 
 	// Run linting
-	result := pkglint.SolutionWithContext(ctx, prepResult.Solution, file, prepResult.Registry)
+	result := pkglint.SolutionWithContext(ctx, sol, lintPath, reg, pkglint.WithOfficialFromContext(s.ctx))
+	if local.Fetched() {
+		// Report the reference the caller linted, not the removed temp copy.
+		result.File = file
+	}
 
 	// Filter by severity
 	if severity != "info" {

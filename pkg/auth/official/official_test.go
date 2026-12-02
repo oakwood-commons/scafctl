@@ -51,7 +51,6 @@ func TestRegistry_Get(t *testing.T) {
 			assert.Equal(t, tt.wantFound, ok)
 			if tt.wantFound {
 				assert.Equal(t, tt.wantName, h.Name)
-				assert.NotEmpty(t, h.CatalogRef)
 				assert.NotEmpty(t, h.DefaultVersion)
 				assert.NotEmpty(t, h.MinSDKVersion)
 				if tt.wantTrustedDomains {
@@ -98,8 +97,8 @@ func TestRegistry_Names_Sorted(t *testing.T) {
 
 func TestNewRegistryFrom_CustomHandlers(t *testing.T) {
 	custom := []AuthHandler{
-		{Name: "okta", CatalogRef: "okta", DefaultVersion: ">=1.0.0", MinSDKVersion: "0.2.0"},
-		{Name: "auth0", CatalogRef: "auth0", DefaultVersion: ">=2.0.0", MinSDKVersion: "0.2.0"},
+		{Name: "okta", DefaultVersion: ">=1.0.0", MinSDKVersion: "0.2.0"},
+		{Name: "auth0", DefaultVersion: ">=2.0.0", MinSDKVersion: "0.2.0"},
 	}
 
 	r := NewRegistryFrom(custom)
@@ -118,8 +117,8 @@ func TestNewRegistryFrom_Empty(t *testing.T) {
 
 func TestNewRegistryFrom_Deduplicates(t *testing.T) {
 	dupes := []AuthHandler{
-		{Name: "foo", CatalogRef: "foo-v1", DefaultVersion: ">=1.0.0"},
-		{Name: "foo", CatalogRef: "foo-v2", DefaultVersion: ">=2.0.0"},
+		{Name: "foo", DefaultVersion: ">=1.0.0"},
+		{Name: "foo", DefaultVersion: ">=2.0.0"},
 	}
 
 	r := NewRegistryFrom(dupes)
@@ -127,7 +126,7 @@ func TestNewRegistryFrom_Deduplicates(t *testing.T) {
 
 	h, ok := r.Get("foo")
 	require.True(t, ok)
-	assert.Equal(t, "foo-v2", h.CatalogRef, "last entry wins on duplicate name")
+	assert.Equal(t, ">=2.0.0", h.DefaultVersion, "last entry wins on duplicate name")
 }
 
 func TestDefaultAuthHandlers_ReturnsCopy(t *testing.T) {
@@ -147,7 +146,7 @@ func TestDefaultAuthHandlers_Count(t *testing.T) {
 
 func TestDefaultAuthHandlers_ExtendPattern(t *testing.T) {
 	extended := append(DefaultAuthHandlers(),
-		AuthHandler{Name: "okta", CatalogRef: "okta", DefaultVersion: ">=1.0.0", MinSDKVersion: "0.2.0"},
+		AuthHandler{Name: "okta", DefaultVersion: ">=1.0.0", MinSDKVersion: "0.2.0"},
 	)
 
 	r := NewRegistryFrom(extended)
@@ -164,7 +163,7 @@ func TestAuthHandler_ToPluginDependency(t *testing.T) {
 	}{
 		{
 			name:    "standard handler",
-			handler: AuthHandler{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
+			handler: AuthHandler{Name: "github", DefaultVersion: "latest"},
 			want: solution.PluginDependency{
 				Name:    "github",
 				Kind:    solution.PluginKindAuthHandler,
@@ -172,10 +171,10 @@ func TestAuthHandler_ToPluginDependency(t *testing.T) {
 			},
 		},
 		{
-			name:    "custom catalog ref",
-			handler: AuthHandler{Name: "okta", CatalogRef: "okta-handler", DefaultVersion: ">=1.0.0"},
+			name:    "custom handler",
+			handler: AuthHandler{Name: "okta", DefaultVersion: ">=1.0.0"},
 			want: solution.PluginDependency{
-				Name:    "okta-handler",
+				Name:    "okta",
 				Kind:    solution.PluginKindAuthHandler,
 				Version: ">=1.0.0",
 			},
@@ -197,7 +196,7 @@ func TestAuthHandler_ToPluginDependency_AllDefaults(t *testing.T) {
 	for _, h := range DefaultAuthHandlers() {
 		t.Run(h.Name, func(t *testing.T) {
 			dep := h.ToPluginDependency()
-			assert.Equal(t, h.CatalogRef, dep.Name)
+			assert.Equal(t, h.Name, dep.Name)
 			assert.Equal(t, solution.PluginKindAuthHandler, dep.Kind)
 			assert.Equal(t, h.DefaultVersion, dep.Version)
 		})

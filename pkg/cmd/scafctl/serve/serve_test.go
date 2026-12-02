@@ -322,7 +322,7 @@ func TestPreloadOfficialProviders_SkipsRegistered(t *testing.T) {
 	// Create an official registry containing "http" which is already a builtin.
 	// preloadOfficialProviders should skip it since it's already registered.
 	officialReg := official.NewRegistryFrom([]official.Provider{
-		{Name: "http", CatalogRef: "http", DefaultVersion: "latest"},
+		{Name: "http", DefaultVersion: "latest"},
 	})
 
 	// No plugin fetcher needed -- all providers are already registered
@@ -622,9 +622,9 @@ func TestBuildPreloadDeps(t *testing.T) {
 		{
 			name: "allowlist filters to only permitted providers",
 			providers: []official.Provider{
-				{Name: "exec", CatalogRef: "exec", DefaultVersion: "1.0.0"},
-				{Name: "git", CatalogRef: "git", DefaultVersion: "1.0.0"},
-				{Name: "directory", CatalogRef: "directory", DefaultVersion: "1.0.0"},
+				{Name: "exec", DefaultVersion: "1.0.0"},
+				{Name: "git", DefaultVersion: "1.0.0"},
+				{Name: "directory", DefaultVersion: "1.0.0"},
 			},
 			allowed:      []string{"exec", "directory"},
 			wantDepNames: []string{"exec", "directory"},
@@ -632,8 +632,8 @@ func TestBuildPreloadDeps(t *testing.T) {
 		{
 			name: "nil allowlist permits all providers",
 			providers: []official.Provider{
-				{Name: "exec", CatalogRef: "exec", DefaultVersion: "1.0.0"},
-				{Name: "git", CatalogRef: "git", DefaultVersion: "1.0.0"},
+				{Name: "exec", DefaultVersion: "1.0.0"},
+				{Name: "git", DefaultVersion: "1.0.0"},
 			},
 			allowed:      nil,
 			wantDepNames: []string{"exec", "git"},
@@ -641,7 +641,7 @@ func TestBuildPreloadDeps(t *testing.T) {
 		{
 			name: "allowlist with no matches produces empty deps",
 			providers: []official.Provider{
-				{Name: "exec", CatalogRef: "exec", DefaultVersion: "1.0.0"},
+				{Name: "exec", DefaultVersion: "1.0.0"},
 			},
 			allowed:      []string{"nonexistent"},
 			wantDepNames: nil,
@@ -649,8 +649,8 @@ func TestBuildPreloadDeps(t *testing.T) {
 		{
 			name: "already-registered providers are skipped",
 			providers: []official.Provider{
-				{Name: "http", CatalogRef: "http", DefaultVersion: "1.0.0"},
-				{Name: "git", CatalogRef: "git", DefaultVersion: "1.0.0"},
+				{Name: "http", DefaultVersion: "1.0.0"},
+				{Name: "git", DefaultVersion: "1.0.0"},
 			},
 			registered:   []string{"http"},
 			wantDepNames: []string{"git"},
@@ -658,9 +658,9 @@ func TestBuildPreloadDeps(t *testing.T) {
 		{
 			name: "combined allowlist and already registered",
 			providers: []official.Provider{
-				{Name: "http", CatalogRef: "http", DefaultVersion: "1.0.0"},
-				{Name: "git", CatalogRef: "git", DefaultVersion: "1.0.0"},
-				{Name: "directory", CatalogRef: "directory", DefaultVersion: "1.0.0"},
+				{Name: "http", DefaultVersion: "1.0.0"},
+				{Name: "git", DefaultVersion: "1.0.0"},
+				{Name: "directory", DefaultVersion: "1.0.0"},
 			},
 			registered:   []string{"http"},
 			allowed:      []string{"http", "git"},
@@ -1092,9 +1092,9 @@ func TestBuildVersionedPreloadDeps_DeniedPluginsAndPrecedence(t *testing.T) {
 	t.Parallel()
 
 	officialReg := official.NewRegistryFrom([]official.Provider{
-		{Name: "exec", CatalogRef: "exec", DefaultVersion: "1.0.0"},
-		{Name: "git", CatalogRef: "git", DefaultVersion: "1.0.0"},
-		{Name: "directory", CatalogRef: "directory", DefaultVersion: "1.0.0"},
+		{Name: "exec", DefaultVersion: "1.0.0"},
+		{Name: "git", DefaultVersion: "1.0.0"},
+		{Name: "directory", DefaultVersion: "1.0.0"},
 	})
 	lgr := logr.Discard()
 

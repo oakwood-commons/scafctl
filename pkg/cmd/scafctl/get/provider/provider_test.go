@@ -455,7 +455,7 @@ func TestOptions_RunGetProvider_OfficialProviderWithoutCache(t *testing.T) {
 		}
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
-			{Name: "github", CatalogRef: "gh-plugin", DefaultVersion: "latest", Description: "GitHub provider"},
+			{Name: "github", DefaultVersion: "latest", Description: "GitHub provider"},
 		})
 
 		w := writer.New(ioStreams, cliParams)
@@ -469,7 +469,7 @@ func TestOptions_RunGetProvider_OfficialProviderWithoutCache(t *testing.T) {
 		assert.Contains(t, output, "github")
 		assert.Contains(t, output, "hint")
 		assert.Contains(t, output, "plugins install")
-		assert.Contains(t, output, "gh-plugin", "hint should reference CatalogRef, not provider name")
+		assert.Contains(t, output, "github")
 	})
 
 	t.Run("returns_human_text_in_default_output_when_plugin_not_cached", func(t *testing.T) {
@@ -494,7 +494,7 @@ func TestOptions_RunGetProvider_OfficialProviderWithoutCache(t *testing.T) {
 		}
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
-			{Name: "github", CatalogRef: "gh-plugin", DefaultVersion: "latest", Description: "GitHub provider"},
+			{Name: "github", DefaultVersion: "latest", Description: "GitHub provider"},
 		})
 
 		w := writer.New(ioStreams, cliParams)
@@ -508,7 +508,7 @@ func TestOptions_RunGetProvider_OfficialProviderWithoutCache(t *testing.T) {
 		assert.Contains(t, output, "github")
 		assert.Contains(t, output, "official plugin provider")
 		assert.Contains(t, output, "plugins install")
-		assert.Contains(t, output, "gh-plugin", "install hint should reference CatalogRef, not provider name")
+		assert.Contains(t, output, "github")
 	})
 }
 
@@ -521,9 +521,9 @@ func TestOptions_RunGetProvider_OfficialProviderWithCachedBinary(t *testing.T) {
 
 		// Set up fake binary at the expected cache path.
 		platform := runtime.GOOS + "-" + runtime.GOARCH
-		binDir := filepath.Join(cacheDir, "scafctl", "plugins", "gh-plugin", "1.0.0", platform)
+		binDir := filepath.Join(cacheDir, "scafctl", "plugins", "github", "1.0.0", platform)
 		require.NoError(t, os.MkdirAll(binDir, 0o755))
-		binPath := filepath.Join(binDir, pluginBinaryName("gh-plugin"))
+		binPath := filepath.Join(binDir, pluginBinaryName("github"))
 		require.NoError(t, os.WriteFile(binPath, []byte("#!/bin/sh\nexit 1\n"), 0o755))
 
 		var outBuf bytes.Buffer
@@ -540,7 +540,7 @@ func TestOptions_RunGetProvider_OfficialProviderWithCachedBinary(t *testing.T) {
 		}
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
-			{Name: "github", CatalogRef: "gh-plugin", DefaultVersion: "latest", Description: "GitHub provider"},
+			{Name: "github", DefaultVersion: "latest", Description: "GitHub provider"},
 		})
 
 		w := writer.New(ioStreams, cliParams)
@@ -553,7 +553,7 @@ func TestOptions_RunGetProvider_OfficialProviderWithCachedBinary(t *testing.T) {
 		output := outBuf.String()
 		// Should fall back to hint since probe fails on a fake binary.
 		assert.Contains(t, output, "hint")
-		assert.Contains(t, output, "gh-plugin")
+		assert.Contains(t, output, "github")
 	})
 
 	t.Run("falls_back_to_human_text_when_probe_fails_default", func(t *testing.T) {
@@ -562,9 +562,9 @@ func TestOptions_RunGetProvider_OfficialProviderWithCachedBinary(t *testing.T) {
 		xdg.Reload()
 
 		platform := runtime.GOOS + "-" + runtime.GOARCH
-		binDir := filepath.Join(cacheDir, "scafctl", "plugins", "gh-plugin", "1.0.0", platform)
+		binDir := filepath.Join(cacheDir, "scafctl", "plugins", "github", "1.0.0", platform)
 		require.NoError(t, os.MkdirAll(binDir, 0o755))
-		binPath := filepath.Join(binDir, pluginBinaryName("gh-plugin"))
+		binPath := filepath.Join(binDir, pluginBinaryName("github"))
 		require.NoError(t, os.WriteFile(binPath, []byte("#!/bin/sh\nexit 1\n"), 0o755))
 
 		var outBuf bytes.Buffer
@@ -581,7 +581,7 @@ func TestOptions_RunGetProvider_OfficialProviderWithCachedBinary(t *testing.T) {
 		}
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
-			{Name: "github", CatalogRef: "gh-plugin", DefaultVersion: "latest", Description: "GitHub provider"},
+			{Name: "github", DefaultVersion: "latest", Description: "GitHub provider"},
 		})
 
 		w := writer.New(ioStreams, cliParams)
@@ -593,7 +593,7 @@ func TestOptions_RunGetProvider_OfficialProviderWithCachedBinary(t *testing.T) {
 
 		output := outBuf.String()
 		assert.Contains(t, output, "official plugin provider")
-		assert.Contains(t, output, "gh-plugin")
+		assert.Contains(t, output, "github")
 	})
 }
 
@@ -1063,8 +1063,8 @@ func TestOptions_RunListProviders_IncludesOfficialProviders(t *testing.T) {
 		}
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
-			{Name: "exec", CatalogRef: "exec", DefaultVersion: "latest"},
-			{Name: "git", CatalogRef: "git", DefaultVersion: "latest"},
+			{Name: "exec", DefaultVersion: "latest"},
+			{Name: "git", DefaultVersion: "latest"},
 		})
 
 		w := writer.New(ioStreams, cliParams)
@@ -1170,8 +1170,8 @@ func TestOptions_RunListProviders_IncludesOfficialProviders(t *testing.T) {
 		}
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
-			{Name: "exec", CatalogRef: "exec", DefaultVersion: "latest", Capabilities: []string{"action", "from"}},
-			{Name: "env", CatalogRef: "env", DefaultVersion: "latest", Capabilities: []string{"from"}},
+			{Name: "exec", DefaultVersion: "latest", Capabilities: []string{"action", "from"}},
+			{Name: "env", DefaultVersion: "latest", Capabilities: []string{"from"}},
 		})
 
 		w := writer.New(ioStreams, cliParams)
@@ -1250,8 +1250,8 @@ func TestOptions_RunListProviders_IncludesOfficialProviders(t *testing.T) {
 		}
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
-			{Name: "exec", CatalogRef: "exec", DefaultVersion: "latest"},
-			{Name: "git", CatalogRef: "git", DefaultVersion: "latest"},
+			{Name: "exec", DefaultVersion: "latest"},
+			{Name: "git", DefaultVersion: "latest"},
 		})
 
 		w := writer.New(ioStreams, cliParams)
@@ -1289,7 +1289,7 @@ func TestOptions_RunListProviders_IncludesOfficialProviders(t *testing.T) {
 		}))
 		outBuf.Reset()
 		constrainedCtx := official.WithRegistry(writer.WithWriter(context.Background(), w), official.NewRegistryFrom([]official.Provider{
-			{Name: "constrained", CatalogRef: "constrained", DefaultVersion: "^1.0.0"},
+			{Name: "constrained", DefaultVersion: "^1.0.0"},
 		}))
 		require.NoError(t, options.RunListProviders(constrainedCtx))
 		assert.NotContains(t, outBuf.String(), "constrained", "mismatched 2.0.0 warm descriptor must not be used when constraint resolves 1.2.0")
@@ -1316,7 +1316,7 @@ func TestOptions_RunListProviders_IncludesOfficialProviders(t *testing.T) {
 		outBuf.Reset()
 		switchedCtx := config.WithConfig(
 			official.WithRegistry(writer.WithWriter(context.Background(), w), official.NewRegistryFrom([]official.Provider{
-				{Name: "samever", CatalogRef: "samever", DefaultVersion: "1.0.0"},
+				{Name: "samever", DefaultVersion: "1.0.0"},
 			})),
 			&config.Config{Catalogs: []config.CatalogConfig{catB}},
 		)
@@ -1347,7 +1347,7 @@ func TestOptions_RunGetProvider_FallsBackToOfficialRegistry(t *testing.T) {
 		}
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
-			{Name: "exec", CatalogRef: "exec", DefaultVersion: "latest"},
+			{Name: "exec", DefaultVersion: "latest"},
 		})
 
 		w := writer.New(ioStreams, cliParams)
@@ -1379,7 +1379,7 @@ func TestOptions_RunGetProvider_FallsBackToOfficialRegistry(t *testing.T) {
 		}
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
-			{Name: "exec", CatalogRef: "exec", DefaultVersion: "latest"},
+			{Name: "exec", DefaultVersion: "latest"},
 		})
 
 		w := writer.New(ioStreams, cliParams)
@@ -1407,7 +1407,7 @@ func TestOptions_RunGetProvider_FallsBackToOfficialRegistry(t *testing.T) {
 		}
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
-			{Name: "exec", CatalogRef: "oci://catalog/exec", DefaultVersion: "v1.2.0"},
+			{Name: "exec", DefaultVersion: "v1.2.0"},
 		})
 
 		w := writer.New(ioStreams, cliParams)
@@ -1419,7 +1419,7 @@ func TestOptions_RunGetProvider_FallsBackToOfficialRegistry(t *testing.T) {
 
 		output := outBuf.String()
 		assert.Contains(t, output, "official plugin provider")
-		assert.Contains(t, output, "oci://catalog/exec")
+		assert.Contains(t, output, "catalog: "+official.CatalogName)
 		assert.Contains(t, output, "v1.2.0")
 	})
 
@@ -1440,7 +1440,7 @@ func TestOptions_RunGetProvider_FallsBackToOfficialRegistry(t *testing.T) {
 		}
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
-			{Name: "exec", CatalogRef: "oci://catalog/exec", DefaultVersion: "v1.2.0"},
+			{Name: "exec", DefaultVersion: "v1.2.0"},
 		})
 
 		w := writer.New(ioStreams, cliParams)
@@ -2144,7 +2144,7 @@ func TestOptions_RunGetProvider_SingleOperation_UncachedOfficial(t *testing.T) {
 	cliParams := &settings.Run{BinaryName: "mycli", NoColor: true}
 	w := writer.New(ioStreams, cliParams)
 	ctx := official.WithRegistry(writer.WithWriter(context.Background(), w), official.NewRegistryFrom([]official.Provider{
-		{Name: "github", CatalogRef: "github-plugin", DefaultVersion: "latest"},
+		{Name: "github", DefaultVersion: "latest"},
 	}))
 
 	opts := &Options{
@@ -2156,12 +2156,12 @@ func TestOptions_RunGetProvider_SingleOperation_UncachedOfficial(t *testing.T) {
 	}
 	err := opts.RunGetProvider(ctx, "github")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "mycli plugins install github-plugin")
+	assert.Contains(t, err.Error(), "mycli plugins install github")
 
 	// When a cached binary exists for the official plugin but descriptor probing fails,
 	// --operation reports the probe failure rather than claiming the plugin is uncached.
 	cache := plugin.NewCache(settings.PluginCacheDirFor("mycli"))
-	_, putErr := cache.Put("github-plugin", "1.0.0", plugin.CurrentPlatform(), []byte("invalid-plugin"))
+	_, putErr := cache.Put("github", "1.0.0", plugin.CurrentPlatform(), []byte("invalid-plugin"))
 	require.NoError(t, putErr)
 
 	errCachedBroken := opts.RunGetProvider(ctx, "github")
@@ -2332,7 +2332,7 @@ func TestOptions_DisableOfficialProviders_PreservesPolicyGatesAndOfficialIdentit
 
 		res, found, resolveErr := plugin.ResolveCachedPlugin(
 			resolveCtx,
-			official.Provider{Name: "shared-prov", CatalogRef: "shared-prov"}.ToPluginDependency(),
+			official.Provider{Name: "shared-prov"}.ToPluginDependency(),
 			plugin.CachedResolveConfig{Cache: cache, BinaryName: "mycli"},
 		)
 		if res.Release != nil {

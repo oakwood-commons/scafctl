@@ -8,35 +8,15 @@ import (
 
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
-	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/stretchr/testify/assert"
 )
 
-func callLintRegistry() *provider.Registry {
-	reg := provider.NewRegistry()
-	_ = reg.Register(newFakeProvider("http", nil))
-	_ = reg.Register(newFakeProvider("shell", nil))
-	_ = reg.Register(newFakeProvider("parameter", nil))
-	return reg
-}
-
 func exprRef(e string) *spec.ValueRef {
 	expr := celexp.Expression(e)
 	return &spec.ValueRef{Expr: &expr}
-}
-
-func TestLintCalls_ProviderNotFound(t *testing.T) {
-	sol := &solution.Solution{Spec: solution.Spec{
-		Calls: map[string]*spec.Call{
-			"get": {Provider: "does-not-exist"},
-		},
-	}}
-	result := &Result{}
-	lintCalls(sol, result, callLintRegistry())
-	assert.True(t, hasRuleName(result.Findings, "call-provider-not-found"))
 }
 
 func TestLintCalls_DefinitionResolverRef(t *testing.T) {
@@ -54,7 +34,7 @@ func TestLintCalls_DefinitionResolverRef(t *testing.T) {
 		},
 	}}
 	result := &Result{}
-	lintCalls(sol, result, callLintRegistry())
+	lintCalls(sol, result)
 	assert.True(t, hasRuleName(result.Findings, "call-definition-resolver-ref"))
 	// Isolation is enforced: the finding must be an error, not an advisory notice.
 	var found *Finding
@@ -88,7 +68,7 @@ func TestLintCalls_ArgsNamespaceNotFlagged(t *testing.T) {
 		},
 	}}
 	result := &Result{}
-	lintCalls(sol, result, callLintRegistry())
+	lintCalls(sol, result)
 	assert.False(t, hasRuleName(result.Findings, "call-definition-resolver-ref"))
 }
 
@@ -150,7 +130,7 @@ func TestLintCalls_SiteRules(t *testing.T) {
 				},
 			}}
 			result := &Result{}
-			lintCalls(sol, result, callLintRegistry())
+			lintCalls(sol, result)
 			assert.True(t, hasRuleName(result.Findings, tt.wantRule), "expected rule %q", tt.wantRule)
 		})
 	}
@@ -171,7 +151,7 @@ func TestLintCalls_ActionSites(t *testing.T) {
 		},
 	}}
 	result := &Result{}
-	lintCalls(sol, result, callLintRegistry())
+	lintCalls(sol, result)
 	assert.True(t, hasRuleName(result.Findings, "call-missing-arg"))
 }
 
@@ -192,11 +172,11 @@ func TestLintCalls_ValidCallSiteNoFindings(t *testing.T) {
 		},
 	}}
 	result := &Result{}
-	lintCalls(sol, result, callLintRegistry())
+	lintCalls(sol, result)
 
 	for _, rule := range []string{
 		"call-not-found", "call-provider-exclusive", "call-args-without-call",
-		"call-missing-arg", "call-unknown-arg", "call-provider-not-found",
+		"call-missing-arg", "call-unknown-arg",
 	} {
 		assert.False(t, hasRuleName(result.Findings, rule), "unexpected rule %q", rule)
 	}
@@ -204,6 +184,6 @@ func TestLintCalls_ValidCallSiteNoFindings(t *testing.T) {
 
 func TestLintCalls_NilSolution(t *testing.T) {
 	result := &Result{}
-	lintCalls(nil, result, callLintRegistry())
+	lintCalls(nil, result)
 	assert.Empty(t, result.Findings)
 }

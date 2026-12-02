@@ -16,6 +16,7 @@ import (
 
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/stretchr/testify/assert"
@@ -127,6 +128,59 @@ func TestCommandValidateSolution_WarningFailsStrict(t *testing.T) {
 	err := cmd.Execute()
 	require.Error(t, err, "a lint warning must fail under --strict")
 	assert.Equal(t, exitcode.ValidationFailed, exitcode.GetCode(err))
+}
+
+// undeclaredOfficialSolution references the official exec provider without
+// declaring it in bundle.plugins: valid by default, an error under --strict.
+const undeclaredOfficialSolution = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: official-solution
+  version: 1.0.0
+spec:
+  resolvers:
+    host:
+      name: host
+      description: the host name
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: hostname
+  workflow:
+    actions:
+      show:
+        name: show
+        description: print the host name
+        provider: message
+        inputs:
+          message: "{{ ._.host }}"
+`
+
+func TestCommandValidateSolution_StrictRequiresDeclaredOfficialProvider(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "solution.yaml")
+	require.NoError(t, os.WriteFile(p, []byte(undeclaredOfficialSolution), 0o600))
+	// The root command puts the official provider registry on ctx.
+	ctx := official.WithRegistry(context.Background(), official.NewRegistry())
+
+	t.Run("non-strict passes", func(t *testing.T) {
+		streams, _, _ := terminal.NewTestIOStreams()
+		cmd := CommandValidateSolution(settings.NewCliParams(), streams, "scafctl/validate")
+		cmd.SetArgs([]string{"-f", p, "-o", "quiet"})
+		require.NoError(t, cmd.ExecuteContext(ctx))
+	})
+
+	t.Run("strict fails with missing-provider", func(t *testing.T) {
+		streams, out, _ := terminal.NewTestIOStreams()
+		cmd := CommandValidateSolution(settings.NewCliParams(), streams, "scafctl/validate")
+		cmd.SetArgs([]string{"-f", p, "-o", "json", "--strict"})
+		err := cmd.ExecuteContext(ctx)
+		require.Error(t, err)
+		assert.Equal(t, exitcode.ValidationFailed, exitcode.GetCode(err))
+		assert.Contains(t, out.String(), "missing-provider")
+		assert.Contains(t, out.String(), "strict mode: official provider 'exec' must be declared in bundle.plugins")
+	})
 }
 
 func TestCommandValidateSolution_MissingFile(t *testing.T) {

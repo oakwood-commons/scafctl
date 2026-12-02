@@ -414,35 +414,67 @@ settings:
   disableOfficialCatalog: true
 ```
 
-### Official Provider Auto-Resolution
+### Official Provider Short Names
 
-scafctl maintains a hardcoded registry of official providers distributed as
-external plugins. When a solution references one of these providers and it is
-not already registered (via `bundle.plugins` or a local plugin), scafctl
-transparently fetches the provider from the official catalog at runtime.
+Provider short names expand to the official catalog, similar to how Terraform
+expands a bare provider name to its default registry. scafctl keeps a
+hardcoded registry of official providers distributed as external plugins.
 
 **Official providers**: `directory`, `env`, `exec`, `git`, `github`, `hcl`,
 `identity`, `kubeconfig`, `metadata`, `secret`, `sleep`
 
-**Resolution flow**:
+**Classification** (the same at run, package, and lint time):
 
-1. Solution references a provider (e.g., `provider: exec`)
-2. scafctl checks the local provider registry -- not found
-3. scafctl checks the official provider list -- match found
-4. Plugin binary is fetched from `ghcr.io/oakwood-commons/providers/exec`
-5. Plugin is cached locally and registered
-6. Execution continues normally
+| Reference | `bundle.plugins` entry | Resolves from |
+| --- | --- | --- |
+| Built-in provider | Not needed (a declaration is ignored and warned about) | The binary |
+| Official provider | Optional; declare it to set a version constraint or defaults | The `official` catalog |
+| Any other provider | Required; `source` is optional | `source.registry`, `source.built: true`, or -- with no `source` -- the catalog chain (first match) |
+
+An official short name (no `source`) is only ever looked up in the `official`
+catalog. It never walks the catalog chain, so a locally built or corporate
+plugin cannot shadow an official provider. To use one of those, declare it
+with `source.built: true` or `source.registry`.
+
+A non-official short name is resolved through the catalog chain: the local
+catalog first (including locally built plugins), then the configured catalogs
+in order. The first catalog with a version matching the constraint wins, and
+`scafctl package solution` records the resolved catalog, version, and digest
+in `solution.lock`. When the same name may exist in more than one catalog,
+pin it with `source.registry` or commit the lock file.
+
+**Resolution flow** for `provider: exec` with no `bundle.plugins` entry:
+
+1. scafctl classifies `exec` as an official provider
+2. An implicit dependency is added at the registry's default version, bound to
+   the `official` catalog
+3. The plugin is fetched from `ghcr.io/oakwood-commons/providers/exec` (or the
+   cache), registered, and execution continues
+4. `scafctl package solution` records the implicit dependency in
+   `solution.lock` and vendors it like any declared plugin
+
+**Errors**:
+
+- A reference that is not built in, not official, and not declared fails
+  preparation before any fetch. Lint reports it as `missing-provider`, with a
+  paste-ready `bundle.plugins` entry as the suggestion.
+- A declared non-official short name that no catalog in the chain provides
+  fails at fetch time with the catalogs that were searched.
 
 **Key properties**:
 
-- Zero configuration required for local development
-- A warning is logged when auto-resolution occurs (visibility without friction)
-- The `--strict` flag on `run solution` / `run resolver` disables
-  auto-resolution and requires explicit `bundle.plugins` declarations
+- Zero configuration for official providers
+- The `--strict` flag on `run solution` / `run resolver` disables implicit
+  resolution: every official provider must be declared in `bundle.plugins`
+  (a declared short name still resolves from the `official` catalog)
 - Embedders can override or extend the official list via
   `RootOptions.OfficialProviders`
-- Air-gapped environments can disable with
-  `settings.disableOfficialProviders: true`
+- `settings.disableOfficialProviders: true` empties the official list, so every
+  external provider must be declared (a declaration without a `source`
+  resolves through the catalog chain)
+- `settings.disableOfficialCatalog: true` removes the `official` catalog;
+  official providers must then be declared, and a declared official short name
+  resolves through the catalog chain (for example from an internal mirror)
 
 **Strict mode** (`--strict`):
 
@@ -452,8 +484,8 @@ Use in CI/CD to enforce explicit plugin declarations:
 scafctl run solution -f solution.yaml --strict
 ~~~
 
-This fails if any provider would require auto-resolution, ensuring all
-dependencies are declared in `bundle.plugins` for reproducibility.
+This fails if any official provider is referenced without a `bundle.plugins`
+declaration, ensuring all dependencies are declared for reproducibility.
 
 Conceptually:
 
@@ -564,8 +596,11 @@ bundle:
 
 scafctl will:
 
-1. Check if the plugin exists in the local catalog
-2. Pull missing plugins from configured remote catalogs
+1. Resolve the plugin from its bound catalog: the declared `source`
+   (`source.registry`, or the local catalog for `source.built: true`), the
+   official catalog for an official short name, or the catalog chain (local
+   first, then configured catalogs; first match) for any other short name
+2. Pull missing plugins and cache them
 3. Validate version constraints are met
 4. Load the plugin binary
 5. Apply plugin defaults (shallow-merged beneath inline inputs)
@@ -667,7 +702,10 @@ When a solution declares plugin dependencies under `bundle.plugins`, scafctl aut
 1. Solution is loaded with `bundle.plugins` entries
 2. `Fetcher.FetchPlugins()` iterates declared plugins
 3. For each plugin, the cache is checked first (by name + version + platform digest)
-4. On cache miss, `ChainCatalog` queries configured catalogs in order
+4. On cache miss, the plugin is fetched from its bound catalog: the declared
+   `source`, the `official` catalog for an official short name, or -- for any
+   other short name -- `ChainCatalog`, which queries configured catalogs in
+   order and uses the first match
 5. `PluginFetcher` extracts the platform-specific binary from the OCI artifact
 6. Binary is stored in the content-addressed cache (atomic write, `0o755`)
 7. `RegisterFetchedPlugins()` adds cached paths to the plugin registry
@@ -923,7 +961,9 @@ order is:
 
 1. Exact version match (when pinned)
 2. Latest cached version matching platform (default)
-3. Auto-fetch from catalog chain if not cached
+3. Auto-fetch from the plugin's source if not cached (`source.registry`,
+   the local build for `source.built`, the official catalog for an official
+   short name, or the catalog chain for any other short name)
 
 ---
 

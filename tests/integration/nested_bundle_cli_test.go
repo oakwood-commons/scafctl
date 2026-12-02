@@ -24,13 +24,32 @@ func assertNoLeakedBundleTempDirs(t *testing.T, tmpRoot string) {
 	}
 }
 
-func isolatedSubprocessEnv(catalogHome, tmpRoot string) map[string]string {
+// isolatedConfigYAML disables the built-in official catalog so isolated
+// subprocesses never reach the network (e.g. lazily downloading the official
+// catalog's auth handler plugin) while loading local catalog artifacts.
+const isolatedConfigYAML = "settings:\n  disableOfficialCatalog: true\n"
+
+func isolatedSubprocessEnv(t *testing.T, catalogHome, tmpRoot string) map[string]string {
+	t.Helper()
+	configHome := filepath.Join(catalogHome, "config")
+	configDir := filepath.Join(configHome, "scafctl")
+	require.NoError(t, os.MkdirAll(configDir, 0o755))
+	// Write via temp file + rename so parallel subtests sharing catalogHome
+	// never observe a partially written config.
+	tmp, err := os.CreateTemp(configDir, "config-*.yaml")
+	require.NoError(t, err)
+	_, err = tmp.WriteString(isolatedConfigYAML)
+	require.NoError(t, err)
+	require.NoError(t, tmp.Close())
+	require.NoError(t, os.Rename(tmp.Name(), filepath.Join(configDir, "config.yaml")))
+
 	return map[string]string{
-		"XDG_DATA_HOME":  catalogHome,
-		"XDG_CACHE_HOME": catalogHome,
-		"TMPDIR":         tmpRoot,
-		"TEMP":           tmpRoot,
-		"TMP":            tmpRoot,
+		"XDG_CONFIG_HOME": configHome,
+		"XDG_DATA_HOME":   catalogHome,
+		"XDG_CACHE_HOME":  catalogHome,
+		"TMPDIR":          tmpRoot,
+		"TEMP":            tmpRoot,
+		"TMP":             tmpRoot,
 	}
 }
 
@@ -293,7 +312,7 @@ spec:
 `
 	require.NoError(t, os.WriteFile(filepath.Join(childSrcDir, "solution.yaml"), []byte(childYAML), 0o600))
 
-	_, buildStderr, buildCode := runScafctlWithEnvInDir(t, childSrcDir, isolatedSubprocessEnv(catalogHome, buildTmp),
+	_, buildStderr, buildCode := runScafctlWithEnvInDir(t, childSrcDir, isolatedSubprocessEnv(t, catalogHome, buildTmp),
 		"build", "solution", "-f", "solution.yaml", "--version", "1.0.0", "--force", "--skip-tests", "--no-cache",
 	)
 	require.Equalf(t, 0, buildCode, "building catalog child failed: %s", buildStderr)
@@ -357,7 +376,7 @@ spec:
 		runTmp := t.TempDir()
 		workDir := t.TempDir()
 
-		stdout, stderr, exitCode := runScafctlWithEnvInDir(t, workDir, isolatedSubprocessEnv(catalogHome, runTmp),
+		stdout, stderr, exitCode := runScafctlWithEnvInDir(t, workDir, isolatedSubprocessEnv(t, catalogHome, runTmp),
 			"run", "resolver", "-f", parentResolverPath, "-o", "json",
 		)
 		require.Equalf(t, 0, exitCode, "run resolver failed: %s", stderr)
@@ -381,7 +400,7 @@ spec:
 		runTmp := t.TempDir()
 		workDir := t.TempDir()
 
-		_, stderr, exitCode := runScafctlWithEnvInDir(t, workDir, isolatedSubprocessEnv(catalogHome, runTmp),
+		_, stderr, exitCode := runScafctlWithEnvInDir(t, workDir, isolatedSubprocessEnv(t, catalogHome, runTmp),
 			"run", "solution", "-f", parentWorkflowPath,
 		)
 		require.Equalf(t, 0, exitCode, "run solution failed: %s", stderr)
@@ -400,7 +419,7 @@ spec:
 		workDir := t.TempDir()
 		outputDir := t.TempDir()
 
-		_, stderr, exitCode := runScafctlWithEnvInDir(t, workDir, isolatedSubprocessEnv(catalogHome, runTmp),
+		_, stderr, exitCode := runScafctlWithEnvInDir(t, workDir, isolatedSubprocessEnv(t, catalogHome, runTmp),
 			"run", "solution", "-f", parentWorkflowPath, "--output-dir", outputDir,
 		)
 		require.Equalf(t, 0, exitCode, "run solution with --output-dir failed: %s", stderr)
@@ -414,7 +433,7 @@ spec:
 		// Escape attempt outside --output-dir must fail containment and still clean up temp dirs.
 		escapeTmp := t.TempDir()
 		escapeOutDir := filepath.Join(t.TempDir(), "sandbox")
-		_, escapeStderr, escapeCode := runScafctlWithEnvInDir(t, workDir, isolatedSubprocessEnv(catalogHome, escapeTmp),
+		_, escapeStderr, escapeCode := runScafctlWithEnvInDir(t, workDir, isolatedSubprocessEnv(t, catalogHome, escapeTmp),
 			"run", "solution", "-f", parentWorkflowPath,
 			"--output-dir", escapeOutDir,
 			"-r", "targetPath=../escaped.txt",

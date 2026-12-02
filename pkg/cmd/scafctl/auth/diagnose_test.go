@@ -702,8 +702,8 @@ func TestCommandDiagnose_NoHandlers_ShowsOfficialAvailable(t *testing.T) {
 	// No auth registry → listHandlers returns nil.
 	// But add official registry so listUnconfiguredOfficialHandlers returns names.
 	officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "github", CatalogRef: "github"},
-		{Name: "entra", CatalogRef: "entra"},
+		{Name: "github"},
+		{Name: "entra"},
 	})
 	ctx = authofficial.WithRegistry(ctx, officialReg)
 

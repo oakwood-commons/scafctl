@@ -5,11 +5,14 @@ package builder
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/lint"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
+	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,6 +35,7 @@ func TestRunPreflight_LintErrors_BlockBuild(t *testing.T) {
 	assert.True(t, result.Blocked, "build should be blocked when lint has errors")
 	assert.NotNil(t, result.LintResult)
 	assert.NotEmpty(t, result.LintResult.Findings, "lint should report at least one finding")
+	assert.Contains(t, strings.Join(result.Messages, "\n"), "  empty-solution", "a blocked build lists each lint error by rule")
 }
 
 func TestRunPreflight_LintErrors_IgnorePreflight(t *testing.T) {
@@ -122,6 +126,137 @@ func TestRunPreflight_LintClean(t *testing.T) {
 	assert.False(t, result.Blocked)
 	assert.NotNil(t, result.LintResult)
 	assert.Equal(t, 0, result.LintResult.ErrorCount)
+}
+
+func TestRunPreflight_OfficialProvidersFromContext(t *testing.T) {
+	t.Parallel()
+
+	newSol := func(t *testing.T) *solution.Solution {
+		t.Helper()
+		sol := &solution.Solution{}
+		require.NoError(t, sol.FromYAML([]byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: preflight-official
+  version: 1.0.0
+spec:
+  resolvers:
+    tf:
+      resolve:
+        with:
+          - provider: terraform
+`)))
+		return sol
+	}
+	officialReg := official.NewRegistryFrom([]official.Provider{{Name: "terraform", DefaultVersion: ">=1.0.0"}})
+
+	tests := []struct {
+		name        string
+		ctx         context.Context
+		wantBlocked bool
+	}{
+		{name: "official registry on ctx resolves the short name", ctx: official.WithRegistry(context.Background(), officialReg)},
+		{name: "no official registry on ctx reports missing-provider", ctx: context.Background(), wantBlocked: true},
+		{
+			// Lint ignores the machine setting; build's dependency step
+			// (providerdeps.Effective) enforces it instead.
+			name: "disabled official catalog does not affect lint",
+			ctx: config.WithConfig(official.WithRegistry(context.Background(), officialReg),
+				&config.Config{Settings: config.Settings{DisableOfficialCatalog: true}}),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			reg, err := builtin.DefaultRegistry(context.Background())
+			require.NoError(t, err)
+
+			result, err := RunPreflight(tt.ctx, newSol(t), "test.yaml", PreflightOptions{
+				SkipTests: true,
+				Registry:  reg,
+				Logger:    logr.Discard(),
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantBlocked, result.Blocked, strings.Join(result.Messages, "\n"))
+			hasMissing := false
+			for _, f := range result.LintResult.Findings {
+				if f.RuleName == "missing-provider" {
+					hasMissing = true
+				}
+			}
+			assert.Equal(t, tt.wantBlocked, hasMissing)
+		})
+	}
+}
+
+func TestRunPreflight_Strict(t *testing.T) {
+	t.Parallel()
+
+	const undeclared = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: preflight-strict
+  version: 1.0.0
+spec:
+  resolvers:
+    tf:
+      resolve:
+        with:
+          - provider: terraform
+`
+	const declared = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: preflight-strict
+  version: 1.0.0
+bundle:
+  plugins:
+    - name: terraform
+      kind: provider
+      version: "^1.0.0"
+spec:
+  resolvers:
+    tf:
+      resolve:
+        with:
+          - provider: terraform
+`
+	officialReg := official.NewRegistryFrom([]official.Provider{{Name: "terraform", DefaultVersion: "latest"}})
+	ctx := official.WithRegistry(context.Background(), officialReg)
+
+	tests := []struct {
+		name        string
+		yaml        string
+		strict      bool
+		wantBlocked bool
+	}{
+		{name: "undeclared official provider passes without strict", yaml: undeclared},
+		{name: "undeclared official provider blocks under strict", yaml: undeclared, strict: true, wantBlocked: true},
+		{name: "declared official provider passes under strict", yaml: declared, strict: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			sol := &solution.Solution{}
+			require.NoError(t, sol.FromYAML([]byte(tt.yaml)))
+			reg, err := builtin.DefaultRegistry(context.Background())
+			require.NoError(t, err)
+
+			result, err := RunPreflight(ctx, sol, "test.yaml", PreflightOptions{
+				SkipTests: true,
+				Strict:    tt.strict,
+				Registry:  reg,
+				Logger:    logr.Discard(),
+			})
+			require.NoError(t, err)
+			messages := strings.Join(result.Messages, "\n")
+			assert.Equal(t, tt.wantBlocked, result.Blocked, messages)
+			if tt.wantBlocked {
+				assert.Contains(t, messages, "missing-provider")
+				assert.Contains(t, messages, "strict mode: official provider 'terraform' must be declared")
+			}
+		})
+	}
 }
 
 func TestRunPreflight_AllSkipped_NotBlocked(t *testing.T) {
@@ -229,6 +364,20 @@ func TestCountBySeverity_Mixed(t *testing.T) {
 
 	assert.Equal(t, 2, countBySeverity(findings, lint.SeverityError))
 	assert.Equal(t, 3, countBySeverity(findings, lint.SeverityWarning))
+}
+
+func TestLintErrorLines(t *testing.T) {
+	t.Parallel()
+
+	assert.Empty(t, lintErrorLines(nil))
+	assert.Equal(t, []string{
+		"  missing-provider at resolvers.app: provider \"x\" is not declared",
+		"  empty-solution: solution is empty",
+	}, lintErrorLines([]*lint.Finding{
+		{Severity: lint.SeverityError, RuleName: "missing-provider", Location: "resolvers.app", Message: `provider "x" is not declared`},
+		{Severity: lint.SeverityWarning, RuleName: "unused-resolver", Location: "resolvers.b", Message: "unused"},
+		{Severity: lint.SeverityError, RuleName: "empty-solution", Message: "solution is empty"},
+	}))
 }
 
 // buildMinimalValidSolution creates a solution that passes lint with zero errors.

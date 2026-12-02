@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/oakwood-commons/scafctl/pkg/logger"
+	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/executionregistry"
@@ -73,12 +73,14 @@ func fetchDependencies(
 // dep's Catalog from its fetch result before registration. deps is mutated in
 // place, so on return every dep that could be resolved carries a concrete
 // catalog and callers keying on it (e.g. the execution-registry resolution map)
-// route to the external tier. Returns the fetch results (deps-order) and the
-// versioned clients started during registration.
+// route to the external tier. lockPlugins are the lock entries the fetcher may
+// use. Returns the fetch results (deps-order) and the versioned clients
+// started during registration.
 func fetchAndRegisterIntoComposite(
 	ctx context.Context,
 	composite *provider.CompositeRegistry,
 	deps []solution.PluginDependency,
+	lockPlugins []bundler.LockPlugin,
 	cfg *prepareConfig,
 ) ([]plugin.FetchResult, []*plugin.VersionedClient, error) {
 	// Record which deps arrive catalogless so we can backfill the resolved
@@ -90,7 +92,7 @@ func fetchAndRegisterIntoComposite(
 		}
 	}
 
-	fetchResults, fetchErr := fetchDependencies(ctx, deps, cfg.lockPlugins, cfg.pluginFetcher.FetchPlugin)
+	fetchResults, fetchErr := fetchDependencies(ctx, deps, lockPlugins, cfg.pluginFetcher.FetchPlugin)
 	if fetchErr != nil {
 		return nil, nil, fmt.Errorf("auto-fetching plugins: %w", fetchErr)
 	}
@@ -113,106 +115,6 @@ func fetchAndRegisterIntoComposite(
 	return fetchResults, vClients, nil
 }
 
-// autoResolveOfficialVersioned resolves official providers that are referenced
-// in the solution but missing from the composite registry. Unlike
-// autoResolveOfficialProviders (which registers into the flat *Registry), this
-// registers into the composite's versioned external tier with
-// official.CatalogName hardcoded on each dependency.
-//
-// existingResolution is the resolution map from fetchAndRegisterVersioned;
-// providers already present there are skipped so bundle.plugins always wins.
-//
-// Returns additional resolution map entries (provider short name →
-// PluginDependency with Catalog set) and the versioned clients started during
-// registration. The caller merges these into fetchAndRegisterVersionedResult
-// before building a ExecutionRegistry.
-func autoResolveOfficialVersioned(
-	ctx context.Context,
-	sol *solution.Solution,
-	composite *provider.CompositeRegistry,
-	existingResolution map[string]solution.PluginDependency,
-	cfg *prepareConfig,
-) (map[string]solution.PluginDependency, []*plugin.VersionedClient, error) {
-	if cfg.officialProviders == nil || cfg.officialProviders.Len() == 0 {
-		return nil, nil, nil
-	}
-
-	lgr := logger.FromContext(ctx)
-
-	// Find providers referenced in the solution that are not yet registered
-	// in either the builtin or external tier, and not already in the
-	// resolution map (which means fetchAndRegisterVersioned already handled them).
-	var missing []official.Provider
-	for _, name := range sol.ReferencedProviderNames() {
-		if composite.HasBase(name) {
-			continue
-		}
-		if _, resolved := existingResolution[name]; resolved {
-			continue
-		}
-		if p, ok := cfg.officialProviders.Get(name); ok {
-			missing = append(missing, p)
-		}
-	}
-	if len(missing) == 0 {
-		return nil, nil, nil
-	}
-
-	// Strict mode: refuse to auto-resolve, require explicit bundle.plugins.
-	if cfg.strict {
-		names := make([]string, len(missing))
-		for i, p := range missing {
-			names[i] = p.Name
-		}
-		return nil, nil, fmt.Errorf(
-			"strict mode: providers %v are official but not declared in bundle.plugins; "+
-				"add them explicitly or disable strict mode",
-			names,
-		)
-	}
-
-	if cfg.pluginFetcher == nil {
-		names := make([]string, len(missing))
-		for i, p := range missing {
-			names[i] = p.Name
-		}
-		if cfg.pluginFetcherErr != nil {
-			return nil, nil, fmt.Errorf("official providers %v need auto-resolution but no plugin fetcher is available: %w", names, cfg.pluginFetcherErr)
-		}
-		return nil, nil, fmt.Errorf("official providers %v need auto-resolution but no plugin fetcher is available", names)
-	}
-
-	// Build synthetic deps with Catalog hardcoded to the official catalog.
-	deps := make([]solution.PluginDependency, len(missing))
-	for i, p := range missing {
-		dep := p.ToPluginDependency()
-		dep.Catalog = official.CatalogName
-		deps[i] = dep
-	}
-
-	if lgr != nil {
-		names := make([]string, len(missing))
-		for i, p := range missing {
-			names[i] = p.Name
-		}
-		lgr.V(0).Info("auto-resolving official providers (versioned)", "providers", names)
-	}
-
-	_, vClients, err := fetchAndRegisterIntoComposite(ctx, composite, deps, cfg)
-	if err != nil {
-		return nil, nil, fmt.Errorf("auto-resolving official providers: %w", err)
-	}
-
-	// Build resolution map entries: short provider name → dep with catalog.
-	// Catalog is already hardcoded to official.CatalogName on each dep.
-	resolution := make(map[string]solution.PluginDependency, len(missing))
-	for i, p := range missing {
-		resolution[p.Name] = deps[i]
-	}
-
-	return resolution, vClients, nil
-}
-
 // Boundary preconditions for the execution-registry wrappers. Each wrapper is
 // the single point where its collaborators cross from "not guaranteed" to
 // "guaranteed": it validates them here, unconditionally, so every stage
@@ -229,11 +131,13 @@ var (
 )
 
 // buildExecutionRegistryCLI is the fetch-path wrapper: it supplies no plugin
-// resolver (noopCatalogBinder) so short-name deps stay catalogless and learn
-// their catalog from fetch results, and binds providers with FetchBinder, which
-// builds a fresh composite off reg and fetches + registers the declared
-// plugins. The returned cleanup kills the versioned clients started during
-// registration.
+// resolver (noopCatalogBinder) so declared non-official short-name deps stay
+// catalogless and learn their catalog from fetch results (official short names
+// are already bound to the official catalog), and binds providers with
+// FetchBinder, which builds a fresh composite off reg and fetches + registers
+// the external plugins (declared, and implicit official ones from
+// cfg.officialProviders). The returned cleanup kills the versioned clients
+// started during registration.
 //
 // It validates its fetch-path collaborators up front: cfg, reg, and resolver
 // must all be present before the pipeline runs. The plugin fetcher is validated
@@ -255,39 +159,46 @@ func buildExecutionRegistryCLI(
 	if resolver == nil {
 		return nil, nil, errNilAliasResolver
 	}
-	isBuiltin := func(s string) bool {
+	isHostProvided := func(s string) bool {
 		return composite.HasBase(s)
 	}
 	return buildExecutionRegistry(
-		ctx, sol, cfg.lockMode, cfg.lockFile, resolver,
+		ctx, sol, cfg.lockMode, cfg.effectiveLockFile(), resolver,
 		executionRegistryStrategy{
-			extractDependency: extractProviders,
-			isBuiltin:         isBuiltin,
-			bindCatalogs:      noopCatalogBinder,
-			binder:            FetchBinder(composite, cfg),
-			extractReferences: nil,
+			isHostProvided: isHostProvided,
+			bindCatalogs:   noopCatalogBinder,
+			binder:         FetchBinder(composite, cfg),
+			official:       official.NewView(cfg.officialProviders, config.FromContext(ctx)),
+			strict:         cfg.strict,
 		},
 	)
 }
 
 // buildExecutionRegistryAPI is the pool-path wrapper: it supplies a real batch
-// plugin resolver so every short-name dep is bound to a concrete catalog before
-// the pool sees it, and binds providers with PoolBinder, which acquires
-// references on the shared composite. The returned cleanup releases those
-// references.
+// plugin resolver so every short-name dep is bound to a concrete catalog and
+// version before the pool sees it, and binds providers with PoolBinder, which
+// acquires references on the shared composite. The returned cleanup releases
+// those references.
 //
 // It validates its pool-path collaborators up front: shared and resolver must
 // be present before the pipeline runs. pluginResolver and acquire are both
 // optional and validated lazily at the point of use: pluginResolver defaults to
-// poisonPluginResolver (which fails only if a catalogless best-effort dep
-// actually needs upstream catalog resolution), and acquire is only required by
+// poisonPluginResolver (which fails only if a dep actually needs upstream
+// resolution -- see needsRegistryResolution), and acquire is only required by
 // PoolBinder when there are external plugins to pin, so builtin-only and
 // pure-CEL solutions may omit both.
+//
+// officialProviders is the official provider list; nil uses the default
+// list. The config on ctx narrows it: settings.disableOfficialProviders turns
+// off implicit resolution and settings.disableOfficialCatalog disables the
+// official catalog. Pass an empty registry to make no provider official, so
+// every external provider must be declared in bundle.plugins.
 func BuildExecutionRegistryAPI(
 	ctx context.Context,
 	sol *solution.Solution,
 	shared *provider.CompositeRegistry,
 	resolver RegistryAliasResolver,
+	officialProviders *official.Registry,
 	pluginResolver ResolvePluginsFunc,
 	acquire EnsureAndAcquireFunc,
 	mode LockMode,
@@ -302,16 +213,16 @@ func BuildExecutionRegistryAPI(
 	if pluginResolver == nil {
 		pluginResolver = poisonPluginResolver
 	}
-	isBuiltin := func(s string) bool {
+	isHostProvided := func(s string) bool {
 		return shared.HasBase(s)
 	}
 	return buildExecutionRegistry(
 		ctx, sol, mode, lock, resolver,
 		executionRegistryStrategy{
-			extractDependency: extractProviders,
-			isBuiltin:         isBuiltin,
-			bindCatalogs:      registryCatalogBinder(pluginResolver),
-			binder:            PoolBinder(shared, acquire),
+			isHostProvided: isHostProvided,
+			bindCatalogs:   registryCatalogBinder(pluginResolver),
+			binder:         PoolBinder(shared, acquire),
+			official:       official.NewView(officialProviders, config.FromContext(ctx)),
 		},
 	)
 }

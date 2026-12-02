@@ -1281,6 +1281,94 @@ func TestVendorAllPlugins_ShortNameLockReplay(t *testing.T) {
 	}
 }
 
+func TestVendorAllPlugins_ShortNameBoundCatalog(t *testing.T) {
+	t.Parallel()
+
+	boundDep := func() solution.PluginDependency {
+		dep := shortExecDep()
+		dep.Catalog = "official"
+		return dep
+	}
+	lockFrom := func(alias, canonical string) *LockFile {
+		return &LockFile{Plugins: []LockPlugin{{
+			Name:              "exec",
+			Kind:              "provider",
+			Version:           "1.1.0",
+			Constraint:        "^1.0.0",
+			Digest:            "sha256:locked",
+			ResolvedFrom:      alias,
+			ResolvedCanonical: canonical,
+		}}}
+	}
+	resolver := newMultiAliasResolver("corp", "oci://ghcr.io/corp", "official", "oci://ghcr.io/oakwood-commons")
+
+	tests := []struct {
+		name         string
+		lock         *LockFile
+		officialMiss bool
+		wantVersion  string
+		wantFrom     string
+		wantFind     int
+		wantErr      string
+	}{
+		{
+			name:        "resolves only from the bound catalog; local builds and earlier catalogs never shadow it",
+			wantVersion: "1.2.3",
+			wantFrom:    "official",
+			wantFind:    1,
+		},
+		{
+			name:        "a lock entry from another catalog is not replayed",
+			lock:        lockFrom("corp", "ghcr.io/corp"),
+			wantVersion: "1.2.3",
+			wantFrom:    "official",
+			wantFind:    1,
+		},
+		{
+			name:        "a lock entry from the bound catalog is replayed",
+			lock:        lockFrom("official", "ghcr.io/oakwood-commons"),
+			wantVersion: "1.1.0",
+			wantFrom:    "official",
+			wantFind:    0,
+		},
+		{
+			name:         "not found in the bound catalog names it",
+			officialMiss: true,
+			wantErr:      `resolving from catalog "official"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			local := newFakeLocal()
+			corp := newFakeRemoteSource("corp", "ghcr.io/corp", "exec", "1.9.0")
+			official := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "exec", "1.2.3")
+			if tt.officialMiss {
+				official = notFoundInCatalog("official", "exec")
+			}
+
+			result, err := VendorAllPlugins(testContext(), []solution.PluginDependency{boundDep()}, tt.lock, VendorAllPluginsOptions{
+				CatalogResolver: resolver,
+				PluginFetcher:   mustPluginFetcher(t, local, corp, official),
+				Platform:        "linux/amd64",
+			})
+			assert.Zero(t, local.findCalls, "a bound short name must not probe the local catalog")
+			assert.Zero(t, corp.findCalls, "a bound short name must not search other catalogs")
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, result.ResolvedPlugins, 1)
+			lp := result.ResolvedPlugins[0]
+			assert.Equal(t, tt.wantFind, official.findCalls)
+			assert.Equal(t, tt.wantVersion, lp.Version)
+			assert.Equal(t, tt.wantFrom, lp.ResolvedFrom)
+			assert.Nil(t, lp.Source, "a bound short name keeps the short-name lock identity")
+		})
+	}
+}
+
 // minimalOCIRegistry serves a multi-platform provider over OCI Distribution v2
 // so VendorAllPlugins can be tested against real RemoteCatalog + LocalCatalog +
 // CachedRemoteCatalog instances (verifying live and cached ImageRef population).

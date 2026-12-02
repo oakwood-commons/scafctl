@@ -16,6 +16,8 @@ import (
 	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/config"
+	pkglint "github.com/oakwood-commons/scafctl/pkg/lint"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
@@ -207,6 +209,128 @@ func TestHandleLintSolution(t *testing.T) {
 		result, err := srv.handleLintSolution(context.Background(), request)
 		require.NoError(t, err)
 		require.NotNil(t, result)
+	})
+
+	t.Run("reports missing-provider instead of a load error for an undeclared provider", func(t *testing.T) {
+		srv, err := NewServer(WithServerVersion("test"))
+		require.NoError(t, err)
+
+		dir := t.TempDir()
+		file := filepath.Join(dir, "solution.yaml")
+		require.NoError(t, os.WriteFile(file, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: lint-unknown
+spec:
+  resolvers:
+    thing:
+      description: lookup
+      resolve:
+        with:
+          - provider: does-not-exist
+`), 0o600))
+
+		request := mcp.CallToolRequest{}
+		request.Params.Name = "lint_solution"
+		request.Params.Arguments = map[string]any{"file": file, "severity": "error"}
+
+		result, err := srv.handleLintSolution(context.Background(), request)
+		require.NoError(t, err)
+		require.False(t, result.IsError, "lint must not turn an undeclared provider into a load error")
+
+		var lintResult struct {
+			Findings []struct {
+				RuleName string `json:"ruleName"`
+			} `json:"findings"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(result.Content[0].(mcp.TextContent).Text), &lintResult))
+		rules := make([]string, 0, len(lintResult.Findings))
+		for _, f := range lintResult.Findings {
+			rules = append(rules, f.RuleName)
+		}
+		assert.Contains(t, rules, "missing-provider")
+	})
+
+	t.Run("reports spec validation problems as findings instead of a load error", func(t *testing.T) {
+		srv, err := NewServer(WithServerVersion("test"))
+		require.NoError(t, err)
+
+		dir := t.TempDir()
+		file := filepath.Join(dir, "solution.yaml")
+		require.NoError(t, os.WriteFile(file, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: lint-lenient
+  version: 1.0.0
+spec:
+  resolvers:
+    app:
+      dependsOn: [doesNotExist]
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: x
+`), 0o600))
+
+		request := mcp.CallToolRequest{}
+		request.Params.Name = "lint_solution"
+		request.Params.Arguments = map[string]any{"file": file}
+
+		result, err := srv.handleLintSolution(context.Background(), request)
+		require.NoError(t, err)
+		text := result.Content[0].(mcp.TextContent).Text
+		require.False(t, result.IsError, "lint must load leniently, got: %s", text)
+		assert.NotContains(t, text, "LOAD_FAILED")
+		assert.Contains(t, text, "findings")
+		assert.Contains(t, text, "doesNotExist")
+	})
+
+	t.Run("lints official providers even when official settings are disabled", func(t *testing.T) {
+		disabled := &config.Config{Settings: config.Settings{
+			DisableOfficialProviders: true,
+			DisableOfficialCatalog:   true,
+		}}
+		srv, err := NewServer(
+			WithServerVersion("test"),
+			WithServerContext(config.WithConfig(context.Background(), disabled)),
+		)
+		require.NoError(t, err)
+
+		dir := t.TempDir()
+		file := filepath.Join(dir, "solution.yaml")
+		require.NoError(t, os.WriteFile(file, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: lint-official
+spec:
+  resolvers:
+    home:
+      description: home dir
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: "echo hi"
+`), 0o600))
+
+		request := mcp.CallToolRequest{}
+		request.Params.Name = "lint_solution"
+		request.Params.Arguments = map[string]any{"file": file, "severity": "error"}
+
+		result, err := srv.handleLintSolution(context.Background(), request)
+		require.NoError(t, err)
+		require.False(t, result.IsError, "disabled official settings must not block lint")
+
+		var lintResult struct {
+			Findings []struct {
+				RuleName string `json:"ruleName"`
+			} `json:"findings"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(result.Content[0].(mcp.TextContent).Text), &lintResult))
+		for _, f := range lintResult.Findings {
+			assert.NotEqual(t, "missing-provider", f.RuleName)
+		}
 	})
 }
 
@@ -2683,6 +2807,79 @@ spec:
 		require.NoError(t, err)
 		assert.True(t, cancelRes.IsError)
 	})
+}
+
+func TestHandleLintSolution_BundledCatalogLintsBundleFiles(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	xdg.Reload()
+	t.Cleanup(xdg.Reload)
+
+	bundleSrc := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(bundleSrc, "fixtures"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(bundleSrc, "fixtures", "data.json"), []byte(`{}`), 0o600))
+	snap, err := bundler.ReadFileSnapshot(bundleSrc, []bundler.FileEntry{{RelPath: "fixtures/data.json"}})
+	require.NoError(t, err)
+	bundleTar, _, err := bundler.CreateBundleTar(snap, nil)
+	require.NoError(t, err)
+
+	const ref = "lint-bundle@1.0.0"
+	const solYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: lint-bundle
+  version: 1.0.0
+spec:
+  resolvers:
+    greeting:
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: hello
+  testing:
+    cases:
+      bundled-fixture:
+        description: uses a bundled fixture
+        command: [render, solution]
+        files: [fixtures/data.json]
+      missing-fixture:
+        description: uses a fixture absent from the bundle
+        command: [render, solution]
+        files: [fixtures/missing.json]
+`
+	localCat, err := catalog.NewLocalCatalog(logr.Discard())
+	require.NoError(t, err)
+	_, err = localCat.Store(context.Background(), catalog.Reference{
+		Kind:    catalog.ArtifactKindSolution,
+		Name:    "lint-bundle",
+		Version: semver.MustParse("1.0.0"),
+	}, []byte(solYAML), bundleTar, nil, true)
+	require.NoError(t, err)
+
+	srv, err := NewServer(WithServerVersion("test"))
+	require.NoError(t, err)
+
+	request := mcp.CallToolRequest{}
+	request.Params.Name = "lint_solution"
+	request.Params.Arguments = map[string]any{"file": ref, "cwd": t.TempDir()}
+
+	result, err := srv.handleLintSolution(context.Background(), request)
+	require.NoError(t, err)
+	require.False(t, result.IsError, "unexpected tool error: %+v", result.Content)
+
+	var parsed pkglint.Result
+	require.NoError(t, json.Unmarshal([]byte(result.Content[0].(mcp.TextContent).Text), &parsed))
+	assert.Equal(t, ref, parsed.File, "result should name the linted reference, not the temp copy")
+
+	var unreachable []string
+	for _, f := range parsed.Findings {
+		if f.RuleName == "unreachable-test-path" {
+			unreachable = append(unreachable, f.Location)
+		}
+	}
+	assert.Equal(t, []string{"testing.cases.missing-fixture.files[0]"}, unreachable,
+		"bundled fixtures must resolve against the extracted bundle")
 }
 
 func TestHandlePreviewResolvers_BundledCatalogExposesInvokingCwd(t *testing.T) {

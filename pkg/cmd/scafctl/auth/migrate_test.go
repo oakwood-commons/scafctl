@@ -122,8 +122,8 @@ func TestRunMigrate_AllReady(t *testing.T) {
 	t.Parallel()
 
 	handlers := []authofficial.AuthHandler{
-		{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
-		{Name: "entra", CatalogRef: "entra", DefaultVersion: "latest"},
+		{Name: "github", DefaultVersion: "latest"},
+		{Name: "entra", DefaultVersion: "latest"},
 	}
 
 	mock := auth.NewMockHandler("github")
@@ -152,8 +152,8 @@ func TestRunMigrate_PartialFailure(t *testing.T) {
 	t.Parallel()
 
 	handlers := []authofficial.AuthHandler{
-		{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
-		{Name: "entra", CatalogRef: "entra", DefaultVersion: "latest"},
+		{Name: "github", DefaultVersion: "latest"},
+		{Name: "entra", DefaultVersion: "latest"},
 	}
 
 	ctx, buf := migrateTestContext(t, handlers, nil)
@@ -179,7 +179,7 @@ func TestRunMigrate_FetchError(t *testing.T) {
 	t.Parallel()
 
 	handlers := []authofficial.AuthHandler{
-		{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
+		{Name: "github", DefaultVersion: "latest"},
 	}
 
 	ctx, buf := migrateTestContext(t, handlers, nil)
@@ -262,7 +262,7 @@ func BenchmarkRunMigrate(b *testing.B) {
 	b.ReportAllocs()
 
 	handlers := []authofficial.AuthHandler{
-		{Name: "github", CatalogRef: "github", DefaultVersion: "latest"},
+		{Name: "github", DefaultVersion: "latest"},
 	}
 	officialReg := authofficial.NewRegistryFrom(handlers)
 	fetchFn := func(_ context.Context, _ []solution.PluginDependency) ([]plugin.FetchResult, error) {

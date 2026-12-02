@@ -798,7 +798,6 @@ spec:
 
 	officialReg := official.NewRegistryFrom([]official.Provider{{
 		Name:           "childonlyprov",
-		CatalogRef:     "childonlyprov",
 		DefaultVersion: "^2.0.0",
 		Capabilities:   []string{"from", "action"},
 	}})

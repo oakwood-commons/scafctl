@@ -11,6 +11,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	cmdlint "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/lint"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	"github.com/oakwood-commons/scafctl/pkg/lint"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
@@ -54,7 +55,9 @@ the solution and runs lint, which includes a JSON Schema conformance check.
 
 Lint errors (including schema violations) always fail. Lint warnings are
 surfaced but do not fail by default; pass --strict to treat warnings as fatal
-too. Use it in CI pipelines or pre-commit checks as a single pass/fail gate.
+too. --strict also requires official providers to be declared in
+bundle.plugins, matching 'run --strict'. Use it in CI pipelines or pre-commit
+checks as a single pass/fail gate.
 
 EXIT CODES:
   0  Solution is valid (no errors; warnings allowed unless --strict)
@@ -71,7 +74,7 @@ Examples:
   # Validate a specific solution file
   scafctl validate solution -f ./my-solution.yaml
 
-  # Treat warnings as fatal
+  # Treat warnings as fatal and require official providers to be declared
   scafctl validate solution -f ./my-solution.yaml --strict`, settings.CliBinaryName, binaryName),
 		Args:         cobra.MaximumNArgs(1),
 		PreRunE:      newValidateSolutionPreRunE(opts, cliParams, ioStreams, binaryName, "validate solution"),
@@ -86,7 +89,7 @@ Examples:
 
 func registerValidateSolutionFlags(cCmd *cobra.Command, opts *solutionOptions) {
 	cCmd.Flags().StringVarP(&opts.File, "file", "f", "", "Solution file path (auto-discovered if not provided, use '-' for stdin)")
-	cCmd.Flags().BoolVar(&opts.Strict, "strict", false, "Treat lint warnings as fatal (errors and schema violations are always fatal)")
+	cCmd.Flags().BoolVar(&opts.Strict, "strict", false, "Treat lint warnings as fatal and require official providers to be declared in bundle.plugins, as 'run --strict' does (errors and schema violations are always fatal)")
 	flags.AddKvxOutputFlagsToStruct(cCmd, &opts.KvxOutputFlags)
 }
 
@@ -149,7 +152,7 @@ func runValidateSolution(ctx context.Context, opts *solutionOptions, cliParams *
 	if ioStreams != nil && ioStreams.In != nil {
 		routerOpts = append(routerOpts, load.WithStdin(ioStreams.In))
 	}
-	res, err := pkgvalidate.Solution(ctx, opts.File, registry, routerOpts...)
+	res, err := pkgvalidate.Solution(ctx, opts.File, registry, []lint.Option{lint.WithStrict(opts.Strict)}, routerOpts...)
 	if err != nil {
 		if w := writer.FromContext(ctx); w != nil {
 			w.Errorf("%v", err)

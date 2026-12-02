@@ -15,6 +15,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -125,7 +126,7 @@ func TestCommandPlugins_UnknownSubcommandErrors(t *testing.T) {
 	assert.NoError(t, cmd2.Execute())
 }
 
-func TestExpandPluginCacheKeys_AndOfficialAliasInvalidation(t *testing.T) {
+func TestExpandPluginCacheKeys_AndAliasInvalidation(t *testing.T) {
 	t.Parallel()
 
 	cfg := &config.Config{
@@ -137,10 +138,10 @@ func TestExpandPluginCacheKeys_AndOfficialAliasInvalidation(t *testing.T) {
 	}
 	ctx := config.WithConfig(context.Background(), cfg)
 	ctx = official.WithRegistry(ctx, official.NewRegistryFrom([]official.Provider{
-		{Name: "warehouse", CatalogRef: "warehouse-plugin", DefaultVersion: "latest"},
+		{Name: "warehouse", DefaultVersion: "latest"},
 	}))
 	ctx = authofficial.WithRegistry(ctx, authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "okta", CatalogRef: "okta-handler", DefaultVersion: "latest"},
+		{Name: "okta", DefaultVersion: "latest"},
 	}))
 
 	// Handler pin "sso" -> "vault-plugin" expands to auth-handler-vault-plugin, never bare provider "vault-plugin".
@@ -148,12 +149,10 @@ func TestExpandPluginCacheKeys_AndOfficialAliasInvalidation(t *testing.T) {
 	assert.Contains(t, ssoKeys, "auth-handler-vault-plugin")
 	assert.NotContains(t, ssoKeys, "vault-plugin")
 
-	// Official provider "warehouse" -> "warehouse-plugin" expands to provider key, never auth-handler-warehouse-plugin.
-	whKeys := expandPluginCacheKeys(ctx, "warehouse", "")
-	assert.Contains(t, whKeys, "warehouse-plugin")
-	assert.NotContains(t, whKeys, "auth-handler-warehouse-plugin")
+	// Official names are their own artifact names; no alias expansion.
+	whKeys := expandPluginCacheKeys(ctx, "warehouse", string(solution.PluginKindProvider))
+	assert.Equal(t, []string{"warehouse"}, whKeys)
 
-	// Reverse-mapping invalidates official provider and auth-handler names from their CatalogRef artifact names.
 	descCache := plugin.NewDescriptorCache(t.TempDir(), 0)
 	require.NoError(t, descCache.Put("warehouse", provider.Descriptor{
 		Name:         "warehouse",
@@ -161,19 +160,19 @@ func TestExpandPluginCacheKeys_AndOfficialAliasInvalidation(t *testing.T) {
 		Version:      semver.MustParse("1.0.0"),
 		Capabilities: []provider.Capability{provider.CapabilityFrom},
 	}))
-	invalidateProviderDescriptorAliases(ctx, descCache, "warehouse-plugin")
+	invalidateProviderDescriptorAliases(ctx, descCache, "warehouse")
 	assert.Nil(t, descCache.Get("warehouse"))
 
 	infoCache := plugin.NewAuthHandlerInfoCache(t.TempDir(), 0)
-	require.NoError(t, infoCache.Put("okta", plugin.AuthHandlerInfo{
-		Name:  "okta",
+	require.NoError(t, infoCache.Put("sso", plugin.AuthHandlerInfo{
+		Name:  "sso",
 		Flows: []authpkg.Flow{authpkg.FlowDeviceCode},
 	}))
-	invalidateAuthHandlerInfoAliases(ctx, infoCache, "okta-handler")
-	assert.Nil(t, infoCache.Get("okta"))
+	invalidateAuthHandlerInfoAliases(ctx, infoCache, "vault-plugin")
+	assert.Nil(t, infoCache.Get("sso"))
 
-	// Logout hints reverse-map removed artifact names to official and config-pinned handler names.
-	assert.Equal(t, []string{"okta"}, resolveAuthHandlerLogoutNames(ctx, "okta-handler"))
+	// Logout hints map removed artifact names to official and config-pinned handler names.
+	assert.Equal(t, []string{"okta"}, resolveAuthHandlerLogoutNames(ctx, "okta"))
 	assert.Equal(t, []string{"sso"}, resolveAuthHandlerLogoutNames(ctx, "vault-plugin"))
 	assert.Equal(t, []string{"sso"}, resolveAuthHandlerLogoutNames(ctx, "sso", "vault-plugin"))
 }

@@ -103,7 +103,7 @@ func TestEnsureAPIProvider_CompositeRegistryFallback(t *testing.T) {
 	))
 
 	officialReg := official.NewRegistryFrom([]official.Provider{
-		{Name: "git", CatalogRef: "git", DefaultVersion: "1.2.3"},
+		{Name: "git", DefaultVersion: "1.2.3"},
 	})
 	hctx := api.NewHandlerContext(&config.Config{}, baseReg, nil, logr.Discard(), nil, time.Now())
 	hctx.CompositeRegistry = compReg
@@ -924,7 +924,7 @@ spec:
 	}
 
 	officialReg := official.NewRegistryFrom([]official.Provider{
-		{Name: "git", CatalogRef: "git", DefaultVersion: "1.0.0", Capabilities: []string{"from"}},
+		{Name: "git", DefaultVersion: "1.0.0", Capabilities: []string{"from"}},
 	})
 
 	t.Run("acquires previously lazy-loaded unpinned plugin in server pool during child execution", func(t *testing.T) {
@@ -1268,7 +1268,7 @@ spec:
 			solProv := solutionprovider.New(
 				solutionprovider.WithRegistry(provider.NewRegistry()),
 				solutionprovider.WithOfficialProviders(official.NewRegistryFrom([]official.Provider{
-					{Name: "git", CatalogRef: "git", DefaultVersion: "1.0.0", Capabilities: []string{"from"}},
+					{Name: "git", DefaultVersion: "1.0.0", Capabilities: []string{"from"}},
 				})),
 				solutionprovider.WithPluginFetcher(instanceFetcher),
 				solutionprovider.WithLoader(mapSubSolutionLoader{
@@ -1819,7 +1819,7 @@ spec:
 			solProv := solutionprovider.New(
 				solutionprovider.WithRegistry(childReg),
 				solutionprovider.WithOfficialProviders(official.NewRegistryFrom([]official.Provider{
-					{Name: "git", CatalogRef: "git", DefaultVersion: "1.0.0", Capabilities: []string{"from"}},
+					{Name: "git", DefaultVersion: "1.0.0", Capabilities: []string{"from"}},
 				})),
 				solutionprovider.WithPluginPool(childPool),
 				solutionprovider.WithLoader(mapSubSolutionLoader{

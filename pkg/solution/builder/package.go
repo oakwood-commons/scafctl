@@ -39,7 +39,8 @@ type PackageSolutionOptions struct {
 	NoVendor bool
 	// Force permits overriding metadata.name and overwriting an existing built version.
 	Force bool
-	// Strict fails when bundle verification or dry-run discovery emits warnings.
+	// Strict fails when bundle verification or dry-run discovery emits warnings,
+	// and requires official providers to be declared in bundle.plugins.
 	Strict bool
 	// SkipLint skips the pre-flight lint check.
 	SkipLint bool
@@ -126,6 +127,7 @@ func PackageSolution(ctx context.Context, opts PackageSolutionOptions) (*Package
 	pfOpts := PreflightOptions{
 		SkipLint:  opts.SkipLint,
 		SkipTests: true,
+		Strict:    opts.Strict,
 		Registry:  reg,
 		Logger:    lgr,
 	}

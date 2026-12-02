@@ -162,7 +162,7 @@ spec:
 `
 		require.NoError(t, os.WriteFile(filepath.Join(childSrcDir, "solution.yaml"), []byte(childYAML), 0o600))
 
-		_, buildStderr, buildCode := runScafctlWithEnvInDir(t, childSrcDir, isolatedSubprocessEnv(catalogHome, buildTmp),
+		_, buildStderr, buildCode := runScafctlWithEnvInDir(t, childSrcDir, isolatedSubprocessEnv(t, catalogHome, buildTmp),
 			"build", "solution", "-f", "solution.yaml", "--version", "1.0.0", "--force", "--skip-tests", "--no-cache",
 		)
 		require.Equalf(t, 0, buildCode, "building catalog child failed: %s", buildStderr)
@@ -189,7 +189,7 @@ spec:
 
 		runTmp := t.TempDir()
 		workDir := t.TempDir()
-		stdout, stderr, exitCode := runScafctlWithEnvInDir(t, workDir, isolatedSubprocessEnv(catalogHome, runTmp),
+		stdout, stderr, exitCode := runScafctlWithEnvInDir(t, workDir, isolatedSubprocessEnv(t, catalogHome, runTmp),
 			"run", "solution", "-f", parentPath, "--dry-run", "-o", "json", "--verbose",
 		)
 		require.Equalf(t, 0, exitCode, "catalog child dry-run failed: %s", stderr)

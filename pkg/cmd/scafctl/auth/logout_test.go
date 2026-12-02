@@ -191,8 +191,8 @@ func TestCommandLogout_AllNoHandlers_ShowsOfficialAvailable(t *testing.T) {
 
 	// No auth registry / no test handler, but official registry is present.
 	officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "github", CatalogRef: "github"},
-		{Name: "entra", CatalogRef: "entra"},
+		{Name: "github"},
+		{Name: "entra"},
 	})
 	ctx = authofficial.WithRegistry(ctx, officialReg)
 

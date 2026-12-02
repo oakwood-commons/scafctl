@@ -156,12 +156,12 @@ func TestIsOfficialCatalogCachePath(t *testing.T) {
 func TestSelectProviderDependency(t *testing.T) {
 	t.Parallel()
 	officialReg := official.NewRegistryFrom([]official.Provider{
-		{Name: "github", CatalogRef: "github-plugin", DefaultVersion: "latest"},
+		{Name: "github", DefaultVersion: "latest"},
 	})
 
 	depOff, isOff := SelectProviderDependency("github", "1.2.0", nil, officialReg)
 	assert.True(t, isOff)
-	assert.Equal(t, "github-plugin", depOff.Name)
+	assert.Equal(t, "github", depOff.Name)
 	assert.Empty(t, depOff.Catalog)
 	assert.Equal(t, "1.2.0", depOff.Version)
 

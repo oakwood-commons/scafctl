@@ -28,11 +28,20 @@ These are always available without any plugin declaration:
 | `static` |
 | `validation` |
 
-**External providers** (e.g., `directory`, `env`, `exec`, `git`, `github`,
-`hcl`, `identity`, `kubeconfig`, `metadata`, `secret`, `sleep`) are distributed as catalog
-plugins and must be declared in `bundle.plugins` so scafctl can fetch them at
-runtime. See the [Plugin Auto-Fetching](../plugin-auto-fetch-tutorial/) tutorial
-for details on how plugin resolution works.
+**External providers** are distributed as catalog plugins. How they are
+declared depends on whether they are **official** (e.g., `directory`, `env`,
+`exec`, `git`, `github`, `hcl`, `identity`, `kubeconfig`, `metadata`, `secret`,
+`sleep`):
+
+| Provider | `bundle.plugins` entry | Resolves from |
+| --- | --- | --- |
+| Built-in | Not needed (a declaration is ignored and warned about) | The scafctl binary |
+| Official | Optional; declare it only to set a version constraint or defaults | The `official` catalog |
+| Any other provider | Required; `source` is optional | `source.registry`, `source.built: true`, or -- with no `source` -- the catalog chain (first match) |
+
+Run `scafctl get providers -w '_.source == "official"'` to list the official
+providers. See the [Plugin Auto-Fetching](../plugin-auto-fetch-tutorial/)
+tutorial for details on how plugin resolution works.
 
 ## The Problem: Built-in Provider in bundle.plugins
 
@@ -108,7 +117,8 @@ explain_lint_rule(ruleName: "builtin-in-bundle-plugins")
 ## The Fix
 
 Remove built-in provider entries from `bundle.plugins`. Only declare
-**external** (catalog-distributed) providers:
+**external** (catalog-distributed) providers -- and official ones only when you
+want to constrain the version or set defaults:
 
 ~~~yaml
 # CORRECT: only declare external plugins
@@ -119,8 +129,12 @@ bundle:
       version: "^1.5.0"
 ~~~
 
-By default an external plugin is resolved by its short `name` through the
-configured plugin catalog chain:
+An official provider declared by its short `name` (no `source`) always resolves
+from the `official` catalog; it never walks the chain below, so a local build
+or a corporate plugin with the same name cannot shadow it.
+
+Any other external plugin without a `source` is resolved by its short `name`
+through the configured plugin catalog chain (first match wins):
 
 1. Locally built plugins in the `local` catalog (`scafctl package plugin`)
 2. Configured user or organization OCI catalogs (in configuration order)
@@ -169,7 +183,8 @@ bundle:
         built: true
 ~~~
 
-If your solution only uses built-in providers, omit `bundle.plugins` entirely:
+If your solution only uses built-in and official providers, `bundle.plugins`
+is optional -- omit it entirely unless you want to pin versions:
 
 ~~~yaml
 apiVersion: scafctl.io/v1
@@ -226,15 +241,20 @@ and leaves `solution.lock` untouched when every dependency is already up to date
 ## Mixing Built-in and External Providers
 
 When a solution uses both built-in and external providers, only declare the
-external ones:
+external ones. Official providers can be declared to pin a version; any other
+external provider must be declared:
 
 ~~~yaml
 bundle:
   plugins:
-    # Only external providers belong here:
+    # Official: optional, declared here to constrain the version
     - name: exec
       kind: provider
       version: "^1.0.0"
+    # Non-official: required; no source, so it resolves through the catalog chain
+    - name: team-provider
+      kind: provider
+      version: "^2.0.0"
     # Do NOT add: cel, static, file, http, etc.
 
 spec:
@@ -249,11 +269,16 @@ spec:
     script-output:
       resolve:
         with:
-          # External -- declared in bundle.plugins above
+          # Official -- declared above only to pin the version
           - provider: exec
             inputs:
               command: echo
               args: ["hello"]
+    team-output:
+      resolve:
+        with:
+          # Non-official -- must be declared in bundle.plugins
+          - provider: team-provider
 ~~~
 
 ## Example Solution
@@ -272,7 +297,15 @@ scafctl run resolver -f ./examples/plugins/builtin-in-bundle-plugins.yaml -o jso
 ## Summary
 
 - **Built-in providers** are always available -- never declare them in `bundle.plugins`.
-- **External providers** must be declared in `bundle.plugins` for auto-fetching.
-- The `builtin-in-bundle-plugins` lint rule catches the mistake automatically.
+- **Official providers** resolve from the `official` catalog without a
+  declaration; declare one only to constrain its version or set defaults
+  (`--strict` on `run`, `lint`, `validate solution`, and `package solution`
+  requires the declaration).
+- **Other external providers** must be declared in `bundle.plugins`. `source`
+  is optional: without it the plugin resolves through the catalog chain (first
+  match), recorded in `solution.lock` at package time.
+- `missing-provider` flags an undeclared non-official provider and suggests the
+  `bundle.plugins` entry to add.
+- The `builtin-in-bundle-plugins` lint rule catches built-in declarations automatically.
 - At runtime, the plugin fetcher silently skips built-in entries, so existing
   solutions are not broken -- but the unnecessary declaration should be removed.

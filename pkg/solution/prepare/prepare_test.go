@@ -17,7 +17,6 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
 	"github.com/google/jsonschema-go/jsonschema"
-	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
@@ -347,186 +346,6 @@ func TestWriteMetrics_WithData(t *testing.T) {
 	assert.Contains(t, output, "50.0%") // 1/2 success rate for provider A
 }
 
-// ── missingOfficialProviders tests ───────────────────────────────────────────
-
-func TestMissingOfficialProviders_FindsMissing(t *testing.T) {
-	t.Parallel()
-
-	reg := provider.NewRegistry()
-	officialReg := official.NewRegistry()
-
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"myenv": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "env"}},
-					},
-				},
-			},
-		},
-	}
-
-	missing := missingOfficialProviders(sol, reg, officialReg)
-	require.Len(t, missing, 1)
-	assert.Equal(t, "env", missing[0].Name)
-}
-
-func TestMissingOfficialProviders_SkipsRegistered(t *testing.T) {
-	t.Parallel()
-
-	reg := provider.NewRegistry()
-	// Register a mock "env" provider
-	require.NoError(t, reg.Register(&mockProvider{name: "env"}))
-	officialReg := official.NewRegistry()
-
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"myenv": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "env"}},
-					},
-				},
-			},
-		},
-	}
-
-	missing := missingOfficialProviders(sol, reg, officialReg)
-	assert.Empty(t, missing)
-}
-
-func TestMissingOfficialProviders_SkipsNonOfficial(t *testing.T) {
-	t.Parallel()
-
-	reg := provider.NewRegistry()
-	officialReg := official.NewRegistry()
-
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"custom": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "my-custom"}},
-					},
-				},
-			},
-		},
-	}
-
-	missing := missingOfficialProviders(sol, reg, officialReg)
-	assert.Empty(t, missing)
-}
-
-func TestMissingOfficialProviders_DeduplicatesProviders(t *testing.T) {
-	t.Parallel()
-
-	reg := provider.NewRegistry()
-	officialReg := official.NewRegistry()
-
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"first": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "env"}},
-					},
-				},
-				"second": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "env"}},
-					},
-				},
-			},
-		},
-	}
-
-	missing := missingOfficialProviders(sol, reg, officialReg)
-	assert.Len(t, missing, 1)
-}
-
-func TestMissingOfficialProviders_AllPhases(t *testing.T) {
-	t.Parallel()
-
-	reg := provider.NewRegistry()
-	officialReg := official.NewRegistry()
-
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"complex": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "env"}},
-					},
-					Transform: &resolver.TransformPhase{
-						With: []resolver.ProviderTransform{{Provider: "exec"}},
-					},
-				},
-			},
-		},
-	}
-
-	missing := missingOfficialProviders(sol, reg, officialReg)
-	assert.Len(t, missing, 2)
-
-	names := make([]string, len(missing))
-	for i, m := range missing {
-		names[i] = m.Name
-	}
-	assert.Contains(t, names, "env")
-	assert.Contains(t, names, "exec")
-}
-
-func TestMissingOfficialProviders_EmptyResolvers(t *testing.T) {
-	t.Parallel()
-
-	reg := provider.NewRegistry()
-	officialReg := official.NewRegistry()
-
-	sol := &solution.Solution{}
-
-	missing := missingOfficialProviders(sol, reg, officialReg)
-	assert.Empty(t, missing)
-}
-
-func TestMissingOfficialProviders_ScansWorkflowActions(t *testing.T) {
-	t.Parallel()
-
-	reg := provider.NewRegistry()
-	officialReg := official.NewRegistry()
-
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"greeting": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "env"}},
-					},
-				},
-			},
-			Workflow: &action.Workflow{
-				Actions: map[string]*action.Action{
-					"deploy": {Provider: "exec"},
-				},
-				Finally: map[string]*action.Action{
-					"cleanup": {Provider: "directory"},
-				},
-			},
-		},
-	}
-
-	missing := missingOfficialProviders(sol, reg, officialReg)
-	assert.Len(t, missing, 3)
-
-	names := make([]string, len(missing))
-	for i, m := range missing {
-		names[i] = m.Name
-	}
-	assert.Contains(t, names, "env")
-	assert.Contains(t, names, "exec")
-	assert.Contains(t, names, "directory")
-}
-
 // ── With* option tests ───────────────────────────────────────────────────────
 
 func TestWithOfficialProviders(t *testing.T) {
@@ -560,99 +379,86 @@ func TestWithStrict_False(t *testing.T) {
 	assert.False(t, cfg.strict)
 }
 
-// ── autoResolveOfficialProviders tests ───────────────────────────────────────
+// ── providerPoolDeps tests ──────────────────────────────────────────────────
 
-func TestAutoResolveOfficialProviders_NilRegistry(t *testing.T) {
+func TestProviderPoolDeps(t *testing.T) {
 	t.Parallel()
 
-	reg := provider.NewRegistry()
-	cfg := &prepareConfig{}
-	sol := &solution.Solution{}
-
-	clients, err := autoResolveOfficialProviders(t.Context(), sol, reg, cfg)
-	require.NoError(t, err)
-	assert.Nil(t, clients)
-}
-
-func TestAutoResolveOfficialProviders_NoMissing(t *testing.T) {
-	t.Parallel()
-
-	reg := provider.NewRegistry()
-	require.NoError(t, reg.Register(&mockProvider{name: "env"}))
-	officialReg := official.NewRegistry()
-	cfg := &prepareConfig{officialProviders: officialReg}
-
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"myenv": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "env"}},
-					},
+	officialReg := official.NewRegistryFrom([]official.Provider{{Name: "terraform", DefaultVersion: ">=1.0.0"}})
+	referencing := func(name string, plugins ...solution.PluginDependency) *solution.Solution {
+		sol := &solution.Solution{
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"r": {Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: name}}}},
 				},
 			},
-		},
+		}
+		sol.Bundle.Plugins = plugins
+		return sol
 	}
 
-	clients, err := autoResolveOfficialProviders(t.Context(), sol, reg, cfg)
-	require.NoError(t, err)
-	assert.Nil(t, clients)
-}
+	t.Run("host-registered provider is not a dependency", func(t *testing.T) {
+		t.Parallel()
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(&mockProvider{name: "custom"}))
+		deps, err := providerPoolDeps(t.Context(), referencing("custom"), reg, &prepareConfig{officialProviders: officialReg})
+		require.NoError(t, err)
+		assert.Empty(t, deps)
+	})
 
-func TestAutoResolveOfficialProviders_StrictModeError(t *testing.T) {
-	t.Parallel()
+	t.Run("undeclared official provider is added implicitly", func(t *testing.T) {
+		t.Parallel()
+		deps, err := providerPoolDeps(t.Context(), referencing("terraform"), provider.NewRegistry(), &prepareConfig{officialProviders: officialReg})
+		require.NoError(t, err)
+		require.Len(t, deps, 1)
+		assert.Equal(t, official.CatalogName, deps[0].Catalog)
+	})
 
-	reg := provider.NewRegistry()
-	officialReg := official.NewRegistry()
-	cfg := &prepareConfig{
-		officialProviders: officialReg,
-		strict:            true,
-	}
+	t.Run("declared provider is a dependency even when host-registered", func(t *testing.T) {
+		t.Parallel()
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(&mockProvider{name: "custom"}))
+		dep := solution.PluginDependency{Name: "custom", Kind: solution.PluginKindProvider, Version: "^1.0.0"}
+		deps, err := providerPoolDeps(t.Context(), referencing("custom", dep), reg, &prepareConfig{officialProviders: officialReg})
+		require.NoError(t, err)
+		require.Len(t, deps, 1)
+		assert.Equal(t, "custom", deps[0].Name)
+	})
 
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"myenv": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "env"}},
-					},
-				},
-			},
-		},
-	}
+	t.Run("undeclared non-official provider errors", func(t *testing.T) {
+		t.Parallel()
+		_, err := providerPoolDeps(t.Context(), referencing("missing"), provider.NewRegistry(), &prepareConfig{officialProviders: officialReg})
+		require.ErrorIs(t, err, ErrUndeclaredProvider)
+	})
 
-	clients, err := autoResolveOfficialProviders(t.Context(), sol, reg, cfg)
-	assert.Error(t, err)
-	assert.Nil(t, clients)
-	assert.Contains(t, err.Error(), "strict mode")
-	assert.Contains(t, err.Error(), "env")
-}
+	t.Run("strict rejects an undeclared official provider", func(t *testing.T) {
+		t.Parallel()
+		_, err := providerPoolDeps(t.Context(), referencing("terraform"), provider.NewRegistry(), &prepareConfig{officialProviders: officialReg, strict: true})
+		require.ErrorIs(t, err, ErrUndeclaredProvider)
+	})
 
-func TestAutoResolveOfficialProviders_NoFetcher(t *testing.T) {
-	t.Parallel()
+	t.Run("previously loaded official provider is not treated as host", func(t *testing.T) {
+		t.Parallel()
+		// Simulate the flat pool having loaded an official plugin for an
+		// earlier solution: it is now present in the pool registry.
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(&mockProvider{name: "exec"}))
+		// No explicit official set: classification uses the default set, which
+		// must also drive the host predicate.
+		deps, err := providerPoolDeps(t.Context(), referencing("exec"), reg, &prepareConfig{})
+		require.NoError(t, err)
+		require.Len(t, deps, 1)
+		assert.Equal(t, "exec", deps[0].Name)
+		assert.Equal(t, official.CatalogName, deps[0].Catalog)
+	})
 
-	reg := provider.NewRegistry()
-	officialReg := official.NewRegistry()
-
-	lgr := logr.Discard()
-	ctx := logger.WithLogger(t.Context(), &lgr)
-
-	cfg := &prepareConfig{officialProviders: officialReg}
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"myenv": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "env"}},
-					},
-				},
-			},
-		},
-	}
-
-	clients, err := autoResolveOfficialProviders(ctx, sol, reg, cfg)
-	require.NoError(t, err)
-	assert.Nil(t, clients, "should return nil when no fetcher is available")
+	t.Run("strict rejects an undeclared official provider already loaded by the pool", func(t *testing.T) {
+		t.Parallel()
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(&mockProvider{name: "exec"}))
+		_, err := providerPoolDeps(t.Context(), referencing("exec"), reg, &prepareConfig{strict: true})
+		require.ErrorIs(t, err, ErrUndeclaredProvider)
+	})
 }
 
 // mockProvider implements provider.Provider for testing.
@@ -707,114 +513,6 @@ func TestBuildPluginFetcher_WithLogger(t *testing.T) {
 	} else {
 		assert.NotNil(t, fetcher)
 	}
-}
-
-// ── ResolveOfficialProviders tests ───────────────────────────────────────────
-
-func TestResolveOfficialProviders_NilOfficialRegistryInContext(t *testing.T) {
-	t.Parallel()
-
-	reg := provider.NewRegistry()
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"r1": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "env"}},
-					},
-				},
-			},
-		},
-	}
-
-	// No official registry in context → should return nil, nil.
-	ctx := context.Background()
-	clients, err := ResolveOfficialProviders(ctx, sol, reg)
-	require.NoError(t, err)
-	assert.Nil(t, clients)
-}
-
-func TestResolveOfficialProviders_EmptyOfficialRegistry(t *testing.T) {
-	t.Parallel()
-
-	reg := provider.NewRegistry()
-	sol := &solution.Solution{}
-	officialReg := official.NewRegistry()
-
-	lgr := logr.Discard()
-	ctx := logger.WithLogger(context.Background(), &lgr)
-	ctx = official.WithRegistry(ctx, officialReg)
-
-	clients, err := ResolveOfficialProviders(ctx, sol, reg)
-	require.NoError(t, err)
-	assert.Nil(t, clients)
-}
-
-func TestResolveOfficialProviders_NoMissingProviders(t *testing.T) {
-	t.Parallel()
-
-	// Provider "env" is already registered → nothing to resolve.
-	reg := provider.NewRegistry()
-	mp := &mockProvider{name: "env"}
-	require.NoError(t, reg.Register(mp))
-
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"r1": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "env"}},
-					},
-				},
-			},
-		},
-	}
-
-	officialReg := official.NewRegistryFrom([]official.Provider{
-		{Name: "env", CatalogRef: "env", DefaultVersion: "latest"},
-	})
-
-	lgr := logr.Discard()
-	ctx := logger.WithLogger(context.Background(), &lgr)
-	ctx = official.WithRegistry(ctx, officialReg)
-
-	clients, err := ResolveOfficialProviders(ctx, sol, reg)
-	require.NoError(t, err)
-	assert.Nil(t, clients, "all providers already registered, nothing to fetch")
-}
-
-func TestResolveOfficialProviders_MissingProviderNoFetcherPanic(t *testing.T) {
-	t.Parallel()
-
-	// A provider is missing from the registry and is official. The function
-	// should either succeed by fetching it (if a catalog is available) or
-	// return nil,nil (non-fatal) when no catalog is reachable -- but never panic.
-	reg := provider.NewRegistry()
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"r1": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "git"}},
-					},
-				},
-			},
-		},
-	}
-
-	officialReg := official.NewRegistryFrom([]official.Provider{
-		{Name: "git", CatalogRef: "git", DefaultVersion: "latest"},
-	})
-
-	lgr := logr.Discard()
-	ctx := logger.WithLogger(context.Background(), &lgr)
-	ctx = official.WithRegistry(ctx, officialReg)
-
-	// Must not panic -- either succeeds, returns nil,nil, or returns an error
-	// (e.g. when a local catalog exists but the artifact isn't in it).
-	assert.NotPanics(t, func() {
-		_, _ = ResolveOfficialProviders(ctx, sol, reg)
-	})
 }
 
 func TestInjectHostMetadataSettings_NilConfig(t *testing.T) {
@@ -1545,69 +1243,6 @@ func TestAutoResolveOfficialAuthHandlers_NilAuthRegWithFetcher(t *testing.T) {
 	assert.Nil(t, clients)
 }
 
-// ── autoResolveOfficialProviders strict mode with multiple providers ──────────
-
-func TestAutoResolveOfficialProviders_StrictModeMultipleProviders(t *testing.T) {
-	t.Parallel()
-
-	reg := provider.NewRegistry()
-	officialReg := official.NewRegistryFrom([]official.Provider{
-		{Name: "git", CatalogRef: "git", DefaultVersion: "latest"},
-		{Name: "helm", CatalogRef: "helm", DefaultVersion: "latest"},
-	})
-
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"r1": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{
-							{Provider: "git"},
-							{Provider: "helm"},
-						},
-					},
-				},
-			},
-		},
-	}
-
-	cfg := &prepareConfig{officialProviders: officialReg, strict: true}
-	clients, err := autoResolveOfficialProviders(context.Background(), sol, reg, cfg)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "strict mode")
-	assert.Contains(t, err.Error(), "git")
-	assert.Contains(t, err.Error(), "helm")
-	assert.Nil(t, clients)
-}
-
-func TestAutoResolveOfficialProviders_NoFetcherWithMissing(t *testing.T) {
-	t.Parallel()
-
-	reg := provider.NewRegistry()
-	officialReg := official.NewRegistryFrom([]official.Provider{
-		{Name: "git", CatalogRef: "git", DefaultVersion: "latest"},
-	})
-
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"r1": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "git"}},
-					},
-				},
-			},
-		},
-	}
-
-	lgr := logr.Discard()
-	ctx := logger.WithLogger(context.Background(), &lgr)
-	cfg := &prepareConfig{officialProviders: officialReg, pluginFetcher: nil}
-	clients, err := autoResolveOfficialProviders(ctx, sol, reg, cfg)
-	assert.NoError(t, err)
-	assert.Nil(t, clients)
-}
-
 func TestSignaturePolicyFromConfig(t *testing.T) {
 	tests := []struct {
 		name string
@@ -1742,36 +1377,11 @@ func TestResolveSignaturePolicy(t *testing.T) {
 		require.ErrorIs(t, err, ErrSignaturePolicy)
 	})
 
-	t.Run("official resolution helpers propagate ErrSignaturePolicy on config load error", func(t *testing.T) {
+	t.Run("official auth handler resolution propagates ErrSignaturePolicy on config load error", func(t *testing.T) {
 		t.Parallel()
-		sigErr := fmt.Errorf("%w: configuration failed to load", ErrSignaturePolicy)
-		sol := &solution.Solution{
-			Spec: solution.Spec{
-				Resolvers: map[string]*resolver.Resolver{
-					"r1": {
-						Resolve: &resolver.ResolvePhase{
-							With: []resolver.ProviderSource{{Provider: "git"}},
-						},
-					},
-				},
-			},
-		}
-		officialReg := official.NewRegistry()
-		reg := provider.NewRegistry()
-
-		_, err := autoResolveOfficialProviders(context.Background(), sol, reg, &prepareConfig{
-			officialProviders: officialReg,
-			pluginFetcherErr:  sigErr,
-		})
-		require.ErrorIs(t, err, ErrSignaturePolicy)
-
 		ctx := config.WithLoadError(context.Background(), fmt.Errorf("bad signature config"))
-		ctx = official.WithRegistry(ctx, officialReg)
-		_, err = ResolveOfficialProviders(ctx, sol, reg)
-		require.ErrorIs(t, err, ErrSignaturePolicy)
-
 		ctx = authofficial.WithRegistry(ctx, authofficial.NewRegistry())
-		_, err = ResolveOfficialAuthHandlers(ctx, auth.NewRegistry(), nil, nil)
+		_, err := ResolveOfficialAuthHandlers(ctx, auth.NewRegistry(), nil, nil)
 		require.ErrorIs(t, err, ErrSignaturePolicy)
 	})
 }
@@ -1926,124 +1536,6 @@ func TestSolutionFromLoader_SavedSignaturePolicyErrorAndCleanup(t *testing.T) {
 			assert.NoDirExists(t, res.SolutionDir)
 		})
 	}
-}
-
-func TestProviderPoolDeps_BundleProvidersOnly(t *testing.T) {
-	t.Parallel()
-
-	sol := &solution.Solution{}
-	sol.Bundle.Plugins = []solution.PluginDependency{
-		{Name: "custom-a", Kind: solution.PluginKindProvider},
-		{Name: "custom-b", Kind: solution.PluginKindProvider},
-		{Name: "some-auth", Kind: solution.PluginKindAuthHandler},
-	}
-
-	deps := providerPoolDeps(sol, &prepareConfig{})
-
-	names := depNames(deps)
-	assert.ElementsMatch(t, []string{"custom-a", "custom-b"}, names,
-		"only provider-kind bundle plugins are pool deps; auth handlers excluded")
-}
-
-func TestProviderPoolDeps_IncludesReferencedOfficialProviders(t *testing.T) {
-	t.Parallel()
-
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"r": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "github"}},
-					},
-				},
-			},
-		},
-	}
-	cfg := &prepareConfig{officialProviders: official.NewRegistry()}
-
-	deps := providerPoolDeps(sol, cfg)
-
-	names := depNames(deps)
-	assert.Contains(t, names, "github", "referenced official provider must be a pool dep")
-}
-
-func TestProviderPoolDeps_OmitsNonOfficialReferences(t *testing.T) {
-	t.Parallel()
-
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"r": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "not-official"}},
-					},
-				},
-			},
-		},
-	}
-	cfg := &prepareConfig{officialProviders: official.NewRegistry()}
-
-	deps := providerPoolDeps(sol, cfg)
-
-	assert.Empty(t, deps, "unknown/non-official referenced providers are not pool deps")
-}
-
-func TestProviderPoolDeps_DedupsBundleAndOfficial(t *testing.T) {
-	t.Parallel()
-
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"r": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "github"}},
-					},
-				},
-			},
-		},
-	}
-	sol.Bundle.Plugins = []solution.PluginDependency{
-		{Name: "github", Kind: solution.PluginKindProvider},
-	}
-	cfg := &prepareConfig{officialProviders: official.NewRegistry()}
-
-	deps := providerPoolDeps(sol, cfg)
-
-	assert.Len(t, deps, 1, "a provider present in both bundle and official set appears once")
-	assert.Equal(t, "github", deps[0].Name)
-}
-
-func TestProviderPoolDeps_NilOfficialRegistry(t *testing.T) {
-	t.Parallel()
-
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"r": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "github"}},
-					},
-				},
-			},
-		},
-	}
-	sol.Bundle.Plugins = []solution.PluginDependency{
-		{Name: "custom", Kind: solution.PluginKindProvider},
-	}
-
-	deps := providerPoolDeps(sol, &prepareConfig{})
-
-	names := depNames(deps)
-	assert.Equal(t, []string{"custom"}, names,
-		"with no official registry, only bundle providers are pool deps")
-}
-
-func depNames(deps []solution.PluginDependency) []string {
-	names := make([]string, len(deps))
-	for i, d := range deps {
-		names[i] = d.Name
-	}
-	return names
 }
 
 func TestRegisterBundleAuthHandlers_NoAuthHandlers(t *testing.T) {

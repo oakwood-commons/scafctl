@@ -209,7 +209,7 @@ func TestManager_Ensure_NotAnOfficialProvider(t *testing.T) {
 
 	// Official registry present in context but without a kubeconfig entry.
 	officialReg := official.NewRegistryFrom([]official.Provider{
-		{Name: "env", CatalogRef: "env", DefaultVersion: "latest"},
+		{Name: "env", DefaultVersion: "latest"},
 	})
 	ctx := official.WithRegistry(context.Background(), officialReg)
 

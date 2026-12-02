@@ -141,11 +141,11 @@ func TestResolveLockModeBuilt(t *testing.T) {
 		assert.Equal(t, catalog.LocalCatalogName, got.Catalog)
 	})
 
-	t.Run("best-effort binds the local catalog from the lock", func(t *testing.T) {
+	t.Run("best-effort pins a built dep to the locked version in the local catalog", func(t *testing.T) {
 		t.Parallel()
-		got, err := resolveBestEffort(builtDep(), builtLock(), resolver)
-		require.NoError(t, err)
-		assert.Equal(t, "^1.0.0", got.Version)
+		got, ignored := resolveBestEffort(context.Background(), builtDep(), builtLock(), resolver)
+		assert.Nil(t, ignored)
+		assert.Equal(t, "1.4.2", got.Version)
 		assert.Equal(t, catalog.LocalCatalogName, got.Catalog)
 	})
 
@@ -195,16 +195,12 @@ func TestResolveProviderDependenciesBuilt(t *testing.T) {
 	t.Parallel()
 
 	sol := func() *solution.Solution {
-		s := &solution.Solution{}
-		s.Bundle.Plugins = []solution.PluginDependency{builtDep()}
-		return s
+		return solReferencing([]string{"echo"}, builtDep())
 	}
 	strategy := func(res *countingBatchResolver) executionRegistryStrategy {
 		return executionRegistryStrategy{
-			extractDependency: extractProviders,
-			extractReferences: func(*solution.Solution) []string { return []string{"echo"} },
-			isBuiltin:         func(string) bool { return false },
-			bindCatalogs:      registryCatalogBinder(res.resolve),
+			isHostProvided: func(string) bool { return false },
+			bindCatalogs:   registryCatalogBinder(res.resolve),
 		}
 	}
 
@@ -216,16 +212,21 @@ func TestResolveProviderDependenciesBuilt(t *testing.T) {
 	}{
 		{name: "strict", mode: LockModeStrict, lock: builtLock(), wantVersion: "1.4.2"},
 		{name: "constrained", mode: LockModeConstrained, lock: builtLock(), wantVersion: "^1.0.0"},
-		{name: "best-effort with lock", mode: LockModeBestEffort, lock: builtLock(), wantVersion: "^1.0.0"},
+		{name: "best-effort with lock", mode: LockModeBestEffort, lock: builtLock(), wantVersion: "1.4.2"},
 		{name: "best-effort without lock", mode: LockModeBestEffort, lock: nil, wantVersion: "^1.0.0"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			res := &countingBatchResolver{}
-			got, err := resolveProviderDependencies(context.Background(), sol(), tt.mode, tt.lock, fakeAliasResolver{}, strategy(res))
+			got, lockPlugins, err := resolveProviderDependencies(context.Background(), sol(), tt.mode, tt.lock, fakeAliasResolver{}, strategy(res))
 			require.NoError(t, err)
 			require.Len(t, got, 1)
+			if tt.lock != nil {
+				assert.Equal(t, tt.lock.Plugins, lockPlugins, "a usable lock entry is passed on to the fetcher")
+			} else {
+				assert.Nil(t, lockPlugins)
+			}
 			assert.Equal(t, catalog.LocalCatalogName, got[0].Catalog)
 			assert.Equal(t, tt.wantVersion, got[0].Version)
 			assert.Equal(t, 0, res.calls, "a built dep is already bound, so the catalog binder must not resolve it across the chain")
@@ -237,7 +238,7 @@ func TestResolveProviderDependenciesBuilt(t *testing.T) {
 		s := sol()
 		s.Bundle.Plugins[0].Source.Registry = "ghcr.io/other"
 		resolver := fakeAliasResolver{"ghcr.io/other": "prod"}
-		_, err := resolveProviderDependencies(context.Background(), s, LockModeBestEffort, nil, resolver, strategy(&countingBatchResolver{}))
+		_, _, err := resolveProviderDependencies(context.Background(), s, LockModeBestEffort, nil, resolver, strategy(&countingBatchResolver{}))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "mutually exclusive")
 	})

@@ -507,7 +507,7 @@ func TestRoot_OfficialAuthHandlerRegistry_CustomEmbedder(t *testing.T) {
 	t.Parallel()
 
 	customRegistry := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
-		{Name: "custom-handler", CatalogRef: "custom", DefaultVersion: "latest", MinSDKVersion: "0.1.0"},
+		{Name: "custom-handler", DefaultVersion: "latest", MinSDKVersion: "0.1.0"},
 	})
 
 	var registryFromCtx *authofficial.Registry

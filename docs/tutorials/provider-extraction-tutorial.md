@@ -416,8 +416,10 @@ After the plugin is validated and published:
 2. **Remove the builtin source** -- delete the provider package
    (e.g., `pkg/provider/builtin/staticprovider/`)
 
-3. **Update example solutions** -- add `bundle.plugins` entries to any
-   solutions that use the provider
+3. **Update example solutions** -- once the plugin is published to the
+   official registry, short-name references resolve automatically and need no
+   `bundle.plugins` entry; otherwise declare it in `bundle.plugins` (`source`
+   is optional -- without one it resolves through the catalog chain)
 
 4. **Update integration tests** -- ensure tests that use the provider either
    include `bundle.plugins` or use `--plugin-dir`
