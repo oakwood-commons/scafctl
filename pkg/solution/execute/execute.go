@@ -6,10 +6,12 @@
 package execute
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/oakwood-commons/scafctl/pkg/action"
@@ -192,6 +194,9 @@ func DiagnosticsFromError(err error) []ResolverDiagnostic {
 				Message:  msg,
 			})
 		}
+		slices.SortFunc(diags, func(a, b ResolverDiagnostic) int {
+			return cmp.Or(cmp.Compare(a.Phase, b.Phase), cmp.Compare(a.Resolver, b.Resolver), cmp.Compare(a.Message, b.Message))
+		})
 		return diags
 	}
 

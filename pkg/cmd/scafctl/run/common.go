@@ -307,8 +307,18 @@ type sharedResolverOptions struct {
 	outputCompletionFn func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective)
 
 	// sensitiveValues caches resolved outputs of sensitive/credential-backed
-	// resolvers for display-only masking in human tree output.
+	// resolvers for display-only masking in human tree and test output.
 	sensitiveValues []any
+
+	// credentialValues caches resolved outputs of credential-backed resolvers
+	// so credential redaction holds across all output modes (including --show-sensitive).
+	credentialValues []any
+
+	// selectedLocalFile records the local solution file selected by Run (empty
+	// for catalog, URL, or stdin sources) when hasSelectedSource is true.
+	selectedLocalFile string
+	hasSelectedSource bool
+	invokingCwd       string
 }
 
 // getEffectiveResolverConfig returns resolver config values, using app config
@@ -620,6 +630,8 @@ func (o *sharedResolverOptions) executeResolvers(
 	}
 
 	lgr := logger.FromContext(ctx)
+	o.sensitiveValues = nil
+	o.credentialValues = nil
 
 	resolverData := make(map[string]any)
 	if len(resolvers) == 0 {
@@ -636,6 +648,7 @@ func (o *sharedResolverOptions) executeResolvers(
 				resolverData[name] = res.Value
 			}
 		}
+		o.recordSensitiveResolverValues(sol, rctx, resolverData)
 		return resolverData, rctx, nil
 	}
 
@@ -783,13 +796,7 @@ func (o *sharedResolverOptions) executeResolvers(
 		progress.Wait()
 	}
 
-	if len(resolverData) > 0 {
-		for name := range execute.SensitiveResolverNames(sol, resolverCtx) {
-			if val, ok := resolverData[name]; ok && val != nil {
-				o.sensitiveValues = append(o.sensitiveValues, val)
-			}
-		}
-	}
+	o.recordSensitiveResolverValues(sol, resolverCtx, resolverData)
 
 	if err != nil {
 		// Always return the populated values and resolver context alongside the
@@ -1612,4 +1619,171 @@ func autoResolveProviderByName(
 		PluginConfig: pluginCfg,
 		ClientOpts:   clientOpts,
 	})
+}
+
+func (o *sharedResolverOptions) resolveBinaryName(ctx context.Context, explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	if o.CliParams != nil && o.CliParams.BinaryName != "" {
+		return o.CliParams.BinaryName
+	}
+	return settings.BinaryNameFromContext(ctx)
+}
+
+// resolveTestSnapshotDir resolves the snapshot output directory for '-o test'
+// against the captured invoking directory (e.g. --cwd) so relative solution
+// paths write snapshots alongside the solution rather than the process CWD.
+func resolveTestSnapshotDir(ctx context.Context, solFile, invokingCwd string) string {
+	baseCwd := invokingCwd
+	if baseCwd == "" {
+		if dir, ok := provider.InvokingDirectoryFromContext(ctx); ok && dir != "" {
+			baseCwd = dir
+		} else if dir, ok := provider.WorkingDirectoryFromContext(ctx); ok && dir != "" {
+			baseCwd = dir
+		}
+	}
+	if solFile != "" && solFile != "-" {
+		if !filepath.IsAbs(solFile) && baseCwd != "" {
+			solFile = filepath.Join(baseCwd, solFile)
+		}
+		return filepath.Join(filepath.Dir(solFile), "testdata")
+	}
+	if baseCwd != "" {
+		return filepath.Join(baseCwd, "testdata")
+	}
+	return "testdata"
+}
+
+// buildWarnResolverOutputMap builds the redacted resolver map attached to
+// non-fatal validation warnings in structured action envelopes, keeping
+// internal-resolver visibility consistent between '-o test' generation and
+// '-o json' functional test replay.
+func (o *sharedResolverOptions) buildWarnResolverOutputMap(
+	ctx context.Context,
+	binaryName string,
+	resolverCtx *resolver.Context,
+	resolverData map[string]any,
+	sol *solution.Solution,
+) map[string]any {
+	evalOpts := *o
+	if strings.EqualFold(o.Output, "test") {
+		evalOpts.Output = "json"
+	}
+	results := evalOpts.buildRedactedResolverOutputMap(ctx, resolverCtx, resolverData, sol)
+	if !o.ShowSensitive && (strings.EqualFold(o.Output, "test") || settings.IsFunctionalTestReplayForBinary(ctx, binaryName)) {
+		if sol != nil {
+			for name, r := range sol.Spec.Resolvers {
+				if r != nil && r.Sensitive {
+					if _, exists := results[name]; exists {
+						results[name] = redact.RedactedPlaceholder
+					}
+				}
+			}
+		}
+	}
+	return results
+}
+
+func (o *sharedResolverOptions) recordSensitiveResolverValues(
+	sol *solution.Solution,
+	resolverCtx *resolver.Context,
+	resolverData map[string]any,
+) {
+	if len(resolverData) == 0 {
+		return
+	}
+	for name := range execute.SensitiveResolverNames(sol, resolverCtx) {
+		if val, ok := resolverData[name]; ok && val != nil {
+			o.sensitiveValues = append(o.sensitiveValues, val)
+		}
+	}
+	if resolverCtx == nil {
+		return
+	}
+	for name, val := range resolverData {
+		if val == nil {
+			continue
+		}
+		if res, ok := resolverCtx.GetResult(name); ok && res != nil && res.CredentialBacked {
+			o.credentialValues = append(o.credentialValues, val)
+		}
+	}
+}
+
+func (o *sharedResolverOptions) humanDisplaySensitiveValues() []any {
+	if o.ShowSensitive {
+		return o.credentialValues
+	}
+	if len(o.credentialValues) == 0 {
+		return o.sensitiveValues
+	}
+	combined := make([]any, 0, len(o.sensitiveValues)+len(o.credentialValues))
+	combined = append(combined, o.sensitiveValues...)
+	combined = append(combined, o.credentialValues...)
+	return combined
+}
+
+// hasDisallowedTestArgs parses inline CLI parameter entries via
+// inputflags.ParseResolverFlags (keeping @file and key=@file contents opaque)
+// and checks parsed parameters, raw path/malformed tokens, literalNames, and
+// testName against scalarSet and trackers.
+func hasDisallowedTestArgs(
+	resolverParams, dynamicArgs, literalNames []string,
+	testName string,
+	scalarSet redact.ScalarSet,
+	trackers ...*redact.Tracker,
+) bool {
+	var inlineArgs []string
+	var rawTokens []string
+	collect := func(arg string) {
+		if arg == "" {
+			return
+		}
+		if strings.HasPrefix(arg, "@") {
+			rawTokens = append(rawTokens, arg, strings.TrimPrefix(arg, "@"))
+			return
+		}
+		normalized := arg
+		if strings.HasPrefix(normalized, "--") && strings.Contains(normalized, "=") {
+			normalized = strings.TrimPrefix(normalized, "--")
+		} else if strings.HasPrefix(normalized, "-") && strings.Contains(normalized, "=") {
+			normalized = strings.TrimPrefix(normalized, "-")
+		}
+		key, val, hasEq := strings.Cut(normalized, "=")
+		if hasEq && key != "" && !strings.ContainsAny(key, " \t\r\n") && strings.HasPrefix(val, "@") && len(val) >= 2 {
+			rawTokens = append(rawTokens, key, val, val[1:])
+			return
+		}
+		trimmedKey := strings.TrimSpace(key)
+		if !hasEq || trimmedKey == "" || strings.ContainsAny(trimmedKey, " \t\r\n") {
+			rawTokens = append(rawTokens, arg, normalized)
+			if hasEq {
+				rawTokens = append(rawTokens, trimmedKey, val)
+			}
+			return
+		}
+		inlineArgs = append(inlineArgs, normalized)
+	}
+	for _, p := range resolverParams {
+		collect(p)
+	}
+	for _, p := range dynamicArgs {
+		collect(p)
+	}
+
+	var inlineParams map[string]any
+	if len(inlineArgs) > 0 {
+		if parsed, err := inputflags.ParseResolverFlags(inlineArgs); err == nil {
+			inlineParams = parsed
+		} else {
+			for _, ia := range inlineArgs {
+				rawTokens = append(rawTokens, ia)
+				if k, v, ok := strings.Cut(ia, "="); ok {
+					rawTokens = append(rawTokens, strings.TrimSpace(k), v)
+				}
+			}
+		}
+	}
+	return redact.ContainsDisallowedArgs(inlineParams, rawTokens, literalNames, testName, scalarSet, trackers...)
 }

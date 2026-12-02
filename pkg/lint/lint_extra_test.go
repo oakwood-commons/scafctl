@@ -1985,13 +1985,13 @@ func TestCollectTemplateFileResolverRefs_BundleIncludeConfinedToSolutionDir(t *t
 	outerDir := t.TempDir()
 	solDir := filepath.Join(outerDir, "sub")
 	siblingDir := filepath.Join(outerDir, "sub-sibling")
-	require.NoError(t, os.MkdirAll(solDir, 0o755))
-	require.NoError(t, os.MkdirAll(siblingDir, 0o755))
+	require.NoError(t, os.MkdirAll(solDir, 0o700))
+	require.NoError(t, os.MkdirAll(siblingDir, 0o700))
 
 	outsideFile := filepath.Join(outerDir, "outside.tpl")
-	require.NoError(t, os.WriteFile(outsideFile, []byte(`{{ .escapedRef }}`), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(siblingDir, "sib.tpl"), []byte(`{{ .siblingRef }}`), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(solDir, "inside.tpl"), []byte(`{{ .insideRef }}`), 0o644))
+	require.NoError(t, os.WriteFile(outsideFile, []byte(`{{ .escapedRef }}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(siblingDir, "sib.tpl"), []byte(`{{ .siblingRef }}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(solDir, "inside.tpl"), []byte(`{{ .insideRef }}`), 0o600))
 
 	sol := &solution.Solution{}
 	sol.Bundle = solution.Bundle{

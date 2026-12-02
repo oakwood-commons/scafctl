@@ -20,6 +20,7 @@ const (
 	TimestampPlaceholder = "<TIMESTAMP>"
 	UUIDPlaceholder      = "<UUID>"
 	SandboxPlaceholder   = "<SANDBOX>"
+	DurationPlaceholder  = "<DURATION>"
 )
 
 // Preset mask names.

@@ -444,6 +444,7 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 	if o.BinaryName == "" {
 		o.BinaryName = settings.CliBinaryName
 	}
+	o.invokingCwd = ""
 
 	// Reject mutually exclusive state flags before any work begins.
 	if err := o.validateStateFlags(); err != nil {
@@ -533,6 +534,7 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 	if err != nil {
 		return o.exitWithCode(ctx, fmt.Errorf("failed to get working directory: %w", err), exitcode.GeneralError)
 	}
+	o.invokingCwd = invokingCwd
 
 	// Decide where the solution comes from before loading anything: -f/-s, a
 	// solution reference in the first positional arg, a discovered solution
@@ -805,8 +807,9 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 		// (__status/__diagnostics) to the stdout document so machine consumers
 		// can detect and inspect the failure programmatically, and still see
 		// every successfully-resolved value, not just via exit code + stderr.
-		if o.isStructuredOutput() {
+		if o.isStructuredOutput() || strings.EqualFold(o.Output, "test") {
 			results = execute.InjectResolverFailureEnvelope(results, execErr)
+			results[execute.DiagnosticsKey] = execute.RedactDisplayValue(results[execute.DiagnosticsKey], o.credentialValues, redact.FromContext(ctx))
 		}
 	}
 
@@ -889,7 +892,12 @@ func (o *ResolverOptions) generateResolverTestOutput(
 	results map[string]any,
 ) error {
 	tracker := redact.FromContext(ctx)
-	if tracker != nil && (tracker.ContainsTracked(o.ResolverParams) || tracker.ContainsTracked(o.DynamicArgs) || tracker.ContainsTracked(o.TestName)) {
+	credDispTracker := redact.NewDisplayTracker(o.credentialValues)
+	credScalars := redact.NewScalarSet(o.credentialValues)
+	literalNames := make([]string, 0, len(positionalNames)+len(o.Actions))
+	literalNames = append(literalNames, positionalNames...)
+	literalNames = append(literalNames, o.Actions...)
+	if hasDisallowedTestArgs(o.ResolverParams, o.DynamicArgs, literalNames, o.TestName, credScalars, tracker, credDispTracker) {
 		return o.exitWithCode(ctx,
 			fmt.Errorf("cannot generate test (-o test): command arguments or test name contain a tracked credential"),
 			exitcode.InvalidInput)
@@ -903,9 +911,7 @@ func (o *ResolverOptions) generateResolverTestOutput(
 	extraArgs := o.buildTestExtraArgs(positionalNames)
 	normalizedDynamic, err := flags.ParseDynamicInputArgs(o.DynamicArgs)
 	if err != nil {
-		if tracker != nil {
-			err = tracker.RedactError(err)
-		}
+		err = redact.DisplayError(err, o.credentialValues, tracker)
 		return o.exitWithCode(ctx, fmt.Errorf("failed to parse positional parameters for test generation: %w", err), exitcode.ValidationFailed)
 	}
 	if flags.ContainsStdinRef(normalizedDynamic) {
@@ -921,7 +927,8 @@ func (o *ResolverOptions) generateResolverTestOutput(
 	for _, param := range normalizedDynamic {
 		testArgs = append(testArgs, "-r", param)
 	}
-	if tracker != nil && tracker.ContainsTracked(testArgs) {
+	if (tracker != nil && tracker.ContainsTracked(testArgs)) ||
+		(credDispTracker != nil && credDispTracker.ContainsTracked(testArgs)) {
 		return o.exitWithCode(ctx,
 			fmt.Errorf("cannot generate test (-o test): resolved parameter arguments contain a tracked credential"),
 			exitcode.InvalidInput)
@@ -940,10 +947,7 @@ func (o *ResolverOptions) generateResolverTestOutput(
 	}
 	rawJSON = append(rawJSON, '\n')
 
-	snapshotDir := "testdata"
-	if solutionFile != "" {
-		snapshotDir = stdfilepath.Join(stdfilepath.Dir(solutionFile), "testdata")
-	}
+	snapshotDir := resolveTestSnapshotDir(ctx, solutionFile, o.invokingCwd)
 
 	result, err := soltesting.Generate(&soltesting.GenerateInput{
 		Command:     command,
@@ -986,6 +990,14 @@ func (o *ResolverOptions) buildTestExtraArgs(positionalNames []string) []string 
 	}
 	if o.SkipTransform {
 		extra = append(extra, "--skip-transform")
+	}
+	defaultPolicy := o.ValidationPolicyDefault
+	if defaultPolicy == "" {
+		defaultPolicy = settings.DefaultValidationErrorPolicy
+	}
+	if (o.validationPolicy != "" && o.validationPolicy != defaultPolicy) ||
+		(o.flagsChanged != nil && o.flagsChanged["on-validation-error"] && o.validationPolicy != "") {
+		extra = append(extra, "--on-validation-error", string(o.validationPolicy))
 	}
 	return extra
 }
@@ -1115,18 +1127,20 @@ func (o *ResolverOptions) runLintGate(ctx context.Context, sol *solution.Solutio
 // returns the coded error. For human formats (table/quiet/interactive) it falls
 // back to the stderr-only exitWithCode behavior.
 func (o *ResolverOptions) failStructured(ctx context.Context, results map[string]any, err error, code int) error {
+	redactedErr := redact.DisplayError(err, o.humanDisplaySensitiveValues(), redact.FromContext(ctx))
 	if !o.isStructuredOutput() {
-		return o.exitWithCode(ctx, err, code)
+		return o.exitWithCode(ctx, redactedErr, code)
 	}
 	results = execute.InjectResolverFailureEnvelope(results, err)
+	results[execute.DiagnosticsKey] = execute.RedactDisplayValue(results[execute.DiagnosticsKey], o.credentialValues, redact.FromContext(ctx))
 	if writeErr := o.writeResolverOutput(ctx, results, o.BinaryName+" run resolver"); writeErr != nil {
 		// Fall back to the stderr-only path if the structured write itself fails.
-		return o.exitWithCode(ctx, err, code)
+		return o.exitWithCode(ctx, redactedErr, code)
 	}
 	if w := writer.FromContext(ctx); w != nil {
-		w.Errorf("%v", err)
+		w.Errorf("%v", redactedErr)
 	}
-	return exitcode.WithCode(err, code)
+	return exitcode.WithCode(redactedErr, code)
 }
 
 // renderResolverDiagnostics writes a human-readable summary of resolver
@@ -1155,12 +1169,16 @@ func (o *sharedResolverOptions) renderResolverDiagnostics(ctx context.Context, e
 	}
 
 	diags := execute.DiagnosticsFromError(execErr)
+	if scrubbed, ok := execute.RedactDisplayValue(diags, o.humanDisplaySensitiveValues(), redact.FromContext(ctx)).([]execute.ResolverDiagnostic); ok {
+		diags = scrubbed
+	}
 	validationOnly := execute.IsValidationOnlyFailure(execErr)
 	if len(diags) == 0 {
+		errMsg, _ := execute.RedactDisplayValue(execErr.Error(), o.humanDisplaySensitiveValues(), redact.FromContext(ctx)).(string)
 		if validationOnly {
-			w.WarnStderrf("resolver validation failed: %v", execErr)
+			w.WarnStderrf("resolver validation failed: %s", errMsg)
 		} else {
-			w.WarnStderrf("resolver execution failed: %v", execErr)
+			w.WarnStderrf("resolver execution failed: %s", errMsg)
 		}
 		return
 	}

@@ -51,6 +51,14 @@ type GenerateInput struct {
 	// RawJSON is the raw JSON bytes written as the snapshot golden file.
 	// When empty, no snapshot file is written and the test case omits a snapshot field.
 	RawJSON []byte `json:"-" yaml:"-"`
+
+	// Masks are optional snapshot normalization masks applied when writing the
+	// snapshot golden file and attached to the generated TestCase.
+	Masks []Mask `json:"masks,omitempty" yaml:"masks,omitempty" doc:"Snapshot normalization masks" maxItems:"50"`
+
+	// VolatileKeys lists top-level output map keys whose leaf equality assertions
+	// are skipped during assertion derivation (while preserving map size checks).
+	VolatileKeys map[string]bool `json:"-" yaml:"-"`
 }
 
 // GenerateResult holds the generated test case and snapshot metadata.
@@ -90,7 +98,7 @@ func Generate(input *GenerateInput) (*GenerateResult, error) {
 	// Derive CEL assertions from the parsed output value (only when data is present).
 	var assertions []Assertion
 	if input.Data != nil {
-		assertions = deriveAssertions(input.Data, "__output", 0)
+		assertions = deriveAssertions(maskVolatileTopLevelKeys(input.Data, input.VolatileKeys), "__output", 0)
 		if len(assertions) > MaxGeneratedAssertions {
 			assertions = assertions[:MaxGeneratedAssertions]
 		}
@@ -106,10 +114,10 @@ func Generate(input *GenerateInput) (*GenerateResult, error) {
 	// Write the snapshot golden file when raw JSON is provided.
 	var snapshotWritten bool
 	if len(input.RawJSON) > 0 {
-		if err := os.MkdirAll(snapshotDir, 0o755); err != nil {
+		if err := os.MkdirAll(snapshotDir, 0o700); err != nil {
 			return nil, fmt.Errorf("generate: creating snapshot directory %q: %w", snapshotDir, err)
 		}
-		normalized := Normalize(string(input.RawJSON), "")
+		normalized := buildMaskSet(input.Masks).apply(string(input.RawJSON), "", "", map[string]int{})
 		if err := os.WriteFile(snapshotFile, []byte(normalized), 0o600); err != nil {
 			return nil, fmt.Errorf("generate: writing snapshot %q: %w", snapshotFile, err)
 		}
@@ -130,8 +138,18 @@ func Generate(input *GenerateInput) (*GenerateResult, error) {
 		Assertions:  assertions,
 		Tags:        []string{"generated"},
 	}
+	if len(input.Masks) > 0 {
+		tc.Masks = append([]Mask(nil), input.Masks...)
+	}
 	if snapshotWritten {
-		tc.Snapshot = snapshotFile
+		// Record tc.Snapshot relative to the solution directory when writing into
+		// its testdata/ folder so Runner resolves filepath.Join(solutionDir, tc.Snapshot)
+		// without duplicating parent directory segments.
+		if filepath.Base(filepath.Clean(snapshotDir)) == "testdata" {
+			tc.Snapshot = filepath.ToSlash(filepath.Join("testdata", testName+".json"))
+		} else {
+			tc.Snapshot = filepath.ToSlash(snapshotFile)
+		}
 	}
 
 	return &GenerateResult{
@@ -226,6 +244,27 @@ func ensureOutputJSON(args []string) []string {
 	return append(result, "-o", "json")
 }
 
+type volatileAssertionSentinel struct{}
+
+func maskVolatileTopLevelKeys(data any, volatileKeys map[string]bool) any {
+	if len(volatileKeys) == 0 {
+		return data
+	}
+	m, ok := data.(map[string]any)
+	if !ok {
+		return data
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if volatileKeys[k] {
+			out[k] = volatileAssertionSentinel{}
+		} else {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 // deriveAssertions walks data up to maxGenerateDepth, emitting one CEL assertion
 // per node. Each assertion uses the __output path prefix so it is ready for the
 // test runner's CEL evaluation context.
@@ -256,6 +295,9 @@ func deriveAssertions(data any, path string, depth int) []Assertion {
 		})
 
 	case string:
+		if timestampRegex.MatchString(v) || uuidRegex.MatchString(v) {
+			return nil
+		}
 		out = append(out, Assertion{
 			Expression: celexp.Expression(fmt.Sprintf(`%s == %s`, path, strconv.Quote(v))),
 		})

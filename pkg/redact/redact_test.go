@@ -319,3 +319,48 @@ func TestStreamWriter_GitHubActionsMasksAtColumnZeroAndPercentEscaped(t *testing
 	got := out.String()
 	assert.Equal(t, "progress...\n::add-mask::tok%2540percent%2525val\n using [REDACTED] done\n", got)
 }
+
+func TestTracker_TypedMapSliceWalkers(t *testing.T) {
+	t.Parallel()
+
+	tr := NewTracker()
+	tr.TrackValue([]map[string]any{
+		{"content": "tree-secret-alpha-1234"},
+	})
+	tr.TrackValue([]map[string]string{
+		{"header": "header-secret-beta-5678"},
+	})
+
+	renderedTree := []map[string]any{
+		{"path": "config.yaml", "content": "token: tree-secret-alpha-1234"},
+		nil,
+	}
+	renderedHeaders := []map[string]string{
+		{"Authorization": "Bearer header-secret-beta-5678"},
+		nil,
+	}
+
+	assert.True(t, tr.ContainsTracked(renderedTree))
+	assert.True(t, tr.ContainsTracked(renderedHeaders))
+
+	redactedMap := tr.RedactMap(map[string]any{
+		"tree":    renderedTree,
+		"headers": renderedHeaders,
+	})
+	// Input slices and maps must not be mutated.
+	assert.Equal(t, "token: tree-secret-alpha-1234", renderedTree[0]["content"])
+	assert.Equal(t, "Bearer header-secret-beta-5678", renderedHeaders[0]["Authorization"])
+
+	gotTree, ok := redactedMap["tree"].([]map[string]any)
+	require.True(t, ok)
+	require.Len(t, gotTree, 2)
+	assert.Equal(t, "token: [REDACTED]", gotTree[0]["content"])
+	assert.Nil(t, gotTree[1])
+
+	gotHeaders, ok := redactedMap["headers"].([]map[string]string)
+	require.True(t, ok)
+	require.Len(t, gotHeaders, 2)
+	assert.Equal(t, "Bearer [REDACTED]", gotHeaders[0]["Authorization"])
+	assert.Nil(t, gotHeaders[1])
+	assert.False(t, tr.ContainsTracked(redactedMap))
+}
