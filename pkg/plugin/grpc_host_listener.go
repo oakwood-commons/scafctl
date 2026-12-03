@@ -1,0 +1,119 @@
+// Copyright 2025-2026 Oakwood Commons
+// SPDX-License-Identifier: Apache-2.0
+
+package plugin
+
+import (
+	"net"
+	"sync"
+	"time"
+
+	"github.com/hashicorp/go-plugin"
+	"github.com/oakwood-commons/scafctl-plugin-sdk/plugin/proto"
+	"google.golang.org/grpc"
+)
+
+// hostServiceShutdownTimeout bounds how long stopHostService waits for the
+// grpc server to drain in-flight callbacks and for the serve goroutine to
+// return once the server is stopped and the listener is closed. Serve
+// returns promptly once the listener closes; the bounds exist so a wedged
+// server or callback can never hang Kill.
+const hostServiceShutdownTimeout = 5 * time.Second
+
+// hostCallbackServer serves HostService callbacks to a plugin on a listener
+// the host itself owns, so the listener's lifetime is under our control.
+//
+// go-plugin's AcceptAndServe would create the same listener but leave its
+// cleanup to the broker's shutdown path: the listener is created inside
+// GRPCBroker.Accept, and when that call fails after the listener exists (the
+// broker's stream Send can fail with "broker closed" while Client.Kill is
+// running), nothing closes it, so its unix-socket file outlives the process.
+// Owning the listener here makes the cleanup deterministic: stopHostService
+// stops the gRPC server, closes the listener (which removes the socket file),
+// and waits for the serve goroutine to finish.
+type hostCallbackServer struct {
+	// mu guards the fields below so concurrent Kill calls and a late
+	// serve-loop return cannot race on them.
+	mu       sync.Mutex
+	listener net.Listener
+	server   *grpc.Server
+	done     chan struct{}
+	// stopped tracks whether stop has already run (idempotent Kill).
+	stopped bool
+}
+
+// startHostCallbackServer accepts the broker's callback listener and starts
+// serving HostService on it in a tracked goroutine. When deps is nil no
+// callback server is created (the plugin has nothing to dial back to) and
+// nil is returned; callers must treat that as "no cleanup needed".
+//
+// Accept runs synchronously here: either it returns a listener the host now
+// owns, or it returns an error and the plugin start fails cleanly with no
+// listener created on our side (go-plugin may leave behind a socket file it
+// created internally before failing, which the host cannot reach).
+func startHostCallbackServer(broker *plugin.GRPCBroker, id uint32, deps *HostServiceDeps) (*hostCallbackServer, error) {
+	if deps == nil {
+		return nil, nil
+	}
+	listener, err := broker.Accept(id)
+	if err != nil {
+		return nil, err
+	}
+	server := grpc.NewServer()
+	proto.RegisterHostServiceServer(server, &HostServiceServer{Deps: *deps})
+	h := &hostCallbackServer{
+		listener: listener,
+		server:   server,
+		done:     make(chan struct{}),
+	}
+	go func() {
+		defer close(h.done)
+		// Serve returns once the listener is closed or the server is
+		// stopped; its return is only a shutdown signal.
+		_ = server.Serve(listener)
+	}()
+	return h, nil
+}
+
+// stopHostService stops the callback server, closes its listener (removing
+// the unix-socket file), and waits for the serve goroutine to finish. It is
+// safe to call more than once and from multiple goroutines; later calls
+// return without waiting again.
+func (h *hostCallbackServer) stopHostService() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.stopped {
+		return
+	}
+	h.stopped = true
+
+	// GracefulStop lets in-flight callbacks finish; closing the listener
+	// afterwards unblocks any Accept the server still holds and removes the
+	// socket file, which is the leak this whole type exists to prevent.
+	drained := make(chan struct{})
+	go func() {
+		h.server.GracefulStop()
+		close(drained)
+	}()
+	select {
+	case <-drained:
+	case <-time.After(hostServiceShutdownTimeout):
+		// In-flight callbacks refused to finish within the bound; force the
+		// server down so Kill cannot hang on a wedged callback.
+		h.server.Stop()
+	}
+	_ = h.listener.Close()
+
+	// Wait (bounded) for the serve goroutine to return so no goroutine
+	// outlives the plugin client it belonged to.
+	select {
+	case <-h.done:
+	case <-time.After(hostServiceShutdownTimeout):
+		// Serve did not return even after the listener was closed; the
+		// goroutine is stuck in the server (it will exit when the process
+		// does). Nothing further can be done here without unbounded wait.
+	}
+}
