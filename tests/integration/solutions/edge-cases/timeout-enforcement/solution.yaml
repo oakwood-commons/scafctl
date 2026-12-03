@@ -36,10 +36,14 @@ spec:
       timeout-exceeded:
         description: Verify resolver timeout is enforced
         command: [run, resolver]
-        args: ["--resolver", "slowResolver"]
+        args: ["slowResolver"]
         tags: [edge-case, timeout, negative]
         timeout: "15s"
         expectFailure: true
         assertions:
           - notContains: "panic"
+            target: combined
+          - expression: __exitCode == 9
+            message: "a resolver timeout exits with the timeout exit code"
+          - contains: "did not respond within"
             target: combined

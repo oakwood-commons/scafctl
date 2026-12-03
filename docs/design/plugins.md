@@ -365,9 +365,15 @@ The `ExecuteProviderResponse` carries structured `Diagnostic` messages alongside
 
 An `exit_code` field on the response enables plugins to propagate typed exit codes back to the host. The host maps these to scafctl's `exitcode.ExitError` type so that callers can distinguish between different failure modes.
 
+### Failure Modes
+
+A plugin that exits mid-call, hangs, returns undecodable output, or ends a stream without a result produces a clear error that names the plugin, never a hang, and a defined effect on a pooled plugin and on retries. A deadline that expires exits with code `9`. See [Plugin Failure Modes](./plugin-failure-modes.md).
+
 ### Streaming Fallback
 
 When IOStreams are available in the execution context, scafctl attempts `ExecuteProviderStream` first. If the plugin returns `ErrStreamingNotSupported`, the host transparently falls back to unary `ExecuteProvider`. This allows plugins to opt into streaming incrementally without breaking non-streaming hosts.
+
+A plugin that supports streaming must end a successful stream with a result chunk, empty if it has nothing to return. A stream that ends without one fails with `plugin <name> ended its output stream without a result`.
 
 ### Protocol Version Negotiation
 

@@ -1,0 +1,69 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: test-action-timeout-enforcement
+  version: 1.0.0
+  description: |
+    Functional tests for action timeout enforcement.
+    Verifies that an action that exceeds its timeout exits with the timeout
+    exit code, while an action that fails for any other reason keeps the
+    action-failure exit code.
+
+bundle:
+  plugins:
+    - name: sleep
+      kind: provider
+      version: latest
+    - name: exec
+      kind: provider
+      version: latest
+
+spec:
+  workflow:
+    actions:
+      # Sleeps for far longer than its timeout, so it is cut off.
+      wedge:
+        description: Action that exceeds its timeout
+        provider: sleep
+        timeout: 500ms
+        inputs:
+          duration: "5s"
+
+      # Fails at once, well within its timeout.
+      broken:
+        description: Action that fails without timing out
+        provider: exec
+        timeout: 30s
+        inputs:
+          command: "exit 3"
+
+  testing:
+    cases:
+      action-timeout-exit-code:
+        description: An action that exceeds its timeout exits with the timeout exit code
+        command: [run, action]
+        args: ["wedge"]
+        tags: [edge-case, timeout, negative]
+        timeout: "30s"
+        expectFailure: true
+        assertions:
+          - expression: __exitCode == 9
+            message: "an action timeout exits with the timeout exit code"
+          - contains: "timeout"
+            target: combined
+          - notContains: "panic"
+            target: combined
+
+      action-failure-exit-code:
+        description: An action that fails for another reason keeps the action-failure exit code
+        command: [run, action]
+        args: ["broken"]
+        tags: [edge-case, timeout, negative]
+        timeout: "30s"
+        expectFailure: true
+        assertions:
+          - expression: __exitCode == 6
+            message: "an ordinary action failure still exits with the action-failure exit code"
+          - notContains: "timeout"
+            target: combined
