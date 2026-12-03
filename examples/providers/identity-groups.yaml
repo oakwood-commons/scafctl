@@ -15,6 +15,14 @@ metadata:
     - provider-example
   description: Get Entra group memberships for the authenticated user
 
+bundle:
+  plugins:
+    - name: identity
+      kind: provider
+      version: latest
+      # A provider plugin reaches only the auth handlers its entry grants.
+      authHandlers: [entra]
+
 spec:
   resolvers:
     groups:

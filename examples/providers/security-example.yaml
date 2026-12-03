@@ -17,6 +17,19 @@ metadata:
     - security
   description: Example demonstrating provider security features
 
+bundle:
+  plugins:
+    # Provider plugins run with a minimal environment and no access to the
+    # host's auth handlers or user secrets until their entry grants it.
+    - name: env
+      kind: provider
+      version: latest
+      env: ["MY_APP_*"]
+    - name: secret
+      kind: provider
+      version: latest
+      secrets: [example.api-key]
+
 spec:
   resolvers:
     # -----------------------------------------------------------------------

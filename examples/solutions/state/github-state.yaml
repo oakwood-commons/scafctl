@@ -39,6 +39,15 @@ metadata:
     GitHub-based state persistence with PR workflow.
     Loads state from main, saves to a feature branch derived from a resolver.
 
+# The github state provider asks the host for the github handler's token, so
+# its entry grants that handler.
+bundle:
+  plugins:
+    - name: github
+      kind: provider
+      version: latest
+      authHandlers: [github]
+
 # State configuration:
 # - load reads from refs/heads/main (the fixed ref input)
 # - the save target extends load and adds the branch to write to plus a commit

@@ -94,7 +94,8 @@ func (s *Server) registerPluginTools() {
 				"Returns name, catalog reference, and default version for each. "+
 				"Use this to determine whether a provider is built-in (compiled into %s) or official "+
 				"(auto-fetched as a plugin). Official providers need no bundle.plugins entry; declare one "+
-				"only to pin a version or set defaults (required under --strict).",
+				"to pin a version, set defaults, or grant the plugin environment variables, auth handlers, "+
+				"or secrets (it starts with none; required under --strict).",
 			s.name,
 		)),
 		mcp.WithTitleAnnotation("List Official Providers"),

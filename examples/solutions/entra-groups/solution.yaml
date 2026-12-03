@@ -16,6 +16,7 @@ bundle:
     - name: identity
       kind: provider
       version: latest
+      authHandlers: [entra]
 spec:
   resolvers:
     # Get identity claims (name, email, objectId, etc.)

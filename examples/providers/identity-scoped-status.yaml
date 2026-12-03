@@ -17,6 +17,14 @@ metadata:
     Check scoped token status and metadata. Mints or retrieves a cached
     access token and returns expiry, flow, type, and JWT identity details.
 
+bundle:
+  plugins:
+    - name: identity
+      kind: provider
+      version: latest
+      # A provider plugin reaches only the auth handlers its entry grants.
+      authHandlers: [entra]
+
 spec:
   resolvers:
     scopedStatus:

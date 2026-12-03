@@ -317,16 +317,29 @@ Plugins that need host-side resources (secrets, auth tokens) use the `HostServic
 | ---------- | --------- |
 | `GetSecret` / `SetSecret` / `DeleteSecret` / `ListSecrets` | Access the host's secret store |
 | `GetAuthIdentity` | Retrieve identity claims from the host's auth registry |
-| `ListAuthHandlers` | List available auth handlers (filtered by AllowedAuthHandlers) |
+| `ListAuthHandlers` | List the auth handlers granted to the plugin (filtered by `AllowedAuthHandlers`) |
 | `GetAuthToken` | Retrieve a valid access token from the host's auth registry |
 | `GetAuthGroups` | Retrieve the authenticated user's group memberships |
 | `PromptAuthResponse` | Collect a pasted OAuth redirect URL from the user during an interactive login |
 
 Plugins access HostService via a client injected during `ConfigureProvider`.
 
+Provider plugins reach these callbacks only as far as their grants allow. The
+host builds each provider plugin client with a sanitized process environment and
+non-nil (default deny) grant sets: `HostServiceDeps.AllowedAuthHandlers` and
+`AllowedSecretPatterns` mean "`nil` is unrestricted; non-nil is exactly this
+set; an empty non-nil set denies all". The grants come from the solution's
+`bundle.plugins[]` entry (`env`, `authHandlers`, `secrets`) and, for the
+environment, the operator's `plugins.env.allow`. A denial is an in-band `error`
+string naming the plugin, the resource, and the YAML to add. Auth handler
+plugins keep their own secret namespace (`WithSecretScope`) and host
+environment. See [Plugin Isolation and Credential Scoping](plugin-isolation.md)
+for the full model and the migration guide.
+
 `GetAuthGroups` returns the authenticated user's group memberships (as
 ObjectIDs) for the named handler, resolving an empty name to the default
-handler and forwarding `profile` (or resolving the host's active profile via
+handler (a provider plugin with a handler grant set must name a handler; an
+empty name is denied) and forwarding `profile` (or resolving the host's active profile via
 `ProfileResolverFunc`). Group membership is served by a separate paginated callback rather
 than being folded into `GetAuthIdentity`'s `Claims`: Microsoft Entra emits a
 `_claim_names.groups` overage (instead of a `groups` claim) once a user belongs
@@ -334,7 +347,7 @@ to more than 200 groups, so the full list must be fetched out of band. The
 callback requires the resolved handler to implement the `auth.GroupsProvider`
 interface; handlers that do not implement it return an actionable error rather
 than an empty list. As with the other auth callbacks, the request is gated by
-`AllowedAuthHandlers`.
+the handler grants of the calling plugin (`AllowedAuthHandlers`).
 
 `PromptAuthResponse` asks the host to prompt the user for the redirect URL of
 an authorization code + PKCE login and returns the validated redirect URL
@@ -439,7 +452,7 @@ hardcoded registry of official providers distributed as external plugins.
 | Reference | `bundle.plugins` entry | Resolves from |
 | --- | --- | --- |
 | Built-in provider | Not needed (a declaration is ignored and warned about) | The binary |
-| Official provider | Optional; declare it to set a version constraint or defaults | The `official` catalog |
+| Official provider | Optional; declare it to set a version constraint or defaults, or to grant it environment variables, auth handlers, or secrets ([Plugin Isolation](plugin-isolation.md)) | The `official` catalog |
 | Any other provider | Required; `source` is optional | `source.registry`, `source.built: true`, or -- with no `source` -- the catalog chain (first match) |
 
 An official short name (no `source`) is only ever looked up in the `official`
