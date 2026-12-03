@@ -738,6 +738,21 @@ func TestHandleEnsureError_PluginSourceErrors(t *testing.T) {
 	}
 }
 
+func TestHandleEnsureError_GrantsConflictMapsTo409(t *testing.T) {
+	t.Parallel()
+
+	// A request whose plugin grants differ from those of the process serving
+	// other requests is a conflict the caller can retry, not an upstream
+	// failure (502).
+	wrapped := fmt.Errorf("plugin %q is serving other requests with different grants: %w", "deployer", plugin.ErrPluginGrantsConflict)
+
+	err := handleEnsureError(context.Background(), wrapped, "solution-run")
+
+	var statusErr huma.StatusError
+	require.ErrorAs(t, err, &statusErr)
+	assert.Equal(t, http.StatusConflict, statusErr.GetStatus())
+}
+
 func TestHandleEnsureError_GenericFallsThroughToPoolMapping(t *testing.T) {
 	t.Parallel()
 

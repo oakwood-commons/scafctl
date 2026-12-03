@@ -52,8 +52,8 @@ func PoolErrorHTTPStatus(err error) int {
 		return 403 // Forbidden — the server does not serve that registry
 	case errors.Is(err, ErrCatalogConflict):
 		return 400 // Bad Request — the dependency's source and catalog contradict
-	case errors.Is(err, ErrPluginBusyVersionConflict):
-		return 409 // Conflict — active version in use
+	case errors.Is(err, ErrPluginBusyVersionConflict), errors.Is(err, ErrPluginGrantsConflict):
+		return 409 // Conflict: the running process serves other requests with a different version or grants
 	case errors.Is(err, ErrPoolFull):
 		return 503 // Service Unavailable — capacity exhaustion
 	case errors.Is(err, ErrPoolClosed):
