@@ -19,7 +19,6 @@ import (
 	"github.com/oakwood-commons/scafctl-plugin-sdk/plugin/proto"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/config"
-	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -47,29 +46,26 @@ func (p *AuthHandlerGRPCPlugin) GRPCServer(broker *plugin.GRPCBroker, s *grpc.Se
 }
 
 // GRPCClient returns the auth handler gRPC client.
-// If HostDeps is non-nil, a HostService gRPC server is started via the broker.
+// If HostDeps is non-nil, a HostService gRPC server is started on a broker
+// listener the host owns, and the returned client stops it deterministically
+// when killed, which removes the callback unix socket file.
 func (p *AuthHandlerGRPCPlugin) GRPCClient(ctx context.Context, broker *plugin.GRPCBroker, c *grpc.ClientConn) (any, error) {
 	var hostServiceID uint32
+	var callbackServer *hostCallbackServer
 	if p.HostDeps != nil {
-		hostServiceID = broker.NextId()
-		deps := p.HostDeps
-		lgr := logger.FromContext(ctx)
-		// AcceptAndServe blocks until the broker connection is closed, which
-		// happens automatically when the plugin client is killed (Kill()).
-		// The goroutine therefore does not leak.
-		go func() {
-			broker.AcceptAndServe(hostServiceID, func(opts []grpc.ServerOption) *grpc.Server {
-				s := grpc.NewServer(opts...)
-				proto.RegisterHostServiceServer(s, &HostServiceServer{Deps: *deps})
-				return s
-			})
-			lgr.V(1).Info("auth handler HostService broker stopped", "serviceID", hostServiceID)
-		}()
+		id := broker.NextId()
+		srv, err := startHostCallbackServer(broker, id, p.HostDeps)
+		if err != nil {
+			return nil, err
+		}
+		callbackServer = srv
+		hostServiceID = id
 	}
 	return &AuthHandlerGRPCClient{
 		client:             proto.NewAuthHandlerServiceClient(c),
 		broker:             broker,
 		hostServiceID:      hostServiceID,
+		callbackServer:     callbackServer,
 		supportsPromptAuth: p.HostDeps != nil && p.HostDeps.PromptBroker != nil,
 	}, nil
 }
@@ -479,10 +475,20 @@ type AuthHandlerGRPCClient struct {
 	client        proto.AuthHandlerServiceClient
 	broker        *plugin.GRPCBroker
 	hostServiceID uint32
+	// callbackServer is the host-owned HostService callback server, or nil
+	// when the host wired no host deps. StopHostService shuts it down.
+	callbackServer *hostCallbackServer
 	// supportsPromptAuth reports whether this client's HostService broker
 	// serves PromptAuthResponse (host deps with a prompt broker). It drives
 	// the HostCapabilities advertisement at configure time.
 	supportsPromptAuth bool
+}
+
+// StopHostService stops the host-owned HostService callback server, closing
+// its listener and removing the callback unix socket file. It is safe to call
+// more than once and on a client with no host deps.
+func (c *AuthHandlerGRPCClient) StopHostService() {
+	c.callbackServer.stopHostService()
 }
 
 // NewAuthHandlerGRPCClient constructs an AuthHandlerGRPCClient over an existing

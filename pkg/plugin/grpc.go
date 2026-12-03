@@ -48,31 +48,28 @@ func (p *GRPCPlugin) GRPCServer(broker *plugin.GRPCBroker, s *grpc.Server) error
 }
 
 // GRPCClient returns the gRPC client (host side).
-// If HostDeps is non-nil, a HostService gRPC server is started via the broker and
-// the returned GRPCClient holds the broker service ID for later ConfigureProvider calls.
+// If HostDeps is non-nil, a HostService gRPC server is started on a broker
+// listener the host owns, and the returned GRPCClient holds both the broker
+// service ID for later ConfigureProvider calls and the callback server it
+// must stop when the client is killed. Stopping it (not go-plugin's fire-and-
+// forget AcceptAndServe) is what removes the callback unix socket file.
 func (p *GRPCPlugin) GRPCClient(ctx context.Context, broker *plugin.GRPCBroker, c *grpc.ClientConn) (any, error) {
 	var hostServiceID uint32
+	var callbackServer *hostCallbackServer
 	if p.HostDeps != nil {
-		hostServiceID = broker.NextId()
-		deps := p.HostDeps
-		lgr := logger.FromContext(ctx)
-		// AcceptAndServe blocks until the plugin connection closes, which is
-		// managed by the hashicorp/go-plugin framework. The broker server is
-		// shut down automatically when Client.Kill() is called, so no explicit
-		// cancellation is needed here.
-		go func() {
-			broker.AcceptAndServe(hostServiceID, func(opts []grpc.ServerOption) *grpc.Server {
-				s := grpc.NewServer(opts...)
-				proto.RegisterHostServiceServer(s, &HostServiceServer{Deps: *deps})
-				return s
-			})
-			lgr.V(1).Info("HostService broker stopped", "serviceID", hostServiceID)
-		}()
+		id := broker.NextId()
+		srv, err := startHostCallbackServer(broker, id, p.HostDeps)
+		if err != nil {
+			return nil, err
+		}
+		callbackServer = srv
+		hostServiceID = id
 	}
 	return &GRPCClient{
-		client:        proto.NewPluginServiceClient(c),
-		broker:        broker,
-		hostServiceID: hostServiceID,
+		client:         proto.NewPluginServiceClient(c),
+		broker:         broker,
+		hostServiceID:  hostServiceID,
+		callbackServer: callbackServer,
 	}, nil
 }
 
@@ -515,12 +512,22 @@ type GRPCClient struct {
 	client        proto.PluginServiceClient
 	broker        *plugin.GRPCBroker
 	hostServiceID uint32
+	// callbackServer is the host-owned HostService callback server, or nil
+	// when the host wired no host deps. StopHostService shuts it down.
+	callbackServer *hostCallbackServer
 }
 
 // HostServiceID returns the broker service ID of the HostService callback server.
 // Returns 0 if no HostService was registered.
 func (c *GRPCClient) HostServiceID() uint32 {
 	return c.hostServiceID
+}
+
+// StopHostService stops the host-owned HostService callback server, closing
+// its listener and removing the callback unix socket file. It is safe to call
+// more than once and on a client with no host deps.
+func (c *GRPCClient) StopHostService() {
+	c.callbackServer.stopHostService()
 }
 
 // GetProviders implements ProviderPlugin.GetProviders
