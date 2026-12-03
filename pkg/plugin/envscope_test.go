@@ -4,9 +4,12 @@
 package plugin
 
 import (
+	"context"
 	"testing"
 
+	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestComposePluginEnv_BaseOnly(t *testing.T) {
@@ -97,4 +100,69 @@ func TestSafeEnvKeys_NoProxyOrCertificateDefaults(t *testing.T) {
 		assert.False(t, safeEnvKeys[key], "%q must be opt-in, not part of the base allowlist", key)
 	}
 	assert.True(t, safeEnvKeys["LC_ALL"], "locale formatting cannot carry credentials")
+}
+
+func TestWithEnvAllow_DropsInvalidEntriesAndAccumulates(t *testing.T) {
+	t.Parallel()
+
+	ctx := WithEnvAllow(context.Background(), "HTTPS_PROXY", "BAD-ENTRY", "*", "MYCLI_*")
+	assert.Equal(t, []string{"HTTPS_PROXY", "MYCLI_*"}, envAllowFromContext(ctx))
+
+	ctx = WithEnvAllow(ctx, "SSL_CERT_FILE")
+	assert.Equal(t, []string{"HTTPS_PROXY", "MYCLI_*", "SSL_CERT_FILE"}, envAllowFromContext(ctx))
+
+	// Nothing valid leaves the context untouched.
+	base := context.Background()
+	assert.Equal(t, base, WithEnvAllow(base, "BAD-ENTRY"))
+	assert.Equal(t, base, WithEnvAllow(base))
+}
+
+func TestEnvGrantOptions_UnionOfConfigAndEmbedderGrants(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin")
+	t.Setenv("FROM_CONFIG", "c")
+	t.Setenv("FROM_EMBEDDER", "e")
+	t.Setenv("UNGRANTED", "hidden")
+
+	cfg := &config.Config{}
+	cfg.Plugins.Env.Allow = []string{"FROM_CONFIG"}
+	ctx := config.WithConfig(context.Background(), cfg)
+	ctx = WithEnvAllow(ctx, "FROM_EMBEDDER")
+
+	env, sanitized := SpawnEnvironment(SanitizedEnvOptions(ctx)...)
+	require.True(t, sanitized)
+	assert.Contains(t, env, "FROM_CONFIG=c")
+	assert.Contains(t, env, "FROM_EMBEDDER=e")
+	assert.NotContains(t, env, "UNGRANTED=hidden")
+
+	// An explicit cfg wins over the context's configuration.
+	explicit := &config.Config{}
+	explicit.Plugins.Env.Allow = []string{"UNGRANTED"}
+	env, _ = SpawnEnvironment(append([]ClientOption{WithSanitizedEnv()}, EnvGrantOptions(ctx, explicit)...)...)
+	assert.Contains(t, env, "UNGRANTED=hidden")
+	assert.Contains(t, env, "FROM_EMBEDDER=e")
+	assert.NotContains(t, env, "FROM_CONFIG=c")
+}
+
+func TestEnvGrantOptions_NothingGranted(t *testing.T) {
+	t.Parallel()
+
+	assert.Nil(t, EnvGrantOptions(context.Background(), nil))
+	assert.Nil(t, EnvGrantOptions(context.Background(), &config.Config{}))
+
+	opts := SanitizedEnvOptions(context.Background())
+	assert.Len(t, opts, 1, "no grants: only the sanitizer")
+}
+
+func TestSpawnEnvironment(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin")
+	t.Setenv("MYAPP_TOKEN", "t")
+
+	env, sanitized := SpawnEnvironment()
+	assert.False(t, sanitized)
+	assert.Nil(t, env, "an unsanitized client inherits the host environment, so there is nothing to compute")
+
+	env, sanitized = SpawnEnvironment(WithSanitizedEnv(), WithEnvGrants("MYAPP_*"))
+	assert.True(t, sanitized)
+	assert.Contains(t, env, "MYAPP_TOKEN=t")
+	assert.Contains(t, env, "PATH=/usr/bin")
 }
