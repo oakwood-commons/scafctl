@@ -394,7 +394,7 @@ func (p *Pool) Ensure(ctx context.Context, deps []solution.PluginDependency) err
 		if dep.Kind != solution.PluginKindProvider {
 			continue
 		}
-		if _, err := p.ensureOne(ctx, dep, false); err != nil {
+		if _, err := p.ensureGranted(ctx, dep, false); err != nil {
 			return err
 		}
 	}
@@ -415,7 +415,7 @@ func (p *Pool) EnsureAndAcquire(ctx context.Context, deps []solution.PluginDepen
 		if dep.Kind != solution.PluginKindProvider {
 			continue
 		}
-		ok, eErr := p.ensureOne(ctx, dep, true)
+		ok, eErr := p.ensureGranted(ctx, dep, true)
 		if eErr != nil {
 			// Release anything already acquired before returning the error.
 			for _, name := range acquired {
@@ -928,7 +928,7 @@ func (p *Pool) spawn(ctx context.Context, entry *poolEntry, cancel context.Cance
 	}
 
 	// Spawn client, optionally sanitizing the environment.
-	clientOpts := buildSpawnClientOpts(p.opts.sanitizeEnv, p.opts.clientOpts)
+	clientOpts := providerSpawnOptions(p.opts.sanitizeEnv, p.opts.clientOpts)
 	// Per-declaration credential grants: the entry's dependency carries the
 	// solution's grants (env, authHandlers, secrets) for this plugin.
 	clientOpts = append(clientOpts, GrantClientOptions(entry.dep, "")...)

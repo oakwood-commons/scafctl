@@ -702,9 +702,20 @@ func (d *HostServiceDeps) trackBrokerSecret(secret string) {
 // an explicit grant set: the name must match at least one entry, so an empty
 // non-nil slice denies every secret.
 func (d *HostServiceDeps) isSecretAllowed(name string) bool {
-	if d.AllowedSecretPrefix != "" && !strings.HasPrefix(name, d.AllowedSecretPrefix) {
-		return false
-	}
+	return d.isSecretInScope(name) && d.isSecretGranted(name)
+}
+
+// isSecretInScope reports whether name is within the allowed prefix scope (the
+// namespace an auth handler plugin is confined to). An empty prefix is
+// unrestricted.
+func (d *HostServiceDeps) isSecretInScope(name string) bool {
+	return d.AllowedSecretPrefix == "" || strings.HasPrefix(name, d.AllowedSecretPrefix)
+}
+
+// isSecretGranted reports whether name matches the granted pattern set. A nil
+// set is unrestricted; a non-nil set is exactly its entries, so an empty one
+// denies every secret.
+func (d *HostServiceDeps) isSecretGranted(name string) bool {
 	if d.AllowedSecretPatterns == nil {
 		return true
 	}
@@ -721,6 +732,31 @@ func (d *HostServiceDeps) isSecretAllowed(name string) bool {
 	}
 	return false
 }
+
+// secretDenial returns the error text for a secret the plugin may not use, or
+// "" when it may. The checks run in a fixed order: a name outside the plugin's
+// confining prefix is a scope violation, a name in a reserved internal
+// namespace is refused whatever the plugin was granted, and only then does the
+// plugin's grant set decide. Neither of the first two can be fixed by a
+// declaration, so only the last tells the author which YAML to add.
+func (d *HostServiceDeps) secretDenial(name string) string {
+	switch {
+	case !d.isSecretInScope(name):
+		return secretScopeDenied
+	case d.isSecretDenied(name):
+		return secretReservedDenied
+	case !d.isSecretGranted(name):
+		return d.secretGrantHint(name)
+	}
+	return ""
+}
+
+// Denials for a secret outside the prefix an auth handler plugin is confined
+// to, and for one in a reserved internal namespace.
+const (
+	secretScopeDenied    = "access denied: secret name outside allowed scope"
+	secretReservedDenied = "access denied: secret name is in a reserved internal namespace"
+)
 
 // secretGrantHint names the YAML that grants a denied secret: the plugin's own
 // bundle declaration when its name is known, and the generic declaration
@@ -798,11 +834,8 @@ func (h *HostServiceServer) GetSecret(ctx context.Context, req *proto.GetSecretR
 		//nolint:nilerr // Error is communicated via response, not gRPC error
 		return &proto.GetSecretResponse{Error: err.Error()}, nil
 	}
-	if h.Deps.isSecretDenied(req.Name) {
-		return &proto.GetSecretResponse{Error: "access denied: secret name is in a reserved internal namespace"}, nil
-	}
-	if !h.Deps.isSecretAllowed(req.Name) {
-		return &proto.GetSecretResponse{Error: h.Deps.secretGrantHint(req.Name)}, nil
+	if denial := h.Deps.secretDenial(req.Name); denial != "" {
+		return &proto.GetSecretResponse{Error: denial}, nil
 	}
 
 	if placeholder {
@@ -847,11 +880,8 @@ func (h *HostServiceServer) SetSecret(ctx context.Context, req *proto.SetSecretR
 		//nolint:nilerr // Error is communicated via response, not gRPC error
 		return &proto.SetSecretResponse{Error: err.Error()}, nil
 	}
-	if h.Deps.isSecretDenied(req.Name) {
-		return &proto.SetSecretResponse{Error: "access denied: secret name is in a reserved internal namespace"}, nil
-	}
-	if !h.Deps.isSecretAllowed(req.Name) {
-		return &proto.SetSecretResponse{Error: h.Deps.secretGrantHint(req.Name)}, nil
+	if denial := h.Deps.secretDenial(req.Name); denial != "" {
+		return &proto.SetSecretResponse{Error: denial}, nil
 	}
 
 	if err := h.Deps.SecretStore.Set(ctx, req.Name, []byte(req.Value)); err != nil {
@@ -880,11 +910,8 @@ func (h *HostServiceServer) DeleteSecret(ctx context.Context, req *proto.DeleteS
 		//nolint:nilerr // Error is communicated via response, not gRPC error
 		return &proto.DeleteSecretResponse{Error: err.Error()}, nil
 	}
-	if h.Deps.isSecretDenied(req.Name) {
-		return &proto.DeleteSecretResponse{Error: "access denied: secret name is in a reserved internal namespace"}, nil
-	}
-	if !h.Deps.isSecretAllowed(req.Name) {
-		return &proto.DeleteSecretResponse{Error: h.Deps.secretGrantHint(req.Name)}, nil
+	if denial := h.Deps.secretDenial(req.Name); denial != "" {
+		return &proto.DeleteSecretResponse{Error: denial}, nil
 	}
 
 	if err := h.Deps.SecretStore.Delete(ctx, req.Name); err != nil {

@@ -1123,7 +1123,7 @@ func TestHostServiceServer_DeleteSecret_ScopeError(t *testing.T) {
 
 	resp, err := server.DeleteSecret(context.Background(), &proto.DeleteSecretRequest{Name: "global"})
 	require.NoError(t, err)
-	assert.Contains(t, resp.Error, "not granted")
+	assert.Contains(t, resp.Error, "access denied")
 }
 
 func TestHostServiceServer_ListAuthHandlers_Error(t *testing.T) {

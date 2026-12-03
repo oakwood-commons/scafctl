@@ -1024,12 +1024,12 @@ func TestHostServiceServer_SecretScopeEnforcement(t *testing.T) {
 	// Denied: outside scope
 	resp, err = server.GetSecret(ctx, &proto.GetSecretRequest{Name: "plugins/other/api-key"})
 	require.NoError(t, err)
-	assert.Contains(t, resp.Error, "not granted")
+	assert.Contains(t, resp.Error, "access denied")
 
 	// Denied: global secret
 	resp, err = server.GetSecret(ctx, &proto.GetSecretRequest{Name: "global-secret"})
 	require.NoError(t, err)
-	assert.Contains(t, resp.Error, "not granted")
+	assert.Contains(t, resp.Error, "access denied")
 
 	// List should filter
 	listResp, err := server.ListSecrets(ctx, &proto.ListSecretsRequest{})
@@ -1039,12 +1039,12 @@ func TestHostServiceServer_SecretScopeEnforcement(t *testing.T) {
 	// Set denied outside scope
 	setResp, err := server.SetSecret(ctx, &proto.SetSecretRequest{Name: "global-secret", Value: "hacked"})
 	require.NoError(t, err)
-	assert.Contains(t, setResp.Error, "not granted")
+	assert.Contains(t, setResp.Error, "access denied")
 
 	// Delete denied outside scope
 	delResp, err := server.DeleteSecret(ctx, &proto.DeleteSecretRequest{Name: "global-secret"})
 	require.NoError(t, err)
-	assert.Contains(t, delResp.Error, "not granted")
+	assert.Contains(t, delResp.Error, "access denied")
 }
 
 func TestHostServiceServer_AuthHandlerRestriction(t *testing.T) {

@@ -616,7 +616,7 @@ func (vp *VersionPool) startAndRegister(ctx context.Context, entry *poolEntry, r
 	var spawnErr error
 	defer func() { endSpan(span, spawnErr) }()
 
-	clientOpts := buildSpawnClientOpts(vp.opts.sanitizeEnv, vp.opts.clientOpts)
+	clientOpts := providerSpawnOptions(vp.opts.sanitizeEnv, vp.opts.clientOpts)
 	// Per-declaration credential grants: the entry's dependency carries the
 	// solution's grants (env, authHandlers, secrets) for this plugin.
 	clientOpts = append(clientOpts, GrantClientOptions(entry.dep, "")...)
@@ -807,7 +807,7 @@ func (vp *VersionPool) Ensure(ctx context.Context, deps []solution.PluginDepende
 		if dep.Kind != solution.PluginKindProvider {
 			continue
 		}
-		if _, _, err := vp.ensureOne(ctx, dep, false); err != nil {
+		if _, _, err := vp.ensureOneGranted(ctx, dep, false); err != nil {
 			return err
 		}
 	}
@@ -849,7 +849,7 @@ func (vp *VersionPool) EnsureAndAcquire(ctx context.Context, deps []solution.Plu
 		if dep.Kind != solution.PluginKindProvider {
 			continue
 		}
-		entry, ok, eErr := vp.ensureOne(ctx, dep, true)
+		entry, ok, eErr := vp.ensureOneGranted(ctx, dep, true)
 		if eErr != nil {
 			for _, e := range acquired {
 				vp.releaseEntry(e)
@@ -869,6 +869,12 @@ func (vp *VersionPool) EnsureAndAcquire(ctx context.Context, deps []solution.Plu
 				if extra != nil && extra != entry {
 					if extraEntry, extraOK, extraErr := vp.waitForEntry(ctx, id, extra, true); extraErr == nil && extraOK {
 						acquired = append(acquired, extraEntry)
+						if !sameGrants(extraEntry.dep, dep) {
+							for _, e := range acquired {
+								vp.releaseEntry(e)
+							}
+							return nil, grantsConflictError(dep)
+						}
 					}
 				}
 			}

@@ -2218,3 +2218,82 @@ func BenchmarkMatchAllowedUpstreamURL(b *testing.B) {
 		}
 	}
 }
+
+// TestManager_Set_PluginEnvAllow proves `config set plugins.env.allow` is
+// validated before it is persisted, round-trips as a list, and cannot leave a
+// configuration the loader would reject.
+func TestManager_Set_PluginEnvAllow(t *testing.T) {
+	newSavedConfig := func(t *testing.T) string {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		mgr := NewManager(path)
+		_, err := mgr.Load()
+		require.NoError(t, err)
+		require.NoError(t, mgr.Save())
+		return path
+	}
+
+	t.Run("a comma-separated CLI value round-trips as a list", func(t *testing.T) {
+		path := newSavedConfig(t)
+		mgr := NewManager(path)
+		_, err := mgr.Load()
+		require.NoError(t, err)
+
+		mgr.Set("plugins.env.allow", "HTTPS_PROXY, MYCORP_*")
+		require.NoError(t, mgr.Save())
+
+		reloaded, err := NewManager(path).Load()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"HTTPS_PROXY", "MYCORP_*"}, reloaded.Plugins.Env.Allow)
+	})
+
+	t.Run("a list value is accepted as given", func(t *testing.T) {
+		path := newSavedConfig(t)
+		mgr := NewManager(path)
+		_, err := mgr.Load()
+		require.NoError(t, err)
+
+		mgr.Set("plugins.env.allow", []string{"SSL_CERT_FILE"})
+		require.NoError(t, mgr.Save())
+
+		reloaded, err := NewManager(path).Load()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"SSL_CERT_FILE"}, reloaded.Plugins.Env.Allow)
+	})
+
+	t.Run("an invalid entry is refused before the file is touched", func(t *testing.T) {
+		path := newSavedConfig(t)
+		before, err := os.ReadFile(path)
+		require.NoError(t, err)
+
+		mgr := NewManager(path)
+		_, err = mgr.Load()
+		require.NoError(t, err)
+
+		mgr.Set("plugins.env.allow", "GOOD_NAME,bad-name")
+		saveErr := mgr.Save()
+		require.Error(t, saveErr)
+		assert.ErrorContains(t, saveErr, "bad-name", "the rejection must name the offending entry")
+		assert.ErrorContains(t, saveErr, "plugins")
+
+		after, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, string(before), string(after), "a refused save must not modify the file")
+
+		_, err = NewManager(path).Load()
+		require.NoError(t, err, "the file must still load")
+	})
+
+	t.Run("an over-limit list is refused", func(t *testing.T) {
+		path := newSavedConfig(t)
+		mgr := NewManager(path)
+		_, err := mgr.Load()
+		require.NoError(t, err)
+
+		entries := make([]string, MaxEnvAllowEntries+1)
+		for i := range entries {
+			entries[i] = fmt.Sprintf("VAR_%d", i)
+		}
+		mgr.Set("plugins.env.allow", entries)
+		require.Error(t, mgr.Save())
+	})
+}

@@ -5,10 +5,21 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 )
+
+// ErrPluginGrantsConflict is returned by a plugin pool when a request needs a
+// plugin with environment, auth handler or secret grants other than those of
+// the process that is already running it, and that process is still serving
+// other requests. A pooled process carries the grants it was started with for
+// its whole life and is shared by every request that uses the plugin, so it is
+// reused only by requests whose declaration grants exactly the same things; an
+// idle process is replaced, a busy one is never handed to a request with
+// different grants.
+var ErrPluginGrantsConflict = errors.New("plugin is in use with different grants")
 
 // GrantClientOptions derives the per-plugin credential grant client options
 // from a provider plugin declaration: environment grants (consumed only when
@@ -70,4 +81,34 @@ func ProviderClientOptions(ctx context.Context) []ClientOption {
 // starting a plugin process. It returns nil when src is nil.
 func EffectiveProviderHostDeps(src *HostServiceDeps, opts ...ClientOption) *HostServiceDeps {
 	return providerPluginHostDeps(src, resolveClientOptions(opts))
+}
+
+// grantSet returns the sorted, de-duplicated entries of list, so two lists
+// compare equal regardless of order and repetition.
+func grantSet(list []string) []string {
+	if len(list) == 0 {
+		return nil
+	}
+	set := slices.Clone(list)
+	slices.Sort(set)
+	return slices.Compact(set)
+}
+
+// sameGrants reports whether two declarations grant a plugin the same
+// environment variables, auth handlers and secrets. Order and repetition do
+// not matter.
+func sameGrants(a, b solution.PluginDependency) bool {
+	return slices.Equal(grantSet(a.Env), grantSet(b.Env)) &&
+		slices.Equal(grantSet(a.AuthHandlers), grantSet(b.AuthHandlers)) &&
+		slices.Equal(grantSet(a.Secrets), grantSet(b.Secrets))
+}
+
+// providerSpawnOptions returns the client options a plugin pool starts a
+// provider plugin with: default-deny credentials (DenyCredentialOptions), then
+// the pool's own options (see buildSpawnClientOpts). The declaration's
+// GrantClientOptions, appended after by the pool, replace the empty credential
+// sets with the plugin's own grants, so a spawn path that forgets to append
+// them is still default deny.
+func providerSpawnOptions(sanitize bool, extraOpts []ClientOption) []ClientOption {
+	return slices.Concat(DenyCredentialOptions(), buildSpawnClientOpts(sanitize, extraOpts))
 }

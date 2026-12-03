@@ -1825,6 +1825,15 @@ func (m *Manager) Set(key string, value any) {
 			m.config.HTTPClient.TrustedProxy = boolPtrFromValue(value)
 		case "httpClient.allowedPrivateCIDRs":
 			m.config.HTTPClient.AllowedPrivateCIDRs = stringSlicePtrFromValue(value)
+		case "plugins.env.allow":
+			// Synchronize the typed config so Save validates the list before
+			// anything is written, and persist it as a list rather than the
+			// raw comma-separated string. A malformed entry is kept as given
+			// so Validate names it.
+			entries := discoverySliceFromValue(value)
+			m.config.Plugins.Env.Allow = entries
+			m.v.Set("plugins.env.allow", entries)
+			m.recordUserOverride("plugins.env.allow", entries)
 		case "action.ciOutput":
 			switch v := value.(type) {
 			case string:
