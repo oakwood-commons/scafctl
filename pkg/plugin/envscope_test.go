@@ -5,6 +5,7 @@ package plugin
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/oakwood-commons/scafctl/pkg/config"
@@ -165,4 +166,54 @@ func TestSpawnEnvironment(t *testing.T) {
 	assert.True(t, sanitized)
 	assert.Contains(t, env, "MYAPP_TOKEN=t")
 	assert.Contains(t, env, "PATH=/usr/bin")
+}
+
+func TestComposeEnv_WindowsNamesMatchWithoutRegardToCase(t *testing.T) {
+	t.Parallel()
+
+	environ := []string{
+		`Path=C:\Windows\System32`,
+		`SystemRoot=C:\Windows`,
+		`USERPROFILE=C:\Users\u`,
+		`Temp=C:\Temp`,
+		`MyApp_Token=zeta`,
+		`Github_Token=secret`,
+	}
+
+	t.Run("folded names reach the base allowlist and the grants", func(t *testing.T) {
+		t.Parallel()
+		env := composeEnv(nil, []string{"MYAPP_*"}, environ, true)
+		assert.ElementsMatch(t, []string{
+			`Path=C:\Windows\System32`,
+			`SystemRoot=C:\Windows`,
+			`USERPROFILE=C:\Users\u`,
+			`Temp=C:\Temp`,
+			`MyApp_Token=zeta`,
+		}, env)
+	})
+
+	t.Run("an exact grant folds too", func(t *testing.T) {
+		t.Parallel()
+		env := composeEnv([]string{"github_token"}, nil, []string{`Github_Token=ok`}, true)
+		assert.Equal(t, []string{`Github_Token=ok`}, env)
+	})
+
+	t.Run("case-sensitive platforms keep the exact spelling", func(t *testing.T) {
+		t.Parallel()
+		env := composeEnv(nil, []string{"MYAPP_*"}, environ, false)
+		assert.ElementsMatch(t, []string{`USERPROFILE=C:\Users\u`}, env)
+	})
+}
+
+func TestSafeEnvKeys_WindowsEssentialsAreBaseline(t *testing.T) {
+	t.Parallel()
+
+	for _, key := range []string{
+		"USERPROFILE", "USERNAME", "HOMEDRIVE", "HOMEPATH", "TEMP", "TMP",
+		"APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "SYSTEMROOT", "SYSTEMDRIVE",
+		"WINDIR", "COMSPEC", "PATHEXT",
+	} {
+		assert.True(t, safeEnvKeys[key], "%q locates the process's own directories and must be in the base allowlist", key)
+		assert.Equal(t, key, strings.ToUpper(key), "base allowlist names are spelled in upper case so a folded lookup finds them")
+	}
 }

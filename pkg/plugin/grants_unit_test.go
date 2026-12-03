@@ -4,10 +4,13 @@
 package plugin
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 )
 
 func TestIsAuthHandlerAllowed_NilUnrestricted(t *testing.T) {
@@ -44,8 +47,13 @@ func TestAuthHandlerGrantHint_NamesPluginAndYAML(t *testing.T) {
 	assert.Contains(t, anon.authHandlerGrantHint("entra"), `auth handler "entra" is not granted`)
 	assert.Contains(t, anon.authHandlerGrantHint("entra"), "bundle.plugins[].authHandlers")
 
-	// An empty handler is labeled as the default.
-	assert.Contains(t, anon.authHandlerGrantHint(""), "(default)")
+	// A request that names no handler is told to name one, and the hint still
+	// carries the YAML to extend.
+	assert.Equal(t,
+		`plugin "identity" is not granted the default auth handler: name a handler in the provider inputs and add it to bundle.plugins[name=identity].authHandlers`,
+		(&HostServiceDeps{PluginName: "identity"}).authHandlerGrantHint(""))
+	assert.Contains(t, anon.authHandlerGrantHint(""), "default auth handler is not granted")
+	assert.Contains(t, anon.authHandlerGrantHint(""), "bundle.plugins[].authHandlers")
 }
 
 func TestIsSecretAllowed_Patterns(t *testing.T) {
@@ -87,20 +95,71 @@ func TestSecretGrantHint(t *testing.T) {
 	assert.Contains(t, anon.secretGrantHint("npm-token"), "bundle.plugins[].secrets")
 }
 
-func TestProviderPluginHostDeps_DefaultDenyForProviderClients(t *testing.T) {
+func TestProviderPluginHostDeps_HandComposedDepsKeepTheirLists(t *testing.T) {
 	t.Parallel()
 
 	src := &HostServiceDeps{SecretStore: &fakeSecretStore{secrets: map[string][]byte{}}}
 
-	// No grant options at all: a provider client still gets default deny for
-	// credentials.
+	// No grant options: an embedder composing deps by hand keeps nil, which is
+	// unrestricted, while secrets stay read-only.
 	deps := providerPluginHostDeps(src, clientOptions{})
 	require.NotNil(t, deps)
-	assert.NotNil(t, deps.AllowedAuthHandlers, "provider clients must carry a non-nil allowlist")
-	assert.Empty(t, deps.AllowedAuthHandlers)
-	assert.NotNil(t, deps.AllowedSecretPatterns, "provider clients must carry a non-nil secret grant set")
-	assert.Empty(t, deps.AllowedSecretPatterns)
+	assert.Nil(t, deps.AllowedAuthHandlers, "an unset handler list stays unrestricted")
+	assert.Nil(t, deps.AllowedSecretPatterns, "an unset secret list stays unrestricted")
 	assert.True(t, deps.ReadOnlySecrets)
+
+	// Lists the embedder set survive as they are.
+	src.AllowedAuthHandlers = []string{"github"}
+	src.AllowedSecretPatterns = []string{"npm-*"}
+	deps = providerPluginHostDeps(src, clientOptions{})
+	assert.Equal(t, []string{"github"}, deps.AllowedAuthHandlers)
+	assert.Equal(t, []string{"npm-*"}, deps.AllowedSecretPatterns)
+}
+
+func TestDenyCredentialOptions_MakeProviderClientsDefaultDeny(t *testing.T) {
+	t.Parallel()
+
+	src := &HostServiceDeps{SecretStore: &fakeSecretStore{secrets: map[string][]byte{}}}
+	deps := providerPluginHostDeps(src, resolveClientOptions(DenyCredentialOptions()))
+	require.NotNil(t, deps)
+	assert.NotNil(t, deps.AllowedAuthHandlers, "default deny is a non-nil empty set, not unrestricted")
+	assert.Empty(t, deps.AllowedAuthHandlers)
+	assert.NotNil(t, deps.AllowedSecretPatterns)
+	assert.Empty(t, deps.AllowedSecretPatterns)
+	assert.False(t, deps.isAuthHandlerAllowed("github"))
+	assert.False(t, deps.isSecretAllowed("npm-token"))
+
+	// A declaration's grants, appended after, replace the empty sets.
+	opts := append(DenyCredentialOptions(), GrantClientOptions(solution.PluginDependency{
+		Name: "github", Kind: solution.PluginKindProvider, AuthHandlers: []string{"github"}, Secrets: []string{"npm-token"},
+	}, "")...)
+	granted := providerPluginHostDeps(src, resolveClientOptions(opts))
+	assert.True(t, granted.isAuthHandlerAllowed("github"))
+	assert.False(t, granted.isAuthHandlerAllowed("gcp"))
+	assert.True(t, granted.isSecretAllowed("npm-token"))
+	assert.False(t, granted.isSecretAllowed("other"))
+	assert.Equal(t, "github", granted.PluginName)
+}
+
+func TestProviderClientOptions_SanitizedEnvironmentAndDefaultDeny(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin")
+	t.Setenv("GITHUB_TOKEN", "secret")
+	t.Setenv("MYCORP_REGION", "eu")
+
+	ctx := WithEnvAllow(context.Background(), "MYCORP_*")
+	opts := ProviderClientOptions(ctx)
+
+	env, sanitized := SpawnEnvironment(opts...)
+	require.True(t, sanitized)
+	assert.Contains(t, env, "PATH=/usr/bin")
+	assert.Contains(t, env, "MYCORP_REGION=eu")
+	assert.NotContains(t, env, "GITHUB_TOKEN=secret")
+
+	deps := providerPluginHostDeps(&HostServiceDeps{}, resolveClientOptions(opts))
+	assert.NotNil(t, deps.AllowedAuthHandlers)
+	assert.Empty(t, deps.AllowedAuthHandlers)
+	assert.NotNil(t, deps.AllowedSecretPatterns)
+	assert.Empty(t, deps.AllowedSecretPatterns)
 }
 
 func TestProviderPluginHostDeps_AuthHandlerClientUnrestricted(t *testing.T) {
