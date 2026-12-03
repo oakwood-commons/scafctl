@@ -233,12 +233,18 @@ func scrubPluginOutputOnError(tracker *redact.Tracker, out *provider.Output) *pr
 }
 
 // wrapProviderError prefixes err with "<name>: " unless err already carries
-// that prefix, preserving wrapped error chains such as exitcode.ExitError.
+// that prefix, preserving wrapped error chains such as exitcode.ExitError. An
+// error that names this provider itself ("plugin X exited unexpectedly while
+// running <name>") is returned as is, so the provider is named once.
 func wrapProviderError(name string, err error) error {
 	if err == nil {
 		return nil
 	}
 	if name == "" || strings.HasPrefix(err.Error(), name+": ") {
+		return err
+	}
+	var callErr *pluginCallError
+	if errors.As(err, &callErr) && callErr.provider == name {
 		return err
 	}
 	return fmt.Errorf("%s: %w", name, err)
