@@ -23,9 +23,14 @@ import (
 )
 
 const (
+	// inputSchema lists every input an action reads. The plugin itself accepts
+	// any object, but `run provider` rejects an input the provider does not
+	// list even when additionalProperties is true, so an unlisted input cannot
+	// be passed to the fixture from the command line.
+	//
 	// inputSchema and outputSchema are deliberately permissive: the fixture
 	// accepts any object so tests can drive it with arbitrary inputs.
-	inputSchema  = `{"type":"object","additionalProperties":true,"properties":{"action":{"type":"string"}}}`
+	inputSchema  = `{"type":"object","additionalProperties":true,"properties":{"action":{"type":"string"},"kind":{"type":"string"},"message":{"type":"string"},"exitCode":{"type":"integer"},"ms":{"type":"integer"},"token":{"type":"string"}}}`
 	outputSchema = `{"type":"object","additionalProperties":true}`
 
 	// Field numbers far outside the published schema, used to simulate a

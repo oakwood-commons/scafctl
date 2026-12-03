@@ -28,23 +28,28 @@ func TestIntegration_PluginLifecycle_RunProviderLeavesNothingBehind(t *testing.T
 	tests := map[string]struct {
 		cfg      plugintestutil.Config
 		inputs   []string
-		wantExit bool // the command is expected to succeed
+		wantExit bool   // the command is expected to succeed
+		wantErr  string // for a failure inside the plugin, what the command reports
 	}{
 		"succeeds": {
 			inputs:   []string{"action=echo"},
 			wantExit: true,
 		},
 		"the provider reports an error": {
-			inputs: []string{"action=error", "message=boom"},
+			inputs:  []string{"action=error", "message=boom"},
+			wantErr: "boom",
 		},
 		"the output cannot be decoded": {
-			inputs: []string{"action=malformed"},
+			inputs:  []string{"action=malformed"},
+			wantErr: "provider execution failed",
 		},
 		"the plugin crashes mid-call": {
-			inputs: []string{"action=crash"},
+			inputs:  []string{"action=crash"},
+			wantErr: "provider execution failed",
 		},
 		"the plugin panics mid-call": {
-			inputs: []string{"action=panic"},
+			inputs:  []string{"action=panic"},
+			wantErr: "provider execution failed",
 		},
 		"the plugin fails to start": {
 			cfg:    plugintestutil.Config{Startup: plugintestutil.StartupExit},
@@ -77,6 +82,9 @@ func TestIntegration_PluginLifecycle_RunProviderLeavesNothingBehind(t *testing.T
 				assert.Contains(t, stdout, plugintestutil.ProviderName)
 			} else {
 				assert.NotEqual(t, 0, exitCode, "the command should fail; stdout: %s", stdout)
+				if tt.wantErr != "" {
+					assert.Contains(t, stderr, tt.wantErr, "the command failed, but not in the plugin the case is about")
+				}
 			}
 			require.NotEmpty(t, sb.PIDs(), "the command started the plugin")
 			sb.RequireClean(t, 10*time.Second)
