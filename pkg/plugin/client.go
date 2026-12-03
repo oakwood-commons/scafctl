@@ -215,6 +215,25 @@ var safeEnvKeys = map[string]bool{
 	"USER":    true,
 	"LOGNAME": true,
 
+	// Windows counterparts of HOME, TMPDIR and USER, plus the system
+	// variables a process needs to locate its own directories and run
+	// commands. Names are matched without regard to case on Windows. None of
+	// these carries credentials.
+	"USERPROFILE":  true,
+	"USERNAME":     true,
+	"HOMEDRIVE":    true,
+	"HOMEPATH":     true,
+	"TEMP":         true,
+	"TMP":          true,
+	"APPDATA":      true,
+	"LOCALAPPDATA": true,
+	"PROGRAMDATA":  true,
+	"SYSTEMROOT":   true,
+	"SYSTEMDRIVE":  true,
+	"WINDIR":       true,
+	"COMSPEC":      true,
+	"PATHEXT":      true,
+
 	// Required for go-plugin gRPC communication
 	"PLUGIN_MIN_PORT": true,
 	"PLUGIN_MAX_PORT": true,
@@ -345,10 +364,10 @@ type clientOptions struct {
 	sanitizeEnv           bool          // strip sensitive env vars from plugin process
 	envGrants             []string      // extra env patterns added to the sanitized allowlist
 	authGrantPluginName   string        // plugin name for auth-handler grant denials
-	authHandlerGrants     []string      // granted handler names (nil = unset; provider clients default to empty)
+	authHandlerGrants     []string      // granted handler names (applied only when authGrantSet)
 	authGrantSet          bool          // WithAuthHandlerGrants was called
 	secretGrantPluginName string        // plugin name for secret grant denials
-	secretGrants          []string      // granted secret name patterns (nil = unset; provider clients default to empty)
+	secretGrants          []string      // granted secret name patterns (applied only when secretGrantSet)
 	secretGrantSet        bool          // WithSecretGrants was called
 	debugLog              bool          // emit plugin startup/lifecycle debug traces
 	startTimeout          time.Duration // bounds plugin startup/handshake
@@ -513,10 +532,11 @@ func WithEnvGrants(patterns ...string) ClientOption {
 // callbacks (GetAuthToken, GetAuthIdentity, GetAuthGroups, ListAuthHandlers)
 // to the named handlers. Setting it makes the client's deps carry a non-nil
 // AllowedAuthHandlers: exactly these handlers are granted, and none are when
-// the list is empty. Without it, provider clients still get default-deny
-// (an empty grant set) -- the unrestricted behavior stays reserved for
-// auth-handler clients and embedders composing HostServiceDeps themselves.
-// pluginName labels the denial messages the plugin receives.
+// the list is empty. Without it the deps keep their own AllowedAuthHandlers,
+// where nil is unrestricted -- the embedder's choice for clients it composes
+// itself; the host's own provider clients always set it (see
+// ProviderClientOptions). pluginName labels the denial messages the plugin
+// receives.
 func WithAuthHandlerGrants(pluginName string, handlers []string) ClientOption {
 	return func(o *clientOptions) {
 		o.authGrantPluginName = pluginName
@@ -529,7 +549,9 @@ func WithAuthHandlerGrants(pluginName string, handlers []string) ClientOption {
 // callbacks (GetSecret, ListSecrets; both read-only as every provider grant
 // is) to names matching the entries: exact names or prefixes with one
 // trailing '*'. The internal namespaces (scafctl. and <binaryName>.) can
-// never be granted and stay denied regardless. pluginName labels the denial
+// never be granted and stay denied regardless. Without it the deps keep their
+// own AllowedSecretPatterns (nil is unrestricted, the embedder's choice); the
+// host's own provider clients always set it. pluginName labels the denial
 // messages the plugin receives.
 func WithSecretGrants(pluginName string, patterns []string) ClientOption {
 	return func(o *clientOptions) {

@@ -1216,3 +1216,28 @@ func TestBuildVersionedPluginPool_DeniedPluginsAndEmbedderBinaryName(t *testing.
 	})
 	require.ErrorIs(t, err, plugin.ErrPluginDenied)
 }
+
+// TestPreloadServerClientOpts_ProviderIsolation proves the official providers
+// the API server preloads start with a sanitized environment, widened only by
+// the operator's grants, and with no auth handler or user secret access.
+func TestPreloadServerClientOpts_ProviderIsolation(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin")
+	t.Setenv("GITHUB_TOKEN", "secret")
+	t.Setenv("MYCORP_REGION", "eu")
+
+	ctx := plugin.WithEnvAllow(context.Background(), "MYCORP_*")
+	opts := preloadServerClientOpts(ctx, 0)
+
+	env, sanitized := plugin.SpawnEnvironment(opts...)
+	require.True(t, sanitized, "preloaded providers must not inherit the host environment")
+	assert.Contains(t, env, "PATH=/usr/bin")
+	assert.Contains(t, env, "MYCORP_REGION=eu")
+	assert.NotContains(t, env, "GITHUB_TOKEN=secret")
+
+	deps := plugin.EffectiveProviderHostDeps(&plugin.HostServiceDeps{}, opts...)
+	require.NotNil(t, deps)
+	assert.NotNil(t, deps.AllowedAuthHandlers)
+	assert.Empty(t, deps.AllowedAuthHandlers)
+	assert.NotNil(t, deps.AllowedSecretPatterns)
+	assert.Empty(t, deps.AllowedSecretPatterns)
+}

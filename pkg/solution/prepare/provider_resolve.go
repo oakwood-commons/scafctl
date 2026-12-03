@@ -204,7 +204,7 @@ func providerClientOptions(ctx context.Context, callerOpts []plugin.ClientOption
 		clientOpts = append(clientOpts, plugin.AuthClientOptsFromContext(ctx)...)
 	}
 	if !plugin.SanitizeEnvEnabled(clientOpts...) {
-		clientOpts = append(clientOpts, plugin.SanitizedEnvOptions(ctx)...)
+		clientOpts = append(clientOpts, plugin.ProviderClientOptions(ctx)...)
 	}
 	return append(clientOpts, plugin.GrantClientOptions(dep, "")...)
 }

@@ -126,15 +126,23 @@ func TestOptionsFromContext_LockMode(t *testing.T) {
 func TestOptionsFromContext_GRPCMaxMessageSize(t *testing.T) {
 	t.Parallel()
 
-	t.Run("no config leaves the sanitizer-only client options", func(t *testing.T) {
+	t.Run("no config leaves only the provider isolation client options", func(t *testing.T) {
 		t.Parallel()
 		opts, err := OptionsFromContext(context.Background(), CLIWiring{})
 		require.NoError(t, err)
 		cfg := applyOptions(t, opts)
-		// The default client options are exactly the environment sanitizer
-		// (provider plugins get a sanitized environment by default).
+		// The default client options are exactly the provider isolation set:
+		// a sanitized environment and default-deny credentials. Nothing else
+		// is added without configuration.
 		assert.True(t, plugin.SanitizeEnvEnabled(cfg.clientOpts...), "default client options must sanitize the plugin environment")
-		assert.Len(t, cfg.clientOpts, 1)
+		assert.Len(t, cfg.clientOpts, len(plugin.ProviderClientOptions(context.Background())))
+
+		deps := plugin.EffectiveProviderHostDeps(&plugin.HostServiceDeps{}, cfg.clientOpts...)
+		require.NotNil(t, deps)
+		assert.NotNil(t, deps.AllowedAuthHandlers, "default client options must deny every auth handler")
+		assert.Empty(t, deps.AllowedAuthHandlers)
+		assert.NotNil(t, deps.AllowedSecretPatterns, "default client options must deny every user secret")
+		assert.Empty(t, deps.AllowedSecretPatterns)
 	})
 
 	t.Run("config gRPC size adds a client option", func(t *testing.T) {

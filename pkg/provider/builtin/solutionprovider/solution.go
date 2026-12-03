@@ -2373,7 +2373,7 @@ func (p *SolutionProvider) autoResolveChildProviders(ctx context.Context, sol *s
 	// (the MCP pool's unsanitized environment applies to the plugins the
 	// POOL spawns; a child-solution fetch fallback is a fresh spawn).
 	if !clientOptsHaveSanitizedEnv(spawnOpts) {
-		spawnOpts = append(slices.Clone(clientOpts), plugin.SanitizedEnvOptions(ctx)...)
+		spawnOpts = append(slices.Clone(clientOpts), plugin.ProviderClientOptions(ctx)...)
 	}
 
 	pClients, err := plugin.RegisterFetchedPluginsDeps(ctx, reg, results, deps, cfg, spawnOpts...)
@@ -2718,7 +2718,7 @@ func (p *SolutionProvider) executeCheckedChildDeps(
 	// Provider plugin processes get a sanitized environment on every host
 	// mode (see the auto-resolve path above).
 	if !clientOptsHaveSanitizedEnv(spawnOpts) {
-		spawnOpts = append(slices.Clone(clientOpts), plugin.SanitizedEnvOptions(ctx)...)
+		spawnOpts = append(slices.Clone(clientOpts), plugin.ProviderClientOptions(ctx)...)
 	}
 	// Pair the checked child dependencies with the fetch results by position:
 	// deps order defines results order in FetchPlugins.

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/oakwood-commons/scafctl/pkg/kube"
+	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
@@ -317,4 +318,52 @@ func BenchmarkManager_Reachable(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+// TestProviderClientOptions_EnvironmentIsSanitizedButKeepsKubeconfig proves the
+// kubeconfig provider plugin starts with a minimal environment that still
+// carries KUBECONFIG, so it edits the file kubectl would, and nothing else of
+// the host's credentials.
+func TestProviderClientOptions_EnvironmentIsSanitizedButKeepsKubeconfig(t *testing.T) {
+	t.Setenv("KUBECONFIG", "/work/kube/config")
+	t.Setenv("PATH", "/usr/bin")
+	t.Setenv("GITHUB_TOKEN", "secret")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+
+	env, sanitized := plugin.SpawnEnvironment(providerClientOptions(context.Background())...)
+
+	require.True(t, sanitized, "the kubeconfig provider must not inherit the host environment")
+	assert.Contains(t, env, "KUBECONFIG=/work/kube/config")
+	assert.Contains(t, env, "PATH=/usr/bin")
+	assert.NotContains(t, env, "GITHUB_TOKEN=secret")
+	assert.NotContains(t, env, "AWS_SECRET_ACCESS_KEY=secret")
+}
+
+// TestProviderClientOptions_HonorsOperatorGrants proves the operator-wide
+// plugins.env.allow list widens the kubeconfig provider's environment like any
+// other provider plugin's.
+func TestProviderClientOptions_HonorsOperatorGrants(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://proxy.example.com:3128")
+	t.Setenv("OTHER_VAR", "x")
+
+	ctx := plugin.WithEnvAllow(context.Background(), "HTTPS_PROXY")
+	env, sanitized := plugin.SpawnEnvironment(providerClientOptions(ctx)...)
+
+	require.True(t, sanitized)
+	assert.Contains(t, env, "HTTPS_PROXY=http://proxy.example.com:3128")
+	assert.NotContains(t, env, "OTHER_VAR=x")
+}
+
+// TestProviderClientOptions_CredentialsAreDeniedByDefault proves the kubeconfig
+// provider plugin has no auth handler and no user secret access: it takes its
+// tokens as inputs and has nothing to ask the host for.
+func TestProviderClientOptions_CredentialsAreDeniedByDefault(t *testing.T) {
+	t.Parallel()
+
+	deps := plugin.EffectiveProviderHostDeps(&plugin.HostServiceDeps{}, providerClientOptions(context.Background())...)
+	require.NotNil(t, deps)
+	assert.NotNil(t, deps.AllowedAuthHandlers)
+	assert.Empty(t, deps.AllowedAuthHandlers)
+	assert.NotNil(t, deps.AllowedSecretPatterns)
+	assert.Empty(t, deps.AllowedSecretPatterns)
 }
