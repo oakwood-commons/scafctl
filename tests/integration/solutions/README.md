@@ -74,6 +74,7 @@ tests/integration/solutions/
 │   └── parts/                # Composed YAML fragments
 ├── calls/                    # Parameterized call (spec.calls) tests
 ├── plugins/                  # Plugin CLI command tests
+│   ├── concurrent-execution/ # Wide parallel DAG: many resolvers on one plugin, others on different plugins
 │   └── signature-verification/ # Signature verification policy tests
 ├── test-generation/          # Test generation tests
 └── edge-cases/               # Negative/error tests
@@ -105,6 +106,7 @@ tests/integration/solutions/
 | `composition` | Multi-file compose tests |
 | `plugin` | Plugin CLI command tests (build plugin, list, help) |
 | `signature` | Plugin signature verification policy tests |
+| `concurrency`, `wide-dag` | Concurrent plugin execution: resolvers of one phase sharing and spanning plugin processes |
 | `edge-case` | Error handling and boundary tests |
 | `negative` | Tests expecting failures |
 
