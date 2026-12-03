@@ -15,6 +15,7 @@ import (
 	appconfig "github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,32 +28,93 @@ func TestCommandReset_Registration(t *testing.T) {
 
 	cmd := CommandReset(cliParams, ioStreams, "scafctl/config")
 	assert.Equal(t, "reset", cmd.Use)
+	assert.Nil(t, cmd.Flags().Lookup("force"), "--force must be removed from config reset")
+	yesFlag := cmd.Flags().Lookup("yes")
+	require.NotNil(t, yesFlag)
+	assert.Equal(t, "y", yesFlag.Shorthand)
 }
 
-func TestResetOptions_RequiresForce(t *testing.T) {
+func TestResetOptions_ConfirmationSafety(t *testing.T) {
 	t.Parallel()
 
-	tmpDir := t.TempDir()
-	configPath := filepath.Join(tmpDir, "config.yaml")
-	require.NoError(t, os.WriteFile(configPath, []byte("custom: true"), 0o600))
+	t.Run("non-TTY without --yes fails even when --quiet is set", func(t *testing.T) {
+		t.Parallel()
+		tmpDir := t.TempDir()
+		configPath := filepath.Join(tmpDir, "config.yaml")
+		require.NoError(t, os.WriteFile(configPath, []byte("custom: true"), 0o600))
 
-	var stdout, stderr bytes.Buffer
-	ioStreams := terminal.NewIOStreams(nil, &stdout, &stderr, false)
-	cliParams := settings.NewCliParams()
+		ioStreams, _, stderr := terminal.NewTestIOStreams()
+		cliParams := settings.NewCliParams()
+		cliParams.IsQuiet = true
 
-	w := writer.New(ioStreams, cliParams)
-	ctx := writer.WithWriter(context.Background(), w)
+		w := writer.New(ioStreams, cliParams)
+		ctx := writer.WithWriter(context.Background(), w)
 
-	opts := &ResetOptions{
-		IOStreams:  ioStreams,
-		CliParams:  cliParams,
-		ConfigPath: configPath,
-		Force:      false,
-	}
+		opts := &ResetOptions{
+			IOStreams:  ioStreams,
+			CliParams:  cliParams,
+			ConfigPath: configPath,
+			Yes:        false,
+		}
 
-	err := opts.Run(ctx)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "--force")
+		err := opts.Run(ctx)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "pass --yes (-y) to confirm")
+		assert.Contains(t, stderr.String(), "pass --yes (-y) to confirm")
+
+		data, readErr := os.ReadFile(configPath)
+		require.NoError(t, readErr)
+		assert.Contains(t, string(data), "custom: true")
+	})
+
+	t.Run("interactive rejection cancels without removing config", func(t *testing.T) {
+		t.Parallel()
+		tmpDir := t.TempDir()
+		configPath := filepath.Join(tmpDir, "config.yaml")
+		require.NoError(t, os.WriteFile(configPath, []byte("custom: true"), 0o600))
+
+		ioStreams, stdout, _ := terminal.NewTestIOStreams()
+		cliParams := settings.NewCliParams()
+		w := writer.New(ioStreams, cliParams)
+		in := input.NewWithTestResponses(ioStreams, cliParams, "no")
+		ctx := input.WithInput(writer.WithWriter(context.Background(), w), in)
+
+		opts := &ResetOptions{
+			IOStreams:  ioStreams,
+			CliParams:  cliParams,
+			ConfigPath: configPath,
+		}
+		require.NoError(t, opts.Run(ctx))
+		assert.Contains(t, stdout.String(), "Reset cancelled")
+
+		data, readErr := os.ReadFile(configPath)
+		require.NoError(t, readErr)
+		assert.Contains(t, string(data), "custom: true")
+	})
+
+	t.Run("interactive confirmation resets config", func(t *testing.T) {
+		t.Parallel()
+		tmpDir := t.TempDir()
+		configPath := filepath.Join(tmpDir, "config.yaml")
+		require.NoError(t, os.WriteFile(configPath, []byte("custom: true"), 0o600))
+
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		cliParams := settings.NewCliParams()
+		w := writer.New(ioStreams, cliParams)
+		in := input.NewWithTestResponses(ioStreams, cliParams, "yes")
+		ctx := input.WithInput(writer.WithWriter(context.Background(), w), in)
+
+		opts := &ResetOptions{
+			IOStreams:  ioStreams,
+			CliParams:  cliParams,
+			ConfigPath: configPath,
+		}
+		require.NoError(t, opts.Run(ctx))
+
+		data, readErr := os.ReadFile(configPath)
+		require.NoError(t, readErr)
+		assert.NotContains(t, string(data), "custom: true")
+	})
 }
 
 func TestResetOptions_ResetsConfigFile(t *testing.T) {
@@ -73,7 +135,7 @@ func TestResetOptions_ResetsConfigFile(t *testing.T) {
 		IOStreams:  ioStreams,
 		CliParams:  cliParams,
 		ConfigPath: configPath,
-		Force:      true,
+		Yes:        true,
 	}
 
 	err := opts.Run(ctx)
@@ -109,7 +171,7 @@ func TestResetOptions_AllSucceeds(t *testing.T) {
 		IOStreams:  ioStreams,
 		CliParams:  cliParams,
 		ConfigPath: configPath,
-		Force:      true,
+		Yes:        true,
 		All:        true,
 	}
 
@@ -139,7 +201,7 @@ func TestResetOptions_NoExistingConfig(t *testing.T) {
 		IOStreams:  ioStreams,
 		CliParams:  cliParams,
 		ConfigPath: configPath,
-		Force:      true,
+		Yes:        true,
 	}
 
 	err := opts.Run(ctx)
@@ -195,7 +257,7 @@ settings:
 		IOStreams:  ioStreams,
 		CliParams:  cliParams,
 		ConfigPath: configPath,
-		Force:      true,
+		Yes:        true,
 	}
 
 	err := opts.Run(ctx)
@@ -216,7 +278,7 @@ func TestResetOptions_NilWriter(t *testing.T) {
 
 	// Run without a writer in context.
 	ctx := context.Background()
-	opts := &ResetOptions{Force: true}
+	opts := &ResetOptions{Yes: true}
 
 	err := opts.Run(ctx)
 	require.Error(t, err)
@@ -242,7 +304,7 @@ func TestResetOptions_RemoveError(t *testing.T) {
 		IOStreams:  ioStreams,
 		CliParams:  cliParams,
 		ConfigPath: configDir, // directory, not a file -- os.Remove will fail
-		Force:      true,
+		Yes:        true,
 	}
 
 	err := opts.Run(ctx)
@@ -267,7 +329,7 @@ func TestResetOptions_SuccessOutput(t *testing.T) {
 		IOStreams:  ioStreams,
 		CliParams:  cliParams,
 		ConfigPath: configPath,
-		Force:      true,
+		Yes:        true,
 	}
 
 	err := opts.Run(ctx)

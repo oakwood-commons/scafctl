@@ -72,27 +72,30 @@ func TestSuccess_Quiet(t *testing.T) {
 }
 
 func TestWarning(t *testing.T) {
-	w, outBuf, _ := newTestWriter()
+	w, outBuf, errBuf := newTestWriter()
 
 	w.Warning("Something might be wrong")
-	assert.Contains(t, outBuf.String(), "Something might be wrong")
-	assert.Contains(t, outBuf.String(), "⚠️")
+	assert.Empty(t, outBuf.String(), "Warning must write to stderr, not stdout")
+	assert.Contains(t, errBuf.String(), "Something might be wrong")
+	assert.Contains(t, errBuf.String(), "⚠️")
 }
 
 func TestWarningf(t *testing.T) {
-	w, outBuf, _ := newTestWriter()
+	w, outBuf, errBuf := newTestWriter()
 	w.cliParams.NoColor = true
 
 	w.Warningf("Item %s not found", "foo")
-	assert.Contains(t, outBuf.String(), "Item foo not found")
+	assert.Empty(t, outBuf.String(), "Warningf must write to stderr, not stdout")
+	assert.Contains(t, errBuf.String(), "Item foo not found")
 }
 
 func TestWarning_Quiet(t *testing.T) {
-	w, outBuf, _ := newTestWriter()
+	w, outBuf, errBuf := newTestWriter()
 	w.cliParams.IsQuiet = true
 
 	w.Warning("Something might be wrong")
 	assert.Empty(t, outBuf.String())
+	assert.Empty(t, errBuf.String())
 }
 
 func TestWarnStderr(t *testing.T) {
@@ -383,8 +386,9 @@ func TestMultipleMessages(t *testing.T) {
 
 	out := outBuf.String()
 	assert.True(t, strings.Contains(out, "Starting process"))
-	assert.True(t, strings.Contains(out, "This is a warning"))
 	assert.True(t, strings.Contains(out, "Process completed"))
+	assert.False(t, strings.Contains(out, "This is a warning"))
+	assert.True(t, strings.Contains(errBuf.String(), "This is a warning"))
 	assert.True(t, strings.Contains(errBuf.String(), "But there was an error"))
 }
 

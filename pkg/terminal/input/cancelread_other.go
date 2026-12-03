@@ -22,3 +22,7 @@ const interactiveLineSupported = false
 func ReadInteractiveLine(_ context.Context, _ io.Reader, _ io.Writer) (string, error) {
 	return "", errors.New("interactive paste-back input is not supported on this platform")
 }
+
+func readPlatformFileBounded(_ context.Context, _ io.Reader, _ int64) ([]byte, bool, error) {
+	return nil, false, nil
+}

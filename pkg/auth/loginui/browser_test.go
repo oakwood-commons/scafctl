@@ -69,8 +69,8 @@ func TestRunInteractiveTUI_WiresOpenURLWithBrowserPreferenceAndFlushesWarnings(t
 	runStatusScreen = func(_ any, cfg tui.Config, _ ...tea.ProgramOption) error {
 		require.NotNil(t, cfg.OpenURL, "interactive status TUI must configure cfg.OpenURL")
 		require.NoError(t, cfg.OpenURL(wantAuthURL))
-		// While runStatusScreen is active, buffered warnings must NOT have hit outBuf yet.
-		midTUIOutput = outBuf.String()
+		// While runStatusScreen is active, buffered warnings must NOT have hit errBuf yet.
+		midTUIOutput = errBuf.String()
 		close(loginRelease)
 		res := <-cfg.Done
 		require.NoError(t, res.Err)
@@ -90,7 +90,8 @@ func TestRunInteractiveTUI_WiresOpenURLWithBrowserPreferenceAndFlushesWarnings(t
 	assert.Equal(t, wantAuthURL, capturedURL)
 	assert.Equal(t, "firefox", capturedBrowser, "--browser option must win over config auth.browser")
 	assert.Empty(t, midTUIOutput, "warnings emitted inside OpenURL while TUI is active must be buffered off the alt-screen")
-	assert.Contains(t, outBuf.String(), `configured browser "definitely-missing-browser-for-tui-test" could not be launched`,
+	assert.Empty(t, outBuf.String(), "warnings must flush to stderr, not stdout")
+	assert.Contains(t, errBuf.String(), `configured browser "definitely-missing-browser-for-tui-test" could not be launched`,
 		"buffered warnings must flush cleanly after TUI exits")
 }
 

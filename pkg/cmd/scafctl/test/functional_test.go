@@ -73,8 +73,10 @@ func TestCommandFunctional_Shorthands(t *testing.T) {
 	shorthands := map[string]string{
 		"f": "file",
 		"o": "output",
+		"i": "interactive",
+		"e": "expression",
 		"j": "concurrency",
-		"w": "watch",
+		"w": "where",
 	}
 
 	for short, full := range shorthands {
@@ -82,6 +84,10 @@ func TestCommandFunctional_Shorthands(t *testing.T) {
 		require.NotNil(t, f, "shorthand -%s should exist", short)
 		assert.Equal(t, full, f.Name, "shorthand -%s should map to --%s", short, full)
 	}
+
+	watchFlag := cmd.Flags().Lookup("watch")
+	require.NotNil(t, watchFlag)
+	assert.Empty(t, watchFlag.Shorthand, "--watch is long-only so -w binds to --where")
 }
 
 func TestCommandFunctional_RejectsCatalogRefInFileFlag(t *testing.T) {

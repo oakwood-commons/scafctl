@@ -55,16 +55,15 @@ func CommandLogout(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 			  # Force clear credentials even if not currently logged in
 			  scafctl auth logout entra --force
 
-			  # Force clear all handlers' credentials
-			  scafctl auth logout --all --force
 			  # Show what would be removed without actually removing anything
 			  scafctl auth logout entra --dry-run
 
 			  # Dry-run across all handlers
-		  scafctl auth logout --all --dry-run
+			  scafctl auth logout --all --dry-run
 
-		  # Log out from all handlers, skipping the confirmation prompt
-		  scafctl auth logout --all --yes	`), settings.CliBinaryName, cliParams.BinaryName),
+			  # Log out from all handlers, skipping the confirmation prompt
+			  scafctl auth logout --all --yes
+		`), settings.CliBinaryName, cliParams.BinaryName),
 		SilenceUsage: true,
 		Args: func(_ *cobra.Command, args []string) error {
 			if all && len(args) > 0 {
@@ -100,27 +99,33 @@ func CommandLogout(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 					unconfigured := listUnconfiguredOfficialHandlers(ctx)
 					if len(unconfigured) > 0 {
 						w.Infof("No active authentication sessions.")
-						w.Infof("")
-						w.Infof("Official auth handlers: %s", strings.Join(unconfigured, ", "))
-						w.Infof("Run '%s auth login <handler>' to authenticate (downloads automatically on first use).", cliParams.BinaryName)
+						w.Plainln("")
+						w.Sublinef("Official auth handlers: %s", strings.Join(unconfigured, ", "))
+						w.Sublinef("Run '%s auth login <handler>' to authenticate (downloads automatically on first use).", cliParams.BinaryName)
 						return nil
 					}
 					err := fmt.Errorf("no auth handlers registered")
 					w.Errorf("%v", err)
 					return exitcode.WithCode(err, exitcode.GeneralError)
 				}
-				// Require confirmation for --all unless --yes or --force is set.
-				in := input.New(ioStreams, cliParams)
-				confirmed, err := in.Confirm(input.NewConfirmOptions().
-					WithPrompt(fmt.Sprintf("Log out from all %d handler(s) %v?", len(handlerNames), handlerNames)).
-					WithSkipCondition(yes || force))
-				if err != nil {
-					w.Errorf("failed to read confirmation: %v", err)
-					return exitcode.WithCode(err, exitcode.GeneralError)
-				}
-				if !confirmed {
-					w.Info("Logout cancelled.")
-					return nil
+				if !dryRun && !yes {
+					// Require confirmation for --all unless --yes (-y) is set;
+					// --force and --quiet never bypass confirmation prompts.
+					in := input.FromContext(ctx)
+					if in == nil {
+						in = input.New(ioStreams, cliParams).WithContext(ctx)
+					}
+					confirmed, err := in.Confirm(input.NewConfirmOptions().
+						WithPrompt(fmt.Sprintf("Log out from all %d handler(s) %v?", len(handlerNames), handlerNames)).
+						WithDefault(false))
+					if err != nil {
+						w.Errorf("failed to read confirmation: %v", err)
+						return exitcode.WithCode(err, exitcode.GeneralError)
+					}
+					if !confirmed {
+						w.Info("Logout cancelled.")
+						return nil
+					}
 				}
 			} else {
 				handlerName := args[0]

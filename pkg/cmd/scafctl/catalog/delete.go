@@ -24,7 +24,7 @@ import (
 type DeleteOptions struct {
 	Reference string
 	All       bool   // Delete all local artifacts (--all, root command only)
-	Force     bool   // Skip the --all confirmation prompt (--force, root command only)
+	Yes       bool   // Skip the --all confirmation prompt (--yes/-y, root command only)
 	DryRun    bool   // Show what would be deleted without deleting (--dry-run)
 	Catalog   string // Target catalog for remote delete (URL or config name, --catalog)
 	Kind      string // Artifact kind (--kind/-k or kind subcommand)
@@ -68,7 +68,7 @@ func CommandDelete(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 			closed without removing anything.
 
 			Use --all to delete all artifacts from the local catalog. --all cannot
-			be combined with a reference or --catalog; --force skips its
+			be combined with a reference or --catalog; --yes (-y) skips its
 			confirmation prompt.
 
 			Examples:
@@ -88,7 +88,7 @@ func CommandDelete(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 			  %[1]s catalog delete --all
 
 			  # Delete all local artifacts (skip confirmation)
-			  %[1]s catalog delete --all --force
+			  %[1]s catalog delete --all --yes
 		`, bin),
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -127,7 +127,7 @@ func CommandDelete(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 	}
 
 	cmd.Flags().BoolVar(&options.All, "all", false, "Delete all artifacts from the local catalog")
-	cmd.Flags().BoolVar(&options.Force, "force", false, "Skip the --all confirmation prompt")
+	cmd.Flags().BoolVarP(&options.Yes, "yes", "y", false, "Skip the --all confirmation prompt")
 	cmd.Flags().StringVarP(&options.Catalog, "catalog", "c", "", catalogFlagUsage)
 	cmd.Flags().StringVarP(&options.Kind, "kind", "k", "", "Artifact kind (solution, provider, auth-handler, or 'plugin')")
 	cmd.Flags().StringVar(&options.Origin, "origin", "", `Select the local artifact by origin: "built" or the registry URL it was pulled from (e.g. ghcr.io/org/plugins)`)
@@ -318,9 +318,12 @@ func runDeleteAll(ctx context.Context, opts *DeleteOptions) error {
 	}
 	targetKinds := effectiveInspectKinds(kinds)
 
-	// Confirm action (skip in force, dry-run, or quiet mode)
-	if !opts.Force && !opts.DryRun && (opts.CliParams == nil || !opts.CliParams.IsQuiet) {
+	// Confirm action unless --yes (-y) or --dry-run is set; --quiet only suppresses output.
+	if !opts.Yes && !opts.DryRun {
 		in := input.FromContext(ctx)
+		if in == nil && opts.IOStreams != nil {
+			in = input.New(opts.IOStreams, opts.CliParams).WithContext(ctx)
+		}
 		if in == nil {
 			return fmt.Errorf("input not initialized in context")
 		}

@@ -49,19 +49,22 @@ func TestCommandDelete_Flags(t *testing.T) {
 	cmd := CommandDelete(cliParams, ioStreams, "scafctl/catalog")
 
 	flagTests := []struct {
-		name string
+		name      string
+		shorthand string
 	}{
-		{"all"},
-		{"force"},
+		{"all", ""},
+		{"yes", "y"},
 	}
 
 	for _, tt := range flagTests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			f := cmd.Flags().Lookup(tt.name)
-			assert.NotNil(t, f, "flag %q should exist", tt.name)
+			require.NotNil(t, f, "flag %q should exist", tt.name)
+			assert.Equal(t, tt.shorthand, f.Shorthand)
 		})
 	}
+	assert.Nil(t, cmd.Flags().Lookup("force"), "--force must be removed from catalog delete")
 }
 
 func TestCommandDelete_PersistentFlags(t *testing.T) {
@@ -105,6 +108,7 @@ func TestCommandDelete_RootAndKindFlagSplit(t *testing.T) {
 	assert.NotNil(t, sub.InheritedFlags().Lookup("dry-run"))
 	assert.NotNil(t, sub.InheritedFlags().Lookup("insecure"))
 	assert.Nil(t, sub.Flags().Lookup("force"))
+	assert.Nil(t, sub.Flags().Lookup("yes"))
 	assert.Nil(t, sub.Flags().Lookup("all"))
 	c := sub.Flags().ShorthandLookup("c")
 	require.NotNil(t, c, "shorthand -c should exist on kind commands")
@@ -253,10 +257,23 @@ func TestCommandDelete_AllFlag(t *testing.T) {
 	ioStreams, _, _ := terminal.NewTestIOStreams()
 	cmd := CommandDelete(cliParams, ioStreams, "scafctl/catalog")
 	cmd.SetContext(newCatalogTestCtx(t))
-	cmd.SetArgs([]string{"--all", "--force"})
+	cmd.SetArgs([]string{"--all", "--yes"})
 
 	err := cmd.Execute()
 	require.NoError(t, err)
+
+	// Without --yes on non-TTY, --all fails even when --quiet is set.
+	quietParams := settings.NewCliParams()
+	quietParams.IsQuiet = true
+	quietStreams, _, errBuf := terminal.NewTestIOStreams()
+	quietCmd := CommandDelete(quietParams, quietStreams, "scafctl/catalog")
+	w := writer.New(quietStreams, quietParams)
+	lgr := logr.Discard()
+	quietCmd.SetContext(logger.WithLogger(writer.WithWriter(context.Background(), w), &lgr))
+	quietCmd.SetArgs([]string{"--all"})
+	quietErr := quietCmd.Execute()
+	require.Error(t, quietErr)
+	assert.Contains(t, errBuf.String(), "pass --yes (-y) to confirm")
 }
 
 func TestCommandDelete_AllWithArgs(t *testing.T) {
@@ -284,7 +301,7 @@ func TestCommandDelete_AllWithOrigin(t *testing.T) {
 	cmd := CommandDelete(cliParams, ioStreams, "scafctl/catalog")
 	ctx, out := newCapturingCtx(t)
 	cmd.SetContext(ctx)
-	cmd.SetArgs([]string{"--all", "--origin", "built", "--force"})
+	cmd.SetArgs([]string{"--all", "--origin", "built", "--yes"})
 
 	err := cmd.Execute()
 	require.Error(t, err)
@@ -297,7 +314,7 @@ func TestRunDeleteAll_EmptyCatalog(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	ctx := newCatalogTestCtx(t)
 
-	err := runDeleteAll(ctx, &DeleteOptions{Force: true, CliParams: settings.NewCliParams()})
+	err := runDeleteAll(ctx, &DeleteOptions{Yes: true, CliParams: settings.NewCliParams()})
 	require.NoError(t, err)
 }
 
@@ -305,7 +322,7 @@ func TestRunDeleteAll_DryRun(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	ctx := newCatalogTestCtx(t)
 
-	err := runDeleteAll(ctx, &DeleteOptions{DryRun: true, Force: true, CliParams: settings.NewCliParams()})
+	err := runDeleteAll(ctx, &DeleteOptions{DryRun: true, Yes: true, CliParams: settings.NewCliParams()})
 	require.NoError(t, err)
 }
 

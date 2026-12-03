@@ -137,9 +137,7 @@ func runPackagePlugin(ctx context.Context, opts *PluginOptions) error {
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
-	for _, pb := range platformBinaries {
-		w.Infof("  %s (%s)", pb.Platform, format.Bytes(int64(len(pb.Data))))
-	}
+	w.Stepf("Packaging %s@%s (%d platform(s))...", opts.Name, version.String(), len(platformBinaries))
 
 	// Build reference
 	ref := catalog.Reference{
@@ -176,10 +174,10 @@ func runPackagePlugin(ctx context.Context, opts *PluginOptions) error {
 		"digest", info.Digest)
 
 	w.Successf("Built %s@%s (%d platform(s))", info.Reference.Name, info.Reference.Version.String(), len(platformBinaries))
-	w.Infof("  Digest: %s", info.Digest)
-	w.Infof("  Catalog: %s", localCatalog.Path())
+	w.Sublinef("Digest: %s", info.Digest)
+	w.Sublinef("Catalog: %s", localCatalog.Path())
 	for _, pb := range platformBinaries {
-		w.Infof("  Platform: %s", pb.Platform)
+		w.Sublinef("Platform: %s (%s)", pb.Platform, format.Bytes(int64(len(pb.Data))))
 	}
 
 	return nil

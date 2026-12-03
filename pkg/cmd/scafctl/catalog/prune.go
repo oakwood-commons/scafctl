@@ -140,12 +140,12 @@ func runPrune(ctx context.Context, opts *PruneOptions, outputOpts *kvx.OutputOpt
 		} else {
 			w.Successf("Pruned catalog")
 			if result.RemovedManifests > 0 {
-				w.Infof("  Removed manifests: %d", result.RemovedManifests)
+				w.Sublinef("Removed manifests: %d", result.RemovedManifests)
 			}
 			if result.RemovedBlobs > 0 {
-				w.Infof("  Removed blobs: %d", result.RemovedBlobs)
+				w.Sublinef("Removed blobs: %d", result.RemovedBlobs)
 			}
-			w.Infof("  Reclaimed: %s", output.ReclaimedHuman)
+			w.Sublinef("Reclaimed: %s", output.ReclaimedHuman)
 		}
 		return nil
 	}

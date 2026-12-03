@@ -320,7 +320,21 @@ by `continueOnError`:
   `TestRoot_ReservedShorthands` in `pkg/cmd/scafctl/root_shorthand_test.go`).
   Never bind `-f` to `--force` or `--force-refresh` (keep override/destructive
   flags long-only), and never bind `-o` to an output file path (use
-  `--output-file` without `-o`).
+  `--output-file` without `-o`). Confirmation-gated destructive commands use
+  `-y` / `--yes` exclusively to skip prompts (`--quiet` never auto-confirms,
+  and long-only `--force` is reserved strictly for safety-lock or overwrite
+  overrides).
+- **Human output conventions (`writer.Writer`)**:
+  | Method | Stream | When to use |
+  |---|---|---|
+  | `Success` / `Successf` | `stdout` (`stderr` when `-o json\|yaml\|...`) | Completed terminal outcomes (`Built ...`, `Cleared ...`, `Valid: ...`) |
+  | `Info` / `Infof` | `stdout` (`stderr` when `-o json\|yaml\|...`) | Neutral top-level headlines (`No cached tokens found.`, `Dry run: ...`) |
+  | `Subline` / `Sublinef` | `stdout` (`stderr` when `-o json\|yaml\|...`) | Indented secondary details, hints, or item lines beneath a `Success`/`Info` headline (never hand-indent stacked `Infof("  ...")` calls) |
+  | `Step` / `Stepf` | `stderr` | Persistent in-progress phase markers (`Pushing ...`, `Installing ...`, `Rotating ...`) |
+  | `TransientStep` | `stderr` (TTY) | Ephemeral spinner/step erased on completion; falls back to `Verbose` on non-TTY/`TERM=dumb` |
+  | `Warning` / `Warningf` | `stderr` | Non-fatal diagnostic warnings (always `stderr` so structured `stdout` stays parseable) |
+  | `Error` / `Errorf` | `stderr` | Failures (ignores `--quiet`; always visible) |
+  | `Verbose` / `Verbosef` | `stderr` | Opt-in `--verbose` diagnostics |
 - Structured/quiet formats always emit a parseable document (`[]`, not
   `null`; non-nil empty slice); human "no results" text goes to stderr.
 - Extract complex RunE logic into testable helpers.

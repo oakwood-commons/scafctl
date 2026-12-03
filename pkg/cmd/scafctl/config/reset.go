@@ -16,6 +16,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
@@ -25,7 +26,7 @@ type ResetOptions struct {
 	IOStreams  *terminal.IOStreams
 	CliParams  *settings.Run
 	ConfigPath string
-	Force      bool
+	Yes        bool
 	All        bool
 }
 
@@ -48,14 +49,17 @@ func CommandReset(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 			Use --all to also clear cache and data directories (catalogs,
 			secrets, build cache, plugins, HTTP cache).
 
-			Requires --force to confirm.
+			Prompts for confirmation on interactive terminals unless --yes (-y) is passed.
 
 			Examples:
 			  # Reset config file to defaults
-			  scafctl config reset --force
+			  scafctl config reset
+
+			  # Reset config file without confirmation prompt
+			  scafctl config reset --yes
 
 			  # Reset everything: config, cache, and data
-			  scafctl config reset --all --force
+			  scafctl config reset --all --yes
 		`), settings.CliBinaryName, cliParams.BinaryName),
 		Args: cobra.NoArgs,
 		RunE: func(cCmd *cobra.Command, _ []string) error {
@@ -71,6 +75,14 @@ func CommandReset(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 			}
 			ctx = writer.WithWriter(ctx, w)
 
+			in := input.FromContext(cCmd.Context())
+			if in == nil && ioStreams != nil {
+				in = input.New(ioStreams, cliParams).WithContext(ctx)
+			}
+			if in != nil {
+				ctx = input.WithInput(ctx, in)
+			}
+
 			opts.IOStreams = ioStreams
 			opts.CliParams = cliParams
 
@@ -83,7 +95,7 @@ func CommandReset(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 		SilenceUsage: true,
 	}
 
-	cCmd.Flags().BoolVar(&opts.Force, "force", false, "Confirm destructive reset")
+	cCmd.Flags().BoolVarP(&opts.Yes, "yes", "y", false, "Skip confirmation prompt")
 	cCmd.Flags().BoolVar(&opts.All, "all", false, "Also clear cache and data directories")
 
 	return cCmd
@@ -96,10 +108,30 @@ func (o *ResetOptions) Run(ctx context.Context) error {
 		return fmt.Errorf("writer not initialized in context")
 	}
 
-	if !o.Force {
-		err := fmt.Errorf("reset is destructive; pass --force to confirm")
-		w.Errorf("%v", err)
-		return exitcode.WithCode(err, exitcode.InvalidInput)
+	if !o.Yes {
+		in := input.FromContext(ctx)
+		if in == nil {
+			if o.IOStreams == nil {
+				return fmt.Errorf("input not initialized in context")
+			}
+			in = input.New(o.IOStreams, o.CliParams).WithContext(ctx)
+		}
+		prompt := "Reset configuration to defaults?"
+		if o.All {
+			prompt = "Reset configuration and clear all cache and data directories?"
+		}
+		confirmed, err := in.Confirm(input.NewConfirmOptions().
+			WithPrompt(prompt).
+			WithDefault(false))
+		if err != nil {
+			err = fmt.Errorf("failed to read confirmation: %w", err)
+			w.Errorf("%v", err)
+			return exitcode.WithCode(err, exitcode.GeneralError)
+		}
+		if !confirmed {
+			w.Info("Reset cancelled")
+			return nil
+		}
 	}
 
 	binName := ""

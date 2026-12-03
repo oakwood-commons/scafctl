@@ -485,12 +485,16 @@ func (o *Options) Run(ctx context.Context) error {
 
 | Method | Respects `--quiet` | Respects `--no-color` | Output Stream |
 |--------|-------------------|----------------------|---------------|
-| `Success` / `Successf` | ✅ | ✅ | stdout |
-| `Warning` / `Warningf` | ✅ | ✅ | stdout |
-| `Error` / `Errorf` | ❌ | ✅ | stderr |
-| `Info` / `Infof` | ✅ | ✅ | stdout |
-| `Debug` / `Debugf` | ✅ | ✅ | stdout |
-| `Plain` / `Plainln` | ✅ | ❌ | stdout |
+| `Success` / `Successf` | yes | yes | stdout (`stderr` when structured `-o` / `WithHumanToStderr`) |
+| `Info` / `Infof` | yes | yes | stdout (`stderr` when structured `-o` / `WithHumanToStderr`) |
+| `Subline` / `Sublinef` | yes | yes | stdout (`stderr` when structured `-o` / `WithHumanToStderr`) |
+| `Step` / `Stepf` | yes | yes | stderr |
+| `TransientStep` | yes | yes | stderr (TTY; falls back to `Verbose` otherwise) |
+| `Warning` / `Warningf` | yes | yes | stderr |
+| `Error` / `Errorf` | no | yes | stderr |
+| `Verbose` / `Verbosef` | yes | yes | stderr (when `--verbose`) |
+| `Debug` / `Debugf` | yes | yes | stdout (`stderr` when structured `-o` / `WithHumanToStderr`) |
+| `Plain` / `Plainln` | yes | no | stdout (`stderr` when `WithHumanToStderr`) |
 
 ### Creating Writer in Tests
 
@@ -663,7 +667,8 @@ Keep flag names and single-letter shorthands consistent across every command:
 | `--output` | `-o` | Output **format** (`auto`, `table`, `json`, `yaml`, `quiet`) -- reserved globally; never a file path |
 | `--output-file` | *(none)* | Destination file path when writing command output to disk |
 | `--file` | `-f` | Input file path (solution file, data context file, secret file, or state file) -- reserved globally |
-| `--force` / `--force-refresh` | *(none)* | Override or skip confirmation prompts -- always long-only (never `-f`) |
+| `--yes` | `-y` | Skip interactive confirmation prompts (`--quiet` never auto-confirms) |
+| `--force` / `--force-refresh` | *(none)* | Override safety locks or overwrite existing targets -- always long-only (never `-f`) |
 | `--description` / `--data` | `-d` | Command-local description (`new solution`) or inline data context (`eval`) |
 | `--debug` | `-D` | Global debug logging shorthand on the root command (leaves `-d` free for subcommands) |
 | `--catalog` | `-c` | Target or source catalog name/URL |
@@ -971,6 +976,7 @@ All commands use the centralized `pkg/exitcode` constants and `exitcode.WithCode
 | `10` | `exitcode.PermissionDenied` | Filesystem or OS permission denied (`fs.ErrPermission`) |
 | `11` | `exitcode.TestFailed` | One or more functional tests failed |
 | `12` | `exitcode.PartialSuccess` | Workflow finished with `continueOnError` failures (`--detailed-exit-code` only) |
+| `130` | `exitcode.Interrupted` | Execution interrupted by `SIGINT` or `SIGTERM` (`128 + SIGINT`) |
 
 Commands that select, load, or prepare a solution map setup failures through `prepare.ErrorExitCode(err)` so configuration (`7`), invalid input/declaration (`3`), catalog/plugin acquisition (`8`), permission (`10`), and missing-file (`4`) errors stay consistent across `run`, `render`, `lint`, `validate`, and `plugins install`:
 
@@ -1608,24 +1614,24 @@ type DeleteSolutionOptions struct {
     Name    string // Solution name (from args)
     Version string // Version (parsed from name@version)
     Catalog string // --catalog flag
-    Force   bool   // --force skip confirmation
+    Yes     bool   // -y, --yes skip confirmation
 }
 ```
 
 **Flags**:
 - `--catalog` - Target catalog (inherited from global)
-- `--force` - Skip confirmation prompt
+- `-y` / `--yes` - Skip confirmation prompt
 
 **Examples**:
 ```bash
 scafctl delete solution example@1.7.0
 scafctl delete solution example@1.7.0 --catalog=staging
-scafctl delete solution example@1.7.0 --force
+scafctl delete solution example@1.7.0 --yes
 ```
 
 **Behavior**:
 - Requires `name@version` (cannot delete all versions at once)
-- Prompts for confirmation unless `--force`
+- Prompts for confirmation unless `--yes` (`-y`)
 - Requires catalog support
 
 ### Catalog Dependency

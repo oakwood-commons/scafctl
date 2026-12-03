@@ -86,27 +86,28 @@ func runMigrate(ctx context.Context, fetchFn authmigrate.FetchFunc) error {
 
 	authReg := auth.RegistryFromContext(ctx)
 
-	w.Infof("Migrating auth handlers to plugins...")
-	w.Plainln("")
+	w.Step("Migrating auth handlers to plugins...")
 
 	results := authmigrate.Handlers(ctx, officialReg, authReg, fetchFn)
 
 	// Print results.
 	failCount := 0
 	for _, r := range results {
-		w.Infof("  %s:", r.Name)
-		w.Infof("    Plugin: %s", r.PluginSource)
-		w.Infof("    Tokens: %s", r.TokenMessage)
 		if r.IsReady() {
-			w.Successf("    Status: %s", r.StatusString())
+			w.Successf("%s: %s", r.Name, r.StatusString())
+			w.Sublinef("Plugin: %s", r.PluginSource)
+			w.Sublinef("Tokens: %s", r.TokenMessage)
+			w.Plainln("")
 		} else {
-			w.Errorf("    Status: %s", r.StatusString())
+			w.Errorf("%s: %s", r.Name, r.StatusString())
+			w.Stderrlnf("   Plugin: %s", r.PluginSource)
+			w.Stderrlnf("   Tokens: %s", r.TokenMessage)
 			if r.ErrorMessage != "" {
-				w.Errorf("    Error: %s", r.ErrorMessage)
+				w.Stderrlnf("   Error: %s", r.ErrorMessage)
 			}
+			w.Stderrln("")
 			failCount++
 		}
-		w.Plainln("")
 	}
 
 	if failCount > 0 {

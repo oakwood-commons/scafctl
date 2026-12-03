@@ -17,6 +17,7 @@ import (
 
 // CommandRotate creates the 'secrets rotate' command.
 func CommandRotate(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *cobra.Command {
+	var yesFlag bool
 	binName := effectiveBinaryName(cliParams)
 
 	cmd := &cobra.Command{
@@ -38,7 +39,16 @@ master key remains in use.
 This is useful for:
   - Periodic key rotation for security compliance
   - After suspected key compromise
-  - Before sharing a device or system`, settings.CliBinaryName, binName),
+  - Before sharing a device or system
+
+Prompts for confirmation unless --yes (-y) is passed.
+
+Examples:
+  # Rotate the master encryption key interactively
+  scafctl secrets rotate
+
+  # Rotate without confirmation prompt (scripts/CI)
+  scafctl secrets rotate --yes`, settings.CliBinaryName, binName),
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -64,14 +74,14 @@ This is useful for:
 				return exitcode.WithCode(err, exitcode.GeneralError)
 			}
 
-			// Confirm rotation
+			// Confirm rotation unless --yes (-y) is set; --quiet only suppresses output.
 			if !isQuiet {
 				if len(names) == 0 {
 					w.Info("No secrets to rotate, but the master key will be rotated.")
 				} else {
-					w.Infof("This will rotate the master encryption key and re-encrypt %d secret(s):\n", len(names))
+					w.Infof("This will rotate the master encryption key and re-encrypt %d secret(s):", len(names))
 					for _, name := range names {
-						w.Infof("  - %s\n", name)
+						w.Sublinef("- %s", name)
 					}
 				}
 			}
@@ -82,8 +92,8 @@ This is useful for:
 			}
 			confirmed, err := in.Confirm(input.NewConfirmOptions().
 				WithPrompt("Continue?").
-				WithDefault(isQuiet).
-				WithSkipCondition(isQuiet))
+				WithDefault(yesFlag).
+				WithSkipCondition(yesFlag))
 			if err != nil {
 				err := fmt.Errorf("failed to read confirmation: %w", err)
 				w.Errorf("%v", err)
@@ -96,9 +106,7 @@ This is useful for:
 				return nil
 			}
 
-			if !isQuiet {
-				w.Info("Rotating master key...")
-			}
+			w.Step("Rotating master key...")
 
 			// Perform rotation
 			if err := store.Rotate(ctx); err != nil {
@@ -114,6 +122,8 @@ This is useful for:
 			return nil
 		},
 	}
+
+	cmd.Flags().BoolVarP(&yesFlag, "yes", "y", false, "Skip confirmation prompt")
 
 	return cmd
 }

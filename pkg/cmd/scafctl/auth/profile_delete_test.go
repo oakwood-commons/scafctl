@@ -12,6 +12,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -110,7 +111,7 @@ func TestCommandProfileDelete_Success(t *testing.T) {
 	root := cmd.Root()
 	root.PersistentFlags().String("config", configPath, "")
 	cmd.SetContext(ctx)
-	cmd.SetArgs([]string{"github", "work"})
+	cmd.SetArgs([]string{"github", "work", "--yes"})
 
 	err := cmd.Execute()
 	require.NoError(t, err)
@@ -145,7 +146,7 @@ func TestCommandProfileDelete_ResetsActiveProfile(t *testing.T) {
 	root := cmd.Root()
 	root.PersistentFlags().String("config", configPath, "")
 	cmd.SetContext(ctx)
-	cmd.SetArgs([]string{"github", "staging"})
+	cmd.SetArgs([]string{"github", "staging", "-y"})
 
 	err := cmd.Execute()
 	require.NoError(t, err)
@@ -165,6 +166,74 @@ func TestCommandProfileDelete_EmbedderBinaryName(t *testing.T) {
 	cmd := CommandProfileDelete(cliParams, ioStreams, "mycli/auth/profile")
 	assert.Equal(t, "delete <handler> <profile>", cmd.Use)
 	assert.NotContains(t, cmd.Long, "scafctl")
+	assert.Nil(t, cmd.Flags().Lookup("force"), "--force must be removed from auth profile delete")
+	yesFlag := cmd.Flags().Lookup("yes")
+	require.NotNil(t, yesFlag)
+	assert.Equal(t, "y", yesFlag.Shorthand)
+}
+
+func TestCommandProfileDelete_ConfirmationSafety(t *testing.T) {
+	t.Run("non-TTY without --yes fails even when --quiet is set", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		configPath := filepath.Join(tmpDir, "config.yaml")
+		require.NoError(t, os.WriteFile(configPath, []byte("auth:\n  github:\n    profiles:\n      work: {}\n"), 0o600))
+
+		ctx, buf := newTestContext(t)
+		registry := authpkg.NewRegistry()
+		mock := authpkg.NewMockHandler("github")
+		require.NoError(t, registry.Register(mock))
+		ctx = authpkg.WithRegistry(ctx, registry)
+
+		cliParams := settings.NewCliParams()
+		cliParams.IsQuiet = true
+		ioStreams, _, errBuf := terminal.NewTestIOStreams()
+		ioStreams.Out = buf
+		ioStreams.ErrOut = errBuf
+
+		cmd := CommandProfileDelete(cliParams, ioStreams, "scafctl/auth/profile")
+		root := cmd.Root()
+		root.PersistentFlags().String("config", configPath, "")
+		cmd.SetContext(ctx)
+		cmd.SetArgs([]string{"github", "work"})
+
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "pass --yes (-y) to confirm")
+
+		data, readErr := os.ReadFile(configPath)
+		require.NoError(t, readErr)
+		assert.Contains(t, string(data), "work")
+	})
+
+	t.Run("interactive rejection cancels profile deletion", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		configPath := filepath.Join(tmpDir, "config.yaml")
+		require.NoError(t, os.WriteFile(configPath, []byte("auth:\n  github:\n    profiles:\n      work: {}\n"), 0o600))
+
+		ctx, buf := newTestContext(t)
+		registry := authpkg.NewRegistry()
+		mock := authpkg.NewMockHandler("github")
+		require.NoError(t, registry.Register(mock))
+		ctx = authpkg.WithRegistry(ctx, registry)
+
+		cliParams := settings.NewCliParams()
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		ioStreams.Out = buf
+		ctx = input.WithInput(ctx, input.NewWithTestResponses(ioStreams, cliParams, "n"))
+
+		cmd := CommandProfileDelete(cliParams, ioStreams, "scafctl/auth/profile")
+		root := cmd.Root()
+		root.PersistentFlags().String("config", configPath, "")
+		cmd.SetContext(ctx)
+		cmd.SetArgs([]string{"github", "work"})
+
+		require.NoError(t, cmd.Execute())
+		assert.Contains(t, buf.String(), "cancelled")
+
+		data, readErr := os.ReadFile(configPath)
+		require.NoError(t, readErr)
+		assert.Contains(t, string(data), "work")
+	})
 }
 
 func TestCommandProfile_SubcommandRegistered(t *testing.T) {

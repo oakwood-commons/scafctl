@@ -6,6 +6,7 @@ package scafctl
 import (
 	"context"
 	"maps"
+	"sync"
 	"text/template"
 
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
@@ -16,9 +17,11 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 )
 
+var registerDefaultsOnce sync.Once
+
 // RegisterDefaults registers the default CEL environment, cache, and Go
-// template factories required before calling Root(). Embedders that need
-// the standard scafctl behaviour should call this once at startup.
+// template factories required by the CLI. Root() and Execute() call this
+// automatically; embedders may also invoke it explicitly at startup.
 //
 // The Go template and CEL extension factories are set once (they establish the
 // authoritative built-in function set). Embedders extend the Go template
@@ -28,10 +31,12 @@ import (
 // calling the corresponding Set*Factory functions before RegisterDefaults
 // consumes them.
 func RegisterDefaults() {
-	celexp.SetEnvFactory(env.New)
-	celexp.SetCacheFactory(env.GlobalCache)
-	gotmpl.SetExtensionFuncMapFactory(gotmplext.AllFuncMap)
-	gotmpl.SetContextFuncBinderFactory(contextTemplateFuncs)
+	registerDefaultsOnce.Do(func() {
+		celexp.SetEnvFactory(env.New)
+		celexp.SetCacheFactory(env.GlobalCache)
+		gotmpl.SetExtensionFuncMapFactory(gotmplext.AllFuncMap)
+		gotmpl.SetContextFuncBinderFactory(contextTemplateFuncs)
+	})
 }
 
 // contextTemplateFuncs produces the context-aware Go template functions applied

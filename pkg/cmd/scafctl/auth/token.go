@@ -304,6 +304,12 @@ func runTokenGet(
 		opts.outputFlags.Expression == "" {
 		wantExecCred = true
 	}
+	emitStdout := func(line string) {
+		if !w.IsQuiet() && !kvx.IsQuietFormat(kvx.OutputFormat(opts.outputFlags.Output)) && ioStreams != nil && ioStreams.Out != nil {
+			fmt.Fprintln(ioStreams.Out, line)
+		}
+	}
+
 	if wantExecCred {
 		cred := execcredential.NewWithAPIVersion(
 			execcredential.APIVersionFromExecInfo(execInfo),
@@ -316,12 +322,12 @@ func runTokenGet(
 			w.Errorf("%v", marshalErr)
 			return exitcode.WithCode(marshalErr, exitcode.GeneralError)
 		}
-		w.Plainln(string(data))
+		emitStdout(string(data))
 		return nil
 	}
 
 	if opts.rawToken {
-		w.Plainln(token.AccessToken)
+		emitStdout(token.AccessToken)
 		return nil
 	}
 
@@ -337,7 +343,7 @@ func runTokenGet(
 
 	if opts.exportToken {
 		varName := tokenExportVarName(handlerName)
-		w.Plainlnf("export %s=%s", varName, token.AccessToken)
+		emitStdout(fmt.Sprintf("export %s=%s", varName, token.AccessToken))
 		return nil
 	}
 
@@ -346,8 +352,8 @@ func runTokenGet(
 		if url == "" {
 			url = "<URL>"
 		}
-		w.Plainlnf("curl -H %q %q",
-			fmt.Sprintf("Authorization: %s %s", token.TokenType, token.AccessToken), url)
+		emitStdout(fmt.Sprintf("curl -H %q %q",
+			fmt.Sprintf("Authorization: %s %s", token.TokenType, token.AccessToken), url))
 		return nil
 	}
 

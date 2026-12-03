@@ -951,8 +951,8 @@ func (o *SolutionOptions) writeDryRunOutput(ctx context.Context, report *dryrun.
 		if err != nil {
 			return fmt.Errorf("failed to marshal dry-run report: %w", err)
 		}
-		if w != nil {
-			w.Plainln(string(data))
+		if w != nil && !w.IsQuiet() && w.IOStreams() != nil && w.IOStreams().Out != nil {
+			fmt.Fprintln(w.IOStreams().Out, string(data))
 		}
 		return nil
 	case "yaml":
@@ -960,8 +960,8 @@ func (o *SolutionOptions) writeDryRunOutput(ctx context.Context, report *dryrun.
 		if err != nil {
 			return fmt.Errorf("failed to marshal dry-run report: %w", err)
 		}
-		if w != nil {
-			w.Plain(string(data))
+		if w != nil && !w.IsQuiet() && w.IOStreams() != nil && w.IOStreams().Out != nil {
+			fmt.Fprint(w.IOStreams().Out, string(data))
 		}
 		return nil
 	case "tree":
@@ -1389,8 +1389,8 @@ func (o *SolutionOptions) writeStructuredData(ctx context.Context, outputData ma
 		return fmt.Errorf("failed to marshal output: %w", marshalErr)
 	}
 
-	if w := writer.FromContext(ctx); w != nil {
-		w.Plainln(string(data))
+	if w := writer.FromContext(ctx); w != nil && !w.IsQuiet() && w.IOStreams() != nil && w.IOStreams().Out != nil {
+		fmt.Fprintln(w.IOStreams().Out, string(data))
 	}
 	return nil
 }
@@ -1556,7 +1556,9 @@ func (o *SolutionOptions) writeActionTestOutput(ctx context.Context, result *act
 	}
 
 	if w := writer.FromContext(ctx); w != nil {
-		w.Plain(string(yamlData))
+		if !w.IsQuiet() && w.IOStreams() != nil && w.IOStreams().Out != nil {
+			fmt.Fprint(w.IOStreams().Out, string(yamlData))
+		}
 		if genResult.SnapshotWritten {
 			w.WarnStderrf("Snapshot written: %s", genResult.SnapshotPath)
 		}

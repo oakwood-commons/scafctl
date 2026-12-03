@@ -394,7 +394,7 @@ In the six steps below, you will create `sln-service-scaffold`, verify it locall
              VERSION="${GITHUB_REF_NAME#v}"
              scafctl validate -f ./solution.yaml --strict
              scafctl test -f ./solution.yaml
-             echo "$REGISTRY_TOKEN" | scafctl catalog login ghcr.io --username "$REGISTRY_USER" --password @-
+             printf '%s\n' "$REGISTRY_TOKEN" | scafctl catalog login ghcr.io --username "$REGISTRY_USER" --password-stdin
              scafctl package solution -f ./solution.yaml --version "$VERSION"
              scafctl catalog push "service-scaffold@${VERSION}" -c "ghcr.io/${REPO_OWNER}" --latest
              DIGEST=$(scafctl catalog inspect "service-scaffold@${VERSION}" -c "ghcr.io/${REPO_OWNER}" -o json | jq -r '.digest')

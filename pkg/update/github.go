@@ -643,7 +643,7 @@ func (b *GitHubBackend) defaultAuthPrompt(ctx context.Context, handler auth.Hand
 
 	in := input.FromContext(ctx)
 	if in == nil {
-		in = input.New(b.ioStreams, params)
+		in = input.New(b.ioStreams, params).WithContext(ctx)
 	}
 
 	confirmed, err := in.Confirm(

@@ -18,7 +18,7 @@ import (
 // CommandDelete creates the 'secrets delete' command.
 func CommandDelete(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *cobra.Command {
 	var (
-		forceFlag      bool
+		yesFlag        bool
 		allFlag        bool
 		ignoreNotFound bool
 	)
@@ -27,7 +27,7 @@ func CommandDelete(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 		Use:          "delete <name>",
 		Aliases:      []string{"rm", "remove"},
 		Short:        "Delete a secret",
-		Long:         "Delete a secret by name. Use --force to skip confirmation.\nUse --ignore-not-found to exit 0 when the secret does not exist.\nUse --all to allow deleting internal secrets (e.g. auth tokens).",
+		Long:         "Delete a secret by name. Use --yes (-y) to skip confirmation.\nUse --ignore-not-found to exit 0 when the secret does not exist.\nUse --all to allow deleting internal secrets (e.g. auth tokens).",
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -80,16 +80,15 @@ func CommandDelete(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 				w.Warning("   Deleting it may break authentication or other functionality.")
 			}
 
-			// Confirm deletion (skip in force mode, quiet handled by SkipCondition)
+			// Confirm deletion unless --yes (-y) is set; --quiet only suppresses output.
 			in := input.FromContext(ctx)
 			if in == nil {
 				return fmt.Errorf("input not initialized in context")
 			}
-			skipConfirmation := forceFlag || isQuiet
 			confirmed, err := in.Confirm(input.NewConfirmOptions().
 				WithPrompt(fmt.Sprintf("Are you sure you want to delete secret '%s'?", name)).
-				WithDefault(skipConfirmation).
-				WithSkipCondition(skipConfirmation))
+				WithDefault(yesFlag).
+				WithSkipCondition(yesFlag))
 			if err != nil {
 				err := fmt.Errorf("failed to read confirmation: %w", err)
 				w.Errorf("%v", err)
@@ -116,7 +115,7 @@ func CommandDelete(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 		},
 	}
 
-	cmd.Flags().BoolVar(&forceFlag, "force", false, "Skip confirmation prompt")
+	cmd.Flags().BoolVarP(&yesFlag, "yes", "y", false, "Skip confirmation prompt")
 	cmd.Flags().BoolVar(&ignoreNotFound, "ignore-not-found", false, "Treat a missing secret as a no-op instead of returning an error")
 	cmd.Flags().BoolVarP(&allFlag, "all", "a", false, "Include internal secrets (e.g. auth tokens)")
 

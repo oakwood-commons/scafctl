@@ -26,7 +26,7 @@ type ClearOptions struct {
 	IOStreams *terminal.IOStreams
 	Kind      string
 	Name      string
-	Force     bool
+	Yes       bool
 	flags.KvxOutputFlags
 
 	clearFn func(kind cachelib.Kind, binaryName, pattern string) (cachelib.ClearOutput, error)
@@ -89,10 +89,10 @@ func CommandClear(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 			  scafctl cache clear --kind http --name "api.github.com*"
 
 			  # Skip confirmation prompt
-			  scafctl cache clear --force
+			  scafctl cache clear --yes
 
 			  # Show what was cleared as JSON
-			  scafctl cache clear --force -o json
+			  scafctl cache clear --yes -o json
 		`), settings.CliBinaryName, bin),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -104,7 +104,7 @@ func CommandClear(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 	flags.AddKvxOutputFlagsToStruct(cmd, &options.KvxOutputFlags)
 	cmd.Flags().StringVarP(&options.Kind, "kind", "k", "", fmt.Sprintf("Kind of cache to clear (%s)", strings.Join(ValidKinds, ", ")))
 	cmd.Flags().StringVarP(&options.Name, "name", "n", "", "Clear cache entries matching this pattern (supports glob wildcards)")
-	cmd.Flags().BoolVar(&options.Force, "force", false, "Skip confirmation prompt")
+	cmd.Flags().BoolVarP(&options.Yes, "yes", "y", false, "Skip confirmation prompt")
 
 	return cmd
 }
@@ -130,9 +130,7 @@ func runClear(ctx context.Context, options *ClearOptions, outputOpts *kvx.Output
 	}
 
 	quietOutput := outputOpts != nil && kvx.IsQuietFormat(outputOpts.Format)
-	isQuiet := (options.CliParams != nil && options.CliParams.IsQuiet) || quietOutput
-	skipConfirmation := options.Force || isQuiet
-	if !skipConfirmation {
+	if !options.Yes {
 		in := input.FromContext(ctx)
 		if in == nil {
 			return fmt.Errorf("input not initialized in context")
@@ -186,8 +184,8 @@ func runClear(ctx context.Context, options *ClearOptions, outputOpts *kvx.Output
 		}
 	} else {
 		w.Successf("Cleared cache")
-		w.Infof("  Removed files: %d", output.RemovedFiles)
-		w.Infof("  Reclaimed: %s", output.RemovedHuman)
+		w.Sublinef("Removed files: %d", output.RemovedFiles)
+		w.Sublinef("Reclaimed: %s", output.RemovedHuman)
 	}
 
 	return nil

@@ -86,9 +86,13 @@ func TestIntegration_SecretsSetFileShorthandAndExportFlags(t *testing.T) {
 	require.Equal(t, 0, exitCode, "stderr: %s", stderr)
 	assert.Equal(t, "top-secret-val", strings.TrimSpace(gotSecret))
 
-	// With -q, confirmation is skipped (default false -> cancelled cleanly, exit 0),
-	// proving --output-file and -o json parse and pass validation.
-	stdout, stderr, exitCode := runScafctlWithEnv(t, env, "secrets", "export", "--output-file", exportOut, "-o", "json", "-q")
+	// With -q alone on non-TTY stdin, confirmation is never auto-confirmed and
+	// fails with an actionable --yes (-y) hint; passing -y confirms cleanly.
+	_, stderr, exitCode = runScafctlWithEnv(t, env, "secrets", "export", "--output-file", exportOut, "-o", "json", "-q")
+	assert.NotEqual(t, 0, exitCode)
+	assert.Contains(t, stderr, "pass --yes (-y) to confirm")
+
+	stdout, stderr, exitCode := runScafctlWithEnv(t, env, "secrets", "export", "--output-file", exportOut, "-o", "json", "-q", "-y")
 	require.Equal(t, 0, exitCode, "stdout=%s stderr=%s", stdout, stderr)
 
 	// Invalid -o format is rejected up front before opening store or prompting.

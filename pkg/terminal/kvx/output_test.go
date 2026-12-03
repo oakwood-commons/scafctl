@@ -1682,6 +1682,70 @@ func TestCountDataColumns(t *testing.T) {
 	}
 }
 
+func TestFilterSliceWhere(t *testing.T) {
+	t.Parallel()
+
+	type row struct {
+		Name    string
+		Enabled bool
+	}
+
+	items := []row{
+		{Name: "alpha", Enabled: true},
+		{Name: "beta", Enabled: false},
+	}
+
+	t.Run("empty where returns original slice", func(t *testing.T) {
+		t.Parallel()
+		got, err := FilterSliceWhere("", items, nil)
+		require.NoError(t, err)
+		assert.Equal(t, items, got)
+	})
+
+	t.Run("nil project filters items directly", func(t *testing.T) {
+		t.Parallel()
+		maps := []map[string]any{
+			{"name": "a", "ok": true},
+			{"name": "b", "ok": false},
+		}
+		got, err := FilterSliceWhere("_.ok == true", maps, nil)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, "a", got[0]["name"])
+	})
+
+	t.Run("project function maps typed items for CEL evaluation", func(t *testing.T) {
+		t.Parallel()
+		got, err := FilterSliceWhere(`_.name == "alpha" && _.enabled`, items, func(r row) any {
+			return map[string]any{"name": r.Name, "enabled": r.Enabled}
+		})
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, "alpha", got[0].Name)
+	})
+
+	t.Run("zero matches returns non-nil empty slice", func(t *testing.T) {
+		t.Parallel()
+		got, err := FilterSliceWhere(`_.name == "none"`, items, func(r row) any {
+			return map[string]any{"name": r.Name}
+		})
+		require.NoError(t, err)
+		assert.NotNil(t, got)
+		assert.Empty(t, got)
+	})
+
+	t.Run("empty input still validates CEL syntax and boolean return type", func(t *testing.T) {
+		t.Parallel()
+		_, err := FilterSliceWhere("invalid(((", []row{}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "where filter failed")
+
+		_, err = FilterSliceWhere("123", []row{}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "where filter failed")
+	})
+}
+
 func TestWriteText_FallsBackToListWhenTooManyColumns(t *testing.T) {
 	// Create data with many columns -- enough that 80 / (cols+1) < minColumnWidth
 	row := make(map[string]any)

@@ -29,10 +29,11 @@ type Writer struct {
 	exitFunc  func(code int)
 	isErrTTY  func() bool
 
-	// humanToStderr routes human-facing messages (success/info/warning/
+	// humanToStderr routes human-facing messages (success/info/subline/
 	// section-header/debug/plain) to stderr instead of stdout. It is set via
 	// WithHumanToStderr for commands that emit structured data on stdout
 	// (e.g., -o json) and must keep progress noise off that stream.
+	// Warning and error messages always write to stderr unconditionally.
 	humanToStderr bool
 }
 
@@ -111,16 +112,17 @@ func (w *Writer) SuccessStderrf(format string, args ...any) {
 	w.SuccessStderr(fmt.Sprintf(format, args...))
 }
 
-// Warning writes a warning message to stdout (or stderr when WithHumanToStderr is set).
+// Warning writes a warning message to stderr so diagnostic notices never
+// corrupt piped or structured stdout output.
 // Respects --quiet and --no-color flags.
 func (w *Writer) Warning(msg string) {
-	if w.IsQuiet() {
+	if w == nil || w.IsQuiet() || w.ioStreams == nil || w.ioStreams.ErrOut == nil {
 		return
 	}
-	fmt.Fprintln(w.humanOut(), output.WarningMessage(msg, w.NoColor()))
+	fmt.Fprintln(w.ioStreams.ErrOut, output.WarningMessage(msg, w.NoColor()))
 }
 
-// Warningf writes a formatted warning message to stdout.
+// Warningf writes a formatted warning message to stderr.
 // Respects --quiet and --no-color flags.
 func (w *Writer) Warningf(format string, args ...any) {
 	w.Warning(fmt.Sprintf(format, args...))

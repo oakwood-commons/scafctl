@@ -62,25 +62,25 @@ func TestCommandClear_Flags(t *testing.T) {
 	ioStreams, _, _ := terminal.NewTestIOStreams()
 	cmd := CommandClear(cliParams, ioStreams, "scafctl/cache")
 	tests := []struct {
-		name     string
-		flagName string
-		defVal   string
+		name      string
+		flagName  string
+		defVal    string
+		shorthand string
 	}{
-		{"kind", "kind", ""},
-		{"name", "name", ""},
-		{"force", "force", "false"},
+		{"kind", "kind", "", "k"},
+		{"name", "name", "", "n"},
+		{"yes", "yes", "false", "y"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := cmd.Flags().Lookup(tt.flagName)
 			require.NotNil(t, f, "flag %q should exist", tt.flagName)
 			assert.Equal(t, tt.defVal, f.DefValue, "flag %q default value", tt.flagName)
+			assert.Equal(t, tt.shorthand, f.Shorthand)
 		})
 	}
 
-	force := cmd.Flags().Lookup("force")
-	require.NotNil(t, force)
-	assert.Empty(t, force.Shorthand, "--force must remain long-only without -f")
+	assert.Nil(t, cmd.Flags().Lookup("force"), "--force must be removed from cache clear")
 	assert.Nil(t, cmd.Flags().ShorthandLookup("f"), "shorthand -f must not be bound on cache clear")
 }
 
@@ -111,7 +111,8 @@ func TestCommandClear_PluginsAndEmbedderIsolation(t *testing.T) {
 		cliParams.BinaryName = binaryName
 		ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
 		w := writer.New(ioStreams, cliParams)
-		ctx := writer.WithWriter(t.Context(), w)
+		in := input.New(ioStreams, cliParams)
+		ctx := input.WithInput(writer.WithWriter(t.Context(), w), in)
 		cmd := CommandClear(cliParams, ioStreams, binaryName+"/cache")
 		cmd.SetContext(ctx)
 		cmd.SetArgs(args)
@@ -120,7 +121,7 @@ func TestCommandClear_PluginsAndEmbedderIsolation(t *testing.T) {
 	}
 
 	// 1. Clear matching plugin via --kind plugins --name "aws*" in JSON mode.
-	outJSON, _, err := execClear("mycli", "--kind", "plugins", "--name", "aws*", "--force", "-o", "json")
+	outJSON, _, err := execClear("mycli", "--kind", "plugins", "--name", "aws*", "--yes", "-o", "json")
 	require.NoError(t, err)
 	var parsed cachelib.ClearOutput
 	require.NoError(t, json.Unmarshal([]byte(outJSON), &parsed))
@@ -137,7 +138,7 @@ func TestCommandClear_PluginsAndEmbedderIsolation(t *testing.T) {
 	assert.FileExists(t, filepath.Join(mycliBuild, "fp1"))
 
 	// 2. Clear all caches for mycli; scafctl plugin cache stays untouched.
-	outHuman, _, err := execClear("mycli", "--force")
+	outHuman, _, err := execClear("mycli", "-y")
 	require.NoError(t, err)
 	assert.Contains(t, outHuman, "Cleared cache")
 	assert.Contains(t, outHuman, "Removed files: 3")
@@ -147,14 +148,19 @@ func TestCommandClear_PluginsAndEmbedderIsolation(t *testing.T) {
 	assert.Len(t, scafctlRemaining, 1, "clearing mycli cache must not touch scafctl cache")
 
 	// 3. Reject removed artifact kind with InvalidInput.
-	_, errOut, err := execClear("mycli", "--kind", "artifact", "--force")
+	_, errOut, err := execClear("mycli", "--kind", "artifact", "--yes")
 	require.Error(t, err)
 	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
 	assert.Contains(t, errOut, `invalid cache kind "artifact"`)
 
-	// 4. -o quiet suppresses all stdout and stderr output and skips confirmation.
+	// 4. -o quiet without --yes refuses on non-TTY, while -o quiet --yes suppresses all output and clears.
 	require.NoError(t, os.WriteFile(filepath.Join(mycliHTTP, "entry2"), []byte("http2"), 0o600))
-	outQuiet, errQuiet, err := execClear("mycli", "-o", "quiet")
+	_, errDenied, err := execClear("mycli", "-o", "quiet")
+	require.Error(t, err)
+	assert.Contains(t, errDenied, "pass --yes (-y) to confirm")
+	assert.FileExists(t, filepath.Join(mycliHTTP, "entry2"))
+
+	outQuiet, errQuiet, err := execClear("mycli", "-o", "quiet", "--yes")
 	require.NoError(t, err)
 	assert.Empty(t, outQuiet, "-o quiet must produce zero stdout")
 	assert.Empty(t, errQuiet, "-o quiet must produce zero stderr")
@@ -170,13 +176,13 @@ func TestCommandClear_ConfirmationAndSkippedBranches(t *testing.T) {
 		ioStreams, _, _ := terminal.NewTestIOStreams()
 		cmd := CommandClear(cliParams, ioStreams, "scafctl/cache")
 		cmd.SetContext(t.Context())
-		cmd.SetArgs([]string{"--force"})
+		cmd.SetArgs([]string{"--yes"})
 		err := cmd.Execute()
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "writer not initialized")
 	})
 
-	t.Run("missing input in context without --force returns error", func(t *testing.T) {
+	t.Run("missing input in context without --yes returns error", func(t *testing.T) {
 		cliParams := settings.NewCliParams()
 		ioStreams, _, _ := terminal.NewTestIOStreams()
 		w := writer.New(ioStreams, cliParams)
@@ -214,7 +220,7 @@ func TestCommandClear_ConfirmationAndSkippedBranches(t *testing.T) {
 			CliParams: cliParams,
 			IOStreams: ioStreams,
 			Kind:      "plugins",
-			Force:     true,
+			Yes:       true,
 			clearFn: func(_ cachelib.Kind, _, _ string) (cachelib.ClearOutput, error) {
 				return cachelib.ClearOutput{
 					Kind: "plugins",
@@ -240,7 +246,7 @@ func TestCommandClear_ConfirmationAndSkippedBranches(t *testing.T) {
 		opts := &ClearOptions{
 			CliParams: cliParams,
 			IOStreams: ioStreams,
-			Force:     true,
+			Yes:       true,
 			clearFn: func(_ cachelib.Kind, _, _ string) (cachelib.ClearOutput, error) {
 				return cachelib.ClearOutput{}, assert.AnError
 			},

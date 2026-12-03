@@ -6,7 +6,9 @@ package input
 
 import (
 	"bufio"
+	"context"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -16,11 +18,13 @@ import (
 )
 
 type Input struct {
-	ioStreams     *terminal.IOStreams
-	cliParams     *settings.Run
-	testMode      bool
-	testResponses []string
-	testIndex     int
+	ioStreams         *terminal.IOStreams
+	cliParams         *settings.Run
+	ctx               context.Context
+	testMode          bool
+	testResponses     []string
+	testIndex         int
+	interactiveReader func(ctx context.Context, in io.Reader, echo io.Writer) (string, error)
 }
 
 func New(ioStreams *terminal.IOStreams, cliParams *settings.Run) *Input {
@@ -29,6 +33,23 @@ func New(ioStreams *terminal.IOStreams, cliParams *settings.Run) *Input {
 		cliParams: cliParams,
 		testMode:  false,
 	}
+}
+
+// WithContext binds ctx to i so interactive confirmation, line, and password
+// prompts abort cleanly and restore terminal state when ctx is canceled.
+func (i *Input) WithContext(ctx context.Context) *Input {
+	if i == nil {
+		return nil
+	}
+	i.ctx = ctx
+	return i
+}
+
+func (i *Input) effectiveCtx() context.Context {
+	if i != nil && i.ctx != nil {
+		return i.ctx
+	}
+	return context.Background()
 }
 
 // NewWithTestResponses creates an Input backed by ioStreams that returns
@@ -53,11 +74,8 @@ func (i *Input) Confirm(opts *ConfirmOptions) (bool, error) {
 	if opts.SkipCondition {
 		return opts.Default, nil
 	}
-	if i.cliParams.IsQuiet {
-		return opts.Default, nil
-	}
-	if !i.testMode && !i.isTTY() {
-		return false, fmt.Errorf("cannot prompt for confirmation: stdin is not a terminal")
+	if !i.testMode && i.interactiveReader == nil && !i.isTTY() {
+		return false, fmt.Errorf("cannot prompt for confirmation: stdin is not a terminal (pass --yes (-y) to confirm)")
 	}
 	promptSuffix := " (y/N): "
 	if opts.Default {
@@ -87,7 +105,7 @@ func (i *Input) ReadPassword(opts *PasswordOptions) (string, error) {
 	if opts == nil {
 		opts = NewPasswordOptions()
 	}
-	if !i.testMode && !i.isTTY() {
+	if !i.testMode && i.interactiveReader == nil && !i.isTTY() {
 		return "", fmt.Errorf("cannot read password: stdin is not a terminal")
 	}
 	fmt.Fprint(i.ioStreams.ErrOut, opts.Prompt)
@@ -117,7 +135,7 @@ func (i *Input) ReadLine(opts *LineOptions) (string, error) {
 	if opts == nil {
 		opts = NewLineOptions()
 	}
-	if !i.testMode && !i.isTTY() {
+	if !i.testMode && i.interactiveReader == nil && !i.isTTY() {
 		return "", fmt.Errorf("cannot read input: stdin is not a terminal")
 	}
 	fullPrompt := opts.Prompt
@@ -153,6 +171,10 @@ func (i *Input) isTTY() bool {
 }
 
 func (i *Input) readLine() (string, error) {
+	ctx := i.effectiveCtx()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if i.testMode {
 		if i.testIndex >= len(i.testResponses) {
 			return "", fmt.Errorf("no more test responses available")
@@ -161,15 +183,56 @@ func (i *Input) readLine() (string, error) {
 		i.testIndex++
 		return response, nil
 	}
-	reader := bufio.NewReader(i.ioStreams.In)
-	line, err := reader.ReadString('\n')
-	if err != nil {
-		return "", err
+	if i.interactiveReader != nil || (InteractiveLineSupported() && i.isTTY()) {
+		reader := i.interactiveReader
+		if reader == nil {
+			reader = ReadInteractiveLine
+		}
+		line, err := reader(ctx, i.ioStreams.In, i.ioStreams.ErrOut)
+		if err != nil {
+			if ctx.Err() != nil {
+				fmt.Fprintln(i.ioStreams.ErrOut)
+				return "", ctx.Err()
+			}
+			return "", err
+		}
+		return strings.TrimRight(line, "\r\n"), nil
 	}
-	return strings.TrimSuffix(line, "\n"), nil
+	if ctx.Done() == nil {
+		reader := bufio.NewReader(i.ioStreams.In)
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimRight(line, "\r\n"), nil
+	}
+	type readResult struct {
+		line string
+		err  error
+	}
+	ch := make(chan readResult, 1)
+	go func() {
+		reader := bufio.NewReader(i.ioStreams.In)
+		line, err := reader.ReadString('\n')
+		ch <- readResult{line: line, err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		fmt.Fprintln(i.ioStreams.ErrOut)
+		return "", ctx.Err()
+	case res := <-ch:
+		if res.err != nil {
+			return "", res.err
+		}
+		return strings.TrimRight(res.line, "\r\n"), nil
+	}
 }
 
 func (i *Input) readPassword() (string, error) {
+	ctx := i.effectiveCtx()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if i.testMode {
 		if i.testIndex >= len(i.testResponses) {
 			return "", fmt.Errorf("no more test responses available")
@@ -177,16 +240,64 @@ func (i *Input) readPassword() (string, error) {
 		response := i.testResponses[i.testIndex]
 		i.testIndex++
 		return response, nil
+	}
+	if i.interactiveReader != nil {
+		pw, err := i.interactiveReader(ctx, i.ioStreams.In, io.Discard)
+		if err != nil {
+			if ctx.Err() != nil {
+				fmt.Fprintln(i.ioStreams.ErrOut)
+				return "", ctx.Err()
+			}
+			return "", err
+		}
+		return strings.TrimRight(pw, "\r\n"), nil
 	}
 	f, ok := i.ioStreams.In.(*os.File)
 	if !ok {
 		return "", fmt.Errorf("stdin is not a file")
 	}
-	passwordBytes, err := term.ReadPassword(int(f.Fd())) //nolint:gosec // G115: Fd() fits in int on all supported platforms
-	if err != nil {
-		return "", err
+	if InteractiveLineSupported() && i.isTTY() {
+		pw, err := ReadInteractiveLine(ctx, f, io.Discard)
+		if err != nil {
+			if ctx.Err() != nil {
+				fmt.Fprintln(i.ioStreams.ErrOut)
+				return "", ctx.Err()
+			}
+			return "", err
+		}
+		return strings.TrimRight(pw, "\r\n"), nil
 	}
-	return string(passwordBytes), nil
+	fd := int(f.Fd()) //nolint:gosec // G115: Fd() fits in int on all supported platforms
+	if ctx.Done() == nil {
+		passwordBytes, err := term.ReadPassword(fd)
+		if err != nil {
+			return "", err
+		}
+		return string(passwordBytes), nil
+	}
+	oldState, stateErr := term.GetState(fd)
+	type pwResult struct {
+		pw  []byte
+		err error
+	}
+	ch := make(chan pwResult, 1)
+	go func() {
+		pw, err := term.ReadPassword(fd)
+		ch <- pwResult{pw: pw, err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		if stateErr == nil && oldState != nil {
+			_ = term.Restore(fd, oldState)
+		}
+		fmt.Fprintln(i.ioStreams.ErrOut)
+		return "", ctx.Err()
+	case res := <-ch:
+		if res.err != nil {
+			return "", res.err
+		}
+		return string(res.pw), nil
+	}
 }
 
 func (i *Input) validatePassword(password string, opts *PasswordOptions) error {

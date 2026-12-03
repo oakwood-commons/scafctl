@@ -7,8 +7,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
@@ -16,6 +19,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -57,6 +61,7 @@ func TestCommandLogin_Flags(t *testing.T) {
 		{"auth-provider", ""},
 		{"scope", ""},
 		{"username", ""},
+		{"password-stdin", "false"},
 		{"password", ""},
 		{"write-registry-auth", "false"},
 	}
@@ -69,6 +74,11 @@ func TestCommandLogin_Flags(t *testing.T) {
 			assert.Equal(t, tt.defaultValue, f.DefValue)
 		})
 	}
+
+	pwFlag := cmd.Flags().Lookup("password")
+	require.NotNil(t, pwFlag)
+	assert.NotEmpty(t, pwFlag.Deprecated, "--password must be marked deprecated in favor of --password-stdin")
+	assert.True(t, pwFlag.Hidden)
 }
 
 func TestCommandLogin_RequiresExactlyOneArg(t *testing.T) {
@@ -87,25 +97,65 @@ func TestCommandLogin_RequiresExactlyOneArg(t *testing.T) {
 func TestReadPassword_StdinSentinel(t *testing.T) {
 	t.Parallel()
 
-	// Verify that @- is accepted as a valid password value (stdin sentinel).
-	// Full stdin piping is tested via integration tests.
 	opts := &LoginOptions{
 		Password: "not-stdin",
 	}
-	password, err := readPassword(opts)
+	password, err := readPassword(context.Background(), opts)
 	require.NoError(t, err)
 	assert.Equal(t, "not-stdin", password)
 }
 
-func TestReadPassword_NeitherPasswordNorStdin(t *testing.T) {
+func TestReadPassword_NeitherPasswordNorStdin_NonTTY(t *testing.T) {
+	t.Parallel()
+
+	ioStreams, _, _ := terminal.NewTestIOStreams()
+	opts := &LoginOptions{
+		Password:  "",
+		IOStreams: ioStreams,
+	}
+	_, err := readPassword(context.Background(), opts)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--password-stdin")
+}
+
+func TestReadPassword_InteractivePromptViaContextInput(t *testing.T) {
+	t.Parallel()
+
+	ioStreams, _, errBuf := terminal.NewTestIOStreams()
+	in := input.NewWithTestResponses(ioStreams, settings.NewCliParams(), "prompted-secret")
+	ctx := input.WithInput(context.Background(), in)
+
+	password, err := readPassword(ctx, &LoginOptions{IOStreams: ioStreams})
+	require.NoError(t, err)
+	assert.Equal(t, "prompted-secret", password)
+	assert.Contains(t, errBuf.String(), "Password: ")
+}
+
+func TestReadPassword_PasswordStdinFlag(t *testing.T) {
+	t.Parallel()
+
+	ioStreams, _, _ := terminal.NewTestIOStreams()
+	ioStreams.In = io.NopCloser(strings.NewReader("stdin-flag-token\n"))
+
+	opts := &LoginOptions{
+		PasswordStdin: true,
+		IOStreams:     ioStreams,
+	}
+	password, err := readPassword(context.Background(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, "stdin-flag-token", password)
+}
+
+func TestReadPassword_RejectsBothPasswordAndPasswordStdin(t *testing.T) {
 	t.Parallel()
 
 	opts := &LoginOptions{
-		Password: "",
+		Password:      "raw",
+		PasswordStdin: true,
 	}
-	_, err := readPassword(opts)
+	_, err := readPassword(context.Background(), opts)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "--password is required")
+	assert.Contains(t, err.Error(), "cannot be used together")
 }
 
 func TestReadPassword_DirectPassword(t *testing.T) {
@@ -114,7 +164,7 @@ func TestReadPassword_DirectPassword(t *testing.T) {
 	opts := &LoginOptions{
 		Password: "my-secret-token",
 	}
-	password, err := readPassword(opts)
+	password, err := readPassword(context.Background(), opts)
 	require.NoError(t, err)
 	assert.Equal(t, "my-secret-token", password)
 }
@@ -129,7 +179,7 @@ func TestReadPassword_StdinViaIOStreams(t *testing.T) {
 		Password:  stdinRef,
 		IOStreams: ioStreams,
 	}
-	password, err := readPassword(opts)
+	password, err := readPassword(context.Background(), opts)
 	require.NoError(t, err)
 	assert.Equal(t, "secret-from-iostreams", password)
 }
@@ -144,9 +194,154 @@ func TestReadPassword_StdinEmpty(t *testing.T) {
 		Password:  stdinRef,
 		IOStreams: ioStreams,
 	}
-	_, err := readPassword(opts)
+	_, err := readPassword(context.Background(), opts)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "password from stdin is empty")
+}
+
+func TestReadPassword_CanceledContextReturnsCanceledWithoutStdinHint(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	ioStreams, _, _ := terminal.NewTestIOStreams()
+	ctx = input.WithInput(ctx, input.NewWithTestResponses(ioStreams, settings.NewCliParams(), "unused"))
+
+	_, err := readPassword(ctx, &LoginOptions{
+		Username:  "deployer",
+		IOStreams: ioStreams,
+		CliParams: settings.NewCliParams(),
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.NotContains(t, err.Error(), "--password-stdin")
+}
+
+type blockingDeadlineReader struct {
+	entered chan struct{}
+	once    sync.Once
+	mu      sync.Mutex
+	unblock chan struct{}
+}
+
+func newBlockingDeadlineReader() *blockingDeadlineReader {
+	return &blockingDeadlineReader{
+		entered: make(chan struct{}),
+		unblock: make(chan struct{}),
+	}
+}
+
+func (r *blockingDeadlineReader) Read(_ []byte) (int, error) {
+	r.once.Do(func() { close(r.entered) })
+	r.mu.Lock()
+	ch := r.unblock
+	r.mu.Unlock()
+	<-ch
+	return 0, os.ErrDeadlineExceeded
+}
+
+func (r *blockingDeadlineReader) Close() error {
+	return nil
+}
+
+func (r *blockingDeadlineReader) SetReadDeadline(dl time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !dl.IsZero() && !dl.After(time.Now()) {
+		select {
+		case <-r.unblock:
+		default:
+			close(r.unblock)
+		}
+	} else if dl.IsZero() {
+		r.unblock = make(chan struct{})
+	}
+	return nil
+}
+
+func TestReadPassword_PasswordStdinUnblocksOnContextCancellation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("deadline-capable reader cancels after entering blocking Read", func(t *testing.T) {
+		t.Parallel()
+		br := newBlockingDeadlineReader()
+		ctx, cancel := context.WithCancel(context.Background())
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		ioStreams.In = br
+
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := readPassword(ctx, &LoginOptions{
+				Username:      "deployer",
+				PasswordStdin: true,
+				IOStreams:     ioStreams,
+				CliParams:     settings.NewCliParams(),
+			})
+			errCh <- err
+		}()
+
+		<-br.entered
+		cancel()
+		require.ErrorIs(t, <-errCh, context.Canceled)
+	})
+
+	t.Run("open OS pipe stops reading on cancel without closing or stealing subsequent bytes", func(t *testing.T) {
+		t.Parallel()
+		pr, pw, pipeErr := os.Pipe()
+		require.NoError(t, pipeErr)
+		t.Cleanup(func() {
+			_ = pw.Close()
+			_ = pr.Close()
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		ioStreams.In = pr
+
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := readPassword(ctx, &LoginOptions{
+				Username:      "deployer",
+				PasswordStdin: true,
+				IOStreams:     ioStreams,
+				CliParams:     settings.NewCliParams(),
+			})
+			errCh <- err
+		}()
+
+		// Allow readPassword to enter its blocking poll/read on the empty pipe.
+		time.Sleep(150 * time.Millisecond)
+		cancel()
+		require.ErrorIs(t, <-errCh, context.Canceled)
+
+		// Subsequent input written to the shared pipe must remain intact for the next reader.
+		const nextMsg = "subsequent-shared-input\n"
+		_, writeErr := pw.WriteString(nextMsg)
+		require.NoError(t, writeErr)
+		_ = pw.Close()
+
+		got, readErr := io.ReadAll(pr)
+		require.NoError(t, readErr)
+		assert.Equal(t, nextMsg, string(got))
+	})
+
+	t.Run("oversized password-stdin fails with active cancelable context", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		ioStreams.In = io.NopCloser(strings.NewReader(strings.Repeat("x", maxPasswordReadSize+1)))
+
+		_, err := readPassword(ctx, &LoginOptions{
+			Username:      "deployer",
+			PasswordStdin: true,
+			IOStreams:     ioStreams,
+			CliParams:     settings.NewCliParams(),
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "exceeds maximum size")
+	})
 }
 
 func BenchmarkCommandLogin(b *testing.B) {
@@ -223,20 +418,32 @@ func TestRunDirectCredentialLogin_Success(t *testing.T) {
 	assert.Equal(t, "robot+deployer", cred.Username)
 }
 
-// TestRunDirectCredentialLogin_BadPasswordConfig tests error when password options are misconfigured.
+// TestRunDirectCredentialLogin_BadPasswordConfig tests error when non-TTY stdin cannot prompt.
 func TestRunDirectCredentialLogin_BadPasswordConfig(t *testing.T) {
 	ctx := newCatalogTestCtx(t)
 	w := writerFromCtx(ctx)
+	ioStreams, _, _ := terminal.NewTestIOStreams()
 
 	opts := &LoginOptions{
-		Registry: "quay.io",
-		Username: "user",
-		// No password set
+		Registry:  "quay.io",
+		Username:  "user",
+		IOStreams: ioStreams,
 	}
 
 	err := runDirectCredentialLogin(ctx, w, opts)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "--password is required")
+	assert.Contains(t, err.Error(), "--password-stdin")
+}
+
+func TestRunCatalogLogin_PasswordStdinRequiresUsername(t *testing.T) {
+	ctx := newCatalogTestCtx(t)
+
+	err := runCatalogLogin(ctx, &LoginOptions{
+		Registry:      "quay.io",
+		PasswordStdin: true,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--username is required")
 }
 
 // TestRunAuthHandlerLogin_NoHandlerInferred tests the error path when no handler

@@ -156,10 +156,10 @@ func runImport(ctx context.Context, cliParams *settings.Run, opts importRunOptio
 	if opts.dryRun {
 		w.Info("Dry run - would import:")
 		for _, secret := range importResult.Secrets {
-			w.Infof("  - %s (%d bytes)\n", secret.Name, len(secret.Value))
+			w.Sublinef("- %s (%d bytes)", secret.Name, len(secret.Value))
 		}
 		if importResult.SkippedInternal > 0 {
-			w.Warningf("Skipped %d internal secret(s)\n", importResult.SkippedInternal)
+			w.Warningf("Skipped %d internal secret(s)", importResult.SkippedInternal)
 		}
 		return nil
 	}
@@ -196,18 +196,18 @@ func runImport(ctx context.Context, cliParams *settings.Run, opts importRunOptio
 
 	// Summary
 	if cliParams == nil || !cliParams.IsQuiet {
-		w.Successf("Import complete:\n")
+		w.Success("Import complete:")
 		if imported > 0 {
-			w.Successf("  - Created: %d\n", imported)
+			w.Sublinef("- Created: %d", imported)
 		}
 		if updated > 0 {
-			w.Successf("  - Updated: %d\n", updated)
+			w.Sublinef("- Updated: %d", updated)
 		}
 		if skipped > 0 {
-			w.Warningf("  - Skipped: %d\n", skipped)
+			w.Warningf("Skipped: %d", skipped)
 		}
 		if importResult.SkippedInternal > 0 {
-			w.Warningf("  - Skipped internal: %d\n", importResult.SkippedInternal)
+			w.Warningf("Skipped internal: %d", importResult.SkippedInternal)
 		}
 	}
 

@@ -68,19 +68,32 @@ func Summarize(results []TestResult) ResultSummary {
 // When progress is non-nil and format is table, only failures and the summary
 // line are printed — per-test rows were already shown by the progress callback.
 func ReportResults(results []TestResult, opts *kvx.OutputOptions, verbose bool, elapsed time.Duration, progress TestProgressCallback) error {
+	whereFiltered := false
+	if opts != nil && opts.Where != "" {
+		filtered, err := kvx.FilterSliceWhere(opts.Where, results, func(r TestResult) any {
+			return toTestResultOutput(r)
+		})
+		if err != nil {
+			return err
+		}
+		results = filtered
+		optsCopy := *opts
+		optsCopy.Where = ""
+		opts = &optsCopy
+		whereFiltered = true
+	}
+
 	switch {
 	case kvx.IsQuietFormat(opts.Format):
 		return nil
-	case opts.Format == kvx.OutputFormatTable || opts.Format == kvx.OutputFormatAuto || opts.Format == "":
-		progressShown := progress != nil
-		return reportTable(results, opts.IOStreams.Out, verbose, elapsed, progressShown)
-	case opts.Format == kvx.OutputFormatList:
+	case (opts.Format == kvx.OutputFormatTable || opts.Format == kvx.OutputFormatAuto || opts.Format == "" || opts.Format == kvx.OutputFormatList) && opts.Expression == "":
 		// List format falls back to table for test results since test output
-		// is inherently tabular.
-		progressShown := progress != nil
+		// is inherently tabular. When Where filtered the slice, always render
+		// the matching rows instead of assuming live progress displayed them.
+		progressShown := progress != nil && !whereFiltered
 		return reportTable(results, opts.IOStreams.Out, verbose, elapsed, progressShown)
 	default:
-		// JSON / YAML
+		// JSON / YAML / CEL expression (-e)
 		return opts.Write(buildReportData(results, elapsed))
 	}
 }
@@ -115,33 +128,37 @@ type assertionOutput struct {
 	Message string `json:"message,omitempty"`
 }
 
+func toTestResultOutput(r TestResult) testResultOutput {
+	out := testResultOutput{
+		Solution:     r.Solution,
+		Test:         r.Test,
+		Status:       r.Status,
+		Duration:     format.Duration(r.Duration),
+		Message:      r.Message,
+		Stdout:       r.Stdout,
+		Stderr:       r.Stderr,
+		RetryAttempt: r.RetryAttempt,
+		SandboxPath:  r.SandboxPath,
+		Relaxed:      r.Relaxed,
+		MaskMatches:  r.MaskMatches,
+	}
+	for _, a := range r.Assertions {
+		out.Assertions = append(out.Assertions, assertionOutput{
+			Type:    a.Type,
+			Input:   a.Input,
+			Passed:  a.Passed,
+			Message: a.Message,
+		})
+	}
+	return out
+}
+
 func buildReportData(results []TestResult, elapsed time.Duration) reportData {
 	summary := Summarize(results)
 	summary.WallDuration = elapsed
 	outputs := make([]testResultOutput, 0, len(results))
 	for _, r := range results {
-		out := testResultOutput{
-			Solution:     r.Solution,
-			Test:         r.Test,
-			Status:       r.Status,
-			Duration:     format.Duration(r.Duration),
-			Message:      r.Message,
-			Stdout:       r.Stdout,
-			Stderr:       r.Stderr,
-			RetryAttempt: r.RetryAttempt,
-			SandboxPath:  r.SandboxPath,
-			Relaxed:      r.Relaxed,
-			MaskMatches:  r.MaskMatches,
-		}
-		for _, a := range r.Assertions {
-			out.Assertions = append(out.Assertions, assertionOutput{
-				Type:    a.Type,
-				Input:   a.Input,
-				Passed:  a.Passed,
-				Message: a.Message,
-			})
-		}
-		outputs = append(outputs, out)
+		outputs = append(outputs, toTestResultOutput(r))
 	}
 	return reportData{
 		Results: outputs,
@@ -350,10 +367,23 @@ func ReportList(solutions []SolutionTests, opts *kvx.OutputOptions, includeBuilt
 		}
 	}
 
+	if opts != nil && opts.Where != "" {
+		filtered, err := kvx.FilterSliceWhere(opts.Where, entries, func(e listEntry) any {
+			return e
+		})
+		if err != nil {
+			return err
+		}
+		entries = filtered
+		optsCopy := *opts
+		optsCopy.Where = ""
+		opts = &optsCopy
+	}
+
 	switch {
 	case kvx.IsQuietFormat(opts.Format):
 		return nil
-	case kvx.IsKvxFormat(opts.Format):
+	case kvx.IsKvxFormat(opts.Format) && opts.Expression == "":
 		return reportListTable(entries, opts.IOStreams.Out)
 	default:
 		return opts.Write(entries)

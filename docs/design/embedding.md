@@ -87,6 +87,11 @@ func main() {
 		},
 	})
 
+	// For standard white-label CLIs without custom Cobra subcommands, call
+	// os.Exit(scafctl.Execute(context.Background(), opts)) to get automatic
+	// SIGINT/SIGTERM context cancellation (exit code 130), plugin/telemetry
+	// cleanup, and RegisterDefaults() out of the box. When attaching custom
+	// Cobra subcommands, use Root() directly:
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(exitcode.GetCode(err))
 	}

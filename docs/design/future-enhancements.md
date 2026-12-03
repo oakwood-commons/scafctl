@@ -166,7 +166,7 @@ A future command that executes functional tests across solutions in a remote cat
 
 ### ✅ Watch Mode (`--watch`)
 
-**Implemented.** The `--watch` / `-w` flag for `scafctl test functional` monitors solution files for changes and automatically re-runs affected tests. Uses `fsnotify` with debounce. See `pkg/solution/soltesting/watch.go`.
+**Implemented.** The `--watch` flag for `scafctl test functional` monitors solution files for changes and automatically re-runs affected tests. Uses `fsnotify` with debounce. See `pkg/solution/soltesting/watch.go`.
 
 ---
 

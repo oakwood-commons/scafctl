@@ -4,6 +4,7 @@
 package exitcode
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -28,6 +29,7 @@ func TestExitCodes(t *testing.T) {
 	assert.Equal(t, 10, PermissionDenied)
 	assert.Equal(t, 11, TestFailed)
 	assert.Equal(t, 12, PartialSuccess)
+	assert.Equal(t, 130, Interrupted)
 }
 
 func TestDescription(t *testing.T) {
@@ -50,6 +52,7 @@ func TestDescription(t *testing.T) {
 		{PermissionDenied, "permission denied"},
 		{TestFailed, "one or more tests failed"},
 		{PartialSuccess, "partial success"},
+		{Interrupted, "interrupted"},
 		{999, "unknown error"},
 		{-1, "unknown error"},
 	}
@@ -130,5 +133,10 @@ func TestGetCode(t *testing.T) {
 	t.Run("round-trips PartialSuccess code", func(t *testing.T) {
 		err := WithCode(errors.New("partial"), PartialSuccess)
 		assert.Equal(t, PartialSuccess, GetCode(err))
+	})
+
+	t.Run("returns Interrupted for context.Canceled", func(t *testing.T) {
+		assert.Equal(t, Interrupted, GetCode(context.Canceled))
+		assert.Equal(t, Interrupted, GetCode(fmt.Errorf("aborted: %w", context.Canceled)))
 	})
 }

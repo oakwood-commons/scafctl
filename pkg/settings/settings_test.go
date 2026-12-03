@@ -502,16 +502,24 @@ func TestDefaultActionCIOutput(t *testing.T) {
 
 func TestIsNoColorEnv(t *testing.T) {
 	// Cannot use t.Parallel with t.Setenv.
-	t.Run("unset returns false", func(t *testing.T) {
+	t.Run("unset and normal TERM returns false", func(t *testing.T) {
 		t.Setenv("NO_COLOR", "")
+		t.Setenv("TERM", "xterm-256color")
 		assert.False(t, IsNoColorEnv())
 	})
 
-	t.Run("non-empty value returns true", func(t *testing.T) {
+	t.Run("non-empty NO_COLOR returns true", func(t *testing.T) {
+		t.Setenv("TERM", "xterm-256color")
 		for _, val := range []string{"1", "true", "0", "anything"} {
 			t.Setenv("NO_COLOR", val)
 			assert.True(t, IsNoColorEnv(), "NO_COLOR=%q must enable no-color", val)
 		}
+	})
+
+	t.Run("TERM=dumb returns true even when NO_COLOR is unset", func(t *testing.T) {
+		t.Setenv("NO_COLOR", "")
+		t.Setenv("TERM", "dumb")
+		assert.True(t, IsNoColorEnv())
 	})
 }
 

@@ -154,7 +154,7 @@ func runRemove(ctx context.Context, opts *RemoveOptions, args []string) error {
 	if opts.DryRun {
 		w.Infof("Dry run: would remove %d cached plugin(s):", len(summary.Targets))
 		for _, t := range summary.Targets {
-			w.Infof("  %s (%s) → %s", t.Name, t.Kind, t.Dir)
+			w.Sublinef("%s (%s) -> %s", t.Name, t.Kind, t.Dir)
 		}
 		return nil
 	}

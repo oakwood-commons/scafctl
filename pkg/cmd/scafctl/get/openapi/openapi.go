@@ -137,6 +137,8 @@ func (o *Options) Run(ctx context.Context) error {
 		return nil
 	}
 
-	w.Plainln(string(data))
+	if !w.IsQuiet() && w.IOStreams() != nil && w.IOStreams().Out != nil {
+		fmt.Fprintln(w.IOStreams().Out, string(data))
+	}
 	return nil
 }
