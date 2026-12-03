@@ -1327,8 +1327,10 @@ because replay needs them.
 
 A masked entry is not the parameter's real value, so a later run treats it as
 **not supplied**: the parameter falls back to its default, or must be passed
-with `-r` again. The placeholder is never handed to a resolver. A value passed
-on the command line wins as always, and is masked again on save.
+with `-r` again. The placeholder is never handed to a resolver (a saved value
+that is exactly `[REDACTED]` is always treated as masked, so a parameter whose
+real value is that string is not replayed either). A value passed on the command
+line wins as always, and is masked again on save.
 
 Encryption is intentionally not used because:
 
