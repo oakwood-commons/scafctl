@@ -43,12 +43,15 @@ func TestProviderVsAuthPlugin_SecretStoreIsolation(t *testing.T) {
 	sharedOpts := AuthClientOptsFromContext(ctx)
 	require.Len(t, sharedOpts, 1)
 
-	// 1. ProviderPlugin client: read-only + internal prefixes ("scafctl.", "mycli.") denied.
+	// 1. ProviderPlugin client: read-only + internal prefixes ("scafctl.", "mycli.") denied,
+	//    and granted ONLY the secrets its declaration lists.
+	providerOpts := append([]ClientOption{}, sharedOpts...)
+	providerOpts = append(providerOpts, WithSecretGrants("secret-plugin", []string{"npm-token"}))
 	var providerCfg pluginConfig
 	_, err := newClientWithConnector("scafctl-plugin-secret", func(_ string, cfg pluginConfig) (any, *hplugin.Client, error) {
 		providerCfg = cfg
 		return &MockProviderPlugin{}, &hplugin.Client{}, nil
-	}, sharedOpts...)
+	}, providerOpts...)
 	require.NoError(t, err)
 
 	provGRPC, ok := providerCfg.grpcPlugin.(*GRPCPlugin)
@@ -205,6 +208,11 @@ func TestHostServiceBroker_TracksCredentialsWrapsStreamsAndIsolatesPooledRuns(t 
 	baseCtx := auth.WithRegistry(context.Background(), authReg)
 	baseCtx = secrets.WithStore(baseCtx, store)
 	opts := AuthClientOptsFromContext(baseCtx)
+	// The broker test exercises tracker mechanics, not grant enforcement, so
+	// the provider client is granted the secrets and handler it calls back
+	// for -- exactly as a solution declaration would.
+	opts = append(opts, WithAuthHandlerGrants("broker-test", []string{"github"}))
+	opts = append(opts, WithSecretGrants("broker-test", []string{"run-*"}))
 
 	var hostServer *HostServiceServer
 	mockImpl := &streamingBrokerMockPlugin{}
@@ -347,6 +355,7 @@ func TestHostServiceBroker_PlaceholderModeInDryRunAndWhatIf(t *testing.T) {
 		return mockImpl, &hplugin.Client{}, nil
 	}, func(o *clientOptions) {
 		cp := deps
+		cp.AllowedSecretPatterns = []string{"app.*"}
 		o.hostDeps = &cp
 	})
 	require.NoError(t, err)
@@ -359,15 +368,15 @@ func TestHostServiceBroker_PlaceholderModeInDryRunAndWhatIf(t *testing.T) {
 		// Disallowed secret prefix and disallowed auth handler still fail in placeholder mode!
 		deniedSec, err := hostServer.GetSecret(context.Background(), &proto.GetSecretRequest{Name: "other.secret"})
 		require.NoError(t, err)
-		assert.Contains(t, deniedSec.Error, "outside allowed scope")
+		assert.Contains(t, deniedSec.Error, "not granted")
 
 		internalSec, err := hostServer.GetSecret(context.Background(), &proto.GetSecretRequest{Name: "scafctl.internal"})
 		require.NoError(t, err)
-		assert.Contains(t, internalSec.Error, "outside allowed scope")
+		assert.Contains(t, internalSec.Error, "reserved internal namespace")
 
 		deniedTok, err := hostServer.GetAuthToken(context.Background(), &proto.GetAuthTokenRequest{HandlerName: "gcp"})
 		require.NoError(t, err)
-		assert.Contains(t, deniedTok.Error, "not in the allowed set")
+		assert.Contains(t, deniedTok.Error, "not granted")
 
 		// Allowed secret and handler return symbolic placeholders without calling SecretStore or AuthTokenFunc!
 		okSec, err := hostServer.GetSecret(context.Background(), &proto.GetSecretRequest{Name: "app.api-key"})

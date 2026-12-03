@@ -134,15 +134,15 @@ func TestNewAuthHandlerClient_EnforcesSecretScope(t *testing.T) {
 
 			resp, err = server.GetSecret(ctx, &proto.GetSecretRequest{Name: "scafctl.auth.github.refresh_token"})
 			require.NoError(t, err)
-			assert.Contains(t, resp.Error, "access denied")
+			assert.Contains(t, resp.Error, "not granted")
 
 			setResp, err := server.SetSecret(ctx, &proto.SetSecretRequest{Name: "scafctl.auth.github.refresh_token", Value: "x"})
 			require.NoError(t, err)
-			assert.Contains(t, setResp.Error, "access denied")
+			assert.Contains(t, setResp.Error, "not granted")
 
 			delResp, err := server.DeleteSecret(ctx, &proto.DeleteSecretRequest{Name: "scafctl.auth.github.refresh_token"})
 			require.NoError(t, err)
-			assert.Contains(t, delResp.Error, "access denied")
+			assert.Contains(t, delResp.Error, "not granted")
 		})
 	}
 }

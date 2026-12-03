@@ -1643,7 +1643,7 @@ func TestHostService_GetAuthIdentityAndDefaultHandlerResolution(t *testing.T) {
 		restrictedSrv := &HostServiceServer{Deps: restrictedDeps}
 		deniedResp, err := restrictedSrv.GetAuthIdentity(context.Background(), &proto.GetAuthIdentityRequest{HandlerName: ""})
 		require.NoError(t, err)
-		assert.Contains(t, deniedResp.Error, "access denied")
+		assert.Contains(t, deniedResp.Error, "not granted")
 	})
 }
 

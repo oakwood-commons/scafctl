@@ -339,14 +339,20 @@ type Client struct {
 type ClientOption func(*clientOptions)
 
 type clientOptions struct {
-	hostDeps           *HostServiceDeps
-	secretScope        string        // WithSecretScope handler name; applied by applySecretScope at build time
-	secretScopeSet     bool          // WithSecretScope was called (an empty name means fail-closed, not "unset")
-	sanitizeEnv        bool          // strip sensitive env vars from plugin process
-	envGrants          []string      // extra env patterns added to the sanitized allowlist
-	debugLog           bool          // emit plugin startup/lifecycle debug traces
-	startTimeout       time.Duration // bounds plugin startup/handshake
-	grpcMaxMessageSize int           // overrides default gRPC max message size
+	hostDeps              *HostServiceDeps
+	secretScope           string        // WithSecretScope handler name; applied by applySecretScope at build time
+	secretScopeSet        bool          // WithSecretScope was called (an empty name means fail-closed, not "unset")
+	sanitizeEnv           bool          // strip sensitive env vars from plugin process
+	envGrants             []string      // extra env patterns added to the sanitized allowlist
+	authGrantPluginName   string        // plugin name for auth-handler grant denials
+	authHandlerGrants     []string      // granted handler names (nil = unset; provider clients default to empty)
+	authGrantSet          bool          // WithAuthHandlerGrants was called
+	secretGrantPluginName string        // plugin name for secret grant denials
+	secretGrants          []string      // granted secret name patterns (nil = unset; provider clients default to empty)
+	secretGrantSet        bool          // WithSecretGrants was called
+	debugLog              bool          // emit plugin startup/lifecycle debug traces
+	startTimeout          time.Duration // bounds plugin startup/handshake
+	grpcMaxMessageSize    int           // overrides default gRPC max message size
 }
 
 // WithHostDeps provides host-side dependencies (secrets, auth) that are
@@ -503,6 +509,36 @@ func WithEnvGrants(patterns ...string) ClientOption {
 	}
 }
 
+// WithAuthHandlerGrants restricts this provider plugin's HostService auth
+// callbacks (GetAuthToken, GetAuthIdentity, GetAuthGroups, ListAuthHandlers)
+// to the named handlers. Setting it makes the client's deps carry a non-nil
+// AllowedAuthHandlers: exactly these handlers are granted, and none are when
+// the list is empty. Without it, provider clients still get default-deny
+// (an empty grant set) -- the unrestricted behavior stays reserved for
+// auth-handler clients and embedders composing HostServiceDeps themselves.
+// pluginName labels the denial messages the plugin receives.
+func WithAuthHandlerGrants(pluginName string, handlers []string) ClientOption {
+	return func(o *clientOptions) {
+		o.authGrantPluginName = pluginName
+		o.authHandlerGrants = handlers
+		o.authGrantSet = true
+	}
+}
+
+// WithSecretGrants restricts this provider plugin's HostService secret
+// callbacks (GetSecret, ListSecrets; both read-only as every provider grant
+// is) to names matching the entries: exact names or prefixes with one
+// trailing '*'. The internal namespaces (scafctl. and <binaryName>.) can
+// never be granted and stay denied regardless. pluginName labels the denial
+// messages the plugin receives.
+func WithSecretGrants(pluginName string, patterns []string) ClientOption {
+	return func(o *clientOptions) {
+		o.secretGrantPluginName = pluginName
+		o.secretGrants = patterns
+		o.secretGrantSet = true
+	}
+}
+
 // WithDebugLogging enables plugin lifecycle debug traces (plugin started,
 // RPC address, protocol negotiation) in the hclog output. Pass this option
 // when --debug or --log-level debug is active so plugin internals are
@@ -598,7 +634,7 @@ func newClientWithConnector(
 		opts,
 		connectFn,
 		func(o clientOptions, logger hclog.Logger, cmdFn func(string) *exec.Cmd) pluginConfig {
-			deps := providerPluginHostDeps(o.hostDeps)
+			deps := providerPluginHostDeps(o.hostDeps, o)
 			if deps != nil {
 				deps.trackerSlot = slot
 			}
