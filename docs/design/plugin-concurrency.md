@@ -140,14 +140,15 @@ the broker was closed returns a nil listener and leaves a `plugin<digits>`
 socket file behind.
 
 Measured on the revision this work is based on, with each binary run
-alternately under its own short private `TMPDIR`: 10 of 100 `run resolver`
-invocations that use the `env` plugin left a `plugin<digits>` socket file
-behind, and three functional-suite runs at concurrency 8 left 16 in total. With
-the fix, both measurements left none. A 60-invocation comparison taken earlier
-gave 7 leftovers against 0. The attribution of the leftovers seen in real runs
-to this path rests on the reproduction above and on the files disappearing once
-the window is removed; the base binary was not instrumented to catch the
-failing `Accept` in the act.
+alternately under its own short private `TMPDIR`: `run resolver` invocations
+that use the `env` plugin left a `plugin<digits>` socket file behind in 7 of 60,
+10 of 100, and 36 of 100 invocations across three samples (the rate varies from
+run to run), and three functional-suite runs at concurrency 8 left 16 in
+total. With the fix, every sample -- 260 `run resolver` invocations and the
+three suite runs -- left none. The attribution of the leftovers seen in real
+runs to this path rests on the reproduction above and on the files
+disappearing once the window is removed; the base binary was not instrumented
+to catch the failing `Accept` in the act.
 
 The host now OWNS that listener instead (pkg/plugin/grpc_host_listener.go):
 
