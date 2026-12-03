@@ -868,3 +868,81 @@ func TestRoot_PluginSignaturePolicy_DynamicHelpEnforced(t *testing.T) {
 	require.NoError(t, ctxOverrideCmd.ExecuteContext(offCtx))
 	assert.NotContains(t, ctxOverrideHelp.String(), "Test message input", "RootOptions.PluginSignaturePolicy must override an incoming off context policy during --help")
 }
+
+// TestRoot_PluginEnvAllow_Wired verifies that an embedder's PluginEnvAllow
+// reaches the context, is merged with config grants, and is what a sanitized
+// provider plugin spawn would receive -- under a non-default binary name.
+func TestRoot_PluginEnvAllow_Wired(t *testing.T) {
+	t.Setenv("MYCLI_PROXY", "proxy")
+	t.Setenv("MYCLI_UNGRANTED", "hidden")
+	ioStreams, _, _ := terminal.NewTestIOStreams()
+
+	var env []string
+	var sanitized bool
+	probe := &cobra.Command{
+		Use: "probe",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			env, sanitized = plugin.SpawnEnvironment(plugin.SanitizedEnvOptions(cmd.Context())...)
+			return nil
+		},
+	}
+
+	cmd, _ := Root(&RootOptions{
+		IOStreams:      ioStreams,
+		BinaryName:     "mycli",
+		PluginEnvAllow: []string{"MYCLI_PROXY"},
+	})
+	cmd.AddCommand(probe)
+	cmd.SetArgs([]string{"probe"})
+
+	require.NoError(t, cmd.Execute())
+	require.True(t, sanitized)
+	assert.Contains(t, env, "MYCLI_PROXY=proxy", "the embedder grant must reach the plugin environment")
+	assert.NotContains(t, env, "MYCLI_UNGRANTED=hidden")
+}
+
+// TestRoot_PluginEnvAllow_NoneByDefault verifies nothing is granted when the
+// embedder sets no PluginEnvAllow.
+func TestRoot_PluginEnvAllow_NoneByDefault(t *testing.T) {
+	t.Setenv("MYCLI_PROXY", "proxy")
+	ioStreams, _, _ := terminal.NewTestIOStreams()
+
+	var env []string
+	probe := &cobra.Command{
+		Use: "probe",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			env, _ = plugin.SpawnEnvironment(plugin.SanitizedEnvOptions(cmd.Context())...)
+			return nil
+		},
+	}
+
+	cmd, _ := Root(&RootOptions{IOStreams: ioStreams})
+	cmd.AddCommand(probe)
+	cmd.SetArgs([]string{"probe"})
+
+	require.NoError(t, cmd.Execute())
+	assert.NotContains(t, env, "MYCLI_PROXY=proxy")
+}
+
+// TestRoot_PluginEnvAllow_InvalidEntryFails verifies an invalid embedder grant
+// is rejected through the exit path instead of silently widening or narrowing
+// the environment.
+func TestRoot_PluginEnvAllow_InvalidEntryFails(t *testing.T) {
+	ioStreams, _, errBuf := terminal.NewTestIOStreams()
+
+	var exitCode int
+	exitCalled := false
+	cmd, _ := Root(&RootOptions{
+		IOStreams:      ioStreams,
+		PluginEnvAllow: []string{"GOOD_*", "bad-entry"},
+		ExitFunc:       func(code int) { exitCalled = true; exitCode = code },
+	})
+	cmd.AddCommand(&cobra.Command{Use: "probe", RunE: func(_ *cobra.Command, _ []string) error { return nil }})
+	cmd.SetArgs([]string{"probe"})
+	_ = cmd.Execute()
+
+	assert.True(t, exitCalled, "an invalid grant must go through the exit path")
+	assert.NotZero(t, exitCode)
+	assert.Contains(t, errBuf.String(), "invalid plugin environment grants")
+	assert.Contains(t, errBuf.String(), "bad-entry")
+}

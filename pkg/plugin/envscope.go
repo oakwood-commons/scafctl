@@ -5,6 +5,7 @@ package plugin
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/config"
@@ -64,23 +65,60 @@ func composePluginEnv(globalGrants, pluginGrants, environ []string) []string {
 	return env
 }
 
+type envAllowCtxKey struct{}
+
+// WithEnvAllow attaches operator-wide environment grants to ctx, in addition
+// to the configuration's plugins.env.allow. It is the embedder API for
+// shipping defaults (for example a corporate proxy or certificate bundle
+// variable) without relying on user config: the grants widen the environment
+// of every provider plugin started with a sanitized environment from a
+// context derived from ctx. Entries that are not a valid grant (an exact
+// name or a prefix with one trailing '*') are dropped.
+func WithEnvAllow(ctx context.Context, patterns ...string) context.Context {
+	valid := make([]string, 0, len(patterns))
+	for _, p := range patterns {
+		if config.ValidPluginEnvGrant(p) {
+			valid = append(valid, p)
+		}
+	}
+	if len(valid) == 0 {
+		return ctx
+	}
+	merged := append(slices.Clone(envAllowFromContext(ctx)), valid...)
+	return context.WithValue(ctx, envAllowCtxKey{}, merged)
+}
+
+func envAllowFromContext(ctx context.Context) []string {
+	allow, _ := ctx.Value(envAllowCtxKey{}).([]string)
+	return allow
+}
+
 // EnvGrantOptions returns the client option carrying the operator-wide
-// environment grants from cfg's plugins.env.allow, or nil when cfg is nil or
-// grants nothing. The grants widen the environment only of plugin processes
-// started with a sanitized environment.
-func EnvGrantOptions(cfg *config.Config) []ClientOption {
-	if cfg == nil || len(cfg.Plugins.Env.Allow) == 0 {
+// environment grants: plugins.env.allow from cfg (from the configuration in
+// ctx when cfg is nil) plus any grants attached with WithEnvAllow. It returns
+// nil when nothing is granted. The grants widen the environment only of
+// plugin processes started with a sanitized environment.
+func EnvGrantOptions(ctx context.Context, cfg *config.Config) []ClientOption {
+	if cfg == nil {
+		cfg = config.FromContext(ctx)
+	}
+	var grants []string
+	if cfg != nil {
+		grants = append(grants, cfg.Plugins.Env.Allow...)
+	}
+	grants = append(grants, envAllowFromContext(ctx)...)
+	if len(grants) == 0 {
 		return nil
 	}
-	return []ClientOption{WithEnvGrants(cfg.Plugins.Env.Allow...)}
+	return []ClientOption{WithEnvGrants(grants...)}
 }
 
 // SanitizedEnvOptions returns the client options that give a provider plugin
 // process the default sanitized environment: WithSanitizedEnv plus the
-// operator-wide grants from the configuration carried by ctx. Every spawn
+// operator-wide grants (see EnvGrantOptions) for the context. Every spawn
 // site that is not an interactive host (the one-shot CLI, the API server's
 // pools and preload, helper providers such as kubeconfig) composes its
 // options with it.
 func SanitizedEnvOptions(ctx context.Context) []ClientOption {
-	return append([]ClientOption{WithSanitizedEnv()}, EnvGrantOptions(config.FromContext(ctx))...)
+	return append([]ClientOption{WithSanitizedEnv()}, EnvGrantOptions(ctx, nil)...)
 }

@@ -756,7 +756,7 @@ func buildPluginPool(ctx context.Context, cfg *config.Config, fetcher *plugin.Fe
 	// Operator-wide environment grants (plugins.env.allow) widen every
 	// sanitized pooled plugin's environment; per-plugin grants arrive with
 	// the solution dependency at Ensure time.
-	if grants := plugin.EnvGrantOptions(cfg); len(grants) > 0 {
+	if grants := plugin.EnvGrantOptions(ctx, cfg); len(grants) > 0 {
 		poolOpts = append(poolOpts, plugin.WithClientOptions(grants...))
 	}
 	// Wire gRPC max message size from config
@@ -813,7 +813,7 @@ func buildVersionedPluginPool(ctx context.Context, cfg *config.Config, fetcher *
 	// Operator-wide environment grants (plugins.env.allow) widen every
 	// sanitized pooled plugin's environment; per-plugin grants arrive with
 	// the solution dependency at Ensure time.
-	if grants := plugin.EnvGrantOptions(cfg); len(grants) > 0 {
+	if grants := plugin.EnvGrantOptions(ctx, cfg); len(grants) > 0 {
 		poolOpts = append(poolOpts, plugin.WithVersionPoolClientOptions(grants...))
 	}
 	// Wire gRPC max message size from config

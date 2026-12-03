@@ -211,7 +211,7 @@ func SolutionWithContext(ctx context.Context, sol *solution.Solution, filePath s
 		lintProviderInputs(sol, result, registry)
 		lintCredentials(sol, result)
 		lintDeprecatedFields(sol, result)
-		lintBundlePlugins(sol, result)
+		lintBundlePlugins(ctx, sol, result)
 		lintExecFallbackSources(sol, result)
 		lintPreferParameterDefault(sol, result)
 		lintChildSolutions(ctx, sol, filePath, result, registry)
@@ -1582,7 +1582,7 @@ func lintProviderReferences(sol *solution.Solution, result *Result, registered p
 // runtime, so declaring them in bundle.plugins is unnecessary. An entry
 // without a source is valid: an official name resolves from the official
 // catalog and any other name through the catalog chain.
-func lintBundlePlugins(sol *solution.Solution, result *Result) {
+func lintBundlePlugins(ctx context.Context, sol *solution.Solution, result *Result) {
 	for i, p := range sol.Bundle.Plugins {
 		if p.Kind == solution.PluginKindProvider && provider.IsBuiltinProvider(p.LocalName()) {
 			result.addFinding(
@@ -1594,6 +1594,26 @@ func lintBundlePlugins(sol *solution.Solution, result *Result) {
 				"builtin-in-bundle-plugins",
 			)
 		}
+		lintPluginGrants(ctx, i, p, result)
+	}
+}
+
+// lintPluginGrants reports every invalid env, authHandlers or secrets grant on
+// one bundle.plugins entry, each at the offending entry's own location.
+func lintPluginGrants(ctx context.Context, index int, p solution.PluginDependency, result *Result) {
+	for _, problem := range p.GrantProblems(paths.AppNameFromContext(ctx)) {
+		location := fmt.Sprintf("bundle.plugins[%d]", index)
+		if loc := problem.Location(); loc != "" {
+			location += "." + loc
+		}
+		result.addFinding(
+			SeverityError,
+			"security",
+			location,
+			fmt.Sprintf("invalid plugin grant: %s", problem.Message),
+			"Grant env as exact names or MYAPP_*, authHandlers as lowercase handler names, and secrets as user secret names or mydb-* (never scafctl.* or the embedder's internal prefix); grants are only valid on provider plugins",
+			"invalid-plugin-grant",
+		)
 	}
 }
 

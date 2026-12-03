@@ -18,6 +18,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/duration"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	gotmplext "github.com/oakwood-commons/scafctl/pkg/gotmpl/ext"
+	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
@@ -5021,5 +5022,75 @@ spec:
 		assert.Equal(t, SeverityWarning, byLoc["resolvers.deadInternal"].Severity)
 		require.Contains(t, byLoc, "resolvers.publicQuery")
 		assert.Equal(t, SeverityInfo, byLoc["resolvers.publicQuery"].Severity)
+	})
+}
+
+func TestLintPluginGrants(t *testing.T) {
+	newSolution := func(plugins ...solution.PluginDependency) *solution.Solution {
+		return &solution.Solution{
+			APIVersion: "scafctl.io/v1",
+			Kind:       "Solution",
+			Metadata:   solution.Metadata{Name: "test"},
+			Spec:       solution.Spec{Resolvers: map[string]*resolver.Resolver{"a": {Type: "string", Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "static"}}}}}},
+			Bundle:     solution.Bundle{Plugins: plugins},
+		}
+	}
+	reg := provider.NewRegistry()
+	_ = reg.Register(newFakeProvider("static", nil))
+
+	t.Run("valid grants produce no finding", func(t *testing.T) {
+		result := Solution(newSolution(solution.PluginDependency{
+			Name: "deployer", Kind: solution.PluginKindProvider, Version: "^1.0.0",
+			Env: []string{"DEPLOY_*"}, AuthHandlers: []string{"github"}, Secrets: []string{"npm-token", "mydb-*"},
+		}), "test.yaml", reg)
+		assert.Empty(t, filterFindingsByRule(result, "invalid-plugin-grant"))
+	})
+
+	t.Run("each invalid entry is reported at its own location", func(t *testing.T) {
+		result := Solution(newSolution(
+			solution.PluginDependency{Name: "fine", Kind: solution.PluginKindProvider, Version: "^1.0.0", Secrets: []string{"ok"}},
+			solution.PluginDependency{
+				Name: "deployer", Kind: solution.PluginKindProvider, Version: "^1.0.0",
+				Env: []string{"OK", "bad-name"}, AuthHandlers: []string{"GitHub"}, Secrets: []string{"fine", "scafctl.auth.*"},
+			},
+		), "test.yaml", reg)
+
+		findings := filterFindingsByRule(result, "invalid-plugin-grant")
+		require.Len(t, findings, 3)
+		got := map[string]string{}
+		for _, f := range findings {
+			assert.Equal(t, SeverityError, f.Severity)
+			got[f.Location] = f.Message
+		}
+		assert.Contains(t, got["bundle.plugins[1].env[1]"], `"bad-name"`)
+		assert.Contains(t, got["bundle.plugins[1].authHandlers[0]"], `"GitHub"`)
+		assert.Contains(t, got["bundle.plugins[1].secrets[1]"], "reserved internal namespace")
+	})
+
+	t.Run("grants on an auth handler plugin are reported on the entry", func(t *testing.T) {
+		result := Solution(newSolution(solution.PluginDependency{
+			Name: "entra", Kind: solution.PluginKindAuthHandler, Version: "^1.0.0", Secrets: []string{"x"},
+		}), "test.yaml", reg)
+		findings := filterFindingsByRule(result, "invalid-plugin-grant")
+		require.Len(t, findings, 1)
+		assert.Equal(t, "bundle.plugins[0]", findings[0].Location)
+		assert.Contains(t, findings[0].Message, "only valid on kind: provider")
+	})
+
+	t.Run("the embedder's internal secret namespace is reserved", func(t *testing.T) {
+		ctx := paths.WithAppName(context.Background(), "mycli")
+		sol := newSolution(solution.PluginDependency{
+			Name: "deployer", Kind: solution.PluginKindProvider, Version: "^1.0.0",
+			Secrets: []string{"mycli.auth.github.token", "mycli-shared"},
+		})
+		result := SolutionWithContext(ctx, sol, "test.yaml", reg)
+		findings := filterFindingsByRule(result, "invalid-plugin-grant")
+		require.Len(t, findings, 1)
+		assert.Equal(t, "bundle.plugins[0].secrets[0]", findings[0].Location)
+		assert.Contains(t, findings[0].Message, `"mycli."`)
+
+		// The same entry is not reserved for the default binary name.
+		plain := Solution(sol, "test.yaml", reg)
+		assert.Empty(t, filterFindingsByRule(plain, "invalid-plugin-grant"))
 	})
 }

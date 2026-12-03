@@ -843,6 +843,17 @@ var KnownRules = map[string]RuleMeta{
 			"# Valid credential references:\ninputs:\n  env:\n    NPM_TOKEN:\n      scrt: npm-token\n    GH_TOKEN:\n      tkn: github\n    GCP_TOKEN:\n      tkn:\n        handler: gcp\n        scope: https://www.googleapis.com/auth/cloud-platform\n        minValidFor: 5m",
 		},
 	},
+	"invalid-plugin-grant": {
+		Rule:        "invalid-plugin-grant",
+		Severity:    string(SeverityError),
+		Category:    "security",
+		Description: "A bundle.plugins entry declares an invalid env, authHandlers or secrets grant: a malformed entry, a list over its limit, a secret grant that names a reserved internal namespace (scafctl. or the embedder's own prefix), or grants on a plugin that is not a provider.",
+		Why:         "Provider plugins receive only the environment variables, auth handlers and user secrets their own declaration grants. A grant that cannot be parsed or that targets an internal secret namespace can never take effect, so the plugin would be denied at run time with a less obvious error, and internal credentials such as refresh tokens must never be reachable by a plugin. Auth-handler plugins are scoped by the host and take no grants.",
+		Fix:         "Write env entries as exact variable names or a prefix with one trailing '*' (MYAPP_*), authHandlers as lowercase handler names (github), and secrets as exact user secret names or a prefix with one trailing '*' (mydb-*). Remove any secret grant under scafctl. or the embedder's internal prefix, and remove grants from non-provider entries.",
+		Examples: []string{
+			"# Invalid:\nbundle:\n  plugins:\n    - name: deployer\n      kind: provider\n      version: \"^1.0.0\"\n      env: [bad-name]\n      authHandlers: [GitHub]\n      secrets: [\"scafctl.auth.*\"]\n\n# Valid:\nbundle:\n  plugins:\n    - name: deployer\n      kind: provider\n      version: \"^1.0.0\"\n      env: [DEPLOY_*]\n      authHandlers: [github]\n      secrets: [npm-token, \"mydb-*\"]",
+		},
+	},
 	"unmarked-sensitive-credential-resolver": {
 		Rule:        "unmarked-sensitive-credential-resolver",
 		Severity:    string(SeverityError),

@@ -299,6 +299,17 @@ type RootOptions struct {
 	// to enforce stricter verification without relying on user config.
 	PluginSignaturePolicy *plugin.SignaturePolicy
 
+	// PluginEnvAllow adds environment variable grants for provider plugin
+	// processes, merged with the user's config plugins.env.allow. Entries are
+	// exact names or a prefix with one trailing '*'. Provider plugins start with
+	// a sanitized environment (a small base allowlist), so an embedder that
+	// needs every plugin to see a variable (for example a corporate proxy or
+	// certificate bundle variable) lists it here rather than depending on user
+	// config. An invalid entry fails the command. When empty, only the
+	// user's config grants apply. Interactive hosts that keep the full
+	// environment (the MCP server) ignore it.
+	PluginEnvAllow []string
+
 	// ClusterResolver resolves Kubernetes/OpenShift cluster names to
 	// connection details. When non-nil it is attached to the command context
 	// so cluster-aware commands can map a positional cluster name to its API
@@ -708,6 +719,13 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			ctx = writer.WithWriter(ctx, w)
 			ctx = input.WithInput(ctx, in)
 			ctx = config.WithConfig(ctx, cfg)
+			if len(opts.PluginEnvAllow) > 0 {
+				if envErr := (&config.PluginEnvConfig{Allow: opts.PluginEnvAllow}).Validate(); envErr != nil {
+					w.ErrorWithExit(fmt.Sprintf("invalid plugin environment grants: %v", envErr))
+					return
+				}
+				ctx = plugin.WithEnvAllow(ctx, opts.PluginEnvAllow...)
+			}
 			if configLoadErr != nil {
 				ctx = config.WithLoadError(ctx, configLoadErr)
 			}

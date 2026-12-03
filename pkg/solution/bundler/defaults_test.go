@@ -158,6 +158,47 @@ func TestValidatePlugins_Valid(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestValidatePlugins_Grants(t *testing.T) {
+	tests := map[string]struct {
+		plugin  solution.PluginDependency
+		wantErr string
+	}{
+		"valid grants": {
+			plugin: solution.PluginDependency{
+				Name: "p", Kind: solution.PluginKindProvider, Version: "^1.0.0",
+				Env: []string{"MYAPP_*"}, AuthHandlers: []string{"github"}, Secrets: []string{"npm-token", "mydb-*"},
+			},
+		},
+		"malformed env entry": {
+			plugin:  solution.PluginDependency{Name: "p", Kind: solution.PluginKindProvider, Version: "^1.0.0", Env: []string{"bad-name"}},
+			wantErr: "bundle.plugins[0] (p): plugin \"p\": env[0]",
+		},
+		"uppercase auth handler": {
+			plugin:  solution.PluginDependency{Name: "p", Kind: solution.PluginKindProvider, Version: "^1.0.0", AuthHandlers: []string{"GitHub"}},
+			wantErr: "authHandlers[0]",
+		},
+		"internal secret namespace": {
+			plugin:  solution.PluginDependency{Name: "p", Kind: solution.PluginKindProvider, Version: "^1.0.0", Secrets: []string{"scafctl.auth.*"}},
+			wantErr: "reserved internal namespace",
+		},
+		"grants on an auth handler plugin": {
+			plugin:  solution.PluginDependency{Name: "p", Kind: solution.PluginKindAuthHandler, Version: "^1.0.0", Secrets: []string{"x"}},
+			wantErr: "only valid on kind: provider",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := ValidatePlugins(&solution.Solution{Bundle: solution.Bundle{Plugins: []solution.PluginDependency{tt.plugin}}})
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
 func TestValidatePlugins_EmptyName(t *testing.T) {
 	sol := &solution.Solution{
 		Bundle: solution.Bundle{
