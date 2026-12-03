@@ -32,6 +32,7 @@ func TestCommandSnapshot(t *testing.T) {
 
 	require.NotNil(t, cmd)
 	assert.Equal(t, "snapshot [snapshot-file]", cmd.Use)
+	assert.Equal(t, []string{"snapshots", "snap", "snaps"}, cmd.Aliases)
 	assert.Equal(t, "Display snapshot contents", cmd.Short)
 	assert.NotEmpty(t, cmd.Long)
 	assert.NotEmpty(t, cmd.Example)

@@ -350,7 +350,7 @@ func checkLocalSolutionLock(ctx context.Context, r *runner) (CheckResult, bool) 
 	solPath := found[0].Path
 	bundleRoot := filepath.Dir(solPath)
 	lockPath := filepath.Join(bundleRoot, bundler.DefaultLockFileName)
-	remediation := fmt.Sprintf("%s vendor update", r.binName)
+	remediation := fmt.Sprintf("%s lock update", r.binName)
 
 	lf, err := bundler.LoadLockFile(lockPath)
 	if err != nil {

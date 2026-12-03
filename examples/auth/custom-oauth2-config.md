@@ -42,7 +42,7 @@ scafctl auth oauth2 list -i
 scafctl auth oauth2 list -o json
 
 # Inspect all registered handlers (custom entries report source: custom-oauth2)
-scafctl auth handlers
+scafctl get auth-handler
 
 # Remove a custom OAuth2 handler from config.yaml
 scafctl auth oauth2 remove ci-service

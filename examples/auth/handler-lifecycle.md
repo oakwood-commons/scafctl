@@ -12,15 +12,15 @@ same way -- by name -- with no official-allowlist gate. See
 
 ~~~bash
 # Show all registered and available handlers with status, flows, and source
+scafctl get auth-handler
 scafctl get auth-handlers
-scafctl auth handlers
 
 # Machine-readable output
-scafctl get auth-handlers -o json
-scafctl auth handlers -o yaml
+scafctl get auth-handler -o json
+scafctl get auth-handler -o yaml
 
 # Include uninstalled auth-handler artifacts from configured catalogs
-scafctl get auth-handlers --catalog
+scafctl get auth-handler --catalog
 ~~~
 
 Example table output:
@@ -33,7 +33,7 @@ gcp      Google Cloud   available   catalog
 gitlab   GitLab         installed   custom-oauth2            interactive
 ~~~
 
-> Note: `scafctl auth handlers` (canonical alias: `scafctl get auth-handler`) is
+> Note: `scafctl get auth-handler` is
 > read-only inspection across all handlers, while `scafctl plugins` manages
 > cached plugin binaries (`source: plugin` / `catalog`). Entries configured
 > under `auth.customOAuth2` show `source: custom-oauth2` and are managed via
@@ -48,11 +48,10 @@ login state, supported flows, and capabilities):
 ~~~bash
 # Show details for one handler
 scafctl get auth-handler github
-scafctl auth handlers github
 
 # Machine-readable output
 scafctl get auth-handler github -o json
-scafctl auth handlers github -o yaml
+scafctl get auth-handler github -o yaml
 ~~~
 
 Handlers that are available but not yet installed print an install hint instead.
@@ -129,7 +128,7 @@ Auth handlers use lazy loading -- plugin subprocesses are started only when an
 operation requires I/O (login, token refresh, listing cached tokens). This
 means:
 
-- `scafctl get auth-handlers` and `scafctl auth handlers` list registered and available handler names without network I/O (serving static plugin metadata from the local cache)
+- `scafctl get auth-handler` (and `scafctl get auth-handlers`) lists registered and available handler names without network I/O (serving static plugin metadata from the local cache)
 - `scafctl auth token list` queries active handlers (initializing them as needed) without triggering auto-download of uncached handlers
 - `scafctl auth login <handler>` triggers auto-download if not cached
 
@@ -164,7 +163,7 @@ tar czf auth-plugins.tar.gz ~/.cache/scafctl/plugins/
 tar xzf auth-plugins.tar.gz -C ~/
 
 # Verify handlers are available:
-scafctl auth handlers
+scafctl get auth-handler
 scafctl auth diagnose
 ~~~
 

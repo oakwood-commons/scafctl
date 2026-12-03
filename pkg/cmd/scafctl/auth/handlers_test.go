@@ -4,6 +4,8 @@
 package auth
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"path/filepath"
 	"testing"
@@ -14,15 +16,30 @@ import (
 	customoauth2 "github.com/oakwood-commons/scafctl/pkg/auth/oauth2"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/get/authhandler"
+	"github.com/oakwood-commons/scafctl/pkg/cmdinfo"
 	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func newHandlersTestEnv(t *testing.T, cliParams *settings.Run) (context.Context, *terminal.IOStreams, *bytes.Buffer, *bytes.Buffer) {
+	t.Helper()
+	if cliParams == nil {
+		cliParams = settings.NewCliParams()
+	}
+	ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
+	w := writer.New(ioStreams, cliParams)
+	ctx := writer.WithWriter(context.Background(), w)
+	ctx = logger.WithLogger(ctx, logger.GetNoopLogger())
+	return ctx, ioStreams, outBuf, errBuf
+}
 
 func TestCommandHandlers_EmbedderBinaryNameIsolation(t *testing.T) {
 	xdgRoot := t.TempDir()
@@ -40,12 +57,13 @@ func TestCommandHandlers_EmbedderBinaryNameIsolation(t *testing.T) {
 		Flows:       []authpkg.Flow{authpkg.FlowDeviceCode},
 	}))
 
-	// Embedder completion and listing discover custom-idp under "mycli-handlers-embedder".
-	embedderCtx, embedderBuf := newTestContext(t)
+	// Embedder completion and listing discover custom-idp under "mycli-handlers-embedder"
+	// while keeping stdout valid JSON when SetOut(stdout) is configured.
 	embedderParams := &settings.Run{BinaryName: embedder, NoColor: true}
-	embedderStreams := terminal.NewIOStreams(nil, embedderBuf, embedderBuf, false)
+	embedderCtx, embedderStreams, embedderOut, embedderErr := newHandlersTestEnv(t, embedderParams)
 	embedderCmd := CommandHandlers(embedderParams, embedderStreams, embedder+"/auth")
 	embedderCmd.SetContext(embedderCtx)
+	embedderCmd.SetOut(embedderOut)
 
 	completions, dir := embedderCmd.ValidArgsFunction(embedderCmd, nil, "")
 	assert.Equal(t, cobra.ShellCompDirectiveNoFileComp, dir)
@@ -54,26 +72,31 @@ func TestCommandHandlers_EmbedderBinaryNameIsolation(t *testing.T) {
 	embedderCmd.SetArgs([]string{"-o", "json"})
 	require.NoError(t, embedderCmd.Execute())
 	var embedderRows []map[string]any
-	require.NoError(t, json.Unmarshal(embedderBuf.Bytes(), &embedderRows))
+	require.NoError(t, json.Unmarshal(embedderOut.Bytes(), &embedderRows))
 	require.Len(t, embedderRows, 1)
 	assert.Equal(t, "custom-idp", embedderRows[0]["name"])
 	assert.Equal(t, "plugin", embedderRows[0]["source"])
+	assert.NotContains(t, embedderOut.String(), "deprecated")
+	assert.Contains(t, embedderErr.String(), `Command "handlers" is deprecated, use 'mycli-handlers-embedder get auth-handler' instead`)
+	assert.NotContains(t, embedderErr.String(), "scafctl")
 
 	// Default binary ("scafctl") does not see custom-idp from embedder's cache.
-	defaultCtx, defaultBuf := newTestContext(t)
 	defaultParams := &settings.Run{BinaryName: "scafctl", NoColor: true}
-	defaultStreams := terminal.NewIOStreams(nil, defaultBuf, defaultBuf, false)
+	defaultCtx, defaultStreams, defaultOut, defaultErr := newHandlersTestEnv(t, defaultParams)
 	defaultCmd := CommandHandlers(defaultParams, defaultStreams, "scafctl/auth")
 	defaultCmd.SetContext(defaultCtx)
+	defaultCmd.SetOut(defaultOut)
 	defaultCmd.SetArgs([]string{"-o", "json"})
 	require.NoError(t, defaultCmd.Execute())
 	var defaultRows []map[string]any
-	require.NoError(t, json.Unmarshal(defaultBuf.Bytes(), &defaultRows))
+	require.NoError(t, json.Unmarshal(defaultOut.Bytes(), &defaultRows))
 	assert.Empty(t, defaultRows)
+	assert.Contains(t, defaultErr.String(), `Command "handlers" is deprecated, use 'scafctl get auth-handler' instead`)
 }
 
 func TestClassifyHandlerSource_CustomOAuth2AndBuiltInAndLazyPlugin(t *testing.T) {
-	ctx, buf := newTestContext(t)
+	cliParams := settings.NewCliParams()
+	ctx, ioStreams, outBuf, errBuf := newHandlersTestEnv(t, cliParams)
 
 	lazy := plugin.NewLazyAuthHandlerWrapper(plugin.LazyAuthHandlerConfig{
 		Name:    "github",
@@ -106,18 +129,18 @@ func TestClassifyHandlerSource_CustomOAuth2AndBuiltInAndLazyPlugin(t *testing.T)
 	require.NoError(t, registry.Register(customHandler))
 	ctx = authpkg.WithRegistry(ctx, registry)
 
-	cliParams := settings.NewCliParams()
-	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
 	cmd := CommandHandlers(cliParams, ioStreams, "scafctl/auth")
 	cmd.SetContext(ctx)
+	cmd.SetOut(outBuf)
 	cmd.SetArgs([]string{"-o", "json"})
 	require.NoError(t, cmd.Execute())
 
 	var parsed []map[string]any
-	require.NoError(t, json.Unmarshal(buf.Bytes(), &parsed))
+	require.NoError(t, json.Unmarshal(outBuf.Bytes(), &parsed))
 	require.Len(t, parsed, 1)
 	assert.Equal(t, "quay", parsed[0]["name"])
 	assert.Equal(t, "custom-oauth2", parsed[0]["source"])
+	assert.Contains(t, errBuf.String(), `Command "handlers" is deprecated`)
 
 	require.NoError(t, registry.Disable("quay", "server mode"))
 	disabledHandler, exists := registry.GetRegistered("quay")
@@ -128,7 +151,8 @@ func TestClassifyHandlerSource_CustomOAuth2AndBuiltInAndLazyPlugin(t *testing.T)
 }
 
 func TestCommandHandlers_ConfigPinnedAndOfficialAndRegistered(t *testing.T) {
-	ctx, buf := newTestContext(t)
+	cliParams := settings.NewCliParams()
+	ctx, ioStreams, outBuf, errBuf := newHandlersTestEnv(t, cliParams)
 
 	registry := authpkg.NewRegistry()
 	mock := authpkg.NewMockHandler("entra")
@@ -150,16 +174,16 @@ func TestCommandHandlers_ConfigPinnedAndOfficialAndRegistered(t *testing.T) {
 		},
 	})
 
-	cliParams := settings.NewCliParams()
-	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
 	cmd := CommandHandlers(cliParams, ioStreams, "scafctl/auth")
 	cmd.SetContext(ctx)
+	cmd.SetOut(outBuf)
 	cmd.SetArgs([]string{"-o", "json"})
 	require.NoError(t, cmd.Execute())
 
 	var results []map[string]any
-	require.NoError(t, json.Unmarshal(buf.Bytes(), &results))
+	require.NoError(t, json.Unmarshal(outBuf.Bytes(), &results))
 	require.Len(t, results, 3)
+	assert.Contains(t, errBuf.String(), `Command "handlers" is deprecated`)
 
 	assert.Equal(t, "entra", results[0]["name"])
 	assert.Equal(t, "installed", results[0]["status"])
@@ -176,7 +200,8 @@ func TestCommandHandlers_ConfigPinnedAndOfficialAndRegistered(t *testing.T) {
 }
 
 func TestCommandHandlers_WithRegisteredHandler(t *testing.T) {
-	ctx, buf := newTestContext(t)
+	cliParams := settings.NewCliParams()
+	ctx, ioStreams, outBuf, errBuf := newHandlersTestEnv(t, cliParams)
 
 	registry := authpkg.NewRegistry()
 	mock := authpkg.NewMockHandler("github")
@@ -185,37 +210,39 @@ func TestCommandHandlers_WithRegisteredHandler(t *testing.T) {
 	require.NoError(t, registry.Register(mock))
 	ctx = authpkg.WithRegistry(ctx, registry)
 
-	cliParams := settings.NewCliParams()
-	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
-
 	cmd := CommandHandlers(cliParams, ioStreams, "scafctl/auth")
 	cmd.SetContext(ctx)
+	cmd.SetOut(outBuf)
 	cmd.SetArgs([]string{})
 
 	require.NoError(t, cmd.Execute())
-	output := buf.String()
+	output := outBuf.String()
 	assert.Contains(t, output, "github")
 	assert.Contains(t, output, "installed")
+	assert.NotContains(t, output, "deprecated")
+	assert.Contains(t, errBuf.String(), `Command "handlers" is deprecated`)
 }
 
 func TestCommandHandlers_EmptyRegistries(t *testing.T) {
-	ctx, buf := newTestContext(t)
-
 	cliParams := settings.NewCliParams()
-	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
+	ctx, ioStreams, outBuf, errBuf := newHandlersTestEnv(t, cliParams)
 
 	cmd := CommandHandlers(cliParams, ioStreams, "scafctl/auth")
 	cmd.SetContext(ctx)
+	cmd.SetOut(outBuf)
 	cmd.SetArgs([]string{})
 
 	require.NoError(t, cmd.Execute())
-	output := buf.String()
+	output := outBuf.String()
 	assert.NotContains(t, output, "installed")
 	assert.NotContains(t, output, "available")
+	assert.Empty(t, output)
+	assert.Contains(t, errBuf.String(), `Command "handlers" is deprecated`)
 }
 
 func TestCommandHandlers_JSONOutput(t *testing.T) {
-	ctx, buf := newTestContext(t)
+	cliParams := settings.NewCliParams()
+	ctx, ioStreams, outBuf, errBuf := newHandlersTestEnv(t, cliParams)
 
 	registry := authpkg.NewRegistry()
 	mock := authpkg.NewMockHandler("entra")
@@ -224,21 +251,24 @@ func TestCommandHandlers_JSONOutput(t *testing.T) {
 	require.NoError(t, registry.Register(mock))
 	ctx = authpkg.WithRegistry(ctx, registry)
 
-	cliParams := settings.NewCliParams()
-	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
-
 	cmd := CommandHandlers(cliParams, ioStreams, "scafctl/auth")
 	cmd.SetContext(ctx)
+	cmd.SetOut(outBuf)
 	cmd.SetArgs([]string{"-o", "json"})
 
 	require.NoError(t, cmd.Execute())
-	output := buf.String()
-	assert.Contains(t, output, "\"name\"")
-	assert.Contains(t, output, "entra")
+	var rows []map[string]any
+	require.NoError(t, json.Unmarshal(outBuf.Bytes(), &rows), "stdout must be valid JSON when SetOut is configured")
+	require.Len(t, rows, 1)
+	assert.Equal(t, "entra", rows[0]["name"])
+	assert.NotContains(t, outBuf.String(), "deprecated")
+	assert.Contains(t, errBuf.String(), `Command "handlers" is deprecated, use 'scafctl get auth-handler' instead`)
 }
 
 func TestCommandHandlers_NonDefaultBinaryName(t *testing.T) {
-	ctx, buf := newTestContext(t)
+	cliParams := settings.NewCliParams()
+	cliParams.BinaryName = "mycli"
+	ctx, ioStreams, outBuf, errBuf := newHandlersTestEnv(t, cliParams)
 
 	registry := authpkg.NewRegistry()
 	mock := authpkg.NewMockHandler("github")
@@ -246,20 +276,21 @@ func TestCommandHandlers_NonDefaultBinaryName(t *testing.T) {
 	require.NoError(t, registry.Register(mock))
 	ctx = authpkg.WithRegistry(ctx, registry)
 
-	cliParams := settings.NewCliParams()
-	cliParams.BinaryName = "mycli"
-	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
-
 	cmd := CommandHandlers(cliParams, ioStreams, "mycli/auth")
 	cmd.SetContext(ctx)
+	cmd.SetOut(outBuf)
 	cmd.SetArgs([]string{})
 
 	require.NoError(t, cmd.Execute())
-	assert.Contains(t, buf.String(), "mycli catalog list --kind auth-handler")
+	assert.Contains(t, outBuf.String(), "mycli catalog list --kind auth-handler")
+	assert.NotContains(t, outBuf.String(), "deprecated")
+	assert.Contains(t, errBuf.String(), `Command "handlers" is deprecated, use 'mycli get auth-handler' instead`)
+	assert.NotContains(t, errBuf.String(), "scafctl")
 }
 
 func TestCommandHandlers_Detail_InstalledFormatted(t *testing.T) {
-	ctx, buf := newTestContext(t)
+	cliParams := settings.NewCliParams()
+	ctx, ioStreams, outBuf, errBuf := newHandlersTestEnv(t, cliParams)
 
 	registry := authpkg.NewRegistry()
 	mock := authpkg.NewMockHandler("github")
@@ -270,23 +301,25 @@ func TestCommandHandlers_Detail_InstalledFormatted(t *testing.T) {
 	require.NoError(t, registry.Register(mock))
 	ctx = authpkg.WithRegistry(ctx, registry)
 
-	cliParams := settings.NewCliParams()
-	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
-
 	cmd := CommandHandlers(cliParams, ioStreams, "scafctl/auth")
 	cmd.SetContext(ctx)
+	cmd.SetOut(outBuf)
 	cmd.SetArgs([]string{"github"})
 
 	require.NoError(t, cmd.Execute())
-	output := buf.String()
+	output := outBuf.String()
 	assert.Contains(t, output, "GitHub")
 	assert.Contains(t, output, "device_code")
 	assert.Contains(t, output, string(authpkg.CapScopesOnLogin))
 	assert.Contains(t, output, "capabilities")
+	assert.NotContains(t, output, "deprecated")
+	assert.Contains(t, errBuf.String(), `Command "handlers" is deprecated`)
 }
 
 func TestCommandHandlers_Detail_InstalledJSON(t *testing.T) {
-	ctx, buf := newTestContext(t)
+	cliParams := settings.NewCliParams()
+	cliParams.BinaryName = "mycli"
+	ctx, ioStreams, outBuf, errBuf := newHandlersTestEnv(t, cliParams)
 
 	registry := authpkg.NewRegistry()
 	mock := authpkg.NewMockHandler("entra")
@@ -296,100 +329,101 @@ func TestCommandHandlers_Detail_InstalledJSON(t *testing.T) {
 	require.NoError(t, registry.Register(mock))
 	ctx = authpkg.WithRegistry(ctx, registry)
 
-	cliParams := settings.NewCliParams()
-	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
-
-	cmd := CommandHandlers(cliParams, ioStreams, "scafctl/auth")
+	cmd := CommandHandlers(cliParams, ioStreams, "mycli/auth")
 	cmd.SetContext(ctx)
+	cmd.SetOut(outBuf)
 	cmd.SetArgs([]string{"entra", "-o", "json"})
 
 	require.NoError(t, cmd.Execute())
-	output := buf.String()
-	assert.Contains(t, output, "\"name\"")
-	assert.Contains(t, output, "entra")
-	assert.Contains(t, output, "\"capabilities\"")
-	assert.Contains(t, output, "\"status\"")
+	var detail map[string]any
+	require.NoError(t, json.Unmarshal(outBuf.Bytes(), &detail), "detail JSON must remain valid when SetOut is configured")
+	assert.Equal(t, "entra", detail["name"])
+	assert.Contains(t, detail, "capabilities")
+	assert.Contains(t, detail, "status")
+	assert.NotContains(t, outBuf.String(), "deprecated")
+	assert.Contains(t, errBuf.String(), `Command "handlers" is deprecated, use 'mycli get auth-handler' instead`)
 }
 
 func TestCommandHandlers_Detail_AvailableHint(t *testing.T) {
-	ctx, buf := newTestContext(t)
+	cliParams := settings.NewCliParams()
+	ctx, ioStreams, outBuf, errBuf := newHandlersTestEnv(t, cliParams)
 
 	officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
 		{Name: "gcp"},
 	})
 	ctx = authofficial.WithRegistry(ctx, officialReg)
 
-	cliParams := settings.NewCliParams()
-	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
-
 	cmd := CommandHandlers(cliParams, ioStreams, "scafctl/auth")
 	cmd.SetContext(ctx)
+	cmd.SetOut(outBuf)
 	cmd.SetArgs([]string{"gcp"})
 
 	require.NoError(t, cmd.Execute())
-	output := buf.String()
+	output := outBuf.String()
 	assert.Contains(t, output, "available")
 	assert.Contains(t, output, "plugins install gcp")
+	assert.Contains(t, errBuf.String(), `Command "handlers" is deprecated`)
 }
 
 func TestCommandHandlers_Detail_AvailableJSON(t *testing.T) {
-	ctx, buf := newTestContext(t)
+	cliParams := settings.NewCliParams()
+	ctx, ioStreams, outBuf, errBuf := newHandlersTestEnv(t, cliParams)
 
 	officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
 		{Name: "gcp"},
 	})
 	ctx = authofficial.WithRegistry(ctx, officialReg)
 
-	cliParams := settings.NewCliParams()
-	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
-
 	cmd := CommandHandlers(cliParams, ioStreams, "scafctl/auth")
 	cmd.SetContext(ctx)
+	cmd.SetOut(outBuf)
 	cmd.SetArgs([]string{"gcp", "-o", "json"})
 
 	require.NoError(t, cmd.Execute())
-	output := buf.String()
-	assert.Contains(t, output, "\"name\"")
-	assert.Contains(t, output, "\"gcp\"")
-	assert.Contains(t, output, "\"status\"")
-	assert.Contains(t, output, "\"available\"")
-	assert.Contains(t, output, "\"hint\"")
+	var detail map[string]any
+	require.NoError(t, json.Unmarshal(outBuf.Bytes(), &detail))
+	assert.Equal(t, "gcp", detail["name"])
+	assert.Equal(t, "available", detail["status"])
+	assert.Contains(t, detail, "hint")
+	assert.NotContains(t, outBuf.String(), "deprecated")
+	assert.Contains(t, errBuf.String(), `Command "handlers" is deprecated`)
 }
 
 func TestCommandHandlers_Detail_NotFound(t *testing.T) {
-	ctx, buf := newTestContext(t)
-
 	cliParams := settings.NewCliParams()
-	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
+	ctx, ioStreams, outBuf, errBuf := newHandlersTestEnv(t, cliParams)
 
 	cmd := CommandHandlers(cliParams, ioStreams, "scafctl/auth")
 	cmd.SetContext(ctx)
+	cmd.SetOut(outBuf)
 	cmd.SetArgs([]string{"does-not-exist"})
 
 	err := cmd.Execute()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not found")
+	assert.Empty(t, outBuf.String())
+	assert.Contains(t, errBuf.String(), `Command "handlers" is deprecated`)
 }
 
 func TestCommandHandlers_Detail_NonDefaultBinaryName(t *testing.T) {
-	ctx, buf := newTestContext(t)
+	cliParams := settings.NewCliParams()
+	cliParams.BinaryName = "mycli"
+	ctx, ioStreams, outBuf, errBuf := newHandlersTestEnv(t, cliParams)
 
 	officialReg := authofficial.NewRegistryFrom([]authofficial.AuthHandler{
 		{Name: "github"},
 	})
 	ctx = authofficial.WithRegistry(ctx, officialReg)
 
-	cliParams := settings.NewCliParams()
-	cliParams.BinaryName = "mycli"
-	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
-
 	cmd := CommandHandlers(cliParams, ioStreams, "mycli/auth")
 	cmd.SetContext(ctx)
+	cmd.SetOut(outBuf)
 	cmd.SetArgs([]string{"github"})
 
 	require.NoError(t, cmd.Execute())
-	output := buf.String()
+	output := outBuf.String()
 	assert.Contains(t, output, "mycli plugins install github")
+	assert.Contains(t, errBuf.String(), `Command "handlers" is deprecated, use 'mycli get auth-handler' instead`)
 }
 
 func TestAuthHandlersDisplaySchema_IsValidJSON(t *testing.T) {
@@ -416,4 +450,27 @@ func TestAuthHandlerDetailSchema_ParsesWithDisplay(t *testing.T) {
 	require.NoError(t, err, "detail schema must parse without error")
 	assert.NotNil(t, hints, "should produce column hints")
 	assert.NotNil(t, ds, "should produce display schema")
+}
+
+func TestCommandHandlers_HiddenFromAuthHelpAndDeprecated(t *testing.T) {
+	t.Parallel()
+
+	cliParams := &settings.Run{BinaryName: "mycli"}
+	ioStreams, helpOut, _ := terminal.NewTestIOStreams()
+
+	handlersCmd := CommandHandlers(cliParams, ioStreams, "mycli/auth")
+	assert.True(t, handlersCmd.Hidden)
+	assert.Empty(t, handlersCmd.Deprecated, "must not set Cobra Deprecated field which writes to OutOrStderr/SetOut")
+	assert.Equal(t, "use 'mycli get auth-handler' instead", handlersCmd.Annotations[cmdinfo.DeprecationAnnotationKey])
+	assert.NotContains(t, handlersCmd.Annotations[cmdinfo.DeprecationAnnotationKey], "scafctl")
+
+	authCmd := CommandAuth(cliParams, ioStreams, "mycli")
+	authCmd.SetOut(helpOut)
+	authCmd.SetArgs([]string{"--help"})
+	require.NoError(t, authCmd.Execute())
+
+	rendered := helpOut.String()
+	assert.Contains(t, rendered, "mycli get auth-handler")
+	assert.NotContains(t, rendered, "auth handlers")
+	assert.NotContains(t, rendered, "\n  handlers ")
 }

@@ -1254,7 +1254,10 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 	// Packaging & Distribution Commands — build, store, and distribute artifacts
 	addSubcommand(groupArtifact, packagecmd.CommandPackage(cliParams, ioStreams, binaryName))
 	addSubcommand(groupArtifact, extractcmd.CommandExtract(cliParams, ioStreams, binaryName))
-	addSubcommand(groupArtifact, vendorcmd.CommandVendor(cliParams, ioStreams, binaryName))
+	if !disabledSet["lock"] && !disabledSet["vendor"] {
+		addSubcommand(groupArtifact, vendorcmd.CommandLock(cliParams, ioStreams, binaryName))
+		addSubcommand("", vendorcmd.CommandVendor(cliParams, ioStreams, binaryName))
+	}
 	addSubcommand(groupArtifact, catalogcmd.CommandCatalog(cliParams, ioStreams, binaryName))
 
 	// Configuration & Security Commands
@@ -1264,6 +1267,9 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 	addSubcommand(groupConfig, authcmd.CommandAuth(cliParams, ioStreams, binaryName))
 	addSubcommand(groupConfig, kubecmd.CommandKube(cliParams, ioStreams, binaryName))
 	addSubcommand(groupConfig, cachecmd.CommandCache(cliParams, ioStreams, binaryName))
+	// credential-helper and git-credential must remain direct children of Root()
+	// so docker-credential-<bin> and git-credential-<bin> argv[0] rewriting and
+	// ~/.gitconfig credential.helper entries resolve at the top level.
 	addSubcommand(groupConfig, credhelpercmd.CommandCredentialHelper(cliParams, ioStreams, binaryName))
 	addSubcommand(groupConfig, gitcredcmd.CommandGitCredential(cliParams, ioStreams, binaryName))
 
@@ -1352,13 +1358,15 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 		})
 	}
 
-	// When the binary is invoked under a docker-credential-<name> alias (the
-	// symlink created by `credential-helper install`), rewrite the arguments so
-	// the helper verb routes into the credential-helper command tree. This makes
-	// scafctl — and any embedder building the CLI via Root — a working Docker/
-	// Podman credential helper with no extra wiring. os.Args[0] carries the alias
-	// name as exec'd; cobra otherwise ignores it. SetArgs expects args without
-	// the program name, so pass rewritten[1:].
+	// When the binary is invoked under a docker-credential-<name> or
+	// git-credential-<name> alias (the symlinks/shims created by
+	// `credential-helper install` and `git-credential install`), rewrite os.Args
+	// so the protocol verb routes into the top-level `credential-helper` or
+	// `git-credential` command tree. Both commands must remain direct children
+	// of Root() (never nested under another group) so rewritten[1:] and
+	// ~/.gitconfig `credential.helper = <bin> git-credential` entries resolve
+	// directly on Root() for scafctl and any embedder CLI. SetArgs expects args
+	// without the program name, so pass rewritten[1:].
 	if opts.Use == "" || opts.Use == binaryName {
 		if rewritten, isAlias := credentialhelper.RewriteAliasArgs(os.Args); isAlias {
 			cCmd.SetArgs(rewritten[1:])

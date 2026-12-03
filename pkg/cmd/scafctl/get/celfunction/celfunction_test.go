@@ -242,8 +242,8 @@ func TestCommandFunctions_Creation(t *testing.T) {
 	ioStreams := &terminal.IOStreams{}
 	cmd := CommandFunctions(cliParams, ioStreams, "test/path")
 
-	assert.Equal(t, "functions", cmd.Use)
-	assert.Empty(t, cmd.Aliases)
+	assert.Equal(t, "function", cmd.Use)
+	assert.Equal(t, []string{"functions", "func", "funcs"}, cmd.Aliases)
 	assert.False(t, cmd.Hidden)
 	assert.Empty(t, cmd.Deprecated)
 	assert.NotNil(t, cmd.RunE)

@@ -1251,14 +1251,14 @@ Files below `--dedupe-threshold` are grouped into a single tar layer to avoid ex
 
 ---
 
-## Vendor Update (`scafctl vendor update`)
+## Lock Update (`scafctl lock update`)
 
-Re-resolve and update vendored sub-solution dependencies and locked `bundle.plugins` entries without a full rebuild, enabling quick dependency upgrades without manually editing or deleting `solution.lock`.
+Re-resolve and update vendored sub-solution dependencies and locked `bundle.plugins` entries without a full rebuild, enabling quick dependency upgrades without manually editing or deleting `solution.lock` (`scafctl vendor update` is retained as a hidden deprecated alias).
 
 ### Command Specification
 
 ~~~bash
-scafctl vendor update [-f solution-path]
+scafctl lock update [-f solution-path]
 ~~~
 
 | Flag | Default | Description |
@@ -1281,7 +1281,7 @@ scafctl vendor update [-f solution-path]
 ### Output
 
 ~~~bash
-$ scafctl vendor update --dry-run
+$ scafctl lock update --dry-run
 
 Checking vendored dependencies for ./solution.yaml...
 
@@ -1299,7 +1299,7 @@ Checking vendored dependencies for ./solution.yaml...
 
 Summary: 2 dependency(ies) would be updated
 
-$ scafctl vendor update
+$ scafctl lock update
 
 Updating vendored dependencies...
 
@@ -1314,15 +1314,15 @@ Updated solution.lock
 
 ~~~bash
 # Target a single sub-solution by name or ref
-$ scafctl vendor update --dependency deploy-to-k8s
+$ scafctl lock update --dependency deploy-to-k8s
 
 # Target a single plugin (disambiguating kind when needed)
-$ scafctl vendor update --dependency provider/aws-provider
+$ scafctl lock update --dependency provider/aws-provider
 ~~~
 
 ### Lock File Changes
 
-After `vendor update`, `solution.lock` preserves `resolvedVersion`, `constraint`, `resolvedFrom`, `resolvedCanonical`, and multi-platform `digests`:
+After `lock update`, `solution.lock` preserves `resolvedVersion`, `constraint`, `resolvedFrom`, `resolvedCanonical`, and multi-platform `digests`:
 
 ~~~yaml
 version: 1
@@ -1350,11 +1350,11 @@ plugins:
 
 - **Security patches:** Update a plugin or sub-solution dependency to pick up a security fix without rebuilding.
 - **Dependency hygiene:** Regularly upgrade locked plugins and vendored sub-solutions to the newest versions satisfying their constraints.
-- **CI / automation checks:** Run `scafctl vendor update --dry-run -o json` in CI to detect available updates cleanly on stdout.
+- **CI / automation checks:** Run `scafctl lock update --dry-run -o json` in CI to detect available updates cleanly on stdout.
 
 ### Implementation Notes
 
-- Reuses `DiscoverFiles`, `ResolveDependencies`, `VendorAllPlugins`, and `BuildLockSignatureVerifier` so `vendor update` and `package solution` share identical resolution and signature-policy semantics without custom graph solvers.
+- Reuses `DiscoverFiles`, `ResolveDependencies`, `VendorAllPlugins`, and `BuildLockSignatureVerifier` so `lock update` and `package solution` share identical resolution and signature-policy semantics without custom graph solvers.
 - Atomic in-memory resolution: `ResolveDependencies` resolves the full sub-solution graph in memory before any disk writes; superseded `.scafctl/vendor/` files and unused lock entries are pruned when updates apply.
 - `--lock-only` updates `solution.lock` without writing `.scafctl/vendor/`; subsequent `scafctl package solution` runs materialize missing locked sub-solutions at their pinned `resolvedVersion` and verify their locked SHA-256 digest.
 - Skips rewriting `solution.lock` when zero updates apply.
@@ -1518,4 +1518,4 @@ Cache can be cleared with `scafctl cache clear --kind build`.
 
 ## Summary
 
-Solution file bundling makes solutions portable by collecting all dependencies into the OCI artifact at build time. Multi-file composition lets developers split large solutions across files while producing a single merged YAML in the artifact. Static analysis handles the common case for local files automatically, while `bundle.include` gives explicit control over dynamically referenced files. Catalog reference vendoring embeds remote dependencies for offline, reproducible execution. Plugin dependencies declared in `bundle.plugins` ensure external providers and auth handlers are versioned, recorded in the lock file, and resolvable at runtime -- with ValueRef-aware defaults reducing repetition across provider usages. Bundle completeness is verified automatically -- when you `package` a solution (the build fails if incomplete) and when you `pull` one (warns, or fails with `--strict`) -- bundle diffing (`scafctl diff bundle`) enables change auditing between versions, and selective extraction (`scafctl extract bundle`) supports targeted file inspection. Content-addressable deduplication reduces registry storage by sharing identical files across solutions, and `scafctl vendor update` enables dependency management without full rebuilds. The design preserves backward compatibility, requires no changes to existing providers, and follows OCI conventions by using multi-layer manifests.
+Solution file bundling makes solutions portable by collecting all dependencies into the OCI artifact at build time. Multi-file composition lets developers split large solutions across files while producing a single merged YAML in the artifact. Static analysis handles the common case for local files automatically, while `bundle.include` gives explicit control over dynamically referenced files. Catalog reference vendoring embeds remote dependencies for offline, reproducible execution. Plugin dependencies declared in `bundle.plugins` ensure external providers and auth handlers are versioned, recorded in the lock file, and resolvable at runtime -- with ValueRef-aware defaults reducing repetition across provider usages. Bundle completeness is verified automatically -- when you `package` a solution (the build fails if incomplete) and when you `pull` one (warns, or fails with `--strict`) -- bundle diffing (`scafctl diff bundle`) enables change auditing between versions, and selective extraction (`scafctl extract bundle`) supports targeted file inspection. Content-addressable deduplication reduces registry storage by sharing identical files across solutions, and `scafctl lock update` enables dependency management without full rebuilds. The design preserves backward compatibility, requires no changes to existing providers, and follows OCI conventions by using multi-layer manifests.

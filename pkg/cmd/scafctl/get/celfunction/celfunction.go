@@ -53,10 +53,10 @@ type Options struct {
 	builtInFn func() celexp.ExtFunctionList
 }
 
-// CommandFunctions creates the canonical 'get cel functions' subcommand,
+// CommandFunctions creates the canonical 'get cel function' subcommand,
 // wired as a child of the 'get cel' group.
 func CommandFunctions(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
-	return newCommand(cliParams, ioStreams, "functions", nil, "", false)
+	return newCommand(cliParams, ioStreams, "function", []string{"functions", "func", "funcs"}, "", false)
 }
 
 // CommandCelFunctionDeprecated creates the hidden, deprecated 'get cel-functions'

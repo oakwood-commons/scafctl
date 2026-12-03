@@ -28,6 +28,11 @@ import (
 )
 
 // CommandCredentialHelper returns the credential-helper command group.
+//
+// This command must remain a direct child of Root() (never nested under auth or
+// another subcommand group) because credentialhelper.RewriteAliasArgs rewrites
+// docker-credential-<binary> <verb> symlink invocations into top-level
+// {"docker-credential-<binary>", "credential-helper", "<verb>"} arguments.
 func CommandCredentialHelper(_ *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
 	cmd := cmdutil.MakeHelpOnlyGroup(&cobra.Command{
 		Use:   "credential-helper",

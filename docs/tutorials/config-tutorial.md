@@ -81,9 +81,12 @@ scafctl config view --source=env
 
 ### Read Values
 
-Use dot notation to read specific config values:
+Use dot notation to read specific config values, or omit the key to view the full sanitized configuration (matching `config view`):
 
 ```shell
+# View full sanitized configuration
+scafctl config get
+
 # Get logging level
 scafctl config get logging.level
 

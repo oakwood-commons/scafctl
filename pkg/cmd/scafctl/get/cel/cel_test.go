@@ -27,7 +27,13 @@ func TestCommandCel(t *testing.T) {
 	for _, c := range cmd.Commands() {
 		names = append(names, c.Name())
 	}
-	assert.Contains(t, names, "functions", "get cel should wire up the 'functions' child")
+	assert.Contains(t, names, "function", "get cel should wire up the 'function' child")
+
+	for _, alias := range []string{"function", "functions", "func", "funcs"} {
+		found, _, err := cmd.Find([]string{alias})
+		require.NoError(t, err)
+		assert.Equal(t, "function", found.Name())
+	}
 }
 
 // TestCommandCel_BareShowsHelp verifies a bare 'get cel' shows help (exit 0)

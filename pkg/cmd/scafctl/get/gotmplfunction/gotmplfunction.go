@@ -55,10 +55,10 @@ type Options struct {
 	embedderFn func() gotmpl.ExtFunctionList
 }
 
-// CommandFunctions creates the canonical 'get template functions' subcommand,
+// CommandFunctions creates the canonical 'get template function' subcommand,
 // wired as a child of the 'get template' group.
 func CommandFunctions(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
-	return newCommand(cliParams, ioStreams, "functions", nil, "", false)
+	return newCommand(cliParams, ioStreams, "function", []string{"functions", "func", "funcs"}, "", false)
 }
 
 // CommandGotmplFunctionDeprecated creates the hidden, deprecated

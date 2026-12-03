@@ -28,6 +28,8 @@ type GetOptions struct {
 	ConfigPath string
 	Key        string
 
+	hasKeyArg bool
+
 	flags.KvxOutputFlags
 }
 
@@ -35,19 +37,28 @@ type GetOptions struct {
 //
 //nolint:dupl // Cobra command boilerplate is intentionally similar across commands
 func CommandGet(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	binName := settings.CliBinaryName
+	if cliParams != nil && cliParams.BinaryName != "" {
+		binName = cliParams.BinaryName
+	}
+
 	opts := &GetOptions{
-		BinaryName: cliParams.BinaryName,
+		BinaryName: binName,
 	}
 
 	cCmd := &cobra.Command{
-		Use:   "get <key>",
-		Short: "Get a configuration value",
+		Use:   "get [key]",
+		Short: "Get a configuration value or view the full configuration",
 		Long: strings.ReplaceAll(heredoc.Doc(`
-			Get a specific configuration value by key.
+			Get a specific configuration value by key, or display the full sanitized
+			configuration when invoked with no arguments.
 
 			Uses dot notation for nested values (e.g., settings.noColor).
 
 			Examples:
+			  # View full sanitized configuration
+			  scafctl config get
+
 			  # Get log level
 			  scafctl config get logging.level
 
@@ -56,8 +67,8 @@ func CommandGet(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string
 
 			  # Get all catalogs as JSON
 			  scafctl config get catalogs -o json
-		`), settings.CliBinaryName, cliParams.BinaryName),
-		Args: cobra.ExactArgs(1),
+		`), settings.CliBinaryName, binName),
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cCmd *cobra.Command, args []string) error {
 			ctx := settings.IntoContext(cCmd.Context(), cliParams)
 
@@ -73,8 +84,14 @@ func CommandGet(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string
 
 			opts.IOStreams = ioStreams
 			opts.CliParams = cliParams
-			opts.AppName = cliParams.BinaryName
-			opts.Key = args[0]
+			opts.AppName = binName
+			if len(args) == 1 {
+				opts.Key = args[0]
+				opts.hasKeyArg = true
+			} else {
+				opts.Key = ""
+				opts.hasKeyArg = false
+			}
 
 			// Get config path from inherited command flags (supports subcommand mounts)
 			if configFlag := cCmd.Flag("config"); configFlag != nil && configFlag.Value.String() != "" {
@@ -109,6 +126,20 @@ func (o *GetOptions) Run(ctx context.Context) error {
 		return exitcode.WithCode(err, exitcode.ConfigError)
 	}
 
+	if o.Key == "" && !o.hasKeyArg {
+		sanitized := appconfig.SanitizeConfig(cfg)
+		cfgAny, normErr := kvx.StructToMap(sanitized)
+		if normErr != nil {
+			return fmt.Errorf("failed to normalize config: %w", normErr)
+		}
+		output, _ := cfgAny.(map[string]any)
+		if output == nil {
+			output = map[string]any{}
+		}
+		output["configFile"] = mgr.ConfigPath()
+		return o.writeOutput(ctx, output)
+	}
+
 	value := lookupSanitizedOrManagerValue(cfg, mgr, o.Key)
 	if value == nil {
 		err := fmt.Errorf("key %q not found in configuration", o.Key)
@@ -130,12 +161,11 @@ func lookupSanitizedOrManagerValue(cfg *appconfig.Config, mgr *appconfig.Manager
 }
 
 func (o *GetOptions) writeOutput(ctx context.Context, data any) error {
-	kvxOpts := flags.NewKvxOutputOptionsFromFlags(
-		o.Output,
-		o.Interactive,
-		o.Expression,
+	noColor := o.CliParams != nil && o.CliParams.NoColor
+	kvxOpts := flags.ToKvxOutputOptions(
+		&o.KvxOutputFlags,
 		kvx.WithOutputContext(ctx),
-		kvx.WithOutputNoColor(o.CliParams.NoColor),
+		kvx.WithOutputNoColor(noColor),
 		kvx.WithOutputAppName(o.BinaryName+" config get"),
 	)
 	kvxOpts.IOStreams = o.IOStreams

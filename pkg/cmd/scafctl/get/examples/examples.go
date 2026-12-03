@@ -43,8 +43,8 @@ func CommandExamples(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 	bin := resolveBinaryName(cliParams)
 
 	cmd := &cobra.Command{
-		Use:     "examples [example-path]",
-		Aliases: []string{"example"},
+		Use:     "example [example-path]",
+		Aliases: []string{"examples", "ex"},
 		Short:   "List examples or get a specific example",
 		Long: strings.ReplaceAll(heredoc.Doc(`
 			List embedded examples or show the contents of one example.

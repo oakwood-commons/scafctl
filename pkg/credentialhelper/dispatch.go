@@ -14,13 +14,15 @@ const (
 	AliasPrefix = "docker-credential-"
 
 	// CommandName is the cobra subcommand path that implements the helper
-	// protocol verbs (get/store/erase/list).
+	// protocol verbs (get/store/erase/list). It must remain a direct child of
+	// Root() so rewritten docker-credential-<name> argv routes at the top level.
 	CommandName = "credential-helper"
 )
 
 // RewriteAliasArgs detects whether the process was invoked under a
 // docker-credential-<name> alias and, if so, returns a copy of argv rewritten
-// so the helper verb routes into the "credential-helper <verb>" command tree.
+// so the helper verb routes into the top-level "credential-helper <verb>"
+// command tree (requiring CommandCredentialHelper to remain a direct child of Root()).
 //
 // Docker/Podman invoke a credential helper as:
 //

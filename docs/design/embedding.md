@@ -18,7 +18,7 @@ For catalog merge rules and reserved catalog names (`local` and `official`), see
 | `BinaryName` | `"scafctl"` | Scopes XDG config/data/cache directories, `<PREFIX>_*` env vars, secret keyring namespace, and default OTel `service.name` |
 | `Use` | sanitized `BinaryName` | Overrides Cobra `Use` on the returned command (set `Use: "platform"` when mounting underneath a parent CLI) |
 | `Short` / `Long` | built-in scafctl help | Customizes one-line and long Cobra command descriptions |
-| `DisabledCommands` | `nil` (all enabled) | Removes top-level commands (e.g. `[]string{"serve", "lsp", "vendor"}`) and omits any command groups left empty |
+| `DisabledCommands` | `nil` (all enabled) | Removes top-level commands (e.g. `[]string{"serve", "lsp", "lock"}`) and omits any command groups left empty |
 | `GroupCore` .. `GroupServer` | exported constants | Group IDs (`scafctl.GroupCore`, `GroupInspect`, `GroupArtifact`, `GroupConfig`, `GroupPlugin`, `GroupServer`) for attaching custom embedder subcommands |
 | `VersionExtra` | `nil` | Stamps the embedder's version as primary `service.version`, MCP `version`, and REST/OpenAPI `version` while recording `scafctl.engine.version` (`engineVersion`) from Go module build info |
 | `DisableOfficialCatalog` | `false` | Strips the built-in `official` (`oci://ghcr.io/oakwood-commons`) catalog at runtime and during `config reset` |
@@ -63,7 +63,7 @@ func main() {
 			BuildTime:    buildTime,
 		},
 		ConfigDefaults:              acmeDefaults,
-		DisabledCommands:            []string{"lsp", "vendor"},
+		DisabledCommands:            []string{"lsp", "lock"},
 		DisableOfficialCatalog:      true,
 		DisableEmbeddedAuthDefaults: true,
 		DisableOfficialProviders:    true,
@@ -179,7 +179,7 @@ When an embedder imports `scafctl` as a Go module without custom `-X` ldflags on
 
 - OTel resources set `service.version` to `VersionExtra.BuildVersion` and `scafctl.engine.version` to the `github.com/oakwood-commons/scafctl` module version read via `runtime/debug.ReadBuildInfo()`.
 - `mcp serve --info` and the `get_version` MCP tool emit both `version` and `engineVersion`.
-- `serve` (`/`, `/health`, `/v1/admin/info`, and OpenAPI `info.version`) and `serve openapi` report `VersionExtra.BuildVersion` alongside `engineVersion`.
+- `serve` (`/`, `/health`, `/v1/admin/info`, and OpenAPI `info.version`) and `get openapi` report `VersionExtra.BuildVersion` alongside `engineVersion`.
 
 ## Reference OpenTelemetry Collector Gateway Configuration
 

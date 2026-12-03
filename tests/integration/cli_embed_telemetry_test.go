@@ -298,6 +298,7 @@ telemetry:
 	assert.Contains(t, helpOut, "Acme internal platform CLI")
 	assert.Contains(t, helpOut, "deploy")
 	assert.NotContains(t, helpOut, "\n  lsp ")
+	assert.NotContains(t, helpOut, "\n  lock ")
 	assert.NotContains(t, helpOut, "\n  vendor ")
 	assert.Contains(t, helpOut, `Use "acme options"`)
 
@@ -351,7 +352,7 @@ telemetry:
 	settingsMap := sanitized["settings"].(map[string]any)
 	assert.Equal(t, "enterprise", settingsMap["defaultCatalog"])
 
-	// 4. mcp serve --info and serve openapi stamp embedder VersionExtra alongside engineVersion.
+	// 4. mcp serve --info and get openapi stamp embedder VersionExtra alongside engineVersion.
 	mcpInfoOut, mcpInfoErr, err := executeWhiteLabelAcme(t, baseCfgYAML, entra, "mcp", "serve", "--info")
 	require.NoError(t, err, "stderr: %s", mcpInfoErr)
 	var mcpInfo map[string]any
@@ -360,7 +361,7 @@ telemetry:
 	assert.Equal(t, "2.5.0", mcpInfo["version"])
 	assert.Equal(t, settings.EngineVersion(), mcpInfo["engineVersion"])
 
-	openAPIOut, openAPIErr, err := executeWhiteLabelAcme(t, baseCfgYAML, entra, "serve", "openapi", "-o", "json")
+	openAPIOut, openAPIErr, err := executeWhiteLabelAcme(t, baseCfgYAML, entra, "get", "openapi", "-o", "json")
 	require.NoError(t, err, "stderr: %s", openAPIErr)
 	var openAPISpec map[string]any
 	require.NoError(t, json.Unmarshal([]byte(openAPIOut), &openAPISpec))

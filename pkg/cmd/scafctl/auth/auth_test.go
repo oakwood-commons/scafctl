@@ -22,7 +22,8 @@ func TestCommandAuth(t *testing.T) {
 	assert.Contains(t, cmd.Aliases, "authenticate")
 	assert.NotEmpty(t, cmd.Short)
 	assert.NotEmpty(t, cmd.Long)
-	assert.Contains(t, cmd.Long, "auth handlers")
+	assert.Contains(t, cmd.Long, "get auth-handler")
+	assert.NotContains(t, cmd.Long, "auth handlers")
 	assert.Contains(t, cmd.Long, "auth token list")
 
 	// Verify expected subcommands are registered on 'auth'.

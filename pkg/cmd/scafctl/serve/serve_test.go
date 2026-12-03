@@ -13,6 +13,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/cmdinfo"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
@@ -216,8 +217,11 @@ func TestCommandServe_HasOpenAPISubcommand(t *testing.T) {
 	cmd := CommandServe(cliParams, ioStreams, "scafctl")
 
 	subCmds := cmd.Commands()
-	require.Len(t, subCmds, 1, "should have 1 subcommand: openapi")
+	require.Len(t, subCmds, 1, "should retain hidden openapi alias")
 	assert.Equal(t, "openapi", subCmds[0].Name())
+	assert.True(t, subCmds[0].Hidden, "serve openapi should be hidden so serve has no visible subcommands")
+	assert.Empty(t, subCmds[0].Deprecated, "must not set Cobra Deprecated field which writes to OutOrStderr/SetOut")
+	assert.Contains(t, subCmds[0].Annotations[cmdinfo.DeprecationAnnotationKey], "scafctl get openapi")
 }
 
 func TestCommandServe_Flags(t *testing.T) {
@@ -264,45 +268,92 @@ func TestCommandOpenAPI_Flags(t *testing.T) {
 	assert.Empty(t, outputFileFlag.DefValue)
 	assert.Empty(t, outputFileFlag.Shorthand)
 
-	assert.Contains(t, cmd.Example, "mycli serve openapi -o yaml --output-file openapi.yaml")
+	assert.Contains(t, cmd.Example, "mycli get openapi -o yaml --output-file openapi.yaml")
+	assert.True(t, cmd.Hidden)
+	assert.Empty(t, cmd.Deprecated)
+	assert.Equal(t, "use 'mycli get openapi' instead", cmd.Annotations[cmdinfo.DeprecationAnnotationKey])
 }
 
 func TestCommandOpenAPI_Execution(t *testing.T) {
 	t.Parallel()
 
-	t.Run("default json to stdout", func(t *testing.T) {
+	t.Run("default json to stdout with SetOut preserves valid JSON and warns on stderr", func(t *testing.T) {
 		t.Parallel()
 		cliParams := settings.NewCliParams()
-		ioStreams, out, _ := terminal.NewTestIOStreams()
+		cliParams.BinaryName = "mycli"
+		ioStreams, out, errOut := terminal.NewTestIOStreams()
 
 		cmd := CommandOpenAPI(cliParams, ioStreams)
-		cmd.SetArgs([]string{})
+		cmd.SetOut(out)
+		cmd.SetArgs([]string{"-o", "json"})
 		require.NoError(t, cmd.Execute())
-		assert.Contains(t, out.String(), `"openapi"`)
+
+		var spec map[string]any
+		require.NoError(t, json.Unmarshal(out.Bytes(), &spec), "stdout must remain pure JSON when SetOut(out) is configured")
+		assert.Contains(t, spec, "openapi")
+		assert.NotContains(t, out.String(), "deprecated")
+		assert.Contains(t, errOut.String(), `Command "openapi" is deprecated, use 'mycli get openapi' instead`)
+		assert.NotContains(t, errOut.String(), "scafctl")
+	})
+
+	t.Run("-o yaml to stdout with SetOut keeps stdout clean and warns on stderr", func(t *testing.T) {
+		t.Parallel()
+		cliParams := settings.NewCliParams()
+		ioStreams, out, errOut := terminal.NewTestIOStreams()
+
+		cmd := CommandOpenAPI(cliParams, ioStreams)
+		cmd.SetOut(out)
+		cmd.SetErr(errOut)
+		cmd.SetArgs([]string{"-o", "yaml"})
+		require.NoError(t, cmd.Execute())
+
+		assert.Contains(t, out.String(), "openapi:")
+		assert.NotContains(t, out.String(), "deprecated")
+		assert.Contains(t, errOut.String(), `Command "openapi" is deprecated, use 'scafctl get openapi' instead`)
 	})
 
 	t.Run("-o yaml to file via --output-file", func(t *testing.T) {
 		t.Parallel()
 		cliParams := settings.NewCliParams()
-		ioStreams, out, _ := terminal.NewTestIOStreams()
+		ioStreams, out, errOut := terminal.NewTestIOStreams()
 		outPath := t.TempDir() + "/openapi.yaml"
 
 		cmd := CommandOpenAPI(cliParams, ioStreams)
+		cmd.SetOut(out)
 		cmd.SetArgs([]string{"-o", "yaml", "--output-file", outPath})
 		require.NoError(t, cmd.Execute())
 		assert.Contains(t, out.String(), "OpenAPI spec written to")
+		assert.Contains(t, errOut.String(), `Command "openapi" is deprecated`)
+	})
+
+	t.Run("nil IOStreams falls back to Cobra ErrOrStderr without contaminating SetOut", func(t *testing.T) {
+		t.Parallel()
+		cliParams := settings.NewCliParams()
+		var stdout, stderr bytes.Buffer
+
+		cmd := CommandOpenAPI(cliParams, nil)
+		cmd.SetOut(&stdout)
+		cmd.SetErr(&stderr)
+		cmd.SetArgs([]string{"-o", "json"})
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Empty(t, stdout.String())
+		assert.Contains(t, stderr.String(), `Command "openapi" is deprecated, use 'scafctl get openapi' instead`)
 	})
 
 	t.Run("invalid -o format errors", func(t *testing.T) {
 		t.Parallel()
 		cliParams := settings.NewCliParams()
-		ioStreams, _, _ := terminal.NewTestIOStreams()
+		ioStreams, out, errOut := terminal.NewTestIOStreams()
 
 		cmd := CommandOpenAPI(cliParams, ioStreams)
+		cmd.SetOut(out)
 		cmd.SetArgs([]string{"-o", "xml"})
 		err := cmd.Execute()
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "unsupported output format")
+		assert.Empty(t, out.String())
+		assert.Contains(t, errOut.String(), `Command "openapi" is deprecated`)
 	})
 }
 

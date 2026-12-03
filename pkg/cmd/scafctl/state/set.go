@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/state"
@@ -18,7 +20,12 @@ import (
 )
 
 // CommandSet creates the 'state set' command.
-func CommandSet(_ *settings.Run, _ *terminal.IOStreams, _ string) *cobra.Command {
+func CommandSet(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *cobra.Command {
+	binName := settings.CliBinaryName
+	if cliParams != nil && cliParams.BinaryName != "" {
+		binName = cliParams.BinaryName
+	}
+
 	var (
 		path      string
 		key       string
@@ -29,14 +36,49 @@ func CommandSet(_ *settings.Run, _ *terminal.IOStreams, _ string) *cobra.Command
 	)
 
 	cmd := &cobra.Command{
-		Use:   "set",
+		Use:   "set <key> <value>",
 		Short: "Set a state value",
-		Long:  "Set or update a value in a state file. Defaults to the parameters section. Use --immutable to store a locked value or --persist to store a persisted resolver value.",
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Long: strings.ReplaceAll(heredoc.Doc(`
+			Set or update a value in a state file. Defaults to the parameters section.
+			Use --immutable to store a locked value or --persist to store a persisted
+			resolver value.
+
+			Examples:
+			  # Set a parameter positionally
+			  scafctl state set region us-east-1 -f state.json
+
+			  # Set a typed integer value
+			  scafctl state set port 8080 --type int -f state.json
+		`), settings.CliBinaryName, binName),
+		Args:         cobra.MaximumNArgs(2),
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			w := writer.FromContext(ctx)
 			if w == nil {
 				return fmt.Errorf("writer not initialized in context")
+			}
+
+			resolvedKey, resolvedVal, argErr := resolveSetKeyValue(
+				args,
+				key, cmd.Flags().Changed("key"),
+				value, cmd.Flags().Changed("value"),
+			)
+			if argErr != nil {
+				w.Errorf("%v", argErr)
+				return exitcode.WithCode(argErr, exitcode.InvalidInput)
+			}
+
+			if immutable && persist {
+				err := fmt.Errorf("--immutable and --persist are mutually exclusive")
+				w.Errorf("%v", err)
+				return exitcode.WithCode(err, exitcode.InvalidInput)
+			}
+
+			coerced, coerceErr := coerceValue(resolvedVal, valueType)
+			if coerceErr != nil {
+				w.Errorf("%v", coerceErr)
+				return exitcode.WithCode(coerceErr, exitcode.InvalidInput)
 			}
 
 			cwd, err := os.Getwd()
@@ -53,21 +95,9 @@ func CommandSet(_ *settings.Run, _ *terminal.IOStreams, _ string) *cobra.Command
 				return exitcode.WithCode(err, exitcode.GeneralError)
 			}
 
-			if immutable && persist {
-				err := fmt.Errorf("--immutable and --persist are mutually exclusive")
-				w.Errorf("%v", err)
-				return exitcode.WithCode(err, exitcode.InvalidInput)
-			}
-
-			coerced, coerceErr := coerceValue(value, valueType)
-			if coerceErr != nil {
-				w.Errorf("%v", coerceErr)
-				return exitcode.WithCode(coerceErr, exitcode.InvalidInput)
-			}
-
 			// Block writes to keys locked by an immutable entry.
-			if existing, ok := sd.Resolvers[key]; ok && existing.Immutable {
-				err := fmt.Errorf("key %q is immutable; use 'state delete --force --key %s' to remove it first", key, key)
+			if existing, ok := sd.Resolvers[resolvedKey]; ok && existing.Immutable {
+				err := fmt.Errorf("key %q is immutable; use 'state delete --force %s' to remove it first", resolvedKey, resolvedKey)
 				w.Errorf("%v", err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
@@ -75,7 +105,7 @@ func CommandSet(_ *settings.Run, _ *terminal.IOStreams, _ string) *cobra.Command
 			now := time.Now().UTC()
 			switch {
 			case immutable:
-				sd.Resolvers[key] = &state.PersistedEntry{
+				sd.Resolvers[resolvedKey] = &state.PersistedEntry{
 					Value:     coerced,
 					Type:      valueType,
 					Immutable: true,
@@ -84,10 +114,10 @@ func CommandSet(_ *settings.Run, _ *terminal.IOStreams, _ string) *cobra.Command
 				}
 			case persist:
 				createdAt := now
-				if existing, ok := sd.Resolvers[key]; ok {
+				if existing, ok := sd.Resolvers[resolvedKey]; ok {
 					createdAt = existing.CreatedAt
 				}
-				sd.Resolvers[key] = &state.PersistedEntry{
+				sd.Resolvers[resolvedKey] = &state.PersistedEntry{
 					Value:     coerced,
 					Type:      valueType,
 					Immutable: false,
@@ -95,7 +125,7 @@ func CommandSet(_ *settings.Run, _ *terminal.IOStreams, _ string) *cobra.Command
 					UpdatedAt: now,
 				}
 			default:
-				sd.Parameters[key] = coerced
+				sd.Parameters[resolvedKey] = coerced
 			}
 
 			if err := state.SaveToFile(path, cwd, sd); err != nil {
@@ -104,21 +134,52 @@ func CommandSet(_ *settings.Run, _ *terminal.IOStreams, _ string) *cobra.Command
 				return exitcode.WithCode(err, exitcode.GeneralError)
 			}
 
-			w.Successf("Set key %q\n", key)
+			w.Successf("Set key %q\n", resolvedKey)
 			return nil
 		},
 	}
 
 	addStatePathFlags(cmd, &path)
-	cmd.Flags().StringVar(&key, "key", "", "Key to set")
-	cmd.Flags().StringVar(&value, "value", "", "Value to store")
+	cmd.Flags().StringVar(&key, "key", "", "Key to set (optional; may also be passed positionally)")
+	cmd.Flags().StringVar(&value, "value", "", "Value to store (optional; may also be passed positionally)")
 	cmd.Flags().StringVar(&valueType, "type", "string", "Value type (string, int, bool, etc.)")
 	cmd.Flags().BoolVar(&immutable, "immutable", false, "Store as an immutable value (locked; cannot be overwritten)")
 	cmd.Flags().BoolVar(&persist, "persist", false, "Store as a persisted resolver value (overwritten on the next run)")
-	_ = cmd.MarkFlagRequired("key")
-	_ = cmd.MarkFlagRequired("value")
 
 	return cmd
+}
+
+func resolveSetKeyValue(args []string, flagKey string, keyChanged bool, flagVal string, valChanged bool) (string, string, error) {
+	var resolvedKey string
+	switch {
+	case len(args) >= 1:
+		if keyChanged && args[0] != flagKey {
+			return "", "", fmt.Errorf("conflicting keys: positional argument %q does not match --key %q", args[0], flagKey)
+		}
+		resolvedKey = args[0]
+	case keyChanged:
+		resolvedKey = flagKey
+	default:
+		return "", "", fmt.Errorf("key is required: pass <key> <value> positionally or use --key and --value")
+	}
+	if resolvedKey == "" {
+		return "", "", fmt.Errorf("key must not be empty")
+	}
+
+	var resolvedVal string
+	switch {
+	case len(args) == 2:
+		if valChanged && args[1] != flagVal {
+			return "", "", fmt.Errorf("conflicting values: positional argument %q does not match --value %q", args[1], flagVal)
+		}
+		resolvedVal = args[1]
+	case valChanged:
+		resolvedVal = flagVal
+	default:
+		return "", "", fmt.Errorf("value is required: pass <key> <value> positionally or use --value")
+	}
+
+	return resolvedKey, resolvedVal, nil
 }
 
 // coerceValue converts a string CLI value to the appropriate Go type based on
