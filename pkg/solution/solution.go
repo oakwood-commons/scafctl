@@ -678,6 +678,7 @@ func (s *Solution) Validate() error {
 	}
 
 	problems = append(problems, stateConfigProblems(s.State)...)
+	problems = append(problems, pluginGrantProblems(s.Bundle.Plugins)...)
 
 	if len(problems) > 0 {
 		return fmt.Errorf("solution validation failed: %s", strings.Join(problems, "; "))
