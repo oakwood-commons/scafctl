@@ -13,6 +13,7 @@ bundle:
     - name: env
       kind: provider
       version: latest
+      env: [SCAFCTL_SANDBOX_DIR]
     - name: git
       kind: provider
       version: latest

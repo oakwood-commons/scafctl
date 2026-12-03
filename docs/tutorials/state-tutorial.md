@@ -19,14 +19,15 @@ This tutorial walks you through using state persistence in scafctl. The state sy
 2. [Your First Stateful Solution](#your-first-stateful-solution)
 3. [Replaying from State](#replaying-from-state)
 4. [Parameter Merging](#parameter-merging)
-5. [Immutable Resolvers](#immutable-resolvers)
-6. [Dynamic State Paths](#dynamic-state-paths)
-7. [CLI Commands](#cli-commands)
-8. [Command Behavior](#command-behavior)
-9. [Save Targets and `extends: load`](#save-targets-and-extends-load)
-10. [Multiple Save Targets](#multiple-save-targets)
-11. [Migrating from `state.backend`](#migrating-from-statebackend)
-12. [Common Patterns](#common-patterns)
+5. [Sensitive Parameters](#sensitive-parameters)
+6. [Immutable Resolvers](#immutable-resolvers)
+7. [Dynamic State Paths](#dynamic-state-paths)
+8. [CLI Commands](#cli-commands)
+9. [Command Behavior](#command-behavior)
+10. [Save Targets and `extends: load`](#save-targets-and-extends-load)
+11. [Multiple Save Targets](#multiple-save-targets)
+12. [Migrating from `state.backend`](#migrating-from-statebackend)
+13. [Common Patterns](#common-patterns)
 
 ---
 
@@ -244,6 +245,74 @@ After the third run, the state file contains:
 | Key in both state and CLI | CLI value wins |
 | Key in CLI, not in state | Added to state (must be a declared resolver parameter) |
 | No CLI parameters | All saved parameters used as-is |
+
+---
+
+## Sensitive Parameters
+
+A secret passed with `-r` must not end up in a state file. When a resolver that
+reads a parameter is marked `sensitive: true` (or its result is credential-backed,
+because it resolved or derived from a `scrt:` or `tkn:` value), the parameter is
+saved as `[REDACTED]` instead of the value you passed:
+
+```yaml
+state:
+  enabled: true
+  load:
+    provider: file
+    inputs:
+      path: state.json
+  save:
+    - extends: load
+
+spec:
+  resolvers:
+    token:
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: token
+          - provider: static
+            inputs:
+              value: no-token
+    env:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+          - provider: static
+            inputs:
+              value: dev
+```
+
+```shell
+scafctl run resolver -f solution.yaml -r token=hunter2 -r env=prod
+```
+
+The run uses `hunter2`, but `state.json` records:
+
+```json
+{
+  "command": { "subcommand": "run resolver", "parameters": { "env": "prod", "token": "[REDACTED]" } },
+  "parameters": { "env": "prod", "token": "[REDACTED]" }
+}
+```
+
+The masking covers the saved `parameters` map and the record of the invocation
+(`command.parameters`), on every save including a `checkpoint: true` write.
+`env`, which no sensitive resolver reads, is saved and replayed as before.
+
+A masked value is not the real parameter, so it is **not replayed**: on the next
+run `token` is treated as not supplied and falls back to its default (here
+`no-token`), or must be passed again. A value passed with `-r` wins as usual and
+is masked again when saved. When a sensitive resolver names its parameter
+dynamically (`key` from an expression, `all: true`, or a `call:`), every
+parameter is masked, because the name cannot be known in advance.
 
 ---
 

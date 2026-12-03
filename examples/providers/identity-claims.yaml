@@ -1,4 +1,4 @@
-# Prerequisites: scafctl auth login github (or scafctl auth login entra)
+# Prerequisites: scafctl auth login github (or name another handler below)
 #
 # Run: scafctl run solution -f examples/providers/identity-claims.yaml
 # Run: scafctl run resolver -f examples/providers/identity-claims.yaml
@@ -15,6 +15,14 @@ metadata:
     - provider-example
   description: Get identity claims from stored authentication metadata
 
+bundle:
+  plugins:
+    - name: identity
+      kind: provider
+      version: latest
+      # A provider plugin reaches only the auth handlers its entry grants.
+      authHandlers: [github]
+
 spec:
   resolvers:
     claims:
@@ -25,3 +33,4 @@ spec:
           - provider: identity
             inputs:
               operation: claims
+              handler: github

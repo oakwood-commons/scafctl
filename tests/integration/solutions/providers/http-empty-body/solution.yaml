@@ -17,6 +17,7 @@ bundle:
     - name: env
       kind: provider
       version: latest
+      env: [MOCK_BASE_URL]
 
 spec:
   resolvers:
