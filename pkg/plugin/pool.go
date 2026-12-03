@@ -959,17 +959,18 @@ func (p *Pool) spawn(ctx context.Context, entry *poolEntry, cancel context.Cance
 				"plugin", entry.dep.DisplayName(), "provider", provName, "error", wErr)
 			continue
 		}
-		if rErr := p.registry.Register(WrapAPISandboxedProvider(wrapper)); rErr != nil {
-			p.logger.V(1).Info("provider not registered (name taken)",
-				"plugin", entry.dep.DisplayName(), "provider", provName, "error", rErr)
-			continue
-		}
 		// Configure the provider so the plugin receives the host service ID.
 		// Without this call, the plugin cannot dial back to the host for auth
 		// tokens or other host services. The base config also carries
 		// host-static runtime metadata (build info, entrypoint, command, args)
 		// so pooled plugins that read ProviderConfig.Settings match per-call
 		// hosts; it is empty by default.
+		//
+		// Configuration runs BEFORE the registry registration below so a
+		// resolver that looks the provider up concurrently can never Execute
+		// against an unconfigured plugin (a host service ID of zero), and a
+		// configure failure cannot leave a live registration behind whose
+		// client the pool later kills.
 		//
 		// This lockless read of p.opts.baseConfig is race-free: baseConfig is
 		// frozen once any entry exists -- SetBaseProviderConfigIfAbsent refuses
@@ -978,6 +979,12 @@ func (p *Pool) spawn(ctx context.Context, entry *poolEntry, cancel context.Cance
 		if cErr := wrapper.Configure(ctx, p.opts.baseConfig); cErr != nil {
 			p.logger.V(1).Info("failed to configure plugin provider",
 				"plugin", entry.dep.DisplayName(), "provider", provName, "error", cErr)
+			continue
+		}
+		if rErr := p.registry.Register(WrapAPISandboxedProvider(wrapper)); rErr != nil {
+			p.logger.V(1).Info("provider not registered (name taken)",
+				"plugin", entry.dep.DisplayName(), "provider", provName, "error", rErr)
+			continue
 		}
 		registered = append(registered, provName)
 	}

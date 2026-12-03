@@ -682,20 +682,26 @@ func (vp *VersionPool) registerProviders(ctx context.Context, entry *poolEntry, 
 				"plugin", entry.id.Name(), "provider", provName, "error", wErr)
 			continue
 		}
-		if rErr := vp.registry.RegisterExternal(WrapAPISandboxedProvider(wrapper), idOpts...); rErr != nil {
-			vp.logger.V(1).Info("failed to register provider",
-				"plugin", entry.id.Name(), "provider", provName, "error", rErr)
-			continue
-		}
 		// Configure so the plugin receives the host service ID and can dial
 		// back to the host for auth tokens or other host services. The base
 		// config also carries host-static runtime metadata (build info,
 		// entrypoint, command, args) so pooled plugins that read
-		// ProviderConfig.Settings match per-call hosts; it is empty by default.
-		// It was cloned once at option-set time, so it is safe to share.
+		// ProviderConfig.Settings match per-call hosts; it is empty by default
+		// and was cloned once at option-set time, so it is safe to share.
+		//
+		// Configuration runs BEFORE the registration below so a resolver that
+		// looks the provider up concurrently can never Execute against an
+		// unconfigured plugin (a host service ID of zero), and a configure
+		// failure can never leave a live registration behind whose client the
+		// pool later kills.
 		if cErr := wrapper.Configure(ctx, vp.opts.baseConfig); cErr != nil {
 			vp.logger.V(1).Info("failed to configure provider wrapper",
 				"plugin", entry.id.Name(), "provider", provName, "error", cErr)
+			continue
+		}
+		if rErr := vp.registry.RegisterExternal(WrapAPISandboxedProvider(wrapper), idOpts...); rErr != nil {
+			vp.logger.V(1).Info("failed to register provider",
+				"plugin", entry.id.Name(), "provider", provName, "error", rErr)
 			continue
 		}
 		registered = append(registered, provName)

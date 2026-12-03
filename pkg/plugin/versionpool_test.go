@@ -687,11 +687,14 @@ func TestVersionPool_startAndRegister(t *testing.T) {
 		vp.startAndRegister(context.Background(), entry, result)
 
 		assert.Empty(t, entry.registeredProviders, "a registration error yields no registered names")
-		assert.Equal(t, int32(0), atomic.LoadInt32(&wraps["exec"].configured),
-			"Configure must not run when Register fails")
+		// Configure runs before Register so no unconfigured provider can be
+		// looked up; a Register failure happens after that and only skips the
+		// registration itself.
+		assert.Equal(t, int32(1), atomic.LoadInt32(&wraps["exec"].configured),
+			"Configure runs first; the failed Register then skips the provider")
 	})
 
-	t.Run("configure error skips the provider", func(t *testing.T) {
+	t.Run("configure error skips the provider without registering it", func(t *testing.T) {
 		t.Parallel()
 		reg := &fakeProviderRegistry{}
 		fc := &fakePluginClient{providers: []string{"exec"}}
@@ -705,7 +708,7 @@ func TestVersionPool_startAndRegister(t *testing.T) {
 		vp.startAndRegister(context.Background(), entry, result)
 
 		assert.Empty(t, entry.registeredProviders, "a configure error yields no registered names")
-		assert.Len(t, reg.registered, 1, "the provider was registered before Configure failed")
+		assert.Empty(t, reg.registered, "a configure error must not leave a registration behind the pool cannot retract")
 	})
 
 	t.Run("all providers register successfully and the entry becomes ready", func(t *testing.T) {
