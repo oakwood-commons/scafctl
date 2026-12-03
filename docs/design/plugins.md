@@ -365,6 +365,8 @@ The `ExecuteProviderResponse` carries structured `Diagnostic` messages alongside
 
 An `exit_code` field on the response enables plugins to propagate typed exit codes back to the host. The host maps these to scafctl's `exitcode.ExitError` type so that callers can distinguish between different failure modes.
 
+The host honors both fields when a plugin sends them, but the SDK's plugin server, which every plugin built with the SDK runs, sends only the error text. A plugin built with the SDK therefore cannot propagate an exit code or diagnostics today, and the host sees exit code 1. See [Plugin Provider Parity](plugin-provider-parity.md).
+
 ### Streaming Fallback
 
 When IOStreams are available in the execution context, scafctl attempts `ExecuteProviderStream` first. If the plugin returns `ErrStreamingNotSupported`, the host transparently falls back to unary `ExecuteProvider`. This allows plugins to opt into streaming incrementally without breaking non-streaming hosts.
@@ -408,7 +410,7 @@ This is intentional and correct:
 - **The engine does the resolution work.** By the time a plugin is called, all dependencies are resolved. Passing `_` would be redundant data that bypasses the schema.
 - **Keeping `_` off the wire eliminates a class of gRPC `ResourceExhausted` errors** for solutions with large accumulated resolver data (see [issue #451](https://github.com/oakwood-commons/scafctl/issues/451)).
 
-Built-in providers (CEL, go-template, validation, static, parameter) run in-process and can access the resolver context directly via `ResolverContextFromContext(ctx)`. Plugin providers must declare all their dependencies as explicit inputs.
+Built-in providers (CEL, go-template, validation, static, parameter) run in-process and can access the resolver context directly via `ResolverContextFromContext(ctx)`. Plugin providers must declare all their dependencies as explicit inputs. The full list of execution-context values that do and do not reach a plugin is in [Plugin Provider Parity](plugin-provider-parity.md).
 
 ### Schema Round-Trip
 

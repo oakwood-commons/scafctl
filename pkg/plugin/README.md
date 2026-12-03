@@ -38,7 +38,8 @@ type ProviderPlugin interface {
     DescribeWhatIf(ctx context.Context, providerName string, input map[string]any) (string, error)
 
     // ExtractDependencies returns resolver dependency names from the given
-    // inputs. Return nil to let the host use generic extraction.
+    // inputs. Return nil to let the host use generic extraction. An empty list
+    // reaches the host as nil, so it is read the same way.
     ExtractDependencies(ctx context.Context, providerName string, inputs map[string]any) ([]string, error)
 
     // StopProvider requests graceful shutdown of a running provider execution.
@@ -133,6 +134,11 @@ The `ExecuteProviderResponse` proto carries structured `Diagnostic` messages
 alongside the output. Each diagnostic has a severity, summary, detail, and
 optional attribute path. An `exit_code` field enables plugins to propagate
 typed exit codes back to the host.
+
+The host honors both when they are present, but the SDK's plugin server, which
+every plugin built with the SDK runs, sends only the error text. A plugin built
+with the SDK therefore cannot propagate an exit code or diagnostics today, and the
+host sees exit code 1. See `docs/design/plugin-provider-parity.md`.
 
 ## Protocol Version Negotiation
 
@@ -269,6 +275,21 @@ sb.RequireClean(t, 5*time.Second)
 `NewDetachedSandbox` and `Sandbox.Env` do the same for a host that runs as a
 subprocess, such as the `scafctl` binary. See `lifecycle_test.go` for the lifecycle
 tests built on it.
+
+## Testing Provider Parity
+
+A provider run built in and the same provider run as a plugin must give the same
+outputs and the same errors. The `parity_*_test.go` files serve the reference
+built-in providers through the SDK's own plugin server (`internal/providerplugin`
+adapts a provider to the plugin interface), run each input through both forms,
+and repeat a few cases against a real plugin process (`testdata/parityplugin`):
+
+```text
+go test -race -shuffle=on -count=1 -run 'TestParity' ./pkg/plugin/
+```
+
+The differences that remain, and the test that pins each one, are listed in
+`docs/design/plugin-provider-parity.md`.
 
 ## Example Plugin
 

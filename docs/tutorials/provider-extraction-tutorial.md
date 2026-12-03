@@ -244,6 +244,10 @@ diff builtin-output.json plugin-output.json
 
 The outputs should be identical.
 
+For the cases where they are not, such as integers arriving as floating-point numbers
+in a plugin's inputs, see [Plugin Provider Parity](../design/plugin-provider-parity.md),
+which lists every known difference and the test that pins it.
+
 ## Step 6: Create GitHub Repo
 
 ~~~bash

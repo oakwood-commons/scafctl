@@ -1587,7 +1587,7 @@ func extractDependencies(inputs map[string]any) []string {
 	// layer before the provider receives its inputs, so sibling data-key
 	// exclusions do not apply to them.
 	var callerAliases map[string]bool
-	if injected, ok := inputs[gotmpl.DepScanContextKey].(gotmpl.DepScanContext); ok {
+	if injected, ok := gotmpl.DepScanContextFromValue(inputs[gotmpl.DepScanContextKey]); ok {
 		callerAliases = injected.Aliases
 	}
 	for key, raw := range inputs {
@@ -1886,10 +1886,11 @@ func extractFanOutDeps(inputs map[string]any, addDep func(string)) map[string]bo
 
 // resolveDepScanContext builds the resolver-dependency scan context for the
 // inline template. It prefers a DepScanContext injected under
-// gotmpl.DepScanContextKey; when absent, it derives a best-effort context from a
-// literal data map in the inputs.
+// gotmpl.DepScanContextKey, in either its in-process or its JSON object form;
+// when absent, it derives a best-effort context from a literal data map in the
+// inputs.
 func resolveDepScanContext(inputs map[string]any) gotmpl.ResolverDepsInput {
-	if injected, ok := inputs[gotmpl.DepScanContextKey].(gotmpl.DepScanContext); ok {
+	if injected, ok := gotmpl.DepScanContextFromValue(inputs[gotmpl.DepScanContextKey]); ok {
 		return gotmpl.ResolverDepsInput{
 			HasDataInput:     injected.HasDataInput,
 			DataKeys:         injected.DataKeys,

@@ -4,6 +4,7 @@
 package gotmpl
 
 import (
+	"encoding/json"
 	"strings"
 	"text/template/parse"
 )
@@ -11,7 +12,10 @@ import (
 // DepScanContextKey is the reserved input-map key under which resolver dependency
 // extraction context is passed to a template-based provider's ExtractDependencies
 // function. A provider that resolves inline templates should read this key,
-// falling back to best-effort local computation when it is absent.
+// falling back to best-effort local computation when it is absent. Read the value
+// with DepScanContextFromValue rather than a type assertion: it is a
+// DepScanContext in process, but arrives as a JSON object when the provider runs
+// out of process.
 const DepScanContextKey = "__scafctl_dep_scan_context"
 
 // DepScanContext carries the pre-computed template scan context (data-input key
@@ -19,6 +23,9 @@ const DepScanContextKey = "__scafctl_dep_scan_context"
 // ExtractDependencies function. It exists because that function receives only the
 // provider input map and cannot otherwise see sibling constructs such as a
 // forEach clause or statically analyse CEL data expressions.
+//
+// The struct has no JSON tags, so out of process it is a JSON object keyed by the
+// Go field names. DepScanContextFromValue reads either form.
 type DepScanContext struct {
 	// HasDataInput indicates the step supplies an explicit data input.
 	HasDataInput bool
@@ -32,6 +39,48 @@ type DepScanContext struct {
 	DataKeysComplete bool
 	// Aliases is the set of forEach item/index alias names bound locally.
 	Aliases map[string]bool
+}
+
+// DepScanContextFromValue returns the DepScanContext carried by v, the value
+// found under DepScanContextKey in a provider's inputs. It accepts the struct,
+// which an in-process provider receives, and the generic JSON object form
+// (map[string]any), which an out-of-process provider receives because the inputs
+// cross the plugin wire as JSON. Field names match without regard to case. It
+// reports false for any other type, for an object that has none of the
+// context's fields, and for an object that does not decode, so a value that is
+// not a scan context never stands in for one.
+func DepScanContextFromValue(v any) (DepScanContext, bool) {
+	switch c := v.(type) {
+	case DepScanContext:
+		return c, true
+	case map[string]any:
+		if !hasDepScanContextField(c) {
+			return DepScanContext{}, false
+		}
+		raw, err := json.Marshal(c)
+		if err != nil {
+			return DepScanContext{}, false
+		}
+		var out DepScanContext
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return DepScanContext{}, false
+		}
+		return out, true
+	default:
+		return DepScanContext{}, false
+	}
+}
+
+// hasDepScanContextField reports whether m has a key naming a DepScanContext
+// field, without regard to case.
+func hasDepScanContextField(m map[string]any) bool {
+	for key := range m {
+		switch strings.ToLower(key) {
+		case "hasdatainput", "datakeys", "datakeyscomplete", "aliases":
+			return true
+		}
+	}
+	return false
 }
 
 // ResolverDepsInput configures resolver-dependency extraction from a Go template
