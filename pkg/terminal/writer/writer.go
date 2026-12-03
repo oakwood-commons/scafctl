@@ -466,3 +466,23 @@ func (w *Writer) NoColor() bool {
 func (w *Writer) IsQuiet() bool {
 	return w != nil && w.cliParams != nil && w.cliParams.IsQuiet
 }
+
+// Data writes machine-consumed payload directly to stdout (ioStreams.Out),
+// bypassing WithHumanToStderr routing while still honoring --quiet and nil
+// safety.
+func (w *Writer) Data(data string) {
+	if w == nil || w.IsQuiet() || w.ioStreams == nil || w.ioStreams.Out == nil {
+		return
+	}
+	fmt.Fprint(w.ioStreams.Out, data)
+}
+
+// Dataln writes machine-consumed payload followed by a newline directly to
+// stdout (ioStreams.Out), bypassing WithHumanToStderr routing while still
+// honoring --quiet and nil safety.
+func (w *Writer) Dataln(data string) {
+	if w == nil || w.IsQuiet() || w.ioStreams == nil || w.ioStreams.Out == nil {
+		return
+	}
+	fmt.Fprintln(w.ioStreams.Out, data)
+}

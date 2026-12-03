@@ -582,9 +582,7 @@ func (o *sharedResolverOptions) generateTestOutput(ctx context.Context, command,
 	}
 
 	if w := writer.FromContext(ctx); w != nil {
-		if !w.IsQuiet() && w.IOStreams() != nil && w.IOStreams().Out != nil {
-			fmt.Fprint(w.IOStreams().Out, string(yamlData))
-		}
+		w.Data(string(yamlData))
 		if result.SnapshotWritten {
 			w.WarnStderrf("Snapshot written: %s", result.SnapshotPath)
 		}

@@ -292,3 +292,7 @@ func readRawConnBounded(ctx context.Context, rc syscall.RawConn, maxBytes int64)
 	}
 	return out.Bytes(), nil
 }
+
+func cancelFileRead(_ *os.File) bool {
+	return false
+}

@@ -892,3 +892,27 @@ func TestTransientStep(t *testing.T) {
 	stopNil := nilWriter.TransientStep("ignored")
 	stopNil()
 }
+
+func TestWriter_DataAndDataln_BypassHumanToStderrAndRespectQuiet(t *testing.T) {
+	t.Parallel()
+
+	ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
+	w := New(ioStreams, &settings.Run{}, WithHumanToStderr())
+
+	w.Info("progress")
+	w.Dataln("{\"ok\":true}")
+	w.Data("raw")
+
+	assert.Equal(t, "{\"ok\":true}\nraw", outBuf.String())
+	assert.Contains(t, errBuf.String(), "progress")
+
+	ioStreamsQ, outQ, _ := terminal.NewTestIOStreams()
+	wQuiet := New(ioStreamsQ, &settings.Run{IsQuiet: true}, WithHumanToStderr())
+	wQuiet.Dataln("suppressed")
+	wQuiet.Data("suppressed")
+	assert.Empty(t, outQ.String())
+
+	var nilWriter *Writer
+	nilWriter.Data("safe")
+	nilWriter.Dataln("safe")
+}

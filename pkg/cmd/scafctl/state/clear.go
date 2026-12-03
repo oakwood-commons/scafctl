@@ -6,8 +6,6 @@ package state
 import (
 	"fmt"
 	"os"
-	"sort"
-	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/fingerprint"
@@ -90,18 +88,7 @@ func runClear(cmd *cobra.Command, opts *clearOptions) error {
 	}
 
 	if opts.Action == "" && !opts.FingerprintsOnly {
-		var immutableKeys []string
-		for k, entry := range sd.Resolvers {
-			if entry != nil && entry.Immutable {
-				immutableKeys = append(immutableKeys, k)
-			}
-		}
-		sort.Strings(immutableKeys)
-		if len(immutableKeys) > 0 && !opts.Force {
-			err := fmt.Errorf(
-				"state contains immutable key(s) (%s); clearing them will cause the next run to generate new values. Use --force to confirm",
-				strings.Join(immutableKeys, ", "),
-			)
+		if err := state.CheckClearImmutables(sd, opts.Force); err != nil {
 			w.Errorf("%v", err)
 			return exitcode.WithCode(err, exitcode.InvalidInput)
 		}

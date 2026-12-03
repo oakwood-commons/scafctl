@@ -275,18 +275,27 @@ func (i *Input) readPassword() (string, error) {
 		}
 		return string(passwordBytes), nil
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	oldState, stateErr := term.GetState(fd)
 	type pwResult struct {
 		pw  []byte
 		err error
 	}
+	started := make(chan struct{})
 	ch := make(chan pwResult, 1)
 	go func() {
+		close(started)
 		pw, err := term.ReadPassword(fd)
 		ch <- pwResult{pw: pw, err: err}
 	}()
+	<-started
 	select {
 	case <-ctx.Done():
+		if cancelFileRead(f) {
+			<-ch
+		}
 		if stateErr == nil && oldState != nil {
 			_ = term.Restore(fd, oldState)
 		}

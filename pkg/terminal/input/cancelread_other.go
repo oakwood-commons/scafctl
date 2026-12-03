@@ -1,7 +1,7 @@
 // Copyright 2025-2026 Oakwood Commons
 // SPDX-License-Identifier: Apache-2.0
 
-//go:build !(linux || darwin)
+//go:build !(linux || darwin || windows)
 
 package input
 
@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 )
 
 // interactiveLineSupported reports whether this platform implements
@@ -25,4 +26,8 @@ func ReadInteractiveLine(_ context.Context, _ io.Reader, _ io.Writer) (string, e
 
 func readPlatformFileBounded(_ context.Context, _ io.Reader, _ int64) ([]byte, bool, error) {
 	return nil, false, nil
+}
+
+func cancelFileRead(_ *os.File) bool {
+	return false
 }

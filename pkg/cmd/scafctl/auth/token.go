@@ -305,8 +305,8 @@ func runTokenGet(
 		wantExecCred = true
 	}
 	emitStdout := func(line string) {
-		if !w.IsQuiet() && !kvx.IsQuietFormat(kvx.OutputFormat(opts.outputFlags.Output)) && ioStreams != nil && ioStreams.Out != nil {
-			fmt.Fprintln(ioStreams.Out, line)
+		if !kvx.IsQuietFormat(kvx.OutputFormat(opts.outputFlags.Output)) {
+			w.Dataln(line)
 		}
 	}
 
