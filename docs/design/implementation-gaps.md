@@ -91,7 +91,7 @@ Phases 9–10 of the MCP server design — executing solutions through the MCP s
 - Catalog chain resolution — local-first, then remote OCI catalogs (`pkg/catalog/chain.go`, `pkg/catalog/chain_builder.go`)
 - `scafctl plugins install` and `scafctl plugins list` CLI commands (`pkg/cmd/scafctl/plugins/`)
 - Wired into solution execution via `prepare.SolutionFromLoader()` options
-- Auth handler plugin runtime: `AuthHandlerPlugin` interface (9 methods), gRPC service (`AuthHandlerService` with 9 RPCs including `ConfigureAuthHandler` and `StopAuthHandler`), client/server/wrapper (`pkg/plugin/grpc_auth.go`, `pkg/plugin/wrapper_auth.go`), fetcher integration (`RegisterFetchedAuthHandlerPlugins`), preparation pipeline (`prepare.WithAuthRegistry`), HostService broker access, protocol version negotiation
+- Auth handler plugin runtime: `AuthHandlerPlugin` interface (9 methods), gRPC service (`AuthHandlerService` with 9 RPCs including `ConfigureAuthHandler` and `StopAuthHandler`), client/server/wrapper (`pkg/plugin/grpc_auth.go`, `pkg/plugin/wrapper_auth.go`), fetcher integration (`RegisterFetchedAuthHandlerPlugins`), preparation pipeline (`prepare.WithAuthRegistry`), HostService broker access, protocol version check (see [Plugin Protocol Contract](plugin-protocol-contract.md))
 
 ### GCP Auth Handler Documentation
 

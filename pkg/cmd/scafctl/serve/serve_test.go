@@ -10,7 +10,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/go-logr/logr"
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/cmdinfo"
@@ -20,6 +22,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
+	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
@@ -1262,4 +1265,44 @@ func TestAPIBaseProviderConfig_FailClosedAndExplicitSettings(t *testing.T) {
 		assert.Equal(t, true, got["trustProxyResolution"])
 		assert.Equal(t, []any{"10.0.0.0/8"}, got["allowedPrivateCIDRs"])
 	})
+}
+
+// stubExternalProvider is a minimal provider to register in a versioned registry.
+type stubExternalProvider struct{ name string }
+
+func (p stubExternalProvider) Descriptor() *provider.Descriptor {
+	return &provider.Descriptor{
+		Name:         p.name,
+		APIVersion:   "v1",
+		Version:      semver.MustParse("1.0.0"),
+		Description:  "stub",
+		Capabilities: []provider.Capability{provider.CapabilityFrom},
+		OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+			provider.CapabilityFrom: schemahelper.ObjectSchema(nil, map[string]*jsonschema.Schema{
+				"value": schemahelper.StringProp("value"),
+			}),
+		},
+	}
+}
+
+func (p stubExternalProvider) Execute(_ context.Context, _ any) (*provider.Output, error) {
+	return &provider.Output{Data: map[string]any{}}, nil
+}
+
+// The pre-load registers plugins through the sandbox-wrapping registry, so it
+// must be able to take a registration back: a plugin the host refuses fails the
+// call, and nothing the call registered may stay behind.
+func TestSandboxWrappingExternalRegistry_UnregisterExternalTakesBackARegistration(t *testing.T) {
+	t.Parallel()
+
+	inner := provider.NewCompositeRegistry()
+	wrapped := sandboxWrappingExternalRegistry{inner: inner}
+	version := semver.MustParse("1.0.0")
+	catalog := provider.WithCatalogName("cat")
+
+	require.NoError(t, wrapped.RegisterExternal(stubExternalProvider{name: "acme"}, catalog, provider.WithRegistrationVersion(version)))
+	require.True(t, inner.HasExternal("acme", catalog))
+
+	require.NoError(t, wrapped.UnregisterExternal("acme", version, catalog))
+	assert.False(t, inner.HasExternal("acme", catalog))
 }

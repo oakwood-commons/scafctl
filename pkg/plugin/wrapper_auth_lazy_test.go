@@ -642,7 +642,8 @@ func TestLazyAuthHandlerWrapper_GetGroups_DelegatesAndPropagatesErrors(t *testin
 			}
 
 			initCtx := config.WithConfig(context.Background(), appCfg)
-			wrapper := configureLazyWrapper(initCtx, ahClient, AuthHandlerInfo{Name: "entra"}, lazyCfg)
+			wrapper, cfgErr := configureLazyWrapper(initCtx, ahClient, AuthHandlerInfo{Name: "entra"}, lazyCfg)
+			require.NoError(t, cfgErr)
 
 			// Call GetGroups with a background context lacking config.FromContext.
 			groups, err := wrapper.GetGroups(auth.WithProfile(context.Background(), "work"))
@@ -689,7 +690,8 @@ func TestLazyAuthHandlerWrapper_GetGroups_DelegatesAndPropagatesErrors(t *testin
 			}
 
 			initCtx := config.WithConfig(context.Background(), emptyEntraAppCfg)
-			wrapper := configureLazyWrapper(initCtx, ahClient, AuthHandlerInfo{Name: "entra"}, lazyCfg)
+			wrapper, cfgErr := configureLazyWrapper(initCtx, ahClient, AuthHandlerInfo{Name: "entra"}, lazyCfg)
+			require.NoError(t, cfgErr)
 
 			_, err := wrapper.GetToken(initCtx, auth.TokenOptions{})
 			require.NoError(t, err)
@@ -736,7 +738,8 @@ func TestLazyAuthHandlerWrapper_PluginCfgFn_DeferredAndPreservedOnApplyOverrides
 	mockImpl := &MockAuthHandlerPlugin{}
 	ahClient := &AuthHandlerClient{plugin: mockImpl}
 	info := AuthHandlerInfo{Name: "entra", DisplayName: "Microsoft Entra ID"}
-	wrapper := configureLazyWrapper(context.Background(), ahClient, info, lazyCfg)
+	wrapper, cfgErr := configureLazyWrapper(context.Background(), ahClient, info, lazyCfg)
+	require.NoError(t, cfgErr)
 
 	assert.Equal(t, 1, cfgFnCalls)
 	require.NotNil(t, mockImpl.lastConfig)
@@ -795,7 +798,7 @@ func TestLazyAuthHandlerWrapper_ProfileForwardedAfterCapabilitiesInitAndFirstTou
 					DisplayName:  "Microsoft Entra ID",
 					Capabilities: []auth.Capability{auth.CapTenantID, auth.CapScopesOnLogin},
 				}
-				return configureLazyWrapper(ctx, NewAuthHandlerClientFromPlugin(rec), info, lazyCfg), nil
+				return configureLazyWrapper(ctx, NewAuthHandlerClientFromPlugin(rec), info, lazyCfg)
 			},
 		}
 
@@ -844,7 +847,7 @@ func TestLazyAuthHandlerWrapper_ProfileForwardedAfterCapabilitiesInitAndFirstTou
 			displayName: "entra",
 			initFn: func(ctx context.Context) (*AuthHandlerWrapper, error) {
 				info := AuthHandlerInfo{Name: "entra", DisplayName: "Microsoft Entra ID"}
-				return configureLazyWrapper(ctx, NewAuthHandlerClientFromPlugin(rec), info, lazyCfg), nil
+				return configureLazyWrapper(ctx, NewAuthHandlerClientFromPlugin(rec), info, lazyCfg)
 			},
 		}
 
@@ -964,7 +967,7 @@ func TestLazyAuthHandlerWrapper_ReentrantCallbackDuringInit_FailsFastWithoutDead
 				DisplayName:  "Microsoft Entra ID",
 				Capabilities: []auth.Capability{auth.CapTokenHostname},
 			}
-			return configureLazyWrapper(ctx, authClient, info, lazyCfg), nil
+			return configureLazyWrapper(ctx, authClient, info, lazyCfg)
 		},
 	}
 	require.NoError(t, reg.Register(lazy))

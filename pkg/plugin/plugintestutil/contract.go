@@ -98,6 +98,12 @@ type Config struct {
 	// its ConfigureProvider response. Zero keeps the SDK value.
 	ProtocolVersion int32 `json:"protocolVersion,omitempty"`
 
+	// OmitProtocolVersion leaves protocol_version out of the fixture's
+	// ConfigureProvider response altogether, so it reads as zero, as it would
+	// from a plugin built before the field existed. It takes precedence over
+	// ProtocolVersion.
+	OmitProtocolVersion bool `json:"omitProtocolVersion,omitempty"`
+
 	// Configure selects the ConfigureProvider behavior.
 	Configure ConfigureBehavior `json:"configure,omitempty"`
 

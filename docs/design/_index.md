@@ -25,6 +25,7 @@ Architecture and design documentation for scafctl.
 - [Catalog](catalog.md) -- Catalog system design
 - [CLI](cli.md) -- Command-line interface design
 - [Plugins](plugins.md) -- Plugin system architecture and auto-fetch
+- [Plugin Protocol Contract](plugin-protocol-contract.md) -- Version layers, compatibility of older and newer plugins, unknown-field policy, and rules for changing the protocol
 - [Testing](testing.md) -- Testing strategy and patterns
 - [Miscellaneous](misc.md) -- Cross-cutting design considerations
 
