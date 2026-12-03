@@ -78,7 +78,7 @@ process receives. It must stay free of anything that commonly carries
 credentials:
 
 ~~~text
-PATH, HOME, TMPDIR, LANG, TZ, USER, LOGNAME,
+PATH, HOME, TMPDIR, LANG, LC_ALL, TZ, USER, LOGNAME,
 PLUGIN_MIN_PORT, PLUGIN_MAX_PORT
 ~~~
 
@@ -89,9 +89,8 @@ The existing regression test (`TestSafeEnvKeys_NoSensitiveDefaults`) asserts
 `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`) are **not** added to
 the base list: proxy URLs can embed credentials
 (`http://user:pass@proxy:8080`) and CA bundle paths vary by provisioning, so
-both belong to explicit grants. `LC_ALL` joins the base list -- it is locale
-formatting only, cannot carry credentials, and multi-byte-aware plugins that
-shipped assuming it now fail loudly without it.
+both belong to explicit grants. `LC_ALL` is in the base list: it is locale
+formatting only and cannot carry credentials.
 
 ### Grant syntax
 

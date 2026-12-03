@@ -489,6 +489,10 @@ func (o *ProviderOptions) Run(ctx context.Context) error {
 		clientOpts = append(clientOpts, plugin.WithGRPCMaxMessageSize(appCfg.Plugins.GRPCMaxMessageSize))
 	}
 	clientOpts = append(clientOpts, plugin.AuthClientOptsFromContext(ctx)...)
+	// run provider has no bundle.plugins declaration to carry grants, so the
+	// plugin runs with the sanitized environment (widened only by the
+	// operator's plugins.env.allow) and default-deny credentials.
+	clientOpts = append(clientOpts, plugin.SanitizedEnvOptions(ctx)...)
 	if len(o.PluginDirs) > 0 {
 		lgr.V(1).Info("loading plugin providers", "dirs", o.PluginDirs)
 		clients, err := plugin.RegisterPluginProviders(ctx, reg, o.PluginDirs, pluginCfg, clientOpts...)

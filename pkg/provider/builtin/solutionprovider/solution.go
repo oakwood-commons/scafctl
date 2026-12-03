@@ -2367,11 +2367,16 @@ func (p *SolutionProvider) autoResolveChildProviders(ctx context.Context, sol *s
 	}
 
 	spawnOpts := clientOpts
-	if runmode.FromContext(ctx) == runmode.API {
-		spawnOpts = append(slices.Clone(clientOpts), plugin.WithSanitizedEnv())
+	// Provider plugin processes get a sanitized environment on every host
+	// mode: the one-shot CLI flips with the rest of the entry points, API
+	// already sanitized explicitly, and MCP child fetches sanitize here too
+	// (the MCP pool's unsanitized environment applies to the plugins the
+	// POOL spawns; a child-solution fetch fallback is a fresh spawn).
+	if !clientOptsHaveSanitizedEnv(spawnOpts) {
+		spawnOpts = append(slices.Clone(clientOpts), plugin.SanitizedEnvOptions(ctx)...)
 	}
 
-	pClients, err := plugin.RegisterFetchedPlugins(ctx, reg, results, cfg, spawnOpts...)
+	pClients, err := plugin.RegisterFetchedPluginsDeps(ctx, reg, results, deps, cfg, spawnOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("registering child solution providers: %w", err)
 	}
@@ -2710,10 +2715,14 @@ func (p *SolutionProvider) executeCheckedChildDeps(
 		cfg = &plugin.ProviderConfig{}
 	}
 	spawnOpts := clientOpts
-	if runmode.FromContext(ctx) == runmode.API {
-		spawnOpts = append(slices.Clone(clientOpts), plugin.WithSanitizedEnv())
+	// Provider plugin processes get a sanitized environment on every host
+	// mode (see the auto-resolve path above).
+	if !clientOptsHaveSanitizedEnv(spawnOpts) {
+		spawnOpts = append(slices.Clone(clientOpts), plugin.SanitizedEnvOptions(ctx)...)
 	}
-	pClients, err := plugin.RegisterFetchedPlugins(ctx, workReg, results, cfg, spawnOpts...)
+	// Pair the checked child dependencies with the fetch results by position:
+	// deps order defines results order in FetchPlugins.
+	pClients, err := plugin.RegisterFetchedPluginsDeps(ctx, workReg, results, checkedDeps, cfg, spawnOpts...)
 	releasePins()
 	if err != nil {
 		return nil, fmt.Errorf("registering child solution providers: %w", err)
@@ -2769,4 +2778,10 @@ func lookupChildExternal(
 		}
 	}
 	return nil, false
+}
+
+// clientOptsHaveSanitizedEnv reports whether opts already carry the
+// sanitizer, so callers composing spawn options do not append a duplicate.
+func clientOptsHaveSanitizedEnv(opts []plugin.ClientOption) bool {
+	return plugin.SanitizeEnvEnabled(opts...)
 }

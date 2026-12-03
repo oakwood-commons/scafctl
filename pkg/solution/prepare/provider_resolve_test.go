@@ -285,3 +285,52 @@ func BenchmarkResolveProviderDependency(b *testing.B) {
 		_, _ = ResolveProviderDependency(ctx, "exec", "0.5.0")
 	}
 }
+
+func TestProviderClientOptions_SanitizesEnvironmentByDefault(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin")
+	t.Setenv("ISOLATION_SECRET", "hidden")
+	t.Setenv("ISOLATION_GRANTED", "visible")
+	t.Setenv("ISOLATION_GLOBAL", "global")
+
+	cfg := &config.Config{}
+	cfg.Plugins.Env.Allow = []string{"ISOLATION_GLOBAL"}
+	ctx := config.WithConfig(context.Background(), cfg)
+
+	t.Run("no caller options: sanitized with global and per-plugin grants", func(t *testing.T) {
+		dep := solution.PluginDependency{
+			Name: "deployer", Kind: solution.PluginKindProvider, Env: []string{"ISOLATION_GRANTED"},
+		}
+		env, sanitized := plugin.SpawnEnvironment(providerClientOptions(ctx, nil, dep)...)
+		require.True(t, sanitized)
+		assert.Contains(t, env, "ISOLATION_GRANTED=visible")
+		assert.Contains(t, env, "ISOLATION_GLOBAL=global")
+		assert.NotContains(t, env, "ISOLATION_SECRET=hidden")
+		assert.Contains(t, env, "PATH=/usr/bin")
+	})
+
+	t.Run("caller options without a sanitizer still get one", func(t *testing.T) {
+		callerOpts := []plugin.ClientOption{plugin.WithDebugLogging()}
+		env, sanitized := plugin.SpawnEnvironment(providerClientOptions(ctx, callerOpts, solution.PluginDependency{
+			Name: "bare", Kind: solution.PluginKindProvider,
+		})...)
+		require.True(t, sanitized, "a caller-supplied option list must not opt a provider out of sanitizing")
+		assert.NotContains(t, env, "ISOLATION_SECRET=hidden")
+		assert.Contains(t, env, "ISOLATION_GLOBAL=global")
+	})
+
+	t.Run("caller options are not mutated", func(t *testing.T) {
+		callerOpts := make([]plugin.ClientOption, 1, 8)
+		callerOpts[0] = plugin.WithDebugLogging()
+		_ = providerClientOptions(ctx, callerOpts, solution.PluginDependency{Name: "bare", Kind: solution.PluginKindProvider})
+		assert.Len(t, callerOpts, 1)
+		assert.Nil(t, callerOpts[:2][1], "the caller's backing array must not receive appended options")
+	})
+
+	t.Run("caller sanitizer is not duplicated", func(t *testing.T) {
+		callerOpts := []plugin.ClientOption{plugin.WithSanitizedEnv()}
+		opts := providerClientOptions(ctx, callerOpts, solution.PluginDependency{Name: "bare", Kind: solution.PluginKindProvider})
+		env, sanitized := plugin.SpawnEnvironment(opts...)
+		require.True(t, sanitized)
+		assert.NotContains(t, env, "ISOLATION_SECRET=hidden")
+	})
+}

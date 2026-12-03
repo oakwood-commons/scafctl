@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
@@ -169,13 +170,7 @@ func ResolveProviderPlugin(ctx context.Context, req ResolveProviderRequest) (*Re
 	injectHostMetadataSettings(&cfgCopy, nil)
 	injectHTTPClientSettings(ctx, &cfgCopy)
 
-	clientOpts := req.ClientOpts
-	if len(clientOpts) == 0 {
-		if appCfg := config.FromContext(ctx); appCfg != nil && appCfg.Plugins.GRPCMaxMessageSize > 0 {
-			clientOpts = append(clientOpts, plugin.WithGRPCMaxMessageSize(appCfg.Plugins.GRPCMaxMessageSize))
-		}
-		clientOpts = append(clientOpts, plugin.AuthClientOptsFromContext(ctx)...)
-	}
+	clientOpts := providerClientOptions(ctx, req.ClientOpts, dep)
 
 	clients, err := plugin.RegisterFetchedPlugins(ctx, req.Registry, results, &cfgCopy, clientOpts...)
 	if err != nil {
@@ -190,4 +185,26 @@ func ResolveProviderPlugin(ctx context.Context, req ResolveProviderRequest) (*Re
 		Fetch:      fetchMeta,
 		IsOfficial: isOfficial,
 	}, nil
+}
+
+// providerClientOptions composes the client options a provider resolved by
+// name is spawned with. When the caller supplies none it adds the configured
+// gRPC message size limit and the host auth callbacks from ctx. Whatever the
+// caller supplied, the plugin process gets the sanitized environment
+// (widened by the operator's plugins.env.allow grants) unless the caller
+// already requested it, and dep's grants (env, authHandlers, secrets). A
+// provider resolved without a declaration (dep carries no grants) therefore
+// receives the default-deny credential posture.
+func providerClientOptions(ctx context.Context, callerOpts []plugin.ClientOption, dep solution.PluginDependency) []plugin.ClientOption {
+	clientOpts := slices.Clone(callerOpts)
+	if len(clientOpts) == 0 {
+		if appCfg := config.FromContext(ctx); appCfg != nil && appCfg.Plugins.GRPCMaxMessageSize > 0 {
+			clientOpts = append(clientOpts, plugin.WithGRPCMaxMessageSize(appCfg.Plugins.GRPCMaxMessageSize))
+		}
+		clientOpts = append(clientOpts, plugin.AuthClientOptsFromContext(ctx)...)
+	}
+	if !plugin.SanitizeEnvEnabled(clientOpts...) {
+		clientOpts = append(clientOpts, plugin.SanitizedEnvOptions(ctx)...)
+	}
+	return append(clientOpts, plugin.GrantClientOptions(dep, "")...)
 }

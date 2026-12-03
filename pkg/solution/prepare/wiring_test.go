@@ -126,12 +126,15 @@ func TestOptionsFromContext_LockMode(t *testing.T) {
 func TestOptionsFromContext_GRPCMaxMessageSize(t *testing.T) {
 	t.Parallel()
 
-	t.Run("no config leaves client options empty", func(t *testing.T) {
+	t.Run("no config leaves the sanitizer-only client options", func(t *testing.T) {
 		t.Parallel()
 		opts, err := OptionsFromContext(context.Background(), CLIWiring{})
 		require.NoError(t, err)
 		cfg := applyOptions(t, opts)
-		assert.Empty(t, cfg.clientOpts)
+		// The default client options are exactly the environment sanitizer
+		// (provider plugins get a sanitized environment by default).
+		assert.True(t, plugin.SanitizeEnvEnabled(cfg.clientOpts...), "default client options must sanitize the plugin environment")
+		assert.Len(t, cfg.clientOpts, 1)
 	})
 
 	t.Run("config gRPC size adds a client option", func(t *testing.T) {
@@ -144,6 +147,7 @@ func TestOptionsFromContext_GRPCMaxMessageSize(t *testing.T) {
 		require.NoError(t, err)
 		cfg := applyOptions(t, opts)
 		assert.NotEmpty(t, cfg.clientOpts, "gRPC max message size should add a client option")
+		assert.True(t, plugin.SanitizeEnvEnabled(cfg.clientOpts...))
 	})
 }
 
@@ -152,11 +156,33 @@ func TestOptionsFromContext_DebugLogging(t *testing.T) {
 
 	optsOff, err := OptionsFromContext(context.Background(), CLIWiring{DebugLogging: false})
 	require.NoError(t, err)
-	assert.Empty(t, applyOptions(t, optsOff).clientOpts)
+	assert.False(t, plugin.DebugLoggingEnabled(applyOptions(t, optsOff).clientOpts...))
+	assert.True(t, plugin.SanitizeEnvEnabled(applyOptions(t, optsOff).clientOpts...))
 
 	optsOn, err := OptionsFromContext(context.Background(), CLIWiring{DebugLogging: true})
 	require.NoError(t, err)
-	assert.NotEmpty(t, applyOptions(t, optsOn).clientOpts)
+	assert.True(t, plugin.DebugLoggingEnabled(applyOptions(t, optsOn).clientOpts...))
+}
+
+func TestOptionsFromContext_EnvGrantsFromConfig(t *testing.T) {
+	t.Run("plugins.env.allow widens the sanitized environment", func(t *testing.T) {
+		t.Setenv("MYAPP_TOKEN", "granted")
+		t.Setenv("SSL_CERT_FILE", "/certs.pem")
+		t.Setenv("UNGRANTED_TOKEN", "hidden")
+
+		cfgIn := &config.Config{}
+		cfgIn.Plugins.Env.Allow = []string{"MYAPP_*", "SSL_CERT_FILE"}
+		ctx := config.WithConfig(context.Background(), cfgIn)
+
+		opts, err := OptionsFromContext(ctx, CLIWiring{})
+		require.NoError(t, err)
+		cfg := applyOptions(t, opts)
+		env, sanitized := plugin.SpawnEnvironment(cfg.clientOpts...)
+		require.True(t, sanitized)
+		assert.Contains(t, env, "MYAPP_TOKEN=granted")
+		assert.Contains(t, env, "SSL_CERT_FILE=/certs.pem")
+		assert.NotContains(t, env, "UNGRANTED_TOKEN=hidden")
+	})
 }
 
 func TestBuildPluginFetcherWithConfig_WarningAndStrictChainMode(t *testing.T) {

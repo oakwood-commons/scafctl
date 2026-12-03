@@ -1114,6 +1114,10 @@ type PluginsConfig struct {
 	// only digest verification is performed.
 	Signatures PluginSignaturesConfig `json:"signatures,omitempty" yaml:"signatures,omitempty" mapstructure:"signatures" doc:"Plugin signature verification configuration"`
 
+	// Env holds operator-wide environment grants for provider plugin
+	// processes with a sanitized environment.
+	Env PluginEnvConfig `json:"env,omitempty" yaml:"env,omitempty" mapstructure:"env" doc:"Environment grants for plugin processes"`
+
 	// FetchCooldown is the duration to suppress retry attempts after a plugin
 	// auto-fetch failure. Prevents repeated timeout penalties during network
 	// outages. Use Go duration syntax (e.g., "5m", "30s"). Default: 5m.
@@ -1132,7 +1136,22 @@ const (
 
 	// MaxTrustedIdentities is the maximum number of plugins.signatures.trustedIdentities entries allowed in config.
 	MaxTrustedIdentities = 50
+
+	// MaxEnvAllowEntries is the maximum number of plugins.env.allow entries
+	// allowed in config.
+	MaxEnvAllowEntries = 64
 )
+
+// PluginEnvConfig holds operator-wide environment grants for provider plugin
+// processes. Grants widen the base sanitization allowlist for every provider
+// plugin spawned with a sanitized environment on this machine.
+type PluginEnvConfig struct {
+	// Allow lists environment variable names, or name prefixes with one
+	// trailing '*', that provider plugin processes additionally receive.
+	// Proxy and certificate variables belong here rather than in the base
+	// allowlist: proxy URLs can embed credentials, so they stay opt-in.
+	Allow []string `json:"allow,omitempty" yaml:"allow,omitempty" mapstructure:"allow" doc:"Environment variable names or prefix patterns (trailing '*') granted to plugin processes" maxItems:"64"`
+}
 
 // PluginSignaturesConfig holds Sigstore/cosign verification settings for plugins.
 type PluginSignaturesConfig struct {

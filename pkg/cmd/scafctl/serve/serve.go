@@ -456,7 +456,7 @@ func (r sandboxWrappingExternalRegistry) RegisterExternal(p provider.Provider, o
 }
 
 func preloadServerClientOpts(ctx context.Context, grpcMaxMsgSize int) []plugin.ClientOption {
-	opts := []plugin.ClientOption{plugin.WithSanitizedEnv()}
+	opts := plugin.SanitizedEnvOptions(ctx)
 	opts = append(opts, plugin.AuthClientOptsFromContext(ctx)...)
 	if grpcMaxMsgSize > 0 {
 		opts = append(opts, plugin.WithGRPCMaxMessageSize(grpcMaxMsgSize))
@@ -753,6 +753,12 @@ func buildPluginPool(ctx context.Context, cfg *config.Config, fetcher *plugin.Fe
 	if authOpts := plugin.AuthClientOptsFromContext(ctx); len(authOpts) > 0 {
 		poolOpts = append(poolOpts, plugin.WithClientOptions(authOpts...))
 	}
+	// Operator-wide environment grants (plugins.env.allow) widen every
+	// sanitized pooled plugin's environment; per-plugin grants arrive with
+	// the solution dependency at Ensure time.
+	if grants := plugin.EnvGrantOptions(cfg); len(grants) > 0 {
+		poolOpts = append(poolOpts, plugin.WithClientOptions(grants...))
+	}
 	// Wire gRPC max message size from config
 	if cfg.Plugins.GRPCMaxMessageSize > 0 {
 		poolOpts = append(poolOpts, plugin.WithClientOptions(plugin.WithGRPCMaxMessageSize(cfg.Plugins.GRPCMaxMessageSize)))
@@ -803,6 +809,12 @@ func buildVersionedPluginPool(ctx context.Context, cfg *config.Config, fetcher *
 	// Wire auth host dependencies so plugins can use host auth
 	if authOpts := plugin.AuthClientOptsFromContext(ctx); len(authOpts) > 0 {
 		poolOpts = append(poolOpts, plugin.WithVersionPoolClientOptions(authOpts...))
+	}
+	// Operator-wide environment grants (plugins.env.allow) widen every
+	// sanitized pooled plugin's environment; per-plugin grants arrive with
+	// the solution dependency at Ensure time.
+	if grants := plugin.EnvGrantOptions(cfg); len(grants) > 0 {
+		poolOpts = append(poolOpts, plugin.WithVersionPoolClientOptions(grants...))
 	}
 	// Wire gRPC max message size from config
 	if cfg.Plugins.GRPCMaxMessageSize > 0 {

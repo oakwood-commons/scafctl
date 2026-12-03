@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1416,15 +1417,29 @@ func NewVersionedClient(client *Client, version, catalog string) *VersionedClien
 // plugins from directories), this loads specific binaries by path.
 // Returns the created clients (caller should Kill() them on cleanup).
 func RegisterFetchedPlugins(ctx context.Context, registry *provider.Registry, results []FetchResult, cfg *ProviderConfig, clientOpts ...ClientOption) ([]*Client, error) {
+	return RegisterFetchedPluginsDeps(ctx, registry, results, nil, cfg, clientOpts...)
+}
+
+// RegisterFetchedPluginsDeps is RegisterFetchedPlugins with the fetched
+// dependencies paired to the results by position, so each started provider
+// client receives the solution's per-plugin credential grants (env,
+// authHandlers, secrets) from its own declaration. deps may be nil or shorter
+// than results; a result without a paired dep starts with no grants, which
+// for a provider client means default deny for credentials.
+func RegisterFetchedPluginsDeps(ctx context.Context, registry *provider.Registry, results []FetchResult, deps []solution.PluginDependency, cfg *ProviderConfig, clientOpts ...ClientOption) ([]*Client, error) {
 	var clients []*Client
 
-	for _, r := range results {
+	for i, r := range results {
 		if r.Kind != solution.PluginKindProvider {
 			// Non-provider plugins are handled by RegisterFetchedAuthHandlerPlugins.
 			continue
 		}
+		spawnClientOpts := clientOpts
+		if i < len(deps) {
+			spawnClientOpts = append(slices.Clone(clientOpts), GrantClientOptions(deps[i], "")...)
+		}
 
-		client, err := NewClient(r.Path, clientOpts...)
+		client, err := NewClient(r.Path, spawnClientOpts...)
 		if err != nil {
 			// Kill any clients we've already started
 			for _, c := range clients {
@@ -1508,6 +1523,27 @@ func RegisterFetchedVersionedPlugins(
 	newWrapper WrapperFactory,
 	clientOpts ...ClientOption,
 ) ([]*VersionedClient, error) {
+	return RegisterFetchedVersionedPluginsDeps(ctx, registry, results, nil, cfg, newClient, newWrapper, clientOpts...)
+}
+
+// RegisterFetchedVersionedPluginsDeps is RegisterFetchedVersionedPlugins with
+// the fetched dependencies paired to the results by position, so each started
+// provider client receives the solution's per-plugin credential grants (env,
+// authHandlers, secrets) from its own declaration. deps may be nil or shorter
+// than results; a result without a paired dep starts with no grants, which
+// for a provider client means default deny for credentials.
+func RegisterFetchedVersionedPluginsDeps(
+	ctx context.Context,
+	registry interface {
+		RegisterExternal(provider provider.Provider, opts ...provider.VersionedRegistryOptionFunc) error
+	},
+	results []FetchResult,
+	deps []solution.PluginDependency,
+	cfg *ProviderConfig,
+	newClient ClientFactory,
+	newWrapper WrapperFactory,
+	clientOpts ...ClientOption,
+) ([]*VersionedClient, error) {
 	if newClient == nil {
 		newClient = NewClient
 	}
@@ -1523,13 +1559,16 @@ func RegisterFetchedVersionedPlugins(
 		}
 	}
 
-	for _, r := range results {
+	for i, r := range results {
 		if r.Kind != solution.PluginKindProvider {
 			// Non-provider plugins are handled by RegisterFetchedAuthHandlerPlugins.
 			continue
 		}
-
-		client, err := newClient(r.Path, clientOpts...)
+		spawnClientOpts := clientOpts
+		if i < len(deps) {
+			spawnClientOpts = append(slices.Clone(clientOpts), GrantClientOptions(deps[i], "")...)
+		}
+		client, err := newClient(r.Path, spawnClientOpts...)
 		if err != nil {
 			killAll()
 			return nil, withStage(StageSpawn, fmt.Errorf("loading plugin %s from %s: %w", r.Name, r.Path, err))

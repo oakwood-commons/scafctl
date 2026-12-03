@@ -32,6 +32,7 @@ type pluginConfig struct {
 	grpcPlugin         plugin.Plugin
 	cmdFn              func(string) *exec.Cmd // builds the exec.Cmd for the plugin binary
 	skipHostEnv        bool                   // prevent go-plugin from re-appending os.Environ() when sanitized
+	envGrants          []string               // extra environment patterns passed to a sanitized plugin
 	logger             hclog.Logger           // if nil, a null logger is used
 	startTimeout       time.Duration          // if >0, bounds plugin startup/handshake
 	grpcMaxMessageSize int                    // if >0, overrides default gRPC max message size
@@ -209,6 +210,7 @@ var safeEnvKeys = map[string]bool{
 	"HOME":    true,
 	"TMPDIR":  true,
 	"LANG":    true,
+	"LC_ALL":  true,
 	"TZ":      true,
 	"USER":    true,
 	"LOGNAME": true,
@@ -218,9 +220,8 @@ var safeEnvKeys = map[string]bool{
 	"PLUGIN_MAX_PORT": true,
 }
 
-// pluginCmd creates an exec.Cmd for a plugin binary with a sanitized
-// environment. Only safe environment variables are propagated to prevent
-// leaking secrets to external plugin processes.
+// pluginCmd creates an exec.Cmd for a plugin binary. Without a sanitizer
+// configured (below), the child inherits the full host environment.
 func pluginCmd(pluginPath string) *exec.Cmd {
 	//nolint:gosec // pluginPath is validated via digest verification before reaching here
 	cmd := exec.Command(pluginPath) //nolint:noctx // Context not available at plugin initialization time
@@ -228,28 +229,31 @@ func pluginCmd(pluginPath string) *exec.Cmd {
 }
 
 // pluginCmdSanitized creates an exec.Cmd with a minimal sanitized
-// environment. Used in API server context to prevent leaking secrets.
-func pluginCmdSanitized(pluginPath string) *exec.Cmd {
-	//nolint:gosec // pluginPath is validated via digest verification before reaching here
-	cmd := exec.Command(pluginPath) //nolint:noctx // Context not available at plugin initialization time
-	cmd.Env = safePluginEnv()
-	return cmd
+// environment: the base allowlist plus the granted patterns. Used for
+// provider plugin processes so they receive only the environment the
+// solution and operator explicitly granted them.
+func pluginCmdSanitized(grants []string) func(string) *exec.Cmd {
+	return func(pluginPath string) *exec.Cmd {
+		//nolint:gosec // pluginPath is validated via digest verification before reaching here
+		cmd := exec.Command(pluginPath) //nolint:noctx // Context not available at plugin initialization time
+		cmd.Env = composePluginEnv(nil, grants, os.Environ())
+		return cmd
+	}
 }
 
 // safePluginEnv builds a minimal environment from the current process
-// environment, keeping only keys in safeEnvKeys.
-func safePluginEnv() []string {
-	env := make([]string, 0, len(safeEnvKeys))
-	for _, kv := range os.Environ() {
-		key, _, ok := strings.Cut(kv, "=")
-		if !ok {
-			continue
-		}
-		if safeEnvKeys[key] {
-			env = append(env, kv)
-		}
+// environment, keeping only keys in safeEnvKeys plus any granted patterns.
+func safePluginEnv(grants ...[]string) []string {
+	var global, per []string
+	switch len(grants) {
+	case 0:
+	case 1:
+		global = grants[0]
+	default:
+		global = grants[0]
+		per = grants[1]
 	}
-	return env
+	return composePluginEnv(global, per, os.Environ())
 }
 
 // discoverExecutables scans the given directories for executable files and
@@ -339,6 +343,7 @@ type clientOptions struct {
 	secretScope        string        // WithSecretScope handler name; applied by applySecretScope at build time
 	secretScopeSet     bool          // WithSecretScope was called (an empty name means fail-closed, not "unset")
 	sanitizeEnv        bool          // strip sensitive env vars from plugin process
+	envGrants          []string      // extra env patterns added to the sanitized allowlist
 	debugLog           bool          // emit plugin startup/lifecycle debug traces
 	startTimeout       time.Duration // bounds plugin startup/handshake
 	grpcMaxMessageSize int           // overrides default gRPC max message size
@@ -453,12 +458,48 @@ func DebugLoggingEnabled(opts ...ClientOption) bool {
 	return resolveClientOptions(opts).debugLog
 }
 
+// SanitizeEnvEnabled reports whether a plugin client built with opts restricts
+// the plugin process environment via WithSanitizedEnv. It lets callers avoid
+// appending a duplicate sanitizer when composing spawn options.
+func SanitizeEnvEnabled(opts ...ClientOption) bool {
+	return resolveClientOptions(opts).sanitizeEnv
+}
+
+// SpawnEnvironment returns the environment a provider plugin client built
+// with opts would start its process with, computed from the current process
+// environment. sanitized is false when the client inherits the full host
+// environment (env is then nil). It lets callers and tests verify option
+// composition without starting a plugin process.
+func SpawnEnvironment(opts ...ClientOption) (env []string, sanitized bool) {
+	o := resolveClientOptions(opts)
+	if !o.sanitizeEnv {
+		return nil, false
+	}
+	return composePluginEnv(nil, o.envGrants, os.Environ()), true
+}
+
 // WithSanitizedEnv restricts the environment variables passed to the plugin
-// process. Only safe variables (PATH, HOME, TMPDIR, etc.) are inherited.
-// Use this in API server contexts to prevent leaking secrets to plugins.
+// process to the base allowlist plus any granted patterns (see WithEnvGrants).
+// Use this wherever a plugin process should not inherit host credentials.
 func WithSanitizedEnv() ClientOption {
 	return func(o *clientOptions) {
 		o.sanitizeEnv = true
+	}
+}
+
+// WithEnvGrants adds environment variable grant patterns (exact names or
+// prefixes with one trailing '*') a plugin process with a sanitized
+// environment additionally receives. Synonymous with an operator's config
+// plugins.env.allow, this is the embedder API for the per-plugin half of the
+// grant model: the base allowlist stays fixed and the caller decides which
+// names to widen it with. Grants are ignored when the environment is not
+// sanitized (for example the interactive MCP pool, keep broad by design).
+func WithEnvGrants(patterns ...string) ClientOption {
+	return func(o *clientOptions) {
+		if len(patterns) == 0 {
+			return
+		}
+		o.envGrants = append(o.envGrants, patterns...)
 	}
 }
 
@@ -512,7 +553,7 @@ func buildPluginClient[T any](
 
 	cmdFn := pluginCmd
 	if o.sanitizeEnv {
-		cmdFn = pluginCmdSanitized
+		cmdFn = pluginCmdSanitized(o.envGrants)
 	}
 
 	var hcLogger hclog.Logger
@@ -567,6 +608,7 @@ func newClientWithConnector(
 				grpcPlugin:         &GRPCPlugin{HostDeps: deps},
 				cmdFn:              cmdFn,
 				skipHostEnv:        o.sanitizeEnv,
+				envGrants:          o.envGrants,
 				logger:             logger,
 				startTimeout:       o.startTimeout,
 				grpcMaxMessageSize: o.grpcMaxMessageSize,

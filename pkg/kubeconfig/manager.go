@@ -104,6 +104,12 @@ func (m *Manager) ensure(ctx context.Context) (provider.Provider, error) {
 		BinaryName: m.binaryName,
 	}
 	clientOpts := plugin.AuthClientOptsFromContext(ctx)
+	// The kubeconfig provider is a provider plugin spawned outside a solution
+	// declaration, so it carries no per-solution grants: like every provider
+	// plugin on a CLI path it gets the sanitized environment (base allowlist
+	// plus the operator's plugins.env.allow grants) and default-deny
+	// credentials.
+	clientOpts = append(clientOpts, plugin.SanitizedEnvOptions(ctx)...)
 	before := nameSet(m.registry.List())
 	clients, err := plugin.RegisterFetchedPlugins(ctx, m.registry, results, pluginCfg, clientOpts...)
 	if err != nil {

@@ -931,6 +931,73 @@ func TestPluginSignaturesConfig_TagsMatchRuntimeLimits(t *testing.T) {
 	}
 }
 
+func TestPluginEnvConfig_Validate(t *testing.T) {
+	t.Parallel()
+
+	many := make([]string, MaxEnvAllowEntries+1)
+	for i := range many {
+		many[i] = "VAR"
+	}
+
+	tests := []struct {
+		name    string
+		allow   []string
+		wantErr string
+	}{
+		{name: "empty is valid"},
+		{name: "exact names and prefixes", allow: []string{"HTTPS_PROXY", "SSL_CERT_FILE", "MYAPP_*", "_UNDERSCORE"}},
+		{name: "at the entry cap", allow: many[:MaxEnvAllowEntries]},
+		{name: "over the entry cap", allow: many, wantErr: fmt.Sprintf("allow: %d entries exceed the maximum of %d", MaxEnvAllowEntries+1, MaxEnvAllowEntries)},
+		{name: "bare star", allow: []string{"*"}, wantErr: `allow[0]: "*"`},
+		{name: "two stars", allow: []string{"MYAPP**"}, wantErr: `allow[0]: "MYAPP**"`},
+		{name: "star in the middle", allow: []string{"MY*APP"}, wantErr: `allow[0]: "MY*APP"`},
+		{name: "leading digit", allow: []string{"1APP"}, wantErr: `allow[0]: "1APP"`},
+		{name: "hyphen", allow: []string{"OK", "MY-APP"}, wantErr: `allow[1]: "MY-APP"`},
+		{name: "empty entry", allow: []string{""}, wantErr: `allow[0]: ""`},
+		{name: "whitespace", allow: []string{"MY APP"}, wantErr: `allow[0]: "MY APP"`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := &Config{Plugins: PluginsConfig{Env: PluginEnvConfig{Allow: tt.allow}}}
+			err := cfg.Validate()
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "env: "+tt.wantErr)
+		})
+	}
+
+	var nilEnv *PluginEnvConfig
+	assert.NoError(t, nilEnv.Validate())
+}
+
+func TestValidPluginEnvGrant(t *testing.T) {
+	t.Parallel()
+
+	for _, entry := range []string{"MYAPP_TOKEN", "MYAPP_*", "A", "_X", "a1_*", "PATH"} {
+		assert.True(t, ValidPluginEnvGrant(entry), "%q should be valid", entry)
+	}
+	for _, entry := range []string{"", "*", "MYAPP**", "1ABC", "MY-APP", "-X", "MYAPP_*X", "a b"} {
+		assert.False(t, ValidPluginEnvGrant(entry), "%q should be invalid", entry)
+	}
+}
+
+func TestPluginEnvConfig_TagMatchesRuntimeLimit(t *testing.T) {
+	t.Parallel()
+
+	field, ok := reflect.TypeOf(PluginEnvConfig{}).FieldByName("Allow")
+	require.True(t, ok)
+	raw, ok := field.Tag.Lookup("maxItems")
+	require.True(t, ok, "Allow is missing its `maxItems` tag")
+	got, err := strconv.Atoi(raw)
+	require.NoError(t, err)
+	assert.Equal(t, MaxEnvAllowEntries, got)
+}
+
 func TestNormalizeCIDR(t *testing.T) {
 	t.Parallel()
 

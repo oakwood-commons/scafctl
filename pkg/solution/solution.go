@@ -233,6 +233,14 @@ type PluginDependency struct {
 
 	// Source records the resolved OCI origin (registry/artifact) for this plugin.
 	Source *PluginSource `json:"source,omitempty" yaml:"source,omitempty" doc:"Resolved OCI source (registry and artifact) for this plugin" required:"false"`
+
+	// Env lists environment variables this plugin's process additionally
+	// receives when the host sanitizes plugin environments. Entries are exact
+	// variable names or prefixes with one trailing '*' (e.g. MYAPP_*). They
+	// widen the base allowlist for this plugin alone; the operator-wide half
+	// lives in config plugins.env.allow. Ignored for sessions that keep the
+	// full host environment (interactive MCP) and for auth-handler plugins.
+	Env []string `json:"env,omitempty" yaml:"env,omitempty" doc:"Environment variable names or prefix patterns (trailing '*') granted to this plugin's process" maxItems:"64" example:"[\"MYAPP_*\"]"`
 }
 
 // PluginSource records the resolved OCI origin of a sourced plugin dependency.

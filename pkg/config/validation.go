@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -184,7 +185,40 @@ func (p *PluginsConfig) Validate() error {
 	if err := p.Signatures.Validate(); err != nil {
 		return fmt.Errorf("signatures: %w", err)
 	}
+	if err := p.Env.Validate(); err != nil {
+		return fmt.Errorf("env: %w", err)
+	}
 	return nil
+}
+
+// Validate validates the plugin environment grant configuration. Syntax is
+// checked even for empty grants so a typo fails on config load, not at
+// plugin spawn time.
+func (e *PluginEnvConfig) Validate() error {
+	if e == nil {
+		return nil
+	}
+	if len(e.Allow) > MaxEnvAllowEntries {
+		return fmt.Errorf("allow: %d entries exceed the maximum of %d", len(e.Allow), MaxEnvAllowEntries)
+	}
+	for i, entry := range e.Allow {
+		if !ValidPluginEnvGrant(entry) {
+			return fmt.Errorf("allow[%d]: %q is not a variable name or a prefix with one trailing '*' (e.g. MYAPP_*)", i, entry)
+		}
+	}
+	return nil
+}
+
+// pluginEnvGrantPattern accepts an exact environment variable name or a name
+// prefix with exactly one trailing '*'.
+var pluginEnvGrantPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\*?$`)
+
+// ValidPluginEnvGrant reports whether entry is a syntactically valid plugin
+// environment grant: an exact variable name, or a name prefix followed by one
+// trailing '*'. It is the single definition shared by the operator config
+// (plugins.env.allow) and the per-plugin declaration (bundle.plugins[].env).
+func ValidPluginEnvGrant(entry string) bool {
+	return pluginEnvGrantPattern.MatchString(entry)
 }
 
 // Validate validates the plugin signature verification configuration.

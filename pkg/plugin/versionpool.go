@@ -617,6 +617,9 @@ func (vp *VersionPool) startAndRegister(ctx context.Context, entry *poolEntry, r
 	defer func() { endSpan(span, spawnErr) }()
 
 	clientOpts := buildSpawnClientOpts(vp.opts.sanitizeEnv, vp.opts.clientOpts)
+	// Per-declaration credential grants: the entry's dependency carries the
+	// solution's grants (env, authHandlers, secrets) for this plugin.
+	clientOpts = append(clientOpts, GrantClientOptions(entry.dep, "")...)
 	client, err := vp.opts.newClient(result.Path, clientOpts...)
 	if err != nil {
 		spawnErr = withStage(StageSpawn, fmt.Errorf("starting process: %w", err))

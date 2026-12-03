@@ -192,7 +192,7 @@ func TestPluginCmd_HasSanitizedEnv(t *testing.T) {
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "should-not-leak")
 	t.Setenv("PATH", "/usr/bin")
 
-	cmd := pluginCmdSanitized("/fake/plugin/binary")
+	cmd := pluginCmdSanitized(nil)("/fake/plugin/binary")
 
 	require.NotNil(t, cmd)
 	assert.Contains(t, cmd.Args[0], "/fake/plugin/binary")
@@ -203,6 +203,7 @@ func TestPluginCmd_HasSanitizedEnv(t *testing.T) {
 	envMap := envToMap(cmd.Env)
 	assert.Contains(t, envMap, "PATH")
 	assert.NotContains(t, envMap, "AWS_SECRET_ACCESS_KEY")
+	assert.Contains(t, cmd.Env, "PATH=/usr/bin")
 }
 
 func TestPluginCmd_UnsanitizedInheritsAll(t *testing.T) {
