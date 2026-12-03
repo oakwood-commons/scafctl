@@ -455,6 +455,10 @@ func (r sandboxWrappingExternalRegistry) RegisterExternal(p provider.Provider, o
 	return r.inner.RegisterExternal(plugin.WrapAPISandboxedProvider(p), opts...)
 }
 
+func (r sandboxWrappingExternalRegistry) UnregisterExternal(name string, v *semver.Version, opts ...provider.VersionedRegistryOptionFunc) error {
+	return r.inner.UnregisterExternal(name, v, opts...)
+}
+
 func preloadServerClientOpts(ctx context.Context, grpcMaxMsgSize int) []plugin.ClientOption {
 	opts := []plugin.ClientOption{plugin.WithSanitizedEnv()}
 	opts = append(opts, plugin.AuthClientOptsFromContext(ctx)...)

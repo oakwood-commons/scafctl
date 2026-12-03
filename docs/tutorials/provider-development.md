@@ -1389,7 +1389,10 @@ scafctl --log-level -1 run solution -f solution.yaml
 | Issue | Cause | Solution |
 |-------|-------|----------|
 | "plugin not found" | Wrong path or not executable | Check `chmod +x` and path |
-| "handshake failed" | Version mismatch | Rebuild with same scafctl version |
+| "handshake version N announced by plugin ... does not match" | The plugin was built for a different plugin generation than this application | Rebuild the plugin with a `scafctl-plugin-sdk` release that matches this application, or use the release of the application it was built for |
+| "protocol version 1 reported by plugin ... is not supported" | The plugin reports a protocol version below the minimum | Rebuild the plugin with a newer `scafctl-plugin-sdk` |
+| "... predates plugin protocol versioning" (a warning) | The plugin reports no protocol version | It still loads; rebuild with a newer SDK before the next major release |
+| "skipping plugin ..." or "plugin skipped: ..." (a warning) | A directory scan (`--plugin-dir`) found an executable it could not load as a plugin | The text says why; remove the file from the directory if it is not a plugin |
 | "unknown provider" | Typo in provider name | Check `GetProviders()` return |
 | "connection refused" | Plugin crashed on startup | Run plugin manually to see error |
 
@@ -1397,7 +1400,7 @@ scafctl --log-level -1 run solution -f solution.yaml
 
 1. **Process isolation**: Plugins run in separate processes
 2. **Credential handling**: Use `SensitiveFields` and `schemahelper.WithWriteOnly()` -- fields are transmitted so the host masks them in logs
-3. **Handshake validation**: Protocol includes version handshake
+3. **Handshake validation**: scafctl verifies the magic cookie and handshake version before any message is exchanged, then checks the protocol version the plugin reports when it configures it
 4. **Input validation**: Always validate inputs even after schema validation
 
 ## Next Steps

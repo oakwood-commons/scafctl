@@ -22,6 +22,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -37,6 +38,11 @@ type GRPCPlugin struct {
 	// HostDeps holds host-side dependencies for the HostService callback server.
 	// Set by the host before starting the plugin. Nil on the plugin side.
 	HostDeps *HostServiceDeps
+
+	// peer names the plugin process the host-side client talks to, so the
+	// diagnostics it produces can identify the plugin. Set by the host; zero on
+	// the plugin side.
+	peer pluginPeer
 }
 
 // GRPCServer registers the gRPC server (plugin side).
@@ -73,6 +79,7 @@ func (p *GRPCPlugin) GRPCClient(ctx context.Context, broker *plugin.GRPCBroker, 
 		client:        proto.NewPluginServiceClient(c),
 		broker:        broker,
 		hostServiceID: hostServiceID,
+		peer:          p.peer,
 	}, nil
 }
 
@@ -515,6 +522,7 @@ type GRPCClient struct {
 	client        proto.PluginServiceClient
 	broker        *plugin.GRPCBroker
 	hostServiceID uint32
+	peer          pluginPeer
 }
 
 // HostServiceID returns the broker service ID of the HostService callback server.
@@ -624,11 +632,21 @@ func (c *GRPCClient) ConfigureProvider(ctx context.Context, providerName string,
 		ProtocolVersion: PluginProtocolVersion,
 	})
 	if err != nil {
-		// Older plugins may not implement ConfigureProvider.
+		// A plugin that predates ConfigureProvider also predates protocol
+		// versioning: it reports no version, which is accepted with a warning.
 		if s, ok := status.FromError(err); ok && s.Code() == codes.Unimplemented {
-			return nil
+			return c.peer.verifyProtocol(ctx, solution.PluginKindProvider, 0)
 		}
 		return err
+	}
+
+	// A failed configure with no version says nothing about the plugin's
+	// version, so only an error-free reply, or one that does name a version,
+	// is held to the version contract.
+	if resp.GetError() == "" || resp.GetProtocolVersion() != 0 {
+		if vErr := c.peer.verifyProtocol(ctx, solution.PluginKindProvider, resp.GetProtocolVersion()); vErr != nil {
+			return vErr
+		}
 	}
 
 	if resp.Error != "" {

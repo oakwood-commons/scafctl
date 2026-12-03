@@ -88,13 +88,14 @@ func TestAuthHandlerWrapper_ApplyOverrides_PreservesAuthCallbackPages(t *testing
 		AuthCallbackPages: pages,
 	}
 
-	registered := configureAndRegisterAuthHandlers(
+	registered, regErr := configureAndRegisterAuthHandlers(
 		context.Background(),
 		registry,
 		ahClient,
 		[]AuthHandlerInfo{{Name: "entra", DisplayName: "Entra"}},
 		initialCfg,
 	)
+	require.NoError(t, regErr)
 	require.Equal(t, []string{"entra"}, registered)
 
 	h, ok := registry.GetRegistered("entra")
