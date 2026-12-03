@@ -38,31 +38,40 @@ compatibility for removed behavior.
 
 ## Build, test, lint
 
-The project uses `task` (go-task/task). Always use `task lint` rather than raw
-golangci-lint (it uses a pinned version).
+The project dogfoods its root [`actions.yaml`](actions.yaml) via
+`./dist/scafctl run action <name>` (bootstrap `./dist/scafctl` with `go build`
+on a fresh checkout). Always run `lint` / `lint-changed` via `actions.yaml`
+rather than raw `golangci-lint` so the pinned tool version in `.tool/` is used.
 
 ~~~bash
-# Build
-go build -ldflags "-w -X main.BuildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ) -X main.BuildVersion=dev -X main.Commit=$(git rev-parse HEAD)" -o dist/scafctl ./cmd/scafctl/scafctl.go
+# Bootstrap (fresh checkout) or rebuild CLI
+go build -trimpath -o dist/scafctl ./cmd/scafctl/scafctl.go
+./dist/scafctl run action build
 
 # Test
-go test ./...                    # all tests (add -race for race detection)
+./dist/scafctl run action test             # fast unit/package tests
+./dist/scafctl run action test-unit        # unit tests with atomic coverage
+./dist/scafctl run action test-race        # unit tests with -race detector
+./dist/scafctl run action test-integration # API + CLI + functional + solution-lint suites
+./dist/scafctl run action test-e2e         # e2e Ginkgo suites
 
-# Lint
-task lint                         # pinned golangci-lint
-task lint:fix                    # lint + auto-fix
-task lint:changed                 # only issues this branch introduced (vs merge base)
+# Lint & module tidiness
+./dist/scafctl run action lint             # pinned golangci-lint (root + e2e)
+./dist/scafctl run action lint-fix         # lint + auto-fix
+./dist/scafctl run action lint-changed     # only issues this branch introduced (vs merge base)
+./dist/scafctl run action mod-tidy         # verify root + e2e go.mod/go.sum are tidy
 ~~~
 
-- Before every commit, run `task lint:changed` and confirm it reports **no new
-  issues** -- plain `task lint` always exits non-zero due to pre-existing
-  findings in untouched files; `lint:changed` is the gate.
-- After any change, run `task test:e2e` (e2e is slow -- run it **once**, tee
-  output to a file under `temp/`, and grep the file; never re-run just to read
-  it differently). Targeted unit tests for iteration: `go test ./pkg/<pkg>/...`.
-- Security scanning: `gosec ./...`.
+- Before every commit, run `./dist/scafctl run action lint-changed` and confirm
+  it reports **no new issues** -- plain `lint` may exit non-zero due to
+  pre-existing findings in untouched files; `lint-changed` is the gate.
+- After any change, run `./dist/scafctl run action test-integration` and
+  `./dist/scafctl run action test-e2e` (run slow suites **once**, tee output to
+  a file under `temp/`, and grep the file; never re-run just to read it
+  differently). Targeted unit tests for iteration: `go test ./pkg/<pkg>/...`.
+- Security scanning: `gosec ./...` (or `./dist/scafctl run action security-scan`).
 - Scratch files go in the gitignored `temp/`; never commit them. Coverage
-  profiles also go to `temp/` (`go test -coverprofile temp/cover.out ...`),
+  profiles go to `.cache/cover/` or `temp/` (`go test -coverprofile temp/cover.out ...`),
   never the repo root.
 
 ## Validate an issue before implementing it

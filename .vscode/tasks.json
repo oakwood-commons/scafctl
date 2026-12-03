@@ -4,128 +4,237 @@
     {
       "label": "build",
       "type": "shell",
-      "command": "task",
-      "args": ["build"],
+      "command": "${workspaceFolder}/dist/scafctl",
+      "windows": {
+        "command": "${workspaceFolder}\\dist\\scafctl.exe"
+      },
+      "args": ["run", "action", "build"],
       "group": {
         "kind": "build",
         "isDefault": true
       },
       "problemMatcher": ["$go"],
-      "detail": "Build scafctl binary"
+      "detail": "Build scafctl binary into dist/scafctl"
     },
     {
       "label": "test",
       "type": "shell",
-      "command": "task",
-      "args": ["test"],
+      "command": "${workspaceFolder}/dist/scafctl",
+      "windows": {
+        "command": "${workspaceFolder}\\dist\\scafctl.exe"
+      },
+      "args": ["run", "action", "test"],
       "group": {
         "kind": "test",
         "isDefault": true
       },
       "problemMatcher": ["$go"],
-      "detail": "Run all unit tests"
+      "detail": "Run fast unit and package tests"
     },
     {
-      "label": "test:e2e",
+      "label": "test-unit",
       "type": "shell",
-      "command": "task",
-      "args": ["test:e2e"],
+      "command": "${workspaceFolder}/dist/scafctl",
+      "windows": {
+        "command": "${workspaceFolder}\\dist\\scafctl.exe"
+      },
+      "args": ["run", "action", "test-unit"],
       "group": "test",
       "problemMatcher": ["$go"],
-      "detail": "Run unit + integration tests"
+      "detail": "Run unit tests with atomic coverage"
     },
     {
-      "label": "test:race",
+      "label": "test-race",
       "type": "shell",
-      "command": "task",
-      "args": ["test:race"],
+      "command": "${workspaceFolder}/dist/scafctl",
+      "windows": {
+        "command": "${workspaceFolder}\\dist\\scafctl.exe"
+      },
+      "args": ["run", "action", "test-race"],
       "group": "test",
       "problemMatcher": ["$go"],
-      "detail": "Run tests with race detector"
+      "detail": "Run unit tests with Go race detector"
+    },
+    {
+      "label": "test-functional",
+      "type": "shell",
+      "command": "${workspaceFolder}/dist/scafctl",
+      "windows": {
+        "command": "${workspaceFolder}\\dist\\scafctl.exe"
+      },
+      "args": ["run", "action", "test-functional"],
+      "group": "test",
+      "detail": "Run functional solution integration tests"
+    },
+    {
+      "label": "test-integration",
+      "type": "shell",
+      "command": "${workspaceFolder}/dist/scafctl",
+      "windows": {
+        "command": "${workspaceFolder}\\dist\\scafctl.exe"
+      },
+      "args": ["run", "action", "test-integration"],
+      "group": "test",
+      "problemMatcher": ["$go"],
+      "detail": "Run API, CLI, and functional solution integration tests"
+    },
+    {
+      "label": "test-e2e",
+      "type": "shell",
+      "command": "${workspaceFolder}/dist/scafctl",
+      "windows": {
+        "command": "${workspaceFolder}\\dist\\scafctl.exe"
+      },
+      "args": ["run", "action", "test-e2e"],
+      "group": "test",
+      "problemMatcher": ["$go"],
+      "detail": "Run end-to-end Ginkgo test suites in e2e/"
     },
     {
       "label": "lint",
       "type": "shell",
-      "command": "task",
-      "args": ["lint"],
+      "command": "${workspaceFolder}/dist/scafctl",
+      "windows": {
+        "command": "${workspaceFolder}\\dist\\scafctl.exe"
+      },
+      "args": ["run", "action", "lint"],
       "problemMatcher": ["$go"],
       "detail": "Run golangci-lint (pinned version)"
     },
     {
-      "label": "lint:fix",
+      "label": "lint-changed",
       "type": "shell",
-      "command": "task",
-      "args": ["lint:fix"],
+      "command": "${workspaceFolder}/dist/scafctl",
+      "windows": {
+        "command": "${workspaceFolder}\\dist\\scafctl.exe"
+      },
+      "args": ["run", "action", "lint-changed"],
+      "problemMatcher": ["$go"],
+      "detail": "Lint only findings introduced since the merge base"
+    },
+    {
+      "label": "lint-fix",
+      "type": "shell",
+      "command": "${workspaceFolder}/dist/scafctl",
+      "windows": {
+        "command": "${workspaceFolder}\\dist\\scafctl.exe"
+      },
+      "args": ["run", "action", "lint-fix"],
       "problemMatcher": ["$go"],
       "detail": "Run golangci-lint with auto-fix"
     },
     {
-      "label": "vet",
+      "label": "lint-solutions",
       "type": "shell",
-      "command": "task",
-      "args": ["vet"],
-      "problemMatcher": ["$go"],
-      "detail": "Run go vet"
+      "command": "${workspaceFolder}/dist/scafctl",
+      "windows": {
+        "command": "${workspaceFolder}\\dist\\scafctl.exe"
+      },
+      "args": ["run", "action", "lint-solutions"],
+      "detail": "Lint actions.yaml, solution examples, and integration solutions"
     },
     {
       "label": "format",
       "type": "shell",
-      "command": "task",
-      "args": ["format"],
-      "detail": "Run gofumpt + goimports"
+      "command": "${workspaceFolder}/dist/scafctl",
+      "windows": {
+        "command": "${workspaceFolder}\\dist\\scafctl.exe"
+      },
+      "args": ["run", "action", "format"],
+      "detail": "Run goimports + gofumpt and tidy modules"
     },
     {
-      "label": "coverage",
+      "label": "format-check",
       "type": "shell",
-      "command": "task",
-      "args": ["coverage"],
-      "group": "test",
-      "problemMatcher": ["$go"],
-      "detail": "Run tests with coverage"
+      "command": "${workspaceFolder}/dist/scafctl",
+      "windows": {
+        "command": "${workspaceFolder}\\dist\\scafctl.exe"
+      },
+      "args": ["run", "action", "format-check"],
+      "detail": "Verify Go source formatting"
     },
     {
-      "label": "coverage:html",
+      "label": "mod-tidy",
       "type": "shell",
-      "command": "task",
-      "args": ["coverage:html"],
-      "group": "test",
-      "detail": "Generate and open HTML coverage report"
+      "command": "${workspaceFolder}/dist/scafctl",
+      "windows": {
+        "command": "${workspaceFolder}\\dist\\scafctl.exe"
+      },
+      "args": ["run", "action", "mod-tidy"],
+      "detail": "Check root and e2e go.mod/go.sum tidiness"
     },
     {
       "label": "bench",
       "type": "shell",
-      "command": "task",
-      "args": ["bench"],
+      "command": "${workspaceFolder}/dist/scafctl",
+      "windows": {
+        "command": "${workspaceFolder}\\dist\\scafctl.exe"
+      },
+      "args": ["run", "action", "bench"],
       "problemMatcher": ["$go"],
       "detail": "Run benchmarks"
     },
     {
       "label": "vulncheck",
       "type": "shell",
-      "command": "task",
-      "args": ["vulncheck"],
+      "command": "${workspaceFolder}/dist/scafctl",
+      "windows": {
+        "command": "${workspaceFolder}\\dist\\scafctl.exe"
+      },
+      "args": ["run", "action", "vulncheck"],
       "detail": "Run govulncheck"
     },
     {
-      "label": "security:scan",
+      "label": "security-scan",
       "type": "shell",
-      "command": "task",
-      "args": ["security:scan"],
-      "detail": "Run gosec security scanner"
+      "command": "${workspaceFolder}/dist/scafctl",
+      "windows": {
+        "command": "${workspaceFolder}\\dist\\scafctl.exe"
+      },
+      "args": ["run", "action", "security-scan"],
+      "detail": "Run go mod verify, govulncheck, and gosec"
     },
     {
       "label": "clean",
       "type": "shell",
-      "command": "task",
-      "args": ["clean"],
+      "command": "go",
+      "args": ["run", "./cmd/scafctl/scafctl.go", "run", "action", "clean"],
+      "options": {
+        "env": {
+          "GOWORK": "off"
+        }
+      },
       "detail": "Clean build artifacts and caches"
     },
     {
-      "label": "mod",
+      "label": "vscode-install",
       "type": "shell",
-      "command": "task",
-      "args": ["mod"],
-      "detail": "Run go mod tidy + verify"
+      "command": "${workspaceFolder}/dist/scafctl",
+      "windows": {
+        "command": "${workspaceFolder}\\dist\\scafctl.exe"
+      },
+      "args": ["run", "action", "vscode-install"],
+      "detail": "Install VS Code extension npm dependencies"
+    },
+    {
+      "label": "vscode-build",
+      "type": "shell",
+      "command": "${workspaceFolder}/dist/scafctl",
+      "windows": {
+        "command": "${workspaceFolder}\\dist\\scafctl.exe"
+      },
+      "args": ["run", "action", "vscode-build"],
+      "detail": "Type-check, lint, test, and bundle VS Code extension"
+    },
+    {
+      "label": "vscode-package",
+      "type": "shell",
+      "command": "${workspaceFolder}/dist/scafctl",
+      "windows": {
+        "command": "${workspaceFolder}\\dist\\scafctl.exe"
+      },
+      "args": ["run", "action", "vscode-package"],
+      "detail": "Bundle and package VS Code extension (.vsix)"
     }
   ]
 }

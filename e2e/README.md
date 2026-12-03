@@ -21,14 +21,8 @@ files that serve different purposes:
   tests compile the code in your working tree (via a `replace` in
   `e2e/go.mod` pointing at `../`), not a pinned version from `e2e/go.sum`.
 
-In practice you rarely set `GOWORK` by hand -- the `test:e2e:go` task does it
-for you (see "Running the suite").
-
-**Naming gotcha:** `task test:e2e` (no `:go` suffix) does **not** run this
-module. It runs unit test coverage, solution linting, and
-`tests/integration/`. The Ginkgo suites in this directory are run by
-`task test:e2e:go`. If you're looking for "did my new e2e spec run," use
-`test:e2e:go`.
+In practice you rarely set `GOWORK` by hand -- the `test-e2e` action in the
+root `actions.yaml` sets it for you (see "Running the suite").
 
 ## Ginkgo and Gomega primer
 
@@ -187,31 +181,31 @@ entrypoint file.
 
 From the repo root, run everything the e2e module owns:
 
-```bash
-task test:e2e:go
-```
+~~~bash
+scafctl run action test-e2e
+~~~
 
 Iterating on one package while writing a spec:
 
-```bash
+~~~bash
 cd e2e
 GOWORK=./go.work go test ./suite/package/... -run TestPackage
-```
+~~~
 
 Skip rebuilding the binary on every iteration by pointing at a binary you
 already built:
 
-```bash
-task build
+~~~bash
+scafctl run action build
 SCAFCTL_PATH="$(pwd)/dist/scafctl" GOWORK=./e2e/go.work go test ./e2e/suite/package/...
-```
+~~~
 
 ## Conventions and pitfalls
 
 - **Isolation per test, not per suite.** Call `NewIsolatedEnv()` in
   `BeforeEach`, not `BeforeSuite` -- sharing one temp dir/catalog across `It`
   blocks makes failures order-dependent and breaks `-p`/shuffle-safe runs
-  (the task runs with `-shuffle=on`).
+  (the `test-e2e` action runs with `-shuffle=on`).
 - **Don't reach into the host environment.** No real `$HOME`, no real
   `~/.scafctl`, no live network calls to the official catalog -- that's what
   `NewIsolatedEnv`'s config (`disableOfficialCatalog: true`) is for.

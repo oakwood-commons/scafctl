@@ -427,7 +427,7 @@ After the plugin is validated and published:
 5. **Run full e2e**:
 
 ~~~bash
-task test:e2e 2>&1 | tee /tmp/e2e-results.txt | tail -5
+./dist/scafctl run action test-integration && ./dist/scafctl run action test-e2e
 ~~~
 
 ## Lessons Learned from the Pilot

@@ -1,161 +1,133 @@
 # GitHub Actions Workflows
 
 This directory contains GitHub Actions workflows for automated CI/CD pipelines.
+All build, lint, test, cross-compilation, and release commands are defined in
+the repository root [`actions.yaml`](../../actions.yaml) and invoked identically
+locally and in CI via `scafctl run action <name>`.
 
 ## Workflows
 
-### 1. **`pr-checks.yml`** - Pull Request Checks
+### 1. **`test.yml`** -- CI
 
-- **Triggers**: On pull requests to `main` or `develop` branches
+- **Triggers**: Pull requests to `main` or `develop` (`opened`, `synchronize`,
+  `reopened`, `ready_for_review`, `labeled`; ignoring docs-only edits), pushes
+  to `main`, and on-demand `workflow_dispatch` (`suite`: `full`, `smoke`,
+  `lint`, `unit`, `race`, `integration`, `e2e`, `cross-compile`, `sdk`)
+- **On-Demand Dispatch** (GitHub UI **Actions -> CI -> Run workflow** dropdown,
+  or via `gh` CLI on any branch without cancel-in-progress collisions across
+  different suites):
+  ~~~bash
+  gh workflow run test.yml --ref <branch> -f suite=full
+  gh workflow run test.yml --ref <branch> -f suite=race
+  ~~~
+- **Always-On Smoke Tier** (runs on every PR and push in ~60-90s, and when
+  `workflow_dispatch` `suite` is `full` or `smoke`):
+  - `smoke` (`Build & Smoke`): builds `./dist/scafctl`, runs
+    `./dist/scafctl lint -f actions.yaml`, verifies `CGO_ENABLED=0` Linux and
+    `windows/amd64` compilation across `./...`, and runs
+    `./dist/scafctl run action mod-tidy`
+- **Full Parallel Matrix** (runs automatically on PR/push when
+  `github.repository_owner == 'oakwood-commons'` or repository variable
+  `CI_FULL == 'true'`, on any pull request with `ci:full` or the suite's
+  `ci:*` label, or via `workflow_dispatch` with `suite=full` or `suite=<name>`):
+  - `lint` (`ci:full` or `ci:lint`): caches `.tool`, `.cache/golangci-lint`,
+    and OCI plugins; runs `./dist/scafctl run action lint`, `mod-tidy`, and
+    `vulncheck`
+  - `test-unit` (`ci:full` or `ci:unit`): runs
+    `./dist/scafctl run action test-unit` (atomic coverage) and uploads
+    `.cache/cover/coverage.txt` to Codecov
+  - `test-race` (`ci:full` or `ci:race`): runs
+    `./dist/scafctl run action test-race` (`-race` detector across unit
+    packages)
+  - `test-integration-api` (`ci:full` or `ci:integration`): runs
+    `./dist/scafctl run action test-integration-api`
+  - `test-integration-cli` (`ci:full` or `ci:integration`): runs
+    `./dist/scafctl run action test-integration-cli`
+  - `test-functional` (`ci:full` or `ci:integration`): runs
+    `./dist/scafctl run action test-functional`,
+    `./dist/scafctl run action lint-solutions`, and workflow script tests
+  - `test-e2e` (`ci:full` or `ci:e2e`): runs `./dist/scafctl run action test-e2e`
+  - `cross-compile` (`ci:full` or `ci:cross-compile`): 5-target matrix
+    (`windows/amd64`, `windows/arm64`, `darwin/amd64`, `darwin/arm64`,
+    `linux/arm64`) running
+    `./dist/scafctl run action cross-compile goos=<os> goarch=<arch>`
+  - `plugin-sdk-compat` (`ci:full` or `ci:sdk`): verifies the echo plugin builds
+    with SDK-only dependencies
+
+### 2. **`release.yml`** -- Release
+
+- **Triggers**: Version tags (`v*`)
 - **Jobs**:
-  - ✅ Runs `task lint` to check code quality
-  - ✅ Runs `task test` to run the test suite
-- **Features**:
-  - Skips runs when only documentation files change
-  - Uses Go version from `go.mod`
-  - Caches Go modules for faster builds
-  - Full git history for proper versioning
+  - `test` (Verify): runs `./dist/scafctl run action cross-compile`,
+    `test-unit`, `test-race`, and `test-integration`
+  - `release` (Create Release): runs `scafctl run action release` (GoReleaser +
+    keyless Cosign + Syft SBOMs) and `scafctl run action generate-index`, then
+    uploads `dist/index.html` to the GitHub release
+  - `benchmark`: compares release benchmarks against the previous release tag
+    using `benchstat`
 
-### 2. **`test.yml`** - Tests
+### 3. **`codeql.yml`** -- CodeQL Static Analysis
 
-- **Triggers**: On pull requests and pushes to `main`
-- **Jobs**:
-  - `test`: Runs `task test` and `task test-cover` on Ubuntu and uploads coverage
-  - `cross-compile`: `go build ./...` for every goreleaser target
-    (windows/amd64, windows/arm64, darwin/amd64, darwin/arm64) plus
-    linux/arm64, to catch `GOOS`-specific compile breaks the Ubuntu-only test
-    run cannot (see issue #822)
-  - `plugin-sdk-compat`: verifies the echo plugin builds with SDK-only deps
-- **Features**:
-  - Cross-compile matrix guards Windows/macOS build breakage; full `go test`
-    execution currently runs on Ubuntu only
-  - Optional Codecov integration (requires `CODECOV_TOKEN` secret)
+- **Triggers**: Pushes and pull requests to `main`, plus weekly schedule
 
-### 3. **`release.yml`** - Release
+### 4. **`benchmark.yml`** -- On-Demand PR Benchmarks
 
-- **Triggers**: On version tags (e.g., `v1.2.3`)
-- **Jobs**:
-  - `test` (Verify): cross-compiles all release targets, then runs `task test`
-    and `task integration`
-  - `release`: runs `task release` (goreleaser) to create releases, with
-    optional cosign signing
-  - `benchmark`: compares benchmarks against the previous release
-- **Features**:
-  - Uses goreleaser for multi-platform builds
-  - Cross-compile smoke check fails fast before the real release build
+- **Triggers**: `/benchmark` comment on a pull request by a maintainer
 
-## Next Steps
+### 5. **`vscode.yml`** & **`vscode-release.yml`** -- VS Code Extension
 
-### 1. Commit the workflows
+- **Triggers**: Changes under `editors/vscode/**` (`vscode.yml`) and
+  `vscode/v*` tags (`vscode-release.yml`)
 
-```bash
-git add .github/workflows/
-git commit -s -m "ci: add GitHub Actions workflows for PR checks, tests, and releases"
-git push
-```
+### 6. **`pages.yml`**, **`sign-plugin.yml`**, **`dco.yml`**
 
-### 2. Optional: Add secrets
+- Documentation deployment to GitHub Pages, reusable keyless plugin OCI signing,
+  and DCO sign-off verification
 
-Configure the following secrets in GitHub repo settings → Secrets and variables → Actions:
+## Running CI Actions Locally
 
-- **`CODECOV_TOKEN`** - For test coverage reporting (optional)
-  - Get from [codecov.io](https://codecov.io) after setting up your repository
+Bootstrap `dist/scafctl` once, then run any action from the repository root:
 
-- **`GPG_PRIVATE_KEY`** - For signing releases (optional)
-  - Export your GPG private key: `gpg --armor --export-secret-keys YOUR_KEY_ID`
+~~~bash
+go build -trimpath -o dist/scafctl ./cmd/scafctl/scafctl.go
 
-- **`GPG_PASSPHRASE`** - GPG key passphrase (optional)
-  - The passphrase for your GPG key
+./dist/scafctl run action --list
+./dist/scafctl run action lint-changed
+./dist/scafctl run action mod-tidy
+./dist/scafctl run action test-unit
+./dist/scafctl run action test-race
+./dist/scafctl run action test-integration
+./dist/scafctl run action test-e2e
+./dist/scafctl run action lint-solutions
+~~~
 
-- **`GPG_FINGERPRINT`** - GPG key fingerprint (optional)
-  - Get with: `gpg --list-secret-keys --keyid-format LONG`
+## Secrets & Variables Configuration
 
-### 3. Test the workflows
+Configure repository or organization secrets and variables under Settings ->
+Secrets and variables -> Actions:
 
-1. Create a new branch:
-
-   ```bash
-   git checkout -b test-workflows
-   ```
-
-2. Make a small change and push:
-
-   ```bash
-   echo "# Test" >> README.md
-   git add README.md
-   git commit -s -m "test: trigger workflows"
-   git push -u origin test-workflows
-   ```
-
-3. Create a pull request on GitHub and watch the workflows run!
-
-4. Check the Actions tab in your GitHub repository to see the workflow results
-
-## Workflow Permissions
-
-The workflows use the following permissions:
-
-- **`pr-checks.yml`**: Default (read repository contents)
-- **`test.yml`**: Default (read repository contents)
-- **`release.yml`**:
-  - `contents: write` - To create releases and upload assets
-  - `packages: write` - To publish container images (if needed)
+- **`CI_FULL`** (variable) -- Optional boolean string (`true`) enabling the full
+  parallel CI matrix by default on contributor forks or mirrors outside
+  `oakwood-commons`
+- **`SCAFCTL_SECRET_KEY`** -- Required by `release.yml` (`Verify` and
+  `Benchmark` jobs)
+- **`CODECOV_TOKEN`** -- Optional token for uploading coverage reports in
+  `test.yml`
+- **`HOMEBREW_TAP_TOKEN`** -- Token for updating the Homebrew cask during
+  `release.yml`
+- **`VSCE_PAT`** / **`OVSX_PAT`** -- Required by `vscode-release.yml` for
+  Visual Studio Marketplace and Open VSX publishing
 
 ## Troubleshooting
 
-### Workflow not triggering
+### Build or test failures
 
-- Ensure the branch names match your repository's default branch
-- Check that the file paths are not in the `paths-ignore` list
-- Verify that GitHub Actions are enabled in repository settings
-
-### Build failures
-
-- Check the workflow logs in the Actions tab
-- Ensure all required secrets are configured
-- Verify that `go.mod` and `taskfile.yaml` are present in the repository
+- Verify `go.mod` and `actions.yaml` are present at the repository root
+- Reproduce the exact failing CI step locally with
+  `./dist/scafctl run action <name>`
 
 ### Linting failures
 
-- Run `task lint` locally to see the same errors
-- Fix issues with `task lint:fix`
-- Commit and push the fixes
-
-## Customization
-
-### Modify trigger branches
-
-Edit the `on.pull_request.branches` section in each workflow:
-
-```yaml
-on:
-  pull_request:
-    branches:
-      - main
-      - develop
-      - feature/*  # Add custom branch patterns
-```
-
-### Add more build targets
-
-Edit the matrix strategy in `test.yml`:
-
-```yaml
-strategy:
-  matrix:
-    os: [ubuntu-latest, macos-latest, windows-latest]
-    go-version: ['1.21', '1.22', '1.23']  # Test multiple Go versions
-```
-
-### Skip workflows for specific files
-
-Add patterns to `paths-ignore`:
-
-```yaml
-on:
-  pull_request:
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - 'examples/**'
-```
+- Run `./dist/scafctl run action lint` (or `lint-changed`) locally to see the
+  same findings using the pinned `golangci-lint` binary in `.tool/`
+- Auto-fix supported findings with `./dist/scafctl run action lint-fix`

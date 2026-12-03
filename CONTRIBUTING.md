@@ -113,28 +113,24 @@ We appreciate your patience and contributions!
 ### Prerequisites
 
 - Go 1.26.0+
-- golangci-lint
 - Git
+- (Go linters and formatters are installed automatically into `.tool/` via `actions.yaml`)
 
 ### Setup
 
-```bash
+~~~bash
 # Clone the repository
 git clone https://github.com/oakwood-commons/scafctl.git
 cd scafctl
 
-# Install dependencies
-go mod download
+# Bootstrap the CLI binary
+go build -trimpath -o dist/scafctl ./cmd/scafctl/scafctl.go
 
-# Build
-go build -o dist/scafctl ./cmd/scafctl/scafctl.go
-
-# Run tests
-go test ./...
-
-# Run linter
-golangci-lint run
-```
+# Build with version metadata, run unit tests, and run the pinned linter
+./dist/scafctl run action build
+./dist/scafctl run action test
+./dist/scafctl run action lint-changed
+~~~
 
 ## Development Workflow
 
@@ -155,44 +151,49 @@ Follow the coding standards below.
 
 ### 3. Test Your Changes
 
-```bash
-# Run all tests
-go test ./...
+~~~bash
+# Fast unit and package tests
+./dist/scafctl run action test
 
-# Run specific package tests
+# Unit tests with atomic coverage profile (.cache/cover/coverage.txt)
+./dist/scafctl run action test-unit
+
+# Unit tests with race detector
+./dist/scafctl run action test-race
+
+# Run specific package tests directly during iteration
 go test ./pkg/provider/...
 
-# Run integration tests
-go test ./tests/integration/... -v
+# API, CLI, and functional solution integration tests
+./dist/scafctl run action test-integration
 
-# Run with coverage
-go test -coverprofile=coverage.out ./...
-go tool cover -html=coverage.out
-```
+# End-to-end Ginkgo test suites
+./dist/scafctl run action test-e2e
+~~~
 
 ### 3b. Run Benchmarks
 
-```bash
+~~~bash
 # Run all benchmarks (quick, single iteration)
-task bench
+scafctl run action bench
 
 # Run benchmarks for a specific package
-task bench BENCH_PKG=./pkg/resolver/...
+scafctl run action bench benchPkg=./pkg/resolver/...
 
 # Run benchmarks with higher count for comparison
-task bench BENCH_COUNT=6
+scafctl run action bench benchCount=6
 
 # Run benchmarks matching a pattern
-task bench BENCH_PATTERN=BenchmarkRedact
+scafctl run action bench benchPattern=BenchmarkRedact
 
-# CI-style run (5 iterations, 20m timeout) for statistical comparison
-task bench:ci
+# CI-style run (5 iterations) for statistical comparison
+scafctl run action bench benchCount=5
 
 # Compare benchmarks between branches (manual)
 git stash && go test -bench=. -benchmem -count=6 ./... > base.txt && git stash pop
 go test -bench=. -benchmem -count=6 ./... > pr.txt
 benchstat base.txt pr.txt
-```
+~~~
 
 All new features and providers should include benchmark tests in `*_test.go` files.
 Use `b.Loop()` (not `for i := 0; i < b.N; i++`) for benchmark loops.
@@ -219,9 +220,17 @@ benchmark job is not a required check). Instead:
 
 ### 4. Lint Your Code
 
-```bash
-golangci-lint run --fix
-```
+~~~bash
+# Lint only changes introduced by your branch (pinned golangci-lint in .tool/)
+./dist/scafctl run action lint-changed
+
+# Full repository lint (root + e2e)
+./dist/scafctl run action lint
+
+# Auto-fix supported lint and formatting findings
+./dist/scafctl run action lint-fix
+./dist/scafctl run action format
+~~~
 
 ### 5. Commit with Conventional Commits
 

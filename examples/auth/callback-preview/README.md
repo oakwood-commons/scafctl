@@ -8,10 +8,10 @@ delay.
 
 ## Quick Start
 
-Launch from the repository root with Task:
+Launch from the repository root via `actions.yaml`:
 
 ~~~bash
-task preview:authpage
+scafctl run action preview-authpage
 ~~~
 
 Or run directly with Go flags:

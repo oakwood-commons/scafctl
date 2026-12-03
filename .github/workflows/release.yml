@@ -6,9 +6,7 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
-  packages: write
-  id-token: write  # Required for cosign keyless signing via OIDC
+  contents: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -38,74 +36,79 @@ jobs:
         with:
           go-version-file: 'go.mod'
           cache: true
+          cache-dependency-path: |
+            go.sum
+            e2e/go.sum
 
-      - name: Install Task
-        uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
+      - name: Cache scafctl plugins
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          version: '3.x'
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ~/.cache/scafctl/plugins
+          key: scafctl-plugins-integration-${{ runner.os }}-${{ hashFiles('actions.yaml') }}
+          restore-keys: |
+            scafctl-plugins-integration-${{ runner.os }}-
 
-      - name: Download dependencies
-        run: task mod
+      - name: Build scafctl
+        run: CGO_ENABLED=0 GOWORK=off go build -trimpath -o dist/scafctl ./cmd/scafctl/scafctl.go
 
       - name: Cross-compile all release targets
-        # Belt-and-suspenders guard so a GOOS-specific compile break (see issue
-        # #822) fails the release verify job before goreleaser runs the real
-        # multi-OS build. `go build ./...` is deliberately broader than the
-        # release build (which only builds ./cmd/scafctl) so it also exercises
-        # packages like pkg/lsp. CGO_ENABLED=0 matches the goreleaser build.
-        env:
-          CGO_ENABLED: 0
-        run: |
-          set -euo pipefail
-          for target in windows/amd64 windows/arm64 darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
-            echo "==> building ${target}"
-            GOOS="${target%/*}" GOARCH="${target#*/}" go build ./...
-          done
+        # Guard against OS-specific compile breaks across all packages (including
+        # pkg/lsp) before goreleaser runs the release build.
+        run: ./dist/scafctl run action cross-compile
 
-      - name: Run tests
-        run: task test
+      - name: Run unit tests with coverage
+        run: ./dist/scafctl run action test-unit
 
-      - name: Run functional integration tests
-        run: task integration
+      - name: Run race detector tests
+        run: ./dist/scafctl run action test-race
+
+      - name: Run integration and solution tests
+        run: ./dist/scafctl run action test-integration
 
   release:
     name: Create Release
     needs: [test]
     runs-on: ubuntu-latest
-    
+    permissions:
+      contents: write
+      id-token: write  # Required for cosign keyless signing via OIDC
+
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      
+
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: 'go.mod'
           cache: true
-      
-      - name: Install Task
-        uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
-        with:
-          version: '3.x'
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-      
+          cache-dependency-path: |
+            go.sum
+            e2e/go.sum
+
+      - name: Build scafctl runner
+        # Build outside dist/ because goreleaser release --clean removes dist/.
+        # Intentionally skips actions/cache for plugins so the privileged release
+        # job fetches declared plugins fresh over TLS rather than from mutable cache.
+        run: CGO_ENABLED=0 GOWORK=off go build -trimpath -o "${RUNNER_TEMP}/scafctl" ./cmd/scafctl/scafctl.go
+
       - name: Install goreleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           install-only: true
           version: 'v2.14.3'
-      
+
       - name: Install cosign
         uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
 
       - name: Install Syft
         uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
-      
+
       - name: Run GoReleaser
-        run: task release
+        run: |
+          "${RUNNER_TEMP}/scafctl" run action release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
@@ -113,7 +116,8 @@ jobs:
           GIT_REF: ${{ github.ref }}
 
       - name: Generate index.html
-        run: task generate-index
+        run: |
+          "${RUNNER_TEMP}/scafctl" run action generate-index
 
       - name: Upload index.html to release
         env:
@@ -126,6 +130,8 @@ jobs:
     name: Benchmark vs Previous Release
     needs: [release]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       SCAFCTL_SECRET_KEY: ${{ secrets.SCAFCTL_SECRET_KEY }}
       # benchstat requires >= 6 samples for finite confidence intervals
@@ -142,6 +148,9 @@ jobs:
         with:
           go-version-file: 'go.mod'
           cache: true
+          cache-dependency-path: |
+            go.sum
+            e2e/go.sum
 
       - name: Install benchstat
         run: go install golang.org/x/perf/cmd/benchstat@v0.0.0-20260312031701-16a31bc5fbd0
@@ -170,7 +179,9 @@ jobs:
 
       - name: Checkout previous release
         if: steps.prev-tag.outputs.tag != ''
-        run: git checkout "${{ steps.prev-tag.outputs.tag }}"
+        env:
+          PREV_TAG: ${{ steps.prev-tag.outputs.tag }}
+        run: git checkout "refs/tags/${PREV_TAG}"
 
       - name: Run benchmarks on previous release
         if: steps.prev-tag.outputs.tag != ''
@@ -183,9 +194,11 @@ jobs:
 
       - name: Compare benchmarks
         if: steps.prev-tag.outputs.tag != ''
+        env:
+          PREV_TAG: ${{ steps.prev-tag.outputs.tag }}
         run: |
           {
-            echo "Benchmark comparison: ${{ steps.prev-tag.outputs.tag }} vs ${GITHUB_REF#refs/tags/}"
+            echo "Benchmark comparison: ${PREV_TAG} vs ${GITHUB_REF#refs/tags/}"
             echo "Ran with -count=${BENCH_COUNT} -benchtime=${BENCH_TIME}"
             echo ""
             benchstat prev-bench.txt release-bench.txt

@@ -41,6 +41,7 @@ cover_kvx
 /local
 /temp
 /.task
+/.scafctl/
 **.tar.gz
 **.sha256
 **.zip

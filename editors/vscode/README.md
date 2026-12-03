@@ -134,7 +134,7 @@ the placeholders to fill in the fields.
 This extension lives in the scafctl monorepo under `editors/vscode`.
 
 ```bash
-npm install        # or: task vscode:install
+npm install        # or: scafctl run action vscode-install
 npm run check      # type-check
 npm run lint       # eslint
 npm test           # unit tests (set SCAFCTL_BIN to also check a real binary)
@@ -142,9 +142,9 @@ npm run build      # esbuild bundle -> out/extension.js
 npm run package    # produce scafctl.vsix
 ```
 
-Or via the repo task runner: `task vscode:build`, `task vscode:package`.
+Or via the repo actions file: `scafctl run action vscode-build`, `scafctl run action vscode-package`.
 
-To run the extension against a locally built server, `task build` the CLI and set
+To run the extension against a locally built server, run `scafctl run action build` and set
 `scafctl.serverPath` to `./dist/scafctl`, then launch the Extension Development
 Host (F5).
 
@@ -188,5 +188,5 @@ VSCE_PAT=... npm run publish:vsce         # Visual Studio Marketplace
 OVSX_PAT=... npm run publish:ovsx         # Open VSX Registry
 ```
 
-Or run both publishes via the task runner: `task vscode:publish` (reads
+Or run both publishes via the repo actions file: `scafctl run action vscode-publish` (reads
 `VSCE_PAT` / `OVSX_PAT` from the environment).

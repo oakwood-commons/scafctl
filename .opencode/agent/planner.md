@@ -133,7 +133,7 @@ type SomeInterface interface {
 - Unit tests with table-driven patterns and `testify/assert`
 - Benchmark tests for new features/providers
 - Integration tests: CLI (`tests/integration/cli_test.go`), solutions (`tests/integration/solutions/`), API (`tests/integration/api_test.go`)
-- E2E validation: `task test:e2e`
+- E2E validation: `./dist/scafctl run action test-integration` and `./dist/scafctl run action test-e2e`
 
 ### 7. Documentation & Examples
 
