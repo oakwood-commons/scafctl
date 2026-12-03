@@ -29,6 +29,14 @@ const (
 	fileMode = 0o600
 )
 
+// sandboxRoot is the process's original temp directory, captured at package
+// initialization (before any test can point TMPDIR at a sandbox). Sandboxes
+// are created under it even when TMPDIR already points inside an earlier
+// sandbox of the same test process; otherwise each new sandbox would nest
+// inside the previous one until a plugin's socket path exceeded the platform
+// limit.
+var sandboxRoot = os.TempDir()
+
 // Sandbox is a per-test directory that holds everything the fixture plugin
 // reads and writes. It works because the sandbox directory becomes the
 // process temp directory for the duration of the test: the fixture finds its
@@ -78,7 +86,7 @@ func NewDetachedSandbox(t testing.TB, cfg Config) *Sandbox {
 	t.Helper()
 	binary := BuildFixture(t)
 
-	dir, err := os.MkdirTemp("", sandboxPrefix)
+	dir, err := os.MkdirTemp(sandboxRoot, sandboxPrefix)
 	if err != nil {
 		t.Fatalf("create plugin sandbox: %v", err)
 	}
