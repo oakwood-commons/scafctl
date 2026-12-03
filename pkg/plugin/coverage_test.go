@@ -1123,7 +1123,7 @@ func TestHostServiceServer_DeleteSecret_ScopeError(t *testing.T) {
 
 	resp, err := server.DeleteSecret(context.Background(), &proto.DeleteSecretRequest{Name: "global"})
 	require.NoError(t, err)
-	assert.Contains(t, resp.Error, "access denied")
+	assert.Contains(t, resp.Error, "not granted")
 }
 
 func TestHostServiceServer_ListAuthHandlers_Error(t *testing.T) {
@@ -1854,6 +1854,7 @@ func TestHostServiceServer_GetAuthToken_NotAvailable(t *testing.T) {
 
 func TestHostServiceServer_GetAuthToken_Denied(t *testing.T) {
 	deps := HostServiceDeps{
+		PluginName:          "github",
 		AllowedAuthHandlers: []string{"azure"},
 		AuthTokenFunc: func(_ context.Context, _, _ string, _ int64, _ bool) (*proto.GetAuthTokenResponse, error) {
 			t.Fatal("should not be called")
@@ -1866,7 +1867,9 @@ func TestHostServiceServer_GetAuthToken_Denied(t *testing.T) {
 		HandlerName: "github",
 	})
 	require.NoError(t, err)
-	assert.Contains(t, resp.Error, "access denied")
+	assert.Equal(t,
+		`plugin "github" is not granted auth handler "github": add it to bundle.plugins[name=github].authHandlers`,
+		resp.Error)
 }
 
 func TestHostServiceServer_GetAuthToken_FuncError(t *testing.T) {
@@ -1900,7 +1903,8 @@ func TestHostServiceServer_GetAuthToken_EmptyHandlerDeniedWithAllowlist(t *testi
 		Scope:       "repo",
 	})
 	require.NoError(t, err)
-	assert.Contains(t, resp.Error, "access denied")
+	assert.Contains(t, resp.Error, "not granted")
+	assert.Contains(t, resp.Error, "authHandlers")
 }
 
 func TestHostServiceServer_GetAuthToken_EmptyHandlerAllowedWithoutAllowlist(t *testing.T) {

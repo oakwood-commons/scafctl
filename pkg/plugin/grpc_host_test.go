@@ -267,7 +267,12 @@ func TestAuthClientOptsWithDynamicConfig_LiveReloadAndProfileOverride(t *testing
 		o(cOpts)
 	}
 	require.NotNil(t, cOpts.hostDeps)
-	srv := &HostServiceServer{Deps: *providerPluginHostDeps(cOpts.hostDeps)}
+	// The openshift helper client is granted exactly the handler it resolves,
+	// as a solution declaration would grant it.
+	scoped := *providerPluginHostDeps(cOpts.hostDeps, *cOpts)
+	scoped.PluginName = "openshift-helper"
+	scoped.AllowedAuthHandlers = []string{"openshift"}
+	srv := &HostServiceServer{Deps: scoped}
 
 	// 1. When liveCfg is nil, static HostConfig fallback applies.
 	resp, err := srv.GetAuthToken(context.Background(), &proto.GetAuthTokenRequest{

@@ -1024,12 +1024,12 @@ func TestHostServiceServer_SecretScopeEnforcement(t *testing.T) {
 	// Denied: outside scope
 	resp, err = server.GetSecret(ctx, &proto.GetSecretRequest{Name: "plugins/other/api-key"})
 	require.NoError(t, err)
-	assert.Contains(t, resp.Error, "access denied")
+	assert.Contains(t, resp.Error, "not granted")
 
 	// Denied: global secret
 	resp, err = server.GetSecret(ctx, &proto.GetSecretRequest{Name: "global-secret"})
 	require.NoError(t, err)
-	assert.Contains(t, resp.Error, "access denied")
+	assert.Contains(t, resp.Error, "not granted")
 
 	// List should filter
 	listResp, err := server.ListSecrets(ctx, &proto.ListSecretsRequest{})
@@ -1039,12 +1039,12 @@ func TestHostServiceServer_SecretScopeEnforcement(t *testing.T) {
 	// Set denied outside scope
 	setResp, err := server.SetSecret(ctx, &proto.SetSecretRequest{Name: "global-secret", Value: "hacked"})
 	require.NoError(t, err)
-	assert.Contains(t, setResp.Error, "access denied")
+	assert.Contains(t, setResp.Error, "not granted")
 
 	// Delete denied outside scope
 	delResp, err := server.DeleteSecret(ctx, &proto.DeleteSecretRequest{Name: "global-secret"})
 	require.NoError(t, err)
-	assert.Contains(t, delResp.Error, "access denied")
+	assert.Contains(t, delResp.Error, "not granted")
 }
 
 func TestHostServiceServer_AuthHandlerRestriction(t *testing.T) {
@@ -1070,7 +1070,7 @@ func TestHostServiceServer_AuthHandlerRestriction(t *testing.T) {
 	called = false
 	resp, err = server.GetAuthIdentity(ctx, &proto.GetAuthIdentityRequest{HandlerName: "aws", Scope: "admin"})
 	require.NoError(t, err)
-	assert.Contains(t, resp.Error, "access denied")
+	assert.Contains(t, resp.Error, "not granted")
 	assert.False(t, called)
 
 	// Empty handler is denied when an allowlist is configured (prevents
@@ -1078,7 +1078,7 @@ func TestHostServiceServer_AuthHandlerRestriction(t *testing.T) {
 	called = false
 	resp, err = server.GetAuthIdentity(ctx, &proto.GetAuthIdentityRequest{HandlerName: "", Scope: "read"})
 	require.NoError(t, err)
-	assert.Contains(t, resp.Error, "access denied")
+	assert.Contains(t, resp.Error, "not granted")
 	assert.False(t, called)
 }
 

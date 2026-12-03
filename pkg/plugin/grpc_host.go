@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -286,9 +287,22 @@ func validateSecretName(name string) error {
 type HostServiceDeps struct {
 	// SecretStore provides access to the host's secret store (may be nil).
 	SecretStore secrets.Store `json:"-" yaml:"-" doc:"Host secret store (not serialized)."`
+	// PluginName labels the plugin client these deps serve. It appears in
+	// grant-denial messages so a failing provider's output names both the
+	// plugin and the YAML that would fix it. Empty for deps not derived from
+	// a named declaration.
+	PluginName string `json:"-" yaml:"-" doc:"Plugin name for denial messages (not serialized)."`
 	// AllowedSecretPrefix restricts secret access to names starting with this prefix.
 	// If empty, all secrets are accessible (for backward compatibility).
 	AllowedSecretPrefix string `json:"allowedSecretPrefix,omitempty" yaml:"allowedSecretPrefix,omitempty" doc:"Prefix restriction for secret access."`
+	// AllowedSecretPatterns restricts secret access to names matching any of
+	// these grant entries: an exact name or a prefix with one trailing '*'.
+	// A nil slice leaves secret access governed by AllowedSecretPrefix alone
+	// (empty prefix = unrestricted, the embedder-controlled default). A
+	// NON-NIL slice is an explicit grant set: an empty non-nil slice denies
+	// every secret. Both this and AllowedSecretPrefix must allow a name for
+	// it to be readable; DeniedSecretPrefixes always wins.
+	AllowedSecretPatterns []string `json:"allowedSecretPatterns,omitempty" yaml:"allowedSecretPatterns,omitempty" doc:"Granted secret names or trailing-'*' prefixes (non-nil = exactly this set)."`
 	// ReadOnlySecrets blocks SetSecret and DeleteSecret RPCs when true.
 	// Enforced automatically on ProviderPlugin clients.
 	ReadOnlySecrets bool `json:"readOnlySecrets,omitempty" yaml:"readOnlySecrets,omitempty" doc:"Block secret write and delete RPCs."`
@@ -303,8 +317,12 @@ type HostServiceDeps struct {
 	// handler may be empty for the default handler. May be nil if auth is unavailable.
 	AuthIdentityFunc func(ctx context.Context, handler, scope string) (*proto.Claims, error) `json:"-" yaml:"-" doc:"Auth identity callback (not serialized)."`
 	// AllowedAuthHandlers restricts which auth handler names a plugin may request.
-	// If nil or empty, all handlers are allowed (for backward compatibility).
-	AllowedAuthHandlers []string `json:"allowedAuthHandlers,omitempty" yaml:"allowedAuthHandlers,omitempty" doc:"Allowed auth handler names."`
+	// nil means unrestricted (the auth-handler client and embedder default). A
+	// NON-NIL slice is an explicit grant set: a plugin may request exactly the
+	// handlers it lists, and an empty non-nil slice denies every handler.
+	// Provider plugin clients always receive a non-nil slice (default deny):
+	// a provider sees only what its solution declaration granted.
+	AllowedAuthHandlers []string `json:"allowedAuthHandlers,omitempty" yaml:"allowedAuthHandlers,omitempty" doc:"Granted auth handler names (nil = unrestricted, non-nil = exactly this set)."`
 	// AuthHandlersFunc returns available auth handler names and the default handler.
 	// May be nil if auth is unavailable.
 	AuthHandlersFunc func(ctx context.Context) (handlers []string, defaultHandler string, err error) `json:"-" yaml:"-" doc:"Auth handlers callback (not serialized)."`
@@ -679,12 +697,39 @@ func (d *HostServiceDeps) trackBrokerSecret(secret string) {
 }
 
 // isSecretAllowed checks whether the given secret name is within the allowed
-// prefix scope. Returns true when no prefix restriction is configured.
+// prefix scope and the granted pattern set. An empty prefix and a nil pattern
+// slice mean unrestricted (the embedder default). A non-nil pattern slice is
+// an explicit grant set: the name must match at least one entry, so an empty
+// non-nil slice denies every secret.
 func (d *HostServiceDeps) isSecretAllowed(name string) bool {
-	if d.AllowedSecretPrefix == "" {
+	if d.AllowedSecretPrefix != "" && !strings.HasPrefix(name, d.AllowedSecretPrefix) {
+		return false
+	}
+	if d.AllowedSecretPatterns == nil {
 		return true
 	}
-	return strings.HasPrefix(name, d.AllowedSecretPrefix)
+	for _, entry := range d.AllowedSecretPatterns {
+		if prefix, ok := strings.CutSuffix(entry, "*"); ok {
+			if strings.HasPrefix(name, prefix) {
+				return true
+			}
+			continue
+		}
+		if entry == name {
+			return true
+		}
+	}
+	return false
+}
+
+// secretGrantHint names the YAML that grants a denied secret: the plugin's own
+// bundle declaration when its name is known, and the generic declaration
+// path otherwise.
+func (d *HostServiceDeps) secretGrantHint(name string) string {
+	if d.PluginName != "" {
+		return fmt.Sprintf("plugin %q is not granted secret %q: add it to bundle.plugins[name=%s].secrets", d.PluginName, name, d.PluginName)
+	}
+	return fmt.Sprintf("secret %q is not granted to this plugin: add it to its bundle.plugins[].secrets", name)
 }
 
 func (d *HostServiceDeps) isSecretDenied(name string) bool {
@@ -696,12 +741,14 @@ func (d *HostServiceDeps) isSecretDenied(name string) bool {
 	return false
 }
 
-// isAuthHandlerAllowed checks whether the given handler name is in the
-// AllowedAuthHandlers list. Returns true when no restriction is configured.
-// When an allowlist is configured, an empty handler name is rejected to
-// prevent bypassing the restriction via the default handler.
+// isAuthHandlerAllowed checks whether the given handler name is granted.
+// A nil AllowedAuthHandlers means unrestricted (auth-handler plugin clients
+// and embedders that never set one); a non-nil slice is an explicit grant
+// set matched exactly, so an empty non-nil slice denies every handler. An
+// empty handler name (the default handler) never bypasses an explicit grant
+// set.
 func (d *HostServiceDeps) isAuthHandlerAllowed(handler string) bool {
-	if len(d.AllowedAuthHandlers) == 0 {
+	if d.AllowedAuthHandlers == nil {
 		return true
 	}
 	if handler == "" {
@@ -713,6 +760,17 @@ func (d *HostServiceDeps) isAuthHandlerAllowed(handler string) bool {
 		}
 	}
 	return false
+}
+
+// authHandlerGrantHint names the YAML that grants a denied handler.
+func (d *HostServiceDeps) authHandlerGrantHint(handler string) string {
+	if handler == "" {
+		handler = "(default)"
+	}
+	if d.PluginName != "" {
+		return fmt.Sprintf("plugin %q is not granted auth handler %q: add it to bundle.plugins[name=%s].authHandlers", d.PluginName, handler, d.PluginName)
+	}
+	return fmt.Sprintf("auth handler %q is not granted to this plugin: add it to its bundle.plugins[].authHandlers", handler)
 }
 
 // HostServiceServer implements the HostService gRPC server (runs on the host).
@@ -735,11 +793,11 @@ func (h *HostServiceServer) GetSecret(ctx context.Context, req *proto.GetSecretR
 		//nolint:nilerr // Error is communicated via response, not gRPC error
 		return &proto.GetSecretResponse{Error: err.Error()}, nil
 	}
-	if !h.Deps.isSecretAllowed(req.Name) {
-		return &proto.GetSecretResponse{Error: "access denied: secret name outside allowed scope"}, nil
-	}
 	if h.Deps.isSecretDenied(req.Name) {
 		return &proto.GetSecretResponse{Error: "access denied: secret name is in a reserved internal namespace"}, nil
+	}
+	if !h.Deps.isSecretAllowed(req.Name) {
+		return &proto.GetSecretResponse{Error: h.Deps.secretGrantHint(req.Name)}, nil
 	}
 
 	if placeholder {
@@ -784,11 +842,11 @@ func (h *HostServiceServer) SetSecret(ctx context.Context, req *proto.SetSecretR
 		//nolint:nilerr // Error is communicated via response, not gRPC error
 		return &proto.SetSecretResponse{Error: err.Error()}, nil
 	}
-	if !h.Deps.isSecretAllowed(req.Name) {
-		return &proto.SetSecretResponse{Error: "access denied: secret name outside allowed scope"}, nil
-	}
 	if h.Deps.isSecretDenied(req.Name) {
 		return &proto.SetSecretResponse{Error: "access denied: secret name is in a reserved internal namespace"}, nil
+	}
+	if !h.Deps.isSecretAllowed(req.Name) {
+		return &proto.SetSecretResponse{Error: h.Deps.secretGrantHint(req.Name)}, nil
 	}
 
 	if err := h.Deps.SecretStore.Set(ctx, req.Name, []byte(req.Value)); err != nil {
@@ -817,11 +875,11 @@ func (h *HostServiceServer) DeleteSecret(ctx context.Context, req *proto.DeleteS
 		//nolint:nilerr // Error is communicated via response, not gRPC error
 		return &proto.DeleteSecretResponse{Error: err.Error()}, nil
 	}
-	if !h.Deps.isSecretAllowed(req.Name) {
-		return &proto.DeleteSecretResponse{Error: "access denied: secret name outside allowed scope"}, nil
-	}
 	if h.Deps.isSecretDenied(req.Name) {
 		return &proto.DeleteSecretResponse{Error: "access denied: secret name is in a reserved internal namespace"}, nil
+	}
+	if !h.Deps.isSecretAllowed(req.Name) {
+		return &proto.DeleteSecretResponse{Error: h.Deps.secretGrantHint(req.Name)}, nil
 	}
 
 	if err := h.Deps.SecretStore.Delete(ctx, req.Name); err != nil {
@@ -851,11 +909,13 @@ func (h *HostServiceServer) ListSecrets(ctx context.Context, req *proto.ListSecr
 		}, nil
 	}
 
-	// Filter to only secrets within the allowed scope
-	if h.Deps.AllowedSecretPrefix != "" {
+	// Filter to only secrets within the allowed scope (prefix and granted
+	// pattern set share the same predicate as GetSecret, so a name List
+	// reports is a name Get would serve).
+	if h.Deps.AllowedSecretPrefix != "" || h.Deps.AllowedSecretPatterns != nil {
 		filtered := make([]string, 0, len(names))
 		for _, n := range names {
-			if strings.HasPrefix(n, h.Deps.AllowedSecretPrefix) {
+			if h.Deps.isSecretAllowed(n) {
 				filtered = append(filtered, n)
 			}
 		}
@@ -984,7 +1044,7 @@ func (h *HostServiceServer) GetAuthIdentity(ctx context.Context, req *proto.GetA
 
 	if !h.Deps.isAuthHandlerAllowed(req.HandlerName) {
 		return &proto.GetAuthIdentityResponse{
-			Error: fmt.Sprintf("access denied: auth handler %q is not in the allowed set", req.HandlerName),
+			Error: h.Deps.authHandlerGrantHint(req.HandlerName),
 		}, nil
 	}
 
@@ -1024,9 +1084,11 @@ func (h *HostServiceServer) ListAuthHandlers(ctx context.Context, _ *proto.ListA
 		return &proto.ListAuthHandlersResponse{}, nil
 	}
 
-	// Filter handlers to only those allowed for this plugin. This prevents
-	// plugins from discovering handler names they are not permitted to use.
-	if len(h.Deps.AllowedAuthHandlers) > 0 {
+	// Filter handlers to only those granted to this plugin. A nil allowlist
+	// means unrestricted; a non-nil one (even empty) hides every handler it
+	// does not name, so a plugin cannot discover handler names it may not
+	// use -- nor fall back to a default handler it was not granted.
+	if h.Deps.AllowedAuthHandlers != nil {
 		allowed := make(map[string]struct{}, len(h.Deps.AllowedAuthHandlers))
 		for _, a := range h.Deps.AllowedAuthHandlers {
 			allowed[a] = struct{}{}
@@ -1038,7 +1100,7 @@ func (h *HostServiceServer) ListAuthHandlers(ctx context.Context, _ *proto.ListA
 			}
 		}
 		handlers = filtered
-		// Redact default handler if not in allowed set
+		// Redact default handler if not granted
 		if _, ok := allowed[defaultHandler]; !ok {
 			defaultHandler = ""
 		}
@@ -1061,7 +1123,7 @@ func (h *HostServiceServer) GetAuthToken(ctx context.Context, req *proto.GetAuth
 
 	if !h.Deps.isAuthHandlerAllowed(req.HandlerName) {
 		return &proto.GetAuthTokenResponse{
-			Error: fmt.Sprintf("access denied: auth handler %q is not in the allowed set", req.HandlerName),
+			Error: h.Deps.authHandlerGrantHint(req.HandlerName),
 		}, nil
 	}
 
@@ -1119,7 +1181,7 @@ func (h *HostServiceServer) GetAuthGroups(ctx context.Context, req *proto.GetAut
 
 	if !h.Deps.isAuthHandlerAllowed(req.HandlerName) {
 		return &proto.GetAuthGroupsResponse{
-			Error: fmt.Sprintf("access denied: auth handler %q is not in the allowed set", req.HandlerName),
+			Error: h.Deps.authHandlerGrantHint(req.HandlerName),
 		}, nil
 	}
 
@@ -1761,16 +1823,55 @@ func deniedSecretPrefixesFromContext(ctx context.Context) []string {
 	return prefixes
 }
 
-// providerPluginHostDeps returns a shallow copy of src enforcing read-only,
-// internal-prefix-isolated secret store access for ProviderPlugin clients,
-// without mutating src (which may also be passed to AuthHandlerPlugin clients).
-func providerPluginHostDeps(src *HostServiceDeps) *HostServiceDeps {
+// providerPluginHostDeps returns a shallow copy of src enforcing the provider
+// credential scoping model, without mutating src (which may also be passed to
+// AuthHandlerPlugin clients):
+//
+//   - secrets stay read-only and the internal namespaces stay denied;
+//   - the granted secret patterns become an explicit allow set (non-nil, so
+//     empty = deny all) labeled with the plugin's name for denial messages;
+//   - the auth handler allow becomes a non-nil explicit grant set (default
+//     deny: an empty set denies every handler), preserving any unrestricted
+//     nil an embedder deliberately left on src ONLY when the embedder never
+//     passes grant options.
+//
+// src's own AllowedAuthHandlers / AllowedSecretPatterns survive when the
+// caller set neither grant option, so an embedder composing deps by hand
+// keeps full control.
+func providerPluginHostDeps(src *HostServiceDeps, o clientOptions) *HostServiceDeps {
 	if src == nil {
 		return nil
 	}
 	cp := *src
 	cp.ReadOnlySecrets = true
 	cp.callbackLineage = nil
+	if o.secretGrantSet {
+		cp.PluginName = o.secretGrantPluginName
+		grantedSecrets := slices.Clone(o.secretGrants)
+		if grantedSecrets == nil {
+			grantedSecrets = []string{}
+		}
+		cp.AllowedSecretPatterns = grantedSecrets
+	} else if cp.AllowedSecretPatterns == nil {
+		// Provider plugins without an explicit grant set see no user secrets.
+		cp.AllowedSecretPatterns = []string{}
+	}
+	if o.authGrantSet {
+		if cp.PluginName == "" || cp.PluginName == o.secretGrantPluginName {
+			cp.PluginName = o.authGrantPluginName
+		}
+		// slices.Clone(nil) is nil, so an explicitly granted empty set is
+		// materialized as a non-nil empty slice: the difference between
+		// "unrestricted" and "deny everything".
+		granted := slices.Clone(o.authHandlerGrants)
+		if granted == nil {
+			granted = []string{}
+		}
+		cp.AllowedAuthHandlers = granted
+	} else if cp.AllowedAuthHandlers == nil {
+		// Provider plugins without an explicit grant set see no handlers.
+		cp.AllowedAuthHandlers = []string{}
+	}
 
 	denied := make([]string, 0, len(src.DeniedSecretPrefixes)+len(src.providerDeniedPrefixes)+2)
 	add := func(p string) {
