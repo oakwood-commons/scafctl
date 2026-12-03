@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -4223,4 +4224,133 @@ spec:
 			Body().Raw()
 		assert.NotContains(t, raw, "disallowed-upstream-body")
 	}
+}
+
+// recordingPluginPool is a plugin pool that records the dependencies the API
+// server asks it to load, so a test can see exactly what a submitted solution
+// hands the pool.
+type recordingPluginPool struct {
+	mu   sync.Mutex
+	deps []solution.PluginDependency
+}
+
+func (r *recordingPluginPool) EnsureAndAcquire(_ context.Context, deps []solution.PluginDependency) (func(), error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.deps = append(r.deps, deps...)
+	return func() {}, nil
+}
+
+func (r *recordingPluginPool) Shutdown() {}
+
+func (r *recordingPluginPool) seen(name string) (solution.PluginDependency, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, d := range r.deps {
+		if d.LocalName() == name {
+			return d, true
+		}
+	}
+	return solution.PluginDependency{}, false
+}
+
+// TestAPI_PluginPool_ReceivesTheSolutionsGrants proves the environment, auth
+// handler and secret grants a submitted solution declares on a plugin reach the
+// plugin pool intact. The pool starts a plugin with the grants of the
+// dependency it is handed, so a grant lost on the way would silently leave the
+// plugin default deny, and one added on the way would hand it access the
+// solution never declared.
+func TestAPI_PluginPool_ReceivesTheSolutionsGrants(t *testing.T) {
+	catalogFetcher, err := catalog.NewPluginFetcher(logr.Discard(), nil, catalog.NewMockPluginSource(
+		official.CatalogName,
+		catalog.WithResolveFunc(func(_ context.Context, ref catalog.Reference) (catalog.ArtifactInfo, error) {
+			ref.Version = semver.MustParse("1.0.0")
+			return catalog.ArtifactInfo{Reference: ref, Catalog: official.CatalogName}, nil
+		}),
+	))
+	require.NoError(t, err)
+	fetcher := plugin.NewFetcher(plugin.FetcherConfig{
+		CatalogFetcher: catalogFetcher,
+		Cache:          plugin.NewCache(t.TempDir()),
+		Platform:       plugin.CurrentPlatform(),
+		Logger:         logr.Discard(),
+	})
+
+	cfg := &config.Config{
+		HTTPClient: loopbackHTTPClientConfig(),
+		APIServer: config.APIServerConfig{
+			APIVersion: settings.DefaultAPIVersion,
+			Plugins:    config.APIPluginConfig{AllowExternal: true},
+		},
+	}
+	reg := provider.NewRegistry()
+	require.NoError(t, reg.Register(staticprovider.New()))
+
+	pool := &recordingPluginPool{}
+	srv, err := api.NewServer(
+		api.WithServerConfig(cfg),
+		api.WithServerVersion("test-dev"),
+		api.WithServerRegistry(reg),
+		api.WithServerCompositeRegistry(provider.NewCompositeRegistryFromBase(reg)),
+		api.WithServerPluginPool(pool),
+		api.WithServerPluginFetcher(fetcher),
+		api.WithServerOfficialProviders(official.NewRegistry()),
+	)
+	require.NoError(t, err)
+	apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &cfg.APIServer, logr.Discard())
+	require.NoError(t, err)
+	srv.SetAPIRouter(apiRouter)
+	srv.InitAPI()
+	endpoints.RegisterAll(srv.API(), srv.Router(), srv.HandlerCtx())
+	ts := httptest.NewServer(srv.Router())
+	t.Cleanup(ts.Close)
+
+	solURL := serveBuiltinSolutionYAML(t, `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: plugin-grants-api
+  version: 1.0.0
+bundle:
+  plugins:
+    - name: granted-plugin
+      kind: provider
+      version: "^1.0.0"
+      env: [DEPLOY_REGION, "DEPLOY_*"]
+      authHandlers: [github]
+      secrets: [npm-token, "db-*"]
+    - name: plain-plugin
+      kind: provider
+      version: "^1.0.0"
+spec:
+  resolvers:
+    value:
+      type: string
+      resolve:
+        with:
+          - provider: granted-plugin
+            inputs:
+              operation: get
+          - provider: plain-plugin
+            inputs:
+              operation: get
+`)
+
+	// The plugins cannot actually be fetched (the mock source has no binary),
+	// so the request fails after the pool has been handed the dependencies --
+	// which is all this test looks at.
+	httpexpect.Default(t, ts.URL).POST("/v1/solutions/run").
+		WithJSON(map[string]any{"path": solURL, "lockMode": "bestEffort"}).
+		Expect()
+
+	granted, ok := pool.seen("granted-plugin")
+	require.True(t, ok, "the pool must be handed the declared plugin")
+	assert.Equal(t, []string{"DEPLOY_REGION", "DEPLOY_*"}, granted.Env)
+	assert.Equal(t, []string{"github"}, granted.AuthHandlers)
+	assert.Equal(t, []string{"npm-token", "db-*"}, granted.Secrets)
+
+	plain, ok := pool.seen("plain-plugin")
+	require.True(t, ok)
+	assert.Empty(t, plain.Env, "a plugin that declares no grants must not receive any")
+	assert.Empty(t, plain.AuthHandlers)
+	assert.Empty(t, plain.Secrets)
 }

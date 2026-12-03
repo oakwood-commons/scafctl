@@ -68,8 +68,10 @@ A host step must set exactly one of 'provider' or 'call'. Arguments are typed wi
 
 Built-in providers (always available): cel, debug, file, go-template, http, message, parameter, solution, static, and validation. Official plugin providers (auto-fetched on first use): directory, env, exec, git, github, hcl, identity, metadata, secret, and sleep. Custom providers can be added via the plugin system.
 
+Plugin providers run as separate processes that start with a minimal environment (PATH, HOME, TMPDIR, USER, locale and timezone variables) and no access to the host's auth handlers or user secrets. Grant what a plugin needs on its bundle.plugins entry: 'env' (environment variable names, or a prefix ending in one '*'), 'authHandlers' (handler names such as github or entra) and 'secrets' (secret names, or a prefix ending in one '*'). An ungranted variable reads as unset, and an ungranted handler or secret fails with the YAML to add. Declare the entry even for an official provider (the env provider needs 'env', identity and github need 'authHandlers', secret needs 'secrets'); the 'invalid-plugin-grant' lint rule checks the syntax.
+
 Use 'list_providers' to see all available providers and 'get_provider_schema' to see a provider's input/output schema.`,
-		SeeAlso: []string{"resolver", "action", "go-template-provider"},
+		SeeAlso: []string{"resolver", "action", "go-template-provider", "credentials"},
 	},
 	{
 		Name:     "go-template-provider",
@@ -563,7 +565,9 @@ Both forms work on top-level inputs (such as ` + "`password`" + `) and inline in
 1. **Late-bound action deferral:** Action inputs containing ` + "`scrt:`" + ` or ` + "`tkn:`" + ` are deferred until the action actually executes. ` + "`render solution`" + `, ` + "`--dry-run`" + `, and ` + "`preview_action`" + ` emit symbolic summaries (` + "`scrt:npm-token`" + `, ` + "`tkn:github`" + `) without touching keyrings or minting tokens.
 2. **Stream, output, and error scrubbing:** Resolved secret values (including individual lines of multi-line PEM keys) are scrubbed to ` + "`[REDACTED]`" + ` across streaming terminal output (even when split across chunk boundaries), provider warnings/metadata, action ` + "`inputs`" + ` and ` + "`results`" + `, non-sensitive resolver outputs, fingerprint hashes, and error messages.
 3. **CI log masking:** When ` + "`GITHUB_ACTIONS=true`" + `, ` + "`::add-mask::`" + ` commands are emitted before provider execution.
-4. **Sensitive resolvers:** When a resolver legitimately transforms and forwards a credential to downstream steps, mark the resolver ` + "`sensitive: true`" + ` (enforced by the ` + "`unmarked-sensitive-credential-resolver`" + ` lint warning).`,
+4. **Sensitive resolvers:** When a resolver legitimately transforms and forwards a credential to downstream steps, mark the resolver ` + "`sensitive: true`" + ` (enforced by the ` + "`unmarked-sensitive-credential-resolver`" + ` lint warning). A ` + "`-r`" + ` parameter read by a sensitive or credential-backed resolver is also saved to state as ` + "`[REDACTED]`" + ` and not replayed.
+
+` + "`scrt:`" + ` and ` + "`tkn:`" + ` are resolved by the host and injected as values, so they need no plugin grant. A provider plugin that calls back to the host itself (the official ` + "`secret`" + `, ` + "`identity`" + ` and ` + "`github`" + ` providers) reaches only the secrets and auth handlers its bundle.plugins entry grants (` + "`secrets`" + `, ` + "`authHandlers`" + `).`,
 		Examples: []string{
 			"spec:\n  workflow:\n    actions:\n      publish:\n        provider: exec\n        inputs:\n          command: npm publish\n          env:\n            NPM_TOKEN:\n              scrt: npm-token\n            GH_TOKEN:\n              tkn: github\n      deploy-cluster:\n        provider: exec\n        inputs:\n          command: oc whoami\n          env:\n            OC_TOKEN:\n              tkn:\n                handler: openshift\n                hostname: prod-east\n                minValidFor: 5m",
 		},

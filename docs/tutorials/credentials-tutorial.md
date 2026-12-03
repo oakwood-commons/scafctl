@@ -196,9 +196,10 @@ scafctl enforces defense-in-depth protections whenever `scrt:` or `tkn:` is used
 4. **GitHub Actions Log Masking**
    - When `GITHUB_ACTIONS=true` is set in the environment, `scafctl` automatically emits `::add-mask::<line>` workflow commands for each tracked secret prior to provider execution so runner logs apply secondary masking as well.
 
-5. **Read-Only Plugin Secret Broker**
-   - External provider plugins (such as `scafctl-plugin-secret` or `scafctl-plugin-oci`) can read user secrets over gRPC `HostService.GetSecret` and `HostService.ListSecrets` when a secret store is configured.
-   - Internal `<binary>.*` auth secrets and mutating RPCs (`SetSecret`, `DeleteSecret`) remain strictly denied to provider plugins; auth-handler plugins continue to receive scoped read/write access only to their own `<binary>.auth.<handler>.*` namespace.
+5. **Read-Only, Granted-Only Plugin Secret Broker**
+   - External provider plugins (such as `scafctl-plugin-secret` or `scafctl-plugin-oci`) can read user secrets over gRPC `HostService.GetSecret` and `HostService.ListSecrets` only for the secrets their `bundle.plugins[].secrets` entry grants (exact names, or a prefix ending in one `*`); a plugin with no grant reads and lists nothing. Auth handler access works the same way through `authHandlers`. See [Granting a Plugin Access to Your Environment and Credentials](bundle-plugins-tutorial.md#granting-a-plugin-access-to-your-environment-and-credentials).
+   - `scrt:` and `tkn:` references are resolved by the host and injected as values, so they need no plugin grant; the grants matter only when a plugin itself calls back to the host.
+   - Internal `<binary>.*` auth secrets can never be granted, and mutating RPCs (`SetSecret`, `DeleteSecret`) remain strictly denied to provider plugins; auth-handler plugins continue to receive scoped read/write access only to their own `<binary>.auth.<handler>.*` namespace.
 
 ---
 
@@ -210,12 +211,14 @@ scafctl enforces defense-in-depth protections whenever `scrt:` or `tkn:` is used
 | ---- | -------- | -------------- |
 | `invalid-credential-ref` | `error` | Rejects empty/malformed `scrt:` names, reserved `<binary>.*` internal secret prefixes, empty `tkn.handler`, invalid `tkn.minValidFor` durations, and malformed nested `scrt:`/`tkn:` objects. |
 | `unmarked-sensitive-credential-resolver` | `warning` | Flags resolvers whose inputs contain `scrt:` or `tkn:` without `sensitive: true`. |
+| `invalid-plugin-grant` | `error` | Rejects malformed `env`, `authHandlers`, and `secrets` grants on a `bundle.plugins` entry, secret grants under a reserved internal prefix, and grants on a non-provider entry. |
 
 Run `scafctl lint rule <rule>` for examples and remediation steps:
 
 ```shell
 scafctl lint rule invalid-credential-ref
 scafctl lint rule unmarked-sensitive-credential-resolver
+scafctl lint rule invalid-plugin-grant
 ```
 
 ## Related Guides

@@ -361,6 +361,11 @@ Things to know:
 - A plugin you grant a secret to can keep it in memory for as long as its
   process lives; pooled plugins (the API server) live across requests. Grant
   secrets only to plugins you trust with them.
+- The API server and MCP server share one plugin process among requests, so a
+  process is reused only by requests that grant the plugin exactly what it was
+  started with. A request with different grants replaces an idle process and is
+  refused (`plugin ... is serving other requests with different ... grants`) while
+  the process is busy; it never runs on another solution's grants.
 - A variable granted to the `exec` plugin is visible to every command it runs.
   Prefer reading a value with the `env` provider and passing it to one action's
   `env` input.

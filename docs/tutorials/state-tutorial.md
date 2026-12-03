@@ -309,7 +309,8 @@ The masking covers the saved `parameters` map and the record of the invocation
 
 A masked value is not the real parameter, so it is **not replayed**: on the next
 run `token` is treated as not supplied and falls back to its default (here
-`no-token`), or must be passed again. A value passed with `-r` wins as usual and
+`no-token`), or must be passed again. (A saved value that is exactly
+`[REDACTED]` is always treated as masked.) A value passed with `-r` wins as usual and
 is masked again when saved. When a sensitive resolver names its parameter
 dynamically (`key` from an expression, `all: true`, or a `call:`), every
 parameter is masked, because the name cannot be known in advance.

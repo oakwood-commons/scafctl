@@ -51,8 +51,8 @@ Rows are host entry points; columns are the resources a plugin may touch.
 | --- | --- | --- | --- | --- | --- |
 | `run solution` / `run resolver` / `run action` / `render` (one-shot CLI) | sanitized: base allowlist + `plugins.env.allow` + `bundle.plugins[].env` | only `bundle.plugins[].authHandlers` | only `bundle.plugins[].secrets` (read-only) | inherits host env (unchanged) | own `scafctl.auth.<name>.` namespace (unchanged) |
 | `run provider` (one provider, no solution) | sanitized: base allowlist + `plugins.env.allow` (no declaration to carry more) | default deny (no declaration) | default deny (no declaration) | n/a | n/a |
-| `scafctl serve` (API server, pools) | sanitized (pool default) + `plugins.env.allow` | grants of the declaration that caused the spawn | grants of the declaration that caused the spawn | inherits host env | own namespace |
-| `scafctl mcp serve` (MCP pool) | **full host environment, by design** (interactive) | only granted handlers | only granted secrets | full host environment | own namespace |
+| `scafctl serve` (API server, pools) | sanitized (pool default) + `plugins.env.allow` | grants of the declaration that started the process; a process is reused only by requests with identical grants (see [Pooled plugin processes](#pooled-plugin-processes)) | same | inherits host env | own namespace |
+| `scafctl mcp serve` (MCP pool) | **full host environment, by design** (interactive) | only granted handlers (same pooling rule) | only granted secrets (same pooling rule) | full host environment | own namespace |
 | Probes and discovery (`describe`, auth-handler probing, provider discovery) | always sanitized; no HostService wiring | none (no HostService) | none (no HostService) | always sanitized | none |
 | Embedder code calling `plugin.NewClient` directly | the embedder's choice (`WithSanitizedEnv`, `WithEnvGrants`) | nil allowlist = unrestricted (the embedder's choice) | nil patterns = unrestricted (the embedder's choice) | unchanged | unchanged |
 
@@ -236,6 +236,32 @@ semantics as the handler list. There is no way to grant the internal prefixes.
 One plugin reading a secret granted only to another plugin is denied, with the
 same message shape.
 
+### Pooled plugin processes
+
+The API server (`scafctl serve`) and MCP server (`scafctl mcp serve`) keep plugin
+processes alive and share one process among every request that uses the plugin.
+Environment, auth handler and secret grants are properties of the process, so
+they are fixed when it is started, and the pools only ever hand a process to a
+request whose declaration grants **exactly** what the process was started with
+(order and repetition do not matter):
+
+- A request whose grants differ from those of an **idle** process replaces it:
+  the process is stopped and a new one is started with the request's grants. This
+  includes a provider the server preloaded at startup (which starts with no
+  grants and is otherwise pinned): the first request that grants it something
+  replaces it, and a later request that grants nothing replaces it again.
+- A request whose grants differ from those of a process that is **in use** is
+  refused with `plugin.ErrPluginGrantsConflict` ("plugin ... is serving other
+  requests with different env, authHandlers or secrets grants"); it is never run
+  on another solution's grants. This is the same rule a busy process applies to a
+  conflicting version.
+- A process started with no declaration (a preloaded official provider, a plugin
+  adopted without grants) is default deny.
+
+Two solutions that grant the same plugin different things therefore cannot use it
+at the same moment on one server; the second is refused and retries. Operators who
+need heterogeneous grants on a busy server should run separate servers.
+
 ### Global operator config
 
 ~~~yaml
@@ -308,6 +334,9 @@ The behavior is reachable from `RootOptions` and domain APIs:
   always produces a non-nil credential grant set for a provider declaration.
   Appended after `ProviderClientOptions`, it replaces the empty sets with the
   plugin's own grants.
+- `plugin.ErrPluginGrantsConflict` is what the pools return for a request whose
+  grants conflict with a busy process (see
+  [Pooled plugin processes](#pooled-plugin-processes)).
 - Embedders that compose clients themselves with `plugin.NewClient` and
   `WithHostDeps` keep full control: with no grant option, a client keeps the
   lists in its `HostServiceDeps`, where nil is unrestricted. They opt in to
@@ -355,6 +384,9 @@ Deliberately not changed:
   Operators who pipe json output to other tools receive real secret bytes
   there; that is what `sensitive` protects against in table output, not in
   structured output.
+- **A pooled process serves one set of grants at a time.** See
+  [Pooled plugin processes](#pooled-plugin-processes): a busy process refuses a
+  request that grants the plugin something different.
 - **A granted variable is the plugin's.** An environment variable granted to the
   `exec` plugin is visible to every command that plugin runs, in every action of
   the solution. Grant the narrowest names that work.

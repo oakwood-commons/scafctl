@@ -523,6 +523,44 @@ For more details:
 scafctl lint rule unreachable-test-path
 ```
 
+### Invalid Plugin Grant
+
+A `bundle.plugins` entry grants a provider plugin environment variables (`env`),
+auth handlers (`authHandlers`), and user secrets (`secrets`). The
+`invalid-plugin-grant` rule (error) reports each malformed entry at its own
+location:
+
+```yaml
+# Before (three errors, one per entry)
+bundle:
+  plugins:
+    - name: deployer
+      kind: provider
+      version: "^1.0.0"
+      env: [bad-name]                  # not a variable name or a NAME_* prefix
+      authHandlers: [GitHub]           # handler names are lowercase
+      secrets: ["scafctl.auth.*"]      # internal secrets can never be granted
+
+# After
+bundle:
+  plugins:
+    - name: deployer
+      kind: provider
+      version: "^1.0.0"
+      env: [DEPLOY_*]
+      authHandlers: [github]
+      secrets: [npm-token, "mydb-*"]
+```
+
+Entries are exact names or a prefix with one trailing `*`. The rule also reports a
+list over its limit (64 env, 32 handlers, 64 secrets) and grants on a non-provider
+entry. The same checks stop `run`, `render`, and `build` at load time. For more
+details:
+
+```shell
+scafctl lint rule invalid-plugin-grant
+```
+
 ## 6. Hyphenated Resolver Names
 
 The `hyphenated-name` rule warns when resolver names contain hyphens. While valid YAML, hyphens require quoting in CEL expressions:
