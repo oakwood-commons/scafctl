@@ -64,6 +64,7 @@ const HostSocketDirPrefix = "plugin-dir"
 func NewSandbox(t testing.TB, cfg Config) *Sandbox {
 	t.Helper()
 	s := NewDetachedSandbox(t, cfg)
+	ClearAmbientSocketDir(t)
 	for key, value := range s.Env() {
 		t.Setenv(key, value)
 	}
@@ -72,7 +73,8 @@ func NewSandbox(t testing.TB, cfg Config) *Sandbox {
 
 // NewDetachedSandbox is NewSandbox without changing this process's
 // environment. Use it when the plugin host is a subprocess, such as the CLI
-// binary, and pass Env to that subprocess. Because it never touches TMPDIR it
+// binary, and pass Env to that subprocess and remove UnsetEnv from its
+// inherited environment. Because it never touches this process's environment it
 // is safe in parallel tests.
 func NewDetachedSandbox(t testing.TB, cfg Config) *Sandbox {
 	t.Helper()
@@ -90,6 +92,14 @@ func NewDetachedSandbox(t testing.TB, cfg Config) *Sandbox {
 		_ = os.RemoveAll(dir)
 	})
 	return s
+}
+
+// UnsetEnv returns the variables a subprocess plugin host must not inherit for
+// the sandbox to measure what it is meant to: the socket directory a parent
+// plugin host may have set. Remove them from the subprocess's environment (an
+// empty value is not removal) alongside applying Env.
+func (s *Sandbox) UnsetEnv() []string {
+	return []string{EnvUnixSocketDir}
 }
 
 // Env returns the environment variables that point a plugin host at this

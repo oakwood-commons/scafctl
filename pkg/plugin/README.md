@@ -243,6 +243,13 @@ following when it does.
 A plugin built without the SDK should create its socket inside the directory named
 by `PLUGIN_UNIX_SOCKET_DIR` when that variable is set, so the host can remove it.
 
+A process started under a plugin inherits that variable. When it is itself a plugin
+host (a command that runs scafctl, for example through the `exec` provider), it
+honors the value instead of making its own directory, so its plugins put their
+sockets in the outer plugin's directory and the outer host removes them with it.
+Tests that measure the host's own directory must therefore not inherit the variable;
+`plugintestutil` clears it for them.
+
 Known limitation: the first SIGINT or SIGTERM cancels the command, which then
 unwinds and kills its plugins, but a second interrupt, or SIGKILL, ends the process
 without running that cleanup and the plugin process outlives it. Plugins ignore

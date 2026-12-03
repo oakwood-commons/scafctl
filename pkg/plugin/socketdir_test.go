@@ -13,6 +13,7 @@ import (
 
 	hclog "github.com/hashicorp/go-hclog"
 	hplugin "github.com/hashicorp/go-plugin"
+	"github.com/oakwood-commons/scafctl/pkg/plugin/plugintestutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -29,6 +30,7 @@ func shortTempDir(t *testing.T) string {
 }
 
 func TestNewSocketDir(t *testing.T) {
+	plugintestutil.ClearAmbientSocketDir(t)
 	if runtime.GOOS == "windows" {
 		t.Run("is not used on Windows, where plugins talk over TCP", func(t *testing.T) {
 			assert.Empty(t, newSocketDir(true))

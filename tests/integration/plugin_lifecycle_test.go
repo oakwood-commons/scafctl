@@ -70,7 +70,7 @@ func TestIntegration_PluginLifecycle_RunProviderLeavesNothingBehind(t *testing.T
 			args = append(args, tt.inputs...)
 			args = append(args, "-o", "json")
 
-			stdout, stderr, exitCode := runScafctlWithEnv(t, sb.Env(), args...)
+			stdout, stderr, exitCode := runScafctlIsolatedEnv(t, sb.UnsetEnv(), sb.Env(), args...)
 
 			if tt.wantExit {
 				assert.Equal(t, 0, exitCode, "stdout: %s\nstderr: %s", stdout, stderr)
