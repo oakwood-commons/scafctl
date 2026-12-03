@@ -21,13 +21,20 @@ func TestCommandTemplate(t *testing.T) {
 	cmd := CommandTemplate(cliParams, ioStreams, "scafctl/get")
 	require.NotNil(t, cmd)
 	assert.Equal(t, "template", cmd.Use)
+	assert.Equal(t, []string{"templates", "tmpl"}, cmd.Aliases)
 	assert.NotEmpty(t, cmd.Short)
 
 	names := make([]string, 0, len(cmd.Commands()))
 	for _, c := range cmd.Commands() {
 		names = append(names, c.Name())
 	}
-	assert.Contains(t, names, "functions", "get template should wire up the 'functions' child")
+	assert.Contains(t, names, "function", "get template should wire up the 'function' child")
+
+	for _, alias := range []string{"function", "functions", "func", "funcs"} {
+		found, _, err := cmd.Find([]string{alias})
+		require.NoError(t, err)
+		assert.Equal(t, "function", found.Name())
+	}
 }
 
 // TestCommandTemplate_BareShowsHelp verifies a bare 'get template' shows help

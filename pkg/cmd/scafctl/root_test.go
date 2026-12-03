@@ -150,6 +150,7 @@ func TestRoot_CommandGroups(t *testing.T) {
 		"diff":    "inspect",
 		"new":     "core",
 		"package": "artifact",
+		"lock":    "artifact",
 		"config":  "config",
 		"auth":    "config",
 		"plugins": "plugin",
@@ -159,6 +160,23 @@ func TestRoot_CommandGroups(t *testing.T) {
 		if got := subCmds[name]; got != wantGroup {
 			t.Errorf("command %q: GroupID = %q, want %q", name, got, wantGroup)
 		}
+	}
+}
+
+func TestRoot_DisabledCommandsLockAndVendor(t *testing.T) {
+	t.Parallel()
+	for _, disabled := range []string{"lock", "vendor"} {
+		t.Run(disabled, func(t *testing.T) {
+			t.Parallel()
+			cmd, cleanup := Root(&RootOptions{
+				DisabledCommands: []string{disabled},
+			})
+			defer cleanup()
+			for _, sub := range cmd.Commands() {
+				assert.NotEqual(t, "lock", sub.Name(), "disabling %q must omit lock", disabled)
+				assert.NotEqual(t, "vendor", sub.Name(), "disabling %q must omit vendor", disabled)
+			}
+		})
 	}
 }
 

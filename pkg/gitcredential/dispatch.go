@@ -12,12 +12,15 @@ const (
 	AliasPrefix = "git-credential-"
 
 	// CommandName is the Cobra subcommand that handles Git credential verbs.
+	// It must remain a direct child of Root() so rewritten git-credential-<name>
+	// argv and ~/.gitconfig helper entries resolve at the top level.
 	CommandName = "git-credential"
 )
 
 // RewriteAliasArgs detects whether argv[0] was invoked as
 // "git-credential-<binary>[.exe|.cmd]" and, if so, inserts "git-credential"
-// ahead of the helper verb so Cobra routes into the git-credential subcommand.
+// ahead of the helper verb so Cobra routes into the top-level git-credential
+// subcommand on Root().
 func RewriteAliasArgs(argv []string) (rewritten []string, isHelperAlias bool) {
 	if len(argv) == 0 {
 		return argv, false

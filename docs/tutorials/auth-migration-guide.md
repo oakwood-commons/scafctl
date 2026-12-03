@@ -28,10 +28,10 @@ registry. When you run `scafctl auth login github`, scafctl:
 
 ### Handler Discovery
 
-Use `scafctl auth handlers` to see all known handlers and their status:
+Use `scafctl get auth-handler` to see all known handlers and their status:
 
 ~~~sh
-scafctl auth handlers
+scafctl get auth-handler
 ~~~
 
 Output columns:

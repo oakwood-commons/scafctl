@@ -208,6 +208,9 @@ func TestIntegration_CLIGrammar_EmbedderBinaryName(t *testing.T) {
 	t.Cleanup(func() {
 		paths.SetAppName(origApp)
 	})
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 
 	streams, _, _ := terminal.NewTestIOStreams()
 	root, cleanup := scafctl.Root(&scafctl.RootOptions{
@@ -223,4 +226,206 @@ func TestIntegration_CLIGrammar_EmbedderBinaryName(t *testing.T) {
 	assert.Contains(t, err.Error(), `"mycli run solution my-app"`)
 	assert.Contains(t, err.Error(), `"mycli run action my-app"`)
 	assert.NotContains(t, err.Error(), "scafctl")
+
+	// Deprecated aliases executed under an embedder calling SetOut(stdout) emit
+	// compatibility warnings on stderr and keep stdout valid JSON.
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		wantWarn string
+	}{
+		{
+			name:     "serve openapi -o json",
+			args:     []string{"serve", "openapi", "-o", "json"},
+			wantWarn: `Command "openapi" is deprecated, use 'mycli get openapi' instead`,
+		},
+		{
+			name:     "auth handlers -o json",
+			args:     []string{"auth", "handlers", "-o", "json"},
+			wantWarn: `Command "handlers" is deprecated, use 'mycli get auth-handler' instead`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			aliasStreams, stdout, stderr := terminal.NewTestIOStreams()
+			aliasRoot, aliasCleanup := scafctl.Root(&scafctl.RootOptions{
+				BinaryName: "mycli",
+				IOStreams:  aliasStreams,
+				ExitFunc:   func(_ int) {},
+			})
+			defer aliasCleanup()
+
+			aliasRoot.SetOut(stdout)
+			aliasRoot.SetArgs(tc.args)
+			require.NoError(t, aliasRoot.Execute())
+			assert.Truef(t, json.Valid(stdout.Bytes()), "stdout must be valid JSON for %v, got: %s", tc.args, stdout.String())
+			assert.NotContains(t, stdout.String(), "deprecated")
+			assert.Contains(t, stderr.String(), tc.wantWarn)
+			assert.NotContains(t, stderr.String(), "scafctl")
+		})
+	}
+}
+
+func TestIntegration_CLIGrammar_LockAndDeprecatedVendorAlias(t *testing.T) {
+	t.Parallel()
+
+	env := isolatedCatalogEnv(t)
+
+	// Root help advertises 'lock' and hides deprecated 'vendor'.
+	rootHelp, _, exitCode := runScafctlWithEnv(t, env, "--help")
+	require.Equal(t, 0, exitCode)
+	assert.Contains(t, rootHelp, "\n  lock ")
+	assert.Contains(t, rootHelp, "Manage solution lockfile and pinned dependencies")
+	assert.NotContains(t, rootHelp, "\n  vendor ")
+
+	// Bare 'scafctl lock' shows help and exits 0.
+	lockHelp, _, lockCode := runScafctlWithEnv(t, env, "lock")
+	require.Equal(t, 0, lockCode)
+	assert.Contains(t, lockHelp, "update")
+
+	// Both 'scafctl lock update' and hidden 'scafctl vendor update' execute the lockfile update workflow.
+	solDir := t.TempDir()
+	solPath := filepath.Join(solDir, "solution.yaml")
+	require.NoError(t, os.WriteFile(solPath, []byte(grammarCatalogSolutionYAML), 0o600))
+
+	_, lockErr, lockUpdateCode := runScafctlWithEnvInDir(t, solDir, env, "lock", "update", "-f", solPath)
+	assert.NotEqual(t, 0, lockUpdateCode)
+	assert.Contains(t, lockErr, "run 'scafctl package solution' first")
+
+	_, vendorErr, vendorUpdateCode := runScafctlWithEnvInDir(t, solDir, env, "vendor", "update", "-f", solPath)
+	assert.NotEqual(t, 0, vendorUpdateCode)
+	assert.Contains(t, vendorErr, "run 'scafctl package solution' first")
+}
+
+func TestIntegration_CLIGrammar_GetOpenAPIAndServeLeaf(t *testing.T) {
+	t.Parallel()
+
+	env := isolatedCatalogEnv(t)
+
+	// 'scafctl get openapi' and plural 'openapis' export valid JSON/YAML OpenAPI specs.
+	jsonOut, stderr, code := runScafctlWithEnv(t, env, "get", "openapi")
+	require.Equal(t, 0, code, "get openapi failed: %s", stderr)
+	assert.True(t, json.Valid([]byte(strings.TrimSpace(jsonOut))), "stdout must be valid JSON")
+	assert.Contains(t, jsonOut, `"openapi"`)
+
+	outFile := filepath.Join(t.TempDir(), "openapi.yaml")
+	_, stderr, code = runScafctlWithEnv(t, env, "get", "openapis", "-o", "yaml", "--output-file", outFile)
+	require.Equal(t, 0, code, "get openapis -o yaml failed: %s", stderr)
+	written, err := os.ReadFile(outFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(written), "openapi:")
+
+	// Hidden 'serve openapi' alias continues working, while 'serve --help' shows no visible subcommands.
+	aliasOut, aliasErr, aliasCode := runScafctlWithEnv(t, env, "serve", "openapi")
+	require.Equal(t, 0, aliasCode, "serve openapi alias failed: %s", aliasErr)
+	assert.True(t, json.Valid([]byte(strings.TrimSpace(aliasOut))), "serve openapi stdout must be valid JSON")
+	assert.Contains(t, aliasOut, `"openapi"`)
+	assert.Contains(t, aliasErr, `Command "openapi" is deprecated, use 'scafctl get openapi' instead`)
+
+	serveHelp, _, serveHelpCode := runScafctlWithEnv(t, env, "serve", "--help")
+	require.Equal(t, 0, serveHelpCode)
+	assert.NotContains(t, serveHelp, "Available Commands:")
+
+	// 'auth --help' hides 'handlers' and points to 'get auth-handler'.
+	authHelp, _, authHelpCode := runScafctlWithEnv(t, env, "auth", "--help")
+	require.Equal(t, 0, authHelpCode)
+	assert.Contains(t, authHelp, "scafctl get auth-handler")
+	assert.NotContains(t, authHelp, "auth handlers")
+	assert.NotContains(t, authHelp, "\n  handlers ")
+}
+
+func TestIntegration_CLIGrammar_GetSingularPluralAndFormatting(t *testing.T) {
+	t.Parallel()
+
+	env := isolatedCatalogEnv(t)
+
+	// 'get --help' lists canonical singular subcommands.
+	getHelp, _, getHelpCode := runScafctlWithEnv(t, env, "get", "--help")
+	require.Equal(t, 0, getHelpCode)
+	for _, want := range []string{"auth-handler", "cel", "command", "example", "openapi", "provider", "snapshot", "solution", "template"} {
+		assert.Contains(t, getHelp, "\n  "+want+" ")
+	}
+	assert.NotContains(t, getHelp, "\n  commands ")
+	assert.NotContains(t, getHelp, "\n  examples ")
+
+	// 'get command --help' has zero %!( formatting artifacts.
+	cmdHelp, _, cmdHelpCode := runScafctlWithEnv(t, env, "get", "command", "--help")
+	require.Equal(t, 0, cmdHelpCode)
+	assert.NotContains(t, cmdHelp, "%!(")
+
+	// Singular and plural forms work across all get targets.
+	solDir := t.TempDir()
+	solFile := filepath.Join(solDir, "solution.yaml")
+	require.NoError(t, os.WriteFile(solFile, []byte(grammarCatalogSolutionYAML), 0o600))
+	snapFile := filepath.Join(solDir, "snap.json")
+	_, snapErr, snapCode := runScafctlWithEnv(t, env, "render", "solution", "-f", solFile, "--snapshot", "--snapshot-file", snapFile)
+	require.Equal(t, 0, snapCode, "snapshot save failed: %s", snapErr)
+
+	for _, args := range [][]string{
+		{"get", "command", "-o", "json"},
+		{"get", "commands", "-o", "json"},
+		{"get", "cmd", "--leaf", "-o", "json"},
+		{"get", "cmds", "-o", "json"},
+		{"get", "example", "-o", "json"},
+		{"get", "examples", "-o", "json"},
+		{"get", "ex", "-o", "json"},
+		{"get", "auth-handler", "-o", "json"},
+		{"get", "auth-handlers", "-o", "json"},
+		{"get", "provider", "-o", "json"},
+		{"get", "providers", "-o", "json"},
+		{"get", "solution", "-o", "json"},
+		{"get", "solutions", "-o", "json"},
+		{"get", "snapshot", snapFile, "-o", "json"},
+		{"get", "snapshots", snapFile, "-o", "json"},
+		{"get", "cel", "function", "-o", "json"},
+		{"get", "cel", "functions", "-o", "json"},
+		{"get", "template", "function", "-o", "json"},
+		{"get", "template", "functions", "-o", "json"},
+		{"get", "templates", "functions", "-o", "json"},
+	} {
+		out, errOut, code := runScafctlWithEnv(t, env, args...)
+		require.Equalf(t, 0, code, "args %v failed: %s", args, errOut)
+		assert.Truef(t, json.Valid([]byte(strings.TrimSpace(out))), "args %v must emit valid JSON, got: %s", args, out)
+	}
+}
+
+func TestIntegration_CLIGrammar_StateAndConfigPositionalErgonomics(t *testing.T) {
+	t.Parallel()
+
+	env := isolatedCatalogEnv(t)
+	stateFile := filepath.Join(t.TempDir(), "state.json")
+
+	// Positional state set -> positional state get -> 0-arg state get -> positional state delete.
+	_, stderr, code := runScafctlWithEnv(t, env, "state", "set", "region", "us-east-1", "-f", stateFile)
+	require.Equal(t, 0, code, "state set failed: %s", stderr)
+
+	getKeyOut, stderr, code := runScafctlWithEnv(t, env, "state", "get", "region", "-f", stateFile, "-o", "json")
+	require.Equal(t, 0, code, "state get <key> failed: %s", stderr)
+	assert.Contains(t, getKeyOut, `"us-east-1"`)
+
+	getAllOut, stderr, code := runScafctlWithEnv(t, env, "state", "get", "-f", stateFile, "-o", "json")
+	require.Equal(t, 0, code, "0-arg state get failed: %s", stderr)
+	assert.Contains(t, getAllOut, `"schemaVersion"`)
+	assert.Contains(t, getAllOut, `"us-east-1"`)
+
+	viewOut, stderr, code := runScafctlWithEnv(t, env, "state", "view", "-f", stateFile, "-o", "json")
+	require.Equal(t, 0, code, "state view alias failed: %s", stderr)
+	assert.Equal(t, getAllOut, viewOut)
+
+	_, conflictErr, conflictCode := runScafctlWithEnv(t, env, "state", "get", "region", "--key", "other", "-f", stateFile)
+	assert.NotEqual(t, 0, conflictCode)
+	assert.Contains(t, conflictErr, "conflicting keys")
+
+	_, stderr, code = runScafctlWithEnv(t, env, "state", "delete", "region", "-f", stateFile)
+	require.Equal(t, 0, code, "state delete <key> failed: %s", stderr)
+
+	// 0-arg 'config get' renders full sanitized config (redacting secrets).
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("settings:\n  defaultCatalog: custom-cat\nauth:\n  entra:\n    clientId: pub-id\n    clientSecret: super-secret-val\n"), 0o600))
+
+	cfgOut, stderr, code := runScafctlWithEnv(t, env, "--config", cfgPath, "config", "get", "-o", "json")
+	require.Equal(t, 0, code, "0-arg config get failed: %s", stderr)
+	assert.True(t, json.Valid([]byte(strings.TrimSpace(cfgOut))))
+	assert.Contains(t, cfgOut, `"custom-cat"`)
+	assert.Contains(t, cfgOut, `"pub-id"`)
+	assert.NotContains(t, cfgOut, "super-secret-val")
 }

@@ -1255,3 +1255,56 @@ auth:
 	assert.NotContains(t, ghJSON, "gh-secret-val")
 	assert.NotContains(t, ghJSON, "gh-work-secret")
 }
+
+func TestCommandGet_ZeroArgFullSanitizedView(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte(`
+settings:
+  defaultCatalog: internal-cat
+auth:
+  entra:
+    clientId: visible-entra-id
+    clientSecret: top-secret-entra
+apiServer:
+  tls:
+    enabled: true
+    cert: /etc/ssl/cert.pem
+    key: /etc/ssl/key.pem
+telemetry:
+  headers:
+    Authorization: Bearer top-secret-otel
+`), 0o600))
+
+	var stdout, stderr bytes.Buffer
+	ioStreams := terminal.NewIOStreams(nil, &stdout, &stderr, false)
+	cliParams := settings.NewCliParams()
+
+	root := CommandConfig(cliParams, ioStreams, "scafctl")
+	root.PersistentFlags().String("config", configPath, "")
+	root.SetArgs([]string{"get", "-o", "json"})
+	require.NoError(t, root.Execute())
+
+	out := stdout.String()
+	assert.True(t, json.Valid(stdout.Bytes()), "0-arg config get -o json must emit valid JSON")
+	assert.Contains(t, out, `"internal-cat"`)
+	assert.Contains(t, out, `"visible-entra-id"`)
+	assert.Contains(t, out, `"configFile"`)
+	assert.Contains(t, out, appconfig.RedactedValue)
+	assert.NotContains(t, out, "top-secret-entra", "0-arg config get must redact entra clientSecret")
+	assert.NotContains(t, out, "top-secret-otel", "0-arg config get must redact telemetry header secret")
+	assert.NotContains(t, out, "/etc/ssl/key.pem", "0-arg config get must redact TLS private key path")
+
+	// Explicit empty positional key "" must fail rather than dumping full config.
+	var emptyOut, emptyErr bytes.Buffer
+	emptyStreams := terminal.NewIOStreams(nil, &emptyOut, &emptyErr, false)
+	rootEmpty := CommandConfig(cliParams, emptyStreams, "scafctl")
+	rootEmpty.PersistentFlags().String("config", configPath, "")
+	rootEmpty.SetArgs([]string{"get", ""})
+	err := rootEmpty.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not found")
+	assert.Empty(t, emptyOut.String())
+}

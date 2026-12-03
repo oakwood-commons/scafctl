@@ -4,31 +4,43 @@
 package auth
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/scafctl/pkg/auth/handlerinfo"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/get/authhandler"
+	"github.com/oakwood-commons/scafctl/pkg/cmdinfo"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
 
-// CommandHandlers creates the 'auth handlers' command, delegating read-only
-// list and detail inspection to pkg/cmd/scafctl/get/authhandler.
+// CommandHandlers creates the hidden, deprecated 'auth handlers' alias,
+// delegating read-only list and detail inspection to pkg/cmd/scafctl/get/authhandler.
+//
+// Compatibility warnings are emitted on stderr via writer.WarnStderrf rather
+// than cobra.Command.Deprecated so embedders configuring SetOut(stdout) receive
+// uncorrupted structured output on stdout.
 func CommandHandlers(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	var outputFlags flags.KvxOutputFlags
 	var includeCatalog bool
 	binName := resolveBinaryName(cliParams)
 	outputFlags.AppName = binName
+	deprecatedMsg := fmt.Sprintf("use '%s get auth-handler' instead", binName)
 
 	cmd := &cobra.Command{
-		Use:   "handlers [name]",
-		Short: "List registered and available auth handlers",
+		Use:         "handlers [name]",
+		Short:       "List registered and available auth handlers",
+		Hidden:      true,
+		Annotations: map[string]string{cmdinfo.DeprecationAnnotationKey: deprecatedMsg},
 		Long: strings.ReplaceAll(heredoc.Doc(`
 			Show registered and auto-fetchable authentication handlers with their
 			discovery metadata.
+
+			Deprecated: use 'scafctl get auth-handler' instead.
 
 			Without arguments, lists all handlers. For each handler, shows:
 			  - name: handler identifier
@@ -54,22 +66,22 @@ func CommandHandlers(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 
 			Examples:
 			  # List all auth handlers
-			  scafctl auth handlers
+			  scafctl get auth-handler
 
 			  # Explore handlers interactively (TUI)
-			  scafctl auth handlers -i
+			  scafctl get auth-handler -i
 
 			  # Include uninstalled handlers from configured catalogs
-			  scafctl auth handlers --catalog
+			  scafctl get auth-handler --catalog
 
 			  # Show details for a specific handler (including live login status)
-			  scafctl auth handlers github
+			  scafctl get auth-handler github
 
 			  # Show handler details as YAML
-			  scafctl auth handlers github -o yaml
+			  scafctl get auth-handler github -o yaml
 
 			  # Output as JSON
-			  scafctl auth handlers -o json
+			  scafctl get auth-handler -o json
 		`), settings.CliBinaryName, binName),
 		SilenceUsage: true,
 		Args:         cobra.MaximumNArgs(1),
@@ -85,6 +97,23 @@ func CommandHandlers(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := settings.IntoContext(cmd.Context(), cliParams)
+			w := writer.FromContext(ctx)
+			if w != nil && ioStreams != nil {
+				w = w.Clone(writer.WithIOStreams(ioStreams))
+				ctx = writer.WithWriter(ctx, w)
+			} else if w == nil && ioStreams != nil {
+				p := cliParams
+				if p == nil {
+					p = settings.NewCliParams()
+				}
+				w = writer.New(ioStreams, p)
+				ctx = writer.WithWriter(ctx, w)
+			}
+			if w != nil {
+				w.WarnStderrf("Command %q is deprecated, %s", cmd.Name(), deprecatedMsg)
+			} else {
+				cmd.PrintErrf("Command %q is deprecated, %s\n", cmd.Name(), deprecatedMsg)
+			}
 			runner := &authhandler.Options{
 				BinaryName:     binName,
 				AppNamePrefix:  binName + " auth handlers",

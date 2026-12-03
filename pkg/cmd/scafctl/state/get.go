@@ -5,12 +5,12 @@ package state
 
 import (
 	"fmt"
-	"os"
+	"strings"
 
+	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
-	"github.com/oakwood-commons/scafctl/pkg/state"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -26,60 +26,85 @@ type getOptions struct {
 
 // CommandGet creates the 'state get' command.
 func CommandGet(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	binName := settings.CliBinaryName
+	if cliParams != nil && cliParams.BinaryName != "" {
+		binName = cliParams.BinaryName
+	}
+
 	opts := &getOptions{
-		KvxOutputFlags: flags.KvxOutputFlags{AppName: cliParams.BinaryName},
+		KvxOutputFlags: flags.KvxOutputFlags{AppName: binName},
 	}
 
 	cmd := &cobra.Command{
-		Use:   "get",
-		Short: "Get a state value",
-		Long:  "Retrieve and display the value of a specific state key from parameters or persisted resolvers.",
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Use:   "get [key]",
+		Short: "Get a state value or view the full state file",
+		Long: strings.ReplaceAll(heredoc.Doc(`
+			Retrieve and display a state key from parameters or persisted resolvers,
+			or display the full state document when invoked with no key.
+
+			Examples:
+			  # Show the full state document
+			  scafctl state get -f state.json
+
+			  # Retrieve a single key positionally
+			  scafctl state get region -f state.json
+
+			  # Retrieve a single key as JSON
+			  scafctl state get region -f state.json -o json
+		`), settings.CliBinaryName, binName),
+		Args:         cobra.MaximumNArgs(1),
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			w := writer.FromContext(ctx)
 			if w == nil {
 				return fmt.Errorf("writer not initialized in context")
 			}
 
-			// Resolve and verify the file exists before loading.
-			cwd, err := os.Getwd()
-			if err != nil {
-				err := fmt.Errorf("cannot determine working directory: %w", err)
-				w.Errorf("%v", err)
-				return exitcode.WithCode(err, exitcode.GeneralError)
-			}
-
-			resolved, err := state.ResolveStatePath(opts.Path, cwd)
-			if err != nil {
+			keyFlagChanged := cmd.Flags().Changed("key")
+			if len(args) == 1 && keyFlagChanged && args[0] != opts.Key {
+				err := fmt.Errorf("conflicting keys: positional argument %q does not match --key %q", args[0], opts.Key)
 				w.Errorf("%v", err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
-			if _, statErr := os.Stat(resolved); os.IsNotExist(statErr) {
-				err := fmt.Errorf("state file not found: %s", resolved)
-				w.Errorf("%v", err)
-				return exitcode.WithCode(err, exitcode.FileNotFound)
+
+			hasKey := len(args) == 1 || keyFlagChanged
+			key := opts.Key
+			if len(args) == 1 {
+				key = args[0]
 			}
 
-			sd, err := state.LoadFromFile(opts.Path, cwd)
+			sd, err := loadStateForDisplay(w, opts.Path)
 			if err != nil {
-				err := fmt.Errorf("failed to load state: %w", err)
-				w.Errorf("%v", err)
-				return exitcode.WithCode(err, exitcode.GeneralError)
+				return err
 			}
 
 			kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags, kvx.WithIOStreams(ioStreams))
 
+			if !hasKey {
+				if wantsStructuredOutput(&opts.KvxOutputFlags, kvxOpts.Format) {
+					normalized, normErr := kvx.StructToMap(sd)
+					if normErr != nil {
+						normErr = fmt.Errorf("failed to prepare state for output: %w", normErr)
+						w.Errorf("%v", normErr)
+						return exitcode.WithCode(normErr, exitcode.GeneralError)
+					}
+					return kvxOpts.Write(normalized)
+				}
+				return writeFullView(w, kvxOpts, sd, cliParams != nil && cliParams.IsQuiet)
+			}
+
 			// Check parameters first, then persisted resolvers
-			if val, ok := sd.Parameters[opts.Key]; ok {
+			if val, ok := sd.Parameters[key]; ok {
 				data := []map[string]any{{
-					"key":     opts.Key,
+					"key":     key,
 					"value":   val,
 					"section": "parameters",
 				}}
 				return kvxOpts.Write(data)
 			}
 
-			if entry, ok := sd.Resolvers[opts.Key]; ok {
+			if entry, ok := sd.Resolvers[key]; ok {
 				createdAt := ""
 				if !entry.CreatedAt.IsZero() {
 					createdAt = entry.CreatedAt.Format("2006-01-02T15:04:05Z")
@@ -89,7 +114,7 @@ func CommandGet(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string
 					section = "immutable"
 				}
 				data := []map[string]any{{
-					"key":       opts.Key,
+					"key":       key,
 					"value":     entry.Value,
 					"type":      entry.Type,
 					"section":   section,
@@ -99,7 +124,7 @@ func CommandGet(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string
 				return kvxOpts.Write(data)
 			}
 
-			err = fmt.Errorf("key %q not found in state", opts.Key)
+			err = fmt.Errorf("key %q not found in state", key)
 			w.Errorf("%v", err)
 			return exitcode.WithCode(err, exitcode.InvalidInput)
 		},
@@ -107,8 +132,7 @@ func CommandGet(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string
 
 	flags.AddKvxOutputFlagsToStruct(cmd, &opts.KvxOutputFlags)
 	addStatePathFlags(cmd, &opts.Path)
-	cmd.Flags().StringVar(&opts.Key, "key", "", "Key to retrieve")
-	_ = cmd.MarkFlagRequired("key")
+	cmd.Flags().StringVar(&opts.Key, "key", "", "Key to retrieve (optional; may also be passed positionally)")
 
 	return cmd
 }

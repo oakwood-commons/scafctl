@@ -29,23 +29,23 @@ scafctl <verb> <kind> [name[@version]] [key=value...] [flags]
 | `run resolver` | Implemented | Resolver-only execution for debugging and inspection (`-s/--solution` for catalog/remote/URL, `-a/--action` scope, `--show-execution`, `--graph`, `--snapshot`) |
 | `run provider` | Implemented | Executes a single provider directly for isolated testing and debugging |
 | `render` / `render solution` | Implemented | Renders executor-ready action graphs (`render` without subcommand runs `render solution` directly), `--action-graph`, `--effective` post-compose YAML, or `--snapshot --snapshot-file` |
-| `get solution/provider/auth-handler/examples/snapshot/cel/template/commands` | Implemented | Lists resources or inspects an instance in detail (`get solution .`, `get solution --usage`, `get auth-handlers`, `get examples`) |
+| `get solution/provider/auth-handler/example/openapi/snapshot/cel/template/command` | Implemented | Lists resources or inspects an instance in detail (`get solution .`, `get solution --usage`, `get auth-handler`, `get example`, `get openapi`); both singular and plural forms resolve |
 | `explain <kind>` | Implemented | Schema documentation for resource kinds (`solution`, `provider`, `action`, `resolver`, `workflow`, `spec`, `valueref`, `tokenref`, etc.) |
 | `diff solution/bundle/snapshot` | Implemented | Structural comparison of solutions, bundled solution versions, or execution snapshots |
 | `package solution/plugin` | Implemented | Packages solutions or multi-platform plugins into the local OCI catalog (`build` alias retained) |
 | `extract bundle` | Implemented | Lists or extracts files from a bundled solution artifact (`--list-only`, `--output-dir`, `--resolver`, `--action`) |
-| `vendor update` | Implemented | Re-resolves and updates vendored catalog dependencies and `solution.lock` |
+| `lock update` | Implemented | Re-resolves and updates `solution.lock` and vendored catalog dependencies (`vendor` hidden alias retained) |
 | `catalog *` | Implemented | `list`, `inspect`, `push`, `pull`, `delete`, `prune`, `save`, `load`, `tags`, `login`, `logout`, `remote` (`add`, `remove`, `default`, `list`), `attach`, `index` |
-| `config *` | Implemented | `init`, `view`, `get`, `set`, `unset`, `paths`, `schema`, `validate`, `reset` |
+| `config *` | Implemented | `init`, `view`, `get [key]`, `set`, `unset`, `paths`, `schema`, `validate`, `reset` |
 | `secrets *` | Implemented | `list`, `get`, `set`, `delete`, `exists`, `export`, `import`, `rotate` |
-| `state *` | Implemented | `list`, `show`, `get`, `set`, `delete`, `clear`, `fingerprints` |
-| `auth *` | Implemented | `login`, `logout`, `status`, `token` (`get`, `list`, `purge`), `handlers`, `profile`, `switch`, `alias`, `oauth2`, `diagnose`, `migrate` |
+| `state *` | Implemented | `list`, `show` (alias `view`), `get [key]`, `set <key> <value>`, `delete <key>`, `clear`, `fingerprints` |
+| `auth *` | Implemented | `login`, `logout`, `status`, `token` (`get`, `list`, `purge`), `profile`, `switch`, `alias`, `oauth2`, `diagnose`, `migrate` |
 | `kube *` | Implemented | `login`, `logout`, `list`, `status` |
 | `cache *` | Implemented | `info`, `clear` (aliases `clean`, `rm`) |
 | `credential-helper *` | Implemented | `install`, `uninstall`, `get`, `store`, `erase`, `list` |
 | `plugins *` | Implemented | `install`, `list`, `update`, `prune` |
 | `mcp *` | Implemented | `init`, `serve`, `list` |
-| `serve` / `serve openapi` | Implemented | Starts the REST API server or exports the OpenAPI specification |
+| `serve` | Implemented | Starts the REST API server (`get openapi` exports the OpenAPI specification) |
 | `lsp` / `lsp document-selectors` | Implemented | Runs the Language Server Protocol server over stdio and prints editor file-selector globs |
 | `eval cel/template/validate/refs` | Implemented | Evaluates, validates syntax, or extracts resolver references from CEL expressions and Go templates |
 | `validate` / `validate solution/resolver/schema` | Implemented | Primary pass/fail gate: loads and lints solutions (`--strict` makes warnings fatal and requires official providers to be declared), validates resolvers, or checks JSON Schema conformance |
@@ -207,18 +207,18 @@ scafctl get providers
 scafctl get providers -i
 
 # List registered and available auth handlers, or inspect one in detail
-scafctl get auth-handlers
+scafctl get auth-handler
 scafctl get auth-handler github
 
 # Inspect a single operation on an operation-based provider
 scafctl get provider github --operation create_issue
 
 # List CEL extension functions or Go template functions
-scafctl get cel functions
-scafctl get template functions
+scafctl get cel function
+scafctl get template function
 
 # List all CLI commands as structured data
-scafctl get commands -o json
+scafctl get command -o json
 ~~~
 
 The `get providers` output includes a `source` column indicating whether each provider is `builtin` (compiled in) or `official` (auto-fetched from the OCI catalog). When filters (`--capability`, `--category`) are active, only built-in providers are shown since official providers do not expose capability/category metadata before download.
@@ -434,7 +434,7 @@ scafctl diff snapshot before.json after.json --ignore-unchanged
 
 `scafctl` ships a full local and remote OCI catalog workflow for packaging, signing, distributing, and running solutions and multi-platform plugins.
 
-### Packaging Artifacts (`package` and `vendor`)
+### Packaging Artifacts (`package` and `lock`)
 
 Package a solution or plugin into the local OCI catalog (`build` is retained as a backward-compatible alias for `package`):
 
@@ -460,12 +460,12 @@ scafctl package plugin --name aws-provider --kind provider --version 1.0.0 \
   --platform darwin/arm64=./dist/aws-provider-darwin-arm64
 ~~~
 
-See [catalog-build-bundling.md](../design/catalog-build-bundling.md) for the multi-layer bundle architecture. To re-resolve and upgrade vendored sub-solutions and locked plugins in `solution.lock` without manually editing the lockfile, use `vendor update`:
+See [catalog-build-bundling.md](../design/catalog-build-bundling.md) for the multi-layer bundle architecture. To re-resolve and upgrade vendored sub-solutions and locked plugins in `solution.lock` without manually editing the lockfile, use `lock update`:
 
 ~~~bash
-scafctl vendor update --dry-run
-scafctl vendor update
-scafctl vendor update --dependency provider/exec
+scafctl lock update --dry-run
+scafctl lock update
+scafctl lock update --dependency provider/exec
 ~~~
 
 To inspect or extract files packaged inside a bundled solution artifact, use `extract bundle`:
@@ -633,7 +633,7 @@ Run `scafctl options` to list all global flags inherited by every command:
 
 ### Common Per-Command Flag Conventions
 
-- **`-o` / `--output` (format) vs. `--output-file` (path)**: Across all commands, `-o` / `--output` is reserved exclusively for selecting the **data format** (`auto`, `table`, `json`, `yaml`, `quiet`, etc.) while `--output-file` (no `-o` shorthand) writes output to a **file path** instead of stdout (`render`, `render solution`, `new solution`, `catalog save`, `secrets export`, `serve openapi`).
+- **`-o` / `--output` (format) vs. `--output-file` (path)**: Across all commands, `-o` / `--output` is reserved exclusively for selecting the **data format** (`auto`, `table`, `json`, `yaml`, `quiet`, etc.) while `--output-file` (no `-o` shorthand) writes output to a **file path** instead of stdout (`render`, `render solution`, `new solution`, `catalog save`, `secrets export`, `get openapi`).
 - **`-f` / `--file` vs. `--force`**: `-f` is reserved exclusively for `--file` across all commands; override and destructive flags (`--force`, `--force-refresh`) are always long-only without `-f`.
 - **`-i` / `--interactive` and `-e` / `-w` filtering**: `kvx`-backed commands support `-i` for interactive TUI browsing, `-e` / `--expression` for CEL projection over `_`, and `-w` / `--where` for per-item boolean filtering.
 - **`-c` / `--catalog`**: Per-command flag on `run`, `render`, `get solution`, `validate resolver`, and `catalog` commands targeting a configured catalog name or OCI registry URL.
@@ -670,6 +670,7 @@ scafctl config init
 scafctl config init --full
 
 # Inspect, query, modify, validate, or reset configuration
+scafctl config get
 scafctl config view
 scafctl config paths
 scafctl config schema
@@ -741,11 +742,12 @@ scafctl secrets rotate
 ~~~bash
 # Inspect and manage persisted solution state files
 scafctl state list -f state.yaml
+scafctl state get -f state.yaml
 scafctl state show -f state.yaml
-scafctl state get --key region -f state.yaml
-scafctl state set --key region --value us-east1 -f state.yaml
+scafctl state get region -f state.yaml
+scafctl state set region us-east1 -f state.yaml
 scafctl state fingerprints -f state.yaml
-scafctl state delete --key region -f state.yaml
+scafctl state delete region -f state.yaml
 scafctl state clear -f state.yaml
 
 # View or clear HTTP, build, and plugin caches
@@ -772,8 +774,7 @@ scafctl auth login entra
 
 # Inspect status, cached tokens, handlers, and diagnostics
 scafctl auth status
-scafctl get auth-handlers
-scafctl auth handlers
+scafctl get auth-handler
 scafctl auth token list
 scafctl auth token purge
 scafctl auth diagnose
@@ -1009,7 +1010,7 @@ scafctl lsp --stdio
 scafctl lsp document-selectors -o json
 ~~~
 
-### REST API Server (`serve` and `serve openapi`)
+### REST API Server (`serve`) and OpenAPI Export (`get openapi`)
 
 ~~~bash
 # Start the REST API server (chi + Huma OpenAPI)
@@ -1017,7 +1018,7 @@ scafctl serve
 scafctl serve --port 9090
 
 # Export the OpenAPI specification without starting the server
-scafctl serve openapi -o yaml --output-file openapi.yaml
+scafctl get openapi -o yaml --output-file openapi.yaml
 ~~~
 
 ---
@@ -1040,20 +1041,20 @@ scafctl lint rule builtin-in-bundle-plugins -o json
 
 ---
 
-## Browsing Examples (`get examples`)
+## Browsing Examples (`get example`)
 
-Built-in `kind: Solution` examples are embedded directly in the binary and queried via `scafctl get examples`:
+Built-in `kind: Solution` examples are embedded directly in the binary and queried via `scafctl get example` (or `scafctl get examples`):
 
 ~~~bash
 # List all embedded examples or filter by category
-scafctl get examples
-scafctl get examples --category solutions
-scafctl get examples -i
+scafctl get example
+scafctl get example --category solutions
+scafctl get example -i
 
 # View an example by exact embedded path, metadata.name, slug, or unique substring
-scafctl get examples resolvers/hello-world.yaml
-scafctl get examples cel-basics
-scafctl get examples state-fingerprint > output.yaml
+scafctl get example resolvers/hello-world.yaml
+scafctl get example cel-basics
+scafctl get example state-fingerprint > output.yaml
 ~~~
 
 ---
@@ -1087,7 +1088,9 @@ scafctl run solution --help
 | `scafctl get solution` | get | solution |
 | `scafctl get provider` | get | provider |
 | `scafctl get auth-handler` | get | auth-handler |
-| `scafctl get examples` | get | examples |
+| `scafctl get command` | get | command |
+| `scafctl get example` | get | example |
+| `scafctl get openapi` | get | openapi |
 | `scafctl get snapshot` | get | snapshot |
 | `scafctl explain <kind>` | explain | `<kind>` |
 | `scafctl package solution` | package | solution |
@@ -1111,7 +1114,7 @@ scafctl run solution --help
 | `scafctl catalog pull` | catalog | pull |
 | `scafctl catalog tags` | catalog | tags |
 | `scafctl catalog remote` | catalog | remote (`add`, `remove`, `default`, `list`) |
-| `scafctl vendor update` | vendor | update |
+| `scafctl lock update` | lock | update |
 | `scafctl config init` | config | init |
 | `scafctl config view` | config | view |
 | `scafctl config set` | config | set |
@@ -1134,7 +1137,6 @@ scafctl run solution --help
 | `scafctl eval cel` | eval | cel |
 | `scafctl eval template` | eval | template |
 | `scafctl refactor rename` | refactor | rename |
-| `scafctl serve openapi` | serve | openapi |
 
 **Standalone / Default-Subcommand Entrypoints**:
 
@@ -1231,7 +1233,7 @@ The hybrid pattern follows a clear principle:
 | Category | Pattern | Rationale | `scafctl` examples |
 |----------|---------|-----------|--------------------|
 | **Core domain operations** | `<verb> <kind>` | The user thinks in terms of *what they want to do*: run, get, render, package, diff, validate. | `run solution`, `run action`, `get solution`, `get provider`, `render solution`, `package solution`, `new solution` |
-| **Infrastructure / services** | `<noun> <action>` | The user thinks in terms of *which subsystem* they need to manage. | `catalog push`, `catalog pull`, `catalog remote`, `vendor update`, `config set`, `secrets get`, `auth login`, `mcp init` |
+| **Infrastructure / services** | `<noun> <action>` | The user thinks in terms of *which subsystem* they need to manage. | `catalog push`, `catalog pull`, `catalog remote`, `lock update`, `config set`, `secrets get`, `auth login`, `mcp init` |
 | **Standalone / default entrypoints** | `<verb>` or `<noun>` | Single-purpose servers, info commands, or top-level gates with a default subcommand. | `render`, `validate`, `lint`, `test`, `serve`, `lsp`, `version`, `options` |
 
 ### Verdict on `scafctl`
@@ -1239,7 +1241,7 @@ The hybrid pattern follows a clear principle:
 `scafctl` follows the established delineation consistently:
 
 - **Verb-noun** for core domain operations -- `run`, `render`, `get`, `explain`, `package`, `extract`, `diff`, `validate`, and `new` act on domain kinds (`solution`, `action`, `resolver`, `provider`, `bundle`, `snapshot`, `schema`).
-- **Noun-verb** for infrastructure and subsystems -- `catalog` (`list`, `inspect`, `push`, `pull`, `tags`, `remote`, `attach`, `index`), `vendor` (`update`), `config`, `secrets`, `state`, `auth`, `kube`, `cache`, `credential-helper`, `plugins`, `mcp` (`init`, `serve`, `list`), `lint`, `eval`, and `refactor` group related subsystem operations cleanly.
+- **Noun-verb** for infrastructure and subsystems -- `catalog` (`list`, `inspect`, `push`, `pull`, `tags`, `remote`, `attach`, `index`), `lock` (`update`), `config`, `secrets`, `state`, `auth`, `kube`, `cache`, `credential-helper`, `plugins`, `mcp` (`init`, `serve`, `list`), `lint`, `eval`, and `refactor` group related subsystem operations cleanly.
 - **Standalone / default-subcommand entrypoints** -- `render`, `validate`, `lint`, `test`, `serve`, `lsp`, `version`, and `options`.
 
 When adding a new command, ask *"Is the user performing a core domain action on a kind, or managing a subsystem?"* -- use verb-noun for the former and noun-verb for the latter.

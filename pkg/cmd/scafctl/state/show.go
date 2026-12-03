@@ -31,8 +31,9 @@ func CommandShow(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 	}
 
 	cmd := &cobra.Command{
-		Use:   "show",
-		Short: "Show the full contents of a state file",
+		Use:     "show",
+		Aliases: []string{"view"},
+		Short:   "Show the full contents of a state file",
 		Long: "Show the full contents of a state file, grouped by section (metadata, " +
 			"command, parameters, resolvers, fingerprints), led by a compact summary " +
 			"header. Use 'state list' to see just the persisted resolver values.",

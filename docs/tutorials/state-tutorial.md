@@ -331,7 +331,7 @@ To change an immutable value, explicitly delete it from state first. The `--forc
 
 ~~~shell
 # Delete from both parameters and locked immutable values in one call
-scafctl state delete --path state-immutable.json --key project_id --force
+scafctl state delete --force project_id -f state-immutable.json
 scafctl run resolver -f state-immutable.yaml -r project_id=proj-xyz789
 ~~~
 
@@ -432,31 +432,35 @@ The `scafctl state` command group lets you inspect and modify state files direct
 scafctl state list --path state-demo.json
 ~~~
 
-### Get a Parameter Value
+### Get a Parameter Value (or View the Full State File)
 
 ~~~shell
-scafctl state get --path state-demo.json --key username
+# Retrieve a single key positionally (--key is also accepted)
+scafctl state get username -f state-demo.json
+
+# View the full state document when invoked with 0 arguments
+scafctl state get -f state-demo.json
 ~~~
 
 ### Set a Parameter Value Manually
 
 ~~~shell
-scafctl state set --path state-demo.json --key username --value bob
+scafctl state set username bob -f state-demo.json
 ~~~
 
 ### Delete a Key
 
 ~~~shell
 # Delete a parameter
-scafctl state delete --path state-demo.json --key username
+scafctl state delete username -f state-demo.json
 
 # Delete an immutable value (requires --force)
-scafctl state delete --path state-demo.json --key project_id --force
+scafctl state delete --force project_id -f state-demo.json
 ~~~
 
 ### Show the Full State Document
 
-Use `scafctl state show` to inspect every populated section of a state file (`metadata`, `command`, `parameters`, `resolvers`, and `fingerprints`) preceded by a compact summary header:
+Use `scafctl state show` (or `scafctl state view`, or bare `scafctl state get`) to inspect every populated section of a state file (`metadata`, `command`, `parameters`, `resolvers`, and `fingerprints`) preceded by a compact summary header:
 
 ~~~shell
 # Human-readable sectioned view

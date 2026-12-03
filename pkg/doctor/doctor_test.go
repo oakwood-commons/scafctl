@@ -525,7 +525,7 @@ spec:
 	assert.Equal(t, StatusFail, lockCheck.Status)
 	assert.Contains(t, lockCheck.Message, "constraint changed")
 	assert.Contains(t, lockCheck.Message, "digest mismatch")
-	assert.Equal(t, "mycli vendor update", lockCheck.Remediation)
+	assert.Equal(t, "mycli lock update", lockCheck.Remediation)
 }
 
 func TestRun_MCPChecks(t *testing.T) {

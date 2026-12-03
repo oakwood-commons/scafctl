@@ -14,7 +14,7 @@ import (
 )
 
 // CommandCel creates the 'get cel' command group. A bare invocation shows help;
-// its 'functions' child is the canonical form of the former 'get cel-functions'.
+// its 'function' child is the canonical form of the former 'get cel-functions'.
 func CommandCel(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
 	cCmd := cmdutil.MakeHelpOnlyGroup(&cobra.Command{
 		Use:          "cel",

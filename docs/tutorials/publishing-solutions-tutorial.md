@@ -117,7 +117,7 @@ In the six steps below, you will create `sln-service-scaffold`, verify it locall
            version: "^1.0.0"
      ~~~
 
-     Running `scafctl package solution` resolves matching plugin versions and multi-platform SHA-256 digests into `solution.lock`. Commit `solution.lock` to Git for reproducible builds, and run `scafctl vendor update` whenever you want to upgrade locked dependencies. Never list built-in providers (`cel`, `debug`, `file`, `go-template`, `http`, `message`, `parameter`, `solution`, `state`, `static`, `validation`) in `bundle.plugins` -- `scafctl lint` flags them with `builtin-in-bundle-plugins`.
+     Running `scafctl package solution` resolves matching plugin versions and multi-platform SHA-256 digests into `solution.lock`. Commit `solution.lock` to Git for reproducible builds, and run `scafctl lock update` whenever you want to upgrade locked dependencies. Never list built-in providers (`cel`, `debug`, `file`, `go-template`, `http`, `message`, `parameter`, `solution`, `state`, `static`, `validation`) in `bundle.plugins` -- `scafctl lint` flags them with `builtin-in-bundle-plugins`.
 
 2. **Step 2: Author `solution.yaml` with Default Workflow, Opt-in Actions, Usage, and Tests**
 
@@ -524,7 +524,7 @@ Before tagging a `sln-<name>` release, confirm every item below passes:
 ## Related Guides
 
 - [Catalog Tutorial](catalog-tutorial.md) -- Local catalog operations, tar archives, and `diff bundle`
-- [Bundle Plugins & Built-in Providers](bundle-plugins-tutorial.md) -- Managing `bundle.plugins`, `solution.lock`, and `vendor update`
+- [Bundle Plugins & Built-in Providers](bundle-plugins-tutorial.md) -- Managing `bundle.plugins`, `solution.lock`, and `lock update`
 - [Plugin Lock Modes Tutorial](lock-modes-tutorial.md) -- `strict`, `constrained`, and `bestEffort` runtime lock modes
 - [Functional Testing Tutorial](functional-testing.md) -- Authoring sandboxed `spec.testing.cases` and golden snapshots
 - [OCI Artifact Signing & Verification](../design/artifact-signing.md) -- Keyless Cosign OIDC architecture and `trustedIdentities` policy

@@ -13,6 +13,11 @@ import (
 	"github.com/spf13/pflag"
 )
 
+// DeprecationAnnotationKey records deprecation guidance on commands that emit
+// compatibility warnings directly to stderr rather than setting cobra.Command.Deprecated,
+// which writes through Cobra's OutOrStderr and contaminates stdout when SetOut is configured.
+const DeprecationAnnotationKey = "deprecated"
+
 // CommandInfo holds structured metadata about a single CLI command.
 type CommandInfo struct {
 	Name        string   `json:"name" yaml:"name" doc:"Full command path including root" maxLength:"256" example:"mycli run solution"`
@@ -54,7 +59,13 @@ func walkCommands(cmd *cobra.Command, parentPath, parentGroup string, leafOnly b
 	}
 
 	children := cmd.Commands()
-	hasChildren := len(children) > 0
+	hasChildren := false
+	for _, child := range children {
+		if !child.Hidden {
+			hasChildren = true
+			break
+		}
+	}
 
 	if !leafOnly || !hasChildren {
 		info := CommandInfo{
@@ -67,7 +78,7 @@ func walkCommands(cmd *cobra.Command, parentPath, parentGroup string, leafOnly b
 		if len(cmd.Aliases) > 0 {
 			info.Aliases = cmd.Aliases
 		}
-		if cmd.Deprecated != "" {
+		if cmd.Deprecated != "" || cmd.Annotations[DeprecationAnnotationKey] != "" {
 			info.Deprecated = true
 		}
 		*out = append(*out, info)
@@ -161,6 +172,8 @@ func GetCommandDetail(cmd *cobra.Command) CommandDetail {
 	}
 	if cmd.Deprecated != "" {
 		detail.Deprecated = cmd.Deprecated
+	} else if dep := cmd.Annotations[DeprecationAnnotationKey]; dep != "" {
+		detail.Deprecated = dep
 	}
 
 	// Collect flags.

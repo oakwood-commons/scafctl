@@ -333,13 +333,13 @@ You can also manage them explicitly:
 
 ```bash
 # List registered and available handlers with flows and capabilities
+scafctl get auth-handler
 scafctl get auth-handlers
-scafctl auth handlers
-scafctl get auth-handlers -o json
+scafctl get auth-handler -o json
 
 # Show details for a single handler
 scafctl get auth-handler github
-scafctl auth handlers github -o yaml
+scafctl get auth-handler github -o yaml
 
 # Pre-install a handler plugin (useful for air-gapped environments)
 scafctl plugins install entra

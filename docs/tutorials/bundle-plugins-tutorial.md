@@ -207,30 +207,30 @@ spec:
 Once `scafctl package solution` writes `solution.lock`, subsequent builds replay
 pinned plugin versions that still satisfy the constraints in `bundle.plugins` so
 packaging stays reproducible. When a newer compatible plugin release is
-published to a configured catalog, use `scafctl vendor update` to check for and
+published to a configured catalog, use `scafctl lock update` to check for and
 apply upgrades without manually editing or deleting `solution.lock`:
 
 ~~~shell
 # Preview available plugin and sub-solution upgrades without modifying files
-scafctl vendor update --dry-run
+scafctl lock update --dry-run
 
 # Emit a structured JSON update report on stdout (progress goes to stderr)
-scafctl vendor update --dry-run -o json
+scafctl lock update --dry-run -o json
 
 # Upgrade all locked plugins and vendored sub-solutions within their constraints
-scafctl vendor update
+scafctl lock update
 
 # Upgrade a single plugin while keeping all other lock entries pinned as-is
-scafctl vendor update --dependency exec
+scafctl lock update --dependency exec
 
 # Disambiguate when a provider and auth-handler share the same short name
-scafctl vendor update --dependency auth-handler/github
+scafctl lock update --dependency auth-handler/github
 
 # Include pre-release versions when resolving 'latest' (or use a -0 range such as ^0.1.0-0)
-scafctl vendor update --pre-release
+scafctl lock update --pre-release
 ~~~
 
-`scafctl vendor update` queries live remote catalogs directly (bypassing local
+`scafctl lock update` queries live remote catalogs directly (bypassing local
 pull-through cache fallbacks for remote plugins and sub-solutions while still
 honoring locally built artifacts), respects `source.registry`, `source.built`,
 short-name catalog chain priority, and active plugin signature policies, writes

@@ -148,6 +148,39 @@ func TestCommandCommands_EmbedderBinaryName(t *testing.T) {
 	}
 }
 
+func TestCommandCommands_UseAliasesAndHelpFormatting(t *testing.T) {
+	t.Parallel()
+
+	out, ioStreams := makeIOStreams()
+	cliParams := settings.NewCliParams()
+
+	cmd := CommandCommands(cliParams, ioStreams, "scafctl")
+	assert.Equal(t, "command", cmd.Use)
+	assert.Equal(t, []string{"commands", "cmd", "cmds"}, cmd.Aliases)
+	assert.NotContains(t, cmd.Long, "%!(")
+	assert.NotContains(t, cmd.Example, "%!(")
+
+	root := buildTestRoot(cliParams, ioStreams, "scafctl")
+	root.SetOut(out)
+	root.SetArgs([]string{"get", "command", "--help"})
+	require.NoError(t, root.Execute())
+	assert.NotContains(t, out.String(), "%!(")
+	assert.Contains(t, out.String(), "scafctl get command")
+
+	for _, alias := range []string{"command", "commands", "cmd", "cmds"} {
+		aliasOut, aliasStreams := makeIOStreams()
+		aliasRoot := buildTestRoot(cliParams, aliasStreams, "scafctl")
+		w := writer.New(aliasStreams, cliParams)
+		aliasRoot.SetContext(writer.WithWriter(context.Background(), w))
+		aliasRoot.SetOut(aliasOut)
+		aliasRoot.SetArgs([]string{"get", alias, "-o", "json"})
+		require.NoErrorf(t, aliasRoot.Execute(), "alias %q should resolve", alias)
+		var listed []cmdinfo.CommandInfo
+		require.NoError(t, json.Unmarshal(aliasOut.Bytes(), &listed))
+		assert.NotEmpty(t, listed)
+	}
+}
+
 func BenchmarkCommandCommands_JSON(b *testing.B) {
 	cliParams := settings.NewCliParams()
 

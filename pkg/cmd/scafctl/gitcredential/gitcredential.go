@@ -32,6 +32,13 @@ type persistentFlags struct {
 }
 
 // CommandGitCredential creates the "git-credential" command group.
+//
+// This command must remain a direct child of Root() (never nested under auth or
+// another subcommand group) because gitcredential.RewriteAliasArgs rewrites
+// git-credential-<binary> <verb> invocations into top-level
+// {"git-credential-<binary>", "git-credential", "<verb>"} arguments and
+// `git-credential install` writes `<binary> git-credential` helper entries into
+// Git configuration.
 func CommandGitCredential(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
 	binName := resolveBinaryName(cliParams, path)
 	pflags := &persistentFlags{}

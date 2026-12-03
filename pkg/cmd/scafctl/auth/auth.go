@@ -33,7 +33,7 @@ func CommandAuth(cliParams *settings.Run, ioStreams *terminal.IOStreams, path st
 
 			Use 'scafctl auth login <handler>' to authenticate.
 			Use 'scafctl auth status' to check current authentication status.
-			Use 'scafctl auth handlers' (or 'scafctl get auth-handler') to inspect handlers.
+			Use 'scafctl get auth-handler' to inspect handlers.
 			Use 'scafctl auth token <handler>' to retrieve a token value (for debugging).
 			Use 'scafctl auth token list' to show cached refresh and access token metadata.
 			Use 'scafctl auth token purge' to remove expired cached access tokens.

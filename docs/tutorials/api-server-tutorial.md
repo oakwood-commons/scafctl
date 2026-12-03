@@ -153,10 +153,10 @@ Export the full OpenAPI spec without starting the server:
 
 ```shell
 # JSON to stdout
-scafctl serve openapi
+scafctl get openapi
 
 # YAML to file
-scafctl serve openapi -o yaml --output-file openapi.yaml
+scafctl get openapi -o yaml --output-file openapi.yaml
 ```
 
 The spec is also served at `/{version}/openapi.json` when the server is running.

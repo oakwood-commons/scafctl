@@ -993,3 +993,130 @@ func TestCommandState_UnknownSubcommandErrors(t *testing.T) {
 	cmd2.SilenceUsage = true
 	assert.NoError(t, cmd2.Execute())
 }
+
+func TestStatePositionalErgonomicsAndZeroArgGet(t *testing.T) {
+	t.Parallel()
+
+	t.Run("positional set, get, 0-arg get full view, show view alias, and delete", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "positional.json")
+
+		// 1. Positional set <key> <value>
+		ctxSet, bufSet := newTestContext(t)
+		cmdSet := CommandSet(&settings.Run{BinaryName: "testcli"}, &terminal.IOStreams{Out: bufSet, ErrOut: bufSet}, "")
+		cmdSet.SetContext(ctxSet)
+		cmdSet.SetArgs([]string{"region", "us-west-2", "-f", path})
+		require.NoError(t, cmdSet.Execute())
+
+		// 2. Positional get <key>
+		ctxGet, bufGet := newTestContext(t)
+		cmdGet := CommandGet(&settings.Run{BinaryName: "testcli"}, &terminal.IOStreams{Out: bufGet, ErrOut: bufGet}, "")
+		cmdGet.SetContext(ctxGet)
+		cmdGet.SetArgs([]string{"region", "-f", path, "-o", "json"})
+		require.NoError(t, cmdGet.Execute())
+		assert.Contains(t, bufGet.String(), `"region"`)
+		assert.Contains(t, bufGet.String(), `"us-west-2"`)
+
+		// 3. 0-arg state get renders full state document matching state show
+		ctxFull, bufFull := newTestContext(t)
+		cmdFull := CommandGet(&settings.Run{BinaryName: "testcli"}, &terminal.IOStreams{Out: bufFull, ErrOut: bufFull}, "")
+		cmdFull.SetContext(ctxFull)
+		cmdFull.SetArgs([]string{"-f", path, "-o", "json"})
+		require.NoError(t, cmdFull.Execute())
+		assert.Contains(t, bufFull.String(), `"schemaVersion"`)
+		assert.Contains(t, bufFull.String(), `"parameters"`)
+		assert.Contains(t, bufFull.String(), `"us-west-2"`)
+
+		ctxFullHuman, bufFullHuman := newTestContext(t)
+		cmdFullHuman := CommandGet(&settings.Run{BinaryName: "testcli"}, &terminal.IOStreams{Out: bufFullHuman, ErrOut: bufFullHuman}, "")
+		cmdFullHuman.SetContext(ctxFullHuman)
+		cmdFullHuman.SetArgs([]string{"-f", path})
+		require.NoError(t, cmdFullHuman.Execute())
+		assert.Contains(t, bufFullHuman.String(), "1 parameters, 0 resolvers, 0 fingerprints")
+
+		// 4. 'state view' alias resolves to CommandShow
+		ctxView, bufView := newTestContext(t)
+		stateRoot := CommandState(&settings.Run{BinaryName: "testcli"}, &terminal.IOStreams{Out: bufView, ErrOut: bufView}, "testcli")
+		stateRoot.SetContext(ctxView)
+		stateRoot.SetArgs([]string{"view", "-f", path, "-o", "json"})
+		require.NoError(t, stateRoot.Execute())
+		assert.Equal(t, bufFull.String(), bufView.String())
+
+		// 5. Positional delete <key>
+		ctxDel, bufDel := newTestContext(t)
+		cmdDel := CommandDelete(&settings.Run{BinaryName: "testcli"}, &terminal.IOStreams{Out: bufDel, ErrOut: bufDel}, "")
+		cmdDel.SetContext(ctxDel)
+		cmdDel.SetArgs([]string{"region", "-f", path})
+		require.NoError(t, cmdDel.Execute())
+		assert.Contains(t, bufDel.String(), `Deleted parameter "region"`)
+	})
+
+	t.Run("immutable overwrite hint uses positional state delete --force <key>", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "immutable.json")
+		seedStateWithImmutable(t, path)
+
+		ctx, buf := newTestContext(t)
+		cmd := CommandSet(&settings.Run{BinaryName: "testcli"}, &terminal.IOStreams{Out: buf, ErrOut: buf}, "")
+		cmd.SetContext(ctx)
+		cmd.SetArgs([]string{"project_id", "new-val", "-f", path})
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, buf.String(), "state delete --force project_id")
+		assert.NotContains(t, buf.String(), "--key project_id")
+	})
+
+	t.Run("conflict and missing key/value errors", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "conflict.json")
+		seedState(t, path)
+
+		// get conflict
+		ctx1, buf1 := newTestContext(t)
+		cmdGet := CommandGet(&settings.Run{BinaryName: "testcli"}, &terminal.IOStreams{Out: buf1, ErrOut: buf1}, "")
+		cmdGet.SetContext(ctx1)
+		cmdGet.SetArgs([]string{"env", "--key", "count", "-f", path})
+		require.ErrorContains(t, cmdGet.Execute(), "conflicting keys")
+
+		// set key conflict
+		ctx2, buf2 := newTestContext(t)
+		cmdSetKey := CommandSet(&settings.Run{BinaryName: "testcli"}, &terminal.IOStreams{Out: buf2, ErrOut: buf2}, "")
+		cmdSetKey.SetContext(ctx2)
+		cmdSetKey.SetArgs([]string{"env", "dev", "--key", "other", "-f", path})
+		require.ErrorContains(t, cmdSetKey.Execute(), "conflicting keys")
+
+		// set value conflict
+		ctx3, buf3 := newTestContext(t)
+		cmdSetVal := CommandSet(&settings.Run{BinaryName: "testcli"}, &terminal.IOStreams{Out: buf3, ErrOut: buf3}, "")
+		cmdSetVal.SetContext(ctx3)
+		cmdSetVal.SetArgs([]string{"env", "dev", "--value", "stage", "-f", path})
+		require.ErrorContains(t, cmdSetVal.Execute(), "conflicting values")
+
+		// set missing value
+		ctx4, buf4 := newTestContext(t)
+		cmdSetMissingVal := CommandSet(&settings.Run{BinaryName: "testcli"}, &terminal.IOStreams{Out: buf4, ErrOut: buf4}, "")
+		cmdSetMissingVal.SetContext(ctx4)
+		cmdSetMissingVal.SetArgs([]string{"env", "-f", path})
+		require.ErrorContains(t, cmdSetMissingVal.Execute(), "value is required")
+
+		// set missing key
+		ctx5, buf5 := newTestContext(t)
+		cmdSetMissingKey := CommandSet(&settings.Run{BinaryName: "testcli"}, &terminal.IOStreams{Out: buf5, ErrOut: buf5}, "")
+		cmdSetMissingKey.SetContext(ctx5)
+		cmdSetMissingKey.SetArgs([]string{"-f", path})
+		require.ErrorContains(t, cmdSetMissingKey.Execute(), "key is required")
+
+		// delete conflict and missing key
+		ctx6, buf6 := newTestContext(t)
+		cmdDelConflict := CommandDelete(&settings.Run{BinaryName: "testcli"}, &terminal.IOStreams{Out: buf6, ErrOut: buf6}, "")
+		cmdDelConflict.SetContext(ctx6)
+		cmdDelConflict.SetArgs([]string{"env", "--key", "count", "-f", path})
+		require.ErrorContains(t, cmdDelConflict.Execute(), "conflicting keys")
+
+		ctx7, buf7 := newTestContext(t)
+		cmdDelMissing := CommandDelete(&settings.Run{BinaryName: "testcli"}, &terminal.IOStreams{Out: buf7, ErrOut: buf7}, "")
+		cmdDelMissing.SetContext(ctx7)
+		cmdDelMissing.SetArgs([]string{"-f", path})
+		require.ErrorContains(t, cmdDelMissing.Execute(), "key is required")
+	})
+}

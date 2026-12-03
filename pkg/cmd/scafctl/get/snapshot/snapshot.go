@@ -46,6 +46,7 @@ func CommandSnapshot(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 
 	cmd := &cobra.Command{
 		Use:          "snapshot [snapshot-file]",
+		Aliases:      []string{"snapshots", "snap", "snaps"},
 		Short:        "Display snapshot contents",
 		SilenceUsage: true,
 		Long: heredoc.Doc(`

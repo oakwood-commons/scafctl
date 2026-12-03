@@ -294,7 +294,7 @@ export AZURE_CLIENT_SECRET="..."
 scafctl auth login entra --flow service-principal
 
 # List handlers and check authentication status
-scafctl auth handlers
+scafctl get auth-handler
 scafctl auth status
 
 # Use authenticated HTTP requests
@@ -569,8 +569,8 @@ scafctl secrets list --all  # include auth tokens
 scafctl auth login entra
 scafctl auth status
 
-# Dependency vendoring
-scafctl vendor update -f solution.yaml
+# Lockfile and dependency management
+scafctl lock update -f solution.yaml
 
 # Cache management
 scafctl cache info

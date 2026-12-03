@@ -35,7 +35,7 @@ scafctl doctor --offline --strict
 | `secrets` | Master-key accessibility, OS keychain vs env/file fallback backend, and `0600` permissions on `master.key` when present | `chmod 0600 ~/.local/share/scafctl/master.key` |
 | `auth` | Registered and cached auth handlers, token expiration, auth environment variables, and HTTPS clock skew (skipped under `--offline`) | `scafctl auth login github` |
 | `catalog` | Configured catalog URLs/paths, plugin signature verification policy, and OCI `/v2/` registry reachability (skipped under `--offline`) | `scafctl catalog login registry.example.com` |
-| `plugins` | Cached plugin binary OS/architecture header match (`ELF`, `Mach-O`, `PE`) and `solution.lock` consistency when a local solution is auto-discovered | `scafctl vendor update` |
+| `plugins` | Cached plugin binary OS/architecture header match (`ELF`, `Mach-O`, `PE`) and `solution.lock` consistency when a local solution is auto-discovered | `scafctl lock update` |
 | `mcp` | Project and user MCP harness configuration files (`vscode`, `claude`, `cursor`, `opencode`, `agy`) pointing at missing or outdated binary paths | `scafctl mcp init --target vscode --scope project` |
 
 ## Structured Output and Interactive Exploration

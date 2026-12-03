@@ -41,15 +41,22 @@ type Options struct {
 	flags.KvxOutputFlags
 }
 
-// CommandCommands creates the 'get commands' subcommand.
+// CommandCommands creates the 'get command' subcommand.
 func CommandCommands(cliParams *settings.Run, ioStreams *terminal.IOStreams, binaryName string) *cobra.Command {
 	opts := &Options{}
+	if binaryName == "" {
+		if cliParams != nil && cliParams.BinaryName != "" {
+			binaryName = cliParams.BinaryName
+		} else {
+			binaryName = settings.CliBinaryName
+		}
+	}
 
 	cmd := &cobra.Command{
-		Use:     "commands",
-		Aliases: []string{"cmds"},
+		Use:     "command",
+		Aliases: []string{"commands", "cmd", "cmds"},
 		Short:   "List all available commands with structured output",
-		Long: heredoc.Docf(`
+		Long: heredoc.Doc(`
 			List all available CLI commands with full kvx output support.
 
 			By default, lists all commands (parent and leaf). Use --leaf to
@@ -57,25 +64,25 @@ func CommandCommands(cliParams *settings.Run, ioStreams *terminal.IOStreams, bin
 
 			Supports all kvx output formats including interactive TUI mode
 			for searchable command discovery.
-		`, binaryName),
+		`),
 		Example: heredoc.Docf(`
 			# List all commands as a table
-			$ %[1]s get commands
+			$ %[1]s get command
 
 			# List only leaf (actionable) commands
-			$ %[1]s get commands --leaf
+			$ %[1]s get command --leaf
 
 			# Interactive command explorer
-			$ %[1]s get commands -i
+			$ %[1]s get command -i
 
 			# JSON output for scripting
-			$ %[1]s get commands -o json
+			$ %[1]s get command -o json
 
 			# Filter commands by group
-			$ %[1]s get commands -o json -w '_.group == "core"'
+			$ %[1]s get command -o json -w '_.group == "core"'
 
 			# Tree view of command hierarchy
-			$ %[1]s get commands -o tree
+			$ %[1]s get command -o tree
 		`, binaryName),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			opts.IOStreams = ioStreams
@@ -95,7 +102,7 @@ func CommandCommands(cliParams *settings.Run, ioStreams *terminal.IOStreams, bin
 			kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
 				kvx.WithOutputContext(ctx),
 				kvx.WithOutputNoColor(cliParams.NoColor),
-				kvx.WithOutputAppName(binaryName+" get commands"),
+				kvx.WithOutputAppName(binaryName+" get command"),
 				kvx.WithIOStreams(ioStreams),
 				kvx.WithOutputDisplaySchemaJSON(commandsSchemaJSON),
 				kvx.WithOutputColumnOrder([]string{"name", "short"}),

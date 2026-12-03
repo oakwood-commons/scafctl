@@ -14,11 +14,12 @@ import (
 )
 
 // CommandTemplate creates the 'get template' command group. A bare invocation
-// shows help; its 'functions' child is the canonical form of the former
+// shows help; its 'function' child is the canonical form of the former
 // 'get go-template-functions'.
 func CommandTemplate(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
 	cCmd := cmdutil.MakeHelpOnlyGroup(&cobra.Command{
 		Use:          "template",
+		Aliases:      []string{"templates", "tmpl"},
 		Short:        "Go template resources",
 		SilenceUsage: true,
 	})

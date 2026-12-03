@@ -2796,7 +2796,7 @@ auth:
 ```
 
 Once configured, custom handlers appear with `source: custom-oauth2` in
-`scafctl auth handlers` and work identically to built-in handlers:
+`scafctl get auth-handler` and work identically to built-in handlers:
 
 ```shell
 # Login
@@ -2936,9 +2936,9 @@ login github`). You can also manage them explicitly.
 
 ```shell
 # Show all registered and available handlers with flows and capabilities
+scafctl get auth-handler
 scafctl get auth-handlers
-scafctl auth handlers
-scafctl get auth-handlers -o json
+scafctl get auth-handler -o json
 
 # Also include uninstalled auth-handler artifacts from configured catalogs
 scafctl get auth-handlers --catalog
@@ -2981,7 +2981,7 @@ Auth handlers are loaded lazily -- plugin subprocesses are started only when an
 operation requires I/O (login, token refresh, listing cached tokens). This
 means:
 
-- `scafctl get auth-handlers` and `scafctl auth handlers` list registered and available handler names without network I/O (serving cached plugin metadata from disk)
+- `scafctl get auth-handler` (and `scafctl get auth-handlers`) lists registered and available handler names without network I/O (serving cached plugin metadata from disk)
 - `scafctl auth token list` queries active handlers (initializing them as needed) without triggering auto-download of uncached handlers
 - Running `scafctl auth login <handler>` triggers auto-download if the handler
   is not yet cached locally

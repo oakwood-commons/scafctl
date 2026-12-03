@@ -23,9 +23,12 @@ func buildTestTree() *cobra.Command {
 
 	hidden := &cobra.Command{Use: "internal", Short: "Internal only", Hidden: true}
 
+	serve := &cobra.Command{Use: "serve", Short: "Start server", GroupID: "core"}
+	serve.AddCommand(&cobra.Command{Use: "openapi", Short: "Deprecated export", Hidden: true, Deprecated: "use get openapi"})
+
 	root.AddGroup(&cobra.Group{ID: "core", Title: "Core"})
 	root.AddGroup(&cobra.Group{ID: "inspect", Title: "Inspect"})
-	root.AddCommand(run, get, hidden)
+	root.AddCommand(run, get, serve, hidden)
 
 	return root
 }
@@ -62,10 +65,12 @@ func TestCollectCommands_LeafOnly(t *testing.T) {
 		names = append(names, c.Name)
 	}
 
-	// Leaf commands should appear
+	// Leaf commands should appear (including commands whose only children are hidden)
 	assert.Contains(t, names, "mycli get provider")
 	assert.Contains(t, names, "mycli run solution")
 	assert.Contains(t, names, "mycli run resolver")
+	assert.Contains(t, names, "mycli serve")
+	assert.NotContains(t, names, "mycli serve openapi")
 
 	// Parent commands should not appear (they have children)
 	assert.NotContains(t, names, "mycli get")
@@ -132,7 +137,6 @@ func BenchmarkCollectCommands(b *testing.B) {
 
 func TestFindCommand(t *testing.T) {
 	t.Parallel()
-	root := buildTestTree()
 
 	tests := []struct {
 		name     string
@@ -152,6 +156,7 @@ func TestFindCommand(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+			root := buildTestTree()
 			cmd := FindCommand(root, tt.path)
 			if tt.wantNil {
 				assert.Nil(t, cmd)
@@ -166,31 +171,35 @@ func TestFindCommand(t *testing.T) {
 func TestGetCommandDetail(t *testing.T) {
 	t.Parallel()
 
-	root := &cobra.Command{
-		Use:     "mycli",
-		Short:   "Test CLI",
-		Long:    "A test CLI for unit tests",
-		Example: "  mycli run solution",
-	}
+	makeDetailTree := func() (*cobra.Command, *cobra.Command, *cobra.Command) {
+		root := &cobra.Command{
+			Use:     "mycli",
+			Short:   "Test CLI",
+			Long:    "A test CLI for unit tests",
+			Example: "  mycli run solution",
+		}
 
-	child := &cobra.Command{
-		Use:     "run",
-		Short:   "Run things",
-		Aliases: []string{"r"},
-	}
-	child.Flags().StringP("file", "f", "", "Solution file path")
-	child.Flags().BoolP("verbose", "v", false, "Enable verbose output")
-	_ = child.MarkFlagRequired("file")
+		child := &cobra.Command{
+			Use:     "run",
+			Short:   "Run things",
+			Aliases: []string{"r"},
+		}
+		child.Flags().StringP("file", "f", "", "Solution file path")
+		child.Flags().BoolP("verbose", "v", false, "Enable verbose output")
+		_ = child.MarkFlagRequired("file")
 
-	leaf := &cobra.Command{
-		Use:   "solution [name]",
-		Short: "Run a solution",
+		leaf := &cobra.Command{
+			Use:   "solution [name]",
+			Short: "Run a solution",
+		}
+		child.AddCommand(leaf)
+		root.AddCommand(child)
+		return root, child, leaf
 	}
-	child.AddCommand(leaf)
-	root.AddCommand(child)
 
 	t.Run("root command", func(t *testing.T) {
 		t.Parallel()
+		root, _, _ := makeDetailTree()
 		detail := GetCommandDetail(root)
 		assert.Equal(t, "mycli", detail.Name)
 		assert.Equal(t, "Test CLI", detail.Short)
@@ -201,6 +210,7 @@ func TestGetCommandDetail(t *testing.T) {
 
 	t.Run("command with flags", func(t *testing.T) {
 		t.Parallel()
+		_, child, _ := makeDetailTree()
 		detail := GetCommandDetail(child)
 		assert.Equal(t, "mycli run", detail.Name)
 		assert.Equal(t, []string{"r"}, detail.Aliases)
@@ -228,10 +238,29 @@ func TestGetCommandDetail(t *testing.T) {
 
 	t.Run("leaf command no subcommands", func(t *testing.T) {
 		t.Parallel()
+		_, _, leaf := makeDetailTree()
 		detail := GetCommandDetail(leaf)
 		assert.Equal(t, "mycli run solution", detail.Name)
 		assert.Empty(t, detail.Subcommands)
 		assert.Equal(t, "mycli run solution [name]", detail.Usage)
+	})
+
+	t.Run("deprecation annotation populates detail and list metadata", func(t *testing.T) {
+		t.Parallel()
+		root := &cobra.Command{Use: "mycli", Short: "Test CLI"}
+		annotated := &cobra.Command{
+			Use:         "legacy",
+			Short:       "Legacy command",
+			Annotations: map[string]string{DeprecationAnnotationKey: "use 'mycli get item' instead"},
+		}
+		root.AddCommand(annotated)
+
+		detail := GetCommandDetail(annotated)
+		assert.Equal(t, "use 'mycli get item' instead", detail.Deprecated)
+
+		items := CollectCommands(root, true)
+		require.Len(t, items, 1)
+		assert.True(t, items[0].Deprecated)
 	})
 }
 

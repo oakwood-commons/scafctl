@@ -235,8 +235,8 @@ open http://localhost:8080/v1/docs
 curl http://localhost:8080/v1/openapi.json
 
 # Export OpenAPI spec without starting the server
-scafctl serve openapi -o json --output-file openapi.json
-scafctl serve openapi -o yaml --output-file openapi.yaml
+scafctl get openapi -o json --output-file openapi.json
+scafctl get openapi -o yaml --output-file openapi.yaml
 ```
 
 ## Authentication
