@@ -106,6 +106,19 @@ apiServer:
       - "https://api.example.com"
 ```
 
+### Plugin Credentials
+
+Plugins the server runs start with a minimal environment and no access to the
+server's auth handlers or user secrets. A solution grants what a plugin needs on its
+`bundle.plugins` entry (`env`, `authHandlers`, `secrets`; see
+[Plugin Isolation and Credential Scoping](../design/plugin-isolation.md)). The
+official providers are preloaded at startup without grants, so with
+`allowExternal: false` (the default) a solution that declares grants for one of them
+is refused with HTTP 403, and the preloaded provider keeps serving every other
+request. Set `allowExternal: true` to let such a request restart the provider with
+its grants. Variables every plugin should see are listed once under
+`plugins.env.allow` in the server's configuration.
+
 ## API Endpoints
 
 ### Solutions

@@ -158,6 +158,13 @@ config's `plugins.env.allow`, from `RootOptions.PluginEnvAllow`, or from
 for a sanitized provider plugin process including those grants. Names compare
 case-sensitively, except on Windows.
 
+Pools (`Pool` for MCP, `VersionPool` for the API server) share one process among
+requests, so a process is handed only to a request whose declaration grants
+exactly what it was started with: a request with different grants replaces an
+idle process (a preloaded one included, when the pool's spawn policy lets the
+replacement start; otherwise the request gets the policy error and the process is
+left running) and gets `ErrPluginGrantsConflict` while the process is in use.
+
 MCP sessions keep the full host environment (`WithSanitizeEnv(false)` on the
 pool) but still enforce credential grants. Auth handler plugin processes keep
 inheriting the host environment. `SpawnEnvironment(opts...)` reports the

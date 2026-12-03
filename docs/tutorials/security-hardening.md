@@ -365,7 +365,11 @@ Things to know:
   process is reused only by requests that grant the plugin exactly what it was
   started with. A request with different grants replaces an idle process and is
   refused (`plugin ... is serving other requests with different ... grants`) while
-  the process is busy; it never runs on another solution's grants.
+  the process is busy; it never runs on another solution's grants. The providers
+  the server preloads at startup carry no grants, and the server replaces one only
+  when its plugin policy would let it start that plugin: with external plugins
+  disabled (the default) a solution that declares grants for a preloaded provider
+  is refused (HTTP 403) rather than run without them.
 - A variable granted to the `exec` plugin is visible to every command it runs.
   Prefer reading a value with the `env` provider and passing it to one action's
   `env` input.

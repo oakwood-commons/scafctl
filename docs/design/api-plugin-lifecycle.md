@@ -68,15 +68,31 @@ This ensures zero cold-start latency across idle periods and fail-fast behavior
 -- if a provider binary is missing or broken, the server logs a warning at
 startup.
 
+Preloaded providers start with a sanitized environment and **no grants**: no
+auth handler, no user secret, and only the environment variables the operator
+lists under `plugins.env.allow`. A pinned process is shared by every request,
+so it is reused only by requests whose declaration grants the plugin nothing. A
+request whose `bundle.plugins` entry grants one of them something replaces it
+while it is idle (the replacement is no longer pinned) when the server's plugin
+policy lets the replacement start, and is refused with `ErrPluginGrantsConflict`
+(HTTP 409) while it is in use. When the policy does not (external plugins
+disabled, the plugin not on the allowlist), the request is refused with the
+policy error (HTTP 403) and the preloaded process keeps serving every other
+request. See
+[Plugin Isolation and Credential Scoping](plugin-isolation.md#pooled-plugin-processes).
+
 ### External Plugins (Lazy)
 
 External plugins declared in a solution's `bundle.plugins` section are loaded
 on-demand when a request references them. The pool:
 
 1. Checks if the plugin is already running and healthy.
-2. If not, fetches the binary from the catalog, spawns the process, registers
-   its providers into the shared registry.
-3. Keeps the process alive for subsequent requests.
+2. If not, fetches the binary from the catalog, spawns the process with the
+   declaration's grants (`env`, `authHandlers`, `secrets`; default deny when it
+   lists none), registers its providers into the shared registry.
+3. Keeps the process alive for subsequent requests that grant the plugin exactly
+   the same things; a request with different grants replaces an idle process or
+   is refused while it is in use.
 4. Evicts after the idle timeout if no requests use it.
 
 ---
@@ -266,10 +282,13 @@ remote, is fetched fresh and re-checked instead. This is not configurable.
 ### 6. Environment Variable Sanitization & API Runtime Sandboxing
 
 Plugin processes spawned by the pool inherit only a fixed allowlist of
-environment variables: PATH, HOME, TMPDIR, USER, LANG, TZ, and the
-go-plugin protocol variables (ports, magic cookie). All other variables
-(including credentials, tokens, and application-prefixed vars) are stripped via
-`WithSanitizedEnv()`.
+environment variables: PATH, HOME, TMPDIR, USER, LANG, LC_ALL, TZ, the Windows
+counterparts, and the go-plugin protocol variables (ports, magic cookie), plus
+the variables the operator lists under `plugins.env.allow` and the plugin's own
+`bundle.plugins[].env` grants. All other variables (including credentials,
+tokens, and application-prefixed vars) are stripped via `WithSanitizedEnv()`.
+Auth handler and user secret access is default deny and granted per plugin in
+`bundle.plugins` (`authHandlers`, `secrets`).
 
 In addition, every HTTP request handled by `api.Server` executes under
 `runmode.API` with built-in sandboxing:
