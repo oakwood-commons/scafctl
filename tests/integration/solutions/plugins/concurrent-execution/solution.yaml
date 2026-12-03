@@ -1,0 +1,224 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: test-plugin-concurrent-execution
+  version: 1.0.0
+  description: |
+    Functional tests for concurrent plugin execution: a wide resolver DAG
+    where many resolvers use the SAME plugin process at once (env) and other
+    resolvers use DIFFERENT plugins at once (exec, sleep), all in one phase so
+    the engine runs them in parallel. Each resolver asserts its own value, so
+    a call answered with another resolver's result fails the case.
+
+bundle:
+  plugins:
+    - name: env
+      kind: provider
+      version: latest
+    - name: exec
+      kind: provider
+      version: latest
+    - name: sleep
+      kind: provider
+      version: latest
+
+spec:
+  resolvers:
+    # Same plugin (env), many parallel resolvers: each maps a distinct key.
+    samePluginA:
+      description: Read VAR_A through the env plugin
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: SCAFCTL_CONCURRENT_A
+
+    samePluginB:
+      description: Read VAR_B through the env plugin
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: SCAFCTL_CONCURRENT_B
+
+    samePluginC:
+      description: Read VAR_C through the env plugin
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: SCAFCTL_CONCURRENT_C
+
+    samePluginD:
+      description: Read VAR_D through the env plugin
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: SCAFCTL_CONCURRENT_D
+
+    samePluginE:
+      description: Read VAR_E through the env plugin
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: SCAFCTL_CONCURRENT_E
+
+    samePluginF:
+      description: Read VAR_F through the env plugin
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: SCAFCTL_CONCURRENT_F
+
+    samePluginG:
+      description: Read VAR_G through the env plugin
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: SCAFCTL_CONCURRENT_G
+
+    samePluginH:
+      description: Read VAR_H through the env plugin
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: SCAFCTL_CONCURRENT_H
+
+    # Different plugins (exec, sleep) running in the same parallel phase.
+    execOne:
+      description: Echo a constant through the exec plugin
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: "echo exec-one-value"
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "has(__self.stdout) ? __self.stdout.trim() : string(__self)"
+
+    execTwo:
+      description: Echo another constant through the exec plugin
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: "echo exec-two-value"
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "has(__self.stdout) ? __self.stdout.trim() : string(__self)"
+
+    execThree:
+      description: Echo a third constant through the exec plugin
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: "echo exec-three-value"
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "has(__self.stdout) ? __self.stdout.trim() : string(__self)"
+
+    sleepShort:
+      description: A short sleep through the sleep plugin
+      resolve:
+        with:
+          - provider: sleep
+            inputs:
+              duration: "100ms"
+
+  testing:
+    config:
+      # resolve-defaults: resolvers read env vars injected by the harness below.
+      skipBuiltins: [resolve-defaults]
+      env:
+        SCAFCTL_CONCURRENT_A: "value-a"
+        SCAFCTL_CONCURRENT_B: "value-b"
+        SCAFCTL_CONCURRENT_C: "value-c"
+        SCAFCTL_CONCURRENT_D: "value-d"
+        SCAFCTL_CONCURRENT_E: "value-e"
+        SCAFCTL_CONCURRENT_F: "value-f"
+        SCAFCTL_CONCURRENT_G: "value-g"
+        SCAFCTL_CONCURRENT_H: "value-h"
+
+    cases:
+      _base:
+        description: Base template for concurrent plugin execution tests
+        command: [run, resolver]
+        args: ["-o", "json"]
+        tags: [provider, concurrency]
+        assertions:
+          - expression: __exitCode == 0
+
+      same-plugin-many-parallel-resolvers:
+        description: >
+          Many resolvers of one phase share the env plugin process; each must
+          get its own value back.
+        extends: [_base]
+        tags: [smoke]
+        assertions:
+          - expression: __output.samePluginA.value == "value-a"
+            message: "resolver A got its own value"
+          - expression: __output.samePluginB.value == "value-b"
+            message: "resolver B got its own value"
+          - expression: __output.samePluginC.value == "value-c"
+            message: "resolver C got its own value"
+          - expression: __output.samePluginD.value == "value-d"
+            message: "resolver D got its own value"
+          - expression: __output.samePluginE.value == "value-e"
+            message: "resolver E got its own value"
+          - expression: __output.samePluginF.value == "value-f"
+            message: "resolver F got its own value"
+          - expression: __output.samePluginG.value == "value-g"
+            message: "resolver G got its own value"
+          - expression: __output.samePluginH.value == "value-h"
+            message: "resolver H got its own value"
+
+      different-plugins-parallel:
+        description: >
+          Resolvers through exec and sleep plugins run in the same parallel
+          phase as env; each plugin answers its own callers.
+        extends: [_base]
+        assertions:
+          - expression: __output.execOne == "exec-one-value"
+            message: "exec resolver one got its own value"
+          - expression: __output.execTwo == "exec-two-value"
+            message: "exec resolver two got its own value"
+          - expression: __output.execThree == "exec-three-value"
+            message: "exec resolver three got its own value"
+
+      wide-dag-all-resolvers:
+        description: Every resolver of the phase resolves with its own value.
+        extends: [_base]
+        tags: [concurrency, wide-dag]
+        assertions:
+          - expression: __output.samePluginA.value == "value-a"
+          - expression: __output.samePluginB.value == "value-b"
+          - expression: __output.samePluginC.value == "value-c"
+          - expression: __output.samePluginD.value == "value-d"
+          - expression: __output.samePluginE.value == "value-e"
+          - expression: __output.samePluginF.value == "value-f"
+          - expression: __output.samePluginG.value == "value-g"
+          - expression: __output.samePluginH.value == "value-h"
+          - expression: __output.execOne == "exec-one-value"
+          - expression: __output.execTwo == "exec-two-value"
+          - expression: __output.execThree == "exec-three-value"
