@@ -230,7 +230,8 @@ following when it does.
   a socket path inside a subdirectory, or on Windows (where go-plugin uses TCP),
   the plugin creates its socket itself as before. So it does if
   `PLUGIN_UNIX_SOCKET_DIR` is already set in the environment scafctl runs in:
-  that choice is honored, and the operator's directory is never deleted.
+  that choice is honored, and the operator's directory is never deleted. A
+  variable that is set but empty is no choice, and is treated as unset.
 - **A failed start leaves nothing.** If the handshake fails, the plugin is killed
   and the socket directory removed before `NewClient` returns the error.
 - **Pools and servers release what they hold.** `Pool.Shutdown` and

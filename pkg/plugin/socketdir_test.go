@@ -100,6 +100,17 @@ func TestNewSocketDir(t *testing.T) {
 		assert.Equal(t, tmp, filepath.Dir(dir))
 	})
 
+	t.Run("makes one when the variable is set but empty, which is no choice of an operator", func(t *testing.T) {
+		tmp := shortTempDir(t)
+		t.Setenv("TMPDIR", tmp)
+		t.Setenv(hplugin.EnvUnixSocketDir, "")
+
+		dir := newSocketDir(true)
+
+		require.NotEmpty(t, dir)
+		assert.Equal(t, tmp, filepath.Dir(dir))
+	})
+
 	t.Run("declines when the temp directory cannot be written", func(t *testing.T) {
 		t.Setenv("TMPDIR", filepath.Join(shortTempDir(t), "does-not-exist"))
 		assert.Empty(t, newSocketDir(true), "the plugin falls back to creating its socket itself")
@@ -123,6 +134,37 @@ func TestNewSocketDir(t *testing.T) {
 		if dir != "" {
 			assert.LessOrEqual(t, len(dir)+1+socketFileNameLen, maxSocketPathLen)
 		}
+	})
+}
+
+func TestEnvWithout(t *testing.T) {
+	const name = "PLUGIN_UNIX_SOCKET_DIR"
+	tests := []struct {
+		name string
+		env  []string
+		want []string
+	}{
+		{name: "no environment", env: nil, want: []string{}},
+		{name: "variable absent", env: []string{"A=1", "B=2"}, want: []string{"A=1", "B=2"}},
+		{name: "drops an empty entry", env: []string{"A=1", name + "=", "B=2"}, want: []string{"A=1", "B=2"}},
+		{name: "drops an entry with a value", env: []string{name + "=/run/sockets", "A=1"}, want: []string{"A=1"}},
+		{name: "drops every repeat", env: []string{name + "=/a", "A=1", name + "="}, want: []string{"A=1"}},
+		{
+			name: "keeps names that only resemble it",
+			env:  []string{name + "_EXTRA=1", "MY_" + name + "=2", name + "X=3"},
+			want: []string{name + "_EXTRA=1", "MY_" + name + "=2", name + "X=3"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, envWithout(tt.env, name))
+		})
+	}
+
+	t.Run("leaves its input untouched", func(t *testing.T) {
+		env := []string{"A=1", name + "=", "B=2"}
+		_ = envWithout(env, name)
+		assert.Equal(t, []string{"A=1", name + "=", "B=2"}, env)
 	})
 }
 

@@ -159,6 +159,34 @@ func TestLifecycle_SocketIsCreatedInAHostOwnedDirectory(t *testing.T) {
 	}
 }
 
+// An empty PLUGIN_UNIX_SOCKET_DIR is no choice of an operator: the plugin's own
+// server ignores it. But go-plugin appends the host environment after the
+// host's own variables, so a variable the host carries empty would override the
+// directory the host made and put the socket back in the shared temp directory,
+// out of the host's reach.
+func TestLifecycle_AnEmptySocketDirectoryVariableDoesNotOverrideTheHostsDirectory(t *testing.T) {
+	sb := plugintestutil.NewSandbox(t, plugintestutil.Config{})
+	t.Setenv("PLUGIN_UNIX_SOCKET_DIR", "")
+
+	client, err := NewClient(sb.Binary)
+	require.NoError(t, err)
+	t.Cleanup(client.Kill)
+
+	dirs, sockets := sb.Dirs(), sb.Sockets()
+	require.Len(t, dirs, 1, "the host made a directory for the plugin's socket")
+	require.Len(t, sockets, 1)
+	assert.Equal(t, dirs[0], filepath.Dir(sockets[0]), "the plugin put its socket in that directory, not in the shared temp directory")
+
+	out, err := client.ExecuteProvider(context.Background(), plugintestutil.ProviderName,
+		map[string]any{"action": plugintestutil.ActionEnv, "keys": []string{"PLUGIN_UNIX_SOCKET_DIR"}})
+	require.NoError(t, err)
+	values, _ := out.Data.(map[string]any)["values"].(map[string]any)
+	assert.Equal(t, dirs[0], values["PLUGIN_UNIX_SOCKET_DIR"], "the plugin saw the host's directory, not the empty value")
+
+	client.Kill()
+	sb.RequireClean(t, lifecycleTimeout)
+}
+
 // An operator who sets PLUGIN_UNIX_SOCKET_DIR for scafctl has chosen where plugin
 // sockets go. go-plugin appends the host environment after the host's own
 // variables, so their value wins; the host must not make a directory that would

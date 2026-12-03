@@ -69,12 +69,15 @@ const (
 // It returns "" when the host should not or cannot own a directory, in which
 // case the plugin creates its socket as it always did:
 //   - on Windows, where go-plugin talks over TCP;
-//   - when PLUGIN_UNIX_SOCKET_DIR is already set in the environment the host
-//     runs in and that environment reaches the plugin (inheritsHostEnv). That
-//     operator has chosen where plugin sockets go, and go-plugin appends the
-//     host's environment after the variables set here, so their value would
-//     win and a directory made here would sit unused. A sanitized environment
-//     does not pass the variable on, so it is not a reason to skip there;
+//   - when PLUGIN_UNIX_SOCKET_DIR is already set to a value in the environment
+//     the host runs in and that environment reaches the plugin
+//     (inheritsHostEnv). That operator has chosen where plugin sockets go, and
+//     go-plugin appends the host's environment after the variables set here, so
+//     their value would win and a directory made here would sit unused. An
+//     empty value is no choice: the plugin's server ignores it too, so it
+//     counts as unset (connectPlugin keeps it from overriding the directory
+//     made here). A sanitized environment does not pass the variable on, so it
+//     is not a reason to skip there;
 //   - when a socket path inside the directory would exceed the platform limit,
 //     which would stop the plugin from starting at all.
 func newSocketDir(inheritsHostEnv bool) string {
@@ -93,6 +96,18 @@ func newSocketDir(inheritsHostEnv bool) string {
 		return ""
 	}
 	return dir
+}
+
+// envWithout returns a copy of env without any entry for the variable name.
+func envWithout(env []string, name string) []string {
+	prefix := name + "="
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, prefix) {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 // removeSocketDir deletes a directory made by newSocketDir. An empty dir means
@@ -130,17 +145,24 @@ func connectPlugin(pluginPath string, cfg pluginConfig) (any, *plugin.Client, er
 
 	maxMsgSize := resolveGRPCMaxMessageSize(cfg.grpcMaxMessageSize)
 
+	skipHostEnv := cfg.skipHostEnv
 	cmd := cmdFn(pluginPath)
 	if cfg.socketDir != nil {
 		*cfg.socketDir = newSocketDir(!cfg.skipHostEnv)
 		if *cfg.socketDir != "" {
-			// Unless the environment is sanitized (skipHostEnv), go-plugin
-			// appends the host environment and its own variables after
-			// cmd.Env, so this adds to what the plugin inherits. The last value
-			// of a repeated variable wins, which is why newSocketDir makes no
-			// directory when the host already sets this one: the value set here
-			// is then the only one the plugin sees. When the environment is
-			// sanitized the plugin sees only the allowlisted variables and this.
+			// go-plugin appends the host environment after cmd.Env, and the
+			// last value of a repeated variable wins. newSocketDir makes no
+			// directory when the host sets a value for this variable, but one
+			// the host carries empty would still override the directory set
+			// below and put the socket back in the shared temp directory. So
+			// pass the host environment on here, without the variable, and set
+			// it last: the value set below is then the only one the plugin
+			// sees. When the environment is sanitized the plugin sees only the
+			// allowlisted variables and this.
+			if !skipHostEnv {
+				cmd.Env = append(cmd.Env, envWithout(os.Environ(), plugin.EnvUnixSocketDir)...)
+				skipHostEnv = true
+			}
 			cmd.Env = append(cmd.Env, plugin.EnvUnixSocketDir+"="+*cfg.socketDir)
 		}
 	}
@@ -156,7 +178,7 @@ func connectPlugin(pluginPath string, cfg pluginConfig) (any, *plugin.Client, er
 			cfg.pluginName: cfg.grpcPlugin,
 		},
 		Cmd:              cmd,
-		SkipHostEnv:      cfg.skipHostEnv,
+		SkipHostEnv:      skipHostEnv,
 		AllowedProtocols: []plugin.Protocol{plugin.ProtocolGRPC},
 		// Always set an explicit logger so HC_LOG env vars cannot force debug
 		// output during normal command invocations. When debug mode is active
