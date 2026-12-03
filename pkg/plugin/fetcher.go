@@ -1415,8 +1415,26 @@ func NewVersionedClient(client *Client, version, catalog string) *VersionedClien
 // the provider registry. Unlike RegisterPluginProviders (which discovers
 // plugins from directories), this loads specific binaries by path.
 // Returns the created clients (caller should Kill() them on cleanup).
+//
+// The call is all or nothing. A plugin that cannot be started or used fails it,
+// and so does a plugin the host refuses because of the protocol version it
+// reports (a *ProtocolVersionError tagged StageHandshake, found when cfg is
+// non-nil and the plugin is configured). A failed call has stopped every plugin
+// it started and taken back every provider they registered, so it leaves
+// neither a process nor a provider backed by one.
 func RegisterFetchedPlugins(ctx context.Context, registry *provider.Registry, results []FetchResult, cfg *ProviderConfig, clientOpts ...ClientOption) ([]*Client, error) {
 	var clients []*Client
+	var registered []string
+
+	fail := func(err error) ([]*Client, error) {
+		for _, name := range registered {
+			registry.Unregister(name)
+		}
+		for _, c := range clients {
+			c.Kill()
+		}
+		return nil, err
+	}
 
 	for _, r := range results {
 		if r.Kind != solution.PluginKindProvider {
@@ -1426,20 +1444,13 @@ func RegisterFetchedPlugins(ctx context.Context, registry *provider.Registry, re
 
 		client, err := NewClient(r.Path, clientOpts...)
 		if err != nil {
-			// Kill any clients we've already started
-			for _, c := range clients {
-				c.Kill()
-			}
-			return nil, withStage(StageSpawn, fmt.Errorf("loading plugin %s from %s: %w", r.Name, r.Path, err))
+			return fail(withStage(StageSpawn, fmt.Errorf("loading plugin %s from %s: %w", r.Name, r.Path, err)))
 		}
 
 		providers, err := client.GetProviders(ctx)
 		if err != nil {
 			client.Kill()
-			for _, c := range clients {
-				c.Kill()
-			}
-			return nil, withStage(StageHandshake, fmt.Errorf("getting providers from plugin %s: %w", r.Name, err))
+			return fail(withStage(StageHandshake, fmt.Errorf("getting providers from plugin %s: %w", r.Name, err)))
 		}
 
 		for _, providerName := range providers {
@@ -1463,8 +1474,13 @@ func RegisterFetchedPlugins(ctx context.Context, registry *provider.Registry, re
 					"error", err)
 				continue
 			}
+			registered = append(registered, providerName)
 			if cfg != nil {
 				if err := wrapper.Configure(ctx, *cfg); err != nil {
+					if isProtocolRejection(err) {
+						client.Kill()
+						return fail(err)
+					}
 					lgr := logr.FromContextOrDiscard(ctx)
 					lgr.V(1).Info("failed to configure plugin provider",
 						"provider", providerName,
@@ -1496,11 +1512,17 @@ type WrapperFactory func(client *Client, providerName string, opts ...WrapperOpt
 // The client and wrapper constructors are injected via factories so callers
 // (and tests) can substitute alternate implementations. Nil factories fall back
 // to NewClient and NewProviderWrapper. As with RegisterFetchedPlugins, the
-// caller should Kill() the returned clients on cleanup.
+// caller should Kill() the returned clients on cleanup, and the call is all or
+// nothing: a plugin that cannot be started or used, or that the host refuses
+// because of the protocol version it reports (a *ProtocolVersionError tagged
+// StageHandshake, found when cfg is non-nil and the plugin is configured),
+// fails it, after every plugin it started has been stopped and every provider
+// they registered has been taken back out of the registry.
 func RegisterFetchedVersionedPlugins(
 	ctx context.Context,
 	registry interface {
 		RegisterExternal(provider provider.Provider, opts ...provider.VersionedRegistryOptionFunc) error
+		UnregisterExternal(name string, v *semver.Version, opts ...provider.VersionedRegistryOptionFunc) error
 	},
 	results []FetchResult,
 	cfg *ProviderConfig,
@@ -1517,10 +1539,21 @@ func RegisterFetchedVersionedPlugins(
 
 	var clients []*VersionedClient
 
-	killAll := func() {
+	type registration struct {
+		name    string
+		version *semver.Version
+		catalog string
+	}
+	var registered []registration
+
+	fail := func(err error) ([]*VersionedClient, error) {
+		for _, reg := range registered {
+			_ = registry.UnregisterExternal(reg.name, reg.version, provider.WithCatalogName(reg.catalog))
+		}
 		for _, c := range clients {
 			c.Kill()
 		}
+		return nil, err
 	}
 
 	for _, r := range results {
@@ -1531,15 +1564,13 @@ func RegisterFetchedVersionedPlugins(
 
 		client, err := newClient(r.Path, clientOpts...)
 		if err != nil {
-			killAll()
-			return nil, withStage(StageSpawn, fmt.Errorf("loading plugin %s from %s: %w", r.Name, r.Path, err))
+			return fail(withStage(StageSpawn, fmt.Errorf("loading plugin %s from %s: %w", r.Name, r.Path, err)))
 		}
 
 		providers, err := client.GetProviders(ctx)
 		if err != nil {
 			client.Kill()
-			killAll()
-			return nil, withStage(StageHandshake, fmt.Errorf("getting providers from plugin %s: %w", r.Name, err))
+			return fail(withStage(StageHandshake, fmt.Errorf("getting providers from plugin %s: %w", r.Name, err)))
 		}
 
 		regVersion, verr := semver.NewVersion(r.Version)
@@ -1575,8 +1606,13 @@ func RegisterFetchedVersionedPlugins(
 					"error", err)
 				continue
 			}
+			registered = append(registered, registration{name: providerName, version: regVersion, catalog: r.Catalog})
 			if cfg != nil {
 				if err := wrapper.Configure(ctx, *cfg); err != nil {
+					if isProtocolRejection(err) {
+						client.Kill()
+						return fail(err)
+					}
 					lgr := logr.FromContextOrDiscard(ctx)
 					lgr.V(1).Info("failed to configure plugin provider",
 						"provider", providerName,
@@ -1604,8 +1640,25 @@ func RegisterFetchedAuthHandlerPlugins(ctx context.Context, registry *auth.Regis
 // scoped to that one handler (see WithSecretScope), since extra handlers
 // sharing the client would be denied access to their own secret namespace.
 // An empty only registers every advertised handler.
+//
+// The call is all or nothing. A plugin that cannot be started or used fails it,
+// and so does a plugin the host refuses because of the protocol version it
+// reports (a *ProtocolVersionError tagged StageHandshake, found when cfg is
+// non-nil and the plugin is configured). A failed call has stopped every plugin
+// it started and taken back every handler they registered.
 func RegisterFetchedAuthHandlerPluginsNamed(ctx context.Context, registry *auth.Registry, results []FetchResult, cfg *ProviderConfig, only string, clientOpts ...ClientOption) ([]*AuthHandlerClient, error) {
 	var clients []*AuthHandlerClient
+	var registeredAll []string
+
+	fail := func(err error) ([]*AuthHandlerClient, error) {
+		for _, name := range registeredAll {
+			_ = registry.Unregister(name)
+		}
+		for _, c := range clients {
+			c.Kill()
+		}
+		return nil, err
+	}
 
 	for _, r := range results {
 		if r.Kind != solution.PluginKindAuthHandler {
@@ -1615,26 +1668,24 @@ func RegisterFetchedAuthHandlerPluginsNamed(ctx context.Context, registry *auth.
 		fp, hasFP := StatBinaryFingerprint(r.Path)
 		client, err := NewAuthHandlerClient(r.Path, clientOpts...)
 		if err != nil {
-			for _, c := range clients {
-				c.Kill()
-			}
-			return nil, withStage(StageSpawn, fmt.Errorf("loading auth handler plugin %s from %s: %w", r.Name, r.Path, err))
+			return fail(withStage(StageSpawn, fmt.Errorf("loading auth handler plugin %s from %s: %w", r.Name, r.Path, err)))
 		}
 
 		handlers, err := client.GetAuthHandlers(ctx)
 		if err != nil {
 			client.Kill()
-			for _, c := range clients {
-				c.Kill()
-			}
-			return nil, withStage(StageHandshake, fmt.Errorf("getting auth handlers from plugin %s: %w", r.Name, err))
+			return fail(withStage(StageHandshake, fmt.Errorf("getting auth handlers from plugin %s: %w", r.Name, err)))
 		}
 
 		if only != "" {
 			handlers = filterAuthHandlers(ctx, handlers, only, r.Name)
 		}
 
-		registered := configureAndRegisterAuthHandlers(ctx, registry, client, handlers, cfg)
+		registered, regErr := configureAndRegisterAuthHandlers(ctx, registry, client, handlers, cfg)
+		if regErr != nil {
+			client.Kill()
+			return fail(regErr)
+		}
 		if len(registered) == 0 {
 			// This plugin registered no new handlers -- every name it exposes
 			// was already present in the registry. Kill the just-started process
@@ -1643,6 +1694,7 @@ func RegisterFetchedAuthHandlerPluginsNamed(ctx context.Context, registry *auth.
 			client.Kill()
 			continue
 		}
+		registeredAll = append(registeredAll, registered...)
 		if registry != nil && (r.Version != "" || hasFP) {
 			for _, hName := range registered {
 				if h, ok := registry.GetRegistered(hName); ok {

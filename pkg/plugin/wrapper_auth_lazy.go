@@ -147,7 +147,11 @@ func NewLazyAuthHandlerWrapper(cfg LazyAuthHandlerConfig) *LazyAuthHandlerWrappe
 			// Find the handler matching our name.
 			for _, info := range handlers {
 				if info.Name == cfg.Name {
-					w := configureLazyWrapper(ctx, client, info, cfg)
+					w, cfgErr := configureLazyWrapper(ctx, client, info, cfg)
+					if cfgErr != nil {
+						client.Kill()
+						return nil, fmt.Errorf("starting auth handler plugin %s: %w", cfg.Name, cfgErr)
+					}
 					if hasFP {
 						w.SetBinaryFingerprint(fp)
 					}
@@ -163,7 +167,11 @@ func NewLazyAuthHandlerWrapper(cfg LazyAuthHandlerConfig) *LazyAuthHandlerWrappe
 
 // configureLazyWrapper builds and configures an AuthHandlerWrapper once the
 // lazy plugin client has started and reported its matching AuthHandlerInfo.
-func configureLazyWrapper(ctx context.Context, client *AuthHandlerClient, info AuthHandlerInfo, cfg LazyAuthHandlerConfig) *AuthHandlerWrapper {
+// The only error is a *ProtocolVersionError, when the plugin reports a protocol
+// version the host does not support; the client has then already stopped the
+// plugin and no wrapper is returned. Any other failure to configure is logged
+// and leaves the wrapper unconfigured.
+func configureLazyWrapper(ctx context.Context, client *AuthHandlerClient, info AuthHandlerInfo, cfg LazyAuthHandlerConfig) (*AuthHandlerWrapper, error) {
 	lgr := logger.FromContext(ctx)
 	wrapper := NewAuthHandlerWrapper(client, info)
 	if cfg.Version != "" {
@@ -218,6 +226,9 @@ func configureLazyWrapper(ctx context.Context, client *AuthHandlerClient, info A
 		}
 		wrapper.broadcastLocked()
 		wrapper.configMu.Unlock()
+		if isProtocolRejection(cfgErr) {
+			return nil, cfgErr
+		}
 	} else if appCfg != nil || auth.GlobalProfileFromContext(ctx) != "" {
 		wrapper.setHostConfig(hostConfig{
 			GlobalProfile: auth.GlobalProfileFromContext(ctx),
@@ -225,7 +236,7 @@ func configureLazyWrapper(ctx context.Context, client *AuthHandlerClient, info A
 		})
 	}
 
-	return wrapper
+	return wrapper, nil
 }
 
 func (l *LazyAuthHandlerWrapper) hasInitLineageLocked(lineage []string) bool {

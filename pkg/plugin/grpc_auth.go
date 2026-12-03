@@ -20,6 +20,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -36,6 +37,11 @@ type AuthHandlerGRPCPlugin struct {
 	// HostDeps holds host-side dependencies for the HostService callback server.
 	// Set by the host before starting the plugin. Nil on the plugin side.
 	HostDeps *HostServiceDeps
+
+	// peer names the plugin process the host-side client talks to, so the
+	// diagnostics it produces can identify the plugin. Set by the host; zero on
+	// the plugin side.
+	peer pluginPeer
 }
 
 // GRPCServer registers the auth handler gRPC server.
@@ -71,6 +77,7 @@ func (p *AuthHandlerGRPCPlugin) GRPCClient(ctx context.Context, broker *plugin.G
 		broker:             broker,
 		hostServiceID:      hostServiceID,
 		supportsPromptAuth: p.HostDeps != nil && p.HostDeps.PromptBroker != nil,
+		peer:               p.peer,
 	}, nil
 }
 
@@ -483,6 +490,7 @@ type AuthHandlerGRPCClient struct {
 	// serves PromptAuthResponse (host deps with a prompt broker). It drives
 	// the HostCapabilities advertisement at configure time.
 	supportsPromptAuth bool
+	peer               pluginPeer
 }
 
 // NewAuthHandlerGRPCClient constructs an AuthHandlerGRPCClient over an existing
@@ -679,7 +687,7 @@ func (c *AuthHandlerGRPCClient) ConfigureAuthHandler(ctx context.Context, handle
 		Profile:           cfg.Profile,
 		HostServiceId:     c.hostServiceID,
 		Settings:          protoSettings,
-		ProtocolVersion:   PluginProtocolVersion,
+		ProtocolVersion:   AuthHandlerPluginProtocolVersion,
 		AuthCallbackPages: authCallbackPagesToProto(cfg.AuthCallbackPages),
 	}
 	// Advertise the paste-back host capability so plugin handlers can rank
@@ -689,11 +697,20 @@ func (c *AuthHandlerGRPCClient) ConfigureAuthHandler(ctx context.Context, handle
 
 	resp, err := c.client.ConfigureAuthHandler(ctx, req)
 	if err != nil {
-		// Older plugins may not implement ConfigureAuthHandler.
+		// A plugin that predates ConfigureAuthHandler also predates protocol
+		// versioning: it reports no version, which is accepted with a warning.
 		if s, ok := status.FromError(err); ok && s.Code() == codes.Unimplemented {
-			return nil
+			return c.peer.verifyProtocol(ctx, solution.PluginKindAuthHandler, 0)
 		}
 		return err
+	}
+	// A failed configure with no version says nothing about the plugin's
+	// version, so only an error-free reply, or one that does name a version,
+	// is held to the version contract.
+	if resp.GetError() == "" || resp.GetProtocolVersion() != 0 {
+		if vErr := c.peer.verifyProtocol(ctx, solution.PluginKindAuthHandler, resp.GetProtocolVersion()); vErr != nil {
+			return vErr
+		}
 	}
 	if resp != nil && resp.Error != "" {
 		return fmt.Errorf("configure auth handler failed: %s", resp.Error)

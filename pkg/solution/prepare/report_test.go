@@ -98,6 +98,20 @@ func TestErrorExitCode(t *testing.T) {
 		{name: "plugin stage cache", err: &plugin.StageError{Stage: plugin.StageCache, Err: errors.New("disk full")}, want: exitcode.CatalogError},
 		{name: "plugin stage spawn", err: &plugin.StageError{Stage: plugin.StageSpawn, Err: errors.New("exec format")}, want: exitcode.CatalogError},
 		{name: "plugin stage handshake", err: &plugin.StageError{Stage: plugin.StageHandshake, Err: errors.New("rpc")}, want: exitcode.CatalogError},
+		{
+			name: "plugin protocol version refused",
+			err: fmt.Errorf("registering fetched plugins: %w", &plugin.StageError{Stage: plugin.StageHandshake, Err: &plugin.ProtocolVersionError{
+				Plugin: "echo", Path: "/cache/echo", Kind: solution.PluginKindProvider, Reported: 1, Min: 2, Newest: 3,
+			}}),
+			want: exitcode.CatalogError,
+		},
+		{
+			name: "plugin handshake version mismatch",
+			err: fmt.Errorf("registering fetched plugins: loading plugin echo from /cache/echo: %w", &plugin.StageError{Stage: plugin.StageHandshake, Err: &plugin.HandshakeVersionError{
+				Plugin: "echo", Path: "/cache/echo", Kind: solution.PluginKindProvider, Reported: 99, Expected: 1,
+			}}),
+			want: exitcode.CatalogError,
+		},
 
 		// PermissionDenied (10)
 		{name: "permission denied", err: fmt.Errorf("open: %w", fs.ErrPermission), want: exitcode.PermissionDenied},
@@ -112,6 +126,20 @@ func TestErrorExitCode(t *testing.T) {
 			assert.Equal(t, tc.want, ErrorExitCode(tc.err))
 		})
 	}
+}
+
+// A plugin the host refuses is tagged as a handshake failure and one that fails
+// to start as a spawn failure. Both are a plugin that cannot be used, so they
+// exit with the same code.
+func TestErrorExitCode_HandshakeFailureKeepsTheSpawnFailureExitCode(t *testing.T) {
+	t.Parallel()
+
+	cause := errors.New("plugin could not be used")
+	asSpawn := &plugin.StageError{Stage: plugin.StageSpawn, Err: cause}
+	asHandshake := &plugin.StageError{Stage: plugin.StageHandshake, Err: cause}
+
+	assert.Equal(t, exitcode.CatalogError, ErrorExitCode(asSpawn))
+	assert.Equal(t, ErrorExitCode(asSpawn), ErrorExitCode(asHandshake))
 }
 
 func BenchmarkErrorExitCode(b *testing.B) {

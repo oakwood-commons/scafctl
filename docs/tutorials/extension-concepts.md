@@ -91,7 +91,7 @@ A single plugin binary exposes **one type**: either providers or auth handlers, 
 1. **Declaration** — plugin dependencies are declared in a solution's `bundle.plugins` section with a `kind` (`provider` or `auth-handler`)
 2. **Resolution** — scafctl resolves version constraints against configured OCI catalogs
 3. **Caching** — binaries are downloaded and cached at `$XDG_CACHE_HOME/scafctl/plugins/`
-4. **Loading** — scafctl starts the plugin process and performs a gRPC handshake
+4. **Loading** -- scafctl starts the plugin process, performs the go-plugin handshake, and checks the protocol version the plugin reports when it configures it (see [Plugin Protocol Contract](../design/plugin-protocol-contract.md))
 5. **Discovery** — scafctl queries the plugin for available extensions (`GetProviders` or `GetAuthHandlers`)
 6. **Registration** — each extension is wrapped and registered in the appropriate registry
 7. **Execution** — extensions are used like builtins (transparent to solution authors)

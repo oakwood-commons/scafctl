@@ -636,7 +636,14 @@ func (vp *VersionPool) startAndRegister(ctx context.Context, entry *poolEntry, r
 	}
 	span.AddEvent(eventProvidersListed)
 
-	registered := vp.registerProviders(ctx, entry, client, providers)
+	registered, err := vp.registerProviders(ctx, entry, client, providers)
+	if err != nil {
+		client.Kill()
+		spawnErr = err
+		entry.failWith(spawnErr)
+		vp.logger.V(1).Info("plugin spawn failed", "plugin", entry.id.Name(), "error", spawnErr)
+		return
+	}
 	span.SetAttributes(attrProvidersRegistered.Int(len(registered)))
 
 	entry.mu.Lock()
@@ -659,7 +666,12 @@ func (vp *VersionPool) startAndRegister(ctx context.Context, entry *poolEntry, r
 // already registered, or when wrapping, registering, or configuring it fails.
 // The entry's catalog and resolved version stamp every registration so the
 // provider is keyed by its full external identity.
-func (vp *VersionPool) registerProviders(ctx context.Context, entry *poolEntry, client pluginClient, providers []string) []string {
+//
+// The one failure that is not skipped is a plugin the host refuses because of
+// the protocol version it reports: everything it registered is retracted and
+// the error, a *ProtocolVersionError tagged StageHandshake, is returned. The
+// caller stops the plugin and fails the spawn.
+func (vp *VersionPool) registerProviders(ctx context.Context, entry *poolEntry, client pluginClient, providers []string) ([]string, error) {
 	idOpts := []provider.VersionedRegistryOptionFunc{
 		provider.WithCatalogName(entry.id.Catalog()),
 		provider.WithRegistrationVersion(entry.version),
@@ -694,13 +706,17 @@ func (vp *VersionPool) registerProviders(ctx context.Context, entry *poolEntry, 
 		// ProviderConfig.Settings match per-call hosts; it is empty by default.
 		// It was cloned once at option-set time, so it is safe to share.
 		if cErr := wrapper.Configure(ctx, vp.opts.baseConfig); cErr != nil {
+			if isProtocolRejection(cErr) {
+				vp.unregisterProviders(entry, append(registered, provName))
+				return nil, cErr
+			}
 			vp.logger.V(1).Info("failed to configure provider wrapper",
 				"plugin", entry.id.Name(), "provider", provName, "error", cErr)
 			continue
 		}
 		registered = append(registered, provName)
 	}
-	return registered
+	return registered, nil
 }
 
 // newSpawnContext derives a context for a background spawn. It is bounded by

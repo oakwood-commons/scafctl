@@ -976,6 +976,16 @@ func (p *Pool) spawn(ctx context.Context, entry *poolEntry, cancel context.Cance
 		// to mutate it when len(p.entries) > 0, and this entry was inserted
 		// under p.mu before this spawn goroutine ran.
 		if cErr := wrapper.Configure(ctx, p.opts.baseConfig); cErr != nil {
+			if isProtocolRejection(cErr) {
+				// The host refuses this plugin. The client has already stopped
+				// it; take back everything it registered, this provider
+				// included, and fail the spawn.
+				p.unregisterProviders(append(registered, provName))
+				client.Kill()
+				entry.failWith(cErr)
+				p.logger.V(1).Info("plugin spawn failed", "plugin", entry.dep.DisplayName(), "error", cErr)
+				return
+			}
 			p.logger.V(1).Info("failed to configure plugin provider",
 				"plugin", entry.dep.DisplayName(), "provider", provName, "error", cErr)
 		}

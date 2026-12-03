@@ -166,12 +166,12 @@ explicit plugin declaration.
 
 scafctl uses go-plugin with gRPC-based handshake.
 
-Protocol buffer definition for plugin communication (abridged -- see `pkg/plugin/proto/plugin.proto` for full definition).
+Protocol buffer definition for plugin communication (abridged). The full definition is `plugin/proto/plugin.proto` in the `github.com/oakwood-commons/scafctl-plugin-sdk` module, not in this repository; `pkg/plugin/testdata/proto-schema.golden` records its schema. See [Plugin Protocol Contract](plugin-protocol-contract.md).
 
 ```protobuf
 syntax = "proto3";
 package plugin;
-option go_package = "github.com/oakwood-commons/scafctl/pkg/plugin/proto";
+option go_package = "github.com/oakwood-commons/scafctl-plugin-sdk/plugin/proto";
 
 // PluginService is the provider plugin service.
 service PluginService {
@@ -189,7 +189,7 @@ service PluginService {
 service AuthHandlerService {
   rpc GetAuthHandlers(GetAuthHandlersRequest) returns (GetAuthHandlersResponse);
   rpc ConfigureAuthHandler(ConfigureAuthHandlerRequest) returns (ConfigureAuthHandlerResponse);
-  rpc Login(LoginRequest) returns (LoginResponse);
+  rpc Login(LoginRequest) returns (stream LoginStreamMessage);
   rpc Logout(LogoutRequest) returns (LogoutResponse);
   rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
   rpc GetToken(GetTokenRequest) returns (GetTokenResponse);
@@ -255,7 +255,9 @@ Called once after plugin load with host-side configuration:
 - `binary_name` -- the CLI binary name (e.g. "scafctl" or an embedder name)
 - `settings` -- extensible key-value JSON settings
 - `host_service_id` -- GRPCBroker service ID for HostService callbacks
-- `protocol_version` -- the host's plugin protocol version for feature detection
+- `protocol_version` -- the host's provider plugin protocol version (`PluginProtocolVersion`, currently 3), for feature detection by the plugin
+
+The response's `protocol_version` is the version the plugin reports, which the host checks against the versions it supports. See [Protocol Version Check](#protocol-version-check).
 
 ### ConfigureAuthHandler
 
@@ -266,7 +268,7 @@ Called after auth handler plugin load (and re-sent when the effective auth profi
 - `binary_name` -- the CLI binary name (e.g. "scafctl" or an embedder name)
 - `settings` -- extensible key-value JSON settings
 - `host_service_id` -- GRPCBroker service ID for HostService callbacks
-- `protocol_version` -- the host's plugin protocol version for feature detection
+- `protocol_version` -- the host's auth handler plugin protocol version (`AuthHandlerPluginProtocolVersion`, currently 2), for feature detection by the plugin
 - `host_capabilities` -- optional host features advertised at configure time
   (see below)
 - `auth_callback_pages` -- optional pre-rendered browser OAuth callback HTML
@@ -274,7 +276,7 @@ Called after auth handler plugin load (and re-sent when the effective auth profi
   deferred-completion interactive logins (see
   [Custom Browser Authentication Pages](auth-callback-pages.md))
 
-The response includes a `protocol_version` field and optional `diagnostics` (repeated `Diagnostic` messages) for structured warning/error reporting.
+The response includes a `protocol_version` field, which the host checks like the provider one (see [Protocol Version Check](#protocol-version-check)), and optional `diagnostics` (repeated `Diagnostic` messages) for structured warning/error reporting.
 
 #### Host Capabilities
 
@@ -369,11 +371,14 @@ An `exit_code` field on the response enables plugins to propagate typed exit cod
 
 When IOStreams are available in the execution context, scafctl attempts `ExecuteProviderStream` first. If the plugin returns `ErrStreamingNotSupported`, the host transparently falls back to unary `ExecuteProvider`. This allows plugins to opt into streaming incrementally without breaking non-streaming hosts.
 
-### Protocol Version Negotiation
+### Protocol Version Check
 
-scafctl sends a `protocol_version` field in both the `ConfigureProvider` and `ConfigureAuthHandler` requests. The current version is defined by the `PluginProtocolVersion` constant. Plugins can inspect this value to enable or disable features based on the host's capabilities. The plugin may return its own protocol version in the response for the host to check.
+Two version numbers apply, and they are different things:
 
-This is separate from the hashicorp/go-plugin handshake `ProtocolVersion`, which gates basic RPC compatibility. The plugin protocol version enables finer-grained feature detection after the connection is established.
+- The **handshake version** of hashicorp/go-plugin (provider 1, auth handler 2) is announced by the plugin on stdout before any RPC. go-plugin refuses a mismatch, and the host reports it as a handshake-stage failure that names the plugin and both versions. These numbers are frozen: changing one breaks every existing plugin, so protocol evolution never uses them.
+- The **application protocol version** travels in the `protocol_version` field of `ConfigureProvider` and `ConfigureAuthHandler`. The host sends its own (provider 3, auth handler 2) so a plugin can enable or disable features, and reads the one the plugin reports. This is a check, not a negotiation: nothing is agreed between the two sides. A plugin reporting 2 or more is accepted (newer versions than the host knows included, noted at debug level), a plugin reporting 0 or not implementing Configure is accepted with a one-time warning, and a plugin reporting 1 or a negative value is refused.
+
+A refused plugin is stopped, anything it registered is taken back, and the failure is reported as a handshake-stage error with an actionable message; the process exit code for a plugin that cannot be used is the same as for one that fails to start (8). Unknown protobuf fields are tolerated silently in both directions. The full contract, including the compatibility table, the messages, and the rules for changing the protocol, is in [Plugin Protocol Contract](plugin-protocol-contract.md).
 
 ### Descriptor Caching
 
@@ -501,7 +506,8 @@ declaration, ensuring all dependencies are declared for reproducibility.
 Conceptually:
 
 - scafctl discovers a plugin binary
-- scafctl negotiates protocol version
+- scafctl starts it and completes the handshake
+- scafctl configures it and checks the protocol version it reports
 - Plugin advertises capabilities
 - scafctl registers providers exposed by the plugin
 - Providers are invoked through gRPC
@@ -626,13 +632,28 @@ Discovery does not execute plugins. Execution occurs only when a provider is inv
 
 Plugins declare:
 
-- Supported protocol version
-- Provider versions
-- Optional feature flags
+- Their provider versions (`Descriptor.Version`)
+- The application protocol version they speak, in the response to `ConfigureProvider` or `ConfigureAuthHandler`
 
-scafctl enforces compatibility at load time.
+The handshake version is checked whenever a plugin process starts. The protocol
+version a plugin reports is checked when scafctl configures the plugin, which
+happens when it loads the plugin to use it: a plugin that is only probed, to list
+its providers or auth handlers, is not configured and not checked.
 
-Incompatible plugins are rejected early.
+- A plugin that reports a protocol version below the minimum (2), or whose
+  handshake version differs, is refused: it is stopped, nothing it registered is
+  kept, and the failure names the plugin, the versions on both sides, and how to
+  fix it.
+- A plugin that reports no version is accepted with a one-time warning; a future
+  major release will refuse it.
+- A plugin that reports a newer version than scafctl knows is accepted.
+- Protobuf fields scafctl does not know are ignored; fields a plugin does not
+  know are ignored by the plugin.
+
+The schema evolves by adding fields and RPCs only. See
+[Plugin Protocol Contract](plugin-protocol-contract.md) for the compatibility
+table, the exact behavior for older and newer plugins, and the rules for
+changing the protocol.
 
 ---
 

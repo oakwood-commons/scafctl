@@ -269,7 +269,15 @@ func (p *Pool) spawnCacheEntry(spawnCtx, resolveCtx context.Context, entry *pool
 	entrySrc := poolEntrySource(res, entry.dep)
 	for _, provName := range providers {
 		if w, wErr := NewProviderWrapper(client, provName, WithContext(spawnCtx), WithFetchedProvenance(res.Version, entrySrc)); wErr == nil && p.registry.Register(w) == nil {
-			_ = w.Configure(spawnCtx, p.opts.baseConfig)
+			if cErr := w.Configure(spawnCtx, p.opts.baseConfig); isProtocolRejection(cErr) {
+				// The host refuses this plugin. The client has already stopped
+				// it; take back everything it registered, this provider
+				// included, and fail the spawn.
+				p.unregisterProviders(append(registered, provName))
+				client.Kill()
+				entry.failWith(cErr)
+				return
+			}
 			registered = append(registered, provName)
 		}
 	}

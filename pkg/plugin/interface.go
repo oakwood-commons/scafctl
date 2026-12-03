@@ -79,6 +79,11 @@ var RequestSettingsFromContext = sdkplugin.RequestSettingsFromContext
 // PluginProtocolVersion is the current plugin protocol version.
 const PluginProtocolVersion = sdkplugin.PluginProtocolVersion
 
+// AuthHandlerPluginProtocolVersion is the current auth handler plugin protocol
+// version: the version the host sends in ConfigureAuthHandlerRequest and the
+// oldest version an auth handler plugin may report.
+const AuthHandlerPluginProtocolVersion = sdkplugin.AuthHandlerPluginProtocolVersion
+
 // handshakeConfigVal and authHandlerHandshakeConfigVal cache the SDK handshake
 // configs at init time. In the SDK these are function-based to prevent mutation;
 // here we store them as pointer variables for backward compatibility with existing

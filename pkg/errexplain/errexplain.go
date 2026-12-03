@@ -374,7 +374,47 @@ func knownPatterns() []pattern {
 				}
 			},
 		},
+		{
+			name:  "plugin-protocol-version",
+			regex: regexp.MustCompile(`protocol version (-?\d+) reported by (.+?) is not supported: (provider|auth handler) plugins must report version (\d+) or later \(this application implements version (\d+)\)`),
+			build: func(m []string, _ string) Explanation {
+				return Explanation{
+					Category:  "plugin_protocol",
+					Summary:   fmt.Sprintf("%s reports protocol version %s, which this application does not support", upperFirst(m[2]), m[1]),
+					RootCause: fmt.Sprintf("%s plugins must report protocol version %s or later and this application implements version %s, so the plugin was built with an older scafctl-plugin-sdk than this application still supports", upperFirst(m[3]), m[4], m[5]),
+					Suggestions: []string{
+						fmt.Sprintf("Rebuild the plugin with a newer scafctl-plugin-sdk so that it reports protocol version %s or later", m[4]),
+						"If the plugin comes from a catalog, install a newer release of it and check which scafctl-plugin-sdk release that build used",
+						"The plugin binary is named in the error above; confirm it is the build you meant to load",
+					},
+				}
+			},
+		},
+		{
+			name:  "plugin-handshake-version",
+			regex: regexp.MustCompile(`handshake version (\d+) announced by (.+?) does not match the version (\d+) this application requires of (provider|auth handler) plugins`),
+			build: func(m []string, _ string) Explanation {
+				return Explanation{
+					Category:  "plugin_handshake",
+					Summary:   fmt.Sprintf("%s speaks handshake version %s, but this application requires version %s of %s plugins", upperFirst(m[2]), m[1], m[3], m[4]),
+					RootCause: "The handshake version is fixed for each kind of plugin and is checked before any other communication, so a mismatch means the plugin was built for a different plugin generation than this application",
+					Suggestions: []string{
+						"Rebuild the plugin with a scafctl-plugin-sdk release that matches this application",
+						"If the plugin was built with a newer scafctl-plugin-sdk than this application supports, upgrade the application instead",
+						"The plugin binary is named in the error above; confirm it is the build you meant to load",
+					},
+				}
+			},
+		},
 	}
+}
+
+// upperFirst upper-cases the first letter of s.
+func upperFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // formatParamHints converts a comma-separated param list into -r flag format.

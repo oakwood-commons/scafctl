@@ -6,7 +6,10 @@ The scafctl plugin system allows extending the provider framework with external 
 
 - **hashicorp/go-plugin**: Manages plugin lifecycle, process isolation, and crash recovery
 - **gRPC**: Communication protocol between scafctl and plugins
-- **Protocol Buffers**: Interface definitions in `proto/plugin.proto`
+- **Protocol Buffers**: Interface definitions in `plugin/proto/plugin.proto` of the
+  `github.com/oakwood-commons/scafctl-plugin-sdk` module (not in this repository);
+  `testdata/proto-schema.golden` records its schema, and a test fails when the SDK's
+  schema drifts from it
 
 ## Plugin Interface
 
@@ -63,6 +66,8 @@ After plugin load, scafctl calls `ConfigureProvider` once per provider with host
 
 The `ConfigureProvider` request also carries a `protocol_version` field for
 feature detection. The current version is defined by `PluginProtocolVersion`.
+The response carries the version the plugin reports, which the host checks (see
+[Protocol Version Check](#protocol-version-check)).
 
 ## Auth Handler Plugin Interface
 
@@ -86,9 +91,11 @@ Auth handler plugins may also implement optional SDK interfaces such as `AuthGro
 
 After plugin load, scafctl calls `ConfigureAuthHandler` once per handler. The
 request uses the `ProviderConfig` fields (`quiet`, `no_color`, `binary_name`,
-`profile`, `settings`, `host_service_id`, `protocol_version`,
-`host_capabilities`, and `auth_callback_pages`). The response includes optional
-`diagnostics` for structured warnings/errors.
+`profile`, `settings`, `host_service_id`, `protocol_version`
+(`AuthHandlerPluginProtocolVersion`), `host_capabilities`, and
+`auth_callback_pages`). The response carries the version the plugin reports,
+which the host checks like a provider's, and optional `diagnostics` for
+structured warnings/errors.
 
 Auth handler plugins have full access to `HostService` callbacks (secrets, auth
 identity) via the GRPCBroker, mirroring the provider plugin pattern.
@@ -134,12 +141,55 @@ alongside the output. Each diagnostic has a severity, summary, detail, and
 optional attribute path. An `exit_code` field enables plugins to propagate
 typed exit codes back to the host.
 
-## Protocol Version Negotiation
+## Protocol Version Check
 
-scafctl sends `PluginProtocolVersion` in the `ConfigureProvider` request. Plugins
-can inspect this to enable or disable features based on the host's capabilities.
-The plugin may return its own protocol version in the response for the host to
-check.
+Two version numbers apply to a plugin:
+
+- The go-plugin **handshake version** (provider 1, auth handler 2) is announced
+  before any RPC and refused by go-plugin on a mismatch. It is frozen: changing
+  it breaks every existing plugin. The host reports a mismatch as a
+  `*HandshakeVersionError`.
+- The **application protocol version** is carried by the `protocol_version` field
+  of `ConfigureProvider` and `ConfigureAuthHandler`. The host sends its own
+  (`PluginProtocolVersion` for providers, `AuthHandlerPluginProtocolVersion` for
+  auth handlers) so a plugin can enable or disable features, and checks the
+  version the plugin reports. This is a check, not a negotiation.
+
+The version check is made when the host configures a plugin. The registration
+functions that take a `*ProviderConfig` configure the plugins they load; passing
+nil asks them not to configure, and so not to check, while the handshake check
+still applies.
+
+The host's decision, for a plugin of either kind:
+
+| Reported version | Result |
+| ---------------- | ------ |
+| Negative, or 1 | Refused with a `*ProtocolVersionError` |
+| 0, or `ConfigureProvider` / `ConfigureAuthHandler` not implemented | Accepted, with one warning per plugin per process; a future major release will refuse it |
+| 2 or 3 | Accepted |
+| More than 3 | Accepted, noted at debug level |
+
+`MinProviderProtocolVersion` and `MinAuthHandlerProtocolVersion` are the oldest
+version accepted (2). The newest version the host knows is 3 for both kinds,
+because every SDK server answers Configure with the provider constant, auth
+handlers included.
+
+A refused plugin is stopped by the client that refused it, so nothing is left
+running. Every way of loading plugins that configures them (`RegisterFetchedPlugins`,
+`RegisterFetchedVersionedPlugins`, `Pool`, `VersionPool`, the auth handler
+registration and the lazy auth handler wrapper) fails with the error and takes
+back what it had registered; the `RegisterFetched*` functions are all or nothing,
+so they also stop the plugins they had started and take back what those
+registered. `RegisterPluginProviders` and `RegisterScopedAuthHandlerPlugins`
+skip it with a warning that names the plugin and says why, and so do they for
+any executable in a plugin directory that cannot be loaded; use
+`DiscoverContext` and `DiscoverAuthHandlersContext` to get those warnings from
+your own scan. Both errors carry `StageHandshake`, which maps to the same process
+exit code as a failure to spawn a plugin (8).
+
+Unknown protobuf fields are tolerated silently in both directions. The complete
+contract, the compatibility table, and the rules for changing the protocol are in
+[docs/design/plugin-protocol-contract.md](../../docs/design/plugin-protocol-contract.md).
 
 ## Creating a Plugin
 
@@ -178,7 +228,8 @@ Plugins are discovered by scanning configured plugin directories for executable 
 1. Searches for executable files in plugin directories
 2. Attempts to connect to each potential plugin
 3. Registers providers from successfully loaded plugins
-4. Skips plugins that fail to load
+4. Skips plugins that fail to load or are incompatible, with a warning that names the
+   plugin and the reason (`RegisterPluginProviders`, `DiscoverContext`)
 
 `RegisterPluginProviders` returns all created `*Client` instances so the caller
 can clean up with `KillAll` on shutdown.
@@ -191,7 +242,8 @@ can clean up with `KillAll` on shutdown.
 2. **Handshake**: Protocol version and magic cookie are validated
 3. **GetProviders**: Plugin advertises provider names
 4. **GetProviderDescriptor**: scafctl fetches and caches descriptors
-5. **ConfigureProvider**: Host sends config + protocol version + HostService ID
+5. **ConfigureProvider**: Host sends config + protocol version + HostService ID, and
+   checks the protocol version the plugin reports
 6. **Execution**: `ExecuteProvider` or `ExecuteProviderStream` on invocation
 7. **Shutdown**: `Client.Kill()` asks the plugin to shut down and waits briefly for
    it to exit, force-killing it if it does not, then removes the directory that
@@ -202,7 +254,7 @@ can clean up with `KillAll` on shutdown.
 1. **Discovery**: scafctl finds plugin binaries
 2. **Handshake**: Protocol version and magic cookie are validated
 3. **GetAuthHandlers**: Plugin advertises handler names, flows, and capabilities
-4. **ConfigureAuthHandler**: Host sends config + protocol version + HostService ID + host capabilities + callback pages
+4. **ConfigureAuthHandler**: Host sends config + protocol version + HostService ID + host capabilities + callback pages, and checks the protocol version the plugin reports
 5. **Authentication**: `Login`, `Logout`, `GetStatus`, `GetToken`, and optional `GetGroups` on user or provider request
 6. **Shutdown**: `AuthHandlerClient.Kill()`, as for provider plugins
 
@@ -269,6 +321,20 @@ sb.RequireClean(t, 5*time.Second)
 `NewDetachedSandbox` and `Sandbox.Env` do the same for a host that runs as a
 subprocess, such as the `scafctl` binary. See `lifecycle_test.go` for the lifecycle
 tests built on it.
+
+The protocol contract tests use the fixture's `ProtocolVersion`,
+`OmitProtocolVersion`, `Configure`, `HandshakeVersion` and `UnknownFields`
+settings to make it behave as an older or newer plugin would
+(`protocol_contract_test.go`), `testdata/authrefuse` for the same with an auth
+handler plugin (`protocol_auth_contract_test.go`), and an in-process gRPC
+connection that records the
+bytes of every message to check them against the published schema
+(`protoschema_test.go`, `protocol_compat_test.go`). When the SDK's schema changes,
+review the change against the contract, then regenerate the golden file:
+
+```bash
+go test ./pkg/plugin -run TestProtoSchema_MatchesGolden -update
+```
 
 ## Example Plugin
 

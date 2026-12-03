@@ -95,6 +95,9 @@ func (f *fixture) ConfigureProvider(_ context.Context, req *proto.ConfigureProvi
 	if version == 0 {
 		version = sdkplugin.PluginProtocolVersion
 	}
+	if f.cfg.OmitProtocolVersion {
+		version = 0
+	}
 	resp := &proto.ConfigureProviderResponse{ProtocolVersion: version}
 	f.decorate(resp)
 	return resp, nil

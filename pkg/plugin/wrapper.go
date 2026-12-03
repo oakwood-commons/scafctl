@@ -481,18 +481,27 @@ func (w *ProviderWrapper) ExecuteStream(ctx context.Context, input any, cb func(
 
 // RegisterPluginProviders discovers plugins and registers them with the provider registry.
 // After registration, each wrapper is configured with the provided ProviderConfig.
-// If cfg is nil, configuration is skipped (providers will use defaults).
-// Returns the created clients; the caller should defer calling KillAll(clients)
-// to clean up plugin processes on exit.
+// If cfg is nil, configuration is skipped (providers will use defaults), and so
+// is the check of the protocol version a plugin reports, which is made when the
+// plugin is configured.
+//
+// A plugin that cannot be loaded does not fail the call: it is skipped with a
+// warning that names it and says why. That includes a plugin whose reported
+// protocol version the host does not support; its providers are removed again
+// and its process is stopped.
+//
+// Returns the clients of the plugins that were loaded; the caller should defer
+// calling KillAll(clients) to clean up plugin processes on exit.
 func RegisterPluginProviders(ctx context.Context, registry *provider.Registry, pluginDirs []string, cfg *ProviderConfig, clientOpts ...ClientOption) ([]*Client, error) {
 	// Discover plugins
-	clients, err := Discover(pluginDirs, clientOpts...)
+	discovered, err := DiscoverContext(ctx, pluginDirs, clientOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to discover plugins: %w", err)
 	}
 
 	// Register providers from each plugin
-	for _, client := range clients {
+	clients := make([]*Client, 0, len(discovered))
+	for _, client := range discovered {
 		providers, err := client.GetProviders(ctx)
 		if err != nil {
 			logger.FromContext(ctx).V(1).Info("failed to get providers from plugin", "plugin", client.Name(), "error", err)
@@ -501,6 +510,8 @@ func RegisterPluginProviders(ctx context.Context, registry *provider.Registry, p
 		}
 
 		lgr := logger.FromContext(ctx)
+		var registered []string
+		refused := false
 		for _, providerName := range providers {
 			wrapper, err := NewProviderWrapper(client, providerName, WithContext(ctx))
 			if err != nil {
@@ -512,16 +523,30 @@ func RegisterPluginProviders(ctx context.Context, registry *provider.Registry, p
 				lgr.V(1).Info("failed to register plugin provider", "provider", providerName, "plugin", client.Name(), "error", err)
 				continue
 			}
+			registered = append(registered, providerName)
 
 			// Send host configuration to the plugin provider
 			if cfg != nil {
 				if err := wrapper.Configure(ctx, *cfg); err != nil {
+					if isProtocolRejection(err) {
+						// The client has already stopped the plugin. Take back
+						// what it registered and go on to the next plugin.
+						for _, name := range registered {
+							registry.Unregister(name)
+						}
+						warnSkippedPlugin(ctx, client.Path(), err)
+						refused = true
+						break
+					}
 					lgr := logger.FromContext(ctx)
 					lgr.V(1).Info("failed to configure plugin provider",
 						"provider", providerName,
 						"error", err)
 				}
 			}
+		}
+		if !refused {
+			clients = append(clients, client)
 		}
 	}
 

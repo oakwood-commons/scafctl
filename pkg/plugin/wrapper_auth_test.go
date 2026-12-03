@@ -354,7 +354,8 @@ func TestConfigureAndRegisterAuthHandlers_ReturnsRegisteredNames(t *testing.T) {
 		{Name: "handler-b", DisplayName: "Handler B"},
 	}
 
-	registered := configureAndRegisterAuthHandlers(ctx, reg, client, handlers, nil)
+	registered, regErr := configureAndRegisterAuthHandlers(ctx, reg, client, handlers, nil)
+	require.NoError(t, regErr)
 	assert.Equal(t, []string{"handler-a", "handler-b"}, registered)
 	assert.True(t, reg.Has("handler-a"))
 	assert.True(t, reg.Has("handler-b"))
@@ -374,7 +375,8 @@ func TestConfigureAndRegisterAuthHandlers_SkipsDuplicates(t *testing.T) {
 		{Name: "handler-b", DisplayName: "Handler B"},
 	}
 
-	registered := configureAndRegisterAuthHandlers(ctx, reg, client, handlers, nil)
+	registered, regErr := configureAndRegisterAuthHandlers(ctx, reg, client, handlers, nil)
+	require.NoError(t, regErr)
 	assert.Equal(t, []string{"handler-b"}, registered)
 }
 
@@ -599,13 +601,14 @@ func TestAuthHandlerWrapper_ApplyOverrides_SelectedDefaultProfileOverridesActive
 	}
 
 	baseCtx := config.WithConfig(context.Background(), appCfg)
-	registered := configureAndRegisterAuthHandlers(
+	registered, regErr := configureAndRegisterAuthHandlers(
 		baseCtx,
 		reg,
 		client,
 		[]AuthHandlerInfo{{Name: "entra", DisplayName: "Microsoft Entra ID"}},
 		&ProviderConfig{BinaryName: "scafctl"},
 	)
+	require.NoError(t, regErr)
 	require.Equal(t, []string{"entra"}, registered)
 	require.NotNil(t, mock.lastConfig)
 	assert.Equal(t, "work", mock.lastConfig.Profile)
@@ -2263,7 +2266,7 @@ func TestAuthHandlerWrapper_ReentrantCallbackLineage(t *testing.T) {
 		}
 		sharedClient = NewAuthHandlerClientFromPlugin(NewAuthHandlerGRPCClient(wireSvc))
 
-		registered := configureAndRegisterAuthHandlers(
+		registered, regErr := configureAndRegisterAuthHandlers(
 			baseCtx,
 			reg,
 			sharedClient,
@@ -2273,6 +2276,7 @@ func TestAuthHandlerWrapper_ReentrantCallbackLineage(t *testing.T) {
 			},
 			&ProviderConfig{BinaryName: "mycli"},
 		)
+		require.NoError(t, regErr)
 		assert.Equal(t, []string{"entra"}, registered)
 
 		entraH, err := reg.Get("entra")
@@ -2422,7 +2426,7 @@ func TestConfigureAndRegisterAuthHandlers_PreservesEmbedderSettingsAcrossPerRequ
 	}
 	ctx := config.WithConfig(context.Background(), appCfg)
 
-	registered := configureAndRegisterAuthHandlers(
+	registered, regErr := configureAndRegisterAuthHandlers(
 		ctx,
 		reg,
 		&AuthHandlerClient{plugin: &AuthHandlerGRPCClient{client: mockSvc}},
@@ -2434,6 +2438,7 @@ func TestConfigureAndRegisterAuthHandlers_PreservesEmbedderSettingsAcrossPerRequ
 			},
 		},
 	)
+	require.NoError(t, regErr)
 	require.Equal(t, []string{"entra"}, registered)
 	require.NotNil(t, mockSvc.lastConfigureReq)
 	assert.Contains(t, string(mockSvc.lastConfigureReq.Settings["entra"]), `"accountId":9007199254740993`)

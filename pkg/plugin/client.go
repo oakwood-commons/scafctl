@@ -5,6 +5,7 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -179,7 +180,7 @@ func connectPlugin(pluginPath string, cfg pluginConfig) (any, *plugin.Client, er
 	rpcClient, err := client.Client()
 	if err != nil {
 		client.Kill()
-		return nil, nil, fmt.Errorf("failed to connect to plugin: %w", err)
+		return nil, nil, connectError(pluginPath, cfg, err)
 	}
 
 	raw, err := rpcClient.Dispense(cfg.pluginName)
@@ -253,9 +254,10 @@ func safePluginEnv() []string {
 }
 
 // discoverExecutables scans the given directories for executable files and
-// calls newClientFn for each one. Errors from newClientFn are silently skipped
-// (non-loadable plugins are ignored).
-func discoverExecutables[T any](pluginDirs []string, newClientFn func(path string) (T, error)) ([]T, error) {
+// calls newClientFn for each one. An executable that cannot be loaded as a
+// plugin is skipped with a warning that names it and says why, so one bad
+// binary never fails discovery and never hides which plugin was dropped.
+func discoverExecutables[T any](ctx context.Context, pluginDirs []string, newClientFn func(path string) (T, error)) ([]T, error) {
 	var clients []T
 	seen := make(map[string]bool)
 
@@ -298,6 +300,7 @@ func discoverExecutables[T any](pluginDirs []string, newClientFn func(path strin
 
 			client, err := newClientFn(path)
 			if err != nil {
+				warnSkippedPlugin(ctx, path, err)
 				continue
 			}
 			clients = append(clients, client)
@@ -564,7 +567,7 @@ func newClientWithConnector(
 			return pluginConfig{
 				handshake:          HandshakeConfig,
 				pluginName:         PluginName,
-				grpcPlugin:         &GRPCPlugin{HostDeps: deps},
+				grpcPlugin:         &GRPCPlugin{HostDeps: deps, peer: newPluginPeer(pluginPath)},
 				cmdFn:              cmdFn,
 				skipHostEnv:        o.sanitizeEnv,
 				logger:             logger,
@@ -660,8 +663,17 @@ func (c *Client) ExecuteProvider(ctx context.Context, providerName string, input
 }
 
 // ConfigureProvider sends host-side configuration to a named provider.
+//
+// The reply carries the protocol version the plugin reports, which is checked
+// here against the versions the host supports. A plugin the host refuses
+// because of it is stopped by this call, so a caller that does not act on the
+// error cannot leave the process running. The error is a *ProtocolVersionError.
 func (c *Client) ConfigureProvider(ctx context.Context, providerName string, cfg ProviderConfig) error {
-	return c.plugin.ConfigureProvider(ctx, providerName, cfg)
+	err := c.plugin.ConfigureProvider(ctx, providerName, cfg)
+	if isProtocolRejection(err) {
+		c.Kill()
+	}
+	return err
 }
 
 // ExecuteProviderStream executes a provider with streaming output.
@@ -713,11 +725,38 @@ func (c *Client) Path() string {
 	return c.path
 }
 
-// Discover discovers plugins from the given directories
+// Discover discovers plugins from the given directories. It is DiscoverContext
+// with a background context, which carries no writer, so the warning about a
+// plugin that cannot be loaded reaches only the process-wide logger.
 func Discover(pluginDirs []string, opts ...ClientOption) ([]*Client, error) {
-	return discoverExecutables(pluginDirs, func(path string) (*Client, error) {
+	return DiscoverContext(context.Background(), pluginDirs, opts...)
+}
+
+// DiscoverContext discovers plugins from the given directories. An executable
+// that cannot be loaded as a provider plugin, because it fails to start or is
+// incompatible with this host, is skipped and reported as a warning through
+// the writer or logger in ctx.
+func DiscoverContext(ctx context.Context, pluginDirs []string, opts ...ClientOption) ([]*Client, error) {
+	return discoverExecutables(ctx, pluginDirs, func(path string) (*Client, error) {
 		return NewClient(path, opts...)
 	})
+}
+
+// warnSkippedPlugin reports an executable that discovery could not load as a
+// plugin, naming it and giving the reason. A version mismatch already names the
+// plugin and says how to fix it, so it is reported as it is, without the
+// wording of the call that found it.
+func warnSkippedPlugin(ctx context.Context, path string, err error) {
+	var perr *ProtocolVersionError
+	var herr *HandshakeVersionError
+	switch {
+	case errors.As(err, &perr):
+		warnUser(ctx, "plugin skipped: "+perr.Error(), "path", path, "error", perr)
+	case errors.As(err, &herr):
+		warnUser(ctx, "plugin skipped: "+herr.Error(), "path", path, "error", herr)
+	default:
+		warnUser(ctx, fmt.Sprintf("skipping plugin %s: %v", path, err), "path", path, "error", err)
+	}
 }
 
 // ---- Auth Handler Client ----
@@ -765,7 +804,7 @@ func newAuthHandlerClientWithConnector(
 			return pluginConfig{
 				handshake:          AuthHandlerHandshakeConfig,
 				pluginName:         AuthHandlerPluginName,
-				grpcPlugin:         &AuthHandlerGRPCPlugin{HostDeps: o.hostDeps},
+				grpcPlugin:         &AuthHandlerGRPCPlugin{HostDeps: o.hostDeps, peer: newPluginPeer(pluginPath)},
 				cmdFn:              cmdFn,
 				skipHostEnv:        o.sanitizeEnv,
 				logger:             logger,
@@ -836,8 +875,17 @@ func (c *AuthHandlerClient) GetToken(ctx context.Context, handlerName string, re
 }
 
 // ConfigureAuthHandler delegates to the plugin's ConfigureAuthHandler.
+//
+// The reply carries the protocol version the plugin reports, which is checked
+// against the versions the host supports. A plugin the host refuses because of
+// it is stopped by this call, so a caller that does not act on the error
+// cannot leave the process running. The error is a *ProtocolVersionError.
 func (c *AuthHandlerClient) ConfigureAuthHandler(ctx context.Context, handlerName string, cfg ProviderConfig) error {
-	return c.plugin.ConfigureAuthHandler(ctx, handlerName, cfg)
+	err := c.plugin.ConfigureAuthHandler(ctx, handlerName, cfg)
+	if isProtocolRejection(err) {
+		c.Kill()
+	}
+	return err
 }
 
 // StopAuthHandler delegates to the plugin's StopAuthHandler.
@@ -978,9 +1026,19 @@ func (c *AuthHandlerClient) StartupDuration() time.Duration {
 	return c.startupDuration
 }
 
-// DiscoverAuthHandlers discovers auth handler plugins from the given directories.
+// DiscoverAuthHandlers discovers auth handler plugins from the given
+// directories. It is DiscoverAuthHandlersContext with a background context,
+// which carries no writer, so the warning about a plugin that cannot be loaded
+// reaches only the process-wide logger.
 func DiscoverAuthHandlers(pluginDirs []string, opts ...ClientOption) ([]*AuthHandlerClient, error) {
-	return discoverExecutables(pluginDirs, func(path string) (*AuthHandlerClient, error) {
+	return DiscoverAuthHandlersContext(context.Background(), pluginDirs, opts...)
+}
+
+// DiscoverAuthHandlersContext discovers auth handler plugins from the given
+// directories. An executable that cannot be loaded as an auth handler plugin is
+// skipped and reported as a warning through the writer or logger in ctx.
+func DiscoverAuthHandlersContext(ctx context.Context, pluginDirs []string, opts ...ClientOption) ([]*AuthHandlerClient, error) {
+	return discoverExecutables(ctx, pluginDirs, func(path string) (*AuthHandlerClient, error) {
 		return NewAuthHandlerClient(path, opts...)
 	})
 }
