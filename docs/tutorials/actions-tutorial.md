@@ -443,6 +443,7 @@ some failures" without parsing the JSON envelope. Pass `--detailed-exit-code`
 | Clean success (all actions succeeded) | `0` | `0` |
 | Partial success (a `continueOnError` action failed) | `0` | `12` |
 | Hard failure (an action failed with `continueOnError: false`) | `6` | `6` |
+| Hard failure because an action timed out | `9` | `9` |
 
 The flag is off by default, so existing scripts that gate on `$?` are
 unaffected. It is available on both `run solution` and `run action`:

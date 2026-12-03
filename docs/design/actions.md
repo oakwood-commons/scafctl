@@ -559,6 +559,10 @@ retry:
 - Total: 60s
 
 If attempt 2 times out (30s), the action fails immediately with `status: timeout`.
+### Retry and Plugin Failures
+
+A plugin failure (the process exited, bad output, a stream without a result) is an ordinary action failure and `retry` applies to it. The retry re-runs the call on the same provider instance, so after a crash it fails fast with the same message; a pooled server starts a fresh plugin process for the next request, not for the retry. A plugin that does not answer before the action's timeout ends the action like any timeout. See [Plugin Failure Modes](./plugin-failure-modes.md).
+
 ### Backoff Strategies
 
 - **fixed**: Always wait `initialDelay` between attempts

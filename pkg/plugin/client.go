@@ -5,6 +5,7 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/go-hclog"
@@ -329,6 +331,12 @@ type Client struct {
 	// RPCs for the same provider within a single client lifecycle.
 	mu              sync.RWMutex
 	descriptorCache map[string]*provider.Descriptor
+
+	// failureHook, when set, is called after a call fails in a way that shows
+	// the plugin process is gone or wedged (see classifyCallFailure). The pool
+	// that owns the client sets it so it can stop handing the plugin out; a
+	// client used on its own has none.
+	failureHook atomic.Pointer[func(error)]
 }
 
 // ClientOption configures plugin client creation.
@@ -552,6 +560,7 @@ func newClientWithConnector(
 	opts ...ClientOption,
 ) (*Client, error) {
 	slot := newBrokerTrackerSlot()
+	pluginBase := pluginNameFromPath(pluginPath)
 	providerPlugin, client, socketDir, err := buildPluginClient(
 		pluginPath,
 		opts,
@@ -564,7 +573,7 @@ func newClientWithConnector(
 			return pluginConfig{
 				handshake:          HandshakeConfig,
 				pluginName:         PluginName,
-				grpcPlugin:         &GRPCPlugin{HostDeps: deps},
+				grpcPlugin:         &GRPCPlugin{HostDeps: deps, pluginName: pluginBase},
 				cmdFn:              cmdFn,
 				skipHostEnv:        o.sanitizeEnv,
 				logger:             logger,
@@ -588,7 +597,7 @@ func newClientWithConnector(
 		pluginClient: client,
 		plugin:       providerPlugin,
 		path:         pluginPath,
-		name:         pluginNameFromPath(pluginPath),
+		name:         pluginBase,
 		trackerSlot:  slot,
 		socketDir:    socketDir,
 	}, nil
@@ -649,14 +658,55 @@ func (c *Client) acquireTracker(ctx context.Context) (context.Context, func(), e
 	return ctx, release, nil
 }
 
+// setFailureHook registers fn to be called when a call to the plugin fails in
+// a way that shows the process is gone or did not answer in time. A nil fn
+// clears the hook.
+func (c *Client) setFailureHook(fn func(error)) {
+	if c == nil {
+		return
+	}
+	if fn == nil {
+		c.failureHook.Store(nil)
+		return
+	}
+	c.failureHook.Store(&fn)
+}
+
+// observeFailure tells the failure hook about err when it shows the plugin
+// process is gone or wedged. It returns err unchanged so call sites can wrap it
+// around their return value.
+func (c *Client) observeFailure(err error) error {
+	if err == nil || c == nil {
+		return err
+	}
+	if hook := c.failureHook.Load(); hook != nil && classifyCallFailure(err) != callFailureNone {
+		(*hook)(err)
+	}
+	return err
+}
+
+// queueFailure turns a deadline that expired while the call was still waiting
+// for its turn on this client into the same timeout error a call that reached
+// the plugin gets. The plugin never saw the call, so it is not reported to the
+// failure hook: whatever the plugin is busy with is what to blame, and that
+// call reports for itself.
+func (c *Client) queueFailure(providerName string, limit time.Duration, err error) error {
+	if !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return wrapCallFailure(c.name, providerName, limit, err)
+}
+
 // ExecuteProvider executes a provider with the given input
 func (c *Client) ExecuteProvider(ctx context.Context, providerName string, input map[string]any) (*provider.Output, error) {
+	limit := callBudget(ctx)
 	execCtx, release, err := c.acquireTracker(ctx)
 	if err != nil {
-		return nil, err
+		return nil, c.queueFailure(providerName, limit, err)
 	}
 	defer release()
-	return c.plugin.ExecuteProvider(execCtx, providerName, input)
+	out, err := c.plugin.ExecuteProvider(execCtx, providerName, input)
+	return out, c.observeFailure(restateLimit(err, limit))
 }
 
 // ConfigureProvider sends host-side configuration to a named provider.
@@ -666,27 +716,31 @@ func (c *Client) ConfigureProvider(ctx context.Context, providerName string, cfg
 
 // ExecuteProviderStream executes a provider with streaming output.
 func (c *Client) ExecuteProviderStream(ctx context.Context, providerName string, input map[string]any, cb func(StreamChunk)) error {
+	limit := callBudget(ctx)
 	execCtx, release, err := c.acquireTracker(ctx)
 	if err != nil {
-		return err
+		return c.queueFailure(providerName, limit, err)
 	}
 	defer release()
-	return c.plugin.ExecuteProviderStream(execCtx, providerName, input, cb)
+	return c.observeFailure(restateLimit(c.plugin.ExecuteProviderStream(execCtx, providerName, input, cb), limit))
 }
 
 // DescribeWhatIf returns a human-readable description of what the provider would do
 func (c *Client) DescribeWhatIf(ctx context.Context, providerName string, input map[string]any) (string, error) {
+	limit := callBudget(ctx)
 	execCtx, release, err := c.acquireTracker(ctx)
 	if err != nil {
-		return "", err
+		return "", c.queueFailure(providerName, limit, err)
 	}
 	defer release()
-	return c.plugin.DescribeWhatIf(execCtx, providerName, input)
+	description, err := c.plugin.DescribeWhatIf(execCtx, providerName, input)
+	return description, c.observeFailure(err)
 }
 
 // ExtractDependencies returns resolver dependency names from the provider's inputs.
 func (c *Client) ExtractDependencies(ctx context.Context, providerName string, inputs map[string]any) ([]string, error) {
-	return c.plugin.ExtractDependencies(ctx, providerName, inputs)
+	deps, err := c.plugin.ExtractDependencies(ctx, providerName, inputs)
+	return deps, c.observeFailure(err)
 }
 
 // Kill terminates the plugin process and removes the directory that held its

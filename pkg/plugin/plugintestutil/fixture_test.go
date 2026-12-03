@@ -208,7 +208,7 @@ func TestFixture_Actions(t *testing.T) {
 		t.Run("malformed "+kind+" cannot be decoded", func(t *testing.T) {
 			_, err := run(t, client, map[string]any{"action": ActionMalformed, "kind": kind})
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "failed to decode output")
+			assert.Contains(t, err.Error(), "returned output that could not be decoded")
 		})
 	}
 

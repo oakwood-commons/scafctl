@@ -37,6 +37,9 @@ type GRPCPlugin struct {
 	// HostDeps holds host-side dependencies for the HostService callback server.
 	// Set by the host before starting the plugin. Nil on the plugin side.
 	HostDeps *HostServiceDeps
+	// pluginName names the plugin this client belongs to, for failure-mode
+	// error messages. May be empty when unknown.
+	pluginName string
 }
 
 // GRPCServer registers the gRPC server (plugin side).
@@ -73,6 +76,7 @@ func (p *GRPCPlugin) GRPCClient(ctx context.Context, broker *plugin.GRPCBroker, 
 		client:        proto.NewPluginServiceClient(c),
 		broker:        broker,
 		hostServiceID: hostServiceID,
+		pluginName:    p.pluginName,
 	}, nil
 }
 
@@ -515,6 +519,18 @@ type GRPCClient struct {
 	client        proto.PluginServiceClient
 	broker        *plugin.GRPCBroker
 	hostServiceID uint32
+	// pluginName names the plugin process this client talks to, for
+	// failure-mode error messages. Empty when unknown.
+	pluginName string
+}
+
+// pluginLabel names the plugin in failure messages: the name it was dispensed
+// under, or the provider name when that is unknown.
+func (c *GRPCClient) pluginLabel(providerName string) string {
+	if c.pluginName != "" {
+		return c.pluginName
+	}
+	return providerName
 }
 
 // HostServiceID returns the broker service ID of the HostService callback server.
@@ -557,9 +573,10 @@ func (c *GRPCClient) ExecuteProvider(ctx context.Context, providerName string, i
 	if err != nil {
 		return nil, err
 	}
+	limit := callBudget(ctx)
 	resp, err := c.client.ExecuteProvider(ctx, req)
 	if err != nil {
-		return nil, err
+		return nil, wrapCallFailure(c.pluginLabel(providerName), providerName, limit, err)
 	}
 
 	if resp.Error != "" {
@@ -578,7 +595,7 @@ func (c *GRPCClient) ExecuteProvider(ctx context.Context, providerName string, i
 
 	output, err := decodeProviderOutput(resp.Output)
 	if err != nil {
-		return nil, err
+		return nil, malformedOutputError(c.pluginLabel(providerName), err)
 	}
 	if output == nil {
 		return &provider.Output{}, nil
@@ -589,7 +606,9 @@ func (c *GRPCClient) ExecuteProvider(ctx context.Context, providerName string, i
 
 // decodeProviderOutput decodes JSON-encoded provider.Output bytes while
 // preserving integer types via json.Decoder.UseNumber. Empty or JSON "null"
-// payloads return (nil, nil).
+// payloads return (nil, nil): a provider that returns no data succeeds with an
+// empty output. Any other payload that is not a JSON object fails with the raw
+// decoding error; callers name the plugin (see malformedOutputError).
 func decodeProviderOutput(raw []byte) (*provider.Output, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -599,7 +618,7 @@ func decodeProviderOutput(raw []byte) (*provider.Output, error) {
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.UseNumber()
 	if err := dec.Decode(&output); err != nil {
-		return nil, fmt.Errorf("failed to decode output: %w", err)
+		return nil, err
 	}
 	output.Data = normalizeJSONNumbers(output.Data)
 	output.Metadata = normalizeJSONNumbersMap(output.Metadata)
@@ -649,18 +668,29 @@ func (c *GRPCClient) ExecuteProviderStream(ctx context.Context, providerName str
 	if err != nil {
 		return err
 	}
+	limit := callBudget(ctx)
 	stream, err := c.client.ExecuteProviderStream(ctx, req)
 	if err != nil {
 		// Older plugins may not implement streaming.
 		if s, ok := status.FromError(err); ok && s.Code() == codes.Unimplemented {
 			return ErrStreamingNotSupported
 		}
-		return err
+		return wrapCallFailure(c.pluginLabel(providerName), providerName, limit, err)
 	}
+
+	sawResult := false
 
 	for {
 		chunk, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
+			// The stream ended. A well-behaved provider always sends a
+			// Result chunk before closing, even when it produced no data
+			// (an empty or null Result). No Result means the plugin ended
+			// its output early: a failure, never a silent success. Chunks
+			// already delivered to the callback stay delivered.
+			if !sawResult {
+				return streamEndedWithoutResultError(c.pluginLabel(providerName))
+			}
 			return nil
 		}
 		if err != nil {
@@ -670,7 +700,7 @@ func (c *GRPCClient) ExecuteProviderStream(ctx context.Context, providerName str
 			if s, ok := status.FromError(err); ok && s.Code() == codes.Unimplemented {
 				return ErrStreamingNotSupported
 			}
-			return fmt.Errorf("stream receive error: %w", err)
+			return wrapCallFailure(c.pluginLabel(providerName), providerName, limit, fmt.Errorf("stream receive error: %w", err))
 		}
 
 		switch v := chunk.Chunk.(type) {
@@ -679,6 +709,7 @@ func (c *GRPCClient) ExecuteProviderStream(ctx context.Context, providerName str
 		case *proto.ExecuteProviderStreamChunk_Stderr:
 			cb(StreamChunk{Stderr: v.Stderr})
 		case *proto.ExecuteProviderStreamChunk_Result:
+			sawResult = true
 			if v.Result.Error != "" {
 				if out, decErr := decodeProviderOutput(v.Result.Output); decErr == nil && out != nil {
 					cb(StreamChunk{Result: out})
@@ -697,7 +728,7 @@ func (c *GRPCClient) ExecuteProviderStream(ctx context.Context, providerName str
 			}
 			output, decErr := decodeProviderOutput(v.Result.Output)
 			if decErr != nil {
-				return decErr
+				return malformedOutputError(c.pluginLabel(providerName), decErr)
 			}
 			if output == nil {
 				output = &provider.Output{}

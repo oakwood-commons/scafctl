@@ -89,7 +89,7 @@ The pool accepts three options, which can be tuned via server options:
 |--------|---------|-------------|
 | `idleTimeout` | 5 minutes | Kill plugins unused for this duration. 0 disables eviction. |
 | `maxPlugins` | 50 | Maximum concurrent external plugin processes. 0 is unlimited. |
-| `healthCheckInterval` | 30 seconds | Background health check frequency. 0 checks only on use. |
+| `healthCheckInterval` | 30 seconds | Accepted but unused: there is no background health checker. The pool learns a plugin is dead from the calls made to it (see Health and Recovery). |
 
 ---
 
@@ -109,12 +109,28 @@ The pool accepts three options, which can be tuned via server options:
 
 ## Health and Recovery
 
+- **No background checker**: Health is learned from the calls made to the
+  plugin, not polled.
 - **Ping**: `pool.Ping(ctx, name)` issues a lightweight `GetProviders` RPC to
-  verify the plugin process is alive.
-- **Dead detection**: If a gRPC call fails, the pool marks the entry as dead,
-  unregisters its providers, and kills the process.
-- **Recovery**: The next `pool.Ensure()` call for a dead plugin evicts the old
-  entry and spawns a fresh process.
+  verify the plugin process is alive, and marks the entry dead if it fails.
+  Nothing calls it on a timer.
+- **Dead detection**: If a call to run a provider (execute, stream, what-if, or
+  dependency extraction) fails because the plugin process exited
+  (`Unavailable`) or did not answer before the caller's deadline
+  (`DeadlineExceeded`), the pool marks the entry as dead and unregisters its
+  providers at once. The process is killed when the last in-flight request
+  releases the entry, or immediately if none holds it. An application error, bad
+  output, or a cancelled call does not mark an entry dead. A healthy but slow
+  plugin is replaced after a caller's timeout: the pool cannot tell it from a
+  wedged one.
+- **Recovery**: When the last request releases a dead entry it is dropped, and the
+  next `pool.Ensure()` spawns a fresh process. A request that arrives while the
+  failed requests are still running gets a `plugin ... is dead` error and can
+  retry. A preloaded (`Adopt`) plugin has no spawn recipe, so the pool does not
+  restart it by itself.
+
+See [Plugin Failure Modes](./plugin-failure-modes.md) for the full contract,
+including messages, exit codes and retry behavior.
 
 ---
 
@@ -143,7 +159,8 @@ dropped, because nothing else holds a reference that could stop it.
 | Dependency names a registry the server has no catalog for (`prepare.ErrUnconfiguredCatalog`, `ErrUnconfiguredRegistry`) | Rejected before fetch | 403 Forbidden |
 | Dependency's source is malformed or contradicts its catalog (`solution.ErrInvalidPluginSource`, `ErrCatalogConflict`) | Rejected before fetch | 400 Bad Request |
 | Plugin process crashes on spawn | Entry marked dead, error returned | 502 Bad Gateway |
-| Plugin crashes mid-request | gRPC error propagates; pool marks dead | 502 Bad Gateway |
+| Plugin crashes mid-request | Error names the plugin; pool marks dead and respawns on the next `Ensure()` | 502 Bad Gateway |
+| Plugin does not answer before the caller's deadline | Timeout error names the plugin; pool marks dead, kills the process when in-flight requests release it | 502 Bad Gateway |
 | Pool at max capacity | `ErrPoolFull` returned | 503 Service Unavailable |
 | Context cancelled during fetch | Respects `ctx.Done()`, cleans up | 504 Gateway Timeout |
 | Plugin already registered (builtin) | `Ensure()` is a no-op | -- |
@@ -167,6 +184,7 @@ dropped, because nothing else holds a reference that could stop it.
 | File | Purpose |
 |------|---------|
 | `pkg/plugin/pool.go` | Pool implementation |
+| `pkg/plugin/pool_failure.go` | Retiring an entry whose plugin exited or timed out |
 | `pkg/plugin/pool_test.go` | Pool unit tests and benchmarks |
 | `pkg/api/server.go` | `WithServerPluginPool` option, pool shutdown |
 | `pkg/api/context.go` | `PluginPool` field on `HandlerContext` |

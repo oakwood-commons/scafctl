@@ -127,12 +127,34 @@ the host in real time. The callback receives `StreamChunk` values:
 Plugins that do not support streaming should return `ErrStreamingNotSupported`.
 The host automatically falls back to unary `ExecuteProvider`.
 
+A streaming plugin must end a successful call with a `Result` chunk (an empty one
+when it has nothing to return). A stream that ends without one fails with
+`plugin <name> ended its output stream without a result`; it is never a silent
+success. Chunks already delivered stay delivered.
+
 ## Diagnostics and Exit Codes
 
 The `ExecuteProviderResponse` proto carries structured `Diagnostic` messages
 alongside the output. Each diagnostic has a severity, summary, detail, and
 optional attribute path. An `exit_code` field enables plugins to propagate
 typed exit codes back to the host.
+
+## Failure Modes
+
+A plugin that exits mid-call, hangs, returns undecodable output, or ends a stream
+without a result produces an error that names the plugin and what happened
+(`plugin <name> exited unexpectedly while running <provider>`, `plugin <name> did
+not respond within <limit> while running <provider>`, `plugin <name> returned
+output that could not be decoded`), with the underlying error kept in the chain.
+The matching sentinels are `ErrPluginExited`, `context.DeadlineExceeded`,
+`ErrMalformedOutput` and `ErrStreamEndedWithoutResult`. A call that outlives its
+deadline returns at the deadline; a deadline that expires exits with code `9`.
+
+In a `Pool` or `VersionPool`, a call that fails because the process exited or did
+not answer in time retires the entry that owns the client: its providers are
+unregistered at once, the process is stopped when in-flight requests release it,
+and the next `Ensure` starts a fresh process. The host never retries a call by
+itself. See `docs/design/plugin-failure-modes.md` for the full contract.
 
 ## Protocol Version Negotiation
 
@@ -252,8 +274,10 @@ SIGINT, so nothing else will stop them.
 
 The `plugintestutil` package builds a configurable fixture plugin
 (`testdata/lifecycleplugin`) that can fail to start, hang, crash or panic mid-call,
-return undecodable output, end a stream early, report a different protocol version,
-or send fields the schema does not define. Its `Sandbox` gives each test its own temp
+return undecodable output, end a stream early or with an error, report a different
+protocol version, or send fields the schema does not define. `crash-once` and
+`hang-once` misbehave only the first time anything in the sandbox asks, so a test
+can show a retry succeeding on a respawned plugin. Its `Sandbox` gives each test its own temp
 directory, so the processes, sockets and socket directories found there are exactly
 the ones that test caused:
 

@@ -639,6 +639,8 @@ func (vp *VersionPool) startAndRegister(ctx context.Context, entry *poolEntry, r
 	registered := vp.registerProviders(ctx, entry, client, providers)
 	span.SetAttributes(attrProvidersRegistered.Int(len(registered)))
 
+	observeFailures(client, vp.callFailureHook(entry))
+
 	entry.mu.Lock()
 	entry.client = client
 	entry.result = result
@@ -908,9 +910,15 @@ func (vp *VersionPool) releaseEntry(entry *poolEntry) {
 		entry.client = nil
 		entry.pendingKill = false
 	}
+	retired := newCount <= 0 && entry.state == entryDead
 	entry.mu.Unlock()
 	if client != nil {
 		client.Kill()
+	}
+	if retired {
+		// The entry died while it was in use. With its last reference gone it
+		// is dropped, so the next Ensure spawns a replacement.
+		vp.dropIfDrained(entry)
 	}
 }
 
@@ -1218,6 +1226,9 @@ func (vp *VersionPool) Adopt(
 		client:              client,
 		pinned:              true,
 	}
+	// An adopted plugin has no spawn recipe, so when its process dies the pool
+	// unregisters its providers and does not restart it by itself.
+	observeFailures(client, vp.callFailureHook(entry))
 	vp.mu.Lock()
 	if vp.closed.Load() {
 		vp.mu.Unlock()

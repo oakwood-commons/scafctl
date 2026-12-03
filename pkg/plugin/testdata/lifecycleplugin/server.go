@@ -25,7 +25,7 @@ import (
 const (
 	// inputSchema and outputSchema are deliberately permissive: the fixture
 	// accepts any object so tests can drive it with arbitrary inputs.
-	inputSchema  = `{"type":"object","additionalProperties":true,"properties":{"action":{"type":"string"}}}`
+	inputSchema  = `{"type":"object","additionalProperties":true,"properties":{"action":{"type":"string"},"kind":{"type":"string"},"message":{"type":"string"},"exitCode":{"type":"integer"},"ms":{"type":"integer"},"token":{"type":"string"}}}`
 	outputSchema = `{"type":"object","additionalProperties":true}`
 
 	// Field numbers far outside the published schema, used to simulate a
@@ -128,6 +128,10 @@ func (f *fixture) ExecuteProviderStream(req *proto.ExecuteProviderRequest, strea
 		return f.streamNormal(stream, req.GetProviderName(), in)
 	case plugintestutil.ActionPartialStream:
 		return f.streamPartial(stream, in)
+	case plugintestutil.ActionStreamError:
+		return f.streamError(stream, in)
+	case plugintestutil.ActionStreamHang:
+		return f.streamHang(stream)
 	}
 
 	resp, err := f.execute(stream.Context(), req.GetProviderName(), in)

@@ -17,7 +17,7 @@
 //	6     ActionFailed      Action or workflow execution failure.
 //	7     ConfigError       Host configuration or policy error (unconfigured catalog, allowlist, signatures).
 //	8     CatalogError      Catalog or plugin acquisition failure (offline, auth rejected, digest/signature).
-//	9     TimeoutError      Operation timed out.
+//	9     TimeoutError      A general or action failure caused by an expired deadline (a resolver, action, plugin call, or request that ran out of time).
 //	10    PermissionDenied  Filesystem or OS permission denied (fs.ErrPermission).
 //	11    TestFailed        One or more functional tests failed.
 //	12    PartialSuccess    Workflow finished with continueOnError failures (--detailed-exit-code only).
@@ -28,6 +28,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // Standard exit codes for CLI commands.
@@ -60,7 +63,10 @@ const (
 	// CatalogError indicates a catalog operation failed.
 	CatalogError = 8
 
-	// TimeoutError indicates an operation timed out.
+	// TimeoutError indicates an operation timed out. GetCode reports it for a
+	// general (GeneralError) or action (ActionFailed) failure whose cause is an
+	// expired deadline, whatever ran out of time: a resolver, an action, a plugin
+	// call, or a network request made by a provider.
 	TimeoutError = 9
 
 	// PermissionDenied indicates insufficient permissions.
@@ -157,19 +163,49 @@ func Errorf(format string, args ...any) *ExitError {
 }
 
 // GetCode extracts the exit code from an error.
-// Returns Interrupted (130) if err wraps context.Canceled without an explicit ExitError.
-// Returns GeneralError (1) if the error is not an ExitError.
-// Returns Success (0) if err is nil.
+//
+// An ExitError carries its own code, with one refinement: a general (1) or
+// action (6) failure caused by a deadline expiring is reported as TimeoutError
+// (9), so a script can tell "too slow" from "broke". Every other explicit code
+// is kept: a missing file, a policy rejection, or a validation failure stays
+// what its command said even if a deadline was involved somewhere beneath it.
+//
+// Without an ExitError, GetCode returns Interrupted (130) if err wraps
+// context.Canceled, TimeoutError (9) if err was caused by a deadline, and
+// GeneralError (1) otherwise. Cancellation outranks a deadline: an interrupted
+// command is interrupted however it unwound. Returns Success (0) if err is nil.
 func GetCode(err error) int {
 	if err == nil {
 		return Success
 	}
 	var exitErr *ExitError
 	if errors.As(err, &exitErr) {
+		if (exitErr.Code == GeneralError || exitErr.Code == ActionFailed) && IsTimeout(err) {
+			return TimeoutError
+		}
 		return exitErr.Code
 	}
 	if errors.Is(err, context.Canceled) {
 		return Interrupted
 	}
+	if IsTimeout(err) {
+		return TimeoutError
+	}
 	return GeneralError
+}
+
+// IsTimeout reports whether err was caused by a deadline expiring: a context
+// deadline (context.DeadlineExceeded), or a gRPC DeadlineExceeded status, which
+// does not wrap the context error. An error that also wraps context.Canceled is
+// not a timeout; the caller gave up, which is not the same as running out of
+// time.
+func IsTimeout(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	s, ok := status.FromError(err)
+	return ok && s.Code() == codes.DeadlineExceeded
 }

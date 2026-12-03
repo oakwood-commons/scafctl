@@ -442,7 +442,8 @@ func TestGRPCClient_ExecuteProvider_BadOutput(t *testing.T) {
 
 	_, err := client.ExecuteProvider(context.Background(), "test", map[string]any{})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to decode output")
+	assert.Contains(t, err.Error(), "returned output that could not be decoded")
+	assert.ErrorIs(t, err, ErrMalformedOutput)
 }
 
 func TestGRPCClient_ConfigureProvider_Success(t *testing.T) {

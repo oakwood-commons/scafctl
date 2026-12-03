@@ -1031,7 +1031,7 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 		if cb != nil {
 			cb.OnActionTimeout(actionName, timeout)
 		}
-		timeoutErr := fmt.Errorf("action timed out after %v", timeout)
+		timeoutErr := &timeoutError{timeout: timeout}
 		span.RecordError(timeoutErr)
 		span.SetStatus(codes.Error, timeoutErr.Error())
 		return timeoutErr

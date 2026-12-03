@@ -972,11 +972,13 @@ All commands use the centralized `pkg/exitcode` constants and `exitcode.WithCode
 | `6` | `exitcode.ActionFailed` | Action or workflow execution failure |
 | `7` | `exitcode.ConfigError` | Host configuration or policy error (unconfigured catalog, allowlist, signatures) |
 | `8` | `exitcode.CatalogError` | Catalog or plugin acquisition failure (offline, auth rejected, digest/signature) |
-| `9` | `exitcode.TimeoutError` | Operation timed out |
+| `9` | `exitcode.TimeoutError` | A deadline expired: a resolver, action, or plugin call took longer than allowed |
 | `10` | `exitcode.PermissionDenied` | Filesystem or OS permission denied (`fs.ErrPermission`) |
 | `11` | `exitcode.TestFailed` | One or more functional tests failed |
 | `12` | `exitcode.PartialSuccess` | Workflow finished with `continueOnError` failures (`--detailed-exit-code` only) |
 | `130` | `exitcode.Interrupted` | Execution interrupted by `SIGINT` or `SIGTERM` (`128 + SIGINT`) |
+
+`exitcode.GetCode` reports `9` for a general (`1`) or action (`6`) failure whose cause is an expired deadline (`context.DeadlineExceeded` or a gRPC `DeadlineExceeded` status), whatever ran out of time -- a resolver, an action, a plugin call, or a network request a provider made -- so a script can tell "too slow" from "broke". Every other explicit code is kept, `context.Canceled` still exits `130`, and a real action failure still exits `6`. See [Plugin Failure Modes](./plugin-failure-modes.md).
 
 Commands that select, load, or prepare a solution map setup failures through `prepare.ErrorExitCode(err)` so configuration (`7`), invalid input/declaration (`3`), catalog/plugin acquisition (`8`), permission (`10`), and missing-file (`4`) errors stay consistent across `run`, `render`, `lint`, `validate`, and `plugins install`:
 
