@@ -36,7 +36,7 @@ declared depends on whether they are **official** (e.g., `directory`, `env`,
 | Provider | `bundle.plugins` entry | Resolves from |
 | --- | --- | --- |
 | Built-in | Not needed (a declaration is ignored and warned about) | The scafctl binary |
-| Official | Optional; declare it only to set a version constraint or defaults | The `official` catalog |
+| Official | Optional; declare it to set a version constraint or defaults, or to [grant it environment variables, auth handlers, or secrets](#granting-a-plugin-access-to-your-environment-and-credentials) | The `official` catalog |
 | Any other provider | Required; `source` is optional | `source.registry`, `source.built: true`, or -- with no `source` -- the catalog chain (first match) |
 
 Run `scafctl get providers -w '_.source == "official"'` to list the official
@@ -238,6 +238,78 @@ updated sub-solution files and prunes superseded vendor files (with `--lock-only
 pins materialized automatically on the next `scafctl package solution` build),
 and leaves `solution.lock` untouched when every dependency is already up to date.
 
+## Granting a Plugin Access to Your Environment and Credentials
+
+A provider plugin is separate, third-party code. It starts with a minimal
+environment (`PATH`, `HOME`, `TMPDIR`, `USER`, `LANG`, `LC_ALL`, `TZ`, and the
+Windows equivalents) and **no** access to your auth handlers or user secrets.
+Give each plugin exactly what it needs on its own `bundle.plugins` entry:
+
+| Field | Grants | Syntax |
+| --- | --- | --- |
+| `env` | Environment variables the plugin process can see | Exact names, or a prefix ending in one `*` (`MYAPP_*`); at most 64 |
+| `authHandlers` | Auth handlers the plugin can ask the host for tokens, identity, and groups | Lowercase handler names (`github`, `entra`); at most 32 |
+| `secrets` | User secrets the plugin can read (read-only) | Exact names, or a prefix ending in one `*` (`mydb-*`); at most 64 |
+
+~~~yaml
+bundle:
+  plugins:
+    - name: env
+      kind: provider
+      version: latest
+      env: [DEPLOY_ENV, "MYAPP_*"]   # the env provider can read only these
+    - name: secret
+      kind: provider
+      version: latest
+      secrets: [api-token, "db-*"]   # the secret provider can read and list only these
+    - name: identity
+      kind: provider
+      version: latest
+      authHandlers: [entra]          # the identity provider can use only entra
+~~~
+
+Grants are only valid on `kind: provider` entries, and a plugin that is not
+declared has none. Official providers still resolve without a declaration;
+declare one when it needs a grant.
+
+What happens without a grant:
+
+- **Environment**: a variable that is not granted reads as unset. The official
+  `env` provider returns its `default` (or reports the variable as missing), with
+  no error.
+- **Auth handlers and secrets**: the request fails with a message that names the
+  plugin, the resource, and the YAML to add, for example
+  `plugin "identity" is not granted auth handler "entra": add it to bundle.plugins[name=identity].authHandlers`.
+  A provider that asks for the host's default handler without naming one is
+  denied too; set the handler in the provider's inputs (for example
+  `handler: entra`) and grant it.
+
+Internal secrets (`scafctl.*` and your CLI's own prefix) can never be granted.
+`scafctl lint` reports malformed grants, forbidden secret prefixes, and grants on
+a non-provider entry with the `invalid-plugin-grant` rule, for example:
+
+~~~shell
+scafctl lint -f ./solution.yaml
+# error  bundle.plugins[0].secrets[1]  invalid plugin grant: "scafctl.auth.*" is in the reserved internal namespace "scafctl."
+~~~
+
+Variables that every plugin on your machine needs, such as proxy settings and
+certificate bundles, are an operator decision rather than a solution decision.
+Put them in your config:
+
+~~~yaml
+# config.yaml
+plugins:
+  env:
+    allow: [HTTPS_PROXY, NO_PROXY, SSL_CERT_FILE]
+~~~
+
+A complete example is at
+[examples/plugins/plugin-grants.yaml](https://github.com/oakwood-commons/scafctl/blob/main/examples/plugins/plugin-grants.yaml).
+See [Plugin Isolation and Credential Scoping](../design/plugin-isolation.md) for
+the full model, and the [Security Hardening Guide](security-hardening.md) for
+operational advice.
+
 ## Mixing Built-in and External Providers
 
 When a solution uses both built-in and external providers, only declare the
@@ -298,9 +370,12 @@ scafctl run resolver -f ./examples/plugins/builtin-in-bundle-plugins.yaml -o jso
 
 - **Built-in providers** are always available -- never declare them in `bundle.plugins`.
 - **Official providers** resolve from the `official` catalog without a
-  declaration; declare one only to constrain its version or set defaults
-  (`--strict` on `run`, `lint`, `validate solution`, and `package solution`
-  requires the declaration).
+  declaration; declare one to constrain its version, set defaults, or grant it
+  environment variables, auth handlers, or secrets (`--strict` on `run`, `lint`,
+  `validate solution`, and `package solution` requires the declaration).
+- **Provider plugins start with no access to your environment, auth handlers, or
+  secrets.** Grant each one what it needs with `env`, `authHandlers`, and
+  `secrets` on its entry.
 - **Other external providers** must be declared in `bundle.plugins`. `source`
   is optional: without it the plugin resolves through the catalog chain (first
   match), recorded in `solution.lock` at package time.

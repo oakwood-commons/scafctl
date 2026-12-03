@@ -1036,6 +1036,13 @@ metadata:
   name: authenticated-api
   version: 1.0.0
 
+bundle:
+  plugins:
+    - name: env
+      kind: provider
+      version: latest
+      env: [API_TOKEN]  # the env provider sees only the variables granted here
+
 spec:
   resolvers:
     api_token:
@@ -1059,7 +1066,7 @@ spec:
                   tmpl: "Bearer {{.api_token}}"
 ```
 
-Run it (requires the `API_TOKEN` environment variable to be set):
+Run it (requires the `API_TOKEN` environment variable to be set; the `env` provider is a plugin that reads only the variables its `bundle.plugins` entry grants, so a variable you do not list there reads as unset):
 
 {{< shell-toggle >}}
 {{< shell-pane "bash" >}}

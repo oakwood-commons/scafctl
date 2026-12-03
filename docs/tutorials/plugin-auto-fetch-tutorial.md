@@ -67,11 +67,14 @@ place: the `official` catalog. Other short names are looked up in the
 | Provider | `bundle.plugins` entry | Resolves from |
 | --- | --- | --- |
 | Built-in (`cel`, `static`, `http`, ...) | Not needed | The scafctl binary |
-| Official (`exec`, `git`, `env`, ...) | Optional; add one to set a version constraint or defaults | The `official` catalog |
+| Official (`exec`, `git`, `env`, ...) | Optional; add one to set a version constraint or defaults, or to [grant it environment variables, auth handlers, or secrets](bundle-plugins-tutorial.md#granting-a-plugin-access-to-your-environment-and-credentials) | The `official` catalog |
 | Any other provider | Required; `source` is optional | `source.registry`, `source.built: true`, or -- with no `source` -- the catalog chain (first match) |
 
 So a solution that only uses built-in and official providers needs no
-`bundle.plugins` section at all:
+`bundle.plugins` section at all, unless one of those providers needs to read an
+environment variable, an auth handler, or a secret (provider plugins start with
+none of these; see
+[Granting a Plugin Access](bundle-plugins-tutorial.md#granting-a-plugin-access-to-your-environment-and-credentials)):
 
 ```yaml
 spec:
@@ -402,9 +405,9 @@ Behavior:
 
 For **official first-party providers**, the default registry
 (`ghcr.io/oakwood-commons/providers/<name>`) is already known, so no
-declaration is needed; a short `name` declaration only adds a version
-constraint or defaults, and an explicit `source` is only needed to override the
-origin. When `settings.disableOfficialCatalog` is set, official providers must
+declaration is needed to fetch one; a short `name` declaration adds a version
+constraint, defaults, or grants (environment variables, auth handlers, secrets),
+and an explicit `source` is only needed to override the origin. When `settings.disableOfficialCatalog` is set, official providers must
 be declared and a declared short name resolves through the catalog chain. Use
 the `list_official_providers` MCP tool to see each official
 provider's default catalog reference.
@@ -642,7 +645,8 @@ During solution execution -- `scafctl run solution`, `scafctl run resolver`, and
 `scafctl render solution` -- an official provider a solution references does
 **not** need a `bundle.plugins` entry. An undeclared official provider resolves
 from the `official` catalog at its default version; declare it (without a
-`source`) only to set a version constraint or defaults. Every other non-built-in
+`source`) to set a version constraint or defaults, or to grant it environment
+variables, auth handlers, or secrets. Every other non-built-in
 provider must be declared; without a `source` it resolves through the catalog
 chain (see [Provider short names](#provider-short-names)).
 

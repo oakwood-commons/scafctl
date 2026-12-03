@@ -10,12 +10,11 @@ weight: 15
 This document defines the isolation boundary between the host and provider
 plugin processes: which environment variables a plugin process inherits, which
 credentials it may request from the host, how one plugin's grants differ from
-another's, and which values are masked before they reach snapshots, state
-files, or command output.
+another's, and which values are masked before they reach state files.
 
 The model is **default deny**: a provider plugin receives nothing from the host
 environment or credential stores unless the solution (or the operator) says it
-should. Gratitude is spelled in `bundle.plugins`.
+should. Grants are spelled in `bundle.plugins`.
 
 ## Threat model
 
@@ -34,13 +33,14 @@ should. Gratitude is spelled in `bundle.plugins`.
   plugin that can mint a token for *any* registered auth handler, or read
   *every* user secret, has all of the operator's authority, not just the slice
   the solution intended.
-- **State files and snapshots** are written to disk and often committed or
-  exported. A credential that reaches one of them in plaintext has left the
-  trust boundary.
+- **State files** are written to disk and often committed or exported. A
+  credential that reaches one in plaintext has left the trust boundary.
 
 Not in scope: a plugin attacking the host process over the gRPC channel (the
-callback surfaces are parameter-validated), and one plugin impersonating another
-to the registry (names are host-controlled).
+callback surfaces are parameter-validated), one plugin impersonating another
+to the registry (names are host-controlled), and a plugin reading what any
+process of the same user can read (files, the network). Isolation covers what
+the host hands to a plugin, not what the operating system lets a process reach.
 
 ## The matrix
 
@@ -49,25 +49,28 @@ Rows are host entry points; columns are the resources a plugin may touch.
 
 | Entry point \ Resource | Provider plugin: process environment | Provider plugin: auth handlers | Provider plugin: user secrets | Auth-handler plugin: environment | Auth-handler plugin: secrets |
 | --- | --- | --- | --- | --- | --- |
-| `run` / `render` / `run resolver` / `run action` (one-shot CLI) | sanitized: base allowlist + `plugins.env.allow` + `bundle.plugins[].env` | only `bundle.plugins[].authHandlers` | only `bundle.plugins[].secrets` (read-only) | inherits host env (unchanged) | own `scafctl.auth.<name>.` namespace (unchanged) |
-| `run provider` / `run solution` (provider plugin autoload, `ResolveProviderPlugin`) | same as run | default deny (no declaration carries grants) | default deny | n/a | n/a |
-| `scafctl serve` (API server, pools) | sanitized (pool default) | grants from the solution being served | grants from the solution being served | inherits host env | own namespace |
+| `run solution` / `run resolver` / `run action` / `render` (one-shot CLI) | sanitized: base allowlist + `plugins.env.allow` + `bundle.plugins[].env` | only `bundle.plugins[].authHandlers` | only `bundle.plugins[].secrets` (read-only) | inherits host env (unchanged) | own `scafctl.auth.<name>.` namespace (unchanged) |
+| `run provider` (one provider, no solution) | sanitized: base allowlist + `plugins.env.allow` (no declaration to carry more) | default deny (no declaration) | default deny (no declaration) | n/a | n/a |
+| `scafctl serve` (API server, pools) | sanitized (pool default) + `plugins.env.allow` | grants of the declaration that caused the spawn | grants of the declaration that caused the spawn | inherits host env | own namespace |
 | `scafctl mcp serve` (MCP pool) | **full host environment, by design** (interactive) | only granted handlers | only granted secrets | full host environment | own namespace |
 | Probes and discovery (`describe`, auth-handler probing, provider discovery) | always sanitized; no HostService wiring | none (no HostService) | none (no HostService) | always sanitized | none |
-| Embedder code calling `plugin.NewClient` directly | sanitized unless the embedder passes `WithHostDeps`-style open deps and no grants | nil allowlist = unrestricted (embedder's choice; see D3) | unrestricted only if the embedder leaves `AllowedSecretPatterns` unset and provides a store | unchanged | unchanged |
+| Embedder code calling `plugin.NewClient` directly | the embedder's choice (`WithSanitizedEnv`, `WithEnvGrants`) | nil allowlist = unrestricted (the embedder's choice) | nil patterns = unrestricted (the embedder's choice) | unchanged | unchanged |
 
-Two consequences of the matrix are deliberate:
+Three consequences of the matrix are deliberate:
 
-- **MCP keeps the full host environment** (decision D2). An interactive MCP
-  session is the operator's own machine and the operator asked for the plugins
-  to see their credentials (SSH agent sockets, tokens). MCP pools *do* enforce
-  per-plugin credential grants: env breadth is a convenience, credential RPCs
-  are authority.
+- **MCP keeps the full host environment.** An interactive MCP session is the
+  operator's own machine and the operator asked for the plugins to see their
+  credentials (SSH agent sockets, tokens). MCP pools *do* enforce per-plugin
+  credential grants: env breadth is a convenience, credential RPCs are
+  authority. The per-plugin and operator-wide `env` grants have no effect in an
+  MCP session, because nothing is withheld.
 - **Auth-handler plugin processes keep inheriting the host environment**
-  across all entry points (decision D1). They are scoped for secrets by
-  `WithSecretScope` and are registered outside solution `bundle.plugins`
-  discovery; env-scoping them is a separate follow-up (tracked as a local issue
-  draft).
+  across all entry points. They are scoped for secrets by `WithSecretScope`
+  and are registered outside solution `bundle.plugins` discovery; env-scoping
+  them is a separate follow-up.
+- **`run provider` cannot carry per-plugin grants.** It runs one provider
+  without a solution, so only the operator-wide `plugins.env.allow` widens its
+  environment and its credential RPCs are denied.
 
 ## Environment: default-deny allowlists
 
@@ -82,15 +85,26 @@ PATH, HOME, TMPDIR, LANG, LC_ALL, TZ, USER, LOGNAME,
 PLUGIN_MIN_PORT, PLUGIN_MAX_PORT
 ~~~
 
-The existing regression test (`TestSafeEnvKeys_NoSensitiveDefaults`) asserts
-`AWS_*`, `KUBECONFIG`, `SSH_AUTH_SOCK`, `GITHUB_TOKEN`, `NPM_TOKEN`, and
-`DATABASE_URL` are not in it. Proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`,
-`NO_PROXY`, `ALL_PROXY`) and certificate variables (`SSL_CERT_FILE`,
-`SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`) are **not** added to
-the base list: proxy URLs can embed credentials
+plus the Windows counterparts a process needs to locate its own directories and
+run commands:
+
+~~~text
+USERPROFILE, USERNAME, HOMEDRIVE, HOMEPATH, TEMP, TMP, APPDATA, LOCALAPPDATA,
+PROGRAMDATA, SYSTEMROOT, SYSTEMDRIVE, WINDIR, COMSPEC, PATHEXT
+~~~
+
+The regression tests assert `AWS_*`, `KUBECONFIG`, `SSH_AUTH_SOCK`,
+`GITHUB_TOKEN`, `NPM_TOKEN`, and `DATABASE_URL` are not in it. Proxy variables
+(`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY`) and certificate variables
+(`SSL_CERT_FILE`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`) are
+**not** added to the base list: proxy URLs can embed credentials
 (`http://user:pass@proxy:8080`) and CA bundle paths vary by provisioning, so
 both belong to explicit grants. `LC_ALL` is in the base list: it is locale
 formatting only and cannot carry credentials.
+
+Environment variable names compare **case-sensitively** everywhere except
+Windows, where they compare without regard to case (`Path` and `PATH` are one
+variable there).
 
 ### Grant syntax
 
@@ -102,27 +116,33 @@ Both global and per-plugin env lists accept entries matching
 
 that is, an exact variable name, or a name prefix followed by exactly one
 trailing `*` (`MYAPP_*` grants `MYAPP_TOKEN` and friends). At most 64 entries
-per list. Entries are matched case-sensitively against the host environment;
-a granted-but-unset variable contributes nothing.
+per list. A granted-but-unset variable contributes nothing.
 
 ### Composition
 
 A provider plugin process's environment is
 
 ~~~text
-base allowlist + config plugins.env.allow + the plugin's own bundle.plugins[].env list
+base allowlist
+  + config plugins.env.allow
+  + embedder grants (RootOptions.PluginEnvAllow)
+  + the plugin's own bundle.plugins[].env list
 ~~~
 
-evaluated in that order; the host environment is filtered through the union of
-the three lists, so values are the operator's, not synthesized. Composition
-applies only where the environment is sanitized; an unsanitized session (MCP)
-passes the host environment through untouched (D2).
+The host environment is filtered through the union of the lists, so values are
+the operator's, not synthesized. Composition applies only where the environment
+is sanitized; an unsanitized session (MCP) passes the host environment through
+untouched.
 
-Keep the base allowlist free of anything that commonly carries credentials
-(the existing test must still hold). Proxy, certificate and locale helpers
-(`SSL_CERT_FILE`-style) stay *out* of the base list and are opt-in through
-`plugins.env.allow` or per-plugin `env`: proxy URLs can embed credentials, and
-authorities differ across environments.
+A withheld variable is indistinguishable from an unset one to the plugin: the
+official `env` provider returns "not set" (or its `default`) for a variable that
+was not granted, with no error. When a solution reads a variable and gets
+nothing, check that the plugin's entry lists it.
+
+Commands that a plugin starts (the `exec` provider) inherit the plugin
+process's environment, so they see the same composed set. A variable that an
+exec action needs must be granted to the `exec` plugin, or passed explicitly
+through the action's `env` input from a value read by another provider.
 
 ### Entry points flip
 
@@ -131,18 +151,20 @@ authorities differ across environments.
   (`pluginCmd` left `cmd.Env` nil, go-plugin appended `os.Environ()`). They are
   now sanitized by default under the composed allowlist.
 - The pools already sanitized by default (`sanitizeEnv: true`); they now
-  additionally honor the per-plugin grants of whatever solution caused the
-  spawn.
+  additionally honor the per-plugin grants of whatever declaration caused the
+  spawn, and the operator-wide grants.
 - MCP keeps its explicit `WithSanitizeEnv(false)`.
+- Helper providers the host starts for itself (the kubeconfig manager, nested
+  solution execution) are sanitized the same way. The kubeconfig manager also
+  grants its plugin `KUBECONFIG`, the variable that names the file it edits.
 
 ### Auth-handler plugin processes
 
 Auth-handler plugin clients keep their current environment behavior:
-unsanitized host inheritance by default, exactly as today. Their authority is
-already constrained to their own secret namespace by `WithSecretScope`, and
-their names are host-validated before registration. This asymmetry is
-documented and deliberate (D1); env-scoping auth-handler plugin processes is a
-tracked follow-up.
+unsanitized host inheritance by default. Their authority is already constrained
+to their own secret namespace by `WithSecretScope`, and their names are
+host-validated before registration. This asymmetry is documented and
+deliberate; env-scoping auth-handler plugin processes is a tracked follow-up.
 
 ## Credentials: default-deny grants
 
@@ -157,124 +179,171 @@ bundle:
     - name: github
       kind: provider
       version: latest
-      authHandlers: [github]     # GetAuthToken/GetAuthIdentity/GetAuthGroups/ListAuthHandlers
+      authHandlers: [github]        # GetAuthToken/GetAuthIdentity/GetAuthGroups/ListAuthHandlers
       secrets: [npm-token, mydb-*]  # GetSecret/ListSecrets (read-only)
-      env: [GH_*]                # process environment, sanitized sessions only
+      env: [GH_*]                   # process environment, sanitized sessions only
 ~~~
 
-- `authHandlers`: handler names, exact match, lowercased on comparison.
-- `secrets`: exact names or trailing-`*` prefixes.
+- `authHandlers`: handler names (lowercase alphanumerics and hyphens, at most
+  32), matched exactly.
+- `secrets`: exact user secret names or a prefix with one trailing `*` (at most
+  64).
 - `env`: see the environment section above.
 
 Official providers resolved by short name without a declaration have nowhere
 to carry grants, so they get **none** -- default deny. A solution that wants an
-official provider to call back for tokens declares it in `bundle.plugins` with
-its grants (declaring an official provider is a no-op for resolution, and
-`builtin-in-bundle-plugins` does not fire for official names).
+official provider to call back for tokens or secrets declares it in
+`bundle.plugins` with its grants (declaring an official provider does not
+change how it resolves, and `builtin-in-bundle-plugins` does not fire for
+official names). Grants are valid only on `kind: provider` entries.
 
 Internal secret prefixes (`scafctl.` and `<binaryName>.`) can never be
-granted: validation rejects them at load/lint time and the host denies them at
-runtime even if a grant slipped through.
+granted: validation rejects them at load, lint, and build time, and the host
+denies them at run time even if a grant slipped through (the reserved-namespace
+check runs before the grant check, so an internal name is never reported as
+merely "not granted").
 
-### Auth handlers (D3)
+### Auth handlers
 
 A provider plugin may use `GetAuthToken`, `GetAuthIdentity`, `GetAuthGroups`,
 and `ListAuthHandlers` only for handlers listed in its
 `bundle.plugins[].authHandlers`. `ListAuthHandlers` returns only the granted
-names (and omits the default handler when it is not granted).
+names, and reports the default handler only when it is granted.
 
-Enforcement is per client, not per shared registry: provider plugin clients get
-a **non-nil** allowlist (empty = deny all), while auth-handler plugin clients
-and embedders that never set one keep today's unrestricted behavior. The
-field's semantics change from "nil or empty = allow all" to:
+A request that names no handler asks for the host's default handler. A grant set
+never covers the default implicitly, so the request is denied and the hint tells
+the author to name a handler in the provider's inputs (for example
+`handler: entra` on the `identity` provider) and to grant it.
 
-> `AllowedAuthHandlers`: nil = unrestricted; non-nil = exactly this set
-> (empty non-nil = deny all).
+Enforcement is per client, not per shared registry: the provider plugin clients
+the host starts get a **non-nil** allowlist (empty = deny all), while
+auth-handler plugin clients and embedders that never set one keep today's
+unrestricted behavior. The semantics of `HostServiceDeps.AllowedAuthHandlers`
+are:
 
-Within a single solution run, a shared `HostServiceDeps` is derived per client,
-so plugin A's grants never widen plugin B's view.
+> nil = unrestricted; non-nil = exactly this set (empty non-nil = deny all).
 
-### User secrets (D4)
+Within a single run, each plugin client derives its own `HostServiceDeps`, so
+plugin A's grants never widen plugin B's view.
+
+### User secrets
 
 A provider plugin may read only secrets matching its
 `bundle.plugins[].secrets` list (exact names or trailing-`*` prefixes),
-read-only as today. `ListSecrets` reports only granted names. There is no way
-to grant the internal prefixes. One plugin reading a secret granted only to
-another plugin is denied, with the same message shape.
+read-only. `ListSecrets` reports only granted names, and
+`HostServiceDeps.AllowedSecretPatterns` follows the same nil / non-nil
+semantics as the handler list. There is no way to grant the internal prefixes.
+One plugin reading a secret granted only to another plugin is denied, with the
+same message shape.
 
 ### Global operator config
 
 ~~~yaml
 plugins:
   env:
-    allow: [MYPLUGIN_*, SSL_CERT_FILE]
+    allow: [HTTPS_PROXY, NO_PROXY, SSL_CERT_FILE, MYCORP_*]
 ~~~
 
 `plugins.env.allow` applies to every provider plugin in every sanitized
 execution on the machine (it widens the base allowlist; it cannot grant
 credentials, only environment variables). There is intentionally **no** global
 auth-handler or secret grant: credentials are per-solution decisions, and a
-machine-wide grant would be indistinguishable from the old open behavior.
+machine-wide grant would be indistinguishable from the old open behavior. There
+is also no switch that restores the old open behavior; the escape hatch is the
+explicit lists.
 
-### Denials are self-explaining (D5)
+### Denials are self-explaining
 
-Every denial is a gRPC `PermissionDenied` whose message names the plugin, the
-denied resource, and the exact YAML to add:
+Every credential denial names the plugin, the denied resource, and the exact
+YAML to add:
 
 ~~~text
 plugin "github" is not granted auth handler "github": add it to bundle.plugins[name=github].authHandlers
 
 plugin "github" is not granted secret "npm-token": add it to bundle.plugins[name=github].secrets
+
+plugin "identity" is not granted the default auth handler: name a handler in the provider inputs and add it to bundle.plugins[name=identity].authHandlers
 ~~~
 
-The plugin sees this through its HostService client; the operator sees it in
-the failing provider's error output.
+The HostService responses for these RPCs carry an in-band `error` string (the
+protocol has no status code for them), so the plugin sees the text through its
+HostService client and wraps it into the failing provider's error; the operator
+sees it in the resolver or action failure output.
 
-### Lint rules
+### Lint and validation
 
-New lint rules validate grant syntax at load/lint time:
+Grant syntax is validated wherever a solution is loaded:
 
-- `invalid-plugin-grant` (error): a malformed entry in `env`, `authHandlers`,
-  or `secrets` (bad pattern), a secret grant naming an internal prefix, or a
-  grant on a non-provider-kind plugin declaration.
-- `undeclared-auth-handler-grant`-style cross-checks stay out of scope: lint
-  cannot know which provider executes which credential reference
-  (dependencies flow through `tkn:`/`scrt:` inputs, not plugin names), so
-  run-time denials remain the source of truth for missing grants.
+- `Solution.Validate` (every `run`, `render`, `lint`, and `build`) rejects a
+  malformed `env`, `authHandlers`, or `secrets` entry, a list over its limit, a
+  secret grant naming an internal prefix, and grants on a non-provider entry,
+  listing every problem at once.
+- The build step applies the same checks to the bundle's plugin list.
+- The `invalid-plugin-grant` lint rule (error) reports each bad entry at its own
+  location, for example `bundle.plugins[0].secrets[1]`, and honors the
+  embedder's binary name for the reserved prefix.
+
+Lint does not try to infer missing grants: which provider executes which
+credential call depends on provider internals, so run-time denials remain the
+source of truth for a grant that is missing.
 
 ### Embedder contract
 
-The behavior is reachable from `RootOptions`/domain APIs:
+The behavior is reachable from `RootOptions` and domain APIs:
 
-- `solution.PluginDependency` fields (YAML surface) drive per-plugin grants.
-- `plugin.WithAllowedAuthHandlers(...)` (a new `ClientOption`) and the
-  existing `WithSecretScope`/`AllowedSecretPrefix` machinery carry grants to
-  provider clients; embedders that compose clients manually keep full
-  control.
-- Config `plugins.env.allow` widens the sanitize composition for any embedder
-  using the standard wiring helpers.
+- `RootOptions.PluginEnvAllow` ships operator-wide environment grants without
+  user config; it is merged with `plugins.env.allow` and validated at startup
+  (an invalid entry fails the command). `plugin.WithEnvAllow(ctx, ...)` is the
+  context API behind it.
+- `plugin.ProviderClientOptions(ctx)` returns the client options for a provider
+  plugin the host starts on its own behalf: the sanitized environment plus the
+  operator-wide grants (`plugin.SanitizedEnvOptions(ctx)`; `plugin.EnvGrantOptions(ctx, cfg)`
+  returns just the grants) and default-deny credentials
+  (`plugin.DenyCredentialOptions()`, an empty auth handler set and an empty
+  secret set). Every host spawn site that has no declaration composes its
+  options with it.
+- `solution.PluginDependency` (`env`, `authHandlers`, `secrets`) drives
+  per-plugin grants; `plugin.GrantClientOptions(dep, name)` derives the client
+  options (`WithEnvGrants`, `WithAuthHandlerGrants`, `WithSecretGrants`) and
+  always produces a non-nil credential grant set for a provider declaration.
+  Appended after `ProviderClientOptions`, it replaces the empty sets with the
+  plugin's own grants.
+- Embedders that compose clients themselves with `plugin.NewClient` and
+  `WithHostDeps` keep full control: with no grant option, a client keeps the
+  lists in its `HostServiceDeps`, where nil is unrestricted. They opt in to
+  scoping with the same options, or by setting `AllowedAuthHandlers` and
+  `AllowedSecretPatterns` themselves. `plugin.EffectiveProviderHostDeps(deps, opts...)`
+  reports the deps a client built with the given options would hand its plugin,
+  without starting a process.
 
-## Masking: snapshots, state, and output
+## Masking: state parameters
 
-What is masked today stays masked (snapshots unconditionally mask
-`CredentialBacked` resolver values; `--redact` additionally masks
-`sensitive: true` ones; state persists `[REDACTED]` for sensitive or
-credential-backed resolver values).
+What is masked today stays masked: snapshots mask `CredentialBacked` resolver
+values; state persists `[REDACTED]` for the resolver values of sensitive or
+credential-backed resolvers.
 
-New in this change (decision D7):
+New in this change:
 
-- **State parameters**: parameter values that ARE credential-backed references
-  (`scrt:`/`tkn:` resolved through the credential resolver) or whose solution
-  parameter default is a credential reference are persisted to state as
-  `[REDACTED]` instead of the resolved value. Other parameters are persisted as
-  before -- state replay needs them.
+- **State parameters.** A parameter value passed with `-r` that is read, through
+  the `parameter` provider, by a resolver marked `sensitive: true` or by a
+  resolver whose result is credential-backed (it resolved or derived from a
+  `scrt:` or `tkn:` value) is persisted as `[REDACTED]`, in the saved parameter
+  set and in the record of the invocation (`command.parameters`) that the full
+  format stores. It applies to the checkpoint write and the final save alike.
+  A dynamic parameter name, `all: true`, or a `call:` whose body is not visible
+  masks every parameter, so an indirect read can never leak. Parameters read by
+  ordinary resolvers are saved as before: replay needs them.
+- **Masked entries are not replayed.** A later run treats a parameter whose saved
+  value is the placeholder as not supplied: it falls back to its default, or
+  must be passed again. The placeholder is never handed to a resolver as the
+  parameter's value.
 
-Deliberately not changed (documented, decision D8):
+Deliberately not changed:
 
 - json/yaml structured output reveals `sensitive: true` resolver values by
   design (machine consumption; the human-rendered table redacts them).
 
-## Trust-model notes (D6, D8)
+## Trust-model notes
 
 - **Pooled plugins remember what they are granted.** A provider plugin the pool
   keeps alive across requests can cache any secret it was granted in its own
@@ -282,19 +351,23 @@ Deliberately not changed (documented, decision D8):
   to a plugin is granting it for the process lifetime, not the request
   lifetime. This is accepted and documented; it is inherent to long-lived
   plugin processes.
-- **Credential-backed values in structured output are visible on purpose**
-  (D8). Operators who pipe json output to other tools receive real secret
-  bytes there; that is what `sensitive` protects against in table output, not
-  in structured output.
+- **Credential-backed values in structured output are visible on purpose.**
+  Operators who pipe json output to other tools receive real secret bytes
+  there; that is what `sensitive` protects against in table output, not in
+  structured output.
+- **A granted variable is the plugin's.** An environment variable granted to the
+  `exec` plugin is visible to every command that plugin runs, in every action of
+  the solution. Grant the narrowest names that work.
 
 ## Migration guide
 
-This change is **breaking** for three classes of solution:
+This change is **breaking** for four classes of solution:
 
 1. **Solutions whose provider plugins read the host environment** (via the
    official `env` or `exec` providers, or a custom plugin's own
-   `os.Environ`): those reads now see only the composed allowlist. Fix by
-   declaring what the plugin needs:
+   `os.Environ`): those reads now see only the composed allowlist, and a
+   variable that is not granted reads as unset. Fix by declaring what the
+   plugin needs:
 
    ~~~yaml
    bundle:
@@ -305,30 +378,52 @@ This change is **breaking** for three classes of solution:
          env: [MY_TOOL_TOKEN]
    ~~~
 
-   or by granting it machine-wide in config (`plugins.env.allow`).
+   or by granting it machine-wide in config (`plugins.env.allow`), which is the
+   place for operator-level needs such as proxy and certificate variables.
 
 2. **Solutions whose provider plugins call back for auth tokens or read user
-   secrets**: those RPCs are now denied unless the plugin's
-   `bundle.plugins[]` entry grants them. The denial message names the exact
-   YAML to add.
+   secrets** (the official `github`, `identity`, and `secret` providers): those
+   RPCs are now denied unless the plugin's `bundle.plugins[]` entry grants them,
+   and a provider that relied on the default auth handler must name one. The
+   denial message names the exact YAML to add.
 
-3. **Embedders** calling `plugin.NewClient` on a host registry with no
-   allowlist now get deny-all for provider plugins (previously allow-all for
-   auth handlers and secrets). Pass `plugin.WithAllowedAuthHandlers` /
-   compose `HostServiceDeps.AllowedSecretPatterns` to open exactly the
-   surface the embedder intends.
+   ~~~yaml
+   bundle:
+     plugins:
+       - name: identity
+         kind: provider
+         version: latest
+         authHandlers: [entra]
+       - name: secret
+         kind: provider
+         version: latest
+         secrets: [api-token, "db-*"]
+   ~~~
+
+3. **Embedders** that build `scafctl.Root` get the new defaults, and can ship
+   operator-wide environment grants with `RootOptions.PluginEnvAllow`. Embedders
+   that call `plugin.NewClient` with their own `HostServiceDeps` see no change:
+   a client with no grant option keeps the lists in its deps, and nil is
+   unrestricted. They adopt the model with `plugin.ProviderClientOptions` and
+   `plugin.GrantClientOptions`, or the individual `WithEnvGrants`,
+   `WithAuthHandlerGrants`, and `WithSecretGrants` options.
+
+4. **Solutions that use state with sensitive parameters**: a parameter read by a
+   sensitive or credential-backed resolver is no longer saved to state in
+   plaintext, so it is not replayed on a later run and must be passed with `-r`
+   again.
 
 In-repo solutions, examples, tests, and tutorials were updated in the same
-change; run `scafctl lint` after upgrading to surface the new grant rules.
+change; run `scafctl lint` after upgrading to surface invalid grant syntax.
 
 ## What is deliberately not covered
 
-- Masking `sensitive: true` values in structured (json/yaml) output (D8).
-- Env-scoping **auth-handler plugin** processes (they keep host env; tracked
-  as a follow-up issue draft).
-- Per-solution credential grants outside `bundle.plugins[]` (e.g. granting an
-  undeclared official provider tokens by name-only reference).
-- constraining a plugin's network egress or filesystem access beyond the
-  existing SSRF dialer policy.
-- No global opt-out switch restores the old open behavior; the escape hatches
-  are the explicit allow lists.
+- Masking `sensitive: true` values in structured (json/yaml) output.
+- Env-scoping **auth-handler plugin** processes (they keep host env; tracked as
+  a follow-up).
+- Per-solution credential grants outside `bundle.plugins[]` (for example
+  granting an undeclared official provider tokens by name-only reference).
+- A plugin's own filesystem and network reach, which the operating system, not
+  the host, decides.
+- A diagnostic for an environment variable that a solution reads but never
+  grants (it reads as unset); tracked as a follow-up.

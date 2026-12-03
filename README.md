@@ -139,6 +139,13 @@ metadata:
   name: my-config
   version: 1.0.0
 
+bundle:
+  plugins:
+    - name: env
+      kind: provider
+      version: latest
+      env: [ENVIRONMENT] # provider plugins see only the variables granted here
+
 spec:
   resolvers:
     environment:
@@ -439,9 +446,16 @@ scafctl secrets export --output-file secrets.enc --encrypt
 scafctl secrets import secrets.enc
 ```
 
-Use the `secret` provider to access secrets in solutions:
+Use the `secret` provider to access secrets in solutions. A provider plugin reads only the secrets its `bundle.plugins` entry grants:
 
 ```yaml
+bundle:
+  plugins:
+    - name: secret
+      kind: provider
+      version: latest
+      secrets: [my-api-key]
+
 spec:
   resolvers:
     api_key:
@@ -456,6 +470,8 @@ spec:
 ## Plugins
 
 scafctl supports external plugins that extend the provider and auth handler systems. Plugins are standalone executables that communicate via gRPC.
+
+Provider plugins are isolated from your host: they start with a minimal environment and no access to your auth handlers or user secrets, and you grant each one what it needs with `env`, `authHandlers`, and `secrets` on its `bundle.plugins` entry. See [Plugin Isolation and Credential Scoping](docs/design/plugin-isolation.md).
 
 See the [Plugin Design](docs/design/plugins.md), [Provider Development Guide](docs/tutorials/provider-development.md#delivering-as-a-plugin), and [Auth Handler Development Guide](docs/tutorials/auth-handler-development.md#delivering-as-a-plugin).
 

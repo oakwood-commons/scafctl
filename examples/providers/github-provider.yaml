@@ -17,6 +17,15 @@ metadata:
     GitHub provider for reading repository data via GraphQL. Supports
     get_repo, list_branches, list_tags, list_releases, and write operations.
 
+bundle:
+  plugins:
+    - name: github
+      kind: provider
+      version: latest
+      # A provider plugin reaches only the auth handlers its entry grants;
+      # the github provider asks the host for the github handler's token.
+      authHandlers: [github]
+
 spec:
   resolvers:
     repoInfo:

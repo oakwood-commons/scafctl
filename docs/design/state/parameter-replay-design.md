@@ -621,8 +621,10 @@ logic is needed.
 - **Cached resolver values** (non-immutable) -- Not providing a "cache resolver
   output but allow refresh" mechanism. Use `immutable` for lock-forever, or
   accept re-execution for non-deterministic resolvers.
-- **Encryption** -- Parameters (including sensitive ones) are stored in
-  plaintext. Same trade-off as the current design for validation replay.
+- **Encryption** -- Parameters are stored unencrypted. Parameters read by a
+  sensitive or credential-backed resolver are persisted as `[REDACTED]`
+  instead (and not replayed), which trades validation replay of those values for
+  safety. See Sensitive Values in the state design.
 
 ---
 

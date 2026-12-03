@@ -11,7 +11,15 @@ metadata:
   tags:
     - identity
     - provider-example
-  description: List available authentication handlers
+  description: List the authentication handlers the identity plugin is granted
+
+bundle:
+  plugins:
+    - name: identity
+      kind: provider
+      version: latest
+      # The list holds only the handlers this entry grants.
+      authHandlers: [entra, github]
 
 spec:
   resolvers:

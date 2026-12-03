@@ -24,6 +24,7 @@ bundle:
     - name: env
       kind: provider
       version: latest
+      env: [MOCK_BASE_URL]
     - name: github
       kind: provider
       version: latest

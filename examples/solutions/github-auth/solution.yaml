@@ -19,6 +19,7 @@ bundle:
     - name: identity
       kind: provider
       version: latest
+      authHandlers: [github]
 spec:
   resolvers:
     # Check GitHub authentication status
@@ -43,9 +44,9 @@ spec:
               operation: claims
               handler: github
 
-    # List all available auth handlers
+    # List the auth handlers the identity plugin is granted
     available_handlers:
-      description: List all registered authentication handlers
+      description: List the authentication handlers granted to the identity plugin
       type: any
       resolve:
         with:

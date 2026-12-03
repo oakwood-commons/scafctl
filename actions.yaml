@@ -32,9 +32,32 @@ bundle:
     - name: env
       kind: provider
       version: ">=0.1.1"
+      # The variables the resolvers read: CI context, tool cache locations, and
+      # the test, signing, and publish settings. PATH, HOME, USERPROFILE, and
+      # LOCALAPPDATA are always visible.
+      env:
+        - CI
+        - GITHUB_ACTIONS
+        - GIT_EVENT
+        - GIT_REF
+        - GOLANGCI_LINT_CACHE
+        - XDG_CACHE_HOME
+        - SCAFCTL_SECRET_KEY
+        - SCAFCTL_PATH
+        - GPG_FINGERPRINT
+        - VSCE_PAT
+        - OVSX_PAT
     - name: exec
       kind: provider
       version: ">=0.7.1"
+      # goreleaser and cosign read these from the environment during a
+      # release: the GitHub and Homebrew tap tokens, and the GitHub OIDC
+      # request variables behind keyless signing.
+      env:
+        - GITHUB_TOKEN
+        - HOMEBREW_TAP_GITHUB_TOKEN
+        - ACTIONS_ID_TOKEN_REQUEST_URL
+        - ACTIONS_ID_TOKEN_REQUEST_TOKEN
     - name: git
       kind: provider
       version: ">=0.4.1"

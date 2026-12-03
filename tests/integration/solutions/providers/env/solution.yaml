@@ -11,6 +11,7 @@ bundle:
     - name: env
       kind: provider
       version: latest
+      env: [SCAFCTL_FUNC_TEST_VAR]
 
 spec:
   resolvers:

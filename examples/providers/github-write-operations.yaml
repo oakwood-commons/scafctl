@@ -19,6 +19,15 @@ metadata:
     Commits are automatically GPG-signed via createCommitOnBranch.
     Write operations must be used in workflow actions, not resolvers.
 
+bundle:
+  plugins:
+    - name: github
+      kind: provider
+      version: latest
+      # A provider plugin reaches only the auth handlers its entry grants;
+      # the github provider asks the host for the github handler's token.
+      authHandlers: [github]
+
 spec:
   resolvers:
     # Safe read operation (default active example)

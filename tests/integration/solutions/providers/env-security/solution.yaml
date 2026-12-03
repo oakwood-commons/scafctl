@@ -13,6 +13,7 @@ bundle:
     - name: env
       kind: provider
       version: latest
+      env: [SCAFCTL_SEC_TEST_*]
 
 spec:
   resolvers:

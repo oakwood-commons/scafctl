@@ -29,7 +29,7 @@ scafctl providers are split into two categories:
 | Category | Description |
 |----------|-------------|
 | **Built-in** | Compiled into the scafctl binary. Always available without network access or plugins. |
-| **Official (plugin)** | Distributed as external plugin binaries via `ghcr.io/oakwood-commons/providers/<name>`. Resolved implicitly from the `official` catalog; declare in `bundle.plugins` only to pin a version or set defaults. |
+| **Official (plugin)** | Distributed as external plugin binaries via `ghcr.io/oakwood-commons/providers/<name>`. Resolved implicitly from the `official` catalog; declare in `bundle.plugins` to pin a version, set defaults, or grant it environment variables, auth handlers, or secrets. |
 
 **Built-in providers** (11): `cel`, `debug`, `file`, `go-template`, `http`, `message`, `parameter`, `solution`, `state`, `static`, `validation`
 
@@ -39,14 +39,51 @@ Built-in providers are always available. Official plugin providers are external
 binaries fetched on first use: a solution that references one without a
 `bundle.plugins` entry resolves it from the `official` catalog at its default
 version (`scafctl run solution`, `scafctl run resolver`, and `scafctl render
-solution`). Declare it in `bundle.plugins` to constrain the version or set
-defaults; `--strict` requires the declaration. Any other external provider must
+solution`). Declare it in `bundle.plugins` to constrain the version, set
+defaults, or grant it environment variables, auth handlers, or secrets;
+`--strict` requires the declaration. Any other external provider must
 be declared in `bundle.plugins` (`source` is optional -- without one it
 resolves through the catalog chain). The `scafctl run provider
 <name>` command also fetches an official provider by name on
 demand (for example, `scafctl run provider exec command='ls'`). See
 [Plugin Auto-Fetching](plugin-auto-fetch-tutorial.md) for details and
 [Plugin Lock Modes](lock-modes-tutorial.md) for version pinning.
+
+### Environment, auth handler, and secret access
+
+An official plugin provider is a separate process that starts with a minimal
+environment (`PATH`, `HOME`, `TMPDIR`, `USER`, `LANG`, `LC_ALL`, `TZ`, and the
+Windows equivalents) and with **no** access to your auth handlers or user
+secrets. Grant what a provider needs on its `bundle.plugins` entry; a provider
+without an entry has no grants:
+
+| Grant | Field | Providers that need it |
+| --- | --- | --- |
+| Environment variables | `env: [NAME, "PREFIX_*"]` | `env` (the variables it reads), `exec` (variables its commands inherit), `git` (for example `SSH_AUTH_SOCK` for SSH remotes), any provider that reads the environment |
+| Auth handlers | `authHandlers: [github]` | `github` (the `github` handler), `identity` (the handlers it inspects) |
+| User secrets | `secrets: [api-token, "db-*"]` | `secret` (the secrets it reads and lists) |
+
+```yaml
+bundle:
+  plugins:
+    - name: github
+      kind: provider
+      version: latest
+      authHandlers: [github]
+```
+
+A variable that is not granted reads as unset, with no error. A handler or
+secret that is not granted fails with the YAML to add, for example
+`plugin "github" is not granted auth handler "github": add it to
+bundle.plugins[name=github].authHandlers`. Environment variables that every
+plugin on a machine needs, such as proxy and certificate settings, go in your
+config under `plugins.env.allow`. See
+[Granting a Plugin Access to Your Environment and Credentials](bundle-plugins-tutorial.md#granting-a-plugin-access-to-your-environment-and-credentials)
+and [Plugin Isolation and Credential Scoping](../design/plugin-isolation.md).
+
+`scafctl run provider <name>` runs one provider without a solution, so only
+`plugins.env.allow` widens its environment and it has no auth handler or secret
+grants.
 
 ## Capabilities Matrix
 
@@ -465,6 +502,16 @@ The env provider enforces several security measures:
 
 - **Mandatory prefix for list**: The `list` operation **requires** a non-empty `prefix` input. Listing all environment variables without a scope would expose process secrets such as tokens, API keys, and database credentials.
 - **No credential-bearing variables in output**: By forcing a prefix scope, the provider prevents accidental enumeration of variables like `AWS_SECRET_ACCESS_KEY`, `DATABASE_URL`, or `GITHUB_TOKEN` that happen to exist in the process environment.
+- **Granted variables only**: The provider runs as a plugin with a minimal environment, so it can read only the variables its `bundle.plugins` entry lists in `env` (plus the always-visible `PATH`, `HOME`, and similar). A variable that is not granted reads as unset: `get` returns the `default`, and `list` omits it. Declare the entry to read your own variables:
+
+```yaml
+bundle:
+  plugins:
+    - name: env
+      kind: provider
+      version: latest
+      env: [DATABASE_URL, "APP_*"]   # exact names, or a prefix ending in one *
+```
 
 ---
 
@@ -560,6 +607,7 @@ The exec provider enforces several security measures:
 
 - **Lint rule for command injection**: The `exec-command-injection` lint rule emits a warning when the `command` input uses a dynamic expression (`expr`) or template (`tmpl`). Shell metacharacters in resolved values can escape the intended command and execute arbitrary code.
 - **Shell-quoted arguments**: The `args` input automatically shell-quotes each argument before appending it to the command. Always pass dynamic/user-controlled data via `args` instead of interpolating it into the `command` string.
+- **Scoped inherited environment**: A command inherits the exec plugin's environment, which holds only the minimal set plus the variables granted in the plugin's `bundle.plugins[].env` and the config's `plugins.env.allow`. Your shell's credentials are not passed on. Set what one command needs with its `env` input, or grant the name to the `exec` entry (it is then visible to every command that entry runs).
 
 ```yaml
 # BAD — dynamic value in command string risks injection
@@ -756,6 +804,7 @@ The git provider enforces several security measures:
 - **Netrc injection prevention**: Username and password inputs are validated to reject whitespace and control characters (`<= 0x20` or `0x7f`). The netrc format is whitespace-delimited, so embedded spaces, tabs, or newlines could inject additional machine entries.
 - **Automatic cleanup**: The temporary credential directory is automatically removed after the git operation completes.
 - **Terminal prompt disabled**: `GIT_TERMINAL_PROMPT=0` is set to prevent git from hanging on interactive credential prompts in automated environments.
+- **Scoped environment**: The provider runs with a minimal environment. Git over SSH needs your agent socket, so grant it on the plugin's entry (`env: [SSH_AUTH_SOCK]`); a proxy or custom CA bundle is granted the same way or machine-wide under `plugins.env.allow`.
 
 ---
 
@@ -764,6 +813,9 @@ The git provider enforces several security measures:
 Interact with GitHub via GraphQL (reads, issues, PRs, review threads, signed commits, branches, tags, repos, branch protection) and REST (releases, CI check runs, workflow runs, labels, milestones, reactions, collaborators, webhooks, Actions workflows, variables, environments, repo settings, topics, custom properties, security settings). Uses the configured GitHub auth handler automatically. Commit operations use `createCommitOnBranch` for GPG-signed multi-file atomic commits. Includes a generic `api_call` operation for arbitrary GitHub REST endpoints.
 
 > For arbitrary GitHub REST endpoints not covered by a named operation, use the built-in `api_call` operation instead of falling back to the `http` provider.
+
+> [!NOTE]
+> The provider asks the host for the `github` auth handler's token, which a plugin may do only when its `bundle.plugins` entry grants it. Declare `authHandlers: [github]` on the `github` entry, or pass `token` explicitly. A token in `GITHUB_TOKEN` is read only if the entry grants `env: [GITHUB_TOKEN]`.
 
 ### Capabilities
 
@@ -2155,7 +2207,21 @@ inspect its claims on demand.
 | `status` | Returns authentication status, expiry, and identity type from stored session metadata (or scoped token when `scope` is set) |
 | `claims` | Returns identity claims (name, email, tenant, etc.) from stored session metadata (or scoped token JWT when `scope` is set) |
 | `groups` | Returns Entra group memberships for the authenticated user |
-| `list` | Lists all registered auth handler names |
+| `list` | Lists the registered auth handlers the plugin is granted |
+
+Every operation reaches the host's auth handlers through the plugin's
+`bundle.plugins` entry, so declare it with the handlers you use and name the
+handler in `handler`. A handler that is not granted, or a request that names no
+handler, fails with the YAML to add:
+
+```yaml
+bundle:
+  plugins:
+    - name: identity
+      kind: provider
+      version: latest
+      authHandlers: [entra, github]
+```
 
 ### Output
 
@@ -2274,6 +2340,11 @@ identity (`whoami`).
 >   supported auth flows.
 > - **`scafctl run provider kubeconfig ...`** -- for direct testing/debugging
 >   of a single operation outside a `kube login` flow (shown below).
+>
+> The provider runs with a minimal environment. The host commands grant it
+> `KUBECONFIG`, so it edits the file kubectl would; with `run provider`, set
+> `kubeconfig_path` or list `KUBECONFIG` (and any proxy or CA variables the
+> cluster needs) under `plugins.env.allow`.
 
 ### Capabilities
 
@@ -2878,6 +2949,19 @@ Retrieve encrypted secrets from the scafctl secrets store.
 | `pattern` | string | ❌ | Regex pattern to match names |
 | `required` | bool | ❌ | Error if not found |
 | `default` | string | ❌ | Value when not found |
+
+The provider reads only the secrets its `bundle.plugins` entry grants (exact
+names, or a prefix ending in one `*`), and `list` and `pattern` see only those.
+Internal secrets (`scafctl.*` and your CLI's own prefix) can never be granted.
+
+```yaml
+bundle:
+  plugins:
+    - name: secret
+      kind: provider
+      version: latest
+      secrets: [api-key, optional-key, "db-*"]
+```
 
 ### Examples
 

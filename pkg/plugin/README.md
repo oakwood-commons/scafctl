@@ -107,13 +107,65 @@ accessed via the GRPCBroker using the service ID from `ProviderConfig.HostServic
 | ---------- | --------- |
 | `GetSecret` / `SetSecret` / `DeleteSecret` / `ListSecrets` | Access the host's secret store |
 | `GetAuthIdentity` | Retrieve identity claims from the host's auth registry |
-| `ListAuthHandlers` | List available auth handlers (filtered by AllowedAuthHandlers) |
+| `ListAuthHandlers` | List the auth handlers granted to the plugin (filtered by `AllowedAuthHandlers`) |
 | `GetAuthToken` | Retrieve a valid access token from the host's auth registry |
 | `GetAuthGroups` | Retrieve group memberships for the authenticated user via `auth.GroupsProvider` |
 | `PromptAuthResponse` | Prompt the user for a pasted OAuth redirect URL during an active login |
 
-Secret names are scoped by a plugin-specific prefix. Auth handler access is
-restricted to the set declared in `AllowedAuthHandlers`.
+The provider plugin clients the host starts get default-deny grants (see
+[Environment and Credential Scoping](#environment-and-credential-scoping)):
+
+- `HostServiceDeps.AllowedAuthHandlers`: `nil` is unrestricted (auth handler
+  plugin clients, and embedders that never set it), a non-nil slice is exactly
+  that set, and an empty non-nil slice denies every handler. While a set is
+  configured, a request that names no handler (the host's default) is denied,
+  and `ListAuthHandlers` returns only the granted handlers.
+- `HostServiceDeps.AllowedSecretPatterns`: the same `nil` / non-nil semantics
+  over exact names and prefixes with one trailing `*`. `ListSecrets` returns
+  only granted names. Names under `DeniedSecretPrefixes` (the reserved internal
+  namespaces) can never be read, granted or not.
+- Secret access is read-only for provider plugins. Auth handler plugins keep
+  their own `scafctl.auth.<name>.` namespace (`WithSecretScope`).
+- A denial is an in-band `Error` string on the response that names the plugin,
+  the resource, and the YAML to add, for example
+  `plugin "github" is not granted auth handler "github": add it to bundle.plugins[name=github].authHandlers`.
+
+## Environment and Credential Scoping
+
+A provider plugin starts with only what the host grants. Three client options,
+all derived from the solution's `bundle.plugins[]` entry by
+`GrantClientOptions(dep, name)`, carry the grants:
+
+| Option | Grants | Notes |
+| --- | --- | --- |
+| `WithEnvGrants(names...)` | Environment variables (exact names or a prefix with one trailing `*`) | Takes effect only with `WithSanitizedEnv()`; widens the base allowlist |
+| `WithAuthHandlerGrants(plugin, handlers)` | Auth handlers for `GetAuthToken`, `GetAuthIdentity`, `GetAuthGroups`, `ListAuthHandlers` | When set, exactly this set: an empty list denies all. Unset keeps the deps' own list (nil is unrestricted) |
+| `WithSecretGrants(plugin, patterns)` | User secrets for `GetSecret` / `ListSecrets` | Same semantics as the handler grants |
+
+The host's own spawn sites compose `ProviderClientOptions(ctx)` (sanitized
+environment plus `DenyCredentialOptions()`, an empty set for each credential)
+and append `GrantClientOptions(dep, name)` when a declaration exists, so a
+provider plugin is default deny. A client that an embedder builds with
+`NewClient` and `WithHostDeps` and no grant option keeps its deps' lists.
+`EffectiveProviderHostDeps(deps, opts...)` reports what a client built with the
+given options would hand its plugin.
+
+The base allowlist (`PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL`, `TZ`, `USER`,
+`LOGNAME`, the go-plugin port variables, and the Windows counterparts) never
+carries credential-bearing names. Operator-wide environment grants come from the
+config's `plugins.env.allow`, from `RootOptions.PluginEnvAllow`, or from
+`WithEnvAllow(ctx, ...)`; `SanitizedEnvOptions(ctx)` returns the client options
+for a sanitized provider plugin process including those grants. Names compare
+case-sensitively, except on Windows.
+
+MCP sessions keep the full host environment (`WithSanitizeEnv(false)` on the
+pool) but still enforce credential grants. Auth handler plugin processes keep
+inheriting the host environment. `SpawnEnvironment(opts...)` reports the
+environment a client built with the given options would start with, without
+starting a process.
+
+See [docs/design/plugin-isolation.md](../../docs/design/plugin-isolation.md) for
+the full model and the migration guide.
 
 ## Streaming Execution
 
@@ -282,7 +334,8 @@ See `examples/plugins/echo/` for a complete example plugin implementation.
 - Failed plugins don't crash the main process
 - Secret access is scoped by plugin-specific prefix
 - Auth handler plugins registered by the CLI get secret access scoped to their own `scafctl.auth.<name>.` namespace (`WithSecretScope`); embedders composing `WithHostDeps` themselves keep allow-all semantics until they add `WithSecretScope`
-- Auth handler access restricted by AllowedAuthHandlers allowlist
+- Provider plugins start with a sanitized environment and default-deny auth handler and secret grants, widened only by the solution's `bundle.plugins[]` entry and the operator's `plugins.env.allow`
+- Auth handler access restricted by the `AllowedAuthHandlers` set when one is configured (`nil` is unrestricted, an empty non-nil set denies all)
 - Plugin binary signatures can be verified via Sigstore/cosign (see below)
 
 ## Signature Verification

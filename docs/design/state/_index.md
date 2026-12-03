@@ -89,7 +89,7 @@ State is not responsible for:
 - Replacing provider execution (resolvers always run their configured providers)
 - Caching intermediate computations
 - Implicitly altering execution behavior
-- Managing secrets or encryption (sensitive values are stored in plaintext -- see [Sensitive Values](#sensitive-values))
+- Managing secrets or encryption (parameters read by sensitive resolvers are masked, not encrypted -- see [Sensitive Values](#sensitive-values))
 
 ---
 
@@ -1305,25 +1305,42 @@ resolved:
 | `immutable-without-checkpoint` | Info | The solution has immutable resolvers and workflow actions, but no save target sets `checkpoint: true` |
 | `state-github-no-save-branch` | Info | A GitHub save target has no `branch` input (PR workflows usually want a resolver-derived save branch) |
 
-Additionally, a sensitive resolver's parameter is stored in plaintext when
-state is enabled -- see [Sensitive Values](#sensitive-values).
+Additionally, a parameter read by a sensitive or credential-backed resolver is
+persisted masked when state is enabled -- see [Sensitive Values](#sensitive-values).
 
 ---
 
 ## Sensitive Values
 
-Resolvers can be marked `sensitive: true` (e.g., API keys, tokens). When state is enabled, the CLI parameter that feeds a sensitive resolver is stored **in plaintext** in the state file's `parameters` map.
+Resolvers can be marked `sensitive: true` (e.g., API keys, tokens), and a resolver whose result is credential-backed (it resolved or derived from a `scrt:` or `tkn:` value) is treated the same way. When state is enabled, a CLI parameter that such a resolver reads through the `parameter` provider is persisted as `[REDACTED]`, never as the value that was passed:
+
+- in the saved `parameters` map, and
+- in the record of the invocation (`command.parameters`) that the full format stores.
+
+The masking applies to every save, including the interim checkpoint write, and
+the run itself still receives the real value. Which parameters a resolver reads
+is taken from its `parameter` provider sources: a literal `key` or `keys` list
+names them, and a dynamic key (`rslvr:`, `expr:`, `tmpl:`), `all: true`, or a
+`call:` whose body is not visible masks **every** parameter, so an indirect read
+cannot leak. Parameters read only by ordinary resolvers are saved unchanged,
+because replay needs them.
+
+A masked entry is not the parameter's real value, so a later run treats it as
+**not supplied**: the parameter falls back to its default, or must be passed
+with `-r` again. The placeholder is never handed to a resolver. A value passed
+on the command line wins as always, and is masked again on save.
 
 Encryption is intentionally not used because:
 
 - The validation application runs on a separate machine and would not have access to decryption keys
 - Encryption would break the validation replay workflow
 
-Storing such a parameter in plaintext is an explicit, informed decision by the
-solution author: be mindful of what the state file contains and where it lives,
-especially for save targets meant to be committed (a narrowed intent document
-can keep a runtime credential parameter out of the committed artifact --
-see [Parameter Narrowing](#parameter-narrowing)).
+Masking therefore trades replay for safety: a validation replay of a state
+document cannot reproduce a masked parameter and must be given its value out of
+band. Resolver values of sensitive or credential-backed resolvers are masked in
+persisted entries the same way. A narrowed intent document remains the way to
+keep a non-credential runtime parameter out of a committed artifact -- see
+[Parameter Narrowing](#parameter-narrowing).
 
 ---
 

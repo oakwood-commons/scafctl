@@ -296,6 +296,7 @@ shown as `(not present)`.
 | `discovery.additionalFileNames` | []string | `[]` | Additional bare solution file names appended after built-in solution file names during auto-discovery (max 20) |
 | `plugins.grpcMaxMessageSize` | int | `67108864` | Max gRPC message size in bytes for plugin communication (64 MB default). Increase for very large provider inputs/outputs |
 | `plugins.fetchCooldown` | duration | `5m` | Cooldown between failed plugin auto-fetch retries |
+| `plugins.env.allow` | []string | `[]` | Environment variables every provider plugin process may see, beyond the minimal built-in set. Exact names or a prefix with one trailing `*` (max 64). Widens the environment only; credentials are granted per plugin in the solution |
 | `settings.disableOfficialAuthHandlers` | bool | `false` | Disable auto-resolution of the official auth handlers (`entra`, `github`, `gcp`) |
 | `settings.disableThirdPartyAuthHandlers` | bool | `false` | Disable catalog-by-name resolution of non-official auth handlers (official-only policy) |
 | `auth.browser` | string | unset | Preferred web browser for interactive login (`msedge`, `chrome`, `firefox`, `safari`, `default`, or an executable path; overridden by `--browser`, falls back to `$BROWSER` and OS default) |

@@ -1009,14 +1009,36 @@ After plugin load, scafctl calls `ConfigureProvider` once per provider with host
 
 Plugins that need host-side resources can access the **HostService** callback service, which provides:
 
-- **GetSecret / SetSecret / DeleteSecret** -- access the host's secret store
-- **ListSecrets(pattern)** -- list secret names, optionally filtered by a regex pattern (max 256 characters)
+- **GetSecret / SetSecret / DeleteSecret** -- access the host's secret store (a provider plugin can read only the secrets its `bundle.plugins` entry grants; writes and deletes are blocked)
+- **ListSecrets(pattern)** -- list the granted secret names, optionally filtered by a regex pattern (max 256 characters)
 - **GetAuthIdentity** -- retrieve identity claims from the host's auth registry
-- **ListAuthHandlers** -- list available auth handlers (filtered by AllowedAuthHandlers)
+- **ListAuthHandlers** -- list the auth handlers granted to the plugin (filtered by `AllowedAuthHandlers`)
 - **GetAuthToken** -- retrieve a valid access token from the host's auth registry
 - **GetAuthGroups** -- retrieve the authenticated user's group memberships (requires the handler to implement `GroupsProvider`; served separately from claims because Entra emits a `_claim_names.groups` overage past 200 groups)
 
 The host registers HostService via the go-plugin GRPCBroker during plugin startup. Plugins receive the broker service ID in `ProviderConfig.HostServiceID` from the `ConfigureProvider` call. Use this ID to dial the HostService via the broker.
+
+#### What your plugin receives
+
+A user running your provider grants it what it needs; nothing is implied. Design for this:
+
+- **Environment**: your process starts with a minimal environment (`PATH`, `HOME`, `TMPDIR`, `USER`, locale and timezone variables, and the Windows equivalents). Any other variable you read is visible only if the user lists it in `bundle.plugins[].env` or the operator lists it in `plugins.env.allow`, so a missing variable is not an error you can tell from "unset". Document every variable your provider reads, and fall back to an input where you can.
+- **Auth handlers**: `GetAuthToken`, `GetAuthIdentity`, `GetAuthGroups`, and `ListAuthHandlers` work only for handlers the user listed in `bundle.plugins[].authHandlers`. Pass the handler name explicitly: a request with an empty name (the host default) is denied while a grant set exists. Surface the host's error text unchanged; it names the YAML to add, for example `plugin "my-provider" is not granted auth handler "github": add it to bundle.plugins[name=my-provider].authHandlers`.
+- **Secrets**: `GetSecret` and `ListSecrets` see only the secrets the user listed in `bundle.plugins[].secrets`. Internal secrets can never be granted. Do not cache a secret longer than you need it: a pooled plugin process outlives the request.
+
+Tell your users which grants your provider needs in its README, for example:
+
+```yaml
+bundle:
+  plugins:
+    - name: my-provider
+      kind: provider
+      version: latest
+      authHandlers: [github]
+      env: [MY_PROVIDER_REGION]
+```
+
+See [Plugin Isolation and Credential Scoping](../design/plugin-isolation.md) for the full model.
 
 ### Quick Start
 

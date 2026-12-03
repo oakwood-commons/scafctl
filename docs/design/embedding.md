@@ -25,6 +25,7 @@ For catalog merge rules and reserved catalog names (`local` and `official`), see
 | `DisableEmbeddedAuthDefaults` | `false` | Omits built-in `auth.github` and `auth.entra` OAuth client IDs on config bootstrap/reset and login scope fallback |
 | `DisableOfficialProviders` | `false` | Prevents automatic OCI resolution of first-party providers from `ghcr.io/oakwood-commons` |
 | `DisableOfficialAuthHandlers` | `false` | Prevents automatic OCI resolution of first-party auth handler plugins from `ghcr.io/oakwood-commons` |
+| `PluginEnvAllow` | `nil` (base allowlist only) | Environment variables every provider plugin process may see in addition to the minimal built-in set, merged with the user's `plugins.env.allow`. Exact names or a prefix with one trailing `*` (at most 64); an invalid entry fails the command at startup. Use it to ship defaults such as a corporate proxy or certificate variable. It widens the environment only: auth handler and secret access are granted per plugin in `bundle.plugins`. Has no effect for `mcp serve`, which keeps the full host environment. See [Plugin Isolation and Credential Scoping](plugin-isolation.md) |
 
 ## Pattern 1: White-Label Enterprise CLI (`acme ...`)
 

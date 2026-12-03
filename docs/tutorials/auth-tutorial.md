@@ -2200,6 +2200,7 @@ resolve:
       inputs:
         operation: claims
         scope: api://my-app/.default
+        handler: entra
 
 # Check token expiry and flow for a management-plane scope
 resolve:
@@ -2210,6 +2211,21 @@ resolve:
         scope: https://management.azure.com/.default
         handler: entra
 ```
+
+The `identity` provider is a plugin, so it can reach only the auth handlers its
+`bundle.plugins` entry grants. Declare the entry with the handler you name in
+`handler`:
+
+```yaml
+bundle:
+  plugins:
+    - name: identity
+      kind: provider
+      version: latest
+      authHandlers: [entra]
+```
+
+Without the grant the resolver fails with a message that names the YAML to add.
 
 **Key differences from `auth token`:**
 

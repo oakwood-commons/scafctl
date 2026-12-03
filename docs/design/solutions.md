@@ -157,7 +157,7 @@ provider registry:
 | Provider referenced by short name | Needs a `bundle.plugins` entry? | Resolves from |
 | --- | --- | --- |
 | Built-in (`cel`, `static`, `http`, ...) | No (declaring one is a lint warning) | Compiled into the binary |
-| Official (`exec`, `git`, `env`, ...) | No; declare it only to set a version constraint or defaults | The `official` catalog |
+| Official (`exec`, `git`, `env`, ...) | No; declare it to set a version constraint or defaults, or to grant it environment variables, auth handlers, or secrets (see [Plugin Isolation](plugin-isolation.md)) | The `official` catalog |
 | Any other provider | Yes; `source` is optional | `source.registry`, the local build (`source.built`), or -- with no `source` -- the catalog chain (first match) |
 
 Behavior:
@@ -540,6 +540,9 @@ bundle:                               # Optional: build-time packaging metadata
         registry: registry.example.com/scafctl   # or built: true
       defaults:                       # Optional: default input values (supports ValueRef)
         region: us-east-1
+      env: [AWS_REGION, "AWS_PROFILE"]   # Optional (providers only): environment variables the plugin process may see
+      authHandlers: [entra]           # Optional (providers only): auth handlers the plugin may use
+      secrets: [aws-key, "db-*"]      # Optional (providers only): user secrets the plugin may read
 
 spec:
   resolvers:                          # Optional: data resolution

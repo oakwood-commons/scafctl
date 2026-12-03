@@ -286,7 +286,7 @@ Prefer `scrt:` and `tkn:` `ValueRef` inputs over passing secrets through plain e
 
 - `scafctl render solution` and `--dry-run` substitute symbolic placeholders (`<redacted:scrt:<name>>`, `<redacted:tkn:<handler>>`, `scrt:<name>`, `tkn:<handler>`) without contacting the secret store or minting tokens.
 - Resolved credential values (`>= 4` bytes, including trimmed values and individual lines `>= 4` bytes of multi-line credentials) are scrubbed to `[REDACTED]` across streaming `IOStreams`, non-sensitive provider outputs, `ActionResult.Inputs`, warnings, metadata, and errors, and emit `::add-mask::` workflow commands when `GITHUB_ACTIONS=true`.
-- Provider plugins receive read-only access to user secrets via `HostService.GetSecret` while `<binary>.*` internal auth secrets and write/delete RPCs remain blocked.
+- Provider plugins receive read-only access only to the user secrets their `bundle.plugins` entry grants (see [Environment and Credential Scoping](#environment-and-credential-scoping)); `<binary>.*` internal auth secrets can never be granted, and write/delete RPCs remain blocked.
 
 See the [Credential Injection & Redaction Tutorial](credentials-tutorial.md) for syntax examples and lint rules.
 
@@ -310,6 +310,69 @@ scafctl package solution -f solution.yaml
 # The lock file pins exact versions and digests
 cat .scafctl.lock.yaml
 ```
+
+### Environment and Credential Scoping
+
+A provider plugin is third-party code, so it starts with nothing from your host
+beyond what the solution and you grant. Three things are scoped, all default
+deny:
+
+| Resource | A provider plugin gets | Granted by |
+| --- | --- | --- |
+| Environment variables | A minimal set (`PATH`, `HOME`, `TMPDIR`, `USER`, `LANG`, `LC_ALL`, `TZ`, and the Windows equivalents) | `bundle.plugins[].env` (per plugin) and `plugins.env.allow` (config) |
+| Auth handlers (`GetAuthToken`, `GetAuthIdentity`, `GetAuthGroups`, `ListAuthHandlers`) | None | `bundle.plugins[].authHandlers` |
+| User secrets (`GetSecret`, `ListSecrets`; read-only) | None | `bundle.plugins[].secrets` |
+
+Grant exactly what each plugin needs, on its own entry:
+
+```yaml
+bundle:
+  plugins:
+    - name: github
+      kind: provider
+      version: latest
+      authHandlers: [github]          # may use the github handler's token, no other
+      secrets: [npm-token, "mydb-*"]  # exact names, or a prefix ending in one *
+      env: [GH_HOST]                  # exact names, or a prefix ending in one *
+```
+
+Credentials such as `GITHUB_TOKEN` or `AWS_SECRET_ACCESS_KEY` in your shell are
+**not** visible to a plugin unless named. A variable that is not granted reads as
+unset (the official `env` provider returns its `default`), and a denied
+credential request fails with a message that names the plugin, the resource, and
+the YAML to add:
+
+```
+plugin "github" is not granted auth handler "github": add it to bundle.plugins[name=github].authHandlers
+```
+
+Operator-level needs that apply to every plugin, such as a corporate proxy or
+certificate bundle, belong in your config, not in each solution:
+
+```yaml
+# config.yaml
+plugins:
+  env:
+    allow: [HTTPS_PROXY, NO_PROXY, SSL_CERT_FILE]
+```
+
+Things to know:
+
+- A plugin you grant a secret to can keep it in memory for as long as its
+  process lives; pooled plugins (the API server) live across requests. Grant
+  secrets only to plugins you trust with them.
+- A variable granted to the `exec` plugin is visible to every command it runs.
+  Prefer reading a value with the `env` provider and passing it to one action's
+  `env` input.
+- Internal secrets (`scafctl.*` and your CLI's own prefix) can never be granted.
+  `scafctl lint` reports malformed or forbidden grants (`invalid-plugin-grant`).
+- `scafctl mcp serve` gives plugins the full host environment, because an
+  interactive MCP session runs as you; credential grants still apply there.
+- Auth-handler plugin processes still inherit the host environment; their
+  secret access is limited to their own namespace.
+
+See [Plugin Isolation and Credential Scoping](../design/plugin-isolation.md) for
+the full model and the migration guide.
 
 ### Supply Chain Best Practices
 
@@ -463,6 +526,7 @@ apiServer:
 ```
 
 - [ ] Use lock files for all solutions (`scafctl package solution`)
+- [ ] Grant each provider plugin only the environment variables, auth handlers, and secrets it needs (`bundle.plugins[].env`, `authHandlers`, `secrets`); keep `plugins.env.allow` to operator-level variables such as proxy settings
 - [ ] Store GitHub App private keys in the secret store
 - [ ] Enable `requireSecureKeyring` in production
 - [ ] Leave private-address access at its default (blocked); if an internal endpoint is genuinely needed, name it in `allowedPrivateCIDRs` rather than setting `allowPrivateIPs: true`

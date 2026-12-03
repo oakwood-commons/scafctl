@@ -7,6 +7,38 @@ weight: 22
 
 The **identity** provider exposes authentication identity information from auth handlers. It returns non-sensitive identity data such as claims, authentication status, and identity type. It **never exposes tokens or other secrets**.
 
+## Access
+
+The identity provider is a plugin that asks the host for identity data, so it
+reaches only the auth handlers granted on its `bundle.plugins` entry. Declare the
+entry with the handlers you use and name the handler on each operation:
+
+```yaml
+bundle:
+  plugins:
+    - name: identity
+      kind: provider
+      version: latest
+      authHandlers: [entra, github]
+
+spec:
+  resolvers:
+    whoami:
+      resolve:
+        with:
+          - provider: identity
+            inputs:
+              operation: status
+              handler: entra
+```
+
+Without the grant the operation fails with a message that names the YAML to add
+(`plugin "identity" is not granted auth handler "entra": add it to
+bundle.plugins[name=identity].authHandlers`), and `list` shows only the granted
+handlers. A request that names no handler asks for the host's default, which a
+grant never covers implicitly, so it is denied too. See
+[Plugin Isolation and Credential Scoping](plugin-isolation.md).
+
 ## Operations
 
 | Operation | Description | Scope Support |
@@ -14,14 +46,14 @@ The **identity** provider exposes authentication identity information from auth 
 | `claims` | Returns identity claims (name, email, subject, etc.) | Yes — parse scoped access token JWT |
 | `status` | Returns authentication status, expiry, identity type | Yes — return scoped token metadata |
 | `groups` | Returns Entra group memberships (ObjectIDs) | No |
-| `list` | Lists all registered auth handlers | No |
+| `list` | Lists the registered auth handlers granted to the plugin | No |
 
 ## Inputs
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `operation` | string | Yes | Operation to perform: `status`, `claims`, `groups`, `list` |
-| `handler` | string | No | Auth handler name (e.g., `entra`). Defaults to the first authenticated handler. |
+| `handler` | string | Yes, in practice | Auth handler name (e.g., `entra`). The provider can use only the handlers its `bundle.plugins` entry grants (see [Access](#access)), and a request that names no handler is denied. |
 | `scope` | string | No | OAuth scope for scoped token operations. When set, `claims` and `status` operations mint a token with this scope and return its details instead of stored metadata. |
 
 ## Default Behavior (without scope)
@@ -82,6 +114,7 @@ name: get-claims
 provider: identity
 inputs:
   operation: claims
+  handler: entra
 ```
 
 ### Get claims from a scoped access token
@@ -92,6 +125,7 @@ provider: identity
 inputs:
   operation: claims
   scope: api://my-app/.default
+  handler: entra
 ```
 
 ### Check scoped token status
