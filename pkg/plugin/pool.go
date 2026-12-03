@@ -1138,6 +1138,9 @@ func (p *Pool) spawn(ctx, reqCtx context.Context, entry *poolEntry, cancel conte
 
 	// Spawn client, optionally sanitizing the environment.
 	clientOpts := buildSpawnClientOpts(p.opts.sanitizeEnv, p.opts.clientOpts)
+	// Per-declaration credential grants: the entry's dependency carries the
+	// solution's grants (env, authHandlers, secrets) for this plugin.
+	clientOpts = append(clientOpts, GrantClientOptions(entry.dep, "")...)
 	spawner := NewClient
 	if p.opts.clientSpawner != nil {
 		spawner = p.opts.clientSpawner
