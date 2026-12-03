@@ -50,6 +50,19 @@ func hostDepsWithStore() *HostServiceDeps {
 	return &HostServiceDeps{SecretStore: &fakeSecretStore{secrets: map[string][]byte{}}}
 }
 
+// newSandbox creates a fixture sandbox for a host that places its plugins'
+// sockets itself. A test run launched by `scafctl run action`, as the
+// repository's own test recipes are, inherits PLUGIN_UNIX_SOCKET_DIR from the
+// exec plugin it runs under. The host treats an inherited value as an
+// operator's choice: it makes no socket directory of its own, and the plugin's
+// socket lands outside the sandbox. Clearing the variable gives these tests
+// the same behavior wherever they are run.
+func newSandbox(t *testing.T, cfg plugintestutil.Config) *plugintestutil.Sandbox {
+	t.Helper()
+	t.Setenv("PLUGIN_UNIX_SOCKET_DIR", "")
+	return plugintestutil.NewSandbox(t, cfg)
+}
+
 // echoViaWrapper executes the fixture's echo action through a ProviderWrapper
 // and asserts the result came back for exactly this caller: the echoed want
 // value and the provider name. It returns an error instead of failing the
@@ -97,7 +110,7 @@ func echoViaRegistry(ctx context.Context, p provider.Provider, want string) erro
 // sends a unique value and must get exactly that value back: a client that
 // mixed responses between concurrent calls would surface here.
 func TestConcurrent_WrapperManyCallersSamePlugin(t *testing.T) {
-	sb := plugintestutil.NewSandbox(t, plugintestutil.Config{})
+	sb := newSandbox(t, plugintestutil.Config{})
 	client, err := NewClient(sb.Binary, WithHostDeps(hostDepsWithStore()))
 	require.NoError(t, err)
 	defer client.Kill()
@@ -149,7 +162,7 @@ func TestConcurrent_WrapperManyCallersDifferentPlugins(t *testing.T) {
 	running := make([]fixturePlugin, 0, concurrentFixturePlugins)
 	for i := range concurrentFixturePlugins {
 		name := fmt.Sprintf("fixture-%d", i)
-		sb := plugintestutil.NewSandbox(t, plugintestutil.Config{Providers: []string{name}})
+		sb := newSandbox(t, plugintestutil.Config{Providers: []string{name}})
 		client, err := NewClient(sb.Binary, WithHostDeps(hostDepsWithStore()))
 		require.NoError(t, err)
 		defer client.Kill()
@@ -221,7 +234,7 @@ func containsInt(hay []int, needle int) bool {
 // callers EnsureAndAcquire the same dependency concurrently and execute
 // through the registry-registered wrapper, each asserting its own result.
 func TestConcurrent_PoolManyCallersSamePlugin(t *testing.T) {
-	sb := plugintestutil.NewSandbox(t, plugintestutil.Config{})
+	sb := newSandbox(t, plugintestutil.Config{})
 	reg := provider.NewRegistry()
 	pool := NewPool(context.Background(), fetcherForSandbox(t, sb.Binary), reg, logr.Discard(), WithIdleTimeout(0),
 		WithClientSpawner(func(path string, _ ...ClientOption) (*Client, error) {
@@ -295,7 +308,7 @@ func TestConcurrent_PoolManyCallersDifferentPlugins(t *testing.T) {
 	names := make([]string, 0, 2)
 	for i := range 2 {
 		name := fmt.Sprintf("fixture-%d", i)
-		sb := plugintestutil.NewSandbox(t, plugintestutil.Config{Providers: []string{name}})
+		sb := newSandbox(t, plugintestutil.Config{Providers: []string{name}})
 		dep := solution.PluginDependency{Name: name, Kind: solution.PluginKindProvider}
 		_, err := cache.Put(PluginCacheKey(name, solution.PluginKindProvider), "1.0.0", CurrentPlatform(), mustReadFile(t, sb.Binary))
 		require.NoError(t, err)
@@ -349,7 +362,7 @@ func TestConcurrent_PoolManyCallersDifferentPlugins(t *testing.T) {
 // not-yet-started plugin at once. The pool must start exactly one process and
 // every goroutine must observe it ready.
 func TestConcurrent_StartupEnsureRace(t *testing.T) {
-	sb := plugintestutil.NewSandbox(t, plugintestutil.Config{})
+	sb := newSandbox(t, plugintestutil.Config{})
 
 	reg := provider.NewRegistry()
 	pool := NewPool(context.Background(), fetcherForSandbox(t, sb.Binary), reg, logr.Discard(), WithIdleTimeout(0))
@@ -409,7 +422,7 @@ func mustReadFile(t *testing.T, path string) []byte {
 func TestConcurrent_KillLeavesNoSocketFiles(t *testing.T) {
 	const rounds = 5
 	for round := range rounds {
-		sb := plugintestutil.NewSandbox(t, plugintestutil.Config{})
+		sb := newSandbox(t, plugintestutil.Config{})
 		client, err := NewClient(sb.Binary, WithHostDeps(hostDepsWithStore()))
 		require.NoError(t, err, "round %d: the plugin starts with host deps", round)
 
@@ -447,7 +460,7 @@ func TestConcurrent_KillLeavesNoSocketFiles(t *testing.T) {
 // successfully dialed the callback server leaves two sockets while alive, and
 // zero after Kill.
 func TestConcurrent_HostCallbackServerStopsAfterDial(t *testing.T) {
-	sb := plugintestutil.NewSandbox(t, plugintestutil.Config{})
+	sb := newSandbox(t, plugintestutil.Config{})
 	client, err := NewClient(sb.Binary, WithHostDeps(hostDepsWithStore()))
 	require.NoError(t, err)
 
@@ -475,7 +488,7 @@ func TestConcurrent_ManyPluginsKilledTogether(t *testing.T) {
 	sandboxes := make([]*plugintestutil.Sandbox, 0, n)
 	clients := make([]*Client, 0, n)
 	for i := range n {
-		sb := plugintestutil.NewSandbox(t, plugintestutil.Config{Providers: []string{fmt.Sprintf("fixture-%d", i)}})
+		sb := newSandbox(t, plugintestutil.Config{Providers: []string{fmt.Sprintf("fixture-%d", i)}})
 		client, err := NewClient(sb.Binary, WithHostDeps(hostDepsWithStore()))
 		require.NoError(t, err)
 		sandboxes = append(sandboxes, sb)
