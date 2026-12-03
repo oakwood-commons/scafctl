@@ -101,6 +101,10 @@ All notable changes to this project will be documented in this file.
 - *(plugin)* `Pool.Adopt` and `VersionPool.Adopt` now kill the client they are handed when the pool is already closed, instead of dropping it and leaving the plugin process running. `VersionPool.Adopt` also checks that the pool is open under the lock `Shutdown` takes, so an adopted client can no longer slip in after `Shutdown` has taken its snapshot.
 - *(api)* `Server.Start` now releases the plugin pool and any clients passed to `WithServerPluginClients` when it fails to start (the server cannot listen, or its TLS configuration is invalid), as it already did when it was stopped by a signal or a cancelled context. Previously those start failures left the plugin processes running. An embedder that keeps using a client it passed to the server after `Start` returns will find it killed.
 - *(docs)* The plugin documentation no longer says the host calls `StopProvider`/`StopAuthHandler` when shutting a plugin down: `Client.Kill()` asks the go-plugin server to shut down, waits briefly, then force-kills. A new "Process Cleanup" section documents the cleanup guarantees and the known limitation that a second interrupt, or SIGKILL, skips cleanup.
+- *(plugin)* The `go-template` provider now reports the same dependencies when it runs as a plugin as when it is built in. The scan context the dependency-graph builder injects (`forEach` aliases and data keys) reaches a plugin as a JSON object, which the provider did not recognize, so a plugin reported a template's loop variable as a resolver dependency. `gotmpl.DepScanContextFromValue` reads either form, and the provider uses it.
+- *(plugin)* The `WhatIf` text of a plugin provider no longer drops an input that is not a `map[string]any`: a typed map or a struct reaches the plugin as the JSON object it encodes to, instead of the generic description.
+- *(plugin)* A plugin provider's dependency extraction now runs under the context the wrapper was built with, so cancelling that context, or a deadline on it, ends the call. The 30 second limit remains the upper bound, and a context that is already done when the call starts is ignored, because a plugin pool builds its wrappers under a context that ends once the plugin has loaded.
+- *(docs)* The plugin documentation no longer says plugins can propagate exit codes back to the host without qualification: the SDK's plugin server sends only the error text, so a plugin built with the SDK cannot. The known differences between a provider run built in and as a plugin are listed in the new plugin provider parity design document.
 
 ### 💼 Other
 
@@ -124,6 +128,7 @@ All notable changes to this project will be documented in this file.
 
 - Add solution integration tests for exclusive actions, forEach f… (#83)
 - *(plugin)* Add the `plugintestutil` package: a configurable fixture plugin (start failures, hangs, crashes, panics, undecodable output, early stream end, protocol-version and unknown-field behavior, host callbacks) and a per-test sandbox that counts the processes, sockets and socket directories a test leaves behind, with lifecycle tests for the plugin client, pools, `api.Server` and the `scafctl` binary.
+- *(plugin)* Add a built-in versus plugin parity suite: it serves the `static`, `go-template`, `file`, `message` and `cel` providers through the SDK's own plugin server, in memory and as a real plugin process, and requires the same outputs, errors, terminal output, files left on disk, `WhatIf` text and dependencies from both forms. Every known difference is classified as fixed, by design or filed, and pinned by a test, in the new plugin provider parity design document.
 
 ## [0.4.0] - 2026-02-17
 
