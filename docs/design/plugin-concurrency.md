@@ -1,3 +1,8 @@
+---
+title: "Plugin Concurrency"
+weight: 11
+---
+
 # Plugin concurrency model
 
 How plugins are invoked when a resolver DAG runs, who shares what, and what
@@ -64,10 +69,20 @@ registry, so:
   pool's `unregisterProviders` cannot retract (the registry holds no client
   whose process the pool later kills).
 
-A configure failure skips the provider (logged); the remaining providers of
-the plugin are unaffected. This ordering is pinned by the
-`register error`/`configure error` subtests of `TestVersionPool_startAndRegister`
-and by `TestConcurrent_PoolManyCallers*`.
+A configure failure skips the provider and is logged at the default level; the
+remaining providers of the plugin are unaffected. The classic pool used to
+register a provider whose Configure failed anyway, and now skips it like the
+version pool does. A plugin whose providers ALL fail to configure stays loaded
+and ready with nothing registered, so a resolver that names one of its
+providers is told the provider is not found; deciding whether such an entry
+should be marked dead belongs to failure handling, not to registration order.
+
+The ordering is pinned by `TestPool_Spawn_RegistersOnlyAfterConfigure` (the
+registry is inspected while Configure is blocked),
+`TestPool_Spawn_ConfigureFailureLeavesNoRegistration`,
+`TestPool_Spawn_NameTakenAfterConfigureIsSkipped` (the pool neither claims nor
+retracts a name another plugin owns), and the `register error` /
+`configure error` subtests of `TestVersionPool_startAndRegister`.
 
 ## brokerTrackerSlot semantics (per-client serialization)
 
@@ -110,15 +125,29 @@ Every plugin client whose host wires `WithHostDeps` serves a HostService
 callback server so the plugin can dial back for auth tokens and secrets. The
 listener is a unix socket created by go-plugin's `GRPCBroker.Accept`.
 
-The broker is shut down by `Client.Kill()`, but that shutdown races the
-pending `AcceptAndServe`: when the broker's stream `Send` fails (with
-"broker closed") AFTER `Accept` created the listener but BEFORE anything
-serves it, go-plugin never closes the listener, and nothing but closing a
-listener removes its socket file. Measured on the base revision, roughly one
-in six short invocations that use an external provider plugin left a
-`$TMPDIR/plugin<digits>` unix socket file behind, held by the host process
-(40-run alternating comparison: base 7 leaks vs fixed 0 over 60 runs; see
-`TestConcurrent_KillLeavesNoSocketFiles` for the per-round pin).
+go-plugin's own `AcceptAndServe` helper, which this package used to run on a
+fire-and-forget goroutine, leaves nobody owning that listener. `Accept` creates
+the socket and then sends its address to the plugin over the broker stream. If
+the broker has already been closed -- which `Client.Kill` does -- that send
+fails with `broker closed`, and `Accept` returns the error WITHOUT closing the
+listener it just created. Nothing but closing a listener removes its socket
+file, so the file stays in the temp directory. A short invocation whose plugin
+never calls back can reach `Kill` before the goroutine has run `Accept`.
+
+This reproduces deterministically against go-plugin v1.8.0: a healthy `Accept`
+followed by closing its listener leaves nothing, while an `Accept` made after
+the broker was closed returns a nil listener and leaves a `plugin<digits>`
+socket file behind.
+
+Measured on the revision this work is based on, with each binary run
+alternately under its own short private `TMPDIR`: 10 of 100 `run resolver`
+invocations that use the `env` plugin left a `plugin<digits>` socket file
+behind, and three functional-suite runs at concurrency 8 left 16 in total. With
+the fix, both measurements left none. A 60-invocation comparison taken earlier
+gave 7 leftovers against 0. The attribution of the leftovers seen in real runs
+to this path rests on the reproduction above and on the files disappearing once
+the window is removed; the base binary was not instrumented to catch the
+failing `Accept` in the act.
 
 The host now OWNS that listener instead (pkg/plugin/grpc_host_listener.go):
 
@@ -133,38 +162,63 @@ The host now OWNS that listener instead (pkg/plugin/grpc_host_listener.go):
    stop), and an `Accept` failure at startup fails the plugin start cleanly
    with no listener created on the host's side.
 
-go-plugin itself can still leak a socket file it created internally before a
-failed `Accept` send; that is outside the host's reach upstream.
+Notes on the owned server: it carries no TLS credentials, matching the broker,
+because no client in this package enables AutoMTLS or a TLS config (a client
+that did would need the same credentials passed to this server). Only `Kill`
+stops it -- as with the goroutine it replaces, it is not tied to the plugin
+process's exit -- so a client whose plugin died must still be killed. A client
+whose dispensed plugin fails the interface check stops its callback server
+before the process is killed. go-plugin itself can still leave a socket file
+behind inside a failed `Accept`, before the host ever sees a listener; that is
+upstream and outside the host's reach.
 
-## Track-while-run effects on concurrency
+Pinned by `TestConcurrent_KillLeavesNoSocketFiles` (repeated rounds, the
+callback listener included, concurrent `Kill` calls),
+`TestConcurrent_HostCallbackServerStopsAfterDial`,
+`TestConcurrent_ManyPluginsKilledTogether`, and
+`TestBuildPluginClient_WrongTypeStopsTheCallbackServer`.
 
-- `streamForwarder` serializes stream sends, so concurrent streaming calls on
-  one client interleave chunk-by-chunk but never tear a gRPC message.
-- `authCallbackLineage` and the prompt broker are per-client isolated at
-  construction, so two auth handler clients cannot answer each other's
-  prompts.
+## Per-client isolation
+
+Each plugin client gets its own prompt broker and callback-lineage tracker when
+it is built (`clientOptions.isolatePromptBroker`), so two auth handler clients
+that share host dependencies cannot answer each other's prompts.
+
+## Testing notes
+
+- A plugin process snapshots its environment when it starts. Tests that need
+  several fixture plugins with different control files create each sandbox and
+  start its plugin before creating the next sandbox (see
+  `TestConcurrent_WrapperManyCallersDifferentPlugins`). Sandboxes are always
+  created under the process's original temp directory, so they never nest.
+- A test process run under `scafctl run action` -- as the repository's own
+  test recipes are -- inherits `PLUGIN_UNIX_SOCKET_DIR` from the exec plugin it
+  runs under. The host treats an inherited value as an operator's choice and
+  makes no socket directory of its own, so tests that look for sockets inside
+  a sandbox clear the variable first (the concurrency tests do, through
+  `newSandbox`).
 
 ## Race safety and CI
 
 The concurrency suite (and every unit package) runs under
 `go test -race -shuffle=on` in CI: `.github/workflows/test.yml` job
-`test-race` runs `./dist/scafctl run action test-race` on every PR, whose
-recipe (`actions.yaml`) is
+`test-race` runs `./dist/scafctl run action test-race`, whose recipe
+(`actions.yaml`) is
 `CGO_ENABLED=1 GOWORK=off go test -count=1 -race -shuffle=on` over every
 unit package except `/tests/`. The new concurrency tests live in
 `pkg/plugin`, which that job covers; no CI changes were needed.
 
 ## Known concurrency ceilings (embedder notes)
 
-- `Executor.dedupMemo` is reassigned at the start of every `Execute` call,
-  so one `Executor` instance shared across concurrent `Execute` calls would
-  race on the memo. The engine constructs one Executor per run; embedders
-  reusing an Executor across concurrent runs must not share the instance (or
-  must use the opt-in dedup per run).
-- `DescriptorCache` writes its cache file with a single `os.WriteFile`, so
-  two host processes writing the same cache entry concurrently can tear the
-  file. The cache read path tolerates a torn file (deletes it), so the worst
-  case is a redundant re-fetch, not corruption of a running host.
+- `Executor.dedupMemo` is reassigned at the start of every `Execute` call, so
+  one `Executor` shared by concurrent `Execute` calls would race on the memo,
+  and a run could see another run's de-duplicated results. The engine builds
+  one Executor per run; an embedder must not share one across concurrent runs.
+- `DescriptorCache` writes its cache file with a single `os.WriteFile`, so a
+  writer killed mid-write, or two host processes writing the same entry at
+  once, can leave a truncated file. A reader that cannot decode it treats it
+  as a cache miss and fetches the descriptor again, so the worst case is a
+  redundant RPC.
 - `brokerTrackerSlot`'s fresh-tracker-per-call effect (above) serializes
   callers that arrive without a shared tracker root; hosts that want maximum
   plugin call concurrency should propagate one run-scoped tracker through

@@ -231,6 +231,13 @@ following when it does.
   the plugin creates its socket itself as before. So it does if
   `PLUGIN_UNIX_SOCKET_DIR` is already set in the environment scafctl runs in:
   that choice is honored, and the operator's directory is never deleted.
+- **The host owns the callback listener.** When the host serves HostService
+  callbacks to a plugin (whenever host dependencies are wired), it accepts the
+  callback listener itself, serves it on a goroutine it tracks, and in `Kill()`
+  stops that server and closes the listener, which removes its unix socket file
+  from the temp directory. A stopped plugin therefore leaves behind neither its
+  own socket nor the host's callback socket. The server is stopped only by
+  `Kill()`, so a client whose plugin died must still be killed.
 - **A failed start leaves nothing.** If the handshake fails, the plugin is killed
   and the socket directory removed before `NewClient` returns the error.
 - **Pools and servers release what they hold.** `Pool.Shutdown` and
@@ -269,6 +276,15 @@ sb.RequireClean(t, 5*time.Second)
 `NewDetachedSandbox` and `Sandbox.Env` do the same for a host that runs as a
 subprocess, such as the `scafctl` binary. See `lifecycle_test.go` for the lifecycle
 tests built on it.
+
+Sandboxes are always created under the process's original temp directory, so a test
+can create several without them nesting. A plugin snapshots its environment when it
+starts, so a test that needs several fixture plugins with different control files
+creates each sandbox and starts its plugin before creating the next sandbox. A test
+process run under `scafctl run action` inherits `PLUGIN_UNIX_SOCKET_DIR` from the
+exec plugin it runs under, which makes the host skip its own socket directory; a test
+that looks for sockets inside a sandbox clears that variable first. See
+`docs/design/plugin-concurrency.md` for the concurrency model.
 
 ## Example Plugin
 
