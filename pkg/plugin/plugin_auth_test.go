@@ -1264,7 +1264,7 @@ func TestRegisterScopedAuthHandlerPlugins_ScopesPerHandlerAndIsolatesPromptBroke
 
 		otherResp, err := server.GetSecret(context.Background(), &proto.GetSecretRequest{Name: "scafctl.auth.github.refresh_token"})
 		require.NoError(t, err)
-		assert.Contains(t, otherResp.Error, "access denied")
+		assert.Contains(t, otherResp.Error, "not granted")
 	})
 
 	t.Run("RegisterAuthHandlerPlugins reuses the same per-handler scoping", func(t *testing.T) {
