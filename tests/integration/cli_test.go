@@ -9380,7 +9380,7 @@ func TestIntegration_CacheClear_Empty(t *testing.T) {
 		"XDG_CACHE_HOME": tmpDir,
 	}
 
-	stdout, _, exitCode := runScafctlWithEnv(t, env, "cache", "clear", "--force")
+	stdout, _, exitCode := runScafctlWithEnv(t, env, "cache", "clear", "--yes")
 
 	assert.Equal(t, 0, exitCode)
 	assert.Contains(t, stdout, "No cached content found")
