@@ -249,18 +249,39 @@ request whose declaration grants **exactly** what the process was started with
   the process is stopped and a new one is started with the request's grants. This
   includes a provider the server preloaded at startup (which starts with no
   grants and is otherwise pinned): the first request that grants it something
-  replaces it, and a later request that grants nothing replaces it again.
+  replaces it, and a later request that grants nothing replaces it again. A
+  replacement is a normal pooled process, so it is subject to the same spawn
+  policy as any other (below).
+- A preloaded provider is exempt from the server's spawn policy (external
+  plugins disabled, the allowlist, the deny list), so it is replaced **only when
+  that policy would let the replacement start**. Otherwise the request is refused
+  with the policy error (`external plugins disabled`, `plugin not in allowlist`,
+  `plugin is denied by policy`; HTTP 403) and the preloaded process is left
+  running for every request whose grants it matches. By default the API server has
+  external plugins disabled, so a solution that declares `env`, `authHandlers` or
+  `secrets` for an official provider is refused there; the operator opts in with
+  `apiServer.plugins.allowExternal: true` (and the allowlist, if any, must list
+  the plugin).
 - A request whose grants differ from those of a process that is **in use** is
   refused with `plugin.ErrPluginGrantsConflict` ("plugin ... is serving other
-  requests with different env, authHandlers or secrets grants"); it is never run
-  on another solution's grants. This is the same rule a busy process applies to a
-  conflicting version.
+  requests with different env, authHandlers or secrets grants"; HTTP 409 over the
+  API); it is never run on another solution's grants. This is the same rule a busy
+  process applies to a conflicting version.
 - A process started with no declaration (a preloaded official provider, a plugin
   adopted without grants) is default deny.
+- On the API server, a `latest` or range constraint can be served by any loaded
+  version of the plugin, and the execution registry (not the pool) picks the one
+  that runs. The rule therefore covers every loaded version the request could be
+  routed to: an idle version with other grants is replaced, and one in use refuses
+  the request even when the registry would have picked another version. The
+  refusal is the safe direction, and a request that pins an exact version is
+  checked against that version only.
 
 Two solutions that grant the same plugin different things therefore cannot use it
 at the same moment on one server; the second is refused and retries. Operators who
-need heterogeneous grants on a busy server should run separate servers.
+need heterogeneous grants on a busy server should run separate servers. `Ensure`
+(no reference held) loads a plugin but gives no guarantee after it returns; the
+pools' `EnsureAndAcquire` is the call that holds the plugin for a request.
 
 ### Global operator config
 
@@ -393,7 +414,7 @@ Deliberately not changed:
 
 ## Migration guide
 
-This change is **breaking** for four classes of solution:
+This change is **breaking** for five classes of solution:
 
 1. **Solutions whose provider plugins read the host environment** (via the
    official `env` or `exec` providers, or a custom plugin's own
@@ -445,6 +466,14 @@ This change is **breaking** for four classes of solution:
    plaintext, so it is not replayed on a later run and must be passed with `-r`
    again.
 
+5. **Solutions that declare grants for an official provider on the API
+   server**: the server preloads the official providers without grants, and
+   starts one with a solution's grants only when its plugin policy allows it. With
+   `apiServer.plugins.allowExternal` false, the default, such a request is refused
+   (HTTP 403) and the preloaded provider keeps serving the others. Set
+   `allowExternal: true` (and list the plugin in the allowlist, if one is set) to
+   let the request restart the provider with its grants.
+
 In-repo solutions, examples, tests, and tutorials were updated in the same
 change; run `scafctl lint` after upgrading to surface invalid grant syntax.
 
@@ -453,6 +482,9 @@ change; run `scafctl lint` after upgrading to surface invalid grant syntax.
 - Masking `sensitive: true` values in structured (json/yaml) output.
 - Env-scoping **auth-handler plugin** processes (they keep host env; tracked as
   a follow-up).
+- Operator-level credential grants for the providers the API server preloads: on
+  a server with external plugins disabled they run without any (tracked as a
+  follow-up).
 - Per-solution credential grants outside `bundle.plugins[]` (for example
   granting an undeclared official provider tokens by name-only reference).
 - A plugin's own filesystem and network reach, which the operating system, not
