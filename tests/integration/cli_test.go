@@ -61,16 +61,21 @@ func TestMain(m *testing.M) {
 		runEmbedderHelperProcess()
 	}
 
-	// Build the binary once for all tests.
-	// Use a project-local directory instead of os.TempDir() to avoid
-	// Windows Defender false positives on freshly-built Go binaries in temp.
+	// Build the binary once per test-process invocation in a unique subdirectory
+	// under dist/ rather than os.TempDir() (avoiding Windows Defender false
+	// positives on temp binaries while allowing parallel go test invocations
+	// such as test-integration-api and test-integration-cli to run concurrently).
 	projectRoot := findProjectRoot()
 	distDir := filepath.Join(projectRoot, "dist")
 	if err := os.MkdirAll(distDir, 0o755); err != nil {
 		panic(err)
 	}
+	binDir, err := os.MkdirTemp(distDir, "scafctl-int-*")
+	if err != nil {
+		panic(err)
+	}
 
-	binaryPath = filepath.Join(distDir, "scafctl-integration-test")
+	binaryPath = filepath.Join(binDir, "scafctl-integration-test")
 	if runtime.GOOS == "windows" {
 		binaryPath += ".exe"
 	}
@@ -85,11 +90,12 @@ func TestMain(m *testing.M) {
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
+		_ = os.RemoveAll(binDir)
 		panic("failed to build scafctl: " + err.Error() + "\n" + string(output))
 	}
 
 	code := m.Run()
-	_ = os.Remove(binaryPath) // best-effort cleanup
+	_ = os.RemoveAll(binDir) // best-effort cleanup
 	os.Exit(code)
 }
 
@@ -242,10 +248,7 @@ func runScafctlWithTimeout(t *testing.T, timeout time.Duration, dir string, stdi
 	}
 
 	if len(env) > 0 {
-		cmd.Env = os.Environ()
-		for k, v := range env {
-			cmd.Env = append(cmd.Env, k+"="+v)
-		}
+		cmd.Env = mergeSubprocessEnv(os.Environ(), env, runtime.GOOS == "windows")
 	}
 
 	var outBuf, errBuf bytes.Buffer

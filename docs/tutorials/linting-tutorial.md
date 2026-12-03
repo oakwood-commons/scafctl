@@ -310,11 +310,11 @@ git diff --cached --name-only --diff-filter=ACM |
 
 ### Task Runner Integration
 
-The project's `taskfile.yaml` includes a `lint:solutions` task that lints all solution examples and integration test solutions:
+The project's root `actions.yaml` includes a `lint-solutions` action that lints `actions.yaml`, all solution examples, and integration test solutions:
 
-```bash
-task lint:solutions
-```
+~~~bash
+scafctl run action lint-solutions
+~~~
 
 ## 5. Common Lint Findings and Fixes
 

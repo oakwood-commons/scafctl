@@ -1,0 +1,1954 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: scafctl-actions
+  version: 1.0.0
+  displayName: scafctl Repository Actions
+  description: Build, lint, test, benchmark, release, and editor tasks for scafctl.
+  category: developer-tools
+  tags:
+    - ci
+    - build
+    - lint
+    - test
+    - release
+
+state:
+  enabled:
+    expr: "size(__params) == 0"
+  load:
+    provider: file
+    inputs:
+      path: .scafctl/state.json
+  save:
+    - extends: load
+
+bundle:
+  plugins:
+    - name: directory
+      kind: provider
+      version: ">=0.2.1"
+    - name: env
+      kind: provider
+      version: ">=0.1.1"
+    - name: exec
+      kind: provider
+      version: ">=0.7.1"
+    - name: git
+      kind: provider
+      version: ">=0.4.1"
+    - name: metadata
+      kind: provider
+      version: ">=0.3.0"
+
+spec:
+  resolvers:
+    # -------------------------------------------------------------------------
+    # CLI Parameters & Validation
+    # -------------------------------------------------------------------------
+    base:
+      description: Base branch or git ref used by lint-changed to compute the merge base
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: base
+              default: main
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '__self == "" || __self.startsWith("-")'
+              message: "Parameter 'base' must be a non-empty git ref and cannot start with '-'"
+
+    goos:
+      description: Optional target GOOS override for build and cross-compile
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: goos
+              default: ""
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '__self.startsWith("-")'
+              message: "Parameter 'goos' cannot start with '-'"
+
+    goarch:
+      description: Optional target GOARCH override for build and cross-compile
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: goarch
+              default: ""
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '__self.startsWith("-")'
+              message: "Parameter 'goarch' cannot start with '-'"
+
+    benchPkg:
+      description: Go package pattern passed to go test during benchmark runs
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: benchPkg
+              default: "./..."
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '__self == "" || __self.startsWith("-")'
+              message: "Parameter 'benchPkg' must be a non-empty Go package pattern and cannot start with '-'"
+
+    benchPattern:
+      description: Benchmark regex passed to -bench during benchmark runs
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: benchPattern
+              default: "."
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '__self == ""'
+              message: "Parameter 'benchPattern' must not be empty"
+
+    benchTime:
+      description: Duration or iteration target passed to -benchtime during benchmark runs
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: benchTime
+              default: "1s"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '__self == "" || __self.startsWith("-")'
+              message: "Parameter 'benchTime' must be a non-empty duration or iteration count and cannot start with '-'"
+
+    benchCount:
+      description: Sample count passed to -count during benchmark runs
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: benchCount
+              default: "1"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '__self == "" || __self.startsWith("-")'
+              message: "Parameter 'benchCount' must be a positive count and cannot start with '-'"
+
+    # -------------------------------------------------------------------------
+    # Host Platform & Workspace Paths
+    # -------------------------------------------------------------------------
+    runtimeInfo:
+      description: Host platform and workspace runtime metadata
+      resolve:
+        with:
+          - provider: metadata
+
+    hostOS:
+      description: Host operating system (runtime.GOOS)
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: "_.runtimeInfo.os"
+
+    hostArch:
+      description: Host CPU architecture (runtime.GOARCH)
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: "_.runtimeInfo.arch"
+
+    exeExt:
+      description: Platform executable suffix (.exe on Windows, empty otherwise)
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: '_.hostOS == "windows" ? ".exe" : ""'
+
+    pathSep:
+      description: Platform PATH list separator (semicolon on Windows, colon otherwise)
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: '_.hostOS == "windows" ? ";" : ":"'
+
+    hostPath:
+      description: Current process PATH environment variable
+      type: string
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: PATH
+              default: ""
+              raw: true
+
+    toolDir:
+      description: Absolute path to the repository-local .tool binary directory
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: 'filepath.join(_.runtimeInfo.cwd, ".tool")'
+
+    toolPath:
+      description: PATH prepended with the repository-local .tool directory
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: '_.toolDir + _.pathSep + _.hostPath'
+
+    envGolangciLintCache:
+      description: Optional host GOLANGCI_LINT_CACHE override
+      type: string
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: GOLANGCI_LINT_CACHE
+              default: ""
+              raw: true
+
+    ciEnv:
+      description: CI environment indicator
+      type: string
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: CI
+              default: ""
+              raw: true
+
+    userProfile:
+      description: Windows USERPROFILE directory when set
+      type: string
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: USERPROFILE
+              default: ""
+              raw: true
+
+    golangciLintCache:
+      description: Effective golangci-lint cache directory (repo-local in CI, shared user cache across local worktrees)
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: >-
+                  _.envGolangciLintCache != ""
+                    ? _.envGolangciLintCache
+                    : (_.ciEnv == "true"
+                        ? filepath.join(_.runtimeInfo.cwd, ".cache", "golangci-lint")
+                        : (_.xdgCacheHome != ""
+                            ? filepath.join(_.xdgCacheHome, "golangci-lint")
+                            : ((_.hostOS == "windows" && _.localAppData != "")
+                                ? filepath.join(_.localAppData, "golangci-lint")
+                                : (_.homeDir != ""
+                                    ? filepath.join(_.homeDir, ".cache", "golangci-lint")
+                                    : (_.userProfile != ""
+                                        ? filepath.join(_.userProfile, ".cache", "golangci-lint")
+                                        : filepath.join(_.runtimeInfo.cwd, ".cache", "golangci-lint"))))))
+
+    e2eGoWork:
+      description: Absolute path to e2e/go.work for e2e module commands
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: 'filepath.join(_.runtimeInfo.cwd, "e2e", "go.work")'
+
+    scafctlBin:
+      description: Absolute path to the built dist/scafctl host executable
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: 'filepath.join(_.runtimeInfo.cwd, "dist", "scafctl" + _.exeExt)'
+
+    indexGenBin:
+      description: Absolute path to the compiled generate_index helper binary in .tool
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: 'filepath.join(_.toolDir, "generate_index" + _.exeExt)'
+
+    # -------------------------------------------------------------------------
+    # Pinned Go Tooling & Official Plugin Cache
+    # -------------------------------------------------------------------------
+    toolStamps:
+      description: Version stamp files currently recorded in .tool
+      resolve:
+        with:
+          - provider: directory
+            continueOnError: true
+            inputs:
+              operation: list
+              path: .tool
+              filesOnly: true
+              filterGlob: ".*.version"
+              includeContent: true
+          - provider: static
+            inputs:
+              value:
+                entries: []
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                map.fromEntries(
+                  __self.entries.map(e, {"name": e.name, "content": e.content.trim()}),
+                  "name"
+                )
+
+    outdatedTools:
+      description: Pinned Go tools missing from .tool or out of sync with their version stamps
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: >-
+                  [
+                    {"name": "golangci-lint", "pkg": "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0"},
+                    {"name": "govulncheck", "pkg": "golang.org/x/vuln/cmd/govulncheck@v1.7.0"},
+                    {"name": "gofumpt", "pkg": "mvdan.cc/gofumpt@v0.9.2"},
+                    {"name": "goimports", "pkg": "golang.org/x/tools/cmd/goimports@v0.42.0"}
+                  ].filter(t,
+                    !filepath.exists(filepath.join(".tool", t.name + _.exeExt)) ||
+                    !("." + t.name + ".version" in _.toolStamps) ||
+                    _.toolStamps["." + t.name + ".version"].content != t.pkg
+                  )
+
+    xdgCacheHome:
+      description: Optional XDG_CACHE_HOME override
+      type: string
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: XDG_CACHE_HOME
+              default: ""
+              raw: true
+
+    homeDir:
+      description: User HOME directory
+      type: string
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: HOME
+              default: ""
+              raw: true
+
+    localAppData:
+      description: Windows LOCALAPPDATA directory when set
+      type: string
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: LOCALAPPDATA
+              default: ""
+              raw: true
+
+    pluginCacheDir:
+      description: Effective scafctl plugin cache directory across Linux, macOS, and Windows
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: >-
+                  _.xdgCacheHome != ""
+                    ? filepath.join(_.xdgCacheHome, "scafctl", "plugins")
+                    : ((_.hostOS == "windows" && _.localAppData != "")
+                        ? filepath.join(_.localAppData, "cache", "scafctl", "plugins")
+                        : filepath.join(_.homeDir, ".cache", "scafctl", "plugins"))
+
+    missingIntegrationPlugins:
+      description: Official providers and auth handlers not yet present in pluginCacheDir
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: >-
+                  ["sleep", "directory", "env", "exec", "git", "hcl", "metadata", "identity"]
+                    .filter(p, !filepath.exists(filepath.join(_.pluginCacheDir, p)))
+                  + ["entra", "gcp"]
+                    .filter(ah, !filepath.exists(filepath.join(_.pluginCacheDir, "auth-handler-" + ah)))
+                  + ((!filepath.exists(filepath.join(_.pluginCacheDir, "github")) ||
+                      !filepath.exists(filepath.join(_.pluginCacheDir, "auth-handler-github")))
+                      ? ["github"]
+                      : [])
+
+    # -------------------------------------------------------------------------
+    # Build Version & Git Metadata
+    # -------------------------------------------------------------------------
+    targetGOOS:
+      description: Effective GOOS for build (goos parameter or hostOS)
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: '_.goos != "" ? _.goos : _.hostOS'
+
+    targetGOARCH:
+      description: Effective GOARCH for build (goarch parameter or hostArch)
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: '_.goarch != "" ? _.goarch : _.hostArch'
+
+    buildOutput:
+      description: Output path for the built scafctl binary
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: '"dist/scafctl" + (_.targetGOOS == "windows" ? ".exe" : "")'
+
+    gitEvent:
+      description: CI git event type (defaults to pull_request)
+      type: string
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: GIT_EVENT
+              default: pull_request
+              raw: true
+
+    gitRef:
+      description: CI git ref (defaults to main)
+      type: string
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: GIT_REF
+              default: main
+              raw: true
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: >-
+                _.gitEvent == "push" &&
+                __self.startsWith("refs/tags/") &&
+                !__self.startsWith("refs/tags/v") &&
+                !__self.startsWith("refs/tags/V")
+              message:
+                tmpl: "Build version tag '{{ .gitRef }}' must start with 'v' or 'V'"
+
+    gitTags:
+      description: Sorted semantic version strings (without leading v) from repository git tags
+      when:
+        expr: '_.gitEvent != "push" || (!_.gitRef.startsWith("refs/tags/v") && !_.gitRef.startsWith("refs/tags/V"))'
+      resolve:
+        with:
+          - provider: git
+            continueOnError: true
+            inputs:
+              operation: tag
+              path: .
+          - provider: static
+            inputs:
+              value:
+                output: ""
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                __self.output
+                  .split("\n")
+                  .filter(t, regex.match(r"^[vV][0-9]+\.[0-9]+\.[0-9]+$", t.trim()))
+                  .map(t, t.trim().substring(1))
+                  .sortBy(v, int(v.split(".")[0]) * 100000000 + int(v.split(".")[1]) * 10000 + int(v.split(".")[2]))
+
+    utcBuildDay:
+      description: Current UTC date formatted as YYYYMMDD for alpha build versions
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                tmpl: '{{ dateInZone "20060102" now "UTC" }}'
+
+    buildVersion:
+      description: Semantic build version injected into main.BuildVersion
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: >-
+                  (_.gitEvent == "push" && (_.gitRef.startsWith("refs/tags/v") || _.gitRef.startsWith("refs/tags/V")))
+                    ? _.gitRef.substring(11)
+                    : ((size(_.gitTags) > 0 ? _.gitTags[size(_.gitTags) - 1] : "0.0.1") + "-alpha" + _.utcBuildDay)
+
+    buildCommit:
+      description: HEAD commit identifier injected into main.Commit
+      type: string
+      resolve:
+        with:
+          - provider: git
+            continueOnError: true
+            inputs:
+              operation: log
+              path: .
+          - provider: static
+            inputs:
+              value:
+                output: ""
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                __self.output.trim() != ""
+                  ? __self.output.trim().split("\n")[0].split(" ")[0]
+                  : "nightly"
+
+    # -------------------------------------------------------------------------
+    # Clean, Lint, Solution Discovery, Cross-Compile & Release Resolvers
+    # -------------------------------------------------------------------------
+    cleanDirs:
+      description: Existing build, task, state, and coverage directories to remove during clean
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: >-
+                  ["dist", "build", "bin", ".task", ".scafctl", ".cache/cover"]
+                    .filter(d, filepath.exists(d))
+
+    cleanFiles:
+      description: Root coverage files to delete during clean when present
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: >-
+                  ["coverage.txt", "coverage.out", "coverage.html"]
+                    .filter(f, filepath.exists(f))
+
+    originBaseDiff:
+      description: Probe whether origin/<base> exists as a valid git revision
+      resolve:
+        with:
+          - provider: git
+            continueOnError: true
+            inputs:
+              operation: diff
+              path: .
+              base:
+                expr: '"origin/" + _.base'
+              head: HEAD
+          - provider: static
+            inputs:
+              value:
+                success: false
+
+    localBaseDiff:
+      description: Verify local <base> git revision when origin/<base> is absent
+      when:
+        expr: "!_.originBaseDiff.success"
+      resolve:
+        with:
+          - provider: git
+            continueOnError: true
+            inputs:
+              operation: diff
+              path: .
+              base:
+                rslvr: base
+              head: HEAD
+          - provider: static
+            inputs:
+              value:
+                success: false
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: "!__self.success"
+              message:
+                tmpl: "Base ref '{{ .base }}' not found (tried origin/{{ .base }} and {{ .base }}). Pass base=<ref-or-commit> to override."
+
+    lintBaseRef:
+      description: Verified git base ref for golangci-lint --new-from-merge-base
+      type: string
+      dependsOn:
+        - localBaseDiff
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: '_.originBaseDiff.success ? ("origin/" + _.base) : _.base'
+
+    scafctlSecretKey:
+      description: Secret encryption key for integration and e2e test runs
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: SCAFCTL_SECRET_KEY
+              default: "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+              raw: true
+
+    envScafctlPath:
+      description: Optional SCAFCTL_PATH override for e2e tests
+      type: string
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: SCAFCTL_PATH
+              default: ""
+              raw: true
+
+    e2eBinaryPath:
+      description: Effective scafctl binary path passed to e2e tests
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: '_.envScafctlPath != "" ? _.envScafctlPath : _.scafctlBin'
+
+    crossCompileTargets:
+      description: Target OS/arch matrix for cross-compile (single override pair or all 6 release targets)
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: >-
+                  (_.goos != "" && _.goarch != "")
+                    ? [{"goos": _.goos, "goarch": _.goarch}]
+                    : ((_.goos == "" && _.goarch == "")
+                        ? [
+                            {"goos": "windows", "goarch": "amd64"},
+                            {"goos": "windows", "goarch": "arm64"},
+                            {"goos": "darwin", "goarch": "amd64"},
+                            {"goos": "darwin", "goarch": "arm64"},
+                            {"goos": "linux", "goarch": "amd64"},
+                            {"goos": "linux", "goarch": "arm64"}
+                          ]
+                        : [])
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: "size(__self) == 0"
+              message: "Both 'goos' and 'goarch' must be set together (or omit both to build all release targets)"
+
+    githubActions:
+      description: GITHUB_ACTIONS environment indicator for CI release signing
+      type: string
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: GITHUB_ACTIONS
+              default: ""
+              raw: true
+
+    gpgFingerprint:
+      description: Optional GPG_FINGERPRINT environment variable for local release signing
+      type: string
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: GPG_FINGERPRINT
+              default: ""
+              raw: true
+
+    vscePat:
+      description: Azure DevOps Personal Access Token for Visual Studio Marketplace publishing
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: VSCE_PAT
+              default: ""
+              raw: true
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '__self == ""'
+              message: "VSCE_PAT is not set. Export an Azure DevOps PAT before running vscode-publish."
+
+    ovsxPat:
+      description: Open VSX Registry access token for extension publishing
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: OVSX_PAT
+              default: ""
+              raw: true
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '__self == ""'
+              message: "OVSX_PAT is not set. Export an Open VSX access token before running vscode-publish."
+
+  workflow:
+    actions:
+      # -----------------------------------------------------------------------
+      # Internal Setup & Shared Sub-Steps
+      # -----------------------------------------------------------------------
+      ensure-tool-dir:
+        description: Ensure the repository-local .tool directory exists
+        explicit: true
+        internal: true
+        when:
+          expr: '!filepath.exists(".tool")'
+        provider: directory
+        inputs:
+          operation: mkdir
+          path: .tool
+          createDirs: true
+
+      install-go-tools:
+        description: Install missing or outdated pinned Go tools into .tool
+        explicit: true
+        internal: true
+        dependsOn:
+          - ensure-tool-dir
+        timeout: 15m
+        forEach:
+          item: tool
+          concurrency: 2
+          in:
+            rslvr: outdatedTools
+        provider: exec
+        inputs:
+          env:
+            CGO_ENABLED: "0"
+            GOWORK: "off"
+            GOBIN:
+              rslvr: toolDir
+          command: go
+          args:
+            - install
+            - expr: "tool.pkg"
+
+      install-tools:
+        description: Install pinned Go development tools into .tool and record version stamps
+        explicit: true
+        internal: true
+        dependsOn:
+          - install-go-tools
+        forEach:
+          item: tool
+          in:
+            rslvr: outdatedTools
+        provider: file
+        inputs:
+          operation: write
+          onConflict: overwrite
+          path:
+            expr: 'filepath.join(".tool", "." + tool.name + ".version")'
+          content:
+            expr: 'tool.pkg + "\n"'
+
+      plugins-warm:
+        description: Pre-warm official provider plugins required by integration tests
+        explicit: true
+        internal: true
+        dependsOn:
+          - build
+        when:
+          expr: "size(_.missingIntegrationPlugins) > 0"
+        timeout: 15m
+        provider: exec
+        inputs:
+          env:
+            SCAFCTL_BIN:
+              rslvr: scafctlBin
+          command: '"$SCAFCTL_BIN"'
+          args:
+            expr: '["plugins", "install"] + _.missingIntegrationPlugins'
+
+      # -----------------------------------------------------------------------
+      # Build & Clean
+      # -----------------------------------------------------------------------
+      build:
+        description: Build the scafctl CLI binary into dist/scafctl
+        explicit: true
+        sources:
+          - "actions.yaml"
+          - "cmd/**"
+          - "pkg/**"
+          - "examples/**"
+          - "docs/**"
+          - "go.mod"
+          - "go.sum"
+        generates:
+          - "dist/scafctl{,.exe}"
+        fingerprint:
+          scope: all
+        timeout: 15m
+        provider: exec
+        inputs:
+          env:
+            CGO_ENABLED: "0"
+            GOWORK: "off"
+            GOOS:
+              rslvr: targetGOOS
+            GOARCH:
+              rslvr: targetGOARCH
+            BUILD_VERSION:
+              rslvr: buildVersion
+            BUILD_COMMIT:
+              rslvr: buildCommit
+            BUILD_DATE_FALLBACK:
+              expr: '_.utcBuildDay.substring(0, 4) + "-" + _.utcBuildDay.substring(4, 6) + "-" + _.utcBuildDay.substring(6, 8) + "T00:00:00Z"'
+            BUILD_OUTPUT:
+              rslvr: buildOutput
+          command: |
+            set -e
+            BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+            CR="$(printf '\r')"
+            BUILD_TIME="${BUILD_TIME%"$CR"}"
+            case "$BUILD_TIME" in
+              [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;
+              *) BUILD_TIME="$BUILD_DATE_FALLBACK" ;;
+            esac
+            go build -trimpath \
+              "-ldflags=-w -X main.BuildTime=${BUILD_TIME} -X main.BuildVersion=${BUILD_VERSION} -X main.Commit=${BUILD_COMMIT}" \
+              -o "$BUILD_OUTPUT" ./cmd/scafctl/scafctl.go
+
+      clean-dirs:
+        description: Remove build, task, state, and coverage directories
+        explicit: true
+        internal: true
+        forEach:
+          item: dir
+          in:
+            rslvr: cleanDirs
+        provider: directory
+        inputs:
+          operation: rmdir
+          path:
+            expr: "dir"
+          force: true
+
+      clean-files:
+        description: Delete stray coverage files at the repository root
+        explicit: true
+        internal: true
+        dependsOn:
+          - clean-dirs
+        forEach:
+          item: filePath
+          in:
+            rslvr: cleanFiles
+        provider: file
+        inputs:
+          operation: delete
+          path:
+            expr: "filePath"
+
+      clean:
+        description: Clean build artifacts, coverage outputs, and Go build/test caches
+        explicit: true
+        dependsOn:
+          - clean-dirs
+          - clean-files
+        timeout: 15m
+        provider: exec
+        inputs:
+          env:
+            GOWORK: "off"
+          command: go
+          args:
+            - clean
+            - -cache
+            - -testcache
+            - -fuzzcache
+
+      # -----------------------------------------------------------------------
+      # Formatting, Module Tidiness, Linting & Security
+      # -----------------------------------------------------------------------
+      format-imports:
+        description: Organize imports across Go packages with goimports
+        explicit: true
+        internal: true
+        dependsOn:
+          - install-tools
+        timeout: 15m
+        provider: exec
+        inputs:
+          env:
+            PATH:
+              rslvr: toolPath
+          command: goimports
+          args:
+            - -w
+            - cmd
+            - e2e
+            - examples
+            - pkg
+            - scripts
+            - tests
+
+      format-fumpt:
+        description: Apply gofumpt formatting rules across Go packages
+        explicit: true
+        internal: true
+        dependsOn:
+          - format-imports
+        timeout: 15m
+        provider: exec
+        inputs:
+          env:
+            PATH:
+              rslvr: toolPath
+          command: gofumpt
+          args:
+            - -w
+            - -extra
+            - cmd
+            - e2e
+            - examples
+            - pkg
+            - scripts
+            - tests
+
+      format-tidy-root:
+        description: Tidy root go.mod and go.sum
+        explicit: true
+        internal: true
+        dependsOn:
+          - format-fumpt
+        provider: exec
+        inputs:
+          env:
+            GOWORK: "off"
+          command: go
+          args:
+            - mod
+            - tidy
+
+      format:
+        description: Format Go source files with goimports and gofumpt and tidy Go modules
+        explicit: true
+        dependsOn:
+          - format-tidy-root
+        provider: exec
+        inputs:
+          workingDir: e2e
+          env:
+            GOWORK:
+              rslvr: e2eGoWork
+          command: go
+          args:
+            - mod
+            - tidy
+
+      format-check:
+        description: Verify Go source files are formatted with goimports and gofumpt
+        explicit: true
+        dependsOn:
+          - install-tools
+        timeout: 15m
+        provider: exec
+        inputs:
+          env:
+            PATH:
+              rslvr: toolPath
+          command: |
+            set -e
+            unformatted="$(goimports -l cmd e2e examples pkg scripts tests; gofumpt -l -extra cmd e2e examples pkg scripts tests)"
+            if [ -n "$unformatted" ]; then
+              printf '%s\n' "$unformatted"
+              echo "Run 'scafctl run action format' to apply formatting." >&2
+              exit 1
+            fi
+
+      mod-tidy-root:
+        description: Check that root go.mod and go.sum are tidy
+        explicit: true
+        internal: true
+        provider: exec
+        inputs:
+          env:
+            GOWORK: "off"
+          command: go
+          args:
+            - mod
+            - tidy
+            - -diff
+
+      mod-tidy:
+        description: Check that root and e2e go.mod/go.sum files are tidy without mutating the tree
+        explicit: true
+        dependsOn:
+          - mod-tidy-root
+        provider: exec
+        inputs:
+          workingDir: e2e
+          env:
+            GOWORK:
+              rslvr: e2eGoWork
+          command: go
+          args:
+            - mod
+            - tidy
+            - -diff
+
+      lint-root:
+        description: Run pinned golangci-lint on the root module
+        explicit: true
+        internal: true
+        dependsOn:
+          - install-tools
+        timeout: 15m
+        provider: exec
+        inputs:
+          env:
+            PATH:
+              rslvr: toolPath
+            CGO_ENABLED: "0"
+            GOWORK: "off"
+            GOLANGCI_LINT_CACHE:
+              rslvr: golangciLintCache
+          command: golangci-lint
+          args:
+            - run
+            - --allow-parallel-runners
+            - ./...
+            - --config
+            - .golangci.yml
+            - --timeout
+            - 10m0s
+
+      lint:
+        description: Run pinned golangci-lint across root and e2e modules
+        explicit: true
+        dependsOn:
+          - lint-root
+        timeout: 15m
+        provider: exec
+        inputs:
+          workingDir: e2e
+          env:
+            PATH:
+              rslvr: toolPath
+            CGO_ENABLED: "0"
+            GOWORK:
+              rslvr: e2eGoWork
+            GOLANGCI_LINT_CACHE:
+              rslvr: golangciLintCache
+          command: golangci-lint
+          args:
+            - run
+            - --allow-parallel-runners
+            - ./...
+            - --config
+            - ../.golangci.yml
+            - --timeout
+            - 10m0s
+
+      lint-changed-root:
+        description: Lint changed Go packages in the root module since lintBaseRef
+        explicit: true
+        internal: true
+        dependsOn:
+          - install-tools
+        timeout: 15m
+        provider: exec
+        inputs:
+          env:
+            PATH:
+              rslvr: toolPath
+            CGO_ENABLED: "0"
+            GOWORK: "off"
+            GOLANGCI_LINT_CACHE:
+              rslvr: golangciLintCache
+            BASE_REF:
+              rslvr: lintBaseRef
+          command: |
+            set -e
+            MB="$(git merge-base "$BASE_REF" HEAD)"
+            TMP_CHANGED="$(mktemp)"
+            TMP_DIRS="$(mktemp)"
+            TMP_SORTED="$(mktemp)"
+            trap 'rm -f "$TMP_CHANGED" "$TMP_DIRS" "$TMP_SORTED"' EXIT
+
+            {
+              git diff --no-relative --name-only "$MB"
+              git ls-files --full-name --others --exclude-standard
+            } | tr '\\' '/' | sort -u > "$TMP_CHANGED"
+
+            RUN_ALL=0
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              case "$f" in
+                .golangci.yml|go.mod|go.sum)
+                  RUN_ALL=1
+                  break
+                  ;;
+                e2e/*|dist/*|.tool/*|.cache/*|.scafctl/*|vendor/*|node_modules/*)
+                  continue
+                  ;;
+                *.go)
+                  case "$f" in
+                    */*) d="${f%/*}" ;;
+                    *) d="." ;;
+                  esac
+                  skip_dir=0
+                  cur="$d"
+                  while [ "$cur" != "." ] && [ -n "$cur" ]; do
+                    base_seg="${cur##*/}"
+                    case "$base_seg" in
+                      testdata|.*|_*|vendor|node_modules|dist)
+                        skip_dir=1
+                        break
+                        ;;
+                    esac
+                    if [ -f "$cur/go.mod" ]; then
+                      skip_dir=1
+                      break
+                    fi
+                    case "$cur" in
+                      */*) cur="${cur%/*}" ;;
+                      *) cur="." ;;
+                    esac
+                  done
+                  if [ "$skip_dir" -eq 0 ] && [ -d "$d" ]; then
+                    has_go=0
+                    for gf in "$d"/*.go; do
+                      if [ -f "$gf" ]; then
+                        has_go=1
+                        break
+                      fi
+                    done
+                    if [ "$has_go" -eq 1 ]; then
+                      if [ "$d" = "." ]; then
+                        printf '.\n' >> "$TMP_DIRS"
+                      else
+                        printf './%s\n' "$d" >> "$TMP_DIRS"
+                      fi
+                    fi
+                  fi
+                  ;;
+              esac
+            done < "$TMP_CHANGED"
+
+            if [ "$RUN_ALL" -eq 1 ]; then
+              golangci-lint run --allow-parallel-runners --config .golangci.yml --timeout 10m0s \
+                --new-from-merge-base "$BASE_REF" --whole-files ./...
+              exit 0
+            fi
+
+            if [ ! -s "$TMP_DIRS" ]; then
+              echo "No changed root Go packages since $BASE_REF -- skipping root golangci-lint."
+              exit 0
+            fi
+
+            sort -u "$TMP_DIRS" > "$TMP_SORTED"
+            set --
+            while IFS= read -r pkg_dir; do
+              [ -n "$pkg_dir" ] || continue
+              set -- "$@" "$pkg_dir"
+            done < "$TMP_SORTED"
+
+            golangci-lint run --allow-parallel-runners --config .golangci.yml --timeout 10m0s \
+              --new-from-merge-base "$BASE_REF" --whole-files "$@"
+
+      lint-changed:
+        description: Lint only findings introduced since the merge base across changed root and e2e packages
+        explicit: true
+        dependsOn:
+          - lint-changed-root
+        timeout: 15m
+        provider: exec
+        inputs:
+          workingDir: e2e
+          env:
+            PATH:
+              rslvr: toolPath
+            CGO_ENABLED: "0"
+            GOWORK:
+              rslvr: e2eGoWork
+            GOLANGCI_LINT_CACHE:
+              rslvr: golangciLintCache
+            BASE_REF:
+              rslvr: lintBaseRef
+          command: |
+            set -e
+            MB="$(git merge-base "$BASE_REF" HEAD)"
+            TMP_CHANGED="$(mktemp)"
+            TMP_DIRS="$(mktemp)"
+            TMP_SORTED="$(mktemp)"
+            trap 'rm -f "$TMP_CHANGED" "$TMP_DIRS" "$TMP_SORTED"' EXIT
+
+            {
+              git diff --no-relative --name-only "$MB"
+              git ls-files --full-name --others --exclude-standard
+            } | tr '\\' '/' | sort -u > "$TMP_CHANGED"
+
+            RUN_ALL=0
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              case "$f" in
+                .golangci.yml|go.mod|go.sum|e2e/go.mod|e2e/go.sum|e2e/go.work|e2e/go.work.sum)
+                  RUN_ALL=1
+                  break
+                  ;;
+                e2e/*.go)
+                  rel="${f#e2e/}"
+                  case "$rel" in
+                    */*) d="${rel%/*}" ;;
+                    *) d="." ;;
+                  esac
+                  skip_dir=0
+                  cur="$d"
+                  while [ "$cur" != "." ] && [ -n "$cur" ]; do
+                    base_seg="${cur##*/}"
+                    case "$base_seg" in
+                      testdata|.*|_*|vendor|node_modules)
+                        skip_dir=1
+                        break
+                        ;;
+                    esac
+                    if [ -f "$cur/go.mod" ]; then
+                      skip_dir=1
+                      break
+                    fi
+                    case "$cur" in
+                      */*) cur="${cur%/*}" ;;
+                      *) cur="." ;;
+                    esac
+                  done
+                  if [ "$skip_dir" -eq 0 ] && [ -d "$d" ]; then
+                    has_go=0
+                    for gf in "$d"/*.go; do
+                      if [ -f "$gf" ]; then
+                        has_go=1
+                        break
+                      fi
+                    done
+                    if [ "$has_go" -eq 1 ]; then
+                      if [ "$d" = "." ]; then
+                        printf '.\n' >> "$TMP_DIRS"
+                      else
+                        printf './%s\n' "$d" >> "$TMP_DIRS"
+                      fi
+                    fi
+                  fi
+                  ;;
+              esac
+            done < "$TMP_CHANGED"
+
+            if [ "$RUN_ALL" -eq 1 ]; then
+              golangci-lint run --allow-parallel-runners --config ../.golangci.yml --timeout 10m0s \
+                --new-from-merge-base "$BASE_REF" --whole-files ./...
+              exit 0
+            fi
+
+            if [ ! -s "$TMP_DIRS" ]; then
+              echo "No changed e2e Go packages since $BASE_REF -- skipping e2e golangci-lint."
+              exit 0
+            fi
+
+            sort -u "$TMP_DIRS" > "$TMP_SORTED"
+            set --
+            while IFS= read -r pkg_dir; do
+              [ -n "$pkg_dir" ] || continue
+              set -- "$@" "$pkg_dir"
+            done < "$TMP_SORTED"
+
+            golangci-lint run --allow-parallel-runners --config ../.golangci.yml --timeout 10m0s \
+              --new-from-merge-base "$BASE_REF" --whole-files "$@"
+
+      lint-fix-root:
+        description: Run golangci-lint --fix on the root module
+        explicit: true
+        internal: true
+        dependsOn:
+          - install-tools
+        timeout: 15m
+        provider: exec
+        inputs:
+          env:
+            PATH:
+              rslvr: toolPath
+            CGO_ENABLED: "0"
+            GOWORK: "off"
+            GOLANGCI_LINT_CACHE:
+              rslvr: golangciLintCache
+          command: golangci-lint
+          args:
+            - run
+            - --allow-parallel-runners
+            - --fix
+            - ./...
+            - --config
+            - .golangci.yml
+            - --timeout
+            - 10m0s
+
+      lint-fix:
+        description: Run pinned golangci-lint with auto-fix across root and e2e modules
+        explicit: true
+        dependsOn:
+          - lint-fix-root
+        timeout: 15m
+        provider: exec
+        inputs:
+          workingDir: e2e
+          env:
+            PATH:
+              rslvr: toolPath
+            CGO_ENABLED: "0"
+            GOWORK:
+              rslvr: e2eGoWork
+            GOLANGCI_LINT_CACHE:
+              rslvr: golangciLintCache
+          command: golangci-lint
+          args:
+            - run
+            - --allow-parallel-runners
+            - --fix
+            - ./...
+            - --config
+            - ../.golangci.yml
+            - --timeout
+            - 10m0s
+
+      lint-solutions:
+        description: Lint root actions.yaml, solution examples, and integration test solutions
+        explicit: true
+        dependsOn:
+          - build
+          - plugins-warm
+        timeout: 15m
+        provider: exec
+        inputs:
+          env:
+            SCAFCTL_BIN:
+              rslvr: scafctlBin
+          command: |
+            set -e
+            EXCLUDE="bad-solution-yaml/|edge-cases/invalid-|edge-cases/null-resolver/|lint-schema/unknown-field/|lint-schema/unknown-nested-field/|lint-schema/unknown-field.yaml|lint-tmpl-underscore/|lint-stress-test/|lint-resolver-cycle/|lint-missing-template-dependency/|lint-template-nonstandard-ext/|lint-undefined-dependency/|lint-unknown-resolver-reference/|lint-resolve-foreach-missing-in/|lint-undeclared-external-providers/|compose-demo/workflow|compose-demo/resolvers|compose-fidelity/workflow|compose-fidelity/resolvers|compose-fidelity/golden.effective|state/github-state"
+
+            TMP_LIST="$(mktemp)"
+            trap 'rm -f "$TMP_LIST"' EXIT
+            {
+              printf '%s\n' "actions.yaml"
+              find examples/solutions -name '*.yaml' | sort
+              find tests/integration/solutions -name 'solution.yaml' | sort
+            } > "$TMP_LIST"
+
+            TOTAL=0
+            PASSED=0
+            FAILED=0
+            SKIPPED=0
+
+            while IFS= read -r file; do
+              [ -n "$file" ] || continue
+              TOTAL=$((TOTAL + 1))
+              file_norm="$(printf '%s\n' "$file" | tr '\\' '/')"
+              if printf '%s\n' "$file_norm" | grep -qE "$EXCLUDE"; then
+                SKIPPED=$((SKIPPED + 1))
+                continue
+              fi
+              if "$SCAFCTL_BIN" lint -f "$file" --no-color -o quiet >/dev/null 2>&1; then
+                PASSED=$((PASSED + 1))
+              else
+                echo "  FAIL: $file"
+                FAILED=$((FAILED + 1))
+              fi
+            done < "$TMP_LIST"
+
+            echo ""
+            echo "=== Lint Solutions Summary ==="
+            echo "  Total:   $TOTAL"
+            echo "  Passed:  $PASSED"
+            echo "  Failed:  $FAILED"
+            echo "  Skipped: $SKIPPED (intentionally invalid)"
+
+            if [ "$FAILED" -gt 0 ]; then
+              echo ""
+              echo "FAIL: $FAILED solution(s) failed lint"
+              exit 1
+            fi
+            echo ""
+            echo "All solution files passed lint."
+
+      vulncheck:
+        description: Check Go dependencies for known vulnerabilities using pinned govulncheck
+        explicit: true
+        dependsOn:
+          - install-tools
+        timeout: 15m
+        provider: exec
+        inputs:
+          env:
+            PATH:
+              rslvr: toolPath
+            GOWORK: "off"
+          command: govulncheck
+          args:
+            - ./...
+
+      mod-verify:
+        description: Verify Go module checksums
+        explicit: true
+        internal: true
+        provider: exec
+        inputs:
+          env:
+            GOWORK: "off"
+          command: go
+          args:
+            - mod
+            - verify
+
+      security-scan:
+        description: Run Go module verification, govulncheck, and gosec static analysis
+        explicit: true
+        dependsOn:
+          - mod-verify
+          - vulncheck
+        timeout: 15m
+        provider: exec
+        inputs:
+          env:
+            GOWORK: "off"
+          command: |
+            set -e
+            if command -v gosec >/dev/null 2>&1; then
+              gosec -quiet ./...
+            else
+              echo "gosec not found on PATH -- skipping gosec step."
+            fi
+
+      # -----------------------------------------------------------------------
+      # Test, Cross-Compile & Benchmarks
+      # -----------------------------------------------------------------------
+      test:
+        description: Run fast unit and package tests across the root module
+        explicit: true
+        timeout: 15m
+        provider: exec
+        inputs:
+          command: |
+            set -e
+            TMP_XDG="$(mktemp -d)"
+            trap 'rm -rf "$TMP_XDG"' EXIT
+            PKGS="$(GOWORK=off go list ./... | grep -v '/tests/')"
+            XDG_DATA_HOME="$TMP_XDG/.local/share" XDG_CONFIG_HOME="$TMP_XDG/.config" \
+              CGO_ENABLED=0 GOWORK=off go test -count=1 -shuffle=on -timeout 10m $PKGS
+
+      ensure-cover-dir:
+        description: Ensure .cache/cover directory exists before unit coverage runs
+        explicit: true
+        internal: true
+        when:
+          expr: '!filepath.exists(".cache/cover")'
+        provider: directory
+        inputs:
+          operation: mkdir
+          path: .cache/cover
+          createDirs: true
+
+      test-unit:
+        description: Run unit tests with atomic coverage profile
+        explicit: true
+        dependsOn:
+          - ensure-cover-dir
+        timeout: 15m
+        provider: exec
+        inputs:
+          command: |
+            set -e
+            TMP_XDG="$(mktemp -d)"
+            trap 'rm -rf "$TMP_XDG"' EXIT
+            PKGS="$(GOWORK=off go list ./... | grep -v '/tests/')"
+            XDG_DATA_HOME="$TMP_XDG/.local/share" XDG_CONFIG_HOME="$TMP_XDG/.config" \
+              CGO_ENABLED=0 GOWORK=off go test -count=1 -shuffle=on -timeout 10m \
+              -coverprofile=.cache/cover/coverage.txt -covermode=atomic $PKGS
+
+      test-race:
+        description: Run unit tests with the Go race detector enabled
+        explicit: true
+        timeout: 25m
+        provider: exec
+        inputs:
+          command: |
+            set -e
+            TMP_XDG="$(mktemp -d)"
+            trap 'rm -rf "$TMP_XDG"' EXIT
+            PKGS="$(GOWORK=off go list ./... | grep -v '/tests/')"
+            XDG_DATA_HOME="$TMP_XDG/.local/share" XDG_CONFIG_HOME="$TMP_XDG/.config" \
+              CGO_ENABLED=1 GOWORK=off go test -count=1 -race -shuffle=on -timeout 15m $PKGS
+
+      test-integration-api:
+        description: Run API integration tests (with -race when a C toolchain is available)
+        explicit: true
+        dependsOn:
+          - build
+          - plugins-warm
+        timeout: 15m
+        provider: exec
+        inputs:
+          env:
+            GOWORK: "off"
+            SCAFCTL_SECRET_KEY:
+              rslvr: scafctlSecretKey
+          command: |
+            set -e
+            RACE_FLAG=""
+            CGO_VAL="0"
+            if command -v "$(go env CC)" >/dev/null 2>&1; then
+              RACE_FLAG="-race"
+              CGO_VAL="1"
+            fi
+            CGO_ENABLED="$CGO_VAL" go test $RACE_FLAG -count=1 -timeout 10m ./tests/integration/ -run "^TestAPI_"
+
+      test-integration-cli:
+        description: Run all non-API integration tests
+        explicit: true
+        dependsOn:
+          - build
+          - plugins-warm
+        timeout: 15m
+        provider: exec
+        inputs:
+          env:
+            CGO_ENABLED: "0"
+            GOWORK: "off"
+            SCAFCTL_SECRET_KEY:
+              rslvr: scafctlSecretKey
+          command: go
+          args:
+            - test
+            - -count=1
+            - -parallel
+            - "4"
+            - -timeout
+            - 10m
+            - ./tests/integration/
+            - -run
+            - '^Test(|A|AP|API|[^A].*|A[^P].*|AP[^I].*|API[^_].*)$'
+
+      test-functional:
+        description: Run functional solution integration tests
+        explicit: true
+        dependsOn:
+          - build
+          - plugins-warm
+        timeout: 15m
+        provider: exec
+        inputs:
+          env:
+            SCAFCTL_BIN:
+              rslvr: scafctlBin
+            SCAFCTL_SECRET_KEY:
+              rslvr: scafctlSecretKey
+          command: '"$SCAFCTL_BIN"'
+          args:
+            - test
+            - functional
+            - --tests-path
+            - ./tests/integration/solutions
+            - --no-color
+            - -q
+            - --concurrency
+            - "8"
+
+      test-integration:
+        description: Run API, CLI, functional solution, and solution-lint integration suites
+        explicit: true
+        dependsOn:
+          - test-integration-api
+          - test-integration-cli
+          - test-functional
+          - lint-solutions
+        provider: message
+        inputs:
+          message: "Completed API, CLI, functional, and solution-lint integration suites"
+          type: success
+          destination: stderr
+
+      test-e2e:
+        description: Run end-to-end Ginkgo test suites in the e2e module
+        explicit: true
+        dependsOn:
+          - build
+        timeout: 25m
+        provider: exec
+        inputs:
+          workingDir: e2e
+          env:
+            SCAFCTL_SECRET_KEY:
+              rslvr: scafctlSecretKey
+            SCAFCTL_PATH:
+              rslvr: e2eBinaryPath
+            GOWORK:
+              rslvr: e2eGoWork
+          command: go
+          args:
+            - test
+            - -count=1
+            - -shuffle=on
+            - -timeout
+            - 20m
+            - ./...
+
+      cross-compile:
+        description: Verify CGO_ENABLED=0 cross-compilation for one target (goos/goarch) or all release targets
+        explicit: true
+        timeout: 15m
+        forEach:
+          item: target
+          concurrency: 2
+          in:
+            rslvr: crossCompileTargets
+        provider: exec
+        inputs:
+          env:
+            CGO_ENABLED: "0"
+            GOWORK: "off"
+            GOOS:
+              expr: "target.goos"
+            GOARCH:
+              expr: "target.goarch"
+          command: go
+          args:
+            - build
+            - ./...
+
+      bench:
+        description: Run Go benchmarks across selected packages
+        explicit: true
+        timeout: 35m
+        provider: exec
+        inputs:
+          env:
+            CGO_ENABLED: "0"
+            GOWORK: "off"
+          command: go
+          args:
+            - test
+            - "-run=^$"
+            - expr: '"-bench=" + _.benchPattern'
+            - -benchmem
+            - expr: '"-benchtime=" + _.benchTime'
+            - expr: '"-count=" + _.benchCount'
+            - -timeout=30m
+            - rslvr: benchPkg
+
+      # -----------------------------------------------------------------------
+      # Release & Index Generation
+      # -----------------------------------------------------------------------
+      unshallow-git:
+        description: Fetch full git history when running in a shallow clone
+        explicit: true
+        internal: true
+        when:
+          expr: 'filepath.exists(".git/shallow")'
+        provider: exec
+        inputs:
+          command: git
+          args:
+            - fetch
+            - --unshallow
+
+      release:
+        description: Publish a multi-platform release via GoReleaser
+        explicit: true
+        dependsOn:
+          - unshallow-git
+        timeout: 30m
+        provider: exec
+        inputs:
+          command: goreleaser
+          args:
+            expr: >-
+              (_.githubActions == "true" || _.gpgFingerprint != "")
+                ? ["release", "--clean"]
+                : ["release", "--clean", "--skip=sign"]
+
+      ensure-dist-dir:
+        description: Ensure dist directory exists before index generation
+        explicit: true
+        internal: true
+        when:
+          expr: '!filepath.exists("dist")'
+        provider: directory
+        inputs:
+          operation: mkdir
+          path: dist
+          createDirs: true
+
+      build-index-generator:
+        description: Compile scripts/generate_index.go into .tool/generate_index
+        explicit: true
+        internal: true
+        dependsOn:
+          - ensure-tool-dir
+        provider: exec
+        inputs:
+          workingDir: scripts
+          env:
+            CGO_ENABLED: "0"
+            GOWORK: "off"
+          command: go
+          args:
+            - build
+            - -trimpath
+            - -o
+            - rslvr: indexGenBin
+            - generate_index.go
+
+      goreleaser-snapshot:
+        description: Build unsigned local GoReleaser snapshot archives into dist
+        explicit: true
+        internal: true
+        timeout: 30m
+        provider: exec
+        inputs:
+          command: goreleaser
+          args:
+            - release
+            - --snapshot
+            - --clean
+            - --skip=sign
+
+      release-local:
+        description: Build a local snapshot release with GoReleaser and generate dist/index.html
+        explicit: true
+        dependsOn:
+          - goreleaser-snapshot
+          - build-index-generator
+        provider: exec
+        inputs:
+          env:
+            INDEX_GEN_BIN:
+              rslvr: indexGenBin
+          command: '"$INDEX_GEN_BIN"'
+          args:
+            - dist
+
+      goreleaser-check:
+        description: Validate .goreleaser.yaml configuration
+        explicit: true
+        internal: true
+        provider: exec
+        inputs:
+          command: goreleaser
+          args:
+            - check
+
+      release-dry-run:
+        description: Validate GoReleaser configuration and run a snapshot build without publishing
+        explicit: true
+        dependsOn:
+          - goreleaser-check
+        timeout: 30m
+        provider: exec
+        inputs:
+          command: goreleaser
+          args:
+            - release
+            - --snapshot
+            - --clean
+            - --skip=publish
+
+      generate-index:
+        description: Generate dist/index.html from README.md and dist/ release archives
+        explicit: true
+        dependsOn:
+          - ensure-dist-dir
+          - build-index-generator
+        sources:
+          - "actions.yaml"
+          - "README.md"
+          - "scripts/generate_index.go"
+          - "scripts/go.mod"
+          - "scripts/go.sum"
+          - "go.mod"
+          - "go.sum"
+          - "dist/*.{tar.gz,zip}"
+        generates:
+          - "dist/index.html"
+        fingerprint:
+          scope: files
+        provider: exec
+        inputs:
+          env:
+            INDEX_GEN_BIN:
+              rslvr: indexGenBin
+          command: '"$INDEX_GEN_BIN"'
+          args:
+            - dist
+
+      # -----------------------------------------------------------------------
+      # VS Code Extension & Auth Preview
+      # -----------------------------------------------------------------------
+      vscode-install:
+        description: Install npm dependencies for the VS Code extension
+        explicit: true
+        provider: exec
+        inputs:
+          workingDir: editors/vscode
+          command: npm
+          args:
+            - ci
+
+      vscode-build:
+        description: Type-check, lint, test, and bundle the VS Code extension
+        explicit: true
+        provider: exec
+        inputs:
+          workingDir: editors/vscode
+          command: |
+            set -e
+            npm run check
+            npm run lint
+            npm test
+            npm run build
+
+      vscode-package:
+        description: Bundle and package the VS Code extension into scafctl.vsix
+        explicit: true
+        provider: exec
+        inputs:
+          workingDir: editors/vscode
+          command: |
+            set -e
+            npm run build
+            npm run package
+
+      vscode-publish:
+        description: Publish the packaged VS Code extension to Visual Studio Marketplace and Open VSX
+        explicit: true
+        dependsOn:
+          - vscode-package
+        provider: exec
+        inputs:
+          workingDir: editors/vscode
+          env:
+            VSCE_PAT:
+              rslvr: vscePat
+            OVSX_PAT:
+              rslvr: ovsxPat
+          command: |
+            set -e
+            npm run publish:vsce
+            npm run publish:ovsx
+
+      preview-authpage:
+        description: Launch the local OAuth callback page preview gallery
+        explicit: true
+        timeout: 60m
+        provider: exec
+        inputs:
+          env:
+            GOWORK: "off"
+          command: go
+          args:
+            - run
+            - ./examples/auth/callback-preview

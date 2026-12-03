@@ -68,6 +68,6 @@ func main() {
 
 See [Embedder Guide: Custom Browser Authentication Pages](../../docs/design/auth-callback-pages.md)
 for the deferred completion lifecycle, security headers, and `pkg/auth/oauth2`
-direct domain options, or run `task preview:authpage` (see
+direct domain options, or run `scafctl run action preview-authpage` (see
 [callback-preview/README.md](callback-preview/README.md)) to preview all 8
 built-in, embedder, and fallback callback pages locally in your browser.

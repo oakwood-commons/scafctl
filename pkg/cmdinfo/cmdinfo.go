@@ -8,6 +8,7 @@ package cmdinfo
 import (
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -17,6 +18,14 @@ import (
 // compatibility warnings directly to stderr rather than setting cobra.Command.Deprecated,
 // which writes through Cobra's OutOrStderr and contaminates stdout when SetOut is configured.
 const DeprecationAnnotationKey = "deprecated"
+
+// cobraMu serializes inspection calls against Cobra command trees. Cobra's
+// Commands() lazily sorts c.commands in place, Flags() lazily allocates
+// c.flags and c.flagErrorBuf, and pflag's FlagSet.VisitAll() lazily populates
+// sortedFormal without synchronization, which races when callers (such as
+// concurrent MCP tool handlers or parallel subtests) inspect a shared root
+// command.
+var cobraMu sync.Mutex
 
 // CommandInfo holds structured metadata about a single CLI command.
 type CommandInfo struct {
@@ -33,6 +42,9 @@ type CommandInfo struct {
 // all available commands. If leafOnly is true, only commands without children
 // are returned (the actionable commands).
 func CollectCommands(root *cobra.Command, leafOnly bool) []CommandInfo {
+	cobraMu.Lock()
+	defer cobraMu.Unlock()
+
 	var commands []CommandInfo
 	walkCommands(root, "", "", leafOnly, &commands)
 	sort.Slice(commands, func(i, j int) bool {
@@ -126,7 +138,14 @@ type CommandDetail struct {
 
 // FindCommand walks the command tree to find a command by its space-separated
 // path (e.g. "run solution"). Returns nil if no matching command is found.
+//
+// When multiple goroutines share root, callers should inspect the returned
+// command through GetCommandDetail rather than invoking lazy-mutating Cobra
+// methods (such as Commands, Flags, or UseLine) directly.
 func FindCommand(root *cobra.Command, path string) *cobra.Command {
+	cobraMu.Lock()
+	defer cobraMu.Unlock()
+
 	if path == "" {
 		return root
 	}
@@ -157,6 +176,9 @@ func FindCommand(root *cobra.Command, path string) *cobra.Command {
 
 // GetCommandDetail returns structured help for a single command.
 func GetCommandDetail(cmd *cobra.Command) CommandDetail {
+	cobraMu.Lock()
+	defer cobraMu.Unlock()
+
 	detail := CommandDetail{
 		Name:  cmd.CommandPath(),
 		Short: cmd.Short,

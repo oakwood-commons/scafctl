@@ -38,8 +38,10 @@ to conduct the review, not the repo's engineering standards.
    claims: do the new/changed tests exercise the new behavior, the edge
    cases, and the failure paths -- or only the happy path? Run or read the
    test command below if you need to confirm what's actually asserted:
-   `go test ./...` (unit/integration; `task lint:changed` and `task test:e2e`
-   are the repo-gate variants the author runs locally).
+   `go test ./...` (unit/integration; `./dist/scafctl run action lint-changed`,
+   `./dist/scafctl run action test-integration`, and
+   `./dist/scafctl run action test-e2e` are the repo-gate variants the author
+   runs locally).
 
 ## What to weigh heavily
 

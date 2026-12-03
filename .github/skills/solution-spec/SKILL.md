@@ -217,11 +217,30 @@ golden files with `--update-snapshots`.
 - **Bundle root boundary & `solution.lock`**: All static file paths, `bundle.include` globs (required for dynamic `expr:`/`tmpl:` file paths and also used to stage files into `scafctl test` sandboxes), `compose` partials, and symlinks must stay inside the `solution.yaml` directory -- `../` escapes are rejected. Declare external/official plugins in `bundle.plugins` (never built-in providers, enforced by `builtin-in-bundle-plugins`); `package solution` pins digests in `solution.lock` (`lock update` refreshes locks).
 - **Pre-publish & push flow**: Verify with `validate -f ./solution.yaml --strict`, `test -f ./solution.yaml`, `get solution -f ./solution.yaml --usage` (enriched by `metadata.usage`), and `package_solution` (`dry_run: true` by default) / `scafctl package solution --dry-run`. Package and publish with `scafctl package solution -f ./solution.yaml` and `scafctl catalog push <name>@<version> -c <catalog>` (attaches an SPDX 2.3 SBOM referrer by default).
 
-## Built-in Providers
+## Provider Selection & Built-in Providers
 
-For the list of built-in and official providers and their capabilities, call the
-MCP tool **`list_providers`** (and `get_provider_schema` for a provider's I/O).
-This is authoritative and version-accurate.
+For the authoritative, version-accurate catalog of built-in and official
+providers and their input/output schemas, call **`list_providers`** and
+**`get_provider_schema`** before authoring YAML.
+
+Follow this provider-selection hierarchy in both `solution.yaml` and `actions.yaml`:
+
+1. **Deterministic providers first**: Prefer built-in and official providers
+   (`http`, `git`, `github`, `directory`, `file`, `env`, `metadata`,
+   `parameter`, `cel`, `validation`, `oci`, `cosign`) over `exec` for file and
+   directory operations, HTTP/API calls, Git inspection, environment/platform
+   metadata, data transformation, and input validation.
+2. **Native workflow and resolver primitives over shell control flow**: Express
+   branching, iteration, sequencing, and input guards with resolvers,
+   `validate` (`provider: validation`), `when`, `forEach`, and `dependsOn`
+   instead of embedding `if`/`case` blocks, `for` loops, or OS-detection
+   snippets (`uname`, `go env GOHOSTOS`) inside shell scripts.
+3. **`exec` strictly as a fallback escape hatch**: Reserve `exec` for invoking
+   external CLI binaries that have no dedicated provider (`go`, `npm`,
+   `golangci-lint`, `goreleaser`, `kubectl`, `terraform`), passing structured
+   `args` and `env` inputs rather than string-interpolated shell scripts. Note
+   that `exec` is disabled in API server mode, so catalog solutions intended for
+   API execution must avoid `exec` entirely.
 
 ## Key Types (pkg/spec/)
 

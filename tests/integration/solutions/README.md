@@ -19,8 +19,8 @@ scafctl test functional --tests-path tests/integration/solutions --solution "tes
 # List all discovered tests
 scafctl test list --tests-path tests/integration/solutions
 
-# Via task runner (builds binary first)
-task integration
+# Via root actions.yaml (builds binary and warms plugins first)
+scafctl run action test-integration
 ```
 
 ## Structure
@@ -124,7 +124,7 @@ tests/integration/solutions/
 3. Add inline `tests:` with a `_base` template and tagged test cases
 4. Set `testConfig.skipBuiltins` if builtins don't apply
 5. Run `scafctl test functional -f <your-solution.yaml>` to verify
-6. The `task integration` step will automatically discover it
+6. The `scafctl run action test-integration` step will automatically discover it
 
 ## Mock Services
 

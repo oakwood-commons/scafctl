@@ -410,19 +410,26 @@ These concerns are tested at the package unit-test level where appropriate (e.g.
 
 ## CI Usage
 
-CI pipelines use the following task chain:
+CI pipelines execute the repository's root `actions.yaml` across parallel jobs:
 
 ~~~bash
-task test:e2e   # runs: info → lint → test-cover → integration
+./dist/scafctl run action lint             # pinned golangci-lint across root + e2e
+./dist/scafctl run action test-unit        # unit tests with atomic coverage
+./dist/scafctl run action test-race        # unit tests with -race detector
+./dist/scafctl run action test-integration # API, CLI, functional, and solution-lint suites
+./dist/scafctl run action test-e2e         # e2e module Ginkgo suites
+./dist/scafctl run action lint-solutions   # lint actions.yaml, examples, and test solutions
 ~~~
 
 This breaks down into:
 
 | Step | Command | Purpose |
 | ---- | ------- | ------- |
-| Unit tests | `go test ./... -cover` | All package-level unit tests with coverage |
-| Lint | `golangci-lint run` | Static analysis and code quality |
-| Integration | `scafctl test functional --tests-path tests/integration/solutions` | Solution-level functional tests |
+| Unit tests | `./dist/scafctl run action test-unit` | Package-level unit tests with atomic coverage |
+| Race tests | `./dist/scafctl run action test-race` | Package-level unit tests with `-race` detector |
+| Lint | `./dist/scafctl run action lint` | Pinned static analysis across root and `e2e` modules |
+| Integration | `./dist/scafctl run action test-integration` | API, CLI, functional solution, and solution-lint suites |
+| E2E | `./dist/scafctl run action test-e2e` | End-to-end Ginkgo suites in `e2e/` |
 
 For Go integration tests (CLI tests):
 

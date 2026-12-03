@@ -4,6 +4,7 @@
 package cmdinfo
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -262,6 +263,60 @@ func TestGetCommandDetail(t *testing.T) {
 		require.Len(t, items, 1)
 		assert.True(t, items[0].Deprecated)
 	})
+}
+
+func TestCmdInfo_ConcurrentSharedTree(t *testing.T) {
+	t.Parallel()
+
+	// Construct a fresh command tree with deliberately unsorted subcommands and
+	// unvisited flag sets so lazy Cobra/pflag initialization happens inside the
+	// concurrent goroutines below.
+	root := &cobra.Command{Use: "mycli", Short: "Test CLI"}
+	root.PersistentFlags().Bool("debug", false, "Enable debug logging")
+
+	zebra := &cobra.Command{Use: "zebra", Short: "Zebra command"}
+	zebra.Flags().StringP("output", "o", "auto", "Output format")
+
+	alpha := &cobra.Command{Use: "alpha", Short: "Alpha command", Aliases: []string{"a"}}
+	alpha.Flags().StringP("file", "f", "", "Input file")
+	_ = alpha.MarkFlagRequired("file")
+
+	alphaSub := &cobra.Command{Use: "sub [target]", Short: "Alpha subcommand"}
+	alpha.AddCommand(alphaSub)
+	root.AddCommand(zebra, alpha)
+
+	const workers = 12
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(workers)
+
+	for i := range workers {
+		go func(id int) {
+			defer wg.Done()
+			<-start
+			switch id % 3 {
+			case 0:
+				cmds := CollectCommands(root, false)
+				assert.NotEmpty(t, cmds)
+			case 1:
+				cmd := FindCommand(root, "alpha sub")
+				if assert.NotNil(t, cmd) {
+					detail := GetCommandDetail(cmd)
+					assert.Equal(t, "mycli alpha sub", detail.Name)
+				}
+			default:
+				cmd := FindCommand(root, "alpha")
+				if assert.NotNil(t, cmd) {
+					detail := GetCommandDetail(cmd)
+					assert.Equal(t, "mycli alpha", detail.Name)
+					assert.NotEmpty(t, detail.Flags)
+				}
+			}
+		}(i)
+	}
+
+	close(start)
+	wg.Wait()
 }
 
 func BenchmarkGetCommandDetail(b *testing.B) {
