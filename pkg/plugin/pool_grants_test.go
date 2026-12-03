@@ -5,6 +5,7 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/plugin/identity"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
@@ -343,6 +345,51 @@ func TestPool_Grants_PreloadedProcessServesRequestsWithoutGrants(t *testing.T) {
 	assert.Equal(t, int32(0), g.spawns.Load(), "a request that grants nothing reuses the default-deny process")
 }
 
+// A preloaded plugin is exempt from the pool's spawn policy, so replacing it for
+// a request with other grants is only safe when that policy would let the
+// replacement start. Otherwise the replacement is refused after the preloaded
+// process is gone, and every later request loses the provider.
+func TestPool_Grants_PreloadedProcessSurvivesAPolicyThatForbidsRestartingIt(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		policy  func(p *Pool)
+		wantErr error
+	}{
+		{"external plugins disabled", func(p *Pool) { p.opts.disableExternal = true }, ErrExternalDisabled},
+		{"not on the allowlist", func(p *Pool) { p.opts.allowedPlugins = map[string]bool{"other": true} }, ErrPluginNotAllowed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			g := newGrantPool(t)
+			tt.policy(g.pool)
+			g.pool.Adopt("deploy", &Client{name: "deploy", path: "/fake"}, solution.PluginDependency{Name: "deploy", Kind: solution.PluginKindProvider}, []string{"deploy"})
+
+			_, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{deployDep(solution.PluginDependency{AuthHandlers: []string{"github"}})})
+			require.ErrorIs(t, err, tt.wantErr)
+			assert.Equal(t, 403, PoolErrorHTTPStatus(err))
+			assert.Contains(t, err.Error(), "authHandlers")
+			assert.Equal(t, int32(0), g.spawns.Load(), "nothing may be started that the policy forbids")
+
+			g.pool.mu.Lock()
+			entry, ok := g.pool.entries["deploy"]
+			g.pool.mu.Unlock()
+			require.True(t, ok, "the preloaded process is still in the pool")
+			entry.mu.Lock()
+			state := entry.state
+			entry.mu.Unlock()
+			assert.Equal(t, entryReady, state)
+
+			rel, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{deployDep(solution.PluginDependency{})})
+			require.NoError(t, err, "requests that grant nothing keep using it")
+			rel()
+			assert.Equal(t, int32(0), g.spawns.Load())
+		})
+	}
+}
+
 func TestPool_Grants_CacheOnlyPathChecksGrantsToo(t *testing.T) {
 	t.Parallel()
 
@@ -491,6 +538,53 @@ func TestVersionPool_Grants_ConstraintRoutesOnlyConsiderServingVersions(t *testi
 	// An open request could be routed to that 2.x process, so it conflicts.
 	_, err = vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{versionedDep("latest", solution.PluginDependency{})})
 	assert.ErrorIs(t, err, ErrPluginGrantsConflict)
+}
+
+func TestVersionPool_Grants_PreloadedProcessSurvivesAPolicyThatForbidsRestartingIt(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		policy  func(vp *VersionPool)
+		wantErr error
+	}{
+		{"external plugins disabled", func(vp *VersionPool) { vp.opts.disableExternal = true }, ErrExternalDisabled},
+		{"not on the allowlist", func(vp *VersionPool) {
+			vp.opts.allowedPlugins = map[string]catalog.PluginPolicy{"elsewhere": {AllowAll: true}}
+		}, ErrPluginNotAllowed},
+		{"denied", func(vp *VersionPool) {
+			vp.opts.deniedPlugins = NewDenyPolicy("official/plugin")
+		}, ErrPluginDenied},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			vp, spawns, _ := newVersionGrantPool(t)
+			tt.policy(vp)
+			dep := versionedDep("1.0.0", solution.PluginDependency{})
+			id := identity.DependencyToPluginIdentity(dep)
+			vp.Adopt(id, semver.MustParse("1.0.0"), &Client{name: "plugin", path: "/fake/plugin"}, dep, nil)
+
+			_, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{versionedDep("1.0.0", solution.PluginDependency{AuthHandlers: []string{"github"}})})
+			require.ErrorIs(t, err, tt.wantErr)
+			assert.Equal(t, int32(0), spawns.Load(), "nothing may be started that the policy forbids")
+
+			entry := vp.GetByVersion(id, semver.MustParse("1.0.0"))
+			require.NotNil(t, entry, "the preloaded process is still in the pool")
+			entry.mu.Lock()
+			state := entry.state
+			entry.mu.Unlock()
+			assert.Equal(t, entryReady, state)
+			assert.True(t, entry.pinned)
+
+			if !errors.Is(tt.wantErr, ErrPluginDenied) {
+				rel, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
+				require.NoError(t, err, "requests that grant nothing keep using it")
+				rel()
+				assert.Equal(t, int32(0), spawns.Load())
+			}
+		})
+	}
 }
 
 func TestVersionPool_Grants_PreloadedProcessIsReplaced(t *testing.T) {

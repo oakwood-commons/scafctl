@@ -799,6 +799,10 @@ func (vp *VersionPool) ensureOne(ctx context.Context, dep solution.PluginDepende
 // not already present, without taking a reference. Non-provider kinds are
 // skipped. It returns the first error encountered.
 //
+// Ensure holds no reference, so a plugin it loaded can be replaced afterwards
+// (for example by a request that grants it different things); callers that run
+// a plugin use EnsureAndAcquire.
+//
 // Precondition: every provider dependency must already be resolved to a
 // concrete catalog (dep.Catalog != ""). Callers bind short names via ResolveDeps
 // first; an unresolved dependency fails with ErrUnresolvedDependency.

@@ -22,11 +22,39 @@ import (
 // process when nothing is using it (including a preloaded one) and is refused
 // with ErrPluginGrantsConflict while it is serving other requests, the same
 // way a busy process refuses a conflicting version.
+//
+// A preloaded process is exempt from the pool's spawn policy (external plugins
+// disabled, the allowlist, the deny list), so it is replaced only when that
+// policy would let the replacement start; otherwise the request is refused with
+// the policy error and the preloaded process keeps serving the requests whose
+// grants it matches. Replacing it first would lose the provider for every
+// later request.
 
 // grantsConflictError names the plugin that cannot be handed out.
 func grantsConflictError(dep solution.PluginDependency) error {
 	return fmt.Errorf("plugin %q is serving other requests with different env, authHandlers or secrets grants: %w",
 		dep.DisplayName(), ErrPluginGrantsConflict)
+}
+
+// notRestartableError explains that a request needs a plugin process with
+// grants other than those of the running one, and that the pool's policy does
+// not let it start one. The running process is left alone.
+func notRestartableError(dep solution.PluginDependency, policyErr error) error {
+	return fmt.Errorf("plugin %q is running with different env, authHandlers or secrets grants than its declaration lists and may not be started again with them: %w",
+		dep.DisplayName(), policyErr)
+}
+
+// spawnPermitted reports whether the pool's spawn policy lets it start dep
+// again: external plugins enabled and dep on the allowlist. It mirrors the
+// checks spawnLocked makes before it starts a process.
+func (p *Pool) spawnPermitted(dep solution.PluginDependency) error {
+	if p.opts.disableExternal {
+		return ErrExternalDisabled
+	}
+	if !isAllowedByPoolMap(p.opts.allowedPlugins, dep, dep.LocalName()) {
+		return ErrPluginNotAllowed
+	}
+	return nil
 }
 
 // grantsDiffer reports whether the entry serving name was started with grants
@@ -57,6 +85,9 @@ func (p *Pool) verifyGrants(dep solution.PluginDependency, release func()) (retr
 	}
 	if release != nil {
 		release()
+	}
+	if err := p.spawnPermitted(dep); err != nil {
+		return false, notRestartableError(dep, err)
 	}
 	if p.EvictIfIdle(name) {
 		return true, nil
@@ -123,7 +154,11 @@ func servesDep(version *semver.Version, dep solution.PluginDependency) bool {
 }
 
 // grantMismatches returns the live entries of id that could serve dep and were
-// started with grants other than dep's.
+// started with grants other than dep's. The execution registry, not the pool,
+// picks which loaded version runs a latest or range request, so every entry
+// that could be picked must carry dep's grants; a request is therefore refused
+// when a servable entry of another version has other grants and is in use, even
+// if the registry would have picked a different one.
 func (vp *VersionPool) grantMismatches(id pluginIdentity, dep solution.PluginDependency) []*poolEntry {
 	vp.mu.RLock()
 	defer vp.mu.RUnlock()
@@ -187,15 +222,27 @@ func (vp *VersionPool) evictEntryIfIdle(entry *poolEntry) bool {
 }
 
 // reconcileGrants replaces every idle entry of id that could serve dep but was
-// started with other grants, and reports whether one that is still in use (or
-// starting) remains.
-func (vp *VersionPool) reconcileGrants(id pluginIdentity, dep solution.PluginDependency) (conflict bool) {
-	for _, entry := range vp.grantMismatches(id, dep) {
+// started with other grants. It fails without touching any entry when the
+// pool's spawn policy does not let it start dep again, and fails with
+// ErrPluginGrantsConflict when an entry that is in use (or starting) remains.
+func (vp *VersionPool) reconcileGrants(id pluginIdentity, dep solution.PluginDependency) error {
+	mismatched := vp.grantMismatches(id, dep)
+	if len(mismatched) == 0 {
+		return nil
+	}
+	if err := vp.validateEnsure(dep); err != nil {
+		return notRestartableError(dep, err)
+	}
+	conflict := false
+	for _, entry := range mismatched {
 		if !vp.evictEntryIfIdle(entry) {
 			conflict = true
 		}
 	}
-	return conflict
+	if conflict {
+		return grantsConflictError(dep)
+	}
+	return nil
 }
 
 // ensureOneGranted is ensureOne with the grants guarantee: no request is handed
@@ -207,8 +254,8 @@ func (vp *VersionPool) reconcileGrants(id pluginIdentity, dep solution.PluginDep
 func (vp *VersionPool) ensureOneGranted(ctx context.Context, dep solution.PluginDependency, acquire bool) (*poolEntry, bool, error) {
 	id := identity.DependencyToPluginIdentity(dep)
 	for range maxEnsureAttempts {
-		if vp.reconcileGrants(id, dep) {
-			return nil, false, grantsConflictError(dep)
+		if err := vp.reconcileGrants(id, dep); err != nil {
+			return nil, false, err
 		}
 		entry, acquired, err := vp.ensureOne(ctx, dep, acquire)
 		if err != nil {
@@ -220,8 +267,8 @@ func (vp *VersionPool) ensureOneGranted(ctx context.Context, dep solution.Plugin
 		if acquired {
 			vp.releaseEntry(entry)
 		}
-		if vp.reconcileGrants(id, dep) {
-			return nil, false, grantsConflictError(dep)
+		if err := vp.reconcileGrants(id, dep); err != nil {
+			return nil, false, err
 		}
 	}
 	return nil, false, fmt.Errorf("plugin %q: concurrent pool state changed repeatedly during acquisition", dep.DisplayName())

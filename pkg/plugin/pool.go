@@ -389,6 +389,10 @@ func (p *Pool) Adopt(name string, client *Client, dep solution.PluginDependency,
 // Ensure guarantees that all plugins in deps are running and registered in
 // the provider registry. For plugins already in the pool and healthy, this
 // is a no-op. For new plugins, it fetches, spawns, and registers them.
+//
+// Ensure holds no reference, so a plugin it loaded can be replaced afterwards
+// (for example by a request that grants it different things); callers that run
+// a plugin use EnsureAndAcquire.
 func (p *Pool) Ensure(ctx context.Context, deps []solution.PluginDependency) error {
 	for _, dep := range deps {
 		if dep.Kind != solution.PluginKindProvider {
@@ -653,7 +657,8 @@ func (p *Pool) spawnLocked(ctx context.Context, name string, dep solution.Plugin
 		return false, nil
 	}
 
-	// Security: reject if external plugins are disabled entirely.
+	// Security: reject if external plugins are disabled entirely. Pool.spawnPermitted
+	// repeats this check and the allowlist check below; keep them in step.
 	if p.opts.disableExternal {
 		p.mu.Unlock()
 		if replaced != nil {
