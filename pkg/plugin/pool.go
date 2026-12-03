@@ -977,7 +977,7 @@ func (p *Pool) spawn(ctx context.Context, entry *poolEntry, cancel context.Cance
 		// to mutate it when len(p.entries) > 0, and this entry was inserted
 		// under p.mu before this spawn goroutine ran.
 		if cErr := wrapper.Configure(ctx, p.opts.baseConfig); cErr != nil {
-			p.logger.V(1).Info("failed to configure plugin provider",
+			p.logger.V(0).Info("plugin provider skipped: it failed to configure",
 				"plugin", entry.dep.DisplayName(), "provider", provName, "error", cErr)
 			continue
 		}

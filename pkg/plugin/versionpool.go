@@ -695,7 +695,7 @@ func (vp *VersionPool) registerProviders(ctx context.Context, entry *poolEntry, 
 		// failure can never leave a live registration behind whose client the
 		// pool later kills.
 		if cErr := wrapper.Configure(ctx, vp.opts.baseConfig); cErr != nil {
-			vp.logger.V(1).Info("failed to configure provider wrapper",
+			vp.logger.V(0).Info("plugin provider skipped: it failed to configure",
 				"plugin", entry.id.Name(), "provider", provName, "error", cErr)
 			continue
 		}
