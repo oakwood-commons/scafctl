@@ -1,0 +1,104 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: test-state-sensitive-parameters
+  version: 1.0.0
+  description: |
+    A parameter read by a resolver marked sensitive: true is persisted masked.
+    The value passed with -r never reaches the state file, neither in the saved
+    parameter set nor in the record of the invocation, and the masked entry is
+    not replayed as the parameter on the next run.
+
+state:
+  enabled: true
+  load:
+    provider: file
+    inputs:
+      path: state.json
+  save:
+    - extends: load
+
+spec:
+  resolvers:
+    token:
+      description: A secret supplied on the command line
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: token
+          - provider: static
+            inputs:
+              value: no-token
+
+    env:
+      description: An ordinary parameter that is saved and replayed
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+          - provider: static
+            inputs:
+              value: dev
+
+  testing:
+    cases:
+      _base:
+        description: Base template for sensitive parameter state tests
+        command: [run, resolver]
+        args: ["-o", "json"]
+        tags: [state, sensitive]
+        assertions:
+          - expression: __exitCode == 0
+
+      sensitive-parameter-masked-in-state:
+        description: The secret is replaced by the placeholder while ordinary parameters are saved as passed
+        extends: [_base]
+        tags: [smoke]
+        args: ["-o", "json", "-r", "token=hunter2-secret", "-r", "env=prod"]
+        assertions:
+          - expression: __output.token == "hunter2-secret"
+            message: "The run itself must still see the real value"
+          - expression: __files["state.json"].exists
+            message: "State must be saved"
+          - expression: __files["state.json"].content.contains("hunter2-secret") == false
+            message: "The secret must appear nowhere in the state file"
+          - expression: json.unmarshal(__files["state.json"].content).parameters.token == "[REDACTED]"
+            message: "The saved parameter set must carry the placeholder"
+          - expression: json.unmarshal(__files["state.json"].content).command.parameters.token == "[REDACTED]"
+            message: "The invocation record must carry the placeholder"
+          - expression: json.unmarshal(__files["state.json"].content).parameters.env == "prod"
+            message: "Ordinary parameters are saved as passed"
+
+      masked-parameter-is-not-replayed:
+        description: A placeholder saved by an earlier run is treated as not supplied
+        extends: [_base]
+        init:
+          - command: >-
+              printf '{"schemaVersion":3,"metadata":{"solution":"test-state-sensitive-parameters","version":"1.0.0","createdAt":"2025-01-01T00:00:00Z","lastUpdatedAt":"2025-01-01T00:00:00Z","runtime":{"engine":{"name":"scafctl","version":"dev"},"cli":{"name":"scafctl","version":"dev"}}},"command":{"subcommand":"run resolver","parameters":{}},"parameters":{"env":"staging","token":"[REDACTED]"},"resolvers":{},"fingerprints":{}}'
+              > $SCAFCTL_SANDBOX_DIR/state.json
+        assertions:
+          - expression: __output.env == "staging"
+            message: "The ordinary parameter replays from state"
+          - expression: __output.token == "no-token"
+            message: "The placeholder must not be handed to the resolver as the parameter"
+
+      masked-parameter-passed-again:
+        description: A value passed again wins and is masked again on save
+        extends: [_base]
+        args: ["-o", "json", "-r", "token=second-secret"]
+        init:
+          - command: >-
+              printf '{"schemaVersion":3,"metadata":{"solution":"test-state-sensitive-parameters","version":"1.0.0","createdAt":"2025-01-01T00:00:00Z","lastUpdatedAt":"2025-01-01T00:00:00Z","runtime":{"engine":{"name":"scafctl","version":"dev"},"cli":{"name":"scafctl","version":"dev"}}},"command":{"subcommand":"run resolver","parameters":{}},"parameters":{"env":"staging","token":"[REDACTED]"},"resolvers":{},"fingerprints":{}}'
+              > $SCAFCTL_SANDBOX_DIR/state.json
+        assertions:
+          - expression: __output.token == "second-secret"
+          - expression: __output.env == "staging"
+          - expression: __files["state.json"].content.contains("second-secret") == false
+            message: "The new secret must not reach the state file either"
+          - expression: json.unmarshal(__files["state.json"].content).parameters.token == "[REDACTED]"
