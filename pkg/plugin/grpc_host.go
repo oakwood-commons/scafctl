@@ -762,10 +762,15 @@ func (d *HostServiceDeps) isAuthHandlerAllowed(handler string) bool {
 	return false
 }
 
-// authHandlerGrantHint names the YAML that grants a denied handler.
+// authHandlerGrantHint names the YAML that grants a denied handler. A request
+// that names no handler asks for the host's default, which a grant set never
+// covers, so the hint tells the author to name one in the provider inputs.
 func (d *HostServiceDeps) authHandlerGrantHint(handler string) string {
 	if handler == "" {
-		handler = "(default)"
+		if d.PluginName != "" {
+			return fmt.Sprintf("plugin %q is not granted the default auth handler: name a handler in the provider inputs and add it to bundle.plugins[name=%s].authHandlers", d.PluginName, d.PluginName)
+		}
+		return "the default auth handler is not granted to this plugin: name a handler in the provider inputs and add it to its bundle.plugins[].authHandlers"
 	}
 	if d.PluginName != "" {
 		return fmt.Sprintf("plugin %q is not granted auth handler %q: add it to bundle.plugins[name=%s].authHandlers", d.PluginName, handler, d.PluginName)
@@ -1828,16 +1833,17 @@ func deniedSecretPrefixesFromContext(ctx context.Context) []string {
 // AuthHandlerPlugin clients):
 //
 //   - secrets stay read-only and the internal namespaces stay denied;
-//   - the granted secret patterns become an explicit allow set (non-nil, so
-//     empty = deny all) labeled with the plugin's name for denial messages;
-//   - the auth handler allow becomes a non-nil explicit grant set (default
-//     deny: an empty set denies every handler), preserving any unrestricted
-//     nil an embedder deliberately left on src ONLY when the embedder never
-//     passes grant options.
+//   - when the client was given secret grants (WithSecretGrants), they become
+//     an explicit allow set (non-nil, so empty = deny all) labeled with the
+//     plugin's name for denial messages;
+//   - when the client was given auth handler grants (WithAuthHandlerGrants),
+//     they become an explicit grant set the same way.
 //
-// src's own AllowedAuthHandlers / AllowedSecretPatterns survive when the
-// caller set neither grant option, so an embedder composing deps by hand
-// keeps full control.
+// A grant option the caller did not pass leaves src's own list untouched, so
+// an embedder composing HostServiceDeps by hand keeps full control: nil is
+// unrestricted. The host's own spawn sites always pass both options (see
+// ProviderClientOptions and GrantClientOptions), which is what makes a
+// provider plugin default-deny.
 func providerPluginHostDeps(src *HostServiceDeps, o clientOptions) *HostServiceDeps {
 	if src == nil {
 		return nil
@@ -1852,9 +1858,6 @@ func providerPluginHostDeps(src *HostServiceDeps, o clientOptions) *HostServiceD
 			grantedSecrets = []string{}
 		}
 		cp.AllowedSecretPatterns = grantedSecrets
-	} else if cp.AllowedSecretPatterns == nil {
-		// Provider plugins without an explicit grant set see no user secrets.
-		cp.AllowedSecretPatterns = []string{}
 	}
 	if o.authGrantSet {
 		if cp.PluginName == "" || cp.PluginName == o.secretGrantPluginName {
@@ -1868,9 +1871,6 @@ func providerPluginHostDeps(src *HostServiceDeps, o clientOptions) *HostServiceD
 			granted = []string{}
 		}
 		cp.AllowedAuthHandlers = granted
-	} else if cp.AllowedAuthHandlers == nil {
-		// Provider plugins without an explicit grant set see no handlers.
-		cp.AllowedAuthHandlers = []string{}
 	}
 
 	denied := make([]string, 0, len(src.DeniedSecretPrefixes)+len(src.providerDeniedPrefixes)+2)

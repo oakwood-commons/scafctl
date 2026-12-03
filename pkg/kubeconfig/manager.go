@@ -6,6 +6,7 @@ package kubeconfig
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
@@ -103,13 +104,7 @@ func (m *Manager) ensure(ctx context.Context) (provider.Provider, error) {
 	pluginCfg := &plugin.ProviderConfig{
 		BinaryName: m.binaryName,
 	}
-	clientOpts := plugin.AuthClientOptsFromContext(ctx)
-	// The kubeconfig provider is a provider plugin spawned outside a solution
-	// declaration, so it carries no per-solution grants: like every provider
-	// plugin on a CLI path it gets the sanitized environment (base allowlist
-	// plus the operator's plugins.env.allow grants) and default-deny
-	// credentials.
-	clientOpts = append(clientOpts, plugin.SanitizedEnvOptions(ctx)...)
+	clientOpts := providerClientOptions(ctx)
 	before := nameSet(m.registry.List())
 	clients, err := plugin.RegisterFetchedPlugins(ctx, m.registry, results, pluginCfg, clientOpts...)
 	if err != nil {
@@ -131,6 +126,25 @@ func (m *Manager) ensure(ctx context.Context) (provider.Provider, error) {
 	}
 	m.resolved = prov
 	return prov, nil
+}
+
+// kubeconfigEnvVar is the variable the kubeconfig provider reads to find the
+// file to edit when no path is given, the same way kubectl does.
+const kubeconfigEnvVar = "KUBECONFIG"
+
+// providerClientOptions returns the client options for the kubeconfig provider
+// plugin. It is a provider plugin spawned outside a solution declaration, so it
+// carries no per-solution grants: like every provider plugin on a CLI path it
+// gets the sanitized environment (base allowlist plus the operator's
+// plugins.env.allow grants) and default-deny credentials. It is additionally
+// granted KUBECONFIG, because the file the provider edits is the one that
+// variable names, exactly as for kubectl.
+func providerClientOptions(ctx context.Context) []plugin.ClientOption {
+	return slices.Concat(
+		plugin.AuthClientOptsFromContext(ctx),
+		plugin.ProviderClientOptions(ctx),
+		[]plugin.ClientOption{plugin.WithEnvGrants(kubeconfigEnvVar)},
+	)
 }
 
 // WriteKubeconfig merges and writes a kubeconfig exec-credential entry. When

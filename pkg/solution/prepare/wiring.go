@@ -85,12 +85,14 @@ func OptionsFromContext(ctx context.Context, w CLIWiring) ([]Option, error) {
 		opts = append(opts, WithClientOptions(plugin.WithGRPCMaxMessageSize(cfg.Plugins.GRPCMaxMessageSize)))
 	}
 
-	// Provider plugin processes get a sanitized environment by default: the
-	// base allowlist plus the operator's global plugins.env.allow grants.
-	// Per-plugin grants (bundle.plugins[].env) are appended by the
-	// registration paths that know the dependency. MCP-style interactive
-	// hosts do not go through this wiring and keep the full environment.
-	opts = append(opts, WithClientOptions(plugin.SanitizedEnvOptions(ctx)...))
+	// Provider plugin processes get a sanitized environment and no auth
+	// handler or secret access by default: the base allowlist plus the
+	// operator's global plugins.env.allow grants, and empty credential grant
+	// sets. Per-plugin grants (bundle.plugins[].env, authHandlers, secrets)
+	// are appended by the registration paths that know the dependency.
+	// MCP-style interactive hosts do not go through this wiring and keep the
+	// full environment.
+	opts = append(opts, WithClientOptions(plugin.ProviderClientOptions(ctx)...))
 
 	// Wire auth host deps so that plugin providers can request auth tokens
 	// from the host process via gRPC HostService.

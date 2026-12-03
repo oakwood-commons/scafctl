@@ -456,7 +456,7 @@ func (r sandboxWrappingExternalRegistry) RegisterExternal(p provider.Provider, o
 }
 
 func preloadServerClientOpts(ctx context.Context, grpcMaxMsgSize int) []plugin.ClientOption {
-	opts := plugin.SanitizedEnvOptions(ctx)
+	opts := plugin.ProviderClientOptions(ctx)
 	opts = append(opts, plugin.AuthClientOptsFromContext(ctx)...)
 	if grpcMaxMsgSize > 0 {
 		opts = append(opts, plugin.WithGRPCMaxMessageSize(grpcMaxMsgSize))
