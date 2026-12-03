@@ -118,10 +118,13 @@ func TestIntegration_ReservedShorthands_ForceFlagsRejectShortF(t *testing.T) {
 		})
 	}
 
-	// Explicit --force continues to work on non-interactive commands.
-	stdout, stderr, exitCode := runScafctlWithEnv(t, env, "cache", "clear", "--force", "-o", "json")
+	// Confirmation bypass uses --yes (-y); long-only --force continues to work on overwrite commands.
+	stdout, stderr, exitCode := runScafctlWithEnv(t, env, "cache", "clear", "--yes", "-o", "json")
 	require.Equal(t, 0, exitCode, "stderr: %s", stderr)
 	assert.Contains(t, stdout, `"removedFiles"`)
+
+	_, stderr, exitCode = runScafctlWithEnv(t, env, "catalog", "remote", "add", "mirror", "--type", "filesystem", "--path", tmpDir, "--force")
+	require.Equal(t, 0, exitCode, "stderr: %s", stderr)
 
 	// Ensure tmpDir stays clean of accidental files named after flags.
 	_, err := os.Stat(filepath.Join(tmpDir, "-f"))

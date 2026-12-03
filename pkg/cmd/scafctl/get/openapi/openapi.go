@@ -137,6 +137,6 @@ func (o *Options) Run(ctx context.Context) error {
 		return nil
 	}
 
-	w.Plainln(string(data))
+	w.Dataln(string(data))
 	return nil
 }

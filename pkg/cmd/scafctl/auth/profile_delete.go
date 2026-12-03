@@ -13,13 +13,14 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
 
 // CommandProfileDelete creates the 'auth profile delete' command.
-func CommandProfileDelete(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *cobra.Command {
-	var force bool
+func CommandProfileDelete(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	var yes bool
 
 	cmd := &cobra.Command{
 		Use:   "delete <handler> <profile>",
@@ -37,8 +38,8 @@ func CommandProfileDelete(cliParams *settings.Run, _ *terminal.IOStreams, _ stri
 			  # Delete the staging profile for GitHub
 			  scafctl auth profile delete github staging
 
-			  # Force delete without confirmation
-			  scafctl auth profile delete github staging --force
+			  # Delete without confirmation prompt
+			  scafctl auth profile delete github staging --yes
 		`), settings.CliBinaryName, cliParams.BinaryName),
 		SilenceUsage: true,
 		Args:         cobra.ExactArgs(2),
@@ -107,6 +108,28 @@ func CommandProfileDelete(cliParams *settings.Run, _ *terminal.IOStreams, _ stri
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 
+			if !yes {
+				in := input.FromContext(ctx)
+				if in == nil && ioStreams != nil {
+					in = input.New(ioStreams, cliParams).WithContext(ctx)
+				}
+				if in == nil {
+					return fmt.Errorf("input not initialized in context")
+				}
+				confirmed, confirmErr := in.Confirm(input.NewConfirmOptions().
+					WithPrompt(fmt.Sprintf("Delete auth profile %q for %s?", profileName, handlerName)).
+					WithDefault(false))
+				if confirmErr != nil {
+					err = fmt.Errorf("failed to read confirmation: %w", confirmErr)
+					w.Errorf("%v", err)
+					return exitcode.WithCode(err, exitcode.GeneralError)
+				}
+				if !confirmed {
+					w.Info("Profile deletion cancelled.")
+					return nil
+				}
+			}
+
 			// Save config
 			if err := mgr.Save(); err != nil {
 				err = fmt.Errorf("failed to save config: %w", err)
@@ -120,10 +143,10 @@ func CommandProfileDelete(cliParams *settings.Run, _ *terminal.IOStreams, _ stri
 			ctx = auth.WithProfileResolved(auth.WithProfile(ctx, profileName))
 			handler, handlerErr := getHandler(ctx, handlerName)
 			if handlerErr == nil {
-				if logoutErr := handler.Logout(ctx); logoutErr != nil && !force {
+				if logoutErr := handler.Logout(ctx); logoutErr != nil {
 					w.Warningf("Profile removed from config but failed to clear credentials: %v", logoutErr)
 				}
-			} else if !force {
+			} else {
 				w.Warningf("Profile removed from config but could not clear credentials: %v", handlerErr)
 			}
 
@@ -132,7 +155,7 @@ func CommandProfileDelete(cliParams *settings.Run, _ *terminal.IOStreams, _ stri
 		},
 	}
 
-	cmd.Flags().BoolVar(&force, "force", false, "Suppress warnings when credentials cannot be cleared")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip confirmation prompt")
 
 	return cmd
 }

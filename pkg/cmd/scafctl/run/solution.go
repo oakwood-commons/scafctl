@@ -951,18 +951,14 @@ func (o *SolutionOptions) writeDryRunOutput(ctx context.Context, report *dryrun.
 		if err != nil {
 			return fmt.Errorf("failed to marshal dry-run report: %w", err)
 		}
-		if w != nil {
-			w.Plainln(string(data))
-		}
+		w.Dataln(string(data))
 		return nil
 	case "yaml":
 		data, err := yaml.Marshal(report)
 		if err != nil {
 			return fmt.Errorf("failed to marshal dry-run report: %w", err)
 		}
-		if w != nil {
-			w.Plain(string(data))
-		}
+		w.Data(string(data))
 		return nil
 	case "tree":
 		reportMap, err := kvx.StructToMap(report)
@@ -1389,9 +1385,7 @@ func (o *SolutionOptions) writeStructuredData(ctx context.Context, outputData ma
 		return fmt.Errorf("failed to marshal output: %w", marshalErr)
 	}
 
-	if w := writer.FromContext(ctx); w != nil {
-		w.Plainln(string(data))
-	}
+	writer.FromContext(ctx).Dataln(string(data))
 	return nil
 }
 
@@ -1556,7 +1550,7 @@ func (o *SolutionOptions) writeActionTestOutput(ctx context.Context, result *act
 	}
 
 	if w := writer.FromContext(ctx); w != nil {
-		w.Plain(string(yamlData))
+		w.Data(string(yamlData))
 		if genResult.SnapshotWritten {
 			w.WarnStderrf("Snapshot written: %s", genResult.SnapshotPath)
 		}

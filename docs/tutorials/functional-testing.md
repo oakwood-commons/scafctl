@@ -1268,6 +1268,9 @@ scafctl test l -f solution.yaml
 | `--file` | `-f` | — | Path to a single solution file |
 | `--tests-path` | | — | Directory to scan for solution files |
 | `--output` | `-o` | `table` | Output format: `table`, `json`, `yaml`, `quiet` |
+| `--interactive` | `-i` | `false` | Launch interactive viewer to explore results (requires terminal) |
+| `--expression` | `-e` | -- | CEL expression to filter/transform output data |
+| `--where` | `-w` | -- | Per-item CEL boolean filter for test result rows (e.g., `_.status == "fail"`) |
 | `--report-file` | | — | Path to write JUnit XML report |
 | `--update-snapshots` | | `false` | Update golden files instead of comparing |
 | `--sequential` | | `false` | Run tests sequentially (sugar for `-j 1`) |
@@ -1283,7 +1286,7 @@ scafctl test l -f solution.yaml
 | `--verbose` | `-v` | `false` | Show full command, init output, and assertion counts |
 | `--keep-sandbox` | | `false` | Preserve sandbox directories after test execution |
 | `--no-progress` | | `false` | Disable live progress spinners during test execution |
-| `--watch` | `-w` | `false` | Watch solution files for changes and re-run tests |
+| `--watch` | | `false` | Watch solution files for changes and re-run tests |
 
 ### `scafctl test list`
 
@@ -1292,6 +1295,9 @@ scafctl test l -f solution.yaml
 | `--file` | `-f` | — | Path to a single solution file |
 | `--tests-path` | | — | Directory to scan for solution files |
 | `--output` | `-o` | `table` | Output format: `table`, `json`, `yaml`, `quiet` |
+| `--interactive` | `-i` | `false` | Launch interactive viewer to explore results (requires terminal) |
+| `--expression` | `-e` | -- | CEL expression to filter/transform output data |
+| `--where` | `-w` | -- | Per-item CEL boolean filter for test result rows (e.g., `_.status == "fail"`) |
 | `--include-builtins` | | `false` | Include builtin tests in the listing |
 | `--tag` | | — | Filter by tag (repeatable) |
 | `--solution` | | — | Filter by solution name glob (repeatable) |
@@ -1309,7 +1315,7 @@ tests, giving you a tight feedback loop during development.
 scafctl test functional -f solution.yaml --watch
 ```
 
-The `--watch` (or `-w`) flag:
+The `--watch` flag:
 1. Runs all matched tests immediately
 2. Watches the solution file, compose files, and parent directories
 3. On file change, debounces rapid writes (300ms), then re-runs tests

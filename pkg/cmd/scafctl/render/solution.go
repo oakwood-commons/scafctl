@@ -830,9 +830,7 @@ func (o *SolutionOptions) writeOutput(ctx context.Context, data []byte) error {
 		return o.writeToFile(data)
 	}
 
-	if w := writer.FromContext(ctx); w != nil {
-		w.Plainln(string(data))
-	}
+	writer.FromContext(ctx).Dataln(string(data))
 	return nil
 }
 
@@ -848,9 +846,7 @@ func (o *SolutionOptions) writeEffectiveOutput(ctx context.Context, data []byte)
 		return os.WriteFile(o.OutputFile, data, 0o600)
 	}
 
-	if w := writer.FromContext(ctx); w != nil {
-		w.Plain(string(data))
-	}
+	writer.FromContext(ctx).Data(string(data))
 	return nil
 }
 
@@ -894,7 +890,7 @@ func (o *SolutionOptions) writeTestOutput(ctx context.Context, rendered []byte) 
 	}
 
 	if w := writer.FromContext(ctx); w != nil {
-		w.Plain(string(yamlData))
+		w.Data(string(yamlData))
 		if result.SnapshotWritten {
 			w.WarnStderrf("Snapshot written: %s", result.SnapshotPath)
 		}

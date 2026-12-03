@@ -129,10 +129,10 @@ You will be prompted to confirm:
 
 ### Skip Confirmation
 
-Use `--force` to skip the confirmation prompt in scripts or CI/CD pipelines:
+Use `-y` / `--yes` to skip the confirmation prompt in scripts or CI/CD pipelines:
 
 ~~~shell
-scafctl cache clear --force
+scafctl cache clear --yes
 ~~~
 
 ### Clear Specific Cache Type
@@ -141,16 +141,16 @@ Clear only a specific type of cache using `--kind`:
 
 ~~~shell
 # Clear only HTTP cache
-scafctl cache clear --kind http --force
+scafctl cache clear --kind http --yes
 
 # Clear only build cache
-scafctl cache clear --kind build --force
+scafctl cache clear --kind build --yes
 
 # Clear only cached plugin binaries
-scafctl cache clear --kind plugins --force
+scafctl cache clear --kind plugins --yes
 
 # Clear all caches (default)
-scafctl cache clear --kind all --force
+scafctl cache clear --kind all --yes
 ~~~
 
 ### Clear by Pattern
@@ -159,10 +159,10 @@ Clear cache entries matching a glob pattern (`*`, `?`):
 
 ~~~shell
 # Clear cached HTTP entries matching "*github*"
-scafctl cache clear --kind http --name "*github*" --force
+scafctl cache clear --kind http --name "*github*" --yes
 
 # Clear cached plugin binaries matching "github*"
-scafctl cache clear --kind plugins --name "github*" --force
+scafctl cache clear --kind plugins --name "github*" --yes
 ~~~
 
 ### JSON Output
@@ -170,7 +170,7 @@ scafctl cache clear --kind plugins --name "github*" --force
 Get structured output for scripting:
 
 ~~~shell
-scafctl cache clear --force -o json
+scafctl cache clear --yes -o json
 ~~~
 
 Output:
@@ -190,7 +190,7 @@ Output:
 If an HTTP provider is returning outdated data, clear the HTTP cache:
 
 ~~~shell
-scafctl cache clear --kind http --force
+scafctl cache clear --kind http --yes
 ~~~
 
 ### Reclaiming Plugin Disk Space
@@ -198,7 +198,7 @@ scafctl cache clear --kind http --force
 Remove unused cached plugin binaries (active plugin binaries currently in use by another process are skipped safely with a warning on stderr):
 
 ~~~shell
-scafctl cache clear --kind plugins --force
+scafctl cache clear --kind plugins --yes
 ~~~
 
 ### Automated Cleanup in CI/CD
@@ -206,7 +206,7 @@ scafctl cache clear --kind plugins --force
 ~~~yaml
 # GitHub Actions example
 - name: Clear scafctl cache
-  run: scafctl cache clear --force
+  run: scafctl cache clear --yes
 
 - name: Run solution
   run: scafctl run solution deploy -r env=staging
@@ -221,7 +221,7 @@ scafctl cache clear --kind plugins --force
 # deploy.sh
 
 # Clear all caches for fresh data
-scafctl cache clear --force
+scafctl cache clear --yes
 
 # Run deployment
 scafctl run solution deploy -r env=production
@@ -233,7 +233,7 @@ scafctl run solution deploy -r env=production
 # deploy.ps1
 
 # Clear all caches for fresh data
-scafctl cache clear --force
+scafctl cache clear --yes
 
 # Run deployment
 scafctl run solution deploy -r env=production
@@ -259,7 +259,7 @@ Clear cached content.
 |------|-------|-------------|
 | `--kind` | `-k` | Cache type to clear: `all`, `http`, `build`, `plugins` |
 | `--name` | `-n` | Glob pattern to match cache entries |
-| `--force` | | Skip confirmation prompt |
+| `--yes` | `-y` | Skip confirmation prompt |
 | `--output` | `-o` | Output format: `auto`, `table`, `json`, `yaml`, `quiet` |
 
 ## Build Cache
@@ -276,7 +276,7 @@ scafctl package solution -f my-solution.yaml
 scafctl package solution -f my-solution.yaml --no-cache
 
 # Clear build cache
-scafctl cache clear --kind build --force
+scafctl cache clear --kind build --yes
 ~~~
 
 ### Configuration
@@ -291,7 +291,7 @@ build:
 
 ## Plugin Cache & Local Catalog
 
-- **Plugin Cache (`~/.cache/scafctl/plugins`)**: Stores downloaded provider and auth-handler binaries keyed by artifact name, registry hash, version, and platform. Clear all or matching plugin binaries with `scafctl cache clear --kind plugins [--name <pattern>] --force`, or prune older versions with `scafctl plugins prune`.
+- **Plugin Cache (`~/.cache/scafctl/plugins`)**: Stores downloaded provider and auth-handler binaries keyed by artifact name, registry hash, version, and platform. Clear all or matching plugin binaries with `scafctl cache clear --kind plugins [--name <pattern>] --yes`, or prune older versions with `scafctl plugins prune`.
 - **Local Catalog (`~/.local/share/scafctl/catalog`)**: Stores packaged and pulled solution bundles for offline execution. When a remote solution is pulled into the local catalog, `scafctl` logs `Pulled <name>@<version> from <catalog>` to `stderr` (and logs local-catalog cache hits under `--verbose`). Inspect or remove local catalog entries with `scafctl catalog list` and `scafctl catalog delete`.
 
 ## Next Steps

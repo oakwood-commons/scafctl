@@ -29,10 +29,11 @@ type Writer struct {
 	exitFunc  func(code int)
 	isErrTTY  func() bool
 
-	// humanToStderr routes human-facing messages (success/info/warning/
+	// humanToStderr routes human-facing messages (success/info/subline/
 	// section-header/debug/plain) to stderr instead of stdout. It is set via
 	// WithHumanToStderr for commands that emit structured data on stdout
 	// (e.g., -o json) and must keep progress noise off that stream.
+	// Warning and error messages always write to stderr unconditionally.
 	humanToStderr bool
 }
 
@@ -111,16 +112,17 @@ func (w *Writer) SuccessStderrf(format string, args ...any) {
 	w.SuccessStderr(fmt.Sprintf(format, args...))
 }
 
-// Warning writes a warning message to stdout (or stderr when WithHumanToStderr is set).
+// Warning writes a warning message to stderr so diagnostic notices never
+// corrupt piped or structured stdout output.
 // Respects --quiet and --no-color flags.
 func (w *Writer) Warning(msg string) {
-	if w.IsQuiet() {
+	if w == nil || w.IsQuiet() || w.ioStreams == nil || w.ioStreams.ErrOut == nil {
 		return
 	}
-	fmt.Fprintln(w.humanOut(), output.WarningMessage(msg, w.NoColor()))
+	fmt.Fprintln(w.ioStreams.ErrOut, output.WarningMessage(msg, w.NoColor()))
 }
 
-// Warningf writes a formatted warning message to stdout.
+// Warningf writes a formatted warning message to stderr.
 // Respects --quiet and --no-color flags.
 func (w *Writer) Warningf(format string, args ...any) {
 	w.Warning(fmt.Sprintf(format, args...))
@@ -463,4 +465,24 @@ func (w *Writer) NoColor() bool {
 // IsQuiet returns true if quiet mode is enabled.
 func (w *Writer) IsQuiet() bool {
 	return w != nil && w.cliParams != nil && w.cliParams.IsQuiet
+}
+
+// Data writes machine-consumed payload directly to stdout (ioStreams.Out),
+// bypassing WithHumanToStderr routing while still honoring --quiet and nil
+// safety.
+func (w *Writer) Data(data string) {
+	if w == nil || w.IsQuiet() || w.ioStreams == nil || w.ioStreams.Out == nil {
+		return
+	}
+	fmt.Fprint(w.ioStreams.Out, data)
+}
+
+// Dataln writes machine-consumed payload followed by a newline directly to
+// stdout (ioStreams.Out), bypassing WithHumanToStderr routing while still
+// honoring --quiet and nil safety.
+func (w *Writer) Dataln(data string) {
+	if w == nil || w.IsQuiet() || w.ioStreams == nil || w.ioStreams.Out == nil {
+		return
+	}
+	fmt.Fprintln(w.ioStreams.Out, data)
 }

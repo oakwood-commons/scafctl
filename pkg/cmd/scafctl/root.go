@@ -371,6 +371,7 @@ func NewRootOptions() *RootOptions {
 // are released even when RunE returns an error (cobra skips PersistentPostRun
 // in that case). The function is idempotent and safe to call multiple times.
 func Root(opts *RootOptions) (*cobra.Command, func()) {
+	RegisterDefaults()
 	if opts == nil {
 		opts = NewRootOptions()
 	}
@@ -689,9 +690,18 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 
 			// Create centralized writer and input, then attach to context.
 			// Uses the same ioStreams instance passed to subcommand constructors.
-			w := writer.New(ioStreams, cliParams, writerOpts...)
-			in := input.New(ioStreams, cliParams)
-			ctx := context.Background()
+			// When the active subcommand emits a structured or machine-consumed
+			// document on stdout, route human status lines to stderr so stdout stays pure.
+			runWriterOpts := slices.Clone(writerOpts)
+			if shouldRouteHumanToStderr(execCmd) {
+				runWriterOpts = append(runWriterOpts, writer.WithHumanToStderr())
+			}
+			w := writer.New(ioStreams, cliParams, runWriterOpts...)
+			ctx := execCmd.Context()
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			in := input.New(ioStreams, cliParams).WithContext(ctx)
 			ctx = paths.WithAppName(ctx, binaryName)
 			ctx = settings.IntoContext(ctx, cliParams)
 			ctx = logger.WithLogger(ctx, lgr)

@@ -83,7 +83,7 @@ func CommandSwitch(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 
 				if len(profiles) == 0 && activeProfile == "" {
 					w.Infof("No profiles configured for %s.", handlerName)
-					w.Infof("Use '%s auth login %s --profile <name>' to create a profile.", cliParams.BinaryName, handlerName)
+					w.Sublinef("Use '%s auth login %s --profile <name>' to create a profile.", cliParams.BinaryName, handlerName)
 					return nil
 				}
 
@@ -91,11 +91,11 @@ func CommandSwitch(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 				allProfiles := append([]string{auth.BuiltinProfileName}, profiles...)
 				sort.Strings(allProfiles[1:])
 				for _, p := range allProfiles {
-					marker := "  "
+					marker := ""
 					if (p == auth.BuiltinProfileName && activeProfile == "") || p == activeProfile {
 						marker = "* "
 					}
-					w.Infof("%s%s", marker, p)
+					w.Sublinef("%s%s", marker, p)
 				}
 				return nil
 			}

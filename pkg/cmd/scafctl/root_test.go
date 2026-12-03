@@ -870,8 +870,9 @@ func TestRoot_NoColorPrecedence(t *testing.T) {
 		return gotParams.NoColor, ioStreams.ColorEnabled
 	}
 
-	t.Run("default keeps color enabled when NO_COLOR is empty", func(t *testing.T) {
+	t.Run("default keeps color enabled when NO_COLOR is empty and TERM is capable", func(t *testing.T) {
 		t.Setenv("NO_COLOR", "")
+		t.Setenv("TERM", "xterm-256color")
 		noColor, colorEnabled := runCheck(t, emptyCfg)
 		assert.False(t, noColor)
 		assert.True(t, colorEnabled)
@@ -879,13 +880,23 @@ func TestRoot_NoColorPrecedence(t *testing.T) {
 
 	t.Run("NO_COLOR=1 disables color and ioStreams.ColorEnabled", func(t *testing.T) {
 		t.Setenv("NO_COLOR", "1")
+		t.Setenv("TERM", "xterm-256color")
 		noColor, colorEnabled := runCheck(t, emptyCfg)
 		assert.True(t, noColor)
 		assert.False(t, colorEnabled)
 	})
 
-	t.Run("explicit --no-color=false overrides NO_COLOR=1 and config", func(t *testing.T) {
+	t.Run("TERM=dumb disables color and ioStreams.ColorEnabled", func(t *testing.T) {
+		t.Setenv("NO_COLOR", "")
+		t.Setenv("TERM", "dumb")
+		noColor, colorEnabled := runCheck(t, emptyCfg)
+		assert.True(t, noColor)
+		assert.False(t, colorEnabled)
+	})
+
+	t.Run("explicit --no-color=false overrides NO_COLOR=1, TERM=dumb, and config", func(t *testing.T) {
 		t.Setenv("NO_COLOR", "1")
+		t.Setenv("TERM", "dumb")
 		noColor, colorEnabled := runCheck(t, cfgNoColor, "--no-color=false")
 		assert.False(t, noColor)
 		assert.True(t, colorEnabled)
@@ -893,6 +904,7 @@ func TestRoot_NoColorPrecedence(t *testing.T) {
 
 	t.Run("config settings.noColor disables color when NO_COLOR is unset", func(t *testing.T) {
 		t.Setenv("NO_COLOR", "")
+		t.Setenv("TERM", "xterm-256color")
 		noColor, colorEnabled := runCheck(t, cfgNoColor)
 		assert.True(t, noColor)
 		assert.False(t, colorEnabled)

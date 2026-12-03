@@ -575,6 +575,41 @@ func (o *OutputOptions) buildViewerOptions() []Option {
 	return kvxOpts
 }
 
+// FilterSliceWhere filters a typed slice using a per-item CEL boolean expression
+// evaluated against project(item) (or item directly when project is nil),
+// preserving original element types for callers that wrap list results in a
+// summary envelope before rendering.
+func FilterSliceWhere[T any](where string, items []T, project func(T) any) ([]T, error) {
+	if where == "" {
+		return items, nil
+	}
+	engine, err := core.New()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create CEL engine for where filter: %w", err)
+	}
+	if len(items) == 0 {
+		if _, filterErr := engine.FilterWhere(where, []any{}); filterErr != nil {
+			return nil, fmt.Errorf("where filter failed: %w", filterErr)
+		}
+		return []T{}, nil
+	}
+	matched := make([]T, 0, len(items))
+	for _, item := range items {
+		var candidate any = item
+		if project != nil {
+			candidate = project(item)
+		}
+		res, filterErr := engine.FilterWhere(where, []any{candidate})
+		if filterErr != nil {
+			return nil, fmt.Errorf("where filter failed: %w", filterErr)
+		}
+		if slice, ok := res.([]any); ok && len(slice) == 1 {
+			matched = append(matched, item)
+		}
+	}
+	return matched, nil
+}
+
 // applyWhereFilter applies a per-item CEL boolean filter to list data via kvx's
 // Engine.FilterWhere. Typed Go struct slices are normalized using their json
 // and yaml struct tags, zero-match results produce a non-nil empty slice ([] in

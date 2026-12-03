@@ -81,8 +81,8 @@ Expected output:
 
 ```
  ✅ Built greeting@1.0.0
- 💡   Digest: sha256:abc123...
- 💡   Catalog: ~/.local/share/scafctl/catalog
+   Digest: sha256:abc123...
+   Catalog: ~/.local/share/scafctl/catalog
 ```
 
 The solution is now stored in your local catalog. The version (`1.0.0`) was read from `metadata.version` in the YAML file.
@@ -99,8 +99,8 @@ Expected output:
 
 ```
  ✅ Built greeting@1.0.1
- 💡   Digest: sha256:def456...
- 💡   Catalog: ~/.local/share/scafctl/catalog
+   Digest: sha256:def456...
+   Catalog: ~/.local/share/scafctl/catalog
 ```
 
 ### What You Learned
@@ -395,8 +395,8 @@ Expected output:
 
 ```
  ✅ Built greeting@2.0.0
- 💡   Digest: sha256:789abc...
- 💡   Catalog: ~/.local/share/scafctl/catalog
+   Digest: sha256:789abc...
+   Catalog: ~/.local/share/scafctl/catalog
 ```
 
 ### Step 3: Verify Both Versions Exist
@@ -516,9 +516,9 @@ Expected output:
 
 ```
  ✅ Pruned catalog
- 💡   Removed manifests: 1
- 💡   Removed blobs: 2
- 💡   Reclaimed: 1.5 KB
+   Removed manifests: 1
+   Removed blobs: 2
+   Reclaimed: 1.5 KB
 ```
 
 ### Step 4: Delete Multiple Versions
@@ -547,7 +547,7 @@ Use `--all` to remove every artifact from the local catalog at once. This is use
 scafctl catalog delete --all
 
 # Non-interactive (skip confirmation)
-scafctl catalog delete --all --force
+scafctl catalog delete --all --yes
 ```
 
 Expected output:
@@ -724,11 +724,11 @@ scafctl catalog login myacr.azurecr.io
 For registries that use tokens or passwords directly (Docker Hub, Quay.io, self-hosted):
 
 ```bash
-# Using a token via stdin
-echo "YOUR_TOKEN" | scafctl catalog login quay.io --username myorg+deployer --password @-
+# Using a token via stdin (CI/automation, robot accounts)
+printf '%s\n' "$REGISTRY_PASSWORD" | scafctl catalog login quay.io --username myorg+deployer --password-stdin
 
-# Using a token directly (CI/automation)
-scafctl catalog login quay.io --username admin --password "$REGISTRY_PASSWORD"
+# Interactive masked password prompt (TTY)
+scafctl catalog login quay.io --username admin
 ```
 
 **Config-based automatic authentication:**
@@ -1101,10 +1101,10 @@ scafctl package solution -f deploy-app/solution.yaml
 Expected output:
 
 ```
- 💡   Bundled 3 file(s) (1.0 KB, deduplicated: 1 layer(s))
+   Bundled 3 file(s) (1.0 KB, deduplicated: 1 layer(s))
  ✅ Built deploy-app@1.0.0
- 💡   Digest: sha256:abc123...
- 💡   Catalog: ~/.local/share/scafctl/catalog
+   Digest: sha256:abc123...
+   Catalog: ~/.local/share/scafctl/catalog
 ```
 
 ### Step 5: Run from the Catalog with Dev Config
@@ -1489,10 +1489,10 @@ scafctl package solution -f deploy-app/solution.yaml
 Expected output:
 
 ```
- 💡   Bundled 4 file(s) (1.2 KB, deduplicated: 1 layer(s))
+   Bundled 4 file(s) (1.2 KB, deduplicated: 1 layer(s))
  ✅ Built deploy-app@2.0.0
- 💡   Digest: sha256:xyz789...
- 💡   Catalog: ~/.local/share/scafctl/catalog
+   Digest: sha256:xyz789...
+   Catalog: ~/.local/share/scafctl/catalog
 ```
 
 Notice it now bundles 4 files (the new staging config was picked up by `configs/**/*.yaml`).

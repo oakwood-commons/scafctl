@@ -326,7 +326,7 @@ func TestCommandFunctional_ConcurrencyDefault(t *testing.T) {
 	assert.Equal(t, 1, concurrency)
 }
 
-// TestCommandFunctional_WatchFlag verifies the watch flag exists with proper shorthand.
+// TestCommandFunctional_WatchFlag verifies the watch flag is long-only so -w binds to --where.
 func TestCommandFunctional_WatchFlag(t *testing.T) {
 	t.Parallel()
 
@@ -336,7 +336,21 @@ func TestCommandFunctional_WatchFlag(t *testing.T) {
 
 	flag := cmd.Flags().Lookup("watch")
 	require.NotNil(t, flag)
-	assert.Equal(t, "w", flag.Shorthand)
+	assert.Empty(t, flag.Shorthand)
+}
+
+func TestShouldShowTestProgress(t *testing.T) {
+	t.Parallel()
+
+	assert.False(t, shouldShowTestProgress(nil))
+	assert.True(t, shouldShowTestProgress(&FunctionalOptions{}))
+	assert.True(t, shouldShowTestProgress(&FunctionalOptions{KvxOutputFlags: flags.KvxOutputFlags{Output: "table"}}))
+	assert.False(t, shouldShowTestProgress(&FunctionalOptions{NoProgress: true}))
+	assert.False(t, shouldShowTestProgress(&FunctionalOptions{DryRun: true}))
+	assert.False(t, shouldShowTestProgress(&FunctionalOptions{KvxOutputFlags: flags.KvxOutputFlags{Where: `_.status == "fail"`}}))
+	assert.False(t, shouldShowTestProgress(&FunctionalOptions{KvxOutputFlags: flags.KvxOutputFlags{Expression: `_.summary`}}))
+	assert.False(t, shouldShowTestProgress(&FunctionalOptions{KvxOutputFlags: flags.KvxOutputFlags{Output: "json"}}))
+	assert.False(t, shouldShowTestProgress(&FunctionalOptions{KvxOutputFlags: flags.KvxOutputFlags{Output: "quiet"}}))
 }
 
 // BenchmarkRunFunctional_EmptyDirectory measures time for runFunctional with empty dir.

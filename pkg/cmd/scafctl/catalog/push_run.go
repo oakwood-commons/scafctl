@@ -138,13 +138,13 @@ func writePushDryRun(w *writer.Writer, opts *pushKindOptions, ref catalog.Refere
 	dest := fmt.Sprintf("%s/%s/%s", catalog.CanonicalRemoteCatalogID(build.Registry, build.Repository), ref.Kind.Plural(), target.Name)
 	w.Infof("Would push %s@%s (origin: %s) to %s", ref.Name, ref.VersionOrDigest(), pushSourceLabel(ref), dest)
 	if opts.TargetName != "" {
-		w.Infof("  --as: would publish as %s@%s", target.Name, target.VersionOrDigest())
+		w.Sublinef("--as: would publish as %s@%s", target.Name, target.VersionOrDigest())
 	}
 	if opts.Force {
-		w.Infof("  --force: would overwrite if exists")
+		w.Subline("--force: would overwrite if exists")
 	}
 	if opts.Latest {
-		w.Infof("  --latest: would tag as \"latest\"")
+		w.Subline("--latest: would tag as \"latest\"")
 	}
 }
 
@@ -166,7 +166,7 @@ func pushToRemote(ctx context.Context, opts *pushKindOptions, localCatalog *cata
 	}
 
 	repoPath := remoteCatalog.RepositoryPath(remoteRef)
-	w.Infof("Pushing %s@%s (origin: %s) to %s...", ref.Name, ref.VersionOrDigest(), pushSourceLabel(ref), repoPath)
+	w.Stepf("Pushing %s@%s (origin: %s) to %s...", ref.Name, ref.VersionOrDigest(), pushSourceLabel(ref), repoPath)
 
 	result, err := remoteCatalog.CopyFromLocal(ctx, ref, localCatalog, copyOpts)
 	if err != nil {
@@ -195,7 +195,7 @@ func pushToRemote(ctx context.Context, opts *pushKindOptions, localCatalog *cata
 
 	// Tag as "latest" in the remote registry if requested.
 	if opts.Latest {
-		w.Infof("Tagging %s@%s as \"latest\"...", remoteRef.Name, remoteRef.VersionOrDigest())
+		w.Stepf("Tagging %s@%s as \"latest\"...", remoteRef.Name, remoteRef.VersionOrDigest())
 		_, tagErr := remoteCatalog.Tag(ctx, remoteRef, "latest")
 		if tagErr != nil {
 			w.Warningf("failed to tag as latest: %v", tagErr)
@@ -232,7 +232,7 @@ func attachSBOMAs(ctx context.Context, opts *pushKindOptions, localCatalog *cata
 		return fmt.Errorf("failed to generate SBOM: %w", err)
 	}
 
-	w.Infof("Attaching SBOM to %s@%s...", remoteRef.Name, remoteRef.VersionOrDigest())
+	w.Stepf("Attaching SBOM to %s@%s...", remoteRef.Name, remoteRef.VersionOrDigest())
 
 	desc, err := remoteCatalog.Attach(ctx, remoteRef, sbom.MediaType, sbomData, map[string]string{
 		"org.opencontainers.image.title": fmt.Sprintf("%s-%s.spdx.json", remoteRef.Name, remoteRef.VersionOrDigest()),

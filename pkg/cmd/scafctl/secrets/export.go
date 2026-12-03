@@ -25,6 +25,7 @@ type exportRunOptions struct {
 	format           string
 	encrypt          bool
 	all              bool
+	yes              bool
 	confirmPlaintext func(ctx context.Context, isQuiet bool) (bool, error)
 }
 
@@ -35,6 +36,7 @@ func CommandExport(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 		formatFlag  string
 		encryptFlag bool
 		allFlag     bool
+		yesFlag     bool
 	)
 
 	binaryName := effectiveBinaryName(cliParams)
@@ -57,8 +59,8 @@ func CommandExport(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 			By default, internal secrets (scafctl.*) are excluded.
 
 			Examples:
-			  # Export secrets as YAML
-			  scafctl secrets export --output-file secrets-backup.yaml
+			  # Export secrets as YAML without interactive confirmation
+			  scafctl secrets export --output-file secrets-backup.yaml --yes
 
 			  # Export secrets as JSON with encryption
 			  scafctl secrets export --output-file secrets-backup.enc -o json --encrypt
@@ -69,6 +71,7 @@ func CommandExport(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 				format:     formatFlag,
 				encrypt:    encryptFlag,
 				all:        allFlag,
+				yes:        yesFlag,
 			})
 		},
 	}
@@ -77,6 +80,7 @@ func CommandExport(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 	cmd.Flags().StringVarP(&formatFlag, "output", "o", "yaml", "Output format: yaml, json")
 	cmd.Flags().BoolVar(&encryptFlag, "encrypt", false, "Encrypt export with password")
 	cmd.Flags().BoolVarP(&allFlag, "all", "a", false, "Include internal secrets (e.g. auth tokens)")
+	cmd.Flags().BoolVarP(&yesFlag, "yes", "y", false, "Skip plaintext confirmation prompt")
 	_ = cmd.MarkFlagRequired("output-file")
 
 	return cmd
@@ -176,9 +180,12 @@ func runExport(ctx context.Context, cliParams *settings.Run, opts exportRunOptio
 
 		isQuiet := cliParams != nil && cliParams.IsQuiet
 		var confirmed bool
-		if opts.confirmPlaintext != nil {
+		switch {
+		case opts.yes:
+			confirmed = true
+		case opts.confirmPlaintext != nil:
 			confirmed, err = opts.confirmPlaintext(ctx, isQuiet)
-		} else {
+		default:
 			in := input.FromContext(ctx)
 			if in == nil {
 				return fmt.Errorf("input not initialized in context")
@@ -186,7 +193,7 @@ func runExport(ctx context.Context, cliParams *settings.Run, opts exportRunOptio
 			confirmed, err = in.Confirm(input.NewConfirmOptions().
 				WithPrompt("Continue with plaintext export?").
 				WithDefault(false).
-				WithSkipCondition(isQuiet))
+				WithSkipCondition(false))
 		}
 		if err != nil {
 			err := fmt.Errorf("failed to read confirmation: %w", err)

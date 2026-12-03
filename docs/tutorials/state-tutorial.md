@@ -487,7 +487,14 @@ scafctl state fingerprints --path state-demo.json -o json
 ### Clear All Values
 
 ~~~shell
+# Interactive (prompts when parameters or resolvers exist)
 scafctl state clear --path state-demo.json
+
+# Non-interactive confirmation skip
+scafctl state clear --path state-demo.json --yes
+
+# Force clearing when immutable entries exist
+scafctl state clear --path state-demo.json --force --yes
 ~~~
 
 > [!NOTE]

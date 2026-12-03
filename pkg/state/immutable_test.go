@@ -488,3 +488,24 @@ func BenchmarkCheckMissingLocks(b *testing.B) {
 		_ = CheckMissingLocks(lr, resolvers)
 	}
 }
+
+func TestCheckClearImmutables(t *testing.T) {
+	t.Parallel()
+
+	assert.NoError(t, CheckClearImmutables(nil, false))
+	assert.NoError(t, CheckClearImmutables(&Data{}, false))
+
+	sd := &Data{
+		Resolvers: map[string]*PersistedEntry{
+			"b_key": {Value: "1", Immutable: true},
+			"a_key": {Value: "2", Immutable: true},
+			"mut":   {Value: "3", Immutable: false},
+		},
+	}
+	err := CheckClearImmutables(sd, false)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrImmutableEntry)
+	assert.Contains(t, err.Error(), "a_key, b_key")
+
+	assert.NoError(t, CheckClearImmutables(sd, true))
+}

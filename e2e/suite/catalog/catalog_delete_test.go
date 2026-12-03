@@ -119,8 +119,8 @@ var _ = Describe("catalog delete", func() {
 				gomega.Expect(remoteDigest(iso, regB, demoName, "1.0.0")).To(gomega.Equal(digestB))
 			})
 
-			It("deletes every local artifact with --all --force", func() {
-				session := utils.Scafctl("catalog", "delete", "--all", "--force").WithEnv(iso.Env).Exec()
+			It("deletes every local artifact with --all --yes", func() {
+				session := utils.Scafctl("catalog", "delete", "--all", "--yes").WithEnv(iso.Env).Exec()
 				gomega.Expect(output(session)).To(gomega.MatchRegexp(`Deleted \d+ artifact\(s\)`))
 
 				utils.Scafctl("catalog", "inspect", demoName+"@1.0.0").WithEnv(iso.Env).ExpectFailure().Exec()

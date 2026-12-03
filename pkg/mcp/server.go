@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -745,7 +746,35 @@ func (s *Server) Serve(opts ...server.StdioOption) error {
 	allOpts := make([]server.StdioOption, len(opts)+1)
 	copy(allOpts, opts)
 	allOpts[len(opts)] = contextOpt
+	if s.ctx != nil && s.ctx.Done() != nil {
+		stdioSrv := server.NewStdioServer(s.mcpServer)
+		for _, opt := range allOpts {
+			opt(stdioSrv)
+		}
+		return stdioSrv.Listen(s.ctx, os.Stdin, os.Stdout)
+	}
 	return server.ServeStdio(s.mcpServer, allOpts...)
+}
+
+func (s *Server) serveWithContextShutdown(startFn func() error, shutdownFn func(context.Context) error) error {
+	if s.ctx == nil || s.ctx.Done() == nil {
+		return startFn()
+	}
+	done := make(chan struct{})
+	stop := context.AfterFunc(s.ctx, func() {
+		defer close(done)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = shutdownFn(shutdownCtx)
+	})
+	err := startFn()
+	if !stop() {
+		<-done
+	}
+	if errors.Is(err, http.ErrServerClosed) && s.ctx.Err() != nil {
+		return s.ctx.Err()
+	}
+	return err
 }
 
 // ServeSSE starts the MCP server on SSE transport at the given address.
@@ -759,7 +788,10 @@ func (s *Server) ServeSSE(addr string, opts ...server.SSEOption) error {
 	allOpts[len(opts)] = contextOpt
 	s.sseServer = server.NewSSEServer(s.mcpServer, allOpts...)
 	s.logger.Info("starting SSE server", "addr", addr)
-	return s.sseServer.Start(addr)
+	return s.serveWithContextShutdown(
+		func() error { return s.sseServer.Start(addr) },
+		s.sseServer.Shutdown,
+	)
 }
 
 // ServeHTTP starts the MCP server on Streamable HTTP transport at the given address.
@@ -773,7 +805,10 @@ func (s *Server) ServeHTTP(addr string, opts ...server.StreamableHTTPOption) err
 	allOpts[len(opts)] = contextOpt
 	s.httpServer = server.NewStreamableHTTPServer(s.mcpServer, allOpts...)
 	s.logger.Info("starting Streamable HTTP server", "addr", addr)
-	return s.httpServer.Start(addr)
+	return s.serveWithContextShutdown(
+		func() error { return s.httpServer.Start(addr) },
+		s.httpServer.Shutdown,
+	)
 }
 
 // Handler returns an http.Handler for the Streamable HTTP transport.

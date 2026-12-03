@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/oakwood-commons/scafctl/pkg/redact"
@@ -212,4 +213,29 @@ func immutableValuesEqual(a, b any) bool {
 		return fmt.Sprintf("%v", a) == fmt.Sprintf("%v", b)
 	}
 	return string(aj) == string(bj)
+}
+
+// CheckClearImmutables verifies that stateData can have its persisted entries
+// cleared. When force is false and one or more immutable resolver entries are
+// present, it returns an error wrapping ErrImmutableEntry listing the sorted
+// immutable keys.
+func CheckClearImmutables(stateData *Data, force bool) error {
+	if force || stateData == nil || len(stateData.Resolvers) == 0 {
+		return nil
+	}
+	var immutableKeys []string
+	for k, entry := range stateData.Resolvers {
+		if entry != nil && entry.Immutable {
+			immutableKeys = append(immutableKeys, k)
+		}
+	}
+	if len(immutableKeys) == 0 {
+		return nil
+	}
+	sort.Strings(immutableKeys)
+	return fmt.Errorf(
+		"state contains immutable key(s) (%s); clearing them will cause the next run to generate new values. Use --force to confirm: %w",
+		strings.Join(immutableKeys, ", "),
+		ErrImmutableEntry,
+	)
 }

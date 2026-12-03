@@ -87,9 +87,10 @@ func TestCommandDelete(t *testing.T) {
 	assert.Contains(t, cmd.Aliases, "remove")
 	assert.NotEmpty(t, cmd.Short)
 	assert.NotNil(t, cmd.RunE)
-	f := cmd.Flags().Lookup("force")
-	require.NotNil(t, f, "--force flag should exist")
-	assert.Empty(t, f.Shorthand, "--force must not claim -f")
+	assert.Nil(t, cmd.Flags().Lookup("force"), "--force flag must be removed in favor of --yes (-y)")
+	y := cmd.Flags().Lookup("yes")
+	require.NotNil(t, y, "--yes flag should exist")
+	assert.Equal(t, "y", y.Shorthand, "--yes must bind -y")
 	inf := cmd.Flags().Lookup("ignore-not-found")
 	require.NotNil(t, inf, "--ignore-not-found flag should exist")
 	assert.Empty(t, inf.Shorthand)
@@ -126,7 +127,7 @@ func TestCommandDelete_Execution(t *testing.T) {
 		assert.Contains(t, errBuf.String(), "does not exist")
 	})
 
-	t.Run("force deletes existing secret and quiet suppresses banners", func(t *testing.T) {
+	t.Run("quiet without --yes never auto-confirms on non-TTY, while --yes confirms", func(t *testing.T) {
 		t.Parallel()
 		cliParams := settings.NewCliParams()
 		cliParams.IsQuiet = true
@@ -139,7 +140,17 @@ func TestCommandDelete_Execution(t *testing.T) {
 		cmd := CommandDelete(cliParams, ioStreams, "scafctl/secrets")
 		cmd.SetContext(ctx)
 		cmd.SetArgs([]string{"api-key"})
-		require.NoError(t, cmd.Execute())
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, errBuf.String(), "pass --yes (-y) to confirm")
+		assert.Contains(t, mockStore.Data, "api-key", "-q must not auto-confirm secret deletion")
+
+		outBuf.Reset()
+		errBuf.Reset()
+		cmdYes := CommandDelete(cliParams, ioStreams, "scafctl/secrets")
+		cmdYes.SetContext(ctx)
+		cmdYes.SetArgs([]string{"api-key", "-y"})
+		require.NoError(t, cmdYes.Execute())
 		assert.Empty(t, outBuf.String())
 		assert.Empty(t, errBuf.String())
 		assert.NotContains(t, mockStore.Data, "api-key")
@@ -210,6 +221,9 @@ func TestCommandExport(t *testing.T) {
 
 	assert.Nil(t, cmd.Flags().Lookup("format"), "--format should be replaced by -o/--output")
 	assert.Nil(t, cmd.Flags().ShorthandLookup("f"), "-f shorthand should not exist on secrets export")
+	yesFlag := cmd.Flags().Lookup("yes")
+	require.NotNil(t, yesFlag, "--yes flag should exist on secrets export")
+	assert.Equal(t, "y", yesFlag.Shorthand)
 
 	cmd.SetArgs([]string{})
 	err := cmd.Execute()
@@ -331,8 +345,29 @@ func TestRunExport_ExecutionAndValidation(t *testing.T) {
 		allData, readErr := os.ReadFile(allPath)
 		require.NoError(t, readErr)
 		assert.Contains(t, string(allData), "api-token")
-		assert.Contains(t, string(allData), "mycli.auth.token")
-		assert.Contains(t, string(allData), "scafctl.auth.token")
+		// Quiet without --yes on non-TTY fails with --yes hint instead of auto-confirming plaintext export.
+		quietParams := settings.NewCliParams()
+		quietParams.BinaryName = "mycli"
+		quietParams.IsQuiet = true
+		_, _, _, quietCtx := newTestCommandContext(t, quietParams)
+		quietCtx = secrets.WithStore(quietCtx, store)
+		quietOut := filepath.Join(tmpDir, "quiet-denied.yaml")
+		quietErr := runExport(quietCtx, quietParams, exportRunOptions{
+			outputFile: quietOut,
+			format:     "yaml",
+		})
+		require.Error(t, quietErr)
+		assert.Contains(t, quietErr.Error(), "pass --yes (-y) to confirm")
+		assert.NoFileExists(t, quietOut)
+
+		// With --yes, plaintext export succeeds without prompting.
+		yesOut := filepath.Join(tmpDir, "yes-confirmed.yaml")
+		require.NoError(t, runExport(quietCtx, quietParams, exportRunOptions{
+			outputFile: yesOut,
+			format:     "yaml",
+			yes:        true,
+		}))
+		assert.FileExists(t, yesOut)
 	})
 }
 
@@ -530,7 +565,7 @@ secrets:
 		t.Parallel()
 		mockStore := secrets.NewMockStore()
 		mockStore.Data["existing-key"] = []byte("old-val")
-		_, outBuf, _, ctx := newTestCommandContext(t, cliParams)
+		_, outBuf, errBuf, ctx := newTestCommandContext(t, cliParams)
 		ctx = secrets.WithStore(ctx, mockStore)
 
 		mismatchPath := filepath.Join(t.TempDir(), "mismatch.yaml")
@@ -571,12 +606,14 @@ secrets:
 		}))
 		assert.Equal(t, []byte("new-val"), mockStore.Data["existing-key"])
 
-		// Only internal secrets -> "No user secrets found in import file".
+		// Only internal secrets -> warning "No user secrets found in import file" on stderr.
 		emptyPath := filepath.Join(t.TempDir(), "internal-only.yaml")
 		require.NoError(t, os.WriteFile(emptyPath, []byte("version: \"1\"\nsecrets:\n  - name: mycli.auth.token\n    value: tok\n"), 0o600))
 		outBuf.Reset()
+		errBuf.Reset()
 		require.NoError(t, runImport(ctx, cliParams, importRunOptions{inputFile: emptyPath}))
-		assert.Contains(t, outBuf.String(), "No user secrets found")
+		assert.Empty(t, outBuf.String(), "warning must not write to stdout")
+		assert.Contains(t, errBuf.String(), "No user secrets found")
 	})
 }
 
@@ -723,28 +760,54 @@ func TestCommandList(t *testing.T) {
 func TestCommandRotate(t *testing.T) {
 	t.Parallel()
 
-	cliParams := settings.NewCliParams()
-	cliParams.BinaryName = "mycli"
-	cliParams.IsQuiet = true
-	mockStore := secrets.NewMockStore()
-	mockStore.Data["api-key"] = []byte("v1")
+	t.Run("quiet without --yes refuses on non-TTY", func(t *testing.T) {
+		t.Parallel()
+		cliParams := settings.NewCliParams()
+		cliParams.BinaryName = "mycli"
+		cliParams.IsQuiet = true
+		mockStore := secrets.NewMockStore()
+		mockStore.Data["api-key"] = []byte("v1")
 
-	ioStreams, outBuf, _, ctx := newTestCommandContext(t, cliParams)
-	ctx = secrets.WithStore(ctx, mockStore)
+		ioStreams, _, errBuf, ctx := newTestCommandContext(t, cliParams)
+		ctx = secrets.WithStore(ctx, mockStore)
 
-	cmd := CommandRotate(cliParams, ioStreams, "mycli/secrets")
-	require.NotNil(t, cmd)
-	assert.Equal(t, "rotate", cmd.Use)
-	assert.NotEmpty(t, cmd.Short)
-	assert.NotNil(t, cmd.RunE)
-	assert.Contains(t, cmd.Long, "mycli.*")
-	assert.NotContains(t, cmd.Long, "scafctl.*")
+		cmd := CommandRotate(cliParams, ioStreams, "mycli/secrets")
+		require.NotNil(t, cmd)
+		assert.Equal(t, "rotate", cmd.Use)
+		assert.Contains(t, cmd.Long, "mycli.*")
+		assert.NotContains(t, cmd.Long, "scafctl.*")
+		y := cmd.Flags().Lookup("yes")
+		require.NotNil(t, y)
+		assert.Equal(t, "y", y.Shorthand)
 
-	cmd.SetContext(ctx)
-	cmd.SetArgs([]string{})
-	require.NoError(t, cmd.Execute())
-	assert.Equal(t, 1, mockStore.RotateCalls)
-	assert.Empty(t, outBuf.String())
+		cmd.SetContext(ctx)
+		cmd.SetArgs([]string{})
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, errBuf.String(), "pass --yes (-y) to confirm")
+		assert.Equal(t, 0, mockStore.RotateCalls)
+	})
+
+	t.Run("--yes rotates and routes progress step to stderr", func(t *testing.T) {
+		t.Parallel()
+		cliParams := settings.NewCliParams()
+		cliParams.BinaryName = "mycli"
+		cliParams.NoColor = true
+		mockStore := secrets.NewMockStore()
+		mockStore.Data["api-key"] = []byte("v1")
+
+		ioStreams, outBuf, errBuf, ctx := newTestCommandContext(t, cliParams)
+		ctx = secrets.WithStore(ctx, mockStore)
+
+		cmd := CommandRotate(cliParams, ioStreams, "mycli/secrets")
+		cmd.SetContext(ctx)
+		cmd.SetArgs([]string{"--yes"})
+		require.NoError(t, cmd.Execute())
+		assert.Equal(t, 1, mockStore.RotateCalls)
+		assert.Contains(t, outBuf.String(), "  - api-key\n")
+		assert.NotContains(t, outBuf.String(), "Rotating master key...")
+		assert.Contains(t, errBuf.String(), "Rotating master key...")
+	})
 }
 
 func TestCommandSet(t *testing.T) {

@@ -599,7 +599,7 @@ auth:
 	delCmd := CommandProfileDelete(settings.NewCliParams(), terminal.NewIOStreams(nil, buf, buf, false), "scafctl/auth")
 	delCmd.Root().PersistentFlags().String("config", configPath, "")
 	delCmd.SetContext(ctx2)
-	delCmd.SetArgs([]string{"openshift", "work", "--force"})
+	delCmd.SetArgs([]string{"openshift", "work", "--yes"})
 	require.NoError(t, delCmd.Execute())
 
 	afterDel, err := config.NewManager(configPath).Load()
@@ -675,7 +675,7 @@ func TestMixedCaseProfileSaveReloadStatusAndDelete(t *testing.T) {
 	delCmd := CommandProfileDelete(settings.NewCliParams(), terminal.NewIOStreams(nil, buf, buf, false), "scafctl/auth")
 	delCmd.Root().PersistentFlags().String("config", configPath, "")
 	delCmd.SetContext(reloadCtx)
-	delCmd.SetArgs([]string{"openshift", "mywork"})
+	delCmd.SetArgs([]string{"openshift", "mywork", "--yes"})
 	require.NoError(t, delCmd.Execute())
 
 	assert.False(t, ocpFake.authenticated["mywork"], "profile delete must clear stored credentials")

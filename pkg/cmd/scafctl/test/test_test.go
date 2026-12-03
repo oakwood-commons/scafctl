@@ -73,10 +73,13 @@ func TestCommandTest_RegistersFunctionalFlagsAndValidatesFileFlag(t *testing.T) 
 	ioStreams, _, errBuf := terminal.NewTestIOStreams()
 
 	cmd := CommandTest(cliParams, ioStreams, "mycli")
-	for _, name := range []string{"file", "tests-path", "filter", "tag", "solution", "dry-run", "sequential", "concurrency", "fail-fast", "update-snapshots", "watch"} {
+	for _, name := range []string{"file", "tests-path", "where", "filter", "tag", "solution", "dry-run", "sequential", "concurrency", "fail-fast", "update-snapshots", "watch"} {
 		require.NotNilf(t, cmd.Flags().Lookup(name), "root test command must register --%s", name)
 	}
 	assert.Empty(t, cmd.Flags().Lookup("solution").Shorthand, "--solution glob filter must not claim -s")
+	assert.Empty(t, cmd.Flags().Lookup("watch").Shorthand, "--watch must be long-only so -w maps to --where")
+	require.NotNil(t, cmd.Flags().ShorthandLookup("w"))
+	assert.Equal(t, "where", cmd.Flags().ShorthandLookup("w").Name)
 
 	// Rejects catalog ref in -f with positional hint using embedder name
 	cmd.SetArgs([]string{"-f", "my-app"})

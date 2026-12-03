@@ -80,7 +80,8 @@ func TestHandler_Login_InteractiveBrowserFallbackPrintsURLAndWarns(t *testing.T)
 	_ = resp.Body.Close()
 
 	require.NoError(t, <-loginDone)
-	assert.Contains(t, outBuf.String(), `configured browser "missing-browser-xyz" could not be launched`)
+	assert.Empty(t, outBuf.String(), "browser fallback warnings must not write to stdout")
+	assert.Contains(t, errBuf.String(), `configured browser "missing-browser-xyz" could not be launched`)
 }
 
 func TestHandler_NotifyManualAuthURL_PlainWriterFallback(t *testing.T) {

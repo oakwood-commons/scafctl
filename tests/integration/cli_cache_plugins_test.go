@@ -77,7 +77,7 @@ func TestIntegration_CacheClear_PluginsKindAndGlob(t *testing.T) {
 
 	// Clear matching plugins via --kind plugins --name "a*-provider".
 	stdout, stderr, exitCode := runScafctlWithEnv(t, env,
-		"cache", "clear", "--kind", "plugins", "--name", "a*-provider", "--force", "-o", "json")
+		"cache", "clear", "--kind", "plugins", "--name", "a*-provider", "--yes", "-o", "json")
 	require.Equal(t, 0, exitCode, "stderr: %s", stderr)
 
 	var clearPartial cachelib.ClearOutput
@@ -95,7 +95,7 @@ func TestIntegration_CacheClear_PluginsKindAndGlob(t *testing.T) {
 	assert.FileExists(t, filepath.Join(buildDir, "fp1"))
 
 	// Clear all remaining caches via default --kind all (including provider-schemas).
-	stdoutAll, stderrAll, exitAll := runScafctlWithEnv(t, env, "cache", "clear", "--force", "-o", "json")
+	stdoutAll, stderrAll, exitAll := runScafctlWithEnv(t, env, "cache", "clear", "--yes", "-o", "json")
 	require.Equal(t, 0, exitAll, "stderr: %s", stderrAll)
 
 	var clearAll cachelib.ClearOutput
@@ -108,7 +108,7 @@ func TestIntegration_CacheClear_PluginsKindAndGlob(t *testing.T) {
 	assert.Empty(t, remainingAfterAll)
 
 	// Removed artifact kind fails with InvalidInput.
-	_, stderrBad, exitBad := runScafctlWithEnv(t, env, "cache", "clear", "--kind", "artifact", "--force")
+	_, stderrBad, exitBad := runScafctlWithEnv(t, env, "cache", "clear", "--kind", "artifact", "--yes")
 	assert.NotEqual(t, 0, exitBad)
 	assert.Contains(t, stderrBad, "invalid cache kind")
 	assert.Contains(t, stderrBad, "plugins")

@@ -967,7 +967,7 @@ func (o *ResolverOptions) generateResolverTestOutput(
 	}
 
 	if w := writer.FromContext(ctx); w != nil {
-		w.Plain(string(yamlData))
+		w.Data(string(yamlData))
 		if result.SnapshotWritten {
 			w.WarnStderrf("Snapshot written: %s", result.SnapshotPath)
 		}

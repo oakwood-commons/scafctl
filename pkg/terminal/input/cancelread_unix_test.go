@@ -9,12 +9,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -87,6 +90,72 @@ func TestReadInteractiveLineLoop_BackspaceErases(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "a", line)
 	assert.Contains(t, echo.String(), "\b \b", "backspace visually erases one character")
+
+	// Multi-byte UTF-8 rune followed by Backspace erases the whole rune cleanly.
+	var utf8Calls int32
+	pollerUTF8 := scriptPoller("é\x7fsecret\n", 64, &utf8Calls)
+	utf8Line, err := readInteractiveLineLoop(context.Background(), pollerUTF8, io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, "secret", utf8Line)
+}
+
+func TestReadInteractiveLineLoop_CtrlDEOTHandling(t *testing.T) {
+	t.Parallel()
+
+	var readCalls int32
+	pollerEmpty := scriptPoller("\x04", 64, &readCalls)
+	_, err := readInteractiveLineLoop(context.Background(), pollerEmpty, &bytes.Buffer{})
+	assert.ErrorIs(t, err, io.EOF)
+
+	var readCallsNonEmpty int32
+	echo := &bytes.Buffer{}
+	pollerNonEmpty := scriptPoller("yes\x04", 64, &readCallsNonEmpty)
+	line, err := readInteractiveLineLoop(context.Background(), pollerNonEmpty, echo)
+	require.NoError(t, err)
+	assert.Equal(t, "yes", line)
+}
+
+func TestReadInteractiveLineLoop_LineKillAndConfiguredEraseForPasswordInput(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Ctrl+U clears mistyped password prefix and erases one cell per UTF-8 rune", func(t *testing.T) {
+		t.Parallel()
+		var readCalls int32
+		echo := &bytes.Buffer{}
+		poller := scriptPoller("café\x15correct\n", 64, &readCalls)
+		pw, err := readInteractiveLineLoop(context.Background(), poller, echo)
+		require.NoError(t, err)
+		assert.Equal(t, "correct", pw)
+		assert.Equal(t, 4, strings.Count(echo.String(), "\b \b"), "VKILL should emit one erase sequence per rune, not per UTF-8 byte")
+	})
+
+	t.Run("custom VERASE and VKILL from termios are honored", func(t *testing.T) {
+		t.Parallel()
+		var readCalls int32
+		poller := scriptPoller("bad@ok#k\n", 64, &readCalls)
+		poller.killChar = '@'
+		poller.eraseChar = '#'
+		pw, err := readInteractiveLineLoop(context.Background(), poller, io.Discard)
+		require.NoError(t, err)
+		assert.Equal(t, "ok", pw)
+	})
+
+	t.Run("Input.ReadPassword preserves Ctrl+U edited password end to end", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
+		in := New(ioStreams, settings.NewCliParams())
+		in.interactiveReader = func(rCtx context.Context, _ io.Reader, echo io.Writer) (string, error) {
+			var readCalls int32
+			poller := scriptPoller("wrong\x15correct\n", 64, &readCalls)
+			return readInteractiveLineLoop(rCtx, poller, echo)
+		}
+
+		pw, err := in.ReadPassword(NewPasswordOptions().WithPrompt("Password: "))
+		require.NoError(t, err)
+		assert.Equal(t, "correct", pw)
+		assert.Empty(t, outBuf.String())
+		assert.Equal(t, "Password: \n", errBuf.String())
+	})
 }
 
 func TestReadInteractiveLineLoop_MaxLengthEnforced(t *testing.T) {
@@ -170,6 +239,11 @@ func TestReadInteractiveLine_NonTTY(t *testing.T) {
 	t.Parallel()
 
 	_, err := ReadInteractiveLine(context.Background(), strings.NewReader("x\n"), &bytes.Buffer{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "terminal file")
+
+	var nilFile *os.File
+	_, err = ReadInteractiveLine(context.Background(), nilFile, &bytes.Buffer{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "terminal file")
 }

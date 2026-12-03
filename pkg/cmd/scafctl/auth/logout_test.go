@@ -12,6 +12,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -233,4 +234,68 @@ func TestCommandLogout_ValidArgsFunction(t *testing.T) {
 	completions, directive = cmd.ValidArgsFunction(cmd, []string{"github"}, "")
 	assert.Empty(t, completions)
 	assert.Equal(t, cobra.ShellCompDirectiveNoFileComp, directive)
+}
+
+func TestCommandLogout_AllConfirmationSafety(t *testing.T) {
+	t.Run("--all without --yes fails on non-TTY even with --quiet or --force", func(t *testing.T) {
+		for _, extra := range [][]string{{}, {"--force"}} {
+			ctx, buf := newTestContext(t)
+			mock := auth.NewMockHandler("github")
+			mock.SetAuthenticated(&auth.Claims{Email: "dev@example.com"})
+			ctx = withTestHandler(ctx, mock)
+
+			cliParams := settings.NewCliParams()
+			cliParams.IsQuiet = true
+			ioStreams, _, errBuf := terminal.NewTestIOStreams()
+			ioStreams.Out = buf
+			ioStreams.ErrOut = errBuf
+
+			cmd := CommandLogout(cliParams, ioStreams, "scafctl/auth")
+			cmd.SetContext(ctx)
+			cmd.SetArgs(append([]string{"--all"}, extra...))
+
+			err := cmd.Execute()
+			require.Error(t, err)
+			assert.Contains(t, buf.String()+errBuf.String(), "pass --yes (-y) to confirm")
+			assert.Equal(t, 0, mock.LogoutCalls, "must not log out without confirmation")
+		}
+	})
+
+	t.Run("--all --yes logs out without prompting", func(t *testing.T) {
+		ctx, buf := newTestContext(t)
+		mock := auth.NewMockHandler("github")
+		mock.SetAuthenticated(&auth.Claims{Email: "dev@example.com"})
+		ctx = withTestHandler(ctx, mock)
+
+		cliParams := settings.NewCliParams()
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		ioStreams.Out = buf
+
+		cmd := CommandLogout(cliParams, ioStreams, "scafctl/auth")
+		cmd.SetContext(ctx)
+		cmd.SetArgs([]string{"--all", "--yes"})
+
+		require.NoError(t, cmd.Execute())
+		assert.Equal(t, 1, mock.LogoutCalls)
+	})
+
+	t.Run("--all interactive no cancels cleanly", func(t *testing.T) {
+		ctx, buf := newTestContext(t)
+		mock := auth.NewMockHandler("github")
+		mock.SetAuthenticated(&auth.Claims{Email: "dev@example.com"})
+		ctx = withTestHandler(ctx, mock)
+
+		cliParams := settings.NewCliParams()
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		ioStreams.Out = buf
+		ctx = input.WithInput(ctx, input.NewWithTestResponses(ioStreams, cliParams, "no"))
+
+		cmd := CommandLogout(cliParams, ioStreams, "scafctl/auth")
+		cmd.SetContext(ctx)
+		cmd.SetArgs([]string{"--all"})
+
+		require.NoError(t, cmd.Execute())
+		assert.Equal(t, 0, mock.LogoutCalls)
+		assert.Contains(t, buf.String(), "Logout cancelled")
+	})
 }

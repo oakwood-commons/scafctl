@@ -83,10 +83,11 @@ func SafeEnvPrefix(binaryName string) string {
 	return strings.ToUpper(replacer.Replace(binaryName))
 }
 
-// IsNoColorEnv reports whether the NO_COLOR environment variable is set to a
-// non-empty value, per https://no-color.org.
+// IsNoColorEnv reports whether terminal color and decorative icons should be
+// disabled based on the environment: either NO_COLOR is set to a non-empty
+// value (https://no-color.org) or TERM is set to "dumb".
 func IsNoColorEnv() bool {
-	return os.Getenv("NO_COLOR") != ""
+	return os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb"
 }
 
 // Timeout defaults

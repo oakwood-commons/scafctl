@@ -141,12 +141,14 @@ func TestOpenBrowser_RoutesFallbackWarningToWriterAndSink(t *testing.T) {
 	// System default launcher will also fail on empty PATH (on Linux/Windows),
 	// AFTER WithWarningHandler has emitted the configured-browser warning.
 	_ = OpenBrowser(ctx, "https://example.com/oauth/authorize", "")
-	assert.Contains(t, outBuf.String(), `configured browser "nonexistent-browser-xyz" could not be launched`)
+	assert.Empty(t, outBuf.String(), "browser fallback warnings must not write to stdout")
+	assert.Contains(t, errBuf.String(), `configured browser "nonexistent-browser-xyz" could not be launched`)
 
 	// Direct WarnIfBrowserUnavailable call exercises defaultBrowserProbeOps.
-	outBuf.Reset()
+	errBuf.Reset()
 	WarnIfBrowserUnavailable(ctx, "nonexistent-direct-probe-browser")
-	assert.Contains(t, outBuf.String(), `configured browser "nonexistent-direct-probe-browser" could not be launched`)
+	assert.Empty(t, outBuf.String())
+	assert.Contains(t, errBuf.String(), `configured browser "nonexistent-direct-probe-browser" could not be launched`)
 	WarnIfBrowserUnavailable(ctx, "default")
 
 	// Custom warning sink overrides writer output, and single-quoted preferences
@@ -156,8 +158,10 @@ func TestOpenBrowser_RoutesFallbackWarningToWriterAndSink(t *testing.T) {
 		sinkMsgs = append(sinkMsgs, msg)
 	})
 	outBuf.Reset()
+	errBuf.Reset()
 	_ = OpenBrowser(sinkCtx, "https://example.com/oauth/authorize", "'another-missing-browser'")
-	assert.Empty(t, outBuf.String(), "warning must go to custom sink instead of writer")
+	assert.Empty(t, outBuf.String(), "warning must go to custom sink instead of stdout")
+	assert.Empty(t, errBuf.String(), "warning must go to custom sink instead of stderr")
 	require.Len(t, sinkMsgs, 1)
 	assert.Contains(t, sinkMsgs[0], `configured browser "another-missing-browser" could not be launched`)
 

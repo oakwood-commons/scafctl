@@ -143,10 +143,7 @@ Examples:
 func registerFunctionalFlags(cCmd *cobra.Command, opts *FunctionalOptions) {
 	cCmd.Flags().StringVarP(&opts.File, "file", "f", "", "Solution file path (auto-discovered if not provided)")
 	cCmd.Flags().StringVar(&opts.TestsPath, "tests-path", "", "Path to directory containing solution files with tests")
-	// Add kvx output flags (-o, -i, -e) but not -w (conflicts with --watch)
-	flags.AddKvxOutputFlags(cCmd, &opts.Output, &opts.Interactive, &opts.Expression)
-	// Add --where without -w short form to avoid conflict with --watch
-	cCmd.Flags().StringVar(&opts.Where, "where", "", "Per-item CEL boolean filter for list data (e.g., '_.enabled')")
+	flags.AddKvxOutputFlagsToStruct(cCmd, &opts.KvxOutputFlags)
 	cCmd.Flags().StringVar(&opts.ReportFile, "report-file", "", "Path to write JUnit XML report")
 	cCmd.Flags().BoolVar(&opts.UpdateSnapshots, "update-snapshots", false, "Update golden files instead of comparing")
 	cCmd.Flags().BoolVar(&opts.Sequential, "sequential", false, "Run tests sequentially (no concurrency)")
@@ -161,7 +158,7 @@ func registerFunctionalFlags(cCmd *cobra.Command, opts *FunctionalOptions) {
 	cCmd.Flags().BoolVar(&opts.FailFast, "fail-fast", false, "Stop remaining tests on first failure")
 	cCmd.Flags().BoolVar(&opts.KeepSandbox, "keep-sandbox", false, "Keep sandbox directories after test execution")
 	cCmd.Flags().BoolVar(&opts.NoProgress, "no-progress", false, "Disable live progress output during test execution")
-	cCmd.Flags().BoolVarP(&opts.Watch, "watch", "w", false, "Watch solution files for changes and re-run affected tests")
+	cCmd.Flags().BoolVar(&opts.Watch, "watch", false, "Watch solution files for changes and re-run affected tests")
 }
 
 // runFunctional implements the test functional command logic.
@@ -265,16 +262,14 @@ func runFunctional(ctx context.Context, opts *FunctionalOptions) error {
 		},
 	}
 
-	// Set up progress reporting unless explicitly disabled or output format
-	// is non-visual (json/yaml/quiet — progress would corrupt structured output).
-	if !opts.NoProgress && !opts.DryRun {
-		format, _ := kvx.ParseOutputFormat(opts.Output)
-		if kvx.IsKvxFormat(format) {
-			if kvx.IsTerminal(opts.IOStreams.ErrOut) {
-				runner.Progress = NewMPBTestProgress(opts.IOStreams.ErrOut)
-			} else {
-				runner.Progress = NewLineTestProgress(w)
-			}
+	// Set up progress reporting unless explicitly disabled, output format is
+	// non-visual (json/yaml/quiet), or post-run CEL filtering (-w / -e) is
+	// active (per-test progress would emit unfiltered results before filtering).
+	if shouldShowTestProgress(opts) {
+		if kvx.IsTerminal(opts.IOStreams.ErrOut) {
+			runner.Progress = NewMPBTestProgress(opts.IOStreams.ErrOut)
+		} else {
+			runner.Progress = NewLineTestProgress(w)
 		}
 	}
 
@@ -341,9 +336,22 @@ func runFunctional(ctx context.Context, opts *FunctionalOptions) error {
 // runWatchMode starts the file watcher and re-runs tests on changes.
 // It blocks until Ctrl-C (SIGINT/SIGTERM) is received.
 func runWatchMode(ctx context.Context, opts *FunctionalOptions, w *writer.Writer, testsPath string) error {
-	// Set up signal handling for clean shutdown.
-	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	// Set up signal handling for clean shutdown (also covers direct callers
+	// that do not invoke scafctl.Execute), unregistering on the first signal.
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	go func() {
+		select {
+		case <-sigCh:
+			signal.Stop(sigCh)
+			cancel()
+		case <-ctx.Done():
+			signal.Stop(sigCh)
+		}
+	}()
 
 	concurrency := opts.Concurrency
 	if opts.Sequential {
@@ -395,14 +403,12 @@ func runWatchMode(ctx context.Context, opts *FunctionalOptions, w *writer.Writer
 		Options: soltesting.WatchOptions{
 			OnRunStart: func(triggerFile string) {
 				// Set up progress for each run (mpb instances are single-use).
-				if !opts.NoProgress && !opts.DryRun {
-					format, _ := kvx.ParseOutputFormat(opts.Output)
-					if kvx.IsKvxFormat(format) {
-						if isTTY {
-							runner.Progress = NewMPBTestProgress(opts.IOStreams.ErrOut)
-						} else {
-							runner.Progress = NewLineTestProgress(w)
-						}
+				runner.Progress = nil
+				if shouldShowTestProgress(opts) {
+					if isTTY {
+						runner.Progress = NewMPBTestProgress(opts.IOStreams.ErrOut)
+					} else {
+						runner.Progress = NewLineTestProgress(w)
 					}
 				}
 
@@ -430,10 +436,11 @@ func runWatchMode(ctx context.Context, opts *FunctionalOptions, w *writer.Writer
 				}
 
 				// Report results.
-				format, _ := kvx.ParseOutputFormat(opts.Output)
-				outputOpts := kvx.NewOutputOptions(opts.IOStreams)
-				outputOpts.Format = format
-				outputOpts.Ctx = ctx
+				outputOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
+					kvx.WithIOStreams(opts.IOStreams),
+					kvx.WithOutputContext(ctx),
+					kvx.WithOutputNoColor(opts.CliParams.NoColor),
+				)
 
 				// When stdout is not a terminal, include per-test rows
 				// in the report even if progress was shown on stderr.
@@ -471,4 +478,16 @@ func runWatchMode(ctx context.Context, opts *FunctionalOptions, w *writer.Writer
 		return nil
 	}
 	return err
+}
+
+// shouldShowTestProgress reports whether live per-test progress output should
+// be enabled for opts. Progress is suppressed when disabled, during dry-run,
+// for structured/quiet formats, and whenever post-run CEL filtering (-w or -e)
+// is active so unfiltered test lines never leak to stdout or stderr.
+func shouldShowTestProgress(opts *FunctionalOptions) bool {
+	if opts == nil || opts.NoProgress || opts.DryRun || opts.Where != "" || opts.Expression != "" {
+		return false
+	}
+	format, _ := kvx.ParseOutputFormat(opts.Output)
+	return kvx.IsKvxFormat(format)
 }

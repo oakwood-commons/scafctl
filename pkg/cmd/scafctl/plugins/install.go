@@ -211,7 +211,7 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 			if ver == "" {
 				ver = "latest"
 			}
-			w.Infof("  %s (%s) %s", p.DisplayName(), p.Kind, ver)
+			w.Sublinef("%s (%s) %s", p.DisplayName(), p.Kind, ver)
 		}
 		return nil
 	}
@@ -284,7 +284,7 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 	}()
 
 	if len(standalonePlans) > 0 {
-		w.Infof("Installing %d plugin(s)...", len(dryRunList))
+		w.Stepf("Installing %d plugin(s)...", len(dryRunList))
 		installed, installErr := plugin.InstallStandalonePlans(ctx, standalonePlans, plugin.StandaloneInstallConfig{
 			DefaultFetcher:  defaultFetcher,
 			ProviderFetcher: provFetcher,
@@ -315,7 +315,7 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 			}
 		}
 
-		w.Infof("Installing %d plugin(s)...", len(solutionDeps))
+		w.Stepf("Installing %d plugin(s)...", len(solutionDeps))
 		results, fetchErr := defaultFetcher.FetchPlugins(ctx, solutionDeps, lockPlugins)
 		if fetchErr != nil {
 			for _, dep := range solutionDeps {
@@ -359,7 +359,7 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 		if r.FromCache {
 			src = "cache (already installed)"
 		}
-		w.Successf("  %s@%s (%s, %s) → %s", r.Name, r.Version, r.Kind, src, r.Path)
+		w.Sublinef("%s@%s (%s, %s) -> %s", r.Name, r.Version, r.Kind, src, r.Path)
 
 		if !updateMetadataCaches {
 			continue

@@ -555,7 +555,7 @@ scafctl catalog delete solution example@1.7.0
 scafctl catalog prune
 
 # Delete all local catalog artifacts
-scafctl catalog delete --all --force
+scafctl catalog delete --all --yes
 
 # Delete from a remote registry (where OCI DELETE is supported)
 scafctl catalog delete ghcr.io/my-org/solutions/example@1.7.0
@@ -634,7 +634,7 @@ Run `scafctl options` to list all global flags inherited by every command:
 ### Common Per-Command Flag Conventions
 
 - **`-o` / `--output` (format) vs. `--output-file` (path)**: Across all commands, `-o` / `--output` is reserved exclusively for selecting the **data format** (`auto`, `table`, `json`, `yaml`, `quiet`, etc.) while `--output-file` (no `-o` shorthand) writes output to a **file path** instead of stdout (`render`, `render solution`, `new solution`, `catalog save`, `secrets export`, `get openapi`).
-- **`-f` / `--file` vs. `--force`**: `-f` is reserved exclusively for `--file` across all commands; override and destructive flags (`--force`, `--force-refresh`) are always long-only without `-f`.
+- **`-f` / `--file` vs. `--force` vs. `-y` / `--yes`**: `-f` is reserved exclusively for `--file` across all commands; `-y` / `--yes` skips interactive confirmation prompts on destructive commands (`--quiet` never auto-confirms); and long-only `--force` (`--force-refresh`) is reserved strictly for overriding safety locks or overwriting existing targets.
 - **`-i` / `--interactive` and `-e` / `-w` filtering**: `kvx`-backed commands support `-i` for interactive TUI browsing, `-e` / `--expression` for CEL projection over `_`, and `-w` / `--where` for per-item boolean filtering.
 - **`-c` / `--catalog`**: Per-command flag on `run`, `render`, `get solution`, `validate resolver`, and `catalog` commands targeting a configured catalog name or OCI registry URL.
 
@@ -678,7 +678,7 @@ scafctl config validate
 scafctl config get settings.defaultCatalog
 scafctl config set settings.defaultCatalog internal
 scafctl config unset settings.defaultCatalog
-scafctl config reset --force
+scafctl config reset --yes
 ~~~
 
 ### Remote Catalog Management (`catalog remote`)
@@ -752,7 +752,7 @@ scafctl state clear -f state.yaml
 
 # View or clear HTTP, build, and plugin caches
 scafctl cache info
-scafctl cache clear --kind plugins --force
+scafctl cache clear --kind plugins --yes
 
 # Pre-fetch, list, update, or prune cached plugin binaries
 scafctl plugins install -f ./solution.yaml

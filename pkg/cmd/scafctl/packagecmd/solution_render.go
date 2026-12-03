@@ -58,11 +58,11 @@ func (r *packageRenderer) render(res *builder.PackageResult, err error) error {
 func (r *packageRenderer) progress(res *builder.PackageResult) {
 	if res.Preflight != nil {
 		for _, msg := range res.Preflight.Messages {
-			r.w.Infof("  %s", msg)
+			r.w.Subline(msg)
 		}
 	}
 	for _, msg := range res.Messages {
-		r.w.Infof("  %s", msg)
+		r.w.Subline(msg)
 	}
 	if res.Build != nil && res.Build.Discovery != nil {
 		r.w.Verbosef("Discovered %d local file(s), %d catalog ref(s)",
@@ -107,8 +107,8 @@ func (r *packageRenderer) verifyFailed(res *builder.PackageResult, err error) er
 func (r *packageRenderer) cacheHit(res *builder.PackageResult) error {
 	entry := res.Build.CacheEntry
 	r.w.Successf("Build cache hit: %s@%s (unchanged)", entry.ArtifactName, entry.ArtifactVersion)
-	r.w.Infof("  Digest: %s", entry.ArtifactDigest)
-	r.w.Infof("  Use --no-cache to force a full rebuild")
+	r.w.Sublinef("Digest: %s", entry.ArtifactDigest)
+	r.w.Subline("Use --no-cache to force a full rebuild")
 	r.w.Verbosef("Fingerprint: %s (%d input files)", entry.Fingerprint, entry.InputFiles)
 	return emitPackageReport(r.ctx, r.opts, r.reportInput(res))
 }
@@ -135,8 +135,8 @@ func (r *packageRenderer) stored(res *builder.PackageResult) error {
 	}
 	info := res.Stored.Info
 	r.w.Successf("Built %s@%s", info.Reference.Name, info.Reference.Version)
-	r.w.Infof("  Digest: %s", info.Digest)
-	r.w.Infof("  Catalog: %s", r.catalogPath)
+	r.w.Sublinef("Digest: %s", info.Digest)
+	r.w.Sublinef("Catalog: %s", r.catalogPath)
 	if res.Build != nil && res.Build.BuildFingerprint != "" {
 		r.w.Verbosef("Fingerprint: %s (%d input files)", res.Build.BuildFingerprint, res.Build.InputFileCount)
 	}
@@ -295,9 +295,9 @@ func printDryRunOutput(w *writer.Writer, v dryRunView) {
 	if len(dynamicWarnings) > 0 {
 		w.Warningf("Dynamic paths detected (ensure these are covered by bundle.include):")
 		for _, dw := range dynamicWarnings {
-			w.Plainf("    %s: %s in %s", dw.Location, dw.Kind, dw.Expression)
+			w.PlainStderrf("    %s: %s in %s", dw.Location, dw.Kind, dw.Expression)
 		}
-		w.Plainf("")
+		w.PlainStderr("")
 	}
 
 	// Summary

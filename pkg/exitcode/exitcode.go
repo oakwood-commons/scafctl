@@ -21,9 +21,11 @@
 //	10    PermissionDenied  Filesystem or OS permission denied (fs.ErrPermission).
 //	11    TestFailed        One or more functional tests failed.
 //	12    PartialSuccess    Workflow finished with continueOnError failures (--detailed-exit-code only).
+//	130   Interrupted       Command interrupted by SIGINT or SIGTERM (128 + SIGINT).
 package exitcode
 
 import (
+	"context"
 	"errors"
 	"fmt"
 )
@@ -72,6 +74,10 @@ const (
 	// partial-success). It is only returned by run solution/run action when
 	// --detailed-exit-code is set; otherwise partial success exits Success (0).
 	PartialSuccess = 12
+
+	// Interrupted indicates execution was canceled by an interrupt or termination
+	// signal (128 + SIGINT = 130, per POSIX shell convention).
+	Interrupted = 130
 )
 
 // Description returns a human-readable description of an exit code.
@@ -103,6 +109,8 @@ func Description(code int) string {
 		return "one or more tests failed"
 	case PartialSuccess:
 		return "partial success"
+	case Interrupted:
+		return "interrupted"
 	default:
 		return "unknown error"
 	}
@@ -149,6 +157,7 @@ func Errorf(format string, args ...any) *ExitError {
 }
 
 // GetCode extracts the exit code from an error.
+// Returns Interrupted (130) if err wraps context.Canceled without an explicit ExitError.
 // Returns GeneralError (1) if the error is not an ExitError.
 // Returns Success (0) if err is nil.
 func GetCode(err error) int {
@@ -158,6 +167,9 @@ func GetCode(err error) int {
 	var exitErr *ExitError
 	if errors.As(err, &exitErr) {
 		return exitErr.Code
+	}
+	if errors.Is(err, context.Canceled) {
+		return Interrupted
 	}
 	return GeneralError
 }

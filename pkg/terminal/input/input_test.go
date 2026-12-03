@@ -67,13 +67,27 @@ func TestConfirm_EmptyUsesDefault(t *testing.T) {
 	}
 }
 
-func TestConfirm_QuietMode(t *testing.T) {
-	input := NewTestInput()
-	input.cliParams.IsQuiet = true
-	opts := NewConfirmOptions().WithDefault(true)
-	confirmed, err := input.Confirm(opts)
-	require.NoError(t, err)
-	assert.True(t, confirmed)
+func TestConfirm_QuietModeDoesNotAutoConfirm(t *testing.T) {
+	t.Run("prompts interactively in test mode even when quiet is set", func(t *testing.T) {
+		in := NewTestInput("no")
+		in.cliParams.IsQuiet = true
+		opts := NewConfirmOptions().WithPrompt("Delete secret?").WithDefault(true)
+		confirmed, err := in.Confirm(opts)
+		require.NoError(t, err)
+		assert.False(t, confirmed, "--quiet must never auto-confirm or return default without reading input")
+	})
+
+	t.Run("fails on non-TTY stdin with actionable --yes hint even when quiet is set", func(t *testing.T) {
+		ioStreams, outBuf, _ := terminal.NewTestIOStreams()
+		cliParams := settings.NewCliParams()
+		cliParams.IsQuiet = true
+		in := New(ioStreams, cliParams)
+		confirmed, err := in.Confirm(NewConfirmOptions().WithPrompt("Delete secret?").WithDefault(true))
+		require.Error(t, err)
+		assert.False(t, confirmed)
+		assert.EqualError(t, err, "cannot prompt for confirmation: stdin is not a terminal (pass --yes (-y) to confirm)")
+		assert.Empty(t, outBuf.String())
+	})
 }
 
 func TestConfirm_SkipCondition(t *testing.T) {
@@ -229,5 +243,56 @@ func TestPromptsWriteToStderrOnly(t *testing.T) {
 		assert.Equal(t, "custom-val", got)
 		assert.Empty(t, outBuf.String(), "stdout must stay clean for structured output")
 		assert.Contains(t, errBuf.String(), "Value: ")
+	})
+}
+
+func TestInput_CancellationUnblocksPrompts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Confirm unblocks when context is canceled during interactive read", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
+		in := New(ioStreams, settings.NewCliParams())
+		in.interactiveReader = func(rCtx context.Context, _ io.Reader, _ io.Writer) (string, error) {
+			cancel()
+			<-rCtx.Done()
+			return "", rCtx.Err()
+		}
+		ctx = WithInput(ctx, in)
+
+		confirmed, err := FromContext(ctx).Confirm(NewConfirmOptions().WithPrompt("Delete?"))
+		require.ErrorIs(t, err, context.Canceled)
+		assert.False(t, confirmed)
+		assert.Empty(t, outBuf.String())
+		assert.Contains(t, errBuf.String(), "Delete? (y/N): \n")
+	})
+
+	t.Run("ReadPassword unblocks without echoing when context is canceled", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
+		in := New(ioStreams, settings.NewCliParams()).WithContext(ctx)
+		in.interactiveReader = func(rCtx context.Context, _ io.Reader, echo io.Writer) (string, error) {
+			assert.Equal(t, io.Discard, echo, "password reads must discard echo")
+			cancel()
+			<-rCtx.Done()
+			return "", rCtx.Err()
+		}
+
+		pw, err := in.ReadPassword(NewPasswordOptions().WithPrompt("Password: "))
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Empty(t, pw)
+		assert.Empty(t, outBuf.String())
+		assert.Equal(t, "Password: \n", errBuf.String())
+	})
+
+	t.Run("ReadLine unblocks when context is already canceled", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		in := NewTestInput("ignored").WithContext(ctx)
+		_, err := in.ReadLine(NewLineOptions())
+		require.ErrorIs(t, err, context.Canceled)
 	})
 }

@@ -230,11 +230,11 @@ func (o *ValidateOptions) Run(ctx context.Context) error {
 		return kvxOpts.Write(resultForFormat(result, kvxOpts.Format))
 	}
 
-	w.Successf("Valid: %s\n", filePath)
-	w.Infof("  Version: %d\n", result.Version)
-	w.Infof("  Catalogs: %d\n", result.Catalogs)
+	w.Successf("Valid: %s", filePath)
+	w.Sublinef("Version: %d", result.Version)
+	w.Sublinef("Catalogs: %d", result.Catalogs)
 	if result.DefaultCatalog != "" {
-		w.Infof("  Default catalog: %s\n", result.DefaultCatalog)
+		w.Sublinef("Default catalog: %s", result.DefaultCatalog)
 	}
 
 	return nil

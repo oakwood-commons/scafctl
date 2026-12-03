@@ -190,9 +190,9 @@ func CommandTokenList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ 
 				}
 				w.Infof("No cached tokens found.")
 				if unconfigured := listUnconfiguredOfficialHandlers(ctx); len(unconfigured) > 0 {
-					w.Infof("")
-					w.Infof("Hint: additional official auth handlers: %s", strings.Join(unconfigured, ", "))
-					w.Infof("      Run '%s auth login <handler>' to authenticate.", binName)
+					w.Plainln("")
+					w.Sublinef("Hint: additional official auth handlers: %s", strings.Join(unconfigured, ", "))
+					w.Sublinef("Run '%s auth login <handler>' to authenticate.", binName)
 				}
 				return nil
 			}
@@ -346,9 +346,9 @@ func resolveTokenTargetHandlers(
 		}
 		if w != nil {
 			w.Infof("No active authentication sessions.")
-			w.Infof("")
-			w.Infof("Official auth handlers: %s", strings.Join(unconfigured, ", "))
-			w.Infof("Run '%s auth login <handler>' to authenticate (downloads automatically on first use).", binName)
+			w.Plainln("")
+			w.Sublinef("Official auth handlers: %s", strings.Join(unconfigured, ", "))
+			w.Sublinef("Run '%s auth login <handler>' to authenticate (downloads automatically on first use).", binName)
 		}
 		return nil, true, nil
 	}

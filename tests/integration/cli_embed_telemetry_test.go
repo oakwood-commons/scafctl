@@ -368,8 +368,8 @@ telemetry:
 	infoBlock := openAPISpec["info"].(map[string]any)
 	assert.Equal(t, "2.5.0", infoBlock["version"])
 
-	// 5. config reset --force with no ConfigDefaults still honors DisableOfficialCatalog + DisableEmbeddedAuthDefaults.
-	_, resetErr, err := executeWhiteLabelAcme(t, "", entra, "config", "reset", "--force")
+	// 5. config reset --yes with no ConfigDefaults still honors DisableOfficialCatalog + DisableEmbeddedAuthDefaults.
+	_, resetErr, err := executeWhiteLabelAcme(t, "", entra, "config", "reset", "--yes")
 	require.NoError(t, err, "stderr: %s", resetErr)
 	resetCfgPath := filepath.Join(xdgBase, "config", "acme", "config.yaml")
 	resetBytes := readEmbedRootFile(t, xdgRoot, "config/acme/config.yaml")

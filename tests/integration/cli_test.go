@@ -5458,8 +5458,8 @@ func TestIntegration_ConfigReset_RequiresForce(t *testing.T) {
 
 	_, stderr, exitCode := runScafctl(t, "--config", configPath, "config", "reset")
 
-	assert.NotEqual(t, 0, exitCode, "should fail without --force")
-	assert.Contains(t, stderr, "--force")
+	assert.NotEqual(t, 0, exitCode, "should fail without --yes")
+	assert.Contains(t, stderr, "--yes")
 
 	// Config should be untouched.
 	data, err := os.ReadFile(configPath)
@@ -5473,9 +5473,9 @@ func TestIntegration_ConfigReset_HappyPath(t *testing.T) {
 	configPath := filepath.Join(tmpDir, "config.yaml")
 	require.NoError(t, os.WriteFile(configPath, []byte("custom: true"), 0o600))
 
-	stdout, stderr, exitCode := runScafctl(t, "--config", configPath, "config", "reset", "--force")
+	stdout, stderr, exitCode := runScafctl(t, "--config", configPath, "config", "reset", "--yes")
 
-	assert.Equal(t, 0, exitCode, "should succeed with --force")
+	assert.Equal(t, 0, exitCode, "should succeed with --yes")
 	combined := stdout + stderr
 	assert.Contains(t, combined, "Reset config file")
 
@@ -7429,8 +7429,7 @@ func TestIntegration_CatalogLoginHelp(t *testing.T) {
 	assert.Contains(t, stdout, "--auth-provider")
 	assert.Contains(t, stdout, "--scope")
 	assert.Contains(t, stdout, "--username")
-	assert.Contains(t, stdout, "--password")
-	assert.Contains(t, stdout, "@-")
+	assert.Contains(t, stdout, "--password-stdin")
 	assert.Contains(t, stdout, "--write-registry-auth")
 }
 
@@ -8883,7 +8882,7 @@ func TestIntegration_CatalogDeleteRemoteHelp(t *testing.T) {
 	assert.Contains(t, stdout, "ghcr.io/myorg/scafctl/solutions/my-solution")
 	assert.Contains(t, stdout, "--insecure")
 	assert.Contains(t, stdout, "--all")
-	assert.Contains(t, stdout, "--force")
+	assert.Contains(t, stdout, "--yes")
 }
 
 func TestIntegration_CatalogDelete_RemoteDetection(t *testing.T) {
@@ -8920,7 +8919,7 @@ func TestIntegration_CatalogDelete_AllForce(t *testing.T) {
 	_, stderr, exitCode := runScafctlWithEnv(t, env, "build", "solution", "-f", "examples/resolver-demo.yaml", "--version", "1.0.0")
 	require.Equal(t, 0, exitCode, "build failed: %s", stderr)
 
-	stdout, stderr, exitCode := runScafctlWithEnv(t, env, "catalog", "delete", "--all", "--force")
+	stdout, stderr, exitCode := runScafctlWithEnv(t, env, "catalog", "delete", "--all", "--yes")
 	assert.Equal(t, 0, exitCode, "delete --all failed: out: %s err: %s", stdout, stderr)
 
 	stdout, _, exitCode = runScafctlWithEnv(t, env, "catalog", "list", "-o", "json")
@@ -9345,7 +9344,7 @@ func TestIntegration_CacheClearHelp(t *testing.T) {
 	assert.Contains(t, stdout, "Clear cached content")
 	assert.Contains(t, stdout, "--kind")
 	assert.Contains(t, stdout, "--name")
-	assert.Contains(t, stdout, "--force")
+	assert.Contains(t, stdout, "--yes")
 }
 
 func TestIntegration_CacheInfoHelp(t *testing.T) {
@@ -9381,7 +9380,7 @@ func TestIntegration_CacheClear_Empty(t *testing.T) {
 		"XDG_CACHE_HOME": tmpDir,
 	}
 
-	stdout, _, exitCode := runScafctlWithEnv(t, env, "cache", "clear", "--force")
+	stdout, _, exitCode := runScafctlWithEnv(t, env, "cache", "clear", "--yes")
 
 	assert.Equal(t, 0, exitCode)
 	assert.Contains(t, stdout, "No cached content found")
@@ -9389,7 +9388,7 @@ func TestIntegration_CacheClear_Empty(t *testing.T) {
 
 func TestIntegration_CacheClear_InvalidKind(t *testing.T) {
 	t.Parallel()
-	_, stderr, exitCode := runScafctl(t, "cache", "clear", "--kind", "invalid", "--force")
+	_, stderr, exitCode := runScafctl(t, "cache", "clear", "--kind", "invalid", "--yes")
 
 	assert.NotEqual(t, 0, exitCode)
 	assert.Contains(t, stderr, "invalid cache kind")
@@ -9403,7 +9402,7 @@ func TestIntegration_CacheClear_JSON(t *testing.T) {
 		"XDG_CACHE_HOME": tmpDir,
 	}
 
-	stdout, _, exitCode := runScafctlWithEnv(t, env, "cache", "clear", "--force", "-o", "json")
+	stdout, _, exitCode := runScafctlWithEnv(t, env, "cache", "clear", "--yes", "-o", "json")
 
 	assert.Equal(t, 0, exitCode)
 	assert.Contains(t, stdout, "removedFiles")
@@ -9418,7 +9417,7 @@ func TestIntegration_CacheClear_HTTPKind(t *testing.T) {
 		"XDG_CACHE_HOME": tmpDir,
 	}
 
-	stdout, _, exitCode := runScafctlWithEnv(t, env, "cache", "clear", "--kind", "http", "--force")
+	stdout, _, exitCode := runScafctlWithEnv(t, env, "cache", "clear", "--kind", "http", "--yes")
 
 	assert.Equal(t, 0, exitCode)
 	assert.Contains(t, stdout, "No cached content found")
@@ -9431,7 +9430,7 @@ func TestIntegration_CacheClear_BuildKind(t *testing.T) {
 		"XDG_CACHE_HOME": tmpDir,
 	}
 
-	stdout, _, exitCode := runScafctlWithEnv(t, env, "cache", "clear", "--kind", "build", "--force")
+	stdout, _, exitCode := runScafctlWithEnv(t, env, "cache", "clear", "--kind", "build", "--yes")
 
 	assert.Equal(t, 0, exitCode)
 	assert.Contains(t, stdout, "No cached content found")
@@ -10867,8 +10866,8 @@ func TestIntegration_BundleExtract_ListOnly(t *testing.T) {
 	t.Logf("stdout: %s", stdout)
 	t.Logf("stderr: %s", stderr)
 	assert.Equal(t, 0, exitCode)
-	// Either lists files or warns about no bundle — both are valid
-	assert.True(t, strings.Contains(stdout, "Total") || strings.Contains(stdout, "no bundle"),
+	// Either lists files on stdout or emits a no-bundle warning on stderr.
+	assert.True(t, strings.Contains(stdout, "Total") || strings.Contains(stderr, "no bundle"),
 		"expected either file list or no-bundle warning")
 }
 
@@ -17091,7 +17090,7 @@ func TestIntegration_StateClear(t *testing.T) {
 	runScafctl(t, "state", "set", "--path", stateFile, "--key", "k2", "--value", "v2")
 
 	// Clear
-	stdout, _, exitCode := runScafctl(t, "state", "clear", "--path", stateFile)
+	stdout, _, exitCode := runScafctl(t, "state", "clear", "--path", stateFile, "--yes")
 	assert.Equal(t, 0, exitCode)
 	assert.Contains(t, stdout, "Cleared 2 entries")
 
@@ -17444,7 +17443,7 @@ func TestIntegration_StateClearPreservesMetadata(t *testing.T) {
 	require.NoError(t, os.WriteFile(stateFile, []byte(content), 0o600))
 
 	// Clear
-	stdout, _, exitCode := runScafctl(t, "state", "clear", "--path", stateFile)
+	stdout, _, exitCode := runScafctl(t, "state", "clear", "--path", stateFile, "--yes")
 	assert.Equal(t, 0, exitCode)
 	assert.Contains(t, stdout, "Cleared 2 entries")
 
@@ -18521,7 +18520,7 @@ settings:
 		htmlOverride, hdrOverride := readCapturedBrowser(t)
 		assert.Contains(t, hdrOverride, "STATUS:200")
 		assert.Contains(t, htmlOverride, "Authentication complete")
-		assert.NotContains(t, outOverride.String(), "could not be launched")
+		assert.NotContains(t, outOverride.String()+errOverride.String(), "could not be launched")
 
 		// 2. Missing --browser emits host-side warning and falls back to OS default launcher.
 		if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
@@ -18546,7 +18545,7 @@ settings:
 
 			rootWarn.SetArgs([]string{"auth", "login", "entra", "--flow", "interactive", "--browser", "nonexistent-e2e-browser", "--timeout", "15s", "--force"})
 			require.NoError(t, rootWarn.Execute(), "stderr: %s", errWarn.String())
-			assert.Contains(t, outWarn.String(), `configured browser "nonexistent-e2e-browser" could not be launched`)
+			assert.Contains(t, errWarn.String(), `configured browser "nonexistent-e2e-browser" could not be launched`)
 			htmlWarn, hdrWarn := readCapturedBrowser(t)
 			assert.Contains(t, hdrWarn, "STATUS:200")
 			assert.Contains(t, htmlWarn, "Authentication complete")

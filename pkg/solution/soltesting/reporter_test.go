@@ -97,6 +97,80 @@ func TestReportResults_TableFormat_NoProgress(t *testing.T) {
 	assert.Contains(t, output, "test-2")
 }
 
+func TestReportResults_WhereFilter(t *testing.T) {
+	t.Parallel()
+
+	t.Run("filters table rows and summary via Where", func(t *testing.T) {
+		t.Parallel()
+		var buf bytes.Buffer
+		opts := newTestOutputOpts(&buf, kvx.OutputFormatTable)
+		opts.Where = `_.status == "fail"`
+
+		require.NoError(t, ReportResults(sampleResults(), opts, false, time.Second, nil))
+		out := buf.String()
+		assert.Contains(t, out, "test-2")
+		assert.NotContains(t, out, "test-1")
+		assert.NotContains(t, out, "test-3")
+	})
+
+	t.Run("filters structured JSON results via Where", func(t *testing.T) {
+		t.Parallel()
+		var buf bytes.Buffer
+		opts := newTestOutputOpts(&buf, kvx.OutputFormatJSON)
+		opts.Where = `_.test == "test-1"`
+
+		require.NoError(t, ReportResults(sampleResults(), opts, false, time.Second, nil))
+		out := buf.String()
+		assert.Contains(t, out, `"test": "test-1"`)
+		assert.NotContains(t, out, `"test": "test-2"`)
+	})
+
+	t.Run("renders filtered table rows even when progress callback is provided", func(t *testing.T) {
+		t.Parallel()
+		var buf bytes.Buffer
+		opts := newTestOutputOpts(&buf, kvx.OutputFormatTable)
+		opts.Where = `_.status == "pass"`
+
+		require.NoError(t, ReportResults(sampleResults(), opts, false, time.Second, &stubProgress{}))
+		out := buf.String()
+		assert.Contains(t, out, "test-1")
+		assert.NotContains(t, out, "test-2")
+		assert.NotContains(t, out, "test-3")
+	})
+
+	t.Run("filters ReportList table output via Where", func(t *testing.T) {
+		t.Parallel()
+		var buf bytes.Buffer
+		opts := newTestOutputOpts(&buf, kvx.OutputFormatTable)
+		opts.Where = `_.test == "alpha"`
+
+		sols := []SolutionTests{
+			{
+				SolutionName: "demo",
+				Cases: map[string]*TestCase{
+					"alpha": {Name: "alpha", Command: []string{"run", "resolver"}},
+					"beta":  {Name: "beta", Command: []string{"run", "resolver"}},
+				},
+			},
+		}
+		require.NoError(t, ReportList(sols, opts, false))
+		out := buf.String()
+		assert.Contains(t, out, "alpha")
+		assert.NotContains(t, out, "beta")
+	})
+
+	t.Run("returns error on invalid Where expression", func(t *testing.T) {
+		t.Parallel()
+		var buf bytes.Buffer
+		opts := newTestOutputOpts(&buf, kvx.OutputFormatJSON)
+		opts.Where = "invalid((("
+
+		err := ReportResults(sampleResults(), opts, false, time.Second, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "where filter failed")
+	})
+}
+
 func TestReportResults_TableFormat_WithProgress(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer

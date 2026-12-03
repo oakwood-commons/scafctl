@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/kvx/pkg/tui"
@@ -124,7 +125,7 @@ func CommandUpdate(cliParams *settings.Run, ioStreams *terminal.IOStreams, binar
 				ctx = writer.WithWriter(ctx, w)
 			}
 			if input.FromContext(ctx) == nil {
-				ctx = input.WithInput(ctx, input.New(ioStreams, cliParams))
+				ctx = input.WithInput(ctx, input.New(ioStreams, cliParams).WithContext(ctx))
 			}
 
 			return opts.Run(ctx)
@@ -219,16 +220,14 @@ func (o *Options) buildUpdater(ctx context.Context, stderrW *writer.Writer) (*pk
 
 	in := input.FromContext(ctx)
 	if in == nil {
-		in = input.New(o.IOStreams, o.CliParams)
+		in = input.New(o.IOStreams, o.CliParams).WithContext(ctx)
 	}
 
 	kvxOpts := flags.ToKvxOutputOptions(&o.KvxOutputFlags)
 	isQuietFormat := kvx.IsQuietFormat(kvxOpts.Format)
 	suppressProgress := o.isStructuredOrQuietOutput()
 
-	uOpts := make([]pkgupdate.UpdaterOption, 0, 4+len(o.updaterOpts))
-	uOpts = append(
-		uOpts,
+	uOpts := slices.Concat([]pkgupdate.UpdaterOption{
 		pkgupdate.WithProgressFunc(func(msg string) {
 			if !suppressProgress {
 				stderrW.Step(msg)
@@ -250,16 +249,15 @@ func (o *Options) buildUpdater(ctx context.Context, stderrW *writer.Writer) (*pk
 			}
 			return func() {}
 		}),
-		pkgupdate.WithConfirmFunc(func(_ context.Context, prompt string) (bool, error) {
-			return in.Confirm(
+		pkgupdate.WithConfirmFunc(func(confirmCtx context.Context, prompt string) (bool, error) {
+			return in.WithContext(confirmCtx).Confirm(
 				input.NewConfirmOptions().
 					WithPrompt(prompt).
 					WithDefault(false).
 					WithSkipCondition(o.Yes),
 			)
 		}),
-	)
-	uOpts = append(uOpts, o.updaterOpts...)
+	}, o.updaterOpts)
 	return pkgupdate.NewUpdater(cfg, uOpts...)
 }
 

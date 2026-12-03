@@ -5,6 +5,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
@@ -38,6 +40,8 @@ type LoginOptions struct {
 	Scope             string
 	Username          string
 	Password          string //nolint:gosec // CLI input field, not a hardcoded credential
+	PasswordStdin     bool
+	passwordFlagSet   bool
 	WriteRegistryAuth bool
 	CliParams         *settings.Run
 	IOStreams         *terminal.IOStreams
@@ -70,8 +74,9 @@ func CommandLogin(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 			  Requires prior authentication: scafctl auth login <handler>
 
 			Mode 2 — Direct credentials:
-			  Authenticates with a username and password/token. The password is provided
-			  directly via --password or from stdin with --password @-.
+			  Authenticates with a username and password/token. Pass the secret via
+			  stdin with --password-stdin or omit --password-stdin on an interactive
+			  terminal to be prompted without echoing characters.
 
 			Auto-detected registries:
 			  - ghcr.io           → github handler
@@ -94,11 +99,11 @@ func CommandLogin(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 			  # Login with explicit auth provider
 			  scafctl catalog login quay.io --auth-provider quay
 
-			  # Login with direct credentials (e.g. Docker Hub, robot accounts)
-			  echo TOKEN | scafctl catalog login quay.io --username myorg+deployer --password @-
+			  # Login with direct credentials from stdin (CI/automation, robot accounts)
+			  printf '%s\n' "$REGISTRY_PASSWORD" | scafctl catalog login quay.io --username myorg+deployer --password-stdin
 
-			  # Login with password provided directly (CI/automation)
-			  scafctl catalog login quay.io --username admin --password "$REGISTRY_PASSWORD"
+			  # Login with interactive masked password prompt (TTY)
+			  scafctl catalog login quay.io --username admin
 
 			  # Login and also write to container auth file (Docker/Podman interop)
 			  scafctl catalog login ghcr.io --write-registry-auth
@@ -108,6 +113,7 @@ func CommandLogin(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 		RunE: func(cmd *cobra.Command, args []string) error {
 			options.BinaryName = cliParams.BinaryName
 			options.Registry = args[0]
+			options.passwordFlagSet = cmd.Flags().Changed("password")
 			return runCatalogLogin(cmd.Context(), options)
 		},
 	}
@@ -115,7 +121,9 @@ func CommandLogin(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 	cmd.Flags().StringVar(&options.AuthProvider, "auth-provider", "", "Auth handler name (e.g. github, gcp, entra). Auto-detected for known registries.")
 	cmd.Flags().StringVar(&options.Scope, "scope", "", "OAuth scope for auth provider token requests (auto-detected from catalog config's authScope if not set)")
 	cmd.Flags().StringVar(&options.Username, "username", "", "Username for direct credential login (triggers direct mode)")
-	cmd.Flags().StringVar(&options.Password, "password", "", `Password for direct credential login (use @- to read from stdin)`)
+	cmd.Flags().BoolVar(&options.PasswordStdin, "password-stdin", false, "Read password or token from stdin for direct credential login")
+	cmd.Flags().StringVar(&options.Password, "password", "", `Password for direct credential login (deprecated: use --password-stdin)`)
+	_ = cmd.Flags().MarkDeprecated("password", "use --password-stdin instead")
 	cmd.Flags().BoolVar(&options.WriteRegistryAuth, "write-registry-auth", false, "Also write credentials to container auth file for Docker/Podman interop")
 
 	return cmd
@@ -131,6 +139,12 @@ func runCatalogLogin(ctx context.Context, opts *LoginOptions) error {
 		return fmt.Errorf("writer not initialized in context")
 	}
 
+	if (opts.PasswordStdin || opts.Password != "" || opts.passwordFlagSet) && opts.Username == "" {
+		err := fmt.Errorf("--username is required when using --password-stdin or --password")
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
 	// Mode 2: Direct credentials
 	if opts.Username != "" {
 		return runDirectCredentialLogin(ctx, w, opts)
@@ -142,10 +156,11 @@ func runCatalogLogin(ctx context.Context, opts *LoginOptions) error {
 
 // runDirectCredentialLogin handles login with explicit username/password.
 func runDirectCredentialLogin(ctx context.Context, w *writer.Writer, opts *LoginOptions) error {
-	_ = ctx // ctx reserved for future use
-
-	password, err := readPassword(opts)
+	password, err := readPassword(ctx, opts)
 	if err != nil {
+		if ctx != nil && errors.Is(ctx.Err(), context.Canceled) {
+			return err
+		}
 		w.Errorf("%v", err)
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
@@ -192,7 +207,7 @@ func runAuthHandlerLogin(ctx context.Context, w *writer.Writer, opts *LoginOptio
 	}
 
 	if handlerName == "" {
-		err := fmt.Errorf("no auth handler found for %q — use --username/--password for direct credentials, or --auth-provider to specify a handler", opts.Registry)
+		err := fmt.Errorf("no auth handler found for %q -- use --username with --password-stdin for direct credentials, or --auth-provider to specify a handler", opts.Registry)
 		w.Errorf("%v", err)
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
@@ -271,40 +286,75 @@ func runAuthHandlerLogin(ctx context.Context, w *writer.Writer, opts *LoginOptio
 	return nil
 }
 
-// readPassword resolves the password value. When the value is the @-
-// sentinel it reads a single line from stdin, following the project-wide
-// @- convention (see pkg/flags/params.go).
-func readPassword(opts *LoginOptions) (string, error) {
-	if opts.Password == "" {
-		return "", fmt.Errorf("--password is required with --username (use @- to read from stdin)")
+// readPassword resolves the password value from --password-stdin, deprecated
+// --password (including the @- sentinel), or an interactive masked TTY prompt.
+func readPassword(ctx context.Context, opts *LoginOptions) (string, error) {
+	if opts == nil {
+		return "", fmt.Errorf("login options are required")
+	}
+	if opts.PasswordStdin && (opts.Password != "" || opts.passwordFlagSet) {
+		return "", fmt.Errorf("--password and --password-stdin cannot be used together")
 	}
 
-	if opts.Password != stdinRef {
+	if opts.PasswordStdin || opts.Password == stdinRef {
+		if ctx != nil && ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		// Read from the configured input stream when available, falling back to
+		// process stdin for callers that do not provide IOStreams.
+		inReader := io.Reader(os.Stdin)
+		if opts.IOStreams != nil && opts.IOStreams.In != nil {
+			inReader = opts.IOStreams.In
+		}
+
+		// Read from stdin (bounded to prevent unbounded memory growth) while
+		// remaining responsive to context cancellation without leaking goroutines
+		// or closing caller-owned streams.
+		data, err := input.ReadBoundedWithContext(ctx, inReader, maxPasswordReadSize+1)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return "", err
+			}
+			return "", fmt.Errorf("read password from stdin: %w", err)
+		}
+		if int64(len(data)) > maxPasswordReadSize {
+			return "", fmt.Errorf("password from stdin exceeds maximum size (%d bytes)", maxPasswordReadSize)
+		}
+
+		// Trim trailing line endings added by shell pipes; reject empty/blank input.
+		password := strings.TrimRight(string(data), "\r\n")
+		if strings.TrimSpace(password) == "" {
+			return "", fmt.Errorf("password from stdin is empty")
+		}
+		return password, nil
+	}
+
+	if opts.Password != "" {
 		return opts.Password, nil
 	}
 
-	// Read from the configured input stream when available, falling back to
-	// process stdin for callers that do not provide IOStreams.
-	input := io.Reader(os.Stdin)
-	if opts != nil && opts.IOStreams != nil && opts.IOStreams.In != nil {
-		input = opts.IOStreams.In
+	// Interactive masked TTY prompt when --username is given without --password-stdin.
+	var in *input.Input
+	if ctx != nil {
+		in = input.FromContext(ctx)
 	}
-
-	// Read from stdin (bounded to prevent unbounded memory growth).
-	limited := io.LimitReader(input, maxPasswordReadSize+1)
-	data, err := io.ReadAll(limited)
+	if in == nil {
+		ioStreams := opts.IOStreams
+		if ioStreams == nil {
+			ioStreams = terminal.NewIOStreams(os.Stdin, os.Stdout, os.Stderr, false)
+		}
+		cliParams := opts.CliParams
+		if cliParams == nil {
+			cliParams = settings.NewCliParams()
+		}
+		in = input.New(ioStreams, cliParams).WithContext(ctx)
+	}
+	password, err := in.ReadPassword(input.NewPasswordOptions().WithPrompt("Password: "))
 	if err != nil {
-		return "", fmt.Errorf("read password from stdin: %w", err)
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return "", err
+		}
+		return "", fmt.Errorf("%w (pass --password-stdin to read from stdin)", err)
 	}
-	if int64(len(data)) > maxPasswordReadSize {
-		return "", fmt.Errorf("password from stdin exceeds maximum size (%d bytes)", maxPasswordReadSize)
-	}
-
-	// Trim trailing newline (shell pipes add one) and surrounding whitespace.
-	password := strings.TrimSpace(string(data))
-	if password == "" {
-		return "", fmt.Errorf("password from stdin is empty")
-	}
-
 	return password, nil
 }
