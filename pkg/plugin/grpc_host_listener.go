@@ -31,6 +31,11 @@ const hostServiceShutdownTimeout = 5 * time.Second
 // Owning the listener here makes the cleanup deterministic: stopHostService
 // stops the gRPC server, closes the listener (which removes the socket file),
 // and waits for the serve goroutine to finish.
+//
+// Only stopHostService stops the server. Like the AcceptAndServe goroutine it
+// replaces, it is not tied to the plugin process's exit, so a client whose
+// plugin died must still be killed to release its callback listener -- as
+// every path that starts a plugin client must already do.
 type hostCallbackServer struct {
 	// mu guards the fields below so concurrent Kill calls and a late
 	// serve-loop return cannot race on them.
@@ -59,6 +64,10 @@ func startHostCallbackServer(broker *plugin.GRPCBroker, id uint32, deps *HostSer
 	if err != nil {
 		return nil, err
 	}
+	// The server carries no TLS credentials because none of this package's
+	// go-plugin clients enables AutoMTLS or a TLSConfig, so the broker has
+	// none to apply. If a client ever does, pass the same credentials here, as
+	// go-plugin's AcceptAndServe does for a TLS broker.
 	server := grpc.NewServer()
 	proto.RegisterHostServiceServer(server, &HostServiceServer{Deps: *deps})
 	h := &hostCallbackServer{
