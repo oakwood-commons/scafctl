@@ -257,7 +257,7 @@ func (m *Manager) load(ctx context.Context, resolverData, params map[string]any,
 	// Merge saved parameters with CLI params (CLI wins). MergeParameters returns
 	// a fresh map, so stateData.Parameters stays as loaded -- which is what a
 	// checkpoint write persists.
-	mergedParams := MergeParameters(stateData.Parameters, params)
+	mergedParams := MergeParameters(withoutRedactedParameters(stateData.Parameters), params)
 
 	// Capture command info
 	stateData.Command = command
@@ -320,6 +320,10 @@ func (m *Manager) Checkpoint(ctx context.Context, stateData *Data, resolverCtx *
 		return nil
 	}
 
+	// The invocation record carries the -r values of this run even though the
+	// saved parameter set is left as loaded.
+	redactInvocation(stateData, sensitiveParameters(resolvers, resolverCtx))
+
 	if err := PersistResolvers(stateData, resolverCtx, resolvers, skip); err != nil {
 		return err
 	}
@@ -345,7 +349,11 @@ func (m *Manager) Save(ctx context.Context, stateData *Data, resolverCtx *resolv
 		return nil, nil
 	}
 
-	stateData.Parameters = mergedParams
+	// A parameter read by a sensitive or credential-backed resolver is
+	// persisted masked, so a secret passed with -r never lands in a state file.
+	scope := sensitiveParameters(resolvers, resolverCtx)
+	stateData.Parameters = redactCovered(scope, mergedParams, any(redact.RedactedPlaceholder))
+	redactInvocation(stateData, scope)
 
 	if err := PersistResolvers(stateData, resolverCtx, resolvers, skip); err != nil {
 		return nil, err
