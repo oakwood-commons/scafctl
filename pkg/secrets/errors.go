@@ -34,6 +34,10 @@ var (
 	// ErrInvalidMetadata is returned when secret metadata (description or tags)
 	// fails validation.
 	ErrInvalidMetadata = errors.New("invalid secret metadata")
+
+	// ErrMetadataUnsupported is returned when metadata mutations are requested
+	// against a custom Store that does not implement MetadataStore.
+	ErrMetadataUnsupported = errors.New("configured secret store does not support metadata")
 )
 
 // KeyringError wraps a keyring access error with additional context.

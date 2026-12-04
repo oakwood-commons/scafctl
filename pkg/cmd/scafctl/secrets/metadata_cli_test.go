@@ -186,8 +186,8 @@ func TestSecretsMetadataCLI_SetListDeleteExportImportGet(t *testing.T) {
 	_, _, err = execCmd("set", "staging-token", "stg-val", "-d", "Staging token", "-t", "env=staging", "-t", "team=platform")
 	require.NoError(t, err)
 
-	// Repeatable --tag filtering (AND semantics) + -w CEL filtering.
-	tagFilteredOut, _, err := execCmd("list", "--tag", "env=prod", "--tag", "rotated=true", "-o", "json")
+	// CEL -w/--where tag & description filtering through the shared kvx output pipeline.
+	tagFilteredOut, _, err := execCmd("list", "-w", `has(_.tags) && "env" in _.tags && _.tags["env"] == "prod" && "rotated" in _.tags && _.tags["rotated"] == "true"`, "-o", "json")
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal([]byte(tagFilteredOut), &items))
 	require.Len(t, items, 1)
@@ -201,22 +201,16 @@ func TestSecretsMetadataCLI_SetListDeleteExportImportGet(t *testing.T) {
 	require.Len(t, items, 1)
 	assert.Equal(t, "staging-token", items[0].Name)
 
-	// Non-matching --tag filter emits [] on stdout in JSON mode and notice on stderr in human mode.
-	noMatchJSON, noMatchErr, err := execCmd("list", "--tag", "env=nonexistent", "-o", "json")
+	// Non-matching -w filter emits [] on stdout in JSON mode.
+	noMatchJSON, noMatchErr, err := execCmd("list", "-w", `has(_.tags) && "env" in _.tags && _.tags["env"] == "nonexistent"`, "-o", "json")
 	require.NoError(t, err)
 	assert.Empty(t, noMatchErr)
 	require.NoError(t, json.Unmarshal([]byte(noMatchJSON), &items))
 	assert.Empty(t, items)
 
-	noMatchHuman, noMatchHumanErr, err := execCmd("list", "--tag", "env=nonexistent")
-	require.NoError(t, err)
-	assert.NotContains(t, noMatchHuman, "No secrets found")
-	assert.Contains(t, noMatchHumanErr, "No secrets found.")
-
-	// Invalid --tag on list returns InvalidInput.
-	_, _, err = execCmd("list", "--tag", "bad-filter")
+	// Bespoke --tag flag is not exposed on secrets list (use -w/--where per AGENTS.md).
+	_, _, err = execCmd("list", "--tag", "env=prod")
 	require.Error(t, err)
-	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
 
 	// Clear description with --description "" and clear tags with --clear-tags.
 	_, _, err = execCmd("set", "staging-token", "--description", "", "--clear-tags")
@@ -267,7 +261,7 @@ func TestSecretsMetadataCLI_SetListDeleteExportImportGet(t *testing.T) {
 	assert.Contains(t, impOut.String(), "Import complete")
 
 	items = nil
-	reimportedJSON, _, err := execCmd("list", "--tag", "env=prod", "-o", "json")
+	reimportedJSON, _, err := execCmd("list", "-w", `has(_.tags) && "env" in _.tags && _.tags["env"] == "prod"`, "-o", "json")
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal([]byte(reimportedJSON), &items))
 	require.Len(t, items, 1)
@@ -466,42 +460,15 @@ func TestSecretsImport_MetadataFailureReturnsNonZeroExit(t *testing.T) {
 	})
 }
 
-func TestSecretsList_ConflictingDuplicateTagFiltersFail(t *testing.T) {
+func TestParseTagFilters_ConflictingDuplicateKeysFail(t *testing.T) {
 	t.Parallel()
 
-	cliParams := settings.NewCliParams()
-	cliParams.BinaryName = "mycli"
-	mockStore := secrets.NewMockStore()
-	mockStore.Data["prod-key"] = []byte("v1")
-	mockStore.Data["dev-key"] = []byte("v2")
-	require.NoError(t, mockStore.SetMetadata(context.Background(), "prod-key", secrets.SecretMetadata{
-		Tags: map[string]string{"env": "prod"},
-	}))
-	require.NoError(t, mockStore.SetMetadata(context.Background(), "dev-key", secrets.SecretMetadata{
-		Tags: map[string]string{"env": "dev"},
-	}))
-
-	// Conflicting --tag values for the same key fail with InvalidInput instead of last-value-wins.
-	streams, outBuf, errBuf, ctx := newTestCommandContext(t, cliParams)
-	ctx = secrets.WithStore(ctx, mockStore)
-	conflictCmd := CommandList(cliParams, streams, "mycli/secrets")
-	conflictCmd.SetContext(ctx)
-	conflictCmd.SetArgs([]string{"--tag", "env=prod", "--tag", "env=dev", "-o", "json"})
-	err := conflictCmd.Execute()
+	_, err := secrets.ParseTagFilters([]string{"env=prod", "env=dev"})
 	require.Error(t, err)
-	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
-	assert.Empty(t, outBuf.String())
-	assert.Contains(t, errBuf.String(), `conflicting filter values for tag "env"`)
+	assert.ErrorIs(t, err, secrets.ErrInvalidMetadata)
+	assert.Contains(t, err.Error(), `conflicting filter values for tag "env"`)
 
-	// Identical repeated --tag predicates succeed idempotently.
-	streams2, outBuf2, _, ctx2 := newTestCommandContext(t, cliParams)
-	ctx2 = secrets.WithStore(ctx2, mockStore)
-	dupCmd := CommandList(cliParams, streams2, "mycli/secrets")
-	dupCmd.SetContext(ctx2)
-	dupCmd.SetArgs([]string{"--tag", "env=prod", "--tag", "env=prod", "-o", "json"})
-	require.NoError(t, dupCmd.Execute())
-	var items []secrets.SecretListItem
-	require.NoError(t, json.Unmarshal(outBuf2.Bytes(), &items))
-	require.Len(t, items, 1)
-	assert.Equal(t, "prod-key", items[0].Name)
+	parsed, err := secrets.ParseTagFilters([]string{"env=prod", "env=prod"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"env": "prod"}, parsed)
 }

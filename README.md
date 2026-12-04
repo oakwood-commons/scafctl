@@ -431,7 +431,7 @@ scafctl secrets exists my-api-key
 
 # List secrets and metadata without decrypting values or prompting the OS keychain
 scafctl secrets list
-scafctl secrets list --tag env=prod
+scafctl secrets list -w 'has(_.tags) && _.tags["env"] == "prod"'
 
 # Include internal secrets (e.g. auth tokens)
 scafctl secrets list --all

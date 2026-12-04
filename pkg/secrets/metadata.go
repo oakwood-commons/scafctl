@@ -651,3 +651,75 @@ func (s *store) ListMetadata(ctx context.Context) (map[string]SecretMetadata, er
 
 // Verify store implements MetadataStore interface.
 var _ MetadataStore = (*store)(nil)
+
+// UpdateSecretMetadata applies incremental metadata changes to an existing secret
+// in store without modifying its encrypted value. Returns ErrMetadataUnsupported
+// when store does not implement MetadataStore.
+func UpdateSecretMetadata(ctx context.Context, store Store, name string, update MetadataUpdate) (SecretMetadata, error) {
+	ms, ok := store.(MetadataStore)
+	if !ok {
+		return SecretMetadata{}, ErrMetadataUnsupported
+	}
+	updatedMeta, err := prepareUpdatedMetadata(ctx, ms, name, true, update)
+	if err != nil {
+		return SecretMetadata{}, err
+	}
+	if err := ms.SetMetadata(ctx, name, updatedMeta); err != nil {
+		return SecretMetadata{}, fmt.Errorf("failed to update metadata for secret '%s': %w", name, err)
+	}
+	return updatedMeta, nil
+}
+
+// SaveSecretWithMetadata persists value to store and records merged metadata when
+// store implements MetadataStore. If update specifies explicit metadata changes on
+// a store that does not implement MetadataStore, ErrMetadataUnsupported is returned
+// before mutating store. When creating a new secret (!secretExists) and metadata
+// persistence fails after store.Set, the newly created secret is rolled back.
+func SaveSecretWithMetadata(ctx context.Context, store Store, name string, value []byte, secretExists bool, update MetadataUpdate) (SecretMetadata, error) {
+	ms, hasMetadataStore := store.(MetadataStore)
+	if update.HasChanges() && !hasMetadataStore {
+		return SecretMetadata{}, ErrMetadataUnsupported
+	}
+
+	var nextMeta SecretMetadata
+	if hasMetadataStore {
+		var err error
+		nextMeta, err = prepareUpdatedMetadata(ctx, ms, name, secretExists, update)
+		if err != nil {
+			return SecretMetadata{}, err
+		}
+	}
+
+	if err := store.Set(ctx, name, value); err != nil {
+		return SecretMetadata{}, fmt.Errorf("failed to set secret '%s': %w", name, err)
+	}
+
+	if hasMetadataStore {
+		if err := ms.SetMetadata(ctx, name, nextMeta); err != nil {
+			if !secretExists {
+				_ = store.Delete(context.WithoutCancel(ctx), name)
+			}
+			return SecretMetadata{}, fmt.Errorf("failed to store metadata for secret '%s': %w", name, err)
+		}
+	}
+
+	return nextMeta, nil
+}
+
+func prepareUpdatedMetadata(ctx context.Context, ms MetadataStore, name string, secretExists bool, update MetadataUpdate) (SecretMetadata, error) {
+	var existing SecretMetadata
+	hasExisting := false
+	if secretExists {
+		meta, err := ms.GetMetadata(ctx, name)
+		switch {
+		case err == nil:
+			existing = meta
+			hasExisting = true
+		case errors.Is(err, ErrNotFound):
+			// Pre-existing secret without a sidecar metadata entry yet.
+		default:
+			return SecretMetadata{}, fmt.Errorf("failed to read metadata for secret '%s': %w", name, err)
+		}
+	}
+	return ApplyMetadataUpdate(existing, hasExisting, update, time.Now())
+}

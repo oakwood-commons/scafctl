@@ -370,7 +370,7 @@ func TestIntegration_SecretsEmbedderIsolation(t *testing.T) {
 		assert.FileExists(t, filepath.Join(mycliSecretsDir, "isolated-key.enc"), "mcp serve startup must not delete orphaned encrypted secret")
 		assert.FileExists(t, filepath.Join(mycliSecretsDir, "metadata.json"), "mcp serve startup must not delete metadata.json")
 
-		listOut, listErrOut, listErr := runRootWithoutInjectedStore("secrets", "list", "--tag", "env=prod", "-o", "json")
+		listOut, listErrOut, listErr := runRootWithoutInjectedStore("secrets", "list", "-w", `has(_.tags) && _.tags["env"] == "prod"`, "-o", "json")
 		require.NoError(t, listErr, "stderr: %s", listErrOut)
 		assert.Contains(t, listOut, "Preserved across mcp serve startup")
 	})

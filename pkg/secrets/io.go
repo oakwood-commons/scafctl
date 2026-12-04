@@ -5,11 +5,15 @@ package secrets
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	"github.com/oakwood-commons/scafctl/pkg/secrets/secretcrypto"
 	"gopkg.in/yaml.v3"
@@ -190,4 +194,86 @@ func WriteExportFile(filePath string, data []byte) error {
 		return writeErr
 	}
 	return closeErr
+}
+
+// ImportEntryOutcome describes the result of importing a single ExportedSecret.
+type ImportEntryOutcome int
+
+const (
+	// ImportOutcomeSkipped indicates an existing secret was skipped because overwrite was false.
+	ImportOutcomeSkipped ImportEntryOutcome = iota
+	// ImportOutcomeCreated indicates a new secret (and optional metadata) was created.
+	ImportOutcomeCreated
+	// ImportOutcomeUpdated indicates an existing secret (and optional metadata) was updated.
+	ImportOutcomeUpdated
+)
+
+// ImportSecretEntry persists a single exported secret and its optional metadata
+// into store, preserving prior CreatedAt timestamps when omitted from the export,
+// defaulting timestamps to now, and rolling back newly created secrets if metadata
+// persistence fails.
+func ImportSecretEntry(ctx context.Context, store Store, secret secretcrypto.ExportedSecret, overwrite bool, now time.Time) (ImportEntryOutcome, error) {
+	exists, err := store.Exists(ctx, secret.Name)
+	if err != nil {
+		return ImportOutcomeSkipped, fmt.Errorf("failed to check if '%s' exists: %w", secret.Name, err)
+	}
+	if exists && !overwrite {
+		return ImportOutcomeSkipped, nil
+	}
+
+	ts := normalizeTimestamp(now)
+	if ts.IsZero() {
+		ts = normalizeTimestamp(time.Now())
+	}
+
+	ms, hasMetadataStore := store.(MetadataStore)
+	var meta SecretMetadata
+	if hasMetadataStore {
+		var priorCreatedAt time.Time
+		if exists {
+			if existingMeta, metaErr := ms.GetMetadata(ctx, secret.Name); metaErr == nil {
+				priorCreatedAt = existingMeta.CreatedAt
+			} else if !errors.Is(metaErr, ErrNotFound) {
+				return ImportOutcomeSkipped, fmt.Errorf("failed to read metadata for '%s': %w", secret.Name, metaErr)
+			}
+		}
+
+		meta = SecretMetadata{
+			Description: secret.Description,
+			CreatedAt:   priorCreatedAt,
+			UpdatedAt:   ts,
+		}
+		if len(secret.Tags) > 0 {
+			meta.Tags = maps.Clone(secret.Tags)
+		}
+		if secret.CreatedAt != nil && !secret.CreatedAt.IsZero() {
+			meta.CreatedAt = secret.CreatedAt.UTC()
+		} else if meta.CreatedAt.IsZero() {
+			meta.CreatedAt = ts
+		}
+		if secret.UpdatedAt != nil && !secret.UpdatedAt.IsZero() {
+			meta.UpdatedAt = secret.UpdatedAt.UTC()
+		}
+		if err := ValidateMetadata(meta); err != nil {
+			return ImportOutcomeSkipped, fmt.Errorf("invalid metadata for '%s': %w", secret.Name, err)
+		}
+	}
+
+	if err := store.Set(ctx, secret.Name, []byte(secret.Value)); err != nil {
+		return ImportOutcomeSkipped, fmt.Errorf("failed to import '%s': %w", secret.Name, err)
+	}
+
+	if hasMetadataStore {
+		if err := ms.SetMetadata(ctx, secret.Name, meta); err != nil {
+			if !exists {
+				_ = store.Delete(context.WithoutCancel(ctx), secret.Name)
+			}
+			return ImportOutcomeSkipped, fmt.Errorf("failed to store metadata for '%s': %w", secret.Name, err)
+		}
+	}
+
+	if exists {
+		return ImportOutcomeUpdated, nil
+	}
+	return ImportOutcomeCreated, nil
 }

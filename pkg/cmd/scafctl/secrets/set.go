@@ -209,27 +209,11 @@ func runSet(ctx context.Context, cliParams *settings.Run, ioStreams *terminal.IO
 		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
 
-	ms, hasMetadataStore := store.(secrets.MetadataStore)
-
 	// Metadata-only update on an existing secret (no value source provided).
 	if sourceCount == 0 && exists && metaUpdate.HasChanges() {
-		if !hasMetadataStore {
-			err := fmt.Errorf("configured secret store does not support metadata")
+		if _, err := secrets.UpdateSecretMetadata(ctx, store, name, metaUpdate); err != nil {
 			w.Errorf("%v", err)
-			return exitcode.WithCode(err, exitcode.ConfigError)
-		}
-		updatedMeta, prepErr := prepareSecretMetadata(ctx, ms, name, true, metaUpdate)
-		if prepErr != nil {
-			w.Errorf("%v", prepErr)
-			if errors.Is(prepErr, secrets.ErrInvalidMetadata) {
-				return exitcode.WithCode(prepErr, exitcode.InvalidInput)
-			}
-			return exitcode.WithCode(prepErr, exitcode.GeneralError)
-		}
-		if err := ms.SetMetadata(ctx, name, updatedMeta); err != nil {
-			err := fmt.Errorf("failed to update metadata for secret '%s': %w", name, err)
-			w.Errorf("%v", err)
-			return exitcode.WithCode(err, exitcode.GeneralError)
+			return exitcode.WithCode(err, metadataErrorExitCode(err))
 		}
 		if cliParams == nil || !cliParams.IsQuiet {
 			w.Successf("Updated metadata for secret '%s'\n", name)
@@ -254,39 +238,9 @@ func runSet(ctx context.Context, cliParams *settings.Run, ioStreams *terminal.IO
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
-	if metaUpdate.HasChanges() && !hasMetadataStore {
-		err := fmt.Errorf("configured secret store does not support metadata")
+	if _, err := secrets.SaveSecretWithMetadata(ctx, store, name, value, exists, metaUpdate); err != nil {
 		w.Errorf("%v", err)
-		return exitcode.WithCode(err, exitcode.ConfigError)
-	}
-
-	var nextMeta secrets.SecretMetadata
-	if hasMetadataStore {
-		nextMeta, err = prepareSecretMetadata(ctx, ms, name, exists, metaUpdate)
-		if err != nil {
-			w.Errorf("%v", err)
-			if errors.Is(err, secrets.ErrInvalidMetadata) {
-				return exitcode.WithCode(err, exitcode.InvalidInput)
-			}
-			return exitcode.WithCode(err, exitcode.GeneralError)
-		}
-	}
-
-	if err := store.Set(ctx, name, value); err != nil {
-		err := fmt.Errorf("failed to set secret '%s': %w", name, err)
-		w.Errorf("%v", err)
-		return exitcode.WithCode(err, exitcode.GeneralError)
-	}
-
-	if hasMetadataStore {
-		if err := ms.SetMetadata(ctx, name, nextMeta); err != nil {
-			if !exists {
-				_ = store.Delete(context.WithoutCancel(ctx), name)
-			}
-			err := fmt.Errorf("failed to store metadata for secret '%s': %w", name, err)
-			w.Errorf("%v", err)
-			return exitcode.WithCode(err, exitcode.GeneralError)
-		}
+		return exitcode.WithCode(err, metadataErrorExitCode(err))
 	}
 
 	if cliParams == nil || !cliParams.IsQuiet {
@@ -300,20 +254,13 @@ func runSet(ctx context.Context, cliParams *settings.Run, ioStreams *terminal.IO
 	return nil
 }
 
-func prepareSecretMetadata(ctx context.Context, ms secrets.MetadataStore, name string, secretExists bool, update secrets.MetadataUpdate) (secrets.SecretMetadata, error) {
-	var existing secrets.SecretMetadata
-	hasExisting := false
-	if secretExists {
-		meta, err := ms.GetMetadata(ctx, name)
-		switch {
-		case err == nil:
-			existing = meta
-			hasExisting = true
-		case errors.Is(err, secrets.ErrNotFound):
-			// Pre-existing secret without a sidecar metadata entry yet.
-		default:
-			return secrets.SecretMetadata{}, fmt.Errorf("failed to read metadata for secret '%s': %w", name, err)
-		}
+func metadataErrorExitCode(err error) int {
+	switch {
+	case errors.Is(err, secrets.ErrMetadataUnsupported):
+		return exitcode.ConfigError
+	case errors.Is(err, secrets.ErrInvalidMetadata):
+		return exitcode.InvalidInput
+	default:
+		return exitcode.GeneralError
 	}
-	return secrets.ApplyMetadataUpdate(existing, hasExisting, update, time.Now())
 }

@@ -34,8 +34,7 @@ var secretsListColumnHints = map[string]tui.ColumnHint{
 // listOptions holds the options for the list command.
 type listOptions struct {
 	flags.KvxOutputFlags
-	All  bool
-	Tags []string
+	All bool
 }
 
 // CommandList creates the 'secrets list' command.
@@ -52,7 +51,7 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 		Long: fmt.Sprintf(
 			"List stored secrets and their plaintext metadata without decrypting values or accessing the OS keychain.\n"+
 				"By default, internal %s.* secrets are excluded. Use --all to include them.\n"+
-				"Use repeatable --tag key=value flags or -w/--where CEL expressions to filter results.",
+				"Use -w/--where CEL expressions to filter results (for example: -w 'has(_.tags) && _.tags[\"env\"] == \"prod\"').",
 			binName,
 		),
 		Args:         cobra.NoArgs,
@@ -69,13 +68,8 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 
-			parsedTags, err := secrets.ParseTagFilters(opts.Tags)
-			if err != nil {
-				w.Errorf("%v", err)
-				return exitcode.WithCode(err, exitcode.InvalidInput)
-			}
-
 			activeBin := effectiveBinaryName(cliParams)
+			var err error
 			var (
 				names   []string
 				metaMap map[string]secrets.SecretMetadata
@@ -100,7 +94,6 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 			}
 
 			items := secrets.ListSecretItemsWithMetadata(names, metaMap, opts.All, activeBin)
-			items = secrets.FilterSecretItemsByTags(items, parsedTags)
 
 			kvxOpts := flags.ToKvxOutputOptionsFromCmd(cmd, &opts.KvxOutputFlags,
 				kvx.WithOutputContext(ctx),
@@ -146,7 +139,6 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 		return nil
 	}
 	cmd.Flags().BoolVarP(&opts.All, "all", "a", false, "Include internal secrets (e.g. auth tokens)")
-	cmd.Flags().StringArrayVarP(&opts.Tags, "tag", "t", nil, "Filter secrets by metadata tag in key=value format (repeatable; all must match)")
 
 	return cmd
 }

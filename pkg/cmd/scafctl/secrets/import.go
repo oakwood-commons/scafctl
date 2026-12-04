@@ -5,9 +5,7 @@ package secrets
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"strings"
 	"time"
@@ -174,79 +172,22 @@ func runImport(ctx context.Context, cliParams *settings.Run, opts importRunOptio
 	skipped := 0
 	failed := 0
 
-	ms, hasMetadataStore := store.(secrets.MetadataStore)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	for _, secret := range importResult.Secrets {
-		exists, err := store.Exists(ctx, secret.Name)
+		outcome, err := secrets.ImportSecretEntry(ctx, store, secret, opts.overwrite, now)
 		if err != nil {
-			w.Warningf("Failed to check if '%s' exists: %v\n", secret.Name, err)
+			w.Warningf("%v\n", err)
 			failed++
 			continue
 		}
-
-		if exists && !opts.overwrite {
+		switch outcome {
+		case secrets.ImportOutcomeSkipped:
 			w.Warningf("Skipping existing secret: %s (use --overwrite to replace)\n", secret.Name)
 			skipped++
-			continue
-		}
-
-		var meta secrets.SecretMetadata
-		if hasMetadataStore {
-			var priorCreatedAt time.Time
-			if exists {
-				if existingMeta, metaErr := ms.GetMetadata(ctx, secret.Name); metaErr == nil {
-					priorCreatedAt = existingMeta.CreatedAt
-				} else if !errors.Is(metaErr, secrets.ErrNotFound) {
-					w.Warningf("Failed to read metadata for '%s': %v\n", secret.Name, metaErr)
-					failed++
-					continue
-				}
-			}
-
-			meta = secrets.SecretMetadata{
-				Description: secret.Description,
-				CreatedAt:   priorCreatedAt,
-				UpdatedAt:   now,
-			}
-			if len(secret.Tags) > 0 {
-				meta.Tags = maps.Clone(secret.Tags)
-			}
-			if secret.CreatedAt != nil && !secret.CreatedAt.IsZero() {
-				meta.CreatedAt = secret.CreatedAt.UTC()
-			} else if meta.CreatedAt.IsZero() {
-				meta.CreatedAt = now
-			}
-			if secret.UpdatedAt != nil && !secret.UpdatedAt.IsZero() {
-				meta.UpdatedAt = secret.UpdatedAt.UTC()
-			}
-			if err := secrets.ValidateMetadata(meta); err != nil {
-				w.Warningf("Invalid metadata for '%s': %v\n", secret.Name, err)
-				failed++
-				continue
-			}
-		}
-
-		if err := store.Set(ctx, secret.Name, []byte(secret.Value)); err != nil {
-			w.Warningf("Failed to import '%s': %v\n", secret.Name, err)
-			failed++
-			continue
-		}
-
-		if hasMetadataStore {
-			if err := ms.SetMetadata(ctx, secret.Name, meta); err != nil {
-				if !exists {
-					_ = store.Delete(context.WithoutCancel(ctx), secret.Name)
-				}
-				w.Warningf("Failed to store metadata for '%s': %v\n", secret.Name, err)
-				failed++
-				continue
-			}
-		}
-
-		if exists {
+		case secrets.ImportOutcomeUpdated:
 			updated++
-		} else {
+		case secrets.ImportOutcomeCreated:
 			imported++
 		}
 	}
