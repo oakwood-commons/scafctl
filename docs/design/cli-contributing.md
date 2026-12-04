@@ -457,9 +457,12 @@ func (o *Options) Run(ctx context.Context) error {
     w.Warning("This is deprecated")
     w.Warningf("File %s not found, using default", path)
     
-    // Error message (always shown, respects --no-color)
+    // Error message (always shown on stderr; WriteError and error-wrapping Errorf
+    // also run wrapper deduplication and append Hint: sublines unless --quiet)
     w.Error("Something went wrong")
     w.Errorf("Failed to open %s: %v", path, err)
+    w.WriteError(err)
+    w.Hintf("run '%s doctor' to inspect configuration", bin)
     
     // Info message (respects --quiet and --no-color)
     w.Info("Processing started")
@@ -474,8 +477,10 @@ func (o *Options) Run(ctx context.Context) error {
     w.Plainlnf("Count: %d", n)
     
     // Error with exit
-    w.ErrorWithExit("Fatal error")        // exits with code 1
+    w.ErrorWithExit("Fatal error")          // exits with code 1
+    w.WriteErrorWithExit(err)               // formats err + hints, exits with code 1
     w.ErrorWithCode(2, "Validation failed") // exits with specified code
+    w.WriteErrorWithCode(2, err)            // formats err + hints, exits with specified code
     
     return nil
 }
@@ -491,7 +496,9 @@ func (o *Options) Run(ctx context.Context) error {
 | `Step` / `Stepf` | yes | yes | stderr |
 | `TransientStep` | yes | yes | stderr (TTY; falls back to `Verbose` otherwise) |
 | `Warning` / `Warningf` | yes | yes | stderr |
-| `Error` / `Errorf` | no | yes | stderr |
+| `Error` / `Errorf` | no (`Hint:` yes) | yes | stderr |
+| `WriteError` / `WriteErrorWithExit` / `WriteErrorWithCode` | no (`Hint:` yes) | yes | stderr |
+| `Hint` / `Hintf` | yes | yes | stderr |
 | `Verbose` / `Verbosef` | yes | yes | stderr (when `--verbose`) |
 | `Debug` / `Debugf` | yes | yes | stdout (`stderr` when structured `-o` / `WithHumanToStderr`) |
 | `Plain` / `Plainln` | yes | no | stdout (`stderr` when `WithHumanToStderr`) |
@@ -980,13 +987,15 @@ All commands use the centralized `pkg/exitcode` constants and `exitcode.WithCode
 
 Commands that select, load, or prepare a solution map setup failures through `prepare.ErrorExitCode(err)` so configuration (`7`), invalid input/declaration (`3`), catalog/plugin acquisition (`8`), permission (`10`), and missing-file (`4`) errors stay consistent across `run`, `render`, `lint`, `validate`, and `plugins install`:
 
-```go
+~~~go
 res, err := prepare.Solution(ctx, solOpts...)
 if err != nil {
-    w.Errorf("%v", err)
+    w.WriteError(err)
     return exitcode.WithCode(err, prepare.ErrorExitCode(err))
 }
-```
+~~~
+
+`w.WriteError(err)` (and `w.Errorf("%v", err)` / `w.Errorf("context: %v", err)` when the trailing argument is an `error`) routes the full Go `%w` error chain through the CLI error presenter (`pkg/terminal/errfmt`, customizable via `RootOptions.ErrorFormatter`). For human `stderr` output it collapses duplicate `*fs.PathError` / `*os.LinkError` path suffixes and redundant pass-through wrappers, appends actionable `Hint:` sublines using the configured invocation prefix (`settings.InvocationPrefix`), suppresses `Hint:` under `--quiet`, and preserves the full wrapped chain when `--debug` is active.
 
 ### Shared RunE Factory
 

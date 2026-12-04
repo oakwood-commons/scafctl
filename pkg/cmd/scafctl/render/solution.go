@@ -101,6 +101,7 @@ type SolutionOptions struct {
 	// For dependency injection in tests
 	loader   load.Loader
 	registry *provider.Registry
+	writer   *writer.Writer
 }
 
 // CommandSolution creates the 'render solution' subcommand
@@ -207,6 +208,7 @@ func newSolutionRunE(options *SolutionOptions, cliParams *settings.Run, ioStream
 
 		options.IOStreams = ioStreams
 		options.CliParams = cliParams
+		options.writer = writer.FromContext(ctx)
 
 		bin := settings.CliBinaryName
 		if cliParams != nil && cliParams.BinaryName != "" {
@@ -214,13 +216,13 @@ func newSolutionRunE(options *SolutionOptions, cliParams *settings.Run, ioStream
 		}
 		cmdUsage := bin + " " + cmdSubpath
 		if _, err := source.ValidateFileFlagPositional(options.File, cmdUsage); err != nil {
-			writeSolutionError(options, err.Error())
+			writeSolutionErr(options, err)
 			return exitcode.WithCode(err, exitcode.InvalidInput)
 		}
 
 		if len(args) > 0 {
 			if _, err := source.ValidatePositionalRef(args[0], options.File, cmdUsage); err != nil {
-				writeSolutionError(options, err.Error())
+				writeSolutionErr(options, err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 			options.File = args[0]
@@ -238,36 +240,36 @@ func newSolutionRunE(options *SolutionOptions, cliParams *settings.Run, ioStream
 		}
 		if modeCount > 1 {
 			err := fmt.Errorf("--action-graph, --snapshot, and --effective are mutually exclusive")
-			writeSolutionError(options, err.Error())
+			writeSolutionErr(options, err)
 			return exitcode.WithCode(err, exitcode.InvalidInput)
 		}
 
 		if options.flagsChanged["section"] && !options.Effective {
 			err := fmt.Errorf("--section is only applicable with --effective")
-			writeSolutionError(options, err.Error())
+			writeSolutionErr(options, err)
 			return exitcode.WithCode(err, exitcode.InvalidInput)
 		}
 
 		if options.Snapshot && options.SnapshotFile == "" {
 			err := fmt.Errorf("--snapshot-file is required when using --snapshot")
-			writeSolutionError(options, err.Error())
+			writeSolutionErr(options, err)
 			return exitcode.WithCode(err, exitcode.InvalidInput)
 		}
 
 		if options.ActionGraph && options.flagsChanged["output"] {
 			err := fmt.Errorf("--output is not applicable with --action-graph; use --graph-format to control the output format")
-			writeSolutionError(options, err.Error())
+			writeSolutionErr(options, err)
 			return exitcode.WithCode(err, exitcode.InvalidInput)
 		}
 		if options.ActionGraph && options.flagsChanged["output-file"] {
 			err := fmt.Errorf("--output-file is not applicable with --action-graph; graph output is written directly to stdout")
-			writeSolutionError(options, err.Error())
+			writeSolutionErr(options, err)
 			return exitcode.WithCode(err, exitcode.InvalidInput)
 		}
 		if options.Output != "" && !options.ActionGraph {
 			err := output.ValidateOutputType(options.Output, ValidOutputTypes)
 			if err != nil {
-				writeSolutionError(options, err.Error())
+				writeSolutionErr(options, err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 		}
@@ -275,12 +277,12 @@ func newSolutionRunE(options *SolutionOptions, cliParams *settings.Run, ioStream
 		if options.Effective {
 			if options.Output == "test" {
 				err := fmt.Errorf("--output test is not applicable with --effective; use json or yaml")
-				writeSolutionError(options, err.Error())
+				writeSolutionErr(options, err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 			if err := output.ValidateOutputType(options.Section, effective.ValidSections); err != nil {
 				err = fmt.Errorf("invalid --section: %w", err)
-				writeSolutionError(options, err.Error())
+				writeSolutionErr(options, err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 		}
@@ -329,6 +331,9 @@ func (o *SolutionOptions) getEffectiveResolverConfig(ctx context.Context) solren
 
 // Run executes the render solution command
 func (o *SolutionOptions) Run(ctx context.Context) error {
+	if w := writer.FromContext(ctx); w != nil {
+		o.writer = w
+	}
 	lgr := logger.FromContext(ctx)
 
 	// Render never touches keyrings or mints live tokens; resolver-side scrt:/tkn:
@@ -916,18 +921,26 @@ func (o *SolutionOptions) writeToFile(data []byte) error {
 
 // exitWithCode returns the error with appropriate exit handling
 func (o *SolutionOptions) exitWithCode(err error, code int) error {
-	writeSolutionError(o, err.Error())
+	writeSolutionErr(o, err)
 	return exitcode.WithCode(err, code)
 }
 
-// writeSolutionError writes an error message
-func writeSolutionError(o *SolutionOptions, msg string) {
-	output.NewWriteMessageOptions(
-		o.IOStreams,
-		output.MessageTypeError,
-		o.CliParams.NoColor,
-		o.CliParams.ExitOnError,
-	).WriteMessage(msg)
+func writeSolutionErr(o *SolutionOptions, err error) {
+	if o == nil || err == nil {
+		return
+	}
+	w := o.writer
+	if w == nil && o.IOStreams != nil {
+		w = writer.New(o.IOStreams, o.CliParams)
+	}
+	if w == nil {
+		return
+	}
+	if o.CliParams != nil && o.CliParams.ExitOnError {
+		w.WriteErrorWithExit(err)
+		return
+	}
+	w.WriteError(err)
 }
 
 // loadStateIntoContext loads persisted state into the context for read-only

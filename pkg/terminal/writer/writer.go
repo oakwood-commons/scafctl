@@ -11,7 +11,11 @@ import (
 	"io"
 	"math"
 	"os"
+	"reflect"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/term"
 
@@ -21,6 +25,40 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/terminal/output"
 )
 
+// FormattedError holds a human-facing error message and optional remediation
+// hints produced by an ErrorFormatter.
+type FormattedError struct {
+	Message string
+	Hints   []string
+}
+
+// ErrorFormatter formats an error for human CLI output on stderr.
+// binaryPrefix is the CLI invocation prefix (for example "scafctl", "mycli", or
+// "acme platform"), and debug reports whether debug-level output is active.
+type ErrorFormatter func(err error, binaryPrefix string, debug bool) FormattedError
+
+var (
+	defaultErrorFormatterMu sync.RWMutex
+	defaultErrorFormatter   ErrorFormatter
+)
+
+// SetDefaultErrorFormatter registers the process-wide fallback ErrorFormatter
+// used when a Writer has not been configured with WithErrorFormatter.
+// RegisterDefaults wires pkg/terminal/errfmt.Format here so domain packages
+// that import writer do not create an import cycle.
+func SetDefaultErrorFormatter(fn ErrorFormatter) {
+	defaultErrorFormatterMu.Lock()
+	defaultErrorFormatter = fn
+	defaultErrorFormatterMu.Unlock()
+}
+
+func getDefaultErrorFormatter() ErrorFormatter {
+	defaultErrorFormatterMu.RLock()
+	fn := defaultErrorFormatter
+	defaultErrorFormatterMu.RUnlock()
+	return fn
+}
+
 // Writer provides a centralized interface for writing CLI output.
 // It respects global settings like --quiet and --no-color automatically.
 type Writer struct {
@@ -29,12 +67,21 @@ type Writer struct {
 	exitFunc  func(code int)
 	isErrTTY  func() bool
 
+	errorFormatter    ErrorFormatter
+	errorFormatterSet bool
+	lastHinted        atomic.Pointer[hintedRecord]
+
 	// humanToStderr routes human-facing messages (success/info/subline/
 	// section-header/debug/plain) to stderr instead of stdout. It is set via
 	// WithHumanToStderr for commands that emit structured data on stdout
 	// (e.g., -o json) and must keep progress noise off that stream.
 	// Warning and error messages always write to stderr unconditionally.
 	humanToStderr bool
+}
+
+type hintedRecord struct {
+	errText string
+	hints   []string
 }
 
 // humanOut returns the stream for human-facing (non-error) messages. It is
@@ -70,14 +117,22 @@ func WithIOStreams(ioStreams *terminal.IOStreams) Option {
 
 // Clone returns a copy of the writer with the given options applied on top of
 // its existing configuration. Unlike New, it preserves the current fields
-// (streams, CLI params, exit function, human routing) so a derived writer does
-// not silently drop root-level options such as WithExitFunc.
+// (streams, CLI params, exit function, error formatter, human routing) so a
+// derived writer does not silently drop root-level options such as WithExitFunc.
 func (w *Writer) Clone(opts ...Option) *Writer {
-	clone := *w
-	for _, opt := range opts {
-		opt(&clone)
+	clone := &Writer{
+		ioStreams:         w.ioStreams,
+		cliParams:         w.cliParams,
+		exitFunc:          w.exitFunc,
+		isErrTTY:          w.isErrTTY,
+		errorFormatter:    w.errorFormatter,
+		errorFormatterSet: w.errorFormatterSet,
+		humanToStderr:     w.humanToStderr,
 	}
-	return &clone
+	for _, opt := range opts {
+		opt(clone)
+	}
+	return clone
 }
 
 // Success writes a success message to stdout (or stderr when WithHumanToStderr is set).
@@ -116,6 +171,9 @@ func (w *Writer) SuccessStderrf(format string, args ...any) {
 // corrupt piped or structured stdout output.
 // Respects --quiet and --no-color flags.
 func (w *Writer) Warning(msg string) {
+	if w != nil {
+		w.lastHinted.Store(nil)
+	}
 	if w == nil || w.IsQuiet() || w.ioStreams == nil || w.ioStreams.ErrOut == nil {
 		return
 	}
@@ -133,6 +191,9 @@ func (w *Writer) Warningf(format string, args ...any) {
 // structured command output (e.g., -o json).
 // Respects --quiet and --no-color flags.
 func (w *Writer) WarnStderr(msg string) {
+	if w != nil {
+		w.lastHinted.Store(nil)
+	}
 	if w.IsQuiet() {
 		return
 	}
@@ -151,14 +212,166 @@ func (w *Writer) WarnStderrf(format string, args ...any) {
 // Does NOT respect --quiet (errors should always be visible).
 // Respects --no-color flag.
 func (w *Writer) Error(msg string) {
+	if w == nil || w.ioStreams == nil || w.ioStreams.ErrOut == nil {
+		return
+	}
+	w.lastHinted.Store(nil)
 	fmt.Fprintln(w.ioStreams.ErrOut, output.ErrorMessage(msg, w.NoColor()))
 }
 
 // Errorf writes a formatted error message to stderr.
-// Does NOT respect --quiet (errors should always be visible).
+// When format is "%v"/"%s" or ends with ": %v"/": %s" and the final argument is
+// a non-nil error, Errorf preserves the error chain and routes through WriteError
+// so wrapper deduplication and remediation hints apply automatically.
+// Does NOT respect --quiet for the primary error (hints respect --quiet).
 // Respects --no-color flag.
 func (w *Writer) Errorf(format string, args ...any) {
+	if err := synthesizeErrorFromFormat(format, args); err != nil {
+		w.WriteError(err)
+		return
+	}
 	w.Error(fmt.Sprintf(format, args...))
+}
+
+// WriteError formats err using the active ErrorFormatter (when configured) and
+// writes the primary error line to stderr regardless of --quiet, followed by
+// any remediation Hint: sublines on stderr when --quiet is not set.
+func (w *Writer) WriteError(err error) {
+	if isNilErr(err) || w == nil || w.ioStreams == nil || w.ioStreams.ErrOut == nil {
+		return
+	}
+	fe := w.formatError(err)
+	if fe.Message == "" {
+		fe.Message = err.Error()
+	}
+	fmt.Fprintln(w.ioStreams.ErrOut, output.ErrorMessage(fe.Message, w.NoColor()))
+	var nonEmptyHints []string
+	for _, h := range fe.Hints {
+		if trimmed := strings.TrimSpace(h); trimmed != "" {
+			nonEmptyHints = append(nonEmptyHints, trimmed)
+		}
+	}
+	if len(nonEmptyHints) == 0 {
+		w.lastHinted.Store(nil)
+		return
+	}
+	w.lastHinted.Store(&hintedRecord{
+		errText: err.Error(),
+		hints:   nonEmptyHints,
+	})
+	if w.IsQuiet() {
+		return
+	}
+	for _, h := range nonEmptyHints {
+		w.writeHintLine(h)
+	}
+}
+
+// WriteErrorWithExit formats err via WriteError and exits with code 1.
+// Uses the configured exit function or os.Exit.
+func (w *Writer) WriteErrorWithExit(err error) {
+	w.WriteErrorWithCode(1, err)
+}
+
+// WriteErrorWithCode formats err via WriteError and exits with the specified code.
+// Uses the configured exit function or os.Exit.
+func (w *Writer) WriteErrorWithCode(code int, err error) {
+	w.WriteError(err)
+	w.exit(code)
+}
+
+// Hint writes an indented "Hint: <msg>" remediation subline strictly to stderr.
+// Suppressed when --quiet is active; respects --no-color indentation.
+func (w *Writer) Hint(msg string) {
+	if msg == "" || w == nil || w.IsQuiet() || w.ioStreams == nil || w.ioStreams.ErrOut == nil {
+		return
+	}
+	w.writeHintLine(msg)
+}
+
+// Hintf writes a formatted "Hint: ..." remediation subline strictly to stderr.
+// Suppressed when --quiet is active; respects --no-color indentation.
+func (w *Writer) Hintf(format string, args ...any) {
+	w.Hint(fmt.Sprintf(format, args...))
+}
+
+// WasHinted reports whether the most recent WriteError call on w already
+// emitted remediation hints for err (or an outer wrapper around err).
+func (w *Writer) WasHinted(err error) bool {
+	return len(w.LastHintsFor(err)) > 0
+}
+
+// LastHintsFor returns the remediation hints associated with err from the most
+// recent WriteError call on w (matching err directly or an outer wrapper
+// around err), or nil when no hints were recorded for err.
+func (w *Writer) LastHintsFor(err error) []string {
+	if w == nil || isNilErr(err) {
+		return nil
+	}
+	rec := w.lastHinted.Load()
+	if rec == nil {
+		return nil
+	}
+	target := err.Error()
+	if rec.errText == target || strings.HasSuffix(rec.errText, ": "+target) {
+		return slices.Clone(rec.hints)
+	}
+	return nil
+}
+
+func isNilErr(err error) bool {
+	if err == nil {
+		return true
+	}
+	v := reflect.ValueOf(err)
+	return v.Kind() == reflect.Pointer && v.IsNil()
+}
+
+func (w *Writer) writeHintLine(hint string) {
+	trimmed := strings.TrimSpace(hint)
+	if trimmed == "" {
+		return
+	}
+	if !strings.HasPrefix(trimmed, "Hint:") {
+		trimmed = "Hint: " + trimmed
+	}
+	fmt.Fprintln(w.ioStreams.ErrOut, output.SublineMessage(trimmed, w.NoColor()))
+}
+
+func (w *Writer) effectiveErrorFormatter() ErrorFormatter {
+	if w == nil {
+		return getDefaultErrorFormatter()
+	}
+	if w.errorFormatterSet {
+		return w.errorFormatter
+	}
+	return getDefaultErrorFormatter()
+}
+
+func (w *Writer) binaryPrefix() string {
+	if w == nil || w.cliParams == nil {
+		return settings.CliBinaryName
+	}
+	return settings.InvocationPrefix(w.cliParams.BinaryName, w.cliParams.CommandPrefix)
+}
+
+func (w *Writer) isDebug() bool {
+	return w != nil && w.cliParams != nil && logger.IsDebugLevel(w.cliParams.MinLogLevel)
+}
+
+func (w *Writer) formatError(err error) FormattedError {
+	if fn := w.effectiveErrorFormatter(); fn != nil {
+		return fn(err, w.binaryPrefix(), w.isDebug())
+	}
+	return FormattedError{Message: err.Error()}
+}
+
+func (w *Writer) exit(code int) {
+	if w != nil && w.exitFunc != nil {
+		w.exitFunc(code)
+		return
+	}
+	os.Exit(code)
 }
 
 // ErrorWithExit writes an error message and exits with code 1.
@@ -170,6 +383,10 @@ func (w *Writer) ErrorWithExit(msg string) {
 // ErrorWithExitf writes a formatted error message and exits with code 1.
 // Uses the configured exit function or os.Exit.
 func (w *Writer) ErrorWithExitf(format string, args ...any) {
+	if err := synthesizeErrorFromFormat(format, args); err != nil {
+		w.WriteErrorWithExit(err)
+		return
+	}
 	w.ErrorWithExit(fmt.Sprintf(format, args...))
 }
 
@@ -177,17 +394,78 @@ func (w *Writer) ErrorWithExitf(format string, args ...any) {
 // Uses the configured exit function or os.Exit.
 func (w *Writer) ErrorWithCode(code int, msg string) {
 	w.Error(msg)
-	if w.exitFunc != nil {
-		w.exitFunc(code)
-	} else {
-		os.Exit(code)
-	}
+	w.exit(code)
 }
 
 // ErrorWithCodef writes a formatted error message and exits with the specified code.
 // Uses the configured exit function or os.Exit.
 func (w *Writer) ErrorWithCodef(code int, format string, args ...any) {
+	if err := synthesizeErrorFromFormat(format, args); err != nil {
+		w.WriteErrorWithCode(code, err)
+		return
+	}
 	w.ErrorWithCode(code, fmt.Sprintf(format, args...))
+}
+
+// synthesizeErrorFromFormat preserves a trailing error's wrap chain when format
+// is "%v"/"%s" or "<prefix>: %v"/"<prefix>: %s". Returns nil for non-error
+// trailing arguments or complex format verbs so callers fall back to standard
+// fmt.Sprintf formatting.
+func synthesizeErrorFromFormat(format string, args []any) error {
+	if len(args) == 0 {
+		return nil
+	}
+	lastErr, ok := args[len(args)-1].(error)
+	if !ok || isNilErr(lastErr) {
+		return nil
+	}
+	if len(args) == 1 && (format == "%v" || format == "%s") {
+		return lastErr
+	}
+	if !strings.HasSuffix(format, ": %v") && !strings.HasSuffix(format, ": %s") {
+		return nil
+	}
+	head := format[:len(format)-4]
+	if head == "" {
+		return nil
+	}
+	verbCount, simple := countFormatVerbs(head)
+	if !simple || verbCount != len(args)-1 {
+		return nil
+	}
+	return fmt.Errorf(head+": %w", args...)
+}
+
+// countFormatVerbs counts unescaped printf verbs in s, returning (_, false) if
+// s uses argument indexing ('[') or dynamic width/precision ('*') that could
+// alter positional argument binding.
+func countFormatVerbs(s string) (int, bool) {
+	count := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] != '%' {
+			continue
+		}
+		if i+1 >= len(s) {
+			return 0, false
+		}
+		if s[i+1] == '%' {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(s) && strings.ContainsRune("+-# 0", rune(s[j])) {
+			j++
+		}
+		for j < len(s) && ((s[j] >= '0' && s[j] <= '9') || s[j] == '.') {
+			j++
+		}
+		if j >= len(s) || s[j] == '[' || s[j] == '*' {
+			return 0, false
+		}
+		count++
+		i = j
+	}
+	return count, true
 }
 
 // Info writes an informational message to stdout (or stderr when WithHumanToStderr is set).

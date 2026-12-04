@@ -156,19 +156,19 @@ func (o *Options) Run(ctx context.Context) error {
 	stderrW := w.Clone(writer.WithHumanToStderr())
 
 	if err := o.validateFlags(); err != nil {
-		stderrW.Error(err.Error())
+		stderrW.WriteError(err)
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
 	if o.Config == nil || o.Config.Disabled {
 		err := fmt.Errorf("self-update is disabled for %s", o.BinaryName)
-		stderrW.Error(err.Error())
+		stderrW.WriteError(err)
 		return exitcode.WithCode(err, exitcode.ConfigError)
 	}
 
 	updater, err := o.buildUpdater(ctx, stderrW)
 	if err != nil {
-		stderrW.Error(err.Error())
+		stderrW.WriteError(err)
 		return exitcode.WithCode(err, exitcode.ConfigError)
 	}
 
@@ -378,7 +378,7 @@ func (o *Options) isStructuredOrQuietOutput() bool {
 }
 
 func reportUpdateError(stderrW *writer.Writer, err error) error {
-	stderrW.Error(err.Error())
+	stderrW.WriteError(err)
 
 	var extErr *pkgupdate.ExternalManagerError
 	var dgErr *pkgupdate.DowngradeError

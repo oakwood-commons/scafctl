@@ -6,6 +6,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
+	"oras.land/oras-go/v2/registry/remote/errcode"
 )
 
 // CommandCatalog creates the catalog command group.
@@ -73,29 +75,63 @@ func CommandCatalog(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 	return cmd
 }
 
-// hintOnAuthError checks if the error looks like a 401/403 and prints a
-// helpful hint suggesting 'catalog login'. This keeps the hint logic in one
-// place for push, pull, and delete.
+// hintOnAuthError checks whether err represents a 401/403 authentication
+// failure and writes an actionable remediation Hint: line to stderr suggesting
+// 'auth login' (when a matching handler exists) or 'catalog login', skipping
+// emission only when WriteError already emitted equivalent login guidance.
 func hintOnAuthError(ctx context.Context, w *writer.Writer, registry string, err error) {
+	hintOnCatalogAuthError(ctx, w, registry, "", "", err)
+}
+
+func hintOnCatalogAuthError(ctx context.Context, w *writer.Writer, registry, selectedCatalog, explicitHandler string, err error) {
+	if err == nil || w == nil {
+		return
+	}
 	errStr := err.Error()
-	if !strings.Contains(errStr, "401") && !strings.Contains(errStr, "403") &&
-		!strings.Contains(errStr, "Unauthorized") && !strings.Contains(errStr, "Forbidden") {
+	if !catalog.IsAuthError(err) &&
+		!strings.Contains(errStr, "Unauthorized") &&
+		!strings.Contains(errStr, "Forbidden") {
 		return
 	}
 
-	bin := settings.BinaryNameFromContext(ctx)
-
-	var customHandlers []config.CustomOAuth2Config
-	if cfg := config.FromContext(ctx); cfg != nil {
-		customHandlers = cfg.Auth.CustomOAuth2
+	var urlPath string
+	var errResp *errcode.ErrorResponse
+	if errors.As(err, &errResp) && errResp != nil && errResp.URL != nil {
+		urlPath = errResp.URL.Path
 	}
 
-	if handler := catalog.InferAuthHandler(registry, customHandlers); handler != "" {
-		w.Infof("Hint: run '%s auth login %s' to authenticate (credentials are bridged to %s automatically)",
-			bin, handler, registry)
-	} else {
-		w.Infof("Hint: run '%s catalog login %s' to authenticate", bin, registry)
+	bin := settings.InvocationPrefixFromContext(ctx)
+	reqProfile := catalog.RequestAuthProfileFromContext(ctx)
+	handler := catalog.ResolveHintAuthProvider(config.FromContext(ctx), registry, urlPath, selectedCatalog, explicitHandler, reqProfile)
+
+	var targetCmd, contextualHint string
+	if loginCmd := catalog.FormatAuthLoginCommand(bin, handler); loginCmd != "" {
+		targetCmd = loginCmd
+		if registry != "" {
+			contextualHint = fmt.Sprintf("run '%s' to authenticate (credentials are bridged to %s automatically)", targetCmd, registry)
+		} else {
+			contextualHint = fmt.Sprintf("run '%s' to authenticate", targetCmd)
+		}
 	}
+	if contextualHint == "" {
+		if registry == "" {
+			if w.WasHinted(err) {
+				return
+			}
+			w.Hintf("run '%s catalog login <registry>' to authenticate", bin)
+			return
+		}
+		targetCmd = fmt.Sprintf("%s catalog login %s", bin, registry)
+		contextualHint = fmt.Sprintf("run '%s' to authenticate", targetCmd)
+	}
+
+	quotedCmd := "'" + targetCmd + "'"
+	for _, prev := range w.LastHintsFor(err) {
+		if strings.Contains(prev, quotedCmd) {
+			return
+		}
+	}
+	w.Hint(contextualHint)
 }
 
 // warnStaleCredentials emits a user-facing warning when a request made with

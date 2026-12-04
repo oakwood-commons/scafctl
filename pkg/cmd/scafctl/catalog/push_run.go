@@ -176,7 +176,7 @@ func pushToRemote(ctx context.Context, opts *pushKindOptions, localCatalog *cata
 		}
 		err = fmt.Errorf("failed to push artifact: %w", err)
 		w.Errorf("%v", err)
-		hintOnAuthError(ctx, w, build.Registry, err)
+		hintOnCatalogAuthError(ctx, w, build.Registry, opts.Catalog, remoteCatalog.AuthHandlerName(), err)
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 

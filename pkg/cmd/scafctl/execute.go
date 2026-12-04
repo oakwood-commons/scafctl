@@ -13,8 +13,15 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/oakwood-commons/scafctl/pkg/auth"
+	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/profiler"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/errfmt"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/output"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
 
@@ -71,7 +78,10 @@ func Execute(ctx context.Context, opts *RootOptions) int {
 		return exitcode.GeneralError
 	}
 
-	err := cli.ExecuteContext(sigCtx)
+	execCmd, err := cli.ExecuteContextC(sigCtx)
+	if execCmd == nil {
+		execCmd = cli
+	}
 	sigErr := sigCtx.Err()
 	signal.Stop(sigCh)
 	cancelSig()
@@ -86,12 +96,213 @@ func Execute(ctx context.Context, opts *RootOptions) int {
 	if code == exitcode.GeneralError {
 		var exitErr *exitcode.ExitError
 		if !errors.As(err, &exitErr) {
-			// Unhandled Cobra errors (unknown command, unknown flag, etc.) bypass
-			// command handlers and have not been printed yet.
-			fmt.Fprintf(errOut, "Error: %v\n", err)
+			// Unhandled Cobra or custom-subcommand errors bypass leaf handlers and
+			// have not been printed yet; format them through the configured CLI
+			// error presenter before writing to stderr.
+			writeUnhandledCLIError(execCmd, opts, errOut, err)
 		}
 	}
 	return code
+}
+
+func writeUnhandledCLIError(targetCmd *cobra.Command, opts *RootOptions, errOut io.Writer, err error) {
+	var cmdCtx context.Context
+	if targetCmd != nil {
+		cmdCtx = targetCmd.Context()
+	}
+
+	bin := settings.CliBinaryName
+	if opts != nil && opts.BinaryName != "" {
+		bin = settings.SanitizeBinaryName(opts.BinaryName)
+	}
+	if w := writer.FromContext(cmdCtx); w != nil {
+		if p := w.CliParams(); p != nil && p.BinaryName != "" {
+			bin = settings.SanitizeBinaryName(p.BinaryName)
+		}
+	}
+
+	formatter := errfmt.NewFormatter(
+		config.FromContext(cmdCtx),
+		errfmt.WithSelectedCatalog(selectedCatalogFlag(targetCmd)),
+		errfmt.WithAuthProfile(unhandledAuthProfile(cmdCtx, targetCmd, bin)),
+	)
+	if opts != nil && opts.ErrorFormatter != nil {
+		formatter = opts.ErrorFormatter
+	}
+
+	var (
+		binaryPrefix string
+		debug        bool
+		quiet        bool
+		noColor      bool
+	)
+	if w := writer.FromContext(cmdCtx); w != nil {
+		quiet = w.IsQuiet()
+		noColor = w.NoColor()
+		if p := w.CliParams(); p != nil {
+			binaryPrefix = settings.InvocationPrefix(p.BinaryName, p.CommandPrefix)
+			debug = logger.IsDebugLevel(p.MinLogLevel)
+		}
+	} else {
+		bin := settings.CliBinaryName
+		if opts != nil && opts.BinaryName != "" {
+			bin = settings.SanitizeBinaryName(opts.BinaryName)
+		}
+		binaryPrefix = settings.InvocationPrefix(bin, resolveCommandPrefix(targetCmd))
+		debug = unhandledDebugEnabled(targetCmd, bin)
+		quiet = unhandledBoolFlag(targetCmd, "quiet")
+		noColor = settings.IsNoColorEnv() || unhandledBoolFlag(targetCmd, "no-color")
+	}
+
+	fe := formatter(err, binaryPrefix, debug)
+	if fe.Message == "" {
+		fe.Message = err.Error()
+	}
+	fmt.Fprintf(errOut, "Error: %s\n", fe.Message)
+	if quiet {
+		return
+	}
+	for _, h := range fe.Hints {
+		trimmed := strings.TrimSpace(h)
+		if trimmed == "" {
+			continue
+		}
+		if !strings.HasPrefix(trimmed, "Hint:") {
+			trimmed = "Hint: " + trimmed
+		}
+		fmt.Fprintln(errOut, output.SublineMessage(trimmed, noColor))
+	}
+}
+
+func unhandledBoolFlag(cli *cobra.Command, name string) bool {
+	if cli == nil {
+		return false
+	}
+	if f := cli.Flags().Lookup(name); f != nil && f.Value.String() == "true" {
+		return true
+	}
+	if f := cli.PersistentFlags().Lookup(name); f != nil && f.Value.String() == "true" {
+		return true
+	}
+	return false
+}
+
+func unhandledDebugEnabled(cli *cobra.Command, binaryName string) bool {
+	if unhandledBoolFlag(cli, "debug") {
+		return true
+	}
+	if cli != nil {
+		if f := cli.PersistentFlags().Lookup("log-level"); f != nil && f.Changed {
+			return logger.IsDebugLevel(f.Value.String())
+		}
+	}
+	envPrefix := settings.SafeEnvPrefix(binaryName)
+	if lvl := os.Getenv(envPrefix + "_LOG_LEVEL"); lvl != "" {
+		return logger.IsDebugLevel(lvl)
+	}
+	if dbg := os.Getenv(envPrefix + "_DEBUG"); dbg != "" && dbg != "0" && dbg != "false" {
+		return true
+	}
+	return false
+}
+
+// selectedCatalogFlag extracts an explicitly supplied --catalog flag value
+// from cmd (when present and changed) so auth error hints disambiguate
+// shared-host catalogs with distinct auth profiles.
+func selectedCatalogFlag(cmd *cobra.Command) string {
+	if cmd == nil {
+		return ""
+	}
+	if f := cmd.Flag("catalog"); f != nil && f.Changed {
+		return strings.TrimSpace(f.Value.String())
+	}
+	return ""
+}
+
+// rawAuthProfileOverride resolves the raw request-level auth profile override
+// from --auth-profile (when explicitly changed) or <envPrefix>_AUTH_PROFILE.
+func rawAuthProfileOverride(cmd *cobra.Command, authProfileFlag, envPrefix string) string {
+	if cmd != nil {
+		if f := cmd.Flag("auth-profile"); f != nil && f.Changed {
+			if authProfileFlag != "" {
+				return authProfileFlag
+			}
+			return f.Value.String()
+		}
+	}
+	if envProfile := os.Getenv(envPrefix + "_AUTH_PROFILE"); envProfile != "" {
+		return envProfile
+	}
+	return authProfileFlag
+}
+
+// effectiveCommandAuthProfile resolves the request-scoped auth profile for
+// CLI error hints, matching command execution precedence:
+//  1. per-command string --profile flag when explicitly changed (non-empty
+//     values always win; an explicit empty value selects the built-in profile
+//     on 'auth' subcommands while falling through on other commands);
+//  2. on 'auth' subcommands, global --auth-profile / <envPrefix>_AUTH_PROFILE /
+//     GlobalProfileFromContext (matching resolveCommandProfile, which replaces
+//     any inherited ProfileFromContext when a global profile is active);
+//  3. explicit per-call context profile (ProfileFromContext / IsProfileResolved);
+//  4. global --auth-profile flag when explicitly changed (empty string clears
+//     the environment fallback without forcing built-in), followed by
+//     <envPrefix>_AUTH_PROFILE and ambient GlobalProfileFromContext.
+func effectiveCommandAuthProfile(cmdCtx context.Context, cmd *cobra.Command, authProfileFlag, envPrefix string) string {
+	if cmd != nil {
+		if f := cmd.Flag("profile"); f != nil && f.Changed && f.Value.Type() == "string" {
+			val := strings.TrimSpace(f.Value.String())
+			if val != "" {
+				return val
+			}
+			if isAuthSubcommand(cmd) {
+				return auth.DefaultProfileName
+			}
+		}
+	}
+	if isAuthSubcommand(cmd) {
+		if global := resolveGlobalAuthProfile(cmdCtx, cmd, authProfileFlag, envPrefix); global != "" {
+			return global
+		}
+	}
+	if cmdCtx != nil {
+		if p := auth.ProfileFromContext(cmdCtx); p != "" {
+			return p
+		}
+		if auth.IsProfileResolved(cmdCtx) {
+			return auth.DefaultProfileName
+		}
+	}
+	return resolveGlobalAuthProfile(cmdCtx, cmd, authProfileFlag, envPrefix)
+}
+
+func resolveGlobalAuthProfile(cmdCtx context.Context, cmd *cobra.Command, authProfileFlag, envPrefix string) string {
+	if raw := rawAuthProfileOverride(cmd, authProfileFlag, envPrefix); raw != "" {
+		return raw
+	}
+	if cmdCtx != nil {
+		return auth.GlobalProfileFromContext(cmdCtx)
+	}
+	return ""
+}
+
+func isAuthSubcommand(cmd *cobra.Command) bool {
+	for cur := cmd; cur != nil; cur = cur.Parent() {
+		if cur.Name() == "auth" && cur.Parent() != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func unhandledAuthProfile(cmdCtx context.Context, cmd *cobra.Command, binaryName string) string {
+	var flagVal string
+	if cmd != nil {
+		if f := cmd.Flag("auth-profile"); f != nil && f.Changed {
+			flagVal = f.Value.String()
+		}
+	}
+	return effectiveCommandAuthProfile(cmdCtx, cmd, flagVal, settings.SafeEnvPrefix(binaryName))
 }
 
 // shouldRouteHumanToStderr reports whether execCmd emits a machine-consumed

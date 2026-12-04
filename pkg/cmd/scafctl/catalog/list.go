@@ -351,7 +351,7 @@ func runList(ctx context.Context, opts *ListOptions, outputOpts *kvx.OutputOptio
 					w.WarnStderrf("failed to list from remote catalog %q: %v", catCfg.Name, remoteErr)
 					if catalogURL, resolveErr := catalog.ResolveCatalogURL(ctx, catCfg.Name); resolveErr == nil {
 						registry, _ := catalog.ParseCatalogURL(catalogURL)
-						hintOnAuthError(ctx, w, registry, remoteErr)
+						hintOnCatalogAuthError(ctx, w, registry, catCfg.Name, catCfg.AuthProvider, remoteErr)
 					}
 				}
 				continue
@@ -479,7 +479,7 @@ func runListFromRemoteRef(ctx context.Context, opts *ListOptions, outputOpts *kv
 	rawResultCount := len(artifacts)
 	if err != nil {
 		w.Errorf("failed to list remote artifacts: %v", err)
-		hintOnAuthError(ctx, w, registry, err)
+		hintOnCatalogAuthError(ctx, w, registry, opts.Catalog, remoteCatalog.AuthHandlerName(), err)
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 
@@ -540,7 +540,7 @@ func runListRemote(ctx context.Context, opts *ListOptions, kinds []catalog.Artif
 		// Resolve registry for auth hint
 		if catalogURL, resolveErr := catalog.ResolveCatalogURL(ctx, opts.Catalog); resolveErr == nil {
 			registry, _ := catalog.ParseCatalogURL(catalogURL)
-			hintOnAuthError(ctx, w, registry, err)
+			hintOnCatalogAuthError(ctx, w, registry, opts.Catalog, "", err)
 		}
 
 		return exitcode.WithCode(err, exitcode.CatalogError)

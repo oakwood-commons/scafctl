@@ -215,7 +215,7 @@ func runAttach(ctx context.Context, opts *AttachOptions) error {
 			}
 			if !catalog.IsNotFound(resolveErr) {
 				w.Errorf("failed to resolve artifact: %v", resolveErr)
-				hintOnAuthError(ctx, w, registry, resolveErr)
+				hintOnCatalogAuthError(ctx, w, registry, catalogIdentity, remoteCatalog.AuthHandlerName(), resolveErr)
 				return exitcode.WithCode(resolveErr, exitcode.CatalogError)
 			}
 			if !allowKindless {
@@ -234,7 +234,7 @@ func runAttach(ctx context.Context, opts *AttachOptions) error {
 			return exitcode.WithCode(err, exitcode.FileNotFound)
 		}
 		w.Errorf("failed to attach artifact: %v", err)
-		hintOnAuthError(ctx, w, registry, err)
+		hintOnCatalogAuthError(ctx, w, registry, catalogIdentity, remoteCatalog.AuthHandlerName(), err)
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 

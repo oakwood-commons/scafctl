@@ -785,7 +785,7 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 func (o *ActionOptions) exitWithCode(ctx context.Context, err error, code int) error {
 	w := writer.FromContext(ctx)
 	if w != nil {
-		w.Error(err.Error())
+		w.WriteError(err)
 	}
 	return exitcode.WithCode(err, code)
 }

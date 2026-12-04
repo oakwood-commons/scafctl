@@ -352,22 +352,50 @@ func TestSolutionOptions_exitWithCode(t *testing.T) {
 	})
 }
 
-func TestWriteSolutionError(t *testing.T) {
-	t.Run("writes_error_message", func(t *testing.T) {
+func TestWriteSolutionErr(t *testing.T) {
+	t.Run("formats error and hints to stderr via writer", func(t *testing.T) {
 		var outBuf, errBuf bytes.Buffer
+		ioStreams := &terminal.IOStreams{
+			Out:    &outBuf,
+			ErrOut: &errBuf,
+		}
+		cliParams := &settings.Run{NoColor: true}
+		w := writer.New(ioStreams, cliParams, writer.WithErrorFormatter(func(err error, _ string, _ bool) writer.FormattedError {
+			return writer.FormattedError{
+				Message: "formatted: " + err.Error(),
+				Hints:   []string{"pass -f ./solution.yaml"},
+			}
+		}))
 		options := &SolutionOptions{
-			IOStreams: &terminal.IOStreams{
-				Out:    &outBuf,
-				ErrOut: &errBuf,
-			},
-			CliParams: &settings.Run{},
+			IOStreams: ioStreams,
+			CliParams: cliParams,
+			writer:    w,
 		}
 
-		writeSolutionError(options, "test error message")
+		writeSolutionErr(options, fmt.Errorf("test error message"))
+		assert.Empty(t, outBuf.String())
+		assert.Equal(t, "formatted: test error message\n  Hint: pass -f ./solution.yaml\n", errBuf.String())
+	})
 
-		// Error should appear somewhere (either out or err)
-		combinedOutput := outBuf.String() + errBuf.String()
-		assert.Contains(t, combinedOutput, "test error message")
+	t.Run("honors ExitOnError and nil guards", func(t *testing.T) {
+		writeSolutionErr(nil, fmt.Errorf("ignored"))
+
+		var exitCode int
+		var errBuf bytes.Buffer
+		ioStreams := &terminal.IOStreams{Out: &bytes.Buffer{}, ErrOut: &errBuf}
+		cliParams := &settings.Run{NoColor: true, ExitOnError: true}
+		options := &SolutionOptions{
+			IOStreams: ioStreams,
+			CliParams: cliParams,
+			writer:    writer.New(ioStreams, cliParams, writer.WithExitFunc(func(code int) { exitCode = code })),
+		}
+
+		writeSolutionErr(options, nil)
+		assert.Empty(t, errBuf.String())
+
+		writeSolutionErr(options, fmt.Errorf("fatal render failure"))
+		assert.Equal(t, 1, exitCode)
+		assert.Contains(t, errBuf.String(), "fatal render failure")
 	})
 }
 

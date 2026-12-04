@@ -106,13 +106,13 @@ func CommandVersion(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 
 			err := output.ValidateCommands(args)
 			if err != nil {
-				w.Error(err.Error())
+				w.WriteError(err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 
 			err = output.ValidateOutputType(options.Output, ValidOutputTypes)
 			if err != nil {
-				w.Error(err.Error())
+				w.WriteError(err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 			return options.PrintVersion(ctx)

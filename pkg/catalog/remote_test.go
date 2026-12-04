@@ -865,6 +865,12 @@ func TestIsOCIAuthError(t *testing.T) {
 			assert.Equal(t, tt.expected, isOCIAuthError(tt.err))
 		})
 	}
+
+	assert.False(t, IsAuthError(nil))
+	assert.True(t, IsAuthError(ErrCredentialsRejected))
+	assert.True(t, IsAuthError(&AuthDegradedError{Registry: "ghcr.io"}))
+	assert.True(t, IsAuthError(&errcode.ErrorResponse{StatusCode: http.StatusUnauthorized}))
+	assert.False(t, IsAuthError(fmt.Errorf(`HEAD "https://127.0.0.1:56403/v2/p/manifests/1.0.0": response status code 404: Not Found`)))
 }
 
 func TestAnonymousClient_Insecure(t *testing.T) {
@@ -1449,4 +1455,87 @@ func TestResolveLocalTarget(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, digSource, got)
 	})
+}
+
+func TestResolveHintAuthProvider(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{
+		Auth: config.GlobalAuthConfig{
+			CustomOAuth2: []config.CustomOAuth2Config{
+				{Name: "custom-idp", Registry: "registry.example.com"},
+			},
+		},
+		Catalogs: []config.CatalogConfig{
+			{Name: "team-a", URL: "oci://ghcr.io/team-a", AuthProvider: "github@team-a"},
+			{Name: "team-b", URL: "oci://ghcr.io/team-b", AuthProvider: "github@team-b"},
+			{Name: "team-b-sub", URL: "oci://ghcr.io/team-b/sub", AuthProvider: "github@sub"},
+			{Name: "team-default", URL: "oci://ghcr.io/team-default", AuthProvider: "github"},
+			{Name: "anon-cat", URL: "oci://registry.example.com/public"},
+			{Name: "single-host", URL: "oci://artifacts.example.com/org", AuthProvider: "entra"},
+		},
+	}
+
+	var nilCatalog *RemoteCatalog
+	assert.Empty(t, nilCatalog.AuthHandlerName())
+
+	authCtx := configureAuthRegistry(t, context.Background(), auth.NewMockHandler("github"))
+	resolvedHandler, err := auth.GetHandler(authCtx, "github@team-b")
+	require.NoError(t, err)
+	rc, err := NewRemoteCatalog(RemoteCatalogConfig{
+		Name:        "team-b",
+		Registry:    "ghcr.io",
+		Repository:  "team-b",
+		AuthHandler: resolvedHandler,
+		Logger:      logr.Discard(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "github", rc.AuthHandlerName())
+
+	assert.Equal(t, "explicit-h", ResolveHintAuthProvider(cfg, "ghcr.io", "", "team-a", "explicit-h", ""))
+	assert.Equal(t, "github@override", ResolveHintAuthProvider(cfg, "ghcr.io", "/v2/_catalog", "team-a", "github@override", ""))
+	assert.Equal(t, "github@default", ResolveHintAuthProvider(cfg, "ghcr.io", "/v2/_catalog", "team-a", "github@default", ""))
+	assert.Equal(t, "github@default", ResolveHintAuthProvider(cfg, "ghcr.io", "/v2/_catalog", "team-a", "github@built-in", ""))
+	assert.Equal(t, "github@team-b", ResolveHintAuthProvider(cfg, "ghcr.io", "/v2/_catalog", "team-b", rc.AuthHandlerName(), ""))
+	assert.Equal(t, "github@ci", ResolveHintAuthProvider(cfg, "ghcr.io", "/v2/_catalog", "team-b", rc.AuthHandlerName(), "ci"))
+	assert.Equal(t, "github@default", ResolveHintAuthProvider(cfg, "ghcr.io", "/v2/_catalog", "team-b", rc.AuthHandlerName(), "default"))
+	assert.Equal(t, "github@default", ResolveHintAuthProvider(cfg, "ghcr.io", "/v2/_catalog", "team-b", rc.AuthHandlerName(), "built-in"))
+	assert.Equal(t, "github@team-b", ResolveHintAuthProvider(cfg, "ghcr.io", "/v2/team-b/solutions/app/manifests/1.0.0", "", rc.AuthHandlerName(), ""))
+	assert.Equal(t, "github", ResolveHintAuthProvider(cfg, "ghcr.io", "/v2/_catalog", "", rc.AuthHandlerName(), ""))
+	assert.Equal(t, "github", ResolveHintAuthProvider(cfg, "ghcr.io", "/v2/_catalog", "team-default", rc.AuthHandlerName(), ""))
+	assert.Equal(t, "github@team-b", ResolveHintAuthProvider(cfg, "ghcr.io", "/v2/_catalog", "team-b", "", ""))
+	assert.Equal(t, "github@ci", ResolveHintAuthProvider(cfg, "ghcr.io", "/v2/_catalog", "team-b", "", "ci"))
+	assert.Equal(t, "github@default", ResolveHintAuthProvider(cfg, "ghcr.io", "/v2/_catalog", "team-b", "", "default"))
+	assert.Equal(t, "github@team-b", ResolveHintAuthProvider(cfg, "ghcr.io", "", "oci://ghcr.io/team-b", "", ""))
+	assert.Equal(t, "github@sub", ResolveHintAuthProvider(cfg, "ghcr.io", "/v2/team-b/sub/solutions/app/manifests/1.0.0", "", "", ""))
+	assert.Equal(t, "github@team-b", ResolveHintAuthProvider(cfg, "ghcr.io", "/v2/team-b/solutions/app/manifests/1.0.0", "", "", ""))
+	assert.Equal(t, "github", ResolveHintAuthProvider(cfg, "ghcr.io", "/v2/_catalog", "", "", ""))
+	assert.Equal(t, "custom-idp", ResolveHintAuthProvider(cfg, "registry.example.com", "/v2/_catalog", "anon-cat", "", ""))
+	assert.Equal(t, "entra", ResolveHintAuthProvider(cfg, "artifacts.example.com", "/v2/_catalog", "", "", ""))
+	assert.Equal(t, "github", ResolveHintAuthProvider(nil, "ghcr.io", "/v2/_catalog", "team-b", "", ""))
+	assert.Equal(t, "github", ResolveHintAuthProvider(nil, "ghcr.io", "/v2/_catalog", "team-b", rc.AuthHandlerName(), ""))
+	assert.Equal(t, "github@ci", ResolveHintAuthProvider(nil, "ghcr.io", "/v2/_catalog", "team-b", rc.AuthHandlerName(), "ci"))
+
+	// Request context extraction and handler activeProfile interactions.
+	assert.Empty(t, RequestAuthProfileFromContext(context.Background()))
+	assert.Equal(t, "ci", RequestAuthProfileFromContext(auth.WithGlobalProfile(context.Background(), "ci")))
+	assert.Equal(t, "default", RequestAuthProfileFromContext(auth.WithGlobalProfile(context.Background(), "default")))
+	assert.Equal(t, "default", RequestAuthProfileFromContext(auth.WithProfileResolved(context.Background())))
+	assert.Equal(t, "per-call", RequestAuthProfileFromContext(auth.WithProfile(auth.WithGlobalProfile(context.Background(), "ci"), "per-call")))
+
+	cfgWithActive := &config.Config{
+		Auth: config.GlobalAuthConfig{
+			GitHub: &config.GitHubAuthConfig{ActiveProfile: "work"},
+		},
+		Catalogs: append(append([]config.CatalogConfig{}, cfg.Catalogs...), config.CatalogConfig{
+			Name: "team-builtin", URL: "oci://ghcr.io/team-builtin", AuthProvider: "github@default",
+		}),
+	}
+	assert.Equal(t, "github@default", ResolveHintAuthProvider(cfgWithActive, "ghcr.io", "/v2/_catalog", "team-b", rc.AuthHandlerName(), "default"))
+	assert.Equal(t, "github@default", ResolveHintAuthProvider(cfgWithActive, "ghcr.io", "/v2/_catalog", "team-builtin", rc.AuthHandlerName(), ""))
+	assert.Equal(t, "github@default", ResolveHintAuthProvider(cfgWithActive, "ghcr.io", "/v2/_catalog", "team-builtin", "", ""))
+	assert.Equal(t, "scafctl auth login github --auth-profile default", FormatAuthLoginCommand("scafctl", "github@default"))
+	assert.Equal(t, "scafctl auth login github --auth-profile default", FormatAuthLoginCommand("scafctl", "github@built-in"))
+	assert.Equal(t, "scafctl auth login github --auth-profile ci", FormatAuthLoginCommand("scafctl", "github@ci"))
+	assert.Equal(t, "scafctl auth login github", FormatAuthLoginCommand("scafctl", "github"))
 }

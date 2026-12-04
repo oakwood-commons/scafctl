@@ -15,13 +15,16 @@ import (
 	gotmplext "github.com/oakwood-commons/scafctl/pkg/gotmpl/ext"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl/ext/celeval"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/errfmt"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 )
 
 var registerDefaultsOnce sync.Once
 
-// RegisterDefaults registers the default CEL environment, cache, and Go
-// template factories required by the CLI. Root() and Execute() call this
-// automatically; embedders may also invoke it explicitly at startup.
+// RegisterDefaults registers the default CEL environment, cache, Go template
+// factories, and human CLI error formatter required by the CLI. Root() and
+// Execute() call this automatically; embedders may also invoke it explicitly at
+// startup.
 //
 // The Go template and CEL extension factories are set once (they establish the
 // authoritative built-in function set). Embedders extend the Go template
@@ -29,13 +32,15 @@ var registerDefaultsOnce sync.Once
 // gotmpl.RegisterFuncs / gotmpl.RegisterFuncsOverride rather than by replacing
 // the factory. The CEL cache and env factories can still be overridden by
 // calling the corresponding Set*Factory functions before RegisterDefaults
-// consumes them.
+// consumes them; the CLI error formatter can be overridden per invocation via
+// RootOptions.ErrorFormatter or writer.WithErrorFormatter.
 func RegisterDefaults() {
 	registerDefaultsOnce.Do(func() {
 		celexp.SetEnvFactory(env.New)
 		celexp.SetCacheFactory(env.GlobalCache)
 		gotmpl.SetExtensionFuncMapFactory(gotmplext.AllFuncMap)
 		gotmpl.SetContextFuncBinderFactory(contextTemplateFuncs)
+		writer.SetDefaultErrorFormatter(errfmt.Format)
 	})
 }
 
