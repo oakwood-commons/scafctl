@@ -282,7 +282,7 @@ func fallbackSingleCommand(cmdStr string, extraArgs []execArg) (string, []execAr
 	if len(fields) == 0 {
 		return "", nil, false
 	}
-	args := make([]execArg, 0, len(fields)+len(extraArgs))
+	args := make([]execArg, 0, len(fields))
 	for _, f := range fields {
 		unquoted := strings.Trim(f, `"'`)
 		args = append(args, execArg{val: unquoted})
