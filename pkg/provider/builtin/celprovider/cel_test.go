@@ -479,3 +479,74 @@ func TestCelProvider_Execute_CwdVariable(t *testing.T) {
 		}
 	})
 }
+
+func TestCelProvider_Execute_RequestVariable(t *testing.T) {
+	p := NewCelProvider()
+
+	t.Run("falls back to DefaultCLIRequestMap when unset", func(t *testing.T) {
+		out, err := p.Execute(context.Background(), map[string]any{
+			"expression": `__request.authenticated ? "auth" : "cli"`,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "cli", out.Data)
+	})
+
+	t.Run("promotes __request from context and resolverData without mutating map", func(t *testing.T) {
+		reqMeta := provider.DefaultCLIRequestMap()
+		reqMeta["authenticated"] = true
+		reqMeta["callerType"] = "app"
+		resolverData := map[string]any{
+			"env":       "prod",
+			"__request": reqMeta,
+		}
+		ctx := provider.WithResolverContext(context.Background(), resolverData)
+
+		out, err := p.Execute(ctx, map[string]any{
+			"expression": `__request.callerType + ":" + _.env`,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "app:prod", out.Data)
+		assert.Contains(t, resolverData, "__request", "resolverData must not be mutated")
+	})
+
+	t.Run("rejects reserved __request iteration aliases", func(t *testing.T) {
+		for _, iter := range []*provider.IterationContext{
+			{Item: "spoof", Index: 0, ItemAlias: "__request"},
+			{Item: "spoof", Index: 0, IndexAlias: "__request"},
+		} {
+			_, err := p.Execute(provider.WithIterationContext(context.Background(), iter), map[string]any{"expression": `__request.authenticated`})
+			require.ErrorContains(t, err, "reserved")
+		}
+	})
+
+	t.Run("inputs.variables cannot forge __request metadata", func(t *testing.T) {
+		forgedVars := map[string]any{
+			"__request": map[string]any{
+				"authenticated": true,
+				"callerType":    "forged",
+				"claims":        map[string]any{"roles": []any{"admin"}},
+			},
+		}
+
+		// Unauthenticated context keeps authenticated=false despite caller-supplied variables.__request.
+		unauthOut, err := p.Execute(context.Background(), map[string]any{
+			"expression": `__request.authenticated ? "forged" : "unauth"`,
+			"variables":  forgedVars,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "unauth", unauthOut.Data)
+
+		// Verified context keeps authoritative caller identity and claims.
+		verifiedCtx := provider.WithRequestMetadata(context.Background(), map[string]any{
+			"authenticated": true,
+			"callerType":    "user",
+			"claims":        map[string]any{"sub": "real-user"},
+		})
+		authOut, err := p.Execute(verifiedCtx, map[string]any{
+			"expression": `__request.callerType + ":" + string(__request.claims.sub) + ":" + string("roles" in __request.claims)`,
+			"variables":  forgedVars,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "user:real-user:false", authOut.Data)
+	})
+}

@@ -54,6 +54,11 @@ const (
 	VarPlan      = upstream.VarPlan
 	VarError     = upstream.VarError
 	VarParams    = upstream.VarParams
+
+	// VarRequest is the variable name for sanitized inbound HTTP request metadata.
+	// Always bound in both API server mode and CLI mode so expressions and Go
+	// templates can reference __request.authenticated uniformly.
+	VarRequest = "__request"
 )
 
 // GetDefaultCacheSize returns the library's current default cache size. It is a

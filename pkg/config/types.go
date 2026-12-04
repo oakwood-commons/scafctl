@@ -12,6 +12,7 @@ import (
 
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 )
 
 // CurrentConfigVersion is the current config file version.
@@ -1353,6 +1354,7 @@ type APIServerConfig struct {
 	MaxConcurrent    int                     `json:"maxConcurrent,omitempty" yaml:"maxConcurrent,omitempty" mapstructure:"maxConcurrent" doc:"Maximum concurrent in-flight requests (chi Throttle, not TCP connections)" maximum:"100000" example:"1000"`
 	Plugins          APIPluginConfig         `json:"plugins,omitempty" yaml:"plugins,omitempty" mapstructure:"plugins" doc:"Plugin security configuration"`
 	Sandbox          APISandboxConfig        `json:"sandbox,omitempty" yaml:"sandbox,omitempty" mapstructure:"sandbox" doc:"Execution sandboxing configuration for providers and templates in API server mode"`
+	RequestContext   APIRequestContextConfig `json:"requestContext,omitempty" yaml:"requestContext,omitempty" mapstructure:"requestContext" doc:"Sanitized inbound request metadata (__request) exposure policy for CEL expressions and Go templates"`
 	TokenPassThrough *TokenPassThroughConfig `json:"tokenPassThrough,omitempty" yaml:"tokenPassThrough,omitempty" mapstructure:"tokenPassThrough" doc:"Token pass-through configuration for delegating tokens to plugin providers"`
 }
 
@@ -1375,6 +1377,12 @@ const (
 
 	// MaxAPISandboxUpstreamHostLength is the maximum length of a single allowedUpstreamHosts pattern.
 	MaxAPISandboxUpstreamHostLength = 256
+
+	// MaxAPIRequestContextAllowedHeaders is the maximum number of entries in apiServer.requestContext.allowedHeaders.
+	MaxAPIRequestContextAllowedHeaders = spec.MaxRequestContextAllowedHeaders
+
+	// MaxAPIRequestContextHeaderLength is the maximum length of a single allowedHeaders entry in apiServer.requestContext.
+	MaxAPIRequestContextHeaderLength = spec.MaxRequestContextHeaderLength
 )
 
 // DefaultAPIDeniedPlugins returns a fresh copy of the default plugin denylist
@@ -1471,6 +1479,25 @@ type APISandboxConfig struct {
 	// '*.example.com' subdomain wildcards and optional ':port'). Empty (default)
 	// permits any upstream host allowed by the HTTP client SSRF policy.
 	AllowedUpstreamHosts []string `json:"allowedUpstreamHosts,omitempty" yaml:"allowedUpstreamHosts,omitempty" mapstructure:"allowedUpstreamHosts" doc:"Optional upstream host or scheme://host allowlist for outbound provider HTTP requests in API server mode" maxItems:"200"`
+}
+
+// APIRequestContextConfig controls which inbound HTTP headers and verified OIDC
+// claims are exposed under __request in CEL expressions and Go templates.
+type APIRequestContextConfig struct {
+	// AllowedHeaders is an explicit allowlist of inbound HTTP header names to
+	// expose in __request.headers (normalized to lowercase). Empty (default)
+	// exposes no request headers. Credential-bearing headers (Authorization,
+	// Proxy-Authorization, Cookie, Set-Cookie, X-Authorization, and
+	// X-Authorization-*) are blocked.
+	AllowedHeaders []string `json:"allowedHeaders,omitempty" yaml:"allowedHeaders,omitempty" mapstructure:"allowedHeaders" doc:"Inbound HTTP header names exposed in __request.headers (lowercase; empty = expose none; Authorization, Cookie, Set-Cookie, Proxy-Authorization, X-Authorization, and X-Authorization-* are always blocked)" maxItems:"100"`
+
+	// IncludePII enables exposing verified email and name claims inside
+	// __request.claims. Disabled by default so PII is excluded unless explicitly opted in.
+	IncludePII bool `json:"includePII,omitempty" yaml:"includePII,omitempty" mapstructure:"includePII" doc:"Include verified PII claims (email, name) in __request.claims (default: false)"`
+
+	// TrustProxy trusts X-Forwarded-For and X-Real-IP headers when populating
+	// __request.clientIp. Only enable when behind a trusted sanitizing proxy.
+	TrustProxy bool `json:"trustProxy,omitempty" yaml:"trustProxy,omitempty" mapstructure:"trustProxy" doc:"Trust X-Forwarded-For and X-Real-IP proxy headers for __request.clientIp (default: false; only enable behind a trusted reverse proxy)"`
 }
 
 // APITLSConfig holds TLS configuration for the API server.

@@ -2218,3 +2218,148 @@ func BenchmarkMatchAllowedUpstreamURL(b *testing.B) {
 		}
 	}
 }
+
+func TestManager_APIRequestContext_LoadEnvEmbedderAndSetSave(t *testing.T) {
+	t.Run("loads YAML and trims SCAFCTL env overrides", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.yaml")
+		require.NoError(t, os.WriteFile(cfgPath, []byte(`version: 1
+apiServer:
+  requestContext:
+    allowedHeaders:
+      - x-from-yaml
+    includePII: false
+    trustProxy: false
+`), 0o600))
+
+		t.Setenv("SCAFCTL_APISERVER_REQUESTCONTEXT_ALLOWEDHEADERS", "x-tenant-id, x-correlation-id")
+		t.Setenv("SCAFCTL_APISERVER_REQUESTCONTEXT_INCLUDEPII", "true")
+		t.Setenv("SCAFCTL_APISERVER_REQUESTCONTEXT_TRUSTPROXY", "true")
+
+		mgr := NewManager(cfgPath)
+		cfg, err := mgr.Load()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"x-tenant-id", "x-correlation-id"}, cfg.APIServer.RequestContext.AllowedHeaders)
+		assert.True(t, cfg.APIServer.RequestContext.IncludePII)
+		assert.True(t, cfg.APIServer.RequestContext.TrustProxy)
+	})
+
+	t.Run("supports custom embedder env prefix WithEnvPrefix", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.yaml")
+
+		t.Setenv("MYCLI_APISERVER_REQUESTCONTEXT_ALLOWEDHEADERS", "x-embedder-id")
+		t.Setenv("MYCLI_APISERVER_REQUESTCONTEXT_INCLUDEPII", "true")
+
+		mgr := NewManager(cfgPath, WithEnvPrefix("MYCLI"))
+		cfg, err := mgr.Load()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"x-embedder-id"}, cfg.APIServer.RequestContext.AllowedHeaders)
+		assert.True(t, cfg.APIServer.RequestContext.IncludePII)
+	})
+
+	t.Run("Manager.Set and Save reject sensitive headers and persist valid ones", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.yaml")
+
+		mgr := NewManager(cfgPath)
+		_, err := mgr.Load()
+		require.NoError(t, err)
+
+		mgr.Set("apiServer.requestContext.allowedHeaders", "Authorization")
+		err = mgr.Save()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "requestContext: allowedHeaders")
+
+		mgr.Set("apiServer.requestContext.allowedHeaders", "x-tenant-id, x-request-source")
+		mgr.Set("apiServer.requestContext.includePII", true)
+		mgr.Set("apiServer.requestContext.trustProxy", true)
+		require.NoError(t, mgr.Save())
+
+		reloadedMgr := NewManager(cfgPath)
+		reloaded, err := reloadedMgr.Load()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"x-tenant-id", "x-request-source"}, reloaded.APIServer.RequestContext.AllowedHeaders)
+		assert.True(t, reloaded.APIServer.RequestContext.IncludePII)
+		assert.True(t, reloaded.APIServer.RequestContext.TrustProxy)
+	})
+
+	t.Run("clearing RequestContext fields on loaded Config persists revoked policy via Save and SaveAs", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.yaml")
+		saveAsPath := filepath.Join(dir, "saved-copy.yaml")
+		require.NoError(t, os.WriteFile(cfgPath, []byte(`version: 1
+apiServer:
+  requestContext:
+    allowedHeaders:
+      - x-tenant-id
+    includePII: true
+    trustProxy: true
+`), 0o600))
+
+		mgr := NewManager(cfgPath)
+		cfg, err := mgr.Load()
+		require.NoError(t, err)
+		require.Equal(t, []string{"x-tenant-id"}, cfg.APIServer.RequestContext.AllowedHeaders)
+		require.True(t, cfg.APIServer.RequestContext.IncludePII)
+		require.True(t, cfg.APIServer.RequestContext.TrustProxy)
+
+		// Revoke all three settings directly on the returned Config struct.
+		cfg.APIServer.RequestContext = APIRequestContextConfig{}
+
+		require.NoError(t, mgr.SaveAs(saveAsPath))
+		require.NoError(t, mgr.Save())
+
+		for _, path := range []string{cfgPath, saveAsPath} {
+			checkMgr := NewManager(path)
+			reloaded, loadErr := checkMgr.Load()
+			require.NoError(t, loadErr)
+			assert.Empty(t, reloaded.APIServer.RequestContext.AllowedHeaders)
+			assert.False(t, reloaded.APIServer.RequestContext.IncludePII)
+			assert.False(t, reloaded.APIServer.RequestContext.TrustProxy)
+		}
+	})
+
+	t.Run("config.d drop-in requestContext prunes on unrelated Save and persists explicit revocation", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.yaml")
+		dropInDir := filepath.Join(dir, "config.d")
+		require.NoError(t, os.MkdirAll(dropInDir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dropInDir, "10-api.yaml"), []byte(`apiServer:
+  requestContext:
+    allowedHeaders:
+      - x-tenant-id
+    includePII: true
+`), 0o600))
+
+		// Unrelated Save must not bake config.d requestContext or unset trustProxy into config.yaml.
+		mgr := NewManager(cfgPath)
+		cfg, err := mgr.Load()
+		require.NoError(t, err)
+		require.Equal(t, []string{"x-tenant-id"}, cfg.APIServer.RequestContext.AllowedHeaders)
+		require.True(t, cfg.APIServer.RequestContext.IncludePII)
+		require.False(t, cfg.APIServer.RequestContext.TrustProxy)
+
+		mgr.Set("logging.level", "debug")
+		require.NoError(t, mgr.Save())
+		savedUnchanged, err := os.ReadFile(cfgPath)
+		require.NoError(t, err)
+		assert.NotContains(t, string(savedUnchanged), "requestContext")
+		assert.NotContains(t, string(savedUnchanged), "trustProxy")
+
+		// Explicitly revoking RequestContext on Config persists zero overrides over config.d.
+		cfg.APIServer.RequestContext = APIRequestContextConfig{}
+		require.NoError(t, mgr.Save())
+
+		savedRevoked, err := os.ReadFile(cfgPath)
+		require.NoError(t, err)
+		assert.NotContains(t, string(savedRevoked), "trustProxy")
+
+		reloadedMgr := NewManager(cfgPath)
+		reloaded, err := reloadedMgr.Load()
+		require.NoError(t, err)
+		assert.Empty(t, reloaded.APIServer.RequestContext.AllowedHeaders)
+		assert.False(t, reloaded.APIServer.RequestContext.IncludePII)
+		assert.False(t, reloaded.APIServer.RequestContext.TrustProxy)
+	})
+}

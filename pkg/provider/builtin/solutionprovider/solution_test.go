@@ -4478,6 +4478,55 @@ func TestExecute_ActionTargets_ConcurrentSharedSolutionAndCustomBinary(t *testin
 		assetMap := resolversMap["bundledAsset"].(map[string]any)
 		assert.Equal(t, "bundled-child-asset", assetMap["content"])
 	})
+
+	t.Run("propagates parent __request metadata to nested child solution", func(t *testing.T) {
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(&callbackProvider{
+			name: "echo",
+			fn: func(_ context.Context, input any) (*provider.Output, error) {
+				return &provider.Output{Data: input.(map[string]any)["value"]}, nil
+			},
+		}))
+
+		reqExpr := celexp.Expression(`__request.callerType + ":" + string(__request.claims.sub)`)
+		childSol := &solution.Solution{
+			Metadata: solution.Metadata{Name: "child-request-meta"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"caller": {
+						Type: resolver.TypeString,
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "echo",
+								Inputs:   map[string]*spec.ValueRef{"value": {Expr: &reqExpr}},
+							}},
+						},
+					},
+				},
+			},
+		}
+
+		p := New(
+			WithLoader(&mockLoader{
+				solutions: map[string]*solution.Solution{"child.yaml": childSol},
+			}),
+			WithRegistry(reg),
+		)
+
+		ctx := provider.WithRequestMetadata(testContext(), map[string]any{
+			"authenticated": true,
+			"callerType":    "user",
+			"claims":        map[string]any{"sub": "nested-sub"},
+		})
+		ctx = provider.WithExecutionMode(ctx, provider.CapabilityFrom)
+
+		out, err := p.Execute(ctx, &Input{Source: "child.yaml"})
+		require.NoError(t, err)
+		data := out.Data.(map[string]any)
+		assert.Equal(t, "success", data["status"])
+		resolversMap := data["resolvers"].(map[string]any)
+		assert.Equal(t, "user:nested-sub", resolversMap["caller"])
+	})
 }
 
 func TestGenerateNestedPlan(t *testing.T) {

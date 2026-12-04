@@ -185,3 +185,13 @@ func BenchmarkCommandCEL(b *testing.B) {
 		CommandCEL(cliParams, ioStreams, "scafctl/eval")
 	}
 }
+
+func TestCommandCEL_RequestMetadataBinding(t *testing.T) {
+	cliParams := settings.NewCliParams()
+	ioStreams, out, _ := terminal.NewTestIOStreams()
+
+	cmd := CommandCEL(cliParams, ioStreams, "scafctl/eval")
+	cmd.SetArgs([]string{"--expression", `__request.authenticated ? __request.callerType : "cli-eval"`, "-o", "json"})
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, out.String(), `"result": "cli-eval"`)
+}

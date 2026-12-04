@@ -35,6 +35,7 @@ var reservedNames = map[string]bool{
 	"__index":     true,
 	"__error":     true,
 	"__self":      true,
+	"__request":   true,
 	"__result":    true,
 	"true":        true,
 	"false":       true,

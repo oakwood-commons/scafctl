@@ -51,6 +51,20 @@ const (
 	IdentityTypeApp
 )
 
+// String returns the canonical callerType string ("user", "app", or "").
+func (i IdentityType) String() string {
+	switch i {
+	case IdentityTypeUser:
+		return "user"
+	case IdentityTypeApp:
+		return "app"
+	case IdentityTypeUnknown:
+		return ""
+	default:
+		return ""
+	}
+}
+
 // CallerType returns IdentityTypeApp for service principal tokens (idtyp=app) and
 // IdentityTypeUser for all other callers. Per Entra spec, the idtyp claim is absent
 // for user tokens and set to "app" for application/service principal tokens.
@@ -140,6 +154,13 @@ func NewAzureOIDCAuth(tenantID, clientID string, lgr logr.Logger) (func(http.Han
 	issuer := fmt.Sprintf("https://login.microsoftonline.com/%s/v2.0", tenantID)
 
 	return newOIDCAuthMiddleware(jwksURL, issuer, clientID, lgr), nil
+}
+
+// NewOIDCAuthMiddleware builds an OIDC bearer-token validation middleware for
+// an explicit JWKS endpoint, issuer URI, and audience (clientID). Verified
+// claims, raw access token, and OIDC provider ("entra") are stored in context.
+func NewOIDCAuthMiddleware(jwksURL, issuer, clientID string, lgr logr.Logger) func(http.Handler) http.Handler {
+	return newOIDCAuthMiddleware(jwksURL, issuer, clientID, lgr)
 }
 
 // newOIDCAuthMiddleware builds the OIDC middleware with explicit JWKS URL,

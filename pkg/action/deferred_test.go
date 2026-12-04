@@ -9,6 +9,7 @@ import (
 
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
+	gotmplext "github.com/oakwood-commons/scafctl/pkg/gotmpl/ext"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -420,5 +421,63 @@ func TestDeferredValue_Evaluate_RejectsReservedCwdForEachAliases(t *testing.T) {
 		}
 		_, err = dvOrigTmpl.Evaluate(ctx, resolverData, additionalVars)
 		require.ErrorContains(t, err, "reserved")
+	}
+}
+
+func TestDeferredValue_Evaluate_RequestContextAndIsolation(t *testing.T) {
+	gotmpl.SetExtensionFuncMapFactory(gotmplext.AllFuncMap)
+	apiCtx := spec.WithRequestMetadata(context.Background(), map[string]any{
+		"authenticated": true,
+		"callerType":    "user",
+		"headers":       map[string]string{"x-tenant": "acme"},
+	})
+
+	celExpr := celexp.Expression(`__request.callerType + ":" + __request.headers["x-tenant"]`)
+	dvRef := &DeferredValue{
+		Deferred:         true,
+		OriginalValueRef: &spec.ValueRef{Expr: &celExpr},
+	}
+	gotRef, err := dvRef.Evaluate(apiCtx, map[string]any{}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "user:acme", gotRef)
+
+	dvOrigExpr := &DeferredValue{
+		Deferred:     true,
+		OriginalExpr: `__request.authenticated`,
+	}
+	gotOrig, err := dvOrigExpr.Evaluate(context.Background(), nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, false, gotOrig)
+
+	// Sprig set inside a deferred template must not mutate caller additionalVars.__request.
+	sharedVars := map[string]any{
+		celexp.VarRequest: map[string]any{
+			"authenticated": true,
+			"callerType":    "user",
+			"headers":       map[string]string{"x-tenant": "acme"},
+		},
+	}
+	mutTmpl := gotmpl.GoTemplatingContent(`{{- $_ := set .__request "callerType" "tampered" -}}{{ .__request.callerType }}`)
+	dvMut := &DeferredValue{
+		Deferred:         true,
+		OriginalValueRef: &spec.ValueRef{Tmpl: &mutTmpl},
+	}
+	gotMut, err := dvMut.Evaluate(context.Background(), nil, sharedVars)
+	require.NoError(t, err)
+	assert.Equal(t, "tampered", gotMut)
+	assert.Equal(t, "user", sharedVars[celexp.VarRequest].(map[string]any)["callerType"])
+
+	// Whole-map serialization via {{ toJson ._ }} in deferred templates must omit __request, claims, and headers.
+	wholeTmpl := gotmpl.GoTemplatingContent(`{{ toJson ._ }}`)
+	for _, dvWhole := range []*DeferredValue{
+		{Deferred: true, OriginalValueRef: &spec.ValueRef{Tmpl: &wholeTmpl}},
+		{Deferred: true, OriginalTmpl: string(wholeTmpl)},
+	} {
+		gotWhole, wholeErr := dvWhole.Evaluate(apiCtx, map[string]any{"service": "payments"}, nil)
+		require.NoError(t, wholeErr)
+		wholeStr := gotWhole.(string)
+		assert.Contains(t, wholeStr, `"service":"payments"`)
+		assert.NotContains(t, wholeStr, "__request")
+		assert.NotContains(t, wholeStr, "acme")
 	}
 }

@@ -29,7 +29,8 @@ Quick orientation (see the tool for the full, correct scoping):
   resolve-phase `until` condition, and forEach).
 - `__item` / `__index` -- current element / 0-based index inside `forEach`.
 - `__plan` -- pre-execution resolver topology (`__plan["name"].phase`).
-- `__execution` / `__actions` / `__cwd` -- available to actions.
+- `__execution` / `__actions` / `__cwd` -- available to actions (`__cwd` is also available in resolvers).
+- `__request` -- sanitized inbound HTTP caller metadata (`authenticated`, `callerType`, `method`, `path`, `requestId`, `clientIp`, `headers`, `claims`); always bound with `authenticated: false` in CLI mode.
 - `__params` -- CLI params, in state configuration expressions only (`state.enabled`,
   load inputs, save target inputs and `enabled`).
 - `__error` -- failure contexts (a string in resolvers; a structured map in

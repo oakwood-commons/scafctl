@@ -6,6 +6,7 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	gotmplext "github.com/oakwood-commons/scafctl/pkg/gotmpl/ext"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"sigs.k8s.io/yaml"
 )
 
@@ -127,7 +129,10 @@ func (s *Server) registerTemplateTools() {
 }
 
 // handleEvaluateGoTemplate evaluates a Go template against provided data.
-func (s *Server) handleEvaluateGoTemplate(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (s *Server) handleEvaluateGoTemplate(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	evalCtx, cancel := s.requestContext(ctx)
+	defer cancel()
+
 	tmplContent, err := request.RequireString("template")
 	if err != nil {
 		return newStructuredError(ErrCodeInvalidInput, err.Error(),
@@ -170,6 +175,20 @@ func (s *Server) handleEvaluateGoTemplate(_ context.Context, request mcp.CallToo
 		data = inlineData
 	}
 
+	if data == nil {
+		data = map[string]any{
+			celexp.VarRequest: spec.RequestMetadataOrDefault(evalCtx),
+		}
+	} else if dataMap, ok := data.(map[string]any); ok {
+		cloned := maps.Clone(dataMap)
+		if reqMeta, hasAuthMeta := spec.RequestMetadataFromContext(evalCtx); hasAuthMeta {
+			cloned[celexp.VarRequest] = reqMeta
+		} else if _, exists := cloned[celexp.VarRequest]; !exists {
+			cloned[celexp.VarRequest] = spec.ResolveRequestMetadata(evalCtx, dataMap)
+		}
+		data = cloned
+	}
+
 	// Build template options
 	opts := gotmpl.TemplateOptions{
 		Content: tmplContent,
@@ -189,7 +208,7 @@ func (s *Server) handleEvaluateGoTemplate(_ context.Context, request mcp.CallToo
 
 	// Execute the template
 	svc := gotmpl.NewService(nil)
-	result, err := svc.Execute(s.ctx, opts)
+	result, err := svc.Execute(evalCtx, opts)
 	if err != nil {
 		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("template execution failed: %v", err),
 			WithField("template"),
@@ -199,7 +218,7 @@ func (s *Server) handleEvaluateGoTemplate(_ context.Context, request mcp.CallToo
 	}
 
 	// Also extract references for debugging help
-	refs, _ := svc.GetReferences(s.ctx, opts)
+	refs, _ := svc.GetReferences(evalCtx, opts)
 
 	response := map[string]any{
 		"template": tmplContent,

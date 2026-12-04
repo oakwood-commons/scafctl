@@ -306,6 +306,11 @@ func TestSanitizeAPIServer_PreservesNonSecretFields(t *testing.T) {
 		IdleTimeout:    "45s",
 		MaxHeaderBytes: 4096,
 		AllowedHosts:   []string{"api.example.com", "*.internal.example.com"},
+		RequestContext: APIRequestContextConfig{
+			AllowedHeaders: []string{"x-tenant-id"},
+			IncludePII:     true,
+			TrustProxy:     true,
+		},
 	}
 
 	out := sanitizeAPIServer(in)
@@ -313,6 +318,9 @@ func TestSanitizeAPIServer_PreservesNonSecretFields(t *testing.T) {
 	assert.Equal(t, in.IdleTimeout, out.IdleTimeout, "idleTimeout must survive sanitization")
 	assert.Equal(t, in.MaxHeaderBytes, out.MaxHeaderBytes, "maxHeaderBytes must survive sanitization")
 	assert.Equal(t, in.AllowedHosts, out.AllowedHosts, "allowedHosts must survive sanitization")
+	assert.Equal(t, in.RequestContext, out.RequestContext, "requestContext must survive sanitization")
+	out.RequestContext.AllowedHeaders[0] = "mutated"
+	assert.Equal(t, "x-tenant-id", in.RequestContext.AllowedHeaders[0], "requestContext.AllowedHeaders must be cloned")
 	assert.Equal(t, in.Host, out.Host)
 	assert.Equal(t, in.Port, out.Port)
 }

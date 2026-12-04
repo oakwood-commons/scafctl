@@ -971,3 +971,23 @@ func TestExtFunctionList_FuncMap_Empty(t *testing.T) {
 	fm := list.FuncMap()
 	assert.Empty(t, fm)
 }
+
+func TestExecute_UnderscoreAliasExcludesRequestMetadata(t *testing.T) {
+	input := map[string]any{
+		"env": "prod",
+		"__request": map[string]any{
+			"authenticated": true,
+			"callerType":    "user",
+			"headers":       map[string]string{"x-tenant": "acme"},
+			"claims":        map[string]any{"sub": "u-1"},
+		},
+	}
+
+	res, err := Execute(context.Background(), TemplateOptions{
+		Content: `{{ .__request.callerType }}|{{ range $k, $v := ._ }}{{ $k }}={{ $v }};{{ end }}`,
+		Data:    input,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "user|env=prod;", res.Output)
+	assert.Contains(t, input, "__request", "caller map must not be mutated")
+}

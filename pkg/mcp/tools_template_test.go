@@ -11,6 +11,8 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
+	"github.com/oakwood-commons/scafctl/pkg/gotmpl/ext/celeval"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -74,6 +76,36 @@ func TestHandleEvaluateGoTemplate(t *testing.T) {
 		result, err := srv.handleEvaluateGoTemplate(context.Background(), request)
 		require.NoError(t, err)
 		assert.True(t, result.IsError)
+	})
+
+	t.Run("propagates caller request metadata to template and inline cel()", func(t *testing.T) {
+		gotmpl.SetContextFuncBinderFactory(celeval.CelFuncWithContext)
+		t.Cleanup(func() { gotmpl.SetContextFuncBinderFactory(nil) })
+
+		callCtx := spec.WithRequestMetadata(context.Background(), map[string]any{
+			"authenticated": true,
+			"callerType":    "app",
+			"headers":       map[string]string{"x-tenant": "acme"},
+			"claims":        map[string]any{"sub": "svc-client"},
+		})
+
+		request := mcp.CallToolRequest{}
+		request.Params.Name = "evaluate_go_template"
+		request.Params.Arguments = map[string]any{
+			"template": `{{ .__request.callerType }}:{{ .__request.claims.sub }}|{{ cel "__request.callerType + ':' + string(__request.claims.sub)" . }}|{{ range $k, $v := ._ }}{{ $k }}={{ $v }};{{ end }}`,
+			"data": map[string]any{
+				"env":       "prod",
+				"__request": map[string]any{"authenticated": false, "callerType": "forged"},
+			},
+		}
+
+		result, err := srv.handleEvaluateGoTemplate(callCtx, request)
+		require.NoError(t, err)
+		require.False(t, result.IsError)
+
+		var output map[string]any
+		require.NoError(t, json.Unmarshal([]byte(result.Content[0].(mcp.TextContent).Text), &output))
+		assert.Equal(t, "app:svc-client|app:svc-client|env=prod;", output["output"])
 	})
 }
 

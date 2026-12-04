@@ -104,8 +104,9 @@ type serverConfig struct {
 
 	catalogIndex *catalogindex.Index
 
-	solutionLoader  SolutionLoaderFactory
-	sandboxOverride *config.APISandboxConfig
+	solutionLoader         SolutionLoaderFactory
+	sandboxOverride        *config.APISandboxConfig
+	requestContextOverride *config.APIRequestContextConfig
 }
 
 // ServerOption configures the API server.
@@ -245,6 +246,19 @@ func WithServerSandbox(sandbox config.APISandboxConfig) ServerOption {
 	}
 }
 
+// WithServerRequestContext overrides the API server's sanitized inbound request
+// metadata (__request) policy without mutating the caller's *config.Config.
+func WithServerRequestContext(rc config.APIRequestContextConfig) ServerOption {
+	return func(c *serverConfig) {
+		copied := config.APIRequestContextConfig{
+			AllowedHeaders: slices.Clone(rc.AllowedHeaders),
+			IncludePII:     rc.IncludePII,
+			TrustProxy:     rc.TrustProxy,
+		}
+		c.requestContextOverride = &copied
+	}
+}
+
 // NewServer creates a new API server with the given options.
 func NewServer(opts ...ServerOption) (*Server, error) {
 	sc := &serverConfig{}
@@ -261,11 +275,20 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
-	if sc.sandboxOverride != nil {
+	if sc.sandboxOverride != nil || sc.requestContextOverride != nil {
 		cfgCopy := *cfg
-		cfgCopy.APIServer.Sandbox = config.APISandboxConfig{
-			AllowedEnvPrefixes:   slices.Clone(sc.sandboxOverride.AllowedEnvPrefixes),
-			AllowedUpstreamHosts: slices.Clone(sc.sandboxOverride.AllowedUpstreamHosts),
+		if sc.sandboxOverride != nil {
+			cfgCopy.APIServer.Sandbox = config.APISandboxConfig{
+				AllowedEnvPrefixes:   slices.Clone(sc.sandboxOverride.AllowedEnvPrefixes),
+				AllowedUpstreamHosts: slices.Clone(sc.sandboxOverride.AllowedUpstreamHosts),
+			}
+		}
+		if sc.requestContextOverride != nil {
+			cfgCopy.APIServer.RequestContext = config.APIRequestContextConfig{
+				AllowedHeaders: slices.Clone(sc.requestContextOverride.AllowedHeaders),
+				IncludePII:     sc.requestContextOverride.IncludePII,
+				TrustProxy:     sc.requestContextOverride.TrustProxy,
+			}
 		}
 		cfg = &cfgCopy
 	}

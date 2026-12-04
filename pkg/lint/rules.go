@@ -85,9 +85,9 @@ var KnownRules = map[string]RuleMeta{
 		Severity:    string(SeverityError),
 		Category:    "naming",
 		Description: "A resolver uses a reserved name that conflicts with built-in variables.",
-		Why:         "Names like '__actions', '__error', '__item', '__index', and '_' are reserved for internal use in CEL expressions and forEach iterations.",
+		Why:         "Names like '__actions', '__cwd', '__error', '__item', '__index', '__request', and '_' are reserved for internal use in CEL expressions and forEach iterations.",
 		Fix:         "Rename the resolver to avoid reserved names. Use descriptive names like 'user-input' or 'api-response' instead.",
-		Examples:    []string{"Reserved names: __actions, __error, __item, __index, _"},
+		Examples:    []string{"Reserved names: __actions, __cwd, __error, __item, __index, __request, _"},
 	},
 	"hyphenated-name": {
 		Rule:        "hyphenated-name",

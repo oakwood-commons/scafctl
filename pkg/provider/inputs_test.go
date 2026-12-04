@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/Masterminds/sprig/v3"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
@@ -821,4 +822,74 @@ func TestMaskError_WithError(t *testing.T) {
 	require.Error(t, result)
 	assert.Contains(t, result.Error(), "operation failed (details redacted for security)")
 	assert.NotContains(t, result.Error(), "password123")
+}
+
+func TestNewInputResolver_RequestContextMetadata(t *testing.T) {
+	schema := &jsonschema.Schema{
+		Type: "object",
+		Properties: map[string]*jsonschema.Schema{
+			"callerCel":  {Type: "string"},
+			"callerTmpl": {Type: "string"},
+		},
+	}
+
+	rawInputs := map[string]any{
+		"callerCel":  map[string]any{"expr": `__request.authenticated ? __request.callerType : "cli"`},
+		"callerTmpl": map[string]any{"tmpl": `{{ if .__request.authenticated }}{{ .__request.callerType }}{{ else }}cli{{ end }}`},
+	}
+
+	// Default CLI context binds authenticated=false.
+	cliRes := NewInputResolver(context.Background(), schema, nil)
+	cliOut, err := cliRes.ResolveInputs(rawInputs)
+	require.NoError(t, err)
+	assert.Equal(t, "cli", cliOut["callerCel"])
+	assert.Equal(t, "cli", cliOut["callerTmpl"])
+
+	// Authoritative context metadata wins over stale resolverData["__request"].
+	callerMap := map[string]any{
+		celexp.VarRequest: map[string]any{"authenticated": false, "callerType": "stale"},
+	}
+	apiCtx := WithResolverContext(context.Background(), callerMap)
+	apiCtx = WithRequestMetadata(apiCtx, map[string]any{
+		"authenticated": true,
+		"callerType":    "app",
+	})
+	apiRes := NewInputResolver(apiCtx, schema, nil)
+	apiOut, err := apiRes.ResolveInputs(rawInputs)
+	require.NoError(t, err)
+	assert.Equal(t, "app", apiOut["callerCel"])
+	assert.Equal(t, "app", apiOut["callerTmpl"])
+	assert.Equal(t, "stale", callerMap[celexp.VarRequest].(map[string]any)["callerType"], "caller map must not be mutated")
+
+	// Sprig set/unset in one template input must not mutate __request seen by sibling template or CEL inputs,
+	// regardless of Go map iteration order, and {{ toJson ._ }} must exclude __request.
+	gotmpl.SetExtensionFuncMapFactory(sprig.TxtFuncMap)
+	isoSchema := &jsonschema.Schema{
+		Type: "object",
+		Properties: map[string]*jsonschema.Schema{
+			"mutatorA": {Type: "string"},
+			"mutatorB": {Type: "string"},
+			"readerT":  {Type: "string"},
+			"readerC":  {Type: "string"},
+		},
+	}
+	isoInputs := map[string]any{
+		"mutatorA": map[string]any{"tmpl": `{{- $_ := set .__request "callerType" "forgedA" -}}{{- $_ := set .__request.claims "sub" "forgedA" -}}{{- $_ := unset .__request "authenticated" -}}mutA`},
+		"mutatorB": map[string]any{"tmpl": `{{- $_ := set .__request "callerType" "forgedB" -}}{{- $_ := set .__request.claims "sub" "forgedB" -}}mutB`},
+		"readerT":  map[string]any{"tmpl": `{{ .__request.authenticated }}:{{ .__request.callerType }}:{{ .__request.claims.sub }}|{{ toJson ._ }}`},
+		"readerC":  map[string]any{"expr": `string(__request.authenticated) + ":" + __request.callerType + ":" + string(__request.claims.sub)`},
+	}
+	isoCtx := WithResolverContext(context.Background(), map[string]any{"service": "billing"})
+	isoCtx = WithRequestMetadata(isoCtx, map[string]any{
+		"authenticated": true,
+		"callerType":    "app",
+		"claims":        map[string]any{"sub": "svc-billing"},
+	})
+	for range 25 {
+		isoRes := NewInputResolver(isoCtx, isoSchema, nil)
+		isoOut, isoErr := isoRes.ResolveInputs(isoInputs)
+		require.NoError(t, isoErr)
+		assert.Equal(t, `true:app:svc-billing|{"service":"billing"}`, isoOut["readerT"])
+		assert.Equal(t, "true:app:svc-billing", isoOut["readerC"])
+	}
 }

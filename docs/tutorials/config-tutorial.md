@@ -451,6 +451,22 @@ scafctl config get apiServer.tokenPassThrough
 
 When configured, callers send tokens via `X-Authorization-<Suffix>` headers (e.g., `X-Authorization-Github`). The server makes these available to providers via the `authProvider` input field. When `tokenPassThrough` is omitted entirely, only `Github` is allowed by default.
 
+### Inbound Request Metadata (`__request`)
+
+Configure which non-sensitive inbound HTTP headers and verified OIDC PII claims (`email`, `name`) are exposed to solutions via `__request`:
+
+```yaml
+apiServer:
+  requestContext:
+    allowedHeaders:
+      - "x-tenant-id"
+      - "x-correlation-id"
+    includePII: false
+    trustProxy: false
+```
+
+By default, `allowedHeaders` is empty and `includePII` is `false`. Credential-bearing headers (`Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Authorization`, and `X-Authorization-*`) are always blocked.
+
 For a complete guide, see [API Mode Authentication](api-authentication.md).
 
 ## Next Steps

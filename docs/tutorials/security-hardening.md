@@ -497,6 +497,12 @@ apiServer:
     # Optional allowlist restricting outbound provider HTTP requests and redirects.
     allowedUpstreamHosts:
       - "https://api.example.com"
+
+  requestContext:
+    # Empty by default; credential-bearing headers (Authorization, Cookie, X-Authorization-*) are always blocked.
+    allowedHeaders: []
+    includePII: false
+    trustProxy: false
 ```
 
 - [ ] Use lock files for all solutions (`scafctl package solution`)
@@ -518,6 +524,7 @@ Built-in API server sandboxing enforces the following automatically on every req
 - `parameter` provider `file://` values are rejected.
 - `file` provider operations are confined strictly within the request's staged bundle/workspace directory (and configured action output directory), blocking host absolute paths, `..` traversal, and symlink escapes.
 - `apiServer.sandbox.allowedUpstreamHosts` optionally restricts outbound `http` provider and `parameter` `type: fetch` requests (including redirects) to listed hosts or `scheme://host` origins.
+- `apiServer.requestContext` exposes sanitized caller metadata (`__request`) with an empty header allowlist by default, hard-blocking `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Authorization`, and `X-Authorization-*`, and excluding PII claims (`email`, `name`) unless `includePII: true` is configured.
 
 - [ ] Enable `apiServer.auth.azureOIDC` before binding a non-loopback address
 - [ ] Keep `apiServer.host` at `127.0.0.1` unless the server is deliberately exposed

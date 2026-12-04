@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -64,12 +65,15 @@ func TestContinueOnErrorVars(t *testing.T) {
 
 	t.Run("binds real attempt and maxAttempts", func(t *testing.T) {
 		action := &ExpandedAction{Action: &Action{}}
-		vars := e.continueOnErrorVars(action, errors.New("boom"), 3, 5)
+		vars := e.continueOnErrorVars(context.Background(), action, errors.New("boom"), 3, 5)
 		errMap, ok := vars[celexp.VarError].(map[string]any)
 		require.True(t, ok)
 		assert.Equal(t, 3, errMap["attempt"])
 		assert.Equal(t, 5, errMap["maxAttempts"])
 		assert.NotContains(t, vars, celexp.VarItem)
+		reqMap, ok := vars[celexp.VarRequest].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, false, reqMap["authenticated"])
 	})
 
 	t.Run("includes forEach iteration vars and aliases", func(t *testing.T) {
@@ -81,7 +85,7 @@ func TestContinueOnErrorVars(t *testing.T) {
 				Item:         "us-east",
 			},
 		}
-		vars := e.continueOnErrorVars(action, errors.New("boom"), 1, 1)
+		vars := e.continueOnErrorVars(context.Background(), action, errors.New("boom"), 1, 1)
 		assert.Equal(t, "us-east", vars[celexp.VarItem])
 		assert.Equal(t, 2, vars[celexp.VarIndex])
 		assert.Equal(t, "us-east", vars["region"])
@@ -90,8 +94,21 @@ func TestContinueOnErrorVars(t *testing.T) {
 
 	t.Run("nil error omits error context", func(t *testing.T) {
 		action := &ExpandedAction{Action: &Action{}}
-		vars := e.continueOnErrorVars(action, nil, 1, 1)
+		vars := e.continueOnErrorVars(context.Background(), action, nil, 1, 1)
 		assert.NotContains(t, vars, celexp.VarError)
+	})
+
+	t.Run("propagates __request from context", func(t *testing.T) {
+		action := &ExpandedAction{Action: &Action{}}
+		meta := provider.DefaultCLIRequestMap()
+		meta["authenticated"] = true
+		meta["callerType"] = "app"
+		ctx := provider.WithRequestMetadata(context.Background(), meta)
+		vars := e.continueOnErrorVars(ctx, action, errors.New("boom"), 1, 1)
+		reqMap, ok := vars[celexp.VarRequest].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, true, reqMap["authenticated"])
+		assert.Equal(t, "app", reqMap["callerType"])
 	})
 }
 

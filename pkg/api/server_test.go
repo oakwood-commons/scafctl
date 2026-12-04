@@ -468,3 +468,53 @@ func BenchmarkParseTimeoutOrDefault(b *testing.B) {
 		parseTimeoutOrDefault("30s", "60s")
 	}
 }
+
+func TestWithServerRequestContext(t *testing.T) {
+	t.Run("rejects blocked headers via NewServer validation", func(t *testing.T) {
+		srv, err := NewServer(WithServerRequestContext(config.APIRequestContextConfig{
+			AllowedHeaders: []string{"Authorization"},
+		}))
+		require.Error(t, err)
+		assert.Nil(t, srv)
+		assert.Contains(t, err.Error(), "requestContext: allowedHeaders")
+	})
+
+	t.Run("injects __request metadata on versioned routes without mutating caller config", func(t *testing.T) {
+		callerCfg := &config.Config{
+			APIServer: config.APIServerConfig{APIVersion: settings.DefaultAPIVersion},
+		}
+		srv, err := NewServer(
+			WithServerConfig(callerCfg),
+			WithServerRequestContext(config.APIRequestContextConfig{
+				AllowedHeaders: []string{"X-Tenant-ID"},
+				IncludePII:     false,
+				TrustProxy:     false,
+			}),
+		)
+		require.NoError(t, err)
+		assert.Empty(t, callerCfg.APIServer.RequestContext.AllowedHeaders)
+
+		apiRouter, err := SetupMiddleware(t.Context(), srv.Router(), &srv.Config().APIServer, logr.Discard())
+		require.NoError(t, err)
+		srv.SetAPIRouter(apiRouter)
+		var gotMeta map[string]any
+		apiRouter.Get("/v1/probe-request", func(w http.ResponseWriter, r *http.Request) {
+			gotMeta = provider.RequestMetadataOrDefault(r.Context())
+			w.WriteHeader(http.StatusOK)
+		})
+
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/probe-request", nil)
+		req.Header.Set("X-Tenant-ID", "acme-corp")
+		req.Header.Set("Authorization", "Bearer should-never-leak")
+		rr := httptest.NewRecorder()
+		srv.Router().ServeHTTP(rr, req)
+
+		require.Equal(t, http.StatusOK, rr.Code)
+		require.NotNil(t, gotMeta)
+		assert.Equal(t, false, gotMeta["authenticated"])
+		assert.Equal(t, "GET", gotMeta["method"])
+		assert.Equal(t, "/v1/probe-request", gotMeta["path"])
+		assert.NotEmpty(t, gotMeta["requestId"])
+		assert.Equal(t, map[string]string{"x-tenant-id": "acme-corp"}, gotMeta["headers"])
+	})
+}

@@ -58,3 +58,11 @@ apiServer:
 
   tracing:
     enabled: false
+
+  # Sanitized inbound request metadata (__request) exposed to CEL and Go templates.
+  # Credential headers (Authorization, Cookie, Set-Cookie, Proxy-Authorization,
+  # X-Authorization, X-Authorization-*) are always blocked.
+  requestContext:
+    allowedHeaders: []
+    includePII: false
+    trustProxy: false

@@ -19898,3 +19898,74 @@ func TestIntegration_ProviderPolicy_EmbedderMyCLI_ConfigGetAndDoctor(t *testing.
 	assert.Equal(t, exitcode.ConfigError, code)
 	assert.Contains(t, stdout+stderr+err.Error(), "MYCLI_PROVIDERS_DENIED")
 }
+
+func TestIntegration_RequestContextCLIPortability(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	solPath := filepath.Join(tmpDir, "solution.yaml")
+	solContent := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: cli-request-portability
+  version: 1.0.0
+  description: Verify __request portability in CLI mode
+spec:
+  resolvers:
+    celDirect:
+      description: Direct boolean check on __request.authenticated
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '__request.authenticated ? __request.callerType : "cli-mode"'
+    celOptional:
+      description: Optional chaining check on __request
+      type: bool
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '__request.?authenticated.orValue(false)'
+    tmplCheck:
+      description: Go template conditional on .__request.authenticated
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                tmpl: '{{ if .__request.authenticated }}api:{{ .__request.callerType }}{{ else }}cli:{{ len .__request.headers }}:{{ len .__request.claims }}{{ end }}'
+  workflow:
+    actions:
+      announce:
+        description: Action referencing __request in CLI mode
+        provider: message
+        when:
+          expr: '!__request.authenticated'
+        inputs:
+          message:
+            expr: '_.celDirect + "|" + _.tmplCheck'
+`
+	require.NoError(t, os.WriteFile(solPath, []byte(solContent), 0o600))
+
+	// 1. Lint passes with zero errors when referencing __request.
+	lintOut, lintErr, lintCode := runScafctl(t, "lint", "-f", solPath)
+	assert.Equal(t, 0, lintCode, "lint stdout=%s stderr=%s", lintOut, lintErr)
+
+	// 2. run resolver binds DefaultCLIRequestMap and never leaks __request in output.
+	resOut, resErr, resCode := runScafctl(t, "run", "resolver", "-f", solPath, "-o", "json")
+	require.Equal(t, 0, resCode, "run resolver stderr=%s", resErr)
+	var resMap map[string]any
+	require.NoError(t, json.Unmarshal([]byte(resOut), &resMap))
+	assert.Equal(t, "cli-mode", resMap["celDirect"])
+	assert.Equal(t, false, resMap["celOptional"])
+	assert.Equal(t, "cli:0:0", resMap["tmplCheck"])
+	assert.NotContains(t, resMap, "__request")
+
+	// 3. run solution executes workflow actions referencing __request cleanly.
+	solOut, solErr, solCode := runScafctl(t, "run", "solution", "-f", solPath, "-o", "json")
+	require.Equal(t, 0, solCode, "run solution stderr=%s", solErr)
+	assert.NotContains(t, solOut, `"__request"`)
+}

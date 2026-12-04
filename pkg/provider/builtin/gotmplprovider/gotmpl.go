@@ -22,6 +22,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
 	"github.com/oakwood-commons/scafctl/pkg/ptrs"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 )
 
 const (
@@ -794,8 +795,10 @@ func (p *GoTemplateProvider) renderTreeEntry(ctx context.Context, opts *renderTr
 		if hasEntryData {
 			maps.Copy(pathData, entryData)
 		}
-		// Reserved __file* parts win over any colliding user keys.
+		// Reserved __file* parts and authoritative __request metadata win over any colliding user keys,
+		// and each path evaluation gets an isolated __request clone.
 		maps.Copy(pathData, fileTemplateVars(entryPath))
+		pathData[celexp.VarRequest] = resolveProviderRequestMetadata(ctx)
 
 		rendered, perr := p.renderPathTemplate(ctx, opts, pathTemplate, pathData)
 		if perr != nil {
@@ -827,6 +830,7 @@ func (p *GoTemplateProvider) renderTreeEntry(ctx context.Context, opts *renderTr
 	if hasEntryData {
 		maps.Copy(templateData, entryData)
 	}
+	templateData[celexp.VarRequest] = resolveProviderRequestMetadata(ctx)
 
 	// Build ignored block replacements for this entry's content.
 	replacements := buildIgnoredBlockReplacements(entryContent, opts.ignoredBlocksCfg)
@@ -897,7 +901,13 @@ func (p *GoTemplateProvider) parseRenderTreeFanOut(_ context.Context, inputs map
 	}
 
 	itemAlias, _ := fe["item"].(string)
+	if itemAlias != "" && spec.IsReservedForEachAlias(itemAlias) {
+		return nil, fmt.Errorf("%s: forEach.item alias %q is reserved", ProviderName, itemAlias)
+	}
 	indexAlias, _ := fe["index"].(string)
+	if indexAlias != "" && spec.IsReservedForEachAlias(indexAlias) {
+		return nil, fmt.Errorf("%s: forEach.index alias %q is reserved", ProviderName, indexAlias)
+	}
 
 	pathTemplate, _ := inputs["pathTemplate"].(string)
 	if strings.TrimSpace(pathTemplate) == "" {
@@ -1051,7 +1061,11 @@ func (p *GoTemplateProvider) executeDryRunRenderTree(ctx context.Context, inputs
 				pathData := make(map[string]any, len(baseData))
 				maps.Copy(pathData, baseData)
 				maps.Copy(pathData, itemData)
+				if entryData, hasEntryData, derr := entryDataMap(entry, 0, entryPath); derr == nil && hasEntryData {
+					maps.Copy(pathData, entryData)
+				}
 				maps.Copy(pathData, fileTemplateVars(entryPath))
+				pathData[celexp.VarRequest] = resolveProviderRequestMetadata(ctx)
 				outPath := entryPath
 				if rendered, err := p.renderPathTemplate(ctx, opts, fanOut.pathTemplate, pathData); err == nil && rendered != "" {
 					outPath = rendered
@@ -1139,21 +1153,28 @@ func authorTemplateFuncs(ctx context.Context) (template.FuncMap, string) {
 	return binder.Bind(ctx), binder.Fingerprint()
 }
 
+// resolveProviderRequestMetadata returns a fresh deep-cloned __request map from
+// the execution context (falling back to any pre-bound resolver value or CLI defaults).
+func resolveProviderRequestMetadata(ctx context.Context) map[string]any {
+	resolverData, _ := provider.ResolverContextFromContext(ctx)
+	return provider.ResolveRequestMetadata(ctx, resolverData)
+}
+
 // buildTemplateData constructs the template data map from resolver context, iteration context, and additional data.
 func (p *GoTemplateProvider) buildTemplateData(ctx context.Context, inputs map[string]any) map[string]any {
 	templateData := make(map[string]any)
 
 	// Get resolver data from context
-	if resolverData, ok := provider.ResolverContextFromContext(ctx); ok && resolverData != nil {
-		maps.Copy(templateData, resolverData)
+	if rd, ok := provider.ResolverContextFromContext(ctx); ok && rd != nil {
+		maps.Copy(templateData, rd)
 	}
 
 	// Extract iteration context if present and merge iteration variables
 	if iterCtx, ok := provider.IterationContextFromContext(ctx); ok && iterCtx != nil {
-		if iterCtx.ItemAlias != "" {
+		if iterCtx.ItemAlias != "" && !spec.IsReservedForEachAlias(iterCtx.ItemAlias) {
 			templateData[iterCtx.ItemAlias] = iterCtx.Item
 		}
-		if iterCtx.IndexAlias != "" {
+		if iterCtx.IndexAlias != "" && !spec.IsReservedForEachAlias(iterCtx.IndexAlias) {
 			templateData[iterCtx.IndexAlias] = iterCtx.Index
 		}
 		templateData["__item"] = iterCtx.Item
@@ -1164,6 +1185,9 @@ func (p *GoTemplateProvider) buildTemplateData(ctx context.Context, inputs map[s
 	if data, ok := inputs["data"].(map[string]any); ok {
 		maps.Copy(templateData, data)
 	}
+
+	// Authoritative __request metadata always wins over caller-supplied data keys.
+	templateData[celexp.VarRequest] = resolveProviderRequestMetadata(ctx)
 
 	return templateData
 }

@@ -439,7 +439,8 @@ func TestAlias_BuildAdditionalVars(t *testing.T) {
 
 		assert.Contains(t, vars, "__actions")
 		assert.Contains(t, vars, "__cwd")
-		assert.Len(t, vars, 2)
+		assert.Contains(t, vars, "__request")
+		assert.Len(t, vars, 3)
 	})
 }
 

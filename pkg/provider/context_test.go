@@ -484,3 +484,36 @@ func BenchmarkInvokingDirectoryFromContext(b *testing.B) {
 		_, _ = InvokingDirectoryFromContext(ctx)
 	}
 }
+
+func TestRequestMetadataHelpers(t *testing.T) {
+	def := DefaultCLIRequestMap()
+	assert.Equal(t, false, def["authenticated"])
+	assert.Equal(t, "", def["callerType"])
+
+	got, ok := RequestMetadataFromContext(context.Background())
+	assert.False(t, ok)
+	assert.Nil(t, got)
+
+	fallback := RequestMetadataOrDefault(context.Background())
+	assert.Equal(t, false, fallback["authenticated"])
+
+	ctx := WithRequestMetadata(context.Background(), map[string]any{
+		"authenticated": true,
+		"callerType":    "user",
+		"method":        "POST",
+		"path":          "/v1/solutions/run",
+		"requestId":     "req-42",
+		"clientIp":      "192.0.2.5",
+		"headers":       map[string]string{"x-tenant": "acme"},
+		"claims":        map[string]any{"sub": "u-42"},
+	})
+
+	retrieved, ok := RequestMetadataFromContext(ctx)
+	assert.True(t, ok)
+	assert.Equal(t, true, retrieved["authenticated"])
+	assert.Equal(t, "user", retrieved["callerType"])
+	assert.Equal(t, map[string]string{"x-tenant": "acme"}, retrieved["headers"])
+
+	orDef := RequestMetadataOrDefault(ctx)
+	assert.Equal(t, "req-42", orDef["requestId"])
+}

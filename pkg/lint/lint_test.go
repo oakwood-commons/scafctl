@@ -1617,7 +1617,7 @@ func TestLintResolverReservedName(t *testing.T) {
 	})
 	_ = reg.Register(staticProv)
 
-	for _, reserved := range []string{"__actions", "__cwd"} {
+	for _, reserved := range []string{"__actions", "__cwd", "__request"} {
 		sol := &solution.Solution{
 			Spec: solution.Spec{
 				Resolvers: map[string]*resolver.Resolver{
@@ -1640,9 +1640,11 @@ func TestLintResolverReservedName(t *testing.T) {
 		assert.Contains(t, findings[0].Message, reserved)
 	}
 
-	// Referencing __cwd in CEL and Go-template resolver expressions must lint cleanly.
+	// Referencing __cwd and __request in CEL and Go-template resolver expressions must lint cleanly.
 	cwdExpr := celexp.Expression(`__cwd + "/go.mod"`)
 	cwdTmpl := gotmpl.GoTemplatingContent(`{{ .__cwd }}/README.md`)
+	reqExpr := celexp.Expression(`__request.authenticated ? __request.callerType : "cli"`)
+	reqTmpl := gotmpl.GoTemplatingContent(`{{ if .__request.authenticated }}{{ .__request.callerType }}{{ else }}cli{{ end }}`)
 	validSol := &solution.Solution{
 		Spec: solution.Spec{
 			Resolvers: map[string]*resolver.Resolver{
@@ -1666,17 +1668,39 @@ func TestLintResolverReservedName(t *testing.T) {
 						}},
 					},
 				},
+				"callerIdentity": {
+					Description: "Caller identity via CEL",
+					Type:        "string",
+					Resolve: &resolver.ResolvePhase{
+						With: []resolver.ProviderSource{{
+							Provider: "static",
+							Inputs:   map[string]*spec.ValueRef{"value": {Expr: &reqExpr}},
+						}},
+					},
+				},
+				"callerIdentityTmpl": {
+					Description: "Caller identity via template",
+					Type:        "string",
+					Resolve: &resolver.ResolvePhase{
+						With: []resolver.ProviderSource{{
+							Provider: "static",
+							Inputs:   map[string]*spec.ValueRef{"value": {Tmpl: &reqTmpl}},
+						}},
+					},
+				},
 			},
 		},
 	}
 	validRes := Solution(validSol, "test.yaml", reg)
 	assert.Equal(t, 0, validRes.ErrorCount)
 
-	// Reserved __cwd as forEach item or index alias must be flagged in lint.
+	// Reserved __cwd and __request as forEach item or index alias must be flagged in lint.
 	arrExpr := celexp.Expression(`["a"]`)
 	for _, fe := range []*spec.ForEachClause{
 		{Item: "__cwd", In: &spec.ValueRef{Expr: &arrExpr}},
 		{Index: "__cwd", In: &spec.ValueRef{Expr: &arrExpr}},
+		{Item: "__request", In: &spec.ValueRef{Expr: &arrExpr}},
+		{Index: "__request", In: &spec.ValueRef{Expr: &arrExpr}},
 	} {
 		aliasSol := &solution.Solution{
 			Spec: solution.Spec{
@@ -1698,7 +1722,7 @@ func TestLintResolverReservedName(t *testing.T) {
 		aliasRes := Solution(aliasSol, "test.yaml", reg)
 		findings := filterFindingsByRule(aliasRes, "reserved-name")
 		require.Len(t, findings, 1)
-		assert.Contains(t, findings[0].Message, "__cwd")
+		assert.Contains(t, findings[0].Message, "reserved")
 	}
 
 	// Non-engine __region alias must remain permitted in lint.

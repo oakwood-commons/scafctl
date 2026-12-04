@@ -47,7 +47,7 @@ func (e *Executor) expandActionCallWithMode(
 		return nil, fmt.Errorf("call %q not found", action.Call)
 	}
 
-	additionalVars := e.buildAdditionalVars(aliasMap)
+	additionalVars := e.buildAdditionalVarsWithContext(ctx, aliasMap)
 
 	var iterCtx *spec.IterationContext
 	if action.ForEachMetadata != nil && action.ForEach != nil {

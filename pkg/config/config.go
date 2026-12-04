@@ -277,6 +277,7 @@ func (m *Manager) Load() (*Config, error) {
 	mergeLowerLayerCustomOAuth2(&cfg, m.lowerCustomOAuth2, m.userSettings)
 	mergeDefaultCatalogEntriesFor(&cfg, m.appName)
 	normalizeDiscoveryEntries(&cfg.Discovery)
+	normalizeRequestContextEntries(&cfg.APIServer.RequestContext)
 	if m.cliAllowedProvidersSet {
 		cfg.Providers.Allowed = slices.Clone(m.cliAllowedProviders)
 	}
@@ -540,6 +541,9 @@ func (m *Manager) setDefaults() {
 		"discovery.additionalFileNames",
 		"providers.allowed",
 		"providers.denied",
+		"apiServer.requestContext.allowedHeaders",
+		"apiServer.requestContext.includePII",
+		"apiServer.requestContext.trustProxy",
 	} {
 		// Errors only when called with no key, which cannot happen here.
 		_ = m.v.BindEnv(key)
@@ -732,6 +736,17 @@ func normalizeDiscoveryEntries(d *DiscoveryConfig) {
 	}
 	trimList(d.ActionFiles)
 	trimList(d.AdditionalFileNames)
+}
+
+func normalizeRequestContextEntries(rc *APIRequestContextConfig) {
+	if rc == nil {
+		return
+	}
+	for i, entry := range rc.AllowedHeaders {
+		if trimmed := strings.TrimSpace(entry); trimmed != "" {
+			rc.AllowedHeaders[i] = trimmed
+		}
+	}
 }
 
 func normalizeProvidersPolicyEntries(p *ProvidersPolicyConfig) {
@@ -1004,6 +1019,7 @@ func (m *Manager) Save() error {
 	m.v.Set("auth", m.persistedAuthConfig())
 	m.v.Set("kube", m.config.Kube)
 	m.v.Set("build", m.config.Build)
+	m.syncRequestContextToViper()
 	if persistedDisc, hasDisc := m.persistedDiscoveryConfig(); hasDisc {
 		m.v.Set("discovery", persistedDisc)
 		defer m.restoreEffectiveDiscoveryToViper()
@@ -1051,6 +1067,7 @@ func (m *Manager) SaveAs(path string) error {
 	m.v.Set("auth", m.persistedAuthConfig())
 	m.v.Set("kube", m.config.Kube)
 	m.v.Set("build", m.config.Build)
+	m.syncRequestContextToViper()
 	if persistedDisc, hasDisc := m.persistedDiscoveryConfig(); hasDisc {
 		m.v.Set("discovery", persistedDisc)
 		defer m.restoreEffectiveDiscoveryToViper()
@@ -1128,6 +1145,7 @@ func (m *Manager) writeConfig(v *viper.Viper, path string) error {
 	userForPrune := userSettingsWithPersistedAuth(mergedUser, effMap, len(cfgForSave.Auth.CustomOAuth2) > 0)
 	m.applyPersistedDiscovery(effMap, userForPrune)
 	m.applyPersistedProviders(effMap, userForPrune)
+	m.applyPersistedRequestContext(effMap, userForPrune)
 	restoreUserZeroOverrides(effMap, m.dropIn, userForPrune)
 	pruned := pruneDropIn(effMap, m.dropIn, userForPrune)
 	outBytes, err := yaml.Marshal(pruned)
@@ -2348,6 +2366,18 @@ func (m *Manager) Set(key string, value any) {
 			m.config.Providers.AllowExternal = b
 			m.markSetProvidersField("allowExternal")
 			m.v.Set("providers.allowExternal", b)
+		case "apiServer.requestContext.allowedHeaders", "apiserver.requestcontext.allowedheaders":
+			entries := discoverySliceFromValue(value)
+			m.config.APIServer.RequestContext.AllowedHeaders = entries
+			m.v.Set("apiServer.requestContext.allowedHeaders", entries)
+		case "apiServer.requestContext.includePII", "apiserver.requestcontext.includepii":
+			b := boolPtrFromValue(value)
+			m.config.APIServer.RequestContext.IncludePII = b != nil && *b
+			m.v.Set("apiServer.requestContext.includePII", m.config.APIServer.RequestContext.IncludePII)
+		case "apiServer.requestContext.trustProxy", "apiserver.requestcontext.trustproxy":
+			b := boolPtrFromValue(value)
+			m.config.APIServer.RequestContext.TrustProxy = b != nil && *b
+			m.v.Set("apiServer.requestContext.trustProxy", m.config.APIServer.RequestContext.TrustProxy)
 		default:
 			if hk, ok := TelemetryHeaderKey(key); ok {
 				m.config.Telemetry.Headers = lowerHeaderMap(m.config.Telemetry.Headers)
@@ -2362,6 +2392,131 @@ func (m *Manager) Set(key string, value any) {
 				m.v.Set("telemetry", m.persistedTelemetryMap())
 			}
 		}
+	}
+}
+
+func lookupRequestContextField(root map[string]any, field string) (any, bool) {
+	_, av, ok := lookupMapFold(root, "apiServer")
+	if !ok {
+		return nil, false
+	}
+	am, ok := av.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	_, rv, ok := lookupMapFold(am, "requestContext")
+	if !ok {
+		return nil, false
+	}
+	rm, ok := rv.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	_, fv, ok := lookupMapFold(rm, field)
+	return fv, ok
+}
+
+func hasRequestContextField(root map[string]any, field string) bool {
+	_, ok := lookupRequestContextField(root, field)
+	return ok
+}
+
+func dropInHasNonEmptyRequestHeaders(dropIn map[string]any) bool {
+	v, ok := lookupRequestContextField(dropIn, "allowedHeaders")
+	return ok && len(discoverySliceFromValue(v)) > 0
+}
+
+func dropInHasTrueRequestBool(dropIn map[string]any, field string) bool {
+	v, ok := lookupRequestContextField(dropIn, field)
+	if !ok {
+		return false
+	}
+	b, _ := v.(bool)
+	return b
+}
+
+func (m *Manager) syncRequestContextToViper() {
+	if m.config == nil {
+		return
+	}
+	rc := m.config.APIServer.RequestContext
+	if len(rc.AllowedHeaders) > 0 {
+		m.v.Set("apiServer.requestContext.allowedHeaders", slices.Clone(rc.AllowedHeaders))
+	} else if rc.AllowedHeaders != nil || m.v.IsSet("apiServer.requestContext.allowedHeaders") || hasRequestContextField(m.userSettings, "allowedHeaders") {
+		m.v.Set("apiServer.requestContext.allowedHeaders", []string{})
+	}
+	if rc.IncludePII || m.v.IsSet("apiServer.requestContext.includePII") || hasRequestContextField(m.userSettings, "includePII") {
+		m.v.Set("apiServer.requestContext.includePII", rc.IncludePII)
+	}
+	if rc.TrustProxy || m.v.IsSet("apiServer.requestContext.trustProxy") || hasRequestContextField(m.userSettings, "trustProxy") {
+		m.v.Set("apiServer.requestContext.trustProxy", rc.TrustProxy)
+	}
+}
+
+func (m *Manager) applyPersistedRequestContext(effMap, userForPrune map[string]any) {
+	if m.config == nil {
+		return
+	}
+
+	// Normalize any case-folded userSettings/setUserOverrides entries under apiServer.requestContext
+	// so pruneDropIn compares canonical YAML tag names without creating duplicate keys.
+	if apiKey, apiVal, ok := lookupMapFold(userForPrune, "apiServer"); ok {
+		if apiMap, isMap := apiVal.(map[string]any); isMap {
+			if apiKey != "apiServer" {
+				delete(userForPrune, apiKey)
+				userForPrune["apiServer"] = apiMap
+			}
+			if rcKey, rcVal, hasRC := lookupMapFold(apiMap, "requestContext"); hasRC {
+				if origRC, isRCMap := rcVal.(map[string]any); isRCMap {
+					delete(apiMap, rcKey)
+					normRC := make(map[string]any, len(origRC))
+					for k, v := range origRC {
+						switch {
+						case strings.EqualFold(k, "allowedHeaders"):
+							normRC["allowedHeaders"] = v
+						case strings.EqualFold(k, "includePII"):
+							normRC["includePII"] = v
+						case strings.EqualFold(k, "trustProxy"):
+							normRC["trustProxy"] = v
+						default:
+							normRC[k] = v
+						}
+					}
+					apiMap["requestContext"] = normRC
+				}
+			}
+		}
+	}
+
+	ensureRequestContextMap := func(root map[string]any) map[string]any {
+		apiMap, ok := root["apiServer"].(map[string]any)
+		if !ok {
+			apiMap = make(map[string]any, 1)
+			root["apiServer"] = apiMap
+		}
+		rcMap, ok := apiMap["requestContext"].(map[string]any)
+		if !ok {
+			rcMap = make(map[string]any, 3)
+			apiMap["requestContext"] = rcMap
+		}
+		return rcMap
+	}
+
+	rc := m.config.APIServer.RequestContext
+	// Non-zero values are already marshaled into effMap with YAML-compatible types ([]any, bool)
+	// so unchanged drop-in values match reflect.DeepEqual and prune cleanly. Only materialize
+	// zero/empty overrides when revoking a user-configured or non-zero drop-in setting.
+	if len(rc.AllowedHeaders) == 0 && (rc.AllowedHeaders != nil || hasRequestContextField(userForPrune, "allowedHeaders") || dropInHasNonEmptyRequestHeaders(m.dropIn)) {
+		ensureRequestContextMap(effMap)["allowedHeaders"] = []any{}
+		ensureRequestContextMap(userForPrune)["allowedHeaders"] = []any{}
+	}
+	if !rc.IncludePII && (hasRequestContextField(userForPrune, "includePII") || dropInHasTrueRequestBool(m.dropIn, "includePII")) {
+		ensureRequestContextMap(effMap)["includePII"] = false
+		ensureRequestContextMap(userForPrune)["includePII"] = false
+	}
+	if !rc.TrustProxy && (hasRequestContextField(userForPrune, "trustProxy") || dropInHasTrueRequestBool(m.dropIn, "trustProxy")) {
+		ensureRequestContextMap(effMap)["trustProxy"] = false
+		ensureRequestContextMap(userForPrune)["trustProxy"] = false
 	}
 }
 

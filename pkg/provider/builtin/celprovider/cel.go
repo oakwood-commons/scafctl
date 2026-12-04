@@ -163,6 +163,7 @@ func (p *CelProvider) Execute(ctx context.Context, input any) (*provider.Output,
 				additionalVars[celexp.VarCwd] = cwd
 			}
 		}
+		delete(evalData, celexp.VarRequest)
 	}
 
 	// Extract custom forEach aliases from iteration context if present.
@@ -183,6 +184,10 @@ func (p *CelProvider) Execute(ctx context.Context, input any) (*provider.Output,
 			delete(evalData, iterCtx.IndexAlias) // Remove from resolver data to avoid duplication
 		}
 	}
+
+	// Bind authoritative request metadata after merging caller variables and aliases so
+	// inputs.variables cannot forge authentication state or claims.
+	additionalVars[celexp.VarRequest] = provider.ResolveRequestMetadata(ctx, resolverData)
 
 	// Use helper to compile and evaluate the expression
 	convertedResult, err := celexp.EvaluateExpression(ctx, exprStr, evalData, additionalVars)

@@ -8,10 +8,12 @@ package celeval
 import (
 	"context"
 	"fmt"
+	"maps"
 	"text/template"
 
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 )
 
 // CelFunc returns an ExtFunction that evaluates a CEL expression inline
@@ -77,11 +79,25 @@ func CelWithContext(ctx context.Context, expr string, data any) (any, error) {
 		return nil, fmt.Errorf("cel: expression cannot be empty")
 	}
 
+	var fallback map[string]any
+	evalData := data
+	if m, ok := data.(map[string]any); ok {
+		fallback = m
+		if _, hasReq := m[celexp.VarRequest]; hasReq {
+			cleaned := maps.Clone(m)
+			delete(cleaned, celexp.VarRequest)
+			evalData = cleaned
+		}
+	}
+	additionalVars := map[string]any{
+		celexp.VarRequest: spec.ResolveRequestMetadata(ctx, fallback),
+	}
+
 	result, err := celexp.EvaluateExpression(
 		ctx,
 		expr,
-		data,
-		nil,
+		evalData,
+		additionalVars,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("cel: %w", err)

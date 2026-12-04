@@ -5,9 +5,13 @@ package integration
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -22,13 +26,16 @@ import (
 	"github.com/gavv/httpexpect/v2"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-logr/logr"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/oakwood-commons/scafctl/pkg/api"
 	"github.com/oakwood-commons/scafctl/pkg/api/endpoints"
+	"github.com/oakwood-commons/scafctl/pkg/api/middleware"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
@@ -4223,4 +4230,352 @@ spec:
 			Body().Raw()
 		assert.NotContains(t, raw, "disallowed-upstream-body")
 	}
+}
+
+func TestAPI_RequestContextMetadata(t *testing.T) {
+	scafctl.RegisterDefaults()
+
+	// Stand up a local RSA-2048 JWKS authority so authenticated subtests exercise
+	// real RS256 JWT signature verification and SetupMiddleware step-4 -> step-4b ordering.
+	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	const (
+		testKid      = "test-oidc-kid-1"
+		testIssuer   = "https://login.example.org/tid-test-01/v2.0"
+		testClientID = "api://scafctl-test"
+	)
+	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []map[string]any{{
+				"kty": "RSA",
+				"kid": testKid,
+				"n":   base64.RawURLEncoding.EncodeToString(privKey.N.Bytes()),
+				"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(privKey.E)).Bytes()),
+			}},
+		})
+	}))
+	t.Cleanup(jwksSrv.Close)
+
+	mintToken := func(t *testing.T, idtyp string) string {
+		t.Helper()
+		claims := jwt.MapClaims{
+			"sub":    "sub-test-01",
+			"tid":    "tid-test-01",
+			"oid":    "oid-test-01",
+			"email":  "caller@example.org",
+			"name":   "Caller Example",
+			"groups": []string{"grp-alpha", "grp-beta"},
+			"roles":  []string{"Solution.Run"},
+			"iss":    testIssuer,
+			"aud":    testClientID,
+			"exp":    float64(time.Now().Add(time.Hour).Unix()),
+		}
+		if idtyp != "" {
+			claims["idtyp"] = idtyp
+		}
+		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+		tok.Header["kid"] = testKid
+		signed, signErr := tok.SignedString(privKey)
+		require.NoError(t, signErr)
+		return signed
+	}
+
+	newRequestContextServer := func(t *testing.T, rcCfg config.APIRequestContextConfig, enableOIDC bool) *httpexpect.Expect {
+		t.Helper()
+		cfg := &config.Config{
+			HTTPClient: loopbackHTTPClientConfig(),
+			APIServer:  config.APIServerConfig{APIVersion: settings.DefaultAPIVersion},
+		}
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(staticprovider.New()))
+		require.NoError(t, reg.Register(celprovider.NewCelProvider()))
+		require.NoError(t, reg.Register(gotmplprovider.NewGoTemplateProvider()))
+		require.NoError(t, reg.Register(validationprovider.NewValidationProvider()))
+		require.NoError(t, reg.Register(messageprovider.NewMessageProvider()))
+
+		srv, srvErr := api.NewServer(
+			api.WithServerConfig(cfg),
+			api.WithServerVersion("test-dev"),
+			api.WithServerRegistry(reg),
+			api.WithServerCompositeRegistry(provider.NewCompositeRegistryFromBase(reg)),
+			api.WithServerRequestContext(rcCfg),
+		)
+		require.NoError(t, srvErr)
+
+		var mwOpts []api.MiddlewareOption
+		if enableOIDC {
+			mwOpts = append(mwOpts, api.WithAuthMiddleware(
+				middleware.NewOIDCAuthMiddleware(jwksSrv.URL, testIssuer, testClientID, logr.Discard()),
+			))
+		}
+
+		apiRouter, mwErr := api.SetupMiddleware(t.Context(), srv.Router(), &srv.Config().APIServer, logr.Discard(), mwOpts...)
+		require.NoError(t, mwErr)
+		srv.SetAPIRouter(apiRouter)
+		srv.InitAPI()
+		endpoints.RegisterAll(srv.API(), srv.Router(), srv.HandlerCtx())
+
+		ts := httptest.NewServer(srv.Router())
+		t.Cleanup(ts.Close)
+		return httpexpect.Default(t, ts.URL)
+	}
+
+	solutionURL := serveBuiltinSolutionYAML(t, `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: request-metadata-solution
+  version: 1.0.0
+spec:
+  resolvers:
+    authState:
+      type: bool
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__request.authenticated && __request.?authenticated.orValue(false)"
+    callerSummary:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                tmpl: '{{ if .__request.authenticated }}{{ .__request.callerType }}:{{ .__request.claims.sub }}{{ else }}anonymous:{{ .__request.method }}:{{ .__request.path }}{{ end }}'
+    tenantHeader:
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '"x-tenant-id" in __request.headers ? __request.headers["x-tenant-id"] : "none"'
+    hasPII:
+      type: bool
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '"email" in __request.claims || "name" in __request.claims'
+    hasSensitiveHeader:
+      type: bool
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '"authorization" in __request.headers || "cookie" in __request.headers || "x-authorization-github" in __request.headers'
+    wholeMapJson:
+      type: string
+      dependsOn:
+        - authState
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                tmpl: '{{ toJson ._ }}'
+  workflow:
+    actions:
+      notify:
+        provider: message
+        when:
+          expr: "__request.method == 'POST'"
+        inputs:
+          message:
+            expr: '"handled:" + _.callerSummary + ":" + __request.callerType'
+      groupAudit:
+        provider: message
+        forEach:
+          in:
+            expr: '"groups" in __request.claims ? __request.claims.groups : []'
+        inputs:
+          message:
+            expr: '"group:" + string(__item)'
+`)
+
+	t.Run("unauthenticated endpoints bind default false metadata and strip __request from responses", func(t *testing.T) {
+		e := newRequestContextServer(t, config.APIRequestContextConfig{
+			AllowedHeaders: []string{"X-Tenant-ID"},
+		}, false)
+
+		// /v1/eval/cel
+		celObj := e.POST("/v1/eval/cel").
+			WithHeader("X-Tenant-ID", "tenant-unauth").
+			WithHeader("Authorization", "Bearer unverified-secret").
+			WithHeader("Cookie", "sid=secret").
+			WithJSON(map[string]any{
+				"expression": `[__request.authenticated, __request.callerType, __request.method, __request.path, __request.requestId != "", __request.headers["x-tenant-id"], size(__request.claims), "authorization" in __request.headers]`,
+			}).
+			Expect().
+			Status(http.StatusOK).
+			JSON().Object()
+		celObj.Value("result").Array().IsEqual([]any{false, "", "POST", "/v1/eval/cel", true, "tenant-unauth", 0, false})
+
+		// /v1/eval/template
+		tmplObj := e.POST("/v1/eval/template").
+			WithHeader("X-Tenant-ID", "tenant-unauth").
+			WithJSON(map[string]any{
+				"template": `{{ if .__request.authenticated }}auth{{ else }}anon:{{ index .__request.headers "x-tenant-id" }}{{ end }}`,
+			}).
+			Expect().
+			Status(http.StatusOK).
+			JSON().Object()
+		tmplObj.Value("output").String().IsEqual("anon:tenant-unauth")
+
+		// /v1/solutions/render
+		renderResp := e.POST("/v1/solutions/render").
+			WithHeader("X-Tenant-ID", "tenant-unauth").
+			WithHeader("Authorization", "Bearer unverified-secret").
+			WithJSON(map[string]any{"path": solutionURL}).
+			Expect().
+			Status(http.StatusOK)
+		assert.NotContains(t, renderResp.Body().Raw(), "unverified-secret")
+		renderData := renderResp.JSON().Object().Value("resolverData").Object()
+		renderData.NotContainsKey("__request")
+		renderData.Value("authState").Boolean().IsFalse()
+		renderData.Value("callerSummary").String().IsEqual("anonymous:POST:/v1/solutions/render")
+		renderData.Value("tenantHeader").String().IsEqual("tenant-unauth")
+		renderData.Value("hasSensitiveHeader").Boolean().IsFalse()
+		assert.NotContains(t, renderData.Value("wholeMapJson").String().Raw(), "__request")
+
+		// /v1/solutions/run
+		runResp := e.POST("/v1/solutions/run").
+			WithHeader("X-Tenant-ID", "tenant-unauth").
+			WithJSON(map[string]any{"path": solutionURL}).
+			Expect().
+			Status(http.StatusOK)
+		runData := runResp.JSON().Object().Value("resolverData").Object()
+		runData.NotContainsKey("__request")
+		runData.Value("callerSummary").String().IsEqual("anonymous:POST:/v1/solutions/run")
+
+		// /v1/solutions/dryrun: unauthenticated claims has 0 groups -> only notify (1 action).
+		dryResp := e.POST("/v1/solutions/dryrun").
+			WithHeader("X-Tenant-ID", "tenant-unauth").
+			WithJSON(map[string]any{"path": solutionURL, "verbose": true}).
+			Expect().
+			Status(http.StatusOK).
+			JSON().Object()
+		dryResp.Value("dryRun").Boolean().IsTrue()
+		dryResp.Value("totalActions").Number().IsEqual(1)
+	})
+
+	t.Run("authenticated user and app callers verify RS256 OIDC JWTs, exclude PII by default, and never leak raw tokens", func(t *testing.T) {
+		e := newRequestContextServer(t, config.APIRequestContextConfig{
+			AllowedHeaders: []string{"X-Tenant-ID"},
+			IncludePII:     false,
+		}, true)
+
+		for _, tc := range []struct {
+			callerKind string
+			idtyp      string
+		}{
+			{callerKind: "user", idtyp: ""},
+			{callerKind: "app", idtyp: "app"},
+		} {
+			rawJWT := mintToken(t, tc.idtyp)
+
+			runRaw := e.POST("/v1/solutions/run").
+				WithHeader("Authorization", "Bearer "+rawJWT).
+				WithHeader("X-Tenant-ID", "acme-prod").
+				WithHeader("Cookie", "session=secret-cookie").
+				WithHeader("X-Authorization-Github", "ghp_secret_delegated").
+				WithJSON(map[string]any{"path": solutionURL}).
+				Expect().
+				Status(http.StatusOK)
+
+			bodyStr := runRaw.Body().Raw()
+			assert.NotContains(t, bodyStr, rawJWT)
+			assert.NotContains(t, bodyStr, "secret-cookie")
+			assert.NotContains(t, bodyStr, "ghp_secret_delegated")
+			assert.NotContains(t, bodyStr, "caller@example.org")
+
+			rData := runRaw.JSON().Object().Value("resolverData").Object()
+			rData.NotContainsKey("__request")
+			rData.Value("authState").Boolean().IsTrue()
+			rData.Value("callerSummary").String().IsEqual(tc.callerKind + ":sub-test-01")
+			rData.Value("tenantHeader").String().IsEqual("acme-prod")
+			rData.Value("hasPII").Boolean().IsFalse()
+			rData.Value("hasSensitiveHeader").Boolean().IsFalse()
+			wholeJSON := rData.Value("wholeMapJson").String().Raw()
+			assert.Contains(t, wholeJSON, `"authState":true`)
+			assert.NotContains(t, wholeJSON, "__request")
+			assert.NotContains(t, wholeJSON, "grp-platform")
+			assert.NotContains(t, wholeJSON, "solutions.run")
+
+			// /v1/solutions/dryrun: authenticated claims.groups has 2 entries -> notify + 2 groupAudit iterations = 3 actions.
+			dryRaw := e.POST("/v1/solutions/dryrun").
+				WithHeader("Authorization", "Bearer "+rawJWT).
+				WithHeader("X-Tenant-ID", "acme-prod").
+				WithJSON(map[string]any{"path": solutionURL, "verbose": true}).
+				Expect().
+				Status(http.StatusOK)
+			dryBody := dryRaw.Body().Raw()
+			assert.NotContains(t, dryBody, rawJWT)
+			assert.NotContains(t, dryBody, "caller@example.org")
+			dryRaw.JSON().Object().Value("totalActions").Number().IsEqual(3)
+		}
+	})
+
+	t.Run("includePII opt-in exposes verified email and name claims", func(t *testing.T) {
+		e := newRequestContextServer(t, config.APIRequestContextConfig{
+			IncludePII: true,
+		}, true)
+		rawJWT := mintToken(t, "")
+
+		celObj := e.POST("/v1/eval/cel").
+			WithHeader("Authorization", "Bearer "+rawJWT).
+			WithJSON(map[string]any{
+				"expression": `[__request.claims.email, __request.claims.name, __request.claims.provider, size(__request.claims.groups), size(__request.claims.roles)]`,
+			}).
+			Expect().
+			Status(http.StatusOK).
+			JSON().Object()
+		celObj.Value("result").Array().IsEqual([]any{"caller@example.org", "Caller Example", "entra", 2, 1})
+
+		// Whole-map serialization ({{ toJson ._ }}) in a solution that does not explicitly resolve __request
+		// must never leak caller claims, subject, PII, or allowlisted headers into resolverData.
+		wholeMapOnlyURL := serveBuiltinSolutionYAML(t, `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: whole-map-serialization
+  version: 1.0.0
+spec:
+  resolvers:
+    env:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: prod
+    dumpAll:
+      type: string
+      dependsOn:
+        - env
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                tmpl: '{{ toJson ._ }}'
+`)
+		dumpServer := newRequestContextServer(t, config.APIRequestContextConfig{
+			AllowedHeaders: []string{"X-Tenant-ID"},
+			IncludePII:     true,
+		}, true)
+		for _, ep := range []string{"/v1/solutions/render", "/v1/solutions/run"} {
+			resp := dumpServer.POST(ep).
+				WithHeader("Authorization", "Bearer "+rawJWT).
+				WithHeader("X-Tenant-ID", "acme-confidential").
+				WithJSON(map[string]any{"path": wholeMapOnlyURL}).
+				Expect().
+				Status(http.StatusOK)
+			rawBody := resp.Body().Raw()
+			assert.NotContains(t, rawBody, "__request")
+			assert.NotContains(t, rawBody, "sub-test-01")
+			assert.NotContains(t, rawBody, "caller@example.org")
+			assert.NotContains(t, rawBody, "acme-confidential")
+			assert.Contains(t, resp.JSON().Object().Value("resolverData").Object().Value("dumpAll").String().Raw(), `"env":"prod"`)
+		}
+	})
 }

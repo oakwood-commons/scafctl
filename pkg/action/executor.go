@@ -567,7 +567,7 @@ func (e *Executor) executePhases(ctx context.Context, graph *Graph, phases [][]s
 func (e *Executor) actionShouldContinue(ctx context.Context, action *ExpandedAction, actionErr error, attempt, maxAttempts int) (bool, error) {
 	cond, fallback := effectiveOnErrorPolicy(action)
 	if cond != nil && cond.Expr != nil {
-		additionalVars := e.continueOnErrorVars(action, actionErr, attempt, maxAttempts)
+		additionalVars := e.continueOnErrorVars(ctx, action, actionErr, attempt, maxAttempts)
 		result, evalErr := celexp.EvaluateExpression(ctx, string(*cond.Expr), e.resolverData, additionalVars)
 		if evalErr != nil {
 			return false, fmt.Errorf("continueOnError condition evaluation failed: %w", evalErr)
@@ -604,8 +604,10 @@ func effectiveOnErrorPolicy(action *ExpandedAction) (*spec.Condition, spec.OnErr
 // expression: the structured __error context (with the real attempt count) and,
 // for forEach iterations, the iteration variables (__item/__index and any
 // configured aliases) so the expression can branch on the failing item.
-func (e *Executor) continueOnErrorVars(action *ExpandedAction, actionErr error, attempt, maxAttempts int) map[string]any {
-	vars := make(map[string]any, 4)
+func (e *Executor) continueOnErrorVars(ctx context.Context, action *ExpandedAction, actionErr error, attempt, maxAttempts int) map[string]any {
+	vars := make(map[string]any, 6)
+	vars[celexp.VarCwd] = e.cwd
+	vars[celexp.VarRequest] = e.requestMetadata(ctx)
 	if actionErr != nil {
 		errCtx := NewErrorContext(actionErr, attempt, maxAttempts)
 		vars[celexp.VarError] = errCtx.ToMap()
@@ -760,8 +762,8 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 		return nil
 	}
 	if action.When != nil && action.When.Expr != nil {
-		additionalVars := e.buildAdditionalVars(graph.AliasMap)
-		shouldRun, err := action.When.EvaluateWithAdditionalVars(ctx, e.resolverData, additionalVars)
+		additionalVars := e.buildAdditionalVarsWithContext(ctx, graph.AliasMap)
+		shouldRun, err := spec.EvaluateCondition(ctx, action.When, e.resolverData, additionalVars)
 		if err != nil {
 			err = actionTracker.RedactError(err)
 			e.actionContext.MarkFailed(actionName, fmt.Sprintf("condition evaluation failed: %v", err))
@@ -936,12 +938,17 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 		// some providers mutate the resolver context they receive (e.g. the
 		// cel provider deletes special keys), so sharing the map by reference
 		// would cause data races and cross-action interference.
+		var provData map[string]any
 		switch {
 		case callPlan != nil && callPlan.ResolverData != nil:
-			execCtx = provider.WithResolverContext(execCtx, maps.Clone(callPlan.ResolverData))
+			provData = maps.Clone(callPlan.ResolverData)
 		case e.resolverData != nil:
-			execCtx = provider.WithResolverContext(execCtx, maps.Clone(e.resolverData))
+			provData = maps.Clone(e.resolverData)
+		default:
+			provData = make(map[string]any)
 		}
+		provData[celexp.VarRequest] = e.requestMetadata(execCtx)
+		execCtx = provider.WithResolverContext(execCtx, provData)
 		// Expose the author-defined template functions to providers that render
 		// Go templates (e.g. go-template, file) during action execution.
 		if e.templateFuncBinder != nil {
@@ -1041,7 +1048,7 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 	if action.Retry != nil && (action.Retry.RetryIf != nil || action.Retry.Until != nil) {
 		retryExecutor.
 			WithRootData(e.resolverData).
-			WithAdditionalVars(e.buildActionEvalVars(action, graph.AliasMap))
+			WithAdditionalVars(e.buildActionEvalVars(ctx, action, graph.AliasMap))
 	}
 	if pollingUntil {
 		retryExecutor.WithCandidateExtractor(func(out *provider.Output) any {
@@ -1559,7 +1566,7 @@ func (e *Executor) resolveInputsWithMode(
 
 	// Resolve deferred inputs using current action results
 	if len(action.DeferredInputs) > 0 {
-		additionalVars := e.buildAdditionalVars(aliasMap)
+		additionalVars := e.buildAdditionalVarsWithContext(ctx, aliasMap)
 
 		for name, deferredVal := range action.DeferredInputs {
 			if deferredVal == nil || !deferredVal.IsDeferred() || deferredVal.WorkflowEnvEntry {
@@ -1611,9 +1618,24 @@ func (e *Executor) resolveInputsWithMode(
 	return inputs, nil
 }
 
-func (e *Executor) buildWorkflowEnvVars() map[string]any {
+func (e *Executor) requestMetadata(ctx context.Context) map[string]any {
+	if ctx != nil {
+		if meta, ok := provider.RequestMetadataFromContext(ctx); ok {
+			return meta
+		}
+	}
+	if e.runCtx != nil {
+		if meta, ok := provider.RequestMetadataFromContext(e.runCtx); ok {
+			return meta
+		}
+	}
+	return provider.ResolveRequestMetadata(ctx, e.resolverData)
+}
+
+func (e *Executor) buildWorkflowEnvVars(ctx context.Context) map[string]any {
 	vars := map[string]any{
-		celexp.VarCwd: e.cwd,
+		celexp.VarCwd:     e.cwd,
+		celexp.VarRequest: e.requestMetadata(ctx),
 	}
 	if e.executionData != nil {
 		vars[celexp.VarExecution] = e.executionData
@@ -1630,7 +1652,7 @@ func (e *Executor) resolveWorkflowEnvForAction(
 		return nil, nil
 	}
 	env := action.WorkflowEnv
-	vars := e.buildWorkflowEnvVars()
+	vars := e.buildWorkflowEnvVars(ctx)
 
 	if !action.WorkflowEnvMaterialized {
 		return ResolveWorkflowEnvMap(ctx, env, e.resolverData, vars)
@@ -1696,11 +1718,16 @@ func mergeStaticAndDeferredWorkflowEnv(staticEnv, deferredEnv map[string]any) ma
 // It includes the __actions namespace and any alias top-level variables.
 // Each alias points to the same data as __actions.<actionName> for the aliased action.
 func (e *Executor) buildAdditionalVars(aliasMap map[string]string) map[string]any {
+	return e.buildAdditionalVarsWithContext(e.runCtx, aliasMap)
+}
+
+func (e *Executor) buildAdditionalVarsWithContext(ctx context.Context, aliasMap map[string]string) map[string]any {
 	namespace := e.actionContext.GetNamespace()
 
 	additionalVars := map[string]any{
 		celexp.VarActions: namespace,
 		celexp.VarCwd:     e.cwd,
+		celexp.VarRequest: e.requestMetadata(ctx),
 	}
 
 	// Inject resolver execution metadata when available so action when conditions
@@ -1720,10 +1747,10 @@ func (e *Executor) buildAdditionalVars(aliasMap map[string]string) map[string]an
 }
 
 // buildActionEvalVars returns the CEL variables available to an action's runtime
-// retry conditions (retryIf and until), combining buildAdditionalVars with any
+// retry conditions (retryIf and until), combining buildAdditionalVarsWithContext with any
 // forEach iteration bindings when the action is an expanded forEach iteration.
-func (e *Executor) buildActionEvalVars(action *ExpandedAction, aliasMap map[string]string) map[string]any {
-	vars := e.buildAdditionalVars(aliasMap)
+func (e *Executor) buildActionEvalVars(ctx context.Context, action *ExpandedAction, aliasMap map[string]string) map[string]any {
+	vars := e.buildAdditionalVarsWithContext(ctx, aliasMap)
 	if action != nil && action.IsForEachIteration() && action.ForEachMetadata != nil {
 		meta := action.ForEachMetadata
 		vars[celexp.VarItem] = meta.Item

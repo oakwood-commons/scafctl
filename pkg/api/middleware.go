@@ -34,7 +34,29 @@ import (
 // Because Huma is backed by the same root router, every route registered with
 // huma.Register runs through the full middleware chain assembled here.
 // Returns the root router for API-router compatibility with callers.
-func SetupMiddleware(ctx context.Context, router *chi.Mux, cfg *config.APIServerConfig, lgr logr.Logger) (chi.Router, error) {
+// MiddlewareOption configures optional overrides for SetupMiddleware.
+type MiddlewareOption func(*middlewareOptions)
+
+type middlewareOptions struct {
+	authMiddleware func(http.Handler) http.Handler
+}
+
+// WithAuthMiddleware overrides the authentication middleware installed at step 4
+// (immediately before RequestContext and AdminAuthorization), allowing embedders
+// and integration tests to supply a custom or local-JWKS OIDC verifier.
+func WithAuthMiddleware(mw func(http.Handler) http.Handler) MiddlewareOption {
+	return func(o *middlewareOptions) {
+		o.authMiddleware = mw
+	}
+}
+
+func SetupMiddleware(ctx context.Context, router *chi.Mux, cfg *config.APIServerConfig, lgr logr.Logger, opts ...MiddlewareOption) (chi.Router, error) {
+	var mwOpts middlewareOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&mwOpts)
+		}
+	}
 	// Validate here as well as in NewServer. This function is exported and
 	// takes its own *APIServerConfig, so a caller can reach it with a config
 	// object NewServer never saw -- and it is the only consumer of
@@ -145,7 +167,10 @@ func SetupMiddleware(ctx context.Context, router *chi.Mux, cfg *config.APIServer
 	router.Use(makeVersionedOnly(chimiddleware.Throttle(maxConns)))
 
 	// 4. Authentication
-	if cfg.Auth.AzureOIDC.Enabled {
+	switch {
+	case mwOpts.authMiddleware != nil:
+		router.Use(makeVersionedOnly(mwOpts.authMiddleware))
+	case cfg.Auth.AzureOIDC.Enabled:
 		authMW, err := middleware.NewAzureOIDCAuth(
 			cfg.Auth.AzureOIDC.TenantID,
 			cfg.Auth.AzureOIDC.ClientID,
@@ -157,7 +182,16 @@ func SetupMiddleware(ctx context.Context, router *chi.Mux, cfg *config.APIServer
 		router.Use(makeVersionedOnly(authMW))
 	}
 
-	// 4b. Admin authorization.
+	// 4b. Sanitized inbound request metadata (__request).
+	// Registered after RequestID and NewAzureOIDCAuth so requestId and verified
+	// OIDC AuthClaims are present in r.Context() for CEL and Go templates.
+	router.Use(makeVersionedOnly(middleware.RequestContext(middleware.RequestContextOptions{
+		AllowedHeaders: cfg.RequestContext.AllowedHeaders,
+		IncludePII:     cfg.RequestContext.IncludePII,
+		TrustProxy:     cfg.RequestContext.TrustProxy,
+	})))
+
+	// 4c. Admin authorization.
 	//
 	// Registered after authentication so validated claims are in the request
 	// context. Enforces the policy documented in docs/design/api-surface.md:
@@ -165,7 +199,8 @@ func SetupMiddleware(ctx context.Context, router *chi.Mux, cfg *config.APIServer
 	// Without this the admin routes are reachable by any caller that reaches
 	// the port, despite the documentation promising otherwise.
 	adminPrefix := versionedPrefix + "admin/"
-	router.Use(makePrefixOnly(adminPrefix, middleware.AdminAuthorization(cfg.Auth.AzureOIDC.Enabled, lgr)))
+	authEnabled := cfg.Auth.AzureOIDC.Enabled || mwOpts.authMiddleware != nil
+	router.Use(makePrefixOnly(adminPrefix, middleware.AdminAuthorization(authEnabled, lgr)))
 
 	// 5. Rate limiting
 	// EffectiveGlobal substitutes the built-in default when none is configured,

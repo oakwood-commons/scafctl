@@ -524,3 +524,33 @@ func BenchmarkCondition_UnmarshalJSON(b *testing.B) {
 		_ = json.Unmarshal(data, &c)
 	}
 }
+
+func TestEvaluateCondition_RequestContextMetadata(t *testing.T) {
+	_, err := EvaluateCondition(context.Background(), nil, nil, nil)
+	require.ErrorIs(t, err, celexp.ErrNoCondition)
+
+	expr := celexp.Expression(`__request.authenticated && __request.callerType == "user" && !("__request" in _)`)
+	cond := &Condition{Expr: &expr}
+
+	// Default CLI context evaluates to false.
+	ok, err := EvaluateCondition(context.Background(), cond, map[string]any{"env": "prod"}, nil)
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	// Authoritative context metadata wins over stale resolverData["__request"] and strips __request from _.
+	apiCtx := WithRequestMetadata(context.Background(), map[string]any{
+		"authenticated": true,
+		"callerType":    "user",
+	})
+	staleResolverData := map[string]any{
+		"env": "prod",
+		celexp.VarRequest: map[string]any{
+			"authenticated": false,
+			"callerType":    "stale",
+		},
+	}
+	ok, err = EvaluateCondition(apiCtx, cond, staleResolverData, nil)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Contains(t, staleResolverData, celexp.VarRequest, "caller resolverData map must not be mutated")
+}

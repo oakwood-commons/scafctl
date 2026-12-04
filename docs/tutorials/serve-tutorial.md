@@ -104,6 +104,10 @@ apiServer:
     allowedEnvPrefixes: []
     allowedUpstreamHosts:
       - "https://api.example.com"
+  requestContext:
+    allowedHeaders: []
+    includePII: false
+    trustProxy: false
 ```
 
 ## API Endpoints

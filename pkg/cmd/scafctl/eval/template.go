@@ -16,6 +16,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -143,6 +144,12 @@ func (o *TemplateOptions) Run(ctx context.Context) error {
 
 	// Merge root data and vars into a single data map
 	data := mergeData(rootData, vars)
+	if data == nil {
+		data = make(map[string]any)
+	}
+	if _, exists := data[celexp.VarRequest]; !exists {
+		data[celexp.VarRequest] = spec.RequestMetadataOrDefault(ctx)
+	}
 
 	// Execute template
 	result, err := gotmpl.Execute(ctx, gotmpl.TemplateOptions{

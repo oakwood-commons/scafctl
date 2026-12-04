@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 
@@ -351,10 +352,21 @@ func (v *ValueRef) ResolveWithIterationContext(ctx context.Context, resolverData
 			additionalVars[celexp.VarCwd] = cwd
 		}
 	}
+	reqMeta := ResolveRequestMetadata(ctx, resolverData)
+	if additionalVars == nil {
+		additionalVars = map[string]any{celexp.VarRequest: reqMeta}
+	} else {
+		additionalVars[celexp.VarRequest] = reqMeta
+	}
 
 	// CEL expression
 	if v.Expr != nil {
-		result, err := celexp.EvaluateExpression(ctx, string(*v.Expr), resolverData, additionalVars)
+		evalData := resolverData
+		if _, hasReq := resolverData[celexp.VarRequest]; hasReq {
+			evalData = maps.Clone(resolverData)
+			delete(evalData, celexp.VarRequest)
+		}
+		result, err := celexp.EvaluateExpression(ctx, string(*v.Expr), evalData, additionalVars)
 		if err != nil {
 			return nil, fmt.Errorf("failed to evaluate expression: %w", err)
 		}
@@ -366,10 +378,13 @@ func (v *ValueRef) ResolveWithIterationContext(ctx context.Context, resolverData
 		// Spread resolver data at the top level so templates can use
 		// {{ .resolverName }} directly. The "._" alias is injected by
 		// gotmpl.Execute to unify CEL (_.foo) and template (.foo) access.
-		templateData := make(map[string]any, len(resolverData)+4)
-		for k, val := range resolverData {
-			templateData[k] = val
+		var templateData map[string]any
+		if resolverData != nil {
+			templateData = maps.Clone(resolverData)
+		} else {
+			templateData = make(map[string]any)
 		}
+		templateData[celexp.VarRequest] = reqMeta
 		templateData["__self"] = self
 		// Also add iteration variables at top level for template convenience
 		if iterCtx != nil {

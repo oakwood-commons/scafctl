@@ -12,6 +12,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/api/middleware"
 	"github.com/oakwood-commons/scafctl/pkg/plugin/identity"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -755,6 +756,74 @@ func TestAPIServerConfig_TagsMatchRuntimeLimits(t *testing.T) {
 			require.NoError(t, err, "%s `%s` tag is not an integer", tt.field, tt.tag)
 			assert.Equal(t, tt.want, got,
 				"%s `%s:%q` disagrees with the constant Validate enforces", tt.field, tt.tag, raw)
+		})
+	}
+
+	rcField, ok := reflect.TypeOf(APIRequestContextConfig{}).FieldByName("AllowedHeaders")
+	require.True(t, ok)
+	rawMax, ok := rcField.Tag.Lookup("maxItems")
+	require.True(t, ok)
+	gotMax, err := strconv.Atoi(rawMax)
+	require.NoError(t, err)
+	assert.Equal(t, MaxAPIRequestContextAllowedHeaders, gotMax)
+	assert.Equal(t, spec.MaxRequestContextAllowedHeaders, gotMax)
+	assert.Equal(t, spec.MaxRequestContextHeaderLength, MaxAPIRequestContextHeaderLength)
+}
+
+func TestAPIServerConfig_Validate_RequestContext(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		rc      APIRequestContextConfig
+		wantErr string
+	}{
+		{
+			name: "zero value is valid",
+			rc:   APIRequestContextConfig{},
+		},
+		{
+			name: "allowlisted safe headers are valid",
+			rc: APIRequestContextConfig{
+				AllowedHeaders: []string{"X-Tenant-ID", "x-correlation-id"},
+				IncludePII:     true,
+				TrustProxy:     true,
+			},
+		},
+		{
+			name: "authorization header is rejected",
+			rc: APIRequestContextConfig{
+				AllowedHeaders: []string{"Authorization"},
+			},
+			wantErr: "requestContext: allowedHeaders",
+		},
+		{
+			name: "cookie header is rejected",
+			rc: APIRequestContextConfig{
+				AllowedHeaders: []string{"Cookie"},
+			},
+			wantErr: "requestContext: allowedHeaders",
+		},
+		{
+			name: "x-authorization prefix is rejected",
+			rc: APIRequestContextConfig{
+				AllowedHeaders: []string{"X-Authorization-Github"},
+			},
+			wantErr: "requestContext: allowedHeaders",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := &Config{APIServer: APIServerConfig{RequestContext: tt.rc}}
+			err := cfg.Validate()
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
 		})
 	}
 }

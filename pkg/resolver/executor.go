@@ -358,6 +358,9 @@ func (e *Executor) Execute(ctx context.Context, resolvers []*Resolver, params ma
 
 	// Also add parameters directly to resolver context for CEL expressions
 	for key, value := range params {
+		if key == celexp.VarRequest {
+			continue
+		}
 		resolverCtx.Set(key, value)
 	}
 
@@ -407,6 +410,9 @@ func (e *Executor) Execute(ctx context.Context, resolvers []*Resolver, params ma
 		invokingCwd = dir
 	}
 	resolverCtx.SetContextVar(celexp.VarCwd, invokingCwd)
+	if _, ok := provider.RequestMetadataFromContext(ctx); !ok {
+		ctx = provider.WithRequestMetadata(ctx, provider.DefaultCLIRequestMap())
+	}
 
 	// Track failed resolvers for validate-all / non-fatal-validation mode. The
 	// stored value classifies why the resolver failed so dependents are only
@@ -1158,6 +1164,8 @@ func (e *Executor) evaluateCondition(ctx context.Context, cond *Condition) (bool
 	if cwd, ok := data[celexp.VarCwd]; ok {
 		additionalVars[celexp.VarCwd] = cwd
 	}
+	additionalVars[celexp.VarRequest] = provider.ResolveRequestMetadata(ctx, data)
+	delete(data, celexp.VarRequest)
 
 	// Evaluate the CEL expression
 	result, err := celexp.EvaluateExpression(ctx, string(*cond.Expr), data, additionalVars)
@@ -1199,6 +1207,8 @@ func (e *Executor) evaluateConditionWithSelf(ctx context.Context, cond *Conditio
 	if cwd, ok := data[celexp.VarCwd]; ok {
 		additionalVars[celexp.VarCwd] = cwd
 	}
+	additionalVars[celexp.VarRequest] = provider.ResolveRequestMetadata(ctx, data)
+	delete(data, celexp.VarRequest)
 
 	// Evaluate the CEL expression
 	result, err := celexp.EvaluateExpression(ctx, string(*cond.Expr), data, additionalVars)
@@ -1237,6 +1247,8 @@ func (e *Executor) evaluateContinueCondition(ctx context.Context, cond *Conditio
 	if cwd, ok := data[celexp.VarCwd]; ok {
 		additionalVars[celexp.VarCwd] = cwd
 	}
+	additionalVars[celexp.VarRequest] = provider.ResolveRequestMetadata(ctx, data)
+	delete(data, celexp.VarRequest)
 
 	result, err := celexp.EvaluateExpression(ctx, string(*cond.Expr), data, additionalVars)
 	if err != nil {
@@ -1900,6 +1912,8 @@ func (e *Executor) evaluateConditionWithIterationContext(ctx context.Context, co
 	if cwd, ok := data[celexp.VarCwd]; ok {
 		additionalVars[celexp.VarCwd] = cwd
 	}
+	additionalVars[celexp.VarRequest] = provider.ResolveRequestMetadata(ctx, data)
+	delete(data, celexp.VarRequest)
 
 	result, err := celexp.EvaluateExpression(ctx, string(*cond.Expr), data, additionalVars)
 	if err != nil {

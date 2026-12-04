@@ -189,13 +189,15 @@ The server uses a two-layer middleware stack:
 2. Request timeout
 3. Concurrency throttling
 4. Authentication (Entra OIDC)
-5. Rate limiting
-6. Request size limits
-7. Response compression
-8. Security headers
-9. Prometheus metrics
-10. Audit logging
-11. OpenTelemetry tracing
+5. Request context metadata (`__request`)
+6. Admin authorization (`/v1/admin/*`)
+7. Rate limiting
+8. Request size limits
+9. Response compression
+10. Security headers
+11. Prometheus metrics
+12. Audit logging
+13. OpenTelemetry tracing
 
 ## Example: Lint a Solution via API
 

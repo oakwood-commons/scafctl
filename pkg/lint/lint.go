@@ -561,6 +561,7 @@ var reservedNames = map[string]bool{
 	"__error":   true,
 	"__item":    true,
 	"__index":   true,
+	"__request": true,
 	"_":         true,
 }
 
