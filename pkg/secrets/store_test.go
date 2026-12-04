@@ -822,7 +822,7 @@ func TestStore_EmbedderBinaryNameIsolation(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, explicitStore, UsableContextStore(WithStore(ctx, explicitStore), "mycli"))
 
-		// A built-in store created via New() without target options (cleanOrphans == false)
+		// A built-in store created via New() without WithAutoScoped(true)
 		// and supplied explicitly via RootOptions.SecretStore or MCP WithSecretStore is preserved.
 		t.Setenv("SCAFCTL_SECRETS_DIR", t.TempDir())
 		t.Setenv("SCAFCTL_SECRET_KEY", base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")))
@@ -836,6 +836,7 @@ func TestStore_EmbedderBinaryNameIsolation(t *testing.T) {
 			keyringBackend: KeyringBackendEnv,
 			cleanOrphans:   true,
 			requireSecure:  false,
+			autoScoped:     true,
 			explicitTarget: false,
 		}
 		assert.Nil(t, UsableContextStore(WithStore(ctx, implicitEnvStore), "mycli"))
@@ -851,6 +852,7 @@ func TestStore_EmbedderBinaryNameIsolation(t *testing.T) {
 			keyringBackend: KeyringBackendOS,
 			cleanOrphans:   true,
 			requireSecure:  false,
+			autoScoped:     true,
 			explicitTarget: false,
 		}
 		assert.Equal(t, Store(implicitOSStore), UsableContextStore(WithStore(ctx, implicitOSStore), "scafctl"))

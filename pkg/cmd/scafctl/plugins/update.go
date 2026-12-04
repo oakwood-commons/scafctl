@@ -284,6 +284,7 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 		appCfg,
 		auth.RegistryFromContext(ctx),
 		chainLogger,
+		catalog.WithChainContext(ctx),
 		warnOpt,
 	)
 	if err != nil {
@@ -294,7 +295,7 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 	if excludeOfficialProv {
 		cfgNoOfficial := *appCfg
 		cfgNoOfficial.Settings.DisableOfficialCatalog = true
-		if pf, pfErr := catalog.BuildRemotePluginFetcher(&cfgNoOfficial, auth.RegistryFromContext(ctx), chainLogger, warnOpt); pfErr == nil && pf != nil {
+		if pf, pfErr := catalog.BuildRemotePluginFetcher(&cfgNoOfficial, auth.RegistryFromContext(ctx), chainLogger, catalog.WithChainContext(ctx), warnOpt); pfErr == nil && pf != nil {
 			provRemoteFetcher = pf
 		}
 	}

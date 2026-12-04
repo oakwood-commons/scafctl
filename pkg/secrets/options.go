@@ -15,7 +15,6 @@ import (
 // config holds the configuration for the secrets Store.
 type config struct {
 	binaryName              string
-	binaryNameExplicit      bool
 	secretsDir              string
 	secretsDirExplicit      bool
 	keyring                 Keyring
@@ -25,6 +24,7 @@ type config struct {
 	requireSecureKeyringSet bool
 	cleanOrphans            bool
 	readOnly                bool
+	autoScoped              bool
 }
 
 // resolveBinaryName normalizes binaryName into a canonical identifier via
@@ -100,7 +100,6 @@ type Option func(*config)
 func WithBinaryName(name string) Option {
 	return func(c *config) {
 		c.binaryName = name
-		c.binaryNameExplicit = strings.TrimSpace(name) != ""
 	}
 }
 
@@ -165,6 +164,16 @@ func WithOrphanCleanup(clean bool) Option {
 func WithReadOnly(readOnly bool) Option {
 	return func(c *config) {
 		c.readOnly = readOnly
+	}
+}
+
+// WithAutoScoped marks the store as an automatically initialized default store
+// for its configured binary scope rather than a caller-injected target
+// override. UsableContextStore enforces binaryName and secure-keyring matching
+// on auto-scoped stores (including when wrapped in ReadOnlyView).
+func WithAutoScoped(autoScoped bool) Option {
+	return func(c *config) {
+		c.autoScoped = autoScoped
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/credentialhelper"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
@@ -33,7 +35,7 @@ import (
 // another subcommand group) because credentialhelper.RewriteAliasArgs rewrites
 // docker-credential-<binary> <verb> symlink invocations into top-level
 // {"docker-credential-<binary>", "credential-helper", "<verb>"} arguments.
-func CommandCredentialHelper(_ *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+func CommandCredentialHelper(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
 	cmd := cmdutil.MakeHelpOnlyGroup(&cobra.Command{
 		Use:   "credential-helper",
 		Short: "Docker/Podman credential helper protocol",
@@ -48,29 +50,60 @@ Or add manually to ~/.docker/config.json:
   { "credsStore": "%[1]s" }`, path),
 	})
 
-	cmd.AddCommand(commandGet())
-	cmd.AddCommand(commandStore())
-	cmd.AddCommand(commandErase())
-	cmd.AddCommand(commandList())
+	cmd.AddCommand(commandGet(cliParams))
+	cmd.AddCommand(commandStore(cliParams))
+	cmd.AddCommand(commandErase(cliParams))
+	cmd.AddCommand(commandList(cliParams))
 	cmd.AddCommand(commandInstall(ioStreams, path))
 	cmd.AddCommand(commandUninstall(ioStreams, path))
 
 	return cmd
 }
 
-func newHelper(ctx context.Context, opts ...credentialhelper.Option) (*credentialhelper.Helper, error) {
-	store := secrets.FromContext(ctx)
-	if store == nil {
-		var storeOpts []secrets.Option
-		bin := settings.BinaryNameFromContext(ctx)
-		if bin != "" {
-			storeOpts = append(storeOpts, secrets.WithBinaryName(bin))
+func resolveHelperBinaryName(ctx context.Context, cliParams *settings.Run) string {
+	if ctx != nil {
+		if s, ok := settings.FromContext(ctx); ok && s != nil && strings.TrimSpace(s.BinaryName) != "" {
+			return s.BinaryName
 		}
-		var cfgRequireSecure bool
+	}
+	if cliParams != nil && strings.TrimSpace(cliParams.BinaryName) != "" {
+		return cliParams.BinaryName
+	}
+	if ctx != nil {
+		if app := strings.TrimSpace(paths.AppNameFromContext(ctx)); app != "" {
+			return app
+		}
+	}
+	return paths.AppName()
+}
+
+func newHelper(ctx context.Context, opts ...credentialhelper.Option) (*credentialhelper.Helper, error) {
+	return newHelperWithParams(ctx, nil, opts...)
+}
+
+func newHelperWithParams(ctx context.Context, cliParams *settings.Run, opts ...credentialhelper.Option) (*credentialhelper.Helper, error) {
+	effectiveBin := resolveHelperBinaryName(ctx, cliParams)
+	var cfgRequireSecure bool
+	if ctx != nil {
 		if cfg := config.FromContext(ctx); cfg != nil {
 			cfgRequireSecure = cfg.Settings.RequireSecureKeyring
 		}
-		storeOpts = append(storeOpts, secrets.WithRequireSecureKeyring(secrets.EffectiveRequireSecureKeyring(bin, cfgRequireSecure)))
+	}
+	requireSecure := secrets.EffectiveRequireSecureKeyring(effectiveBin, cfgRequireSecure)
+
+	store := secrets.UsableContextStore(ctx, effectiveBin)
+	if store != nil && requireSecure && (store.KeyringBackend() == secrets.KeyringBackendFile || store.KeyringBackend() == secrets.KeyringBackendEnv) {
+		return nil, fmt.Errorf(
+			"initialize secrets store: OS keyring is unavailable and settings.requireSecureKeyring is enabled; insecure keyring backend %q cannot be used",
+			store.KeyringBackend(),
+		)
+	}
+	if store == nil {
+		var storeOpts []secrets.Option
+		if effectiveBin != "" {
+			storeOpts = append(storeOpts, secrets.WithBinaryName(effectiveBin))
+		}
+		storeOpts = append(storeOpts, secrets.WithRequireSecureKeyring(requireSecure))
 		var err error
 		store, err = secrets.New(storeOpts...)
 		if err != nil {
@@ -78,8 +111,8 @@ func newHelper(ctx context.Context, opts ...credentialhelper.Option) (*credentia
 		}
 	}
 	// Inject the already-initialised secrets store so the native credential store
-	// uses the same backend as the credential helper, avoiding a second keyring init.
-	nativeStore := catalog.NewNativeCredentialStoreWithSecretsStore(store)
+	// uses the same backend and binary scope as the credential helper, avoiding a second keyring init.
+	nativeStore := catalog.NewNativeCredentialStoreFor(effectiveBin, store)
 	allOpts := append([]credentialhelper.Option{credentialhelper.WithNativeStore(nativeStore)}, opts...)
 	return credentialhelper.New(store, allOpts...), nil
 }
@@ -99,7 +132,7 @@ func buildTokenResolver(ctx context.Context) credentialhelper.TokenResolver {
 	return credentialhelper.NewAuthTokenResolver(registry, resolverOpts...)
 }
 
-func commandGet() *cobra.Command {
+func commandGet(cliParams *settings.Run) *cobra.Command {
 	return &cobra.Command{
 		Use:   "get",
 		Short: "Get credentials for a registry",
@@ -117,7 +150,7 @@ func commandGet() *cobra.Command {
 			if resolver := buildTokenResolver(cmd.Context()); resolver != nil {
 				helperOpts = append(helperOpts, credentialhelper.WithTokenResolver(resolver))
 			}
-			helper, err := newHelper(cmd.Context(), helperOpts...)
+			helper, err := newHelperWithParams(cmd.Context(), cliParams, helperOpts...)
 			if err != nil {
 				return writeError(os.Stdout, err.Error())
 			}
@@ -130,7 +163,7 @@ func commandGet() *cobra.Command {
 	}
 }
 
-func commandStore() *cobra.Command {
+func commandStore(cliParams *settings.Run) *cobra.Command {
 	return &cobra.Command{
 		Use:           "store",
 		Short:         "Store credentials for a registry",
@@ -147,7 +180,7 @@ func commandStore() *cobra.Command {
 			if err := json.Unmarshal(input, &cred); err != nil {
 				return writeError(os.Stdout, "invalid JSON input")
 			}
-			helper, err := newHelper(cmd.Context())
+			helper, err := newHelperWithParams(cmd.Context(), cliParams)
 			if err != nil {
 				return writeError(os.Stdout, err.Error())
 			}
@@ -159,7 +192,7 @@ func commandStore() *cobra.Command {
 	}
 }
 
-func commandErase() *cobra.Command {
+func commandErase(cliParams *settings.Run) *cobra.Command {
 	return &cobra.Command{
 		Use:           "erase",
 		Short:         "Erase credentials for a registry",
@@ -172,7 +205,7 @@ func commandErase() *cobra.Command {
 			if err != nil {
 				return writeError(os.Stdout, "failed to read input")
 			}
-			helper, err := newHelper(cmd.Context())
+			helper, err := newHelperWithParams(cmd.Context(), cliParams)
 			if err != nil {
 				return writeError(os.Stdout, err.Error())
 			}
@@ -184,7 +217,7 @@ func commandErase() *cobra.Command {
 	}
 }
 
-func commandList() *cobra.Command {
+func commandList(cliParams *settings.Run) *cobra.Command {
 	return &cobra.Command{
 		Use:           "list",
 		Short:         "List all stored credentials",
@@ -193,7 +226,7 @@ func commandList() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			helper, err := newHelper(cmd.Context())
+			helper, err := newHelperWithParams(cmd.Context(), cliParams)
 			if err != nil {
 				return writeError(os.Stdout, err.Error())
 			}

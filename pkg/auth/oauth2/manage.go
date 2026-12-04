@@ -242,7 +242,7 @@ type AddOptions struct {
 	OfficialHandlers NameChecker
 
 	// SecretStore optionally overrides the secret store used when ReadClientSecretStdin is true.
-	// Defaults to secrets.FromContext(ctx), falling back to secrets.New().
+	// Defaults to secrets.UsableContextStore(ctx, binName), falling back to secrets.New().
 	SecretStore secrets.Store
 }
 
@@ -340,13 +340,25 @@ func AddCustomOAuth2(ctx context.Context, opts AddOptions) (*AddResult, error) {
 		wroteSecret bool
 	)
 	if opts.ReadClientSecretStdin {
+		requireSecure := secrets.EffectiveRequireSecureKeyring(binName, cfg.Settings.RequireSecureKeyring)
 		store = opts.SecretStore
 		if store == nil {
-			store = secrets.FromContext(ctx)
+			store = secrets.UsableContextStore(ctx, binName)
+		}
+		if store != nil && requireSecure && (store.KeyringBackend() == secrets.KeyringBackendFile || store.KeyringBackend() == secrets.KeyringBackendEnv) {
+			return nil, &ConfigPersistenceError{
+				Err: fmt.Errorf(
+					"initializing secrets store: OS keyring is unavailable and settings.requireSecureKeyring is enabled; insecure keyring backend %q cannot be used",
+					store.KeyringBackend(),
+				),
+			}
 		}
 		if store == nil {
 			var storeErr error
-			store, storeErr = secrets.New(secrets.WithRequireSecureKeyring(cfg.Settings.RequireSecureKeyring))
+			store, storeErr = secrets.New(
+				secrets.WithBinaryName(binName),
+				secrets.WithRequireSecureKeyring(requireSecure),
+			)
 			if storeErr != nil {
 				return nil, &ConfigPersistenceError{Err: fmt.Errorf("initializing secrets store: %w", storeErr)}
 			}

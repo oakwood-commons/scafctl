@@ -221,7 +221,11 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 			var catalogResults, registryResults []map[string]any
 			if len(args) == 0 {
 				catalogResults = appendCatalogStatus(ctx, cliParams, nil)
-				registryResults = appendRegistryCredentials(nil)
+				binName := ""
+				if cliParams != nil {
+					binName = cliParams.BinaryName
+				}
+				registryResults = appendRegistryCredentials(binName, nil)
 			}
 
 			// In interactive mode, show all sections by default — the TUI lets
@@ -816,8 +820,8 @@ func appendCatalogStatus(ctx context.Context, cliParams *settings.Run, results [
 // (from `catalog login` or auth bridge). These are shown so users can see all
 // credential sources in one place. Registries already represented by a catalog
 // row are skipped to avoid duplicates.
-func appendRegistryCredentials(results []map[string]any) []map[string]any {
-	nativeStore := catalog.NewNativeCredentialStore()
+func appendRegistryCredentials(binaryName string, results []map[string]any) []map[string]any {
+	nativeStore := catalog.NewNativeCredentialStoreFor(binaryName, nil)
 	entries, err := nativeStore.ListCredentialEntries()
 	if err != nil || len(entries) == 0 {
 		return results

@@ -4,8 +4,14 @@
 package handlerinfo
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Masterminds/semver/v3"
@@ -714,4 +720,122 @@ func TestAuthHandlerRemoteCatalogs_IncludesNonDefaultConfiguredCatalogsInResolut
 	require.Len(t, gotNoOfficial, 2)
 	assert.Equal(t, "primary", gotNoOfficial[0].Name)
 	assert.Equal(t, "secondary-auth", gotNoOfficial[1].Name)
+}
+
+func TestIncludeCatalog_ExplicitBinaryNameOverridesContextSettingsForRemoteCredentials(t *testing.T) {
+	xdgRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(xdgRoot, "config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(xdgRoot, "cache"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(xdgRoot, "data"))
+	t.Setenv("DOCKER_CONFIG", filepath.Join(xdgRoot, "empty-docker"))
+	t.Setenv("HOME", filepath.Join(xdgRoot, "home"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(xdgRoot, "runtime"))
+	t.Setenv("SCAFCTL_REGISTRY_USERNAME", "")
+	t.Setenv("SCAFCTL_REGISTRY_PASSWORD", "")
+
+	scafctlKey := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
+	mycliKey := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{2}, 32))
+	t.Setenv("SCAFCTL_SECRET_KEY", scafctlKey)
+	t.Setenv("SCAFCTL_REQUIRE_SECURE_KEYRING", "false")
+	t.Setenv("MYCLI_SECRET_KEY", mycliKey)
+	t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "false")
+
+	var host string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			user, pass, ok := r.BasicAuth()
+			if !ok || user != "mycli-user" || pass != "mycli-secret" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"token": "valid-mycli-token"})
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer valid-mycli-token" {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Www-Authenticate", `Bearer realm="https://`+host+`/token",service="registry"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"errors":[{"code":"UNAUTHORIZED","message":"authentication required"}]}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v2/_catalog":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"repositories": []string{"org/auth-handlers/remote-sso"},
+			})
+		case "/v2/org/auth-handlers/remote-sso/tags/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name": "org/auth-handlers/remote-sso",
+				"tags": []string{"1.4.0"},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	host = strings.TrimPrefix(srv.URL, "https://")
+
+	// Seed wrong credentials under "scafctl" (using a root-style auto-scoped store)
+	// and valid credentials under "mycli": plaintext registries.json for the
+	// ephemeral host:port server and encrypted secrets for a portless registry host.
+	scafctlAutoStore, err := secrets.New(
+		secrets.WithBinaryName("scafctl"),
+		secrets.WithOrphanCleanup(true),
+		secrets.WithAutoScoped(true),
+	)
+	require.NoError(t, err)
+
+	scafctlPlain := catalog.NewNativeCredentialStoreFor("scafctl", nil)
+	require.NoError(t, scafctlPlain.SetCredential(host, "scafctl-user", "wrong-secret", ""))
+
+	mycliPlain := catalog.NewNativeCredentialStoreFor("mycli", nil)
+	require.NoError(t, mycliPlain.SetCredential(host, "mycli-user", "mycli-secret", ""))
+
+	scafctlEncrypted := catalog.NewNativeCredentialStoreFor("scafctl", scafctlAutoStore)
+	require.NoError(t, scafctlEncrypted.SetCredential("reg.example.test", "scafctl-enc-user", "wrong-enc-secret", ""))
+
+	mycliEncrypted, err := catalog.ResolveNativeCredentialStoreForWrite(context.Background(), "mycli")
+	require.NoError(t, err)
+	require.NoError(t, mycliEncrypted.SetCredential("reg.example.test", "mycli-enc-user", "mycli-enc-secret", ""))
+
+	appCfg := &config.Config{
+		Settings: config.Settings{DisableOfficialCatalog: true},
+		Catalogs: []config.CatalogConfig{
+			{
+				Name:          "embedder-remote",
+				Type:          config.CatalogTypeOCI,
+				URL:           "oci://" + host + "/org",
+				Insecure:      true,
+				ArtifactKinds: []string{"auth-handler"},
+			},
+		},
+	}
+
+	// Context carries nonempty "scafctl" settings and an auto-scoped "scafctl"
+	// secret store while Options.BinaryName explicitly requests "mycli" discovery.
+	ctx := settings.IntoContext(context.Background(), &settings.Run{BinaryName: "scafctl"})
+	ctx = secrets.WithStore(ctx, scafctlAutoStore)
+	ctx = config.WithConfig(ctx, appCfg)
+
+	names := DiscoverNames(ctx, Options{BinaryName: "mycli", IncludeCatalog: true})
+	assert.Equal(t, []string{"remote-sso"}, names)
+
+	rows := List(ctx, Options{BinaryName: "mycli", IncludeCatalog: true})
+	require.Len(t, rows, 1)
+	assert.Equal(t, "remote-sso", rows[0].Name)
+	assert.Equal(t, "1.4.0", rows[0].Version)
+	assert.Contains(t, rows[0].Hint, "mycli plugins install remote-sso")
+
+	// Verify encrypted secret lookup also resolves "mycli" secrets rather than
+	// reading from the auto-scoped "scafctl" store in ctx.
+	sCopy := settings.Run{BinaryName: "mycli"}
+	credCtx := settings.IntoContext(ctx, &sCopy)
+	cs, err := catalog.NewCredentialStoreFromContext(credCtx, logr.Discard())
+	require.NoError(t, err)
+	encCred, err := cs.Credential(credCtx, "reg.example.test")
+	require.NoError(t, err)
+	assert.Equal(t, "mycli-enc-user", encCred.Username)
+	assert.Equal(t, "mycli-enc-secret", encCred.Password)
 }

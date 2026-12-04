@@ -785,6 +785,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 					secrets.WithLogger(*lgr),
 					secrets.WithOrphanCleanup(!isReadOnlyDiag),
 					secrets.WithReadOnly(isReadOnlyDiag),
+					secrets.WithAutoScoped(true),
 				)
 				if secretErr == nil {
 					sharedSecretStore = defaultStore

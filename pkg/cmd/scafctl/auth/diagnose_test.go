@@ -25,19 +25,26 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 func TestMain(m *testing.M) {
-	// Isolate the plugin cache so tests never pick up the developer's real
-	// installed auth-handler plugins -- listActiveHandlers/installedAuthHandlerNames
-	// scan xdg.CacheHome, and a populated cache would make "no handlers" tests
-	// non-deterministic. Set the env var (not just xdg.CacheHome) so it survives
-	// the xdg.Reload() calls other tests make when overriding XDG_CONFIG_HOME etc.
+	// Isolate cache, data, config, and OS keyring so tests never read or mutate
+	// the developer's host directories or OS keychain.
+	zkeyring.MockInit()
 	cacheDir, _ := os.MkdirTemp("", "scafctl-auth-test-cache")
+	dataDir, _ := os.MkdirTemp("", "scafctl-auth-test-data")
+	cfgDir, _ := os.MkdirTemp("", "scafctl-auth-test-config")
 	if cacheDir != "" {
 		_ = os.Setenv("XDG_CACHE_HOME", cacheDir)
-		xdg.Reload()
 	}
+	if dataDir != "" {
+		_ = os.Setenv("XDG_DATA_HOME", dataDir)
+	}
+	if cfgDir != "" {
+		_ = os.Setenv("XDG_CONFIG_HOME", cfgDir)
+	}
+	xdg.Reload()
 
 	// Replace the clock skew check with a fast, offline stub so tests
 	// don't make real HTTPS calls (~3 s each).
@@ -52,8 +59,10 @@ func TestMain(m *testing.M) {
 
 	code := m.Run()
 
-	if cacheDir != "" {
-		_ = os.RemoveAll(cacheDir)
+	for _, dir := range []string{cacheDir, dataDir, cfgDir} {
+		if dir != "" {
+			_ = os.RemoveAll(dir)
+		}
 	}
 	os.Exit(code)
 }

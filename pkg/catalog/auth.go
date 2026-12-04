@@ -68,9 +68,44 @@ func NewCredentialStoreReadOnly(logger logr.Logger, binaryName string) (*Credent
 	return newCredentialStore(logger, binaryName, true)
 }
 
-func newCredentialStore(logger logr.Logger, binaryName string, readOnly bool) (*CredentialStore, error) {
-	configPath := findDockerConfig()
+// NewCredentialStoreFromContext creates a credential store scoped to the binary
+// name in ctx, reusing a usable secrets.Store from ctx (such as
+// RootOptions.SecretStore) via a non-mutating read-only view before falling
+// back to a read-only secrets store.
+func NewCredentialStoreFromContext(ctx context.Context, logger logr.Logger) (*CredentialStore, error) {
+	return newCredentialStoreFromContext(ctx, "", true, logger)
+}
 
+func newCredentialStoreFromContext(ctx context.Context, binaryName string, readOnly bool, logger logr.Logger) (*CredentialStore, error) {
+	binName := resolveNativeBinaryName(ctx, binaryName)
+	requireSecure := effectiveRequireSecureKeyringFromContext(ctx, binName)
+
+	var nativeStore *NativeCredentialStore
+	if ss := secrets.UsableContextStore(ctx, binName); ss != nil && (!requireSecure || !isInsecureKeyringBackend(ss.KeyringBackend())) {
+		if readOnly {
+			ss = secrets.ReadOnlyView(ss)
+		}
+		nativeStore = NewNativeCredentialStoreFor(binName, ss)
+	} else {
+		secretOpts := []secrets.Option{
+			secrets.WithLogger(logger),
+			secrets.WithBinaryName(binName),
+			secrets.WithRequireSecureKeyring(requireSecure),
+			secrets.WithOrphanCleanup(false),
+			secrets.WithReadOnly(true),
+		}
+		if opened, err := secrets.New(secretOpts...); err == nil {
+			nativeStore = NewNativeCredentialStoreFor(binName, opened)
+		} else {
+			logger.V(1).Info("secrets store unavailable; native credentials will use plaintext metadata only", "error", err)
+			nativeStore = NewNativeCredentialStoreFor(binName, nil)
+		}
+	}
+
+	return newCredentialStoreWithNativeStore(logger, nativeStore)
+}
+
+func newCredentialStore(logger logr.Logger, binaryName string, readOnly bool) (*CredentialStore, error) {
 	// Initialize an encrypted secrets store for the native credential store.
 	// Errors are non-fatal: the native store degrades gracefully to plaintext JSON.
 	var nativeStore *NativeCredentialStore
@@ -82,11 +117,17 @@ func newCredentialStore(logger logr.Logger, binaryName string, readOnly bool) (*
 		secretOpts = append(secretOpts, secrets.WithOrphanCleanup(false), secrets.WithReadOnly(true))
 	}
 	if ss, err := secrets.New(secretOpts...); err == nil {
-		nativeStore = NewNativeCredentialStoreWithSecretsStore(ss)
+		nativeStore = NewNativeCredentialStoreFor(binaryName, ss)
 	} else {
-		logger.V(1).Info("secrets store unavailable; native credentials will be stored as plaintext", "error", err)
-		nativeStore = NewNativeCredentialStore()
+		logger.V(1).Info("secrets store unavailable; native credentials will use plaintext metadata only", "error", err)
+		nativeStore = NewNativeCredentialStoreFor(binaryName, nil)
 	}
+
+	return newCredentialStoreWithNativeStore(logger, nativeStore)
+}
+
+func newCredentialStoreWithNativeStore(logger logr.Logger, nativeStore *NativeCredentialStore) (*CredentialStore, error) {
+	configPath := findDockerConfig()
 
 	store := &CredentialStore{
 		configPath:  configPath,

@@ -7,10 +7,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/adrg/xdg"
+	zkeyring "github.com/zalando/go-keyring"
 
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
@@ -967,4 +970,76 @@ func TestCommandLogin_DeviceCodeFlow_SetsDeviceCodeCallback(t *testing.T) {
 	assert.Equal(t, auth.FlowDeviceCode, mock.LoginCalls[0].Flow)
 	assert.NotNil(t, mock.LoginCalls[0].DeviceCodeCallback,
 		"DeviceCodeCallback should be set for device-code flow")
+}
+
+func TestCommandLogin_RegistryBridge_HonorsContextSecretStoreAndBinaryName(t *testing.T) {
+	cfgHome := t.TempDir()
+	dataHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("XDG_DATA_HOME", dataHome)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	xdg.Reload()
+
+	mockStore := secrets.NewMockStore()
+	ctx, buf := newTestContext(t)
+	ctx = secrets.WithStore(ctx, mockStore)
+
+	mock := auth.NewMockHandler("quay")
+	mock.SetNotAuthenticated()
+	mock.LoginResult = &auth.Result{Claims: &auth.Claims{Email: "robot@quay.io"}}
+	mock.GetTokenResult = &auth.Token{AccessToken: "bridged-embed-secret", TokenType: "Bearer"}
+	ctx = withTestHandler(ctx, mock)
+	ctx = configureAuthRegistry(t, ctx, mock)
+
+	cliParams := settings.NewCliParams()
+	cliParams.BinaryName = "mycli"
+	ioStreams := terminal.NewIOStreams(nil, buf, buf, false)
+
+	cmd := CommandLogin(cliParams, ioStreams, "mycli/auth")
+	cmd.SetContext(ctx)
+	cmd.SetArgs([]string{"quay", "--registry", "quay.io"})
+
+	require.NoError(t, cmd.Execute())
+
+	gotSecret, err := mockStore.Get(ctx, "native-reg-quay.io")
+	require.NoError(t, err)
+	assert.Equal(t, "bridged-embed-secret", string(gotSecret))
+
+	regPath := filepath.Join(cfgHome, "mycli", "registries.json")
+	raw, err := os.ReadFile(regPath)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "bridged-embed-secret")
+}
+
+func TestBridgeAuthToRegistryPostLogin_RequireSecureKeyringFailsClosed(t *testing.T) {
+	prevKey, prevKeyErr := zkeyring.Get(secrets.KeyringService, secrets.KeyringMasterKeyAccount)
+	t.Cleanup(func() {
+		zkeyring.MockInit()
+		if prevKeyErr == nil {
+			_ = zkeyring.Set(secrets.KeyringService, secrets.KeyringMasterKeyAccount, prevKey)
+		}
+	})
+	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "")
+
+	cfg := &config.Config{}
+	cfg.Settings.RequireSecureKeyring = true
+	ctx, buf := newTestContext(t)
+	ctx = config.WithConfig(ctx, cfg)
+	w := writer.New(terminal.NewIOStreams(nil, buf, buf, false), settings.NewCliParams())
+
+	mock := auth.NewMockHandler("quay")
+	mock.GetTokenResult = &auth.Token{AccessToken: "sensitive-bridged-token", TokenType: "Bearer"}
+	ctx = configureAuthRegistry(t, ctx, mock)
+
+	err := bridgeAuthToRegistryPostLoginFor(ctx, "mycli", w, mock, "quay.io", "", false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "requireSecureKeyring")
+
+	_, statErr := os.Stat(filepath.Join(cfgHome, "mycli", "registries.json"))
+	assert.True(t, os.IsNotExist(statErr), "bridge must not fall back to plaintext when requireSecureKeyring is enabled")
 }

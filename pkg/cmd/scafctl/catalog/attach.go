@@ -178,7 +178,7 @@ func runAttach(ctx context.Context, opts *AttachOptions) error {
 		}
 	}
 
-	credStore, err := catalog.NewCredentialStore(*lgr)
+	credStore, err := catalog.NewCredentialStoreFromContext(ctx, *lgr)
 	if err != nil {
 		lgr.V(1).Info("failed to create credential store, using anonymous auth", "error", err.Error())
 	}

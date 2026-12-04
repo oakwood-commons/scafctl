@@ -175,7 +175,7 @@ func (o *CmdOptionsVersion) listChainCatalogSolutions(ctx context.Context, lgr l
 		return artifacts, nil
 	}
 
-	credStore, _ := catalog.NewCredentialStore(lgr)
+	credStore, _ := catalog.NewCredentialStoreFromContext(ctx, lgr)
 	authReg := auth.RegistryFromContext(ctx)
 
 	seenCatalogs := make(map[string]bool, len(remoteCatalogs))
@@ -280,7 +280,7 @@ func (o *CmdOptionsVersion) listSingleCatalogSolutions(ctx context.Context, lgr 
 		}
 	}
 
-	credStore, _ := catalog.NewCredentialStore(lgr)
+	credStore, _ := catalog.NewCredentialStoreFromContext(ctx, lgr)
 	rc, err := catalog.BuildRemoteCatalogFromConfig(catCfg, credStore, auth.RegistryFromContext(ctx), lgr)
 	if err != nil {
 		if w != nil {

@@ -4,16 +4,23 @@
 package catalog
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 
+	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/paths"
+	"github.com/oakwood-commons/scafctl/pkg/secrets"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 func TestNativeCredentialStore_SetAndGet(t *testing.T) {
@@ -625,4 +632,248 @@ func TestNativeCredentialStore_GetPreviousUsername_NormalizesHost(t *testing.T) 
 
 	require.NoError(t, store.SetCredential("ghcr.io", "user1", "pass1", ""))
 	assert.Equal(t, "user1", store.GetPreviousUsername("https://ghcr.io"))
+}
+
+func TestNewNativeCredentialStoreFor_BinaryNameAndSecretsStore(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+
+	origApp := paths.AppName()
+	mockStore := secrets.NewMockStore()
+
+	store := NewNativeCredentialStoreFor("/usr/local/bin/mycli.exe", mockStore)
+	assert.Equal(t, filepath.Join(cfgHome, "mycli", "registries.json"), store.Path())
+	assert.Equal(t, origApp, paths.AppName(), "programmatic binaryName must not mutate global paths.AppName")
+
+	require.NoError(t, store.SetCredential("ghcr.io", "alice", "s3cr3t", ""))
+
+	// Encrypted secret lives in mockStore; JSON file must not contain plaintext password.
+	raw, err := os.ReadFile(store.Path())
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "s3cr3t")
+
+	storedSecret, err := mockStore.Get(context.Background(), "native-reg-ghcr.io")
+	require.NoError(t, err)
+	assert.Equal(t, "s3cr3t", string(storedSecret))
+
+	cred, err := store.GetCredential("ghcr.io")
+	require.NoError(t, err)
+	require.NotNil(t, cred)
+	assert.Equal(t, "alice", cred.Username)
+	assert.Equal(t, "s3cr3t", cred.Password)
+
+	// Delete error from secretsStore propagates without removing metadata entry.
+	mockStore.DeleteErr = errors.New("vault unavailable")
+	err = store.DeleteCredential("ghcr.io")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "vault unavailable")
+
+	mockStore.DeleteErr = nil
+	require.NoError(t, store.DeleteCredential("ghcr.io"))
+	_, err = mockStore.Get(context.Background(), "native-reg-ghcr.io")
+	assert.ErrorIs(t, err, secrets.ErrNotFound)
+
+	// Empty binaryName falls back to paths.ConfigDir().
+	defaultStore := NewNativeCredentialStoreFor("   ", nil)
+	assert.Equal(t, filepath.Join(cfgHome, origApp, "registries.json"), defaultStore.Path())
+}
+
+func TestNativeCredentialStore_DeleteAll_PropagatesSecretsStoreError(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+
+	mockStore := secrets.NewMockStore()
+	store := NewNativeCredentialStoreFor("mycli", mockStore)
+	require.NoError(t, store.SetCredential("ghcr.io", "alice", "pass1", ""))
+
+	mockStore.DeleteErr = errors.New("backend failure")
+	err := store.DeleteAll()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "backend failure")
+
+	// Entry remains in registries.json because DeleteAll aborted before wiping index.
+	entries, listErr := store.ListCredentials()
+	require.NoError(t, listErr)
+	assert.Contains(t, entries, "ghcr.io")
+}
+
+func TestResolveNativeCredentialStoreForWrite(t *testing.T) {
+	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+	t.Cleanup(func() { zkeyring.MockInit() })
+
+	cfgHome := t.TempDir()
+	dataHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("XDG_DATA_HOME", dataHome)
+	t.Setenv("MYCLI_SECRET_KEY", "")
+	t.Setenv("MYCLI_SECRETS_DIR", "")
+	t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "")
+
+	t.Run("reuses custom context secrets.Store even when requireSecureKeyring is true", func(t *testing.T) {
+		mockStore := secrets.NewMockStore()
+		cfg := &config.Config{}
+		cfg.Settings.RequireSecureKeyring = true
+		ctx := secrets.WithStore(context.Background(), mockStore)
+		ctx = config.WithConfig(ctx, cfg)
+		ctx = settings.IntoContext(ctx, &settings.Run{BinaryName: "mycli"})
+
+		ns, err := ResolveNativeCredentialStoreForWrite(ctx, "")
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(cfgHome, "mycli", "registries.json"), ns.Path())
+		require.NoError(t, ns.SetCredential("ghcr.io", "bot", "tok-123", ""))
+
+		got, getErr := mockStore.Get(ctx, "native-reg-ghcr.io")
+		require.NoError(t, getErr)
+		assert.Equal(t, "tok-123", string(got))
+	})
+
+	t.Run("fails closed when requireSecureKeyring is true in config and OS keyring is unavailable", func(t *testing.T) {
+		freshCfgHome := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", freshCfgHome)
+		t.Setenv("XDG_DATA_HOME", t.TempDir())
+
+		cfg := &config.Config{}
+		cfg.Settings.RequireSecureKeyring = true
+		ctx := config.WithConfig(context.Background(), cfg)
+
+		ns, err := ResolveNativeCredentialStoreForWrite(ctx, "mycli")
+		require.Error(t, err)
+		assert.Nil(t, ns)
+		assert.Contains(t, err.Error(), "requireSecureKeyring")
+		_, statErr := os.Stat(filepath.Join(freshCfgHome, "mycli", "registries.json"))
+		assert.True(t, os.IsNotExist(statErr))
+	})
+
+	t.Run("fails closed when <BINARY>_REQUIRE_SECURE_KEYRING=true and OS keyring is unavailable", func(t *testing.T) {
+		freshCfgHome := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", freshCfgHome)
+		t.Setenv("XDG_DATA_HOME", t.TempDir())
+		t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "true")
+
+		ns, err := ResolveNativeCredentialStoreForWrite(context.Background(), "mycli")
+		require.Error(t, err)
+		assert.Nil(t, ns)
+		assert.Contains(t, err.Error(), "requireSecureKeyring")
+	})
+
+	t.Run("rejects insecure file-backed context store when requireSecureKeyring is true", func(t *testing.T) {
+		t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "false")
+		t.Setenv("XDG_DATA_HOME", t.TempDir())
+		insecureStore, initErr := secrets.New(secrets.WithBinaryName("mycli"))
+		require.NoError(t, initErr)
+		require.Equal(t, secrets.KeyringBackendFile, insecureStore.KeyringBackend())
+
+		t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "")
+		cfg := &config.Config{}
+		cfg.Settings.RequireSecureKeyring = true
+		ctx := secrets.WithStore(context.Background(), insecureStore)
+		ctx = config.WithConfig(ctx, cfg)
+
+		ns, err := ResolveNativeCredentialStoreForWrite(ctx, "mycli")
+		require.Error(t, err)
+		assert.Nil(t, ns)
+		assert.Contains(t, err.Error(), "requireSecureKeyring")
+	})
+
+	t.Run("scopes both registries.json and encrypted secrets to binaryName when fallback allowed", func(t *testing.T) {
+		scopedCfgHome := t.TempDir()
+		scopedDataHome := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", scopedCfgHome)
+		t.Setenv("XDG_DATA_HOME", scopedDataHome)
+		t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "false")
+
+		ns, err := ResolveNativeCredentialStoreForWrite(context.Background(), "mycli")
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(scopedCfgHome, "mycli", "registries.json"), ns.Path())
+		require.NoError(t, ns.SetCredential("quay.io", "robot", "secret-val", ""))
+
+		_, encStatErr := os.Stat(filepath.Join(scopedDataHome, "mycli", "secrets", "native-reg-quay.io.enc"))
+		require.NoError(t, encStatErr)
+
+		raw, readErr := os.ReadFile(ns.Path())
+		require.NoError(t, readErr)
+		assert.NotContains(t, string(raw), "secret-val")
+	})
+}
+
+func TestResolveNativeCredentialStoreForLogout(t *testing.T) {
+	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+	t.Cleanup(func() { zkeyring.MockInit() })
+
+	t.Run("fails closed when targeted encrypted secret exists on disk and store cannot open", func(t *testing.T) {
+		cfgHome := t.TempDir()
+		dataHome := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", cfgHome)
+		t.Setenv("XDG_DATA_HOME", dataHome)
+		t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "false")
+
+		// Write an encrypted credential first.
+		writerStore, err := ResolveNativeCredentialStoreForWrite(context.Background(), "mycli")
+		require.NoError(t, err)
+		require.NoError(t, writerStore.SetCredential("ghcr.io", "alice", "enc-pass", ""))
+
+		// Now enforce secure keyring so secrets.New fails when OS keyring is unavailable.
+		t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "true")
+
+		// Targeted single-registry logout (including scheme-prefixed form) must fail closed.
+		ns, err := ResolveNativeCredentialStoreForLogout(context.Background(), "mycli", "https://ghcr.io", false)
+		require.Error(t, err)
+		assert.Nil(t, ns)
+
+		// --all logout must also fail closed when any native-reg-* secret exists.
+		nsAll, errAll := ResolveNativeCredentialStoreForLogout(context.Background(), "mycli", "", true)
+		require.Error(t, errAll)
+		assert.Nil(t, nsAll)
+
+		// Unrelated metadata-only host without a native-reg-<host>.enc file can still be cleaned up.
+		nsOther, errOther := ResolveNativeCredentialStoreForLogout(context.Background(), "mycli", "quay.io", false)
+		require.NoError(t, errOther)
+		require.NotNil(t, nsOther)
+	})
+
+	t.Run("allows metadata-only registries.json cleanup when no targeted encrypted secret exists", func(t *testing.T) {
+		cfgHome := t.TempDir()
+		dataHome := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", cfgHome)
+		t.Setenv("XDG_DATA_HOME", dataHome)
+		t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "true")
+
+		plainStore := NewNativeCredentialStoreFor("mycli", nil)
+		require.NoError(t, plainStore.SetCredential("quay.io", "legacy-user", "legacy-pass", ""))
+
+		ns, err := ResolveNativeCredentialStoreForLogout(context.Background(), "mycli", "", true)
+		require.NoError(t, err)
+		require.NotNil(t, ns)
+		require.NoError(t, ns.DeleteAll())
+
+		entries, listErr := plainStore.ListCredentials()
+		require.NoError(t, listErr)
+		assert.Empty(t, entries)
+	})
+
+	t.Run("inspects custom WithSecretsDir context store instead of XDG_DATA_HOME when requireSecureKeyring rejects backend", func(t *testing.T) {
+		cfgHome := t.TempDir()
+		customSecretsDir := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", cfgHome)
+		t.Setenv("XDG_DATA_HOME", t.TempDir())
+		t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "false")
+
+		customStore, initErr := secrets.New(
+			secrets.WithBinaryName("mycli"),
+			secrets.WithSecretsDir(customSecretsDir),
+		)
+		require.NoError(t, initErr)
+		require.NoError(t, customStore.Set(context.Background(), "native-reg-ghcr.io", []byte("enc-val")))
+
+		t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "true")
+		ctx := secrets.WithStore(context.Background(), customStore)
+
+		ns, logoutErr := ResolveNativeCredentialStoreForLogout(ctx, "mycli", "ghcr.io", false)
+		require.Error(t, logoutErr)
+		assert.Nil(t, ns)
+
+		nsOther, otherErr := ResolveNativeCredentialStoreForLogout(ctx, "mycli", "quay.io", false)
+		require.NoError(t, otherErr)
+		require.NotNil(t, nsOther)
+	})
 }

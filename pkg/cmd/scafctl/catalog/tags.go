@@ -142,7 +142,7 @@ func runTags(ctx context.Context, opts *TagsOptions, outputOpts *kvx.OutputOptio
 	}
 
 	// Create credential store
-	credStore, err := catalog.NewCredentialStore(*lgr)
+	credStore, err := catalog.NewCredentialStoreFromContext(ctx, *lgr)
 	if err != nil {
 		lgr.V(1).Info("failed to create credential store, using anonymous auth", "error", err.Error())
 	}

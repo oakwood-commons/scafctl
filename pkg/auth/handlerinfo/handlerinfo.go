@@ -721,7 +721,18 @@ func listCatalogAuthHandlers(
 	if len(remoteCatalogs) == 0 {
 		return out
 	}
-	credStore, _ := catalog.NewCredentialStore(lgr)
+	credCtx := ctx
+	if binaryName != "" {
+		if s, ok := settings.FromContext(ctx); ok && s != nil {
+			sCopy := *s
+			sCopy.BinaryName = binaryName
+			credCtx = settings.IntoContext(credCtx, &sCopy)
+		} else {
+			credCtx = settings.IntoContext(credCtx, &settings.Run{BinaryName: binaryName})
+		}
+		credCtx = paths.WithAppName(credCtx, binaryName)
+	}
+	credStore, _ := catalog.NewCredentialStoreFromContext(credCtx, lgr)
 	seenCatalogs := make(map[string]bool, len(remoteCatalogs))
 	for _, catCfg := range remoteCatalogs {
 		if catCfg.URL == "" || !catCfg.ServesArtifactKind(config.CatalogArtifactKindAuthHandler) {

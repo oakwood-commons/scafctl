@@ -11,10 +11,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 
+	"github.com/go-logr/logr"
+	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 )
 
 // nativeCredentialFileName is the file name for the native credential store.
@@ -53,8 +59,8 @@ type nativeCredentialFile struct {
 	Registries map[string]NativeCredential `json:"registries"`
 }
 
-// NativeCredentialStore manages scafctl-native OCI registry credentials.
-// Credentials are stored at <XDG_CONFIG_HOME>/scafctl/registries.json.
+// NativeCredentialStore manages native OCI registry credentials.
+// Credentials are stored at <XDG_CONFIG_HOME>/<binary>/registries.json.
 // When a secrets store is available, passwords are stored encrypted there instead
 // of in the JSON file. Legacy entries with plaintext JSON passwords remain readable.
 type NativeCredentialStore struct {
@@ -65,24 +71,179 @@ type NativeCredentialStore struct {
 
 // NewNativeCredentialStore creates a new native credential store without an
 // encrypted secrets backend. Passwords fall back to the plaintext JSON field.
-// Callers that have access to a pre-configured secrets store (e.g. the shared
-// store created in root.go) should use NewNativeCredentialStoreWithSecretsStore
-// so that settings such as RequireSecureKeyring are honoured.
+// Callers that have access to a pre-configured secrets store should use
+// NewNativeCredentialStoreFor or ResolveNativeCredentialStoreForWrite so that
+// binary scoping and RequireSecureKeyring are honored.
 func NewNativeCredentialStore() *NativeCredentialStore {
-	return &NativeCredentialStore{
-		path: filepath.Join(paths.ConfigDir(), nativeCredentialFileName),
-	}
+	return NewNativeCredentialStoreFor("", nil)
 }
 
 // NewNativeCredentialStoreWithSecretsStore creates a new native credential store
-// using the provided, pre-configured secrets store for encrypted password storage.
-// Use this constructor whenever a secrets store is available so that centralised
-// security settings (RequireSecureKeyring, logger) are honoured.
+// for the default application config directory using the provided secrets store
+// for encrypted password storage.
 func NewNativeCredentialStoreWithSecretsStore(secretsStore secrets.Store) *NativeCredentialStore {
+	return NewNativeCredentialStoreFor("", secretsStore)
+}
+
+// NewNativeCredentialStoreFor creates a native credential store scoped to
+// binaryName and backed by secretsStore when non-nil. When binaryName is empty
+// or whitespace, paths.ConfigDir() is used; otherwise paths.ConfigDirFor
+// resolves <XDG_CONFIG_HOME>/<binaryName>/registries.json without mutating
+// process-global paths.SetAppName.
+func NewNativeCredentialStoreFor(binaryName string, secretsStore secrets.Store) *NativeCredentialStore {
+	trimmed := strings.TrimSpace(binaryName)
+	configDir := paths.ConfigDir()
+	if trimmed != "" {
+		configDir = paths.ConfigDirFor(settings.SanitizeBinaryName(trimmed))
+	}
 	return &NativeCredentialStore{
-		path:         filepath.Join(paths.ConfigDir(), nativeCredentialFileName),
+		path:         filepath.Join(configDir, nativeCredentialFileName),
 		secretsStore: secretsStore,
 	}
+}
+
+// ResolveNativeCredentialStoreForWrite returns a NativeCredentialStore scoped
+// to binaryName (or the binary name in ctx) for credential persistence. It
+// reuses a usable secrets.Store from ctx first, otherwise initializes a
+// fallback store with binaryName and effective requireSecureKeyring settings.
+// When requireSecureKeyring is enabled and no secure secrets store can be used,
+// it returns an error instead of falling back to plaintext JSON storage.
+func ResolveNativeCredentialStoreForWrite(ctx context.Context, binaryName string) (*NativeCredentialStore, error) {
+	binName := resolveNativeBinaryName(ctx, binaryName)
+	requireSecure := effectiveRequireSecureKeyringFromContext(ctx, binName)
+
+	if store := secrets.UsableContextStore(ctx, binName); store != nil {
+		if requireSecure && isInsecureKeyringBackend(store.KeyringBackend()) {
+			return nil, fmt.Errorf(
+				"OS keyring is unavailable and settings.requireSecureKeyring is enabled; insecure keyring backend %q cannot be used",
+				store.KeyringBackend(),
+			)
+		}
+		return NewNativeCredentialStoreFor(binName, store), nil
+	}
+
+	lgr := loggerFromContextOrDiscard(ctx)
+	ss, err := secrets.New(
+		secrets.WithBinaryName(binName),
+		secrets.WithRequireSecureKeyring(requireSecure),
+		secrets.WithLogger(lgr),
+	)
+	if err == nil {
+		return NewNativeCredentialStoreFor(binName, ss), nil
+	}
+	if requireSecure {
+		return nil, fmt.Errorf("initialize secrets store: %w", err)
+	}
+	lgr.V(1).Info("secrets store unavailable; native credentials will be stored as plaintext", "error", err)
+	return NewNativeCredentialStoreFor(binName, nil), nil
+}
+
+// ResolveNativeCredentialStoreForLogout returns a NativeCredentialStore scoped
+// to binaryName (or the binary name in ctx) for credential removal. It reuses
+// a usable secrets.Store from ctx first, otherwise attempts secrets.New with
+// binaryName and effective requireSecureKeyring settings. When the secrets
+// store cannot be opened, it inspects encrypted secret names on disk via
+// secrets.ListNamesReadOnly: if a targeted native-reg-* secret exists (or
+// directory inspection fails), it fails closed so logout does not orphan
+// encrypted secret files while reporting success; otherwise it returns a
+// metadata-only store so plaintext or metadata entries in registries.json can
+// still be cleaned up.
+func ResolveNativeCredentialStoreForLogout(ctx context.Context, binaryName, targetHost string, all bool) (*NativeCredentialStore, error) {
+	binName := resolveNativeBinaryName(ctx, binaryName)
+	requireSecure := effectiveRequireSecureKeyringFromContext(ctx, binName)
+
+	listCtx := ctx
+	if listCtx == nil {
+		listCtx = context.Background()
+	}
+
+	if store := secrets.UsableContextStore(ctx, binName); store != nil {
+		if !requireSecure || !isInsecureKeyringBackend(store.KeyringBackend()) {
+			return NewNativeCredentialStoreFor(binName, store), nil
+		}
+		names, listErr := store.List(listCtx)
+		if listErr != nil {
+			return nil, fmt.Errorf("inspecting encrypted secrets for logout: %w", listErr)
+		}
+		if hasTargetedNativeRegSecret(names, targetHost, all) {
+			return nil, fmt.Errorf(
+				"OS keyring is unavailable and settings.requireSecureKeyring is enabled; insecure keyring backend %q cannot remove encrypted credentials",
+				store.KeyringBackend(),
+			)
+		}
+		return NewNativeCredentialStoreFor(binName, nil), nil
+	}
+
+	lgr := loggerFromContextOrDiscard(ctx)
+	ss, err := secrets.New(
+		secrets.WithBinaryName(binName),
+		secrets.WithRequireSecureKeyring(requireSecure),
+		secrets.WithLogger(lgr),
+	)
+	if err == nil {
+		return NewNativeCredentialStoreFor(binName, ss), nil
+	}
+
+	names, listErr := secrets.ListNamesReadOnly(listCtx, secrets.WithBinaryName(binName))
+	if listErr != nil {
+		return nil, fmt.Errorf("initialize secrets store for logout: %w (inspecting encrypted secrets: %w)", err, listErr)
+	}
+	if hasTargetedNativeRegSecret(names, targetHost, all) {
+		return nil, fmt.Errorf("initialize secrets store to remove encrypted credentials: %w", err)
+	}
+
+	return NewNativeCredentialStoreFor(binName, nil), nil
+}
+
+func hasTargetedNativeRegSecret(names []string, targetHost string, all bool) bool {
+	if all {
+		for _, name := range names {
+			if strings.HasPrefix(name, nativeRegPasswordKeyPrefix) {
+				return true
+			}
+		}
+		return false
+	}
+	targetKey := nativeRegPasswordKeyPrefix + normalizeRegistryHost(targetHost)
+	return slices.Contains(names, targetKey)
+}
+
+func resolveNativeBinaryName(ctx context.Context, binaryName string) string {
+	if trimmed := strings.TrimSpace(binaryName); trimmed != "" {
+		return settings.SanitizeBinaryName(trimmed)
+	}
+	if ctx != nil {
+		if s, ok := settings.FromContext(ctx); ok && s != nil && strings.TrimSpace(s.BinaryName) != "" {
+			return settings.SanitizeBinaryName(strings.TrimSpace(s.BinaryName))
+		}
+		if app := strings.TrimSpace(paths.AppNameFromContext(ctx)); app != "" {
+			return settings.SanitizeBinaryName(app)
+		}
+	}
+	return settings.SanitizeBinaryName(strings.TrimSpace(paths.AppName()))
+}
+
+func effectiveRequireSecureKeyringFromContext(ctx context.Context, binName string) bool {
+	cfgRequireSecure := false
+	if ctx != nil {
+		if cfg := config.FromContext(ctx); cfg != nil {
+			cfgRequireSecure = cfg.Settings.RequireSecureKeyring
+		}
+	}
+	return secrets.EffectiveRequireSecureKeyring(binName, cfgRequireSecure)
+}
+
+func isInsecureKeyringBackend(backend string) bool {
+	return backend == secrets.KeyringBackendFile || backend == secrets.KeyringBackendEnv
+}
+
+func loggerFromContextOrDiscard(ctx context.Context) logr.Logger {
+	if ctx != nil {
+		if lgr := logger.FromContext(ctx); lgr != nil {
+			return *lgr
+		}
+	}
+	return logr.Discard()
 }
 
 // NewNativeCredentialStoreWithPath creates a native credential store at a custom path.
@@ -127,10 +288,10 @@ func (s *NativeCredentialStore) getCredentialLocked(host string) (*NativeCredent
 		passBytes, secretErr := s.secretsStore.Get(context.Background(), nativeRegPasswordKeyPrefix+normalized)
 		if secretErr == nil {
 			cred.Password = string(passBytes)
-		} else if !errors.Is(secretErr, secrets.ErrNotFound) {
+		} else if !errors.Is(secretErr, secrets.ErrNotFound) && !errors.Is(secretErr, secrets.ErrInvalidName) {
 			return nil, fmt.Errorf("retrieve encrypted password for %s: %w", host, secretErr)
 		}
-		// ErrNotFound: fall through to the plaintext JSON value (legacy migration path)
+		// ErrNotFound / ErrInvalidName: fall through to the plaintext JSON value (legacy migration path)
 	}
 
 	return &cred, nil
@@ -215,7 +376,9 @@ func (s *NativeCredentialStore) DeleteCredential(host string) error {
 	}
 
 	if s.secretsStore != nil {
-		_ = s.secretsStore.Delete(context.Background(), nativeRegPasswordKeyPrefix+normalized)
+		if err := s.secretsStore.Delete(context.Background(), nativeRegPasswordKeyPrefix+normalized); err != nil && !errors.Is(err, secrets.ErrNotFound) && !errors.Is(err, secrets.ErrInvalidName) {
+			return fmt.Errorf("delete encrypted password for %s: %w", host, err)
+		}
 	}
 	delete(creds.Registries, normalized)
 
@@ -274,9 +437,12 @@ func (s *NativeCredentialStore) DeleteAll() error {
 	// Remove encrypted passwords first before clearing the index.
 	if s.secretsStore != nil {
 		existing, err := s.load()
-		if err == nil {
-			for host := range existing.Registries {
-				_ = s.secretsStore.Delete(context.Background(), nativeRegPasswordKeyPrefix+host)
+		if err != nil {
+			return fmt.Errorf("load native credentials: %w", err)
+		}
+		for host := range existing.Registries {
+			if delErr := s.secretsStore.Delete(context.Background(), nativeRegPasswordKeyPrefix+host); delErr != nil && !errors.Is(delErr, secrets.ErrNotFound) && !errors.Is(delErr, secrets.ErrInvalidName) {
+				return fmt.Errorf("delete encrypted password for %s: %w", host, delErr)
 			}
 		}
 	}

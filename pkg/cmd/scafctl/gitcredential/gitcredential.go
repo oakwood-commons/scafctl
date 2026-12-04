@@ -87,17 +87,29 @@ func buildHelper(ctx context.Context, binName string, pflags *persistentFlags, r
 		return nil, fmt.Errorf("invalid configuration: %w", loadErr)
 	}
 
-	store := secrets.FromContext(ctx)
-	if store == nil && requireStore {
-		var cfg *config.Config
+	var cfgRequireSecure bool
+	if ctx != nil {
 		if c := config.FromContext(ctx); c != nil {
-			cfg = c
+			cfgRequireSecure = c.Settings.RequireSecureKeyring
 		}
-		var storeOpts []secrets.Option
-		if cfg != nil {
-			storeOpts = append(storeOpts, secrets.WithRequireSecureKeyring(cfg.Settings.RequireSecureKeyring))
+	}
+	requireSecure := secrets.EffectiveRequireSecureKeyring(binName, cfgRequireSecure)
+
+	store := secrets.UsableContextStore(ctx, binName)
+	if store != nil && requireSecure && (store.KeyringBackend() == secrets.KeyringBackendFile || store.KeyringBackend() == secrets.KeyringBackendEnv) {
+		if requireStore {
+			return nil, fmt.Errorf(
+				"initialize secrets store: OS keyring is unavailable and settings.requireSecureKeyring is enabled; insecure keyring backend %q cannot be used",
+				store.KeyringBackend(),
+			)
 		}
-		s, err := secrets.New(storeOpts...)
+		store = nil
+	}
+	if store == nil && requireStore {
+		s, err := secrets.New(
+			secrets.WithBinaryName(binName),
+			secrets.WithRequireSecureKeyring(requireSecure),
+		)
 		if err != nil {
 			return nil, fmt.Errorf("initialize secrets store: %w", err)
 		}
@@ -166,7 +178,7 @@ func commandGet(_ *settings.Run, ioStreams *terminal.IOStreams, binName string, 
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 
-			helper, storeInitErr := buildHelper(ctx, binName, pflags, secrets.FromContext(ctx) == nil)
+			helper, storeInitErr := buildHelper(ctx, binName, pflags, true)
 			if storeInitErr != nil {
 				if config.LoadErrorFromContext(ctx) != nil {
 					writeProtocolStderr(errOut, storeInitErr.Error())
@@ -246,7 +258,7 @@ func runProtocolMutation(
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
-	helper, err := buildHelper(ctx, binName, pflags, secrets.FromContext(ctx) == nil)
+	helper, err := buildHelper(ctx, binName, pflags, true)
 	if err != nil {
 		if config.LoadErrorFromContext(ctx) != nil {
 			writeProtocolStderr(errOut, err.Error())

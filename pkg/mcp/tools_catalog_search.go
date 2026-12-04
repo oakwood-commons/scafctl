@@ -233,11 +233,11 @@ func (s *Server) listRemoteCatalogs(catalogFilter string) []search.SolutionEntry
 }
 
 func (s *Server) buildRemoteCatalogs(catalogFilter string) []*catalog.RemoteCatalog {
-	return catalog.SelectSolutionRemoteCatalogs(s.resolveConfig(), catalogFilter, s.authReg, s.logger)
+	return catalog.SelectSolutionRemoteCatalogsWithContext(s.ctx, s.resolveConfig(), catalogFilter, s.authReg, s.logger)
 }
 
 func (s *Server) buildPluginRemoteCatalogs(catalogFilter string) ([]catalog.Catalog, bool) {
-	return catalog.SelectPluginRemoteCatalogs(s.resolveConfig(), catalogFilter, s.authReg, s.logger)
+	return catalog.SelectPluginRemoteCatalogsWithContext(s.ctx, s.resolveConfig(), catalogFilter, s.authReg, s.logger)
 }
 
 // listRegisteredCatalogs returns info about all configured catalogs.

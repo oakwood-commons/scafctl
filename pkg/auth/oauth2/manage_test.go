@@ -20,6 +20,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 type stubNameChecker struct {
@@ -896,4 +897,94 @@ func TestCommittedExampleCustomOAuth2HandlerYAML(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "custom-ar", cfg.Name)
 	require.NoError(t, ValidateConfig(cfg))
+}
+
+func TestAddCustomOAuth2_FallbackStoreHonorsBinaryNameAndRequireSecureKeyring(t *testing.T) {
+	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+	t.Cleanup(func() { zkeyring.MockInit() })
+
+	dataHome := t.TempDir()
+	cfgDir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dataHome)
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+
+	configPath := filepath.Join(cfgDir, "mycli", "config.yaml")
+
+	// <BINARY>_REQUIRE_SECURE_KEYRING=true fails closed on fallback store creation.
+	t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "true")
+	_, err := AddCustomOAuth2(context.Background(), AddOptions{
+		ConfigPath: configPath,
+		BinaryName: "mycli",
+		Entry: config.CustomOAuth2Config{
+			Name:        "quay",
+			TokenURL:    "https://quay.io/oauth/token",
+			ClientID:    "cid",
+			DefaultFlow: "client_credentials",
+		},
+		ReadClientSecretStdin: true,
+		ClientSecretReader:    strings.NewReader("my-secret\n"),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "requireSecureKeyring")
+
+	// With requireSecureKeyring disabled, fallback store scopes secret under <XDG_DATA_HOME>/mycli/secrets.
+	t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "false")
+	res, err := AddCustomOAuth2(context.Background(), AddOptions{
+		ConfigPath: configPath,
+		BinaryName: "mycli",
+		Entry: config.CustomOAuth2Config{
+			Name:        "quay",
+			TokenURL:    "https://quay.io/oauth/token",
+			ClientID:    "cid",
+			DefaultFlow: "client_credentials",
+		},
+		ReadClientSecretStdin: true,
+		ClientSecretReader:    strings.NewReader("my-secret\n"),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "quay-client-secret", res.StoredSecretName)
+	_, statErr := os.Stat(filepath.Join(dataHome, "mycli", "secrets", "quay-client-secret.enc"))
+	require.NoError(t, statErr)
+
+	// Insecure context store also fails closed when requireSecureKeyring is enabled.
+	insecureStore, err := secrets.New(secrets.WithBinaryName("mycli"))
+	require.NoError(t, err)
+	t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "true")
+	ctxWithInsecure := secrets.WithStore(context.Background(), insecureStore)
+	_, err = AddCustomOAuth2(ctxWithInsecure, AddOptions{
+		ConfigPath: configPath,
+		BinaryName: "mycli",
+		Force:      true,
+		Entry: config.CustomOAuth2Config{
+			Name:        "quay",
+			TokenURL:    "https://quay.io/oauth/token",
+			ClientID:    "cid",
+			DefaultFlow: "client_credentials",
+		},
+		ReadClientSecretStdin: true,
+		ClientSecretReader:    strings.NewReader("new-secret\n"),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "requireSecureKeyring")
+
+	// Insecure store passed directly via AddOptions.SecretStore also fails closed when requireSecureKeyring is enabled.
+	_, err = AddCustomOAuth2(context.Background(), AddOptions{
+		ConfigPath:  configPath,
+		BinaryName:  "mycli",
+		Force:       true,
+		SecretStore: insecureStore,
+		Entry: config.CustomOAuth2Config{
+			Name:        "quay-direct",
+			TokenURL:    "https://quay.io/oauth/token",
+			ClientID:    "cid",
+			DefaultFlow: "client_credentials",
+		},
+		ReadClientSecretStdin: true,
+		ClientSecretReader:    strings.NewReader("direct-secret\n"),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "requireSecureKeyring")
+	existsDirect, existsErr := insecureStore.Exists(context.Background(), "quay-direct-client-secret")
+	require.NoError(t, existsErr)
+	assert.False(t, existsDirect, "rejected insecure AddOptions.SecretStore must not persist client secret")
 }

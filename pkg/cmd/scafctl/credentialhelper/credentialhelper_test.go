@@ -11,11 +11,15 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/credentialhelper"
+	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 func TestCommandCredentialHelper_Construction(t *testing.T) {
@@ -61,7 +65,7 @@ func TestWriteError(t *testing.T) {
 }
 
 func TestCommandGet_Structure(t *testing.T) {
-	cmd := commandGet()
+	cmd := commandGet(nil)
 	require.NotNil(t, cmd)
 	assert.Equal(t, "get", cmd.Use)
 	assert.True(t, cmd.SilenceUsage)
@@ -96,7 +100,7 @@ func TestFormatGetError(t *testing.T) {
 }
 
 func TestCommandStore_Structure(t *testing.T) {
-	cmd := commandStore()
+	cmd := commandStore(nil)
 	require.NotNil(t, cmd)
 	assert.Equal(t, "store", cmd.Use)
 	assert.True(t, cmd.SilenceUsage)
@@ -104,7 +108,7 @@ func TestCommandStore_Structure(t *testing.T) {
 }
 
 func TestCommandErase_Structure(t *testing.T) {
-	cmd := commandErase()
+	cmd := commandErase(nil)
 	require.NotNil(t, cmd)
 	assert.Equal(t, "erase", cmd.Use)
 	assert.True(t, cmd.SilenceUsage)
@@ -112,7 +116,7 @@ func TestCommandErase_Structure(t *testing.T) {
 }
 
 func TestCommandList_Structure(t *testing.T) {
-	cmd := commandList()
+	cmd := commandList(nil)
 	require.NotNil(t, cmd)
 	assert.Equal(t, "list", cmd.Use)
 	assert.True(t, cmd.SilenceUsage)
@@ -148,4 +152,52 @@ func TestCommandCredentialHelper_UnknownSubcommandErrors(t *testing.T) {
 	cmd2.SilenceErrors = true
 	cmd2.SilenceUsage = true
 	assert.NoError(t, cmd2.Execute())
+}
+
+func TestNewHelper_ScopesNativeStoreToBinaryNameAndContextStore(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+
+	mockStore := secrets.NewMockStore()
+	ns := catalog.NewNativeCredentialStoreFor("mycli", mockStore)
+	require.NoError(t, ns.SetCredential("ghcr.io", "embed-user", "embed-pass", ""))
+
+	ctx := secrets.WithStore(context.Background(), mockStore)
+	ctx = settings.IntoContext(ctx, &settings.Run{BinaryName: "mycli"})
+
+	helper, err := newHelper(ctx)
+	require.NoError(t, err)
+
+	cred, err := helper.Get(ctx, "https://ghcr.io")
+	require.NoError(t, err)
+	assert.Equal(t, "embed-user", cred.Username)
+	assert.Equal(t, "embed-pass", cred.Secret)
+
+	// cliParams.BinaryName is also honored when settings are absent from ctx.
+	ctxNoSettings := secrets.WithStore(context.Background(), mockStore)
+	helperFromParams, err := newHelperWithParams(ctxNoSettings, &settings.Run{BinaryName: "mycli"})
+	require.NoError(t, err)
+	credFromParams, err := helperFromParams.Get(ctxNoSettings, "https://ghcr.io")
+	require.NoError(t, err)
+	assert.Equal(t, "embed-user", credFromParams.Username)
+}
+
+func TestNewHelper_RejectsInsecureContextStoreWhenRequireSecureKeyringEnabled(t *testing.T) {
+	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+	t.Cleanup(func() { zkeyring.MockInit() })
+
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "false")
+	insecureStore, err := secrets.New(secrets.WithBinaryName("mycli"))
+	require.NoError(t, err)
+
+	t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "")
+	cfg := &config.Config{}
+	cfg.Settings.RequireSecureKeyring = true
+	ctx := secrets.WithStore(context.Background(), insecureStore)
+	ctx = config.WithConfig(ctx, cfg)
+
+	_, err = newHelperWithParams(ctx, &settings.Run{BinaryName: "mycli"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "requireSecureKeyring")
 }
