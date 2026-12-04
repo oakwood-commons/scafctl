@@ -4354,3 +4354,114 @@ spec:
 	assert.Empty(t, plain.AuthHandlers)
 	assert.Empty(t, plain.Secrets)
 }
+
+// TestAPI_PreloadedPlugin_GrantsRefusedWhenExternalPluginsDisabled proves that
+// on a server that keeps external plugins disabled (the default), a solution
+// declaring grants for a plugin the server preloaded is refused with 403 and
+// the preloaded process stays in the pool for every other request. Replacing
+// it for the request would have been refused after the process was already
+// stopped, which lost the provider for every later request until the server
+// restarted.
+func TestAPI_PreloadedPlugin_GrantsRefusedWhenExternalPluginsDisabled(t *testing.T) {
+	catalogFetcher, err := catalog.NewPluginFetcher(logr.Discard(), nil, catalog.NewMockPluginSource(
+		official.CatalogName,
+		catalog.WithResolveFunc(func(_ context.Context, ref catalog.Reference) (catalog.ArtifactInfo, error) {
+			ref.Version = semver.MustParse("1.0.0")
+			return catalog.ArtifactInfo{Reference: ref, Catalog: official.CatalogName}, nil
+		}),
+	))
+	require.NoError(t, err)
+	fetcher := plugin.NewFetcher(plugin.FetcherConfig{
+		CatalogFetcher: catalogFetcher,
+		Cache:          plugin.NewCache(t.TempDir()),
+		Platform:       plugin.CurrentPlatform(),
+		Logger:         logr.Discard(),
+	})
+
+	cfg := &config.Config{
+		HTTPClient: loopbackHTTPClientConfig(),
+		APIServer:  config.APIServerConfig{APIVersion: settings.DefaultAPIVersion},
+	}
+	reg := provider.NewRegistry()
+	require.NoError(t, reg.Register(staticprovider.New()))
+	compositeReg := provider.NewCompositeRegistryFromBase(reg)
+
+	pool := plugin.NewVersionPool(context.Background(), fetcher, compositeReg,
+		plugin.WithVersionPoolIdleTimeout(0),
+		plugin.WithVersionPoolDisableExternal(!cfg.APIServer.Plugins.AllowExternal),
+	)
+	t.Cleanup(pool.Shutdown)
+	pool.Adopt(
+		identity.NewPluginIdentity("preloaded-plugin", official.CatalogName),
+		semver.MustParse("1.0.0"),
+		nil,
+		solution.PluginDependency{Name: "preloaded-plugin", Kind: solution.PluginKindProvider, Catalog: official.CatalogName},
+		nil,
+	)
+
+	srv, err := api.NewServer(
+		api.WithServerConfig(cfg),
+		api.WithServerVersion("test-dev"),
+		api.WithServerRegistry(reg),
+		api.WithServerCompositeRegistry(compositeReg),
+		api.WithServerPluginPool(pool),
+		api.WithServerPluginFetcher(fetcher),
+		api.WithServerOfficialProviders(official.NewRegistry()),
+	)
+	require.NoError(t, err)
+	apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &cfg.APIServer, logr.Discard())
+	require.NoError(t, err)
+	srv.SetAPIRouter(apiRouter)
+	srv.InitAPI()
+	endpoints.RegisterAll(srv.API(), srv.Router(), srv.HandlerCtx())
+	ts := httptest.NewServer(srv.Router())
+	t.Cleanup(ts.Close)
+
+	solutionWith := func(grants string) string {
+		return serveBuiltinSolutionYAML(t, `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: preloaded-plugin-grants
+  version: 1.0.0
+bundle:
+  plugins:
+    - name: preloaded-plugin
+      kind: provider
+      version: "^1.0.0"
+`+grants+`
+spec:
+  resolvers:
+    value:
+      type: string
+      resolve:
+        with:
+          - provider: preloaded-plugin
+            inputs:
+              operation: get
+`)
+	}
+	e := httpexpect.Default(t, ts.URL)
+
+	e.POST("/v1/solutions/run").
+		WithJSON(map[string]any{"path": solutionWith("      authHandlers: [github]"), "lockMode": "bestEffort"}).
+		Expect().
+		Status(http.StatusForbidden).
+		Body().Contains("external plugins disabled")
+
+	stats := pool.Stats()
+	assert.Equal(t, 1, stats.Total, "the preloaded process must still be in the pool")
+	assert.Equal(t, 1, stats.Idle)
+	assert.Equal(t, 0, stats.Evicted, "it must not have been stopped to make room for a replacement the policy forbids")
+
+	// A solution that declares no grants is not refused for its grants: the pool
+	// still hands it the preloaded process. The stand-in process registers no
+	// provider, so the run fails further on, for a reason other than the pool.
+	e.POST("/v1/solutions/run").
+		WithJSON(map[string]any{"path": solutionWith(""), "lockMode": "bestEffort"}).
+		Expect().
+		Body().NotContains("external plugins disabled")
+
+	stats = pool.Stats()
+	assert.Equal(t, 1, stats.Total)
+	assert.Equal(t, 0, stats.Evicted)
+}
