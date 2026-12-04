@@ -472,6 +472,9 @@ func createExpandedAction(
 				expanded.MaterializedInputs["env"] = MergeEnvMap(staticEnv, expanded.HasActionEnvOverride, expanded.ActionEnvOverride)
 			}
 		}
+		if err := recordDeferredWorkflowEnvPreview(expanded, action, opts.Calls, envMat.raw); err != nil {
+			return nil, err
+		}
 	}
 
 	return expanded, nil
@@ -1035,4 +1038,71 @@ func conditionReferencesActions(when *spec.Condition, aliasNames []string) bool 
 	}
 
 	return false
+}
+
+func recordDeferredWorkflowEnvPreview(
+	expanded *ExpandedAction,
+	action *Action,
+	calls map[string]*spec.Call,
+	wfEnv map[string]*spec.ValueRef,
+) error {
+	if expanded == nil || len(wfEnv) == 0 || !WorkflowEnvHasDeferred(wfEnv) {
+		return nil
+	}
+	overridden := make(map[string]bool)
+	if expanded.HasActionEnvOverride {
+		switch typed := expanded.ActionEnvOverride.(type) {
+		case map[string]any:
+			for k := range typed {
+				overridden[k] = true
+			}
+		case map[string]string:
+			for k := range typed {
+				overridden[k] = true
+			}
+		default:
+			if expanded.ActionEnvOverride != nil {
+				return nil
+			}
+		}
+	}
+	if action != nil && action.Inputs != nil && action.Inputs["env"] != nil {
+		if litMap, ok := action.Inputs["env"].Literal.(map[string]any); ok {
+			for k := range litMap {
+				overridden[k] = true
+			}
+		}
+	}
+	if action != nil && action.HasCall() && calls != nil {
+		if def := calls[action.Call]; def != nil && def.Inputs != nil && def.Inputs["env"] != nil {
+			if litMap, ok := def.Inputs["env"].Literal.(map[string]any); ok {
+				for k := range litMap {
+					overridden[k] = true
+				}
+			}
+		}
+	}
+
+	keys := make([]string, 0, len(wfEnv))
+	for k := range wfEnv {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	for _, k := range keys {
+		vr := wfEnv[k]
+		if overridden[k] || !WorkflowEnvValueIsDeferred(vr) {
+			continue
+		}
+		dv, err := materializeDeferredWithIter(vr, nil)
+		if err != nil {
+			return fmt.Errorf("failed to defer workflow.env.%s: %w", k, err)
+		}
+		dv.WorkflowEnvEntry = true
+		if expanded.DeferredInputs == nil {
+			expanded.DeferredInputs = make(map[string]*DeferredValue)
+		}
+		expanded.DeferredInputs["env."+k] = dv
+	}
+	return nil
 }

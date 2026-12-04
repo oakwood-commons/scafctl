@@ -792,3 +792,69 @@ func BenchmarkBuildGraph_WorkflowEnv(b *testing.B) {
 		_, _ = BuildGraph(ctx, w, resolverData, opts)
 	}
 }
+
+func TestBuildGraph_DeferredWorkflowEnvRecordedInDeferredInputs(t *testing.T) {
+	t.Parallel()
+
+	wf := &Workflow{
+		Env: map[string]*spec.ValueRef{
+			"STATIC_VAR": strLiteralRef("1"),
+			"WORK_DIR":   celExprRef("__cwd"),
+			"CUSTOM_DIR": celExprRef("__cwd + '/ignored'"),
+		},
+		Actions: map[string]*Action{
+			"build": {
+				Provider: "exec",
+				Inputs: map[string]*spec.ValueRef{
+					"command": strLiteralRef("go build"),
+					"env": strLiteralRef(map[string]any{
+						"CUSTOM_DIR": "/explicit",
+					}),
+				},
+			},
+		},
+	}
+
+	g, err := BuildGraph(context.Background(), wf, map[string]any{}, nil)
+	require.NoError(t, err)
+	ea := g.Actions["build"]
+	require.NotNil(t, ea)
+
+	// Static workflow.env + explicit override materialized at plan time.
+	assert.Equal(t, map[string]any{
+		"STATIC_VAR": "1",
+		"CUSTOM_DIR": "/explicit",
+	}, ea.MaterializedInputs["env"])
+
+	// Non-overridden deferred workflow.env entry is surfaced in DeferredInputs for dry-run / graph previews.
+	require.Contains(t, ea.DeferredInputs, "env.WORK_DIR")
+	assert.Equal(t, "__cwd", ea.DeferredInputs["env.WORK_DIR"].Summary())
+	assert.True(t, ea.DeferredInputs["env.WORK_DIR"].Deferred)
+	assert.NotContains(t, ea.DeferredInputs, "env.CUSTOM_DIR")
+
+	// Runtime Executor resolves WORK_DIR into inputs["env"] without injecting a top-level "env.WORK_DIR" input.
+	var capturedInputs map[string]any
+	reg := newMockRegistry()
+	reg.Register("exec", &envCaptureProvider{
+		name:       "exec",
+		acceptsEnv: true,
+		onExec: func(inputs map[string]any) (*provider.Output, error) {
+			capturedInputs = inputs
+			return &provider.Output{Data: map[string]any{"exitCode": 0}}, nil
+		},
+	})
+	exec := NewExecutor(
+		WithRegistry(reg),
+		WithCwd("/repo/work"),
+		WithResolverData(map[string]any{}),
+	)
+	res, runErr := exec.Execute(context.Background(), wf)
+	require.NoError(t, runErr)
+	require.Equal(t, ExecutionSucceeded, res.FinalStatus)
+	assert.NotContains(t, capturedInputs, "env.WORK_DIR")
+	assert.Equal(t, map[string]any{
+		"STATIC_VAR": "1",
+		"WORK_DIR":   "/repo/work",
+		"CUSTOM_DIR": "/explicit",
+	}, capturedInputs["env"])
+}

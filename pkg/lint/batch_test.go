@@ -247,3 +247,40 @@ func BenchmarkExpandTargets(b *testing.B) {
 		_, _ = ExpandTargets(ctx, []string{"."}, nil, "scafctl")
 	}
 }
+
+func TestFixBatch_DryRunDiffAndWrite(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	solPath := filepath.Join(dir, "solution.yaml")
+	rawSol := []byte("apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: batch-fix-test\n  version: 1.0.0\n  description: Batch fix domain test\nspec:\n  resolvers:\n    my-service-name:\n      description: Service name\n      type: string\n      resolve:\n        with:\n          - provider: static\n            inputs:\n              value: hello\n")
+	require.NoError(t, os.WriteFile(solPath, rawSol, 0o600))
+
+	ctx := provider.WithWorkingDirectory(context.Background(), dir)
+	expanded, err := ExpandTargets(ctx, []string{dir}, nil, "scafctl")
+	require.NoError(t, err)
+
+	// 1. Diff preview leaves file untouched on disk and emits unified diff.
+	diffRes, err := FixBatch(ctx, expanded, BatchFixConfig{Diff: true}, nil)
+	require.NoError(t, err)
+	assert.True(t, diffRes.AnyChanged)
+	assert.GreaterOrEqual(t, diffRes.TotalApplied, 1)
+	assert.NotEmpty(t, diffRes.Diffs)
+
+	diskAfterDiff, err := os.ReadFile(solPath)
+	require.NoError(t, err)
+	assert.Equal(t, rawSol, diskAfterDiff)
+
+	// 2. Write mode applies fix atomically and returns residual summary without panicking on nil registry.
+	writeRes, err := FixBatch(ctx, expanded, BatchFixConfig{Write: true, BaseDir: dir}, nil)
+	require.NoError(t, err)
+	assert.True(t, writeRes.AnyChanged)
+	assert.GreaterOrEqual(t, writeRes.TotalApplied, 1)
+	require.NotNil(t, writeRes.Residual)
+	assert.Equal(t, 1, writeRes.Residual.TotalFiles)
+	require.Len(t, writeRes.Residual.Files, 1)
+
+	diskAfterWrite, err := os.ReadFile(solPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(diskAfterWrite), "myServiceName:")
+}

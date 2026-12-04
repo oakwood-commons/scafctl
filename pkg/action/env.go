@@ -235,13 +235,11 @@ func MergeEnvMap(baseEnv map[string]any, hasOverride bool, overrideVal any) any 
 	}
 	switch typed := overrideVal.(type) {
 	case map[string]any:
-		merged := make(map[string]any, len(baseEnv)+len(typed))
-		maps.Copy(merged, baseEnv)
+		merged := maps.Clone(baseEnv)
 		maps.Copy(merged, typed)
 		return merged
 	case map[string]string:
-		merged := make(map[string]any, len(baseEnv)+len(typed))
-		maps.Copy(merged, baseEnv)
+		merged := maps.Clone(baseEnv)
 		for k, v := range typed {
 			merged[k] = v
 		}

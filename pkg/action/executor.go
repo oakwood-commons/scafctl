@@ -1562,7 +1562,7 @@ func (e *Executor) resolveInputsWithMode(
 		additionalVars := e.buildAdditionalVars(aliasMap)
 
 		for name, deferredVal := range action.DeferredInputs {
-			if deferredVal == nil || !deferredVal.IsDeferred() {
+			if deferredVal == nil || !deferredVal.IsDeferred() || deferredVal.WorkflowEnvEntry {
 				continue
 			}
 
@@ -1686,7 +1686,7 @@ func mergeStaticAndDeferredWorkflowEnv(staticEnv, deferredEnv map[string]any) ma
 	if len(staticEnv) == 0 && len(deferredEnv) == 0 {
 		return map[string]any{}
 	}
-	merged := make(map[string]any, len(staticEnv)+len(deferredEnv))
+	merged := make(map[string]any, len(staticEnv))
 	maps.Copy(merged, staticEnv)
 	maps.Copy(merged, deferredEnv)
 	return merged
