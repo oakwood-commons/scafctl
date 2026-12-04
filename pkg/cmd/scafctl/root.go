@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"text/template"
 	"time"
@@ -390,6 +391,8 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 		configPath         = opts.ConfigPath
 		cwdFlag            string
 		authProfileFlag    string
+		allowProvidersFlag []string
+		denyProvidersFlag  []string
 		debugFlag          bool
 		logFormat          = "console"
 		logFile            string
@@ -516,6 +519,16 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			if envPrefix != config.EnvPrefix {
 				configOpts = append(configOpts, config.WithEnvPrefix(envPrefix))
 			}
+			allowProvidersChanged := execCmd.Flags().Changed("allow-providers") || cCmd.PersistentFlags().Changed("allow-providers")
+			denyProvidersChanged := execCmd.Flags().Changed("deny-providers") || cCmd.PersistentFlags().Changed("deny-providers")
+			if allowProvidersChanged || denyProvidersChanged {
+				configOpts = append(configOpts, config.WithCLIProviderPolicy(
+					allowProvidersChanged,
+					allowProvidersFlag,
+					denyProvidersChanged,
+					denyProvidersFlag,
+				))
+			}
 			effectiveConfigPath := configPath
 			if effectiveConfigPath == "" && isReadOnlyDiag {
 				effectiveConfigPath = filepath.Join(paths.ConfigHome(), binaryName, paths.ConfigFileName)
@@ -537,6 +550,18 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 						DisableOfficialProviders:    opts.DisableOfficialProviders,
 						DisableOfficialAuthHandlers: opts.DisableOfficialAuthHandlers,
 					},
+					Providers: mgr.ParsedProviders(),
+				}
+				if allowProvidersChanged {
+					cfg.Providers.Allowed = slices.Clone(allowProvidersFlag)
+					cfg.Providers.PolicySources.Allowed = "--allow-providers"
+				}
+				if denyProvidersChanged {
+					cfg.Providers.Denied = slices.Clone(denyProvidersFlag)
+					cfg.Providers.PolicySources.Denied = "--deny-providers"
+				}
+				if lockedErr := config.ApplyLockedProvidersEnv(envPrefix, &cfg.Providers); lockedErr != nil && configLoadErr == nil {
+					configLoadErr = lockedErr
 				}
 			}
 
@@ -743,6 +768,33 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			})
 			if len(opts.ConfigDefaults) > 0 {
 				ctx = config.WithBaseDefaults(ctx, opts.ConfigDefaults)
+			}
+
+			// Validate CLI provider policy flags immediately so explicit flag typos
+			// exit with an actionable error instead of running with fallback defaults.
+			if allowProvidersChanged || denyProvidersChanged {
+				cliPolicy := config.ProvidersPolicyConfig{}
+				if allowProvidersChanged {
+					cliPolicy.Allowed = slices.Clone(allowProvidersFlag)
+				}
+				if denyProvidersChanged {
+					cliPolicy.Denied = slices.Clone(denyProvidersFlag)
+				}
+				for i := range cliPolicy.Allowed {
+					if trimmed := strings.TrimSpace(cliPolicy.Allowed[i]); trimmed != "" {
+						cliPolicy.Allowed[i] = trimmed
+					}
+				}
+				for i := range cliPolicy.Denied {
+					if trimmed := strings.TrimSpace(cliPolicy.Denied[i]); trimmed != "" {
+						cliPolicy.Denied[i] = trimmed
+					}
+				}
+				if cliErr := cliPolicy.Validate(); cliErr != nil {
+					cleanup()
+					w.ErrorWithExit(fmt.Sprintf("invalid provider policy flag: %v", cliErr))
+					return
+				}
 			}
 
 			// Validate auth profile names in config
@@ -1234,6 +1286,8 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 	cCmd.PersistentFlags().String("otel-endpoint", "", "OpenTelemetry OTLP exporter endpoint (e.g. localhost:4317). Overrides OTEL_EXPORTER_OTLP_ENDPOINT")
 	cCmd.PersistentFlags().BoolVar(&otelInsecure, "otel-insecure", false, "Disable TLS for OTLP connection (development only)")
 	cCmd.PersistentFlags().StringVar(&authProfileFlag, "auth-profile", "", "Override the auth profile for all auth operations (e.g. work, personal)")
+	cCmd.PersistentFlags().StringSliceVar(&allowProvidersFlag, "allow-providers", nil, "Restrict execution to the listed built-in or plugin providers (comma-separated or repeatable; supports bare names and catalog/name patterns)")
+	cCmd.PersistentFlags().StringSliceVar(&denyProvidersFlag, "deny-providers", nil, "Block the listed built-in or plugin providers from executing (comma-separated or repeatable; always takes precedence over --allow-providers)")
 
 	if err := cCmd.PersistentFlags().MarkHidden("pprof"); err != nil {
 		return nil, func() {}

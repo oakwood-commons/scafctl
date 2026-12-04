@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/solutionprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/executionregistry"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -92,7 +94,20 @@ func fetchAndRegisterIntoComposite(
 		}
 	}
 
-	fetchResults, fetchErr := fetchDependencies(ctx, deps, lockPlugins, cfg.pluginFetcher.FetchPlugin)
+	runtimePolicy, policyErr := solutionprovider.ResolveRuntimeProviderPolicy(ctx, config.FromContext(ctx), cfg.officialProviders)
+	if policyErr != nil {
+		return nil, nil, policyErr
+	}
+	fetchCtx := ctx
+	if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+		if len(runtimePolicy.AllowedCatalogs()) > 0 {
+			allowedIdx := catalogindex.FromConfig(config.FromContext(ctx)).WithAllowed(runtimePolicy.AllowedCatalogs())
+			fetchCtx = catalogindex.WithIndex(fetchCtx, catalogindex.FromContext(ctx).Layer(allowedIdx))
+		}
+		fetchCtx = plugin.WithFetchedPluginCheck(fetchCtx, runtimePolicy.CheckFetchedPlugin)
+	}
+
+	fetchResults, fetchErr := fetchDependencies(fetchCtx, deps, lockPlugins, cfg.pluginFetcher.FetchPlugin)
 	if fetchErr != nil {
 		return nil, nil, fmt.Errorf("auto-fetching plugins: %w", fetchErr)
 	}
@@ -100,8 +115,25 @@ func fetchAndRegisterIntoComposite(
 	// Backfill the resolved catalog onto each catalogless dep before
 	// registration so downstream routing keys on the concrete catalog.
 	for _, i := range catalogless {
-		if fetchResults[i].Catalog != "" {
+		if i < len(fetchResults) && i < len(deps) && fetchResults[i].Catalog != "" {
 			deps[i].Catalog = fetchResults[i].Catalog
+		}
+	}
+
+	if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+		for i := range fetchResults {
+			var dep solution.PluginDependency
+			if i < len(deps) {
+				dep = deps[i]
+			}
+			if err := runtimePolicy.CheckFetchedPlugin(dep, fetchResults[i]); err != nil {
+				for j := range fetchResults {
+					if fetchResults[j].Release != nil {
+						fetchResults[j].Release()
+					}
+				}
+				return nil, nil, err
+			}
 		}
 	}
 

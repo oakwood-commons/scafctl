@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
+	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/credentials"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
@@ -157,14 +158,22 @@ func (s *Server) requestContext(ctx context.Context) (context.Context, context.C
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	hasCallerConfig := config.FromContext(ctx) != nil
+	hasCallerConfig := config.FromContext(ctx) != nil && (s == nil || ctx != s.ctx)
+	hasCallerLoadErr := (s == nil || ctx != s.ctx) && config.LoadErrorFromContext(ctx) != nil
 	hasCallerProfile := auth.ProfileFromContext(ctx) != "" || auth.IsProfileResolved(ctx)
 
 	out, cancel := fallbackContext(ctx, s.ctx)
 	if !hasCallerConfig {
 		if s.cfgReloader != nil {
-			if cfg := s.cfgReloader.Config(); cfg != nil {
+			cfg, loadErr := s.cfgReloader.ConfigWithError()
+			if cfg != nil {
 				out = config.WithConfig(out, cfg)
+				out = catalogindex.WithIndex(out, catalogindex.FromConfig(cfg).Layer(catalogindex.FromContext(out)))
+			}
+			if loadErr != nil {
+				out = config.WithLoadError(out, loadErr)
+			} else if !hasCallerLoadErr {
+				out = config.ClearLoadError(out)
 			}
 		} else if s.config != nil {
 			out = config.WithConfig(out, s.config)
@@ -190,8 +199,15 @@ func (s *Server) contextWithCwd(cwd string) (context.Context, error) {
 	}
 	baseCtx := redact.WithTracker(base, redact.NewTracker())
 	if s.cfgReloader != nil {
-		if cfg := s.cfgReloader.Config(); cfg != nil {
+		cfg, loadErr := s.cfgReloader.ConfigWithError()
+		if cfg != nil {
 			baseCtx = config.WithConfig(baseCtx, cfg)
+			baseCtx = catalogindex.WithIndex(baseCtx, catalogindex.FromConfig(cfg).Layer(catalogindex.FromContext(baseCtx)))
+		}
+		if loadErr != nil {
+			baseCtx = config.WithLoadError(baseCtx, loadErr)
+		} else {
+			baseCtx = config.ClearLoadError(baseCtx)
 		}
 	} else if s.config != nil {
 		baseCtx = config.WithConfig(baseCtx, s.config)

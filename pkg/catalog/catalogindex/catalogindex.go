@@ -17,7 +17,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
@@ -514,4 +516,128 @@ func (idx *Index) CheckPluginAllowed(alias, pluginName string) error {
 		return nil
 	}
 	return catalog.CheckPluginPolicy(idx.pluginPolicies, alias, pluginName)
+}
+
+// Layer returns a new Index combining idx's catalog topology and restrictions
+// with overlay's catalog topology and restrictions without mutating either.
+//
+// Topology preserves idx's priority order when non-empty and appends any
+// identities from overlay not yet indexed; when idx has no topology, overlay's
+// topology is used. Allowlists and per-catalog plugin policies are intersected
+// so neither side can widen restrictions configured on the other.
+func (idx *Index) Layer(overlay *Index) *Index {
+	if idx == nil {
+		return overlay
+	}
+	if overlay == nil {
+		return idx
+	}
+
+	out := newIndex()
+	if len(idx.ordered) > 0 {
+		for _, id := range idx.ordered {
+			out.add(id)
+		}
+		for _, id := range overlay.ordered {
+			out.addIfAbsent(id)
+		}
+	} else {
+		for _, id := range overlay.ordered {
+			out.add(id)
+		}
+	}
+
+	out.allowed = intersectAllowedMaps(idx.allowed, overlay.allowed)
+	out.pluginPolicies = intersectPluginPolicies(idx.pluginPolicies, overlay.pluginPolicies)
+	return out
+}
+
+func (idx *Index) addIfAbsent(id CatalogIdentity) {
+	aliasKey := strings.ToLower(id.Alias)
+	if aliasKey != "" {
+		if _, exists := idx.byAlias[aliasKey]; exists {
+			return
+		}
+	}
+	canonKey := normKey(id.Canonical, id.Kind)
+	if canonKey != "" {
+		if _, exists := idx.byCanonical[canonKey]; exists {
+			return
+		}
+	}
+	idx.add(id)
+}
+
+func intersectAllowedMaps(a, b map[string]bool) map[string]bool {
+	switch {
+	case a == nil && b == nil:
+		return nil
+	case a == nil:
+		return maps.Clone(b)
+	case b == nil:
+		return maps.Clone(a)
+	default:
+		inter := make(map[string]bool)
+		for k, ok := range a {
+			if ok && b[k] {
+				inter[k] = true
+			}
+		}
+		return inter
+	}
+}
+
+func clonePluginPolicies(src map[string]catalog.PluginPolicy) map[string]catalog.PluginPolicy {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string]catalog.PluginPolicy, len(src))
+	for k, p := range src {
+		dst[k] = catalog.PluginPolicy{
+			AllowAll: p.AllowAll,
+			Plugins:  slices.Clone(p.Plugins),
+		}
+	}
+	return dst
+}
+
+func intersectPluginPolicies(a, b map[string]catalog.PluginPolicy) map[string]catalog.PluginPolicy {
+	switch {
+	case len(a) == 0 && len(b) == 0:
+		return nil
+	case len(a) == 0:
+		return clonePluginPolicies(b)
+	case len(b) == 0:
+		return clonePluginPolicies(a)
+	default:
+		merged := make(map[string]catalog.PluginPolicy)
+		for k, pa := range a {
+			pb, ok := b[k]
+			if !ok {
+				continue
+			}
+			switch {
+			case pa.AllowAll && pb.AllowAll:
+				merged[k] = catalog.PluginPolicy{AllowAll: true}
+			case pa.AllowAll:
+				merged[k] = catalog.PluginPolicy{Plugins: slices.Clone(pb.Plugins)}
+			case pb.AllowAll:
+				merged[k] = catalog.PluginPolicy{Plugins: slices.Clone(pa.Plugins)}
+			default:
+				var inter []string
+				for _, name := range pa.Plugins {
+					if slices.Contains(pb.Plugins, name) {
+						inter = append(inter, name)
+					}
+				}
+				merged[k] = catalog.PluginPolicy{Plugins: inter}
+			}
+		}
+		if len(merged) == 0 {
+			for k := range a {
+				merged[k] = catalog.PluginPolicy{}
+			}
+		}
+		return merged
+	}
 }

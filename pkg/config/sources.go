@@ -148,7 +148,14 @@ func (m *Manager) envKeysToDotted() map[string]bool {
 		if trimmed == "" {
 			continue
 		}
-		out[strings.ToLower(strings.ReplaceAll(trimmed, "_", "."))] = true
+		dotted := strings.ToLower(strings.ReplaceAll(trimmed, "_", "."))
+		out[dotted] = true
+		switch dotted {
+		case "providers.allow.external":
+			out["providers.allowexternal"] = true
+		case "providers.allowed.catalogs":
+			out["providers.allowedcatalogs"] = true
+		}
 	}
 	return out
 }

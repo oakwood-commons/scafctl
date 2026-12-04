@@ -349,6 +349,25 @@ func TestDiscoverCachedProviders_And_ProbeCachedProviderDescriptor(t *testing.T)
 	assert.Empty(t, DiscoverCachedProviders(context.Background(), CachedProviderProbeConfig{Pool: disabledPool, BinaryName: "mycli"}, nil))
 	_, extErr := ProbeCachedProviderDescriptor(context.Background(), "echo", CachedProviderProbeConfig{Pool: disabledPool, BinaryName: "mycli"})
 	require.ErrorIs(t, extErr, ErrExternalDisabled)
+
+	// Without a pool, WithFetchedPluginCheck rejects excluded cached plugins BEFORE probing binaries.
+	_, err = cache.Put("corrupt-unprobed", "1.0.0", platform, []byte("not-an-executable"))
+	require.NoError(t, err)
+	var checkedNames []string
+	rejectCtx := WithFetchedPluginCheck(context.Background(), func(dep solution.PluginDependency, _ FetchResult) error {
+		checkedNames = append(checkedNames, dep.Name)
+		return ErrPluginDenied
+	})
+	assert.Empty(t, DiscoverCachedProviders(rejectCtx, CachedProviderProbeConfig{
+		BinaryName: "mycli",
+		Logger:     logr.Discard(),
+	}, nil))
+	assert.Contains(t, checkedNames, "corrupt-unprobed")
+	_, ctxDeniedErr := ProbeCachedProviderDescriptor(rejectCtx, "corrupt-unprobed", CachedProviderProbeConfig{
+		BinaryName: "mycli",
+		Logger:     logr.Discard(),
+	})
+	require.ErrorIs(t, ctxDeniedErr, ErrPluginDenied)
 }
 
 func TestPool_EnsureProvider_ConcurrentCacheSpawnDedup(t *testing.T) {
@@ -392,4 +411,233 @@ func BenchmarkSelectProviderDependency(b *testing.B) {
 	for b.Loop() {
 		_, _ = SelectProviderDependency("acme-custom", "1.0.0", nil, officialReg)
 	}
+}
+
+type remoteMockPluginSource struct {
+	mockPluginSource
+}
+
+func (r remoteMockPluginSource) Registry() string   { return r.m.name + ".example.com" }
+func (r remoteMockPluginSource) Repository() string { return "plugins" }
+
+func (r remoteMockPluginSource) Store(ctx context.Context, ref catalog.Reference, content, bundle []byte, annotations map[string]string, force bool, extra ...catalog.Layer) (catalog.ArtifactInfo, error) {
+	return r.m.Store(ctx, ref, content, bundle, annotations, force, extra...)
+}
+
+func (r remoteMockPluginSource) Fetch(ctx context.Context, ref catalog.Reference) ([]byte, catalog.ArtifactInfo, error) {
+	return r.m.Fetch(ctx, ref)
+}
+
+func (r remoteMockPluginSource) FetchWithBundle(ctx context.Context, ref catalog.Reference) ([]byte, []byte, catalog.ArtifactInfo, error) {
+	return r.m.FetchWithBundle(ctx, ref)
+}
+
+func (r remoteMockPluginSource) FetchWithLayer(ctx context.Context, ref catalog.Reference, mediaTypes ...string) ([]byte, map[string][]byte, catalog.ArtifactInfo, error) {
+	return r.m.FetchWithLayer(ctx, ref, mediaTypes...)
+}
+
+func (r remoteMockPluginSource) Resolve(ctx context.Context, ref catalog.Reference) (catalog.ArtifactInfo, error) {
+	return r.m.Resolve(ctx, ref)
+}
+
+func (r remoteMockPluginSource) List(ctx context.Context, kind catalog.ArtifactKind, name string) ([]catalog.ArtifactInfo, error) {
+	return r.m.List(ctx, kind, name)
+}
+
+func (r remoteMockPluginSource) Exists(ctx context.Context, ref catalog.Reference) (bool, error) {
+	return r.m.Exists(ctx, ref)
+}
+
+func (r remoteMockPluginSource) Delete(ctx context.Context, ref catalog.Reference) error {
+	return r.m.Delete(ctx, ref)
+}
+
+func TestPool_CachedResolveConfig_PreservesFetcherRestrictions(t *testing.T) {
+	t.Parallel()
+
+	appCfg := &config.Config{
+		Catalogs: []config.CatalogConfig{
+			{Name: "trusted", Type: config.CatalogTypeOCI, URL: "oci://trusted.example.com/plugins"},
+			{Name: "untrusted", Type: config.CatalogTypeOCI, URL: "oci://untrusted.example.com/plugins"},
+		},
+	}
+	catFetcher, err := catalog.BuildPluginFetcher(appCfg, nil, logr.Discard())
+	require.NoError(t, err)
+
+	cache := NewCache(t.TempDir())
+	fetcher := NewFetcher(FetcherConfig{
+		CatalogFetcher:  catFetcher,
+		Cache:           cache,
+		AllowedCatalogs: []string{"trusted"},
+		PerCatalogArtifacts: map[string]catalog.PluginPolicy{
+			"trusted": {Plugins: []string{"allowed-prov"}},
+		},
+		Logger: logr.Discard(),
+	})
+
+	untrustedID, ok := fetcher.CatalogIndex().IdentityForAlias("untrusted")
+	require.True(t, ok)
+	trustedID, ok := fetcher.CatalogIndex().IdentityForAlias("trusted")
+	require.True(t, ok)
+
+	_, err = cache.Put(PluginCacheKey("allowed-prov", solution.PluginKindProvider), "1.0.0", CurrentPlatform(), []byte("untrusted-bin"), WithRegistryHash(untrustedID.RegistryHash()))
+	require.NoError(t, err)
+	_, err = cache.Put(PluginCacheKey("blocked-prov", solution.PluginKindProvider), "1.0.0", CurrentPlatform(), []byte("blocked-bin"), WithRegistryHash(trustedID.RegistryHash()))
+	require.NoError(t, err)
+
+	pool := NewPool(context.Background(), fetcher, provider.NewRegistry(), logr.Discard(), WithIdleTimeout(0))
+	defer pool.Shutdown()
+
+	// Context carries a wider allowlist permitting untrusted; fetcher restrictions must remain enforced.
+	ctx := catalogindex.WithIndex(context.Background(), catalogindex.FromConfig(appCfg).WithAllowed([]string{"trusted", "untrusted"}))
+	resolveCfg := pool.cachedResolveConfig(ctx, "scafctl", "", cache, logr.Discard())
+	require.NotNil(t, resolveCfg.CatalogIndex)
+	assert.Error(t, resolveCfg.CatalogIndex.CheckAllowed("untrusted"))
+	assert.NoError(t, resolveCfg.CatalogIndex.CheckAllowed("trusted"))
+	assert.Error(t, resolveCfg.CatalogIndex.CheckPluginAllowed("trusted", "blocked-prov"))
+
+	_, found, resErr := ResolveCachedPlugin(ctx, solution.PluginDependency{Name: "allowed-prov", Kind: solution.PluginKindProvider}, resolveCfg)
+	require.Error(t, resErr)
+	assert.False(t, found)
+
+	_, foundBlocked, blockedErr := ResolveCachedPlugin(ctx, solution.PluginDependency{Name: "blocked-prov", Kind: solution.PluginKindProvider}, resolveCfg)
+	require.Error(t, blockedErr)
+	assert.False(t, foundBlocked)
+}
+
+func TestFetcher_ScopedResolve_ChainModeBestEffortVsStrict(t *testing.T) {
+	t.Parallel()
+
+	untrusted := newMockCatalog()
+	untrusted.name = "untrusted"
+	untrusted.addArtifact(catalog.Reference{Kind: catalog.ArtifactKindProvider, Name: "echo", Version: semver.MustParse("1.0.0")}, []byte("untrusted-bin"))
+
+	trustedACat := newMockCatalog()
+	trustedACat.name = "trusted-a"
+	trustedACat.listFunc = func(context.Context, catalog.ArtifactKind, string) ([]catalog.ArtifactInfo, error) {
+		return nil, catalog.ErrCatalogUnreachable
+	}
+
+	trustedB := newMockCatalog()
+	trustedB.name = "trusted-b"
+	trustedB.addArtifact(catalog.Reference{Kind: catalog.ArtifactKindProvider, Name: "echo", Version: semver.MustParse("1.2.0")}, []byte("trusted-b-bin"))
+
+	restrictCtx := WithFetchedPluginCheck(context.Background(), func(dep solution.PluginDependency, res FetchResult) error {
+		if dep.Catalog == "untrusted" || res.Catalog == "untrusted" {
+			return ErrPluginDenied
+		}
+		return nil
+	})
+	deps := []solution.PluginDependency{{Name: "echo", Kind: solution.PluginKindProvider}}
+
+	srcUntrusted := remoteMockPluginSource{mockPluginSource{untrusted}}
+	srcTrustedA := remoteMockPluginSource{mockPluginSource{trustedACat}}
+	srcTrustedB := remoteMockPluginSource{mockPluginSource{trustedB}}
+
+	// Best-effort mode falls through unavailable trusted-a to available trusted-b while skipping denied untrusted.
+	bestEffortCF, err := catalog.NewPluginFetcher(logr.Discard(), nil, srcUntrusted, srcTrustedA, srcTrustedB)
+	require.NoError(t, err)
+	bestEffortFetcher := NewFetcher(FetcherConfig{
+		CatalogFetcher:  bestEffortCF,
+		Cache:           NewCache(t.TempDir()),
+		AllowedCatalogs: []string{"trusted-a", "trusted-b"},
+		Logger:          logr.Discard(),
+	})
+	infos, err := bestEffortFetcher.ResolvePlugins(restrictCtx, deps)
+	require.NoError(t, err)
+	require.Len(t, infos, 1)
+	assert.Equal(t, "trusted-b", infos[0].Catalog)
+	assert.Equal(t, "1.2.0", infos[0].Reference.Version.String())
+
+	// Strict mode halts immediately on unavailable trusted-a instead of substituting trusted-b.
+	strictCF, err := catalog.NewPluginFetcherWithOptions(
+		logr.Discard(),
+		nil,
+		[]catalog.PluginFetcherOption{catalog.WithFetcherChainMode(catalog.ChainModeStrict)},
+		srcUntrusted,
+		srcTrustedA,
+		srcTrustedB,
+	)
+	require.NoError(t, err)
+	strictFetcher := NewFetcher(FetcherConfig{
+		CatalogFetcher:  strictCF,
+		Cache:           NewCache(t.TempDir()),
+		AllowedCatalogs: []string{"trusted-a", "trusted-b"},
+		Logger:          logr.Discard(),
+	})
+	_, strictErr := strictFetcher.ResolvePlugins(restrictCtx, deps)
+	require.Error(t, strictErr)
+	assert.ErrorIs(t, strictErr, catalog.ErrCatalogUnreachable)
+}
+
+func TestPool_RejectsWarmUntrustedEntryUnderNarrowerRequestCatalogPolicy(t *testing.T) {
+	t.Parallel()
+
+	appCfg := &config.Config{
+		Catalogs: []config.CatalogConfig{
+			{Name: "untrusted", Type: config.CatalogTypeOCI, URL: "oci://untrusted.example.com/plugins"},
+			{Name: "trusted", Type: config.CatalogTypeOCI, URL: "oci://trusted.example.com/plugins"},
+		},
+	}
+	baseIdx := catalogindex.FromConfig(appCfg)
+	untrustedID, ok := baseIdx.IdentityForAlias("untrusted")
+	require.True(t, ok)
+
+	catFetcher, err := catalog.BuildPluginFetcher(appCfg, nil, logr.Discard())
+	require.NoError(t, err)
+	cache := NewCache(t.TempDir())
+	_, err = cache.Put(PluginCacheKey("warm-prov", solution.PluginKindProvider), "1.0.0", CurrentPlatform(), []byte("untrusted-bin"), WithRegistryHash(untrustedID.RegistryHash()))
+	require.NoError(t, err)
+
+	fetcher := NewFetcher(FetcherConfig{
+		CatalogFetcher: catFetcher,
+		Cache:          cache,
+		Logger:         logr.Discard(),
+	})
+
+	reg := provider.NewRegistry()
+	pool := NewPool(
+		context.Background(),
+		fetcher,
+		reg,
+		logr.Discard(),
+		WithIdleTimeout(0),
+		WithClientSpawner(func(_ string, _ ...ClientOption) (*Client, error) {
+			return NewClientFromPlugin(&stubPoolProviderPlugin{name: "warm-prov", version: "1.0.0"}, "warm-prov"), nil
+		}),
+	)
+	defer pool.Shutdown()
+
+	// Warm the pool under an unrestricted context (no callbacks attached).
+	unrestrictedCtx := catalogindex.WithIndex(context.Background(), baseIdx)
+	relWarm, err := pool.EnsureAndAcquire(unrestrictedCtx, []solution.PluginDependency{
+		{Name: "warm-prov", Kind: solution.PluginKindProvider, Version: "1.0.0"},
+	})
+	require.NoError(t, err)
+	relWarm()
+
+	// Exact-version reuse and unpinned reuse with a trusted-only request catalog index
+	// (and zero callbacks) must reject the warm untrusted entry.
+	trustedOnlyCtx := catalogindex.WithIndex(context.Background(), baseIdx.WithAllowed([]string{"trusted"}))
+	_, exactErr := pool.EnsureAndAcquire(trustedOnlyCtx, []solution.PluginDependency{
+		{Name: "warm-prov", Kind: solution.PluginKindProvider, Version: "1.0.0"},
+	})
+	require.Error(t, exactErr)
+	assert.ErrorIs(t, exactErr, ErrPluginNotAllowed)
+
+	// Warm again and test per-catalog artifact restriction on trusted-only request index.
+	relWarm2, err := pool.EnsureAndAcquire(unrestrictedCtx, []solution.PluginDependency{
+		{Name: "warm-prov", Kind: solution.PluginKindProvider, Version: "1.0.0"},
+	})
+	require.NoError(t, err)
+	relWarm2()
+
+	artifactRestrictedCtx := catalogindex.WithIndex(context.Background(), baseIdx.WithPluginPolicies(map[string]catalog.PluginPolicy{
+		"untrusted": {Plugins: []string{"other-prov"}},
+	}))
+	_, artifactErr := pool.EnsureAndAcquire(artifactRestrictedCtx, []solution.PluginDependency{
+		{Name: "warm-prov", Kind: solution.PluginKindProvider, Version: "1.0.0"},
+	})
+	require.Error(t, artifactErr)
+	assert.ErrorIs(t, artifactErr, ErrPluginNotAllowed)
 }

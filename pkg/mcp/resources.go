@@ -178,7 +178,10 @@ func (s *Server) handleSolutionGraphResource(_ context.Context, request mcp.Read
 }
 
 // handleProviderResource returns detailed information about a single provider.
-func (s *Server) handleProviderResource(_ context.Context, request mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
+func (s *Server) handleProviderResource(ctx context.Context, request mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
+	reqCtx, cancel := s.requestContext(ctx)
+	defer cancel()
+
 	name := extractNameFromURI(request.Params.URI, "provider://")
 	if name == "" {
 		return nil, fmt.Errorf("provider name is required in URI (e.g., provider://exec)")
@@ -188,9 +191,19 @@ func (s *Server) handleProviderResource(_ context.Context, request mcp.ReadResou
 		return nil, fmt.Errorf("provider registry not available")
 	}
 
+	runtimePolicy, polErr := s.runtimeProviderPolicy(reqCtx)
+	if polErr != nil {
+		return nil, polErr
+	}
+
 	p, ok := s.registry.Get(name)
+	if ok && runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+		if err := runtimePolicy.CheckProvider(name, s.providerPolicySource(reqCtx, name, p)); err != nil {
+			return nil, err
+		}
+	}
 	if !ok {
-		names := s.registry.List()
+		names := s.permittedBuiltinNames(reqCtx)
 		return nil, fmt.Errorf("provider %q not found. Available providers: %v", name, names)
 	}
 
@@ -212,12 +225,24 @@ func (s *Server) handleProviderResource(_ context.Context, request mcp.ReadResou
 }
 
 // handleProviderReferenceResource returns a compact reference of all providers.
-func (s *Server) handleProviderReferenceResource(_ context.Context, request mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
+func (s *Server) handleProviderReferenceResource(ctx context.Context, request mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
+	reqCtx, cancel := s.requestContext(ctx)
+	defer cancel()
+
 	if s.registry == nil {
 		return nil, fmt.Errorf("provider registry not available")
 	}
 
-	providers := s.registry.ListProviders()
+	runtimePolicy, polErr := s.runtimeProviderPolicy(reqCtx)
+	if polErr != nil {
+		return nil, polErr
+	}
+
+	reg := s.registry
+	if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+		reg = runtimePolicy.FilterRegistry(s.registry)
+	}
+	providers := reg.ListProviders()
 
 	reference := make([]map[string]any, 0, len(providers))
 	for _, p := range providers {

@@ -189,6 +189,14 @@ func (f *PluginFetcher) Catalogs() []Catalog {
 	return cats
 }
 
+// ChainMode returns the configured chain traversal mode (strict vs best-effort).
+func (f *PluginFetcher) ChainMode() ChainMode {
+	if f == nil || f.chain == nil {
+		return ChainModeBestEffort
+	}
+	return f.chain.mode
+}
+
 // newPluginSourceChain orders local (when non-nil) ahead of remotes in strict mode.
 func newPluginSourceChain(logger logr.Logger, local *localPlugin, remotes ...PluginSource) *pluginSourceChain {
 	return newPluginSourceChainWithMode(logger, ChainModeStrict, nil, local, remotes...)

@@ -628,6 +628,8 @@ Run `scafctl options` to list all global flags inherited by every command:
 | `--log-format` | | Set log output format (`console`, `json`; default `console`) | Implemented |
 | `--log-file` | | Write logs to a file instead of stderr | Implemented |
 | `--auth-profile` | | Override the active auth profile for all auth operations (e.g. `work`, `personal`) | Implemented |
+| `--allow-providers` | | Restrict execution to the listed built-in or plugin providers (comma-separated or repeatable; supports bare names and `catalog/name` patterns) | Implemented |
+| `--deny-providers` | | Block the listed built-in or plugin providers from executing (comma-separated or repeatable; always takes precedence over `--allow-providers`) | Implemented |
 | `--otel-endpoint` | | OpenTelemetry OTLP exporter endpoint (overrides `OTEL_EXPORTER_OTLP_ENDPOINT`) | Implemented |
 | `--otel-insecure` | | Disable TLS for OTLP gRPC connection (development only) | Implemented |
 

@@ -19,22 +19,23 @@ const CurrentConfigVersion = 1
 
 // Config represents the application configuration.
 type Config struct {
-	Version    int              `json:"version,omitempty" yaml:"version,omitempty" mapstructure:"version" doc:"Config file version" example:"1" maximum:"100"`
-	Catalogs   []CatalogConfig  `json:"catalogs" yaml:"catalogs" mapstructure:"catalogs" doc:"Configured catalogs" maxItems:"50"`
-	Settings   Settings         `json:"settings" yaml:"settings" mapstructure:"settings" doc:"Application settings"`
-	Logging    LoggingConfig    `json:"logging,omitempty" yaml:"logging,omitempty" mapstructure:"logging" doc:"Logging configuration"`
-	Telemetry  TelemetryConfig  `json:"telemetry,omitempty" yaml:"telemetry,omitempty" mapstructure:"telemetry" doc:"OpenTelemetry configuration"`
-	HTTPClient HTTPClientConfig `json:"httpClient,omitempty" yaml:"httpClient,omitempty" mapstructure:"httpClient" doc:"Global HTTP client configuration"`
-	CEL        CELConfig        `json:"cel,omitempty" yaml:"cel,omitempty" mapstructure:"cel" doc:"CEL expression engine configuration"`
-	GoTemplate GoTemplateConfig `json:"goTemplate,omitempty" yaml:"goTemplate,omitempty" mapstructure:"goTemplate" doc:"Go template engine configuration"`
-	Resolver   ResolverConfig   `json:"resolver,omitempty" yaml:"resolver,omitempty" mapstructure:"resolver" doc:"Resolver executor configuration"`
-	Action     ActionConfig     `json:"action,omitempty" yaml:"action,omitempty" mapstructure:"action" doc:"Action executor configuration"`
-	Auth       GlobalAuthConfig `json:"auth,omitempty" yaml:"auth,omitempty" mapstructure:"auth" doc:"Authentication handler configuration"`
-	Build      BuildConfig      `json:"build,omitempty" yaml:"build,omitempty" mapstructure:"build" doc:"Build command configuration"`
-	APIServer  APIServerConfig  `json:"apiServer,omitempty" yaml:"apiServer,omitempty" mapstructure:"apiServer" doc:"REST API server configuration"`
-	Discovery  DiscoveryConfig  `json:"discovery,omitempty" yaml:"discovery,omitempty" mapstructure:"discovery" doc:"Auto-discovery configuration"`
-	Plugins    PluginsConfig    `json:"plugins,omitempty" yaml:"plugins,omitempty" mapstructure:"plugins" doc:"Plugin management configuration"`
-	Kube       KubeConfig       `json:"kube,omitempty" yaml:"kube,omitempty" mapstructure:"kube" doc:"Kubernetes/OpenShift cluster resolution for kube login"`
+	Version    int                   `json:"version,omitempty" yaml:"version,omitempty" mapstructure:"version" doc:"Config file version" example:"1" maximum:"100"`
+	Catalogs   []CatalogConfig       `json:"catalogs" yaml:"catalogs" mapstructure:"catalogs" doc:"Configured catalogs" maxItems:"50"`
+	Settings   Settings              `json:"settings" yaml:"settings" mapstructure:"settings" doc:"Application settings"`
+	Logging    LoggingConfig         `json:"logging,omitempty" yaml:"logging,omitempty" mapstructure:"logging" doc:"Logging configuration"`
+	Telemetry  TelemetryConfig       `json:"telemetry,omitempty" yaml:"telemetry,omitempty" mapstructure:"telemetry" doc:"OpenTelemetry configuration"`
+	HTTPClient HTTPClientConfig      `json:"httpClient,omitempty" yaml:"httpClient,omitempty" mapstructure:"httpClient" doc:"Global HTTP client configuration"`
+	CEL        CELConfig             `json:"cel,omitempty" yaml:"cel,omitempty" mapstructure:"cel" doc:"CEL expression engine configuration"`
+	GoTemplate GoTemplateConfig      `json:"goTemplate,omitempty" yaml:"goTemplate,omitempty" mapstructure:"goTemplate" doc:"Go template engine configuration"`
+	Resolver   ResolverConfig        `json:"resolver,omitempty" yaml:"resolver,omitempty" mapstructure:"resolver" doc:"Resolver executor configuration"`
+	Action     ActionConfig          `json:"action,omitempty" yaml:"action,omitempty" mapstructure:"action" doc:"Action executor configuration"`
+	Auth       GlobalAuthConfig      `json:"auth,omitempty" yaml:"auth,omitempty" mapstructure:"auth" doc:"Authentication handler configuration"`
+	Build      BuildConfig           `json:"build,omitempty" yaml:"build,omitempty" mapstructure:"build" doc:"Build command configuration"`
+	APIServer  APIServerConfig       `json:"apiServer,omitempty" yaml:"apiServer,omitempty" mapstructure:"apiServer" doc:"REST API server configuration"`
+	Discovery  DiscoveryConfig       `json:"discovery,omitempty" yaml:"discovery,omitempty" mapstructure:"discovery" doc:"Auto-discovery configuration"`
+	Plugins    PluginsConfig         `json:"plugins,omitempty" yaml:"plugins,omitempty" mapstructure:"plugins" doc:"Plugin management configuration"`
+	Providers  ProvidersPolicyConfig `json:"providers,omitempty" yaml:"providers,omitempty" mapstructure:"providers" doc:"Provider execution allowlist and denylist policy"`
+	Kube       KubeConfig            `json:"kube,omitempty" yaml:"kube,omitempty" mapstructure:"kube" doc:"Kubernetes/OpenShift cluster resolution for kube login"`
 }
 
 // DiscoveryStrategy controls how a remote catalog discovers available artifacts.
@@ -1123,6 +1124,165 @@ type PluginsConfig struct {
 	// communication. Applies to both send and receive directions. Default: 64MB.
 	// Increase this if plugin providers handle very large inputs or outputs.
 	GRPCMaxMessageSize int `json:"grpcMaxMessageSize,omitempty" yaml:"grpcMaxMessageSize,omitempty" mapstructure:"grpcMaxMessageSize" doc:"Maximum gRPC message size in bytes for plugin communication" minimum:"1048576" example:"67108864"`
+}
+
+// Provider execution policy configuration limits matching struct validation tags.
+const (
+	// MaxProviderPolicyEntries is the maximum number of entries in providers.allowed or providers.denied.
+	MaxProviderPolicyEntries = 200
+
+	// MaxProviderAllowedCatalogs is the maximum number of entries in providers.allowedCatalogs.
+	MaxProviderAllowedCatalogs = 50
+)
+
+// ProvidersPolicySources tracks the human-readable configuration origin of each
+// active provider policy field for actionable error messages and diagnostics.
+type ProvidersPolicySources struct {
+	Allowed         string
+	Denied          string
+	AllowedCatalogs string
+	AllowExternal   string
+}
+
+// ProvidersPolicyConfig holds runtime provider allowlist and denylist policy
+// enforced across CLI commands, nested solution provider calls, and MCP tools.
+type ProvidersPolicyConfig struct {
+	// Allowed is an explicit allowlist of built-in or plugin provider names
+	// ("http", "file", "exec") or catalog-qualified entries ("official/exec",
+	// "official/*", "internal/my-provider"). Empty (default) permits all
+	// providers that are not in Denied.
+	Allowed []string `json:"allowed,omitempty" yaml:"allowed,omitempty" mapstructure:"allowed" doc:"Explicit provider allowlist supporting bare names and catalog/name or catalog/* patterns (empty = allow all unless denied)" maxItems:"200"`
+
+	// Denied is an explicit denylist of built-in or plugin provider names
+	// ("exec") or catalog-qualified entries ("official/exec", "official/*").
+	// Denied entries always take precedence over Allowed.
+	Denied []string `json:"denied,omitempty" yaml:"denied,omitempty" mapstructure:"denied" doc:"Explicit provider denylist supporting bare names and catalog/name or catalog/* patterns (always takes precedence over allowed)" maxItems:"200"`
+
+	// AllowedCatalogs restricts which configured catalogs provider plugins may
+	// be fetched from. Empty (default) permits all configured catalogs.
+	AllowedCatalogs []string `json:"allowedCatalogs,omitempty" yaml:"allowedCatalogs,omitempty" mapstructure:"allowedCatalogs" doc:"Optional catalog name allowlist for provider plugin auto-fetch (empty = allow all configured catalogs)" maxItems:"50"`
+
+	// AllowExternal controls whether non-official external bundle provider
+	// plugins may be loaded. Nil or true (default on CLI and MCP) permits
+	// external provider plugins; false blocks unconfigured third-party bundle
+	// provider plugins.
+	AllowExternal *bool `json:"allowExternal,omitempty" yaml:"allowExternal,omitempty" mapstructure:"allowExternal" doc:"Allow loading non-official external bundle provider plugins (default: true; set false to block)"`
+
+	// PolicySources records where each field's effective value originated
+	// (config file path, environment variable, CLI flag, or embedder defaults).
+	PolicySources ProvidersPolicySources `json:"-" yaml:"-" mapstructure:"-"`
+}
+
+// IsZero implements yaml.IsZeroer so empty ProvidersPolicyConfig sections are
+// omitted when marshaling unconfigured Config structs.
+func (p ProvidersPolicyConfig) IsZero() bool {
+	return p.Allowed == nil &&
+		p.Denied == nil &&
+		p.AllowedCatalogs == nil &&
+		p.AllowExternal == nil
+}
+
+// IsAllowExternal reports whether external (non-official) bundle provider
+// plugins are permitted. Defaults to true when AllowExternal is nil.
+func (p ProvidersPolicyConfig) IsAllowExternal() bool {
+	return p.AllowExternal == nil || *p.AllowExternal
+}
+
+// HasRestrictions reports whether any provider restriction is active.
+func (p ProvidersPolicyConfig) HasRestrictions() bool {
+	return len(p.Allowed) > 0 ||
+		len(p.Denied) > 0 ||
+		len(p.AllowedCatalogs) > 0 ||
+		!p.IsAllowExternal()
+}
+
+// EffectiveAllowedSource returns the human-readable source for providers.allowed.
+func (p ProvidersPolicyConfig) EffectiveAllowedSource() string {
+	if p.PolicySources.Allowed != "" {
+		return p.PolicySources.Allowed
+	}
+	return "providers.allowed"
+}
+
+// EffectiveDeniedSource returns the human-readable source for providers.denied.
+func (p ProvidersPolicyConfig) EffectiveDeniedSource() string {
+	if p.PolicySources.Denied != "" {
+		return p.PolicySources.Denied
+	}
+	return "providers.denied"
+}
+
+// EffectiveAllowedCatalogsSource returns the human-readable source for providers.allowedCatalogs.
+func (p ProvidersPolicyConfig) EffectiveAllowedCatalogsSource() string {
+	if p.PolicySources.AllowedCatalogs != "" {
+		return p.PolicySources.AllowedCatalogs
+	}
+	return "providers.allowedCatalogs"
+}
+
+// EffectiveAllowExternalSource returns the human-readable source for providers.allowExternal.
+func (p ProvidersPolicyConfig) EffectiveAllowExternalSource() string {
+	if p.PolicySources.AllowExternal != "" {
+		return p.PolicySources.AllowExternal
+	}
+	return "providers.allowExternal"
+}
+
+// EffectiveProvidersView represents the resolved provider execution policy
+// surfaced by 'config get providers'.
+type EffectiveProvidersView struct {
+	Allowed         []string `json:"allowed" yaml:"allowed" doc:"Allowed providers (empty = allow all unless denied)" maxItems:"200"`
+	Denied          []string `json:"denied" yaml:"denied" doc:"Denied providers (always takes precedence over allowed)" maxItems:"200"`
+	AllowedCatalogs []string `json:"allowedCatalogs" yaml:"allowedCatalogs" doc:"Allowed catalogs for provider plugin auto-fetch (empty = all configured catalogs)" maxItems:"50"`
+	AllowExternal   bool     `json:"allowExternal" yaml:"allowExternal" doc:"Whether non-official external bundle provider plugins are permitted"`
+}
+
+// EffectiveView returns a normalized view of the active provider policy with
+// non-nil slices and explicit boolean defaults.
+func (p ProvidersPolicyConfig) EffectiveView() EffectiveProvidersView {
+	allowed := []string{}
+	if len(p.Allowed) > 0 {
+		allowed = append(allowed, p.Allowed...)
+	}
+	denied := []string{}
+	if len(p.Denied) > 0 {
+		denied = append(denied, p.Denied...)
+	}
+	allowedCatalogs := []string{}
+	if len(p.AllowedCatalogs) > 0 {
+		allowedCatalogs = append(allowedCatalogs, p.AllowedCatalogs...)
+	}
+	return EffectiveProvidersView{
+		Allowed:         allowed,
+		Denied:          denied,
+		AllowedCatalogs: allowedCatalogs,
+		AllowExternal:   p.IsAllowExternal(),
+	}
+}
+
+// LookupProvidersValue resolves "providers" and its direct subkeys against the
+// effective provider policy on cfg, returning explicit defaults (empty slices
+// and allowExternal: true) even when the providers section is omitted on disk.
+func LookupProvidersValue(cfg *Config, dottedKey string) (any, bool) {
+	if cfg == nil {
+		return nil, false
+	}
+	trimmed := strings.TrimSpace(dottedKey)
+	view := cfg.Providers.EffectiveView()
+	switch strings.ToLower(trimmed) {
+	case "providers":
+		return view, true
+	case "providers.allowed":
+		return view.Allowed, true
+	case "providers.denied":
+		return view.Denied, true
+	case "providers.allowedcatalogs":
+		return view.AllowedCatalogs, true
+	case "providers.allowexternal":
+		return view.AllowExternal, true
+	default:
+		return nil, false
+	}
 }
 
 // Plugin signature configuration limits matching struct validation tags.

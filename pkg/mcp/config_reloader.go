@@ -4,6 +4,7 @@
 package mcp
 
 import (
+	"fmt"
 	"sync"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 type configReloader struct {
 	mu       sync.Mutex
 	cached   *config.Config
+	lastErr  error
 	loadedAt time.Time
 	ttl      time.Duration
 	logger   logr.Logger
@@ -48,11 +50,19 @@ func newConfigReloaderWithLoader(initial *config.Config, ttl time.Duration, logg
 // the stale cached value is returned (never returns nil if a prior load
 // succeeded).
 func (r *configReloader) Config() *config.Config {
+	cfg, _ := r.ConfigWithError()
+	return cfg
+}
+
+// ConfigWithError returns the current configuration along with any error from
+// the most recent reload attempt so security-critical gates (such as runtime
+// provider policy) can fail closed until configuration loads cleanly.
+func (r *configReloader) ConfigWithError() (*config.Config, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if r.cached != nil && time.Since(r.loadedAt) < r.ttl {
-		return r.cached
+	if r.cached != nil && r.lastErr == nil && time.Since(r.loadedAt) < r.ttl {
+		return r.cached, nil
 	}
 
 	var (
@@ -68,11 +78,17 @@ func (r *configReloader) Config() *config.Config {
 		cfg, err = config.Global()
 	}
 	if err != nil {
+		// Wrap reload failures in a plain error so signature-only exceptions never
+		// authorize execution against a stale prior configuration snapshot when a
+		// reload failed to parse or validate updated provider restrictions.
+		reloadErr := fmt.Errorf("configuration reload failed: %s", err.Error())
+		r.lastErr = reloadErr
 		r.logger.V(1).Info("config reload failed, using cached value", "error", err)
-		return r.cached
+		return r.cached, reloadErr
 	}
 
 	r.cached = cfg
+	r.lastErr = nil
 	r.loadedAt = time.Now()
-	return r.cached
+	return r.cached, nil
 }

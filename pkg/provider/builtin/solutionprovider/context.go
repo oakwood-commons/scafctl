@@ -295,7 +295,9 @@ type ChildRuntimePolicy struct {
 	ServerPool                ChildAcquirePool
 	PoolRegistry              *provider.Registry
 	CompositeRegistry         *provider.CompositeRegistry
+	CheckProvider             func(name, source string) error
 	CheckDependency           func(dep solution.PluginDependency, alreadyCached bool) error
+	CheckFetched              func(dep solution.PluginDependency, res plugin.FetchResult) error
 	FilterAndWrap             func(p provider.Provider) (provider.Provider, error)
 }
 

@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"maps"
 
+	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/solutionprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
@@ -106,6 +108,16 @@ func ResolveProviderPlugin(ctx context.Context, req ResolveProviderRequest) (*Re
 
 	dep, isOfficial := ResolveProviderDependency(ctx, req.Name, req.Version)
 
+	runtimePolicy, policyErr := solutionprovider.ResolveRuntimeProviderPolicy(ctx, config.FromContext(ctx), official.RegistryFromContext(ctx))
+	if policyErr != nil {
+		return nil, policyErr
+	}
+	if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+		if err := runtimePolicy.CheckPluginDependency(dep); err != nil {
+			return nil, err
+		}
+	}
+
 	if lgr := logger.FromContext(ctx); lgr != nil {
 		if isOfficial {
 			lgr.V(0).Info("auto-resolving official provider", "provider", req.Name, "version", dep.Version)
@@ -129,13 +141,30 @@ func ResolveProviderPlugin(ctx context.Context, req ResolveProviderRequest) (*Re
 	if !isOfficial {
 		overrides.ExcludeOfficialCatalog = true
 	}
+	if runtimePolicy != nil && len(runtimePolicy.AllowedCatalogs()) > 0 {
+		if len(overrides.AllowedCatalogs) == 0 {
+			overrides.AllowedCatalogs = runtimePolicy.AllowedCatalogs()
+		}
+		if len(overrides.ChainAllowedCatalogs) == 0 {
+			overrides.ChainAllowedCatalogs = runtimePolicy.AllowedCatalogs()
+		}
+	}
 
 	fetcher, err := BuildPluginFetcherWithConfig(ctx, overrides)
 	if err != nil {
 		return nil, fmt.Errorf("building plugin fetcher: %w", err)
 	}
 
-	results, err := fetcher.FetchPlugins(ctx, []solution.PluginDependency{dep}, nil)
+	fetchCtx := ctx
+	if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+		if len(runtimePolicy.AllowedCatalogs()) > 0 {
+			allowedIdx := catalogindex.FromConfig(config.FromContext(ctx)).WithAllowed(runtimePolicy.AllowedCatalogs())
+			fetchCtx = catalogindex.WithIndex(fetchCtx, catalogindex.FromContext(ctx).Layer(allowedIdx))
+		}
+		fetchCtx = plugin.WithFetchedPluginCheck(fetchCtx, runtimePolicy.CheckFetchedPlugin)
+	}
+
+	results, err := fetcher.FetchPlugins(fetchCtx, []solution.PluginDependency{dep}, nil)
 	defer func() {
 		for i := range results {
 			if results[i].Release != nil {
@@ -154,6 +183,11 @@ func ResolveProviderPlugin(ctx context.Context, req ResolveProviderRequest) (*Re
 		verified, verifyErr := fetcher.VerifyCachedResult(ctx, results[i])
 		if verifyErr != nil {
 			return nil, fmt.Errorf("verifying cached provider %q: %w", req.Name, verifyErr)
+		}
+		if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+			if err := runtimePolicy.CheckFetchedPlugin(dep, verified); err != nil {
+				return nil, err
+			}
 		}
 		results[i] = verified
 	}

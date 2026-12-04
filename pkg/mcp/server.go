@@ -32,6 +32,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
 )
 
@@ -618,6 +619,20 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 		}
 	}
 	s.cfgReloader = newConfigReloaderWithLoader(initialCfg, configReloaderTTL, s.logger, reloadFn)
+	if s.pluginPool != nil {
+		s.pluginPool.SetFetchedPluginValidator(func(reqCtx context.Context, dep solution.PluginDependency, res plugin.FetchResult) error {
+			evalCtx, cancel := s.requestContext(reqCtx)
+			defer cancel()
+			runtimePolicy, polErr := s.runtimeProviderPolicy(evalCtx)
+			if polErr != nil {
+				return polErr
+			}
+			if runtimePolicy == nil || !runtimePolicy.HasRestrictions() {
+				return nil
+			}
+			return runtimePolicy.CheckFetchedPlugin(dep, res)
+		})
+	}
 
 	// Build observability hooks and add subscription lifecycle hooks so the
 	// server can deliver live resources/updated notifications. The hooks

@@ -338,6 +338,39 @@ While convenient for development, this introduces network dependencies and
 potential non-determinism in CI. Combine `--strict` with a lock file and
 [strict lock mode](lock-modes-tutorial.md) for fully reproducible runs.
 
+### Provider Allowlist and Denylist Policy (CLI and MCP)
+
+While `apiServer.plugins` governs REST API server requests (`scafctl serve`), top-level `providers` restricts which built-in and plugin providers may execute across CLI commands (`run solution`, `run action`, `run resolver`, `run provider`), nested `provider: solution` calls, and `scafctl mcp serve` (`run_solution`, `preview_resolvers`, `preview_action`, `dry_run_solution`, `render_solution`, `run_provider`, `list_providers`):
+
+~~~yaml
+# ~/.config/scafctl/config.yaml
+providers:
+  allowed: []           # Empty = allow all (unless denied); supports bare names and catalog/name or catalog/* patterns
+  denied:               # Explicit denylist; always takes precedence over allowed
+    - exec
+  allowedCatalogs: []   # Optional catalog allowlist for provider plugin auto-fetch
+  allowExternal: true   # Default true on CLI/MCP; set false to block non-official bundle provider plugins
+~~~
+
+The same policy can be supplied per-environment or per-invocation (precedence: CLI flags > environment variables > `config.yaml` > `config.d` > `RootOptions.ConfigDefaults` > defaults):
+
+~~~shell
+# Block exec via environment variable in a CI pipeline or MCP harness
+SCAFCTL_PROVIDERS_DENIED=exec scafctl run solution -f ./solution.yaml
+
+# Restrict a pipeline step to a narrow allowlist via CLI flags
+scafctl --allow-providers http,file,cel,parameter,validation --deny-providers exec run action build
+
+# Block non-official external bundle provider plugins and restrict catalog auto-fetch
+SCAFCTL_PROVIDERS_ALLOW_EXTERNAL=false SCAFCTL_PROVIDERS_ALLOWED_CATALOGS=official scafctl run solution -f ./solution.yaml
+
+# Inspect active provider policy and diagnostics
+scafctl config get providers
+scafctl doctor --offline --category config
+~~~
+
+Embedders building a custom CLI with `scafctl.Root(&scafctl.RootOptions{...})` can ship baseline provider restrictions via `ConfigDefaults`, and environment overrides automatically follow `BinaryName` (`<BINARY_PREFIX>_PROVIDERS_ALLOWED`, `<BINARY_PREFIX>_PROVIDERS_DENIED`, `<BINARY_PREFIX>_PROVIDERS_ALLOW_EXTERNAL`, `<BINARY_PREFIX>_PROVIDERS_ALLOWED_CATALOGS`).
+
 ## Authentication Security
 
 ### GitHub App Private Key Storage

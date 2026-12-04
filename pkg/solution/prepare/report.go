@@ -14,6 +14,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/httpc"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/solutionprovider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
@@ -45,6 +46,8 @@ func ErrorExitCode(err error) int {
 		errors.Is(err, catalog.ErrCatalogNotConfigured) ||
 		errors.Is(err, catalog.ErrCatalogPolicyDenied) ||
 		errors.Is(err, catalogindex.ErrUnknownCatalog) ||
+		errors.Is(err, solutionprovider.ErrProviderPolicy) ||
+		errors.Is(err, plugin.ErrPluginDenied) ||
 		errors.Is(err, plugin.ErrPluginNotAllowed) ||
 		errors.Is(err, plugin.ErrExternalDisabled) ||
 		errors.Is(err, plugin.ErrLocalBuildNotAllowed) ||

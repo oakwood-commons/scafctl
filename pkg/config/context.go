@@ -49,6 +49,18 @@ func WithLoadError(ctx context.Context, err error) context.Context {
 	return context.WithValue(ctx, loadErrorContextKey{}, err)
 }
 
+type clearedLoadErrorMarker struct{}
+
+// ClearLoadError shadows any ancestor configuration load error on ctx after a
+// live configuration reload succeeds, storing a non-nil sentinel so context
+// fallback wrappers do not resurrect an ancestor load error.
+func ClearLoadError(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, loadErrorContextKey{}, clearedLoadErrorMarker{})
+}
+
 // LoadErrorFromContext returns the configuration load/validation error stored
 // on ctx, or nil when configuration loaded cleanly.
 func LoadErrorFromContext(ctx context.Context) error {

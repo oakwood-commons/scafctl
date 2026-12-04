@@ -296,6 +296,10 @@ shown as `(not present)`.
 | `discovery.additionalFileNames` | []string | `[]` | Additional bare solution file names appended after built-in solution file names during auto-discovery (max 20) |
 | `plugins.grpcMaxMessageSize` | int | `67108864` | Max gRPC message size in bytes for plugin communication (64 MB default). Increase for very large provider inputs/outputs |
 | `plugins.fetchCooldown` | duration | `5m` | Cooldown between failed plugin auto-fetch retries |
+| `providers.allowed` | []string | `[]` | Explicit allowlist of built-in or plugin providers (`http`, `file`, `official/git`, `official/*`); empty permits all non-denied providers (overridden by `--allow-providers` or `<PREFIX>_PROVIDERS_ALLOWED`) |
+| `providers.denied` | []string | `[]` | Explicit denylist of built-in or plugin providers (`exec`, `official/exec`, `untrusted/*`); always takes precedence over `providers.allowed` (overridden by `--deny-providers` or `<PREFIX>_PROVIDERS_DENIED`) |
+| `providers.allowedCatalogs` | []string | `[]` | Optional catalog allowlist restricting provider plugin auto-fetch (`<PREFIX>_PROVIDERS_ALLOWED_CATALOGS`) |
+| `providers.allowExternal` | bool | `true` | Permit non-official external bundle provider plugins on CLI and MCP (`<PREFIX>_PROVIDERS_ALLOW_EXTERNAL`) |
 | `settings.disableOfficialAuthHandlers` | bool | `false` | Disable auto-resolution of the official auth handlers (`entra`, `github`, `gcp`) |
 | `settings.disableThirdPartyAuthHandlers` | bool | `false` | Disable catalog-by-name resolution of non-official auth handlers (official-only policy) |
 | `auth.browser` | string | unset | Preferred web browser for interactive login (`msedge`, `chrome`, `firefox`, `safari`, `default`, or an executable path; overridden by `--browser`, falls back to `$BROWSER` and OS default) |

@@ -131,7 +131,7 @@ func (s *Server) handlePreviewAction(_ context.Context, request mcp.CallToolRequ
 	}
 
 	// Execute resolvers to get data for action inputs
-	previewResult, err := s.executeResolversWithContextForRender(ctx, sol, params)
+	previewResult, err := s.executeResolversWithContextForRender(ctx, sol, params, prepResult.Registry)
 	if err != nil {
 		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("resolver execution failed: %v", err),
 			WithSuggestion("Check resolver configurations with preview_resolvers. Missing parameters can be passed via the params field."),

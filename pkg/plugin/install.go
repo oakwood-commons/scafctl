@@ -895,6 +895,9 @@ func (p *PolicyCatalogFetcher) ResolveContentDigest(ctx context.Context, name st
 
 // Catalogs returns the underlying catalogs for catalog-index construction.
 func (p *PolicyCatalogFetcher) Catalogs() []catalog.Catalog {
+	if p == nil {
+		return nil
+	}
 	active := p.defaultFetcher
 	if p.excludeOffProv {
 		active = p.provFetcher
@@ -903,4 +906,19 @@ func (p *PolicyCatalogFetcher) Catalogs() []catalog.Catalog {
 		return cl.Catalogs()
 	}
 	return nil
+}
+
+// ChainMode returns the underlying catalog fetcher's chain traversal mode.
+func (p *PolicyCatalogFetcher) ChainMode() catalog.ChainMode {
+	if p == nil {
+		return catalog.ChainModeBestEffort
+	}
+	active := p.defaultFetcher
+	if p.excludeOffProv {
+		active = p.provFetcher
+	}
+	if cm, ok := active.(interface{ ChainMode() catalog.ChainMode }); ok && cm != nil {
+		return cm.ChainMode()
+	}
+	return catalog.ChainModeBestEffort
 }

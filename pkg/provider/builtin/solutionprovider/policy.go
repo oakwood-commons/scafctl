@@ -5,8 +5,12 @@ package solutionprovider
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
+	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
@@ -121,7 +125,11 @@ func AttachAPIChildRuntimePolicy(ctx context.Context, opts APIChildPolicyOptions
 		}
 	}
 
-	filteredOfficial := FilterOfficialProvidersForPolicy(opts.OfficialProviders, opts.DenyPolicy)
+	srcOfficial := opts.OfficialProviders
+	if srcOfficial == nil && opts.Config != nil && opts.Config.Settings.DisableOfficialProviders {
+		srcOfficial = official.NewRegistryFrom(nil)
+	}
+	filteredOfficial := FilterOfficialProvidersForPolicy(srcOfficial, opts.DenyPolicy)
 	isAPI := runmode.FromContext(ctx) == runmode.API
 
 	policy := &ChildRuntimePolicy{
@@ -172,4 +180,576 @@ func AttachAPIChildRuntimePolicy(ctx context.Context, opts APIChildPolicyOptions
 
 	ctx = WithChildRuntimePolicy(ctx, policy)
 	return ctx, trackerRelease
+}
+
+// ErrProviderPolicy indicates that a built-in or plugin provider was blocked
+// by the runtime providers allowlist/denylist configuration.
+var ErrProviderPolicy = errors.New("provider blocked by policy")
+
+// RuntimeProviderPolicy evaluates the top-level providers configuration
+// (allowed, denied, allowedCatalogs, allowExternal) across CLI commands,
+// nested solution provider executions, and MCP tools.
+type RuntimeProviderPolicy struct {
+	cfg             config.ProvidersPolicyConfig
+	denyPolicy      *plugin.DenyPolicy
+	allowedRaw      []string
+	allowedCatalogs []string
+	catalogIdx      *catalogindex.Index
+	allowExternal   bool
+	officialReg     *official.Registry
+}
+
+// ResolveRuntimeProviderPolicy constructs the active RuntimeProviderPolicy from
+// context and application configuration. Fails closed when configuration
+// failed to load (config.LoadErrorFromContext) or when the providers section
+// fails validation. Returns (nil, nil) when no provider restrictions are active.
+func ResolveRuntimeProviderPolicy(
+	ctx context.Context,
+	appCfg *config.Config,
+	officialReg *official.Registry,
+) (*RuntimeProviderPolicy, error) {
+	if ctx != nil {
+		if appCfg == nil {
+			appCfg = config.FromContext(ctx)
+		}
+		if officialReg == nil {
+			officialReg = official.RegistryFromContext(ctx)
+		}
+	}
+	if err := config.CheckProviderConfigLoad(ctx, appCfg); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrProviderPolicy, err)
+	}
+	if appCfg == nil || !appCfg.Providers.HasRestrictions() {
+		return nil, nil
+	}
+
+	rawDenied := appCfg.Providers.Denied
+	if rawDenied == nil {
+		rawDenied = []string{}
+	}
+	denyPolicy, err := plugin.BuildDenyPolicy(rawDenied, appCfg.Providers.Allowed)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrProviderPolicy, err)
+	}
+
+	var catIdx *catalogindex.Index
+	if ctx != nil {
+		catIdx = catalogindex.FromContext(ctx)
+	}
+	catIdx = catIdx.Layer(catalogindex.FromConfig(appCfg).WithAllowed(appCfg.Providers.AllowedCatalogs))
+
+	effOfficial := officialReg
+	if appCfg.Settings.DisableOfficialProviders {
+		effOfficial = official.NewRegistryFrom(nil)
+	} else if effOfficial == nil {
+		effOfficial = official.NewRegistry()
+	}
+
+	return &RuntimeProviderPolicy{
+		cfg:             appCfg.Providers,
+		denyPolicy:      denyPolicy,
+		allowedRaw:      slices.Clone(appCfg.Providers.Allowed),
+		allowedCatalogs: slices.Clone(appCfg.Providers.AllowedCatalogs),
+		catalogIdx:      catIdx,
+		allowExternal:   appCfg.Providers.IsAllowExternal(),
+		officialReg:     effOfficial,
+	}, nil
+}
+
+// HasRestrictions reports whether any provider policy rule is active.
+func (p *RuntimeProviderPolicy) HasRestrictions() bool {
+	return p != nil && p.cfg.HasRestrictions()
+}
+
+// AllowedCatalogs returns a copy of the configured provider catalog allowlist.
+func (p *RuntimeProviderPolicy) AllowedCatalogs() []string {
+	if p == nil || len(p.allowedCatalogs) == 0 {
+		return nil
+	}
+	return slices.Clone(p.allowedCatalogs)
+}
+
+// DenyPolicy returns the underlying plugin DenyPolicy.
+func (p *RuntimeProviderPolicy) DenyPolicy() *plugin.DenyPolicy {
+	if p == nil {
+		return nil
+	}
+	return p.denyPolicy
+}
+
+// CheckProvider verifies whether provName with provenance source is permitted.
+func (p *RuntimeProviderPolicy) CheckProvider(provName, source string) error {
+	if !p.HasRestrictions() || provName == "" {
+		return nil
+	}
+
+	isBuiltin := source == provider.SourceBuiltin || (source == "" && provider.IsBuiltinProvider(provName))
+	if isBuiltin {
+		if IsProviderDenied(p.denyPolicy, provName, provider.SourceBuiltin) {
+			return fmt.Errorf(
+				"%w: %w: provider %q is denied by provider policy (%s)",
+				ErrProviderPolicy, plugin.ErrPluginDenied, provName, p.cfg.EffectiveDeniedSource(),
+			)
+		}
+		if len(p.allowedRaw) > 0 && !plugin.MatchesAllowedPlugins(p.allowedRaw, "", provName) {
+			return fmt.Errorf(
+				"%w: %w: provider %q is not in the allowed provider list (%s)",
+				ErrProviderPolicy, plugin.ErrPluginNotAllowed, provName, p.cfg.EffectiveAllowedSource(),
+			)
+		}
+		return nil
+	}
+
+	cat := ""
+	switch {
+	case source != "" && source != provider.SourcePlugin && source != provider.SourceBuiltin:
+		cat = source
+	case source == "" && p.officialReg != nil && p.officialReg.Has(provName):
+		cat = official.CatalogName
+	}
+
+	if (cat != "" && p.denyPolicy.IsDenied(cat, provName)) || p.denyPolicy.IsDenied("", provName) {
+		return fmt.Errorf(
+			"%w: %w: provider %q is denied by provider policy (%s)",
+			ErrProviderPolicy, plugin.ErrPluginDenied, provName, p.cfg.EffectiveDeniedSource(),
+		)
+	}
+
+	isOfficial := (cat == official.CatalogName || (cat == "" && source == "")) &&
+		p.officialReg != nil && p.officialReg.Has(provName)
+	if !p.allowExternal && !isOfficial {
+		return fmt.Errorf(
+			"%w: %w: external provider %q is disabled by provider policy (%s)",
+			ErrProviderPolicy, plugin.ErrExternalDisabled, provName, p.cfg.EffectiveAllowExternalSource(),
+		)
+	}
+
+	if len(p.allowedCatalogs) > 0 && cat != "" {
+		if err := p.catalogIdx.CheckAllowed(cat); err != nil {
+			return fmt.Errorf(
+				"%w: %w: provider %q from catalog %q is not in the allowed catalog list (%s)",
+				ErrProviderPolicy, plugin.ErrPluginNotAllowed, provName, cat, p.cfg.EffectiveAllowedCatalogsSource(),
+			)
+		}
+	}
+
+	if cat == "" && p.requiresCatalogProvenance() {
+		return fmt.Errorf(
+			"%w: %w: provider %q resolved without catalog provenance",
+			ErrProviderPolicy, plugin.ErrPluginNotAllowed, provName,
+		)
+	}
+
+	if len(p.allowedRaw) > 0 && !plugin.MatchesAllowedPlugins(p.allowedRaw, cat, provName) {
+		return fmt.Errorf(
+			"%w: %w: provider %q is not in the allowed provider list (%s)",
+			ErrProviderPolicy, plugin.ErrPluginNotAllowed, provName, p.cfg.EffectiveAllowedSource(),
+		)
+	}
+
+	return nil
+}
+
+// CheckPluginDirLoading rejects directory-based plugin discovery when provider
+// policy restrictions are active, because arbitrary executables in a plugin
+// directory have no verified artifact identity or catalog provenance prior to
+// process execution.
+func (p *RuntimeProviderPolicy) CheckPluginDirLoading(dirs []string) error {
+	if !p.HasRestrictions() || len(dirs) == 0 {
+		return nil
+	}
+	if !p.allowExternal {
+		return fmt.Errorf(
+			"%w: %w: --plugin-dir cannot be used when external providers are disabled by provider policy (%s)",
+			ErrProviderPolicy, plugin.ErrExternalDisabled, p.cfg.EffectiveAllowExternalSource(),
+		)
+	}
+	sentinel := plugin.ErrPluginNotAllowed
+	source := p.activePolicySourceSummary()
+	if len(p.allowedRaw) == 0 && len(p.allowedCatalogs) == 0 && len(p.cfg.Denied) > 0 {
+		sentinel = plugin.ErrPluginDenied
+	}
+	return fmt.Errorf(
+		"%w: %w: --plugin-dir cannot load unverified directory plugins while provider policy restrictions are active (%s)",
+		ErrProviderPolicy, sentinel, source,
+	)
+}
+
+func (p *RuntimeProviderPolicy) activePolicySourceSummary() string {
+	var sources []string
+	add := func(s string) {
+		if s != "" && !slices.Contains(sources, s) {
+			sources = append(sources, s)
+		}
+	}
+	if len(p.allowedRaw) > 0 {
+		add(p.cfg.EffectiveAllowedSource())
+	}
+	if len(p.cfg.Denied) > 0 {
+		add(p.cfg.EffectiveDeniedSource())
+	}
+	if len(p.allowedCatalogs) > 0 {
+		add(p.cfg.EffectiveAllowedCatalogsSource())
+	}
+	if !p.allowExternal {
+		add(p.cfg.EffectiveAllowExternalSource())
+	}
+	if len(sources) == 0 {
+		return "providers"
+	}
+	return strings.Join(sources, ", ")
+}
+
+// CheckProviderInstance verifies whether a concrete provider.Provider instance
+// is permitted by the runtime policy, honoring underlying artifact identity
+// when a child solution aliases an authorized plugin provider while still
+// enforcing denylist rules against the local alias name.
+func (p *RuntimeProviderPolicy) CheckProviderInstance(prov provider.Provider) error {
+	if !p.HasRestrictions() || prov == nil || prov.Descriptor() == nil {
+		return nil
+	}
+	localName := prov.Descriptor().Name
+	artName := localName
+	if ap, ok := prov.(interface{ ProviderArtifactName() string }); ok {
+		if underlying := ap.ProviderArtifactName(); underlying != "" {
+			artName = underlying
+		}
+	}
+	_, src := provider.InfoFromInstance(artName, prov)
+	if localName != "" && localName != artName {
+		cat := ""
+		switch {
+		case src != "" && src != provider.SourcePlugin && src != provider.SourceBuiltin:
+			cat = src
+		case src == "" && p.officialReg != nil && p.officialReg.Has(artName):
+			cat = official.CatalogName
+		}
+		if (cat != "" && p.denyPolicy.IsDenied(cat, localName)) || p.denyPolicy.IsDenied("", localName) {
+			return fmt.Errorf(
+				"%w: %w: provider %q is denied by provider policy (%s)",
+				ErrProviderPolicy, plugin.ErrPluginDenied, localName, p.cfg.EffectiveDeniedSource(),
+			)
+		}
+	}
+	return p.CheckProvider(artName, src)
+}
+
+// CheckPluginDependency verifies whether a provider PluginDependency may be
+// resolved and loaded under the active runtime policy. Non-provider plugin
+// kinds (such as auth-handler) are ignored here.
+func (p *RuntimeProviderPolicy) CheckPluginDependency(dep solution.PluginDependency) error {
+	if !p.HasRestrictions() {
+		return nil
+	}
+	if dep.Kind != "" && dep.Kind != solution.PluginKindProvider {
+		return nil
+	}
+
+	artName := dep.ArtifactName()
+	localName := dep.LocalName()
+	disp := dep.DisplayName()
+	if disp == "" {
+		disp = artName
+	}
+	cat := dep.CatalogName()
+	effCat := cat
+	switch {
+	case effCat != "":
+	case dep.HasBuilt():
+		effCat = catalog.LocalCatalogName
+	case dep.HasRegistry():
+		if p.catalogIdx != nil {
+			if alias, ok := p.catalogIdx.AliasForRegistry(dep.Registry()); ok {
+				effCat = alias
+			}
+		}
+	case p.officialReg != nil && p.officialReg.Has(artName):
+		effCat = official.CatalogName
+	}
+
+	if p.denyPolicy.IsDenied(effCat, artName) || (localName != "" && localName != artName && p.denyPolicy.IsDenied(effCat, localName)) {
+		return fmt.Errorf(
+			"%w: %w: provider %q is denied by provider policy (%s)",
+			ErrProviderPolicy, plugin.ErrPluginDenied, disp, p.cfg.EffectiveDeniedSource(),
+		)
+	}
+
+	isOfficial := strings.EqualFold(effCat, official.CatalogName) &&
+		p.officialReg != nil && p.officialReg.Has(artName)
+	if !p.allowExternal && !isOfficial {
+		return fmt.Errorf(
+			"%w: %w: external provider plugin %q is disabled by provider policy (%s)",
+			ErrProviderPolicy, plugin.ErrExternalDisabled, disp, p.cfg.EffectiveAllowExternalSource(),
+		)
+	}
+
+	if len(p.allowedCatalogs) > 0 && effCat != "" {
+		if err := p.catalogIdx.CheckAllowed(effCat); err != nil {
+			return fmt.Errorf(
+				"%w: %w: provider plugin %q from catalog %q is not in the allowed catalog list (%s)",
+				ErrProviderPolicy, plugin.ErrPluginNotAllowed, disp, effCat, p.cfg.EffectiveAllowedCatalogsSource(),
+			)
+		}
+	}
+
+	if len(p.allowedRaw) > 0 {
+		if effCat != "" {
+			if !plugin.MatchesAllowedPlugins(p.allowedRaw, effCat, artName) {
+				return fmt.Errorf(
+					"%w: %w: provider %q is not in the allowed provider list (%s)",
+					ErrProviderPolicy, plugin.ErrPluginNotAllowed, disp, p.cfg.EffectiveAllowedSource(),
+				)
+			}
+		} else if !matchesAnyCatalogAllowed(p.allowedRaw, artName) {
+			return fmt.Errorf(
+				"%w: %w: provider %q is not in the allowed provider list (%s)",
+				ErrProviderPolicy, plugin.ErrPluginNotAllowed, disp, p.cfg.EffectiveAllowedSource(),
+			)
+		}
+	}
+
+	return nil
+}
+
+// CheckFetchedPlugin verifies a fetched provider plugin result once its
+// concrete source catalog is known.
+func (p *RuntimeProviderPolicy) CheckFetchedPlugin(dep solution.PluginDependency, res plugin.FetchResult) error {
+	if !p.HasRestrictions() {
+		return nil
+	}
+	kind := res.Kind
+	if kind == "" {
+		kind = dep.Kind
+	}
+	if kind != "" && kind != solution.PluginKindProvider {
+		return nil
+	}
+	verified := dep
+	if verified.Name == "" {
+		verified.Name = res.Name
+	}
+	wantCat := verified.CatalogName()
+	if wantCat != "" && res.Catalog != "" && !strings.EqualFold(wantCat, res.Catalog) {
+		actualDep := verified
+		actualDep.Catalog = res.Catalog
+		if err := p.CheckPluginDependency(actualDep); err != nil {
+			return err
+		}
+		disp := verified.DisplayName()
+		if disp == "" {
+			disp = res.Name
+		}
+		return fmt.Errorf(
+			"%w: %w: provider plugin %q resolved from catalog %q instead of declared catalog %q",
+			ErrProviderPolicy, plugin.ErrPluginNotAllowed, disp, res.Catalog, wantCat,
+		)
+	}
+	if res.Catalog != "" && wantCat == "" {
+		verified.Catalog = res.Catalog
+	}
+	if err := p.CheckPluginDependency(verified); err != nil {
+		return err
+	}
+	if res.Name != "" && res.Name != verified.ArtifactName() {
+		if err := p.CheckPluginDependency(solution.PluginDependency{
+			Name:    res.Name,
+			Catalog: verified.CatalogName(),
+			Kind:    kind,
+			Version: res.Version,
+		}); err != nil {
+			return err
+		}
+	}
+	if verified.CatalogName() == "" && p.requiresCatalogProvenance() {
+		disp := verified.DisplayName()
+		if disp == "" {
+			disp = res.Name
+		}
+		return fmt.Errorf(
+			"%w: %w: provider plugin %q resolved without catalog provenance",
+			ErrProviderPolicy, plugin.ErrPluginNotAllowed, disp,
+		)
+	}
+	return nil
+}
+
+func (p *RuntimeProviderPolicy) requiresCatalogProvenance() bool {
+	if len(p.allowedCatalogs) > 0 {
+		return true
+	}
+	for _, entry := range p.cfg.Denied {
+		if strings.Contains(entry, "/") {
+			return true
+		}
+	}
+	if len(p.allowedRaw) > 0 {
+		for _, entry := range p.allowedRaw {
+			if !strings.Contains(entry, "/") {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func matchesAnyCatalogAllowed(allowedRaw []string, artName string) bool {
+	for _, entry := range allowedRaw {
+		if idx := strings.IndexByte(entry, '/'); idx >= 0 {
+			plug := entry[idx+1:]
+			if plug == "*" || plug == artName {
+				return true
+			}
+			continue
+		}
+		if entry == artName {
+			return true
+		}
+	}
+	return false
+}
+
+// FilterRegistry returns a new provider.Registry containing only providers from
+// src permitted by p, leaving src unmodified.
+func (p *RuntimeProviderPolicy) FilterRegistry(src *provider.Registry) *provider.Registry {
+	if !p.HasRestrictions() || src == nil {
+		return src
+	}
+	dst := provider.NewRegistry(provider.WithAllowOverwrite(true))
+	for _, prov := range src.ListProviders() {
+		if prov == nil || prov.Descriptor() == nil {
+			continue
+		}
+		if err := p.CheckProviderInstance(prov); err == nil {
+			_ = dst.Register(prov)
+		}
+	}
+	return dst
+}
+
+// FilterOfficialRegistry returns an official.Registry containing only official
+// providers permitted by p, preserving a nil or explicitly empty registry when
+// official providers are disabled.
+func (p *RuntimeProviderPolicy) FilterOfficialRegistry(src *official.Registry) *official.Registry {
+	if !p.HasRestrictions() {
+		return src
+	}
+	if src == nil {
+		src = p.officialReg
+	}
+	if src == nil {
+		return official.NewRegistryFrom(nil)
+	}
+	filtered := FilterOfficialProvidersForPolicy(src, p.denyPolicy)
+	allowed := make([]official.Provider, 0, filtered.Len())
+	for _, name := range filtered.Names() {
+		op, ok := filtered.Get(name)
+		if !ok {
+			continue
+		}
+		dep := op.ToPluginDependency()
+		if dep.CatalogName() == "" {
+			dep.Catalog = official.CatalogName
+		}
+		if err := p.CheckPluginDependency(dep); err == nil {
+			allowed = append(allowed, op)
+		}
+	}
+	return official.NewRegistryFrom(allowed)
+}
+
+// AttachRuntimeProviderChildPolicy attaches or composes a ChildRuntimePolicy on
+// ctx so nested solution provider executions inherit the active provider
+// allowlist and denylist restrictions.
+func AttachRuntimeProviderChildPolicy(
+	ctx context.Context,
+	runtimePolicy *RuntimeProviderPolicy,
+	baseReg *provider.Registry,
+	officialReg *official.Registry,
+	fetcher *plugin.Fetcher,
+) (context.Context, func()) {
+	noop := func() {}
+	if !runtimePolicy.HasRestrictions() {
+		return ctx, noop
+	}
+
+	var trackerRelease func()
+	if ChildClientTrackerFromContext(ctx) == nil {
+		tracker := NewChildClientTracker()
+		ctx = WithChildClientTracker(ctx, tracker)
+		trackerRelease = tracker.Close
+	} else {
+		trackerRelease = noop
+	}
+
+	if existing := ChildRuntimePolicyFromContext(ctx); existing != nil {
+		composed := *existing
+		prevCheckProv := existing.CheckProvider
+		composed.CheckProvider = func(name, source string) error {
+			if err := runtimePolicy.CheckProvider(name, source); err != nil {
+				return err
+			}
+			if prevCheckProv != nil {
+				return prevCheckProv(name, source)
+			}
+			return nil
+		}
+		prevCheckDep := existing.CheckDependency
+		composed.CheckDependency = func(dep solution.PluginDependency, alreadyCached bool) error {
+			if err := runtimePolicy.CheckPluginDependency(dep); err != nil {
+				return err
+			}
+			if prevCheckDep != nil {
+				return prevCheckDep(dep, alreadyCached)
+			}
+			return nil
+		}
+		prevCheckFetched := existing.CheckFetched
+		composed.CheckFetched = func(dep solution.PluginDependency, res plugin.FetchResult) error {
+			if err := runtimePolicy.CheckFetchedPlugin(dep, res); err != nil {
+				return err
+			}
+			if prevCheckFetched != nil {
+				return prevCheckFetched(dep, res)
+			}
+			return nil
+		}
+		prevFilter := existing.FilterAndWrap
+		composed.FilterAndWrap = func(prov provider.Provider) (provider.Provider, error) {
+			if err := runtimePolicy.CheckProviderInstance(prov); err != nil {
+				return nil, err
+			}
+			if prevFilter != nil {
+				return prevFilter(prov)
+			}
+			return prov, nil
+		}
+		if composed.FallbackRegistry != nil {
+			composed.FallbackRegistry = runtimePolicy.FilterRegistry(composed.FallbackRegistry)
+		}
+		if composed.FallbackOfficialProviders != nil {
+			composed.FallbackOfficialProviders = runtimePolicy.FilterOfficialRegistry(composed.FallbackOfficialProviders)
+		} else if officialReg != nil || runtimePolicy.officialReg != nil {
+			composed.FallbackOfficialProviders = runtimePolicy.FilterOfficialRegistry(officialReg)
+		}
+		return WithChildRuntimePolicy(ctx, &composed), trackerRelease
+	}
+
+	childPolicy := &ChildRuntimePolicy{
+		FallbackRegistry:          runtimePolicy.FilterRegistry(baseReg),
+		FallbackOfficialProviders: runtimePolicy.FilterOfficialRegistry(officialReg),
+		FallbackFetcher:           fetcher,
+		CheckProvider:             runtimePolicy.CheckProvider,
+		CheckDependency: func(dep solution.PluginDependency, _ bool) error {
+			return runtimePolicy.CheckPluginDependency(dep)
+		},
+		CheckFetched: runtimePolicy.CheckFetchedPlugin,
+		FilterAndWrap: func(prov provider.Provider) (provider.Provider, error) {
+			if err := runtimePolicy.CheckProviderInstance(prov); err != nil {
+				return nil, err
+			}
+			return prov, nil
+		},
+	}
+	return WithChildRuntimePolicy(ctx, childPolicy), trackerRelease
 }

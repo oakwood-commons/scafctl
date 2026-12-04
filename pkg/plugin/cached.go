@@ -160,7 +160,7 @@ func (f *Fetcher) ResolveCachedWithLock(ctx context.Context, dep solution.Plugin
 		}
 		return f.resolveCachedBound(ctx, boundDep)
 	}
-	resolved, err := f.resolveFromLock(boundDep, usableLock)
+	resolved, err := f.resolveFromLock(ctx, boundDep, usableLock)
 	if err != nil {
 		return FetchResult{}, false, withStage(StageResolve, err)
 	}
@@ -428,10 +428,7 @@ func (f *Fetcher) resolveCachedIndexed(ctx context.Context, dep solution.PluginD
 func (f *Fetcher) resolveCachedBound(ctx context.Context, bound pluginArtifact) (FetchResult, bool, error) {
 	catalogName := bound.CatalogName()
 	if catalogName != "" {
-		if err := f.catalogIndex.CheckAllowed(catalogName); err != nil {
-			return FetchResult{}, false, err
-		}
-		if err := f.catalogIndex.CheckPluginAllowed(catalogName, bound.ArtifactName()); err != nil {
+		if err := f.checkCatalogCandidate(ctx, bound, catalogName); err != nil {
 			return FetchResult{}, false, err
 		}
 	}
@@ -448,10 +445,7 @@ func (f *Fetcher) resolveCachedBound(ctx context.Context, bound pluginArtifact) 
 		if catalogName != "" && !strings.EqualFold(catalogName, id.Alias) {
 			continue
 		}
-		allowedErr := f.catalogIndex.CheckAllowed(id.Alias)
-		if allowedErr == nil {
-			allowedErr = f.catalogIndex.CheckPluginAllowed(id.Alias, bound.ArtifactName())
-		}
+		allowedErr := f.checkCatalogCandidate(ctx, bound, id.Alias)
 		pinPath, cachedVer, release, ok := f.bestEligibleCachedPin(cacheName, constraint, includePre, true, WithRegistryHash(id.RegistryHash()))
 		if !ok {
 			continue
@@ -511,13 +505,7 @@ func (f *Fetcher) resolveCachedBound(ctx context.Context, bound pluginArtifact) 
 			fmt.Sprintf("cached plugin %s has no verified remote catalog origin", bound.ArtifactName()),
 		))
 	}
-	if err := f.catalogIndex.CheckAllowed(""); err != nil {
-		if release != nil {
-			release()
-		}
-		return FetchResult{}, false, err
-	}
-	if err := f.catalogIndex.CheckPluginAllowed("", bound.ArtifactName()); err != nil {
+	if err := f.checkCatalogCandidate(ctx, bound, ""); err != nil {
 		if release != nil {
 			release()
 		}

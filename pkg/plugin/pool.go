@@ -21,6 +21,7 @@ import (
 	"github.com/Masterminds/semver/v3"
 	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	scafpath "github.com/oakwood-commons/scafctl/pkg/filepath"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
@@ -117,18 +118,45 @@ type poolEntry struct {
 
 // poolOptions holds Pool configuration.
 type poolOptions struct {
-	idleTimeout     time.Duration
-	maxPlugins      int
-	healthInterval  time.Duration
-	spawnTimeout    time.Duration    // bounds the whole spawn (fetch+handshake+configure)
-	clock           func() time.Time // for testing
-	allowedPlugins  map[string]bool  // nil means allow all
-	deniedPlugins   *DenyPolicy      // nil means deny none
-	disableExternal bool             // reject all non-adopted plugins
-	clientOpts      []ClientOption   // extra options for spawned plugin clients
-	sanitizeEnv     bool             // prepend WithSanitizedEnv() on spawn
-	baseConfig      ProviderConfig   // host-static config delivered to each pooled provider at load
-	clientSpawner   func(path string, opts ...ClientOption) (*Client, error)
+	idleTimeout        time.Duration
+	maxPlugins         int
+	healthInterval     time.Duration
+	spawnTimeout       time.Duration    // bounds the whole spawn (fetch+handshake+configure)
+	clock              func() time.Time // for testing
+	allowedPlugins     map[string]bool  // nil means allow all
+	deniedPlugins      *DenyPolicy      // nil means deny none
+	disableExternal    bool             // reject all non-adopted plugins
+	clientOpts         []ClientOption   // extra options for spawned plugin clients
+	sanitizeEnv        bool             // prepend WithSanitizedEnv() on spawn
+	baseConfig         ProviderConfig   // host-static config delivered to each pooled provider at load
+	clientSpawner      func(path string, opts ...ClientOption) (*Client, error)
+	fetchedPluginCheck FetchedPluginCheckFunc
+}
+
+// FetchedPluginCheckFunc validates a fetched or cached plugin binary (including
+// its resolved catalog provenance) before the pool spawns or acquires it.
+type FetchedPluginCheckFunc func(ctx context.Context, dep solution.PluginDependency, res FetchResult) error
+
+type fetchedPluginCheckCtxKey struct{}
+
+// WithFetchedPluginCheck attaches a per-request resolved-plugin validator onto
+// ctx so Pool.EnsureAndAcquire and Pool.EnsureProvider enforce catalog-aware
+// provider policy after fetching and before spawning any plugin binary.
+func WithFetchedPluginCheck(ctx context.Context, fn func(dep solution.PluginDependency, res FetchResult) error) context.Context {
+	if ctx == nil || fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, fetchedPluginCheckCtxKey{}, fn)
+}
+
+// FetchedPluginCheckFromContext returns any per-request resolved-plugin
+// validator stored on ctx, or nil.
+func FetchedPluginCheckFromContext(ctx context.Context) func(dep solution.PluginDependency, res FetchResult) error {
+	if ctx == nil {
+		return nil
+	}
+	fn, _ := ctx.Value(fetchedPluginCheckCtxKey{}).(func(dep solution.PluginDependency, res FetchResult) error)
+	return fn
 }
 
 // defaultPoolOptions returns sensible defaults.
@@ -227,6 +255,13 @@ func WithClientOptions(opts ...ClientOption) PoolOption {
 // tests that back pooled providers with in-process ProviderPlugin mocks.
 func WithClientSpawner(fn func(path string, opts ...ClientOption) (*Client, error)) PoolOption {
 	return func(o *poolOptions) { o.clientSpawner = fn }
+}
+
+// WithFetchedPluginValidator configures a dynamic resolved-plugin policy check
+// evaluated after fetch/cache resolution and before spawning or reusing any
+// pooled plugin process (including across configuration reloads).
+func WithFetchedPluginValidator(fn FetchedPluginCheckFunc) PoolOption {
+	return func(o *poolOptions) { o.fetchedPluginCheck = fn }
 }
 
 // NewClientFromPlugin wraps an in-process ProviderPlugin implementation in a
@@ -437,6 +472,147 @@ const maxEnsureAttempts = 8
 // eviction cannot tear it down before the caller records the reference; the
 // returned bool reports whether a reference was actually taken (false for
 // builtins/pre-registered providers that are not pool-managed).
+// SetFetchedPluginValidator installs or updates the pool-wide resolved-plugin
+// policy validator evaluated before spawning or reusing pooled plugin entries.
+func (p *Pool) SetFetchedPluginValidator(fn FetchedPluginCheckFunc) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.opts.fetchedPluginCheck = fn
+	p.mu.Unlock()
+}
+
+func (p *Pool) fetchedPluginValidator() FetchedPluginCheckFunc {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	fn := p.opts.fetchedPluginCheck
+	p.mu.Unlock()
+	return fn
+}
+
+func (p *Pool) hasCatalogIndexRestrictions(reqCtx context.Context) bool {
+	if p != nil && p.fetcher != nil && p.fetcher.catalogIndex != nil &&
+		(p.fetcher.catalogIndex.HasAllowlist() || p.fetcher.catalogIndex.HasPluginPolicies()) {
+		return true
+	}
+	if reqCtx != nil {
+		if ctxIdx := catalogindex.FromContext(reqCtx); ctxIdx != nil &&
+			(ctxIdx.HasAllowlist() || ctxIdx.HasPluginPolicies()) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Pool) checkCatalogIndexPolicy(reqCtx context.Context, dep solution.PluginDependency, res FetchResult) error {
+	artifact := res.Name
+	if artifact == "" {
+		artifact = dep.ArtifactName()
+	}
+	cat := res.Catalog
+	if cat == "" {
+		cat = dep.CatalogName()
+	}
+	checkIdx := func(idx *catalogindex.Index) error {
+		if idx == nil {
+			return nil
+		}
+		if err := idx.CheckAllowed(cat); err != nil {
+			return fmt.Errorf("plugin %q: %w: %w", dep.DisplayName(), ErrPluginNotAllowed, err)
+		}
+		if err := idx.CheckPluginAllowed(cat, artifact); err != nil {
+			return fmt.Errorf("plugin %q: %w: %w", dep.DisplayName(), ErrPluginNotAllowed, err)
+		}
+		return nil
+	}
+	if p != nil && p.fetcher != nil {
+		if err := checkIdx(p.fetcher.catalogIndex); err != nil {
+			return err
+		}
+	}
+	if reqCtx != nil {
+		if err := checkIdx(catalogindex.FromContext(reqCtx)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *Pool) candidateSelectionContext(baseCtx, reqCtx context.Context) context.Context {
+	out := baseCtx
+	if out == nil {
+		out = context.Background()
+	}
+	if reqCtx != nil {
+		if idx := catalogindex.FromContext(reqCtx); idx != nil {
+			out = catalogindex.WithIndex(out, idx)
+		}
+	}
+	if p != nil && (p.fetchedPluginValidator() != nil || FetchedPluginCheckFromContext(reqCtx) != nil || p.hasCatalogIndexRestrictions(reqCtx)) {
+		evalCtx := reqCtx
+		if evalCtx == nil {
+			evalCtx = out
+		}
+		out = WithFetchedPluginCheck(out, func(dep solution.PluginDependency, res FetchResult) error {
+			return p.evaluateFetchedPolicy(evalCtx, dep, res)
+		})
+	}
+	return out
+}
+
+func (p *Pool) evaluateFetchedPolicy(reqCtx context.Context, dep solution.PluginDependency, res FetchResult) error {
+	if err := p.checkCatalogIndexPolicy(reqCtx, dep, res); err != nil {
+		return err
+	}
+	if poolFn := p.fetchedPluginValidator(); poolFn != nil {
+		if err := poolFn(reqCtx, dep, res); err != nil {
+			return err
+		}
+	}
+	if ctxFn := FetchedPluginCheckFromContext(reqCtx); ctxFn != nil {
+		if err := ctxFn(dep, res); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *Pool) checkReadyEntryFetchedPolicy(reqCtx context.Context, entry *poolEntry, reqDep solution.PluginDependency) error {
+	if entry == nil {
+		return nil
+	}
+	if p.fetchedPluginValidator() == nil && FetchedPluginCheckFromContext(reqCtx) == nil && !p.hasCatalogIndexRestrictions(reqCtx) {
+		return nil
+	}
+	entry.mu.Lock()
+	state := entry.state
+	entryDep := entry.dep
+	entryRes := entry.result
+	entry.mu.Unlock()
+	if state != entryReady {
+		return nil
+	}
+	checkDep := reqDep
+	if checkDep.Name == "" {
+		checkDep = entryDep
+	} else if checkDep.Catalog == "" && entryDep.Catalog != "" {
+		checkDep.Catalog = entryDep.Catalog
+	}
+	if entryRes.Name == "" {
+		entryRes.Name = entryDep.ArtifactName()
+	}
+	if entryRes.Catalog == "" {
+		entryRes.Catalog = entryDep.CatalogName()
+	}
+	if entryRes.Kind == "" {
+		entryRes.Kind = solution.PluginKindProvider
+	}
+	return p.evaluateFetchedPolicy(reqCtx, checkDep, entryRes)
+}
+
 func (p *Pool) isEntryDenied(entry *poolEntry, reqDep solution.PluginDependency, localName string) bool {
 	if p.opts.deniedPlugins == nil || entry == nil {
 		return false
@@ -513,11 +689,28 @@ func (p *Pool) ensureOne(ctx context.Context, dep solution.PluginDependency, acq
 			}
 		}
 
+		if state == entryReady {
+			p.mu.Unlock()
+			if polErr := p.checkReadyEntryFetchedPolicy(ctx, entry, dep); polErr != nil {
+				_ = p.EvictIfIdle(name)
+				return false, polErr
+			}
+			p.mu.Lock()
+			if p.closed {
+				p.mu.Unlock()
+				return false, ErrPoolClosed
+			}
+			if p.entries[name] != entry {
+				p.mu.Unlock()
+				continue
+			}
+		}
+
 		// Pre-loaded Adopt entries (loadedVer == ""), nil-fetcher pools, and
 		// dead entries skip cache/version freshness checks.
 		if state != entryReady || loadedVer == "" || p.fetcher == nil {
 			p.mu.Unlock()
-			acq, err := p.waitForEntry(ctx, name, entry, acquire)
+			acq, err := p.waitForEntry(ctx, name, dep, entry, acquire)
 			if errors.Is(err, errEntryEvictedIdle) {
 				continue
 			}
@@ -527,6 +720,10 @@ func (p *Pool) ensureOne(ctx context.Context, dep solution.PluginDependency, acq
 
 		stale, versionConflict := p.checkEntryStale(ctx, dep, loadedVer)
 		if !stale {
+			if polErr := p.checkReadyEntryFetchedPolicy(ctx, entry, dep); polErr != nil {
+				_ = p.EvictIfIdle(name)
+				return false, polErr
+			}
 			p.mu.Lock()
 			if p.closed {
 				p.mu.Unlock()
@@ -565,7 +762,7 @@ func (p *Pool) ensureOne(ctx context.Context, dep solution.PluginDependency, acq
 			}
 			cur.mu.Unlock()
 			p.mu.Unlock()
-			acq, err := p.waitForEntry(ctx, name, cur, acquire)
+			acq, err := p.waitForEntry(ctx, name, dep, cur, acquire)
 			if errors.Is(err, errEntryEvictedIdle) {
 				continue
 			}
@@ -623,7 +820,7 @@ func (p *Pool) ensureOne(ctx context.Context, dep solution.PluginDependency, acq
 			return false, fmt.Errorf("plugin %q is active at version %s (requested %s): %w",
 				dep.DisplayName(), curVer, dep.Version, ErrPluginBusyVersionConflict)
 		}
-		acq, err := p.waitForEntry(ctx, name, cur, acquire)
+		acq, err := p.waitForEntry(ctx, name, dep, cur, acquire)
 		if errors.Is(err, errEntryEvictedIdle) {
 			continue
 		}
@@ -689,9 +886,11 @@ func (p *Pool) spawnLocked(ctx context.Context, name string, dep solution.Plugin
 	}
 
 	spawnCtx, cancel := p.newSpawnContext()
-	go p.spawn(spawnCtx, entry, cancel)
+	reqCtx := context.WithoutCancel(ctx)
+	spawnCtx = p.candidateSelectionContext(spawnCtx, reqCtx)
+	go p.spawn(spawnCtx, reqCtx, entry, cancel)
 
-	return p.waitForEntry(ctx, name, entry, acquire)
+	return p.waitForEntry(ctx, name, dep, entry, acquire)
 }
 
 // checkEntryStale reports whether a ready pooled plugin at loadedVer should be
@@ -729,19 +928,20 @@ func (p *Pool) preferredLocalVersion(ctx context.Context, dep solution.PluginDep
 	if p.fetcher == nil || !p.fetcher.cacheReadsAllowed() {
 		return "", false
 	}
+	selCtx := p.candidateSelectionContext(ctx, ctx)
 	bound, err := p.fetcher.bindCatalog(dep)
 	if err != nil {
 		return "", false
 	}
 	kind := pluginKindToArtifactKind(bound.PluginKind())
-	if p.fetcher.localBuildShadows(ctx, bound, kind) {
-		info, lErr := p.fetcher.resolveCatalogPlugin(ctx, kind, bound.ArtifactName(), bound.VersionConstraint(), catalog.LocalCatalogName)
+	if p.fetcher.localBuildShadows(selCtx, bound, kind) {
+		info, lErr := p.fetcher.resolveCatalogPlugin(selCtx, kind, bound.ArtifactName(), bound.VersionConstraint(), catalog.LocalCatalogName)
 		if lErr == nil && info.Reference.Version != nil && info.Reference.Version.String() != "" {
 			return info.Reference.Version.String(), true
 		}
 		return "", false
 	}
-	cached, ok := p.fetcher.tryCachedAcrossCatalogs(ctx, bound, false)
+	cached, ok, _ := p.fetcher.tryCachedAcrossCatalogs(selCtx, bound, false)
 	if cached.Release != nil {
 		cached.Release()
 	}
@@ -779,8 +979,8 @@ func isAllowedByPoolMap(allowed map[string]bool, dep solution.PluginDependency, 
 // context), optionally acquiring a reference, and removes the entry if the
 // spawn failed so a later Ensure can retry. A context cancellation leaves the
 // entry intact -- the background spawn continues under the pool context.
-func (p *Pool) waitForEntry(ctx context.Context, name string, entry *poolEntry, acquire bool) (bool, error) {
-	acquired, err := p.waitAndValidate(ctx, entry, acquire)
+func (p *Pool) waitForEntry(ctx context.Context, name string, reqDep solution.PluginDependency, entry *poolEntry, acquire bool) (bool, error) {
+	acquired, err := p.waitAndValidate(ctx, reqDep, entry, acquire)
 	if err != nil {
 		p.mu.Lock()
 		entry.mu.Lock()
@@ -821,12 +1021,16 @@ func (p *Pool) newSpawnContext() (context.Context, context.CancelFunc) {
 // waitAndValidate waits for an entry to become ready and checks health. When
 // acquire is true and the entry is ready, a reference is taken under the entry
 // lock (atomic with the readiness check) and the returned bool is true.
-func (p *Pool) waitAndValidate(ctx context.Context, entry *poolEntry, acquire bool) (bool, error) {
+func (p *Pool) waitAndValidate(ctx context.Context, reqDep solution.PluginDependency, entry *poolEntry, acquire bool) (bool, error) {
 	// Wait for entry to be ready (handles concurrent Ensure for same plugin).
 	select {
 	case <-entry.ready:
 	case <-ctx.Done():
 		return false, ctx.Err()
+	}
+
+	if polErr := p.checkReadyEntryFetchedPolicy(ctx, entry, reqDep); polErr != nil {
+		return false, polErr
 	}
 
 	entry.mu.Lock()
@@ -863,7 +1067,7 @@ func buildSpawnClientOpts(sanitize bool, extraOpts []ClientOption) []ClientOptio
 // spawn fetches and starts a plugin, updating the entry state. It runs in a
 // background goroutine under a pool-derived context; cancel releases that
 // context when the spawn completes.
-func (p *Pool) spawn(ctx context.Context, entry *poolEntry, cancel context.CancelFunc) {
+func (p *Pool) spawn(ctx, reqCtx context.Context, entry *poolEntry, cancel context.CancelFunc) {
 	defer cancel()
 	defer close(entry.ready)
 
@@ -917,6 +1121,10 @@ func (p *Pool) spawn(ctx context.Context, entry *poolEntry, cancel context.Cance
 		Kind:    result.Kind,
 	}, entry.dep.LocalName()) {
 		entry.failWith(fmt.Errorf("plugin %q from catalog %q: %w", entry.dep.DisplayName(), result.Catalog, ErrPluginNotAllowed))
+		return
+	}
+	if polErr := p.evaluateFetchedPolicy(reqCtx, entry.dep, result); polErr != nil {
+		entry.failWith(polErr)
 		return
 	}
 
@@ -1552,6 +1760,18 @@ type apiSandboxedProvider struct {
 	provider.Provider
 }
 
+func (s *apiSandboxedProvider) ProviderArtifactName() string {
+	if s != nil && s.Provider != nil {
+		if ap, ok := s.Provider.(interface{ ProviderArtifactName() string }); ok {
+			return ap.ProviderArtifactName()
+		}
+		if d := s.Descriptor(); d != nil {
+			return d.Name
+		}
+	}
+	return ""
+}
+
 // WrapAPISandboxedProvider wraps p when p is an "env" or "directory" provider
 // so runmode.API requests enforce apiServer.sandbox.allowedEnvPrefixes and
 // staged workspace path containment. Other providers and already-wrapped
@@ -1564,7 +1784,16 @@ func WrapAPISandboxedProvider(p provider.Provider) provider.Provider {
 		return p
 	}
 	desc := p.Descriptor()
-	if desc == nil || (desc.Name != "env" && desc.Name != "directory") {
+	if desc == nil {
+		return p
+	}
+	artName := desc.Name
+	if ap, ok := p.(interface{ ProviderArtifactName() string }); ok {
+		if underlying := ap.ProviderArtifactName(); underlying != "" {
+			artName = underlying
+		}
+	}
+	if artName != "env" && artName != "directory" {
 		return p
 	}
 	return &apiSandboxedProvider{Provider: p}
@@ -1655,7 +1884,7 @@ func (s *apiSandboxedProvider) Execute(ctx context.Context, input any) (*provide
 	if runmode.FromContext(ctx) != runmode.API {
 		return s.Provider.Execute(ctx, input)
 	}
-	switch s.Descriptor().Name {
+	switch s.ProviderArtifactName() {
 	case "env":
 		return executeSandboxedEnv(ctx, input)
 	case "directory":
@@ -1671,7 +1900,7 @@ func (s *apiSandboxedProvider) Execute(ctx context.Context, input any) (*provide
 
 func (s *apiSandboxedProvider) ExecuteStream(ctx context.Context, input any, stdout, stderr io.Writer) (*provider.Output, error) {
 	if runmode.FromContext(ctx) == runmode.API {
-		switch s.Descriptor().Name {
+		switch s.ProviderArtifactName() {
 		case "env":
 			return executeSandboxedEnv(ctx, input)
 		case "directory":

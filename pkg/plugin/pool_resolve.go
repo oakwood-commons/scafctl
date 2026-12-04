@@ -141,6 +141,14 @@ func (p *Pool) cachedResolveConfig(ctx context.Context, binaryName, cacheDir str
 			}
 		}
 	}
+	if ctxIdx := catalogindex.FromContext(ctx); ctxIdx != nil &&
+		(len(ctxIdx.All()) > 0 || ctxIdx.HasAllowlist() || ctxIdx.HasPluginPolicies()) {
+		if cfg.CatalogIndex == nil {
+			cfg.CatalogIndex = ctxIdx
+		} else {
+			cfg.CatalogIndex = cfg.CatalogIndex.Layer(ctxIdx)
+		}
+	}
 	if cfg.Cache == nil {
 		cfg.Cache = NewCache(cmp.Or(cfg.CacheDir, settings.PluginCacheDirFor(cfg.BinaryName)))
 	}
@@ -165,7 +173,8 @@ func (p *Pool) ensureCacheOnly(ctx context.Context, dep solution.PluginDependenc
 			if state == entryReady && loadedVer != "" && refs == 0 && open {
 				entry.mu.Unlock()
 				p.mu.Unlock()
-				res, found, rErr := ResolveCachedPlugin(ctx, dep, cfg)
+				selCtx := p.candidateSelectionContext(ctx, ctx)
+				res, found, rErr := ResolveCachedPlugin(selCtx, dep, cfg)
 				if res.Release != nil {
 					res.Release()
 				}
@@ -181,6 +190,27 @@ func (p *Pool) ensureCacheOnly(ctx context.Context, dep solution.PluginDependenc
 				state, loadedVer, refs = entry.state, entry.result.Version, atomic.LoadInt32(&entry.refCount)
 			}
 			if state == entryReady && (open || loadedVer == "" || VersionSatisfies(ctx, loadedVer, dep.VersionConstraint())) {
+				entry.mu.Unlock()
+				p.mu.Unlock()
+				if polErr := p.checkReadyEntryFetchedPolicy(ctx, entry, dep); polErr != nil {
+					_ = p.EvictIfIdle(name)
+					return nil, polErr
+				}
+				p.mu.Lock()
+				if p.closed {
+					p.mu.Unlock()
+					return nil, ErrPoolClosed
+				}
+				if p.entries[name] != entry {
+					p.mu.Unlock()
+					continue
+				}
+				entry.mu.Lock()
+				if entry.state != entryReady {
+					entry.mu.Unlock()
+					p.mu.Unlock()
+					continue
+				}
 				entry.lastUsed = p.opts.clock()
 				atomic.AddInt32(&entry.refCount, 1)
 				entry.mu.Unlock()
@@ -190,7 +220,7 @@ func (p *Pool) ensureCacheOnly(ctx context.Context, dep solution.PluginDependenc
 			entry.mu.Unlock()
 			p.mu.Unlock()
 			if state != entryReady {
-				if _, wErr := p.waitForEntry(ctx, name, entry, false); wErr != nil && !errors.Is(wErr, errEntryEvictedIdle) {
+				if _, wErr := p.waitForEntry(ctx, name, dep, entry, false); wErr != nil && !errors.Is(wErr, errEntryEvictedIdle) {
 					return nil, wErr
 				}
 				continue
@@ -223,7 +253,7 @@ func (p *Pool) ensureCacheOnly(ctx context.Context, dep solution.PluginDependenc
 		p.mu.Unlock()
 		spawnCtx, cancel := p.newSpawnContext()
 		go p.spawnCacheEntry(spawnCtx, context.WithoutCancel(ctx), placeholder, cancel, cfg, excludeOfficial)
-		acq, wErr := p.waitForEntry(ctx, name, placeholder, true)
+		acq, wErr := p.waitForEntry(ctx, name, dep, placeholder, true)
 		if errors.Is(wErr, errEntryEvictedIdle) {
 			continue
 		}
@@ -238,7 +268,8 @@ func (p *Pool) ensureCacheOnly(ctx context.Context, dep solution.PluginDependenc
 func (p *Pool) spawnCacheEntry(spawnCtx, resolveCtx context.Context, entry *poolEntry, cancel context.CancelFunc, cfg CachedResolveConfig, excludeOfficial bool) {
 	defer cancel()
 	defer close(entry.ready)
-	res, found, err := ResolveCachedPlugin(resolveCtx, entry.dep, cfg)
+	selCtx := p.candidateSelectionContext(resolveCtx, resolveCtx)
+	res, found, err := ResolveCachedPlugin(selCtx, entry.dep, cfg)
 	if res.Release != nil {
 		defer res.Release()
 	}
@@ -248,6 +279,10 @@ func (p *Pool) spawnCacheEntry(spawnCtx, resolveCtx context.Context, entry *pool
 	}
 	if !found || (excludeOfficial && (strings.EqualFold(res.Catalog, config.CatalogNameOfficial) || IsOfficialCatalogCachePath(res.Path))) {
 		entry.failWith(errors.New("plugin fetcher not available"))
+		return
+	}
+	if polErr := p.evaluateFetchedPolicy(resolveCtx, entry.dep, res); polErr != nil {
+		entry.failWith(polErr)
 		return
 	}
 	spawner := p.opts.clientSpawner
@@ -289,8 +324,8 @@ func (p *Pool) spawnCacheEntry(spawnCtx, resolveCtx context.Context, entry *pool
 
 // DiscoveredCachedProvider holds metadata for a locally cached third-party provider plugin.
 type DiscoveredCachedProvider struct {
-	Name, Version string
-	Descriptor    provider.Descriptor
+	Name, Version, Catalog string
+	Descriptor             provider.Descriptor
 }
 
 // CachedProviderProbeConfig configures offline descriptor discovery/probing for cached providers.
@@ -317,12 +352,12 @@ func DiscoverCachedProviders(ctx context.Context, cfg CachedProviderProbeConfig,
 		if strings.HasPrefix(cp.Name, "auth-handler-") || skip[cp.Name] || provider.IsBuiltinProvider(cp.Name) {
 			continue
 		}
-		if probed, probeErr := ProbeCachedProviderDescriptor(ctx, cp.Name, cfg); probeErr == nil && probed != nil {
+		if probed, cat, probeErr := probeCachedProvider(ctx, cp.Name, cfg); probeErr == nil && probed != nil {
 			ver := cp.Version
 			if probed.Version != nil {
 				ver = probed.Version.String()
 			}
-			out = append(out, DiscoveredCachedProvider{Name: cmp.Or(probed.Name, cp.Name), Version: ver, Descriptor: *probed})
+			out = append(out, DiscoveredCachedProvider{Name: cmp.Or(probed.Name, cp.Name), Version: ver, Catalog: cat, Descriptor: *probed})
 		}
 	}
 	return out
@@ -330,23 +365,47 @@ func DiscoverCachedProviders(ctx context.Context, cfg CachedProviderProbeConfig,
 
 // ProbeCachedProviderDescriptor resolves and probes a single cached provider binary via ResolveCachedPlugin.
 func ProbeCachedProviderDescriptor(ctx context.Context, name string, cfg CachedProviderProbeConfig) (*provider.Descriptor, error) {
+	desc, _, err := probeCachedProvider(ctx, name, cfg)
+	return desc, err
+}
+
+func probeCachedProvider(ctx context.Context, name string, cfg CachedProviderProbeConfig) (*provider.Descriptor, string, error) {
 	if name == "" || strings.HasPrefix(name, "auth-handler-") || provider.IsBuiltinProvider(name) {
-		return nil, nil
+		return nil, "", nil
 	}
 	if cfg.Pool != nil && cfg.Pool.opts.disableExternal {
-		return nil, fmt.Errorf("plugin %q: %w", name, ErrExternalDisabled)
+		return nil, "", fmt.Errorf("plugin %q: %w", name, ErrExternalDisabled)
 	}
 	resolveCfg := cfg.Pool.cachedResolveConfig(ctx, cfg.BinaryName, cfg.CacheDir, cfg.Cache, cfg.Logger)
 	res, ok, err := ResolveCachedPlugin(ctx, solution.PluginDependency{Name: name, Kind: solution.PluginKindProvider}, resolveCfg)
 	if res.Release != nil {
 		defer res.Release()
 	}
-	if err != nil || !ok || (cfg.ExcludeOfficialCatalog && (strings.EqualFold(res.Catalog, config.CatalogNameOfficial) || IsOfficialCatalogCachePath(res.Path))) {
-		return nil, err
+	isOfficialPath := IsOfficialCatalogCachePath(res.Path)
+	if err != nil || !ok || (cfg.ExcludeOfficialCatalog && (strings.EqualFold(res.Catalog, config.CatalogNameOfficial) || isOfficialPath)) {
+		return nil, "", err
+	}
+	resolvedCat := res.Catalog
+	if resolvedCat == "" && isOfficialPath {
+		resolvedCat = config.CatalogNameOfficial
+	}
+	resWithCat := res
+	if resWithCat.Catalog == "" {
+		resWithCat.Catalog = resolvedCat
+	}
+	dep := solution.PluginDependency{Name: name, Kind: solution.PluginKindProvider}
+	if cfg.Pool != nil {
+		if polErr := cfg.Pool.evaluateFetchedPolicy(ctx, dep, resWithCat); polErr != nil {
+			return nil, "", polErr
+		}
+	} else if ctxFn := FetchedPluginCheckFromContext(ctx); ctxFn != nil {
+		if polErr := ctxFn(dep, resWithCat); polErr != nil {
+			return nil, "", polErr
+		}
 	}
 	if normVer := strings.TrimPrefix(res.Version, "v"); cfg.useWarmCache && cfg.DescriptorCache != nil && normVer != "" {
 		if d, warmOK := cfg.DescriptorCache.GetForBinary(name, res.Path); warmOK && d != nil && (d.Version == nil || d.Version.String() == normVer) {
-			return d, nil
+			return d, resolvedCat, nil
 		}
 	}
 	fp, hasFP := StatBinaryFingerprint(res.Path)
@@ -356,5 +415,5 @@ func ProbeCachedProviderDescriptor(ctx context.Context, name string, cfg CachedP
 	if desc != nil && probeErr == nil && cfg.DescriptorCache != nil && hasFP {
 		_ = cfg.DescriptorCache.PutForFingerprint(name, fp, *desc)
 	}
-	return desc, probeErr
+	return desc, resolvedCat, probeErr
 }
