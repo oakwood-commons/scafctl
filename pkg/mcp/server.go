@@ -24,6 +24,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
+	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
@@ -735,11 +736,21 @@ func (s *Server) Close() {
 // up-to-date configuration on every tool invocation (e.g. after an auth
 // profile switch via auth_set_profile).
 func (s *Server) freshConfigContext(ctx context.Context) context.Context {
+	hasCallerConfig := ctx != nil && !isReloaderManagedConfig(ctx) && (s == nil || (ctx != s.ctx && config.FromContext(ctx) != s.config)) && config.FromContext(ctx) != nil
+	hasCallerLoadErr := ctx != nil && !isReloaderManagedConfig(ctx) && (s == nil || ctx != s.ctx) && config.LoadErrorFromContext(ctx) != nil
 	merged := redact.WithTracker(mergeContext(ctx, s.ctx), redact.NewTracker())
-	if s.cfgReloader != nil {
-		if cfg := s.cfgReloader.Config(); cfg != nil {
+	if !hasCallerConfig && s.cfgReloader != nil {
+		cfg, loadErr := s.cfgReloader.ConfigWithError()
+		if cfg != nil {
 			merged = config.WithConfig(merged, cfg)
+			merged = catalogindex.WithIndex(merged, catalogindex.FromConfig(cfg).Layer(catalogindex.FromContext(merged)))
 		}
+		if loadErr != nil {
+			merged = config.WithLoadError(merged, loadErr)
+		} else if !hasCallerLoadErr {
+			merged = config.ClearLoadError(merged)
+		}
+		merged = withReloaderManagedConfig(merged)
 	}
 	// Apply session-level profile override set by auth_set_profile tool.
 	if p, ok := s.profileOverride.Load().(*string); ok && p != nil && *p != "" {

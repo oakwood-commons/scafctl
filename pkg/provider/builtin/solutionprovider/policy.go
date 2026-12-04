@@ -301,11 +301,8 @@ func (p *RuntimeProviderPolicy) CheckProvider(provName, source string) error {
 	}
 
 	cat := ""
-	switch {
-	case source != "" && source != provider.SourcePlugin && source != provider.SourceBuiltin:
+	if source != "" && source != provider.SourcePlugin && source != provider.SourceBuiltin {
 		cat = source
-	case source == "" && p.officialReg != nil && p.officialReg.Has(provName):
-		cat = official.CatalogName
 	}
 
 	if (cat != "" && p.denyPolicy.IsDenied(cat, provName)) || p.denyPolicy.IsDenied("", provName) {
@@ -315,7 +312,7 @@ func (p *RuntimeProviderPolicy) CheckProvider(provName, source string) error {
 		)
 	}
 
-	isOfficial := (cat == official.CatalogName || (cat == "" && source == "")) &&
+	isOfficial := (strings.EqualFold(cat, official.CatalogName) || (cat == "" && source == "")) &&
 		p.officialReg != nil && p.officialReg.Has(provName)
 	if !p.allowExternal && !isOfficial {
 		return fmt.Errorf(
@@ -333,18 +330,38 @@ func (p *RuntimeProviderPolicy) CheckProvider(provName, source string) error {
 		}
 	}
 
-	if cat == "" && p.requiresCatalogProvenance() {
+	// When source is non-empty (e.g. SourcePlugin from a loaded instance) and
+	// catalog provenance is missing, fail closed if catalog-specific rules are
+	// active. When source == "" (preliminary check prior to catalog resolution),
+	// defer catalog-specific checks to candidate/fetched validation.
+	if cat == "" && source != "" && p.requiresCatalogProvenance() {
 		return fmt.Errorf(
 			"%w: %w: provider %q resolved without catalog provenance",
 			ErrProviderPolicy, plugin.ErrPluginNotAllowed, provName,
 		)
 	}
 
-	if len(p.allowedRaw) > 0 && !plugin.MatchesAllowedPlugins(p.allowedRaw, cat, provName) {
-		return fmt.Errorf(
-			"%w: %w: provider %q is not in the allowed provider list (%s)",
-			ErrProviderPolicy, plugin.ErrPluginNotAllowed, provName, p.cfg.EffectiveAllowedSource(),
-		)
+	if len(p.allowedRaw) > 0 {
+		if cat != "" {
+			if !plugin.MatchesAllowedPlugins(p.allowedRaw, cat, provName) {
+				return fmt.Errorf(
+					"%w: %w: provider %q is not in the allowed provider list (%s)",
+					ErrProviderPolicy, plugin.ErrPluginNotAllowed, provName, p.cfg.EffectiveAllowedSource(),
+				)
+			}
+		} else if source == "" {
+			if !matchesAnyCatalogAllowed(p.allowedRaw, provName) {
+				return fmt.Errorf(
+					"%w: %w: provider %q is not in the allowed provider list (%s)",
+					ErrProviderPolicy, plugin.ErrPluginNotAllowed, provName, p.cfg.EffectiveAllowedSource(),
+				)
+			}
+		} else if !plugin.MatchesAllowedPlugins(p.allowedRaw, "", provName) {
+			return fmt.Errorf(
+				"%w: %w: provider %q is not in the allowed provider list (%s)",
+				ErrProviderPolicy, plugin.ErrPluginNotAllowed, provName, p.cfg.EffectiveAllowedSource(),
+			)
+		}
 	}
 
 	return nil
@@ -416,13 +433,13 @@ func (p *RuntimeProviderPolicy) CheckProviderInstance(prov provider.Provider) er
 		}
 	}
 	_, src := provider.InfoFromInstance(artName, prov)
+	if src == "" && !provider.IsBuiltinProvider(artName) {
+		src = provider.SourcePlugin
+	}
 	if localName != "" && localName != artName {
 		cat := ""
-		switch {
-		case src != "" && src != provider.SourcePlugin && src != provider.SourceBuiltin:
+		if src != "" && src != provider.SourcePlugin && src != provider.SourceBuiltin {
 			cat = src
-		case src == "" && p.officialReg != nil && p.officialReg.Has(artName):
-			cat = official.CatalogName
 		}
 		if (cat != "" && p.denyPolicy.IsDenied(cat, localName)) || p.denyPolicy.IsDenied("", localName) {
 			return fmt.Errorf(
@@ -463,18 +480,19 @@ func (p *RuntimeProviderPolicy) CheckPluginDependency(dep solution.PluginDepende
 				effCat = alias
 			}
 		}
-	case p.officialReg != nil && p.officialReg.Has(artName):
-		effCat = official.CatalogName
 	}
 
-	if p.denyPolicy.IsDenied(effCat, artName) || (localName != "" && localName != artName && p.denyPolicy.IsDenied(effCat, localName)) {
+	if (effCat != "" && (p.denyPolicy.IsDenied(effCat, artName) || (localName != "" && localName != artName && p.denyPolicy.IsDenied(effCat, localName)))) ||
+		p.denyPolicy.IsDenied("", artName) ||
+		(localName != "" && localName != artName && p.denyPolicy.IsDenied("", localName)) {
 		return fmt.Errorf(
 			"%w: %w: provider %q is denied by provider policy (%s)",
 			ErrProviderPolicy, plugin.ErrPluginDenied, disp, p.cfg.EffectiveDeniedSource(),
 		)
 	}
 
-	isOfficial := strings.EqualFold(effCat, official.CatalogName) &&
+	unresolvedChain := effCat == "" && !dep.HasRegistry() && !dep.HasBuilt()
+	isOfficial := (strings.EqualFold(effCat, official.CatalogName) || unresolvedChain) &&
 		p.officialReg != nil && p.officialReg.Has(artName)
 	if !p.allowExternal && !isOfficial {
 		return fmt.Errorf(
@@ -492,6 +510,13 @@ func (p *RuntimeProviderPolicy) CheckPluginDependency(dep solution.PluginDepende
 		}
 	}
 
+	if effCat == "" && !unresolvedChain && p.requiresCatalogProvenance() {
+		return fmt.Errorf(
+			"%w: %w: provider %q is not in the allowed provider list (%s)",
+			ErrProviderPolicy, plugin.ErrPluginNotAllowed, disp, p.activePolicySourceSummary(),
+		)
+	}
+
 	if len(p.allowedRaw) > 0 {
 		if effCat != "" {
 			if !plugin.MatchesAllowedPlugins(p.allowedRaw, effCat, artName) {
@@ -500,7 +525,14 @@ func (p *RuntimeProviderPolicy) CheckPluginDependency(dep solution.PluginDepende
 					ErrProviderPolicy, plugin.ErrPluginNotAllowed, disp, p.cfg.EffectiveAllowedSource(),
 				)
 			}
-		} else if !matchesAnyCatalogAllowed(p.allowedRaw, artName) {
+		} else if unresolvedChain {
+			if !matchesAnyCatalogAllowed(p.allowedRaw, artName) {
+				return fmt.Errorf(
+					"%w: %w: provider %q is not in the allowed provider list (%s)",
+					ErrProviderPolicy, plugin.ErrPluginNotAllowed, disp, p.cfg.EffectiveAllowedSource(),
+				)
+			}
+		} else if !plugin.MatchesAllowedPlugins(p.allowedRaw, "", artName) {
 			return fmt.Errorf(
 				"%w: %w: provider %q is not in the allowed provider list (%s)",
 				ErrProviderPolicy, plugin.ErrPluginNotAllowed, disp, p.cfg.EffectiveAllowedSource(),
@@ -525,8 +557,15 @@ func (p *RuntimeProviderPolicy) CheckFetchedPlugin(dep solution.PluginDependency
 		return nil
 	}
 	verified := dep
-	if verified.Name == "" {
-		verified.Name = res.Name
+	if verified.LocalName() == "" && verified.ArtifactName() == "" && !verified.HasRegistry() {
+		verified = solution.PluginDependency{
+			Name:     res.Name,
+			Kind:     dep.Kind,
+			Version:  dep.Version,
+			Catalog:  dep.Catalog,
+			Defaults: dep.Defaults,
+			Source:   dep.Source,
+		}
 	}
 	wantCat := verified.CatalogName()
 	if wantCat != "" && res.Catalog != "" && !strings.EqualFold(wantCat, res.Catalog) {
@@ -640,18 +679,13 @@ func (p *RuntimeProviderPolicy) FilterOfficialRegistry(src *official.Registry) *
 	if src == nil {
 		return official.NewRegistryFrom(nil)
 	}
-	filtered := FilterOfficialProvidersForPolicy(src, p.denyPolicy)
-	allowed := make([]official.Provider, 0, filtered.Len())
-	for _, name := range filtered.Names() {
-		op, ok := filtered.Get(name)
+	allowed := make([]official.Provider, 0, src.Len())
+	for _, name := range src.Names() {
+		op, ok := src.Get(name)
 		if !ok {
 			continue
 		}
-		dep := op.ToPluginDependency()
-		if dep.CatalogName() == "" {
-			dep.Catalog = official.CatalogName
-		}
-		if err := p.CheckPluginDependency(dep); err == nil {
+		if err := p.CheckPluginDependency(op.ToPluginDependency()); err == nil {
 			allowed = append(allowed, op)
 		}
 	}

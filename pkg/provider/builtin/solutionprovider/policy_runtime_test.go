@@ -242,6 +242,33 @@ func TestResolveRuntimeProviderPolicy_PrecedenceAndErrors(t *testing.T) {
 		)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, plugin.ErrPluginNotAllowed)
+
+		// Unqualified official provider name defers catalog-specific restrictions (denied: [official/*], allowedCatalogs: [internal])
+		// until provenance is resolved so a permitted copy from "internal" can be selected.
+		trustedMirrorPol, err := ResolveRuntimeProviderPolicy(context.Background(), &config.Config{
+			Catalogs: []config.CatalogConfig{
+				{Name: "official", Type: config.CatalogTypeOCI, URL: "oci://ghcr.io/oakwood-commons"},
+				{Name: "internal", Type: config.CatalogTypeOCI, URL: "oci://registry.example.com/internal"},
+			},
+			Providers: config.ProvidersPolicyConfig{
+				Denied:          []string{"official/*"},
+				AllowedCatalogs: []string{"internal"},
+				Allowed:         []string{"internal/git"},
+			},
+		}, official.NewRegistry())
+		require.NoError(t, err)
+		unresolvedGit := solution.PluginDependency{Name: "git", Kind: solution.PluginKindProvider}
+		require.NoError(t, trustedMirrorPol.CheckPluginDependency(unresolvedGit))
+		require.NoError(t, trustedMirrorPol.CheckProvider("git", ""))
+		assert.True(t, trustedMirrorPol.FilterOfficialRegistry(official.NewRegistry()).Has("git"))
+		require.NoError(t, trustedMirrorPol.CheckFetchedPlugin(
+			unresolvedGit,
+			plugin.FetchResult{Name: "git", Catalog: "internal", Kind: solution.PluginKindProvider},
+		))
+		require.ErrorIs(t, trustedMirrorPol.CheckFetchedPlugin(
+			unresolvedGit,
+			plugin.FetchResult{Name: "git", Catalog: "official", Kind: solution.PluginKindProvider},
+		), plugin.ErrPluginDenied)
 	})
 }
 

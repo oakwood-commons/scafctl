@@ -596,7 +596,7 @@ func (p *Pool) checkReadyEntryFetchedPolicy(reqCtx context.Context, entry *poolE
 		return nil
 	}
 	checkDep := reqDep
-	if checkDep.Name == "" {
+	if checkDep.LocalName() == "" && checkDep.ArtifactName() == "" && !checkDep.HasRegistry() {
 		checkDep = entryDep
 	} else if checkDep.Catalog == "" && entryDep.Catalog != "" {
 		checkDep.Catalog = entryDep.Catalog

@@ -819,11 +819,52 @@ spec:
 		assert.NoError(t, catalogindex.FromContext(cwdCtx).CheckAllowed("trusted"))
 		assert.Error(t, catalogindex.FromContext(cwdCtx).CheckAllowed("untrusted"))
 
-		// Update config on disk with providers.denied: [exec] + invalid signature mode -> reload via Manager.Load must fail closed.
+		// Step 1: Reload a valid updated config (distinct pointer from initialCfg) and call run_provider through registered MCPServer middleware.
+		require.NoError(t, os.WriteFile(cfgPath, []byte("version: 1\ncatalogs:\n  - name: trusted\n    type: oci\n    url: oci://trusted.example.com/plugins\nproviders:\n  allowed:\n    - static\n"), 0o600))
+		callViaMiddleware := func(t *testing.T, id int) *mcp.CallToolResult {
+			t.Helper()
+			rawReq, mErr := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      id,
+				"method":  "tools/call",
+				"params": map[string]any{
+					"name": "run_provider",
+					"arguments": map[string]any{
+						"provider": "static",
+						"inputs":   map[string]any{"value": "ping"},
+					},
+				},
+			})
+			require.NoError(t, mErr)
+			respMsg := srv.MCPServer().HandleMessage(context.Background(), rawReq)
+			rawResp, rErr := json.Marshal(respMsg)
+			require.NoError(t, rErr)
+			var rpcResp struct {
+				Result mcp.CallToolResult `json:"result"`
+			}
+			require.NoError(t, json.Unmarshal(rawResp, &rpcResp))
+			return &rpcResp.Result
+		}
+
+		okRes := callViaMiddleware(t, 1)
+		assert.False(t, okRes.IsError, "expected valid reload to succeed via registered middleware")
+
+		// Step 2: Corrupt config on disk AFTER a prior successful reload -> registered middleware must propagate reload error and fail closed.
 		require.NoError(t, os.WriteFile(cfgPath, []byte("version: 1\nplugins:\n  signatures:\n    mode: bogus\nproviders:\n  denied:\n    - exec\n"), 0o600))
 		_, polErr := srv.runtimeProviderPolicy(context.Background())
 		require.Error(t, polErr)
 		assert.Contains(t, polErr.Error(), "configuration reload failed")
+
+		badRes := callViaMiddleware(t, 2)
+		require.True(t, badRes.IsError, "expected run_provider through registered middleware to fail closed on broken reload")
+		require.NotEmpty(t, badRes.Content)
+		badText, _ := badRes.Content[0].(mcp.TextContent)
+		assert.Contains(t, badText.Text, "configuration reload failed")
+
+		// Step 3: Repair config on disk -> subsequent middleware call recovers cleanly.
+		require.NoError(t, os.WriteFile(cfgPath, []byte("version: 1\nproviders:\n  allowed:\n    - static\n"), 0o600))
+		recRes := callViaMiddleware(t, 3)
+		assert.False(t, recRes.IsError, "expected run_provider to recover after config reload succeeds")
 	})
 }
 

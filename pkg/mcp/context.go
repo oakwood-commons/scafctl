@@ -154,12 +154,26 @@ func NewContext(opts ...ContextOption) context.Context {
 // middleware values on ctx and falling back to s.ctx for server-injected
 // dependencies. Callers must invoke the returned CancelFunc when the tool call
 // ends to release cancellation-forwarding hooks on s.ctx.
+type reloaderManagedConfigKey struct{}
+
+func withReloaderManagedConfig(ctx context.Context) context.Context {
+	return context.WithValue(ctx, reloaderManagedConfigKey{}, true)
+}
+
+func isReloaderManagedConfig(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(reloaderManagedConfigKey{}).(bool)
+	return v
+}
+
 func (s *Server) requestContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	hasCallerConfig := config.FromContext(ctx) != nil && (s == nil || ctx != s.ctx)
-	hasCallerLoadErr := (s == nil || ctx != s.ctx) && config.LoadErrorFromContext(ctx) != nil
+	hasCallerConfig := config.FromContext(ctx) != nil && !isReloaderManagedConfig(ctx) && (s == nil || (ctx != s.ctx && config.FromContext(ctx) != s.config))
+	hasCallerLoadErr := !isReloaderManagedConfig(ctx) && (s == nil || ctx != s.ctx) && config.LoadErrorFromContext(ctx) != nil
 	hasCallerProfile := auth.ProfileFromContext(ctx) != "" || auth.IsProfileResolved(ctx)
 
 	out, cancel := fallbackContext(ctx, s.ctx)
@@ -175,6 +189,7 @@ func (s *Server) requestContext(ctx context.Context) (context.Context, context.C
 			} else if !hasCallerLoadErr {
 				out = config.ClearLoadError(out)
 			}
+			out = withReloaderManagedConfig(out)
 		} else if s.config != nil {
 			out = config.WithConfig(out, s.config)
 		}

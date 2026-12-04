@@ -2467,17 +2467,8 @@ func (p *SolutionProvider) resolveChildProvidersWithPolicy(
 					}
 				}
 				_, src = provider.InfoFromInstance(checkName, prov)
-			} else {
-				switch {
-				case provider.IsBuiltinProvider(refName):
-					src = provider.SourceBuiltin
-				case officialProviders != nil:
-					if officialProviders.Has(refName) {
-						src = official.CatalogName
-					}
-				case official.NewRegistry().Has(refName):
-					src = official.CatalogName
-				}
+			} else if provider.IsBuiltinProvider(refName) {
+				src = provider.SourceBuiltin
 			}
 			if err := policy.CheckProvider(checkName, src); err != nil {
 				return nil, nil, err

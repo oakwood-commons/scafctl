@@ -1005,12 +1005,6 @@ func enforceSolutionProviderPolicy(
 		}
 	}
 
-	appCfg := config.FromContext(ctx)
-	officialReg := cfg.officialProviders
-	if officialReg == nil && (appCfg == nil || !appCfg.Settings.DisableOfficialProviders) {
-		officialReg = official.NewRegistry()
-	}
-
 	for _, refName := range sol.ReferencedProviderNames() {
 		if _, isDeclared := declaredLocal[refName]; isDeclared {
 			continue
@@ -1022,8 +1016,6 @@ func enforceSolutionProviderPolicy(
 		case cfg.pluginPool != nil:
 			if _, poolSrc, inPool := cfg.pluginPool.ProvenanceForProvider(refName); inPool && poolSrc != "" && poolSrc != provider.SourcePlugin {
 				src = poolSrc
-			} else if officialReg != nil && officialReg.Has(refName) {
-				src = official.CatalogName
 			} else if reg != nil {
 				if prov, ok := reg.Get(refName); ok {
 					_, src = provider.InfoFromInstance(refName, prov)
@@ -1033,8 +1025,6 @@ func enforceSolutionProviderPolicy(
 			if prov, ok := reg.Get(refName); ok {
 				_, src = provider.InfoFromInstance(refName, prov)
 			}
-		case officialReg != nil && officialReg.Has(refName):
-			src = official.CatalogName
 		}
 		if err := runtimePolicy.CheckProvider(refName, src); err != nil {
 			return err

@@ -864,7 +864,7 @@ func (r *Runner) executeCommandSubprocess(ctx context.Context, tc *TestCase, st 
 		}
 	}
 	baseEnv := os.Environ()
-	cmd.Env = make([]string, 0, len(baseEnv)+len(envMap)+len(lockedProviderEnv)+2)
+	cmd.Env = make([]string, 0, len(baseEnv))
 	for _, entry := range baseEnv {
 		key, _, _ := strings.Cut(entry, "=")
 		upperKey := strings.ToUpper(key)
@@ -1348,7 +1348,7 @@ func mergeEnvForStepWithPolicy(envMap map[string]any, stepEnv map[string]string,
 		return mergeEnvForStep(envMap, stepEnv)
 	}
 	lockedPolicyEnvKey := envPrefix + config.LockedProvidersPolicyEnvSuffix
-	combined := make(map[string]any, len(envMap)+len(stepEnv))
+	combined := make(map[string]any, len(envMap))
 	for k, v := range envMap {
 		combined[k] = v
 	}
@@ -1362,7 +1362,7 @@ func mergeEnvForStepWithPolicy(envMap map[string]any, stepEnv map[string]string,
 		}
 	}
 	baseEnv := os.Environ()
-	out := make([]string, 0, len(baseEnv)+len(combined)+len(lockedProviderEnv))
+	out := make([]string, 0, len(baseEnv))
 	for _, entry := range baseEnv {
 		key, _, _ := strings.Cut(entry, "=")
 		if strings.EqualFold(key, lockedPolicyEnvKey) || strings.HasPrefix(strings.ToUpper(key), envPrefix+"_PROVIDERS_") {

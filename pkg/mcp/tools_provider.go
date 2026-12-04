@@ -74,9 +74,10 @@ func (s *Server) runtimeProviderPolicy(ctx context.Context) (*solutionprovider.R
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	hasCallerLoadErr := (s == nil || ctx != s.ctx) && config.LoadErrorFromContext(ctx) != nil
+	hasCallerConfig := config.FromContext(ctx) != nil && !isReloaderManagedConfig(ctx) && (s == nil || (ctx != s.ctx && config.FromContext(ctx) != s.config))
+	hasCallerLoadErr := !isReloaderManagedConfig(ctx) && (s == nil || ctx != s.ctx) && config.LoadErrorFromContext(ctx) != nil
 	cfg := s.activeProviderConfig(ctx)
-	if s != nil && s.cfgReloader != nil && (config.FromContext(ctx) == nil || config.FromContext(ctx) == s.config) {
+	if s != nil && s.cfgReloader != nil && !hasCallerConfig {
 		reloadedCfg, loadErr := s.cfgReloader.ConfigWithError()
 		if reloadedCfg != nil {
 			cfg = reloadedCfg
@@ -90,7 +91,7 @@ func (s *Server) runtimeProviderPolicy(ctx context.Context) (*solutionprovider.R
 	return solutionprovider.ResolveRuntimeProviderPolicy(ctx, cfg, s.officialProviderRegistry(ctx))
 }
 
-func (s *Server) providerPolicySource(ctx context.Context, name string, prov provider.Provider) string {
+func (s *Server) providerPolicySource(_ context.Context, name string, prov provider.Provider) string {
 	if s != nil && s.pluginPool != nil {
 		if _, poolSrc, inPool := s.pluginPool.ProvenanceForProvider(name); inPool && poolSrc != "" && poolSrc != provider.SourcePlugin {
 			return poolSrc
@@ -103,16 +104,10 @@ func (s *Server) providerPolicySource(ctx context.Context, name string, prov pro
 		if provider.IsBuiltinProvider(name) {
 			return provider.SourceBuiltin
 		}
-		if officialReg := s.officialProviderRegistry(ctx); officialReg != nil && officialReg.Has(name) {
-			return official.CatalogName
-		}
-		return ""
+		return provider.SourcePlugin
 	}
 	if provider.IsBuiltinProvider(name) {
 		return provider.SourceBuiltin
-	}
-	if officialReg := s.officialProviderRegistry(ctx); officialReg != nil && officialReg.Has(name) {
-		return official.CatalogName
 	}
 	return ""
 }
