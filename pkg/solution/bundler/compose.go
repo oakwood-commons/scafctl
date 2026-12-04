@@ -17,6 +17,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting"
 	"github.com/oakwood-commons/scafctl/pkg/sourcepos"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"gopkg.in/yaml.v3"
 )
 
@@ -205,6 +206,19 @@ func mergeWorkflow(merged *solution.Solution, workflow *action.Workflow, sourceF
 
 	if merged.Spec.Workflow == nil {
 		merged.Spec.Workflow = &action.Workflow{}
+	}
+
+	// Merge workflow-level env entries (duplicate keys are rejected).
+	if len(workflow.Env) > 0 {
+		if merged.Spec.Workflow.Env == nil {
+			merged.Spec.Workflow.Env = make(map[string]*spec.ValueRef, len(workflow.Env))
+		}
+		for key, val := range workflow.Env {
+			if _, exists := merged.Spec.Workflow.Env[key]; exists {
+				return fmt.Errorf("duplicate workflow.env key %q: already defined (conflict in composed file %s)", key, sourceFile)
+			}
+			merged.Spec.Workflow.Env[key] = val
+		}
 	}
 
 	// Merge regular actions

@@ -6,6 +6,7 @@ package official
 import (
 	"testing"
 
+	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -344,4 +345,24 @@ func TestWithRegistry_CustomRegistry(t *testing.T) {
 	require.NotNil(t, got)
 	assert.Equal(t, 1, got.Len())
 	assert.True(t, got.Has("mycli-extra"))
+}
+
+func TestDefaultProviders_WorkflowEnvEligibilitySync(t *testing.T) {
+	t.Parallel()
+
+	var expectedNonExec []string
+	for _, p := range DefaultProviders() {
+		if p.Name == "exec" {
+			continue
+		}
+		expectedNonExec = append(expectedNonExec, p.Name)
+	}
+
+	assert.Equal(t, expectedNonExec, action.KnownNonExecOfficialProviderNames(),
+		"official providers without inputs.env must stay in sync with action.KnownNonExecOfficialProviderNames()")
+	assert.True(t, action.ProviderAcceptsWorkflowEnv("exec", nil, nil))
+	for _, name := range expectedNonExec {
+		assert.False(t, action.ProviderAcceptsWorkflowEnv(name, nil, nil),
+			"official provider %q should not accept workflow.env without an env schema property", name)
+	}
 }

@@ -49,6 +49,30 @@ func runLintFix(ctx context.Context, opts *Options) error {
 		return failFix(opts, exitcode.ValidationFailed, errors.New("--diff requires --fix or --fix-dry-run"))
 	}
 
+	targets := opts.effectiveTargets()
+	if !opts.positionalRef && pkglint.ShouldUseBatchLint(ctx, targets, opts.Exclude) {
+		expanded, expErr := pkglint.ExpandTargets(ctx, targets, opts.Exclude, opts.BinaryName)
+		if expErr != nil {
+			code := exitcode.GeneralError
+			switch {
+			case errors.Is(expErr, pkglint.ErrInvalidLintTarget):
+				code = exitcode.InvalidInput
+			case errors.Is(expErr, pkglint.ErrNoMatchedFiles), errors.Is(expErr, os.ErrNotExist):
+				code = exitcode.FileNotFound
+			}
+			return failFix(opts, code, fmt.Errorf("failed to expand lint targets: %w", expErr))
+		}
+		if !expanded.IsBatch && len(expanded.Files) == 1 {
+			opts.File = expanded.Files[0]
+			opts.Files = nil
+		} else {
+			return runLintFixBatch(ctx, opts, expanded)
+		}
+	}
+	if len(targets) == 1 && opts.File == "" {
+		opts.File = targets[0]
+	}
+
 	lgr := logger.FromContext(ctx)
 	sel, err := load.NewRouterFromContext(ctx, *lgr).Select(ctx, opts.File, nil, load.ArgsAreNames)
 	if err != nil {
@@ -84,7 +108,7 @@ func runLintFix(ctx context.Context, opts *Options) error {
 	}
 	opts.File = resolvedPath
 
-	raw, err := os.ReadFile(resolvedPath) //nolint:gosec // path resolved from user-provided solution reference
+	raw, err := fs.ReadFileConfined(resolvedPath)
 	if err != nil {
 		return failFix(opts, exitcode.FileNotFound, fmt.Errorf("failed to read %s: %w", resolvedPath, err))
 	}
@@ -234,4 +258,64 @@ func renderResidualFindings(ctx context.Context, opts *Options, content []byte, 
 func failFix(opts *Options, code int, err error) error {
 	writeError(opts, err.Error())
 	return exitcode.WithCode(err, code)
+}
+
+func runLintFixBatch(ctx context.Context, opts *Options, expanded *pkglint.ExpandedTargets) error {
+	w := writer.FromContext(ctx)
+	write := opts.Fix && !opts.Diff
+
+	res, err := pkglint.FixBatch(
+		ctx,
+		expanded,
+		pkglint.BatchFixConfig{
+			Write:       write,
+			Diff:        opts.Diff,
+			MinSeverity: opts.Severity,
+		},
+		getRegistry(ctx),
+		opts.lintOptions(ctx)...,
+	)
+	if err != nil {
+		code := exitcode.GeneralError
+		if errors.Is(err, os.ErrNotExist) {
+			code = exitcode.FileNotFound
+		}
+		return failFix(opts, code, err)
+	}
+
+	if w != nil {
+		for _, diff := range res.Diffs {
+			w.Plain(diff)
+		}
+		if res.TotalApplied == 0 && res.TotalSkipped == 0 {
+			w.SuccessStderr("No auto-fixable findings.")
+		} else {
+			summaryVerb := "Fixed"
+			if !write {
+				summaryVerb = "Would fix"
+			}
+			w.PlainStderr(fmt.Sprintf("%s %d finding(s); %d skipped across %d file(s).", summaryVerb, res.TotalApplied, res.TotalSkipped, res.FileCount))
+		}
+	}
+
+	if opts.Diff {
+		if res.AnyChanged {
+			return exitcode.WithCode(errors.New("fixable findings remain; re-run with --fix to apply"), exitcode.ValidationFailed)
+		}
+		return nil
+	}
+
+	if opts.KvxOutputFlags.Output != "quiet" {
+		if renderErr := RenderBatchResult(ctx, res.Residual, opts.BinaryName+" lint", opts.IOStreams, opts.KvxOutputFlags, opts.CliParams.NoColor); renderErr != nil {
+			writeError(opts, fmt.Sprintf("failed to write output: %v", renderErr))
+			return renderErr
+		}
+	}
+	if res.Residual.ErrorCount > 0 {
+		return exitcode.WithCode(fmt.Errorf("found %d errors across %d file(s)", res.Residual.ErrorCount, res.Residual.FilesWithErrors), exitcode.ValidationFailed)
+	}
+	if !write && res.AnyChanged {
+		return exitcode.WithCode(errors.New("fixable findings remain; re-run with --fix to apply"), exitcode.ValidationFailed)
+	}
+	return nil
 }

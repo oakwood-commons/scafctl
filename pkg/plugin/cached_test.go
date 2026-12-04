@@ -5,6 +5,8 @@ package plugin
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"os/exec"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
@@ -21,6 +24,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
+	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -773,6 +777,246 @@ func TestResolveCachedPlugin_PreservesCatalogRestrictionsAndAbbreviatedRanges(t 
 
 		_, badErr := UnmarshalSignaturePolicy("{not-json")
 		require.Error(t, badErr)
+	})
+
+	t.Run("ResolveCachedWithLock and InstallSolutionPlugins enforce digest, staleness, and builtin skip", func(t *testing.T) {
+		t.Parallel()
+		cache := NewCache(t.TempDir())
+		corpCat, err := catalog.NewRemoteCatalog(catalog.RemoteCatalogConfig{
+			Name:       "corp",
+			Registry:   "registry.example.com",
+			Repository: "scafctl",
+			Logger:     logr.Discard(),
+		})
+		require.NoError(t, err)
+		pf, err := catalog.NewPluginFetcher(logr.Discard(), nil, corpCat)
+		require.NoError(t, err)
+
+		f := NewFetcher(FetcherConfig{
+			CatalogFetcher: pf,
+			Cache:          cache,
+			Platform:       "linux/amd64",
+			Logger:         logr.Discard(),
+		})
+		corpID, ok := f.CatalogIndex().IdentityForAlias("corp")
+		require.True(t, ok)
+
+		binBytes := []byte("verified-binary-payload")
+		sum := sha256.Sum256(binBytes)
+		goodDigest := "sha256:" + hex.EncodeToString(sum[:])
+
+		_, err = cache.Put(PluginCacheKey("exec", solution.PluginKindProvider), "1.2.3", "linux/amd64", binBytes, WithRegistryHash(corpID.RegistryHash()))
+		require.NoError(t, err)
+
+		// 1. Exact digest match hits offline cache.
+		lockGood := &bundler.LockPlugin{
+			Name:         "exec",
+			Kind:         string(solution.PluginKindProvider),
+			Version:      "1.2.3",
+			Constraint:   "^1.0.0",
+			ResolvedFrom: corpID.Canonical,
+			Digests:      map[string]string{"linux/amd64": goodDigest},
+		}
+		res, hit, err := f.ResolveCachedWithLock(context.Background(), solution.PluginDependency{
+			Name:    "exec",
+			Kind:    solution.PluginKindProvider,
+			Version: "1.2.3",
+		}, lockGood)
+		require.NoError(t, err)
+		require.True(t, hit)
+		if res.Release != nil {
+			res.Release()
+		}
+		assert.Equal(t, goodDigest, res.Digest)
+
+		// 2. Digest mismatch misses cache cleanly.
+		lockWrongDigest := *lockGood
+		lockWrongDigest.Digests = map[string]string{"linux/amd64": "sha256:0000000000000000000000000000000000000000000000000000000000000000"}
+		_, hitBad, errBad := f.ResolveCachedWithLock(context.Background(), solution.PluginDependency{
+			Name:    "exec",
+			Kind:    solution.PluginKindProvider,
+			Version: "1.2.3",
+		}, &lockWrongDigest)
+		require.NoError(t, errBad)
+		assert.False(t, hitBad)
+
+		// 3. Stale lock constraint returns StageLock ErrLockStale through InstallSolutionPlugins.
+		_, staleErr := InstallSolutionPlugins(context.Background(), SolutionInstallConfig{
+			Fetcher: f,
+			Dependencies: []solution.PluginDependency{
+				{Name: "file", Kind: solution.PluginKindProvider, Version: "^1.0.0"}, // built-in skipped
+				{Name: "exec", Kind: solution.PluginKindProvider, Version: "^2.0.0"}, // mismatched vs ^1.0.0 lock
+			},
+			LockPlugins: []bundler.LockPlugin{*lockGood},
+			IfMissing:   true,
+		})
+		require.ErrorIs(t, staleErr, ErrLockStale)
+		var stageErr *StageError
+		require.ErrorAs(t, staleErr, &stageErr)
+		assert.Equal(t, StageLock, stageErr.Stage)
+
+		// 4. Built-in-only solution succeeds as a no-op with --if-missing.
+		installedBuiltins, builtinErr := InstallSolutionPlugins(context.Background(), SolutionInstallConfig{
+			Fetcher: f,
+			Dependencies: []solution.PluginDependency{
+				{Name: "file", Kind: solution.PluginKindProvider, Version: "^1.0.0"},
+			},
+			IfMissing: true,
+		})
+		require.NoError(t, builtinErr)
+		assert.Empty(t, installedBuiltins)
+
+		// 5. Lock entry without any digest (empty Digest and empty Digests map) is
+		// treated as a cache miss rather than serving an unverified binary.
+		lockWithoutDigest := &bundler.LockPlugin{
+			Name:              "exec",
+			Kind:              string(solution.PluginKindProvider),
+			Version:           "1.2.0",
+			Constraint:        "^1.0.0",
+			ResolvedFrom:      "corp",
+			ResolvedCanonical: corpID.Canonical,
+		}
+		_, hitNoDigest, noDigestErr := f.ResolveCachedWithLock(context.Background(), solution.PluginDependency{
+			Name:    "exec",
+			Kind:    solution.PluginKindProvider,
+			Version: "1.2.0",
+		}, lockWithoutDigest)
+		require.NoError(t, noDigestErr)
+		assert.False(t, hitNoDigest, "lock entry lacking an expected digest must be treated as a cache miss")
+	})
+}
+
+func TestInstallPlugins_IfMissing_EnforceModeFallsBackToSignedFetch(t *testing.T) {
+	t.Parallel()
+
+	enforce := &SignaturePolicy{
+		Mode:              SignatureModeEnforce,
+		TrustedIssuers:    []string{"https://token.actions.githubusercontent.com"},
+		TrustedIdentities: []string{"https://github.com/org/*"},
+	}
+	platform := "linux/amd64"
+
+	newSignedFetcher := func(t *testing.T, cat *mockCatalog, verifier *mockVerifier) *Fetcher {
+		t.Helper()
+		return NewFetcher(FetcherConfig{
+			CatalogFetcher:    cat,
+			Cache:             NewCache(t.TempDir()),
+			Platform:          platform,
+			Logger:            logr.Discard(),
+			SignaturePolicy:   enforce,
+			SignatureVerifier: verifier,
+		})
+	}
+
+	addSignedProvider := func(cat *mockCatalog, name, ver, imageRef string) {
+		ref := testRef(name, ver)
+		cat.addArtifact(ref, []byte("signed-prov-"+name))
+		entry := cat.artifacts[ref.String()]
+		entry.info.ImageRef = imageRef
+		cat.artifacts[ref.String()] = entry
+	}
+
+	addSignedAuthHandler := func(cat *mockCatalog, name, ver, imageRef string) {
+		ref := catalog.Reference{
+			Kind:    catalog.ArtifactKindAuthHandler,
+			Name:    name,
+			Version: semver.MustParse(ver),
+		}
+		cat.addArtifact(ref, []byte("signed-auth-"+name))
+		entry := cat.artifacts[ref.String()]
+		entry.info.ImageRef = imageRef
+		cat.artifacts[ref.String()] = entry
+	}
+
+	t.Run("standalone single, dual, and unknown-fallback modes fetch and verify signatures", func(t *testing.T) {
+		t.Parallel()
+		provCat := newMockCatalog()
+		authCat := newMockCatalog()
+		addSignedProvider(provCat, "exec", "1.0.0", "ghcr.io/org/providers/exec@sha256:111")
+		addSignedProvider(provCat, "github", "1.0.0", "ghcr.io/org/providers/github@sha256:222")
+		addSignedAuthHandler(authCat, "github", "1.0.0", "ghcr.io/org/auth-handlers/github@sha256:333")
+		addSignedAuthHandler(authCat, "custom-auth", "1.0.0", "ghcr.io/org/auth-handlers/custom-auth@sha256:444")
+
+		verifier := &mockVerifier{result: &SignatureResult{Verified: true}}
+		fProv := newSignedFetcher(t, provCat, verifier)
+		fAuth := newSignedFetcher(t, authCat, verifier)
+
+		companionGH := &solution.PluginDependency{Name: "github", Kind: solution.PluginKindAuthHandler, Version: "1.0.0"}
+		companionCustom := &solution.PluginDependency{Name: "custom-auth", Kind: solution.PluginKindAuthHandler, Version: "1.0.0"}
+
+		plans := []StandaloneInstallPlan{
+			{
+				Mode:         StandaloneInstallSingle,
+				Dependency:   solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Version: "1.0.0"},
+				ProviderName: "exec",
+			},
+			{
+				Mode:         StandaloneInstallDualBoth,
+				Dependency:   solution.PluginDependency{Name: "github", Kind: solution.PluginKindProvider, Version: "1.0.0"},
+				Companion:    companionGH,
+				ProviderName: "github",
+				HandlerName:  "github",
+			},
+			{
+				Mode:         StandaloneInstallUnknownFallback,
+				Dependency:   solution.PluginDependency{Name: "custom-auth", Kind: solution.PluginKindProvider, Version: "1.0.0"},
+				Companion:    companionCustom,
+				ProviderName: "custom-auth",
+				HandlerName:  "custom-auth",
+			},
+		}
+
+		installed, err := InstallStandalonePlans(context.Background(), plans, StandaloneInstallConfig{
+			DefaultFetcher:  fAuth,
+			ProviderFetcher: fProv,
+			IfMissing:       true,
+		})
+		require.NoError(t, err)
+		defer ReleaseStandaloneFetchedPlugins(installed)
+		require.Len(t, installed, 4)
+		for _, item := range installed {
+			assert.False(t, item.PreCached, "enforce mode must treat unverifiable offline cache lookup as a miss and verify via FetchPlugins")
+		}
+		assert.Len(t, verifier.imageRefs, 4)
+	})
+
+	t.Run("solution mode fetches signed plugin and still rejects stale lock", func(t *testing.T) {
+		t.Parallel()
+		cat := newMockCatalog()
+		addSignedProvider(cat, "exec", "1.2.0", "ghcr.io/org/providers/exec@sha256:555")
+		verifier := &mockVerifier{result: &SignatureResult{Verified: true}}
+		f := newSignedFetcher(t, cat, verifier)
+
+		installed, err := InstallSolutionPlugins(context.Background(), SolutionInstallConfig{
+			Fetcher: f,
+			Dependencies: []solution.PluginDependency{
+				{Name: "exec", Kind: solution.PluginKindProvider, Version: "^1.0.0"},
+			},
+			IfMissing: true,
+		})
+		require.NoError(t, err)
+		defer ReleaseStandaloneFetchedPlugins(installed)
+		require.Len(t, installed, 1)
+		assert.False(t, installed[0].PreCached)
+		assert.Equal(t, []string{"ghcr.io/org/providers/exec@sha256:555"}, verifier.imageRefs)
+
+		// Stale lock must still fail closed with ErrLockStale even under SignatureModeEnforce.
+		staleLock := bundler.LockPlugin{
+			Name:       "exec",
+			Kind:       string(solution.PluginKindProvider),
+			Version:    "1.2.0",
+			Constraint: "^1.0.0",
+			Digests:    map[string]string{platform: "sha256:9999999999999999999999999999999999999999999999999999999999999999"},
+		}
+		_, staleErr := InstallSolutionPlugins(context.Background(), SolutionInstallConfig{
+			Fetcher: f,
+			Dependencies: []solution.PluginDependency{
+				{Name: "exec", Kind: solution.PluginKindProvider, Version: "^2.0.0"},
+			},
+			LockPlugins: []bundler.LockPlugin{staleLock},
+			IfMissing:   true,
+		})
+		require.ErrorIs(t, staleErr, ErrLockStale)
 	})
 }
 

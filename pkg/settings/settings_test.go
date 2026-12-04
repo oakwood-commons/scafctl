@@ -57,6 +57,12 @@ func TestDefaultPluginCacheDir(t *testing.T) {
 	assert.Contains(t, dir, "plugins")
 }
 
+func TestDefaultFingerprintCacheDir(t *testing.T) {
+	dir := DefaultFingerprintCacheDir()
+	assert.Contains(t, dir, "scafctl")
+	assert.Contains(t, dir, "fingerprints")
+}
+
 func TestSolutionFoldersFor(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -153,6 +159,15 @@ func TestPluginCacheDirFor(t *testing.T) {
 	assert.NotContains(t, parts, "scafctl")
 }
 
+func TestFingerprintCacheDirFor(t *testing.T) {
+	t.Parallel()
+	dir := FingerprintCacheDirFor("mycli")
+	assert.Contains(t, dir, "mycli")
+	assert.Contains(t, dir, "fingerprints")
+	parts := strings.Split(dir, string(filepath.Separator))
+	assert.NotContains(t, parts, "scafctl")
+}
+
 func TestCacheDirFor_HonorsEnvWithoutReload(t *testing.T) {
 	cacheHome := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cacheHome)
@@ -161,10 +176,12 @@ func TestCacheDirFor_HonorsEnvWithoutReload(t *testing.T) {
 	assert.Equal(t, filepath.Join(cacheHome, "mycli", "http-cache"), HTTPCacheDirFor("mycli"))
 	assert.Equal(t, filepath.Join(cacheHome, "mycli", "build-cache"), BuildCacheDirFor("mycli"))
 	assert.Equal(t, filepath.Join(cacheHome, "mycli", "plugins"), PluginCacheDirFor("mycli"))
+	assert.Equal(t, filepath.Join(cacheHome, "mycli", "fingerprints"), FingerprintCacheDirFor("mycli"))
 	assert.Equal(t, filepath.Join(cacheHome, CliBinaryName), CacheDirFor(""))
 	assert.Equal(t, filepath.Join(cacheHome, CliBinaryName, "http-cache"), HTTPCacheDirFor(""))
 	assert.Equal(t, filepath.Join(cacheHome, CliBinaryName, "build-cache"), BuildCacheDirFor(""))
 	assert.Equal(t, filepath.Join(cacheHome, CliBinaryName, "plugins"), PluginCacheDirFor(""))
+	assert.Equal(t, filepath.Join(cacheHome, CliBinaryName, "fingerprints"), FingerprintCacheDirFor(""))
 }
 
 func TestSanitizeBinaryName(t *testing.T) {

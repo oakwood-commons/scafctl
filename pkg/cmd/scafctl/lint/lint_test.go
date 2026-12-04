@@ -97,7 +97,8 @@ func TestCommandLint_Flags(t *testing.T) {
 		flagName string
 		defVal   string
 	}{
-		{"file", "file", ""},
+		{"file", "file", "[]"},
+		{"exclude", "exclude", "[]"},
 		{"output", "output", "auto"},
 		{"expression", "expression", ""},
 		{"severity", "severity", "info"},

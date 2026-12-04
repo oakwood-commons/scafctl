@@ -141,7 +141,11 @@ func (s *Server) handlePreviewAction(_ context.Context, request mcp.CallToolRequ
 	resolverData := previewResult.Data
 
 	// Build the action graph (this materializes inputs) and scrub sensitive values
-	graph, err := action.BuildGraph(actionCtx, sol.Spec.Workflow, resolverData, nil)
+	graph, err := action.BuildGraph(actionCtx, sol.Spec.Workflow, resolverData, &action.BuildGraphOptions{
+		Registry:      s.registry,
+		Calls:         sol.Spec.Calls,
+		PluginAliases: sol.PluginAliasMap(),
+	})
 	if err != nil {
 		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("failed to build action graph: %v", err),
 			WithSuggestion("Check action definitions and dependencies. Use lint_solution to find structural issues."),

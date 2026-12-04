@@ -38,9 +38,9 @@ func TestIntegration_CacheInfo_PluginCachePopulated(t *testing.T) {
 
 	var info cachelib.InfoOutput
 	require.NoError(t, json.Unmarshal([]byte(stdout), &info))
-	require.Len(t, info.Caches, 3)
+	require.Len(t, info.Caches, 4)
 
-	var sawPlugin bool
+	var sawPlugin, sawFingerprints bool
 	for _, entry := range info.Caches {
 		assert.NotEqual(t, "Artifact Cache", entry.Name)
 		if entry.Name == "Plugin Cache" {
@@ -49,8 +49,13 @@ func TestIntegration_CacheInfo_PluginCachePopulated(t *testing.T) {
 			assert.Equal(t, int64(len("aws-plugin-binary")), entry.Size)
 			assert.Equal(t, "Downloaded provider and auth-handler plugins", entry.Description)
 		}
+		if entry.Name == "Fingerprint Cache" {
+			sawFingerprints = true
+			assert.Equal(t, "Action up-to-date fingerprints", entry.Description)
+		}
 	}
 	assert.True(t, sawPlugin, "expected Plugin Cache entry in cache info")
+	assert.True(t, sawFingerprints, "expected Fingerprint Cache entry in cache info")
 }
 
 func TestIntegration_CacheClear_PluginsKindAndGlob(t *testing.T) {
@@ -63,13 +68,25 @@ func TestIntegration_CacheClear_PluginsKindAndGlob(t *testing.T) {
 
 	httpDir := filepath.Join(cacheHome, "scafctl", "http-cache")
 	buildDir := filepath.Join(cacheHome, "scafctl", "build-cache")
+	fpDir := filepath.Join(cacheHome, "scafctl", "fingerprints")
 	schemaDir := filepath.Join(cacheHome, "scafctl", "provider-schemas")
 	require.NoError(t, os.MkdirAll(httpDir, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(httpDir, "http1"), []byte("http-data"), 0o600))
 	require.NoError(t, os.MkdirAll(buildDir, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(buildDir, "fp1"), []byte("build-data"), 0o600))
+	require.NoError(t, os.MkdirAll(fpDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(fpDir, "actfp.json"), []byte("fp-data"), 0o600))
 	require.NoError(t, os.MkdirAll(schemaDir, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(schemaDir, "desc.json"), []byte("schema-data"), 0o600))
+
+	// Clear only action fingerprints via --kind fingerprints.
+	stdoutFP, stderrFP, exitFP := runScafctlWithEnv(t, env, "cache", "clear", "--kind", "fingerprints", "--yes", "-o", "json")
+	require.Equal(t, 0, exitFP, "stderr: %s", stderrFP)
+	var clearFP cachelib.ClearOutput
+	require.NoError(t, json.Unmarshal([]byte(stdoutFP), &clearFP))
+	assert.Equal(t, int64(1), clearFP.RemovedFiles)
+	assert.Equal(t, "fingerprints", clearFP.Kind)
+	assert.NoFileExists(t, filepath.Join(fpDir, "actfp.json"))
 
 	seedIntegrationPlugin(t, cacheHome, "aws-provider", "1.0.0", []byte("aws"))
 	seedIntegrationPlugin(t, cacheHome, "azure-provider", "1.0.0", []byte("azure"))

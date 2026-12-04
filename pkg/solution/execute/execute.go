@@ -830,6 +830,9 @@ func Actions(
 	if sol.Spec.HasCalls() {
 		executorOpts = append(executorOpts, action.WithCalls(sol.Spec.Calls))
 	}
+	if aliases := sol.PluginAliasMap(); len(aliases) > 0 {
+		executorOpts = append(executorOpts, action.WithPluginAliases(aliases))
+	}
 	if funcBinder != nil {
 		executorOpts = append(executorOpts, action.WithTemplateFuncBinder(funcBinder))
 	}

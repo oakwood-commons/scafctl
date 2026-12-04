@@ -1266,6 +1266,39 @@ scafctl --cwd /path/to/project run solution -f solution.yaml
 scafctl -C /path/to/project run solution -f solution.yaml --output-dir /tmp/output
 ```
 
+### Shared Workflow Environment (`spec.workflow.env`)
+
+When several actions share environment variables (such as `CGO_ENABLED` or `GOWORK`), declare them once under `spec.workflow.env`:
+
+~~~yaml
+spec:
+  workflow:
+    env:
+      CGO_ENABLED: "0"
+      GOWORK: "off"
+    actions:
+      build:
+        provider: exec
+        sources:
+          - "cmd/**/*.go"
+          - "pkg/**/*.go"
+        generates:
+          - "dist/app"
+        inputs:
+          command: "go build -o dist/app ./cmd/app"
+
+      test-race:
+        provider: exec
+        inputs:
+          command: "go test -race ./..."
+          env:
+            CGO_ENABLED: "1"  # Overrides workflow.env for this action only
+~~~
+
+- Only actions whose target provider schema accepts an `env` map (such as `exec`) inherit `workflow.env`; providers like `file` or `message` do not receive an `env` input.
+- Precedence is `workflow.env` < `call.inputs.env` < `action.inputs.env`.
+- Actions that declare `sources` / `generates` without a top-level `state:` block automatically cache up-to-date fingerprints under `$XDG_CACHE_HOME/scafctl/fingerprints/` (inspectable via `scafctl cache info` and clearable with `scafctl cache clear --kind fingerprints --yes`), keeping the git working tree clean. Pass `--no-state` to force re-execution.
+
 The rendered output includes:
 
 - Expanded actions (ForEach iterations)

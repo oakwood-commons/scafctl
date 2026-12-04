@@ -176,7 +176,64 @@ func ValidateWorkflow(w *Workflow, registry RegistryInterface) error {
 	// Validate finally section
 	validateSection(w.Finally, "finally", allNames, allActionNames, allAliases, w, registry, errs)
 
+	// Validate workflow-level env map after sections so allAliases is complete.
+	validateWorkflowEnv(w, allAliases, errs)
+
 	return errs.ToError()
+}
+
+func validateWorkflowEnv(w *Workflow, allAliases map[string]string, errs *AggregatedValidationError) {
+	if w == nil || len(w.Env) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(w.Env))
+	for k := range w.Env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	for _, key := range keys {
+		field := fmt.Sprintf("env.%s", key)
+		if key == "" {
+			field = "env"
+		}
+		if err := ValidateEnvVarName(key); err != nil {
+			errs.AddError(&ValidationError{
+				Field:   field,
+				Message: err.Error(),
+			})
+		}
+
+		vr := w.Env[key]
+		if vr == nil {
+			continue
+		}
+		vars := vr.ReferencedVariables()
+		if _, ok := vars[celexp.VarActions]; ok {
+			errs.AddError(&ValidationError{
+				Field:   field,
+				Message: "workflow.env cannot reference __actions (evaluated before actions run)",
+			})
+		}
+		if _, ok := vars[celexp.VarItem]; ok {
+			errs.AddError(&ValidationError{
+				Field:   field,
+				Message: "workflow.env cannot reference __item (not inside a forEach loop)",
+			})
+		}
+		if _, ok := vars[celexp.VarIndex]; ok {
+			errs.AddError(&ValidationError{
+				Field:   field,
+				Message: "workflow.env cannot reference __index (not inside a forEach loop)",
+			})
+		}
+		for _, alias := range collectTopLevelActionAliasRefs(vr, allAliases) {
+			errs.AddError(&ValidationError{
+				Field:   field,
+				Message: fmt.Sprintf("workflow.env cannot reference action alias %q (evaluated before actions run)", alias),
+			})
+		}
+	}
 }
 
 // validateSection validates all actions in a workflow section.

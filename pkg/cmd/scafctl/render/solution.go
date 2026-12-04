@@ -476,7 +476,11 @@ func (o *SolutionOptions) runActionGraph(ctx context.Context, lgr logr.Logger) e
 	}
 
 	// Build the action graph and scrub sensitive/credential-backed materialized inputs
-	graph, err := action.BuildGraph(ctx, sol.Spec.Workflow, resolverData, nil)
+	graph, err := action.BuildGraph(ctx, sol.Spec.Workflow, resolverData, &action.BuildGraphOptions{
+		Registry:      reg,
+		Calls:         sol.Spec.Calls,
+		PluginAliases: sol.PluginAliasMap(),
+	})
 	if err != nil {
 		return o.exitWithCode(fmt.Errorf("failed to build action graph: %w", err), exitcode.RenderFailed)
 	}
@@ -567,7 +571,11 @@ func (o *SolutionOptions) runActionGraphVisualization(ctx context.Context, lgr l
 	}
 
 	// Build the action graph
-	graph, err := action.BuildGraph(ctx, sol.Spec.Workflow, resolverData, nil)
+	graph, err := action.BuildGraph(ctx, sol.Spec.Workflow, resolverData, &action.BuildGraphOptions{
+		Registry:      reg,
+		Calls:         sol.Spec.Calls,
+		PluginAliases: sol.PluginAliasMap(),
+	})
 	if err != nil {
 		return o.exitWithCode(fmt.Errorf("failed to build action graph: %w", err), exitcode.RenderFailed)
 	}

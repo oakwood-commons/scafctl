@@ -252,6 +252,7 @@ func TestEnvOverrideWithoutReload(t *testing.T) {
 		{"SecretsDirPath", EnvDataHome, SecretsDirPath, func(d string) string { return filepath.Join(d, AppName(), SecretsDirName) }},
 		{"CacheDir", EnvCacheHome, CacheDir, func(d string) string { return filepath.Join(d, AppName()) }},
 		{"PluginCacheDir", EnvCacheHome, PluginCacheDir, func(d string) string { return filepath.Join(d, AppName(), PluginCacheDirName) }},
+		{"FingerprintCacheDir", EnvCacheHome, FingerprintCacheDir, func(d string) string { return filepath.Join(d, AppName(), FingerprintCacheDirName) }},
 		{"ConfigDir", EnvConfigHome, ConfigDir, func(d string) string { return filepath.Join(d, AppName()) }},
 	}
 	for _, tt := range tests {
@@ -494,6 +495,12 @@ func TestPluginCacheDir(t *testing.T) {
 	assert.Contains(t, dir, PluginCacheDirName)
 }
 
+func TestFingerprintCacheDir(t *testing.T) {
+	dir := FingerprintCacheDir()
+	assert.NotEmpty(t, dir)
+	assert.Contains(t, dir, FingerprintCacheDirName)
+}
+
 func TestProviderSchemaCacheDir(t *testing.T) {
 	dir := ProviderSchemaCacheDir()
 	assert.NotEmpty(t, dir)
@@ -543,6 +550,7 @@ func TestPathsFor_ExplicitAppNameDoesNotMutateGlobal(t *testing.T) {
 	assert.Equal(t, filepath.Join(cacheHome, "acme", HTTPCacheDirName), HTTPCacheDirFor("acme"))
 	assert.Equal(t, filepath.Join(cacheHome, "acme", BuildCacheDirName), BuildCacheDirFor("acme"))
 	assert.Equal(t, filepath.Join(cacheHome, "acme", PluginCacheDirName), PluginCacheDirFor("acme"))
+	assert.Equal(t, filepath.Join(cacheHome, "acme", FingerprintCacheDirName), FingerprintCacheDirFor("acme"))
 	assert.Equal(t, filepath.Join(cacheHome, "acme", ProviderSchemaCacheDirName), ProviderSchemaCacheDirFor("acme"))
 	assert.Equal(t, filepath.Join(rtDir, "acme"), RuntimeDirFor("acme"))
 

@@ -17,6 +17,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
+	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 )
 
 // CachedResolveConfig configures cache-only, policy-aware plugin binary
@@ -109,6 +110,87 @@ func (f *Fetcher) ResolveCached(ctx context.Context, dep solution.PluginDependen
 	}
 
 	return f.resolveCachedIndexed(ctx, dep)
+}
+
+// ResolveCachedWithLock resolves dep from the local plugin cache without
+// network or catalog I/O, enforcing lock file provenance and per-platform
+// SHA-256 digests offline when locked is non-nil and falling back to
+// ResolveCached semver resolution otherwise.
+func (f *Fetcher) ResolveCachedWithLock(ctx context.Context, dep solution.PluginDependency, locked *bundler.LockPlugin) (FetchResult, bool, error) {
+	if locked == nil {
+		return f.ResolveCached(ctx, dep)
+	}
+	if dep.Kind == "" {
+		dep.Kind = solution.PluginKindProvider
+	}
+	if dep.Kind == solution.PluginKindProvider && provider.IsBuiltinProvider(dep.LocalName()) {
+		return FetchResult{}, false, fmt.Errorf("plugin %s (%s): %w", dep.DisplayName(), dep.Kind, ErrBuiltinProvider)
+	}
+	if err := f.sigPolicy.Validate(); err != nil {
+		return FetchResult{}, false, err
+	}
+	if f.noCache {
+		return FetchResult{}, false, nil
+	}
+	if !f.cacheReadsAllowed() {
+		return FetchResult{}, false, withStage(StageSignature, fmt.Errorf(
+			"plugin %s: cached binaries cannot be verified without a catalog in enforce mode: %w",
+			dep.DisplayName(), ErrSignatureUnverifiable,
+		))
+	}
+
+	boundDep, err := f.bindCatalog(dep)
+	if err != nil {
+		return FetchResult{}, false, withStage(StageBind, err)
+	}
+	rawLocked := locked
+	usableLock, err := f.disposeLock(boundDep, locked)
+	if err != nil {
+		return FetchResult{}, false, withStage(StageLock, err)
+	}
+	if usableLock == nil {
+		if rawLocked != nil && boundDep.CatalogName() == "" {
+			lockedCat, catErr := f.lockedCatalogAlias(boundDep, rawLocked)
+			if catErr != nil {
+				return FetchResult{}, false, withStage(StageResolve, catErr)
+			}
+			if lockedCat != "" {
+				boundDep = boundArtifact{pluginArtifact: boundDep, catalog: lockedCat}
+			}
+		}
+		return f.resolveCachedBound(ctx, boundDep)
+	}
+	resolved, err := f.resolveFromLock(boundDep, usableLock)
+	if err != nil {
+		return FetchResult{}, false, withStage(StageResolve, err)
+	}
+	if err := f.checkLocalSource(boundDep, resolved.resolvedFrom); err != nil {
+		return FetchResult{}, false, withStage(StageBind, err)
+	}
+	if f.disallowLocalBuilds && !f.isConfiguredRemote(resolved.resolvedFrom) {
+		return FetchResult{}, false, nil
+	}
+	if f.cache == nil || resolved.expectedDigest == "" {
+		return FetchResult{}, false, nil
+	}
+
+	identity := f.resolveCatalogIdentity(resolved.resolvedFrom)
+	registryHash := identity.RegistryHash()
+	cacheName := PluginCacheKey(boundDep.ArtifactName(), boundDep.PluginKind())
+	cachedPath, release, ok := f.cache.GetPin(cacheName, resolved.version, f.platform, resolved.expectedDigest, WithRegistryHash(registryHash))
+	if !ok {
+		return FetchResult{}, false, nil
+	}
+	return FetchResult{
+		Name:      boundDep.ArtifactName(),
+		Kind:      boundDep.PluginKind(),
+		Version:   resolved.version,
+		Path:      cachedPath,
+		Digest:    resolved.expectedDigest,
+		FromCache: true,
+		Release:   release,
+		Catalog:   resolved.resolvedFrom,
+	}, true, nil
 }
 
 // ResolveCachedPlugin resolves dep from the local plugin cache without network
@@ -340,7 +422,10 @@ func (f *Fetcher) resolveCachedIndexed(ctx context.Context, dep solution.PluginD
 	if err != nil {
 		return FetchResult{}, false, withStage(StageBind, err)
 	}
+	return f.resolveCachedBound(ctx, bound)
+}
 
+func (f *Fetcher) resolveCachedBound(ctx context.Context, bound pluginArtifact) (FetchResult, bool, error) {
 	catalogName := bound.CatalogName()
 	if catalogName != "" {
 		if err := f.catalogIndex.CheckAllowed(catalogName); err != nil {

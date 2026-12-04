@@ -100,6 +100,20 @@ type Executor struct {
 	// by credentials so ActionResult.Inputs and coercion errors mask them
 	// regardless of value length or coerced scalar type.
 	sensitiveResolvers map[string]bool
+
+	// pluginAliases maps solution-local plugin names (bundle.plugins[].name) to
+	// canonical catalog artifact names when descriptors are not loaded.
+	pluginAliases map[string]string
+
+	// Per-run workflow.env caches populated lazily at most once per Execute call.
+	runCtx             context.Context
+	liveEnvMu          sync.Mutex
+	liveEnvDone        bool
+	liveWorkflowEnv    map[string]any
+	liveWorkflowEnvErr error
+	fpEnvOnce          sync.Once
+	fpWorkflowEnv      map[string]any
+	fpWorkflowEnvErr   error
 }
 
 // ExecutorOption configures the executor.
@@ -205,6 +219,18 @@ func WithCalls(calls map[string]*spec.Call) ExecutorOption {
 func WithTemplateFuncBinder(binder provider.TemplateFuncBinder) ExecutorOption {
 	return func(e *Executor) {
 		e.templateFuncBinder = binder
+	}
+}
+
+// WithPluginAliases sets the solution-local plugin alias map (local name ->
+// canonical artifact name) used when checking workflow.env eligibility before
+// plugin descriptors are loaded.
+func WithPluginAliases(aliases map[string]string) ExecutorOption {
+	return func(e *Executor) {
+		if len(aliases) == 0 {
+			return
+		}
+		e.pluginAliases = maps.Clone(aliases)
 	}
 }
 
@@ -331,8 +357,14 @@ func (e *Executor) Execute(ctx context.Context, w *Workflow) (*ExecutionResult, 
 	// Store workflow-level result schema mode for use during action execution
 	e.workflowResultSchemaMode = w.ResultSchemaMode
 
-	// Reset the opt-in de-duplication memo at the start of each run.
+	// Reset the opt-in de-duplication memo and workflow.env caches at the start of each run.
 	e.dedupMemo = call.NewMemo()
+	e.liveEnvDone = false
+	e.liveWorkflowEnv = nil
+	e.liveWorkflowEnvErr = nil
+	e.fpEnvOnce = sync.Once{}
+	e.fpWorkflowEnv = nil
+	e.fpWorkflowEnvErr = nil
 
 	// Wrap progressCallback in a single mutex-serialized adapter so parent and
 	// nested sub-solution executors never race on unsynchronized observers.
@@ -365,6 +397,11 @@ func (e *Executor) Execute(ctx context.Context, w *Workflow) (*ExecutionResult, 
 	)
 	defer span.End()
 
+	e.runCtx = ctx
+	defer func() {
+		e.runCtx = nil
+	}()
+
 	result := &ExecutionResult{
 		Actions:   make(map[string]*ActionResult),
 		StartTime: time.Now(),
@@ -375,7 +412,11 @@ func (e *Executor) Execute(ctx context.Context, w *Workflow) (*ExecutionResult, 
 	}()
 
 	// Build the action graph
-	graph, err := BuildGraph(ctx, w, e.resolverData, nil)
+	graph, err := BuildGraph(ctx, w, e.resolverData, &BuildGraphOptions{
+		Registry:      e.registry,
+		Calls:         e.calls,
+		PluginAliases: e.pluginAliases,
+	})
 	if err != nil {
 		err = runTracker.RedactError(err)
 		result.FinalStatus = ExecutionFailed
@@ -1460,13 +1501,13 @@ func (e *Executor) resolveFingerprintInputs(
 		err      error
 	)
 	if action.HasCall() {
-		plan, callErr := e.expandActionCall(fpCtx, action, aliasMap)
+		plan, callErr := e.expandActionCallWithMode(fpCtx, action, aliasMap, true)
 		if callErr != nil {
 			return nil, callErr
 		}
 		fpInputs = plan.Inputs
 	} else {
-		fpInputs, err = e.resolveInputs(fpCtx, action, aliasMap)
+		fpInputs, err = e.resolveInputsWithMode(fpCtx, action, aliasMap, true)
 		if err != nil {
 			return nil, err
 		}
@@ -1501,8 +1542,17 @@ func (e *Executor) warnEmptySources(ctx context.Context, actionName string, empt
 
 // resolveInputs resolves all inputs including deferred values.
 func (e *Executor) resolveInputs(ctx context.Context, action *ExpandedAction, aliasMap map[string]string) (map[string]any, error) {
+	return e.resolveInputsWithMode(ctx, action, aliasMap, false)
+}
+
+func (e *Executor) resolveInputsWithMode(
+	ctx context.Context,
+	action *ExpandedAction,
+	aliasMap map[string]string,
+	forFingerprint bool,
+) (map[string]any, error) {
 	// Start with materialized inputs
-	inputs := make(map[string]any)
+	inputs := make(map[string]any, len(action.MaterializedInputs))
 	for k, v := range action.MaterializedInputs {
 		inputs[k] = v
 	}
@@ -1512,7 +1562,7 @@ func (e *Executor) resolveInputs(ctx context.Context, action *ExpandedAction, al
 		additionalVars := e.buildAdditionalVars(aliasMap)
 
 		for name, deferredVal := range action.DeferredInputs {
-			if deferredVal == nil || !deferredVal.IsDeferred() {
+			if deferredVal == nil || !deferredVal.IsDeferred() || deferredVal.WorkflowEnvEntry {
 				continue
 			}
 
@@ -1524,7 +1574,122 @@ func (e *Executor) resolveInputs(ctx context.Context, action *ExpandedAction, al
 		}
 	}
 
+	if len(action.WorkflowEnv) > 0 {
+		_, hasEnv := inputs["env"]
+		hasDeferredActionEnv := action.DeferredInputs != nil && action.DeferredInputs["env"] != nil
+		needRuntimeEnv := WorkflowEnvHasDeferred(action.WorkflowEnv) ||
+			hasDeferredActionEnv ||
+			!hasEnv ||
+			!action.WorkflowEnvMaterialized
+		if needRuntimeEnv {
+			wfEnv, err := e.resolveWorkflowEnvForAction(ctx, action, forFingerprint)
+			if err != nil {
+				return nil, err
+			}
+			switch {
+			case hasDeferredActionEnv:
+				actEnv, exists := inputs["env"]
+				inputs["env"] = MergeEnvMap(wfEnv, exists, actEnv)
+			case action.WorkflowEnvMaterialized:
+				if !action.HasActionEnvOverride {
+					inputs["env"] = maps.Clone(wfEnv)
+				} else {
+					inputs["env"] = MergeEnvMap(wfEnv, true, action.ActionEnvOverride)
+				}
+			default:
+				hasActionEnvSpec := action.Action != nil && action.Inputs != nil && action.Inputs["env"] != nil
+				if !hasActionEnvSpec {
+					inputs["env"] = maps.Clone(wfEnv)
+				} else {
+					actEnv, exists := inputs["env"]
+					inputs["env"] = MergeEnvMap(wfEnv, exists, actEnv)
+				}
+			}
+		}
+	}
+
 	return inputs, nil
+}
+
+func (e *Executor) buildWorkflowEnvVars() map[string]any {
+	vars := map[string]any{
+		celexp.VarCwd: e.cwd,
+	}
+	if e.executionData != nil {
+		vars[celexp.VarExecution] = e.executionData
+	}
+	return vars
+}
+
+func (e *Executor) resolveWorkflowEnvForAction(
+	ctx context.Context,
+	action *ExpandedAction,
+	forFingerprint bool,
+) (map[string]any, error) {
+	if action == nil || len(action.WorkflowEnv) == 0 {
+		return nil, nil
+	}
+	env := action.WorkflowEnv
+	vars := e.buildWorkflowEnvVars()
+
+	if !action.WorkflowEnvMaterialized {
+		return ResolveWorkflowEnvMap(ctx, env, e.resolverData, vars)
+	}
+	if !WorkflowEnvHasDeferred(env) {
+		return maps.Clone(action.StaticWorkflowEnv), nil
+	}
+	if e.runCtx == nil {
+		deferredEnv, err := ResolveDeferredWorkflowEnvMap(ctx, env, e.resolverData, vars)
+		if err != nil {
+			return nil, err
+		}
+		return mergeStaticAndDeferredWorkflowEnv(action.StaticWorkflowEnv, deferredEnv), nil
+	}
+	if forFingerprint {
+		e.fpEnvOnce.Do(func() {
+			fpCtx := spec.WithCredentialResolver(
+				redact.WithTracker(context.WithoutCancel(e.runCtx), redact.NewTracker()),
+				spec.FingerprintCredentialResolver(),
+			)
+			e.fpWorkflowEnv, e.fpWorkflowEnvErr = ResolveDeferredWorkflowEnvMap(fpCtx, env, e.resolverData, vars)
+		})
+		if e.fpWorkflowEnvErr != nil {
+			return nil, e.fpWorkflowEnvErr
+		}
+		return mergeStaticAndDeferredWorkflowEnv(action.StaticWorkflowEnv, e.fpWorkflowEnv), nil
+	}
+	e.liveEnvMu.Lock()
+	defer e.liveEnvMu.Unlock()
+
+	retryAfterCancel := e.liveWorkflowEnvErr != nil && ctx.Err() == nil &&
+		(errors.Is(e.liveWorkflowEnvErr, context.Canceled) || errors.Is(e.liveWorkflowEnvErr, context.DeadlineExceeded))
+	if !e.liveEnvDone || retryAfterCancel {
+		evalCtx := e.runCtx
+		switch {
+		case evalCtx == nil:
+			evalCtx = ctx
+		case evalCtx.Err() != nil && ctx.Err() == nil:
+			evalCtx = context.WithoutCancel(evalCtx)
+		case evalCtx.Err() != nil:
+			evalCtx = ctx
+		}
+		e.liveWorkflowEnv, e.liveWorkflowEnvErr = ResolveDeferredWorkflowEnvMap(evalCtx, env, e.resolverData, vars)
+		e.liveEnvDone = true
+	}
+	if e.liveWorkflowEnvErr != nil {
+		return nil, e.liveWorkflowEnvErr
+	}
+	return mergeStaticAndDeferredWorkflowEnv(action.StaticWorkflowEnv, e.liveWorkflowEnv), nil
+}
+
+func mergeStaticAndDeferredWorkflowEnv(staticEnv, deferredEnv map[string]any) map[string]any {
+	if len(staticEnv) == 0 && len(deferredEnv) == 0 {
+		return map[string]any{}
+	}
+	merged := make(map[string]any, len(staticEnv))
+	maps.Copy(merged, staticEnv)
+	maps.Copy(merged, deferredEnv)
+	return merged
 }
 
 // buildAdditionalVars creates the additional variables map for CEL evaluation.
@@ -1852,6 +2017,13 @@ func (e *Executor) Reset() {
 	e.actionContext.Reset()
 	e.activeProgress = nil
 	e.activeIOStreams = nil
+	e.runCtx = nil
+	e.liveEnvDone = false
+	e.liveWorkflowEnv = nil
+	e.liveWorkflowEnvErr = nil
+	e.fpEnvOnce = sync.Once{}
+	e.fpWorkflowEnv = nil
+	e.fpWorkflowEnvErr = nil
 }
 
 // progressRetryAdapter adapts RetryObserver to RetryCallback.

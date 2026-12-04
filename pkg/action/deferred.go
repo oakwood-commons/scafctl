@@ -36,6 +36,11 @@ type DeferredValue struct {
 
 	// IterCtx retains the forEach iteration context when a forEach action input is deferred.
 	IterCtx *spec.IterationContext `json:"-" yaml:"-"`
+
+	// WorkflowEnvEntry marks preview entries synthesized from deferred workflow.env
+	// defaults (keyed as "env.<NAME>") so rendered graphs and dry-run plans surface
+	// them while Executor resolves workflow.env into inputs["env"].
+	WorkflowEnvEntry bool `json:"-" yaml:"-"`
 }
 
 // IsDeferred returns true if this value requires runtime evaluation.

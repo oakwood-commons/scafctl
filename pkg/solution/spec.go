@@ -256,6 +256,7 @@ func (s *Spec) ReferencedAuthHandlerNames() []string {
 	}
 
 	if s.Workflow != nil {
+		addValueRefs(s.Workflow.Env)
 		for _, act := range s.Workflow.Actions {
 			if act == nil {
 				continue

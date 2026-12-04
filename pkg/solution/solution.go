@@ -282,6 +282,25 @@ func (p PluginDependency) Registry() string {
 	return ""
 }
 
+// PluginAliasMap returns a mapping from solution-local provider plugin names
+// (bundle.plugins[].name) to their canonical catalog artifact names.
+func (s *Solution) PluginAliasMap() map[string]string {
+	if s == nil || len(s.Bundle.Plugins) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(s.Bundle.Plugins))
+	for _, p := range s.Bundle.Plugins {
+		if p.Name == "" || (p.Kind != "" && p.Kind != PluginKindProvider) {
+			continue
+		}
+		out[p.LocalName()] = p.ArtifactName()
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // ErrInvalidPluginSource is returned by ValidateSource for a declared Source
 // that names both origins or neither.
 var ErrInvalidPluginSource = errors.New("invalid plugin source")

@@ -220,8 +220,9 @@ on other actions for sequencing and data flow.`,
 			Name:    "workflow",
 			Aliases: []string{"workflows", "wf", "w"},
 			Description: `Workflow contains the action execution specification. It defines 
-two sections: regular actions that execute based on dependencies, 
-and finally actions that execute after all regular actions complete.`,
+shared default environment variables (env), regular actions that execute 
+based on dependencies, and finally actions that execute after all regular 
+actions complete.`,
 			TypeInstance: (*action.Workflow)(nil),
 		},
 		{

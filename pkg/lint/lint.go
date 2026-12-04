@@ -1345,12 +1345,18 @@ func lintWorkflow(sol *solution.Solution, result *Result, registry providerLooku
 	}
 
 	workflow := sol.Spec.Workflow
+	declaredFuncs := declaredFunctionNames(sol)
+
+	if len(workflow.Env) > 0 {
+		lintValueRefMap(workflow.Env, "workflow.env", result, declaredFuncs)
+	}
 
 	if len(workflow.Actions) == 0 && len(workflow.Finally) == 0 {
 		result.addFinding(SeverityWarning, "structure", "workflow",
 			"workflow defined but contains no actions",
 			"Add actions or remove the empty workflow section",
 			"empty-workflow")
+		validateWorkflowStructure(workflow, registry, result)
 		return
 	}
 
@@ -1381,7 +1387,6 @@ func lintWorkflow(sol *solution.Solution, result *Result, registry providerLooku
 	}
 
 	// Computed once and reused for every action below (see lintResolvers).
-	declaredFuncs := declaredFunctionNames(sol)
 	referencedActions := action.ReferencedActionNames(workflow)
 
 	for name, act := range workflow.Actions {
@@ -1426,19 +1431,43 @@ func lintWorkflow(sol *solution.Solution, result *Result, registry providerLooku
 		}
 	}
 
-	// Validate workflow structure (circular deps, etc.)
+	// Validate workflow structure (circular deps, workflow.env, etc.)
+	validateWorkflowStructure(workflow, registry, result)
+}
+
+func validateWorkflowStructure(workflow *action.Workflow, registry providerLookup, result *Result) {
 	adapter := &registryAdapter{registry: registry}
 	if err := action.ValidateWorkflow(workflow, adapter); err != nil {
 		aggErr := &action.AggregatedValidationError{}
 		if errors.As(err, &aggErr) {
 			for _, valErr := range aggErr.Errors {
-				location := fmt.Sprintf("workflow.%s.%s", valErr.Section, valErr.ActionName)
+				location := formatWorkflowValidationLocation(valErr)
 				result.addFinding(SeverityError, "validation", location, valErr.Message, "", "workflow-validation")
 			}
 		} else {
 			result.addFinding(SeverityError, "validation", "workflow", err.Error(), "", "workflow-validation")
 		}
 	}
+}
+
+func formatWorkflowValidationLocation(valErr *action.ValidationError) string {
+	if valErr == nil {
+		return "workflow"
+	}
+	if valErr.Section != "" && valErr.ActionName != "" {
+		return fmt.Sprintf("workflow.%s.%s", valErr.Section, valErr.ActionName)
+	}
+	parts := []string{"workflow"}
+	if valErr.Section != "" {
+		parts = append(parts, valErr.Section)
+	}
+	if valErr.ActionName != "" {
+		parts = append(parts, valErr.ActionName)
+	}
+	if valErr.Field != "" {
+		parts = append(parts, valErr.Field)
+	}
+	return strings.Join(parts, ".")
 }
 
 // knownNamesRegistry wraps a providerLookup and adds a set of provider names
@@ -1754,12 +1783,16 @@ func lintNilInputs(inputs map[string]*spec.ValueRef, location string, result *Re
 }
 
 func lintExpressions(inputs map[string]*spec.ValueRef, location string, result *Result, declaredFuncs []string) {
+	lintValueRefMap(inputs, location+".inputs", result, declaredFuncs)
+}
+
+func lintValueRefMap(inputs map[string]*spec.ValueRef, mapLocation string, result *Result, declaredFuncs []string) {
 	for key, val := range inputs {
 		if val == nil {
 			continue
 		}
 
-		inputLoc := fmt.Sprintf("%s.inputs.%s", location, key)
+		inputLoc := fmt.Sprintf("%s.%s", mapLocation, key)
 
 		if val.Expr != nil && string(*val.Expr) != "" {
 			ast, err := parseCELForLint(string(*val.Expr))
@@ -3270,6 +3303,7 @@ func resolveExactOrUniqueWildcard(sm *sourcepos.SourceMap, path string) (sourcep
 // "spec.resolvers.myResolver.resolve").
 var dynamicMapContainers = map[string]bool{
 	"spec.resolvers":          true,
+	"spec.workflow.env":       true,
 	"spec.workflow.actions":   true,
 	"spec.workflow.finally":   true,
 	"spec.testing.cases":      true,

@@ -31,6 +31,8 @@ type actionRefScanCtx struct {
 	definedResolvers  map[string]bool
 	declaredFunctions map[string]bool
 	actionAliases     map[string]bool
+	calls             map[string]*spec.Call
+	pluginAliases     map[string]string
 	lookup            resolver.DescriptorLookup
 }
 
@@ -43,6 +45,8 @@ func newActionRefScanCtx(sol *solution.Solution, workflow *action.Workflow, look
 	}
 	if sol != nil {
 		ctx.hasSolution = true
+		ctx.calls = sol.Spec.Calls
+		ctx.pluginAliases = sol.PluginAliasMap()
 		for name := range sol.Spec.Resolvers {
 			ctx.definedResolvers[name] = true
 		}
@@ -135,17 +139,29 @@ func WorkflowResolverRefs(
 	col := newActionRefCollector()
 
 	if workflow != nil {
+		anyAcceptsEnv := false
 		for name, act := range workflow.Actions {
 			if act == nil {
 				continue
 			}
 			_ = extractActionRefs(name, act, scanCtx, false, col)
+			if !anyAcceptsEnv && len(workflow.Env) > 0 &&
+				action.AcceptsWorkflowEnv(act, scanCtx.calls, lookup, scanCtx.pluginAliases) {
+				anyAcceptsEnv = true
+			}
 		}
 		for name, act := range workflow.Finally {
 			if act == nil {
 				continue
 			}
 			_ = extractActionRefs(name, act, scanCtx, false, col)
+			if !anyAcceptsEnv && len(workflow.Env) > 0 &&
+				action.AcceptsWorkflowEnv(act, scanCtx.calls, lookup, scanCtx.pluginAliases) {
+				anyAcceptsEnv = true
+			}
+		}
+		if anyAcceptsEnv {
+			scanWorkflowEnvRefs(workflow.Env, scanCtx, col)
 		}
 	}
 
@@ -187,7 +203,7 @@ func ActionResolverRefs(
 			}
 		}
 		if isFinallyTarget {
-			wf = &action.Workflow{Finally: wf.Finally}
+			wf = &action.Workflow{Env: wf.Env, Finally: wf.Finally}
 		} else if filtered, err := action.FilterWorkflowActions(wf, []string{actionName}); err == nil {
 			wf = filtered
 		}
@@ -196,6 +212,10 @@ func ActionResolverRefs(
 	col := newActionRefCollector()
 	if err := extractActionRefs(actionName, act, scanCtx, true, col); err != nil {
 		return nil, err
+	}
+	if wf != nil && len(wf.Env) > 0 &&
+		action.AcceptsWorkflowEnv(act, scanCtx.calls, lookup, scanCtx.pluginAliases) {
+		scanWorkflowEnvRefs(wf.Env, scanCtx, col)
 	}
 	return finalizeActionRefs(scanCtx, col), nil
 }
@@ -286,7 +306,7 @@ func NamedActionsResolverRefs(
 		}
 	}
 
-	aliasWf := &action.Workflow{Finally: workflow.Finally}
+	aliasWf := &action.Workflow{Env: workflow.Env, Finally: workflow.Finally}
 	if len(mainTargets) > 0 {
 		if filtered, err := action.FilterWorkflowActions(workflow, mainTargets); err == nil {
 			aliasWf = filtered
@@ -296,10 +316,18 @@ func NamedActionsResolverRefs(
 	}
 	scanCtx := newActionRefScanCtx(sol, aliasWf, lookup)
 
+	anyAcceptsEnv := false
 	for _, t := range targets {
 		if err := extractActionRefs(t.canonical, t.act, scanCtx, true, col); err != nil {
 			return nil, err
 		}
+		if !anyAcceptsEnv && len(workflow.Env) > 0 &&
+			action.AcceptsWorkflowEnv(t.act, scanCtx.calls, lookup, scanCtx.pluginAliases) {
+			anyAcceptsEnv = true
+		}
+	}
+	if anyAcceptsEnv {
+		scanWorkflowEnvRefs(workflow.Env, scanCtx, col)
 	}
 
 	return finalizeActionRefs(scanCtx, col), nil
@@ -415,6 +443,20 @@ func extractActionRefs(
 	}
 
 	return nil
+}
+
+func scanWorkflowEnvRefs(
+	env map[string]*spec.ValueRef,
+	scanCtx actionRefScanCtx,
+	col *actionRefCollector,
+) {
+	if len(env) == 0 {
+		return
+	}
+	envScan := gotmpl.ResolverDepsInput{Aliases: copyBoolMap(scanCtx.actionAliases)}
+	for _, vr := range env {
+		scanActionValueRef(vr, envScan, col)
+	}
 }
 
 func scanActionCondition(

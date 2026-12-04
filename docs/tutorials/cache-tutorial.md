@@ -16,6 +16,7 @@ scafctl caches data locally to speed up execution and reduce repeated downloads:
 | **HTTP Cache** | Responses from HTTP provider requests | Avoid repeated network calls |
 | **Build Cache** | Incremental build fingerprints | Skip unchanged solution rebuilds |
 | **Plugin Cache** | Cached provider and auth-handler plugin binaries | Reuse verified plugin binaries without re-downloading |
+| **Fingerprint Cache** | Action `sources` / `generates` up-to-date fingerprints | Skip unchanged local tasks without `.scafctl/` repo clutter |
 
 Downloaded solution bundles from remote OCI catalogs are stored in the local catalog (`scafctl catalog list`, `scafctl catalog delete`) rather than an ephemeral cache.
 
@@ -47,11 +48,12 @@ scafctl cache info
 
 Output:
 ~~~text
-NAME          SIZE    FILES  DESCRIPTION
-HTTP Cache    2.4 MB    156  HTTP response cache
-Build Cache   324 B       1  Incremental build fingerprints
-Plugin Cache  18.2 MB     2  Cached plugin binaries
-Total: 20.6 MB (159 files)
+NAME               SIZE    FILES  DESCRIPTION
+HTTP Cache         2.4 MB    156  HTTP response cache
+Build Cache        324 B       1  Incremental build fingerprints
+Plugin Cache       18.2 MB     2  Downloaded provider and auth-handler plugins
+Fingerprint Cache  1.1 KB      1  Action up-to-date fingerprints
+Total: 20.6 MB (160 files)
 ~~~
 
 ### Table, CSV, and Interactive Output
@@ -103,12 +105,20 @@ Output:
       "size": 19084083,
       "sizeHuman": "18.2 MB",
       "fileCount": 2,
-      "description": "Cached plugin binaries"
+      "description": "Downloaded provider and auth-handler plugins"
+    },
+    {
+      "name": "Fingerprint Cache",
+      "path": "/home/me/.cache/scafctl/fingerprints",
+      "size": 1126,
+      "sizeHuman": "1.1 KB",
+      "fileCount": 1,
+      "description": "Action up-to-date fingerprints"
     }
   ],
-  "totalSize": 21600989,
+  "totalSize": 21602115,
   "totalHuman": "20.6 MB",
-  "totalFiles": 159
+  "totalFiles": 160
 }
 ~~~
 
@@ -148,6 +158,9 @@ scafctl cache clear --kind build --yes
 
 # Clear only cached plugin binaries
 scafctl cache clear --kind plugins --yes
+
+# Clear only action up-to-date fingerprints
+scafctl cache clear --kind fingerprints --yes
 
 # Clear all caches (default)
 scafctl cache clear --kind all --yes
@@ -257,7 +270,7 @@ Clear cached content.
 
 | Flag | Short | Description |
 |------|-------|-------------|
-| `--kind` | `-k` | Cache type to clear: `all`, `http`, `build`, `plugins` |
+| `--kind` | `-k` | Cache type to clear: `all`, `http`, `build`, `plugins`, `fingerprints` |
 | `--name` | `-n` | Glob pattern to match cache entries |
 | `--yes` | `-y` | Skip confirmation prompt |
 | `--output` | `-o` | Output format: `auto`, `table`, `json`, `yaml`, `quiet` |

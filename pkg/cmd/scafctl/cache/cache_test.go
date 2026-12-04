@@ -310,10 +310,11 @@ func TestCommandInfo_JSON(t *testing.T) {
 
 	var output cachelib.InfoOutput
 	require.NoError(t, json.Unmarshal(out.Bytes(), &output), "output must be valid JSON InfoOutput")
-	require.Len(t, output.Caches, 3, "should have 3 cache entries")
+	require.Len(t, output.Caches, 4, "should have 4 cache entries")
 	assert.Equal(t, "HTTP Cache", output.Caches[0].Name)
 	assert.Equal(t, "Build Cache", output.Caches[1].Name)
 	assert.Equal(t, "Plugin Cache", output.Caches[2].Name)
+	assert.Equal(t, "Fingerprint Cache", output.Caches[3].Name)
 	for _, item := range output.Caches {
 		assert.NotEmpty(t, item.Name, "each cache must have a name")
 		assert.NotEmpty(t, item.Path, "each cache must have a path")
@@ -334,7 +335,7 @@ func TestCommandInfo_YAML(t *testing.T) {
 
 	var output cachelib.InfoOutput
 	require.NoError(t, yaml.Unmarshal(out.Bytes(), &output), "output must be valid YAML InfoOutput")
-	assert.Len(t, output.Caches, 3, "should have 3 cache entries")
+	assert.Len(t, output.Caches, 4, "should have 4 cache entries")
 	assert.NotEmpty(t, output.TotalHuman, "totalHuman should be set")
 }
 
@@ -431,7 +432,7 @@ func TestCommandInfo_EmbedderBinaryName(t *testing.T) {
 
 	var output cachelib.InfoOutput
 	require.NoError(t, json.Unmarshal(out.Bytes(), &output))
-	require.Len(t, output.Caches, 3)
+	require.Len(t, output.Caches, 4)
 	for _, item := range output.Caches {
 		parts := strings.Split(item.Path, string(filepath.Separator))
 		assert.Contains(t, parts, "mycli")

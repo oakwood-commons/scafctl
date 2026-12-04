@@ -25,6 +25,38 @@ func TestStatFunc_AssignableFromOsStat(t *testing.T) {
 func TestReadFileFunc_AssignableFromOsReadFile(t *testing.T) {
 	var fn ReadFileFunc = os.ReadFile
 	assert.NotNil(t, fn)
+	var confined ReadFileFunc = ReadFileConfined
+	assert.NotNil(t, confined)
+}
+
+func TestReadFileConfined(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sample.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("hello"), 0o600))
+
+	got, err := ReadFileConfined(path)
+	require.NoError(t, err)
+	assert.Equal(t, "hello", string(got))
+
+	_, errMissing := ReadFileConfined(filepath.Join(dir, "missing.yaml"))
+	require.ErrorIs(t, errMissing, os.ErrNotExist)
+
+	_, errEmpty := ReadFileConfined("")
+	require.ErrorIs(t, errEmpty, os.ErrNotExist)
+
+	_, errDot := ReadFileConfined(".")
+	require.Error(t, errDot)
+
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "secret.yaml")
+	require.NoError(t, os.WriteFile(outsideFile, []byte("secret"), 0o600))
+	escapeLink := filepath.Join(dir, "escape.yaml")
+	if linkErr := os.Symlink(outsideFile, escapeLink); linkErr == nil {
+		_, errEscape := ReadFileConfined(escapeLink)
+		require.Error(t, errEscape, "escaping leaf symlink must be rejected by os.Root")
+	}
 }
 
 func TestWriteFileAtomic(t *testing.T) {

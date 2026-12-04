@@ -74,12 +74,17 @@ func RedactGraphInputs(graph *Graph, tracker *redact.Tracker, sensitiveResolvers
 				vr = ea.Inputs[k]
 			}
 			mVal, _ := maskValueByRef(vr, val, effectiveSensitive, nil, 0)
+			if k == "env" && len(ea.WorkflowEnv) > 0 {
+				mVal, _ = maskInheritedWorkflowEnv(ea.WorkflowEnv, []*spec.ValueRef{vr}, mVal, effectiveSensitive, nil)
+			}
 			masked[k] = mVal
 		}
 		if tracker != nil {
 			masked = tracker.RedactMap(masked)
 		}
 		ea.MaterializedInputs = masked
+		ea.StaticWorkflowEnv = nil
+		ea.ActionEnvOverride = nil
 	}
 }
 
@@ -165,11 +170,28 @@ func (e *Executor) maskResolvedActionInputs(
 			}
 		}
 		for k, val := range resolvedInputs {
-			var defVR *spec.ValueRef
+			var defVR, actVR *spec.ValueRef
 			if def != nil && def.Inputs != nil {
 				defVR = def.Inputs[k]
 			}
+			if action.Action != nil && action.Inputs != nil {
+				actVR = action.Inputs[k]
+			}
 			mVal, isSec := maskValueByRef(defVR, val, effectiveSensitive, taintedArgs, 0)
+			if actVR != nil {
+				var actSec bool
+				mVal, actSec = maskValueByRef(actVR, mVal, effectiveSensitive, nil, 0)
+				if actSec {
+					isSec = true
+				}
+			}
+			if k == "env" && len(action.WorkflowEnv) > 0 {
+				var wfSec bool
+				mVal, wfSec = maskInheritedWorkflowEnv(action.WorkflowEnv, []*spec.ValueRef{defVR, actVR}, mVal, effectiveSensitive, nil)
+				if wfSec {
+					isSec = true
+				}
+			}
 			masked[k] = mVal
 			if isSec {
 				secretProps[k] = true
@@ -182,6 +204,13 @@ func (e *Executor) maskResolvedActionInputs(
 				vr = action.Inputs[k]
 			}
 			mVal, isSec := maskValueByRef(vr, val, effectiveSensitive, nil, 0)
+			if k == "env" && action != nil && len(action.WorkflowEnv) > 0 {
+				var wfSec bool
+				mVal, wfSec = maskInheritedWorkflowEnv(action.WorkflowEnv, []*spec.ValueRef{vr}, mVal, effectiveSensitive, nil)
+				if wfSec {
+					isSec = true
+				}
+			}
 			masked[k] = mVal
 			if isSec {
 				secretProps[k] = true
@@ -193,6 +222,47 @@ func (e *Executor) maskResolvedActionInputs(
 		masked = tracker.RedactMap(masked)
 	}
 	return masked, secretProps
+}
+
+func maskInheritedWorkflowEnv(
+	workflowEnv map[string]*spec.ValueRef,
+	overrideVRs []*spec.ValueRef,
+	envVal any,
+	sensitiveResolvers map[string]bool,
+	taintedArgs map[string]bool,
+) (any, bool) {
+	valMap, ok := envVal.(map[string]any)
+	if !ok || len(workflowEnv) == 0 {
+		return envVal, false
+	}
+
+	overriddenKeys := make(map[string]bool)
+	for _, ovr := range overrideVRs {
+		if ovr == nil || ovr.Literal == nil {
+			continue
+		}
+		if litMap, isMap := ovr.Literal.(map[string]any); isMap && !spec.IsValueRefMap(litMap) {
+			for k := range litMap {
+				overriddenKeys[k] = true
+			}
+		}
+	}
+
+	out := make(map[string]any, len(valMap))
+	anySecret := false
+	for k, elemVal := range valMap {
+		wfVR, inWF := workflowEnv[k]
+		if !inWF || wfVR == nil || overriddenKeys[k] {
+			out[k] = elemVal
+			continue
+		}
+		mElem, isSec := maskValueByRef(wfVR, elemVal, sensitiveResolvers, taintedArgs, 1)
+		out[k] = mElem
+		if isSec {
+			anySecret = true
+		}
+	}
+	return out, anySecret
 }
 
 func maskValueByRef(

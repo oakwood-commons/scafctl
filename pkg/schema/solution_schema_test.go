@@ -164,7 +164,7 @@ func TestGenerateComposePartSchema(t *testing.T) {
 		assert.Equal(t, false, wfSchema["additionalProperties"])
 		wfProps, ok := wfSchema["properties"].(map[string]any)
 		require.True(t, ok)
-		assert.ElementsMatch(t, []string{"actions", "finally"}, mapKeys(wfProps))
+		assert.ElementsMatch(t, []string{"env", "actions", "finally"}, mapKeys(wfProps))
 
 		bundleSchema, ok := rootProps["bundle"].(map[string]any)
 		require.True(t, ok)

@@ -136,8 +136,9 @@ func TestValidKinds(t *testing.T) {
 	assert.Contains(t, ValidKinds, "http")
 	assert.Contains(t, ValidKinds, "build")
 	assert.Contains(t, ValidKinds, "plugins")
+	assert.Contains(t, ValidKinds, "fingerprints")
 	assert.NotContains(t, ValidKinds, "artifact")
-	assert.Len(t, ValidKinds, 4)
+	assert.Len(t, ValidKinds, 5)
 }
 
 func TestParseKind(t *testing.T) {
@@ -154,6 +155,7 @@ func TestParseKind(t *testing.T) {
 		{name: "http uppercase", input: "HTTP", want: KindHTTP},
 		{name: "build trimmed", input: "  build ", want: KindBuild},
 		{name: "plugins", input: "plugins", want: KindPlugins},
+		{name: "fingerprints", input: "fingerprints", want: KindFingerprints},
 		{name: "removed artifact kind rejected", input: "artifact", wantErr: true},
 		{name: "unknown kind rejected", input: "unknown", wantErr: true},
 	}
@@ -164,7 +166,7 @@ func TestParseKind(t *testing.T) {
 			got, err := ParseKind(tt.input)
 			if tt.wantErr {
 				require.Error(t, err)
-				assert.Contains(t, err.Error(), "valid kinds: all, http, build, plugins")
+				assert.Contains(t, err.Error(), "valid kinds: all, http, build, plugins, fingerprints")
 				return
 			}
 			require.NoError(t, err)
@@ -180,7 +182,7 @@ func TestCollectInfoFor(t *testing.T) {
 	seedTestPlugin(t, settings.PluginCacheDirFor("mycli"), "aws-provider", "1.0.0", []byte("plugin-bin"))
 
 	infos := CollectInfoFor("mycli")
-	require.Len(t, infos, 3)
+	require.Len(t, infos, 4)
 
 	assert.Equal(t, "HTTP Cache", infos[0].Name)
 	assert.Equal(t, filepath.Join(cacheHome, "mycli", "http-cache"), infos[0].Path)
@@ -190,6 +192,9 @@ func TestCollectInfoFor(t *testing.T) {
 
 	assert.Equal(t, "Plugin Cache", infos[2].Name)
 	assert.Equal(t, filepath.Join(cacheHome, "mycli", "plugins"), infos[2].Path)
+
+	assert.Equal(t, "Fingerprint Cache", infos[3].Name)
+	assert.Equal(t, filepath.Join(cacheHome, "mycli", "fingerprints"), infos[3].Path)
 	assert.Equal(t, "Downloaded provider and auth-handler plugins", infos[2].Description)
 	assert.Equal(t, int64(1), infos[2].FileCount)
 	assert.Equal(t, int64(len("plugin-bin")), infos[2].Size)
@@ -271,6 +276,7 @@ func TestClearByKind(t *testing.T) {
 	httpDir := settings.HTTPCacheDirFor("mycli")
 	buildDir := settings.BuildCacheDirFor("mycli")
 	pluginDir := settings.PluginCacheDirFor("mycli")
+	fpDir := settings.FingerprintCacheDirFor("mycli")
 	schemaDir := filepath.Join(settings.CacheDirFor("mycli"), "provider-schemas")
 	legacyArtifactDir := filepath.Join(settings.CacheDirFor("mycli"), "artifact")
 
@@ -278,11 +284,22 @@ func TestClearByKind(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(httpDir, "resp1"), []byte("http"), 0o600))
 	require.NoError(t, os.MkdirAll(buildDir, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(buildDir, "fp1"), []byte("build"), 0o600))
+	require.NoError(t, os.MkdirAll(fpDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(fpDir, "actfp.json"), []byte("actfp"), 0o600))
 	require.NoError(t, os.MkdirAll(schemaDir, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(schemaDir, "aws.json"), []byte("schema"), 0o600))
 	require.NoError(t, os.MkdirAll(legacyArtifactDir, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(legacyArtifactDir, "old"), []byte("legacy"), 0o600))
 	seedTestPlugin(t, pluginDir, "exec", "1.0.0", []byte("plugin"))
+
+	// Clear only fingerprints first; HTTP, build, plugin, and schema caches stay intact.
+	outFP, err := ClearByKind(KindFingerprints, "mycli", "")
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), outFP.RemovedFiles)
+	assert.Equal(t, "fingerprints", outFP.Kind)
+	assert.NoFileExists(t, filepath.Join(fpDir, "actfp.json"))
+	assert.FileExists(t, filepath.Join(httpDir, "resp1"))
+	assert.FileExists(t, filepath.Join(buildDir, "fp1"))
 
 	// Clear only plugins first; HTTP, build, and schema caches stay intact.
 	outPlugins, err := ClearByKind(KindPlugins, "mycli", "")
@@ -352,6 +369,32 @@ func TestClearByKind_DottedBinaryNameNamespaceIsolation(t *testing.T) {
 	// Sibling "mycli" namespace remains completely untouched.
 	assert.FileExists(t, filepath.Join(siblingHTTPDir, "keep-http"))
 	assert.FileExists(t, filepath.Join(siblingSchemaDir, "keep-schema.json"))
+}
+
+func TestClearDirectory_PreservesHeldLockSidecarInode(t *testing.T) {
+	t.Parallel()
+
+	fpDir := t.TempDir()
+	dataPath := filepath.Join(fpDir, "abc123.json")
+	lockPath := filepath.Join(fpDir, ".abc123.json.lock")
+
+	require.NoError(t, os.WriteFile(dataPath, []byte(`{"schemaVersion":1}`), 0o600))
+	lockHandle, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // test-controlled temp path
+	require.NoError(t, err)
+	defer func() { _ = lockHandle.Close() }()
+
+	beforeStat, err := lockHandle.Stat()
+	require.NoError(t, err)
+
+	removedFiles, removedBytes, err := ClearDirectory(fpDir, "")
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), removedFiles, "only cached data files are removed and counted")
+	assert.Equal(t, int64(len(`{"schemaVersion":1}`)), removedBytes)
+	assert.NoFileExists(t, dataPath)
+
+	afterStat, err := os.Stat(lockPath)
+	require.NoError(t, err, "lock sidecar must remain on disk during unpatterned clear")
+	assert.True(t, os.SameFile(beforeStat, afterStat), "lock sidecar inode must remain identical so held advisory locks stay exclusive")
 }
 
 func BenchmarkClearPlugins(b *testing.B) {

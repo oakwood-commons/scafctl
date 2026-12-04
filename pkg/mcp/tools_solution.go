@@ -700,7 +700,11 @@ func (s *Server) renderActionGraph(resolverCtx, actionCtx context.Context, sol *
 	resolverData := previewResult.Data
 
 	// Build the action graph and scrub sensitive/credential-backed materialized inputs
-	graph, err := action.BuildGraph(actionCtx, sol.Spec.Workflow, resolverData, nil)
+	graph, err := action.BuildGraph(actionCtx, sol.Spec.Workflow, resolverData, &action.BuildGraphOptions{
+		Registry:      s.registry,
+		Calls:         sol.Spec.Calls,
+		PluginAliases: sol.PluginAliasMap(),
+	})
 	if err != nil {
 		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("failed to build action graph: %v", err),
 			WithSuggestion("Check action dependencies and provider configurations"),
@@ -761,7 +765,11 @@ func (s *Server) renderActionDepsGraph(resolverCtx, actionCtx context.Context, s
 	resolverData := previewResult.Data
 
 	// Build the action graph
-	graph, err := action.BuildGraph(actionCtx, sol.Spec.Workflow, resolverData, nil)
+	graph, err := action.BuildGraph(actionCtx, sol.Spec.Workflow, resolverData, &action.BuildGraphOptions{
+		Registry:      s.registry,
+		Calls:         sol.Spec.Calls,
+		PluginAliases: sol.PluginAliasMap(),
+	})
 	if err != nil {
 		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("failed to build action graph: %v", err),
 			WithSuggestion("Check action dependencies and provider configurations"),

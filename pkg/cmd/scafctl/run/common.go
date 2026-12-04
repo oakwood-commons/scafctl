@@ -16,11 +16,13 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	pkgfilepath "github.com/oakwood-commons/scafctl/pkg/filepath"
+	"github.com/oakwood-commons/scafctl/pkg/fingerprint"
 	inputflags "github.com/oakwood-commons/scafctl/pkg/flags"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
@@ -1246,6 +1248,28 @@ func (o *sharedResolverOptions) validateStateFlags() error {
 		return fmt.Errorf("--state-output and --no-state-output are mutually exclusive: one replaces the solution's save targets, the other disables them")
 	}
 	return nil
+}
+
+// fingerprintCachePath returns the automatic XDG fingerprint cache file path
+// when the run executes a local solution file without configured state: (or
+// --state-file/--state-output), --no-state is unset, and at least one workflow
+// action declares sources. Returns "" otherwise.
+func (o *sharedResolverOptions) fingerprintCachePath(
+	ctx context.Context,
+	stateCfg *state.Config,
+	workflow *action.Workflow,
+	originalCwd string,
+) string {
+	if o.NoState || stateCfg != nil || o.selectedLocalFile == "" || !action.WorkflowHasSources(workflow) {
+		return ""
+	}
+	binName := settings.CliBinaryName
+	if o.CliParams != nil && o.CliParams.BinaryName != "" {
+		binName = o.CliParams.BinaryName
+	} else if fromCtx := settings.BinaryNameFromContext(ctx); fromCtx != "" {
+		binName = fromCtx
+	}
+	return fingerprint.CacheFilePath(settings.FingerprintCacheDirFor(binName), o.selectedLocalFile, originalCwd)
 }
 
 // warnSolutionMismatch emits a one-line stderr notice when a loaded state

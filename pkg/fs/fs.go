@@ -19,6 +19,26 @@ type StatFunc func(path string) (os.FileInfo, error)
 // along with an error if the operation fails.
 type ReadFileFunc func(filename string) ([]byte, error)
 
+// ReadFileConfined reads path through an os.Root handle opened on its parent
+// directory so traversal segments and escaping symlinks in the leaf cannot
+// read outside filepath.Dir(filepath.Clean(path)).
+func ReadFileConfined(path string) ([]byte, error) {
+	if path == "" {
+		return nil, os.ErrNotExist
+	}
+	clean := filepath.Clean(path)
+	dir, base := filepath.Dir(clean), filepath.Base(clean)
+	if base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
+		return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrInvalid}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.ReadFile(base)
+}
+
 // WriteFileAtomic writes data to path atomically by writing to a temporary file
 // in the same directory and renaming it over path. os.Rename is atomic on the
 // same filesystem, so a crash mid-write cannot leave the destination file

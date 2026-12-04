@@ -5,6 +5,7 @@ package action
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/oakwood-commons/scafctl/pkg/call"
@@ -32,6 +33,15 @@ type actionCallPlan struct {
 // the referenced definition, exposes them under the args namespace, and resolves
 // the definition's inputs. It returns the effective provider and inputs to run.
 func (e *Executor) expandActionCall(ctx context.Context, action *ExpandedAction, aliasMap map[string]string) (*actionCallPlan, error) {
+	return e.expandActionCallWithMode(ctx, action, aliasMap, false)
+}
+
+func (e *Executor) expandActionCallWithMode(
+	ctx context.Context,
+	action *ExpandedAction,
+	aliasMap map[string]string,
+	forFingerprint bool,
+) (*actionCallPlan, error) {
 	def, ok := e.calls[action.Call]
 	if !ok || def == nil {
 		return nil, fmt.Errorf("call %q not found", action.Call)
@@ -82,6 +92,38 @@ func (e *Executor) expandActionCall(ctx context.Context, action *ExpandedAction,
 		inputs[name] = resolved
 	}
 
+	// Merge workflow.env < call.inputs.env < action.inputs.env when eligible.
+	actEnvVal, hasActEnvOverride, err := e.resolveCallActionEnvOverride(ctx, action, additionalVars, iterCtx)
+	if err != nil {
+		return nil, err
+	}
+	resolvedActEnv := actEnvVal
+
+	wfEnvSrc := action.WorkflowEnv
+	if len(wfEnvSrc) > 0 {
+		wfEnv, wfErr := e.resolveWorkflowEnvForAction(ctx, action, forFingerprint)
+		if wfErr != nil {
+			return nil, wfErr
+		}
+		callEnv, hasCallEnv := inputs["env"]
+		mergedEnv := MergeEnvMap(wfEnv, hasCallEnv, callEnv)
+		if hasActEnvOverride {
+			if baseMap, isMap := mergedEnv.(map[string]any); isMap {
+				mergedEnv = MergeEnvMap(baseMap, true, actEnvVal)
+			} else {
+				mergedEnv = actEnvVal
+			}
+		}
+		inputs["env"] = mergedEnv
+	} else if hasActEnvOverride {
+		callEnv, hasCallEnv := inputs["env"]
+		if callMap, isMap := callEnv.(map[string]any); hasCallEnv && isMap {
+			inputs["env"] = MergeEnvMap(callMap, true, actEnvVal)
+		} else {
+			inputs["env"] = actEnvVal
+		}
+	}
+
 	plan := &actionCallPlan{
 		ProviderName: def.Provider,
 		Inputs:       inputs,
@@ -90,8 +132,15 @@ func (e *Executor) expandActionCall(ctx context.Context, action *ExpandedAction,
 	if def.Dedup {
 		key, keyErr := call.DedupKey(action.Call, bound)
 		if keyErr == nil {
-			plan.Dedup = true
-			plan.DedupKey = key
+			if hasActEnvOverride {
+				if envBytes, envErr := json.Marshal(resolvedActEnv); envErr == nil {
+					plan.Dedup = true
+					plan.DedupKey = key + "\x00env:" + string(envBytes)
+				}
+			} else {
+				plan.Dedup = true
+				plan.DedupKey = key
+			}
 		}
 	}
 	return plan, nil
@@ -102,4 +151,29 @@ func (e *Executor) expandActionCall(ctx context.Context, action *ExpandedAction,
 // against the merged action data and iteration context.
 func (e *Executor) resolveArgRef(ctx context.Context, vr *spec.ValueRef, additionalVars map[string]any, iterCtx *spec.IterationContext) (any, error) {
 	return evaluateValueRefWithActionVars(ctx, vr, e.resolverData, additionalVars, iterCtx)
+}
+
+func (e *Executor) resolveCallActionEnvOverride(
+	ctx context.Context,
+	action *ExpandedAction,
+	additionalVars map[string]any,
+	iterCtx *spec.IterationContext,
+) (any, bool, error) {
+	if action == nil || action.Action == nil || action.Inputs == nil {
+		return nil, false, nil
+	}
+	actEnvVR, ok := action.Inputs["env"]
+	if !ok || actEnvVR == nil {
+		return nil, false, nil
+	}
+	if action.MaterializedInputs != nil {
+		if matVal, hasMat := action.MaterializedInputs["env"]; hasMat {
+			return cloneEnvOverrideValue(matVal), true, nil
+		}
+	}
+	val, err := evaluateValueRefWithActionVars(ctx, actEnvVR, e.resolverData, additionalVars, iterCtx)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to resolve input \"env\": %w", err)
+	}
+	return val, true, nil
 }
