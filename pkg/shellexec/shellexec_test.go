@@ -8,6 +8,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -459,6 +460,33 @@ func TestOpenHandler_DevNull(t *testing.T) {
 	assert.NotNil(t, rwc)
 	_, ok := rwc.(devNull)
 	assert.True(t, ok)
+}
+
+func TestRunWithContext_FallsBackToRealRun(t *testing.T) {
+	var stdout bytes.Buffer
+	result, err := RunWithContext(context.Background(), &RunOptions{
+		Command: "echo real_run",
+		Stdout:  &stdout,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 0, result.ExitCode)
+	assert.Equal(t, "real_run\n", stdout.String())
+}
+
+func TestRun_EmbeddedShell_FileRedirectAndNonExistentDir(t *testing.T) {
+	baseDir := t.TempDir()
+	outFile := filepath.Join(baseDir, "out.txt")
+
+	result, err := Run(context.Background(), &RunOptions{
+		Command: "echo redirected > " + ShellQuote(outFile),
+		Dir:     filepath.Join(baseDir, "not-yet-created"),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 0, result.ExitCode)
+
+	data, err := os.ReadFile(outFile)
+	require.NoError(t, err)
+	assert.Equal(t, "redirected\n", string(data))
 }
 
 func TestRun_EmbeddedShell_NilStdinCatDoesNotPanic(t *testing.T) {

@@ -468,7 +468,7 @@ actions:
 ```
 
 > [!NOTE]
-> **Note**: On Windows, the Go-native coreutils are enabled by default. Set the `SCAFCTL_CORE_UTILS=false` environment variable to disable them if needed.
+> **Note**: On Windows, the Go-native coreutils are enabled by default. Set the `SCAFCTL_CORE_UTILS=false` environment variable (or `<BINARY>_CORE_UTILS=false` for embedded CLIs) to disable them if needed. On Linux and macOS, commands delegate directly to native system utilities in `PATH` without linking Go-native coreutils.
 
 ---
 

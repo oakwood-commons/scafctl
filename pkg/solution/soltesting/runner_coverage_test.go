@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/oakwood-commons/scafctl/pkg/paths"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/shellexec"
 	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting/mockexec"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
@@ -292,4 +294,18 @@ func TestRunnerAppName_DefaultFallback(t *testing.T) {
 func TestRunnerAppName_ExplicitName(t *testing.T) {
 	r := &Runner{BinaryName: "mycli"}
 	assert.Equal(t, "mycli", r.appName())
+}
+
+func TestRunnerWithAppNameContext(t *testing.T) {
+	r := &Runner{BinaryName: "mycli"}
+
+	derived := r.withAppNameContext(context.Background())
+	assert.Equal(t, "mycli", paths.AppNameFromContext(derived))
+
+	existingSettingsCtx := settings.IntoContext(context.Background(), &settings.Run{BinaryName: "othercli"})
+	preserved := r.withAppNameContext(existingSettingsCtx)
+	assert.Equal(t, "othercli", settings.BinaryNameFromContext(preserved))
+
+	err := r.runInitSteps(context.Background(), []InitStep{{Command: "echo ok"}}, t.TempDir(), nil)
+	require.NoError(t, err)
 }

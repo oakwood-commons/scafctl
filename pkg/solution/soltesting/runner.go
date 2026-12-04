@@ -98,6 +98,16 @@ func (r *Runner) appName() string {
 	return paths.AppName()
 }
 
+// withAppNameContext ensures ctx carries the runner's application name via
+// paths.WithAppName when settings.Run is not already attached, so downstream
+// helpers (such as shellexec) resolve embedder-prefixed environment variables.
+func (r *Runner) withAppNameContext(ctx context.Context) context.Context {
+	if _, ok := settings.FromContext(ctx); !ok {
+		return paths.WithAppName(ctx, r.appName())
+	}
+	return ctx
+}
+
 // emitTestComplete notifies the progress callback that a test has finished.
 func (r *Runner) emitTestComplete(result TestResult) {
 	if r.Progress != nil {
@@ -115,6 +125,7 @@ type preparedSolution struct {
 // It returns the results and a non-nil error only for infrastructure failures
 // (not test failures — those are reflected in the results).
 func (r *Runner) Run(ctx context.Context, solutions []SolutionTests) ([]TestResult, error) {
+	ctx = r.withAppNameContext(ctx)
 	if r.GlobalTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, r.GlobalTimeout)
@@ -846,6 +857,7 @@ func (r *Runner) executeCommandSubprocess(ctx context.Context, tc *TestCase, st 
 	// Each subprocess gets its own copy, so no races.
 	envMap := r.buildEnvMap(tc, st.Config, sandbox.Path(), extraEnv)
 	envPrefix := settings.SafeEnvPrefix(r.appName())
+	ctx = r.withAppNameContext(ctx)
 	lockedPolicyEnvKey, lockedProviderEnv, lockErr := r.buildLockedProviderEnv(ctx)
 	if lockErr != nil {
 		return nil, lockErr
@@ -966,6 +978,7 @@ func (r *Runner) executeCommandInProcess(ctx context.Context, tc *TestCase, st *
 	// concurrent execution. Subprocess execution should be used for that.
 	envMap := r.buildEnvMap(tc, st.Config, sandbox.Path(), extraEnv)
 	envPrefix := settings.SafeEnvPrefix(r.appName())
+	ctx = r.withAppNameContext(ctx)
 	lockedPolicyEnvKey := envPrefix + config.LockedProvidersPolicyEnvSuffix
 	deleteFoldEnvKey(envMap, lockedPolicyEnvKey)
 	if hostCfg := config.FromContext(ctx); hostCfg != nil && hostCfg.Providers.HasRestrictions() {
@@ -1123,6 +1136,7 @@ func (r *Runner) evaluateSkipExpression(ctx context.Context, expr string) (bool,
 
 func (r *Runner) buildLockedProviderEnv(ctx context.Context) (string, map[string]string, error) {
 	envPrefix := settings.SafeEnvPrefix(r.appName())
+	ctx = r.withAppNameContext(ctx)
 	lockedPolicyEnvKey := envPrefix + config.LockedProvidersPolicyEnvSuffix
 	hostCfg := config.FromContext(ctx)
 	if hostCfg == nil || !hostCfg.Providers.HasRestrictions() {
@@ -1177,6 +1191,7 @@ func (r *Runner) runInitSteps(ctx context.Context, steps []InitStep, workDir str
 		return polErr
 	}
 	envPrefix := settings.SafeEnvPrefix(r.appName())
+	ctx = r.withAppNameContext(ctx)
 
 	for i, step := range steps {
 		timeout := time.Duration(step.Timeout) * time.Second
