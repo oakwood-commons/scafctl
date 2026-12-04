@@ -34,10 +34,11 @@ func TestNewPackageReport_StoredArtifact(t *testing.T) {
 				{RelPath: "templates/main.tf", Source: bundler.StaticAnalysis},
 				{RelPath: "extra/notes.md", Source: bundler.ExplicitInclude},
 			},
-			CatalogRefs: []bundler.CatalogRefEntry{
-				{Ref: "deploy-to-k8s@2.0.0", VendorPath: "vendor/deploy-to-k8s"},
-			},
 		},
+		Vendored: []bundler.VendoredSolution{{
+			Alias: "deploy", Name: "deploy-to-k8s", Version: "2.0.0", Origin: "short-name",
+			VendoredAt: ".scafctl/vendor/deploy-to-k8s@2.0.0/",
+		}},
 	}
 	info := &catalog.ArtifactInfo{
 		Reference: catalog.Reference{Kind: catalog.ArtifactKindSolution, Name: "my-solution", Version: semver.MustParse("1.2.3")},
@@ -76,9 +77,10 @@ func TestNewPackageReport_StoredArtifact(t *testing.T) {
 	assert.Equal(t, "templates/main.tf", report.Bundle.Files[0].Path)
 	assert.Equal(t, "static-analysis", report.Bundle.Files[0].Source)
 	assert.Equal(t, "explicit-include", report.Bundle.Files[1].Source)
-	require.Len(t, report.Bundle.VendoredRefs, 1)
-	assert.Equal(t, "deploy-to-k8s@2.0.0", report.Bundle.VendoredRefs[0].Ref)
-	assert.Equal(t, "vendor/deploy-to-k8s", report.Bundle.VendoredRefs[0].VendorPath)
+	require.Len(t, report.Bundle.VendoredSolutions, 1)
+	assert.Equal(t, "deploy", report.Bundle.VendoredSolutions[0].Alias)
+	assert.Equal(t, "short-name", report.Bundle.VendoredSolutions[0].Origin)
+	assert.Equal(t, ".scafctl/vendor/deploy-to-k8s@2.0.0/", report.Bundle.VendoredSolutions[0].VendoredAt)
 	require.Len(t, report.Bundle.Plugins, 1)
 	assert.Equal(t, "aws-provider", report.Bundle.Plugins[0].Name)
 	assert.Equal(t, "provider", report.Bundle.Plugins[0].Kind)

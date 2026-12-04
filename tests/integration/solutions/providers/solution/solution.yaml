@@ -9,6 +9,12 @@ metadata:
     Exercises sub-solution composition, parameter passing, and
     selective resolver execution via child.yaml in the same directory.
 
+bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./child.yaml
+
 spec:
   resolvers:
     childAll:
@@ -18,7 +24,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: "./child.yaml"
+              source: child
               inputs:
                 message: "from-parent"
                 number: "5"
@@ -30,7 +36,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: "./child.yaml"
+              source: child
               resolvers:
                 - greeting
 
@@ -41,7 +47,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: "./child.yaml"
+              source: child
               inputs:
                 message: "custom-message"
                 number: "3"
@@ -55,7 +61,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: "./child.yaml"
+              source: child
               inputs:
                 message: "x"
                 number: "7"

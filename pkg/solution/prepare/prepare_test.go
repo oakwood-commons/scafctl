@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,6 +25,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/solutionprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
@@ -31,6 +33,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
+	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
@@ -61,37 +64,62 @@ func TestSolutionFromLoader(t *testing.T) {
 		assert.NotNil(t, result.Cleanup)
 		assert.NotNil(t, result.ProviderCtx, "ProviderCtx should be set when solution provider is in registry")
 
-		// Verify ProviderCtx enriches context with loader and registry.
+		// Verify ProviderCtx enriches context with the loader and client tracker.
 		enrichedCtx := result.ProviderCtx(context.Background())
 		assert.NotNil(t, solutionprovider.LoaderFromContext(enrichedCtx))
-		assert.NotNil(t, solutionprovider.ProviderRegistryFromContext(enrichedCtx))
 		assert.NotNil(t, solutionprovider.ChildClientTrackerFromContext(enrichedCtx))
+
+		// The root scope carries the solution, a child registry builder, a
+		// lazy catalog resolver, and child settings.
+		scope := solutionprovider.ScopeFromContext(enrichedCtx)
+		require.NotNil(t, scope)
+		assert.Same(t, result.Solution, scope.Solution)
+		assert.Equal(t, result.SolutionDir, scope.BundleRoot)
+		assert.NotNil(t, scope.Build)
+		assert.NotNil(t, scope.Catalog)
+		assert.NotNil(t, scope.Settings)
 
 		result.Cleanup()
 	})
 
-	t.Run("ProviderCtx injects optional plugin deps", func(t *testing.T) {
-		offProviders := official.NewRegistry()
-		pluginFetcher := &plugin.Fetcher{}
-		pluginCfg := &plugin.ProviderConfig{}
-		clientOpt := plugin.WithDebugLogging()
+	t.Run("ProviderCtx scope uses an embedder child registry builder", func(t *testing.T) {
+		called := false
+		override := solutionprovider.ChildRegistryBuilder(func(_ context.Context, _ *solution.Solution, _ *bundler.LockFile) (execute.ProviderLookup, func(), error) {
+			called = true
+			return provider.NewRegistry(), func() {}, nil
+		})
+		ctx := solutionprovider.WithChildRegistryBuilder(context.Background(), override)
+		lock := &bundler.LockFile{Version: bundler.LockFileVersion}
+
+		result, err := SolutionFromLoader(ctx, &fakeLoader{sol: minimalSolution()}, localFile("test.yaml"), WithLockFile(lock))
+		require.NoError(t, err)
+		defer result.Cleanup()
+
+		scope := solutionprovider.ScopeFromContext(result.ProviderCtx(context.Background()))
+		require.NotNil(t, scope)
+		assert.Same(t, lock, scope.Lock)
+		_, release, err := scope.Build(ctx, minimalSolution(), nil)
+		require.NoError(t, err)
+		release()
+		assert.True(t, called)
+	})
+
+	t.Run("ProviderCtx scope builds builtin-only children in pool mode", func(t *testing.T) {
+		reg, err := builtin.DefaultRegistry(context.Background())
+		require.NoError(t, err)
+		pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard())
 
 		result, err := SolutionFromLoader(context.Background(), &fakeLoader{sol: minimalSolution()}, localFile("test.yaml"),
-			WithOfficialProviders(offProviders),
-			WithPluginFetcher(pluginFetcher),
-			WithPluginConfig(pluginCfg),
-			WithClientOptions(clientOpt),
-		)
+			WithRegistry(reg), WithPluginPool(pool))
 		require.NoError(t, err)
-		require.NotNil(t, result.ProviderCtx)
+		defer result.Cleanup()
 
-		enrichedCtx := result.ProviderCtx(context.Background())
-		assert.NotNil(t, solutionprovider.OfficialProvidersFromContext(enrichedCtx))
-		assert.NotNil(t, solutionprovider.PluginFetcherFromContext(enrichedCtx))
-		assert.NotNil(t, solutionprovider.PluginConfigFromContext(enrichedCtx))
-		assert.NotNil(t, solutionprovider.ClientOptionsFromContext(enrichedCtx))
-
-		result.Cleanup()
+		scope := solutionprovider.ScopeFromContext(result.ProviderCtx(context.Background()))
+		require.NotNil(t, scope)
+		lookup, release, err := scope.Build(context.Background(), minimalSolution(), nil)
+		require.NoError(t, err)
+		release()
+		assert.Same(t, reg, lookup)
 	})
 
 	t.Run("ProviderCtx non-nil and carries execution settings without solution provider", func(t *testing.T) {
@@ -112,7 +140,8 @@ func TestSolutionFromLoader(t *testing.T) {
 		assert.Contains(t, settings, "metadata", "execution settings should carry the metadata blob")
 
 		// Solution provider deps must not be attached when it is not registered.
-		assert.Nil(t, solutionprovider.ProviderRegistryFromContext(enrichedCtx))
+		assert.Nil(t, solutionprovider.LoaderFromContext(enrichedCtx))
+		assert.Nil(t, solutionprovider.ScopeFromContext(enrichedCtx))
 		result.Cleanup()
 	})
 
@@ -1788,6 +1817,86 @@ metadata:
 	}
 }
 
+// TestSolutionFromLoader_EnsuresSubSolutionsUpFront verifies prepare checks
+// every declared sub-solution before returning, so a defect fails the run
+// before any root resolver executes.
+func TestSolutionFromLoader_EnsuresSubSolutionsUpFront(t *testing.T) {
+	const child = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: a
+  version: 1.0.0
+spec:
+  resolvers:
+    x:
+      resolve:
+        with:
+          - provider: nope
+`
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "vendor", "a"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "vendor", "a", bundler.VendoredSolutionFileName), []byte(child), 0o600))
+
+	root := func() *solution.Solution {
+		sol := minimalSolution()
+		sol.Bundle.Solutions = []solution.SubSolution{{Name: "a", Version: "1.0.0"}}
+		return sol
+	}
+	vendored := &bundler.LockFile{Version: bundler.LockFileVersion, Solutions: map[string]bundler.LockSolution{
+		"a": {Name: "a", Constraint: "1.0.0", Version: "1.0.0", Digest: "sha256:abc", VendoredAt: "vendor/a"},
+	}}
+	unlocked := &bundler.LockFile{Version: bundler.LockFileVersion}
+	override := solutionprovider.ChildRegistryBuilder(func(context.Context, *solution.Solution, *bundler.LockFile) (execute.ProviderLookup, func(), error) {
+		return provider.NewRegistry(), func() {}, nil
+	})
+
+	tests := []struct {
+		name      string
+		ctx       context.Context
+		lock      *bundler.LockFile
+		wantErr   string
+		wantLocal bool
+	}{
+		{name: "unlocked child", ctx: context.Background(), lock: unlocked, wantErr: "sub-solution a: ", wantLocal: true},
+		{name: "child provider check", ctx: context.Background(), lock: vendored, wantErr: "sub-solution a: "},
+		{name: "embedder override still locates children", ctx: solutionprovider.WithChildRegistryBuilder(context.Background(), override), lock: unlocked, wantErr: "sub-solution a: ", wantLocal: true},
+		{name: "embedder override skips provider checks", ctx: solutionprovider.WithChildRegistryBuilder(context.Background(), override), lock: vendored},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rootPath := filepath.Join(dir, "solution.yaml")
+			childSol := &solution.Solution{}
+			require.NoError(t, childSol.LoadFromBytes([]byte(child)))
+			loader := &treeLoader{rootRef: rootPath, root: root(), child: childSol}
+			result, err := SolutionFromLoader(tt.ctx, loader, localFile(rootPath),
+				WithLockFile(tt.lock), WithLockMode(LockModeConstrained))
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				result.Cleanup()
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+			assert.Nil(t, result)
+			assert.Equal(t, tt.wantLocal, errors.Is(err, solutionprovider.ErrSubSolution))
+		})
+	}
+}
+
+// treeLoader is a load.Loader serving root for rootRef and child for every
+// other reference.
+type treeLoader struct {
+	rootRef     string
+	root, child *solution.Solution
+}
+
+func (l *treeLoader) Load(_ context.Context, c source.Classification) (*load.MaterializedSolution, error) {
+	sol := l.child
+	if c.Ref == l.rootRef {
+		sol = l.root
+	}
+	return &load.MaterializedSolution{Solution: sol, Source: c}, nil
+}
+
 // verboseWriterCtx returns ctx with a verbose, colorless writer whose stderr
 // is captured in the returned buffer.
 func verboseWriterCtx(ctx context.Context) (context.Context, *bytes.Buffer) {
@@ -1914,79 +2023,29 @@ func TestSubSolutionLoader_Get(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name     string
-		path     string
-		wantKind source.Kind
+		name    string
+		path    string
+		loadErr error
 	}{
-		{name: "absolute file", path: "/work/child.yaml", wantKind: source.KindLocalFile},
-		{name: "catalog name with version", path: "deploy-to-k8s@2.0.0", wantKind: source.KindBareName},
-		{name: "url", path: "https://example.com/solution.yaml", wantKind: source.KindURL},
+		{name: "absolute file", path: "/work/child.yaml"},
+		{name: "relative-looking name is still a file", path: "deploy-to-k8s@2.0.0"},
+		{name: "load error is returned", path: "/work/child.yaml", loadErr: assert.AnError},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			fl := &fakeLoader{sol: minimalSolution()}
+			fl := &fakeLoader{sol: minimalSolution(), err: tt.loadErr}
 			sol, err := subSolutionLoader{loader: fl}.Get(context.Background(), tt.path)
+			if tt.loadErr != nil {
+				require.ErrorIs(t, err, tt.loadErr)
+				return
+			}
 			require.NoError(t, err)
 			assert.Equal(t, "test-solution", sol.Metadata.Name)
-			assert.Equal(t, tt.wantKind, fl.got.Kind)
+			assert.Equal(t, source.KindLocalFile, fl.got.Kind, "children always load as local files")
+			assert.Equal(t, tt.path, fl.got.Ref)
 		})
 	}
-
-	t.Run("load error is returned", func(t *testing.T) {
-		t.Parallel()
-		fl := &fakeLoader{err: assert.AnError}
-		_, err := subSolutionLoader{loader: fl}.Get(context.Background(), "/work/child.yaml")
-		require.ErrorIs(t, err, assert.AnError)
-	})
-
-	t.Run("classify error is wrapped", func(t *testing.T) {
-		t.Parallel()
-		_, err := subSolutionLoader{loader: &fakeLoader{}}.Get(context.Background(), "foo://bar")
-		require.ErrorIs(t, err, source.ErrInvalidRef)
-		assert.Contains(t, err.Error(), "classifying sub-solution")
-	})
-
-	t.Run("stdin is rejected without loading", func(t *testing.T) {
-		t.Parallel()
-		fl := &fakeLoader{sol: minimalSolution()}
-		_, err := subSolutionLoader{loader: fl}.Get(context.Background(), "-")
-		require.ErrorIs(t, err, load.ErrSourceNotEnabled)
-		assert.Equal(t, source.KindUnknown, fl.got.Kind, "loader must not be called")
-	})
-}
-
-func TestSubSolutionLoader_GetWithBundle(t *testing.T) {
-	t.Parallel()
-
-	t.Run("returns solution and raw bundle bytes", func(t *testing.T) {
-		t.Parallel()
-		wantBundle := []byte("raw-tar-bytes")
-		fl := &fakeLoader{sol: minimalSolution(), bundle: wantBundle}
-		sol, bundle, err := subSolutionLoader{loader: fl}.GetWithBundle(context.Background(), "reusable-workflow@1.0.0")
-		require.NoError(t, err)
-		assert.Equal(t, "test-solution", sol.Metadata.Name)
-		assert.Equal(t, wantBundle, bundle)
-		assert.Equal(t, source.KindBareName, fl.got.Kind)
-	})
-
-	t.Run("returns nil bundle for unbundled local file", func(t *testing.T) {
-		t.Parallel()
-		fl := &fakeLoader{sol: minimalSolution()}
-		sol, bundle, err := subSolutionLoader{loader: fl}.GetWithBundle(context.Background(), "./child.yaml")
-		require.NoError(t, err)
-		assert.Equal(t, "test-solution", sol.Metadata.Name)
-		assert.Nil(t, bundle)
-		assert.Equal(t, source.KindLocalFile, fl.got.Kind)
-	})
-
-	t.Run("rejects stdin", func(t *testing.T) {
-		t.Parallel()
-		fl := &fakeLoader{sol: minimalSolution()}
-		_, _, err := subSolutionLoader{loader: fl}.GetWithBundle(context.Background(), "-")
-		require.ErrorIs(t, err, load.ErrSourceNotEnabled)
-		assert.Equal(t, source.KindUnknown, fl.got.Kind)
-	})
 }
 
 func TestSolutionFromLoader_ProviderCtxInjectsSubSolutionLoader(t *testing.T) {
@@ -1998,8 +2057,6 @@ func TestSolutionFromLoader_ProviderCtxInjectsSubSolutionLoader(t *testing.T) {
 
 	l := solutionprovider.LoaderFromContext(result.ProviderCtx(context.Background()))
 	require.IsType(t, subSolutionLoader{}, l)
-	_, implementsBundleLoader := l.(solutionprovider.BundleLoader)
-	assert.True(t, implementsBundleLoader, "injected loader must implement BundleLoader")
 	assert.Same(t, fl, l.(subSolutionLoader).loader)
 }
 

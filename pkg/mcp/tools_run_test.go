@@ -587,13 +587,17 @@ bundle:
     - name: mockpoolprov
       kind: provider
       version: "1.4.2"
+  solutions:
+    - name: child
+      source:
+        path: ./child.yaml
 spec:
   workflow:
     actions:
       invokeChild:
         provider: solution
         inputs:
-          source: child.yaml
+          source: child
 `
 	parentFile := filepath.Join(tmpDir, "parent.yaml")
 	require.NoError(t, os.WriteFile(parentFile, []byte(parentContent), 0o600))
@@ -785,13 +789,18 @@ kind: Solution
 metadata:
   name: parent-without-plugin
   version: 1.0.0
+bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./child.yaml
 spec:
   workflow:
     actions:
       invokeChild:
         provider: solution
         inputs:
-          source: child.yaml
+          source: child
 `
 	parentFile := filepath.Join(tmpDir, "parent.yaml")
 	require.NoError(t, os.WriteFile(parentFile, []byte(parentContent), 0o600))
@@ -958,13 +967,18 @@ kind: Solution
 metadata:
   name: parent-unacquired-idle
   version: 1.0.0
+bundle:
+  solutions:
+    - name: child-swap
+      source:
+        path: ./child-swap.yaml
 spec:
   workflow:
     actions:
       invokeChild:
         provider: solution
         inputs:
-          source: child-swap.yaml
+          source: child-swap
 `
 	parentFile := filepath.Join(tmpDir, "parent-swap.yaml")
 	require.NoError(t, os.WriteFile(parentFile, []byte(parentContent), 0o600))

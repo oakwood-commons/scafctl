@@ -162,6 +162,40 @@ func TestWalk_ErrorAborts(t *testing.T) {
 	assert.Equal(t, 2, n)
 }
 
+func TestWalk_Calls(t *testing.T) {
+	sol := &solution.Solution{
+		Spec: solution.Spec{
+			Calls: map[string]*spec.Call{
+				"zeta":  {Provider: "http", Inputs: map[string]*spec.ValueRef{"url": {Literal: "x"}}},
+				"alpha": {Provider: "solution"},
+				"nil":   nil, // should be skipped
+			},
+		},
+	}
+
+	var paths, names []string
+	var vrPaths []string
+	err := Walk(sol, &Visitor{
+		Call: func(p, name string, _ *spec.Call) error {
+			paths = append(paths, p)
+			names = append(names, name)
+			return nil
+		},
+		ValueRef: func(p string, _ *spec.ValueRef) error {
+			vrPaths = append(vrPaths, p)
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"alpha", "zeta"}, names, "sorted order")
+	assert.Equal(t, []string{"spec.calls.alpha", "spec.calls.zeta"}, paths)
+	assert.Empty(t, vrPaths, "call inputs are not descended into")
+
+	sentinel := errors.New("stop")
+	err = Walk(sol, &Visitor{Call: func(string, string, *spec.Call) error { return sentinel }})
+	assert.ErrorIs(t, err, sentinel)
+}
+
 func TestWalk_ValidatePhase(t *testing.T) {
 	msg := &spec.ValueRef{Literal: "fail"}
 	sol := &solution.Solution{

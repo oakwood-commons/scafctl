@@ -27,6 +27,7 @@ type Visitor struct {
 	Metadata           func(path string, meta *solution.Metadata) error
 	Catalog            func(path string, cat *solution.Catalog) error
 	Spec               func(path string, sp *solution.Spec) error
+	Call               func(path, name string, c *spec.Call) error
 	Resolver           func(path, name string, r *resolver.Resolver) error
 	ResolvePhase       func(path, resolverName string, rp *resolver.ResolvePhase) error
 	TransformPhase     func(path, resolverName string, tp *resolver.TransformPhase) error
@@ -74,6 +75,10 @@ func Walk(sol *solution.Solution, v *Visitor) error {
 		}
 	}
 
+	if err := walkCalls(sol, v); err != nil {
+		return err
+	}
+
 	if err := walkResolvers(sol, v); err != nil {
 		return err
 	}
@@ -83,6 +88,27 @@ func Walk(sol *solution.Solution, v *Visitor) error {
 	}
 
 	return walkTesting(sol, v)
+}
+
+// walkCalls visits each spec.calls definition, sorted by name. Call inputs
+// are not descended into: they reference the args namespace, which other
+// visitors would mistake for resolver references.
+func walkCalls(sol *solution.Solution, v *Visitor) error {
+	if v.Call == nil || len(sol.Spec.Calls) == 0 {
+		return nil
+	}
+
+	for _, name := range sortedKeys(sol.Spec.Calls) {
+		c := sol.Spec.Calls[name]
+		if c == nil {
+			continue
+		}
+		if err := v.Call("spec.calls."+name, name, c); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func walkResolvers(sol *solution.Solution, v *Visitor) error {

@@ -2217,6 +2217,9 @@ func invokeResolverProvider(ctx context.Context, prov provider.Provider, inputs 
 	scrubbed := *output
 	scrubbed.Warnings = tracker.RedactSlice(scrubbed.Warnings)
 	scrubbed.Metadata = tracker.RedactMap(scrubbed.Metadata)
+	if desc := prov.Descriptor(); desc != nil {
+		provider.ReportWarnings(ctx, desc.Name, scrubbed.Warnings)
+	}
 	return &scrubbed, nil
 }
 

@@ -880,11 +880,55 @@ var KnownRules = map[string]RuleMeta{
 		Rule:        ruleSolutionSourceUnresolved,
 		Severity:    string(SeverityInfo),
 		Category:    "provider",
-		Description: "A 'solution' provider step specifies a literal 'inputs.source' file path or catalog reference that cannot be resolved offline during lint.",
-		Why:         "Lint runs strictly offline without network requests or out-of-tree filesystem reads. When a literal child solution path is missing, escapes the parent solution directory, uses an HTTP(S) URL, or names a catalog artifact not present in the local catalog, child parameter and target validation is skipped and surfaced at INFO so authors know the child contract was not verified.",
-		Fix:         "Ensure a local 'inputs.source' file exists within the parent solution directory tree, or build/pull catalog child solutions into the local catalog ('build solution' or 'catalog pull') before linting. Dynamic 'expr', 'tmpl', 'rslvr', 'scrt', or 'tkn' sources are skipped automatically.",
+		Description: "A 'solution' provider step names a declared sub-solution that cannot be loaded offline during lint.",
+		Why:         "Lint runs strictly offline, without network requests or reads outside the parent solution directory. It loads a sub-solution the way a run would: a 'source.path' file, else the vendored copy or local catalog version that 'solution.lock' pins, else the declaration resolved against the local catalog. When none is available, child parameter and target checks are skipped and surfaced at INFO so authors know the child contract was not verified.",
+		Fix:         "Vendor catalog sub-solutions ('lock update'), or build or pull them into the local catalog ('package solution' or 'catalog pull'), before linting. For a 'source.path' sub-solution, make sure the file is a valid solution. Dynamic 'expr', 'tmpl', 'rslvr', 'scrt', or 'tkn' sources are skipped automatically.",
 		Examples: []string{
-			"# Local child solution within the parent directory tree:\n- provider: solution\n  inputs:\n    source: ./sub/child.yaml\n\n# Catalog child solution resolved from the local catalog:\n- provider: solution\n  inputs:\n    source: deploy-app@1.0.0",
+			"bundle:\n  solutions:\n    - name: sub\n      source:\n        path: ./sub/child.yaml\n    - name: deploy-app\n      version: ^1.0.0\nspec:\n  resolvers:\n    deployed:\n      resolve:\n        with:\n          - provider: solution\n            inputs:\n              source: deploy-app # pulled or vendored before lint",
+		},
+	},
+	ruleUndeclaredSolutionDependency: {
+		Rule:        ruleUndeclaredSolutionDependency,
+		Severity:    string(SeverityError),
+		Category:    "bundle",
+		Description: "A 'solution' provider step's literal 'inputs.source' is not an alias declared in 'bundle.solutions', or uses a removed path, catalog, or URL form.",
+		Why:         "A solution names its sub-solutions only by the aliases it declares in 'bundle.solutions', so a build can resolve, pin, and vendor each one. An undeclared alias fails the build and the run, and the old forms ('./child.yaml', 'name@version', registry references, URLs) are no longer accepted.",
+		Fix:         "Declare the sub-solution under 'bundle.solutions' and set 'inputs.source' to its name.",
+		Examples: []string{
+			"# Problem: inline file path\n- provider: solution\n  inputs:\n    source: ./child.yaml\n\n# Fix: declare it and reference the alias\nbundle:\n  solutions:\n    - name: child\n      source:\n        path: ./child.yaml\n...\n- provider: solution\n  inputs:\n    source: child",
+		},
+	},
+	ruleInvalidSolutionDependency: {
+		Rule:        ruleInvalidSolutionDependency,
+		Severity:    string(SeverityError),
+		Category:    "bundle",
+		Description: "A 'bundle.solutions' entry is invalid: a bad or duplicate name, a bad version constraint, conflicting sources, or a 'source.path' that is missing, escapes the bundle, or is not a solution that runs no sub-solutions.",
+		Why:         "The build rejects these entries, so the solution cannot be built or run until they are fixed. A 'source.path' child is bundled into its parent and may not declare or run sub-solutions of its own; publish it and depend on it from a catalog instead.",
+		Fix:         "Correct the entry as the finding describes. Give each entry a unique name, at most one of 'source.registry', 'source.built', and 'source.path', and a valid semver constraint ('version' is not allowed with 'source.path').",
+		Examples: []string{
+			"# Problem: path child outside the bundle, with a version\nbundle:\n  solutions:\n    - name: child\n      version: 1.0.0\n      source:\n        path: ../shared/child.yaml\n\n# Fix: keep path children inside the solution directory\nbundle:\n  solutions:\n    - name: child\n      source:\n        path: ./child.yaml",
+		},
+	},
+	ruleUnusedSolutionDependency: {
+		Rule:        ruleUnusedSolutionDependency,
+		Severity:    string(SeverityWarning),
+		Category:    "bundle",
+		Description: "A 'bundle.solutions' entry is declared but no 'solution' provider step references its alias.",
+		Why:         "Every declared sub-solution is resolved, locked, and vendored by the build, so an unused entry adds build time and artifact size for nothing. Not reported when any step's 'inputs.source' is dynamic, since lint cannot tell which alias it names.",
+		Fix:         "Reference the alias from a 'solution' provider step, or remove the entry.",
+		Examples: []string{
+			"bundle:\n  solutions:\n    - name: legacy-deploy # no step uses 'source: legacy-deploy'\n      version: ^1.0.0",
+		},
+	},
+	ruleBuiltSolutionDependency: {
+		Rule:        ruleBuiltSolutionDependency,
+		Severity:    string(SeverityWarning),
+		Category:    "bundle",
+		Description: "A 'bundle.solutions' entry sets 'source.built: true', so it resolves only the copy built into the local catalog.",
+		Why:         "A built dependency exists only on machines that built it, so the solution cannot be built elsewhere (CI, another developer) until the child is built there too. The published artifact vendors the child and runs anywhere.",
+		Fix:         "Build the child first wherever the solution is built, or publish the child and declare it with 'source.registry' or a short name.",
+		Examples: []string{
+			"bundle:\n  solutions:\n    - name: deploy-app\n      version: ^1.0.0\n      source:\n        built: true",
 		},
 	},
 	ruleSolutionInputUnknown: {
@@ -895,7 +939,7 @@ var KnownRules = map[string]RuleMeta{
 		Why:         "Keys under 'inputs.inputs' are injected into the child solution's parameter namespace. Passing a key that no 'parameter' resolver in the child reads is silently ignored by the child -- typically indicating a misspelled parameter name or a stale override while the child falls back to its default value.",
 		Fix:         "Check the child solution's declared parameters (via 'get_solution_usage' or 'inspect_solution') and fix the key name in 'inputs.inputs', or declare a matching 'parameter' resolver in the child solution. Whole-map dynamic 'expr', 'tmpl', 'rslvr', 'scrt', or 'tkn' inputs and child solutions using 'all: true' parameter reads are exempt.",
 		Examples: []string{
-			"# Problem: child declares 'environment', not 'targetEnv'\n- provider: solution\n  inputs:\n    source: ./child.yaml\n    inputs:\n      targetEnv: prod\n\n# Fix: match the child's declared parameter key\n- provider: solution\n  inputs:\n    source: ./child.yaml\n    inputs:\n      environment: prod",
+			"# Problem: child declares 'environment', not 'targetEnv'\n- provider: solution\n  inputs:\n    source: child\n    inputs:\n      targetEnv: prod\n\n# Fix: match the child's declared parameter key\n- provider: solution\n  inputs:\n    source: child\n    inputs:\n      environment: prod",
 		},
 	},
 	ruleSolutionInputMissing: {
@@ -906,7 +950,7 @@ var KnownRules = map[string]RuleMeta{
 		Why:         "Parent CLI parameters never leak into a child solution; the child receives only what the parent passes in 'inputs.inputs'. When an executed child resolver reads an unconditional 'parameter' source with no 'default' and no unconditional fallback step, omitting that key fails at runtime with 'parameter not provided' (downgraded to WARNING when the step explicitly sets 'propagateErrors: false'). Selective 'inputs.resolvers' and 'inputs.actions' scoping is honored so parameters consumed only by unselected child resolvers or actions are not flagged.",
 		Fix:         "Supply the required parameter key under 'inputs.inputs' on the parent 'solution' step, or add a 'default' (or unconditional fallback source) to the 'parameter' resolver in the child solution.",
 		Examples: []string{
-			"# Problem: child requires 'clusterName' (no default), parent omits it\n- provider: solution\n  inputs:\n    source: ./deploy-child.yaml\n    inputs:\n      region: us-east-1\n\n# Fix: supply every required child parameter\n- provider: solution\n  inputs:\n    source: ./deploy-child.yaml\n    inputs:\n      clusterName: prod-us-east-1\n      region: us-east-1",
+			"# Problem: child requires 'clusterName' (no default), parent omits it\n- provider: solution\n  inputs:\n    source: deploy-child\n    inputs:\n      region: us-east-1\n\n# Fix: supply every required child parameter\n- provider: solution\n  inputs:\n    source: deploy-child\n    inputs:\n      clusterName: prod-us-east-1\n      region: us-east-1",
 		},
 	},
 	ruleSolutionTargetUnknown: {
@@ -917,7 +961,7 @@ var KnownRules = map[string]RuleMeta{
 		Why:         "Targeting a non-existent action name/alias in 'inputs.actions' (or targeting actions on a workflow-less child solution) fails child workflow execution (downgraded to WARNING when the step explicitly sets 'propagateErrors: false'), and targeting a non-existent resolver name in 'inputs.resolvers' always fails before 'propagateErrors' is consulted (remaining an ERROR). Validating literal target lists offline catches typos before runtime.",
 		Fix:         "Update 'inputs.actions' to reference valid action names or aliases declared under the child solution's 'spec.workflow.actions', and update 'inputs.resolvers' to reference valid resolver names declared under the child solution's 'spec.resolvers'.",
 		Examples: []string{
-			"# Problem: child workflow defines 'deploy' (alias 'd'), not 'deply'\nworkflow:\n  actions:\n    runDeploy:\n      provider: solution\n      inputs:\n        source: ./child.yaml\n        actions:\n          - deply\n\n# Fix: use a valid child action name or alias\nworkflow:\n  actions:\n    runDeploy:\n      provider: solution\n      inputs:\n        source: ./child.yaml\n        actions:\n          - deploy",
+			"# Problem: child workflow defines 'deploy' (alias 'd'), not 'deply'\nworkflow:\n  actions:\n    runDeploy:\n      provider: solution\n      inputs:\n        source: child\n        actions:\n          - deply\n\n# Fix: use a valid child action name or alias\nworkflow:\n  actions:\n    runDeploy:\n      provider: solution\n      inputs:\n        source: child\n        actions:\n          - deploy",
 		},
 	},
 }

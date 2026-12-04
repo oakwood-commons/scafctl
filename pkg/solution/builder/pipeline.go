@@ -18,6 +18,9 @@ type pipelineState struct {
 	// bundle is true when the bundle stages run (SolutionSource.ShouldBundle).
 	// Set by newState.
 	bundle bool
+	// solutionDeps matches solution-provider references to bundle.solutions.
+	// Set by check solutions.
+	solutionDeps *bundler.SolutionDepPlan
 	// discovery holds the local files and catalog references to bundle.
 	// Set by discover; resolve catalog dependencies adds vendored files.
 	discovery *bundler.DiscoveryResult
@@ -69,11 +72,12 @@ func (p *Packager) stages() []stage {
 	return []stage{
 		{name: "preflight", when: p.preflightEnabled, run: p.runPreflight},
 		{name: "compose", when: p.composed, run: p.reportCompose},
+		{name: "check solutions", when: always, run: p.checkSolutions},
 		{name: "discover", when: bundling, run: p.discover},
 		{name: "check plugins", when: bundling, run: p.checkPlugins},
 		{name: "read lock", when: p.vendoring, run: p.readLock},
 		{name: "resolve plugins", when: p.pluginsToVendor, run: p.resolvePlugins},
-		{name: "resolve catalog dependencies", when: p.depsToVendor, run: p.resolveCatalogDeps},
+		{name: "vendor sub-solutions", when: p.solutionsToVendor, run: p.vendorSolutions},
 		{name: "assemble lock", when: p.vendoring, run: p.assembleLock},
 		{name: "composed out", when: p.composedOutEnabled, run: p.writeComposedOut},
 		{name: "dry run", when: p.isDryRun, run: p.stopDryRun},
@@ -124,8 +128,8 @@ func (p *Packager) pluginsToVendor(st *pipelineState) bool {
 	return p.vendoring(st) && len(st.pluginDeps) > 0
 }
 
-func (p *Packager) depsToVendor(st *pipelineState) bool {
-	return p.vendoring(st) && len(st.discovery.CatalogRefs) > 0
+func (p *Packager) solutionsToVendor(st *pipelineState) bool {
+	return p.vendoring(st) && st.solutionDeps != nil && len(st.solutionDeps.Entries) > 0
 }
 
 func (p *Packager) isDryRun(*pipelineState) bool { return p.dryRun }

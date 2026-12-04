@@ -4,8 +4,8 @@
 package vendor
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -58,8 +58,8 @@ func TestCommandUpdate_EmbedderBinaryName(t *testing.T) {
 	cliParams.BinaryName = "mycli"
 	ioStreams, _, _ := terminal.NewTestIOStreams()
 	cmd := CommandUpdate(cliParams, ioStreams, "mycli/vendor")
-	assert.Contains(t, cmd.Long, "mycli vendor update")
-	assert.NotContains(t, cmd.Long, "scafctl vendor update")
+	assert.Contains(t, cmd.Long, "mycli lock update")
+	assert.NotContains(t, cmd.Long, "scafctl lock update")
 }
 
 func TestCommandUpdate_Flags(t *testing.T) {
@@ -157,7 +157,7 @@ func TestCommandUpdate_ValidSolutionNoLock_PackageSolutionHint(t *testing.T) {
 		IOStreams:    ioStreams,
 	}
 
-	err := runVendorUpdateWithFetcher(ctx, opts, &mockCatalogFetcher{})
+	err := runVendorUpdateWithResolver(ctx, opts, newTestResolver())
 	require.Error(t, err)
 	assert.Contains(t, errOut.String(), "run 'mycli package solution' first")
 	assert.NotContains(t, errOut.String(), "build solution")
@@ -206,25 +206,55 @@ func TestCommandUpdate_AutoDiscover(t *testing.T) {
 	}
 }
 
-// --- mock and helpers for runVendorUpdateWithFetcher / runVendorUpdateWithDeps tests ---
+// --- resolver and helpers for runVendorUpdateWithResolver / runVendorUpdateWithDeps tests ---
 
-type mockCatalogFetcher struct {
-	fetchFn func(ctx context.Context, ref string) ([]byte, catalog.ArtifactInfo, error)
-	listFn  func(ctx context.Context, name string) ([]catalog.ArtifactInfo, error)
+const (
+	testCatalogName      = "acme"
+	testCatalogCanonical = "ghcr.io/acme"
+)
+
+// childDoc is the stored document of a published child solution.
+func childDoc(name, version string) string {
+	return fmt.Sprintf("apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: %s\n  version: %s\nspec: {}\n", name, version)
 }
 
-func (m *mockCatalogFetcher) FetchSolution(ctx context.Context, ref string) ([]byte, catalog.ArtifactInfo, error) {
-	if m.fetchFn != nil {
-		return m.fetchFn(ctx, ref)
+// childArtifact is a child solution published to the test remote catalog.
+func childArtifact(name, version, digest string) bundler.MockSolution {
+	return bundler.MockSolution{
+		Name:      name,
+		Version:   version,
+		Digest:    digest,
+		Catalog:   testCatalogName,
+		Canonical: testCatalogCanonical,
+		Content:   []byte(childDoc(name, version)),
 	}
-	return nil, catalog.ArtifactInfo{}, fmt.Errorf("fetch not configured")
 }
 
-func (m *mockCatalogFetcher) ListSolutions(ctx context.Context, name string) ([]catalog.ArtifactInfo, error) {
-	if m.listFn != nil {
-		return m.listFn(ctx, name)
+// newTestResolver serves artifacts from the test remote catalog.
+func newTestResolver(artifacts ...bundler.MockSolution) *bundler.MockSolutionResolver {
+	return &bundler.MockSolutionResolver{
+		Artifacts: artifacts,
+		Remotes:   map[string]bundler.MockRemote{testCatalogCanonical: {ID: testCatalogCanonical, Catalog: testCatalogName}},
 	}
-	return nil, nil
+}
+
+// vendorDir is the directory a registry child is vendored into.
+func vendorDir(name, version string) string {
+	return bundler.VendorDirName + "/" + name + "@" + version + "/"
+}
+
+// lockedChild is the lock entry of a short-name child resolved from the test
+// remote catalog.
+func lockedChild(name, constraint, version, digest string) bundler.LockSolution {
+	return bundler.LockSolution{
+		Name:              name,
+		Constraint:        constraint,
+		Version:           version,
+		Digest:            digest,
+		ResolvedFrom:      testCatalogName,
+		ResolvedCanonical: testCatalogCanonical,
+		VendoredAt:        vendorDir(name, version),
+	}
 }
 
 type fakePluginSource struct {
@@ -275,6 +305,10 @@ kind: Solution
 metadata:
   name: test-solution
   version: 1.0.0
+bundle:
+  solutions:
+    - name: dep-a
+      version: ^1.0.0
 spec:
   resolvers:
     child:
@@ -282,7 +316,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: dep-a@1.0.0
+              source: dep-a
 `
 
 const depABSolutionYAML = `apiVersion: scafctl.io/v1
@@ -290,6 +324,12 @@ kind: Solution
 metadata:
   name: test-solution
   version: 1.0.0
+bundle:
+  solutions:
+    - name: dep-a
+      version: ^1.0.0
+    - name: dep-b
+      version: ^2.0.0
 spec:
   resolvers:
     childA:
@@ -297,20 +337,27 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: dep-a@1.0.0
+              source: dep-a
     childB:
       resolve:
         with:
           - provider: solution
             inputs:
-              source: dep-b@2.0.0
+              source: dep-b
 `
 
 func makeTestCtx(t *testing.T) context.Context {
 	t.Helper()
+	ctx, _ := makeTestCtxWithOutput(t)
+	return ctx
+}
+
+// makeTestCtxWithOutput returns a context whose writer records stdout.
+func makeTestCtxWithOutput(t *testing.T) (context.Context, *bytes.Buffer) {
+	t.Helper()
 	cliParams := settings.NewCliParams()
-	ioStreams, _, _ := terminal.NewTestIOStreams()
-	return writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
+	ioStreams, out, _ := terminal.NewTestIOStreams()
+	return writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams)), out
 }
 
 func makeTestOpts(solPath string) *UpdateOptions {
@@ -327,33 +374,28 @@ func writeTestLockFile(t *testing.T, dir string, lf *bundler.LockFile) {
 	require.NoError(t, bundler.WriteLockFile(filepath.Join(dir, bundler.DefaultLockFileName), lf))
 }
 
-func contentDigest(data []byte) string {
-	h := sha256.Sum256(data)
-	return fmt.Sprintf("sha256:%x", h)
-}
+// --- runVendorUpdateWithResolver tests ---
 
-// --- runVendorUpdateWithFetcher tests ---
-
-func TestRunVendorUpdateWithFetcher_FileNotFound(t *testing.T) {
+func TestRunVendorUpdateWithResolver_FileNotFound(t *testing.T) {
 	t.Parallel()
 	ctx := makeTestCtx(t)
 	opts := makeTestOpts("/nonexistent/solution.yaml")
-	err := runVendorUpdateWithFetcher(ctx, opts, &mockCatalogFetcher{})
+	err := runVendorUpdateWithResolver(ctx, opts, newTestResolver())
 	require.Error(t, err)
 }
 
-func TestRunVendorUpdateWithFetcher_InvalidYAML(t *testing.T) {
+func TestRunVendorUpdateWithResolver_InvalidYAML(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	solPath := filepath.Join(dir, "solution.yaml")
 	require.NoError(t, writeTestFile(solPath, "not: valid: ["))
 
 	ctx := makeTestCtx(t)
-	err := runVendorUpdateWithFetcher(ctx, makeTestOpts(solPath), &mockCatalogFetcher{})
+	err := runVendorUpdateWithResolver(ctx, makeTestOpts(solPath), newTestResolver())
 	require.Error(t, err)
 }
 
-func TestRunVendorUpdateWithFetcher_InvalidOutputFlag(t *testing.T) {
+func TestRunVendorUpdateWithResolver_InvalidOutputFlag(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	solPath := filepath.Join(dir, "solution.yaml")
@@ -361,12 +403,12 @@ func TestRunVendorUpdateWithFetcher_InvalidOutputFlag(t *testing.T) {
 
 	opts := makeTestOpts(solPath)
 	opts.Output = "xml"
-	err := runVendorUpdateWithFetcher(makeTestCtx(t), opts, &mockCatalogFetcher{})
+	err := runVendorUpdateWithResolver(makeTestCtx(t), opts, newTestResolver())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid output type")
 }
 
-func TestRunVendorUpdateWithFetcher_NoLockFile_EmptyBinaryNameFallback(t *testing.T) {
+func TestRunVendorUpdateWithResolver_NoLockFile_EmptyBinaryNameFallback(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	solPath := filepath.Join(dir, "solution.yaml")
@@ -382,13 +424,13 @@ func TestRunVendorUpdateWithFetcher_NoLockFile_EmptyBinaryNameFallback(t *testin
 		IOStreams:    ioStreams,
 	}
 
-	err := runVendorUpdateWithFetcher(ctx, opts, &mockCatalogFetcher{})
+	err := runVendorUpdateWithResolver(ctx, opts, newTestResolver())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no lock file")
 	assert.Contains(t, errOut.String(), "run 'scafctl package solution' first")
 }
 
-func TestRunVendorUpdateWithFetcher_InvalidLockFile(t *testing.T) {
+func TestRunVendorUpdateWithResolver_InvalidLockFile(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	solPath := filepath.Join(dir, "solution.yaml")
@@ -396,63 +438,72 @@ func TestRunVendorUpdateWithFetcher_InvalidLockFile(t *testing.T) {
 	require.NoError(t, writeTestFile(filepath.Join(dir, bundler.DefaultLockFileName), "version: 2\n"))
 
 	ctx := makeTestCtx(t)
-	err := runVendorUpdateWithFetcher(ctx, makeTestOpts(solPath), &mockCatalogFetcher{})
+	err := runVendorUpdateWithResolver(ctx, makeTestOpts(solPath), newTestResolver())
 	require.Error(t, err)
 }
 
-func TestRunVendorUpdateWithFetcher_FilterDependencyNotFound(t *testing.T) {
+func TestRunVendorUpdateWithResolver_FilterDependencyNotFound(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	solPath := filepath.Join(dir, "solution.yaml")
 	require.NoError(t, writeTestFile(solPath, depASolutionYAML))
 	writeTestLockFile(t, dir, &bundler.LockFile{
-		Dependencies: []bundler.LockDependency{
-			{Ref: "dep-a@1.0.0", Digest: "sha256:abc", ResolvedFrom: "local", VendoredAt: ".scafctl/vendor/dep-a@1.0.0.yaml"},
+		Solutions: map[string]bundler.LockSolution{
+			"dep-a": lockedChild("dep-a", "^1.0.0", "1.0.0", "sha256:a10"),
 		},
 	})
 
 	ctx := makeTestCtx(t)
 	opts := makeTestOpts(solPath)
 	opts.Dependencies = []string{"unknown-dep@9.9.9"}
-	err := runVendorUpdateWithFetcher(ctx, opts, &mockCatalogFetcher{})
+	resolver := newTestResolver(childArtifact("dep-a", "1.0.0", "sha256:a10"))
+	err := runVendorUpdateWithResolver(ctx, opts, resolver)
 	require.Error(t, err)
+	assert.ErrorIs(t, err, bundler.ErrInvalidUpdateTarget)
 	assert.Contains(t, err.Error(), "unknown-dep@9.9.9")
+	assert.Empty(t, resolver.Fetches(), "an invalid target must fail before any fetch")
 }
 
-func TestRunVendorUpdateWithFetcher_DryRun_AllUpToDate(t *testing.T) {
+func TestRunVendorUpdateWithResolver_DryRun_AllUpToDate(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	solPath := filepath.Join(dir, "solution.yaml")
 	require.NoError(t, writeTestFile(solPath, depASolutionYAML))
 
-	depContent := []byte(minimalSolutionYAML + "# v1\n")
-	writeTestLockFile(t, dir, &bundler.LockFile{
-		Dependencies: []bundler.LockDependency{
-			{Ref: "dep-a@1.0.0", ResolvedVersion: "1.0.0", Digest: contentDigest(depContent), ResolvedFrom: "local", VendoredAt: ".scafctl/vendor/dep-a@1.0.0.yaml"},
-		},
-	})
-
-	fetcher := &mockCatalogFetcher{
-		fetchFn: func(_ context.Context, _ string) ([]byte, catalog.ArtifactInfo, error) {
-			return depContent, catalog.ArtifactInfo{}, nil
+	lockPath := filepath.Join(dir, bundler.DefaultLockFileName)
+	initialLock := &bundler.LockFile{
+		Version: bundler.LockFileVersion,
+		Solutions: map[string]bundler.LockSolution{
+			"dep-a": lockedChild("dep-a", "^1.0.0", "1.0.0", "sha256:a10"),
 		},
 	}
+	writeTestLockFile(t, dir, initialLock)
+
+	resolver := newTestResolver(childArtifact("dep-a", "1.0.0", "sha256:a10"))
+	ctx, out := makeTestCtxWithOutput(t)
 	opts := makeTestOpts(solPath)
 	opts.DryRun = true
-	require.NoError(t, runVendorUpdateWithFetcher(makeTestCtx(t), opts, fetcher))
+	require.NoError(t, runVendorUpdateWithResolver(ctx, opts, resolver))
+
+	assert.Contains(t, out.String(), "dep-a: up to date (1.0.0)")
+	assert.Contains(t, out.String(), "All dependencies are up to date")
+	assert.NotEmpty(t, resolver.Fetches(), "dry run still re-resolves declared sub-solutions")
+	assert.NoDirExists(t, filepath.Join(dir, ".scafctl", "vendor"))
+	afterLock, err := bundler.LoadLockFile(lockPath)
+	require.NoError(t, err)
+	assert.Equal(t, initialLock, afterLock)
 }
 
-func TestRunVendorUpdateWithFetcher_NoOpSkipsLockRewrite(t *testing.T) {
+func TestRunVendorUpdateWithResolver_NoOpSkipsLockRewrite(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	solPath := filepath.Join(dir, "solution.yaml")
 	require.NoError(t, writeTestFile(solPath, depASolutionYAML))
 
-	depContent := []byte(minimalSolutionYAML + "# v1\n")
 	lockPath := filepath.Join(dir, bundler.DefaultLockFileName)
 	writeTestLockFile(t, dir, &bundler.LockFile{
-		Dependencies: []bundler.LockDependency{
-			{Ref: "dep-a@1.0.0", ResolvedVersion: "1.0.0", Digest: contentDigest(depContent), ResolvedFrom: "local", VendoredAt: ".scafctl/vendor/dep-a@1.0.0.yaml"},
+		Solutions: map[string]bundler.LockSolution{
+			"dep-a": lockedChild("dep-a", "^1.0.0", "1.0.0", "sha256:a10"),
 		},
 	})
 
@@ -461,41 +512,41 @@ func TestRunVendorUpdateWithFetcher_NoOpSkipsLockRewrite(t *testing.T) {
 	beforeInfo, err := os.Stat(lockPath)
 	require.NoError(t, err)
 
-	fetcher := &mockCatalogFetcher{
-		fetchFn: func(_ context.Context, _ string) ([]byte, catalog.ArtifactInfo, error) {
-			return depContent, catalog.ArtifactInfo{}, nil
-		},
-	}
-	require.NoError(t, runVendorUpdateWithFetcher(makeTestCtx(t), makeTestOpts(solPath), fetcher))
+	resolver := newTestResolver(childArtifact("dep-a", "1.0.0", "sha256:a10"))
+	require.NoError(t, runVendorUpdateWithResolver(makeTestCtx(t), makeTestOpts(solPath), resolver))
 
 	afterInfo, err := os.Stat(lockPath)
 	require.NoError(t, err)
 	assert.Equal(t, beforeInfo.ModTime(), afterInfo.ModTime(), "solution.lock must not be rewritten when 0 updates apply")
+	assert.NoDirExists(t, filepath.Join(dir, ".scafctl", "vendor"), "no-op update must not write vendored files")
 }
 
-func TestRunVendorUpdateWithFetcher_PrunesUnmatchedLockAndVendorFiles(t *testing.T) {
+func TestRunVendorUpdateWithResolver_PrunesUnmatchedLockAndVendorFiles(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	solPath := filepath.Join(dir, "solution.yaml")
 	require.NoError(t, writeTestFile(solPath, minimalSolutionYAML))
-	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".scafctl", "vendor"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".scafctl", "vendor", "dep-a@1.0.0.yaml"), []byte(minimalSolutionYAML), 0o600))
+	staleDir := filepath.Join(dir, filepath.FromSlash(vendorDir("dep-a", "1.0.0")))
+	require.NoError(t, os.MkdirAll(staleDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(staleDir, "solution.yaml"), []byte(childDoc("dep-a", "1.0.0")), 0o600))
 
 	writeTestLockFile(t, dir, &bundler.LockFile{
-		Dependencies: []bundler.LockDependency{
-			{Ref: "dep-a@1.0.0", ResolvedVersion: "1.0.0", Digest: contentDigest([]byte(minimalSolutionYAML)), ResolvedFrom: "local", VendoredAt: ".scafctl/vendor/dep-a@1.0.0.yaml"},
+		Solutions: map[string]bundler.LockSolution{
+			"dep-a": lockedChild("dep-a", "^1.0.0", "1.0.0", "sha256:a10"),
 		},
 	})
 
-	require.NoError(t, runVendorUpdateWithFetcher(makeTestCtx(t), makeTestOpts(solPath), &mockCatalogFetcher{}))
+	resolver := newTestResolver()
+	require.NoError(t, runVendorUpdateWithResolver(makeTestCtx(t), makeTestOpts(solPath), resolver))
 
 	newLock, err := bundler.LoadLockFile(filepath.Join(dir, bundler.DefaultLockFileName))
 	require.NoError(t, err)
-	assert.Empty(t, newLock.Dependencies, "unused lock entries must be pruned")
-	assert.NoFileExists(t, filepath.Join(dir, ".scafctl", "vendor", "dep-a@1.0.0.yaml"))
+	assert.Empty(t, newLock.Solutions, "unused lock entries must be pruned")
+	assert.NoDirExists(t, staleDir)
+	assert.Empty(t, resolver.Fetches(), "pruning needs no catalog access")
 }
 
-func TestRunVendorUpdateWithFetcher_ComposeAndStructuredJSONOutput(t *testing.T) {
+func TestRunVendorUpdateWithResolver_ComposeAndStructuredJSONOutput(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 
@@ -507,6 +558,9 @@ metadata:
 compose:
   - resolvers.yaml
 bundle:
+  solutions:
+    - name: dep-a
+      version: ^1.0.0
   plugins:
     - name: my-tool
       kind: provider
@@ -528,15 +582,15 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: dep-a@1.0.0
+              source: dep-a
 `
 	solPath := filepath.Join(dir, "solution.yaml")
 	require.NoError(t, writeTestFile(solPath, rootYAML))
 	require.NoError(t, writeTestFile(filepath.Join(dir, "resolvers.yaml"), partialYAML))
 
 	writeTestLockFile(t, dir, &bundler.LockFile{
-		Dependencies: []bundler.LockDependency{
-			{Ref: "dep-a@1.0.0", ResolvedVersion: "1.0.0", Digest: "sha256:oldhash", ResolvedFrom: "local", VendoredAt: ".scafctl/vendor/dep-a@1.0.0.yaml"},
+		Solutions: map[string]bundler.LockSolution{
+			"dep-a": lockedChild("dep-a", "^1.0.0", "1.0.0", "sha256:a10"),
 		},
 		Plugins: []bundler.LockPlugin{
 			{
@@ -571,11 +625,10 @@ spec:
 	}
 
 	deps := vendorUpdateDeps{
-		solutionFetcher: &mockCatalogFetcher{
-			fetchFn: func(_ context.Context, _ string) ([]byte, catalog.ArtifactInfo, error) {
-				return []byte(minimalSolutionYAML + "# updated composed dep\n"), catalog.ArtifactInfo{}, nil
-			},
-		},
+		solutionResolver: newTestResolver(
+			childArtifact("dep-a", "1.0.0", "sha256:a10"),
+			childArtifact("dep-a", "1.1.0", "sha256:a11"),
+		),
 		buildPluginOpts: func(_ context.Context, _ *writer.Writer) (bundler.VendorAllPluginsOptions, error) {
 			return bundler.VendorAllPluginsOptions{
 				CatalogResolver: aliasIdx,
@@ -589,7 +642,7 @@ spec:
 
 	// Human output goes to stderr with proper line breaks; stdout contains ONLY valid JSON.
 	assert.Contains(t, errBuf.String(), "Checking vendored dependencies")
-	assert.Contains(t, errBuf.String(), "\n  dep-a@1.0.0:\n")
+	assert.Contains(t, errBuf.String(), "\n  dep-a:\n")
 	assert.Contains(t, errBuf.String(), "\n  my-tool (provider):\n")
 	trimmed := strings.TrimSpace(outBuf.String())
 	require.True(t, json.Valid([]byte(trimmed)), "stdout must be valid JSON, got: %s", outBuf.String())
@@ -599,10 +652,15 @@ spec:
 	assert.True(t, report.DryRun)
 	assert.Equal(t, 2, report.UpdateCount)
 	require.Len(t, report.Entries, 1)
-	assert.Equal(t, "dep-a@1.0.0", report.Entries[0].Ref)
+	assert.Equal(t, "dep-a", report.Entries[0].Alias)
+	assert.Equal(t, bundler.UpdateStatusUpdated, report.Entries[0].Status)
+	assert.Equal(t, "1.0.0", report.Entries[0].LockedVersion)
+	assert.Equal(t, "1.1.0", report.Entries[0].LatestVersion)
+	assert.Equal(t, "sha256:a11", report.Entries[0].LatestDigest)
 	require.Len(t, report.PluginEntries, 1)
 	assert.Equal(t, "my-tool", report.PluginEntries[0].Name)
 	assert.Equal(t, "1.2.0", report.PluginEntries[0].LatestVersion)
+	assert.NoDirExists(t, filepath.Join(dir, ".scafctl", "vendor"), "dry run must not vendor files")
 }
 
 func TestRunVendorUpdateWithDeps_NonDryRunPluginApplyAndErrorPaths(t *testing.T) {
@@ -664,7 +722,7 @@ spec: {}
 			IOStreams:    ioStreams,
 		}
 		deps := vendorUpdateDeps{
-			solutionFetcher: &mockCatalogFetcher{},
+			solutionResolver: newTestResolver(),
 			buildPluginOpts: func(_ context.Context, _ *writer.Writer) (bundler.VendorAllPluginsOptions, error) {
 				return bundler.VendorAllPluginsOptions{
 					CatalogResolver: aliasIdx,
@@ -718,7 +776,7 @@ spec:
 
 				ran := false
 				deps := vendorUpdateDeps{
-					solutionFetcher: &mockCatalogFetcher{},
+					solutionResolver: newTestResolver(),
 					buildPluginOpts: func(_ context.Context, _ *writer.Writer) (bundler.VendorAllPluginsOptions, error) {
 						ran = true
 						return bundler.VendorAllPluginsOptions{}, fmt.Errorf("plugin opts requested")
@@ -755,7 +813,7 @@ spec: {}
 		})
 
 		deps := vendorUpdateDeps{
-			solutionFetcher: &mockCatalogFetcher{},
+			solutionResolver: newTestResolver(),
 			buildPluginOpts: func(_ context.Context, _ *writer.Writer) (bundler.VendorAllPluginsOptions, error) {
 				return bundler.VendorAllPluginsOptions{}, fmt.Errorf("catalog init boom")
 			},
@@ -773,83 +831,102 @@ spec: {}
 		require.NoError(t, writeTestFile(target, "version: 1\n"))
 		require.NoError(t, os.Symlink("other.yaml", filepath.Join(dir, bundler.DefaultLockFileName)))
 
-		err := runVendorUpdateWithFetcher(makeTestCtx(t), makeTestOpts(solPath), &mockCatalogFetcher{})
+		err := runVendorUpdateWithResolver(makeTestCtx(t), makeTestOpts(solPath), newTestResolver())
 		require.ErrorContains(t, err, "symlink")
 	})
 }
 
-func TestRunVendorUpdateWithFetcher_DryRun_NeedsUpdate(t *testing.T) {
+func TestRunVendorUpdateWithResolver_DryRun_NeedsUpdate(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	solPath := filepath.Join(dir, "solution.yaml")
 	require.NoError(t, writeTestFile(solPath, depASolutionYAML))
-	writeTestLockFile(t, dir, &bundler.LockFile{
-		Dependencies: []bundler.LockDependency{
-			{Ref: "dep-a@1.0.0", Digest: "sha256:oldhash", ResolvedFrom: "local", VendoredAt: ".scafctl/vendor/dep-a@1.0.0.yaml"},
-		},
-	})
-
-	fetcher := &mockCatalogFetcher{
-		fetchFn: func(_ context.Context, _ string) ([]byte, catalog.ArtifactInfo, error) {
-			return []byte(minimalSolutionYAML + "# updated\n"), catalog.ArtifactInfo{}, nil
+	initialLock := &bundler.LockFile{
+		Version: bundler.LockFileVersion,
+		Solutions: map[string]bundler.LockSolution{
+			"dep-a": lockedChild("dep-a", "^1.0.0", "1.0.0", "sha256:a10"),
 		},
 	}
+	writeTestLockFile(t, dir, initialLock)
+
+	resolver := newTestResolver(
+		childArtifact("dep-a", "1.0.0", "sha256:a10"),
+		childArtifact("dep-a", "1.2.0", "sha256:a12"),
+	)
+	ctx, out := makeTestCtxWithOutput(t)
 	opts := makeTestOpts(solPath)
 	opts.DryRun = true
-	require.NoError(t, runVendorUpdateWithFetcher(makeTestCtx(t), opts, fetcher))
+	require.NoError(t, runVendorUpdateWithResolver(ctx, opts, resolver))
+
+	assert.Contains(t, out.String(), "latest:   1.2.0")
+	assert.Contains(t, out.String(), "would update")
+	assert.Contains(t, out.String(), "Summary: 1 dependency(ies) would be updated")
+	assert.NoDirExists(t, filepath.Join(dir, ".scafctl", "vendor"), "dry run must not vendor files")
+	afterLock, err := bundler.LoadLockFile(filepath.Join(dir, bundler.DefaultLockFileName))
+	require.NoError(t, err)
+	assert.Equal(t, initialLock, afterLock, "dry run must not rewrite solution.lock")
 }
 
-func TestRunVendorUpdateWithFetcher_ApplyUpdates_Success(t *testing.T) {
+func TestRunVendorUpdateWithResolver_ApplyUpdates_Success(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	solPath := filepath.Join(dir, "solution.yaml")
 	require.NoError(t, writeTestFile(solPath, depASolutionYAML))
+	oldDir := filepath.Join(dir, filepath.FromSlash(vendorDir("dep-a", "1.0.0")))
+	require.NoError(t, os.MkdirAll(oldDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(oldDir, "solution.yaml"), []byte(childDoc("dep-a", "1.0.0")), 0o600))
 	writeTestLockFile(t, dir, &bundler.LockFile{
-		Dependencies: []bundler.LockDependency{
-			{Ref: "dep-a@1.0.0", Digest: "sha256:oldhash", ResolvedFrom: "local", VendoredAt: ".scafctl/vendor/dep-a@1.0.0.yaml"},
+		Solutions: map[string]bundler.LockSolution{
+			"dep-a": lockedChild("dep-a", "^1.0.0", "1.0.0", "sha256:a10"),
 		},
 	})
 
-	fetcher := &mockCatalogFetcher{
-		fetchFn: func(_ context.Context, _ string) ([]byte, catalog.ArtifactInfo, error) {
-			return []byte(minimalSolutionYAML + "# updated\n"), catalog.ArtifactInfo{}, nil
-		},
-	}
-	require.NoError(t, runVendorUpdateWithFetcher(makeTestCtx(t), makeTestOpts(solPath), fetcher))
+	resolver := newTestResolver(
+		childArtifact("dep-a", "1.0.0", "sha256:a10"),
+		childArtifact("dep-a", "1.2.0", "sha256:a12"),
+	)
+	require.NoError(t, runVendorUpdateWithResolver(makeTestCtx(t), makeTestOpts(solPath), resolver))
 
 	newLock, err := bundler.LoadLockFile(filepath.Join(dir, bundler.DefaultLockFileName))
 	require.NoError(t, err)
 	require.NotNil(t, newLock)
-	require.Len(t, newLock.Dependencies, 1)
-	assert.NotEqual(t, "sha256:oldhash", newLock.Dependencies[0].Digest)
-	assert.Equal(t, "1.0.0", newLock.Dependencies[0].ResolvedVersion)
+	require.Len(t, newLock.Solutions, 1)
+	assert.Equal(t, lockedChild("dep-a", "^1.0.0", "1.2.0", "sha256:a12"), newLock.Solutions["dep-a"])
+
+	newDir := filepath.Join(dir, filepath.FromSlash(vendorDir("dep-a", "1.2.0")))
+	assert.DirExists(t, newDir)
+	vendored, err := os.ReadFile(filepath.Join(newDir, "solution.yaml"))
+	require.NoError(t, err)
+	assert.Equal(t, childDoc("dep-a", "1.2.0"), string(vendored))
+	assert.NoDirExists(t, oldDir, "the superseded vendored directory must be pruned")
 }
 
-func TestRunVendorUpdateWithFetcher_LockOnly(t *testing.T) {
+func TestRunVendorUpdateWithResolver_LockOnly(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	solPath := filepath.Join(dir, "solution.yaml")
 	require.NoError(t, writeTestFile(solPath, depASolutionYAML))
 	writeTestLockFile(t, dir, &bundler.LockFile{
-		Dependencies: []bundler.LockDependency{
-			{Ref: "dep-a@1.0.0", Digest: "sha256:oldhash", ResolvedFrom: "local", VendoredAt: ".scafctl/vendor/dep-a@1.0.0.yaml"},
+		Solutions: map[string]bundler.LockSolution{
+			"dep-a": lockedChild("dep-a", "^1.0.0", "1.0.0", "sha256:a10"),
 		},
 	})
 
-	fetcher := &mockCatalogFetcher{
-		fetchFn: func(_ context.Context, _ string) ([]byte, catalog.ArtifactInfo, error) {
-			return []byte(minimalSolutionYAML + "# updated\n"), catalog.ArtifactInfo{}, nil
-		},
-	}
+	resolver := newTestResolver(
+		childArtifact("dep-a", "1.0.0", "sha256:a10"),
+		childArtifact("dep-a", "1.2.0", "sha256:a12"),
+	)
 	opts := makeTestOpts(solPath)
 	opts.LockOnly = true
-	require.NoError(t, runVendorUpdateWithFetcher(makeTestCtx(t), opts, fetcher))
+	require.NoError(t, runVendorUpdateWithResolver(makeTestCtx(t), opts, resolver))
 
-	_, statErr := os.Stat(filepath.Join(dir, ".scafctl", "vendor"))
-	assert.True(t, os.IsNotExist(statErr), "vendor dir should not be created in lock-only mode")
+	newLock, err := bundler.LoadLockFile(filepath.Join(dir, bundler.DefaultLockFileName))
+	require.NoError(t, err)
+	assert.Equal(t, lockedChild("dep-a", "^1.0.0", "1.2.0", "sha256:a12"), newLock.Solutions["dep-a"])
+	assert.NoDirExists(t, filepath.Join(dir, ".scafctl", "vendor"), "vendor dir should not be created in lock-only mode")
 }
 
-func TestRunVendorUpdateWithFetcher_WithPlugins(t *testing.T) {
+func TestRunVendorUpdateWithResolver_WithPlugins(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	solPath := filepath.Join(dir, "solution.yaml")
@@ -862,79 +939,95 @@ func TestRunVendorUpdateWithFetcher_WithPlugins(t *testing.T) {
 
 	opts := makeTestOpts(solPath)
 	opts.DryRun = true
-	require.NoError(t, runVendorUpdateWithFetcher(makeTestCtx(t), opts, &mockCatalogFetcher{}))
+	require.NoError(t, runVendorUpdateWithResolver(makeTestCtx(t), opts, newTestResolver()))
 }
 
-func TestRunVendorUpdateWithFetcher_FetcherError_FailsAtomicallyBeforeDiskWrites(t *testing.T) {
+func TestRunVendorUpdateWithResolver_FetchError_FailsAtomicallyBeforeDiskWrites(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	solPath := filepath.Join(dir, "solution.yaml")
 	require.NoError(t, writeTestFile(solPath, depASolutionYAML))
 	initialLock := &bundler.LockFile{
 		Version: bundler.LockFileVersion,
-		Dependencies: []bundler.LockDependency{
-			{Ref: "dep-a@1.0.0", ResolvedVersion: "1.0.0", Digest: "sha256:abc", ResolvedFrom: "local", VendoredAt: ".scafctl/vendor/dep-a@1.0.0.yaml"},
+		Solutions: map[string]bundler.LockSolution{
+			"dep-a": lockedChild("dep-a", "^1.0.0", "1.0.0", "sha256:a10"),
 		},
 	}
 	writeTestLockFile(t, dir, initialLock)
 
-	fetcher := &mockCatalogFetcher{
-		fetchFn: func(_ context.Context, _ string) ([]byte, catalog.ArtifactInfo, error) {
-			return nil, catalog.ArtifactInfo{}, fmt.Errorf("catalog unavailable")
-		},
+	resolver := newTestResolver(childArtifact("dep-a", "1.2.0", "sha256:a12"))
+	resolver.FetchFunc = func(_ context.Context, _ catalog.Reference, _ ...catalog.FetchOption) (*bundler.FetchedParts, error) {
+		return nil, fmt.Errorf("catalog unavailable")
 	}
-	err := runVendorUpdateWithFetcher(makeTestCtx(t), makeTestOpts(solPath), fetcher)
+	err := runVendorUpdateWithResolver(makeTestCtx(t), makeTestOpts(solPath), resolver)
 	require.ErrorContains(t, err, "catalog unavailable")
 
 	afterErrLock, loadErr := bundler.LoadLockFile(filepath.Join(dir, bundler.DefaultLockFileName))
 	require.NoError(t, loadErr)
 	assert.Equal(t, initialLock, afterErrLock, "lock file must remain untouched on resolution error")
+	assert.NoDirExists(t, filepath.Join(dir, ".scafctl", "vendor"), "no vendored files may be written on resolution error")
 }
 
-func TestRunVendorUpdateWithFetcher_FilteredDependency(t *testing.T) {
+func TestRunVendorUpdateWithResolver_FilteredDependency(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	solPath := filepath.Join(dir, "solution.yaml")
 	require.NoError(t, writeTestFile(solPath, depABSolutionYAML))
 
-	newContent := []byte(minimalSolutionYAML + "# v2\n")
 	writeTestLockFile(t, dir, &bundler.LockFile{
-		Dependencies: []bundler.LockDependency{
-			{Ref: "dep-a@1.0.0", ResolvedVersion: "1.0.0", Digest: "sha256:oldhash", ResolvedFrom: "local", VendoredAt: ".scafctl/vendor/dep-a@1.0.0.yaml"},
-			{Ref: "dep-b@2.0.0", ResolvedVersion: "2.0.0", Digest: contentDigest(newContent), ResolvedFrom: "local", VendoredAt: ".scafctl/vendor/dep-b@2.0.0.yaml"},
+		Solutions: map[string]bundler.LockSolution{
+			"dep-a": lockedChild("dep-a", "^1.0.0", "1.0.0", "sha256:a10"),
+			"dep-b": lockedChild("dep-b", "^2.0.0", "2.0.0", "sha256:b20"),
 		},
 	})
 
-	fetcher := &mockCatalogFetcher{
-		fetchFn: func(_ context.Context, _ string) ([]byte, catalog.ArtifactInfo, error) {
-			return newContent, catalog.ArtifactInfo{}, nil
-		},
+	resolver := newTestResolver(
+		childArtifact("dep-a", "1.0.0", "sha256:a10"),
+		childArtifact("dep-a", "1.2.0", "sha256:a12"),
+		childArtifact("dep-b", "2.0.0", "sha256:b20"),
+		childArtifact("dep-b", "2.1.0", "sha256:b21"),
+	)
+	cliParams := settings.NewCliParams()
+	ioStreams, outBuf, _ := terminal.NewTestIOStreams()
+	ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
+	opts := &UpdateOptions{
+		SolutionPath: solPath,
+		DryRun:       true,
+		Dependencies: []string{"dep-a"},
+		Output:       "json",
+		CliParams:    cliParams,
+		IOStreams:    ioStreams,
 	}
-	opts := makeTestOpts(solPath)
-	opts.DryRun = true
-	opts.Dependencies = []string{"dep-a@1.0.0"}
-	require.NoError(t, runVendorUpdateWithFetcher(makeTestCtx(t), opts, fetcher))
+	require.NoError(t, runVendorUpdateWithResolver(ctx, opts, resolver))
+
+	var report bundler.VendorUpdateResult
+	require.NoError(t, json.Unmarshal(outBuf.Bytes(), &report))
+	assert.Equal(t, 1, report.UpdateCount, "only the targeted alias may change")
+	require.Len(t, report.Entries, 2)
+	statuses := map[string]bundler.UpdateEntry{}
+	for _, e := range report.Entries {
+		statuses[e.Alias] = e
+	}
+	assert.Equal(t, bundler.UpdateStatusUpdated, statuses["dep-a"].Status)
+	assert.Equal(t, "1.2.0", statuses["dep-a"].LatestVersion)
+	assert.Equal(t, bundler.UpdateStatusUnchanged, statuses["dep-b"].Status, "untargeted alias is replayed from the lock")
+	assert.Equal(t, "2.0.0", statuses["dep-b"].LatestVersion)
 }
 
-func BenchmarkRunVendorUpdateWithFetcher(b *testing.B) {
+func BenchmarkRunVendorUpdateWithResolver(b *testing.B) {
 	dir := b.TempDir()
 	solPath := filepath.Join(dir, "solution.yaml")
 	if err := writeTestFile(solPath, depASolutionYAML); err != nil {
 		b.Fatal(err)
 	}
-	depContent := []byte(minimalSolutionYAML + "# bench\n")
 	if err := bundler.WriteLockFile(filepath.Join(dir, bundler.DefaultLockFileName), &bundler.LockFile{
-		Dependencies: []bundler.LockDependency{
-			{Ref: "dep-a@1.0.0", ResolvedVersion: "1.0.0", Digest: contentDigest(depContent), ResolvedFrom: "local", VendoredAt: ".scafctl/vendor/dep-a@1.0.0.yaml"},
+		Solutions: map[string]bundler.LockSolution{
+			"dep-a": lockedChild("dep-a", "^1.0.0", "1.0.0", "sha256:a10"),
 		},
 	}); err != nil {
 		b.Fatal(err)
 	}
-	fetcher := &mockCatalogFetcher{
-		fetchFn: func(_ context.Context, _ string) ([]byte, catalog.ArtifactInfo, error) {
-			return depContent, catalog.ArtifactInfo{}, nil
-		},
-	}
+	resolver := newTestResolver(childArtifact("dep-a", "1.0.0", "sha256:a10"))
 	cliParams := settings.NewCliParams()
 	ioStreams, _, _ := terminal.NewTestIOStreams()
 	ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
@@ -942,7 +1035,7 @@ func BenchmarkRunVendorUpdateWithFetcher(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		_ = runVendorUpdateWithFetcher(ctx, opts, fetcher)
+		_ = runVendorUpdateWithResolver(ctx, opts, resolver)
 	}
 }
 

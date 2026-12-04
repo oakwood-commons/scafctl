@@ -49,8 +49,8 @@ type UpdateOptions struct {
 }
 
 type vendorUpdateDeps struct {
-	solutionFetcher bundler.CatalogFetcher
-	buildPluginOpts func(ctx context.Context, w *writer.Writer) (bundler.VendorAllPluginsOptions, error)
+	solutionResolver bundler.SolutionResolver
+	buildPluginOpts  func(ctx context.Context, w *writer.Writer) (bundler.VendorAllPluginsOptions, error)
 }
 
 func resolveBinaryName(ctx context.Context, cliParams *settings.Run, explicit string) string {
@@ -82,34 +82,36 @@ func CommandUpdate(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 			Re-resolve and update vendored dependencies and locked plugins without a full rebuild.
 
 			Parses the solution YAML (composing partial files when compose is configured)
-			and solution.lock, re-resolves sub-solution catalog references and bundle.plugins
-			entries against the live catalog chain (respecting version constraints),
-			fetches updated sub-solution files into .scafctl/vendor/, and updates solution.lock.
+			and solution.lock, re-resolves bundle.solutions and bundle.plugins entries
+			against the live catalog chain (respecting version constraints), fetches
+			updated sub-solutions into .scafctl/vendor/, and updates solution.lock.
 
-			Use --dependency to update a specific sub-solution or plugin only.
+			Use --dependency to update a specific sub-solution (by alias) or plugin only.
+			A sub-solution's own dependencies are pinned by that sub-solution and cannot
+			be targeted; update the sub-solution that depends on them instead.
 			Use --dry-run to preview what would be updated without writing files.
 			Use --lock-only to update solution.lock without writing vendored files.
 			Use -o json or -o yaml to emit a machine-readable report on stdout.
 
 			Examples:
 			  # Update all vendored dependencies and plugins (auto-discover solution)
-			  scafctl vendor update
+			  scafctl lock update
 
 			  # Update from a specific solution file
-			  scafctl vendor update -f ./my-solution.yaml
+			  scafctl lock update -f ./my-solution.yaml
 
 			  # Preview updates without making changes
-			  scafctl vendor update --dry-run
+			  scafctl lock update --dry-run
 
 			  # Update only a specific sub-solution or plugin
-			  scafctl vendor update --dependency deploy-to-k8s
-			  scafctl vendor update --dependency provider/exec
+			  scafctl lock update --dependency deploy-to-k8s
+			  scafctl lock update --dependency provider/exec
 
 			  # Update lock file only (don't re-vendor files)
-			  scafctl vendor update --lock-only
+			  scafctl lock update --lock-only
 
 			  # Emit a machine-readable update report on stdout
-			  scafctl vendor update --dry-run -o json
+			  scafctl lock update --dry-run -o json
 		`), settings.CliBinaryName, helpBinName),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -125,7 +127,7 @@ func CommandUpdate(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 	}
 
 	cmd.Flags().StringVarP(&opts.SolutionPath, "file", "f", "", "Path to the solution file (auto-discovered if not provided)")
-	cmd.Flags().StringSliceVar(&opts.Dependencies, "dependency", nil, "Update only this dependency or plugin (repeatable)")
+	cmd.Flags().StringSliceVar(&opts.Dependencies, "dependency", nil, "Update only this sub-solution alias or plugin (repeatable)")
 	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Show what would be updated without making changes")
 	cmd.Flags().BoolVar(&opts.LockOnly, "lock-only", false, "Update lock file without re-vendoring files")
 	cmd.Flags().BoolVar(&opts.PreRelease, "pre-release", false, "Include pre-release versions when resolving")
@@ -185,15 +187,17 @@ func runVendorUpdate(ctx context.Context, opts *UpdateOptions) error {
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 
-	var cacheCat *catalog.LocalCatalog
-	if !opts.DryRun {
-		cacheCat = localCatalog
+	var adapterOpts []bundler.CatalogChainAdapterOption
+	if opts.DryRun {
+		adapterOpts = append(adapterOpts, bundler.WithoutSolutionCache())
+	}
+	solResolver, err := bundler.NewCatalogChainAdapter(solChain, localCatalog, adapterOpts...)
+	if err != nil {
+		w.Errorf("failed to build solution resolver: %v", err)
+		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 	deps := vendorUpdateDeps{
-		solutionFetcher: &bundler.CatalogChainAdapter{
-			Catalog:      solChain,
-			LocalCatalog: cacheCat,
-		},
+		solutionResolver: solResolver,
 		buildPluginOpts: func(pctx context.Context, pw *writer.Writer) (bundler.VendorAllPluginsOptions, error) {
 			chainOpts := []catalog.ChainCatalogOption{
 				catalog.WithLocalCatalog(localCatalog),
@@ -224,8 +228,8 @@ func runVendorUpdate(ctx context.Context, opts *UpdateOptions) error {
 	return runVendorUpdateWithDeps(ctx, opts, deps)
 }
 
-func runVendorUpdateWithFetcher(ctx context.Context, opts *UpdateOptions, fetcher bundler.CatalogFetcher) error {
-	return runVendorUpdateWithDeps(ctx, opts, vendorUpdateDeps{solutionFetcher: fetcher})
+func runVendorUpdateWithResolver(ctx context.Context, opts *UpdateOptions, resolver bundler.SolutionResolver) error {
+	return runVendorUpdateWithDeps(ctx, opts, vendorUpdateDeps{solutionResolver: resolver})
 }
 
 func runVendorUpdateWithDeps(ctx context.Context, opts *UpdateOptions, deps vendorUpdateDeps) error {
@@ -267,7 +271,7 @@ func runVendorUpdateWithDeps(ctx context.Context, opts *UpdateOptions, deps vend
 		w.Errorf("no lock file found at %s; run '%s package solution' first", lockPath, binName)
 		return exitcode.Errorf("no lock file")
 	}
-	lgr.V(1).Info("loaded lock file", "path", lockPath, "deps", len(existingLock.Dependencies), "plugins", len(existingLock.Plugins))
+	lgr.V(1).Info("loaded lock file", "path", lockPath, "solutions", len(existingLock.Solutions), "plugins", len(existingLock.Plugins))
 
 	var pluginOpts *bundler.VendorAllPluginsOptions
 	if deps.buildPluginOpts != nil && bundler.HasPluginDependencies(ctx, composedSol, existingLock) {
@@ -280,13 +284,13 @@ func runVendorUpdateWithDeps(ctx context.Context, opts *UpdateOptions, deps vend
 	}
 
 	result, err := bundler.UpdateVendoredDependencies(ctx, composedSol, existingLock, bundler.VendorUpdateRunOptions{
-		BundleRoot:      bundleRoot,
-		LockPath:        lockPath,
-		Dependencies:    opts.Dependencies,
-		DryRun:          opts.DryRun,
-		LockOnly:        opts.LockOnly,
-		SolutionFetcher: deps.solutionFetcher,
-		PluginOptions:   pluginOpts,
+		BundleRoot:       bundleRoot,
+		LockPath:         lockPath,
+		Dependencies:     opts.Dependencies,
+		DryRun:           opts.DryRun,
+		LockOnly:         opts.LockOnly,
+		SolutionResolver: deps.solutionResolver,
+		PluginOptions:    pluginOpts,
 	})
 	if err != nil {
 		if errors.Is(err, bundler.ErrInvalidUpdateTarget) {
@@ -314,21 +318,21 @@ func renderVendorUpdateProgress(opts *UpdateOptions, w *writer.Writer, result *b
 		switch entry.Status {
 		case bundler.UpdateStatusPruned:
 			if opts.DryRun {
-				w.Plainlnf("  %s: locked %s (would prune)", entry.Ref, displayLockedVersion(entry.LockedVersion))
+				w.Plainlnf("  %s: locked %s (would prune)", entry.Alias, displayLockedVersion(entry.LockedVersion))
 			} else {
-				w.Successf("  %s: pruned (%s)", entry.Ref, displayLockedVersion(entry.LockedVersion))
+				w.Successf("  %s: pruned (%s)", entry.Alias, displayLockedVersion(entry.LockedVersion))
 			}
 		case bundler.UpdateStatusAdded, bundler.UpdateStatusUpdated:
 			if opts.DryRun {
-				w.Plainlnf("  %s:", entry.Ref)
+				w.Plainlnf("  %s:", entry.Alias)
 				w.Plainlnf("    locked:   %s (%s)", displayLockedVersion(entry.LockedVersion), displayLockedDigest(entry.LockedDigest))
 				w.Plainlnf("    latest:   %s (%s)", entry.LatestVersion, bundler.TruncateDigest(entry.LatestDigest))
 				w.Plainln("    action:   would update")
 			} else {
-				w.Successf("  %s: %s -> %s (%s -> %s)", entry.Ref, displayLockedVersion(entry.LockedVersion), entry.LatestVersion, displayLockedDigest(entry.LockedDigest), bundler.TruncateDigest(entry.LatestDigest))
+				w.Successf("  %s: %s -> %s (%s -> %s)", entry.Alias, displayLockedVersion(entry.LockedVersion), entry.LatestVersion, displayLockedDigest(entry.LockedDigest), bundler.TruncateDigest(entry.LatestDigest))
 			}
 		default:
-			w.Plainlnf("  - %s: up to date (%s)", entry.Ref, entry.LatestVersion)
+			w.Plainlnf("  - %s: up to date (%s)", entry.Alias, entry.LatestVersion)
 		}
 	}
 

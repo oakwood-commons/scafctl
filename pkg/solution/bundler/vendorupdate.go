@@ -11,14 +11,17 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
-	"github.com/oakwood-commons/scafctl/pkg/logger"
+	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/providerdeps"
 )
@@ -39,8 +42,9 @@ var (
 
 // UpdateEntry tracks the change state of a single sub-solution dependency.
 type UpdateEntry struct {
-	Ref           string `json:"ref" yaml:"ref" doc:"Original catalog reference" maxLength:"255" example:"deploy-to-k8s@^2.0.0"`
-	Constraint    string `json:"constraint,omitempty" yaml:"constraint,omitempty" doc:"Original version constraint" maxLength:"100" example:"^2.0.0"`
+	Alias         string `json:"alias" yaml:"alias" doc:"Sub-solution alias (lock key)" maxLength:"255" example:"deploy-to-k8s"`
+	Name          string `json:"name,omitempty" yaml:"name,omitempty" doc:"Catalog artifact name" maxLength:"255" example:"deploy-to-k8s"`
+	Constraint    string `json:"constraint,omitempty" yaml:"constraint,omitempty" doc:"Requested version constraint as declared" maxLength:"100" example:"^2.0.0"`
 	Status        string `json:"status,omitempty" yaml:"status,omitempty" doc:"Change status (added, updated, unchanged, pruned)" maxLength:"20" example:"updated"`
 	LockedVersion string `json:"lockedVersion" yaml:"lockedVersion" doc:"Version from the existing lock file" maxLength:"50" example:"2.0.0"`
 	LockedDigest  string `json:"lockedDigest" yaml:"lockedDigest" doc:"Digest from the existing lock file" maxLength:"128" example:"sha256:abc123..."`
@@ -77,8 +81,9 @@ type VendorUpdateRunOptions struct {
 	BundleRoot, LockPath string
 	Dependencies         []string
 	DryRun, LockOnly     bool
-	SolutionFetcher      CatalogFetcher
-	PluginOptions        *VendorAllPluginsOptions
+	// SolutionResolver resolves bundle.solutions catalog entries.
+	SolutionResolver SolutionResolver
+	PluginOptions    *VendorAllPluginsOptions
 }
 
 // VendorUpdateResult describes the outcome of a vendor update operation.
@@ -139,8 +144,9 @@ func LoadComposedSolution(solutionPath string) (*solution.Solution, string, erro
 	return composed, bundleRoot, nil
 }
 
-// UpdateVendoredDependencies re-resolves targeted sub-solutions via ResolveDependencies,
-// updates targeted plugins via VendorAllPlugins, and commits changes atomically.
+// UpdateVendoredDependencies re-resolves the targeted bundle.solutions
+// aliases via VendorSolutions, updates targeted plugins via
+// VendorAllPlugins, and commits changes atomically.
 func UpdateVendoredDependencies(ctx context.Context, sol *solution.Solution, existingLock *LockFile, opts VendorUpdateRunOptions) (*VendorUpdateResult, error) {
 	if sol == nil {
 		return nil, fmt.Errorf("solution is nil")
@@ -154,9 +160,10 @@ func UpdateVendoredDependencies(ctx context.Context, sol *solution.Solution, exi
 			discOpts = append(discOpts, WithIgnoreChecker(ic))
 		}
 	}
-	discovery, err := DiscoverFiles(sol, opts.BundleRoot, discOpts...)
+	plan, err := PlanSolutionDeps(sol, opts.BundleRoot, opts.BundleRoot,
+		WithSolutionPlanBinaryName(settings.BinaryNameFromContext(ctx)))
 	if err != nil {
-		return nil, fmt.Errorf("discovering dependencies: %w", err)
+		return nil, fmt.Errorf("invalid sub-solution dependencies:\n%w", err)
 	}
 	// Plugin updates must diff against the same effective, catalog-bound
 	// dependency list packaging uses. Otherwise an implicit official provider
@@ -172,35 +179,21 @@ func UpdateVendoredDependencies(ctx context.Context, sol *solution.Solution, exi
 		}
 		pluginDeps = effective
 	}
-	sel, err := matchUpdateFilters(discovery.CatalogRefs, pluginDeps, existingLock, opts.Dependencies)
+	sel, err := matchUpdateFilters(plan.aliases(), pluginDeps, existingLock, opts.Dependencies)
 	if err != nil {
 		return nil, err
 	}
 
 	var vendorRes *VendorResult
-	newDeps := slices.Clone(existingLock.Dependencies)
+	newSolutions := maps.Clone(existingLock.Solutions)
 	if len(opts.Dependencies) == 0 || len(sel.deps) > 0 {
-		var filteredLock *LockFile
-		if len(opts.Dependencies) > 0 {
-			deps := slices.DeleteFunc(slices.Clone(existingLock.Dependencies), func(d LockDependency) bool { return sel.deps[refName(d.Ref)] })
-			filteredLock = &LockFile{Version: LockFileVersion, Dependencies: deps}
-		}
-		solBytes, cloneErr := sol.ToYAML()
-		var solCopy solution.Solution
-		if cloneErr == nil {
-			cloneErr = solCopy.UnmarshalFromBytes(solBytes)
-		}
-		if cloneErr != nil {
-			return nil, fmt.Errorf("cloning solution: %w", cloneErr)
-		}
-		vOpts := VendorOptions{BundleRoot: opts.BundleRoot, ExistingLock: filteredLock, CatalogFetcher: opts.SolutionFetcher}
-		if vendorRes, err = ResolveDependencies(ctx, &solCopy, discovery.CatalogRefs, vOpts); err != nil {
+		if vendorRes, err = updateDeclaredSolutions(ctx, plan, existingLock, opts, sel, discOpts); err != nil {
 			return nil, err
 		}
-		newDeps = vendorRes.Lock.Dependencies
+		newSolutions = vendorRes.Lock.Solutions
 	}
 
-	entries := diffLockDependencies(existingLock.Dependencies, newDeps)
+	entries := diffLockSolutions(existingLock.Solutions, newSolutions)
 	newPlugins := slices.Clone(existingLock.Plugins)
 	pluginEntries := []PluginUpdateEntry{}
 	var pluginMessages []string
@@ -217,14 +210,43 @@ func UpdateVendoredDependencies(ctx context.Context, sol *solution.Solution, exi
 		return res, nil
 	}
 	if !opts.LockOnly && opts.BundleRoot != "" {
-		if err := syncVendorDir(opts.BundleRoot, vendorRes, existingLock.Dependencies, newDeps); err != nil {
+		if err := syncVendorDir(opts.BundleRoot, vendorRes, existingLock.Solutions, newSolutions); err != nil {
 			return nil, err
 		}
 	}
 	if opts.LockPath != "" {
-		if err := WriteLockFile(opts.LockPath, &LockFile{Version: LockFileVersion, Dependencies: newDeps, Plugins: newPlugins}); err != nil {
+		if err := WriteLockFile(opts.LockPath, &LockFile{Version: LockFileVersion, Solutions: newSolutions, Plugins: newPlugins}); err != nil {
 			return nil, err
 		}
+	}
+	return res, nil
+}
+
+// updateDeclaredSolutions re-resolves the selected bundle.solutions aliases
+// (all when no filter is given) and replays the rest from the lock.
+func updateDeclaredSolutions(ctx context.Context, plan *SolutionDepPlan, existingLock *LockFile, opts VendorUpdateRunOptions, sel filterTargets, discOpts []DiscoverOption) (*VendorResult, error) {
+	update := UpdateAll
+	if len(opts.Dependencies) > 0 {
+		update = func(alias string) bool { return sel.deps[alias] }
+	}
+	var pathPlugins PathPluginResolver
+	if opts.PluginOptions != nil {
+		pluginOpts := *opts.PluginOptions
+		if pluginOpts.Platform == "" {
+			pluginOpts.Platform = runtime.GOOS + "/" + runtime.GOARCH
+		}
+		pathPlugins = NewPathPluginResolver(effectivePluginDeps, pluginOpts)
+	}
+	res, err := VendorSolutions(ctx, plan, SolutionVendorOptions{
+		BundleRoot:      opts.BundleRoot,
+		ExistingLock:    existingLock,
+		Resolver:        opts.SolutionResolver,
+		Update:          update,
+		DiscoverOptions: discOpts,
+		PathPlugins:     pathPlugins,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to vendor sub-solutions:\n%w", err)
 	}
 	return res, nil
 }
@@ -253,13 +275,20 @@ func classifyPluginDeps(ctx context.Context, sol *solution.Solution) ([]provider
 }
 
 // HasPluginDependencies reports whether a vendor update of sol should resolve
-// plugins: the lock pins plugins, bundle.plugins declares any, or the solution
-// references an official provider that packaging would pin implicitly. A
-// classification error is not fatal here; UpdateVendoredDependencies reports
-// it when plugin updates run.
+// plugins: the lock pins plugins (at the root or scoped to a source.path
+// child), bundle.plugins declares any, or the solution references an official
+// provider that packaging would pin implicitly. A classification error is not
+// fatal here; UpdateVendoredDependencies reports it when plugin updates run.
 func HasPluginDependencies(ctx context.Context, sol *solution.Solution, lock *LockFile) bool {
 	if lock != nil && len(lock.Plugins) > 0 {
 		return true
+	}
+	if lock != nil {
+		for _, s := range lock.Solutions {
+			if len(scopedPins(s.Lock)) > 0 {
+				return true
+			}
+		}
 	}
 	if sol == nil {
 		return false
@@ -293,7 +322,7 @@ func buildVendorUpdateResult(entries []UpdateEntry, pluginEntries []PluginUpdate
 		if e.NeedsUpdate {
 			res.UpdateCount++
 		}
-		res.Messages = append(res.Messages, formatChangeMsg(e.Ref, e.Status, e.LockedVersion, e.LatestVersion, "up to date ("+e.LatestVersion+")", dryRun))
+		res.Messages = append(res.Messages, formatChangeMsg(e.Alias, e.Status, e.LockedVersion, e.LatestVersion, "up to date ("+e.LatestVersion+")", dryRun))
 	}
 	for _, pe := range pluginEntries {
 		if pe.NeedsUpdate {
@@ -309,7 +338,7 @@ type filterTargets struct {
 	plugins, lockPlugs map[int]bool
 }
 
-func matchUpdateFilters(refs []CatalogRefEntry, plugins []solution.PluginDependency, lock *LockFile, filters []string) (filterTargets, error) {
+func matchUpdateFilters(aliases []string, plugins []solution.PluginDependency, lock *LockFile, filters []string) (filterTargets, error) {
 	if len(filters) == 0 {
 		return filterTargets{}, nil
 	}
@@ -317,15 +346,10 @@ func matchUpdateFilters(refs []CatalogRefEntry, plugins []solution.PluginDepende
 	var unmatched []string
 	for _, f := range filters {
 		matched := false
-		for _, cr := range refs {
-			if cr.Ref == f || refName(cr.Ref) == f {
-				sel.deps[refName(cr.Ref)], matched = true, true
-			}
-		}
-		for _, dep := range lock.Dependencies {
-			if dep.Ref == f || refName(dep.Ref) == f {
-				sel.deps[refName(dep.Ref)], matched = true, true
-			}
+		if slices.Contains(aliases, f) {
+			sel.deps[f], matched = true, true
+		} else if _, locked := lock.Solutions[f]; locked {
+			return filterTargets{}, fmt.Errorf("%w: %q is not a direct sub-solution dependency of this solution; update the sub-solution that depends on it, or run a full update to prune it", ErrInvalidUpdateTarget, f)
 		}
 		for i, p := range plugins {
 			kp := string(p.Kind) + "/"
@@ -358,49 +382,69 @@ func updateStatusFor(changed bool) string {
 	return UpdateStatusUnchanged
 }
 
-func diffLockDependencies(oldDeps, newDeps []LockDependency) []UpdateEntry {
-	entries := make([]UpdateEntry, 0, len(newDeps))
-	usedOld := make(map[int]bool, len(oldDeps))
-	for _, nd := range newDeps {
-		idx := -1
-		for i, od := range oldDeps {
-			if !usedOld[i] && (od.Ref == nd.Ref || (idx < 0 && refName(od.Ref) == refName(nd.Ref))) {
-				idx = i
-				if od.Ref == nd.Ref {
-					break
-				}
-			}
-		}
-		latestVer := cmp.Or(nd.ResolvedVersion, ExtractVersionFromRef(nd.Ref))
-		if idx < 0 {
-			entries = append(entries, UpdateEntry{Ref: nd.Ref, Constraint: nd.Constraint, Status: UpdateStatusAdded, LatestVersion: latestVer, LatestDigest: nd.Digest, NeedsUpdate: true})
+func diffLockSolutions(oldSolutions, newSolutions map[string]LockSolution) []UpdateEntry {
+	entries := make([]UpdateEntry, 0, len(newSolutions))
+	for _, alias := range slices.Sorted(maps.Keys(newSolutions)) {
+		ns := newSolutions[alias]
+		old, locked := oldSolutions[alias]
+		if !locked {
+			entries = append(entries, UpdateEntry{Alias: alias, Name: ns.Name, Constraint: ns.Constraint, Status: UpdateStatusAdded, LatestVersion: ns.Version, LatestDigest: ns.Digest, NeedsUpdate: true})
 			continue
 		}
-		usedOld[idx] = true
-		od := oldDeps[idx]
-		changed := od.Digest != nd.Digest || od.ResolvedVersion != nd.ResolvedVersion || od.Ref != nd.Ref || od.Constraint != nd.Constraint
+		changed := !lockSolutionsEqual(old, ns)
 		entries = append(entries, UpdateEntry{
-			Ref: nd.Ref, Constraint: nd.Constraint, Status: updateStatusFor(changed), NeedsUpdate: changed,
-			LockedVersion: cmp.Or(od.ResolvedVersion, ExtractVersionFromRef(od.Ref)), LockedDigest: od.Digest,
-			LatestVersion: latestVer, LatestDigest: nd.Digest,
+			Alias: alias, Name: ns.Name, Constraint: ns.Constraint, Status: updateStatusFor(changed), NeedsUpdate: changed,
+			LockedVersion: old.Version, LockedDigest: old.Digest,
+			LatestVersion: ns.Version, LatestDigest: ns.Digest,
 		})
 	}
-	for i, od := range oldDeps {
-		if !usedOld[i] {
-			lv := cmp.Or(od.ResolvedVersion, ExtractVersionFromRef(od.Ref))
-			entries = append(entries, UpdateEntry{Ref: od.Ref, Constraint: od.Constraint, Status: UpdateStatusPruned, LockedVersion: lv, LockedDigest: od.Digest, NeedsUpdate: true})
+	for _, alias := range slices.Sorted(maps.Keys(oldSolutions)) {
+		if _, kept := newSolutions[alias]; kept {
+			continue
 		}
+		old := oldSolutions[alias]
+		entries = append(entries, UpdateEntry{Alias: alias, Name: old.Name, Constraint: old.Constraint, Status: UpdateStatusPruned, LockedVersion: old.Version, LockedDigest: old.Digest, NeedsUpdate: true})
 	}
 	return entries
 }
 
+// lockSolutionsEqual reports whether two entries pin the same thing. The
+// informational ResolvedFrom alias is not compared, and a published nested
+// lock is compared by its digest; a path child's nested plugin pins have no
+// digest and are compared directly.
+func lockSolutionsEqual(a, b LockSolution) bool {
+	srcEq := (a.Source == nil && b.Source == nil) || (a.Source != nil && b.Source != nil && *a.Source == *b.Source)
+	return a.Name == b.Name && a.Constraint == b.Constraint && a.Version == b.Version && a.Digest == b.Digest &&
+		a.ResolvedCanonical == b.ResolvedCanonical && a.VendoredAt == b.VendoredAt && lockDigest(a.Lock) == lockDigest(b.Lock) &&
+		reflect.DeepEqual(scopedPins(a.Lock), scopedPins(b.Lock)) && srcEq
+}
+
+// scopedPins returns the plugin pins of a nested lock with no digest (a path
+// child's), or nil.
+func scopedPins(dl *DependencyLock) []LockPlugin {
+	if dl == nil || dl.Digest != "" || len(dl.Plugins) == 0 {
+		return nil
+	}
+	return dl.Plugins
+}
+
+// lockedPluginMatchesConstraint reports whether lockedVer still satisfies
+// constraint; any locked version satisfies an empty or "latest" constraint.
+// A prerelease lock is matched against prerelease ranges.
 func lockedPluginMatchesConstraint(constraint, lockedVer string) bool {
-	verStr := strings.TrimSpace(constraint)
-	if verStr == "" || strings.EqualFold(verStr, "latest") {
+	if c := strings.TrimSpace(constraint); c == "" || strings.EqualFold(c, "latest") {
 		return lockedVer != ""
 	}
-	_, _, ok := lockedDepMatchesRef(&LockDependency{ResolvedVersion: lockedVer}, "p@"+verStr)
-	return ok
+	locked, err := semver.NewVersion(lockedVer)
+	if err != nil {
+		return false
+	}
+	c, err := parseVersionConstraint(constraint)
+	if err != nil {
+		return false
+	}
+	c.IncludePrerelease = catalog.IsPreRelease(locked)
+	return c.Check(locked)
 }
 
 func resolveAndDiffPlugins(ctx context.Context, declared []solution.PluginDependency, existingLock *LockFile, sel filterTargets, updateAll bool, opts VendorAllPluginsOptions) ([]LockPlugin, []PluginUpdateEntry, error) {
@@ -490,21 +534,28 @@ func lockPluginsEqual(a, b LockPlugin) bool {
 		a.ResolvedFrom == b.ResolvedFrom && a.ResolvedCanonical == b.ResolvedCanonical && srcEq && sigEq
 }
 
-func syncVendorDir(bundleRoot string, vendorRes *VendorResult, oldDeps, newDeps []LockDependency) error {
+func syncVendorDir(bundleRoot string, vendorRes *VendorResult, oldSolutions, newSolutions map[string]LockSolution) error {
 	if vendorRes != nil {
 		if err := vendorRes.WriteFiles(bundleRoot); err != nil {
 			return err
 		}
 	}
-	active := make(map[string]bool, len(newDeps))
-	for _, nd := range newDeps {
-		if slashPath, _, ok := cleanVendorPath(nd.VendoredAt); ok {
+	return PruneVendored(bundleRoot, oldSolutions, newSolutions)
+}
+
+// PruneVendored removes the vendored files and directories of oldSolutions
+// that no entry of newSolutions references any more. A path still used by
+// another alias stays.
+func PruneVendored(bundleRoot string, oldSolutions, newSolutions map[string]LockSolution) error {
+	active := make(map[string]bool, len(newSolutions))
+	for _, ns := range newSolutions {
+		if slashPath, _, ok := cleanVendorPath(ns.VendoredAt); ok {
 			active[slashPath] = true
 		}
 	}
 	var toRemove []string
-	for _, od := range oldDeps {
-		if slashPath, subRel, ok := cleanVendorPath(od.VendoredAt); ok && !active[slashPath] {
+	for _, alias := range slices.Sorted(maps.Keys(oldSolutions)) {
+		if slashPath, subRel, ok := cleanVendorPath(oldSolutions[alias].VendoredAt); ok && !active[slashPath] {
 			toRemove = append(toRemove, subRel)
 		}
 	}
@@ -520,60 +571,141 @@ func syncVendorDir(bundleRoot string, vendorRes *VendorResult, oldDeps, newDeps 
 	}
 	defer vRoot.Close()
 	for _, subRel := range toRemove {
-		if rmErr := vRoot.Remove(subRel); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+		if rmErr := vRoot.RemoveAll(subRel); rmErr != nil {
 			return fmt.Errorf("removing pruned vendored file %s: %w", subRel, rmErr)
 		}
 	}
 	return nil
 }
 
-// CatalogChainAdapter adapts any catalog.Catalog to the CatalogFetcher interface.
+// CatalogChainAdapter implements SolutionResolver over a catalog chain.
+// Versions are listed across every catalog of the chain; a chosen version is
+// fetched by a catalog.SolutionFetcher that searches the chain's solution
+// catalogs in the chain's priority order and caches what it pulls in the local
+// catalog verbatim, bundle and lock layers included. Build it with
+// NewCatalogChainAdapter.
 type CatalogChainAdapter struct {
-	Catalog      catalog.Catalog
-	LocalCatalog *catalog.LocalCatalog
+	chain       *catalog.ChainCatalog
+	fetcher     *catalog.SolutionFetcher
+	searchOrder []catalog.SearchSource
+	localName   string
+	remoteNames map[string]string // remote canonical ID -> catalog name
+	index       *catalogindex.Index
+	noCache     bool
+	mode        catalog.ChainMode // zero value: catalog.ChainModeStrict
 }
 
-// FetchSolution retrieves a solution by name[@version] from the catalog chain.
-func (a *CatalogChainAdapter) FetchSolution(ctx context.Context, nameWithVersion string) ([]byte, catalog.ArtifactInfo, error) {
-	if a == nil || a.Catalog == nil {
-		return nil, catalog.ArtifactInfo{}, fmt.Errorf("catalog is nil")
+// CatalogChainAdapterOption configures a CatalogChainAdapter.
+type CatalogChainAdapterOption func(*CatalogChainAdapter)
+
+// WithoutSolutionCache makes the adapter neither read cached copies of remote
+// solutions nor cache what it pulls, so a dry run leaves the local catalog
+// untouched. Local builds are still served.
+func WithoutSolutionCache() CatalogChainAdapterOption {
+	return func(a *CatalogChainAdapter) { a.noCache = true }
+}
+
+// WithAdapterChainMode sets how the adapter's search moves past a catalog that
+// fails. The default, catalog.ChainModeStrict, moves on only when a catalog
+// reports the solution not found; catalog.ChainModeBestEffort also moves on
+// past a remote catalog that fails (see catalog.WithSolutionChainMode). The
+// chain's own mode is not inherited.
+func WithAdapterChainMode(mode catalog.ChainMode) CatalogChainAdapterOption {
+	return func(a *CatalogChainAdapter) { a.mode = mode }
+}
+
+// NewCatalogChainAdapter returns an adapter that lists versions across chain
+// and fetches them from chain's solution catalogs. local serves local builds
+// and receives cached copies of pulled solutions; it should be the local
+// catalog chain was built with.
+func NewCatalogChainAdapter(chain *catalog.ChainCatalog, local *catalog.LocalCatalog, opts ...CatalogChainAdapterOption) (*CatalogChainAdapter, error) {
+	if chain == nil {
+		return nil, fmt.Errorf("catalog chain is nil")
 	}
-	ref, err := catalog.ParseReference(catalog.ArtifactKindSolution, nameWithVersion)
+	if local == nil {
+		return nil, fmt.Errorf("local catalog is nil")
+	}
+	sources, err := catalog.ChainSolutionSources(chain)
 	if err != nil {
-		return nil, catalog.ArtifactInfo{}, fmt.Errorf("invalid reference %q: %w", nameWithVersion, err)
+		return nil, fmt.Errorf("building solution search order: %w", err)
 	}
-	content, info, err := a.Catalog.Fetch(ctx, ref)
-	if err != nil {
-		return nil, catalog.ArtifactInfo{}, err
+	a := &CatalogChainAdapter{
+		chain:       chain,
+		localName:   local.Name(),
+		remoteNames: make(map[string]string, len(sources)),
+		index:       catalogindex.FromCatalogs(chain.Catalogs()),
 	}
-	if canonical := cmp.Or(info.Canonical, info.Reference.Remote); a.LocalCatalog != nil &&
-		info.Reference.Version != nil && canonical != "" && info.Catalog != "" && !strings.EqualFold(info.Catalog, a.LocalCatalog.Name()) {
-		cacheRef := info.Reference
-		cacheRef.Remote, cacheRef.Built = canonical, false
-		ann := catalog.NewAnnotationBuilder().Set(catalog.AnnotationSource, "auto-cached").
-			Set(catalog.AnnotationOrigin, "auto-cached from "+info.Catalog).
-			Set(catalog.AnnotationSourceCanonical, canonical).Build()
-		if _, sErr := a.LocalCatalog.Store(ctx, cacheRef, content, nil, ann, true); sErr != nil {
-			logger.FromContext(ctx).V(1).Info("failed to auto-cache remote solution locally (non-fatal)", "name", cacheRef.Name, "error", sErr)
+	var remotes []catalog.SolutionRemote
+	for _, src := range sources {
+		a.searchOrder = append(a.searchOrder, src.Search)
+		if src.Remote != nil {
+			remotes = append(remotes, src.Remote)
+			a.remoteNames[src.Remote.CanonicalID()] = src.Name
 		}
 	}
-	return content, info, nil
+	for _, opt := range opts {
+		opt(a)
+	}
+	a.fetcher = catalog.NewSolutionFetcher(catalog.NewLocalSolutionStore(local), "", remotes,
+		catalog.WithSolutionChainMode(a.mode))
+	return a, nil
+}
+
+// servedBy returns the name of the catalog that served ref.
+func (a *CatalogChainAdapter) servedBy(ref catalog.Reference) string {
+	if ref.Remote == "" {
+		return a.localName
+	}
+	return cmp.Or(a.remoteNames[ref.Remote], ref.Remote)
+}
+
+// FetchParts fetches a solution's parts. A ref naming no origin searches the
+// chain's solution catalogs in priority order unless opts set another search
+// order. Catalog names the catalog that served it.
+func (a *CatalogChainAdapter) FetchParts(ctx context.Context, ref catalog.Reference, opts ...catalog.FetchOption) (*FetchedParts, error) {
+	if a == nil || a.fetcher == nil {
+		return nil, fmt.Errorf("catalog adapter is not initialized")
+	}
+	fetchOpts := make([]catalog.FetchOption, 0, len(opts)+2)
+	fetchOpts = append(fetchOpts, catalog.WithSearchOrder(a.searchOrder...))
+	if a.noCache {
+		fetchOpts = append(fetchOpts, catalog.WithNoCache())
+	}
+	fetchOpts = append(fetchOpts, opts...)
+	parts, err := a.fetcher.FetchSolution(ctx, ref, fetchOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return &FetchedParts{SolutionParts: parts, Catalog: a.servedBy(parts.Ref)}, nil
+}
+
+// ConfiguredRemote maps a registry (canonical ID, or any form the catalog
+// index accepts) to a configured remote solution catalog.
+func (a *CatalogChainAdapter) ConfiguredRemote(origin string) (remoteID, catalogName string, ok bool) {
+	if a == nil || origin == "" {
+		return "", "", false
+	}
+	if name, found := a.remoteNames[origin]; found {
+		return origin, name, true
+	}
+	alias, found := a.index.AliasForRegistry(origin)
+	if !found {
+		return "", "", false
+	}
+	for id, name := range a.remoteNames {
+		if strings.EqualFold(name, alias) {
+			return id, name, true
+		}
+	}
+	return "", "", false
 }
 
 // ListSolutions returns all available versions of a named solution artifact from the catalog chain.
 func (a *CatalogChainAdapter) ListSolutions(ctx context.Context, name string) ([]catalog.ArtifactInfo, error) {
-	if a == nil || a.Catalog == nil {
-		return nil, fmt.Errorf("catalog is nil")
+	if a == nil || a.chain == nil {
+		return nil, fmt.Errorf("catalog adapter is not initialized")
 	}
-	return a.Catalog.List(ctx, catalog.ArtifactKindSolution, name)
-}
-
-// ExtractVersionFromRef extracts the version part after the last '@' in a catalog reference.
-func ExtractVersionFromRef(ref string) string {
-	if idx := strings.LastIndex(ref, "@"); idx >= 0 {
-		return ref[idx+1:]
-	}
-	return "latest"
+	return a.chain.List(ctx, catalog.ArtifactKindSolution, name)
 }
 
 // TruncateDigest truncates a digest string for display purposes.

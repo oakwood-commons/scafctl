@@ -39,7 +39,7 @@ func (p *Packager) provenance() string {
 // and checks the bundle is complete, so an incomplete artifact is never
 // stored.
 func (p *Packager) verifyStaged(ctx context.Context, st *pipelineState) (bool, error) {
-	vr, err := verifyArtifact(ctx, st.staged)
+	vr, err := verifyArtifact(ctx, st.staged, st.lock)
 	if err != nil {
 		return false, err
 	}
@@ -48,8 +48,8 @@ func (p *Packager) verifyStaged(ctx context.Context, st *pipelineState) (bool, e
 }
 
 // verifyArtifact verifies the bundle of a staged artifact against its
-// solution document.
-func verifyArtifact(ctx context.Context, staged *stagedArtifact) (*bundler.VerifyResult, error) {
+// solution document; lock is the artifact's lock (nil when it has none).
+func verifyArtifact(ctx context.Context, staged *stagedArtifact, lock *bundler.LockFile) (*bundler.VerifyResult, error) {
 	doc, bundle, err := staged.read(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("reading built artifact for verification: %w", err)
@@ -58,7 +58,7 @@ func verifyArtifact(ctx context.Context, staged *stagedArtifact) (*bundler.Verif
 	if err := sol.LoadFromBytes(doc); err != nil {
 		return nil, fmt.Errorf("parsing built solution for verification: %w", err)
 	}
-	vr, err := bundler.VerifyBundle(ctx, &sol, bundle, *logger.FromContext(ctx))
+	vr, err := bundler.VerifyBundle(ctx, &sol, bundle, *logger.FromContext(ctx), bundler.WithVerifyLock(lock), bundler.WithVerifyRequireLock())
 	if err != nil {
 		return nil, fmt.Errorf("verifying built bundle: %w", err)
 	}

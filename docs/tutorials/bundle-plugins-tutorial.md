@@ -223,6 +223,9 @@ scafctl lock update
 # Upgrade a single plugin while keeping all other lock entries pinned as-is
 scafctl lock update --dependency exec
 
+# Re-resolve one sub-solution by its bundle.solutions alias
+scafctl lock update --dependency deploy-to-k8s
+
 # Disambiguate when a provider and auth-handler share the same short name
 scafctl lock update --dependency auth-handler/github
 
@@ -234,7 +237,7 @@ scafctl lock update --pre-release
 pull-through cache fallbacks for remote plugins and sub-solutions while still
 honoring locally built artifacts), respects `source.registry`, `source.built`,
 short-name catalog chain priority, and active plugin signature policies, writes
-updated sub-solution files and prunes superseded vendor files (with `--lock-only`
+updated sub-solution directories under `.scafctl/vendor/` and prunes superseded ones (with `--lock-only`
 pins materialized automatically on the next `scafctl package solution` build),
 and leaves `solution.lock` untouched when every dependency is already up to date.
 

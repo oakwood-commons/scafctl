@@ -6,6 +6,17 @@ metadata:
   version: 1.0.0
   description: Tests nested bundle support — sub-solutions with their own file dependencies
 
+# A path child cannot declare sub-solutions, so the root declares the deeper
+# grandchild directly. Each child still resolves files against its own directory.
+bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./sub/child.yaml
+    - name: grandchild
+      source:
+        path: ./sub/grandsub/grandchild.yaml
+
 spec:
   resolvers:
     # Parent reads a local file — file provider returns {content, path, size}
@@ -24,7 +35,16 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: "./sub/child.yaml"
+              source: child
+
+    # Path child two directories down, with its own file dependency
+    grandchild-result:
+      type: any
+      resolve:
+        with:
+          - provider: solution
+            inputs:
+              source: grandchild
 
   testing:
     config:
@@ -67,10 +87,10 @@ spec:
             message: "Child should resolve its own local template file"
 
       grandchild-file-resolved:
-        description: Verify 3-level nested grandchild resolves files against its own directory
+        description: Verify a deeper path child resolves files against its own directory
         extends: [_base]
         assertions:
-          - expression: '__output["child-result"].resolvers["grandchild-result"].status == "success"'
+          - expression: '__output["grandchild-result"].status == "success"'
             message: "Grandchild solution should succeed"
-          - expression: '__output["child-result"].resolvers["grandchild-result"].resolvers["grandchild-template"] == "grandchild template content"'
+          - expression: '__output["grandchild-result"].resolvers["grandchild-template"] == "grandchild template content"'
             message: "Grandchild should resolve its own local template file"

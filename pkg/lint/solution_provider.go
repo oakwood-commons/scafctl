@@ -16,9 +16,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/scafctl/pkg/action"
@@ -52,19 +54,16 @@ const (
 	ruleSolutionInputMissing     = "solution-input-missing"
 	ruleSolutionTargetUnknown    = "solution-target-unknown"
 
-	// maxChildCycleScanDepth bounds transitive child-solution cycle walks.
-	maxChildCycleScanDepth = 16
-
 	// maxCatalogMetadataBytes bounds OCI manifest and v2 bundle-manifest JSON reads.
 	maxCatalogMetadataBytes int64 = 4 * 1024 * 1024
 )
 
-var errChildCycle = errors.New("circular child solution reference")
-
-// lintChildSolutions validates 'provider: solution' steps across resolver
-// phases (resolve.with, transform.with, validate.with) and workflow sections
-// (workflow.actions, workflow.finally) strictly offline against statically
-// known child solutions (contained local files or local catalog entries).
+// lintChildSolutions checks bundle.solutions against the aliases solution
+// provider steps reference, then validates each 'provider: solution' step
+// across resolver phases (resolve.with, transform.with, validate.with) and
+// workflow sections (workflow.actions, workflow.finally) strictly offline
+// against the child its alias names: a contained source.path file, a vendored
+// copy pinned by solution.lock, or a local catalog entry.
 func lintChildSolutions(
 	ctx context.Context,
 	sol *solution.Solution,
@@ -82,6 +81,7 @@ func lintChildSolutions(
 	solutionDefaults := solutionPluginDefaults(sol)
 	analyzer := newChildSolutionAnalyzer(ctx, sol, filePath, registry)
 	defer analyzer.close()
+	analyzer.broken = analyzer.lintSolutionDependencies(sol, result)
 
 	resolveStepInputs := func(prov, callName string, stepInputs, stepArgs map[string]*spec.ValueRef) (map[string]*spec.ValueRef, bool) {
 		if prov == solutionProviderName {
@@ -166,9 +166,16 @@ func mergeStepDefaultsForLint(
 type childSolutionAnalyzer struct {
 	ctx       context.Context
 	binName   string
+	parent    *solution.Solution
 	parentDir string
-	parentKey string
 	lookup    resolver.DescriptorLookup
+
+	// broken lists the aliases whose bundle.solutions entry is invalid; their
+	// steps are not checked against a child.
+	broken map[string]bool
+
+	lockLoaded bool
+	lock       *bundler.LockFile
 
 	rootOpened bool
 	root       *os.Root
@@ -182,14 +189,13 @@ type childSolutionAnalyzer struct {
 	defaultOriginLoaded bool
 	defaultOrigin       string
 
-	cache          map[string]*cachedChildResult
-	scannedAtDepth map[string]int
+	// cache holds the resolved child of each alias.
+	cache map[string]*cachedChildResult
 }
 
 type cachedChildResult struct {
-	info         *childSolutionInfo
-	canonicalKey string
-	err          error
+	info *childSolutionInfo
+	err  error
 }
 
 type childSolutionInfo struct {
@@ -229,13 +235,12 @@ func newChildSolutionAnalyzer(
 	}
 
 	return &childSolutionAnalyzer{
-		ctx:            ctx,
-		binName:        effectiveBinaryName(ctx),
-		parentDir:      parentDir,
-		parentKey:      canonicalParentIdentity(sol, parentPath),
-		lookup:         lookup,
-		cache:          make(map[string]*cachedChildResult),
-		scannedAtDepth: make(map[string]int),
+		ctx:       ctx,
+		binName:   effectiveBinaryName(ctx),
+		parent:    sol,
+		parentDir: parentDir,
+		lookup:    lookup,
+		cache:     make(map[string]*cachedChildResult),
 	}
 }
 
@@ -286,32 +291,6 @@ func isLocalParentCandidate(p string) bool {
 	return err == nil && c.Kind == source.KindLocalFile
 }
 
-func canonicalParentIdentity(sol *solution.Solution, localParentPath string) string {
-	if localParentPath != "" {
-		if resolved, err := filepath.EvalSymlinks(localParentPath); err == nil {
-			return "file:" + filepath.Clean(resolved)
-		}
-		return "file:" + localParentPath
-	}
-	if sol != nil {
-		raw := sol.GetPath()
-		if ref, ok := strings.CutPrefix(raw, "catalog:local:"); ok && ref != "" {
-			if parsed, err := catalog.ParseReference(catalog.ArtifactKindSolution, ref); err == nil {
-				return canonicalCatalogIdentity(parsed)
-			}
-		}
-	}
-	return ""
-}
-
-func canonicalCatalogIdentity(ref catalog.Reference) string {
-	ver := ""
-	if ref.Version != nil {
-		ver = ref.Version.String()
-	}
-	return fmt.Sprintf("catalog:%s:%s:%s", ref.Remote, ref.Name, ver)
-}
-
 func (a *childSolutionAnalyzer) lintStep(
 	location string,
 	inputs map[string]*spec.ValueRef,
@@ -331,22 +310,20 @@ func (a *childSolutionAnalyzer) lintStep(
 		return
 	}
 
-	visited := make(map[string]bool, 4)
-	if a.parentKey != "" {
-		visited[a.parentKey] = true
+	// An undeclared or invalid alias is reported by the dependency rules.
+	dep, err := bundler.LookupSubSolution(a.parent, "", src, a.binName)
+	if err != nil || a.broken[dep.Name] {
+		return
 	}
 
-	childInfo, err := a.resolveChildOffline(src, a.parentDir, visited, 0)
+	childInfo, err := a.resolveChild(dep)
 	if err != nil {
-		if errors.Is(err, errChildCycle) {
-			return
-		}
 		result.addFinding(
 			SeverityInfo,
 			"provider",
 			location+".inputs.source",
-			fmt.Sprintf("child solution %q could not be resolved offline (%v); skipping child input and target checks", src, err),
-			a.unresolvedSourceSuggestion(src),
+			fmt.Sprintf("sub-solution %q could not be resolved offline (%v); skipping child input and target checks", src, err),
+			a.unresolvedSourceSuggestion(dep),
 			ruleSolutionSourceUnresolved,
 		)
 		return
@@ -362,21 +339,14 @@ func (a *childSolutionAnalyzer) lintStep(
 	a.lintChildInputs(location, src, inputs, isAction, childInfo, mismatchSeverity, result)
 }
 
-func (a *childSolutionAnalyzer) unresolvedSourceSuggestion(src string) string {
-	c, err := source.Classify(src)
-	if err != nil {
-		return "Fix the child solution reference syntax (use a relative file path within the solution directory or a valid 'name@version' catalog reference)"
+func (a *childSolutionAnalyzer) unresolvedSourceSuggestion(dep solution.SubSolution) string {
+	switch {
+	case dep.HasPath():
+		return "Verify source.path names a valid solution file inside the parent solution directory"
+	case dep.HasBuilt():
+		return fmt.Sprintf("Build %q into the local catalog ('%s package solution') so offline lint can validate its contract", dep.ArtifactName(), a.binName)
 	}
-	switch c.Kind {
-	case source.KindURL:
-		return fmt.Sprintf("URL child solutions are not fetched during offline lint; vendor or build the child solution into the local catalog ('%s build solution') or reference a local file", a.binName)
-	case source.KindLocalFile:
-		return "Verify the child solution file exists within the parent solution directory tree and contains valid Solution YAML"
-	case source.KindBareName, source.KindCatalogQualified, source.KindRemoteRef:
-		return fmt.Sprintf("Build or pull %q into the local catalog ('%s build solution' or '%s catalog pull') so offline lint can validate its contract", src, a.binName, a.binName)
-	case source.KindUnknown, source.KindAutoDiscover, source.KindStdin:
-	}
-	return "Provide a valid local file path or local catalog reference for 'inputs.source'"
+	return fmt.Sprintf("Vendor the sub-solution ('%s lock update') or pull %q into the local catalog ('%s catalog pull') so offline lint can validate its contract", a.binName, dep.ArtifactName(), a.binName)
 }
 
 func propagateErrorsIsLiteralFalse(vr *spec.ValueRef) bool {
@@ -387,34 +357,98 @@ func propagateErrorsIsLiteralFalse(vr *spec.ValueRef) bool {
 	return ok && !b
 }
 
-func (a *childSolutionAnalyzer) resolveChildOffline(
-	src string,
-	baseDir string,
-	visited map[string]bool,
-	depth int,
-) (*childSolutionInfo, error) {
-	if depth > maxChildCycleScanDepth {
-		return nil, errChildCycle
+// resolveChild loads the child dep names the way the runtime locates it, but
+// offline: a source.path file; else, with a matching solution.lock entry, the
+// vendored copy or the pinned version in the local catalog; else the
+// declaration resolved against the local catalog.
+func (a *childSolutionAnalyzer) resolveChild(dep solution.SubSolution) (*childSolutionInfo, error) {
+	if cached, ok := a.cache[dep.Name]; ok {
+		return cached.info, cached.err
 	}
 
-	c, err := source.Classify(src)
+	var (
+		childSol *solution.Solution
+		err      error
+	)
+	entry, locked := a.parentLock().FindSolution(dep.Name)
+	switch {
+	case dep.HasPath():
+		childSol, err = a.loadPathChild(dep.Source.Path)
+	case locked && bundler.LockEntryMatches(dep, entry):
+		childSol, err = a.loadLockedChild(entry)
+	default:
+		childSol, err = a.loadDeclaredChild(dep)
+	}
+
+	cached := &cachedChildResult{err: err}
+	if err == nil {
+		cached.info = buildChildSolutionInfo(a.ctx, childSol, a.binName)
+	}
+	a.cache[dep.Name] = cached
+	return cached.info, cached.err
+}
+
+// parentLock returns the parent's solution.lock, or nil when it has none or
+// it cannot be read.
+func (a *childSolutionAnalyzer) parentLock() *bundler.LockFile {
+	if a.lockLoaded {
+		return a.lock
+	}
+	a.lockLoaded = true
+	if a.parentDir != "" {
+		a.lock, _ = bundler.LoadLockFile(filepath.Join(a.parentDir, bundler.DefaultLockFileName))
+	}
+	return a.lock
+}
+
+// loadPathChild loads a source.path child from inside the parent directory.
+func (a *childSolutionAnalyzer) loadPathChild(relPath string) (*solution.Solution, error) {
+	readFn, err := a.containedReadFile()
 	if err != nil {
 		return nil, err
 	}
-
-	switch c.Kind {
-	case source.KindLocalFile:
-		return a.loadLocalChild(c, baseDir, visited, depth)
-	case source.KindBareName, source.KindCatalogQualified, source.KindRemoteRef:
-		return a.loadCatalogChild(c, visited, depth)
-	case source.KindURL:
-		return nil, errors.New("network URL sources are skipped in offline mode")
-	case source.KindStdin:
-		return nil, errors.New("stdin ('-') is not a valid child solution source")
-	case source.KindUnknown, source.KindAutoDiscover:
-		return nil, errors.New("empty or unsupported child solution source")
+	file, err := bundler.ResolvePathChild(a.parentDir, a.parentDir, relPath,
+		bundler.WithSolutionPlanBinaryName(a.binName),
+		bundler.WithSolutionPlanReadFile(readFn),
+		bundler.WithSolutionPlanStat(a.containedStat),
+	)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("unsupported source kind %s", c.Kind)
+	return a.loadLocalChild(file)
+}
+
+// loadLockedChild loads the child a usable lock entry pins: its vendored copy
+// when present, otherwise the pinned version from the local catalog.
+func (a *childSolutionAnalyzer) loadLockedChild(entry bundler.LockSolution) (*solution.Solution, error) {
+	if entry.VendoredAt != "" && a.parentDir != "" {
+		file := filepath.Join(a.parentDir, filepath.FromSlash(entry.VendoredAt), bundler.VendoredSolutionFileName)
+		if _, err := a.containedStat(file); err == nil {
+			return a.loadLocalChild(file)
+		}
+	}
+	origin := entry.ResolvedCanonical // empty for a locally built child
+	return a.loadCatalogChild(entry.Name, entry.Version, []string{origin})
+}
+
+// loadDeclaredChild resolves an unlocked catalog dependency from its
+// declaration against the local catalog: built and registry origins search
+// only their own entries; a short name takes the highest matching version
+// built locally or cached from the default catalog.
+func (a *childSolutionAnalyzer) loadDeclaredChild(dep solution.SubSolution) (*solution.Solution, error) {
+	var origins []string
+	switch {
+	case dep.HasBuilt():
+		origins = []string{""}
+	case dep.HasRegistry():
+		origins = []string{dep.Source.Registry}
+	default:
+		origins = []string{""}
+		if def := a.defaultCatalogOrigin(); def != "" {
+			origins = append(origins, def)
+		}
+	}
+	return a.loadCatalogChild(dep.ArtifactName(), dep.Version, origins)
 }
 
 func (a *childSolutionAnalyzer) ensureRoot() (*os.Root, error) {
@@ -435,12 +469,10 @@ func (a *childSolutionAnalyzer) containedReadFile() (fs.ReadFileFunc, error) {
 	if err != nil {
 		return nil, err
 	}
-	parentDir := a.parentDir
 	return func(targetPath string) ([]byte, error) {
-		cleanTarget := filepath.Clean(targetPath)
-		rel, relErr := filepath.Rel(parentDir, cleanTarget)
-		if relErr != nil || strings.Contains(rel, "..") || !filepath.IsLocal(rel) {
-			return nil, fmt.Errorf("path %q escapes parent solution directory", targetPath)
+		rel, relErr := a.relToParent(targetPath)
+		if relErr != nil {
+			return nil, relErr
 		}
 		fi, statErr := root.Stat(rel)
 		if statErr != nil {
@@ -456,91 +488,47 @@ func (a *childSolutionAnalyzer) containedReadFile() (fs.ReadFileFunc, error) {
 	}, nil
 }
 
-func (a *childSolutionAnalyzer) loadLocalChild(
-	c source.Classification,
-	baseDir string,
-	visited map[string]bool,
-	depth int,
-) (*childSolutionInfo, error) {
-	if a.parentDir == "" || baseDir == "" {
-		return nil, errors.New("parent solution has no local filesystem directory")
+// relToParent returns targetPath relative to the parent directory, failing
+// when it lies outside it.
+func (a *childSolutionAnalyzer) relToParent(targetPath string) (string, error) {
+	rel, err := filepath.Rel(a.parentDir, filepath.Clean(targetPath))
+	if err != nil || strings.Contains(rel, "..") || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("path %q escapes parent solution directory", targetPath)
 	}
-	if strings.HasPrefix(c.Ref, "~") {
-		return nil, fmt.Errorf("home-relative path %q is outside parent solution directory", c.Ref)
-	}
+	return rel, nil
+}
 
-	var candidate string
-	if filepath.IsAbs(c.Ref) || scafpath.HasWindowsDrivePrefix(c.Ref) || strings.HasPrefix(c.Ref, "/") || strings.HasPrefix(c.Ref, "\\") {
-		candidate = filepath.Clean(c.Ref)
-	} else {
-		candidate = filepath.Join(baseDir, filepath.FromSlash(c.Ref))
-		candidate = filepath.Clean(candidate)
+// loadLocalChild loads the solution file at the absolute path file, which
+// must be a regular file inside the parent directory. Every read, compose
+// fragments included, goes through the parent directory's os.Root, so
+// escaping symlinks, directories, FIFOs, and oversized files are rejected.
+func (a *childSolutionAnalyzer) loadLocalChild(file string) (*solution.Solution, error) {
+	relToRoot, err := a.relToParent(file)
+	if err != nil {
+		return nil, err
 	}
-
-	relToRoot, relErr := filepath.Rel(a.parentDir, candidate)
-	if relErr != nil || strings.Contains(relToRoot, "..") || !filepath.IsLocal(relToRoot) {
-		return nil, fmt.Errorf("path %q escapes parent solution directory", c.Ref)
+	root, err := a.ensureRoot()
+	if err != nil {
+		return nil, err
 	}
-
-	// Enforce kernel-level os.Root containment and regular-file bounds BEFORE
-	// touching host paths via EvalSymlinks so escaping symlinks, directories,
-	// FIFOs, and oversized files are rejected inside the root handle.
-	root, rootErr := a.ensureRoot()
-	if rootErr != nil {
-		return nil, rootErr
-	}
-	fi, statErr := root.Stat(relToRoot)
-	if statErr != nil {
-		return nil, statErr
-	}
-	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("path %q is not a regular file", c.Ref)
-	}
-	if fi.Size() > bundler.DefaultMaxBundleSize {
-		return nil, bundler.ErrBundleTooLarge
-	}
-
-	canonicalKey := "file:" + candidate
-	if resolved, evalErr := filepath.EvalSymlinks(candidate); evalErr == nil {
-		canonicalKey = "file:" + filepath.Clean(resolved)
-	}
-	if visited[canonicalKey] {
-		return nil, errChildCycle
-	}
-
-	if cached, ok := a.cache[canonicalKey]; ok {
-		if cached.err != nil {
-			return nil, cached.err
-		}
-		a.walkDescendantCycles(cached.info.sol, filepath.Dir(candidate), visited, canonicalKey, depth+1)
-		return cached.info, nil
-	}
-
 	readFn, err := a.containedReadFile()
 	if err != nil {
-		a.cache[canonicalKey] = &cachedChildResult{err: err}
+		return nil, err
+	}
+	c, err := source.Classify(file)
+	if err != nil {
 		return nil, err
 	}
 
 	loader := load.NewFileLoader(load.WithLenient(), load.WithParseOnly(), load.WithReadFile(readFn))
-	loadCtx := provider.WithWorkingDirectory(a.ctx, baseDir)
-	ms, loadErr := loader.Load(loadCtx, c)
-	if loadErr != nil {
-		a.cache[canonicalKey] = &cachedChildResult{err: loadErr}
-		return nil, loadErr
+	ms, err := loader.Load(provider.WithWorkingDirectory(a.ctx, filepath.Dir(file)), c)
+	if err != nil {
+		return nil, err
 	}
-
-	if len(ms.Solution.Compose) > 0 {
-		if compErr := composeFromRoot(ms.Solution, root, relToRoot); compErr != nil {
-			a.cache[canonicalKey] = &cachedChildResult{err: compErr}
-			return nil, compErr
-		}
+	if err := composeFromRoot(ms.Solution, root, relToRoot); err != nil {
+		return nil, err
 	}
-
-	info := buildChildSolutionInfo(a.ctx, ms.Solution, a.binName)
-	a.cache[canonicalKey] = &cachedChildResult{info: info, canonicalKey: canonicalKey}
-	a.walkDescendantCycles(ms.Solution, filepath.Dir(candidate), visited, canonicalKey, depth+1)
-	return info, nil
+	return ms.Solution, nil
 }
 
 // composeFromRoot merges childSol.Compose fragments strictly through root so
@@ -716,95 +704,57 @@ func (a *childSolutionAnalyzer) ensureLocalCatalog() (*catalog.LocalCatalog, err
 	return a.localCat, nil
 }
 
-func (a *childSolutionAnalyzer) loadCatalogChild(
-	c source.Classification,
-	visited map[string]bool,
-	depth int,
-) (*childSolutionInfo, error) {
-	ref, err := parseOfflineCatalogReference(c)
-	if err != nil {
-		return nil, err
-	}
-
-	cacheLookupKey := fmt.Sprintf("catreq:%d:%s:%s:%s", c.Kind, c.Catalog, c.Ref, c.Version)
-	if cached, ok := a.cache[cacheLookupKey]; ok {
-		if cached.err != nil {
-			return nil, cached.err
-		}
-		idKey := cached.canonicalKey
-		if idKey == "" {
-			idKey = canonicalCatalogIdentity(ref)
-		}
-		if visited[idKey] {
-			return nil, errChildCycle
-		}
-		a.walkDescendantCycles(cached.info.sol, "", visited, idKey, depth+1)
-		return cached.info, nil
-	}
-
+// loadCatalogChild loads the highest local catalog version of name that
+// matches version and comes from one of origins ("" is the locally built
+// copy). A tie goes to the earlier origin.
+func (a *childSolutionAnalyzer) loadCatalogChild(name, version string, origins []string) (*solution.Solution, error) {
 	localCat, err := a.ensureLocalCatalog()
 	if err != nil {
-		a.cache[cacheLookupKey] = &cachedChildResult{err: err}
 		return nil, err
 	}
 
-	servedInfo, resolveErr := a.resolveFromLocalCatalogOnly(localCat, c.Kind, ref)
-	if resolveErr != nil {
-		a.cache[cacheLookupKey] = &cachedChildResult{err: resolveErr}
-		return nil, resolveErr
-	}
-
-	servedKey := canonicalCatalogIdentity(servedInfo.Reference)
-	if visited[servedKey] {
-		return nil, errChildCycle
-	}
-
-	childSol, loadErr := loadBoundedCatalogSolution(a.catRoot, servedInfo, c.Ref)
-	if loadErr != nil {
-		a.cache[cacheLookupKey] = &cachedChildResult{err: loadErr}
-		return nil, loadErr
-	}
-
-	info := buildChildSolutionInfo(a.ctx, childSol, a.binName)
-	a.cache[cacheLookupKey] = &cachedChildResult{info: info, canonicalKey: servedKey}
-	a.walkDescendantCycles(childSol, "", visited, servedKey, depth+1)
-	return info, nil
-}
-
-func parseOfflineCatalogReference(c source.Classification) (catalog.Reference, error) {
-	switch c.Kind {
-	case source.KindBareName:
-		return catalog.ParseReference(catalog.ArtifactKindSolution, c.Ref)
-	case source.KindCatalogQualified:
-		if !strings.EqualFold(c.Catalog, catalog.LocalCatalogName) {
-			return catalog.Reference{}, fmt.Errorf("remote catalog %q cannot be queried in offline mode", c.Catalog)
-		}
-		ref, err := catalog.ParseReference(catalog.ArtifactKindSolution, c.Ref)
+	var constraint *semver.Constraints
+	if version != "" && !strings.EqualFold(version, "latest") {
+		constraint, err = semver.NewConstraint(version)
 		if err != nil {
-			return catalog.Reference{}, err
+			return nil, fmt.Errorf("invalid version constraint %q: %w", version, err)
 		}
-		ref.Built = true
-		return ref, nil
-	case source.KindRemoteRef:
-		rr, err := catalog.ParseRemoteReference(c.Ref)
-		if err != nil {
-			return catalog.Reference{}, err
-		}
-		if rr.Kind != "" && rr.Kind != catalog.ArtifactKindSolution {
-			return catalog.Reference{}, fmt.Errorf("reference %q is a %s, not a solution", c.Ref, rr.Kind)
-		}
-		ref, err := rr.ToReference()
-		if err != nil {
-			return catalog.Reference{}, err
-		}
-		ref.Kind = catalog.ArtifactKindSolution
-		if !catalog.IsValidName(ref.Name) {
-			return catalog.Reference{}, fmt.Errorf("invalid solution name %q", ref.Name)
-		}
-		return ref, nil
-	case source.KindUnknown, source.KindAutoDiscover, source.KindStdin, source.KindURL, source.KindLocalFile:
+		constraint.IncludePrerelease = catalog.IncludePreReleaseFromContext(a.ctx)
 	}
-	return catalog.Reference{}, fmt.Errorf("unsupported catalog source kind %s", c.Kind)
+	infos, err := localCat.List(a.ctx, catalog.ArtifactKindSolution, name)
+	if err != nil {
+		return nil, err
+	}
+
+	includePre := catalog.IncludePreReleaseFromContext(a.ctx)
+	var (
+		best     catalog.ArtifactInfo
+		bestRank = -1
+	)
+	for _, info := range infos {
+		ver := info.Reference.Version
+		rank := slices.Index(origins, info.Reference.Remote)
+		if ver == nil || rank < 0 {
+			continue
+		}
+		if constraint == nil {
+			if catalog.IsPreRelease(ver) && !includePre {
+				continue
+			}
+		} else if !constraint.Check(ver) {
+			continue
+		}
+		if bestRank < 0 || ver.GreaterThan(best.Reference.Version) || (ver.Equal(best.Reference.Version) && rank < bestRank) {
+			best, bestRank = info, rank
+		}
+	}
+	if bestRank < 0 {
+		return nil, &catalog.ArtifactNotFoundError{
+			Reference: catalog.Reference{Kind: catalog.ArtifactKindSolution, Name: name},
+			Catalog:   catalog.LocalCatalogName,
+		}
+	}
+	return loadBoundedCatalogSolution(a.catRoot, best, best.Reference.String())
 }
 
 func (a *childSolutionAnalyzer) defaultCatalogOrigin() string {
@@ -851,38 +801,6 @@ func (a *childSolutionAnalyzer) defaultCatalogOrigin() string {
 	id, _ := idx.RegistryForAlias(alias)
 	a.defaultOrigin = id
 	return a.defaultOrigin
-}
-
-func (a *childSolutionAnalyzer) resolveFromLocalCatalogOnly(
-	localCat *catalog.LocalCatalog,
-	kind source.Kind,
-	ref catalog.Reference,
-) (catalog.ArtifactInfo, error) {
-	if kind == source.KindBareName {
-		// Match runtime SolutionFetcher.fetchBare precedence: prefer a locally
-		// built artifact first, then consult only the configured default remote's
-		// cached artifact (never an unrelated cached remote).
-		builtRef := ref
-		builtRef.Built = true
-		builtRef.Remote = ""
-		info, err := localCat.Resolve(a.ctx, builtRef)
-		if err == nil {
-			return info, nil
-		}
-		if !catalog.IsNotFound(err) {
-			return catalog.ArtifactInfo{}, err
-		}
-
-		defaultOrigin := a.defaultCatalogOrigin()
-		if defaultOrigin == "" {
-			return catalog.ArtifactInfo{}, fmt.Errorf("solution %s is not built locally and no default catalog is configured: %w", ref, err)
-		}
-		remoteRef := ref
-		remoteRef.Built = false
-		remoteRef.Remote = defaultOrigin
-		return localCat.Resolve(a.ctx, remoteRef)
-	}
-	return localCat.Resolve(a.ctx, ref)
 }
 
 type inMemoryComposePart struct {
@@ -1304,75 +1222,6 @@ func mergeInMemoryComposePart(dst *solution.Solution, part *inMemoryComposePart,
 		}
 	}
 	return nil
-}
-
-// walkDescendantCycles traverses static child solution references in childSol
-// using a scoped visited set and per-node depth memoization so cyclic or
-// diamond child graphs terminate in linear time without emitting child-internal
-// lint findings on the parent.
-func (a *childSolutionAnalyzer) walkDescendantCycles(
-	childSol *solution.Solution,
-	childDir string,
-	visited map[string]bool,
-	currentKey string,
-	depth int,
-) {
-	if childSol == nil || depth > maxChildCycleScanDepth || visited[currentKey] {
-		return
-	}
-	if prevDepth, ok := a.scannedAtDepth[currentKey]; ok && prevDepth <= depth {
-		return
-	}
-	a.scannedAtDepth[currentKey] = depth
-
-	nextVisited := make(map[string]bool, len(visited)+1)
-	for k, v := range visited {
-		nextVisited[k] = v
-	}
-	nextVisited[currentKey] = true
-
-	checkStep := func(prov, callName string, inputs, args map[string]*spec.ValueRef) {
-		var effInputs map[string]*spec.ValueRef
-		switch {
-		case prov == solutionProviderName:
-			effInputs = inputs
-		case prov == "" && callName != "" && childSol.Spec.Calls != nil:
-			if def := childSol.Spec.Calls[callName]; def != nil && def.Provider == solutionProviderName {
-				effInputs = bindCallInputsForLint(def, args)
-			}
-		}
-		if len(effInputs) == 0 {
-			return
-		}
-		srcRef := effInputs["source"]
-		if !inspect.IsLiteralValueRef(srcRef) {
-			return
-		}
-		src, ok := srcRef.Literal.(string)
-		if !ok || src == "" {
-			return
-		}
-		_, _ = a.resolveChildOffline(src, childDir, nextVisited, depth)
-	}
-
-	_ = walk.Walk(childSol, &walk.Visitor{
-		ProviderSource: func(_ string, ps *resolver.ProviderSource) error {
-			checkStep(ps.Provider, ps.Call, ps.Inputs, ps.Args)
-			return nil
-		},
-		ProviderTransform: func(_ string, pt *resolver.ProviderTransform) error {
-			checkStep(pt.Provider, pt.Call, pt.Inputs, pt.Args)
-			return nil
-		},
-		ProviderValidation: func(_ string, pv *resolver.ProviderValidation) error {
-			checkStep(pv.Provider, pv.Call, pv.Inputs, pv.Args)
-			return nil
-		},
-		Action: func(_, _, _ string, act *action.Action) error {
-			checkStep(act.Provider, act.Call, act.Inputs, act.Args)
-			return nil
-		},
-	})
 }
 
 func buildChildSolutionInfo(ctx context.Context, sol *solution.Solution, binName string) *childSolutionInfo {

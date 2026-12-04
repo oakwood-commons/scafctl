@@ -29,11 +29,3 @@ spec:
           - provider: cel
             inputs:
               expression: "'hello from child'"
-
-    grandchild-result:
-      type: any
-      resolve:
-        with:
-          - provider: solution
-            inputs:
-              source: "./grandsub/grandchild.yaml"

@@ -248,7 +248,7 @@ func TestCollectPluginEntries(t *testing.T) {
 
 	got := collectPluginEntries([]solution.PluginDependency{
 		{Name: "terraform", Kind: solution.PluginKindProvider, Version: "latest", Catalog: official.CatalogName},
-		{Name: "x", Kind: solution.PluginKindProvider, Version: "^1.0.0", Source: &solution.PluginSource{Registry: "ghcr.io/acme", Artifact: "x-provider"}},
+		{Name: "x", Kind: solution.PluginKindProvider, Version: "^1.0.0", Source: &solution.DependencySource{Registry: "ghcr.io/acme", Artifact: "x-provider"}},
 	})
 	require.Len(t, got, 2)
 	assert.Equal(t, "terraform", got[0].Name)

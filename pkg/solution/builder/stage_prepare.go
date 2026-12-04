@@ -12,6 +12,7 @@ import (
 
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 )
@@ -43,28 +44,41 @@ func (p *Packager) reportCompose(_ context.Context, st *pipelineState) (bool, er
 	return false, nil
 }
 
-// discover finds the local files and catalog references to bundle.
+// checkSolutions matches every solution-provider reference to a
+// bundle.solutions entry and checks source.path children. It runs whether or
+// not the build bundles, so an undeclared alias always fails the build.
+// source.path resolves against the bundle root, like other bundled paths.
+func (p *Packager) checkSolutions(ctx context.Context, st *pipelineState) (bool, error) {
+	plan, err := bundler.PlanSolutionDeps(p.src.Solution, p.src.BundleRoot, p.src.BundleRoot,
+		bundler.WithSolutionPlanBinaryName(settings.BinaryNameFromContext(ctx)))
+	if err != nil {
+		return false, fmt.Errorf("invalid sub-solution dependencies:\n%w", err)
+	}
+	st.solutionDeps = plan
+	st.result.SolutionDeps = plan
+	return false, nil
+}
+
+// discover finds the local files to bundle.
 func (p *Packager) discover(ctx context.Context, st *pipelineState) (bool, error) {
-	discovery, err := discoverBundleFiles(p.src.Solution, p.src.BundleRoot)
+	discovery, err := discoverBundleFiles(p.src.Solution, p.src.BundleRoot, st.solutionDeps)
 	if err != nil {
 		return false, err
 	}
-	logger.FromContext(ctx).V(1).Info("discovered files",
-		"localFiles", len(discovery.LocalFiles),
-		"catalogRefs", len(discovery.CatalogRefs))
+	logger.FromContext(ctx).V(1).Info("discovered files", "localFiles", len(discovery.LocalFiles))
 	st.discovery = discovery
 	st.result.Build = &BuildResult{Discovery: discovery}
 	return false, nil
 }
 
 // discoverBundleFiles loads .scafctlignore and runs static analysis + glob
-// expansion from bundleRoot.
-func discoverBundleFiles(sol *solution.Solution, bundleRoot string) (*bundler.DiscoveryResult, error) {
+// expansion from bundleRoot, including the source.path children of plan.
+func discoverBundleFiles(sol *solution.Solution, bundleRoot string, plan *bundler.SolutionDepPlan) (*bundler.DiscoveryResult, error) {
 	ignoreChecker, err := bundler.LoadScafctlIgnore(bundleRoot)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load .scafctlignore: %w", err)
 	}
-	discovery, err := bundler.DiscoverFiles(sol, bundleRoot, bundler.WithIgnoreChecker(ignoreChecker))
+	discovery, err := bundler.DiscoverFiles(sol, bundleRoot, bundler.WithIgnoreChecker(ignoreChecker), bundler.WithSolutionPlan(plan))
 	if err != nil {
 		return nil, fmt.Errorf("failed to discover files: %w", err)
 	}

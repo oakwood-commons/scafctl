@@ -68,6 +68,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/profiler"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/solutionprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
@@ -285,6 +286,14 @@ type RootOptions struct {
 	// Embedders can supply a custom registry via official.NewRegistryFrom to
 	// extend or replace the default set.
 	OfficialProviders *official.Registry
+
+	// ChildRegistryBuilder overrides how the solution provider builds the
+	// provider registry for a child (sub-)solution. When nil, the built-in
+	// builder is used: the CLI binds each child's plugins against the root's
+	// composite registry, and the API server binds against its shared
+	// registry and plugin pool. Embedders can supply a builder to route child
+	// providers through their own registry or sandbox.
+	ChildRegistryBuilder solutionprovider.ChildRegistryBuilder
 
 	// OfficialAuthHandlers overrides the default official auth handler registry
 	// used for auto-resolution. When nil and DisableOfficialAuthHandlers is
@@ -1130,6 +1139,10 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 
 			if opts.MCPSkillSupplement != "" {
 				ctx = initconfig.WithSkillSupplement(ctx, opts.MCPSkillSupplement)
+			}
+
+			if opts.ChildRegistryBuilder != nil {
+				ctx = solutionprovider.WithChildRegistryBuilder(ctx, opts.ChildRegistryBuilder)
 			}
 
 			cCmd.SetContext(ctx)

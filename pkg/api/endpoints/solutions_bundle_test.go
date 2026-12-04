@@ -4,6 +4,7 @@
 package endpoints
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,8 +22,10 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/fileprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/solutionprovider"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
+	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
 )
@@ -256,6 +259,56 @@ func TestLoadAndPrepareSolution_ContextCarriesSolutionDirectory(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(execSettings["metadata"], &meta))
 	assert.Equal(t, prepare.EntrypointAPI, meta.Entrypoint)
+}
+
+func TestLoadAndPrepareSolution_AttachesChildScope(t *testing.T) {
+	t.Parallel()
+
+	t.Run("default builder binds children against the shared registry", func(t *testing.T) {
+		t.Parallel()
+		hctx := newExecHandlerContext(t, bundledMaterialized(t))
+
+		ctx, sol, _, release, err := loadAndPrepareSolution(t.Context(), hctx, "my-solution", "", "solution-render")
+		defer releaseFunc(release)
+		require.NoError(t, err)
+
+		scope := solutionprovider.ScopeFromContext(ctx)
+		require.NotNil(t, scope)
+		assert.Same(t, sol, scope.Solution)
+		dir, ok := provider.SolutionDirectoryFromContext(ctx)
+		require.True(t, ok)
+		assert.Equal(t, dir, scope.BundleRoot)
+		require.NotNil(t, scope.Build)
+		assert.Nil(t, scope.Catalog, "the API server cannot fetch unvendored catalog children")
+
+		lookup, childRelease, err := scope.Build(ctx, &solution.Solution{}, nil)
+		require.NoError(t, err)
+		if childRelease != nil {
+			defer childRelease()
+		}
+		assert.IsType(t, &apiExecutionRegistry{}, lookup, "children must be sandboxed like the root")
+	})
+
+	t.Run("embedder builder wins", func(t *testing.T) {
+		t.Parallel()
+		hctx := newExecHandlerContext(t, bundledMaterialized(t))
+		var called bool
+		custom := func(context.Context, *solution.Solution, *bundler.LockFile) (execute.ProviderLookup, func(), error) {
+			called = true
+			return nil, nil, nil
+		}
+		ctx := solutionprovider.WithChildRegistryBuilder(t.Context(), custom)
+
+		execCtx, _, _, release, err := loadAndPrepareSolution(ctx, hctx, "my-solution", "", "solution-render")
+		defer releaseFunc(release)
+		require.NoError(t, err)
+
+		scope := solutionprovider.ScopeFromContext(execCtx)
+		require.NotNil(t, scope)
+		_, _, err = scope.Build(ctx, &solution.Solution{}, nil)
+		require.NoError(t, err)
+		assert.True(t, called)
+	})
 }
 
 func TestLoadAndPrepareSolution_NoBundle_NoSolutionDirectory(t *testing.T) {

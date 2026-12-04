@@ -48,9 +48,6 @@ const (
 
 	// MaxShimHeaderBytes bounds how many bytes are scanned when inspecting a credential-helper shim.
 	MaxShimHeaderBytes = 512
-
-	// MaxVendoredFileBytes bounds vendored sub-solution files read during digest verification.
-	MaxVendoredFileBytes = 64 << 20
 )
 
 // ErrUnknownCategory is returned when --category names an unrecognized category.

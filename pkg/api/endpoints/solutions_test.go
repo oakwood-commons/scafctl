@@ -24,8 +24,12 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/lint"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/solutionprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
+	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
+	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
+	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
 	"github.com/oakwood-commons/scafctl/pkg/solution/providerdeps"
@@ -725,6 +729,7 @@ func TestHandleEnsureError_PluginSourceErrors(t *testing.T) {
 		{name: "unconfigured catalog", err: &prepare.UnconfiguredCatalogError{Registries: []string{"registry.example.com"}}, want: http.StatusForbidden},
 		{name: "undeclared provider", err: &prepare.UndeclaredProviderError{Providers: []string{"x"}}, want: http.StatusBadRequest},
 		{name: "official catalog disabled", err: fmt.Errorf("deps: %w", providerdeps.ErrOfficialCatalogDisabled), want: http.StatusForbidden},
+		{name: "invalid sub-solution", err: fmt.Errorf("sub-solution a: %w", solutionprovider.ErrSubSolution), want: http.StatusBadRequest},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -749,4 +754,75 @@ func TestHandleEnsureError_GenericFallsThroughToPoolMapping(t *testing.T) {
 	var statusErr huma.StatusError
 	require.ErrorAs(t, err, &statusErr)
 	assert.Equal(t, http.StatusBadGateway, statusErr.GetStatus())
+}
+
+// fakePrefetchPool is an ensureAndAcquire that also prefetches, recording the
+// deps it was asked to prefetch.
+type fakePrefetchPool struct {
+	fakeEnsureAndAcquire
+	got []solution.PluginDependency
+	err error
+}
+
+func (f *fakePrefetchPool) Prefetch(_ context.Context, deps []solution.PluginDependency) error {
+	f.got = append(f.got, deps...)
+	return f.err
+}
+
+func TestDenyPolicyAcquire_Prefetch(t *testing.T) {
+	t.Parallel()
+
+	denied, err := plugin.BuildDenyPolicy([]string{"git"}, nil)
+	require.NoError(t, err)
+	git := solution.PluginDependency{Name: "git", Kind: solution.PluginKindProvider, Version: "1.0.0"}
+	echo := solution.PluginDependency{Name: "echo", Kind: solution.PluginKindProvider, Version: "1.0.0"}
+	boom := errors.New("fetch failed")
+
+	t.Run("denied plugin is rejected before the pool", func(t *testing.T) {
+		t.Parallel()
+		inner := &fakePrefetchPool{}
+		d := &denyPolicyAcquire{inner: inner, policy: denied}
+		require.ErrorIs(t, d.Prefetch(t.Context(), []solution.PluginDependency{echo, git}), plugin.ErrPluginDenied)
+		assert.Empty(t, inner.got)
+	})
+
+	t.Run("allowed plugins are forwarded", func(t *testing.T) {
+		t.Parallel()
+		inner := &fakePrefetchPool{err: boom}
+		d := &denyPolicyAcquire{inner: inner, policy: denied}
+		require.ErrorIs(t, d.Prefetch(t.Context(), []solution.PluginDependency{echo}), boom)
+		assert.Equal(t, []solution.PluginDependency{echo}, inner.got)
+	})
+
+	t.Run("inner pool without prefetch", func(t *testing.T) {
+		t.Parallel()
+		d := &denyPolicyAcquire{inner: fakeEnsureAndAcquire{}, policy: denied}
+		require.NoError(t, d.Prefetch(t.Context(), []solution.PluginDependency{echo}))
+	})
+}
+
+func TestAPIChildEnsurer(t *testing.T) {
+	t.Parallel()
+
+	override := solutionprovider.ChildRegistryBuilder(func(context.Context, *solution.Solution, *bundler.LockFile) (execute.ProviderLookup, func(), error) {
+		return provider.NewRegistry(), func() {}, nil
+	})
+	hctx := &api.HandlerContext{CompositeRegistry: provider.NewCompositeRegistry()}
+
+	assert.Nil(t, apiChildEnsurer(t.Context(), nil, nil, nil, prepare.LockModeBestEffort), "no handler context")
+	assert.Nil(t, apiChildEnsurer(solutionprovider.WithChildRegistryBuilder(t.Context(), override), hctx, nil, nil, prepare.LockModeBestEffort),
+		"an embedder builder binds children, so only locate checks run")
+
+	pool := &fakePrefetchPool{}
+	ensure := apiChildEnsurer(t.Context(), hctx, catalogindex.FromConfig(&config.Config{}), pool, prepare.LockModeBestEffort)
+	require.NotNil(t, ensure)
+	child := &solution.Solution{}
+	child.Spec.Resolvers = map[string]*resolver.Resolver{"r": {
+		Name:    "r",
+		Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "echo"}}},
+	}}
+	child.Bundle.Plugins = []solution.PluginDependency{{Name: "echo", Kind: solution.PluginKindProvider, Version: "1.0.0", Catalog: "cat"}}
+	require.NoError(t, ensure(t.Context(), child, nil))
+	require.Len(t, pool.got, 1)
+	assert.Equal(t, "echo", pool.got[0].Name)
 }

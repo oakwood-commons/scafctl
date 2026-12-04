@@ -51,14 +51,6 @@ type FileEntry struct {
 	Source DiscoverySource
 }
 
-// CatalogRefEntry represents a catalog dependency to vendor.
-type CatalogRefEntry struct {
-	// Ref is the original catalog reference (e.g., "deploy-to-k8s@2.0.0").
-	Ref string
-	// VendorPath is the path within the bundle where the vendored artifact is stored.
-	VendorPath string
-}
-
 // UnmatchedInclude records a bundle.include glob pattern that matched zero
 // non-ignored bundled files during discovery.
 type UnmatchedInclude struct {
@@ -77,12 +69,10 @@ func (u UnmatchedInclude) String() string {
 	return fmt.Sprintf("pattern %q (in %s) matches no bundled files", u.Pattern, u.SolutionPath)
 }
 
-// DiscoveryResult contains all files and dependencies discovered during analysis.
+// DiscoveryResult contains all files discovered during analysis.
 type DiscoveryResult struct {
 	// LocalFiles are local file paths relative to the bundle root.
 	LocalFiles []FileEntry
-	// CatalogRefs are catalog references to vendor.
-	CatalogRefs []CatalogRefEntry
 	// UnmatchedIncludes lists bundle.include glob patterns (across the root and
 	// recursively discovered local sub-solutions) that matched zero files.
 	UnmatchedIncludes []UnmatchedInclude
@@ -99,6 +89,16 @@ type discoverConfig struct {
 	statFunc      func(string) (os.FileInfo, error)
 	readFile      func(string) ([]byte, error)
 	walkDir       func(root string, fn filepath.WalkFunc) error
+	plan          *SolutionDepPlan
+}
+
+// WithSolutionPlan bundles each source.path entry of plan with the root
+// solution and discovers the child's own files. Catalog entries are vendored
+// separately.
+func WithSolutionPlan(plan *SolutionDepPlan) DiscoverOption {
+	return func(c *discoverConfig) {
+		c.plan = plan
+	}
 }
 
 // WithIgnoreChecker sets a custom ignore checker for file exclusion.
@@ -130,12 +130,32 @@ func WithWalkDirFunc(fn func(string, filepath.WalkFunc) error) DiscoverOption {
 }
 
 // DiscoverFiles performs static analysis on a parsed (and composed) solution
-// to find local file references and catalog references, then combines them
-// with explicit bundle includes.
-//
-// Returns deduplicated lists of local files and catalog references.
+// to find local file references, then combines them with explicit bundle
+// includes and test files. It returns a deduplicated list of local files.
 func DiscoverFiles(sol *solution.Solution, bundleRoot string, opts ...DiscoverOption) (*DiscoveryResult, error) {
-	return discoverFilesRecursive(sol, bundleRoot, bundleRoot, "", nil, opts...)
+	if sol == nil {
+		return nil, fmt.Errorf("solution is nil")
+	}
+	d := newDiscoverer(bundleRoot, opts...)
+	if err := d.discover(sol, bundleRoot, "", d.cfg.plan.pathFiles()); err != nil {
+		return nil, err
+	}
+	return d.result, nil
+}
+
+// pathFiles returns the source.path child files of p, relative to the bundle
+// root. A nil plan has none.
+func (p *SolutionDepPlan) pathFiles() []string {
+	if p == nil {
+		return nil
+	}
+	var files []string
+	for _, e := range p.Entries {
+		if e.Origin == OriginPath && e.File != "" {
+			files = append(files, filepath.FromSlash(e.File))
+		}
+	}
+	return files
 }
 
 // LocalFileDependencies returns the paths, relative to the directory of
@@ -157,16 +177,19 @@ func LocalFileDependencies(sol *solution.Solution, solutionPath string) []string
 	return deps
 }
 
-// discoverFilesRecursive is the internal recursive implementation of DiscoverFiles.
-// parentBundleRoot is the top-level bundle root used for path normalization.
-// currentRoot is the directory containing the current solution being analyzed.
-// solRelPath is the sub-solution's path relative to parentBundleRoot (empty for root).
-// visitedPaths tracks already-visited solution files to detect circular references.
-func discoverFilesRecursive(sol *solution.Solution, parentBundleRoot, currentRoot, solRelPath string, visitedPaths map[string]bool, opts ...DiscoverOption) (*DiscoveryResult, error) {
-	if sol == nil {
-		return nil, fmt.Errorf("solution is nil")
-	}
+// globChars are the characters that make a path a glob pattern.
+const globChars = "*?[{"
 
+// discoverer accumulates the files of a solution and its source.path
+// children. Paths are recorded relative to root, the bundle root.
+type discoverer struct {
+	cfg    *discoverConfig
+	root   string
+	result *DiscoveryResult
+	seen   map[string]bool
+}
+
+func newDiscoverer(root string, opts ...DiscoverOption) *discoverer {
 	cfg := &discoverConfig{
 		ignoreChecker: &noopIgnoreChecker{},
 		statFunc:      os.Stat,
@@ -176,240 +199,133 @@ func discoverFilesRecursive(sol *solution.Solution, parentBundleRoot, currentRoo
 	for _, opt := range opts {
 		opt(cfg)
 	}
+	return &discoverer{cfg: cfg, root: root, result: &DiscoveryResult{}, seen: make(map[string]bool)}
+}
 
-	if visitedPaths == nil {
-		visitedPaths = make(map[string]bool)
-	}
-
-	result := &DiscoveryResult{}
-	seen := make(map[string]bool)
-
+// discover adds the files of sol, which lives in dir. solRelPath is the
+// solution file relative to the bundle root (empty for the root solution);
+// children are its source.path child files, relative to dir. A path child
+// cannot have children of its own, so the recursion is one level deep.
+func (d *discoverer) discover(sol *solution.Solution, dir, solRelPath string, children []string) error {
 	for _, dw := range DetectDynamicPaths(sol) {
 		if solRelPath != "" {
 			dw.Location = solRelPath + ":" + dw.Location
 		}
-		result.DynamicPaths = append(result.DynamicPaths, dw)
+		d.result.DynamicPaths = append(d.result.DynamicPaths, dw)
 	}
 
-	// Phase 1: Static analysis of provider inputs
-	staticFiles, catalogRefs := analyzeProviderInputs(sol)
-
-	// Separate local sub-solution files from other static files for recursive analysis.
-	subSolutionFiles := identifySubSolutionFiles(sol)
-	subSolutionSet := make(map[string]bool, len(subSolutionFiles))
-	for _, sf := range subSolutionFiles {
-		subSolutionSet[filepath.Clean(sf)] = true
+	for _, rel := range append(fileReadPaths(sol), children...) {
+		if err := d.add(dir, rel, StaticAnalysis); err != nil {
+			return fmt.Errorf("static analysis: %w", err)
+		}
 	}
+	for _, child := range children {
+		if err := d.discoverChild(dir, child); err != nil {
+			return err
+		}
+	}
+	if err := d.addIncludes(sol, dir, solRelPath); err != nil {
+		return err
+	}
+	d.addTestFiles(sol, dir)
+	return nil
+}
 
-	for _, relPath := range staticFiles {
-		// When analyzing a sub-solution, normalize paths relative to the parent bundle root.
-		normalizedPath := relPath
-		if currentRoot != parentBundleRoot {
-			relFromParent, err := filepath.Rel(parentBundleRoot, filepath.Join(currentRoot, relPath))
-			if err == nil {
-				normalizedPath = relFromParent
+// discoverChild adds the files of the child solution at dir/file. The child
+// file itself is already recorded, so an unreadable or invalid child adds
+// nothing more.
+func (d *discoverer) discoverChild(dir, file string) error {
+	abs := filepath.Join(dir, file)
+	child, ok := d.readSolution(abs)
+	if !ok {
+		return nil
+	}
+	if err := d.discover(child, filepath.Dir(abs), filepath.ToSlash(filepath.Clean(d.rebase(dir, file))), nil); err != nil {
+		return fmt.Errorf("recursive discovery of sub-solution %s: %w", file, err)
+	}
+	return nil
+}
+
+func (d *discoverer) readSolution(path string) (*solution.Solution, bool) {
+	content, err := d.cfg.readFile(path)
+	if err != nil {
+		return nil, false
+	}
+	var sol solution.Solution
+	if err := sol.UnmarshalFromBytes(content); err != nil {
+		return nil, false
+	}
+	return &sol, true
+}
+
+// addIncludes expands the bundle.include patterns of a solution in dir and
+// records globs that match nothing.
+func (d *discoverer) addIncludes(sol *solution.Solution, dir, solRelPath string) error {
+	for _, raw := range sol.Bundle.Include {
+		pattern := filepath.Clean(raw)
+		isGlob := strings.ContainsAny(pattern, globChars)
+		matches := []string{pattern}
+		if isGlob {
+			var err error
+			if matches, err = expandSingleGlob(dir, pattern, d.cfg); err != nil {
+				return fmt.Errorf("bundle.include expansion: failed to expand glob %q: %w", pattern, err)
 			}
 		}
-		if err := addFileEntry(result, seen, cfg, parentBundleRoot, normalizedPath, StaticAnalysis); err != nil {
-			return nil, fmt.Errorf("static analysis: %w", err)
+
+		matched := false
+		for _, rel := range matches {
+			p := d.rebase(dir, rel)
+			if err := addFileEntry(d.result, d.seen, d.cfg, d.root, p, ExplicitInclude); err != nil {
+				return fmt.Errorf("bundle.include: %w", err)
+			}
+			matched = matched || d.seen[filepath.ToSlash(filepath.Clean(p))]
+		}
+		if isGlob && !matched {
+			d.result.UnmatchedIncludes = append(d.result.UnmatchedIncludes, UnmatchedInclude{Pattern: raw, SolutionPath: solRelPath})
 		}
 	}
+	return nil
+}
 
-	// Deduplicate catalog refs
-	catalogSeen := make(map[string]bool)
-	for _, ref := range catalogRefs {
-		if !catalogSeen[ref.Ref] {
-			result.CatalogRefs = append(result.CatalogRefs, ref)
-			catalogSeen[ref.Ref] = true
-		}
+// addTestFiles adds the files of spec.testing.cases[*].files. Test files may
+// not exist yet and globs are validated at test time, so failures are skipped.
+func (d *discoverer) addTestFiles(sol *solution.Solution, dir string) {
+	if sol.Spec.Testing == nil {
+		return
 	}
-
-	// Phase 1b: Recursively discover files from local sub-solutions
-	for _, subPath := range subSolutionFiles {
-		absSubPath := filepath.Join(currentRoot, subPath)
-		cleanAbsSubPath := filepath.Clean(absSubPath)
-
-		// Circular reference detection
-		if visitedPaths[cleanAbsSubPath] {
-			return nil, fmt.Errorf("circular sub-solution reference detected: %s", subPath)
-		}
-		visitedPaths[cleanAbsSubPath] = true
-
-		// Read and parse the sub-solution
-		subContent, err := cfg.readFile(absSubPath)
-		if err != nil {
-			// Sub-solution file not found — already added as a file entry, skip recursive analysis
+	for _, tc := range sol.Spec.Testing.Cases {
+		if tc == nil {
 			continue
 		}
-
-		var subSol solution.Solution
-		if err := subSol.UnmarshalFromBytes(subContent); err != nil {
-			// Not a valid solution YAML — skip recursive analysis
-			continue
-		}
-
-		subRoot := filepath.Dir(absSubPath)
-		subRelPath := filepath.ToSlash(filepath.Clean(subPath))
-		if relSub, relErr := filepath.Rel(parentBundleRoot, absSubPath); relErr == nil {
-			subRelPath = filepath.ToSlash(filepath.Clean(relSub))
-		}
-		subResult, err := discoverFilesRecursive(&subSol, parentBundleRoot, subRoot, subRelPath, visitedPaths, opts...)
-		if err != nil {
-			return nil, fmt.Errorf("recursive discovery of sub-solution %s: %w", subPath, err)
-		}
-
-		// Merge sub-solution discovery results into parent results
-		for _, f := range subResult.LocalFiles {
-			if !seen[f.RelPath] {
-				seen[f.RelPath] = true
-				result.LocalFiles = append(result.LocalFiles, f)
-			}
-		}
-		for _, ref := range subResult.CatalogRefs {
-			if !catalogSeen[ref.Ref] {
-				catalogSeen[ref.Ref] = true
-				result.CatalogRefs = append(result.CatalogRefs, ref)
-			}
-		}
-		result.UnmatchedIncludes = append(result.UnmatchedIncludes, subResult.UnmatchedIncludes...)
-		result.DynamicPaths = append(result.DynamicPaths, subResult.DynamicPaths...)
-	}
-
-	// Phase 2: Expand explicit bundle.include globs
-	if len(sol.Bundle.Include) > 0 {
-		// For sub-solutions, expand globs relative to their own directory
-		// but normalize results relative to the parent bundle root.
-		expandRoot := currentRoot
-		for _, rawPattern := range sol.Bundle.Include {
-			cleanPattern := filepath.Clean(rawPattern)
-			isGlob := strings.ContainsAny(cleanPattern, "*?[{")
-			var expanded []string
-			if isGlob {
-				var err error
-				expanded, err = expandSingleGlob(expandRoot, cleanPattern, cfg)
+		for _, ref := range tc.Files {
+			matches := []string{ref}
+			if strings.ContainsAny(ref, globChars) {
+				expanded, err := expandSingleGlob(dir, ref, d.cfg)
 				if err != nil {
-					return nil, fmt.Errorf("bundle.include expansion: %w", fmt.Errorf("failed to expand glob %q: %w", cleanPattern, err))
+					continue
 				}
-			} else {
-				expanded = []string{cleanPattern}
+				matches = expanded
 			}
-
-			matchedAny := false
-			for _, relPath := range expanded {
-				normalizedPath := relPath
-				if currentRoot != parentBundleRoot {
-					relFromParent, relErr := filepath.Rel(parentBundleRoot, filepath.Join(currentRoot, relPath))
-					if relErr == nil {
-						normalizedPath = relFromParent
-					}
-				}
-				if err := addFileEntry(result, seen, cfg, parentBundleRoot, normalizedPath, ExplicitInclude); err != nil {
-					return nil, fmt.Errorf("bundle.include: %w", err)
-				}
-				if seen[filepath.ToSlash(filepath.Clean(normalizedPath))] {
-					matchedAny = true
-				}
-			}
-			if isGlob && !matchedAny {
-				result.UnmatchedIncludes = append(result.UnmatchedIncludes, UnmatchedInclude{
-					Pattern:      rawPattern,
-					SolutionPath: solRelPath,
-				})
+			for _, rel := range matches {
+				_ = d.add(dir, rel, TestInclude)
 			}
 		}
 	}
-
-	// Phase 3: Scan test file references from spec.testing.cases[*].files
-	if sol.Spec.Testing != nil {
-		for _, tc := range sol.Spec.Testing.Cases {
-			if tc == nil {
-				continue
-			}
-			for _, fileRef := range tc.Files {
-				normalizedRef := fileRef
-				if currentRoot != parentBundleRoot {
-					relFromParent, relErr := filepath.Rel(parentBundleRoot, filepath.Join(currentRoot, fileRef))
-					if relErr == nil {
-						normalizedRef = relFromParent
-					}
-				}
-				// Test file references may be globs — expand them
-				if strings.ContainsAny(fileRef, "*?[{") {
-					expanded, err := expandSingleGlob(currentRoot, fileRef, cfg)
-					if err != nil {
-						// Log warning but don't fail — globs are validated at test time
-						continue
-					}
-					for _, relPath := range expanded {
-						normalizedPath := relPath
-						if currentRoot != parentBundleRoot {
-							relFromParent, relErr := filepath.Rel(parentBundleRoot, filepath.Join(currentRoot, relPath))
-							if relErr == nil {
-								normalizedPath = relFromParent
-							}
-						}
-						if err := addFileEntry(result, seen, cfg, parentBundleRoot, normalizedPath, TestInclude); err != nil {
-							continue // skip files that don't exist yet
-						}
-					}
-				} else {
-					if err := addFileEntry(result, seen, cfg, parentBundleRoot, normalizedRef, TestInclude); err != nil {
-						continue // skip files that don't exist yet
-					}
-				}
-			}
-		}
-	}
-
-	return result, nil
 }
 
-// identifySubSolutionFiles returns local file paths that are sub-solution references
-// (solution provider with literal local source paths).
-func identifySubSolutionFiles(sol *solution.Solution) []string {
-	var subFiles []string
-	subSeen := make(map[string]bool)
-
-	for _, r := range sol.Spec.Resolvers {
-		if r == nil || r.Resolve == nil {
-			continue
-		}
-		for _, ps := range r.Resolve.With {
-			if ps.Provider == "solution" {
-				if source := extractLiteralString(ps.Inputs, "source"); source != "" && isLocalPath(source) {
-					clean := filepath.Clean(source)
-					if !subSeen[clean] {
-						subSeen[clean] = true
-						subFiles = append(subFiles, source)
-					}
-				}
-			}
-		}
-	}
-
-	// Also check actions
-	if sol.Spec.Workflow != nil {
-		collectSubSolutionActions(sol.Spec.Workflow.Actions, &subFiles, subSeen)
-		collectSubSolutionActions(sol.Spec.Workflow.Finally, &subFiles, subSeen)
-	}
-
-	return subFiles
+func (d *discoverer) add(dir, rel string, source DiscoverySource) error {
+	return addFileEntry(d.result, d.seen, d.cfg, d.root, d.rebase(dir, rel), source)
 }
 
-// collectSubSolutionActions scans actions for local sub-solution references.
-func collectSubSolutionActions(actions map[string]*actionpkg.Action, subFiles *[]string, subSeen map[string]bool) {
-	for _, a := range actions {
-		if a == nil || a.Provider != "solution" {
-			continue
-		}
-		if source := extractLiteralString(a.Inputs, "source"); source != "" && isLocalPath(source) {
-			clean := filepath.Clean(source)
-			if !subSeen[clean] {
-				subSeen[clean] = true
-				*subFiles = append(*subFiles, source)
-			}
-		}
+// rebase turns rel, relative to dir, into a path relative to the bundle root.
+func (d *discoverer) rebase(dir, rel string) string {
+	if dir == d.root {
+		return rel
 	}
+	if r, err := filepath.Rel(d.root, filepath.Join(dir, rel)); err == nil {
+		return r
+	}
+	return rel
 }
 
 // addFileEntry validates and adds a file to the discovery result, respecting ignore rules.
@@ -475,77 +391,49 @@ func addFileEntry(result *DiscoveryResult, seen map[string]bool, cfg *discoverCo
 	return nil
 }
 
-// analyzeProviderInputs walks the solution spec to extract literal file paths
-// and catalog references from known provider inputs.
-func analyzeProviderInputs(sol *solution.Solution) (localFiles []string, catalogRefs []CatalogRefEntry) {
-	// Walk resolver resolve.with entries
+// fileReadPaths returns the literal local paths read by file provider steps
+// in resolver resolve and transform phases and in workflow actions. Other
+// file operations (write, delete, exists) are outputs or runtime checks and
+// are not bundled.
+func fileReadPaths(sol *solution.Solution) []string {
+	var paths []string
+	add := func(provider string, inputs map[string]*spec.ValueRef) {
+		if provider != fileProviderName {
+			return
+		}
+		if op := extractLiteralString(inputs, "operation"); op != "" && op != "read" {
+			return
+		}
+		if p := extractLiteralString(inputs, "path"); isLocalPath(p) {
+			paths = append(paths, p)
+		}
+	}
+
 	for _, r := range sol.Spec.Resolvers {
-		if r == nil || r.Resolve == nil {
+		if r == nil {
 			continue
 		}
-		for _, ps := range r.Resolve.With {
-			switch ps.Provider {
-			case "file":
-				if path := extractLiteralString(ps.Inputs, "path"); path != "" {
-					if op := extractLiteralString(ps.Inputs, "operation"); op == "" || op == "read" {
-						if isLocalPath(path) {
-							localFiles = append(localFiles, path)
-						}
-					}
-				}
-			case "solution":
-				if source := extractLiteralString(ps.Inputs, "source"); source != "" {
-					classifySource(source, &localFiles, &catalogRefs)
-				}
+		if r.Resolve != nil {
+			for _, ps := range r.Resolve.With {
+				add(ps.Provider, ps.Inputs)
 			}
 		}
-
-		// Walk transform.with entries for file provider
 		if r.Transform != nil {
 			for _, pt := range r.Transform.With {
-				if pt.Provider == "file" {
-					if path := extractLiteralString(pt.Inputs, "path"); path != "" {
-						if isLocalPath(path) {
-							localFiles = append(localFiles, path)
-						}
-					}
+				add(pt.Provider, pt.Inputs)
+			}
+		}
+	}
+	if wf := sol.Spec.Workflow; wf != nil {
+		for _, actions := range []map[string]*actionpkg.Action{wf.Actions, wf.Finally} {
+			for _, a := range actions {
+				if a != nil {
+					add(a.Provider, a.Inputs)
 				}
 			}
 		}
 	}
-
-	// Walk action inputs
-	if sol.Spec.Workflow != nil {
-		walkActionInputs(sol.Spec.Workflow.Actions, &localFiles, &catalogRefs)
-		walkActionInputs(sol.Spec.Workflow.Finally, &localFiles, &catalogRefs)
-	}
-
-	return localFiles, catalogRefs
-}
-
-func walkActionInputs(actions map[string]*actionpkg.Action, localFiles *[]string, catalogRefs *[]CatalogRefEntry) {
-	for _, a := range actions {
-		if a == nil {
-			continue
-		}
-		switch a.Provider {
-		case "file":
-			// Only bundle paths for read operations. Non-read operations
-			// (write/delete/exists) are outputs or runtime checks and are
-			// intentionally excluded from bundling.
-			if op := extractLiteralString(a.Inputs, "operation"); op == "" || op == "read" {
-				if path := extractLiteralString(a.Inputs, "path"); path != "" {
-					if isLocalPath(path) {
-						*localFiles = append(*localFiles, path)
-					}
-				}
-			}
-		case "solution":
-			if source := extractLiteralString(a.Inputs, "source"); source != "" {
-				classifySource(source, localFiles, catalogRefs)
-			}
-		}
-	}
+	return paths
 }
 
 // extractLiteralString returns the literal string value from a ValueRef inputs map,
@@ -569,59 +457,6 @@ func extractLiteralString(inputs map[string]*spec.ValueRef, key string) string {
 	return s
 }
 
-// classifySource determines whether a source string is a local path or catalog reference.
-//
-// TODO: isLocalPath is checked first and returns true for any value without
-// "@", "://" or a leading "/", so a bare name like "deploy-to-k8s" is
-// classified as a local file and the bare-name branch of isCatalogRef is
-// unreachable from here. These rules also differ from the runtime solution
-// loader's classification, so build and run can disagree on the same source.
-// Consider declaring dependencies explicitly instead of inferring them from
-// literal `source` values.
-//
-// Suggestion: make dependencies declarative and demote static analysis to a
-// check rather than the source of truth (Go modules / Helm / Terraform model):
-//
-//		spec:
-//		  dependencies:
-//		    solutions:
-//		      k8s:                    # alias
-//		        name: deploy-to-k8s
-//		        version: ^2.0.0
-//		        catalog: company      # optional origin pin; required if ambiguous
-//		  resolvers:
-//		    deploy:
-//		      resolve:
-//		        with:
-//		          - provider: solution
-//		            inputs:
-//		              dependency: k8s # alias, not a guessed string
-//
-//	  - No classifier heuristics (isLocalPath/isCatalogRef go away).
-//	  - Origin is explicit, removing cross-origin ambiguity.
-//	  - The lock maps alias -> version + digest + vendored path; the runtime
-//	    resolves the alias through the lock, so `source` is never rewritten
-//	    and build and run share one resolution path.
-//	  - expr: may select among declared aliases (dynamic but safe).
-//	  - bundle.include becomes the sole declaration of bundled files.
-//	  - Static analysis moves to lint ("file provider reads ./x, not in
-//	    bundle.include") and a tidy-style command that writes the declarations,
-//	    mirroring `go mod tidy`.
-//
-// Costs: more YAML (offset by tidy) and a breaking change to `source` catalog
-// refs, with migration of examples/docs/tests.
-func classifySource(source string, localFiles *[]string, catalogRefs *[]CatalogRefEntry) {
-	if isLocalPath(source) {
-		*localFiles = append(*localFiles, source)
-	} else if isCatalogRef(source) {
-		vendorPath := ".scafctl/vendor/" + source + ".yaml"
-		*catalogRefs = append(*catalogRefs, CatalogRefEntry{
-			Ref:        source,
-			VendorPath: vendorPath,
-		})
-	}
-}
-
 // isLocalPath returns true if a path looks like a local file reference.
 // Local paths start with ./, ../, or are plain relative paths without @ or scheme.
 func isLocalPath(path string) bool {
@@ -641,29 +476,6 @@ func isLocalPath(path string) bool {
 		return false
 	}
 	return true
-}
-
-// isCatalogRef returns true if a source string looks like a catalog reference.
-// Catalog references contain @ (e.g., "deploy-to-k8s@2.0.0") or are bare names.
-func isCatalogRef(source string) bool {
-	if source == "" {
-		return false
-	}
-	if strings.Contains(source, "://") {
-		return false
-	}
-	// Has @ — versioned catalog reference
-	if strings.Contains(source, "@") {
-		return true
-	}
-	// Bare name without path separators or file extensions
-	if !strings.Contains(source, "/") && !strings.Contains(source, "\\") {
-		ext := filepath.Ext(source)
-		if ext != ".yaml" && ext != ".yml" && ext != ".json" {
-			return true
-		}
-	}
-	return false
 }
 
 // expandSingleGlob expands a single glob pattern against the bundle root.

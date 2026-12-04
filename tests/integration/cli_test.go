@@ -43,6 +43,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -9521,6 +9522,15 @@ func TestIntegration_BuildSolution_NoCacheBypassesCacheHit(t *testing.T) {
 // Solution Provider Tests
 // ============================================================================
 
+// writeSolutionProviderChild copies the shared testdata child solution into
+// dir as child.yaml, so a parent in dir can declare it with source.path.
+func writeSolutionProviderChild(t *testing.T, dir string) {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(findProjectRoot(), "tests/integration/testdata/solution-provider/child.yaml"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "child.yaml"), content, 0o600))
+}
+
 func TestIntegration_SolutionProvider_ResolverComposition(t *testing.T) {
 	t.Parallel()
 	stdout, stderr, exitCode := runScafctlLong(t,
@@ -9599,13 +9609,15 @@ func TestIntegration_SolutionProvider_ValueOverrideContract(t *testing.T) {
 
 func TestIntegration_SolutionProvider_CircularReference(t *testing.T) {
 	t.Parallel()
+	// A path child may not declare sub-solutions, so a cycle through path
+	// children is rejected when the first child is located.
 	_, stderr, exitCode := runScafctl(t,
 		"run", "resolver",
 		"-f", "tests/integration/testdata/solution-provider/circular-a.yaml",
 	)
 	t.Logf("stderr: %s", stderr)
 	assert.NotEqual(t, 0, exitCode)
-	assert.Contains(t, stderr, "circular reference detected")
+	assert.Contains(t, stderr, "declares bundle.solutions")
 }
 
 // TestIntegration_RunResolver_CycleChainMessage verifies that a circular
@@ -9647,7 +9659,8 @@ func TestIntegration_SolutionProvider_PropagateErrorsFalse(t *testing.T) {
 	t.Parallel()
 	tmpDir := t.TempDir()
 
-	// Create a child solution that will fail (references a nonexistent provider)
+	// Create a child solution that fails at run time (a builtin provider
+	// errors), so the up-front sub-solution ensure accepts it.
 	childSolution := `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -9656,12 +9669,11 @@ metadata:
 spec:
   resolvers:
     data:
-      type: string
       resolve:
         with:
-          - provider: nonexistent-provider
+          - provider: cel
             inputs:
-              value: "will fail"
+              expression: "1 / 0"
 `
 	childPath := filepath.Join(tmpDir, "failing-child.yaml")
 	require.NoError(t, os.WriteFile(childPath, []byte(childSolution), 0o644))
@@ -9672,6 +9684,11 @@ kind: Solution
 metadata:
   name: parent-no-propagate
   version: 1.0.0
+bundle:
+  solutions:
+    - name: failing-child
+      source:
+        path: ./failing-child.yaml
 spec:
   resolvers:
     child-result:
@@ -9680,7 +9697,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: "` + filepath.ToSlash(childPath) + `"
+              source: failing-child
               propagateErrors: false
 `
 	parentPath := filepath.Join(tmpDir, "parent.yaml")
@@ -9704,13 +9721,18 @@ func TestIntegration_SolutionProvider_PropagateErrorsFalse_LoadFailure(t *testin
 	tmpDir := t.TempDir()
 
 	// Create a parent that references a non-existent child with propagateErrors: false.
-	// This exercises the load-tolerant compose mode where child parse/load failures
-	// degrade gracefully into the envelope instead of aborting the parent.
+	// A missing child is a bundle defect, not a runtime failure, so the
+	// up-front sub-solution ensure fails the run regardless of propagateErrors.
 	parentSolution := `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
   name: parent-load-tolerant
   version: 1.0.0
+bundle:
+  solutions:
+    - name: missing-child
+      source:
+        path: ./does-not-exist.yaml
 spec:
   resolvers:
     child-result:
@@ -9719,7 +9741,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: "` + filepath.ToSlash(filepath.Join(tmpDir, "does-not-exist.yaml")) + `"
+              source: missing-child
               propagateErrors: false
 `
 	parentPath := filepath.Join(tmpDir, "parent.yaml")
@@ -9732,10 +9754,9 @@ spec:
 	)
 	t.Logf("stdout: %s", stdout)
 	t.Logf("stderr: %s", stderr)
-	// With propagateErrors: false, a load failure should NOT abort the parent.
-	assert.Equal(t, 0, exitCode, "expected exit code 0 with propagateErrors=false on load failure, got %d", exitCode)
-	assert.Contains(t, stdout, "failed")
-	assert.Contains(t, stdout, "_loader")
+	// propagateErrors: false does not tolerate a missing child.
+	assert.NotEqual(t, 0, exitCode)
+	assert.Contains(t, stderr, `sub-solution missing-child: source.path "./does-not-exist.yaml" does not exist`)
 }
 
 func TestIntegration_SolutionProvider_PropagateErrorsFalse_MalformedChild(t *testing.T) {
@@ -9757,6 +9778,11 @@ kind: Solution
 metadata:
   name: parent-parse-tolerant
   version: 1.0.0
+bundle:
+  solutions:
+    - name: malformed-child
+      source:
+        path: ./malformed-child.yaml
 spec:
   resolvers:
     child-result:
@@ -9765,7 +9791,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: "` + filepath.ToSlash(childPath) + `"
+              source: malformed-child
               propagateErrors: false
 `
 	parentPath := filepath.Join(tmpDir, "parent.yaml")
@@ -9778,10 +9804,10 @@ spec:
 	)
 	t.Logf("stdout: %s", stdout)
 	t.Logf("stderr: %s", stderr)
-	// With propagateErrors: false, a parse failure should degrade gracefully.
-	assert.Equal(t, 0, exitCode, "expected exit code 0 with propagateErrors=false on parse failure, got %d", exitCode)
-	assert.Contains(t, stdout, "failed")
-	assert.Contains(t, stdout, "_loader")
+	// propagateErrors: false does not tolerate a malformed child: the
+	// up-front sub-solution ensure rejects it before the parent runs.
+	assert.NotEqual(t, 0, exitCode)
+	assert.Contains(t, stderr, `sub-solution malformed-child: source.path "./malformed-child.yaml" is not a valid solution`)
 }
 
 func TestIntegration_SolutionProvider_MaxDepthExceeded(t *testing.T) {
@@ -9794,6 +9820,11 @@ kind: Solution
 metadata:
   name: self-ref
   version: 1.0.0
+bundle:
+  solutions:
+    - name: self
+      source:
+        path: ./self.yaml
 spec:
   resolvers:
     data:
@@ -9802,7 +9833,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: "` + filepath.ToSlash(filepath.Join(tmpDir, "self.yaml")) + `"
+              source: self
               maxDepth: 1
 `
 	selfPath := filepath.Join(tmpDir, "self.yaml")
@@ -9814,10 +9845,9 @@ spec:
 	)
 	t.Logf("stderr: %s", stderr)
 	assert.NotEqual(t, 0, exitCode)
-	// Should hit either circular reference or max depth
-	assert.True(t,
-		strings.Contains(stderr, "circular reference detected") || strings.Contains(stderr, "max nesting depth"),
-		"expected circular reference or max depth error, got: %s", stderr)
+	// A path child may not declare sub-solutions, so the self-reference is
+	// rejected before any nesting happens.
+	assert.Contains(t, stderr, "declares bundle.solutions")
 }
 
 func TestIntegration_SolutionProvider_ChildNotFound(t *testing.T) {
@@ -9829,6 +9859,11 @@ kind: Solution
 metadata:
   name: parent-missing-child
   version: 1.0.0
+bundle:
+  solutions:
+    - name: missing
+      source:
+        path: ./nonexistent.yaml
 spec:
   resolvers:
     data:
@@ -9837,7 +9872,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: "./nonexistent.yaml"
+              source: missing
 `
 	parentPath := filepath.Join(tmpDir, "parent.yaml")
 	require.NoError(t, os.WriteFile(parentPath, []byte(parentSolution), 0o644))
@@ -9848,9 +9883,7 @@ spec:
 	)
 	t.Logf("stderr: %s", stderr)
 	assert.NotEqual(t, 0, exitCode)
-	assert.True(t,
-		strings.Contains(stderr, "failed to load") || strings.Contains(stderr, "not found") || strings.Contains(stderr, "no such file"),
-		"expected load error, got: %s", stderr)
+	assert.Contains(t, stderr, `sub-solution missing: source.path "./nonexistent.yaml" does not exist`)
 }
 
 func TestIntegration_SolutionProvider_ResolverFilter(t *testing.T) {
@@ -9861,15 +9894,18 @@ func TestIntegration_SolutionProvider_ResolverFilter(t *testing.T) {
 	// should not cause a failure (no parameter is provided).
 	tmpDir := t.TempDir()
 
-	// Use absolute path for the child because the parent lives in a temp dir,
-	// and relative paths now resolve from the solution file's directory.
-	absChildPath := filepath.Join(findProjectRoot(), "tests/integration/testdata/solution-provider/child.yaml")
+	writeSolutionProviderChild(t, tmpDir)
 
-	parentSolution := fmt.Sprintf(`apiVersion: scafctl.io/v1
+	parentSolution := `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
   name: resolver-filter-test
   version: 1.0.0
+bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./child.yaml
 spec:
   resolvers:
     child-data:
@@ -9879,11 +9915,11 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: %q
+              source: child
               resolvers:
                 - greeting
               timeout: "90s"
-`, absChildPath)
+`
 	parentPath := filepath.Join(tmpDir, "parent.yaml")
 	require.NoError(t, os.WriteFile(parentPath, []byte(parentSolution), 0o644))
 
@@ -9904,15 +9940,18 @@ func TestIntegration_SolutionProvider_ResolverFilterNotFound(t *testing.T) {
 	// Request a resolver that does not exist in the child solution.
 	tmpDir := t.TempDir()
 
-	// Use absolute path for the child because the parent lives in a temp dir,
-	// and relative paths now resolve from the solution file's directory.
-	absChildPath := filepath.Join(findProjectRoot(), "tests/integration/testdata/solution-provider/child.yaml")
+	writeSolutionProviderChild(t, tmpDir)
 
-	parentSolution := fmt.Sprintf(`apiVersion: scafctl.io/v1
+	parentSolution := `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
   name: resolver-filter-notfound
   version: 1.0.0
+bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./child.yaml
 spec:
   resolvers:
     child-data:
@@ -9922,11 +9961,11 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: %q
+              source: child
               resolvers:
                 - does-not-exist
               timeout: "90s"
-`, absChildPath)
+`
 	parentPath := filepath.Join(tmpDir, "parent.yaml")
 	require.NoError(t, os.WriteFile(parentPath, []byte(parentSolution), 0o644))
 
@@ -9945,15 +9984,18 @@ func TestIntegration_SolutionProvider_Timeout(t *testing.T) {
 	// the configured timeout budget.
 	tmpDir := t.TempDir()
 
-	// Use absolute path for the child because the parent lives in a temp dir,
-	// and relative paths now resolve from the solution file's directory.
-	absChildPath := filepath.Join(findProjectRoot(), "tests/integration/testdata/solution-provider/child.yaml")
+	writeSolutionProviderChild(t, tmpDir)
 
-	parentSolution := fmt.Sprintf(`apiVersion: scafctl.io/v1
+	parentSolution := `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
   name: timeout-test
   version: 1.0.0
+bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./child.yaml
 spec:
   resolvers:
     child-data:
@@ -9963,11 +10005,11 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: %q
+              source: child
               inputs:
                 message: "with timeout"
               timeout: "90s"
-`, absChildPath)
+`
 	parentPath := filepath.Join(tmpDir, "parent.yaml")
 	require.NoError(t, os.WriteFile(parentPath, []byte(parentSolution), 0o644))
 
@@ -10095,6 +10137,10 @@ metadata:
   name: incomplete-demo
   version: "1.0.0"
   description: Solution referencing an unvendored catalog dependency
+bundle:
+  solutions:
+    - name: nonexistent-dep
+      version: "1.0.0"
 spec:
   resolvers:
     localfile:
@@ -10113,7 +10159,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: nonexistent-dep@1.0.0
+              source: nonexistent-dep
               resolver: value
 `
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "solution.yaml"), []byte(solution), 0o644))
@@ -10232,6 +10278,55 @@ func TestIntegration_PackageSolution_RerunAfterFailedVerify(t *testing.T) {
 		"rerun must re-verify, not exit 0 from a build-cache hit; stdout: %s stderr: %s", stdout, stderr)
 	assert.NotContains(t, stdout+stderr, "Build cache hit",
 		"a failed verify must not produce a cache hit on rerun")
+}
+
+// TestIntegration_PackageSolution_NestedDependencyLock verifies that packaging
+// a parent copies each vendored dependency's published lock into the parent
+// lock's dependencies[].lock, recursively: parent -> child -> grandchild.
+func TestIntegration_PackageSolution_NestedDependencyLock(t *testing.T) {
+	t.Parallel()
+
+	xdgRoot := t.TempDir()
+	cfgDir := filepath.Join(xdgRoot, "config", "scafctl")
+	require.NoError(t, os.MkdirAll(cfgDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(cfgDir, "config.yaml"),
+		[]byte("settings:\n  disableOfficialCatalog: true\n"), 0o600))
+	env := map[string]string{
+		"XDG_CONFIG_HOME": filepath.Join(xdgRoot, "config"),
+		"XDG_DATA_HOME":   filepath.Join(xdgRoot, "data"),
+		"XDG_CACHE_HOME":  filepath.Join(xdgRoot, "cache"),
+	}
+
+	solutionYAML := func(name, depRef string) string {
+		valueResolver := "    value:\n      type: string\n      resolve:\n        with:\n          - provider: static\n            inputs:\n              value: " + name + "\n"
+		if depRef == "" {
+			return fmt.Sprintf("apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: %s\n  version: 1.0.0\nspec:\n  resolvers:\n%s", name, valueResolver)
+		}
+		return fmt.Sprintf("apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: %s\n  version: 1.0.0\nbundle:\n  solutions:\n    - name: %s\n      version: 1.0.0\nspec:\n  resolvers:\n%s    dep:\n      resolve:\n        with:\n          - provider: solution\n            inputs:\n              source: %s\n", name, depRef, valueResolver, depRef)
+	}
+	pkg := func(name, depRef string) string {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "solution.yaml"), []byte(solutionYAML(name, depRef)), 0o600))
+		stdout, stderr, exitCode := runScafctlWithEnvInDir(t, dir, env,
+			"package", "solution", "-f", "solution.yaml", "--version", "1.0.0", "--skip-tests")
+		require.Equal(t, 0, exitCode, "packaging %s\nstdout: %s\nstderr: %s", name, stdout, stderr)
+		return dir
+	}
+
+	pkg("nested-grandchild", "")
+	pkg("nested-child", "nested-grandchild")
+	parentDir := pkg("nested-parent", "nested-child")
+
+	lf, err := bundler.LoadLockFile(filepath.Join(parentDir, bundler.DefaultLockFileName))
+	require.NoError(t, err)
+	childDep, ok := lf.FindSolution("nested-child")
+	require.True(t, ok, "parent lock must record the child")
+	require.NotNil(t, childDep.Lock, "parent lock must carry the child's published lock")
+	assert.True(t, strings.HasPrefix(childDep.Lock.Digest, "sha256:"), "digest: %q", childDep.Lock.Digest)
+
+	nested, ok := childDep.Lock.Solutions["nested-grandchild"]
+	require.True(t, ok, "child lock must record the grandchild: %+v", childDep.Lock.Solutions)
+	assert.Nil(t, nested.Lock, "grandchild published no lock")
 }
 
 // startShortNamePluginOCIRegistry starts an HTTPS OCI v2 registry serving a

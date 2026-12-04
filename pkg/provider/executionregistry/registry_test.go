@@ -496,10 +496,10 @@ func TestExecutionRegistry_ProviderInfo(t *testing.T) {
 	))
 
 	originRegDep := providerDep("origin-reg", "", "0.8.0")
-	originRegDep.Source = &solution.PluginSource{Registry: "ghcr.io/team/plugins"}
+	originRegDep.Source = &solution.DependencySource{Registry: "ghcr.io/team/plugins"}
 
 	originBuiltDep := providerDep("origin-built", "", "0.3.0")
-	originBuiltDep.Source = &solution.PluginSource{Built: true}
+	originBuiltDep.Source = &solution.DependencySource{Built: true}
 
 	sr := NewExecutionRegistry(shared, map[string]PluginArtifact{
 		"pinned-ext":   providerDep("pinned-ext", "ghcr.io/org", "1.2.0"),

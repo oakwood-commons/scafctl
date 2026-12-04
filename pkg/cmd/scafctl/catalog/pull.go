@@ -533,7 +533,15 @@ func verifyPulledBundle(ctx context.Context, localCatalog catalog.Catalog, ref c
 	// case is handled by verifyNoBundleCase, which surfaces warnings for local
 	// files and unvendored catalog deps. Skipping it here would let --strict
 	// wrongly succeed on a bundle-less-but-incomplete artifact.
-	vr, err := bundler.VerifyBundle(ctx, &sol, bundleData, *lgr)
+	var verifyOpts []bundler.VerifyOption
+	if len(sol.Bundle.Solutions) > 0 {
+		lock, lerr := bundler.ReadArtifactLock(ctx, localCatalog, ref)
+		if lerr != nil {
+			return failOrWarnPull(w, opts.Strict, fmt.Errorf("reading pulled lock for verification: %w", lerr))
+		}
+		verifyOpts = append(verifyOpts, bundler.WithVerifyLock(lock))
+	}
+	vr, err := bundler.VerifyBundle(ctx, &sol, bundleData, *lgr, verifyOpts...)
 	if err != nil {
 		return failOrWarnPull(w, opts.Strict, fmt.Errorf("verifying pulled bundle: %w", err))
 	}

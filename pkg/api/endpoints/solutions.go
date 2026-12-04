@@ -536,11 +536,9 @@ func loadAndPrepareSolution(
 		ctx, staged.Solution, hctx.CompositeRegistry, catIndex, hctx.OfficialProviders,
 		hctx.PluginFetcher, pool, staged.Lock, lockMode,
 	)
-	var childRelease func()
 	var releaseOnce sync.Once
 	release := func() {
 		releaseOnce.Do(func() {
-			releaseFunc(childRelease)
 			releaseFunc(releasePlugins)
 			staged.Cleanup()
 		})
@@ -574,22 +572,101 @@ func loadAndPrepareSolution(
 		denyPolicy: denyPolicy,
 	}
 	execCtx := staged.Context(ctx)
-	var policyOpts solutionprovider.APIChildPolicyOptions
-	if hctx != nil {
-		policyOpts = solutionprovider.APIChildPolicyOptions{
-			Config:            hctx.Config,
-			ProviderRegistry:  hctx.ProviderRegistry,
-			CompositeRegistry: hctx.CompositeRegistry,
-			OfficialProviders: hctx.OfficialProviders,
-			PluginFetcher:     hctx.PluginFetcher,
-			PluginPool:        hctx.PluginPool,
+	// Catalog stays nil: the API server only runs children vendored in the
+	// request's bundle (or bundled by path); it never fetches from catalogs.
+	scope := &solutionprovider.Scope{
+		Solution:    staged.Solution,
+		Lock:        staged.Lock,
+		BundleRoot:  staged.SolutionDir,
+		Build:       apiChildRegistryBuilder(ctx, hctx, catIndex, pool, lockMode, denyPolicy),
+		RequireLock: lockMode.OrDefault() != prepare.LockModeBestEffort,
+		Settings:    prepare.ChildSettings(prepare.EntrypointAPI),
+	}
+	execCtx = solutionprovider.WithScope(execCtx, scope)
+	// Up-front ensure: locate every declared sub-solution and prefetch its
+	// plugins before the root runs, so a defect anywhere in the tree fails
+	// the request before any side effect.
+	if hctx.CompositeRegistry.HasBase(solutionprovider.ProviderName) {
+		ensure := apiChildEnsurer(ctx, hctx, catIndex, pool, lockMode)
+		if err := solutionprovider.EnsureTree(execCtx, scope, ensure); err != nil {
+			release()
+			return ctx, nil, nil, release, handleEnsureError(ctx, err, operation)
 		}
 	}
-	policyOpts.ServerPool = pool
-	policyOpts.ParentExecution = sandboxedReg
-	policyOpts.DenyPolicy = denyPolicy
-	execCtx, childRelease = solutionprovider.AttachAPIChildRuntimePolicy(execCtx, policyOpts)
 	return execCtx, staged.Solution, sandboxedReg, release, nil
+}
+
+// apiChildEnsurer returns the ChildEnsurer for the up-front ensure: nil (locate
+// checks only) when an embedder builder on ctx binds children, else one that
+// resolves each child like apiChildRegistryBuilder and prefetches its plugins
+// through pool when the pool supports it.
+func apiChildEnsurer(
+	ctx context.Context,
+	hctx *api.HandlerContext,
+	catIndex prepare.RegistryAliasResolver,
+	pool ensureAndAcquire,
+	lockMode prepare.LockMode,
+) solutionprovider.ChildEnsurer {
+	if solutionprovider.ChildRegistryBuilderFromContext(ctx) != nil || hctx == nil {
+		return nil
+	}
+	opts := apiChildOptions(hctx, catIndex, lockMode)
+	if p, ok := pool.(prefetcher); ok {
+		opts.Prefetch = p.Prefetch
+	}
+	return prepare.APIChildEnsurer(opts)
+}
+
+// apiChildOptions returns the child options shared by the API child builder
+// and ensurer.
+func apiChildOptions(hctx *api.HandlerContext, catIndex prepare.RegistryAliasResolver, lockMode prepare.LockMode) prepare.APIChildRegistryOptions {
+	var resolvePlugins prepare.ResolvePluginsFunc
+	if hctx.PluginFetcher != nil {
+		resolvePlugins = hctx.PluginFetcher.ResolvePlugins
+	}
+	return prepare.APIChildRegistryOptions{
+		Shared:            hctx.CompositeRegistry,
+		Resolver:          catIndex,
+		OfficialProviders: hctx.OfficialProviders,
+		ResolvePlugins:    resolvePlugins,
+		Mode:              lockMode,
+	}
+}
+
+// apiChildRegistryBuilder returns the builder for child solutions' provider
+// registries: an embedder builder on ctx when set, else one that binds each
+// child against the same shared composite, catalogs and (deny-policy wrapped)
+// pool as the root request, sandboxed like the root's registry.
+func apiChildRegistryBuilder(
+	ctx context.Context,
+	hctx *api.HandlerContext,
+	catIndex prepare.RegistryAliasResolver,
+	pool ensureAndAcquire,
+	lockMode prepare.LockMode,
+	denyPolicy *plugin.DenyPolicy,
+) solutionprovider.ChildRegistryBuilder {
+	if b := solutionprovider.ChildRegistryBuilderFromContext(ctx); b != nil {
+		return b
+	}
+	if hctx == nil {
+		return nil
+	}
+	var acquire prepare.EnsureAndAcquireFunc
+	if pool != nil {
+		acquire = pool.EnsureAndAcquire
+	}
+	opts := apiChildOptions(hctx, catIndex, lockMode)
+	opts.Acquire = acquire
+	opts.Wrap = func(r *executionregistry.ExecutionRegistry[solution.PluginDependency]) execute.ProviderLookup {
+		return &apiExecutionRegistry{inner: r, denyPolicy: denyPolicy}
+	}
+	return prepare.APIChildRegistryBuilder(opts)
+}
+
+// prefetcher is implemented by plugin pools that can download a dependency's
+// artifacts without starting it (plugin.Pool, plugin.VersionPool).
+type prefetcher interface {
+	Prefetch(ctx context.Context, deps []solution.PluginDependency) error
 }
 
 type denyPolicyAcquire struct {
@@ -598,6 +675,27 @@ type denyPolicyAcquire struct {
 }
 
 func (d *denyPolicyAcquire) EnsureAndAcquire(ctx context.Context, deps []solution.PluginDependency) (func(), error) {
+	if err := d.check(deps); err != nil {
+		return nil, err
+	}
+	return d.inner.EnsureAndAcquire(ctx, deps)
+}
+
+// Prefetch applies the deny policy and forwards to the inner pool's Prefetch,
+// when it has one.
+func (d *denyPolicyAcquire) Prefetch(ctx context.Context, deps []solution.PluginDependency) error {
+	if err := d.check(deps); err != nil {
+		return err
+	}
+	if p, ok := d.inner.(prefetcher); ok {
+		return p.Prefetch(ctx, deps)
+	}
+	return nil
+}
+
+// check rejects any provider dependency the deny policy denies; a
+// catalogless dependency is checked against the official catalog.
+func (d *denyPolicyAcquire) check(deps []solution.PluginDependency) error {
 	for _, dep := range deps {
 		if dep.Kind != solution.PluginKindProvider {
 			continue
@@ -607,10 +705,10 @@ func (d *denyPolicyAcquire) EnsureAndAcquire(ctx context.Context, deps []solutio
 			cat = official.CatalogName
 		}
 		if d.policy.IsDenied(cat, dep.ArtifactName()) {
-			return nil, fmt.Errorf("plugin %q: %w", dep.ArtifactName(), plugin.ErrPluginDenied)
+			return fmt.Errorf("plugin %q: %w", dep.ArtifactName(), plugin.ErrPluginDenied)
 		}
 	}
-	return d.inner.EnsureAndAcquire(ctx, deps)
+	return nil
 }
 
 func (d *denyPolicyAcquire) OwnsProviderInstance(p provider.Provider) (solution.PluginDependency, bool) {
@@ -770,10 +868,13 @@ func handleEnsureError(ctx context.Context, err error, operation string) error {
 	if errors.Is(err, prepare.ErrMissingLockFile) {
 		return api.HandleError(ctx, err, operation, http.StatusBadRequest, err.Error())
 	}
-	// A malformed plugin source, or a provider reference bundle.plugins does not
-	// cover, is a client error; a registry the server has no catalog for (or
-	// the disabled official catalog) is refused like plugin.ErrUnconfiguredRegistry.
-	if errors.Is(err, solution.ErrInvalidPluginSource) || errors.Is(err, providerdeps.ErrUndeclaredProvider) {
+	// A malformed plugin source, a provider reference bundle.plugins does not
+	// cover, or a declared sub-solution the request cannot locate (unlocked,
+	// not vendored, invalid, or cyclic) is a client error; a registry the
+	// server has no catalog for (or the disabled official catalog) is refused
+	// like plugin.ErrUnconfiguredRegistry.
+	if errors.Is(err, solution.ErrInvalidPluginSource) || errors.Is(err, providerdeps.ErrUndeclaredProvider) ||
+		errors.Is(err, solutionprovider.ErrSubSolution) {
 		return api.HandleError(ctx, err, operation, http.StatusBadRequest, err.Error())
 	}
 	if errors.Is(err, prepare.ErrUnconfiguredCatalog) || errors.Is(err, providerdeps.ErrOfficialCatalogDisabled) {

@@ -4,7 +4,7 @@ kind: Solution
 metadata:
   name: dryrun-nested-child
   version: 1.0.0
-  description: Child workflow with bundled template resolver and grandchild composition
+  description: Child workflow with bundled template resolver
 
 spec:
   functions:
@@ -46,14 +46,6 @@ spec:
           path: "rendered/child-config.txt"
           content:
             tmpl: "{{ .headerText }}:{{ formatEnv .env }}"
-      deployGrandchild:
-        provider: solution
-        dependsOn: [prepareConfig]
-        inputs:
-          source: "./grand/grandchild.yaml"
-          inputs:
-            env:
-              rslvr: env
       explicitMaintenance:
         explicit: true
         provider: message

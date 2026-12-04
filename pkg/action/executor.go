@@ -1624,6 +1624,9 @@ func (e *Executor) callResolvedProvider(ctx context.Context, providerName string
 	result, err := providerExecutor.Execute(execCtx, prov, inputs)
 	flushDisplay()
 	logs := sink.Logs()
+	if result != nil {
+		provider.ReportWarnings(ctx, providerName, result.Output.Warnings)
+	}
 	if err != nil {
 		if result != nil {
 			return &result.Output, logs, err

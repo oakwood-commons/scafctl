@@ -96,6 +96,57 @@ bundle:
 	assert.Contains(t, sol.Bundle.Plugins[0].Defaults, "output_format")
 }
 
+func TestSolution_BundleWithSolutions_UnmarshalYAML(t *testing.T) {
+	sol := &solution.Solution{}
+	err := sol.UnmarshalFromBytes([]byte(`
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: test
+  version: 1.0.0
+bundle:
+  solutions:
+    - name: greeter
+      version: ^1.0.0
+      source:
+        registry: ghcr.io/org/solutions
+        artifact: child-greeter
+    - name: deployer
+      version: ^2.0.0
+    - name: scratch
+      source:
+        built: true
+    - name: helper
+      source:
+        path: ./children/helper.yaml
+`))
+	require.NoError(t, err)
+	require.Len(t, sol.Bundle.Solutions, 4)
+
+	greeter, ok := sol.Bundle.SubSolution("greeter")
+	require.True(t, ok)
+	assert.True(t, greeter.HasRegistry())
+	assert.Equal(t, "child-greeter", greeter.ArtifactName())
+	assert.Equal(t, "^1.0.0", greeter.Version)
+
+	deployer, ok := sol.Bundle.SubSolution("deployer")
+	require.True(t, ok)
+	assert.Nil(t, deployer.Source)
+	assert.Equal(t, "deployer", deployer.ArtifactName())
+
+	scratch, ok := sol.Bundle.SubSolution("scratch")
+	require.True(t, ok)
+	assert.True(t, scratch.HasBuilt())
+
+	helper, ok := sol.Bundle.SubSolution("helper")
+	require.True(t, ok)
+	assert.True(t, helper.HasPath())
+	assert.Equal(t, "./children/helper.yaml", helper.Source.Path)
+
+	_, ok = sol.Bundle.SubSolution("missing")
+	assert.False(t, ok)
+}
+
 func TestBundle_IsEmpty(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -120,6 +171,13 @@ func TestBundle_IsEmpty(t *testing.T) {
 				Plugins: []solution.PluginDependency{
 					{Name: "test", Kind: "provider", Version: "1.0.0"},
 				},
+			},
+			expected: false,
+		},
+		{
+			name: "has solutions",
+			bundle: solution.Bundle{
+				Solutions: []solution.SubSolution{{Name: "greeter"}},
 			},
 			expected: false,
 		},

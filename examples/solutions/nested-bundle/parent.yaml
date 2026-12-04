@@ -15,6 +15,12 @@ metadata:
     with its own file dependencies. The bundler recursively discovers all
     files referenced by sub-solutions and includes them in the parent bundle.
 
+bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./sub/child.yaml
+
 spec:
   resolvers:
     # Parent reads a local config file — auto-discovered for bundling.
@@ -37,6 +43,6 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: "./sub/child.yaml"
+              source: child
               inputs:
                 name: "World"

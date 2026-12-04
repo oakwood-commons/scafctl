@@ -277,6 +277,61 @@ func TestNewSandbox_GlobExpansion(t *testing.T) {
 	assert.True(t, os.IsNotExist(err), "non-matching file should not be copied")
 }
 
+func TestNewSandbox_CopiesDeclaredPathSubSolutions(t *testing.T) {
+	outside := t.TempDir()
+	writeSandboxFile(t, outside, "outside.yaml", "outside")
+
+	dir := t.TempDir()
+	writeSandboxFile(t, dir, "solution.yaml", `apiVersion: scafctl.io/v1
+bundle:
+  solutions:
+    - name: file-child
+      source:
+        path: ./sub/child.yaml
+    - name: dir-child
+      source:
+        path: ./pkg
+    - name: missing
+      source:
+        path: ./missing.yaml
+    - name: escaping
+      source:
+        path: ../outside.yaml
+    - name: linked
+      source:
+        path: ./linked.yaml
+    - name: catalog-child
+      version: 1.0.0
+`)
+	writeSandboxFile(t, dir, "sub/child.yaml", "compose:\n  - parts/*.yaml\n")
+	writeSandboxFile(t, dir, "sub/parts/extra.yaml", "extra")
+	writeSandboxFile(t, dir, "sub/unrelated.txt", "unrelated")
+	writeSandboxFile(t, dir, "pkg/solution.yaml", "dir child")
+	writeSandboxFile(t, dir, "pkg/nested/data.txt", "data")
+	require.NoError(t, os.Symlink(filepath.Join(outside, "outside.yaml"), filepath.Join(dir, "linked.yaml")))
+
+	sb, err := soltesting.NewSandbox(filepath.Join(dir, "solution.yaml"), nil, nil)
+	require.NoError(t, err)
+	defer sb.Cleanup()
+
+	for rel, want := range map[string]string{
+		"sub/child.yaml":       "compose:\n  - parts/*.yaml\n",
+		"sub/parts/extra.yaml": "extra",
+		"pkg/solution.yaml":    "dir child",
+		"pkg/nested/data.txt":  "data",
+	} {
+		content, readErr := os.ReadFile(filepath.Join(sb.Path(), rel))
+		require.NoError(t, readErr, rel)
+		assert.Equal(t, want, string(content), rel)
+	}
+	for _, rel := range []string{"sub/unrelated.txt", "missing.yaml", "linked.yaml"} {
+		_, statErr := os.Stat(filepath.Join(sb.Path(), rel))
+		assert.True(t, os.IsNotExist(statErr), "%s should not be copied", rel)
+	}
+	_, statErr := os.Stat(filepath.Join(filepath.Dir(sb.Path()), "outside.yaml"))
+	assert.True(t, os.IsNotExist(statErr), "escaping path must not be copied")
+}
+
 func TestNewSandbox_DirectoryExpansion(t *testing.T) {
 	dir := setupSandboxDir(t)
 	writeSandboxFile(t, dir, "testdata/a.json", "a")

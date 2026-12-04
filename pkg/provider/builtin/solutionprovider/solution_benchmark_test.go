@@ -41,12 +41,12 @@ func BenchmarkSolutionProvider_From(b *testing.B) {
 		},
 	}
 
-	p := New(
-		WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"bench@1.0.0": child}}),
-		WithRegistry(reg),
+	p := New()
+	ctx := provider.WithExecutionMode(
+		scopedContext(b, reg, &mockLoader{solutions: map[string]*solution.Solution{"bench": child}}, "bench"),
+		provider.CapabilityFrom,
 	)
-	ctx := provider.WithExecutionMode(testContext(), provider.CapabilityFrom)
-	input := &Input{Source: "bench@1.0.0"}
+	input := &Input{Source: "bench"}
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -86,10 +86,7 @@ func BenchmarkSolutionProvider_Action(b *testing.B) {
 		},
 	}
 
-	solProv := New(
-		WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"bench-wf@1.0.0": child}}),
-		WithRegistry(reg),
-	)
+	solProv := New()
 	_ = reg.Register(solProv)
 
 	parentWorkflow := &action.Workflow{
@@ -98,13 +95,13 @@ func BenchmarkSolutionProvider_Action(b *testing.B) {
 				Name:     "run-child",
 				Provider: ProviderName,
 				Inputs: map[string]*spec.ValueRef{
-					"source": {Literal: "bench-wf@1.0.0"},
+					"source": {Literal: "bench-wf"},
 				},
 			},
 		},
 	}
 
-	ctx := testContext()
+	ctx := scopedContext(b, reg, &mockLoader{solutions: map[string]*solution.Solution{"bench-wf": child}}, "bench-wf")
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
@@ -113,50 +110,6 @@ func BenchmarkSolutionProvider_Action(b *testing.B) {
 			action.WithProgressCallback(action.NoOpProgressCallback{}),
 		)
 		if _, err := exec.Execute(ctx, parentWorkflow); err != nil {
-			b.Fatal(err)
-		}
-	}
-}
-
-func BenchmarkSolutionProvider_From_Bundled(b *testing.B) {
-	bundleData := buildTestBundleTar(b, map[string]string{
-		"templates/bench.tmpl": "bench-bundle-data",
-	})
-
-	reg := provider.NewRegistry()
-	_ = reg.Register(&mockProvider{
-		name:   "static",
-		output: &provider.Output{Data: "bench-val"},
-	})
-
-	child := &solution.Solution{
-		Metadata: solution.Metadata{Name: "bench-bundled-child"},
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"r1": {
-					Name: "r1",
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "static"}},
-					},
-				},
-			},
-		},
-	}
-
-	p := New(
-		WithLoader(&mockBundleLoader{
-			solutions: map[string]*solution.Solution{"bench-bundled@1.0.0": child},
-			bundles:   map[string][]byte{"bench-bundled@1.0.0": bundleData},
-		}),
-		WithRegistry(reg),
-	)
-	ctx := provider.WithExecutionMode(testContext(), provider.CapabilityFrom)
-	input := &Input{Source: "bench-bundled@1.0.0"}
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for b.Loop() {
-		if _, err := p.Execute(ctx, input); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -215,10 +168,7 @@ func BenchmarkSolutionProvider_Action_Targeted(b *testing.B) {
 		},
 	}
 
-	solProv := New(
-		WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"bench-targeted@1.0.0": child}}),
-		WithRegistry(reg),
-	)
+	solProv := New()
 	_ = reg.Register(solProv)
 
 	parentWorkflow := &action.Workflow{
@@ -227,14 +177,14 @@ func BenchmarkSolutionProvider_Action_Targeted(b *testing.B) {
 				Name:     "run-targeted",
 				Provider: ProviderName,
 				Inputs: map[string]*spec.ValueRef{
-					"source":  {Literal: "bench-targeted@1.0.0"},
+					"source":  {Literal: "bench-targeted"},
 					"actions": {Literal: []any{"opt"}},
 				},
 			},
 		},
 	}
 
-	ctx := testContext()
+	ctx := scopedContext(b, reg, &mockLoader{solutions: map[string]*solution.Solution{"bench-targeted": child}}, "bench-targeted")
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {

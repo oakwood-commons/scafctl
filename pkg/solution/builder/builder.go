@@ -50,6 +50,10 @@ type BuildResult struct {
 
 	// Discovery holds the file discovery results.
 	Discovery *bundler.DiscoveryResult
+
+	// Vendored describes each bundle.solutions entry after vendoring; empty
+	// when the solution declares none.
+	Vendored []bundler.VendoredSolution
 }
 
 // collectPluginEntries converts plugin dependencies to bundler entries.
@@ -103,32 +107,6 @@ func ParseByteSize(s string) (int64, error) {
 		return 0, fmt.Errorf("invalid size %q", s)
 	}
 	return n, nil
-}
-
-// RegistryFetcherAdapter adapts a catalog.Registry to the bundler.CatalogFetcher interface.
-// It supports both exact version fetches and listing all versions for constraint resolution.
-type RegistryFetcherAdapter struct {
-	Registry *catalog.Registry
-}
-
-// FetchSolution retrieves a solution by name[@version] from the registry.
-func (a *RegistryFetcherAdapter) FetchSolution(ctx context.Context, nameWithVersion string) ([]byte, catalog.ArtifactInfo, error) {
-	ref, err := catalog.ParseReference(catalog.ArtifactKindSolution, nameWithVersion)
-	if err != nil {
-		return nil, catalog.ArtifactInfo{}, fmt.Errorf("invalid reference %q: %w", nameWithVersion, err)
-	}
-
-	content, info, err := a.Registry.Fetch(ctx, ref)
-	if err != nil {
-		return nil, catalog.ArtifactInfo{}, err
-	}
-
-	return content, info, nil
-}
-
-// ListSolutions returns all available versions of a named solution artifact.
-func (a *RegistryFetcherAdapter) ListSolutions(ctx context.Context, name string) ([]catalog.ArtifactInfo, error) {
-	return a.Registry.List(ctx, catalog.ArtifactKindSolution, name)
 }
 
 // pluginDependencies returns the plugin dependencies to vendor, classifying the

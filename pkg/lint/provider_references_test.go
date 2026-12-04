@@ -98,7 +98,7 @@ func TestSolution_MissingProvider(t *testing.T) {
 			name: "provider declared in bundle.plugins is clean",
 			sol: solutionReferencingProvider("terraform", solution.PluginDependency{
 				Name: "terraform", Kind: solution.PluginKindProvider, Version: "^1.0.0",
-				Source: &solution.PluginSource{Registry: "ghcr.io/corp"},
+				Source: &solution.DependencySource{Registry: "ghcr.io/corp"},
 			}),
 		},
 		{
@@ -348,7 +348,7 @@ func TestSolution_MissingProviderIgnoresMachineSettings(t *testing.T) {
 func TestLintBundlePlugins(t *testing.T) {
 	t.Parallel()
 
-	providerEntry := func(name string, src *solution.PluginSource) solution.PluginDependency {
+	providerEntry := func(name string, src *solution.DependencySource) solution.PluginDependency {
 		return solution.PluginDependency{Name: name, Kind: solution.PluginKindProvider, Version: "^1.0.0", Source: src}
 	}
 
@@ -362,8 +362,8 @@ func TestLintBundlePlugins(t *testing.T) {
 			plugins: []solution.PluginDependency{
 				providerEntry("terraform", nil),
 				providerEntry("exec", nil),
-				providerEntry("pulumi", &solution.PluginSource{Registry: "ghcr.io/corp"}),
-				providerEntry("local-thing", &solution.PluginSource{Built: true}),
+				providerEntry("pulumi", &solution.DependencySource{Registry: "ghcr.io/corp"}),
+				providerEntry("local-thing", &solution.DependencySource{Built: true}),
 			},
 		},
 		{

@@ -310,7 +310,7 @@ Compose files are merged in order — later files override earlier ones for conf
 		Summary:  "Package a solution and its file dependencies for catalog publishing.",
 		Explanation: `Bundling creates a self-contained archive of a solution and all files it needs. The bundle.include field specifies which files to include (supports globs).
 
-scafctl automatically discovers file dependencies through static analysis of provider inputs (e.g., file paths in the file provider, local sub-solution paths in the solution provider). Use 'bundle.include' to explicitly add files that cannot be detected statically (such as templates or dynamic paths).
+scafctl automatically discovers file dependencies through static analysis of provider inputs (e.g., file paths in the file provider) and bundles each sub-solution declared in 'bundle.solutions' with 'source.path'. Catalog sub-solutions declared there are vendored under '.scafctl/vendor/' and pinned in 'solution.lock'. Use 'bundle.include' to explicitly add files that cannot be detected statically (such as templates or dynamic paths).
 
 **Bundle root boundary** -- All bundled files must reside inside the bundle root directory (the solution file's directory by default, or '--base-dir' / 'base_dir' when overridden). Parent-relative paths ('../...') or symlinks resolving outside the bundle root are rejected during discovery with 'path escapes bundle root' (or 'symlink escapes bundle root').
 
@@ -347,7 +347,7 @@ Key operations:
 - **catalog push / catalog pull** ('scafctl catalog push', 'scafctl catalog pull') -- push locally built artifacts to a remote OCI registry or pull remote artifacts into the local catalog.
 - **catalog list / catalog search / catalog inspect** -- list local catalog entries, search configured catalogs, and inspect artifact metadata.
 - **run solution <name>** ('scafctl run solution <name>' or '<name>@<version>') -- execute a solution directly by catalog name without '-f'.
-- **solution provider** -- reference a catalog solution as a nested dependency (source: 'solution-name@version').`,
+- **solution provider** -- run a catalog solution as a nested sub-solution: declare it in 'bundle.solutions' (name and version constraint) and pass its alias as the 'source' input.`,
 		SeeAlso: []string{"bundle", "compose"},
 	},
 	// --- State ---

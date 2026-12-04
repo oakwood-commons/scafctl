@@ -792,9 +792,10 @@ IMPORTANT RULES:
 SUB-SOLUTION COMPOSITION (alternative to compose partials):
 - Use the 'solution' provider to delegate to a child solution (full encapsulation)
 - Child solutions are separate .yaml files with their own apiVersion, kind, metadata, and resolvers
-- Reference them with: provider: solution, inputs: { source: "./sub/child.yaml" }
-- When building for the catalog, child solution files and their dependencies are discovered recursively
-- Circular sub-solution references are detected and reported at build time
+- Declare each child in bundle.solutions: { name: child, source: { path: ./sub/child.yaml } } (or a catalog name with a version constraint)
+- Reference it by alias: provider: solution, inputs: { source: child } -- paths, catalog references, and URLs in source are rejected
+- When building for the catalog, source.path children and their files are bundled recursively; catalog children are vendored and locked
+- A source.path child cannot declare sub-solutions of its own; publish it and declare it by name to nest deeper
 - See get_example with path "solutions/nested-bundle/parent.yaml" for a nested sub-solution example`, pathRef, inlineNote, goal)
 
 	return &mcp.GetPromptResult{
@@ -1215,8 +1216,8 @@ func migrationTypeGuide(migration string) string {
 - Identify independent functional units in the solution
 - Create separate solution files for each unit
 - Ensure each sub-solution is self-contained (has its own resolvers)
-- Use the 'solution' provider to reference sub-solutions: provider: solution, inputs: { source: "./sub/child.yaml" }
-- When building for the catalog, nested sub-solution files and their dependencies are bundled recursively
+- Declare each sub-solution in bundle.solutions (name + source.path) and reference it by alias: provider: solution, inputs: { source: child }
+- When building for the catalog, source.path sub-solution files and their dependencies are bundled recursively
 - Shared resolvers should be duplicated or extracted into a composition partial
 - Update any documentation or run commands to reference the new files`
 	case "add-tests":

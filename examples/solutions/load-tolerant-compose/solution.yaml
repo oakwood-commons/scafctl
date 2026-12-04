@@ -22,6 +22,12 @@ metadata:
     Demonstrates graceful degradation when a composed child solution
     fails to load or parse.
 
+bundle:
+  solutions:
+    - name: optional-child
+      source:
+        path: ./optional-child.yaml
+
 spec:
   resolvers:
     childData:
@@ -33,7 +39,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: "./optional-child.yaml"
+              source: optional-child
               propagateErrors: false
 
     fallback:

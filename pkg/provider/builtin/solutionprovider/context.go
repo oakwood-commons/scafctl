@@ -11,9 +11,7 @@ import (
 
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
-	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
-	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/state"
 )
 
@@ -82,19 +80,8 @@ type ancestorStackKey struct{}
 
 type loaderKey struct{}
 
-type registryKey struct{}
-
-type pluginPoolKey struct{}
-
-type officialProvidersKey struct{}
-
-type pluginFetcherKey struct{}
-
-type pluginConfigKey struct{}
-
-type clientOptsKey struct{}
-
-// WithLoaderCtx returns a context carrying a Loader for the solution provider.
+// WithLoaderCtx returns a context carrying the Loader child solution files
+// are read with, overriding the provider's own loader.
 func WithLoaderCtx(ctx context.Context, l Loader) context.Context {
 	return context.WithValue(ctx, loaderKey{}, l)
 }
@@ -103,75 +90,6 @@ func WithLoaderCtx(ctx context.Context, l Loader) context.Context {
 func LoaderFromContext(ctx context.Context) Loader {
 	l, _ := ctx.Value(loaderKey{}).(Loader)
 	return l
-}
-
-// WithProviderRegistry returns a context carrying a provider Registry for
-// the solution provider to use when executing sub-solutions.
-func WithProviderRegistry(ctx context.Context, r *provider.Registry) context.Context {
-	return context.WithValue(ctx, registryKey{}, r)
-}
-
-// ProviderRegistryFromContext retrieves the provider Registry from context.
-func ProviderRegistryFromContext(ctx context.Context) *provider.Registry {
-	r, _ := ctx.Value(registryKey{}).(*provider.Registry)
-	return r
-}
-
-// WithPluginPoolCtx returns a context carrying a shared plugin Pool so child
-// solution official-provider auto-resolution registers and acquires through the
-// pool rather than spawning unpooled per-request clients.
-func WithPluginPoolCtx(ctx context.Context, p *plugin.Pool) context.Context {
-	return context.WithValue(ctx, pluginPoolKey{}, p)
-}
-
-// PluginPoolFromContext retrieves the shared plugin Pool from context.
-func PluginPoolFromContext(ctx context.Context) *plugin.Pool {
-	p, _ := ctx.Value(pluginPoolKey{}).(*plugin.Pool)
-	return p
-}
-
-// WithOfficialProvidersCtx returns a context carrying an official provider Registry.
-func WithOfficialProvidersCtx(ctx context.Context, r *official.Registry) context.Context {
-	return context.WithValue(ctx, officialProvidersKey{}, r)
-}
-
-// OfficialProvidersFromContext retrieves the official provider Registry from context.
-func OfficialProvidersFromContext(ctx context.Context) *official.Registry {
-	r, _ := ctx.Value(officialProvidersKey{}).(*official.Registry)
-	return r
-}
-
-// WithPluginFetcherCtx returns a context carrying a plugin Fetcher.
-func WithPluginFetcherCtx(ctx context.Context, f *plugin.Fetcher) context.Context {
-	return context.WithValue(ctx, pluginFetcherKey{}, f)
-}
-
-// PluginFetcherFromContext retrieves the plugin Fetcher from context.
-func PluginFetcherFromContext(ctx context.Context) *plugin.Fetcher {
-	f, _ := ctx.Value(pluginFetcherKey{}).(*plugin.Fetcher)
-	return f
-}
-
-// WithPluginConfigCtx returns a context carrying plugin configuration.
-func WithPluginConfigCtx(ctx context.Context, cfg *plugin.ProviderConfig) context.Context {
-	return context.WithValue(ctx, pluginConfigKey{}, cfg)
-}
-
-// PluginConfigFromContext retrieves the plugin configuration from context.
-func PluginConfigFromContext(ctx context.Context) *plugin.ProviderConfig {
-	cfg, _ := ctx.Value(pluginConfigKey{}).(*plugin.ProviderConfig)
-	return cfg
-}
-
-// WithClientOptionsCtx returns a context carrying plugin client options.
-func WithClientOptionsCtx(ctx context.Context, opts []plugin.ClientOption) context.Context {
-	return context.WithValue(ctx, clientOptsKey{}, opts)
-}
-
-// ClientOptionsFromContext retrieves the plugin client options from context.
-func ClientOptionsFromContext(ctx context.Context) []plugin.ClientOption {
-	opts, _ := ctx.Value(clientOptsKey{}).([]plugin.ClientOption)
-	return opts
 }
 
 // ChildClientTracker tracks plugin clients started during a single execution
@@ -191,6 +109,18 @@ func NewChildClientTracker() *ChildClientTracker {
 func (t *ChildClientTracker) Add(clients ...*plugin.Client) {
 	t.mu.Lock()
 	t.clients = append(t.clients, clients...)
+	t.mu.Unlock()
+}
+
+// AddVersioned appends the processes behind versioned plugin clients to the
+// tracker for deferred cleanup. Nil entries are skipped.
+func (t *ChildClientTracker) AddVersioned(clients ...*plugin.VersionedClient) {
+	t.mu.Lock()
+	for _, vc := range clients {
+		if vc != nil && vc.Client != nil {
+			t.clients = append(t.clients, vc.Client)
+		}
+	}
 	t.mu.Unlock()
 }
 
@@ -260,52 +190,4 @@ func CheckDepth(ctx context.Context, maxDepth int) error {
 		return fmt.Errorf("solution: max nesting depth %d exceeded: %s", maxDepth, strings.Join(stack, " \u2192 "))
 	}
 	return nil
-}
-
-// Canonicalize normalizes a source reference into a canonical name for ancestor tracking.
-// Local file paths are resolved to absolute paths; catalog references, OCI refs, and URLs are used as-is.
-func Canonicalize(ctx context.Context, src string) string {
-	if isLocalFileSource(src) {
-		abs, err := provider.AbsFromContext(ctx, src)
-		if err != nil {
-			return src // fallback to raw value
-		}
-		return abs
-	}
-	return src
-}
-
-type childRuntimePolicyKey struct{}
-
-// ChildAcquirePool is the subset of a server plugin pool (such as *plugin.Pool
-// or *plugin.VersionPool) used by ChildRuntimePolicy to acquire preloaded or
-// lazily-resolved child providers with active reference counting.
-type ChildAcquirePool interface {
-	EnsureAndAcquire(ctx context.Context, deps []solution.PluginDependency) (release func(), err error)
-}
-
-// ChildRuntimePolicy enforces host-level provider access rules, pool reference
-// acquisition, and provider sandboxing across nested solution executions
-// without overriding an embedded SolutionProvider's own configured registry or
-// plugin fetcher.
-type ChildRuntimePolicy struct {
-	FallbackRegistry          *provider.Registry
-	FallbackOfficialProviders *official.Registry
-	FallbackFetcher           *plugin.Fetcher
-	ServerPool                ChildAcquirePool
-	PoolRegistry              *provider.Registry
-	CompositeRegistry         *provider.CompositeRegistry
-	CheckDependency           func(dep solution.PluginDependency, alreadyCached bool) error
-	FilterAndWrap             func(p provider.Provider) (provider.Provider, error)
-}
-
-// WithChildRuntimePolicy attaches a ChildRuntimePolicy to ctx.
-func WithChildRuntimePolicy(ctx context.Context, policy *ChildRuntimePolicy) context.Context {
-	return context.WithValue(ctx, childRuntimePolicyKey{}, policy)
-}
-
-// ChildRuntimePolicyFromContext retrieves any ChildRuntimePolicy attached to ctx.
-func ChildRuntimePolicyFromContext(ctx context.Context) *ChildRuntimePolicy {
-	p, _ := ctx.Value(childRuntimePolicyKey{}).(*ChildRuntimePolicy)
-	return p
 }

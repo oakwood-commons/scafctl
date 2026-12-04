@@ -83,7 +83,7 @@ Additional artifact types beyond solutions, providers, and auth handlers — TBD
 
 ### ✅ Catalog Lock File
 
-**Implemented.** The `solution.lock` file records resolved versions and digests for vendored catalog dependencies and plugin dependencies. Generated during `scafctl package solution`, replayed on subsequent builds for reproducibility. Use `--update-lock` to re-resolve. See `pkg/solution/bundler/lock.go`.
+**Implemented.** The `solution.lock` file records resolved versions and digests for the sub-solutions declared in `bundle.solutions` and for plugin dependencies. Generated during `scafctl package solution`, replayed on subsequent builds for reproducibility. Use `scafctl lock update` to re-resolve. See `pkg/solution/bundler/lock.go`.
 
 ---
 

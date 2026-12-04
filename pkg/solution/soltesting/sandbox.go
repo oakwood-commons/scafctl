@@ -84,68 +84,67 @@ func validateBaseDir(baseDir string) error {
 
 // newSandbox is the internal constructor shared by NewSandbox and NewSandboxWithBaseDir.
 func newSandbox(solutionPath, baseDir string, bundleFiles, testFiles []string) (*Sandbox, error) {
-	solutionDir := filepath.Dir(solutionPath)
-	solutionBase := filepath.Base(solutionPath)
-
 	tmpDir, err := os.MkdirTemp("", "scafctl-test-*")
 	if err != nil {
 		return nil, fmt.Errorf("creating sandbox temp dir: %w", err)
 	}
 
-	// When baseDir is set, nest all files under sandbox/<baseDir>/
-	// so repo-root-relative paths resolve correctly.
-	solutionRelPath := solutionBase
-	if baseDir != "" {
-		solutionRelPath = filepath.Join(baseDir, solutionBase)
-	}
-
+	// When baseDir is set, all files nest under sandbox/<baseDir>/ so
+	// repo-root-relative paths resolve correctly.
 	s := &Sandbox{
 		root:         tmpDir,
-		solutionPath: filepath.Join(tmpDir, solutionRelPath),
+		solutionPath: filepath.Join(tmpDir, baseDir, filepath.Base(solutionPath)),
 		baseDir:      baseDir,
 	}
-
-	// Copy the solution file itself
-	if err := s.copyFileWithPrefix(solutionDir, solutionBase, baseDir); err != nil {
+	if err := s.populate(solutionPath, bundleFiles, testFiles); err != nil {
 		_ = os.RemoveAll(tmpDir)
-		return nil, fmt.Errorf("copying solution file: %w", err)
+		return nil, err
 	}
+	return s, nil
+}
 
-	// Detect and copy compose files referenced by the solution
+// fileGroup is a set of files, relative to the solution directory, copied
+// into a sandbox; kind names the group in errors.
+type fileGroup struct {
+	kind  string
+	files []string
+}
+
+// populate copies the solution file, its compose files, its declared
+// source.path sub-solutions, bundleFiles, and the expanded testFiles into s.
+func (s *Sandbox) populate(solutionPath string, bundleFiles, testFiles []string) error {
+	solutionDir := filepath.Dir(solutionPath)
 	composeFiles, err := discoverComposeFiles(solutionPath, solutionDir)
 	if err != nil {
-		_ = os.RemoveAll(tmpDir)
-		return nil, fmt.Errorf("discovering compose files: %w", err)
+		return fmt.Errorf("discovering compose files: %w", err)
 	}
-	for _, cf := range composeFiles {
-		if err := s.copyFileWithPrefix(solutionDir, cf, baseDir); err != nil {
-			_ = os.RemoveAll(tmpDir)
-			return nil, fmt.Errorf("copying compose file %q: %w", cf, err)
-		}
+	subSolutionFiles, err := discoverSubSolutionFiles(solutionPath, solutionDir)
+	if err != nil {
+		return fmt.Errorf("discovering sub-solution files: %w", err)
 	}
-
-	// Copy bundle files
-	for _, f := range bundleFiles {
-		if err := s.copyFileWithPrefix(solutionDir, f, baseDir); err != nil {
-			_ = os.RemoveAll(tmpDir)
-			return nil, fmt.Errorf("copying bundle file %q: %w", f, err)
-		}
-	}
-
-	// Copy test files (with glob and directory expansion)
 	expandedTestFiles, err := resolveFileEntries(solutionDir, testFiles)
 	if err != nil {
-		_ = os.RemoveAll(tmpDir)
-		return nil, fmt.Errorf("resolving test files: %w", err)
+		return fmt.Errorf("resolving test files: %w", err)
 	}
-	for _, f := range expandedTestFiles {
-		if err := s.copyFileWithPrefix(solutionDir, f, baseDir); err != nil {
-			_ = os.RemoveAll(tmpDir)
-			return nil, fmt.Errorf("copying test file %q: %w", f, err)
+	return s.copyGroups(solutionDir, []fileGroup{
+		{kind: "solution", files: []string{filepath.Base(solutionPath)}},
+		{kind: "compose", files: composeFiles},
+		{kind: "sub-solution", files: subSolutionFiles},
+		{kind: "bundle", files: bundleFiles},
+		{kind: "test", files: expandedTestFiles},
+	})
+}
+
+// copyGroups copies every file of groups from sourceDir into s.
+func (s *Sandbox) copyGroups(sourceDir string, groups []fileGroup) error {
+	for _, g := range groups {
+		for _, f := range g.files {
+			if err := s.copyFile(sourceDir, f); err != nil {
+				return fmt.Errorf("copying %s file %q: %w", g.kind, f, err)
+			}
 		}
 	}
-
-	return s, nil
+	return nil
 }
 
 // NewBaseSandbox creates a base sandbox for suite-level setup.
@@ -186,11 +185,9 @@ func (s *Sandbox) CopyForTest(solutionDir string, testFiles []string) (*Sandbox,
 		_ = os.RemoveAll(tmpDir)
 		return nil, fmt.Errorf("resolving test files: %w", err)
 	}
-	for _, f := range expandedTestFiles {
-		if err := child.copyFileWithPrefix(solutionDir, f, s.baseDir); err != nil {
-			_ = os.RemoveAll(tmpDir)
-			return nil, fmt.Errorf("copying test file %q: %w", f, err)
-		}
+	if err := child.copyGroups(solutionDir, []fileGroup{{kind: "test", files: expandedTestFiles}}); err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return nil, err
 	}
 
 	return child, nil
@@ -279,8 +276,9 @@ func (s *Sandbox) Cleanup() {
 	}
 }
 
-// copyFile copies a single file from sourceDir/relPath into the sandbox, preserving
-// relative path structure. Rejects symlinks and path traversal.
+// copyFile copies a single file from sourceDir/relPath into the sandbox,
+// preserving relative path structure under the sandbox's baseDir. Rejects
+// symlinks and path traversal.
 func (s *Sandbox) copyFile(sourceDir, relPath string) error {
 	// Reject path traversal
 	cleaned := filepath.Clean(relPath)
@@ -310,7 +308,7 @@ func (s *Sandbox) copyFile(sourceDir, relPath string) error {
 		)
 	}
 
-	dstPath := filepath.Join(s.root, cleaned)
+	dstPath := filepath.Join(s.root, s.baseDir, cleaned)
 
 	// Ensure parent directory exists
 	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
@@ -318,67 +316,6 @@ func (s *Sandbox) copyFile(sourceDir, relPath string) error {
 	}
 
 	// Copy file contents
-	src, err := os.Open(srcPath)
-	if err != nil {
-		return fmt.Errorf("opening source %q: %w", srcPath, err)
-	}
-	defer src.Close()
-
-	dst, err := os.Create(dstPath)
-	if err != nil {
-		return fmt.Errorf("creating destination %q: %w", dstPath, err)
-	}
-	defer dst.Close()
-
-	if _, err := io.Copy(dst, src); err != nil {
-		return fmt.Errorf("copying %q: %w", relPath, err)
-	}
-
-	return nil
-}
-
-// copyFileWithPrefix copies a file from sourceDir/relPath into the sandbox,
-// nesting it under prefix/ when prefix is non-empty. This is used by
-// NewSandboxWithBaseDir to preserve directory structure.
-func (s *Sandbox) copyFileWithPrefix(sourceDir, relPath, prefix string) error {
-	if prefix == "" {
-		return s.copyFile(sourceDir, relPath)
-	}
-	// Reject path traversal
-	cleaned := filepath.Clean(relPath)
-	if strings.HasPrefix(cleaned, "..") || filepath.IsAbs(cleaned) || scafpath.HasWindowsDrivePrefix(cleaned) || strings.HasPrefix(relPath, "/") || strings.HasPrefix(relPath, "\\") {
-		return fmt.Errorf(
-			"path traversal rejected: %q — test files must be within the solution directory. "+
-				"Move or copy the file alongside solution.yaml, or use 'init' steps instead",
-			relPath,
-		)
-	}
-
-	srcPath := filepath.Join(sourceDir, cleaned)
-
-	// Reject symlinks
-	info, err := os.Lstat(srcPath)
-	if err != nil {
-		return fmt.Errorf("stat %q: %w", srcPath, err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("symlinks are not allowed: %q", relPath)
-	}
-	if info.IsDir() {
-		return fmt.Errorf(
-			"is a directory: %q — the 'files' property requires file paths or glob patterns "+
-				"(e.g., %q to copy the entire directory tree)",
-			relPath, relPath+"/**",
-		)
-	}
-
-	// Nest under prefix/
-	dstPath := filepath.Join(s.root, prefix, cleaned)
-
-	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
-		return fmt.Errorf("creating directory for %q: %w", relPath, err)
-	}
-
 	src, err := os.Open(srcPath)
 	if err != nil {
 		return fmt.Errorf("opening source %q: %w", srcPath, err)
@@ -581,6 +518,77 @@ func expandGlob(sourceDir, pattern string) ([]string, error) {
 	}
 
 	return result, nil
+}
+
+// discoverSubSolutionFiles returns, relative to solutionDir, the files of the
+// source.path sub-solutions declared in bundle.solutions -- each child file
+// with its compose files, or every file of a child directory -- so the sandbox
+// holds the same path children a bundle would. Entries that are missing,
+// symlinked, or outside solutionDir are skipped; lint reports them.
+func discoverSubSolutionFiles(solutionPath, solutionDir string) ([]string, error) {
+	data, err := os.ReadFile(solutionPath)
+	if err != nil {
+		return nil, err
+	}
+
+	var doc struct {
+		Bundle struct {
+			Solutions []struct {
+				Source struct {
+					Path string `yaml:"path"`
+				} `yaml:"source"`
+			} `yaml:"solutions"`
+		} `yaml:"bundle"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+
+	var result []string
+	for _, dep := range doc.Bundle.Solutions {
+		rel, ok := localRelPath(dep.Source.Path)
+		if !ok {
+			continue
+		}
+		abs := filepath.Join(solutionDir, rel)
+		info, statErr := os.Lstat(abs)
+		if statErr != nil || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if info.IsDir() {
+			files, dirErr := expandDirectory(solutionDir, rel)
+			if dirErr != nil {
+				return nil, dirErr
+			}
+			result = append(result, files...)
+			continue
+		}
+		result = append(result, rel)
+		composeFiles, composeErr := discoverComposeFiles(abs, filepath.Dir(abs))
+		if composeErr != nil {
+			continue
+		}
+		for _, cf := range composeFiles {
+			if composeRel, inside := localRelPath(filepath.Join(filepath.Dir(rel), cf)); inside {
+				result = append(result, composeRel)
+			}
+		}
+	}
+
+	return result, nil
+}
+
+// localRelPath cleans p and reports whether it is a non-empty relative path
+// that stays inside its base directory.
+func localRelPath(p string) (string, bool) {
+	if p == "" {
+		return "", false
+	}
+	cleaned := filepath.Clean(filepath.FromSlash(p))
+	if !filepath.IsLocal(cleaned) {
+		return "", false
+	}
+	return cleaned, true
 }
 
 // discoverComposeFiles reads a solution file and returns the relative paths

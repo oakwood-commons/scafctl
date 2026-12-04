@@ -1941,7 +1941,7 @@ func TestPool_ProvenanceForProvider(t *testing.T) {
 	assert.Equal(t, "team-catalog", poolEntrySource(FetchResult{Catalog: "team-catalog"}, solution.PluginDependency{}))
 	assert.Equal(t, "local", poolEntrySource(FetchResult{Catalog: "local", FromCache: true}, solution.PluginDependency{}))
 	assert.Equal(t, "dep-catalog", poolEntrySource(FetchResult{}, solution.PluginDependency{Catalog: "dep-catalog"}))
-	assert.Equal(t, "local", poolEntrySource(FetchResult{}, solution.PluginDependency{Source: &solution.PluginSource{Built: true}}))
+	assert.Equal(t, "local", poolEntrySource(FetchResult{}, solution.PluginDependency{Source: &solution.DependencySource{Built: true}}))
 	assert.Equal(t, provider.SourcePlugin, poolEntrySource(FetchResult{FromCache: true}, solution.PluginDependency{}))
 	assert.Equal(t, provider.SourcePlugin, poolEntrySource(FetchResult{}, solution.PluginDependency{}))
 }

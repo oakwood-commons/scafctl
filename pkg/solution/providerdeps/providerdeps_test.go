@@ -51,7 +51,7 @@ func solWith(refs []string, plugins ...solution.PluginDependency) *solution.Solu
 	return sol
 }
 
-func providerDep(name, version string, src *solution.PluginSource) solution.PluginDependency {
+func providerDep(name, version string, src *solution.DependencySource) solution.PluginDependency {
 	return solution.PluginDependency{Name: name, Kind: solution.PluginKindProvider, Version: version, Source: src}
 }
 
@@ -74,8 +74,8 @@ func TestEffective(t *testing.T) {
 	t.Parallel()
 
 	reg := official.NewRegistry()
-	corp := &solution.PluginSource{Registry: "ghcr.io/corp"}
-	built := &solution.PluginSource{Built: true}
+	corp := &solution.DependencySource{Registry: "ghcr.io/corp"}
+	built := &solution.DependencySource{Built: true}
 
 	tests := []struct {
 		name              string
@@ -246,7 +246,7 @@ func TestEffective(t *testing.T) {
 		},
 		{
 			name: "invalid source is reported",
-			sol: solWith([]string{"aws"}, providerDep("aws", "latest", &solution.PluginSource{
+			sol: solWith([]string{"aws"}, providerDep("aws", "latest", &solution.DependencySource{
 				Registry: "ghcr.io/corp", Built: true,
 			})),
 			reg:     reg,

@@ -2947,7 +2947,7 @@ Execute a sub-solution and return its results as a structured envelope. Supports
 
 | Field | Type | Required | Description |
 | ------- | ------ | :--------: | ------------- |
-| `source` | string | Yes | Sub-solution location: file path, catalog reference (e.g. `deploy-to-k8s@2.0.0`), or URL |
+| `source` | string | Yes | Alias of a sub-solution declared in the parent's `bundle.solutions` (paths, catalog references, and URLs are rejected) |
 | `inputs` | object | No | Parameters passed to the sub-solution's `parameter` provider |
 | `resolvers` | array | No | Resolver names to execute from the child solution; when empty all resolvers run |
 | `actions` | array | No | Action names or aliases to execute from the child workflow with their transitive `dependsOn` dependencies and `finally` actions (`action` capability only, max `100`); when empty all non-explicit actions run |
@@ -2979,13 +2979,34 @@ Execute a sub-solution and return its results as a structured envelope. Supports
 
 ### Examples
 
+Every `source` below is an alias declared in the parent solution:
+
+```yaml
+bundle:
+  solutions:
+    - name: child-solution
+      source:
+        path: ./child-solution.yaml
+    - name: deploy-to-k8s        # catalog short name, vendored at build time
+      version: "^2.0.0"
+    - name: shared-config
+      source:
+        path: ./shared/config.yaml
+    - name: optional-enrichment
+      source:
+        path: ./optional-enrichment.yaml
+    - name: optional-child
+      source:
+        path: ./optional-child.yaml
+```
+
 ```yaml
 # Load child solution (from capability)
 resolve:
   with:
     - provider: solution
       inputs:
-        source: "./child-solution.yaml"
+        source: child-solution
         inputs:
           environment: "production"
 
@@ -2995,7 +3016,7 @@ workflow:
     deploy-infra:
       provider: solution
       inputs:
-        source: "deploy-to-k8s@2.0.0"
+        source: deploy-to-k8s
         inputs:
           cluster: prod-east
           replicas: 3
@@ -3007,7 +3028,7 @@ workflow:
     deploy-prod:
       provider: solution
       inputs:
-        source: "deploy-to-k8s@2.0.0"
+        source: deploy-to-k8s
         actions:
           - deploy
         inputs:
@@ -3018,7 +3039,7 @@ resolve:
   with:
     - provider: solution
       inputs:
-        source: "./shared/config.yaml"
+        source: shared-config
         resolvers:
           - database_config
           - cache_config
@@ -3028,7 +3049,7 @@ resolve:
   with:
     - provider: solution
       inputs:
-        source: "./optional-enrichment.yaml"
+        source: optional-enrichment
         propagateErrors: false
 
 # Load-tolerant composition: if the child YAML is missing or malformed,
@@ -3038,9 +3059,11 @@ resolve:
   with:
     - provider: solution
       inputs:
-        source: "./optional-child.yaml"
+        source: optional-child
         propagateErrors: false
 ```
+
+See [Declaring Sub-Solutions](../design/solution-provider.md#declaring-sub-solutions) for the declaration fields and how each alias is located at run time.
 
 ---
 

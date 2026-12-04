@@ -77,4 +77,12 @@ issues/
 tea_debug.log
 output.txt
 
+# Action outputs from tests/integration/solutions/providers/solution-workflow
+# when the solution is run from the repo root instead of its sandbox.
+/prep.txt
+/build.txt
+/finally.txt
+/optional.txt
+/targeted-deploy.txt
+
 /cover/

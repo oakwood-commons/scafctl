@@ -1198,7 +1198,7 @@ Now any file ending in `_test.yaml` will be excluded, even if it matches an incl
 
 ## Nested Bundle Support
 
-When a parent solution references sub-solutions via the `solution` provider, scafctl automatically discovers and bundles the sub-solution files recursively. This means nested solutions are fully self-contained -- everything a sub-solution needs is included in the parent's bundle.
+When a parent solution declares a local sub-solution in `bundle.solutions` with `source.path`, scafctl automatically bundles the sub-solution file and discovers its own files recursively. This means nested solutions are fully self-contained -- everything a sub-solution needs is included in the parent's bundle.
 
 ### Step 1: Create the Project Structure
 
@@ -1225,7 +1225,6 @@ metadata:
 spec:
   resolvers:
     child-template:
-      type: string
       resolve:
         with:
           - provider: file
@@ -1259,6 +1258,12 @@ metadata:
   version: 1.0.0
   description: Parent solution referencing a child sub-solution
 
+bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./sub/child.yaml
+
 spec:
   resolvers:
     parent-config:
@@ -1275,8 +1280,10 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: "./sub/child.yaml"
+              source: child
 ```
+
+The `solution` provider's `source` input takes the alias (`child`), never the path. Paths, catalog references, and URLs in `source` are rejected with a hint showing the declaration to add.
 
 ### Step 3: Preview the Bundle
 
@@ -1292,11 +1299,14 @@ Bundle analysis for nested-demo/parent.yaml:
     parent-config.txt
     sub/child.yaml
     sub/templates/greeting.tmpl
+  Sub-solutions:
+    child (path)        ./sub/child.yaml
   Total: 3 bundled file(s)
+       + 1 sub-solution(s)
 💡 Dry run: would build nested-demo@1.0.0
 ```
 
-Notice that scafctl **recursively discovered** the child sub-solution (`sub/child.yaml`) and its file dependency (`sub/templates/greeting.tmpl`). No `bundle.include` is needed -- the solution provider reference is detected by static analysis.
+Notice that scafctl bundled the declared child (`sub/child.yaml`) and **recursively discovered** its file dependency (`sub/templates/greeting.tmpl`). No `bundle.include` is needed -- the `source.path` declaration is enough.
 
 > **Tip:** To let a parent override a value the child computes internally (for example, enriching a map the child renders from), use the child-opt-in **value override contract**. See [Solution Provider -- Value Override Contract](../design/solution-provider.md#value-override-contract).
 
@@ -1309,18 +1319,19 @@ scafctl run resolver -s nested-demo -o json
 
 ### How It Works
 
-1. **Static analysis** -- `scafctl package` parses the parent solution and finds the `solution` provider reference to `./sub/child.yaml`
+1. **Declaration** -- `scafctl package` reads the `bundle.solutions` entry `child` and its `source.path`, `./sub/child.yaml`
 2. **Recursive discovery** -- It then parses `sub/child.yaml` and discovers its own file dependencies (`templates/greeting.tmpl`)
 3. **Path normalization** -- All paths are normalized relative to the parent bundle root (`sub/templates/greeting.tmpl` not `templates/greeting.tmpl`)
-4. **Circular reference detection** -- If solution A references B and B references A, the build fails with a clear error
+4. **Locking** -- `solution.lock` records the child under its alias with a digest over its file set, so a change to any of its files is detected
+
+A `source.path` child cannot declare sub-solutions of its own. To nest deeper, publish the child to a catalog and declare it by name (for example `- name: nested-child` with `version: "^1.0.0"`); the build then vendors it under `.scafctl/vendor/nested-child@<version>/` with its own lock.
 
 ### What You Learned
 
-- Sub-solutions referenced via the `solution` provider are automatically discovered during `build`
-- All nested file dependencies are included in the parent bundle -- no extra `bundle.include` needed
+- Sub-solutions are declared in `bundle.solutions` and referenced by alias in the `solution` provider's `source` input
+- `source.path` children and all their file dependencies are included in the parent bundle -- no extra `bundle.include` needed
 - Path normalization ensures sub-solution paths resolve correctly within the bundle
-- Circular sub-solution references are detected and reported at build time
-- `--dry-run` shows the full recursive file tree
+- `--dry-run` shows the full recursive file tree and the declared sub-solutions
 
 ---
 

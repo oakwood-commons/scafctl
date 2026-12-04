@@ -238,7 +238,15 @@ func verifyCachedArtifact(ctx context.Context, cat *catalog.LocalCatalog, entry 
 	if err := cachedSol.LoadFromBytes(content); err != nil {
 		return nil, fmt.Errorf("parsing cached solution for verification: %w", err)
 	}
-	vr, err := bundler.VerifyBundle(ctx, &cachedSol, bundleData, lgr)
+	var verifyOpts []bundler.VerifyOption
+	if len(cachedSol.Bundle.Solutions) > 0 {
+		lock, lerr := bundler.ReadArtifactLock(ctx, cat, ref)
+		if lerr != nil {
+			return nil, fmt.Errorf("reading cached artifact lock for verification: %w", lerr)
+		}
+		verifyOpts = append(verifyOpts, bundler.WithVerifyLock(lock), bundler.WithVerifyRequireLock())
+	}
+	vr, err := bundler.VerifyBundle(ctx, &cachedSol, bundleData, lgr, verifyOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("verifying cached bundle: %w", err)
 	}
@@ -248,7 +256,8 @@ func verifyCachedArtifact(ctx context.Context, cat *catalog.LocalCatalog, entry 
 // collectBundleWarnings separates bundle completeness warnings (unmatched
 // bundle.include globs across the root and recursively discovered local child
 // solutions, or unbundled file/catalog references under NoBundle, which fail
-// Strict mode) from informational dynamic path reminders.
+// Strict mode) from informational dynamic path reminders and unused
+// bundle.solutions entries.
 func collectBundleWarnings(ctx context.Context, sol *solution.Solution, pkgRes *PackageResult, dryRun, noBundle bool) ([]string, []string) {
 	var completeness []string
 	seenCompleteness := make(map[string]bool)
@@ -288,6 +297,9 @@ func collectBundleWarnings(ctx context.Context, sol *solution.Solution, pkgRes *
 	}
 
 	all := slices.Concat(completeness, dynamicWarnings)
+	if pkgRes != nil && pkgRes.SolutionDeps != nil {
+		all = append(all, pkgRes.SolutionDeps.Warnings...)
+	}
 
 	return completeness, all
 }

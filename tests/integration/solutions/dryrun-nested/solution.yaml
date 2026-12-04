@@ -6,6 +6,17 @@ metadata:
   version: 1.0.0
   description: Functional tests for nested solution WhatIf dry-run plans
 
+# A path child cannot declare sub-solutions, so the root declares both
+# children. Deeper nesting is covered by the catalog-child integration test.
+bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./sub/child.yaml
+    - name: grandchild
+      source:
+        path: ./sub/grand/grandchild.yaml
+
 spec:
   resolvers:
     targetEnv:
@@ -22,7 +33,15 @@ spec:
       deployComponent:
         provider: solution
         inputs:
-          source: "./sub/child.yaml"
+          source: child
+          inputs:
+            env:
+              rslvr: targetEnv
+      deployGrandchild:
+        provider: solution
+        dependsOn: [deployComponent]
+        inputs:
+          source: grandchild
           inputs:
             env:
               rslvr: targetEnv
@@ -33,7 +52,7 @@ spec:
 
     cases:
       nestedJsonPlan:
-        description: Dry-run JSON output includes nested child and grandchild action plans without side effects
+        description: Dry-run JSON output includes each child's action plan without side effects
         command: [run, solution]
         args: ["--dry-run", "-o", "json"]
         tags: [dryrun, nested, smoke]
@@ -41,17 +60,17 @@ spec:
         assertions:
           - expression: __exitCode == 0
           - expression: __output.dryRun == true
-          - expression: __output.totalActions == 1
-          - expression: size(__output.actionPlan) == 1
+          - expression: __output.totalActions == 2
+          - expression: size(__output.actionPlan) == 2
           - expression: __output.actionPlan[0].name == "deployComponent"
-          - expression: size(__output.actionPlan[0].children) == 2
+          - expression: size(__output.actionPlan[0].children) == 1
           - expression: __output.actionPlan[0].children[0].name == "prepareConfig"
-          - expression: __output.actionPlan[0].children[1].name == "deployGrandchild"
-          - expression: size(__output.actionPlan[0].children[1].children) == 1
-          - expression: __output.actionPlan[0].children[1].children[0].name == "finalizeLeaf"
+          - expression: __output.actionPlan[1].name == "deployGrandchild"
+          - expression: size(__output.actionPlan[1].children) == 1
+          - expression: __output.actionPlan[1].children[0].name == "finalizeLeaf"
 
       nestedHumanTable:
-        description: Human dry-run table renders nested plans indented under parent action
+        description: Human dry-run table renders child plans indented under their parent action
         command: [run, solution]
         args: ["--dry-run"]
         tags: [dryrun, nested]
@@ -60,5 +79,5 @@ spec:
           - expression: __exitCode == 0
           - expression: '__stdout.contains("  What if: [deployComponent]")'
           - expression: '__stdout.contains("    What if: [prepareConfig]")'
-          - expression: '__stdout.contains("    What if: [deployGrandchild]")'
-          - expression: '__stdout.contains("      What if: [finalizeLeaf]")'
+          - expression: '__stdout.contains("  What if: [deployGrandchild]")'
+          - expression: '__stdout.contains("    What if: [finalizeLeaf]")'

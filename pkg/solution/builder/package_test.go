@@ -464,6 +464,11 @@ kind: Solution
 metadata:
   name: parent-sol
   version: 1.0.0
+bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./child/solution.yaml
 spec:
   resolvers:
     sub:
@@ -472,7 +477,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: ./child/solution.yaml
+              source: child
 `
 		parentPath := filepath.Join(rootDir, "solution.yaml")
 		require.NoError(t, os.WriteFile(parentPath, []byte(parentYAML), 0o600))

@@ -174,7 +174,7 @@ func registryExecDep(version string) solution.PluginDependency {
 		Name:    "exec",
 		Kind:    solution.PluginKindProvider,
 		Version: version,
-		Source:  &solution.PluginSource{Registry: "ghcr.io/myorg", Artifact: "exec"},
+		Source:  &solution.DependencySource{Registry: "ghcr.io/myorg", Artifact: "exec"},
 	}
 }
 
@@ -183,7 +183,7 @@ func builtExecDep() solution.PluginDependency {
 		Name:    "exec",
 		Kind:    solution.PluginKindProvider,
 		Version: "^1.0.0",
-		Source:  &solution.PluginSource{Built: true},
+		Source:  &solution.DependencySource{Built: true},
 	}
 }
 
@@ -285,15 +285,15 @@ func TestVendorAllPlugins_InvalidSourceRejectedUpFront(t *testing.T) {
 
 	tests := []struct {
 		name   string
-		source *solution.PluginSource
+		source *solution.DependencySource
 	}{
 		{
 			name:   "both registry and built set",
-			source: &solution.PluginSource{Registry: "ghcr.io/myorg", Built: true},
+			source: &solution.DependencySource{Registry: "ghcr.io/myorg", Built: true},
 		},
 		{
 			name:   "empty source struct with neither registry nor built",
-			source: &solution.PluginSource{Artifact: "exec"},
+			source: &solution.DependencySource{Artifact: "exec"},
 		},
 	}
 
@@ -464,7 +464,7 @@ func TestVendorAllPlugins_VerifySignature_UsesDeclaredArtifactNameNotRemote(t *t
 		Name:    "corp-sso",
 		Kind:    solution.PluginKindAuthHandler,
 		Version: "^1.0.0",
-		Source:  &solution.PluginSource{Registry: "ghcr.io/myorg", Artifact: "entra"},
+		Source:  &solution.DependencySource{Registry: "ghcr.io/myorg", Artifact: "entra"},
 	}
 
 	var gotKinds []catalog.ArtifactKind

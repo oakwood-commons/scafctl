@@ -65,8 +65,7 @@ func (r *packageRenderer) progress(res *builder.PackageResult) {
 		r.w.Subline(msg)
 	}
 	if res.Build != nil && res.Build.Discovery != nil {
-		r.w.Verbosef("Discovered %d local file(s), %d catalog ref(s)",
-			len(res.Build.Discovery.LocalFiles), len(res.Build.Discovery.CatalogRefs))
+		r.w.Verbosef("Discovered %d local file(s)", len(res.Build.Discovery.LocalFiles))
 	}
 	if res.ComposedOut != "" {
 		r.w.SuccessStderrf("Composed solution written: %s", res.ComposedOut)
@@ -260,15 +259,15 @@ func printDryRunOutput(w *writer.Writer, v dryRunView) {
 		w.Plainf("")
 	}
 
-	// Catalog references
-	if len(discovery.CatalogRefs) > 0 {
+	// Sub-solution dependencies
+	if len(sol.Bundle.Solutions) > 0 {
 		if v.noVendor {
-			w.Plainf("  Catalog references (not vendored):")
+			w.Plainf("  Sub-solutions (not vendored):")
 		} else {
-			w.Plainf("  Vendored catalog dependencies:")
+			w.Plainf("  Sub-solutions:")
 		}
-		for _, ref := range discovery.CatalogRefs {
-			w.Plainf("    %s  → %s", ref.Ref, ref.VendorPath)
+		for _, d := range sol.Bundle.Solutions {
+			w.Plainf("    %s (%s)        %s", d.Name, bundler.OriginOf(d), subSolutionTarget(d))
 		}
 		w.Plainf("")
 	}
@@ -302,14 +301,27 @@ func printDryRunOutput(w *writer.Writer, v dryRunView) {
 
 	// Summary
 	total := len(discovery.LocalFiles)
-	vendored := len(discovery.CatalogRefs)
+	subSolutions := len(sol.Bundle.Solutions)
 	pluginCount := len(sol.Bundle.Plugins)
 	w.Plainf("  Total: %d bundled file(s)", total)
-	if vendored > 0 {
-		w.Plainf("       + %d vendored dependency(ies)", vendored)
+	if subSolutions > 0 {
+		w.Plainf("       + %d sub-solution(s)", subSolutions)
 	}
 	if pluginCount > 0 {
 		w.Plainf("       + %d plugin(s)", pluginCount)
 	}
 	w.Plainf("")
+}
+
+// subSolutionTarget describes what d resolves to: its path, or its artifact
+// (prefixed with the registry) and version constraint.
+func subSolutionTarget(d solution.SubSolution) string {
+	if d.HasPath() {
+		return d.Source.Path
+	}
+	target := d.ArtifactName()
+	if d.HasRegistry() {
+		target = d.Source.Registry + "/" + target
+	}
+	return strings.TrimSpace(target + " " + d.Version)
 }

@@ -341,7 +341,7 @@ func TestFetcher_Tracing_BindFailure(t *testing.T) {
 	})
 	dep := solution.PluginDependency{
 		Name: "my-plugin", Kind: solution.PluginKindProvider, Version: "1.0.0",
-		Source: &solution.PluginSource{Registry: "ghcr.io/unconfigured"},
+		Source: &solution.DependencySource{Registry: "ghcr.io/unconfigured"},
 	}
 
 	_, err := f.FetchPlugin(context.Background(), dep, nil)

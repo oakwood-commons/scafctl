@@ -321,6 +321,9 @@ bundle:
     - name: acme-auth
       kind: auth-handler
       version: ^0.1.0
+  solutions:
+    - name: child-sol
+      version: ^1.0.0
 spec:
   resolvers:
     sub:
@@ -328,7 +331,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: child-sol@^1.0.0
+              source: child-sol
     files:
       resolve:
         with:
@@ -342,7 +345,10 @@ spec:
 		"package", "solution", "-f", "solution.yaml", "--version", "0.1.0", "--skip-tests", "--no-verify")
 	require.Equal(t, 0, exitCode, "initial package parent failed: out=%s err=%s", stdout, stderr)
 
-	require.FileExists(t, filepath.Join(solDir, ".scafctl", "vendor", "child-sol@1.0.0.yaml"))
+	vendoredChild := func(dir, version string) string {
+		return filepath.Join(dir, ".scafctl", "vendor", "child-sol@"+version, "solution.yaml")
+	}
+	require.FileExists(t, vendoredChild(solDir, "1.0.0"))
 	initialLock, err := bundler.LoadLockFile(filepath.Join(solDir, "solution.lock"))
 	require.NoError(t, err)
 	require.Len(t, initialLock.Plugins, 2)
@@ -387,7 +393,7 @@ spec:
 	assert.Equal(t, "0.1.6", dryReport.PluginEntries[0].LatestVersion)
 	assert.Equal(t, "0.1.0", dryReport.PluginEntries[1].LockedVersion)
 	assert.Equal(t, "0.1.1", dryReport.PluginEntries[1].LatestVersion)
-	assert.NoFileExists(t, filepath.Join(solDir, ".scafctl", "vendor", "child-sol@1.1.0.yaml"), "dry-run must not write vendor files")
+	assert.NoFileExists(t, vendoredChild(solDir, "1.1.0"), "dry-run must not write vendor files")
 
 	// 2. Selective --dependency directory updates ONLY the directory provider, leaving acme-auth at 0.1.0 and child-sol at 1.0.0.
 	stdout, stderr, exitCode = runScafctlWithEnvInDir(t, solDir, consumerEnv,
@@ -402,23 +408,23 @@ spec:
 	assert.Equal(t, v016Linux, afterPluginOnly.Plugins[0].Digests["linux/amd64"])
 	assert.Equal(t, v016Darwin, afterPluginOnly.Plugins[0].Digests["darwin/arm64"])
 	assert.Equal(t, "0.1.0", afterPluginOnly.Plugins[1].Version, "unselected auth-handler stays at 0.1.0")
-	require.Len(t, afterPluginOnly.Dependencies, 1)
-	assert.Equal(t, "1.0.0", afterPluginOnly.Dependencies[0].ResolvedVersion, "unselected sub-solution stays at 1.0.0")
-	assert.FileExists(t, filepath.Join(solDir, ".scafctl", "vendor", "child-sol@1.0.0.yaml"))
+	require.Len(t, afterPluginOnly.Solutions, 1)
+	assert.Equal(t, "1.0.0", afterPluginOnly.Solutions["child-sol"].Version, "unselected sub-solution stays at 1.0.0")
+	assert.FileExists(t, vendoredChild(solDir, "1.0.0"))
 
 	// 3. Full vendor update upgrades child-sol@1.0.0 -> 1.1.0 + acme-auth@0.1.0 -> 0.1.1 and prunes superseded vendor file.
 	stdout, stderr, exitCode = runScafctlWithEnvInDir(t, solDir, consumerEnv,
 		"vendor", "update")
 	require.Equal(t, 0, exitCode, "full vendor update failed: out=%s err=%s", stdout, stderr)
-	assert.FileExists(t, filepath.Join(solDir, ".scafctl", "vendor", "child-sol@1.1.0.yaml"))
-	assert.NoFileExists(t, filepath.Join(solDir, ".scafctl", "vendor", "child-sol@1.0.0.yaml"), "superseded vendor file must be pruned")
+	assert.FileExists(t, vendoredChild(solDir, "1.1.0"))
+	assert.NoFileExists(t, vendoredChild(solDir, "1.0.0"), "superseded vendor directory must be pruned")
 
 	afterFull, err := bundler.LoadLockFile(filepath.Join(solDir, "solution.lock"))
 	require.NoError(t, err)
-	require.Len(t, afterFull.Dependencies, 1)
-	assert.Equal(t, "1.1.0", afterFull.Dependencies[0].ResolvedVersion)
-	assert.Equal(t, "^1.0.0", afterFull.Dependencies[0].Constraint)
-	assert.Equal(t, "solutions-remote", afterFull.Dependencies[0].ResolvedFrom)
+	require.Len(t, afterFull.Solutions, 1)
+	assert.Equal(t, "1.1.0", afterFull.Solutions["child-sol"].Version)
+	assert.Equal(t, "^1.0.0", afterFull.Solutions["child-sol"].Constraint)
+	assert.Equal(t, "solutions-remote", afterFull.Solutions["child-sol"].ResolvedFrom)
 	require.Len(t, afterFull.Plugins, 2)
 	assert.Equal(t, "0.1.1", afterFull.Plugins[1].Version)
 	assert.Equal(t, authV011Linux, afterFull.Plugins[1].Digests["linux/amd64"])
@@ -464,8 +470,8 @@ spec:
 	assert.Equal(t, v020RCLinux, afterPre.Plugins[0].Digests["linux/amd64"])
 	assert.Equal(t, "0.1.1", afterPre.Plugins[1].Version)
 
-	// 6. Changing sub-solution source to '@latest' ('source: child-sol@latest')
-	// resolves the latest published stable version (1.2.0) and prunes 1.1.0.
+	// 6. Changing the sub-solution version to 'latest' resolves the latest
+	// published stable version (1.2.0) and prunes 1.1.0.
 	childV120 := strings.ReplaceAll(childV100, "1.0.0", "1.2.0")
 	require.NoError(t, os.WriteFile(filepath.Join(pubDir, "solution.yaml"), []byte(childV120), 0o600))
 	_, stderr, exitCode = runScafctlWithEnvInDir(t, pubDir, pubEnv,
@@ -476,21 +482,21 @@ spec:
 		"--catalog", solRegistryAddr+"/scafctl", "--insecure")
 	require.Equal(t, 0, exitCode, "push child 1.2.0 failed: %s", stderr)
 
-	latestChildYAML := strings.Replace(latestParentYAML, "source: child-sol@^1.0.0", "source: child-sol@latest", 1)
+	latestChildYAML := strings.Replace(latestParentYAML, "version: ^1.0.0", "version: latest", 1)
 	require.NoError(t, os.WriteFile(filepath.Join(solDir, "solution.yaml"), []byte(latestChildYAML), 0o600))
 
 	stdout, stderr, exitCode = runScafctlWithEnvInDir(t, solDir, consumerEnv,
 		"vendor", "update", "--dependency", "child-sol")
 	require.Equal(t, 0, exitCode, "latest catalog source update failed: out=%s err=%s", stdout, stderr)
-	assert.FileExists(t, filepath.Join(solDir, ".scafctl", "vendor", "child-sol@1.2.0.yaml"))
-	assert.NoFileExists(t, filepath.Join(solDir, ".scafctl", "vendor", "child-sol@1.1.0.yaml"))
+	assert.FileExists(t, vendoredChild(solDir, "1.2.0"))
+	assert.NoFileExists(t, vendoredChild(solDir, "1.1.0"))
 
 	afterLatestRef, err := bundler.LoadLockFile(lockPath)
 	require.NoError(t, err)
-	require.Len(t, afterLatestRef.Dependencies, 1)
-	assert.Equal(t, "child-sol@latest", afterLatestRef.Dependencies[0].Ref)
-	assert.Equal(t, "1.2.0", afterLatestRef.Dependencies[0].ResolvedVersion)
-	assert.Equal(t, "latest", afterLatestRef.Dependencies[0].Constraint)
+	require.Len(t, afterLatestRef.Solutions, 1)
+	assert.Equal(t, "child-sol", afterLatestRef.Solutions["child-sol"].Name)
+	assert.Equal(t, "1.2.0", afterLatestRef.Solutions["child-sol"].Version)
+	assert.Equal(t, "latest", afterLatestRef.Solutions["child-sol"].Constraint)
 
 	// 7. End-to-end --lock-only -> package solution materializes the exact locked remote version
 	// even when .scafctl/vendor/ has no 1.3.0 file on disk and 1.4.0 is published later!
@@ -521,6 +527,10 @@ kind: Solution
 metadata:
   name: lock-only-app
   version: 0.2.0
+bundle:
+  solutions:
+    - name: child-sol
+      version: ^1.0.0
 spec:
   resolvers:
     sub:
@@ -528,19 +538,19 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: child-sol@^1.0.0
+              source: child-sol
 `
 	require.NoError(t, os.WriteFile(filepath.Join(lockOnlyDir, "solution.yaml"), []byte(lockOnlySolYAML), 0o600))
 	require.NoError(t, bundler.WriteLockFile(filepath.Join(lockOnlyDir, "solution.lock"), &bundler.LockFile{
 		Version: bundler.LockFileVersion,
-		Dependencies: []bundler.LockDependency{
-			{
-				Ref:             "child-sol@^1.0.0",
-				ResolvedVersion: "1.0.0",
-				Constraint:      "^1.0.0",
-				Digest:          "sha256:old",
-				ResolvedFrom:    "solutions-remote",
-				VendoredAt:      ".scafctl/vendor/child-sol@1.0.0.yaml",
+		Solutions: map[string]bundler.LockSolution{
+			"child-sol": {
+				Name:         "child-sol",
+				Version:      "1.0.0",
+				Constraint:   "^1.0.0",
+				Digest:       "sha256:old",
+				ResolvedFrom: "solutions-remote",
+				VendoredAt:   ".scafctl/vendor/child-sol@1.0.0/",
 			},
 		},
 	}))
@@ -548,7 +558,7 @@ spec:
 	stdout, stderr, exitCode = runScafctlWithEnvInDir(t, lockOnlyDir, lockOnlyEnv,
 		"vendor", "update", "--lock-only")
 	require.Equal(t, 0, exitCode, "vendor update --lock-only failed: out=%s err=%s", stdout, stderr)
-	assert.NoFileExists(t, filepath.Join(lockOnlyDir, ".scafctl", "vendor", "child-sol@1.3.0.yaml"), "--lock-only must not write vendor files")
+	assert.NoFileExists(t, vendoredChild(lockOnlyDir, "1.3.0"), "--lock-only must not write vendor files")
 
 	// Publish 1.4.0 to remote registry AFTER --lock-only locked 1.3.0, and wipe local XDG data cache
 	// so package solution must materialize pinned 1.3.0 straight from the remote OCI catalog!
@@ -570,12 +580,12 @@ spec:
 	stdout, stderr, exitCode = runScafctlWithEnvInDir(t, lockOnlyDir, freshBuildEnv,
 		"package", "solution", "-f", "solution.yaml", "--version", "0.2.0", "--skip-tests", "--no-verify")
 	require.Equal(t, 0, exitCode, "package solution after --lock-only failed: out=%s err=%s", stdout, stderr)
-	assert.FileExists(t, filepath.Join(lockOnlyDir, ".scafctl", "vendor", "child-sol@1.3.0.yaml"), "package solution must materialize pinned 1.3.0")
-	assert.NoFileExists(t, filepath.Join(lockOnlyDir, ".scafctl", "vendor", "child-sol@1.4.0.yaml"), "package solution must replay locked 1.3.0 rather than drifting to 1.4.0")
+	assert.FileExists(t, vendoredChild(lockOnlyDir, "1.3.0"), "package solution must materialize pinned 1.3.0")
+	assert.NoFileExists(t, vendoredChild(lockOnlyDir, "1.4.0"), "package solution must replay locked 1.3.0 rather than drifting to 1.4.0")
 	afterPkgLock, err := bundler.LoadLockFile(filepath.Join(lockOnlyDir, "solution.lock"))
 	require.NoError(t, err)
-	require.Len(t, afterPkgLock.Dependencies, 1)
-	assert.Equal(t, "1.3.0", afterPkgLock.Dependencies[0].ResolvedVersion)
+	require.Len(t, afterPkgLock.Solutions, 1)
+	assert.Equal(t, "1.3.0", afterPkgLock.Solutions["child-sol"].Version)
 }
 
 // TestIntegration_VendorUpdate_MissingLockAndEmbedderBinaryName verifies that
@@ -621,4 +631,20 @@ spec: {}
 	out, runErr := cmd.CombinedOutput()
 	assert.Error(t, runErr)
 	assert.Contains(t, string(out), "run 'mycli package solution' first")
+}
+
+// TestIntegration_VendorUpdate_RejectsPreSolutionsLock verifies that a lock
+// written before bundle.solutions (with a top-level dependencies section) is
+// rejected with a rebuild hint instead of being silently reinterpreted.
+func TestIntegration_VendorUpdate_RejectsPreSolutionsLock(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	solYAML := "apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: old-lock\n  version: 1.0.0\nspec:\n  resolvers:\n    sub:\n      resolve:\n        with:\n          - provider: solution\n            inputs:\n              source: child-sol@1.0.0\n"
+	oldLock := "version: 1\ndependencies:\n  - ref: child-sol@1.0.0\n    digest: sha256:abc\n    vendoredAt: .scafctl/vendor/child-sol@1.0.0.yaml\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "solution.yaml"), []byte(solYAML), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, bundler.DefaultLockFileName), []byte(oldLock), 0o600))
+
+	stdout, stderr, exitCode := runScafctlInDir(t, dir, "vendor", "update", "--dry-run")
+	require.NotEqual(t, 0, exitCode, "out=%s err=%s", stdout, stderr)
+	assert.Contains(t, stderr, "lock predates bundle.solutions")
 }

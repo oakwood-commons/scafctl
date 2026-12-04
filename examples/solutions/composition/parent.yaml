@@ -12,6 +12,12 @@ metadata:
     Solution composition via the solution provider. The parent loads a child
     solution, passes parameters, and consumes the child's resolver values
     as a structured envelope: { resolvers: {...}, status: "success", errors: [] }
+bundle:
+  # Declare the child once; steps refer to it by alias.
+  solutions:
+    - name: child
+      source:
+        path: ./child.yaml
 spec:
   resolvers:
     # Parent computes an enriched data structure that the child also builds
@@ -37,7 +43,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: "./child.yaml"
+              source: child
               inputs:
                 message: "hello from parent"
                 # Override contract: pass the parent's enriched value into the

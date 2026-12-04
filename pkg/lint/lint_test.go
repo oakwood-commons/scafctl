@@ -1522,6 +1522,18 @@ func TestLintSchema_StateEnabledIsOptional(t *testing.T) {
 	}
 }
 
+// TestLintSchema_SubSolutionVersionLatest verifies the schema accepts
+// version: latest on a bundle.solutions entry, matching runtime validation.
+func TestLintSchema_SubSolutionVersionLatest(t *testing.T) {
+	raw := []byte("apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: test\n  version: 1.0.0\nbundle:\n  solutions:\n    - name: greeter\n      version: latest\n    - name: other\n      version: ^1.2.0\nspec:\n  resolvers:\n    r1:\n      resolve:\n        with:\n          - provider: static\n            inputs:\n              value: hello\n")
+	result := &Result{Findings: make([]*Finding, 0)}
+	lintSchema(raw, "/nonexistent/solution.yaml", result)
+
+	for _, f := range result.Findings {
+		assert.NotEqual(t, "schema-violation", f.RuleName, "unexpected schema violation: %+v", f)
+	}
+}
+
 // TestLintSchema_RawContentFromNonFileSolution verifies the end-to-end path:
 // a solution loaded from bytes (no file on disk) with an unknown top-level
 // field still produces a schema-violation finding through lint.Solution.

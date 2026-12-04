@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -37,6 +36,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
+	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -487,16 +487,50 @@ spec:
 	assert.NotContains(t, listBuf.String(), `"name":"exec"`)
 }
 
-type mapSubSolutionLoader struct {
-	solutions map[string]*solution.Solution
+// nestedMaterialized returns a parent solution that runs childYAML through
+// the solution provider as the bundled path child "child", plus a bundle
+// carrying child.yaml.
+func nestedMaterialized(t *testing.T, childYAML string) *load.MaterializedSolution {
+	t.Helper()
+	sol := &solution.Solution{}
+	require.NoError(t, sol.FromYAML([]byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: parent
+  version: 1.0.0
+bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./child.yaml
+spec:
+  resolvers:
+    nested:
+      resolve:
+        with:
+          - provider: solution
+            inputs:
+              source: child
+`)))
+
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "child.yaml"), []byte(childYAML), 0o600))
+	snap, err := bundler.ReadFileSnapshot(root, []bundler.FileEntry{{RelPath: "child.yaml"}})
+	require.NoError(t, err)
+	data, _, err := bundler.CreateBundleTar(snap, nil)
+	require.NoError(t, err)
+	return &load.MaterializedSolution{Solution: sol, Bundle: data}
 }
 
-func (m mapSubSolutionLoader) Get(_ context.Context, path string) (*solution.Solution, error) {
-	sol, ok := m.solutions[path]
-	if !ok {
-		return nil, fmt.Errorf("sub-solution %q not found", path)
+// nestedRenderPayload is a render request for a nestedMaterialized parent.
+// The bundled child has no lock entry, so the request uses best-effort mode.
+func nestedRenderPayload(extra map[string]any) []byte {
+	body := map[string]any{"path": "https://example.com/parent.yaml", "lockMode": "bestEffort"}
+	for k, v := range extra {
+		body[k] = v
 	}
-	return sol, nil
+	payload, _ := json.Marshal(body)
+	return payload
 }
 
 func TestEmbeddedServer_NestedSolutionEnforcesDenyPolicy(t *testing.T) {
@@ -505,8 +539,7 @@ func TestEmbeddedServer_NestedSolutionEnforcesDenyPolicy(t *testing.T) {
 	var execExecuted bool
 	execProv := &countingExecProvider{called: &execExecuted}
 
-	var childExecSol solution.Solution
-	require.NoError(t, childExecSol.UnmarshalFromBytes([]byte(`apiVersion: scafctl.io/v1
+	ms := nestedMaterialized(t, `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
   name: child-runs-exec
@@ -518,40 +551,13 @@ spec:
         with:
           - provider: exec
             inputs: {}
-`)))
+`)
 
-	var parentSol solution.Solution
-	require.NoError(t, parentSol.UnmarshalFromBytes([]byte(`apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: parent-calls-child
-  version: 1.0.0
-spec:
-  resolvers:
-    nested:
-      resolve:
-        with:
-          - provider: solution
-            inputs:
-              source: https://example.com/child.yaml
-`)))
-
-	// Embedder wires a raw child registry containing exec directly onto
-	// SolutionProvider, while the parent solution only references "solution".
-	rawChildReg := provider.NewRegistry()
-	require.NoError(t, rawChildReg.Register(execProv))
-
-	solProv := solutionprovider.New(
-		solutionprovider.WithRegistry(rawChildReg),
-		solutionprovider.WithLoader(mapSubSolutionLoader{
-			solutions: map[string]*solution.Solution{
-				"https://example.com/child.yaml": &childExecSol,
-			},
-		}),
-	)
-
+	// exec is available to the server, but the parent only references
+	// "solution": the child's use of exec must still hit the deny policy.
 	baseReg := provider.NewRegistry()
-	require.NoError(t, baseReg.Register(solProv))
+	require.NoError(t, baseReg.Register(solutionprovider.New()))
+	require.NoError(t, baseReg.Register(execProv))
 	compReg := provider.NewCompositeRegistryFromBase(baseReg)
 
 	srv, err := api.NewServer(
@@ -560,7 +566,7 @@ spec:
 		}),
 		api.WithServerRegistry(baseReg),
 		api.WithServerCompositeRegistry(compReg),
-		api.WithServerSolutionLoader((&recordingLoader{ms: &load.MaterializedSolution{Solution: &parentSol}}).factory()),
+		api.WithServerSolutionLoader((&recordingLoader{ms: ms}).factory()),
 	)
 	require.NoError(t, err)
 	apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &srv.Config().APIServer, logr.Discard())
@@ -571,8 +577,7 @@ spec:
 	ts := httptest.NewServer(srv.Router())
 	t.Cleanup(ts.Close)
 
-	payload, _ := json.Marshal(map[string]any{"path": "https://example.com/parent.yaml"})
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/v1/solutions/render", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/v1/solutions/render", bytes.NewReader(nestedRenderPayload(nil)))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
@@ -611,8 +616,7 @@ func TestNestedSolution_SandboxesExternalEnvAndRejectsSymlinkOutputDir(t *testin
 
 	makeChildEnvServer := func(t *testing.T, envVarName, operatorOutDir string) *httptest.Server {
 		t.Helper()
-		var childSol solution.Solution
-		require.NoError(t, childSol.UnmarshalFromBytes([]byte(fmt.Sprintf(`apiVersion: scafctl.io/v1
+		ms := nestedMaterialized(t, fmt.Sprintf(`apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
   name: child-env
@@ -626,35 +630,14 @@ spec:
             inputs:
               operation: get
               name: %s
-`, envVarName))))
-
-		var parentSol solution.Solution
-		require.NoError(t, parentSol.UnmarshalFromBytes([]byte(`apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: parent-env
-  version: 1.0.0
-spec:
-  resolvers:
-    nested:
-      resolve:
-        with:
-          - provider: solution
-            inputs:
-              source: https://example.com/child-env.yaml
-`)))
+`, envVarName))
 
 		// Base registry contains ONLY "solution"; external "env" lives in the
 		// composite external tier and is NOT referenced by the parent solution.
-		solProv := solutionprovider.New(
-			solutionprovider.WithLoader(mapSubSolutionLoader{
-				solutions: map[string]*solution.Solution{
-					"https://example.com/child-env.yaml": &childSol,
-				},
-			}),
-		)
+		// The child binds it like a root solution would: resolved through the
+		// server fetcher and acquired from the server pool.
 		baseReg := provider.NewRegistry()
-		require.NoError(t, baseReg.Register(solProv))
+		require.NoError(t, baseReg.Register(solutionprovider.New()))
 		compReg := provider.NewCompositeRegistryFromBase(baseReg)
 		require.NoError(t, compReg.RegisterExternal(envProv,
 			provider.WithCatalogName(official.CatalogName),
@@ -677,7 +660,12 @@ spec:
 			api.WithServerConfig(cfg),
 			api.WithServerRegistry(baseReg),
 			api.WithServerCompositeRegistry(compReg),
-			api.WithServerSolutionLoader((&recordingLoader{ms: &load.MaterializedSolution{Solution: &parentSol}}).factory()),
+			api.WithServerPluginFetcher(staticBinFetcher(t)),
+			api.WithServerPluginPool(noopServerPool{}),
+			api.WithServerOfficialProviders(official.NewRegistryFrom([]official.Provider{
+				{Name: "env", DefaultVersion: "1.0.0", Capabilities: []string{"from"}},
+			})),
+			api.WithServerSolutionLoader((&recordingLoader{ms: ms}).factory()),
 		)
 		require.NoError(t, err)
 		apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &srv.Config().APIServer, logr.Discard())
@@ -692,7 +680,7 @@ spec:
 
 	// 1. Disallowed env var in child solution must be blocked by WrapAPISandboxedProvider.
 	blockedTS := makeChildEnvServer(t, "INTERNAL_TOKEN", "")
-	payload, _ := json.Marshal(map[string]any{"path": "https://example.com/parent.yaml"})
+	payload := nestedRenderPayload(nil)
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, blockedTS.URL+"/v1/solutions/render", bytes.NewReader(payload))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
@@ -725,10 +713,7 @@ spec:
 		escapeDir := t.TempDir()
 		require.NoError(t, os.Symlink(escapeDir, filepath.Join(opDir, "link")))
 		symlinkTS := makeChildEnvServer(t, "APP_PUBLIC_MODE", opDir)
-		runPayload, _ := json.Marshal(map[string]any{
-			"path":      "https://example.com/parent.yaml",
-			"outputDir": "link/sub",
-		})
+		runPayload := nestedRenderPayload(map[string]any{"outputDir": "link/sub"})
 		runReq, reqErr := http.NewRequestWithContext(t.Context(), http.MethodPost, symlinkTS.URL+"/v1/solutions/run", bytes.NewReader(runPayload))
 		require.NoError(t, reqErr)
 		runReq.Header.Set("Content-Type", "application/json")
@@ -764,9 +749,7 @@ func (c *countingExecProvider) Execute(_ context.Context, _ any) (*provider.Outp
 	return &provider.Output{Data: map[string]any{"ran": true}}, nil
 }
 
-type mockPooledGitPlugin struct {
-	onExec func(ctx context.Context)
-}
+type mockPooledGitPlugin struct{}
 
 func (m *mockPooledGitPlugin) GetProviders(_ context.Context) ([]string, error) {
 	return []string{"git"}, nil
@@ -792,10 +775,7 @@ func (m *mockPooledGitPlugin) ConfigureProvider(_ context.Context, _ string, _ p
 	return nil
 }
 
-func (m *mockPooledGitPlugin) ExecuteProvider(ctx context.Context, _ string, _ map[string]any) (*provider.Output, error) {
-	if m.onExec != nil {
-		m.onExec(ctx)
-	}
+func (m *mockPooledGitPlugin) ExecuteProvider(_ context.Context, _ string, _ map[string]any) (*provider.Output, error) {
 	return &provider.Output{Data: map[string]any{"branch": "main"}}, nil
 }
 
@@ -815,53 +795,30 @@ func (m *mockPooledGitPlugin) StopProvider(_ context.Context, _ string) error {
 	return nil
 }
 
-type recordingCatalogFetcher struct {
-	called *atomic.Int32
-}
-
-func (r *recordingCatalogFetcher) ResolvePlugin(_ context.Context, _ string, _ catalog.ArtifactKind, _ string, _ ...catalog.Option) (catalog.ArtifactInfo, error) {
-	r.called.Add(1)
-	return catalog.ArtifactInfo{}, errors.New("simulated catalog fetch")
-}
-
-func (r *recordingCatalogFetcher) FetchPlugin(_ context.Context, _ string, _ catalog.ArtifactKind, _, _ string, _ ...catalog.Option) ([]byte, catalog.ArtifactInfo, error) {
-	r.called.Add(1)
-	return nil, catalog.ArtifactInfo{}, errors.New("simulated catalog fetch")
-}
-
-func (r *recordingCatalogFetcher) ResolveContentDigest(_ context.Context, _ string, _ catalog.ArtifactKind, _, _, _ string, _ ...catalog.Option) (catalog.ContentDigestInfo, error) {
-	return catalog.ContentDigestInfo{}, errors.New("simulated catalog fetch")
-}
-
-type mismatchedCatalogFetcher struct {
-	optsCount *atomic.Int32
-	fetched   *atomic.Int32
-}
-
-func (m *mismatchedCatalogFetcher) ResolvePlugin(_ context.Context, name string, kind catalog.ArtifactKind, _ string, opts ...catalog.Option) (catalog.ArtifactInfo, error) {
-	m.optsCount.Store(int32(len(opts)))
-	return catalog.ArtifactInfo{
-		Reference: catalog.Reference{Name: name, Kind: kind, Version: semver.MustParse("1.0.0")},
-		Catalog:   "untrusted-mirror",
-	}, nil
-}
-
-func (m *mismatchedCatalogFetcher) FetchPlugin(_ context.Context, name string, kind catalog.ArtifactKind, _, _ string, _ ...catalog.Option) ([]byte, catalog.ArtifactInfo, error) {
-	m.fetched.Add(1)
-	return []byte("not-a-valid-binary"), catalog.ArtifactInfo{
-		Reference: catalog.Reference{Name: name, Kind: kind, Version: semver.MustParse("1.0.0")},
-		Catalog:   "untrusted-mirror",
-	}, nil
-}
-
-func (m *mismatchedCatalogFetcher) ResolveContentDigest(_ context.Context, name string, kind catalog.ArtifactKind, _, _, _ string, _ ...catalog.Option) (catalog.ContentDigestInfo, error) {
-	return catalog.ContentDigestInfo{
-		Reference: catalog.Reference{Name: name, Kind: kind, Version: semver.MustParse("1.0.0")},
-		Catalog:   "untrusted-mirror",
-	}, nil
-}
-
 type staticBinCatalogFetcher struct{}
+
+// staticBinFetcher returns a plugin fetcher that resolves every plugin to the
+// official catalog at version 1.0.0.
+func staticBinFetcher(t *testing.T) *plugin.Fetcher {
+	t.Helper()
+	return plugin.NewFetcher(plugin.FetcherConfig{
+		CatalogFetcher: staticBinCatalogFetcher{},
+		Cache:          plugin.NewCache(t.TempDir()),
+		Platform:       plugin.CurrentPlatform(),
+		NoCache:        true,
+		Logger:         logr.Discard(),
+	})
+}
+
+// noopServerPool is a server plugin pool whose plugins are already registered
+// in the composite registry, so acquiring them is a no-op.
+type noopServerPool struct{}
+
+func (noopServerPool) EnsureAndAcquire(context.Context, []solution.PluginDependency) (func(), error) {
+	return func() {}, nil
+}
+
+func (noopServerPool) Shutdown() {}
 
 func (staticBinCatalogFetcher) ResolvePlugin(_ context.Context, name string, kind catalog.ArtifactKind, _ string, _ ...catalog.Option) (catalog.ArtifactInfo, error) {
 	return catalog.ArtifactInfo{
@@ -885,13 +842,9 @@ func (staticBinCatalogFetcher) ResolveContentDigest(_ context.Context, name stri
 	}, nil
 }
 
-func TestNestedSolution_AcquiresServerPoolAndEnforcesCatalogAllowlist(t *testing.T) {
-	t.Parallel()
-
-	newChildAndParent := func(t *testing.T) (*solution.Solution, *solution.Solution) {
-		t.Helper()
-		var childGitSol solution.Solution
-		require.NoError(t, childGitSol.UnmarshalFromBytes([]byte(`apiVersion: scafctl.io/v1
+// nestedGitChildYAML is a child solution that resolves through the official
+// git provider.
+const nestedGitChildYAML = `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
   name: child-git
@@ -903,1010 +856,123 @@ spec:
         with:
           - provider: git
             inputs: {}
-`)))
+`
 
-		var parentSol solution.Solution
-		require.NoError(t, parentSol.UnmarshalFromBytes([]byte(`apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: parent-only-solution
-  version: 1.0.0
-spec:
-  resolvers:
-    nested:
-      resolve:
-        with:
-          - provider: solution
-            inputs:
-              source: https://example.com/child-git.yaml
-`)))
-		return &childGitSol, &parentSol
-	}
-
-	officialReg := official.NewRegistryFrom([]official.Provider{
-		{Name: "git", DefaultVersion: "1.0.0", Capabilities: []string{"from"}},
-	})
-
-	t.Run("acquires previously lazy-loaded unpinned plugin in server pool during child execution", func(t *testing.T) {
-		t.Parallel()
-		childGitSol, parentSol := newChildAndParent(t)
-
-		cacheDir := t.TempDir()
-		cache := plugin.NewCache(cacheDir)
-		platform := plugin.CurrentPlatform()
-		_, err := cache.Put(plugin.PluginCacheKey("git", solution.PluginKindProvider), "1.0.0", platform, []byte("bin"))
-		require.NoError(t, err)
-		fetcher := plugin.NewFetcher(plugin.FetcherConfig{
-			CatalogFetcher: staticBinCatalogFetcher{},
-			Cache:          cache,
-			Platform:       platform,
-			Logger:         logr.Discard(),
-		})
-
-		baseReg := provider.NewRegistry()
-		solProv := solutionprovider.New(
-			solutionprovider.WithLoader(mapSubSolutionLoader{
-				solutions: map[string]*solution.Solution{
-					"https://example.com/child-git.yaml": childGitSol,
-				},
-			}),
-		)
-		require.NoError(t, baseReg.Register(solProv))
-
-		var pool *plugin.Pool
-		var activeDuringExec atomic.Int32
-		var evictedMidExec atomic.Bool
-		pool = plugin.NewPool(
-			t.Context(),
-			fetcher,
-			baseReg,
-			logr.Discard(),
-			plugin.WithIdleTimeout(0),
-			plugin.WithClientSpawner(func(_ string, _ ...plugin.ClientOption) (*plugin.Client, error) {
-				impl := &mockPooledGitPlugin{
-					onExec: func(_ context.Context) {
-						activeDuringExec.Store(int32(pool.Stats().Active))
-						evictedMidExec.Store(pool.EvictIfIdle("git"))
-					},
-				}
-				return plugin.NewClientFromPlugin(impl, "git"), nil
-			}),
-		)
-		t.Cleanup(pool.Shutdown)
-
-		// Pre-populate git as an UNPINNED lazy-loaded entry (refCount drops back to 0).
-		require.NoError(t, pool.Ensure(t.Context(), []solution.PluginDependency{
-			{Name: "git", Kind: solution.PluginKindProvider, Version: "1.0.0"},
-		}))
-		require.Equal(t, 0, pool.Stats().Active)
-		require.Equal(t, 1, pool.Stats().Idle)
-
-		compReg := provider.NewCompositeRegistryFromBase(baseReg)
-		srv, err := api.NewServer(
-			api.WithServerConfig(&config.Config{
-				APIServer: config.APIServerConfig{
-					APIVersion: settings.DefaultAPIVersion,
-					Plugins:    config.APIPluginConfig{AllowExternal: true},
-				},
-			}),
-			api.WithServerRegistry(baseReg),
-			api.WithServerCompositeRegistry(compReg),
-			api.WithServerPluginPool(pool),
-			api.WithServerOfficialProviders(officialReg),
-			api.WithServerSolutionLoader((&recordingLoader{ms: &load.MaterializedSolution{Solution: parentSol}}).factory()),
-		)
-		require.NoError(t, err)
-		apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &srv.Config().APIServer, logr.Discard())
-		require.NoError(t, err)
-		srv.SetAPIRouter(apiRouter)
-		srv.InitAPI()
-		RegisterAll(srv.API(), srv.Router(), srv.HandlerCtx())
-		ts := httptest.NewServer(srv.Router())
-		t.Cleanup(ts.Close)
-
-		payload, _ := json.Marshal(map[string]any{"path": "https://example.com/parent.yaml"})
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/v1/solutions/render", bytes.NewReader(payload))
-		require.NoError(t, err)
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := http.DefaultClient.Do(req)
-		require.NoError(t, err)
-		var body bytes.Buffer
-		_, _ = body.ReadFrom(resp.Body)
-		_ = resp.Body.Close()
-
-		require.Equal(t, http.StatusOK, resp.StatusCode, body.String())
-		assert.Equal(t, int32(1), activeDuringExec.Load(), "child execution must hold an active reference in server pool")
-		assert.False(t, evictedMidExec.Load(), "idle eviction must not evict acquired child plugin mid-execution")
-		assert.Equal(t, 0, pool.Stats().Active, "reference must be released once child execution completes")
-		assert.True(t, pool.EvictIfIdle("git"), "unpinned plugin should be evictable after request completes")
-	})
-
-	t.Run("honors catalog-qualified allowedPlugins on lazy-loaded child plugins", func(t *testing.T) {
-		t.Parallel()
-
-		runWithAllowlist := func(t *testing.T, allowed []string) (int, int32) {
-			t.Helper()
-			childGitSol, parentSol := newChildAndParent(t)
-			cacheDir := t.TempDir()
-			cache := plugin.NewCache(cacheDir)
-			platform := plugin.CurrentPlatform()
-			_, err := cache.Put(plugin.PluginCacheKey("git", solution.PluginKindProvider), "1.0.0", platform, []byte("bin"))
-			require.NoError(t, err)
-			fetcher := plugin.NewFetcher(plugin.FetcherConfig{
-				CatalogFetcher: staticBinCatalogFetcher{},
-				Cache:          cache,
-				Platform:       platform,
-				Logger:         logr.Discard(),
-			})
-
-			baseReg := provider.NewRegistry()
-			solProv := solutionprovider.New(
-				solutionprovider.WithLoader(mapSubSolutionLoader{
-					solutions: map[string]*solution.Solution{
-						"https://example.com/child-git.yaml": childGitSol,
-					},
-				}),
-			)
-			require.NoError(t, baseReg.Register(solProv))
-
-			var spawns atomic.Int32
-			pool := plugin.NewPool(
-				t.Context(),
-				fetcher,
-				baseReg,
-				logr.Discard(),
-				plugin.WithIdleTimeout(0),
-				plugin.WithAllowedPlugins(allowed),
-				plugin.WithClientSpawner(func(_ string, _ ...plugin.ClientOption) (*plugin.Client, error) {
-					spawns.Add(1)
-					return plugin.NewClientFromPlugin(&mockPooledGitPlugin{}, "git"), nil
-				}),
-			)
-			t.Cleanup(pool.Shutdown)
-
-			compReg := provider.NewCompositeRegistryFromBase(baseReg)
-			srv, err := api.NewServer(
-				api.WithServerConfig(&config.Config{
-					APIServer: config.APIServerConfig{
-						APIVersion: settings.DefaultAPIVersion,
-						Plugins: config.APIPluginConfig{
-							AllowExternal:  true,
-							AllowedPlugins: allowed,
-						},
-					},
-				}),
-				api.WithServerRegistry(baseReg),
-				api.WithServerCompositeRegistry(compReg),
-				api.WithServerPluginPool(pool),
-				api.WithServerOfficialProviders(officialReg),
-				api.WithServerSolutionLoader((&recordingLoader{ms: &load.MaterializedSolution{Solution: parentSol}}).factory()),
-			)
-			require.NoError(t, err)
-			apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &srv.Config().APIServer, logr.Discard())
-			require.NoError(t, err)
-			srv.SetAPIRouter(apiRouter)
-			srv.InitAPI()
-			RegisterAll(srv.API(), srv.Router(), srv.HandlerCtx())
-			ts := httptest.NewServer(srv.Router())
-			t.Cleanup(ts.Close)
-
-			payload, _ := json.Marshal(map[string]any{"path": "https://example.com/parent.yaml"})
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/v1/solutions/render", bytes.NewReader(payload))
-			require.NoError(t, err)
-			req.Header.Set("Content-Type", "application/json")
-			resp, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			_ = resp.Body.Close()
-			return resp.StatusCode, spawns.Load()
-		}
-
-		codeExact, spawnsExact := runWithAllowlist(t, []string{"official/git"})
-		assert.Equal(t, http.StatusOK, codeExact)
-		assert.Equal(t, int32(1), spawnsExact)
-
-		codeWildcard, spawnsWildcard := runWithAllowlist(t, []string{"official/*"})
-		assert.Equal(t, http.StatusOK, codeWildcard)
-		assert.Equal(t, int32(1), spawnsWildcard)
-
-		codeBlocked, spawnsBlocked := runWithAllowlist(t, []string{"official/sleep"})
-		assert.Equal(t, http.StatusInternalServerError, codeBlocked)
-		assert.Equal(t, int32(0), spawnsBlocked)
-	})
-}
-
-func TestNestedSolution_PreservesEmbeddedInstanceRegistryAndFetcher(t *testing.T) {
+// TestNestedSolution_AcquiresChildPluginsFromServerVersionPool verifies that a
+// child solution's official provider dependency binds through the server's
+// VersionPool exactly like a root dependency: the plugin is held for the
+// duration of the child run, released afterwards, and subject to the pool's
+// deny policy -- which the up-front ensure enforces with 403 before the root
+// runs.
+func TestNestedSolution_AcquiresChildPluginsFromServerVersionPool(t *testing.T) {
 	t.Parallel()
 
-	t.Run("preserves permitted providers in WithRegistry while denying exec", func(t *testing.T) {
-		t.Parallel()
-
-		staticProv := &stubExternalProvider{
-			desc: &provider.Descriptor{
-				Name:         "static",
-				DisplayName:  "Static",
-				Description:  "Test static provider registered only on SolutionProvider",
-				APIVersion:   "v1",
-				Version:      semver.MustParse("1.0.0"),
-				Category:     "data",
-				Capabilities: []provider.Capability{provider.CapabilityFrom},
-				Schema:       &jsonschema.Schema{Type: "object"},
-				OutputSchemas: map[provider.Capability]*jsonschema.Schema{
-					provider.CapabilityFrom: schemahelper.AnyProp("Static output"),
-				},
-			},
-			exec: func(_ context.Context, _ any) (*provider.Output, error) {
-				return &provider.Output{Data: map[string]any{"greeting": "from-child-reg"}}, nil
-			},
-		}
-
-		var childStaticSol solution.Solution
-		require.NoError(t, childStaticSol.UnmarshalFromBytes([]byte(`apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: child-static
-  version: 1.0.0
-spec:
-  resolvers:
-    msg:
-      resolve:
-        with:
-          - provider: static
-            inputs: {}
-`)))
-
-		var parentSol solution.Solution
-		require.NoError(t, parentSol.UnmarshalFromBytes([]byte(`apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: parent-static
-  version: 1.0.0
-spec:
-  resolvers:
-    nested:
-      resolve:
-        with:
-          - provider: solution
-            inputs:
-              source: https://example.com/child-static.yaml
-`)))
-
-		execCalled := false
-		rawChildReg := provider.NewRegistry()
-		require.NoError(t, rawChildReg.Register(staticProv))
-		require.NoError(t, rawChildReg.Register(&countingExecProvider{called: &execCalled}))
-
-		solProv := solutionprovider.New(
-			solutionprovider.WithRegistry(rawChildReg),
-			solutionprovider.WithLoader(mapSubSolutionLoader{
-				solutions: map[string]*solution.Solution{
-					"https://example.com/child-static.yaml": &childStaticSol,
-				},
-			}),
-		)
-
-		// Server baseReg contains ONLY "solution" (NOT "static").
-		baseReg := provider.NewRegistry()
-		require.NoError(t, baseReg.Register(solProv))
-		compReg := provider.NewCompositeRegistryFromBase(baseReg)
-
-		srv, err := api.NewServer(
-			api.WithServerConfig(&config.Config{
-				APIServer: config.APIServerConfig{APIVersion: settings.DefaultAPIVersion},
-			}),
-			api.WithServerRegistry(baseReg),
-			api.WithServerCompositeRegistry(compReg),
-			api.WithServerSolutionLoader((&recordingLoader{ms: &load.MaterializedSolution{Solution: &parentSol}}).factory()),
-		)
-		require.NoError(t, err)
-		apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &srv.Config().APIServer, logr.Discard())
-		require.NoError(t, err)
-		srv.SetAPIRouter(apiRouter)
-		srv.InitAPI()
-		RegisterAll(srv.API(), srv.Router(), srv.HandlerCtx())
-		ts := httptest.NewServer(srv.Router())
-		t.Cleanup(ts.Close)
-
-		payload, _ := json.Marshal(map[string]any{"path": "https://example.com/parent.yaml"})
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/v1/solutions/render", bytes.NewReader(payload))
-		require.NoError(t, err)
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := http.DefaultClient.Do(req)
-		require.NoError(t, err)
-		var body bytes.Buffer
-		_, _ = body.ReadFrom(resp.Body)
-		_ = resp.Body.Close()
-
-		require.Equal(t, http.StatusOK, resp.StatusCode, body.String())
-		assert.Contains(t, body.String(), "from-child-reg")
-		assert.False(t, execCalled)
-	})
-
-	t.Run("does not bypass instance-configured WithPluginFetcher while gating external policy", func(t *testing.T) {
-		t.Parallel()
-
-		var childGitSol solution.Solution
-		require.NoError(t, childGitSol.UnmarshalFromBytes([]byte(`apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: child-git-fetcher
-  version: 1.0.0
-spec:
-  resolvers:
-    repo:
-      resolve:
-        with:
-          - provider: git
-            inputs: {}
-`)))
-
-		var parentSol solution.Solution
-		require.NoError(t, parentSol.UnmarshalFromBytes([]byte(`apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: parent-git-fetcher
-  version: 1.0.0
-spec:
-  resolvers:
-    nested:
-      resolve:
-        with:
-          - provider: solution
-            inputs:
-              source: https://example.com/child-git-fetcher.yaml
-`)))
-
-		runWithConfig := func(t *testing.T, allowExternal bool, allowed []string) int32 {
-			t.Helper()
-			var calls atomic.Int32
-			instanceFetcher := plugin.NewFetcher(plugin.FetcherConfig{
-				CatalogFetcher: &recordingCatalogFetcher{called: &calls},
-				Cache:          plugin.NewCache(t.TempDir()),
-				Platform:       plugin.CurrentPlatform(),
-				NoCache:        true,
-				Logger:         logr.Discard(),
-			})
-			solProv := solutionprovider.New(
-				solutionprovider.WithRegistry(provider.NewRegistry()),
-				solutionprovider.WithOfficialProviders(official.NewRegistryFrom([]official.Provider{
-					{Name: "git", DefaultVersion: "1.0.0", Capabilities: []string{"from"}},
-				})),
-				solutionprovider.WithPluginFetcher(instanceFetcher),
-				solutionprovider.WithLoader(mapSubSolutionLoader{
-					solutions: map[string]*solution.Solution{
-						"https://example.com/child-git-fetcher.yaml": &childGitSol,
-					},
-				}),
-			)
-			baseReg := provider.NewRegistry()
-			require.NoError(t, baseReg.Register(solProv))
-			compReg := provider.NewCompositeRegistryFromBase(baseReg)
-
-			srv, err := api.NewServer(
-				api.WithServerConfig(&config.Config{
-					APIServer: config.APIServerConfig{
-						APIVersion: settings.DefaultAPIVersion,
-						Plugins: config.APIPluginConfig{
-							AllowExternal:  allowExternal,
-							AllowedPlugins: allowed,
-						},
-					},
-				}),
-				api.WithServerRegistry(baseReg),
-				api.WithServerCompositeRegistry(compReg),
-				api.WithServerSolutionLoader((&recordingLoader{ms: &load.MaterializedSolution{Solution: &parentSol}}).factory()),
-			)
-			require.NoError(t, err)
-			apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &srv.Config().APIServer, logr.Discard())
-			require.NoError(t, err)
-			srv.SetAPIRouter(apiRouter)
-			srv.InitAPI()
-			RegisterAll(srv.API(), srv.Router(), srv.HandlerCtx())
-			ts := httptest.NewServer(srv.Router())
-			t.Cleanup(ts.Close)
-
-			payload, _ := json.Marshal(map[string]any{"path": "https://example.com/parent.yaml"})
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/v1/solutions/render", bytes.NewReader(payload))
-			require.NoError(t, err)
-			req.Header.Set("Content-Type", "application/json")
-			resp, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			_ = resp.Body.Close()
-			return calls.Load()
-		}
-
-		// Permitted: embedded instanceFetcher is invoked (not clobbered by a nil server fetcher).
-		assert.Greater(t, runWithConfig(t, true, []string{"official/git"}), int32(0))
-		// Disallowed when allowExternal=false: gated before invoking instanceFetcher.
-		assert.Equal(t, int32(0), runWithConfig(t, false, nil))
-		// Disallowed when excluded by catalog-qualified allowlist: gated before invoking instanceFetcher.
-		assert.Equal(t, int32(0), runWithConfig(t, true, []string{"official/sleep"}))
-	})
-
-	t.Run("enforces AllowedCatalogs, rejects unsanitized child pools, preserves distinct child providers, and acquires VersionPool entries", func(t *testing.T) {
-		t.Parallel()
-
-		newParentAndChild := func(t *testing.T) (*solution.Solution, *solution.Solution) {
-			t.Helper()
-			var childSol solution.Solution
-			require.NoError(t, childSol.UnmarshalFromBytes([]byte(`apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: child-vp
-  version: 1.0.0
-spec:
-  resolvers:
-    repo:
-      resolve:
-        with:
-          - provider: git
-            inputs: {}
-`)))
-			var parentSol solution.Solution
-			require.NoError(t, parentSol.UnmarshalFromBytes([]byte(`apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: parent-vp
-  version: 1.0.0
-spec:
-  resolvers:
-    nested:
-      resolve:
-        with:
-          - provider: solution
-            inputs:
-              source: https://example.com/child-vp.yaml
-`)))
-			return &parentSol, &childSol
-		}
-
-		// 1. AllowedCatalogs blocks official/git on embedded WithPluginFetcher when only "trusted" catalog is allowed.
-		{
-			parentSol, childSol := newParentAndChild(t)
-			var calls atomic.Int32
-			instanceFetcher := plugin.NewFetcher(plugin.FetcherConfig{
-				CatalogFetcher: &recordingCatalogFetcher{called: &calls},
-				Cache:          plugin.NewCache(t.TempDir()),
-				Platform:       plugin.CurrentPlatform(),
-				NoCache:        true,
-				Logger:         logr.Discard(),
-			})
-			solProv := solutionprovider.New(
-				solutionprovider.WithRegistry(provider.NewRegistry()),
-				solutionprovider.WithOfficialProviders(official.NewRegistry()),
-				solutionprovider.WithPluginFetcher(instanceFetcher),
-				solutionprovider.WithLoader(mapSubSolutionLoader{
-					solutions: map[string]*solution.Solution{"https://example.com/child-vp.yaml": childSol},
-				}),
-			)
-			baseReg := provider.NewRegistry()
-			require.NoError(t, baseReg.Register(solProv))
-			srv, err := api.NewServer(
-				api.WithServerConfig(&config.Config{
-					APIServer: config.APIServerConfig{
-						APIVersion: settings.DefaultAPIVersion,
-						Plugins: config.APIPluginConfig{
-							AllowExternal:   true,
-							AllowedCatalogs: []string{"trusted"},
-						},
-					},
-				}),
-				api.WithServerRegistry(baseReg),
-				api.WithServerCompositeRegistry(provider.NewCompositeRegistryFromBase(baseReg)),
-				api.WithServerSolutionLoader((&recordingLoader{ms: &load.MaterializedSolution{Solution: parentSol}}).factory()),
-			)
-			require.NoError(t, err)
-			apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &srv.Config().APIServer, logr.Discard())
-			require.NoError(t, err)
-			srv.SetAPIRouter(apiRouter)
-			srv.InitAPI()
-			RegisterAll(srv.API(), srv.Router(), srv.HandlerCtx())
-			ts := httptest.NewServer(srv.Router())
-			t.Cleanup(ts.Close)
-
-			payload, _ := json.Marshal(map[string]any{"path": "https://example.com/parent.yaml"})
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/v1/solutions/render", bytes.NewReader(payload))
-			require.NoError(t, err)
-			req.Header.Set("Content-Type", "application/json")
-			resp, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			_ = resp.Body.Close()
-			assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
-			assert.Equal(t, int32(0), calls.Load(), "disallowed catalog must be rejected before invoking embedded fetcher")
-		}
-
-		// 2. Embedded WithPluginPool with SanitizeEnv=false is rejected in runmode.API.
-		{
-			parentSol, childSol := newParentAndChild(t)
-			childReg := provider.NewRegistry()
-			unsanitizedPool := plugin.NewPool(t.Context(), nil, childReg, logr.Discard(), plugin.WithIdleTimeout(0), plugin.WithSanitizeEnv(false))
-			t.Cleanup(unsanitizedPool.Shutdown)
-			solProv := solutionprovider.New(
-				solutionprovider.WithRegistry(childReg),
-				solutionprovider.WithOfficialProviders(official.NewRegistry()),
-				solutionprovider.WithPluginPool(unsanitizedPool),
-				solutionprovider.WithLoader(mapSubSolutionLoader{
-					solutions: map[string]*solution.Solution{"https://example.com/child-vp.yaml": childSol},
-				}),
-			)
-			baseReg := provider.NewRegistry()
-			require.NoError(t, baseReg.Register(solProv))
-			srv, err := api.NewServer(
-				api.WithServerConfig(&config.Config{
-					APIServer: config.APIServerConfig{
-						APIVersion: settings.DefaultAPIVersion,
-						Plugins:    config.APIPluginConfig{AllowExternal: true},
-					},
-				}),
-				api.WithServerRegistry(baseReg),
-				api.WithServerCompositeRegistry(provider.NewCompositeRegistryFromBase(baseReg)),
-				api.WithServerSolutionLoader((&recordingLoader{ms: &load.MaterializedSolution{Solution: parentSol}}).factory()),
-			)
-			require.NoError(t, err)
-			apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &srv.Config().APIServer, logr.Discard())
-			require.NoError(t, err)
-			srv.SetAPIRouter(apiRouter)
-			srv.InitAPI()
-			RegisterAll(srv.API(), srv.Router(), srv.HandlerCtx())
-			ts := httptest.NewServer(srv.Router())
-			t.Cleanup(ts.Close)
-
-			payload, _ := json.Marshal(map[string]any{"path": "https://example.com/parent.yaml"})
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/v1/solutions/render", bytes.NewReader(payload))
-			require.NoError(t, err)
-			req.Header.Set("Content-Type", "application/json")
-			resp, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			_ = resp.Body.Close()
-			assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
-		}
-
-		// 3. VersionPool-backed server resolves official child dependency (empty Catalog on ToPluginDependency)
-		// AND preserves a distinct same-named WithRegistry child provider without overwriting it.
-		{
-			parentSol, childSol := newParentAndChild(t)
-			ver := semver.MustParse("1.0.0")
-			serverGit := &stubExternalProvider{
-				desc: &provider.Descriptor{
-					Name:         "git",
-					DisplayName:  "ServerGit",
-					Description:  "Server-pooled git",
-					APIVersion:   "v1",
-					Version:      ver,
-					Category:     "scm",
-					Capabilities: []provider.Capability{provider.CapabilityFrom},
-					Schema:       &jsonschema.Schema{Type: "object"},
-					OutputSchemas: map[provider.Capability]*jsonschema.Schema{
-						provider.CapabilityFrom: schemahelper.AnyProp("Git output"),
-					},
-				},
-				exec: func(_ context.Context, _ any) (*provider.Output, error) {
-					return &provider.Output{Data: map[string]any{"origin": "server-versionpool"}}, nil
-				},
-			}
-
-			baseReg := provider.NewRegistry()
-			solProv := solutionprovider.New(
-				solutionprovider.WithLoader(mapSubSolutionLoader{
-					solutions: map[string]*solution.Solution{"https://example.com/child-vp.yaml": childSol},
-				}),
-			)
-			require.NoError(t, baseReg.Register(solProv))
-			compReg := provider.NewCompositeRegistryFromBase(baseReg)
-			require.NoError(t, compReg.RegisterExternal(serverGit,
-				provider.WithCatalogName(official.CatalogName),
-				provider.WithRegistrationVersion(ver),
-			))
-
-			vp := plugin.NewVersionPool(t.Context(), nil, compReg, plugin.WithVersionPoolDisableExternal(true))
-			t.Cleanup(vp.Shutdown)
-			vp.Adopt(
-				identity.NewPluginIdentity("git", official.CatalogName),
-				ver,
-				plugin.NewClientFromPlugin(&mockPooledGitPlugin{}, "git"),
-				solution.PluginDependency{Name: "git", Catalog: official.CatalogName, Kind: solution.PluginKindProvider},
-				[]string{"git"},
-			)
-
-			srv, err := api.NewServer(
-				api.WithServerConfig(&config.Config{
-					APIServer: config.APIServerConfig{APIVersion: settings.DefaultAPIVersion},
-				}),
-				api.WithServerRegistry(baseReg),
-				api.WithServerCompositeRegistry(compReg),
-				api.WithServerPluginPool(vp),
-				api.WithServerOfficialProviders(official.NewRegistry()),
-				api.WithServerSolutionLoader((&recordingLoader{ms: &load.MaterializedSolution{Solution: parentSol}}).factory()),
-			)
-			require.NoError(t, err)
-			apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &srv.Config().APIServer, logr.Discard())
-			require.NoError(t, err)
-			srv.SetAPIRouter(apiRouter)
-			srv.InitAPI()
-			RegisterAll(srv.API(), srv.Router(), srv.HandlerCtx())
-			ts := httptest.NewServer(srv.Router())
-			t.Cleanup(ts.Close)
-
-			payload, _ := json.Marshal(map[string]any{"path": "https://example.com/parent.yaml"})
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/v1/solutions/render", bytes.NewReader(payload))
-			require.NoError(t, err)
-			req.Header.Set("Content-Type", "application/json")
-			resp, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			var body bytes.Buffer
-			_, _ = body.ReadFrom(resp.Body)
-			_ = resp.Body.Close()
-			require.Equal(t, http.StatusOK, resp.StatusCode, body.String())
-			assert.Contains(t, body.String(), "server-versionpool")
-
-			// Distinct same-named child WithRegistry provider must not be overwritten by server pool's git.
-			parentSol2, childSol2 := newParentAndChild(t)
-			distinctChildGit := &stubExternalProvider{
-				desc: serverGit.desc,
-				exec: func(_ context.Context, _ any) (*provider.Output, error) {
-					return &provider.Output{Data: map[string]any{"origin": "distinct-child-reg"}}, nil
-				},
-			}
-			distinctReg := provider.NewRegistry()
-			require.NoError(t, distinctReg.Register(distinctChildGit))
-			baseReg2 := provider.NewRegistry()
-			require.NoError(t, baseReg2.Register(solutionprovider.New(
-				solutionprovider.WithRegistry(distinctReg),
-				solutionprovider.WithLoader(mapSubSolutionLoader{
-					solutions: map[string]*solution.Solution{"https://example.com/child-vp.yaml": childSol2},
-				}),
-			)))
-			compReg2 := provider.NewCompositeRegistryFromBase(baseReg2)
-			require.NoError(t, compReg2.RegisterExternal(serverGit,
-				provider.WithCatalogName(official.CatalogName),
-				provider.WithRegistrationVersion(ver),
-			))
-			srv2, err := api.NewServer(
-				api.WithServerConfig(&config.Config{
-					APIServer: config.APIServerConfig{APIVersion: settings.DefaultAPIVersion},
-				}),
-				api.WithServerRegistry(baseReg2),
-				api.WithServerCompositeRegistry(compReg2),
-				api.WithServerPluginPool(vp),
-				api.WithServerOfficialProviders(official.NewRegistry()),
-				api.WithServerSolutionLoader((&recordingLoader{ms: &load.MaterializedSolution{Solution: parentSol2}}).factory()),
-			)
-			require.NoError(t, err)
-			apiRouter2, err := api.SetupMiddleware(t.Context(), srv2.Router(), &srv2.Config().APIServer, logr.Discard())
-			require.NoError(t, err)
-			srv2.SetAPIRouter(apiRouter2)
-			srv2.InitAPI()
-			RegisterAll(srv2.API(), srv2.Router(), srv2.HandlerCtx())
-			ts2 := httptest.NewServer(srv2.Router())
-			t.Cleanup(ts2.Close)
-
-			req2, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts2.URL+"/v1/solutions/render", bytes.NewReader(payload))
-			require.NoError(t, err)
-			req2.Header.Set("Content-Type", "application/json")
-			resp2, err := http.DefaultClient.Do(req2)
-			require.NoError(t, err)
-			var body2 bytes.Buffer
-			_, _ = body2.ReadFrom(resp2.Body)
-			_ = resp2.Body.Close()
-			require.Equal(t, http.StatusOK, resp2.StatusCode, body2.String())
-			assert.Contains(t, body2.String(), "distinct-child-reg")
-		}
-
-		// 4. Unrestricted instance fetcher receives catalog-bound dependency and rejects mismatched catalog provenance before spawn.
-		{
-			parentSol, childSol := newParentAndChild(t)
-			var optsCount, fetched atomic.Int32
-			instanceFetcher := plugin.NewFetcher(plugin.FetcherConfig{
-				CatalogFetcher: &mismatchedCatalogFetcher{optsCount: &optsCount, fetched: &fetched},
-				Cache:          plugin.NewCache(t.TempDir()),
-				Platform:       plugin.CurrentPlatform(),
-				NoCache:        true,
-				Logger:         logr.Discard(),
-			})
-			solProv := solutionprovider.New(
-				solutionprovider.WithRegistry(provider.NewRegistry()),
-				solutionprovider.WithOfficialProviders(official.NewRegistry()),
-				solutionprovider.WithPluginFetcher(instanceFetcher),
-				solutionprovider.WithLoader(mapSubSolutionLoader{
-					solutions: map[string]*solution.Solution{"https://example.com/child-vp.yaml": childSol},
-				}),
-			)
-			baseReg := provider.NewRegistry()
-			require.NoError(t, baseReg.Register(solProv))
-			srv, err := api.NewServer(
-				api.WithServerConfig(&config.Config{
-					APIServer: config.APIServerConfig{
-						APIVersion: settings.DefaultAPIVersion,
-						Plugins: config.APIPluginConfig{
-							AllowExternal:   true,
-							AllowedCatalogs: []string{"official"},
-							AllowedPlugins:  []string{"official/git"},
-						},
-					},
-				}),
-				api.WithServerRegistry(baseReg),
-				api.WithServerCompositeRegistry(provider.NewCompositeRegistryFromBase(baseReg)),
-				api.WithServerSolutionLoader((&recordingLoader{ms: &load.MaterializedSolution{Solution: parentSol}}).factory()),
-			)
-			require.NoError(t, err)
-			apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &srv.Config().APIServer, logr.Discard())
-			require.NoError(t, err)
-			srv.SetAPIRouter(apiRouter)
-			srv.InitAPI()
-			RegisterAll(srv.API(), srv.Router(), srv.HandlerCtx())
-			ts := httptest.NewServer(srv.Router())
-			t.Cleanup(ts.Close)
-
-			payload, _ := json.Marshal(map[string]any{"path": "https://example.com/parent.yaml"})
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/v1/solutions/render", bytes.NewReader(payload))
-			require.NoError(t, err)
-			req.Header.Set("Content-Type", "application/json")
-			resp, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			_ = resp.Body.Close()
-			assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
-			assert.Greater(t, optsCount.Load(), int32(0), "catalog-bound dependency must pass catalog.WithCatalog('official') to fetcher")
-			assert.Equal(t, int32(1), fetched.Load())
-		}
-
-		// 5. ServerPool eviction/respawn between lookup and acquire refreshes workReg to execute the replacement instance.
-		{
-			parentSol, childSol := newParentAndChild(t)
-			ver := semver.MustParse("1.0.0")
-			staleCalled := false
-			freshCalled := false
-			staleGit := &stubExternalProvider{
-				desc: &provider.Descriptor{
-					Name:         "git",
-					DisplayName:  "StaleGit",
-					Description:  "Pre-eviction pooled git",
-					APIVersion:   "v1",
-					Version:      ver,
-					Category:     "scm",
-					Capabilities: []provider.Capability{provider.CapabilityFrom},
-					Schema:       &jsonschema.Schema{Type: "object"},
-					OutputSchemas: map[provider.Capability]*jsonschema.Schema{
-						provider.CapabilityFrom: schemahelper.AnyProp("Git output"),
-					},
-				},
-				exec: func(_ context.Context, _ any) (*provider.Output, error) {
-					staleCalled = true
-					return nil, errors.New("executed stale wrapper")
-				},
-			}
-			freshGit := &stubExternalProvider{
-				desc: staleGit.desc,
-				exec: func(_ context.Context, _ any) (*provider.Output, error) {
-					freshCalled = true
-					return &provider.Output{Data: map[string]any{"origin": "refreshed-wrapper"}}, nil
-				},
-			}
-
-			childReg := provider.NewRegistry()
-			require.NoError(t, childReg.Register(staleGit))
-			baseReg := provider.NewRegistry()
-			require.NoError(t, baseReg.Register(solutionprovider.New(
-				solutionprovider.WithRegistry(childReg),
-				solutionprovider.WithLoader(mapSubSolutionLoader{
-					solutions: map[string]*solution.Solution{"https://example.com/child-vp.yaml": childSol},
-				}),
-			)))
-			compReg := provider.NewCompositeRegistryFromBase(baseReg)
-			require.NoError(t, compReg.RegisterExternal(staleGit,
-				provider.WithCatalogName(official.CatalogName),
-				provider.WithRegistrationVersion(ver),
-			))
-
-			swapPool := &replacingAcquirePool{
-				owned:   staleGit,
-				dep:     solution.PluginDependency{Name: "git", Catalog: official.CatalogName, Kind: solution.PluginKindProvider, Version: "1.0.0"},
-				compReg: compReg,
-				ver:     ver,
-				fresh:   freshGit,
-			}
-			srv, err := api.NewServer(
-				api.WithServerConfig(&config.Config{
-					APIServer: config.APIServerConfig{APIVersion: settings.DefaultAPIVersion},
-				}),
-				api.WithServerRegistry(baseReg),
-				api.WithServerCompositeRegistry(compReg),
-				api.WithServerPluginPool(swapPool),
-				api.WithServerOfficialProviders(official.NewRegistry()),
-				api.WithServerSolutionLoader((&recordingLoader{ms: &load.MaterializedSolution{Solution: parentSol}}).factory()),
-			)
-			require.NoError(t, err)
-			apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &srv.Config().APIServer, logr.Discard())
-			require.NoError(t, err)
-			srv.SetAPIRouter(apiRouter)
-			srv.InitAPI()
-			RegisterAll(srv.API(), srv.Router(), srv.HandlerCtx())
-			ts := httptest.NewServer(srv.Router())
-			t.Cleanup(ts.Close)
-
-			payload, _ := json.Marshal(map[string]any{"path": "https://example.com/parent.yaml"})
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/v1/solutions/render", bytes.NewReader(payload))
-			require.NoError(t, err)
-			req.Header.Set("Content-Type", "application/json")
-			resp, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			var body bytes.Buffer
-			_, _ = body.ReadFrom(resp.Body)
-			_ = resp.Body.Close()
-
-			require.Equal(t, http.StatusOK, resp.StatusCode, body.String())
-			assert.False(t, staleCalled, "stale pre-eviction wrapper must not be executed")
-			assert.True(t, freshCalled, "replacement wrapper registered during EnsureAndAcquire must be executed")
-			assert.Contains(t, body.String(), "refreshed-wrapper")
-		}
-
-		// 6. Embedded pluginPool backed by a separate poolReg (distinct from childReg) refreshes evicted pooled wrappers from poolReg while preserving non-pooled childReg providers.
-		{
-			var childSol solution.Solution
-			require.NoError(t, childSol.UnmarshalFromBytes([]byte(`apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: child-separate-pool-reg
-  version: 1.0.0
-spec:
-  resolvers:
-    repo:
-      resolve:
-        with:
-          - provider: git
-            inputs: {}
-    extra:
-      resolve:
-        with:
-          - provider: static
-            inputs: {}
-`)))
-
-			cacheDir := t.TempDir()
-			cache := plugin.NewCache(cacheDir)
-			platform := plugin.CurrentPlatform()
-			fetcher := plugin.NewFetcher(plugin.FetcherConfig{
-				CatalogFetcher: staticBinCatalogFetcher{},
-				Cache:          cache,
-				Platform:       platform,
-				NoCache:        true,
-				Logger:         logr.Discard(),
-			})
-
-			poolReg := provider.NewRegistry(provider.WithAllowOverwrite(true))
-			var gen atomic.Int32
-			childPool := plugin.NewPool(
-				t.Context(),
-				fetcher,
-				poolReg,
-				logr.Discard(),
-				plugin.WithIdleTimeout(0),
-				plugin.WithClientSpawner(func(_ string, _ ...plugin.ClientOption) (*plugin.Client, error) {
-					n := gen.Add(1)
-					return plugin.NewClientFromPlugin(&genGitPlugin{gen: n}, "git"), nil
-				}),
-			)
-			t.Cleanup(childPool.Shutdown)
-
-			require.NoError(t, childPool.Ensure(t.Context(), []solution.PluginDependency{
-				{Name: "git", Kind: solution.PluginKindProvider, Version: "1.0.0"},
-			}))
-			gen1Wrapper, ok := poolReg.Get("git")
-			require.True(t, ok)
-
-			// Separate childReg holds a copy of gen1Wrapper AND a distinct static provider.
-			childReg := provider.NewRegistry()
-			require.NoError(t, childReg.Register(gen1Wrapper))
-			require.NoError(t, childReg.Register(&stubExternalProvider{
-				desc: &provider.Descriptor{
-					Name:         "static",
-					DisplayName:  "Static",
-					Description:  "Distinct child static",
-					APIVersion:   "v1",
-					Version:      semver.MustParse("1.0.0"),
-					Category:     "data",
-					Capabilities: []provider.Capability{provider.CapabilityFrom},
-					Schema:       &jsonschema.Schema{Type: "object"},
-					OutputSchemas: map[provider.Capability]*jsonschema.Schema{
-						provider.CapabilityFrom: schemahelper.AnyProp("Static output"),
-					},
-				},
-				exec: func(_ context.Context, _ any) (*provider.Output, error) {
-					return &provider.Output{Data: map[string]any{"keep": "distinct-static"}}, nil
-				},
-			}))
-
-			// Simulate eviction + respawn in poolReg while childReg still holds stale gen1Wrapper:
-			// evict on CheckDependency right after ownership lookup, before EnsureAndAcquire runs!
-			solProv := solutionprovider.New(
-				solutionprovider.WithRegistry(childReg),
-				solutionprovider.WithOfficialProviders(official.NewRegistryFrom([]official.Provider{
-					{Name: "git", DefaultVersion: "1.0.0", Capabilities: []string{"from"}},
-				})),
-				solutionprovider.WithPluginPool(childPool),
-				solutionprovider.WithLoader(mapSubSolutionLoader{
-					solutions: map[string]*solution.Solution{"https://example.com/child-sep.yaml": &childSol},
-				}),
-			)
-			ctx := runmode.WithMode(t.Context(), runmode.API)
-			ctx = solutionprovider.WithChildRuntimePolicy(ctx, &solutionprovider.ChildRuntimePolicy{
-				CheckDependency: func(_ solution.PluginDependency, _ bool) error {
-					childPool.EvictIfIdle("git")
-					return nil
-				},
-				FilterAndWrap: func(p provider.Provider) (provider.Provider, error) {
-					return plugin.WrapAPISandboxedProvider(p), nil
-				},
-			})
-			out, execErr := solProv.Execute(ctx, map[string]any{"source": "https://example.com/child-sep.yaml"})
-			require.NoError(t, execErr)
-			rawJSON, _ := json.Marshal(out.Data)
-			assert.Contains(t, string(rawJSON), `"gen":2`, "must execute refreshed gen-2 wrapper from poolReg, not stale gen-1 wrapper from childReg")
-			assert.Contains(t, string(rawJSON), "distinct-static")
-		}
-	})
-}
-
-type genGitPlugin struct {
-	gen int32
-}
-
-func (g *genGitPlugin) GetProviders(_ context.Context) ([]string, error) {
-	return []string{"git"}, nil
-}
-
-func (g *genGitPlugin) GetProviderDescriptor(_ context.Context, name string) (*provider.Descriptor, error) {
-	return (&mockPooledGitPlugin{}).GetProviderDescriptor(context.Background(), name)
-}
-
-func (g *genGitPlugin) ConfigureProvider(_ context.Context, _ string, _ plugin.ProviderConfig) error {
-	return nil
-}
-
-func (g *genGitPlugin) ExecuteProvider(_ context.Context, _ string, _ map[string]any) (*provider.Output, error) {
-	return &provider.Output{Data: map[string]any{"gen": g.gen}}, nil
-}
-
-func (g *genGitPlugin) ExecuteProviderStream(_ context.Context, _ string, _ map[string]any, _ func(plugin.StreamChunk)) error {
-	return plugin.ErrStreamingNotSupported
-}
-
-func (g *genGitPlugin) DescribeWhatIf(_ context.Context, name string, _ map[string]any) (string, error) {
-	return "Would execute " + name, nil
-}
-
-func (g *genGitPlugin) ExtractDependencies(_ context.Context, _ string, _ map[string]any) ([]string, error) {
-	return nil, nil
-}
-
-func (g *genGitPlugin) StopProvider(_ context.Context, _ string) error {
-	return nil
-}
-
-type replacingAcquirePool struct {
-	owned   provider.Provider
-	dep     solution.PluginDependency
-	compReg *provider.CompositeRegistry
-	ver     *semver.Version
-	fresh   provider.Provider
-}
-
-func (r *replacingAcquirePool) OwnsProviderInstance(p provider.Provider) (solution.PluginDependency, bool) {
-	if plugin.UnwrapAPISandboxedProvider(p) == plugin.UnwrapAPISandboxedProvider(r.owned) {
-		return r.dep, true
+	tests := []struct {
+		name       string
+		denied     []string
+		wantStatus int
+		wantExec   bool
+	}{
+		{name: "acquired and released", denied: []string{}, wantStatus: http.StatusOK, wantExec: true},
+		{name: "denied by catalog-qualified rule", denied: []string{"official/git"}, wantStatus: http.StatusForbidden},
+		{name: "denied by bare-name rule", denied: []string{"git"}, wantStatus: http.StatusForbidden},
 	}
-	return solution.PluginDependency{}, false
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			policy, err := plugin.BuildDenyPolicy(tt.denied, nil)
+			require.NoError(t, err)
+			runVersionPoolChild(t, policy, tt.wantStatus, tt.wantExec)
+		})
+	}
 }
 
-func (r *replacingAcquirePool) RequiresCatalogBinding() bool { return true }
+func runVersionPoolChild(t *testing.T, denied *plugin.DenyPolicy, wantStatus int, wantExec bool) {
+	t.Helper()
 
-func (r *replacingAcquirePool) EnsureAndAcquire(_ context.Context, _ []solution.PluginDependency) (func(), error) {
-	_ = r.compReg.UnregisterExternal("git", r.ver, provider.WithCatalogName(official.CatalogName))
-	if err := r.compReg.RegisterExternal(r.fresh,
+	ms := nestedMaterialized(t, nestedGitChildYAML)
+	ver := semver.MustParse("1.0.0")
+	var vp *plugin.VersionPool
+	var execs, activeDuringExec atomic.Int32
+	serverGit := &stubExternalProvider{
+		desc: &provider.Descriptor{
+			Name:         "git",
+			DisplayName:  "ServerGit",
+			Description:  "Server-pooled git",
+			APIVersion:   "v1",
+			Version:      ver,
+			Category:     "scm",
+			Capabilities: []provider.Capability{provider.CapabilityFrom},
+			Schema:       &jsonschema.Schema{Type: "object"},
+			OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+				provider.CapabilityFrom: schemahelper.AnyProp("Git output"),
+			},
+		},
+		exec: func(_ context.Context, _ any) (*provider.Output, error) {
+			execs.Add(1)
+			activeDuringExec.Store(int32(vp.Stats().Active)) //nolint:gosec // test pool holds a single entry
+			return &provider.Output{Data: map[string]any{"origin": "server-versionpool"}}, nil
+		},
+	}
+
+	baseReg := provider.NewRegistry()
+	require.NoError(t, baseReg.Register(solutionprovider.New()))
+	compReg := provider.NewCompositeRegistryFromBase(baseReg)
+	require.NoError(t, compReg.RegisterExternal(serverGit,
 		provider.WithCatalogName(official.CatalogName),
-		provider.WithRegistrationVersion(r.ver),
-	); err != nil {
-		return nil, err
-	}
-	return func() {}, nil
-}
+		provider.WithRegistrationVersion(ver),
+	))
 
-func (r *replacingAcquirePool) Shutdown() {}
+	poolOpts := []plugin.Option{
+		plugin.WithVersionPoolDisableExternal(true),
+		plugin.WithVersionPoolDeniedPlugins(denied),
+	}
+	vp = plugin.NewVersionPool(t.Context(), nil, compReg, poolOpts...)
+	t.Cleanup(vp.Shutdown)
+	vp.Adopt(
+		identity.NewPluginIdentity("git", official.CatalogName),
+		ver,
+		plugin.NewClientFromPlugin(&mockPooledGitPlugin{}, "git"),
+		solution.PluginDependency{Name: "git", Catalog: official.CatalogName, Kind: solution.PluginKindProvider},
+		[]string{"git"},
+	)
+
+	srv, err := api.NewServer(
+		api.WithServerConfig(&config.Config{
+			APIServer: config.APIServerConfig{APIVersion: settings.DefaultAPIVersion},
+		}),
+		api.WithServerRegistry(baseReg),
+		api.WithServerCompositeRegistry(compReg),
+		api.WithServerPluginPool(vp),
+		api.WithServerPluginFetcher(staticBinFetcher(t)),
+		api.WithServerOfficialProviders(official.NewRegistryFrom([]official.Provider{
+			{Name: "git", DefaultVersion: "1.0.0", Capabilities: []string{"from"}},
+		})),
+		api.WithServerSolutionLoader((&recordingLoader{ms: ms}).factory()),
+	)
+	require.NoError(t, err)
+	apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &srv.Config().APIServer, logr.Discard())
+	require.NoError(t, err)
+	srv.SetAPIRouter(apiRouter)
+	srv.InitAPI()
+	RegisterAll(srv.API(), srv.Router(), srv.HandlerCtx())
+	ts := httptest.NewServer(srv.Router())
+	t.Cleanup(ts.Close)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/v1/solutions/render", bytes.NewReader(nestedRenderPayload(nil)))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	var body bytes.Buffer
+	_, _ = body.ReadFrom(resp.Body)
+	_ = resp.Body.Close()
+	require.Equal(t, wantStatus, resp.StatusCode, body.String())
+	if !wantExec {
+		assert.Zero(t, execs.Load(), "blocked child plugin must not execute")
+		return
+	}
+	assert.Contains(t, body.String(), "server-versionpool")
+	assert.Equal(t, int32(1), activeDuringExec.Load(), "child execution must hold an active pool reference")
+	assert.Equal(t, 0, vp.Stats().Active, "reference must be released once child execution completes")
+}

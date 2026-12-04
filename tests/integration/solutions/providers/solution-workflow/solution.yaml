@@ -9,6 +9,15 @@ metadata:
     Verifies explicit action exclusion, dependsOn closure, finally execution,
     prefixed progress reporting, and action-envelope output for resolver-only children.
 
+bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./child.yaml
+    - name: resolver-only-child
+      source:
+        path: ./resolver-only-child.yaml
+
 spec:
   resolvers:
     targetEnv:
@@ -26,7 +35,7 @@ spec:
         description: Execute child workflow via solution provider
         provider: solution
         inputs:
-          source: "./child.yaml"
+          source: child
           inputs:
             env:
               rslvr: targetEnv
@@ -35,7 +44,7 @@ spec:
         description: Execute resolver-only child in action mode
         provider: solution
         inputs:
-          source: "./resolver-only-child.yaml"
+          source: resolver-only-child
 
       checkPrepExists:
         description: Verify explicit dependency action ran
@@ -74,7 +83,7 @@ spec:
         explicit: true
         provider: solution
         inputs:
-          source: "./child.yaml"
+          source: child
           actions:
             - deploy
           inputs:
@@ -134,7 +143,7 @@ spec:
         explicit: true
         provider: solution
         inputs:
-          source: "./child.yaml"
+          source: child
           actions:
             - nonexistent
           propagateErrors: false
@@ -146,7 +155,7 @@ spec:
         explicit: true
         provider: solution
         inputs:
-          source: "./resolver-only-child.yaml"
+          source: resolver-only-child
           actions:
             - deploy
           propagateErrors: false

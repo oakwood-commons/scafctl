@@ -86,7 +86,7 @@ func TestIntegration_NestedBundle_LocalAndThreeLevelPaths(t *testing.T) {
 		assert.Contains(t, tmplObj["content"], "Hello, {{ .Name }}!")
 	})
 
-	t.Run("nested-bundle functional suite passes including 3-level grandchild", func(t *testing.T) {
+	t.Run("nested-bundle functional suite passes including deep path child", func(t *testing.T) {
 		t.Parallel()
 		suitePath := filepath.Join(projectRoot, "tests/integration/solutions/nested-bundle/solution.yaml")
 		stdout, stderr, exitCode := runScafctlLong(t,
@@ -139,13 +139,18 @@ kind: Solution
 metadata:
   name: local-action-parent
   version: 1.0.0
+bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./sub/child.yaml
 spec:
   workflow:
     actions:
       run-child:
         provider: solution
         inputs:
-          source: "./sub/child.yaml"
+          source: child
 `
 		parentPath := filepath.Join(rootDir, "parent.yaml")
 		require.NoError(t, os.WriteFile(parentPath, []byte(parentYAML), 0o600))
@@ -224,6 +229,11 @@ kind: Solution
 metadata:
   name: reusable-child
   version: 1.0.0
+bundle:
+  solutions:
+    - name: grand
+      source:
+        path: ./grand/grandchild.yaml
 spec:
   resolvers:
     service:
@@ -269,7 +279,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: "./grand/grandchild.yaml"
+              source: grand
     rendered:
       type: string
       dependsOn: [rawTemplate, service, env, grandData]
@@ -325,6 +335,10 @@ kind: Solution
 metadata:
   name: parent-from-mode
   version: 1.0.0
+bundle:
+  solutions:
+    - name: reusable-child
+      version: 1.0.0
 spec:
   resolvers:
     child:
@@ -333,7 +347,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: "reusable-child@1.0.0"
+              source: reusable-child
               inputs:
                 service: "orders"
                 env: "staging"
@@ -346,6 +360,10 @@ kind: Solution
 metadata:
   name: parent-action-mode
   version: 1.0.0
+bundle:
+  solutions:
+    - name: reusable-child
+      version: 1.0.0
 spec:
   resolvers:
     targetPath:
@@ -361,7 +379,7 @@ spec:
       invoke-child:
         provider: solution
         inputs:
-          source: "reusable-child@1.0.0"
+          source: reusable-child
           inputs:
             service: "payments"
             env: "prod"

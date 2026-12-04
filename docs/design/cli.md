@@ -76,7 +76,7 @@ scafctl <verb> <kind> [name[@version]] [key=value...] [flags]
 Names identify an object within a kind. Versions are optional and may be:
 
 - an exact semantic version or digest inline (`example@1.0.0`, `example@sha256:...`)
-- a semver constraint via `--version` (`--version "^1.2"`, `--version "~2.1"`, `--version ">=1.0 <2.0"`) -- resolved to the highest matching version in the target catalog (note: inline `@^1.2` syntax is used in YAML sub-solution `source:` fields, whereas CLI commands take exact versions after `@` and ranges via `--version`)
+- a semver constraint via `--version` (`--version "^1.2"`, `--version "~2.1"`, `--version ">=1.0 <2.0"`) -- resolved to the highest matching version in the target catalog (note: sub-solutions declared in YAML `bundle.solutions` take a constraint in their `version` field, whereas CLI commands take exact versions after `@` and ranges via `--version`)
 - omitted (resolves to the highest stable semantic version available; pass `--pre-release` to include pre-releases)
 
 **Shell escaping**: Quote version constraints that contain spaces or shell operators (`>`, `<`):

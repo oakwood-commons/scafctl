@@ -97,63 +97,6 @@ spec:
 	})
 }
 
-func TestDiscoverFiles_SolutionProviderLocal(t *testing.T) {
-	sol := &solution.Solution{}
-	err := sol.UnmarshalFromBytes([]byte(`
-apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: test
-  version: 1.0.0
-spec:
-  resolvers:
-    nested:
-      resolve:
-        with:
-          - provider: solution
-            inputs:
-              source: "./sub/child.yaml"
-`))
-	require.NoError(t, err)
-
-	tmpDir := t.TempDir()
-	err = os.MkdirAll(filepath.Join(tmpDir, "sub"), 0o755)
-	require.NoError(t, err)
-	err = os.WriteFile(filepath.Join(tmpDir, "sub", "child.yaml"), []byte("content"), 0o644)
-	require.NoError(t, err)
-
-	result, err := DiscoverFiles(sol, tmpDir)
-	require.NoError(t, err)
-	assert.Len(t, result.LocalFiles, 1)
-	assert.Equal(t, "sub/child.yaml", result.LocalFiles[0].RelPath)
-}
-
-func TestDiscoverFiles_SolutionProviderCatalog(t *testing.T) {
-	sol := &solution.Solution{}
-	err := sol.UnmarshalFromBytes([]byte(`
-apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: test
-  version: 1.0.0
-spec:
-  resolvers:
-    nested:
-      resolve:
-        with:
-          - provider: solution
-            inputs:
-              source: "my-catalog/my-solution@1.0.0"
-`))
-	require.NoError(t, err)
-
-	result, err := DiscoverFiles(sol, t.TempDir())
-	require.NoError(t, err)
-	assert.Empty(t, result.LocalFiles)
-	assert.Len(t, result.CatalogRefs, 1)
-	assert.Equal(t, "my-catalog/my-solution@1.0.0", result.CatalogRefs[0].Ref)
-}
-
 func TestDiscoverFiles_SkipsDynamicPaths(t *testing.T) {
 	sol := &solution.Solution{}
 	err := sol.UnmarshalFromBytes([]byte(`
@@ -287,7 +230,6 @@ spec:
 	result, err := DiscoverFiles(sol, t.TempDir())
 	require.NoError(t, err)
 	assert.Empty(t, result.LocalFiles)
-	assert.Empty(t, result.CatalogRefs)
 }
 
 func TestDiscoverFiles_WithIgnoreChecker(t *testing.T) {
@@ -340,26 +282,6 @@ func TestIsLocalPath(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.expected, isLocalPath(tt.path))
-		})
-	}
-}
-
-func TestIsCatalogRef(t *testing.T) {
-	tests := []struct {
-		name     string
-		ref      string
-		expected bool
-	}{
-		{"catalog ref with version", "my-catalog/solution@1.0.0", true},
-		{"catalog ref no version", "my-catalog/solution", false}, // needs @ or no slashes to be catalog ref
-		{"local path", "templates/main.tmpl", false},
-		{"dot path", "./solution.yaml", false},
-		{"URL", "https://example.com/sol.yaml", false},
-		{"simple file", "solution.yaml", false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.expected, isCatalogRef(tt.ref))
 		})
 	}
 }
@@ -505,7 +427,7 @@ spec:
 	assert.Equal(t, "input.txt", result.LocalFiles[0].RelPath)
 }
 
-func BenchmarkWalkActionInputs(b *testing.B) {
+func BenchmarkFileReadPaths(b *testing.B) {
 	sol := &solution.Solution{}
 	err := sol.UnmarshalFromBytes([]byte(`
 apiVersion: scafctl.io/v1
@@ -537,8 +459,9 @@ spec:
           path: "c.txt"
 `))
 	require.NoError(b, err)
+	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		analyzeProviderInputs(sol)
+	for b.Loop() {
+		fileReadPaths(sol)
 	}
 }

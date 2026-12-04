@@ -3,6 +3,11 @@ kind: Solution
 metadata:
   name: circular-a
   version: 1.0.0
+bundle:
+  solutions:
+    - name: circular-b
+      source:
+        path: ./circular-b.yaml
 spec:
   resolvers:
     data:
@@ -11,4 +16,4 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: "circular-b.yaml"
+              source: circular-b

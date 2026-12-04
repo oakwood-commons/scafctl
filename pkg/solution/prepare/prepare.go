@@ -324,6 +324,19 @@ func finishPrepare(
 		}
 	}
 
+	// The tracker owns plugin clients started for child solutions during this
+	// run. It is created before the plugin lifecycle so the CLI child builder
+	// can capture it.
+	hasSolutionProvider := reg.Has(solutionprovider.ProviderName)
+	var tracker *solutionprovider.ChildClientTracker
+	if hasSolutionProvider {
+		tracker = solutionprovider.NewChildClientTracker()
+	}
+	// childBuild builds child registries for the root scope: from the shared
+	// pool in pool mode, else bound into this run's composite.
+	var childBuild solutionprovider.ChildRegistryBuilder
+	var childEnsure solutionprovider.ChildEnsurer
+
 	// Inject host metadata into plugin config so providers like "metadata"
 	// can return runtime information about the scafctl process.
 	injectHostMetadataSettings(cfg.pluginCfg, sol)
@@ -369,6 +382,8 @@ func finishPrepare(
 			release()
 			origCleanup()
 		}
+		childBuild = poolChildRegistryBuilder(reg, cfg)
+		childEnsure = poolChildEnsurer(reg, cfg)
 
 		// Auth handler plugins are not pool-managed. Register any declared in
 		// the bundle into the shared auth registry, but do NOT kill them per
@@ -412,6 +427,9 @@ func finishPrepare(
 			vCleanup()
 			origCleanup()
 		}
+		childLoader := newChildPluginLoader(composite, cfg, tracker)
+		childBuild = cliChildRegistryBuilder(composite, cfg, childLoader)
+		childEnsure = cliChildEnsurer(composite, cfg, childLoader)
 
 		// Register auth handler plugins declared in the bundle. The
 		// buildExecutionRegistryCLI path only fetches provider-kind plugins, so
@@ -478,10 +496,20 @@ func finishPrepare(
 	// rely on for every execution.
 	execSettings := buildPerSolutionSettings(hostEntrypoint(cfg), sol)
 
-	hasSolutionProvider := reg.Has(solutionprovider.ProviderName)
-	var tracker *solutionprovider.ChildClientTracker
+	var scope *solutionprovider.Scope
 	if hasSolutionProvider {
-		tracker = solutionprovider.NewChildClientTracker()
+		scope = rootScope(ctx, sol, cfg, solutionDir, bundleDir, childBuild)
+		// An embedder-supplied ChildRegistryBuilder binds children its own
+		// way, so only the tree's locate checks run up front.
+		if solutionprovider.ChildRegistryBuilderFromContext(ctx) != nil {
+			childEnsure = nil
+		}
+		// Up-front ensure: locate every declared sub-solution and fetch its
+		// plugins before the root has side effects. Nothing is started.
+		if err := solutionprovider.EnsureTree(solutionprovider.WithLoaderCtx(ctx, subLoader), scope, childEnsure); err != nil {
+			cleanup()
+			return nil, err
+		}
 	}
 
 	providerCtx := func(ctx context.Context) context.Context {
@@ -494,24 +522,9 @@ func finishPrepare(
 			ctx = provider.WithExecutionSettings(ctx, execSettings)
 		}
 		if hasSolutionProvider {
+			ctx = solutionprovider.WithScope(ctx, scope)
 			ctx = solutionprovider.WithLoaderCtx(ctx, subLoader)
-			ctx = solutionprovider.WithProviderRegistry(ctx, reg)
-			if cfg.pluginPool != nil {
-				ctx = solutionprovider.WithPluginPoolCtx(ctx, cfg.pluginPool)
-			}
 			ctx = solutionprovider.WithChildClientTracker(ctx, tracker)
-			if cfg.officialProviders != nil {
-				ctx = solutionprovider.WithOfficialProvidersCtx(ctx, cfg.officialProviders)
-			}
-			if cfg.pluginFetcher != nil {
-				ctx = solutionprovider.WithPluginFetcherCtx(ctx, cfg.pluginFetcher)
-			}
-			if cfg.pluginCfg != nil {
-				ctx = solutionprovider.WithPluginConfigCtx(ctx, cfg.pluginCfg)
-			}
-			if len(cfg.clientOpts) > 0 {
-				ctx = solutionprovider.WithClientOptionsCtx(ctx, cfg.clientOpts)
-			}
 		}
 		return ctx
 	}
@@ -605,36 +618,21 @@ func SolutionFromLoader(ctx context.Context, loader load.Loader, c source.Classi
 	return result, nil
 }
 
-// subSolutionLoader adapts a load.Loader to solutionprovider.BundleLoader so
-// the solution provider can load sub-solutions (and any bundled files) through
-// the load package. Stdin is rejected because the parent solution owns it.
+// subSolutionLoader adapts a load.Loader to solutionprovider.Loader so the
+// solution provider reads child solution files through the load package.
 type subSolutionLoader struct {
 	loader load.Loader
 }
 
-var _ solutionprovider.BundleLoader = subSolutionLoader{}
+var _ solutionprovider.Loader = subSolutionLoader{}
 
-// Get classifies path and loads it with the wrapped loader.
+// Get loads the child solution file at path with the wrapped loader.
 func (s subSolutionLoader) Get(ctx context.Context, path string) (*solution.Solution, error) {
-	sol, _, err := s.GetWithBundle(ctx, path)
-	return sol, err
-}
-
-// GetWithBundle classifies path and loads both the solution and its raw bundle
-// tar archive (nil when unbundled) with the wrapped loader.
-func (s subSolutionLoader) GetWithBundle(ctx context.Context, path string) (*solution.Solution, []byte, error) {
-	c, err := source.Classify(path)
+	ms, err := s.loader.Load(ctx, source.Classification{Kind: source.KindLocalFile, Ref: path})
 	if err != nil {
-		return nil, nil, fmt.Errorf("classifying sub-solution %q: %w", path, err)
+		return nil, err
 	}
-	if c.Kind == source.KindStdin {
-		return nil, nil, fmt.Errorf("sub-solution %q: %w: stdin is reserved for the parent solution", path, load.ErrSourceNotEnabled)
-	}
-	ms, err := s.loader.Load(ctx, c)
-	if err != nil {
-		return nil, nil, err
-	}
-	return ms.Solution, ms.Bundle, nil
+	return ms.Solution, nil
 }
 
 // resolveSolutionDir determines the directory used for relative path

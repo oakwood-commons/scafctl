@@ -6,6 +6,12 @@ metadata:
   version: 1.0.0
   description: Parent fixture referencing unknown child action and resolver targets
 
+bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./child.yaml
+
 spec:
   resolvers:
     badResolverTarget:
@@ -14,7 +20,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: ./child.yaml
+              source: child
               resolvers:
                 - nonexistentResolver
               inputs:
@@ -28,7 +34,7 @@ spec:
           expr: true || _.badResolverTarget != null
         provider: solution
         inputs:
-          source: ./child.yaml
+          source: child
           actions:
             - nonexistentAction
           inputs:

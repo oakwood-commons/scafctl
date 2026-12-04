@@ -15,7 +15,7 @@ When a solution is built (`scafctl package solution`) and pushed to a catalog, o
 
 1. **Local file references** — template files read by the `file` provider, sub-solutions used by the `solution` provider, or other local resources.
 2. **Multi-file solution parts** — solutions split across multiple YAML files (e.g., `resolvers.yaml`, `workflow.yaml`) that compose the complete solution.
-3. **Remote catalog dependencies** — sub-solutions referenced by catalog name (e.g., `deploy-to-k8s@2.0.0`) that must be fetched from a registry at runtime.
+3. **Remote catalog dependencies** -- sub-solutions published to a catalog (e.g., `deploy-to-k8s` at `^2.0.0`) that must be fetched from a registry at runtime.
 
 This means solutions are not portable across machines, teams, or environments.
 
@@ -35,24 +35,28 @@ resolvers:
 
 **Sub-solutions via the `solution` provider:**
 ```yaml
-resolvers:
-  child-data:
-    resolve:
-      with:
-        - provider: solution
-          inputs:
-            source: "./child.yaml"         # ← Not included in build
-```
+bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./child.yaml               # ← Not included in build
+    - name: deploy-to-k8s
+      version: "^2.0.0"                  # ← Requires network access at runtime
 
-**Remote catalog references:**
-```yaml
-resolvers:
-  infra:
-    resolve:
-      with:
-        - provider: solution
-          inputs:
-            source: "deploy-to-k8s@2.0.0"  # ← Requires network access at runtime
+spec:
+  resolvers:
+    child-data:
+      resolve:
+        with:
+          - provider: solution
+            inputs:
+              source: child
+    infra:
+      resolve:
+        with:
+          - provider: solution
+            inputs:
+              source: deploy-to-k8s
 ```
 
 **Dynamic paths computed via CEL or Go templates:**
@@ -80,7 +84,7 @@ After `scafctl package solution -f ./solution.yaml && scafctl catalog push ...`,
 2. **Zero-config for statically analyzable paths** — if scafctl can see a literal path in the YAML, it should bundle the file automatically.
 3. **Explicit inclusion for dynamic paths** — when paths are computed at runtime (CEL, Go template, resolver binding), the author must declare what to include.
 4. **Multi-file solutions merge into one at build time** — solutions split across multiple YAML files are composed into a single solution YAML in the artifact.
-5. **Remote catalog dependencies are vendored** — catalog references discovered at build time are fetched and embedded in the artifact for offline, reproducible execution.
+5. **Remote catalog dependencies are vendored** -- sub-solutions declared in `bundle.solutions` are resolved, locked, and embedded in the artifact at build time for offline, reproducible execution.
 6. **Backward compatible build output** — existing solutions with no local file references produce identical artifacts.
 7. **No execution-time behavior change** — bundled files are transparently available; providers do not need modification.
 
@@ -96,7 +100,8 @@ After `scafctl package solution -f ./solution.yaml && scafctl catalog push ...`,
 | **Bundle root** | The directory containing the solution YAML file; all relative paths are resolved from here |
 | **Manifest** | A JSON file within the bundle that maps original relative paths to their blob locations |
 | **Compose** | The mechanism for splitting a solution across multiple YAML files that are merged at load/build time |
-| **Vendored dependency** | A remote catalog artifact fetched at build time and embedded in the bundle |
+| **Vendored dependency** | A catalog sub-solution declared in `bundle.solutions`, fetched at build time and embedded in the bundle |
+| **Sub-solution alias** | The `name` of a `bundle.solutions` entry; the only value the `solution` provider's `source` input accepts |
 
 ---
 
@@ -143,17 +148,17 @@ The build command walks the parsed solution YAML and extracts literal file paths
 | Provider | Input Field | Example |
 |----------|------------|---------|
 | `file` | `path` (when `operation` is `read`) | `path: ./templates/main.tf.tmpl` |
-| `solution` | `source` (when it's a relative file path) | `source: "./child.yaml"` |
+
+`bundle.solutions` entries with `source.path` are bundled as local files too (see [Declared Sub-Solutions](#declared-sub-solutions-bundlesolutions)); the `solution` provider's `source` input is an alias, never a path.
 
 **Rules:**
 - Only literal `ValueRef` values are analyzed (not `expr:`, `tmpl:`, or `rslvr:` forms).
-- Paths starting with `./`, `../`, or lacking a scheme/`@` are treated as local file paths.
-- Catalog references (e.g., `deploy-to-k8s@2.0.0`) and URLs (`https://...`) are excluded.
+- Paths starting with `./`, `../`, or lacking a scheme are treated as local file paths.
 - Absolute paths are rejected during build with a clear error — bundled solutions must use relative paths.
 - Discovered paths are resolved relative to the bundle root (the directory containing the solution YAML).
 - Both resolvers and workflow actions are analyzed. For the `file` provider, only `read` operations are bundled — `write` actions produce output paths that should not be treated as bundle inputs.
 
-**Recursive discovery for sub-solutions:** When a sub-solution is discovered via the `solution` provider, the build command recursively analyzes the sub-solution's YAML for its own local file references. All paths are normalized relative to the parent solution's bundle root.
+**Recursive discovery for sub-solutions:** For each `source.path` child, the build command recursively analyzes the child's YAML for its own local file references and `bundle.include` globs. All paths are normalized relative to the parent solution's bundle root.
 
 #### 2. Explicit Includes (Author-Declared)
 
@@ -335,9 +340,9 @@ During `scafctl run solution` from a catalog artifact:
 #### Why Plugins Are Not Under a `dependencies` Section
 
 Alternatives considered:
-- **Central `dependencies` section**: Groups all external references (catalog, plugins) in one place. But plugins require `kind`, `defaults`, and binary-specific handling that catalog references don't need. Mixing them overcomplicates the schema.
+- **Central `dependencies` section**: Groups all external references (sub-solutions, plugins) in one place. But plugins require `kind`, `defaults`, and binary-specific handling that sub-solutions don't need. Mixing them overcomplicates the schema.
 - **No formal declaration**: Discover plugins implicitly from provider names in `spec`. This fails for version pinning and defaults.
-- **Under `bundle`** (chosen): Plugins are packaging-and-distribution metadata, not execution logic. They sit alongside `include` (files to bundle) as "external things this solution needs." Catalog reference versioning is handled by vendoring and the lock file.
+- **Under `bundle`** (chosen): Plugins are packaging-and-distribution metadata, not execution logic. They sit alongside `include` (files to bundle) and `solutions` (sub-solutions) as "external things this solution needs." Each list has its own entry shape and its own section of the lock file.
 
 ---
 
@@ -362,10 +367,10 @@ scafctl package solution -f ./my-solution.yaml
 
 1. **Parse** the solution YAML.
 2. **Compose**: If `compose` is present, load and merge all composed files into a single solution. Validate merge rules (no duplicate resolvers/actions, no conflicting top-level fields).
-3. **Static analysis**: Walk the merged spec and extract literal file paths from `file` provider `path` inputs and `solution` provider `source` inputs. Identify catalog references for vendoring.
+3. **Static analysis**: Walk the merged spec and extract literal file paths from `file` provider `path` inputs. Add each `bundle.solutions` `source.path` child and, recursively, its own files.
 4. **Explicit includes**: Expand `bundle.include` glob patterns relative to the bundle root. Filter against `.scafctlignore`.
 5. **Plugin validation**: Validate all `bundle.plugins` entries (name, kind, version). Record in bundle manifest.
-6. **Vendor catalog dependencies**: Fetch discovered catalog references from local/remote catalogs. Store their YAML in `.scafctl/vendor/` within the bundle. Rewrite `source` values in the merged solution to point to vendored paths.
+6. **Vendor catalog sub-solutions**: Resolve each `bundle.solutions` entry without `source.path` (replaying the lock entry when it still matches), and store the child and its bundle files under `.scafctl/vendor/<name>@<version>/`. Record each in the lock file's `solutions` map, keyed by alias. No `source` value is rewritten.
 7. **Merge and deduplicate** the file list.
 8. **Validate**:
    - All discovered files exist on disk.
@@ -381,7 +386,7 @@ scafctl package solution -f ./my-solution.yaml
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--no-bundle` | `false` | Skip file bundling; store only the solution YAML (legacy behavior) |
-| `--no-vendor` | `false` | Skip vendoring catalog dependencies |
+| `--no-vendor` | `false` | Skip vendoring catalog sub-solutions |
 | `--bundle-max-size` | `50MB` | Maximum total size of bundled files |
 | `--dry-run` | `false` | Show what would be bundled without building |
 | `-o`, `--output` | (none) | Emit a machine-readable build report on stdout (`json` or `yaml`) |
@@ -399,9 +404,12 @@ $ scafctl package solution -f ./solution.yaml -o json | jq .reference
 ```
 
 The report captures the resolved identity, storage digest, catalog path, build
-fingerprint/cache status, the bundle manifest (files, vendored refs, plugins),
+fingerprint/cache status, the bundle manifest (files, vendored sub-solutions, plugins),
 the completeness-verification summary, and the fully composed solution document
-(under `solution`). Reports are emitted for the normal store path, build-cache
+(under `solution`). Vendored sub-solutions are listed per alias under
+`bundle.vendoredSolutions` (alias, name, version, digest, origin, resolving
+catalog, `vendoredAt`, file count, and whether the entry was replayed from the
+lock); this replaces the earlier `vendoredRefs` list. Reports are emitted for the normal store path, build-cache
 hits, and `--dry-run` (where `dryRun: true` and no `digest`/`catalog` are set,
 since nothing is stored). Under `--no-verify` the `verification` section is
 omitted.
@@ -432,17 +440,20 @@ Bundle analysis for ./solution.yaml:
     configs/dev.yaml               (0.8 KB)
     configs/prod.yaml              (0.9 KB)
 
-  Vendored catalog dependencies:
-    deploy-to-k8s@2.0.0           (3.2 KB)  → .scafctl/vendor/deploy-to-k8s@2.0.0.yaml
+  Sub-solutions:
+    child (path)                   ./child.yaml
+    deploy-to-k8s (short-name)     deploy-to-k8s ^2.0.0
 
   Plugin dependencies:
     aws-provider (provider)        ^1.5.0   defaults: region, output_format
     vault-auth (auth-handler)      ~1.2.0
 
-  Total: 5 bundled files + 1 vendored dependency + 2 plugins, 7.1 KB
+  Total: 5 bundled files + 2 sub-solutions + 2 plugins
 
   Would build: dynamic-paths-example@1.0.0
 ```
+
+The build progress lists each vendored catalog child as `alias -> name@version (catalog, N files[, from lock])`.
 
 ---
 
@@ -461,22 +472,23 @@ This approach requires **no changes to existing providers**. The `file` provider
 
 ### Path Rewriting
 
-**No path rewriting is performed for local file references.** All local paths in the solution YAML remain as authored. The runtime extracts bundled files into a directory structure that mirrors the original layout, so relative path resolution works identically to local development.
+**No path rewriting is performed.** All local paths in the solution YAML remain as authored. The runtime extracts bundled files into a directory structure that mirrors the original layout, so relative path resolution works identically to local development.
 
-**Catalog references are rewritten to vendored paths.** When a catalog reference like `deploy-to-k8s@2.0.0` is vendored, the solution's `source` value is rewritten to `.scafctl/vendor/deploy-to-k8s@2.0.0.yaml`. This ensures the solution provider loads the vendored copy rather than attempting a catalog lookup at runtime.
-
-For sub-solutions, the bundle preserves the sub-solution's path relative to the parent:
+Sub-solution `source` values are aliases and are never rewritten either. The solution provider looks each alias up in `bundle.solutions` and `solution.lock` (stored as the artifact's lock layer): a `source.path` child is read from the bundle tree, and a catalog child from the directory its lock entry's `vendoredAt` names.
 
 ```
 bundle-root/
   solution.yaml              # parent (merged from compose files)
-  child.yaml                 # source: "./child.yaml"
+  child.yaml                 # bundle.solutions: {name: child, source: {path: ./child.yaml}}
   templates/
     main.tf.tmpl              # path: templates/main.tf.tmpl
   .scafctl/
     bundle-manifest.json
     vendor/
-      deploy-to-k8s@2.0.0.yaml   # vendored catalog dependency
+      deploy-to-k8s@2.0.0/      # vendored catalog child
+        solution.yaml
+        .scafctl/bundle-manifest.json
+        ...                     # the child's own bundled files
 ```
 
 ---
@@ -497,7 +509,7 @@ Manifest
 ├── Layer 0: solution.yaml (application/vnd.scafctl.solution.v1+yaml)  ← merged from compose files
 └── Layer 1: bundle.tar (application/vnd.scafctl.solution.bundle.v1+tar)
               ├── .scafctl/bundle-manifest.json
-              ├── .scafctl/vendor/deploy-to-k8s@2.0.0.yaml
+              ├── .scafctl/vendor/deploy-to-k8s@2.0.0/solution.yaml
               ├── templates/main.tf.tmpl
               ├── templates/auto.tfvars.tmpl
               └── child.yaml
@@ -535,6 +547,9 @@ type Bundle struct {
     Include []string `json:"include,omitempty" yaml:"include,omitempty" doc:"Glob patterns or file paths to include in the bundle" maxItems:"1000"`
     // Plugins declares external plugins required by this solution.
     Plugins []PluginDependency `json:"plugins,omitempty" yaml:"plugins,omitempty" doc:"External plugins required by this solution" maxItems:"50"`
+    // Solutions declares the sub-solutions the solution provider may run,
+    // referenced by alias.
+    Solutions []SubSolution `json:"solutions,omitempty" yaml:"solutions,omitempty" doc:"Sub-solutions run through the solution provider, referenced by alias" maxItems:"1000"`
 }
 
 // PluginDependency declares an external plugin required by a solution.
@@ -573,18 +588,21 @@ package bundler
 func Compose(sol *solution.Solution, bundleRoot string) (*solution.Solution, error)
 
 // DiscoverFiles performs static analysis on a parsed (and composed) solution
-// to find local file references and catalog references, then combines them
-// with explicit bundle includes.
+// to find local file references, then combines them with explicit bundle
+// includes and test files. WithSolutionPlan adds each source.path child of
+// bundle.solutions and the child's own files.
 //
-// Returns deduplicated lists of local files and catalog references.
-func DiscoverFiles(sol *solution.Solution, bundleRoot string) (*DiscoveryResult, error)
+// Returns a deduplicated list of local files.
+func DiscoverFiles(sol *solution.Solution, bundleRoot string, opts ...DiscoverOption) (*DiscoveryResult, error)
 
-// DiscoveryResult contains all files and dependencies discovered during analysis.
+// DiscoveryResult contains all files discovered during analysis.
 type DiscoveryResult struct {
     // LocalFiles are local file paths relative to the bundle root.
     LocalFiles []FileEntry
-    // CatalogRefs are catalog references to vendor.
-    CatalogRefs []CatalogRefEntry
+    // UnmatchedIncludes lists bundle.include patterns that matched no files.
+    UnmatchedIncludes []UnmatchedInclude
+    // DynamicPaths lists dynamic file path warnings.
+    DynamicPaths []DynamicPathWarning
 }
 
 // FileEntry represents a local file to be bundled.
@@ -595,30 +613,23 @@ type FileEntry struct {
     Source  DiscoverySource
 }
 
-// CatalogRefEntry represents a catalog dependency to vendor.
-type CatalogRefEntry struct {
-    // Ref is the original catalog reference (e.g., "deploy-to-k8s@2.0.0").
-    Ref string
-    // VendorPath is the path within the bundle where the vendored artifact is stored.
-    VendorPath string
-}
-
 type DiscoverySource int
 
 const (
     StaticAnalysis  DiscoverySource = iota
     ExplicitInclude
+    TestInclude
 )
 ```
 
 The static analysis walker inspects resolver and action provider inputs:
 
 1. For each resolver's `resolve.with` entries, check if `provider == "file"` and if the `path` input is a literal string.
-2. For each resolver's `resolve.with` entries, check if `provider == "solution"` and if the `source` input is a literal string — classify as local path or catalog reference.
-3. For each action, check if `provider == "file"` and if the `path` input is a literal string.
-4. Repeat for `transform.with` entries that use the `file` provider.
-5. For discovered local sub-solution files, recursively analyze the sub-solution.
-6. For discovered catalog references, record for vendoring.
+2. For each action, check if `provider == "file"` and if the `path` input is a literal string.
+3. Repeat for `transform.with` entries that use the `file` provider.
+4. For each `source.path` entry of `bundle.solutions`, bundle the child file and recursively analyze the child.
+
+Catalog sub-solutions are not discovered by the walker: they are the `bundle.solutions` entries without `source.path`, vendored separately (see [Declared Sub-Solutions](#declared-sub-solutions-bundlesolutions)).
 
 Dynamic `ValueRef` forms (`expr:`, `tmpl:`, `rslvr:`) are skipped — these are the author's responsibility to declare in `bundle.include`.
 
@@ -657,41 +668,36 @@ func (c *LocalCatalog) FetchSolution(ctx context.Context, ref Reference) (
 
 ---
 
-### Catalog Reference Vendoring
+### Sub-Solution Vendoring
 
-When static analysis discovers catalog references (e.g., `deploy-to-k8s@2.0.0`), the build command vendors them:
+#### Declared Sub-Solutions (`bundle.solutions`)
 
-1. **Resolve** the catalog reference using the same resolution logic as `scafctl run solution` (local catalog → remote catalogs).
-2. **Fetch** the artifact content (solution YAML).
-3. **Store** the fetched content at `.scafctl/vendor/<name>@<version>.yaml` within the bundle.
-4. **Rewrite** the `source` value in the merged solution YAML from the catalog reference to the vendored path.
-5. **Record** the original reference, resolved version, and digest in the bundle manifest for auditability.
+A solution lists every sub-solution it runs in `bundle.solutions`, and the `solution` provider's `source` input names one of those entries by alias. The build vendors from the declarations; it never scans `source` inputs for catalog references.
 
-#### Versioned and Unversioned References
-
-| Reference | Build Behavior |
-|-----------|---------------|
-| `deploy-to-k8s@2.0.0` | Fetched and pinned at exactly 2.0.0 |
-| `deploy-to-k8s@^1.5.0` | Resolved to the highest version satisfying the constraint (e.g., `1.5.2`), then pinned |
-| `deploy-to-k8s@>=2.0.0` | Resolved to the highest available version ≥ 2.0.0 |
-| `deploy-to-k8s@~1.2.0` | Resolved to the highest patch version within `1.2.x` |
-| `deploy-to-k8s` (bare name) | Resolved to highest semver, vendored at that version. A warning is emitted recommending version pinning. |
-
-Semver constraints use the full [Masterminds/semver constraint syntax](https://github.com/Masterminds/semver#checking-version-constraints), which includes `^`, `~`, `>=`, `<=`, `>`, `<`, `!=`, hyphen ranges, and `||` (OR) combinations.
-
-#### Version Conflict Detection
-
-When multiple catalog references resolve to different versions of the same artifact, the build fails with a version conflict error. For example:
-
-- Parent refs `deploy-to-k8s@^1.5.0` → resolves to `1.5.2`
-- Transitive dep refs `deploy-to-k8s@^2.0.0` → resolves to `2.0.0`
-
-This produces an error:
-```
-version conflict for "deploy-to-k8s": "deploy-to-k8s@^2.0.0" resolves to deploy-to-k8s@2.0.0, but "deploy-to-k8s@^1.5.0" already resolved to deploy-to-k8s@1.5.2
+```yaml
+bundle:
+  solutions:
+    - name: deploy-to-k8s          # short name: highest ^2.0.0 across the catalog chain
+      version: "^2.0.0"
+    - name: setup-env
+      version: "2.0.0"
+      source:
+        registry: registry.example.com/solutions   # a configured catalog
+    - name: helper
+      source:
+        path: ./children/helper.yaml               # bundled as a local file
 ```
 
-If multiple references resolve to the **same** version (e.g., `deploy-to-k8s@1.5.2` and `deploy-to-k8s@^1.5.0` both resolve to `1.5.2`), the duplicate is deduplicated and only vendored once.
+- **`source.path` entries** are bundled by file discovery as local files. A path child may not run sub-solutions of its own; publish it to a catalog and declare it by name instead. Its lock digest is a sha256 over the child's file set (each bundled file's relative path and content digest), so a change to any of its files is detected.
+- **Every other entry** (short name, `source.registry`, `source.built`) is fetched through the catalog chain. The child's stored document and its bundle layer are unpacked into `.scafctl/vendor/<name>@<version>/` (one directory per artifact; aliases resolving to the same artifact version share it), and stale vendor directories from earlier builds are pruned.
+- **Versions**: `version` is an exact version or any [Masterminds/semver constraint](https://github.com/Masterminds/semver#checking-version-constraints) (`^`, `~`, `>=`, `<=`, `>`, `<`, `!=`, hyphen ranges, `||`). Empty or `latest` selects the newest stable version (`lock update --pre-release` widens it). Each entry resolves on its own: two aliases may pin different versions of the same artifact, and a child's own pins are never upgraded by the parent.
+- **Lock first**: a lock entry with the same name, constraint, and source that came from a configured remote is replayed (fetched pinned to its digest) and reported as "from lock". Otherwise the entry is resolved by origin: `source.registry` must name a configured catalog, `source.built` searches local builds only, and a short name takes the highest matching version across the whole chain (ties go to the higher-priority catalog), then fetches that version pinned to the catalog it came from.
+- **Local builds** are never replayed. A short name that resolved to a local build adds a warning, because rebuilding elsewhere needs that build in the local catalog.
+- **Scoped child locks**: each entry's `lock` holds that child's pins, never merged into the parent's top-level `plugins`. A catalog child's published lock is copied unchanged (with the sha256 of its lock layer as `lock.digest`, and paths relative to the child's own bundle root), so grandchildren stay pinned exactly as the child was built. A catalog child that declares `bundle.plugins` or `bundle.solutions` but was published without a lock fails the build; rebuild and republish it. A `source.path` child's plugins are pinned by the parent build, exactly as the root's are, into `lock.plugins` (no `lock.digest`); rebuilds replay those pins and `lock update` re-resolves them. Siblings may pin different versions of the same plugin.
+- **Verification** reads the lock (stored as the artifact's lock layer) to check each vendored directory and path child, so `package`, cached builds, and `catalog pull` verify declared bundles the same way.
+- **`scafctl lock update`** re-resolves declared entries (ignoring the lock), rewrites `solution.lock`, refreshes the vendored directories, and prunes the old ones. `--dependency <alias>` limits it to one entry; `--dry-run` previews the changes without writing.
+
+Lint checks the declarations before any build: `undeclared-solution-dependency` (a literal `source` that is not a declared alias), `invalid-solution-dependency` (a malformed entry), `unused-solution-dependency`, `built-solution-dependency`, and `solution-source-unresolved` (an offline check that the alias can be found). See [Declaring Sub-Solutions](solution-provider.md#declaring-sub-solutions) for the runtime side.
 
 #### Lock File (`solution.lock`)
 
@@ -700,18 +706,29 @@ After the first successful build, a `solution.lock` file is written alongside th
 ```yaml
 # Auto-generated by scafctl build. Do not edit.
 version: 1
-dependencies:
-  - ref: deploy-to-k8s@^1.5.0
-    resolvedVersion: "1.5.2"
+solutions:
+  deploy-to-k8s:
+    name: deploy-to-k8s
     constraint: "^1.5.0"
+    version: "1.5.2"
     digest: sha256:abc123...
-    resolvedFrom: registry.example.com/solutions/deploy-to-k8s
-    vendoredAt: .scafctl/vendor/deploy-to-k8s@1.5.2.yaml
-  - ref: setup-env@2.0.0
-    resolvedVersion: "2.0.0"
+    resolvedFrom: company-catalog
+    resolvedCanonical: registry.example.com/solutions
+    vendoredAt: .scafctl/vendor/deploy-to-k8s@1.5.2/
+  setup-env:
+    name: setup-env
+    constraint: "2.0.0"
+    version: "2.0.0"
     digest: sha256:def456...
     resolvedFrom: company-catalog
-    vendoredAt: .scafctl/vendor/setup-env@2.0.0.yaml
+    resolvedCanonical: registry.example.com/solutions
+    source:
+      registry: registry.example.com/solutions
+    vendoredAt: .scafctl/vendor/setup-env@2.0.0/
+  helper:
+    digest: sha256:9a8b7c...
+    source:
+      path: ./children/helper.yaml
 plugins:
   - name: aws-provider
     kind: provider
@@ -727,33 +744,54 @@ plugins:
     resolvedFrom: registry.example.com/plugins/vault-auth
 ```
 
-The `resolvedVersion` and `constraint` fields are present for dependencies that used semver constraints. For exact version references, `constraint` is omitted and `resolvedVersion` matches the version in `ref`.
+Sub-solutions are recorded in the `solutions` map, keyed by alias. `constraint` is the declared `version` exactly as written (omitted when the declaration has none), `version` is the exact version it resolved to, and `source` mirrors the declared source (omitted for short names). A lock is capped at 1000 sub-solution entries, counted recursively through nested locks.
 
-Subsequent builds replay the lock file to ensure reproducibility. When a constraint ref is replayed, the locked `resolvedVersion` is verified against the current constraint — if the constraint has changed and the locked version no longer satisfies it, the dependency is re-resolved from the catalog. Use `--update-lock` to re-resolve and update the lock.
+Locks written before `bundle.solutions` (with a top-level `dependencies` list) are rejected with an invalid-lock error; delete `solution.lock` and run `scafctl package solution` (or `scafctl lock update`) to rebuild it.
+
+Subsequent builds replay the lock file to ensure reproducibility. An entry is replayed only while it still matches its declaration (same name, constraint, and source); after a declaration changes, the entry is re-resolved from the catalog. Run `scafctl lock update` to re-resolve and update the lock.
+
+##### Nested dependency locks
+
+When a catalog sub-solution was itself packaged with a `solution.lock`, a copy of that child lock is embedded under the entry's `lock` field, along with the sha256 digest of the child's published lock layer:
+
+```yaml
+solutions:
+  deploy-to-k8s:
+    name: deploy-to-k8s
+    version: 1.5.2
+    digest: sha256:abc123...
+    vendoredAt: .scafctl/vendor/deploy-to-k8s@1.5.2/
+    lock:
+      digest: sha256:0fe1d2...
+      solutions:
+        setup-env:
+          name: setup-env
+          version: 2.0.0
+          digest: sha256:def456...
+      plugins:
+        - name: aws-provider
+          kind: provider
+          version: "^1.5.0"
+          resolved: 1.5.3
+```
+
+The `lock` field is omitted when the child artifact has no lock layer. Replaying a lock whose vendored directory is present keeps the recorded nested lock as-is. When a vendored directory is missing and the pinned sub-solution is re-fetched, its lock layer must match the recorded nested lock digest; if it differs or is missing, the build fails with a lock digest mismatch. Run `scafctl lock update --dependency <alias>` to re-resolve the entry and accept the new child lock.
 
 #### Opting Out
 
-Use `--no-vendor` to skip catalog vendoring. The solution will reference catalog dependencies at runtime, requiring network access.
+Use `--no-vendor` to skip vendoring catalog sub-solutions. The solution then fetches them from the catalog at runtime (pinned by the lock when it has an entry), which requires network access.
 
-#### Recursive Vendoring
+#### Nested Sub-Solutions
 
-If a vendored sub-solution itself references other catalog dependencies, those are vendored recursively. Circular references are detected and rejected.
+Sub-solutions nest through catalog children only. A catalog child is vendored as published: its own vendored directories and its scoped lock come with it, and at runtime it is located against that lock, not the parent's. Cycles are detected at run time (by file path for path children and `name@version` for catalog children) and fail with a clear error.
 
-#### Nested Bundle Support
+A `source.path` child cannot declare `bundle.solutions` of its own, but its files are discovered recursively:
 
-Bundled sub-solutions (referenced via the `solution` provider) can themselves contain bundles. The build system supports full recursive composability:
+1. **Recursive file discovery** -- `DiscoverFiles` (with `WithSolutionPlan`) parses each path child and adds its own local file references and `bundle.include` globs. All discovered paths are normalized relative to the parent solution's bundle root, and a path that escapes the bundle root fails the build (`path escapes bundle root`).
 
-1. **Recursive file discovery** — When a sub-solution is discovered via the `solution` provider's `source` input, `DiscoverFiles` recursively parses the sub-solution's YAML and analyzes it for its own local file references, catalog dependencies, and `bundle.include` globs. All discovered paths are normalized relative to the parent solution's bundle root.
+2. **Nested tar extraction** -- When extracting a bundle that contains nested `.bundle.tar` files (from sub-solutions that were independently built), `ExtractBundleTar` recursively extracts them into the appropriate subdirectories. Circular nested tars are detected via content digest tracking.
 
-2. **Recursive vendoring** — If a sub-solution (local or vendored) references catalog dependencies, those are discovered and vendored recursively into the parent bundle's `.scafctl/vendor/` directory.
-
-3. **Deep nesting** — Recursive discovery supports arbitrary depth (parent → child → grandchild → ...). Each level's files and catalog references are merged and deduplicated into the parent's bundle.
-
-4. **Circular reference detection** — The discovery engine tracks visited solution file paths. If a sub-solution chain forms a cycle (A → B → A), the build fails with a clear error message identifying the circular reference.
-
-5. **Nested tar extraction** — When extracting a bundle that contains nested `.bundle.tar` files (from sub-solutions that were independently built), `ExtractBundleTar` recursively extracts them into the appropriate subdirectories. Circular nested tars are detected via content digest tracking.
-
-6. **Nested bundle completeness** -- Completeness checking validates that all files referenced by sub-solutions are present in the bundle, checking recursively through the sub-solution chain. This runs automatically during `scafctl package solution` (the build fails if incomplete; `--strict` makes warnings fatal, `--no-verify` skips) and again on `scafctl catalog pull` (warns by default, or fails with `--strict`).
+3. **Nested bundle completeness** -- Completeness checking validates that all files referenced by sub-solutions are present in the bundle, checking each path child and vendored directory. This runs automatically during `scafctl package solution` (the build fails if incomplete; `--strict` makes warnings fatal, `--no-verify` skips) and again on `scafctl catalog pull` (warns by default, or fails with `--strict`).
 
 **Example: Nested directory structure after bundling**
 ```
@@ -761,7 +799,7 @@ bundle-root/
   solution.yaml
   parent-template.tmpl
   sub/
-    child.yaml                    # local sub-solution
+    child.yaml                    # bundle.solutions source.path child
     child-template.tmpl           # discovered from child.yaml's file provider refs
     configs/
       dev.yaml                    # discovered from child.yaml's bundle.include
@@ -769,7 +807,9 @@ bundle-root/
   .scafctl/
     bundle-manifest.json
     vendor/
-      shared-lib@1.0.0.yaml      # vendored from child.yaml's catalog refs
+      shared-lib@1.0.0/           # catalog child declared by the parent
+        solution.yaml
+        .scafctl/vendor/...       # the child's own vendored sub-solutions
 ```
 
 ---
@@ -862,6 +902,14 @@ bundle:
       version: "^1.5.0"
       defaults:
         region: us-east-1
+  solutions:
+    # Local sub-solution -- bundled with the parent
+    - name: database
+      source:
+        path: ./infra/database.yaml
+    # Catalog sub-solution -- vendored and locked at build time
+    - name: deploy-to-k8s
+      version: "^2.0.0"
 ```
 
 ```yaml
@@ -888,21 +936,21 @@ resolvers:
             path:
               expr: "'configs/' + _.env + '.yaml'"  # ← dynamic, covered by include glob
 
-  # Local sub-solution — auto-discovered
+  # Local sub-solution -- declared with source.path, auto-bundled
   childResult:
     resolve:
       with:
         - provider: solution
           inputs:
-            source: "./infra/database.yaml"  # ← auto-discovered
+            source: database  # alias from bundle.solutions
 
-  # Remote catalog dependency — auto-vendored
+  # Remote catalog sub-solution -- vendored at build time
   k8sDeployment:
     resolve:
       with:
         - provider: solution
           inputs:
-            source: "deploy-to-k8s@2.0.0"  # ← vendored at build time
+            source: deploy-to-k8s  # alias from bundle.solutions
 ```
 
 ```yaml
@@ -923,7 +971,8 @@ $ scafctl package solution -f ./solution.yaml
 
   Composed 2 files into solution
   Bundled 7 files (15.5 KB)
-  Vendored 1 catalog dependency
+  Vendored 1 sub-solution(s)
+    deploy-to-k8s -> deploy-to-k8s@2.0.0 (company-catalog, 4 files)
   Built terraform-scaffold@2.0.0
     Digest: sha256:abc123...
     Catalog: ~/.scafctl/catalog
@@ -983,7 +1032,7 @@ even with `--no-verify`.
 2. **Parse** the solution YAML and construct the resolver/action DAG.
 3. **Static path check:** For every literal `path` or `source` in the solution, verify the file exists in the extracted bundle.
 4. **Glob coverage check:** For every `bundle.include` pattern, verify at least one matching file exists.
-5. **Vendored dependency check:** For every catalog reference rewritten to a vendored path, verify the vendored file exists.
+5. **Sub-solution check:** For every `bundle.solutions` entry in the lock, verify the `source.path` child's files or the vendored directory (`solution.yaml` plus the child's bundle files) exist.
 6. **Plugin availability check:** For every `bundle.plugins` entry, verify the plugin can be resolved (local cache or registry).
 7. **Dry-run resolve:** Execute resolvers in dry-run mode to catch runtime path errors that depend on parameter values.
 
@@ -997,9 +1046,7 @@ reported:
   Static paths:
     [ok] templates/main.tf.tmpl
     [x]  templates/missing.tf.tmpl -- not found in bundle
-
-  Vendored dependencies:
-    [x]  .scafctl/vendor/old-dep@0.5.0.yaml -- not found in bundle
+    [x]  .scafctl/vendor/old-dep@0.5.0/solution.yaml -- not found in bundle
 
 Completeness check failed: 2 errors
 ~~~
@@ -1038,7 +1085,7 @@ scafctl diff bundle <ref-a> <ref-b>
 
 1. **Solution YAML diff:** Structural comparison of the merged solution (resolvers added/removed/modified, actions changed, metadata updates).
 2. **Bundled files diff:** Files added, removed, or modified between versions.
-3. **Vendored dependencies diff:** Catalog dependencies added, removed, or version-changed.
+3. **Vendored sub-solutions diff:** Sub-solutions added, removed, or version-changed.
 4. **Plugin dependencies diff:** Plugin version constraint or default value changes.
 
 ### Output
@@ -1264,7 +1311,7 @@ scafctl lock update [-f solution-path]
 | Flag | Default | Description |
 |------|---------|-------------|
 | `-f`, `--file` | `auto-discover` | Path to solution YAML file; if omitted, auto-discover a solution file and fall back to `./solution.yaml` only when discovery finds nothing |
-| `--dependency` | -- | Update only this sub-solution or plugin (repeatable; accepts sub-solution ref/name, plugin `name`, `source.artifact`, or `<kind>/<name>`) |
+| `--dependency` | -- | Update only this sub-solution alias or plugin (repeatable; accepts a direct sub-solution alias, plugin `name`, `source.artifact`, or `<kind>/<name>`). A sub-solution's own dependencies are pinned by that sub-solution and cannot be targeted. |
 | `--dry-run` | `false` | Show what would be updated without making changes |
 | `--lock-only` | `false` | Update `solution.lock` without writing files under `.scafctl/vendor/` (subsequent `scafctl package solution` runs materialize the pinned versions from the configured catalog chain) |
 | `--pre-release` | `false` | Include pre-release versions when resolving `latest`/unversioned refs and sub-solution constraints (plugin semver ranges use `-0` suffixes such as `^0.1.0-0`) |
@@ -1273,10 +1320,10 @@ scafctl lock update [-f solution-path]
 ### Behavior
 
 1. **Parse and compose:** Load the solution YAML (merging any `compose:` partial files) and load `solution.lock` (if missing, instruct the user to run `scafctl package solution` first).
-2. **Discover declarations:** Discover catalog sub-solution references across the composed solution and local sub-solutions via `DiscoverFiles`, and read `bundle.plugins` declarations.
-3. **Re-resolve live catalogs in memory:** Query the configured solution catalog chain (`BuildCatalogChain` with `WithoutRemoteCache()`) via `ResolveDependencies` (replaying untargeted lock entries when `--dependency` is set, and failing before any disk write on version conflicts or fetch errors) and the live plugin catalog chain (`BuildPluginFetcher` with `WithoutRemoteCache()`, honoring `source.registry`, `source.built`, short-name chain priority, `--pre-release`, and active `SignaturePolicy`).
+2. **Plan declarations:** Validate `bundle.solutions` into a sub-solution plan (`PlanSolutionDeps`), and read `bundle.plugins` declarations.
+3. **Re-resolve live catalogs in memory:** Re-resolve the declared sub-solutions through `VendorSolutions` against the configured solution catalog chain (`BuildCatalogChain` with `WithoutRemoteCache()`), replaying untargeted lock entries when `--dependency` is set and failing before any disk write on fetch errors; and the live plugin catalog chain (`BuildPluginFetcher` with `WithoutRemoteCache()`, honoring `source.registry`, `source.built`, short-name chain priority, `--pre-release`, and active `SignaturePolicy`). `source.path` children are re-digested and their plugin pins re-resolved.
 4. **Diff against existing lock:** Diff `existingLock` against the resolved sub-solutions and plugins (`added`, `updated`, `unchanged`, `pruned`), preserving multi-platform primary digests across OS/arch when platform digests and version are unchanged.
-5. **Write updates:** Write newly fetched `.scafctl/vendor/<name>@<resolvedVersion>.yaml` files (`0600`), delete pruned `.scafctl/vendor/` files no longer referenced by the new lock, best-effort cache remotely fetched sub-solutions into the local catalog, and atomically update `solution.lock` only when changes apply.
+5. **Write updates:** Write newly fetched `.scafctl/vendor/<name>@<version>/` directories, delete vendored directories no longer referenced by the new lock (`PruneVendored`), and atomically update `solution.lock` only when changes apply.
 
 ### Output
 
@@ -1285,12 +1332,12 @@ $ scafctl lock update --dry-run
 
 Checking vendored dependencies for ./solution.yaml...
 
-  deploy-to-k8s@^2.0.0:
+  deploy-to-k8s:
     locked:   2.0.0 (sha256:abc123...)
     latest:   2.1.0 (sha256:def456...)
     action:   would update
 
-  - logging-sidecar@1.0.0: up to date (1.0.0)
+  - logging-sidecar: up to date (1.0.0)
 
   aws-provider (provider):
     locked:   1.5.3 (sha256:aaa111...)
@@ -1303,8 +1350,8 @@ $ scafctl lock update
 
 Updating vendored dependencies...
 
-  deploy-to-k8s@^2.0.0: 2.0.0 -> 2.1.0 (sha256:abc123... -> sha256:def456...)
-  - logging-sidecar@1.0.0: up to date (1.0.0)
+  deploy-to-k8s: 2.0.0 -> 2.1.0 (sha256:abc123... -> sha256:def456...)
+  - logging-sidecar: up to date (1.0.0)
   aws-provider (provider): 1.5.3 -> 1.5.5 (sha256:aaa111... -> sha256:bbb222...)
 
 Updated solution.lock
@@ -1313,7 +1360,7 @@ Updated solution.lock
 ### Selective Update
 
 ~~~bash
-# Target a single sub-solution by name or ref
+# Target a single direct sub-solution by alias
 $ scafctl lock update --dependency deploy-to-k8s
 
 # Target a single plugin (disambiguating kind when needed)
@@ -1322,17 +1369,18 @@ $ scafctl lock update --dependency provider/aws-provider
 
 ### Lock File Changes
 
-After `lock update`, `solution.lock` preserves `resolvedVersion`, `constraint`, `resolvedFrom`, `resolvedCanonical`, and multi-platform `digests`:
+After `lock update`, `solution.lock` preserves `version`, `constraint`, `resolvedFrom`, `resolvedCanonical`, and multi-platform `digests`:
 
 ~~~yaml
 version: 1
-dependencies:
-  - ref: deploy-to-k8s@^2.0.0
-    resolvedVersion: 2.1.0
+solutions:
+  deploy-to-k8s:
+    name: deploy-to-k8s
     constraint: ^2.0.0
+    version: 2.1.0
     digest: sha256:def456...
     resolvedFrom: acme-catalog
-    vendoredAt: .scafctl/vendor/deploy-to-k8s@2.1.0.yaml
+    vendoredAt: .scafctl/vendor/deploy-to-k8s@2.1.0/
 plugins:
   - name: aws-provider
     kind: provider
@@ -1354,11 +1402,11 @@ plugins:
 
 ### Implementation Notes
 
-- Reuses `DiscoverFiles`, `ResolveDependencies`, `VendorAllPlugins`, and `BuildLockSignatureVerifier` so `lock update` and `package solution` share identical resolution and signature-policy semantics without custom graph solvers.
-- Atomic in-memory resolution: `ResolveDependencies` resolves the full sub-solution graph in memory before any disk writes; superseded `.scafctl/vendor/` files and unused lock entries are pruned when updates apply.
-- `--lock-only` updates `solution.lock` without writing `.scafctl/vendor/`; subsequent `scafctl package solution` runs materialize missing locked sub-solutions at their pinned `resolvedVersion` and verify their locked SHA-256 digest.
+- Reuses `PlanSolutionDeps`, `VendorSolutions`, `VendorAllPlugins`, and `BuildLockSignatureVerifier` so `lock update` and `package solution` share identical resolution and signature-policy semantics without custom graph solvers.
+- Atomic in-memory resolution: `VendorSolutions` resolves every declared sub-solution in memory before any disk writes; superseded `.scafctl/vendor/` directories and unused lock entries are pruned when updates apply.
+- `--lock-only` updates `solution.lock` without writing `.scafctl/vendor/`; subsequent `scafctl package solution` runs materialize missing locked sub-solutions at their pinned `version` and verify their locked SHA-256 digest.
 - Skips rewriting `solution.lock` when zero updates apply.
-- If `--dependency` specifies a name that matches neither a sub-solution nor a declared plugin, exits with an invalid-input error.
+- If `--dependency` specifies a name that matches neither a direct sub-solution alias nor a declared plugin, exits with an invalid-input error. Naming a lock-only entry (a transitive or stale sub-solution) is also rejected; run a full update to re-resolve or prune it.
 
 ---
 
@@ -1392,11 +1440,10 @@ plugins:
 - Security validations (path traversal, symlinks, size limits)
 
 ### Phase 4: Catalog Vendoring
-- Implement catalog reference discovery in static analysis
-- Fetch and store vendored artifacts in `.scafctl/vendor/`
-- Source rewriting in merged solution YAML
-- Lock file generation and replay (`solution.lock`)
-- Recursive vendoring with circular reference detection
+- Declare sub-solutions in `bundle.solutions`; the `solution` provider's `source` input takes an alias
+- Fetch and unpack vendored artifacts into `.scafctl/vendor/<name>@<version>/`
+- Lock file generation and replay (`solution.lock`), with scoped child locks
+- Runtime lookup of each alias against the lock (no source rewriting)
 
 ### Phase 5: Runtime Extraction
 - Update `LocalCatalog.Fetch` / `FetchSolution` to return bundle layers
@@ -1518,4 +1565,4 @@ Cache can be cleared with `scafctl cache clear --kind build`.
 
 ## Summary
 
-Solution file bundling makes solutions portable by collecting all dependencies into the OCI artifact at build time. Multi-file composition lets developers split large solutions across files while producing a single merged YAML in the artifact. Static analysis handles the common case for local files automatically, while `bundle.include` gives explicit control over dynamically referenced files. Catalog reference vendoring embeds remote dependencies for offline, reproducible execution. Plugin dependencies declared in `bundle.plugins` ensure external providers and auth handlers are versioned, recorded in the lock file, and resolvable at runtime -- with ValueRef-aware defaults reducing repetition across provider usages. Bundle completeness is verified automatically -- when you `package` a solution (the build fails if incomplete) and when you `pull` one (warns, or fails with `--strict`) -- bundle diffing (`scafctl diff bundle`) enables change auditing between versions, and selective extraction (`scafctl extract bundle`) supports targeted file inspection. Content-addressable deduplication reduces registry storage by sharing identical files across solutions, and `scafctl lock update` enables dependency management without full rebuilds. The design preserves backward compatibility, requires no changes to existing providers, and follows OCI conventions by using multi-layer manifests.
+Solution file bundling makes solutions portable by collecting all dependencies into the OCI artifact at build time. Multi-file composition lets developers split large solutions across files while producing a single merged YAML in the artifact. Static analysis handles the common case for local files automatically, while `bundle.include` gives explicit control over dynamically referenced files. Sub-solution vendoring embeds the catalog sub-solutions declared in `bundle.solutions` for offline, reproducible execution. Plugin dependencies declared in `bundle.plugins` ensure external providers and auth handlers are versioned, recorded in the lock file, and resolvable at runtime -- with ValueRef-aware defaults reducing repetition across provider usages. Bundle completeness is verified automatically -- when you `package` a solution (the build fails if incomplete) and when you `pull` one (warns, or fails with `--strict`) -- bundle diffing (`scafctl diff bundle`) enables change auditing between versions, and selective extraction (`scafctl extract bundle`) supports targeted file inspection. Content-addressable deduplication reduces registry storage by sharing identical files across solutions, and `scafctl lock update` enables dependency management without full rebuilds. The design preserves backward compatibility, requires no changes to existing providers, and follows OCI conventions by using multi-layer manifests.

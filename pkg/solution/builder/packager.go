@@ -75,6 +75,9 @@ type VerifyOptions struct {
 type PackageResult struct {
 	// Preflight is the lint/test result; nil when preflight did not run.
 	Preflight *PreflightResult
+	// SolutionDeps is the bundle.solutions match; nil when check solutions
+	// did not run.
+	SolutionDeps *bundler.SolutionDepPlan
 	// Build is the bundle result; nil when the source is not bundled.
 	Build *BuildResult
 	// Stored is the store result; nil on a cache hit or dry run.

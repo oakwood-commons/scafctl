@@ -5,10 +5,10 @@ package bundler
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/Masterminds/semver/v3"
@@ -16,49 +16,16 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
-	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func validSolYAML(name, version string, subRefs ...string) []byte {
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: %s\n  version: %s\n", name, version)
-	if len(subRefs) == 0 {
-		sb.WriteString("spec: {}\n")
-		return []byte(sb.String())
-	}
-	sb.WriteString("spec:\n  resolvers:\n")
-	for i, r := range subRefs {
-		fmt.Fprintf(&sb, "    sub%d:\n      resolve:\n        with:\n          - provider: solution\n            inputs:\n              source: %q\n", i, r)
-	}
-	return []byte(sb.String())
-}
 
 func digestOf(b []byte) string {
 	return fmt.Sprintf("sha256:%x", sha256.Sum256(b))
 }
 
-func solutionWithSubRefs(refs ...string) *solution.Solution {
-	resolvers := make(map[string]*resolver.Resolver, len(refs))
-	for i, r := range refs {
-		resolvers[fmt.Sprintf("r%d", i)] = &resolver.Resolver{
-			Resolve: &resolver.ResolvePhase{
-				With: []resolver.ProviderSource{
-					{Provider: "solution", Inputs: map[string]*spec.ValueRef{"source": {Literal: r}}},
-				},
-			},
-		}
-	}
-	return &solution.Solution{Spec: solution.Spec{Resolvers: resolvers}}
-}
-
 func TestVendorUpdateHelpers(t *testing.T) {
 	t.Parallel()
-
-	assert.Equal(t, "1.2.3", ExtractVersionFromRef("my-solution@1.2.3"))
-	assert.Equal(t, "latest", ExtractVersionFromRef("my-solution"))
-	assert.Equal(t, "2.0.0", ExtractVersionFromRef("registry.example.com/solutions/my-solution@2.0.0"))
 
 	long := "sha256:abcdefghijklmnopqrstuvwxyz"
 	assert.Equal(t, long[:19]+"...", TruncateDigest(long))
@@ -74,212 +41,180 @@ func TestVendorUpdateHelpers(t *testing.T) {
 	require.Len(t, msgs, 1)
 	assert.Contains(t, msgs[0], "my-plugin")
 
-	_, err := matchUpdateFilters(nil, nil, &LockFile{Dependencies: []LockDependency{{Ref: "sol-a@1.0.0"}}}, []string{"missing", "also-missing"})
+	_, err := matchUpdateFilters(nil, nil, &LockFile{Solutions: map[string]LockSolution{"sol-a": {Name: "sol-a", Version: "1.0.0"}}}, []string{"missing", "also-missing"})
 	require.ErrorIs(t, err, ErrInvalidUpdateTarget)
 	assert.Contains(t, err.Error(), "missing, also-missing")
+
+	_, err = matchUpdateFilters(nil, nil, &LockFile{Solutions: map[string]LockSolution{"sol-a": {Name: "sol-a", Version: "1.0.0"}}}, []string{"sol-a"})
+	require.ErrorIs(t, err, ErrInvalidUpdateTarget, "lock-only (transitive or stale) aliases are not targetable")
+	assert.Contains(t, err.Error(), "not a direct sub-solution dependency")
+
+	sel, err := matchUpdateFilters([]string{"child"}, nil, &LockFile{}, []string{"child"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"child": true}, sel.deps)
 }
 
-func TestUpdateVendoredDependencies_SubSolutionsAndPruning(t *testing.T) {
+const childOnlyParent = `
+bundle:
+  solutions:
+    - name: child
+      version: ^1.0.0
+spec:
+  workflow:
+    actions:
+      a:
+        provider: solution
+        inputs:
+          source: child
+`
+
+func TestUpdateVendoredDependencies_PruneLockOnlyAndAtomicity(t *testing.T) {
 	t.Parallel()
 
-	childV100 := validSolYAML("child", "1.0.0")
-	childV110 := validSolYAML("child", "1.1.0", "leaf@1.0.0")
-	leafV100 := validSolYAML("leaf", "1.0.0")
-	staleOld := validSolYAML("stale-dep", "0.9.0")
-
-	fetcher := &mockCatalogFetcher{
-		listings: map[string][]catalog.ArtifactInfo{
-			"child": {
-				{Reference: catalog.Reference{Name: "child", Version: semver.MustParse("1.0.0")}, Catalog: "acme"},
-				{Reference: catalog.Reference{Name: "child", Version: semver.MustParse("1.1.0")}, Catalog: "acme"},
-			},
-		},
-		solutions: map[string]mockFetchResult{
-			"child@1.1.0": {content: childV110, info: catalog.ArtifactInfo{Reference: catalog.Reference{Name: "child", Version: semver.MustParse("1.1.0")}, Catalog: "acme"}},
-			"leaf@1.0.0":  {content: leafV100, info: catalog.ArtifactInfo{Reference: catalog.Reference{Name: "leaf", Version: semver.MustParse("1.0.0")}, Catalog: "acme"}},
-		},
+	const staleDir = ".scafctl/vendor/stale-dep@0.9.0/"
+	lockedChild := LockSolution{Name: "child", Constraint: "^1.0.0", Version: "1.0.0", Digest: "sha256:a10", ResolvedFrom: "cat-a", ResolvedCanonical: "reg.a/org", VendoredAt: childDir}
+	setup := func(t *testing.T, solutions map[string]LockSolution) (string, string, *LockFile) {
+		t.Helper()
+		root := t.TempDir()
+		writeFile(t, root, "solution.yaml", childDoc)
+		writeFile(t, root, childDir+"solution.yaml", childDoc)
+		writeFile(t, root, staleDir+"solution.yaml", childDoc)
+		lock := &LockFile{Version: LockFileVersion, Solutions: solutions}
+		lockPath := filepath.Join(root, DefaultLockFileName)
+		require.NoError(t, WriteLockFile(lockPath, lock))
+		return root, lockPath, lock
 	}
-
-	dir := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".scafctl", "vendor"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".scafctl", "vendor", "child@1.0.0.yaml"), childV100, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".scafctl", "vendor", "stale-dep@0.9.0.yaml"), staleOld, 0o600))
-
-	lockPath := filepath.Join(dir, DefaultLockFileName)
-	existingLock := &LockFile{
-		Version: LockFileVersion,
-		Dependencies: []LockDependency{
-			{Ref: "child@^1.0.0", ResolvedVersion: "1.0.0", Constraint: "^1.0.0", Digest: digestOf(childV100), ResolvedFrom: "acme", VendoredAt: ".scafctl/vendor/child@1.0.0.yaml"},
-			{Ref: "stale-dep@0.9.0", ResolvedVersion: "0.9.0", Digest: digestOf(staleOld), ResolvedFrom: "acme", VendoredAt: ".scafctl/vendor/stale-dep@0.9.0.yaml"},
-		},
+	withStale := func() map[string]LockSolution {
+		return map[string]LockSolution{
+			"child":     lockedChild,
+			"stale-dep": {Name: "stale-dep", Constraint: "0.9.0", Version: "0.9.0", Digest: "sha256:stale", VendoredAt: staleDir},
+		}
 	}
-	require.NoError(t, WriteLockFile(lockPath, existingLock))
-
-	sol := solutionWithSubRefs("child@^1.0.0")
-
-	// 1. DryRun reports updated + added + pruned without mutating disk.
-	dryRes, err := UpdateVendoredDependencies(t.Context(), sol, existingLock, VendorUpdateRunOptions{
-		BundleRoot:      dir,
-		LockPath:        lockPath,
-		DryRun:          true,
-		SolutionFetcher: fetcher,
-	})
-	require.NoError(t, err)
-	assert.True(t, dryRes.DryRun)
-	assert.Equal(t, 3, dryRes.UpdateCount)
-	assert.NoFileExists(t, filepath.Join(dir, ".scafctl", "vendor", "child@1.1.0.yaml"))
-	assert.FileExists(t, filepath.Join(dir, ".scafctl", "vendor", "stale-dep@0.9.0.yaml"))
-
-	// 2. Full update writes new vendor files, deletes superseded/pruned vendor files, and updates solution.lock.
-	res, err := UpdateVendoredDependencies(t.Context(), sol, existingLock, VendorUpdateRunOptions{
-		BundleRoot:      dir,
-		LockPath:        lockPath,
-		SolutionFetcher: fetcher,
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 3, res.UpdateCount)
-	assert.FileExists(t, filepath.Join(dir, ".scafctl", "vendor", "child@1.1.0.yaml"))
-	assert.FileExists(t, filepath.Join(dir, ".scafctl", "vendor", "leaf@1.0.0.yaml"))
-	assert.NoFileExists(t, filepath.Join(dir, ".scafctl", "vendor", "child@1.0.0.yaml"))
-	assert.NoFileExists(t, filepath.Join(dir, ".scafctl", "vendor", "stale-dep@0.9.0.yaml"))
-
-	updatedLock, err := LoadLockFile(lockPath)
-	require.NoError(t, err)
-	require.Len(t, updatedLock.Dependencies, 2)
-	assert.Equal(t, "1.1.0", updatedLock.Dependencies[0].ResolvedVersion)
-	assert.Equal(t, "1.0.0", updatedLock.Dependencies[1].ResolvedVersion)
-
-	// 3. Re-running when up to date reports UpdateCount == 0 and leaves solution.lock untouched.
-	noOpRes, err := UpdateVendoredDependencies(t.Context(), sol, updatedLock, VendorUpdateRunOptions{
-		BundleRoot:      dir,
-		LockPath:        lockPath,
-		SolutionFetcher: fetcher,
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 0, noOpRes.UpdateCount)
-}
-
-func TestUpdateVendoredDependencies_SelectiveTransitiveAndAtomicFailure(t *testing.T) {
-	t.Parallel()
-
-	// Transitive selective update: parent@^1.0.0 is untargeted (replayed at 1.0.0),
-	// while its transitive child sub@^1.0.0 IS targeted and upgrades 1.0.0 -> 1.1.0.
-	dir := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".scafctl", "vendor"), 0o700))
-
-	parentV100 := validSolYAML("parent", "1.0.0", "sub@^1.0.0")
-	subV100 := validSolYAML("sub", "1.0.0")
-	subV110 := validSolYAML("sub", "1.1.0")
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".scafctl", "vendor", "parent@1.0.0.yaml"), parentV100, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".scafctl", "vendor", "sub@1.0.0.yaml"), subV100, 0o600))
-
-	lockPath := filepath.Join(dir, DefaultLockFileName)
-	existingLock := &LockFile{
-		Version: LockFileVersion,
-		Dependencies: []LockDependency{
-			{Ref: "parent@^1.0.0", ResolvedVersion: "1.0.0", Constraint: "^1.0.0", Digest: digestOf(parentV100), ResolvedFrom: "acme", VendoredAt: ".scafctl/vendor/parent@1.0.0.yaml"},
-			{Ref: "sub@^1.0.0", ResolvedVersion: "1.0.0", Constraint: "^1.0.0", Digest: digestOf(subV100), ResolvedFrom: "acme", VendoredAt: ".scafctl/vendor/sub@1.0.0.yaml"},
-		},
+	resolver := func() *MockSolutionResolver {
+		return &MockSolutionResolver{Artifacts: []MockSolution{artA10, artA12}, Remotes: testRemotes}
 	}
-	require.NoError(t, WriteLockFile(lockPath, existingLock))
+	sol := parseSolDeps(t, childOnlyParent)
 
-	fetcher := &mockCatalogFetcher{
-		listings: map[string][]catalog.ArtifactInfo{
-			"parent": {
-				{Reference: catalog.Reference{Name: "parent", Version: semver.MustParse("1.0.0")}, Catalog: "acme"},
-				{Reference: catalog.Reference{Name: "parent", Version: semver.MustParse("1.2.0")}, Catalog: "acme"},
-			},
-			"sub": {
-				{Reference: catalog.Reference{Name: "sub", Version: semver.MustParse("1.0.0")}, Catalog: "acme"},
-				{Reference: catalog.Reference{Name: "sub", Version: semver.MustParse("1.1.0")}, Catalog: "acme"},
-			},
-		},
-		solutions: map[string]mockFetchResult{
-			"sub@1.1.0": {content: subV110, info: catalog.ArtifactInfo{Reference: catalog.Reference{Name: "sub", Version: semver.MustParse("1.1.0")}, Catalog: "acme"}},
-		},
-	}
+	t.Run("full update prunes undeclared entries and a rerun is a no-op", func(t *testing.T) {
+		t.Parallel()
+		root, lockPath, lock := setup(t, withStale())
+		res, err := UpdateVendoredDependencies(t.Context(), sol, lock, VendorUpdateRunOptions{
+			BundleRoot: root, LockPath: lockPath, SolutionResolver: resolver(),
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 2, res.UpdateCount)
+		require.Len(t, res.Entries, 2)
+		assert.Equal(t, UpdateStatusUpdated, res.Entries[0].Status)
+		assert.Equal(t, UpdateEntry{Alias: "stale-dep", Name: "stale-dep", Constraint: "0.9.0", Status: UpdateStatusPruned, LockedVersion: "0.9.0", LockedDigest: "sha256:stale", NeedsUpdate: true}, res.Entries[1])
+		assert.NoDirExists(t, filepath.Join(root, staleDir))
+		assert.NoDirExists(t, filepath.Join(root, childDir))
 
-	sol := solutionWithSubRefs("parent@^1.0.0")
-	res, err := UpdateVendoredDependencies(t.Context(), sol, existingLock, VendorUpdateRunOptions{
-		BundleRoot:      dir,
-		LockPath:        lockPath,
-		Dependencies:    []string{"sub"},
-		SolutionFetcher: fetcher,
+		reloaded, err := LoadLockFile(lockPath)
+		require.NoError(t, err)
+		require.Len(t, reloaded.Solutions, 1)
+		assert.Equal(t, "1.2.0", reloaded.Solutions["child"].Version)
+		assert.DirExists(t, filepath.Join(root, filepath.FromSlash(reloaded.Solutions["child"].VendoredAt)))
+
+		noop, err := UpdateVendoredDependencies(t.Context(), sol, reloaded, VendorUpdateRunOptions{
+			BundleRoot: root, LockPath: lockPath, SolutionResolver: resolver(),
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 0, noop.UpdateCount)
 	})
-	require.NoError(t, err)
-	assert.Equal(t, 1, res.UpdateCount)
-	assert.FileExists(t, filepath.Join(dir, ".scafctl", "vendor", "parent@1.0.0.yaml"))
-	assert.FileExists(t, filepath.Join(dir, ".scafctl", "vendor", "sub@1.1.0.yaml"))
-	assert.NoFileExists(t, filepath.Join(dir, ".scafctl", "vendor", "sub@1.0.0.yaml"))
 
-	afterSelective, err := LoadLockFile(lockPath)
-	require.NoError(t, err)
-	require.Len(t, afterSelective.Dependencies, 2)
-	assert.Equal(t, "1.0.0", afterSelective.Dependencies[0].ResolvedVersion, "untargeted parent stays at 1.0.0")
-	assert.Equal(t, "1.1.0", afterSelective.Dependencies[1].ResolvedVersion, "targeted transitive sub upgrades to 1.1.0")
-
-	// In-memory atomic failure on version conflict leaves existing vendor files and solution.lock untouched!
-	conflictSol := solutionWithSubRefs("sub@1.0.0", "sub@2.0.0")
-	_, err = UpdateVendoredDependencies(t.Context(), conflictSol, afterSelective, VendorUpdateRunOptions{
-		BundleRoot: dir,
-		LockPath:   lockPath,
-		SolutionFetcher: &mockCatalogFetcher{
-			solutions: map[string]mockFetchResult{
-				"sub@1.0.0": {content: subV100, info: catalog.ArtifactInfo{Reference: catalog.Reference{Name: "sub", Version: semver.MustParse("1.0.0")}, Catalog: "acme"}},
-				"sub@2.0.0": {content: validSolYAML("sub", "2.0.0"), info: catalog.ArtifactInfo{Reference: catalog.Reference{Name: "sub", Version: semver.MustParse("2.0.0")}, Catalog: "acme"}},
-			},
-		},
+	t.Run("empty bundle.solutions prunes every entry", func(t *testing.T) {
+		t.Parallel()
+		root, lockPath, lock := setup(t, withStale())
+		res, err := UpdateVendoredDependencies(t.Context(), parseSolDeps(t, "spec: {}\n"), lock, VendorUpdateRunOptions{
+			BundleRoot: root, LockPath: lockPath, SolutionResolver: resolver(),
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 2, res.UpdateCount)
+		for _, e := range res.Entries {
+			assert.Equal(t, UpdateStatusPruned, e.Status, e.Alias)
+		}
+		assert.NoDirExists(t, filepath.Join(root, childDir))
+		assert.NoDirExists(t, filepath.Join(root, staleDir))
+		reloaded, err := LoadLockFile(lockPath)
+		require.NoError(t, err)
+		assert.Empty(t, reloaded.Solutions)
 	})
-	require.ErrorContains(t, err, "version conflict")
-	unchangedLock, err := LoadLockFile(lockPath)
-	require.NoError(t, err)
-	assert.Equal(t, afterSelective, unchangedLock)
-	assert.FileExists(t, filepath.Join(dir, ".scafctl", "vendor", "sub@1.1.0.yaml"))
-}
 
-func TestUpdateVendoredDependencies_PreReleaseAndLockOnly(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	lockPath := filepath.Join(dir, DefaultLockFileName)
-	childRC := validSolYAML("child", "1.2.0-rc.1")
-	fetcher := &mockCatalogFetcher{
-		listings: map[string][]catalog.ArtifactInfo{
-			"child": {
-				{Reference: catalog.Reference{Name: "child", Version: semver.MustParse("1.0.0")}, Catalog: "acme"},
-				{Reference: catalog.Reference{Name: "child", Version: semver.MustParse("1.2.0-rc.1")}, Catalog: "acme"},
-			},
-		},
-		solutions: map[string]mockFetchResult{
-			"child@1.2.0-rc.1": {content: childRC, info: catalog.ArtifactInfo{Reference: catalog.Reference{Name: "child", Version: semver.MustParse("1.2.0-rc.1")}, Catalog: "acme"}},
-		},
-	}
-
-	sol := solutionWithSubRefs("child@^1.0.0")
-	preCtx := catalog.WithIncludePreRelease(t.Context())
-	res, err := UpdateVendoredDependencies(preCtx, sol, &LockFile{Version: LockFileVersion}, VendorUpdateRunOptions{
-		BundleRoot:      dir,
-		LockPath:        lockPath,
-		LockOnly:        true,
-		SolutionFetcher: fetcher,
+	t.Run("pruning ignores a vendoredAt outside the vendor dir", func(t *testing.T) {
+		t.Parallel()
+		root, lockPath, lock := setup(t, map[string]LockSolution{
+			"child": lockedChild,
+			"evil":  {Name: "evil", Version: "1.0.0", Digest: "sha256:x", VendoredAt: "solution.yaml"},
+		})
+		_, err := UpdateVendoredDependencies(t.Context(), sol, lock, VendorUpdateRunOptions{
+			BundleRoot: root, LockPath: lockPath, SolutionResolver: resolver(),
+		})
+		require.NoError(t, err)
+		assert.FileExists(t, filepath.Join(root, "solution.yaml"))
 	})
-	require.NoError(t, err)
-	assert.Equal(t, 1, res.UpdateCount)
-	assert.NoDirExists(t, filepath.Join(dir, ".scafctl", "vendor"), "--lock-only must not write vendor files")
 
-	lockedPre, err := LoadLockFile(lockPath)
-	require.NoError(t, err)
-	require.Len(t, lockedPre.Dependencies, 1)
-	assert.Equal(t, "1.2.0-rc.1", lockedPre.Dependencies[0].ResolvedVersion)
-
-	// Subsequent ResolveDependencies without --pre-release materializes the pinned pre-release!
-	replayRes, err := ResolveDependencies(t.Context(), solutionWithSubRefs("child@^1.0.0"), []CatalogRefEntry{{Ref: "child@^1.0.0"}}, VendorOptions{
-		BundleRoot:     dir,
-		ExistingLock:   lockedPre,
-		CatalogFetcher: fetcher,
+	t.Run("lock-only writes the lock but no vendor files", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		lockPath := filepath.Join(root, DefaultLockFileName)
+		res, err := UpdateVendoredDependencies(t.Context(), sol, nil, VendorUpdateRunOptions{
+			BundleRoot: root, LockPath: lockPath, LockOnly: true, SolutionResolver: resolver(),
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 1, res.UpdateCount)
+		assert.Equal(t, UpdateStatusAdded, res.Entries[0].Status)
+		assert.NoDirExists(t, filepath.Join(root, VendorDirName))
+		reloaded, err := LoadLockFile(lockPath)
+		require.NoError(t, err)
+		assert.Equal(t, "1.2.0", reloaded.Solutions["child"].Version)
 	})
-	require.NoError(t, err)
-	assert.Equal(t, childRC, replayRes.Fetched[".scafctl/vendor/child@1.2.0-rc.1.yaml"])
+
+	t.Run("a pre-release pinned by an update replays without the pre-release flag", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		lockPath := filepath.Join(root, DefaultLockFileName)
+		m := &MockSolutionResolver{Artifacts: []MockSolution{artA10, mockArtifact("1.2.0-rc.1", "sha256:rc", "cat-a", "reg.a/org")}, Remotes: testRemotes}
+		_, err := UpdateVendoredDependencies(catalog.WithIncludePreRelease(t.Context()), sol, nil, VendorUpdateRunOptions{
+			BundleRoot: root, LockPath: lockPath, LockOnly: true, SolutionResolver: m,
+		})
+		require.NoError(t, err)
+		locked, err := LoadLockFile(lockPath)
+		require.NoError(t, err)
+		require.Equal(t, "1.2.0-rc.1", locked.Solutions["child"].Version)
+
+		plan, err := PlanSolutionDeps(sol, root, root)
+		require.NoError(t, err)
+		replay, err := VendorSolutions(t.Context(), plan, SolutionVendorOptions{BundleRoot: root, ExistingLock: locked, Resolver: m})
+		require.NoError(t, err)
+		assert.Equal(t, "1.2.0-rc.1", replay.Solutions[0].Version)
+	})
+
+	t.Run("a stale lock-only alias is not targetable", func(t *testing.T) {
+		t.Parallel()
+		root, lockPath, lock := setup(t, withStale())
+		_, err := UpdateVendoredDependencies(t.Context(), sol, lock, VendorUpdateRunOptions{
+			BundleRoot: root, LockPath: lockPath, Dependencies: []string{"stale-dep"}, SolutionResolver: resolver(),
+		})
+		require.ErrorIs(t, err, ErrInvalidUpdateTarget)
+		assert.ErrorContains(t, err, `"stale-dep" is not a direct sub-solution dependency`)
+		reloaded, err := LoadLockFile(lockPath)
+		require.NoError(t, err)
+		assert.Equal(t, lock, reloaded)
+	})
+
+	t.Run("a failed resolution leaves the lock and vendor dir untouched", func(t *testing.T) {
+		t.Parallel()
+		root, lockPath, lock := setup(t, withStale())
+		_, err := UpdateVendoredDependencies(t.Context(), sol, lock, VendorUpdateRunOptions{
+			BundleRoot: root, LockPath: lockPath, SolutionResolver: &MockSolutionResolver{ListErr: errors.New("boom")},
+		})
+		require.ErrorContains(t, err, "boom")
+		reloaded, err := LoadLockFile(lockPath)
+		require.NoError(t, err)
+		assert.Equal(t, lock, reloaded)
+		assert.DirExists(t, filepath.Join(root, childDir))
+		assert.DirExists(t, filepath.Join(root, staleDir))
+	})
 }
 
 func TestUpdateVendoredDependencies_PluginsAndAdapters(t *testing.T) {
@@ -385,9 +320,9 @@ func TestUpdateVendoredDependencies_PluginsAndAdapters(t *testing.T) {
 		}
 		multiPF, err := catalog.NewPluginFetcher(logr.Discard(), nil, multiSrc)
 		require.NoError(t, err)
-		alias1 := solution.PluginDependency{Name: "exec-a", Kind: solution.PluginKindProvider, Version: "^1.0.0", Source: &solution.PluginSource{Registry: "ghcr.io/myorg", Artifact: "exec"}}
-		alias2 := solution.PluginDependency{Name: "exec-b", Kind: solution.PluginKindProvider, Version: "^2.0.0", Source: &solution.PluginSource{Registry: "ghcr.io/myorg", Artifact: "exec"}}
-		alias3 := solution.PluginDependency{Name: "exec-c", Kind: solution.PluginKindProvider, Version: "^3.0.0", Source: &solution.PluginSource{Registry: "ghcr.io/myorg", Artifact: "exec"}}
+		alias1 := solution.PluginDependency{Name: "exec-a", Kind: solution.PluginKindProvider, Version: "^1.0.0", Source: &solution.DependencySource{Registry: "ghcr.io/myorg", Artifact: "exec"}}
+		alias2 := solution.PluginDependency{Name: "exec-b", Kind: solution.PluginKindProvider, Version: "^2.0.0", Source: &solution.DependencySource{Registry: "ghcr.io/myorg", Artifact: "exec"}}
+		alias3 := solution.PluginDependency{Name: "exec-c", Kind: solution.PluginKindProvider, Version: "^3.0.0", Source: &solution.DependencySource{Registry: "ghcr.io/myorg", Artifact: "exec"}}
 		multiLock := &LockFile{
 			Version: LockFileVersion,
 			Plugins: []LockPlugin{
@@ -421,20 +356,6 @@ func TestUpdateVendoredDependencies_PluginsAndAdapters(t *testing.T) {
 		loaded, _, err := LoadComposedSolution(filepath.Join(dir, "plain.yaml"))
 		require.NoError(t, err)
 		assert.Len(t, loaded.Bundle.Plugins, 1)
-
-		// Malicious vendoredAt outside .scafctl/vendor is rejected in both replay and materialization.
-		badLock := &LockFile{
-			Version: LockFileVersion,
-			Dependencies: []LockDependency{
-				{Ref: "child@^1.0.0", ResolvedVersion: "1.0.0", Constraint: "^1.0.0", Digest: "sha256:x", VendoredAt: "solution.yaml"},
-			},
-		}
-		_, err = ResolveDependencies(t.Context(), solutionWithSubRefs("child@^1.0.0"), []CatalogRefEntry{{Ref: "child@^1.0.0"}}, VendorOptions{
-			BundleRoot:     dir,
-			ExistingLock:   badLock,
-			CatalogFetcher: &mockCatalogFetcher{},
-		})
-		require.ErrorContains(t, err, "invalid vendoredAt path")
 	})
 
 	t.Run("LoadComposedSolution and CatalogChainAdapter auto-cache", func(t *testing.T) {
@@ -453,20 +374,18 @@ func TestUpdateVendoredDependencies_PluginsAndAdapters(t *testing.T) {
 		localCat, err := catalog.NewLocalCatalogAt(t.TempDir(), logr.Discard())
 		require.NoError(t, err)
 		ref := catalog.Reference{Kind: catalog.ArtifactKindSolution, Name: "shared", Version: semver.MustParse("1.0.0")}
-		_, err = localCat.Store(t.Context(), ref, validSolYAML("shared", "1.0.0"), nil, nil, false)
+		_, err = localCat.Store(t.Context(), ref, []byte(childDoc), nil, nil, false)
 		require.NoError(t, err)
 
-		chainAdapter := &CatalogChainAdapter{Catalog: localCat}
-		gotBytes, _, err := chainAdapter.FetchSolution(t.Context(), "shared@1.0.0")
+		chain, err := catalog.NewChainCatalog(logr.Discard(), localCat)
 		require.NoError(t, err)
-		assert.Contains(t, string(gotBytes), "version: 1.0.0")
+		chainAdapter, err := NewCatalogChainAdapter(chain, localCat)
+		require.NoError(t, err)
 		listed, err := chainAdapter.ListSolutions(t.Context(), "shared")
 		require.NoError(t, err)
 		assert.Len(t, listed, 1)
 
 		var nilChain *CatalogChainAdapter
-		_, _, err = nilChain.FetchSolution(t.Context(), "shared@1.0.0")
-		require.Error(t, err)
 		_, err = nilChain.ListSolutions(t.Context(), "shared")
 		require.Error(t, err)
 	})
@@ -589,6 +508,16 @@ func TestHasPluginDependencies(t *testing.T) {
 		{name: "nil solution and lock", want: false},
 		{name: "no plugins anywhere", sol: &solution.Solution{}, lock: &LockFile{}, want: false},
 		{name: "lock pins plugins", sol: &solution.Solution{}, lock: &LockFile{Plugins: []LockPlugin{{Name: "exec"}}}, want: true},
+		{
+			name: "path child pins plugins", sol: &solution.Solution{},
+			lock: &LockFile{Solutions: map[string]LockSolution{"helper": {Lock: &DependencyLock{Plugins: []LockPlugin{{Name: "exec"}}}}}},
+			want: true,
+		},
+		{
+			name: "published child lock pins plugins", sol: &solution.Solution{},
+			lock: &LockFile{Solutions: map[string]LockSolution{"child": {Lock: &DependencyLock{Digest: "sha256:l", Plugins: []LockPlugin{{Name: "exec"}}}}}},
+			want: false,
+		},
 		{name: "declared plugins", sol: &solution.Solution{Bundle: solution.Bundle{Plugins: []solution.PluginDependency{shortExecDep()}}}, want: true},
 		{name: "implicit official provider", sol: referencing("exec"), want: true},
 		{name: "builtin provider only", sol: referencing("static"), want: false},
@@ -600,4 +529,61 @@ func TestHasPluginDependencies(t *testing.T) {
 			assert.Equal(t, tt.want, HasPluginDependencies(t.Context(), tt.sol, tt.lock))
 		})
 	}
+}
+
+func TestDiffLockSolutions(t *testing.T) {
+	t.Parallel()
+	src := &solution.DependencySource{Registry: "ghcr.io/acme"}
+	oldSols := map[string]LockSolution{
+		"same":    {Name: "same", Version: "1.0.0", Digest: "sha256:a", ResolvedFrom: "x", Source: src},
+		"bumped":  {Name: "bumped", Version: "1.0.0", Digest: "sha256:b"},
+		"dropped": {Name: "dropped", Version: "0.9.0", Digest: "sha256:c"},
+	}
+	newSols := map[string]LockSolution{
+		"same":   {Name: "same", Version: "1.0.0", Digest: "sha256:a", ResolvedFrom: "y", Source: &solution.DependencySource{Registry: "ghcr.io/acme"}},
+		"bumped": {Name: "bumped", Version: "1.1.0", Digest: "sha256:d", Constraint: "^1.0.0"},
+		"added":  {Name: "added", Version: "2.0.0", Digest: "sha256:e"},
+	}
+
+	got := diffLockSolutions(oldSols, newSols)
+	require.Len(t, got, 4)
+	assert.Equal(t, UpdateEntry{Alias: "added", Name: "added", Status: UpdateStatusAdded, LatestVersion: "2.0.0", LatestDigest: "sha256:e", NeedsUpdate: true}, got[0])
+	assert.Equal(t, "bumped", got[1].Alias)
+	assert.True(t, got[1].NeedsUpdate)
+	assert.Equal(t, "1.0.0", got[1].LockedVersion)
+	assert.Equal(t, "1.1.0", got[1].LatestVersion)
+	assert.Equal(t, "same", got[2].Alias)
+	assert.False(t, got[2].NeedsUpdate, "ResolvedFrom is informational and Source compares by value")
+	assert.Equal(t, UpdateEntry{Alias: "dropped", Name: "dropped", Status: UpdateStatusPruned, LockedVersion: "0.9.0", LockedDigest: "sha256:c", NeedsUpdate: true}, got[3])
+
+	assert.Empty(t, diffLockSolutions(nil, nil))
+}
+
+func TestLockSolutionsEqual(t *testing.T) {
+	t.Parallel()
+	base := LockSolution{Name: "a", Version: "1.0.0", Digest: "sha256:a"}
+	assert.True(t, lockSolutionsEqual(base, base))
+
+	withSource := base
+	withSource.Source = &solution.DependencySource{Registry: "r"}
+	assert.False(t, lockSolutionsEqual(base, withSource))
+
+	withLock := base
+	withLock.Lock = &DependencyLock{Digest: "sha256:l"}
+	assert.False(t, lockSolutionsEqual(base, withLock))
+
+	constraint := base
+	constraint.Constraint = "^1.0.0"
+	assert.False(t, lockSolutionsEqual(base, constraint))
+
+	pathPins := func(version string) LockSolution {
+		return LockSolution{Digest: "sha256:p", Lock: &DependencyLock{Plugins: []LockPlugin{lockedExec(version, nil)}}}
+	}
+	assert.True(t, lockSolutionsEqual(pathPins("1.0.0"), pathPins("1.0.0")))
+	assert.False(t, lockSolutionsEqual(pathPins("1.0.0"), pathPins("1.1.0")), "a path child's scoped pins have no digest and compare directly")
+
+	published := func(version string) LockSolution {
+		return LockSolution{Digest: "sha256:a", Lock: &DependencyLock{Digest: "sha256:l", Plugins: []LockPlugin{lockedExec(version, nil)}}}
+	}
+	assert.True(t, lockSolutionsEqual(published("1.0.0"), published("1.1.0")), "a published lock compares by its digest")
 }

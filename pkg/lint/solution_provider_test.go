@@ -53,6 +53,15 @@ func loadLenientLocalSolution(t testing.TB, path string) *solution.Solution {
 	return ms.Solution
 }
 
+// childDependencyYAML declares the sub-solution alias "child" for ./child.yaml.
+// It is appended to parent solutions that do not declare other bundle fields.
+const childDependencyYAML = `bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./child.yaml
+`
+
 func findingsByRule(res *Result, rule string) []*Finding {
 	var out []*Finding
 	for _, f := range res.Findings {
@@ -174,7 +183,7 @@ spec:
         description: Run child deploy via alias
         provider: solution
         inputs:
-          source: ./child.yaml
+          source: child
           actions:
             - d
           inputs:
@@ -198,7 +207,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: ./child.yaml
+              source: child
               resolvers:
                 - staticBanner
 `,
@@ -218,7 +227,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: ./child.yaml
+              source: child
 `,
 			wantMissing: 2, // buildTarget + clusterName (conditional prodToken is not flagged)
 			check: func(t *testing.T, res *Result) {
@@ -252,7 +261,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: ./child.yaml
+              source: child
               resolvers:
                 - clusterName
               inputs:
@@ -290,7 +299,7 @@ spec:
         description: Targets unknown action and finally-only name
         provider: solution
         inputs:
-          source: ./child.yaml
+          source: child
           actions:
             - nonexistentAction
             - cleanup
@@ -302,7 +311,7 @@ spec:
         description: Targets unknown resolver in finally
         provider: solution
         inputs:
-          source: ./child.yaml
+          source: child
           resolvers:
             - nonexistentResolver
           inputs:
@@ -342,7 +351,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: ./child.yaml
+              source: child
               resolvers:
                 - badResolver
               inputs:
@@ -351,7 +360,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: ./child.yaml
+              source: child
               resolvers:
                 - staticBanner
               inputs:
@@ -374,7 +383,7 @@ spec:
         description: Envelope-only error handling for missing input
         provider: solution
         inputs:
-          source: ./child.yaml
+          source: child
           propagateErrors: false
           actions:
             - d
@@ -382,7 +391,7 @@ spec:
         description: Envelope-only error handling for mixed valid and unknown action target
         provider: solution
         inputs:
-          source: ./child.yaml
+          source: child
           propagateErrors: false
           actions:
             - d
@@ -417,7 +426,7 @@ spec:
         with:
           - provider: static
             inputs:
-              value: ./child.yaml
+              value: child
     dynMap:
       description: Dynamic inputs map
       resolve:
@@ -439,7 +448,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: ./child.yaml
+              source: child
               inputs:
                 rslvr: dynMap
 `,
@@ -453,7 +462,7 @@ spec:
 			dir := t.TempDir()
 			writeTestYAML(t, filepath.Join(dir, "child.yaml"), childYAML)
 			parentPath := filepath.Join(dir, "solution.yaml")
-			writeTestYAML(t, parentPath, tc.parentYAML)
+			writeTestYAML(t, parentPath, tc.parentYAML+childDependencyYAML)
 
 			sol := loadLenientLocalSolution(t, parentPath)
 			res := Solution(sol, parentPath, reg)
@@ -511,6 +520,14 @@ kind: Solution
 metadata:
   name: wildcard-parent
   version: 1.0.0
+bundle:
+  solutions:
+    - name: all-params
+      source:
+        path: ./all-params-child.yaml
+    - name: map-keys
+      source:
+        path: ./map-keys-child.yaml
 spec:
   resolvers:
     callAll:
@@ -519,7 +536,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: ./all-params-child.yaml
+              source: all-params
               inputs:
                 arbitraryKey: value
     callMapKeys:
@@ -528,7 +545,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: ./map-keys-child.yaml
+              source: map-keys
               inputs:
                 beta: ok
                 unexpectedKey: warn-me
@@ -574,6 +591,21 @@ kind: Solution
 metadata:
   name: containment-parent
   version: 1.0.0
+bundle:
+  solutions:
+    - name: missing-local
+      source:
+        path: ./does-not-exist.yaml
+    - name: escaped-relative
+      source:
+        path: ../outside.yaml
+    - name: escaped-symlink
+      source:
+        path: ./escaped-link.yaml
+    - name: unpulled
+      version: 1.0.0
+      source:
+        registry: ghcr.io/example
 spec:
   resolvers:
     missingLocal:
@@ -582,111 +614,357 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: ./does-not-exist.yaml
+              source: missing-local
+              inputs:
+                notChecked: true
     escapedRelative:
       description: Traversal above parent directory
       resolve:
         with:
           - provider: solution
             inputs:
-              source: ../outside.yaml
+              source: escaped-relative
     escapedSymlink:
       description: Symlink escaping parent directory
       resolve:
         with:
           - provider: solution
             inputs:
-              source: ./escaped-link.yaml
-    remoteURL:
-      description: Remote URL skipped offline
+              source: escaped-symlink
+    unpulled:
+      description: Registry child absent from the local catalog
+      resolve:
+        with:
+          - provider: solution
+            inputs:
+              source: unpulled
+    oldPath:
+      description: Removed inline path form
+      resolve:
+        with:
+          - provider: solution
+            inputs:
+              source: ./child.yaml
+    oldURL:
+      description: Removed URL form
       resolve:
         with:
           - provider: solution
             inputs:
               source: https://example.com/solution.yaml
-    remoteOCI:
-      description: Uncached remote OCI ref skipped offline
+    oldRemote:
+      description: Removed registry reference form
       resolve:
         with:
           - provider: solution
             inputs:
               source: ghcr.io/example/unpulled-child@1.0.0
+    undeclared:
+      description: Alias missing from bundle.solutions
+      resolve:
+        with:
+          - provider: solution
+            inputs:
+              source: nobody
 `)
 
 	ctx := settings.IntoContext(context.Background(), &settings.Run{BinaryName: "isolatedcli"})
 	sol := loadLenientLocalSolution(t, parentPath)
 	res := SolutionWithContext(ctx, sol, parentPath, newSolutionLintRegistry(t))
 
-	unresolved := findingsByRule(res, ruleSolutionSourceUnresolved)
-	require.Len(t, unresolved, 5)
-	for _, f := range unresolved {
-		assert.Equal(t, SeverityInfo, f.Severity)
+	invalid := findingsByRule(res, ruleInvalidSolutionDependency)
+	require.Len(t, invalid, 3)
+	for i, f := range invalid {
+		assert.Equal(t, SeverityError, f.Severity)
+		assert.Equal(t, fmt.Sprintf("bundle.solutions[%d]", i), f.Location)
 	}
+
+	undeclared := findingsByRule(res, ruleUndeclaredSolutionDependency)
+	require.Len(t, undeclared, 4)
+	locations := make([]string, 0, len(undeclared))
+	for _, f := range undeclared {
+		assert.Equal(t, SeverityError, f.Severity)
+		assert.NotEmpty(t, f.Suggestion)
+		locations = append(locations, f.Location)
+	}
+	assert.ElementsMatch(t, []string{
+		"resolvers.oldPath.resolve.with[0].inputs.source",
+		"resolvers.oldURL.resolve.with[0].inputs.source",
+		"resolvers.oldRemote.resolve.with[0].inputs.source",
+		"resolvers.undeclared.resolve.with[0].inputs.source",
+	}, locations)
+
+	unresolved := findingsByRule(res, ruleSolutionSourceUnresolved)
+	require.Len(t, unresolved, 1)
+	assert.Equal(t, SeverityInfo, unresolved[0].Severity)
+	assert.Equal(t, "resolvers.unpulled.resolve.with[0].inputs.source", unresolved[0].Location)
+	assert.Contains(t, unresolved[0].Suggestion, "isolatedcli lock update")
+
+	// Broken declarations are not checked against a child.
+	assert.Empty(t, findingsByRule(res, ruleSolutionInputUnknown))
+	assert.Empty(t, findingsByRule(res, ruleUnusedSolutionDependency))
 }
 
-func TestLintChildSolutions_CycleGuard(t *testing.T) {
+func TestLintChildSolutions_DependencyRules(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
-	pathA := filepath.Join(dir, "a.yaml")
-	pathB := filepath.Join(dir, "b.yaml")
-
-	writeTestYAML(t, pathA, `apiVersion: scafctl.io/v1
+	const leafChildYAML = `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
-  name: cycle-a
+  name: leaf
   version: 1.0.0
 spec:
   resolvers:
-    selfCall:
-      description: Direct self-cycle A -> A
-      resolve:
-        with:
-          - provider: solution
-            inputs:
-              source: ./a.yaml
-    mutualCall:
-      description: Mutual cycle A -> B -> A still validates A's inputs against B
-      resolve:
-        with:
-          - provider: solution
-            inputs:
-              source: ./b.yaml
-              inputs:
-                unknownToB: 123
-`)
-
-	writeTestYAML(t, pathB, `apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: cycle-b
-  version: 1.0.0
-spec:
-  resolvers:
-    reqInB:
-      description: Required parameter on B
+    region:
       resolve:
         with:
           - provider: parameter
             inputs:
-              key: reqInB
-    backToA:
-      description: Cycle back to A
+              key: region
+              default: us-east-1
+`
+	const nestingChildYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: nesting
+  version: 1.0.0
+bundle:
+  solutions:
+    - name: leaf
+      source:
+        path: ./leaf.yaml
+spec:
+  resolvers:
+    inner:
       resolve:
         with:
           - provider: solution
             inputs:
-              source: ./a.yaml
-`)
+              source: leaf
+`
 
+	tests := []struct {
+		name       string
+		parentYAML string
+		check      func(t *testing.T, res *Result)
+	}{
+		{
+			name: "path child that runs sub-solutions is invalid and skipped",
+			parentYAML: `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: nesting-parent
+  version: 1.0.0
+bundle:
+  solutions:
+    - name: nesting
+      source:
+        path: ./nesting.yaml
+spec:
+  resolvers:
+    out:
+      resolve:
+        with:
+          - provider: solution
+            inputs:
+              source: nesting
+              inputs:
+                notChecked: true
+`,
+			check: func(t *testing.T, res *Result) {
+				invalid := findingsByRule(res, ruleInvalidSolutionDependency)
+				require.Len(t, invalid, 1)
+				assert.Equal(t, "bundle.solutions[0]", invalid[0].Location)
+				assert.Contains(t, invalid[0].Suggestion, "source.registry")
+				assert.Empty(t, findingsByRule(res, ruleSolutionInputUnknown))
+			},
+		},
+		{
+			name: "unused declaration warns",
+			parentYAML: `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: unused-parent
+  version: 1.0.0
+bundle:
+  solutions:
+    - name: leaf
+      source:
+        path: ./leaf.yaml
+    - name: spare
+      source:
+        path: ./leaf.yaml
+spec:
+  resolvers:
+    out:
+      resolve:
+        with:
+          - provider: solution
+            inputs:
+              source: leaf
+`,
+			check: func(t *testing.T, res *Result) {
+				unused := findingsByRule(res, ruleUnusedSolutionDependency)
+				require.Len(t, unused, 1)
+				assert.Equal(t, SeverityWarning, unused[0].Severity)
+				assert.Equal(t, "bundle.solutions[1]", unused[0].Location)
+				assert.Contains(t, unused[0].Message, `"spare"`)
+				assert.Empty(t, findingsByRule(res, ruleInvalidSolutionDependency))
+			},
+		},
+		{
+			name: "dynamic source suppresses unused warnings",
+			parentYAML: `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: dynamic-parent
+  version: 1.0.0
+bundle:
+  solutions:
+    - name: leaf
+      source:
+        path: ./leaf.yaml
+spec:
+  resolvers:
+    which:
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: leaf
+    out:
+      resolve:
+        with:
+          - provider: solution
+            inputs:
+              source:
+                rslvr: which
+`,
+			check: func(t *testing.T, res *Result) {
+				assert.Empty(t, findingsByRule(res, ruleUnusedSolutionDependency))
+			},
+		},
+		{
+			name: "duplicate alias is invalid",
+			parentYAML: `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: duplicate-parent
+  version: 1.0.0
+bundle:
+  solutions:
+    - name: leaf
+      source:
+        path: ./leaf.yaml
+    - name: leaf
+      source:
+        path: ./leaf.yaml
+spec:
+  resolvers:
+    out:
+      resolve:
+        with:
+          - provider: solution
+            inputs:
+              source: leaf
+`,
+			check: func(t *testing.T, res *Result) {
+				invalid := findingsByRule(res, ruleInvalidSolutionDependency)
+				require.Len(t, invalid, 1)
+				assert.Equal(t, "bundle.solutions[1]", invalid[0].Location)
+			},
+		},
+		{
+			name: "built dependency warns about portability",
+			parentYAML: `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: built-parent
+  version: 1.0.0
+bundle:
+  solutions:
+    - name: deploy
+      version: ^1.0.0
+      source:
+        built: true
+spec:
+  resolvers:
+    out:
+      resolve:
+        with:
+          - provider: solution
+            inputs:
+              source: deploy
+`,
+			check: func(t *testing.T, res *Result) {
+				built := findingsByRule(res, ruleBuiltSolutionDependency)
+				require.Len(t, built, 1)
+				assert.Equal(t, SeverityWarning, built[0].Severity)
+				assert.Equal(t, "bundle.solutions[0]", built[0].Location)
+				assert.Contains(t, built[0].Suggestion, "mycli package solution")
+				assert.NotContains(t, built[0].Suggestion, settings.CliBinaryName+" ")
+			},
+		},
+	}
+
+	ctx := settings.IntoContext(context.Background(), &settings.Run{BinaryName: "mycli"})
 	reg := newSolutionLintRegistry(t)
-	solA := loadLenientLocalSolution(t, pathA)
-	resA := Solution(solA, pathA, reg)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			writeTestYAML(t, filepath.Join(dir, "leaf.yaml"), leafChildYAML)
+			writeTestYAML(t, filepath.Join(dir, "nesting.yaml"), nestingChildYAML)
+			parentPath := filepath.Join(dir, "solution.yaml")
+			writeTestYAML(t, parentPath, tc.parentYAML)
 
-	// No unresolved findings for self or mutual cycles, and A's contract against B is checked once.
-	assert.Empty(t, findingsByRule(resA, ruleSolutionSourceUnresolved))
-	assert.Len(t, findingsByRule(resA, ruleSolutionInputUnknown), 1)
-	assert.Len(t, findingsByRule(resA, ruleSolutionInputMissing), 1)
+			sol := loadLenientLocalSolution(t, parentPath)
+			tc.check(t, SolutionWithContext(ctx, sol, parentPath, reg))
+		})
+	}
+}
+
+func BenchmarkLintSolutionDependencies(b *testing.B) {
+	dir := b.TempDir()
+	writeTestYAML(b, filepath.Join(dir, "child.yaml"), `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: child
+  version: 1.0.0
+spec:
+  resolvers:
+    value:
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: ok
+`)
+	parentPath := filepath.Join(dir, "solution.yaml")
+	writeTestYAML(b, parentPath, `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: parent
+  version: 1.0.0
+spec:
+  resolvers:
+    out:
+      resolve:
+        with:
+          - provider: solution
+            inputs:
+              source: child
+`+childDependencyYAML)
+	sol := loadLenientLocalSolution(b, parentPath)
+	ctx := context.Background()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		analyzer := newChildSolutionAnalyzer(ctx, sol, parentPath, nil)
+		_ = analyzer.lintSolutionDependencies(sol, &Result{})
+		analyzer.close()
+	}
 }
 
 func TestLintChildSolutions_LocalCatalogAndEmbedderBinaryName(t *testing.T) {
@@ -756,14 +1034,20 @@ kind: Solution
 metadata:
   name: catalog-consumer
   version: 1.0.0
+bundle:
+  solutions:
+    - name: catalog-deploy
+      version: ^2.0.0
+    - name: missing-sol
+      version: 1.0.0
 spec:
   workflow:
     actions:
       validCatalogCall:
-        description: Resolves catalog-deploy@2.0.0 from mycli local catalog
+        description: Resolves catalog-deploy 2.0.0 from mycli local catalog
         provider: solution
         inputs:
-          source: catalog-deploy@2.0.0
+          source: catalog-deploy
           actions:
             - rollout
           inputs:
@@ -789,7 +1073,7 @@ spec:
         description: Unbuilt catalog ref emits embedder-aware suggestion
         provider: solution
         inputs:
-          source: missing-sol@1.0.0
+          source: missing-sol
 `)
 
 	sol := loadLenientLocalSolution(t, parentPath)
@@ -810,7 +1094,7 @@ spec:
 
 	unresolved := findingsByRule(res, ruleSolutionSourceUnresolved)
 	require.Len(t, unresolved, 1)
-	assert.Contains(t, unresolved[0].Suggestion, "mycli build solution")
+	assert.Contains(t, unresolved[0].Suggestion, "mycli lock update")
 	assert.Contains(t, unresolved[0].Suggestion, "mycli catalog pull")
 	assert.NotContains(t, unresolved[0].Suggestion, settings.CliBinaryName)
 }
@@ -912,7 +1196,17 @@ bundle:
     - name: solution
       kind: provider
       defaults:
-        source: ./child.yaml
+        source: child
+  solutions:
+    - name: child
+      source:
+        path: ./child.yaml
+    - name: plugin-default-child
+      source:
+        path: ./plugin-default-child.yaml
+    - name: bare-child
+      source:
+        path: ./bare-child.yaml
 spec:
   resolvers:
     suppressedUnknown:
@@ -931,14 +1225,14 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: ./plugin-default-child.yaml
+              source: plugin-default-child
     missingChainKey:
       description: Omits both reqPrimary and reqAlias so multi-candidate suggestion fires
       resolve:
         with:
           - provider: solution
             inputs:
-              source: ./child.yaml
+              source: child
     secretAndTokenRefs:
       description: Secret and token ValueRefs skip or preserve literal key checks without leaking names
       resolve:
@@ -949,12 +1243,12 @@ spec:
                 scrt: private-child-source
           - provider: solution
             inputs:
-              source: ./bare-child.yaml
+              source: bare-child
               inputs:
                 scrt: whole-map-secret
           - provider: solution
             inputs:
-              source: ./bare-child.yaml
+              source: bare-child
               inputs:
                 unexpectedSecretInput:
                   tkn:
@@ -965,7 +1259,7 @@ spec:
         description: Targets an action on a workflow-less child solution
         provider: solution
         inputs:
-          source: ./bare-child.yaml
+          source: bare-child
           actions:
             - deployNow
 `)
@@ -1008,6 +1302,17 @@ kind: Solution
 metadata:
   name: catalog-readonly-test
   version: 1.0.0
+bundle:
+  solutions:
+    - name: glob-child
+      version: 1.0.0
+    - name: remote-glob-child
+      version: 1.0.0
+      source:
+        registry: ghcr.io/example
+        artifact: glob-child
+    - name: broken-compose
+      version: 1.0.0
 spec:
   resolvers:
     fromLocalCatalog:
@@ -1016,7 +1321,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: glob-child@1.0.0
+              source: glob-child
               inputs:
                 composedParam: ok
     fromUncachedRemote:
@@ -1025,14 +1330,14 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: ghcr.io/example/glob-child@1.0.0
+              source: remote-glob-child
     fromUnbundledCompose:
       description: Catalog child with compose but no bundle tar surfaces unresolved
       resolve:
         with:
           - provider: solution
             inputs:
-              source: broken-compose@1.0.0
+              source: broken-compose
 `)
 
 	sol := loadLenientLocalSolution(t, parentPath)
@@ -1170,7 +1475,7 @@ spec:
         childInputs:
           type: object
       inputs:
-        source: ./child.yaml
+        source: child
         actions:
           - expr: _.args.targetAction
         inputs:
@@ -1182,7 +1487,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: ./child.yaml
+              source: child
               inputs: null
   workflow:
     actions:
@@ -1198,7 +1503,7 @@ spec:
         args:
           targetAction: ghostAction
           childInputs: {}
-`)
+`+childDependencyYAML)
 
 	sol := loadLenientLocalSolution(t, parentPath)
 	res := Solution(sol, parentPath, newSolutionLintRegistry(t))
@@ -1271,6 +1576,14 @@ kind: Solution
 metadata:
   name: compose-containment-parent
   version: 1.0.0
+bundle:
+  solutions:
+    - name: valid-composed
+      source:
+        path: ./valid-composed-child.yaml
+    - name: escaping-composed
+      source:
+        path: ./escaping-composed-child.yaml
 spec:
   resolvers:
     validCompose:
@@ -1279,14 +1592,14 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: ./valid-composed-child.yaml
+              source: valid-composed
     escapingCompose:
       description: Symlinked compose directory outside parent root is rejected without leaking external paths
       resolve:
         with:
           - provider: solution
             inputs:
-              source: ./escaping-composed-child.yaml
+              source: escaping-composed
 `)
 
 	sol := loadLenientLocalSolution(t, parentPath)
@@ -1344,6 +1657,10 @@ bundle:
       defaults:
         inputs:
           "8080": from-plugin-default
+  solutions:
+    - name: child
+      source:
+        path: ./child.yaml
 spec:
   calls:
     runChildWithDefaultSource:
@@ -1351,7 +1668,7 @@ spec:
       args:
         childSource:
           type: string
-          default: ./child.yaml
+          default: child
       inputs:
         source:
           expr: _.args.childSource
@@ -1412,7 +1729,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: ./child.yaml
+              source: child
               resolvers:
                 - derived
     softUnknownResolver:
@@ -1421,11 +1738,11 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: ./child.yaml
+              source: child
               propagateErrors: false
               resolvers:
                 - missingResolver
-`)
+`+childDependencyYAML)
 
 	sol := loadLenientLocalSolution(t, parentPath)
 	res := Solution(sol, parentPath, newSolutionLintRegistry(t))
@@ -1437,57 +1754,11 @@ spec:
 	assert.Contains(t, badTarget[0].Message, "missingResolver")
 }
 
-func TestLintChildSolutions_DiamondDescendantMemoization(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	const levels = 17
-	writeTestYAML(t, filepath.Join(dir, fmt.Sprintf("f%d.yaml", levels)), `apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: leaf-child
-  version: 1.0.0
-spec:
-  resolvers:
-    leaf:
-      resolve:
-        with:
-          - provider: static
-            inputs:
-              value: done
-`)
-
-	for i := levels - 1; i >= 0; i-- {
-		nextFile := fmt.Sprintf("./f%d.yaml", i+1)
-		writeTestYAML(t, filepath.Join(dir, fmt.Sprintf("f%d.yaml", i)), fmt.Sprintf(`apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: node-%d
-  version: 1.0.0
-spec:
-  resolvers:
-    left:
-      resolve:
-        with:
-          - provider: solution
-            inputs:
-              source: %s
-    right:
-      resolve:
-        with:
-          - provider: solution
-            inputs:
-              source: %s
-`, i, nextFile, nextFile))
-	}
-
-	rootPath := filepath.Join(dir, "f0.yaml")
-	sol := loadLenientLocalSolution(t, rootPath)
-	res := Solution(sol, rootPath, newSolutionLintRegistry(t))
-	assert.Empty(t, findingsByRule(res, ruleSolutionSourceUnresolved))
-}
-
 func TestLintChildSolutions_BareNameCatalogDefaultOrigin(t *testing.T) {
+	originAnnotations := func(remote string) map[string]string {
+		// LocalCatalog.Store records origin only from this annotation, as a pull does.
+		return map[string]string{catalog.AnnotationSourceCanonical: remote}
+	}
 	xdgData := t.TempDir()
 	xdgConfig := t.TempDir()
 	t.Setenv(paths.EnvDataHome, xdgData)
@@ -1547,7 +1818,7 @@ spec:
 		Name:    "shared-pkg",
 		Version: semver.MustParse("1.0.0"),
 		Remote:  "other.example.com/solutions",
-	}, []byte(otherRemoteChild), nil, nil, true)
+	}, []byte(otherRemoteChild), nil, originAnnotations("other.example.com/solutions"), true)
 	require.NoError(t, err)
 
 	parentDir := t.TempDir()
@@ -1557,6 +1828,10 @@ kind: Solution
 metadata:
   name: bare-catalog-parent
   version: 1.0.0
+bundle:
+  solutions:
+    - name: shared-pkg
+      version: 1.0.0
 spec:
   resolvers:
     useShared:
@@ -1564,7 +1839,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: shared-pkg@1.0.0
+              source: shared-pkg
 `)
 
 	sol := loadLenientLocalSolution(t, parentPath)
@@ -1597,7 +1872,7 @@ spec:
 		Name:    "shared-pkg",
 		Version: semver.MustParse("1.0.0"),
 		Remote:  "default.example.com/solutions",
-	}, []byte(defaultRemoteChild), nil, nil, true)
+	}, []byte(defaultRemoteChild), nil, originAnnotations("default.example.com/solutions"), true)
 	require.NoError(t, err)
 
 	resCachedDefault := SolutionWithContext(ctxWithDefault, sol, parentPath, reg)
@@ -1619,7 +1894,7 @@ catalogs:
 		Name:    "shared-pkg",
 		Version: semver.MustParse("1.0.0"),
 		Remote:  "xdg.example.com/solutions",
-	}, []byte(xdgConfigRemoteChild), nil, nil, true)
+	}, []byte(xdgConfigRemoteChild), nil, originAnnotations("xdg.example.com/solutions"), true)
 	require.NoError(t, err)
 
 	resXDGConfig := Solution(sol, parentPath, reg)
@@ -1716,6 +1991,12 @@ kind: Solution
 metadata:
   name: dedup-and-aliases-parent
   version: 1.0.0
+bundle:
+  solutions:
+    - name: dedup-child
+      version: 1.0.0
+    - name: oversized-dedup-child
+      version: 1.0.0
 spec:
   resolvers:
     partialSatisfied:
@@ -1724,7 +2005,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: dedup-child@1.0.0
+              source: dedup-child
               inputs:
                 firstAlias: only-first
     bothSatisfied:
@@ -1733,7 +2014,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: dedup-child@1.0.0
+              source: dedup-child
               inputs:
                 shared: covers-both
     oversizedComposed:
@@ -1742,7 +2023,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: oversized-dedup-child@1.0.0
+              source: oversized-dedup-child
 `)
 
 	sol := loadLenientLocalSolution(t, parentPath)
@@ -1805,7 +2086,7 @@ spec:
         description: First child call
         provider: solution
         inputs:
-          source: ./child.yaml
+          source: child
           actions: [d]
           inputs:
             cluster: c1
@@ -1813,12 +2094,12 @@ spec:
         description: Second child call hitting cache
         provider: solution
         inputs:
-          source: ./child.yaml
+          source: child
           actions: [deploy]
           inputs:
             cluster: c2
             unknownKey: warn
-`)
+`+childDependencyYAML)
 
 	sol := loadLenientLocalSolution(b, parentPath)
 	reg := newSolutionLintRegistry(b)
@@ -1947,7 +2228,7 @@ spec:
         description: Supplies only unreachable fallback aliases so primary and non-empty iteration keys remain missing
         provider: solution
         inputs:
-          source: ./child.yaml
+          source: child
           actions:
             - deploy
           inputs:
@@ -1958,13 +2239,13 @@ spec:
         description: Invalid action target aborts before child resolvers even when resolvers allowlist is set
         provider: solution
         inputs:
-          source: ./child.yaml
+          source: child
           actions:
             - deploy
             - missingAction
           resolvers:
             - nonEmptyIterParam
-`)
+`+childDependencyYAML)
 
 	sol := loadLenientLocalSolution(t, parentPath)
 	res := Solution(sol, parentPath, newSolutionLintRegistry(t))
@@ -2004,6 +2285,10 @@ kind: Solution
 metadata:
   name: oversized-index-parent
   version: 1.0.0
+bundle:
+  solutions:
+    - name: demo-child
+      version: 1.0.0
 spec:
   workflow:
     actions:
@@ -2011,7 +2296,7 @@ spec:
         description: Attempts to resolve catalog child against oversized index
         provider: solution
         inputs:
-          source: demo-child@1.0.0
+          source: demo-child
 `)
 
 	sol := loadLenientLocalSolution(t, parentPath)
@@ -2105,6 +2390,11 @@ metadata:
   name: parent-caller
   version: 1.0.0
   description: Calls child solution passing explicit and internal params
+bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./child/solution.yaml
 spec:
   workflow:
     actions:
@@ -2112,7 +2402,7 @@ spec:
         description: Run child bake action
         provider: solution
         inputs:
-          source: ./child/solution.yaml
+          source: child
           actions: [bake]
           inputs:
             bakeTag: v1.0.0

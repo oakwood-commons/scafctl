@@ -75,8 +75,10 @@ type BundleReport struct {
 	// Files lists the local files packaged in the bundle.
 	Files []BundleFile `json:"files,omitempty" yaml:"files,omitempty"`
 
-	// VendoredRefs lists the catalog dependencies vendored into the bundle.
-	VendoredRefs []VendoredRef `json:"vendoredRefs,omitempty" yaml:"vendoredRefs,omitempty"`
+	// VendoredSolutions lists the sub-solutions vendored into the bundle, one
+	// entry per bundle.solutions alias (or per catalog reference for
+	// solutions without bundle.solutions).
+	VendoredSolutions []bundler.VendoredSolution `json:"vendoredSolutions,omitempty" yaml:"vendoredSolutions,omitempty"`
 
 	// Plugins lists the external plugin dependencies recorded for the bundle.
 	Plugins []BundlePluginRef `json:"plugins,omitempty" yaml:"plugins,omitempty"`
@@ -90,15 +92,6 @@ type BundleFile struct {
 	// Source indicates how the file was discovered (static-analysis,
 	// explicit-include, or test-include).
 	Source string `json:"source" yaml:"source"`
-}
-
-// VendoredRef describes a catalog dependency vendored into a bundle.
-type VendoredRef struct {
-	// Ref is the original catalog reference (e.g., "deploy-to-k8s@2.0.0").
-	Ref string `json:"ref" yaml:"ref"`
-
-	// VendorPath is the path within the bundle where the artifact is stored.
-	VendorPath string `json:"vendorPath" yaml:"vendorPath"`
 }
 
 // BundlePluginRef describes an external plugin dependency of a bundle.
@@ -205,6 +198,7 @@ func NewPackageReport(in PackageReportInput) *PackageReport {
 			}
 		}
 		report.Bundle = newBundleReport(in.Build.Discovery, in.Solution)
+		report.Bundle.VendoredSolutions = in.Build.Vendored
 	}
 
 	if in.Verify != nil && !in.DryRun {
@@ -229,12 +223,6 @@ func newBundleReport(discovery *bundler.DiscoveryResult, sol *solution.Solution)
 			br.Files = append(br.Files, BundleFile{
 				Path:   f.RelPath,
 				Source: f.Source.String(),
-			})
-		}
-		for _, ref := range discovery.CatalogRefs {
-			br.VendoredRefs = append(br.VendoredRefs, VendoredRef{
-				Ref:        ref.Ref,
-				VendorPath: ref.VendorPath,
 			})
 		}
 	}

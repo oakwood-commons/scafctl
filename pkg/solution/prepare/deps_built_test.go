@@ -18,7 +18,7 @@ func builtDep() solution.PluginDependency {
 		Name:    "echo",
 		Kind:    solution.PluginKindProvider,
 		Version: "^1.0.0",
-		Source:  &solution.PluginSource{Artifact: "scafctl-echo-provider", Built: true},
+		Source:  &solution.DependencySource{Artifact: "scafctl-echo-provider", Built: true},
 	}
 }
 
@@ -64,7 +64,7 @@ func TestResolveBuiltCatalog(t *testing.T) {
 			reference: "thing",
 			PluginDependency: solution.PluginDependency{
 				Name: "thing", Kind: solution.PluginKindProvider, Version: "^2.0.0", Catalog: "prod",
-				Source: &solution.PluginSource{Registry: "ghcr.io/other", Artifact: "thing"},
+				Source: &solution.DependencySource{Registry: "ghcr.io/other", Artifact: "thing"},
 			},
 		}
 		got, err := resolveBuiltCatalog([]providerDependency{shortDep("http"), sourced})

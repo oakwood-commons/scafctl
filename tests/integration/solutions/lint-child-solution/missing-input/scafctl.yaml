@@ -6,6 +6,12 @@ metadata:
   version: 1.0.0
   description: Parent fixture omitting required child parameter clusterName
 
+bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./child.yaml
+
 spec:
   workflow:
     actions:
@@ -13,7 +19,7 @@ spec:
         description: Calls child without supplying required clusterName
         provider: solution
         inputs:
-          source: ./child.yaml
+          source: child
           actions:
             - deploy
           inputs:

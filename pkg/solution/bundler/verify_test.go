@@ -45,6 +45,10 @@ kind: Solution
 metadata:
   name: test
   version: 1.0.0
+bundle:
+  solutions:
+    - name: deploy-to-k8s
+      version: 2.0.0
 spec:
   resolvers:
     myFile:
@@ -59,7 +63,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: "deploy-to-k8s@2.0.0"
+              source: deploy-to-k8s
 `)))
 
 	// Run from a temp directory that does NOT contain templates/main.tmpl, to
@@ -80,8 +84,8 @@ spec:
 	}
 	assert.Contains(t, joined, "local files but has no bundle",
 		"must warn about referenced local files regardless of CWD")
-	assert.Contains(t, joined, "catalog dependencies but has no vendored copies",
-		"must warn about referenced catalog deps regardless of CWD")
+	assert.Contains(t, joined, "declares 1 sub-solution(s) but has no bundle",
+		"must warn about declared sub-solutions regardless of CWD")
 }
 
 func TestVerifyBundle_NoBundle_WarnsOnUnmatchedBundleInclude(t *testing.T) {

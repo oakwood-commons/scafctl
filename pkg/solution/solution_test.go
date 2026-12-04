@@ -517,11 +517,11 @@ func TestPluginDependency_ArtifactName(t *testing.T) {
 		assert.Equal(t, "exec", PluginDependency{Name: "exec"}.ArtifactName())
 	})
 	t.Run("sourced plugin uses source artifact", func(t *testing.T) {
-		dep := PluginDependency{Name: "my-exec", Source: &PluginSource{Registry: "ghcr.io/myorg", Artifact: "scafctl-exec-provider"}}
+		dep := PluginDependency{Name: "my-exec", Source: &DependencySource{Registry: "ghcr.io/myorg", Artifact: "scafctl-exec-provider"}}
 		assert.Equal(t, "scafctl-exec-provider", dep.ArtifactName())
 	})
 	t.Run("local name returns the alias", func(t *testing.T) {
-		dep := PluginDependency{Name: "my-exec", Source: &PluginSource{Registry: "ghcr.io/myorg", Artifact: "scafctl-exec-provider"}}
+		dep := PluginDependency{Name: "my-exec", Source: &DependencySource{Registry: "ghcr.io/myorg", Artifact: "scafctl-exec-provider"}}
 		assert.Equal(t, "my-exec", dep.LocalName())
 	})
 }
@@ -531,22 +531,27 @@ func TestPluginDependency_ValidateSource(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		source  *PluginSource
+		source  *DependencySource
 		wantErr string
 	}{
 		{name: "nil source is valid", source: nil},
-		{name: "registry only", source: &PluginSource{Registry: "ghcr.io/myorg", Artifact: "exec"}},
-		{name: "built only", source: &PluginSource{Built: true}},
-		{name: "built with artifact rename", source: &PluginSource{Built: true, Artifact: "git"}},
+		{name: "registry only", source: &DependencySource{Registry: "ghcr.io/myorg", Artifact: "exec"}},
+		{name: "built only", source: &DependencySource{Built: true}},
+		{name: "built with artifact rename", source: &DependencySource{Built: true, Artifact: "git"}},
 		{
 			name:    "registry and built are mutually exclusive",
-			source:  &PluginSource{Registry: "ghcr.io/myorg", Built: true},
+			source:  &DependencySource{Registry: "ghcr.io/myorg", Built: true},
 			wantErr: "source.registry and source.built are mutually exclusive",
 		},
 		{
 			name:    "neither registry nor built",
-			source:  &PluginSource{Artifact: "exec"},
+			source:  &DependencySource{Artifact: "exec"},
 			wantErr: "source.registry or source.built is required when source is set",
+		},
+		{
+			name:    "path is solutions only",
+			source:  &DependencySource{Path: "./child.yaml"},
+			wantErr: "source.path is only valid for bundle.solutions",
 		},
 	}
 

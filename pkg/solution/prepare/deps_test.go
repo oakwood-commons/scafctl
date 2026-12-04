@@ -141,7 +141,7 @@ func TestNeedsRegistryResolution(t *testing.T) {
 		{name: "other catalog constraint", dep: solution.PluginDependency{Name: "echo", Version: "^1.0.0", Catalog: "prod"}, want: false},
 		{
 			name: "sourced dep bound to the official catalog",
-			dep:  solution.PluginDependency{Name: "x", Version: "^1.0.0", Catalog: official.CatalogName, Source: &solution.PluginSource{Registry: "ghcr.io/x"}},
+			dep:  solution.PluginDependency{Name: "x", Version: "^1.0.0", Catalog: official.CatalogName, Source: &solution.DependencySource{Registry: "ghcr.io/x"}},
 			want: false,
 		},
 	}
@@ -228,7 +228,7 @@ func TestResolveLockModeMatrix(t *testing.T) {
 	bound := func() solution.PluginDependency {
 		return solution.PluginDependency{
 			Name: "echo", Kind: solution.PluginKindProvider, Version: "^1.0.0", Catalog: "prod",
-			Source: &solution.PluginSource{Registry: "ghcr.io/prod"},
+			Source: &solution.DependencySource{Registry: "ghcr.io/prod"},
 		}
 	}
 	resolver := fakeAliasResolver{"ghcr.io/prod": "prod", "ghcr.io/echo": "prod", "ghcr.io/dev": "dev"}
@@ -412,10 +412,10 @@ func TestBindingCatalog(t *testing.T) {
 		{name: "chain dep", dep: solution.PluginDependency{Name: "echo"}, want: ""},
 		{name: "official short name", dep: solution.PluginDependency{Name: "echo", Catalog: official.CatalogName}, want: official.CatalogName},
 		{name: "built", dep: builtDep(), want: catalog.LocalCatalogName},
-		{name: "registry", dep: solution.PluginDependency{Name: "echo", Source: &solution.PluginSource{Registry: "ghcr.io/prod"}}, want: "prod"},
+		{name: "registry", dep: solution.PluginDependency{Name: "echo", Source: &solution.DependencySource{Registry: "ghcr.io/prod"}}, want: "prod"},
 		{
 			name: "unconfigured registry falls back to the dep catalog",
-			dep:  solution.PluginDependency{Name: "echo", Catalog: "x", Source: &solution.PluginSource{Registry: "ghcr.io/gone"}},
+			dep:  solution.PluginDependency{Name: "echo", Catalog: "x", Source: &solution.DependencySource{Registry: "ghcr.io/gone"}},
 			want: "x",
 		},
 	}
@@ -435,7 +435,7 @@ func TestResolveCatalogs(t *testing.T) {
 	sourced := func() providerDependency {
 		return providerDependency{
 			reference: "thing",
-			PluginDependency: solution.PluginDependency{Name: "thing", Kind: solution.PluginKindProvider, Version: "^2.0.0", Source: &solution.PluginSource{
+			PluginDependency: solution.PluginDependency{Name: "thing", Kind: solution.PluginKindProvider, Version: "^2.0.0", Source: &solution.DependencySource{
 				Registry: "ghcr.io/other",
 			}},
 		}

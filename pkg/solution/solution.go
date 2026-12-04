@@ -194,8 +194,9 @@ type Contact struct {
 	Email string `json:"email,omitempty" yaml:"email,omitempty" doc:"The email of the maintainer" minLength:"5" maxLength:"100" example:"john.doe@example.com" pattern:"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,3}"`
 }
 
-// Bundle defines files and plugins to include when building a solution into a catalog artifact.
-// This section is build-time metadata only and does not affect execution.
+// Bundle declares what a solution depends on: files and plugins bundled into
+// the catalog artifact, and the sub-solutions the solution provider may run.
+// Sub-solutions are referenced at run time by their declared alias.
 type Bundle struct {
 	// Include is a list of glob patterns or explicit file paths to bundle.
 	// Paths are relative to the directory containing the solution YAML file.
@@ -203,11 +204,60 @@ type Bundle struct {
 
 	// Plugins declares external plugins required by this solution.
 	Plugins []PluginDependency `json:"plugins,omitempty" yaml:"plugins,omitempty" doc:"External plugins required by this solution" maxItems:"50"`
+
+	// Solutions declares the sub-solutions this solution runs through the
+	// solution provider. The provider's source input names an entry by alias.
+	Solutions []SubSolution `json:"solutions,omitempty" yaml:"solutions,omitempty" doc:"Sub-solutions run through the solution provider, referenced by alias" maxItems:"1000"`
 }
 
-// IsEmpty returns true if the bundle has no includes and no plugins.
+// IsEmpty returns true if the bundle has no includes, plugins, or solutions.
 func (b Bundle) IsEmpty() bool {
-	return len(b.Include) == 0 && len(b.Plugins) == 0
+	return len(b.Include) == 0 && len(b.Plugins) == 0 && len(b.Solutions) == 0
+}
+
+// SubSolution returns the bundle.solutions entry declared under alias.
+func (b Bundle) SubSolution(alias string) (SubSolution, bool) {
+	for _, d := range b.Solutions {
+		if d.Name == alias {
+			return d, true
+		}
+	}
+	return SubSolution{}, false
+}
+
+// SubSolution declares a sub-solution. Name is the alias the solution
+// provider's source input references. Source sets the origin: a remote
+// registry, the locally built copy, or a local path bundled with the parent.
+// Without a Source, Name is a short name resolved through the catalogs.
+type SubSolution struct {
+	// Name is the solution-local alias. For a short-name or built dependency it
+	// is also the catalog artifact name.
+	Name string `json:"name" yaml:"name" doc:"Alias referenced by the solution provider's source input; also the artifact name unless source.artifact is set" example:"greeter" maxLength:"128" pattern:"^[a-z]([a-z0-9-]*[a-z0-9])?$" patternDescription:"lowercase alphanumeric with hyphens, starting with a letter"`
+
+	// Version is an exact version, semver constraint, or "latest". Empty or
+	// "latest" selects the newest stable version. Not allowed with source.path.
+	Version string `json:"version,omitempty" yaml:"version,omitempty" doc:"Exact version, semver constraint, or 'latest'; empty or 'latest' selects the newest stable version (not allowed with source.path)" example:"^1.0.0" maxLength:"50" pattern:"^([~^>=<]*[0-9]|latest$)" patternDescription:"semver version, constraint, or 'latest'"`
+
+	// Source sets the origin. Nil means Name is a short name.
+	Source *DependencySource `json:"source,omitempty" yaml:"source,omitempty" doc:"Origin of the sub-solution: exactly one of registry, built, or path; omit for a short name" required:"false"`
+}
+
+// HasRegistry reports whether the dependency is fetched from a named registry.
+func (d SubSolution) HasRegistry() bool { return d.Source != nil && d.Source.Registry != "" }
+
+// HasBuilt reports whether the dependency is the locally built copy.
+func (d SubSolution) HasBuilt() bool { return d.Source != nil && d.Source.Built }
+
+// HasPath reports whether the dependency is a local file bundled with the parent.
+func (d SubSolution) HasPath() bool { return d.Source != nil && d.Source.Path != "" }
+
+// ArtifactName returns the catalog artifact name: Source.Artifact when set,
+// otherwise Name.
+func (d SubSolution) ArtifactName() string {
+	if d.Source != nil && d.Source.Artifact != "" {
+		return d.Source.Artifact
+	}
+	return d.Name
 }
 
 // PluginDependency declares an external plugin required by a solution.
@@ -232,21 +282,26 @@ type PluginDependency struct {
 	Defaults map[string]*spec.ValueRef `json:"defaults,omitempty" yaml:"defaults,omitempty" doc:"Default input values for this plugin (supports ValueRef)"`
 
 	// Source records the resolved OCI origin (registry/artifact) for this plugin.
-	Source *PluginSource `json:"source,omitempty" yaml:"source,omitempty" doc:"Resolved OCI source (registry and artifact) for this plugin" required:"false"`
+	Source *DependencySource `json:"source,omitempty" yaml:"source,omitempty" doc:"Resolved OCI source (registry and artifact) for this plugin" required:"false"`
 }
 
-// PluginSource records the resolved OCI origin of a sourced plugin dependency.
-// Its presence marks the dependency as sourced (resolved from a remote
-// registry) rather than local (resolved from the local catalog by Name).
-type PluginSource struct {
-	// Registry is the OCI registry and namespace the plugin is fetched from.
-	Registry string `json:"registry,omitempty" yaml:"registry,omitempty" doc:"OCI registry (and namespace) for the plugin source" example:"ghcr.io/oakwood-commons" maxLength:"255" required:"false"`
+// DependencySource is the origin of a declared dependency (bundle.plugins or
+// bundle.solutions). Its presence marks the dependency as sourced rather than
+// a short name resolved through the catalogs.
+type DependencySource struct {
+	// Registry is the OCI registry and namespace the dependency is fetched from.
+	Registry string `json:"registry,omitempty" yaml:"registry,omitempty" doc:"OCI registry (and namespace) the dependency is fetched from" example:"ghcr.io/oakwood-commons" maxLength:"255" required:"false"`
 
 	// Artifact is the OCI artifact (leaf) name within the registry.
-	Artifact string `json:"artifact,omitempty" yaml:"artifact,omitempty" doc:"OCI artifact name for the plugin source (defaults to name when omitted)" example:"scafctl-exec-provider" maxLength:"100" required:"false"`
+	Artifact string `json:"artifact,omitempty" yaml:"artifact,omitempty" doc:"OCI artifact name (defaults to name when omitted)" example:"scafctl-exec-provider" maxLength:"100" required:"false"`
 
-	// Built selects the locally built copy of the plugin from the local catalog.
-	Built bool `json:"built,omitempty" yaml:"built,omitempty" doc:"Resolve the plugin from the locally built copy in the local catalog" required:"false"`
+	// Built selects the locally built copy from the local catalog.
+	Built bool `json:"built,omitempty" yaml:"built,omitempty" doc:"Resolve the locally built copy from the local catalog" required:"false"`
+
+	// Path is a local solution file or directory bundled with the parent,
+	// relative to the parent's bundle root: the solution file's directory, or
+	// the base directory when one is set. Valid for bundle.solutions only.
+	Path string `json:"path,omitempty" yaml:"path,omitempty" doc:"Local solution file or directory bundled with the parent, relative to the solution file's directory (or the base directory when set); bundle.solutions only" example:"./children/helper.yaml" maxLength:"4096" required:"false"`
 }
 
 // HasRegistry reports whether the dependency declares a remote OCI Source. When
@@ -295,6 +350,8 @@ func (p PluginDependency) ValidateSource() error {
 	}
 	hasRegistry := p.Source.Registry != ""
 	switch {
+	case p.Source.Path != "":
+		return fmt.Errorf("plugin %q: source.path is only valid for bundle.solutions: %w", p.Name, ErrInvalidPluginSource)
 	case hasRegistry && p.Source.Built:
 		return fmt.Errorf("plugin %q: source.registry and source.built are mutually exclusive: %w", p.Name, ErrInvalidPluginSource)
 	case !hasRegistry && !p.Source.Built:

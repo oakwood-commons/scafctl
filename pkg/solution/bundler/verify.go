@@ -38,25 +38,55 @@ func (r *VerifyResult) Passed() bool {
 	return len(r.Errors) == 0
 }
 
+// VerifyOption configures VerifyBundle.
+type VerifyOption func(*verifyConfig)
+
+type verifyConfig struct {
+	lock        *LockFile
+	requireLock bool
+}
+
+// WithVerifyLock supplies the artifact's lock. For a solution declaring
+// bundle.solutions, vendored children are verified from it: each entry's
+// vendoredAt must hold the child's document and bundle files, path entries
+// must match their file-set digest, and nothing else may sit under the
+// vendor directory. Without a lock those checks are skipped with a warning,
+// or fail under WithVerifyRequireLock.
+func WithVerifyLock(lock *LockFile) VerifyOption {
+	return func(c *verifyConfig) { c.lock = lock }
+}
+
+// WithVerifyRequireLock makes a missing lock an error for a solution
+// declaring bundle.solutions. Producers use it: an artifact built without a
+// lock cannot run its sub-solutions under the default lock mode.
+func WithVerifyRequireLock() VerifyOption {
+	return func(c *verifyConfig) { c.requireLock = true }
+}
+
 // VerifyBundle performs completeness verification of a solution bundle.
 //
 // It checks:
 //   - Static file paths referenced by providers exist in the bundle
 //   - Glob patterns in bundle.include match at least one bundled file
-//   - Vendored catalog dependencies are present
+//   - Vendored catalog dependencies are present (from the lock for
+//     bundle.solutions, see WithVerifyLock)
 //   - Plugin entries are recorded
 //
 // When bundleData is empty the function checks whether a bundle would be needed
 // and returns warnings if local files, catalog dependencies, or bundle.include
 // patterns are detected.
-func VerifyBundle(ctx context.Context, sol *solution.Solution, bundleData []byte, lgr logr.Logger) (*VerifyResult, error) {
+func VerifyBundle(ctx context.Context, sol *solution.Solution, bundleData []byte, lgr logr.Logger, opts ...VerifyOption) (*VerifyResult, error) {
 	result := &VerifyResult{}
+	cfg := &verifyConfig{}
+	for _, opt := range opts {
+		opt(cfg)
+	}
 
 	if len(bundleData) == 0 {
 		return verifyNoBundleCase(sol, result, lgr)
 	}
 
-	return verifyWithBundle(ctx, sol, bundleData, result, lgr)
+	return verifyWithBundle(ctx, sol, bundleData, result, lgr, cfg)
 }
 
 // verifyNoBundleCase handles verification when no bundle data is present.
@@ -69,21 +99,20 @@ func verifyNoBundleCase(sol *solution.Solution, result *VerifyResult, _ logr.Log
 	// bundle-less solution run from an unrelated CWD (e.g. `package solution -f
 	// path/...` or any `catalog pull`) would discover nothing and emit no
 	// warnings -- letting --strict wrongly succeed on an incomplete artifact.
-	// analyzeProviderInputs is purely spec-based (no filesystem stat), so the
+	// fileReadPaths is purely spec-based (no filesystem stat), so the
 	// warnings are deterministic and independent of the caller's CWD.
-	localFiles, catalogRefs := analyzeProviderInputs(sol)
-	if len(localFiles) > 0 {
-		result.Warnings = append(result.Warnings, fmt.Sprintf("solution references %d local files but has no bundle", len(localFiles)))
+	if n := len(fileReadPaths(sol)); n > 0 {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("solution references %d local files but has no bundle", n))
 	}
-	if len(catalogRefs) > 0 {
-		result.Warnings = append(result.Warnings, fmt.Sprintf("solution references %d catalog dependencies but has no vendored copies", len(catalogRefs)))
+	if n := len(sol.Bundle.Solutions); n > 0 {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("solution declares %d sub-solution(s) but has no bundle", n))
 	}
 	verifyGlobCoverage(sol, &BundleManifest{}, result)
 	return result, nil
 }
 
 // verifyWithBundle extracts bundleData into a temp directory and runs all verification checks.
-func verifyWithBundle(_ context.Context, sol *solution.Solution, bundleData []byte, result *VerifyResult, lgr logr.Logger) (*VerifyResult, error) {
+func verifyWithBundle(_ context.Context, sol *solution.Solution, bundleData []byte, result *VerifyResult, lgr logr.Logger, cfg *verifyConfig) (*VerifyResult, error) {
 	tmpDir, err := os.MkdirTemp("", paths.AppName()+"-verify-*")
 	if err != nil {
 		return nil, fmt.Errorf("creating temp directory: %w", err)
@@ -102,7 +131,13 @@ func verifyWithBundle(_ context.Context, sol *solution.Solution, bundleData []by
 	}
 
 	// Run discovery against the extracted tree.
-	discovery, discErr := DiscoverFiles(sol, tmpDir)
+	var discOpts []DiscoverOption
+	if sol != nil && len(sol.Bundle.Solutions) > 0 {
+		if plan := verifyDeclared(sol, tmpDir, bundledFiles, cfg, result); plan != nil {
+			discOpts = append(discOpts, WithSolutionPlan(plan))
+		}
+	}
+	discovery, discErr := DiscoverFiles(sol, tmpDir, discOpts...)
 	if discErr != nil {
 		lgr.V(1).Info("discovery failed during verify", "error", discErr)
 	} else {
@@ -113,7 +148,6 @@ func verifyWithBundle(_ context.Context, sol *solution.Solution, bundleData []by
 				result.Warnings = append(result.Warnings, ui.String())
 			}
 		}
-		verifyVendoredDeps(discovery, bundledFiles, result)
 
 		// Verify nested sub-solution bundles: check that all files
 		// referenced by sub-solutions are present in the extracted tree.
@@ -157,20 +191,6 @@ func verifyGlobCoverage(sol *solution.Solution, manifest *BundleManifest, result
 			result.Successes = append(result.Successes, fmt.Sprintf("glob:%s", pattern))
 		} else {
 			result.Warnings = append(result.Warnings, fmt.Sprintf("pattern %q matches no bundled files", pattern))
-		}
-	}
-}
-
-// verifyVendoredDeps checks that all discovered catalog dependencies are present in the bundle.
-func verifyVendoredDeps(discovery *DiscoveryResult, bundledFiles map[string]bool, result *VerifyResult) {
-	for _, cr := range discovery.CatalogRefs {
-		if bundledFiles[cr.VendorPath] {
-			result.Successes = append(result.Successes, cr.VendorPath)
-		} else {
-			result.Errors = append(result.Errors, VerifyError{
-				Path:   cr.VendorPath,
-				Reason: "not found in bundle",
-			})
 		}
 	}
 }

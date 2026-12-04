@@ -27,7 +27,7 @@ func TestIntegration_DryRun_NestedSolutions(t *testing.T) {
 		require.Equalf(t, 0, exitCode, "functional suite failed:\nstdout: %s\nstderr: %s", stdout, stderr)
 	})
 
-	t.Run("multi-level dry-run renders indented human output and JSON without executing child actions", func(t *testing.T) {
+	t.Run("dry-run renders each child plan indented in human output and JSON without executing child actions", func(t *testing.T) {
 		t.Parallel()
 		workDir := t.TempDir()
 		suitePath := filepath.Join(projectRoot, "tests/integration/solutions/dryrun-nested/solution.yaml")
@@ -38,10 +38,10 @@ func TestIntegration_DryRun_NestedSolutions(t *testing.T) {
 		require.Equalf(t, 0, tableCode, "human dry-run failed: %s", tableErr)
 		assert.Contains(t, tableOut, "  What if: [deployComponent]")
 		assert.Contains(t, tableOut, "    What if: [prepareConfig]")
-		assert.Contains(t, tableOut, "    What if: [deployGrandchild]")
-		assert.Contains(t, tableOut, "      What if: [finalizeLeaf]")
+		assert.Contains(t, tableOut, "  What if: [deployGrandchild]")
+		assert.Contains(t, tableOut, "    What if: [finalizeLeaf]")
 
-		// Confirm zero files were written to workDir by child or grandchild file actions.
+		// Confirm zero files were written to workDir by either child's file actions.
 		assert.NoFileExists(t, filepath.Join(workDir, "rendered", "child-config.txt"))
 		assert.NoFileExists(t, filepath.Join(workDir, "rendered", "grandchild-leaf.txt"))
 
@@ -53,17 +53,17 @@ func TestIntegration_DryRun_NestedSolutions(t *testing.T) {
 		var report map[string]any
 		require.NoError(t, json.Unmarshal([]byte(jsonOut), &report))
 		assert.Equal(t, true, report["dryRun"])
-		assert.Equal(t, float64(1), report["totalActions"])
+		assert.Equal(t, float64(2), report["totalActions"])
 
 		plan, ok := report["actionPlan"].([]any)
 		require.True(t, ok)
-		require.Len(t, plan, 1)
+		require.Len(t, plan, 2)
 
 		parentAct := plan[0].(map[string]any)
 		assert.Equal(t, "deployComponent", parentAct["name"])
 		children, ok := parentAct["children"].([]any)
 		require.True(t, ok)
-		require.Len(t, children, 2, "explicit child action must stay excluded on bare invocation")
+		require.Len(t, children, 1, "explicit child action must stay excluded on bare invocation")
 
 		prepAct := children[0].(map[string]any)
 		assert.Equal(t, "prepareConfig", prepAct["name"])
@@ -71,7 +71,7 @@ func TestIntegration_DryRun_NestedSolutions(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, "reusable-workflow-header:production", prepInputs["content"])
 
-		grandAct := children[1].(map[string]any)
+		grandAct := plan[1].(map[string]any)
 		assert.Equal(t, "deployGrandchild", grandAct["name"])
 		grandChildren, ok := grandAct["children"].([]any)
 		require.True(t, ok)
@@ -124,6 +124,11 @@ kind: Solution
 metadata:
   name: bundled-dryrun-child
   version: 1.0.0
+bundle:
+  solutions:
+    - name: grand
+      source:
+        path: ./grand/grandchild.yaml
 spec:
   resolvers:
     tmpl:
@@ -158,7 +163,7 @@ spec:
         dependsOn: [explicitDeploy]
         provider: solution
         inputs:
-          source: "./grand/grandchild.yaml"
+          source: grand
 `
 		require.NoError(t, os.WriteFile(filepath.Join(childSrcDir, "solution.yaml"), []byte(childYAML), 0o600))
 
@@ -174,13 +179,17 @@ kind: Solution
 metadata:
   name: catalog-dryrun-parent
   version: 1.0.0
+bundle:
+  solutions:
+    - name: bundled-dryrun-child
+      version: 1.0.0
 spec:
   workflow:
     actions:
       runBundled:
         provider: solution
         inputs:
-          source: "bundled-dryrun-child@1.0.0"
+          source: bundled-dryrun-child
           actions:
             - explicitChain
 `
@@ -219,52 +228,35 @@ spec:
 		assert.Equal(t, evalWorkDir, evalGotCwd, "3rd-level bundled grandchild __cwd must match caller workDir")
 	})
 
-	t.Run("propagateErrors false reports load error on entry while propagateErrors true fails dry-run", func(t *testing.T) {
+	t.Run("missing child fails dry-run up front regardless of propagateErrors", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 
-		tolerantPath := filepath.Join(dir, "tolerant.yaml")
-		tolerantYAML := `apiVersion: scafctl.io/v1
+		for _, propagate := range []string{"false", "true"} {
+			path := filepath.Join(dir, "parent-"+propagate+".yaml")
+			doc := `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
-  name: dryrun-tolerant
+  name: dryrun-missing
   version: 1.0.0
+bundle:
+  solutions:
+    - name: missing-child
+      source:
+        path: ./missing-child.yaml
 spec:
   workflow:
     actions:
       missingSub:
         provider: solution
         inputs:
-          source: "./missing-child.yaml"
-          propagateErrors: false
-`
-		require.NoError(t, os.WriteFile(tolerantPath, []byte(tolerantYAML), 0o600))
+          source: missing-child
+          propagateErrors: ` + propagate + "\n"
+			require.NoError(t, os.WriteFile(path, []byte(doc), 0o600))
 
-		stdout, stderr, code := runScafctlInDir(t, dir, "run", "solution", "-f", tolerantPath, "--dry-run")
-		require.Equalf(t, 0, code, "tolerant dry-run should succeed: %s", stderr)
-		assert.Contains(t, stdout, "[missingSub]")
-		assert.Contains(t, stdout, "failed to load")
-		assert.Contains(t, stdout, "Warnings:")
-
-		strictPath := filepath.Join(dir, "strict.yaml")
-		strictYAML := `apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: dryrun-strict
-  version: 1.0.0
-spec:
-  workflow:
-    actions:
-      missingSub:
-        provider: solution
-        inputs:
-          source: "./missing-child.yaml"
-          propagateErrors: true
-`
-		require.NoError(t, os.WriteFile(strictPath, []byte(strictYAML), 0o600))
-
-		_, strictErr, strictCode := runScafctlInDir(t, dir, "run", "solution", "-f", strictPath, "--dry-run")
-		assert.NotEqual(t, 0, strictCode)
-		assert.Contains(t, strictErr, "failed to load")
+			_, stderr, code := runScafctlInDir(t, dir, "run", "solution", "-f", path, "--dry-run")
+			assert.NotEqualf(t, 0, code, "propagateErrors: %s", propagate)
+			assert.Containsf(t, stderr, `sub-solution missing-child: source.path "./missing-child.yaml" does not exist`, "propagateErrors: %s", propagate)
+		}
 	})
 }

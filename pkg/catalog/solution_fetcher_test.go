@@ -409,24 +409,110 @@ func (b brokenLocal) fetchSolution(context.Context, Reference) (*SolutionParts, 
 	return nil, b.err
 }
 
-func TestSolutionFetcher_FetchSolution_BareLocalFailureIsNotMasked(t *testing.T) {
+func TestSolutionFetcher_FetchSolution_BareLocalFailureHalts(t *testing.T) {
 	t.Parallel()
 
 	const remoteA = "registry.example.com/a"
 	errCorrupt := errors.New("corrupt blob")
-	remote, pulls := servingRemote(t, contentLayer("solution: from-a"))
-	remote.findFunc = latestIs("1.0.0")
 
-	f := &SolutionFetcher{
-		local:          brokenLocal{err: errCorrupt},
-		remotes:        map[string]remoteSource{remoteA: remote},
-		defaultCatalog: remoteA,
+	tests := []struct {
+		name string
+		opts []SolutionFetcherOption
+	}{
+		{name: "strict (default)"},
+		{name: "best-effort", opts: []SolutionFetcherOption{WithSolutionChainMode(ChainModeBestEffort)}},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	parts, err := f.FetchSolution(t.Context(), solutionRef("demo", "1.0.0"))
-	require.ErrorIs(t, err, errCorrupt)
-	assert.Nil(t, parts)
-	assert.Empty(t, *pulls, "a local failure other than not-found must not fall through to the remote")
+			remote, pulls := servingRemote(t, contentLayer("solution: from-a"))
+			remote.id = remoteA
+			f := NewSolutionFetcher(brokenLocal{localSource: NewLocalSolutionStore(newTestCatalog(t)), err: errCorrupt},
+				remoteA, []SolutionRemote{remote}, tt.opts...)
+
+			parts, err := f.FetchSolution(t.Context(), solutionRef("demo", "1.0.0"))
+			require.Error(t, err)
+			assert.Nil(t, parts)
+			assert.ErrorIs(t, err, errCorrupt)
+			assert.Contains(t, err.Error(), "from built")
+			assert.Empty(t, *pulls, "a failing local build must not fall through to a same-named remote solution")
+		})
+	}
+}
+
+func TestSolutionFetcher_FetchSolution_ChainMode(t *testing.T) {
+	t.Parallel()
+
+	const (
+		remoteA = "registry.example.com/a"
+		remoteB = "registry.example.com/b"
+	)
+	errBroken := errors.New("manifest unreadable")
+	order := WithSearchOrder(SearchRemote(remoteA), SearchRemote(remoteB))
+
+	tests := []struct {
+		name        string
+		fetcherOpts []SolutionFetcherOption
+		fetchOpts   []FetchOption
+		wantServed  bool
+	}{
+		{name: "default is strict"},
+		{name: "fetcher best-effort", fetcherOpts: []SolutionFetcherOption{WithSolutionChainMode(ChainModeBestEffort)}, wantServed: true},
+		{name: "per-fetch best-effort", fetchOpts: []FetchOption{WithChainMode(ChainModeBestEffort)}, wantServed: true},
+		{
+			name:        "per-fetch strict overrides fetcher best-effort",
+			fetcherOpts: []SolutionFetcherOption{WithSolutionChainMode(ChainModeBestEffort)},
+			fetchOpts:   []FetchOption{WithChainMode(ChainModeStrict)},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			pullerA, _ := servingRemote(t, contentLayer("solution: from-a"))
+			pullerA.id = remoteA
+			pullerA.pullFunc = func(context.Context, Reference, oras.Target, string) (ocispec.Descriptor, error) {
+				return ocispec.Descriptor{}, errBroken
+			}
+			pullerB, pullsB := servingRemote(t, contentLayer("solution: from-b"))
+			pullerB.id = remoteB
+
+			f := NewSolutionFetcher(NewLocalSolutionStore(newTestCatalog(t)), "", []SolutionRemote{pullerA, pullerB}, tt.fetcherOpts...)
+			parts, err := f.FetchSolution(t.Context(), solutionRef("demo", "1.0.0"), append([]FetchOption{order}, tt.fetchOpts...)...)
+			if tt.wantServed {
+				require.NoError(t, err)
+				assert.Equal(t, "solution: from-b", string(parts.Content))
+				return
+			}
+			require.ErrorIs(t, err, errBroken)
+			assert.Empty(t, *pullsB, "strict mode must not consult a lower-priority remote after a failure")
+		})
+	}
+}
+
+func TestSolutionFetcher_FetchSolution_BestEffortHaltsOnCanceledContext(t *testing.T) {
+	t.Parallel()
+
+	const (
+		remoteA = "registry.example.com/a"
+		remoteB = "registry.example.com/b"
+	)
+	ctx, cancel := context.WithCancel(t.Context())
+	pullerA, _ := servingRemote(t, contentLayer("solution: from-a"))
+	pullerA.id = remoteA
+	pullerA.pullFunc = func(context.Context, Reference, oras.Target, string) (ocispec.Descriptor, error) {
+		cancel()
+		return ocispec.Descriptor{}, context.Canceled
+	}
+	pullerB, pullsB := servingRemote(t, contentLayer("solution: from-b"))
+	pullerB.id = remoteB
+
+	f := NewSolutionFetcher(NewLocalSolutionStore(newTestCatalog(t)), "", []SolutionRemote{pullerA, pullerB},
+		WithSolutionChainMode(ChainModeBestEffort))
+	_, err := f.FetchSolution(ctx, solutionRef("demo", "1.0.0"), WithSearchOrder(SearchRemote(remoteA), SearchRemote(remoteB)))
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, *pullsB)
 }
 
 func TestSolutionFetcher_FetchSolution_NoDefaultCatalog(t *testing.T) {
@@ -473,7 +559,7 @@ func TestSolutionFetcher_FetchSolution_NoDefaultCatalog(t *testing.T) {
 				assert.Equal(t, tt.want, string(parts.Content))
 			} else {
 				require.Error(t, err)
-				assert.Contains(t, err.Error(), "no default catalog is configured")
+				assert.Contains(t, err.Error(), `not found in catalog "local"`)
 				assert.ErrorIs(t, err, ErrArtifactNotFound)
 			}
 			assert.Empty(t, *pulls)
@@ -538,9 +624,9 @@ func TestSolutionFetcher_FetchSolution(t *testing.T) {
 			pullerB, pullsB := servingRemote(t, contentLayer("solution: from-b"))
 
 			f := &SolutionFetcher{
-				local:          &LocalSolutionStore{local: local},
-				remotes:        map[string]remoteSource{remoteA: pullerA, remoteB: pullerB},
-				defaultCatalog: remoteA,
+				local:       &LocalSolutionStore{local: local},
+				remotes:     map[string]remoteSource{remoteA: pullerA, remoteB: pullerB},
+				searchOrder: defaultSearchOrder(remoteA),
 			}
 
 			parts, err := f.FetchSolution(ctx, tt.ref)
@@ -772,9 +858,9 @@ func TestSolutionFetcher_FetchSolution_Unversioned(t *testing.T) {
 			remote.findFunc = tt.find
 
 			f := &SolutionFetcher{
-				local:          NewLocalSolutionStore(local),
-				remotes:        map[string]remoteSource{remoteB: remote},
-				defaultCatalog: remoteB,
+				local:       NewLocalSolutionStore(local),
+				remotes:     map[string]remoteSource{remoteB: remote},
+				searchOrder: defaultSearchOrder(remoteB),
 			}
 
 			parts, err := f.FetchSolution(ctx, tt.ref)
@@ -962,9 +1048,9 @@ func TestSolutionFetcher_FetchSolution_VersionConstraint(t *testing.T) {
 			remote.findFunc = tt.find
 
 			f := &SolutionFetcher{
-				local:          NewLocalSolutionStore(local),
-				remotes:        map[string]remoteSource{remoteB: remote},
-				defaultCatalog: remoteB,
+				local:       NewLocalSolutionStore(local),
+				remotes:     map[string]remoteSource{remoteB: remote},
+				searchOrder: defaultSearchOrder(remoteB),
 			}
 
 			parts, err := f.FetchSolution(ctx, tt.ref, WithVersionConstraint(tt.constraint))
@@ -1075,9 +1161,9 @@ func TestSolutionFetcher_FetchSolution_CachesUnderPulledRemote(t *testing.T) {
 	pullerA, pullsA := servingRemote(t, contentLayer("solution: from-a"))
 	pullerB, pullsB := servingRemote(t, contentLayer("solution: from-b"))
 	f := &SolutionFetcher{
-		local:          &LocalSolutionStore{local: local},
-		remotes:        map[string]remoteSource{remoteA: pullerA, remoteB: pullerB},
-		defaultCatalog: remoteA,
+		local:       &LocalSolutionStore{local: local},
+		remotes:     map[string]remoteSource{remoteA: pullerA, remoteB: pullerB},
+		searchOrder: defaultSearchOrder(remoteA),
 	}
 
 	ref := solutionRef("demo", "1.0.0")
@@ -1109,16 +1195,326 @@ func TestNewSolutionFetcher(t *testing.T) {
 
 	f := NewSolutionFetcher(local, "registry.example.com/a", remotes)
 	assert.Same(t, local, f.local)
-	assert.Equal(t, "registry.example.com/a", f.defaultCatalog)
+	assert.Equal(t, []SearchSource{SearchBuilt(), SearchRemote("registry.example.com/a")}, f.searchOrder)
 	assert.Len(t, f.remotes, 2)
 	assert.Contains(t, f.remotes, "registry.example.com/a")
 	assert.Contains(t, f.remotes, "registry.example.com/b")
 	assert.Nil(t, f.newRemote)
 
 	factory := func(context.Context, string) (SolutionRemote, error) { return nil, errors.New("unused") }
-	f = NewSolutionFetcher(local, "registry.example.com/a", nil, WithRemoteFactory(factory))
+	f = NewSolutionFetcher(local, "", nil, WithRemoteFactory(factory))
+	assert.Equal(t, []SearchSource{SearchBuilt()}, f.searchOrder, "no default catalog searches local builds only")
 	assert.Empty(t, f.remotes)
 	assert.NotNil(t, f.newRemote)
+}
+
+func TestSearchSource_String(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "built", SearchBuilt().String())
+	assert.Equal(t, "remote:registry.example.com/a", SearchRemote("registry.example.com/a").String())
+}
+
+func TestSolutionFetcher_FetchSolution_SearchOrder(t *testing.T) {
+	t.Parallel()
+
+	const (
+		remoteA = "registry.example.com/a"
+		remoteB = "registry.example.com/b"
+	)
+	bare := solutionRef("demo", "1.0.0")
+	fromB := sanitizeRefForRemote(bare, remoteB)
+	built := sanitizeRefForBuilt(bare)
+	errDial := errors.New("dial tcp: connection refused")
+
+	// remoteA's pull outcome.
+	const (
+		aServes = iota
+		aMissing
+		aUnreachable
+		aBroken
+	)
+	errBroken := errors.New("manifest unreadable")
+	bestEffort := ChainModeBestEffort
+
+	tests := []struct {
+		name       string
+		ref        Reference
+		order      []SearchSource // nil: no WithSearchOrder
+		mode       *ChainMode     // nil: no WithChainMode (strict)
+		seedBuilt  bool
+		remoteA    int
+		bMissing   bool
+		want       string
+		wantRemote string
+		wantBuilt  bool
+		wantPullsA int
+		wantPullsB int
+		wantErrIs  error
+		wantErr    string
+	}{
+		{
+			name:      "no option uses the default order",
+			ref:       bare,
+			seedBuilt: true,
+			want:      "solution: built",
+			wantBuilt: true,
+		},
+		{
+			name:       "remote-only order skips the local build",
+			ref:        bare,
+			order:      []SearchSource{SearchRemote(remoteA), SearchRemote(remoteB)},
+			seedBuilt:  true,
+			want:       "solution: from-a",
+			wantRemote: remoteA,
+			wantPullsA: 1,
+		},
+		{
+			name:       "first remote wins",
+			ref:        bare,
+			order:      []SearchSource{SearchRemote(remoteB), SearchRemote(remoteA)},
+			want:       "solution: from-b",
+			wantRemote: remoteB,
+			wantPullsB: 1,
+		},
+		{
+			name:       "missing remote falls through to the next",
+			ref:        bare,
+			order:      []SearchSource{SearchRemote(remoteA), SearchRemote(remoteB)},
+			remoteA:    aMissing,
+			want:       "solution: from-b",
+			wantRemote: remoteB,
+			wantPullsA: 1,
+			wantPullsB: 1,
+		},
+		{
+			name:       "strict: unreachable remote stops the search",
+			ref:        bare,
+			order:      []SearchSource{SearchRemote(remoteA), SearchRemote(remoteB)},
+			remoteA:    aUnreachable,
+			wantErrIs:  ErrCatalogUnreachable,
+			wantErr:    "from remote:" + remoteA,
+			wantPullsA: 1,
+		},
+		{
+			name:       "strict: failing remote stops the search",
+			ref:        bare,
+			order:      []SearchSource{SearchRemote(remoteA), SearchRemote(remoteB)},
+			remoteA:    aBroken,
+			wantErrIs:  errBroken,
+			wantErr:    "from remote:" + remoteA,
+			wantPullsA: 1,
+		},
+		{
+			name:       "best-effort: unreachable remote falls through to the next",
+			ref:        bare,
+			order:      []SearchSource{SearchRemote(remoteA), SearchRemote(remoteB)},
+			mode:       &bestEffort,
+			remoteA:    aUnreachable,
+			want:       "solution: from-b",
+			wantRemote: remoteB,
+			wantPullsA: 1,
+			wantPullsB: 1,
+		},
+		{
+			name:       "best-effort: failing remote falls through to the next",
+			ref:        bare,
+			order:      []SearchSource{SearchRemote(remoteA), SearchRemote(remoteB)},
+			mode:       &bestEffort,
+			remoteA:    aBroken,
+			want:       "solution: from-b",
+			wantRemote: remoteB,
+			wantPullsA: 1,
+			wantPullsB: 1,
+		},
+		{
+			name:       "remote before build wins over the build",
+			ref:        bare,
+			order:      []SearchSource{SearchRemote(remoteA), SearchBuilt()},
+			seedBuilt:  true,
+			want:       "solution: from-a",
+			wantRemote: remoteA,
+			wantPullsA: 1,
+		},
+		{
+			name:       "build after a missing remote is served",
+			ref:        bare,
+			order:      []SearchSource{SearchRemote(remoteA), SearchBuilt()},
+			seedBuilt:  true,
+			remoteA:    aMissing,
+			want:       "solution: built",
+			wantBuilt:  true,
+			wantPullsA: 1,
+		},
+		{
+			name:      "built-only order never touches a remote",
+			ref:       bare,
+			order:     []SearchSource{SearchBuilt()},
+			wantErrIs: ErrArtifactNotFound,
+			wantErr:   `not found in catalog "local"`,
+		},
+		{
+			name:      "empty order searches nothing",
+			ref:       bare,
+			order:     []SearchSource{},
+			seedBuilt: true,
+			wantErrIs: ErrArtifactNotFound,
+			wantErr:   "not found in any catalog",
+		},
+		{
+			name:       "every source missing is not found",
+			ref:        bare,
+			order:      []SearchSource{SearchRemote(remoteA), SearchRemote(remoteB), SearchBuilt()},
+			remoteA:    aMissing,
+			bMissing:   true,
+			wantErrIs:  ErrArtifactNotFound,
+			wantErr:    "not found in any catalog",
+			wantPullsA: 1,
+			wantPullsB: 1,
+		},
+		{
+			name:       "best-effort: unreachable source is reported apart from not-found",
+			ref:        bare,
+			order:      []SearchSource{SearchRemote(remoteA), SearchRemote(remoteB)},
+			mode:       &bestEffort,
+			remoteA:    aUnreachable,
+			bMissing:   true,
+			wantErrIs:  ErrCatalogUnreachable,
+			wantErr:    "unavailable: remote:" + remoteA + "; not found in remote:" + remoteB,
+			wantPullsA: 1,
+			wantPullsB: 1,
+		},
+		{
+			name:       "best-effort: other failure is surfaced",
+			ref:        bare,
+			order:      []SearchSource{SearchRemote(remoteA), SearchRemote(remoteB)},
+			mode:       &bestEffort,
+			remoteA:    aBroken,
+			bMissing:   true,
+			wantErrIs:  errBroken,
+			wantErr:    "failed in remote:" + remoteA,
+			wantPullsA: 1,
+			wantPullsB: 1,
+		},
+		{
+			name:    "invalid source fails",
+			ref:     bare,
+			order:   []SearchSource{{}, SearchRemote(remoteA)},
+			wantErr: "search source is unset",
+		},
+		{
+			name:    "best-effort: invalid source fails",
+			ref:     bare,
+			order:   []SearchSource{{}, SearchRemote(remoteA)},
+			mode:    &bestEffort,
+			wantErr: "search source is unset",
+		},
+		{
+			name:       "remote ref ignores the order",
+			ref:        fromB,
+			order:      []SearchSource{SearchRemote(remoteA)},
+			want:       "solution: from-b",
+			wantRemote: remoteB,
+			wantPullsB: 1,
+		},
+		{
+			name:      "built ref ignores the order",
+			ref:       built,
+			order:     []SearchSource{SearchRemote(remoteA)},
+			seedBuilt: true,
+			want:      "solution: built",
+			wantBuilt: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+
+			local := newTestCatalog(t)
+			if tt.seedBuilt {
+				seedLocal(t, local, built, "solution: built")
+			}
+
+			pullerA, pullsA := servingRemote(t, contentLayer("solution: from-a"))
+			pullerA.id = remoteA
+			if tt.remoteA != aServes {
+				var errA error
+				switch tt.remoteA {
+				case aMissing:
+					errA = &ArtifactNotFoundError{Reference: sanitizeRefForRemote(bare, remoteA), Catalog: remoteA}
+				case aUnreachable:
+					errA = &UnreachableError{Catalog: remoteA, Cause: errDial}
+				case aBroken:
+					errA = errBroken
+				}
+				pullerA.pullFunc = func(_ context.Context, ref Reference, _ oras.Target, _ string) (ocispec.Descriptor, error) {
+					*pullsA = append(*pullsA, ref)
+					return ocispec.Descriptor{}, errA
+				}
+			}
+			pullerB, pullsB := servingRemote(t, contentLayer("solution: from-b"))
+			pullerB.id = remoteB
+			if tt.bMissing {
+				pullerB.pullFunc = func(_ context.Context, ref Reference, _ oras.Target, _ string) (ocispec.Descriptor, error) {
+					*pullsB = append(*pullsB, ref)
+					return ocispec.Descriptor{}, &ArtifactNotFoundError{Reference: ref, Catalog: remoteB}
+				}
+			}
+
+			// Default order is built, then remoteA.
+			f := NewSolutionFetcher(NewLocalSolutionStore(local), remoteA, []SolutionRemote{pullerA, pullerB})
+
+			var opts []FetchOption
+			if tt.order != nil {
+				opts = append(opts, WithSearchOrder(tt.order...))
+			}
+			if tt.mode != nil {
+				opts = append(opts, WithChainMode(*tt.mode))
+			}
+			parts, err := f.FetchSolution(ctx, tt.ref, opts...)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Nil(t, parts)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				if tt.wantErrIs != nil {
+					assert.ErrorIs(t, err, tt.wantErrIs)
+				}
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, string(parts.Content))
+				assert.Equal(t, tt.wantRemote, parts.Ref.Remote)
+				assert.Equal(t, tt.wantBuilt, parts.Ref.Built)
+			}
+			assert.Len(t, *pullsA, tt.wantPullsA, "pulls from %s", remoteA)
+			assert.Len(t, *pullsB, tt.wantPullsB, "pulls from %s", remoteB)
+		})
+	}
+}
+
+func TestSolutionFetcher_FetchSolution_SearchOrderIsPerFetch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	const remoteA = "registry.example.com/a"
+	bare := solutionRef("demo", "1.0.0")
+	local := newTestCatalog(t)
+	seedLocal(t, local, sanitizeRefForBuilt(bare), "solution: built")
+	remote, pulls := servingRemote(t, contentLayer("solution: from-a"))
+	remote.id = remoteA
+
+	f := NewSolutionFetcher(NewLocalSolutionStore(local), remoteA, []SolutionRemote{remote})
+
+	// The override pulls from the remote but does not cache, so the next
+	// default-order fetch can only be served by the local build.
+	parts, err := f.FetchSolution(ctx, bare, WithSearchOrder(SearchRemote(remoteA)), WithNoCache())
+	require.NoError(t, err)
+	assert.Equal(t, "solution: from-a", string(parts.Content))
+
+	parts, err = f.FetchSolution(ctx, bare)
+	require.NoError(t, err)
+	assert.Equal(t, "solution: built", string(parts.Content), "an override must not change the fetcher's default")
+	assert.Len(t, *pulls, 1)
 }
 
 func BenchmarkSolutionFetcher_FetchSolution(b *testing.B) {
@@ -1143,16 +1539,22 @@ func BenchmarkSolutionFetcher_FetchSolution(b *testing.B) {
 	benchmarks := []struct {
 		name string
 		ref  Reference
+		opts []FetchOption
 	}{
 		{name: "pinned cache hit", ref: pinned},
 		{name: "unversioned cache hit", ref: Reference{Kind: ArtifactKindSolution, Name: "demo", Remote: remoteID}},
+		{
+			name: "bare ref searched past a missing build",
+			ref:  solutionRef("demo", "1.0.0"),
+			opts: []FetchOption{WithSearchOrder(SearchBuilt(), SearchRemote(remoteID))},
+		},
 	}
 	for _, bm := range benchmarks {
 		b.Run(bm.name, func(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
-				if _, err := f.FetchSolution(ctx, bm.ref); err != nil {
+				if _, err := f.FetchSolution(ctx, bm.ref, bm.opts...); err != nil {
 					b.Fatal(err)
 				}
 			}

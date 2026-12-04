@@ -477,44 +477,40 @@ func TestPrintDryRunOutput_StaticFiles(t *testing.T) {
 	assert.Contains(t, output, "3 bundled file(s)")
 }
 
-func TestPrintDryRunOutput_CatalogRefs(t *testing.T) {
+func TestPrintDryRunOutput_SubSolutions(t *testing.T) {
 	t.Parallel()
 
-	var buf bytes.Buffer
-	ioStreams := terminal.NewIOStreams(nil, &buf, &buf, false)
-	w := writer.New(ioStreams, settings.NewCliParams())
-
-	discovery := &bundler.DiscoveryResult{
-		CatalogRefs: []bundler.CatalogRefEntry{
-			{Ref: "my-dep@1.0.0", VendorPath: ".vendor/my-dep"},
-		},
+	sol := &solution.Solution{}
+	sol.Bundle.Solutions = []solution.SubSolution{
+		{Name: "dep", Version: "^1.0.0"},
+		{Name: "remote", Version: "2.0.0", Source: &solution.DependencySource{Registry: "ghcr.io/acme", Artifact: "remote-sol"}},
+		{Name: "local", Source: &solution.DependencySource{Path: "./children/local.yaml"}},
 	}
 
-	printDryRunOutput(w, dryRunView{file: "solution.yaml", solution: &solution.Solution{}, discovery: discovery})
-
-	output := buf.String()
-	assert.Contains(t, output, "my-dep@1.0.0")
-	assert.Contains(t, output, ".vendor/my-dep")
-	assert.Contains(t, output, "1 vendored dependency")
-}
-
-func TestPrintDryRunOutput_CatalogRefsNotVendored(t *testing.T) {
-	t.Parallel()
-
-	var buf bytes.Buffer
-	ioStreams := terminal.NewIOStreams(nil, &buf, &buf, false)
-	w := writer.New(ioStreams, settings.NewCliParams())
-
-	discovery := &bundler.DiscoveryResult{
-		CatalogRefs: []bundler.CatalogRefEntry{
-			{Ref: "dep@2.0.0", VendorPath: ".vendor/dep"},
-		},
+	tests := []struct {
+		name     string
+		noVendor bool
+		header   string
+	}{
+		{name: "vendored", header: "Sub-solutions:"},
+		{name: "not vendored", noVendor: true, header: "Sub-solutions (not vendored):"},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var buf bytes.Buffer
+			w := writer.New(terminal.NewIOStreams(nil, &buf, &buf, false), settings.NewCliParams())
 
-	printDryRunOutput(w, dryRunView{file: "solution.yaml", solution: &solution.Solution{}, discovery: discovery, noVendor: true})
+			printDryRunOutput(w, dryRunView{file: "solution.yaml", solution: sol, discovery: &bundler.DiscoveryResult{}, noVendor: tt.noVendor})
 
-	output := buf.String()
-	assert.Contains(t, output, "not vendored")
+			output := buf.String()
+			assert.Contains(t, output, tt.header)
+			assert.Contains(t, output, "dep (short-name)        dep ^1.0.0")
+			assert.Contains(t, output, "remote (registry)        ghcr.io/acme/remote-sol 2.0.0")
+			assert.Contains(t, output, "local (path)        ./children/local.yaml")
+			assert.Contains(t, output, "+ 3 sub-solution(s)")
+		})
+	}
 }
 
 func TestPrintDryRunOutput_ComposedFiles(t *testing.T) {

@@ -5,6 +5,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/Masterminds/semver/v3"
@@ -21,10 +22,41 @@ const stagingTag = "staged"
 // SolutionFetcher fetches solution artifacts from the local catalog, falling
 // back to a remote catalog and caching what it pulls locally.
 type SolutionFetcher struct {
-	local          localSource
-	remotes        map[string]remoteSource // keyed by remote CanonicalID
-	defaultCatalog string
-	newRemote      RemoteFactory // nil: unconfigured remotes are an error
+	local       localSource
+	remotes     map[string]remoteSource // keyed by remote CanonicalID
+	searchOrder []SearchSource          // default order for refs naming no origin
+	newRemote   RemoteFactory           // nil: unconfigured remotes are an error
+	mode        ChainMode               // zero value: ChainModeStrict
+}
+
+// SearchSource is one place a ref naming no origin is looked up. Construct it
+// with SearchBuilt or SearchRemote.
+type SearchSource struct {
+	sel SourceSelector
+}
+
+// SearchBuilt searches artifacts built into the local catalog.
+func SearchBuilt() SearchSource {
+	return SearchSource{sel: SourceSelector{Kind: SourceBuilt}}
+}
+
+// SearchRemote searches the remote catalog with the given canonical ID
+// ("registry[/repository]"), including that remote's locally cached copies.
+func SearchRemote(remoteID string) SearchSource {
+	return SearchSource{sel: SourceSelector{Kind: SourceRemote, Remote: remoteID}}
+}
+
+// String implements fmt.Stringer (e.g. "built", "remote:ghcr.io/acme").
+func (s SearchSource) String() string { return s.sel.String() }
+
+// defaultSearchOrder is the search order for refs naming no origin when a
+// fetch does not override it: local builds first, then defaultCatalog when set.
+func defaultSearchOrder(defaultCatalog string) []SearchSource {
+	order := []SearchSource{SearchBuilt()}
+	if defaultCatalog != "" {
+		order = append(order, SearchRemote(defaultCatalog))
+	}
+	return order
 }
 
 // remoteSource is a remote catalog the fetcher can resolve versions in and
@@ -55,14 +87,27 @@ func WithRemoteFactory(fn RemoteFactory) SolutionFetcherOption {
 	return func(f *SolutionFetcher) { f.newRemote = fn }
 }
 
+// WithSolutionChainMode sets how a ref naming no origin moves past a source
+// that fails. ChainModeStrict (the default) moves on only when the source
+// reports the artifact not found, so a corrupt local build or an unreachable
+// or unauthorized higher-priority remote is never masked by a later source
+// also moves on past a remote that fails (but never past a failing local
+// build)t content under the same name. ChainModeBestEffort
+// moves on past any error. A fetch can override it with WithChainMode.
+func WithSolutionChainMode(mode ChainMode) SolutionFetcherOption {
+	return func(f *SolutionFetcher) { f.mode = mode }
+}
+
 // NewSolutionFetcher returns a fetcher over local and remotes. defaultCatalog
-// is the CanonicalID of the remote used when a reference names no origin.
+// is the CanonicalID of the remote searched, after local builds, when a
+// reference names no origin; when empty only local builds are searched. A
+// fetch can replace that order with WithSearchOrder.
 func NewSolutionFetcher(local localSource, defaultCatalog string, remotes []SolutionRemote, opts ...SolutionFetcherOption) *SolutionFetcher {
 	m := make(map[string]remoteSource, len(remotes))
 	for _, r := range remotes {
 		m[r.CanonicalID()] = r
 	}
-	f := &SolutionFetcher{local: local, remotes: m, defaultCatalog: defaultCatalog}
+	f := &SolutionFetcher{local: local, remotes: m, searchOrder: defaultSearchOrder(defaultCatalog)}
 	for _, opt := range opts {
 		opt(f)
 	}
@@ -127,8 +172,28 @@ func sanitizeRefForRemote(ref Reference, remoteID string) Reference {
 type FetchOption func(*fetchOptions)
 
 type fetchOptions struct {
-	constraint string
-	noCache    bool
+	constraint  string
+	noCache     bool
+	searchOrder []SearchSource // nil: the fetcher's default order
+	mode        *ChainMode     // nil: the fetcher's mode
+}
+
+// WithSearchOrder replaces, for this fetch, the sources searched for a ref
+// naming no origin. Sources are tried in order and the first one that serves
+// the artifact wins; versions are never merged across sources. Whether a
+// failing source is skipped depends on the chain mode (see
+// WithSolutionChainMode); when every source is skipped their errors are
+// aggregated. Refs naming an origin (Built or Remote) ignore it.
+func WithSearchOrder(sources ...SearchSource) FetchOption {
+	return func(o *fetchOptions) {
+		o.searchOrder = append(make([]SearchSource, 0, len(sources)), sources...)
+	}
+}
+
+// WithChainMode overrides, for this fetch, the fetcher's chain mode (see
+// WithSolutionChainMode).
+func WithChainMode(mode ChainMode) FetchOption {
+	return func(o *fetchOptions) { o.mode = &mode }
 }
 
 // WithVersionConstraint selects the newest version satisfying a semver
@@ -176,8 +241,10 @@ func (o fetchOptions) validate(ref Reference) error {
 // FetchSolution returns the parts of the solution ref points at. Built refs
 // are served from the local catalog only; refs naming a remote are served
 // from the local cache of that remote, then the remote itself. Refs naming
-// neither try a local build first, then the default remote. A ref that is
-// both built and names a remote is contradictory and rejected.
+// neither are searched in the fetcher's search order (a local build first,
+// then the default remote), or the order given by WithSearchOrder; by default
+// only a not-found result moves the search on (see WithSolutionChainMode). A
+// ref that is both built and names a remote is contradictory and rejected.
 //
 // WithVersionConstraint narrows an unversioned ref to the newest version
 // satisfying the constraint, in whichever origin the ref resolves to.
@@ -202,7 +269,7 @@ func (f *SolutionFetcher) FetchSolution(ctx context.Context, ref Reference, opts
 	case ref.Remote != "": // fetch from the named remote, caching locally
 		return f.fetchRemote(ctx, sanitizeRefForRemote(ref, ref.Remote), o.constraint, o.noCache)
 	default:
-		return f.fetchBare(ctx, ref, o.constraint, o.noCache)
+		return f.fetchBare(ctx, ref, o)
 	}
 }
 
@@ -224,30 +291,71 @@ func (f *SolutionFetcher) fetchBuilt(ctx context.Context, ref Reference, constra
 	return f.local.fetchSolution(ctx, ref)
 }
 
-// fetchBare serves a ref naming no origin. A local build wins outright, even
-// when the default remote offers a newer version; the default remote is only
-// consulted when no local build exists (or, with a constraint, none matches).
-// Any other local failure (corrupt store, unreadable blob) is returned rather
-// than masked by a remote copy that may differ from the build. With no default
-// remote the lookup stops there rather than searching other remotes.
+// fetchBare serves a ref naming no origin from the first source in the search
+// order (the per-fetch override, else the fetcher's default) that serves it.
+// In ChainModeStrict a source moves the search on only when it reports the
+// artifact not found (including no version matching the constraint); any
+// other error stops the search. ChainModeBestEffort also moves on past a
+// remote that fails, but a failing local build, an invalid query or reference,
+// an ambiguous match, and a canceled context still stop it. When every source
+// is skipped their errors are aggregated. An invalid search source always
+// fails.
 //
-// TODO: decide whether a matching local build should still win when the
-// default remote offers a newer version that also satisfies the constraint
-// (today: local wins, matching the unconstrained behavior).
-func (f *SolutionFetcher) fetchBare(ctx context.Context, ref Reference, constraint string, noCache bool) (*SolutionParts, error) {
-	parts, err := f.fetchBuilt(ctx, sanitizeRefForBuilt(ref), constraint)
-	if err == nil {
-		return parts, nil
+// TODO: decide whether a matching local build should still win when a later
+// remote offers a newer version that also satisfies the constraint (today:
+// the first source wins, matching the unconstrained behavior).
+func (f *SolutionFetcher) fetchBare(ctx context.Context, ref Reference, o fetchOptions) (*SolutionParts, error) {
+	order := f.searchOrder
+	if o.searchOrder != nil {
+		order = o.searchOrder
+	}
+	mode := f.mode
+	if o.mode != nil {
+		mode = *o.mode
 	}
 
-	if !IsNotFound(err) {
-		return nil, err
+	lgr := logger.FromContext(ctx)
+	outcomes := make([]catalogOutcome, 0, len(order))
+	for _, src := range order {
+		var parts *SolutionParts
+		var err error
+		switch src.sel.Kind {
+		case SourceBuilt:
+			parts, err = f.fetchBuilt(ctx, sanitizeRefForBuilt(ref), o.constraint)
+		case SourceRemote:
+			parts, err = f.fetchRemote(ctx, sanitizeRefForRemote(ref, src.sel.Remote), o.constraint, o.noCache)
+		case SourceAny:
+			return nil, fmt.Errorf("search source is unset: build it with SearchBuilt or SearchRemote")
+		default:
+			return nil, fmt.Errorf("unsupported search source %s", src)
+		}
+		if err == nil {
+			return parts, nil
+		}
+		if !IsNotFound(err) && haltSolutionSource(ctx, mode, src, err) {
+			return nil, fmt.Errorf("fetching %s from %s: %w", ref, src, err)
+		}
+		lgr.V(1).Info("solution not served by search source; trying next",
+			"ref", ref.String(), "source", src.String(), "error", err.Error())
+		outcomes = append(outcomes, catalogOutcome{catalog: src.String(), err: err})
 	}
+	if len(outcomes) == 1 {
+		// A single source's own error is more specific than the aggregate.
+		return nil, outcomes[0].err
+	}
+	return nil, aggregateChainError(ref.String(), outcomes)
+}
 
-	if f.defaultCatalog == "" {
-		return nil, fmt.Errorf("solution %s is not built locally and no default catalog is configured: %w", ref, err)
+// haltSolutionSource reports whether err (not a not-found) from src must stop
+// a bare-ref search. It mirrors the plugin chain's rules: every such error
+// halts unless mode is ChainModeBestEffort, which only lets a remote's
+// failure through -- never a local build's, an invalid query or reference, an
+// ambiguous match, or the caller's canceled context.
+func haltSolutionSource(ctx context.Context, mode ChainMode, src SearchSource, err error) bool {
+	if mode != ChainModeBestEffort || ctx.Err() != nil || src.sel.Kind != SourceRemote {
+		return true
 	}
-	return f.fetchRemote(ctx, sanitizeRefForRemote(ref, f.defaultCatalog), constraint, noCache)
+	return errors.Is(err, ErrInvalidQuery) || errors.Is(err, ErrInvalidReference) || errors.Is(err, ErrAmbiguousArtifact)
 }
 
 // fetchRemote serves ref (whose Remote names its origin) from the local cache

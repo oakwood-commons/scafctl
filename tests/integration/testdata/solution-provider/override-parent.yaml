@@ -3,6 +3,11 @@ kind: Solution
 metadata:
   name: override-parent
   version: 1.0.0
+bundle:
+  solutions:
+    - name: override-child
+      source:
+        path: ./override-child.yaml
 spec:
   resolvers:
     # Parent computes an enriched value the child also builds internally.
@@ -23,7 +28,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: "override-child.yaml"
+              source: override-child
               inputs:
                 # Pass the enriched value into the child's opt-in override input.
                 labels_override:

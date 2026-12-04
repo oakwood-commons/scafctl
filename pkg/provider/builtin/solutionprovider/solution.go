@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -22,11 +21,8 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/contextvars"
 	"github.com/oakwood-commons/scafctl/pkg/dryrun"
-	scafpath "github.com/oakwood-commons/scafctl/pkg/filepath"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
-	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
-	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
@@ -35,7 +31,6 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
-	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 )
 
@@ -53,73 +48,29 @@ const (
 	defaultMaxDepth = 10
 )
 
-// Loader is the interface for loading solutions.
-// prepare.subSolutionLoader adapts a load.Loader to it.
+// Loader loads a child solution from its absolute local file path. The
+// provider locates the file through the solution scope; the default loader
+// reads it from the local filesystem.
 type Loader interface {
 	Get(ctx context.Context, path string) (*solution.Solution, error)
 }
 
-// BundleLoader is an optional extension of Loader implemented by loaders that
-// also return the solution's raw bundle tar archive (nil when unbundled).
-// When a Loader does not implement BundleLoader, the provider falls back to
-// Loader.Get with no bundle archive.
-type BundleLoader interface {
-	Loader
-	GetWithBundle(ctx context.Context, path string) (*solution.Solution, []byte, error)
-}
-
 // SolutionProvider executes sub-solutions and returns their results.
 type SolutionProvider struct {
-	loader            Loader
-	registry          *provider.Registry
-	descriptor        *provider.Descriptor
-	officialProviders *official.Registry
-	pluginPool        *plugin.Pool
-	pluginFetcher     *plugin.Fetcher
-	pluginConfig      *plugin.ProviderConfig
-	clientOpts        []plugin.ClientOption
+	loader     Loader
+	descriptor *provider.Descriptor
 
-	// mu protects mutable state from concurrent Configure/Execute/Close calls.
-	mu           sync.Mutex
-	childClients []*plugin.Client
+	// mu protects shared solution mutation and the loader.
+	mu sync.Mutex
 }
 
 // Option configures a SolutionProvider.
 type Option func(*SolutionProvider)
 
-// WithLoader sets the solution loader.
+// WithLoader sets the loader child solution files are read with, in place of
+// the local file loader.
 func WithLoader(l Loader) Option {
 	return func(p *SolutionProvider) { p.loader = l }
-}
-
-// WithRegistry sets the provider registry used for resolver and action execution.
-func WithRegistry(r *provider.Registry) Option {
-	return func(p *SolutionProvider) { p.registry = r }
-}
-
-// WithOfficialProviders sets the official provider registry for child auto-resolution.
-func WithOfficialProviders(r *official.Registry) Option {
-	return func(p *SolutionProvider) { p.officialProviders = r }
-}
-
-// WithPluginPool sets the shared plugin pool used when auto-resolving child official providers.
-func WithPluginPool(pool *plugin.Pool) Option {
-	return func(p *SolutionProvider) { p.pluginPool = pool }
-}
-
-// WithPluginFetcher sets the fetcher used to download plugins for child solutions.
-func WithPluginFetcher(f *plugin.Fetcher) Option {
-	return func(p *SolutionProvider) { p.pluginFetcher = f }
-}
-
-// WithPluginConfig sets plugin configuration for child auto-resolution.
-func WithPluginConfig(cfg *plugin.ProviderConfig) Option {
-	return func(p *SolutionProvider) { p.pluginConfig = cfg }
-}
-
-// WithClientOptions sets plugin client options for child auto-resolution.
-func WithClientOptions(opts ...plugin.ClientOption) Option {
-	return func(p *SolutionProvider) { p.clientOpts = opts }
 }
 
 // New creates a new SolutionProvider with the given options.
@@ -132,121 +83,9 @@ func New(opts ...Option) *SolutionProvider {
 	return p
 }
 
-// Configure applies functional options to an existing SolutionProvider.
-// This is used to inject runtime dependencies (loader, registry, etc.)
-// into a provider that was registered in DefaultRegistry without them.
-func (p *SolutionProvider) Configure(opts ...Option) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, opt := range opts {
-		opt(p)
-	}
-}
-
-// Close kills all plugin clients started by child auto-resolution.
-// Must be called when the solution provider is no longer needed.
-func (p *SolutionProvider) Close() {
-	p.mu.Lock()
-	clients := p.childClients
-	p.childClients = nil
-	p.mu.Unlock()
-	for _, c := range clients {
-		c.Kill()
-	}
-}
-
 // Descriptor returns the provider's metadata and schema.
 func (p *SolutionProvider) Descriptor() *provider.Descriptor {
 	return p.descriptor
-}
-
-// resolveRuntime resolves the provider's runtime dependencies from context
-// first (per-execution override), then falls back to struct fields. This
-// allows the singleton in DefaultRegistry to remain stateless while callers
-// inject deps via context for each execution.
-func (p *SolutionProvider) resolveRuntime(ctx context.Context) (loader Loader, reg *provider.Registry, err error) {
-	// Context takes priority — enables per-execution override without
-	// mutating the shared singleton.
-	loader = LoaderFromContext(ctx)
-	reg = ProviderRegistryFromContext(ctx)
-
-	// Fall back to struct fields for anything not provided via context.
-	if loader == nil || reg == nil {
-		p.mu.Lock()
-		if loader == nil {
-			loader = p.loader
-		}
-		if reg == nil {
-			reg = p.registry
-		}
-		p.mu.Unlock()
-	}
-
-	if reg == nil {
-		if policy := ChildRuntimePolicyFromContext(ctx); policy != nil {
-			reg = policy.FallbackRegistry
-		}
-	}
-
-	if loader == nil {
-		return nil, nil, fmt.Errorf("%s: no solution loader configured; "+
-			"inject a loader via context (WithLoaderCtx) or call Configure(WithLoader(...))", ProviderName)
-	}
-	if reg == nil {
-		return nil, nil, fmt.Errorf("%s: no provider registry configured; "+
-			"inject a registry via context (WithProviderRegistry) or call Configure(WithRegistry(...))", ProviderName)
-	}
-
-	return loader, reg, nil
-}
-
-// resolvePluginRuntime resolves optional plugin-related dependencies from
-// context first (per-execution override), then falls back to struct fields.
-func (p *SolutionProvider) resolvePluginRuntime(ctx context.Context) (
-	officialProviders *official.Registry,
-	pluginPool *plugin.Pool,
-	pluginFetcher *plugin.Fetcher,
-	pluginConfig *plugin.ProviderConfig,
-	clientOpts []plugin.ClientOption,
-) {
-	// Context takes priority.
-	officialProviders = OfficialProvidersFromContext(ctx)
-	pluginPool = PluginPoolFromContext(ctx)
-	pluginFetcher = PluginFetcherFromContext(ctx)
-	pluginConfig = PluginConfigFromContext(ctx)
-	clientOpts = ClientOptionsFromContext(ctx)
-
-	// Fall back to struct fields for anything not provided via context.
-	if officialProviders == nil || pluginPool == nil || pluginFetcher == nil || pluginConfig == nil || len(clientOpts) == 0 {
-		p.mu.Lock()
-		if officialProviders == nil {
-			officialProviders = p.officialProviders
-		}
-		if pluginPool == nil {
-			pluginPool = p.pluginPool
-		}
-		if pluginFetcher == nil {
-			pluginFetcher = p.pluginFetcher
-		}
-		if pluginConfig == nil {
-			pluginConfig = p.pluginConfig
-		}
-		if len(clientOpts) == 0 {
-			clientOpts = p.clientOpts
-		}
-		p.mu.Unlock()
-	}
-
-	if policy := ChildRuntimePolicyFromContext(ctx); policy != nil {
-		if officialProviders == nil {
-			officialProviders = policy.FallbackOfficialProviders
-		}
-		if pluginFetcher == nil {
-			pluginFetcher = policy.FallbackFetcher
-		}
-	}
-
-	return officialProviders, pluginPool, pluginFetcher, pluginConfig, clientOpts
 }
 
 // Execute runs the sub-solution and returns its results as a structured envelope.
@@ -283,10 +122,8 @@ func (p *SolutionProvider) Execute(ctx context.Context, input any) (*provider.Ou
 		return nil, fmt.Errorf("%s: 'actions' input is only supported in %q capability (got %q)", ProviderName, provider.CapabilityAction, mode)
 	}
 
-	// Resolve runtime dependencies (struct fields → context fallback).
-	loader, reg, err := p.resolveRuntime(ctx)
-	if err != nil {
-		return nil, err
+	if ScopeFromContext(ctx) == nil {
+		return nil, fmt.Errorf("%s: %w", ProviderName, ErrNoScope)
 	}
 
 	// Ensure a run-scoped redaction tracker is shared between parent and child.
@@ -298,31 +135,35 @@ func (p *SolutionProvider) Execute(ctx context.Context, input any) (*provider.Ou
 
 	lgr := logger.FromContext(ctx)
 
-	// Resolve relative local file sources against the parent solution directory
-	// before canonicalization so ancestor tracking, progress prefixes, and child
-	// loading target the parent solution's tree regardless of action working directory.
-	resolvedSource := in.Source
-	isLocalFile := isLocalFileSource(resolvedSource)
-	if isLocalFile {
-		resolvedSource = resolveLocalSourcePath(ctx, resolvedSource)
-	}
-
-	// Retain raw canonicalName/resolvedSource for loader and ancestor cycle checks, while
-	// redacting display strings exposed to progress observers, logs, warnings, and errors.
-	canonicalName := Canonicalize(ctx, resolvedSource)
+	// The source is a bundle.solutions alias. Redact it from display strings
+	// exposed to progress observers, logs, warnings, and errors when the
+	// caller marked it secret.
 	secretSource := provider.SecretPropertiesFromContext(ctx)["source"]
 	if secretSource {
 		tracker.Track(in.Source)
-		tracker.Track(resolvedSource)
-		tracker.Track(canonicalName)
 	}
-	rawSourceVals := []string{canonicalName, resolvedSource, in.Source}
-	displayName := redactSourceDisplay(ctx, canonicalName)
+	rawSourceVals := make([]string, 0, 2)
+	rawSourceVals = append(rawSourceVals, in.Source)
 	displaySource := redactSourceDisplay(ctx, in.Source)
-	displayResolvedSource := redactSourceDisplay(ctx, resolvedSource)
+
+	lgr.V(1).Info("loading sub-solution", "source", displaySource)
+
+	run, err := p.locateChild(ctx, in.Source)
+	if err != nil {
+		scrubbedLoadErr := scrubSourceError(err, tracker, secretSource, rawSourceVals...)
+		if in.shouldPropagateErrors() {
+			return nil, fmt.Errorf("solution %q: failed to load: %w", displaySource, scrubbedLoadErr)
+		}
+		return buildLoadFailureOutput(ctx, displaySource, scrubbedLoadErr), nil
+	}
+	defer run.cleanup()
+	rawSourceVals = append(rawSourceVals, run.key)
+	if secretSource {
+		tracker.Track(run.key)
+	}
 
 	// Check circular references — always a hard error regardless of propagateErrors.
-	ctx, err = PushAncestor(ctx, canonicalName)
+	ctx, err = PushAncestor(ctx, run.key)
 	if err != nil {
 		return nil, scrubSourceError(err, tracker, secretSource, rawSourceVals...)
 	}
@@ -332,43 +173,27 @@ func (p *SolutionProvider) Execute(ctx context.Context, input any) (*provider.Ou
 		return nil, scrubSourceError(err, tracker, secretSource, rawSourceVals...)
 	}
 
-	lgr.V(1).Info("loading sub-solution", "source", displayResolvedSource)
-
-	sol, bundleData, loadErr := loadSubSolution(ctx, loader, resolvedSource)
-	if loadErr != nil {
-		scrubbedLoadErr := scrubSourceError(loadErr, tracker, secretSource, rawSourceVals...)
-		if in.shouldPropagateErrors() {
-			return nil, fmt.Errorf("solution %q: failed to load: %w", displayResolvedSource, scrubbedLoadErr)
-		}
-		return buildLoadFailureOutput(ctx, displayResolvedSource, scrubbedLoadErr), nil
-	}
-	p.normalizeSolutionNames(sol)
-
-	// Auto-resolve official providers needed by the child solution.
-	// In pool mode, plugins are acquired through the shared pool for the child's
-	// duration; otherwise clients are tracked and cleaned up via Close().
-	var releaseChildPool func()
-	releaseChildPool, reg, err = p.resolveChildProvidersWithPolicy(ctx, sol, reg)
+	reg, release, err := buildChildRegistry(ctx, run)
 	if err != nil {
 		scrubbedPluginErr := scrubSourceError(err, tracker, secretSource, rawSourceVals...)
 		if in.shouldPropagateErrors() {
-			return nil, fmt.Errorf("solution %q: %w", displayResolvedSource, scrubbedPluginErr)
+			return nil, fmt.Errorf("solution %q: %w", displaySource, scrubbedPluginErr)
 		}
-		return buildLoadFailureOutput(ctx, displayResolvedSource, scrubbedPluginErr), nil
+		return buildLoadFailureOutput(ctx, displaySource, scrubbedPluginErr), nil
 	}
-	defer releaseChildPool()
+	defer release()
 
 	timeoutDur, _, timeoutErr := in.timeoutDuration()
 	if timeoutErr != nil {
 		return nil, timeoutErr
 	}
 
-	// Validate requested child action targets ahead of dry-run and bundle extraction.
+	// Validate requested child action targets ahead of dry-run.
 	isAction := mode == provider.CapabilityAction
 	var filteredWorkflow *action.Workflow
 	if isAction && len(in.Actions) > 0 {
 		var filterErr error
-		filteredWorkflow, filterErr = filterChildActionTargets(sol, in.Actions)
+		filteredWorkflow, filterErr = filterChildActionTargets(run.sol, in.Actions)
 		if filterErr != nil {
 			scrubbedErr := scrubSourceError(filterErr, tracker, secretSource, rawSourceVals...)
 			return buildActionTargetFilterFailure(tracker, displaySource, in, scrubbedErr)
@@ -377,31 +202,47 @@ func (p *SolutionProvider) Execute(ctx context.Context, input any) (*provider.Ou
 
 	if provider.DryRunFromContext(ctx) {
 		envelope := BuildDryRunEnvelope(isAction)
-		return &provider.Output{Data: envelope.ToMap()}, nil
+		return &provider.Output{Data: envelope.ToMap(), Warnings: run.warnings}, nil
 	}
 
-	var bundleDir string
-	if len(bundleData) > 0 {
-		var cleanupBundle func()
-		var extractErr error
-		bundleDir, cleanupBundle, extractErr = extractChildBundle(ctx, bundleData)
-		if extractErr != nil {
-			scrubbedExtractErr := scrubSourceError(extractErr, tracker, secretSource, rawSourceVals...)
-			if in.shouldPropagateErrors() {
-				return nil, fmt.Errorf("solution %q: failed to load: %w", displayResolvedSource, scrubbedExtractErr)
-			}
-			return buildLoadFailureOutput(ctx, displayResolvedSource, scrubbedExtractErr), nil
-		}
-		defer cleanupBundle()
-	}
-
-	childSolutionDir := resolveChildSolutionDir(ctx, sol, canonicalName, isLocalFile, bundleDir)
 	parentWorkDir := resolveParentWorkingDir(ctx)
 
 	// Build isolated context for sub-solution execution.
-	subCtx := buildIsolatedContext(ctx, displayName, in.Inputs, childSolutionDir)
+	subCtx := childContext(ctx, run, displaySource, in.Inputs)
 
-	return p.executeSubSolution(subCtx, mode, displayName, displaySource, parentWorkDir, sol, in, reg, filteredWorkflow, timeoutDur)
+	out, err := p.executeSubSolution(subCtx, mode, displaySource, displaySource, parentWorkDir, run.sol, in, reg, filteredWorkflow, timeoutDur)
+	if out != nil && len(run.warnings) > 0 {
+		out.Warnings = append(slices.Clone(run.warnings), out.Warnings...)
+	}
+	return out, err
+}
+
+// buildChildRegistry builds the provider registry run executes on with its
+// scope's builder. The release function is never nil.
+func buildChildRegistry(ctx context.Context, run *childRun) (execute.ProviderLookup, func(), error) {
+	if run.scope.Build == nil {
+		return nil, func() {}, fmt.Errorf("%s: the solution scope has no child registry builder", ProviderName)
+	}
+	reg, release, err := run.scope.Build(ctx, run.sol, run.scope.Lock)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	if release == nil {
+		release = func() {}
+	}
+	return reg, release, nil
+}
+
+// childContext returns the isolated context run executes in: the parent's
+// scoped values are masked, and the child's directory, inputs, scope, and
+// execution settings are attached.
+func childContext(ctx context.Context, run *childRun, displayName string, params map[string]any) context.Context {
+	subCtx := buildIsolatedContext(ctx, displayName, params, run.dir)
+	subCtx = WithScope(subCtx, run.scope)
+	if run.scope.Settings != nil {
+		subCtx = provider.WithExecutionSettings(subCtx, run.scope.Settings(run.sol))
+	}
+	return subCtx
 }
 
 var _ dryrun.NestedPlanProvider = (*SolutionProvider)(nil)
@@ -476,43 +317,17 @@ func (p *SolutionProvider) GenerateNestedPlan(
 		return nil, &nonRecoverableNestedError{err: scrubSourceError(timeoutErr, tracker, hasSecretProp, rawSecretVals...)}
 	}
 
-	loader, reg, lookup := p.resolveNestedPlanRuntime(ctx, opts)
-	if loader == nil {
-		return nil, nil
-	}
-
 	parentSensitiveParams := dryrun.SensitiveInputKeysFromContext(ctx)
 	hasDeferredInputs := dryrun.HasDeferredChildInputsFromContext(ctx)
 	trackSensitiveParamStrings(tracker, in.Inputs, parentSensitiveParams)
 
-	resolvedSource := in.Source
-	isLocalFile := isLocalFileSource(resolvedSource)
-	if isLocalFile {
-		resolvedSource = resolveLocalSourcePath(ctx, resolvedSource)
-	}
-
-	canonicalName := Canonicalize(ctx, resolvedSource)
 	secretSource := secretProps["source"]
 	if secretSource {
 		tracker.Track(in.Source)
-		tracker.Track(resolvedSource)
-		tracker.Track(canonicalName)
 	}
-	rawSourceVals := append([]string{canonicalName, resolvedSource, in.Source}, rawSecretVals...)
+	rawSourceVals := append([]string{in.Source}, rawSecretVals...)
 	scrubAll := secretSource || hasSecretProp
-	displayName := redactSourceDisplay(ctx, canonicalName)
 	displaySource := redactSourceDisplay(ctx, in.Source)
-	displayResolvedSource := redactSourceDisplay(ctx, resolvedSource)
-
-	// Circular reference detection and max nesting depth are always hard errors
-	// regardless of propagateErrors.
-	ctx, err = PushAncestor(ctx, canonicalName)
-	if err != nil {
-		return nil, &nonRecoverableNestedError{err: scrubSourceError(err, tracker, scrubAll, rawSourceVals...)}
-	}
-	if err := CheckDepth(ctx, in.maxDepthOrDefault()); err != nil {
-		return nil, &nonRecoverableNestedError{err: scrubSourceError(err, tracker, scrubAll, rawSourceVals...)}
-	}
 
 	if timeoutDur > 0 {
 		var cancel context.CancelFunc
@@ -521,7 +336,7 @@ func (p *SolutionProvider) GenerateNestedPlan(
 	}
 
 	lgr := logger.FromContext(ctx)
-	lgr.V(1).Info("loading sub-solution for dry-run", "source", displayResolvedSource)
+	lgr.V(1).Info("loading sub-solution for dry-run", "source", displaySource)
 
 	shouldPropagate := in.shouldPropagateErrors() && !dryrun.IsPropagateErrorsDeferred(ctx)
 
@@ -547,25 +362,47 @@ func (p *SolutionProvider) GenerateNestedPlan(
 		return nil, nil
 	}
 
-	sol, bundleData, loadErr := loadSubSolution(ctx, loader, resolvedSource)
-	if loadErr != nil {
-		return degradeOrFail(displayResolvedSource, "failed to load", loadErr)
+	run, err := p.locateChild(ctx, in.Source)
+	if err != nil {
+		return degradeOrFail(displaySource, "failed to load", err)
 	}
-	p.normalizeSolutionNames(sol)
+	defer run.cleanup()
+	rawSourceVals = append(rawSourceVals, run.key)
+	if secretSource {
+		tracker.Track(run.key)
+	}
+	for _, w := range run.warnings {
+		dryrun.RecordNestedWarning(ctx, w)
+	}
+	sol := run.sol
 
-	if reg != nil {
-		var releaseChildPool func()
-		var err error
-		releaseChildPool, reg, err = p.resolveChildProvidersWithPolicy(ctx, sol, reg)
-		if err != nil {
-			return degradeOrFail(displayResolvedSource, "", err)
+	// Circular reference detection and max nesting depth are always hard errors
+	// regardless of propagateErrors.
+	ctx, err = PushAncestor(ctx, run.key)
+	if err != nil {
+		return nil, &nonRecoverableNestedError{err: scrubSourceError(err, tracker, scrubAll, rawSourceVals...)}
+	}
+	if err := CheckDepth(ctx, in.maxDepthOrDefault()); err != nil {
+		return nil, &nonRecoverableNestedError{err: scrubSourceError(err, tracker, scrubAll, rawSourceVals...)}
+	}
+
+	// The child plans on the registry its scope builds; without a builder it
+	// falls back to the caller's registry.
+	var lookup execute.ProviderLookup
+	childReg := opts.Registry
+	if run.scope.Build != nil {
+		reg, release, buildErr := buildChildRegistry(ctx, run)
+		if buildErr != nil {
+			return degradeOrFail(displaySource, "", buildErr)
 		}
-		defer releaseChildPool()
-		lookup = reg
+		defer release()
+		lookup, childReg = reg, reg
+	} else if pl, ok := opts.Registry.(execute.ProviderLookup); ok {
+		lookup = pl
 	}
 
 	// Validate requested child action targets and filter explicit actions ahead of
-	// bundle extraction and child resolver execution.
+	// child resolver execution.
 	var filteredWorkflow *action.Workflow
 	switch {
 	case len(in.Actions) > 0:
@@ -582,21 +419,9 @@ func (p *SolutionProvider) GenerateNestedPlan(
 		}
 	}
 
-	var bundleDir string
-	if len(bundleData) > 0 && (sol.Spec.HasResolvers() || sol.Spec.HasWorkflow()) {
-		var cleanupBundle func()
-		var extractErr error
-		bundleDir, cleanupBundle, extractErr = extractChildBundle(ctx, bundleData)
-		if extractErr != nil {
-			return degradeOrFail(displayResolvedSource, "failed to load", extractErr)
-		}
-		defer cleanupBundle()
-	}
-
-	childSolutionDir := resolveChildSolutionDir(ctx, sol, canonicalName, isLocalFile, bundleDir)
 	parentWorkDir := resolveParentWorkingDir(ctx)
 
-	subCtx := buildIsolatedContext(ctx, displayName, in.Inputs, childSolutionDir)
+	subCtx := childContext(ctx, run, displaySource, in.Inputs)
 	subCtx = dryrun.WithSensitiveInputKeys(subCtx, nil)
 	subCtx = dryrun.WithDeferredChildInputs(subCtx, false, false)
 	subCtx = spec.WithCredentialResolver(subCtx, spec.PlaceholderCredentialResolver())
@@ -643,8 +468,7 @@ func (p *SolutionProvider) GenerateNestedPlan(
 	if len(executedResolvers) > 0 {
 		if lookup == nil {
 			return nil, &nonRecoverableNestedError{
-				err: fmt.Errorf("%s: no provider registry configured; "+
-					"inject a registry via context (WithProviderRegistry) or call Configure(WithRegistry(...))", ProviderName),
+				err: fmt.Errorf("%s: no provider registry available for sub-solution %q", ProviderName, displaySource),
 			}
 		}
 		resExecCtx := wrapChildSensitiveDiagnostics(subCtx, childSensitive)
@@ -702,12 +526,6 @@ func (p *SolutionProvider) GenerateNestedPlan(
 	if parentWorkDir != "" {
 		childActionCtx = provider.WithWorkingDirectory(childActionCtx, parentWorkDir)
 	}
-	var childReg dryrun.ProviderGetter
-	if reg != nil {
-		childReg = reg
-	} else {
-		childReg = opts.Registry
-	}
 
 	childReport, genErr := dryrun.Generate(childActionCtx, sol, dryrun.Options{
 		Registry:           childReg,
@@ -740,47 +558,6 @@ func (p *SolutionProvider) GenerateNestedPlan(
 	}
 
 	return childReport.ActionPlan, nil
-}
-
-func (p *SolutionProvider) resolveNestedPlanRuntime(ctx context.Context, opts dryrun.Options) (
-	loader Loader,
-	reg *provider.Registry,
-	lookup execute.ProviderLookup,
-) {
-	loader = LoaderFromContext(ctx)
-	reg = ProviderRegistryFromContext(ctx)
-
-	if loader == nil || reg == nil {
-		p.mu.Lock()
-		if loader == nil {
-			loader = p.loader
-		}
-		if reg == nil {
-			reg = p.registry
-		}
-		p.mu.Unlock()
-	}
-
-	if reg == nil && opts.Registry != nil {
-		if pr, ok := opts.Registry.(*provider.Registry); ok {
-			reg = pr
-		}
-	}
-	if reg == nil {
-		if policy := ChildRuntimePolicyFromContext(ctx); policy != nil {
-			reg = policy.FallbackRegistry
-		}
-	}
-
-	if reg != nil {
-		lookup = reg
-	} else if opts.Registry != nil {
-		if pl, ok := opts.Registry.(execute.ProviderLookup); ok {
-			lookup = pl
-		}
-	}
-
-	return loader, reg, lookup
 }
 
 func collectSecretPropertyStrings(inputs map[string]any, secretProps map[string]bool) []string {
@@ -1170,14 +947,6 @@ func parameterStepReadsSensitive(resolverName string, inputs map[string]*spec.Va
 	return false
 }
 
-func loadSubSolution(ctx context.Context, loader Loader, path string) (*solution.Solution, []byte, error) {
-	if bl, ok := loader.(BundleLoader); ok {
-		return bl.GetWithBundle(ctx, path)
-	}
-	sol, err := loader.Get(ctx, path)
-	return sol, nil, err
-}
-
 func extractChildBundle(ctx context.Context, bundleData []byte) (string, func(), error) {
 	noop := func() {}
 	prefix := settings.SanitizeBinaryName(settings.BinaryNameFromContext(ctx)) + "-bundle-*"
@@ -1197,60 +966,6 @@ func extractChildBundle(ctx context.Context, bundleData []byte) (string, func(),
 		lgr.V(1).Info("extracted sub-solution bundle", "files", len(manifest.Files), "dir", dir)
 	}
 	return dir, cleanup, nil
-}
-
-// resolveLocalSourcePath resolves a relative local file path against the parent
-// SolutionDirectory when present on ctx, leaving anchored or tilde-prefixed paths unchanged.
-func resolveLocalSourcePath(ctx context.Context, p string) string {
-	if isAnchoredPath(p) || strings.HasPrefix(p, "~") {
-		return p
-	}
-	if solDir, ok := provider.SolutionDirectoryFromContext(ctx); ok && solDir != "" {
-		baseDir := solDir
-		if !isAnchoredPath(baseDir) {
-			if absBase, absErr := provider.AbsFromContext(ctx, baseDir); absErr == nil {
-				baseDir = absBase
-			} else if absBase, absErr := filepath.Abs(baseDir); absErr == nil {
-				baseDir = absBase
-			}
-		}
-		return filepath.Join(baseDir, p)
-	}
-	return p
-}
-
-// resolveChildSolutionDir determines the child solution's directory for
-// relative path reads: the extracted bundle directory when present, the parent
-// directory of the resolved local file path for file sources, or empty for
-// unbundled catalog, registry, and URL sources.
-func resolveChildSolutionDir(
-	ctx context.Context,
-	sol *solution.Solution,
-	canonicalName string,
-	isLocalFile bool,
-	bundleDir string,
-) string {
-	if bundleDir != "" {
-		return bundleDir
-	}
-	if !isLocalFile {
-		return ""
-	}
-	if sol != nil {
-		if solPath := sol.GetPath(); solPath != "" &&
-			!strings.HasPrefix(solPath, "catalog:") &&
-			!strings.HasPrefix(solPath, "remote:") &&
-			isLocalFileSource(solPath) {
-			resolvedSolPath := resolveLocalSourcePath(ctx, solPath)
-			if absPath, err := provider.AbsFromContext(ctx, resolvedSolPath); err == nil {
-				return filepath.Dir(absPath)
-			}
-		}
-	}
-	if absPath, err := provider.AbsFromContext(ctx, canonicalName); err == nil {
-		return filepath.Dir(absPath)
-	}
-	return ""
 }
 
 // resolveParentWorkingDir captures the caller's logical working directory
@@ -1424,7 +1139,7 @@ func (p *SolutionProvider) executeSubSolution(
 	parentWorkDir string,
 	sol *solution.Solution,
 	in *Input,
-	reg *provider.Registry,
+	reg execute.ProviderLookup,
 	filteredWorkflow *action.Workflow,
 	timeoutDur time.Duration,
 ) (*provider.Output, error) {
@@ -1829,8 +1544,8 @@ func buildIsolatedContext(ctx context.Context, displayName string, params map[st
 		ctx = provider.WithInvokingDirectory(ctx, childInvokingDir)
 	}
 
-	// Attach child solution directory when present (extracted bundle directory or
-	// local file's parent directory). Unbundled catalog/URL sources leave it unset.
+	// Attach the child solution directory (the path child's directory, its
+	// vendored copy, or its materialized catalog bundle).
 	if childSolutionDir != "" {
 		ctx = provider.WithSolutionDirectory(ctx, childSolutionDir)
 	}
@@ -1865,7 +1580,7 @@ func buildWorkflowResult(result *action.ExecutionResult) *WorkflowResult {
 
 // Input is the decoded input for the solution provider.
 type Input struct {
-	Source          string         `json:"source" yaml:"source" doc:"Sub-solution location (file path, catalog reference, or URL)" example:"deploy-to-k8s@2.0.0"`
+	Source          string         `json:"source" yaml:"source" doc:"Alias of the sub-solution in the calling solution's bundle.solutions" maxLength:"128" example:"deploy"`
 	Inputs          map[string]any `json:"inputs,omitempty" yaml:"inputs,omitempty" doc:"Parameters passed to the sub-solution's parameter provider"`
 	Resolvers       []string       `json:"resolvers,omitempty" yaml:"resolvers,omitempty" doc:"Resolver names to execute from the child solution; when empty all resolvers run" maxItems:"100"`
 	Actions         []string       `json:"actions,omitempty" yaml:"actions,omitempty" doc:"Action names or aliases to execute from the child workflow with their transitive dependsOn dependencies and finally actions (action capability only); when empty all non-explicit actions run" maxItems:"100"`
@@ -2141,21 +1856,6 @@ func isIdentStartChar(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
 }
 
-// isLocalFileSource reports whether src classifies syntactically as a local
-// filesystem path rather than a URL, OCI registry reference, catalog name, or stdin.
-func isLocalFileSource(src string) bool {
-	c, err := source.Classify(src)
-	return err == nil && c.Kind == source.KindLocalFile
-}
-
-// isAnchoredPath reports whether p is an absolute or root-anchored filesystem path.
-func isAnchoredPath(p string) bool {
-	return filepath.IsAbs(p) ||
-		scafpath.HasWindowsDrivePrefix(p) ||
-		strings.HasPrefix(p, "/") ||
-		strings.HasPrefix(p, "\\")
-}
-
 // --- Descriptor ---
 
 func buildDescriptor() *provider.Descriptor {
@@ -2174,8 +1874,8 @@ func buildDescriptor() *provider.Descriptor {
 			provider.CapabilityAction,
 		},
 		Schema: schemahelper.ObjectSchema([]string{"source"}, map[string]*jsonschema.Schema{
-			"source": schemahelper.StringProp("Sub-solution location (file path, catalog reference, or URL)",
-				schemahelper.WithExample("deploy-to-k8s@2.0.0"),
+			"source": schemahelper.StringProp("Alias of the sub-solution in the calling solution's bundle.solutions",
+				schemahelper.WithExample("deploy"),
 			),
 			"inputs": {
 				Type:                 "object",
@@ -2219,21 +1919,21 @@ func buildDescriptor() *provider.Descriptor {
 		Examples: []provider.Example{
 			{
 				Name:        "Load child solution (from capability)",
-				Description: "Execute a child solution and consume its resolver values",
+				Description: "Execute a child solution declared in bundle.solutions (for example `- name: child` with `source: {path: ./child}`) and consume its resolver values",
 				YAML: `name: child-data
 provider: solution
 inputs:
-  source: "./child-solution.yaml"
+  source: child
   inputs:
     environment: "production"`,
 			},
 			{
-				Name:        "Compose with catalog reference (action capability)",
-				Description: "Execute a cataloged solution as an action step",
+				Name:        "Compose a catalog solution (action capability)",
+				Description: "Execute a catalog solution declared in bundle.solutions (for example `- name: deploy` with `version: ^2.0.0`) as an action step",
 				YAML: `name: deploy-infra
 provider: solution
 inputs:
-  source: "deploy-to-k8s@2.0.0"
+  source: deploy
   inputs:
     cluster: "prod-west"
   propagateErrors: false`,
@@ -2244,7 +1944,7 @@ inputs:
 				YAML: `name: db-config
 provider: solution
 inputs:
-  source: "infra-config@1.0.0"
+  source: infra-config
   resolvers:
     - database-url
     - cache-ttl
@@ -2256,7 +1956,7 @@ inputs:
 				YAML: `name: deploy-prod
 provider: solution
 inputs:
-  source: "deploy-to-k8s@2.0.0"
+  source: deploy
   actions:
     - deploy
   inputs:
@@ -2264,509 +1964,4 @@ inputs:
 			},
 		},
 	}
-}
-
-// autoResolveChildProviders fetches official providers needed by a child
-// solution that are not yet in the parent registry.
-// Clients are appended to p.childClients for deferred cleanup via Close().
-// Returns an error if fetching or registering plugins fails.
-func (p *SolutionProvider) autoResolveChildProviders(ctx context.Context, sol *solution.Solution, reg *provider.Registry) (func(), error) {
-	noop := func() {}
-	officialProviders, pluginPool, pluginFetcher, pluginCfg, clientOpts := p.resolvePluginRuntime(ctx)
-
-	if pluginPool != nil {
-		var poolDeps []solution.PluginDependency
-		seen := make(map[string]bool)
-		addDep := func(dep solution.PluginDependency) {
-			if dep.Kind == "" {
-				dep.Kind = solution.PluginKindProvider
-			}
-			key := dep.LocalName()
-			if key == "" || seen[key] {
-				return
-			}
-			seen[key] = true
-			poolDeps = append(poolDeps, dep)
-		}
-
-		for _, name := range sol.ReferencedProviderNames() {
-			if reg.Has(name) {
-				if dep, inPool := pluginPool.DependencyForProvider(name); inPool {
-					if ver, _, hasVer := pluginPool.ProvenanceForProvider(name); hasVer && ver != "" {
-						dep.Version = ver
-					}
-					addDep(dep)
-				}
-				continue
-			}
-			if officialProviders != nil {
-				if op, ok := officialProviders.Get(name); ok {
-					addDep(op.ToPluginDependency())
-				}
-			}
-		}
-
-		if len(poolDeps) == 0 {
-			return noop, nil
-		}
-		rel, err := pluginPool.EnsureAndAcquire(ctx, poolDeps)
-		if err != nil {
-			return nil, fmt.Errorf("auto-fetching child solution providers: %w", err)
-		}
-		return rel, nil
-	}
-
-	if officialProviders == nil || officialProviders.Len() == 0 || pluginFetcher == nil {
-		return noop, nil
-	}
-
-	// Use Solution.ReferencedProviderNames() to collect all provider references
-	// (including the state backend provider), then filter to those that are
-	// missing and official.
-	var missing []official.Provider
-	for _, name := range sol.ReferencedProviderNames() {
-		if reg.Has(name) {
-			continue
-		}
-		if op, ok := officialProviders.Get(name); ok {
-			missing = append(missing, op)
-		}
-	}
-
-	if len(missing) == 0 {
-		return noop, nil
-	}
-
-	lgr := logger.FromContext(ctx)
-	if lgr != nil {
-		names := make([]string, len(missing))
-		for i, m := range missing {
-			names[i] = m.Name
-		}
-		lgr.V(1).Info("auto-resolving child solution providers", "providers", names)
-	}
-
-	deps := make([]solution.PluginDependency, len(missing))
-	for i, m := range missing {
-		deps[i] = m.ToPluginDependency()
-	}
-
-	results, err := pluginFetcher.FetchPlugins(ctx, deps, nil)
-	if err != nil {
-		for i := range results {
-			if results[i].Release != nil {
-				results[i].Release()
-			}
-		}
-		return nil, fmt.Errorf("auto-fetching child solution providers: %w", err)
-	}
-
-	cfg := pluginCfg
-	if cfg == nil {
-		cfg = &plugin.ProviderConfig{}
-	}
-
-	spawnOpts := clientOpts
-	if runmode.FromContext(ctx) == runmode.API {
-		spawnOpts = append(slices.Clone(clientOpts), plugin.WithSanitizedEnv())
-	}
-
-	pClients, err := plugin.RegisterFetchedPlugins(ctx, reg, results, cfg, spawnOpts...)
-	if err != nil {
-		return nil, fmt.Errorf("registering child solution providers: %w", err)
-	}
-
-	if len(pClients) > 0 {
-		// Prefer per-execution tracker from context so concurrent runs
-		// sharing the singleton don't interfere with each other's clients.
-		if tracker := ChildClientTrackerFromContext(ctx); tracker != nil {
-			tracker.Add(pClients...)
-		} else {
-			p.mu.Lock()
-			p.childClients = append(p.childClients, pClients...)
-			p.mu.Unlock()
-		}
-	}
-	return noop, nil
-}
-
-type childServerDep struct {
-	provName string
-	dep      solution.PluginDependency
-}
-
-type childPoolOwnerLookup interface {
-	OwnsProviderInstance(p provider.Provider) (solution.PluginDependency, bool)
-}
-
-func (p *SolutionProvider) hasInstancePluginRuntime() bool {
-	p.mu.Lock()
-	has := p.pluginPool != nil || p.pluginFetcher != nil
-	p.mu.Unlock()
-	return has
-}
-
-func bindOfficialCatalogIfEmpty(dep solution.PluginDependency) solution.PluginDependency {
-	if dep.CatalogName() == "" {
-		dep.Catalog = official.CatalogName
-	}
-	return dep
-}
-
-func (p *SolutionProvider) resolveChildProvidersWithPolicy(
-	ctx context.Context,
-	sol *solution.Solution,
-	baseReg *provider.Registry,
-) (func(), *provider.Registry, error) {
-	policy := ChildRuntimePolicyFromContext(ctx)
-	if policy == nil {
-		rel, err := p.autoResolveChildProviders(ctx, sol, baseReg)
-		return rel, baseReg, err
-	}
-
-	workReg := provider.NewRegistry(provider.WithAllowOverwrite(true))
-	if baseReg != nil {
-		for _, prov := range baseReg.ListProviders() {
-			_ = workReg.Register(prov)
-		}
-	}
-
-	officialProviders, pluginPool, pluginFetcher, _, _ := p.resolvePluginRuntime(ctx)
-	hasExplicitChildRuntime := p.hasInstancePluginRuntime()
-	var releases []func()
-	releaseAll := func() {
-		for i := len(releases) - 1; i >= 0; i-- {
-			if releases[i] != nil {
-				releases[i]()
-			}
-		}
-	}
-
-	if policy.ServerPool != nil {
-		var serverDeps []childServerDep
-		seen := make(map[string]bool)
-		ownerLookup, _ := policy.ServerPool.(childPoolOwnerLookup)
-		bindCatalog := false
-		if binder, ok := policy.ServerPool.(interface{ RequiresCatalogBinding() bool }); ok {
-			bindCatalog = binder.RequiresCatalogBinding()
-		}
-
-		for _, name := range sol.ReferencedProviderNames() {
-			if prov, inReg := workReg.Get(name); inReg {
-				if ownerLookup != nil {
-					if dep, inPool := ownerLookup.OwnsProviderInstance(prov); inPool {
-						if bindCatalog {
-							dep = bindOfficialCatalogIfEmpty(dep)
-						}
-						key := dep.LocalName() + "@" + dep.Version
-						if !seen[key] {
-							if policy.CheckDependency != nil {
-								if err := policy.CheckDependency(dep, true); err != nil {
-									return nil, nil, err
-								}
-							}
-							seen[key] = true
-							serverDeps = append(serverDeps, childServerDep{provName: name, dep: dep})
-						}
-					}
-				}
-				continue
-			}
-			if officialProviders == nil {
-				continue
-			}
-			op, ok := officialProviders.Get(name)
-			if !ok {
-				continue
-			}
-			dep := op.ToPluginDependency()
-			if bindCatalog {
-				dep = bindOfficialCatalogIfEmpty(dep)
-			}
-			cached := isChildExternalCached(policy.CompositeRegistry, policy.PoolRegistry, name, dep)
-			if hasExplicitChildRuntime && !cached {
-				continue
-			}
-			if policy.CheckDependency != nil {
-				if err := policy.CheckDependency(dep, cached); err != nil {
-					return nil, nil, err
-				}
-			}
-			key := dep.LocalName()
-			if key != "" && !seen[key] {
-				seen[key] = true
-				serverDeps = append(serverDeps, childServerDep{provName: name, dep: dep})
-			}
-		}
-
-		if len(serverDeps) > 0 {
-			rawDeps := make([]solution.PluginDependency, len(serverDeps))
-			for i, sd := range serverDeps {
-				rawDeps[i] = sd.dep
-			}
-			rel, err := policy.ServerPool.EnsureAndAcquire(ctx, rawDeps)
-			if err != nil {
-				if !hasExplicitChildRuntime {
-					return nil, nil, fmt.Errorf("auto-fetching child solution providers: %w", err)
-				}
-			} else {
-				releases = append(releases, rel)
-				for _, sd := range serverDeps {
-					if extP, ok := lookupChildExternal(policy.CompositeRegistry, policy.PoolRegistry, sd.provName, sd.dep); ok {
-						_ = workReg.Register(extP)
-					}
-				}
-			}
-		}
-	} else if policy.CompositeRegistry != nil && !hasExplicitChildRuntime {
-		for _, name := range sol.ReferencedProviderNames() {
-			if workReg.Has(name) {
-				continue
-			}
-			var dep solution.PluginDependency
-			if officialProviders != nil {
-				if op, ok := officialProviders.Get(name); ok {
-					dep = bindOfficialCatalogIfEmpty(op.ToPluginDependency())
-				}
-			}
-			if extP, ok := lookupChildExternal(policy.CompositeRegistry, nil, name, dep); ok {
-				if dep.ArtifactName() != "" && policy.CheckDependency != nil {
-					if err := policy.CheckDependency(dep, true); err != nil {
-						return nil, nil, err
-					}
-				}
-				_ = workReg.Register(extP)
-			}
-		}
-	}
-
-	if pluginPool != nil || pluginFetcher != nil {
-		var checkedDeps []solution.PluginDependency
-		seenChecked := make(map[string]bool)
-		refreshPoolNames := make(map[string]bool)
-		for _, name := range sol.ReferencedProviderNames() {
-			if prov, inReg := workReg.Get(name); inReg {
-				if pluginPool != nil {
-					if dep, inPool := pluginPool.OwnsProviderInstance(prov); inPool {
-						if _, src, hasProv := pluginPool.ProvenanceForProvider(name); hasProv && src != "" && src != provider.SourcePlugin && dep.CatalogName() == "" {
-							dep.Catalog = src
-						}
-						dep = bindOfficialCatalogIfEmpty(dep)
-						if policy.CheckDependency != nil {
-							if err := policy.CheckDependency(dep, true); err != nil {
-								releaseAll()
-								return nil, nil, err
-							}
-						}
-						refreshPoolNames[name] = true
-						if key := dep.LocalName(); key != "" && !seenChecked[key] {
-							seenChecked[key] = true
-							checkedDeps = append(checkedDeps, dep)
-						}
-					}
-				}
-				continue
-			}
-			if officialProviders != nil {
-				if op, ok := officialProviders.Get(name); ok {
-					dep := bindOfficialCatalogIfEmpty(op.ToPluginDependency())
-					cached := false
-					if pluginPool != nil {
-						if _, inPool := pluginPool.DependencyForProvider(name); inPool {
-							cached = true
-							if _, src, hasProv := pluginPool.ProvenanceForProvider(name); hasProv && src != "" && src != provider.SourcePlugin {
-								dep.Catalog = src
-							}
-						}
-					}
-					if policy.CheckDependency != nil {
-						if err := policy.CheckDependency(dep, cached); err != nil {
-							releaseAll()
-							return nil, nil, err
-						}
-					}
-					if key := dep.LocalName(); key != "" && !seenChecked[key] {
-						seenChecked[key] = true
-						checkedDeps = append(checkedDeps, dep)
-					}
-				}
-			}
-		}
-		if len(checkedDeps) > 0 {
-			rel, err := p.executeCheckedChildDeps(ctx, sol, checkedDeps, refreshPoolNames, workReg, policy)
-			if err != nil {
-				releaseAll()
-				return nil, nil, err
-			}
-			releases = append(releases, rel)
-		}
-	}
-
-	if policy.FilterAndWrap != nil {
-		for _, refName := range sol.ReferencedProviderNames() {
-			prov, ok := workReg.Get(refName)
-			if !ok {
-				continue
-			}
-			wrapped, err := policy.FilterAndWrap(prov)
-			if err != nil {
-				releaseAll()
-				return nil, nil, err
-			}
-			_ = workReg.Register(wrapped)
-		}
-		for _, prov := range workReg.ListProviders() {
-			if prov == nil || prov.Descriptor() == nil {
-				continue
-			}
-			wrapped, err := policy.FilterAndWrap(prov)
-			if err != nil {
-				workReg.Unregister(prov.Descriptor().Name)
-				continue
-			}
-			_ = workReg.Register(wrapped)
-		}
-	}
-
-	return releaseAll, workReg, nil
-}
-
-func (p *SolutionProvider) executeCheckedChildDeps(
-	ctx context.Context,
-	sol *solution.Solution,
-	checkedDeps []solution.PluginDependency,
-	refreshPoolNames map[string]bool,
-	workReg *provider.Registry,
-	policy *ChildRuntimePolicy,
-) (func(), error) {
-	noop := func() {}
-	_, pluginPool, pluginFetcher, pluginCfg, clientOpts := p.resolvePluginRuntime(ctx)
-
-	if pluginPool != nil {
-		if runmode.FromContext(ctx) == runmode.API && !pluginPool.SanitizeEnv() {
-			return nil, errors.New("solution: child plugin pool must enable environment sanitization in API server mode")
-		}
-		rel, err := pluginPool.EnsureAndAcquire(ctx, checkedDeps)
-		if err != nil {
-			return nil, fmt.Errorf("auto-fetching child solution providers: %w", err)
-		}
-		for _, provName := range sol.ReferencedProviderNames() {
-			if !workReg.Has(provName) || refreshPoolNames[provName] {
-				if prov, ok := pluginPool.RegisteredProvider(provName); ok {
-					_ = workReg.Register(prov)
-				}
-			}
-		}
-		return rel, nil
-	}
-
-	if pluginFetcher == nil {
-		return noop, nil
-	}
-	results, err := pluginFetcher.FetchPlugins(ctx, checkedDeps, nil)
-	releasePins := func() {
-		for i := range results {
-			if results[i].Release != nil {
-				results[i].Release()
-			}
-		}
-	}
-	if err != nil {
-		releasePins()
-		return nil, fmt.Errorf("auto-fetching child solution providers: %w", err)
-	}
-	for _, res := range results {
-		wantCat := official.CatalogName
-		for _, dep := range checkedDeps {
-			if dep.ArtifactName() == res.Name || dep.LocalName() == res.Name {
-				if c := dep.CatalogName(); c != "" {
-					wantCat = c
-				}
-				break
-			}
-		}
-		resolvedCat := res.Catalog
-		if resolvedCat == "" && !res.FromCache {
-			releasePins()
-			return nil, fmt.Errorf("plugin %q: resolved without catalog provenance (expected %q): %w", res.Name, wantCat, plugin.ErrPluginNotAllowed)
-		}
-		if resolvedCat != "" {
-			if wantCat != "" && !strings.EqualFold(resolvedCat, wantCat) {
-				releasePins()
-				return nil, fmt.Errorf("plugin %q: resolved from catalog %q instead of %q: %w", res.Name, resolvedCat, wantCat, plugin.ErrPluginNotAllowed)
-			}
-			if policy != nil && policy.CheckDependency != nil {
-				verifiedDep := solution.PluginDependency{Name: res.Name, Catalog: resolvedCat, Kind: res.Kind, Version: res.Version}
-				if err := policy.CheckDependency(verifiedDep, res.FromCache); err != nil {
-					releasePins()
-					return nil, err
-				}
-			}
-		}
-	}
-
-	cfg := pluginCfg
-	if cfg == nil {
-		cfg = &plugin.ProviderConfig{}
-	}
-	spawnOpts := clientOpts
-	if runmode.FromContext(ctx) == runmode.API {
-		spawnOpts = append(slices.Clone(clientOpts), plugin.WithSanitizedEnv())
-	}
-	pClients, err := plugin.RegisterFetchedPlugins(ctx, workReg, results, cfg, spawnOpts...)
-	releasePins()
-	if err != nil {
-		return nil, fmt.Errorf("registering child solution providers: %w", err)
-	}
-	if len(pClients) > 0 {
-		if tracker := ChildClientTrackerFromContext(ctx); tracker != nil {
-			tracker.Add(pClients...)
-		} else {
-			p.mu.Lock()
-			p.childClients = append(p.childClients, pClients...)
-			p.mu.Unlock()
-		}
-	}
-	return noop, nil
-}
-
-func childExternalLookupOpts(dep solution.PluginDependency) []provider.VersionedRegistryOptionFunc {
-	cat := dep.CatalogName()
-	if cat == "" {
-		cat = official.CatalogName
-	}
-	opts := []provider.VersionedRegistryOptionFunc{provider.WithCatalogName(cat)}
-	if dep.Version != "" && dep.Version != "latest" {
-		opts = append(opts, provider.WithVersionOrConstraint(dep.Version))
-	}
-	return opts
-}
-
-func isChildExternalCached(comp *provider.CompositeRegistry, poolReg *provider.Registry, provName string, dep solution.PluginDependency) bool {
-	if comp != nil && comp.HasExternal(provName, childExternalLookupOpts(dep)...) {
-		return true
-	}
-	if poolReg != nil && poolReg.Has(provName) {
-		return true
-	}
-	return false
-}
-
-func lookupChildExternal(
-	comp *provider.CompositeRegistry,
-	fallback *provider.Registry,
-	provName string,
-	dep solution.PluginDependency,
-) (provider.Provider, bool) {
-	if comp != nil {
-		if extP, ok := comp.GetExternal(provName, childExternalLookupOpts(dep)...); ok {
-			return extP, true
-		}
-	}
-	if fallback != nil {
-		if p, ok := fallback.Get(provName); ok {
-			return p, true
-		}
-	}
-	return nil, false
 }

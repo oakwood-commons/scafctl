@@ -66,6 +66,28 @@ func fetchDependencies(
 	return out, nil
 }
 
+// fetchBackfillingCatalogs fetches deps and, relying on the positional order
+// guaranteed by fetchDependencies, sets each catalogless dep's Catalog from its
+// fetch result so downstream routing keys on the concrete catalog. deps is
+// mutated in place.
+func fetchBackfillingCatalogs(
+	ctx context.Context,
+	deps []solution.PluginDependency,
+	lockPlugins []bundler.LockPlugin,
+	fetch fetchPluginFunc,
+) ([]plugin.FetchResult, error) {
+	results, err := fetchDependencies(ctx, deps, lockPlugins, fetch)
+	if err != nil {
+		return nil, fmt.Errorf("auto-fetching plugins: %w", err)
+	}
+	for i := range deps {
+		if deps[i].CatalogName() == "" && results[i].Catalog != "" {
+			deps[i].Catalog = results[i].Catalog
+		}
+	}
+	return results, nil
+}
+
 // fetchAndRegisterIntoComposite fetches plugin dependencies and registers them
 // into the composite registry's external (versioned) tier. Before fetching it
 // records the indexes of deps that arrive without a catalog, then -- relying on
@@ -83,26 +105,9 @@ func fetchAndRegisterIntoComposite(
 	lockPlugins []bundler.LockPlugin,
 	cfg *prepareConfig,
 ) ([]plugin.FetchResult, []*plugin.VersionedClient, error) {
-	// Record which deps arrive catalogless so we can backfill the resolved
-	// catalog after fetch (positional order is guaranteed by fetchDependenciesV2).
-	catalogless := make([]int, 0, len(deps))
-	for i, dep := range deps {
-		if dep.CatalogName() == "" {
-			catalogless = append(catalogless, i)
-		}
-	}
-
-	fetchResults, fetchErr := fetchDependencies(ctx, deps, lockPlugins, cfg.pluginFetcher.FetchPlugin)
-	if fetchErr != nil {
-		return nil, nil, fmt.Errorf("auto-fetching plugins: %w", fetchErr)
-	}
-
-	// Backfill the resolved catalog onto each catalogless dep before
-	// registration so downstream routing keys on the concrete catalog.
-	for _, i := range catalogless {
-		if fetchResults[i].Catalog != "" {
-			deps[i].Catalog = fetchResults[i].Catalog
-		}
+	fetchResults, err := fetchBackfillingCatalogs(ctx, deps, lockPlugins, cfg.pluginFetcher.FetchPlugin)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	vClients, regErr := plugin.RegisterFetchedVersionedPlugins(
@@ -207,21 +212,37 @@ func BuildExecutionRegistryAPI(
 	if shared == nil {
 		return nil, nil, errNilCompositeRegistry
 	}
+	return buildExecutionRegistryAPI(ctx, sol, shared, resolver, officialProviders, pluginResolver, PoolBinder(shared, acquire), mode, lock)
+}
+
+// buildExecutionRegistryAPI runs the API pipeline with binder in place of the
+// pool acquire (the ensure phase passes a prefetch-only binder).
+func buildExecutionRegistryAPI(
+	ctx context.Context,
+	sol *solution.Solution,
+	shared *provider.CompositeRegistry,
+	resolver RegistryAliasResolver,
+	officialProviders *official.Registry,
+	pluginResolver ResolvePluginsFunc,
+	binder ProviderBinder,
+	mode LockMode,
+	lock *bundler.LockFile,
+) (*executionregistry.ExecutionRegistry[solution.PluginDependency], func(), error) {
+	if shared == nil {
+		return nil, nil, errNilCompositeRegistry
+	}
 	if resolver == nil {
 		return nil, nil, errNilAliasResolver
 	}
 	if pluginResolver == nil {
 		pluginResolver = poisonPluginResolver
 	}
-	isHostProvided := func(s string) bool {
-		return shared.HasBase(s)
-	}
 	return buildExecutionRegistry(
 		ctx, sol, mode, lock, resolver,
 		executionRegistryStrategy{
-			isHostProvided: isHostProvided,
+			isHostProvided: shared.HasBase,
 			bindCatalogs:   registryCatalogBinder(pluginResolver),
-			binder:         PoolBinder(shared, acquire),
+			binder:         binder,
 			official:       official.NewView(officialProviders, config.FromContext(ctx)),
 		},
 	)

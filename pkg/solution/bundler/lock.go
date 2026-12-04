@@ -5,12 +5,15 @@ package bundler
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
@@ -25,6 +28,11 @@ const (
 
 	// DefaultLockFileName is the default lock file name.
 	DefaultLockFileName = "solution.lock"
+
+	// MaxLockSolutions caps the total number of sub-solution entries in a
+	// lock, counted recursively through nested dependency locks. It is
+	// enforced when a lock is parsed.
+	MaxLockSolutions = 1000
 )
 
 // LockFile represents the lock file that records vendored dependency state.
@@ -33,39 +41,112 @@ type LockFile struct {
 	// Version is the lock file format version.
 	Version int `json:"version" yaml:"version" doc:"Lock file format version" example:"1"`
 
-	// Dependencies lists vendored solution dependencies with their digests.
-	Dependencies []LockDependency `json:"dependencies,omitempty" yaml:"dependencies,omitempty" doc:"Vendored solution dependencies" maxItems:"1000"`
-
 	// Plugins lists vendored plugin dependencies with their digests.
 	Plugins []LockPlugin `json:"plugins,omitempty" yaml:"plugins,omitempty" doc:"Vendored plugin dependencies" maxItems:"100"`
+
+	// Solutions maps each sub-solution alias to its pinned entry.
+	Solutions map[string]LockSolution `json:"solutions,omitempty" yaml:"solutions,omitempty" doc:"Pinned sub-solutions, keyed by alias" maxProperties:"1000"`
 }
 
-// LockDependency records metadata about a vendored catalog dependency.
-type LockDependency struct {
-	// Ref is the original catalog reference (e.g., "deploy-to-k8s@2.0.0" or "deploy-to-k8s@^1.5.0").
-	Ref string `json:"ref" yaml:"ref" doc:"Original catalog reference" maxLength:"255" example:"deploy-to-k8s@2.0.0"`
+// LockSolution pins one sub-solution dependency. It is keyed by alias in
+// LockFile.Solutions and DependencyLock.Solutions.
+type LockSolution struct {
+	// Name is the catalog artifact name.
+	Name string `json:"name,omitempty" yaml:"name,omitempty" doc:"Catalog artifact name" maxLength:"255" example:"deploy-to-k8s"`
 
-	// ResolvedVersion is the exact semver version that was resolved and vendored.
-	// For exact refs like "deploy-to-k8s@2.0.0" this equals the version in Ref.
-	// For constraint refs like "deploy-to-k8s@^1.5.0" this is the resolved version (e.g., "1.5.2").
-	ResolvedVersion string `json:"resolvedVersion,omitempty" yaml:"resolvedVersion,omitempty" doc:"Exact resolved version" maxLength:"50" example:"1.5.2"`
+	// Constraint is the requested version as declared: a semver constraint,
+	// an exact version, or "latest". Empty means latest.
+	Constraint string `json:"constraint,omitempty" yaml:"constraint,omitempty" doc:"Requested version constraint as declared (empty means latest)" maxLength:"100" example:"^1.5.0"`
 
-	// Constraint is the original version constraint, if any (e.g., "^1.5.0", ">=2.0.0").
-	// Empty for exact version references.
-	Constraint string `json:"constraint,omitempty" yaml:"constraint,omitempty" doc:"Original version constraint" maxLength:"100" example:"^1.5.0"`
+	// Version is the exact resolved version.
+	Version string `json:"version,omitempty" yaml:"version,omitempty" doc:"Exact resolved version" maxLength:"50" example:"1.5.2"`
 
-	// Digest is the SHA-256 content digest of the vendored file.
+	// Digest is the SHA-256 content digest of the vendored solution.
 	Digest string `json:"digest" yaml:"digest" doc:"SHA-256 content digest" maxLength:"128" example:"sha256:abc123..."`
 
-	// ResolvedFrom is the catalog name from which the dependency was fetched.
-	ResolvedFrom string `json:"resolvedFrom" yaml:"resolvedFrom" doc:"Source catalog name" maxLength:"255" example:"company-catalog"`
+	// ResolvedFrom is the catalog alias the entry was fetched from at build
+	// time. Informational: aliases are machine-specific.
+	ResolvedFrom string `json:"resolvedFrom,omitempty" yaml:"resolvedFrom,omitempty" doc:"Source catalog name at build time" maxLength:"255" example:"company-catalog"`
 
-	// VendoredAt is the path relative to the bundle root where the file is stored.
-	VendoredAt string `json:"vendoredAt" yaml:"vendoredAt" doc:"Relative path to vendored file" maxLength:"500" example:".scafctl/vendor/deploy-to-k8s@2.0.0.yaml"`
+	// ResolvedCanonical is the stable, machine-independent identity of the
+	// source catalog. Empty when the entry was resolved from a catalog with
+	// no portable identity (e.g. local).
+	ResolvedCanonical string `json:"resolvedCanonical,omitempty" yaml:"resolvedCanonical,omitempty" doc:"Stable machine-independent source catalog identity" maxLength:"255" example:"ghcr.io/org/solutions"`
+
+	// Source mirrors the declaration's source (registry, built, or path).
+	// Nil for short-name entries.
+	Source *solution.DependencySource `json:"source,omitempty" yaml:"source,omitempty" doc:"Declared source (registry, built, or path); omitted for short names"`
+
+	// VendoredAt is the directory, relative to the bundle root, where the
+	// solution and its bundle files are stored.
+	VendoredAt string `json:"vendoredAt,omitempty" yaml:"vendoredAt,omitempty" doc:"Relative path to the vendored solution directory" maxLength:"500" example:".scafctl/vendor/deploy-to-k8s@2.0.0/"`
+
+	// Lock is the sub-solution's scoped lock: for a catalog child, its own
+	// published lock, copied from its artifact's lock layer when it was
+	// vendored; for a source.path child, its plugins as pinned by the parent
+	// build. Nil when there is nothing to pin.
+	Lock *DependencyLock `json:"lock,omitempty" yaml:"lock,omitempty" doc:"The sub-solution's scoped lock: its published lock, or for a path child the plugins pinned by the parent build"`
+}
+
+// DependencyLock is a sub-solution's scoped lock. Paths inside it (such as a
+// nested dependency's VendoredAt) are relative to the dependency's bundle
+// root, not the parent's.
+type DependencyLock struct {
+	// Digest is the SHA-256 digest of the dependency's raw lock layer. Empty
+	// for a source.path child, whose pins the parent lock covers directly.
+	Digest string `json:"digest,omitempty" yaml:"digest,omitempty" doc:"SHA-256 digest of the dependency's lock layer (empty for path children)" maxLength:"128" example:"sha256:abc123..."`
+
+	// Plugins lists the dependency's pinned plugins.
+	Plugins []LockPlugin `json:"plugins,omitempty" yaml:"plugins,omitempty" doc:"The dependency's pinned plugins" maxItems:"100"`
+
+	// Solutions maps the dependency's own sub-solution aliases to their
+	// pinned entries.
+	Solutions map[string]LockSolution `json:"solutions,omitempty" yaml:"solutions,omitempty" doc:"The dependency's own pinned sub-solutions, keyed by alias" maxProperties:"1000"`
+}
+
+// newDependencyLock parses a dependency's raw lock layer into a
+// DependencyLock. It returns nil when the dependency published no lock.
+func newDependencyLock(raw []byte) (*DependencyLock, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	lf, err := ParseLockJSON(raw)
+	if err != nil {
+		return nil, err
+	}
+	return &DependencyLock{
+		Digest:    fmt.Sprintf("sha256:%x", sha256.Sum256(raw)),
+		Plugins:   lf.Plugins,
+		Solutions: lf.Solutions,
+	}, nil
+}
+
+// LockFile returns the dependency's scoped lock as a LockFile, so a child
+// solution resolves its own plugins and sub-solutions against it the same way
+// the root resolves against solution.lock. The plugin slice and solutions map
+// are copied, so changes to the result do not affect dl. It returns nil when
+// dl is nil (the dependency published no lock).
+func (dl *DependencyLock) LockFile() *LockFile {
+	if dl == nil {
+		return nil
+	}
+	return &LockFile{
+		Version:   LockFileVersion,
+		Plugins:   slices.Clone(dl.Plugins),
+		Solutions: maps.Clone(dl.Solutions),
+	}
+}
+
+// lockDigest returns the digest of a dependency lock, or "" when it is nil.
+func lockDigest(dl *DependencyLock) string {
+	if dl == nil {
+		return ""
+	}
+	return dl.Digest
 }
 
 // LockPluginSource records where a sourced plugin entry was resolved from,
-// mirroring solution.PluginSource: exactly one of Registry or Built is set.
+// mirroring solution.DependencySource: exactly one of Registry or Built is set.
 // Unsourced (short-name) entries leave LockPlugin.Source nil, so registry,
 // built, and short-name entries never collide on name and kind alone.
 type LockPluginSource struct {
@@ -155,41 +236,13 @@ type LockPluginSignature struct {
 	SignedAt string `json:"signedAt" yaml:"signedAt" doc:"Signature timestamp (RFC 3339)" example:"2026-01-15T10:30:00Z" pattern:"^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(Z|[+-]\\d{2}:\\d{2})$" patternDescription:"RFC 3339 timestamp" maxLength:"30"`
 }
 
-// FindDependency returns the lock entry for the given ref, or nil if not found.
-// It first tries an exact Ref match, then falls back to matching by name
-// (the part before @) to support constraint-based refs where the constraint
-// string may differ between runs.
-func (lf *LockFile) FindDependency(ref string) *LockDependency {
+// FindSolution returns the sub-solution entry for alias. It is nil-safe.
+func (lf *LockFile) FindSolution(alias string) (LockSolution, bool) {
 	if lf == nil {
-		return nil
+		return LockSolution{}, false
 	}
-	// Exact match first
-	for i := range lf.Dependencies {
-		if lf.Dependencies[i].Ref == ref {
-			return &lf.Dependencies[i]
-		}
-	}
-	// Fall back to name-based match for constraint refs
-	name := refName(ref)
-	for i := range lf.Dependencies {
-		if refName(lf.Dependencies[i].Ref) == name {
-			return &lf.Dependencies[i]
-		}
-	}
-	return nil
-}
-
-// FindDependencyByName returns the lock entry matching the artifact name, or nil.
-func (lf *LockFile) FindDependencyByName(name string) *LockDependency {
-	if lf == nil {
-		return nil
-	}
-	for i := range lf.Dependencies {
-		if refName(lf.Dependencies[i].Ref) == name {
-			return &lf.Dependencies[i]
-		}
-	}
-	return nil
+	entry, ok := lf.Solutions[alias]
+	return entry, ok
 }
 
 // refName extracts the artifact name from a catalog ref string.
@@ -305,16 +358,50 @@ func LoadLockFile(path string) (*LockFile, error) {
 // ParseLockYAML parses a YAML-encoded lock file, as stored on disk, and
 // validates its format version.
 func ParseLockYAML(data []byte) (*LockFile, error) {
-	var lf LockFile
-	if err := yaml.Unmarshal(data, &lf); err != nil {
+	var wire lockFileWire
+	if err := yaml.Unmarshal(data, &wire); err != nil {
 		return nil, &invalidLockFileError{msg: fmt.Sprintf("parsing lock file: %v", err), cause: err}
 	}
 
-	if lf.Version != LockFileVersion {
-		return nil, &invalidLockFileError{msg: fmt.Sprintf("unsupported lock file version %d (expected %d)", lf.Version, LockFileVersion)}
-	}
+	return wire.validate()
+}
 
+// lockFileWire is the decode shape of a lock file. It captures the removed
+// top-level dependencies key so a lock written before bundle.solutions is
+// rejected rather than silently read as having no sub-solutions.
+type lockFileWire struct {
+	LockFile     `yaml:",inline"`
+	Dependencies any `json:"dependencies,omitempty" yaml:"dependencies,omitempty"`
+}
+
+func (w *lockFileWire) validate() (*LockFile, error) {
+	if w.Version != LockFileVersion {
+		return nil, &invalidLockFileError{msg: fmt.Sprintf("unsupported lock file version %d (expected %d)", w.Version, LockFileVersion)}
+	}
+	if w.Dependencies != nil {
+		return nil, &invalidLockFileError{msg: "lock predates bundle.solutions (it has a dependencies section); rebuild it"}
+	}
+	if total := countLockSolutions(w.Solutions, 0); total > MaxLockSolutions {
+		return nil, &invalidLockFileError{msg: fmt.Sprintf("lock has more than %d sub-solution entries (counted through nested locks)", MaxLockSolutions)}
+	}
+	lf := w.LockFile
 	return &lf, nil
+}
+
+// countLockSolutions adds the entries in solutions and every nested
+// dependency lock beneath it to count. It stops early once the total exceeds
+// MaxLockSolutions, so the result is only exact up to that bound.
+func countLockSolutions(solutions map[string]LockSolution, count int) int {
+	count += len(solutions)
+	for _, entry := range solutions {
+		if count > MaxLockSolutions {
+			return count
+		}
+		if entry.Lock != nil {
+			count = countLockSolutions(entry.Lock.Solutions, count)
+		}
+	}
+	return count
 }
 
 // WriteLockFile serializes and atomically writes the lock file to the given
@@ -425,16 +512,12 @@ func MarshalLockJSON(lf *LockFile) ([]byte, error) {
 // ParseLockJSON parses a JSON-encoded lock file, as read from an OCI artifact
 // layer, and validates its format version.
 func ParseLockJSON(data []byte) (*LockFile, error) {
-	var lf LockFile
-	if err := json.Unmarshal(data, &lf); err != nil {
+	var wire lockFileWire
+	if err := json.Unmarshal(data, &wire); err != nil {
 		return nil, &invalidLockFileError{msg: fmt.Sprintf("parsing lock file: %v", err), cause: err}
 	}
 
-	if lf.Version != LockFileVersion {
-		return nil, &invalidLockFileError{msg: fmt.Sprintf("unsupported lock file version %d (expected %d)", lf.Version, LockFileVersion)}
-	}
-
-	return &lf, nil
+	return wire.validate()
 }
 
 type hasRegistry interface {

@@ -6,7 +6,6 @@ package doctor
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"debug/elf"
 	"debug/macho"
 	"debug/pe"
@@ -14,7 +13,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -396,7 +397,7 @@ func checkLocalSolutionLock(ctx context.Context, r *runner) (CheckResult, bool) 
 		Status:   StatusPass,
 		Category: CategoryPlugins,
 		Check:    bundler.DefaultLockFileName,
-		Message:  fmt.Sprintf("consistent with %s (%d plugin(s), %d dependency(ies))", filepath.Base(solPath), len(lf.Plugins), len(lf.Dependencies)),
+		Message:  fmt.Sprintf("consistent with %s (%d plugin(s), %d sub-solution(s))", filepath.Base(solPath), len(lf.Plugins), len(lf.Solutions)),
 	}, true
 }
 
@@ -429,175 +430,77 @@ func evaluateSolutionLockConsistency(sol *solution.Solution, bundleRoot string, 
 		}
 	}
 
-	var discOpts []bundler.DiscoverOption
-	if bundleRoot != "" {
-		if ic, icErr := bundler.LoadScafctlIgnore(bundleRoot); icErr == nil {
-			discOpts = append(discOpts, bundler.WithIgnoreChecker(ic))
-		}
-	}
-	disc, discErr := bundler.DiscoverFiles(sol, bundleRoot, discOpts...)
-	if discErr != nil {
-		reasons = append(reasons, fmt.Sprintf("cannot discover solution dependencies: %v", discErr))
-	}
-
-	vendoredContentByIdx := make(map[int][]byte, len(lf.Dependencies))
-	if len(lf.Dependencies) > 0 {
-		root, err := os.OpenRoot(bundleRoot)
-		if err != nil {
-			reasons = append(reasons, fmt.Sprintf("cannot open bundle root %s: %v", bundleRoot, err))
-			return reasons, true
-		}
-		defer func() { _ = root.Close() }()
-
-		for idx, dep := range lf.Dependencies {
-			if strings.TrimSpace(dep.VendoredAt) == "" {
-				continue
-			}
-			relPath := filepath.Clean(filepath.FromSlash(dep.VendoredAt))
-			slashRel := filepath.ToSlash(relPath)
-			if filepath.IsAbs(relPath) || relPath == "." || relPath == ".." || strings.HasPrefix(slashRel, "../") || !strings.HasPrefix(slashRel, bundler.VendorDirName+"/") {
-				reasons = append(reasons, fmt.Sprintf("vendored dependency %s has invalid path %q (must be within %s)", dep.Ref, dep.VendoredAt, bundler.VendorDirName))
-				fatal = true
-				continue
-			}
-			if statErr := verifyRegularNoSymlinksInRoot(root, relPath); statErr != nil {
-				if errors.Is(statErr, fs.ErrNotExist) {
-					reasons = append(reasons, fmt.Sprintf("missing vendored file %s for %s", dep.VendoredAt, dep.Ref))
-				} else {
-					reasons = append(reasons, fmt.Sprintf("invalid vendored file %s: %v", dep.VendoredAt, statErr))
-					fatal = true
-				}
-				continue
-			}
-			f, openErr := root.Open(relPath)
-			if openErr != nil {
-				reasons = append(reasons, fmt.Sprintf("cannot read vendored file %s: %v", dep.VendoredAt, openErr))
-				continue
-			}
-			data, readErr := io.ReadAll(io.LimitReader(f, MaxVendoredFileBytes+1))
-			_ = f.Close()
-			if readErr != nil || int64(len(data)) > MaxVendoredFileBytes {
-				reasons = append(reasons, fmt.Sprintf("cannot verify digest of %s", dep.VendoredAt))
-				continue
-			}
-			if dep.Digest != "" {
-				sum := sha256.Sum256(data)
-				actual := fmt.Sprintf("sha256:%x", sum)
-				if actual != dep.Digest {
-					reasons = append(reasons, fmt.Sprintf("vendored file %s digest mismatch (expected %s, got %s)", dep.VendoredAt, dep.Digest, actual))
-					fatal = true
-					continue
-				}
-			}
-			vendoredContentByIdx[idx] = data
-		}
-	}
-
-	if disc != nil {
-		reasons = append(reasons, reconcileLockDependencies(lf, disc.CatalogRefs, vendoredContentByIdx)...)
-	}
-
+	vendorReasons, fatal := checkVendoredDirs(bundleRoot, lf)
+	reasons = append(reasons, vendorReasons...)
+	reasons = append(reasons, reconcileLockSolutions(lf, sol.Bundle.Solutions)...)
 	return reasons, fatal
 }
 
-func reconcileLockDependencies(
-	lf *bundler.LockFile,
-	directRefs []bundler.CatalogRefEntry,
-	vendoredContentByIdx map[int][]byte,
-) []string {
-	var reasons []string
-	matchedDepIdx := make(map[int]bool, len(lf.Dependencies))
-	primaryRefMatched := make(map[int]bool, len(lf.Dependencies))
-	failedDepIdx := make(map[int]bool, len(lf.Dependencies))
-	seenRefsByDepIdx := make(map[int][]string, len(lf.Dependencies))
-	visitedKeys := make(map[string]string)
-
-	queue := slices.Clone(directRefs)
-	queuedRefs := make(map[string]bool, len(queue))
-	for _, r := range queue {
-		queuedRefs[r.Ref] = true
+// checkVendoredDirs checks that every vendored sub-solution of lf is a real
+// directory under the vendor directory of bundleRoot.
+func checkVendoredDirs(bundleRoot string, lf *bundler.LockFile) (reasons []string, fatal bool) {
+	if len(lf.Solutions) == 0 {
+		return nil, false
 	}
+	root, err := os.OpenRoot(bundleRoot)
+	if err != nil {
+		return []string{fmt.Sprintf("cannot open bundle root %s: %v", bundleRoot, err)}, true
+	}
+	defer func() { _ = root.Close() }()
 
-	for len(queue) > 0 {
-		ref := queue[0]
-		queue = queue[1:]
-
-		depName := catalogRefArtifactName(ref.Ref)
-		depIdx := findLockDependencyIndexByName(lf, depName)
-		if depIdx < 0 {
-			reasons = append(reasons, fmt.Sprintf("declared dependency %s missing from lock", ref.Ref))
-			continue
-		}
-		matchedDepIdx[depIdx] = true
-		lockedDep := &lf.Dependencies[depIdx]
-
-		resolvedKey, expectedConstraint, matches := bundler.LockedDepMatchesRef(lockedDep, ref.Ref)
-		if !matches {
-			failedDepIdx[depIdx] = true
-			reasons = append(reasons, fmt.Sprintf("dependency %s does not match locked entry %s (resolved %s)", ref.Ref, lockedDep.Ref, lockedDep.ResolvedVersion))
-			continue
-		}
-		if prevRef, conflict := findConflictingDepKey(visitedKeys, depName, resolvedKey); conflict {
-			failedDepIdx[depIdx] = true
-			reasons = append(reasons, fmt.Sprintf("dependency %s conflicts with %s", ref.Ref, prevRef))
-			continue
-		}
-		visitedKeys[resolvedKey] = ref.Ref
-		seenRefsByDepIdx[depIdx] = append(seenRefsByDepIdx[depIdx], ref.Ref)
-		if lockedDep.Ref == ref.Ref && lockedDep.Constraint == expectedConstraint {
-			primaryRefMatched[depIdx] = true
-		}
-
-		if content, ok := vendoredContentByIdx[depIdx]; ok {
-			var vendoredSol solution.Solution
-			if vendoredSol.UnmarshalFromBytes(content) == nil {
-				for _, subRef := range bundler.CatalogRefsFromSolution(&vendoredSol) {
-					if !queuedRefs[subRef.Ref] {
-						queuedRefs[subRef.Ref] = true
-						queue = append(queue, subRef)
-					}
-				}
-			}
+	for _, alias := range slices.Sorted(maps.Keys(lf.Solutions)) {
+		if reason, isFatal := checkVendoredDir(root, alias, lf.Solutions[alias].VendoredAt); reason != "" {
+			reasons = append(reasons, reason)
+			fatal = fatal || isFatal
 		}
 	}
-
-	for idx, dep := range lf.Dependencies {
-		if !matchedDepIdx[idx] {
-			reasons = append(reasons, fmt.Sprintf("stale dependency %s in lock not referenced by solution", dep.Ref))
-			continue
-		}
-		if !failedDepIdx[idx] && !primaryRefMatched[idx] && len(seenRefsByDepIdx[idx]) > 0 {
-			depName := catalogRefArtifactName(dep.Ref)
-			reasons = append(reasons, fmt.Sprintf("dependency %s constraint changed (%q -> %q)", depName, dep.Ref, seenRefsByDepIdx[idx][0]))
-		}
-	}
-
-	return reasons
+	return reasons, fatal
 }
 
-func catalogRefArtifactName(ref string) string {
-	if idx := strings.LastIndex(ref, "@"); idx > 0 {
-		return ref[:idx]
+// checkVendoredDir returns why the vendoredAt directory of alias is unusable,
+// or "" when it is fine or alias is not vendored (a source.path child).
+func checkVendoredDir(root *os.Root, alias, vendoredAt string) (reason string, fatal bool) {
+	if strings.TrimSpace(vendoredAt) == "" {
+		return "", false
 	}
-	return ref
-}
-
-func findLockDependencyIndexByName(lf *bundler.LockFile, name string) int {
-	for i := range lf.Dependencies {
-		if catalogRefArtifactName(lf.Dependencies[i].Ref) == name {
-			return i
-		}
+	relPath := filepath.Clean(filepath.FromSlash(vendoredAt))
+	if !filepath.IsLocal(relPath) || !strings.HasPrefix(filepath.ToSlash(relPath), bundler.VendorDirName+"/") {
+		return fmt.Sprintf("vendored sub-solution %s has invalid path %q (must be within %s)", alias, vendoredAt, bundler.VendorDirName), true
 	}
-	return -1
-}
-
-func findConflictingDepKey(visited map[string]string, name, resolvedKey string) (string, bool) {
-	for prevKey, prevRef := range visited {
-		if catalogRefArtifactName(prevKey) == name && prevKey != resolvedKey {
-			return prevRef, true
-		}
+	info, err := lstatNoSymlinks(root, relPath)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return fmt.Sprintf("missing vendored directory %s for %s", vendoredAt, alias), false
+	case err != nil:
+		return fmt.Sprintf("invalid vendored directory %s: %v", vendoredAt, err), true
+	case !info.IsDir():
+		return fmt.Sprintf("invalid vendored directory %s: not a directory", vendoredAt), true
 	}
 	return "", false
+}
+
+// reconcileLockSolutions compares bundle.solutions with the lock's
+// sub-solution entries: every declaration needs a matching entry, and every
+// entry must be declared.
+func reconcileLockSolutions(lf *bundler.LockFile, declared []solution.SubSolution) []string {
+	var reasons []string
+	aliases := make(map[string]bool, len(declared))
+	for _, dep := range declared {
+		aliases[dep.Name] = true
+		locked, ok := lf.FindSolution(dep.Name)
+		switch {
+		case !ok:
+			reasons = append(reasons, fmt.Sprintf("declared sub-solution %s missing from lock", dep.Name))
+		case !bundler.LockEntryMatches(dep, locked):
+			reasons = append(reasons, fmt.Sprintf("sub-solution %s changed since it was locked", dep.Name))
+		}
+	}
+	for _, alias := range slices.Sorted(maps.Keys(lf.Solutions)) {
+		if !aliases[alias] {
+			reasons = append(reasons, fmt.Sprintf("stale sub-solution %s in lock not declared in bundle.solutions", alias))
+		}
+	}
+	return reasons
 }
 
 func findUnclaimedLockPluginIndex(lf *bundler.LockFile, dep solution.PluginDependency, claimed map[int]bool) int {
@@ -643,30 +546,28 @@ func matchesLockPluginSource(lp *bundler.LockPlugin, dep solution.PluginDependen
 	}
 }
 
-func verifyRegularNoSymlinksInRoot(root *os.Root, relPath string) error {
-	parts := strings.Split(filepath.ToSlash(relPath), "/")
-	cur := ""
-	for i, part := range parts {
+// lstatNoSymlinks returns the info of relPath under root, failing when any
+// path segment is a symbolic link.
+func lstatNoSymlinks(root *os.Root, relPath string) (fs.FileInfo, error) {
+	var (
+		cur  string
+		info fs.FileInfo
+	)
+	for _, part := range strings.Split(filepath.ToSlash(relPath), "/") {
 		if part == "" || part == "." {
 			continue
 		}
-		if cur == "" {
-			cur = part
-		} else {
-			cur = cur + "/" + part
-		}
+		cur = path.Join(cur, part)
 		fi, err := root.Lstat(filepath.FromSlash(cur))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if fi.Mode()&os.ModeSymlink != 0 {
-			return errors.New("path traverses a symbolic link")
+			return nil, errors.New("path traverses a symbolic link")
 		}
-		if i == len(parts)-1 && !fi.Mode().IsRegular() {
-			return errors.New("path is not a regular file")
-		}
+		info = fi
 	}
-	return nil
+	return info, nil
 }
 
 func runMCPChecks(ctx context.Context, r *runner) []CheckResult {

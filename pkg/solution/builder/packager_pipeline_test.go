@@ -5,9 +5,6 @@ package builder
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -384,7 +381,7 @@ func TestPackager_Do_PreflightBlocked(t *testing.T) {
 	assert.Nil(t, res.Stored)
 }
 
-func TestPackager_Do_VendorsCatalogDependency(t *testing.T) {
+func TestPackager_Do_VendorsDeclaredSolutions(t *testing.T) {
 	t.Parallel()
 
 	const doc = `apiVersion: scafctl.io/v1
@@ -392,52 +389,178 @@ kind: Solution
 metadata:
   name: demo
   version: 1.0.0
+bundle:
+  solutions:
+    - name: dep
+      version: ^1.0.0
+    - name: helper
+      source:
+        path: children/helper.yaml
 spec:
   workflow:
     actions:
       deploy:
         provider: solution
         inputs:
-          source: dep@1.0.0
+          source: dep
+      help:
+        provider: solution
+        inputs:
+          source: helper
 `
 	const depDoc = "apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: dep\n  version: 1.0.0\nspec:\n  resolvers: {}\n"
+	const staleDir = ".scafctl/vendor/old@1.0.0/"
 
+	setup := func(t *testing.T) *pipelineFixture {
+		t.Helper()
+		f := newPipelineFixture(t, map[string]string{
+			"solution.yaml":            doc,
+			"children/helper.yaml":     depDoc,
+			staleDir + "solution.yaml": depDoc,
+		})
+		require.NoError(t, bundler.WriteLockFile(filepath.Join(f.dir, bundler.DefaultLockFileName), &bundler.LockFile{
+			Version:   bundler.LockFileVersion,
+			Solutions: map[string]bundler.LockSolution{"old": {Name: "old", Version: "1.0.0", Digest: "sha256:old", VendoredAt: staleDir}},
+		}))
+		depRef := catalog.Reference{Kind: catalog.ArtifactKindSolution, Name: "dep", Version: semver.MustParse("1.0.0")}
+		_, err := f.cat.Store(t.Context(), depRef, []byte(depDoc), nil, nil, false)
+		require.NoError(t, err)
+		return f
+	}
+
+	t.Run("dry run writes nothing", func(t *testing.T) {
+		t.Parallel()
+		f := setup(t)
+		res, err := f.packager(t).DryRun(true).Do(t.Context())
+		require.NoError(t, err)
+		assert.Contains(t, res.Messages, "Vendored 2 sub-solution(s)")
+		require.Len(t, res.Build.Vendored, 2)
+		assert.NoDirExists(t, filepath.Join(f.dir, ".scafctl", "vendor", "dep@1.0.0"))
+		assert.DirExists(t, filepath.Join(f.dir, staleDir))
+	})
+
+	t.Run("build vendors and prunes; a local build is re-resolved", func(t *testing.T) {
+		t.Parallel()
+		f := setup(t)
+		res, err := f.packager(t).Do(t.Context())
+		require.NoError(t, err)
+		require.NotNil(t, res.Verify)
+		assert.True(t, res.Verify.Passed(), "%+v", res.Verify)
+		assert.NoDirExists(t, filepath.Join(f.dir, staleDir))
+		assert.Contains(t, res.SolutionDeps.Warnings, "dep: uses the local build dep@1.0.0; rebuilding this solution elsewhere needs that build in the local catalog")
+
+		lock, err := bundler.LoadLockFile(filepath.Join(f.dir, bundler.DefaultLockFileName))
+		require.NoError(t, err)
+		require.Len(t, lock.Solutions, 2)
+		dep := lock.Solutions["dep"]
+		assert.Equal(t, "1.0.0", dep.Version)
+		assert.FileExists(t, filepath.Join(f.dir, filepath.FromSlash(dep.VendoredAt), "solution.yaml"))
+		assert.NotEmpty(t, lock.Solutions["helper"].Digest)
+
+		cached, err := verifyCachedArtifact(t.Context(), f.cat, &bundler.BuildCacheEntry{ArtifactName: "demo", ArtifactVersion: "1.0.0"}, logr.Discard())
+		require.NoError(t, err)
+		assert.True(t, cached.Passed(), "the cached artifact verifies against its stored lock: %+v", cached)
+		assert.NotContains(t, strings.Join(cached.Warnings, "\n"), "no lock available")
+
+		again, err := f.packager(t).Cache(CacheOptions{Skip: true}).Store(true).Do(t.Context())
+		require.NoError(t, err)
+		require.Len(t, again.Build.Vendored, 2)
+		for _, v := range again.Build.Vendored {
+			assert.False(t, v.Replayed, "%s: local builds are never replayed from the lock", v.Alias)
+		}
+	})
+}
+
+func TestDescribeVendored(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
-		name   string
-		dryRun bool
+		name string
+		in   bundler.VendoredSolution
+		want string
 	}{
-		{name: "build writes vendored files and lock"},
-		{name: "dry run writes nothing", dryRun: true},
+		{name: "path child", in: bundler.VendoredSolution{Alias: "helper", Origin: bundler.OriginPath.String(), Files: 1}, want: "helper -> path (1 files)"},
+		{name: "resolved", in: bundler.VendoredSolution{Alias: "dep", Name: "dep-art", Version: "1.0.0", ResolvedFrom: "acme", Files: 2, VendoredAt: ".scafctl/vendor/dep@1.0.0/"}, want: "dep -> dep-art@1.0.0 (acme, 2 files)"},
+		{name: "replayed", in: bundler.VendoredSolution{Alias: "dep", Name: "dep", Version: "1.0.0", ResolvedFrom: "acme", Files: 1, VendoredAt: ".scafctl/vendor/dep@1.0.0/", Replayed: true}, want: "dep -> dep@1.0.0 (acme, 1 files, from lock)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			f := newPipelineFixture(t, map[string]string{"solution.yaml": doc})
-			depRef := catalog.Reference{Kind: catalog.ArtifactKindSolution, Name: "dep", Version: semver.MustParse("1.0.0")}
-			_, err := f.cat.Store(t.Context(), depRef, []byte(depDoc), nil, nil, false)
-			require.NoError(t, err)
-
-			res, err := f.packager(t).DryRun(tt.dryRun).Do(t.Context())
-			require.NoError(t, err)
-			assert.Contains(t, res.Messages, "Vendored 1 catalog dependency(ies)")
-			require.NotNil(t, res.Build)
-			require.NotNil(t, res.Build.LockData)
-
-			lockPath := filepath.Join(f.dir, bundler.DefaultLockFileName)
-			if tt.dryRun {
-				assert.NoFileExists(t, lockPath)
-				assert.NoDirExists(t, filepath.Join(f.dir, bundler.VendorDirName))
-				return
-			}
-			lock, err := bundler.LoadLockFile(lockPath)
-			require.NoError(t, err)
-			require.Len(t, lock.Dependencies, 1)
-			assert.Equal(t, "dep@1.0.0", lock.Dependencies[0].Ref)
-			assert.DirExists(t, filepath.Join(f.dir, bundler.VendorDirName))
-			require.NotNil(t, res.Verify)
-			assert.True(t, res.Verify.Passed(), "%+v", res.Verify)
+			assert.Equal(t, tt.want, describeVendored(tt.in))
 		})
 	}
+}
+
+func TestPackager_Do_CheckSolutions(t *testing.T) {
+	t.Parallel()
+
+	const header = "apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: demo\n  version: 1.0.0\n"
+	const child = header + "spec: {}\n"
+	withRef := func(alias string) string {
+		return header + `bundle:
+  solutions:
+    - name: helper
+      source:
+        path: ./children/helper.yaml
+    - name: spare
+      source:
+        built: true
+spec:
+  workflow:
+    actions:
+      run:
+        provider: solution
+        inputs:
+          source: ` + alias + "\n"
+	}
+
+	t.Run("declared path child is planned without bundling", func(t *testing.T) {
+		t.Parallel()
+		f := newPipelineFixture(t, map[string]string{"solution.yaml": withRef("helper"), "children/helper.yaml": child})
+
+		res, err := f.packager(t, WithNoBundle(true)).DryRun(true).Do(t.Context())
+		require.NoError(t, err)
+		require.NotNil(t, res.SolutionDeps)
+		require.Len(t, res.SolutionDeps.Entries, 2)
+		assert.Equal(t, "children/helper.yaml", res.SolutionDeps.Entries[0].File)
+		assert.Equal(t, []string{"spec.workflow.actions.run"}, res.SolutionDeps.Entries[0].UsedBy)
+		assert.Equal(t, []string{`bundle.solutions[1] "spare" is declared but never referenced`}, res.SolutionDeps.Warnings)
+
+		_, warnings := collectBundleWarnings(t.Context(), nil, res, true, true)
+		assert.Contains(t, warnings, res.SolutionDeps.Warnings[0])
+	})
+
+	t.Run("undeclared alias fails the build", func(t *testing.T) {
+		t.Parallel()
+		f := newPipelineFixture(t, map[string]string{"solution.yaml": withRef("helpr"), "children/helper.yaml": child})
+
+		res, err := f.packager(t, WithNoBundle(true)).Do(t.Context())
+		require.ErrorIs(t, err, bundler.ErrUndeclaredSolution)
+		assert.ErrorContains(t, err, `Did you mean "helper"?`)
+		assert.Nil(t, res.SolutionDeps)
+		_, _, found := f.stored(t)
+		assert.False(t, found)
+	})
+
+	t.Run("embedder discovery name finds directory child", func(t *testing.T) {
+		t.Parallel()
+		doc := strings.Replace(withRef("helper"), "./children/helper.yaml", "./children/helper", 1)
+		f := newPipelineFixture(t, map[string]string{"solution.yaml": doc, "children/helper/mycli.yaml": child})
+
+		ctx := settings.IntoContext(t.Context(), &settings.Run{BinaryName: "mycli"})
+		res, err := f.packager(t, WithNoBundle(true)).DryRun(true).Do(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, "children/helper/mycli.yaml", res.SolutionDeps.Entries[0].File)
+	})
+
+	t.Run("empty plan without bundle.solutions", func(t *testing.T) {
+		t.Parallel()
+		f := newPipelineFixture(t, map[string]string{"solution.yaml": sourceDoc})
+
+		res, err := f.packager(t).DryRun(true).Do(t.Context())
+		require.NoError(t, err)
+		require.NotNil(t, res.SolutionDeps)
+		assert.Empty(t, res.SolutionDeps.Entries)
+	})
 }
 
 func TestPackager_Do_PluginErrors(t *testing.T) {
@@ -472,6 +595,78 @@ func TestPackager_Do_PluginErrors(t *testing.T) {
 			assert.False(t, found)
 		})
 	}
+}
+
+func TestPackager_Do_PathChildScopedPlugins(t *testing.T) {
+	t.Parallel()
+
+	const doc = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: demo
+  version: 1.0.0
+bundle:
+  solutions:
+    - name: helper
+      source:
+        path: ./children/helper.yaml
+    - name: other
+      source:
+        path: ./children/other.yaml
+spec:
+  workflow:
+    actions:
+      help:
+        provider: solution
+        inputs:
+          source: helper
+      more:
+        provider: solution
+        inputs:
+          source: other
+`
+	child := func(name, constraint string) string {
+		return "apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: " + name + "\n  version: 1.0.0\n" +
+			"bundle:\n  plugins:\n    - name: local-prov\n      kind: provider\n      version: " + constraint + "\n" +
+			"spec:\n  resolvers:\n    x:\n      resolve:\n        with:\n          - provider: local-prov\n"
+	}
+	f := newPipelineFixture(t, map[string]string{
+		"solution.yaml":        doc,
+		"children/helper.yaml": child("helper", "^1.0.0"),
+		"children/other.yaml":  child("other", "^2.0.0"),
+	})
+	for _, v := range []string{"1.0.0", "2.0.0"} {
+		_, err := f.cat.StoreMultiPlatform(t.Context(), catalog.Reference{
+			Kind: catalog.ArtifactKindProvider, Name: "local-prov", Version: semver.MustParse(v), Built: true,
+		}, []catalog.PlatformBinary{{Platform: runtime.GOOS + "/" + runtime.GOARCH, Data: []byte("bin-" + v)}}, nil, false)
+		require.NoError(t, err)
+	}
+
+	_, err := f.packager(t).Do(t.Context())
+	require.NoError(t, err)
+
+	lock, err := bundler.LoadLockFile(filepath.Join(f.dir, bundler.DefaultLockFileName))
+	require.NoError(t, err)
+	assert.Empty(t, lock.Plugins, "a path child's plugins stay out of the parent's plugins")
+	for alias, want := range map[string]string{"helper": "1.0.0", "other": "2.0.0"} {
+		entry := lock.Solutions[alias]
+		require.NotNil(t, entry.Lock, alias)
+		assert.Empty(t, entry.Lock.Digest, alias)
+		require.Len(t, entry.Lock.Plugins, 1, alias)
+		assert.Equal(t, "local-prov", entry.Lock.Plugins[0].Name, alias)
+		assert.Equal(t, want, entry.Lock.Plugins[0].Version, alias)
+	}
+
+	t.Run("broken child plugins fail the build", func(t *testing.T) {
+		t.Parallel()
+		g := newPipelineFixture(t, map[string]string{
+			"solution.yaml":        doc,
+			"children/helper.yaml": child("helper", "^9.0.0"),
+			"children/other.yaml":  child("other", "^9.0.0"),
+		})
+		_, err := g.packager(t).DryRun(true).Do(t.Context())
+		require.ErrorContains(t, err, "helper: pinning plugins")
+	})
 }
 
 func TestPackager_Do_BuiltPluginSignatureModes(t *testing.T) {
@@ -606,7 +801,7 @@ func TestNewLock(t *testing.T) {
 
 	plugins := []bundler.LockPlugin{{Name: "echo"}}
 	depLock := func() *bundler.VendorResult {
-		return &bundler.VendorResult{Lock: &bundler.LockFile{Version: bundler.LockFileVersion, Dependencies: []bundler.LockDependency{{Ref: "dep@1.0.0"}}}}
+		return &bundler.VendorResult{Lock: &bundler.LockFile{Version: bundler.LockFileVersion, Solutions: map[string]bundler.LockSolution{"dep": {Name: "dep", Version: "1.0.0"}}}}
 	}
 
 	tests := []struct {
@@ -632,7 +827,7 @@ func TestNewLock(t *testing.T) {
 			}
 			require.NotNil(t, lock)
 			assert.Equal(t, bundler.LockFileVersion, lock.Version)
-			assert.Len(t, lock.Dependencies, tt.wantDeps)
+			assert.Len(t, lock.Solutions, tt.wantDeps)
 			assert.Len(t, lock.Plugins, tt.wantPlugins)
 		})
 	}
@@ -827,105 +1022,4 @@ func BenchmarkPackager_Do_DryRun(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
-}
-
-func TestPackager_Do_MaterializesLockOnlyRemoteDependency(t *testing.T) {
-	t.Parallel()
-
-	childV110 := []byte("apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: remote-dep\n  version: 1.1.0\nspec:\n  resolvers: {}\n")
-	sum := sha256.Sum256(childV110)
-	childDigest := "sha256:" + hex.EncodeToString(sum[:])
-
-	cfgBytes := []byte(`{}`)
-	cfgSum := sha256.Sum256(cfgBytes)
-	cfgDigest := "sha256:" + hex.EncodeToString(cfgSum[:])
-
-	manifestDoc := fmt.Sprintf(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.scafctl.solution.config.v1+json","digest":%q,"size":%d},"layers":[{"mediaType":"application/vnd.scafctl.solution.v1+yaml","digest":%q,"size":%d}],"annotations":{"dev.scafctl.artifact.name":"remote-dep","dev.scafctl.artifact.type":"solution","org.opencontainers.image.version":"1.1.0"}}`,
-		cfgDigest, len(cfgBytes), childDigest, len(childV110))
-	manifestBytes := []byte(manifestDoc)
-	manifestSum := sha256.Sum256(manifestBytes)
-	manifestDigest := "sha256:" + hex.EncodeToString(manifestSum[:])
-
-	ociSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v2/", "/v2":
-			w.WriteHeader(http.StatusOK)
-		case "/v2/acme/solutions/remote-dep/tags/list":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"name":"acme/solutions/remote-dep","tags":["1.1.0","1.2.0"]}`))
-		case "/v2/acme/solutions/remote-dep/manifests/1.1.0", "/v2/acme/solutions/remote-dep/manifests/" + manifestDigest:
-			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
-			w.Header().Set("Docker-Content-Digest", manifestDigest)
-			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(manifestBytes)))
-			if r.Method == http.MethodGet {
-				_, _ = w.Write(manifestBytes)
-			}
-		case "/v2/acme/solutions/remote-dep/blobs/" + cfgDigest:
-			w.Header().Set("Docker-Content-Digest", cfgDigest)
-			_, _ = w.Write(cfgBytes)
-		case "/v2/acme/solutions/remote-dep/blobs/" + childDigest:
-			w.Header().Set("Docker-Content-Digest", childDigest)
-			_, _ = w.Write(childV110)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(ociSrv.Close)
-	host := strings.TrimPrefix(ociSrv.URL, "https://")
-
-	const parentDoc = `apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: demo
-  version: 1.0.0
-spec:
-  resolvers:
-    sub:
-      resolve:
-        with:
-          - provider: solution
-            inputs:
-              source: remote-dep@^1.0.0
-`
-	f := newPipelineFixture(t, map[string]string{"solution.yaml": parentDoc})
-	require.NoError(t, bundler.WriteLockFile(filepath.Join(f.dir, bundler.DefaultLockFileName), &bundler.LockFile{
-		Version: bundler.LockFileVersion,
-		Dependencies: []bundler.LockDependency{
-			{
-				Ref:             "remote-dep@^1.0.0",
-				ResolvedVersion: "1.1.0",
-				Constraint:      "^1.0.0",
-				Digest:          childDigest,
-				ResolvedFrom:    "solutions-remote",
-				VendoredAt:      ".scafctl/vendor/remote-dep@1.1.0.yaml",
-			},
-		},
-	}))
-
-	appCfg := &config.Config{
-		Settings: config.Settings{DisableOfficialCatalog: true},
-		Catalogs: []config.CatalogConfig{
-			{Name: "solutions-remote", Type: config.CatalogTypeOCI, URL: "oci://" + host + "/acme", Insecure: true},
-		},
-	}
-	ctx := config.WithConfig(t.Context(), appCfg)
-
-	// DryRun fetches from remote to verify bundle completeness without writing to disk or caching locally.
-	dryRes, err := f.packager(t).DryRun(true).Do(ctx)
-	require.NoError(t, err)
-	assert.Contains(t, dryRes.Messages, "Vendored 1 catalog dependency(ies)")
-	assert.NoDirExists(t, filepath.Join(f.dir, bundler.VendorDirName))
-	_, err = f.cat.Resolve(ctx, catalog.Reference{Kind: catalog.ArtifactKindSolution, Name: "remote-dep", Version: semver.MustParse("1.1.0")})
-	assert.True(t, catalog.IsNotFound(err), "dry-run must not auto-cache remote dependencies into local catalog")
-
-	// Full package materializes pinned 1.1.0 (not 1.2.0), writes .scafctl/vendor/remote-dep@1.1.0.yaml, and caches locally.
-	res, err := f.packager(t).Verify(VerifyOptions{Skip: true}).Do(ctx)
-	require.NoError(t, err)
-	assert.Contains(t, res.Messages, "Vendored 1 catalog dependency(ies)")
-	assert.FileExists(t, filepath.Join(f.dir, ".scafctl", "vendor", "remote-dep@1.1.0.yaml"))
-
-	cachedInfo, err := f.cat.Resolve(ctx, catalog.Reference{Kind: catalog.ArtifactKindSolution, Name: "remote-dep", Version: semver.MustParse("1.1.0")})
-	require.NoError(t, err)
-	assert.Equal(t, "auto-cached", cachedInfo.Annotations[catalog.AnnotationSource])
-	assert.Equal(t, host+"/acme", cachedInfo.Annotations[catalog.AnnotationSourceCanonical])
 }

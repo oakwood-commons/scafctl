@@ -3,6 +3,11 @@ kind: Solution
 metadata:
   name: parent-resolver
   version: 1.0.0
+bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./child.yaml
 spec:
   resolvers:
     child-data:
@@ -12,7 +17,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: "child.yaml"
+              source: child
               inputs:
                 message: "passed from parent"
               timeout: "90s"

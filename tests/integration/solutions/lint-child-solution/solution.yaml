@@ -10,16 +10,27 @@ metadata:
     solution-source-unresolved, solution-input-unknown, solution-input-missing,
     and solution-target-unknown.
 
+bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./child.yaml
+    - name: unpulled
+      version: 1.0.0
+      source:
+        registry: ghcr.io/example
+        artifact: lint-unpulled-child
+
 spec:
   resolvers:
     dynamicPath:
       type: string
-      description: Dynamic source path skipped by static child lint
+      description: Dynamic source alias skipped by static child lint
       resolve:
         with:
           - provider: static
             inputs:
-              value: ./child.yaml
+              value: child
 
     fromDynamicSource:
       description: Dynamic source is skipped without findings
@@ -31,12 +42,12 @@ spec:
                 rslvr: dynamicPath
 
     unresolvedChild:
-      description: Missing optional local child surfaces solution-source-unresolved at info
+      description: Registry child absent from the local catalog surfaces solution-source-unresolved at info
       resolve:
         with:
           - provider: solution
             inputs:
-              source: ./missing-child.yaml
+              source: unpulled
               propagateErrors: false
 
   workflow:
@@ -47,7 +58,7 @@ spec:
           expr: true || _.fromDynamicSource != null || _.unresolvedChild != null
         provider: solution
         inputs:
-          source: ./child.yaml
+          source: child
           actions:
             - d
           inputs:
@@ -74,7 +85,7 @@ spec:
           - expression: >
               __output.findings.exists(f, f.ruleName == "solution-source-unresolved"
                 && f.severity == "info"
-                && f.message.contains("missing-child.yaml"))
+                && f.message.contains("unpulled"))
           - expression: >
               !__output.findings.exists(f, f.location.contains("fromDynamicSource")
                 && f.ruleName.startsWith("solution-"))

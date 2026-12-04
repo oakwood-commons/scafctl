@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,10 +22,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
 	"github.com/oakwood-commons/scafctl/pkg/action"
-	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/dryrun"
@@ -34,13 +33,13 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/fileprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/httpprovider"
-	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
+	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/oakwood-commons/scafctl/pkg/state"
 	"go.opentelemetry.io/otel"
@@ -121,6 +120,90 @@ func newTestSolution(resolvers map[string]*resolver.Resolver, workflow *action.W
 			Resolvers: resolvers,
 			Workflow:  workflow,
 		},
+	}
+}
+
+// --- Scope Harness ---
+
+// testBundle is a root solution scope for tests: a temporary bundle root whose
+// solution declares each alias in bundle.solutions as a path child. Path
+// children are resolved on disk, so every alias is backed by a placeholder
+// file; aliasLoader then serves the in-memory solution mapped to the alias.
+type testBundle struct {
+	root  string
+	scope *Scope
+}
+
+// newTestBundle returns a bundle declaring aliases whose children all run on
+// reg.
+func newTestBundle(t testing.TB, reg execute.ProviderLookup, aliases ...string) *testBundle {
+	t.Helper()
+	b := &testBundle{root: t.TempDir()}
+	parent := &solution.Solution{Metadata: solution.Metadata{Name: "parent"}}
+	b.declare(t, parent, aliases...)
+	b.scope = &Scope{Solution: parent, BundleRoot: b.root, Build: staticBuilder(reg)}
+	return b
+}
+
+// declare adds aliases to sol's bundle.solutions as path children of the
+// bundle and writes their placeholder files. Declaring aliases on an
+// in-memory child lets it run its own children.
+func (b *testBundle) declare(t testing.TB, sol *solution.Solution, aliases ...string) {
+	t.Helper()
+	for _, a := range aliases {
+		b.declareAt(t, sol, "", a)
+	}
+}
+
+// declareAt declares alias on sol as a path child whose file lives in dir,
+// relative to the bundle root, and returns that file.
+func (b *testBundle) declareAt(t testing.TB, sol *solution.Solution, dir, alias string) string {
+	t.Helper()
+	rel := filepath.ToSlash(filepath.Join(dir, alias+".yaml"))
+	file := filepath.Join(b.root, filepath.FromSlash(rel))
+	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o750))
+	placeholder := fmt.Sprintf("apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: %s\n  version: 1.0.0\nspec: {}\n", alias)
+	require.NoError(t, os.WriteFile(file, []byte(placeholder), 0o600))
+	sol.Bundle.Solutions = append(sol.Bundle.Solutions, solution.SubSolution{
+		Name:   alias,
+		Source: &solution.DependencySource{Path: "./" + rel},
+	})
+	return file
+}
+
+// file returns the absolute file of alias, which is also its ancestor key.
+func (b *testBundle) file(alias string) string {
+	return filepath.Join(b.root, alias+".yaml")
+}
+
+// ctx attaches the bundle scope and, when inner is set, a loader serving
+// inner's solution for each alias.
+func (b *testBundle) ctx(ctx context.Context, inner Loader) context.Context {
+	if inner != nil {
+		ctx = WithLoaderCtx(ctx, aliasLoader{inner: inner})
+	}
+	return WithScope(ctx, b.scope)
+}
+
+// scopedContext is the common harness: testContext with a bundle scope whose
+// aliases are served by loader and run on reg.
+func scopedContext(t testing.TB, reg execute.ProviderLookup, loader Loader, aliases ...string) context.Context {
+	t.Helper()
+	return newTestBundle(t, reg, aliases...).ctx(testContext(), loader)
+}
+
+// aliasLoader maps a placeholder file back to its alias and loads the alias
+// from inner.
+type aliasLoader struct{ inner Loader }
+
+func (l aliasLoader) Get(ctx context.Context, path string) (*solution.Solution, error) {
+	return l.inner.Get(ctx, strings.TrimSuffix(filepath.Base(path), ".yaml"))
+}
+
+// staticBuilder returns a child registry builder that runs every child on reg.
+func staticBuilder(reg execute.ProviderLookup) ChildRegistryBuilder {
+	return func(context.Context, *solution.Solution, *bundler.LockFile) (execute.ProviderLookup, func(), error) {
+		return reg, func() {}, nil
 	}
 }
 
@@ -483,28 +566,25 @@ func TestBuildWorkflowResult(t *testing.T) {
 
 // --- Execute Tests ---
 
-func TestExecute_NilLoader(t *testing.T) {
-	// A bare provider (no loader, no registry) should return a clear error.
-	p := New()
-	_, err := p.Execute(context.Background(), map[string]any{
-		"source": "child-solution",
+func TestExecute_NoScope(t *testing.T) {
+	// Outside a prepared run there is no bundle.solutions to resolve in.
+	_, err := New().Execute(context.Background(), map[string]any{
+		"source": "child",
 	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "no solution loader configured")
+	require.ErrorIs(t, err, ErrNoScope)
 }
 
-func TestExecute_NilLoaderWithRegistryOnly(t *testing.T) {
-	// Provider with registry but no loader should still error about loader.
-	p := New(WithRegistry(provider.NewRegistry()))
-	_, err := p.Execute(context.Background(), map[string]any{
-		"source": "child-solution",
-	})
+func TestExecute_NoBuilder(t *testing.T) {
+	loader := &mockLoader{solutions: map[string]*solution.Solution{"child": newTestSolution(nil, nil)}}
+	b := newTestBundle(t, provider.NewRegistry(), "child")
+	b.scope.Build = nil
+	_, err := New().Execute(b.ctx(testContext(), loader), map[string]any{"source": "child"})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "no solution loader configured")
+	assert.Contains(t, err.Error(), "no child registry builder")
 }
 
 func TestExecute_LoaderFromContext(t *testing.T) {
-	// A bare provider should resolve loader and registry from context.
+	// A bare provider resolves its loader from context.
 	loader := &mockLoader{
 		solutions: map[string]*solution.Solution{
 			"ctx-child": {
@@ -515,9 +595,7 @@ func TestExecute_LoaderFromContext(t *testing.T) {
 			},
 		},
 	}
-	reg := provider.NewRegistry()
-	ctx := WithLoaderCtx(context.Background(), loader)
-	ctx = WithProviderRegistry(ctx, reg)
+	ctx := scopedContext(t, provider.NewRegistry(), loader, "ctx-child")
 
 	p := New() // bare — no struct-level deps
 	out, err := p.Execute(ctx, map[string]any{
@@ -529,52 +607,18 @@ func TestExecute_LoaderFromContext(t *testing.T) {
 	assert.Equal(t, "success", data["status"])
 }
 
-func TestConfigure(t *testing.T) {
-	p := New()
-	assert.Nil(t, p.loader)
-	assert.Nil(t, p.registry)
-
-	loader := &mockLoader{}
-	reg := provider.NewRegistry()
-	p.Configure(WithLoader(loader), WithRegistry(reg))
-
-	assert.NotNil(t, p.loader)
-	assert.NotNil(t, p.registry)
+func TestExecute_DefaultFileLoader(t *testing.T) {
+	// Without a loader, path children are read from disk.
+	b := newTestBundle(t, provider.NewRegistry(), "child")
+	out, err := New().Execute(b.ctx(testContext(), nil), map[string]any{"source": "child"})
+	require.NoError(t, err)
+	data, ok := out.Data.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "success", data["status"])
 }
 
 func TestContextRoundTrip(t *testing.T) {
 	ctx := context.Background()
-
-	t.Run("OfficialProviders", func(t *testing.T) {
-		reg := official.NewRegistry()
-		ctx := WithOfficialProvidersCtx(ctx, reg)
-		assert.Equal(t, reg, OfficialProvidersFromContext(ctx))
-	})
-
-	t.Run("PluginFetcher", func(t *testing.T) {
-		f := &plugin.Fetcher{}
-		ctx := WithPluginFetcherCtx(ctx, f)
-		assert.Equal(t, f, PluginFetcherFromContext(ctx))
-	})
-
-	t.Run("PluginConfig", func(t *testing.T) {
-		cfg := &plugin.ProviderConfig{}
-		ctx := WithPluginConfigCtx(ctx, cfg)
-		assert.Equal(t, cfg, PluginConfigFromContext(ctx))
-	})
-
-	t.Run("ClientOptions", func(t *testing.T) {
-		opts := []plugin.ClientOption{}
-		ctx := WithClientOptionsCtx(ctx, opts)
-		assert.Equal(t, opts, ClientOptionsFromContext(ctx))
-	})
-
-	t.Run("nil returns nil", func(t *testing.T) {
-		assert.Nil(t, OfficialProvidersFromContext(ctx))
-		assert.Nil(t, PluginFetcherFromContext(ctx))
-		assert.Nil(t, PluginConfigFromContext(ctx))
-		assert.Nil(t, ClientOptionsFromContext(ctx))
-	})
 
 	t.Run("ChildClientTracker", func(t *testing.T) {
 		tracker := NewChildClientTracker()
@@ -603,24 +647,32 @@ func TestChildClientTracker(t *testing.T) {
 		// After Close, clients should be nil.
 		assert.Nil(t, tracker.clients)
 	})
+
+	t.Run("AddVersioned tracks underlying clients", func(t *testing.T) {
+		tracker := NewChildClientTracker()
+		c1, c2 := &plugin.Client{}, &plugin.Client{}
+		tracker.AddVersioned(
+			nil,
+			&plugin.VersionedClient{Version: "1.0.0"},
+			&plugin.VersionedClient{Client: c1, Version: "1.0.0", Catalog: "a"},
+			&plugin.VersionedClient{Client: c2, Version: "2.0.0", Catalog: "b"},
+		)
+		assert.Equal(t, []*plugin.Client{c1, c2}, tracker.clients) //nolint:govet // test accesses unexported field
+	})
 }
 
 func TestContextOverridesStructFields(t *testing.T) {
-	// When both struct fields and context are set, context should win.
+	// When both the struct loader and a context loader are set, context wins.
 	structLoader := &mockLoader{solutions: map[string]*solution.Solution{
 		"struct-child": newTestSolution(nil, nil),
 	}}
 	ctxLoader := &mockLoader{solutions: map[string]*solution.Solution{
 		"ctx-child": newTestSolution(nil, nil),
 	}}
-	structReg := provider.NewRegistry()
-	ctxReg := provider.NewRegistry()
 
-	p := New(WithLoader(structLoader), WithRegistry(structReg))
+	p := New(WithLoader(aliasLoader{inner: structLoader}))
 
-	// Put different deps in context.
-	ctx := WithLoaderCtx(context.Background(), ctxLoader)
-	ctx = WithProviderRegistry(ctx, ctxReg)
+	ctx := scopedContext(t, provider.NewRegistry(), ctxLoader, "ctx-child", "struct-child")
 
 	// Execute with a source that only the context loader knows about.
 	out, err := p.Execute(ctx, map[string]any{
@@ -643,24 +695,22 @@ func TestContextOverridesStructFields(t *testing.T) {
 func TestExecute_CircularDetection(t *testing.T) {
 	loader := &mockLoader{
 		solutions: map[string]*solution.Solution{
-			"./a.yaml": newTestSolution(nil, nil),
+			"a": newTestSolution(nil, nil),
 		},
 	}
 
-	p := New(
-		WithLoader(loader),
-		WithRegistry(provider.NewRegistry()),
-	)
+	p := New()
 
-	ctx := testContext()
-	// Simulate already being inside a.yaml by pushing it as an ancestor
+	b := newTestBundle(t, provider.NewRegistry(), "a")
+	ctx := b.ctx(testContext(), loader)
+	// Simulate already being inside a by pushing its file as an ancestor
 	ctx = WithAncestorStack(ctx, []string{})
 	var err error
-	ctx, err = PushAncestor(ctx, Canonicalize(ctx, "./a.yaml"))
+	ctx, err = PushAncestor(ctx, b.file("a"))
 	require.NoError(t, err)
 
-	// Now try to execute a.yaml again — should detect circular reference
-	input := &Input{Source: "./a.yaml"}
+	// Now try to execute a again — should detect circular reference
+	input := &Input{Source: "a"}
 	_, execErr := p.Execute(ctx, input)
 	require.Error(t, execErr)
 	assert.Contains(t, execErr.Error(), "circular reference detected")
@@ -669,16 +719,13 @@ func TestExecute_CircularDetection(t *testing.T) {
 func TestExecute_MaxDepthExceeded(t *testing.T) {
 	loader := &mockLoader{
 		solutions: map[string]*solution.Solution{
-			"./deep.yaml": newTestSolution(nil, nil),
+			"deep": newTestSolution(nil, nil),
 		},
 	}
 
-	p := New(
-		WithLoader(loader),
-		WithRegistry(provider.NewRegistry()),
-	)
+	p := New()
 
-	ctx := testContext()
+	ctx := scopedContext(t, provider.NewRegistry(), loader, "deep")
 	// Fill the ancestor stack to exactly maxDepth
 	stack := make([]string, 3)
 	for i := range stack {
@@ -687,7 +734,7 @@ func TestExecute_MaxDepthExceeded(t *testing.T) {
 	ctx = WithAncestorStack(ctx, stack)
 
 	input := &Input{
-		Source:   "./deep.yaml",
+		Source:   "deep",
 		MaxDepth: intPtr(3), // stack already has 3 entries, pushed ancestor makes 4
 	}
 
@@ -701,13 +748,10 @@ func TestExecute_LoaderError(t *testing.T) {
 		err: fmt.Errorf("network timeout"),
 	}
 
-	p := New(
-		WithLoader(loader),
-		WithRegistry(provider.NewRegistry()),
-	)
+	p := New()
 
-	ctx := testContext()
-	input := &Input{Source: "https://example.com/missing.yaml"}
+	ctx := scopedContext(t, provider.NewRegistry(), loader, "missing")
+	input := &Input{Source: "missing"}
 
 	_, err := p.Execute(ctx, input)
 	require.Error(t, err)
@@ -720,15 +764,12 @@ func TestExecute_LoadFailure_PropagateFalse_From(t *testing.T) {
 		err: fmt.Errorf("YAML parse error at line 12"),
 	}
 
-	p := New(
-		WithLoader(loader),
-		WithRegistry(provider.NewRegistry()),
-	)
+	p := New()
 
-	ctx := testContext()
+	ctx := scopedContext(t, provider.NewRegistry(), loader, "broken-child")
 	ctx = provider.WithExecutionMode(ctx, provider.CapabilityFrom)
 	input := &Input{
-		Source:          "./broken-child.yaml",
+		Source:          "broken-child",
 		PropagateErrors: boolPtr(false),
 	}
 
@@ -745,7 +786,7 @@ func TestExecute_LoadFailure_PropagateFalse_From(t *testing.T) {
 	require.Len(t, errors, 1)
 	assert.Equal(t, "_loader", errors[0]["resolver"])
 	assert.Contains(t, errors[0]["message"], "YAML parse error")
-	assert.Contains(t, errors[0]["message"], "./broken-child.yaml")
+	assert.Contains(t, errors[0]["message"], "broken-child")
 
 	// from capability should not have workflow or success fields
 	_, hasWorkflow := data["workflow"]
@@ -763,15 +804,12 @@ func TestExecute_LoadFailure_PropagateFalse_Action(t *testing.T) {
 		err: fmt.Errorf("child resolver cycle detected"),
 	}
 
-	p := New(
-		WithLoader(loader),
-		WithRegistry(provider.NewRegistry()),
-	)
+	p := New()
 
-	ctx := testContext()
+	ctx := scopedContext(t, provider.NewRegistry(), loader, "cyclic-child")
 	ctx = provider.WithExecutionMode(ctx, provider.CapabilityAction)
 	input := &Input{
-		Source:          "./cyclic-child.yaml",
+		Source:          "cyclic-child",
 		PropagateErrors: boolPtr(false),
 	}
 
@@ -789,7 +827,7 @@ func TestExecute_LoadFailure_PropagateFalse_Action(t *testing.T) {
 	require.Len(t, errors, 1)
 	assert.Equal(t, "_loader", errors[0]["resolver"])
 	assert.Contains(t, errors[0]["message"], "resolver cycle")
-	assert.Contains(t, errors[0]["message"], "./cyclic-child.yaml")
+	assert.Contains(t, errors[0]["message"], "cyclic-child")
 
 	require.NotEmpty(t, output.Warnings)
 	assert.Contains(t, output.Warnings[0], "failed to load")
@@ -799,24 +837,22 @@ func TestExecute_CircularRef_PropagateFalse_StillErrors(t *testing.T) {
 	// Circular reference detection is a hard error regardless of propagateErrors.
 	loader := &mockLoader{
 		solutions: map[string]*solution.Solution{
-			"./self.yaml": newTestSolution(nil, nil),
+			"self": newTestSolution(nil, nil),
 		},
 	}
 
-	p := New(
-		WithLoader(loader),
-		WithRegistry(provider.NewRegistry()),
-	)
+	p := New()
 
-	ctx := testContext()
-	// Push the canonical name as ancestor to simulate a cycle.
+	b := newTestBundle(t, provider.NewRegistry(), "self")
+	ctx := b.ctx(testContext(), loader)
+	// Push the child's file as ancestor to simulate a cycle.
 	ctx = WithAncestorStack(ctx, []string{})
 	var err error
-	ctx, err = PushAncestor(ctx, Canonicalize(ctx, "./self.yaml"))
+	ctx, err = PushAncestor(ctx, b.file("self"))
 	require.NoError(t, err)
 
 	input := &Input{
-		Source:          "./self.yaml",
+		Source:          "self",
 		PropagateErrors: boolPtr(false),
 	}
 
@@ -829,21 +865,18 @@ func TestExecute_DepthExceeded_PropagateFalse_StillErrors(t *testing.T) {
 	// Depth limit is a hard error regardless of propagateErrors.
 	loader := &mockLoader{
 		solutions: map[string]*solution.Solution{
-			"./deep.yaml": newTestSolution(nil, nil),
+			"deep": newTestSolution(nil, nil),
 		},
 	}
 
-	p := New(
-		WithLoader(loader),
-		WithRegistry(provider.NewRegistry()),
-	)
+	p := New()
 
-	ctx := testContext()
+	ctx := scopedContext(t, provider.NewRegistry(), loader, "deep")
 	// Push enough ancestors to exceed MaxDepth of 1.
 	ctx = WithAncestorStack(ctx, []string{"/parent.yaml"})
 
 	input := &Input{
-		Source:          "./deep.yaml",
+		Source:          "deep",
 		MaxDepth:        intPtr(1),
 		PropagateErrors: boolPtr(false),
 	}
@@ -856,20 +889,17 @@ func TestExecute_DepthExceeded_PropagateFalse_StillErrors(t *testing.T) {
 func TestExecute_DryRun_From(t *testing.T) {
 	loader := &mockLoader{
 		solutions: map[string]*solution.Solution{
-			"./child.yaml": newTestSolution(nil, nil),
+			"child": newTestSolution(nil, nil),
 		},
 	}
 
-	p := New(
-		WithLoader(loader),
-		WithRegistry(provider.NewRegistry()),
-	)
+	p := New()
 
-	ctx := testContext()
+	ctx := scopedContext(t, provider.NewRegistry(), loader, "child")
 	ctx = provider.WithDryRun(ctx, true)
 	ctx = provider.WithExecutionMode(ctx, provider.CapabilityFrom)
 
-	input := &Input{Source: "./child.yaml"}
+	input := &Input{Source: "child"}
 	output, err := p.Execute(ctx, input)
 	require.NoError(t, err)
 	require.NotNil(t, output)
@@ -888,20 +918,17 @@ func TestExecute_DryRun_From(t *testing.T) {
 func TestExecute_DryRun_Action(t *testing.T) {
 	loader := &mockLoader{
 		solutions: map[string]*solution.Solution{
-			"./child.yaml": newTestSolution(nil, nil),
+			"child": newTestSolution(nil, nil),
 		},
 	}
 
-	p := New(
-		WithLoader(loader),
-		WithRegistry(provider.NewRegistry()),
-	)
+	p := New()
 
-	ctx := testContext()
+	ctx := scopedContext(t, provider.NewRegistry(), loader, "child")
 	ctx = provider.WithDryRun(ctx, true)
 	ctx = provider.WithExecutionMode(ctx, provider.CapabilityAction)
 
-	input := &Input{Source: "./child.yaml"}
+	input := &Input{Source: "child"}
 	output, err := p.Execute(ctx, input)
 	require.NoError(t, err)
 	require.NotNil(t, output)
@@ -927,19 +954,16 @@ func TestExecute_NoResolvers(t *testing.T) {
 	// Solution with no resolvers should return an empty envelope.
 	loader := &mockLoader{
 		solutions: map[string]*solution.Solution{
-			"./empty.yaml": newTestSolution(nil, nil),
+			"empty": newTestSolution(nil, nil),
 		},
 	}
 
-	p := New(
-		WithLoader(loader),
-		WithRegistry(provider.NewRegistry()),
-	)
+	p := New()
 
-	ctx := testContext()
+	ctx := scopedContext(t, provider.NewRegistry(), loader, "empty")
 	ctx = provider.WithExecutionMode(ctx, provider.CapabilityFrom)
 
-	input := &Input{Source: "./empty.yaml"}
+	input := &Input{Source: "empty"}
 	output, err := p.Execute(ctx, input)
 	require.NoError(t, err)
 	require.NotNil(t, output)
@@ -1136,12 +1160,12 @@ func TestExecute_ActionMode_NoWorkflow_ReturnsActionEnvelope(t *testing.T) {
 		},
 	}, nil)
 
-	p := New(
-		WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"child": child}}),
-		WithRegistry(reg),
-	)
+	p := New()
 
-	ctx := provider.WithExecutionMode(testContext(), provider.CapabilityAction)
+	ctx := provider.WithExecutionMode(
+		scopedContext(t, reg, &mockLoader{solutions: map[string]*solution.Solution{"child": child}}, "child"),
+		provider.CapabilityAction,
+	)
 	out, err := p.Execute(ctx, &Input{Source: "child"})
 	require.NoError(t, err)
 	require.NotNil(t, out)
@@ -1212,12 +1236,12 @@ func TestExecute_ActionMode_ExplicitActionsExcluded(t *testing.T) {
 		},
 	}
 
-	p := New(
-		WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"child": child}}),
-		WithRegistry(reg),
-	)
+	p := New()
 
-	ctx := provider.WithExecutionMode(testContext(), provider.CapabilityAction)
+	ctx := provider.WithExecutionMode(
+		scopedContext(t, reg, &mockLoader{solutions: map[string]*solution.Solution{"child": child}}, "child"),
+		provider.CapabilityAction,
+	)
 	out, err := p.Execute(ctx, &Input{Source: "child"})
 	require.NoError(t, err)
 
@@ -1255,20 +1279,18 @@ func TestExecute_ActionMode_InvalidWorkflow_Validation(t *testing.T) {
 		},
 	}
 
-	p := New(
-		WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"bad": invalidChild}}),
-		WithRegistry(reg),
-	)
+	p := New()
+	base := scopedContext(t, reg, &mockLoader{solutions: map[string]*solution.Solution{"bad": invalidChild}}, "bad")
 
 	t.Run("propagateErrors true returns validation error", func(t *testing.T) {
-		ctx := provider.WithExecutionMode(testContext(), provider.CapabilityAction)
+		ctx := provider.WithExecutionMode(base, provider.CapabilityAction)
 		_, err := p.Execute(ctx, &Input{Source: "bad"})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "workflow validation failed")
 	})
 
 	t.Run("propagateErrors false records _workflow error in failed envelope", func(t *testing.T) {
-		ctx := provider.WithExecutionMode(testContext(), provider.CapabilityAction)
+		ctx := provider.WithExecutionMode(base, provider.CapabilityAction)
 		out, err := p.Execute(ctx, &Input{
 			Source:          "bad",
 			PropagateErrors: boolPtr(false),
@@ -1323,12 +1345,12 @@ func TestExecute_ActionMode_WorkflowFailure_PropagateFalse_PreservesPartialResul
 		},
 	}
 
-	p := New(
-		WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"child": child}}),
-		WithRegistry(reg),
-	)
+	p := New()
 
-	ctx := provider.WithExecutionMode(testContext(), provider.CapabilityAction)
+	ctx := provider.WithExecutionMode(
+		scopedContext(t, reg, &mockLoader{solutions: map[string]*solution.Solution{"child": child}}, "child"),
+		provider.CapabilityAction,
+	)
 	out, err := p.Execute(ctx, &Input{
 		Source:          "child",
 		PropagateErrors: boolPtr(false),
@@ -1372,12 +1394,12 @@ func TestExecute_PartialResolverValuesOnFailure_PropagateFalse(t *testing.T) {
 		},
 	}, nil)
 
-	p := New(
-		WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"child": child}}),
-		WithRegistry(reg),
-	)
+	p := New()
 
-	ctx := provider.WithExecutionMode(testContext(), provider.CapabilityFrom)
+	ctx := provider.WithExecutionMode(
+		scopedContext(t, reg, &mockLoader{solutions: map[string]*solution.Solution{"child": child}}, "child"),
+		provider.CapabilityFrom,
+	)
 	out, err := p.Execute(ctx, &Input{
 		Source:          "child",
 		PropagateErrors: boolPtr(false),
@@ -1430,13 +1452,11 @@ func TestExecute_ChildMetadataAndCELCostLimit(t *testing.T) {
 		},
 	}
 
-	p := New(
-		WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"child": child}}),
-		WithRegistry(reg),
-	)
+	p := New()
+	base := scopedContext(t, reg, &mockLoader{solutions: map[string]*solution.Solution{"child": child}}, "child")
 
 	t.Run("child receives its own metadata and CEL cost limit", func(t *testing.T) {
-		ctx := provider.WithExecutionMode(testContext(), provider.CapabilityAction)
+		ctx := provider.WithExecutionMode(base, provider.CapabilityAction)
 		ctx = provider.WithSolutionMetadata(ctx, &provider.SolutionMeta{Name: "parent-sol"})
 
 		_, err := p.Execute(ctx, &Input{Source: "child"})
@@ -1449,7 +1469,7 @@ func TestExecute_ChildMetadataAndCELCostLimit(t *testing.T) {
 	})
 
 	t.Run("parent CEL cost limit caps higher child limit", func(t *testing.T) {
-		ctx := provider.WithExecutionMode(testContext(), provider.CapabilityAction)
+		ctx := provider.WithExecutionMode(base, provider.CapabilityAction)
 		ctx = celexp.ContextWithCostLimit(ctx, 300)
 
 		_, err := p.Execute(ctx, &Input{Source: "child"})
@@ -1468,7 +1488,7 @@ func TestExecute_InheritsParentExecutorConfig(t *testing.T) {
 		var mu sync.Mutex
 
 		reg := provider.NewRegistry()
-		solProv := New(WithRegistry(reg))
+		solProv := New()
 		require.NoError(t, reg.Register(solProv))
 		require.NoError(t, reg.Register(&callbackProvider{
 			name: "worker",
@@ -1512,9 +1532,9 @@ func TestExecute_InheritsParentExecutorConfig(t *testing.T) {
 				},
 			},
 		}
-		solProv.Configure(WithLoader(&mockLoader{
-			solutions: map[string]*solution.Solution{"child-pkg@1.0.0": child},
-		}))
+		loader := &mockLoader{
+			solutions: map[string]*solution.Solution{"child-pkg": child},
+		}
 
 		rec := &progressLog{}
 		streams := &provider.IOStreams{Out: &streamBuf}
@@ -1531,13 +1551,13 @@ func TestExecute_InheritsParentExecutorConfig(t *testing.T) {
 				"invoke-child": {
 					Provider: ProviderName,
 					Inputs: map[string]*spec.ValueRef{
-						"source": {Literal: "child-pkg@1.0.0"},
+						"source": {Literal: "child-pkg"},
 					},
 				},
 			},
 		}
 
-		res, err := parentExec.Execute(testContext(), parentWorkflow)
+		res, err := parentExec.Execute(scopedContext(t, reg, loader, "child-pkg"), parentWorkflow)
 		require.NoError(t, err)
 		assert.Equal(t, action.ExecutionSucceeded, res.FinalStatus)
 		assert.Equal(t, int32(1), maxInFlight.Load(), "child workflow must respect parent MaxConcurrency=1")
@@ -1545,14 +1565,14 @@ func TestExecute_InheritsParentExecutorConfig(t *testing.T) {
 		assert.Equal(t, "/inherited/parent/cwd", observedCwd, "child actions must inherit parent Cwd")
 
 		assert.Contains(t, rec.events, "start:invoke-child")
-		assert.Contains(t, rec.events, "start:[solution:child-pkg@1.0.0] a1")
-		assert.Contains(t, rec.events, "complete:[solution:child-pkg@1.0.0] a1")
+		assert.Contains(t, rec.events, "start:[solution:child-pkg] a1")
+		assert.Contains(t, rec.events, "complete:[solution:child-pkg] a1")
 		assert.Contains(t, rec.events, "complete:invoke-child")
 	})
 
 	t.Run("inherits parent default timeout", func(t *testing.T) {
 		reg := provider.NewRegistry()
-		solProv := New(WithRegistry(reg))
+		solProv := New()
 		require.NoError(t, reg.Register(solProv))
 		require.NoError(t, reg.Register(&callbackProvider{
 			name: "sleeper",
@@ -1576,9 +1596,9 @@ func TestExecute_InheritsParentExecutorConfig(t *testing.T) {
 				},
 			},
 		}
-		solProv.Configure(WithLoader(&mockLoader{
+		loader := &mockLoader{
 			solutions: map[string]*solution.Solution{"child-slow": child},
-		}))
+		}
 
 		parentExec := action.NewExecutor(
 			action.WithRegistry(reg),
@@ -1597,7 +1617,7 @@ func TestExecute_InheritsParentExecutorConfig(t *testing.T) {
 		}
 
 		start := time.Now()
-		_, err := parentExec.Execute(testContext(), parentWorkflow)
+		_, err := parentExec.Execute(scopedContext(t, reg, loader, "child-slow"), parentWorkflow)
 		require.Error(t, err)
 		assert.Less(t, time.Since(start), time.Second, "child action must time out quickly under inherited DefaultTimeout")
 	})
@@ -1605,7 +1625,7 @@ func TestExecute_InheritsParentExecutorConfig(t *testing.T) {
 
 func TestExecute_ConcurrentSharedSolution_RaceFree(t *testing.T) {
 	reg := provider.NewRegistry()
-	solProv := New(WithRegistry(reg))
+	solProv := New()
 	require.NoError(t, reg.Register(solProv))
 	require.NoError(t, reg.Register(&callbackProvider{
 		name: "noop-step",
@@ -1637,9 +1657,9 @@ func TestExecute_ConcurrentSharedSolution_RaceFree(t *testing.T) {
 			},
 		},
 	}
-	solProv.Configure(WithLoader(&mockLoader{
-		solutions: map[string]*solution.Solution{"shared@1.0.0": sharedChild},
-	}))
+	loader := &mockLoader{
+		solutions: map[string]*solution.Solution{"shared": sharedChild},
+	}
 
 	rec := &progressLog{}
 	parentActions := make(map[string]*action.Action, 8)
@@ -1647,7 +1667,7 @@ func TestExecute_ConcurrentSharedSolution_RaceFree(t *testing.T) {
 		parentActions[fmt.Sprintf("caller-%d", i)] = &action.Action{
 			Provider: ProviderName,
 			Inputs: map[string]*spec.ValueRef{
-				"source": {Literal: "shared@1.0.0"},
+				"source": {Literal: "shared"},
 			},
 		}
 	}
@@ -1656,7 +1676,7 @@ func TestExecute_ConcurrentSharedSolution_RaceFree(t *testing.T) {
 		action.WithRegistry(reg),
 		action.WithProgressCallback(rec),
 	)
-	res, err := parentExec.Execute(testContext(), &action.Workflow{Actions: parentActions})
+	res, err := parentExec.Execute(scopedContext(t, reg, loader, "shared"), &action.Workflow{Actions: parentActions})
 	require.NoError(t, err)
 	assert.Equal(t, action.ExecutionSucceeded, res.FinalStatus)
 	assert.NotEmpty(t, rec.events)
@@ -1721,12 +1741,12 @@ func TestExecute_ActionMode_RedactsSensitiveChildResolvers(t *testing.T) {
 		},
 	}
 
-	p := New(
-		WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"child": child}}),
-		WithRegistry(reg),
-	)
+	p := New()
 
-	ctx := provider.WithExecutionMode(testContext(), provider.CapabilityAction)
+	ctx := provider.WithExecutionMode(
+		scopedContext(t, reg, &mockLoader{solutions: map[string]*solution.Solution{"child": child}}, "child"),
+		provider.CapabilityAction,
+	)
 	out, err := p.Execute(ctx, &Input{Source: "child"})
 	require.NoError(t, err)
 
@@ -1760,15 +1780,13 @@ func TestExecute_TimeoutVsCallerCancellation(t *testing.T) {
 		"r": {Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "slow"}}}},
 	}, nil)
 
-	p := New(
-		WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"slow-child": child}}),
-		WithRegistry(reg),
-	)
+	p := New()
+	base := scopedContext(t, reg, &mockLoader{solutions: map[string]*solution.Solution{"slow-child": child}}, "slow-child")
 
 	short := "25ms"
 
 	t.Run("input timeout with propagateErrors false returns failed envelope", func(t *testing.T) {
-		ctx := provider.WithExecutionMode(testContext(), provider.CapabilityFrom)
+		ctx := provider.WithExecutionMode(base, provider.CapabilityFrom)
 		out, err := p.Execute(ctx, &Input{
 			Source:          "slow-child",
 			Timeout:         &short,
@@ -1780,7 +1798,7 @@ func TestExecute_TimeoutVsCallerCancellation(t *testing.T) {
 	})
 
 	t.Run("input timeout with propagateErrors true returns error", func(t *testing.T) {
-		ctx := provider.WithExecutionMode(testContext(), provider.CapabilityFrom)
+		ctx := provider.WithExecutionMode(base, provider.CapabilityFrom)
 		_, err := p.Execute(ctx, &Input{
 			Source:  "slow-child",
 			Timeout: &short,
@@ -1789,7 +1807,7 @@ func TestExecute_TimeoutVsCallerCancellation(t *testing.T) {
 	})
 
 	t.Run("caller context cancellation propagates even when propagateErrors is false", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(provider.WithExecutionMode(testContext(), provider.CapabilityFrom))
+		ctx, cancel := context.WithCancel(provider.WithExecutionMode(base, provider.CapabilityFrom))
 		cancel()
 
 		_, err := p.Execute(ctx, &Input{
@@ -1822,12 +1840,12 @@ func TestExecute_ActionMode_GraphBuildFailure_PropagateFalse(t *testing.T) {
 		},
 	}
 
-	p := New(
-		WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"bad-graph": child}}),
-		WithRegistry(reg),
-	)
+	p := New()
 
-	ctx := provider.WithExecutionMode(testContext(), provider.CapabilityAction)
+	ctx := provider.WithExecutionMode(
+		scopedContext(t, reg, &mockLoader{solutions: map[string]*solution.Solution{"bad-graph": child}}, "bad-graph"),
+		provider.CapabilityAction,
+	)
 	out, err := p.Execute(ctx, &Input{
 		Source:          "bad-graph",
 		PropagateErrors: boolPtr(false),
@@ -1843,9 +1861,9 @@ func TestExecute_ActionMode_GraphBuildFailure_PropagateFalse(t *testing.T) {
 	assert.Contains(t, errs[0]["message"], "forEach.in must evaluate to an array")
 }
 
-func TestExecute_SolutionDirectoryCanonicalizesRelativeSource(t *testing.T) {
+func TestExecute_PathChildResolvesAgainstBundleRoot(t *testing.T) {
 	reg := provider.NewRegistry()
-	solProv := New(WithRegistry(reg))
+	solProv := New()
 	require.NoError(t, reg.Register(solProv))
 	require.NoError(t, reg.Register(&mockProvider{
 		name:   "noop",
@@ -1863,10 +1881,20 @@ func TestExecute_SolutionDirectoryCanonicalizesRelativeSource(t *testing.T) {
 		},
 	}
 
-	const resolvedPath = "/bundle/parent/sub/child.yaml"
-	solProv.Configure(WithLoader(&mockLoader{
-		solutions: map[string]*solution.Solution{resolvedPath: child},
+	// The child lives in a sub-directory of the bundle; its path is relative
+	// to the bundle root, not the working or solution directory.
+	b := newTestBundle(t, reg)
+	nestedFile := b.declareAt(t, b.scope.Solution, "sub", "nested")
+
+	var observedAncestors []string
+	require.NoError(t, reg.Register(&callbackProvider{
+		name: "ancestors",
+		fn: func(ctx context.Context, _ any) (*provider.Output, error) {
+			observedAncestors = AncestorStackFromContext(ctx)
+			return &provider.Output{Data: map[string]any{"success": true}}, nil
+		},
 	}))
+	child.Spec.Workflow.Actions["inspect"] = &action.Action{Provider: "ancestors"}
 
 	rec := &progressLog{}
 	parentExec := action.NewExecutor(
@@ -1874,23 +1902,24 @@ func TestExecute_SolutionDirectoryCanonicalizesRelativeSource(t *testing.T) {
 		action.WithProgressCallback(rec),
 	)
 
-	ctx := testContext()
+	ctx := b.ctx(testContext(), &mockLoader{solutions: map[string]*solution.Solution{"nested": child}})
 	ctx = provider.WithWorkingDirectory(ctx, "/unrelated/cwd")
-	ctx = provider.WithSolutionDirectory(ctx, "/bundle/parent")
+	ctx = provider.WithSolutionDirectory(ctx, "/unrelated/solution")
 
 	res, err := parentExec.Execute(ctx, &action.Workflow{
 		Actions: map[string]*action.Action{
 			"run-nested": {
 				Provider: ProviderName,
 				Inputs: map[string]*spec.ValueRef{
-					"source": {Literal: "./sub/child.yaml"},
+					"source": {Literal: "nested"},
 				},
 			},
 		},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, action.ExecutionSucceeded, res.FinalStatus)
-	assert.Contains(t, rec.events, "start:[solution:/bundle/parent/sub/child.yaml] step")
+	assert.Contains(t, rec.events, "start:[solution:nested] step")
+	assert.Equal(t, []string{nestedFile}, observedAncestors)
 }
 
 func TestExecute_PreservesParentZeroConcurrencyAndEmptyOutputDirOverrides(t *testing.T) {
@@ -1910,7 +1939,7 @@ func TestExecute_PreservesParentZeroConcurrencyAndEmptyOutputDirOverrides(t *tes
 	var releaseOnce sync.Once
 
 	reg := provider.NewRegistry()
-	solProv := New(WithRegistry(reg))
+	solProv := New()
 	require.NoError(t, reg.Register(solProv))
 	require.NoError(t, reg.Register(&callbackProvider{
 		name: "barrier-worker",
@@ -1951,9 +1980,9 @@ func TestExecute_PreservesParentZeroConcurrencyAndEmptyOutputDirOverrides(t *tes
 			},
 		},
 	}
-	solProv.Configure(WithLoader(&mockLoader{
+	loader := &mockLoader{
 		solutions: map[string]*solution.Solution{"child-overrides": child},
-	}))
+	}
 
 	// Parent explicitly runs with MaxConcurrency=0 (unlimited) and no OutputDirectory
 	// on context (equivalent to --max-action-concurrency=0 --output-dir=""), while
@@ -1964,7 +1993,7 @@ func TestExecute_PreservesParentZeroConcurrencyAndEmptyOutputDirOverrides(t *tes
 		action.WithDefaultTimeout(2*time.Second),
 	)
 
-	ctx := config.WithConfig(testContext(), appCfg)
+	ctx := config.WithConfig(scopedContext(t, reg, loader, "child-overrides"), appCfg)
 	res, err := parentExec.Execute(ctx, &action.Workflow{
 		Actions: map[string]*action.Action{
 			"run-child": {
@@ -1984,18 +2013,16 @@ func TestExecute_PreservesParentZeroConcurrencyAndEmptyOutputDirOverrides(t *tes
 }
 
 func TestExecute_RedactsCredentialsFromProgressAndWarnings(t *testing.T) {
-	const (
-		trackedMarker = "tracked-fixture-value"
-		rawURL        = "https://example.com/deploy.yaml?ref=" + trackedMarker
-		redactedURL   = "https://example.com/deploy.yaml?ref=" + redact.RedactedPlaceholder
-	)
+	// trackedMarker is a tracked secret that is also a valid alias, so it
+	// reaches every display string the provider derives from its source.
+	const trackedMarker = "tracked-fixture-value"
 
-	t.Run("redacts tracked URL credential from progress, warnings, WhatIf, and errors while preserving errors.Is", func(t *testing.T) {
+	t.Run("redacts tracked source from progress, warnings, WhatIf, and errors while preserving errors.Is", func(t *testing.T) {
 		var observedAncestors []string
 		sentinelErr := errors.New("step failed with " + trackedMarker)
 
 		reg := provider.NewRegistry()
-		solProv := New(WithRegistry(reg))
+		solProv := New()
 		require.NoError(t, reg.Register(solProv))
 		require.NoError(t, reg.Register(&callbackProvider{
 			name: "step-runner",
@@ -2019,7 +2046,7 @@ func TestExecute_RedactsCredentialsFromProgressAndWarnings(t *testing.T) {
 				},
 			},
 		}
-		failChildURL := "https://example.com/fail.yaml?ref=" + trackedMarker
+		failChildAlias := "fail-" + trackedMarker
 		failChild := &solution.Solution{
 			Metadata: solution.Metadata{Name: "url-fail-child"},
 			Spec: solution.Spec{
@@ -2033,21 +2060,22 @@ func TestExecute_RedactsCredentialsFromProgressAndWarnings(t *testing.T) {
 				},
 			},
 		}
-		solProv.Configure(WithLoader(&mockLoader{
+		loader := &mockLoader{
 			solutions: map[string]*solution.Solution{
-				rawURL:       okChild,
-				failChildURL: failChild,
+				trackedMarker:  okChild,
+				failChildAlias: failChild,
 			},
-		}))
+		}
+		b := newTestBundle(t, reg, trackedMarker, failChildAlias)
 
 		tracker := redact.NewTracker()
 		tracker.Track(trackedMarker)
-		ctx := redact.WithTracker(testContext(), tracker)
+		ctx := b.ctx(redact.WithTracker(testContext(), tracker), loader)
 
 		// WhatIf scrubs tracked credentials.
-		whatIfMsg, err := solProv.Descriptor().WhatIf(ctx, &Input{Source: rawURL})
+		whatIfMsg, err := solProv.Descriptor().WhatIf(ctx, &Input{Source: trackedMarker})
 		require.NoError(t, err)
-		assert.Contains(t, whatIfMsg, redactedURL)
+		assert.Contains(t, whatIfMsg, redact.RedactedPlaceholder)
 		assert.NotContains(t, whatIfMsg, trackedMarker)
 
 		rec := &progressLog{}
@@ -2061,15 +2089,15 @@ func TestExecute_RedactsCredentialsFromProgressAndWarnings(t *testing.T) {
 				"invoke-url": {
 					Provider: ProviderName,
 					Inputs: map[string]*spec.ValueRef{
-						"source": {Literal: rawURL},
+						"source": {Literal: trackedMarker},
 					},
 				},
 			},
 		})
 		require.NoError(t, err)
 		assert.Equal(t, action.ExecutionSucceeded, res.FinalStatus)
-		assert.Equal(t, []string{rawURL}, observedAncestors)
-		assert.Contains(t, rec.events, "start:[solution:"+redactedURL+"] deploy")
+		assert.Equal(t, []string{b.file(trackedMarker)}, observedAncestors)
+		assert.Contains(t, rec.events, "start:[solution:"+redact.RedactedPlaceholder+"] deploy")
 		for _, ev := range rec.events {
 			assert.NotContains(t, ev, trackedMarker)
 		}
@@ -2077,7 +2105,7 @@ func TestExecute_RedactsCredentialsFromProgressAndWarnings(t *testing.T) {
 		// propagateErrors: false scrubs Warnings as well.
 		actionCtx := provider.WithExecutionMode(ctx, provider.CapabilityAction)
 		out, err := solProv.Execute(actionCtx, &Input{
-			Source:          failChildURL,
+			Source:          failChildAlias,
 			PropagateErrors: boolPtr(false),
 		})
 		require.NoError(t, err)
@@ -2088,7 +2116,7 @@ func TestExecute_RedactsCredentialsFromProgressAndWarnings(t *testing.T) {
 
 		// propagateErrors: true scrubs error text while preserving errors.Is.
 		_, err = solProv.Execute(actionCtx, &Input{
-			Source:          failChildURL,
+			Source:          failChildAlias,
 			PropagateErrors: boolPtr(true),
 		})
 		require.Error(t, err)
@@ -2100,12 +2128,10 @@ func TestExecute_RedactsCredentialsFromProgressAndWarnings(t *testing.T) {
 		const shortSourceFixture = "s9"
 		loadSentinel := fmt.Errorf("missing catalog entry %q", shortSourceFixture)
 
-		solProv := New(
-			WithLoader(&mockLoader{err: loadSentinel}),
-			WithRegistry(provider.NewRegistry()),
-		)
+		solProv := New()
+		b := newTestBundle(t, provider.NewRegistry(), shortSourceFixture)
 
-		ctx := provider.WithExecutionMode(testContext(), provider.CapabilityAction)
+		ctx := provider.WithExecutionMode(b.ctx(testContext(), &mockLoader{err: loadSentinel}), provider.CapabilityAction)
 		ctx = provider.WithSecretProperties(ctx, map[string]bool{"source": true})
 
 		// propagateErrors: false load failure scrubs both _loader message and Warnings.
@@ -2131,7 +2157,8 @@ func TestExecute_RedactsCredentialsFromProgressAndWarnings(t *testing.T) {
 		assert.ErrorIs(t, err, loadSentinel)
 
 		// Circular reference error also scrubs the short source value.
-		cycleCtx, pushErr := PushAncestor(ctx, shortSourceFixture)
+		okLoader := &mockLoader{solutions: map[string]*solution.Solution{shortSourceFixture: newTestSolution(nil, nil)}}
+		cycleCtx, pushErr := PushAncestor(WithLoaderCtx(ctx, aliasLoader{inner: okLoader}), b.file(shortSourceFixture))
 		require.NoError(t, pushErr)
 		_, err = solProv.Execute(cycleCtx, &Input{Source: shortSourceFixture})
 		require.Error(t, err)
@@ -2143,17 +2170,10 @@ func TestExecute_RedactsCredentialsFromProgressAndWarnings(t *testing.T) {
 // --- New Constructor Tests ---
 
 func TestNew(t *testing.T) {
-	loader := &mockLoader{}
-	reg := provider.NewRegistry()
-
-	p := New(
-		WithLoader(loader),
-		WithRegistry(reg),
-	)
+	p := New(WithLoader(&mockLoader{}))
 
 	assert.NotNil(t, p)
 	assert.NotNil(t, p.loader)
-	assert.NotNil(t, p.registry)
 	assert.NotNil(t, p.descriptor)
 }
 
@@ -2161,7 +2181,6 @@ func TestNew_NoOptions(t *testing.T) {
 	p := New()
 	assert.NotNil(t, p)
 	assert.Nil(t, p.loader)
-	assert.Nil(t, p.registry)
 	assert.NotNil(t, p.descriptor)
 }
 
@@ -2406,289 +2425,12 @@ func TestExtractRefsFromValue_Default(t *testing.T) {
 	assert.Nil(t, result)
 }
 
-func TestIsLocalFileSource(t *testing.T) {
-	tests := []struct {
-		name   string
-		source string
-		want   bool
-	}{
-		{"absolute path", "/home/user/solution.yaml", true},
-		{"relative dot-slash", "./child.yaml", true},
-		{"relative parent", "../sibling/child.yaml", true},
-		{"yaml extension", "child.yaml", true},
-		{"yml extension", "child.yml", true},
-		{"json extension", "child.json", true},
-		{"subpath without extension", "sub/child", true},
-		{"https url ending in yaml", "https://example.com/sol.yaml", false},
-		{"http url ending in json", "http://example.com/sol.json", false},
-		{"oci remote ref", "ghcr.io/example-org/deploy@2.0.0", false},
-		{"oci scheme ref", "oci://ghcr.io/example-org/deploy:latest", false},
-		{"catalog reference", "deploy-to-k8s@2.0.0", false},
-		{"bare name", "my-solution", false},
-		{"catalog with version", "infra-config@1.0.0", false},
-		{"stdin", "-", false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, isLocalFileSource(tt.source))
-		})
-	}
-}
-
-func TestClose_NoClients(t *testing.T) {
-	p := New()
-	// Must not panic.
-	p.Close()
-}
-
-func TestClose_KillsClients(t *testing.T) {
-	// Close should clear childClients even when they're nil (simulating no actual processes).
-	p := New()
-	p.mu.Lock()
-	p.childClients = nil
-	p.mu.Unlock()
-	p.Close()
-	assert.Nil(t, p.childClients)
-}
-
-func TestAutoResolveChildProviders_NilOfficialProviders(t *testing.T) {
-	reg := provider.NewRegistry()
-	p := New(WithRegistry(reg))
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"test": {Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "exec"}}}},
-			},
-		},
-	}
-	// Should return immediately — no panic, no error, nothing fetched.
-	_, err := p.autoResolveChildProviders(context.Background(), sol, reg)
-	assert.NoError(t, err)
-	assert.Empty(t, p.childClients)
-}
-
-func TestAutoResolveChildProviders_NilPluginFetcher(t *testing.T) {
-	officialReg := official.NewRegistry()
-	reg := provider.NewRegistry()
-	p := New(
-		WithRegistry(reg),
-		WithOfficialProviders(officialReg),
-		// No WithPluginFetcher — simulates missing fetcher.
-	)
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"test": {Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "exec"}}}},
-			},
-		},
-	}
-	_, err := p.autoResolveChildProviders(context.Background(), sol, reg)
-	assert.NoError(t, err)
-	assert.Empty(t, p.childClients)
-}
-
-func TestAutoResolveChildProviders_AllRegistered(t *testing.T) {
-	// When all providers are already registered, nothing should be resolved.
-	reg := provider.NewRegistry()
-	// Register a dummy "exec" provider.
-	_ = reg.Register(&mockProvider{name: "exec"})
-
-	officialReg := official.NewRegistry()
-	p := New(
-		WithRegistry(reg),
-		WithOfficialProviders(officialReg),
-	)
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"test": {Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "exec"}}}},
-			},
-		},
-	}
-	_, err := p.autoResolveChildProviders(context.Background(), sol, reg)
-	assert.NoError(t, err)
-	assert.Empty(t, p.childClients)
-}
-
-func TestAutoResolveChildProviders_NoMissing(t *testing.T) {
-	// When solution references no providers at all.
-	reg := provider.NewRegistry()
-	officialReg := official.NewRegistry()
-	p := New(
-		WithRegistry(reg),
-		WithOfficialProviders(officialReg),
-		WithPluginFetcher(&plugin.Fetcher{}),
-	)
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"test": {Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "cel"}}}},
-			},
-		},
-	}
-	// "cel" is not in the official registry so nothing to resolve.
-	_, err := p.autoResolveChildProviders(context.Background(), sol, reg)
-	assert.NoError(t, err)
-	assert.Empty(t, p.childClients)
-}
-
-func TestAutoResolveChildProviders_DeduplicatesProviders(t *testing.T) {
-	// When the same provider appears multiple times, it should only appear once.
-	reg := provider.NewRegistry()
-	_ = reg.Register(&mockProvider{name: "exec"}) // already registered
-
-	officialReg := official.NewRegistry()
-	p := New(
-		WithRegistry(reg),
-		WithOfficialProviders(officialReg),
-	)
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"r1": {Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "exec"}}}},
-				"r2": {Transform: &resolver.TransformPhase{With: []resolver.ProviderTransform{{Provider: "exec"}}}},
-			},
-		},
-	}
-	_, err := p.autoResolveChildProviders(context.Background(), sol, reg)
-	assert.NoError(t, err)
-	assert.Empty(t, p.childClients)
-}
-
-func TestAutoResolveChildProviders_FetchFails(t *testing.T) {
-	// When a provider IS in the official registry but the fetcher returns an
-	// error (no catalog has the binary), the function should surface the error.
-	reg := provider.NewRegistry()
-	officialReg := official.NewRegistryFrom([]official.Provider{
-		{Name: "fake-provider", DefaultVersion: "latest"},
-	})
-
-	// Create a fetcher with an empty local catalog — resolution will fail.
-	local, err := catalog.NewLocalCatalogAt(t.TempDir(), logr.Discard())
-	require.NoError(t, err)
-	catalogFetcher, err := catalog.NewPluginFetcher(logr.Discard(), local)
-	require.NoError(t, err)
-
-	p := New(
-		WithRegistry(reg),
-		WithOfficialProviders(officialReg),
-		WithPluginFetcher(plugin.NewFetcher(plugin.FetcherConfig{
-			CatalogFetcher: catalogFetcher,
-			Cache:          plugin.NewCache(t.TempDir()),
-			Platform:       "linux/amd64",
-			Logger:         logr.Discard(),
-		})),
-	)
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"test": {Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "fake-provider"}}}},
-			},
-		},
-	}
-	_, err = p.autoResolveChildProviders(context.Background(), sol, reg)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "auto-fetching child solution providers")
-}
-
-func TestAutoResolveChildProviders_WorkflowActions(t *testing.T) {
-	// Providers in workflow.actions and workflow.finally are also resolved.
-	reg := provider.NewRegistry()
-	_ = reg.Register(&mockProvider{name: "exec"})
-
-	officialReg := official.NewRegistryFrom([]official.Provider{
-		{Name: "exec", DefaultVersion: "latest"},
-		{Name: "git", DefaultVersion: "latest"},
-	})
-
-	local, err := catalog.NewLocalCatalogAt(t.TempDir(), logr.Discard())
-	require.NoError(t, err)
-	catalogFetcher, err := catalog.NewPluginFetcher(logr.Discard(), local)
-	require.NoError(t, err)
-
-	p := New(
-		WithRegistry(reg),
-		WithOfficialProviders(officialReg),
-		WithPluginFetcher(plugin.NewFetcher(plugin.FetcherConfig{
-			CatalogFetcher: catalogFetcher,
-			Cache:          plugin.NewCache(t.TempDir()),
-			Platform:       "linux/amd64",
-			Logger:         logr.Discard(),
-		})),
-	)
-
-	sol := &solution.Solution{
-		Spec: solution.Spec{
-			Workflow: &action.Workflow{
-				Actions: map[string]*action.Action{
-					"a1": {Provider: "exec"}, // already registered
-					"a2": {Provider: "git"},  // missing, official, will fail fetch
-				},
-				Finally: map[string]*action.Action{
-					"cleanup": {Provider: "exec"}, // already registered
-				},
-			},
-		},
-	}
-
-	// "git" is official but not registered and not in any catalog — errors on fetch.
-	_, err = p.autoResolveChildProviders(context.Background(), sol, reg)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "auto-fetching child solution providers")
-}
-
-func TestAutoResolveChildProviders_Close(t *testing.T) {
-	// Verify Close() can be called on a provider with no child clients.
-	p := New(WithRegistry(provider.NewRegistry()))
-	p.Close() // should not panic
-	assert.Empty(t, p.childClients)
-}
-
-// --- Child Path Resolution & Bundle Extraction Tests ---
-
-type mockBundleLoader struct {
-	solutions map[string]*solution.Solution
-	bundles   map[string][]byte
-	err       error
-	gotPaths  []string
-}
-
-func (m *mockBundleLoader) Get(ctx context.Context, path string) (*solution.Solution, error) {
-	sol, _, err := m.GetWithBundle(ctx, path)
-	return sol, err
-}
-
-func (m *mockBundleLoader) GetWithBundle(_ context.Context, path string) (*solution.Solution, []byte, error) {
-	m.gotPaths = append(m.gotPaths, path)
-	if m.err != nil {
-		return nil, nil, m.err
-	}
-	sol, ok := m.solutions[path]
-	if !ok {
-		return nil, nil, fmt.Errorf("solution %q not found", path)
-	}
-	return sol, m.bundles[path], nil
-}
-
-func buildTestBundleTar(t testing.TB, entries map[string]string) []byte {
-	t.Helper()
-	root := t.TempDir()
-	fileEntries := make([]bundler.FileEntry, 0, len(entries))
-	for rel, content := range entries {
-		full := filepath.Join(root, filepath.FromSlash(rel))
-		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o750))
-		require.NoError(t, os.WriteFile(full, []byte(content), 0o600))
-		fileEntries = append(fileEntries, bundler.FileEntry{RelPath: rel})
-	}
-	snap, err := bundler.ReadFileSnapshot(root, fileEntries)
-	require.NoError(t, err)
-	tarData, _, err := bundler.CreateBundleTar(snap, nil)
-	require.NoError(t, err)
-	return tarData
-}
+// --- Child Path Resolution Tests ---
 
 func TestExecute_ChildPathResolution_TwoPhaseAndThreeLevel(t *testing.T) {
-	parentDir := t.TempDir()
+	reg := provider.NewRegistry()
+	b := newTestBundle(t, reg)
+	parentDir := b.root
 	childDir := filepath.Join(parentDir, "sub")
 	grandDir := filepath.Join(childDir, "grand")
 	workDir := t.TempDir()
@@ -2702,12 +2444,10 @@ func TestExecute_ChildPathResolution_TwoPhaseAndThreeLevel(t *testing.T) {
 	// Pre-create an existing file in outDir so ConflictStrategy=overwrite + Backup=true are exercised.
 	require.NoError(t, os.WriteFile(filepath.Join(outDir, "written.txt"), []byte("previous"), 0o600))
 
-	reg := provider.NewRegistry()
 	require.NoError(t, reg.Register(fileprovider.NewFileProvider()))
-	solProv := New(WithRegistry(reg))
+	solProv := New()
 	require.NoError(t, reg.Register(solProv))
 
-	grandPath := filepath.Join(grandDir, "grandchild.yaml")
 	grandSol := &solution.Solution{
 		Metadata: solution.Metadata{Name: "grandchild"},
 		Spec: solution.Spec{
@@ -2726,9 +2466,7 @@ func TestExecute_ChildPathResolution_TwoPhaseAndThreeLevel(t *testing.T) {
 			},
 		},
 	}
-	grandSol.SetPath(grandPath)
 
-	childPath := filepath.Join(childDir, "child.yaml")
 	childTmplRef := "child_tmpl"
 	childSol := &solution.Solution{
 		Metadata: solution.Metadata{Name: "child"},
@@ -2750,7 +2488,7 @@ func TestExecute_ChildPathResolution_TwoPhaseAndThreeLevel(t *testing.T) {
 						With: []resolver.ProviderSource{{
 							Provider: ProviderName,
 							Inputs: map[string]*spec.ValueRef{
-								"source": {Literal: "./grand/grandchild.yaml"},
+								"source": {Literal: "grandchild"},
 							},
 						}},
 					},
@@ -2770,19 +2508,23 @@ func TestExecute_ChildPathResolution_TwoPhaseAndThreeLevel(t *testing.T) {
 			},
 		},
 	}
-	childSol.SetPath(childPath)
 
-	solProv.Configure(WithLoader(&mockLoader{
+	// Each level reads its templates relative to its own file. Path children
+	// cannot nest in production; the in-memory child declaring a grandchild
+	// stands in for a published child, which can.
+	b.declareAt(t, b.scope.Solution, "sub", "child")
+	b.declareAt(t, childSol, "sub/grand", "grandchild")
+	loader := &mockLoader{
 		solutions: map[string]*solution.Solution{
-			childPath: childSol,
-			grandPath: grandSol,
+			"child":      childSol,
+			"grandchild": grandSol,
 		},
-	}))
+	}
 
 	// Simulate parent action context: WorkingDirectory AND SolutionDirectory are both set!
 	// Without masking parentWorkingDirectoryKey in isolatedContext, child resolver reads
 	// would hit workDir instead of childDir.
-	ctx := testContext()
+	ctx := b.ctx(testContext(), loader)
 	ctx = provider.WithWorkingDirectory(ctx, workDir)
 	ctx = provider.WithSolutionDirectory(ctx, parentDir)
 	ctx = provider.WithOutputDirectory(ctx, outDir)
@@ -2794,7 +2536,7 @@ func TestExecute_ChildPathResolution_TwoPhaseAndThreeLevel(t *testing.T) {
 	contentExpr := celexp.Expression("_.child_tmpl.content + ':' + _.grand.resolvers.grand_tmpl.content")
 	childSol.Spec.Workflow.Actions["write_out"].Inputs["content"] = &spec.ValueRef{Expr: &contentExpr}
 
-	out, err := solProv.Execute(ctx, &Input{Source: "./sub/child.yaml"})
+	out, err := solProv.Execute(ctx, &Input{Source: "child"})
 	require.NoError(t, err)
 
 	data := out.Data.(map[string]any)
@@ -2809,247 +2551,7 @@ func TestExecute_ChildPathResolution_TwoPhaseAndThreeLevel(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(childDir, "written.txt"))
 }
 
-func TestExecute_URLSource_NotCorruptedByParentSolutionDirectory(t *testing.T) {
-	var childObservedSolDir string
-	var childHasSolDir bool
-
-	reg := provider.NewRegistry()
-	require.NoError(t, reg.Register(&callbackProvider{
-		name: "probe",
-		fn: func(ctx context.Context, _ any) (*provider.Output, error) {
-			childObservedSolDir, childHasSolDir = provider.SolutionDirectoryFromContext(ctx)
-			return &provider.Output{Data: "ok"}, nil
-		},
-	}))
-
-	urlSrc := "https://example.com/reusable/sol.yaml"
-	urlSol := &solution.Solution{
-		Metadata: solution.Metadata{Name: "url-child"},
-		Spec: solution.Spec{
-			Resolvers: map[string]*resolver.Resolver{
-				"check": {
-					Resolve: &resolver.ResolvePhase{
-						With: []resolver.ProviderSource{{Provider: "probe"}},
-					},
-				},
-			},
-		},
-	}
-
-	loader := &mockBundleLoader{
-		solutions: map[string]*solution.Solution{urlSrc: urlSol},
-	}
-	p := New(WithLoader(loader), WithRegistry(reg))
-
-	ctx := testContext()
-	ctx = provider.WithSolutionDirectory(ctx, "/parent/solution")
-	ctx = provider.WithWorkingDirectory(ctx, "/parent/work")
-	ctx = provider.WithExecutionMode(ctx, provider.CapabilityFrom)
-
-	out, err := p.Execute(ctx, &Input{Source: urlSrc})
-	require.NoError(t, err)
-	assert.Equal(t, []string{urlSrc}, loader.gotPaths, "URL source must not be joined with parent SolutionDirectory")
-	assert.False(t, childHasSolDir, "URL child must not inherit parent SolutionDirectory")
-	assert.Empty(t, childObservedSolDir)
-	assert.Equal(t, "success", out.Data.(map[string]any)["status"])
-}
-
-func TestExecute_BundleLoader_ExtractionCleanupAndDryRun(t *testing.T) {
-	t.Run("extracts bundle with custom binary name, resolves child files, writes to parent cwd, and removes temp dir", func(t *testing.T) {
-		bundleData := buildTestBundleTar(t, map[string]string{
-			"templates/msg.tmpl": "bundled-hello",
-		})
-		parentWorkDir := t.TempDir()
-
-		var capturedResolverSolDir string
-		var capturedResolverWorkDir string
-		var capturedResolverHasWork bool
-		var capturedActionWorkDir string
-		var capturedActionSolDir string
-
-		reg := provider.NewRegistry()
-		require.NoError(t, reg.Register(fileprovider.NewFileProvider()))
-		require.NoError(t, reg.Register(&callbackProvider{
-			name: "ctx-inspector",
-			fn: func(ctx context.Context, _ any) (*provider.Output, error) {
-				mode, _ := provider.ExecutionModeFromContext(ctx)
-				if mode == provider.CapabilityFrom {
-					capturedResolverSolDir, _ = provider.SolutionDirectoryFromContext(ctx)
-					capturedResolverWorkDir, capturedResolverHasWork = provider.WorkingDirectoryFromContext(ctx)
-					return &provider.Output{Data: "inspected"}, nil
-				}
-				capturedActionWorkDir, _ = provider.WorkingDirectoryFromContext(ctx)
-				capturedActionSolDir, _ = provider.SolutionDirectoryFromContext(ctx)
-				return &provider.Output{Data: map[string]any{"success": true}}, nil
-			},
-		}))
-
-		contentExpr := celexp.Expression("_.tmpl.content")
-		childSol := &solution.Solution{
-			Metadata: solution.Metadata{Name: "bundled-child"},
-			Spec: solution.Spec{
-				Resolvers: map[string]*resolver.Resolver{
-					"inspect": {
-						Resolve: &resolver.ResolvePhase{
-							With: []resolver.ProviderSource{{Provider: "ctx-inspector"}},
-						},
-					},
-					"tmpl": {
-						Resolve: &resolver.ResolvePhase{
-							With: []resolver.ProviderSource{{
-								Provider: "file",
-								Inputs: map[string]*spec.ValueRef{
-									"operation": {Literal: "read"},
-									"path":      {Literal: "templates/msg.tmpl"},
-								},
-							}},
-						},
-					},
-				},
-				Workflow: &action.Workflow{
-					Actions: map[string]*action.Action{
-						"inspect_action": {Provider: "ctx-inspector"},
-						"write_file": {
-							Provider: "file",
-							Inputs: map[string]*spec.ValueRef{
-								"operation": {Literal: "write"},
-								"path":      {Literal: "out.txt"},
-								"content":   {Expr: &contentExpr},
-							},
-						},
-					},
-				},
-			},
-		}
-		childSol.SetPath("catalog:reusable@1.0.0")
-
-		loader := &mockBundleLoader{
-			solutions: map[string]*solution.Solution{"reusable@1.0.0": childSol},
-			bundles:   map[string][]byte{"reusable@1.0.0": bundleData},
-		}
-		p := New(WithLoader(loader), WithRegistry(reg))
-
-		// Verify embedder custom BinaryName is honored in temp directory prefix.
-		ctx := settings.IntoContext(testContext(), &settings.Run{BinaryName: "mycli"})
-		ctx = provider.WithWorkingDirectory(ctx, parentWorkDir)
-		ctx = provider.WithSolutionDirectory(ctx, "/parent/irrelevant")
-		ctx = provider.WithExecutionMode(ctx, provider.CapabilityAction)
-
-		out, err := p.Execute(ctx, &Input{Source: "reusable@1.0.0"})
-		require.NoError(t, err)
-		assert.Equal(t, "success", out.Data.(map[string]any)["status"])
-
-		// Resolver saw child bundle dir with WorkingDirectory masked.
-		require.NotEmpty(t, capturedResolverSolDir)
-		assert.Contains(t, filepath.Base(capturedResolverSolDir), "mycli-bundle-")
-		assert.False(t, capturedResolverHasWork)
-		assert.Empty(t, capturedResolverWorkDir)
-
-		// Action saw restored parentWorkDir alongside child SolutionDirectory.
-		assert.Equal(t, parentWorkDir, capturedActionWorkDir)
-		assert.Equal(t, capturedResolverSolDir, capturedActionSolDir)
-
-		// Action write landed in parentWorkDir, and ephemeral bundle dir was cleaned up.
-		written, err := os.ReadFile(filepath.Join(parentWorkDir, "out.txt"))
-		require.NoError(t, err)
-		assert.Equal(t, "bundled-hello", string(written))
-		assert.NoDirExists(t, capturedResolverSolDir, "bundle temp dir must be cleaned up when Execute returns")
-	})
-
-	t.Run("cleans up bundle temp dir when child fails or context cancels", func(t *testing.T) {
-		bundleData := buildTestBundleTar(t, map[string]string{"data.txt": "val"})
-		var observedBundleDir string
-
-		reg := provider.NewRegistry()
-		require.NoError(t, reg.Register(&callbackProvider{
-			name: "fail-after-capture",
-			fn: func(ctx context.Context, _ any) (*provider.Output, error) {
-				observedBundleDir, _ = provider.SolutionDirectoryFromContext(ctx)
-				return nil, errors.New("boom")
-			},
-		}))
-
-		childSol := &solution.Solution{
-			Metadata: solution.Metadata{Name: "failing-bundled-child"},
-			Spec: solution.Spec{
-				Resolvers: map[string]*resolver.Resolver{
-					"r": {
-						Resolve: &resolver.ResolvePhase{
-							With: []resolver.ProviderSource{{Provider: "fail-after-capture"}},
-						},
-					},
-				},
-			},
-		}
-
-		p := New(
-			WithLoader(&mockBundleLoader{
-				solutions: map[string]*solution.Solution{"fail-pkg@1.0.0": childSol},
-				bundles:   map[string][]byte{"fail-pkg@1.0.0": bundleData},
-			}),
-			WithRegistry(reg),
-		)
-
-		ctx := provider.WithExecutionMode(testContext(), provider.CapabilityFrom)
-		_, err := p.Execute(ctx, &Input{Source: "fail-pkg@1.0.0"})
-		require.Error(t, err)
-		require.NotEmpty(t, observedBundleDir)
-		assert.NoDirExists(t, observedBundleDir, "bundle temp dir must be removed on child error")
-	})
-
-	t.Run("corrupt bundle tar honors propagateErrors and cleans up temp dir", func(t *testing.T) {
-		childSol := newTestSolution(nil, nil)
-		p := New(
-			WithLoader(&mockBundleLoader{
-				solutions: map[string]*solution.Solution{"bad-bundle@1.0.0": childSol},
-				bundles:   map[string][]byte{"bad-bundle@1.0.0": []byte("corrupt-tar-bytes")},
-			}),
-			WithRegistry(provider.NewRegistry()),
-		)
-
-		ctx := provider.WithExecutionMode(testContext(), provider.CapabilityFrom)
-
-		// propagateErrors: true returns error.
-		_, err := p.Execute(ctx, &Input{Source: "bad-bundle@1.0.0"})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "extracting bundle")
-
-		// propagateErrors: false returns degraded envelope with _loader error.
-		out, err := p.Execute(ctx, &Input{
-			Source:          "bad-bundle@1.0.0",
-			PropagateErrors: boolPtr(false),
-		})
-		require.NoError(t, err)
-		data := out.Data.(map[string]any)
-		assert.Equal(t, "failed", data["status"])
-		errs := data["errors"].([]map[string]any)
-		require.Len(t, errs, 1)
-		assert.Equal(t, "_loader", errs[0]["resolver"])
-		require.NotEmpty(t, out.Warnings)
-	})
-
-	t.Run("dry-run returns before extracting bundle archive", func(t *testing.T) {
-		// Pass deliberately invalid tar bytes: if DryRun attempted bundle extraction,
-		// Execute would fail with a tar parse error instead of succeeding.
-		childSol := newTestSolution(nil, nil)
-		p := New(
-			WithLoader(&mockBundleLoader{
-				solutions: map[string]*solution.Solution{"dry-pkg@1.0.0": childSol},
-				bundles:   map[string][]byte{"dry-pkg@1.0.0": []byte("invalid-tar-must-not-extract-in-dry-run")},
-			}),
-			WithRegistry(provider.NewRegistry()),
-		)
-
-		ctx := provider.WithDryRun(testContext(), true)
-		ctx = provider.WithExecutionMode(ctx, provider.CapabilityAction)
-
-		out, err := p.Execute(ctx, &Input{Source: "dry-pkg@1.0.0"})
-		require.NoError(t, err)
-		data := out.Data.(map[string]any)
-		assert.Equal(t, true, data["dryRun"])
-		assert.Equal(t, "success", data["status"])
-	})
-
+func TestExecute_ChildPluginDefaultsAndSolutionDirectory(t *testing.T) {
 	t.Run("merges child bundle plugin defaults across nil inputs, finally actions, and concurrent runs", func(t *testing.T) {
 		var mu sync.Mutex
 		var resolverSeen []map[string]any
@@ -3124,10 +2626,8 @@ func TestExecute_BundleLoader_ExtractionCleanupAndDryRun(t *testing.T) {
 			},
 		}
 
-		p := New(
-			WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"defaults@1.0.0": childSol}}),
-			WithRegistry(reg),
-		)
+		p := New()
+		base := scopedContext(t, reg, &mockLoader{solutions: map[string]*solution.Solution{"defaults": childSol}}, "defaults")
 
 		// Concurrent executions sharing the same *solution.Solution must be race-free.
 		var wg sync.WaitGroup
@@ -3135,8 +2635,8 @@ func TestExecute_BundleLoader_ExtractionCleanupAndDryRun(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				ctx := provider.WithExecutionMode(testContext(), provider.CapabilityAction)
-				out, err := p.Execute(ctx, &Input{Source: "defaults@1.0.0"})
+				ctx := provider.WithExecutionMode(base, provider.CapabilityAction)
+				out, err := p.Execute(ctx, &Input{Source: "defaults"})
 				assert.NoError(t, err)
 				if out != nil {
 					assert.Equal(t, "success", out.Data.(map[string]any)["status"])
@@ -3169,9 +2669,7 @@ func TestExecute_BundleLoader_ExtractionCleanupAndDryRun(t *testing.T) {
 		p.normalizeSolutionNames(nilActionSol)
 	})
 
-	t.Run("relative sol.GetPath resolves against parent SolutionDirectory before WorkingDirectory", func(t *testing.T) {
-		parentDir := t.TempDir()
-		childDir := filepath.Join(parentDir, "sub")
+	t.Run("child solution directory is its own file's directory, not the parent's or the working directory", func(t *testing.T) {
 		otherWorkDir := t.TempDir()
 
 		var gotSolDir string
@@ -3196,23 +2694,20 @@ func TestExecute_BundleLoader_ExtractionCleanupAndDryRun(t *testing.T) {
 				},
 			},
 		}
-		childSol.SetPath("./sub/child.yaml")
 
-		resolvedPath := filepath.Join(childDir, "child.yaml")
-		p := New(
-			WithLoader(&mockLoader{solutions: map[string]*solution.Solution{resolvedPath: childSol}}),
-			WithRegistry(reg),
-		)
+		b := newTestBundle(t, reg)
+		childFile := b.declareAt(t, b.scope.Solution, "sub", "child")
+		p := New()
 
-		ctx := testContext()
+		ctx := b.ctx(testContext(), &mockLoader{solutions: map[string]*solution.Solution{"child": childSol}})
 		ctx = provider.WithWorkingDirectory(ctx, otherWorkDir)
-		ctx = provider.WithSolutionDirectory(ctx, parentDir)
+		ctx = provider.WithSolutionDirectory(ctx, b.root)
 		ctx = provider.WithExecutionMode(ctx, provider.CapabilityFrom)
 
-		out, err := p.Execute(ctx, &Input{Source: "./sub/child.yaml"})
+		out, err := p.Execute(ctx, &Input{Source: "child"})
 		require.NoError(t, err)
 		assert.Equal(t, "success", out.Data.(map[string]any)["status"])
-		assert.Equal(t, childDir, gotSolDir)
+		assert.Equal(t, filepath.Dir(childFile), gotSolDir)
 	})
 }
 
@@ -3257,30 +2752,25 @@ func TestExecute_ChildWorkflowActionReads_LocalAndBundled_WithAndWithoutOutputDi
 	}
 
 	t.Run("local child workflow reads relativeTo solution with and without output-dir", func(t *testing.T) {
-		parentDir := t.TempDir()
-		childDir := filepath.Join(parentDir, "sub")
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(fileprovider.NewFileProvider()))
+		b := newTestBundle(t, reg)
+		childDir := filepath.Join(b.root, "sub")
+		b.declareAt(t, b.scope.Solution, "sub", "child")
 		require.NoError(t, os.MkdirAll(filepath.Join(childDir, "templates"), 0o750))
 		require.NoError(t, os.WriteFile(filepath.Join(childDir, "templates", "action.tmpl"), []byte("local-action-tmpl"), 0o600))
 
-		childPath := filepath.Join(childDir, "child.yaml")
 		childSol := buildActionReadChild("local-action-read")
-		childSol.SetPath(childPath)
-
-		reg := provider.NewRegistry()
-		require.NoError(t, reg.Register(fileprovider.NewFileProvider()))
-		p := New(
-			WithLoader(&mockLoader{solutions: map[string]*solution.Solution{childPath: childSol}}),
-			WithRegistry(reg),
-		)
+		p := New()
 
 		// Without --output-dir: writes land in workDir, read comes from childDir.
 		workDir := t.TempDir()
-		ctxNoOut := testContext()
+		ctxNoOut := b.ctx(testContext(), &mockLoader{solutions: map[string]*solution.Solution{"child": childSol}})
 		ctxNoOut = provider.WithWorkingDirectory(ctxNoOut, workDir)
-		ctxNoOut = provider.WithSolutionDirectory(ctxNoOut, parentDir)
+		ctxNoOut = provider.WithSolutionDirectory(ctxNoOut, b.root)
 		ctxNoOut = provider.WithExecutionMode(ctxNoOut, provider.CapabilityAction)
 
-		out, err := p.Execute(ctxNoOut, &Input{Source: "./sub/child.yaml"})
+		out, err := p.Execute(ctxNoOut, &Input{Source: "child"})
 		require.NoError(t, err)
 		assert.Equal(t, "success", out.Data.(map[string]any)["status"])
 		gotNoOut, err := os.ReadFile(filepath.Join(workDir, "action-read-result.txt"))
@@ -3290,7 +2780,7 @@ func TestExecute_ChildWorkflowActionReads_LocalAndBundled_WithAndWithoutOutputDi
 		// With --output-dir: writes land in outDir, read still succeeds from childDir.
 		outDir := t.TempDir()
 		ctxWithOut := provider.WithOutputDirectory(ctxNoOut, outDir)
-		out, err = p.Execute(ctxWithOut, &Input{Source: "./sub/child.yaml"})
+		out, err = p.Execute(ctxWithOut, &Input{Source: "child"})
 		require.NoError(t, err)
 		assert.Equal(t, "success", out.Data.(map[string]any)["status"])
 		gotWithOut, err := os.ReadFile(filepath.Join(outDir, "action-read-result.txt"))
@@ -3298,16 +2788,9 @@ func TestExecute_ChildWorkflowActionReads_LocalAndBundled_WithAndWithoutOutputDi
 		assert.Equal(t, "local-action-tmpl:exists=true", string(gotWithOut))
 	})
 
-	t.Run("bundled catalog child workflow reads relativeTo solution with and without output-dir and blocks escape", func(t *testing.T) {
-		bundleData := buildTestBundleTar(t, map[string]string{
-			"templates/action.tmpl": "bundled-action-tmpl",
-		})
-
-		childSol := buildActionReadChild("bundled-action-read")
-		childSol.SetPath("catalog:action-pkg@1.0.0")
-
+	t.Run("child workflow read escaping its solution directory fails containment", func(t *testing.T) {
 		escapeSol := &solution.Solution{
-			Metadata: solution.Metadata{Name: "bundled-escape-read"},
+			Metadata: solution.Metadata{Name: "escape-read"},
 			Spec: solution.Spec{
 				Workflow: &action.Workflow{
 					Actions: map[string]*action.Action{
@@ -3323,48 +2806,20 @@ func TestExecute_ChildWorkflowActionReads_LocalAndBundled_WithAndWithoutOutputDi
 				},
 			},
 		}
-		escapeSol.SetPath("catalog:escape-pkg@1.0.0")
 
 		reg := provider.NewRegistry()
 		require.NoError(t, reg.Register(fileprovider.NewFileProvider()))
-		p := New(
-			WithLoader(&mockBundleLoader{
-				solutions: map[string]*solution.Solution{
-					"action-pkg@1.0.0": childSol,
-					"escape-pkg@1.0.0": escapeSol,
-				},
-				bundles: map[string][]byte{
-					"action-pkg@1.0.0": bundleData,
-					"escape-pkg@1.0.0": bundleData,
-				},
-			}),
-			WithRegistry(reg),
-		)
+		b := newTestBundle(t, reg)
+		b.declareAt(t, b.scope.Solution, "sub", "escape")
+		require.NoError(t, os.WriteFile(filepath.Join(b.root, "outside.txt"), []byte("outside"), 0o600))
+		p := New()
 
-		workDir := t.TempDir()
-		outDir := t.TempDir()
-		baseCtx := testContext()
-		baseCtx = provider.WithWorkingDirectory(baseCtx, workDir)
-		baseCtx = provider.WithExecutionMode(baseCtx, provider.CapabilityAction)
+		ctx := b.ctx(testContext(), &mockLoader{solutions: map[string]*solution.Solution{"escape": escapeSol}})
+		ctx = provider.WithWorkingDirectory(ctx, t.TempDir())
+		ctx = provider.WithOutputDirectory(ctx, t.TempDir())
+		ctx = provider.WithExecutionMode(ctx, provider.CapabilityAction)
 
-		// Without --output-dir.
-		out, err := p.Execute(baseCtx, &Input{Source: "action-pkg@1.0.0"})
-		require.NoError(t, err)
-		assert.Equal(t, "success", out.Data.(map[string]any)["status"])
-		gotNoOut, err := os.ReadFile(filepath.Join(workDir, "action-read-result.txt"))
-		require.NoError(t, err)
-		assert.Equal(t, "bundled-action-tmpl:exists=true", string(gotNoOut))
-
-		// With --output-dir.
-		out, err = p.Execute(provider.WithOutputDirectory(baseCtx, outDir), &Input{Source: "action-pkg@1.0.0"})
-		require.NoError(t, err)
-		assert.Equal(t, "success", out.Data.(map[string]any)["status"])
-		gotWithOut, err := os.ReadFile(filepath.Join(outDir, "action-read-result.txt"))
-		require.NoError(t, err)
-		assert.Equal(t, "bundled-action-tmpl:exists=true", string(gotWithOut))
-
-		// Traversal out of extracted bundle dir fails containment.
-		_, err = p.Execute(provider.WithOutputDirectory(baseCtx, outDir), &Input{Source: "escape-pkg@1.0.0"})
+		_, err := p.Execute(ctx, &Input{Source: "escape"})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "outside solution directory")
 	})
@@ -3660,12 +3115,12 @@ func TestExecute_ActionTargets_SelectionAndClosure(t *testing.T) {
 				},
 			}
 
-			p := New(
-				WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"child": child}}),
-				WithRegistry(reg),
-			)
+			p := New()
 
-			ctx := provider.WithExecutionMode(testContext(), provider.CapabilityAction)
+			ctx := provider.WithExecutionMode(
+				scopedContext(t, reg, &mockLoader{solutions: map[string]*solution.Solution{"child": child}}, "child"),
+				provider.CapabilityAction,
+			)
 			out, err := p.Execute(ctx, &Input{
 				Source:  "child",
 				Actions: tt.actions,
@@ -3809,12 +3264,12 @@ func TestExecute_ActionTargets_ChildResolverScoping(t *testing.T) {
 				},
 			}))
 
-			p := New(
-				WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"child": buildChild(tt.planRefsResolver)}}),
-				WithRegistry(reg),
-			)
+			p := New()
 
-			ctx := provider.WithExecutionMode(testContext(), provider.CapabilityAction)
+			ctx := provider.WithExecutionMode(
+				scopedContext(t, reg, &mockLoader{solutions: map[string]*solution.Solution{"child": buildChild(tt.planRefsResolver)}}, "child"),
+				provider.CapabilityAction,
+			)
 			out, err := p.Execute(ctx, &Input{
 				Source:    "child",
 				Actions:   tt.actions,
@@ -3848,11 +3303,11 @@ func TestExecute_ActionTargets_ChildResolverScoping(t *testing.T) {
 		require.NoError(t, reg.Register(&mockProvider{name: "failing-cred-prov", output: &provider.Output{Data: "cred-ok"}}))
 		require.NoError(t, reg.Register(&mockProvider{name: "act-noop", output: &provider.Output{Data: map[string]any{"success": true}}}))
 
-		p := New(
-			WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"child": buildChild(false)}}),
-			WithRegistry(reg),
+		p := New()
+		ctx := provider.WithExecutionMode(
+			scopedContext(t, reg, &mockLoader{solutions: map[string]*solution.Solution{"child": buildChild(false)}}, "child"),
+			provider.CapabilityAction,
 		)
-		ctx := provider.WithExecutionMode(testContext(), provider.CapabilityAction)
 		out, err := p.Execute(ctx, map[string]any{
 			"source":    "child",
 			"actions":   []any{"plan"},
@@ -3923,21 +3378,20 @@ func TestExecute_ActionTargets_ErrorsAndCapabilityGuard(t *testing.T) {
 
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				var loaderCalled atomic.Bool
-				loader := &mockBundleLoader{
+				loader := &mockLoader{
 					err: errors.New("loader should not be called"),
 				}
-				p := New(WithLoader(loader), WithRegistry(provider.NewRegistry()))
+				p := New()
 
-				ctx := testContext()
+				ctx := scopedContext(t, provider.NewRegistry(), loader, "child")
 				if tc.setMode {
 					ctx = provider.WithExecutionMode(ctx, tc.mode)
 				}
 				_, err := p.Execute(ctx, tc.input)
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.wantErrPart)
-				assert.Empty(t, loader.gotPaths, "loader must not be invoked when capability/input guard rejects request")
-				assert.False(t, loaderCalled.Load())
+				assert.NotContains(t, err.Error(), "loader should not be called",
+					"loader must not be invoked when capability/input guard rejects request")
 			})
 		}
 	})
@@ -3980,13 +3434,11 @@ func TestExecute_ActionTargets_ErrorsAndCapabilityGuard(t *testing.T) {
 			},
 		}
 
-		p := New(
-			WithLoader(&mockLoader{solutions: map[string]*solution.Solution{
-				"wf-child": withWorkflow,
-				"no-wf":    noWorkflow,
-			}}),
-			WithRegistry(reg),
-		)
+		p := New()
+		base := scopedContext(t, reg, &mockLoader{solutions: map[string]*solution.Solution{
+			"wf-child": withWorkflow,
+			"no-wf":    noWorkflow,
+		}}, "wf-child", "no-wf")
 
 		cases := []struct {
 			name            string
@@ -4062,7 +3514,7 @@ func TestExecute_ActionTargets_ErrorsAndCapabilityGuard(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				childResolverCalled.Store(false)
-				ctx := provider.WithExecutionMode(testContext(), provider.CapabilityAction)
+				ctx := provider.WithExecutionMode(base, provider.CapabilityAction)
 				if tc.dryRun {
 					ctx = provider.WithDryRun(ctx, true)
 				}
@@ -4110,7 +3562,7 @@ func TestExecute_ActionTargets_ErrorsAndCapabilityGuard(t *testing.T) {
 		)
 
 		reg := provider.NewRegistry()
-		solProv := New(WithRegistry(reg))
+		solProv := New()
 		require.NoError(t, reg.Register(solProv))
 		require.NoError(t, reg.Register(&callbackProvider{
 			name: "echo-step",
@@ -4149,13 +3601,13 @@ func TestExecute_ActionTargets_ErrorsAndCapabilityGuard(t *testing.T) {
 				},
 			},
 		}
-		solProv.Configure(WithLoader(&mockLoader{
-			solutions: map[string]*solution.Solution{"mixed@1.0.0": child},
-		}))
+		loader := &mockLoader{
+			solutions: map[string]*solution.Solution{"mixed": child},
+		}
 
 		tracker := redact.NewTracker()
 		tracker.Track(sensitiveTarget)
-		ctx := redact.WithTracker(testContext(), tracker)
+		ctx := redact.WithTracker(scopedContext(t, reg, loader, "mixed"), tracker)
 
 		rec := &progressLog{}
 		parentExec := action.NewExecutor(
@@ -4170,7 +3622,7 @@ func TestExecute_ActionTargets_ErrorsAndCapabilityGuard(t *testing.T) {
 				"run-mixed": {
 					Provider: ProviderName,
 					Inputs: map[string]*spec.ValueRef{
-						"source": {Literal: "mixed@1.0.0"},
+						"source": {Literal: "mixed"},
 						"actions": {Literal: []any{
 							literalTarget,
 							map[string]any{"rslvr": "sensitiveTarget"},
@@ -4185,27 +3637,20 @@ func TestExecute_ActionTargets_ErrorsAndCapabilityGuard(t *testing.T) {
 
 		// Tracker must NOT redact "deploy" while still redacting sensitiveTarget.
 		assert.Equal(t, "deploy completed for "+redact.RedactedPlaceholder, tracker.RedactString("deploy completed for "+sensitiveTarget))
-		assert.Contains(t, rec.events, "start:[solution:mixed@1.0.0] deploy")
+		assert.Contains(t, rec.events, "start:[solution:mixed] deploy")
 	})
 
-	t.Run("live target validation scrubs short secret source on workflow-less child and skips bundle extraction", func(t *testing.T) {
+	t.Run("live target validation scrubs short secret source on workflow-less child", func(t *testing.T) {
 		const shortSource = "s9"
 		noWfChild := &solution.Solution{
 			Metadata: solution.Metadata{Name: shortSource},
 			Spec:     solution.Spec{},
 		}
 
-		p := New(
-			WithLoader(&mockBundleLoader{
-				solutions: map[string]*solution.Solution{shortSource: noWfChild},
-				// Deliberately invalid tar bytes: if Execute extracted the bundle before
-				// target validation, this would fail with an extraction error instead.
-				bundles: map[string][]byte{shortSource: []byte("corrupt-tar-must-not-extract")},
-			}),
-			WithRegistry(provider.NewRegistry()),
-		)
+		p := New()
+		loader := &mockLoader{solutions: map[string]*solution.Solution{shortSource: noWfChild}}
 
-		ctx := provider.WithExecutionMode(testContext(), provider.CapabilityAction)
+		ctx := provider.WithExecutionMode(scopedContext(t, provider.NewRegistry(), loader, shortSource), provider.CapabilityAction)
 		ctx = provider.WithSecretProperties(ctx, map[string]bool{"source": true})
 
 		_, err := p.Execute(ctx, &Input{
@@ -4240,7 +3685,7 @@ func TestExecute_ActionTargets_ErrorsAndCapabilityGuard(t *testing.T) {
 func TestExecute_ActionTargets_ConcurrentSharedSolutionAndCustomBinary(t *testing.T) {
 	t.Run("concurrent different action targets on shared Solution are race-free", func(t *testing.T) {
 		reg := provider.NewRegistry()
-		solProv := New(WithRegistry(reg))
+		solProv := New()
 		require.NoError(t, reg.Register(solProv))
 		require.NoError(t, reg.Register(&callbackProvider{
 			name: "noop-step",
@@ -4277,9 +3722,9 @@ func TestExecute_ActionTargets_ConcurrentSharedSolutionAndCustomBinary(t *testin
 				},
 			},
 		}
-		solProv.Configure(WithLoader(&mockLoader{
-			solutions: map[string]*solution.Solution{"shared@1.0.0": sharedChild},
-		}))
+		loader := &mockLoader{
+			solutions: map[string]*solution.Solution{"shared": sharedChild},
+		}
 
 		targetSets := [][]any{
 			{"prep"},
@@ -4290,7 +3735,7 @@ func TestExecute_ActionTargets_ConcurrentSharedSolutionAndCustomBinary(t *testin
 		parentActions := make(map[string]*action.Action, 8)
 		for i := range 8 {
 			inputs := map[string]*spec.ValueRef{
-				"source": {Literal: "shared@1.0.0"},
+				"source": {Literal: "shared"},
 			}
 			if targets := targetSets[i%len(targetSets)]; len(targets) > 0 {
 				inputs["actions"] = &spec.ValueRef{Literal: targets}
@@ -4305,24 +3750,21 @@ func TestExecute_ActionTargets_ConcurrentSharedSolutionAndCustomBinary(t *testin
 			action.WithRegistry(reg),
 			action.WithProgressCallback(action.NoOpProgressCallback{}),
 		)
-		res, err := parentExec.Execute(testContext(), &action.Workflow{Actions: parentActions})
+		res, err := parentExec.Execute(scopedContext(t, reg, loader, "shared"), &action.Workflow{Actions: parentActions})
 		require.NoError(t, err)
 		assert.Equal(t, action.ExecutionSucceeded, res.FinalStatus)
 	})
 
-	t.Run("custom embedder binary name mycli with bundled targeted action execution", func(t *testing.T) {
-		bundleData := buildTestBundleTar(t, map[string]string{
-			"templates/deploy.tmpl": "mycli-targeted-payload",
-		})
+	t.Run("custom embedder binary name mycli with targeted action execution", func(t *testing.T) {
 		parentWorkDir := t.TempDir()
-		var observedBundleDir string
+		var observedSolDir string
 
 		reg := provider.NewRegistry()
 		require.NoError(t, reg.Register(fileprovider.NewFileProvider()))
 		require.NoError(t, reg.Register(&callbackProvider{
 			name: "dir-spy",
 			fn: func(ctx context.Context, _ any) (*provider.Output, error) {
-				observedBundleDir, _ = provider.SolutionDirectoryFromContext(ctx)
+				observedSolDir, _ = provider.SolutionDirectoryFromContext(ctx)
 				return &provider.Output{Data: "spied"}, nil
 			},
 		}))
@@ -4379,44 +3821,33 @@ func TestExecute_ActionTargets_ConcurrentSharedSolutionAndCustomBinary(t *testin
 				},
 			},
 		}
-		childSol.SetPath("catalog:deploy-pkg@1.0.0")
+		b := newTestBundle(t, reg)
+		childFile := b.declareAt(t, b.scope.Solution, "deploy", "deploy-pkg")
+		childDir := filepath.Dir(childFile)
+		require.NoError(t, os.MkdirAll(filepath.Join(childDir, "templates"), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(childDir, "templates", "deploy.tmpl"), []byte("mycli-targeted-payload"), 0o600))
+		p := New()
 
-		p := New(
-			WithLoader(&mockBundleLoader{
-				solutions: map[string]*solution.Solution{"deploy-pkg@1.0.0": childSol},
-				bundles:   map[string][]byte{"deploy-pkg@1.0.0": bundleData},
-			}),
-			WithRegistry(reg),
-		)
-
-		ctx := settings.IntoContext(testContext(), &settings.Run{BinaryName: "mycli"})
+		ctx := b.ctx(testContext(), &mockLoader{solutions: map[string]*solution.Solution{"deploy-pkg": childSol}})
+		ctx = settings.IntoContext(ctx, &settings.Run{BinaryName: "mycli"})
 		ctx = provider.WithWorkingDirectory(ctx, parentWorkDir)
 		ctx = provider.WithExecutionMode(ctx, provider.CapabilityAction)
 
 		out, err := p.Execute(ctx, &Input{
-			Source:  "deploy-pkg@1.0.0",
+			Source:  "deploy-pkg",
 			Actions: []string{"ship"},
 		})
 		require.NoError(t, err)
 		assert.Equal(t, "success", out.Data.(map[string]any)["status"])
-		assert.Contains(t, filepath.Base(observedBundleDir), "mycli-bundle-")
-		assert.NoDirExists(t, observedBundleDir)
+		assert.Equal(t, childDir, observedSolDir)
 
 		written, err := os.ReadFile(filepath.Join(parentWorkDir, "deployed.txt"))
 		require.NoError(t, err)
 		assert.Equal(t, "mycli-targeted-payload", string(written))
 	})
 
-	t.Run("threads invoking __cwd to bundled child resolvers while keeping bundle SolutionDirectory", func(t *testing.T) {
+	t.Run("threads invoking __cwd to child resolvers while keeping child SolutionDirectory", func(t *testing.T) {
 		parentCallerDir := t.TempDir()
-		bundleSrcDir := t.TempDir()
-		require.NoError(t, os.MkdirAll(filepath.Join(bundleSrcDir, "templates"), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(bundleSrcDir, "templates", "foo.tmpl"), []byte("bundled-child-asset"), 0o600))
-
-		snap, err := bundler.ReadFileSnapshot(bundleSrcDir, []bundler.FileEntry{{RelPath: "templates/foo.tmpl"}})
-		require.NoError(t, err)
-		bundleData, _, err := bundler.CreateBundleTar(snap, nil)
-		require.NoError(t, err)
 
 		reg := provider.NewRegistry()
 		require.NoError(t, reg.Register(&callbackProvider{
@@ -4456,20 +3887,17 @@ func TestExecute_ActionTargets_ConcurrentSharedSolutionAndCustomBinary(t *testin
 				},
 			},
 		}
-		childSol.SetPath("catalog:child-cwd-bundle@1.0.0")
+		b := newTestBundle(t, reg)
+		childDir := filepath.Dir(b.declareAt(t, b.scope.Solution, "cwd", "child-cwd-bundle"))
+		require.NoError(t, os.MkdirAll(filepath.Join(childDir, "templates"), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(childDir, "templates", "foo.tmpl"), []byte("bundled-child-asset"), 0o600))
+		p := New()
 
-		p := New(
-			WithLoader(&mockBundleLoader{
-				solutions: map[string]*solution.Solution{"child-cwd-bundle@1.0.0": childSol},
-				bundles:   map[string][]byte{"child-cwd-bundle@1.0.0": bundleData},
-			}),
-			WithRegistry(reg),
-		)
-
-		ctx := provider.WithInvokingDirectory(testContext(), parentCallerDir)
+		ctx := b.ctx(testContext(), &mockLoader{solutions: map[string]*solution.Solution{"child-cwd-bundle": childSol}})
+		ctx = provider.WithInvokingDirectory(ctx, parentCallerDir)
 		ctx = provider.WithExecutionMode(ctx, provider.CapabilityFrom)
 
-		out, err := p.Execute(ctx, &Input{Source: "child-cwd-bundle@1.0.0"})
+		out, err := p.Execute(ctx, &Input{Source: "child-cwd-bundle"})
 		require.NoError(t, err)
 		data := out.Data.(map[string]any)
 		assert.Equal(t, "success", data["status"])
@@ -4483,7 +3911,7 @@ func TestExecute_ActionTargets_ConcurrentSharedSolutionAndCustomBinary(t *testin
 func TestGenerateNestedPlan(t *testing.T) {
 	t.Parallel()
 
-	newDryRunRegistry := func(t *testing.T, actionCalls *atomic.Int32) (*provider.Registry, *SolutionProvider) {
+	newDryRunRegistry := func(t *testing.T, actionCalls *atomic.Int32) *provider.Registry {
 		t.Helper()
 		reg := provider.NewRegistry(provider.WithAllowOverwrite(true))
 		require.NoError(t, reg.Register(&callbackProvider{
@@ -4537,15 +3965,14 @@ func TestGenerateNestedPlan(t *testing.T) {
 			},
 			execFn: sideEffectProv.Execute,
 		}))
-		solProv := New(WithRegistry(reg))
-		require.NoError(t, reg.Register(solProv))
-		return reg, solProv
+		require.NoError(t, reg.Register(New()))
+		return reg
 	}
 
 	t.Run("multi-level nesting resolves resolvers and plans actions without executing action providers", func(t *testing.T) {
 		t.Parallel()
 		var actionCalls atomic.Int32
-		reg, solProv := newDryRunRegistry(t, &actionCalls)
+		reg := newDryRunRegistry(t, &actionCalls)
 
 		envRef := "env"
 		grandchild := &solution.Solution{
@@ -4604,7 +4031,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 							Provider:  ProviderName,
 							DependsOn: []string{"prepChild"},
 							Inputs: map[string]*spec.ValueRef{
-								"source": {Literal: "grandchild@1.0.0"},
+								"source": {Literal: "grandchild"},
 								"inputs": {Literal: map[string]any{"env": map[string]any{"rslvr": "region"}}},
 							},
 						},
@@ -4621,7 +4048,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 						"callChild": {
 							Provider: ProviderName,
 							Inputs: map[string]*spec.ValueRef{
-								"source": {Literal: "child@1.0.0"},
+								"source": {Literal: "child"},
 								"inputs": {Literal: map[string]any{"region": "eu-west"}},
 							},
 						},
@@ -4630,14 +4057,18 @@ func TestGenerateNestedPlan(t *testing.T) {
 			},
 		}
 
-		solProv.Configure(WithLoader(&mockLoader{
+		// Path children cannot declare their own children in production; the
+		// harness nests the grandchild declaration on the in-memory child.
+		b := newTestBundle(t, reg, "child")
+		b.declare(t, child, "grandchild")
+		loader := &mockLoader{
 			solutions: map[string]*solution.Solution{
-				"child@1.0.0":      child,
-				"grandchild@1.0.0": grandchild,
+				"child":      child,
+				"grandchild": grandchild,
 			},
-		}))
+		}
 
-		ctx := settings.IntoContext(testContext(), &settings.Run{BinaryName: "mycli"})
+		ctx := settings.IntoContext(b.ctx(testContext(), loader), &settings.Run{BinaryName: "mycli"})
 		report, err := dryrun.Generate(ctx, parent, dryrun.Options{
 			Registry: reg,
 			Verbose:  true,
@@ -4662,7 +4093,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 	t.Run("honors actions target filter and explicit exclusion while scoping child resolvers", func(t *testing.T) {
 		t.Parallel()
 		var actionCalls atomic.Int32
-		reg, solProv := newDryRunRegistry(t, &actionCalls)
+		reg := newDryRunRegistry(t, &actionCalls)
 
 		var unusedResolverCalls atomic.Int32
 		require.NoError(t, reg.Register(&callbackProvider{
@@ -4749,12 +4180,12 @@ func TestGenerateNestedPlan(t *testing.T) {
 			},
 		}
 
-		solProv.Configure(WithLoader(&mockLoader{
+		selectiveCtx := scopedContext(t, reg, &mockLoader{
 			solutions: map[string]*solution.Solution{
-				"selective@1.0.0": child,
-				"bare@1.0.0":      bareChild,
+				"selective": child,
+				"bare":      bareChild,
 			},
-		}))
+		}, "selective", "bare")
 
 		parent := &solution.Solution{
 			Metadata: solution.Metadata{Name: "parent-selective"},
@@ -4764,14 +4195,14 @@ func TestGenerateNestedPlan(t *testing.T) {
 						"aTargeted": {
 							Provider: ProviderName,
 							Inputs: map[string]*spec.ValueRef{
-								"source":  {Literal: "selective@1.0.0"},
+								"source":  {Literal: "selective"},
 								"actions": {Literal: []any{"explicitRelease"}},
 							},
 						},
 						"bBare": {
 							Provider: ProviderName,
 							Inputs: map[string]*spec.ValueRef{
-								"source": {Literal: "bare@1.0.0"},
+								"source": {Literal: "bare"},
 							},
 						},
 					},
@@ -4779,7 +4210,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 			},
 		}
 
-		report, err := dryrun.Generate(testContext(), parent, dryrun.Options{Registry: reg})
+		report, err := dryrun.Generate(selectiveCtx, parent, dryrun.Options{Registry: reg})
 		require.NoError(t, err)
 		assert.Zero(t, unusedResolverCalls.Load())
 		assert.Zero(t, actionCalls.Load())
@@ -4799,7 +4230,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 
 	t.Run("enforces cycle detection and maxDepth even when propagateErrors is false", func(t *testing.T) {
 		t.Parallel()
-		reg, solProv := newDryRunRegistry(t, nil)
+		reg := newDryRunRegistry(t, nil)
 
 		solA := &solution.Solution{
 			Metadata: solution.Metadata{Name: "sol-a"},
@@ -4809,7 +4240,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 						"toB": {
 							Provider: ProviderName,
 							Inputs: map[string]*spec.ValueRef{
-								"source":          {Literal: "sol-b@1.0.0"},
+								"source":          {Literal: "sol-b"},
 								"propagateErrors": {Literal: false},
 							},
 						},
@@ -4825,7 +4256,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 						"backToA": {
 							Provider: ProviderName,
 							Inputs: map[string]*spec.ValueRef{
-								"source":          {Literal: "sol-a@1.0.0"},
+								"source":          {Literal: "sol-a"},
 								"propagateErrors": {Literal: false},
 							},
 						},
@@ -4833,14 +4264,18 @@ func TestGenerateNestedPlan(t *testing.T) {
 				},
 			},
 		}
-		solProv.Configure(WithLoader(&mockLoader{
+		// The harness lets in-memory children declare siblings so the cycle is reachable.
+		b := newTestBundle(t, reg, "sol-a", "sol-b")
+		b.declare(t, solA, "sol-b")
+		b.declare(t, solB, "sol-a")
+		ctx := b.ctx(testContext(), &mockLoader{
 			solutions: map[string]*solution.Solution{
-				"sol-a@1.0.0": solA,
-				"sol-b@1.0.0": solB,
+				"sol-a": solA,
+				"sol-b": solB,
 			},
-		}))
+		})
 
-		_, cycleErr := dryrun.Generate(testContext(), solA, dryrun.Options{Registry: reg})
+		_, cycleErr := dryrun.Generate(ctx, solA, dryrun.Options{Registry: reg})
 		require.Error(t, cycleErr)
 		assert.Contains(t, cycleErr.Error(), "circular reference detected")
 
@@ -4852,7 +4287,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 						"tooDeep": {
 							Provider: ProviderName,
 							Inputs: map[string]*spec.ValueRef{
-								"source":          {Literal: "sol-a@1.0.0"},
+								"source":          {Literal: "sol-a"},
 								"maxDepth":        {Literal: 1},
 								"propagateErrors": {Literal: false},
 							},
@@ -4861,15 +4296,15 @@ func TestGenerateNestedPlan(t *testing.T) {
 				},
 			},
 		}
-		_, depthErr := dryrun.Generate(testContext(), depthParent, dryrun.Options{Registry: reg})
+		_, depthErr := dryrun.Generate(ctx, depthParent, dryrun.Options{Registry: reg})
 		require.Error(t, depthErr)
 		assert.Contains(t, depthErr.Error(), "max nesting depth 1 exceeded")
 	})
 
 	t.Run("load failure respects propagateErrors true vs false", func(t *testing.T) {
 		t.Parallel()
-		reg, solProv := newDryRunRegistry(t, nil)
-		solProv.Configure(WithLoader(&mockLoader{solutions: map[string]*solution.Solution{}}))
+		reg := newDryRunRegistry(t, nil)
+		ctx := scopedContext(t, reg, &mockLoader{solutions: map[string]*solution.Solution{}}, "missing")
 
 		makeParent := func(propagate bool) *solution.Solution {
 			return &solution.Solution{
@@ -4880,7 +4315,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 							"missingChild": {
 								Provider: ProviderName,
 								Inputs: map[string]*spec.ValueRef{
-									"source":          {Literal: "missing@1.0.0"},
+									"source":          {Literal: "missing"},
 									"propagateErrors": {Literal: propagate},
 								},
 							},
@@ -4894,11 +4329,11 @@ func TestGenerateNestedPlan(t *testing.T) {
 			}
 		}
 
-		_, err := dryrun.Generate(testContext(), makeParent(true), dryrun.Options{Registry: reg})
+		_, err := dryrun.Generate(ctx, makeParent(true), dryrun.Options{Registry: reg})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to load")
 
-		report, err := dryrun.Generate(testContext(), makeParent(false), dryrun.Options{Registry: reg})
+		report, err := dryrun.Generate(ctx, makeParent(false), dryrun.Options{Registry: reg})
 		require.NoError(t, err)
 		require.Len(t, report.ActionPlan, 2)
 		assert.Contains(t, report.ActionPlan[1].WhatIf, "failed to load")
@@ -4909,7 +4344,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 
 	t.Run("masks sensitive numeric parent inputs across child resolvers without tainting unrelated grandchild params", func(t *testing.T) {
 		t.Parallel()
-		reg, solProv := newDryRunRegistry(t, nil)
+		reg := newDryRunRegistry(t, nil)
 
 		grandPinRef := "pin"
 		grandchild := &solution.Solution{
@@ -4972,7 +4407,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 						"publicGrandchild": {
 							Provider: ProviderName,
 							Inputs: map[string]*spec.ValueRef{
-								"source": {Literal: "grandchild-public@1.0.0"},
+								"source": {Literal: "grandchild-public"},
 								"inputs": {Literal: map[string]any{"pin": "public-value"}},
 							},
 						},
@@ -4981,12 +4416,14 @@ func TestGenerateNestedPlan(t *testing.T) {
 			},
 		}
 
-		solProv.Configure(WithLoader(&mockLoader{
+		b := newTestBundle(t, reg, "child-unmarked")
+		b.declare(t, child, "grandchild-public")
+		sensitiveCtx := b.ctx(testContext(), &mockLoader{
 			solutions: map[string]*solution.Solution{
-				"child-unmarked@1.0.0":    child,
-				"grandchild-public@1.0.0": grandchild,
+				"child-unmarked":    child,
+				"grandchild-public": grandchild,
 			},
-		}))
+		})
 
 		parentPinRef := "secretPin"
 		parent := &solution.Solution{
@@ -5000,7 +4437,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 						"callChild": {
 							Provider: ProviderName,
 							Inputs: map[string]*spec.ValueRef{
-								"source": {Literal: "child-unmarked@1.0.0"},
+								"source": {Literal: "child-unmarked"},
 								"inputs": {Literal: map[string]any{
 									"pin": map[string]any{"rslvr": parentPinRef},
 								}},
@@ -5011,7 +4448,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 			},
 		}
 
-		report, err := dryrun.Generate(testContext(), parent, dryrun.Options{
+		report, err := dryrun.Generate(sensitiveCtx, parent, dryrun.Options{
 			Registry:     reg,
 			Verbose:      true,
 			ResolverData: map[string]any{"secretPin": 94},
@@ -5033,7 +4470,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 
 	t.Run("propagates sensitive taint across rslvr direct ref, keys alias fallback, and child resolver failure redaction", func(t *testing.T) {
 		t.Parallel()
-		reg, solProv := newDryRunRegistry(t, nil)
+		reg := newDryRunRegistry(t, nil)
 		require.NoError(t, reg.Register(&callbackProvider{
 			name: "fail-with-val",
 			fn: func(_ context.Context, input any) (*provider.Output, error) {
@@ -5122,9 +4559,9 @@ func TestGenerateNestedPlan(t *testing.T) {
 			},
 		}))
 
-		solProv.Configure(WithLoader(&mockLoader{
-			solutions: map[string]*solution.Solution{"child-rslvr@1.0.0": child},
-		}))
+		rslvrCtx := scopedContext(t, reg, &mockLoader{
+			solutions: map[string]*solution.Solution{"child-rslvr": child},
+		}, "child-rslvr")
 
 		secretRef := "legacySecretPin"
 		parent := &solution.Solution{
@@ -5138,7 +4575,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 						"runChild": {
 							Provider: ProviderName,
 							Inputs: map[string]*spec.ValueRef{
-								"source": {Literal: "child-rslvr@1.0.0"},
+								"source": {Literal: "child-rslvr"},
 								"inputs": {Literal: map[string]any{
 									"legacyPin": map[string]any{"rslvr": secretRef},
 								}},
@@ -5149,7 +4586,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 			},
 		}
 
-		report, err := dryrun.Generate(testContext(), parent, dryrun.Options{
+		report, err := dryrun.Generate(rslvrCtx, parent, dryrun.Options{
 			Registry:     reg,
 			Verbose:      true,
 			ResolverData: map[string]any{"legacySecretPin": 77},
@@ -5168,15 +4605,17 @@ func TestGenerateNestedPlan(t *testing.T) {
 
 	t.Run("caller context cancellation propagates even when propagateErrors is false", func(t *testing.T) {
 		t.Parallel()
-		reg, solProv := newDryRunRegistry(t, nil)
+		reg := newDryRunRegistry(t, nil)
 
-		canceledCtx, cancel := context.WithCancel(testContext())
-		solProv.Configure(WithLoader(&callbackLoader{
+		var cancel context.CancelFunc
+		loader := &callbackLoader{
 			fn: func(_ context.Context, _ string) (*solution.Solution, error) {
 				cancel()
 				return nil, context.Canceled
 			},
-		}))
+		}
+		canceledCtx, cancel := context.WithCancel(scopedContext(t, reg, loader, "slow"))
+		defer cancel()
 
 		parent := &solution.Solution{
 			Metadata: solution.Metadata{Name: "cancel-parent"},
@@ -5186,7 +4625,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 						"callChild": {
 							Provider: ProviderName,
 							Inputs: map[string]*spec.ValueRef{
-								"source":          {Literal: "slow@1.0.0"},
+								"source":          {Literal: "slow"},
 								"propagateErrors": {Literal: false},
 							},
 						},
@@ -5202,7 +4641,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 
 	t.Run("preserves public sibling parameters across child conditions and grandchildren when sibling input is sensitive", func(t *testing.T) {
 		t.Parallel()
-		reg, solProv := newDryRunRegistry(t, nil)
+		reg := newDryRunRegistry(t, nil)
 
 		grandEnvRef := "env"
 		grandchild := &solution.Solution{
@@ -5287,7 +4726,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 						"forwardGrand": {
 							Provider: ProviderName,
 							Inputs: map[string]*spec.ValueRef{
-								"source": {Literal: "grand-sibling@1.0.0"},
+								"source": {Literal: "grand-sibling"},
 								"inputs": {Literal: map[string]any{
 									"env": map[string]any{"rslvr": "env"},
 								}},
@@ -5327,12 +4766,14 @@ func TestGenerateNestedPlan(t *testing.T) {
 		}))
 		child.Spec.Workflow.Actions["probeFn"] = &action.Action{Provider: "fn-probe"}
 
-		solProv.Configure(WithLoader(&mockLoader{
+		b := newTestBundle(t, reg, "child-sibling")
+		b.declare(t, child, "grand-sibling")
+		siblingCtx := b.ctx(testContext(), &mockLoader{
 			solutions: map[string]*solution.Solution{
-				"child-sibling@1.0.0": child,
-				"grand-sibling@1.0.0": grandchild,
+				"child-sibling": child,
+				"grand-sibling": grandchild,
 			},
-		}))
+		})
 
 		parentPinRef := "secretPin"
 		parentTokRef := "secretToken"
@@ -5354,7 +4795,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 						"callChild": {
 							Provider: ProviderName,
 							Inputs: map[string]*spec.ValueRef{
-								"source": {Literal: "child-sibling@1.0.0"},
+								"source": {Literal: "child-sibling"},
 								"inputs": {Literal: map[string]any{
 									"env":   "production",
 									"pin":   map[string]any{"rslvr": parentPinRef},
@@ -5367,7 +4808,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 			},
 		}
 
-		report, err := dryrun.Generate(testContext(), parent, dryrun.Options{
+		report, err := dryrun.Generate(siblingCtx, parent, dryrun.Options{
 			Registry: reg,
 			Verbose:  true,
 			ResolverData: map[string]any{
@@ -5395,7 +4836,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 
 	t.Run("propagates inherited numeric sensitivity through dynamic _[_.lookup] child resolver reads", func(t *testing.T) {
 		t.Parallel()
-		reg, solProv := newDryRunRegistry(t, nil)
+		reg := newDryRunRegistry(t, nil)
 
 		dynExpr := celexp.Expression("string(_[_.lookup])")
 		selectedRef := "selected"
@@ -5442,9 +4883,9 @@ func TestGenerateNestedPlan(t *testing.T) {
 				},
 			},
 		}
-		solProv.Configure(WithLoader(&mockLoader{
-			solutions: map[string]*solution.Solution{"child-dyn-lookup@1.0.0": child},
-		}))
+		dynCtx := scopedContext(t, reg, &mockLoader{
+			solutions: map[string]*solution.Solution{"child-dyn-lookup": child},
+		}, "child-dyn-lookup")
 
 		parentPinRef := "secretPin"
 		parent := &solution.Solution{
@@ -5458,7 +4899,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 						"callChild": {
 							Provider: ProviderName,
 							Inputs: map[string]*spec.ValueRef{
-								"source": {Literal: "child-dyn-lookup@1.0.0"},
+								"source": {Literal: "child-dyn-lookup"},
 								"inputs": {Literal: map[string]any{
 									"pin":    map[string]any{"rslvr": parentPinRef},
 									"lookup": "pin",
@@ -5470,7 +4911,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 			},
 		}
 
-		report, err := dryrun.Generate(testContext(), parent, dryrun.Options{
+		report, err := dryrun.Generate(dynCtx, parent, dryrun.Options{
 			Registry:     reg,
 			Verbose:      true,
 			ResolverData: map[string]any{"secretPin": 77},
@@ -5485,7 +4926,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 
 	t.Run("coerces stringified template inputs via schema before decoding", func(t *testing.T) {
 		t.Parallel()
-		reg, solProv := newDryRunRegistry(t, nil)
+		reg := newDryRunRegistry(t, nil)
 
 		child := &solution.Solution{
 			Metadata: solution.Metadata{Name: "child-coerce"},
@@ -5500,9 +4941,9 @@ func TestGenerateNestedPlan(t *testing.T) {
 				},
 			},
 		}
-		solProv.Configure(WithLoader(&mockLoader{
-			solutions: map[string]*solution.Solution{"child-coerce@1.0.0": child},
-		}))
+		coerceCtx := scopedContext(t, reg, &mockLoader{
+			solutions: map[string]*solution.Solution{"child-coerce": child},
+		}, "child-coerce")
 
 		maxDepthTmpl := gotmpl.GoTemplatingContent("5")
 		propErrTmpl := gotmpl.GoTemplatingContent("false")
@@ -5514,7 +4955,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 						"callChild": {
 							Provider: ProviderName,
 							Inputs: map[string]*spec.ValueRef{
-								"source":          {Literal: "child-coerce@1.0.0"},
+								"source":          {Literal: "child-coerce"},
 								"maxDepth":        {Tmpl: &maxDepthTmpl},
 								"propagateErrors": {Tmpl: &propErrTmpl},
 							},
@@ -5524,7 +4965,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 			},
 		}
 
-		report, err := dryrun.Generate(testContext(), parent, dryrun.Options{Registry: reg})
+		report, err := dryrun.Generate(coerceCtx, parent, dryrun.Options{Registry: reg})
 		require.NoError(t, err)
 		require.Len(t, report.ActionPlan, 1)
 		require.Len(t, report.ActionPlan[0].Children, 1)
@@ -5532,7 +4973,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 	})
 
 	t.Run("redacts inherited numeric and short-string parameters in logs and telemetry while preserving continueOnError", func(t *testing.T) {
-		reg, solProv := newDryRunRegistry(t, nil)
+		reg := newDryRunRegistry(t, nil)
 		httpProv := httpprovider.NewHTTPProvider()
 		defer func() { _ = httpProv.Close() }()
 		require.NoError(t, reg.Register(httpProv))
@@ -5584,7 +5025,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 		contExpr := celexp.Expression("__error.contains('pin=77')")
 		urlExpr := celexp.Expression("'http://127.0.0.1:1/pin/' + string(_.pin)")
 		pathExpr := celexp.Expression("'" + filepath.ToSlash(tmpDir) + "/' + _.shortCode + '.txt'")
-		subSolSrcExpr := celexp.Expression("'./sub/' + _.shortCode + '.yaml'")
+		subSolSrcExpr := celexp.Expression("_.shortCode")
 		customErrExpr := celexp.Expression("'custom-err pin=' + string(_.pin) + ' code=' + _.shortCode")
 
 		leafFromSol := &solution.Solution{
@@ -5780,15 +5221,16 @@ func TestGenerateNestedPlan(t *testing.T) {
 			},
 		}
 
-		solProv.Configure(WithLoader(&mockLoader{
+		diagBundle := newTestBundle(t, reg, "child-fallback", "child-coerce-err", "child-custom-msg")
+		diagBundle.declare(t, childFallback, "xy")
+		diagLoader := &mockLoader{
 			solutions: map[string]*solution.Solution{
-				"child-fallback@1.0.0":               childFallback,
-				"child-coerce-err@1.0.0":             childCoerce,
-				"child-custom-msg@1.0.0":             childCustomMsg,
-				"./sub/xy.yaml":                      leafFromSol,
-				filepath.Join(tmpDir, "sub/xy.yaml"): leafFromSol,
+				"child-fallback":   childFallback,
+				"child-coerce-err": childCoerce,
+				"child-custom-msg": childCustomMsg,
+				"xy":               leafFromSol,
 			},
-		}))
+		}
 
 		pPin := "parentPin"
 		pCode := "parentCode"
@@ -5808,21 +5250,21 @@ func TestGenerateNestedPlan(t *testing.T) {
 						"1-fallback": {
 							Provider: ProviderName,
 							Inputs: map[string]*spec.ValueRef{
-								"source": {Literal: "child-fallback@1.0.0"},
+								"source": {Literal: "child-fallback"},
 								"inputs": {Literal: sharedInputs},
 							},
 						},
 						"2-coerce": {
 							Provider: ProviderName,
 							Inputs: map[string]*spec.ValueRef{
-								"source": {Literal: "child-coerce-err@1.0.0"},
+								"source": {Literal: "child-coerce-err"},
 								"inputs": {Literal: sharedInputs},
 							},
 						},
 						"3-custom": {
 							Provider: ProviderName,
 							Inputs: map[string]*spec.ValueRef{
-								"source": {Literal: "child-custom-msg@1.0.0"},
+								"source": {Literal: "child-custom-msg"},
 								"inputs": {Literal: sharedInputs},
 							},
 						},
@@ -5831,7 +5273,7 @@ func TestGenerateNestedPlan(t *testing.T) {
 			},
 		}
 
-		ctx := logger.WithLogger(provider.WithWorkingDirectory(context.Background(), tmpDir), &debugLogger)
+		ctx := logger.WithLogger(provider.WithWorkingDirectory(diagBundle.ctx(context.Background(), diagLoader), tmpDir), &debugLogger)
 		report, err := dryrun.Generate(ctx, parent, dryrun.Options{
 			Registry: reg,
 			ResolverData: map[string]any{
@@ -5947,14 +5389,11 @@ func BenchmarkSolutionProvider_GenerateNestedPlan(b *testing.B) {
 			},
 		},
 	}
-	solProv := New(
-		WithRegistry(reg),
-		WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"child@1.0.0": child}}),
-	)
+	solProv := New()
 	_ = reg.Register(solProv)
 
-	ctx := testContext()
-	inputs := map[string]any{"source": "child@1.0.0"}
+	ctx := scopedContext(b, reg, &mockLoader{solutions: map[string]*solution.Solution{"child": child}}, "child")
+	inputs := map[string]any{"source": "child"}
 	opts := dryrun.Options{Registry: reg}
 
 	b.ReportAllocs()

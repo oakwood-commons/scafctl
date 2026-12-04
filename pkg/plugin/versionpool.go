@@ -878,6 +878,79 @@ func (vp *VersionPool) EnsureAndAcquire(ctx context.Context, deps []solution.Plu
 	}, nil
 }
 
+// Prefetch applies the pool's admission policy (catalog precondition, deny
+// list, external-plugin switch, allowlist) to each provider dependency in deps
+// and downloads and verifies the plugin artifacts the pool would spawn,
+// without spawning them or creating pool entries. Pinned (adopted) entries and
+// exact or constraint versions already pooled are skipped; "latest" is always
+// fetched so the resolution matches EnsureAndAcquire. It lets callers surface
+// fetch and policy failures before any work starts.
+//
+// Precondition: as for Ensure, every provider dependency must already name a
+// concrete catalog.
+func (vp *VersionPool) Prefetch(ctx context.Context, deps []solution.PluginDependency) error {
+	for _, dep := range deps {
+		if dep.Kind != solution.PluginKindProvider {
+			continue
+		}
+		if err := vp.prefetchOne(ctx, dep); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (vp *VersionPool) prefetchOne(ctx context.Context, dep solution.PluginDependency) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if vp.closed.Load() {
+		return ErrPoolClosed
+	}
+	if dep.CatalogName() == "" {
+		return fmt.Errorf("plugin %q: %w", dep.ArtifactName(), ErrUnresolvedDependency)
+	}
+	if vp.opts.deniedPlugins.IsDenied(dep.CatalogName(), dep.ArtifactName()) {
+		return fmt.Errorf("plugin %q: %w", dep.ArtifactName(), ErrPluginDenied)
+	}
+	id := identity.DependencyToPluginIdentity(dep)
+	if _, ok := vp.lookupPinnedEntry(id, dep.Version); ok {
+		return nil
+	}
+	if err := vp.validateEnsure(dep); err != nil {
+		return err
+	}
+	if !isLatestConstraint(dep.Version) {
+		v, c, err := parseVersionOrConstraint(dep.Version)
+		if err != nil {
+			return fmt.Errorf("parsing version %q for plugin %q: %w", dep.Version, dep.DisplayName(), err)
+		}
+		vp.mu.RLock()
+		var entry *poolEntry
+		if v != nil {
+			entry = vp.GetByVersion(id, v)
+		} else {
+			entry = vp.GetByConstraint(id, c)
+		}
+		vp.mu.RUnlock()
+		if entry != nil {
+			return nil
+		}
+	}
+	if vp.fetcher == nil {
+		return fmt.Errorf("plugin %q: %w", dep.DisplayName(), errPoolNoFetcher)
+	}
+	results, err := vp.fetcher.FetchPlugins(ctx, []solution.PluginDependency{dep}, nil)
+	releaseResults(results)
+	if err != nil {
+		return fmt.Errorf("fetching plugin %q: %w", dep.DisplayName(), err)
+	}
+	if len(results) == 0 {
+		return fmt.Errorf("no fetch results for plugin %q", dep.DisplayName())
+	}
+	return nil
+}
+
 // countProviderDeps returns how many of deps are provider plugins, the only
 // kind the pool loads.
 func countProviderDeps(deps []solution.PluginDependency) int {

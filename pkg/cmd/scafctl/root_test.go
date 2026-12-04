@@ -21,8 +21,11 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/kube"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/solutionprovider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
+	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
+	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -365,6 +368,43 @@ func TestRoot_WithClusterResolver_Execution(t *testing.T) {
 
 	// The embedder-provided resolver must be attached to the command context.
 	assert.Same(t, resolver, captured)
+}
+
+func TestRoot_ChildRegistryBuilder_Execution(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		builder solutionprovider.ChildRegistryBuilder
+	}{
+		{name: "embedder builder is attached", builder: func(context.Context, *solution.Solution, *bundler.LockFile) (execute.ProviderLookup, func(), error) {
+			return nil, nil, nil
+		}},
+		{name: "unset leaves the context empty"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ioStreams, _, _ := terminal.NewTestIOStreams()
+			var captured solutionprovider.ChildRegistryBuilder
+			ran := false
+			cmd, cleanup := Root(&RootOptions{
+				IOStreams:            ioStreams,
+				BinaryName:           "mycli",
+				ChildRegistryBuilder: tt.builder,
+				PreRunHook: func(c *cobra.Command, _ []string) error {
+					captured = solutionprovider.ChildRegistryBuilderFromContext(c.Context())
+					ran = true
+					return nil
+				},
+			})
+			defer cleanup()
+			cmd.SetArgs([]string{"auth", "handlers", "-o", "json"})
+			require.NoError(t, cmd.Execute())
+
+			require.True(t, ran, "PreRunHook should have run")
+			assert.Equal(t, tt.builder != nil, captured != nil)
+		})
+	}
 }
 
 func TestRoot_WithoutClusterResolver_Execution(t *testing.T) {

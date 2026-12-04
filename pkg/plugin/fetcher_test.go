@@ -328,7 +328,7 @@ func newBuiltFixture(t *testing.T, opts ...func(*FetcherConfig)) builtFixture {
 func builtPluginDep(version string) solution.PluginDependency {
 	return solution.PluginDependency{
 		Name: "my-plugin", Kind: solution.PluginKindProvider, Version: version,
-		Source: &solution.PluginSource{Built: true},
+		Source: &solution.DependencySource{Built: true},
 	}
 }
 
@@ -791,7 +791,7 @@ func newRegistryFixture(t *testing.T, opts ...func(*FetcherConfig)) registryFixt
 func registryPluginDep(registry string) solution.PluginDependency {
 	return solution.PluginDependency{
 		Name: "my-plugin", Kind: solution.PluginKindProvider, Version: "1.0.0",
-		Source: &solution.PluginSource{Registry: registry, Artifact: "my-plugin"},
+		Source: &solution.DependencySource{Registry: registry, Artifact: "my-plugin"},
 	}
 }
 
@@ -1663,7 +1663,7 @@ func TestFetcher_FetchPlugins_SignaturePolicyPlaceholders(t *testing.T) {
 				Name:    "gh-alias",
 				Kind:    solution.PluginKindProvider,
 				Version: "1.0.0",
-				Source:  &solution.PluginSource{Registry: "ghcr.io/my-org", Artifact: "github"},
+				Source:  &solution.DependencySource{Registry: "ghcr.io/my-org", Artifact: "github"},
 			},
 			{
 				Name:    "entra",

@@ -467,12 +467,10 @@ spec:
 `
 	require.NoError(t, os.WriteFile(filepath.Join(workDir, "solution.yaml"), []byte(solYAML), 0o600))
 
-	// Write vendored file with tampered content so digest check fails.
+	// Write a file where the vendored sub-solution directory belongs.
 	vendorDir := filepath.Join(workDir, ".scafctl", "vendor")
 	require.NoError(t, os.MkdirAll(vendorDir, 0o700))
-	vendoredFile := filepath.Join(vendorDir, "sub@1.0.0.yaml")
-	require.NoError(t, os.WriteFile(vendoredFile, []byte("tampered"), 0o600))
-	expectedSum := sha256.Sum256([]byte("original"))
+	require.NoError(t, os.WriteFile(filepath.Join(vendorDir, "sub@1.0.0"), []byte("not a dir"), 0o600))
 
 	lf := &bundler.LockFile{
 		Version: bundler.LockFileVersion,
@@ -485,11 +483,11 @@ spec:
 				Digest:     "sha256:1111",
 			},
 		},
-		Dependencies: []bundler.LockDependency{
-			{
-				Ref:        "sub@1.0.0",
-				VendoredAt: ".scafctl/vendor/sub@1.0.0.yaml",
-				Digest:     fmt.Sprintf("sha256:%x", expectedSum),
+		Solutions: map[string]bundler.LockSolution{
+			"sub": {
+				Name:       "sub",
+				VendoredAt: ".scafctl/vendor/sub@1.0.0/",
+				Digest:     "sha256:2222",
 			},
 		},
 	}
@@ -524,7 +522,7 @@ spec:
 	require.True(t, ok)
 	assert.Equal(t, StatusFail, lockCheck.Status)
 	assert.Contains(t, lockCheck.Message, "constraint changed")
-	assert.Contains(t, lockCheck.Message, "digest mismatch")
+	assert.Contains(t, lockCheck.Message, "not a directory")
 	assert.Equal(t, "mycli lock update", lockCheck.Remediation)
 }
 
@@ -970,13 +968,16 @@ spec:
 		assert.True(t, sameExecutablePath(`c:\Tools\MyCLI.exe`, `C:\tools\mycli.exe`, "windows"))
 
 		symBundle := t.TempDir()
-		realTarget := filepath.Join(symBundle, "real.yaml")
-		require.NoError(t, os.WriteFile(realTarget, []byte("ok"), 0o600))
-		require.NoError(t, os.Symlink(realTarget, filepath.Join(symBundle, "link.yaml")))
+		realTarget := filepath.Join(symBundle, "real")
+		require.NoError(t, os.Mkdir(realTarget, 0o700))
+		require.NoError(t, os.Symlink(realTarget, filepath.Join(symBundle, "link")))
 		symRoot, rootErr := os.OpenRoot(symBundle)
 		require.NoError(t, rootErr)
-		assert.Error(t, verifyRegularNoSymlinksInRoot(symRoot, "link.yaml"))
-		assert.NoError(t, verifyRegularNoSymlinksInRoot(symRoot, "real.yaml"))
+		_, linkErr := lstatNoSymlinks(symRoot, "link")
+		assert.Error(t, linkErr)
+		realInfo, realErr := lstatNoSymlinks(symRoot, "real")
+		require.NoError(t, realErr)
+		assert.True(t, realInfo.IsDir())
 		_ = symRoot.Close()
 
 		tracker := redact.NewTracker()
@@ -1195,6 +1196,9 @@ bundle:
       source:
         registry: registry.example.com/new
         artifact: my-prov
+  solutions:
+    - name: deploy-k8s
+      version: "^2.0.0"
 spec:
   resolvers:
     sub:
@@ -1203,15 +1207,12 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: deploy-k8s@^2.0.0
+              source: deploy-k8s
 `
 		require.NoError(t, os.WriteFile(filepath.Join(workDir, "solution.yaml"), []byte(solYAML), 0o600))
 
 		vendorDir := filepath.Join(workDir, ".scafctl", "vendor")
-		require.NoError(t, os.MkdirAll(vendorDir, 0o700))
-		vendoredContent := []byte("apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: deploy-k8s\n  version: 1.2.0\n")
-		require.NoError(t, os.WriteFile(filepath.Join(vendorDir, "deploy-k8s@1.2.0.yaml"), vendoredContent, 0o600))
-		sum := sha256.Sum256(vendoredContent)
+		require.NoError(t, os.MkdirAll(filepath.Join(vendorDir, "deploy-k8s@1.2.0"), 0o700))
 
 		driftLock := &bundler.LockFile{
 			Version: bundler.LockFileVersion,
@@ -1225,13 +1226,13 @@ spec:
 					Source:     &bundler.LockPluginSource{Registry: "registry.example.com/old"},
 				},
 			},
-			Dependencies: []bundler.LockDependency{
-				{
-					Ref:             "deploy-k8s@^1.0.0",
-					ResolvedVersion: "1.2.0",
-					Constraint:      "^1.0.0",
-					VendoredAt:      ".scafctl/vendor/deploy-k8s@1.2.0.yaml",
-					Digest:          fmt.Sprintf("sha256:%x", sum),
+			Solutions: map[string]bundler.LockSolution{
+				"deploy-k8s": {
+					Name:       "deploy-k8s",
+					Version:    "1.2.0",
+					Constraint: "^1.0.0",
+					VendoredAt: ".scafctl/vendor/deploy-k8s@1.2.0/",
+					Digest:     "sha256:1111",
 				},
 			},
 		}
@@ -1256,30 +1257,10 @@ spec:
 		assert.Equal(t, StatusWarn, lockChk.Status)
 		assert.Contains(t, lockChk.Message, "declared plugin my-prov (provider) missing from lock")
 		assert.Contains(t, lockChk.Message, "stale plugin my-prov (provider) in lock")
-		assert.Contains(t, lockChk.Message, "dependency deploy-k8s@^2.0.0 does not match locked entry deploy-k8s@^1.0.0")
+		assert.Contains(t, lockChk.Message, "sub-solution deploy-k8s changed since it was locked")
 
-		// Now align lock source and dependency constraint (including transitive vendored sub-solution) and verify StatusPass.
-		childBytes := []byte("apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: child-sub\n  version: 1.0.0\n")
-		require.NoError(t, os.WriteFile(filepath.Join(vendorDir, "child-sub@1.0.0.yaml"), childBytes, 0o600))
-		childSum := sha256.Sum256(childBytes)
-
-		parentWithChild := []byte(`apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: deploy-k8s
-  version: 2.1.0
-spec:
-  resolvers:
-    nested:
-      type: any
-      resolve:
-        with:
-          - provider: solution
-            inputs:
-              source: child-sub@1.0.0
-`)
-		require.NoError(t, os.WriteFile(filepath.Join(vendorDir, "deploy-k8s@2.1.0.yaml"), parentWithChild, 0o600))
-		parentSum := sha256.Sum256(parentWithChild)
+		// Now align lock source and dependency constraint and verify StatusPass.
+		require.NoError(t, os.MkdirAll(filepath.Join(vendorDir, "deploy-k8s@2.1.0"), 0o700))
 
 		alignedLock := &bundler.LockFile{
 			Version: bundler.LockFileVersion,
@@ -1293,19 +1274,13 @@ spec:
 					Source:     &bundler.LockPluginSource{Registry: "registry.example.com/new"},
 				},
 			},
-			Dependencies: []bundler.LockDependency{
-				{
-					Ref:             "deploy-k8s@^2.0.0",
-					ResolvedVersion: "2.1.0",
-					Constraint:      "^2.0.0",
-					VendoredAt:      ".scafctl/vendor/deploy-k8s@2.1.0.yaml",
-					Digest:          fmt.Sprintf("sha256:%x", parentSum),
-				},
-				{
-					Ref:             "child-sub@1.0.0",
-					ResolvedVersion: "1.0.0",
-					VendoredAt:      ".scafctl/vendor/child-sub@1.0.0.yaml",
-					Digest:          fmt.Sprintf("sha256:%x", childSum),
+			Solutions: map[string]bundler.LockSolution{
+				"deploy-k8s": {
+					Name:       "deploy-k8s",
+					Version:    "2.1.0",
+					Constraint: "^2.0.0",
+					VendoredAt: ".scafctl/vendor/deploy-k8s@2.1.0/",
+					Digest:     "sha256:2222",
 				},
 			},
 		}
@@ -1348,13 +1323,17 @@ spec:
 		require.True(t, ok)
 		assert.Equal(t, StatusPass, cfgChk.Status)
 
-		// Compatible secondary dependency reference sharing a single lock entry (child@1.5.2 and child@^1.5.0)
+		// Two references to one declared sub-solution share a single lock entry
 		dedupDir := t.TempDir()
 		dedupSol := `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
   name: dedup-app
   version: 1.0.0
+bundle:
+  solutions:
+    - name: shared-sub
+      version: "^1.5.0"
 spec:
   resolvers:
     first:
@@ -1363,30 +1342,26 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: shared-sub@^1.5.0
+              source: shared-sub
     second:
       type: any
       resolve:
         with:
           - provider: solution
             inputs:
-              source: shared-sub@1.5.2
+              source: shared-sub
 `
 		require.NoError(t, os.WriteFile(filepath.Join(dedupDir, "solution.yaml"), []byte(dedupSol), 0o600))
-		dedupVendor := filepath.Join(dedupDir, ".scafctl", "vendor")
-		require.NoError(t, os.MkdirAll(dedupVendor, 0o700))
-		sharedBody := []byte("apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: shared-sub\n  version: 1.5.2\n")
-		require.NoError(t, os.WriteFile(filepath.Join(dedupVendor, "shared-sub@1.5.2.yaml"), sharedBody, 0o600))
-		sharedSum := sha256.Sum256(sharedBody)
+		require.NoError(t, os.MkdirAll(filepath.Join(dedupDir, ".scafctl", "vendor", "shared-sub@1.5.2"), 0o700))
 
 		dedupLock := &bundler.LockFile{
 			Version: bundler.LockFileVersion,
-			Dependencies: []bundler.LockDependency{{
-				Ref:             "shared-sub@^1.5.0",
-				ResolvedVersion: "1.5.2",
-				Constraint:      "^1.5.0",
-				VendoredAt:      ".scafctl/vendor/shared-sub@1.5.2.yaml",
-				Digest:          fmt.Sprintf("sha256:%x", sharedSum),
+			Solutions: map[string]bundler.LockSolution{"shared-sub": {
+				Name:       "shared-sub",
+				Version:    "1.5.2",
+				Constraint: "^1.5.0",
+				VendoredAt: ".scafctl/vendor/shared-sub@1.5.2/",
+				Digest:     "sha256:3333",
 			}},
 		}
 		require.NoError(t, bundler.WriteLockFile(filepath.Join(dedupDir, bundler.DefaultLockFileName), dedupLock))
@@ -1478,11 +1453,11 @@ spec:
 		outsideSum := sha256.Sum256(outsideBytes)
 		outsideLock := &bundler.LockFile{
 			Version: bundler.LockFileVersion,
-			Dependencies: []bundler.LockDependency{{
-				Ref:             "child@1.0.0",
-				ResolvedVersion: "1.0.0",
-				VendoredAt:      "copies/child@1.0.0.yaml",
-				Digest:          fmt.Sprintf("sha256:%x", outsideSum),
+			Solutions: map[string]bundler.LockSolution{"child": {
+				Name:       "child",
+				Version:    "1.0.0",
+				VendoredAt: "copies/child@1.0.0.yaml",
+				Digest:     fmt.Sprintf("sha256:%x", outsideSum),
 			}},
 		}
 		require.NoError(t, bundler.WriteLockFile(filepath.Join(outsideDir, bundler.DefaultLockFileName), outsideLock))
@@ -1851,4 +1826,89 @@ func TestRun_AuthHandler_ResolvesActiveProfileForTokenScan(t *testing.T) {
 	assert.Equal(t, "work", h.LastContextProfile)
 	require.NotEmpty(t, results)
 	assert.Equal(t, StatusPass, results[0].Status)
+}
+
+func TestReconcileLockSolutions(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		lock     map[string]bundler.LockSolution
+		declared []solution.SubSolution
+		want     []string
+	}{
+		{
+			name: "consistent",
+			lock: map[string]bundler.LockSolution{
+				"a":    {Name: "a", Version: "1.2.0", Constraint: "^1.0.0"},
+				"util": {Source: &solution.DependencySource{Path: "./util.yaml"}},
+			},
+			declared: []solution.SubSolution{
+				{Name: "a", Version: "^1.0.0"},
+				{Name: "util", Source: &solution.DependencySource{Path: "./util.yaml"}},
+			},
+		},
+		{
+			name: "missing, changed, and stale",
+			lock: map[string]bundler.LockSolution{
+				"old": {Name: "old", Version: "0.1.0"},
+				"a":   {Name: "a", Version: "1.0.0", Constraint: "^1.0.0"},
+			},
+			declared: []solution.SubSolution{
+				{Name: "new", Version: "1.0.0"},
+				{Name: "a", Version: "^2.0.0"},
+			},
+			want: []string{
+				"declared sub-solution new missing from lock",
+				"sub-solution a changed since it was locked",
+				"stale sub-solution old in lock not declared in bundle.solutions",
+			},
+		},
+		{
+			name: "source changed",
+			lock: map[string]bundler.LockSolution{"a": {Name: "a", Version: "1.0.0", Constraint: "^1.0.0"}},
+			declared: []solution.SubSolution{
+				{Name: "a", Version: "^1.0.0", Source: &solution.DependencySource{Registry: "ghcr.io/acme"}},
+			},
+			want: []string{"sub-solution a changed since it was locked"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := reconcileLockSolutions(&bundler.LockFile{Solutions: tt.lock}, tt.declared)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestCheckVendoredDirs(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, bundler.VendorDirName, "ok@1.0.0"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, bundler.VendorDirName, "file@1.0.0"), []byte("x"), 0o600))
+
+	lf := &bundler.LockFile{Solutions: map[string]bundler.LockSolution{
+		"ok":      {VendoredAt: bundler.VendorDirName + "/ok@1.0.0/"},
+		"path":    {},
+		"missing": {VendoredAt: bundler.VendorDirName + "/missing@1.0.0/"},
+		"escape":  {VendoredAt: "../outside/"},
+		"file":    {VendoredAt: bundler.VendorDirName + "/file@1.0.0"},
+	}}
+	reasons, fatal := checkVendoredDirs(root, lf)
+	assert.True(t, fatal)
+	assert.Equal(t, []string{
+		`vendored sub-solution escape has invalid path "../outside/" (must be within ` + bundler.VendorDirName + ")",
+		"invalid vendored directory " + bundler.VendorDirName + "/file@1.0.0: not a directory",
+		"missing vendored directory " + bundler.VendorDirName + "/missing@1.0.0/ for missing",
+	}, reasons)
+
+	reasons, fatal = checkVendoredDirs(root, &bundler.LockFile{Solutions: map[string]bundler.LockSolution{
+		"missing": {VendoredAt: bundler.VendorDirName + "/missing@1.0.0/"},
+	}})
+	assert.False(t, fatal, "a missing directory is repairable")
+	assert.Len(t, reasons, 1)
+
+	reasons, fatal = checkVendoredDirs(root, &bundler.LockFile{})
+	assert.False(t, fatal)
+	assert.Empty(t, reasons)
 }

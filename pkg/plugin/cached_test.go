@@ -277,7 +277,7 @@ func TestResolveCachedPlugin_PoliciesAndModes(t *testing.T) {
 		// LocalName (Name) matching AllowedPlugins MUST NOT bypass unlisted ArtifactName.
 		_, ok, err := ResolveCachedPlugin(context.Background(), solution.PluginDependency{
 			Name: "allowed-alias",
-			Source: &solution.PluginSource{
+			Source: &solution.DependencySource{
 				Artifact: "unlisted-artifact",
 			},
 		}, CachedResolveConfig{
@@ -409,7 +409,7 @@ func TestResolveCachedPlugin_PoliciesAndModes(t *testing.T) {
 		// source.built without CatalogIndex fails closed with StageBind.
 		_, ok, err = ResolveCachedPlugin(context.Background(), solution.PluginDependency{
 			Name: "v-prov",
-			Source: &solution.PluginSource{
+			Source: &solution.DependencySource{
 				Built: true,
 			},
 		}, CachedResolveConfig{

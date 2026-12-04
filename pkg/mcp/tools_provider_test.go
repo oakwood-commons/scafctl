@@ -1996,7 +1996,7 @@ func TestHandleRunProvider_AdoptedPoolMismatchAndRenamedPlugin(t *testing.T) {
 			solution.PluginDependency{
 				Name:   "constrained-scm",
 				Kind:   solution.PluginKindProvider,
-				Source: &solution.PluginSource{Artifact: "custom-scm", Registry: "ghcr.io/example"},
+				Source: &solution.DependencySource{Artifact: "custom-scm", Registry: "ghcr.io/example"},
 			},
 			official.Provider{Name: "constrained-scm", DefaultVersion: "^1.0.0"}.ToPluginDependency(),
 		))
@@ -2004,7 +2004,7 @@ func TestHandleRunProvider_AdoptedPoolMismatchAndRenamedPlugin(t *testing.T) {
 			solution.PluginDependency{
 				Name:   "constrained-scm",
 				Kind:   solution.PluginKindProvider,
-				Source: &solution.PluginSource{Built: true},
+				Source: &solution.DependencySource{Built: true},
 			},
 			official.Provider{Name: "constrained-scm", DefaultVersion: "^1.0.0"}.ToPluginDependency(),
 		))

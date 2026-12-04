@@ -428,6 +428,114 @@ func (p *Pool) EnsureAndAcquire(ctx context.Context, deps []solution.PluginDepen
 	}, nil
 }
 
+// Prefetch applies the pool's admission policy (deny list, external-plugin
+// switch, allowlist) to each provider dependency in deps and downloads and
+// verifies the plugin artifacts the pool would spawn, without spawning them
+// or creating pool entries. Dependencies already pooled at a fresh version or
+// already registered are skipped. It lets callers surface fetch and policy
+// failures before any work starts.
+func (p *Pool) Prefetch(ctx context.Context, deps []solution.PluginDependency) error {
+	for _, dep := range deps {
+		if dep.Kind != solution.PluginKindProvider {
+			continue
+		}
+		if err := p.prefetchOne(ctx, dep); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *Pool) prefetchOne(ctx context.Context, dep solution.PluginDependency) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	name := dep.LocalName()
+	if p.opts.deniedPlugins.IsDenied(dep.CatalogName(), dep.ArtifactName()) || p.opts.deniedPlugins.IsDenied(dep.CatalogName(), name) {
+		return fmt.Errorf("plugin %q: %w", dep.DisplayName(), ErrPluginDenied)
+	}
+
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return ErrPoolClosed
+	}
+	entry, pooled := p.entries[name]
+	if pooled && p.isEntryDenied(entry, dep, name) {
+		p.mu.Unlock()
+		return fmt.Errorf("plugin %q: %w", dep.DisplayName(), ErrPluginDenied)
+	}
+	if !pooled && p.registry.Has(name) {
+		p.mu.Unlock()
+		return nil
+	}
+	p.mu.Unlock()
+
+	if pooled {
+		entry.mu.Lock()
+		state, loadedVer := entry.state, entry.result.Version
+		entry.mu.Unlock()
+		// Mirror ensureOne: entries without a version to compare (adopted,
+		// starting, or on a fetcher-less pool) are left to Ensure.
+		if state != entryReady || loadedVer == "" || p.fetcher == nil {
+			return nil
+		}
+		if stale, _ := p.checkEntryStale(ctx, dep, loadedVer); !stale {
+			return nil
+		}
+	}
+
+	if p.opts.disableExternal {
+		return fmt.Errorf("plugin %q: %w", dep.DisplayName(), ErrExternalDisabled)
+	}
+	if !isAllowedByPoolMap(p.opts.allowedPlugins, dep, name) {
+		return fmt.Errorf("plugin %q: %w", dep.DisplayName(), ErrPluginNotAllowed)
+	}
+	if p.fetcher == nil {
+		return fmt.Errorf("plugin %q: %w", dep.DisplayName(), errPoolNoFetcher)
+	}
+
+	results, err := p.fetcher.FetchPlugins(ctx, []solution.PluginDependency{dep}, nil)
+	defer ReleaseFetchResults(results)
+	if err != nil {
+		return fmt.Errorf("plugin %q: fetching: %w", dep.DisplayName(), err)
+	}
+	if len(results) == 0 {
+		return fmt.Errorf("plugin %q: no fetch results returned", dep.DisplayName())
+	}
+	return p.checkFetchResult(dep, results[0])
+}
+
+// errPoolNoFetcher is returned when a pool without a fetcher must download
+// a plugin.
+var errPoolNoFetcher = errors.New("plugin fetcher not available")
+
+// checkFetchResult rejects a fetched plugin whose provenance does not match
+// dep's catalog or that the pool's deny list or allowlist rejects.
+func (p *Pool) checkFetchResult(dep solution.PluginDependency, result FetchResult) error {
+	if wantCat := dep.CatalogName(); wantCat != "" {
+		if result.Catalog == "" && !result.FromCache {
+			return fmt.Errorf("plugin %q resolved without catalog provenance (expected %q): %w", dep.DisplayName(), wantCat, ErrPluginNotAllowed)
+		}
+		if result.Catalog != "" && !strings.EqualFold(result.Catalog, wantCat) {
+			return fmt.Errorf("plugin %q resolved from catalog %q instead of %q: %w", dep.DisplayName(), result.Catalog, wantCat, ErrPluginNotAllowed)
+		}
+	}
+	if result.Catalog != "" && (p.opts.deniedPlugins.IsDenied(result.Catalog, result.Name) ||
+		p.opts.deniedPlugins.IsDenied(result.Catalog, dep.ArtifactName()) ||
+		p.opts.deniedPlugins.IsDenied(result.Catalog, dep.LocalName())) {
+		return fmt.Errorf("plugin %q from catalog %q: %w", dep.DisplayName(), result.Catalog, ErrPluginDenied)
+	}
+	if result.Catalog != "" && !isAllowedByPoolMap(p.opts.allowedPlugins, solution.PluginDependency{
+		Name:    result.Name,
+		Catalog: result.Catalog,
+		Kind:    result.Kind,
+	}, dep.LocalName()) {
+		return fmt.Errorf("plugin %q from catalog %q: %w", dep.DisplayName(), result.Catalog, ErrPluginNotAllowed)
+	}
+	return nil
+}
+
 // maxEnsureAttempts bounds version-swap/eviction retries under heavy contention
 // so Ensure never spins indefinitely or falls back to an unchecked version.
 const maxEnsureAttempts = 8
@@ -895,28 +1003,8 @@ func (p *Pool) spawn(ctx context.Context, entry *poolEntry, cancel context.Cance
 	}
 
 	result := results[0]
-	if wantCat := entry.dep.CatalogName(); wantCat != "" {
-		if result.Catalog == "" && !result.FromCache {
-			entry.failWith(fmt.Errorf("plugin %q resolved without catalog provenance (expected %q): %w", entry.dep.DisplayName(), wantCat, ErrPluginNotAllowed))
-			return
-		}
-		if result.Catalog != "" && !strings.EqualFold(result.Catalog, wantCat) {
-			entry.failWith(fmt.Errorf("plugin %q resolved from catalog %q instead of %q: %w", entry.dep.DisplayName(), result.Catalog, wantCat, ErrPluginNotAllowed))
-			return
-		}
-	}
-	if result.Catalog != "" && (p.opts.deniedPlugins.IsDenied(result.Catalog, result.Name) ||
-		p.opts.deniedPlugins.IsDenied(result.Catalog, entry.dep.ArtifactName()) ||
-		p.opts.deniedPlugins.IsDenied(result.Catalog, entry.dep.LocalName())) {
-		entry.failWith(fmt.Errorf("plugin %q from catalog %q: %w", entry.dep.DisplayName(), result.Catalog, ErrPluginDenied))
-		return
-	}
-	if result.Catalog != "" && !isAllowedByPoolMap(p.opts.allowedPlugins, solution.PluginDependency{
-		Name:    result.Name,
-		Catalog: result.Catalog,
-		Kind:    result.Kind,
-	}, entry.dep.LocalName()) {
-		entry.failWith(fmt.Errorf("plugin %q from catalog %q: %w", entry.dep.DisplayName(), result.Catalog, ErrPluginNotAllowed))
+	if err := p.checkFetchResult(entry.dep, result); err != nil {
+		entry.failWith(err)
 		return
 	}
 

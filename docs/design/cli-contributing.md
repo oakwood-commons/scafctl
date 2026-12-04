@@ -1277,7 +1277,7 @@ This section tracks which commands from the design are implemented and what work
 | `examples get` | ✅ | Get an example |
 | `diff bundle` | ✅ | Diff two bundles |
 | `extract bundle` | ✅ | Extract bundle contents |
-| `vendor update` | ✅ | Update vendored dependencies |
+| `lock update` | ✅ | Re-resolve `solution.lock` and vendored sub-solutions (`vendor update` is a hidden deprecated alias) |
 | `secrets list` | ✅ | List secrets |
 | `secrets get` | ✅ | Get a secret |
 | `secrets set` | ✅ | Set a secret |

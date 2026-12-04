@@ -1283,9 +1283,7 @@ func TestHandleDryRunSolution_NestedSolutionPlan(t *testing.T) {
 	require.NoError(t, err)
 
 	rootDir := filepath.Join(tmpDir, "workspace")
-	grandDir := filepath.Join(rootDir, "sub", "grand")
 	require.NoError(t, os.MkdirAll(filepath.Join(rootDir, "sub", "templates"), 0o750))
-	require.NoError(t, os.MkdirAll(grandDir, 0o750))
 
 	require.NoError(t, os.WriteFile(
 		filepath.Join(rootDir, "sub", "templates", "banner.txt"),
@@ -1294,33 +1292,6 @@ func TestHandleDryRunSolution_NestedSolutionPlan(t *testing.T) {
 	))
 
 	sideEffectPath := filepath.Join(tmpDir, "must-not-exist.txt")
-
-	grandchildYAML := `apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: mcp-grandchild
-  version: 1.0.0
-spec:
-  resolvers:
-    env:
-      type: string
-      resolve:
-        with:
-          - provider: parameter
-            inputs:
-              key: env
-              default: "dev"
-  workflow:
-    actions:
-      writeLeaf:
-        provider: file
-        inputs:
-          operation: write
-          path: "` + filepath.ToSlash(sideEffectPath) + `"
-          content:
-            expr: "'leaf-' + _.env"
-`
-	require.NoError(t, os.WriteFile(filepath.Join(grandDir, "grandchild.yaml"), []byte(grandchildYAML), 0o600))
 
 	childYAML := `apiVersion: scafctl.io/v1
 kind: Solution
@@ -1365,14 +1336,14 @@ spec:
         inputs:
           message:
             expr: "_.banner + ':' + _.env + ':' + string(_.pin)"
-      invokeGrandchild:
-        provider: solution
+      writeLeaf:
+        provider: file
         dependsOn: [emitBanner]
         inputs:
-          source: "./grand/grandchild.yaml"
-          inputs:
-            env:
-              rslvr: env
+          operation: write
+          path: "` + filepath.ToSlash(sideEffectPath) + `"
+          content:
+            expr: "'leaf-' + _.env"
       optInOnly:
         explicit: true
         provider: message
@@ -1386,6 +1357,11 @@ kind: Solution
 metadata:
   name: mcp-parent
   version: 1.0.0
+bundle:
+  solutions:
+    - name: child
+      source:
+        path: ./sub/child.yaml
 spec:
   resolvers:
     secretPin:
@@ -1401,7 +1377,7 @@ spec:
       runChild:
         provider: solution
         inputs:
-          source: "./sub/child.yaml"
+          source: child
           inputs:
             env: "prod"
             pin:
@@ -1410,13 +1386,13 @@ spec:
         provider: solution
         dependsOn: [runChild]
         inputs:
-          source: "./sub/does-not-exist.yaml"
+          source: undeclared-child
           propagateErrors: false
 `
 	parentPath := filepath.Join(rootDir, "parent.yaml")
 	require.NoError(t, os.WriteFile(parentPath, []byte(parentYAML), 0o600))
 
-	t.Run("expands multi-level child plans, masks sensitive inputs, degrades propagateErrors false, and executes zero side effects", func(t *testing.T) {
+	t.Run("expands child plans, masks sensitive inputs, degrades propagateErrors false, and executes zero side effects", func(t *testing.T) {
 		req := mcp.CallToolRequest{}
 		req.Params.Name = "dry_run_solution"
 		req.Params.Arguments = map[string]any{
@@ -1451,12 +1427,8 @@ spec:
 		assert.Equal(t, "emitBanner", emitBanner["name"])
 		assert.Contains(t, emitBanner["wouldDo"], "[REDACTED]")
 
-		invokeGrand := children[1].(map[string]any)
-		assert.Equal(t, "invokeGrandchild", invokeGrand["name"])
-		grandChildren, ok := invokeGrand["children"].([]any)
-		require.True(t, ok)
-		require.Len(t, grandChildren, 1)
-		assert.Equal(t, "writeLeaf", grandChildren[0].(map[string]any)["name"])
+		writeLeaf := children[1].(map[string]any)
+		assert.Equal(t, "writeLeaf", writeLeaf["name"])
 
 		optionalMissing := plan[1].(map[string]any)
 		assert.Equal(t, "optionalMissing", optionalMissing["name"])
@@ -1480,7 +1452,7 @@ spec:
       brokenChild:
         provider: solution
         inputs:
-          source: "./sub/does-not-exist.yaml"
+          source: undeclared-child
           propagateErrors: true
 `
 		require.NoError(t, os.WriteFile(strictParentPath, []byte(strictYAML), 0o600))

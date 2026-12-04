@@ -54,7 +54,7 @@ type ResolvePluginFunc func(ctx context.Context, kind catalog.ArtifactKind, name
 type ResolvePluginsFunc func(ctx context.Context, deps []solution.PluginDependency) ([]catalog.ArtifactInfo, error)
 
 // resolveRegistryToCatalog maps a sourced plugin's raw registry origin
-// (PluginSource.Registry) to a configured catalog alias. The resolver is
+// (DependencySource.Registry) to a configured catalog alias. The resolver is
 // authoritative: an origin it does not resolve (including a nil resolver) names
 // an unconfigured registry and is rejected rather than fetched from an
 // unintended catalog. This preserves the invariant that a plugin is only
