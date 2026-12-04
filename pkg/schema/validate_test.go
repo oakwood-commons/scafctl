@@ -88,13 +88,16 @@ func TestValidateSolutionAgainstSchema(t *testing.T) {
 
 func TestValidateSolutionAgainstSchema_ConditionShorthand(t *testing.T) {
 	// Conditions (when, until, continueOnError) support a CEL string, a boolean
-	// literal, or the object form using either an "expr" or "expression" key.
-	// All forms must validate against the generated schema.
+	// literal, null (unset), or the object form using either an "expr" or
+	// "expression" key with a non-empty string or boolean value.
 	conditionForms := map[string]any{
-		"string":            "1 == 1",
-		"bool":              true,
-		"object":            map[string]any{"expr": "1 == 1"},
-		"object expression": map[string]any{"expression": "1 == 1"},
+		"string":                 "1 == 1",
+		"bool":                   true,
+		"null":                   nil,
+		"object":                 map[string]any{"expr": "1 == 1"},
+		"object expression":      map[string]any{"expression": "1 == 1"},
+		"object bool expr":       map[string]any{"expr": true},
+		"object bool expression": map[string]any{"expression": false},
 	}
 
 	for name, cond := range conditionForms {
@@ -113,37 +116,47 @@ func TestValidateSolutionAgainstSchema_ConditionShorthand(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, violations, "%s continueOnError shorthand should validate", name)
 		})
+
+		t.Run("action when "+name, func(t *testing.T) {
+			resetSolutionSchemaOnce()
+			data := conditionSolution(nil)
+			specMap := data["spec"].(map[string]any)
+			specMap["workflow"] = map[string]any{
+				"actions": map[string]any{
+					"deploy": map[string]any{
+						"provider": "exec",
+						"when":     cond,
+						"inputs":   map[string]any{"command": "echo ok"},
+					},
+				},
+			}
+			violations, err := ValidateSolutionAgainstSchema(data)
+			require.NoError(t, err)
+			assert.Empty(t, violations, "action %s when should validate", name)
+		})
 	}
 
-	t.Run("invalid condition type is flagged", func(t *testing.T) {
-		resetSolutionSchemaOnce()
-		// An array is not a valid condition form.
-		data := conditionSolution(map[string]any{"when": []any{"1 == 1"}})
-		violations, err := ValidateSolutionAgainstSchema(data)
-		require.NoError(t, err)
-		assert.NotEmpty(t, violations, "array condition should produce violations")
-	})
+	invalidConditions := map[string]any{
+		"array":             []any{"1 == 1"},
+		"empty string":      "",
+		"empty expr":        map[string]any{"expr": ""},
+		"empty expression":  map[string]any{"expression": ""},
+		"null expr":         map[string]any{"expr": nil},
+		"null expression":   map[string]any{"expression": nil},
+		"empty object":      map[string]any{},
+		"unknown key":       map[string]any{"foo": "bar"},
+		"both expr and exp": map[string]any{"expr": "1 == 1", "expression": "1 == 1"},
+	}
 
-	t.Run("empty string condition is flagged", func(t *testing.T) {
-		resetSolutionSchemaOnce()
-		// Condition.UnmarshalYAML rejects empty strings, so the schema must too.
-		data := conditionSolution(map[string]any{"when": ""})
-		violations, err := ValidateSolutionAgainstSchema(data)
-		require.NoError(t, err)
-		assert.NotEmpty(t, violations, "empty string condition should produce violations")
-	})
-
-	t.Run("both expr and expression keys are flagged", func(t *testing.T) {
-		resetSolutionSchemaOnce()
-		// The runtime Condition unmarshallers reject specifying both keys, so
-		// the schema must reject it too.
-		data := conditionSolution(map[string]any{
-			"when": map[string]any{"expr": "1 == 1", "expression": "1 == 1"},
+	for name, badCond := range invalidConditions {
+		t.Run("invalid "+name+" is flagged", func(t *testing.T) {
+			resetSolutionSchemaOnce()
+			data := conditionSolution(map[string]any{"when": badCond})
+			violations, err := ValidateSolutionAgainstSchema(data)
+			require.NoError(t, err)
+			assert.NotEmpty(t, violations, "%s condition should produce violations", name)
 		})
-		violations, err := ValidateSolutionAgainstSchema(data)
-		require.NoError(t, err)
-		assert.NotEmpty(t, violations, "specifying both expr and expression should produce violations")
-	})
+	}
 }
 
 // TestValidateSolutionAgainstSchema_TransformStepCap verifies the resolver

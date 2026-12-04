@@ -49,8 +49,7 @@ func GenerateSolutionSchema() ([]byte, error) {
 	defer solutionSchemaMu.Unlock()
 	if !solutionSchemaInitialized {
 		// Use a custom namer that includes the package name to avoid collisions
-		// between types with the same name from different packages (e.g.,
-		// spec.Condition vs resolver.Condition).
+		// between types with the same name from different packages.
 		namer := func(t reflect.Type, hint string) string {
 			t = derefType(t)
 			pkg := t.PkgPath()
@@ -352,14 +351,14 @@ func patchSchema(doc map[string]any) {
 	patchCondition(defs)
 }
 
-// patchCondition replaces every "*Condition" $def with a schema that accepts
-// all forms supported by Condition.UnmarshalYAML: a non-empty CEL expression
-// string, a boolean literal, or the explicit object form using either an
-// "expr" or "expression" key. Huma only reflects the object form's "expr"
-// field from the struct, which causes false-positive schema violations on the
-// string and boolean shorthands (and on the "expression" alias) used by when,
-// until, and continueOnError. Empty strings are excluded because
-// Condition.UnmarshalYAML rejects them.
+// patchCondition replaces the Condition $def (CelexpCondition) with a schema
+// that accepts all forms supported by Condition.UnmarshalYAML/UnmarshalJSON:
+// a non-empty CEL expression string, a boolean literal, null (unset), or the
+// explicit object form using either an "expr" or "expression" key. Huma only
+// reflects the object form's "expr" field from the struct, which causes
+// false-positive schema violations on the string, boolean, and null forms (and
+// on the "expression" alias) used by when, until, and continueOnError. Empty
+// strings are excluded because Condition rejects them.
 func patchCondition(defs map[string]any) {
 	for key := range defs {
 		if !strings.HasSuffix(key, "Condition") {
@@ -371,10 +370,11 @@ func patchCondition(defs map[string]any) {
 		}
 		defs[key] = map[string]any{
 			"description": "A condition: a non-empty CEL expression string, a boolean " +
-				"literal, or an object {expr: \"...\"} (\"expression\" is also accepted).",
+				"literal, null (unset), or an object {expr: \"...\"} (\"expression\" is also accepted).",
 			"anyOf": []any{
 				map[string]any{"type": "string", "minLength": 1},
 				map[string]any{"type": "boolean"},
+				map[string]any{"type": "null"},
 				conditionObjectSchema(objectForm),
 			},
 		}
@@ -382,22 +382,35 @@ func patchCondition(defs map[string]any) {
 }
 
 // conditionObjectSchema returns the object form for a Condition, extending the
-// Huma-reflected schema (which only exposes "expr") to also accept the
-// "expression" key alias supported by Condition.UnmarshalYAML. Either key
-// satisfies the requirement, matching the runtime which accepts one or the
-// other (but not both).
+// Huma-reflected schema (which only exposes "expr" as ["string", "null"]) to
+// match Condition.UnmarshalYAML/UnmarshalJSON: either "expr" or "expression"
+// (not both), whose value is a non-empty CEL expression string or boolean
+// literal (never empty or null).
 func conditionObjectSchema(objectForm map[string]any) map[string]any {
 	props, ok := objectForm["properties"].(map[string]any)
 	if !ok {
 		return objectForm
 	}
-	exprSchema, ok := props["expr"]
+	rawExpr, ok := props["expr"]
 	if !ok {
 		return objectForm
 	}
-	if _, exists := props["expression"]; !exists {
-		props["expression"] = exprSchema
+	exprValueSchema := map[string]any{
+		"anyOf": []any{
+			map[string]any{"type": "string", "minLength": 1},
+			map[string]any{"type": "boolean"},
+		},
 	}
+	if existing, isMap := rawExpr.(map[string]any); isMap {
+		if desc, hasDesc := existing["description"]; hasDesc {
+			exprValueSchema["description"] = desc
+		}
+		if ex, hasEx := existing["examples"]; hasEx {
+			exprValueSchema["examples"] = ex
+		}
+	}
+	props["expr"] = exprValueSchema
+	props["expression"] = maps.Clone(exprValueSchema)
 	// Replace the reflected "required: [expr]" with a constraint that accepts
 	// either the "expr" or "expression" key, but not both (the runtime
 	// Condition unmarshallers reject specifying both keys).

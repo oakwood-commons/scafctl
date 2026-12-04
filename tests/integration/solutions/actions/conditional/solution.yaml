@@ -74,6 +74,14 @@ spec:
         inputs:
           command: "echo Always running"
 
+      nullWhenRun:
+        description: Explicit null when behaves as unset and runs
+        provider: exec
+        dependsOn: [setup]
+        when: null
+        inputs:
+          command: "echo Null when running"
+
   testing:
     cases:
       _run-base:
@@ -115,6 +123,8 @@ spec:
         assertions:
           - expression: __output.actions["alwaysRun"].status == "succeeded"
             message: "Unconditional action should always succeed"
+          - expression: __output.actions["nullWhenRun"].status == "succeeded"
+            message: "Action with explicit when: null should succeed"
 
       skipped-in-list:
         description: Verify skipped actions appear in skippedActions list

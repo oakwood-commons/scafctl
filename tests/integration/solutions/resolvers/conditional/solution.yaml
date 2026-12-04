@@ -76,6 +76,16 @@ spec:
             inputs:
               value: "always-here"
 
+    # Explicit null condition behaves as unset and resolves
+    nullWhenPresent:
+      description: Explicit null when resolves unconditionally
+      when: null
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "null-when-here"
+
   testing:
     cases:
       _base:
@@ -135,3 +145,4 @@ spec:
         extends: [_base]
         assertions:
           - expression: __output.alwaysPresent == "always-here"
+          - expression: __output.nullWhenPresent == "null-when-here"

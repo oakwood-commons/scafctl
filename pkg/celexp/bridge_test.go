@@ -155,3 +155,29 @@ func TestBuildDataContext_ErrorWording(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, out)
 }
+
+// TestCondition_ReExport verifies Condition and ErrNoCondition re-export the
+// upstream implementation and evaluate against scafctl's wired CEL environment.
+func TestCondition_ReExport(t *testing.T) {
+	ctx := context.Background()
+
+	assert.ErrorIs(t, celexp.ErrNoCondition, upstream.ErrNoCondition)
+
+	var nilCond *celexp.Condition
+	got, err := nilCond.Evaluate(ctx, nil)
+	require.ErrorIs(t, err, celexp.ErrNoCondition)
+	assert.False(t, got)
+
+	_, err = (&celexp.Condition{}).Expression()
+	require.ErrorIs(t, err, celexp.ErrNoCondition)
+
+	expr := celexp.Expression("_.env == 'prod'")
+	cond := &celexp.Condition{Expr: &expr}
+	exprVal, err := cond.Expression()
+	require.NoError(t, err)
+	assert.Equal(t, expr, exprVal)
+
+	ok, err := cond.Evaluate(ctx, map[string]any{"env": "prod"})
+	require.NoError(t, err)
+	assert.True(t, ok)
+}

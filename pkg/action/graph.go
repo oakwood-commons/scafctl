@@ -385,7 +385,7 @@ func createExpandedAction(
 	// only references resolver data (not __actions, __cwd, __execution, or aliases),
 	// evaluate it now. If false, skip input materialization entirely — the action
 	// will be skipped at execution time anyway.
-	if !opts.SkipInputMaterialization && action.When != nil && !conditionReferencesActions(action.When, aliasNames) {
+	if !opts.SkipInputMaterialization && action.When != nil && action.When.Expr != nil && !conditionReferencesActions(action.When, aliasNames) {
 		shouldRun, err := action.When.Evaluate(ctx, resolverData)
 		if err == nil && !shouldRun {
 			expanded.WhenSkipped = true

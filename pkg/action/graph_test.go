@@ -5,6 +5,7 @@ package action
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 
@@ -1409,6 +1410,36 @@ func TestBuildGraph_WhenSkipped_ForEachAction(t *testing.T) {
 		assert.True(t, action.WhenSkipped, "forEach iteration %s should be pre-skipped", name)
 		assert.Empty(t, action.MaterializedInputs)
 	}
+}
+
+func TestBuildGraph_WhenNullConditionNotSkipped(t *testing.T) {
+	ctx := context.Background()
+
+	// Unmarshalling JSON `null` into a value Condition yields Condition{Expr: nil};
+	// passing `&nullCond` exercises the When.Expr != nil guard in createExpandedAction.
+	var nullCond spec.Condition
+	require.NoError(t, json.Unmarshal([]byte("null"), &nullCond))
+	assert.Nil(t, nullCond.Expr)
+
+	w := &Workflow{
+		Actions: map[string]*Action{
+			"deploy": {
+				Provider: "shell",
+				When:     &nullCond,
+				Inputs: map[string]*spec.ValueRef{
+					"command": literalRef("echo deploy"),
+				},
+			},
+		},
+	}
+
+	graph, err := BuildGraph(ctx, w, map[string]any{"env": "dev"}, nil)
+	require.NoError(t, err)
+	require.Contains(t, graph.Actions, "deploy")
+
+	act := graph.Actions["deploy"]
+	assert.False(t, act.WhenSkipped, "unset/null condition must not pre-skip action")
+	assert.Equal(t, "echo deploy", act.MaterializedInputs["command"])
 }
 
 func TestBuildGraph_RetryUntilImplicitDependencies(t *testing.T) {

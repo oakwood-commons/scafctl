@@ -89,6 +89,44 @@ func TestGenerateSolutionSchema(t *testing.T) {
 
 		assert.NotContains(t, string(schemaBytes), "#/components/schemas/")
 	})
+
+	t.Run("deduplicates Condition into single patched CelexpCondition def", func(t *testing.T) {
+		resetSolutionSchemaOnce()
+
+		schemaBytes, err := GenerateSolutionSchema()
+		require.NoError(t, err)
+
+		var doc map[string]any
+		require.NoError(t, json.Unmarshal(schemaBytes, &doc))
+
+		defs, ok := doc["$defs"].(map[string]any)
+		require.True(t, ok)
+
+		assert.Contains(t, defs, "CelexpCondition")
+		assert.NotContains(t, defs, "SpecCondition")
+		assert.NotContains(t, defs, "ResolverCondition")
+
+		condDef, ok := defs["CelexpCondition"].(map[string]any)
+		require.True(t, ok)
+		anyOf, ok := condDef["anyOf"].([]any)
+		require.True(t, ok)
+		assert.Len(t, anyOf, 4, "CelexpCondition should accept string, boolean, null, and object forms")
+
+		resolverProps, err := defProperties(defs, "ResolverResolver")
+		require.NoError(t, err)
+		assert.Contains(t, string(mustMarshalJSON(t, resolverProps["when"])), "#/$defs/CelexpCondition")
+
+		actionProps, err := defProperties(defs, "ActionAction")
+		require.NoError(t, err)
+		assert.Contains(t, string(mustMarshalJSON(t, actionProps["when"])), "#/$defs/CelexpCondition")
+	})
+}
+
+func mustMarshalJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	require.NoError(t, err)
+	return b
 }
 
 func TestGenerateSolutionSchemaCompact(t *testing.T) {

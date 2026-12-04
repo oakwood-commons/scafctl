@@ -18,16 +18,22 @@ func TestCondition_Evaluate_NilCondition(t *testing.T) {
 	ctx := context.Background()
 	var cond *Condition
 	result, err := cond.Evaluate(ctx, nil)
-	require.NoError(t, err)
-	assert.True(t, result, "nil condition should evaluate to true")
+	require.ErrorIs(t, err, celexp.ErrNoCondition)
+	assert.False(t, result, "nil condition fails closed with ErrNoCondition")
+
+	_, exprErr := cond.Expression()
+	require.ErrorIs(t, exprErr, celexp.ErrNoCondition)
 }
 
 func TestCondition_Evaluate_NilExpr(t *testing.T) {
 	ctx := context.Background()
 	cond := &Condition{Expr: nil}
 	result, err := cond.Evaluate(ctx, nil)
-	require.NoError(t, err)
-	assert.True(t, result, "condition with nil expr should evaluate to true")
+	require.ErrorIs(t, err, celexp.ErrNoCondition)
+	assert.False(t, result, "condition with nil expr fails closed with ErrNoCondition")
+
+	_, exprErr := cond.Expression()
+	require.ErrorIs(t, exprErr, celexp.ErrNoCondition)
 }
 
 func TestCondition_Evaluate_Simple(t *testing.T) {
@@ -231,9 +237,26 @@ func TestCondition_UnmarshalYAML(t *testing.T) {
 		},
 		{
 			name:        "object with no expr or expression",
-			input:       `foo: bar`,
+			input:       `{}`,
 			wantErr:     true,
 			errContains: "expected object with 'expr' or 'expression'",
+		},
+		{
+			name:        "object with unknown key",
+			input:       `foo: bar`,
+			wantErr:     true,
+			errContains: `unknown key "foo"`,
+		},
+		{
+			name:        "duplicate key in object",
+			input:       "expr: \"true\"\nexpr: \"false\"",
+			wantErr:     true,
+			errContains: `duplicate key "expr"`,
+		},
+		{
+			name:     "boolean value in object normalizes",
+			input:    "expr: TRUE",
+			wantExpr: "true",
 		},
 		{
 			name:     "null value unmarshals to zero condition",
@@ -332,6 +355,29 @@ func TestCondition_UnmarshalJSON(t *testing.T) {
 			input:       `{"expression": ""}`,
 			wantErr:     true,
 			errContains: "empty string is not a valid CEL expression",
+		},
+		{
+			name:        "empty JSON object",
+			input:       `{}`,
+			wantErr:     true,
+			errContains: "expected object with 'expr' or 'expression'",
+		},
+		{
+			name:        "unknown key in JSON object",
+			input:       `{"foo": "bar"}`,
+			wantErr:     true,
+			errContains: `unknown key "foo"`,
+		},
+		{
+			name:        "duplicate key in JSON object",
+			input:       `{"expr": "true", "expr": "false"}`,
+			wantErr:     true,
+			errContains: `duplicate key "expr"`,
+		},
+		{
+			name:     "boolean value in JSON object",
+			input:    `{"expression": false}`,
+			wantExpr: "false",
 		},
 		{
 			name:  "null value",
