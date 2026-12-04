@@ -822,7 +822,8 @@ scafctl plugins list
 ### Catalog unreachable or offline environment
 
 ~~~text
-Error: plugin exec (provider): resolving version: ... catalog "official" unreachable: ... (hint: run 'scafctl plugins install' while online or pre-populate the plugin cache for offline environments)
+✗ plugin exec (provider): resolving version: ... catalog "official" unreachable: ...
+    Hint: run 'scafctl plugins install' while online or pre-populate the plugin cache for offline environments
 ~~~
 
 - When a remote catalog cannot be contacted (DNS, dial, timeout, or proxy/gateway HTTP 407, 502, 503, 504) and the plugin cache is cold, scafctl exits with code `8` (`CatalogError`) and prints a `plugins install` hint instead of reporting a missing version.

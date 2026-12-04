@@ -185,7 +185,7 @@ func runTags(ctx context.Context, opts *TagsOptions, outputOpts *kvx.OutputOptio
 					continue
 				}
 				w.Errorf("failed to list tags: %v", listErr)
-				hintOnAuthError(ctx, w, remoteRef.Registry, listErr)
+				hintOnCatalogAuthError(ctx, w, remoteRef.Registry, catalog.CanonicalRemoteCatalogID(remoteRef.Registry, remoteRef.Repository), "", listErr)
 				return exitcode.WithCode(listErr, exitcode.CatalogError)
 			}
 			if len(candTags) > 0 {
@@ -211,7 +211,7 @@ func runTags(ctx context.Context, opts *TagsOptions, outputOpts *kvx.OutputOptio
 	tags, err := remoteCatalog.ListTags(ctx, ref)
 	if err != nil {
 		w.Errorf("failed to list tags: %v", err)
-		hintOnAuthError(ctx, w, remoteRef.Registry, err)
+		hintOnCatalogAuthError(ctx, w, remoteRef.Registry, catalog.CanonicalRemoteCatalogID(remoteRef.Registry, remoteRef.Repository), "", err)
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 

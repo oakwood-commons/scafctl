@@ -92,14 +92,14 @@ func makeRunEFunc(cfg runCommandConfig, _ string) func(*cobra.Command, []string)
 		// Commands with Args: cobra.MaximumNArgs(N) handle arg validation themselves.
 		if cCmd.Args == nil {
 			if err := output.ValidateCommands(args); err != nil {
-				w.Error(err.Error())
+				w.WriteError(err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 		}
 
 		if currentOutput := cfg.getOutputFn(); currentOutput != "" && currentOutput != "quiet" {
 			if err := output.ValidateOutputType(currentOutput, ValidOutputTypes); err != nil {
-				w.Error(err.Error())
+				w.WriteError(err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 		}

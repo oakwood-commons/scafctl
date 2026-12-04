@@ -6,6 +6,8 @@ package writer
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -915,4 +917,216 @@ func TestWriter_DataAndDataln_BypassHumanToStderrAndRespectQuiet(t *testing.T) {
 	var nilWriter *Writer
 	nilWriter.Data("safe")
 	nilWriter.Dataln("safe")
+}
+
+func TestWriteError_ErrorFormatterAndQuietNoColorDebug(t *testing.T) {
+	t.Parallel()
+
+	sentinel := errors.New("sentinel failure")
+	wrapped := fmt.Errorf("outer context: %w", sentinel)
+
+	newRecorderFormatter := func() (ErrorFormatter, *string, *bool, *bool) {
+		var seenPrefix string
+		var seenDebug bool
+		var seenIsSentinel bool
+		fn := func(err error, binaryPrefix string, debug bool) FormattedError {
+			seenPrefix = binaryPrefix
+			seenDebug = debug
+			seenIsSentinel = errors.Is(err, sentinel)
+			if debug {
+				return FormattedError{
+					Message: err.Error(),
+					Hints:   []string{fmt.Sprintf("run '%s doctor'", binaryPrefix)},
+				}
+			}
+			return FormattedError{
+				Message: "concise failure",
+				Hints:   []string{fmt.Sprintf("run '%s doctor'", binaryPrefix)},
+			}
+		}
+		return fn, &seenPrefix, &seenDebug, &seenIsSentinel
+	}
+
+	t.Run("formats WriteError and emits Hint on stderr only", func(t *testing.T) {
+		t.Parallel()
+		formatter, seenPrefix, seenDebug, seenIsSentinel := newRecorderFormatter()
+		w, outBuf, errBuf := newTestWriter(WithErrorFormatter(formatter))
+		w.cliParams.BinaryName = "mycli"
+		w.cliParams.CommandPrefix = []string{"platform"}
+		w.cliParams.NoColor = true
+
+		w.WriteError(wrapped)
+
+		assert.Empty(t, outBuf.String(), "WriteError and Hints must never write to stdout")
+		assert.Equal(t, "concise failure\n  Hint: run 'mycli platform doctor'\n", errBuf.String())
+		assert.Equal(t, "mycli platform", *seenPrefix)
+		assert.False(t, *seenDebug)
+		assert.True(t, *seenIsSentinel)
+		assert.True(t, w.WasHinted(wrapped))
+		assert.True(t, w.WasHinted(sentinel))
+		assert.Equal(t, []string{"run 'mycli platform doctor'"}, w.LastHintsFor(sentinel))
+		assert.Nil(t, w.LastHintsFor(errors.New("unrelated")))
+	})
+
+	t.Run("color mode indents Hint by 4 spaces", func(t *testing.T) {
+		t.Parallel()
+		formatter, _, _, _ := newRecorderFormatter()
+		w, _, errBuf := newTestWriter(WithErrorFormatter(formatter))
+		w.cliParams.NoColor = false
+
+		w.WriteError(wrapped)
+		assert.Contains(t, errBuf.String(), "\n    Hint: run 'scafctl doctor'\n")
+	})
+
+	t.Run("quiet keeps primary error visible and suppresses Hints", func(t *testing.T) {
+		t.Parallel()
+		formatter, _, _, _ := newRecorderFormatter()
+		w, outBuf, errBuf := newTestWriter(WithErrorFormatter(formatter))
+		w.cliParams.NoColor = true
+		w.cliParams.IsQuiet = true
+
+		w.WriteError(wrapped)
+		assert.Empty(t, outBuf.String())
+		assert.Equal(t, "concise failure\n", errBuf.String())
+	})
+
+	t.Run("debug passes debug=true to ErrorFormatter", func(t *testing.T) {
+		t.Parallel()
+		formatter, _, seenDebug, _ := newRecorderFormatter()
+		w, _, errBuf := newTestWriter(WithErrorFormatter(formatter))
+		w.cliParams.NoColor = true
+		w.cliParams.MinLogLevel = "debug"
+
+		w.WriteError(wrapped)
+		assert.Contains(t, errBuf.String(), "outer context: sentinel failure\n")
+		assert.True(t, *seenDebug)
+	})
+
+	t.Run("Errorf and ErrorWithCodef synthesize %w for trailing errors", func(t *testing.T) {
+		t.Parallel()
+		formatter, _, _, seenIsSentinel := newRecorderFormatter()
+		var gotCode int
+		w, _, errBuf := newTestWriter(
+			WithErrorFormatter(formatter),
+			WithExitFunc(func(code int) { gotCode = code }),
+		)
+		w.cliParams.NoColor = true
+
+		w.Errorf("%v", sentinel)
+		assert.True(t, *seenIsSentinel)
+		assert.Contains(t, errBuf.String(), "Hint: run 'scafctl doctor'")
+
+		errBuf.Reset()
+		*seenIsSentinel = false
+		w.Errorf("failed to read %q: %s", "solution.yaml", sentinel)
+		assert.True(t, *seenIsSentinel, "Errorf('<prefix>: %s', ..., err) must preserve error chain")
+		assert.Contains(t, errBuf.String(), "Hint: run 'scafctl doctor'")
+
+		errBuf.Reset()
+		*seenIsSentinel = false
+		w.ErrorWithCodef(4, "loading %s (100%%): %v", "solution.yaml", sentinel)
+		assert.Equal(t, 4, gotCode)
+		assert.True(t, *seenIsSentinel)
+
+		errBuf.Reset()
+		gotCode = 0
+		*seenIsSentinel = false
+		w.ErrorWithExitf("--cwd: %v", sentinel)
+		assert.Equal(t, 1, gotCode)
+		assert.True(t, *seenIsSentinel)
+
+		errBuf.Reset()
+		gotCode = 0
+		w.WriteErrorWithExit(wrapped)
+		assert.Equal(t, 1, gotCode)
+		assert.Contains(t, errBuf.String(), "concise failure")
+
+		errBuf.Reset()
+		w.Hintf("check %s", "keyring")
+		assert.Equal(t, "  Hint: check keyring\n", errBuf.String())
+
+		// Non-error trailing arguments and indexed format verbs fall back cleanly.
+		errBuf.Reset()
+		w.Errorf("plain string: %v", "not-an-error")
+		assert.Equal(t, "plain string: not-an-error\n", errBuf.String())
+
+		errBuf.Reset()
+		w.Errorf("indexed %[1]s: %v", "label", sentinel)
+		assert.Contains(t, errBuf.String(), "indexed label: sentinel failure")
+	})
+
+	t.Run("typed-nil error pointers never panic and blank hints clear WasHinted", func(t *testing.T) {
+		t.Parallel()
+		w, _, errBuf := newTestWriter(WithErrorFormatter(func(err error, _ string, _ bool) FormattedError {
+			return FormattedError{Message: err.Error(), Hints: []string{"   ", ""}}
+		}))
+		w.cliParams.NoColor = true
+
+		var typedNil *os.PathError
+		assert.NotPanics(t, func() {
+			w.WriteError(typedNil)
+			w.Errorf("%v", typedNil)
+			assert.False(t, w.WasHinted(typedNil))
+		})
+		assert.Equal(t, "<nil>\n", errBuf.String())
+
+		errBuf.Reset()
+		w.WriteError(sentinel)
+		assert.False(t, w.WasHinted(sentinel), "whitespace-only hints must not mark error as hinted")
+		assert.Equal(t, "sentinel failure\n", errBuf.String())
+	})
+
+	t.Run("Clone preserves WithErrorFormatter and WithErrorFormatter(nil) disables default", func(t *testing.T) {
+		t.Parallel()
+		formatter, _, _, _ := newRecorderFormatter()
+		base, _, _ := newTestWriter(WithErrorFormatter(formatter))
+		base.cliParams.NoColor = true
+
+		var cloneErr bytes.Buffer
+		cloned := base.Clone(WithIOStreams(&terminal.IOStreams{Out: &bytes.Buffer{}, ErrOut: &cloneErr}))
+		cloned.WriteError(wrapped)
+		assert.Equal(t, "concise failure\n  Hint: run 'scafctl doctor'\n", cloneErr.String())
+
+		var rawErr bytes.Buffer
+		disabled := base.Clone(
+			WithIOStreams(&terminal.IOStreams{Out: &bytes.Buffer{}, ErrOut: &rawErr}),
+			WithErrorFormatter(nil),
+		)
+		disabled.WriteError(wrapped)
+		assert.Equal(t, "outer context: sentinel failure\n", rawErr.String())
+	})
+
+	t.Run("nil safety on WriteError, Hint, and WasHinted", func(t *testing.T) {
+		t.Parallel()
+		var nilWriter *Writer
+		nilWriter.WriteError(sentinel)
+		nilWriter.Hint("ignored")
+		assert.False(t, nilWriter.WasHinted(sentinel))
+		assert.Nil(t, nilWriter.LastHintsFor(sentinel))
+
+		w, _, errBuf := newTestWriter()
+		w.WriteError(nil)
+		w.Hint("")
+		assert.Empty(t, errBuf.String())
+		assert.False(t, w.WasHinted(nil))
+		assert.Nil(t, w.LastHintsFor(nil))
+	})
+}
+
+func TestSetDefaultErrorFormatter(t *testing.T) {
+	prev := getDefaultErrorFormatter()
+	t.Cleanup(func() { SetDefaultErrorFormatter(prev) })
+
+	SetDefaultErrorFormatter(func(err error, bin string, _ bool) FormattedError {
+		return FormattedError{
+			Message: "default:" + err.Error(),
+			Hints:   []string{"Hint: check " + bin},
+		}
+	})
+
+	w, outBuf, errBuf := newTestWriter()
+	w.cliParams.NoColor = true
+	w.Errorf("%v", errors.New("boom"))
+	assert.Empty(t, outBuf.String())
+	assert.Equal(t, "default:boom\n  Hint: check scafctl\n", errBuf.String())
 }

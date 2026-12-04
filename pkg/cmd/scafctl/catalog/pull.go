@@ -328,7 +328,7 @@ func runPullResolvedBuiltReference(ctx context.Context, opts *PullOptions, build
 		}
 		err = fmt.Errorf("failed to resolve artifact: %w", err)
 		w.Errorf("%v", err)
-		hintOnAuthError(ctx, w, registry, err)
+		hintOnCatalogAuthError(ctx, w, registry, opts.Catalog, remoteCatalog.AuthHandlerName(), err)
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 	ref = resolvedRef

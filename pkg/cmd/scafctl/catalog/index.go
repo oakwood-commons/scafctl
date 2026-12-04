@@ -270,7 +270,7 @@ func runIndexPush(ctx context.Context, opts *IndexPushOptions, outputOpts *kvx.O
 	if err := remoteCatalog.PushIndex(ctx, artifacts); err != nil {
 		err = fmt.Errorf("failed to push catalog index: %w", err)
 		w.Errorf("%v", err)
-		hintOnAuthError(ctx, w, remoteCatalog.Registry(), err)
+		hintOnCatalogAuthError(ctx, w, remoteCatalog.Registry(), opts.Catalog, remoteCatalog.AuthHandlerName(), err)
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 
@@ -300,7 +300,7 @@ func runIndexShow(ctx context.Context, opts *IndexShowOptions, outputOpts *kvx.O
 	if err != nil {
 		err = fmt.Errorf("failed to fetch catalog index: %w", err)
 		w.Errorf("%v", err)
-		hintOnAuthError(ctx, w, remoteCatalog.Registry(), err)
+		hintOnCatalogAuthError(ctx, w, remoteCatalog.Registry(), opts.Catalog, remoteCatalog.AuthHandlerName(), err)
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 

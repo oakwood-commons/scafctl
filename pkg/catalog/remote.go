@@ -233,6 +233,15 @@ func (c *RemoteCatalog) Repository() string {
 	return c.repository
 }
 
+// AuthHandlerName returns the base name of the auth handler configured on this
+// remote catalog (for example, "github"), or "" when none was configured.
+func (c *RemoteCatalog) AuthHandlerName() string {
+	if c == nil {
+		return ""
+	}
+	return c.authHandlerUsed
+}
+
 // canonicalID returns the stable, machine-independent identity of this remote
 // catalog: "registry" or "registry/repository". It mirrors the canonical form
 // used by the plugin cache identity (see plugin.IdentityFromCatalog) so that
@@ -278,6 +287,23 @@ func (c *RemoteCatalog) SetClient(client *auth.Client) {
 	if updatable, ok := c.enumerator.(clientUpdatable); ok {
 		updatable.setClient(client)
 	}
+}
+
+// IsAuthError reports whether err represents a registry authentication or
+// authorization failure: a structured 401/403 ErrorResponse, rejected
+// credentials (ErrCredentialsRejected or AuthDegradedError), or a flattened
+// "status code 401"/"status code 403" transport error. Bare "401"/"403"
+// substrings are intentionally not matched to avoid false positives on port
+// numbers such as 127.0.0.1:56403.
+func IsAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isOCIAuthError(err) || errors.Is(err, ErrCredentialsRejected) {
+		return true
+	}
+	_, degraded := IsAuthDegraded(err)
+	return degraded
 }
 
 // isOCIAuthError returns true if the error is a registry

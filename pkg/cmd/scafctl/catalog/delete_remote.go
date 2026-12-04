@@ -62,8 +62,12 @@ func deleteFromRemote(ctx context.Context, opts *DeleteOptions, remote remoteDel
 			w.Infof("For GitHub (ghcr.io), delete packages at: https://github.com/orgs/%s/packages", repository)
 			return exitcode.WithCode(err, exitcode.CatalogError)
 		}
+		var handlerName string
+		if rc, ok := remote.(*catalog.RemoteCatalog); ok {
+			handlerName = rc.AuthHandlerName()
+		}
 		w.Errorf("failed to delete artifact: %v", err)
-		hintOnAuthError(ctx, w, registry, err)
+		hintOnCatalogAuthError(ctx, w, registry, opts.Catalog, handlerName, err)
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 

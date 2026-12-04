@@ -697,7 +697,7 @@ func resolveInspectRemote(
 	}
 	if !catalog.IsNotFound(err) {
 		w.Errorf("failed to resolve artifact: %v", err)
-		hintOnAuthError(ctx, w, registry, err)
+		hintOnCatalogAuthError(ctx, w, registry, remoteCatalog.Name(), remoteCatalog.AuthHandlerName(), err)
 		return catalog.ArtifactInfo{}, exitcode.WithCode(err, exitcode.CatalogError)
 	}
 
@@ -708,7 +708,7 @@ func resolveInspectRemote(
 		}
 		if !catalog.IsNotFound(fallbackErr) {
 			w.Errorf("failed to resolve artifact: %v", fallbackErr)
-			hintOnAuthError(ctx, w, registry, fallbackErr)
+			hintOnCatalogAuthError(ctx, w, registry, remoteCatalog.Name(), remoteCatalog.AuthHandlerName(), fallbackErr)
 			return catalog.ArtifactInfo{}, exitcode.WithCode(fallbackErr, exitcode.CatalogError)
 		}
 		err = fallbackErr
@@ -742,7 +742,7 @@ func resolveInspectRemoteConstraint(
 				continue
 			}
 			w.Errorf("failed to list versions: %v", err)
-			hintOnAuthError(ctx, w, registry, err)
+			hintOnCatalogAuthError(ctx, w, registry, remoteCatalog.Name(), remoteCatalog.AuthHandlerName(), err)
 			return ref, exitcode.WithCode(err, exitcode.CatalogError)
 		}
 
@@ -901,7 +901,7 @@ func runInspectReferrers(ctx context.Context, opts *InspectOptions, outputOpts *
 			return exitcode.WithCode(err, exitcode.FileNotFound)
 		}
 		w.Errorf("failed to list referrers: %v", err)
-		hintOnAuthError(ctx, w, registry, err)
+		hintOnCatalogAuthError(ctx, w, registry, opts.Catalog, remoteCatalog.AuthHandlerName(), err)
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 

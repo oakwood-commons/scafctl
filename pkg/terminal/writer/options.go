@@ -25,3 +25,14 @@ func WithHumanToStderr() Option {
 		w.humanToStderr = true
 	}
 }
+
+// WithErrorFormatter configures the ErrorFormatter used by WriteError and
+// error-wrapping Errorf calls on this Writer, overriding any default registered
+// via SetDefaultErrorFormatter. Passing a nil formatter disables formatting on
+// this Writer so raw err.Error() messages are written without hints.
+func WithErrorFormatter(fn ErrorFormatter) Option {
+	return func(w *Writer) {
+		w.errorFormatter = fn
+		w.errorFormatterSet = true
+	}
+}

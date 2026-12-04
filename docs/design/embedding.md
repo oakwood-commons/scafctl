@@ -25,6 +25,7 @@ For catalog merge rules and reserved catalog names (`local` and `official`), see
 | `DisableEmbeddedAuthDefaults` | `false` | Omits built-in `auth.github` and `auth.entra` OAuth client IDs on config bootstrap/reset and login scope fallback |
 | `DisableOfficialProviders` | `false` | Prevents automatic OCI resolution of first-party providers from `ghcr.io/oakwood-commons` |
 | `DisableOfficialAuthHandlers` | `false` | Prevents automatic OCI resolution of first-party auth handler plugins from `ghcr.io/oakwood-commons` |
+| `ErrorFormatter` | `errfmt.Format` | Customizes human-facing CLI error formatting and `Hint:` remediation lines on `stderr` (preserves raw `%w` chains under `--debug`) |
 
 ## Pattern 1: White-Label Enterprise CLI (`acme ...`)
 

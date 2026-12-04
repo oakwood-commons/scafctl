@@ -289,7 +289,7 @@ func deleteFromRemoteCatalogResolved(ctx context.Context, opts *DeleteOptions, b
 					return exitcode.WithCode(resolveErr, exitcode.FileNotFound)
 				}
 				w.Errorf("failed to resolve artifact: %v", resolveErr)
-				hintOnAuthError(ctx, w, build.Registry, resolveErr)
+				hintOnCatalogAuthError(ctx, w, build.Registry, opts.Catalog, remoteCatalog.AuthHandlerName(), resolveErr)
 				return exitcode.WithCode(resolveErr, exitcode.CatalogError)
 			}
 			build.Reference.Kind = info.Reference.Kind

@@ -7,12 +7,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/state"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -235,4 +241,302 @@ func TestShouldRouteHumanToStderr(t *testing.T) {
 	}
 	assert.False(t, shouldRouteHumanToStderr(newCmd("json", "/tmp/out.json", false)), "--output-file keeps stdout free for human confirmation")
 	assert.False(t, shouldRouteHumanToStderr(newCmd("json", "", true)), "--snapshot keeps stdout free for human confirmation")
+}
+
+func TestExecute_ErrorFormatterDeduplicatesAndEmitsHintsAndHonorsOverrides(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("{}\n"), 0o600))
+
+	origArgs := os.Args
+	t.Cleanup(func() { os.Args = origArgs })
+
+	t.Run("unhandled non-ExitError formats through errfmt with embedder BinaryName", func(t *testing.T) {
+		ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
+		os.Args = []string{"mycli", "version", "--no-color"}
+		code := Execute(context.Background(), &RootOptions{
+			BinaryName: "mycli",
+			IOStreams:  ioStreams,
+			ConfigPath: cfgPath,
+			PreRunHook: func(cmd *cobra.Command, _ []string) error {
+				cmd.RunE = func(_ *cobra.Command, _ []string) error {
+					return fmt.Errorf("loading solution: %w", load.ErrNoSolutionFound)
+				}
+				return nil
+			},
+		})
+		assert.Equal(t, exitcode.GeneralError, code)
+		assert.Empty(t, outBuf.String())
+		assert.NotContains(t, errBuf.String(), "loading solution:")
+		assert.Contains(t, errBuf.String(), "Error: no solution path provided")
+		assert.Contains(t, errBuf.String(), `Hint: pass -f <path> or run 'mycli new solution <name> --description "<description>" --output-file solution.yaml' to scaffold one.`)
+	})
+
+	t.Run("--debug preserves full wrapped chain and --quiet suppresses Hint", func(t *testing.T) {
+		ioStreams, _, errBuf := terminal.NewTestIOStreams()
+		os.Args = []string{"mycli", "version", "--debug", "--quiet", "--no-color"}
+		code := Execute(context.Background(), &RootOptions{
+			BinaryName: "mycli",
+			IOStreams:  ioStreams,
+			ConfigPath: cfgPath,
+			PreRunHook: func(cmd *cobra.Command, _ []string) error {
+				cmd.RunE = func(_ *cobra.Command, _ []string) error {
+					return fmt.Errorf("loading solution: %w", load.ErrNoSolutionFound)
+				}
+				return nil
+			},
+		})
+		assert.Equal(t, exitcode.GeneralError, code)
+		assert.Contains(t, errBuf.String(), "Error: loading solution: no solution path provided")
+		assert.NotContains(t, errBuf.String(), "Hint:")
+	})
+
+	t.Run("RootOptions.ErrorFormatter overrides default formatter", func(t *testing.T) {
+		ioStreams, _, errBuf := terminal.NewTestIOStreams()
+		os.Args = []string{"mycli", "version", "--no-color"}
+		code := Execute(context.Background(), &RootOptions{
+			BinaryName: "mycli",
+			IOStreams:  ioStreams,
+			ConfigPath: cfgPath,
+			ErrorFormatter: func(err error, bin string, _ bool) writer.FormattedError {
+				return writer.FormattedError{
+					Message: "custom(" + bin + "): " + err.Error(),
+					Hints:   []string{"custom-hint"},
+				}
+			},
+			PreRunHook: func(cmd *cobra.Command, _ []string) error {
+				cmd.RunE = func(_ *cobra.Command, _ []string) error {
+					return load.ErrNoSolutionFound
+				}
+				return nil
+			},
+		})
+		assert.Equal(t, exitcode.GeneralError, code)
+		assert.Contains(t, errBuf.String(), "Error: custom(mycli):")
+		assert.Contains(t, errBuf.String(), "Hint: custom-hint")
+	})
+}
+
+func TestRoot_SubcommandMountedEmbedderHintUsesInvocationPrefix(t *testing.T) {
+	t.Parallel()
+
+	emptyDir := t.TempDir()
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("{}\n"), 0o600))
+
+	ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
+	platformCmd, cleanup := Root(&RootOptions{
+		BinaryName: "acme",
+		Use:        "platform",
+		IOStreams:  ioStreams,
+		ConfigPath: cfgPath,
+	})
+	defer cleanup()
+
+	parentCmd := &cobra.Command{Use: "acme"}
+	parentCmd.SilenceErrors = true
+	parentCmd.SilenceUsage = true
+	parentCmd.AddCommand(platformCmd)
+	parentCmd.SetArgs([]string{"platform", "--cwd", emptyDir, "--no-color", "run", "solution"})
+
+	err := parentCmd.Execute()
+	require.Error(t, err)
+	assert.Equal(t, exitcode.FileNotFound, exitcode.GetCode(err))
+	assert.Empty(t, outBuf.String())
+	assert.Contains(t, errBuf.String(), `Hint: pass -f <path> or run 'acme platform new solution <name> --description "<description>" --output-file solution.yaml' to scaffold one.`)
+}
+
+func TestRoot_CatalogAuthProfileOverridesHint(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead || r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+			w.Header().Set("Docker-Content-Digest", "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a")
+			w.Header().Set("Content-Length", "2")
+			w.WriteHeader(http.StatusOK)
+			if r.Method == http.MethodGet {
+				_, _ = w.Write([]byte("{}"))
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"errors":[{"code":"UNAUTHORIZED","message":"authentication required"}]}`))
+	}))
+	defer srv.Close()
+
+	regHost := strings.TrimPrefix(srv.URL, "https://")
+	writeCfg := func(t *testing.T, activeProfile string) string {
+		t.Helper()
+		var authBlock string
+		if activeProfile != "" {
+			authBlock = fmt.Sprintf("auth:\n  github:\n    activeProfile: %s\n", activeProfile)
+		}
+		cfgContent := fmt.Sprintf(`%scatalogs:
+  - name: team-a
+    type: oci
+    url: oci://%s/team-a
+    authProvider: github@team-a
+    insecure: true
+  - name: team-b
+    type: oci
+    url: oci://%s/team-b
+    authProvider: github@team-b
+    insecure: true
+`, authBlock, regHost, regHost)
+		cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(cfgPath, []byte(cfgContent), 0o600))
+		return cfgPath
+	}
+
+	runCLI := func(t *testing.T, cfgPath string, args ...string) string {
+		t.Helper()
+		ioStreams, _, errBuf := terminal.NewTestIOStreams()
+		cmd, cleanup := Root(&RootOptions{
+			BinaryName:                  "mycli",
+			IOStreams:                   ioStreams,
+			ConfigPath:                  cfgPath,
+			DisableOfficialCatalog:      true,
+			DisableOfficialProviders:    true,
+			DisableOfficialAuthHandlers: true,
+		})
+		defer cleanup()
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		require.Error(t, err)
+		return errBuf.String()
+	}
+
+	t.Run("selected catalog profile used when no request override is set", func(t *testing.T) {
+		t.Setenv("MYCLI_AUTH_PROFILE", "")
+		stderr := runCLI(t, writeCfg(t, ""), "--no-color", "catalog", "delete", "app@1.0.0", "--kind", "solution", "--catalog", "team-b", "--insecure")
+		assert.Contains(t, stderr, "Hint: run 'mycli auth login github --auth-profile team-b' to authenticate.")
+		assert.NotContains(t, stderr, "--auth-profile team-a")
+		assert.Equal(t, 1, strings.Count(stderr, "Hint:"))
+	})
+
+	t.Run("--auth-profile flag overrides catalog profile in formatter and contextual hints", func(t *testing.T) {
+		t.Setenv("MYCLI_AUTH_PROFILE", "")
+		stderr := runCLI(t, writeCfg(t, ""), "--no-color", "--auth-profile", "ci", "catalog", "delete", "app@1.0.0", "--kind", "solution", "--catalog", "team-b", "--insecure")
+		assert.Contains(t, stderr, "Hint: run 'mycli auth login github --auth-profile ci' to authenticate.")
+		assert.NotContains(t, stderr, "--auth-profile team-b")
+		assert.Equal(t, 1, strings.Count(stderr, "Hint:"))
+	})
+
+	t.Run("AUTH_PROFILE environment variable overrides catalog profile", func(t *testing.T) {
+		t.Setenv("MYCLI_AUTH_PROFILE", "ci-env")
+		stderr := runCLI(t, writeCfg(t, ""), "--no-color", "catalog", "delete", "app@1.0.0", "--kind", "solution", "--catalog", "team-b", "--insecure")
+		assert.Contains(t, stderr, "Hint: run 'mycli auth login github --auth-profile ci-env' to authenticate.")
+		assert.NotContains(t, stderr, "--auth-profile team-b")
+		assert.Equal(t, 1, strings.Count(stderr, "Hint:"))
+	})
+
+	t.Run("explicit empty --auth-profile suppresses environment variable and retains catalog profile", func(t *testing.T) {
+		t.Setenv("MYCLI_AUTH_PROFILE", "ci-env")
+		stderr := runCLI(t, writeCfg(t, ""), "--no-color", "--auth-profile=", "catalog", "delete", "app@1.0.0", "--kind", "solution", "--catalog", "team-b", "--insecure")
+		assert.Contains(t, stderr, "Hint: run 'mycli auth login github --auth-profile team-b' to authenticate.")
+		assert.NotContains(t, stderr, "ci-env")
+		assert.Equal(t, 1, strings.Count(stderr, "Hint:"))
+	})
+
+	t.Run("explicit --auth-profile default preserves --auth-profile default even when activeProfile is unset", func(t *testing.T) {
+		t.Setenv("MYCLI_AUTH_PROFILE", "ci-env")
+		stderr := runCLI(t, writeCfg(t, ""), "--no-color", "--auth-profile", "default", "catalog", "delete", "app@1.0.0", "--kind", "solution", "--catalog", "team-b", "--insecure")
+		assert.Contains(t, stderr, "Hint: run 'mycli auth login github --auth-profile default' to authenticate.")
+		assert.NotContains(t, stderr, "--auth-profile team-b")
+		assert.NotContains(t, stderr, "ci-env")
+		assert.Equal(t, 1, strings.Count(stderr, "Hint:"))
+	})
+
+	t.Run("explicit --auth-profile default emits --auth-profile default when handler activeProfile is configured", func(t *testing.T) {
+		t.Setenv("MYCLI_AUTH_PROFILE", "")
+		stderr := runCLI(t, writeCfg(t, "work"), "--no-color", "--auth-profile", "default", "catalog", "delete", "app@1.0.0", "--kind", "solution", "--catalog", "team-b", "--insecure")
+		assert.Contains(t, stderr, "Hint: run 'mycli auth login github --auth-profile default' to authenticate.")
+		assert.NotContains(t, stderr, "--auth-profile team-b")
+		assert.NotContains(t, stderr, "--auth-profile work")
+		assert.Equal(t, 1, strings.Count(stderr, "Hint:"))
+	})
+}
+
+func TestRoot_AuthTokenLocalProfileOverridesHint(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("{}\n"), 0o600))
+
+	runTokenGetCtx := func(t *testing.T, baseCtx context.Context, customFmt writer.ErrorFormatter, args ...string) string {
+		t.Helper()
+		ioStreams, _, errBuf := terminal.NewTestIOStreams()
+		cmd, cleanup := Root(&RootOptions{
+			BinaryName:                  "mycli",
+			IOStreams:                   ioStreams,
+			ConfigPath:                  cfgPath,
+			ErrorFormatter:              customFmt,
+			DisableOfficialCatalog:      true,
+			DisableOfficialProviders:    true,
+			DisableOfficialAuthHandlers: true,
+			PreRunHook: func(c *cobra.Command, _ []string) error {
+				reg := auth.NewRegistry()
+				mock := auth.NewMockHandler("github")
+				mock.GetTokenErr = auth.NewError("github", "get_token", auth.ErrNotAuthenticated)
+				require.NoError(t, reg.Register(mock))
+				c.SetContext(auth.WithRegistry(c.Context(), reg))
+				return nil
+			},
+		})
+		defer cleanup()
+		cmd.SetArgs(args)
+		err := cmd.ExecuteContext(baseCtx)
+		require.Error(t, err)
+		return errBuf.String()
+	}
+
+	t.Run("local --profile work overrides --auth-profile ci in token error hints", func(t *testing.T) {
+		t.Setenv("MYCLI_AUTH_PROFILE", "")
+		stderr := runTokenGetCtx(t, context.Background(), nil, "--no-color", "--auth-profile", "ci", "auth", "token", "get", "github", "--profile", "work")
+		assert.Contains(t, stderr, "Hint: run 'mycli auth login github --auth-profile work' to authenticate.")
+		assert.NotContains(t, stderr, "--auth-profile ci")
+		assert.Equal(t, 1, strings.Count(stderr, "Hint:"))
+	})
+
+	t.Run("local --profile default overrides --auth-profile ci and emits --auth-profile default", func(t *testing.T) {
+		t.Setenv("MYCLI_AUTH_PROFILE", "ci")
+		stderr := runTokenGetCtx(t, context.Background(), nil, "--no-color", "--auth-profile", "ci", "auth", "token", "get", "github", "--profile", "default")
+		assert.Contains(t, stderr, "Hint: run 'mycli auth login github --auth-profile default' to authenticate.")
+		assert.NotContains(t, stderr, "--auth-profile ci")
+		assert.Equal(t, 1, strings.Count(stderr, "Hint:"))
+	})
+
+	t.Run("local --profile overrides embedder context ProfileFromContext for work and default", func(t *testing.T) {
+		t.Setenv("MYCLI_AUTH_PROFILE", "")
+		embedderCtx := auth.WithProfile(context.Background(), "ci")
+
+		stderrWork := runTokenGetCtx(t, embedderCtx, nil, "--no-color", "auth", "token", "get", "github", "--profile", "work")
+		assert.Contains(t, stderrWork, "Hint: run 'mycli auth login github --auth-profile work' to authenticate.")
+		assert.NotContains(t, stderrWork, "--auth-profile ci")
+		assert.Equal(t, 1, strings.Count(stderrWork, "Hint:"))
+
+		stderrDefault := runTokenGetCtx(t, embedderCtx, nil, "--no-color", "auth", "token", "get", "github", "--profile", "default")
+		assert.Contains(t, stderrDefault, "Hint: run 'mycli auth login github --auth-profile default' to authenticate.")
+		assert.NotContains(t, stderrDefault, "--auth-profile ci")
+		assert.Equal(t, 1, strings.Count(stderrDefault, "Hint:"))
+
+		stderrGlobal := runTokenGetCtx(t, embedderCtx, nil, "--no-color", "--auth-profile", "stage", "auth", "token", "get", "github")
+		assert.Contains(t, stderrGlobal, "Hint: run 'mycli auth login github --auth-profile stage' to authenticate.")
+		assert.NotContains(t, stderrGlobal, "--auth-profile ci")
+		assert.Equal(t, 1, strings.Count(stderrGlobal, "Hint:"))
+
+		stderrInherited := runTokenGetCtx(t, embedderCtx, nil, "--no-color", "auth", "token", "get", "github")
+		assert.Contains(t, stderrInherited, "Hint: run 'mycli auth login github --auth-profile ci' to authenticate.")
+		assert.Equal(t, 1, strings.Count(stderrInherited, "Hint:"))
+	})
+
+	t.Run("custom RootOptions.ErrorFormatter override is preserved with local --profile", func(t *testing.T) {
+		t.Setenv("MYCLI_AUTH_PROFILE", "")
+		custom := func(err error, bin string, _ bool) writer.FormattedError {
+			return writer.FormattedError{
+				Message: "custom(" + bin + "): " + err.Error(),
+				Hints:   []string{"custom-token-hint"},
+			}
+		}
+		stderr := runTokenGetCtx(t, context.Background(), custom, "--no-color", "--auth-profile", "ci", "auth", "token", "get", "github", "--profile", "work")
+		assert.Contains(t, stderr, "custom(mycli):")
+		assert.Contains(t, stderr, "Hint: custom-token-hint")
+	})
 }

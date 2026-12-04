@@ -7,6 +7,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,9 +19,11 @@ import (
 	appconfig "github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/errfmt"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"oras.land/oras-go/v2/registry/remote/errcode"
 )
 
 func TestResolveAuthScope_FromNamedCatalog(t *testing.T) {
@@ -251,58 +256,211 @@ func TestCommandCatalog_HasSubcommands(t *testing.T) {
 func TestHintOnAuthError_401(t *testing.T) {
 	t.Parallel()
 
-	ioStreams, outBuf, _ := terminal.NewTestIOStreams()
+	ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
 	w := writer.New(ioStreams, settings.NewCliParams())
 	ctx := writer.WithWriter(context.Background(), w)
 
 	testErr := fmt.Errorf("request failed: 401 Unauthorized")
 	hintOnAuthError(ctx, w, "ghcr.io", testErr)
-	output := outBuf.String()
-	assert.Contains(t, output, "auth login github")
+	assert.Empty(t, outBuf.String(), "auth hints must write to stderr, never stdout")
+	output := errBuf.String()
+	assert.Contains(t, output, "Hint: run 'scafctl auth login github'")
 	assert.Contains(t, output, "bridged to ghcr.io automatically")
 }
 
 func TestHintOnAuthError_EmbedderBinaryName(t *testing.T) {
 	t.Parallel()
 
-	ioStreams, outBuf, _ := terminal.NewTestIOStreams()
+	ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
 	params := settings.NewCliParams()
 	params.BinaryName = "mycli"
+	params.CommandPrefix = []string{"platform"}
 	w := writer.New(ioStreams, params)
 	ctx := writer.WithWriter(context.Background(), w)
 	ctx = settings.IntoContext(ctx, params)
 
 	testErr := fmt.Errorf("request failed: 401 Unauthorized")
 	hintOnAuthError(ctx, w, "ghcr.io", testErr)
-	output := outBuf.String()
-	assert.Contains(t, output, "'mycli auth login github'")
+	assert.Empty(t, outBuf.String())
+	output := errBuf.String()
+	assert.Contains(t, output, "'mycli platform auth login github'")
 	assert.NotContains(t, output, "scafctl")
 }
 
 func TestHintOnAuthError_403(t *testing.T) {
 	t.Parallel()
 
-	ioStreams, outBuf, _ := terminal.NewTestIOStreams()
+	ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
 	w := writer.New(ioStreams, settings.NewCliParams())
 	ctx := writer.WithWriter(context.Background(), w)
 
 	testErr := fmt.Errorf("request failed: 403 Forbidden")
 	hintOnAuthError(ctx, w, "ghcr.io", testErr)
-	output := outBuf.String()
-	assert.Contains(t, output, "auth login github")
+	assert.Empty(t, outBuf.String())
+	output := errBuf.String()
+	assert.Contains(t, output, "Hint: run 'scafctl auth login github'")
 	assert.Contains(t, output, "bridged to ghcr.io automatically")
 }
 
 func TestHintOnAuthError_NonAuthError(t *testing.T) {
 	t.Parallel()
 
-	ioStreams, outBuf, _ := terminal.NewTestIOStreams()
+	ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
 	w := writer.New(ioStreams, settings.NewCliParams())
 	ctx := writer.WithWriter(context.Background(), w)
 
-	testErr := fmt.Errorf("network timeout")
+	for _, testErr := range []error{
+		fmt.Errorf("network timeout"),
+		fmt.Errorf(`HEAD "https://127.0.0.1:56403/v2/p/manifests/1.0.0": response status code 404: Not Found`),
+	} {
+		hintOnAuthError(ctx, w, "ghcr.io", testErr)
+		assert.Empty(t, outBuf.String(), "should not print hint to stdout for non-auth errors")
+		assert.Empty(t, errBuf.String(), "should not print hint to stderr for non-auth errors")
+	}
+}
+
+func TestHintOnAuthError_QuietSuppressesAndDeduplicatesWriterHints(t *testing.T) {
+	t.Parallel()
+
+	ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
+	params := settings.NewCliParams()
+	params.NoColor = true
+	w := writer.New(ioStreams, params, writer.WithErrorFormatter(func(err error, bin string, _ bool) writer.FormattedError {
+		return writer.FormattedError{
+			Message: err.Error(),
+			Hints:   []string{fmt.Sprintf("run '%s auth login github' to authenticate.", bin)},
+		}
+	}))
+	ctx := writer.WithWriter(context.Background(), w)
+
+	testErr := fmt.Errorf("request failed: 401 Unauthorized")
+	w.Errorf("failed to push artifact: %v", testErr)
 	hintOnAuthError(ctx, w, "ghcr.io", testErr)
-	assert.Empty(t, outBuf.String(), "should not print hint for non-auth errors")
+	assert.Empty(t, outBuf.String())
+	assert.Equal(t, 1, strings.Count(errBuf.String(), "Hint:"), "hintOnAuthError must not emit a duplicate Hint: after WriteError")
+
+	errBuf.Reset()
+	params.IsQuiet = true
+	w.Error("reset hinted state")
+	errBuf.Reset()
+	hintOnAuthError(ctx, w, "ghcr.io", testErr)
+	assert.Empty(t, errBuf.String(), "--quiet must suppress hints")
+}
+
+func TestHintOnAuthError_CustomOAuth2PreservesHandlerGuidance(t *testing.T) {
+	t.Parallel()
+
+	regURL, err := url.Parse("https://registry.example.com/v2/org/solutions/app/manifests/1.0.0")
+	require.NoError(t, err)
+	authErr := &errcode.ErrorResponse{StatusCode: http.StatusUnauthorized, URL: regURL}
+
+	cfg := &appconfig.Config{
+		Auth: appconfig.GlobalAuthConfig{
+			CustomOAuth2: []appconfig.CustomOAuth2Config{
+				{Name: "custom-idp", Registry: "registry.example.com"},
+			},
+		},
+	}
+
+	t.Run("generic formatter without config does not suppress contextual custom OAuth2 hint", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
+		params := settings.NewCliParams()
+		params.NoColor = true
+		w := writer.New(ioStreams, params, writer.WithErrorFormatter(errfmt.Format))
+		ctx := appconfig.WithConfig(writer.WithWriter(context.Background(), w), cfg)
+
+		w.Errorf("failed to push artifact: %v", authErr)
+		hintOnAuthError(ctx, w, "registry.example.com", authErr)
+
+		assert.Empty(t, outBuf.String())
+		assert.Contains(t, errBuf.String(), "Hint: run 'scafctl auth login custom-idp' to authenticate (credentials are bridged to registry.example.com automatically)")
+	})
+
+	t.Run("config-aware formatter deduplicates equivalent custom OAuth2 hint", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
+		params := settings.NewCliParams()
+		params.NoColor = true
+		w := writer.New(ioStreams, params, writer.WithErrorFormatter(errfmt.NewFormatter(cfg)))
+		ctx := appconfig.WithConfig(writer.WithWriter(context.Background(), w), cfg)
+
+		w.Errorf("failed to push artifact: %v", authErr)
+		hintOnAuthError(ctx, w, "registry.example.com", authErr)
+
+		assert.Empty(t, outBuf.String())
+		assert.Contains(t, errBuf.String(), "Hint: run 'scafctl auth login custom-idp' to authenticate.")
+		assert.Equal(t, 1, strings.Count(errBuf.String(), "Hint:"), "equivalent auth login hint must not be emitted twice")
+	})
+
+	t.Run("shared-host catalogs retain selected profile through CLI remote construction", func(t *testing.T) {
+		t.Parallel()
+		sharedCfg := &appconfig.Config{
+			Catalogs: []appconfig.CatalogConfig{
+				{Name: "team-a", URL: "oci://ghcr.io/team-a", AuthProvider: "github@team-a"},
+				{Name: "team-b", URL: "oci://ghcr.io/team-b", AuthProvider: "github@team-b"},
+			},
+		}
+		catURL, err := url.Parse("https://ghcr.io/v2/_catalog")
+		require.NoError(t, err)
+		cat401 := &errcode.ErrorResponse{StatusCode: http.StatusUnauthorized, URL: catURL}
+
+		authReg := auth.NewRegistry()
+		require.NoError(t, authReg.Register(auth.NewMockHandler("github")))
+
+		ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
+		params := settings.NewCliParams()
+		params.NoColor = true
+		w := writer.New(ioStreams, params, writer.WithErrorFormatter(
+			errfmt.NewFormatter(sharedCfg, errfmt.WithSelectedCatalog("team-b")),
+		))
+		ctx := auth.WithRegistry(appconfig.WithConfig(writer.WithWriter(context.Background(), w), sharedCfg), authReg)
+
+		remoteCatalog, err := newRemoteCatalog(ctx, "team-b", false, "ghcr.io", "team-b")
+		require.NoError(t, err)
+		require.Equal(t, "github", remoteCatalog.AuthHandlerName())
+
+		w.Errorf("failed to list remote artifacts: %v", cat401)
+		hintOnCatalogAuthError(ctx, w, "ghcr.io", "team-b", remoteCatalog.AuthHandlerName(), cat401)
+
+		assert.Empty(t, outBuf.String())
+		assert.Contains(t, errBuf.String(), "Hint: run 'scafctl auth login github --auth-profile team-b' to authenticate.")
+		assert.NotContains(t, errBuf.String(), "team-a", "must never suggest team-a's profile when team-b is selected")
+		assert.NotContains(t, errBuf.String(), "scafctl auth login github'", "unqualified handler name from RemoteCatalog must not add a default-profile login hint")
+		assert.Equal(t, 1, strings.Count(errBuf.String(), "Hint:"))
+
+		// Also verify standalone hint emission without prior formatter hint preserves @team-b.
+		plainStreams, _, plainErrBuf := terminal.NewTestIOStreams()
+		plainWriter := writer.New(plainStreams, params)
+		plainCtx := auth.WithRegistry(appconfig.WithConfig(writer.WithWriter(context.Background(), plainWriter), sharedCfg), authReg)
+		hintOnCatalogAuthError(plainCtx, plainWriter, "ghcr.io", "team-b", remoteCatalog.AuthHandlerName(), cat401)
+		assert.Contains(t, plainErrBuf.String(), "Hint: run 'scafctl auth login github --auth-profile team-b' to authenticate (credentials are bridged to ghcr.io automatically)")
+		assert.NotContains(t, plainErrBuf.String(), "scafctl auth login github'")
+
+		// Request-level --auth-profile / env override ("ci") supersedes catalog @team-b in both formatter and contextual hints.
+		overrideStreams, _, overrideErrBuf := terminal.NewTestIOStreams()
+		overrideWriter := writer.New(overrideStreams, params, writer.WithErrorFormatter(
+			errfmt.NewFormatter(sharedCfg, errfmt.WithSelectedCatalog("team-b"), errfmt.WithAuthProfile("ci")),
+		))
+		overrideCtx := auth.WithGlobalProfile(auth.WithRegistry(appconfig.WithConfig(writer.WithWriter(context.Background(), overrideWriter), sharedCfg), authReg), "ci")
+		overrideWriter.Errorf("failed to list remote artifacts: %v", cat401)
+		hintOnCatalogAuthError(overrideCtx, overrideWriter, "ghcr.io", "team-b", remoteCatalog.AuthHandlerName(), cat401)
+		assert.Contains(t, overrideErrBuf.String(), "Hint: run 'scafctl auth login github --auth-profile ci' to authenticate.")
+		assert.NotContains(t, overrideErrBuf.String(), "team-b")
+		assert.Equal(t, 1, strings.Count(overrideErrBuf.String(), "Hint:"))
+
+		// Explicit built-in/default override ("default") preserves --auth-profile default instead of recommending team-b or an ambient env profile.
+		defaultStreams, _, defaultErrBuf := terminal.NewTestIOStreams()
+		defaultWriter := writer.New(defaultStreams, params, writer.WithErrorFormatter(
+			errfmt.NewFormatter(sharedCfg, errfmt.WithSelectedCatalog("team-b"), errfmt.WithAuthProfile("default")),
+		))
+		defaultCtx := auth.WithGlobalProfile(auth.WithRegistry(appconfig.WithConfig(writer.WithWriter(context.Background(), defaultWriter), sharedCfg), authReg), "default")
+		defaultWriter.Errorf("failed to list remote artifacts: %v", cat401)
+		hintOnCatalogAuthError(defaultCtx, defaultWriter, "ghcr.io", "team-b", remoteCatalog.AuthHandlerName(), cat401)
+		assert.Contains(t, defaultErrBuf.String(), "Hint: run 'scafctl auth login github --auth-profile default' to authenticate.")
+		assert.NotContains(t, defaultErrBuf.String(), "team-b")
+		assert.Equal(t, 1, strings.Count(defaultErrBuf.String(), "Hint:"))
+	})
 }
 
 func testIOStreams() *terminal.IOStreams {

@@ -168,7 +168,7 @@ func runRename(ctx context.Context, opts *renameOptions, kind string, rename ren
 // commands must surface their own messages.
 func fail(w *writer.Writer, code int, err error) error {
 	if w != nil {
-		w.Error(err.Error())
+		w.WriteError(err)
 	}
 	return exitcode.WithCode(err, code)
 }

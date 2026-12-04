@@ -76,6 +76,7 @@ import (
 	solprepare "github.com/oakwood-commons/scafctl/pkg/solution/prepare"
 	"github.com/oakwood-commons/scafctl/pkg/telemetry"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/errfmt"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/output"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -348,6 +349,13 @@ type RootOptions struct {
 	// DoctorChecks registers additional environment diagnostic checks executed by
 	// '<binary> doctor'. When empty, only the built-in diagnostic categories run.
 	DoctorChecks []doctor.Check
+
+	// ErrorFormatter overrides the default CLI error presenter (errfmt.Format)
+	// used by writer.Writer and Execute when rendering errors on stderr. When
+	// nil, errfmt.Format (registered by RegisterDefaults) is used, deduplicating
+	// redundant outer wrapper prefixes unless --debug is active and appending
+	// actionable Hint: sublines using the configured BinaryName and Use prefix.
+	ErrorFormatter writer.ErrorFormatter
 }
 
 // NewRootOptions returns a RootOptions with production defaults
@@ -434,6 +442,9 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 	var writerOpts []writer.Option
 	if opts.ExitFunc != nil {
 		writerOpts = append(writerOpts, writer.WithExitFunc(opts.ExitFunc))
+	}
+	if opts.ErrorFormatter != nil {
+		writerOpts = append(writerOpts, writer.WithErrorFormatter(opts.ErrorFormatter))
 	}
 
 	// cleanup is assigned after cCmd to capture per-invocation state.
@@ -688,19 +699,32 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 
 			lgr := logger.NewWithOptions(logOpts)
 
+			ctx := execCmd.Context()
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			rawAuthProfile := rawAuthProfileOverride(execCmd, authProfileFlag, envPrefix)
+
 			// Create centralized writer and input, then attach to context.
 			// Uses the same ioStreams instance passed to subcommand constructors.
 			// When the active subcommand emits a structured or machine-consumed
 			// document on stdout, route human status lines to stderr so stdout stays pure.
 			runWriterOpts := slices.Clone(writerOpts)
+			if opts.ErrorFormatter == nil {
+				selectedCat := selectedCatalogFlag(execCmd)
+				runWriterOpts = append(runWriterOpts, writer.WithErrorFormatter(func(err error, binaryPrefix string, debug bool) writer.FormattedError {
+					hintProfile := effectiveCommandAuthProfile(execCmd.Context(), execCmd, authProfileFlag, envPrefix)
+					return errfmt.NewFormatter(
+						cfg,
+						errfmt.WithSelectedCatalog(selectedCat),
+						errfmt.WithAuthProfile(hintProfile),
+					)(err, binaryPrefix, debug)
+				}))
+			}
 			if shouldRouteHumanToStderr(execCmd) {
 				runWriterOpts = append(runWriterOpts, writer.WithHumanToStderr())
 			}
 			w := writer.New(ioStreams, cliParams, runWriterOpts...)
-			ctx := execCmd.Context()
-			if ctx == nil {
-				ctx = context.Background()
-			}
 			in := input.New(ioStreams, cliParams).WithContext(ctx)
 			ctx = paths.WithAppName(ctx, binaryName)
 			ctx = settings.IntoContext(ctx, cliParams)
@@ -732,7 +756,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			if cwdFlag != "" {
 				absCwd, cwdErr := provider.ValidateDirectory(cwdFlag)
 				if cwdErr != nil {
-					w.ErrorWithExit(fmt.Sprintf("--cwd: %v", cwdErr))
+					w.ErrorWithExitf("--cwd: %v", cwdErr)
 					return
 				}
 				ctx = provider.WithWorkingDirectory(ctx, absCwd)
@@ -764,7 +788,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			// the process-global functions.
 			if len(opts.GoTemplateFuncs) > 0 && !opts.goTemplateFuncsRegistered {
 				if funcErr := gotmpl.RegisterFuncs(opts.GoTemplateFuncs); funcErr != nil {
-					w.ErrorWithExit(fmt.Sprintf("register Go template functions: %v", funcErr))
+					w.ErrorWithExitf("register Go template functions: %v", funcErr)
 					return
 				}
 				opts.goTemplateFuncsRegistered = true
@@ -931,17 +955,11 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 
 			// ── Resolve global auth profile ──
 			// Precedence: --auth-profile flag > env var > (per-handler config is resolved later)
-			rawAuthProfile := authProfileFlag
-			if !execCmd.Flags().Changed("auth-profile") {
-				if envProfile := os.Getenv(envPrefix + "_AUTH_PROFILE"); envProfile != "" {
-					rawAuthProfile = envProfile
-				}
-			}
 			if rawAuthProfile != "" {
 				normalized := auth.NormalizeProfileName(rawAuthProfile)
 				if normalized != "" {
 					if profileErr := auth.ValidateProfileName(normalized); profileErr != nil {
-						w.ErrorWithExit(fmt.Sprintf("invalid --auth-profile value: %v", profileErr))
+						w.ErrorWithExitf("invalid --auth-profile value: %v", profileErr)
 						return
 					}
 				}
@@ -1143,7 +1161,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 				err := output.ValidateCommands(args)
 				if err != nil {
 					cleanup()
-					w.ErrorWithExit(err.Error())
+					w.WriteErrorWithExit(err)
 					return
 				}
 			}
@@ -1162,7 +1180,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			if opts.PreRunHook != nil {
 				if hookErr := opts.PreRunHook(execCmd, args); hookErr != nil {
 					cleanup()
-					w.ErrorWithExit(hookErr.Error())
+					w.WriteErrorWithExit(hookErr)
 					return
 				}
 			}
