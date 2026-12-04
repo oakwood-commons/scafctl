@@ -14,6 +14,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -124,6 +125,16 @@ func (o *CELOptions) Run(ctx context.Context) error {
 	if err != nil {
 		w.Errorf("failed to parse variables: %v", err)
 		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+	if vars == nil {
+		vars = make(map[string]any)
+	}
+	if _, exists := vars[celexp.VarRequest]; !exists {
+		var fallback map[string]any
+		if m, ok := rootData.(map[string]any); ok {
+			fallback = m
+		}
+		vars[celexp.VarRequest] = spec.ResolveRequestMetadata(ctx, fallback)
 	}
 
 	// Evaluate the expression

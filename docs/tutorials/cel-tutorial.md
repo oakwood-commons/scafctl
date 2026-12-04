@@ -207,6 +207,8 @@ workflow:
 | `__item` | forEach loops | Current iteration item |
 | `__index` | forEach loops | Current iteration index (0-based) |
 | `__actions` | Action phase | Results from completed actions |
+| `__cwd` | Resolver and action phases | Caller's invoking working directory (empty in API mode) |
+| `__request` | Resolver, action, and eval contexts | Sanitized inbound API caller metadata (`authenticated: false` in CLI mode) |
 
 ## Language Basics
 

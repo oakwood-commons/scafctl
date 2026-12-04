@@ -6,6 +6,7 @@ package endpoints
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -13,6 +14,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/api"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 )
 
@@ -56,14 +58,17 @@ func RegisterEvalEndpoints(humaAPI huma.API, hctx *api.HandlerContext, prefix st
 		Method:      http.MethodPost,
 		Path:        fmt.Sprintf("%s/eval/cel", prefix),
 		Summary:     "Evaluate a CEL expression",
-		Description: "Evaluates a CEL expression with optional data context.",
+		Description: "Evaluates a CEL expression with optional data context and sanitized inbound __request caller metadata.",
 		Tags:        []string{"Eval"},
 	}, hctx, http.StatusOK), func(ctx context.Context, input *CELEvalRequest) (*CELEvalResponse, error) {
 		if input.Body.Expression == "" {
 			return nil, huma.NewError(http.StatusBadRequest, "expression is required")
 		}
 
-		result, err := celexp.EvaluateExpression(ctx, input.Body.Expression, input.Body.Data, nil,
+		additionalVars := map[string]any{
+			celexp.VarRequest: provider.RequestMetadataOrDefault(ctx),
+		}
+		result, err := celexp.EvaluateExpression(ctx, input.Body.Expression, input.Body.Data, additionalVars,
 			celexp.WithCostLimit(settings.DefaultAPIEvalCostLimit))
 		if err != nil {
 			return nil, huma.NewError(http.StatusBadRequest, fmt.Sprintf("CEL evaluation failed: %v", err))
@@ -80,7 +85,7 @@ func RegisterEvalEndpoints(humaAPI huma.API, hctx *api.HandlerContext, prefix st
 		Method:      http.MethodPost,
 		Path:        fmt.Sprintf("%s/eval/template", prefix),
 		Summary:     "Evaluate a Go template",
-		Description: "Renders a Go template with optional data context.",
+		Description: "Renders a Go template with optional data context and sanitized inbound .__request caller metadata.",
 		Tags:        []string{"Eval"},
 	}, hctx, http.StatusOK), func(ctx context.Context, input *TemplateEvalRequest) (*TemplateEvalResponse, error) {
 		if input.Body.Template == "" {
@@ -95,10 +100,18 @@ func RegisterEvalEndpoints(humaAPI huma.API, hctx *api.HandlerContext, prefix st
 		evalCtx, cancel := context.WithTimeout(ctx, settings.DefaultAPIEvalTimeout)
 		defer cancel()
 
+		var templateData map[string]any
+		if input.Body.Data != nil {
+			templateData = maps.Clone(input.Body.Data)
+		} else {
+			templateData = make(map[string]any)
+		}
+		templateData[celexp.VarRequest] = provider.RequestMetadataOrDefault(ctx)
+
 		result, err := gotmpl.Execute(evalCtx, gotmpl.TemplateOptions{
 			Content:    input.Body.Template,
 			Name:       name,
-			Data:       input.Body.Data,
+			Data:       templateData,
 			MissingKey: gotmpl.MissingKeyOption(input.Body.MissingKey),
 		})
 		if err != nil {

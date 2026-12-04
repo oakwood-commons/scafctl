@@ -465,3 +465,38 @@ func TestValidationProvider_Execute_CwdVariable(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "expected prefix /caller/repo")
 }
+
+func TestValidationProvider_Execute_RequestVariable(t *testing.T) {
+	t.Parallel()
+	p := NewValidationProvider()
+
+	// Default CLI mode: __request.authenticated is false.
+	out, err := p.Execute(context.Background(), map[string]any{
+		"value":      "local-val",
+		"expression": "!__request.authenticated",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, out)
+
+	// Authenticated API mode: failWhen and error messages (expr + tmpl) access __request.
+	reqMeta := provider.DefaultCLIRequestMap()
+	reqMeta["authenticated"] = true
+	reqMeta["callerType"] = "app"
+	apiCtx := provider.WithRequestMetadata(context.Background(), reqMeta)
+
+	_, err = p.Execute(apiCtx, map[string]any{
+		"value":    "user-only-op",
+		"failWhen": `__request.callerType != "user"`,
+		"message":  `expr: "caller " + __request.callerType + " denied"`,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "caller app denied")
+
+	_, err = p.Execute(apiCtx, map[string]any{
+		"value":    "user-only-op",
+		"failWhen": `__request.callerType != "user"`,
+		"message":  "tmpl: denied caller {{ .__request.callerType }}",
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "denied caller app")
+}

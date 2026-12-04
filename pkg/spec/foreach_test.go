@@ -73,7 +73,7 @@ func TestForEachClause_ValidateAliases(t *testing.T) {
 	assert.NoError(t, (&ForEachClause{Item: "region", Index: "idx"}).ValidateAliases())
 	assert.NoError(t, (&ForEachClause{Item: "__region", Index: "__idx"}).ValidateAliases())
 
-	for _, reserved := range []string{"__cwd", "__item", "__index", "__self", "__actions", "__error", "__plan", "__execution", "__result", "_"} {
+	for _, reserved := range []string{"__cwd", "__item", "__index", "__self", "__actions", "__error", "__plan", "__execution", "__request", "__result", "_"} {
 		errItem := (&ForEachClause{Item: reserved}).ValidateAliases()
 		assert.ErrorContains(t, errItem, reserved)
 

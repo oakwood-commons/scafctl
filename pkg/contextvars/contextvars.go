@@ -3,8 +3,8 @@
 
 // Package contextvars provides a registry of the special "context variables"
 // injected into scafctl CEL and Go-template evaluation (e.g. _, __self, __item,
-// __plan, __execution, __actions, __cwd, __params, __error, and the Go-template
-// __file* path parts).
+// __plan, __execution, __actions, __cwd, __request, __params, __error, and the
+// Go-template __file* path parts).
 //
 // No other tool in scafctl enumerates these injected variables or the phase in
 // which each is available: list_cel_functions returns functions, and the
@@ -166,6 +166,13 @@ var builtinVariables = []ContextVariable{
 		Phases:      []string{PhaseResolve, PhaseTransform, PhaseValidate, PhaseForEach, PhaseAction},
 		Description: "The caller's original invoking working directory, captured before any bundle extraction or directory switch. Available across resolver phases (resolve, transform, validate, forEach) and actions in both CEL (__cwd) and Go templates ({{ .__cwd }}). Useful when a packaged catalog solution's resolver inspects the caller's repository or files while bundled asset paths continue resolving against the extracted bundle directory, or when --output-dir redirects action output. Empty when running on the multi-tenant API server.",
 		Example:     "__cwd + \"/dist\"",
+	},
+	{
+		Name:        celexp.VarRequest, // "__request"
+		Languages:   langBoth,
+		Phases:      []string{PhaseResolve, PhaseTransform, PhaseValidate, PhaseForEach, PhaseAction, PhaseError},
+		Description: "Sanitized inbound HTTP request metadata when running under the API server (scafctl serve), with a portable CLI/unauthenticated default so expressions work identically across CLI and server modes. Exposes .authenticated (bool), .callerType (\"user\", \"app\", or \"\"), .method, .path, .requestId, .clientIp, .headers (lowercase map of headers explicitly listed in apiServer.requestContext.allowedHeaders; sensitive headers are always blocked), and .claims (verified OIDC claims: sub, tid, oid, idtyp, iss, aud, groups, roles, exp, provider, plus email/name only when apiServer.requestContext.includePII is true). In CLI and unauthenticated API calls, .authenticated is false, string fields are empty, and .headers/.claims are non-nil empty maps.",
+		Example:     "__request.authenticated && __request.callerType == \"user\"",
 	},
 	{
 		Name:        celexp.VarParams, // "__params"

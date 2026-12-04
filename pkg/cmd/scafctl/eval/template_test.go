@@ -185,3 +185,13 @@ func BenchmarkCommandTemplate(b *testing.B) {
 		CommandTemplate(cliParams, ioStreams, "scafctl/eval")
 	}
 }
+
+func TestCommandTemplate_RequestMetadataBinding(t *testing.T) {
+	cliParams := settings.NewCliParams()
+	ioStreams, out, _ := terminal.NewTestIOStreams()
+
+	cmd := CommandTemplate(cliParams, ioStreams, "scafctl/eval")
+	cmd.SetArgs([]string{"-t", `{{ if .__request.authenticated }}api{{ else }}cli-tmpl{{ end }}`, "-o", "json"})
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, out.String(), `"output": "cli-tmpl"`)
+}

@@ -4,8 +4,10 @@
 package celeval
 
 import (
+	"context"
 	"testing"
 
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -96,4 +98,23 @@ func TestCelFunc(t *testing.T) {
 	assert.NotEmpty(t, f.Description)
 	assert.NotEmpty(t, f.Examples)
 	assert.Contains(t, f.Func, "cel")
+
+	// Default CLI context binds __request.authenticated = false.
+	gotDefault, err := Cel(`__request.authenticated ? "auth" : "cli"`, map[string]any{"x": 1})
+	require.NoError(t, err)
+	assert.Equal(t, "cli", gotDefault)
+
+	// Context-bound cel function forwards WithRequestMetadata and strips __request from _.
+	apiCtx := spec.WithRequestMetadata(context.Background(), map[string]any{
+		"authenticated": true,
+		"callerType":    "app",
+	})
+	fnMap := CelFuncWithContext(apiCtx)
+	celFn := fnMap["cel"].(func(string, any) (any, error))
+	gotAPI, err := celFn(`__request.callerType + ":" + string(!("__request" in _))`, map[string]any{
+		"env":       "prod",
+		"__request": map[string]any{"callerType": "stale"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "app:true", gotAPI)
 }

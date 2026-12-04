@@ -18,6 +18,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
@@ -1349,9 +1350,12 @@ func (p *FileProvider) renderOutputPath(ctx context.Context, outputPathTmpl, fil
 	data := make(map[string]any)
 
 	// Inject resolver context first so __file* variables take precedence.
-	if resolverData, ok := provider.ResolverContextFromContext(ctx); ok && resolverData != nil {
-		maps.Copy(data, resolverData)
+	var resolverData map[string]any
+	if rd, ok := provider.ResolverContextFromContext(ctx); ok && rd != nil {
+		resolverData = rd
+		maps.Copy(data, rd)
 	}
+	data[celexp.VarRequest] = provider.ResolveRequestMetadata(ctx, resolverData)
 
 	data["__filePath"] = filepath.ToSlash(filePath)
 	data["__fileName"] = fileName

@@ -6,6 +6,7 @@ package validationprovider
 import (
 	"context"
 	"fmt"
+	"maps"
 	"regexp"
 	"strings"
 
@@ -251,8 +252,14 @@ func (p *ValidationProvider) Execute(ctx context.Context, input any) (*provider.
 		if cwd, ok := resolverData[celexp.VarCwd]; ok {
 			additionalVars[celexp.VarCwd] = cwd
 		}
+		additionalVars[celexp.VarRequest] = provider.ResolveRequestMetadata(ctx, resolverData)
+		evalData := resolverData
+		if _, hasReq := resolverData[celexp.VarRequest]; hasReq {
+			evalData = maps.Clone(resolverData)
+			delete(evalData, celexp.VarRequest)
+		}
 		// Use EvaluateExpression with resolver data under _ and value as __self
-		result, err := celexp.EvaluateExpression(ctx, celExpr, resolverData, additionalVars)
+		result, err := celexp.EvaluateExpression(ctx, celExpr, evalData, additionalVars)
 		if err != nil {
 			fieldName := "expression"
 			if invertResult {
@@ -315,7 +322,13 @@ func resolveMessage(ctx context.Context, message string, resolverData map[string
 		if cwd, ok := resolverData[celexp.VarCwd]; ok {
 			additionalVars[celexp.VarCwd] = cwd
 		}
-		result, err := celexp.EvaluateExpression(ctx, strings.TrimSpace(expr), resolverData, additionalVars)
+		additionalVars[celexp.VarRequest] = provider.ResolveRequestMetadata(ctx, resolverData)
+		evalData := resolverData
+		if _, hasReq := resolverData[celexp.VarRequest]; hasReq {
+			evalData = maps.Clone(resolverData)
+			delete(evalData, celexp.VarRequest)
+		}
+		result, err := celexp.EvaluateExpression(ctx, strings.TrimSpace(expr), evalData, additionalVars)
 		if err != nil {
 			logger.FromContext(ctx).V(1).Info("dynamic message evaluation failed, using raw message", "prefix", "expr", "error", err)
 			return strings.TrimPrefix(message, "expr:") // fall back to stripped message on error
@@ -331,6 +344,7 @@ func resolveMessage(ctx context.Context, message string, resolverData map[string
 		for k, v := range resolverData {
 			data[k] = v
 		}
+		data[celexp.VarRequest] = provider.ResolveRequestMetadata(ctx, resolverData)
 		data[celexp.VarSelf] = self
 		result, err := tmplSvc.Execute(ctx, gotmpl.TemplateOptions{
 			Content: strings.TrimSpace(tmplContent),

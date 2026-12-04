@@ -6,6 +6,7 @@ package action
 import (
 	"context"
 	"fmt"
+	"maps"
 
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
@@ -98,7 +99,9 @@ func (d *DeferredValue) Evaluate(ctx context.Context, resolverData, additionalVa
 	}
 
 	if d.OriginalExpr != "" {
-		result, err := celexp.EvaluateExpression(ctx, d.OriginalExpr, resolverData, additionalVars)
+		evalVars := ensureActionRequestVar(ctx, resolverData, additionalVars)
+		evalData := stripInternalRequestVar(resolverData)
+		result, err := celexp.EvaluateExpression(ctx, d.OriginalExpr, evalData, evalVars)
 		if err != nil {
 			return nil, fmt.Errorf("failed to evaluate deferred expression: %w", err)
 		}
@@ -106,7 +109,7 @@ func (d *DeferredValue) Evaluate(ctx context.Context, resolverData, additionalVa
 	}
 
 	if d.OriginalTmpl != "" {
-		templateData := mergeTemplateActionData(resolverData, additionalVars, d.IterCtx)
+		templateData := mergeTemplateActionData(ctx, resolverData, additionalVars, d.IterCtx)
 		result, err := gotmpl.Execute(ctx, gotmpl.TemplateOptions{
 			Content:    d.OriginalTmpl,
 			Data:       templateData,
@@ -121,34 +124,60 @@ func (d *DeferredValue) Evaluate(ctx context.Context, resolverData, additionalVa
 	return nil, fmt.Errorf("deferred value has no expression or template")
 }
 
-func mergeCELActionVars(additionalVars map[string]any, iterCtx *spec.IterationContext) map[string]any {
-	if iterCtx == nil && len(additionalVars) == 0 {
-		return nil
+func ensureActionRequestVar(ctx context.Context, resolverData, additionalVars map[string]any) map[string]any {
+	if existing, ok := additionalVars[celexp.VarRequest].(map[string]any); ok && existing != nil {
+		return additionalVars
 	}
-	merged := make(map[string]any, len(additionalVars)+4)
-	for k, v := range additionalVars {
-		merged[k] = v
+	var out map[string]any
+	if additionalVars != nil {
+		out = maps.Clone(additionalVars)
+	} else {
+		out = make(map[string]any)
 	}
-	if iterCtx != nil {
-		merged[celexp.VarItem] = iterCtx.Item
-		merged[celexp.VarIndex] = iterCtx.Index
-		if iterCtx.ItemAlias != "" {
-			merged[iterCtx.ItemAlias] = iterCtx.Item
-		}
-		if iterCtx.IndexAlias != "" {
-			merged[iterCtx.IndexAlias] = iterCtx.Index
-		}
+	out[celexp.VarRequest] = spec.ResolveRequestMetadata(ctx, resolverData)
+	return out
+}
+
+func stripInternalRequestVar(resolverData map[string]any) map[string]any {
+	if _, hasReq := resolverData[celexp.VarRequest]; !hasReq {
+		return resolverData
+	}
+	cleaned := maps.Clone(resolverData)
+	delete(cleaned, celexp.VarRequest)
+	return cleaned
+}
+
+func mergeCELActionVars(ctx context.Context, resolverData, additionalVars map[string]any, iterCtx *spec.IterationContext) map[string]any {
+	baseVars := ensureActionRequestVar(ctx, resolverData, additionalVars)
+	if iterCtx == nil {
+		return baseVars
+	}
+	merged := maps.Clone(baseVars)
+	merged[celexp.VarItem] = iterCtx.Item
+	merged[celexp.VarIndex] = iterCtx.Index
+	if iterCtx.ItemAlias != "" {
+		merged[iterCtx.ItemAlias] = iterCtx.Item
+	}
+	if iterCtx.IndexAlias != "" {
+		merged[iterCtx.IndexAlias] = iterCtx.Index
 	}
 	return merged
 }
 
-func mergeTemplateActionData(resolverData, additionalVars map[string]any, iterCtx *spec.IterationContext) map[string]any {
-	templateData := make(map[string]any, len(resolverData)+len(additionalVars)+4)
-	for k, v := range resolverData {
-		templateData[k] = v
+func mergeTemplateActionData(ctx context.Context, resolverData, additionalVars map[string]any, iterCtx *spec.IterationContext) map[string]any {
+	var templateData map[string]any
+	if resolverData != nil {
+		templateData = maps.Clone(resolverData)
+	} else {
+		templateData = make(map[string]any)
 	}
 	for k, v := range additionalVars {
 		templateData[k] = v
+	}
+	if existing, ok := additionalVars[celexp.VarRequest].(map[string]any); ok && existing != nil {
+		templateData[celexp.VarRequest] = spec.CloneRequestMetadata(existing)
+	} else {
+		templateData[celexp.VarRequest] = spec.ResolveRequestMetadata(ctx, resolverData)
 	}
 	if iterCtx != nil {
 		templateData["__item"] = iterCtx.Item
@@ -164,7 +193,7 @@ func mergeTemplateActionData(resolverData, additionalVars map[string]any, iterCt
 }
 
 // evaluateValueRefWithActionVars resolves vr with full access to resolverData,
-// action-level variables (__actions, aliases, __cwd, __execution), forEach
+// action-level variables (__actions, aliases, __cwd, __request, __execution), forEach
 // iteration variables, and CredentialResolver (scrt:/tkn:) at any nesting depth.
 func evaluateValueRefWithActionVars(
 	ctx context.Context,
@@ -180,8 +209,9 @@ func evaluateValueRefWithActionVars(
 	}
 
 	if vr.Expr != nil {
-		mergedVars := mergeCELActionVars(additionalVars, iterCtx)
-		result, err := celexp.EvaluateExpression(ctx, string(*vr.Expr), resolverData, mergedVars)
+		mergedVars := mergeCELActionVars(ctx, resolverData, additionalVars, iterCtx)
+		evalData := stripInternalRequestVar(resolverData)
+		result, err := celexp.EvaluateExpression(ctx, string(*vr.Expr), evalData, mergedVars)
 		if err != nil {
 			return nil, fmt.Errorf("failed to evaluate deferred expression: %w", err)
 		}
@@ -189,7 +219,7 @@ func evaluateValueRefWithActionVars(
 	}
 
 	if vr.Tmpl != nil {
-		templateData := mergeTemplateActionData(resolverData, additionalVars, iterCtx)
+		templateData := mergeTemplateActionData(ctx, resolverData, additionalVars, iterCtx)
 		result, err := gotmpl.Execute(ctx, gotmpl.TemplateOptions{
 			Content:    string(*vr.Tmpl),
 			Data:       templateData,

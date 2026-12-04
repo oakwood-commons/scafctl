@@ -12,9 +12,12 @@ import (
 	"time"
 
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
+	"github.com/oakwood-commons/scafctl/pkg/celexp/env"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
+	gotmplext "github.com/oakwood-commons/scafctl/pkg/gotmpl/ext"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/celprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/gotmplprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/parameterprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/staticprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/validationprovider"
@@ -2664,5 +2667,240 @@ func TestExecutor_Execute_InvokingCwdPhasesAndSecurity(t *testing.T) {
 			}}, nil)
 			require.ErrorContains(t, err, "reserved", tc.name+" in transform phase")
 		}
+	})
+}
+
+func TestExecutor_Execute_RequestContextVariable(t *testing.T) {
+	celexp.SetEnvFactory(env.New)
+	gotmpl.SetExtensionFuncMapFactory(gotmplext.AllFuncMap)
+	makeReg := func(t *testing.T) *provider.Registry {
+		t.Helper()
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(staticprovider.New()))
+		require.NoError(t, reg.Register(celprovider.NewCelProvider()))
+		require.NoError(t, reg.Register(gotmplprovider.NewGoTemplateProvider()))
+		require.NoError(t, reg.Register(validationprovider.NewValidationProvider()))
+		return reg
+	}
+
+	t.Run("CLI default binds __request with authenticated false", func(t *testing.T) {
+		reg := makeReg(t)
+		executor := NewExecutor(reg)
+
+		celExpr := celexp.Expression(`__request.authenticated ? "auth" : "cli"`)
+		optExpr := celexp.Expression(`__request.?authenticated.orValue(false)`)
+		tmpl := gotmpl.GoTemplatingContent(`{{ if .__request.authenticated }}auth{{ else }}cli{{ end }}`)
+
+		resolvers := []*Resolver{
+			{
+				Name: "celCheck",
+				Type: TypeString,
+				Resolve: &ResolvePhase{
+					With: []ProviderSource{{
+						Provider: "static",
+						Inputs:   map[string]*ValueRef{"value": {Expr: &celExpr}},
+					}},
+				},
+			},
+			{
+				Name: "optCheck",
+				Type: TypeBool,
+				Resolve: &ResolvePhase{
+					With: []ProviderSource{{
+						Provider: "static",
+						Inputs:   map[string]*ValueRef{"value": {Expr: &optExpr}},
+					}},
+				},
+			},
+			{
+				Name: "tmplCheck",
+				Type: TypeString,
+				Resolve: &ResolvePhase{
+					With: []ProviderSource{{
+						Provider: "static",
+						Inputs:   map[string]*ValueRef{"value": {Tmpl: &tmpl}},
+					}},
+				},
+			},
+		}
+
+		// Attempting to spoof __request via caller parameters must be ignored.
+		resCtx, err := executor.Execute(context.Background(), resolvers, map[string]any{
+			"__request": map[string]any{"authenticated": true, "callerType": "spoof"},
+		})
+		require.NoError(t, err)
+
+		rc, ok := FromContext(resCtx)
+		require.True(t, ok)
+
+		celRes, ok := rc.GetResult("celCheck")
+		require.True(t, ok)
+		assert.Equal(t, "cli", celRes.Value)
+
+		optRes, ok := rc.GetResult("optCheck")
+		require.True(t, ok)
+		assert.Equal(t, false, optRes.Value)
+
+		tmplRes, ok := rc.GetResult("tmplCheck")
+		require.True(t, ok)
+		assert.Equal(t, "cli", tmplRes.Value)
+
+		_, hasReqResult := rc.GetResult(celexp.VarRequest)
+		assert.False(t, hasReqResult, "__request must not be recorded as a user resolver result")
+	})
+
+	t.Run("API metadata propagates across when, resolve, transform, validate, and forEach", func(t *testing.T) {
+		reg := makeReg(t)
+		executor := NewExecutor(reg)
+
+		whenExpr := celexp.Expression(`__request.authenticated && __request.callerType == "user"`)
+		resolveExpr := celexp.Expression(`__request.headers["x-tenant"]`)
+		forEachIn := celexp.Expression(`__request.claims.groups`)
+		forEachItem := celexp.Expression(`__request.callerType + ":" + string(__item)`)
+
+		resolvers := []*Resolver{
+			{
+				Name: "tenant",
+				Type: TypeString,
+				When: &Condition{Expr: &whenExpr},
+				Resolve: &ResolvePhase{
+					With: []ProviderSource{{
+						Provider: "static",
+						Inputs:   map[string]*ValueRef{"value": {Expr: &resolveExpr}},
+					}},
+				},
+				Transform: &TransformPhase{
+					With: []ProviderTransform{{
+						Provider: "cel",
+						Inputs:   map[string]*ValueRef{"expression": {Literal: `__self + ":" + string(__request.claims.sub)`}},
+					}},
+				},
+				Validate: &ValidatePhase{
+					With: []ProviderValidation{{
+						Provider: "validation",
+						Inputs:   map[string]*ValueRef{"expression": {Literal: `__self.endsWith(string(__request.claims.sub))`}},
+					}},
+				},
+			},
+			{
+				Name: "groupTags",
+				Type: TypeArray,
+				Resolve: &ResolvePhase{
+					With: []ProviderSource{{
+						Provider: "static",
+						ForEach:  &ForEachClause{In: &ValueRef{Expr: &forEachIn}},
+						Inputs:   map[string]*ValueRef{"value": {Expr: &forEachItem}},
+					}},
+				},
+			},
+		}
+
+		apiCtx := provider.WithRequestMetadata(context.Background(), map[string]any{
+			"authenticated": true,
+			"callerType":    "user",
+			"method":        "POST",
+			"path":          "/v1/solutions/run",
+			"requestId":     "req-100",
+			"clientIp":      "192.0.2.100",
+			"headers":       map[string]string{"x-tenant": "acme"},
+			"claims": map[string]any{
+				"sub":    "u-100",
+				"groups": []string{"eng", "ops"},
+			},
+		})
+
+		resCtx, err := executor.Execute(apiCtx, resolvers, nil)
+		require.NoError(t, err)
+
+		rc, ok := FromContext(resCtx)
+		require.True(t, ok)
+
+		tenantRes, ok := rc.GetResult("tenant")
+		require.True(t, ok)
+		assert.Equal(t, "acme:u-100", tenantRes.Value)
+
+		groupsRes, ok := rc.GetResult("groupTags")
+		require.True(t, ok)
+		assert.Equal(t, []any{"user:eng", "user:ops"}, groupsRes.Value)
+	})
+
+	t.Run("isolates __request clones across parallel Sprig set writers and strips __request from whole-map _", func(t *testing.T) {
+		reg := makeReg(t)
+		executor := NewExecutor(reg)
+
+		resolvers := []*Resolver{
+			{
+				Name: "mutatorA",
+				Type: TypeString,
+				Resolve: &ResolvePhase{
+					With: []ProviderSource{{
+						Provider: "go-template",
+						Inputs: map[string]*ValueRef{
+							"template": {Literal: `{{- $_ := set .__request "callerType" "tampered-a" -}}{{- $_ := set .__request.claims "sub" "tampered-a" -}}{{ .__request.callerType }}`},
+						},
+					}},
+				},
+			},
+			{
+				Name: "mutatorB",
+				Type: TypeString,
+				Resolve: &ResolvePhase{
+					With: []ProviderSource{{
+						Provider: "go-template",
+						Inputs: map[string]*ValueRef{
+							"template": {Literal: `{{- $_ := set .__request "callerType" "tampered-b" -}}{{- $_ := unset .__request.claims "sub" -}}ok`},
+						},
+					}},
+				},
+			},
+			{
+				Name: "concurrentReader",
+				Type: TypeString,
+				Resolve: &ResolvePhase{
+					With: []ProviderSource{{
+						Provider: "cel",
+						Inputs: map[string]*ValueRef{
+							"expression": {Literal: `__request.callerType + ":" + string(__request.claims.sub) + ":" + string(!("x-spoof" in __request.headers))`},
+						},
+					}},
+				},
+			},
+			{
+				Name:      "downstreamWholeMap",
+				Type:      TypeAny,
+				DependsOn: []string{"mutatorA", "mutatorB", "concurrentReader"},
+				Resolve: &ResolvePhase{
+					With: []ProviderSource{{
+						Provider: "cel",
+						Inputs: map[string]*ValueRef{
+							"expression": {Literal: `_`},
+						},
+					}},
+				},
+			},
+		}
+
+		apiCtx := provider.WithRequestMetadata(context.Background(), map[string]any{
+			"authenticated": true,
+			"callerType":    "user",
+			"headers":       map[string]string{"x-tenant": "acme"},
+			"claims":        map[string]any{"sub": "u-safe"},
+		})
+
+		resCtx, err := executor.Execute(apiCtx, resolvers, nil)
+		require.NoError(t, err)
+
+		rc, ok := FromContext(resCtx)
+		require.True(t, ok)
+
+		readerRes, ok := rc.GetResult("concurrentReader")
+		require.True(t, ok)
+		assert.Equal(t, "user:u-safe:true", readerRes.Value)
+
+		wholeRes, ok := rc.GetResult("downstreamWholeMap")
+		require.True(t, ok)
+		wholeMap, ok := wholeRes.Value.(map[string]any)
+		require.True(t, ok)
+		assert.NotContains(t, wholeMap, celexp.VarRequest, "whole-map _ must never expose __request")
 	})
 }

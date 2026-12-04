@@ -77,6 +77,7 @@ func TestHandleListContextVariables(t *testing.T) {
 		assert.True(t, names["__execution"])
 		assert.True(t, names["__actions"])
 		assert.True(t, names["__cwd"])
+		assert.True(t, names["__request"])
 		assert.False(t, names["__plan"], "__plan is resolve-phase, not action")
 	})
 

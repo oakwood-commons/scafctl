@@ -1204,6 +1204,11 @@ func TestConditionReferencesActions(t *testing.T) {
 			wantResult: true,
 		},
 		{
+			name:       "references __request",
+			when:       &spec.Condition{Expr: graphCelExpr("__request.authenticated == true")},
+			wantResult: false,
+		},
+		{
 			name:       "references __execution",
 			when:       &spec.Condition{Expr: graphCelExpr("__execution.dryRun == true")},
 			wantResult: true,
@@ -1347,38 +1352,67 @@ func TestBuildGraph_WhenSkipped_MissingResolverKeyFallsThrough(t *testing.T) {
 }
 
 func TestBuildGraph_WhenSkipped_PreventsInputMaterializationError(t *testing.T) {
-	// This is the core bug scenario: action has a when condition referencing
-	// resolver data, AND inputs that also reference resolver data from a
-	// resolver that was skipped (so the key doesn't exist).
-	// Without the fix, this would fail with "no such key" during input materialization.
-	ctx := context.Background()
-	w := &Workflow{
-		Actions: map[string]*Action{
-			"deploy": {
-				Provider: "shell",
-				When:     &spec.Condition{Expr: graphCelExpr("_.should_deploy == true")},
-				Inputs: map[string]*spec.ValueRef{
-					// This references a key that doesn't exist in resolver data.
-					// Without early when-skip, this would cause a materialization error.
-					"command": graphExprRef("_.nonexistent_deploy_config"),
+	t.Run("resolver-gated action referencing skipped resolver", func(t *testing.T) {
+		// Action has a when condition referencing resolver data, AND inputs that
+		// reference resolver data from a resolver that was skipped (so the key doesn't exist).
+		// Early when-skip prevents failing with "no such key" during input materialization.
+		ctx := context.Background()
+		w := &Workflow{
+			Actions: map[string]*Action{
+				"deploy": {
+					Provider: "shell",
+					When:     &spec.Condition{Expr: graphCelExpr("_.should_deploy == true")},
+					Inputs: map[string]*spec.ValueRef{
+						"command": graphExprRef("_.nonexistent_deploy_config"),
+					},
 				},
 			},
-		},
-	}
+		}
 
-	// should_deploy is false → action should be pre-skipped
-	// nonexistent_deploy_config doesn't exist → would error without the fix
-	resolverData := map[string]any{
-		"should_deploy": false,
-	}
+		resolverData := map[string]any{
+			"should_deploy": false,
+		}
 
-	graph, err := BuildGraph(ctx, w, resolverData, nil)
-	require.NoError(t, err, "should not error when when-condition is false and inputs reference missing keys")
-	require.Contains(t, graph.Actions, "deploy")
+		graph, err := BuildGraph(ctx, w, resolverData, nil)
+		require.NoError(t, err, "should not error when when-condition is false and inputs reference missing keys")
+		require.Contains(t, graph.Actions, "deploy")
 
-	action := graph.Actions["deploy"]
-	assert.True(t, action.WhenSkipped)
-	assert.Empty(t, action.MaterializedInputs)
+		action := graph.Actions["deploy"]
+		assert.True(t, action.WhenSkipped)
+		assert.Empty(t, action.MaterializedInputs)
+	})
+
+	t.Run("request-gated action referencing skipped resolver in CLI mode", func(t *testing.T) {
+		w := &Workflow{
+			Actions: map[string]*Action{
+				"deploy": {
+					Provider: "shell",
+					When:     &spec.Condition{Expr: graphCelExpr("__request.authenticated")},
+					Inputs: map[string]*spec.ValueRef{
+						"config": rslvrRef("apiConfig"),
+					},
+				},
+			},
+		}
+
+		// CLI mode (default unauthenticated __request): apiConfig resolver was skipped so
+		// resolverData omits "apiConfig"; BuildGraph must pre-skip without materializing inputs.
+		cliGraph, err := BuildGraph(context.Background(), w, map[string]any{}, nil)
+		require.NoError(t, err, "should short-circuit input materialization when __request condition is false")
+		require.Contains(t, cliGraph.Actions, "deploy")
+		assert.True(t, cliGraph.Actions["deploy"].WhenSkipped)
+		assert.Empty(t, cliGraph.Actions["deploy"].MaterializedInputs)
+
+		// Authenticated API mode: condition evaluates true and apiConfig input materializes.
+		apiCtx := spec.WithRequestMetadata(context.Background(), map[string]any{
+			"authenticated": true,
+		})
+		apiGraph, err := BuildGraph(apiCtx, w, map[string]any{"apiConfig": "https://api.example.org"}, nil)
+		require.NoError(t, err)
+		require.Contains(t, apiGraph.Actions, "deploy")
+		assert.False(t, apiGraph.Actions["deploy"].WhenSkipped)
+		assert.Equal(t, "https://api.example.org", apiGraph.Actions["deploy"].MaterializedInputs["config"])
+	})
 }
 
 func TestBuildGraph_WhenSkipped_ForEachAction(t *testing.T) {

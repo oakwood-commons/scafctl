@@ -547,10 +547,12 @@ func SensitiveResolverNames(sol *solution.Solution, resolverCtx *resolver.Contex
 // SanitizeResolverDataForResponse builds a response-only copy of resolverData
 // suitable for REST API and MCP JSON responses without mutating resolverData
 // (so downstream action execution continues to receive raw sensitive values).
-// Every resolver marked sensitive: true in sol or flagged CredentialBacked in
-// resolverCtx has its entire value replaced with [REDACTED] regardless of Go
-// type (covering coerced ints, short strings, and byte slices), and remaining
-// entries are scrubbed against tracker.
+// Engine-injected __request metadata is stripped so inbound caller claims and
+// headers are never echoed back in resolverData. Every resolver marked
+// sensitive: true in sol or flagged CredentialBacked in resolverCtx has its
+// entire value replaced with [REDACTED] regardless of Go type (covering coerced
+// ints, short strings, and byte slices), and remaining entries are scrubbed
+// against tracker.
 func SanitizeResolverDataForResponse(
 	sol *solution.Solution,
 	resolverCtx *resolver.Context,
@@ -562,6 +564,9 @@ func SanitizeResolverDataForResponse(
 	}
 	out := make(map[string]any, len(resolverData))
 	for name, val := range resolverData {
+		if name == celexp.VarRequest {
+			continue
+		}
 		if sol != nil {
 			if r, ok := sol.Spec.Resolvers[name]; ok && r != nil && r.Sensitive {
 				out[name] = redact.RedactedPlaceholder

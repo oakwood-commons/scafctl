@@ -75,11 +75,11 @@ func (f *ForEachClause) EffectiveOnError() OnErrorBehavior {
 
 // IsReservedForEachAlias reports whether alias conflicts with an engine-owned
 // expression or template context variable ("_", "__cwd", "__self", "__item",
-// "__index", "__actions", "__error", "__plan", "__execution", or "__result").
+// "__index", "__actions", "__error", "__plan", "__execution", "__request", or "__result").
 // User-defined "__"-prefixed aliases (such as "__region") remain permitted.
 func IsReservedForEachAlias(alias string) bool {
 	switch alias {
-	case "_", "__cwd", "__self", "__item", "__index", "__actions", "__error", "__plan", "__execution", "__result":
+	case "_", "__cwd", "__self", "__item", "__index", "__actions", "__error", "__plan", "__execution", "__request", "__result":
 		return true
 	default:
 		return false

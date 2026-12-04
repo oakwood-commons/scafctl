@@ -48,6 +48,10 @@ apiServer:
     enabled: true
   tracing:
     enabled: true
+  requestContext:
+    allowedHeaders: []
+    includePII: false
+    trustProxy: false
 
 telemetry:
   endpoint: "otel-collector:4317"

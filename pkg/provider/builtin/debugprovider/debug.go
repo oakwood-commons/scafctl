@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"strings"
 
@@ -194,6 +195,7 @@ func (p *DebugProvider) Execute(ctx context.Context, input any) (*provider.Outpu
 		// Evaluate CEL expression to filter/transform data
 		// Resolver data is available under the '_' variable (e.g., _.user.name)
 		var additionalVars map[string]any
+		evalData := resolverData
 		if resolverData != nil {
 			for _, key := range []string{celexp.VarSelf, celexp.VarItem, celexp.VarIndex, celexp.VarPlan, celexp.VarCwd} {
 				if val, ok := resolverData[key]; ok {
@@ -202,6 +204,10 @@ func (p *DebugProvider) Execute(ctx context.Context, input any) (*provider.Outpu
 					}
 					additionalVars[key] = val
 				}
+			}
+			if _, hasReq := resolverData[celexp.VarRequest]; hasReq {
+				evalData = maps.Clone(resolverData)
+				delete(evalData, celexp.VarRequest)
 			}
 			if iterCtx, ok := provider.IterationContextFromContext(ctx); ok {
 				if additionalVars == nil && (iterCtx.ItemAlias != "" || iterCtx.IndexAlias != "") {
@@ -221,14 +227,24 @@ func (p *DebugProvider) Execute(ctx context.Context, input any) (*provider.Outpu
 				}
 			}
 		}
+		if additionalVars == nil {
+			additionalVars = make(map[string]any)
+		}
+		additionalVars[celexp.VarRequest] = provider.ResolveRequestMetadata(ctx, resolverData)
 		var err error
-		data, err = celexp.EvaluateExpression(ctx, exprStr, resolverData, additionalVars)
+		data, err = celexp.EvaluateExpression(ctx, exprStr, evalData, additionalVars)
 		if err != nil {
 			return nil, fmt.Errorf("%s: failed to evaluate expression: %w", ProviderName, err)
 		}
 	} else {
-		// Use all resolver data
-		data = resolverData
+		// Use all resolver data, stripping internal __request metadata if present.
+		if _, hasReq := resolverData[celexp.VarRequest]; hasReq {
+			cleaned := maps.Clone(resolverData)
+			delete(cleaned, celexp.VarRequest)
+			data = cleaned
+		} else {
+			data = resolverData
+		}
 	}
 
 	// Get optional fields

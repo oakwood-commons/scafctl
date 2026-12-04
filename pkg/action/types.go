@@ -315,11 +315,11 @@ type RetryConfig struct {
 	// Until is a CEL expression evaluated after each non-error execution to
 	// determine when asynchronous polling is complete. The candidate provider
 	// output is bound to both __result and __self (alongside _, __actions,
-	// __execution, and __cwd). While false and attempt < maxAttempts,
+	// __execution, __cwd, and __request). While false and attempt < maxAttempts,
 	// RetryExecutor waits according to backoff, initialDelay, and maxDelay and
 	// re-executes the action; when maxAttempts is exhausted with until still
 	// false, the action fails and preserves the final candidate output.
-	Until *celexp.Expression `json:"until,omitempty" yaml:"until,omitempty" doc:"CEL expression evaluated after each non-error execution to determine when polling is complete. Binds the candidate provider output to both __result and __self (alongside _, __actions, __execution, and __cwd). Repeats per backoff/initialDelay/maxDelay while false until maxAttempts is reached." maxLength:"4096" example:"__result.status == 'completed'"`
+	Until *celexp.Expression `json:"until,omitempty" yaml:"until,omitempty" doc:"CEL expression evaluated after each non-error execution to determine when polling is complete. Binds the candidate provider output to both __result and __self (alongside _, __actions, __execution, __cwd, and __request). Repeats per backoff/initialDelay/maxDelay while false until maxAttempts is reached." maxLength:"4096" example:"__result.status == 'completed'"`
 }
 
 // BackoffType defines the backoff strategy for retries.

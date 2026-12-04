@@ -218,3 +218,11 @@ func TestExtractFromTemplate_AuthorFunction(t *testing.T) {
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"env", "appName"}, refs)
 }
+
+func TestExtractFromTemplate_ExcludesRequestContextVar(t *testing.T) {
+	t.Parallel()
+	refs, err := ExtractFromTemplate(`{{ if .__request.authenticated }}{{ ._.env }}:{{ .__request.callerType }}{{ end }}`, "{{", "}}")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"env"}, refs)
+	assert.Equal(t, "", ExtractResolverName(".__request.authenticated"))
+}

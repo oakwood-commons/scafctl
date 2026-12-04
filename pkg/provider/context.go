@@ -12,6 +12,7 @@ import (
 
 	sdkprovider "github.com/oakwood-commons/scafctl-plugin-sdk/provider"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 )
 
 // --- SDK type aliases ---
@@ -182,6 +183,43 @@ func InvokingDirectoryFromContext(ctx context.Context) (string, bool) {
 	}
 	dir, ok := ctx.Value(invokingDirectoryKey).(string)
 	return dir, ok
+}
+
+// DefaultCLIRequestMap returns a fresh canonical __request map for CLI and
+// unauthenticated execution contexts. See spec.DefaultCLIRequestMap.
+func DefaultCLIRequestMap() map[string]any {
+	return spec.DefaultCLIRequestMap()
+}
+
+// WithRequestMetadata attaches a deep-copied snapshot of sanitized inbound HTTP
+// request metadata to ctx for __request evaluation. See spec.WithRequestMetadata.
+func WithRequestMetadata(ctx context.Context, meta map[string]any) context.Context {
+	return spec.WithRequestMetadata(ctx, meta)
+}
+
+// RequestMetadataFromContext retrieves a deep-copied __request metadata map from
+// ctx. Returns (nil, false) when unset. See spec.RequestMetadataFromContext.
+func RequestMetadataFromContext(ctx context.Context) (map[string]any, bool) {
+	return spec.RequestMetadataFromContext(ctx)
+}
+
+// RequestMetadataOrDefault returns a cloned copy of the request metadata stored
+// in ctx, or DefaultCLIRequestMap() when none is attached.
+func RequestMetadataOrDefault(ctx context.Context) map[string]any {
+	return spec.RequestMetadataOrDefault(ctx)
+}
+
+// CloneRequestMetadata returns a deep-copied __request metadata map, or
+// DefaultCLIRequestMap() when meta is nil. See spec.CloneRequestMetadata.
+func CloneRequestMetadata(meta map[string]any) map[string]any {
+	return spec.CloneRequestMetadata(meta)
+}
+
+// ResolveRequestMetadata returns an isolated, deep-copied __request map from
+// ctx first, falling back to fallback["__request"], then DefaultCLIRequestMap().
+// See spec.ResolveRequestMetadata.
+func ResolveRequestMetadata(ctx context.Context, fallback map[string]any) map[string]any {
+	return spec.ResolveRequestMetadata(ctx, fallback)
 }
 
 // executionSettingsKey is a scafctl-only context key carrying the per-execution

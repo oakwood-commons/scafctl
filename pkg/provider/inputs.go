@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"strconv"
@@ -61,7 +62,10 @@ func NewInputResolver(ctx context.Context, schema *jsonschema.Schema, sensitiveF
 	resolverCtx, ok := ResolverContextFromContext(ctx)
 	if !ok || resolverCtx == nil {
 		resolverCtx = make(map[string]any)
+	} else {
+		resolverCtx = maps.Clone(resolverCtx)
 	}
+	resolverCtx[celexp.VarRequest] = ResolveRequestMetadata(ctx, resolverCtx)
 
 	sf := make(map[string]bool, len(sensitiveFields))
 	for _, f := range sensitiveFields {
@@ -438,9 +442,12 @@ func (r *InputResolver) resolveRslvr(_, binding string, isSecret bool) (any, err
 
 // resolveCEL evaluates a CEL expression against the resolver context.
 func (r *InputResolver) resolveCEL(_ string, expr celexp.Expression, isSecret bool) (any, error) {
+	evalVars := maps.Clone(r.resolverContext)
+	evalVars[celexp.VarRequest] = ResolveRequestMetadata(r.ctx, r.resolverContext)
+
 	// Build variable declarations for all keys in resolver context
-	envOpts := make([]cel.EnvOption, 0, len(r.resolverContext))
-	for key := range r.resolverContext {
+	envOpts := make([]cel.EnvOption, 0, len(evalVars))
+	for key := range evalVars {
 		// Declare all resolver context variables as dynamic type
 		envOpts = append(envOpts, cel.Variable(key, cel.DynType))
 	}
@@ -454,8 +461,8 @@ func (r *InputResolver) resolveCEL(_ string, expr celexp.Expression, isSecret bo
 		return nil, fmt.Errorf("failed to compile CEL expression: %w", err)
 	}
 
-	// Evaluate with resolver context as variables
-	value, err := result.EvalWithContext(r.ctx, r.resolverContext)
+	// Evaluate with isolated resolver context variables
+	value, err := result.EvalWithContext(r.ctx, evalVars)
 	if err != nil {
 		if isSecret {
 			return nil, fmt.Errorf("failed to evaluate CEL expression: %w", maskError(err))
@@ -466,16 +473,17 @@ func (r *InputResolver) resolveCEL(_ string, expr celexp.Expression, isSecret bo
 	return value, nil
 }
 
-// resolveTemplate renders a Go template with the resolver context as data.
+// resolveTemplate renders a Go template with an isolated copy of the resolver context as data.
 func (r *InputResolver) resolveTemplate(propName string, tmpl gotmpl.GoTemplatingContent, isSecret bool) (any, error) {
-	// Create template service
 	svc := gotmpl.NewService(nil)
+	tmplData := maps.Clone(r.resolverContext)
+	tmplData[celexp.VarRequest] = ResolveRequestMetadata(r.ctx, r.resolverContext)
 
 	// Render template
 	result, err := svc.Execute(r.ctx, gotmpl.TemplateOptions{
 		Content:    string(tmpl),
 		Name:       propName,
-		Data:       r.resolverContext,
+		Data:       tmplData,
 		MissingKey: gotmpl.MissingKeyDefault,
 	})
 	if err != nil {

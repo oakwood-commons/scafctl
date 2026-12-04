@@ -472,18 +472,19 @@ Beyond functions, scafctl injects *context variables* into CEL and Go-template
 evaluation, and which ones exist depends on the phase. The AI calls
 `list_context_variables` with `phase: "action"` and returns something like:
 
-```
+~~~
 In an action's when/inputs you can use:
 
 - **_** -- resolved resolver values (_.region)
 - **__execution** -- resolver execution metadata (__execution.resolvers.build.status)
 - **__actions** -- results of completed actions (__actions.build.results.exitCode)
 - **__cwd** -- the caller's original invoking working directory (available in resolvers and actions)
+- **__request** -- sanitized inbound API caller metadata (`authenticated: false` in CLI mode)
 
 Note: __self, __item/__index, and __plan are NOT available in actions -- they
 belong to resolver phases. Call list_context_variables with no phase to see the
 full matrix, or explain_concepts name='context-variables' for guidance.
-```
+~~~
 
 For narrative guidance on the runtime evaluation environment -- context
 variables, phase execution order, the CEL cost model, template dependency
@@ -765,7 +766,7 @@ All 78 registered MCP tools across solution authoring, catalog discovery, provid
 | `list_api_endpoints` | List all available REST API endpoints with their HTTP method, path, summary, and tags |
 | `list_auth_handlers` | List all registered authentication handlers with their supported flows and capabilities |
 | `list_cel_functions` | List CEL functions -- custom scafctl functions, built-in, or by name. Use `category` to filter (e.g., `strings`, `collections`, `encoding`) |
-| `list_context_variables` | List special context variables injected into CEL and Go-template evaluation (`_`, `__self`, `__item`, `__plan`, `__execution`, `__actions`, `__cwd`, `__params`, `__error`, `__file*`) by phase |
+| `list_context_variables` | List special context variables injected into CEL and Go-template evaluation (`_`, `__self`, `__item`, `__plan`, `__execution`, `__actions`, `__cwd`, `__request`, `__params`, `__error`, `__file*`) by phase |
 | `list_examples` | List available scafctl example files with category filtering (`solutions`, `resolvers`, `actions`, `providers`, etc.) |
 | `list_go_template_functions` | List Go template extension functions -- Sprig, custom, or by name |
 | `list_lint_rules` | List all lint rules with severity, category, fixability, and short descriptions (filterable by `severity` and `category`) |

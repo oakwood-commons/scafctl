@@ -615,3 +615,24 @@ func TestActions_PipelineOptionsAndErrorPaths(t *testing.T) {
 		assert.Equal(t, "", observed)
 	})
 }
+
+func TestSanitizeResolverDataForResponse(t *testing.T) {
+	assert.Nil(t, SanitizeResolverDataForResponse(nil, nil, nil, nil))
+	assert.Empty(t, SanitizeResolverDataForResponse(nil, nil, map[string]any{}, nil))
+
+	raw := map[string]any{
+		"env":             "prod",
+		"region":          "us-east-1",
+		celexp.VarRequest: provider.DefaultCLIRequestMap(),
+	}
+
+	sanitized := SanitizeResolverDataForResponse(nil, nil, raw, nil)
+	assert.Equal(t, map[string]any{
+		"env":    "prod",
+		"region": "us-east-1",
+	}, sanitized)
+	assert.NotContains(t, sanitized, celexp.VarRequest)
+
+	// Input map must not be mutated in place.
+	assert.Contains(t, raw, celexp.VarRequest)
+}

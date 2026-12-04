@@ -1256,3 +1256,41 @@ func BenchmarkGenerate_NestedPlan(b *testing.B) {
 		_, _ = Generate(ctx, sol, opts)
 	}
 }
+
+func TestGenerate_RequestContextDeferredInputsAndForEach(t *testing.T) {
+	sol := minimalSolution("request-dryrun")
+	forEachIn := celexp.Expression(`__request.claims.groups`)
+	cmdExpr := celexp.Expression(`"deploy --caller=" + __request.callerType`)
+	whenExpr := celexp.Expression(`__request.authenticated`)
+	sol.Spec.Workflow = &action.Workflow{
+		Actions: map[string]*action.Action{
+			"deploy": {
+				Provider: "shell",
+				When:     &spec.Condition{Expr: &whenExpr},
+				ForEach:  &spec.ForEachClause{In: &spec.ValueRef{Expr: &forEachIn}},
+				Inputs: map[string]*spec.ValueRef{
+					"command": {Expr: &cmdExpr},
+				},
+			},
+		},
+	}
+
+	reg := provider.NewRegistry()
+	require.NoError(t, reg.Register(newMockProvider("shell")))
+
+	apiCtx := provider.WithRequestMetadata(context.Background(), map[string]any{
+		"authenticated": true,
+		"callerType":    "user",
+		"claims": map[string]any{
+			"groups": []string{"team-a", "team-b"},
+		},
+	})
+
+	report, err := Generate(apiCtx, sol, Options{Registry: reg, Verbose: true})
+	require.NoError(t, err)
+	assert.True(t, report.DryRun)
+	require.Len(t, report.ActionPlan, 2)
+	assert.Equal(t, "deploy[0]", report.ActionPlan[0].Name)
+	assert.Equal(t, "deploy[1]", report.ActionPlan[1].Name)
+	assert.Contains(t, report.ActionPlan[0].DeferredInputs, "command")
+}

@@ -159,3 +159,25 @@ func TestDebugProvider_Execute_CwdExpression(t *testing.T) {
 		require.ErrorContains(t, err, "reserved")
 	}
 }
+
+func TestDebugProvider_Execute_RequestExpression(t *testing.T) {
+	p := NewDebugProvider()
+	baseCtx := logger.WithLogger(context.Background(), logger.Get(0))
+
+	outCLI, err := p.Execute(baseCtx, map[string]any{
+		"expression": `__request.authenticated`,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, false, outCLI.Data.(map[string]any)["result"])
+
+	reqMeta := provider.DefaultCLIRequestMap()
+	reqMeta["authenticated"] = true
+	reqMeta["callerType"] = "user"
+	apiCtx := provider.WithRequestMetadata(baseCtx, reqMeta)
+
+	outAPI, err := p.Execute(apiCtx, map[string]any{
+		"expression": `__request.callerType`,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "user", outAPI.Data.(map[string]any)["result"])
+}

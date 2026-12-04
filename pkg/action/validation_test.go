@@ -1425,10 +1425,12 @@ func TestValidateWorkflow_AndBuildGraph_ForEachAliases(t *testing.T) {
 	_, err := BuildGraph(context.Background(), validW, map[string]any{}, nil)
 	require.NoError(t, err)
 
-	// Reserved __cwd in item or index is rejected before graph expansion (including empty collections and deferred inputs).
+	// Reserved __cwd and __request in item or index are rejected before graph expansion (including empty collections and deferred inputs).
 	for _, fe := range []*spec.ForEachClause{
 		{Item: "__cwd", In: &spec.ValueRef{Expr: &emptyArr}},
 		{Index: "__cwd", In: &spec.ValueRef{Expr: &emptyArr}},
+		{Item: "__request", In: &spec.ValueRef{Expr: &emptyArr}},
+		{Index: "__request", In: &spec.ValueRef{Expr: &emptyArr}},
 	} {
 		badW := &Workflow{
 			Actions: map[string]*Action{

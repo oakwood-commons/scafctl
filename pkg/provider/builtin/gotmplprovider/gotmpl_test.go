@@ -9,6 +9,7 @@ import (
 	"testing"
 	"text/template"
 
+	"github.com/Masterminds/sprig/v3"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/stretchr/testify/assert"
@@ -2974,5 +2975,180 @@ func TestExtractDependencies_FanOut(t *testing.T) {
 		multiKeySharedHard, multiKeySharedCandidates := ExtractRawTemplateDependenciesWithCandidates(multiKeySharedInputs)
 		assert.Equal(t, []string{"neededDep"}, multiKeySharedHard)
 		assert.Empty(t, multiKeySharedCandidates)
+	})
+}
+
+func TestGoTemplateProvider_RequestContextMetadata(t *testing.T) {
+	gotmpl.SetExtensionFuncMapFactory(sprig.TxtFuncMap)
+	p := NewGoTemplateProvider()
+
+	t.Run("binds default CLI __request under missingKey error", func(t *testing.T) {
+		out, err := p.Execute(context.Background(), map[string]any{
+			"template":   `{{ if .__request.authenticated }}auth{{ else }}cli{{ end }}`,
+			"missingKey": "error",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "cli", out.Data)
+	})
+
+	t.Run("renders populated __request in render and render-tree without dependency false-positives", func(t *testing.T) {
+		deps := ExtractDependencies(map[string]any{
+			"template": `{{ if .__request.authenticated }}{{ .__request.callerType }}:{{ ._.env }}{{ end }}`,
+		})
+		assert.Equal(t, []string{"env"}, deps)
+
+		ctx := provider.WithRequestMetadata(context.Background(), map[string]any{
+			"authenticated": true,
+			"callerType":    "user",
+			"headers":       map[string]string{"x-tenant": "acme"},
+			"claims":        map[string]any{"sub": "u-9"},
+		})
+		ctx = provider.WithResolverContext(ctx, map[string]any{"env": "prod"})
+
+		out, err := p.Execute(ctx, map[string]any{
+			"template":   `{{ .__request.callerType }}:{{ index .__request.headers "x-tenant" }}:{{ .__request.claims.sub }}:{{ ._.env }}`,
+			"missingKey": "error",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "user:acme:u-9:prod", out.Data)
+
+		treeOut, err := p.Execute(ctx, map[string]any{
+			"operation": OperationRenderTree,
+			"entries": []any{
+				map[string]any{
+					"path":    "caller.txt",
+					"content": `{{ .__request.callerType }}/{{ ._.env }}`,
+				},
+			},
+			"missingKey": "error",
+		})
+		require.NoError(t, err)
+		renderedEntries := treeOut.Data.([]map[string]any)
+		require.Len(t, renderedEntries, 1)
+		assert.Equal(t, "user/prod", renderedEntries[0]["content"])
+	})
+
+	t.Run("excludes __request from whole-map ._ serialization and blocks caller data spoofing", func(t *testing.T) {
+		ctx := provider.WithRequestMetadata(context.Background(), map[string]any{
+			"authenticated": true,
+			"callerType":    "user",
+			"headers":       map[string]string{"x-tenant": "acme-secret"},
+			"claims":        map[string]any{"sub": "u-99"},
+		})
+		ctx = provider.WithResolverContext(ctx, map[string]any{"env": "prod"})
+
+		forged := map[string]any{
+			"authenticated": true,
+			"callerType":    "forged",
+			"claims":        map[string]any{"sub": "attacker"},
+		}
+
+		// render: inputs.data.__request cannot override verified caller metadata, and {{ toJson ._ }} omits __request.
+		renderOut, err := p.Execute(ctx, map[string]any{
+			"template":   `{{ .__request.callerType }}:{{ .__request.claims.sub }}|{{ toJson ._ }}`,
+			"data":       map[string]any{"__request": forged, "region": "us-east"},
+			"missingKey": "error",
+		})
+		require.NoError(t, err)
+		renderedStr := renderOut.Data.(string)
+		assert.True(t, strings.HasPrefix(renderedStr, "user:u-99|"), renderedStr)
+		assert.NotContains(t, renderedStr, "__request")
+		assert.NotContains(t, renderedStr, "u-99\"}")
+		assert.NotContains(t, renderedStr, "acme-secret")
+		assert.NotContains(t, renderedStr, "attacker")
+
+		// render-tree: per-entry data.__request cannot override verified caller metadata, and reserved forEach aliases fail.
+		for _, badFE := range []map[string]any{
+			{"in": []any{"a"}, "item": "__request"},
+			{"in": []any{"a"}, "index": "__request"},
+		} {
+			_, feErr := p.Execute(ctx, map[string]any{
+				"operation":    OperationRenderTree,
+				"pathTemplate": "{{ .__fileName }}",
+				"forEach":      badFE,
+				"entries":      []any{map[string]any{"path": "a.txt", "content": "ok"}},
+			})
+			require.ErrorContains(t, feErr, "reserved")
+		}
+
+		treeSpoofOut, err := p.Execute(ctx, map[string]any{
+			"operation": OperationRenderTree,
+			"data":      map[string]any{"__request": forged},
+			"entries": []any{
+				map[string]any{
+					"path":    "entry.txt",
+					"content": `{{ .__request.callerType }}:{{ .__request.claims.sub }}|{{ toJson ._ }}`,
+					"data":    map[string]any{"__request": forged},
+				},
+			},
+			"missingKey": "error",
+		})
+		require.NoError(t, err)
+		spoofEntries := treeSpoofOut.Data.([]map[string]any)
+		require.Len(t, spoofEntries, 1)
+		entryBody := spoofEntries[0]["content"].(string)
+		assert.True(t, strings.HasPrefix(entryBody, "user:u-99|"), entryBody)
+		assert.NotContains(t, entryBody, "__request")
+		assert.NotContains(t, entryBody, "acme-secret")
+		assert.NotContains(t, entryBody, "attacker")
+	})
+
+	t.Run("render-tree isolates __request clones across mutating entries, fan-out paths, and dry-run paths", func(t *testing.T) {
+		ctx := provider.WithRequestMetadata(context.Background(), map[string]any{
+			"authenticated": true,
+			"callerType":    "user",
+			"claims":        map[string]any{"sub": "u-clean"},
+		})
+
+		// Mutating entry 0 via Sprig set/unset must not affect entry 1 or subsequent fan-out items.
+		fanOutRes, err := p.Execute(ctx, map[string]any{
+			"operation":    OperationRenderTree,
+			"pathTemplate": `{{- if and (eq .__index 0) (eq .__fileName "mutator.txt") -}}{{- $_ := set .__request "callerType" "mutated-path" -}}{{- $_ := set .__request.claims "sub" "bad-path" -}}{{- end -}}{{ .__item }}/{{ .__request.callerType }}-{{ .__request.claims.sub }}-{{ .__fileName }}`,
+			"forEach": map[string]any{
+				"in": []any{"first", "second"},
+			},
+			"entries": []any{
+				map[string]any{
+					"path":    "mutator.txt",
+					"content": `{{- $_ := set .__request "callerType" "mutated-body" -}}{{- $_ := set .__request.claims "sub" "bad-body" -}}{{- $_ := unset .__request "authenticated" -}}mutated`,
+				},
+				map[string]any{
+					"path":    "reader.txt",
+					"content": `{{ .__request.authenticated }}:{{ .__request.callerType }}:{{ .__request.claims.sub }}`,
+				},
+			},
+			"missingKey": "error",
+		})
+		require.NoError(t, err)
+		rendered := fanOutRes.Data.([]map[string]any)
+		require.Len(t, rendered, 4)
+		// Item 0 entry 0 path mutated its own transient clone; entry 1 and item 1 see pristine caller metadata.
+		assert.Equal(t, "first/mutated-path-bad-path-mutator.txt", rendered[0]["path"])
+		assert.Equal(t, "first/user-u-clean-reader.txt", rendered[1]["path"])
+		assert.Equal(t, "true:user:u-clean", rendered[1]["content"])
+		assert.Equal(t, "second/user-u-clean-mutator.txt", rendered[2]["path"])
+		assert.Equal(t, "second/user-u-clean-reader.txt", rendered[3]["path"])
+		assert.Equal(t, "true:user:u-clean", rendered[3]["content"])
+
+		// Dry-run fan-out pathTemplate rendering also isolates __request per entry.
+		dryCtx := provider.WithDryRun(ctx, true)
+		dryRes, err := p.Execute(dryCtx, map[string]any{
+			"operation":    OperationRenderTree,
+			"pathTemplate": `{{- if and (eq .__index 0) (eq .__fileName "mutator.yaml") -}}{{- $_ := set .__request "callerType" "dry-mutated" -}}{{- end -}}{{ .__item }}/{{ .__request.callerType }}-{{ .__fileName }}`,
+			"forEach": map[string]any{
+				"in": []any{"one", "two"},
+			},
+			"entries": []any{
+				map[string]any{"path": "mutator.yaml", "content": "ignored"},
+				map[string]any{"path": "reader.yaml", "content": "ignored"},
+			},
+		})
+		require.NoError(t, err)
+		dryEntries := dryRes.Data.([]map[string]any)
+		require.Len(t, dryEntries, 4)
+		assert.Equal(t, "one/dry-mutated-mutator.yaml", dryEntries[0]["path"])
+		assert.Equal(t, "one/user-reader.yaml", dryEntries[1]["path"])
+		assert.Equal(t, "two/user-mutator.yaml", dryEntries[2]["path"])
+		assert.Equal(t, "two/user-reader.yaml", dryEntries[3]["path"])
 	})
 }

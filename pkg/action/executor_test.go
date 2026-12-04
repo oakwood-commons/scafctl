@@ -18,6 +18,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/duration"
 	"github.com/oakwood-commons/scafctl/pkg/fingerprint"
+	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
@@ -2730,4 +2731,78 @@ func BenchmarkFlushBufferedActionOutput(b *testing.B) {
 		errBuf.Reset()
 		_, _ = executor.flushBufferedActionOutput(ctx, out, provider.CapturedStreamLogs{}, tracker)
 	}
+}
+
+func TestExecutor_Execute_RequestContextMetadata(t *testing.T) {
+	var observed []string
+	var mu sync.Mutex
+
+	mockReg := &mockRegistry{
+		providers: map[string]provider.Provider{
+			"capture": &execMockProvider{
+				name: "capture",
+				execute: func(_ context.Context, input any) (*provider.Output, error) {
+					m, _ := input.(map[string]any)
+					val, _ := m["name"].(string)
+					mu.Lock()
+					observed = append(observed, val)
+					mu.Unlock()
+					return &provider.Output{Data: map[string]any{"success": true}}, nil
+				},
+			},
+		},
+	}
+
+	whenExpr := celexp.Expression(`__request.authenticated && __request.callerType == "user"`)
+	forEachIn := celexp.Expression(`"groups" in __request.claims ? __request.claims.groups : []`)
+	inputExpr := celexp.Expression(`__request.callerType + ":" + string(__item) + ":" + __request.headers["x-tenant"]`)
+	tmplInput := gotmpl.GoTemplatingContent(`{{ .__request.method }}:{{ .__request.path }}`)
+
+	w := &Workflow{
+		Actions: map[string]*Action{
+			"fanout": {
+				Provider: "capture",
+				When:     &spec.Condition{Expr: &whenExpr},
+				ForEach:  &spec.ForEachClause{In: &spec.ValueRef{Expr: &forEachIn}},
+				Inputs: map[string]*spec.ValueRef{
+					"name": {Expr: &inputExpr},
+				},
+			},
+			"summary": {
+				Provider:  "capture",
+				DependsOn: []string{"fanout"},
+				Inputs: map[string]*spec.ValueRef{
+					"name": {Tmpl: &tmplInput},
+				},
+			},
+		},
+	}
+
+	// CLI default context: when condition is false so fanout is skipped, summary sees empty method/path.
+	cliExec := NewExecutor(WithRegistry(mockReg))
+	cliRes, err := cliExec.Execute(context.Background(), w)
+	require.NoError(t, err)
+	assert.Equal(t, ExecutionSucceeded, cliRes.FinalStatus)
+	assert.Equal(t, []string{":"}, observed)
+
+	// Authenticated API context: fanout expands groups and summary sees POST:/v1/solutions/run.
+	observed = nil
+	apiCtx := provider.WithRequestMetadata(context.Background(), map[string]any{
+		"authenticated": true,
+		"callerType":    "user",
+		"method":        "POST",
+		"path":          "/v1/solutions/run",
+		"requestId":     "req-act",
+		"clientIp":      "192.0.2.88",
+		"headers":       map[string]string{"x-tenant": "acme"},
+		"claims": map[string]any{
+			"sub":    "u-act",
+			"groups": []string{"g1", "g2"},
+		},
+	})
+	apiExec := NewExecutor(WithRegistry(mockReg))
+	apiRes, err := apiExec.Execute(apiCtx, w)
+	require.NoError(t, err)
+	assert.Equal(t, ExecutionSucceeded, apiRes.FinalStatus)
+	assert.ElementsMatch(t, []string{"user:g1:acme", "user:g2:acme", "POST:/v1/solutions/run"}, observed)
 }

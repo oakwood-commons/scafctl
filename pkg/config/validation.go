@@ -1156,6 +1156,10 @@ func (c *APIServerConfig) Validate() error {
 		return fmt.Errorf("sandbox: %w", err)
 	}
 
+	if err := c.RequestContext.Validate(); err != nil {
+		return fmt.Errorf("requestContext: %w", err)
+	}
+
 	if c.TokenPassThrough != nil {
 		if err := c.TokenPassThrough.Validate(); err != nil {
 			return fmt.Errorf("tokenPassThrough: %w", err)
@@ -1261,6 +1265,17 @@ func (c *APISandboxConfig) Validate() error {
 		if err := ValidateAllowedUpstreamHost(pattern); err != nil {
 			return fmt.Errorf("allowedUpstreamHosts[%d]: %w", i, err)
 		}
+	}
+	return nil
+}
+
+// Validate validates API server inbound __request metadata configuration.
+func (c *APIRequestContextConfig) Validate() error {
+	if c == nil {
+		return nil
+	}
+	if err := middleware.ValidateRequestContextHeaders(c.AllowedHeaders); err != nil {
+		return fmt.Errorf("allowedHeaders: %w", err)
 	}
 	return nil
 }

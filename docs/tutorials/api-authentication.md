@@ -265,6 +265,53 @@ This allows the following request headers to be passed through:
 
 When `tokenPassThrough` is omitted entirely, the default allows `Github` only.
 
+### Inbound Caller Metadata (`__request`)
+
+Solutions running in `scafctl serve` can inspect sanitized inbound HTTP request and verified OIDC caller metadata via the `__request` context variable in CEL expressions (`__request`) and Go templates (`{{ .__request }}`). When running in CLI mode (`scafctl run`), `__request` is always bound to a default unauthenticated map so solutions remain portable across CLI and API execution.
+
+| Field | Type | Authenticated API (`scafctl serve` + OIDC) | Unauthenticated API | CLI (`scafctl run`) |
+|-------|------|--------------------------------------------|---------------------|---------------------|
+| `authenticated` | `bool` | `true` | `false` | `false` |
+| `callerType` | `string` | `"user"` or `"app"` | `""` | `""` |
+| `method` | `string` | HTTP method (e.g. `"POST"`) | HTTP method | `""` |
+| `path` | `string` | URL path (e.g. `"/v1/solutions/run"`) | URL path | `""` |
+| `requestId` | `string` | Request correlation ID | Request correlation ID | `""` |
+| `clientIp` | `string` | Client IP (honoring `trustProxy`) | Client IP | `""` |
+| `headers` | `map[string]string` | Allowlisted lowercase headers (`{}` if none) | Allowlisted headers | `{}` |
+| `claims` | `map[string]any` | Sanitized verified OIDC claims | `{}` | `{}` |
+
+Configure header allowlisting, PII claim exposure, and proxy header trust under `apiServer.requestContext`:
+
+```yaml
+apiServer:
+  requestContext:
+    allowedHeaders:
+      - x-tenant-id
+      - x-correlation-id
+    includePII: false
+    trustProxy: false
+```
+
+- **Header allowlist (`allowedHeaders`)**: Empty by default. Header names are normalized to lowercase inside `__request.headers`. Sensitive headers (`Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Authorization`, and `X-Authorization-*`) are rejected in configuration validation and blocked at runtime.
+- **Sanitized OIDC claims (`claims`)**: Populated strictly from verified JWT claims (`sub`, `tid`, `oid`, `idtyp`, `iss`, `aud`, `groups`, `roles`, `exp`, `provider`). PII claims (`email`, `name`) are omitted unless `includePII: true` is explicitly configured. Raw bearer tokens are never exposed in `__request`.
+- **Response sanitization**: `__request` is stripped from `resolverData` responses returned by `/v1/solutions/run` and `/v1/solutions/render`.
+
+Example branching on caller identity in a solution:
+
+```yaml
+spec:
+  resolvers:
+    callerSummary:
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                __request.authenticated
+                  ? __request.callerType + ":" + string(__request.claims.sub)
+                  : "cli-or-anonymous"
+```
+
 ## Using Auth in Solutions
 
 Use the `authProvider` and `scope` inputs on the HTTP provider:

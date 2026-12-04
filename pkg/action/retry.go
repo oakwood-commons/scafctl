@@ -34,7 +34,7 @@ type RetryExecutor struct {
 	// rootData holds resolved resolver values (_) for CEL evaluation
 	rootData map[string]any
 
-	// additionalVars holds action-level CEL context variables (__actions, __cwd, __execution, aliases, forEach vars)
+	// additionalVars holds action-level CEL context variables (__actions, __cwd, __request, __execution, aliases, forEach vars)
 	additionalVars map[string]any
 
 	// candidateFn optionally extracts the candidate value from a non-error provider output
@@ -69,7 +69,7 @@ func (r *RetryExecutor) WithRootData(data map[string]any) *RetryExecutor {
 	return r
 }
 
-// WithAdditionalVars sets action-level CEL variables (such as __actions, __cwd, __execution,
+// WithAdditionalVars sets action-level CEL variables (such as __actions, __cwd, __request, __execution,
 // action aliases, and forEach iteration variables) available during retryIf and until evaluation.
 func (r *RetryExecutor) WithAdditionalVars(vars map[string]any) *RetryExecutor {
 	r.additionalVars = vars

@@ -305,6 +305,7 @@ type SanitizedAPIServer struct {
 	MaxConcurrent    int                     `json:"maxConcurrent,omitempty" yaml:"maxConcurrent,omitempty" doc:"Max concurrent requests"`
 	Plugins          APIPluginConfig         `json:"plugins,omitempty" yaml:"plugins,omitempty" doc:"Plugin security configuration"`
 	Sandbox          APISandboxConfig        `json:"sandbox,omitempty" yaml:"sandbox,omitempty" doc:"Execution sandboxing configuration"`
+	RequestContext   APIRequestContextConfig `json:"requestContext,omitempty" yaml:"requestContext,omitempty" doc:"Sanitized inbound request metadata (__request) configuration"`
 	TokenPassThrough *TokenPassThroughConfig `json:"tokenPassThrough,omitempty" yaml:"tokenPassThrough,omitempty" doc:"Token pass-through configuration"`
 }
 
@@ -583,6 +584,11 @@ func sanitizeAPIServer(api APIServerConfig) SanitizedAPIServer {
 		Sandbox: APISandboxConfig{
 			AllowedEnvPrefixes:   slices.Clone(api.Sandbox.AllowedEnvPrefixes),
 			AllowedUpstreamHosts: slices.Clone(api.Sandbox.AllowedUpstreamHosts),
+		},
+		RequestContext: APIRequestContextConfig{
+			AllowedHeaders: slices.Clone(api.RequestContext.AllowedHeaders),
+			IncludePII:     api.RequestContext.IncludePII,
+			TrustProxy:     api.RequestContext.TrustProxy,
 		},
 		TokenPassThrough: api.TokenPassThrough,
 	}

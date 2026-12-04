@@ -12,6 +12,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -611,4 +612,33 @@ func TestHandleListCELFunctions_SummaryIndex(t *testing.T) {
 		// When using name filter, should return JSON directly without summary
 		require.Equal(t, 1, len(result.Content), "name filter should return only JSON, no summary")
 	})
+}
+
+func TestHandleEvaluateCEL_PropagatesCallerRequestContext(t *testing.T) {
+	srv, err := NewServer(WithServerVersion("test"))
+	require.NoError(t, err)
+
+	callCtx := spec.WithRequestMetadata(context.Background(), map[string]any{
+		"authenticated": true,
+		"callerType":    "user",
+		"headers":       map[string]string{"x-tenant": "acme"},
+		"claims":        map[string]any{"sub": "mcp-user-1"},
+	})
+
+	req := mcp.CallToolRequest{}
+	req.Params.Name = "evaluate_cel"
+	req.Params.Arguments = map[string]any{
+		"expression": `__request.authenticated ? (__request.callerType + ":" + __request.headers["x-tenant"] + ":" + string(__request.claims.sub)) : "anon"`,
+		"variables": map[string]any{
+			"__request": map[string]any{"authenticated": false, "callerType": "forged"},
+		},
+	}
+
+	result, err := srv.handleEvaluateCEL(callCtx, req)
+	require.NoError(t, err)
+	assert.False(t, result.IsError)
+
+	var parsed map[string]any
+	require.NoError(t, json.Unmarshal([]byte(result.Content[0].(mcp.TextContent).Text), &parsed))
+	assert.Equal(t, "user:acme:mcp-user-1", parsed["result"])
 }

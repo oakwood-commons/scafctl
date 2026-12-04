@@ -6,11 +6,13 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/celexp/ext"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 )
 
 // registerCELTools registers all CEL-related MCP tools.
@@ -141,7 +143,10 @@ func (s *Server) handleListCELFunctions(_ context.Context, request mcp.CallToolR
 }
 
 // handleEvaluateCEL evaluates a CEL expression against provided data.
-func (s *Server) handleEvaluateCEL(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (s *Server) handleEvaluateCEL(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	evalCtx, cancel := s.requestContext(ctx)
+	defer cancel()
+
 	expression, err := request.RequireString("expression")
 	if err != nil {
 		return newStructuredError(ErrCodeInvalidInput, err.Error(),
@@ -190,8 +195,23 @@ func (s *Server) handleEvaluateCEL(_ context.Context, request mcp.CallToolReques
 		}
 	}
 
+	if additionalVars == nil {
+		additionalVars = make(map[string]any)
+	} else {
+		additionalVars = maps.Clone(additionalVars)
+	}
+	if reqMeta, ok := spec.RequestMetadataFromContext(evalCtx); ok {
+		additionalVars[celexp.VarRequest] = reqMeta
+	} else if _, exists := additionalVars[celexp.VarRequest]; !exists {
+		var fallback map[string]any
+		if m, ok := rootData.(map[string]any); ok {
+			fallback = m
+		}
+		additionalVars[celexp.VarRequest] = spec.ResolveRequestMetadata(evalCtx, fallback)
+	}
+
 	// Evaluate the expression
-	result, err := celexp.EvaluateExpression(s.ctx, expression, rootData, additionalVars)
+	result, err := celexp.EvaluateExpression(evalCtx, expression, rootData, additionalVars)
 	if err != nil {
 		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("CEL evaluation failed: %v", err),
 			WithField("expression"),

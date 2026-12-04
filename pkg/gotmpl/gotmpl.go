@@ -43,6 +43,10 @@ var (
 const (
 	// DefaultLeftDelim is the default left delimiter for templates
 	DefaultLeftDelim = "{{"
+	// requestMetadataKey is the top-level template key holding inbound request metadata.
+	// Excluded from the shared "_" alias so whole-map serialization ({{ toJson ._ }})
+	// never leaks caller claims or allowlisted headers into resolver outputs.
+	requestMetadataKey = "__request"
 
 	// DefaultRightDelim is the default right delimiter for templates
 	DefaultRightDelim = "}}"
@@ -676,13 +680,20 @@ func (s *Service) executeTemplate(ctx context.Context, tmpl *template.Template, 
 	// If the caller already set "_" (e.g. eval template stores non-map root
 	// data there), we preserve it instead of overwriting.
 	if m, ok := data.(map[string]any); ok && m != nil {
-		if _, hasUnderscore := m["_"]; !hasUnderscore {
-			dataCopy := make(map[string]any)
-			maps.Copy(dataCopy, m)
-			alias := make(map[string]any)
-			maps.Copy(alias, m)
+		if existingAlias, hasUnderscore := m["_"]; !hasUnderscore {
+			dataCopy := maps.Clone(m)
+			alias := maps.Clone(m)
+			delete(alias, requestMetadataKey)
 			dataCopy["_"] = alias
 			data = dataCopy
+		} else if aliasMap, ok := existingAlias.(map[string]any); ok {
+			if _, hasReq := aliasMap[requestMetadataKey]; hasReq {
+				dataCopy := maps.Clone(m)
+				cleanedAlias := maps.Clone(aliasMap)
+				delete(cleanedAlias, requestMetadataKey)
+				dataCopy["_"] = cleanedAlias
+				data = dataCopy
+			}
 		}
 	}
 

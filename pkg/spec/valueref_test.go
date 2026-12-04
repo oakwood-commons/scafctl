@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/Masterminds/sprig/v3"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
+	"github.com/oakwood-commons/scafctl/pkg/celexp/env"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1428,6 +1430,76 @@ func TestValueRef_Resolve_CwdPromotionWithoutMutatingResolverData(t *testing.T) 
 		_, err = vrExpr.ResolveWithIterationContext(ctx, resolverData, nil, iter)
 		require.ErrorContains(t, err, "reserved")
 		_, err = vrTmpl.ResolveWithIterationContext(ctx, resolverData, nil, iter)
+		require.ErrorContains(t, err, "reserved")
+	}
+}
+
+func TestValueRef_RequestContextBinding(t *testing.T) {
+	celexp.SetEnvFactory(env.New)
+	resolverData := map[string]any{"env": "prod"}
+
+	// CLI default (unpopulated context): __request.authenticated, optional chaining, and Go template work cleanly.
+	cliCtx := context.Background()
+	for _, exprStr := range []string{
+		`__request.authenticated ? "auth" : "anon"`,
+		`__request.?authenticated.orValue(false) ? "auth" : "anon"`,
+	} {
+		expr := celexp.Expression(exprStr)
+		vr := ValueRef{Expr: &expr}
+		got, err := vr.Resolve(cliCtx, resolverData, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "anon", got)
+	}
+
+	tmpl := gotmpl.GoTemplatingContent(`{{ if .__request.authenticated }}{{ .__request.callerType }}{{ else }}cli:{{ .env }}{{ end }}`)
+	vrTmpl := ValueRef{Tmpl: &tmpl}
+	gotTmpl, err := vrTmpl.Resolve(cliCtx, resolverData, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "cli:prod", gotTmpl)
+
+	// Populated API request context: __request reflects caller metadata.
+	apiCtx := WithRequestMetadata(context.Background(), map[string]any{
+		"authenticated": true,
+		"callerType":    "user",
+		"method":        "POST",
+		"path":          "/v1/solutions/run",
+		"requestId":     "req-7",
+		"clientIp":      "192.0.2.7",
+		"headers":       map[string]string{"x-tenant": "acme"},
+		"claims":        map[string]any{"sub": "u-7"},
+	})
+
+	callerExpr := celexp.Expression(`__request.callerType + ":" + __request.headers["x-tenant"] + ":" + string(__request.claims.sub)`)
+	vrCaller := ValueRef{Expr: &callerExpr}
+	gotCaller, err := vrCaller.Resolve(apiCtx, resolverData, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "user:acme:u-7", gotCaller)
+
+	gotAPITmpl, err := vrTmpl.Resolve(apiCtx, resolverData, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "user", gotAPITmpl)
+
+	// Whole-map serialization via {{ toJson ._ }} must omit __request, claims, and allowlisted headers.
+	gotmpl.SetExtensionFuncMapFactory(sprig.TxtFuncMap)
+	wholeMapTmpl := gotmpl.GoTemplatingContent(`{{ toJson ._ }}`)
+	vrWholeMap := ValueRef{Tmpl: &wholeMapTmpl}
+	gotWholeJSON, err := vrWholeMap.Resolve(apiCtx, resolverData, nil)
+	require.NoError(t, err)
+	jsonStr, ok := gotWholeJSON.(string)
+	require.True(t, ok)
+	assert.Contains(t, jsonStr, `"env":"prod"`)
+	assert.NotContains(t, jsonStr, "__request")
+	assert.NotContains(t, jsonStr, "acme")
+	assert.NotContains(t, jsonStr, "u-7")
+
+	// Reserved __request iteration aliases must be rejected.
+	for _, iter := range []*IterationContext{
+		{Item: "spoof", Index: 0, ItemAlias: "__request"},
+		{Item: "spoof", Index: 0, IndexAlias: "__request"},
+	} {
+		_, err = vrCaller.ResolveWithIterationContext(apiCtx, resolverData, nil, iter)
+		require.ErrorContains(t, err, "reserved")
+		_, err = vrTmpl.ResolveWithIterationContext(apiCtx, resolverData, nil, iter)
 		require.ErrorContains(t, err, "reserved")
 	}
 }
