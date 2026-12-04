@@ -12,7 +12,9 @@
 //
 // On Windows, Go-native coreutils (cat, cp, mkdir, rm, etc.) are enabled by
 // default so common POSIX commands work without extra tools installed. This
-// behavior can be controlled via the SCAFCTL_CORE_UTILS environment variable.
+// behavior can be controlled via the <BINARY>_CORE_UTILS environment variable
+// (for example, SCAFCTL_CORE_UTILS=false). On Linux and macOS, native system
+// utilities from PATH are used and Go-native coreutils are not linked.
 package shellexec
 
 import (
@@ -25,10 +27,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 
-	"mvdan.cc/sh/moreinterp/coreutils"
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/interp"
 	"mvdan.cc/sh/v3/syntax"
@@ -77,17 +77,6 @@ func (s ShellType) IsValid() bool {
 	default:
 		return false
 	}
-}
-
-// useCoreUtils determines whether to use Go-native coreutils.
-// Enabled by default on Windows. Override with SCAFCTL_CORE_UTILS=0 or SCAFCTL_CORE_UTILS=1.
-var useCoreUtils = initCoreUtils()
-
-func initCoreUtils() bool {
-	if v, err := strconv.ParseBool(os.Getenv("SCAFCTL_CORE_UTILS")); err == nil {
-		return v
-	}
-	return runtime.GOOS == "windows"
 }
 
 // RunOptions configures a shell command execution.
@@ -187,10 +176,11 @@ func runEmbedded(ctx context.Context, opts *RunOptions, shell ShellType) (*RunRe
 		environ = os.Environ()
 	}
 
-	// Build interpreter options
-	// Guard against nil stdin: the embedded shell's coreutils (e.g. cat)
-	// panic with a nil pointer dereference when stdin is nil because
-	// io.Copy is called with a nil reader. Provide an empty reader instead.
+	// Build interpreter options.
+	// Guard against nil stdin: Windows Go-native coreutils (e.g. cat) panic
+	// with a nil pointer dereference when stdin is nil because io.Copy is
+	// called with a nil reader. Provide an empty reader on all platforms so
+	// commands reading stdin receive immediate EOF instead of nil.
 	stdin := opts.Stdin
 	if stdin == nil {
 		stdin = strings.NewReader("")
@@ -199,7 +189,7 @@ func runEmbedded(ctx context.Context, opts *RunOptions, shell ShellType) (*RunRe
 	interpOpts := []interp.RunnerOption{
 		interp.Params("-e"), // errexit: exit on first error
 		interp.Env(expand.ListEnviron(environ...)),
-		interp.ExecHandlers(execHandlers()...),
+		interp.ExecHandlers(execHandlers(ctx, environ)...),
 		interp.OpenHandler(openHandler),
 		interp.StdIO(stdin, opts.Stdout, opts.Stderr),
 	}
@@ -319,15 +309,6 @@ func BuildFullCommand(command string, args []string) string {
 func ShellQuote(str string) string {
 	// Use single quotes, escaping any embedded single quotes
 	return "'" + strings.ReplaceAll(str, "'", "'\\''") + "'"
-}
-
-// execHandlers returns the chain of ExecHandler middleware for the embedded shell.
-func execHandlers() []func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
-	var handlers []func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc
-	if useCoreUtils {
-		handlers = append(handlers, coreutils.ExecHandler)
-	}
-	return handlers
 }
 
 // devNull is an io.ReadWriteCloser that discards all writes and returns EOF on reads.
