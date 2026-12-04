@@ -158,3 +158,29 @@ func TestHandleExplainConcepts_ContextCategory(t *testing.T) {
 		assert.Contains(t, text, name)
 	}
 }
+
+func TestExplainConcepts_ProviderSelectionGuidanceAndEmbedderName(t *testing.T) {
+	srv, err := NewServer(WithServerName("mycli"), WithServerVersion("test"))
+	require.NoError(t, err)
+
+	tools := srv.mcpServer.ListTools()
+	explainTool, ok := tools["explain_concepts"]
+	require.True(t, ok)
+	assert.Contains(t, explainTool.Tool.Description, "mycli")
+	assert.NotContains(t, explainTool.Tool.Description, "scafctl")
+	assert.Contains(t, explainTool.Tool.Description, "disabled on the API server")
+
+	request := mcp.CallToolRequest{}
+	request.Params.Name = "explain_concepts"
+	request.Params.Arguments = map[string]any{"name": "authoring-workflow"}
+
+	result, err := srv.handleExplainConcepts(context.Background(), request)
+	require.NoError(t, err)
+	assert.False(t, result.IsError)
+
+	text := result.Content[0].(mcp.TextContent).Text
+	assert.Contains(t, text, "Deterministic built-in and official providers first")
+	assert.Contains(t, text, "when, forEach, dependsOn")
+	assert.Contains(t, text, "disabled by default on the API server")
+	assert.Contains(t, text, "prefer-provider-over-exec")
+}

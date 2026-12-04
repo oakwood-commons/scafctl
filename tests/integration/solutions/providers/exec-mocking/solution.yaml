@@ -43,6 +43,7 @@ spec:
             inputs:
               expression: "__self.stdout.trim()"
 
+    # scafctl-lint-ignore: prefer-provider-over-exec
     failingCommand:
       description: Simulated failing command returning non-zero exit code
       resolve:

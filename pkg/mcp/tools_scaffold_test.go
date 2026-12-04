@@ -109,4 +109,16 @@ func TestHandleScaffoldSolution(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, result.IsError)
 	})
+
+	t.Run("providers parameter advertises directory instead of exec", func(t *testing.T) {
+		tools := srv.mcpServer.ListTools()
+		scTool, ok := tools["scaffold_solution"]
+		require.True(t, ok)
+		props := scTool.Tool.InputSchema.Properties
+		provProp, ok := props["providers"].(map[string]any)
+		require.True(t, ok)
+		desc, _ := provProp["description"].(string)
+		assert.Contains(t, desc, "['http', 'directory', 'cel']")
+		assert.NotContains(t, desc, "'exec'")
+	})
 }

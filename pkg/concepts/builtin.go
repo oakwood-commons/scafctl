@@ -66,10 +66,15 @@ A host step must set exactly one of 'provider' or 'call'. Arguments are typed wi
 		Summary:  "A pluggable executor that performs a specific operation (e.g., read file, call API, prompt user).",
 		Explanation: `Providers are the execution engines in scafctl. Each provider has a name, a typed input schema, and produces output. Providers are referenced by name in resolver steps and action definitions.
 
-Built-in providers (always available): cel, debug, file, go-template, http, message, parameter, solution, static, and validation. Official plugin providers (auto-fetched on first use): directory, env, exec, git, github, hcl, identity, metadata, secret, and sleep. Custom providers can be added via the plugin system.
+Built-in providers (always available): cel, debug, file, go-template, http, message, parameter, solution, static, and validation. Official plugin providers (auto-fetched on first use): cosign, directory, env, exec, git, github, hcl, identity, kubeconfig, metadata, oci, secret, and sleep. Custom providers can be added via the plugin system.
+
+**Provider selection hierarchy:**
+1. **Deterministic built-in and official providers first** (http, git, github, directory, file, env, metadata, parameter, cel, validation, oci, cosign) -- typed schemas, cross-platform behavior, and API-server compatibility.
+2. **Native workflow and resolver control flow** (when, forEach, dependsOn, validate) instead of shell if/case blocks, for loops, or OS-detection scripts.
+3. **exec strictly as the fallback relief valve** for external CLIs without a dedicated provider (go, npm, golangci-lint, goreleaser, terraform); disabled by default on the API server.
 
 Use 'list_providers' to see all available providers and 'get_provider_schema' to see a provider's input/output schema.`,
-		SeeAlso: []string{"resolver", "action", "go-template-provider"},
+		SeeAlso: []string{"resolver", "action", "go-template-provider", "authoring-workflow"},
 	},
 	{
 		Name:     "go-template-provider",
@@ -506,18 +511,21 @@ In the test report, a case shown as PASS* is a RELAXED pass: it passed but masks
 		Name:     "authoring-workflow",
 		Title:    "Authoring Workflow",
 		Category: "context",
-		Summary:  "The recommended MCP tool loop for authoring a solution: scaffold -> verify shapes -> preview -> lint -> test -> run.",
+		Summary:  "The recommended MCP tool loop and provider selection hierarchy for authoring a solution: scaffold -> select deterministic providers & verify shapes -> preview -> lint -> test -> run.",
 		Explanation: `When authoring a solution with AI assistance, drive the scafctl MCP tools in this order rather than hand-writing YAML and guessing:
 
-1. **Scaffold** — 'scaffold_solution' generates a valid skeleton to start from.
-2. **Verify shapes ("what")** — 'get_solution_schema' and 'explain_kind' for the spec; 'get_provider_schema' and 'list_providers' for provider inputs/outputs. Never guess field or provider names.
-3. **Check expressions in isolation** — 'validate_expression', 'evaluate_cel', and 'evaluate_go_template' before wiring them in.
-4. **Preview** — 'preview_resolvers' (use the resolver argument to focus on one) to confirm resolved values; 'preview_action' or 'dry_run_solution' to preview the action graph without side effects.
-5. **Lint** — 'lint_solution' to validate structure; 'list_lint_rules' and 'explain_lint_rule' to resolve findings.
-6. **Test** — 'generate_test_scaffold' then 'run_solution_tests' for functional tests.
-7. **Run** — 'get_run_command' for the exact CLI invocation.
+1. **Scaffold** -- 'scaffold_solution' generates a valid skeleton to start from.
+2. **Select providers & verify shapes ("what")** -- 'get_solution_schema' and 'explain_kind' for the spec; 'list_providers' and 'get_provider_schema' for provider inputs/outputs. Never guess field or provider names, and follow this selection order:
+   - **Deterministic built-in and official providers first** (http, git, github, directory, file, env, metadata, parameter, cel, validation, oci, cosign) -- typed schemas, cross-platform, and API-compatible.
+   - **Native workflow control flow** (when, forEach, dependsOn, validate) instead of shell if/case blocks, for loops, or uname/GOHOSTOS OS-detection snippets.
+   - **exec strictly as the fallback relief valve** for external CLIs without a dedicated provider (go, npm, golangci-lint, goreleaser, terraform); disabled by default on the API server.
+3. **Check expressions in isolation** -- 'validate_expression', 'evaluate_cel', and 'evaluate_go_template' before wiring them in.
+4. **Preview** -- 'preview_resolvers' (use the resolver argument to focus on one) to confirm resolved values; 'preview_action' or 'dry_run_solution' to preview the action graph without side effects.
+5. **Lint** -- 'lint_solution' to validate structure (including 'prefer-provider-over-exec' warnings on shell stand-ins); 'list_lint_rules' and 'explain_lint_rule' to resolve findings.
+6. **Test** -- 'generate_test_scaffold' then 'run_solution_tests' for functional tests.
+7. **Run** -- 'get_run_command' for the exact CLI invocation.
 
-For the runtime evaluation environment these tools operate against, see 'context-variables' and 'phase-execution'. These tools are the source of truth for schemas, functions, and providers — reference them rather than relying on static copies, which drift.`,
+For the runtime evaluation environment these tools operate against, see 'context-variables' and 'phase-execution'. These tools are the source of truth for schemas, functions, and providers -- reference them rather than relying on static copies, which drift.`,
 		SeeAlso: []string{"resolver", "provider", "functional-testing", "context-variables", "phase-execution"},
 	},
 	// --- Security ---

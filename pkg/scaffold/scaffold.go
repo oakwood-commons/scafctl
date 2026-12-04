@@ -219,7 +219,7 @@ func BuildYAML(name, description, version string, features map[string]bool, prov
 				b.WriteString("        provider: directory\n")
 				b.WriteString("        description: \"Create output directory\"\n")
 				b.WriteString("        inputs:\n")
-				b.WriteString("          operation: create\n")
+				b.WriteString("          operation: mkdir\n")
 				b.WriteString("          path: \"./output\"\n")
 			case "go-template":
 				b.WriteString("      # Render a template\n")

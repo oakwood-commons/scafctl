@@ -57,6 +57,19 @@ func TestBuiltinConcepts_ParameterExamplesUseKeyAndDefaultIdioms(t *testing.T) {
 	}
 }
 
+func TestBuiltinConcepts_ProviderSelectionHierarchy(t *testing.T) {
+	t.Parallel()
+
+	for _, conceptName := range []string{"authoring-workflow", "provider"} {
+		c, ok := Get(conceptName)
+		require.Truef(t, ok, "concept %q must exist", conceptName)
+		assert.Contains(t, c.Explanation, "Deterministic built-in and official providers first")
+		assert.Contains(t, c.Explanation, "when, forEach, dependsOn")
+		assert.Contains(t, c.Explanation, "exec strictly as the fallback relief valve")
+		assert.Contains(t, c.Explanation, "disabled by default on the API server")
+	}
+}
+
 func assertParameterStepsFollowIdioms(t *testing.T, conceptName string, node any) {
 	t.Helper()
 	switch v := node.(type) {

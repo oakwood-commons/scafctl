@@ -472,6 +472,9 @@ The env provider enforces several security measures:
 
 Execute shell commands using an embedded cross-platform POSIX shell interpreter. Commands work identically on Linux, macOS, and Windows without requiring external shell binaries. Supports pipes, redirections, variable expansion, command substitution, and common coreutils on all platforms. Optionally use external shells (bash, pwsh, cmd) for platform-specific features.
 
+> [!IMPORTANT]
+> **Fallback provider (disabled by default on the API server):** Always prefer deterministic built-in and official providers (`http`, `git`, `github`, `directory`, `file`, `env`, `metadata`, `parameter`, `cel`, `validation`, `oci`, `cosign`) and native workflow control flow (`when`, `forEach`, `dependsOn`) first. Reserve `exec` for external CLI toolchains that have no dedicated provider (`go`, `npm`, `golangci-lint`, `goreleaser`, `terraform`). `scafctl lint` emits `prefer-provider-over-exec` warnings when `exec` is used as a stand-in for first-party providers.
+
 ### Capabilities
 
 `from`, `transform`, `action`
@@ -558,6 +561,7 @@ inputs:
 
 The exec provider enforces several security measures:
 
+- **Lint rule for deterministic provider replacements**: The `prefer-provider-over-exec` lint rule warns when a literal `command` invokes a standalone shell stand-in (`curl`, `wget`, `git rev-parse`/`status`/`branch`/`tag`/`clone`, `gh`, `mkdir`, `rm`, `cosign sign`/`sign-blob`/`verify-blob`, `crane`, `skopeo`) or OS-detection branching (`uname`, `go env GOHOSTOS`/`GOHOSTARCH`) covered by a deterministic provider or `when` condition. Suppress intentional uses with `# scafctl-lint-ignore: prefer-provider-over-exec`.
 - **Lint rule for command injection**: The `exec-command-injection` lint rule emits a warning when the `command` input uses a dynamic expression (`expr`) or template (`tmpl`). Shell metacharacters in resolved values can escape the intended command and execute arbitrary code.
 - **Shell-quoted arguments**: The `args` input automatically shell-quotes each argument before appending it to the command. Always pass dynamic/user-controlled data via `args` instead of interpolating it into the `command` string.
 
