@@ -614,7 +614,7 @@ func TestPool_RejectsWarmUntrustedEntryUnderNarrowerRequestCatalogPolicy(t *test
 		{Name: "warm-prov", Kind: solution.PluginKindProvider, Version: "1.0.0"},
 	})
 	require.NoError(t, err)
-	relWarm()
+	relWarm.Release()
 
 	// Exact-version reuse and unpinned reuse with a trusted-only request catalog index
 	// (and zero callbacks) must reject the warm untrusted entry.
@@ -630,7 +630,7 @@ func TestPool_RejectsWarmUntrustedEntryUnderNarrowerRequestCatalogPolicy(t *test
 		{Name: "warm-prov", Kind: solution.PluginKindProvider, Version: "1.0.0"},
 	})
 	require.NoError(t, err)
-	relWarm2()
+	relWarm2.Release()
 
 	artifactRestrictedCtx := catalogindex.WithIndex(context.Background(), baseIdx.WithPluginPolicies(map[string]catalog.PluginPolicy{
 		"untrusted": {Plugins: []string{"other-prov"}},

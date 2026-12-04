@@ -435,7 +435,7 @@ func RegisterSolutionEndpoints(humaAPI huma.API, hctx *api.HandlerContext, prefi
 }
 
 type ensureAndAcquire interface {
-	EnsureAndAcquire(ctx context.Context, deps []solution.PluginDependency) (release func(), err error)
+	EnsureAndAcquire(ctx context.Context, deps []solution.PluginDependency) (*plugin.Acquisition, error)
 }
 
 // Nil-guard errors returned by ensureProviderDependencies. They are sentinels so
@@ -597,7 +597,7 @@ type denyPolicyAcquire struct {
 	policy *plugin.DenyPolicy
 }
 
-func (d *denyPolicyAcquire) EnsureAndAcquire(ctx context.Context, deps []solution.PluginDependency) (func(), error) {
+func (d *denyPolicyAcquire) EnsureAndAcquire(ctx context.Context, deps []solution.PluginDependency) (*plugin.Acquisition, error) {
 	for _, dep := range deps {
 		if dep.Kind != solution.PluginKindProvider {
 			continue

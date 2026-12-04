@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1601,16 +1602,20 @@ func TestVersionPool_EnsureAndAcquire(t *testing.T) {
 		entryA := seedEntry(vp, idA, "1.0.0", depA)
 		entryB := seedEntry(vp, idB, "2.0.0", depB)
 
-		release, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{depA, depB})
+		acq, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{depA, depB})
 
 		require.NoError(t, err)
-		require.NotNil(t, release)
+		require.NotNil(t, acq)
 		assert.Equal(t, int32(1), atomic.LoadInt32(&entryA.refCount))
 		assert.Equal(t, int32(1), atomic.LoadInt32(&entryB.refCount))
 
-		release()
+		acq.Release()
 		assert.Equal(t, int32(0), atomic.LoadInt32(&entryA.refCount), "release must drop a's reference")
 		assert.Equal(t, int32(0), atomic.LoadInt32(&entryB.refCount), "release must drop b's reference")
+
+		acq.Release()
+		assert.Equal(t, int32(0), atomic.LoadInt32(&entryA.refCount), "a second release must not double-decrement")
+		assert.Equal(t, int32(0), atomic.LoadInt32(&entryB.refCount), "a second release must not double-decrement")
 	})
 
 	t.Run("a failure releases references already acquired", func(t *testing.T) {
@@ -1621,10 +1626,10 @@ func TestVersionPool_EnsureAndAcquire(t *testing.T) {
 		entryA := seedEntry(vp, idA, "1.0.0", depA)
 		// depB is not seeded and the pool has no fetcher, so ensureOne(b) fails.
 
-		release, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{depA, depB})
+		acq, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{depA, depB})
 
 		require.Error(t, err)
-		assert.Nil(t, release, "no release is returned on failure")
+		assert.Nil(t, acq, "no acquisition is returned on failure")
 		assert.Equal(t, int32(0), atomic.LoadInt32(&entryA.refCount),
 			"the reference taken on a must be released when b fails")
 	})
@@ -1635,13 +1640,69 @@ func TestVersionPool_EnsureAndAcquire(t *testing.T) {
 		vp := NewVersionPool(context.Background(), ff, &fakeProviderRegistry{})
 		other := solution.PluginDependency{Name: "other", Catalog: "official", Version: "1.0.0"}
 
-		release, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{other})
+		acq, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{other})
 
 		require.NoError(t, err)
-		require.NotNil(t, release)
+		require.NotNil(t, acq)
+		assert.Equal(t, []solution.PluginDependency{other}, acq.Deps, "non-provider deps pass through unchanged")
 		assert.Equal(t, int32(0), ff.callCount(), "a non-provider dep must be skipped before any fetch")
-		assert.NotPanics(t, release, "releasing an empty acquire set is a no-op")
+		assert.NotPanics(t, acq.Release, "releasing an empty acquire set is a no-op")
 	})
+}
+
+func TestVersionPool_EnsureAndAcquire_PinsDepsIndexAligned(t *testing.T) {
+	t.Parallel()
+
+	artifact := func(alias, version string) solution.PluginDependency {
+		return solution.PluginDependency{
+			Name:    alias,
+			Kind:    solution.PluginKindProvider,
+			Catalog: "official",
+			Version: version,
+			Source:  &solution.PluginSource{Artifact: "echo"},
+		}
+	}
+	v1 := artifact("echo", "1.4.0")
+	id := identity.DependencyToPluginIdentity(v1)
+
+	ff := &fakePluginFetcher{resolveInfo: catalog.ArtifactInfo{
+		Reference: catalog.Reference{Kind: catalog.ArtifactKindProvider, Name: "echo", Version: semver.MustParse("2.1.0")},
+		Catalog:   "official",
+	}}
+	vp := NewVersionPool(context.Background(), ff, &fakeProviderRegistry{})
+	entryV1 := seedEntry(vp, id, "1.4.0", v1)
+	entryV2 := seedEntry(vp, id, "2.1.0", artifact("echo", "2.1.0"))
+
+	authDep := solution.PluginDependency{Name: "auth", Kind: solution.PluginKindAuthHandler, Version: "^1.0.0"}
+	deps := []solution.PluginDependency{
+		artifact("echo-v1", "^1.0.0"), // range -> 1.4.0
+		authDep,                       // non-provider passes through
+		artifact("echo-v2", "^2.0.0"), // same artifact, other alias -> 2.1.0
+		artifact("echo-latest", "latest"),
+		artifact("echo-exact", "1.4.0"),
+	}
+	original := slices.Clone(deps)
+
+	acq, err := vp.EnsureAndAcquire(context.Background(), deps)
+	require.NoError(t, err)
+	t.Cleanup(acq.Release)
+
+	assert.Equal(t, original, deps, "the caller's deps must not be mutated")
+	require.Len(t, acq.Deps, len(deps))
+	for i := range deps {
+		assert.Equal(t, deps[i].LocalName(), acq.Deps[i].LocalName(), "index %d must stay aligned", i)
+	}
+	assert.Equal(t, "1.4.0", acq.Deps[0].Version)
+	assert.Equal(t, authDep, acq.Deps[1])
+	assert.Equal(t, "2.1.0", acq.Deps[2].Version)
+	assert.Equal(t, "2.1.0", acq.Deps[3].Version)
+	assert.Equal(t, "1.4.0", acq.Deps[4].Version)
+
+	assert.Equal(t, int32(2), atomic.LoadInt32(&entryV1.refCount))
+	assert.Equal(t, int32(2), atomic.LoadInt32(&entryV2.refCount))
+	acq.Release()
+	assert.Equal(t, int32(0), atomic.LoadInt32(&entryV1.refCount))
+	assert.Equal(t, int32(0), atomic.LoadInt32(&entryV2.refCount))
 }
 
 func TestVersionPool_Adopt(t *testing.T) {
@@ -2053,11 +2114,12 @@ func TestVersionPool_DeniedPluginsAndAdoptedExternalBypass(t *testing.T) {
 			providerDep("git", "1.2.0"), []string{"git"})
 
 		for _, ver := range []string{"1.2.0", "^1.0.0", "latest", ""} {
-			rel, aErr := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
+			acq, aErr := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
 				{Name: "git", Catalog: "official", Kind: solution.PluginKindProvider, Version: ver},
 			})
 			require.NoErrorf(t, aErr, "adopted plugin must be usable for version=%q", ver)
-			rel()
+			assert.Equalf(t, "1.2.0", acq.Deps[0].Version, "version=%q must pin to the adopted version", ver)
+			acq.Release()
 		}
 		assert.Equal(t, int32(0), ff.callCount(), "adopted plugin must not trigger catalog fetches")
 
@@ -2277,13 +2339,14 @@ func TestVersionPool_EnsureAndAcquire_PinnedV1AndUnpinnedV2Latest(t *testing.T) 
 		withLastUsed(fixed.Add(-10*time.Minute)),
 	)
 
-	// Requesting latest/empty version must acquire a reference on v2 (the highest
-	// version that ExecutionRegistry.GetWithInfo resolves), NOT pinned v1, so idle
-	// eviction cannot kill v2 mid-request.
-	release, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
+	// Requesting latest/empty version must acquire a reference on v2 (the
+	// version the catalog resolves), NOT pinned v1, and pin the returned dep to
+	// it so execution routes to the entry this request holds.
+	acq, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
 		{Name: "echo", Kind: solution.PluginKindProvider, Catalog: "official", Version: ""},
 	})
 	require.NoError(t, err)
+	assert.Equal(t, "2.0.0", acq.Deps[0].Version)
 
 	entryV1 := vp.GetByVersion(id, v1)
 	entryV2 := vp.GetByVersion(id, v2)
@@ -2295,23 +2358,24 @@ func TestVersionPool_EnsureAndAcquire_PinnedV1AndUnpinnedV2Latest(t *testing.T) 
 	vp.evict()
 	assert.Equal(t, 0, clientV2.killCount(), "acquired v2 entry must not be evicted while in use")
 
-	release()
+	acq.Release()
 	assert.Equal(t, int32(0), atomic.LoadInt32(&entryV2.refCount))
 
-	// Even if catalog tag rollback resolves v1 while unpinned v2 remains
-	// registered in the pool, latest acquisition must still protect v2 because
-	// ExecutionRegistry.GetWithInfo selects the highest registered version.
+	// After a catalog tag rollback, "latest" still reuses the highest
+	// registered non-dead version (v2). The acquisition references v2 and pins
+	// the dep to 2.0.0, so execution routes to exactly the entry it holds.
 	fetcher.resolveInfo.Reference.Version = v1
-	releaseRollback, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
+	acqRollback, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
 		{Name: "echo", Kind: solution.PluginKindProvider, Catalog: "official", Version: "latest"},
 	})
 	require.NoError(t, err)
+	assert.Equal(t, "2.0.0", acqRollback.Deps[0].Version)
 	assert.Equal(t, int32(0), atomic.LoadInt32(&entryV1.refCount))
 	assert.Equal(t, int32(1), atomic.LoadInt32(&entryV2.refCount))
 
 	vp.evict()
-	assert.Equal(t, 0, clientV2.killCount(), "v2 must stay protected even when catalog resolves v1")
+	assert.Equal(t, 0, clientV2.killCount(), "v2 must stay protected while acquired")
 
-	releaseRollback()
+	acqRollback.Release()
 	assert.Equal(t, int32(0), atomic.LoadInt32(&entryV2.refCount))
 }

@@ -1724,8 +1724,8 @@ func TestAPI_SolutionRender_InvalidPath(t *testing.T) {
 
 type mockPluginPool struct{}
 
-func (m *mockPluginPool) EnsureAndAcquire(_ context.Context, deps []solution.PluginDependency) (func(), error) {
-	return func() {}, nil
+func (m *mockPluginPool) EnsureAndAcquire(_ context.Context, deps []solution.PluginDependency) (*plugin.Acquisition, error) {
+	return plugin.NewAcquisition(deps, nil), nil
 }
 
 func (m *mockPluginPool) Shutdown() {

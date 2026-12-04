@@ -6025,3 +6025,133 @@ func (m *mockProviderWithDesc) Execute(ctx context.Context, input any) (*provide
 	}
 	return nil, nil
 }
+
+// pinningChildPool is a ChildAcquirePool fake whose acquisition pins every dep
+// to a fixed version, regardless of the declared constraint, and counts releases.
+type pinningChildPool struct {
+	pinVersion string
+	// invalid makes EnsureAndAcquire return an acquisition with no deps,
+	// violating the index-alignment contract.
+	invalid  bool
+	gotDeps  []solution.PluginDependency
+	releases atomic.Int32
+}
+
+func (p *pinningChildPool) EnsureAndAcquire(_ context.Context, deps []solution.PluginDependency) (*plugin.Acquisition, error) {
+	p.gotDeps = append(p.gotDeps, deps...)
+	if p.invalid {
+		return plugin.NewAcquisition(nil, func() { p.releases.Add(1) }), nil
+	}
+	pinned := make([]solution.PluginDependency, len(deps))
+	copy(pinned, deps)
+	for i := range pinned {
+		pinned[i].Version = p.pinVersion
+	}
+	return plugin.NewAcquisition(pinned, func() { p.releases.Add(1) }), nil
+}
+
+// TestExecute_ChildRuntimePolicy_UsesAcquiredVersion verifies that when a child
+// declares a "latest" dependency and the server pool acquires v1, the child
+// executes v1 even though a newer v2 is also registered, and the acquisition is
+// held during execution and released afterward.
+func TestExecute_ChildRuntimePolicy_UsesAcquiredVersion(t *testing.T) {
+	const provName = "env"
+	pool := &pinningChildPool{pinVersion: "1.0.0"}
+
+	comp := provider.NewCompositeRegistry()
+	executed := make(map[string]int)
+	var releasesDuringExec int32 = -1
+	for _, v := range []string{"1.0.0", "2.0.0"} {
+		ver := v
+		require.NoError(t, comp.RegisterExternal(&mockProviderWithDesc{
+			desc: &provider.Descriptor{
+				Name:         provName,
+				APIVersion:   "v1",
+				Version:      semver.MustParse(ver),
+				Description:  "versioned mock provider for acquisition pinning tests",
+				Capabilities: []provider.Capability{provider.CapabilityFrom},
+				OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+					provider.CapabilityFrom: schemahelper.ObjectSchema(nil, nil),
+				},
+			},
+			execFn: func(context.Context, any) (*provider.Output, error) {
+				executed[ver]++
+				releasesDuringExec = pool.releases.Load()
+				return &provider.Output{Data: ver}, nil
+			},
+		},
+			provider.WithCatalogName(official.CatalogName),
+			provider.WithRegistrationVersion(semver.MustParse(ver)),
+		))
+	}
+
+	child := newTestSolution(map[string]*resolver.Resolver{
+		"version": {
+			Resolve: &resolver.ResolvePhase{
+				With: []resolver.ProviderSource{{Provider: provName}},
+			},
+		},
+	}, nil)
+
+	p := New(
+		WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"child": child}}),
+		WithRegistry(provider.NewRegistry()),
+	)
+
+	ctx := provider.WithExecutionMode(testContext(), provider.CapabilityFrom)
+	ctx = WithOfficialProvidersCtx(ctx, official.NewRegistry())
+	ctx = WithChildRuntimePolicy(ctx, &ChildRuntimePolicy{
+		ServerPool:        pool,
+		CompositeRegistry: comp,
+	})
+
+	out, err := p.Execute(ctx, &Input{Source: "child"})
+	require.NoError(t, err)
+	require.NotNil(t, out)
+
+	data, ok := out.Data.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "success", data["status"])
+	resolvers, ok := data["resolvers"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "1.0.0", resolvers["version"], "child must execute the acquired version")
+	assert.Equal(t, map[string]int{"1.0.0": 1}, executed, "v2 must never execute")
+
+	require.Len(t, pool.gotDeps, 1)
+	assert.Equal(t, "latest", pool.gotDeps[0].Version, "child must request the declared constraint")
+	assert.Equal(t, int32(0), releasesDuringExec, "acquisition must be held while the child executes")
+	assert.Equal(t, int32(1), pool.releases.Load(), "acquisition must be released after the child completes")
+}
+
+// TestExecute_ChildRuntimePolicy_InvalidAcquisition verifies that a server pool
+// returning an acquisition that is not index-aligned with the requested deps
+// fails the child with ErrInvalidAcquisition instead of panicking, and the
+// acquisition is still released.
+func TestExecute_ChildRuntimePolicy_InvalidAcquisition(t *testing.T) {
+	pool := &pinningChildPool{invalid: true}
+
+	child := newTestSolution(map[string]*resolver.Resolver{
+		"version": {
+			Resolve: &resolver.ResolvePhase{
+				With: []resolver.ProviderSource{{Provider: "env"}},
+			},
+		},
+	}, nil)
+
+	p := New(
+		WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"child": child}}),
+		WithRegistry(provider.NewRegistry()),
+	)
+
+	ctx := provider.WithExecutionMode(testContext(), provider.CapabilityFrom)
+	ctx = WithOfficialProvidersCtx(ctx, official.NewRegistry())
+	ctx = WithChildRuntimePolicy(ctx, &ChildRuntimePolicy{
+		ServerPool:        pool,
+		CompositeRegistry: provider.NewCompositeRegistry(),
+	})
+
+	_, err := p.Execute(ctx, &Input{Source: "child"})
+	require.ErrorIs(t, err, plugin.ErrInvalidAcquisition)
+	require.Len(t, pool.gotDeps, 1)
+	assert.Equal(t, int32(1), pool.releases.Load(), "invalid acquisition must still be released")
+}

@@ -1213,9 +1213,10 @@ func TestPool_EnsureAndAcquire_Adopted(t *testing.T) {
 	dep := solution.PluginDependency{Name: "adopted-plugin", Kind: solution.PluginKindProvider}
 	p.Adopt("adopted-plugin", mockClient, dep, nil)
 
-	release, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
+	acq, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
 	require.NoError(t, err)
-	require.NotNil(t, release)
+	require.NotNil(t, acq)
+	assert.Equal(t, []solution.PluginDependency{dep}, acq.Deps)
 
 	// refCount should be incremented
 	p.mu.Lock()
@@ -1223,8 +1224,10 @@ func TestPool_EnsureAndAcquire_Adopted(t *testing.T) {
 	p.mu.Unlock()
 	assert.Equal(t, int32(1), atomic.LoadInt32(&entry.refCount))
 
-	// After release, refCount goes back to 0
-	release()
+	// After release, refCount goes back to 0; a second release is a no-op.
+	acq.Release()
+	assert.Equal(t, int32(0), atomic.LoadInt32(&entry.refCount))
+	acq.Release()
 	assert.Equal(t, int32(0), atomic.LoadInt32(&entry.refCount))
 }
 
@@ -1239,9 +1242,9 @@ func TestPool_EnsureAndAcquire_Error(t *testing.T) {
 		{Name: "unfetchable", Kind: solution.PluginKindProvider},
 	}
 
-	release, err := p.EnsureAndAcquire(context.Background(), deps)
+	acq, err := p.EnsureAndAcquire(context.Background(), deps)
 	assert.Error(t, err)
-	assert.Nil(t, release)
+	assert.Nil(t, acq)
 }
 
 func TestPool_EnsureOne_RemovesDeadEntry(t *testing.T) {
@@ -1396,16 +1399,16 @@ func TestPool_EnsureAndAcquire_AtomicAcquire(t *testing.T) {
 	dep := solution.PluginDependency{Name: "ad", Kind: solution.PluginKindProvider}
 	p.Adopt("ad", &Client{name: "ad", path: "/fake"}, dep, nil)
 
-	release, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
+	acq, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
 	require.NoError(t, err)
-	require.NotNil(t, release)
+	require.NotNil(t, acq)
 
 	p.mu.Lock()
 	entry := p.entries["ad"]
 	p.mu.Unlock()
 	assert.Equal(t, int32(1), atomic.LoadInt32(&entry.refCount))
 
-	release()
+	acq.Release()
 	assert.Equal(t, int32(0), atomic.LoadInt32(&entry.refCount))
 }
 
@@ -1566,13 +1569,13 @@ func TestPool_EnsureAndAcquire_IdleVersionSwapAndBusyConflict(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "1.0.0", prov.Descriptor().Version.String())
 	assert.Equal(t, int32(1), spawnCalls.Load())
-	rel1()
+	rel1.Release()
 
 	// Unchanged cache reuses the idle 1.0.0 entry without respawning.
 	relReuse, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{openDep})
 	require.NoError(t, err)
 	assert.Equal(t, int32(1), spawnCalls.Load())
-	relReuse()
+	relReuse.Release()
 
 	// Install 2.0.0 into cache while idle: open lookup swaps cleanly to 2.0.0
 	// even with WithMaxPlugins(1).
@@ -1605,10 +1608,10 @@ func TestPool_EnsureAndAcquire_IdleVersionSwapAndBusyConflict(t *testing.T) {
 
 	relConcurrentOpen, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{openDep})
 	require.NoError(t, err)
-	relConcurrentOpen()
+	relConcurrentOpen.Release()
 
 	// Release active 2.0.0 reference so refCount drops to 0.
-	rel2()
+	rel2.Release()
 
 	// Explicit pin to 1.0.0 now swaps cleanly while idle.
 	relPin1, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{pinV1})
@@ -1616,7 +1619,7 @@ func TestPool_EnsureAndAcquire_IdleVersionSwapAndBusyConflict(t *testing.T) {
 	prov, ok = reg.Get("exec")
 	require.True(t, ok)
 	assert.Equal(t, "1.0.0", prov.Descriptor().Version.String())
-	relPin1()
+	relPin1.Release()
 
 	// Next unpinned call swaps back to latest cached version (3.0.0).
 	relLatest, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{openDep})
@@ -1624,7 +1627,7 @@ func TestPool_EnsureAndAcquire_IdleVersionSwapAndBusyConflict(t *testing.T) {
 	prov, ok = reg.Get("exec")
 	require.True(t, ok)
 	assert.Equal(t, "3.0.0", prov.Descriptor().Version.String())
-	relLatest()
+	relLatest.Release()
 
 	// Pre-release 4.0.0-alpha.1 in cache without pre-release opt-in must not
 	// cause checkEntryStale to thrash/evict stable 3.0.0.
@@ -1634,7 +1637,7 @@ func TestPool_EnsureAndAcquire_IdleVersionSwapAndBusyConflict(t *testing.T) {
 	relNoThrash, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{openDep})
 	require.NoError(t, err)
 	assert.Equal(t, spawnsBeforePre, spawnCalls.Load(), "cached pre-release must not trigger evict/respawn thrashing")
-	relNoThrash()
+	relNoThrash.Release()
 }
 
 func TestPool_EnsureAndAcquire_ConcurrentStartingPinConflict(t *testing.T) {
@@ -1698,7 +1701,7 @@ func TestPool_EnsureAndAcquire_ConcurrentStartingPinConflict(t *testing.T) {
 	defer p.Shutdown()
 
 	// Goroutine A starts spawning 2.0.0 (latest) and holds its reference.
-	relACh := make(chan func(), 1)
+	relACh := make(chan *Acquisition, 1)
 	errACh := make(chan error, 1)
 	go func() {
 		rel, e := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
@@ -1713,7 +1716,7 @@ func TestPool_EnsureAndAcquire_ConcurrentStartingPinConflict(t *testing.T) {
 	// Goroutine B arrives while entry is still entryStarting, pinning 1.0.0:
 	// it must NOT silently acquire 2.0.0!
 	errBCh := make(chan error, 1)
-	relBCh := make(chan func(), 1)
+	relBCh := make(chan *Acquisition, 1)
 	go func() {
 		rel, e := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
 			{Name: "exec", Kind: solution.PluginKindProvider, Version: "1.0.0"},
@@ -1753,10 +1756,10 @@ func TestPool_EnsureAndAcquire_ConcurrentStartingPinConflict(t *testing.T) {
 		assert.Equal(t, "1.0.0", prov.Descriptor().Version.String())
 	}
 	if relA != nil {
-		relA()
+		relA.Release()
 	}
 	if relB != nil {
-		relB()
+		relB.Release()
 	}
 }
 
@@ -1997,7 +2000,7 @@ func BenchmarkPool_EnsureAndAcquire_CachedFreshCheck(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	rel()
+	rel.Release()
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -2006,7 +2009,7 @@ func BenchmarkPool_EnsureAndAcquire_CachedFreshCheck(b *testing.B) {
 		if e != nil {
 			b.Fatal(e)
 		}
-		r()
+		r.Release()
 	}
 }
 

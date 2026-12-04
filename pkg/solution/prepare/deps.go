@@ -10,6 +10,7 @@ import (
 	"github.com/Masterminds/semver/v3"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
+	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/executionregistry"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
@@ -609,37 +610,42 @@ func isExactVersion(v string) bool {
 
 // ProviderBinder makes deps available in a composite registry. lockPlugins
 // are the lock entries the lock mode left usable for the fetch (see
-// resolveLockMode); binders that do not fetch ignore them.
-type ProviderBinder func(ctx context.Context, deps []solution.PluginDependency, lockPlugins []bundler.LockPlugin) (*provider.CompositeRegistry, func(), error)
+// resolveLockMode); binders that do not fetch ignore them. On success the
+// returned Acquisition is non-nil: its Deps are index-aligned with deps (with
+// any version the binder resolved pinned) and are what execution routes on, and
+// its Release frees whatever the binder acquired or started.
+type ProviderBinder func(ctx context.Context, deps []solution.PluginDependency, lockPlugins []bundler.LockPlugin) (*provider.CompositeRegistry, *plugin.Acquisition, error)
 
 // API: pool-managed, base is the pre-existing shared composite.
 func PoolBinder(composite *provider.CompositeRegistry, acquire EnsureAndAcquireFunc) ProviderBinder {
-	return func(ctx context.Context, deps []solution.PluginDependency, _ []bundler.LockPlugin) (*provider.CompositeRegistry, func(), error) {
-		release := func() {}
-		if len(deps) > 0 {
-			// There are external plugins to pin, so an acquire function is
-			// genuinely required here. A nil acquire is only valid when there
-			// is nothing to pin (the early pass-through below).
-			if acquire == nil {
-				return nil, nil, errNilAcquire
-			}
-			rel, err := acquire(ctx, deps)
-			if err != nil {
-				return nil, nil, fmt.Errorf("acquiring plugins: %w", err)
-			}
-			if rel != nil {
-				release = rel
-			}
+	return func(ctx context.Context, deps []solution.PluginDependency, _ []bundler.LockPlugin) (*provider.CompositeRegistry, *plugin.Acquisition, error) {
+		if len(deps) == 0 {
+			return composite, plugin.NewAcquisition(deps, nil), nil
 		}
-		return composite, release, nil
+		// There are external plugins to pin, so an acquire function is
+		// genuinely required here. A nil acquire is only valid when there is
+		// nothing to pin (the early pass-through above).
+		if acquire == nil {
+			return nil, nil, errNilAcquire
+		}
+		acq, err := acquire(ctx, deps)
+		if err != nil {
+			return nil, nil, fmt.Errorf("acquiring plugins: %w", err)
+		}
+		if err := plugin.CheckAcquisition(acq, len(deps)); err != nil {
+			acq.Release()
+			return nil, nil, fmt.Errorf("acquiring plugins: %w", err)
+		}
+		return composite, acq, nil
 	}
 }
 
 // CLI: build a fresh composite, fetch + register, cleanup kills the clients.
+// The CLI composite holds one version per plugin, so deps are not re-pinned.
 func FetchBinder(composite *provider.CompositeRegistry, cfg *prepareConfig) ProviderBinder {
-	return func(ctx context.Context, deps []solution.PluginDependency, lockPlugins []bundler.LockPlugin) (*provider.CompositeRegistry, func(), error) {
+	return func(ctx context.Context, deps []solution.PluginDependency, lockPlugins []bundler.LockPlugin) (*provider.CompositeRegistry, *plugin.Acquisition, error) {
 		if len(deps) == 0 {
-			return composite, func() {}, nil
+			return composite, plugin.NewAcquisition(deps, nil), nil
 		}
 		// A fetcher is only required once there are external deps to fetch;
 		// builtin-only and pure-CEL solutions reach the early return above.
@@ -662,11 +668,11 @@ func FetchBinder(composite *provider.CompositeRegistry, cfg *prepareConfig) Prov
 				lgr.V(1).Info("plugin loaded", "name", r.Name, "version", r.Version, "source", src)
 			}
 		}
-		return composite, func() {
+		return composite, plugin.NewAcquisition(deps, func() {
 			for _, c := range vClients {
 				c.Kill()
 			}
-		}, nil
+		}), nil
 	}
 }
 
@@ -706,11 +712,15 @@ func buildExecutionRegistry(
 		deps[i] = pd.PluginDependency
 	}
 
-	composite, cleanup, err := strategy.binder(ctx, deps, lockPlugins)
+	composite, acq, err := strategy.binder(ctx, deps, lockPlugins)
 	if err != nil {
 		return nil, nil, err
 	}
-	resolution := dependencyMap(deps)
+	// Route on the binder's deps, not the declared ones: they carry any
+	// version the binder resolved (e.g. "latest" pinned to the exact version
+	// the pool acquired), so execution never re-resolves to a version this
+	// request holds no reference on.
+	resolution := dependencyMap(acq.Deps)
 	execRegistry := executionregistry.NewExecutionRegistry(composite, resolution)
-	return execRegistry, cleanup, nil
+	return execRegistry, acq.Release, nil
 }

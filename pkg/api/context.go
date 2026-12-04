@@ -29,10 +29,10 @@ import (
 // with either implementation.
 type PluginPool interface {
 	// EnsureAndAcquire loads every provider dependency and takes a reference on
-	// each ready entry, returning a release function that drops all acquired
-	// references and must be called when the caller is done (typically via
-	// defer).
-	EnsureAndAcquire(ctx context.Context, deps []solution.PluginDependency) (release func(), err error)
+	// each ready entry. The returned Acquisition's Deps are index-aligned with
+	// deps and pin the acquired versions; it must be released when the caller
+	// is done (typically via defer).
+	EnsureAndAcquire(ctx context.Context, deps []solution.PluginDependency) (*plugin.Acquisition, error)
 	// Shutdown kills all managed plugin processes.
 	Shutdown()
 }

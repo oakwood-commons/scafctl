@@ -89,12 +89,12 @@ func TestVersionPool_Tracing_ColdPath(t *testing.T) {
 	ff := &fakePluginFetcher{results: []FetchResult{{Version: "1.2.3", Path: "/fake/plugin"}}}
 	vp, sr := newTracedPool(t, ff, &fakePluginClient{providers: []string{"p1", "p2"}}, nil)
 
-	release, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
+	acq, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
 		providerDep("plugin", "1.2.3"),
 		{Name: "not-a-provider", Kind: solution.PluginKindAuthHandler},
 	})
 	require.NoError(t, err)
-	release()
+	acq.Release()
 
 	ensure := onlySpan(t, sr, spanEnsure)
 	acquire := onlySpan(t, sr, spanAcquire)
@@ -125,9 +125,9 @@ func TestVersionPool_Tracing_WarmPath(t *testing.T) {
 	dep := providerDep("plugin", "1.2.3")
 	seedEntry(vp, identity.DependencyToPluginIdentity(dep), "1.2.3", dep)
 
-	release, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
+	acq, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
 	require.NoError(t, err)
-	release()
+	acq.Release()
 
 	ensure := onlySpan(t, sr, spanEnsure)
 	acquire := onlySpan(t, sr, spanAcquire)
