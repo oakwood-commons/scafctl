@@ -17,6 +17,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
+	"github.com/oakwood-commons/scafctl/pkg/config"
 	pkglint "github.com/oakwood-commons/scafctl/pkg/lint"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
@@ -631,9 +632,9 @@ func (s *Server) handleRenderSolution(_ context.Context, request mcp.CallToolReq
 	case "resolver":
 		return s.renderResolverGraph(sol, reg)
 	case "action-deps":
-		return s.renderActionDepsGraph(ctx, actionCtx, sol, params, outputDir)
+		return s.renderActionDepsGraph(ctx, actionCtx, sol, params, outputDir, reg)
 	default:
-		return s.renderActionGraph(ctx, actionCtx, sol, params, outputDir)
+		return s.renderActionGraph(ctx, actionCtx, sol, params, outputDir, reg)
 	}
 }
 
@@ -677,7 +678,7 @@ func (s *Server) renderResolverGraph(sol *solution.Solution, reg providerLookup)
 }
 
 // renderActionGraph executes resolvers, builds, and renders the action graph.
-func (s *Server) renderActionGraph(resolverCtx, actionCtx context.Context, sol *solution.Solution, params map[string]any, outputDir string) (*mcp.CallToolResult, error) { //nolint:unparam // error is always nil per MCP pattern
+func (s *Server) renderActionGraph(resolverCtx, actionCtx context.Context, sol *solution.Solution, params map[string]any, outputDir string, regs ...execute.ProviderLookup) (*mcp.CallToolResult, error) { //nolint:unparam // error is always nil per MCP pattern
 	if !sol.Spec.HasWorkflow() {
 		suggestion := "Add a spec.workflow section with actions to the solution"
 		if sol.Spec.HasResolvers() {
@@ -690,7 +691,7 @@ func (s *Server) renderActionGraph(resolverCtx, actionCtx context.Context, sol *
 	}
 
 	// Execute resolvers to get data for action inputs
-	previewResult, err := s.executeResolversWithContextForRender(resolverCtx, sol, params)
+	previewResult, err := s.executeResolversWithContextForRender(resolverCtx, sol, params, regs...)
 	if err != nil {
 		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("resolver execution failed: %v", err),
 			WithSuggestion("Check resolver configuration with preview_resolvers"),
@@ -746,7 +747,7 @@ func (s *Server) renderActionGraph(resolverCtx, actionCtx context.Context, sol *
 }
 
 // renderActionDepsGraph builds and returns the action dependency visualization.
-func (s *Server) renderActionDepsGraph(resolverCtx, actionCtx context.Context, sol *solution.Solution, params map[string]any, outputDir string) (*mcp.CallToolResult, error) {
+func (s *Server) renderActionDepsGraph(resolverCtx, actionCtx context.Context, sol *solution.Solution, params map[string]any, outputDir string, regs ...execute.ProviderLookup) (*mcp.CallToolResult, error) {
 	if !sol.Spec.HasWorkflow() {
 		return newStructuredError(ErrCodeValidationError, "solution does not define a workflow",
 			WithSuggestion("Add a spec.workflow section with actions to the solution"),
@@ -755,7 +756,7 @@ func (s *Server) renderActionDepsGraph(resolverCtx, actionCtx context.Context, s
 	}
 
 	// Execute resolvers to get data for action inputs
-	previewResult, err := s.executeResolversWithContextForRender(resolverCtx, sol, params)
+	previewResult, err := s.executeResolversWithContextForRender(resolverCtx, sol, params, regs...)
 	if err != nil {
 		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("resolver execution failed: %v", err),
 			WithSuggestion("Check resolver configuration with preview_resolvers"),
@@ -803,8 +804,13 @@ func (s *Server) renderActionDepsGraph(resolverCtx, actionCtx context.Context, s
 	return mcp.NewToolResultJSON(resp)
 }
 
-func (s *Server) executeResolversWithContextForRender(ctx context.Context, sol *solution.Solution, params map[string]any) (*execute.ResolverExecutionResult, error) {
-	reg := s.providerLookup()
+func (s *Server) executeResolversWithContextForRender(ctx context.Context, sol *solution.Solution, params map[string]any, regs ...execute.ProviderLookup) (*execute.ResolverExecutionResult, error) {
+	var reg execute.ProviderLookup
+	if len(regs) > 0 && regs[0] != nil {
+		reg = regs[0]
+	} else {
+		reg = s.providerLookup()
+	}
 	if reg == nil {
 		defaultReg, err := builtin.DefaultRegistry(ctx)
 		if err != nil {
@@ -1336,6 +1342,9 @@ func (s *Server) handleRunSolutionTests(_ context.Context, request mcp.CallToolR
 	progress.report(ctx, 1, fmt.Sprintf("Discovered %d solution(s) with tests", len(solutions)))
 
 	// Execute tests
+	if activeCfg := s.activeProviderConfig(ctx); activeCfg != nil {
+		ctx = config.WithConfig(ctx, activeCfg)
+	}
 	start := time.Now()
 	progress.report(ctx, 2, "Running tests...")
 	results, err := runner.Run(ctx, solutions)

@@ -868,3 +868,58 @@ func TestRoot_PluginSignaturePolicy_DynamicHelpEnforced(t *testing.T) {
 	require.NoError(t, ctxOverrideCmd.ExecuteContext(offCtx))
 	assert.NotContains(t, ctxOverrideHelp.String(), "Test message input", "RootOptions.PluginSignaturePolicy must override an incoming off context policy during --help")
 }
+
+func TestRoot_ProviderPolicyFlags_AndFailClosedOnInvalidConfig(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmpDir)
+	t.Setenv("XDG_DATA_HOME", tmpDir)
+	t.Setenv("XDG_CACHE_HOME", tmpDir)
+
+	// 1. Persistent flags --allow-providers and --deny-providers are registered.
+	rootCmd, cleanup := Root(nil)
+	assert.NotNil(t, rootCmd.PersistentFlags().Lookup("allow-providers"))
+	assert.NotNil(t, rootCmd.PersistentFlags().Lookup("deny-providers"))
+	cleanup()
+
+	// 2. Invalid --deny-providers flag fails fast in PersistentPreRun via ExitFunc.
+	ioStreams, _, errOut := terminal.NewTestIOStreams()
+	exitCode := 0
+	badFlagCmd, badFlagCleanup := Root(&RootOptions{
+		IOStreams: ioStreams,
+		ExitFunc: func(code int) {
+			exitCode = code
+		},
+	})
+	defer badFlagCleanup()
+	badFlagCmd.SetArgs([]string{"--deny-providers", "INVALID!", "version", "--offline"})
+	_ = badFlagCmd.Execute()
+	assert.NotEqual(t, 0, exitCode)
+	assert.Contains(t, errOut.String(), "invalid provider policy flag:")
+
+	// 3. Invalid non-provider config section (e.g. apiServer.maxHeaderBytes)
+	// must fail closed across provider execution rather than bypassing restrictions.
+	badCfgPath := filepath.Join(tmpDir, "bad-apiserver-config.yaml")
+	require.NoError(t, os.WriteFile(badCfgPath, []byte("version: 1\napiServer:\n  maxHeaderBytes: -1\nproviders:\n  denied:\n    - exec\n"), 0o600))
+
+	ioStreams2, _, errOut2 := terminal.NewTestIOStreams()
+	failClosedCmd, failClosedCleanup := Root(&RootOptions{
+		IOStreams:  ioStreams2,
+		ConfigPath: badCfgPath,
+	})
+	defer failClosedCleanup()
+	failClosedCmd.SetArgs([]string{"run", "provider", "exec", "command=echo no"})
+	execErr := failClosedCmd.Execute()
+	require.Error(t, execErr)
+	assert.Contains(t, execErr.Error()+errOut2.String(), "configuration failed to load")
+
+	ioStreams3, _, errOut3 := terminal.NewTestIOStreams()
+	failClosedStaticCmd, failClosedStaticCleanup := Root(&RootOptions{
+		IOStreams:  ioStreams3,
+		ConfigPath: badCfgPath,
+	})
+	defer failClosedStaticCleanup()
+	failClosedStaticCmd.SetArgs([]string{"run", "provider", "static", "value=hi"})
+	staticErr := failClosedStaticCmd.Execute()
+	require.Error(t, staticErr)
+	assert.Contains(t, staticErr.Error()+errOut3.String(), "configuration failed to load")
+}

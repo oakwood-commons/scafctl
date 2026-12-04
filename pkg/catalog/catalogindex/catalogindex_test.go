@@ -487,3 +487,54 @@ func TestNilIndex_PluginPolicyGate(t *testing.T) {
 	assert.False(t, idx.HasPluginPolicies())
 	assert.NoError(t, idx.CheckPluginAllowed("prod", "anything"))
 }
+
+func TestIndex_Layer_IntersectsAllowlistsAndPluginPolicies(t *testing.T) {
+	base := FromConfig(testConfig()).
+		WithAllowed([]string{"prod", "staging"}).
+		WithPluginPolicies(map[string]catalog.PluginPolicy{
+			"prod":    {Plugins: []string{"aws", "gcp"}},
+			"staging": {AllowAll: true},
+		})
+	overlay := FromConfig(&config.Config{
+		Catalogs: []config.CatalogConfig{
+			{Name: "staging", Type: "oci", URL: "ghcr.io/acme/staging"},
+			{Name: "untrusted", Type: "oci", URL: "ghcr.io/acme/untrusted"},
+		},
+	}).WithAllowed([]string{"staging", "untrusted"}).
+		WithPluginPolicies(map[string]catalog.PluginPolicy{
+			"staging":   {Plugins: []string{"gcp"}},
+			"untrusted": {AllowAll: true},
+		})
+
+	layered := base.Layer(overlay)
+	require.NotNil(t, layered)
+
+	// Topology keeps base entries in order and appends new overlay entries.
+	_, hasProd := layered.IdentityForAlias("prod")
+	_, hasUntrusted := layered.IdentityForAlias("untrusted")
+	assert.True(t, hasProd)
+	assert.True(t, hasUntrusted)
+
+	// Allowlist is intersected: only "staging" is permitted.
+	assert.NoError(t, layered.CheckAllowed("staging"))
+	assert.Error(t, layered.CheckAllowed("prod"))
+	assert.Error(t, layered.CheckAllowed("untrusted"))
+
+	// Per-catalog plugin policy is intersected: staging permits only "gcp".
+	assert.NoError(t, layered.CheckPluginAllowed("staging", "gcp"))
+	assert.Error(t, layered.CheckPluginAllowed("staging", "aws"))
+	assert.Error(t, layered.CheckPluginAllowed("untrusted", "gcp"))
+
+	// Disjoint allowlists and disjoint per-catalog policies both fail closed.
+	disjoint := base.Layer(FromConfig(nil).
+		WithAllowed([]string{"untrusted"}).
+		WithPluginPolicies(map[string]catalog.PluginPolicy{
+			"untrusted": {AllowAll: true},
+		}))
+	assert.True(t, disjoint.HasAllowlist())
+	assert.True(t, disjoint.HasPluginPolicies())
+	assert.Error(t, disjoint.CheckAllowed("prod"))
+	assert.Error(t, disjoint.CheckAllowed("untrusted"))
+	assert.Error(t, disjoint.CheckPluginAllowed("prod", "aws"))
+	assert.Error(t, disjoint.CheckPluginAllowed("untrusted", "aws"))
+}

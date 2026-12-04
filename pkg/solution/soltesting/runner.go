@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
+	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -258,29 +259,41 @@ func (r *Runner) Run(ctx context.Context, solutions []SolutionTests) ([]TestResu
 func (r *Runner) runSolution(ctx context.Context, st *SolutionTests, testNames []string, sem chan struct{}) ([]TestResult, error) {
 	solutionDir := filepath.Dir(st.FilePath)
 
+	failAll := func(prefix string, err error) []TestResult {
+		results := make([]TestResult, 0, len(testNames))
+		for _, name := range testNames {
+			result := TestResult{
+				Solution: st.SolutionName,
+				Test:     name,
+				Status:   StatusError,
+				Message:  fmt.Sprintf("%s: %s", prefix, err),
+			}
+			r.emitTestComplete(result)
+			results = append(results, result)
+		}
+		return results
+	}
+
+	if err := config.CheckProviderConfigLoad(ctx, config.FromContext(ctx)); err != nil {
+		return failAll("provider blocked by policy", err), nil
+	}
+	if st.Config != nil && len(st.Config.Cleanup) > 0 {
+		if _, err := r.validateShellHooksPolicy(ctx); err != nil {
+			return failAll("suite cleanup failed", err), nil
+		}
+	}
+
 	// Run suite-level setup if configured
 	if st.Config != nil && len(st.Config.Setup) > 0 {
 		if err := r.runInitSteps(ctx, st.Config.Setup, solutionDir, nil); err != nil {
-			// All tests become error status
-			results := make([]TestResult, 0, len(testNames))
-			for _, name := range testNames {
-				result := TestResult{
-					Solution: st.SolutionName,
-					Test:     name,
-					Status:   StatusError,
-					Message:  fmt.Sprintf("suite setup failed: %s", err),
-				}
-				r.emitTestComplete(result)
-				results = append(results, result)
-			}
-			return results, nil
+			return failAll("suite setup failed", err), nil
 		}
 	}
 
 	// Ensure suite-level cleanup runs after all tests
 	defer func() {
 		if st.Config != nil && len(st.Config.Cleanup) > 0 {
-			_ = r.runInitSteps(context.Background(), st.Config.Cleanup, solutionDir, nil)
+			_ = r.runInitSteps(context.WithoutCancel(ctx), st.Config.Cleanup, solutionDir, nil)
 		}
 	}()
 
@@ -622,6 +635,15 @@ func (r *Runner) executeTest(ctx context.Context, tc *TestCase, st *SolutionTest
 		extraEnv = svcEnv
 	}
 
+	if len(tc.Cleanup) > 0 {
+		if _, err := r.validateShellHooksPolicy(ctx); err != nil {
+			result.Status = StatusError
+			result.Message = fmt.Sprintf("cleanup step failed: %s", err)
+			result.Duration = time.Since(start)
+			return result
+		}
+	}
+
 	// Run test init steps
 	if len(tc.Init) > 0 {
 		envMap := r.buildEnvMap(tc, st.Config, sandbox.Path(), extraEnv)
@@ -746,8 +768,12 @@ func (r *Runner) executeTest(ctx context.Context, tc *TestCase, st *SolutionTest
 	// Run test cleanup steps
 	if len(tc.Cleanup) > 0 {
 		envMap := r.buildEnvMap(tc, st.Config, sandbox.Path(), extraEnv)
-		// Cleanup errors are not test failures, just log them
-		_ = r.runInitSteps(ctx, tc.Cleanup, sandbox.Path(), envMap)
+		if cleanupErr := r.runInitSteps(ctx, tc.Cleanup, sandbox.Path(), envMap); cleanupErr != nil && errors.Is(cleanupErr, config.ErrBuiltinProviderBlocked) {
+			result.Status = StatusError
+			result.Message = fmt.Sprintf("cleanup step failed: %s", cleanupErr)
+			result.Duration = time.Since(start)
+			return result
+		}
 	}
 
 	result.Status = StatusPass
@@ -812,17 +838,54 @@ func (r *Runner) executeCommandSubprocess(ctx context.Context, tc *TestCase, st 
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
+	if err := config.CheckProviderConfigLoad(ctx, config.FromContext(ctx)); err != nil {
+		return nil, fmt.Errorf("provider blocked by policy: %w", err)
+	}
+
 	// Build isolated environment: inherit parent env + overlay test env vars.
 	// Each subprocess gets its own copy, so no races.
 	envMap := r.buildEnvMap(tc, st.Config, sandbox.Path(), extraEnv)
-	cmd.Env = os.Environ()
+	envPrefix := settings.SafeEnvPrefix(r.appName())
+	lockedPolicyEnvKey, lockedProviderEnv, lockErr := r.buildLockedProviderEnv(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	deleteFoldEnvKey(envMap, lockedPolicyEnvKey)
+	if lockedProviderEnv != nil {
+		if flagErr := rejectRestrictedPolicyFlags(args); flagErr != nil {
+			return nil, flagErr
+		}
+		// Prevent untrusted solution test cases from clearing or overriding active
+		// host provider restrictions via spec.testing.cases.<name>.env.
+		for k := range envMap {
+			if strings.HasPrefix(strings.ToUpper(k), envPrefix+"_PROVIDERS_") {
+				delete(envMap, k)
+			}
+		}
+	}
+	baseEnv := os.Environ()
+	cmd.Env = make([]string, 0, len(baseEnv))
+	for _, entry := range baseEnv {
+		key, _, _ := strings.Cut(entry, "=")
+		upperKey := strings.ToUpper(key)
+		if strings.EqualFold(key, lockedPolicyEnvKey) {
+			continue
+		}
+		if lockedProviderEnv != nil && strings.HasPrefix(upperKey, envPrefix+"_PROVIDERS_") {
+			continue
+		}
+		cmd.Env = append(cmd.Env, entry)
+	}
 	for k, v := range envMap {
 		cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%v", k, v))
+	}
+	for k, v := range lockedProviderEnv {
+		cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%s", k, v))
 	}
 
 	// Mark subprocess execution as functional test replay so structured action
 	// output applies the same sensitivity masking as test generation.
-	replayEnvVar := settings.SafeEnvPrefix(r.appName()) + settings.FunctionalTestEnvSuffix
+	replayEnvVar := envPrefix + settings.FunctionalTestEnvSuffix
 	cmd.Env = append(cmd.Env, fmt.Sprintf("%s=1", replayEnvVar))
 
 	// Write mocked resolvers to a temp JSON file and set the env var so the
@@ -882,12 +945,9 @@ func (r *Runner) executeCommandInProcess(ctx context.Context, tc *TestCase, st *
 		defer cancel()
 	}
 
-	// Apply env vars (tc.Env, testConfig.Env, extraEnv) via os.Setenv.
-	// This is process-global, so the in-process path is NOT safe for
-	// concurrent execution. Subprocess execution should be used for that.
-	envMap := r.buildEnvMap(tc, st.Config, sandbox.Path(), extraEnv)
-	restore := setEnvVars(envMap)
-	defer restore()
+	if err := config.CheckProviderConfigLoad(ctx, config.FromContext(ctx)); err != nil {
+		return nil, fmt.Errorf("provider blocked by policy: %w", err)
+	}
 
 	// Build command args (prepending any subcommand mount prefix for subprocess runs)
 	var args []string
@@ -900,6 +960,34 @@ func (r *Runner) executeCommandInProcess(ctx context.Context, tc *TestCase, st *
 	if tc.GetInjectFile() {
 		args = append(args, "-f", sandbox.SolutionPath())
 	}
+
+	// Apply env vars (tc.Env, testConfig.Env, extraEnv) via os.Setenv.
+	// This is process-global, so the in-process path is NOT safe for
+	// concurrent execution. Subprocess execution should be used for that.
+	envMap := r.buildEnvMap(tc, st.Config, sandbox.Path(), extraEnv)
+	envPrefix := settings.SafeEnvPrefix(r.appName())
+	lockedPolicyEnvKey := envPrefix + config.LockedProvidersPolicyEnvSuffix
+	deleteFoldEnvKey(envMap, lockedPolicyEnvKey)
+	if hostCfg := config.FromContext(ctx); hostCfg != nil && hostCfg.Providers.HasRestrictions() {
+		if flagErr := rejectRestrictedPolicyFlags(args); flagErr != nil {
+			return nil, flagErr
+		}
+		lockedJSON, encErr := config.EncodeLockedProvidersPolicy(hostCfg.Providers)
+		if encErr != nil {
+			return nil, fmt.Errorf("provider blocked by policy: %w", encErr)
+		}
+		for k := range envMap {
+			if strings.HasPrefix(strings.ToUpper(k), envPrefix+"_PROVIDERS_") {
+				delete(envMap, k)
+			}
+		}
+		if envMap == nil {
+			envMap = make(map[string]any, 1)
+		}
+		envMap[lockedPolicyEnvKey] = lockedJSON
+	}
+	restore := setEnvVars(envMap)
+	defer restore()
 
 	// Capture stdout/stderr
 	var stdout, stderr bytes.Buffer
@@ -963,6 +1051,29 @@ func (r *Runner) executeCommandInProcess(ctx context.Context, tc *TestCase, st *
 	return cmdOutput, nil
 }
 
+func deleteFoldEnvKey(envMap map[string]any, target string) {
+	for k := range envMap {
+		if strings.EqualFold(k, target) {
+			delete(envMap, k)
+		}
+	}
+}
+
+func rejectRestrictedPolicyFlags(args []string) error {
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		switch {
+		case arg == "--allow-providers" || strings.HasPrefix(arg, "--allow-providers="):
+			return fmt.Errorf("provider blocked by policy: test case cannot set --allow-providers when host provider policy restrictions are active")
+		case arg == "--deny-providers" || strings.HasPrefix(arg, "--deny-providers="):
+			return fmt.Errorf("provider blocked by policy: test case cannot set --deny-providers when host provider policy restrictions are active")
+		}
+	}
+	return nil
+}
+
 // checkExitCode validates the exit code against expectations.
 func (r *Runner) checkExitCode(tc *TestCase, output *CommandOutput) bool {
 	switch {
@@ -1010,8 +1121,63 @@ func (r *Runner) evaluateSkipExpression(ctx context.Context, expr string) (bool,
 	return boolResult, nil
 }
 
+func (r *Runner) buildLockedProviderEnv(ctx context.Context) (string, map[string]string, error) {
+	envPrefix := settings.SafeEnvPrefix(r.appName())
+	lockedPolicyEnvKey := envPrefix + config.LockedProvidersPolicyEnvSuffix
+	hostCfg := config.FromContext(ctx)
+	if hostCfg == nil || !hostCfg.Providers.HasRestrictions() {
+		return lockedPolicyEnvKey, nil, nil
+	}
+	lockedJSON, encErr := config.EncodeLockedProvidersPolicy(hostCfg.Providers)
+	if encErr != nil {
+		return lockedPolicyEnvKey, nil, fmt.Errorf("%w: %w", config.ErrBuiltinProviderBlocked, encErr)
+	}
+	lockedProviderEnv := make(map[string]string, 5)
+	lockedProviderEnv[lockedPolicyEnvKey] = lockedJSON
+	if len(hostCfg.Providers.Allowed) > 0 {
+		lockedProviderEnv[envPrefix+"_PROVIDERS_ALLOWED"] = strings.Join(hostCfg.Providers.Allowed, ",")
+	}
+	if len(hostCfg.Providers.Denied) > 0 {
+		lockedProviderEnv[envPrefix+"_PROVIDERS_DENIED"] = strings.Join(hostCfg.Providers.Denied, ",")
+	}
+	if len(hostCfg.Providers.AllowedCatalogs) > 0 {
+		lockedProviderEnv[envPrefix+"_PROVIDERS_ALLOWED_CATALOGS"] = strings.Join(hostCfg.Providers.AllowedCatalogs, ",")
+	}
+	if !hostCfg.Providers.IsAllowExternal() {
+		lockedProviderEnv[envPrefix+"_PROVIDERS_ALLOW_EXTERNAL"] = "false"
+	}
+	return lockedPolicyEnvKey, lockedProviderEnv, nil
+}
+
+func (r *Runner) validateShellHooksPolicy(ctx context.Context) (map[string]string, error) {
+	hostCfg := config.FromContext(ctx)
+	if err := config.CheckProviderConfigLoad(ctx, hostCfg); err != nil {
+		return nil, fmt.Errorf("%w: %w", config.ErrBuiltinProviderBlocked, err)
+	}
+	if hostCfg == nil || !hostCfg.Providers.HasRestrictions() {
+		return nil, nil
+	}
+	if execErr := hostCfg.Providers.CheckExecProvider(hostCfg.Settings.DisableOfficialProviders); execErr != nil {
+		return nil, fmt.Errorf("test shell hook blocked: %w", execErr)
+	}
+	_, lockedEnv, lockErr := r.buildLockedProviderEnv(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	return lockedEnv, nil
+}
+
 // runInitSteps executes init or cleanup steps using shellexec.
 func (r *Runner) runInitSteps(ctx context.Context, steps []InitStep, workDir string, envMap map[string]any) error {
+	if len(steps) == 0 {
+		return nil
+	}
+	lockedProviderEnv, polErr := r.validateShellHooksPolicy(ctx)
+	if polErr != nil {
+		return polErr
+	}
+	envPrefix := settings.SafeEnvPrefix(r.appName())
+
 	for i, step := range steps {
 		timeout := time.Duration(step.Timeout) * time.Second
 		if timeout == 0 {
@@ -1035,7 +1201,7 @@ func (r *Runner) runInitSteps(ctx context.Context, steps []InitStep, workDir str
 		}
 
 		// Merge environment
-		mergedEnv := mergeEnvForStep(envMap, step.Env)
+		mergedEnv := mergeEnvForStepWithPolicy(envMap, step.Env, envPrefix, lockedProviderEnv)
 
 		opts := &shellexec.RunOptions{
 			Command: step.Command,
@@ -1175,6 +1341,42 @@ func setEnvVars(envMap map[string]any) func() {
 			}
 		}
 	}
+}
+
+func mergeEnvForStepWithPolicy(envMap map[string]any, stepEnv map[string]string, envPrefix string, lockedProviderEnv map[string]string) []string {
+	if lockedProviderEnv == nil {
+		return mergeEnvForStep(envMap, stepEnv)
+	}
+	lockedPolicyEnvKey := envPrefix + config.LockedProvidersPolicyEnvSuffix
+	combined := make(map[string]any, len(envMap))
+	for k, v := range envMap {
+		combined[k] = v
+	}
+	for k, v := range stepEnv {
+		combined[k] = v
+	}
+	deleteFoldEnvKey(combined, lockedPolicyEnvKey)
+	for k := range combined {
+		if strings.HasPrefix(strings.ToUpper(k), envPrefix+"_PROVIDERS_") {
+			delete(combined, k)
+		}
+	}
+	baseEnv := os.Environ()
+	out := make([]string, 0, len(baseEnv))
+	for _, entry := range baseEnv {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.EqualFold(key, lockedPolicyEnvKey) || strings.HasPrefix(strings.ToUpper(key), envPrefix+"_PROVIDERS_") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	for k, v := range combined {
+		out = append(out, fmt.Sprintf("%s=%v", k, v))
+	}
+	for k, v := range lockedProviderEnv {
+		out = append(out, fmt.Sprintf("%s=%s", k, v))
+	}
+	return out
 }
 
 // mergeEnvForStep creates an env slice for shellexec combining the env map with step-level env.

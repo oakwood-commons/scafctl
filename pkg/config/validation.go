@@ -4,6 +4,7 @@
 package config
 
 import (
+	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -137,9 +138,10 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("auth: %w", err)
 	}
 
-	// Validate plugins config
-	if err := c.Plugins.Validate(); err != nil {
-		return fmt.Errorf("plugins: %w", err)
+	// Validate provider execution policy config before plugin signature settings
+	// so invalid provider restrictions always surface independently.
+	if err := c.Providers.Validate(); err != nil {
+		return fmt.Errorf("providers: %w", err)
 	}
 
 	// Validate auto-discovery config
@@ -147,7 +149,110 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("discovery: %w", err)
 	}
 
+	// Validate plugins config
+	if err := c.Plugins.Validate(); err != nil {
+		return &signatureOnlyValidationError{err: fmt.Errorf("plugins: %w", err)}
+	}
+
 	return nil
+}
+
+type signatureOnlyValidationError struct {
+	err error
+}
+
+func (e *signatureOnlyValidationError) Error() string { return e.err.Error() }
+func (e *signatureOnlyValidationError) Unwrap() error { return e.err }
+
+// ErrBuiltinProviderBlocked indicates a built-in provider is blocked by active
+// runtime provider policy configuration.
+var ErrBuiltinProviderBlocked = errors.New("provider blocked by policy")
+
+// CheckExecProvider verifies whether the exec provider (and equivalent shell
+// execution hooks) is permitted by p, matching bare ("exec", "*") and official
+// catalog-qualified ("official/exec", "official/*") rules as well as
+// providers.allowedCatalogs and allowExternal, with denied taking precedence.
+func (p ProvidersPolicyConfig) CheckExecProvider(disableOfficial ...bool) error {
+	if !p.HasRestrictions() {
+		return nil
+	}
+	officialDisabled := len(disableOfficial) > 0 && disableOfficial[0]
+	matchesExec := func(raw string, allowOfficial bool) bool {
+		entry := strings.ToLower(strings.TrimSpace(raw))
+		switch entry {
+		case "*", "exec":
+			return true
+		case CatalogNameOfficial + "/*", CatalogNameOfficial + "/exec":
+			return allowOfficial
+		default:
+			return false
+		}
+	}
+	for _, raw := range p.Denied {
+		if matchesExec(raw, !officialDisabled) {
+			return fmt.Errorf("%w: provider %q is denied by provider policy (%s)", ErrBuiltinProviderBlocked, "exec", p.EffectiveDeniedSource())
+		}
+	}
+	if !p.IsAllowExternal() && officialDisabled {
+		return fmt.Errorf("%w: external provider %q is disabled by provider policy (%s)", ErrBuiltinProviderBlocked, "exec", p.EffectiveAllowExternalSource())
+	}
+	if len(p.AllowedCatalogs) > 0 {
+		officialAllowed := false
+		for _, cat := range p.AllowedCatalogs {
+			if strings.EqualFold(strings.TrimSpace(cat), CatalogNameOfficial) {
+				officialAllowed = true
+				break
+			}
+		}
+		if officialDisabled || !officialAllowed {
+			return fmt.Errorf("%w: catalog %q is not in the allowed catalogs list (%s)", ErrBuiltinProviderBlocked, CatalogNameOfficial, p.EffectiveAllowedCatalogsSource())
+		}
+	}
+	if len(p.Allowed) > 0 {
+		for _, raw := range p.Allowed {
+			if matchesExec(raw, !officialDisabled) {
+				return nil
+			}
+		}
+		return fmt.Errorf("%w: provider %q is not in the allowed provider list (%s)", ErrBuiltinProviderBlocked, "exec", p.EffectiveAllowedSource())
+	}
+	return nil
+}
+
+// CheckProviderConfigLoad validates appCfg.Providers independently first and
+// then checks any configuration load error on ctx, permitting a
+// plugins.signatures-only validation failure (surfaced by signature policy
+// checks) only after confirming the provider policy itself is valid.
+func CheckProviderConfigLoad(ctx context.Context, appCfg *Config) error {
+	if appCfg == nil && ctx != nil {
+		appCfg = FromContext(ctx)
+	}
+	if appCfg != nil {
+		if err := appCfg.Providers.Validate(); err != nil {
+			return fmt.Errorf("invalid providers configuration: %w", err)
+		}
+	}
+	if ctx != nil {
+		if loadErr := LoadErrorFromContext(ctx); loadErr != nil {
+			if !isSignatureOnlyValidationError(loadErr) {
+				return fmt.Errorf("configuration failed to load: %w", loadErr)
+			}
+		}
+	}
+	return nil
+}
+
+func isSignatureOnlyValidationError(loadErr error) bool {
+	if loadErr == nil {
+		return false
+	}
+	var sigOnly *signatureOnlyValidationError
+	if errors.As(loadErr, &sigOnly) {
+		return true
+	}
+	msg := loadErr.Error()
+	return strings.HasPrefix(msg, "invalid config: plugins: signatures:") &&
+		!strings.Contains(msg, "providers:")
 }
 
 // Validate validates auto-discovery configuration.
@@ -183,6 +288,64 @@ func (p *PluginsConfig) Validate() error {
 	}
 	if err := p.Signatures.Validate(); err != nil {
 		return fmt.Errorf("signatures: %w", err)
+	}
+	return nil
+}
+
+// Validate validates the provider execution allowlist and denylist policy.
+func (p *ProvidersPolicyConfig) Validate() error {
+	if p == nil {
+		return nil
+	}
+	if len(p.Allowed) > MaxProviderPolicyEntries {
+		return fmt.Errorf("allowed: %d entries exceed the maximum of %d", len(p.Allowed), MaxProviderPolicyEntries)
+	}
+	for i, entry := range p.Allowed {
+		if err := ValidateProviderPolicyEntry(entry); err != nil {
+			return fmt.Errorf("allowed[%d]: %w", i, err)
+		}
+	}
+	if len(p.Denied) > MaxProviderPolicyEntries {
+		return fmt.Errorf("denied: %d entries exceed the maximum of %d", len(p.Denied), MaxProviderPolicyEntries)
+	}
+	for i, entry := range p.Denied {
+		if err := ValidateProviderPolicyEntry(entry); err != nil {
+			return fmt.Errorf("denied[%d]: %w", i, err)
+		}
+	}
+	if len(p.AllowedCatalogs) > MaxProviderAllowedCatalogs {
+		return fmt.Errorf("allowedCatalogs: %d entries exceed the maximum of %d", len(p.AllowedCatalogs), MaxProviderAllowedCatalogs)
+	}
+	for i, cat := range p.AllowedCatalogs {
+		if strings.TrimSpace(cat) == "" {
+			return fmt.Errorf("allowedCatalogs[%d]: must not be empty", i)
+		}
+		if cat != strings.TrimSpace(cat) {
+			return fmt.Errorf("allowedCatalogs[%d]: must not have leading or trailing whitespace", i)
+		}
+	}
+	return nil
+}
+
+// ValidateProviderPolicyEntry validates a single providers.allowed or
+// providers.denied entry ("provider", "catalog/provider", or "catalog/*").
+func ValidateProviderPolicyEntry(entry string) error {
+	if entry == "" {
+		return errors.New("must not be empty")
+	}
+	if idx := strings.IndexByte(entry, '/'); idx >= 0 {
+		cat := entry[:idx]
+		prov := entry[idx+1:]
+		if !validPluginIdentifierSegment(cat) {
+			return fmt.Errorf("invalid catalog segment in %q (expected lowercase alphanumeric with hyphens)", entry)
+		}
+		if prov != "*" && !validPluginIdentifierSegment(prov) {
+			return fmt.Errorf("invalid provider segment in %q (expected '*' or lowercase alphanumeric with hyphens)", entry)
+		}
+		return nil
+	}
+	if !validPluginIdentifierSegment(entry) {
+		return fmt.Errorf("invalid provider name %q (expected lowercase alphanumeric with hyphens, e.g. exec or official/exec)", entry)
 	}
 	return nil
 }

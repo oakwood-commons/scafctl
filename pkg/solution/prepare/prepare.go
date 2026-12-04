@@ -332,6 +332,37 @@ func finishPrepare(
 	// so external plugins can apply the same SSRF policy as the host.
 	injectHTTPClientSettings(ctx, cfg.pluginCfg)
 
+	// Resolve and enforce runtime provider allowlist/denylist policy (from
+	// config, env vars, CLI flags, or embedder defaults) before fetching or
+	// acquiring any provider plugins.
+	runtimePolicy, policyErr := solutionprovider.ResolveRuntimeProviderPolicy(ctx, config.FromContext(ctx), cfg.officialProviders)
+	if policyErr != nil {
+		cleanup()
+		return nil, policyErr
+	}
+	if err := enforceSolutionProviderPolicy(ctx, sol, reg, cfg, runtimePolicy); err != nil {
+		cleanup()
+		return nil, err
+	}
+
+	appCfg := config.FromContext(ctx)
+	providerCfg := cfg
+	if (runtimePolicy != nil && runtimePolicy.HasRestrictions()) ||
+		(appCfg != nil && appCfg.Settings.DisableOfficialProviders && cfg.officialProviders == nil) {
+		cfgCopy := *cfg
+		baseOfficial := cfg.officialProviders
+		if baseOfficial == nil && appCfg != nil && appCfg.Settings.DisableOfficialProviders {
+			baseOfficial = official.NewRegistryFrom(nil)
+		}
+		if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+			cfgCopy.officialProviders = runtimePolicy.FilterOfficialRegistry(baseOfficial)
+		} else {
+			cfgCopy.officialProviders = baseOfficial
+		}
+		providerCfg = &cfgCopy
+	}
+	execBaseReg := runtimePolicy.FilterRegistry(reg)
+
 	// Provider plugin lifecycle. In pool mode (long-lived servers), the shared
 	// pool owns provider processes: it registers wrappers into the shared
 	// registry once and keeps them alive across requests. We merely acquire a
@@ -345,21 +376,37 @@ func finishPrepare(
 	// non-builtin reference is rejected.
 	//
 	// resultRegistry is the registry exposed via Result.Registry for downstream
-	// lookup (Get/Has/DescriptorLookup). In pool mode it is the shared
-	// *provider.Registry (with fetched provenance bound directly to each
-	// registered ProviderWrapper); in per-call mode it is the ExecutionRegistry.
-	var resultRegistry providerLookup = reg
+	// lookup (Get/Has/DescriptorLookup). In pool mode it is a per-request
+	// policy-filtered view over the shared *provider.Registry; in per-call mode
+	// it is the ExecutionRegistry.
+	var resultRegistry providerLookup = execBaseReg
 	if cfg.pluginPool != nil {
-		deps, depsErr := providerPoolDeps(ctx, sol, reg, cfg)
+		deps, depsErr := providerPoolDeps(ctx, sol, reg, providerCfg)
 		if depsErr != nil {
 			cleanup()
 			return nil, depsErr
+		}
+		if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+			for _, dep := range deps {
+				if err := runtimePolicy.CheckPluginDependency(dep); err != nil {
+					cleanup()
+					return nil, err
+				}
+			}
 		}
 		if len(deps) > 0 && errors.Is(cfg.pluginFetcherErr, ErrSignaturePolicy) {
 			cleanup()
 			return nil, fmt.Errorf("ensuring provider plugins via pool: %w", cfg.pluginFetcherErr)
 		}
-		release, ensErr := cfg.pluginPool.EnsureAndAcquire(ctx, deps)
+		poolCtx := ctx
+		if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+			if len(runtimePolicy.AllowedCatalogs()) > 0 {
+				allowedIdx := catalogindex.FromConfig(config.FromContext(ctx)).WithAllowed(runtimePolicy.AllowedCatalogs())
+				poolCtx = catalogindex.WithIndex(poolCtx, catalogindex.FromContext(ctx).Layer(allowedIdx))
+			}
+			poolCtx = plugin.WithFetchedPluginCheck(poolCtx, runtimePolicy.CheckFetchedPlugin)
+		}
+		release, ensErr := cfg.pluginPool.EnsureAndAcquire(poolCtx, deps)
 		if ensErr != nil {
 			cleanup()
 			return nil, fmt.Errorf("ensuring provider plugins via pool: %w", ensErr)
@@ -368,6 +415,24 @@ func finishPrepare(
 		cleanup = func() {
 			release()
 			origCleanup()
+		}
+		if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+			for _, dep := range deps {
+				poolCat := dep.CatalogName()
+				if _, src, hasProv := cfg.pluginPool.ProvenanceForProvider(dep.LocalName()); hasProv && src != "" && src != provider.SourcePlugin && poolCat == "" {
+					poolCat = src
+				}
+				if err := runtimePolicy.CheckFetchedPlugin(dep, plugin.FetchResult{
+					Name:    dep.ArtifactName(),
+					Catalog: poolCat,
+					Kind:    solution.PluginKindProvider,
+				}); err != nil {
+					cleanup()
+					return nil, err
+				}
+			}
+			execBaseReg = runtimePolicy.FilterRegistry(reg)
+			resultRegistry = execBaseReg
 		}
 
 		// Auth handler plugins are not pool-managed. Register any declared in
@@ -393,13 +458,13 @@ func finishPrepare(
 			cleanup()
 			return nil, fmt.Errorf("%w: %w", errNilPluginFetcher, cfg.pluginFetcherErr)
 		}
-		composite := provider.NewCompositeRegistryFromBase(reg)
+		composite := provider.NewCompositeRegistryFromBase(execBaseReg)
 		// Per-call mode: classify, fetch, and register the external plugins
 		// into a versioned composite registry, and build a ExecutionRegistry
 		// that routes lookups to the correct catalog+version. Providers that
 		// are neither builtin, official, nor declared are rejected by
 		// providerdeps.Effective.
-		execReg, vCleanup, vErr := buildExecutionRegistryCLI(ctx, sol, composite, pluginCatalogResolver(ctx, cfg.pluginFetcher), cfg)
+		execReg, vCleanup, vErr := buildExecutionRegistryCLI(ctx, sol, composite, pluginCatalogResolver(ctx, providerCfg.pluginFetcher), providerCfg)
 		if vErr != nil {
 			cleanup()
 			return nil, vErr
@@ -478,7 +543,7 @@ func finishPrepare(
 	// rely on for every execution.
 	execSettings := buildPerSolutionSettings(hostEntrypoint(cfg), sol)
 
-	hasSolutionProvider := reg.Has(solutionprovider.ProviderName)
+	hasSolutionProvider := execBaseReg.Has(solutionprovider.ProviderName)
 	var tracker *solutionprovider.ChildClientTracker
 	if hasSolutionProvider {
 		tracker = solutionprovider.NewChildClientTracker()
@@ -495,22 +560,31 @@ func finishPrepare(
 		}
 		if hasSolutionProvider {
 			ctx = solutionprovider.WithLoaderCtx(ctx, subLoader)
-			ctx = solutionprovider.WithProviderRegistry(ctx, reg)
+			ctx = solutionprovider.WithProviderRegistry(ctx, execBaseReg)
 			if cfg.pluginPool != nil {
 				ctx = solutionprovider.WithPluginPoolCtx(ctx, cfg.pluginPool)
 			}
 			ctx = solutionprovider.WithChildClientTracker(ctx, tracker)
-			if cfg.officialProviders != nil {
-				ctx = solutionprovider.WithOfficialProvidersCtx(ctx, cfg.officialProviders)
+			if providerCfg.officialProviders != nil {
+				ctx = solutionprovider.WithOfficialProvidersCtx(ctx, providerCfg.officialProviders)
 			}
-			if cfg.pluginFetcher != nil {
-				ctx = solutionprovider.WithPluginFetcherCtx(ctx, cfg.pluginFetcher)
+			if providerCfg.pluginFetcher != nil {
+				ctx = solutionprovider.WithPluginFetcherCtx(ctx, providerCfg.pluginFetcher)
 			}
 			if cfg.pluginCfg != nil {
 				ctx = solutionprovider.WithPluginConfigCtx(ctx, cfg.pluginCfg)
 			}
 			if len(cfg.clientOpts) > 0 {
 				ctx = solutionprovider.WithClientOptionsCtx(ctx, cfg.clientOpts)
+			}
+			if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+				ctx, _ = solutionprovider.AttachRuntimeProviderChildPolicy(
+					ctx,
+					runtimePolicy,
+					execBaseReg,
+					providerCfg.officialProviders,
+					providerCfg.pluginFetcher,
+				)
 			}
 		}
 		return ctx
@@ -610,6 +684,20 @@ func SolutionFromLoader(ctx context.Context, loader load.Loader, c source.Classi
 // the load package. Stdin is rejected because the parent solution owns it.
 type subSolutionLoader struct {
 	loader load.Loader
+}
+
+// NewSubSolutionLoaderFromContext constructs a BundleLoader backed by
+// load.NewRouterFromContext(ctx, ...) for direct provider invocations (such as
+// CLI 'run provider solution' and MCP 'run_provider') that do not go through
+// SolutionFromLoader.
+func NewSubSolutionLoaderFromContext(ctx context.Context) solutionprovider.BundleLoader {
+	var lgr logr.Logger
+	if l := logger.FromContext(ctx); l != nil {
+		lgr = *l
+	} else {
+		lgr = logr.Discard()
+	}
+	return subSolutionLoader{loader: load.NewRouterFromContext(ctx, lgr)}
 }
 
 var _ solutionprovider.BundleLoader = subSolutionLoader{}
@@ -891,6 +979,58 @@ func providerPoolDeps(ctx context.Context, sol *solution.Solution, reg *provider
 		deps[i] = d.PluginDependency
 	}
 	return deps, nil
+}
+
+func enforceSolutionProviderPolicy(
+	_ context.Context,
+	sol *solution.Solution,
+	reg *provider.Registry,
+	cfg *prepareConfig,
+	runtimePolicy *solutionprovider.RuntimeProviderPolicy,
+) error {
+	if runtimePolicy == nil || !runtimePolicy.HasRestrictions() || sol == nil {
+		return nil
+	}
+
+	declaredLocal := make(map[string]struct{}, len(sol.Bundle.Plugins))
+	for _, dep := range sol.Bundle.Plugins {
+		if dep.Kind != "" && dep.Kind != solution.PluginKindProvider {
+			continue
+		}
+		if err := runtimePolicy.CheckPluginDependency(dep); err != nil {
+			return err
+		}
+		if ln := dep.LocalName(); ln != "" {
+			declaredLocal[ln] = struct{}{}
+		}
+	}
+
+	for _, refName := range sol.ReferencedProviderNames() {
+		if _, isDeclared := declaredLocal[refName]; isDeclared {
+			continue
+		}
+		src := ""
+		switch {
+		case provider.IsBuiltinProvider(refName):
+			src = provider.SourceBuiltin
+		case cfg.pluginPool != nil:
+			if _, poolSrc, inPool := cfg.pluginPool.ProvenanceForProvider(refName); inPool && poolSrc != "" && poolSrc != provider.SourcePlugin {
+				src = poolSrc
+			} else if reg != nil {
+				if prov, ok := reg.Get(refName); ok {
+					_, src = provider.InfoFromInstance(refName, prov)
+				}
+			}
+		case reg != nil && reg.Has(refName):
+			if prov, ok := reg.Get(refName); ok {
+				_, src = provider.InfoFromInstance(refName, prov)
+			}
+		}
+		if err := runtimePolicy.CheckProvider(refName, src); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // bundleHasAuthHandlers reports whether the solution's bundle declares at least

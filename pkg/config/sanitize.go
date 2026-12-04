@@ -35,6 +35,7 @@ type SanitizedConfig struct {
 	APIServer  SanitizedAPIServer       `json:"apiServer,omitempty" yaml:"apiServer,omitempty" doc:"REST API server configuration (TLS key path and opaque auth handler map redacted)"`
 	Discovery  DiscoveryConfig          `json:"discovery,omitempty" yaml:"discovery,omitempty" doc:"Auto-discovery configuration"`
 	Plugins    PluginsConfig            `json:"plugins,omitempty" yaml:"plugins,omitempty" doc:"Plugin management configuration"`
+	Providers  ProvidersPolicyConfig    `json:"providers,omitempty" yaml:"providers,omitempty" doc:"Provider execution allowlist and denylist policy"`
 	Kube       SanitizedKubeConfig      `json:"kube,omitempty" yaml:"kube,omitempty" doc:"Kubernetes cluster resolution (resolver headers redacted)"`
 }
 
@@ -345,7 +346,13 @@ func SanitizeConfig(cfg *Config) SanitizedConfig {
 			AdditionalFileNames: slices.Clone(cfg.Discovery.AdditionalFileNames),
 		},
 		Plugins: cfg.Plugins,
-		Kube:    sanitizeKube(cfg.Kube),
+		Providers: ProvidersPolicyConfig{
+			Allowed:         slices.Clone(cfg.Providers.Allowed),
+			Denied:          slices.Clone(cfg.Providers.Denied),
+			AllowedCatalogs: slices.Clone(cfg.Providers.AllowedCatalogs),
+			AllowExternal:   cloneBoolPtr(cfg.Providers.AllowExternal),
+		},
+		Kube: sanitizeKube(cfg.Kube),
 	}
 
 	// Sanitize catalogs
@@ -632,6 +639,14 @@ func cloneHTTPClientConfig(in *HTTPClientConfig) *HTTPClientConfig {
 		cp.AllowedPrivateCIDRs = &cidrs
 	}
 	return &cp
+}
+
+func cloneBoolPtr(in *bool) *bool {
+	if in == nil {
+		return nil
+	}
+	v := *in
+	return &v
 }
 
 func sanitizeEntraAuth(in *EntraAuthConfig) *SanitizedEntraAuth {

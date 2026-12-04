@@ -31,7 +31,7 @@ scafctl doctor --offline --strict
 | Category (`--category`) | What It Checks | Example Remediation |
 | --- | --- | --- |
 | `cli` | Binary version, resolved executable path, package-manager ownership, and managed credential-helper shims (`~/.local/bin/{git,docker}-credential-scafctl`) | `scafctl git-credential install --shim --force` |
-| `config` | `config.yaml` YAML syntax and schema validity, plus read/write permissions on XDG config, data, and cache directories | `scafctl config validate` |
+| `config` | `config.yaml` YAML syntax and schema validity, active `providers` allowlist/denylist restrictions (`info`), plus read/write permissions on XDG config, data, and cache directories | `scafctl config validate` |
 | `secrets` | Master-key accessibility, OS keychain vs env/file fallback backend, and `0600` permissions on `master.key` when present | `chmod 0600 ~/.local/share/scafctl/master.key` |
 | `auth` | Registered and cached auth handlers, token expiration, auth environment variables, and HTTPS clock skew (skipped under `--offline`) | `scafctl auth login github` |
 | `catalog` | Configured catalog URLs/paths, plugin signature verification policy, and OCI `/v2/` registry reachability (skipped under `--offline`) | `scafctl catalog login registry.example.com` |

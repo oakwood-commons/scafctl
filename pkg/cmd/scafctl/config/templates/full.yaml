@@ -397,3 +397,34 @@ plugins:
     #   - "https://github.com/oakwood-commons/*"
     #   - "https://github.com/my-org/scafctl-plugin-{name}/.github/workflows/*"
     #   - "https://github.com/my-org/scafctl-{kind}-{name}/.github/workflows/*"
+
+# =============================================================================
+# Providers - Runtime provider allowlist and denylist policy
+# =============================================================================
+# Restrict which built-in or plugin providers may execute across CLI commands,
+# nested solution provider calls, and mcp serve. Overridable via environment
+# variables (<PREFIX>_PROVIDERS_ALLOWED, <PREFIX>_PROVIDERS_DENIED,
+# <PREFIX>_PROVIDERS_ALLOW_EXTERNAL, <PREFIX>_PROVIDERS_ALLOWED_CATALOGS) and
+# CLI flags (--allow-providers, --deny-providers).
+# providers:
+#   # Explicit allowlist of built-in or plugin providers (empty = allow all
+#   # unless denied). Supports bare names (http, file, exec) and catalog/name
+#   # or catalog/* patterns (official/git, official/*).
+#   # allowed:
+#   #   - http
+#   #   - file
+#   #   - cel
+#   #   - parameter
+#   #   - validation
+#
+#   # Explicit denylist; always takes precedence over allowed.
+#   # denied:
+#   #   - exec
+#
+#   # Optional catalog allowlist restricting provider plugin auto-fetch.
+#   # allowedCatalogs:
+#   #   - official
+#
+#   # Allow non-official external bundle provider plugins (default: true).
+#   # Set false to block unconfigured third-party bundle provider plugins.
+#   # allowExternal: true

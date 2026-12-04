@@ -15,7 +15,7 @@ import (
 // registerConfigTools registers configuration-related MCP tools.
 func (s *Server) registerConfigTools() {
 	getConfigTool := mcp.NewTool("get_config",
-		mcp.WithDescription(fmt.Sprintf("Return the current %s configuration. Shows catalogs, settings, logging, telemetry, HTTP client, CEL, goTemplate, resolver, action, auth, build, discovery, plugins, kube, and apiServer configuration. Use the optional 'section' parameter to retrieve only a specific section. Sensitive fields (client secrets, tokens, static headers) are redacted.", s.name)),
+		mcp.WithDescription(fmt.Sprintf("Return the current %s configuration. Shows catalogs, settings, logging, telemetry, HTTP client, CEL, goTemplate, resolver, action, auth, build, discovery, plugins, providers, kube, and apiServer configuration. Use the optional 'section' parameter to retrieve only a specific section. Sensitive fields (client secrets, tokens, static headers) are redacted.", s.name)),
 		mcp.WithTitleAnnotation("Get Configuration"),
 		mcp.WithToolIcons(toolIcons["config"]),
 		mcp.WithReadOnlyHintAnnotation(true),
@@ -24,7 +24,7 @@ func (s *Server) registerConfigTools() {
 		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithRawOutputSchema(outputSchemaGetConfig),
 		mcp.WithString("section",
-			mcp.Description("Optional section to retrieve: 'catalogs', 'settings', 'logging', 'telemetry', 'httpClient', 'cel', 'goTemplate', 'resolver', 'action', 'auth', 'build', 'discovery', 'plugins', 'kube', 'apiServer'. Omit to return the full configuration."),
+			mcp.Description("Optional section to retrieve: 'catalogs', 'settings', 'logging', 'telemetry', 'httpClient', 'cel', 'goTemplate', 'resolver', 'action', 'auth', 'build', 'discovery', 'plugins', 'providers', 'kube', 'apiServer'. Omit to return the full configuration."),
 		),
 	)
 	s.addTool(getConfigTool, s.handleGetConfig)
@@ -74,6 +74,7 @@ func (s *Server) handleGetConfig(_ context.Context, request mcp.CallToolRequest)
 		"build":      sanitized.Build,
 		"discovery":  sanitized.Discovery,
 		"plugins":    sanitized.Plugins,
+		"providers":  cfg.Providers.EffectiveView(),
 		"kube":       sanitized.Kube,
 		"apiServer":  sanitized.APIServer,
 	}

@@ -25,9 +25,12 @@ import (
 const masterKeyFileName = "master.key"
 
 func runConfigChecks(ctx context.Context, r *runner) []CheckResult {
-	results := make([]CheckResult, 0, 4)
+	results := make([]CheckResult, 0, 5)
 
 	results = append(results, checkConfigurationFile(ctx, r))
+	if polCheck, ok := checkProviderPolicy(ctx, r); ok {
+		results = append(results, polCheck)
+	}
 
 	xdgDirs := []struct {
 		name string
@@ -166,6 +169,54 @@ func checkConfigurationFile(ctx context.Context, r *runner) CheckResult {
 		Check:    "config file",
 		Message:  fmt.Sprintf("no config file found (using built-in defaults; optional: '%s config init')", r.binName),
 	}
+}
+
+func checkProviderPolicy(ctx context.Context, r *runner) (CheckResult, bool) {
+	if config.LoadErrorFromContext(ctx) != nil {
+		return CheckResult{}, false
+	}
+
+	cfg := config.FromContext(ctx)
+	if cfg == nil {
+		cfgPath, cfgExists := locateConfigFile(r.opts.ConfigPath, r.binName)
+		if r.opts.ConfigPath != "" && !cfgExists {
+			return CheckResult{}, false
+		}
+		mgrOpts := config.ManagerOptionsFromContext(ctx)
+		if len(mgrOpts) == 0 && r.binName != settings.CliBinaryName {
+			mgrOpts = []config.ManagerOption{config.WithEnvPrefix(r.binName)}
+		}
+		loaded, err := config.NewManager(cfgPath, mgrOpts...).Load()
+		if err != nil {
+			return CheckResult{}, false
+		}
+		cfg = loaded
+	}
+
+	if !cfg.Providers.HasRestrictions() {
+		return CheckResult{}, false
+	}
+
+	var parts []string
+	if len(cfg.Providers.Denied) > 0 {
+		parts = append(parts, fmt.Sprintf("denied=[%s] (%s)", strings.Join(cfg.Providers.Denied, ", "), cfg.Providers.EffectiveDeniedSource()))
+	}
+	if len(cfg.Providers.Allowed) > 0 {
+		parts = append(parts, fmt.Sprintf("allowed=[%s] (%s)", strings.Join(cfg.Providers.Allowed, ", "), cfg.Providers.EffectiveAllowedSource()))
+	}
+	if len(cfg.Providers.AllowedCatalogs) > 0 {
+		parts = append(parts, fmt.Sprintf("allowedCatalogs=[%s] (%s)", strings.Join(cfg.Providers.AllowedCatalogs, ", "), cfg.Providers.EffectiveAllowedCatalogsSource()))
+	}
+	if !cfg.Providers.IsAllowExternal() {
+		parts = append(parts, fmt.Sprintf("allowExternal=false (%s)", cfg.Providers.EffectiveAllowExternalSource()))
+	}
+
+	return CheckResult{
+		Status:   StatusInfo,
+		Category: CategoryConfig,
+		Check:    "provider policy",
+		Message:  "active provider restrictions: " + strings.Join(parts, "; "),
+	}, true
 }
 
 func locateConfigFile(explicitPath, binaryName string) (string, bool) {

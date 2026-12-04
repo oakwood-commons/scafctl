@@ -45,14 +45,22 @@ func (s *Server) prepareOptions(ctx context.Context, extra ...prepare.Option) []
 
 	// Wire plugin auto-fetch so that bundle.plugins declarations and official
 	// plugin providers trigger automatic download from configured catalogs.
-	if fetcher, err := prepare.BuildPluginFetcher(ctx); err == nil {
+	// Keep the shared base fetcher unrestricted by provider policy so auth-handler
+	// plugins from non-provider catalogs remain resolvable; prepare.finishPrepare
+	// builds a provider-specific restricted fetcher when providers.allowedCatalogs
+	// is set.
+	if fetcher, err := prepare.BuildPluginFetcherWithConfig(ctx, prepare.PluginFetcherOverrides{}); err == nil {
 		opts = append(opts, prepare.WithPluginFetcher(fetcher))
 	} else {
 		opts = append(opts, prepare.WithPluginFetcherError(err))
 	}
 
-	// Wire official provider auto-resolution from context.
-	if officialReg := official.RegistryFromContext(ctx); officialReg != nil {
+	// Wire official provider auto-resolution from context, preserving an
+	// explicit empty registry when official providers are disabled (including
+	// across reloaded configurations).
+	if s.isOfficialProvidersDisabled(ctx) {
+		opts = append(opts, prepare.WithOfficialProviders(official.NewRegistryFrom(nil)))
+	} else if officialReg := official.RegistryFromContext(ctx); officialReg != nil {
 		opts = append(opts, prepare.WithOfficialProviders(officialReg))
 	}
 

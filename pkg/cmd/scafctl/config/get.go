@@ -151,6 +151,9 @@ func (o *GetOptions) Run(ctx context.Context) error {
 }
 
 func lookupSanitizedOrManagerValue(cfg *appconfig.Config, mgr *appconfig.Manager, key string) any {
+	if v, ok := appconfig.LookupProvidersValue(cfg, key); ok {
+		return v
+	}
 	if mgr.Get(key) == nil {
 		return nil
 	}

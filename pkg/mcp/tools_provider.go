@@ -13,15 +13,18 @@ import (
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/solutionprovider"
 	provdetail "github.com/oakwood-commons/scafctl/pkg/provider/detail"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
+	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
 )
 
 func (s *Server) activeProviderConfig(ctx ...context.Context) *config.Config {
@@ -29,7 +32,7 @@ func (s *Server) activeProviderConfig(ctx ...context.Context) *config.Config {
 		return nil
 	}
 	if len(ctx) > 0 && ctx[0] != nil {
-		if cfg := config.FromContext(ctx[0]); cfg != nil {
+		if cfg := config.FromContext(ctx[0]); cfg != nil && (s.cfgReloader == nil || cfg != s.config) {
 			return cfg
 		}
 	}
@@ -53,10 +56,60 @@ func (s *Server) isOfficialProvidersDisabled(ctx ...context.Context) bool {
 }
 
 func (s *Server) officialProviderRegistry(ctx ...context.Context) *official.Registry {
-	if s == nil || s.ctx == nil || s.isOfficialProvidersDisabled(ctx...) {
+	if s.isOfficialProvidersDisabled(ctx...) {
+		return nil
+	}
+	if len(ctx) > 0 && ctx[0] != nil {
+		if reg := official.RegistryFromContext(ctx[0]); reg != nil {
+			return reg
+		}
+	}
+	if s == nil || s.ctx == nil {
 		return nil
 	}
 	return official.RegistryFromContext(s.ctx)
+}
+
+func (s *Server) runtimeProviderPolicy(ctx context.Context) (*solutionprovider.RuntimeProviderPolicy, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	hasCallerConfig := config.FromContext(ctx) != nil && !isReloaderManagedConfig(ctx) && (s == nil || (ctx != s.ctx && config.FromContext(ctx) != s.config))
+	hasCallerLoadErr := !isReloaderManagedConfig(ctx) && (s == nil || ctx != s.ctx) && config.LoadErrorFromContext(ctx) != nil
+	cfg := s.activeProviderConfig(ctx)
+	if s != nil && s.cfgReloader != nil && !hasCallerConfig {
+		reloadedCfg, loadErr := s.cfgReloader.ConfigWithError()
+		if reloadedCfg != nil {
+			cfg = reloadedCfg
+		}
+		if loadErr != nil {
+			ctx = config.WithLoadError(ctx, loadErr)
+		} else if !hasCallerLoadErr {
+			ctx = config.ClearLoadError(ctx)
+		}
+	}
+	return solutionprovider.ResolveRuntimeProviderPolicy(ctx, cfg, s.officialProviderRegistry(ctx))
+}
+
+func (s *Server) providerPolicySource(_ context.Context, name string, prov provider.Provider) string {
+	if s != nil && s.pluginPool != nil {
+		if _, poolSrc, inPool := s.pluginPool.ProvenanceForProvider(name); inPool && poolSrc != "" && poolSrc != provider.SourcePlugin {
+			return poolSrc
+		}
+	}
+	if prov != nil {
+		if _, src := provider.InfoFromInstance(name, prov); src != "" {
+			return src
+		}
+		if provider.IsBuiltinProvider(name) {
+			return provider.SourceBuiltin
+		}
+		return provider.SourcePlugin
+	}
+	if provider.IsBuiltinProvider(name) {
+		return provider.SourceBuiltin
+	}
+	return ""
 }
 
 func (s *Server) pluginCacheDir() string {
@@ -72,6 +125,17 @@ func (s *Server) pluginCacheDir() string {
 	return settings.PluginCacheDirFor(name)
 }
 
+func (s *Server) permittedBuiltinNames(ctx context.Context) []string {
+	if s == nil || s.registry == nil {
+		return nil
+	}
+	runtimePolicy, polErr := s.runtimeProviderPolicy(ctx)
+	if polErr != nil || runtimePolicy == nil || !runtimePolicy.HasRestrictions() {
+		return s.registry.List()
+	}
+	return runtimePolicy.FilterRegistry(s.registry).List()
+}
+
 // ensureProvider attempts to auto-resolve a provider that is not yet registered
 // by resolving an official, configured-catalog, or locally cached plugin provider
 // via the server's plugin pool. On success, returns a non-nil release function
@@ -80,13 +144,36 @@ func (s *Server) ensureProvider(ctx context.Context, name string) (release func(
 	reqCtx, cancel := s.requestContext(ctx)
 	defer cancel()
 
+	officialReg := s.officialProviderRegistry(reqCtx)
+	runtimePolicy, policyErr := s.runtimeProviderPolicy(reqCtx)
+	if policyErr != nil {
+		return nil, policyErr
+	}
+	if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+		dep, _ := prepare.ResolveProviderDependency(official.WithRegistry(reqCtx, officialReg), name, "")
+		if err := runtimePolicy.CheckPluginDependency(dep); err != nil {
+			return nil, err
+		}
+		if allowedCats := runtimePolicy.AllowedCatalogs(); len(allowedCats) > 0 {
+			allowedIdx := catalogindex.FromConfig(s.activeProviderConfig(reqCtx)).WithAllowed(allowedCats)
+			reqCtx = catalogindex.WithIndex(reqCtx, catalogindex.FromContext(reqCtx).Layer(allowedIdx))
+		}
+		reqCtx = plugin.WithFetchedPluginCheck(reqCtx, runtimePolicy.CheckFetchedPlugin)
+	}
+
 	rel, _, err := s.pluginPool.EnsureProvider(reqCtx, plugin.PoolProviderOptions{
 		Name:                   name,
-		OfficialRegistry:       s.officialProviderRegistry(reqCtx),
+		OfficialRegistry:       officialReg,
 		ExcludeOfficialCatalog: s.isOfficialProvidersDisabled(reqCtx),
 		BinaryName:             s.name,
 		CacheDir:               s.pluginCacheDir(),
 	})
+	if err == nil && runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+		if checkErr := runtimePolicy.CheckProvider(name, s.providerPolicySource(reqCtx, name, nil)); checkErr != nil {
+			rel()
+			return nil, checkErr
+		}
+	}
 	return rel, err
 }
 
@@ -278,6 +365,14 @@ func (s *Server) handleListProviders(ctx context.Context, request mcp.CallToolRe
 		), nil
 	}
 
+	runtimePolicy, policyErr := s.runtimeProviderPolicy(reqCtx)
+	if policyErr != nil {
+		return newStructuredError(ErrCodeConfigError, policyErr.Error(),
+			WithSuggestion("Fix the providers policy in config.yaml and retry"),
+			WithRelatedTools("get_config"),
+		), nil
+	}
+
 	var providers []provider.Provider
 	switch {
 	case capability != "":
@@ -297,8 +392,11 @@ func (s *Server) handleListProviders(ctx context.Context, request mcp.CallToolRe
 	items := make([]providerItem, 0, len(providers))
 	for _, p := range providers {
 		d := p.Descriptor()
-		emitted[d.Name] = struct{}{}
 		skip[d.Name] = true
+		if runtimePolicy != nil && runtimePolicy.CheckProvider(d.Name, s.providerPolicySource(reqCtx, d.Name, p)) != nil {
+			continue
+		}
+		emitted[d.Name] = struct{}{}
 		if category != "" && d.Category != category {
 			continue
 		}
@@ -314,6 +412,9 @@ func (s *Server) handleListProviders(ctx context.Context, request mcp.CallToolRe
 		for _, oi := range official.ListItems(official.WithRegistry(reqCtx, officialReg)) {
 			skip[oi.Name] = true
 			if _, seen := emitted[oi.Name]; seen || s.registry.Has(oi.Name) {
+				continue
+			}
+			if runtimePolicy != nil && runtimePolicy.CheckProvider(oi.Name, official.CatalogName) != nil {
 				continue
 			}
 			item := providerItem{
@@ -346,7 +447,15 @@ func (s *Server) handleListProviders(ctx context.Context, request mcp.CallToolRe
 
 	// Include locally cached non-official plugin providers verified against active
 	// signature, pool, and catalog policies.
-	cachedProviders := plugin.DiscoverCachedProviders(reqCtx, plugin.CachedProviderProbeConfig{
+	probeCtx := reqCtx
+	if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+		if allowedCats := runtimePolicy.AllowedCatalogs(); len(allowedCats) > 0 {
+			allowedIdx := catalogindex.FromConfig(s.activeProviderConfig(reqCtx)).WithAllowed(allowedCats)
+			probeCtx = catalogindex.WithIndex(probeCtx, catalogindex.FromContext(probeCtx).Layer(allowedIdx))
+		}
+		probeCtx = plugin.WithFetchedPluginCheck(probeCtx, runtimePolicy.CheckFetchedPlugin)
+	}
+	cachedProviders := plugin.DiscoverCachedProviders(probeCtx, plugin.CachedProviderProbeConfig{
 		Pool:                   s.pluginPool,
 		CacheDir:               s.pluginCacheDir(),
 		BinaryName:             s.name,
@@ -356,6 +465,13 @@ func (s *Server) handleListProviders(ctx context.Context, request mcp.CallToolRe
 	}, skip)
 	for _, cp := range cachedProviders {
 		if _, seen := emitted[cp.Name]; seen {
+			continue
+		}
+		cpSource := cp.Catalog
+		if cpSource == "" {
+			cpSource = provider.SourcePlugin
+		}
+		if runtimePolicy != nil && runtimePolicy.CheckProvider(cp.Name, cpSource) != nil {
 			continue
 		}
 		item := descriptorToProviderItem(&cp.Descriptor, "local", "", cp.Version)
@@ -454,7 +570,25 @@ func (s *Server) resolveProviderDescriptor(ctx context.Context, name string) (de
 	reqCtx, cancel := s.requestContext(ctx)
 	defer cancel()
 
+	runtimePolicy, polErr := s.runtimeProviderPolicy(reqCtx)
+	if polErr != nil {
+		return nil, "", polErr
+	}
+	if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+		if allowedCats := runtimePolicy.AllowedCatalogs(); len(allowedCats) > 0 {
+			allowedIdx := catalogindex.FromConfig(s.activeProviderConfig(reqCtx)).WithAllowed(allowedCats)
+			reqCtx = catalogindex.WithIndex(reqCtx, catalogindex.FromContext(reqCtx).Layer(allowedIdx))
+		}
+		reqCtx = plugin.WithFetchedPluginCheck(reqCtx, runtimePolicy.CheckFetchedPlugin)
+	}
+
 	desc, err = inspect.LookupProvider(reqCtx, name, s.registry)
+	if err == nil && desc != nil && runtimePolicy != nil {
+		prov, _ := s.registry.Get(name)
+		if checkErr := runtimePolicy.CheckProvider(name, s.providerPolicySource(reqCtx, name, prov)); checkErr != nil {
+			return nil, "", checkErr
+		}
+	}
 	if err != nil {
 		fetchCtx, fetchCancel := context.WithTimeout(reqCtx, settings.DefaultPluginResolveTimeout)
 		defer fetchCancel()
@@ -462,7 +596,10 @@ func (s *Server) resolveProviderDescriptor(ctx context.Context, name string) (de
 		if resolveErr == nil {
 			defer release()
 			desc, err = inspect.LookupProvider(reqCtx, name, s.registry)
-		} else if errors.Is(resolveErr, plugin.ErrExternalDisabled) || errors.Is(resolveErr, plugin.ErrPluginNotAllowed) {
+		} else if errors.Is(resolveErr, plugin.ErrExternalDisabled) ||
+			errors.Is(resolveErr, plugin.ErrPluginNotAllowed) ||
+			errors.Is(resolveErr, plugin.ErrPluginDenied) ||
+			errors.Is(resolveErr, solutionprovider.ErrProviderPolicy) {
 			return nil, "", resolveErr
 		}
 	}
@@ -478,7 +615,7 @@ func (s *Server) resolveProviderDescriptor(ctx context.Context, name string) (de
 		reqCtx = config.WithConfig(reqCtx, cfg)
 	}
 
-	if s.descriptorCache != nil && s.pluginPool.DescriptorCacheAllowed(reqCtx) {
+	if s.descriptorCache != nil && s.pluginPool.DescriptorCacheAllowed(reqCtx) && (runtimePolicy == nil || !runtimePolicy.HasRestrictions()) {
 		if cached := s.descriptorCache.Get(name); cached != nil {
 			if !s.isOfficialProvidersDisabled(reqCtx) || provider.IsBuiltinProvider(name) || s.providerSource(name, reqCtx) == "local" {
 				return cached, "cached", nil
@@ -519,10 +656,20 @@ func (s *Server) handleGetProviderSchema(ctx context.Context, request mcp.CallTo
 
 	desc, source, err := s.resolveProviderDescriptor(ctx, name)
 	if err != nil {
+		if errors.Is(err, solutionprovider.ErrProviderPolicy) {
+			return newStructuredError(ErrCodeConfigError, err.Error(),
+				WithField("name"),
+				WithSuggestion("Use list_providers to see providers permitted by the active provider policy"),
+				WithRelatedTools("list_providers", "get_config"),
+			), nil
+		}
 		reqCtx, cancel := s.requestContext(ctx)
 		defer cancel()
 		if officialReg := s.officialProviderRegistry(reqCtx); officialReg != nil &&
-			!errors.Is(err, plugin.ErrExternalDisabled) && !errors.Is(err, plugin.ErrPluginNotAllowed) {
+			!errors.Is(err, plugin.ErrExternalDisabled) &&
+			!errors.Is(err, plugin.ErrPluginNotAllowed) &&
+			!errors.Is(err, plugin.ErrPluginDenied) &&
+			!errors.Is(err, solutionprovider.ErrProviderPolicy) {
 			if op, found := officialReg.Get(name); found {
 				if operation != "" {
 					return newStructuredError(ErrCodeNotFound,
@@ -545,11 +692,8 @@ func (s *Server) handleGetProviderSchema(ctx context.Context, request mcp.CallTo
 		}
 
 		availableNames := ""
-		if s.registry != nil {
-			names := s.registry.List()
-			if len(names) > 0 {
-				availableNames = fmt.Sprintf(". Available built-in providers: %v", names)
-			}
+		if names := s.permittedBuiltinNames(reqCtx); len(names) > 0 {
+			availableNames = fmt.Sprintf(". Available built-in providers: %v", names)
 		}
 		return newStructuredError(ErrCodeNotFound, fmt.Sprintf("provider %q not found%s", name, availableNames),
 			WithField("name"),
@@ -619,12 +763,18 @@ func (s *Server) handleGetProviderOutputShape(ctx context.Context, request mcp.C
 
 	desc, _, err := s.resolveProviderDescriptor(ctx, name)
 	if err != nil {
+		if errors.Is(err, solutionprovider.ErrProviderPolicy) {
+			return newStructuredError(ErrCodeConfigError, err.Error(),
+				WithField("name"),
+				WithSuggestion("Use list_providers to see providers permitted by the active provider policy"),
+				WithRelatedTools("list_providers", "get_config"),
+			), nil
+		}
+		reqCtx, cancel := s.requestContext(ctx)
+		defer cancel()
 		availableNames := ""
-		if s.registry != nil {
-			names := s.registry.List()
-			if len(names) > 0 {
-				availableNames = fmt.Sprintf(". Available providers: %v", names)
-			}
+		if names := s.permittedBuiltinNames(reqCtx); len(names) > 0 {
+			availableNames = fmt.Sprintf(". Available providers: %v", names)
 		}
 		return newStructuredError(ErrCodeNotFound, fmt.Sprintf("provider %q not found%s", name, availableNames),
 			WithField("name"),
@@ -723,7 +873,7 @@ func (s *Server) handleRunProvider(ctx context.Context, request mcp.CallToolRequ
 
 	if prov == nil {
 		availableNames := ""
-		if names := s.registry.List(); len(names) > 0 {
+		if names := s.permittedBuiltinNames(ctx); len(names) > 0 {
 			availableNames = fmt.Sprintf(". Available providers: %v", names)
 		}
 		return newStructuredError(ErrCodeNotFound,
@@ -732,6 +882,61 @@ func (s *Server) handleRunProvider(ctx context.Context, request mcp.CallToolRequ
 			WithSuggestion("Use list_providers to see available provider names"),
 			WithRelatedTools("list_providers"),
 		), nil
+	}
+
+	if d := prov.Descriptor(); d != nil && d.Name == solutionprovider.ProviderName {
+		runtimePolicy, polErr := s.runtimeProviderPolicy(ctx)
+		if polErr != nil {
+			return newStructuredError(ErrCodeConfigError, polErr.Error(),
+				WithField("provider"),
+				WithSuggestion("Fix the providers policy in config.yaml and retry"),
+				WithRelatedTools("get_config"),
+			), nil
+		}
+		filteredReg := runtimePolicy.FilterRegistry(s.registry)
+		if solutionprovider.LoaderFromContext(ctx) == nil {
+			ctx = solutionprovider.WithLoaderCtx(ctx, prepare.NewSubSolutionLoaderFromContext(ctx))
+		}
+		ctx = solutionprovider.WithProviderRegistry(ctx, filteredReg)
+		if s.pluginPool != nil {
+			ctx = solutionprovider.WithPluginPoolCtx(ctx, s.pluginPool)
+		}
+		baseOfficial := s.officialProviderRegistry(ctx)
+		if baseOfficial == nil {
+			if s.isOfficialProvidersDisabled(ctx) {
+				baseOfficial = official.NewRegistryFrom(nil)
+			} else {
+				baseOfficial = official.NewRegistry()
+			}
+		}
+		filteredOfficial := runtimePolicy.FilterOfficialRegistry(baseOfficial)
+		ctx = solutionprovider.WithOfficialProvidersCtx(ctx, filteredOfficial)
+		var provFetcher *plugin.Fetcher
+		fOverrides := prepare.PluginFetcherOverrides{
+			ExcludeOfficialCatalog: s.isOfficialProvidersDisabled(ctx),
+		}
+		if runtimePolicy != nil && len(runtimePolicy.AllowedCatalogs()) > 0 {
+			fOverrides.AllowedCatalogs = runtimePolicy.AllowedCatalogs()
+			fOverrides.ChainAllowedCatalogs = runtimePolicy.AllowedCatalogs()
+		}
+		if f, fErr := prepare.BuildPluginFetcherWithConfig(ctx, fOverrides); fErr == nil {
+			provFetcher = f
+			ctx = solutionprovider.WithPluginFetcherCtx(ctx, f)
+		}
+		childTracker := solutionprovider.NewChildClientTracker()
+		ctx = solutionprovider.WithChildClientTracker(ctx, childTracker)
+		defer childTracker.Close()
+		if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+			var childCleanup func()
+			ctx, childCleanup = solutionprovider.AttachRuntimeProviderChildPolicy(
+				ctx,
+				runtimePolicy,
+				filteredReg,
+				filteredOfficial,
+				provFetcher,
+			)
+			defer childCleanup()
+		}
 	}
 
 	result, err := provider.RunProvider(ctx, provider.RunOptions{
@@ -775,7 +980,43 @@ func (s *Server) handleRunProvider(ctx context.Context, request mcp.CallToolRequ
 }
 
 func (s *Server) acquireProviderForRun(ctx context.Context, name, pluginVersion string) (provider.Provider, func(), *mcp.CallToolResult) {
+	runtimePolicy, policyErr := s.runtimeProviderPolicy(ctx)
+	if policyErr != nil {
+		return nil, nil, newStructuredError(ErrCodeConfigError, policyErr.Error(),
+			WithField("provider"),
+			WithSuggestion("Fix the providers policy in config.yaml and retry"),
+			WithRelatedTools("get_config"),
+		)
+	}
+
 	prov, ok := s.registry.Get(name)
+	officialReg := s.officialProviderRegistry(ctx)
+	if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+		if ok {
+			if err := runtimePolicy.CheckProvider(name, s.providerPolicySource(ctx, name, prov)); err != nil {
+				return nil, nil, newStructuredError(ErrCodeConfigError, err.Error(),
+					WithField("provider"),
+					WithSuggestion("Use list_providers to see providers permitted by the active provider policy"),
+					WithRelatedTools("list_providers", "get_config"),
+				)
+			}
+		} else {
+			dep, _ := prepare.ResolveProviderDependency(official.WithRegistry(ctx, officialReg), name, pluginVersion)
+			if err := runtimePolicy.CheckPluginDependency(dep); err != nil {
+				return nil, nil, newStructuredError(ErrCodeConfigError, err.Error(),
+					WithField("provider"),
+					WithSuggestion("Use list_providers to see providers permitted by the active provider policy"),
+					WithRelatedTools("list_providers", "get_config"),
+				)
+			}
+		}
+		if allowedCats := runtimePolicy.AllowedCatalogs(); len(allowedCats) > 0 {
+			allowedIdx := catalogindex.FromConfig(s.activeProviderConfig(ctx)).WithAllowed(allowedCats)
+			ctx = catalogindex.WithIndex(ctx, catalogindex.FromContext(ctx).Layer(allowedIdx))
+		}
+		ctx = plugin.WithFetchedPluginCheck(ctx, runtimePolicy.CheckFetchedPlugin)
+	}
+
 	var prevVersion string
 	if ok {
 		if desc := prov.Descriptor(); desc != nil && desc.Version != nil {
@@ -788,7 +1029,6 @@ func (s *Server) acquireProviderForRun(ctx context.Context, name, pluginVersion 
 			)
 		}
 	}
-	officialReg := s.officialProviderRegistry(ctx)
 	var hasOfficial, inPool bool
 	if s.pluginPool != nil {
 		if officialReg != nil {
@@ -833,6 +1073,16 @@ func (s *Server) acquireProviderForRun(ctx context.Context, name, pluginVersion 
 		release = rel
 		s.syncPoolDescriptors(key, name, prevVersion)
 		prov, ok = s.registry.Get(name)
+		if ok && runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+			if err := runtimePolicy.CheckProvider(name, s.providerPolicySource(ctx, name, prov)); err != nil {
+				release()
+				return nil, nil, newStructuredError(ErrCodeConfigError, err.Error(),
+					WithField("provider"),
+					WithSuggestion("Use list_providers to see providers permitted by the active provider policy"),
+					WithRelatedTools("list_providers", "get_config"),
+				)
+			}
+		}
 	}
 	if ok && s.pluginPool != nil {
 		if _, isWrapper := prov.(*plugin.ProviderWrapper); isWrapper {

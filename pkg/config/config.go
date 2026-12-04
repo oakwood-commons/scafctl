@@ -5,11 +5,13 @@ package config
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,6 +38,11 @@ const (
 
 	// EnvPrefix is the environment variable prefix.
 	EnvPrefix = "SCAFCTL"
+
+	// LockedProvidersPolicyEnvSuffix is appended to the binary's safe environment
+	// prefix when spawning functional-test child processes under active host
+	// provider restrictions so child CLI flags cannot weaken inherited policy.
+	LockedProvidersPolicyEnvSuffix = "_LOCKED_PROVIDERS_POLICY"
 )
 
 var (
@@ -104,6 +111,18 @@ func WithDisableOfficialAuthHandlers(disable bool) ManagerOption {
 	}
 }
 
+// WithCLIProviderPolicy applies transient CLI flag overrides (--allow-providers
+// and --deny-providers) at the highest precedence layer during Load() without
+// persisting them to disk on Save().
+func WithCLIProviderPolicy(allowedSet bool, allowed []string, deniedSet bool, denied []string) ManagerOption {
+	return func(m *Manager) {
+		m.cliAllowedProvidersSet = allowedSet
+		m.cliAllowedProviders = slices.Clone(allowed)
+		m.cliDeniedProvidersSet = deniedSet
+		m.cliDeniedProviders = slices.Clone(denied)
+	}
+}
+
 // Manager handles configuration loading and access.
 //
 // Manager is not safe for concurrent use by multiple goroutines. Load, Save,
@@ -119,14 +138,21 @@ type Manager struct {
 	disableEmbeddedAuthDefaults bool
 	disableOfficialProviders    bool
 	disableOfficialAuthHandlers bool
+	cliAllowedProvidersSet      bool
+	cliAllowedProviders         []string
+	cliDeniedProvidersSet       bool
+	cliDeniedProviders          []string
+	parsedProviders             ProvidersPolicyConfig
 	config                      *Config
 
 	// dropIn holds the merged config.d fragment values (lowercased keys), and
 	// userSettings holds the values read from the user's config file alone. Save
 	// uses them to avoid baking tooling-supplied drop-in values into the user's
 	// config file, which would defeat config.d layering.
-	dropIn       map[string]any
-	userSettings map[string]any
+	baseSettings     map[string]any
+	fragmentSettings map[string]any
+	dropIn           map[string]any
+	userSettings     map[string]any
 
 	// lowerCustomOAuth2 records auth.customOAuth2 entries supplied by WithBaseConfig
 	// and config.d fragments before merging the user's config.yaml, and
@@ -138,6 +164,7 @@ type Manager struct {
 	// "additionalFileNames") mutated via Set during the current session so an
 	// explicitly cleared slice is persisted as [] rather than omitted.
 	setDiscoveryFields map[string]struct{}
+	setProvidersFields map[string]struct{}
 	setTelemetryFields map[string]bool
 	setUserOverrides   map[string]any
 }
@@ -186,6 +213,8 @@ func (m *Manager) Load() (*Config, error) {
 	// its YAML map in m.dropIn so Save/SaveAs prune unchanged embedder defaults
 	// (such as telemetry.headers or caCert) instead of baking them into the
 	// user's config.yaml.
+	m.baseSettings = nil
+	m.fragmentSettings = nil
 	m.dropIn = nil
 	if len(m.baseConfig) > 0 {
 		if err := m.v.MergeConfig(bytes.NewReader(m.baseConfig)); err != nil {
@@ -194,6 +223,7 @@ func (m *Manager) Load() (*Config, error) {
 		var baseMap map[string]any
 		if err := yaml.Unmarshal(m.baseConfig, &baseMap); err == nil && len(baseMap) > 0 {
 			normalizeRawTelemetryHeaders(baseMap)
+			m.baseSettings = cloneNestedMap(baseMap)
 			m.dropIn = baseMap
 		}
 	}
@@ -213,6 +243,7 @@ func (m *Manager) Load() (*Config, error) {
 	m.userSettings = readUserSettings(configPath)
 	m.userCustomOAuth2 = extractUserCustomOAuth2Names(m.userSettings)
 	m.setDiscoveryFields = nil
+	m.setProvidersFields = nil
 	m.setTelemetryFields = nil
 	m.setUserOverrides = nil
 
@@ -246,6 +277,25 @@ func (m *Manager) Load() (*Config, error) {
 	mergeLowerLayerCustomOAuth2(&cfg, m.lowerCustomOAuth2, m.userSettings)
 	mergeDefaultCatalogEntriesFor(&cfg, m.appName)
 	normalizeDiscoveryEntries(&cfg.Discovery)
+	if m.cliAllowedProvidersSet {
+		cfg.Providers.Allowed = slices.Clone(m.cliAllowedProviders)
+	}
+	if m.cliDeniedProvidersSet {
+		cfg.Providers.Denied = slices.Clone(m.cliDeniedProviders)
+	}
+	normalizeProvidersPolicyEntries(&cfg.Providers)
+	cfg.Providers.PolicySources = m.resolveProvidersPolicySources(configPath)
+	lockedErr := ApplyLockedProvidersEnv(m.envPrefix, &cfg.Providers)
+	m.parsedProviders = ProvidersPolicyConfig{
+		Allowed:         slices.Clone(cfg.Providers.Allowed),
+		Denied:          slices.Clone(cfg.Providers.Denied),
+		AllowedCatalogs: slices.Clone(cfg.Providers.AllowedCatalogs),
+		AllowExternal:   cloneBoolPtr(cfg.Providers.AllowExternal),
+		PolicySources:   cfg.Providers.PolicySources,
+	}
+	if lockedErr != nil {
+		return nil, fmt.Errorf("invalid config: providers: %w", lockedErr)
+	}
 	cfg.Telemetry.Headers = lowerHeaderMap(cfg.Telemetry.Headers)
 
 	// Validate configuration
@@ -307,6 +357,7 @@ func (m *Manager) mergeConfigDir(baseDir string) error {
 	if len(m.dropIn) > 0 {
 		deepMergeMap(dropMap, m.dropIn)
 	}
+	fragOnly := map[string]any{}
 
 	for _, fragment := range fragments {
 		data, err := os.ReadFile(fragment) //nolint:gosec // path derived from trusted config dir
@@ -321,8 +372,10 @@ func (m *Manager) mergeConfigDir(baseDir string) error {
 			return fmt.Errorf("failed to parse config fragment %s: %w", fragment, err)
 		}
 		normalizeRawTelemetryHeaders(fragMap)
+		deepMergeMap(fragOnly, cloneNestedMap(fragMap))
 		deepMergeMap(dropMap, fragMap)
 	}
+	m.fragmentSettings = fragOnly
 	m.dropIn = dropMap
 	return nil
 }
@@ -485,10 +538,14 @@ func (m *Manager) setDefaults() {
 		"auth.git.allowInsecureHttp",
 		"discovery.actionFiles",
 		"discovery.additionalFileNames",
+		"providers.allowed",
+		"providers.denied",
 	} {
 		// Errors only when called with no key, which cannot happen here.
 		_ = m.v.BindEnv(key)
 	}
+	_ = m.v.BindEnv("providers.allowExternal", m.envPrefix+"_PROVIDERS_ALLOW_EXTERNAL", m.envPrefix+"_PROVIDERS_ALLOWEXTERNAL")
+	_ = m.v.BindEnv("providers.allowedCatalogs", m.envPrefix+"_PROVIDERS_ALLOWED_CATALOGS", m.envPrefix+"_PROVIDERS_ALLOWEDCATALOGS")
 	m.v.SetDefault("httpClient.enableCompression", true)
 
 	// CEL defaults - all values from settings package
@@ -675,6 +732,87 @@ func normalizeDiscoveryEntries(d *DiscoveryConfig) {
 	}
 	trimList(d.ActionFiles)
 	trimList(d.AdditionalFileNames)
+}
+
+func normalizeProvidersPolicyEntries(p *ProvidersPolicyConfig) {
+	if p == nil {
+		return
+	}
+	trimList := func(entries []string) {
+		for i, entry := range entries {
+			if trimmed := strings.TrimSpace(entry); trimmed != "" {
+				entries[i] = trimmed
+			}
+		}
+	}
+	trimList(p.Allowed)
+	trimList(p.Denied)
+	trimList(p.AllowedCatalogs)
+}
+
+func (m *Manager) resolveProvidersPolicySources(configPath string) ProvidersPolicySources {
+	fileKeys := flattenKeys(m.userSettings)
+	fragKeys := flattenKeys(m.fragmentSettings)
+	baseKeys := flattenKeys(m.baseSettings)
+	configDirLabel := ConfigDirName
+	if configPath != "" {
+		configDirLabel = filepath.Join(filepath.Dir(configPath), ConfigDirName)
+	}
+
+	resolveField := func(cliSet bool, cliFlag string, envCandidates []string, dottedKey, yamlField string) string {
+		if cliSet {
+			return cliFlag
+		}
+		for _, envName := range envCandidates {
+			if _, ok := os.LookupEnv(envName); ok {
+				return envName
+			}
+		}
+		if fileKeys[dottedKey] {
+			if configPath != "" {
+				return fmt.Sprintf("providers.%s in %s", yamlField, configPath)
+			}
+			return "providers." + yamlField
+		}
+		if fragKeys[dottedKey] {
+			return fmt.Sprintf("providers.%s in %s", yamlField, configDirLabel)
+		}
+		if baseKeys[dottedKey] {
+			return fmt.Sprintf("providers.%s in embedder defaults", yamlField)
+		}
+		return ""
+	}
+
+	return ProvidersPolicySources{
+		Allowed: resolveField(
+			m.cliAllowedProvidersSet,
+			"--allow-providers",
+			[]string{m.envPrefix + "_PROVIDERS_ALLOWED"},
+			"providers.allowed",
+			"allowed",
+		),
+		Denied: resolveField(
+			m.cliDeniedProvidersSet,
+			"--deny-providers",
+			[]string{m.envPrefix + "_PROVIDERS_DENIED"},
+			"providers.denied",
+			"denied",
+		),
+		AllowedCatalogs: resolveField(
+			false,
+			"",
+			[]string{m.envPrefix + "_PROVIDERS_ALLOWED_CATALOGS", m.envPrefix + "_PROVIDERS_ALLOWEDCATALOGS"},
+			"providers.allowedcatalogs",
+			"allowedCatalogs",
+		),
+		AllowExternal: resolveField(
+			false,
+			"",
+			[]string{m.envPrefix + "_PROVIDERS_ALLOW_EXTERNAL", m.envPrefix + "_PROVIDERS_ALLOWEXTERNAL"},
+			"providers.allowexternal",
+			"allowExternal",
+		),
+	}
 }
 
 // restoreAuthProfileEntries fixes up auth handler configs and profile entries
@@ -870,6 +1008,10 @@ func (m *Manager) Save() error {
 		m.v.Set("discovery", persistedDisc)
 		defer m.restoreEffectiveDiscoveryToViper()
 	}
+	if persistedProv, hasProv := m.persistedProvidersConfig(); hasProv {
+		m.v.Set("providers", persistedProv)
+		defer m.restoreEffectiveProvidersToViper()
+	}
 	defer m.restoreEffectiveAuthToViper(hadCustomOAuth2)
 
 	return m.writeConfig(m.v, "")
@@ -913,6 +1055,10 @@ func (m *Manager) SaveAs(path string) error {
 		m.v.Set("discovery", persistedDisc)
 		defer m.restoreEffectiveDiscoveryToViper()
 	}
+	if persistedProv, hasProv := m.persistedProvidersConfig(); hasProv {
+		m.v.Set("providers", persistedProv)
+		defer m.restoreEffectiveProvidersToViper()
+	}
 	defer m.restoreEffectiveAuthToViper(hadCustomOAuth2)
 
 	return m.writeConfig(m.v, path)
@@ -937,13 +1083,18 @@ func (m *Manager) writeConfig(v *viper.Viper, path string) error {
 		if err := writeViperConfigToBuffer(v, target, &buf); err != nil {
 			return err
 		}
-		if err := writePrivateConfigFileAtomic(target, buf.Bytes()); err != nil {
+		outBytes := buf.Bytes()
+		if !m.userHasProvidersSection() && !m.hasPersistedProvidersValues() {
+			outBytes = stripEmptyProvidersFromYAML(outBytes)
+		}
+		if err := writePrivateConfigFileAtomic(target, outBytes); err != nil {
 			return fmt.Errorf("failed to write config file %s: %w", target, err)
 		}
 		if path == "" {
 			m.userSettings = readUserSettings(target)
 			m.userCustomOAuth2 = extractUserCustomOAuth2Names(m.userSettings)
 			m.setDiscoveryFields = nil
+			m.setProvidersFields = nil
 			m.setTelemetryFields = nil
 			m.setUserOverrides = nil
 		}
@@ -954,6 +1105,7 @@ func (m *Manager) writeConfig(v *viper.Viper, path string) error {
 	// be compared against the fragment/user maps, then drop pure drop-in values.
 	cfgForSave := *m.config
 	cfgForSave.Auth = m.persistedAuthConfig()
+	cfgForSave.Providers = m.persistedProvidersStruct()
 	effBytes, err := yaml.Marshal(&cfgForSave)
 	if err != nil {
 		return fmt.Errorf("failed to marshal config for save: %w", err)
@@ -975,6 +1127,7 @@ func (m *Manager) writeConfig(v *viper.Viper, path string) error {
 	}
 	userForPrune := userSettingsWithPersistedAuth(mergedUser, effMap, len(cfgForSave.Auth.CustomOAuth2) > 0)
 	m.applyPersistedDiscovery(effMap, userForPrune)
+	m.applyPersistedProviders(effMap, userForPrune)
 	restoreUserZeroOverrides(effMap, m.dropIn, userForPrune)
 	pruned := pruneDropIn(effMap, m.dropIn, userForPrune)
 	outBytes, err := yaml.Marshal(pruned)
@@ -989,6 +1142,7 @@ func (m *Manager) writeConfig(v *viper.Viper, path string) error {
 		m.userSettings = pruned
 		m.userCustomOAuth2 = extractUserCustomOAuth2Names(pruned)
 		m.setDiscoveryFields = nil
+		m.setProvidersFields = nil
 		m.setTelemetryFields = nil
 		m.setUserOverrides = nil
 	}
@@ -1214,6 +1368,317 @@ func (m *Manager) applyPersistedDiscovery(effMap, userForPrune map[string]any) {
 
 	applyField("actionFiles", m.config.Discovery.ActionFiles)
 	applyField("additionalFileNames", m.config.Discovery.AdditionalFileNames)
+}
+
+type persistedProvidersConfig struct {
+	Allowed         *[]string `yaml:"allowed,omitempty"`
+	Denied          *[]string `yaml:"denied,omitempty"`
+	AllowedCatalogs *[]string `yaml:"allowedCatalogs,omitempty"`
+	AllowExternal   *bool     `yaml:"allowExternal,omitempty"`
+}
+
+func (m *Manager) markSetProvidersField(field string) {
+	if m.setProvidersFields == nil {
+		m.setProvidersFields = make(map[string]struct{}, 4)
+	}
+	m.setProvidersFields[field] = struct{}{}
+}
+
+func (m *Manager) isSetProvidersField(field string) bool {
+	if m.setProvidersFields == nil {
+		return false
+	}
+	_, ok := m.setProvidersFields[field]
+	return ok
+}
+
+func (m *Manager) isUserProvidersField(field string) bool {
+	if m.isSetProvidersField(field) {
+		return true
+	}
+	for k, v := range m.userSettings {
+		if !strings.EqualFold(k, "providers") {
+			continue
+		}
+		pm, ok := v.(map[string]any)
+		if !ok {
+			return false
+		}
+		for fk := range pm {
+			if strings.EqualFold(fk, field) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+func hasAnyEnvSet(names ...string) bool {
+	for _, n := range names {
+		if _, ok := os.LookupEnv(n); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) persistedProvidersStruct() ProvidersPolicyConfig {
+	var out ProvidersPolicyConfig
+	lookupPreOverrideSlice := func(field string) []string {
+		for _, src := range []map[string]any{m.userSettings, m.dropIn} {
+			if slice, found := lookupProvidersMapSlice(src, field); found {
+				return slice
+			}
+		}
+		return nil
+	}
+	lookupPreOverrideBool := func(field string) *bool {
+		for _, src := range []map[string]any{m.userSettings, m.dropIn} {
+			if b, found := lookupProvidersMapBool(src, field); found {
+				return b
+			}
+		}
+		return nil
+	}
+
+	lockedEnv := m.envPrefix + LockedProvidersPolicyEnvSuffix
+	if m.isSetProvidersField("allowed") || (!m.cliAllowedProvidersSet && !hasAnyEnvSet(m.envPrefix+"_PROVIDERS_ALLOWED", lockedEnv)) {
+		out.Allowed = slices.Clone(m.config.Providers.Allowed)
+	} else {
+		out.Allowed = lookupPreOverrideSlice("allowed")
+	}
+
+	if m.isSetProvidersField("denied") || (!m.cliDeniedProvidersSet && !hasAnyEnvSet(m.envPrefix+"_PROVIDERS_DENIED", lockedEnv)) {
+		out.Denied = slices.Clone(m.config.Providers.Denied)
+	} else {
+		out.Denied = lookupPreOverrideSlice("denied")
+	}
+
+	if m.isSetProvidersField("allowedCatalogs") || !hasAnyEnvSet(m.envPrefix+"_PROVIDERS_ALLOWED_CATALOGS", m.envPrefix+"_PROVIDERS_ALLOWEDCATALOGS", lockedEnv) {
+		out.AllowedCatalogs = slices.Clone(m.config.Providers.AllowedCatalogs)
+	} else {
+		out.AllowedCatalogs = lookupPreOverrideSlice("allowedCatalogs")
+	}
+
+	if m.isSetProvidersField("allowExternal") || !hasAnyEnvSet(m.envPrefix+"_PROVIDERS_ALLOW_EXTERNAL", m.envPrefix+"_PROVIDERS_ALLOWEXTERNAL", lockedEnv) {
+		out.AllowExternal = cloneBoolPtr(m.config.Providers.AllowExternal)
+	} else {
+		out.AllowExternal = lookupPreOverrideBool("allowExternal")
+	}
+	return out
+}
+
+func lookupProvidersMapSlice(root map[string]any, field string) ([]string, bool) {
+	_, pv, ok := lookupMapFold(root, "providers")
+	if !ok {
+		return nil, false
+	}
+	pm, ok := pv.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	_, fv, ok := lookupMapFold(pm, field)
+	if !ok {
+		return nil, false
+	}
+	return discoverySliceFromValue(fv), true
+}
+
+func lookupProvidersMapBool(root map[string]any, field string) (*bool, bool) {
+	_, pv, ok := lookupMapFold(root, "providers")
+	if !ok {
+		return nil, false
+	}
+	pm, ok := pv.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	_, fv, ok := lookupMapFold(pm, field)
+	if !ok {
+		return nil, false
+	}
+	return boolPtrFromValue(fv), true
+}
+
+func (m *Manager) userHasProvidersSection() bool {
+	if len(m.setProvidersFields) > 0 {
+		return true
+	}
+	for k := range m.userSettings {
+		if strings.EqualFold(k, "providers") {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) hasPersistedProvidersValues() bool {
+	p := m.persistedProvidersStruct()
+	return len(p.Allowed) > 0 || len(p.Denied) > 0 || len(p.AllowedCatalogs) > 0 || p.AllowExternal != nil
+}
+
+func (m *Manager) hasEffectiveProvidersInViper() bool {
+	if m == nil {
+		return false
+	}
+	if m.config != nil && (m.config.Providers.HasRestrictions() || m.config.Providers.AllowExternal != nil) {
+		return true
+	}
+	if m.v == nil {
+		return false
+	}
+	return m.v.IsSet("providers") ||
+		m.v.IsSet("providers.allowed") ||
+		m.v.IsSet("providers.denied") ||
+		m.v.IsSet("providers.allowedcatalogs") ||
+		m.v.IsSet("providers.allowexternal")
+}
+
+func stripEmptyProvidersFromYAML(raw []byte) []byte {
+	var doc map[string]any
+	if err := yaml.Unmarshal(raw, &doc); err != nil || doc == nil {
+		return raw
+	}
+	changed := false
+	for k, v := range doc {
+		if !strings.EqualFold(k, "providers") {
+			continue
+		}
+		if pm, ok := v.(map[string]any); ok && len(pm) == 0 {
+			delete(doc, k)
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	out, err := yaml.Marshal(doc)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+func (m *Manager) persistedProvidersConfig() (persistedProvidersConfig, bool) {
+	p := m.persistedProvidersStruct()
+	var out persistedProvidersConfig
+	if len(p.Allowed) > 0 {
+		entries := slices.Clone(p.Allowed)
+		out.Allowed = &entries
+	} else if m.isUserProvidersField("allowed") {
+		empty := []string{}
+		out.Allowed = &empty
+	}
+	if len(p.Denied) > 0 {
+		entries := slices.Clone(p.Denied)
+		out.Denied = &entries
+	} else if m.isUserProvidersField("denied") {
+		empty := []string{}
+		out.Denied = &empty
+	}
+	if len(p.AllowedCatalogs) > 0 {
+		entries := slices.Clone(p.AllowedCatalogs)
+		out.AllowedCatalogs = &entries
+	} else if m.isUserProvidersField("allowedCatalogs") {
+		empty := []string{}
+		out.AllowedCatalogs = &empty
+	}
+	if p.AllowExternal != nil {
+		out.AllowExternal = cloneBoolPtr(p.AllowExternal)
+	}
+	hasPersisted := out.Allowed != nil || out.Denied != nil || out.AllowedCatalogs != nil || out.AllowExternal != nil
+	return out, hasPersisted || m.hasEffectiveProvidersInViper()
+}
+
+func (m *Manager) restoreEffectiveProvidersToViper() {
+	if m == nil || m.v == nil || m.config == nil {
+		return
+	}
+	provMap := make(map[string]any, 4)
+	if len(m.config.Providers.Allowed) > 0 {
+		provMap["allowed"] = m.config.Providers.Allowed
+	} else if m.isUserProvidersField("allowed") {
+		provMap["allowed"] = []string{}
+	}
+	if len(m.config.Providers.Denied) > 0 {
+		provMap["denied"] = m.config.Providers.Denied
+	} else if m.isUserProvidersField("denied") {
+		provMap["denied"] = []string{}
+	}
+	if len(m.config.Providers.AllowedCatalogs) > 0 {
+		provMap["allowedcatalogs"] = m.config.Providers.AllowedCatalogs
+	} else if m.isUserProvidersField("allowedCatalogs") {
+		provMap["allowedcatalogs"] = []string{}
+	}
+	if m.config.Providers.AllowExternal != nil {
+		provMap["allowexternal"] = *m.config.Providers.AllowExternal
+	}
+	if len(provMap) > 0 {
+		m.v.Set("providers", provMap)
+	}
+}
+
+func (m *Manager) applyPersistedProviders(effMap, userForPrune map[string]any) {
+	ensureSubMap := func(root map[string]any, key string) map[string]any {
+		if existing, ok := root[key].(map[string]any); ok {
+			return existing
+		}
+		sub := make(map[string]any, 4)
+		root[key] = sub
+		return sub
+	}
+
+	var origUserProv map[string]any
+	for k, v := range userForPrune {
+		if strings.EqualFold(k, "providers") {
+			origUserProv, _ = v.(map[string]any)
+			delete(userForPrune, k)
+		}
+	}
+	if len(origUserProv) > 0 {
+		normProv := make(map[string]any, len(origUserProv))
+		for k, v := range origUserProv {
+			switch {
+			case strings.EqualFold(k, "allowed"):
+				normProv["allowed"] = v
+			case strings.EqualFold(k, "denied"):
+				normProv["denied"] = v
+			case strings.EqualFold(k, "allowedCatalogs"):
+				normProv["allowedCatalogs"] = v
+			case strings.EqualFold(k, "allowExternal"):
+				normProv["allowExternal"] = v
+			default:
+				normProv[k] = v
+			}
+		}
+		userForPrune["providers"] = normProv
+	}
+
+	persisted := m.persistedProvidersStruct()
+	applySliceField := func(field string, current []string) {
+		if len(current) == 0 && m.isUserProvidersField(field) {
+			effProv := ensureSubMap(effMap, "providers")
+			effProv[field] = []any{}
+		}
+		if m.isSetProvidersField(field) {
+			effProv, _ := effMap["providers"].(map[string]any)
+			userProv := ensureSubMap(userForPrune, "providers")
+			if val, exists := effProv[field]; exists {
+				userProv[field] = val
+			} else {
+				userProv[field] = []any{}
+			}
+		}
+	}
+
+	applySliceField("allowed", persisted.Allowed)
+	applySliceField("denied", persisted.Denied)
+	applySliceField("allowedCatalogs", persisted.AllowedCatalogs)
+	if persisted.AllowExternal != nil && !*persisted.AllowExternal && m.isUserProvidersField("allowExternal") {
+		effProv := ensureSubMap(effMap, "providers")
+		effProv["allowExternal"] = false
+	}
 }
 
 func extractViperCustomOAuth2(v *viper.Viper) []CustomOAuth2Config {
@@ -1863,6 +2328,26 @@ func (m *Manager) Set(key string, value any) {
 			m.config.Discovery.AdditionalFileNames = entries
 			m.markSetDiscoveryField("additionalFileNames")
 			m.v.Set("discovery.additionalFileNames", entries)
+		case "providers.allowed":
+			entries := discoverySliceFromValue(value)
+			m.config.Providers.Allowed = entries
+			m.markSetProvidersField("allowed")
+			m.v.Set("providers.allowed", entries)
+		case "providers.denied":
+			entries := discoverySliceFromValue(value)
+			m.config.Providers.Denied = entries
+			m.markSetProvidersField("denied")
+			m.v.Set("providers.denied", entries)
+		case "providers.allowedCatalogs", "providers.allowedcatalogs":
+			entries := discoverySliceFromValue(value)
+			m.config.Providers.AllowedCatalogs = entries
+			m.markSetProvidersField("allowedCatalogs")
+			m.v.Set("providers.allowedCatalogs", entries)
+		case "providers.allowExternal", "providers.allowexternal":
+			b := boolPtrFromValue(value)
+			m.config.Providers.AllowExternal = b
+			m.markSetProvidersField("allowExternal")
+			m.v.Set("providers.allowExternal", b)
 		default:
 			if hk, ok := TelemetryHeaderKey(key); ok {
 				m.config.Telemetry.Headers = lowerHeaderMap(m.config.Telemetry.Headers)
@@ -2071,6 +2556,16 @@ func (m *Manager) Delete(key string) (bool, error) {
 		delete(m.setDiscoveryFields, "actionFiles")
 	case "discovery.additionalfilenames":
 		delete(m.setDiscoveryFields, "additionalFileNames")
+	case "providers":
+		m.setProvidersFields = nil
+	case "providers.allowed":
+		delete(m.setProvidersFields, "allowed")
+	case "providers.denied":
+		delete(m.setProvidersFields, "denied")
+	case "providers.allowedcatalogs":
+		delete(m.setProvidersFields, "allowedCatalogs")
+	case "providers.allowexternal":
+		delete(m.setProvidersFields, "allowExternal")
 	case "telemetry":
 		m.setTelemetryFields = nil
 	case "telemetry.insecure":
@@ -2110,6 +2605,134 @@ func deleteNestedKey(m map[string]any, parts []string) bool {
 // Config returns the loaded configuration.
 func (m *Manager) Config() *Config {
 	return m.config
+}
+
+// ParsedProviders returns the providers policy parsed during Load even when
+// validation failed, preserving raw entries so downstream policy resolution
+// fails closed on invalid provider rules.
+func (m *Manager) ParsedProviders() ProvidersPolicyConfig {
+	return ProvidersPolicyConfig{
+		Allowed:         slices.Clone(m.parsedProviders.Allowed),
+		Denied:          slices.Clone(m.parsedProviders.Denied),
+		AllowedCatalogs: slices.Clone(m.parsedProviders.AllowedCatalogs),
+		AllowExternal:   cloneBoolPtr(m.parsedProviders.AllowExternal),
+		PolicySources:   m.parsedProviders.PolicySources,
+	}
+}
+
+// EncodeLockedProvidersPolicy serializes p as JSON for propagation to child
+// test processes via <PREFIX>_LOCKED_PROVIDERS_POLICY.
+func EncodeLockedProvidersPolicy(p ProvidersPolicyConfig) (string, error) {
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return "", fmt.Errorf("encoding locked provider policy: %w", err)
+	}
+	return string(raw), nil
+}
+
+// ApplyLockedProvidersEnv enforces any <PREFIX>_LOCKED_PROVIDERS_POLICY
+// inherited from a parent host process onto dst so child CLI flags or config
+// files can narrow, never weaken, active host provider restrictions.
+func ApplyLockedProvidersEnv(envPrefix string, dst *ProvidersPolicyConfig) error {
+	if dst == nil {
+		return nil
+	}
+	if envPrefix == "" {
+		envPrefix = EnvPrefix
+	}
+	raw, ok := os.LookupEnv(envPrefix + LockedProvidersPolicyEnvSuffix)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var locked ProvidersPolicyConfig
+	if err := json.Unmarshal([]byte(raw), &locked); err != nil {
+		return fmt.Errorf("malformed %s: %w", envPrefix+LockedProvidersPolicyEnvSuffix, err)
+	}
+	normalizeProvidersPolicyEntries(&locked)
+	if err := locked.Validate(); err != nil {
+		return fmt.Errorf("invalid %s: %w", envPrefix+LockedProvidersPolicyEnvSuffix, err)
+	}
+
+	if len(locked.Denied) > 0 {
+		for _, d := range locked.Denied {
+			if !slices.Contains(dst.Denied, d) {
+				dst.Denied = append(dst.Denied, d)
+			}
+		}
+		dst.PolicySources.Denied = locked.EffectiveDeniedSource()
+	}
+
+	if len(locked.Allowed) > 0 {
+		if len(dst.Allowed) == 0 {
+			dst.Allowed = slices.Clone(locked.Allowed)
+			dst.PolicySources.Allowed = locked.EffectiveAllowedSource()
+		} else {
+			filtered := make([]string, 0, len(dst.Allowed))
+			for _, entry := range dst.Allowed {
+				if lockedAllowlistCovers(locked.Allowed, entry) {
+					filtered = append(filtered, entry)
+				}
+			}
+			if len(filtered) > 0 {
+				dst.Allowed = filtered
+			} else {
+				dst.Allowed = slices.Clone(locked.Allowed)
+				for _, entry := range locked.Allowed {
+					if !slices.Contains(dst.Denied, entry) {
+						dst.Denied = append(dst.Denied, entry)
+					}
+				}
+				dst.PolicySources.Allowed = locked.EffectiveAllowedSource()
+				if dst.PolicySources.Denied == "" {
+					dst.PolicySources.Denied = locked.EffectiveAllowedSource()
+				}
+			}
+		}
+	}
+
+	if len(locked.AllowedCatalogs) > 0 {
+		if len(dst.AllowedCatalogs) == 0 {
+			dst.AllowedCatalogs = slices.Clone(locked.AllowedCatalogs)
+			dst.PolicySources.AllowedCatalogs = locked.EffectiveAllowedCatalogsSource()
+		} else {
+			filtered := make([]string, 0, len(dst.AllowedCatalogs))
+			for _, cat := range dst.AllowedCatalogs {
+				if slices.ContainsFunc(locked.AllowedCatalogs, func(lc string) bool {
+					return strings.EqualFold(lc, cat)
+				}) {
+					filtered = append(filtered, cat)
+				}
+			}
+			if len(filtered) > 0 {
+				dst.AllowedCatalogs = filtered
+			} else {
+				dst.AllowedCatalogs = slices.Clone(locked.AllowedCatalogs)
+				dst.PolicySources.AllowedCatalogs = locked.EffectiveAllowedCatalogsSource()
+				b := false
+				dst.AllowExternal = &b
+			}
+		}
+	}
+
+	if locked.AllowExternal != nil && !*locked.AllowExternal {
+		b := false
+		dst.AllowExternal = &b
+		dst.PolicySources.AllowExternal = locked.EffectiveAllowExternalSource()
+	}
+
+	return nil
+}
+
+func lockedAllowlistCovers(locked []string, candidate string) bool {
+	if slices.Contains(locked, candidate) {
+		return true
+	}
+	idx := strings.IndexByte(candidate, '/')
+	if idx <= 0 {
+		return false
+	}
+	candCat := candidate[:idx]
+	return slices.Contains(locked, candCat+"/*")
 }
 
 // ConfigPath returns the path to the config file.

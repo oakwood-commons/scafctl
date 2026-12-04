@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
+	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/credentials"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
@@ -153,19 +154,42 @@ func NewContext(opts ...ContextOption) context.Context {
 // middleware values on ctx and falling back to s.ctx for server-injected
 // dependencies. Callers must invoke the returned CancelFunc when the tool call
 // ends to release cancellation-forwarding hooks on s.ctx.
+type reloaderManagedConfigKey struct{}
+
+func withReloaderManagedConfig(ctx context.Context) context.Context {
+	return context.WithValue(ctx, reloaderManagedConfigKey{}, true)
+}
+
+func isReloaderManagedConfig(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(reloaderManagedConfigKey{}).(bool)
+	return v
+}
+
 func (s *Server) requestContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	hasCallerConfig := config.FromContext(ctx) != nil
+	hasCallerConfig := config.FromContext(ctx) != nil && !isReloaderManagedConfig(ctx) && (s == nil || (ctx != s.ctx && config.FromContext(ctx) != s.config))
+	hasCallerLoadErr := !isReloaderManagedConfig(ctx) && (s == nil || ctx != s.ctx) && config.LoadErrorFromContext(ctx) != nil
 	hasCallerProfile := auth.ProfileFromContext(ctx) != "" || auth.IsProfileResolved(ctx)
 
 	out, cancel := fallbackContext(ctx, s.ctx)
 	if !hasCallerConfig {
 		if s.cfgReloader != nil {
-			if cfg := s.cfgReloader.Config(); cfg != nil {
+			cfg, loadErr := s.cfgReloader.ConfigWithError()
+			if cfg != nil {
 				out = config.WithConfig(out, cfg)
+				out = catalogindex.WithIndex(out, catalogindex.FromConfig(cfg).Layer(catalogindex.FromContext(out)))
 			}
+			if loadErr != nil {
+				out = config.WithLoadError(out, loadErr)
+			} else if !hasCallerLoadErr {
+				out = config.ClearLoadError(out)
+			}
+			out = withReloaderManagedConfig(out)
 		} else if s.config != nil {
 			out = config.WithConfig(out, s.config)
 		}
@@ -190,8 +214,15 @@ func (s *Server) contextWithCwd(cwd string) (context.Context, error) {
 	}
 	baseCtx := redact.WithTracker(base, redact.NewTracker())
 	if s.cfgReloader != nil {
-		if cfg := s.cfgReloader.Config(); cfg != nil {
+		cfg, loadErr := s.cfgReloader.ConfigWithError()
+		if cfg != nil {
 			baseCtx = config.WithConfig(baseCtx, cfg)
+			baseCtx = catalogindex.WithIndex(baseCtx, catalogindex.FromConfig(cfg).Layer(catalogindex.FromContext(baseCtx)))
+		}
+		if loadErr != nil {
+			baseCtx = config.WithLoadError(baseCtx, loadErr)
+		} else {
+			baseCtx = config.ClearLoadError(baseCtx)
 		}
 	} else if s.config != nil {
 		baseCtx = config.WithConfig(baseCtx, s.config)

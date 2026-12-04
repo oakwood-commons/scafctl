@@ -461,12 +461,93 @@ func mapConcurrent[T, R any](ctx context.Context, limit int, items []T, fn func(
 	return results, g.Wait()
 }
 
-func (s *Fetcher) resolvePlugin(ctx context.Context, kind catalog.ArtifactKind, name, version, catalogName string) (catalog.ArtifactInfo, error) {
-	if err := s.catalogIndex.CheckAllowed(catalogName); err != nil {
-		return catalog.ArtifactInfo{}, err
+func (f *Fetcher) candidateIdentities(ctx context.Context) []catalogindex.CatalogIdentity {
+	if f.catalogIndex != nil && len(f.catalogIndex.All()) > 0 {
+		return f.catalogIndex.All()
 	}
-	if err := s.catalogIndex.CheckPluginAllowed(catalogName, name); err != nil {
-		return catalog.ArtifactInfo{}, err
+	if ctxIdx := catalogindex.FromContext(ctx); ctxIdx != nil {
+		return ctxIdx.All()
+	}
+	return nil
+}
+
+func (f *Fetcher) checkCatalogCandidate(ctx context.Context, dep pluginArtifact, catalogName string) error {
+	if f.catalogIndex != nil {
+		if err := f.catalogIndex.CheckAllowed(catalogName); err != nil {
+			return err
+		}
+		if err := f.catalogIndex.CheckPluginAllowed(catalogName, dep.ArtifactName()); err != nil {
+			return err
+		}
+	}
+	if ctxIdx := catalogindex.FromContext(ctx); ctxIdx != nil {
+		if err := ctxIdx.CheckAllowed(catalogName); err != nil {
+			return err
+		}
+		if err := ctxIdx.CheckPluginAllowed(catalogName, dep.ArtifactName()); err != nil {
+			return err
+		}
+	}
+	if ctxFn := FetchedPluginCheckFromContext(ctx); ctxFn != nil &&
+		(dep.PluginKind() == "" || dep.PluginKind() == solution.PluginKindProvider) {
+		solDep := solution.PluginDependency{
+			Name:    dep.ArtifactName(),
+			Catalog: catalogName,
+			Kind:    dep.PluginKind(),
+			Version: dep.VersionConstraint(),
+		}
+		if err := ctxFn(solDep, FetchResult{
+			Name:    dep.ArtifactName(),
+			Catalog: catalogName,
+			Kind:    dep.PluginKind(),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func hasRequestCatalogRestrictions(ctx context.Context) bool {
+	if FetchedPluginCheckFromContext(ctx) != nil {
+		return true
+	}
+	if ctxIdx := catalogindex.FromContext(ctx); ctxIdx != nil && (ctxIdx.HasAllowlist() || ctxIdx.HasPluginPolicies()) {
+		return true
+	}
+	return false
+}
+
+func (f *Fetcher) hasExcludedChainCatalog(ctx context.Context, dep pluginArtifact) bool {
+	if f.catalogIndex == nil || len(f.catalogIndex.All()) == 0 || !hasRequestCatalogRestrictions(ctx) {
+		return false
+	}
+	for _, id := range f.catalogIndex.All() {
+		if id.Alias != "" && f.checkCatalogCandidate(ctx, dep, id.Alias) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Fetcher) resolvePlugin(ctx context.Context, kind catalog.ArtifactKind, name, version, catalogName string) (catalog.ArtifactInfo, error) {
+	dep := solution.PluginDependency{Name: name, Catalog: catalogName, Kind: artifactKindToPluginKind(kind), Version: version}
+	switch {
+	case catalogName != "":
+		if err := s.checkCatalogCandidate(ctx, dep, catalogName); err != nil {
+			return catalog.ArtifactInfo{}, err
+		}
+	case s.hasExcludedChainCatalog(ctx, dep):
+		info, resolved, err := s.resolveScopedAcrossPermittedCatalogs(ctx, dep, kind)
+		if resolved || err != nil {
+			return info, err
+		}
+	default:
+		if err := s.catalogIndex.CheckAllowed(catalogName); err != nil {
+			return catalog.ArtifactInfo{}, err
+		}
+		if err := s.catalogIndex.CheckPluginAllowed(catalogName, name); err != nil {
+			return catalog.ArtifactInfo{}, err
+		}
 	}
 	info, err := s.resolveCatalogPlugin(ctx, kind, name, version, catalogName)
 	if err != nil {
@@ -476,6 +557,92 @@ func (s *Fetcher) resolvePlugin(ctx context.Context, kind catalog.ArtifactKind, 
 		return catalog.ArtifactInfo{}, err
 	}
 	return info, nil
+}
+
+func artifactKindToPluginKind(kind catalog.ArtifactKind) solution.PluginKind {
+	if kind == catalog.ArtifactKindAuthHandler {
+		return solution.PluginKindAuthHandler
+	}
+	return solution.PluginKindProvider
+}
+
+func (f *Fetcher) chainMode() catalog.ChainMode {
+	type chainModer interface {
+		ChainMode() catalog.ChainMode
+	}
+	if cm, ok := f.catalogFetcher.(chainModer); ok {
+		return cm.ChainMode()
+	}
+	return catalog.ChainModeBestEffort
+}
+
+func (f *Fetcher) shouldHaltScopedResolve(ctx context.Context, id catalogindex.CatalogIdentity, err error) bool {
+	if catalog.IsPlatformNotFound(err) {
+		return true
+	}
+	if f.chainMode() != catalog.ChainModeBestEffort {
+		return true
+	}
+	if ctx.Err() != nil || id.IsLocal() {
+		return true
+	}
+	if errors.Is(err, catalog.ErrInvalidQuery) ||
+		errors.Is(err, catalog.ErrInvalidReference) ||
+		errors.Is(err, catalog.ErrAmbiguousArtifact) {
+		return true
+	}
+	return false
+}
+
+func (f *Fetcher) resolveScopedAcrossPermittedCatalogs(ctx context.Context, dep pluginArtifact, kind catalog.ArtifactKind) (catalog.ArtifactInfo, bool, error) {
+	var firstPolicyErr error
+	var indeterminateErrs []error
+	anyPermitted := false
+	for _, id := range f.catalogIndex.All() {
+		if id.Alias == "" {
+			continue
+		}
+		if id.IsLocal() && f.disallowLocalBuilds {
+			if firstPolicyErr == nil {
+				firstPolicyErr = errLocalBuild(fmt.Sprintf("plugin %s (%s) from local catalog %q", dep.ArtifactName(), kind, id.Alias))
+			}
+			continue
+		}
+		if polErr := f.checkCatalogCandidate(ctx, dep, id.Alias); polErr != nil {
+			if firstPolicyErr == nil {
+				firstPolicyErr = polErr
+			}
+			continue
+		}
+		anyPermitted = true
+		info, err := f.resolveCatalogPlugin(ctx, kind, dep.ArtifactName(), dep.VersionConstraint(), id.Alias)
+		if err != nil {
+			if errors.Is(err, catalog.ErrArtifactNotFound) || errors.Is(err, catalog.ErrNoMatchingVersion) {
+				continue
+			}
+			if f.shouldHaltScopedResolve(ctx, id, err) {
+				return catalog.ArtifactInfo{}, false, err
+			}
+			f.logger.Info("permitted catalog unavailable during best-effort fallback, trying next catalog",
+				"catalog", id.Alias, "plugin", dep.ArtifactName(), "error", err)
+			indeterminateErrs = append(indeterminateErrs, fmt.Errorf("%s: %w", id.Alias, err))
+			continue
+		}
+		if err := f.checkLocalBuild(info); err != nil {
+			return catalog.ArtifactInfo{}, false, err
+		}
+		return info, true, nil
+	}
+	if len(indeterminateErrs) > 0 {
+		return catalog.ArtifactInfo{}, false, errors.Join(indeterminateErrs...)
+	}
+	if !anyPermitted && firstPolicyErr != nil {
+		return catalog.ArtifactInfo{}, false, firstPolicyErr
+	}
+	return catalog.ArtifactInfo{}, false, &catalog.ArtifactNotFoundError{
+		Reference: catalog.Reference{Kind: kind, Name: dep.ArtifactName()},
+		Catalog:   "permitted catalogs",
+	}
 }
 
 // resolveCatalogPlugin resolves a version selector against the catalogs,
@@ -572,29 +739,31 @@ func (s *Fetcher) resolveContentDigest(ctx context.Context, kind catalog.Artifac
 // binary may be stale. Those deps resolve their digest from disk (no network)
 // and fetchAndVerify's digest-checked cache lookup still reuses a matching
 // binary.
-func (f *Fetcher) tryCachedAcrossCatalogs(ctx context.Context, dep pluginArtifact, offlineFallback bool) (FetchResult, bool) {
+func (f *Fetcher) tryCachedAcrossCatalogs(ctx context.Context, dep pluginArtifact, offlineFallback bool) (FetchResult, bool, error) {
 	cacheName := PluginCacheKey(dep.ArtifactName(), dep.PluginKind())
 	catalogName := dep.CatalogName()
 	constraint := dep.VersionConstraint()
 	includePre := catalog.IncludePreReleaseFromContext(ctx)
-	for _, id := range f.catalogIndex.All() {
+	var rejectedCacheErr error
+	for _, id := range f.candidateIdentities(ctx) {
 		if id.IsLocal() {
 			continue
 		}
 		if catalogName != "" && !strings.EqualFold(catalogName, id.Alias) {
 			continue
 		}
-		if err := f.catalogIndex.CheckAllowed(id.Alias); err != nil {
-			continue
-		}
-		// Per-catalog plugin allowlist: a cached binary from an allowed catalog
-		// must still be one that catalog is permitted to serve. The chain's
-		// decorator never sees cache hits, so this is the enforcement point.
-		if err := f.catalogIndex.CheckPluginAllowed(id.Alias, dep.ArtifactName()); err != nil {
-			continue
-		}
+		allowedErr := f.checkCatalogCandidate(ctx, dep, id.Alias)
 		pinPath, cachedVer, release, ok := f.bestEligibleCachedPin(cacheName, constraint, includePre, offlineFallback, WithRegistryHash(id.RegistryHash()))
 		if !ok {
+			continue
+		}
+		if allowedErr != nil {
+			if release != nil {
+				release()
+			}
+			if rejectedCacheErr == nil {
+				rejectedCacheErr = allowedErr
+			}
 			continue
 		}
 		f.logger.V(1).Info("using cached plugin (no lock file)",
@@ -610,7 +779,7 @@ func (f *Fetcher) tryCachedAcrossCatalogs(ctx context.Context, dep pluginArtifac
 			FromCache: true,
 			Catalog:   id.Alias,
 			Release:   release,
-		}, true
+		}, true, nil
 	}
 	// Legacy / no-catalog-info pass. Entries in the flat (no registry hash)
 	// layout have an unknown origin, so they can only satisfy an unscoped dep.
@@ -618,20 +787,21 @@ func (f *Fetcher) tryCachedAcrossCatalogs(ctx context.Context, dep pluginArtifac
 	// must be served from that catalog's cache or fail closed via resolution.
 	// An unknown origin cannot be proven not to be a local build either.
 	if catalogName != "" || f.disallowLocalBuilds {
-		return FetchResult{}, false
+		return FetchResult{}, false, rejectedCacheErr
 	}
-	if err := f.catalogIndex.CheckAllowed(""); err != nil {
-		return FetchResult{}, false
-	}
-	// Per-catalog plugin allowlist. With an unknown origin this rejects when any
-	// per-catalog policy is configured, since the plugin cannot be attributed to
-	// a permitted catalog.
-	if err := f.catalogIndex.CheckPluginAllowed("", dep.ArtifactName()); err != nil {
-		return FetchResult{}, false
-	}
+	allowedErr := f.checkCatalogCandidate(ctx, dep, "")
 	pinPath, cachedVer, release, ok := f.bestEligibleCachedPin(cacheName, constraint, includePre, offlineFallback, WithFlatLayoutOnly())
 	if !ok {
-		return FetchResult{}, false
+		return FetchResult{}, false, rejectedCacheErr
+	}
+	if allowedErr != nil {
+		if release != nil {
+			release()
+		}
+		if rejectedCacheErr == nil {
+			rejectedCacheErr = allowedErr
+		}
+		return FetchResult{}, false, rejectedCacheErr
 	}
 	f.logger.V(1).Info("using cached plugin (no lock file, legacy path)",
 		"name", dep.ArtifactName(),
@@ -644,7 +814,7 @@ func (f *Fetcher) tryCachedAcrossCatalogs(ctx context.Context, dep pluginArtifac
 		Path:      pinPath,
 		FromCache: true,
 		Release:   release,
-	}, true
+	}, true, nil
 }
 
 type cachedCandidate struct {
@@ -936,7 +1106,7 @@ func (f *Fetcher) doFetchOne(ctx context.Context, dep pluginArtifact, locked *bu
 
 	var resolved resolvedPlugin
 	if locked != nil {
-		r, err := f.resolveFromLock(dep, locked)
+		r, err := f.resolveFromLock(ctx, dep, locked)
 		if err != nil {
 			return FetchResult{}, withStage(StageResolve, err)
 		}
@@ -1011,7 +1181,7 @@ func (f *Fetcher) lockedCatalogAlias(dep pluginArtifact, locked *bundler.LockPlu
 
 // resolveFromLock resolves a plugin using its lock file entry. It derives the
 // catalog identity, selects the per-platform digest, and enforces allowlists.
-func (f *Fetcher) resolveFromLock(dep pluginArtifact, locked *bundler.LockPlugin) (resolvedPlugin, error) {
+func (f *Fetcher) resolveFromLock(ctx context.Context, dep pluginArtifact, locked *bundler.LockPlugin) (resolvedPlugin, error) {
 	resolvedFrom, err := f.lockedCatalogAlias(dep, locked)
 	if err != nil {
 		return resolvedPlugin{}, err
@@ -1043,10 +1213,7 @@ func (f *Fetcher) resolveFromLock(dep pluginArtifact, locked *bundler.LockPlugin
 		"digest", d,
 		"platform", f.platform)
 
-	if err := f.catalogIndex.CheckAllowed(resolvedFrom); err != nil {
-		return resolvedPlugin{}, err
-	}
-	if err := f.catalogIndex.CheckPluginAllowed(resolvedFrom, dep.ArtifactName()); err != nil {
+	if err := f.checkCatalogCandidate(ctx, dep, resolvedFrom); err != nil {
 		return resolvedPlugin{}, err
 	}
 
@@ -1073,6 +1240,9 @@ func (f *Fetcher) localBuildShadows(ctx context.Context, dep pluginArtifact, kin
 	if dep.CatalogName() != "" {
 		return false
 	}
+	if err := f.checkCatalogCandidate(ctx, dep, catalog.LocalCatalogName); err != nil {
+		return false
+	}
 	if id, ok := f.catalogIndex.IdentityForAlias(catalog.LocalCatalogName); !ok || !id.IsLocal() {
 		return false
 	}
@@ -1086,10 +1256,7 @@ func (f *Fetcher) localBuildShadows(ctx context.Context, dep pluginArtifact, kin
 // or (zero, &resolvedPlugin, nil) when resolution succeeded and a fetch is needed.
 func (f *Fetcher) resolveFromCatalog(ctx context.Context, dep pluginArtifact, kind catalog.ArtifactKind) (FetchResult, *resolvedPlugin, error) {
 	if cat := dep.CatalogName(); cat != "" {
-		if err := f.catalogIndex.CheckAllowed(cat); err != nil {
-			return FetchResult{}, nil, err
-		}
-		if err := f.catalogIndex.CheckPluginAllowed(cat, dep.ArtifactName()); err != nil {
+		if err := f.checkCatalogCandidate(ctx, dep, cat); err != nil {
 			return FetchResult{}, nil, err
 		}
 	}
@@ -1098,10 +1265,13 @@ func (f *Fetcher) resolveFromCatalog(ctx context.Context, dep pluginArtifact, ki
 	// remote catalogs; see tryCachedAcrossCatalogs. Enforce mode disables it
 	// (including the offline fallback below) so every binary is signature-checked.
 	useCache := f.cacheReadsAllowed()
+	var rejectedCacheErr error
 	if useCache && !f.localBuildShadows(ctx, dep, kind) {
-		if result, ok := f.tryCachedAcrossCatalogs(ctx, dep, false); ok {
+		result, ok, cachePolErr := f.tryCachedAcrossCatalogs(ctx, dep, false)
+		if ok {
 			return result, nil, nil
 		}
+		rejectedCacheErr = cachePolErr
 	}
 
 	f.logger.V(0).Info("WARNING: resolving plugin without lock file — version may differ between runs",
@@ -1117,7 +1287,8 @@ func (f *Fetcher) resolveFromCatalog(ctx context.Context, dep pluginArtifact, ki
 	cdInfo, err := f.resolveCatalogDigest(ctx, dep, kind)
 	if err != nil {
 		if useCache {
-			if result, ok := f.tryCachedAcrossCatalogs(ctx, dep, true); ok {
+			result, ok, cachePolErr := f.tryCachedAcrossCatalogs(ctx, dep, true)
+			if ok {
 				f.logger.V(0).Info("catalog resolution failed, using cached version",
 					"name", dep.ArtifactName(),
 					"version", result.Version,
@@ -1125,6 +1296,12 @@ func (f *Fetcher) resolveFromCatalog(ctx context.Context, dep pluginArtifact, ki
 					"error", err)
 				return result, nil, nil
 			}
+			if rejectedCacheErr == nil {
+				rejectedCacheErr = cachePolErr
+			}
+		}
+		if rejectedCacheErr != nil {
+			return FetchResult{}, nil, rejectedCacheErr
 		}
 		return FetchResult{}, nil, err
 	}
@@ -1135,10 +1312,7 @@ func (f *Fetcher) resolveFromCatalog(ctx context.Context, dep pluginArtifact, ki
 	}
 	resolvedFrom := cdInfo.Catalog
 
-	if err := f.catalogIndex.CheckAllowed(resolvedFrom); err != nil {
-		return FetchResult{}, nil, err
-	}
-	if err := f.catalogIndex.CheckPluginAllowed(resolvedFrom, dep.ArtifactName()); err != nil {
+	if err := f.checkCatalogCandidate(ctx, dep, resolvedFrom); err != nil {
 		return FetchResult{}, nil, err
 	}
 
@@ -1166,7 +1340,22 @@ func (f *Fetcher) resolveFromCatalog(ctx context.Context, dep pluginArtifact, ki
 // content-layer digest for the target platform from the catalog that served
 // it, so the version and digest always come from the same source.
 func (f *Fetcher) resolveCatalogDigest(ctx context.Context, dep pluginArtifact, kind catalog.ArtifactKind) (catalog.ContentDigestInfo, error) {
-	info, err := f.resolveCatalogPlugin(ctx, kind, dep.ArtifactName(), dep.VersionConstraint(), dep.CatalogName())
+	var (
+		info catalog.ArtifactInfo
+		err  error
+	)
+	if dep.CatalogName() == "" && f.hasExcludedChainCatalog(ctx, dep) {
+		var resolved bool
+		info, resolved, err = f.resolveScopedAcrossPermittedCatalogs(ctx, dep, kind)
+		if err != nil {
+			return catalog.ContentDigestInfo{}, fmt.Errorf("resolving version: %w", err)
+		}
+		if !resolved {
+			info, err = f.resolveCatalogPlugin(ctx, kind, dep.ArtifactName(), dep.VersionConstraint(), "")
+		}
+	} else {
+		info, err = f.resolveCatalogPlugin(ctx, kind, dep.ArtifactName(), dep.VersionConstraint(), dep.CatalogName())
+	}
 	if err != nil {
 		return catalog.ContentDigestInfo{}, fmt.Errorf("resolving version: %w", err)
 	}

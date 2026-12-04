@@ -27,6 +27,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/fileprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/solutionprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/detail"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
@@ -270,6 +271,16 @@ func setProviderHelpFunc(cmd *cobra.Command, cliParams *settings.Run) {
 		helpCtx := providerHelpContext(c.Context(), c, cliParams, args)
 		binaryName := settings.BinaryNameFromContext(helpCtx)
 
+		if official.RegistryFromContext(helpCtx) == nil {
+			if appCfg := config.FromContext(helpCtx); appCfg == nil || !appCfg.Settings.DisableOfficialProviders {
+				helpCtx = official.WithRegistry(helpCtx, official.NewRegistry())
+			}
+		}
+		helpPolicy, helpPolErr := solutionprovider.ResolveRuntimeProviderPolicy(helpCtx, config.FromContext(helpCtx), official.RegistryFromContext(helpCtx))
+		if helpPolErr != nil {
+			return
+		}
+
 		// Clone the shared builtin registry so per-invocation plugin wrappers
 		// terminated on return never poison the process-wide singleton.
 		baseReg, err := builtin.DefaultRegistry(helpCtx)
@@ -279,16 +290,16 @@ func setProviderHelpFunc(cmd *cobra.Command, cliParams *settings.Run) {
 		reg := baseReg.ShallowClone()
 
 		prov, ok := reg.Get(providerName)
+		if ok && helpPolicy != nil {
+			if helpPolicy.CheckProviderInstance(prov) != nil {
+				return
+			}
+		}
 		if !ok {
 			// Auto-resolve official and third-party plugin providers through the
 			// verified plugin fetcher. Because HelpFunc runs before PersistentPreRun,
 			// providerHelpContext hydrates application configuration (including any
 			// load error) so signature enforcement and catalog policies apply.
-			if official.RegistryFromContext(helpCtx) == nil {
-				if appCfg := config.FromContext(helpCtx); appCfg == nil || !appCfg.Settings.DisableOfficialProviders {
-					helpCtx = official.WithRegistry(helpCtx, official.NewRegistry())
-				}
-			}
 			helpPluginCfg := &plugin.ProviderConfig{
 				Quiet:      true,
 				BinaryName: binaryName,
@@ -349,6 +360,11 @@ func providerHelpContext(ctx context.Context, c *cobra.Command, cliParams *setti
 				opts = append(opts, config.WithBaseConfig([]byte(raw)))
 			}
 		}
+		allowSet, allowVals := extractProviderHelpSliceFlag(c, "allow-providers", helpArgs)
+		denySet, denyVals := extractProviderHelpSliceFlag(c, "deny-providers", helpArgs)
+		if allowSet || denySet {
+			opts = append(opts, config.WithCLIProviderPolicy(allowSet, allowVals, denySet, denyVals))
+		}
 		cfgPath := extractProviderHelpConfigPath(c, helpArgs)
 		if cfgPath == "" {
 			candidate := filepath.Join(paths.ConfigHome(), settings.SanitizeBinaryName(effective.BinaryName), paths.ConfigFileName)
@@ -356,10 +372,12 @@ func providerHelpContext(ctx context.Context, c *cobra.Command, cliParams *setti
 				cfgPath = candidate
 			}
 		}
-		cfg, loadErr := config.NewManager(cfgPath, opts...).Load()
+		mgr := config.NewManager(cfgPath, opts...)
+		cfg, loadErr := mgr.Load()
 		switch {
 		case loadErr != nil:
 			ctx = config.WithLoadError(ctx, loadErr)
+			ctx = config.WithConfig(ctx, &config.Config{Providers: mgr.ParsedProviders()})
 		case cfg != nil:
 			ctx = config.WithConfig(ctx, cfg)
 			ctx = catalogindex.WithIndex(ctx, catalogindex.FromConfig(cfg))
@@ -395,6 +413,43 @@ func extractProviderHelpConfigPath(c *cobra.Command, helpArgs []string) string {
 		}
 	}
 	return defaultPath
+}
+
+func extractProviderHelpSliceFlag(c *cobra.Command, flagName string, helpArgs []string) (bool, []string) {
+	if c != nil {
+		if f := c.Flag(flagName); f != nil && f.Changed {
+			if sv, ok := f.Value.(interface{ GetSlice() []string }); ok {
+				return true, sv.GetSlice()
+			}
+		}
+	}
+	rawArgs := helpArgs
+	if len(rawArgs) == 0 {
+		rawArgs = os.Args
+	}
+	longFlag := "--" + flagName
+	longEq := longFlag + "="
+	var out []string
+	found := false
+	for i := 0; i < len(rawArgs); i++ {
+		arg := rawArgs[i]
+		if arg == "--" {
+			break
+		}
+		switch {
+		case arg == longFlag && i+1 < len(rawArgs):
+			found = true
+			out = append(out, strings.Split(rawArgs[i+1], ",")...)
+			i++
+		case strings.HasPrefix(arg, longEq):
+			found = true
+			val := strings.TrimPrefix(arg, longEq)
+			if val != "" {
+				out = append(out, strings.Split(val, ",")...)
+			}
+		}
+	}
+	return found, out
 }
 
 // extractProviderName finds the provider name from command-line arguments,
@@ -456,6 +511,26 @@ func (o *ProviderOptions) Run(ctx context.Context) error {
 
 	w := writer.FromContext(ctx)
 
+	runtimePolicy, policyErr := solutionprovider.ResolveRuntimeProviderPolicy(ctx, config.FromContext(ctx), official.RegistryFromContext(ctx))
+	if policyErr != nil {
+		w.Errorf("%v", policyErr)
+		return exitcode.WithCode(policyErr, exitcode.ConfigError)
+	}
+	if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+		if len(o.PluginDirs) > 0 {
+			if err := runtimePolicy.CheckPluginDirLoading(o.PluginDirs); err != nil {
+				w.Errorf("%v", err)
+				return exitcode.WithCode(err, exitcode.ConfigError)
+			}
+		}
+		if provider.IsBuiltinProvider(o.ProviderName) {
+			if err := runtimePolicy.CheckProvider(o.ProviderName, provider.SourceBuiltin); err != nil {
+				w.Errorf("%v", err)
+				return exitcode.WithCode(err, exitcode.ConfigError)
+			}
+		}
+	}
+
 	// Enable metrics collection if requested
 	if o.ShowMetrics {
 		provider.GlobalMetrics.Enable()
@@ -501,6 +576,12 @@ func (o *ProviderOptions) Run(ctx context.Context) error {
 	// Look up the provider
 	var resolvedVersion, resolvedSource string
 	prov, ok := reg.Get(o.ProviderName)
+	if ok && runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+		if err := runtimePolicy.CheckProviderInstance(prov); err != nil {
+			w.Errorf("%v", err)
+			return exitcode.WithCode(err, exitcode.ConfigError)
+		}
+	}
 	if ok && o.PluginVersion != "" {
 		// Provider is already loaded -- verify its version satisfies the requested pin or constraint.
 		desc := prov.Descriptor()
@@ -582,6 +663,54 @@ func (o *ProviderOptions) Run(ctx context.Context) error {
 	if resolvedVersion != "" {
 		ctx = provider.WithResolvedVersion(ctx, resolvedVersion)
 	}
+	if desc.Name == solutionprovider.ProviderName {
+		filteredReg := runtimePolicy.FilterRegistry(reg)
+		if solutionprovider.LoaderFromContext(ctx) == nil {
+			ctx = solutionprovider.WithLoaderCtx(ctx, prepare.NewSubSolutionLoaderFromContext(ctx))
+		}
+		ctx = solutionprovider.WithProviderRegistry(ctx, filteredReg)
+		appCfg := config.FromContext(ctx)
+		baseOfficial := official.RegistryFromContext(ctx)
+		if baseOfficial == nil {
+			if appCfg != nil && appCfg.Settings.DisableOfficialProviders {
+				baseOfficial = official.NewRegistryFrom(nil)
+			} else {
+				baseOfficial = official.NewRegistry()
+			}
+		}
+		filteredOfficial := runtimePolicy.FilterOfficialRegistry(baseOfficial)
+		ctx = solutionprovider.WithOfficialProvidersCtx(ctx, filteredOfficial)
+		var provFetcher *plugin.Fetcher
+		fOverrides := prepare.PluginFetcherOverrides{
+			ExcludeOfficialCatalog: appCfg != nil && appCfg.Settings.DisableOfficialProviders,
+		}
+		if runtimePolicy != nil && len(runtimePolicy.AllowedCatalogs()) > 0 {
+			fOverrides.AllowedCatalogs = runtimePolicy.AllowedCatalogs()
+			fOverrides.ChainAllowedCatalogs = runtimePolicy.AllowedCatalogs()
+		}
+		if f, fErr := prepare.BuildPluginFetcherWithConfig(ctx, fOverrides); fErr == nil {
+			provFetcher = f
+			ctx = solutionprovider.WithPluginFetcherCtx(ctx, f)
+		}
+		ctx = solutionprovider.WithPluginConfigCtx(ctx, pluginCfg)
+		if len(clientOpts) > 0 {
+			ctx = solutionprovider.WithClientOptionsCtx(ctx, clientOpts)
+		}
+		childTracker := solutionprovider.NewChildClientTracker()
+		ctx = solutionprovider.WithChildClientTracker(ctx, childTracker)
+		defer childTracker.Close()
+		if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
+			var childCleanup func()
+			ctx, childCleanup = solutionprovider.AttachRuntimeProviderChildPolicy(
+				ctx,
+				runtimePolicy,
+				filteredReg,
+				filteredOfficial,
+				provFetcher,
+			)
+			defer childCleanup()
+		}
+	}
 	tracker := redact.FromContext(ctx)
 
 	// Execute the provider
@@ -592,6 +721,12 @@ func (o *ProviderOptions) Run(ctx context.Context) error {
 	if err != nil {
 		err = tracker.RedactError(err)
 		w.Errorf("provider execution failed: %v", err)
+		if errors.Is(err, solutionprovider.ErrProviderPolicy) ||
+			errors.Is(err, plugin.ErrPluginDenied) ||
+			errors.Is(err, plugin.ErrPluginNotAllowed) ||
+			errors.Is(err, plugin.ErrExternalDisabled) {
+			return exitcode.WithCode(err, exitcode.ConfigError)
+		}
 		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
 
