@@ -143,7 +143,7 @@ func TestIntegration_SecretsCLIConsistency(t *testing.T) {
 	savedKey := os.Getenv("SCAFCTL_SECRET_KEY")
 	t.Setenv("SCAFCTL_SECRET_KEY", "")
 	t.Setenv("SCAFCTL_REQUIRE_SECURE_KEYRING", "true")
-	keylessOut, keylessErr, keylessCode := runCLI("", "secrets", "list", "-t", "env=prod", "-o", "json")
+	keylessOut, keylessErr, keylessCode := runCLI("", "secrets", "list", "-w", `has(_.tags) && "env" in _.tags && _.tags["env"] == "prod"`, "-o", "json")
 	require.Equal(t, 0, keylessCode, "stderr: %s", keylessErr)
 	listed = nil
 	require.NoError(t, json.Unmarshal([]byte(keylessOut), &listed))
