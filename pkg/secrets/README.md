@@ -143,6 +143,13 @@ Invalid examples: `.hidden`, `-invalid`, `my..secret`
 - **File extension:** `.enc`
 - **Permissions:** Files `0600`, Directory `0700`
 
+### Plaintext Metadata Sidecar (`metadata.json`)
+
+- **Purpose:** Stores optional non-sensitive `description`, `tags` (`key=value`), `createdAt`, and `updatedAt` timestamps so `secrets list` and MCP `secrets_list` can display and filter secret metadata without decrypting `.enc` files or accessing the OS keychain.
+- **File format:** JSON (`metadata.json` in the secrets directory), written atomically with `0600` permissions under the store mutex.
+- **Security note:** Metadata is stored in **plaintext** and is never encrypted. Never store secret values, tokens, or passwords in `Description` or `Tags`.
+- **Lifecycle:** Entries are pruned automatically on `Delete` and orphan cleanup (`deleteAllSecrets`), and `MetadataStore` is an optional extension interface so custom `Store` embedders remain 100% source-compatible.
+
 ## Error Handling
 
 ```go
@@ -232,9 +239,9 @@ In CI environments where OS keychain access is unavailable:
    silently degrade to the env/file backend, enable
    `settings.requireSecureKeyring` (or `SCAFCTL_REQUIRE_SECURE_KEYRING`).
 
-## Thread Safety
+## Thread and Process Safety
 
-All Store operations are thread-safe and can be called concurrently from multiple goroutines.
+All Store and MetadataStore operations are safe for concurrent use across goroutines and separate OS processes sharing a secrets directory (mutations serialize through an advisory directory lock).
 
 ## Benchmarks
 
@@ -256,7 +263,7 @@ BenchmarkDecrypt/1KB-10           200000    4567 ns/op  224.53 MB/s
 
 ## API Reference
 
-### Store Interface
+### Store and MetadataStore Interfaces
 
 ```go
 type Store interface {
@@ -265,6 +272,14 @@ type Store interface {
     Delete(ctx context.Context, name string) error
     List(ctx context.Context) ([]string, error)
     Exists(ctx context.Context, name string) (bool, error)
+    Rotate(ctx context.Context) error
+    KeyringBackend() string
+}
+
+type MetadataStore interface {
+    GetMetadata(ctx context.Context, name string) (SecretMetadata, error)
+    SetMetadata(ctx context.Context, name string, meta SecretMetadata) error
+    ListMetadata(ctx context.Context) (map[string]SecretMetadata, error)
 }
 ```
 
@@ -272,10 +287,16 @@ type Store interface {
 
 ```go
 func New(opts ...Option) (Store, error)
+func NewLazy(opts ...Option) Store
 func ListNamesReadOnly(ctx context.Context, opts ...Option) ([]string, error)
+func ListMetadataReadOnly(ctx context.Context, opts ...Option) (map[string]SecretMetadata, error)
+func ParseTags(rawTags []string) (map[string]string, error)
+func ParseTagFilters(rawTags []string) (map[string]string, error)
 func WithStore(ctx context.Context, store Store) context.Context
 func FromContext(ctx context.Context) Store
 func UsableContextStore(ctx context.Context, binaryName string) Store
+func IsAutoScoped(st Store) bool
+func SatisfiesSecureKeyring(st Store, requireSecure bool) bool
 func ReadOnlyView(st Store) Store
 ```
 

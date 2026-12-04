@@ -92,11 +92,19 @@ func newHelperWithParams(ctx context.Context, cliParams *settings.Run, opts ...c
 	requireSecure := secrets.EffectiveRequireSecureKeyring(effectiveBin, cfgRequireSecure)
 
 	store := secrets.UsableContextStore(ctx, effectiveBin)
-	if store != nil && requireSecure && (store.KeyringBackend() == secrets.KeyringBackendFile || store.KeyringBackend() == secrets.KeyringBackendEnv) {
-		return nil, fmt.Errorf(
-			"initialize secrets store: OS keyring is unavailable and settings.requireSecureKeyring is enabled; insecure keyring backend %q cannot be used",
-			store.KeyringBackend(),
-		)
+	if store != nil && !secrets.SatisfiesSecureKeyring(store, requireSecure) {
+		if secrets.IsAutoScoped(store) {
+			store = nil
+		} else {
+			backend := store.KeyringBackend()
+			if backend == "" {
+				backend = "unverified"
+			}
+			return nil, fmt.Errorf(
+				"initialize secrets store: OS keyring is unavailable and settings.requireSecureKeyring is enabled; insecure keyring backend %q cannot be used",
+				backend,
+			)
+		}
 	}
 	if store == nil {
 		var storeOpts []secrets.Option

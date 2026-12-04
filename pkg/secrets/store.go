@@ -4,12 +4,15 @@
 package secrets
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-logr/logr"
 )
@@ -33,6 +36,16 @@ type store struct {
 
 // newStore creates a new store with the given options.
 func newStore(opts ...Option) (*store, error) {
+	return newStoreWithContext(context.Background(), opts...)
+}
+
+func newStoreWithContext(ctx context.Context, opts ...Option) (*store, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	cfg := defaultConfig()
 	for _, opt := range opts {
 		opt(cfg)
@@ -87,7 +100,7 @@ func newStore(opts ...Option) (*store, error) {
 	}
 
 	// Initialize master key
-	if err := s.initMasterKey(); err != nil {
+	if err := s.initMasterKey(ctx); err != nil {
 		return nil, fmt.Errorf("initializing master key: %w", err)
 	}
 
@@ -126,7 +139,7 @@ func (s *store) SecretsDir() string {
 // If the key doesn't exist in the keyring:
 //   - If there are existing secrets and cleanOrphans is enabled, they are deleted
 //   - A new key is generated and stored in the keyring
-func (s *store) initMasterKey() error {
+func (s *store) initMasterKey(ctx context.Context) error {
 	// Try to get existing master key
 	key, err := GetMasterKeyFromKeyringFor(s.keyring, s.keyringService)
 	if err == nil {
@@ -143,13 +156,11 @@ func (s *store) initMasterKey() error {
 
 	s.logger.V(1).Info("master key not found in keyring, checking for orphaned secrets")
 
-	// Check if there are existing secrets (orphaned due to lost key)
-	existingSecrets, err := listSecrets(s.secretsDir)
-	if err != nil {
-		return fmt.Errorf("listing existing secrets: %w", err)
-	}
-
 	if s.readOnly {
+		existingSecrets, listErr := listSecrets(s.secretsDir)
+		if listErr != nil {
+			return fmt.Errorf("listing existing secrets: %w", listErr)
+		}
 		if len(existingSecrets) > 0 {
 			return fmt.Errorf("%w: %d secret(s) encrypted with a missing master key in %s",
 				ErrOrphanedSecrets, len(existingSecrets), s.secretsDir)
@@ -157,23 +168,32 @@ func (s *store) initMasterKey() error {
 		return nil
 	}
 
-	if len(existingSecrets) > 0 {
-		if !s.cleanOrphans {
-			return fmt.Errorf("%w: %d secret(s) encrypted with a lost master key in %s; "+
-				"use WithOrphanCleanup(true) to auto-delete or manually remove the directory",
-				ErrOrphanedSecrets, len(existingSecrets), s.secretsDir)
-		}
-		s.logger.Info(fmt.Sprintf("WARNING: found orphaned secrets due to missing master key — these secrets "+
-			"are no longer decryptable and will be deleted. This typically happens after an OS "+
-			"keychain reset or reinstall. Use '%s secrets export' before clearing the keychain "+
-			"to create a recoverable backup.", s.binaryName),
-			"count", len(existingSecrets),
-			"secretsDir", s.secretsDir,
-		)
+	unlockDir, dirExists, lockErr := acquireDirMutationLock(ctx, s.secretsDir)
+	if lockErr != nil {
+		return fmt.Errorf("locking secrets directory: %w", lockErr)
+	}
+	defer unlockDir()
 
-		if err := deleteAllSecrets(s.secretsDir); err != nil {
-			return fmt.Errorf("deleting orphaned secrets: %w", err)
-		}
+	// Re-check keyring under the directory lock in case another process just
+	// initialized the master key concurrently.
+	if existingKey, retryErr := GetMasterKeyFromKeyringFor(s.keyring, s.keyringService); retryErr == nil {
+		s.masterKey = existingKey
+		s.logger.V(1).Info("loaded master key initialized concurrently from keyring")
+		return nil
+	} else if !errors.Is(retryErr, ErrKeyNotFound) {
+		return fmt.Errorf("accessing keyring: %w", retryErr)
+	}
+
+	// Check if there are existing secrets (orphaned due to lost key)
+	existingSecrets, err := listSecrets(s.secretsDir)
+	if err != nil {
+		return fmt.Errorf("listing existing secrets: %w", err)
+	}
+
+	if len(existingSecrets) > 0 && !s.cleanOrphans {
+		return fmt.Errorf("%w: %d secret(s) encrypted with a lost master key in %s; "+
+			"use WithOrphanCleanup(true) to auto-delete or manually remove the directory",
+			ErrOrphanedSecrets, len(existingSecrets), s.secretsDir)
 	}
 
 	// Generate new master key
@@ -182,9 +202,42 @@ func (s *store) initMasterKey() error {
 		return fmt.Errorf("generating master key: %w", err)
 	}
 
-	// Store in keyring
-	if err := SetMasterKeyInKeyringFor(s.keyring, s.keyringService, newKey); err != nil {
+	// Store in keyring before deleting any orphaned files so a failed or refused
+	// keyring write leaves existing files intact.
+	if s.requireSecure {
+		if ck, ok := s.keyring.(*chainKeyring); ok {
+			encoded := base64.StdEncoding.EncodeToString(newKey)
+			if setErr := ck.setSecureOnly(s.keyringService, KeyringMasterKeyAccount, encoded); setErr != nil {
+				if errors.Is(setErr, ErrKeyringUnavailable) {
+					return fmt.Errorf(
+						"OS keyring is unavailable and settings.requireSecureKeyring is enabled; "+
+							"insecure keyring backend %q would be used — refusing to proceed. "+
+							"Ensure the OS keychain (Keychain/Credential Manager/Secret Service) is accessible, "+
+							"or set settings.requireSecureKeyring: false to allow insecure fallback",
+						KeyringBackendFile,
+					)
+				}
+				return fmt.Errorf("storing master key in keyring: %w", setErr)
+			}
+		} else if err := SetMasterKeyInKeyringFor(s.keyring, s.keyringService, newKey); err != nil {
+			return fmt.Errorf("storing master key in keyring: %w", err)
+		}
+	} else if err := SetMasterKeyInKeyringFor(s.keyring, s.keyringService, newKey); err != nil {
 		return fmt.Errorf("storing master key in keyring: %w", err)
+	}
+
+	if len(existingSecrets) > 0 && dirExists {
+		s.logger.Info(fmt.Sprintf("WARNING: found orphaned secrets due to missing master key — these secrets "+
+			"are no longer decryptable and will be deleted. This typically happens after an OS "+
+			"keychain reset or reinstall. Use '%s secrets export' before clearing the keychain "+
+			"to create a recoverable backup.", s.binaryName),
+			"count", len(existingSecrets),
+			"secretsDir", s.secretsDir,
+		)
+
+		if delErr := deleteAllSecrets(s.secretsDir); delErr != nil {
+			return fmt.Errorf("deleting orphaned secrets: %w", delErr)
+		}
 	}
 
 	s.masterKey = newKey
@@ -213,27 +266,40 @@ func (s *store) get(ctx context.Context, name string, deleteCorrupted bool) ([]b
 	}
 
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	// Read encrypted data
 	encryptedData, err := readSecret(s.secretsDir, name)
 	if err != nil {
+		s.mu.RUnlock()
 		return nil, err
 	}
 	if len(s.masterKey) == 0 {
+		s.mu.RUnlock()
 		return nil, ErrKeyNotFound
 	}
-
-	// Decrypt
 	plaintext, err := decrypt(s.masterKey, encryptedData)
+	s.mu.RUnlock()
+
 	if err != nil {
 		s.logger.Error(err, "failed to decrypt secret, file may be corrupted", "name", name)
 
-		// Delete corrupted file unless opened read-only
+		// Delete corrupted file and its metadata under write + interprocess lock unless opened read-only
 		if deleteCorrupted {
-			if delErr := deleteSecret(s.secretsDir, name); delErr != nil {
-				s.logger.Error(delErr, "failed to delete corrupted secret file", "name", name)
+			s.mu.Lock()
+			unlockDir, dirExists, lockErr := acquireDirMutationLock(context.WithoutCancel(ctx), s.secretsDir)
+			if lockErr != nil {
+				s.logger.Error(lockErr, "failed to lock secrets directory for corrupted secret cleanup", "name", name)
+			} else {
+				if dirExists {
+					if cur, readErr := readSecret(s.secretsDir, name); readErr == nil && bytes.Equal(cur, encryptedData) {
+						if delErr := deleteSecret(s.secretsDir, name); delErr != nil {
+							s.logger.Error(delErr, "failed to delete corrupted secret file", "name", name)
+						} else if metaErr := deleteSecretMetadata(s.secretsDir, name); metaErr != nil {
+							s.logger.Error(metaErr, "failed to delete corrupted secret metadata", "name", name)
+						}
+					}
+				}
+				unlockDir()
 			}
+			s.mu.Unlock()
 		}
 
 		return nil, NewCorruptedSecretError(name, "decryption failed", err)
@@ -264,9 +330,24 @@ func (s *store) Set(ctx context.Context, name string, value []byte) error {
 		return fmt.Errorf("encrypting secret: %w", err)
 	}
 
+	unlockDir, _, err := acquireDirMutationLock(ctx, s.secretsDir)
+	if err != nil {
+		return fmt.Errorf("locking secrets directory: %w", err)
+	}
+	defer unlockDir()
+
+	existedBefore, err := secretExists(s.secretsDir, name)
+	if err != nil {
+		return fmt.Errorf("checking secret existence: %w", err)
+	}
+
 	// Write to file
 	if err := writeSecret(s.secretsDir, name, encryptedData); err != nil {
 		return fmt.Errorf("writing secret: %w", err)
+	}
+
+	if err := syncMetadataOnSecretWrite(s.secretsDir, name, existedBefore, time.Now()); err != nil {
+		s.logger.V(1).Info("failed to sync secret metadata on write", "name", name, "error", err)
 	}
 
 	s.logger.V(1).Info("stored secret", "name", name, "size", len(value))
@@ -290,8 +371,20 @@ func (s *store) Delete(ctx context.Context, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if err := deleteSecret(s.secretsDir, name); err != nil {
-		return fmt.Errorf("deleting secret: %w", err)
+	unlockDir, dirExists, err := acquireDirMutationLock(ctx, s.secretsDir)
+	if err != nil {
+		return fmt.Errorf("locking secrets directory: %w", err)
+	}
+	defer unlockDir()
+
+	if dirExists {
+		if err := deleteSecret(s.secretsDir, name); err != nil {
+			return fmt.Errorf("deleting secret: %w", err)
+		}
+
+		if err := deleteSecretMetadata(s.secretsDir, name); err != nil {
+			return fmt.Errorf("deleting secret metadata: %w", err)
+		}
 	}
 
 	s.logger.V(1).Info("deleted secret", "name", name)
@@ -350,6 +443,12 @@ func (s *store) Rotate(ctx context.Context) error {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	unlockDir, _, err := acquireDirMutationLock(ctx, s.secretsDir)
+	if err != nil {
+		return fmt.Errorf("locking secrets directory: %w", err)
+	}
+	defer unlockDir()
 
 	s.logger.Info("starting master key rotation")
 

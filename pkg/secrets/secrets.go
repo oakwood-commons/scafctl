@@ -86,9 +86,26 @@ func New(opts ...Option) (Store, error) {
 	return newStore(opts...)
 }
 
+// NewLazy creates a Store that defers directory creation, keyring master-key
+// access, and orphan cleanup until an operation needs to decrypt an existing
+// secret or mutate stored secrets. Read-only discovery calls (List,
+// ListMetadata, Exists, GetMetadata) inspect disk directly without touching
+// the OS keyring.
+func NewLazy(opts ...Option) Store {
+	return newLazyStore(opts...)
+}
+
 // ListNamesReadOnly returns the names of stored secrets without creating directories,
 // accessing the OS keyring, or generating a master encryption key. If the secrets
 // directory does not exist yet, an empty slice is returned without error.
 func ListNamesReadOnly(ctx context.Context, opts ...Option) ([]string, error) {
 	return listNamesReadOnly(ctx, opts...)
+}
+
+// ListMetadataReadOnly returns stored plaintext secret metadata without creating
+// directories, accessing the OS keyring, or generating a master encryption key.
+// If the secrets directory or metadata sidecar file does not exist yet, an empty
+// map is returned without error.
+func ListMetadataReadOnly(ctx context.Context, opts ...Option) (map[string]SecretMetadata, error) {
+	return listMetadataReadOnly(ctx, opts...)
 }

@@ -5,9 +5,12 @@ package secrets
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
@@ -44,6 +47,7 @@ Supports both plaintext (YAML/JSON) and encrypted formats.
 Format is auto-detected from file content.
 
 Internal secrets (scafctl.*) in the import file are automatically skipped.
+Any exported metadata (description, tags, createdAt, updatedAt) is restored when supported by the store.
 
 Pass the file path either positionally or via -f/--file.
 Use --dry-run to preview what would be imported without making changes.
@@ -168,11 +172,16 @@ func runImport(ctx context.Context, cliParams *settings.Run, opts importRunOptio
 	imported := 0
 	updated := 0
 	skipped := 0
+	failed := 0
+
+	ms, hasMetadataStore := store.(secrets.MetadataStore)
+	now := time.Now().UTC().Truncate(time.Second)
 
 	for _, secret := range importResult.Secrets {
 		exists, err := store.Exists(ctx, secret.Name)
 		if err != nil {
 			w.Warningf("Failed to check if '%s' exists: %v\n", secret.Name, err)
+			failed++
 			continue
 		}
 
@@ -182,9 +191,57 @@ func runImport(ctx context.Context, cliParams *settings.Run, opts importRunOptio
 			continue
 		}
 
+		var meta secrets.SecretMetadata
+		if hasMetadataStore {
+			var priorCreatedAt time.Time
+			if exists {
+				if existingMeta, metaErr := ms.GetMetadata(ctx, secret.Name); metaErr == nil {
+					priorCreatedAt = existingMeta.CreatedAt
+				} else if !errors.Is(metaErr, secrets.ErrNotFound) {
+					w.Warningf("Failed to read metadata for '%s': %v\n", secret.Name, metaErr)
+					failed++
+					continue
+				}
+			}
+
+			meta = secrets.SecretMetadata{
+				Description: secret.Description,
+				CreatedAt:   priorCreatedAt,
+				UpdatedAt:   now,
+			}
+			if len(secret.Tags) > 0 {
+				meta.Tags = maps.Clone(secret.Tags)
+			}
+			if secret.CreatedAt != nil && !secret.CreatedAt.IsZero() {
+				meta.CreatedAt = secret.CreatedAt.UTC()
+			} else if meta.CreatedAt.IsZero() {
+				meta.CreatedAt = now
+			}
+			if secret.UpdatedAt != nil && !secret.UpdatedAt.IsZero() {
+				meta.UpdatedAt = secret.UpdatedAt.UTC()
+			}
+			if err := secrets.ValidateMetadata(meta); err != nil {
+				w.Warningf("Invalid metadata for '%s': %v\n", secret.Name, err)
+				failed++
+				continue
+			}
+		}
+
 		if err := store.Set(ctx, secret.Name, []byte(secret.Value)); err != nil {
 			w.Warningf("Failed to import '%s': %v\n", secret.Name, err)
+			failed++
 			continue
+		}
+
+		if hasMetadataStore {
+			if err := ms.SetMetadata(ctx, secret.Name, meta); err != nil {
+				if !exists {
+					_ = store.Delete(context.WithoutCancel(ctx), secret.Name)
+				}
+				w.Warningf("Failed to store metadata for '%s': %v\n", secret.Name, err)
+				failed++
+				continue
+			}
 		}
 
 		if exists {
@@ -196,12 +253,19 @@ func runImport(ctx context.Context, cliParams *settings.Run, opts importRunOptio
 
 	// Summary
 	if cliParams == nil || !cliParams.IsQuiet {
-		w.Success("Import complete:")
+		if failed > 0 {
+			w.Warning("Import finished with errors:")
+		} else {
+			w.Success("Import complete:")
+		}
 		if imported > 0 {
 			w.Sublinef("- Created: %d", imported)
 		}
 		if updated > 0 {
 			w.Sublinef("- Updated: %d", updated)
+		}
+		if failed > 0 {
+			w.Warningf("Failed: %d", failed)
 		}
 		if skipped > 0 {
 			w.Warningf("Skipped: %d", skipped)
@@ -209,6 +273,12 @@ func runImport(ctx context.Context, cliParams *settings.Run, opts importRunOptio
 		if importResult.SkippedInternal > 0 {
 			w.Warningf("Skipped internal: %d", importResult.SkippedInternal)
 		}
+	}
+
+	if failed > 0 {
+		err := fmt.Errorf("failed to import %d secret(s)", failed)
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
 
 	return nil

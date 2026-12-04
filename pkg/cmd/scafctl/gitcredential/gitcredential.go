@@ -96,14 +96,19 @@ func buildHelper(ctx context.Context, binName string, pflags *persistentFlags, r
 	requireSecure := secrets.EffectiveRequireSecureKeyring(binName, cfgRequireSecure)
 
 	store := secrets.UsableContextStore(ctx, binName)
-	if store != nil && requireSecure && (store.KeyringBackend() == secrets.KeyringBackendFile || store.KeyringBackend() == secrets.KeyringBackendEnv) {
-		if requireStore {
+	if store != nil && !secrets.SatisfiesSecureKeyring(store, requireSecure) {
+		if secrets.IsAutoScoped(store) || !requireStore {
+			store = nil
+		} else {
+			backend := store.KeyringBackend()
+			if backend == "" {
+				backend = "unverified"
+			}
 			return nil, fmt.Errorf(
 				"initialize secrets store: OS keyring is unavailable and settings.requireSecureKeyring is enabled; insecure keyring backend %q cannot be used",
-				store.KeyringBackend(),
+				backend,
 			)
 		}
-		store = nil
 	}
 	if store == nil && requireStore {
 		s, err := secrets.New(

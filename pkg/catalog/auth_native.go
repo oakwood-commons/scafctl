@@ -113,13 +113,19 @@ func ResolveNativeCredentialStoreForWrite(ctx context.Context, binaryName string
 	requireSecure := effectiveRequireSecureKeyringFromContext(ctx, binName)
 
 	if store := secrets.UsableContextStore(ctx, binName); store != nil {
-		if requireSecure && isInsecureKeyringBackend(store.KeyringBackend()) {
+		if secrets.SatisfiesSecureKeyring(store, requireSecure) {
+			return NewNativeCredentialStoreFor(binName, store), nil
+		}
+		if !secrets.IsAutoScoped(store) {
+			backend := store.KeyringBackend()
+			if backend == "" {
+				backend = "unverified"
+			}
 			return nil, fmt.Errorf(
 				"OS keyring is unavailable and settings.requireSecureKeyring is enabled; insecure keyring backend %q cannot be used",
-				store.KeyringBackend(),
+				backend,
 			)
 		}
-		return NewNativeCredentialStoreFor(binName, store), nil
 	}
 
 	lgr := loggerFromContextOrDiscard(ctx)
@@ -158,20 +164,26 @@ func ResolveNativeCredentialStoreForLogout(ctx context.Context, binaryName, targ
 	}
 
 	if store := secrets.UsableContextStore(ctx, binName); store != nil {
-		if !requireSecure || !isInsecureKeyringBackend(store.KeyringBackend()) {
+		if secrets.SatisfiesSecureKeyring(store, requireSecure) {
 			return NewNativeCredentialStoreFor(binName, store), nil
 		}
-		names, listErr := store.List(listCtx)
-		if listErr != nil {
-			return nil, fmt.Errorf("inspecting encrypted secrets for logout: %w", listErr)
+		if !secrets.IsAutoScoped(store) {
+			names, listErr := store.List(listCtx)
+			if listErr != nil {
+				return nil, fmt.Errorf("inspecting encrypted secrets for logout: %w", listErr)
+			}
+			if hasTargetedNativeRegSecret(names, targetHost, all) {
+				backend := store.KeyringBackend()
+				if backend == "" {
+					backend = "unverified"
+				}
+				return nil, fmt.Errorf(
+					"OS keyring is unavailable and settings.requireSecureKeyring is enabled; insecure keyring backend %q cannot remove encrypted credentials",
+					backend,
+				)
+			}
+			return NewNativeCredentialStoreFor(binName, nil), nil
 		}
-		if hasTargetedNativeRegSecret(names, targetHost, all) {
-			return nil, fmt.Errorf(
-				"OS keyring is unavailable and settings.requireSecureKeyring is enabled; insecure keyring backend %q cannot remove encrypted credentials",
-				store.KeyringBackend(),
-			)
-		}
-		return NewNativeCredentialStoreFor(binName, nil), nil
 	}
 
 	lgr := loggerFromContextOrDiscard(ctx)
@@ -231,10 +243,6 @@ func effectiveRequireSecureKeyringFromContext(ctx context.Context, binName strin
 		}
 	}
 	return secrets.EffectiveRequireSecureKeyring(binName, cfgRequireSecure)
-}
-
-func isInsecureKeyringBackend(backend string) bool {
-	return backend == secrets.KeyringBackendFile || backend == secrets.KeyringBackendEnv
 }
 
 func loggerFromContextOrDiscard(ctx context.Context) logr.Logger {

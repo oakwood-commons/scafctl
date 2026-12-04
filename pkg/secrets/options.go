@@ -160,7 +160,7 @@ func WithOrphanCleanup(clean bool) Option {
 // the secrets directory is not created or chmodded on disk, a missing master
 // key neither deletes existing encrypted files nor generates or persists a new
 // master key, decryption errors during Get do not delete encrypted files, and
-// mutating operations (Set, Delete, Rotate) return ErrReadOnlyStore.
+// mutating operations (Set, SetMetadata, Delete, Rotate) return ErrReadOnlyStore.
 func WithReadOnly(readOnly bool) Option {
 	return func(c *config) {
 		c.readOnly = readOnly

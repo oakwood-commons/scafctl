@@ -345,12 +345,20 @@ func AddCustomOAuth2(ctx context.Context, opts AddOptions) (*AddResult, error) {
 		if store == nil {
 			store = secrets.UsableContextStore(ctx, binName)
 		}
-		if store != nil && requireSecure && (store.KeyringBackend() == secrets.KeyringBackendFile || store.KeyringBackend() == secrets.KeyringBackendEnv) {
-			return nil, &ConfigPersistenceError{
-				Err: fmt.Errorf(
-					"initializing secrets store: OS keyring is unavailable and settings.requireSecureKeyring is enabled; insecure keyring backend %q cannot be used",
-					store.KeyringBackend(),
-				),
+		if store != nil && !secrets.SatisfiesSecureKeyring(store, requireSecure) {
+			if opts.SecretStore == nil && secrets.IsAutoScoped(store) {
+				store = nil
+			} else {
+				backend := store.KeyringBackend()
+				if backend == "" {
+					backend = "unverified"
+				}
+				return nil, &ConfigPersistenceError{
+					Err: fmt.Errorf(
+						"initializing secrets store: OS keyring is unavailable and settings.requireSecureKeyring is enabled; insecure keyring backend %q cannot be used",
+						backend,
+					),
+				}
 			}
 		}
 		if store == nil {

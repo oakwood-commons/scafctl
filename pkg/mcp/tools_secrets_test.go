@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
@@ -150,6 +151,82 @@ func TestHandleSecretsList(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(extractJSONContent(t, res)), &te))
 		assert.Equal(t, ErrCodeExecFailed, te.Code)
 	})
+
+	t.Run("surfaces metadata, filters by tag, and validates malformed tag filters", func(t *testing.T) {
+		t.Parallel()
+		srv, err := NewServer(WithServerVersion("test"))
+		require.NoError(t, err)
+
+		ts := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+		mockStore := secrets.NewMockStore()
+		mockStore.Data["prod-api"] = []byte("SENSITIVE-PROD")
+		mockStore.Data["dev-api"] = []byte("SENSITIVE-DEV")
+		require.NoError(t, mockStore.SetMetadata(context.Background(), "prod-api", secrets.SecretMetadata{
+			Description: "Production API key",
+			Tags:        map[string]string{"env": "prod", "team": "platform"},
+			CreatedAt:   ts,
+			UpdatedAt:   ts,
+		}))
+		require.NoError(t, mockStore.SetMetadata(context.Background(), "dev-api", secrets.SecretMetadata{
+			Description: "Development API key",
+			Tags:        map[string]string{"env": "dev", "team": "platform"},
+			CreatedAt:   ts,
+			UpdatedAt:   ts,
+		}))
+		ctx := secrets.WithStore(context.Background(), mockStore)
+
+		resFiltered, err := srv.handleSecretsList(ctx, newSecretsToolRequest(map[string]any{
+			"tag": []any{"env=prod", "team=platform"},
+		}))
+		require.NoError(t, err)
+		require.False(t, resFiltered.IsError)
+		raw := extractJSONContent(t, resFiltered)
+		assert.NotContains(t, raw, "SENSITIVE-")
+
+		var out secretsListOutput
+		require.NoError(t, json.Unmarshal([]byte(raw), &out))
+		assert.Equal(t, 1, out.Count)
+		assert.Equal(t, []secrets.SecretListItem{
+			{
+				Name:        "prod-api",
+				Type:        "user",
+				Description: "Production API key",
+				Tags:        map[string]string{"env": "prod", "team": "platform"},
+				CreatedAt:   "2026-04-01T12:00:00Z",
+				UpdatedAt:   "2026-04-01T12:00:00Z",
+			},
+		}, out.Secrets)
+
+		// Invalid tag values, conflicting duplicate tag keys, or non-array/non-string tag inputs return INVALID_INPUT without calling store.List.
+		for _, badTagArg := range []any{
+			[]any{"not-a-kv-pair"},
+			[]any{"env=prod", "env=dev"},
+			"env=prod",
+			map[string]any{"env": "prod"},
+			[]any{123},
+		} {
+			mockStore.ListCalls = 0
+			resBadTag, callErr := srv.handleSecretsList(ctx, newSecretsToolRequest(map[string]any{
+				"tag": badTagArg,
+			}))
+			require.NoError(t, callErr)
+			require.True(t, resBadTag.IsError)
+			var te ToolError
+			require.NoError(t, json.Unmarshal([]byte(extractJSONContent(t, resBadTag)), &te))
+			assert.Equal(t, ErrCodeInvalidInput, te.Code)
+			assert.Equal(t, "tag", te.Field)
+			assert.Zero(t, mockStore.ListCalls)
+		}
+
+		// ListMetadataErr returns EXECUTION_FAILED.
+		var te ToolError
+		mockStore.ListMetadataErr = errors.New("metadata read failed")
+		resMetaErr, err := srv.handleSecretsList(ctx, newSecretsToolRequest(map[string]any{}))
+		require.NoError(t, err)
+		require.True(t, resMetaErr.IsError)
+		require.NoError(t, json.Unmarshal([]byte(extractJSONContent(t, resMetaErr)), &te))
+		assert.Equal(t, ErrCodeExecFailed, te.Code)
+	})
 }
 
 func TestHandleSecretsList_ReadOnlyWithoutInjectedStore(t *testing.T) {
@@ -178,11 +255,22 @@ func TestHandleSecretsList_ReadOnlyWithoutInjectedStore(t *testing.T) {
 	_, statErr := os.Stat(filepath.Join(dataHome, "mycli"))
 	assert.True(t, os.IsNotExist(statErr), "secrets_list must not create directories or master.key on disk")
 
-	// Pre-existing encrypted files are listed by name/type without needing a master key.
+	// Pre-existing encrypted files and sidecar metadata.json are listed without needing a master key.
 	secretsDir := filepath.Join(dataHome, "mycli", "secrets")
 	require.NoError(t, os.MkdirAll(secretsDir, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(secretsDir, "db-pass.enc"), []byte("ciphertext-1"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(secretsDir, "mycli.auth.token.enc"), []byte("ciphertext-2"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(secretsDir, "metadata.json"), []byte(`{
+  "version": 1,
+  "secrets": {
+    "db-pass": {
+      "description": "Primary database password",
+      "tags": {"env": "prod"},
+      "createdAt": "2026-04-01T12:00:00Z",
+      "updatedAt": "2026-04-01T12:00:00Z"
+    }
+  }
+}`), 0o600))
 
 	resUser, err := srv.handleSecretsList(context.Background(), newSecretsToolRequest(map[string]any{}))
 	require.NoError(t, err)
@@ -191,7 +279,14 @@ func TestHandleSecretsList_ReadOnlyWithoutInjectedStore(t *testing.T) {
 	var outUser secretsListOutput
 	require.NoError(t, json.Unmarshal([]byte(extractJSONContent(t, resUser)), &outUser))
 	assert.Equal(t, 1, outUser.Count)
-	assert.Equal(t, []secrets.SecretListItem{{Name: "db-pass", Type: "user"}}, outUser.Secrets)
+	assert.Equal(t, []secrets.SecretListItem{{
+		Name:        "db-pass",
+		Type:        "user",
+		Description: "Primary database password",
+		Tags:        map[string]string{"env": "prod"},
+		CreatedAt:   "2026-04-01T12:00:00Z",
+		UpdatedAt:   "2026-04-01T12:00:00Z",
+	}}, outUser.Secrets)
 
 	resAll, err := srv.handleSecretsList(context.Background(), newSecretsToolRequest(map[string]any{
 		"include_internal": true,
@@ -203,7 +298,14 @@ func TestHandleSecretsList_ReadOnlyWithoutInjectedStore(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(extractJSONContent(t, resAll)), &outAll))
 	assert.Equal(t, 2, outAll.Count)
 	assert.Equal(t, []secrets.SecretListItem{
-		{Name: "db-pass", Type: "user"},
+		{
+			Name:        "db-pass",
+			Type:        "user",
+			Description: "Primary database password",
+			Tags:        map[string]string{"env": "prod"},
+			CreatedAt:   "2026-04-01T12:00:00Z",
+			UpdatedAt:   "2026-04-01T12:00:00Z",
+		},
 		{Name: "mycli.auth.token", Type: "internal"},
 	}, outAll.Secrets)
 
@@ -252,6 +354,55 @@ func TestHandleSecretsList_StoreInitError(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(extractJSONContent(t, res)), &te))
 	assert.Equal(t, ErrCodeConfigError, te.Code)
 	assert.Contains(t, te.Suggestion, "mycli auth diagnose")
+}
+
+func TestHandleSecretsList_LazyAutoScopedStorePreservesOrphans(t *testing.T) {
+	dataHome := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dataHome)
+	t.Setenv("MYCLI_SECRETS_DIR", "")
+	t.Setenv("MYCLI_SECRET_KEY", "")
+	t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "false")
+
+	secretsDir := filepath.Join(dataHome, "mycli", "secrets")
+	require.NoError(t, os.MkdirAll(secretsDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(secretsDir, "orphan-api.enc"), []byte("ciphertext"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(secretsDir, "metadata.json"), []byte(`{
+  "version": 1,
+  "secrets": {
+    "orphan-api": {
+      "description": "Orphaned token",
+      "tags": {"env": "prod"}
+    }
+  }
+}`), 0o600))
+
+	lazyStore := secrets.NewLazy(
+		secrets.WithBinaryName("mycli"),
+		secrets.WithOrphanCleanup(true),
+		secrets.WithAutoScoped(true),
+	)
+	serverCtx := secrets.WithStore(context.Background(), lazyStore)
+	srv, err := NewServer(
+		WithServerName("mycli"),
+		WithServerVersion("test"),
+		WithServerContext(serverCtx),
+	)
+	require.NoError(t, err)
+
+	res, err := srv.handleSecretsList(context.Background(), newSecretsToolRequest(map[string]any{
+		"tag": []any{"env=prod"},
+	}))
+	require.NoError(t, err)
+	require.False(t, res.IsError)
+
+	var out secretsListOutput
+	require.NoError(t, json.Unmarshal([]byte(extractJSONContent(t, res)), &out))
+	assert.Equal(t, 1, out.Count)
+	assert.Equal(t, "orphan-api", out.Secrets[0].Name)
+	assert.Equal(t, "Orphaned token", out.Secrets[0].Description)
+	assert.FileExists(t, filepath.Join(secretsDir, "orphan-api.enc"))
+	assert.FileExists(t, filepath.Join(secretsDir, "metadata.json"))
+	assert.NoFileExists(t, filepath.Join(dataHome, "mycli", "master.key"))
 }
 
 func BenchmarkHandleSecretsList(b *testing.B) {

@@ -87,12 +87,16 @@ func TestIntegration_SecretsCLIConsistency(t *testing.T) {
 	require.Equal(t, 0, code)
 	assert.NotContains(t, humanOut, "No secrets found")
 	assert.Contains(t, humanErr, "No secrets found.")
+	assert.NoDirExists(t, filepath.Join(dataHome, "scafctl"), "secrets list via Root must never create data/secrets dirs or master.key")
 
-	// 2. Set secret via non-TTY io.Reader stdin and via --value.
+	// 2. Set secret via non-TTY io.Reader stdin and via --value with metadata flags, plus metadata-only update.
 	_, setErr, code := runCLI("piped-val", "secrets", "set", "piped-secret")
 	require.Equal(t, 0, code, "stderr: %s", setErr)
 
-	_, setErr, code = runCLI("", "secrets", "set", "api-token", "--value", "tok-123")
+	_, setErr, code = runCLI("", "secrets", "set", "api-token", "--value", "tok-123", "-d", "Initial token", "-t", "env=prod")
+	require.Equal(t, 0, code, "stderr: %s", setErr)
+
+	_, setErr, code = runCLI("", "secrets", "set", "api-token", "-d", "Production token")
 	require.Equal(t, 0, code, "stderr: %s", setErr)
 
 	// 3. `secrets get` validates -o before writing any secret bytes.
@@ -108,15 +112,20 @@ func TestIntegration_SecretsCLIConsistency(t *testing.T) {
 	assert.Equal(t, 0, rawGetCode)
 	assert.Equal(t, "piped-val", rawGetOut)
 
-	// 4. `secrets list` returns sorted items and supports -w and -e CEL filtering.
+	// 4. `secrets list` returns sorted items with automatic timestamps and supports -w and -e CEL filtering.
 	listOut, listErr, code := runCLI("", "secrets", "ls", "-o", "json")
 	require.Equal(t, 0, code, "stderr: %s", listErr)
 	var listed []secrets.SecretListItem
 	require.NoError(t, json.Unmarshal([]byte(listOut), &listed))
-	assert.Equal(t, []secrets.SecretListItem{
-		{Name: "api-token", Type: "user"},
-		{Name: "piped-secret", Type: "user"},
-	}, listed)
+	require.Len(t, listed, 2)
+	assert.Equal(t, "api-token", listed[0].Name)
+	assert.Equal(t, "user", listed[0].Type)
+	assert.NotEmpty(t, listed[0].CreatedAt)
+	assert.NotEmpty(t, listed[0].UpdatedAt)
+	assert.Equal(t, "piped-secret", listed[1].Name)
+	assert.Equal(t, "user", listed[1].Type)
+	assert.NotEmpty(t, listed[1].CreatedAt)
+	assert.NotEmpty(t, listed[1].UpdatedAt)
 
 	filteredOut, _, code := runCLI("", "secrets", "list", "-w", `_.name == "api-token"`, "-o", "json")
 	require.Equal(t, 0, code)
@@ -129,6 +138,22 @@ func TestIntegration_SecretsCLIConsistency(t *testing.T) {
 	var exprNames []string
 	require.NoError(t, json.Unmarshal([]byte(exprOut), &exprNames))
 	assert.Equal(t, []string{"api-token", "piped-secret"}, exprNames)
+
+	// Keyring-free `secrets list` via Root() must succeed and preserve .enc + metadata.json even when SCAFCTL_SECRET_KEY is unset and requireSecureKeyring=true!
+	savedKey := os.Getenv("SCAFCTL_SECRET_KEY")
+	t.Setenv("SCAFCTL_SECRET_KEY", "")
+	t.Setenv("SCAFCTL_REQUIRE_SECURE_KEYRING", "true")
+	keylessOut, keylessErr, keylessCode := runCLI("", "secrets", "list", "-t", "env=prod", "-o", "json")
+	require.Equal(t, 0, keylessCode, "stderr: %s", keylessErr)
+	listed = nil
+	require.NoError(t, json.Unmarshal([]byte(keylessOut), &listed))
+	require.Len(t, listed, 1)
+	assert.Equal(t, "api-token", listed[0].Name)
+	assert.Equal(t, "Production token", listed[0].Description)
+	assert.FileExists(t, filepath.Join(dataHome, "scafctl", "secrets", "api-token.enc"))
+	assert.FileExists(t, filepath.Join(dataHome, "scafctl", "secrets", "metadata.json"))
+	t.Setenv("SCAFCTL_SECRET_KEY", savedKey)
+	t.Setenv("SCAFCTL_REQUIRE_SECURE_KEYRING", "false")
 
 	// 5. `secrets exists` and `secrets delete` exit codes.
 	_, _, existsCode := runCLI("", "secrets", "exists", "api-token")
@@ -231,17 +256,22 @@ func TestIntegration_SecretsEmbedderIsolation(t *testing.T) {
 		require.NoError(t, err, "stderr: %s", errOut)
 		var items []secrets.SecretListItem
 		require.NoError(t, json.Unmarshal([]byte(listOut), &items))
-		assert.Equal(t, []secrets.SecretListItem{
-			{Name: "svc-key", Type: "user"},
-		}, items)
+		require.Len(t, items, 1)
+		assert.Equal(t, "svc-key", items[0].Name)
+		assert.Equal(t, "user", items[0].Type)
+		assert.NotEmpty(t, items[0].CreatedAt)
+		assert.NotEmpty(t, items[0].UpdatedAt)
 
 		allOut, errOut, err := runEmbedder("", "secrets", "ls", "--all", "-o", "json")
 		require.NoError(t, err, "stderr: %s", errOut)
+		items = nil
 		require.NoError(t, json.Unmarshal([]byte(allOut), &items))
-		assert.Equal(t, []secrets.SecretListItem{
-			{Name: "mycli.auth.token", Type: "internal"},
-			{Name: "svc-key", Type: "user"},
-		}, items)
+		require.Len(t, items, 2)
+		assert.Equal(t, secrets.SecretListItem{Name: "mycli.auth.token", Type: "internal"}, items[0])
+		assert.Equal(t, "svc-key", items[1].Name)
+		assert.Equal(t, "user", items[1].Type)
+		assert.NotEmpty(t, items[1].CreatedAt)
+		assert.NotEmpty(t, items[1].UpdatedAt)
 
 		// Also verify a built-in store constructed via secrets.New() without target options is preserved when injected.
 		builtInStore, err := secrets.New()
@@ -317,5 +347,31 @@ func TestIntegration_SecretsEmbedderIsolation(t *testing.T) {
 		_, _, secureErr := runRootWithoutInjectedStore("secrets", "get", "isolated-key")
 		require.Error(t, secureErr)
 		assert.Equal(t, exitcode.ConfigError, exitcode.GetCode(secureErr))
+
+		// Starting `mcp serve` defers secret store initialization: when the master key is
+		// missing and fallback is allowed, startup must not create master.key or delete
+		// existing encrypted secrets and their metadata before `secrets list` runs.
+		t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "false")
+		t.Setenv("MYCLI_SECRET_KEY", "")
+		require.NoError(t, os.WriteFile(filepath.Join(mycliSecretsDir, "metadata.json"), []byte(`{
+  "version": 1,
+  "secrets": {
+    "isolated-key": {
+      "description": "Preserved across mcp serve startup",
+      "tags": {"env": "prod"}
+    }
+  }
+}`), 0o600))
+
+		mcpInfoOut, mcpErrOut, mcpErr := runRootWithoutInjectedStore("mcp", "serve", "--info")
+		require.NoError(t, mcpErr, "stderr: %s", mcpErrOut)
+		assert.Contains(t, mcpInfoOut, "secrets_list")
+		assert.NoFileExists(t, filepath.Join(dataHome, "mycli", "master.key"), "mcp serve startup must not generate fallback master.key")
+		assert.FileExists(t, filepath.Join(mycliSecretsDir, "isolated-key.enc"), "mcp serve startup must not delete orphaned encrypted secret")
+		assert.FileExists(t, filepath.Join(mycliSecretsDir, "metadata.json"), "mcp serve startup must not delete metadata.json")
+
+		listOut, listErrOut, listErr := runRootWithoutInjectedStore("secrets", "list", "--tag", "env=prod", "-o", "json")
+		require.NoError(t, listErr, "stderr: %s", listErrOut)
+		assert.Contains(t, listOut, "Preserved across mcp serve startup")
 	})
 }

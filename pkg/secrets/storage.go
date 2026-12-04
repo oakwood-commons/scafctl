@@ -294,7 +294,7 @@ func deleteAllSecrets(dir string) error {
 		}
 
 		name := entry.Name()
-		if !strings.HasSuffix(name, secretFileExtension) {
+		if !strings.HasSuffix(name, secretFileExtension) && name != metadataFileName {
 			continue
 		}
 

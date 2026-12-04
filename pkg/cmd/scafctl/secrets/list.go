@@ -23,14 +23,19 @@ var secretsListSchemaJSON []byte
 
 // secretsListColumnHints configures table column widths and priority for secrets list.
 var secretsListColumnHints = map[string]tui.ColumnHint{
-	"name": {MaxWidth: 48, Priority: 10, Flex: true},
-	"type": {MaxWidth: 12, Priority: 8},
+	"name":        {MaxWidth: 28, Priority: 10},
+	"type":        {MaxWidth: 10, Priority: 8},
+	"description": {MaxWidth: 30, Priority: 9, Flex: true},
+	"updatedAt":   {MaxWidth: 20, Priority: 6, DisplayName: "updated"},
+	"tags":        {Hidden: true},
+	"createdAt":   {Hidden: true},
 }
 
 // listOptions holds the options for the list command.
 type listOptions struct {
 	flags.KvxOutputFlags
-	All bool
+	All  bool
+	Tags []string
 }
 
 // CommandList creates the 'secrets list' command.
@@ -41,10 +46,15 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 	}
 
 	cmd := &cobra.Command{
-		Use:          "list",
-		Aliases:      []string{"ls"},
-		Short:        "List secrets",
-		Long:         fmt.Sprintf("List the names of all stored secrets. By default, internal %s.* secrets are excluded. Use --all to include them.", binName),
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   "List secrets",
+		Long: fmt.Sprintf(
+			"List stored secrets and their plaintext metadata without decrypting values or accessing the OS keychain.\n"+
+				"By default, internal %s.* secrets are excluded. Use --all to include them.\n"+
+				"Use repeatable --tag key=value flags or -w/--where CEL expressions to filter results.",
+			binName,
+		),
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -59,15 +69,29 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 
+			parsedTags, err := secrets.ParseTagFilters(opts.Tags)
+			if err != nil {
+				w.Errorf("%v", err)
+				return exitcode.WithCode(err, exitcode.InvalidInput)
+			}
+
 			activeBin := effectiveBinaryName(cliParams)
 			var (
-				names []string
-				err   error
+				names   []string
+				metaMap map[string]secrets.SecretMetadata
 			)
 			if store := secrets.UsableContextStore(ctx, activeBin); store != nil {
 				names, err = store.List(ctx)
+				if err == nil {
+					if ms, ok := store.(secrets.MetadataStore); ok {
+						metaMap, err = ms.ListMetadata(ctx)
+					}
+				}
 			} else {
 				names, err = secrets.ListNamesReadOnly(ctx, secrets.WithBinaryName(activeBin))
+				if err == nil {
+					metaMap, err = secrets.ListMetadataReadOnly(ctx, secrets.WithBinaryName(activeBin))
+				}
 			}
 			if err != nil {
 				err := fmt.Errorf("failed to list secrets: %w", err)
@@ -75,7 +99,8 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 				return exitcode.WithCode(err, exitcode.GeneralError)
 			}
 
-			items := secrets.ListSecretItems(names, opts.All, activeBin)
+			items := secrets.ListSecretItemsWithMetadata(names, metaMap, opts.All, activeBin)
+			items = secrets.FilterSecretItemsByTags(items, parsedTags)
 
 			kvxOpts := flags.ToKvxOutputOptionsFromCmd(cmd, &opts.KvxOutputFlags,
 				kvx.WithOutputContext(ctx),
@@ -83,8 +108,9 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 				kvx.WithOutputAppName(activeBin+" secrets list"),
 				kvx.WithOutputDisplaySchemaJSON(secretsListSchemaJSON),
 				kvx.WithIOStreams(ioStreams),
-				kvx.WithOutputColumnOrder([]string{"name", "type"}),
+				kvx.WithOutputColumnOrder([]string{"name", "type", "description", "updatedAt"}),
 				kvx.WithOutputColumnHints(secretsListColumnHints),
+				kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
 			)
 
 			isQuiet := (cliParams != nil && cliParams.IsQuiet) || kvx.IsQuietFormat(kvxOpts.Format)
@@ -120,6 +146,7 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 		return nil
 	}
 	cmd.Flags().BoolVarP(&opts.All, "all", "a", false, "Include internal secrets (e.g. auth tokens)")
+	cmd.Flags().StringArrayVarP(&opts.Tags, "tag", "t", nil, "Filter secrets by metadata tag in key=value format (repeatable; all must match)")
 
 	return cmd
 }

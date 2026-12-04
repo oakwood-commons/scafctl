@@ -483,8 +483,10 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 		PersistentPreRun: func(execCmd *cobra.Command, args []string) {
 			isDoctorCmd := execCmd.Name() == "doctor"
 			isAuthDiagnose := execCmd.Name() == "diagnose" && execCmd.Parent() != nil && execCmd.Parent().Name() == "auth"
+			isSecretsList := execCmd.Name() == "list" && execCmd.Parent() != nil && execCmd.Parent().Name() == "secrets"
+			isMCPServe := execCmd.Name() == "serve" && execCmd.Parent() != nil && execCmd.Parent().Name() == "mcp"
 			liveTokenDiag, _ := execCmd.Flags().GetBool("live-token")
-			isReadOnlyDiag := isDoctorCmd || (isAuthDiagnose && !liveTokenDiag)
+			isReadOnlyDiag := isDoctorCmd || isSecretsList || (isAuthDiagnose && !liveTokenDiag)
 
 			// Opportunistically clean up leftover Windows '<exe>.old.exe' from a
 			// prior self-update (no-op on Unix and on hot/read-only diagnostic paths).
@@ -851,9 +853,19 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			// Auth handlers that receive this store will not create their own.
 			var sharedSecretStore secrets.Store
 			var secretErr error
-			if opts.SecretStore != nil {
+			switch {
+			case opts.SecretStore != nil:
 				sharedSecretStore = opts.SecretStore
-			} else {
+			case isMCPServe:
+				sharedSecretStore = secrets.NewLazy(
+					secrets.WithBinaryName(binaryName),
+					secrets.WithRequireSecureKeyring(secrets.EffectiveRequireSecureKeyring(binaryName, cfg.Settings.RequireSecureKeyring)),
+					secrets.WithLogger(*lgr),
+					secrets.WithOrphanCleanup(!isReadOnlyDiag),
+					secrets.WithReadOnly(isReadOnlyDiag),
+					secrets.WithAutoScoped(true),
+				)
+			case !isSecretsList:
 				var defaultStore secrets.Store
 				defaultStore, secretErr = secrets.New(
 					secrets.WithBinaryName(binaryName),

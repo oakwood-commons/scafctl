@@ -65,13 +65,22 @@ func Import(data []byte, opts ImportOptions) (*ImportResult, error) {
 		}
 	}
 
-	// Filter out internal secrets
+	// Filter out internal secrets and validate user secret metadata
 	userSecrets := make([]secretcrypto.ExportedSecret, 0, len(importData.Secrets))
 	skippedInternal := 0
 	for _, secret := range importData.Secrets {
 		if err := ValidateUserSecretNameFor(secret.Name, opts.InternalPrefix); err != nil {
-			skippedInternal++
-			continue
+			if IsInternalSecretFor(secret.Name, opts.InternalPrefix) || IsInternalSecret(secret.Name) {
+				skippedInternal++
+				continue
+			}
+			return nil, fmt.Errorf("invalid secret entry %q: %w", secret.Name, err)
+		}
+		if err := ValidateMetadata(SecretMetadata{
+			Description: secret.Description,
+			Tags:        secret.Tags,
+		}); err != nil {
+			return nil, fmt.Errorf("invalid metadata for secret %q: %w", secret.Name, err)
 		}
 		userSecrets = append(userSecrets, secret)
 	}
