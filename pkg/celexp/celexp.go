@@ -24,6 +24,7 @@ import (
 // Type aliases re-export upstream types so consumers need no import changes.
 type (
 	Expression      = upstream.Expression
+	Condition       = upstream.Condition
 	CompileResult   = upstream.CompileResult
 	ExtFunction     = upstream.ExtFunction
 	ExtFunctionList = upstream.ExtFunctionList
@@ -105,6 +106,9 @@ var (
 
 	// Var declarations.
 	NewVarDecl = upstream.NewVarDecl
+
+	// Sentinel errors.
+	ErrNoCondition = upstream.ErrNoCondition
 )
 
 // BuildDataContext delegates to the library but restores scafctl's flag-accurate

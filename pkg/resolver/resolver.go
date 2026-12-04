@@ -4,12 +4,8 @@
 package resolver
 
 import (
-	"bytes"
-	"encoding/json"
-	"fmt"
 	"time"
 
-	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 )
 
@@ -55,132 +51,8 @@ const (
 	maxValidateSteps = 200
 )
 
-// Condition is a resolver-specific condition type with custom YAML/JSON unmarshalling.
-// Unlike spec.Condition, this type only wraps the expr field, keeping backward
-// compatibility with existing resolver YAML files.
-//
-// Supported YAML/JSON forms:
-//   - String shorthand: when: "_.environment == 'prod'"
-//   - Boolean literal:  when: true / when: false
-//   - Object form:      when: { expr: "_.environment == 'prod'" }
-//   - Expression alias: when: { expression: "_.environment == 'prod'" }
-//   - Null:             when: null (treated as unset, nil Expr)
-type Condition struct {
-	Expr *celexp.Expression `json:"expr" yaml:"expr" doc:"CEL expression that must evaluate to boolean" example:"_.environment == 'prod'"`
-}
-
-// UnmarshalYAML supports shorthand forms for conditions.
-//   - string → treated as a CEL expression
-//   - bool   → converted to literal "true" or "false" CEL expression
-//   - object → standard {expr: "..."} form
-func (c *Condition) UnmarshalYAML(unmarshal func(any) error) error {
-	// Unmarshal to an interface to inspect the type
-	var raw any
-	if err := unmarshal(&raw); err != nil {
-		return fmt.Errorf("invalid condition: %w", err)
-	}
-
-	switch v := raw.(type) {
-	case nil:
-		// Null -> zero-value Condition (nil Expr), consistent with spec.Condition.
-		c.Expr = nil
-		return nil
-	case string:
-		expr := celexp.Expression(v)
-		c.Expr = &expr
-		return nil
-	case bool:
-		var exprStr string
-		if v {
-			exprStr = "true"
-		} else {
-			exprStr = "false"
-		}
-		expr := celexp.Expression(exprStr)
-		c.Expr = &expr
-		return nil
-	case map[string]any:
-		// Object form: extract "expr" or its "expression" alias.
-		exprVal, hasExpr := v["expr"]
-		expressionVal, hasExpression := v["expression"]
-		if hasExpr && hasExpression {
-			return fmt.Errorf("invalid condition object: specify either \"expr\" or \"expression\", not both")
-		}
-		if !hasExpr && !hasExpression {
-			return fmt.Errorf("invalid condition object: missing \"expr\" field (valid forms: string, bool, or {expr: \"...\"} / {expression: \"...\"})")
-		}
-		val := exprVal
-		key := "expr"
-		if hasExpression {
-			val = expressionVal
-			key = "expression"
-		}
-		exprStr, ok := val.(string)
-		if !ok {
-			return fmt.Errorf("invalid condition object: \"%s\" must be a string, got %T", key, val)
-		}
-		expr := celexp.Expression(exprStr)
-		c.Expr = &expr
-		return nil
-	default:
-		return fmt.Errorf("invalid condition: expected string, bool, or {expr: \"...\"} / {expression: \"...\"} object, got %T", raw)
-	}
-}
-
-// UnmarshalJSON supports shorthand forms for conditions.
-//   - string → treated as a CEL expression
-//   - bool   → converted to literal "true" or "false" CEL expression
-//   - object → standard {expr: "..."} form
-func (c *Condition) UnmarshalJSON(data []byte) error {
-	// Null -> zero-value Condition (nil Expr), consistent with spec.Condition.
-	if string(bytes.TrimSpace(data)) == "null" {
-		c.Expr = nil
-		return nil
-	}
-
-	// Try string first
-	var s string
-	if err := json.Unmarshal(data, &s); err == nil {
-		expr := celexp.Expression(s)
-		c.Expr = &expr
-		return nil
-	}
-
-	// Try bool
-	var b bool
-	if err := json.Unmarshal(data, &b); err == nil {
-		var exprStr string
-		if b {
-			exprStr = "true"
-		} else {
-			exprStr = "false"
-		}
-		expr := celexp.Expression(exprStr)
-		c.Expr = &expr
-		return nil
-	}
-
-	// Try object form {expr: "..."} or its {expression: "..."} alias.
-	var obj struct {
-		Expr       *celexp.Expression `json:"expr"`
-		Expression *celexp.Expression `json:"expression"`
-	}
-	if err := json.Unmarshal(data, &obj); err != nil {
-		return fmt.Errorf("invalid condition: expected string, bool, or {\"expr\": \"...\"} / {\"expression\": \"...\"} object: %w", err)
-	}
-	if obj.Expr != nil && obj.Expression != nil {
-		return fmt.Errorf("invalid condition object: specify either \"expr\" or \"expression\", not both")
-	}
-	expr := obj.Expr
-	if obj.Expression != nil {
-		expr = obj.Expression
-	}
-	if expr == nil {
-		return fmt.Errorf("invalid condition object: missing \"expr\" field (valid forms: string, bool, or {\"expr\": \"...\"} / {\"expression\": \"...\"})")
-	}
-	c.Expr = expr
-	return nil
-}
+// Condition is an alias to spec.Condition for backward compatibility.
+type Condition = spec.Condition
 
 // ForEachClause is an alias to spec.ForEachClause for backward compatibility.
 type ForEachClause = spec.ForEachClause

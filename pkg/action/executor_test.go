@@ -6,6 +6,7 @@ package action
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/state"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func TestNewExecutor(t *testing.T) {
@@ -2575,6 +2577,117 @@ func TestExecutor_DisplayTracker_RetryUntilPreservesInternalResultsAndRedactsTer
 		require.NotNil(t, res)
 		assert.Equal(t, 2, res.Actions["parent"].Attempts)
 		assert.Equal(t, "child=[REDACTED]\n", outBuf.String())
+	})
+}
+
+func TestExecutor_Execute_NullWhenConditionRuns(t *testing.T) {
+	t.Parallel()
+
+	t.Run("when null in YAML and JSON runs actions", func(t *testing.T) {
+		t.Parallel()
+
+		registry := newExecMockRegistry()
+		registry.register(&execMockProvider{
+			name: "noop",
+			execute: func(_ context.Context, _ any) (*provider.Output, error) {
+				return &provider.Output{Data: map[string]any{"ran": true}}, nil
+			},
+		})
+
+		var yamlWf Workflow
+		rawYAML := `
+actions:
+  yamlNullWhen:
+    provider: noop
+    when: null
+  omittedWhen:
+    provider: noop
+`
+		require.NoError(t, yaml.Unmarshal([]byte(rawYAML), &yamlWf))
+
+		// Unmarshalling JSON `null` into a value Condition yields Condition{Expr: nil};
+		// attaching `&nullCond` exercises both BuildGraph and executeAction When.Expr != nil guards.
+		var nullCond spec.Condition
+		require.NoError(t, json.Unmarshal([]byte("null"), &nullCond))
+		assert.Nil(t, nullCond.Expr)
+
+		var jsonWf Workflow
+		rawJSON := `{
+			"actions": {
+				"jsonNullWhen": {"provider": "noop", "when": null}
+			}
+		}`
+		require.NoError(t, json.Unmarshal([]byte(rawJSON), &jsonWf))
+
+		deferredExpr := celexp.Expression("__actions.jsonNullWhen.status")
+		yamlWf.Actions["jsonNullWhen"] = jsonWf.Actions["jsonNullWhen"]
+		yamlWf.Actions["zeroValueWhen"] = &Action{
+			Provider: "noop",
+			When:     &nullCond,
+		}
+		yamlWf.Actions["deferredZeroValueWhen"] = &Action{
+			Provider:  "noop",
+			DependsOn: []string{"jsonNullWhen"},
+			When:      &nullCond,
+			Inputs: map[string]*spec.ValueRef{
+				"prev": {Expr: &deferredExpr},
+			},
+		}
+
+		executor := NewExecutor(WithRegistry(registry))
+		res, err := executor.Execute(context.Background(), &yamlWf)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		assert.Equal(t, ExecutionSucceeded, res.FinalStatus)
+		for _, name := range []string{"yamlNullWhen", "omittedWhen", "jsonNullWhen", "zeroValueWhen", "deferredZeroValueWhen"} {
+			require.Contains(t, res.Actions, name)
+			assert.Equal(t, StatusSucceeded, res.Actions[name].Status, "action %s with unset/null condition should run", name)
+		}
+	})
+
+	t.Run("forEach continueOnError with nil Expr falls back to action continueOnError", func(t *testing.T) {
+		t.Parallel()
+
+		registry := newExecMockRegistry()
+		registry.register(&execMockProvider{
+			name: "failer",
+			execute: func(_ context.Context, _ any) (*provider.Output, error) {
+				return nil, errors.New("boom")
+			},
+		})
+		registry.register(&execMockProvider{
+			name: "noop",
+			execute: func(_ context.Context, _ any) (*provider.Output, error) {
+				return &provider.Output{}, nil
+			},
+		})
+
+		var nullCond spec.Condition
+		require.NoError(t, json.Unmarshal([]byte("null"), &nullCond))
+		trueExpr := celexp.Expression("true")
+
+		wf := Workflow{
+			Actions: map[string]*Action{
+				"loop": {
+					Provider:        "failer",
+					ContinueOnError: &spec.Condition{Expr: &trueExpr},
+					ForEach: &spec.ForEachClause{
+						In:              &spec.ValueRef{Literal: []any{"a", "b"}},
+						ContinueOnError: &nullCond,
+					},
+				},
+				"after": {
+					Provider:  "noop",
+					DependsOn: []string{"loop"},
+				},
+			},
+		}
+
+		executor := NewExecutor(WithRegistry(registry))
+		res, err := executor.Execute(context.Background(), &wf)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		assert.Equal(t, ExecutionPartialSuccess, res.FinalStatus)
 	})
 }
 

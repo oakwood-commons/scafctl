@@ -6494,6 +6494,93 @@ func TestIntegration_ConditionalExecution(t *testing.T) {
 	assert.Equal(t, 0, exitCode)
 }
 
+func TestIntegration_ConditionalExecution_NullWhenRuns(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	yamlPath := filepath.Join(dir, "null-when.yaml")
+	solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: null-when-test
+  version: 1.0.0
+  description: Verifies unset null conditions lint and execute cleanly
+spec:
+  resolvers:
+    greeting:
+      description: Static greeting with null when
+      when: null
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: hello
+  workflow:
+    actions:
+      announce:
+        description: Message action with null when
+        provider: message
+        when: null
+        inputs:
+          message:
+            rslvr: greeting
+`
+	require.NoError(t, os.WriteFile(yamlPath, []byte(solYAML), 0o600))
+
+	jsonPath := filepath.Join(dir, "null-when.json")
+	solJSON := `{
+  "apiVersion": "scafctl.io/v1",
+  "kind": "Solution",
+  "metadata": {
+    "name": "null-when-json-test",
+    "version": "1.0.0",
+    "description": "Verifies JSON null conditions allocate zero Condition and still execute"
+  },
+  "spec": {
+    "resolvers": {
+      "greeting": {
+        "description": "Static greeting with JSON null when",
+        "when": null,
+        "resolve": {
+          "with": [{"provider": "static", "inputs": {"value": "hello"}}]
+        }
+      }
+    },
+    "workflow": {
+      "actions": {
+        "announce": {
+          "description": "Message action with JSON null when",
+          "provider": "message",
+          "when": null,
+          "inputs": {"message": {"rslvr": "greeting"}}
+        }
+      }
+    }
+  }
+}`
+	require.NoError(t, os.WriteFile(jsonPath, []byte(solJSON), 0o600))
+
+	for _, solPath := range []string{yamlPath, jsonPath} {
+		_, lintStderr, lintExit := runScafctl(t, "lint", "-f", solPath)
+		assert.Equal(t, 0, lintExit, "lint %s stderr: %s", solPath, lintStderr)
+
+		stdout, stderr, exitCode := runScafctl(t,
+			"run", "solution",
+			"-f", solPath,
+			"-o", "json",
+		)
+		assert.Equal(t, 0, exitCode, "run %s stderr: %s", solPath, stderr)
+		var out map[string]any
+		require.NoError(t, json.Unmarshal([]byte(stdout), &out))
+		assert.Equal(t, "succeeded", out["status"])
+		actionsMap, ok := out["actions"].(map[string]any)
+		require.True(t, ok)
+		announce, ok := actionsMap["announce"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "succeeded", announce["status"])
+	}
+}
+
 func TestIntegration_ParallelWithDeps(t *testing.T) {
 	t.Parallel()
 	stdout, stderr, exitCode := runScafctl(t,

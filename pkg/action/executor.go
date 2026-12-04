@@ -591,7 +591,7 @@ func effectiveOnErrorPolicy(action *ExpandedAction) (*spec.Condition, spec.OnErr
 	if action.IsForEachIteration() && action.ForEach != nil {
 		fe := action.ForEach
 		//nolint:staticcheck // deprecated onError still supported for back-compat
-		if fe.ContinueOnError != nil || fe.OnError != "" {
+		if (fe.ContinueOnError != nil && fe.ContinueOnError.Expr != nil) || fe.OnError != "" {
 			//nolint:staticcheck // deprecated onError still supported for back-compat
 			return fe.ContinueOnError, fe.OnError
 		}
@@ -759,7 +759,7 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 		}
 		return nil
 	}
-	if action.When != nil {
+	if action.When != nil && action.When.Expr != nil {
 		additionalVars := e.buildAdditionalVars(graph.AliasMap)
 		shouldRun, err := action.When.EvaluateWithAdditionalVars(ctx, e.resolverData, additionalVars)
 		if err != nil {

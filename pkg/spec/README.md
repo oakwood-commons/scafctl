@@ -48,11 +48,12 @@ iterCtx := &IterationContext{
 
 ### Condition
 
-`Condition` wraps a CEL expression for conditional execution:
+`Condition` is an alias for `celexp.Condition` wrapping a boolean CEL expression for conditional execution:
 
 ```go
+expr := celexp.Expression("_.environment == 'prod'")
 cond := &Condition{
-    Expr: celexp.NewExpression("_.environment == 'prod'"),
+    Expr: &expr,
 }
 ```
 

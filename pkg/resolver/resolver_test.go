@@ -448,12 +448,20 @@ func TestCondition_UnmarshalYAML_ExpressionAlias(t *testing.T) {
 		assert.Nil(t, cond.Expr)
 	})
 
-	t.Run("object missing expr and expression", func(t *testing.T) {
+	t.Run("empty object missing expr and expression", func(t *testing.T) {
+		t.Parallel()
+		var cond Condition
+		err := yaml.Unmarshal([]byte("{}"), &cond)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "expected object with 'expr' or 'expression'")
+	})
+
+	t.Run("object unknown key rejected", func(t *testing.T) {
 		t.Parallel()
 		var cond Condition
 		err := yaml.Unmarshal([]byte("other: value"), &cond)
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "missing")
+		assert.Contains(t, err.Error(), `unknown key "other"`)
 	})
 }
 
@@ -484,6 +492,14 @@ func TestCondition_UnmarshalJSON_ExpressionAlias(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, cond.Expr)
 	})
+
+	t.Run("unknown key rejected", func(t *testing.T) {
+		t.Parallel()
+		var cond Condition
+		err := json.Unmarshal([]byte(`{"other": "value"}`), &cond)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `unknown key "other"`)
+	})
 }
 
 func TestCondition_UnmarshalYAML_InResolver(t *testing.T) {
@@ -499,6 +515,13 @@ when: "_.env == 'prod'"
 	require.NotNil(t, r.When)
 	require.NotNil(t, r.When.Expr)
 	assert.Equal(t, "_.env == 'prod'", string(*r.When.Expr))
+
+	var nullWhen Resolver
+	err = yaml.Unmarshal([]byte("name: nullWhenResolver\nwhen: null\n"), &nullWhen)
+	require.NoError(t, err)
+	if nullWhen.When != nil {
+		assert.Nil(t, nullWhen.When.Expr)
+	}
 }
 
 func TestResolver_ImmutableField_YAML(t *testing.T) {
