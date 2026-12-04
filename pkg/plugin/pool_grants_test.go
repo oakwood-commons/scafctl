@@ -390,6 +390,36 @@ func TestPool_Grants_PreloadedProcessSurvivesAPolicyThatForbidsRestartingIt(t *t
 	}
 }
 
+// The cache-only path matches the allowlist on the plugin's name alone, which
+// is narrower than the fetching path. The replacement check has to use the rule
+// of the path that will start the process, or a catalog-qualified allowlist
+// entry approves a restart that the cache-only path then refuses.
+func TestPool_Grants_CacheOnlyPathUsesItsOwnPolicyBeforeReplacing(t *testing.T) {
+	t.Parallel()
+
+	reg := provider.NewRegistry()
+	p := NewPool(context.Background(), nil, reg, logr.Discard(), WithIdleTimeout(0), WithAllowedPlugins([]string{"official/deploy"}))
+	t.Cleanup(p.Shutdown)
+	p.Adopt("deploy", &Client{name: "deploy", path: "/fake"}, solution.PluginDependency{Name: "deploy", Kind: solution.PluginKindProvider}, nil)
+
+	withGrants := deployDep(solution.PluginDependency{Secrets: []string{"prod-db"}})
+	require.NoError(t, p.spawnPermitted(withGrants), "the fetching path accepts the catalog-qualified entry")
+
+	_, err := p.ensureCacheOnlyGranted(context.Background(), withGrants, CachedResolveConfig{}, false)
+	require.ErrorIs(t, err, ErrPluginNotAllowed)
+	assert.Equal(t, 403, PoolErrorHTTPStatus(err))
+
+	p.mu.Lock()
+	entry, ok := p.entries["deploy"]
+	p.mu.Unlock()
+	require.True(t, ok, "the running process is left alone")
+	assert.Equal(t, int32(0), atomic.LoadInt32(&entry.refCount), "the refused request must not leak a reference")
+
+	rel, err := p.ensureCacheOnlyGranted(context.Background(), deployDep(solution.PluginDependency{}), CachedResolveConfig{}, false)
+	require.NoError(t, err, "requests that grant nothing keep using it")
+	rel()
+}
+
 func TestPool_Grants_CacheOnlyPathChecksGrantsToo(t *testing.T) {
 	t.Parallel()
 
