@@ -453,6 +453,23 @@ func (k *chainKeyring) Backend() string {
 	return k.resolvedBackend
 }
 
+// setSecureOnly stores a value exclusively in an OS keyring backend entry,
+// refusing to fall back to insecure env or file backends.
+func (k *chainKeyring) setSecureOnly(service, account, value string) error {
+	for _, entry := range k.entries {
+		if entry.backend != KeyringBackendOS {
+			continue
+		}
+		err := entry.keyring.Set(service, account, value)
+		if err == nil {
+			k.resolvedBackend = entry.backend
+			return nil
+		}
+		return err
+	}
+	return ErrKeyringUnavailable
+}
+
 // NewDefaultKeyring creates the default keyring with the following fallback order:
 //  1. OS keyring (most secure - uses OS keychain)
 //  2. Environment variable SCAFCTL_SECRET_KEY (explicit user intent, e.g. CI)

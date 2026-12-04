@@ -716,7 +716,7 @@ To run opt-in (`explicit: true`) workflow actions directly through MCP, pass the
 
 ## 7. Available Tools Reference
 
-All 77 registered MCP tools across solution authoring, catalog discovery, provider inspection, expression evaluation, state management, auth, plugins, and REST API introspection (`auth_*` and `list_auth_handlers` are exposed when auth handlers are registered; `get_command_help` is exposed when started with CLI root command introspection):
+All 78 registered MCP tools across solution authoring, catalog discovery, provider inspection, expression evaluation, state management, secrets, auth, plugins, and REST API introspection (`auth_*` and `list_auth_handlers` are exposed when auth handlers are registered; `get_command_help` is exposed when started with CLI root command introspection):
 
 | Tool | Description |
 |------|-------------|
@@ -788,6 +788,7 @@ All 77 registered MCP tools across solution authoring, catalog discovery, provid
 | `run_solution` | Execute a solution end-to-end with optional `params`, `actions` (selective execution of named or `explicit: true` actions and their dependencies), `output_dir`, `on_conflict`, and `backup` |
 | `run_solution_tests` | Execute functional tests defined in a solution and return structured results. Use `verbose=true` for full assertion details |
 | `scaffold_solution` | Generate a complete skeleton solution YAML from parameters -- name, description, features, and providers |
+| `secrets_list` | List stored secret names, types, and optional plaintext metadata (`description`, `tags`, `createdAt`, `updatedAt`) with optional `tag` filtering -- never decrypts values or touches the OS keychain |
 | `show_snapshot` | Display the contents of a resolver execution snapshot file -- resolver values, timing, status, and errors |
 | `state_delete` | Delete a single entry by key from a state file, or clear all entries when `key` is omitted |
 | `state_get` | Retrieve a single entry's value, type, and metadata from a state file by key |

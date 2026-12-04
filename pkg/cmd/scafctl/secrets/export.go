@@ -6,6 +6,7 @@ package secrets
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -57,6 +58,7 @@ func CommandExport(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 			Use --encrypt to export with password protection (AES-256-GCM).
 			Use --all to include internal secrets (e.g. auth tokens).
 			By default, internal secrets (scafctl.*) are excluded.
+			Any recorded metadata (description, tags, createdAt, updatedAt) is exported alongside each secret.
 
 			Examples:
 			  # Export secrets as YAML without interactive confirmation
@@ -133,6 +135,15 @@ func runExport(ctx context.Context, cliParams *settings.Run, opts exportRunOptio
 		return nil
 	}
 
+	var metaMap map[string]secrets.SecretMetadata
+	if ms, ok := store.(secrets.MetadataStore); ok {
+		var metaErr error
+		metaMap, metaErr = ms.ListMetadata(ctx)
+		if metaErr != nil {
+			w.Warningf("Warning: failed to read secret metadata (exporting values without metadata): %v\n", metaErr)
+		}
+	}
+
 	// Retrieve all secret values
 	exportData := secretcrypto.ExportFormat{
 		Version:    secretcrypto.ExportVersion,
@@ -146,10 +157,25 @@ func runExport(ctx context.Context, cliParams *settings.Run, opts exportRunOptio
 			w.Warningf("Skipping secret '%s': %v\n", name, err)
 			continue
 		}
-		exportData.Secrets = append(exportData.Secrets, secretcrypto.ExportedSecret{
+		item := secretcrypto.ExportedSecret{
 			Name:  name,
 			Value: string(value),
-		})
+		}
+		if meta, hasMeta := metaMap[name]; hasMeta {
+			item.Description = meta.Description
+			if len(meta.Tags) > 0 {
+				item.Tags = maps.Clone(meta.Tags)
+			}
+			if !meta.CreatedAt.IsZero() {
+				ca := meta.CreatedAt.UTC()
+				item.CreatedAt = &ca
+			}
+			if !meta.UpdatedAt.IsZero() {
+				ua := meta.UpdatedAt.UTC()
+				item.UpdatedAt = &ua
+			}
+		}
+		exportData.Secrets = append(exportData.Secrets, item)
 	}
 
 	if len(exportData.Secrets) == 0 {

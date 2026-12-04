@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
+	"time"
 
 	"golang.org/x/crypto/pbkdf2"
 )
@@ -50,10 +51,14 @@ type ExportFormat struct {
 	Secrets    []ExportedSecret `json:"secrets" yaml:"secrets"`
 }
 
-// ExportedSecret represents a single exported secret.
+// ExportedSecret represents a single exported secret and its optional plaintext metadata.
 type ExportedSecret struct {
-	Name  string `json:"name" yaml:"name"`
-	Value string `json:"value" yaml:"value"`
+	Name        string            `json:"name" yaml:"name" doc:"Secret name" maxLength:"255" example:"api-token"`
+	Value       string            `json:"value" yaml:"value" doc:"Plaintext secret value" maxLength:"1048576" example:"s3cr3t"`
+	Description string            `json:"description,omitempty" yaml:"description,omitempty" doc:"Optional plaintext description" maxLength:"1024" example:"Production API token"`
+	Tags        map[string]string `json:"tags,omitempty" yaml:"tags,omitempty" doc:"Optional plaintext key-value labels"`
+	CreatedAt   *time.Time        `json:"createdAt,omitempty" yaml:"createdAt,omitempty" doc:"Optional creation timestamp"`
+	UpdatedAt   *time.Time        `json:"updatedAt,omitempty" yaml:"updatedAt,omitempty" doc:"Optional last-update timestamp"`
 }
 
 // Encrypt encrypts export data with a password using PBKDF2 + AES-256-GCM.

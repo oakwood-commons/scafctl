@@ -719,11 +719,15 @@ Securely manage AES-256-GCM encrypted secrets backed by the OS keyring (`~/.loca
 
 ~~~bash
 # List, get, set, check, and delete secrets (--all includes internal scafctl.* tokens)
+# Optional --description and --tag key=value metadata are stored in plaintext (metadata.json, 0600)
+# so 'secrets list' works without decrypting secrets or touching the OS keychain.
 scafctl secrets list
+scafctl secrets list -w 'has(_.tags) && _.tags["env"] == "prod"'
 scafctl secrets list --all
 scafctl secrets get my-api-key
-echo -n "secret-value" | scafctl secrets set my-api-key
-scafctl secrets set my-api-key --value="secret-value"
+echo -n "secret-value" | scafctl secrets set my-api-key --description "Production API key" --tag env=prod
+scafctl secrets set my-api-key --value="secret-value" --overwrite
+scafctl secrets set my-api-key --description "Updated description"
 scafctl secrets exists my-api-key
 scafctl secrets delete my-api-key
 

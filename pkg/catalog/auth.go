@@ -81,7 +81,7 @@ func newCredentialStoreFromContext(ctx context.Context, binaryName string, readO
 	requireSecure := effectiveRequireSecureKeyringFromContext(ctx, binName)
 
 	var nativeStore *NativeCredentialStore
-	if ss := secrets.UsableContextStore(ctx, binName); ss != nil && (!requireSecure || !isInsecureKeyringBackend(ss.KeyringBackend())) {
+	if ss := secrets.UsableContextStore(ctx, binName); ss != nil && secrets.SatisfiesSecureKeyring(ss, requireSecure) {
 		if readOnly {
 			ss = secrets.ReadOnlyView(ss)
 		}

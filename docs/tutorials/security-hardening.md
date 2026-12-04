@@ -271,6 +271,10 @@ Exported secrets (`scafctl secrets export --encrypt`) use:
 
 The minimum accepted iteration count for decryption is 600,000 to prevent KDF downgrade attacks from tampered export files.
 
+### Plaintext Secret Metadata (`--description` and `--tag`)
+
+Optional secret metadata (`scafctl secrets set <name> --description "..." --tag key=value`) and `createdAt`/`updatedAt` timestamps are stored in a `0600`-permission **plaintext** sidecar file (`metadata.json` inside the secrets directory) so `scafctl secrets list` and MCP `secrets_list` can list and filter secrets without decrypting values or prompting the OS keychain. Never put secret values, credentials, or tokens in `--description` or `--tag`.
+
 ### Avoiding Orphaned Secrets
 
 If the OS keychain is cleared or reset (e.g., OS reinstall), existing encrypted secrets become orphaned and are automatically deleted on next startup. To prevent data loss:

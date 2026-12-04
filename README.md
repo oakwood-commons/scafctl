@@ -419,13 +419,19 @@ See the [Logging Tutorial](docs/tutorials/logging-tutorial.md) for detailed exam
 scafctl provides encrypted secrets management backed by the OS keyring, the `SCAFCTL_SECRET_KEY` environment variable, or an automatic `master.key` file fallback (mode `0600`) so it also works on headless/WSL/CI Linux:
 
 ```bash
-# Store a secret
-scafctl secrets set my-api-key
+# Store a secret with optional plaintext description and tags (never put secrets in metadata)
+scafctl secrets set my-api-key --value "s3cr3t" --description "Production API token" --tag env=prod
 
-# Retrieve / check / list
+# Update only metadata on an existing secret without re-providing its value
+scafctl secrets set my-api-key --description "Rotated production token" --tag rotated=true
+
+# Retrieve or check a secret
 scafctl secrets get my-api-key
 scafctl secrets exists my-api-key
+
+# List secrets and metadata without decrypting values or prompting the OS keychain
 scafctl secrets list
+scafctl secrets list -w 'has(_.tags) && _.tags["env"] == "prod"'
 
 # Include internal secrets (e.g. auth tokens)
 scafctl secrets list --all

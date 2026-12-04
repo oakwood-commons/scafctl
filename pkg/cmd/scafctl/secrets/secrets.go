@@ -70,6 +70,12 @@ func CommandSecrets(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 		Internal secrets:
 		  Secret names starting with the binary name followed by "." are used internally (e.g. auth tokens).
 		  By default they are hidden. Use --all on subcommands to include them.
+
+		Metadata:
+		  Optional --description and --tag key=value labels (plus createdAt/updatedAt timestamps)
+		  are stored in a 0600-permission plaintext sidecar file (metadata.json) so 'secrets list'
+		  can inspect secrets without decrypting values or prompting the OS keychain.
+		  Never place secret values in descriptions or tags.
 	`), "SCAFCTL_", envPrefix+"_")
 	longHelp = strings.ReplaceAll(longHelp, settings.CliBinaryName, binName)
 

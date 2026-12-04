@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
@@ -44,6 +45,7 @@ Supports both plaintext (YAML/JSON) and encrypted formats.
 Format is auto-detected from file content.
 
 Internal secrets (scafctl.*) in the import file are automatically skipped.
+Any exported metadata (description, tags, createdAt, updatedAt) is restored when supported by the store.
 
 Pass the file path either positionally or via -f/--file.
 Use --dry-run to preview what would be imported without making changes.
@@ -168,40 +170,43 @@ func runImport(ctx context.Context, cliParams *settings.Run, opts importRunOptio
 	imported := 0
 	updated := 0
 	skipped := 0
+	failed := 0
+
+	now := time.Now().UTC().Truncate(time.Second)
 
 	for _, secret := range importResult.Secrets {
-		exists, err := store.Exists(ctx, secret.Name)
+		outcome, err := secrets.ImportSecretEntry(ctx, store, secret, opts.overwrite, now)
 		if err != nil {
-			w.Warningf("Failed to check if '%s' exists: %v\n", secret.Name, err)
+			w.Warningf("%v\n", err)
+			failed++
 			continue
 		}
-
-		if exists && !opts.overwrite {
+		switch outcome {
+		case secrets.ImportOutcomeSkipped:
 			w.Warningf("Skipping existing secret: %s (use --overwrite to replace)\n", secret.Name)
 			skipped++
-			continue
-		}
-
-		if err := store.Set(ctx, secret.Name, []byte(secret.Value)); err != nil {
-			w.Warningf("Failed to import '%s': %v\n", secret.Name, err)
-			continue
-		}
-
-		if exists {
+		case secrets.ImportOutcomeUpdated:
 			updated++
-		} else {
+		case secrets.ImportOutcomeCreated:
 			imported++
 		}
 	}
 
 	// Summary
 	if cliParams == nil || !cliParams.IsQuiet {
-		w.Success("Import complete:")
+		if failed > 0 {
+			w.Warning("Import finished with errors:")
+		} else {
+			w.Success("Import complete:")
+		}
 		if imported > 0 {
 			w.Sublinef("- Created: %d", imported)
 		}
 		if updated > 0 {
 			w.Sublinef("- Updated: %d", updated)
+		}
+		if failed > 0 {
+			w.Warningf("Failed: %d", failed)
 		}
 		if skipped > 0 {
 			w.Warningf("Skipped: %d", skipped)
@@ -209,6 +214,12 @@ func runImport(ctx context.Context, cliParams *settings.Run, opts importRunOptio
 		if importResult.SkippedInternal > 0 {
 			w.Warningf("Skipped internal: %d", importResult.SkippedInternal)
 		}
+	}
+
+	if failed > 0 {
+		err := fmt.Errorf("failed to import %d secret(s)", failed)
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
 
 	return nil

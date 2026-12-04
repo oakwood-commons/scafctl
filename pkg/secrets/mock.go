@@ -6,6 +6,7 @@ package secrets
 import (
 	"context"
 	"sync"
+	"time"
 )
 
 // MockStore is a mock implementation of the Store interface for testing.
@@ -16,21 +17,30 @@ type MockStore struct {
 	// Data holds the mock secret data
 	Data map[string][]byte
 
+	// Metadata holds the mock secret metadata indexed by secret name
+	Metadata map[string]SecretMetadata
+
 	// Error injection fields - set these to make operations return errors
-	GetErr    error
-	SetErr    error
-	DeleteErr error
-	ListErr   error
-	ExistsErr error
-	RotateErr error
+	GetErr          error
+	SetErr          error
+	DeleteErr       error
+	ListErr         error
+	ExistsErr       error
+	RotateErr       error
+	GetMetadataErr  error
+	SetMetadataErr  error
+	ListMetadataErr error
 
 	// Call tracking
-	GetCalls    []string
-	SetCalls    []SetCall
-	DeleteCalls []string
-	ListCalls   int
-	ExistsCalls []string
-	RotateCalls int
+	GetCalls          []string
+	SetCalls          []SetCall
+	DeleteCalls       []string
+	ListCalls         int
+	ExistsCalls       []string
+	RotateCalls       int
+	GetMetadataCalls  []string
+	SetMetadataCalls  []SetMetadataCall
+	ListMetadataCalls int
 }
 
 // SetCall records a call to Set with name and value.
@@ -39,10 +49,17 @@ type SetCall struct {
 	Value []byte
 }
 
+// SetMetadataCall records a call to SetMetadata with name and metadata.
+type SetMetadataCall struct {
+	Name     string
+	Metadata SecretMetadata
+}
+
 // NewMockStore creates a new MockStore with an empty data map.
 func NewMockStore() *MockStore {
 	return &MockStore{
-		Data: make(map[string][]byte),
+		Data:     make(map[string][]byte),
+		Metadata: make(map[string]SecretMetadata),
 	}
 }
 
@@ -84,7 +101,21 @@ func (m *MockStore) Set(_ context.Context, name string, value []byte) error {
 	// Store a copy to prevent mutation
 	stored := make([]byte, len(value))
 	copy(stored, value)
+	if m.Data == nil {
+		m.Data = make(map[string][]byte)
+	}
+	_, existedBefore := m.Data[name]
 	m.Data[name] = stored
+	if m.Metadata != nil {
+		if meta, hasMeta := m.Metadata[name]; hasMeta {
+			if !existedBefore {
+				delete(m.Metadata, name)
+			} else {
+				meta.UpdatedAt = normalizeTimestamp(time.Now())
+				m.Metadata[name] = meta
+			}
+		}
+	}
 
 	return nil
 }
@@ -101,6 +132,7 @@ func (m *MockStore) Delete(_ context.Context, name string) error {
 	}
 
 	delete(m.Data, name)
+	delete(m.Metadata, name)
 	return nil
 }
 
@@ -162,28 +194,112 @@ func (m *MockStore) KeyringBackend() string {
 	return ""
 }
 
+// GetMetadata retrieves metadata for a secret from the mock store.
+func (m *MockStore) GetMetadata(_ context.Context, name string) (SecretMetadata, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.GetMetadataCalls = append(m.GetMetadataCalls, name)
+
+	if m.GetMetadataErr != nil {
+		return SecretMetadata{}, m.GetMetadataErr
+	}
+	if err := ValidateName(name); err != nil {
+		return SecretMetadata{}, err
+	}
+
+	if _, ok := m.Data[name]; !ok {
+		return SecretMetadata{}, ErrNotFound
+	}
+	meta, ok := m.Metadata[name]
+	if !ok {
+		return SecretMetadata{}, ErrNotFound
+	}
+	return cloneMetadata(meta), nil
+}
+
+// SetMetadata stores or replaces metadata for an existing secret in the mock store.
+func (m *MockStore) SetMetadata(_ context.Context, name string, meta SecretMetadata) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.SetMetadataCalls = append(m.SetMetadataCalls, SetMetadataCall{
+		Name:     name,
+		Metadata: cloneMetadata(meta),
+	})
+
+	if m.SetMetadataErr != nil {
+		return m.SetMetadataErr
+	}
+	if err := ValidateName(name); err != nil {
+		return err
+	}
+	if err := ValidateMetadata(meta); err != nil {
+		return err
+	}
+	if _, ok := m.Data[name]; !ok {
+		return ErrNotFound
+	}
+	if m.Metadata == nil {
+		m.Metadata = make(map[string]SecretMetadata)
+	}
+	prev, hadPrev := m.Metadata[name]
+	m.Metadata[name] = normalizeMetadataForSave(prev, hadPrev, meta, time.Now())
+	return nil
+}
+
+// ListMetadata returns metadata for all existing secrets in the mock store.
+func (m *MockStore) ListMetadata(_ context.Context) (map[string]SecretMetadata, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.ListMetadataCalls++
+
+	if m.ListMetadataErr != nil {
+		return nil, m.ListMetadataErr
+	}
+
+	out := make(map[string]SecretMetadata, len(m.Metadata))
+	for name, meta := range m.Metadata {
+		if _, ok := m.Data[name]; ok {
+			out[name] = cloneMetadata(meta)
+		}
+	}
+	return out, nil
+}
+
 // Reset clears all data and call tracking.
 func (m *MockStore) Reset() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	m.Data = make(map[string][]byte)
+	m.Metadata = make(map[string]SecretMetadata)
 	m.GetErr = nil
 	m.SetErr = nil
 	m.DeleteErr = nil
 	m.ListErr = nil
 	m.ExistsErr = nil
 	m.RotateErr = nil
+	m.GetMetadataErr = nil
+	m.SetMetadataErr = nil
+	m.ListMetadataErr = nil
 	m.GetCalls = nil
 	m.SetCalls = nil
 	m.DeleteCalls = nil
 	m.ListCalls = 0
 	m.ExistsCalls = nil
 	m.RotateCalls = 0
+	m.GetMetadataCalls = nil
+	m.SetMetadataCalls = nil
+	m.ListMetadataCalls = 0
 }
 
-// Verify MockStore implements Store interface
-var _ Store = (*MockStore)(nil)
+// Verify MockStore implements Store and MetadataStore interfaces
+var (
+	_ Store         = (*MockStore)(nil)
+	_ MetadataStore = (*MockStore)(nil)
+)
 
 // MockKeyring is a mock implementation of the Keyring interface for testing.
 // It provides configurable behavior including error injection.

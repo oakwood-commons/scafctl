@@ -26,9 +26,18 @@ var (
 	// automatic cleanup is not enabled (see WithOrphanCleanup).
 	ErrOrphanedSecrets = errors.New("orphaned secrets detected")
 
-	// ErrReadOnlyStore is returned when a mutating operation is called on a
-	// store opened with WithReadOnly(true).
+	// ErrReadOnlyStore is returned when a mutating operation (Set, SetMetadata,
+	// Delete, or Rotate) is called on a store opened with WithReadOnly(true) or
+	// wrapped via ReadOnlyView.
 	ErrReadOnlyStore = errors.New("secrets store opened in read-only mode")
+
+	// ErrInvalidMetadata is returned when secret metadata (description or tags)
+	// fails validation.
+	ErrInvalidMetadata = errors.New("invalid secret metadata")
+
+	// ErrMetadataUnsupported is returned when metadata mutations are requested
+	// against a custom Store that does not implement MetadataStore.
+	ErrMetadataUnsupported = errors.New("configured secret store does not support metadata")
 )
 
 // KeyringError wraps a keyring access error with additional context.
