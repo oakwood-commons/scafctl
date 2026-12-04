@@ -78,7 +78,7 @@ func (s *Server) registerSolutionTools() {
 
 	// lint_solution
 	lintSolutionTool := mcp.NewTool("lint_solution",
-		mcp.WithDescription("Validate a solution file and return structured lint findings. Checks for unused resolvers, invalid dependencies, missing providers, invalid expressions, and more."),
+		mcp.WithDescription(fmt.Sprintf("Validate a solution file and return structured findings (equivalent to '%s validate'). Checks JSON Schema conformance, unused resolvers, invalid dependencies, missing providers, invalid expressions, and authoring rules.", s.name)),
 		mcp.WithTitleAnnotation("Lint Solution"),
 		mcp.WithToolIcons(toolIcons["lint"]),
 		mcp.WithReadOnlyHintAnnotation(true),

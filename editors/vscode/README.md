@@ -9,7 +9,7 @@ language server.
 
 For scafctl solution and action files:
 
-- **Diagnostics** -- lint findings appear inline as you edit, matching `scafctl lint`.
+- **Diagnostics** -- validation findings appear inline as you edit, matching `scafctl validate`.
 - **Go to Definition / Find All References** -- jump to, or list every use of, a
   resolver, action, call, or function.
 - **Rename Symbol** -- rename a symbol and every reference to it in one edit. If a
@@ -23,8 +23,8 @@ For scafctl solution and action files:
    `dependsOn:`.
 - **Signature Help** -- declared parameters for CEL functions, template functions,
   and a call's `args:`, with the active parameter tracking the cursor.
-- **Quick Fixes** -- one-click fixes (the lightbulb) for auto-fixable lint
-  diagnostics, matching `scafctl lint --fix`.
+- **Quick Fixes** -- one-click fixes (the lightbulb) for auto-fixable
+  diagnostics, matching `scafctl validate --fix`.
 - **Code Lens** -- above each resolver and action: a reference count (click to
   peek), **Run**, and **Preview output** -- Run/Preview spawn the CLI in a terminal.
 

@@ -98,7 +98,7 @@ Official short names never walk the catalog chain, so a locally built or
 corporate plugin with the same name cannot shadow an official one. A
 non-official short name resolves from the first catalog in the chain that has
 a matching version; pin it with `source.registry` or a lock file when the name
-may exist in more than one catalog. `scafctl lint` reports a provider that is
+may exist in more than one catalog. `scafctl validate` reports a provider that is
 not built in, not official, and not declared as `missing-provider`, with a
 paste-ready `bundle.plugins` entry as the suggestion. Run
 `scafctl get providers -w '_.source == "official"'` or the
@@ -681,7 +681,7 @@ bundle:
       version: "^1.0.0"
 ```
 
-Run `scafctl lint --strict` (or `scafctl validate solution --strict`) in CI to
+Run `scafctl validate --strict` in CI to
 catch undeclared official providers before a run does, and build with
 `scafctl package solution --strict` so a published artifact always pins every
 external plugin it uses.

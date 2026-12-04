@@ -153,7 +153,6 @@ Auto-discovery works with every command that accepts `-f`:
 | `scafctl run action` | Yes | Searches `actions.yaml`/`actions.yml` first, then solution files (including `--list` / `-l`) |
 | `scafctl run resolver` | Yes | Searches solution files first, falls back to `actions.yaml`/`actions.yml`, then valid catalog bare names |
 | `scafctl validate resolver` | Yes | Same discovery and catalog fallback as `run resolver` |
-| `scafctl lint` / `scafctl lint solution` | Yes | Discovers and lints the local solution |
 | `scafctl validate` / `scafctl validate solution` | Yes | Discovers and validates the local solution |
 | `scafctl render solution` | Yes | Discovers solution for rendering |
 | `scafctl test` / `scafctl test functional` | Yes | Discovers solution to run functional tests |
@@ -175,7 +174,7 @@ Auto-discovery works with every command that accepts `-f`:
 cd my-project
 scafctl run solution          # discovers ./solution.yaml
 scafctl run action --list     # discovers ./actions.yaml (or ./solution.yaml) and lists actions
-scafctl lint                  # discovers ./solution.yaml
+scafctl validate              # discovers ./solution.yaml
 scafctl test functional       # discovers ./solution.yaml
 ```
 
@@ -203,7 +202,7 @@ scafctl run solution          # discovers ./scafctl/solution.yaml
 # └── README.md
 
 cd my-project
-scafctl lint                  # discovers ./.scafctl/solution.yaml
+scafctl validate              # discovers ./.scafctl/solution.yaml
 ```
 
 ### Explicit Sources Override Discovery
@@ -215,7 +214,7 @@ When you specify `-f`/`--file` (for a local path or `-` stdin), `-s`/`--solution
 scafctl run solution -f path/to/other-solution.yaml
 
 # Use stdin
-cat solution.yaml | scafctl lint -f -
+cat solution.yaml | scafctl validate -f -
 
 # Use a URL (positional reference)
 scafctl run solution https://example.com/solution.yaml

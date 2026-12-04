@@ -5,25 +5,21 @@ package lint
 
 import (
 	"context"
-	_ "embed"
 	"fmt"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
-	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
+	validatecmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/validate"
+	"github.com/oakwood-commons/scafctl/pkg/cmdinfo"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
-	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
 
-//go:embed lint_rules_schema.json
-var lintRulesSchemaJSON []byte
-
-// RulesOptions holds options for the lint rules command.
+// RulesOptions holds options for the deprecated 'lint rules' command shim.
 type RulesOptions struct {
 	IOStreams      *terminal.IOStreams
 	CliParams      *settings.Run
@@ -32,50 +28,78 @@ type RulesOptions struct {
 	Category       string
 }
 
-// CommandRules creates the 'lint rules' command.
+// CommandRules creates the hidden, deprecated 'lint rules' command shim forwarding
+// to 'validate rules [rule-name]'.
 func CommandRules(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &RulesOptions{}
+	bin := resolveBin(cliParams)
+	invPrefix := resolveInvocationPrefix(cliParams)
+	deprecatedMsg := fmt.Sprintf("use '%s validate rules' instead", invPrefix)
 
 	cCmd := &cobra.Command{
-		Use:     "rules",
+		Use:     "rules [rule-name]",
 		Aliases: []string{"r"},
-		Short:   "List all available lint rules",
-		Long: heredoc.Doc(`
-			List all lint rules that scafctl checks for when linting solutions.
+		Short:   fmt.Sprintf("List validation rules (deprecated: use '%s validate rules')", invPrefix),
+		Hidden:  true,
+		Annotations: map[string]string{
+			cmdinfo.DeprecationAnnotationKey: deprecatedMsg,
+		},
+		Long: strings.ReplaceAll(heredoc.Doc(`
+			List all validation rules or explain a specific rule.
 
-			Rules are grouped by severity (error, warning, info) and category.
-			Use --severity and --category to filter the list.
+			Deprecated: use 'scafctl validate rules' instead.
 
 			Examples:
 			  # List all rules
-			  scafctl lint rules
+			  scafctl validate rules
 
 			  # Show only error-level rules
-			  scafctl lint rules --severity error
+			  scafctl validate rules --severity error
 
 			  # Filter by category
-			  scafctl lint rules --category naming
+			  scafctl validate rules --category naming
+		`), settings.CliBinaryName, invPrefix),
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			emitDeprecationNotice(cmd, cliParams, ioStreams, opts.KvxOutputFlags.Output, deprecatedMsg)
 
-			  # Output as JSON for tooling
-			  scafctl lint rules -o json
-		`),
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx := settings.IntoContext(cmd.Context(), cliParams)
-
-			if lgr := logger.FromContext(cmd.Context()); lgr != nil {
+			baseCtx := context.Background()
+			if cmd != nil && cmd.Context() != nil {
+				baseCtx = cmd.Context()
+			}
+			ctx := baseCtx
+			if cliParams != nil {
+				ctx = settings.IntoContext(ctx, cliParams)
+			}
+			if lgr := logger.FromContext(baseCtx); lgr != nil {
 				ctx = logger.WithLogger(ctx, lgr)
 			}
-
-			w := writer.FromContext(cmd.Context())
-			if w == nil {
-				w = writer.New(ioStreams, cliParams)
+			w := writer.FromContext(baseCtx)
+			if w == nil && ioStreams != nil {
+				p := cliParams
+				if p == nil {
+					p = settings.NewCliParams()
+				}
+				w = writer.New(ioStreams, p)
 			}
-			ctx = writer.WithWriter(ctx, w)
+			if w != nil {
+				ctx = writer.WithWriter(ctx, w)
+			}
 
 			opts.IOStreams = ioStreams
 			opts.CliParams = cliParams
-			opts.KvxOutputFlags.AppName = cliParams.BinaryName
+			opts.KvxOutputFlags.AppName = invPrefix
 
+			if len(args) == 1 {
+				delegate := &validatecmd.RulesOptions{
+					BinaryName:     bin,
+					AppNamePrefix:  invPrefix + " lint rules",
+					IOStreams:      ioStreams,
+					CliParams:      cliParams,
+					KvxOutputFlags: opts.KvxOutputFlags,
+				}
+				return delegate.RunDetail(ctx, args[0])
+			}
 			return opts.Run(ctx)
 		},
 		SilenceUsage: true,
@@ -88,105 +112,18 @@ func CommandRules(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 	return cCmd
 }
 
-// rulesColumnHints controls column display widths and priorities for table output.
-var rulesColumnHints = map[string]tui.ColumnHint{
-	"rule":        {MaxWidth: 25, Priority: 10, DisplayName: "Rule"},
-	"severity":    {MaxWidth: 8, Priority: 9, DisplayName: "Severity"},
-	"category":    {MaxWidth: 15, Priority: 8, DisplayName: "Category"},
-	"description": {DisplayName: "Description", Flex: true},
-}
-
-// Run executes the lint rules command.
+// Run delegates rule listing to validate.RulesOptions.RunList.
 func (o *RulesOptions) Run(ctx context.Context) error {
-	w := writer.FromContext(ctx)
-	if w == nil {
-		return fmt.Errorf("writer not initialized in context")
+	bin := resolveBin(o.CliParams)
+	invPrefix := resolveInvocationPrefix(o.CliParams)
+	delegate := &validatecmd.RulesOptions{
+		BinaryName:     bin,
+		AppNamePrefix:  invPrefix + " lint rules",
+		IOStreams:      o.IOStreams,
+		CliParams:      o.CliParams,
+		KvxOutputFlags: o.KvxOutputFlags,
+		Severity:       o.Severity,
+		Category:       o.Category,
 	}
-
-	rules := ListRules()
-
-	// Filter by severity
-	if o.Severity != "" {
-		severity := strings.ToLower(o.Severity)
-		filtered := make([]RuleMeta, 0, len(rules))
-		for _, r := range rules {
-			if strings.EqualFold(r.Severity, severity) {
-				filtered = append(filtered, r)
-			}
-		}
-		rules = filtered
-	}
-
-	// Filter by category
-	if o.Category != "" {
-		category := strings.ToLower(o.Category)
-		filtered := make([]RuleMeta, 0, len(rules))
-		for _, r := range rules {
-			if strings.EqualFold(r.Category, category) {
-				filtered = append(filtered, r)
-			}
-		}
-		rules = filtered
-	}
-
-	outputOpts := flags.ToKvxOutputOptions(&o.KvxOutputFlags,
-		kvx.WithIOStreams(o.IOStreams),
-		kvx.WithOutputContext(ctx),
-		kvx.WithOutputNoColor(o.CliParams.NoColor),
-		kvx.WithOutputAppName(o.CliParams.BinaryName+" lint rules"),
-		kvx.WithOutputDisplaySchemaJSON(lintRulesSchemaJSON),
-		kvx.WithOutputColumnOrder([]string{"rule", "severity", "category", "description"}),
-		kvx.WithOutputColumnHints(rulesColumnHints),
-	)
-
-	if len(rules) == 0 {
-		if outputOpts.Format == kvx.OutputFormatQuiet {
-			return nil
-		}
-		if kvx.IsStructuredFormat(outputOpts.Format) {
-			return outputOpts.Write([]RuleMeta{})
-		}
-		w.Infof("No rules match the specified filters.")
-		return nil
-	}
-
-	// For structured formats (json/yaml), emit the full RuleMeta with all
-	// fields (why, fix, examples). For interactive mode, project with
-	// examples joined as a string for rich detail views. For visual formats
-	// (table/list), project to the four visible columns so KVX renders a
-	// columnar table instead of falling back to key-value list mode.
-	if kvx.IsStructuredFormat(outputOpts.Format) {
-		return outputOpts.Write(rules)
-	}
-	if o.KvxOutputFlags.Interactive {
-		return outputOpts.Write(projectRulesInteractive(rules))
-	}
-	return outputOpts.Write(projectRules(rules))
-}
-
-// projectRulesInteractive converts rules to maps with all fields for the
-// interactive detail view. Examples are joined into a single string so the
-// TUI renders them as formatted text rather than a raw JSON array.
-func projectRulesInteractive(rules []RuleMeta) []any {
-	rows := make([]any, len(rules))
-	for i, r := range rules {
-		rows[i] = projectRule(r)
-	}
-	return rows
-}
-
-// projectRules converts rules to maps with only the four table-visible columns.
-// This keeps the field count low so KVX renders a columnar table instead of
-// falling back to key-value list view.
-func projectRules(rules []RuleMeta) []any {
-	rows := make([]any, len(rules))
-	for i, r := range rules {
-		rows[i] = map[string]any{
-			"rule":        r.Rule,
-			"severity":    r.Severity,
-			"category":    r.Category,
-			"description": r.Description,
-		}
-	}
-	return rows
+	return delegate.RunList(ctx)
 }

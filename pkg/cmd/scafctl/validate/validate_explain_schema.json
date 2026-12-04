@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Scafctl Lint Rule Detail",
-  "description": "Schema for a single scafctl lint rule with display extensions",
+  "title": "Validation Rule Detail",
+  "description": "Schema for a single validation rule with display extensions",
   "type": "object",
 
   "x-kvx-icon": "📋",
 
   "x-kvx-detail": {
     "titleField": "rule",
-    "hiddenFields": [],
+    "hiddenFields": ["fixable"],
     "sections": [
       {
         "title": "",
@@ -70,10 +70,14 @@
       "description": "Concrete instructions for resolving a finding"
     },
     "examples": {
-      "type": "array",
-      "items": { "type": "string" },
+      "type": "string",
       "title": "Examples",
       "description": "Sample YAML or commands that trigger the rule"
+    },
+    "fixable": {
+      "type": "boolean",
+      "title": "Fixable",
+      "description": "Whether --fix can automatically repair findings"
     }
   }
 }

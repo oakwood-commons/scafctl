@@ -99,7 +99,6 @@ func FixBatch(
 			if diff != "" {
 				out.Diffs = append(out.Diffs, diff)
 			}
-			continue
 		}
 
 		if writeFiles && plan.Changed {

@@ -46,13 +46,13 @@ func (r *SolutionResult) Passed(strict bool) bool {
 	return true
 }
 
-// Solution loads a solution and runs lint against it, returning a
-// SolutionResult. It reuses the same resolution chain as the lint command
-// (explicit file > positional arg > auto-discovery) so behavior matches
-// 'scafctl lint'. Schema conformance is checked by lint.Solution itself, so
-// callers must NOT additionally invoke the standalone schema validator.
+// Solution loads a solution and runs validation rules against it, returning a
+// SolutionResult. It reuses the same resolution chain as 'validate solution'
+// (explicit file > positional arg > auto-discovery). Schema conformance is
+// checked by lint.SolutionWithContext itself, so callers must NOT additionally
+// invoke the standalone schema validator.
 //
-// The registry is used for provider-aware lint rules; when nil, lint falls
+// The registry is used for provider-aware validation rules; when nil, lint falls
 // back to a default registry. The official provider registry on ctx is
 // always applied; lintOpts add further lint options (e.g. lint.WithStrict).
 // Optional routerOpts (such as load.WithStdin) extend the router
@@ -77,8 +77,11 @@ func Solution(ctx context.Context, filePath string, registry *provider.Registry,
 	if ms.Discovery != nil {
 		resolvedPath = ms.Discovery.Path
 	}
-	return LoadedSolution(ms.Solution, resolvedPath, registry,
-		append([]lint.Option{lint.WithOfficialFromContext(ctx)}, lintOpts...)...), nil
+	allOpts := append([]lint.Option{lint.WithOfficialFromContext(ctx)}, lintOpts...)
+	return &SolutionResult{
+		File: resolvedPath,
+		Lint: lint.SolutionWithContext(ctx, ms.Solution, resolvedPath, registry, allOpts...),
+	}, nil
 }
 
 // LoadedSolution runs lint against an already-loaded solution. It is

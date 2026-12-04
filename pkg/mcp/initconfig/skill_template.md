@@ -28,7 +28,7 @@ Always query the `{{BINARY_NAME}}` MCP server before writing YAML -- never guess
 
 ## 4. Mandatory Verification Before Finishing
 
-1. Run `lint_solution` (or `{{BINARY_NAME}} lint`) and resolve all errors and warnings.
+1. Run `lint_solution` (or `{{BINARY_NAME}} validate`) and resolve all errors and warnings.
 2. Preview behavior safely with `preview_resolvers` and `dry_run_solution`.
 3. Add or update `spec.testing.cases` (a map keyed by test name) and run `run_solution_tests` (or `{{BINARY_NAME}} test`).
 4. For packaged `solution.yaml` bundles, verify bundle file inclusion and plugin lock readiness with `{{BINARY_NAME}} package solution --dry-run` (or `package_solution` with `dry_run: true` when available).

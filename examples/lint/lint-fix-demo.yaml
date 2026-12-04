@@ -9,7 +9,7 @@ metadata:
     - fix
     - naming
   description: >-
-    Demonstrates `scafctl lint --fix`. Two resolvers use hyphenated names
+    Demonstrates `scafctl validate --fix`. Two resolvers use hyphenated names
     (`app-name`, `db-host`), which triggers the auto-fixable `hyphenated-name`
     warning. Each is referenced several ways -- a dependsOn entry, a CEL `expr:`
     value, and a rslvr reference -- so a single `--fix` renames the definition
@@ -17,7 +17,7 @@ metadata:
     comments and formatting.
 spec:
   resolvers:
-    # hyphenated-name (auto-fixable): renamed to `appName` by `lint --fix`.
+    # hyphenated-name (auto-fixable): renamed to `appName` by `validate --fix`.
     app-name:
       type: string
       resolve:
@@ -26,7 +26,7 @@ spec:
             inputs:
               value: billing
 
-    # hyphenated-name (auto-fixable): renamed to `dbHost` by `lint --fix`.
+    # hyphenated-name (auto-fixable): renamed to `dbHost` by `validate --fix`.
     db-host:
       type: string
       resolve:

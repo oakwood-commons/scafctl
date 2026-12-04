@@ -4,6 +4,7 @@
 package validate
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/stretchr/testify/assert"
@@ -154,5 +156,18 @@ func TestCommandValidateSchema_DataFromStdin(t *testing.T) {
 
 	cmd := CommandValidateSchema(cliParams, streams, "scafctl/validate")
 	cmd.SetArgs([]string{"--schema", schemaPath, "--data", "-"})
+	require.NoError(t, cmd.Execute())
+}
+
+func TestCommandValidateSchema_HonorsWorkingDirectoryAndNilCliParams(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	_ = writeFile(t, dir, "schema.json", testSchemaJSON)
+	_ = writeFile(t, dir, "data.json", `{"name":"hi"}`)
+
+	streams, _, _ := terminal.NewTestIOStreams()
+	cmd := CommandValidateSchema(nil, streams, "scafctl/validate")
+	cmd.SetContext(provider.WithWorkingDirectory(context.Background(), dir))
+	cmd.SetArgs([]string{"--schema", "schema.json", "--data", "data.json"})
 	require.NoError(t, cmd.Execute())
 }

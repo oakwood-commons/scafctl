@@ -1323,9 +1323,11 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 	addSubcommand(groupCore, newcmd.CommandNew(cliParams, ioStreams, binaryName))
 	addSubcommand(groupCore, run.CommandRun(cliParams, ioStreams, binaryName))
 	addSubcommand(groupCore, render.CommandRender(cliParams, ioStreams, binaryName))
-	addSubcommand(groupCore, lint.CommandLint(cliParams, ioStreams, binaryName))
 	addSubcommand(groupCore, testcmd.CommandTest(cliParams, ioStreams, binaryName))
 	addSubcommand(groupCore, validatecmd.CommandValidate(cliParams, ioStreams, binaryName))
+	if !disabledSet["validate"] && !disabledSet["lint"] {
+		addSubcommand("", lint.CommandLint(cliParams, ioStreams, binaryName))
+	}
 	addSubcommand(groupCore, refactorcmd.CommandRefactor(cliParams, ioStreams, binaryName))
 
 	// Inspection Commands — explore and understand solutions

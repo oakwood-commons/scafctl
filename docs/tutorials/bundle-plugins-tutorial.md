@@ -86,7 +86,7 @@ the solution still works -- but the declaration is noise.
 scafctl's linter catches this mistake automatically:
 
 ~~~shell
-scafctl lint -f ./solution.yaml
+scafctl validate -f ./solution.yaml
 ~~~
 
 Output:
@@ -105,7 +105,7 @@ built-in provider and whose `kind` is `provider`.
 To see a detailed explanation with examples:
 
 ~~~shell
-scafctl lint rule builtin-in-bundle-plugins
+scafctl validate rules builtin-in-bundle-plugins
 ~~~
 
 Or via the MCP server:
@@ -288,7 +288,7 @@ A complete example demonstrating the lint warning is available at
 
 ~~~shell
 # See the lint warning
-scafctl lint -f ./examples/plugins/builtin-in-bundle-plugins.yaml
+scafctl validate -f ./examples/plugins/builtin-in-bundle-plugins.yaml
 
 # Run resolvers (succeeds -- builtin entries are silently skipped)
 scafctl run resolver -f ./examples/plugins/builtin-in-bundle-plugins.yaml -o json

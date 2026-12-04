@@ -186,7 +186,7 @@ not repeated), which:
 Multi-match ambiguity handling uses risk levels:
 
 - **Low-risk** (`DiscoveryRiskLow`): uses first match, emits a warning about
-  other matches. Used by `run`, `lint`, `test`.
+  other matches. Used by `run`, `validate`, `test`.
 - **High-risk** (`DiscoveryRiskHigh`): returns `load.ErrAmbiguousSolution`,
   requiring `-f`. Used by `build`.
 

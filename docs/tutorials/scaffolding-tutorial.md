@@ -48,7 +48,7 @@ This generates a valid solution file with:
 Immediately validate the generated file:
 
 ```shell
-scafctl lint -f my-app.yaml
+scafctl validate -f my-app.yaml
 ```
 
 Run it:
@@ -112,14 +112,14 @@ scafctl get examples --category solutions
 scafctl get examples solutions/email-notifier/solution.yaml > my-solution.yaml
 
 # Modify and validate
-scafctl lint -f my-solution.yaml
+scafctl validate -f my-solution.yaml
 ```
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
 ```powershell
 scafctl get examples --category solutions
 scafctl get examples solutions/email-notifier/solution.yaml > my-solution.yaml
-scafctl lint -f my-solution.yaml
+scafctl validate -f my-solution.yaml
 ```
 {{< /shell-pane >}}
 {{< /shell-toggle >}}
@@ -188,7 +188,7 @@ Once your solution works, add functional tests:
 {{< shell-pane "bash" >}}
 ```bash
 # Validate the solution
-scafctl lint -f my-solution.yaml
+scafctl validate -f my-solution.yaml
 
 # Use the MCP server to generate test scaffolding (if using AI tools)
 # Or see the Functional Testing Tutorial for manual test writing
@@ -196,7 +196,7 @@ scafctl lint -f my-solution.yaml
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
 ```powershell
-scafctl lint -f my-solution.yaml
+scafctl validate -f my-solution.yaml
 ```
 {{< /shell-pane >}}
 {{< /shell-toggle >}}
@@ -206,9 +206,9 @@ scafctl lint -f my-solution.yaml
 The recommended scaffolding workflow:
 
 1. **Scaffold** -- `scafctl new solution my-app -d "My application" --output-file my-app.yaml`
-2. **Lint** -- `scafctl lint -f my-app.yaml`
+2. **Validate** -- `scafctl validate -f my-app.yaml`
 3. **Edit** -- Modify resolvers and actions for your needs
-4. **Lint again** -- `scafctl lint -f my-app.yaml`
+4. **Validate again** -- `scafctl validate -f my-app.yaml`
 5. **Test** -- `scafctl run resolver -f my-app.yaml` to verify resolvers
 6. **Run** -- `scafctl run solution -f my-app.yaml` for the full workflow
 

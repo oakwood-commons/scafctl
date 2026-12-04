@@ -143,23 +143,45 @@ func TestRoot_CommandGroups(t *testing.T) {
 		subCmds[sub.Name()] = sub.GroupID
 	}
 	wantAssignments := map[string]string{
-		"run":     "core",
-		"lint":    "core",
-		"get":     "inspect",
-		"explain": "inspect",
-		"diff":    "inspect",
-		"new":     "core",
-		"package": "artifact",
-		"lock":    "artifact",
-		"config":  "config",
-		"auth":    "config",
-		"plugins": "plugin",
-		"mcp":     "plugin",
+		"run":      "core",
+		"validate": "core",
+		"get":      "inspect",
+		"explain":  "inspect",
+		"diff":     "inspect",
+		"new":      "core",
+		"package":  "artifact",
+		"lock":     "artifact",
+		"config":   "config",
+		"auth":     "config",
+		"plugins":  "plugin",
+		"mcp":      "plugin",
 	}
 	for name, wantGroup := range wantAssignments {
 		if got := subCmds[name]; got != wantGroup {
 			t.Errorf("command %q: GroupID = %q, want %q", name, got, wantGroup)
 		}
+	}
+
+	// Hidden deprecated lint shim stays registered for script compatibility
+	// while remaining omitted from root --help output.
+	var helpBuf strings.Builder
+	cmd.SetOut(&helpBuf)
+	cmd.SetArgs([]string{"--help"})
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, helpBuf.String(), "validate")
+	assert.NotContains(t, helpBuf.String(), "\n  lint ")
+}
+
+func TestRoot_DisabledCommandsValidateAndLint(t *testing.T) {
+	t.Parallel()
+
+	cmd, cleanup := Root(&RootOptions{
+		DisabledCommands: []string{"validate"},
+	})
+	defer cleanup()
+	for _, sub := range cmd.Commands() {
+		assert.NotEqual(t, "validate", sub.Name(), "disabling validate must omit validate")
+		assert.NotEqual(t, "lint", sub.Name(), "disabling validate must also omit hidden lint shim")
 	}
 }
 

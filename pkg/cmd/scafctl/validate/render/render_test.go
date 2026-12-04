@@ -1,0 +1,201 @@
+// Copyright 2025-2026 Oakwood Commons
+// SPDX-License-Identifier: Apache-2.0
+
+package render
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	"github.com/oakwood-commons/kvx/pkg/tui"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
+	pkglint "github.com/oakwood-commons/scafctl/pkg/lint"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestFindingsSchemaJSON_ValidAndParses(t *testing.T) {
+	t.Parallel()
+	assert.True(t, json.Valid(findingsSchemaJSON))
+	hints, ds, err := tui.ParseSchemaWithDisplay(findingsSchemaJSON)
+	require.NoError(t, err)
+	assert.NotNil(t, hints)
+	assert.NotNil(t, ds)
+}
+
+func TestResult_HumanCleanAndFindings(t *testing.T) {
+	t.Parallel()
+
+	t.Run("clean with file path", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, out, errOut := terminal.NewTestIOStreams()
+		params := settings.NewCliParams()
+		params.NoColor = true
+		ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, params))
+
+		err := Result(ctx, &pkglint.Result{File: "actions.yaml"}, "scafctl validate", ioStreams, flags.KvxOutputFlags{}, true)
+		require.NoError(t, err)
+		assert.Contains(t, out.String(), "Solution is valid (actions.yaml).")
+		assert.Empty(t, errOut.String())
+	})
+
+	t.Run("clean stdin omits dash", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, out, _ := terminal.NewTestIOStreams()
+		params := settings.NewCliParams()
+		params.NoColor = true
+		ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, params))
+
+		err := Result(ctx, &pkglint.Result{File: "-"}, "scafctl validate", ioStreams, flags.KvxOutputFlags{}, true)
+		require.NoError(t, err)
+		assert.Contains(t, out.String(), "Solution is valid.")
+	})
+
+	t.Run("quiet emits nothing", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, out, errOut := terminal.NewTestIOStreams()
+		ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, settings.NewCliParams()))
+
+		withFindings := &pkglint.Result{Findings: []*pkglint.Finding{{
+			Severity: pkglint.SeverityError,
+			RuleName: "schema-violation",
+			Location: "spec",
+			Message:  "invalid",
+		}}}
+		require.NoError(t, Result(ctx, withFindings, "scafctl validate", ioStreams, flags.KvxOutputFlags{Output: "quiet"}, true))
+		assert.Empty(t, out.String())
+		assert.Empty(t, errOut.String())
+	})
+
+	t.Run("structured JSON and table with findings", func(t *testing.T) {
+		t.Parallel()
+		withFindings := &pkglint.Result{
+			File:       "sol.yaml",
+			ErrorCount: 1,
+			Findings: []*pkglint.Finding{{
+				Severity: pkglint.SeverityError,
+				RuleName: "schema-violation",
+				Location: "spec",
+				Message:  "invalid",
+			}},
+		}
+
+		ioJSON, outJSON, _ := terminal.NewTestIOStreams()
+		ctxJSON := writer.WithWriter(context.Background(), writer.New(ioJSON, settings.NewCliParams()))
+		require.NoError(t, Result(ctxJSON, withFindings, "scafctl validate", ioJSON, flags.KvxOutputFlags{Output: "json"}, true))
+		assert.Contains(t, outJSON.String(), `"ruleName": "schema-violation"`)
+
+		ioTbl, outTbl, _ := terminal.NewTestIOStreams()
+		ctxTbl := writer.WithWriter(context.Background(), writer.New(ioTbl, settings.NewCliParams()))
+		require.NoError(t, Result(ctxTbl, withFindings, "scafctl validate", ioTbl, flags.KvxOutputFlags{Output: "table"}, true))
+		assert.Contains(t, outTbl.String(), "schema-violation")
+
+		require.NoError(t, Result(ctxTbl, nil, "scafctl validate", ioTbl, flags.KvxOutputFlags{}, true))
+	})
+}
+
+func TestBatchResult_HumanCleanAndSummary(t *testing.T) {
+	t.Parallel()
+
+	t.Run("clean batch", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, out, errOut := terminal.NewTestIOStreams()
+		params := settings.NewCliParams()
+		params.NoColor = true
+		ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, params))
+
+		batch := &pkglint.BatchResult{TotalFiles: 3, CleanFiles: 3}
+		require.NoError(t, BatchResult(ctx, batch, "scafctl validate", ioStreams, flags.KvxOutputFlags{}, true))
+		assert.Contains(t, out.String(), "All 3 solution file(s) are valid.")
+		assert.Empty(t, errOut.String())
+	})
+
+	t.Run("batch with findings prints summary on stderr", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, out, errOut := terminal.NewTestIOStreams()
+		params := settings.NewCliParams()
+		params.NoColor = true
+		ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, params))
+
+		batch := &pkglint.BatchResult{
+			TotalFiles:      2,
+			CleanFiles:      1,
+			FilesWithErrors: 1,
+			ErrorCount:      1,
+			Findings: []*pkglint.Finding{{
+				SourceFile: "bad.yaml",
+				Severity:   pkglint.SeverityError,
+				RuleName:   "schema-violation",
+				Location:   "spec",
+				Message:    "unknown field",
+			}},
+		}
+		require.NoError(t, BatchResult(ctx, batch, "scafctl validate", ioStreams, flags.KvxOutputFlags{Output: "table"}, true))
+		assert.Contains(t, out.String(), "schema-violation")
+		assert.Contains(t, errOut.String(), "Validated 2 file(s): 1 valid, 1 with errors")
+
+		ioJSON, outJSON, _ := terminal.NewTestIOStreams()
+		ctxJSON := writer.WithWriter(context.Background(), writer.New(ioJSON, params))
+		require.NoError(t, BatchResult(ctxJSON, batch, "scafctl validate", ioJSON, flags.KvxOutputFlags{Output: "json"}, true))
+		assert.Contains(t, outJSON.String(), `"totalFiles": 2`)
+
+		require.NoError(t, BatchResult(ctxJSON, nil, "scafctl validate", ioJSON, flags.KvxOutputFlags{}, true))
+
+		// Unsupported format 'test' returns an error instead of falling into human clean output.
+		errTestSingle := Result(ctxJSON, &pkglint.Result{File: "a.yaml"}, "scafctl validate", ioJSON, flags.KvxOutputFlags{Output: "test"}, true)
+		require.Error(t, errTestSingle)
+		errTestBatch := BatchResult(ctxJSON, &pkglint.BatchResult{TotalFiles: 1, CleanFiles: 1}, "scafctl validate", ioJSON, flags.KvxOutputFlags{Output: "test"}, true)
+		require.Error(t, errTestBatch)
+	})
+}
+
+func BenchmarkRenderResult(b *testing.B) {
+	ioStreams, out, errOut := terminal.NewTestIOStreams()
+	ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, settings.NewCliParams()))
+	res := &pkglint.Result{
+		File:       "solution.yaml",
+		ErrorCount: 1,
+		Findings: []*pkglint.Finding{{
+			Severity: pkglint.SeverityError,
+			RuleName: "schema-violation",
+			Location: "spec",
+			Message:  "invalid",
+		}},
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		out.Reset()
+		errOut.Reset()
+		_ = Result(ctx, res, "scafctl validate", ioStreams, flags.KvxOutputFlags{Output: "json"}, true)
+	}
+}
+
+func BenchmarkRenderBatchResult(b *testing.B) {
+	ioStreams, out, errOut := terminal.NewTestIOStreams()
+	ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, settings.NewCliParams()))
+	batch := &pkglint.BatchResult{
+		TotalFiles:      2,
+		CleanFiles:      1,
+		FilesWithErrors: 1,
+		ErrorCount:      1,
+		Findings: []*pkglint.Finding{{
+			SourceFile: "bad.yaml",
+			Severity:   pkglint.SeverityError,
+			RuleName:   "schema-violation",
+			Location:   "spec",
+			Message:    "invalid",
+		}},
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		out.Reset()
+		errOut.Reset()
+		_ = BatchResult(ctx, batch, "scafctl validate", ioStreams, flags.KvxOutputFlags{Output: "json"}, true)
+	}
+}

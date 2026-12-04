@@ -78,8 +78,8 @@ jobs:
       - name: Build scafctl
         run: CGO_ENABLED=0 GOWORK=off go build -trimpath -o dist/scafctl ./cmd/scafctl/scafctl.go
 
-      - name: Lint actions.yaml
-        run: ./dist/scafctl lint -f actions.yaml
+      - name: Validate actions.yaml
+        run: ./dist/scafctl validate -f actions.yaml
 
       - name: Verify Linux build
         run: CGO_ENABLED=0 GOWORK=off go build ./...

@@ -4073,13 +4073,26 @@ func TestIntegration_Validate_Help(t *testing.T) {
 	stdout, _, exitCode := runScafctl(t, "validate", "--help")
 
 	assert.Equal(t, 0, exitCode)
-	// Top-level validate command help advertises all three subcommands and
-	// frames validate as the gate that runs lint.
+	// Top-level validate command help advertises all four subcommands and
+	// exposes unified multi-target/fix/severity/strict flags without leaking
+	// internal "runs lint" or "lint warnings" phrasing.
 	assert.Contains(t, stdout, "Validate")
-	assert.Contains(t, stdout, "resolver")
 	assert.Contains(t, stdout, "solution")
+	assert.Contains(t, stdout, "resolver")
 	assert.Contains(t, stdout, "schema")
-	assert.Contains(t, stdout, "lint")
+	assert.Contains(t, stdout, "rules")
+	assert.Contains(t, stdout, "--exclude")
+	assert.Contains(t, stdout, "--fix")
+	assert.Contains(t, stdout, "--severity")
+	assert.Contains(t, stdout, "--strict")
+	assert.NotContains(t, stdout, "runs lint")
+	assert.NotContains(t, stdout, "lint warnings")
+
+	// Root help lists validate as the single check verb and hides lint/check.
+	rootOut, _, rootExit := runScafctl(t, "--help")
+	assert.Equal(t, 0, rootExit)
+	assert.Contains(t, rootOut, "validate")
+	assert.NotContains(t, rootOut, "\n  lint ")
 }
 
 func TestIntegration_ValidateResolver_Help(t *testing.T) {
@@ -4406,13 +4419,76 @@ spec:
 
 func TestIntegration_ValidateSolution_Clean(t *testing.T) {
 	t.Parallel()
-	// A clean solution fixture (schema-valid, no lint errors) exits 0.
-	_, _, exitCode := runScafctl(t,
+	// A clean solution fixture exits 0 with validation-oriented summary text.
+	stdout, _, exitCode := runScafctl(t,
 		"validate", "solution",
 		"-f", "tests/integration/solutions/lint-schema/valid-minimal.yaml",
+		"--severity", "error",
 	)
 
 	assert.Equal(t, 0, exitCode)
+	assert.Contains(t, stdout, "Solution is valid")
+	assert.NotContains(t, stdout, "No lint issues found")
+}
+
+func TestIntegration_Validate_BatchFixRulesAndHiddenLintAlias(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	solA := filepath.Join(dir, "a", "solution.yaml")
+	solB := filepath.Join(dir, "b", "solution.yaml")
+	badDir := filepath.Join(dir, "excluded", "solution.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(solA), 0o750))
+	require.NoError(t, os.MkdirAll(filepath.Dir(solB), 0o750))
+	require.NoError(t, os.MkdirAll(filepath.Dir(badDir), 0o750))
+	require.NoError(t, os.WriteFile(solA, []byte(lintFixHyphenatedSolution), 0o600))
+	require.NoError(t, os.WriteFile(solB, []byte(lintFixHyphenatedSolution), 0o600))
+	require.NoError(t, os.WriteFile(badDir, []byte("apiVersion: scafctl.io/v1\nkind: Solution\nunknownTopField: true\n"), 0o600))
+
+	// 1. --fix-dry-run --diff previews unified diff across multi-target batch with --exclude.
+	diffOut, _, diffExit := runScafctlInDir(t, dir, "validate", "-f", ".", "--exclude", "excluded/**", "--fix-dry-run", "--diff")
+	assert.Equal(t, exitcode.ValidationFailed, diffExit)
+	assert.Contains(t, diffOut, "myServiceName")
+
+	// 2. --fix rewrites both files in place and emits BatchResult JSON.
+	fixOut, _, fixExit := runScafctlInDir(t, dir, "validate", "-f", ".", "--exclude", "excluded/**", "--fix", "-o", "json")
+	require.Equal(t, 0, fixExit)
+	var batch struct {
+		TotalFiles int `json:"totalFiles"`
+		ErrorCount int `json:"errorCount"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(fixOut), &batch))
+	assert.Equal(t, 2, batch.TotalFiles)
+	assert.Equal(t, 0, batch.ErrorCount)
+
+	// 3. Clean batch human output uses validation-first summary.
+	cleanBatchOut, _, cleanBatchExit := runScafctlInDir(t, dir, "validate", "-f", ".", "--exclude", "excluded/**", "--severity", "error")
+	assert.Equal(t, 0, cleanBatchExit)
+	assert.Contains(t, cleanBatchOut, "All 2 solution file(s) are valid.")
+
+	// 4. validate rules (0-arg list) and validate rules <name> / validate rule <name> (1-arg detail).
+	rulesOut, _, rulesExit := runScafctl(t, "validate", "rules", "--severity", "error", "-o", "json")
+	require.Equal(t, 0, rulesExit)
+	assert.Contains(t, rulesOut, "schema-violation")
+
+	detailOut, _, detailExit := runScafctl(t, "validate", "rules", "hyphenated-name", "-o", "json")
+	require.Equal(t, 0, detailExit)
+	assert.Contains(t, detailOut, `"rule": "hyphenated-name"`)
+
+	singularOut, _, singularExit := runScafctl(t, "validate", "rule", "hyphenated-name", "-o", "json")
+	require.Equal(t, 0, singularExit)
+	assert.Equal(t, detailOut, singularOut)
+
+	// 5. Hidden aliases 'lint' and 'check' forward flags, emit stderr deprecation, and keep JSON stdout pure.
+	for _, alias := range []string{"lint", "check"} {
+		aliasOut, aliasErr, aliasExit := runScafctlInDir(t, dir, alias, "-f", "a/solution.yaml", "-o", "json")
+		require.Equal(t, 0, aliasExit)
+		var single map[string]any
+		require.NoError(t, json.Unmarshal([]byte(aliasOut), &single))
+		assert.Contains(t, single, "file")
+		assert.Contains(t, aliasErr, "is deprecated")
+		assert.NotContains(t, aliasOut, "is deprecated")
+	}
 }
 
 func TestIntegration_ValidateSolution_LintWarningPasses(t *testing.T) {
@@ -6574,11 +6650,12 @@ func TestIntegration_Lint_Help(t *testing.T) {
 
 	assert.Equal(t, 0, exitCode)
 	assert.Contains(t, stdout, "Analyze a solution file")
-	// The rule catalog is generated from KnownRules (issue #748): the header
-	// reports a total and the help points at the detail commands.
+	assert.Contains(t, stdout, "Deprecated: use 'scafctl validate' instead.")
+	// The rule catalog is generated from KnownRules: the header reports a total
+	// and the help points at the canonical validate rules command.
 	assert.Contains(t, stdout, "LINT RULES (")
-	assert.Contains(t, stdout, "scafctl lint rules")
-	assert.Contains(t, stdout, "scafctl lint rule <name>")
+	assert.Contains(t, stdout, "scafctl validate rules")
+	assert.Contains(t, stdout, "scafctl validate rules <name>")
 	// Rules must not be presented under the wrong severity tier. unused-resolver
 	// is a warning and finally-with-foreach is an error; assert both land in the
 	// correct block rather than the mis-tiered locations the old catalog used.
@@ -6665,8 +6742,9 @@ func TestIntegration_Lint_InvalidFile(t *testing.T) {
 	t.Parallel()
 	_, stderr, exitCode := runScafctl(t, "lint", "-f", "nonexistent.yaml")
 
-	assert.NotEqual(t, 0, exitCode)
-	assert.Contains(t, stderr, "failed to load solution")
+	assert.Equal(t, exitcode.FileNotFound, exitCode)
+	assert.Contains(t, stderr, "reading solution")
+	assert.Contains(t, stderr, "nonexistent.yaml")
 }
 
 // lintFixHyphenatedSolution has a hyphenated resolver referenced via dependsOn,

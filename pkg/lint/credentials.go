@@ -256,7 +256,7 @@ func lintUnmarkedSensitiveCredentialResolvers(sol *solution.Solution, result *Re
 				"security",
 				fmt.Sprintf("resolvers.%s", name),
 				fmt.Sprintf("resolver '%s' materializes or shapes credentials via scrt: or tkn: without 'sensitive: true' (output will be redacted to [REDACTED] at runtime)", name),
-				"Add 'sensitive: true' to the resolver (or run 'lint --fix') so downstream steps receive the raw credential while snapshots, tables, and state redact it",
+				"Add 'sensitive: true' to the resolver (or run 'validate --fix') so downstream steps receive the raw credential while snapshots, tables, and state redact it",
 				"unmarked-sensitive-credential-resolver",
 			)
 		}

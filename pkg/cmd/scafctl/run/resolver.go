@@ -18,7 +18,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	cmdflags "github.com/oakwood-commons/scafctl/pkg/cmd/flags"
-	cmdlint "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/lint"
+	validaterender "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/validate/render"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/flags"
@@ -353,7 +353,7 @@ func CommandValidateResolver(cliParams *settings.Run, ioStreams *terminal.IOStre
 	cCmd := &cobra.Command{
 		Use:     "resolver [resolver-name...] [key=value...]",
 		Aliases: []string{"res", "resolvers"},
-		Short:   "Validate resolvers (then lint) and fail when validation does not pass",
+		Short:   "Validate resolvers and solution structure, failing when validation does not pass",
 		Long: strings.ReplaceAll(`Validate a solution's resolvers and exit non-zero on validation failure.
 
 This command executes the resolvers (resolve, transform, and validate phases)
@@ -362,10 +362,10 @@ treats validation failures as non-fatal diagnostics and exits 0, this command
 exits with code 2 when any resolver fails validation. Use it as a validation
 gate in CI pipelines or pre-commit checks.
 
-After resolver validation passes, it additionally runs lint on the solution as
-part of the gate: lint errors (including JSON Schema violations) fail; lint
-warnings are surfaced and, with --strict, are also fatal. Resolver-validation
-failures are reported before lint and are never masked by lint output.
+After resolver validation passes, it additionally validates the solution
+definition (including JSON Schema conformance and static checks): errors fail,
+and warnings are surfaced (or fatal with --strict). Resolver-validation
+failures are reported first and are never masked by static findings.
 
 Resolved values are still printed so failures can be inspected (when specific
 resolver names are passed positionally, output defaults to those resolvers
@@ -375,9 +375,9 @@ exactly as in 'run resolver'.
 `+ResolverParametersHelp+`
 
 EXIT CODES:
-  0   All resolvers validated and lint passed
+  0   All resolvers and solution checks passed
   1   Resolver execution failed
-  2   Validation failed (resolver validation, lint errors, or --strict warnings)
+  2   Validation failed (resolver validation, static errors, or --strict warnings)
   3   Invalid solution or input (cycle, parse error, undeclared provider, or bad lock/ref)
   4   File not found
   7   Configuration or policy error (unconfigured catalog, allowlist, or signature policy)
@@ -394,7 +394,7 @@ Examples:
   # Validate with parameters
   scafctl validate resolver -f ./my-solution.yaml env=prod region=us-east1
 
-  # Treat lint warnings as fatal too
+  # Treat warnings as fatal too
   scafctl validate resolver -f ./my-solution.yaml --strict
 
   # Validate specific resolvers (executes dependencies, emits only db and config)
@@ -421,9 +421,9 @@ Examples:
 	cCmd.Flags().StringArrayVarP(&options.Actions, "action", "a", nil, "Scope validation to the resolvers consumed by this action (repeatable)")
 	// --strict is registered by addSharedResolverFlags (it also disables
 	// provider auto-resolution). In the validate gate it additionally makes
-	// lint warnings fatal; reflect that combined meaning in the help text.
+	// static warnings fatal; reflect that combined meaning in the help text.
 	if f := cCmd.Flags().Lookup("strict"); f != nil {
-		f.Usage = "Strict gate: treat lint warnings as fatal and require explicit bundle.plugins (errors and schema violations are always fatal)"
+		f.Usage = "Strict gate: treat warnings as fatal and require explicit bundle.plugins (errors and schema violations are always fatal)"
 	}
 
 	setResolverHelpFunc(cCmd, cliParams, ioStreams)
@@ -1053,18 +1053,15 @@ func solutionWithVisibleTargets(sol *solution.Solution, positionalNames []string
 	return &solCopy
 }
 
-// runLintGate runs lint on the solution and applies the validate-gate policy:
-// lint errors always fail; lint warnings fail only when --strict is set.
-// Findings are surfaced on stderr so they do not pollute resolver output on
-// stdout. It renders findings through the shared lint renderer
-// (cmdlint.RenderResult) so the finding format is identical to 'scafctl lint'
-// and 'validate solution'; the only difference is the stream (stderr, to keep
-// stdout clean for resolver JSON).
+// runLintGate runs static solution validation after resolver validation passes:
+// errors always fail; warnings fail only when --strict is set. Findings are
+// surfaced on stderr via validaterender.Result so they do not pollute resolver
+// output on stdout.
 func (o *ResolverOptions) runLintGate(ctx context.Context, sol *solution.Solution, reg providerLookup) error {
-	result := pkglint.Solution(sol, sol.GetPath(), reg,
+	result := pkglint.SolutionWithContext(ctx, sol, sol.GetPath(), reg,
 		pkglint.WithOfficialFromContext(ctx), pkglint.WithStrict(o.Strict))
 
-	// Honor -o quiet: exit-code-only, no lint block (header or findings). The
+	// Honor -o quiet: exit-code-only, no findings block (header or table). The
 	// pass/fail policy below still applies via ErrorCount/WarnCount.
 	if len(result.Findings) > 0 && o.Output != "quiet" {
 		w := writer.FromContext(ctx)
@@ -1076,12 +1073,12 @@ func (o *ResolverOptions) runLintGate(ctx context.Context, sol *solution.Solutio
 			w = writer.New(o.IOStreams, cliParams)
 		}
 		if w != nil {
-			w.WarnStderrf("lint reported %d error(s), %d warning(s):", result.ErrorCount, result.WarnCount)
+			w.WarnStderrf("solution validation reported %d error(s), %d warning(s):", result.ErrorCount, result.WarnCount)
 		}
 
 		// Render findings via the shared renderer so the format matches
-		// 'scafctl lint' and 'validate solution'. Redirect the renderer's
-		// stdout to stderr so resolver JSON on stdout stays clean.
+		// 'validate solution'. Redirect the renderer's stdout to stderr so
+		// resolver JSON on stdout stays clean.
 		if o.IOStreams != nil {
 			errStreams := &terminal.IOStreams{
 				In:           o.IOStreams.In,
@@ -1098,7 +1095,7 @@ func (o *ResolverOptions) runLintGate(ctx context.Context, sol *solution.Solutio
 				noColor = o.CliParams.NoColor
 			}
 			lintFlags := cmdflags.KvxOutputFlags{Output: "table"}
-			if renderErr := cmdlint.RenderResult(ctx, result, appName+" validate resolver", errStreams, lintFlags, noColor); renderErr != nil {
+			if renderErr := validaterender.Result(ctx, result, appName+" validate resolver", errStreams, lintFlags, noColor); renderErr != nil {
 				return renderErr
 			}
 		}
@@ -1106,13 +1103,13 @@ func (o *ResolverOptions) runLintGate(ctx context.Context, sol *solution.Solutio
 
 	if result.ErrorCount > 0 {
 		return exitcode.WithCode(
-			fmt.Errorf("lint failed: %d error(s)", result.ErrorCount),
+			fmt.Errorf("validation failed: %d error(s)", result.ErrorCount),
 			exitcode.ValidationFailed,
 		)
 	}
 	if o.Strict && result.WarnCount > 0 {
 		return exitcode.WithCode(
-			fmt.Errorf("lint failed: %d warning(s) (strict mode)", result.WarnCount),
+			fmt.Errorf("validation failed: %d warning(s) (strict mode)", result.WarnCount),
 			exitcode.ValidationFailed,
 		)
 	}
