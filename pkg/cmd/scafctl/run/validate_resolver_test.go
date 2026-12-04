@@ -199,7 +199,8 @@ func TestCommandValidateResolver_HasStrictFlagAndLintGate(t *testing.T) {
 	cmd := CommandValidateResolver(cliParams, streams, "")
 	strict := cmd.Flags().Lookup("strict")
 	require.NotNil(t, strict, "validate resolver must expose --strict")
-	assert.Contains(t, strict.Usage, "lint warnings")
+	assert.Contains(t, strict.Usage, "warnings")
+	assert.NotContains(t, strict.Usage, "lint warnings")
 }
 
 // cleanReferencedSolution has a resolver 'name' referenced by 'greeting', so
@@ -337,7 +338,7 @@ spec:
 	opts.LintAfterValidate = true
 	opts.Output = "quiet"
 	require.NoError(t, opts.Run(ctx()))
-	assert.NotContains(t, se1.String(), "lint reported", "quiet must suppress the lint gate header")
+	assert.NotContains(t, se1.String(), "solution validation reported", "quiet must suppress the static gate header")
 	assert.NotContains(t, se1.String(), "unused-resolver", "quiet must suppress the findings table")
 
 	// Quiet, strict: still fails via exit code, still no output.
@@ -349,7 +350,7 @@ spec:
 	err := strictOpts.Run(ctx())
 	require.Error(t, err)
 	assert.Equal(t, exitcode.ValidationFailed, exitcode.GetCode(err))
-	assert.NotContains(t, se2.String(), "lint reported", "quiet must suppress output even when failing")
+	assert.NotContains(t, se2.String(), "solution validation reported", "quiet must suppress output even when failing")
 }
 
 // ctx returns a background context seeded with a logger, for lint-gate tests.

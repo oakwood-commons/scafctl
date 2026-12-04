@@ -231,22 +231,22 @@ scafctl get examples resolvers/hello-world.yaml > hello.yaml
 scafctl eval cel --expression '"hello".upperAscii()'
 
 # Validate a solution file
-scafctl lint -f solution.yaml
+scafctl validate -f solution.yaml
 
-# List lint rules
-scafctl lint rules
+# List validation rules
+scafctl validate rules
 
-# Explain a lint rule
-scafctl lint rule <rule-id>
+# Explain a validation rule
+scafctl validate rules <rule-id>
 ```
 
 ## Next Steps
 
-- [Solution Scaffolding Tutorial](scaffolding-tutorial.md) — Create new solutions quickly
-- [Resolver Tutorial](resolver-tutorial.md) — Deep dive into resolvers
-- [Actions Tutorial](actions-tutorial.md) — Learn about workflows
-- [Eval Tutorial](eval-tutorial.md) — Test CEL expressions and Go templates
-- [Linting Tutorial](linting-tutorial.md) — Validate solutions and explore lint rules
+- [Solution Scaffolding Tutorial](scaffolding-tutorial.md) -- Create new solutions quickly
+- [Resolver Tutorial](resolver-tutorial.md) -- Deep dive into resolvers
+- [Actions Tutorial](actions-tutorial.md) -- Learn about workflows
+- [Eval Tutorial](eval-tutorial.md) -- Test CEL expressions and Go templates
+- [Solution Validation & Rules Tutorial](linting-tutorial.md) -- Validate solutions and explore validation rules
 - [Catalog Tutorial](catalog-tutorial.md) — Store and run solutions by name
 - [Provider Reference](provider-reference.md) — All providers documented
 - [MCP Server Tutorial](mcp-server-tutorial.md) — AI-assisted development

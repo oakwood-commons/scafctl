@@ -63,6 +63,22 @@ func mockCommandBuilder(stdout, stderr string, exitCode int) CommandBuilder {
 				return nil
 			},
 		}
+		validateCmd := &cobra.Command{
+			Use:                "validate",
+			DisableFlagParsing: true,
+			RunE: func(_ *cobra.Command, _ []string) error {
+				if stdout != "" {
+					ioStreams.Out.Write([]byte(stdout))
+				}
+				if stderr != "" {
+					ioStreams.ErrOut.Write([]byte(stderr))
+				}
+				if exitCode != 0 {
+					exitFunc(exitCode)
+				}
+				return nil
+			},
+		}
 		renderCmd := &cobra.Command{
 			Use:                "render",
 			DisableFlagParsing: true,
@@ -80,7 +96,7 @@ func mockCommandBuilder(stdout, stderr string, exitCode int) CommandBuilder {
 			},
 		}
 
-		cmd.AddCommand(runCmd, lintCmd, renderCmd)
+		cmd.AddCommand(runCmd, lintCmd, validateCmd, renderCmd)
 		return cmd
 	}
 }

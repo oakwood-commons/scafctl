@@ -11,7 +11,9 @@ import (
 	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	"github.com/oakwood-commons/scafctl/pkg/fs"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/schema"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
@@ -28,15 +30,19 @@ type schemaOptions struct {
 }
 
 // CommandValidateSchema creates the 'validate schema' subcommand. It validates
-// arbitrary data (JSON or YAML) against a JSON Schema (JSON or YAML). It does
-// NOT run lint -- it operates on arbitrary data, not on a scafctl solution.
+// arbitrary data (JSON or YAML) against a JSON Schema (JSON or YAML).
 func CommandValidateSchema(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &schemaOptions{}
 
-	binaryName := cliParams.BinaryName
-	if binaryName == "" {
-		binaryName = settings.CliBinaryName
+	binaryName := settings.CliBinaryName
+	var cmdPrefix []string
+	if cliParams != nil {
+		if cliParams.BinaryName != "" {
+			binaryName = cliParams.BinaryName
+		}
+		cmdPrefix = cliParams.CommandPrefix
 	}
+	invPrefix := settings.InvocationPrefix(binaryName, cmdPrefix)
 
 	cCmd := &cobra.Command{
 		Use:   "schema --schema <schema> --data <data>",
@@ -45,9 +51,10 @@ func CommandValidateSchema(cliParams *settings.Run, ioStreams *terminal.IOStream
 
 Both the schema and the data may be supplied as JSON or YAML. Pass '-' to
 --data to read the data from stdin. Unlike 'validate solution', this command
-does NOT run lint: it checks raw data conformance only, which makes it useful
-for validating configuration files, API payloads, or any document against a
-schema of your choosing.
+checks raw JSON Schema conformance on arbitrary documents rather than
+validating a scafctl solution, which makes it useful for validating
+configuration files, API payloads, or any document against a schema of your
+choosing.
 
 EXIT CODES:
   0  Data conforms to the schema
@@ -63,13 +70,17 @@ Examples:
   scafctl validate schema --schema schema.yaml --data data.yaml
 
   # Read the data from stdin
-  cat data.yaml | scafctl validate schema --schema schema.json --data -`, settings.CliBinaryName, binaryName),
+  cat data.yaml | scafctl validate schema --schema schema.json --data -`, settings.CliBinaryName, invPrefix),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// Bare invocation (no flags at all): show help rather than a raw
 			// "required flag(s) not set" error (grammar Rule 8).
 			if opts.SchemaFile == "" && opts.DataFile == "" {
 				return cmd.Help()
+			}
+			baseCtx := context.Background()
+			if cmd != nil && cmd.Context() != nil {
+				baseCtx = cmd.Context()
 			}
 			// Only one of the two provided: give a clear, actionable message
 			// naming exactly what is missing and how to supply it.
@@ -81,25 +92,40 @@ Examples:
 				missing = append(missing, "--data <file|->")
 			}
 			if len(missing) > 0 {
-				w := writer.FromContext(cmd.Context())
-				if w == nil {
-					w = writer.New(ioStreams, cliParams)
+				w := writer.FromContext(baseCtx)
+				if w == nil && ioStreams != nil {
+					p := cliParams
+					if p == nil {
+						p = settings.NewCliParams()
+					}
+					w = writer.New(ioStreams, p)
 				}
-				w.Errorf("missing required flag(s): %s", strings.Join(missing, ", "))
-				w.Plainlnf("Usage: %s validate schema --schema <schema> --data <data|->", binaryName)
-				w.Plainlnf("Run '%s validate schema --help' for details.", binaryName)
+				if w != nil {
+					w.Errorf("missing required flag(s): %s", strings.Join(missing, ", "))
+					w.Plainlnf("Usage: %s validate schema --schema <schema> --data <data|->", invPrefix)
+					w.Plainlnf("Run '%s validate schema --help' for details.", invPrefix)
+				}
 				return exitcode.WithCode(fmt.Errorf("missing required flags: %s", strings.Join(missing, ", ")), exitcode.InvalidInput)
 			}
 
-			ctx := settings.IntoContext(cmd.Context(), cliParams)
-			if lgr := logger.FromContext(cmd.Context()); lgr != nil {
+			ctx := baseCtx
+			if cliParams != nil {
+				ctx = settings.IntoContext(ctx, cliParams)
+			}
+			if lgr := logger.FromContext(baseCtx); lgr != nil {
 				ctx = logger.WithLogger(ctx, lgr)
 			}
-			w := writer.FromContext(cmd.Context())
-			if w == nil {
-				w = writer.New(ioStreams, cliParams)
+			w := writer.FromContext(baseCtx)
+			if w == nil && ioStreams != nil {
+				p := cliParams
+				if p == nil {
+					p = settings.NewCliParams()
+				}
+				w = writer.New(ioStreams, p)
 			}
-			ctx = writer.WithWriter(ctx, w)
+			if w != nil {
+				ctx = writer.WithWriter(ctx, w)
+			}
 
 			return runValidateSchema(ctx, opts, ioStreams)
 		},
@@ -116,24 +142,31 @@ Examples:
 // and returns an exit-coded error on any failure. Failures are printed to the
 // writer so the user sees an actionable message, not a silent non-zero exit.
 func runValidateSchema(ctx context.Context, opts *schemaOptions, ioStreams *terminal.IOStreams) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	w := writer.FromContext(ctx)
 
 	fail := func(err error, code int) error {
 		if w != nil {
-			w.Errorf("%v", err)
+			w.WriteError(err)
 		}
 		return exitcode.WithCode(err, code)
 	}
 
-	schemaBytes, err := os.ReadFile(opts.SchemaFile)
+	schemaPath := opts.SchemaFile
+	if resolved, err := provider.AbsFromContext(ctx, schemaPath); err == nil {
+		schemaPath = resolved
+	}
+	schemaBytes, err := fs.ReadFileConfined(schemaPath)
 	if err != nil {
 		return fail(fmt.Errorf("reading schema file %q: %w", opts.SchemaFile, err), exitcode.FileNotFound)
 	}
 
-	dataBytes, err := readData(opts.DataFile, ioStreams)
+	dataBytes, err := readData(ctx, opts.DataFile, ioStreams)
 	if err != nil {
 		if w != nil {
-			w.Errorf("%v", err)
+			w.WriteError(err)
 		}
 		return err
 	}
@@ -173,7 +206,7 @@ func runValidateSchema(ctx context.Context, opts *schemaOptions, ioStreams *term
 // '-'. Errors are already exit-coded: a stdin read failure maps to GeneralError
 // (it is not a missing file), while a missing/unreadable file maps to
 // FileNotFound.
-func readData(dataFile string, ioStreams *terminal.IOStreams) ([]byte, error) {
+func readData(ctx context.Context, dataFile string, ioStreams *terminal.IOStreams) ([]byte, error) {
 	if dataFile == "-" {
 		var in io.Reader = os.Stdin
 		if ioStreams != nil && ioStreams.In != nil {
@@ -186,7 +219,11 @@ func readData(dataFile string, ioStreams *terminal.IOStreams) ([]byte, error) {
 		return b, nil
 	}
 
-	b, err := os.ReadFile(dataFile)
+	resolvedPath := dataFile
+	if resolved, err := provider.AbsFromContext(ctx, dataFile); err == nil {
+		resolvedPath = resolved
+	}
+	b, err := fs.ReadFileConfined(resolvedPath)
 	if err != nil {
 		return nil, exitcode.WithCode(fmt.Errorf("reading data file %q: %w", dataFile, err), exitcode.FileNotFound)
 	}

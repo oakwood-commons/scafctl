@@ -1,15 +1,15 @@
 ---
-title: "Linting Tutorial"
+title: "Solution Validation & Rules Tutorial"
 weight: 45
 ---
 
-# Linting Tutorial
+# Solution Validation & Rules Tutorial
 
-This tutorial covers using scafctl's lint commands to validate solution files, explore available lint rules, and understand how to fix issues.
+This tutorial covers using `scafctl validate` to check solution files, explore available validation rules, auto-fix findings, and gate CI pipelines.
 
 ## Overview
 
-scafctl includes a built-in linter that checks solution YAML files for:
+`scafctl validate` checks solution YAML files statically for:
 
 - **Schema violations** -- Invalid field names, wrong types, missing required fields
 - **Best practices** -- Missing descriptions, unused resolvers, naming conventions
@@ -17,39 +17,39 @@ scafctl includes a built-in linter that checks solution YAML files for:
 
 ```mermaid
 flowchart LR
-  A["Solution<br/>YAML"] --> B["scafctl<br/>lint"] --> C["Findings<br/>(warnings, errors)"]
+  A["Solution<br/>YAML"] --> B["scafctl<br/>validate"] --> C["Findings<br/>(warnings, errors)"]
 ```
 
-> **`lint` is the advisory subset of `validate`.** `scafctl lint` reports
-> authoring findings but is not itself the pass/fail gate. When you want a
-> single pass/fail gate for CI or pre-commit, use `scafctl validate solution`
-> (which runs lint internally: errors fail, warnings surface, `--strict` makes
-> warnings fatal). See the [Validation Patterns tutorial](../validation-patterns-tutorial/#the-validate-gate)
-> for the gate commands.
+> **`scafctl validate` is the single check verb.** Errors (including JSON Schema
+> violations) always fail; warnings are surfaced by default, and `--strict` makes
+> warnings fatal too. Older `scafctl lint` and `scafctl check` invocations remain
+> supported as hidden, deprecated aliases forwarding to `validate`. See the
+> [Validation Patterns tutorial](../validation-patterns-tutorial/#5-the-validate-gate)
+> for resolver and arbitrary JSON Schema validation.
 
-## 1. Linting a Solution
+## 1. Validating a Solution
 
-### Basic Lint
+### Basic Validation
 
 ```shell
-scafctl lint -f solution.yaml
-scafctl lint solution -f solution.yaml
+scafctl validate -f solution.yaml
+scafctl validate solution -f solution.yaml
 ```
 
 If your solution file is in a well-known location (`solution.yaml`, `scafctl.yaml`, etc. in the current directory or `scafctl/`/`.scafctl/` subdirectories), you can omit `-f`:
 
 ```shell
-scafctl lint
+scafctl validate
 ```
 
-Output shows findings in a table with severity, rule, message, and location.
+When a solution has zero findings, `scafctl validate` confirms `Solution is valid (<path>).`. When findings exist, output shows a table with severity, rule, location, and message.
 
 ### JSON Output
 
 Get structured results for CI/CD integration:
 
 ```shell
-scafctl lint -f solution.yaml -o json
+scafctl validate -f solution.yaml -o json
 ```
 
 ```json
@@ -60,7 +60,7 @@ scafctl lint -f solution.yaml -o json
   "infoCount": 0,
   "findings": [
     {
-      "rule": "invalid-resolver-ref",
+      "ruleName": "unknown-resolver-reference",
       "severity": "error",
       "message": "Resolver 'config' references undefined resolver 'settings'",
       "location": "spec.resolvers.config"
@@ -76,34 +76,34 @@ For scripts and CI pipelines -- exit code only:
 {{< shell-toggle >}}
 {{< shell-pane "bash" >}}
 ```bash
-if scafctl lint -f solution.yaml -o quiet; then
-  echo "Lint passed"
+if scafctl validate -f solution.yaml -o quiet; then
+  echo "Validation passed"
 else
-  echo "Lint failed"
+  echo "Validation failed"
   exit 1
 fi
 ```
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
 ```powershell
-if (scafctl lint -f solution.yaml -o quiet) {
-  Write-Output "Lint passed"
+if (scafctl validate -f solution.yaml -o quiet) {
+  Write-Output "Validation passed"
 } else {
-  Write-Output "Lint failed"
+  Write-Output "Validation failed"
   exit 1
 }
 ```
 {{< /shell-pane >}}
 {{< /shell-toggle >}}
 
-## 2. Exploring Lint Rules
+## 2. Exploring Validation Rules
 
 ### List All Rules
 
-See all available lint rules:
+See all available validation rules:
 
 ```shell
-scafctl lint rules
+scafctl validate rules
 ```
 
 This shows:
@@ -119,33 +119,37 @@ This shows:
 | deferred-validation-not-fail-fast | info | validation | Resolver has a cross-resolver validation rule that runs in the deferred phase rather than failing fast |
 | ... | ... | ... | ... |
 
-### Filter by Format
+### Filter by Format, Severity, or Category
 
 ```shell
-# JSON output for tooling
-scafctl lint rules -o json
+# Show only error-level rules
+scafctl validate rules --severity error
 
-# YAML output
-scafctl lint rules -o yaml
+# Filter by category
+scafctl validate rules --category naming
+
+# JSON or YAML output for tooling
+scafctl validate rules -o json
+scafctl validate rules -o yaml
 ```
 
 ## 3. Understanding a Rule
 
-Get detailed information about any lint rule:
+Pass a rule name to `scafctl validate rules` (or its singular alias `scafctl validate rule`):
 
 ```shell
-scafctl lint rule <rule-id>
+scafctl validate rules <rule-id>
 ```
 
 For example:
 
 ```shell
-scafctl lint rule missing-description
+scafctl validate rules missing-description
 ```
 
-> **Migration note:** the older `scafctl lint explain <rule-id>` command still
-> works as a hidden, deprecated alias for `scafctl lint rule <rule-id>`. Prefer
-> `lint rule` in new scripts.
+> **Migration note:** older `scafctl lint rules`, `scafctl lint rule <rule-id>`,
+> and `scafctl lint explain <rule-id>` invocations continue to work as hidden,
+> deprecated aliases. Prefer `scafctl validate rules [rule-id]` in new scripts.
 
 This shows:
 
@@ -159,7 +163,7 @@ This shows:
 ### JSON Output
 
 ```shell
-scafctl lint rule missing-description -o json
+scafctl validate rules missing-description -o json
 ```
 
 ### Example: Catching `.orValue()` on a Concrete Value
@@ -195,7 +199,7 @@ transform:
 Explain the rule for full guidance:
 
 ```shell
-scafctl lint rule orvalue-on-non-optional
+scafctl validate rules orvalue-on-non-optional
 ```
 
 ### Example: Catching Deprecated Fields
@@ -254,29 +258,29 @@ linter forces you to remove one:
 Explain either rule for full guidance:
 
 ```shell
-scafctl lint rule deprecated-field
-scafctl lint rule deprecated-field-conflict
+scafctl validate rules deprecated-field
+scafctl validate rules deprecated-field-conflict
 ```
 
-## 4. Linting in CI/CD
+## 4. Validating in CI/CD
 
-### Multi-Target Linting (`-f` and `--exclude`)
+### Multi-Target Validation (`-f` and `--exclude`)
 
 Pass repeatable `-f` / `--file` flags with files, directories, or `**` globs, and use `--exclude` to skip intentionally invalid test fixtures in a single invocation:
 
 ```yaml
-- name: Lint solutions
+- name: Validate solutions
   run: |
-    scafctl lint \
+    scafctl validate \
       -f actions.yaml \
       -f examples/solutions \
       -f "tests/**/solution.yaml" \
       --exclude "**/bad-solution-yaml/**"
 ```
 
-Add `--strict` to also require every official provider a solution references to
-be declared in `bundle.plugins`, matching `run --strict` and
-`package solution --strict`. An undeclared one is reported as a
+Add `--strict` to treat warnings as fatal and require every official provider a
+solution references to be declared in `bundle.plugins`, matching `run --strict`
+and `package solution --strict`. An undeclared one is reported as a
 `missing-provider` error:
 
 ~~~text
@@ -291,7 +295,7 @@ strict mode: official provider 'exec' must be declared in bundle.plugins
 #!/bin/bash
 # .git/hooks/pre-commit
 git diff --cached --name-only --diff-filter=ACM | grep 'solution.yaml$' | while read -r file; do
-  scafctl lint -f "$file" -o quiet || exit 1
+  scafctl validate -f "$file" -o quiet || exit 1
 done
 ```
 {{< /shell-pane >}}
@@ -302,7 +306,7 @@ done
 git diff --cached --name-only --diff-filter=ACM |
   Select-String 'solution.yaml$' |
   ForEach-Object {
-    scafctl lint -f $_.Line -o quiet
+    scafctl validate -f $_.Line -o quiet
     if ($LASTEXITCODE -ne 0) { exit 1 }
   }
 ```
@@ -311,7 +315,7 @@ git diff --cached --name-only --diff-filter=ACM |
 
 ### Task Runner Integration
 
-The project's root `actions.yaml` includes a `lint-solutions` action that lints `actions.yaml`, all solution examples, and integration test solutions:
+The project's root `actions.yaml` includes a `lint-solutions` action that validates `actions.yaml`, all solution examples, and integration test solutions:
 
 ~~~bash
 scafctl run action lint-solutions
@@ -378,11 +382,11 @@ spec:
 An explicit but empty `workflow: {}` counts as "has a workflow" and opts back
 into `warning`. To get `info`, omit the workflow block entirely.
 
-Note that `lint` itself only exits non-zero on **error**-severity findings, so
-neither tier fails `lint` on its own. The tier matters when you filter
-(`lint --severity warning`) or gate with `validate solution --strict`, which
-treats warnings as failures. A typo'd reference is still caught regardless --
-see the next section.
+Note that `validate` exits non-zero only on **error**-severity findings by
+default, so neither tier fails on its own unless `--strict` is set. The tier
+matters when you filter (`validate --severity warning`) or gate with
+`validate --strict`, which treats warnings as failures. A typo'd reference is
+still caught regardless -- see the next section.
 
 ### Unknown Resolver Reference
 
@@ -521,7 +525,7 @@ The `unreachable-test-path` rule detects `files` entries in test cases that refe
 For more details:
 
 ```shell
-scafctl lint rule unreachable-test-path
+scafctl validate rules unreachable-test-path
 ```
 
 ## 6. Hyphenated Resolver Names
@@ -576,7 +580,7 @@ formatting:
 
 ```shell
 # Show a unified diff of what would change, without writing.
-scafctl lint --fix-dry-run --diff -f ./solution.yaml
+scafctl validate --fix-dry-run --diff -f ./solution.yaml
 ```
 
 {{% /tab %}}
@@ -584,7 +588,7 @@ scafctl lint --fix-dry-run --diff -f ./solution.yaml
 
 ```shell
 # Report what would be fixed, without writing.
-scafctl lint --fix-dry-run -f ./solution.yaml
+scafctl validate --fix-dry-run -f ./solution.yaml
 ```
 
 {{% /tab %}}
@@ -592,7 +596,7 @@ scafctl lint --fix-dry-run -f ./solution.yaml
 
 ```shell
 # Rewrite the file in place.
-scafctl lint --fix -f ./solution.yaml
+scafctl validate --fix -f ./solution.yaml
 ```
 
 {{% /tab %}}
@@ -755,7 +759,7 @@ spec:
 For more details:
 
 ```shell
-scafctl lint rule exec-source-without-fail-on-error
+scafctl validate rules exec-source-without-fail-on-error
 ```
 
 ### Shell Stand-ins Covered by Deterministic Providers
@@ -775,7 +779,7 @@ The `prefer-provider-over-exec` rule warns when a literal `exec` command invokes
 External CLI toolchains without a dedicated provider (`go`, `golangci-lint`, `govulncheck`, `npm`, `goreleaser`, `terraform`) produce zero warnings. When shelling out is intentional, suppress the warning on the resolver, action, or step with `# scafctl-lint-ignore: prefer-provider-over-exec`.
 
 ```shell
-scafctl lint rule prefer-provider-over-exec
+scafctl validate rules prefer-provider-over-exec
 ```
 
 ## 9. Transform Shape Mismatch
@@ -834,7 +838,7 @@ Or use `has()` to check for the field:
 For more details:
 
 ```shell
-scafctl lint rule transform-shape-mismatch
+scafctl validate rules transform-shape-mismatch
 ```
 
 ## 10. Resolver Cycles
@@ -898,7 +902,7 @@ This is an **error**-level finding because cycles always prevent execution.
 For more details:
 
 ```shell
-scafctl lint rule resolver-cycle
+scafctl validate rules resolver-cycle
 ```
 
 ## 11. Missing Template Dependencies
@@ -971,7 +975,7 @@ This is a **warning**-level finding. The linter scans template files on disk to 
 For more details:
 
 ```shell
-scafctl lint rule missing-template-dependency
+scafctl validate rules missing-template-dependency
 ```
 
 ## 12. Undefined Optional References
@@ -1052,7 +1056,7 @@ gracefully so it can report the full picture.
 For more details:
 
 ```shell
-scafctl lint rule resolver-undefined-dependency
+scafctl validate rules resolver-undefined-dependency
 ```
 
 ## 14. Suppressing Findings
@@ -1145,12 +1149,12 @@ spec:
 > `disable-file`. Targeted suppressions keep the rest of the file linted and make
 > the intent obvious to reviewers.
 
-## 15. Using Lint with the MCP Server
+## 15. Using Validation with the MCP Server
 
-When using AI agents (VS Code Copilot, Claude, Cursor), the MCP server exposes lint functionality through:
+When using AI agents (VS Code Copilot, Claude, Cursor), the MCP server exposes validation and rule inspection through stable MCP tool identifiers:
 
-- **`lint_solution` tool** -- Same as `scafctl lint` but returns structured JSON to the AI
-- **`explain_lint_rule` tool** -- Same as `scafctl lint rule`
+- **`lint_solution` tool** -- Same analysis as `scafctl validate`, returning structured JSON to the AI
+- **`list_lint_rules` / `explain_lint_rule` tools** -- Same as `scafctl validate rules` / `scafctl validate rules <rule>`
 - **`validate_expressions` tool** -- Validate CEL expressions without running them
 
 The AI agent can lint your solution as part of its workflow -- for example, the `debug_solution` and `update_solution` prompts automatically include linting steps.

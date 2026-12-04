@@ -16,7 +16,7 @@ import (
 func (s *Server) registerLintTools() {
 	// list_lint_rules
 	listLintRulesTool := mcp.NewTool("list_lint_rules",
-		mcp.WithDescription("List all known lint rules with their severity, category, and a short description. Use this to discover available rules before calling explain_lint_rule for details."),
+		mcp.WithDescription(fmt.Sprintf("List all known validation rules with their severity, category, and a short description (equivalent to '%s validate rules'). Use this to discover available rules before calling explain_lint_rule for details.", s.name)),
 		mcp.WithTitleAnnotation("List Lint Rules"),
 		mcp.WithToolIcons(toolIcons["lint"]),
 		mcp.WithReadOnlyHintAnnotation(true),
@@ -34,7 +34,7 @@ func (s *Server) registerLintTools() {
 
 	// explain_lint_rule
 	explainLintRuleTool := mcp.NewTool("explain_lint_rule",
-		mcp.WithDescription("Get a detailed explanation and fix suggestions for a specific lint rule. When lint_solution returns findings with a ruleName, use this tool to understand what the rule checks for, why it matters, and how to fix it. Call list_lint_rules first to discover available rule names."),
+		mcp.WithDescription(fmt.Sprintf("Get a detailed explanation and fix suggestions for a specific validation rule (equivalent to '%s validate rules <rule>'). When lint_solution returns findings with a ruleName, use this tool to understand what the rule checks for, why it matters, and how to fix it. Call list_lint_rules first to discover available rule names.", s.name)),
 		mcp.WithTitleAnnotation("Explain Lint Rule"),
 		mcp.WithToolIcons(toolIcons["lint"]),
 		mcp.WithDeferLoading(true),

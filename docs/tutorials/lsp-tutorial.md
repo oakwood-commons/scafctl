@@ -27,7 +27,7 @@ flowchart LR
 Everything the server surfaces comes from the same sources the CLI already uses
 -- the `lint` engine, the positioned reference index (`refindex`), the generated
 solution schema, and the built-in function registries -- so the editor never
-disagrees with `scafctl lint`, `scafctl refactor`, or the schema. The bundled VS
+disagrees with `scafctl validate`, `scafctl refactor`, or the schema. The bundled VS
 Code extension is a thin client over this server; the gestures below are written
 for it, but any LSP client exposes the same capabilities.
 
@@ -35,10 +35,10 @@ for it, but any LSP client exposes the same capabilities.
 
 On open/change/save the server lints the in-memory document and reports each
 finding (severity, message, rule name) at its source location, using the same
-engine as `scafctl lint` -- so what you see in the editor matches the CLI.
+engine as `scafctl validate` -- so what you see in the editor matches the CLI.
 
 _Try:_ reference an undefined resolver in a `_.` expression; the unknown-resolver
-diagnostic appears inline as you type, exactly as `scafctl lint` would report it.
+diagnostic appears inline as you type, exactly as `scafctl validate` would report it.
 
 ## Navigation and rename
 

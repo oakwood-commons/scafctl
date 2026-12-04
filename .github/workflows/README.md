@@ -23,7 +23,7 @@ locally and in CI via `scafctl run action <name>`.
 - **Always-On Smoke Tier** (runs on every PR and push in ~60-90s, and when
   `workflow_dispatch` `suite` is `full` or `smoke`):
   - `smoke` (`Build & Smoke`): builds `./dist/scafctl`, runs
-    `./dist/scafctl lint -f actions.yaml`, verifies `CGO_ENABLED=0` Linux and
+    `./dist/scafctl validate -f actions.yaml`, verifies `CGO_ENABLED=0` Linux and
     `windows/amd64` compilation across `./...`, and runs
     `./dist/scafctl run action mod-tidy`
 - **Full Parallel Matrix** (runs automatically on PR/push when

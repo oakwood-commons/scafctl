@@ -33,7 +33,7 @@ type RuleMeta struct {
 	Fix string `json:"fix" yaml:"fix"`
 
 	// Fixable reports whether findings for this rule can be resolved
-	// automatically via 'lint --fix'. It is derived from the fixer registry
+	// automatically via 'validate --fix'. It is derived from the fixer registry
 	// (see fix.go) rather than stored statically, so it never drifts from the
 	// set of rules that actually have a registered auto-fixer. It is always
 	// serialized (no omitempty) so the output schema is stable (fixable:
@@ -95,7 +95,7 @@ var KnownRules = map[string]RuleMeta{
 		Category:    "naming",
 		Description: "A resolver name contains hyphens, which require bracket notation in CEL expressions.",
 		Why:         "Hyphens in resolver names require quoting in CEL: _[\"my-resolver\"] instead of _.myResolver. This is more verbose and error-prone for both humans and AI agents.",
-		Fix:         "Use camelCase for CEL-friendly access: myResolver instead of my-resolver. The 'lint --fix' command renames hyphenated resolvers automatically (updating every reference); 'refactor rename resolver <old> <new>' renames a single resolver.",
+		Fix:         "Use camelCase for CEL-friendly access: myResolver instead of my-resolver. The 'validate --fix' command renames hyphenated resolvers automatically (updating every reference); 'refactor rename resolver <old> <new>' renames a single resolver.",
 		Examples: []string{
 			"# Hyphenated (requires quoting in CEL):\nresolvers:\n  my-service:\n    ...\n# Access: _[\"my-service\"]\n\n# camelCase (direct CEL access):\nresolvers:\n  myService:\n    ...\n# Access: _.myService",
 		},
@@ -486,7 +486,7 @@ var KnownRules = map[string]RuleMeta{
 		Category:    "best-practice",
 		Description: "A resolver uses an unconditional 'parameter' source immediately followed by a literal 'static' fallback source instead of setting 'default' directly on the parameter source.",
 		Why:         "The 'parameter' provider natively supports a literal 'default' input for single-key and alias ('keys') reads. Writing a separate 'provider: static' step for a static literal adds unnecessary boilerplate, obscures the parameter's default value, and causes malformed supplied CLI values (such as coercion or 'file://' read errors) to silently fall through to the static value instead of failing fast. Reserve multi-step resolve.with chains for lazy or dynamic fallbacks (such as 'env', 'cel', 'http', or 'type: fetch'), or suppress this warning when fallback recovery on invalid supplied input is intentional.",
-		Fix:         "Move the static literal 'inputs.value' into 'inputs.default' on the 'parameter' source and remove the redundant 'static' step (or run 'lint --fix'). Note that 'inputs.default' applies only when the parameter is omitted; keep the 'static' step with an explicit 'continueOnError' condition or '# scafctl-lint-ignore: prefer-parameter-default' if malformed CLI values should fall back.",
+		Fix:         "Move the static literal 'inputs.value' into 'inputs.default' on the 'parameter' source and remove the redundant 'static' step (or run 'validate --fix'). Note that 'inputs.default' applies only when the parameter is omitted; keep the 'static' step with an explicit 'continueOnError' condition or '# scafctl-lint-ignore: prefer-parameter-default' if malformed CLI values should fall back.",
 		Examples: []string{
 			"# Redundant 2-step fallback:\nresolve:\n  with:\n    - provider: parameter\n      inputs:\n        key: region\n    - provider: static\n      inputs:\n        value: us-east-1\n\n# Preferred inline default:\nresolve:\n  with:\n    - provider: parameter\n      inputs:\n        key: region\n        default: us-east-1",
 		},
@@ -860,7 +860,7 @@ var KnownRules = map[string]RuleMeta{
 		Category:    "security",
 		Description: "A resolver materializes or shapes a credential via 'scrt:' or 'tkn:' using a value-shaping provider ('static', 'cel', 'go-template') without setting 'sensitive: true'.",
 		Why:         "Non-sensitive resolvers scrub tracked secrets and credential-shaped outputs to '[REDACTED]' at runtime before downstream steps and workflow actions execute. Marking the resolver 'sensitive: true' preserves the raw credential in memory for downstream steps while redacting it across display, dry-run, snapshot, and state outputs. Resolvers using external I/O providers (such as 'http' or 'exec') that only consume credentials in inputs to fetch non-sensitive data are not flagged.",
-		Fix:         "Add 'sensitive: true' to the resolver definition (or run 'lint --fix'), or move the 'scrt:' / 'tkn:' reference directly onto the consuming workflow action input.",
+		Fix:         "Add 'sensitive: true' to the resolver definition (or run 'validate --fix'), or move the 'scrt:' / 'tkn:' reference directly onto the consuming workflow action input.",
 		Examples: []string{
 			"resolvers:\n  authHeader:\n    sensitive: true\n    resolve:\n      with:\n        - provider: static\n          inputs:\n            value:\n              tkn: github",
 		},
@@ -985,9 +985,9 @@ var summaryTiers = []struct {
 // registry via ListRules(), so the tier labels can never diverge from the rule
 // definitions -- unlike a hand-maintained catalog.
 //
-// The output is intended for embedding in the 'lint' command's Long help text.
-// It lists rule names only (not descriptions) to stay scannable; readers are
-// pointed at 'lint rules' / 'lint rule <name>' for full detail. Output is
+// The output is intended for embedding in 'validate solution' Long help text
+// (and the deprecated 'lint' shim). It lists rule names only (not descriptions)
+// to stay scannable; readers are pointed at 'validate rules [name]' for full detail. Output is
 // deterministic: tiers follow summaryTiers, categories and rule names are
 // sorted alphabetically.
 func RuleSummaryText() string {

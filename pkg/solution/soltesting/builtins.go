@@ -72,8 +72,8 @@ func allBuiltins() []*TestCase {
 	return []*TestCase{
 		{
 			Name:        BuiltinName(BuiltinLint),
-			Description: "Verify solution has no lint errors",
-			Command:     []string{"lint"},
+			Description: "Verify solution has no validation errors",
+			Command:     []string{"validate"},
 			Assertions: []Assertion{
 				{Expression: `__exitCode == 0`},
 			},

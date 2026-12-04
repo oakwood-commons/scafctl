@@ -659,7 +659,7 @@ Tests go under spec.testing in the solution YAML:
     cases:
       <test-name>:                   # lowercase with hyphens
         description: "what this tests"
-        command: [render, solution]   # or [run, resolver], [run, solution], [lint]
+        command: [render, solution]   # or [run, resolver], [run, solution], [validate]
         args: ["-o", "json"]         # extra CLI args (do NOT include -f)
         resolvers:                   # input parameters for test
           param-name: "test-value"
@@ -677,7 +677,7 @@ Available commands for testing:
 - [render, solution]  — render the solution (outputs resolver data), most common
 - [run, resolver]     — execute resolvers only
 - [run, solution]     — execute full workflow (resolvers + actions)
-- [lint]              — lint validation check
+- [validate]          — static solution validation check
 
 Assertion variables available in expressions:
 - __exitCode: CLI exit code (0 = success)

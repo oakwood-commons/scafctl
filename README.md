@@ -555,8 +555,9 @@ scafctl explain solution -f solution.yaml
 scafctl get provider
 scafctl get resolver -f solution.yaml
 
-# Lint and validate
-scafctl lint -f solution.yaml
+# Validate solutions, resolvers, schemas, and rules
+scafctl validate -f solution.yaml
+scafctl validate rules
 
 # Snapshots
 scafctl render solution -f solution.yaml --snapshot --snapshot-file baseline.json

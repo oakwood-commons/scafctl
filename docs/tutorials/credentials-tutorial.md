@@ -173,7 +173,7 @@ spec:
 ```
 
 - Resolvers marked `sensitive: true` retain their resolved string in memory so downstream steps can consume `_.auth_header`, and automatically register the derived value in the run-level redaction tracker.
-- Resolvers **not** marked `sensitive: true` have any tracked credential substrings scrubbed to `[REDACTED]` before their value is stored, and `scafctl lint` emits an `unmarked-sensitive-credential-resolver` warning.
+- Resolvers **not** marked `sensitive: true` have any tracked credential substrings scrubbed to `[REDACTED]` before their value is stored, and `scafctl validate` emits an `unmarked-sensitive-credential-resolver` warning.
 
 ---
 
@@ -202,20 +202,20 @@ scafctl enforces defense-in-depth protections whenever `scrt:` or `tkn:` is used
 
 ---
 
-## Linting Credential References
+## Validating Credential References
 
-`scafctl lint` validates credential references statically before execution:
+`scafctl validate` checks credential references statically before execution:
 
 | Rule | Severity | What it checks |
 | ---- | -------- | -------------- |
 | `invalid-credential-ref` | `error` | Rejects empty/malformed `scrt:` names, reserved `<binary>.*` internal secret prefixes, empty `tkn.handler`, invalid `tkn.minValidFor` durations, and malformed nested `scrt:`/`tkn:` objects. |
 | `unmarked-sensitive-credential-resolver` | `warning` | Flags resolvers whose inputs contain `scrt:` or `tkn:` without `sensitive: true`. |
 
-Run `scafctl lint rule <rule>` for examples and remediation steps:
+Run `scafctl validate rules <rule>` for examples and remediation steps:
 
 ```shell
-scafctl lint rule invalid-credential-ref
-scafctl lint rule unmarked-sensitive-credential-resolver
+scafctl validate rules invalid-credential-ref
+scafctl validate rules unmarked-sensitive-credential-resolver
 ```
 
 ## Related Guides

@@ -14,7 +14,7 @@ The `eval` commands are developer tools for quick iteration:
 - **`eval cel`** — Evaluate CEL expressions with inline or file-based data
 - **`eval template`** — Render Go templates against JSON/YAML data
 
-For solution file validation, use the separate **`scafctl lint`** command (covered in [Section 3](#3-validating-solution-files-with-scafctl-lint) below).
+For solution file validation, use the separate **`scafctl validate`** command (covered in [Section 3](#3-validating-solution-files-with-scafctl-validate) below).
 
 ```
 ┌──────────────┐         ┌──────────────┐         ┌──────────────┐
@@ -228,25 +228,25 @@ scafctl eval template --template-file config.tmpl `
 > [!NOTE]
 > **Tip:** Use `eval template` to preview scaffold/render actions before running the full solution workflow.
 
-## 3. Validating Solution Files with `scafctl lint`
+## 3. Validating Solution Files with `scafctl validate`
 
-While `eval cel` and `eval template` test individual expressions and templates, use the **`scafctl lint`** command to validate entire solution files against the schema and lint rules.
+While `eval cel` and `eval template` test individual expressions and templates, use the **`scafctl validate`** command to validate entire solution files against the schema and authoring rules.
 
 > [!WARNING]
-> **Note:** `scafctl lint` is a separate top-level command, not part of `eval`. It's included here because validation is a natural part of the expression development workflow.
+> **Note:** `scafctl validate` is a separate top-level command, not part of `eval`. It is included here because validation is a natural part of the expression development workflow.
 
 ### Basic Validation
 
-Check a solution file for schema errors and lint violations:
+Check a solution file for schema errors and validation findings:
 
 ```shell
-scafctl lint -f solution.yaml
+scafctl validate -f solution.yaml
 ```
 
 Get structured validation results:
 
 ```shell
-scafctl lint -f solution.yaml -o json
+scafctl validate -f solution.yaml -o json
 ```
 
 ### Filter by Severity
@@ -255,17 +255,17 @@ Only show findings at or above a minimum severity level:
 
 ```shell
 # Show only warnings and errors (skip info)
-scafctl lint -f solution.yaml --severity warning
+scafctl validate -f solution.yaml --severity warning
 ```
 
 ### Quick Validation in Scripts
 
-Use quiet mode for CI/CD pipelines — returns exit code only (0 = clean, non-zero = errors):
+Use quiet mode for CI/CD pipelines -- returns exit code only (0 = clean, non-zero = errors):
 
 {{< shell-toggle >}}
 {{< shell-pane "bash" >}}
 ```bash
-if scafctl lint -f solution.yaml -o quiet; then
+if scafctl validate -f solution.yaml -o quiet; then
   echo "Valid!"
 else
   echo "Validation failed"
@@ -275,27 +275,27 @@ fi
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
 ```powershell
-scafctl lint -f solution.yaml -o quiet
+scafctl validate -f solution.yaml -o quiet
 if ($LASTEXITCODE -eq 0) { Write-Host "Valid!" } else { Write-Host "Validation failed"; exit 1 }
 ```
 {{< /shell-pane >}}
 {{< /shell-toggle >}}
 
-### Exploring Lint Rules
+### Exploring Validation Rules
 
-List all available lint rules:
+List all available validation rules:
 
 ```shell
-scafctl lint rules
+scafctl validate rules
 ```
 
 Get a detailed explanation of a specific rule:
 
 ```shell
-scafctl lint rule <rule-id>
+scafctl validate rules <rule-id>
 ```
 
-See the [Linting Tutorial](linting-tutorial.md) for a deep dive into lint rules and custom validation workflows.
+See the [Solution Validation & Rules Tutorial](linting-tutorial.md) for a deep dive into validation rules and auto-fix workflows.
 
 ## 4. Common Workflows
 
@@ -350,12 +350,12 @@ Add to your pre-commit hooks or CI pipeline:
 {{< shell-pane "bash" >}}
 ```bash
 # Validate all solution files in a directory
-find . -name 'solution.yaml' -exec scafctl lint -f {} -o quiet \;
+scafctl validate -f . -o quiet
 ```
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
 ```powershell
-Get-ChildItem -Recurse -Filter 'solution.yaml' | ForEach-Object { scafctl lint -f $_.FullName -o quiet }
+scafctl validate -f . -o quiet
 ```
 {{< /shell-pane >}}
 {{< /shell-toggle >}}

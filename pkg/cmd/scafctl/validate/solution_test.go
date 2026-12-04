@@ -201,13 +201,14 @@ func TestCommandValidateSolution_QuietEmptyStdout(t *testing.T) {
 	p := filepath.Join(dir, "solution.yaml")
 	require.NoError(t, os.WriteFile(p, []byte(cleanSolution), 0o600))
 
-	streams, _, out := terminal.NewTestIOStreams()
+	streams, out, errOut := terminal.NewTestIOStreams()
 	cliParams := settings.NewCliParams()
 
 	cmd := CommandValidateSolution(cliParams, streams, "scafctl/validate")
 	cmd.SetArgs([]string{"-f", p, "-o", "quiet"})
 	require.NoError(t, cmd.Execute())
 	assert.Empty(t, out.String(), "quiet must produce no stdout on a clean solution")
+	assert.Empty(t, errOut.String(), "quiet must produce no stderr on a clean solution")
 }
 
 // TestCommandValidateSolution_PositionalCatalogRef verifies a positional
@@ -315,4 +316,70 @@ func TestCommandValidateSolution_UnreachableCatalogExitsCatalogError(t *testing.
 	err := cmd.Execute()
 	require.Error(t, err)
 	assert.Equal(t, exitcode.CatalogError, exitcode.GetCode(err))
+}
+
+func TestCommandValidateSolution_RepeatedExecuteResetsSliceFlags(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p1 := filepath.Join(dir, "one.yaml")
+	p2 := filepath.Join(dir, "two.yaml")
+	require.NoError(t, os.WriteFile(p1, []byte(cleanSolution), 0o600))
+	require.NoError(t, os.WriteFile(p2, []byte(cleanSolution), 0o600))
+
+	streams, out, _ := terminal.NewTestIOStreams()
+	cliParams := settings.NewCliParams()
+	cmd := CommandValidate(cliParams, streams, "scafctl")
+
+	cmd.SetArgs([]string{"-f", p1, "-o", "json"})
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, out.String(), `"file"`)
+	assert.NotContains(t, out.String(), `"totalFiles"`)
+
+	out.Reset()
+	cmd.SetArgs([]string{"-f", p2, "-o", "json"})
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, out.String(), `"file"`, "second Execute on same command must stay single-file, not accumulate -f")
+	assert.NotContains(t, out.String(), `"totalFiles"`)
+}
+
+func TestCommandValidateSolution_SeverityAndStrictValidation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "solution.yaml")
+	require.NoError(t, os.WriteFile(p, []byte(unusedResolverSolution), 0o600))
+
+	t.Run("invalid severity rejected with InvalidInput", func(t *testing.T) {
+		t.Parallel()
+		streams, _, _ := terminal.NewTestIOStreams()
+		cmd := CommandValidateSolution(settings.NewCliParams(), streams, "scafctl/validate")
+		cmd.SetArgs([]string{"-f", p, "--severity", "bogus"})
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+		assert.Contains(t, err.Error(), "invalid --severity")
+	})
+
+	t.Run("strict with severity error rejected with InvalidInput", func(t *testing.T) {
+		t.Parallel()
+		streams, _, _ := terminal.NewTestIOStreams()
+		cmd := CommandValidateSolution(settings.NewCliParams(), streams, "scafctl/validate")
+		cmd.SetArgs([]string{"-f", p, "--strict", "--severity", "error"})
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+		assert.Contains(t, err.Error(), "--strict cannot be combined with --severity error")
+	})
+
+	t.Run("mounted CommandPrefix appears in usage error hints", func(t *testing.T) {
+		t.Parallel()
+		streams, _, _ := terminal.NewTestIOStreams()
+		params := settings.NewCliParams()
+		params.BinaryName = "acme"
+		params.CommandPrefix = []string{"platform"}
+		cmd := CommandValidate(params, streams, "acme/platform")
+		cmd.SetArgs([]string{"-f", "my-app"})
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "acme platform validate my-app")
+	})
 }

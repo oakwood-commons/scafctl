@@ -92,7 +92,7 @@ func TestBuiltinTests_LintHasCommand(t *testing.T) {
 	builtins := soltesting.BuiltinTests(nil)
 	for _, b := range builtins {
 		if b.Name == "builtin:lint" {
-			assert.Equal(t, []string{"lint"}, b.Command)
+			assert.Equal(t, []string{"validate"}, b.Command)
 			return
 		}
 	}

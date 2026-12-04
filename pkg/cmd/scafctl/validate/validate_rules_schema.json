@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Scafctl Lint Rules",
-  "description": "Schema for scafctl lint rules catalog with display extensions",
+  "title": "Validation Rules",
+  "description": "Schema for validation rules catalog with display extensions",
   "type": "array",
 
   "x-kvx-icon": "📋",
-  "x-kvx-collectionTitle": "Lint Rules",
+  "x-kvx-collectionTitle": "Validation Rules",
 
   "x-kvx-list": {
     "titleField": "rule",
@@ -16,7 +16,7 @@
 
   "x-kvx-detail": {
     "titleField": "rule",
-    "hiddenFields": [],
+    "hiddenFields": ["fixable"],
     "sections": [
       {
         "title": "",
@@ -84,6 +84,11 @@
         "type": "string",
         "title": "Examples",
         "description": "Sample YAML or commands that trigger the rule"
+      },
+      "fixable": {
+        "type": "boolean",
+        "title": "Fixable",
+        "description": "Whether --fix can automatically repair findings"
       }
     }
   }

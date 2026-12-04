@@ -1,9 +1,8 @@
 // Copyright 2025-2026 Oakwood Commons
 // SPDX-License-Identifier: Apache-2.0
 
-// Package lint provides the lint command for validating solutions.
-// Rule metadata has been extracted to pkg/lint for reuse across
-// CLI, MCP, and future API layers.
+// Rule metadata lives in pkg/lint for reuse across CLI, MCP, and API layers;
+// these re-exports preserve Go API compatibility for pkg/cmd/scafctl/lint callers.
 package lint
 
 import (

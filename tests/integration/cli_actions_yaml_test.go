@@ -208,7 +208,8 @@ func TestIntegration_RepoActionsYAML_LintAndStructure(t *testing.T) {
 	require.Contains(t, sol.Spec.Workflow.Actions, "lint-solutions")
 	lintSolArgs, ok := sol.Spec.Workflow.Actions["lint-solutions"].Inputs["args"].Literal.([]any)
 	require.True(t, ok)
-	assert.Contains(t, lintSolArgs, "examples/solutions", "lint-solutions must lint examples/solutions via repeatable -f")
+	assert.Equal(t, "validate", lintSolArgs[0], "lint-solutions must invoke scafctl validate")
+	assert.Contains(t, lintSolArgs, "examples/solutions", "lint-solutions must validate examples/solutions via repeatable -f")
 	assert.Contains(t, lintSolArgs, "--exclude", "lint-solutions must filter intentional bad fixtures via --exclude")
 
 	for _, granularInt := range []string{"test-integration-api", "test-integration-cli", "test-functional"} {
@@ -459,9 +460,9 @@ func TestIntegration_RepoActionsYAML_LintAndStructure(t *testing.T) {
 		}
 	}
 
-	// Lint root actions.yaml and require zero errors and zero warnings.
-	lintStdout, lintStderr, lintCode := runScafctl(t, "lint", "-f", actionsPath, "-o", "json")
-	require.Equal(t, 0, lintCode, "linting actions.yaml failed: %s\n%s", lintStdout, lintStderr)
+	// Validate root actions.yaml and require zero errors and zero warnings.
+	lintStdout, lintStderr, lintCode := runScafctl(t, "validate", "-f", actionsPath, "-o", "json")
+	require.Equal(t, 0, lintCode, "validating actions.yaml failed: %s\n%s", lintStdout, lintStderr)
 	var lintResult struct {
 		ErrorCount int `json:"errorCount"`
 		WarnCount  int `json:"warnCount"`

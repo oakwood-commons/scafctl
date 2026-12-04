@@ -94,12 +94,12 @@ func addResolveDefaultsTest(result *ScaffoldResult) {
 	}
 }
 
-// addLintTest adds a lint test.
+// addLintTest adds a solution validation test.
 func addLintTest(result *ScaffoldResult) {
 	exitCodeZero := 0
 	result.Cases["lint"] = &TestCase{
-		Description: "Verify solution has no lint errors",
-		Command:     []string{"lint"},
+		Description: "Verify solution has no validation errors",
+		Command:     []string{"validate"},
 		Tags:        []string{"smoke", "lint"},
 		ExitCode:    &exitCodeZero,
 	}

@@ -124,7 +124,7 @@ func lintPreferParameterDefault(sol *solution.Solution, result *Result) {
 				"best-practice",
 				location,
 				fmt.Sprintf("resolver '%s' pairs 'parameter' at resolve.with[%d] with a literal 'static' fallback at resolve.with[%d]; set 'default' directly on the parameter source instead", name, i, i+1),
-				"Move the static literal 'inputs.value' into 'inputs.default' on the parameter source and remove the redundant 'static' step (or run 'lint --fix')",
+				"Move the static literal 'inputs.value' into 'inputs.default' on the parameter source and remove the redundant 'static' step (or run 'validate --fix')",
 				preferParameterDefaultRule,
 			)
 		}

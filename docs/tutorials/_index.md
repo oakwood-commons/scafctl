@@ -23,7 +23,7 @@ Step-by-step guides for learning scafctl features.
 - [Authentication Tutorial](auth-tutorial.md) — Set up authentication for your workflows
 - [Credential Injection & Redaction Tutorial](credentials-tutorial.md) -- Inject secrets (`scrt:`) and auth tokens (`tkn:`) with dry-run placeholders and automatic output scrubbing
 - [Eval Tutorial](eval-tutorial.md) — Test CEL expressions and Go templates from the CLI
-- [Linting Tutorial](linting-tutorial.md) — Validate solutions, explore lint rules, and fix issues
+- [Solution Validation & Rules Tutorial](linting-tutorial.md) -- Validate solutions, explore validation rules, and auto-fix issues
 - [Refactoring Tutorial](refactor-tutorial.md) — Rename a resolver, action, call, or function and every reference to it with `refactor rename`
 - [Language Server (LSP) Tutorial](lsp-tutorial.md) -- Run `scafctl lsp` for in-editor diagnostics
 - [CEL Expressions Tutorial](cel-tutorial.md) — Master CEL expressions and extension functions

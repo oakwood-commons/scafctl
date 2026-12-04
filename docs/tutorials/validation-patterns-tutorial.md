@@ -26,8 +26,7 @@ block-beta
 - **Schema helper tags** — provider-level input constraints (type, length, pattern, enum)
 - **Validation provider** — runtime regex and CEL-based checks on resolver values
 - **Result schemas** — JSON Schema validation of action outputs
-- **Lint rules** -- static analysis at `scafctl lint` time (the advisory subset)
-- **Validate gate** -- `scafctl validate` runs lint as a pass/fail gate for CI and pre-commit; `scafctl validate schema` checks arbitrary data against a JSON Schema
+- **Static solution validation** -- `scafctl validate` checks JSON Schema conformance, expressions, templates, dependencies, and authoring rules; `scafctl validate schema` checks arbitrary data against a JSON Schema
 
 ---
 
@@ -81,10 +80,10 @@ schema := schemahelper.ObjectSchema(
 )
 ```
 
-When a resolver passes invalid input to this provider, the lint system catches it at analysis time:
+When a resolver passes invalid input to this provider, static validation catches it at analysis time:
 
 ```shell
-scafctl lint my-solution.yaml
+scafctl validate -f my-solution.yaml
 ```
 
 ```
@@ -402,10 +401,10 @@ ERROR: action 'deploy' result does not match schema: property 'status' must be o
 
 ## 4. Lint-Time Static Validation
 
-`scafctl lint` catches issues without executing the solution:
+`scafctl validate` catches issues statically without executing the solution:
 
 ```shell
-scafctl lint my-solution.yaml
+scafctl validate -f my-solution.yaml
 ```
 
 ### Key Validation Rules
@@ -423,49 +422,48 @@ scafctl lint my-solution.yaml
 | `undefined-required-property` | error | Required property not defined in `properties` |
 
 ```shell
-# Lint with auto-fix where possible
-scafctl lint --fix my-solution.yaml
+# Auto-fix fixable findings where possible
+scafctl validate --fix -f my-solution.yaml
 
-# Lint all solutions in a directory
-scafctl lint ./solutions/
+# Validate all solutions in a directory
+scafctl validate -f ./solutions/
 ```
 
 ---
 
 ## 5. The `validate` Gate
 
-While `scafctl lint` is the **advisory** subset that reports authoring findings,
-`scafctl validate` is THE **gate** that turns those findings into a pass/fail
-result. It runs lint (which includes a JSON Schema conformance check) and exits
-non-zero when the definition is not ready -- ideal for CI pipelines and
-pre-commit checks.
+`scafctl validate` is the single check verb for solutions, resolvers, schemas,
+and validation rules. It checks JSON Schema conformance, expressions, templates,
+dependencies, and authoring rules, exiting non-zero when a definition has errors
+-- ideal for CI pipelines and pre-commit checks.
 
-### Validate a Solution
+### Validate Solutions
 
-Loads a solution and runs lint. Lint errors (including schema violations) fail;
-lint warnings are surfaced but do not fail unless `--strict` is passed.
-`--strict` also requires every official provider the solution references to be
-declared in `bundle.plugins`, as `run --strict` does:
+Errors (including schema violations) fail; warnings are surfaced by default and
+fail when `--strict` is passed. `--strict` also requires every official provider
+the solution references to be declared in `bundle.plugins`, as `run --strict`
+does:
 
 ```shell
 # Errors fail, warnings surface (exit 0 if only warnings)
-scafctl validate solution -f my-solution.yaml
+scafctl validate -f my-solution.yaml
 
 # Treat warnings as fatal and require official providers to be declared
-scafctl validate solution -f my-solution.yaml --strict
+scafctl validate -f my-solution.yaml --strict
 ```
 
-`scafctl validate resolver` behaves the same way but first executes the resolver
-phases (resolve, transform, validate) and then runs lint as part of the gate;
-`--strict` makes lint warnings fatal there too and, like `run --strict`, fails
-preparation when an official provider is not declared.
+`scafctl validate resolver` executes the resolver phases (resolve, transform,
+validate) and then validates the solution definition; `--strict` makes warnings
+fatal there too and, like `run --strict`, fails preparation when an official
+provider is not declared.
 
 ### Validate Arbitrary Data Against a JSON Schema
 
 `scafctl validate schema` validates any JSON or YAML document against a JSON
-Schema. Unlike `validate solution`, it does NOT run lint -- it checks raw data
-conformance only, so it works for config files, API payloads, or any document.
-Pass `--data -` to read the data from stdin:
+Schema. Unlike `validate solution`, it checks raw document conformance rather
+than solution rules, so it works for config files, API payloads, or any
+document. Pass `--data -` to read the data from stdin:
 
 {{< shell-toggle >}}
 {{< shell-pane "bash" >}}
