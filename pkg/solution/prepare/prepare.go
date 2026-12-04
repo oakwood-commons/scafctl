@@ -982,7 +982,7 @@ func providerPoolDeps(ctx context.Context, sol *solution.Solution, reg *provider
 }
 
 func enforceSolutionProviderPolicy(
-	ctx context.Context,
+	_ context.Context,
 	sol *solution.Solution,
 	reg *provider.Registry,
 	cfg *prepareConfig,

@@ -19501,7 +19501,6 @@ spec:
 `
 
 func TestIntegration_ProviderPolicy_CLI(t *testing.T) {
-
 	t.Run("denylist in config.yaml, env var, and CLI flag blocks exec across run commands and nested solutions while allowing non-denied providers", func(t *testing.T) {
 		xdgDir := t.TempDir()
 		cfgDir := filepath.Join(xdgDir, "scafctl")

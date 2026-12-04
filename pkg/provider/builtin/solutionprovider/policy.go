@@ -342,25 +342,28 @@ func (p *RuntimeProviderPolicy) CheckProvider(provName, source string) error {
 	}
 
 	if len(p.allowedRaw) > 0 {
-		if cat != "" {
+		switch {
+		case cat != "":
 			if !plugin.MatchesAllowedPlugins(p.allowedRaw, cat, provName) {
 				return fmt.Errorf(
 					"%w: %w: provider %q is not in the allowed provider list (%s)",
 					ErrProviderPolicy, plugin.ErrPluginNotAllowed, provName, p.cfg.EffectiveAllowedSource(),
 				)
 			}
-		} else if source == "" {
+		case source == "":
 			if !matchesAnyCatalogAllowed(p.allowedRaw, provName) {
 				return fmt.Errorf(
 					"%w: %w: provider %q is not in the allowed provider list (%s)",
 					ErrProviderPolicy, plugin.ErrPluginNotAllowed, provName, p.cfg.EffectiveAllowedSource(),
 				)
 			}
-		} else if !plugin.MatchesAllowedPlugins(p.allowedRaw, "", provName) {
-			return fmt.Errorf(
-				"%w: %w: provider %q is not in the allowed provider list (%s)",
-				ErrProviderPolicy, plugin.ErrPluginNotAllowed, provName, p.cfg.EffectiveAllowedSource(),
-			)
+		default:
+			if !plugin.MatchesAllowedPlugins(p.allowedRaw, "", provName) {
+				return fmt.Errorf(
+					"%w: %w: provider %q is not in the allowed provider list (%s)",
+					ErrProviderPolicy, plugin.ErrPluginNotAllowed, provName, p.cfg.EffectiveAllowedSource(),
+				)
+			}
 		}
 	}
 
@@ -518,25 +521,28 @@ func (p *RuntimeProviderPolicy) CheckPluginDependency(dep solution.PluginDepende
 	}
 
 	if len(p.allowedRaw) > 0 {
-		if effCat != "" {
+		switch {
+		case effCat != "":
 			if !plugin.MatchesAllowedPlugins(p.allowedRaw, effCat, artName) {
 				return fmt.Errorf(
 					"%w: %w: provider %q is not in the allowed provider list (%s)",
 					ErrProviderPolicy, plugin.ErrPluginNotAllowed, disp, p.cfg.EffectiveAllowedSource(),
 				)
 			}
-		} else if unresolvedChain {
+		case unresolvedChain:
 			if !matchesAnyCatalogAllowed(p.allowedRaw, artName) {
 				return fmt.Errorf(
 					"%w: %w: provider %q is not in the allowed provider list (%s)",
 					ErrProviderPolicy, plugin.ErrPluginNotAllowed, disp, p.cfg.EffectiveAllowedSource(),
 				)
 			}
-		} else if !plugin.MatchesAllowedPlugins(p.allowedRaw, "", artName) {
-			return fmt.Errorf(
-				"%w: %w: provider %q is not in the allowed provider list (%s)",
-				ErrProviderPolicy, plugin.ErrPluginNotAllowed, disp, p.cfg.EffectiveAllowedSource(),
-			)
+		default:
+			if !plugin.MatchesAllowedPlugins(p.allowedRaw, "", artName) {
+				return fmt.Errorf(
+					"%w: %w: provider %q is not in the allowed provider list (%s)",
+					ErrProviderPolicy, plugin.ErrPluginNotAllowed, disp, p.cfg.EffectiveAllowedSource(),
+				)
+			}
 		}
 	}
 
