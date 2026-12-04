@@ -111,7 +111,7 @@ func ContextRemoteFactory(lgr logr.Logger) RemoteFactory {
 			}
 		}
 
-		credStore, err := NewCredentialStore(lgr)
+		credStore, err := NewCredentialStoreFromContext(ctx, lgr)
 		if err != nil {
 			lgr.V(1).Info("credential store not available, using anonymous auth", "remote", remoteID, "error", err)
 		}

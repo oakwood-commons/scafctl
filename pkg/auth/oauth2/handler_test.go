@@ -31,6 +31,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 func newTestOAuthServer(t testing.TB) *httptest.Server {
@@ -5094,4 +5095,25 @@ func BenchmarkHandler_PAT_GetToken(b *testing.B) {
 	for b.Loop() {
 		_, _ = h.GetToken(ctx, auth.TokenOptions{})
 	}
+}
+
+func TestNew_DirectEmbedderFallbackUsesBinaryName(t *testing.T) {
+	zkeyring.MockInit()
+	t.Cleanup(func() { zkeyring.MockInit() })
+
+	dataHome := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dataHome)
+
+	h, err := New(config.CustomOAuth2Config{
+		Name:        "quay",
+		TokenURL:    "https://quay.io/oauth/token",
+		ClientID:    "cid",
+		DefaultFlow: "interactive",
+	}, WithBinaryName("mycli"), WithLogger(logr.Discard()))
+	require.NoError(t, err)
+	require.NoError(t, h.secretErr)
+	require.NotNil(t, h.secretStore)
+
+	_, statErr := os.Stat(filepath.Join(dataHome, "mycli", "secrets"))
+	require.NoError(t, statErr)
 }

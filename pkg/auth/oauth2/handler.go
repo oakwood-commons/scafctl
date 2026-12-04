@@ -287,7 +287,10 @@ func New(cfg config.CustomOAuth2Config, opts ...Option) (*Handler, error) {
 	}
 
 	if !h.secretStoreConfigured && h.secretStore == nil {
-		store, err := secrets.New()
+		store, err := secrets.New(
+			secrets.WithBinaryName(h.binaryName),
+			secrets.WithLogger(h.logger),
+		)
 		if err != nil {
 			h.secretErr = fmt.Errorf("failed to initialize secrets store: %w", err)
 		} else {

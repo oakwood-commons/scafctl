@@ -15,6 +15,7 @@ import (
 
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
+	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -989,4 +990,19 @@ func TestCommandStatus_ExitCode_MixedHandlers(t *testing.T) {
 		require.ErrorAs(t, err, &exitErr)
 		assert.Equal(t, exitcode.GeneralError, exitErr.Code)
 	})
+}
+
+func TestAppendRegistryCredentials_UsesBinaryName(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+
+	ns := catalog.NewNativeCredentialStoreFor("mycli", nil)
+	require.NoError(t, ns.SetCredentialWithSource("ghcr.io", "octocat", "", "", "github", "default"))
+
+	assert.Empty(t, appendRegistryCredentials("scafctl", nil))
+
+	rows := appendRegistryCredentials("mycli", nil)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "ghcr.io", rows[0]["handler"])
+	assert.Equal(t, "octocat", rows[0]["username"])
 }

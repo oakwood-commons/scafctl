@@ -24,6 +24,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 func execGitCredCmd(
@@ -351,4 +352,57 @@ func TestCommandGitCredential_StoreInitFailureReportedForStaticHostsOnly(t *test
 	require.Error(t, err)
 	assert.Empty(t, outStatic)
 	assert.Contains(t, errStatic, "initialize secrets store")
+}
+
+func TestBuildHelper_FallbackStoreHonorsBinaryNameAndRequireSecureKeyring(t *testing.T) {
+	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+	t.Cleanup(func() { zkeyring.MockInit() })
+
+	dataHome := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dataHome)
+
+	// <BINARY>_REQUIRE_SECURE_KEYRING=true fails closed when OS keyring is unavailable.
+	t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "true")
+	_, err := buildHelper(context.Background(), "mycli", nil, true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "requireSecureKeyring")
+
+	// When allowed, fallback store scopes secrets directory to binName.
+	t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "false")
+	helper, err := buildHelper(context.Background(), "mycli", nil, true)
+	require.NoError(t, err)
+	require.NotNil(t, helper)
+	_, statErr := os.Stat(filepath.Join(dataHome, "mycli", "secrets"))
+	require.NoError(t, statErr)
+
+	// Insecure context store + requireSecureKeyring=true fails closed on static host get/erase,
+	// while handler-backed github.com continues to succeed.
+	insecureStore, err := secrets.New(secrets.WithBinaryName("mycli"))
+	require.NoError(t, err)
+	t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "")
+
+	reg := auth.NewRegistry()
+	gh := auth.NewMockHandler("github")
+	gh.SetToken(&auth.Token{AccessToken: "gh-tok"})
+	require.NoError(t, reg.Register(gh))
+
+	cfg := &config.Config{}
+	cfg.Settings.RequireSecureKeyring = true
+
+	outGH, errGH, err := execGitCredCmd(t, "mycli", insecureStore, reg, cfg,
+		"protocol=https\nhost=github.com\n\n",
+		"get",
+	)
+	require.NoError(t, err, "stderr: %s", errGH)
+	assert.Contains(t, outGH, "username=x-access-token\n")
+
+	for _, verb := range []string{"get", "erase"} {
+		outStatic, errStatic, cmdErr := execGitCredCmd(t, "mycli", insecureStore, reg, cfg,
+			"protocol=https\nhost=gitea.example.com\n\n",
+			verb,
+		)
+		require.Error(t, cmdErr, "verb %s must fail closed on static host", verb)
+		assert.Empty(t, outStatic)
+		assert.Contains(t, errStatic, "requireSecureKeyring")
+	}
 }

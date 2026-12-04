@@ -177,6 +177,7 @@ func runVendorUpdate(ctx context.Context, opts *UpdateOptions) error {
 		appCfg,
 		authReg,
 		*lgr,
+		catalog.WithChainContext(ctx),
 		catalog.WithLocalCatalog(localCatalog),
 		catalog.WithoutRemoteCache(),
 	)
@@ -196,6 +197,7 @@ func runVendorUpdate(ctx context.Context, opts *UpdateOptions) error {
 		},
 		buildPluginOpts: func(pctx context.Context, pw *writer.Writer) (bundler.VendorAllPluginsOptions, error) {
 			chainOpts := []catalog.ChainCatalogOption{
+				catalog.WithChainContext(pctx),
 				catalog.WithLocalCatalog(localCatalog),
 				catalog.WithoutRemoteCache(),
 			}

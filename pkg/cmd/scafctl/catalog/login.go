@@ -17,7 +17,6 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
-	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
@@ -130,10 +129,6 @@ func CommandLogin(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 }
 
 func runCatalogLogin(ctx context.Context, opts *LoginOptions) error {
-	if opts.BinaryName == "" {
-		opts.BinaryName = settings.CliBinaryName
-	}
-
 	w := writer.FromContext(ctx)
 	if w == nil {
 		return fmt.Errorf("writer not initialized in context")
@@ -165,12 +160,11 @@ func runDirectCredentialLogin(ctx context.Context, w *writer.Writer, opts *Login
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
-	// Explicitly initialise secrets store so encryption is available.
-	var nativeStore *catalog.NativeCredentialStore
-	if ss, ssErr := secrets.New(); ssErr == nil {
-		nativeStore = catalog.NewNativeCredentialStoreWithSecretsStore(ss)
-	} else {
-		nativeStore = catalog.NewNativeCredentialStore()
+	nativeStore, err := catalog.ResolveNativeCredentialStoreForWrite(ctx, opts.BinaryName)
+	if err != nil {
+		err = fmt.Errorf("failed to initialize credential store: %w", err)
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
 
 	containerAuthFile := ""
@@ -235,7 +229,11 @@ func runAuthHandlerLogin(ctx context.Context, w *writer.Writer, opts *LoginOptio
 	// Get handler from registry
 	handler, err := auth.GetHandler(ctx, handlerName)
 	if err != nil {
-		err = fmt.Errorf("auth handler %q not available (did you run '%s auth login %s'?): %w", handlerName, opts.BinaryName, handlerName, err)
+		hintBin := strings.TrimSpace(opts.BinaryName)
+		if hintBin == "" {
+			hintBin = settings.BinaryNameFromContext(ctx)
+		}
+		err = fmt.Errorf("auth handler %q not available (did you run '%s auth login %s'?): %w", handlerName, hintBin, handlerName, err)
 		w.Errorf("%v", err)
 		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
@@ -248,12 +246,11 @@ func runAuthHandlerLogin(ctx context.Context, w *writer.Writer, opts *LoginOptio
 		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
 
-	// Explicitly initialise secrets store so encryption is available.
-	var nativeStore *catalog.NativeCredentialStore
-	if ss, ssErr := secrets.New(); ssErr == nil {
-		nativeStore = catalog.NewNativeCredentialStoreWithSecretsStore(ss)
-	} else {
-		nativeStore = catalog.NewNativeCredentialStore()
+	nativeStore, err := catalog.ResolveNativeCredentialStoreForWrite(ctx, opts.BinaryName)
+	if err != nil {
+		err = fmt.Errorf("failed to initialize credential store: %w", err)
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
 
 	containerAuthFile := ""

@@ -419,7 +419,7 @@ func tryInspectFallbackRemote(
 		return catalog.ArtifactInfo{}, false, fmt.Errorf("invalid catalog URL %q", catCfg.URL)
 	}
 
-	credStore, err := catalog.NewCredentialStore(*lgr)
+	credStore, err := catalog.NewCredentialStoreFromContext(ctx, *lgr)
 	if err != nil {
 		lgr.V(1).Info("failed to create credential store, using anonymous auth", "error", err.Error())
 	}
@@ -531,7 +531,7 @@ func runInspectRemote(ctx context.Context, opts *InspectOptions, kinds []catalog
 
 	verboseRefInfo(w, remoteRef.Name, string(ref.Kind), remoteRef.Tag)
 
-	credStore, err := catalog.NewCredentialStore(*lgr)
+	credStore, err := catalog.NewCredentialStoreFromContext(ctx, *lgr)
 	if err != nil {
 		lgr.V(1).Info("failed to create credential store, using anonymous auth", "error", err.Error())
 	}
@@ -622,7 +622,7 @@ func runInspectFromCatalog(ctx context.Context, opts *InspectOptions, kinds []ca
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
-	credStore, err := catalog.NewCredentialStore(*lgr)
+	credStore, err := catalog.NewCredentialStoreFromContext(ctx, *lgr)
 	if err != nil {
 		lgr.V(1).Info("failed to create credential store, using anonymous auth", "error", err.Error())
 	}
@@ -852,7 +852,7 @@ func runInspectReferrers(ctx context.Context, opts *InspectOptions, outputOpts *
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
-	credStore, err := catalog.NewCredentialStore(*lgr)
+	credStore, err := catalog.NewCredentialStoreFromContext(ctx, *lgr)
 	if err != nil {
 		lgr.V(1).Info("failed to create credential store, using anonymous auth", "error", err.Error())
 	}

@@ -436,7 +436,7 @@ func runListFromRemoteRef(ctx context.Context, opts *ListOptions, outputOpts *kv
 
 	verboseRefInfo(w, remoteRef.Name, string(remoteRef.Kind), remoteRef.Tag)
 
-	credStore, err := catalog.NewCredentialStore(*lgr)
+	credStore, err := catalog.NewCredentialStoreFromContext(ctx, *lgr)
 	if err != nil {
 		lgr.V(1).Info("failed to create credential store, using anonymous auth", "error", err.Error())
 	}
@@ -583,7 +583,7 @@ func listRemoteArtifacts(ctx context.Context, opts *ListOptions, kinds []catalog
 
 	registry, repository := catalog.ParseCatalogURL(catalogURL)
 
-	credStore, err := catalog.NewCredentialStore(*lgr)
+	credStore, err := catalog.NewCredentialStoreFromContext(ctx, *lgr)
 	if err != nil {
 		lgr.V(1).Info("failed to create credential store, using anonymous auth", "error", err.Error())
 	}

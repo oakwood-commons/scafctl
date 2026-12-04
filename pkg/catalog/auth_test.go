@@ -4,6 +4,7 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"os"
@@ -11,8 +12,13 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/paths"
+	"github.com/oakwood-commons/scafctl/pkg/secrets"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 func TestNewCredentialStore(t *testing.T) {
@@ -358,5 +364,229 @@ func TestCredentialStore_CredentialWithSource(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, cred.Username)
 		assert.Empty(t, source)
+	})
+}
+
+func TestNewCredentialStore_BinaryNameAndContext(t *testing.T) {
+	zkeyring.MockInit()
+	t.Cleanup(func() { zkeyring.MockInit() })
+
+	t.Setenv("SCAFCTL_REGISTRY_USERNAME", "")
+	t.Setenv("SCAFCTL_REGISTRY_PASSWORD", "")
+	t.Setenv("DOCKER_CONFIG", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+
+	t.Run("NewCredentialStoreFromContext reuses context secrets.Store and binaryName", func(t *testing.T) {
+		cfgHome := t.TempDir()
+		dataHome := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", cfgHome)
+		t.Setenv("XDG_DATA_HOME", dataHome)
+
+		mockStore := secrets.NewMockStore()
+		ctx := secrets.WithStore(context.Background(), mockStore)
+		ctx = settings.IntoContext(ctx, &settings.Run{BinaryName: "mycli"})
+
+		ns, err := ResolveNativeCredentialStoreForWrite(ctx, "mycli")
+		require.NoError(t, err)
+		require.NoError(t, ns.SetCredential("ghcr.io", "embed-user", "embed-token", ""))
+
+		cs, err := NewCredentialStoreFromContext(ctx, logr.Discard())
+		require.NoError(t, err)
+
+		cred, source, err := cs.CredentialWithSource(ctx, "ghcr.io")
+		require.NoError(t, err)
+		assert.Equal(t, "embed-user", cred.Username)
+		assert.Equal(t, "embed-token", cred.Password)
+		assert.Equal(t, "native credential store", source)
+	})
+
+	t.Run("NewCredentialStoreReadOnly scopes registries.json and secrets to binaryName without mutating AppName", func(t *testing.T) {
+		cfgHome := t.TempDir()
+		dataHome := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", cfgHome)
+		t.Setenv("XDG_DATA_HOME", dataHome)
+
+		origApp := paths.AppName()
+		ss, err := secrets.New(secrets.WithBinaryName("mycli"))
+		require.NoError(t, err)
+		ns := NewNativeCredentialStoreFor("mycli", ss)
+		require.NoError(t, ns.SetCredential("quay.io", "ro-user", "ro-pass", ""))
+
+		cs, err := NewCredentialStoreReadOnly(logr.Discard(), "mycli")
+		require.NoError(t, err)
+		assert.Equal(t, origApp, paths.AppName())
+
+		cred, err := cs.Credential(context.Background(), "quay.io")
+		require.NoError(t, err)
+		assert.Equal(t, "ro-user", cred.Username)
+		assert.Equal(t, "ro-pass", cred.Password)
+	})
+
+	t.Run("NewCredentialStoreFromContext fallback opens read-only without creating secrets dir", func(t *testing.T) {
+		cfgHome := t.TempDir()
+		dataHome := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", cfgHome)
+		t.Setenv("XDG_DATA_HOME", dataHome)
+
+		ctx := paths.WithAppName(context.Background(), "freshcli")
+		cs, err := NewCredentialStoreFromContext(ctx, logr.Discard())
+		require.NoError(t, err)
+		require.NotNil(t, cs)
+
+		_, statErr := os.Stat(filepath.Join(dataHome, "freshcli", "secrets"))
+		assert.True(t, os.IsNotExist(statErr), "read-only fallback must not create secrets directory")
+	})
+
+	t.Run("ChainBuilder and Select*RemoteCatalogsWithContext wire context secrets.Store and binaryName", func(t *testing.T) {
+		cfgHome := t.TempDir()
+		dataHome := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", cfgHome)
+		t.Setenv("XDG_DATA_HOME", dataHome)
+
+		mockStore := secrets.NewMockStore()
+		ctx := secrets.WithStore(context.Background(), mockStore)
+		ctx = settings.IntoContext(ctx, &settings.Run{BinaryName: "mycli"})
+
+		ns, err := ResolveNativeCredentialStoreForWrite(ctx, "mycli")
+		require.NoError(t, err)
+		require.NoError(t, ns.SetCredential("ghcr.io", "chain-user", "chain-token", ""))
+
+		appCfg := &config.Config{
+			Settings: config.Settings{DisableOfficialCatalog: true},
+			Catalogs: []config.CatalogConfig{
+				{Name: "corp", Type: config.CatalogTypeOCI, URL: "oci://ghcr.io/example/catalog"},
+			},
+		}
+
+		remotes, err := buildConfiguredRemoteCatalogs(ctx, true, appCfg, nil, logr.Discard(), nil, true, false, "mycli", nil)
+		require.NoError(t, err)
+		require.Len(t, remotes, 1)
+		require.NotNil(t, remotes[0].catalog.client)
+		require.NotNil(t, remotes[0].catalog.client.Credential)
+		cred, err := remotes[0].catalog.client.Credential(ctx, "ghcr.io")
+		require.NoError(t, err)
+		assert.Equal(t, "chain-user", cred.Username)
+		assert.Equal(t, "chain-token", cred.Password)
+
+		solRemotes := SelectSolutionRemoteCatalogsWithContext(ctx, appCfg, "all", nil, logr.Discard())
+		require.Len(t, solRemotes, 1)
+		solCred, err := solRemotes[0].client.Credential(ctx, "ghcr.io")
+		require.NoError(t, err)
+		assert.Equal(t, "chain-token", solCred.Password)
+
+		plugRemotes, excluded := SelectPluginRemoteCatalogsWithContext(ctx, appCfg, "all", nil, logr.Discard())
+		assert.False(t, excluded)
+		require.Len(t, plugRemotes, 1)
+		plugRemoteCat, ok := plugRemotes[0].(*RemoteCatalog)
+		require.True(t, ok)
+		plugCred, err := plugRemoteCat.client.Credential(ctx, "ghcr.io")
+		require.NoError(t, err)
+		assert.Equal(t, "chain-token", plugCred.Password)
+	})
+
+	t.Run("read-only chain with writable context secrets.Store preserves corrupt encrypted secret file", func(t *testing.T) {
+		cfgHome := t.TempDir()
+		dataHome := t.TempDir()
+		secretsDir := filepath.Join(dataHome, "mycli", "secrets")
+		t.Setenv("XDG_CONFIG_HOME", cfgHome)
+		t.Setenv("XDG_DATA_HOME", dataHome)
+		t.Setenv("MYCLI_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)))
+		t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "false")
+
+		writableStore, err := secrets.New(
+			secrets.WithBinaryName("mycli"),
+			secrets.WithSecretsDir(secretsDir),
+		)
+		require.NoError(t, err)
+
+		ctx := secrets.WithStore(context.Background(), writableStore)
+		ctx = settings.IntoContext(ctx, &settings.Run{BinaryName: "mycli"})
+
+		ns, err := ResolveNativeCredentialStoreForWrite(ctx, "mycli")
+		require.NoError(t, err)
+		require.NoError(t, ns.SetCredential("ghcr.io", "ro-user", "ro-secret", ""))
+
+		corruptPath := filepath.Join(secretsDir, "native-reg-ghcr.io.enc")
+		require.NoError(t, os.WriteFile(corruptPath, []byte("corrupt-ciphertext"), 0o600))
+
+		appCfg := &config.Config{
+			Settings: config.Settings{DisableOfficialCatalog: true},
+			Catalogs: []config.CatalogConfig{
+				{Name: "corp", Type: config.CatalogTypeOCI, URL: "oci://ghcr.io/example/catalog"},
+			},
+		}
+
+		chain, err := BuildCatalogChain(
+			appCfg,
+			nil,
+			logr.Discard(),
+			WithChainContext(ctx),
+			WithReadOnlyChain("mycli"),
+		)
+		require.NoError(t, err)
+		require.NotNil(t, chain)
+
+		remotes, err := buildConfiguredRemoteCatalogs(ctx, true, appCfg, nil, logr.Discard(), nil, true, true, "mycli", nil)
+		require.NoError(t, err)
+		require.Len(t, remotes, 1)
+		cred, err := remotes[0].catalog.client.Credential(ctx, "ghcr.io")
+		require.NoError(t, err)
+		assert.Empty(t, cred.Username)
+		assert.Empty(t, cred.Password)
+
+		_, statErr := os.Stat(corruptPath)
+		assert.NoError(t, statErr, "read-only credential lookup must not delete corrupt encrypted secret file")
+
+		// Direct NewCredentialStoreFromContext also uses a non-mutating view.
+		csFromCtx, err := NewCredentialStoreFromContext(ctx, logr.Discard())
+		require.NoError(t, err)
+		cred2, err := csFromCtx.Credential(ctx, "ghcr.io")
+		require.NoError(t, err)
+		assert.Empty(t, cred2.Password)
+		_, statErrAfter := os.Stat(corruptPath)
+		assert.NoError(t, statErrAfter, "NewCredentialStoreFromContext lookup must not delete corrupt encrypted secret file")
+	})
+
+	t.Run("WithChainBinaryName ignores mismatched auto-scoped context store and reads target binary secrets", func(t *testing.T) {
+		cfgHome := t.TempDir()
+		dataHome := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", cfgHome)
+		t.Setenv("XDG_DATA_HOME", dataHome)
+		t.Setenv("SCAFCTL_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)))
+		t.Setenv("SCAFCTL_REQUIRE_SECURE_KEYRING", "false")
+		t.Setenv("MYCLI_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{2}, 32)))
+		t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "false")
+
+		scafctlAuto, err := secrets.New(
+			secrets.WithBinaryName("scafctl"),
+			secrets.WithOrphanCleanup(true),
+			secrets.WithAutoScoped(true),
+		)
+		require.NoError(t, err)
+		scafctlNS := NewNativeCredentialStoreFor("scafctl", scafctlAuto)
+		require.NoError(t, scafctlNS.SetCredential("ghcr.io", "scafctl-user", "wrong-scafctl-secret", ""))
+
+		mycliNS, err := ResolveNativeCredentialStoreForWrite(context.Background(), "mycli")
+		require.NoError(t, err)
+		require.NoError(t, mycliNS.SetCredential("ghcr.io", "mycli-user", "mycli-encrypted-secret", ""))
+
+		ctx := settings.IntoContext(context.Background(), &settings.Run{BinaryName: "scafctl"})
+		ctx = secrets.WithStore(ctx, scafctlAuto)
+
+		appCfg := &config.Config{
+			Settings: config.Settings{DisableOfficialCatalog: true},
+			Catalogs: []config.CatalogConfig{
+				{Name: "corp", Type: config.CatalogTypeOCI, URL: "oci://ghcr.io/example/catalog"},
+			},
+		}
+
+		remotes, err := buildConfiguredRemoteCatalogs(ctx, true, appCfg, nil, logr.Discard(), nil, true, true, "mycli", nil)
+		require.NoError(t, err)
+		require.Len(t, remotes, 1)
+		cred, err := remotes[0].catalog.client.Credential(ctx, "ghcr.io")
+		require.NoError(t, err)
+		assert.Equal(t, "mycli-user", cred.Username)
+		assert.Equal(t, "mycli-encrypted-secret", cred.Password)
 	})
 }

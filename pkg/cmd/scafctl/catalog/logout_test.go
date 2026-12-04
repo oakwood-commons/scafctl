@@ -4,14 +4,17 @@
 package catalog
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 func TestCommandLogout(t *testing.T) {
@@ -161,4 +164,97 @@ func TestRunCatalogLogout_All(t *testing.T) {
 	err := cmd.Execute()
 	// May succeed or error depending on whether XDG path is writable; just verify it doesn't panic
 	_ = err
+}
+
+func TestRunCatalogLogout_UsesContextSecretStoreAndBinaryName(t *testing.T) {
+	cfgHome := t.TempDir()
+	dataHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("XDG_DATA_HOME", dataHome)
+
+	mockStore := secrets.NewMockStore()
+	ctx := secrets.WithStore(newCatalogTestCtx(t), mockStore)
+
+	cliParams := settings.NewCliParams()
+	cliParams.BinaryName = "mycli"
+
+	require.NoError(t, runCatalogLogin(ctx, &LoginOptions{
+		BinaryName: "mycli",
+		Registry:   "ghcr.io",
+		Username:   "alice",
+		Password:   "secret-1",
+	}))
+	require.NoError(t, runCatalogLogin(ctx, &LoginOptions{
+		BinaryName: "mycli",
+		Registry:   "quay.io",
+		Username:   "bob",
+		Password:   "secret-2",
+	}))
+
+	// Single-registry logout removes both mockStore secret and registries.json entry.
+	require.NoError(t, runCatalogLogout(ctx, &LogoutOptions{
+		Registry:  "ghcr.io",
+		CliParams: cliParams,
+	}))
+	_, err := mockStore.Get(ctx, "native-reg-ghcr.io")
+	assert.ErrorIs(t, err, secrets.ErrNotFound)
+
+	// --all logout removes remaining entries.
+	require.NoError(t, runCatalogLogout(ctx, &LogoutOptions{
+		All:       true,
+		CliParams: cliParams,
+	}))
+	_, err = mockStore.Get(ctx, "native-reg-quay.io")
+	assert.ErrorIs(t, err, secrets.ErrNotFound)
+
+	ns := catalog.NewNativeCredentialStoreFor("mycli", mockStore)
+	remaining, err := ns.ListCredentials()
+	require.NoError(t, err)
+	assert.Empty(t, remaining)
+}
+
+func TestRunCatalogLogout_FailClosedVsMetadataCleanup(t *testing.T) {
+	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+	t.Cleanup(func() { zkeyring.MockInit() })
+
+	cfgHome := t.TempDir()
+	dataHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("XDG_DATA_HOME", dataHome)
+	t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "false")
+
+	ctx := newCatalogTestCtx(t)
+	cliParams := settings.NewCliParams()
+	cliParams.BinaryName = "mycli"
+
+	// Store an encrypted credential for ghcr.io and a metadata-only credential for quay.io.
+	require.NoError(t, runCatalogLogin(ctx, &LoginOptions{
+		BinaryName: "mycli",
+		Registry:   "ghcr.io",
+		Username:   "alice",
+		Password:   "enc-token",
+	}))
+	plainStore := catalog.NewNativeCredentialStoreFor("mycli", nil)
+	require.NoError(t, plainStore.SetCredential("quay.io", "plain-user", "plain-pass", ""))
+
+	// Require secure keyring while OS keyring is unavailable so secrets.New fails.
+	t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "true")
+
+	// Logout targeting ghcr.io must fail closed rather than orphaning native-reg-ghcr.io.enc.
+	err := runCatalogLogout(ctx, &LogoutOptions{
+		Registry:  "ghcr.io",
+		CliParams: cliParams,
+	})
+	require.Error(t, err)
+	_, statErr := os.Stat(filepath.Join(dataHome, "mycli", "secrets", "native-reg-ghcr.io.enc"))
+	require.NoError(t, statErr)
+
+	// Logout targeting metadata-only quay.io succeeds because no native-reg-quay.io.enc exists.
+	require.NoError(t, runCatalogLogout(ctx, &LogoutOptions{
+		Registry:  "quay.io",
+		CliParams: cliParams,
+	}))
+	quayCred, getErr := plainStore.GetCredential("quay.io")
+	require.NoError(t, getErr)
+	assert.Nil(t, quayCred)
 }

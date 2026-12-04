@@ -1127,7 +1127,12 @@ func BuildPluginFetcherWithConfig(ctx context.Context, override PluginFetcherOve
 		binName = settings.BinaryNameFromContext(ctx)
 	}
 
-	var chainOpts []catalog.ChainCatalogOption
+	chainOpts := []catalog.ChainCatalogOption{
+		catalog.WithChainContext(ctx),
+	}
+	if binName != "" {
+		chainOpts = append(chainOpts, catalog.WithChainBinaryName(binName))
+	}
 	if override.ReadOnly {
 		chainOpts = append(chainOpts, catalog.WithReadOnlyChain(binName))
 	}

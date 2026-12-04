@@ -63,6 +63,8 @@ func CheckPluginPolicy(policies map[string]PluginPolicy, catalogName, pluginName
 }
 
 type ChainCatalogOptions struct {
+	ctx                  context.Context
+	hasCtx               bool
 	allowedCatalogs      map[string]bool
 	perCatalogArtifacts  map[string]PluginPolicy
 	withoutLocalBuilds   bool
@@ -76,6 +78,30 @@ type ChainCatalogOptions struct {
 }
 
 type ChainCatalogOption func(*ChainCatalogOptions)
+
+// WithChainContext attaches a request/command context to BuildCatalogChain,
+// BuildPluginFetcher, and BuildRemotePluginFetcher so remote credential
+// resolution reuses context secrets.Store (such as RootOptions.SecretStore)
+// and context-scoped binaryName / requireSecureKeyring settings.
+func WithChainContext(ctx context.Context) ChainCatalogOption {
+	return func(opt *ChainCatalogOptions) {
+		if ctx != nil {
+			opt.ctx = ctx
+			opt.hasCtx = true
+		}
+	}
+}
+
+// WithChainBinaryName scopes remote credential resolution in BuildCatalogChain,
+// BuildPluginFetcher, and BuildRemotePluginFetcher to binaryName without
+// enabling readOnly mode.
+func WithChainBinaryName(binaryName string) ChainCatalogOption {
+	return func(opt *ChainCatalogOptions) {
+		if strings.TrimSpace(binaryName) != "" {
+			opt.binaryName = binaryName
+		}
+	}
+}
 
 // WithReadOnlyChain configures BuildCatalogChain and BuildPluginFetcher to
 // avoid creating XDG catalog directories, OCI index layouts, or secrets master
@@ -221,7 +247,7 @@ func BuildCatalogChain(cfg *config.Config, authRegistry *auth.Registry, logger l
 	}
 
 	// 2-3. Embedder/user catalogs from config, then the official catalog.
-	remotes, err := buildConfiguredRemoteCatalogs(cfg, authRegistry, logger, options.allowedCatalogs, true, options.readOnly, options.binaryName, nil)
+	remotes, err := buildConfiguredRemoteCatalogs(options.ctx, options.hasCtx, cfg, authRegistry, logger, options.allowedCatalogs, true, options.readOnly, options.binaryName, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -264,7 +290,7 @@ func BuildPluginFetcher(cfg *config.Config, authRegistry *auth.Registry, logger 
 		return nil, err
 	}
 
-	remotes, err := buildConfiguredRemoteCatalogs(cfg, authRegistry, logger, options.allowedCatalogs, true, options.readOnly, options.binaryName, func(catCfg config.CatalogConfig) bool {
+	remotes, err := buildConfiguredRemoteCatalogs(options.ctx, options.hasCtx, cfg, authRegistry, logger, options.allowedCatalogs, true, options.readOnly, options.binaryName, func(catCfg config.CatalogConfig) bool {
 		return catCfg.ServesPluginKinds()
 	})
 	if err != nil {
@@ -319,7 +345,7 @@ func BuildPluginFetcher(cfg *config.Config, authRegistry *auth.Registry, logger 
 func BuildRemotePluginFetcher(cfg *config.Config, authRegistry *auth.Registry, logger logr.Logger, opts ...ChainCatalogOption) (*PluginFetcher, error) {
 	options := applyChainCatalogOptions(opts)
 
-	remotes, err := buildConfiguredRemoteCatalogs(cfg, authRegistry, logger, options.allowedCatalogs, false, options.readOnly, options.binaryName, func(catCfg config.CatalogConfig) bool {
+	remotes, err := buildConfiguredRemoteCatalogs(options.ctx, options.hasCtx, cfg, authRegistry, logger, options.allowedCatalogs, false, options.readOnly, options.binaryName, func(catCfg config.CatalogConfig) bool {
 		return catCfg.ServesPluginKinds()
 	})
 	if err != nil {
@@ -464,6 +490,8 @@ type configuredRemoteCatalog struct {
 // or rejected by filter are skipped. When strict is true a catalog that fails
 // to build is a CatalogBuildError; otherwise it is skipped.
 func buildConfiguredRemoteCatalogs(
+	ctx context.Context,
+	hasCtx bool,
 	cfg *config.Config,
 	authRegistry *auth.Registry,
 	logger logr.Logger,
@@ -482,10 +510,13 @@ func buildConfiguredRemoteCatalogs(
 		cs      *CredentialStore
 		credErr error
 	)
-	if readOnly {
+	switch {
+	case hasCtx:
+		cs, credErr = newCredentialStoreFromContext(ctx, binaryName, readOnly, logger)
+	case readOnly:
 		cs, credErr = NewCredentialStoreReadOnly(logger, binaryName)
-	} else {
-		cs, credErr = NewCredentialStore(logger)
+	default:
+		cs, credErr = newCredentialStore(logger, binaryName, false)
 	}
 	if credErr != nil {
 		logger.V(1).Info("credential store not available, remote catalogs will use anonymous auth", "error", credErr)
@@ -569,8 +600,9 @@ func artifactAllowlist(catalogName string, perCatalog map[string]PluginPolicy) (
 // This is used by operations that need to check remote registries for newer
 // versions without being shadowed by locally cached artifacts (e.g. plugin
 // update checks).
-func BuildRemoteCatalogChain(cfg *config.Config, authRegistry *auth.Registry, logger logr.Logger) (*ChainCatalog, error) {
-	remotes, err := buildConfiguredRemoteCatalogs(cfg, authRegistry, logger, nil, false, false, "", nil)
+func BuildRemoteCatalogChain(cfg *config.Config, authRegistry *auth.Registry, logger logr.Logger, opts ...ChainCatalogOption) (*ChainCatalog, error) {
+	options := applyChainCatalogOptions(opts)
+	remotes, err := buildConfiguredRemoteCatalogs(options.ctx, options.hasCtx, cfg, authRegistry, logger, options.allowedCatalogs, false, options.readOnly, options.binaryName, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -704,6 +736,30 @@ func SelectSolutionRemoteCatalogs(
 	authReg *auth.Registry,
 	logger logr.Logger,
 ) []*RemoteCatalog {
+	return selectSolutionRemoteCatalogs(context.Background(), false, cfg, catalogFilter, authReg, logger)
+}
+
+// SelectSolutionRemoteCatalogsWithContext is like SelectSolutionRemoteCatalogs
+// but resolves credentials via NewCredentialStoreFromContext(ctx, logger) so
+// context secrets.Store and binaryName are honored.
+func SelectSolutionRemoteCatalogsWithContext(
+	ctx context.Context,
+	cfg *config.Config,
+	catalogFilter string,
+	authReg *auth.Registry,
+	logger logr.Logger,
+) []*RemoteCatalog {
+	return selectSolutionRemoteCatalogs(ctx, ctx != nil, cfg, catalogFilter, authReg, logger)
+}
+
+func selectSolutionRemoteCatalogs(
+	ctx context.Context,
+	hasCtx bool,
+	cfg *config.Config,
+	catalogFilter string,
+	authReg *auth.Registry,
+	logger logr.Logger,
+) []*RemoteCatalog {
 	if cfg == nil {
 		return nil
 	}
@@ -745,7 +801,15 @@ func SelectSolutionRemoteCatalogs(
 		return nil
 	}
 
-	credStore, err := NewCredentialStore(logger)
+	var (
+		credStore *CredentialStore
+		err       error
+	)
+	if hasCtx {
+		credStore, err = NewCredentialStoreFromContext(ctx, logger)
+	} else {
+		credStore, err = NewCredentialStore(logger)
+	}
 	if err != nil {
 		logger.V(1).Info("credential store not available for remote search", "error", err)
 	}
@@ -770,6 +834,30 @@ func SelectSolutionRemoteCatalogs(
 // plugin kinds, configuredExcluded is true so callers can return an empty list
 // rather than an unknown-catalog error.
 func SelectPluginRemoteCatalogs(
+	cfg *config.Config,
+	catalogFilter string,
+	authReg *auth.Registry,
+	logger logr.Logger,
+) ([]Catalog, bool) {
+	return selectPluginRemoteCatalogs(context.Background(), false, cfg, catalogFilter, authReg, logger)
+}
+
+// SelectPluginRemoteCatalogsWithContext is like SelectPluginRemoteCatalogs but
+// resolves credentials via NewCredentialStoreFromContext(ctx, logger) so
+// context secrets.Store and binaryName are honored.
+func SelectPluginRemoteCatalogsWithContext(
+	ctx context.Context,
+	cfg *config.Config,
+	catalogFilter string,
+	authReg *auth.Registry,
+	logger logr.Logger,
+) ([]Catalog, bool) {
+	return selectPluginRemoteCatalogs(ctx, ctx != nil, cfg, catalogFilter, authReg, logger)
+}
+
+func selectPluginRemoteCatalogs(
+	ctx context.Context,
+	hasCtx bool,
 	cfg *config.Config,
 	catalogFilter string,
 	authReg *auth.Registry,
@@ -814,7 +902,15 @@ func SelectPluginRemoteCatalogs(
 		return nil, false
 	}
 
-	credStore, err := NewCredentialStore(logger)
+	var (
+		credStore *CredentialStore
+		err       error
+	)
+	if hasCtx {
+		credStore, err = NewCredentialStoreFromContext(ctx, logger)
+	} else {
+		credStore, err = NewCredentialStore(logger)
+	}
 	if err != nil {
 		logger.V(1).Info("credential store not available for remote plugin listing", "error", err)
 	}

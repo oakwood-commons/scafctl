@@ -10,7 +10,6 @@ import (
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
-	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -80,12 +79,21 @@ func runCatalogLogout(ctx context.Context, opts *LogoutOptions) error {
 		return fmt.Errorf("writer not initialized in context")
 	}
 
-	// Explicitly initialise secrets store so encrypted passwords are deleted on logout.
-	var nativeStore *catalog.NativeCredentialStore
-	if ss, ssErr := secrets.New(); ssErr == nil {
-		nativeStore = catalog.NewNativeCredentialStoreWithSecretsStore(ss)
-	} else {
-		nativeStore = catalog.NewNativeCredentialStore()
+	binName := ""
+	targetHost := ""
+	all := false
+	if opts != nil {
+		if opts.CliParams != nil {
+			binName = opts.CliParams.BinaryName
+		}
+		targetHost = opts.Registry
+		all = opts.All
+	}
+	nativeStore, err := catalog.ResolveNativeCredentialStoreForLogout(ctx, binName, targetHost, all)
+	if err != nil {
+		err = fmt.Errorf("failed to initialize credential store: %w", err)
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
 
 	if opts.All {

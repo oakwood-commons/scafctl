@@ -276,6 +276,7 @@ func ListNamesReadOnly(ctx context.Context, opts ...Option) ([]string, error)
 func WithStore(ctx context.Context, store Store) context.Context
 func FromContext(ctx context.Context) Store
 func UsableContextStore(ctx context.Context, binaryName string) Store
+func ReadOnlyView(st Store) Store
 ```
 
 ### Options
@@ -287,6 +288,8 @@ func WithKeyring(kr Keyring) Option
 func WithLogger(logger logr.Logger) Option
 func WithRequireSecureKeyring(require bool) Option
 func WithOrphanCleanup(clean bool) Option
+func WithReadOnly(readOnly bool) Option
+func WithAutoScoped(autoScoped bool) Option
 ```
 
 ### Embedder Naming Helpers

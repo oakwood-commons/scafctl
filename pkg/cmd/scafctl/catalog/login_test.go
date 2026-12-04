@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 // configureAuthRegistry registers the given mock handler in an
@@ -616,4 +618,104 @@ func TestRunAuthHandlerLogin_ExplicitScopeOverridesConfig(t *testing.T) {
 	// Explicit --scope should take precedence over config authScope
 	require.Len(t, mock.GetTokenCalls, 1)
 	assert.Equal(t, "https://custom.scope/override", mock.GetTokenCalls[0].Scope)
+}
+
+func TestRunCatalogLogin_HonorsContextSecretStoreAndBinaryName(t *testing.T) {
+	cfgHome := t.TempDir()
+	dataHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("XDG_DATA_HOME", dataHome)
+
+	t.Run("direct credentials use custom context secrets.Store and binaryName", func(t *testing.T) {
+		mockStore := secrets.NewMockStore()
+		ctx := secrets.WithStore(newCatalogTestCtx(t), mockStore)
+
+		err := runCatalogLogin(ctx, &LoginOptions{
+			BinaryName: "mycli",
+			Registry:   "ghcr.io",
+			Username:   "octocat",
+			Password:   "ghp-secret-token",
+		})
+		require.NoError(t, err)
+
+		gotSecret, err := mockStore.Get(ctx, "native-reg-ghcr.io")
+		require.NoError(t, err)
+		assert.Equal(t, "ghp-secret-token", string(gotSecret))
+
+		regPath := filepath.Join(cfgHome, "mycli", "registries.json")
+		raw, err := os.ReadFile(regPath)
+		require.NoError(t, err)
+		assert.NotContains(t, string(raw), "ghp-secret-token")
+
+		_, defaultErr := os.Stat(filepath.Join(cfgHome, "scafctl", "registries.json"))
+		assert.True(t, os.IsNotExist(defaultErr))
+	})
+
+	t.Run("auth handler bridge uses custom context secrets.Store and binaryName", func(t *testing.T) {
+		mockStore := secrets.NewMockStore()
+		ctx := secrets.WithStore(newCatalogTestCtx(t), mockStore)
+
+		mockHandler := auth.NewMockHandler("quay")
+		mockHandler.GetTokenResult = &auth.Token{
+			AccessToken: "bridged-quay-secret",
+			TokenType:   "Bearer",
+		}
+		ctx = configureAuthRegistry(ctx, t, mockHandler)
+
+		err := runCatalogLogin(ctx, &LoginOptions{
+			BinaryName:   "mycli",
+			Registry:     "quay.io",
+			AuthProvider: "quay",
+		})
+		require.NoError(t, err)
+
+		gotSecret, err := mockStore.Get(ctx, "native-reg-quay.io")
+		require.NoError(t, err)
+		assert.Equal(t, "bridged-quay-secret", string(gotSecret))
+
+		regPath := filepath.Join(cfgHome, "mycli", "registries.json")
+		raw, err := os.ReadFile(regPath)
+		require.NoError(t, err)
+		assert.NotContains(t, string(raw), "bridged-quay-secret")
+	})
+}
+
+func TestRunCatalogLogin_RequireSecureKeyringFailsClosed(t *testing.T) {
+	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+	t.Cleanup(func() { zkeyring.MockInit() })
+
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "")
+
+	cfg := &config.Config{}
+	cfg.Settings.RequireSecureKeyring = true
+	ctx := config.WithConfig(newCatalogTestCtx(t), cfg)
+
+	err := runCatalogLogin(ctx, &LoginOptions{
+		BinaryName: "mycli",
+		Registry:   "ghcr.io",
+		Username:   "octocat",
+		Password:   "should-never-hit-disk",
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "requireSecureKeyring")
+
+	_, statErr := os.Stat(filepath.Join(cfgHome, "mycli", "registries.json"))
+	assert.True(t, os.IsNotExist(statErr), "must not write plaintext credentials when requireSecureKeyring fails")
+
+	mockHandler := auth.NewMockHandler("quay")
+	mockHandler.GetTokenResult = &auth.Token{AccessToken: "bridged-token", TokenType: "Bearer"}
+	ctxBridge := configureAuthRegistry(ctx, t, mockHandler)
+
+	errBridge := runCatalogLogin(ctxBridge, &LoginOptions{
+		BinaryName:   "mycli",
+		Registry:     "quay.io",
+		AuthProvider: "quay",
+	})
+	require.Error(t, errBridge)
+	assert.Contains(t, errBridge.Error(), "requireSecureKeyring")
+	_, statErr = os.Stat(filepath.Join(cfgHome, "mycli", "registries.json"))
+	assert.True(t, os.IsNotExist(statErr))
 }

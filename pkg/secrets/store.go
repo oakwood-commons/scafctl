@@ -26,6 +26,7 @@ type store struct {
 	cleanOrphans   bool
 	readOnly       bool
 	requireSecure  bool
+	autoScoped     bool
 	explicitTarget bool
 	mu             sync.RWMutex
 }
@@ -81,7 +82,8 @@ func newStore(opts ...Option) (*store, error) {
 		cleanOrphans:   cfg.cleanOrphans && !cfg.readOnly,
 		readOnly:       cfg.readOnly,
 		requireSecure:  requireSecure,
-		explicitTarget: cfg.binaryNameExplicit || cfg.secretsDirExplicit || cfg.keyringExplicit,
+		autoScoped:     cfg.autoScoped,
+		explicitTarget: cfg.secretsDirExplicit || cfg.keyringExplicit,
 	}
 
 	// Initialize master key
@@ -198,6 +200,10 @@ func (s *store) KeyringBackend() string {
 
 // Get retrieves a secret by name.
 func (s *store) Get(ctx context.Context, name string) ([]byte, error) {
+	return s.get(ctx, name, !s.readOnly)
+}
+
+func (s *store) get(ctx context.Context, name string, deleteCorrupted bool) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -224,7 +230,7 @@ func (s *store) Get(ctx context.Context, name string) ([]byte, error) {
 		s.logger.Error(err, "failed to decrypt secret, file may be corrupted", "name", name)
 
 		// Delete corrupted file unless opened read-only
-		if !s.readOnly {
+		if deleteCorrupted {
 			if delErr := deleteSecret(s.secretsDir, name); delErr != nil {
 				s.logger.Error(delErr, "failed to delete corrupted secret file", "name", name)
 			}
@@ -498,7 +504,8 @@ func (s *store) isReadOnly() bool {
 	return s != nil && s.readOnly
 }
 
-// IsReadOnly reports whether s was opened in non-mutating diagnostic mode via WithReadOnly(true).
+// IsReadOnly reports whether s is a non-mutating read-only store (opened via
+// WithReadOnly(true) or wrapped via ReadOnlyView).
 func IsReadOnly(s Store) bool {
 	if rc, ok := s.(readOnlyChecker); ok {
 		return rc.isReadOnly()

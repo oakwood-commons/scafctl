@@ -23,7 +23,7 @@ func RemoteCatalogsFromContext(ctx context.Context, lgr logr.Logger) []Catalog {
 		return nil
 	}
 
-	credStore, credErr := NewCredentialStore(lgr)
+	credStore, credErr := NewCredentialStoreFromContext(ctx, lgr)
 	if credErr != nil {
 		lgr.V(1).Info("credential store not available for remote catalogs", "error", credErr)
 	}

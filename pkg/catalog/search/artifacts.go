@@ -284,7 +284,7 @@ func buildSearchRemoteCatalog(ctx context.Context, lgr logr.Logger, catCfg confi
 		return nil, fmt.Errorf("invalid catalog URL %q for catalog %q", catCfg.URL, catCfg.Name)
 	}
 
-	credStore, err := catalog.NewCredentialStore(lgr)
+	credStore, err := catalog.NewCredentialStoreFromContext(ctx, lgr)
 	if err != nil {
 		lgr.V(1).Info("credential store not available for catalog search", "error", err)
 	}

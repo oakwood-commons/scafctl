@@ -43,6 +43,7 @@ func (p *Packager) resolvePlugins(ctx context.Context, st *pipelineState) (bool,
 			w.WarnStderrf("%s", msg)
 		}))
 	}
+	chainOpts = append(chainOpts, catalog.WithChainContext(ctx))
 	pluginFetcher, err := catalog.BuildPluginFetcher(
 		config.FromContext(ctx),
 		auth.RegistryFromContext(ctx),
@@ -81,6 +82,7 @@ func (p *Packager) resolveCatalogDeps(ctx context.Context, st *pipelineState) (b
 		config.FromContext(ctx),
 		auth.RegistryFromContext(ctx),
 		lgr,
+		catalog.WithChainContext(ctx),
 		catalog.WithLocalCatalog(p.catalog),
 	)
 	if err != nil {

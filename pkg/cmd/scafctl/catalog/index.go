@@ -337,7 +337,7 @@ func createIndexRemoteCatalog(ctx context.Context, catalogFlag string, insecure 
 
 	registry, repository := catalog.ParseCatalogURL(catalogURL)
 
-	credStore, err := catalog.NewCredentialStore(*lgr)
+	credStore, err := catalog.NewCredentialStoreFromContext(ctx, *lgr)
 	if err != nil {
 		lgr.V(1).Info("failed to create credential store, using anonymous auth", "error", err.Error())
 	}

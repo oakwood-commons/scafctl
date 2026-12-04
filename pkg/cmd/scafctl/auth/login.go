@@ -20,7 +20,6 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/aliassave"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
-	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -487,6 +486,10 @@ func CommandLogin(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *cob
 				return nil
 			}
 
+			binName := ""
+			if cliParams != nil {
+				binName = cliParams.BinaryName
+			}
 			var lastBridgeErr error
 			for _, reg := range discovered {
 				// CLI --registry-scope overrides the config-discovered scope.
@@ -494,7 +497,7 @@ func CommandLogin(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *cob
 				if scope == "" {
 					scope = reg.Scope
 				}
-				if err := bridgeAuthToRegistryPostLogin(ctx, w, handler, reg.Host, scope, writeRegistryAuth); err != nil {
+				if err := bridgeAuthToRegistryPostLoginFor(ctx, binName, w, handler, reg.Host, scope, writeRegistryAuth); err != nil {
 					w.Warningf("Failed to bridge credentials to %s: %v", reg.Host, err)
 					lastBridgeErr = err
 				}
@@ -676,6 +679,10 @@ func parseFlow(flowStr, handlerName string) (auth.Flow, error) {
 // bridgeAuthToRegistryPostLogin bridges the authenticated handler's token
 // to OCI registry credentials and stores them in the native credential store.
 func bridgeAuthToRegistryPostLogin(ctx context.Context, w *writer.Writer, handler auth.Handler, registry, scope string, writeRegistryAuth bool) error {
+	return bridgeAuthToRegistryPostLoginFor(ctx, "", w, handler, registry, scope, writeRegistryAuth)
+}
+
+func bridgeAuthToRegistryPostLoginFor(ctx context.Context, binaryName string, w *writer.Writer, handler auth.Handler, registry, scope string, writeRegistryAuth bool) error {
 	username, password, err := catalog.BridgeAuthToRegistry(ctx, handler, registry, scope)
 	if err != nil {
 		err = fmt.Errorf("failed to bridge %s auth to registry %s: %w", handler.Name(), registry, err)
@@ -683,13 +690,11 @@ func bridgeAuthToRegistryPostLogin(ctx context.Context, w *writer.Writer, handle
 		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
 
-	// Explicitly initialise a secrets store so password encryption honours the
-	// same backend as the CLI's shared store. Errors are non-fatal.
-	var nativeStore *catalog.NativeCredentialStore
-	if ss, ssErr := secrets.New(); ssErr == nil {
-		nativeStore = catalog.NewNativeCredentialStoreWithSecretsStore(ss)
-	} else {
-		nativeStore = catalog.NewNativeCredentialStore()
+	nativeStore, err := catalog.ResolveNativeCredentialStoreForWrite(ctx, binaryName)
+	if err != nil {
+		err = fmt.Errorf("failed to initialize registry credential store: %w", err)
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
 
 	containerAuthFile := ""
