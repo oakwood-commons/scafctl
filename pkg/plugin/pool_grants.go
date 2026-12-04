@@ -57,6 +57,19 @@ func (p *Pool) spawnPermitted(dep solution.PluginDependency) error {
 	return nil
 }
 
+// cacheSpawnPermitted is spawnPermitted for the cache-only path, which matches
+// the allowlist on the plugin's local name alone. It mirrors the checks
+// ensureCacheOnly makes before it starts a process.
+func (p *Pool) cacheSpawnPermitted(dep solution.PluginDependency) error {
+	if p.opts.disableExternal {
+		return ErrExternalDisabled
+	}
+	if p.opts.allowedPlugins != nil && !p.opts.allowedPlugins[dep.LocalName()] {
+		return ErrPluginNotAllowed
+	}
+	return nil
+}
+
 // grantsDiffer reports whether the entry serving name was started with grants
 // other than dep's. It is false when the pool holds no live entry for name.
 func (p *Pool) grantsDiffer(name string, dep solution.PluginDependency) bool {
@@ -77,8 +90,10 @@ func (p *Pool) grantsDiffer(name string, dep solution.PluginDependency) bool {
 // entry is replaced when nobody else uses it (retry is true: the caller loads
 // dep again); otherwise it fails with ErrPluginGrantsConflict. The check runs
 // after loading, so a request that raced another onto the same process never
-// runs on grants it was not declared with.
-func (p *Pool) verifyGrants(dep solution.PluginDependency, release func()) (retry bool, err error) {
+// runs on grants it was not declared with. permitted is the spawn policy of the
+// path that loaded the entry: the entry is left running, and the request
+// refused, when the replacement would not be allowed to start.
+func (p *Pool) verifyGrants(dep solution.PluginDependency, release func(), permitted func(solution.PluginDependency) error) (retry bool, err error) {
 	name := dep.LocalName()
 	if !p.grantsDiffer(name, dep) {
 		return false, nil
@@ -86,8 +101,8 @@ func (p *Pool) verifyGrants(dep solution.PluginDependency, release func()) (retr
 	if release != nil {
 		release()
 	}
-	if err := p.spawnPermitted(dep); err != nil {
-		return false, notRestartableError(dep, err)
+	if pErr := permitted(dep); pErr != nil {
+		return false, notRestartableError(dep, pErr)
 	}
 	if p.EvictIfIdle(name) {
 		return true, nil
@@ -107,7 +122,7 @@ func (p *Pool) ensureGranted(ctx context.Context, dep solution.PluginDependency,
 		if acquired {
 			release = func() { p.Release(name) }
 		}
-		retry, vErr := p.verifyGrants(dep, release)
+		retry, vErr := p.verifyGrants(dep, release, p.spawnPermitted)
 		if vErr != nil {
 			return false, vErr
 		}
@@ -125,7 +140,7 @@ func (p *Pool) ensureCacheOnlyGranted(ctx context.Context, dep solution.PluginDe
 		if err != nil {
 			return release, err
 		}
-		retry, vErr := p.verifyGrants(dep, release)
+		retry, vErr := p.verifyGrants(dep, release, p.cacheSpawnPermitted)
 		if vErr != nil {
 			return nil, vErr
 		}

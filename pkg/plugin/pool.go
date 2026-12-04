@@ -658,7 +658,8 @@ func (p *Pool) spawnLocked(ctx context.Context, name string, dep solution.Plugin
 	}
 
 	// Security: reject if external plugins are disabled entirely. Pool.spawnPermitted
-	// repeats this check and the allowlist check below; keep them in step.
+	// repeats this check and the allowlist check below, and
+	// Pool.cacheSpawnPermitted repeats ensureCacheOnly's; keep them in step.
 	if p.opts.disableExternal {
 		p.mu.Unlock()
 		if replaced != nil {

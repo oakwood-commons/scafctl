@@ -205,6 +205,8 @@ func (p *Pool) ensureCacheOnly(ctx context.Context, dep solution.PluginDependenc
 			p.mu.Unlock()
 			return func() {}, nil
 		}
+		// Pool.cacheSpawnPermitted repeats the two policy checks below; keep them
+		// in step.
 		var policyErr error
 		switch {
 		case p.opts.disableExternal:
