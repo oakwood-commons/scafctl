@@ -1197,6 +1197,53 @@ spec:
 	)
 }
 
+func TestBuildUsage_WorkflowEnvActionScopedParameters(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	envRef := "targetEnv"
+	msgText := "hello"
+	cmdText := "deploy.sh"
+	sol := &solution.Solution{
+		Metadata: solution.Metadata{Name: "wf-env-usage"},
+		Spec: solution.Spec{
+			Resolvers: map[string]*resolver.Resolver{
+				"targetEnv": paramResolver("env", "staging"),
+			},
+			Workflow: &action.Workflow{
+				Env: map[string]*spec.ValueRef{
+					"DEPLOY_ENV": {Resolver: &envRef},
+				},
+				Actions: map[string]*action.Action{
+					"deploy": {
+						Provider:    "exec",
+						Description: "Deploy app",
+						Explicit:    true,
+						Inputs:      map[string]*spec.ValueRef{"command": {Literal: cmdText}},
+					},
+					"announce": {
+						Provider:    "message",
+						Description: "Print banner",
+						Explicit:    true,
+						Inputs:      map[string]*spec.ValueRef{"message": {Literal: msgText}},
+					},
+				},
+			},
+		},
+	}
+
+	usage, err := BuildUsage(ctx, sol, "actions.yaml", "scafctl")
+	require.NoError(t, err)
+	require.Len(t, usage.Actions, 2)
+
+	byName := make(map[string]ActionUsage, len(usage.Actions))
+	for _, a := range usage.Actions {
+		byName[a.Name] = a
+	}
+	assert.Empty(t, byName["announce"].Parameters, "message action does not accept workflow.env")
+	assert.Equal(t, []string{"env"}, byName["deploy"].Parameters, "exec action inherits workflow.env parameter in overview")
+}
+
 func BenchmarkBuildUsage_ScopedAction(b *testing.B) {
 	tagExpr := celexp.Expression("_.imageTag")
 	sol := &solution.Solution{

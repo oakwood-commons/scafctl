@@ -147,6 +147,9 @@ scafctl plugins install -f solution.yaml --platform linux/amd64
 
 # Use a custom cache directory
 scafctl plugins install -f solution.yaml --cache-dir /tmp/plugins
+
+# Skip catalog resolution and subprocess probing when plugins are already cached
+scafctl plugins install --if-missing exec directory env entra github
 ```
 
 This is useful for:

@@ -297,7 +297,11 @@ func Generate(ctx context.Context, sol *solution.Solution, opts Options) (*Repor
 		}
 
 		sensitive := sensitiveResolverSet(sol, opts.ResolverContext, opts.SensitiveResolvers, reg)
-		graph, err := action.BuildGraph(ctx, workflow, resolverData, nil)
+		graph, err := action.BuildGraph(ctx, workflow, resolverData, &action.BuildGraphOptions{
+			Registry:      reg,
+			Calls:         sol.Spec.Calls,
+			PluginAliases: sol.PluginAliasMap(),
+		})
 		if err != nil {
 			if len(sensitive) > 0 {
 				report.Warnings = append(report.Warnings, fmt.Sprintf("action graph build failed: %s", redact.RedactedPlaceholder))

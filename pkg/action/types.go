@@ -18,6 +18,11 @@ import (
 // It defines two sections: regular actions that execute based on dependencies,
 // and finally actions that execute after all regular actions complete.
 type Workflow struct {
+	// Env defines default environment variables inherited by workflow actions
+	// whose target provider schema accepts an object-compatible env input.
+	// Per-action and call-definition env entries override matching workflow keys.
+	Env map[string]*spec.ValueRef `json:"env,omitempty" yaml:"env,omitempty" doc:"Default environment variables inherited by actions whose provider accepts an env map"`
+
 	// Actions is a map of action definitions that execute based on their dependencies.
 	// Actions can depend on other actions and access their results via __actions.<name>.results.
 	Actions map[string]*Action `json:"actions,omitempty" yaml:"actions,omitempty" doc:"Action definitions keyed by name"`
@@ -59,6 +64,25 @@ func (w *Workflow) SectionActions(section string) map[string]*Action {
 	default:
 		return nil
 	}
+}
+
+// WorkflowHasSources reports whether any regular or finally action in w
+// declares at least one source glob pattern for fingerprint up-to-date checks.
+func WorkflowHasSources(w *Workflow) bool {
+	if w == nil {
+		return false
+	}
+	for _, act := range w.Actions {
+		if act != nil && len(act.Sources) > 0 {
+			return true
+		}
+	}
+	for _, act := range w.Finally {
+		if act != nil && len(act.Sources) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // Action represents a single action definition.
@@ -128,9 +152,12 @@ type Action struct {
 	Exclusive []string `json:"exclusive,omitempty" yaml:"exclusive,omitempty" doc:"Actions that cannot run in parallel with this action" maxItems:"100"`
 
 	// Sources declares glob patterns for input files this action depends on.
-	// When provided (and state is enabled), the action is skipped if source
+	// When provided (unless --no-state is passed), the action is skipped if source
 	// files haven't changed and generated files haven't been externally modified
-	// since the last successful run. Supported by 'run solution' and 'run action'.
+	// since the last successful run. Fingerprints are stored in configured state
+	// when a top-level state block is set, or automatically under the XDG
+	// fingerprint cache for local solution files. Supported by 'run solution'
+	// and 'run action'.
 	Sources []string `json:"sources,omitempty" yaml:"sources,omitempty" doc:"Glob patterns for input file dependencies" maxItems:"100"`
 
 	// Generates declares glob patterns for output files this action produces.

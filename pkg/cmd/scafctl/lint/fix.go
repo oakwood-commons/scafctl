@@ -49,6 +49,30 @@ func runLintFix(ctx context.Context, opts *Options) error {
 		return failFix(opts, exitcode.ValidationFailed, errors.New("--diff requires --fix or --fix-dry-run"))
 	}
 
+	targets := opts.effectiveTargets()
+	if !opts.positionalRef && pkglint.ShouldUseBatchLint(ctx, targets, opts.Exclude) {
+		expanded, expErr := pkglint.ExpandTargets(ctx, targets, opts.Exclude, opts.BinaryName)
+		if expErr != nil {
+			code := exitcode.GeneralError
+			switch {
+			case errors.Is(expErr, pkglint.ErrInvalidLintTarget):
+				code = exitcode.InvalidInput
+			case errors.Is(expErr, pkglint.ErrNoMatchedFiles), errors.Is(expErr, os.ErrNotExist):
+				code = exitcode.FileNotFound
+			}
+			return failFix(opts, code, fmt.Errorf("failed to expand lint targets: %w", expErr))
+		}
+		if !expanded.IsBatch && len(expanded.Files) == 1 {
+			opts.File = expanded.Files[0]
+			opts.Files = nil
+		} else {
+			return runLintFixBatch(ctx, opts, expanded)
+		}
+	}
+	if len(targets) == 1 && opts.File == "" {
+		opts.File = targets[0]
+	}
+
 	lgr := logger.FromContext(ctx)
 	sel, err := load.NewRouterFromContext(ctx, *lgr).Select(ctx, opts.File, nil, load.ArgsAreNames)
 	if err != nil {
@@ -84,7 +108,7 @@ func runLintFix(ctx context.Context, opts *Options) error {
 	}
 	opts.File = resolvedPath
 
-	raw, err := os.ReadFile(resolvedPath) //nolint:gosec // path resolved from user-provided solution reference
+	raw, err := fs.ReadFileConfined(resolvedPath)
 	if err != nil {
 		return failFix(opts, exitcode.FileNotFound, fmt.Errorf("failed to read %s: %w", resolvedPath, err))
 	}
@@ -234,4 +258,128 @@ func renderResidualFindings(ctx context.Context, opts *Options, content []byte, 
 func failFix(opts *Options, code int, err error) error {
 	writeError(opts, err.Error())
 	return exitcode.WithCode(err, code)
+}
+
+func runLintFixBatch(ctx context.Context, opts *Options, expanded *pkglint.ExpandedTargets) error {
+	w := writer.FromContext(ctx)
+
+	registry := getRegistry(ctx)
+	baseDir, _ := provider.GetWorkingDirectory(ctx)
+	if baseDir == "" {
+		baseDir, _ = os.Getwd()
+	}
+	write := opts.Fix && !opts.Diff
+	anyChanged := false
+	totalApplied := 0
+	totalSkipped := 0
+
+	batchResidual := &pkglint.BatchResult{
+		Files:    make([]*pkglint.BatchFileSummary, 0, len(expanded.Files)),
+		Findings: make([]*pkglint.Finding, 0),
+	}
+
+	for _, absPath := range expanded.Files {
+		disp := expanded.DisplayPaths[absPath]
+		if disp == "" {
+			disp = absPath
+		}
+		raw, readErr := fs.ReadFileConfined(absPath)
+		if readErr != nil {
+			return failFix(opts, exitcode.FileNotFound, fmt.Errorf("failed to read %s: %w", disp, readErr))
+		}
+		plan, planErr := pkglint.ComputeFixPlan(raw, absPath, registry)
+		if planErr != nil {
+			return failFix(opts, exitcode.GeneralError, fmt.Errorf("failed to compute fixes for %s: %w", disp, planErr))
+		}
+		if plan.Changed {
+			anyChanged = true
+		}
+		totalApplied += plan.AppliedCount()
+		totalSkipped += plan.SkippedCount()
+
+		if opts.Diff {
+			diff, derr := plan.UnifiedDiff(disp, raw)
+			if derr != nil {
+				return failFix(opts, exitcode.GeneralError, fmt.Errorf("failed to render diff for %s: %w", disp, derr))
+			}
+			if w != nil && diff != "" {
+				w.Plain(diff)
+			}
+			continue
+		}
+
+		if write && plan.Changed {
+			mode := os.FileMode(0o644)
+			if fi, statErr := os.Stat(absPath); statErr == nil {
+				mode = fi.Mode().Perm()
+			}
+			if werr := fs.WriteFileAtomic(absPath, plan.NewContent, mode); werr != nil {
+				return failFix(opts, exitcode.GeneralError, fmt.Errorf("failed to write %s: %w", disp, werr))
+			}
+		}
+
+		sol, loadErr := pkglint.LoadComposedFromBytes(plan.NewContent, absPath)
+		if loadErr != nil {
+			return failFix(opts, exitcode.GeneralError, fmt.Errorf("failed to re-lint fixed content in %s: %w", disp, loadErr))
+		}
+		res := pkglint.SolutionWithContext(ctx, sol, absPath, registry, opts.lintOptions(ctx)...)
+		res.File = disp
+		res = pkglint.FilterBySeverity(res, opts.Severity)
+		pkglint.NormalizeFindingSourceFiles(res.Findings, absPath, disp, baseDir)
+		findings := res.Findings
+		if findings == nil {
+			findings = []*pkglint.Finding{}
+		}
+		summary := &pkglint.BatchFileSummary{
+			File:       disp,
+			Findings:   findings,
+			ErrorCount: res.ErrorCount,
+			WarnCount:  res.WarnCount,
+			InfoCount:  res.InfoCount,
+		}
+		batchResidual.Files = append(batchResidual.Files, summary)
+		batchResidual.Findings = append(batchResidual.Findings, findings...)
+		batchResidual.TotalFiles++
+		if summary.ErrorCount > 0 {
+			batchResidual.FilesWithErrors++
+		} else {
+			batchResidual.CleanFiles++
+		}
+		batchResidual.ErrorCount += summary.ErrorCount
+		batchResidual.WarnCount += summary.WarnCount
+		batchResidual.InfoCount += summary.InfoCount
+	}
+
+	if w != nil {
+		if totalApplied == 0 && totalSkipped == 0 {
+			w.SuccessStderr("No auto-fixable findings.")
+		} else {
+			summaryVerb := "Fixed"
+			if !write {
+				summaryVerb = "Would fix"
+			}
+			w.PlainStderr(fmt.Sprintf("%s %d finding(s); %d skipped across %d file(s).", summaryVerb, totalApplied, totalSkipped, len(expanded.Files)))
+		}
+	}
+
+	if opts.Diff {
+		if anyChanged {
+			return exitcode.WithCode(errors.New("fixable findings remain; re-run with --fix to apply"), exitcode.ValidationFailed)
+		}
+		return nil
+	}
+
+	if opts.KvxOutputFlags.Output != "quiet" {
+		if renderErr := RenderBatchResult(ctx, batchResidual, opts.BinaryName+" lint", opts.IOStreams, opts.KvxOutputFlags, opts.CliParams.NoColor); renderErr != nil {
+			writeError(opts, fmt.Sprintf("failed to write output: %v", renderErr))
+			return renderErr
+		}
+	}
+	if batchResidual.ErrorCount > 0 {
+		return exitcode.WithCode(fmt.Errorf("found %d errors across %d file(s)", batchResidual.ErrorCount, batchResidual.FilesWithErrors), exitcode.ValidationFailed)
+	}
+	if !write && anyChanged {
+		return exitcode.WithCode(errors.New("fixable findings remain; re-run with --fix to apply"), exitcode.ValidationFailed)
+	}
+	return nil
 }

@@ -14,16 +14,6 @@ metadata:
     - test
     - release
 
-state:
-  enabled:
-    expr: "size(__params) == 0"
-  load:
-    provider: file
-    inputs:
-      path: .scafctl/state.json
-  save:
-    - extends: load
-
 bundle:
   plugins:
     - name: directory
@@ -413,38 +403,6 @@ spec:
               default: ""
               raw: true
 
-    pluginCacheDir:
-      description: Effective scafctl plugin cache directory across Linux, macOS, and Windows
-      type: string
-      resolve:
-        with:
-          - provider: static
-            inputs:
-              value:
-                expr: >-
-                  _.xdgCacheHome != ""
-                    ? filepath.join(_.xdgCacheHome, "scafctl", "plugins")
-                    : ((_.hostOS == "windows" && _.localAppData != "")
-                        ? filepath.join(_.localAppData, "cache", "scafctl", "plugins")
-                        : filepath.join(_.homeDir, ".cache", "scafctl", "plugins"))
-
-    missingIntegrationPlugins:
-      description: Official providers and auth handlers not yet present in pluginCacheDir
-      resolve:
-        with:
-          - provider: static
-            inputs:
-              value:
-                expr: >-
-                  ["sleep", "directory", "env", "exec", "git", "hcl", "metadata", "identity"]
-                    .filter(p, !filepath.exists(filepath.join(_.pluginCacheDir, p)))
-                  + ["entra", "gcp"]
-                    .filter(ah, !filepath.exists(filepath.join(_.pluginCacheDir, "auth-handler-" + ah)))
-                  + ((!filepath.exists(filepath.join(_.pluginCacheDir, "github")) ||
-                      !filepath.exists(filepath.join(_.pluginCacheDir, "auth-handler-github")))
-                      ? ["github"]
-                      : [])
-
     # -------------------------------------------------------------------------
     # Build Version & Git Metadata
     # -------------------------------------------------------------------------
@@ -790,6 +748,9 @@ spec:
               message: "OVSX_PAT is not set. Export an Open VSX access token before running vscode-publish."
 
   workflow:
+    env:
+      CGO_ENABLED: "0"
+      GOWORK: "off"
     actions:
       # -----------------------------------------------------------------------
       # Internal Setup & Shared Sub-Steps
@@ -821,8 +782,6 @@ spec:
         provider: exec
         inputs:
           env:
-            CGO_ENABLED: "0"
-            GOWORK: "off"
             GOBIN:
               rslvr: toolDir
           command: go
@@ -850,13 +809,11 @@ spec:
             expr: 'tool.pkg + "\n"'
 
       plugins-warm:
-        description: Pre-warm official provider plugins required by integration tests
+        description: Pre-warm official provider and auth-handler plugins required by integration tests
         explicit: true
         internal: true
         dependsOn:
           - build
-        when:
-          expr: "size(_.missingIntegrationPlugins) > 0"
         timeout: 15m
         provider: exec
         inputs:
@@ -865,7 +822,20 @@ spec:
               rslvr: scafctlBin
           command: '"$SCAFCTL_BIN"'
           args:
-            expr: '["plugins", "install"] + _.missingIntegrationPlugins'
+            - plugins
+            - install
+            - --if-missing
+            - sleep
+            - directory
+            - env
+            - exec
+            - git
+            - hcl
+            - metadata
+            - identity
+            - entra
+            - gcp
+            - github
 
       # -----------------------------------------------------------------------
       # Build & Clean
@@ -889,8 +859,6 @@ spec:
         provider: exec
         inputs:
           env:
-            CGO_ENABLED: "0"
-            GOWORK: "off"
             GOOS:
               rslvr: targetGOOS
             GOARCH:
@@ -956,8 +924,6 @@ spec:
         timeout: 15m
         provider: exec
         inputs:
-          env:
-            GOWORK: "off"
           command: go
           args:
             - clean
@@ -1021,8 +987,6 @@ spec:
           - format-fumpt
         provider: exec
         inputs:
-          env:
-            GOWORK: "off"
           command: go
           args:
             - mod
@@ -1070,8 +1034,6 @@ spec:
         internal: true
         provider: exec
         inputs:
-          env:
-            GOWORK: "off"
           command: go
           args:
             - mod
@@ -1107,8 +1069,6 @@ spec:
           env:
             PATH:
               rslvr: toolPath
-            CGO_ENABLED: "0"
-            GOWORK: "off"
             GOLANGCI_LINT_CACHE:
               rslvr: golangciLintCache
           command: golangci-lint
@@ -1133,7 +1093,6 @@ spec:
           env:
             PATH:
               rslvr: toolPath
-            CGO_ENABLED: "0"
             GOWORK:
               rslvr: e2eGoWork
             GOLANGCI_LINT_CACHE:
@@ -1160,8 +1119,6 @@ spec:
           env:
             PATH:
               rslvr: toolPath
-            CGO_ENABLED: "0"
-            GOWORK: "off"
             GOLANGCI_LINT_CACHE:
               rslvr: golangciLintCache
             BASE_REF:
@@ -1267,7 +1224,6 @@ spec:
           env:
             PATH:
               rslvr: toolPath
-            CGO_ENABLED: "0"
             GOWORK:
               rslvr: e2eGoWork
             GOLANGCI_LINT_CACHE:
@@ -1373,8 +1329,6 @@ spec:
           env:
             PATH:
               rslvr: toolPath
-            CGO_ENABLED: "0"
-            GOWORK: "off"
             GOLANGCI_LINT_CACHE:
               rslvr: golangciLintCache
           command: golangci-lint
@@ -1400,7 +1354,6 @@ spec:
           env:
             PATH:
               rslvr: toolPath
-            CGO_ENABLED: "0"
             GOWORK:
               rslvr: e2eGoWork
             GOLANGCI_LINT_CACHE:
@@ -1428,53 +1381,52 @@ spec:
           env:
             SCAFCTL_BIN:
               rslvr: scafctlBin
-          command: |
-            set -e
-            EXCLUDE="bad-solution-yaml/|edge-cases/invalid-|edge-cases/null-resolver/|lint-schema/unknown-field/|lint-schema/unknown-nested-field/|lint-schema/unknown-field.yaml|lint-tmpl-underscore/|lint-stress-test/|lint-resolver-cycle/|lint-missing-template-dependency/|lint-template-nonstandard-ext/|lint-undefined-dependency/|lint-unknown-resolver-reference/|lint-resolve-foreach-missing-in/|lint-undeclared-external-providers/|compose-demo/workflow|compose-demo/resolvers|compose-fidelity/workflow|compose-fidelity/resolvers|compose-fidelity/golden.effective|state/github-state"
-
-            TMP_LIST="$(mktemp)"
-            trap 'rm -f "$TMP_LIST"' EXIT
-            {
-              printf '%s\n' "actions.yaml"
-              find examples/solutions -name '*.yaml' | sort
-              find tests/integration/solutions -name 'solution.yaml' | sort
-            } > "$TMP_LIST"
-
-            TOTAL=0
-            PASSED=0
-            FAILED=0
-            SKIPPED=0
-
-            while IFS= read -r file; do
-              [ -n "$file" ] || continue
-              TOTAL=$((TOTAL + 1))
-              file_norm="$(printf '%s\n' "$file" | tr '\\' '/')"
-              if printf '%s\n' "$file_norm" | grep -qE "$EXCLUDE"; then
-                SKIPPED=$((SKIPPED + 1))
-                continue
-              fi
-              if "$SCAFCTL_BIN" lint -f "$file" --no-color -o quiet >/dev/null 2>&1; then
-                PASSED=$((PASSED + 1))
-              else
-                echo "  FAIL: $file"
-                FAILED=$((FAILED + 1))
-              fi
-            done < "$TMP_LIST"
-
-            echo ""
-            echo "=== Lint Solutions Summary ==="
-            echo "  Total:   $TOTAL"
-            echo "  Passed:  $PASSED"
-            echo "  Failed:  $FAILED"
-            echo "  Skipped: $SKIPPED (intentionally invalid)"
-
-            if [ "$FAILED" -gt 0 ]; then
-              echo ""
-              echo "FAIL: $FAILED solution(s) failed lint"
-              exit 1
-            fi
-            echo ""
-            echo "All solution files passed lint."
+          command: '"$SCAFCTL_BIN"'
+          args:
+            - lint
+            - --no-color
+            - --severity
+            - error
+            - -f
+            - actions.yaml
+            - -f
+            - examples/solutions
+            - -f
+            - tests/integration/solutions/**/solution.yaml
+            - --exclude
+            - "**/bad-solution-yaml/**"
+            - --exclude
+            - "**/edge-cases/invalid-*/**"
+            - --exclude
+            - "**/edge-cases/null-resolver/**"
+            - --exclude
+            - "**/lint-schema/unknown-field/**"
+            - --exclude
+            - "**/lint-schema/unknown-nested-field/**"
+            - --exclude
+            - "**/lint-schema/unknown-field.yaml"
+            - --exclude
+            - "**/lint-tmpl-underscore/**"
+            - --exclude
+            - "**/lint-stress-test/**"
+            - --exclude
+            - "**/lint-resolver-cycle/**"
+            - --exclude
+            - "**/lint-missing-template-dependency/**"
+            - --exclude
+            - "**/lint-template-nonstandard-ext/**"
+            - --exclude
+            - "**/lint-undefined-dependency/**"
+            - --exclude
+            - "**/lint-unknown-resolver-reference/**"
+            - --exclude
+            - "**/lint-resolve-foreach-missing-in/**"
+            - --exclude
+            - "**/lint-undeclared-external-providers/**"
+            - --exclude
+            - examples/solutions/compose-fidelity/golden.effective.yaml
+            - --exclude
+            - examples/solutions/state/github-state.yaml
 
       vulncheck:
         description: Check Go dependencies for known vulnerabilities using pinned govulncheck
@@ -1487,7 +1439,6 @@ spec:
           env:
             PATH:
               rslvr: toolPath
-            GOWORK: "off"
           command: govulncheck
           args:
             - ./...
@@ -1498,8 +1449,6 @@ spec:
         internal: true
         provider: exec
         inputs:
-          env:
-            GOWORK: "off"
           command: go
           args:
             - mod
@@ -1514,8 +1463,6 @@ spec:
         timeout: 15m
         provider: exec
         inputs:
-          env:
-            GOWORK: "off"
           command: |
             set -e
             if command -v gosec >/dev/null 2>&1; then
@@ -1537,9 +1484,9 @@ spec:
             set -e
             TMP_XDG="$(mktemp -d)"
             trap 'rm -rf "$TMP_XDG"' EXIT
-            PKGS="$(GOWORK=off go list ./... | grep -v '/tests/')"
+            PKGS="$(go list ./... | grep -v '/tests/')"
             XDG_DATA_HOME="$TMP_XDG/.local/share" XDG_CONFIG_HOME="$TMP_XDG/.config" \
-              CGO_ENABLED=0 GOWORK=off go test -count=1 -shuffle=on -timeout 10m $PKGS
+              go test -count=1 -shuffle=on -timeout 10m $PKGS
 
       ensure-cover-dir:
         description: Ensure .cache/cover directory exists before unit coverage runs
@@ -1565,9 +1512,9 @@ spec:
             set -e
             TMP_XDG="$(mktemp -d)"
             trap 'rm -rf "$TMP_XDG"' EXIT
-            PKGS="$(GOWORK=off go list ./... | grep -v '/tests/')"
+            PKGS="$(go list ./... | grep -v '/tests/')"
             XDG_DATA_HOME="$TMP_XDG/.local/share" XDG_CONFIG_HOME="$TMP_XDG/.config" \
-              CGO_ENABLED=0 GOWORK=off go test -count=1 -shuffle=on -timeout 10m \
+              go test -count=1 -shuffle=on -timeout 10m \
               -coverprofile=.cache/cover/coverage.txt -covermode=atomic $PKGS
 
       test-race:
@@ -1576,13 +1523,15 @@ spec:
         timeout: 25m
         provider: exec
         inputs:
+          env:
+            CGO_ENABLED: "1"
           command: |
             set -e
             TMP_XDG="$(mktemp -d)"
             trap 'rm -rf "$TMP_XDG"' EXIT
-            PKGS="$(GOWORK=off go list ./... | grep -v '/tests/')"
+            PKGS="$(go list ./... | grep -v '/tests/')"
             XDG_DATA_HOME="$TMP_XDG/.local/share" XDG_CONFIG_HOME="$TMP_XDG/.config" \
-              CGO_ENABLED=1 GOWORK=off go test -count=1 -race -shuffle=on -timeout 15m $PKGS
+              go test -count=1 -race -shuffle=on -timeout 15m $PKGS
 
       test-integration-api:
         description: Run API integration tests (with -race when a C toolchain is available)
@@ -1594,7 +1543,6 @@ spec:
         provider: exec
         inputs:
           env:
-            GOWORK: "off"
             SCAFCTL_SECRET_KEY:
               rslvr: scafctlSecretKey
           command: |
@@ -1617,8 +1565,6 @@ spec:
         provider: exec
         inputs:
           env:
-            CGO_ENABLED: "0"
-            GOWORK: "off"
             SCAFCTL_SECRET_KEY:
               rslvr: scafctlSecretKey
           command: go
@@ -1709,8 +1655,6 @@ spec:
         provider: exec
         inputs:
           env:
-            CGO_ENABLED: "0"
-            GOWORK: "off"
             GOOS:
               expr: "target.goos"
             GOARCH:
@@ -1726,9 +1670,6 @@ spec:
         timeout: 35m
         provider: exec
         inputs:
-          env:
-            CGO_ENABLED: "0"
-            GOWORK: "off"
           command: go
           args:
             - test
@@ -1792,9 +1733,6 @@ spec:
         provider: exec
         inputs:
           workingDir: scripts
-          env:
-            CGO_ENABLED: "0"
-            GOWORK: "off"
           command: go
           args:
             - build
@@ -1946,8 +1884,6 @@ spec:
         timeout: 60m
         provider: exec
         inputs:
-          env:
-            GOWORK: "off"
           command: go
           args:
             - run

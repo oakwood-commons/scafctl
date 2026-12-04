@@ -9,7 +9,10 @@ package lint
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
+	"os"
+	"slices"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -38,9 +41,11 @@ var lintSchemaJSON []byte
 // Type aliases re-exporting from pkg/lint for backward compatibility.
 // Callers that import this package continue to work without modification.
 type (
-	SeverityLevel = pkglint.SeverityLevel
-	Finding       = pkglint.Finding
-	Result        = pkglint.Result
+	SeverityLevel    = pkglint.SeverityLevel
+	Finding          = pkglint.Finding
+	Result           = pkglint.Result
+	BatchResult      = pkglint.BatchResult
+	BatchFileSummary = pkglint.BatchFileSummary
 )
 
 // Severity constant re-exports.
@@ -70,6 +75,8 @@ func FilterBySeverity(result *Result, minSeverity string) *Result {
 type Options struct {
 	BinaryName     string
 	File           string
+	Files          []string
+	Exclude        []string
 	Severity       string
 	Fix            bool
 	FixDryRun      bool
@@ -78,6 +85,26 @@ type Options struct {
 	KvxOutputFlags flags.KvxOutputFlags
 	CliParams      *settings.Run
 	IOStreams      *terminal.IOStreams
+	positionalRef  bool
+}
+
+func (o *Options) effectiveTargets() []string {
+	if len(o.Files) > 0 {
+		out := make([]string, 0, len(o.Files)+1)
+		if o.File != "" {
+			out = append(out, o.File)
+		}
+		for _, f := range o.Files {
+			if f != o.File {
+				out = append(out, f)
+			}
+		}
+		return out
+	}
+	if o.File != "" {
+		return []string{o.File}
+	}
+	return nil
 }
 
 // lintOptions returns the lint options the command flags select.
@@ -136,6 +163,9 @@ func CommandLint(cliParams *settings.Run, ioStreams *terminal.IOStreams, path st
 
 			# Preview the fixes as a unified diff without writing
 			scafctl lint -f ./solution.yaml --fix-dry-run --diff
+
+			# Lint multiple files, directories, and globs while excluding fixtures
+			scafctl lint -f actions.yaml -f examples/solutions -f "tests/**/*.yaml" --exclude "**/bad-*/**"
 
 			# Require official providers to be declared, as 'run --strict' does
 			scafctl lint -f ./solution.yaml --strict
@@ -203,7 +233,8 @@ func CommandLintSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams,
 }
 
 func registerLintFlags(cmd *cobra.Command, options *Options) {
-	cmd.Flags().StringVarP(&options.File, "file", "f", "", "Solution file path (auto-discovered if not provided, use '-' for stdin)")
+	cmd.Flags().StringArrayVarP(&options.Files, "file", "f", nil, "Solution file, directory, or glob path (repeatable; auto-discovered if not provided, use '-' for stdin)")
+	cmd.Flags().StringArrayVar(&options.Exclude, "exclude", nil, "Glob pattern to exclude when expanding targets (repeatable)")
 	cmd.Flags().StringVar(&options.Severity, "severity", "info", "Minimum severity to report: error, warning, info")
 	cmd.Flags().BoolVar(&options.Fix, "fix", false, "Automatically fix fixable findings (e.g. rename hyphenated resolvers to camelCase) and write the result")
 	cmd.Flags().BoolVar(&options.FixDryRun, "fix-dry-run", false, "Report which findings would be fixed without writing any changes")
@@ -214,6 +245,7 @@ func registerLintFlags(cmd *cobra.Command, options *Options) {
 
 func newLintPreRunE(options *Options, cliParams *settings.Run, ioStreams *terminal.IOStreams, subcmd string) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
+		options.positionalRef = false
 		fail := func(err error) error {
 			var w *writer.Writer
 			if cmd != nil && cmd.Context() != nil {
@@ -232,14 +264,38 @@ func newLintPreRunE(options *Options, cliParams *settings.Run, ioStreams *termin
 			bin = cliParams.BinaryName
 		}
 		cmdUsage := bin + " " + subcmd
-		if _, err := source.ValidateFileFlagPositional(options.File, cmdUsage); err != nil {
-			return fail(err)
+		ctx := context.Background()
+		if cmd != nil && cmd.Context() != nil {
+			ctx = cmd.Context()
+		}
+		targets := options.effectiveTargets()
+		if len(options.Exclude) > 0 {
+			switch {
+			case len(args) > 0:
+				return fail(fmt.Errorf("--exclude cannot be combined with a positional catalog or remote reference; pass local files, directories, or globs via -f/--file"))
+			case len(targets) == 0:
+				return fail(fmt.Errorf("--exclude requires at least one -f/--file target (directory, glob, or file list)"))
+			case slices.Contains(targets, "-"):
+				return fail(fmt.Errorf("--exclude cannot be combined with stdin ('-')"))
+			}
+		}
+		for _, t := range targets {
+			if err := pkglint.ValidateLintFileTarget(ctx, t, cmdUsage); err != nil {
+				return fail(err)
+			}
 		}
 		if len(args) > 0 {
-			if _, err := source.ValidatePositionalRef(args[0], options.File, cmdUsage); err != nil {
+			firstFileFlag := ""
+			if len(targets) > 0 {
+				firstFileFlag = targets[0]
+			}
+			if _, err := source.ValidatePositionalRef(args[0], firstFileFlag, cmdUsage); err != nil {
 				return fail(err)
 			}
 			options.File = args[0]
+			options.positionalRef = true
+		} else if len(targets) == 1 {
+			options.File = targets[0]
 		}
 		return nil
 	}
@@ -283,6 +339,49 @@ func runLint(ctx context.Context, opts *Options) error {
 	}
 
 	lgr := logger.FromContext(ctx)
+	targets := opts.effectiveTargets()
+
+	if !opts.positionalRef && pkglint.ShouldUseBatchLint(ctx, targets, opts.Exclude) {
+		expanded, err := pkglint.ExpandTargets(ctx, targets, opts.Exclude, opts.BinaryName)
+		if err != nil {
+			code := exitcode.GeneralError
+			switch {
+			case errors.Is(err, pkglint.ErrInvalidLintTarget):
+				code = exitcode.InvalidInput
+			case errors.Is(err, pkglint.ErrNoMatchedFiles), errors.Is(err, os.ErrNotExist):
+				code = exitcode.FileNotFound
+			}
+			writeError(opts, fmt.Sprintf("failed to expand lint targets: %v", err))
+			return exitcode.WithCode(err, code)
+		}
+
+		// A single explicit local file combined with a non-matching --exclude
+		// preserves the single-file Result contract while keeping the absolute
+		// expanded path so --cwd template and test-fixture checks resolve accurately.
+		if !expanded.IsBatch && len(expanded.Files) == 1 {
+			opts.File = expanded.Files[0]
+			opts.Files = nil
+		} else {
+			registry := getRegistry(ctx)
+			batch := pkglint.Batch(ctx, expanded, opts.Severity, registry, opts.lintOptions(ctx)...)
+			if opts.KvxOutputFlags.Output == "quiet" {
+				if batch.ErrorCount > 0 {
+					return exitcode.WithCode(fmt.Errorf("found %d errors across %d file(s)", batch.ErrorCount, batch.FilesWithErrors), exitcode.ValidationFailed)
+				}
+				return nil
+			}
+			if renderErr := RenderBatchResult(ctx, batch, opts.BinaryName+" lint", opts.IOStreams, opts.KvxOutputFlags, opts.CliParams.NoColor); renderErr != nil {
+				writeError(opts, fmt.Sprintf("failed to write output: %v", renderErr))
+				return renderErr
+			}
+			if batch.ErrorCount > 0 {
+				return exitcode.WithCode(fmt.Errorf("found %d errors across %d file(s)", batch.ErrorCount, batch.FilesWithErrors), exitcode.ValidationFailed)
+			}
+			return nil
+		}
+	} else if len(targets) == 1 && opts.File == "" {
+		opts.File = targets[0]
+	}
 
 	// Source: -f (or positional arg, copied into opts.File) > auto-discover.
 	c, err := source.Classify(opts.File)
@@ -404,6 +503,90 @@ func RenderResult(
 	}
 
 	return nil
+}
+
+// RenderBatchResult renders aggregated multi-file lint results.
+func RenderBatchResult(
+	ctx context.Context,
+	batch *BatchResult,
+	appName string,
+	ioStreams *terminal.IOStreams,
+	outputFlags flags.KvxOutputFlags,
+	noColor bool,
+) error {
+	if batch == nil || outputFlags.Output == "quiet" {
+		return nil
+	}
+
+	kvxOpts := flags.ToKvxOutputOptions(&outputFlags,
+		kvx.WithIOStreams(ioStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(noColor),
+		kvx.WithOutputAppName(appName),
+		kvx.WithOutputDisplaySchemaJSON(lintSchemaJSON),
+		kvx.WithOutputColumnHints(batchFindingsColumnHints()),
+		kvx.WithOutputColumnOrder([]string{"sourceFile", "severity", "ruleName", "location", "message"}),
+	)
+
+	var outputData any = batch
+	if !kvx.IsStructuredFormat(kvxOpts.Format) && outputFlags.Expression == "" {
+		w := writer.FromContext(ctx)
+		if len(batch.Findings) == 0 {
+			if w != nil {
+				w.Successf("No lint issues found across %d file(s).", batch.TotalFiles)
+			}
+			return nil
+		}
+		if outputFlags.Interactive {
+			outputData = batch.Findings
+		} else {
+			outputData = projectBatchFindings(batch.Findings)
+		}
+		if err := kvxOpts.Write(outputData); err != nil {
+			return exitcode.WithCode(err, exitcode.GeneralError)
+		}
+		if w != nil {
+			w.PlainStderr(fmt.Sprintf(
+				"Linted %d file(s): %d clean, %d with errors (%d error(s), %d warning(s), %d info).",
+				batch.TotalFiles, batch.CleanFiles, batch.FilesWithErrors,
+				batch.ErrorCount, batch.WarnCount, batch.InfoCount,
+			))
+		}
+		return nil
+	}
+
+	if err := kvxOpts.Write(outputData); err != nil {
+		return exitcode.WithCode(err, exitcode.GeneralError)
+	}
+	return nil
+}
+
+func batchFindingsColumnHints() map[string]tui.ColumnHint {
+	return map[string]tui.ColumnHint{
+		"sourceFile": {MaxWidth: 32, DisplayName: "File"},
+		"severity":   {MaxWidth: 8, DisplayName: "Severity"},
+		"ruleName":   {MaxWidth: maxRuleWidth, DisplayName: "Rule"},
+		"location":   {MaxWidth: maxLocationWidth, DisplayName: "Location"},
+		"message":    {DisplayName: "Message", Flex: true},
+		"category":   {Hidden: true},
+		"suggestion": {Hidden: true},
+		"line":       {Hidden: true},
+		"column":     {Hidden: true},
+	}
+}
+
+func projectBatchFindings(findings []*pkglint.Finding) []any {
+	rows := make([]any, len(findings))
+	for i, f := range findings {
+		rows[i] = map[string]any{
+			"sourceFile": f.SourceFile,
+			"severity":   string(f.Severity),
+			"ruleName":   f.RuleName,
+			"location":   f.Location,
+			"message":    f.Message,
+		}
+	}
+	return rows
 }
 
 // projectFindings converts findings to maps with only the four table-visible

@@ -1280,6 +1280,17 @@ func mergeInMemoryComposePart(dst *solution.Solution, part *inMemoryComposePart,
 		if dst.Spec.Workflow == nil {
 			dst.Spec.Workflow = &action.Workflow{}
 		}
+		if len(part.Spec.Workflow.Env) > 0 {
+			if dst.Spec.Workflow.Env == nil {
+				dst.Spec.Workflow.Env = make(map[string]*spec.ValueRef, len(part.Spec.Workflow.Env))
+			}
+			for key, val := range part.Spec.Workflow.Env {
+				if _, exists := dst.Spec.Workflow.Env[key]; exists {
+					return fmt.Errorf("duplicate workflow.env key %q in composed file %s", key, sourceFile)
+				}
+				dst.Spec.Workflow.Env[key] = val
+			}
+		}
 		if len(part.Spec.Workflow.Actions) > 0 {
 			if dst.Spec.Workflow.Actions == nil {
 				dst.Spec.Workflow.Actions = make(map[string]*action.Action, len(part.Spec.Workflow.Actions))

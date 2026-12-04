@@ -10,6 +10,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
+	"sync"
 
 	"github.com/oakwood-commons/scafctl/pkg/state"
 )
@@ -81,13 +83,37 @@ type Result struct {
 
 // Checker evaluates whether an action's sources/generates have changed since the last run.
 type Checker struct {
+	mu        sync.RWMutex
 	stateData *state.Data
+	recorded  map[string]bool
 }
 
 // NewChecker creates a fingerprint checker backed by the given state data.
 // If stateData is nil, all checks will report stale (first-run behavior).
 func NewChecker(stateData *state.Data) *Checker {
-	return &Checker{stateData: stateData}
+	return &Checker{
+		stateData: stateData,
+		recorded:  make(map[string]bool),
+	}
+}
+
+// RecordedActions returns the sorted list of action names recorded via Record
+// on this Checker instance.
+func (c *Checker) RecordedActions() []string {
+	if c == nil {
+		return nil
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if len(c.recorded) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(c.recorded))
+	for name := range c.recorded {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // CheckFiles performs Phase 1 of the two-phase fingerprint check: it compares
@@ -133,7 +159,9 @@ func (c *Checker) CheckFiles(_ context.Context, actionName string, sources, gene
 	}
 
 	// Load previous sources hash from state
+	c.mu.RLock()
 	result.PreviousHash = LoadSourcesHash(c.stateData, actionName)
+	c.mu.RUnlock()
 
 	// First run: no previous hash
 	if result.PreviousHash == "" {
@@ -166,7 +194,9 @@ func (c *Checker) CheckFiles(_ context.Context, actionName string, sources, gene
 		result.GeneratesHash = genReport.Hash
 
 		// Load previous generates hash
+		c.mu.RLock()
 		result.PreviousGeneratesHash = LoadGeneratesHash(c.stateData, actionName)
+		c.mu.RUnlock()
 
 		// No previous generates hash (first run with generates)
 		if result.PreviousGeneratesHash == "" {
@@ -203,7 +233,9 @@ func (c *Checker) CheckInputs(_ context.Context, actionName string, resolvedInpu
 	result.InputsHash = inputsHash
 
 	// Load previous inputs hash from state
+	c.mu.RLock()
 	result.PreviousInputsHash = LoadInputsHash(c.stateData, actionName)
+	c.mu.RUnlock()
 
 	// Both empty means no inputs were ever involved -- up-to-date
 	if inputsHash == "" && result.PreviousInputsHash == "" {
@@ -294,7 +326,16 @@ func (c *Checker) Record(_ context.Context, actionName string, sources, generate
 		}
 	}
 
+	c.mu.Lock()
+	if c.stateData == nil {
+		c.stateData = state.NewData()
+	}
 	SaveHashes(c.stateData, actionName, sourcesHash, generatesHash, inputsHash)
+	if c.recorded == nil {
+		c.recorded = make(map[string]bool)
+	}
+	c.recorded[actionName] = true
+	c.mu.Unlock()
 	return nil
 }
 

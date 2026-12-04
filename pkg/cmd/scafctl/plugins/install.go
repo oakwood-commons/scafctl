@@ -47,6 +47,7 @@ type InstallOptions struct {
 	Platform   string
 	CacheDir   string
 	NoCache    bool
+	IfMissing  bool
 	Kind       string
 	Version    string
 	PreRelease bool
@@ -93,6 +94,9 @@ func CommandInstall(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 			  # Install a pre-release version matching a constraint
 			  scafctl plugins install exec --version ">=0.3.0" --pre-release
 
+			  # Install multiple plugins only if missing from local cache (no network when warm)
+			  scafctl plugins install --if-missing entra exec env
+
 			  # Bypass the local cache and re-fetch from the catalog
 			  scafctl plugins install entra --no-cache
 
@@ -129,6 +133,7 @@ func CommandInstall(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 	cmd.Flags().StringVar(&opts.Platform, "platform", "", "Target platform (default: current, e.g., linux/amd64)")
 	cmd.Flags().StringVar(&opts.CacheDir, "cache-dir", "", fmt.Sprintf("Plugin cache directory (default: $XDG_CACHE_HOME/%s/plugins/)", path))
 	cmd.Flags().BoolVar(&opts.NoCache, "no-cache", false, "Bypass the plugin cache and fetch directly from the catalog")
+	cmd.Flags().BoolVar(&opts.IfMissing, "if-missing", false, "Skip catalog lookups and metadata probing for plugins already satisfied by the local cache")
 	cmd.Flags().StringVar(&opts.Kind, "kind", "", "Plugin kind: provider or auth-handler (auto-detected when omitted)")
 	cmd.Flags().StringVar(&opts.Version, "version", "", "Version constraint for standalone plugins (e.g., \">=0.3.0\", \"latest\")")
 	cmd.Flags().BoolVar(&opts.PreRelease, "pre-release", false, "Include pre-release versions when resolving unpinned or range constraints")
@@ -141,6 +146,12 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 	w := writer.FromContext(ctx)
 	if w == nil {
 		return fmt.Errorf("writer not initialized in context")
+	}
+
+	if opts.IfMissing && opts.NoCache {
+		err := errors.New("--if-missing and --no-cache are mutually exclusive")
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
 	if opts.Platform != "" {
@@ -288,6 +299,7 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 		installed, installErr := plugin.InstallStandalonePlans(ctx, standalonePlans, plugin.StandaloneInstallConfig{
 			DefaultFetcher:  defaultFetcher,
 			ProviderFetcher: provFetcher,
+			IfMissing:       opts.IfMissing,
 			OnFetched: func(r plugin.FetchResult, provName, handlerName string) {
 				if !r.FromCache || !canProbeHost {
 					invalidateResultMetadata(r.Kind, r.Name, provName, handlerName)
@@ -303,47 +315,35 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 		}
 		fetched = installed
 	} else {
-		// When installing from a solution with an adjacent solution.lock, pin
-		// matching entries to their exact locked version so lock digest and catalog
-		// provenance are enforced and never fall through to another catalog.
-		if len(lockPlugins) > 0 {
-			lf := &bundler.LockFile{Version: bundler.LockFileVersion, Plugins: lockPlugins}
-			for i, dep := range solutionDeps {
-				if lp := lf.FindPluginByVersionConstraint(dep); lp != nil && lp.Version != "" {
-					solutionDeps[i].Version = lp.Version
-				}
-			}
-		}
-
 		w.Stepf("Installing %d plugin(s)...", len(solutionDeps))
-		results, fetchErr := defaultFetcher.FetchPlugins(ctx, solutionDeps, lockPlugins)
-		if fetchErr != nil {
-			for _, dep := range solutionDeps {
+		installed, installErr := plugin.InstallSolutionPlugins(ctx, plugin.SolutionInstallConfig{
+			Fetcher:      defaultFetcher,
+			Dependencies: solutionDeps,
+			LockPlugins:  lockPlugins,
+			IfMissing:    opts.IfMissing,
+			OnFetched: func(r plugin.FetchResult, localName string) {
+				if !r.FromCache || !canProbeHost {
+					invalidateResultMetadata(r.Kind, r.Name, localName, localName)
+				}
+			},
+			OnFetchError: func(dep solution.PluginDependency) {
 				invalidateResultMetadata(dep.PluginKind(), dep.ArtifactName(), dep.LocalName(), dep.LocalName())
-			}
-			releaseFetchResults(results)
-			w.Errorf("failed to install plugins: %v", fetchErr)
-			return exitcode.WithCode(fetchErr, installErrorExitCode(fetchErr))
+			},
+		})
+		if installErr != nil {
+			w.Errorf("failed to install plugins: %v", installErr)
+			return exitcode.WithCode(installErr, installErrorExitCode(installErr))
 		}
-		for i, r := range results {
-			var localName string
-			if i < len(solutionDeps) {
-				localName = solutionDeps[i].LocalName()
-			}
-			if !r.FromCache || !canProbeHost {
-				invalidateResultMetadata(r.Kind, r.Name, localName, localName)
-			}
-			fetched = append(fetched, plugin.StandaloneFetchedPlugin{
-				Result:       r,
-				Fetcher:      defaultFetcher,
-				ProviderName: localName,
-				HandlerName:  localName,
-			})
-		}
+		fetched = installed
 	}
 
 	// Verify catalog-backed cache hits before reporting or probing metadata.
+	// PreCached --if-missing hits intentionally skip remote digest verification
+	// so warm caches operate completely offline.
 	for i := range fetched {
+		if fetched[i].PreCached {
+			continue
+		}
 		verified, verifyErr := fetched[i].Fetcher.VerifyCachedResult(ctx, fetched[i].Result)
 		if verifyErr != nil {
 			w.Errorf("verifying cached plugin %q (%s): %v", fetched[i].Result.Name, fetched[i].Result.Kind, verifyErr)
@@ -361,7 +361,7 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 		}
 		w.Sublinef("%s@%s (%s, %s) -> %s", r.Name, r.Version, r.Kind, src, r.Path)
 
-		if !updateMetadataCaches {
+		if !updateMetadataCaches || fe.PreCached {
 			continue
 		}
 

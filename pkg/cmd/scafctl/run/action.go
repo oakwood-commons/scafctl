@@ -583,6 +583,11 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		reportStateLoaded(ctx, loadResult.LoadResult)
 	}
 
+	fpCacheFile := o.fingerprintCachePath(ctx, stateCfg, workflow, originalCwd)
+	if fpCacheFile != "" && stateData == nil {
+		stateData = fingerprint.LoadCacheReadOnly(fpCacheFile)
+	}
+
 	// Scope resolver execution to the selected actions when explicit action
 	// targets remain after source selection (sel.Args) and --resolve-all is not set.
 	resolvers := allResolvers
@@ -649,8 +654,14 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		}
 	}
 
-	// Build action graph from filtered workflow
-	graph, err := action.BuildGraph(ctx, workflow, resolverData, nil)
+	// Build action graph from filtered workflow (structural validation only;
+	// Executor.Execute materializes inputs once for execution).
+	graph, err := action.BuildGraph(ctx, workflow, resolverData, &action.BuildGraphOptions{
+		SkipInputMaterialization: true,
+		Registry:                 reg,
+		Calls:                    sol.Spec.Calls,
+		PluginAliases:            sol.PluginAliasMap(),
+	})
 	if err != nil {
 		if t := redact.FromContext(ctx); t != nil {
 			err = t.RedactError(err)
@@ -687,8 +698,10 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		return fmt.Errorf("compiling spec.functions: %w", err)
 	}
 
+	fpChecker := fingerprint.NewChecker(stateData)
 	actionExecutor := action.NewExecutor(
 		action.WithRegistry(reg),
+		action.WithPluginAliases(sol.PluginAliasMap()),
 		action.WithResolverData(resolverData),
 		action.WithSensitiveResolvers(execute.SensitiveResolverNames(sol, resolverCtx)),
 		action.WithExecutionData(resolverExecutionData),
@@ -698,7 +711,7 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		action.WithMaxConcurrency(actionCfg.MaxConcurrency),
 		action.WithIOStreams(actionStreams),
 		action.WithCwd(originalCwd),
-		action.WithFingerprintChecker(fingerprint.NewChecker(stateData)),
+		action.WithFingerprintChecker(fpChecker),
 		action.WithNoCache(o.SkipFingerprint),
 		action.WithCalls(sol.Spec.Calls),
 	)
@@ -707,6 +720,11 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 	}
 
 	result, err := actionExecutor.Execute(actionCtx, workflow)
+	if fpCacheFile != "" && !o.NoStateOutput {
+		if saveErr := fingerprint.SaveCache(fpCacheFile, fpChecker, sol.Metadata.Name); saveErr != nil {
+			lgr.V(1).Info("failed to save fingerprint cache", "path", fpCacheFile, "error", saveErr.Error())
+		}
+	}
 	if progressCB != nil {
 		o.hasProgressCallback = true
 		o.progressPrintedFailure = progressCB.PrintedFailure()

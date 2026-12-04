@@ -16,8 +16,10 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
+	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 )
 
 // StandaloneInstallMode describes how a standalone plugin install plan resolves its target kind(s).
@@ -58,6 +60,9 @@ type StandaloneFetchedPlugin struct {
 	Fetcher      *Fetcher
 	ProviderName string
 	HandlerName  string
+	// PreCached indicates the binary satisfied an --if-missing offline cache
+	// lookup without contacting any remote catalog or mutating on-disk files.
+	PreCached bool
 }
 
 // StandaloneInstallConfig configures InstallStandalonePlans execution.
@@ -68,6 +73,10 @@ type StandaloneInstallConfig struct {
 	// ProviderFetcher fetches provider plugins when distinct catalog policies apply
 	// (for example, when official providers are disabled). Defaults to DefaultFetcher.
 	ProviderFetcher *Fetcher
+
+	// IfMissing resolves already-cached plugins offline before contacting any
+	// configured catalog, fetching only targets missing from the local cache.
+	IfMissing bool
 
 	// OnFetched is an optional callback invoked immediately as each FetchResult is
 	// produced, even if a later plan in the batch fails. Callers use this hook to
@@ -414,12 +423,13 @@ func InstallStandalonePlans(ctx context.Context, plans []StandaloneInstallPlan, 
 	}
 
 	var fetched []StandaloneFetchedPlugin
-	recordFetched := func(r FetchResult, f *Fetcher, provName, handlerName string) {
+	recordFetched := func(r FetchResult, f *Fetcher, provName, handlerName string, preCached bool) {
 		fetched = append(fetched, StandaloneFetchedPlugin{
 			Result:       r,
 			Fetcher:      f,
 			ProviderName: provName,
 			HandlerName:  handlerName,
+			PreCached:    preCached,
 		})
 	}
 
@@ -432,6 +442,16 @@ func InstallStandalonePlans(ctx context.Context, plans []StandaloneInstallPlan, 
 		switch plan.Mode {
 		case StandaloneInstallSingle:
 			f := fetcherForKind(plan.Dependency.Kind)
+			if cfg.IfMissing {
+				cachedRes, ok, cacheErr := resolveIfMissingCached(ctx, f, plan.Dependency)
+				if cacheErr != nil {
+					return failAndRelease(cacheErr)
+				}
+				if ok {
+					recordFetched(cachedRes, f, plan.ProviderName, plan.HandlerName, true)
+					continue
+				}
+			}
 			res, fetchErr := f.FetchPlugins(ctx, []solution.PluginDependency{plan.Dependency}, nil)
 			if fetchErr != nil {
 				ReleaseFetchResults(res)
@@ -439,40 +459,73 @@ func InstallStandalonePlans(ctx context.Context, plans []StandaloneInstallPlan, 
 			}
 			for _, r := range res {
 				notifyFetched(r, plan.ProviderName, plan.HandlerName)
-				recordFetched(r, f, plan.ProviderName, plan.HandlerName)
+				recordFetched(r, f, plan.ProviderName, plan.HandlerName, false)
 			}
 
 		case StandaloneInstallDualBoth:
-			resProv, errProv := provFetcher.FetchPlugins(ctx, []solution.PluginDependency{plan.Dependency}, nil)
-			if errProv != nil {
-				ReleaseFetchResults(resProv)
-			} else {
-				for _, r := range resProv {
-					notifyFetched(r, plan.ProviderName, "")
+			var (
+				resProv       []FetchResult
+				errProv       error
+				provPreCached bool
+			)
+			if cfg.IfMissing {
+				cachedProv, ok, cacheErr := resolveIfMissingCached(ctx, provFetcher, plan.Dependency)
+				if cacheErr != nil {
+					return failAndRelease(cacheErr)
+				}
+				if ok {
+					resProv = []FetchResult{cachedProv}
+					provPreCached = true
+				}
+			}
+			if !provPreCached {
+				resProv, errProv = provFetcher.FetchPlugins(ctx, []solution.PluginDependency{plan.Dependency}, nil)
+				if errProv != nil {
+					ReleaseFetchResults(resProv)
+				} else {
+					for _, r := range resProv {
+						notifyFetched(r, plan.ProviderName, "")
+					}
 				}
 			}
 
-			var resAuth []FetchResult
-			var errAuth error
+			var (
+				resAuth       []FetchResult
+				errAuth       error
+				authPreCached bool
+			)
 			if plan.Companion != nil {
-				resAuth, errAuth = cfg.DefaultFetcher.FetchPlugins(ctx, []solution.PluginDependency{*plan.Companion}, nil)
-				if errAuth != nil {
-					ReleaseFetchResults(resAuth)
-				} else {
-					for _, r := range resAuth {
-						notifyFetched(r, "", plan.HandlerName)
+				if cfg.IfMissing {
+					cachedAuth, ok, cacheErr := resolveIfMissingCached(ctx, cfg.DefaultFetcher, *plan.Companion)
+					if cacheErr != nil {
+						ReleaseFetchResults(resProv)
+						return failAndRelease(cacheErr)
+					}
+					if ok {
+						resAuth = []FetchResult{cachedAuth}
+						authPreCached = true
+					}
+				}
+				if !authPreCached {
+					resAuth, errAuth = cfg.DefaultFetcher.FetchPlugins(ctx, []solution.PluginDependency{*plan.Companion}, nil)
+					if errAuth != nil {
+						ReleaseFetchResults(resAuth)
+					} else {
+						for _, r := range resAuth {
+							notifyFetched(r, "", plan.HandlerName)
+						}
 					}
 				}
 			}
 
 			appendProv := func() {
 				for _, r := range resProv {
-					recordFetched(r, provFetcher, plan.ProviderName, "")
+					recordFetched(r, provFetcher, plan.ProviderName, "", provPreCached)
 				}
 			}
 			appendAuth := func() {
 				for _, r := range resAuth {
-					recordFetched(r, cfg.DefaultFetcher, "", plan.HandlerName)
+					recordFetched(r, cfg.DefaultFetcher, "", plan.HandlerName, authPreCached)
 				}
 			}
 
@@ -501,11 +554,31 @@ func InstallStandalonePlans(ctx context.Context, plans []StandaloneInstallPlan, 
 			}
 
 		case StandaloneInstallUnknownFallback:
+			if cfg.IfMissing {
+				cachedProv, okProv, cacheProvErr := resolveIfMissingCached(ctx, provFetcher, plan.Dependency)
+				if cacheProvErr != nil {
+					return failAndRelease(cacheProvErr)
+				}
+				if okProv {
+					recordFetched(cachedProv, provFetcher, plan.ProviderName, "", true)
+					continue
+				}
+				if plan.Companion != nil {
+					cachedAuth, okAuth, cacheAuthErr := resolveIfMissingCached(ctx, cfg.DefaultFetcher, *plan.Companion)
+					if cacheAuthErr != nil {
+						return failAndRelease(cacheAuthErr)
+					}
+					if okAuth {
+						recordFetched(cachedAuth, cfg.DefaultFetcher, "", plan.HandlerName, true)
+						continue
+					}
+				}
+			}
 			resProv, errProv := provFetcher.FetchPlugins(ctx, []solution.PluginDependency{plan.Dependency}, nil)
 			if errProv == nil {
 				for _, r := range resProv {
 					notifyFetched(r, plan.ProviderName, "")
-					recordFetched(r, provFetcher, plan.ProviderName, "")
+					recordFetched(r, provFetcher, plan.ProviderName, "", false)
 				}
 				continue
 			}
@@ -528,7 +601,7 @@ func InstallStandalonePlans(ctx context.Context, plans []StandaloneInstallPlan, 
 			if errAuth == nil {
 				for _, r := range resAuth {
 					notifyFetched(r, "", plan.HandlerName)
-					recordFetched(r, cfg.DefaultFetcher, "", plan.HandlerName)
+					recordFetched(r, cfg.DefaultFetcher, "", plan.HandlerName, false)
 				}
 				continue
 			}
@@ -541,6 +614,164 @@ func InstallStandalonePlans(ctx context.Context, plans []StandaloneInstallPlan, 
 	}
 
 	return fetched, nil
+}
+
+func resolveIfMissingCached(ctx context.Context, f *Fetcher, dep solution.PluginDependency) (FetchResult, bool, error) {
+	res, ok, err := f.ResolveCached(ctx, dep)
+	if errors.Is(err, ErrSignatureUnverifiable) {
+		return FetchResult{}, false, nil
+	}
+	return res, ok, err
+}
+
+func resolveIfMissingCachedWithLock(
+	ctx context.Context,
+	f *Fetcher,
+	dep solution.PluginDependency,
+	lp *bundler.LockPlugin,
+) (FetchResult, bool, error) {
+	res, ok, err := f.ResolveCachedWithLock(ctx, dep, lp)
+	if errors.Is(err, ErrSignatureUnverifiable) {
+		return FetchResult{}, false, nil
+	}
+	return res, ok, err
+}
+
+// SolutionInstallConfig configures solution-mode plugin installation.
+type SolutionInstallConfig struct {
+	Fetcher      *Fetcher
+	Dependencies []solution.PluginDependency
+	LockPlugins  []bundler.LockPlugin
+	IfMissing    bool
+	// OnFetched is invoked for each non-PreCached fetched result.
+	OnFetched func(r FetchResult, localName string)
+	// OnFetchError is invoked for each attempted dependency when FetchPlugins fails.
+	OnFetchError func(dep solution.PluginDependency)
+}
+
+// InstallSolutionPlugins resolves and installs dependencies declared in a
+// solution's bundle.plugins block, skipping built-in providers, enforcing
+// solution.lock version/digest/staleness constraints, and consulting the local
+// plugin cache first without network I/O when cfg.IfMissing is true.
+func InstallSolutionPlugins(ctx context.Context, cfg SolutionInstallConfig) ([]StandaloneFetchedPlugin, error) {
+	if cfg.Fetcher == nil {
+		return nil, errors.New("plugin fetcher is required")
+	}
+
+	filtered := make([]solution.PluginDependency, 0, len(cfg.Dependencies))
+	for _, dep := range cfg.Dependencies {
+		kind := dep.PluginKind()
+		if kind == solution.PluginKindProvider && provider.IsBuiltinProvider(dep.LocalName()) {
+			continue
+		}
+		filtered = append(filtered, dep)
+	}
+	if len(filtered) == 0 {
+		return nil, nil
+	}
+
+	var matchedLocks []*bundler.LockPlugin
+	if len(cfg.LockPlugins) > 0 {
+		lf := &bundler.LockFile{Version: bundler.LockFileVersion, Plugins: cfg.LockPlugins}
+		matchedLocks = make([]*bundler.LockPlugin, len(filtered))
+		for i, dep := range filtered {
+			if lp := lf.FindPluginByVersionConstraint(dep); lp != nil {
+				matchedLocks[i] = lp
+				if lp.Version != "" {
+					filtered[i].Version = lp.Version
+				}
+			} else {
+				// Preserve non-matching lock entries for the same artifact so
+				// ResolveCachedWithLock / FetchPlugins fail closed with ErrLockStale.
+				matchedLocks[i] = findLockPluginByDep(cfg.LockPlugins, dep)
+			}
+		}
+	}
+
+	if cfg.IfMissing {
+		slots := make([]StandaloneFetchedPlugin, len(filtered))
+		var missingDeps []solution.PluginDependency
+		var missingIdx []int
+		for i, dep := range filtered {
+			var lp *bundler.LockPlugin
+			if i < len(matchedLocks) {
+				lp = matchedLocks[i]
+			}
+			cachedRes, ok, cacheErr := resolveIfMissingCachedWithLock(ctx, cfg.Fetcher, dep, lp)
+			if cacheErr != nil {
+				ReleaseStandaloneFetchedPlugins(slots[:i])
+				return nil, cacheErr
+			}
+			if ok {
+				localName := dep.LocalName()
+				slots[i] = StandaloneFetchedPlugin{
+					Result:       cachedRes,
+					Fetcher:      cfg.Fetcher,
+					ProviderName: localName,
+					HandlerName:  localName,
+					PreCached:    true,
+				}
+				continue
+			}
+			missingDeps = append(missingDeps, dep)
+			missingIdx = append(missingIdx, i)
+		}
+		if len(missingDeps) > 0 {
+			results, fetchErr := cfg.Fetcher.FetchPlugins(ctx, missingDeps, cfg.LockPlugins)
+			if fetchErr != nil {
+				if cfg.OnFetchError != nil {
+					for _, dep := range missingDeps {
+						cfg.OnFetchError(dep)
+					}
+				}
+				ReleaseFetchResults(results)
+				ReleaseStandaloneFetchedPlugins(slots)
+				return nil, fetchErr
+			}
+			for j, r := range results {
+				origIdx := missingIdx[j]
+				localName := filtered[origIdx].LocalName()
+				if cfg.OnFetched != nil {
+					cfg.OnFetched(r, localName)
+				}
+				slots[origIdx] = StandaloneFetchedPlugin{
+					Result:       r,
+					Fetcher:      cfg.Fetcher,
+					ProviderName: localName,
+					HandlerName:  localName,
+				}
+			}
+		}
+		return slots, nil
+	}
+
+	results, fetchErr := cfg.Fetcher.FetchPlugins(ctx, filtered, cfg.LockPlugins)
+	if fetchErr != nil {
+		if cfg.OnFetchError != nil {
+			for _, dep := range filtered {
+				cfg.OnFetchError(dep)
+			}
+		}
+		ReleaseFetchResults(results)
+		return nil, fetchErr
+	}
+	slots := make([]StandaloneFetchedPlugin, 0, len(results))
+	for i, r := range results {
+		var localName string
+		if i < len(filtered) {
+			localName = filtered[i].LocalName()
+		}
+		if cfg.OnFetched != nil {
+			cfg.OnFetched(r, localName)
+		}
+		slots = append(slots, StandaloneFetchedPlugin{
+			Result:       r,
+			Fetcher:      cfg.Fetcher,
+			ProviderName: localName,
+			HandlerName:  localName,
+		})
+	}
+	return slots, nil
 }
 
 // CheckAuthHandlerUpdatePolicy verifies that updating or fetching the given

@@ -204,6 +204,10 @@ func buildComposePartSchema() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	envProp, ok := wfProps["env"]
+	if !ok {
+		return nil, fmt.Errorf("ActionWorkflow schema missing env property")
+	}
 	actionsProp, ok := wfProps["actions"]
 	if !ok {
 		return nil, fmt.Errorf("ActionWorkflow schema missing actions property")
@@ -241,6 +245,7 @@ func buildComposePartSchema() ([]byte, error) {
 						"description":          "Partial workflow specification contributed by a composed file.",
 						"additionalProperties": false,
 						"properties": map[string]any{
+							"env":     envProp,
 							"actions": actionsProp,
 							"finally": finallyProp,
 						},

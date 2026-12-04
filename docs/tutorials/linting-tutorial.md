@@ -259,18 +259,18 @@ scafctl lint rule deprecated-field-conflict
 
 ## 4. Linting in CI/CD
 
-### GitHub Actions Example
+### Multi-Target Linting (`-f` and `--exclude`)
+
+Pass repeatable `-f` / `--file` flags with files, directories, or `**` globs, and use `--exclude` to skip intentionally invalid test fixtures in a single invocation:
 
 ```yaml
 - name: Lint solutions
   run: |
-    find . -name 'solution.yaml' | while read -r file; do
-      if ! scafctl lint -f "$file" -o quiet; then
-        echo "FAIL: $file"
-        scafctl lint -f "$file"
-        exit 1
-      fi
-    done
+    scafctl lint \
+      -f actions.yaml \
+      -f examples/solutions \
+      -f "tests/**/solution.yaml" \
+      --exclude "**/bad-solution-yaml/**"
 ```
 
 Add `--strict` to also require every official provider a solution references to

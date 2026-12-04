@@ -245,6 +245,29 @@ spec:
               expr: "_.deploy_env"
 ```
 
+### Shared Workflow Environment (`spec.workflow.env`)
+
+When multiple actions in a workflow share common environment variables (such as `CGO_ENABLED` or `GOWORK`), declare them once under `spec.workflow.env`. Actions whose target provider schema accepts an `env` map (such as `exec`) inherit those defaults automatically, and per-action `inputs.env` entries override matching keys:
+
+```yaml
+spec:
+  workflow:
+    env:
+      CGO_ENABLED: "0"
+      GOWORK: "off"
+    actions:
+      build:
+        provider: exec
+        inputs:
+          command: "go build ./..."
+      test-race:
+        provider: exec
+        inputs:
+          env:
+            CGO_ENABLED: "1"
+          command: "go test -race ./..."
+```
+
 ---
 
 ## Working Directory

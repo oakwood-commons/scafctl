@@ -6,6 +6,7 @@ package action
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
@@ -81,6 +82,26 @@ type ExpandedAction struct {
 	// ExpandedExclusive contains the effective exclusive action names for this expanded action.
 	// For forEach base action references, this expands to all iterations (e.g., "deploy" → "deploy[0]", "deploy[1]").
 	ExpandedExclusive []string `json:"expandedExclusive,omitempty" yaml:"expandedExclusive,omitempty" doc:"Effective exclusive action names (post-forEach expansion)"`
+
+	// WorkflowEnv holds workflow-level env ValueRefs inherited by this action
+	// when its target provider accepts an env map. Omitted from serialized
+	// graph output; used for runtime resolution and structural secret masking.
+	WorkflowEnv map[string]*spec.ValueRef `json:"-" yaml:"-"`
+
+	// StaticWorkflowEnv holds non-deferred workflow.env entries evaluated once
+	// during BuildGraph so direct actions, call actions, and runtime deferred
+	// merges share a single snapshot per run.
+	StaticWorkflowEnv map[string]any `json:"-" yaml:"-"`
+
+	// WorkflowEnvMaterialized indicates BuildGraph evaluated static workflow.env
+	// entries for this expanded action.
+	WorkflowEnvMaterialized bool `json:"-" yaml:"-"`
+
+	// ActionEnvOverride and HasActionEnvOverride preserve the action's own
+	// non-deferred inputs.env value prior to merging StaticWorkflowEnv into
+	// MaterializedInputs so runtime deferred merges apply action overrides only.
+	ActionEnvOverride    any  `json:"-" yaml:"-"`
+	HasActionEnvOverride bool `json:"-" yaml:"-"`
 }
 
 // ForEachExpansionMetadata tracks forEach expansion information.
@@ -99,6 +120,18 @@ type ForEachExpansionMetadata struct {
 type BuildGraphOptions struct {
 	// SkipInputMaterialization skips input materialization (for validation-only use cases).
 	SkipInputMaterialization bool
+
+	// Registry provides optional provider/descriptor lookup for schema-gated
+	// workflow features such as workflow.env inheritance.
+	Registry any
+
+	// Calls provides reusable call definitions so call-based actions resolve
+	// their target provider when determining workflow.env eligibility.
+	Calls map[string]*spec.Call
+
+	// PluginAliases maps solution-local plugin names (bundle.plugins[].name)
+	// to canonical catalog artifact names when descriptors are not yet loaded.
+	PluginAliases map[string]string
 }
 
 // BuildGraph constructs the action dependency graph from a workflow.
@@ -120,9 +153,10 @@ func BuildGraph(ctx context.Context, w *Workflow, resolverData map[string]any, o
 
 	// Build alias map from all sections
 	aliasNames := buildAliasNames(w.Actions, w.Finally)
+	envMat := newWorkflowEnvMaterializer(w.Env)
 
 	// Process main actions section
-	mainExpanded, mainDeps, err := expandSection(ctx, w.Actions, "actions", resolverData, aliasNames, opts)
+	mainExpanded, mainDeps, err := expandSection(ctx, w.Actions, "actions", resolverData, aliasNames, envMat, opts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to expand actions section: %w", err)
 	}
@@ -132,7 +166,7 @@ func BuildGraph(ctx context.Context, w *Workflow, resolverData map[string]any, o
 	}
 
 	// Process finally section
-	finallyExpanded, finallyDeps, err := expandSection(ctx, w.Finally, "finally", resolverData, aliasNames, opts)
+	finallyExpanded, finallyDeps, err := expandSection(ctx, w.Finally, "finally", resolverData, aliasNames, envMat, opts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to expand finally section: %w", err)
 	}
@@ -177,6 +211,7 @@ func expandSection(
 	section string,
 	resolverData map[string]any,
 	aliasNames []string,
+	envMat *workflowEnvMaterializer,
 	opts *BuildGraphOptions,
 ) (map[string]*ExpandedAction, map[string][]string, error) {
 	expanded := make(map[string]*ExpandedAction)
@@ -218,7 +253,7 @@ func expandSection(
 				expandedName := fmt.Sprintf("%s[%d]", originalName, i)
 				expandedNames = append(expandedNames, expandedName)
 
-				expandedAction, err := createExpandedAction(ctx, action, section, i, item, originalName, resolverData, aliasNames, opts)
+				expandedAction, err := createExpandedAction(ctx, action, section, i, item, originalName, resolverData, aliasNames, envMat, opts)
 				if err != nil {
 					return nil, nil, fmt.Errorf("action %q iteration %d: %w", originalName, i, err)
 				}
@@ -231,7 +266,7 @@ func expandSection(
 			forEachExpansions[originalName] = expandedNames
 		} else {
 			// Non-forEach action - create single expanded action
-			expandedAction, err := createExpandedAction(ctx, action, section, -1, nil, name, resolverData, aliasNames, opts)
+			expandedAction, err := createExpandedAction(ctx, action, section, -1, nil, name, resolverData, aliasNames, envMat, opts)
 			if err != nil {
 				return nil, nil, fmt.Errorf("action %q: %w", name, err)
 			}
@@ -322,12 +357,19 @@ func createExpandedAction(
 	originalName string,
 	resolverData map[string]any,
 	aliasNames []string,
+	envMat *workflowEnvMaterializer,
 	opts *BuildGraphOptions,
 ) (*ExpandedAction, error) {
 	expanded := &ExpandedAction{
 		Action:       action,
 		Section:      section,
 		ExpandedName: originalName, // Default to original name, may be overwritten for forEach
+	}
+
+	acceptsWorkflowEnv := envMat != nil && len(envMat.raw) > 0 &&
+		AcceptsWorkflowEnv(action, opts.Calls, opts.Registry, opts.PluginAliases)
+	if acceptsWorkflowEnv {
+		expanded.WorkflowEnv = envMat.raw
 	}
 
 	// Set forEach metadata if this is an iteration
@@ -404,6 +446,31 @@ func createExpandedAction(
 		}
 		if len(deferred) > 0 {
 			expanded.DeferredInputs = deferred
+		}
+	}
+
+	if !opts.SkipInputMaterialization && acceptsWorkflowEnv {
+		staticEnv, err := envMat.resolveStatic(ctx, resolverData)
+		if err != nil {
+			return nil, err
+		}
+		expanded.WorkflowEnvMaterialized = true
+		if len(staticEnv) > 0 {
+			expanded.StaticWorkflowEnv = maps.Clone(staticEnv)
+		}
+		if !action.HasCall() && (expanded.DeferredInputs == nil || expanded.DeferredInputs["env"] == nil) {
+			if expanded.MaterializedInputs != nil {
+				if actEnv, hasActEnv := expanded.MaterializedInputs["env"]; hasActEnv {
+					expanded.HasActionEnvOverride = true
+					expanded.ActionEnvOverride = cloneEnvOverrideValue(actEnv)
+				}
+			}
+			if len(staticEnv) > 0 {
+				if expanded.MaterializedInputs == nil {
+					expanded.MaterializedInputs = make(map[string]any, 1)
+				}
+				expanded.MaterializedInputs["env"] = MergeEnvMap(staticEnv, expanded.HasActionEnvOverride, expanded.ActionEnvOverride)
+			}
 		}
 	}
 

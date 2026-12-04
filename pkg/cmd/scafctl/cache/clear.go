@@ -41,6 +41,8 @@ const (
 	KindBuild cachelib.Kind = cachelib.KindBuild
 	// KindPlugins clears the plugin binary cache.
 	KindPlugins cachelib.Kind = cachelib.KindPlugins
+	// KindFingerprints clears the action fingerprint cache.
+	KindFingerprints cachelib.Kind = cachelib.KindFingerprints
 )
 
 // ValidKinds lists all valid cache kinds.
@@ -67,10 +69,11 @@ func CommandClear(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 			type of cache, or --name to clear cache entries matching a pattern.
 
 			Cache kinds:
-			  all     - Clear all caches (default)
-			  http    - Clear HTTP response cache
-			  build   - Clear build cache (incremental build fingerprints)
-			  plugins - Clear plugin cache (downloaded provider and auth-handler plugins)
+			  all          - Clear all caches (default)
+			  http         - Clear HTTP response cache
+			  build        - Clear build cache (incremental build fingerprints)
+			  plugins      - Clear plugin cache (downloaded provider and auth-handler plugins)
+			  fingerprints - Clear action fingerprint cache (up-to-date action hashes)
 
 			Examples:
 			  # Clear all caches

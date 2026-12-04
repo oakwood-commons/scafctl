@@ -547,6 +547,7 @@ func actionScopedParameterNames(
 		return nil
 	}
 	wfNoFinally := &action.Workflow{
+		Env:              filteredWf.Env,
 		Actions:          filteredWf.Actions,
 		ResultSchemaMode: filteredWf.ResultSchemaMode,
 	}

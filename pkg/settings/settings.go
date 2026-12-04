@@ -511,6 +511,21 @@ func DefaultPluginCacheDir() string {
 	return PluginCacheDirFor(CliBinaryName)
 }
 
+// FingerprintCacheDirFor returns the action fingerprint cache directory for the given binary name.
+// An empty binaryName defaults to CliBinaryName.
+func FingerprintCacheDirFor(binaryName string) string {
+	return filepath.Join(CacheDirFor(binaryName), paths.FingerprintCacheDirName)
+}
+
+// DefaultFingerprintCacheDir returns the default directory for cached action fingerprints.
+// Uses XDG Base Directory Specification:
+//   - Linux: ~/.cache/scafctl/fingerprints/
+//   - macOS: ~/.cache/scafctl/fingerprints/
+//   - Windows: %LOCALAPPDATA%\cache\scafctl\fingerprints\
+func DefaultFingerprintCacheDir() string {
+	return FingerprintCacheDirFor(CliBinaryName)
+}
+
 // Discovery configuration limits. Kept in sync with the maxItems struct tags
 // on config.DiscoveryConfig.
 const (

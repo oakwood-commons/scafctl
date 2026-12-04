@@ -89,6 +89,9 @@ const (
 	// PluginCacheDirName is the name of the plugin cache subdirectory.
 	PluginCacheDirName = "plugins"
 
+	// FingerprintCacheDirName is the name of the action fingerprint cache subdirectory.
+	FingerprintCacheDirName = "fingerprints"
+
 	// ProviderSchemaCacheDirName is the name of the provider schema cache subdirectory.
 	ProviderSchemaCacheDirName = "provider-schemas"
 )
@@ -343,6 +346,23 @@ func PluginCacheDir() string {
 // PluginCacheDirFor returns the plugin cache directory path for appName (or AppName() when empty).
 func PluginCacheDirFor(appName string) string {
 	return filepath.Join(CacheHome(), resolveAppName(appName), PluginCacheDirName)
+}
+
+// FingerprintCacheDir returns the default path to the action fingerprint cache directory.
+//
+// Returns: $XDG_CACHE_HOME/scafctl/fingerprints/
+//
+// Platform defaults:
+//   - Linux: ~/.cache/scafctl/fingerprints/
+//   - macOS: ~/.cache/scafctl/fingerprints/
+//   - Windows: %LOCALAPPDATA%\cache\scafctl\fingerprints\
+func FingerprintCacheDir() string {
+	return FingerprintCacheDirFor("")
+}
+
+// FingerprintCacheDirFor returns the action fingerprint cache directory path for appName (or AppName() when empty).
+func FingerprintCacheDirFor(appName string) string {
+	return filepath.Join(CacheHome(), resolveAppName(appName), FingerprintCacheDirName)
 }
 
 // ProviderSchemaCacheDir returns the path to the provider schema cache directory.

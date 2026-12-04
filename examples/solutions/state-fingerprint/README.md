@@ -26,6 +26,8 @@ when source files haven't changed.
 | Re-execute on modified generates | Editing output triggers re-generation |
 | `--skip-fingerprint` bypass | Force flag ignores stored hashes |
 
+> **Tip -- Zero-Config Task Caching:** When a local solution or `actions.yaml` file declares `sources` / `generates` without a top-level `state:` block, `scafctl` automatically caches action fingerprints under `$XDG_CACHE_HOME/scafctl/fingerprints/` (inspectable via `scafctl cache info` and clearable via `scafctl cache clear --kind fingerprints`) so `git status` stays clean without needing `.scafctl/` in the working tree. Use an explicit `state:` block when you also want resolver/parameter persistence or shared remote state.
+
 ## Setup
 
 Templates are provided in the `templates/` directory -- no setup needed.

@@ -128,6 +128,12 @@ func TestIntegration_RepoActionsYAML_LintAndStructure(t *testing.T) {
 	var sol solution.Solution
 	require.NoError(t, sol.UnmarshalFromBytes(raw), "root actions.yaml must unmarshal cleanly")
 	require.NotNil(t, sol.Spec.Workflow, "root actions.yaml must define spec.workflow")
+	assert.Nil(t, sol.State, "root actions.yaml must rely on automatic XDG fingerprint caching instead of top-level state:")
+	require.NotNil(t, sol.Spec.Workflow.Env, "root actions.yaml must define shared spec.workflow.env defaults")
+	assert.Equal(t, "0", sol.Spec.Workflow.Env["CGO_ENABLED"].Literal)
+	assert.Equal(t, "off", sol.Spec.Workflow.Env["GOWORK"].Literal)
+	assert.NotContains(t, sol.Spec.Resolvers, "missingIntegrationPlugins")
+	assert.NotContains(t, sol.Spec.Resolvers, "pluginCacheDir")
 
 	// Legacy go-task file must not coexist at the repository root.
 	entries, err := os.ReadDir(root)
@@ -190,6 +196,20 @@ func TestIntegration_RepoActionsYAML_LintAndStructure(t *testing.T) {
 	require.True(t, ok)
 	assert.Contains(t, testRaceCmd, "-race")
 	assert.NotContains(t, testRaceCmd, "-coverprofile", "test-race must run -race without coverage overhead")
+	testRaceEnv, ok := sol.Spec.Workflow.Actions["test-race"].Inputs["env"].Literal.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "1", testRaceEnv["CGO_ENABLED"], "test-race must override workflow.env CGO_ENABLED to 1")
+
+	require.Contains(t, sol.Spec.Workflow.Actions, "plugins-warm")
+	pluginsWarmArgs, ok := sol.Spec.Workflow.Actions["plugins-warm"].Inputs["args"].Literal.([]any)
+	require.True(t, ok)
+	assert.Contains(t, pluginsWarmArgs, "--if-missing", "plugins-warm must use plugins install --if-missing")
+
+	require.Contains(t, sol.Spec.Workflow.Actions, "lint-solutions")
+	lintSolArgs, ok := sol.Spec.Workflow.Actions["lint-solutions"].Inputs["args"].Literal.([]any)
+	require.True(t, ok)
+	assert.Contains(t, lintSolArgs, "examples/solutions", "lint-solutions must lint examples/solutions via repeatable -f")
+	assert.Contains(t, lintSolArgs, "--exclude", "lint-solutions must filter intentional bad fixtures via --exclude")
 
 	for _, granularInt := range []string{"test-integration-api", "test-integration-cli", "test-functional"} {
 		require.Contains(t, sol.Spec.Workflow.Actions, granularInt)
@@ -678,4 +698,74 @@ func seedPluginCacheTree(t *testing.T, src, dst string) {
 		return os.WriteFile(target, data, fi.Mode())
 	})
 	require.NoError(t, err)
+}
+
+func TestIntegration_ActionsErgonomics_BatchLintAndPluginsIfMissing(t *testing.T) {
+	t.Parallel()
+
+	ws := t.TempDir()
+	goodDir := filepath.Join(ws, "good")
+	badDir := filepath.Join(ws, "fixtures", "bad")
+	require.NoError(t, os.MkdirAll(goodDir, 0o755))
+	require.NoError(t, os.MkdirAll(badDir, 0o755))
+
+	goodSol := filepath.Join(goodDir, "solution.yaml")
+	require.NoError(t, os.WriteFile(goodSol, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: good-cli-sol
+  version: 1.0.0
+spec:
+  resolvers:
+    msg:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: ok
+  workflow:
+    actions:
+      echo:
+        provider: message
+        inputs:
+          message:
+            rslvr: msg
+`), 0o600))
+
+	require.NoError(t, os.WriteFile(filepath.Join(badDir, "solution.yaml"), []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: bad-cli-sol
+  version: 1.0.0
+spec:
+  resolvers:
+    missing:
+      type: string
+      resolve:
+        with:
+          - provider: unknown-nonexistent-provider
+`), 0o600))
+
+	// 1. Multi-target lint with directory + --exclude succeeds and outputs BatchResult JSON.
+	stdout, stderr, exitCode := runScafctl(t, "--cwd", ws, "lint", "-f", ".", "--exclude", "fixtures/**", "-o", "json")
+	require.Equal(t, 0, exitCode, "stderr: %s", stderr)
+	var batchOut map[string]any
+	require.NoError(t, json.Unmarshal([]byte(stdout), &batchOut))
+	assert.Equal(t, float64(1), batchOut["totalFiles"])
+	assert.Equal(t, float64(0), batchOut["errorCount"])
+
+	// 2. plugins install --if-missing --no-cache fails with InvalidInput.
+	_, errOut, badCode := runScafctl(t, "plugins", "install", "--if-missing", "--no-cache", "exec")
+	assert.Equal(t, exitcode.InvalidInput, badCode)
+	assert.Contains(t, errOut, "--if-missing and --no-cache are mutually exclusive")
+
+	// 3. plugins install --if-missing on a warm cache succeeds offline without network calls.
+	cacheHome := t.TempDir()
+	seedIntegrationPlugin(t, cacheHome, "exec", "1.5.0", []byte("warm-exec-bin"))
+	warmOut, warmErr, warmCode := runScafctlWithEnv(t, map[string]string{
+		"XDG_CACHE_HOME": cacheHome,
+	}, "plugins", "install", "--if-missing", "exec@^1.0.0")
+	require.Equal(t, 0, warmCode, "stderr: %s", warmErr)
+	assert.Contains(t, warmOut+warmErr, "Installed 1 plugin(s).")
 }

@@ -288,6 +288,10 @@ func walkWorkflow(sol *solution.Solution, v *Visitor) error {
 		}
 	}
 
+	if err := walkInputs(v, "spec.workflow.env", w.Env); err != nil {
+		return err
+	}
+
 	if err := walkActions(v, "spec.workflow.actions", "actions", w.Actions); err != nil {
 		return err
 	}

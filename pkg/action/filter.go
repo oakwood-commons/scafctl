@@ -49,6 +49,7 @@ func FilterWorkflowActions(w *Workflow, targetNames []string) (*Workflow, error)
 		needed := collectActionClosure(w.Actions, roots)
 
 		filtered := &Workflow{
+			Env:              w.Env,
 			Actions:          make(map[string]*Action, len(needed)),
 			Finally:          w.Finally,
 			ResultSchemaMode: w.ResultSchemaMode,
@@ -90,6 +91,7 @@ func FilterWorkflowActions(w *Workflow, targetNames []string) (*Workflow, error)
 	}
 
 	return &Workflow{
+		Env:              w.Env,
 		Actions:          filtered,
 		Finally:          w.Finally,
 		ResultSchemaMode: w.ResultSchemaMode,

@@ -1,0 +1,89 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: test-action-workflow-env
+  version: 1.0.0
+  description: |
+    Integration tests for spec.workflow.env default environment variables and
+    provider schema eligibility pruning across run action and dry-run.
+
+spec:
+  resolvers:
+    defaultMode:
+      description: Shared workflow mode used by workflow.env
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "release"
+
+    failingEnvResolver:
+      description: Failing resolver referenced only when workflow.env is evaluated
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "ok"
+
+    unrelatedBroken:
+      description: Failing resolver not referenced by selected actions
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "string(1 / 0)"
+
+  workflow:
+    env:
+      BUILD_MODE:
+        rslvr: defaultMode
+      STATIC_FLAG: "1"
+
+    actions:
+      announce:
+        description: Built-in message provider does not accept env and prunes workflow.env resolvers
+        provider: message
+        inputs:
+          message: "starting"
+
+      compile:
+        description: Dry-run inspectable exec action inheriting workflow.env
+        provider: exec
+        explicit: true
+        inputs:
+          command: "echo compile"
+          env:
+            STATIC_FLAG: "2"
+            LOCAL_ONLY: "yes"
+
+  testing:
+    config:
+      skipBuiltins: [resolve-defaults]
+
+    cases:
+      message-action-prunes-workflow-env-resolvers:
+        description: Running a message-only action skips workflow.env resolvers completely
+        command: [run, action]
+        args: ["announce", "--show-execution", "-o", "json"]
+        tags: [action, workflow-env, smoke]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.status == "succeeded"
+          - expression: __output.__execution.summary.resolverCount == 0
+
+      exec-dry-run-merges-workflow-env-with-action-override:
+        description: Dry-run on an exec action resolves workflow.env and applies action-level override precedence
+        command: [run, action]
+        args: ["compile", "--dry-run", "--verbose", "-o", "json"]
+        tags: [action, workflow-env, dryrun]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.dryRun == true
+          - expression: size(__output.actionPlan) == 1
+          - expression: __output.actionPlan[0].materializedInputs.env.BUILD_MODE == "release"
+          - expression: __output.actionPlan[0].materializedInputs.env.STATIC_FLAG == "2"
+          - expression: __output.actionPlan[0].materializedInputs.env.LOCAL_ONLY == "yes"

@@ -30,10 +30,12 @@ const (
 	KindBuild Kind = "build"
 	// KindPlugins clears the plugin binary cache.
 	KindPlugins Kind = "plugins"
+	// KindFingerprints clears the action fingerprint cache.
+	KindFingerprints Kind = "fingerprints"
 )
 
 // ValidKinds lists all valid cache kinds.
-var ValidKinds = []string{string(KindAll), string(KindHTTP), string(KindBuild), string(KindPlugins)}
+var ValidKinds = []string{string(KindAll), string(KindHTTP), string(KindBuild), string(KindPlugins), string(KindFingerprints)}
 
 // ParseKind validates and normalizes a cache kind string. An empty string
 // resolves to KindAll.
@@ -48,6 +50,8 @@ func ParseKind(raw string) (Kind, error) {
 		return KindBuild, nil
 	case KindPlugins:
 		return KindPlugins, nil
+	case KindFingerprints:
+		return KindFingerprints, nil
 	default:
 		return "", fmt.Errorf("invalid cache kind %q; valid kinds: %s", raw, strings.Join(ValidKinds, ", "))
 	}
@@ -81,14 +85,15 @@ type InfoOutput struct {
 	TotalFiles int64  `json:"totalFiles" yaml:"totalFiles" doc:"Combined number of cached files" maximum:"9223372036854775807" example:"2"`
 }
 
-// CollectInfoFor gathers usage information for the HTTP, build, and plugin
-// cache directories scoped to binaryName (defaulting to settings.CliBinaryName
-// when binaryName is empty).
+// CollectInfoFor gathers usage information for the HTTP, build, plugin, and
+// action fingerprint cache directories scoped to binaryName (defaulting to
+// settings.CliBinaryName when binaryName is empty).
 func CollectInfoFor(binaryName string) []Info {
 	return []Info{
 		GetCacheInfo("HTTP Cache", settings.HTTPCacheDirFor(binaryName), "HTTP response cache"),
 		GetCacheInfo("Build Cache", settings.BuildCacheDirFor(binaryName), "Incremental build fingerprints"),
 		GetCacheInfo("Plugin Cache", settings.PluginCacheDirFor(binaryName), "Downloaded provider and auth-handler plugins"),
+		GetCacheInfo("Fingerprint Cache", settings.FingerprintCacheDirFor(binaryName), "Action up-to-date fingerprints"),
 	}
 }
 
@@ -142,6 +147,14 @@ func ClearByKind(kind Kind, binaryName, pattern string) (ClearOutput, error) {
 		totalFiles += files
 		totalBytes += bytes
 		skipped = pluginSkipped
+
+	case KindFingerprints:
+		files, bytes, err := ClearDirectory(settings.FingerprintCacheDirFor(binaryName), pattern)
+		if err != nil {
+			return ClearOutput{}, fmt.Errorf("failed to clear fingerprint cache: %w", err)
+		}
+		totalFiles += files
+		totalBytes += bytes
 
 	default:
 		return ClearOutput{}, fmt.Errorf("invalid cache kind %q; valid kinds: %s", kind, strings.Join(ValidKinds, ", "))
@@ -295,9 +308,9 @@ func ClearDirectory(dir, pattern string) (int64, int64, error) {
 
 	// If no pattern and clearing everything, just remove the whole directory
 	if pattern == "" {
-		// Calculate size first
+		// Calculate size first (excluding sidecar lockfiles from counts)
 		_ = filepath.Walk(dir, func(_ string, info os.FileInfo, walkErr error) error {
-			if walkErr != nil || info.IsDir() {
+			if walkErr != nil || info.IsDir() || isLockSidecarName(info.Name()) {
 				return nil //nolint:nilerr // Intentionally ignoring walk errors
 			}
 			bytesRemoved += info.Size()
@@ -311,6 +324,9 @@ func ClearDirectory(dir, pattern string) (int64, int64, error) {
 			return 0, 0, fmt.Errorf("failed to read directory: %w", err)
 		}
 		for _, entry := range entries {
+			if isLockSidecarName(entry.Name()) {
+				continue
+			}
 			entryPath := filepath.Join(dir, entry.Name())
 			if err := os.RemoveAll(entryPath); err != nil {
 				return filesRemoved, bytesRemoved, fmt.Errorf("failed to remove %s: %w", entryPath, err)
@@ -322,7 +338,7 @@ func ClearDirectory(dir, pattern string) (int64, int64, error) {
 
 	// With a pattern, only remove matching files
 	_ = filepath.Walk(dir, func(filePath string, info os.FileInfo, walkErr error) error {
-		if walkErr != nil || info.IsDir() {
+		if walkErr != nil || info.IsDir() || isLockSidecarName(info.Name()) {
 			return nil //nolint:nilerr // Intentionally ignoring walk errors
 		}
 
@@ -363,9 +379,9 @@ func GetCacheInfo(name, dir, description string) Info {
 		return info
 	}
 
-	// Calculate size and file count
+	// Calculate size and file count (excluding sidecar lockfiles)
 	_ = filepath.Walk(dir, func(_ string, fileInfo os.FileInfo, walkErr error) error {
-		if walkErr != nil || fileInfo.IsDir() {
+		if walkErr != nil || fileInfo.IsDir() || isLockSidecarName(fileInfo.Name()) {
 			return nil //nolint:nilerr // Intentionally ignoring walk errors
 		}
 		info.Size += fileInfo.Size()
@@ -375,4 +391,8 @@ func GetCacheInfo(name, dir, description string) Info {
 
 	info.SizeHuman = format.Bytes(info.Size)
 	return info
+}
+
+func isLockSidecarName(name string) bool {
+	return strings.HasPrefix(name, ".") && strings.HasSuffix(name, ".lock")
 }
