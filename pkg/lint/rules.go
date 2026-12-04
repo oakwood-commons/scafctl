@@ -524,6 +524,17 @@ var KnownRules = map[string]RuleMeta{
 			"# Problem: failing exec command succeeds with empty output; env fallback never runs\nresolvers:\n  token:\n    resolve:\n      with:\n        - provider: exec\n          inputs:\n            command: some-cli create token\n            raw: true\n        - provider: env\n          inputs:\n            operation: get\n            name: FEDERATED_TOKEN\n\n# Fix: set failOnError: true so non-zero exit codes trigger the fallback\nresolvers:\n  token:\n    resolve:\n      with:\n        - provider: exec\n          inputs:\n            command: some-cli create token\n            raw: true\n            failOnError: true\n        - provider: env\n          inputs:\n            operation: get\n            name: FEDERATED_TOKEN",
 		},
 	},
+	rulePreferProviderOverExec: {
+		Rule:        rulePreferProviderOverExec,
+		Severity:    string(SeverityWarning),
+		Category:    "provider",
+		Description: "A literal exec command invokes a shell stand-in or OS-detection snippet that has a dedicated deterministic provider or workflow control-flow primitive.",
+		Why:         "Deterministic built-in and official providers (http, git, github, directory, file, metadata, cosign, oci) provide typed input/output schemas, cross-platform behavior without external CLI dependencies, automatic auth/secret handling, and compatibility with the API server (where exec is disabled by default). Reserve exec strictly for external CLI toolchains without a dedicated provider (such as go, npm, golangci-lint, goreleaser, or terraform).",
+		Fix:         "Replace 'provider: exec' with the suggested deterministic provider ('http' for curl/wget, 'git' for git rev-parse/status/branch/tag/clone, 'github' for gh, 'directory'/'file' for standalone mkdir/rm, 'cosign' for cosign sign/sign-blob/verify-blob in workflow.actions, 'oci' for crane/skopeo, and 'metadata' + 'when' for uname/GOHOSTOS platform branching). If shelling out is intentional for a command flag not supported by the provider, suppress the warning with '# scafctl-lint-ignore: prefer-provider-over-exec'.",
+		Examples: []string{
+			"# Shell stand-in (triggers prefer-provider-over-exec):\nresolvers:\n  currentBranch:\n    resolve:\n      with:\n        - provider: exec\n          inputs:\n            command: git rev-parse --abbrev-ref HEAD\n\n# Preferred deterministic provider:\nresolvers:\n  currentBranch:\n    resolve:\n      with:\n        - provider: git\n          inputs:\n            operation: branch\n            path: .\n    transform:\n      with:\n        - provider: cel\n          inputs:\n            expression: __self.currentBranch",
+		},
+	},
 	"tmpl-underscore-prefix": {
 		Rule:        "tmpl-underscore-prefix",
 		Severity:    string(SeverityInfo),

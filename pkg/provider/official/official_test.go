@@ -193,6 +193,11 @@ func TestDefaultProviders_CapabilitiesAndAuthHandlers(t *testing.T) {
 	assert.NotEmpty(t, ociProv.Description)
 	assert.Empty(t, ociProv.AuthHandler)
 	assert.Equal(t, []string{"from", "action"}, ociProv.Capabilities)
+
+	execProv, ok := r.Get("exec")
+	require.True(t, ok)
+	assert.Contains(t, execProv.Description, "Fallback provider")
+	assert.Contains(t, execProv.Description, "disabled by default on the API server")
 }
 
 func TestDefaultProviders_Count(t *testing.T) {

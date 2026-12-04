@@ -26,6 +26,9 @@ bundle:
     - name: directory
       kind: provider
       version: latest
+    - name: git
+      kind: provider
+      version: latest
 spec:
   # ============================================================================
   # RESOLVERS: Data gathering, transformation, and validation
@@ -99,50 +102,46 @@ spec:
             message: "App name must be lowercase alphanumeric with hyphens, not starting or ending with hyphen"
 
     # -------------------------------------------------------------------------
-    # Example 3: Git info via exec provider
-    # Uses: exec provider with CEL transform to extract stdout
+    # Example 3: Git info via git provider
+    # Uses: git provider with CEL transform to extract branch and commit SHA
     # -------------------------------------------------------------------------
     gitBranch:
       description: Current git branch
       resolve:
         with:
-          - provider: exec
+          - provider: git
+            continueOnError: true
             inputs:
-              command: git
-              args:
-                - rev-parse
-                - --abbrev-ref
-                - HEAD
-              failOnError: true
+              operation: branch
+              path: .
           - provider: static
             inputs:
-              value: main
+              value:
+                currentBranch: main
       transform:
         with:
           - provider: cel
             inputs:
-              expression: "has(__self.stdout) ? __self.stdout.trim() : string(__self)"
+              expression: "has(__self.currentBranch) && __self.currentBranch != '' ? __self.currentBranch : 'main'"
 
     gitCommit:
       description: Current git commit SHA (short)
       resolve:
         with:
-          - provider: exec
+          - provider: git
+            continueOnError: true
             inputs:
-              command: git
-              args:
-                - rev-parse
-                - --short
-                - HEAD
-              failOnError: true
+              operation: log
+              path: .
           - provider: static
             inputs:
-              value: "0000000"
+              value:
+                output: ""
       transform:
         with:
           - provider: cel
             inputs:
-              expression: "has(__self.stdout) ? __self.stdout.trim() : string(__self)"
+              expression: "__self.output.trim() != '' ? __self.output.trim().split('\\n')[0].split(' ')[0] : '0000000'"
 
     # -------------------------------------------------------------------------
     # Example 4: CEL expression to derive value from other resolvers
@@ -295,10 +294,12 @@ spec:
       # -------------------------------------------------------------------------
       createOutputDirectory:
         description: Create output directory for artifacts
-        provider: exec
+        provider: directory
         inputs:
-          # Literal string input
-          command: "mkdir -p ./output"
+          # Literal inputs
+          operation: mkdir
+          path: ./output
+          createDirs: true
 
       # -------------------------------------------------------------------------
       # Action 2: Action using resolver binding (rslv)
@@ -564,7 +565,11 @@ spec:
       # -------------------------------------------------------------------------
       cleanup:
         description: Clean up temporary files
-        provider: exec
-        # No dependsOn - can run independently
+        provider: directory
+        # No dependsOn - can run independently when ./temp exists
+        when:
+          expr: 'filepath.exists("./temp")'
         inputs:
-          command: "rm -rf ./temp"
+          operation: rmdir
+          path: ./temp
+          force: true

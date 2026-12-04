@@ -230,6 +230,57 @@ func TestHandleListProviders(t *testing.T) {
 		assert.True(t, foundExec, "expected official 'exec' provider in output")
 		assert.True(t, foundGit, "expected official 'git' provider in output")
 	})
+
+	t.Run("list_providers documents provider hierarchy and preserves exec fallback description over generic cache", func(t *testing.T) {
+		reg, err := builtin.DefaultRegistry(context.Background())
+		require.NoError(t, err)
+		ctx := official.WithRegistry(context.Background(), official.NewRegistry())
+
+		srv, err := NewServer(
+			WithServerRegistry(reg),
+			WithServerVersion("test"),
+			WithServerContext(ctx),
+		)
+		require.NoError(t, err)
+
+		tools := srv.mcpServer.ListTools()
+		lpTool, ok := tools["list_providers"]
+		require.True(t, ok)
+		assert.Contains(t, lpTool.Tool.Description, "Provider selection order")
+		assert.Contains(t, lpTool.Tool.Description, "when, forEach, dependsOn")
+		assert.Contains(t, lpTool.Tool.Description, "disabled by default on the API server")
+
+		// Seed a generic cached descriptor for exec to ensure fallback guidance is not overwritten.
+		srv.descriptorCache = plugin.NewDescriptorCache(t.TempDir(), 24*time.Hour)
+		require.NoError(t, srv.descriptorCache.Put("exec", provider.Descriptor{
+			Name:         "exec",
+			Description:  "Execute shell commands and capture their output",
+			Capabilities: []provider.Capability{provider.CapabilityAction, provider.CapabilityFrom},
+		}))
+
+		request := mcp.CallToolRequest{}
+		request.Params.Name = "list_providers"
+		request.Params.Arguments = map[string]any{}
+
+		result, err := srv.handleListProviders(context.Background(), request)
+		require.NoError(t, err)
+		require.False(t, result.IsError)
+
+		var envelope struct {
+			Items []providerItem `json:"providers"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(result.Content[0].(mcp.TextContent).Text), &envelope))
+
+		var execDesc string
+		for _, item := range envelope.Items {
+			if item.Name == "exec" {
+				execDesc = item.Description
+				break
+			}
+		}
+		assert.Contains(t, execDesc, "Fallback provider")
+		assert.Contains(t, execDesc, "disabled by default on the API server")
+	})
 }
 
 func TestHandleGetProviderSchema(t *testing.T) {

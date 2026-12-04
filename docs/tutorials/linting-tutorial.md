@@ -114,6 +114,7 @@ This shows:
 | unused-resolver | warning | usage | Resolver is defined but never referenced (reported at `info` in workflow-less solutions -- see below) |
 | unknown-resolver-reference | error | dependency | An unambiguous reference (`_.name`, `rslvr:`, `{{ ._.name }}` / `{{ ._name }}`) names a resolver that is not defined |
 | exec-source-without-fail-on-error | warning | provider | Non-final `exec` source in `resolve.with` does not set `failOnError: true`, preventing fallback sources from running on non-zero exit codes |
+| prefer-provider-over-exec | warning | provider | Literal `exec` command invokes a shell stand-in (`curl`, `git rev-parse`, `gh`, `rm -rf`, `cosign`, `crane`, `uname`/`GOHOSTOS`) covered by a deterministic first-party provider |
 | parameter-numeric-matches | warning | type-inference | Numeric `parameter` default without an explicit `type` is used with `matches()`, which fails at runtime because inference coerces it to an integer |
 | deferred-validation-not-fail-fast | info | validation | Resolver has a cross-resolver validation rule that runs in the deferred phase rather than failing fast |
 | ... | ... | ... | ... |
@@ -755,6 +756,26 @@ For more details:
 
 ```shell
 scafctl lint rule exec-source-without-fail-on-error
+```
+
+### Shell Stand-ins Covered by Deterministic Providers
+
+The `prefer-provider-over-exec` rule warns when a literal `exec` command invokes a standalone shell utility or OS-detection snippet that has a dedicated built-in or official provider:
+
+| Shell pattern | Suggested replacement |
+|---------------|-----------------------|
+| `curl` / `wget` | `provider: http` |
+| `git rev-parse` / `git status` / `git branch` / `git tag` / `git clone` | `provider: git` (`branch`, `log`, `status`, `tag`, `clone`) |
+| `gh <subcommand>` | `provider: github` |
+| Standalone `mkdir -p` / `rm -rf` | `provider: directory` (`mkdir`, `rmdir`) or `provider: file` (`delete`), paired with `when: { expr: 'filepath.exists(...)' }` when the target path may not exist |
+| `cosign sign` / `sign-blob` / `verify-blob` | `provider: cosign` in `workflow.actions` |
+| `crane` / `skopeo` | `provider: oci` |
+| `uname` (OS/arch flags) / `go env GOHOSTOS` | `provider: metadata` + `when` conditions |
+
+External CLI toolchains without a dedicated provider (`go`, `golangci-lint`, `govulncheck`, `npm`, `goreleaser`, `terraform`) produce zero warnings. When shelling out is intentional, suppress the warning on the resolver, action, or step with `# scafctl-lint-ignore: prefer-provider-over-exec`.
+
+```shell
+scafctl lint rule prefer-provider-over-exec
 ```
 
 ## 9. Transform Shape Mismatch

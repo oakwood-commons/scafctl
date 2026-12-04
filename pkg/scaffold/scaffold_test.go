@@ -86,6 +86,19 @@ func TestSolution_WithProviders(t *testing.T) {
 	assert.Contains(t, result.YAML, "provider: http")
 	assert.Contains(t, result.YAML, "provider: exec")
 	assert.Contains(t, result.YAML, "provider: env")
+
+	dirResult := Solution(Options{
+		Name:        "directory-demo",
+		Description: "Directory provider example",
+		Features: map[string]bool{
+			"resolvers": true,
+			"actions":   true,
+		},
+		Providers: []string{"http", "directory", "cel"},
+	})
+	require.NotNil(t, dirResult)
+	assert.Contains(t, dirResult.YAML, "provider: directory")
+	assert.Contains(t, dirResult.YAML, "operation: mkdir")
 }
 
 func TestSolution_ResolversOnly(t *testing.T) {

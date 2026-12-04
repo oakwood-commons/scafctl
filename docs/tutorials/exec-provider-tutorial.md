@@ -41,6 +41,8 @@ The exec provider uses an **embedded POSIX shell** (powered by [mvdan.cc/sh](htt
 
 You can optionally switch to an **external shell** (bash, pwsh, cmd) when you need platform-specific features.
 
+> **When to use `exec`:** Follow the provider selection hierarchy -- (1) prefer deterministic built-in and official providers (`http`, `git`, `github`, `directory`, `file`, `env`, `metadata`, `parameter`, `cel`, `validation`, `oci`, `cosign`) for typed schemas, cross-platform behavior, and API-server compatibility; (2) use native workflow control flow (`when`, `forEach`, `dependsOn`) instead of shell `if`/`for` loops or `uname`/`GOHOSTOS` OS branching; (3) reserve `exec` strictly as a fallback escape hatch for external CLI toolchains (`go`, `npm`, `golangci-lint`, `goreleaser`, `terraform`) that do not have a dedicated provider. Note that `exec` is disabled by default on the API server, and `scafctl lint` emits `prefer-provider-over-exec` warnings on standalone shell stand-ins.
+
 ---
 
 ## Running Simple Commands

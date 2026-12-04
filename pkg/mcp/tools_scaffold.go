@@ -37,7 +37,7 @@ func (s *Server) registerScaffoldTools() {
 			mcp.WithStringItems(),
 		),
 		mcp.WithArray("providers",
-			mcp.Description("Specific providers to include examples for (e.g., ['http', 'exec', 'cel']). Use list_providers to see available providers."),
+			mcp.Description("Specific providers to include examples for (e.g., ['http', 'directory', 'cel']). Use list_providers to see available providers."),
 			mcp.WithStringItems(),
 		),
 	)

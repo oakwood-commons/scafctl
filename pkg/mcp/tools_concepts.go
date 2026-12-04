@@ -15,7 +15,7 @@ import (
 // registerConceptTools registers concept explanation MCP tools.
 func (s *Server) registerConceptTools() {
 	tool := mcp.NewTool("explain_concepts",
-		mcp.WithDescription("Look up and explain scafctl concepts such as resolvers, providers, actions, testing, CEL expressions, composition, context variables, and more. Use without arguments to list all concepts, or provide a name or search query to get detailed explanations with examples. The 'context' category covers the runtime evaluation environment (context variables, phase execution, CEL cost model, template dependency inference, snapshot masking, and the authoring workflow)."),
+		mcp.WithDescription(s.replaceName("Look up and explain scafctl concepts such as resolvers, providers, actions, testing, CEL expressions, composition, context variables, and more. Use without arguments to list all concepts, or provide a name or search query to get detailed explanations with examples. The 'context' category covers the runtime evaluation environment (context variables, phase execution, CEL cost model, template dependency inference, snapshot masking, and the authoring workflow including the provider selection hierarchy: deterministic built-in/official providers first, native when/forEach/dependsOn control flow second, and exec strictly as a fallback for external CLIs without a dedicated provider -- disabled on the API server).")),
 		mcp.WithTitleAnnotation("Explain Concepts"),
 		mcp.WithToolIcons(toolIcons["help"]),
 		mcp.WithReadOnlyHintAnnotation(true),
