@@ -4,8 +4,6 @@
 package middleware
 
 import (
-	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -16,13 +14,11 @@ import (
 )
 
 const (
-	// MaxRequestContextAllowedHeaders is the maximum number of entries in
-	// apiServer.requestContext.allowedHeaders.
-	MaxRequestContextAllowedHeaders = 100
+	// MaxRequestContextAllowedHeaders aliases spec.MaxRequestContextAllowedHeaders.
+	MaxRequestContextAllowedHeaders = spec.MaxRequestContextAllowedHeaders
 
-	// MaxRequestContextHeaderLength is the maximum length of a single header name
-	// in apiServer.requestContext.allowedHeaders.
-	MaxRequestContextHeaderLength = 256
+	// MaxRequestContextHeaderLength aliases spec.MaxRequestContextHeaderLength.
+	MaxRequestContextHeaderLength = spec.MaxRequestContextHeaderLength
 )
 
 // RequestContextOptions configures inbound HTTP request metadata extraction for
@@ -46,41 +42,14 @@ type allowedHeaderPair struct {
 	canonical string
 }
 
-// IsBlockedRequestHeader reports whether header name (case-insensitive) is
-// hard-blocked from exposure in __request.headers to prevent leaking bearer
-// tokens, proxy credentials, cookies, or delegated X-Authorization-* tokens.
+// IsBlockedRequestHeader delegates to spec.IsBlockedRequestHeader.
 func IsBlockedRequestHeader(name string) bool {
-	lower := strings.ToLower(strings.TrimSpace(name))
-	switch lower {
-	case "authorization", "proxy-authorization", "cookie", "set-cookie", "x-authorization":
-		return true
-	}
-	return strings.HasPrefix(lower, strings.ToLower(TokenHeaderPrefix))
+	return spec.IsBlockedRequestHeader(name)
 }
 
-// ValidateRequestContextHeaders validates apiServer.requestContext.allowedHeaders,
-// rejecting empty entries, invalid HTTP header field names, oversized names, and
-// sensitive credential-bearing headers.
+// ValidateRequestContextHeaders delegates to spec.ValidateRequestContextHeaders.
 func ValidateRequestContextHeaders(headers []string) error {
-	if len(headers) > MaxRequestContextAllowedHeaders {
-		return fmt.Errorf("%d entries exceed the maximum of %d", len(headers), MaxRequestContextAllowedHeaders)
-	}
-	for i, raw := range headers {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
-			return fmt.Errorf("[%d]: must not be empty", i)
-		}
-		if len(trimmed) > MaxRequestContextHeaderLength {
-			return fmt.Errorf("[%d]: exceeds maximum length of %d characters", i, MaxRequestContextHeaderLength)
-		}
-		if !validHeaderFieldName(trimmed) {
-			return fmt.Errorf("[%d]: invalid HTTP header name %q", i, raw)
-		}
-		if IsBlockedRequestHeader(trimmed) {
-			return fmt.Errorf("[%d]: header %q: %w", i, trimmed, ErrSensitiveRequestHeader)
-		}
-	}
-	return nil
+	return spec.ValidateRequestContextHeaders(headers)
 }
 
 func normalizeAllowedRequestHeaders(headers []string) []allowedHeaderPair {
@@ -244,6 +213,5 @@ func buildSanitizedClaims(claims *AuthClaims, oidcProvider string, includePII bo
 	return out
 }
 
-// ErrSensitiveRequestHeader is returned when an operator attempts to allowlist
-// a credential-bearing HTTP header in apiServer.requestContext.allowedHeaders.
-var ErrSensitiveRequestHeader = errors.New("sensitive HTTP header is blocked from __request.headers")
+// ErrSensitiveRequestHeader aliases spec.ErrSensitiveRequestHeader.
+var ErrSensitiveRequestHeader = spec.ErrSensitiveRequestHeader

@@ -12,6 +12,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/api/middleware"
 	"github.com/oakwood-commons/scafctl/pkg/plugin/identity"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -765,8 +766,8 @@ func TestAPIServerConfig_TagsMatchRuntimeLimits(t *testing.T) {
 	gotMax, err := strconv.Atoi(rawMax)
 	require.NoError(t, err)
 	assert.Equal(t, MaxAPIRequestContextAllowedHeaders, gotMax)
-	assert.Equal(t, middleware.MaxRequestContextAllowedHeaders, gotMax)
-	assert.Equal(t, middleware.MaxRequestContextHeaderLength, MaxAPIRequestContextHeaderLength)
+	assert.Equal(t, spec.MaxRequestContextAllowedHeaders, gotMax)
+	assert.Equal(t, spec.MaxRequestContextHeaderLength, MaxAPIRequestContextHeaderLength)
 }
 
 func TestAPIServerConfig_Validate_RequestContext(t *testing.T) {

@@ -10,9 +10,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/oakwood-commons/scafctl/pkg/api/middleware"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 )
 
 // CurrentConfigVersion is the current config file version.
@@ -1379,10 +1379,10 @@ const (
 	MaxAPISandboxUpstreamHostLength = 256
 
 	// MaxAPIRequestContextAllowedHeaders is the maximum number of entries in apiServer.requestContext.allowedHeaders.
-	MaxAPIRequestContextAllowedHeaders = middleware.MaxRequestContextAllowedHeaders
+	MaxAPIRequestContextAllowedHeaders = spec.MaxRequestContextAllowedHeaders
 
 	// MaxAPIRequestContextHeaderLength is the maximum length of a single allowedHeaders entry in apiServer.requestContext.
-	MaxAPIRequestContextHeaderLength = middleware.MaxRequestContextHeaderLength
+	MaxAPIRequestContextHeaderLength = spec.MaxRequestContextHeaderLength
 )
 
 // DefaultAPIDeniedPlugins returns a fresh copy of the default plugin denylist

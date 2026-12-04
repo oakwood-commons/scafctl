@@ -21,6 +21,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/plugin/identity"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/output"
 )
 
@@ -1274,7 +1275,7 @@ func (c *APIRequestContextConfig) Validate() error {
 	if c == nil {
 		return nil
 	}
-	if err := middleware.ValidateRequestContextHeaders(c.AllowedHeaders); err != nil {
+	if err := spec.ValidateRequestContextHeaders(c.AllowedHeaders); err != nil {
 		return fmt.Errorf("allowedHeaders: %w", err)
 	}
 	return nil
