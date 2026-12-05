@@ -14,6 +14,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/format"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
@@ -70,7 +71,15 @@ func CommandLoad(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 		`),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			kvxOpts := flags.ToKvxOutputOptions(&options.KvxOutputFlags, kvx.WithIOStreams(ioStreams))
+			binName := cliBinaryName(cliParams)
+			options.AppName = binName
+			noColor := cliParams != nil && cliParams.NoColor
+			kvxOpts := flags.ToKvxOutputOptions(&options.KvxOutputFlags,
+				kvx.WithIOStreams(ioStreams),
+				kvx.WithOutputContext(cmd.Context()),
+				kvx.WithOutputNoColor(noColor),
+				kvx.WithOutputAppName(binName+" catalog load"),
+			)
 			return runLoad(cmd.Context(), options, kvxOpts)
 		},
 	}
@@ -87,6 +96,18 @@ func CommandLoad(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 func runLoad(ctx context.Context, opts *LoadOptions, outputOpts *kvx.OutputOptions) error {
 	lgr := logger.FromContext(ctx)
 	w := writer.FromContext(ctx)
+	if outputOpts == nil {
+		outputOpts = flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
+			kvx.WithIOStreams(opts.IOStreams),
+			kvx.WithOutputContext(ctx),
+		)
+	}
+	if err := flags.ValidateMutatingOutputOptions(outputOpts); err != nil {
+		if w != nil {
+			w.Errorf("%v", err)
+		}
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
 
 	// Create local catalog
 	localCatalog, err := catalog.NewLocalCatalog(*lgr)
@@ -125,10 +146,24 @@ func runLoad(ctx context.Context, opts *LoadOptions, outputOpts *kvx.OutputOptio
 		output.CreatedAt = result.CreatedAt.Format("2006-01-02 15:04:05")
 	}
 
-	// For table output, print success message first
-	if outputOpts.Format == "" || outputOpts.Format == "table" {
-		w.Successf("Loaded artifact from %s", opts.InputPath)
-		w.Plainln("")
+	useKvx := flags.ShouldUseKvx(&opts.KvxOutputFlags) ||
+		(outputOpts != nil && (outputOpts.FormatExplicit || outputOpts.Interactive ||
+			outputOpts.Expression != "" || outputOpts.Where != "" ||
+			(outputOpts.Format != "" && outputOpts.Format != kvx.OutputFormatAuto)))
+	if !useKvx {
+		isQuiet := opts.CliParams != nil && opts.CliParams.IsQuiet
+		if !isQuiet && w != nil {
+			versionSuffix := ""
+			if versionStr != "" {
+				versionSuffix = "@" + versionStr
+			}
+			w.Successf("Loaded %s%s from %s (%s)",
+				result.Reference.Name,
+				versionSuffix,
+				opts.InputPath,
+				format.Bytes(result.Size))
+		}
+		return nil
 	}
 
 	return outputOpts.Write(output)

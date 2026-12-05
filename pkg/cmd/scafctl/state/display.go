@@ -58,10 +58,11 @@ func loadStateForDisplay(w *writer.Writer, path string) (*state.Data, error) {
 
 // wantsStructuredOutput reports whether output should operate on the state data
 // in a single write rather than the grouped human view. This is true for
-// structured/interactive formats or any CEL filter (-e/-w), mirroring how other
-// commands (e.g. lint) route output when an expression is present.
+// structured/interactive/tree/quiet formats or any CEL filter (-e/-w), so
+// summary headers never leak into non-human output or split CEL evaluation.
 func wantsStructuredOutput(f *flags.KvxOutputFlags, format kvx.OutputFormat) bool {
 	return f.Interactive || kvx.IsStructuredFormat(format) ||
+		format == kvx.OutputFormatTree || format == kvx.OutputFormatQuiet ||
 		f.Expression != "" || f.Where != ""
 }
 

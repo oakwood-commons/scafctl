@@ -61,12 +61,12 @@ var listSchemaJSON []byte
 
 // listColumnHints controls table column display for catalog list.
 var listColumnHints = map[string]tui.ColumnHint{
-	"name":        {MaxWidth: 30, Priority: 10},
-	"tag":         {MaxWidth: 12, Priority: 8},
+	"name":        {MaxWidth: 18, Priority: 10, Flex: true},
+	"tag":         {MaxWidth: 9, Priority: 9},
 	"kind":        {MaxWidth: 12, Priority: 10},
-	"displayName": {MaxWidth: 25, Priority: 6, DisplayName: "display name"},
-	"category":    {MaxWidth: 15, Priority: 4},
-	"catalog":     {MaxWidth: 25, Priority: 8},
+	"displayName": {MaxWidth: 14, Priority: 6, DisplayName: "display name", Flex: true},
+	"category":    {MaxWidth: 10, Priority: 4},
+	"catalog":     {MaxWidth: 10, Priority: 8},
 	"origin":      {Hidden: true},
 	"createdAt":   {Hidden: true},
 	"digest":      {Hidden: true},
@@ -152,8 +152,12 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 				options.Name = args[0]
 			}
 			options.AppName = bin
+			noColor := cliParams != nil && cliParams.NoColor
 			kvxOpts := flags.ToKvxOutputOptions(&options.KvxOutputFlags,
 				kvx.WithIOStreams(ioStreams),
+				kvx.WithOutputContext(cmd.Context()),
+				kvx.WithOutputNoColor(noColor),
+				kvx.WithOutputAppName(bin+" catalog list"),
 				kvx.WithOutputColumnOrder([]string{"name", "tag", "kind", "displayName", "category", "digest", "catalog"}),
 				kvx.WithOutputDisplaySchemaJSON(listSchemaJSON),
 				kvx.WithOutputColumnHints(listColumnHints),
@@ -525,7 +529,9 @@ func runListRemote(ctx context.Context, opts *ListOptions, kinds []catalog.Artif
 				w.PlainStderrf("  %s catalog list --catalog %s --name <artifact>", bin, opts.Catalog)
 				w.PlainStderrf("To pull an artifact directly:")
 				w.PlainStderrf("  %s catalog pull <artifact> --catalog %s", bin, opts.Catalog)
-				if kvx.IsStructuredFormat(outputOpts.Format) {
+				if kvx.IsStructuredFormat(outputOpts.Format) || kvx.IsQuietFormat(outputOpts.Format) ||
+					outputOpts.Format == kvx.OutputFormatTree || outputOpts.Interactive ||
+					outputOpts.Expression != "" || outputOpts.Where != "" || outputOpts.FormatExplicit {
 					return outputOpts.Write([]ArtifactListItem{})
 				}
 				return nil
@@ -664,7 +670,9 @@ func writeArtifactList(ctx context.Context, w *writer.Writer, artifacts []catalo
 		if degraded != nil {
 			renderDegradedSignal(ctx, w, degraded, structured, quiet, false /* non-fatal */)
 		}
-		if structured {
+		if structured || quiet || outputOpts.Format == kvx.OutputFormatTree ||
+			outputOpts.Interactive || outputOpts.Expression != "" ||
+			outputOpts.Where != "" || outputOpts.FormatExplicit {
 			return outputOpts.Write([]ArtifactListItem{})
 		}
 		w.Infof("No artifacts found in catalog.")

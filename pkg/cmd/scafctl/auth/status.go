@@ -277,23 +277,41 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 				}
 			}
 
-			// Structured and interactive output: combine all groups into one dataset.
-			format := outputFlags.Output
-			isStructured := format == "json" || format == "yaml" || format == "toml" || format == "csv"
-			if isStructured || outputFlags.Interactive {
+			// Structured, filtered, quiet, tree, and interactive output: combine all
+			// groups into one dataset so section headers never leak into non-sectioned
+			// output or repeat CEL evaluation per section.
+			noColor := cliParams != nil && cliParams.NoColor
+			format := kvx.OutputFormat(outputFlags.Output)
+			useUnified := kvx.IsStructuredFormat(format) ||
+				format == kvx.OutputFormatTree ||
+				format == kvx.OutputFormatQuiet ||
+				outputFlags.Interactive ||
+				outputFlags.Expression != "" ||
+				outputFlags.Where != ""
+			if useUnified {
 				all := make([]map[string]any, 0, len(handlerResults)+len(catalogResults)+len(registryResults))
 				all = append(all, handlerResults...)
 				if effectiveShowAll {
 					all = append(all, catalogResults...)
 					all = append(all, registryResults...)
 				}
-				outputOpts := flags.ToKvxOutputOptions(&outputFlags,
+				kvxOpts := []kvx.OutputOption{
 					kvx.WithIOStreams(ioStreams),
+					kvx.WithOutputContext(ctx),
+					kvx.WithOutputNoColor(noColor),
 					kvx.WithOutputColumnOrder([]string{"handler", "kind", "status", "flow", "user", "expiresIn", "profile"}),
 					kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
 					kvx.WithOutputSchemaJSON(authStatusSchema),
 					kvx.WithOutputDisplaySchemaJSON(authStatusDisplaySchema),
-				)
+				}
+				if !outputFlags.Interactive && !kvx.IsStructuredFormat(format) {
+					hints := authHandlerColumnHints(hasClusterRows)
+					if effectiveShowAll {
+						delete(hints, "kind")
+					}
+					kvxOpts = append(kvxOpts, kvx.WithOutputColumnHints(hints))
+				}
+				outputOpts := flags.ToKvxOutputOptions(&outputFlags, kvxOpts...)
 				if err := outputOpts.Write(all); err != nil {
 					return err
 				}
@@ -301,6 +319,8 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 				// Table/list output: render sections with headers.
 				handlerOpts := flags.ToKvxOutputOptions(&outputFlags,
 					kvx.WithIOStreams(ioStreams),
+					kvx.WithOutputContext(ctx),
+					kvx.WithOutputNoColor(noColor),
 					kvx.WithOutputColumnOrder([]string{"handler", "profile", "status", "user", "flow", "expiresIn"}),
 					kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
 					kvx.WithOutputSchemaJSON(authStatusSchema),
@@ -319,6 +339,8 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 					w.SectionHeader("Catalogs")
 					catalogOpts := flags.ToKvxOutputOptions(&outputFlags,
 						kvx.WithIOStreams(ioStreams),
+						kvx.WithOutputContext(ctx),
+						kvx.WithOutputNoColor(noColor),
 						kvx.WithOutputColumnOrder([]string{"handler", "status"}),
 						kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
 						kvx.WithOutputSchemaJSON(authStatusSchema),
@@ -333,6 +355,8 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 					w.SectionHeader("Registry Credentials")
 					registryOpts := flags.ToKvxOutputOptions(&outputFlags,
 						kvx.WithIOStreams(ioStreams),
+						kvx.WithOutputContext(ctx),
+						kvx.WithOutputNoColor(noColor),
 						kvx.WithOutputColumnOrder([]string{"handler", "user", "profile"}),
 						kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
 						kvx.WithOutputSchemaJSON(authStatusSchema),

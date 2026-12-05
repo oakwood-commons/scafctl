@@ -25,8 +25,8 @@ import (
 
 // aliasListColumnHints controls table column display for 'auth alias list'.
 var aliasListColumnHints = map[string]tui.ColumnHint{
-	"selector": {MaxWidth: 40, DisplayName: "Selector"},
-	"url":      {MaxWidth: 80, DisplayName: "Endpoint URL"},
+	"selector": {MaxWidth: 28, DisplayName: "Selector", Priority: 10},
+	"url":      {MaxWidth: 48, DisplayName: "Endpoint URL", Priority: 8, Flex: true},
 }
 
 //go:embed alias_list_schema.json
@@ -173,8 +173,12 @@ func commandAliasList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ 
 				items = append(items, map[string]any{"selector": s, "url": aliases[s]})
 			}
 
+			noColor := cliParams != nil && cliParams.NoColor
 			outputOpts := flags.ToKvxOutputOptions(&outputFlags,
 				kvx.WithIOStreams(ioStreams),
+				kvx.WithOutputContext(cmd.Context()),
+				kvx.WithOutputNoColor(noColor),
+				kvx.WithOutputAppName(cliParams.BinaryName+" auth alias list"),
 				kvx.WithOutputColumnOrder([]string{"selector", "url"}),
 				kvx.WithOutputColumnHints(aliasListColumnHints),
 				kvx.WithOutputDisplaySchemaJSON(aliasListDisplaySchema),

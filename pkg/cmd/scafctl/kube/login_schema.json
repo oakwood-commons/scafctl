@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Kubernetes Login Result",
+  "description": "Schema for kube login result items",
+  "type": "array",
+  "x-kvx-icon": "☸️",
+  "x-kvx-collectionTitle": "Kubeconfig Logins",
+  "x-kvx-list": {
+    "titleField": "context",
+    "subtitleField": "server",
+    "subtitleMaxLines": 1,
+    "badgeFields": [
+      "handler",
+      "authType"
+    ]
+  },
+  "x-kvx-detail": {
+    "titleField": "context",
+    "hiddenFields": [],
+    "sections": [
+      {
+        "title": "",
+        "fields": [
+          "handler",
+          "authType",
+          "user"
+        ],
+        "layout": "inline"
+      },
+      {
+        "title": "Connection",
+        "fields": [
+          "server",
+          "kubeconfig",
+          "fallback",
+          "perClusterTokens"
+        ],
+        "layout": "inline"
+      }
+    ]
+  },
+  "items": {
+    "type": "object",
+    "required": [
+      "context",
+      "server",
+      "kubeconfig"
+    ],
+    "properties": {
+      "context": {
+        "type": "string",
+        "title": "Context",
+        "maxLength": 32,
+        "x-kvx-priority": 10
+      },
+      "server": {
+        "type": "string",
+        "title": "Server",
+        "maxLength": 48,
+        "x-kvx-priority": 9
+      },
+      "kubeconfig": {
+        "type": "string",
+        "title": "Kubeconfig",
+        "maxLength": 48,
+        "x-kvx-priority": 8
+      },
+      "authType": {
+        "type": "string",
+        "title": "Auth Type",
+        "maxLength": 14,
+        "x-kvx-priority": 7
+      },
+      "handler": {
+        "type": "string",
+        "title": "Handler",
+        "maxLength": 16,
+        "x-kvx-priority": 7
+      },
+      "user": {
+        "type": "string",
+        "title": "User",
+        "maxLength": 28,
+        "x-kvx-priority": 6
+      },
+      "fallback": {
+        "type": "boolean",
+        "title": "Fallback",
+        "x-kvx-priority": 4
+      },
+      "perClusterTokens": {
+        "type": "boolean",
+        "title": "Per-Cluster Tokens",
+        "x-kvx-priority": 3
+      }
+    }
+  }
+}

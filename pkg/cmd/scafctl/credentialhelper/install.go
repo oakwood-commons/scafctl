@@ -16,8 +16,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 )
 
@@ -49,18 +51,40 @@ const (
 	methodShim    = "shim"
 )
 
+// InstallOutput represents the structured output of credential-helper install.
+type InstallOutput struct {
+	Method       string `json:"method"                 yaml:"method"                 doc:"Installation method (symlink or shim)" maxLength:"32" example:"symlink"`
+	HelperPath   string `json:"helperPath"             yaml:"helperPath"             doc:"Filesystem path of the installed helper" maxLength:"1024" example:"/home/user/.local/bin/docker-credential-scafctl"`
+	TargetPath   string `json:"targetPath"             yaml:"targetPath"             doc:"Filesystem path of the target CLI binary" maxLength:"1024" example:"/usr/local/bin/scafctl"`
+	DockerConfig string `json:"dockerConfig,omitempty" yaml:"dockerConfig,omitempty" doc:"Updated Docker config file path" maxLength:"1024" example:"/home/user/.docker/config.json"`
+	PodmanConfig string `json:"podmanConfig,omitempty" yaml:"podmanConfig,omitempty" doc:"Updated Podman auth config file path" maxLength:"1024" example:"/home/user/.config/containers/auth.json"`
+	Registry     string `json:"registry,omitempty"     yaml:"registry,omitempty"     doc:"Registry configured with per-host credHelper" maxLength:"512" example:"ghcr.io"`
+}
+
+// UninstallOutput represents the structured output of credential-helper uninstall.
+type UninstallOutput struct {
+	Removed      bool   `json:"removed"                yaml:"removed"                doc:"Whether an installed helper was removed" example:"true"`
+	Method       string `json:"method,omitempty"       yaml:"method,omitempty"       doc:"Removed helper type (symlink or shim)" maxLength:"32" example:"symlink"`
+	HelperPath   string `json:"helperPath"             yaml:"helperPath"             doc:"Filesystem path checked for removal" maxLength:"1024" example:"/home/user/.local/bin/docker-credential-scafctl"`
+	DockerConfig string `json:"dockerConfig,omitempty" yaml:"dockerConfig,omitempty" doc:"Cleaned Docker config file path" maxLength:"1024" example:"/home/user/.docker/config.json"`
+	PodmanConfig string `json:"podmanConfig,omitempty" yaml:"podmanConfig,omitempty" doc:"Cleaned Podman auth config file path" maxLength:"1024" example:"/home/user/.config/containers/auth.json"`
+	Registry     string `json:"registry,omitempty"     yaml:"registry,omitempty"     doc:"Registry cleaned from per-host credHelpers" maxLength:"512" example:"ghcr.io"`
+}
+
 // credHelperName returns the Docker credential helper symlink name for the given binary.
 func credHelperName(binaryName string) string {
 	return "docker-credential-" + binaryName
 }
 
-func commandInstall(_ *terminal.IOStreams, path string) *cobra.Command {
+func commandInstall(ioStreams *terminal.IOStreams, path string) *cobra.Command {
 	var (
-		binDir   string
-		docker   bool
-		podman   bool
-		registry string
+		binDir      string
+		docker      bool
+		podman      bool
+		registry    string
+		outputFlags flags.KvxOutputFlags
 	)
+	outputFlags.AppName = path
 
 	cmd := &cobra.Command{
 		Use:   "install",
@@ -78,6 +102,27 @@ for Docker/Podman to discover the helper.`, credHelperName(path), path),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 			w := writer.FromContext(ctx)
+
+			streams := ioStreams
+			if streams == nil && w != nil {
+				streams = w.IOStreams()
+			}
+			noColor := w != nil && w.NoColor()
+			if s, ok := settings.FromContext(ctx); ok && s != nil && s.NoColor {
+				noColor = true
+			}
+			kvxOpts := flags.ToKvxOutputOptions(&outputFlags,
+				kvx.WithIOStreams(streams),
+				kvx.WithOutputContext(ctx),
+				kvx.WithOutputNoColor(noColor),
+				kvx.WithOutputAppName(path+" credential-helper install"),
+			)
+			useKvx := flags.ShouldUseKvx(&outputFlags)
+			if useKvx {
+				if err := flags.ValidateMutatingOutputOptions(kvxOpts); err != nil {
+					return err
+				}
+			}
 
 			helperName := credHelperName(path)
 			resolvedBinDir := expandHome(binDir)
@@ -100,15 +145,21 @@ for Docker/Podman to discover the helper.`, credHelperName(path), path),
 			if err != nil {
 				return fmt.Errorf("install credential helper: %w", err)
 			}
-			w.Successf("Created %s %s -> %s\n", method, linkPath, scafctlPath)
+			if !useKvx {
+				w.Successf("Created %s %s -> %s\n", method, linkPath, scafctlPath)
+			}
 
+			var updatedDockerConfig, updatedPodmanConfig string
 			// Optionally configure Docker
 			if docker {
 				dockerConfig := dockerConfigPath()
 				if err := updateContainerConfig(dockerConfig, registry, path); err != nil {
 					return fmt.Errorf("update Docker config %s: %w", dockerConfig, err)
 				}
-				w.Successf("Updated %s\n", dockerConfig)
+				updatedDockerConfig = dockerConfig
+				if !useKvx {
+					w.Successf("Updated %s\n", dockerConfig)
+				}
 			}
 
 			// Optionally configure Podman
@@ -117,11 +168,25 @@ for Docker/Podman to discover the helper.`, credHelperName(path), path),
 				if err := updateContainerConfig(podmanConfig, registry, path); err != nil {
 					return fmt.Errorf("update Podman config %s: %w", podmanConfig, err)
 				}
-				w.Successf("Updated %s\n", podmanConfig)
+				updatedPodmanConfig = podmanConfig
+				if !useKvx {
+					w.Successf("Updated %s\n", podmanConfig)
+				}
 			}
 
-			w.Infof("\nVerify with: %s list\n", helperName)
-			return nil
+			if !useKvx {
+				w.Infof("\nVerify with: %s list\n", helperName)
+				return nil
+			}
+
+			return kvxOpts.Write(InstallOutput{
+				Method:       method,
+				HelperPath:   linkPath,
+				TargetPath:   scafctlPath,
+				DockerConfig: updatedDockerConfig,
+				PodmanConfig: updatedPodmanConfig,
+				Registry:     registry,
+			})
 		},
 	}
 
@@ -129,17 +194,20 @@ for Docker/Podman to discover the helper.`, credHelperName(path), path),
 	cmd.Flags().BoolVar(&docker, "docker", false, "Update ~/.docker/config.json")
 	cmd.Flags().BoolVar(&podman, "podman", false, "Update Podman containers/auth.json")
 	cmd.Flags().StringVar(&registry, "registry", "", "Configure per-registry credHelper instead of global credsStore")
+	flags.AddKvxOutputFlagsToStruct(cmd, &outputFlags)
 
 	return cmd
 }
 
-func commandUninstall(_ *terminal.IOStreams, path string) *cobra.Command {
+func commandUninstall(ioStreams *terminal.IOStreams, path string) *cobra.Command {
 	var (
-		binDir   string
-		docker   bool
-		podman   bool
-		registry string
+		binDir      string
+		docker      bool
+		podman      bool
+		registry    string
+		outputFlags flags.KvxOutputFlags
 	)
+	outputFlags.AppName = path
 
 	cmd := &cobra.Command{
 		Use:   "uninstall",
@@ -153,8 +221,32 @@ func commandUninstall(_ *terminal.IOStreams, path string) *cobra.Command {
 			ctx := cmd.Context()
 			w := writer.FromContext(ctx)
 
+			streams := ioStreams
+			if streams == nil && w != nil {
+				streams = w.IOStreams()
+			}
+			noColor := w != nil && w.NoColor()
+			if s, ok := settings.FromContext(ctx); ok && s != nil && s.NoColor {
+				noColor = true
+			}
+			kvxOpts := flags.ToKvxOutputOptions(&outputFlags,
+				kvx.WithIOStreams(streams),
+				kvx.WithOutputContext(ctx),
+				kvx.WithOutputNoColor(noColor),
+				kvx.WithOutputAppName(path+" credential-helper uninstall"),
+			)
+			useKvx := flags.ShouldUseKvx(&outputFlags)
+			if useKvx {
+				if err := flags.ValidateMutatingOutputOptions(kvxOpts); err != nil {
+					return err
+				}
+			}
+
 			resolvedBinDir := expandHome(binDir)
 			linkPath := filepath.Join(resolvedBinDir, credHelperFileName(path, runtime.GOOS))
+
+			var removed bool
+			var removedMethod string
 
 			// Remove the installed helper. Symlinks (Unix) are removed directly;
 			// regular files are removed only when they are a managed forwarding shim,
@@ -162,14 +254,20 @@ func commandUninstall(_ *terminal.IOStreams, path string) *cobra.Command {
 			info, err := os.Lstat(linkPath)
 			switch {
 			case os.IsNotExist(err):
-				w.Successf("Nothing to remove at %s\n", linkPath)
+				if !useKvx {
+					w.Successf("Nothing to remove at %s\n", linkPath)
+				}
 			case err != nil:
 				return fmt.Errorf("stat %s: %w", linkPath, err)
 			case info.Mode()&os.ModeSymlink != 0:
 				if err := os.Remove(linkPath); err != nil {
 					return fmt.Errorf("remove symlink %s: %w", linkPath, err)
 				}
-				w.Successf("Removed symlink %s\n", linkPath)
+				removed = true
+				removedMethod = methodSymlink
+				if !useKvx {
+					w.Successf("Removed symlink %s\n", linkPath)
+				}
 			default:
 				managed, shimErr := isManagedShimFor(linkPath, path)
 				if shimErr != nil {
@@ -181,16 +279,24 @@ func commandUninstall(_ *terminal.IOStreams, path string) *cobra.Command {
 				if err := os.Remove(linkPath); err != nil {
 					return fmt.Errorf("remove shim %s: %w", linkPath, err)
 				}
-				w.Successf("Removed shim %s\n", linkPath)
+				removed = true
+				removedMethod = methodShim
+				if !useKvx {
+					w.Successf("Removed shim %s\n", linkPath)
+				}
 			}
 
+			var cleanedDockerConfig, cleanedPodmanConfig string
 			// Optionally clean Docker config
 			if docker {
 				dockerConfig := dockerConfigPath()
 				if err := removeFromContainerConfig(dockerConfig, registry, path); err != nil {
 					return fmt.Errorf("update Docker config %s: %w", dockerConfig, err)
 				}
-				w.Successf("Cleaned %s\n", dockerConfig)
+				cleanedDockerConfig = dockerConfig
+				if !useKvx {
+					w.Successf("Cleaned %s\n", dockerConfig)
+				}
 			}
 
 			// Optionally clean Podman config
@@ -199,10 +305,24 @@ func commandUninstall(_ *terminal.IOStreams, path string) *cobra.Command {
 				if err := removeFromContainerConfig(podmanConfig, registry, path); err != nil {
 					return fmt.Errorf("update Podman config %s: %w", podmanConfig, err)
 				}
-				w.Successf("Cleaned %s\n", podmanConfig)
+				cleanedPodmanConfig = podmanConfig
+				if !useKvx {
+					w.Successf("Cleaned %s\n", podmanConfig)
+				}
 			}
 
-			return nil
+			if !useKvx {
+				return nil
+			}
+
+			return kvxOpts.Write(UninstallOutput{
+				Removed:      removed,
+				Method:       removedMethod,
+				HelperPath:   linkPath,
+				DockerConfig: cleanedDockerConfig,
+				PodmanConfig: cleanedPodmanConfig,
+				Registry:     registry,
+			})
 		},
 	}
 
@@ -210,6 +330,7 @@ func commandUninstall(_ *terminal.IOStreams, path string) *cobra.Command {
 	cmd.Flags().BoolVar(&docker, "docker", false, fmt.Sprintf("Remove %s entries from ~/.docker/config.json", path))
 	cmd.Flags().BoolVar(&podman, "podman", false, fmt.Sprintf("Remove %s entries from Podman containers/auth.json", path))
 	cmd.Flags().StringVar(&registry, "registry", "", "Remove per-registry credHelper instead of global credsStore")
+	flags.AddKvxOutputFlagsToStruct(cmd, &outputFlags)
 
 	return cmd
 }

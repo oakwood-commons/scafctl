@@ -331,15 +331,13 @@ func (o *BarOptions) Run(ctx context.Context) error {
 
 // writeOutput writes results using kvx infrastructure.
 func (o *BarOptions) writeOutput(ctx context.Context, data any) error {
-    kvxOpts := flags.NewKvxOutputOptionsFromFlags(
-        o.Output,
-        o.Interactive,
-        o.Expression,
+    kvxOpts := flags.ToKvxOutputOptions(
+        &o.KvxOutputFlags,
+        kvx.WithIOStreams(o.IOStreams),
         kvx.WithOutputContext(ctx),
         kvx.WithOutputNoColor(o.CliParams.NoColor),
         kvx.WithOutputAppName("scafctl foo bar"),
     )
-    kvxOpts.IOStreams = o.IOStreams
 
     return kvxOpts.Write(data)
 }
@@ -563,22 +561,18 @@ import (
 )
 
 func (o *Options) writeOutput(ctx context.Context, data any) error {
-    kvxOpts := flags.NewKvxOutputOptionsFromFlags(
-        o.Output,       // "table", "json", "yaml", "quiet"
-        o.Interactive,  // Launch TUI
-        o.Expression,   // CEL filter expression
-        
-        // Optional configuration
+    kvxOpts := flags.ToKvxOutputOptions(
+        &o.KvxOutputFlags,
+        kvx.WithIOStreams(o.IOStreams),
         kvx.WithOutputContext(ctx),
         kvx.WithOutputNoColor(o.CliParams.NoColor),
         kvx.WithOutputAppName("scafctl foo bar"),
         kvx.WithOutputHelp("Results", []string{
-            "Navigate: ↑↓ arrows",
+            "Navigate: up/down arrows",
             "Search: /",
             "Quit: q",
         }),
     )
-    kvxOpts.IOStreams = o.IOStreams
 
     return kvxOpts.Write(data)
 }

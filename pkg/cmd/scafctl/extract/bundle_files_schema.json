@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Bundled Files",
+  "description": "Schema for bundled solution files with kvx display extensions",
+  "type": "array",
+  "x-kvx-icon": "📄",
+  "x-kvx-collectionTitle": "Bundled Files",
+  "x-kvx-list": {
+    "titleField": "path",
+    "subtitleField": "digest",
+    "subtitleMaxLines": 1,
+    "badgeFields": ["size"]
+  },
+  "x-kvx-detail": {
+    "titleField": "path",
+    "hiddenFields": [],
+    "sections": [
+      {
+        "title": "",
+        "fields": ["path", "size"],
+        "layout": "inline"
+      },
+      {
+        "title": "Integrity",
+        "fields": ["digest", "layer"],
+        "layout": "table"
+      }
+    ]
+  },
+  "items": {
+    "type": "object",
+    "required": ["path", "size", "digest"],
+    "properties": {
+      "path": {
+        "type": "string",
+        "title": "Path",
+        "description": "Relative file path inside the bundle"
+      },
+      "size": {
+        "type": "integer",
+        "title": "Size",
+        "description": "File size in bytes"
+      },
+      "digest": {
+        "type": "string",
+        "title": "Digest",
+        "description": "SHA-256 content digest"
+      },
+      "layer": {
+        "type": "integer",
+        "title": "Layer",
+        "description": "OCI layer index for deduplicated bundles"
+      }
+    }
+  }
+}

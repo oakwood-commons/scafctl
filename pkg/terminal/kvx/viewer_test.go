@@ -6,9 +6,15 @@ package kvx
 import (
 	"bytes"
 	"context"
+	"os"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/oakwood-commons/kvx/pkg/tui"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -392,4 +398,233 @@ func TestRenderTable_ColumnarModeAlways_TypedSlice(t *testing.T) {
 	assert.Contains(t, out, "handler")
 	assert.Contains(t, out, "status")
 	assert.Contains(t, out, "expiresIn")
+}
+
+func TestScalarSlice_PlainTextGuardrail(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		data       any
+		format     OutputFormat
+		expression string
+		want       string
+	}{
+		{
+			name:   "typed string slice auto format",
+			data:   []string{"alpha", "beta", "gamma"},
+			format: OutputFormatAuto,
+			want:   "alpha\nbeta\ngamma\n",
+		},
+		{
+			name:   "typed int slice auto format",
+			data:   []int{10, 20, 30},
+			format: OutputFormatAuto,
+			want:   "10\n20\n30\n",
+		},
+		{
+			name:   "typed string slice text format",
+			data:   []string{"one", "two"},
+			format: OutputFormatText,
+			want:   "one\ntwo\n",
+		},
+		{
+			name:       "expression returning typed string slice in text format",
+			data:       map[string]any{"tags": []string{"x", "y", "z"}},
+			format:     OutputFormatText,
+			expression: "_.tags",
+			want:       "x\ny\nz\n",
+		},
+		{
+			name:       "expression returning scalar list in auto format",
+			data:       map[string]any{"items": []any{map[string]any{"name": "first"}, map[string]any{"name": "second"}}},
+			format:     OutputFormatAuto,
+			expression: "_.items.map(x, x.name)",
+			want:       "first\nsecond\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			out := &bytes.Buffer{}
+			opts := NewOutputOptions(&terminal.IOStreams{Out: out})
+			opts.Format = tt.format
+			opts.Expression = tt.expression
+
+			require.NoError(t, opts.Write(tt.data))
+			assert.Equal(t, tt.want, out.String())
+		})
+	}
+}
+
+func TestView_TypedScalarSlice_PlainText(t *testing.T) {
+	t.Parallel()
+
+	out := &bytes.Buffer{}
+	err := View(
+		map[string]any{"tags": []string{"foo", "bar"}},
+		WithIO(nil, out),
+		WithExpression("_.tags"),
+	)
+	require.NoError(t, err)
+	assert.Equal(t, "foo\nbar\n", out.String())
+}
+
+func TestScalarSliceElements_ExcludesBytesEmptyAndStructs(t *testing.T) {
+	t.Parallel()
+
+	_, ok := scalarSliceElements([]byte("binary"))
+	assert.False(t, ok, "[]byte must not be treated as a scalar slice")
+
+	_, ok = scalarSliceElements([]string{})
+	assert.False(t, ok, "empty slice must not take non-empty scalar slice fast path")
+
+	_, ok = scalarSliceElements([]map[string]any{{"a": 1}})
+	assert.False(t, ok, "object slice must not be treated as a scalar slice")
+
+	elems, ok := scalarSliceElements([2]int{7, 8})
+	require.True(t, ok)
+	assert.Equal(t, []any{7, 8}, elems)
+
+	first, second := 42, 99
+	ptrElems, ok := scalarSliceElements([]*int{&first, &second, nil})
+	require.True(t, ok)
+	assert.Equal(t, []any{42, 99, nil}, ptrElems)
+
+	out := &bytes.Buffer{}
+	opts := NewOutputOptions(&terminal.IOStreams{Out: out})
+	opts.Format = OutputFormatAuto
+	require.NoError(t, opts.Write([]*int{&first, &second}))
+	assert.Equal(t, "42\n99\n", out.String())
+
+	out.Reset()
+	require.NoError(t, opts.Write(&first))
+	assert.Equal(t, "42\n", out.String())
+}
+
+func TestBuildViewerOptions_ForwardsWriterAndArrayStyle(t *testing.T) {
+	t.Parallel()
+
+	errBuf := &bytes.Buffer{}
+	ioStreams := &terminal.IOStreams{Out: &bytes.Buffer{}, ErrOut: errBuf}
+	w := writer.New(ioStreams, settings.NewCliParams())
+
+	opts := NewOutputOptions(ioStreams)
+	WithOutputWriter(w)(opts)
+	WithOutputArrayStyle("bullet")(opts)
+
+	viewerOpts := DefaultViewerOptions()
+	for _, fn := range opts.buildViewerOptions() {
+		fn(viewerOpts)
+	}
+
+	assert.Same(t, w, viewerOpts.Writer)
+	assert.Equal(t, "bullet", viewerOpts.ArrayStyle)
+
+	// Verify fallback to writer.FromContext when OutputOptions.Writer is nil
+	ctx := writer.WithWriter(context.Background(), w)
+	optsFromCtx := NewOutputOptions(ioStreams)
+	WithOutputContext(ctx)(optsFromCtx)
+	viewerOptsFromCtx := DefaultViewerOptions()
+	for _, fn := range optsFromCtx.buildViewerOptions() {
+		fn(viewerOptsFromCtx)
+	}
+	assert.Same(t, w, viewerOptsFromCtx.Writer)
+}
+
+func TestBuildTUIConfig_SetsPerInstanceExpressionProvider(t *testing.T) {
+	t.Parallel()
+
+	errBuf := &bytes.Buffer{}
+	ioStreams := &terminal.IOStreams{Out: &bytes.Buffer{}, ErrOut: errBuf}
+	w := writer.New(ioStreams, settings.NewCliParams())
+
+	options := DefaultViewerOptions()
+	options.Writer = w
+
+	cfg, err := buildTUIConfig(options)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.ExpressionProvider, "per-instance ExpressionProvider must be wired on tui.Config")
+
+	res, evalErr := cfg.ExpressionProvider.Evaluate("base64.encode(bytes(_.word))", map[string]any{"word": "hello"})
+	require.NoError(t, evalErr)
+	assert.Equal(t, "aGVsbG8=", res)
+}
+
+func TestView_ScalarAndScalarSlice_InteractiveAndDiagramLayouts(t *testing.T) {
+	t.Parallel()
+
+	// Interactive mode on scalar / scalar slice must check terminal and error on non-TTY
+	// rather than silently writing plain text.
+	errScalar := View("hello", WithIO(strings.NewReader(""), &bytes.Buffer{}), WithInteractive(true))
+	require.Error(t, errScalar)
+	assert.Contains(t, errScalar.Error(), "interactive mode requires a terminal")
+
+	errSlice := View([]string{"alpha", "beta"}, WithIO(strings.NewReader(""), &bytes.Buffer{}), WithInteractive(true))
+	require.Error(t, errSlice)
+	assert.Contains(t, errSlice.Error(), "interactive mode requires a terminal")
+
+	// Mermaid and tree layouts on scalar slices must render diagrams, not bare plain text.
+	mermaidBuf := &bytes.Buffer{}
+	mermaidOpts := NewOutputOptions(&terminal.IOStreams{Out: mermaidBuf})
+	mermaidOpts.Format = OutputFormatMermaid
+	require.NoError(t, mermaidOpts.Write([]string{"alpha", "beta"}))
+	assert.Contains(t, mermaidBuf.String(), "graph TD")
+	assert.Contains(t, mermaidBuf.String(), "alpha")
+
+	treeBuf := &bytes.Buffer{}
+	treeOpts := NewOutputOptions(&terminal.IOStreams{Out: treeBuf})
+	treeOpts.Format = OutputFormatTree
+	require.NoError(t, treeOpts.Write([]string{"alpha", "beta"}))
+	assert.Contains(t, treeBuf.String(), "[0]: alpha")
+	assert.Contains(t, treeBuf.String(), "[1]: beta")
+}
+
+func TestCountVisibleDataColumns_SkipsHiddenColumns(t *testing.T) {
+	t.Parallel()
+
+	rows := []any{
+		map[string]any{
+			"name":    "alpha",
+			"version": "1.0.0",
+			"digest":  "sha256:abc",
+			"tags":    []any{"one", "two"},
+		},
+	}
+	hints := map[string]tui.ColumnHint{
+		"digest": {Hidden: true},
+		"tags":   {Hidden: true},
+	}
+
+	assert.Equal(t, 2, countVisibleDataColumns(rows, hints))
+	assert.False(t, hasVisibleNestedValues(rows, hints), "hidden nested columns must not trigger wide-table KV fallback")
+	assert.True(t, hasVisibleNestedValues(rows, nil), "unhidden nested columns should be detected")
+}
+
+func TestSnapshot_ConcurrentRaceSafety(t *testing.T) {
+	t.Parallel()
+
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			data := map[string]any{"worker": idx, "status": "ok"}
+			snap, err := Snapshot(data, WithNoColor(true), WithDimensions(80, 24), WithAppName("test-app"))
+			require.NoError(t, err)
+			assert.Contains(t, snap, "status")
+		}(i)
+	}
+	wg.Wait()
+}
+
+func TestIsTerminal_RejectsDevNull(t *testing.T) {
+	t.Parallel()
+
+	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	require.NoError(t, err)
+	defer func() { _ = devNull.Close() }()
+
+	assert.False(t, IsTerminal(devNull), "os.DevNull is a character device but not an interactive TTY")
 }

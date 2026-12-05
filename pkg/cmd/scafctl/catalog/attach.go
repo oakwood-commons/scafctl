@@ -11,10 +11,12 @@ import (
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
@@ -29,6 +31,18 @@ type AttachOptions struct {
 	Insecure     bool   // Allow HTTP (--insecure)
 	CliParams    *settings.Run
 	IOStreams    *terminal.IOStreams
+	flags.KvxOutputFlags
+}
+
+// AttachOutput represents the structured output of an attach operation.
+type AttachOutput struct {
+	Name         string `json:"name"         yaml:"name"         doc:"Subject artifact name" maxLength:"255" example:"my-solution"`
+	Version      string `json:"version"      yaml:"version"      doc:"Subject artifact version or digest" maxLength:"128" example:"1.0.0"`
+	Kind         string `json:"kind"         yaml:"kind"         doc:"Subject artifact kind" maxLength:"32" example:"solution"`
+	ArtifactType string `json:"artifactType" yaml:"artifactType" doc:"Media type of the attached referrer" maxLength:"255" example:"application/spdx+json"`
+	Digest       string `json:"digest"       yaml:"digest"       doc:"SHA-256 digest of the attached manifest" maxLength:"128" example:"sha256:abcdef1234567890"`
+	Size         int64  `json:"size"         yaml:"size"         doc:"Size of the attached descriptor in bytes" maximum:"1099511627776" example:"4096"`
+	Catalog      string `json:"catalog"      yaml:"catalog"      doc:"Target catalog name or registry" maxLength:"512" example:"ghcr.io/example"`
 }
 
 // CommandAttach creates the attach command.
@@ -70,6 +84,7 @@ func CommandAttach(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			options.Reference = args[0]
+			options.AppName = bin
 			return runAttach(cmd.Context(), options)
 		},
 	}
@@ -79,6 +94,7 @@ func CommandAttach(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 	cmd.Flags().StringVarP(&options.ArtifactType, "type", "t", "", "Media type of the attachment (required)")
 	cmd.Flags().StringVarP(&options.Catalog, "catalog", "c", "", catalogFlagUsage)
 	cmd.Flags().BoolVar(&options.Insecure, "insecure", false, "Allow insecure HTTP connections")
+	flags.AddKvxOutputFlagsToStruct(cmd, &options.KvxOutputFlags)
 
 	_ = cmd.MarkFlagRequired("file")
 	_ = cmd.MarkFlagRequired("type")
@@ -89,6 +105,23 @@ func CommandAttach(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 func runAttach(ctx context.Context, opts *AttachOptions) error {
 	lgr := logger.FromContext(ctx)
 	w := writer.FromContext(ctx)
+
+	noColor := opts.CliParams != nil && opts.CliParams.NoColor
+	bin := cliBinaryName(opts.CliParams)
+	kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
+		kvx.WithIOStreams(opts.IOStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(noColor),
+		kvx.WithOutputAppName(bin+" catalog attach"),
+	)
+	if flags.ShouldUseKvx(&opts.KvxOutputFlags) {
+		if err := flags.ValidateMutatingOutputOptions(kvxOpts); err != nil {
+			if w != nil {
+				w.Errorf("%v", err)
+			}
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+	}
 
 	kinds, err := parseKindSelectorFlag(ctx, opts.Kind)
 	if err != nil {
@@ -225,7 +258,12 @@ func runAttach(ctx context.Context, opts *AttachOptions) error {
 		}
 	}
 
-	w.Infof("Attaching %s to %s@%s...", opts.ArtifactType, ref.Name, ref.VersionOrDigest())
+	useKvx := flags.ShouldUseKvx(&opts.KvxOutputFlags)
+	if !useKvx {
+		w.Infof("Attaching %s to %s@%s...", opts.ArtifactType, ref.Name, ref.VersionOrDigest())
+	} else if !kvx.IsQuietFormat(kvx.OutputFormat(opts.Output)) {
+		w.Stepf("Attaching %s to %s@%s...", opts.ArtifactType, ref.Name, ref.VersionOrDigest())
+	}
 
 	desc, err := remoteCatalog.Attach(ctx, ref, opts.ArtifactType, data, nil)
 	if err != nil {
@@ -238,7 +276,18 @@ func runAttach(ctx context.Context, opts *AttachOptions) error {
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 
-	w.Successf("Attached %s (%s)", opts.ArtifactType, desc.Digest.String())
+	if !useKvx {
+		w.Successf("Attached %s (%s)", opts.ArtifactType, desc.Digest.String())
+		return nil
+	}
 
-	return nil
+	return kvxOpts.Write(AttachOutput{
+		Name:         ref.Name,
+		Version:      ref.VersionOrDigest(),
+		Kind:         string(ref.Kind),
+		ArtifactType: opts.ArtifactType,
+		Digest:       desc.Digest.String(),
+		Size:         desc.Size,
+		Catalog:      displayTarget,
+	})
 }

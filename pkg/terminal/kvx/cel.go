@@ -31,29 +31,35 @@ func EvaluateWithScafctlCEL(ctx context.Context, expr string, root any) (any, er
 	return result, nil
 }
 
-// SetupScafctlCELProvider configures kvx TUI to use scafctl's CEL environment.
-// This enables all scafctl CEL extension functions (base64Encode, jsonEncode, etc.)
-// to be available in the interactive TUI expression evaluation.
+// NewScafctlCELProvider builds a per-instance kvx TUI expression provider backed
+// by scafctl's CEL environment and function hints without mutating global state.
 //
 // The Writer parameter is used by debug.out for debug output. Pass nil if
 // debug output is not needed.
-func SetupScafctlCELProvider(w *writer.Writer) error {
-	ctx := context.Background()
+func NewScafctlCELProvider(ctx context.Context, w *writer.Writer) (tui.ExpressionProvider, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
-	// Create scafctl's CEL environment with all extensions and the "_" variable for kvx compatibility
-	// Use NewWithWriter to include debug.out support
 	celEnv, err := env.NewWithWriter(ctx, w, cel.Variable("_", cel.DynType))
+	if err != nil {
+		return nil, err
+	}
+
+	return tui.NewCELExpressionProvider(celEnv, buildFunctionHints()), nil
+}
+
+// SetupScafctlCELProvider configures kvx TUI globally to use scafctl's CEL environment.
+// Prefer per-instance configuration via ViewerOptions / buildTUIConfig so concurrent
+// viewers do not overwrite process-global state.
+func SetupScafctlCELProvider(w *writer.Writer) error {
+	provider, err := NewScafctlCELProvider(context.Background(), w)
 	if err != nil {
 		return err
 	}
-
-	// Build hints map for scafctl-specific functions to show helpful examples in TUI
-	hints := buildFunctionHints()
-
-	// Create and set the expression provider
-	provider := tui.NewCELExpressionProvider(celEnv, hints)
+	tuiLifecycleMu.Lock()
+	defer tuiLifecycleMu.Unlock()
 	tui.SetExpressionProvider(provider)
-
 	return nil
 }
 

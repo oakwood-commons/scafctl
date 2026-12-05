@@ -12,13 +12,21 @@ import (
 	"io"
 	"os"
 	"slices"
+	"sync"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/oakwood-commons/kvx/pkg/core"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
+	"golang.org/x/term"
 )
+
+// tuiLifecycleMu serializes calls into upstream kvx's TUI config/runtime
+// lifecycle (DefaultConfig, Config.Apply, Run, RenderSnapshot, and
+// SetExpressionProvider), which reads and writes unsynchronized package-level
+// theme, menu, and expression-provider state inside kvx/internal/ui.
+var tuiLifecycleMu sync.Mutex
 
 // ViewerOptions configures the kvx viewer
 type ViewerOptions struct {
@@ -143,6 +151,11 @@ func WithIO(in io.Reader, out io.Writer) Option {
 	}
 }
 
+// WithWriter sets the CLI writer used by context-aware CEL functions such as debug.out.
+func WithWriter(w *writer.Writer) Option {
+	return func(o *ViewerOptions) { o.Writer = w }
+}
+
 // WithExpression sets a CEL expression to filter/transform data
 func WithExpression(expr string) Option {
 	return func(o *ViewerOptions) { o.Expression = expr }
@@ -261,25 +274,29 @@ func View(data any, opts ...Option) error {
 		}
 	}
 
-	// Scalar values (and simple arrays of scalars) render as plain text,
-	// matching the kvx CLI behavior.
-	if isScalar(root) {
-		fmt.Fprintln(options.Out, root)
-		return nil
-	}
-	if arr, ok := root.([]any); ok && isScalarArray(arr) {
-		for _, elem := range arr {
-			fmt.Fprintln(options.Out, elem)
-		}
-		return nil
-	}
-
-	// Interactive mode: launch TUI
+	// Interactive mode: launch TUI before scalar plain-text shortcuts so -i
+	// works consistently regardless of data shape.
 	if options.Interactive {
 		if !IsTerminal(options.Out) {
 			return fmt.Errorf("interactive mode requires a terminal; use -o json or -o yaml for piped output")
 		}
 		return runInteractive(root, options)
+	}
+
+	// Scalar values (and simple arrays of scalars, including typed Go slices)
+	// render as plain text lines without borders or headers in default/table/list
+	// layouts, while tree and mermaid layouts render structured diagrams.
+	if options.Layout != "tree" && options.Layout != "mermaid" {
+		if val, ok := scalarValue(root); ok {
+			fmt.Fprintln(options.Out, val)
+			return nil
+		}
+		if elems, ok := scalarSliceElements(root); ok {
+			for _, elem := range elems {
+				fmt.Fprintln(options.Out, elem)
+			}
+			return nil
+		}
 	}
 
 	// Non-interactive: render based on layout
@@ -313,6 +330,7 @@ func renderTable(root any, options *ViewerOptions) error {
 		ColumnOrder:   options.ColumnOrder,
 		ColumnHints:   hints,
 		ColumnarMode:  options.ColumnarMode,
+		ArrayStyle:    options.ArrayStyle,
 		HiddenColumns: hiddenColumnsFromHints(hints),
 		Schema:        resolveDisplaySchema(options.DisplaySchemaJSON),
 	})
@@ -392,8 +410,14 @@ func resolveDisplaySchema(displaySchemaJSON []byte) *tui.DisplaySchema {
 
 // renderTree outputs data as an ASCII tree structure.
 func renderTree(root any, options *ViewerOptions) error {
-	output := tui.Render(root, tui.FormatTree, tui.TableOptions{
-		NoColor: options.NoColor,
+	expandArrays := false
+	if elems, ok := scalarSliceElements(root); ok {
+		root = elems
+		expandArrays = true
+	}
+	output := tui.RenderTree(root, tui.TreeOptions{
+		ArrayStyle:   options.ArrayStyle,
+		ExpandArrays: expandArrays,
 	})
 	fmt.Fprint(options.Out, output)
 	return nil
@@ -401,8 +425,14 @@ func renderTree(root any, options *ViewerOptions) error {
 
 // renderMermaid outputs data as a Mermaid flowchart diagram.
 func renderMermaid(root any, options *ViewerOptions) error {
-	output := tui.Render(root, tui.FormatMermaid, tui.TableOptions{
-		NoColor: options.NoColor,
+	expandArrays := false
+	if elems, ok := scalarSliceElements(root); ok {
+		root = elems
+		expandArrays = true
+	}
+	output := tui.RenderMermaid(root, tui.MermaidOptions{
+		ArrayStyle:   options.ArrayStyle,
+		ExpandArrays: expandArrays,
 	})
 	fmt.Fprint(options.Out, output)
 	return nil
@@ -410,12 +440,10 @@ func renderMermaid(root any, options *ViewerOptions) error {
 
 // runInteractive launches the kvx TUI
 func runInteractive(root any, options *ViewerOptions) error {
-	// Set up scafctl's CEL provider for the TUI
-	if err := SetupScafctlCELProvider(options.Writer); err != nil {
-		return fmt.Errorf("failed to setup CEL provider: %w", err)
-	}
+	tuiLifecycleMu.Lock()
+	defer tuiLifecycleMu.Unlock()
 
-	cfg, err := buildTUIConfig(options)
+	cfg, err := buildTUIConfigLocked(options)
 	if err != nil {
 		return err
 	}
@@ -432,11 +460,7 @@ func runInteractive(root any, options *ViewerOptions) error {
 // Returns true if the writer supports interactive output.
 func IsTerminal(out io.Writer) bool {
 	if f, ok := out.(*os.File); ok {
-		stat, err := f.Stat()
-		if err != nil {
-			return false
-		}
-		return (stat.Mode() & os.ModeCharDevice) != 0
+		return term.IsTerminal(int(f.Fd())) //nolint:gosec // G115: file descriptor fits in int on all supported platforms
 	}
 	return false
 }
@@ -499,7 +523,10 @@ func Snapshot(data any, opts ...Option) (string, error) {
 		}
 	}
 
-	cfg, cfgErr := buildTUIConfig(options)
+	tuiLifecycleMu.Lock()
+	defer tuiLifecycleMu.Unlock()
+
+	cfg, cfgErr := buildTUIConfigLocked(options)
 	if cfgErr != nil {
 		return "", fmt.Errorf("failed to build TUI config: %w", cfgErr)
 	}
@@ -507,14 +534,35 @@ func Snapshot(data any, opts ...Option) (string, error) {
 	return tui.RenderSnapshot(root, cfg), nil
 }
 
-// buildTUIConfig creates a tui.Config from ViewerOptions.
-// This is shared between runInteractive and Snapshot to avoid duplication.
+// buildTUIConfig creates a tui.Config from ViewerOptions while serializing
+// upstream kvx DefaultConfig access.
 func buildTUIConfig(options *ViewerOptions) (tui.Config, error) {
+	tuiLifecycleMu.Lock()
+	defer tuiLifecycleMu.Unlock()
+	return buildTUIConfigLocked(options)
+}
+
+// buildTUIConfigLocked creates a tui.Config from ViewerOptions; caller must hold tuiLifecycleMu.
+func buildTUIConfigLocked(options *ViewerOptions) (tui.Config, error) {
 	cfg := tui.DefaultConfig()
 	cfg.AppName = options.AppName
 	cfg.NoColor = options.NoColor
 	cfg.Width = options.Width
 	cfg.Height = options.Height
+
+	ctx := options.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	w := options.Writer
+	if w == nil && options.Ctx != nil {
+		w = writer.FromContext(options.Ctx)
+	}
+	provider, err := NewScafctlCELProvider(ctx, w)
+	if err != nil {
+		return tui.Config{}, fmt.Errorf("failed to setup CEL provider: %w", err)
+	}
+	cfg.ExpressionProvider = provider
 
 	if options.Theme != "" {
 		cfg.ThemeName = options.Theme

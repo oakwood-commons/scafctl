@@ -227,13 +227,7 @@ Examples:
 	cCmd.Flags().BoolVar(&options.Backup, "backup", false, "Create .bak backups before mutating existing files")
 
 	// kvx output flags — default to JSON (not table) since provider output is unstructured
-	validFormats := kvx.BaseOutputFormats()
-	cCmd.Flags().StringVarP(&options.Output, "output", "o", "json",
-		fmt.Sprintf("Output format: %s (default: json)", strings.Join(validFormats, ", ")))
-	cCmd.Flags().BoolVarP(&options.Interactive, "interactive", "i", false,
-		"Launch interactive viewer to explore results (requires terminal)")
-	cCmd.Flags().StringVarP(&options.Expression, "expression", "e", "",
-		"CEL expression to filter/transform output data (e.g., '_.data')")
+	cmdflags.AddKvxOutputFlagsToStructWithDefault(cCmd, &options.KvxOutputFlags, "json")
 
 	setProviderHelpFunc(cCmd, cliParams)
 
@@ -510,6 +504,15 @@ func (o *ProviderOptions) Run(ctx context.Context) error {
 		"showMetrics", o.ShowMetrics)
 
 	w := writer.FromContext(ctx)
+
+	if cmdflags.ShouldUseKvx(&o.KvxOutputFlags) {
+		if err := cmdflags.ValidateMutatingOutputOptions(cmdflags.ToKvxOutputOptions(&o.KvxOutputFlags, kvx.WithIOStreams(o.IOStreams))); err != nil {
+			if w != nil {
+				w.Errorf("%v", err)
+			}
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+	}
 
 	runtimePolicy, policyErr := solutionprovider.ResolveRuntimeProviderPolicy(ctx, config.FromContext(ctx), official.RegistryFromContext(ctx))
 	if policyErr != nil {
@@ -911,17 +914,22 @@ func (o *ProviderOptions) configureExecutionContext(ctx context.Context, capabil
 	}
 
 	// Inject IOStreams so streaming providers can write to the terminal.
-	// For structured output modes, route provider stdout to stderr.
+	// For structured, diagram, interactive, or filtered output modes, route
+	// provider stdout to stderr so stdout remains clean for kvx rendering.
 	// For quiet mode, discard all provider output.
 	if o.IOStreams != nil {
 		providerOut := o.IOStreams.Out
 		providerErr := o.IOStreams.ErrOut
-		switch strings.ToLower(o.Output) {
-		case "json", "yaml":
+		switch strings.ToLower(strings.TrimSpace(o.Output)) {
+		case "json", "yaml", "csv", "toml", "mermaid", "tree":
 			providerOut = o.IOStreams.ErrOut
 		case "quiet":
 			providerOut = io.Discard
 			providerErr = io.Discard
+		default:
+			if o.Interactive || o.Expression != "" || o.Where != "" {
+				providerOut = o.IOStreams.ErrOut
+			}
 		}
 		ctx = provider.WithIOStreams(ctx, &provider.IOStreams{
 			Out:    providerOut,
@@ -1038,12 +1046,12 @@ func (o *ProviderOptions) redactSensitiveFields(output map[string]any, sensitive
 
 // writeOutput writes provider output using kvx
 func (o *ProviderOptions) writeOutput(ctx context.Context, output map[string]any) error {
-	kvxOpts := cmdflags.NewKvxOutputOptionsFromFlags(
-		o.Output,
-		o.Interactive,
-		o.Expression,
+	noColor := o.CliParams != nil && o.CliParams.NoColor
+	kvxOpts := cmdflags.ToKvxOutputOptions(
+		&o.KvxOutputFlags,
+		kvx.WithIOStreams(o.IOStreams),
 		kvx.WithOutputContext(ctx),
-		kvx.WithOutputNoColor(o.CliParams.NoColor),
+		kvx.WithOutputNoColor(noColor),
 		kvx.WithOutputAppName(o.BinaryName+" run provider"),
 		kvx.WithOutputHelp(o.BinaryName+" run provider", []string{
 			"Provider Output Viewer",
@@ -1053,7 +1061,6 @@ func (o *ProviderOptions) writeOutput(ctx context.Context, output map[string]any
 			"Copy path: F5 | Quit: q or F10",
 		}),
 	)
-	kvxOpts.IOStreams = o.IOStreams
 
 	return kvxOpts.Write(output)
 }

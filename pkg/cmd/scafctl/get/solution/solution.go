@@ -341,7 +341,7 @@ func (o *CmdOptionsVersion) GetSolution(ctx context.Context) error {
 			}
 			return exitcode.WithCode(uErr, exitcode.InvalidInput)
 		}
-		if (o.Output == "" || o.Output == "auto") && !o.Interactive && o.Expression == "" && o.Where == "" {
+		if !flags.ShouldUseKvx(&o.KvxOutputFlags) {
 			return renderUsageText(w, usage)
 		}
 		if writeErr := kvxOpts.Write(usage); writeErr != nil {

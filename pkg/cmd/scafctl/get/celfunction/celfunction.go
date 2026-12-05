@@ -209,10 +209,29 @@ func (o *Options) RunListFunctions(ctx context.Context) error {
 		}
 	}
 
-	// Full data for json/yaml and interactive TUI
-	if o.Output == "json" || o.Output == "yaml" || o.Interactive {
+	if o.Where != "" {
+		filtered, err := kvx.FilterSliceWhere(o.Where, funcs, func(fn celexp.ExtFunction) any {
+			return celFunctionFilterMap(fn)
+		})
+		if err != nil {
+			return err
+		}
+		funcs = filtered
+	}
+
+	format, _ := kvx.ParseOutputFormat(o.Output)
+	if o.Expression != "" && !kvx.IsStructuredFormat(format) {
+		maps := make([]map[string]any, len(funcs))
+		for i, fn := range funcs {
+			maps[i] = celFunctionFilterMap(fn)
+		}
+		return o.writeOutputWithWhereCleared(ctx, maps)
+	}
+
+	// Full data for structured formats, tree, and interactive TUI
+	if kvx.IsStructuredFormat(format) || format == kvx.OutputFormatTree || o.Interactive {
 		output := celdetail.BuildFunctionList(funcs)
-		return o.writeOutput(ctx, output)
+		return o.writeOutputWithWhereCleared(ctx, output)
 	}
 
 	// Table-friendly summary for auto/table/quiet
@@ -225,7 +244,7 @@ func (o *Options) RunListFunctions(ctx context.Context) error {
 			Custom:      fn.Custom,
 		})
 	}
-	return o.writeOutput(ctx, summaries)
+	return o.writeOutputWithWhereCleared(ctx, summaries)
 }
 
 // RunGetFunction gets details about a specific function
@@ -256,8 +275,8 @@ func (o *Options) RunGetFunction(ctx context.Context, name string) error {
 		return exitcode.WithCode(err, exitcode.FileNotFound)
 	}
 
-	// Default: custom formatted view
-	if (o.Output == "auto" || o.Output == "") && !o.Interactive {
+	// Default: custom formatted view unless any kvx flag was passed
+	if !flags.ShouldUseKvx(&o.KvxOutputFlags) {
 		return o.printFunctionDetail(ctx, found)
 	}
 
@@ -349,24 +368,52 @@ func (o *Options) writeOutput(ctx context.Context, data any) error {
 	if bin == "" {
 		bin = settings.CliBinaryName
 	}
+	noColor := o.CliParams != nil && o.CliParams.NoColor
 	kvxOpts := flags.ToKvxOutputOptions(&o.KvxOutputFlags,
 		kvx.WithOutputContext(ctx),
-		kvx.WithOutputNoColor(o.CliParams.NoColor),
+		kvx.WithOutputNoColor(noColor),
 		kvx.WithOutputAppName(bin+" get cel functions"),
 		kvx.WithIOStreams(o.IOStreams),
 		kvx.WithOutputDisplaySchemaJSON(celFunctionSchemaJSON),
 		kvx.WithOutputColumnOrder([]string{"name", "functions", "description"}),
 		kvx.WithOutputColumnHints(map[string]tui.ColumnHint{
-			"name":          {MaxWidth: 25, Priority: 10},
-			"functions":     {MaxWidth: 40, Priority: 8},
+			"name":          {MaxWidth: 22, Priority: 10},
+			"functions":     {MaxWidth: 28, Priority: 8},
+			"description":   {MaxWidth: 32, Priority: 6, Flex: true},
 			"custom":        {Hidden: true},
 			"functionNames": {Hidden: true},
+			"subFunctions":  {Hidden: true},
 			"links":         {Hidden: true},
 			"examples":      {Hidden: true},
 		}),
 	)
 
 	return kvxOpts.Write(data)
+}
+
+func (o *Options) writeOutputWithWhereCleared(ctx context.Context, data any) error {
+	savedWhere := o.Where
+	o.Where = ""
+	defer func() { o.Where = savedWhere }()
+	return o.writeOutput(ctx, data)
+}
+
+func celFunctionFilterMap(fn celexp.ExtFunction) map[string]any {
+	m := celdetail.BuildFunctionDetail(&fn)
+	if _, ok := m["description"]; !ok {
+		m["description"] = ""
+	}
+	if _, ok := m["functionNames"]; !ok {
+		m["functionNames"] = []string{}
+	}
+	if _, ok := m["links"]; !ok {
+		m["links"] = []string{}
+	}
+	if _, ok := m["examples"]; !ok {
+		m["examples"] = []any{}
+	}
+	m["functions"] = strings.Join(fn.FunctionNames, ", ")
+	return m
 }
 
 // filterBySearch filters functions by substring match on name, description,

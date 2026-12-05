@@ -205,6 +205,14 @@ func runTokenGet(
 	binName := resolveBinaryName(cliParams)
 	opts.outputFlags.AppName = binName
 
+	if flags.ShouldUseKvx(&opts.outputFlags) {
+		preflightOpts := flags.ToKvxOutputOptionsFromCmd(cmd, &opts.outputFlags, kvx.WithIOStreams(ioStreams))
+		if err := flags.ValidateMutatingOutputOptions(preflightOpts); err != nil {
+			w.Errorf("%v", err)
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+	}
+
 	// Resolve effective profile: per-command --profile > global --auth-profile > config activeProfile.
 	ctx, _, profileExplicit, err := resolveCommandProfile(ctx, cmd, opts.profile)
 	if err != nil {
@@ -300,8 +308,7 @@ func runTokenGet(
 	wantExecCred := opts.execCred
 	if !wantExecCred && execInfo != "" &&
 		!opts.rawToken && !opts.clip && !opts.exportToken && !opts.curl && !opts.decode &&
-		!opts.outputFlags.FormatExplicit && !opts.outputFlags.Interactive &&
-		opts.outputFlags.Expression == "" {
+		!flags.ShouldUseKvx(&opts.outputFlags) {
 		wantExecCred = true
 	}
 	emitStdout := func(line string) {
@@ -393,21 +400,21 @@ func runTokenGet(
 			}
 		}
 
-		outputOpts := flags.NewKvxOutputOptionsFromFlags(
-			opts.outputFlags.Output,
-			opts.outputFlags.Interactive,
-			opts.outputFlags.Expression,
+		noColor := cliParams != nil && cliParams.NoColor
+		outputOpts := flags.ToKvxOutputOptionsFromCmd(
+			cmd,
+			&opts.outputFlags,
+			kvx.WithIOStreams(ioStreams),
 			kvx.WithOutputContext(ctx),
-			kvx.WithOutputNoColor(cliParams.NoColor),
+			kvx.WithOutputNoColor(noColor),
 			kvx.WithOutputAppName(binName+" auth token --decode"),
 		)
-		outputOpts.IOStreams = ioStreams
 		return outputOpts.Write(decoded)
 	}
 
 	// Default output is the raw token for scriptability. The structured
-	// metadata object is opt-in via -o / --interactive / --expression.
-	if !opts.outputFlags.FormatExplicit && !opts.outputFlags.Interactive && opts.outputFlags.Expression == "" {
+	// metadata object is opt-in via -o / --interactive / --expression / --where.
+	if !flags.ShouldUseKvx(&opts.outputFlags) {
 		w.Plainln(token.AccessToken)
 		return nil
 	}
@@ -426,15 +433,15 @@ func runTokenGet(
 		result["sessionId"] = token.SessionID
 	}
 
-	outputOpts := flags.NewKvxOutputOptionsFromFlags(
-		opts.outputFlags.Output,
-		opts.outputFlags.Interactive,
-		opts.outputFlags.Expression,
+	noColor := cliParams != nil && cliParams.NoColor
+	outputOpts := flags.ToKvxOutputOptionsFromCmd(
+		cmd,
+		&opts.outputFlags,
+		kvx.WithIOStreams(ioStreams),
 		kvx.WithOutputContext(ctx),
-		kvx.WithOutputNoColor(cliParams.NoColor),
+		kvx.WithOutputNoColor(noColor),
 		kvx.WithOutputAppName(binName+" auth token"),
 	)
-	outputOpts.IOStreams = ioStreams
 
 	return outputOpts.Write(result)
 }

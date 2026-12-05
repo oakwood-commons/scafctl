@@ -1136,7 +1136,7 @@ func TestRunList_CatalogScope_SelectsNamedCatalog(t *testing.T) {
 // per-catalog diagnostics prove both OCI entries were iterated and the non-OCI
 // entry was not.
 func TestRunList_AllScope_SelectsEveryOCICatalog(t *testing.T) {
-	t.Parallel()
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
 
 	cfg := &appconfig.Config{
 		Catalogs: []appconfig.CatalogConfig{

@@ -118,9 +118,9 @@ func runList(ctx context.Context, opts *ListOptions) error {
 	columnOrder := []string{"kind", "name", "source", "description"}
 	columnHints := map[string]tui.ColumnHint{
 		"kind":        {MaxWidth: 8, Priority: 10},
-		"name":        {MaxWidth: 40, Priority: 9},
-		"source":      {MaxWidth: 8, Priority: 7},
-		"description": {Priority: 6},
+		"name":        {MaxWidth: 30, Priority: 9},
+		"source":      {MaxWidth: 10, Priority: 7},
+		"description": {MaxWidth: 32, Priority: 6, Flex: true},
 		"title":       {Hidden: true},
 		"readOnly":    {Hidden: true},
 		"destructive": {Hidden: true},

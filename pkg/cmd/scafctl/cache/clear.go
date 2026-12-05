@@ -99,7 +99,13 @@ func CommandClear(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 		`), settings.CliBinaryName, bin),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			kvxOpts := flags.ToKvxOutputOptions(&options.KvxOutputFlags, kvx.WithIOStreams(ioStreams))
+			noColor := cliParams != nil && cliParams.NoColor
+			kvxOpts := flags.ToKvxOutputOptions(&options.KvxOutputFlags,
+				kvx.WithIOStreams(ioStreams),
+				kvx.WithOutputContext(cmd.Context()),
+				kvx.WithOutputNoColor(noColor),
+				kvx.WithOutputAppName(bin+" cache clear"),
+			)
 			return runClear(cmd.Context(), options, kvxOpts)
 		},
 	}
@@ -122,6 +128,20 @@ func runClear(ctx context.Context, options *ClearOptions, outputOpts *kvx.Output
 	if err != nil {
 		w.Errorf("%v", err)
 		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
+	useKvx := flags.ShouldUseKvx(&options.KvxOutputFlags) ||
+		(outputOpts != nil && (outputOpts.FormatExplicit || outputOpts.Interactive || outputOpts.Expression != "" || outputOpts.Where != "" ||
+			(outputOpts.Format != "" && outputOpts.Format != kvx.OutputFormatAuto)))
+	if useKvx {
+		preflightOpts := outputOpts
+		if preflightOpts == nil {
+			preflightOpts = flags.ToKvxOutputOptions(&options.KvxOutputFlags, kvx.WithIOStreams(options.IOStreams))
+		}
+		if err := flags.ValidateMutatingOutputOptions(preflightOpts); err != nil {
+			w.Errorf("%v", err)
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
 	}
 
 	description := "all cached content"
@@ -175,7 +195,7 @@ func runClear(ctx context.Context, options *ClearOptions, outputOpts *kvx.Output
 		}
 	}
 
-	if outputOpts != nil && (outputOpts.Format == kvx.OutputFormatJSON || outputOpts.Format == kvx.OutputFormatYAML || outputOpts.Format == kvx.OutputFormatTOML) {
+	if outputOpts != nil && useKvx {
 		return outputOpts.Write(output)
 	}
 

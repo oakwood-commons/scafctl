@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Kubernetes Logout Results",
+  "description": "Schema for kube logout --all removed entries",
+  "type": "array",
+  "x-kvx-icon": "☸️",
+  "x-kvx-collectionTitle": "Removed Contexts",
+  "x-kvx-list": {
+    "titleField": "context",
+    "badgeFields": [
+      "removed"
+    ]
+  },
+  "x-kvx-detail": {
+    "titleField": "context",
+    "hiddenFields": [],
+    "sections": [
+      {
+        "title": "",
+        "fields": [
+          "context",
+          "removed"
+        ],
+        "layout": "inline"
+      }
+    ]
+  },
+  "items": {
+    "type": "object",
+    "required": [
+      "context",
+      "removed"
+    ],
+    "properties": {
+      "context": {
+        "type": "string",
+        "title": "Context",
+        "maxLength": 40,
+        "x-kvx-priority": 10
+      },
+      "removed": {
+        "type": "boolean",
+        "title": "Removed",
+        "x-kvx-priority": 8
+      }
+    }
+  }
+}

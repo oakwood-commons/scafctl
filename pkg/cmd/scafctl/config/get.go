@@ -136,7 +136,7 @@ func (o *GetOptions) Run(ctx context.Context) error {
 		if output == nil {
 			output = map[string]any{}
 		}
-		output["configFile"] = mgr.ConfigPath()
+		w.Verbosef("Config file: %s", mgr.ConfigPath())
 		return o.writeOutput(ctx, output)
 	}
 

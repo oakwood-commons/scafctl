@@ -53,6 +53,18 @@ var authListSchema = []byte(`{
 	}
 }`)
 
+// tokenListColumnHints bounds column widths and assigns Flex to scope so
+// 'auth token list' renders as a multi-column table on ~100-column terminals
+// instead of collapsing into per-row key/value blocks.
+var tokenListColumnHints = map[string]tui.ColumnHint{
+	"handler":   {MaxWidth: 12, DisplayName: "Handler", Priority: 10},
+	"cluster":   {MaxWidth: 16, DisplayName: "Cluster", Priority: 7},
+	"tokenKind": {MaxWidth: 8, DisplayName: "Kind", Priority: 9},
+	"scope":     {MaxWidth: 20, DisplayName: "Scope", Priority: 8, Flex: true},
+	"expiresIn": {MaxWidth: 9, DisplayName: "Expires", Priority: 6},
+	"isExpired": {MaxWidth: 7, DisplayName: "Expired", Priority: 5},
+}
+
 // CommandTokenList creates the 'auth token list' command (alias 'ls').
 // It shows metadata for all cached tokens (refresh and minted access) for the
 // specified handler, or for all handlers when no argument is given.
@@ -136,6 +148,16 @@ func CommandTokenList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ 
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 
+			if purgeExpired {
+				preflightOpts := flags.ToKvxOutputOptions(&outputFlags, kvx.WithIOStreams(ioStreams))
+				if flags.ShouldUseKvx(&outputFlags) {
+					if err := flags.ValidateMutatingOutputOptions(preflightOpts); err != nil {
+						w.Errorf("%v", err)
+						return exitcode.WithCode(err, exitcode.InvalidInput)
+					}
+				}
+			}
+
 			handlerNames, emptyDone, err := resolveTokenTargetHandlers(ctx, args, purgeExpired, binName, &outputFlags, ioStreams, cliParams)
 			if err != nil || emptyDone {
 				return err
@@ -155,6 +177,7 @@ func CommandTokenList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ 
 				kvx.WithOutputColumnOrder([]string{"handler", "cluster", "tokenKind", "scope", "expiresIn", "isExpired"}),
 				kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
 				kvx.WithOutputSchemaJSON(authListSchema),
+				kvx.WithOutputColumnHints(tokenListColumnHints),
 				kvx.WithOutputDisplaySchemaJSON(authListDisplaySchema),
 			)
 
@@ -185,7 +208,7 @@ func CommandTokenList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ 
 			}
 
 			if len(results) == 0 {
-				if kvx.IsStructuredFormat(outputOpts.Format) || kvx.IsQuietFormat(outputOpts.Format) {
+				if flags.ShouldUseKvx(&outputFlags) {
 					return outputOpts.Write(results)
 				}
 				w.Infof("No cached tokens found.")
@@ -211,7 +234,7 @@ func CommandTokenList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ 
 			}
 
 			if len(results) == 0 {
-				if kvx.IsStructuredFormat(outputOpts.Format) || kvx.IsQuietFormat(outputOpts.Format) {
+				if flags.ShouldUseKvx(&outputFlags) {
 					return outputOpts.Write(results)
 				}
 				w.Infof("No cached tokens matched the filter.")
@@ -279,6 +302,14 @@ func CommandTokenPurge(cliParams *settings.Run, ioStreams *terminal.IOStreams, _
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 
+			if flags.ShouldUseKvx(&outputFlags) {
+				preflightOpts := flags.ToKvxOutputOptions(&outputFlags, kvx.WithIOStreams(ioStreams))
+				if err := flags.ValidateMutatingOutputOptions(preflightOpts); err != nil {
+					w.Errorf("%v", err)
+					return exitcode.WithCode(err, exitcode.InvalidInput)
+				}
+			}
+
 			handlerNames, emptyDone, err := resolveTokenTargetHandlers(ctx, args, true, binName, &outputFlags, ioStreams, cliParams)
 			if err != nil || emptyDone {
 				return err
@@ -335,7 +366,7 @@ func resolveTokenTargetHandlers(
 			kvx.WithOutputNoColor(cliParams.NoColor),
 			kvx.WithOutputAppName(binName+appSuffix),
 		)
-		if kvx.IsStructuredFormat(opts.Format) || kvx.IsQuietFormat(opts.Format) || outputFlags.Expression != "" || outputFlags.Where != "" {
+		if flags.ShouldUseKvx(outputFlags) {
 			if isPurge {
 				return nil, true, opts.Write(map[string]any{
 					"handlers":    []map[string]any{},
@@ -371,7 +402,15 @@ func runTokenPurge(
 		kvx.WithOutputNoColor(cliParams.NoColor),
 		kvx.WithOutputAppName(binName+" auth token purge"),
 	)
-	structured := kvx.IsStructuredFormat(opts.Format) || kvx.IsQuietFormat(opts.Format) || outputFlags.Expression != "" || outputFlags.Where != ""
+	structured := flags.ShouldUseKvx(outputFlags)
+	if structured {
+		if err := flags.ValidateMutatingOutputOptions(opts); err != nil {
+			if w != nil {
+				w.Errorf("%v", err)
+			}
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+	}
 
 	total := 0
 	rows := make([]map[string]any, 0, len(handlerNames))

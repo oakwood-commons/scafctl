@@ -62,12 +62,25 @@ func Result(
 		kvx.WithOutputColumnOrder([]string{"severity", "ruleName", "location", "message"}),
 	)
 
-	var outputData any = result
-	if !kvx.IsStructuredFormat(kvxOpts.Format) && kvxOpts.Format != kvx.OutputFormatTest && outputFlags.Expression == "" {
-		if len(result.Findings) == 0 {
+	renderTarget := *result
+	if outputFlags.Where != "" {
+		filtered, err := kvx.FilterSliceWhere(outputFlags.Where, result.Findings, findingFilterMap)
+		if err != nil {
+			return exitcode.WithCode(err, exitcode.GeneralError)
+		}
+		renderTarget.Findings = filtered
+		kvxOpts.Where = ""
+	}
+
+	var outputData any = &renderTarget
+	if !kvx.IsStructuredFormat(kvxOpts.Format) &&
+		kvxOpts.Format != kvx.OutputFormatTree &&
+		kvxOpts.Format != kvx.OutputFormatTest &&
+		outputFlags.Expression == "" {
+		if len(renderTarget.Findings) == 0 && !outputFlags.Interactive && outputFlags.Where == "" && !outputFlags.FormatExplicit {
 			if w := writer.FromContext(ctx); w != nil {
-				if result.File != "" && result.File != "-" {
-					w.Successf("Solution is valid (%s).", result.File)
+				if renderTarget.File != "" && renderTarget.File != "-" {
+					w.Successf("Solution is valid (%s).", renderTarget.File)
 				} else {
 					w.Success("Solution is valid.")
 				}
@@ -75,9 +88,13 @@ func Result(
 			return nil
 		}
 		if outputFlags.Interactive {
-			outputData = result.Findings
+			findings := renderTarget.Findings
+			if findings == nil {
+				findings = []*pkglint.Finding{}
+			}
+			outputData = findings
 		} else {
-			outputData = projectFindings(result.Findings)
+			outputData = projectFindings(renderTarget.Findings)
 		}
 	}
 
@@ -117,30 +134,47 @@ func BatchResult(
 		kvx.WithOutputColumnOrder([]string{"sourceFile", "severity", "ruleName", "location", "message"}),
 	)
 
-	var outputData any = batch
-	if !kvx.IsStructuredFormat(kvxOpts.Format) && kvxOpts.Format != kvx.OutputFormatTest && outputFlags.Expression == "" {
+	renderBatch := *batch
+	if outputFlags.Where != "" {
+		filtered, err := kvx.FilterSliceWhere(outputFlags.Where, batch.Findings, findingFilterMap)
+		if err != nil {
+			return exitcode.WithCode(err, exitcode.GeneralError)
+		}
+		renderBatch.Findings = filtered
+		kvxOpts.Where = ""
+	}
+
+	var outputData any = &renderBatch
+	if !kvx.IsStructuredFormat(kvxOpts.Format) &&
+		kvxOpts.Format != kvx.OutputFormatTree &&
+		kvxOpts.Format != kvx.OutputFormatTest &&
+		outputFlags.Expression == "" {
 		w := writer.FromContext(ctx)
-		if len(batch.Findings) == 0 {
+		if len(renderBatch.Findings) == 0 && !outputFlags.Interactive && outputFlags.Where == "" && !outputFlags.FormatExplicit {
 			if w != nil {
-				w.Successf("All %d solution file(s) are valid.", batch.TotalFiles)
+				w.Successf("All %d solution file(s) are valid.", renderBatch.TotalFiles)
 			}
 			return nil
 		}
 		if outputFlags.Interactive {
-			outputData = batch.Findings
+			findings := renderBatch.Findings
+			if findings == nil {
+				findings = []*pkglint.Finding{}
+			}
+			outputData = findings
 		} else {
-			outputData = projectBatchFindings(batch.Findings)
+			outputData = projectBatchFindings(renderBatch.Findings)
 		}
 		if ioStreams != nil {
 			if err := kvxOpts.Write(outputData); err != nil {
 				return exitcode.WithCode(err, exitcode.GeneralError)
 			}
 		}
-		if w != nil {
+		if w != nil && len(renderBatch.Findings) > 0 {
 			w.PlainStderr(fmt.Sprintf(
 				"Validated %d file(s): %d valid, %d with errors (%d error(s), %d warning(s), %d info).",
-				batch.TotalFiles, batch.CleanFiles, batch.FilesWithErrors,
-				batch.ErrorCount, batch.WarnCount, batch.InfoCount,
+				renderBatch.TotalFiles, renderBatch.CleanFiles, renderBatch.FilesWithErrors,
+				renderBatch.ErrorCount, renderBatch.WarnCount, renderBatch.InfoCount,
 			))
 		}
 		return nil
@@ -208,4 +242,21 @@ func projectBatchFindings(findings []*pkglint.Finding) []any {
 		}
 	}
 	return rows
+}
+
+func findingFilterMap(f *pkglint.Finding) any {
+	if f == nil {
+		return map[string]any{}
+	}
+	return map[string]any{
+		"severity":   string(f.Severity),
+		"ruleName":   f.RuleName,
+		"location":   f.Location,
+		"message":    f.Message,
+		"category":   f.Category,
+		"suggestion": f.Suggestion,
+		"sourceFile": f.SourceFile,
+		"line":       f.Line,
+		"column":     f.Column,
+	}
 }

@@ -40,14 +40,14 @@ type BundleManifest struct {
 // BundleFileEntry describes a single file in the bundle.
 type BundleFileEntry struct {
 	// Path is the file's path relative to the bundle root.
-	Path string `json:"path"`
+	Path string `json:"path" yaml:"path" doc:"Relative file path inside the bundle" maxLength:"1024" example:"templates/main.tmpl"`
 	// Size is the file size in bytes.
-	Size int64 `json:"size"`
+	Size int64 `json:"size" yaml:"size" doc:"File size in bytes" maximum:"1099511627776" example:"1024"`
 	// Digest is the SHA-256 content digest.
-	Digest string `json:"digest"`
+	Digest string `json:"digest" yaml:"digest" doc:"SHA-256 content digest" maxLength:"128" example:"sha256:abcdef1234567890"`
 	// Layer is the OCI layer index for this file (version 2 only).
 	// In version 1 manifests, this is omitted (all files are in the tar layer).
-	Layer int `json:"layer,omitempty"`
+	Layer int `json:"layer,omitempty" yaml:"layer,omitempty" doc:"OCI layer index for deduplicated bundles" maximum:"10000" example:"2"`
 }
 
 // BundlePluginEntry describes a plugin dependency in the bundle manifest.

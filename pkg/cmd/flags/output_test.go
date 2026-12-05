@@ -534,3 +534,31 @@ func TestAddKvxOutputFormatFlagToStructWithFormats_EmptyAllowedFallsBackToBase(t
 	require.NoError(t, cmd.Execute())
 	assert.Equal(t, "mermaid", f.Output)
 }
+
+func TestShouldUseKvx(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		flags *KvxOutputFlags
+		want  bool
+	}{
+		{name: "nil flags", flags: nil, want: false},
+		{name: "zero value", flags: &KvxOutputFlags{}, want: false},
+		{name: "default auto not explicit", flags: &KvxOutputFlags{Output: "auto"}, want: false},
+		{name: "explicit auto", flags: &KvxOutputFlags{Output: "auto", FormatExplicit: true}, want: true},
+		{name: "non-auto default format", flags: &KvxOutputFlags{Output: "json"}, want: true},
+		{name: "quiet format", flags: &KvxOutputFlags{Output: "quiet"}, want: true},
+		{name: "tree format", flags: &KvxOutputFlags{Output: "tree"}, want: true},
+		{name: "interactive", flags: &KvxOutputFlags{Output: "auto", Interactive: true}, want: true},
+		{name: "expression", flags: &KvxOutputFlags{Output: "auto", Expression: "_.items"}, want: true},
+		{name: "where", flags: &KvxOutputFlags{Output: "auto", Where: "_.enabled"}, want: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, ShouldUseKvx(tt.flags))
+		})
+	}
+}

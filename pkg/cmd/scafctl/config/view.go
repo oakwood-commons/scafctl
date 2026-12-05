@@ -157,7 +157,7 @@ func (o *ViewOptions) Run(ctx context.Context) error {
 		output = appconfig.FilterMapBySource(output, sources, filter, "")
 	}
 
-	output["configFile"] = mgr.ConfigPath()
+	w.Verbosef("Config file: %s", mgr.ConfigPath())
 
 	if o.ShowOrigin || appconfig.Source(o.SourceFilter) == appconfig.SourceEnv {
 		output["envOverrides"] = mgr.EnvOverrides()
@@ -180,15 +180,14 @@ func sourcesToStringMap(in map[string]appconfig.Source) map[string]string {
 }
 
 func (o *ViewOptions) writeOutput(ctx context.Context, data any) error {
-	kvxOpts := flags.NewKvxOutputOptionsFromFlags(
-		o.Output,
-		o.Interactive,
-		o.Expression,
+	noColor := o.CliParams != nil && o.CliParams.NoColor
+	kvxOpts := flags.ToKvxOutputOptions(
+		&o.KvxOutputFlags,
+		kvx.WithIOStreams(o.IOStreams),
 		kvx.WithOutputContext(ctx),
-		kvx.WithOutputNoColor(o.CliParams.NoColor),
+		kvx.WithOutputNoColor(noColor),
 		kvx.WithOutputAppName(o.BinaryName+" config view"),
 	)
-	kvxOpts.IOStreams = o.IOStreams
 
 	return kvxOpts.Write(data)
 }

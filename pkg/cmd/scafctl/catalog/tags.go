@@ -223,12 +223,13 @@ func runTags(ctx context.Context, opts *TagsOptions, outputOpts *kvx.OutputOptio
 // stderr notice, and quiet stays silent.
 func writeTags(w *writer.Writer, outputOpts *kvx.OutputOptions, repoPath string, tags []catalog.TagInfo) error {
 	if len(tags) == 0 {
-		if kvx.IsStructuredFormat(outputOpts.Format) {
+		if kvx.IsStructuredFormat(outputOpts.Format) || kvx.IsQuietFormat(outputOpts.Format) ||
+			outputOpts.Format == kvx.OutputFormatTree || outputOpts.Format == kvx.OutputFormatTest ||
+			outputOpts.Interactive || outputOpts.Expression != "" ||
+			outputOpts.Where != "" || outputOpts.FormatExplicit {
 			return outputOpts.Write([]TagsListItem{})
 		}
-		if !kvx.IsQuietFormat(outputOpts.Format) {
-			w.WarnStderrf("No tags found for %s", repoPath)
-		}
+		w.WarnStderrf("No tags found for %s", repoPath)
 		return nil
 	}
 

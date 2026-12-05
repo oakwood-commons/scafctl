@@ -37,6 +37,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 	"github.com/oakwood-commons/scafctl/pkg/state"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -503,6 +504,12 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 		return o.exitWithCode(ctx,
 			fmt.Errorf("--snapshot-file is required when using --snapshot"),
 			exitcode.InvalidInput)
+	}
+
+	if !o.Graph && !o.Snapshot {
+		if err := cmdflags.ValidateInteractiveOutputOptions(cmdflags.ToKvxOutputOptions(&o.KvxOutputFlags, kvx.WithIOStreams(o.IOStreams))); err != nil {
+			return o.exitWithCode(ctx, err, exitcode.InvalidInput)
+		}
 	}
 
 	// Detect @- / -f - conflict early: stdin can only be consumed once.
