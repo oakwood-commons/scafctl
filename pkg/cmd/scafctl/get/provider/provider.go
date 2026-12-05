@@ -16,6 +16,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
@@ -1432,6 +1433,20 @@ func summaryHasCapability(capabilitiesCSV, target string) bool {
 	return false
 }
 
+var providerListColumnOrder = []string{"name", "version", "source", "description"}
+
+var providerListColumnHints = map[string]tui.ColumnHint{
+	"name":         {MaxWidth: 20, Priority: 10},
+	"version":      {MaxWidth: 12, Priority: 7},
+	"source":       {MaxWidth: 10, Priority: 8},
+	"description":  {MaxWidth: 28, Priority: 6, Flex: true},
+	"displayName":  {Hidden: true},
+	"category":     {Hidden: true},
+	"capabilities": {Hidden: true},
+	"deprecated":   {Hidden: true},
+	"beta":         {Hidden: true},
+}
+
 // writeOutput writes the provider list output using kvx with the array display schema.
 func (o *Options) writeOutput(ctx context.Context, data any) error {
 	// Use the shared kvx output infrastructure with display schema for rich TUI rendering
@@ -1441,20 +1456,11 @@ func (o *Options) writeOutput(ctx context.Context, data any) error {
 		kvx.WithOutputAppName(o.BinaryName+" get provider"),
 		kvx.WithOutputDisplaySchemaJSON(providerSchemaJSON),
 		kvx.WithIOStreams(o.IOStreams),
-		kvx.WithOutputColumnOrder([]string{"name", "version", "source", "description"}),
-		kvx.WithOutputColumnHints(map[string]tui.ColumnHint{
-			"name":         {MaxWidth: 20, Priority: 10},
-			"version":      {MaxWidth: 12, Priority: 7},
-			"source":       {MaxWidth: 10, Priority: 8},
-			"displayName":  {Hidden: true},
-			"category":     {Hidden: true},
-			"capabilities": {Hidden: true},
-			"deprecated":   {Hidden: true},
-			"beta":         {Hidden: true},
-		}),
+		kvx.WithOutputColumnOrder(providerListColumnOrder),
+		kvx.WithOutputColumnHints(providerListColumnHints),
 	)
 
-	return kvxOpts.Write(data)
+	return cmdutil.WriteKvxResult(kvxOpts, data)
 }
 
 // writeDetailOutput writes single-provider or single-operation details using kvx

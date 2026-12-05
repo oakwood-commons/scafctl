@@ -6,6 +6,7 @@ package config
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	appconfig "github.com/oakwood-commons/scafctl/pkg/config"
@@ -30,11 +31,15 @@ type UnsetOptions struct {
 //nolint:dupl // Cobra command boilerplate is intentionally similar across commands
 func CommandUnset(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &UnsetOptions{}
+	binName := settings.CliBinaryName
+	if cliParams != nil && cliParams.BinaryName != "" {
+		binName = cliParams.BinaryName
+	}
 
 	cCmd := &cobra.Command{
 		Use:   "unset <key>",
 		Short: "Unset a configuration value",
-		Long: heredoc.Doc(`
+		Long: strings.ReplaceAll(heredoc.Doc(`
 			Unset (remove) a configuration value by key.
 
 			This resets the value to its default. Uses dot notation for nested values.
@@ -45,7 +50,7 @@ func CommandUnset(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 
 			  # Unset default catalog
 			  scafctl config unset settings.defaultCatalog
-		`),
+		`), settings.CliBinaryName, binName),
 		Args: cobra.ExactArgs(1),
 		RunE: func(cCmd *cobra.Command, args []string) error {
 			ctx := settings.IntoContext(cCmd.Context(), cliParams)

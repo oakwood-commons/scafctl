@@ -75,7 +75,7 @@ func TestLoadPluginsFromSolution_AutoDiscover(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "solution.yaml"), []byte(sol), 0o600))
 	ctx := provider.WithWorkingDirectory(newInstallTestCtx(t), dir)
 
-	plugins, lockPlugins, err := loadPluginsFromSolution(ctx, &InstallOptions{CliParams: settings.NewCliParams()})
+	plugins, lockPlugins, err := loadPluginsFromSolution(ctx, &InstallOptions{CliParams: settings.NewCliParams()}, false)
 	require.NoError(t, err)
 	assert.Empty(t, plugins)
 	assert.Empty(t, lockPlugins)

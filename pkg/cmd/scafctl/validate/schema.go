@@ -10,6 +10,9 @@ import (
 	"os"
 	"strings"
 
+	"github.com/oakwood-commons/kvx/pkg/tui"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/fs"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
@@ -17,22 +20,39 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/schema"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
-	"sigs.k8s.io/yaml"
-
 	"github.com/spf13/cobra"
+	"sigs.k8s.io/yaml"
 )
+
+var validateSchemaColumnHints = map[string]tui.ColumnHint{
+	"path":    {MaxWidth: 28, Priority: 10},
+	"message": {MaxWidth: 30, Priority: 9, Flex: true},
+}
+
+// SchemaValidationResult is the structured result emitted when explicit kvx
+// output flags (-o json|yaml|table|..., -i, -e, -w) are requested.
+type SchemaValidationResult struct {
+	Valid          bool               `json:"valid" yaml:"valid" doc:"Whether the data conforms to the schema"`
+	Schema         string             `json:"schema" yaml:"schema" doc:"Schema file path" maxLength:"4096" example:"schema.json"`
+	Data           string             `json:"data" yaml:"data" doc:"Data source path or '-' for stdin" maxLength:"4096" example:"data.json"`
+	ViolationCount int                `json:"violationCount" yaml:"violationCount" doc:"Number of schema violations" maximum:"100000" example:"0"`
+	Violations     []schema.Violation `json:"violations" yaml:"violations" doc:"Schema violations (empty when valid)" maxItems:"10000"`
+}
 
 // schemaOptions holds flags for the 'validate schema' command.
 type schemaOptions struct {
 	SchemaFile string
 	DataFile   string
+	CliParams  *settings.Run
+	flags.KvxOutputFlags
 }
 
 // CommandValidateSchema creates the 'validate schema' subcommand. It validates
 // arbitrary data (JSON or YAML) against a JSON Schema (JSON or YAML).
 func CommandValidateSchema(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
-	opts := &schemaOptions{}
+	opts := &schemaOptions{CliParams: cliParams}
 
 	binaryName := settings.CliBinaryName
 	var cmdPrefix []string
@@ -43,6 +63,7 @@ func CommandValidateSchema(cliParams *settings.Run, ioStreams *terminal.IOStream
 		cmdPrefix = cliParams.CommandPrefix
 	}
 	invPrefix := settings.InvocationPrefix(binaryName, cmdPrefix)
+	opts.AppName = invPrefix + " validate schema"
 
 	cCmd := &cobra.Command{
 		Use:   "schema --schema <schema> --data <data>",
@@ -69,6 +90,9 @@ Examples:
   # Schema and data as YAML
   scafctl validate schema --schema schema.yaml --data data.yaml
 
+  # Emit structured JSON result
+  scafctl validate schema --schema schema.json --data data.json -o json
+
   # Read the data from stdin
   cat data.yaml | scafctl validate schema --schema schema.json --data -`, settings.CliBinaryName, invPrefix),
 		Args: cobra.NoArgs,
@@ -82,6 +106,10 @@ Examples:
 			if cmd != nil && cmd.Context() != nil {
 				baseCtx = cmd.Context()
 			}
+			opts.CliParams = cliParams
+			opts.FormatExplicit = cmd.Flags().Changed("output")
+			opts.AppName = invPrefix + " validate schema"
+
 			// Only one of the two provided: give a clear, actionable message
 			// naming exactly what is missing and how to supply it.
 			var missing []string
@@ -102,8 +130,10 @@ Examples:
 				}
 				if w != nil {
 					w.Errorf("missing required flag(s): %s", strings.Join(missing, ", "))
-					w.Plainlnf("Usage: %s validate schema --schema <schema> --data <data|->", invPrefix)
-					w.Plainlnf("Run '%s validate schema --help' for details.", invPrefix)
+					if !strings.EqualFold(opts.Output, string(kvx.OutputFormatQuiet)) {
+						w.PlainStderrf("Usage: %s validate schema --schema <schema> --data <data|->", invPrefix)
+						w.PlainStderrf("Run '%s validate schema --help' for details.", invPrefix)
+					}
 				}
 				return exitcode.WithCode(fmt.Errorf("missing required flags: %s", strings.Join(missing, ", ")), exitcode.InvalidInput)
 			}
@@ -134,6 +164,7 @@ Examples:
 
 	cCmd.Flags().StringVar(&opts.SchemaFile, "schema", "", "Path to the JSON Schema file (JSON or YAML) (required)")
 	cCmd.Flags().StringVar(&opts.DataFile, "data", "", "Path to the data file to validate (JSON or YAML); use '-' for stdin (required)")
+	flags.AddKvxOutputFlagsToStruct(cCmd, &opts.KvxOutputFlags)
 
 	return cCmd
 }
@@ -144,6 +175,9 @@ Examples:
 func runValidateSchema(ctx context.Context, opts *schemaOptions, ioStreams *terminal.IOStreams) error {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if err := flags.ValidateKvxOutputFormat(opts.Output); err != nil {
+		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 	w := writer.FromContext(ctx)
 
@@ -179,6 +213,53 @@ func runValidateSchema(ctx context.Context, opts *schemaOptions, ioStreams *term
 	violations, err := schema.ValidateDataAgainstSchema(schemaBytes, data)
 	if err != nil {
 		return fail(fmt.Errorf("invalid schema: %w", err), exitcode.InvalidInput)
+	}
+
+	noColor := opts.CliParams != nil && opts.CliParams.NoColor
+	kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
+		kvx.WithIOStreams(ioStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(noColor),
+		kvx.WithOutputAppName(opts.AppName),
+		kvx.WithOutputColumnOrder([]string{"path", "message"}),
+		kvx.WithOutputColumnHints(validateSchemaColumnHints),
+	)
+
+	if cmdutil.ShouldUseKvx(kvxOpts) {
+		if kvx.IsQuietFormat(kvxOpts.Format) {
+			if len(violations) > 0 {
+				return exitcode.WithCode(fmt.Errorf("data failed schema validation with %d violation(s)", len(violations)), exitcode.ValidationFailed)
+			}
+			return nil
+		}
+
+		displayViolations := violations
+		if displayViolations == nil {
+			displayViolations = []schema.Violation{}
+		}
+		if kvxOpts.Where != "" {
+			filtered, filterErr := kvx.FilterSliceWhere(kvxOpts.Where, displayViolations, nil)
+			if filterErr != nil {
+				return fail(filterErr, exitcode.InvalidInput)
+			}
+			displayViolations = filtered
+			kvxOpts.Where = ""
+		}
+
+		res := SchemaValidationResult{
+			Valid:          len(violations) == 0,
+			Schema:         opts.SchemaFile,
+			Data:           opts.DataFile,
+			ViolationCount: len(displayViolations),
+			Violations:     displayViolations,
+		}
+		if writeErr := cmdutil.WriteKvxResult(kvxOpts, res); writeErr != nil {
+			return fail(writeErr, exitcode.GeneralError)
+		}
+		if len(violations) > 0 {
+			return exitcode.WithCode(fmt.Errorf("data failed schema validation with %d violation(s)", len(violations)), exitcode.ValidationFailed)
+		}
+		return nil
 	}
 
 	if len(violations) == 0 {

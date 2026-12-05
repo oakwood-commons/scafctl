@@ -72,3 +72,31 @@ func TestCommandList_HasAlias(t *testing.T) {
 	cmd := CommandList(embedderParams(), terminal.NewIOStreams(nil, nil, nil, false), "mycli")
 	assert.Contains(t, cmd.Aliases, "ls")
 }
+
+func TestCommandList_QuietAndExpressions(t *testing.T) {
+	t.Parallel()
+	resolver := &kubeapi.MockResolver{ListResult: []kubeapi.ClusterInfo{
+		{Name: "prod", APIServerURL: "https://api.prod.example.com:6443", AuthType: kubeapi.AuthTypeOIDC, ConsoleURL: "https://console.prod"},
+		{Name: "lab", APIServerURL: "https://api.lab.example.com:6443"},
+	}}
+
+	t.Run("-e emits bare cluster names", func(t *testing.T) {
+		t.Parallel()
+		ctx, _ := newTestContext(t)
+		ctx = kubeapi.WithResolver(ctx, resolver)
+		var out bytes.Buffer
+		cmd := CommandList(embedderParams(), terminal.NewIOStreams(nil, &out, &bytes.Buffer{}, false), "mycli")
+		require.NoError(t, runCmd(t, cmd, ctx, "-e", "_.map(c, c.name)"))
+		assert.Equal(t, "prod\nlab\n", out.String())
+	})
+
+	t.Run("-o quiet suppresses output", func(t *testing.T) {
+		t.Parallel()
+		ctx, _ := newTestContext(t)
+		ctx = kubeapi.WithResolver(ctx, resolver)
+		var out bytes.Buffer
+		cmd := CommandList(embedderParams(), terminal.NewIOStreams(nil, &out, &bytes.Buffer{}, false), "mycli")
+		require.NoError(t, runCmd(t, cmd, ctx, "-o", "quiet"))
+		assert.Empty(t, out.String())
+	})
+}

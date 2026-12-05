@@ -10,12 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
@@ -25,15 +26,15 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
-	"github.com/oakwood-commons/scafctl/pkg/terminal/output"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
 
 const defaultSolutionPath = "./solution.yaml"
 
-// ValidVendorUpdateOutputTypes lists the machine-readable output formats accepted by -o/--output.
-var ValidVendorUpdateOutputTypes = []string{"json", "yaml"}
+// ValidVendorUpdateOutputTypes lists the output formats accepted by -o/--output.
+var ValidVendorUpdateOutputTypes = kvx.BaseOutputFormats()
 
 // UpdateOptions holds options for the vendor update command.
 type UpdateOptions struct {
@@ -43,9 +44,9 @@ type UpdateOptions struct {
 	DryRun       bool
 	LockOnly     bool
 	PreRelease   bool
-	Output       string
 	CliParams    *settings.Run
 	IOStreams    *terminal.IOStreams
+	flags.KvxOutputFlags
 }
 
 type vendorUpdateDeps struct {
@@ -70,15 +71,16 @@ func resolveBinaryName(ctx context.Context, cliParams *settings.Run, explicit st
 func CommandUpdate(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	helpBinName := resolveBinaryName(context.Background(), cliParams, "")
 	opts := &UpdateOptions{
-		CliParams: cliParams,
-		IOStreams: ioStreams,
+		CliParams:      cliParams,
+		IOStreams:      ioStreams,
+		KvxOutputFlags: flags.KvxOutputFlags{AppName: helpBinName + " lock update"},
 	}
 
 	cmd := &cobra.Command{
 		Use:          "update",
 		Short:        "Update vendored dependencies and locked plugins",
 		SilenceUsage: true,
-		Long: strings.ReplaceAll(heredoc.Doc(`
+		Long: cmdutil.ReplaceBinaryName(heredoc.Doc(`
 			Re-resolve and update vendored dependencies and locked plugins without a full rebuild.
 
 			Parses the solution YAML (composing partial files when compose is configured)
@@ -93,26 +95,28 @@ func CommandUpdate(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 
 			Examples:
 			  # Update all vendored dependencies and plugins (auto-discover solution)
-			  scafctl vendor update
+			  scafctl lock update
 
 			  # Update from a specific solution file
-			  scafctl vendor update -f ./my-solution.yaml
+			  scafctl lock update -f ./my-solution.yaml
 
 			  # Preview updates without making changes
-			  scafctl vendor update --dry-run
+			  scafctl lock update --dry-run
 
 			  # Update only a specific sub-solution or plugin
-			  scafctl vendor update --dependency deploy-to-k8s
-			  scafctl vendor update --dependency provider/exec
+			  scafctl lock update --dependency deploy-to-k8s
+			  scafctl lock update --dependency provider/exec
 
 			  # Update lock file only (don't re-vendor files)
-			  scafctl vendor update --lock-only
+			  scafctl lock update --lock-only
 
 			  # Emit a machine-readable update report on stdout
-			  scafctl vendor update --dry-run -o json
-		`), settings.CliBinaryName, helpBinName),
+			  scafctl lock update --dry-run -o json
+		`), helpBinName),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			opts.FormatExplicit = cmd.Flags().Changed("output")
+			opts.AppName = resolveBinaryName(cmd.Context(), cliParams, opts.BinaryName) + " lock update"
 			if opts.SolutionPath == "" {
 				path, err := load.DiscoverPath(cmd.Context(), load.DiscoveryRiskLow)
 				if err != nil {
@@ -129,9 +133,33 @@ func CommandUpdate(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Show what would be updated without making changes")
 	cmd.Flags().BoolVar(&opts.LockOnly, "lock-only", false, "Update lock file without re-vendoring files")
 	cmd.Flags().BoolVar(&opts.PreRelease, "pre-release", false, "Include pre-release versions when resolving")
-	cmd.Flags().StringVarP(&opts.Output, "output", "o", "", fmt.Sprintf("Emit a machine-readable update report on stdout. One of: (%s)", strings.Join(ValidVendorUpdateOutputTypes, ", ")))
+	flags.AddKvxOutputFlagsToStruct(cmd, &opts.KvxOutputFlags)
 
 	return cmd
+}
+
+func (o *UpdateOptions) kvxOptions(ctx context.Context, w *writer.Writer) *kvx.OutputOptions {
+	var ioStreams *terminal.IOStreams
+	if w != nil {
+		ioStreams = w.IOStreams()
+	}
+	if ioStreams == nil {
+		ioStreams = o.IOStreams
+	}
+	if ioStreams == nil {
+		ioStreams = terminal.NewIOStreams(os.Stdin, os.Stdout, os.Stderr, false)
+	}
+	appName := o.AppName
+	if appName == "" {
+		appName = resolveBinaryName(ctx, o.CliParams, o.BinaryName) + " lock update"
+	}
+	noColor := o.CliParams != nil && o.CliParams.NoColor
+	return flags.ToKvxOutputOptions(&o.KvxOutputFlags,
+		kvx.WithIOStreams(ioStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(noColor),
+		kvx.WithOutputAppName(appName),
+	)
 }
 
 func vendorWriter(ctx context.Context, opts *UpdateOptions) (context.Context, *writer.Writer) {
@@ -147,7 +175,10 @@ func vendorWriter(ctx context.Context, opts *UpdateOptions) (context.Context, *w
 		}
 		w = writer.New(ioStreams, cliParams)
 	}
-	if opts.Output != "" {
+	kvxOpts := opts.kvxOptions(ctx, w)
+	if kvx.IsQuietFormat(kvxOpts.Format) {
+		w = w.Clone(writer.WithQuiet(), writer.WithHumanToStderr())
+	} else if cmdutil.ShouldUseKvx(kvxOpts) {
 		w = w.Clone(writer.WithHumanToStderr())
 	}
 	return writer.WithWriter(ctx, w), w
@@ -155,7 +186,7 @@ func vendorWriter(ctx context.Context, opts *UpdateOptions) (context.Context, *w
 
 func runVendorUpdate(ctx context.Context, opts *UpdateOptions) error {
 	ctx, w := vendorWriter(ctx, opts)
-	if err := output.ValidateOutputType(opts.Output, ValidVendorUpdateOutputTypes); err != nil {
+	if err := flags.ValidateKvxOutputFormat(opts.Output); err != nil {
 		w.Errorf("%v", err)
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
@@ -234,7 +265,7 @@ func runVendorUpdateWithDeps(ctx context.Context, opts *UpdateOptions, deps vend
 	binName := resolveBinaryName(ctx, opts.CliParams, opts.BinaryName)
 	ctx, w := vendorWriter(ctx, opts)
 
-	if err := output.ValidateOutputType(opts.Output, ValidVendorUpdateOutputTypes); err != nil {
+	if err := flags.ValidateKvxOutputFormat(opts.Output); err != nil {
 		w.Errorf("%v", err)
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
@@ -300,7 +331,7 @@ func runVendorUpdateWithDeps(ctx context.Context, opts *UpdateOptions, deps vend
 	}
 
 	renderVendorUpdateProgress(opts, w, result)
-	return emitVendorUpdateReport(opts, w, *result)
+	return emitVendorUpdateReport(ctx, opts, w, *result)
 }
 
 func renderVendorUpdateProgress(opts *UpdateOptions, w *writer.Writer, result *bundler.VendorUpdateResult) {
@@ -375,21 +406,23 @@ func renderVendorUpdateProgress(opts *UpdateOptions, w *writer.Writer, result *b
 	}
 }
 
-func emitVendorUpdateReport(opts *UpdateOptions, w *writer.Writer, result bundler.VendorUpdateResult) error {
-	if opts.Output == "" {
+func emitVendorUpdateReport(ctx context.Context, opts *UpdateOptions, w *writer.Writer, result bundler.VendorUpdateResult) error {
+	kvxOpts := opts.kvxOptions(ctx, w)
+	if !cmdutil.ShouldUseKvx(kvxOpts) {
 		return nil
 	}
-	var ioStreams *terminal.IOStreams
-	if w != nil {
-		ioStreams = w.IOStreams()
+	if kvxOpts.Where != "" {
+		filtered, err := kvx.FilterSliceWhere(kvxOpts.Where, result.Entries, nil)
+		if err != nil {
+			if w != nil {
+				w.Errorf("%v", err)
+			}
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+		result.Entries = filtered
+		kvxOpts.Where = ""
 	}
-	if ioStreams == nil {
-		ioStreams = opts.IOStreams
-	}
-	if ioStreams == nil {
-		ioStreams = terminal.NewIOStreams(os.Stdin, os.Stdout, os.Stderr, false)
-	}
-	if err := output.WriteOutput(ioStreams, opts.Output, result, nil); err != nil {
+	if err := cmdutil.WriteKvxResult(kvxOpts, result); err != nil {
 		if w != nil {
 			w.Errorf("failed to write output: %v", err)
 		}

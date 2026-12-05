@@ -6,6 +6,7 @@ package eval
 import (
 	"context"
 	"fmt"
+	"strings"
 	"text/template"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -42,11 +43,15 @@ type ValidateResult struct {
 // CommandValidate creates the 'eval validate' command.
 func CommandValidate(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &ValidateOptions{}
+	binName := settings.CliBinaryName
+	if cliParams != nil && cliParams.BinaryName != "" {
+		binName = cliParams.BinaryName
+	}
 
 	cCmd := &cobra.Command{
 		Use:   "validate",
 		Short: "Validate a CEL expression or Go template for syntax errors",
-		Long: heredoc.Doc(`
+		Long: strings.ReplaceAll(heredoc.Doc(`
 			Validate the syntax of a CEL expression or Go template without evaluating it.
 
 			This is useful for checking expressions before embedding them in solutions
@@ -61,7 +66,7 @@ func CommandValidate(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 
 			  # Output as JSON
 			  scafctl eval validate --expression '{{ .name' --type go-template -o json
-		`),
+		`), settings.CliBinaryName, binName),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := settings.IntoContext(cmd.Context(), cliParams)

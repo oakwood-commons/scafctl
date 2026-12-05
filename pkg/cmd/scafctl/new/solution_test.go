@@ -4,8 +4,10 @@
 package newcmd
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
@@ -87,6 +89,10 @@ func TestCommandSolution_Flags(t *testing.T) {
 		{"features flag", "features", ""},
 		{"providers flag", "providers", ""},
 		{"output-file flag", "output-file", ""},
+		{"output format flag", "output", "auto"},
+		{"interactive flag", "interactive", "false"},
+		{"expression flag", "expression", ""},
+		{"where flag", "where", ""},
 	}
 
 	for _, tt := range tests {
@@ -96,8 +102,6 @@ func TestCommandSolution_Flags(t *testing.T) {
 			assert.Equal(t, tt.defVal, f.DefValue, "flag %q default value", tt.flagName)
 		})
 	}
-
-	assert.Nil(t, cmd.Flags().Lookup("output"), "--output must not be registered on new solution")
 }
 
 func TestCommandSolution_RequiredFlags(t *testing.T) {
@@ -120,6 +124,10 @@ func TestCommandSolution_Shorthands(t *testing.T) {
 	shorthands := map[string]string{
 		"n": "name",
 		"d": "description",
+		"o": "output",
+		"i": "interactive",
+		"e": "expression",
+		"w": "where",
 	}
 
 	for short, full := range shorthands {
@@ -127,8 +135,6 @@ func TestCommandSolution_Shorthands(t *testing.T) {
 		require.NotNil(t, f, "shorthand -%s should exist", short)
 		assert.Equal(t, full, f.Name, "shorthand -%s should map to --%s", short, full)
 	}
-
-	assert.Nil(t, cmd.Flags().ShorthandLookup("o"), "-o shorthand must not exist on new solution")
 }
 
 func TestCommandSolution_Execution(t *testing.T) {
@@ -225,6 +231,58 @@ func TestCommandSolution_Execution(t *testing.T) {
 
 		require.NoError(t, parent.Execute())
 		assert.Contains(t, out.String(), "name: alias-app")
+	})
+
+	t.Run("-o json emits structured scaffold envelope", func(t *testing.T) {
+		t.Parallel()
+		cliParams := settings.NewCliParams()
+		ioStreams, out, _ := terminal.NewTestIOStreams()
+
+		cmd := CommandSolution(cliParams, ioStreams, "scafctl/new")
+		cmd.SetArgs([]string{"json-app", "-d", "Structured output", "-o", "json"})
+
+		require.NoError(t, cmd.Execute())
+		var got SolutionScaffoldOutput
+		require.NoError(t, json.Unmarshal(out.Bytes(), &got))
+		assert.Equal(t, "json-app", got.Name)
+		assert.Equal(t, "./json-app.yaml", got.Filename)
+		assert.Contains(t, got.YAML, "name: json-app")
+	})
+
+	t.Run("--output-file with -o json writes file and keeps stdout pure JSON", func(t *testing.T) {
+		t.Parallel()
+		cliParams := settings.NewCliParams()
+		ioStreams, out, _ := terminal.NewTestIOStreams()
+		outFile := filepath.Join(t.TempDir(), "scaffold.yaml")
+
+		cmd := CommandSolution(cliParams, ioStreams, "scafctl/new")
+		cmd.SetArgs([]string{"combo-app", "-d", "Combo", "--output-file", outFile, "-o", "json"})
+
+		require.NoError(t, cmd.Execute())
+		var got SolutionScaffoldOutput
+		require.NoError(t, json.Unmarshal(out.Bytes(), &got))
+		assert.Equal(t, outFile, got.OutputFile)
+
+		raw, err := os.ReadFile(outFile)
+		require.NoError(t, err)
+		assert.Contains(t, string(raw), "name: combo-app")
+	})
+
+	t.Run("-e _.filename and -o quiet", func(t *testing.T) {
+		t.Parallel()
+		cliParams := settings.NewCliParams()
+		ioStreams, out, _ := terminal.NewTestIOStreams()
+
+		cmd := CommandSolution(cliParams, ioStreams, "scafctl/new")
+		cmd.SetArgs([]string{"expr-app", "-d", "Expr", "-e", "_.filename"})
+		require.NoError(t, cmd.Execute())
+		assert.Equal(t, "./expr-app.yaml", strings.TrimSpace(out.String()))
+
+		out.Reset()
+		cmdQuiet := CommandSolution(cliParams, ioStreams, "scafctl/new")
+		cmdQuiet.SetArgs([]string{"quiet-app", "-d", "Quiet", "-o", "quiet"})
+		require.NoError(t, cmdQuiet.Execute())
+		assert.Empty(t, out.String())
 	})
 }
 

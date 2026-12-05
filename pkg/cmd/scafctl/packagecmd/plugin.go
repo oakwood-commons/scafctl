@@ -10,32 +10,66 @@ import (
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/Masterminds/semver/v3"
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/format"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
 
+// PluginPlatformItem describes one packaged platform binary in structured output.
+type PluginPlatformItem struct {
+	Platform string `json:"platform" yaml:"platform" doc:"Target OS/arch platform" maxLength:"64" example:"linux/amd64"`
+	Size     int64  `json:"size" yaml:"size" doc:"Binary size in bytes" maximum:"10737418240" example:"12582912"`
+}
+
+// PluginPackageResult is the structured result envelope for 'package plugin'.
+type PluginPackageResult struct {
+	Name          string               `json:"name" yaml:"name" doc:"Plugin artifact name" maxLength:"255" example:"aws-provider"`
+	Kind          string               `json:"kind" yaml:"kind" doc:"Plugin kind (provider or auth-handler)" maxLength:"32" example:"provider"`
+	Version       string               `json:"version" yaml:"version" doc:"Semantic version" maxLength:"64" example:"1.0.0"`
+	Reference     string               `json:"reference" yaml:"reference" doc:"Artifact reference (name@version)" maxLength:"320" example:"aws-provider@1.0.0"`
+	Digest        string               `json:"digest" yaml:"digest" doc:"OCI image index digest" maxLength:"128" example:"sha256:..."`
+	Catalog       string               `json:"catalog" yaml:"catalog" doc:"Local catalog path" maxLength:"4096" example:"/home/user/.local/share/scafctl/catalog"`
+	PlatformCount int                  `json:"platformCount" yaml:"platformCount" doc:"Number of packaged platforms" maximum:"100" example:"2"`
+	Platforms     []PluginPlatformItem `json:"platforms" yaml:"platforms" doc:"Packaged platform binaries" maxItems:"100"`
+}
+
+var pluginPackageColumnHints = map[string]tui.ColumnHint{
+	"platform": {MaxWidth: 24, Priority: 10},
+	"size":     {MaxWidth: 16, Priority: 9, Flex: true},
+}
+
 // PluginOptions holds options for the package plugin command.
 type PluginOptions struct {
 	Name      string
-	Kind      string // "provider" or "auth-handler"
-	Version   string
+	Kind      string   // "provider" or "auth-handler"
+	Version   string   // semver
 	Platforms []string // e.g. ["linux/amd64=./bin/linux-amd64/my-plugin", "darwin/arm64=./bin/darwin-arm64/my-plugin"]
 	Force     bool
 	CliParams *settings.Run
 	IOStreams *terminal.IOStreams
+	flags.KvxOutputFlags
 }
 
 // CommandPackagePlugin creates the package plugin command.
 func CommandPackagePlugin(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	binName := settings.CliBinaryName
+	if cliParams != nil && cliParams.BinaryName != "" {
+		binName = cliParams.BinaryName
+	}
+
 	options := &PluginOptions{
-		CliParams: cliParams,
-		IOStreams: ioStreams,
+		CliParams:      cliParams,
+		IOStreams:      ioStreams,
+		KvxOutputFlags: flags.KvxOutputFlags{AppName: binName + " package plugin"},
 	}
 
 	cmd := &cobra.Command{
@@ -43,7 +77,7 @@ func CommandPackagePlugin(cliParams *settings.Run, ioStreams *terminal.IOStreams
 		Aliases:      []string{"plug", "p"},
 		Short:        "Package a multi-platform plugin into the local catalog",
 		SilenceUsage: true,
-		Long: heredoc.Doc(`
+		Long: strings.ReplaceAll(heredoc.Doc(`
 			Package one or more platform-specific plugin binaries into the local catalog
 			as an OCI image index (multi-platform artifact).
 
@@ -78,9 +112,11 @@ func CommandPackagePlugin(cliParams *settings.Run, ioStreams *terminal.IOStreams
 			  # Overwrite existing version
 			  scafctl package plugin --name aws-provider --kind provider --version 1.0.0 \
 			    --platform linux/amd64=./dist/aws-provider --force
-		`),
+		`), settings.CliBinaryName, binName),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			options.FormatExplicit = cmd.Flags().Changed("output")
+			options.AppName = binName + " package plugin"
 			return runPackagePlugin(cmd.Context(), options)
 		},
 	}
@@ -91,6 +127,7 @@ func CommandPackagePlugin(cliParams *settings.Run, ioStreams *terminal.IOStreams
 	cmd.Flags().StringArrayVar(&options.Platforms, "platform", nil,
 		"Platform-to-binary mapping in os/arch=path format (can be specified multiple times)")
 	cmd.Flags().BoolVar(&options.Force, "force", false, "Overwrite existing version")
+	flags.AddKvxOutputFlagsToStruct(cmd, &options.KvxOutputFlags)
 
 	_ = cmd.MarkFlagRequired("name")
 	_ = cmd.MarkFlagRequired("version")
@@ -102,6 +139,37 @@ func CommandPackagePlugin(cliParams *settings.Run, ioStreams *terminal.IOStreams
 func runPackagePlugin(ctx context.Context, opts *PluginOptions) error {
 	lgr := logger.FromContext(ctx)
 	w := writer.FromContext(ctx)
+	if w == nil {
+		params := opts.CliParams
+		if params == nil {
+			params = settings.NewCliParams()
+		}
+		w = writer.New(opts.IOStreams, params)
+	}
+
+	if err := flags.ValidateKvxOutputFormat(opts.Output); err != nil {
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
+	binName := settings.CliBinaryName
+	if opts.CliParams != nil && opts.CliParams.BinaryName != "" {
+		binName = opts.CliParams.BinaryName
+	}
+	appName := opts.AppName
+	if appName == "" {
+		appName = binName + " package plugin"
+	}
+	kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
+		kvx.WithIOStreams(opts.IOStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(opts.CliParams != nil && opts.CliParams.NoColor),
+		kvx.WithOutputAppName(appName),
+		kvx.WithOutputColumnOrder([]string{"platform", "size"}),
+		kvx.WithOutputColumnHints(pluginPackageColumnHints),
+	)
+	shouldKvx := cmdutil.ShouldUseKvx(kvxOpts)
+	quiet := kvx.IsQuietFormat(kvxOpts.Format)
 
 	// Validate name
 	if !catalog.IsValidName(opts.Name) {
@@ -137,7 +205,9 @@ func runPackagePlugin(ctx context.Context, opts *PluginOptions) error {
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
-	w.Stepf("Packaging %s@%s (%d platform(s))...", opts.Name, version.String(), len(platformBinaries))
+	if !quiet {
+		w.Stepf("Packaging %s@%s (%d platform(s))...", opts.Name, version.String(), len(platformBinaries))
+	}
 
 	// Build reference
 	ref := catalog.Reference{
@@ -172,6 +242,40 @@ func runPackagePlugin(ctx context.Context, opts *PluginOptions) error {
 		"version", info.Reference.Version.String(),
 		"platforms", len(platformBinaries),
 		"digest", info.Digest)
+
+	if shouldKvx {
+		platforms := make([]PluginPlatformItem, 0, len(platformBinaries))
+		for _, pb := range platformBinaries {
+			platforms = append(platforms, PluginPlatformItem{
+				Platform: pb.Platform,
+				Size:     int64(len(pb.Data)),
+			})
+		}
+		if kvxOpts.Where != "" {
+			filtered, filterErr := kvx.FilterSliceWhere(kvxOpts.Where, platforms, nil)
+			if filterErr != nil {
+				w.Errorf("%v", filterErr)
+				return exitcode.WithCode(filterErr, exitcode.InvalidInput)
+			}
+			platforms = filtered
+			kvxOpts.Where = ""
+		}
+		res := PluginPackageResult{
+			Name:          info.Reference.Name,
+			Kind:          string(info.Reference.Kind),
+			Version:       info.Reference.Version.String(),
+			Reference:     fmt.Sprintf("%s@%s", info.Reference.Name, info.Reference.Version.String()),
+			Digest:        info.Digest,
+			Catalog:       localCatalog.Path(),
+			PlatformCount: len(platforms),
+			Platforms:     platforms,
+		}
+		if writeErr := cmdutil.WriteKvxResult(kvxOpts, res); writeErr != nil {
+			w.Errorf("%v", writeErr)
+			return exitcode.WithCode(writeErr, exitcode.GeneralError)
+		}
+		return nil
+	}
 
 	w.Successf("Built %s@%s (%d platform(s))", info.Reference.Name, info.Reference.Version.String(), len(platformBinaries))
 	w.Sublinef("Digest: %s", info.Digest)

@@ -3,8 +3,26 @@
 
 package writer
 
+import "github.com/oakwood-commons/scafctl/pkg/settings"
+
 // Option is a functional option for configuring a Writer.
 type Option func(*Writer)
+
+// WithQuiet returns an Option that suppresses human-facing non-error messages on
+// the Writer (equivalent to setting settings.Run.IsQuiet = true on a shallow
+// copy of its CLI params) while preserving IOStreams, ExitFunc, and ErrorFormatter.
+func WithQuiet() Option {
+	return func(w *Writer) {
+		var cp settings.Run
+		if w.cliParams != nil {
+			cp = *w.cliParams
+		} else {
+			cp = *settings.NewCliParams()
+		}
+		cp.IsQuiet = true
+		w.cliParams = &cp
+	}
+}
 
 // WithExitFunc sets a custom exit function.
 // Useful for testing to capture exit calls instead of actually exiting.

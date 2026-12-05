@@ -12,8 +12,8 @@ import (
 )
 
 // CommandRenameFunction creates the `refactor rename function` command.
-func CommandRenameFunction(cliParams *settings.Run, _ *terminal.IOStreams, path string) *cobra.Command {
-	return newRenameCommand(cliParams, path, renameCommandConfig{
+func CommandRenameFunction(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+	return newRenameCommand(cliParams, ioStreams, path, renameCommandConfig{
 		use:   "function <old-name> <new-name>",
 		short: "Rename an author-defined function and update every invocation",
 		long: heredoc.Doc(`

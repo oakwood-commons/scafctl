@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution/builder"
@@ -51,12 +52,12 @@ func dryRunOpts(t *testing.T, solFile, output string) (*SolutionOptions, *bytes.
 	ioStreams := terminal.NewIOStreams(nil, outBuf, errBuf, false)
 	cliParams := settings.NewCliParams()
 	opts := &SolutionOptions{
-		File:          solFile,
-		Output:        output,
-		IOStreams:     ioStreams,
-		CliParams:     cliParams,
-		DryRun:        true,
-		BundleMaxSize: "50MB",
+		File:           solFile,
+		KvxOutputFlags: flags.KvxOutputFlags{Output: output},
+		IOStreams:      ioStreams,
+		CliParams:      cliParams,
+		DryRun:         true,
+		BundleMaxSize:  "50MB",
 	}
 	return opts, outBuf, errBuf
 }
@@ -214,7 +215,7 @@ func TestEmitPackageReport_NoOutputIsNoOp(t *testing.T) {
 	t.Parallel()
 
 	ioStreams, _, _ := terminal.NewTestIOStreams()
-	opts := &SolutionOptions{Output: "", IOStreams: ioStreams}
+	opts := &SolutionOptions{KvxOutputFlags: flags.KvxOutputFlags{Output: ""}, IOStreams: ioStreams}
 	err := emitPackageReport(t.Context(), opts, builder.PackageReportInput{Name: "n", Version: "1.0.0"})
 	require.NoError(t, err)
 }
@@ -222,10 +223,10 @@ func TestEmitPackageReport_NoOutputIsNoOp(t *testing.T) {
 func TestEmitPackageReport_WriteError(t *testing.T) {
 	t.Parallel()
 
-	// A failing Out writer makes output.WriteOutput return a write error, which
+	// A failing Out writer makes WriteKvxResult return a write error, which
 	// emitPackageReport must surface (not swallow) as a non-nil error.
 	ioStreams := terminal.NewIOStreams(nil, failWriter{}, &bytes.Buffer{}, false)
-	opts := &SolutionOptions{Output: "json", IOStreams: ioStreams}
+	opts := &SolutionOptions{KvxOutputFlags: flags.KvxOutputFlags{Output: "json"}, IOStreams: ioStreams}
 	err := emitPackageReport(t.Context(), opts, builder.PackageReportInput{Name: "n", Version: "1.0.0"})
 	require.Error(t, err)
 }

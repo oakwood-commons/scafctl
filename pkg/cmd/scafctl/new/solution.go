@@ -10,14 +10,28 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
+	"github.com/oakwood-commons/kvx/pkg/tui"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/scaffold"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
+
+// SolutionScaffoldOutput represents the structured output of scaffolding a solution.
+type SolutionScaffoldOutput struct {
+	Name       string   `json:"name" yaml:"name" doc:"Solution name" maxLength:"60" example:"my-solution"`
+	Filename   string   `json:"filename" yaml:"filename" doc:"Suggested filename" maxLength:"255" example:"./my-solution.yaml"`
+	OutputFile string   `json:"outputFile,omitempty" yaml:"outputFile,omitempty" doc:"Written output file path when --output-file is set" maxLength:"1024" example:"./my-solution.yaml"`
+	Features   []string `json:"features" yaml:"features" doc:"Included scaffold features" maxItems:"16"`
+	NextSteps  []string `json:"nextSteps" yaml:"nextSteps" doc:"Recommended next steps" maxItems:"16"`
+	YAML       string   `json:"yaml" yaml:"yaml" doc:"Generated solution YAML content" maxLength:"1048576" example:"apiVersion: scafctl.io/v1"`
+}
 
 // SolutionOptions holds options for the new solution command.
 type SolutionOptions struct {
@@ -30,6 +44,29 @@ type SolutionOptions struct {
 	Features       string
 	Providers      string
 	OutputFile     string
+	flags.KvxOutputFlags
+}
+
+func (o *SolutionOptions) kvxOptions(ctx context.Context) *kvx.OutputOptions {
+	binaryName := settings.CliBinaryName
+	if o.CliParams != nil && o.CliParams.BinaryName != "" {
+		binaryName = o.CliParams.BinaryName
+	}
+	appName := o.AppName
+	if appName == "" {
+		appName = binaryName + " new solution"
+	}
+	noColor := o.CliParams != nil && o.CliParams.NoColor
+	return flags.ToKvxOutputOptions(&o.KvxOutputFlags,
+		kvx.WithIOStreams(o.IOStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(noColor),
+		kvx.WithOutputAppName(appName),
+		kvx.WithOutputColumnHints(map[string]tui.ColumnHint{
+			"yaml":      {Hidden: true},
+			"nextSteps": {Hidden: true},
+		}),
+	)
 }
 
 // CommandSolution creates the 'new solution' command.
@@ -98,6 +135,8 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 
 			opts.IOStreams = ioStreams
 			opts.CliParams = cliParams
+			opts.FormatExplicit = cmd.Flags().Changed("output")
+			opts.AppName = binaryName + " new solution"
 			opts.PositionalName = ""
 			if len(args) > 0 {
 				opts.PositionalName = args[0]
@@ -114,6 +153,7 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 	cCmd.Flags().StringVar(&opts.Features, "features", "", "Comma-separated features: parameters,resolvers,actions,transforms,validation,tests,composition")
 	cCmd.Flags().StringVar(&opts.Providers, "providers", "", "Comma-separated provider examples to include")
 	cCmd.Flags().StringVar(&opts.OutputFile, "output-file", "", "Output file path (default: stdout)")
+	flags.AddKvxOutputFlagsToStruct(cCmd, &opts.KvxOutputFlags)
 
 	_ = cCmd.MarkFlagRequired("description")
 
@@ -125,6 +165,11 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 	w := writer.FromContext(ctx)
 	if w == nil {
 		return fmt.Errorf("writer not initialized in context")
+	}
+
+	if err := flags.ValidateKvxOutputFormat(o.Output); err != nil {
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
 	name := strings.TrimSpace(o.Name)
@@ -186,24 +231,45 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 		Providers:   providers,
 	})
 
-	// Write output
+	kvxOpts := o.kvxOptions(ctx)
+	shouldKvx := cmdutil.ShouldUseKvx(kvxOpts)
+
+	// Write output file when requested regardless of display format.
 	if o.OutputFile != "" {
 		if err := os.WriteFile(o.OutputFile, []byte(result.YAML), 0o600); err != nil {
 			w.Errorf("failed to write file: %v", err)
 			return exitcode.WithCode(err, exitcode.GeneralError)
 		}
-		w.Successf("Solution written to %s\n", o.OutputFile)
-		if len(result.NextSteps) > 0 {
-			w.Plain("")
-			w.Infof("Next steps:")
-			for _, step := range result.NextSteps {
-				w.Plainf("  • %s\n", step)
+		if !shouldKvx {
+			w.Successf("Solution written to %s\n", o.OutputFile)
+			if len(result.NextSteps) > 0 {
+				w.Plain("")
+				w.Infof("Next steps:")
+				for _, step := range result.NextSteps {
+					w.Plainf("  • %s\n", step)
+				}
 			}
+			return nil
+		}
+	}
+
+	if shouldKvx {
+		out := SolutionScaffoldOutput{
+			Name:       name,
+			Filename:   result.Filename,
+			OutputFile: o.OutputFile,
+			Features:   result.Features,
+			NextSteps:  result.NextSteps,
+			YAML:       result.YAML,
+		}
+		if err := cmdutil.WriteKvxResult(kvxOpts, out); err != nil {
+			w.Errorf("%v", err)
+			return exitcode.WithCode(err, exitcode.GeneralError)
 		}
 		return nil
 	}
 
-	// Write to stdout
+	// Default -o auto without --output-file: emit raw generated solution YAML to stdout.
 	w.Plain(result.YAML)
 
 	return nil

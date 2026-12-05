@@ -13,12 +13,15 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/go-logr/logr"
-
+	"github.com/oakwood-commons/kvx/pkg/tui"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/httpc"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/output"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/styles"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -30,7 +33,19 @@ const (
 	skippedLatestVersion     = "skipped"
 )
 
-var ValidOutputTypes = []string{"json", "yaml"}
+// ValidOutputTypes lists the supported output formats for the version command.
+var ValidOutputTypes = kvx.BaseOutputFormats()
+
+var versionColumnOrder = []string{"version", "latestVersion", "updateRequired", "commit", "buildTime"}
+
+var versionColumnHints = map[string]tui.ColumnHint{
+	"version":        {MaxWidth: 20, Priority: 10},
+	"latestVersion":  {MaxWidth: 22, Priority: 9},
+	"updateRequired": {MaxWidth: 14, Priority: 8},
+	"commit":         {MaxWidth: 16, Priority: 7},
+	"buildTime":      {MaxWidth: 24, Priority: 6, Flex: true},
+	"buildVersion":   {Hidden: true},
+}
 
 type GetLatestVersionFunc func(ctx context.Context) (string, error)
 
@@ -65,12 +80,12 @@ func WithComparedVersion(ver string) Option {
 type CmdOptionsVersion struct {
 	IOStreams        *terminal.IOStreams
 	CliParams        *settings.Run
-	Output           string
 	Offline          bool
 	ComparedVersion  string
 	GetLatestVersion GetLatestVersionFunc
 	BinaryName       string
 	VersionExtra     *settings.VersionInfo
+	flags.KvxOutputFlags
 }
 
 func CommandVersion(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string, versionExtra *settings.VersionInfo, opts ...Option) *cobra.Command {
@@ -92,10 +107,17 @@ func CommandVersion(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 			lgr := logger.FromContext(ctx)
 			lgr.V(3).Info("Version command invoked")
 
+			binName := settings.CliBinaryName
+			if cliParams != nil && cliParams.BinaryName != "" {
+				binName = cliParams.BinaryName
+			}
+
 			options.IOStreams = ioStreams
 			options.CliParams = cliParams
-			options.BinaryName = cliParams.BinaryName
+			options.BinaryName = binName
 			options.VersionExtra = versionExtra
+			options.FormatExplicit = cCmd.Flags().Changed("output")
+			options.AppName = binName + " version"
 
 			// Get writer from parent context or create new one
 			w := writer.FromContext(cCmd.Context())
@@ -110,16 +132,11 @@ func CommandVersion(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 
-			err = output.ValidateOutputType(options.Output, ValidOutputTypes)
-			if err != nil {
-				w.WriteError(err)
-				return exitcode.WithCode(err, exitcode.InvalidInput)
-			}
 			return options.PrintVersion(ctx)
 		},
 		SilenceUsage: true,
 	}
-	cCmd.PersistentFlags().StringVarP(&options.Output, "output", "o", "", fmt.Sprintf("Output format. One of: (%s)", strings.Join(ValidOutputTypes, ", ")))
+	flags.AddKvxOutputFlagsToStruct(cCmd, &options.KvxOutputFlags)
 	cCmd.Flags().BoolVar(&options.Offline, "offline", options.Offline, "Skip remote latest-version check")
 	cCmd.Flags().BoolVar(&options.Offline, "client", options.Offline, "Skip remote latest-version check (alias for --offline)")
 	return cCmd
@@ -128,6 +145,35 @@ func CommandVersion(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 func (options *CmdOptionsVersion) PrintVersion(ctx context.Context) error {
 	lgr := logger.FromContext(ctx)
 	w := writer.FromContext(ctx)
+
+	if err := flags.ValidateKvxOutputFormat(options.Output); err != nil {
+		if w != nil {
+			w.WriteError(err)
+		}
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
+	binName := options.BinaryName
+	if binName == "" {
+		if options.CliParams != nil && options.CliParams.BinaryName != "" {
+			binName = options.CliParams.BinaryName
+		} else {
+			binName = settings.CliBinaryName
+		}
+	}
+	appName := options.AppName
+	if appName == "" {
+		appName = binName + " version"
+	}
+	noColor := options.CliParams != nil && options.CliParams.NoColor
+	kvxOpts := flags.ToKvxOutputOptions(&options.KvxOutputFlags,
+		kvx.WithIOStreams(options.IOStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(noColor),
+		kvx.WithOutputAppName(appName),
+		kvx.WithOutputColumnOrder(versionColumnOrder),
+		kvx.WithOutputColumnHints(versionColumnHints),
+	)
 
 	engineVer := settings.EngineVersion()
 	comparedVersion := options.ComparedVersion
@@ -145,7 +191,7 @@ func (options *CmdOptionsVersion) PrintVersion(ctx context.Context) error {
 		var err error
 		latestVersion, err = options.GetLatestVersion(ctx)
 		if err != nil {
-			if w != nil {
+			if w != nil && !kvx.IsQuietFormat(kvxOpts.Format) {
 				w.WarnStderr(err.Error())
 			}
 			latestVersion = unableToDetermineVersion
@@ -155,29 +201,31 @@ func (options *CmdOptionsVersion) PrintVersion(ctx context.Context) error {
 	lgr = logger.WithValues(lgr, "latest_version", latestVersion, "current_version", comparedVersion)
 	outOfDate := computeUpdateRequired(comparedVersion, latestVersion, lgr)
 	if outOfDate {
-		lgr.V(0).Info("a newer version is available, consider updating", "binary", options.BinaryName)
+		lgr.V(0).Info("a newer version is available, consider updating", "binary", binName)
 	}
-	verDetails := newVersionDetailsWithCompared(latestVersion, comparedVersion, options.BinaryName, options.VersionExtra, outOfDate)
-	customOutputFn := func(_ *terminal.IOStreams, data map[string]any) error {
-		if w != nil {
-			if options.VersionExtra != nil {
-				w.Plainf("\n%s %s version %s\n", styles.SuccessStyle.Render("Embedder:"), options.BinaryName, options.VersionExtra.BuildVersion)
-				w.Plainf("%s  %s\n", styles.SuccessStyle.Render("  Commit:"), options.VersionExtra.Commit)
-				w.Plainf("%s  %s\n\n", styles.SuccessStyle.Render("  Built:"), options.VersionExtra.BuildTime)
+	verDetails := newVersionDetailsWithCompared(latestVersion, comparedVersion, binName, options.VersionExtra, outOfDate)
+
+	if cmdutil.ShouldUseKvx(kvxOpts) {
+		if err := cmdutil.WriteKvxResult(kvxOpts, verDetails); err != nil {
+			if w != nil {
+				w.Errorf("%v", err)
 			}
-			w.Plainf("%s        %s\n", styles.SuccessStyle.Render("Version:"), engineVer)
-			w.Plainf("%s %s\n", styles.SuccessStyle.Render("Latest Version:"), data["latestVersion"])
-			w.Plainf("%s         %s\n", styles.SuccessStyle.Render("Commit:"), settings.VersionInformation.Commit)
-			w.Plainf("%s     %s\n\n", styles.SuccessStyle.Render("Build Time:"), settings.VersionInformation.BuildTime)
+			return exitcode.WithCode(err, exitcode.GeneralError)
 		}
 		return nil
 	}
-	err := output.WriteOutput(options.IOStreams, options.Output, verDetails, customOutputFn)
-	if err != nil {
-		if w != nil {
-			w.Errorf("%v", err)
+
+	// Default -o auto: compact borderless 4-line output (plus optional embedder block).
+	if w != nil {
+		if options.VersionExtra != nil {
+			w.Plainf("\n%s %s version %s\n", styles.SuccessStyle.Render("Embedder:"), binName, options.VersionExtra.BuildVersion)
+			w.Plainf("%s  %s\n", styles.SuccessStyle.Render("  Commit:"), options.VersionExtra.Commit)
+			w.Plainf("%s  %s\n\n", styles.SuccessStyle.Render("  Built:"), options.VersionExtra.BuildTime)
 		}
-		return exitcode.WithCode(err, exitcode.GeneralError)
+		w.Plainf("%s        %s\n", styles.SuccessStyle.Render("Version:"), engineVer)
+		w.Plainf("%s %s\n", styles.SuccessStyle.Render("Latest Version:"), verDetails["latestVersion"])
+		w.Plainf("%s         %s\n", styles.SuccessStyle.Render("Commit:"), settings.VersionInformation.Commit)
+		w.Plainf("%s     %s\n\n", styles.SuccessStyle.Render("Build Time:"), settings.VersionInformation.BuildTime)
 	}
 
 	return nil
@@ -261,8 +309,10 @@ func newVersionDetails(latestVersion, binaryName string, versionExtra *settings.
 }
 
 func newVersionDetailsWithCompared(latestVersion, _, binaryName string, versionExtra *settings.VersionInfo, updateRequired bool) map[string]any {
+	engineVer := settings.EngineVersion()
 	details := map[string]any{
-		"version":        settings.EngineVersion(),
+		"version":        engineVer,
+		"buildVersion":   engineVer,
 		"commit":         settings.VersionInformation.Commit,
 		"buildTime":      settings.VersionInformation.BuildTime,
 		"latestVersion":  latestVersion,
@@ -270,10 +320,11 @@ func newVersionDetailsWithCompared(latestVersion, _, binaryName string, versionE
 	}
 	if versionExtra != nil {
 		details["embedder"] = map[string]any{
-			"name":      binaryName,
-			"version":   versionExtra.BuildVersion,
-			"commit":    versionExtra.Commit,
-			"buildTime": versionExtra.BuildTime,
+			"name":         binaryName,
+			"version":      versionExtra.BuildVersion,
+			"buildVersion": versionExtra.BuildVersion,
+			"commit":       versionExtra.Commit,
+			"buildTime":    versionExtra.BuildTime,
 		}
 	}
 	return details

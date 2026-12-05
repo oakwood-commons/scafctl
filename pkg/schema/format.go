@@ -170,8 +170,8 @@ func (f *Formatter) formatFields(fields []FieldInfo, depth int) {
 	}
 }
 
-// formatTypeString creates a human-readable type representation.
-func (f *Formatter) formatTypeString(info *FieldInfo) string {
+// FormatFieldType returns a human-readable type representation for a FieldInfo.
+func FormatFieldType(info FieldInfo) string {
 	//exhaustive:ignore
 	switch info.Kind {
 	case reflect.Slice, reflect.Array:
@@ -197,6 +197,116 @@ func (f *Formatter) formatTypeString(info *FieldInfo) string {
 		}
 		return info.Type
 	}
+}
+
+// formatTypeString creates a human-readable type representation.
+func (f *Formatter) formatTypeString(info *FieldInfo) string {
+	if info == nil {
+		return ""
+	}
+	return FormatFieldType(*info)
+}
+
+// ToMap converts TypeInfo into a structured map suitable for JSON/YAML/kvx rendering
+// and CEL expression filtering. Nested struct fields are expanded up to maxDepth.
+func (info *TypeInfo) ToMap(kindName string, maxDepth int) map[string]any {
+	if info == nil {
+		return map[string]any{}
+	}
+	m := map[string]any{
+		"kind": kindName,
+		"name": info.Name,
+		"type": info.Kind.String(),
+	}
+	if info.Package != "" {
+		m["package"] = info.Package
+	}
+	if info.Description != "" {
+		m["description"] = info.Description
+	}
+	fields := make([]any, 0, len(info.Fields))
+	for _, fld := range info.Fields {
+		fields = append(fields, fld.ToMap(maxDepth-1))
+	}
+	m["fields"] = fields
+	return m
+}
+
+// ToMap converts FieldInfo into a structured map suitable for JSON/YAML/kvx rendering
+// and CEL expression filtering. Nested struct fields are exposed under "fields" up to
+// maxDepth levels deep.
+func (info FieldInfo) ToMap(maxDepth int) map[string]any {
+	m := map[string]any{
+		"name":        info.Name,
+		"goName":      info.GoName,
+		"type":        FormatFieldType(info),
+		"kind":        info.Kind.String(),
+		"required":    info.Required,
+		"deprecated":  info.Deprecated,
+		"description": info.Description,
+	}
+	if info.Example != "" {
+		m["example"] = info.Example
+	}
+	if info.Default != "" {
+		m["default"] = info.Default
+	}
+	if info.Pattern != "" {
+		m["pattern"] = info.Pattern
+	}
+	if info.PatternDescription != "" {
+		m["patternDescription"] = info.PatternDescription
+	}
+	if info.Format != "" {
+		m["format"] = info.Format
+	}
+	if info.MinLength != nil {
+		m["minLength"] = *info.MinLength
+	}
+	if info.MaxLength != nil {
+		m["maxLength"] = *info.MaxLength
+	}
+	if info.Minimum != nil {
+		m["minimum"] = *info.Minimum
+	}
+	if info.Maximum != nil {
+		m["maximum"] = *info.Maximum
+	}
+	if info.MinItems != nil {
+		m["minItems"] = *info.MinItems
+	}
+	if info.MaxItems != nil {
+		m["maxItems"] = *info.MaxItems
+	}
+	if len(info.Enum) > 0 {
+		m["enum"] = info.Enum
+	}
+	if info.DeprecatedReplacement != "" {
+		m["deprecatedReplacement"] = info.DeprecatedReplacement
+	}
+	if info.DeprecatedMessage != "" {
+		m["deprecatedMessage"] = info.DeprecatedMessage
+	}
+	if info.Omitempty {
+		m["omitempty"] = true
+	}
+	if info.ElemType != "" {
+		m["elemType"] = info.ElemType
+	}
+	if info.KeyType != "" {
+		m["keyType"] = info.KeyType
+	}
+	if info.IsPointer {
+		m["isPointer"] = true
+	}
+	if len(info.NestedFields) > 0 && maxDepth > 0 {
+		nested := make([]any, 0, len(info.NestedFields))
+		for _, nf := range info.NestedFields {
+			nested = append(nested, nf.ToMap(maxDepth-1))
+		}
+		m["fields"] = nested
+	}
+	return m
 }
 
 // hasValidation returns true if the field has any validation constraints.

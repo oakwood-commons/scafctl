@@ -12,8 +12,8 @@ import (
 )
 
 // CommandRenameCall creates the `refactor rename call` command.
-func CommandRenameCall(cliParams *settings.Run, _ *terminal.IOStreams, path string) *cobra.Command {
-	return newRenameCommand(cliParams, path, renameCommandConfig{
+func CommandRenameCall(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+	return newRenameCommand(cliParams, ioStreams, path, renameCommandConfig{
 		use:   "call <old-name> <new-name>",
 		short: "Rename a reusable call and update every reference to it",
 		long: heredoc.Doc(`

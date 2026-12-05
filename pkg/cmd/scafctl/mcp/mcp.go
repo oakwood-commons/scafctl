@@ -12,12 +12,17 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// CommandMCP creates the `scafctl mcp` parent command.
+// CommandMCP creates the `mcp` parent command.
 func CommandMCP(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+	binName := settings.CliBinaryName
+	if cliParams != nil && cliParams.BinaryName != "" {
+		binName = cliParams.BinaryName
+	}
+
 	cmd := cmdutil.MakeHelpOnlyGroup(&cobra.Command{
 		Use:          "mcp",
 		Short:        "MCP (Model Context Protocol) server for AI agent integration",
-		Long:         `Manage the MCP server that exposes scafctl capabilities to AI agents like GitHub Copilot, Claude, and Cursor.`,
+		Long:         fmt.Sprintf("Manage the MCP server that exposes %s capabilities to AI agents like GitHub Copilot, Claude, and Cursor.", binName),
 		SilenceUsage: true,
 	})
 	cmd.AddCommand(CommandInit(cliParams, ioStreams, fmt.Sprintf("%s/%s", path, cmd.Use)))

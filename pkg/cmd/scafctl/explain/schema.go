@@ -9,29 +9,71 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/oakwood-commons/kvx/pkg/tui"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/schema"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
 
-// SchemaOptions holds configuration for the explain schema command
+const (
+	defaultStructuredDepth   = 2
+	recursiveStructuredDepth = 10
+)
+
+var explainColumnOrder = []string{"name", "type", "required", "description"}
+
+var explainColumnHints = map[string]tui.ColumnHint{
+	"name":                  {MaxWidth: 24, Priority: 10},
+	"type":                  {MaxWidth: 22, Priority: 9},
+	"required":              {MaxWidth: 8, Priority: 8},
+	"description":           {MaxWidth: 30, Priority: 7, Flex: true},
+	"goName":                {Hidden: true},
+	"kind":                  {Hidden: true},
+	"deprecated":            {Hidden: true},
+	"deprecatedReplacement": {Hidden: true},
+	"deprecatedMessage":     {Hidden: true},
+	"example":               {Hidden: true},
+	"default":               {Hidden: true},
+	"pattern":               {Hidden: true},
+	"patternDescription":    {Hidden: true},
+	"format":                {Hidden: true},
+	"minLength":             {Hidden: true},
+	"maxLength":             {Hidden: true},
+	"minimum":               {Hidden: true},
+	"maximum":               {Hidden: true},
+	"minItems":              {Hidden: true},
+	"maxItems":              {Hidden: true},
+	"enum":                  {Hidden: true},
+	"omitempty":             {Hidden: true},
+	"elemType":              {Hidden: true},
+	"keyType":               {Hidden: true},
+	"isPointer":             {Hidden: true},
+	"fields":                {Hidden: true},
+}
+
+// SchemaOptions holds configuration for the explain schema command.
 type SchemaOptions struct {
 	IOStreams *terminal.IOStreams
 	CliParams *settings.Run
 
-	// Expression is a CEL-style path to drill into nested fields
-	Expression string
+	flags.KvxOutputFlags
 
-	// Recursive shows all nested fields at full depth
+	// Recursive shows all nested fields at full depth.
 	Recursive bool
 }
 
-// CommandSchema creates the 'explain <kind>' subcommand for schema browsing
+// CommandSchema creates the 'explain <kind>' subcommand for schema browsing.
 func CommandSchema(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
-	options := &SchemaOptions{}
+	binName := resolveExplainBinaryName(cliParams)
+	options := &SchemaOptions{
+		KvxOutputFlags: flags.KvxOutputFlags{AppName: binName + " explain"},
+	}
 
 	// Get available kinds for documentation
 	reg, err := schema.GetGlobalRegistry()
@@ -44,7 +86,7 @@ func CommandSchema(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 	cCmd := &cobra.Command{
 		Use:   "<kind> [field.path]",
 		Short: "Explain the schema for a resource kind",
-		Long: fmt.Sprintf(`Show detailed schema documentation for a resource kind.
+		Long: strings.ReplaceAll(fmt.Sprintf(`Show detailed schema documentation for a resource kind.
 
 This command displays the struct definition, field types, validation rules,
 and documentation extracted from Go struct tags. Use it to understand what
@@ -54,10 +96,11 @@ AVAILABLE KINDS:
   %s
 
 FIELD PATH:
-  Use dot notation to drill into nested fields:
+  Use dot notation or space-separated arguments to drill into nested fields:
     scafctl explain provider.schema
     scafctl explain solution.metadata
     scafctl explain action.retry
+    scafctl explain action retry
 
 OUTPUT:
   - Field name and type
@@ -76,20 +119,20 @@ Examples:
   # Show Action schema with all nested fields
   scafctl explain action --recursive
 
-  # Show Resolver schema
-  scafctl explain resolver`, strings.Join(kindNames, ", ")),
+  # Emit structured JSON or filter fields with CEL
+  scafctl explain solution -o json
+  scafctl explain action.retry -e '_.fields.map(f, f.name)'`, strings.Join(kindNames, ", ")), settings.CliBinaryName, binName),
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cCmd *cobra.Command, args []string) error {
 			ctx := settings.IntoContext(cCmd.Context(), cliParams)
-
 			options.IOStreams = ioStreams
 			options.CliParams = cliParams
-
+			options.FormatExplicit = cCmd.Flags().Changed("output")
+			options.AppName = resolveExplainBinaryName(cliParams) + " explain"
 			return options.Run(ctx, args)
 		},
 		ValidArgsFunction: func(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 			if len(args) == 0 {
-				// Complete kind names
 				kinds, err := schema.ListKinds()
 				if err != nil {
 					return nil, cobra.ShellCompDirectiveNoFileComp
@@ -107,29 +150,45 @@ Examples:
 		SilenceUsage: true,
 	}
 
-	cCmd.Flags().StringVarP(&options.Expression, "expression", "e", "", "CEL-style path to drill into nested fields (alternative to positional path)")
 	cCmd.Flags().BoolVarP(&options.Recursive, "recursive", "R", false, "Show all nested fields at maximum depth")
+	flags.AddKvxOutputFlagsToStruct(cCmd, &options.KvxOutputFlags)
 
 	return cCmd
 }
 
-// Run executes the explain schema command
-func (o *SchemaOptions) Run(_ context.Context, args []string) error {
-	w := writer.New(o.IOStreams, o.CliParams)
+// Run executes the explain schema command.
+func (o *SchemaOptions) Run(ctx context.Context, args []string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := flags.ValidateKvxOutputFormat(o.Output); err != nil {
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
 
-	// Parse the kind and optional field path
-	kindAndPath := args[0]
-	parts := strings.SplitN(kindAndPath, ".", 2)
+	w := writer.FromContext(ctx)
+	if w == nil {
+		params := o.CliParams
+		if params == nil {
+			params = settings.NewCliParams()
+		}
+		w = writer.New(o.IOStreams, params)
+	}
+
+	// Parse the kind and optional field path (dot notation and/or trailing args).
+	parts := strings.SplitN(args[0], ".", 2)
 	kindName := parts[0]
 
-	// Get field path from positional arg or --expression flag
 	var fieldPath string
 	if len(parts) > 1 {
 		fieldPath = parts[1]
 	}
-	if o.Expression != "" {
-		// Expression flag takes precedence
-		fieldPath = o.Expression
+	if len(args) > 1 {
+		tail := strings.Join(args[1:], ".")
+		if fieldPath != "" {
+			fieldPath = fieldPath + "." + tail
+		} else {
+			fieldPath = tail
+		}
 	}
 
 	// Look up the kind
@@ -140,41 +199,86 @@ func (o *SchemaOptions) Run(_ context.Context, args []string) error {
 		if regErr == nil {
 			availableKinds = strings.Join(reg.Names(), ", ")
 		}
-		err = fmt.Errorf("unknown kind %q. Available kinds: %s",
-			kindName, availableKinds)
+		err = fmt.Errorf("unknown kind %q. Available kinds: %s", kindName, availableKinds)
 		w.Errorf("%v", err)
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
-	// If there are additional args, treat them as path components
-	if len(args) > 1 {
-		// Support: scafctl explain provider schema properties
-		fieldPath = strings.Join(args[1:], ".")
+	var fieldInfo *schema.FieldInfo
+	if fieldPath != "" {
+		fieldInfo, err = schema.IntrospectField(kindDef.TypeInstance, fieldPath)
+		if err != nil {
+			err = fmt.Errorf("cannot find field %q in %s: %w", fieldPath, kindDef.Name, err)
+			w.Errorf("%v", err)
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
 	}
 
-	// Create formatter
+	appName := o.AppName
+	if appName == "" {
+		appName = resolveExplainBinaryName(o.CliParams) + " explain"
+	}
+	noColor := o.CliParams != nil && o.CliParams.NoColor
+	kvxOpts := flags.ToKvxOutputOptions(&o.KvxOutputFlags,
+		kvx.WithIOStreams(o.IOStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(noColor),
+		kvx.WithOutputAppName(appName),
+		kvx.WithOutputColumnOrder(explainColumnOrder),
+		kvx.WithOutputColumnHints(explainColumnHints),
+		kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
+	)
+
+	if cmdutil.ShouldUseKvx(kvxOpts) {
+		maxDepth := defaultStructuredDepth
+		if o.Recursive {
+			maxDepth = recursiveStructuredDepth
+		}
+		var data map[string]any
+		if fieldInfo == nil {
+			data = kindDef.TypeInfo.ToMap(kindDef.Name, maxDepth)
+		} else {
+			// Ensure direct child fields of the drilled-into field are always included.
+			fieldDepth := maxDepth
+			if fieldDepth < 1 {
+				fieldDepth = 1
+			}
+			data = fieldInfo.ToMap(fieldDepth)
+		}
+
+		if kvxOpts.Where != "" {
+			if rawFields, ok := data["fields"].([]any); ok {
+				filtered, filterErr := kvx.FilterSliceWhere(kvxOpts.Where, rawFields, nil)
+				if filterErr != nil {
+					w.Errorf("%v", filterErr)
+					return exitcode.WithCode(filterErr, exitcode.InvalidInput)
+				}
+				data["fields"] = filtered
+				kvxOpts.Where = ""
+			}
+		}
+
+		if err := cmdutil.WriteKvxResult(kvxOpts, data); err != nil {
+			w.Errorf("%v", err)
+			return exitcode.WithCode(err, exitcode.GeneralError)
+		}
+		return nil
+	}
+
+	// Default -o auto: human kubectl-style schema formatter.
 	formatter := schema.NewFormatterWithWriter(w)
 	if o.Recursive {
 		formatter.WithOptions(schema.FormatOptions{
 			ShowNestedFields: true,
-			MaxDepth:         10,
+			MaxDepth:         recursiveStructuredDepth,
 			ShowValidation:   true,
 			Compact:          false,
 		})
 	}
 
-	// If no field path, show the full type
-	if fieldPath == "" {
+	if fieldInfo == nil {
 		formatter.FormatType(kindDef.TypeInfo)
 		return nil
-	}
-
-	// Drill into specific field
-	fieldInfo, err := schema.IntrospectField(kindDef.TypeInstance, fieldPath)
-	if err != nil {
-		err = fmt.Errorf("cannot find field %q in %s: %w", fieldPath, kindDef.Name, err)
-		w.Errorf("%v", err)
-		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
 	formatter.FormatField(fieldInfo)

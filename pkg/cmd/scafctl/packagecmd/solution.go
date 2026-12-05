@@ -14,6 +14,8 @@ import (
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/git"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
@@ -22,14 +24,14 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution/builder"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
-	"github.com/oakwood-commons/scafctl/pkg/terminal/output"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
 
-// ValidPackageOutputTypes lists the machine-readable formats accepted by the
-// package/build solution -o/--output flag.
-var ValidPackageOutputTypes = []string{"json", "yaml"}
+// ValidPackageOutputTypes lists the formats accepted by the package/build
+// solution -o/--output flag.
+var ValidPackageOutputTypes = kvx.BaseOutputFormats()
 
 // SolutionOptions holds options for the package solution command.
 type SolutionOptions struct {
@@ -55,17 +57,22 @@ type SolutionOptions struct {
 	Bump            string
 	Strict          bool
 	NoVerify        bool
-	Output          string
 	ComposedOut     string
 	CliParams       *settings.Run
 	IOStreams       *terminal.IOStreams
+	flags.KvxOutputFlags
 }
 
 // CommandPackageSolution creates the package solution command.
 func CommandPackageSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	binName := settings.CliBinaryName
+	if cliParams != nil && cliParams.BinaryName != "" {
+		binName = cliParams.BinaryName
+	}
 	options := &SolutionOptions{
-		CliParams: cliParams,
-		IOStreams: ioStreams,
+		CliParams:      cliParams,
+		IOStreams:      ioStreams,
+		KvxOutputFlags: flags.KvxOutputFlags{AppName: binName + " package solution"},
 	}
 
 	cmd := &cobra.Command{
@@ -133,9 +140,11 @@ func CommandPackageSolution(cliParams *settings.Run, ioStreams *terminal.IOStrea
 
 			  # Write the composed (flattened) solution to a file
 			  scafctl package solution -f ./solution.yaml --composed-out composed.yaml
-		`), settings.CliBinaryName, cliParams.BinaryName),
+		`), settings.CliBinaryName, binName),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			options.FormatExplicit = cmd.Flags().Changed("output")
+			options.AppName = binaryName(cmd.Context(), options) + " package solution"
 			return runPackageSolution(cmd.Context(), options)
 		},
 	}
@@ -162,8 +171,8 @@ func CommandPackageSolution(cliParams *settings.Run, ioStreams *terminal.IOStrea
 	cmd.Flags().StringVar(&options.Bump, "bump", "", "Auto-increment version based on last built version (patch, minor, major)")
 	cmd.Flags().BoolVar(&options.Strict, "strict", false, "Fail on bundle completeness warnings and require official providers to be declared in bundle.plugins")
 	cmd.Flags().BoolVar(&options.NoVerify, "no-verify", false, "Skip built-bundle completeness verification")
-	cmd.Flags().StringVarP(&options.Output, "output", "o", "", fmt.Sprintf("Emit a machine-readable build report on stdout. One of: (%s)", strings.Join(ValidPackageOutputTypes, ", ")))
 	cmd.Flags().StringVar(&options.ComposedOut, "composed-out", "", "Write the composed (flattened) solution document to this path (.json for JSON, otherwise YAML)")
+	flags.AddKvxOutputFlagsToStruct(cmd, &options.KvxOutputFlags)
 
 	return cmd
 }
@@ -174,10 +183,28 @@ type packageInputs struct {
 	archive  builder.ArchiveOptions
 }
 
+func (o *SolutionOptions) kvxOptions(ctx context.Context) *kvx.OutputOptions {
+	appName := o.AppName
+	if appName == "" {
+		appName = binaryName(ctx, o) + " package solution"
+	}
+	noColor := o.CliParams != nil && o.CliParams.NoColor
+	return flags.ToKvxOutputOptions(&o.KvxOutputFlags,
+		kvx.WithIOStreams(o.IOStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(noColor),
+		kvx.WithOutputAppName(appName),
+	)
+}
+
+func (o *SolutionOptions) shouldUseKvx(ctx context.Context) bool {
+	return cmdutil.ShouldUseKvx(o.kvxOptions(ctx))
+}
+
 // validate checks every flag that can be checked without I/O and returns the
 // parsed values.
 func (o *SolutionOptions) validate() (packageInputs, error) {
-	if err := output.ValidateOutputType(o.Output, ValidPackageOutputTypes); err != nil {
+	if err := flags.ValidateKvxOutputFormat(o.Output); err != nil {
 		return packageInputs{}, err
 	}
 	identity := builder.IdentityOptions{
@@ -265,7 +292,10 @@ func packageWriter(ctx context.Context, opts *SolutionOptions) (context.Context,
 	if w == nil {
 		w = writer.New(opts.IOStreams, opts.CliParams)
 	}
-	if opts.Output != "" {
+	kvxOpts := opts.kvxOptions(ctx)
+	if kvx.IsQuietFormat(kvxOpts.Format) {
+		w = w.Clone(writer.WithQuiet(), writer.WithHumanToStderr())
+	} else if cmdutil.ShouldUseKvx(kvxOpts) {
 		w = w.Clone(writer.WithHumanToStderr())
 	}
 	return writer.WithWriter(ctx, w), w

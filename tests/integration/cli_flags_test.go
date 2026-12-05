@@ -37,11 +37,16 @@ func TestIntegration_NewSolution_PositionalNameAndShorthandD(t *testing.T) {
 	assert.Contains(t, string(data), "name: my-deploy")
 	assert.Contains(t, string(data), "Deploy to Kubernetes")
 
-	// Verify plural alias 'solutions' and that '-o json' is rejected rather than writing './json'.
-	_, stderr, exitCode = runScafctlInDir(t, tmpDir, "new", "solutions", "alias-app", "-d", "Test", "-o", "json")
-	assert.NotEqual(t, 0, exitCode)
-	assert.Contains(t, stderr, "unknown shorthand flag: 'o'")
+	// Verify plural alias 'solutions' supports -o format and rejects file paths passed to -o.
+	stdout, stderr, exitCode = runScafctlInDir(t, tmpDir, "new", "solutions", "alias-app", "-d", "Test", "-o", "json")
+	assert.Equal(t, 0, exitCode, "stdout=%s stderr=%s", stdout, stderr)
+	assert.Contains(t, stdout, `"name": "alias-app"`)
 	assert.NoFileExists(t, filepath.Join(tmpDir, "json"))
+
+	_, stderr, exitCode = runScafctlInDir(t, tmpDir, "new", "solutions", "alias-app", "-d", "Test", "-o", "my-file.yaml")
+	assert.NotEqual(t, 0, exitCode)
+	assert.Contains(t, stderr, "invalid output format")
+	assert.NoFileExists(t, filepath.Join(tmpDir, "my-file.yaml"))
 
 	// Conflicting positional name and --name must fail.
 	_, stderr, exitCode = runScafctlInDir(t, tmpDir, "new", "solution", "one-name", "-n", "other-name", "-d", "Conflict")

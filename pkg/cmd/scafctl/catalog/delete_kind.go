@@ -9,6 +9,8 @@ import (
 	"fmt"
 
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -44,7 +46,7 @@ var deleteKinds = func() []deleteKind {
 }()
 
 // commandDeleteKind builds the `catalog delete <kind>` subcommand for a single kind.
-func commandDeleteKind(_ *settings.Run, _ *terminal.IOStreams, dk *deleteKind, options *DeleteOptions) *cobra.Command {
+func commandDeleteKind(cliParams *settings.Run, _ *terminal.IOStreams, dk *deleteKind, options *DeleteOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:          dk.Use,
 		Aliases:      dk.Aliases,
@@ -54,11 +56,14 @@ func commandDeleteKind(_ *settings.Run, _ *terminal.IOStreams, dk *deleteKind, o
 		RunE: func(cmd *cobra.Command, args []string) error {
 			options.Reference = args[0]
 			options.Kind = string(dk.Kind)
+			options.FormatExplicit = cmd.Flags().Changed("output")
+			options.AppName = cliBinaryName(cliParams) + " catalog delete"
 			return runDeleteKind(cmd.Context(), options)
 		},
 	}
 	cmd.Flags().StringVarP(&options.Catalog, "catalog", "c", "", catalogFlagUsage)
 	cmd.Flags().StringVar(&options.Origin, "origin", "", `Select the local artifact by origin: "built" or the registry URL it was pulled from (e.g. ghcr.io/org/plugins)`)
+	flags.AddKvxOutputFlagsToStruct(cmd, &options.KvxOutputFlags)
 
 	return cmd
 }
@@ -71,6 +76,12 @@ func addDeleteKindCommands(parent *cobra.Command, cliParams *settings.Run, ioStr
 }
 
 func runDeleteKind(ctx context.Context, opts *DeleteOptions) error {
+	if err := flags.ValidateKvxOutputFormat(opts.Output); err != nil {
+		if w := writer.FromContext(ctx); w != nil {
+			w.Errorf("%v", err)
+		}
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
 	return runKind(ctx, "delete", opts.Reference, opts,
 		ValidateDelete,
 		func(ctx context.Context, opts *DeleteOptions) (deleteReferenceBuild, error) {
@@ -172,6 +183,9 @@ func deleteFromLocal(ctx context.Context, opts *DeleteOptions, localCatalog *cat
 		ref = info.Reference
 	}
 
+	kvxOpts := opts.kvxOptions(ctx)
+	shouldKvx := cmdutil.ShouldUseKvx(kvxOpts)
+
 	if opts.DryRun {
 		exists, err := localCatalog.Exists(ctx, ref)
 		if err != nil {
@@ -182,6 +196,23 @@ func deleteFromLocal(ctx context.Context, opts *DeleteOptions, localCatalog *cat
 			err := fmt.Errorf("artifact %q not found in local catalog", opts.Reference)
 			w.Errorf("%v", err)
 			return exitcode.WithCode(err, exitcode.FileNotFound)
+		}
+		if shouldKvx {
+			out := DeleteOutput{
+				Name:    ref.Name,
+				Version: ref.VersionOrDigest(),
+				Kind:    string(ref.Kind),
+				Target:  catalog.LocalCatalogName,
+				DryRun:  true,
+				Deleted: false,
+			}
+			if wErr := cmdutil.WriteKvxResult(kvxOpts, out); wErr != nil {
+				if w != nil {
+					w.Errorf("%v", wErr)
+				}
+				return exitcode.WithCode(wErr, exitcode.GeneralError)
+			}
+			return nil
 		}
 		w.Infof("Would delete %s from local catalog", ref.String())
 		return nil
@@ -194,6 +225,23 @@ func deleteFromLocal(ctx context.Context, opts *DeleteOptions, localCatalog *cat
 		}
 		w.Errorf("failed to delete artifact: %v", err)
 		return exitcode.WithCode(err, exitcode.CatalogError)
+	}
+
+	if shouldKvx {
+		out := DeleteOutput{
+			Name:    ref.Name,
+			Version: ref.VersionOrDigest(),
+			Kind:    string(ref.Kind),
+			Target:  catalog.LocalCatalogName,
+			Deleted: true,
+		}
+		if wErr := cmdutil.WriteKvxResult(kvxOpts, out); wErr != nil {
+			if w != nil {
+				w.Errorf("%v", wErr)
+			}
+			return exitcode.WithCode(wErr, exitcode.GeneralError)
+		}
+		return nil
 	}
 
 	w.Successf("Deleted %s from local catalog", ref.String())

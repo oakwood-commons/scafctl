@@ -26,6 +26,7 @@ type LogoutOptions struct {
 
 // CommandLogout creates the 'catalog logout' command.
 func CommandLogout(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	bin := cliBinaryName(cliParams)
 	options := &LogoutOptions{
 		CliParams: cliParams,
 		IOStreams: ioStreams,
@@ -34,10 +35,10 @@ func CommandLogout(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 	cmd := &cobra.Command{
 		Use:   "logout [registry]",
 		Short: "Remove stored credentials for an OCI registry",
-		Long: heredoc.Doc(`
+		Long: heredoc.Docf(`
 			Remove stored credentials for an OCI registry.
 
-			This command removes credentials from the scafctl native credential
+			This command removes credentials from the %[1]s native credential
 			store. If the credentials were also written to a container auth file
 			(Docker/Podman config), those entries are cleaned up as well.
 
@@ -45,11 +46,11 @@ func CommandLogout(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 
 			Examples:
 			  # Remove credentials for a specific registry
-			  scafctl catalog logout ghcr.io
+			  %[1]s catalog logout ghcr.io
 
 			  # Remove all stored registry credentials
-			  scafctl catalog logout --all
-		`),
+			  %[1]s catalog logout --all
+		`, bin),
 		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {

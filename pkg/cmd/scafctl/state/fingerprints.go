@@ -8,6 +8,8 @@ import (
 	"os"
 	"sort"
 
+	"github.com/oakwood-commons/kvx/pkg/tui"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/fingerprint"
@@ -19,6 +21,13 @@ import (
 	"github.com/spf13/cobra"
 )
 
+var stateFingerprintsColumnHints = map[string]tui.ColumnHint{
+	"action":    {MaxWidth: 24, Priority: 10},
+	"type":      {MaxWidth: 12, Priority: 8},
+	"hash":      {MaxWidth: 28, Priority: 9, Flex: true},
+	"updatedAt": {MaxWidth: 20, Priority: 6, DisplayName: "updated"},
+}
+
 // fingerprintsOptions holds the options for the fingerprints command.
 type fingerprintsOptions struct {
 	flags.KvxOutputFlags
@@ -28,8 +37,13 @@ type fingerprintsOptions struct {
 
 // CommandFingerprints creates the 'state fingerprints' command.
 func CommandFingerprints(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	binName := settings.CliBinaryName
+	if cliParams != nil && cliParams.BinaryName != "" {
+		binName = cliParams.BinaryName
+	}
+
 	opts := &fingerprintsOptions{
-		KvxOutputFlags: flags.KvxOutputFlags{AppName: cliParams.BinaryName},
+		KvxOutputFlags: flags.KvxOutputFlags{AppName: binName + " state fingerprints"},
 	}
 
 	cmd := &cobra.Command{
@@ -80,6 +94,25 @@ func runFingerprints(cmd *cobra.Command, opts *fingerprintsOptions, cliParams *s
 		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
 
+	binName := settings.CliBinaryName
+	if cliParams != nil && cliParams.BinaryName != "" {
+		binName = cliParams.BinaryName
+	}
+	noColor := cliParams != nil && cliParams.NoColor
+	kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
+		kvx.WithIOStreams(ioStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(noColor),
+		kvx.WithOutputAppName(binName+" state fingerprints"),
+		kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
+		kvx.WithOutputColumnOrder([]string{"action", "type", "hash", "updatedAt"}),
+		kvx.WithOutputColumnHints(stateFingerprintsColumnHints),
+	)
+
+	if kvx.IsQuietFormat(kvxOpts.Format) {
+		return nil
+	}
+
 	actions := fingerprint.ListActions(sd)
 	if opts.Action != "" {
 		found := false
@@ -90,7 +123,10 @@ func runFingerprints(cmd *cobra.Command, opts *fingerprintsOptions, cliParams *s
 			}
 		}
 		if !found {
-			if !cliParams.IsQuiet {
+			if cmdutil.ShouldUseKvx(kvxOpts) {
+				return cmdutil.WriteKvxResult(kvxOpts, []map[string]any{})
+			}
+			if cliParams == nil || !cliParams.IsQuiet {
 				w.WarnStderrf("No fingerprint entries found for action %q", opts.Action)
 			}
 			return nil
@@ -99,15 +135,20 @@ func runFingerprints(cmd *cobra.Command, opts *fingerprintsOptions, cliParams *s
 	}
 
 	if len(actions) == 0 {
-		if !cliParams.IsQuiet {
+		if cmdutil.ShouldUseKvx(kvxOpts) {
+			return cmdutil.WriteKvxResult(kvxOpts, []map[string]any{})
+		}
+		if cliParams == nil || !cliParams.IsQuiet {
 			w.WarnStderr("No fingerprint entries found")
 		}
 		return nil
 	}
 
 	data := buildFingerprintRows(sd, actions)
-	kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags, kvx.WithIOStreams(ioStreams))
-	return kvxOpts.Write(data)
+	if data == nil {
+		data = []map[string]any{}
+	}
+	return cmdutil.WriteKvxResult(kvxOpts, data)
 }
 
 // buildFingerprintRows converts fingerprint state into a flat list of rows

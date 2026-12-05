@@ -5,6 +5,7 @@ package validate
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -170,4 +171,61 @@ func TestCommandValidateSchema_HonorsWorkingDirectoryAndNilCliParams(t *testing.
 	cmd.SetContext(provider.WithWorkingDirectory(context.Background(), dir))
 	cmd.SetArgs([]string{"--schema", "schema.json", "--data", "data.json"})
 	require.NoError(t, cmd.Execute())
+}
+
+func TestCommandValidateSchema_KvxOutputFormats(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	schemaPath := writeFile(t, dir, "schema.json", testSchemaJSON)
+	validDataPath := writeFile(t, dir, "valid.json", `{"name":"hi"}`)
+	invalidDataPath := writeFile(t, dir, "invalid.json", `{"extra":"nope"}`)
+
+	t.Run("valid data -o json emits structured envelope", func(t *testing.T) {
+		t.Parallel()
+		streams, outBuf, errBuf := terminal.NewTestIOStreams()
+		cmd := CommandValidateSchema(settings.NewCliParams(), streams, "scafctl/validate")
+		cmd.SetArgs([]string{"--schema", schemaPath, "--data", validDataPath, "-o", "json"})
+
+		require.NoError(t, cmd.Execute())
+		assert.Empty(t, errBuf.String())
+
+		var got SchemaValidationResult
+		require.NoError(t, json.Unmarshal(outBuf.Bytes(), &got))
+		assert.True(t, got.Valid)
+		assert.Equal(t, 0, got.ViolationCount)
+	})
+
+	t.Run("invalid data -o json emits violations JSON on stdout and ValidationFailed exit code", func(t *testing.T) {
+		t.Parallel()
+		streams, outBuf, _ := terminal.NewTestIOStreams()
+		cmd := CommandValidateSchema(settings.NewCliParams(), streams, "scafctl/validate")
+		cmd.SetArgs([]string{"--schema", schemaPath, "--data", invalidDataPath, "-o", "json"})
+
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Equal(t, exitcode.ValidationFailed, exitcode.GetCode(err))
+
+		var got SchemaValidationResult
+		require.NoError(t, json.Unmarshal(outBuf.Bytes(), &got))
+		assert.False(t, got.Valid)
+		assert.Greater(t, got.ViolationCount, 0)
+		assert.NotEmpty(t, got.Violations)
+	})
+
+	t.Run("-e expression and -o quiet exit-code-only", func(t *testing.T) {
+		t.Parallel()
+		streams, outBuf, _ := terminal.NewTestIOStreams()
+		cmd := CommandValidateSchema(settings.NewCliParams(), streams, "scafctl/validate")
+		cmd.SetArgs([]string{"--schema", schemaPath, "--data", validDataPath, "-e", "_.valid"})
+		require.NoError(t, cmd.Execute())
+		assert.Equal(t, "true", strings.TrimSpace(outBuf.String()))
+
+		outBuf.Reset()
+		cmdQuiet := CommandValidateSchema(settings.NewCliParams(), streams, "scafctl/validate")
+		cmdQuiet.SetArgs([]string{"--schema", schemaPath, "--data", invalidDataPath, "-o", "quiet"})
+		err := cmdQuiet.Execute()
+		require.Error(t, err)
+		assert.Equal(t, exitcode.ValidationFailed, exitcode.GetCode(err))
+		assert.Empty(t, outBuf.String())
+	})
 }

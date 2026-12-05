@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/httpc"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -113,7 +114,7 @@ func TestVersionCmdOptions_PrintVersion(t *testing.T) {
 			options := &CmdOptionsVersion{
 				IOStreams:        ioStreams,
 				CliParams:        &settings.Run{},
-				Output:           tt.output,
+				KvxOutputFlags:   flags.KvxOutputFlags{Output: tt.output},
 				GetLatestVersion: tt.getLatestVersion,
 			}
 			ctx := context.Background()
@@ -192,10 +193,10 @@ func TestVersionCmdOptions_PrintVersion_JSONWithVersionExtra(t *testing.T) {
 	ctx := writer.WithWriter(context.Background(), w)
 
 	options := &CmdOptionsVersion{
-		IOStreams:  ioStreams,
-		CliParams:  &settings.Run{},
-		Output:     "json",
-		BinaryName: "mycli",
+		IOStreams:      ioStreams,
+		CliParams:      &settings.Run{},
+		KvxOutputFlags: flags.KvxOutputFlags{Output: "json"},
+		BinaryName:     "mycli",
 		VersionExtra: &settings.VersionInfo{
 			BuildVersion: "v2.0.0",
 			Commit:       "embed789",
@@ -377,4 +378,53 @@ func TestCommandVersion_WithComparedVersion(t *testing.T) {
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &got))
 	assert.Equal(t, "2.3.0", got["latestVersion"])
 	assert.Equal(t, false, got["updateRequired"])
+}
+
+func TestCommandVersion_DefaultFourLineAndKvxExpressions(t *testing.T) {
+	orig := settings.VersionInformation
+	defer func() { settings.VersionInformation = orig }()
+	settings.VersionInformation = settings.VersionInfo{
+		BuildVersion: "1.4.2",
+		Commit:       "deadbeef",
+		BuildTime:    "2026-03-01T00:00:00Z",
+	}
+
+	t.Run("default -o auto keeps compact borderless 4-line output", func(t *testing.T) {
+		ioStreams, stdout, _ := terminal.NewTestIOStreams()
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+
+		cmd := CommandVersion(cliParams, ioStreams, "scafctl", nil, WithDefaultOffline(true))
+		cmd.SetArgs([]string{})
+		require.NoError(t, cmd.Execute())
+
+		out := strings.TrimSpace(stdout.String())
+		lines := strings.Split(out, "\n")
+		assert.Len(t, lines, 4, "default version output must remain 4 compact lines:\n%s", out)
+		assert.NotContains(t, out, "┌")
+		assert.NotContains(t, out, "╭")
+		assert.NotContains(t, out, "│")
+	})
+
+	t.Run("-e _.buildVersion emits bare scalar string", func(t *testing.T) {
+		ioStreams, stdout, _ := terminal.NewTestIOStreams()
+		cliParams := settings.NewCliParams()
+
+		cmd := CommandVersion(cliParams, ioStreams, "scafctl", nil, WithDefaultOffline(true))
+		cmd.SetArgs([]string{"-e", "_.buildVersion"})
+		require.NoError(t, cmd.Execute())
+
+		assert.Equal(t, "1.4.2\n", stdout.String())
+	})
+
+	t.Run("-o quiet suppresses stdout", func(t *testing.T) {
+		ioStreams, stdout, _ := terminal.NewTestIOStreams()
+		cliParams := settings.NewCliParams()
+
+		cmd := CommandVersion(cliParams, ioStreams, "scafctl", nil, WithDefaultOffline(true))
+		cmd.SetArgs([]string{"-o", "quiet"})
+		require.NoError(t, cmd.Execute())
+
+		assert.Empty(t, stdout.String())
+	})
 }

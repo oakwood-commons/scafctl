@@ -10,11 +10,13 @@ import (
 	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/sbom"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/format"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
@@ -47,8 +49,7 @@ func runPushResolvedBuiltReference(ctx context.Context, opts *pushKindOptions, b
 	ref := info.Reference
 
 	if opts.DryRun {
-		writePushDryRun(w, opts, ref, build)
-		return nil
+		return writePushDryRun(ctx, w, opts, ref, build)
 	}
 
 	catalogIdentity := opts.Catalog
@@ -133,9 +134,29 @@ func pushSourceLabel(ref catalog.Reference) string {
 	return catalog.SourceBuiltKeyword
 }
 
-func writePushDryRun(w *writer.Writer, opts *pushKindOptions, ref catalog.Reference, build pushReferenceBuild) {
+func writePushDryRun(ctx context.Context, w *writer.Writer, opts *pushKindOptions, ref catalog.Reference, build pushReferenceBuild) error {
 	target := build.remoteRef(ref)
 	dest := fmt.Sprintf("%s/%s/%s", catalog.CanonicalRemoteCatalogID(build.Registry, build.Repository), ref.Kind.Plural(), target.Name)
+
+	kvxOpts := opts.kvxOptions(ctx)
+	if cmdutil.ShouldUseKvx(kvxOpts) {
+		out := PushOutput{
+			Name:    target.Name,
+			Version: target.VersionOrDigest(),
+			Kind:    string(ref.Kind),
+			Origin:  pushSourceLabel(ref),
+			Target:  dest,
+			DryRun:  true,
+		}
+		if err := cmdutil.WriteKvxResult(kvxOpts, out); err != nil {
+			if w != nil {
+				w.Errorf("%v", err)
+			}
+			return exitcode.WithCode(err, exitcode.GeneralError)
+		}
+		return nil
+	}
+
 	w.Infof("Would push %s@%s (origin: %s) to %s", ref.Name, ref.VersionOrDigest(), pushSourceLabel(ref), dest)
 	if opts.TargetName != "" {
 		w.Sublinef("--as: would publish as %s@%s", target.Name, target.VersionOrDigest())
@@ -146,6 +167,7 @@ func writePushDryRun(w *writer.Writer, opts *pushKindOptions, ref catalog.Refere
 	if opts.Latest {
 		w.Subline("--latest: would tag as \"latest\"")
 	}
+	return nil
 }
 
 // pushToRemote copies the resolved local artifact to the destination, then
@@ -153,6 +175,10 @@ func writePushDryRun(w *writer.Writer, opts *pushKindOptions, ref catalog.Refere
 func pushToRemote(ctx context.Context, opts *pushKindOptions, localCatalog *catalog.LocalCatalog, remoteCatalog *catalog.RemoteCatalog, ref catalog.Reference, build pushReferenceBuild) error {
 	lgr := logger.FromContext(ctx)
 	w := writer.FromContext(ctx)
+
+	kvxOpts := opts.kvxOptions(ctx)
+	shouldKvx := cmdutil.ShouldUseKvx(kvxOpts)
+	quiet := kvx.IsQuietFormat(kvxOpts.Format)
 
 	remoteRef := build.remoteRef(ref)
 	copyOpts := catalog.CopyOptions{
@@ -166,7 +192,9 @@ func pushToRemote(ctx context.Context, opts *pushKindOptions, localCatalog *cata
 	}
 
 	repoPath := remoteCatalog.RepositoryPath(remoteRef)
-	w.Stepf("Pushing %s@%s (origin: %s) to %s...", ref.Name, ref.VersionOrDigest(), pushSourceLabel(ref), repoPath)
+	if !quiet {
+		w.Stepf("Pushing %s@%s (origin: %s) to %s...", ref.Name, ref.VersionOrDigest(), pushSourceLabel(ref), repoPath)
+	}
 
 	result, err := remoteCatalog.CopyFromLocal(ctx, ref, localCatalog, copyOpts)
 	if err != nil {
@@ -180,28 +208,61 @@ func pushToRemote(ctx context.Context, opts *pushKindOptions, localCatalog *cata
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 
-	w.Successf("Pushed %s@%s (%s)",
-		remoteRef.Name,
-		remoteRef.VersionOrDigest(),
-		format.Bytes(result.Size))
+	if !shouldKvx {
+		w.Successf("Pushed %s@%s (%s)",
+			remoteRef.Name,
+			remoteRef.VersionOrDigest(),
+			format.Bytes(result.Size))
+	}
 
 	// Auto-generate and attach SBOM for solutions (unless --no-sbom)
+	var sbomDigest string
 	if shouldAttachSBOM(ref.Kind, opts.NoSBOM) {
-		if err := attachSBOMAs(ctx, opts, localCatalog, remoteCatalog, ref, remoteRef); err != nil {
-			w.Warningf("SBOM attachment failed: %v", err)
+		var sbomErr error
+		sbomDigest, sbomErr = attachSBOMAs(ctx, opts, localCatalog, remoteCatalog, ref, remoteRef, shouldKvx, quiet)
+		if sbomErr != nil && !quiet {
+			w.Warningf("SBOM attachment failed: %v", sbomErr)
 			// Non-fatal: the push itself succeeded
 		}
 	}
 
 	// Tag as "latest" in the remote registry if requested.
+	var latestTagged bool
 	if opts.Latest {
-		w.Stepf("Tagging %s@%s as \"latest\"...", remoteRef.Name, remoteRef.VersionOrDigest())
+		if !quiet {
+			w.Stepf("Tagging %s@%s as \"latest\"...", remoteRef.Name, remoteRef.VersionOrDigest())
+		}
 		_, tagErr := remoteCatalog.Tag(ctx, remoteRef, "latest")
 		if tagErr != nil {
-			w.Warningf("failed to tag as latest: %v", tagErr)
+			if !quiet {
+				w.Warningf("failed to tag as latest: %v", tagErr)
+			}
 			// Non-fatal: the push itself succeeded
 		} else {
-			w.Successf("Tagged %s@%s as \"latest\"", remoteRef.Name, remoteRef.VersionOrDigest())
+			latestTagged = true
+			if !shouldKvx {
+				w.Successf("Tagged %s@%s as \"latest\"", remoteRef.Name, remoteRef.VersionOrDigest())
+			}
+		}
+	}
+
+	if shouldKvx {
+		out := PushOutput{
+			Name:         remoteRef.Name,
+			Version:      remoteRef.VersionOrDigest(),
+			Kind:         string(ref.Kind),
+			Origin:       pushSourceLabel(ref),
+			Target:       repoPath,
+			Digest:       result.Digest,
+			Size:         result.Size,
+			SBOMDigest:   sbomDigest,
+			LatestTagged: latestTagged,
+		}
+		if writeErr := cmdutil.WriteKvxResult(kvxOpts, out); writeErr != nil {
+			if w != nil {
+				w.Errorf("%v", writeErr)
+			}
+			return exitcode.WithCode(writeErr, exitcode.GeneralError)
 		}
 	}
 
@@ -212,35 +273,39 @@ func pushToRemote(ctx context.Context, opts *pushKindOptions, localCatalog *cata
 // attaches it as a referrer to the pushed remote artifact. ref locates the
 // content in the local catalog; remoteRef is the artifact's name in the
 // destination, which differs from ref when --as renames it.
-func attachSBOMAs(ctx context.Context, opts *pushKindOptions, localCatalog *catalog.LocalCatalog, remoteCatalog *catalog.RemoteCatalog, ref, remoteRef catalog.Reference) error {
+func attachSBOMAs(ctx context.Context, opts *pushKindOptions, localCatalog *catalog.LocalCatalog, remoteCatalog *catalog.RemoteCatalog, ref, remoteRef catalog.Reference, shouldKvx, quiet bool) (string, error) {
 	w := writer.FromContext(ctx)
 
 	contentData, _, err := localCatalog.Fetch(ctx, ref)
 	if err != nil {
-		return fmt.Errorf("failed to fetch local content for SBOM: %w", err)
+		return "", fmt.Errorf("failed to fetch local content for SBOM: %w", err)
 	}
 
 	var sol solution.Solution
 	if err := sol.UnmarshalFromBytes(contentData); err != nil {
-		return fmt.Errorf("failed to parse solution for SBOM: %w", err)
+		return "", fmt.Errorf("failed to parse solution for SBOM: %w", err)
 	}
 
 	sbomData, err := sbom.Generate(&sol, sbom.GenerateOptions{
 		BinaryName: cliBinaryName(opts.CliParams),
 	})
 	if err != nil {
-		return fmt.Errorf("failed to generate SBOM: %w", err)
+		return "", fmt.Errorf("failed to generate SBOM: %w", err)
 	}
 
-	w.Stepf("Attaching SBOM to %s@%s...", remoteRef.Name, remoteRef.VersionOrDigest())
+	if !quiet {
+		w.Stepf("Attaching SBOM to %s@%s...", remoteRef.Name, remoteRef.VersionOrDigest())
+	}
 
 	desc, err := remoteCatalog.Attach(ctx, remoteRef, sbom.MediaType, sbomData, map[string]string{
 		"org.opencontainers.image.title": fmt.Sprintf("%s-%s.spdx.json", remoteRef.Name, remoteRef.VersionOrDigest()),
 	})
 	if err != nil {
-		return fmt.Errorf("failed to attach SBOM: %w", err)
+		return "", fmt.Errorf("failed to attach SBOM: %w", err)
 	}
 
-	w.Successf("SBOM attached (%s)", desc.Digest.String())
-	return nil
+	if !shouldKvx {
+		w.Successf("SBOM attached (%s)", desc.Digest.String())
+	}
+	return desc.Digest.String(), nil
 }
