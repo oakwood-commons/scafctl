@@ -207,3 +207,32 @@ func TestCommandAttach_KvxOutputFlagsParity(t *testing.T) {
 	assert.Equal(t, "application/spdx+json", got.ArtifactType)
 	assert.Contains(t, stderr.String(), "Attaching application/spdx+json")
 }
+
+func TestIndexDiffDisplaySchema_SnapshotListAndDetail(t *testing.T) {
+	t.Parallel()
+
+	items := []IndexDiffItem{
+		{Change: "added", Kind: "solution", Name: "starter-app", LatestVersion: "1.2.0"},
+		{Change: "updated", Kind: "provider", Name: "http-ext", LatestVersion: "2.0.0", PrevVersion: "1.9.0"},
+	}
+
+	listSnap, err := kvx.Snapshot(items,
+		kvx.WithNoColor(true),
+		kvx.WithDimensions(90, 24),
+		kvx.WithDisplaySchemaJSON(indexDiffSchemaJSON),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, listSnap, "starter-app")
+	assert.Contains(t, listSnap, "http-ext")
+
+	detailSnap, err := kvx.Snapshot(items,
+		kvx.WithNoColor(true),
+		kvx.WithDimensions(90, 24),
+		kvx.WithDisplaySchemaJSON(indexDiffSchemaJSON),
+		kvx.WithExpression("_[1]"),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, detailSnap, "http-ext")
+	assert.Contains(t, detailSnap, "2.0.0")
+	assert.Contains(t, detailSnap, "1.9.0")
+}

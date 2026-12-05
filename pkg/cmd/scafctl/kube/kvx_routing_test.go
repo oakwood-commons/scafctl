@@ -12,6 +12,7 @@ import (
 	kubelogin "github.com/oakwood-commons/scafctl/pkg/kube/login"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	skvx "github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -70,4 +71,56 @@ func TestRenderLoginAndLogoutResults_KvxRouting(t *testing.T) {
 		))
 		assert.Equal(t, "2\n", exprOut.String())
 	})
+}
+
+func TestKubeLoginAndLogoutDisplaySchemas_SnapshotListAndDetail(t *testing.T) {
+	loginRows := []map[string]any{
+		{
+			"context":          "prod-ctx",
+			"server":           "https://api.prod.example.com:6443",
+			"kubeconfig":       "/home/dev/.kube/config",
+			"authType":         "oidc",
+			"handler":          "entra",
+			"user":             "dev@example.com",
+			"fallback":         false,
+			"perClusterTokens": true,
+		},
+	}
+	loginList, err := skvx.Snapshot(loginRows,
+		skvx.WithNoColor(true),
+		skvx.WithDimensions(90, 24),
+		skvx.WithDisplaySchemaJSON(kubeLoginSchemaJSON),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, loginList, "prod-ctx")
+
+	loginDetail, err := skvx.Snapshot(loginRows,
+		skvx.WithNoColor(true),
+		skvx.WithDimensions(90, 24),
+		skvx.WithDisplaySchemaJSON(kubeLoginSchemaJSON),
+		skvx.WithExpression("_[0]"),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, loginDetail, "https://api.prod.example.com:6443")
+	assert.Contains(t, loginDetail, "dev@example.com")
+
+	logoutRows := []map[string]any{
+		{"context": "prod-ctx", "removed": true},
+	}
+	logoutList, err := skvx.Snapshot(logoutRows,
+		skvx.WithNoColor(true),
+		skvx.WithDimensions(90, 24),
+		skvx.WithDisplaySchemaJSON(kubeLogoutAllSchemaJSON),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, logoutList, "prod-ctx")
+
+	logoutDetail, err := skvx.Snapshot(logoutRows,
+		skvx.WithNoColor(true),
+		skvx.WithDimensions(90, 24),
+		skvx.WithDisplaySchemaJSON(kubeLogoutAllSchemaJSON),
+		skvx.WithExpression("_[0]"),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, logoutDetail, "prod-ctx")
 }

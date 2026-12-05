@@ -113,3 +113,30 @@ func TestReportList_InteractiveTreeAndEmptyJSON(t *testing.T) {
 		assert.Equal(t, "[]\n", out.String())
 	})
 }
+
+func TestTestListDisplaySchema_SnapshotListAndDetail(t *testing.T) {
+	t.Parallel()
+
+	entries := []listEntry{
+		{Solution: "demo-sol", Test: "smoke", Command: "run resolver", Tags: "unit", Skip: "false"},
+	}
+
+	listSnap, err := kvx.Snapshot(entries,
+		kvx.WithNoColor(true),
+		kvx.WithDimensions(90, 24),
+		kvx.WithDisplaySchemaJSON(testListSchemaJSON),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, listSnap, "smoke")
+	assert.Contains(t, listSnap, "demo-sol")
+
+	detailSnap, err := kvx.Snapshot(entries,
+		kvx.WithNoColor(true),
+		kvx.WithDimensions(90, 24),
+		kvx.WithDisplaySchemaJSON(testListSchemaJSON),
+		kvx.WithExpression("_[0]"),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, detailSnap, "run resolver")
+	assert.Contains(t, detailSnap, "unit")
+}

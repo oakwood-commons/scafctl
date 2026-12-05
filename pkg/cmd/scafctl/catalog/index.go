@@ -27,6 +27,9 @@ import (
 //go:embed index_schema.json
 var indexSchemaJSON []byte
 
+//go:embed index_diff_schema.json
+var indexDiffSchemaJSON []byte
+
 // IndexPushOptions holds options for the index push command.
 type IndexPushOptions struct {
 	Catalog  string // Target catalog (URL or config name, --catalog)
@@ -531,7 +534,7 @@ func writeIndexDiff(diff catalog.IndexDiffSummary, outputOpts *kvx.OutputOptions
 	}
 
 	diffOpts := *outputOpts
-	diffOpts.DisplaySchemaJSON = nil
+	diffOpts.DisplaySchemaJSON = indexDiffSchemaJSON
 	diffOpts.ColumnOrder = []string{"change", "kind", "name", "latestVersion", "prevVersion"}
 	diffOpts.ColumnHints = indexDiffColumnHints
 	return diffOpts.Write(items)

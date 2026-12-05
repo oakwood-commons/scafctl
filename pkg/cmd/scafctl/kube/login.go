@@ -9,6 +9,7 @@ package kube
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"strings"
@@ -253,6 +254,9 @@ func CommandLogin(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 
 // renderLoginResult writes the login result through kvx when requested or as a
 // human summary by default.
+//go:embed login_schema.json
+var kubeLoginSchemaJSON []byte
+
 func renderLoginResult(ctx context.Context, noColor bool, ioStreams *terminal.IOStreams, outputFlags *flags.KvxOutputFlags, w *writer.Writer, res *kubelogin.Result) error {
 	row := map[string]any{
 		"context":          res.ContextName,
@@ -268,6 +272,7 @@ func renderLoginResult(ctx context.Context, noColor bool, ioStreams *terminal.IO
 		skvx.WithIOStreams(ioStreams),
 		skvx.WithOutputContext(ctx),
 		skvx.WithOutputNoColor(noColor),
+		skvx.WithOutputDisplaySchemaJSON(kubeLoginSchemaJSON),
 		skvx.WithOutputColumnOrder([]string{"context", "server", "kubeconfig", "authType", "handler", "user", "fallback", "perClusterTokens"}),
 	)
 	if flags.ShouldUseKvx(outputFlags) {

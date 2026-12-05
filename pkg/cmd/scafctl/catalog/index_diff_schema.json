@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Catalog Index Diff",
+  "description": "Schema for catalog index dry-run diff items",
+  "type": "array",
+  "x-kvx-icon": "📦",
+  "x-kvx-collectionTitle": "Index Changes",
+  "x-kvx-list": {
+    "titleField": "name",
+    "subtitleField": "latestVersion",
+    "subtitleMaxLines": 1,
+    "badgeFields": [
+      "change",
+      "kind"
+    ]
+  },
+  "x-kvx-detail": {
+    "titleField": "name",
+    "hiddenFields": [],
+    "sections": [
+      {
+        "title": "",
+        "fields": [
+          "change",
+          "kind",
+          "latestVersion",
+          "prevVersion"
+        ],
+        "layout": "inline"
+      }
+    ]
+  },
+  "items": {
+    "type": "object",
+    "required": [
+      "change",
+      "kind",
+      "name"
+    ],
+    "properties": {
+      "change": {
+        "type": "string",
+        "title": "Change",
+        "maxLength": 10,
+        "x-kvx-priority": 10
+      },
+      "kind": {
+        "type": "string",
+        "title": "Kind",
+        "maxLength": 16,
+        "x-kvx-priority": 9
+      },
+      "name": {
+        "type": "string",
+        "title": "Name",
+        "maxLength": 30,
+        "x-kvx-priority": 10
+      },
+      "latestVersion": {
+        "type": "string",
+        "title": "Latest Version",
+        "maxLength": 16,
+        "x-kvx-priority": 8
+      },
+      "prevVersion": {
+        "type": "string",
+        "title": "Previous Version",
+        "maxLength": 16,
+        "x-kvx-priority": 6
+      }
+    }
+  }
+}

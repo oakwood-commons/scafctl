@@ -5,6 +5,7 @@ package kube
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"strings"
@@ -196,6 +197,9 @@ func renderLogoutResult(ctx context.Context, noColor bool, ioStreams *terminal.I
 // renderLogoutAllResult writes the outcome of a "logout --all" through kvx when
 // requested or as a human summary by default. binaryName keys the human strings
 // so embedder CLIs never leak the default brand.
+//go:embed logout_all_schema.json
+var kubeLogoutAllSchemaJSON []byte
+
 func renderLogoutAllResult(ctx context.Context, noColor bool, ioStreams *terminal.IOStreams, outputFlags *flags.KvxOutputFlags, w *writer.Writer, binaryName string, res *kubelogin.LogoutAllResult) error {
 	rows := make([]map[string]any, 0, len(res.Removed))
 	for _, ctxName := range res.Removed {
@@ -205,6 +209,7 @@ func renderLogoutAllResult(ctx context.Context, noColor bool, ioStreams *termina
 		skvx.WithIOStreams(ioStreams),
 		skvx.WithOutputContext(ctx),
 		skvx.WithOutputNoColor(noColor),
+		skvx.WithOutputDisplaySchemaJSON(kubeLogoutAllSchemaJSON),
 		skvx.WithOutputColumnOrder([]string{"context", "removed"}),
 	)
 	if flags.ShouldUseKvx(outputFlags) {

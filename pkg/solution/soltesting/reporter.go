@@ -4,6 +4,7 @@
 package soltesting
 
 import (
+	_ "embed"
 	"fmt"
 	"io"
 	"sort"
@@ -13,6 +14,9 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/terminal/format"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 )
+
+//go:embed test_list_schema.json
+var testListSchemaJSON []byte
 
 // ResultSummary holds aggregated counts for reporting.
 type ResultSummary struct {
@@ -386,6 +390,11 @@ func ReportList(solutions []SolutionTests, opts *kvx.OutputOptions, includeBuilt
 	case (opts.Format == kvx.OutputFormatTable || opts.Format == kvx.OutputFormatAuto || opts.Format == "" || opts.Format == kvx.OutputFormatList) && !opts.Interactive && opts.Expression == "":
 		return reportListTable(entries, opts.IOStreams.Out)
 	default:
+		if len(opts.DisplaySchemaJSON) == 0 {
+			optsCopy := *opts
+			optsCopy.DisplaySchemaJSON = testListSchemaJSON
+			opts = &optsCopy
+		}
 		return opts.Write(entries)
 	}
 }

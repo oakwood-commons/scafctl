@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Functional Tests",
+  "description": "Schema for discovered functional test cases",
+  "type": "array",
+  "x-kvx-icon": "🧪",
+  "x-kvx-collectionTitle": "Functional Tests",
+  "x-kvx-list": {
+    "titleField": "test",
+    "subtitleField": "command",
+    "subtitleMaxLines": 1,
+    "badgeFields": [
+      "solution",
+      "tags"
+    ]
+  },
+  "x-kvx-detail": {
+    "titleField": "test",
+    "hiddenFields": [],
+    "sections": [
+      {
+        "title": "",
+        "fields": [
+          "solution",
+          "skip",
+          "tags"
+        ],
+        "layout": "inline"
+      },
+      {
+        "title": "Command",
+        "fields": [
+          "command"
+        ],
+        "layout": "paragraph"
+      }
+    ]
+  },
+  "items": {
+    "type": "object",
+    "required": [
+      "solution",
+      "test",
+      "command",
+      "skip"
+    ],
+    "properties": {
+      "solution": {
+        "type": "string",
+        "title": "Solution",
+        "maxLength": 28,
+        "x-kvx-priority": 10
+      },
+      "test": {
+        "type": "string",
+        "title": "Test",
+        "maxLength": 32,
+        "x-kvx-priority": 10
+      },
+      "command": {
+        "type": "string",
+        "title": "Command",
+        "maxLength": 44,
+        "x-kvx-priority": 9
+      },
+      "tags": {
+        "type": "string",
+        "title": "Tags",
+        "maxLength": 24,
+        "x-kvx-priority": 7
+      },
+      "skip": {
+        "type": "string",
+        "title": "Skip",
+        "maxLength": 16,
+        "x-kvx-priority": 5
+      }
+    }
+  }
+}
