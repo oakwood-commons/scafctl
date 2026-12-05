@@ -7,6 +7,7 @@ import (
 	"context"
 
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
@@ -38,7 +39,7 @@ var pullKinds = func() []pullKind {
 }()
 
 // commandPullKind builds the `catalog pull <kind>` subcommand for a single kind.
-func commandPullKind(_ *settings.Run, _ *terminal.IOStreams, pk *pullKind, options *PullOptions) *cobra.Command {
+func commandPullKind(cliParams *settings.Run, _ *terminal.IOStreams, pk *pullKind, options *PullOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:          pk.Use,
 		Aliases:      pk.Aliases,
@@ -48,6 +49,8 @@ func commandPullKind(_ *settings.Run, _ *terminal.IOStreams, pk *pullKind, optio
 		RunE: func(cmd *cobra.Command, args []string) error {
 			options.Reference = args[0]
 			options.Kind = string(pk.Kind)
+			options.FormatExplicit = cmd.Flags().Changed("output")
+			options.AppName = cliBinaryName(cliParams) + " catalog pull"
 			return runPullKind(cmd.Context(), options)
 		},
 	}
@@ -56,6 +59,7 @@ func commandPullKind(_ *settings.Run, _ *terminal.IOStreams, pk *pullKind, optio
 		cmd.Flags().BoolVar(&options.Strict, "strict", false, "Fail if the pulled bundle is incomplete")
 		cmd.Flags().BoolVar(&options.NoVerify, "no-verify", false, "Skip pulled-bundle completeness verification")
 	}
+	flags.AddKvxOutputFlagsToStruct(cmd, &options.KvxOutputFlags)
 
 	return cmd
 }

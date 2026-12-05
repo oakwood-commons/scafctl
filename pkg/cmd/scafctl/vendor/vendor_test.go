@@ -18,6 +18,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -57,9 +58,10 @@ func TestCommandUpdate_EmbedderBinaryName(t *testing.T) {
 	cliParams := settings.NewCliParams()
 	cliParams.BinaryName = "mycli"
 	ioStreams, _, _ := terminal.NewTestIOStreams()
-	cmd := CommandUpdate(cliParams, ioStreams, "mycli/vendor")
-	assert.Contains(t, cmd.Long, "mycli vendor update")
-	assert.NotContains(t, cmd.Long, "scafctl vendor update")
+	cmd := CommandUpdate(cliParams, ioStreams, "mycli/lock")
+	assert.Contains(t, cmd.Long, "mycli lock update")
+	assert.Contains(t, cmd.Long, ".scafctl/vendor/")
+	assert.NotContains(t, cmd.Long, "scafctl lock update")
 }
 
 func TestCommandUpdate_Flags(t *testing.T) {
@@ -75,7 +77,10 @@ func TestCommandUpdate_Flags(t *testing.T) {
 		{"dry-run", "dry-run", "false"},
 		{"lock-only", "lock-only", "false"},
 		{"pre-release", "pre-release", "false"},
-		{"output", "output", ""},
+		{"output", "output", "auto"},
+		{"interactive", "interactive", "false"},
+		{"expression", "expression", ""},
+		{"where", "where", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -363,7 +368,7 @@ func TestRunVendorUpdateWithFetcher_InvalidOutputFlag(t *testing.T) {
 	opts.Output = "xml"
 	err := runVendorUpdateWithFetcher(makeTestCtx(t), opts, &mockCatalogFetcher{})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "invalid output type")
+	assert.Contains(t, err.Error(), "invalid output format")
 }
 
 func TestRunVendorUpdateWithFetcher_NoLockFile_EmptyBinaryNameFallback(t *testing.T) {
@@ -563,11 +568,11 @@ spec:
 	ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
 
 	opts := &UpdateOptions{
-		SolutionPath: solPath,
-		DryRun:       true,
-		Output:       "json",
-		CliParams:    cliParams,
-		IOStreams:    ioStreams,
+		SolutionPath:   solPath,
+		DryRun:         true,
+		KvxOutputFlags: flags.KvxOutputFlags{Output: "json"},
+		CliParams:      cliParams,
+		IOStreams:      ioStreams,
 	}
 
 	deps := vendorUpdateDeps{
@@ -658,10 +663,10 @@ spec: {}
 		ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
 
 		opts := &UpdateOptions{
-			SolutionPath: solPath,
-			Output:       "yaml",
-			CliParams:    cliParams,
-			IOStreams:    ioStreams,
+			SolutionPath:   solPath,
+			KvxOutputFlags: flags.KvxOutputFlags{Output: "yaml"},
+			CliParams:      cliParams,
+			IOStreams:      ioStreams,
 		}
 		deps := vendorUpdateDeps{
 			solutionFetcher: &mockCatalogFetcher{},

@@ -569,7 +569,7 @@ func TestWritePushDryRun(t *testing.T) {
 	dryRun := func(t *testing.T, opts *pushKindOptions, ref catalog.Reference, build pushReferenceBuild) string {
 		t.Helper()
 		ctx, out := newCapturingCtx(t)
-		writePushDryRun(writer.FromContext(ctx), opts, ref, build)
+		require.NoError(t, writePushDryRun(ctx, writer.FromContext(ctx), opts, ref, build))
 		return out.String()
 	}
 

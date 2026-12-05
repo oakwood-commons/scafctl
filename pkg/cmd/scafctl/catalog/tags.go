@@ -75,7 +75,7 @@ func CommandTags(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 
 			Examples:
 			  # List tags for a remote solution (kind in path)
-			  %[1]s catalog tags ghcr.io/myorg/scafctl/solutions/my-solution
+			  %[1]s catalog tags ghcr.io/myorg/%[1]s/solutions/my-solution
 
 			  # List tags for a Docker-style ref (kind omitted)
 			  %[1]s catalog tags ghcr.io/myorg/my-solution
@@ -84,7 +84,7 @@ func CommandTags(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 			  %[1]s catalog tags ghcr.io/myorg/my-solution --kind solution
 
 			  # Output as JSON
-			  %[1]s catalog tags ghcr.io/myorg/scafctl/solutions/my-solution -o json
+			  %[1]s catalog tags ghcr.io/myorg/%[1]s/solutions/my-solution -o json
 		`, bin),
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,

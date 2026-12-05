@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
+	"github.com/oakwood-commons/kvx/pkg/tui"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	kubeapi "github.com/oakwood-commons/scafctl/pkg/kube"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -17,10 +19,22 @@ import (
 	"github.com/spf13/cobra"
 )
 
+var kubeListColumnHints = map[string]tui.ColumnHint{
+	"name":     {MaxWidth: 24, Priority: 10},
+	"server":   {MaxWidth: 36, Priority: 8, Flex: true},
+	"authType": {MaxWidth: 14, Priority: 7, DisplayName: "auth"},
+	"console":  {MaxWidth: 30, Priority: 4},
+}
+
 // CommandList creates the 'kube list' subcommand.
 func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	binName := settings.CliBinaryName
+	if cliParams != nil && cliParams.BinaryName != "" {
+		binName = cliParams.BinaryName
+	}
+
 	var outputFlags flags.KvxOutputFlags
-	outputFlags.AppName = cliParams.BinaryName
+	outputFlags.AppName = binName + " kube list"
 
 	cmd := &cobra.Command{
 		Use:     "list",
@@ -40,7 +54,7 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 
 			  # Machine-readable output
 			  scafctl kube list -o json
-		`), settings.CliBinaryName, cliParams.BinaryName),
+		`), settings.CliBinaryName, binName),
 		SilenceUsage: true,
 		Args:         cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -51,20 +65,29 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 			}
 
 			resolver := kubeapi.ResolverFromContext(ctx)
+			noColor := cliParams != nil && cliParams.NoColor
 
 			opts := flags.ToKvxOutputOptions(&outputFlags,
 				skvx.WithIOStreams(ioStreams),
+				skvx.WithOutputContext(ctx),
+				skvx.WithOutputNoColor(noColor),
+				skvx.WithOutputAppName(binName+" kube list"),
 				skvx.WithOutputColumnOrder([]string{"name", "server", "authType", "console"}),
+				skvx.WithOutputColumnHints(kubeListColumnHints),
 			)
 
+			if skvx.IsQuietFormat(opts.Format) {
+				return nil
+			}
+
 			if resolver == nil {
-				// No resolver: still emit a valid empty list for structured
-				// formats so machine-readable mode is never broken. Human formats
-				// get an informative note on stderr, keyed off the binary name.
-				if skvx.IsStructuredFormat(opts.Format) {
-					return opts.Write([]map[string]any{})
+				// No resolver: still emit a valid empty list for structured,
+				// interactive, or filtered formats so machine-readable mode is never
+				// broken. Human formats get an informative note on stderr.
+				if cmdutil.ShouldUseKvx(opts) {
+					return cmdutil.WriteKvxResult(opts, []map[string]any{})
 				}
-				w.PlainStderrf("No cluster resolver configured; %s ships no cluster data.", cliParams.BinaryName)
+				w.PlainStderrf("No cluster resolver configured; %s ships no cluster data.", binName)
 				return nil
 			}
 
@@ -86,15 +109,15 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 				})
 			}
 
-			if skvx.IsStructuredFormat(opts.Format) {
-				return opts.Write(rows)
+			if cmdutil.ShouldUseKvx(opts) {
+				return cmdutil.WriteKvxResult(opts, rows)
 			}
 
 			if len(rows) == 0 {
-				w.Infof("No clusters found.")
+				w.PlainStderrf("No clusters found.")
 				return nil
 			}
-			return opts.Write(rows)
+			return cmdutil.WriteKvxResult(opts, rows)
 		},
 	}
 

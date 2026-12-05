@@ -6,6 +6,8 @@ package state
 import (
 	"fmt"
 
+	"github.com/oakwood-commons/kvx/pkg/tui"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -20,6 +22,15 @@ import (
 // values -- the entries the state provider can read back on later runs.
 const resolversSection = "resolvers"
 
+var stateListColumnHints = map[string]tui.ColumnHint{
+	"key":       {MaxWidth: 24, Priority: 10},
+	"type":      {MaxWidth: 12, Priority: 8},
+	"value":     {MaxWidth: 32, Priority: 9, Flex: true},
+	"immutable": {MaxWidth: 10, Priority: 6},
+	"updatedAt": {MaxWidth: 20, Priority: 5, DisplayName: "updated"},
+	"createdAt": {Hidden: true},
+}
+
 // listOptions holds the options for the list command.
 type listOptions struct {
 	flags.KvxOutputFlags
@@ -31,8 +42,13 @@ type listOptions struct {
 // subsequent runs. Use 'state show' to view the full document (metadata,
 // command, parameters, resolvers, fingerprints).
 func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	binName := settings.CliBinaryName
+	if cliParams != nil && cliParams.BinaryName != "" {
+		binName = cliParams.BinaryName
+	}
+
 	opts := &listOptions{
-		KvxOutputFlags: flags.KvxOutputFlags{AppName: cliParams.BinaryName},
+		KvxOutputFlags: flags.KvxOutputFlags{AppName: binName + " state list"},
 	}
 
 	cmd := &cobra.Command{
@@ -53,7 +69,19 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 				return err
 			}
 
-			kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags, kvx.WithIOStreams(ioStreams))
+			noColor := cliParams != nil && cliParams.NoColor
+			kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
+				kvx.WithIOStreams(ioStreams),
+				kvx.WithOutputContext(ctx),
+				kvx.WithOutputNoColor(noColor),
+				kvx.WithOutputAppName(binName+" state list"),
+				kvx.WithOutputColumnOrder([]string{"key", "type", "value", "immutable", "updatedAt"}),
+				kvx.WithOutputColumnHints(stateListColumnHints),
+			)
+
+			if kvx.IsQuietFormat(kvxOpts.Format) {
+				return nil
+			}
 
 			// Structured/interactive output, or any CEL filter (-e/--expression,
 			// -w/--where), operates on the resolvers map so callers can traverse
@@ -66,14 +94,14 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 					w.Errorf("%v", err)
 					return exitcode.WithCode(err, exitcode.GeneralError)
 				}
-				return kvxOpts.Write(scopeToSection(normalized, resolversSection))
+				return cmdutil.WriteKvxResult(kvxOpts, scopeToSection(normalized, resolversSection))
 			}
 
 			// Human-readable output: render just the resolvers section as a table.
 			view := state.BuildListView(sd)
 			resolvers := view.SectionByName(resolversSection)
 			if resolvers == nil || len(resolvers.Rows) == 0 {
-				if !cliParams.IsQuiet {
+				if cliParams == nil || !cliParams.IsQuiet {
 					w.Warning("State file has no persisted resolver values")
 				}
 				return nil

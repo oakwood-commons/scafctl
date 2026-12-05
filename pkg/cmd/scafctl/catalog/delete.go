@@ -11,14 +11,36 @@ import (
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
+
+// DeleteOutput represents the structured output of a single-artifact delete operation.
+type DeleteOutput struct {
+	Name    string `json:"name" yaml:"name" doc:"Artifact name" maxLength:"255" example:"my-solution"`
+	Version string `json:"version,omitempty" yaml:"version,omitempty" doc:"Artifact version or digest" maxLength:"128" example:"1.0.0"`
+	Kind    string `json:"kind,omitempty" yaml:"kind,omitempty" doc:"Artifact kind" maxLength:"32" example:"solution"`
+	Target  string `json:"target" yaml:"target" doc:"Catalog or remote repository path" maxLength:"1024" example:"local"`
+	DryRun  bool   `json:"dryRun,omitempty" yaml:"dryRun,omitempty" doc:"Whether this was a dry run"`
+	Deleted bool   `json:"deleted" yaml:"deleted" doc:"Whether the artifact was deleted"`
+}
+
+// DeleteAllOutput represents the structured output of a --all delete operation.
+type DeleteAllOutput struct {
+	Deleted    int      `json:"deleted" yaml:"deleted" doc:"Number of artifacts deleted or matched" maximum:"100000" example:"3"`
+	Failed     int      `json:"failed,omitempty" yaml:"failed,omitempty" doc:"Number of failures encountered" maximum:"100000" example:"0"`
+	References []string `json:"references" yaml:"references" doc:"Deleted or matched artifact references" maxItems:"100000"`
+	DryRun     bool     `json:"dryRun,omitempty" yaml:"dryRun,omitempty" doc:"Whether this was a dry run"`
+	Cancelled  bool     `json:"cancelled,omitempty" yaml:"cancelled,omitempty" doc:"Whether confirmation was declined"`
+}
 
 // DeleteOptions holds options for the delete command.
 type DeleteOptions struct {
@@ -32,14 +54,30 @@ type DeleteOptions struct {
 	Insecure  bool
 	CliParams *settings.Run
 	IOStreams *terminal.IOStreams
+	flags.KvxOutputFlags
+}
+
+func (o *DeleteOptions) kvxOptions(ctx context.Context) *kvx.OutputOptions {
+	appName := o.AppName
+	if appName == "" {
+		appName = cliBinaryName(o.CliParams) + " catalog delete"
+	}
+	noColor := o.CliParams != nil && o.CliParams.NoColor
+	return flags.ToKvxOutputOptions(&o.KvxOutputFlags,
+		kvx.WithIOStreams(o.IOStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(noColor),
+		kvx.WithOutputAppName(appName),
+	)
 }
 
 // CommandDelete creates the delete command.
 func CommandDelete(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	bin := cliBinaryName(cliParams)
 	options := &DeleteOptions{
-		CliParams: cliParams,
-		IOStreams: ioStreams,
+		CliParams:      cliParams,
+		IOStreams:      ioStreams,
+		KvxOutputFlags: flags.KvxOutputFlags{AppName: bin + " catalog delete"},
 	}
 
 	cmd := &cobra.Command{
@@ -82,7 +120,7 @@ func CommandDelete(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 			  %[1]s catalog delete my-solution@1.0.0 --catalog my-registry
 
 			  # Delete from a remote registry using a full OCI reference
-			  %[1]s catalog delete ghcr.io/myorg/scafctl/solutions/my-solution@1.0.0
+			  %[1]s catalog delete ghcr.io/myorg/%[1]s/solutions/my-solution@1.0.0
 
 			  # Delete all local artifacts
 			  %[1]s catalog delete --all
@@ -92,6 +130,8 @@ func CommandDelete(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 		`, bin),
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			options.FormatExplicit = cmd.Flags().Changed("output")
+			options.AppName = cliBinaryName(cliParams) + " catalog delete"
 			if options.All {
 				if len(args) > 0 {
 					err := exitcode.WithCode(errors.New("--all cannot be used with positional arguments"), exitcode.InvalidInput)
@@ -133,6 +173,7 @@ func CommandDelete(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 	cmd.Flags().StringVar(&options.Origin, "origin", "", `Select the local artifact by origin: "built" or the registry URL it was pulled from (e.g. ghcr.io/org/plugins)`)
 	cmd.PersistentFlags().BoolVar(&options.DryRun, "dry-run", false, "Show what would be deleted without actually deleting")
 	cmd.PersistentFlags().BoolVar(&options.Insecure, "insecure", false, "Allow insecure HTTP connections")
+	flags.AddKvxOutputFlagsToStruct(cmd, &options.KvxOutputFlags)
 	addDeleteKindCommands(cmd, cliParams, ioStreams, options)
 
 	return cmd
@@ -226,6 +267,13 @@ func buildDeleteRemoteReference(ctx context.Context, opts *DeleteOptions) (delet
 func runDelete(ctx context.Context, opts *DeleteOptions) error {
 	w := writer.FromContext(ctx)
 
+	if err := flags.ValidateKvxOutputFormat(opts.Output); err != nil {
+		if w != nil {
+			w.Errorf("%v", err)
+		}
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
 	if err := validateDeleteRoot(opts); err != nil {
 		w.Errorf("validation failed for delete %q: %v", opts.Reference, err)
 		return exitcode.WithCode(err, exitcode.InvalidInput)
@@ -304,6 +352,13 @@ func runDeleteAll(ctx context.Context, opts *DeleteOptions) error {
 	lgr := logger.FromContext(ctx)
 	w := writer.FromContext(ctx)
 
+	if err := flags.ValidateKvxOutputFormat(opts.Output); err != nil {
+		if w != nil {
+			w.Errorf("%v", err)
+		}
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
 	if opts.Origin != "" {
 		err := errors.New("--all cannot be used with --origin")
 		if w != nil {
@@ -317,6 +372,9 @@ func runDeleteAll(ctx context.Context, opts *DeleteOptions) error {
 		return err
 	}
 	targetKinds := effectiveInspectKinds(kinds)
+
+	kvxOpts := opts.kvxOptions(ctx)
+	shouldKvx := cmdutil.ShouldUseKvx(kvxOpts)
 
 	// Confirm action unless --yes (-y) or --dry-run is set; --quiet only suppresses output.
 	if !opts.Yes && !opts.DryRun {
@@ -336,6 +394,19 @@ func runDeleteAll(ctx context.Context, opts *DeleteOptions) error {
 			return exitcode.WithCode(err, exitcode.GeneralError)
 		}
 		if !confirmed {
+			if shouldKvx {
+				out := DeleteAllOutput{
+					References: []string{},
+					Cancelled:  true,
+				}
+				if wErr := cmdutil.WriteKvxResult(kvxOpts, out); wErr != nil {
+					if w != nil {
+						w.Errorf("%v", wErr)
+					}
+					return exitcode.WithCode(wErr, exitcode.GeneralError)
+				}
+				return nil
+			}
 			w.Info("Delete cancelled")
 			return nil
 		}
@@ -348,6 +419,7 @@ func runDeleteAll(ctx context.Context, opts *DeleteOptions) error {
 	}
 
 	var deleted, failed int
+	refs := make([]string, 0)
 	for _, kind := range targetKinds {
 		artifacts, listErr := localCatalog.List(ctx, kind, "")
 		if listErr != nil {
@@ -357,7 +429,10 @@ func runDeleteAll(ctx context.Context, opts *DeleteOptions) error {
 		}
 		for _, info := range artifacts {
 			if opts.DryRun {
-				w.Infof("Would delete %s from local catalog", info.Reference.String())
+				if !shouldKvx {
+					w.Infof("Would delete %s from local catalog", info.Reference.String())
+				}
+				refs = append(refs, info.Reference.String())
 				deleted++
 				continue
 			}
@@ -366,13 +441,29 @@ func runDeleteAll(ctx context.Context, opts *DeleteOptions) error {
 				failed++
 				continue
 			}
+			refs = append(refs, info.Reference.String())
 			deleted++
 		}
 	}
 
 	if opts.DryRun {
-		if failed > 0 {
+		if failed > 0 && !kvx.IsQuietFormat(kvxOpts.Format) {
 			w.Warningf("Failed to list %d artifact kind(s); preview may be incomplete", failed)
+		}
+		if shouldKvx {
+			out := DeleteAllOutput{
+				Deleted:    deleted,
+				Failed:     failed,
+				References: refs,
+				DryRun:     true,
+			}
+			if wErr := cmdutil.WriteKvxResult(kvxOpts, out); wErr != nil {
+				if w != nil {
+					w.Errorf("%v", wErr)
+				}
+				return exitcode.WithCode(wErr, exitcode.GeneralError)
+			}
+			return nil
 		}
 		if deleted == 0 && failed == 0 {
 			w.Infof("No artifacts in local catalog")
@@ -382,8 +473,23 @@ func runDeleteAll(ctx context.Context, opts *DeleteOptions) error {
 		return nil
 	}
 
-	if failed > 0 {
+	if failed > 0 && !kvx.IsQuietFormat(kvxOpts.Format) {
 		w.Warningf("Failed to delete %d artifact(s); check logs for details", failed)
+	}
+
+	if shouldKvx {
+		out := DeleteAllOutput{
+			Deleted:    deleted,
+			Failed:     failed,
+			References: refs,
+		}
+		if wErr := cmdutil.WriteKvxResult(kvxOpts, out); wErr != nil {
+			if w != nil {
+				w.Errorf("%v", wErr)
+			}
+			return exitcode.WithCode(wErr, exitcode.GeneralError)
+		}
+		return nil
 	}
 
 	if deleted == 0 && failed == 0 {

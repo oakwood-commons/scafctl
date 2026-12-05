@@ -12,11 +12,26 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
 
 const catalogFlagUsage = `Target catalog (registry URL or configured catalog name). If not specified, uses the default catalog from config.`
+
+// PushOutput represents the structured output of a push operation.
+type PushOutput struct {
+	Name         string `json:"name" yaml:"name" doc:"Published artifact name" maxLength:"255" example:"my-solution"`
+	Version      string `json:"version,omitempty" yaml:"version,omitempty" doc:"Published artifact version" maxLength:"128" example:"1.0.0"`
+	Kind         string `json:"kind" yaml:"kind" doc:"Artifact kind" maxLength:"32" example:"solution"`
+	Origin       string `json:"origin,omitempty" yaml:"origin,omitempty" doc:"Local artifact origin" maxLength:"512" example:"built"`
+	Target       string `json:"target" yaml:"target" doc:"Destination repository path" maxLength:"1024" example:"ghcr.io/myorg/solutions/my-solution"`
+	Digest       string `json:"digest,omitempty" yaml:"digest,omitempty" doc:"Remote manifest digest" maxLength:"128" example:"sha256:abcdef0123456789"`
+	Size         int64  `json:"size,omitempty" yaml:"size,omitempty" doc:"Artifact size in bytes" maximum:"10737418240" example:"4096"`
+	SBOMDigest   string `json:"sbomDigest,omitempty" yaml:"sbomDigest,omitempty" doc:"Attached SPDX SBOM digest" maxLength:"128" example:"sha256:fedcba9876543210"`
+	LatestTagged bool   `json:"latestTagged,omitempty" yaml:"latestTagged,omitempty" doc:"Whether the artifact was tagged as latest"`
+	DryRun       bool   `json:"dryRun,omitempty" yaml:"dryRun,omitempty" doc:"Whether this was a dry run"`
+}
 
 // PushOptions holds options for the push command.
 type PushOptions struct {
@@ -31,18 +46,33 @@ type PushOptions struct {
 	Latest     bool   // Tag the pushed version as "latest" (--latest)
 	CliParams  *settings.Run
 	IOStreams  *terminal.IOStreams
+	flags.KvxOutputFlags
+}
+
+func (o *PushOptions) kvxOptions(ctx context.Context) *kvx.OutputOptions {
+	appName := o.AppName
+	if appName == "" {
+		appName = cliBinaryName(o.CliParams) + " catalog push"
+	}
+	noColor := o.CliParams != nil && o.CliParams.NoColor
+	return flags.ToKvxOutputOptions(&o.KvxOutputFlags,
+		kvx.WithIOStreams(o.IOStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(noColor),
+		kvx.WithOutputAppName(appName),
+	)
 }
 
 // CommandPush creates the push command.
 func CommandPush(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	binaryName := cliBinaryName(cliParams)
 	options := &pushKindOptions{
 		PushOptions: PushOptions{
-			CliParams: cliParams,
-			IOStreams: ioStreams,
+			CliParams:      cliParams,
+			IOStreams:      ioStreams,
+			KvxOutputFlags: flags.KvxOutputFlags{AppName: binaryName + " catalog push"},
 		},
 	}
-
-	binaryName := cliBinaryName(cliParams)
 
 	cmd := &cobra.Command{
 		Use:   "push <reference>",
@@ -97,6 +127,8 @@ func CommandPush(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 				return err
 			}
 			options.Reference = args[0]
+			options.FormatExplicit = cmd.Flags().Changed("output")
+			options.AppName = cliBinaryName(cliParams) + " catalog push"
 			return runPush(cmd.Context(), options)
 		},
 	}
@@ -110,6 +142,7 @@ func CommandPush(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 	cmd.Flags().StringVarP(&options.Catalog, "catalog", "c", "", "Destination catalog (registry URL or configured catalog name) for short references")
 	cmd.Flags().StringVarP(&options.Kind, "kind", "k", "", "Artifact kind (solution, provider, auth-handler, or 'plugin')")
 	cmd.Flags().BoolVar(&options.NoSBOM, "no-sbom", false, "Disable automatic SBOM generation (solutions generate SBOMs by default)")
+	flags.AddKvxOutputFlagsToStruct(cmd, &options.KvxOutputFlags)
 	addPushKindCommands(cmd, cliParams, ioStreams, options)
 
 	return cmd
@@ -166,6 +199,9 @@ func buildPushRemoteReference(ctx context.Context, opts *pushKindOptions) (pushR
 // --catalog or --kind on the root command. It returns plain errors; runKind
 // assigns the exit code.
 func validatePushRoot(opts *pushKindOptions) error {
+	if err := flags.ValidateKvxOutputFormat(opts.Output); err != nil {
+		return err
+	}
 	kinds, ok := catalog.ExpandKindSelector(opts.Kind)
 	if !ok {
 		return &catalog.InvalidReferenceError{

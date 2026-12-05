@@ -14,8 +14,11 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
@@ -27,6 +30,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
@@ -38,6 +42,30 @@ var probeInstalledAuthHandlerInfo = plugin.ProbeAuthHandlerInfo
 // probeInstalledProviderDescriptor probes a provider descriptor from a fetched
 // plugin binary. Package-level variable for deterministic unit testing.
 var probeInstalledProviderDescriptor = plugin.ProbePluginDescriptor
+
+// InstalledPluginItem represents a single plugin entry in structured install output.
+type InstalledPluginItem struct {
+	Name    string `json:"name" yaml:"name" doc:"Plugin name" maxLength:"255" example:"exec"`
+	Kind    string `json:"kind" yaml:"kind" doc:"Plugin kind (provider or auth-handler)" maxLength:"32" example:"provider"`
+	Version string `json:"version" yaml:"version" doc:"Resolved or planned version" maxLength:"64" example:"0.7.1"`
+	Source  string `json:"source" yaml:"source" doc:"Install source (catalog, cache, or planned)" maxLength:"32" example:"catalog"`
+	Path    string `json:"path,omitempty" yaml:"path,omitempty" doc:"Cached binary path" maxLength:"4096" example:"/home/user/.cache/scafctl/plugins/exec/0.7.1/linux-amd64/exec"`
+}
+
+// InstallResult is the structured result envelope for 'plugins install'.
+type InstallResult struct {
+	Plugins []InstalledPluginItem `json:"plugins" yaml:"plugins" doc:"Installed or planned plugins" maxItems:"1000"`
+	Count   int                   `json:"count" yaml:"count" doc:"Number of plugins" maximum:"1000" example:"1"`
+	DryRun  bool                  `json:"dryRun,omitempty" yaml:"dryRun,omitempty" doc:"Whether this was a dry run"`
+}
+
+var installColumnHints = map[string]tui.ColumnHint{
+	"name":    {MaxWidth: 24, Priority: 10},
+	"kind":    {MaxWidth: 14, Priority: 9},
+	"version": {MaxWidth: 14, Priority: 8},
+	"source":  {MaxWidth: 12, Priority: 7},
+	"path":    {MaxWidth: 28, Priority: 6, Flex: true},
+}
 
 // InstallOptions holds options for the install command.
 type InstallOptions struct {
@@ -52,14 +80,16 @@ type InstallOptions struct {
 	Version    string
 	PreRelease bool
 	DryRun     bool
+	flags.KvxOutputFlags
 }
 
 // CommandInstall creates the install subcommand.
 func CommandInstall(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
 	binName := resolveBinaryName(cliParams)
 	opts := &InstallOptions{
-		CliParams: cliParams,
-		IOStreams: ioStreams,
+		CliParams:      cliParams,
+		IOStreams:      ioStreams,
+		KvxOutputFlags: flags.KvxOutputFlags{AppName: binName + " plugins install"},
 	}
 
 	cmd := &cobra.Command{
@@ -125,6 +155,9 @@ func CommandInstall(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 				ctx = logger.WithLogger(ctx, lgr)
 			}
 
+			opts.FormatExplicit = cmd.Flags().Changed("output")
+			opts.AppName = resolveBinaryName(cliParams) + " plugins install"
+
 			return runInstall(ctx, opts, args)
 		},
 	}
@@ -138,6 +171,7 @@ func CommandInstall(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 	cmd.Flags().StringVar(&opts.Version, "version", "", "Version constraint for standalone plugins (e.g., \">=0.3.0\", \"latest\")")
 	cmd.Flags().BoolVar(&opts.PreRelease, "pre-release", false, "Include pre-release versions when resolving unpinned or range constraints")
 	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Show what would be installed without fetching")
+	flags.AddKvxOutputFlagsToStruct(cmd, &opts.KvxOutputFlags)
 
 	return cmd
 }
@@ -147,6 +181,27 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 	if w == nil {
 		return fmt.Errorf("writer not initialized in context")
 	}
+
+	if err := flags.ValidateKvxOutputFormat(opts.Output); err != nil {
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
+	binName := resolveBinaryName(opts.CliParams)
+	appName := opts.AppName
+	if appName == "" {
+		appName = binName + " plugins install"
+	}
+	kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
+		kvx.WithIOStreams(opts.IOStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(opts.CliParams != nil && opts.CliParams.NoColor),
+		kvx.WithOutputAppName(appName),
+		kvx.WithOutputColumnOrder([]string{"name", "kind", "version", "source", "path"}),
+		kvx.WithOutputColumnHints(installColumnHints),
+	)
+	shouldKvx := cmdutil.ShouldUseKvx(kvxOpts)
+	quiet := kvx.IsQuietFormat(kvxOpts.Format)
 
 	if opts.IfMissing && opts.NoCache {
 		err := errors.New("--if-missing and --no-cache are mutually exclusive")
@@ -165,7 +220,6 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 		ctx = catalog.WithIncludePreRelease(ctx)
 	}
 
-	binName := resolveBinaryName(opts.CliParams)
 	cacheDir := opts.CacheDir
 	if cacheDir == "" {
 		cacheDir = settings.PluginCacheDirFor(binName)
@@ -186,7 +240,7 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 	} else {
 		w.Verbosef("Solution mode: loading plugins from file")
 		var err error
-		solutionDeps, lockPlugins, err = loadPluginsFromSolution(ctx, opts)
+		solutionDeps, lockPlugins, err = loadPluginsFromSolution(ctx, opts, !shouldKvx && !quiet)
 		if err != nil {
 			return reclassifyLoadError(err)
 		}
@@ -208,6 +262,9 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 	}
 
 	if len(dryRunList) == 0 {
+		if shouldKvx {
+			return writeInstallEnvelope(kvxOpts, w, []InstalledPluginItem{}, opts.DryRun)
+		}
 		return nil
 	}
 
@@ -216,6 +273,22 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 	}
 
 	if opts.DryRun {
+		if shouldKvx {
+			items := make([]InstalledPluginItem, 0, len(dryRunList))
+			for _, p := range dryRunList {
+				ver := p.Version
+				if ver == "" {
+					ver = "latest"
+				}
+				items = append(items, InstalledPluginItem{
+					Name:    p.DisplayName(),
+					Kind:    string(p.Kind),
+					Version: ver,
+					Source:  "planned",
+				})
+			}
+			return writeInstallEnvelope(kvxOpts, w, items, true)
+		}
 		w.Infof("Dry run: would install %d plugin(s):", len(dryRunList))
 		for _, p := range dryRunList {
 			ver := p.Version
@@ -295,7 +368,9 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 	}()
 
 	if len(standalonePlans) > 0 {
-		w.Stepf("Installing %d plugin(s)...", len(dryRunList))
+		if !quiet {
+			w.Stepf("Installing %d plugin(s)...", len(dryRunList))
+		}
 		installed, installErr := plugin.InstallStandalonePlans(ctx, standalonePlans, plugin.StandaloneInstallConfig{
 			DefaultFetcher:  defaultFetcher,
 			ProviderFetcher: provFetcher,
@@ -315,7 +390,9 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 		}
 		fetched = installed
 	} else {
-		w.Stepf("Installing %d plugin(s)...", len(solutionDeps))
+		if !quiet {
+			w.Stepf("Installing %d plugin(s)...", len(solutionDeps))
+		}
 		installed, installErr := plugin.InstallSolutionPlugins(ctx, plugin.SolutionInstallConfig{
 			Fetcher:      defaultFetcher,
 			Dependencies: solutionDeps,
@@ -353,13 +430,25 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 	}
 
 	clientOpts := installPluginClientOpts(opts.CliParams)
+	items := make([]InstalledPluginItem, 0, len(fetched))
 	for _, fe := range fetched {
 		r := fe.Result
 		src := "catalog"
+		itemSrc := "catalog"
 		if r.FromCache {
 			src = "cache (already installed)"
+			itemSrc = "cache"
 		}
-		w.Sublinef("%s@%s (%s, %s) -> %s", r.Name, r.Version, r.Kind, src, r.Path)
+		items = append(items, InstalledPluginItem{
+			Name:    r.Name,
+			Kind:    string(r.Kind),
+			Version: r.Version,
+			Source:  itemSrc,
+			Path:    r.Path,
+		})
+		if !shouldKvx && !quiet {
+			w.Sublinef("%s@%s (%s, %s) -> %s", r.Name, r.Version, r.Kind, src, r.Path)
+		}
 
 		if !updateMetadataCaches || fe.PreCached {
 			continue
@@ -408,7 +497,40 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 		}
 	}
 
+	if shouldKvx {
+		return writeInstallEnvelope(kvxOpts, w, items, false)
+	}
+
 	w.Successf("Installed %d plugin(s).", len(fetched))
+	return nil
+}
+
+func writeInstallEnvelope(kvxOpts *kvx.OutputOptions, w *writer.Writer, items []InstalledPluginItem, dryRun bool) error {
+	if items == nil {
+		items = []InstalledPluginItem{}
+	}
+	if kvxOpts.Where != "" {
+		filtered, err := kvx.FilterSliceWhere(kvxOpts.Where, items, nil)
+		if err != nil {
+			if w != nil {
+				w.Errorf("%v", err)
+			}
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+		items = filtered
+		kvxOpts.Where = ""
+	}
+	res := InstallResult{
+		Plugins: items,
+		Count:   len(items),
+		DryRun:  dryRun,
+	}
+	if err := cmdutil.WriteKvxResult(kvxOpts, res); err != nil {
+		if w != nil {
+			w.Errorf("%v", err)
+		}
+		return exitcode.WithCode(err, exitcode.GeneralError)
+	}
 	return nil
 }
 
@@ -518,7 +640,7 @@ func loadSolutionWithContext(ctx context.Context, path string) (*solution.Soluti
 }
 
 // loadPluginsFromSolution loads plugin dependencies from a solution file.
-func loadPluginsFromSolution(ctx context.Context, opts *InstallOptions) ([]solution.PluginDependency, []bundler.LockPlugin, error) {
+func loadPluginsFromSolution(ctx context.Context, opts *InstallOptions, emitEmptyNotice bool) ([]solution.PluginDependency, []bundler.LockPlugin, error) {
 	w := writer.FromContext(ctx)
 
 	filePath := opts.File
@@ -538,7 +660,9 @@ func loadPluginsFromSolution(ctx context.Context, opts *InstallOptions) ([]solut
 	}
 
 	if len(sol.Bundle.Plugins) == 0 {
-		w.Infof("No plugins declared in solution — nothing to install.")
+		if emitEmptyNotice {
+			w.Infof("No plugins declared in solution — nothing to install.")
+		}
 		return nil, nil, nil
 	}
 

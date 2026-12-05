@@ -31,11 +31,15 @@ type SetOptions struct {
 // CommandSet creates the 'config set' command.
 func CommandSet(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &SetOptions{}
+	binName := settings.CliBinaryName
+	if cliParams != nil && cliParams.BinaryName != "" {
+		binName = cliParams.BinaryName
+	}
 
 	cCmd := &cobra.Command{
 		Use:   "set <key> <value>",
 		Short: "Set a configuration value",
-		Long: heredoc.Doc(`
+		Long: strings.ReplaceAll(heredoc.Doc(`
 			Set a configuration value by key.
 
 			Uses dot notation for nested values (e.g., settings.noColor).
@@ -54,7 +58,7 @@ func CommandSet(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string
 
 			  # Set default catalog
 			  scafctl config set settings.defaultCatalog my-catalog
-		`),
+		`), settings.CliBinaryName, binName),
 		Args: cobra.ExactArgs(2),
 		RunE: func(cCmd *cobra.Command, args []string) error {
 			ctx := settings.IntoContext(cCmd.Context(), cliParams)

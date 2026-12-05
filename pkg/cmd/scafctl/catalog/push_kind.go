@@ -8,6 +8,7 @@ import (
 	"errors"
 
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/spf13/cobra"
@@ -42,7 +43,7 @@ var pushKinds = func() []pushKind {
 
 // commandPushKind builds the `catalog push <kind>` subcommand for a single kind.
 // The destination is --catalog, or the default catalog from config.
-func commandPushKind(_ *settings.Run, _ *terminal.IOStreams, pk *pushKind, options *pushKindOptions) *cobra.Command {
+func commandPushKind(cliParams *settings.Run, _ *terminal.IOStreams, pk *pushKind, options *pushKindOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:          pk.Use,
 		Aliases:      pk.Aliases,
@@ -52,6 +53,8 @@ func commandPushKind(_ *settings.Run, _ *terminal.IOStreams, pk *pushKind, optio
 		RunE: func(cmd *cobra.Command, args []string) error {
 			options.Reference = args[0]
 			options.Kind = string(pk.Kind)
+			options.FormatExplicit = cmd.Flags().Changed("output")
+			options.AppName = cliBinaryName(cliParams) + " catalog push"
 			return runPushKind(cmd.Context(), options)
 		},
 	}
@@ -59,6 +62,7 @@ func commandPushKind(_ *settings.Run, _ *terminal.IOStreams, pk *pushKind, optio
 	if pk.Kind == catalog.ArtifactKindSolution {
 		cmd.Flags().BoolVar(&options.NoSBOM, "no-sbom", false, "Disable automatic SBOM generation (solutions generate SBOMs by default)")
 	}
+	flags.AddKvxOutputFlagsToStruct(cmd, &options.KvxOutputFlags)
 
 	return cmd
 }
@@ -92,6 +96,9 @@ func runPushKind(ctx context.Context, opts *pushKindOptions) error {
 // parsing into domain types. It returns plain errors; runKind assigns the exit
 // code.
 func validatePush(opts *pushKindOptions) error {
+	if err := flags.ValidateKvxOutputFormat(opts.Output); err != nil {
+		return err
+	}
 	if opts.Reference == "" {
 		return errors.New("name required: use format 'name[@version]' (e.g., 'my-solution@1.0.0')")
 	}

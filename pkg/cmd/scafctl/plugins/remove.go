@@ -10,14 +10,39 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
+	"github.com/oakwood-commons/kvx/pkg/tui"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
+
+// RemovedPluginItem represents a single removed or planned plugin in structured output.
+type RemovedPluginItem struct {
+	Name string `json:"name" yaml:"name" doc:"Plugin name" maxLength:"255" example:"exec"`
+	Kind string `json:"kind" yaml:"kind" doc:"Plugin kind (provider or auth-handler)" maxLength:"32" example:"provider"`
+	Dir  string `json:"dir" yaml:"dir" doc:"Cache directory path" maxLength:"4096" example:"/home/user/.cache/scafctl/plugins/exec"`
+}
+
+// RemoveResult is the structured result envelope for 'plugins remove'.
+type RemoveResult struct {
+	Plugins        []RemovedPluginItem `json:"plugins" yaml:"plugins" doc:"Removed or planned plugin cache entries" maxItems:"1000"`
+	Count          int                 `json:"count" yaml:"count" doc:"Number of removed or planned entries" maximum:"1000" example:"1"`
+	DryRun         bool                `json:"dryRun,omitempty" yaml:"dryRun,omitempty" doc:"Whether this was a dry run"`
+	LogoutHandlers []string            `json:"logoutHandlers,omitempty" yaml:"logoutHandlers,omitempty" doc:"Auth handlers whose stored tokens remain unaffected" maxItems:"100"`
+}
+
+var removeColumnHints = map[string]tui.ColumnHint{
+	"name": {MaxWidth: 24, Priority: 10},
+	"kind": {MaxWidth: 14, Priority: 9},
+	"dir":  {MaxWidth: 34, Priority: 8, Flex: true},
+}
 
 // RemoveOptions holds options for the remove command.
 type RemoveOptions struct {
@@ -26,14 +51,16 @@ type RemoveOptions struct {
 	CacheDir  string
 	Kind      string
 	DryRun    bool
+	flags.KvxOutputFlags
 }
 
 // CommandRemove creates the remove subcommand.
 func CommandRemove(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
 	binName := resolveBinaryName(cliParams)
 	opts := &RemoveOptions{
-		CliParams: cliParams,
-		IOStreams: ioStreams,
+		CliParams:      cliParams,
+		IOStreams:      ioStreams,
+		KvxOutputFlags: flags.KvxOutputFlags{AppName: binName + " plugins remove"},
 	}
 
 	cmd := &cobra.Command{
@@ -81,6 +108,8 @@ func CommandRemove(cliParams *settings.Run, ioStreams *terminal.IOStreams, path 
 			if cliParams != nil {
 				ctx = settings.IntoContext(ctx, cliParams)
 			}
+			opts.FormatExplicit = cmd.Flags().Changed("output")
+			opts.AppName = resolveBinaryName(cliParams) + " plugins remove"
 			return runRemove(ctx, opts, args)
 		},
 	}
@@ -88,6 +117,7 @@ func CommandRemove(cliParams *settings.Run, ioStreams *terminal.IOStreams, path 
 	cmd.Flags().StringVar(&opts.Kind, "kind", "", "Plugin kind: provider or auth-handler (default: all cached kinds matching name)")
 	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Preview what would be removed without deleting")
 	cmd.Flags().StringVar(&opts.CacheDir, "cache-dir", "", fmt.Sprintf("Plugin cache directory (default: $XDG_CACHE_HOME/%s/plugins/)", path))
+	flags.AddKvxOutputFlagsToStruct(cmd, &opts.KvxOutputFlags)
 
 	return cmd
 }
@@ -128,6 +158,11 @@ func runRemove(ctx context.Context, opts *RemoveOptions, args []string) error {
 		return fmt.Errorf("writer not initialized in context")
 	}
 
+	if err := flags.ValidateKvxOutputFormat(opts.Output); err != nil {
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
 	if len(args) == 0 {
 		err := fmt.Errorf("at least one plugin name is required")
 		w.Errorf("%v", err)
@@ -149,6 +184,50 @@ func runRemove(ctx context.Context, opts *RemoveOptions, args []string) error {
 	if err != nil {
 		w.Errorf("%v", err)
 		return err
+	}
+
+	appName := opts.AppName
+	if appName == "" {
+		appName = binName + " plugins remove"
+	}
+	kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
+		kvx.WithIOStreams(opts.IOStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(opts.CliParams != nil && opts.CliParams.NoColor),
+		kvx.WithOutputAppName(appName),
+		kvx.WithOutputColumnOrder([]string{"name", "kind", "dir"}),
+		kvx.WithOutputColumnHints(removeColumnHints),
+	)
+
+	if cmdutil.ShouldUseKvx(kvxOpts) {
+		items := make([]RemovedPluginItem, 0, len(summary.Targets))
+		for _, t := range summary.Targets {
+			items = append(items, RemovedPluginItem{
+				Name: t.Name,
+				Kind: string(t.Kind),
+				Dir:  t.Dir,
+			})
+		}
+		if kvxOpts.Where != "" {
+			filtered, filterErr := kvx.FilterSliceWhere(kvxOpts.Where, items, nil)
+			if filterErr != nil {
+				w.Errorf("%v", filterErr)
+				return exitcode.WithCode(filterErr, exitcode.InvalidInput)
+			}
+			items = filtered
+			kvxOpts.Where = ""
+		}
+		res := RemoveResult{
+			Plugins:        items,
+			Count:          len(items),
+			DryRun:         opts.DryRun,
+			LogoutHandlers: summary.LogoutHandlers,
+		}
+		if writeErr := cmdutil.WriteKvxResult(kvxOpts, res); writeErr != nil {
+			w.Errorf("%v", writeErr)
+			return exitcode.WithCode(writeErr, exitcode.GeneralError)
+		}
+		return nil
 	}
 
 	if opts.DryRun {

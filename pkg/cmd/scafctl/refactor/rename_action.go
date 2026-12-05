@@ -12,8 +12,8 @@ import (
 )
 
 // CommandRenameAction creates the `refactor rename action` command.
-func CommandRenameAction(cliParams *settings.Run, _ *terminal.IOStreams, path string) *cobra.Command {
-	return newRenameCommand(cliParams, path, renameCommandConfig{
+func CommandRenameAction(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
+	return newRenameCommand(cliParams, ioStreams, path, renameCommandConfig{
 		use:   "action <old-name> <new-name>",
 		short: "Rename a workflow action and update every reference to it",
 		long: heredoc.Doc(`

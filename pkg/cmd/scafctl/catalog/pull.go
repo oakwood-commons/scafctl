@@ -14,6 +14,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	catversion "github.com/oakwood-commons/scafctl/pkg/catalog/version"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	appconfig "github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
@@ -22,10 +23,22 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/format"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/spf13/cobra"
 )
+
+// PullOutput represents the structured output of a pull operation.
+type PullOutput struct {
+	Name    string `json:"name" yaml:"name" doc:"Local artifact name" maxLength:"255" example:"my-solution"`
+	Version string `json:"version,omitempty" yaml:"version,omitempty" doc:"Artifact version or digest" maxLength:"128" example:"1.0.0"`
+	Kind    string `json:"kind" yaml:"kind" doc:"Artifact kind" maxLength:"32" example:"solution"`
+	Digest  string `json:"digest,omitempty" yaml:"digest,omitempty" doc:"Artifact manifest digest" maxLength:"128" example:"sha256:abcdef0123456789"`
+	Size    int64  `json:"size,omitempty" yaml:"size,omitempty" doc:"Artifact size in bytes" maximum:"10737418240" example:"4096"`
+	Source  string `json:"source" yaml:"source" doc:"Remote repository path" maxLength:"1024" example:"ghcr.io/myorg/solutions/my-solution"`
+	DryRun  bool   `json:"dryRun,omitempty" yaml:"dryRun,omitempty" doc:"Whether this was a dry run"`
+}
 
 // PullOptions holds options for the pull command.
 type PullOptions struct {
@@ -42,14 +55,30 @@ type PullOptions struct {
 	NoVerify          bool   // Skip pulled-bundle completeness verification (--no-verify)
 	CliParams         *settings.Run
 	IOStreams         *terminal.IOStreams
+	flags.KvxOutputFlags
+}
+
+func (o *PullOptions) kvxOptions(ctx context.Context) *kvx.OutputOptions {
+	appName := o.AppName
+	if appName == "" {
+		appName = cliBinaryName(o.CliParams) + " catalog pull"
+	}
+	noColor := o.CliParams != nil && o.CliParams.NoColor
+	return flags.ToKvxOutputOptions(&o.KvxOutputFlags,
+		kvx.WithIOStreams(o.IOStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(noColor),
+		kvx.WithOutputAppName(appName),
+	)
 }
 
 // CommandPull creates the pull command.
 func CommandPull(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	bin := cliBinaryName(cliParams)
 	options := &PullOptions{
-		CliParams: cliParams,
-		IOStreams: ioStreams,
+		CliParams:      cliParams,
+		IOStreams:      ioStreams,
+		KvxOutputFlags: flags.KvxOutputFlags{AppName: bin + " catalog pull"},
 	}
 
 	cmd := &cobra.Command{
@@ -96,6 +125,8 @@ func CommandPull(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 				return err
 			}
 			options.Reference = args[0]
+			options.FormatExplicit = cmd.Flags().Changed("output")
+			options.AppName = cliBinaryName(cliParams) + " catalog pull"
 			return runPull(cmd.Context(), options)
 		},
 	}
@@ -111,6 +142,7 @@ func CommandPull(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 	cmd.Flags().StringVarP(&options.Kind, "kind", "k", "", "Artifact kind (solution, provider, auth-handler, or 'plugin')")
 	cmd.Flags().BoolVar(&options.Strict, "strict", false, "Fail if the pulled bundle is incomplete")
 	cmd.Flags().BoolVar(&options.NoVerify, "no-verify", false, "Skip pulled-bundle completeness verification")
+	flags.AddKvxOutputFlagsToStruct(cmd, &options.KvxOutputFlags)
 	addPullKindCommands(cmd, cliParams, ioStreams, options)
 
 	return cmd
@@ -118,6 +150,13 @@ func CommandPull(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 
 func runPull(ctx context.Context, opts *PullOptions) error {
 	w := writer.FromContext(ctx)
+
+	if err := flags.ValidateKvxOutputFormat(opts.Output); err != nil {
+		if w != nil {
+			w.Errorf("%v", err)
+		}
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
 
 	if err := validatePullInternal(opts); err != nil {
 		w.Errorf("validation failed for pull %q: %v", opts.Reference, err)
@@ -222,8 +261,7 @@ func runPullShortChain(ctx context.Context, opts *PullOptions) error {
 
 		resolvedRef.Remote = catalog.CanonicalRemoteCatalogID(registry, repository)
 		if opts.DryRun {
-			writePullDryRun(w, opts, resolvedRef, registry, repository)
-			return nil
+			return writePullDryRun(catCtx, w, opts, resolvedRef, registry, repository)
 		}
 
 		localCatalog, lcErr := catalog.NewLocalCatalog(*lgr)
@@ -235,7 +273,14 @@ func runPullShortChain(ctx context.Context, opts *PullOptions) error {
 
 		copyOpts := newPullCopyOptions(lgr, opts)
 		repoPath := remoteCatalog.RepositoryPath(resolvedRef)
-		w.Infof("Pulling %s@%s from %s...", resolvedRef.Name, resolvedRef.VersionOrDigest(), repoPath)
+		kvxOpts := opts.kvxOptions(catCtx)
+		if !kvx.IsQuietFormat(kvxOpts.Format) {
+			if cmdutil.ShouldUseKvx(kvxOpts) {
+				w.Stepf("Pulling %s@%s from %s...", resolvedRef.Name, resolvedRef.VersionOrDigest(), repoPath)
+			} else {
+				w.Infof("Pulling %s@%s from %s...", resolvedRef.Name, resolvedRef.VersionOrDigest(), repoPath)
+			}
+		}
 
 		result, copyErr := remoteCatalog.CopyToLocal(catCtx, resolvedRef, localCatalog, copyOpts)
 		if copyErr != nil {
@@ -335,8 +380,7 @@ func runPullResolvedBuiltReference(ctx context.Context, opts *PullOptions, build
 
 	// Dry-run mode: show what would be pulled and return
 	if opts.DryRun {
-		writePullDryRun(w, opts, ref, registry, repository)
-		return nil
+		return writePullDryRun(ctx, w, opts, ref, registry, repository)
 	}
 
 	// Create local catalog
@@ -357,7 +401,14 @@ func runPullResolvedBuiltReference(ctx context.Context, opts *PullOptions, build
 
 	// Pull from remote
 	repoPath := remoteCatalog.RepositoryPath(ref)
-	w.Infof("Pulling %s@%s from %s...", ref.Name, ref.VersionOrDigest(), repoPath)
+	kvxOpts := opts.kvxOptions(ctx)
+	if !kvx.IsQuietFormat(kvxOpts.Format) {
+		if cmdutil.ShouldUseKvx(kvxOpts) {
+			w.Stepf("Pulling %s@%s from %s...", ref.Name, ref.VersionOrDigest(), repoPath)
+		} else {
+			w.Infof("Pulling %s@%s from %s...", ref.Name, ref.VersionOrDigest(), repoPath)
+		}
+	}
 
 	result, err := remoteCatalog.CopyToLocal(ctx, ref, localCatalog, copyOpts)
 	if err != nil {
@@ -476,14 +527,21 @@ func postPull(
 	// lives under the renamed target (name and version), not the source ref.
 	storedRef := result.Reference
 
-	w.Successf("Pulled %s@%s (%s)",
-		storedRef.Name,
-		storedRef.VersionOrDigest(),
-		format.Bytes(result.Size))
+	kvxOpts := opts.kvxOptions(ctx)
+	shouldKvx := cmdutil.ShouldUseKvx(kvxOpts)
+	quiet := kvx.IsQuietFormat(kvxOpts.Format)
 
-	// Warn about stale credentials if anonymous fallback was used.
-	warnStaleCredentials(ctx, w)
-	verboseCredentialSource(w, remoteCatalog)
+	if !shouldKvx {
+		w.Successf("Pulled %s@%s (%s)",
+			storedRef.Name,
+			storedRef.VersionOrDigest(),
+			format.Bytes(result.Size))
+	}
+
+	if !quiet {
+		warnStaleCredentials(ctx, w)
+		verboseCredentialSource(w, remoteCatalog)
+	}
 
 	// === Pulled-bundle completeness verification (solution kind only) ===
 	//
@@ -491,20 +549,50 @@ func postPull(
 	// FetchWithBundle (avoids a second network round-trip). Consumer policy is
 	// warn-by-default; only --strict makes incompleteness fatal.
 	if !opts.NoVerify && ref.Kind == catalog.ArtifactKindSolution {
-		// Verify against the stored ref: the source ref may not exist in the
-		// local catalog at all.
-		if verr := verifyPulledBundle(ctx, localCatalog, storedRef, opts, w, lgr); verr != nil {
+		verifyWriter := w
+		if shouldKvx && w != nil {
+			if quiet {
+				verifyWriter = w.Clone(writer.WithQuiet(), writer.WithHumanToStderr())
+			} else {
+				verifyWriter = w.Clone(writer.WithHumanToStderr())
+			}
+		}
+		if verr := verifyPulledBundle(ctx, localCatalog, storedRef, opts, verifyWriter, lgr); verr != nil {
 			return verr
+		}
+	}
+
+	if shouldKvx {
+		out := PullOutput{
+			Name:    storedRef.Name,
+			Version: storedRef.VersionOrDigest(),
+			Kind:    string(storedRef.Kind),
+			Digest:  result.Digest,
+			Size:    result.Size,
+			Source:  remoteCatalog.RepositoryPath(ref),
+		}
+		if err := cmdutil.WriteKvxResult(kvxOpts, out); err != nil {
+			if w != nil {
+				w.Errorf("%v", err)
+			}
+			return exitcode.WithCode(err, exitcode.GeneralError)
 		}
 	}
 
 	return nil
 }
 
-func writePullDryRun(w *writer.Writer, opts *PullOptions, ref catalog.Reference, registry, repository string) {
-	targetName := ref.Name
+func writePullDryRun(ctx context.Context, w *writer.Writer, opts *PullOptions, ref catalog.Reference, registry, repository string) error {
+	targetRef, err := catalog.ResolveLocalTarget(ref, opts.TargetName)
+	if err != nil {
+		if w != nil {
+			w.Errorf("%v", err)
+		}
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+	targetLabel := ref.Name
 	if opts.TargetName != "" {
-		targetName = opts.TargetName
+		targetLabel = opts.TargetName
 	}
 	var src string
 	if repository != "" {
@@ -512,7 +600,27 @@ func writePullDryRun(w *writer.Writer, opts *PullOptions, ref catalog.Reference,
 	} else {
 		src = fmt.Sprintf("%s/%s/%s", registry, ref.Kind.Plural(), ref.Name)
 	}
-	w.Infof("Would pull %s@%s from %s to local catalog as %s", ref.Name, ref.VersionOrDigest(), src, targetName)
+
+	kvxOpts := opts.kvxOptions(ctx)
+	if cmdutil.ShouldUseKvx(kvxOpts) {
+		out := PullOutput{
+			Name:    targetRef.Name,
+			Version: targetRef.VersionOrDigest(),
+			Kind:    string(targetRef.Kind),
+			Source:  src,
+			DryRun:  true,
+		}
+		if err := cmdutil.WriteKvxResult(kvxOpts, out); err != nil {
+			if w != nil {
+				w.Errorf("%v", err)
+			}
+			return exitcode.WithCode(err, exitcode.GeneralError)
+		}
+		return nil
+	}
+
+	w.Infof("Would pull %s@%s from %s to local catalog as %s", ref.Name, ref.VersionOrDigest(), src, targetLabel)
+	return nil
 }
 
 // verifyPulledBundle fetches the pulled bundle from the local catalog, verifies

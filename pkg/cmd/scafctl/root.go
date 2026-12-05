@@ -23,6 +23,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/authpage"
 	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
 	authcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/auth"
 	cachecmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/cache"
 	catalogcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/catalog"
@@ -1426,6 +1427,10 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 		}
 	}
 
+	if binaryName != settings.CliBinaryName {
+		normalizeSubcommandHelpBinaryName(cCmd, binaryName)
+	}
+
 	// cleanup flushes pending telemetry within telShutdownTimeout first (while
 	// plugin-backed auth handlers remain alive to serve non-interactive tokens)
 	// and then terminates auth handler plugin processes.
@@ -1479,6 +1484,26 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 func withGroup(group string, cmd *cobra.Command) *cobra.Command {
 	cmd.GroupID = group
 	return cmd
+}
+
+// normalizeSubcommandHelpBinaryName rewrites any remaining default CLI binary
+// references in child command help strings (Short, Long, Example) when an
+// embedder supplies a custom BinaryName. The root command itself is untouched
+// so caller-supplied RootOptions.Short/Long values are preserved verbatim.
+func normalizeSubcommandHelpBinaryName(root *cobra.Command, binaryName string) {
+	if root == nil || binaryName == "" || binaryName == settings.CliBinaryName {
+		return
+	}
+	var walk func(cmd *cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		for _, sub := range cmd.Commands() {
+			sub.Short = cmdutil.ReplaceBinaryName(sub.Short, binaryName)
+			sub.Long = cmdutil.ReplaceBinaryName(sub.Long, binaryName)
+			sub.Example = cmdutil.ReplaceBinaryName(sub.Example, binaryName)
+			walk(sub)
+		}
+	}
+	walk(root)
 }
 
 // resolveCommandPrefix returns the subcommand path segments between the

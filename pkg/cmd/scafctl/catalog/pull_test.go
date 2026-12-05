@@ -276,14 +276,14 @@ func TestWritePullDryRun(t *testing.T) {
 
 	ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
 	w := writer.New(ioStreams, settings.NewCliParams())
-	_ = writer.WithWriter(context.Background(), w)
+	ctx := writer.WithWriter(context.Background(), w)
 	ref := catalogpkg.Reference{
 		Kind:    catalogpkg.ArtifactKindSolution,
 		Name:    "demo",
 		Version: semver.MustParse("1.2.3"),
 	}
 
-	writePullDryRun(w, &PullOptions{TargetName: "renamed@2.0.0"}, ref, "ghcr.io", "myorg/scafctl")
+	require.NoError(t, writePullDryRun(ctx, w, &PullOptions{TargetName: "renamed@2.0.0"}, ref, "ghcr.io", "myorg/scafctl"))
 
 	output := outBuf.String() + errBuf.String()
 	assert.Contains(t, output, "Would pull demo@1.2.3 from ghcr.io/myorg/scafctl/solutions/demo to local catalog as renamed@2.0.0")

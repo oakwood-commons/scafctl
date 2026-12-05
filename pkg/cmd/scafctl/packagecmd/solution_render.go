@@ -16,7 +16,6 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/builder"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
-	"github.com/oakwood-commons/scafctl/pkg/terminal/output"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 )
 
@@ -115,7 +114,7 @@ func (r *packageRenderer) cacheHit(res *builder.PackageResult) error {
 
 // dryRun prints what would be built.
 func (r *packageRenderer) dryRun(res *builder.PackageResult) error {
-	if r.opts.Output == "" && res.Build != nil && res.Build.Discovery != nil {
+	if !r.opts.shouldUseKvx(r.ctx) && res.Build != nil && res.Build.Discovery != nil {
 		printDryRunOutput(r.w, dryRunView{
 			file:      r.sourceName(),
 			solution:  r.src.Solution,
@@ -174,14 +173,15 @@ func (r *packageRenderer) reportInput(res *builder.PackageResult) builder.Packag
 	return in
 }
 
-// emitPackageReport writes a machine-readable package report to stdout when a
-// structured output format is requested. It is a no-op when -o/--output is unset.
+// emitPackageReport writes a structured package report to stdout when explicit
+// kvx output flags are requested. It is a no-op on default -o auto.
 func emitPackageReport(ctx context.Context, opts *SolutionOptions, in builder.PackageReportInput) error {
-	if opts.Output == "" {
+	kvxOpts := opts.kvxOptions(ctx)
+	if !cmdutil.ShouldUseKvx(kvxOpts) {
 		return nil
 	}
 	report := builder.NewPackageReport(in)
-	if err := output.WriteOutput(opts.IOStreams, opts.Output, report, nil); err != nil {
+	if err := cmdutil.WriteKvxResult(kvxOpts, report); err != nil {
 		if w := writer.FromContext(ctx); w != nil {
 			w.Errorf("failed to write %s output: %v", opts.Output, err)
 		}
