@@ -180,7 +180,7 @@ func runSearch(ctx context.Context, opts *SearchOptions, outputOpts *kvx.OutputO
 	}
 
 	if len(results) == 0 {
-		if kvx.IsStructuredFormat(outputOpts.Format) || kvx.IsQuietFormat(outputOpts.Format) {
+		if flags.ShouldUseKvx(&opts.KvxOutputFlags) || kvx.IsStructuredFormat(outputOpts.Format) || kvx.IsQuietFormat(outputOpts.Format) {
 			return outputOpts.Write([]SearchItem{})
 		}
 		if w != nil {

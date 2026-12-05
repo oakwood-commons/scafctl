@@ -87,6 +87,7 @@ func CommandCommands(cliParams *settings.Run, ioStreams *terminal.IOStreams, bin
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			opts.IOStreams = ioStreams
 			opts.CliParams = cliParams
+			opts.AppName = binaryName
 			opts.BinaryName = binaryName
 
 			ctx := cmd.Context()
@@ -99,24 +100,44 @@ func CommandCommands(cliParams *settings.Run, ioStreams *terminal.IOStreams, bin
 			root := cmd.Root()
 			commands := cmdinfo.CollectCommands(root, opts.LeafOnly)
 
+			noColor := cliParams != nil && cliParams.NoColor
 			kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
 				kvx.WithOutputContext(ctx),
-				kvx.WithOutputNoColor(cliParams.NoColor),
+				kvx.WithOutputNoColor(noColor),
 				kvx.WithOutputAppName(binaryName+" get command"),
 				kvx.WithIOStreams(ioStreams),
 				kvx.WithOutputDisplaySchemaJSON(commandsSchemaJSON),
 				kvx.WithOutputColumnOrder([]string{"name", "short"}),
 				kvx.WithOutputColumnHints(map[string]tui.ColumnHint{
-					"name":      {MaxWidth: 35, Priority: 10},
-					"short":     {DisplayName: "description"},
-					"group":     {Hidden: true},
-					"aliases":   {Hidden: true},
-					"flagCount": {Hidden: true},
+					"name":        {MaxWidth: 32, Priority: 10},
+					"short":       {DisplayName: "description", MaxWidth: 48, Priority: 8, Flex: true},
+					"group":       {Hidden: true},
+					"aliases":     {Hidden: true},
+					"flagCount":   {Hidden: true},
+					"deprecated":  {Hidden: true},
+					"hasChildren": {Hidden: true},
 				}),
 			)
 
-			// Full data for json/yaml and interactive TUI, flat summary for table
-			if opts.Output == "json" || opts.Output == "yaml" || opts.Interactive {
+			if kvxOpts.Where != "" {
+				filtered, err := kvx.FilterSliceWhere(kvxOpts.Where, commands, commandFilterMap)
+				if err != nil {
+					return err
+				}
+				commands = filtered
+				kvxOpts.Where = ""
+			}
+
+			if kvxOpts.Expression != "" && !kvx.IsStructuredFormat(kvxOpts.Format) {
+				maps := make([]any, len(commands))
+				for i, c := range commands {
+					maps[i] = commandFilterMap(c)
+				}
+				return kvxOpts.Write(maps)
+			}
+
+			// Full data for structured formats, tree, expression, and interactive TUI; flat summary for table/list/text
+			if kvx.IsStructuredFormat(kvxOpts.Format) || kvxOpts.Format == kvx.OutputFormatTree || opts.Interactive || opts.Expression != "" {
 				return kvxOpts.Write(commands)
 			}
 
@@ -139,4 +160,20 @@ func CommandCommands(cliParams *settings.Run, ioStreams *terminal.IOStreams, bin
 	flags.AddKvxOutputFlagsToStruct(cmd, &opts.KvxOutputFlags)
 
 	return cmd
+}
+
+func commandFilterMap(c cmdinfo.CommandInfo) any {
+	aliases := c.Aliases
+	if aliases == nil {
+		aliases = []string{}
+	}
+	return map[string]any{
+		"name":        c.Name,
+		"short":       c.Short,
+		"group":       c.Group,
+		"aliases":     aliases,
+		"deprecated":  c.Deprecated,
+		"hasChildren": c.HasChildren,
+		"flagCount":   c.FlagCount,
+	}
 }

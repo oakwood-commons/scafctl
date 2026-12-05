@@ -150,6 +150,29 @@ func TestBatchResult_HumanCleanAndSummary(t *testing.T) {
 		require.Error(t, errTestSingle)
 		errTestBatch := BatchResult(ctxJSON, &pkglint.BatchResult{TotalFiles: 1, CleanFiles: 1}, "scafctl validate", ioJSON, flags.KvxOutputFlags{Output: "test"}, true)
 		require.Error(t, errTestBatch)
+
+		// Tree, where, and non-TTY interactive route through kvx rather than human clean prose.
+		ioTree, outTree, _ := terminal.NewTestIOStreams()
+		ctxTree := writer.WithWriter(context.Background(), writer.New(ioTree, params))
+		require.NoError(t, Result(ctxTree, &pkglint.Result{File: "a.yaml"}, "scafctl validate", ioTree, flags.KvxOutputFlags{Output: "tree", FormatExplicit: true}, true))
+		assert.NotContains(t, outTree.String(), "Solution is valid")
+		assert.Contains(t, outTree.String(), "a.yaml")
+
+		ioWhere, outWhere, _ := terminal.NewTestIOStreams()
+		ctxWhere := writer.WithWriter(context.Background(), writer.New(ioWhere, params))
+		require.NoError(t, Result(ctxWhere, &pkglint.Result{
+			File: "a.yaml",
+			Findings: []*pkglint.Finding{
+				{Severity: pkglint.SeverityWarning, RuleName: "warn-rule", Location: "spec", Message: "minor"},
+				{Severity: pkglint.SeverityError, RuleName: "err-rule", Location: "spec", Message: "major"},
+			},
+		}, "scafctl validate", ioWhere, flags.KvxOutputFlags{Where: `_.severity == "error"`}, true))
+		assert.Contains(t, outWhere.String(), "err-rule")
+		assert.NotContains(t, outWhere.String(), "warn-rule")
+
+		errInteractive := Result(ctxTree, &pkglint.Result{File: "a.yaml"}, "scafctl validate", ioTree, flags.KvxOutputFlags{Interactive: true}, true)
+		require.Error(t, errInteractive)
+		assert.Contains(t, errInteractive.Error(), "interactive mode requires a terminal")
 	})
 }
 

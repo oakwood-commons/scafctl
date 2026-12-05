@@ -21,6 +21,7 @@ import (
 	"github.com/oakwood-commons/kvx/pkg/core"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"golang.org/x/term"
 	"gopkg.in/yaml.v3"
 )
@@ -113,16 +114,16 @@ func IsStructuredFormat(format OutputFormat) bool {
 	return format == OutputFormatJSON || format == OutputFormatYAML || format == OutputFormatMermaid || format == OutputFormatCSV || format == OutputFormatTOML
 }
 
-// isScalar returns true if data is a scalar value (string, number, bool)
-// that should be rendered as plain text rather than a table.
-func isScalar(data any) bool {
+// scalarValue unwraps pointers and interfaces to extract an underlying scalar
+// value (string, bool, number, or nil). Non-scalar values return (nil, false).
+func scalarValue(data any) (any, bool) {
 	if data == nil {
-		return true
+		return nil, true
 	}
 	v := reflect.ValueOf(data)
 	for v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
 		if v.IsNil() {
-			return true
+			return nil, true
 		}
 		v = v.Elem()
 	}
@@ -131,23 +132,46 @@ func isScalar(data any) bool {
 		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
 		reflect.Float32, reflect.Float64:
-		return true
+		return v.Interface(), true
 	default:
-		return false
+		return nil, false
 	}
 }
 
-// isScalarArray returns true if every element in the slice is a scalar value.
-func isScalarArray(arr []any) bool {
-	if len(arr) == 0 {
-		return false
+// scalarSliceElements returns the dereferenced scalar elements of any non-empty
+// slice or array (such as []any, []string, []int, []*int) whose elements are
+// all scalars. Byte slices ([]byte / []uint8) are excluded because they
+// represent binary data.
+func scalarSliceElements(data any) ([]any, bool) {
+	if data == nil {
+		return nil, false
 	}
-	for _, elem := range arr {
-		if !isScalar(elem) {
-			return false
+	v := reflect.ValueOf(data)
+	for v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
+		if v.IsNil() {
+			return nil, false
 		}
+		v = v.Elem()
 	}
-	return true
+	if v.Kind() != reflect.Slice && v.Kind() != reflect.Array {
+		return nil, false
+	}
+	if v.Type().Elem().Kind() == reflect.Uint8 {
+		return nil, false
+	}
+	n := v.Len()
+	if n == 0 {
+		return nil, false
+	}
+	elems := make([]any, n)
+	for i := range n {
+		elem, ok := scalarValue(v.Index(i).Interface())
+		if !ok {
+			return nil, false
+		}
+		elems[i] = elem
+	}
+	return elems, true
 }
 
 // dominantArray checks if data is a map[string]any with exactly one field
@@ -256,6 +280,10 @@ type OutputOptions struct {
 	// IOStreams provides input/output streams for the command
 	IOStreams *terminal.IOStreams `json:"-" yaml:"-"`
 
+	// Writer is the CLI writer used by context-aware CEL functions such as debug.out.
+	// When nil, buildViewerOptions falls back to writer.FromContext(Ctx).
+	Writer *writer.Writer `json:"-" yaml:"-"`
+
 	// Format specifies the output format (table, json, yaml, quiet)
 	Format OutputFormat `json:"format,omitempty" yaml:"format,omitempty" doc:"Output format" example:"table" maxLength:"10"`
 
@@ -315,6 +343,10 @@ type OutputOptions struct {
 	// Valid values: "auto" (default), "always", "never".
 	// Use "always" when the data is intentionally multi-column regardless of key homogeneity.
 	ColumnarMode string `json:"columnarMode,omitempty" yaml:"columnarMode,omitempty" doc:"Columnar rendering mode: auto, always, never" example:"always" maxLength:"10"`
+
+	// ArrayStyle controls how array indices are displayed in list and table rendering.
+	// Valid values: "index" (default), "numbered", "bullet", "none".
+	ArrayStyle string `json:"arrayStyle,omitempty" yaml:"arrayStyle,omitempty" doc:"Array index style for list rendering: index, numbered, bullet, none" example:"bullet" maxLength:"10"`
 }
 
 // NewOutputOptions creates a new OutputOptions with default settings.
@@ -426,6 +458,17 @@ func WithOutputColumnarMode(mode string) OutputOption {
 	return func(o *OutputOptions) { o.ColumnarMode = mode }
 }
 
+// WithOutputArrayStyle sets the array index display style for list and table rendering.
+// Valid values: "index" (default), "numbered", "bullet", "none".
+func WithOutputArrayStyle(style string) OutputOption {
+	return func(o *OutputOptions) { o.ArrayStyle = style }
+}
+
+// WithOutputWriter sets the CLI writer used by context-aware CEL functions such as debug.out.
+func WithOutputWriter(w *writer.Writer) OutputOption {
+	return func(o *OutputOptions) { o.Writer = w }
+}
+
 // WithIOStreams sets the IOStreams for output.
 func WithIOStreams(ioStreams *terminal.IOStreams) OutputOption {
 	return func(o *OutputOptions) { o.IOStreams = ioStreams }
@@ -462,12 +505,20 @@ func (o *OutputOptions) Write(data any) error {
 	// Determine if we should use kvx visual output
 	useKvx := IsKvxFormat(o.Format) || o.Interactive
 
-	// Scalar values (strings, numbers, bools) render as plain text, not tables.
-	// Only take the fast path when no post-filters are configured; otherwise
-	// fall through to writeKvx so Where/Expression are applied.
-	if useKvx && isScalar(data) && len(o.Where) == 0 && o.Expression == "" {
-		fmt.Fprintln(o.IOStreams.Out, data)
-		return nil
+	// Scalar values (strings, numbers, bools) and simple scalar slices render
+	// as plain text lines without borders or headers. Exclude tree, interactive,
+	// and filtered invocations so writeKvx applies tree layout, TUI, and filters.
+	if useKvx && o.Format != OutputFormatTree && !o.Interactive && len(o.Where) == 0 && o.Expression == "" {
+		if val, ok := scalarValue(data); ok {
+			fmt.Fprintln(o.IOStreams.Out, val)
+			return nil
+		}
+		if elems, ok := scalarSliceElements(data); ok {
+			for _, elem := range elems {
+				fmt.Fprintln(o.IOStreams.Out, elem)
+			}
+			return nil
+		}
 	}
 
 	if useKvx {
@@ -536,9 +587,16 @@ func (o *OutputOptions) buildViewerOptions() []Option {
 		WithNoColor(o.NoColor),
 	}
 
-	// Pass context for CEL expression evaluation (enables debug.out, etc.)
+	// Pass context and writer for CEL expression evaluation (enables debug.out, etc.)
 	if o.Ctx != nil {
 		kvxOpts = append(kvxOpts, WithContext(o.Ctx))
+	}
+	w := o.Writer
+	if w == nil && o.Ctx != nil {
+		w = writer.FromContext(o.Ctx)
+	}
+	if w != nil {
+		kvxOpts = append(kvxOpts, WithWriter(w))
 	}
 
 	if o.Expression != "" {
@@ -570,6 +628,9 @@ func (o *OutputOptions) buildViewerOptions() []Option {
 	}
 	if o.ColumnarMode != "" {
 		kvxOpts = append(kvxOpts, WithColumnarMode(o.ColumnarMode))
+	}
+	if o.ArrayStyle != "" {
+		kvxOpts = append(kvxOpts, WithArrayStyle(o.ArrayStyle))
 	}
 
 	return kvxOpts
@@ -664,8 +725,8 @@ func (o *OutputOptions) writeStructured(data any) error {
 	// Print scalar values as plain text for non-structured formats.
 	// Structured formats (JSON, YAML, CSV, TOML) must go through their
 	// serializers so values are encoded correctly (e.g. quoted strings in JSON).
-	if isScalar(outputData) && !IsStructuredFormat(o.Format) {
-		fmt.Fprintln(o.IOStreams.Out, outputData)
+	if val, ok := scalarValue(outputData); ok && !IsStructuredFormat(o.Format) {
+		fmt.Fprintln(o.IOStreams.Out, val)
 		return nil
 	}
 
@@ -743,9 +804,16 @@ func (o *OutputOptions) writeText(data any) error {
 		}
 	}
 
-	// Scalar values render as plain text
-	if isScalar(outputData) {
-		fmt.Fprintln(o.IOStreams.Out, outputData)
+	// Scalar values and simple scalar slices render as plain text lines without
+	// borders or synthetic table headers.
+	if val, ok := scalarValue(outputData); ok {
+		fmt.Fprintln(o.IOStreams.Out, val)
+		return nil
+	}
+	if elems, ok := scalarSliceElements(outputData); ok {
+		for _, elem := range elems {
+			fmt.Fprintln(o.IOStreams.Out, elem)
+		}
 		return nil
 	}
 
@@ -769,11 +837,12 @@ func (o *OutputOptions) writeText(data any) error {
 	// Also fall back when output is piped and data contains nested
 	// objects/arrays, because the columnar renderer serializes them as
 	// truncated one-line JSON which is unusable in scripts.
-	if cols := countDataColumns(outputData); cols > 0 {
+	if cols := countVisibleDataColumns(outputData, hints); cols > 0 {
 		width := o.terminalWidth()
-		if o.ColumnarMode != tui.ColumnarModeAlways && (width/(cols+1) < minColumnWidth || (piped && hasNestedValues(outputData))) {
+		if o.ColumnarMode != tui.ColumnarModeAlways && (width/(cols+1) < minColumnWidth || (piped && hasVisibleNestedValues(outputData, hints))) {
 			output := tui.RenderList(outputData, tui.ListOptions{
 				NoColor:       true,
+				ArrayStyle:    o.ArrayStyle,
 				ColumnOrder:   o.ColumnOrder,
 				HiddenColumns: hiddenColumnsFromHints(hints),
 			})
@@ -795,7 +864,9 @@ func (o *OutputOptions) writeText(data any) error {
 		ColumnOrder:   o.ColumnOrder,
 		ColumnHints:   hints,
 		ColumnarMode:  o.ColumnarMode,
+		ArrayStyle:    o.ArrayStyle,
 		HiddenColumns: hiddenColumnsFromHints(hints),
+		Schema:        resolveDisplaySchema(o.DisplaySchemaJSON),
 	})
 
 	// When piped on Windows the console defaults to OEM/CP437 encoding,
@@ -1098,11 +1169,11 @@ func writeSummaryLine(w io.Writer, summary map[string]any) {
 
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
-		v := summary[k]
-		if !isScalar(v) {
+		val, ok := scalarValue(summary[k])
+		if !ok {
 			continue
 		}
-		parts = append(parts, fmt.Sprintf("%s=%v", k, v))
+		parts = append(parts, fmt.Sprintf("%s=%v", k, val))
 	}
 	if len(parts) > 0 {
 		fmt.Fprintln(w, strings.Join(parts, "  "))
@@ -1316,24 +1387,46 @@ func (o *OutputOptions) terminalWidth() int {
 // would produce for the given data. It inspects the first map element in
 // a slice or a single map's keys.
 func countDataColumns(data any) int {
+	return countVisibleDataColumns(data, nil)
+}
+
+func countVisibleDataColumns(data any, hints map[string]tui.ColumnHint) int {
+	var m map[string]any
 	switch v := data.(type) {
 	case []any:
 		if len(v) == 0 {
 			return 0
 		}
-		if m, ok := v[0].(map[string]any); ok {
-			return len(m)
+		first, ok := v[0].(map[string]any)
+		if !ok {
+			return 0
 		}
+		m = first
 	case map[string]any:
-		return len(v)
+		m = v
+	default:
+		return 0
 	}
-	return 0
+	if len(hints) == 0 {
+		return len(m)
+	}
+	cols := 0
+	for k := range m {
+		if !hints[k].Hidden {
+			cols++
+		}
+	}
+	return cols
 }
 
 // hasNestedValues reports whether any value in the first row of data is
 // itself a map or slice. Such values are serialized as truncated JSON in
 // columnar tables, making piped output unusable.
 func hasNestedValues(data any) bool {
+	return hasVisibleNestedValues(data, nil)
+}
+
+func hasVisibleNestedValues(data any, hints map[string]tui.ColumnHint) bool {
 	var row map[string]any
 	switch v := data.(type) {
 	case []any:
@@ -1350,7 +1443,10 @@ func hasNestedValues(data any) bool {
 	default:
 		return false
 	}
-	for _, val := range row {
+	for k, val := range row {
+		if len(hints) > 0 && hints[k].Hidden {
+			continue
+		}
 		switch val.(type) {
 		case map[string]any, []any:
 			return true

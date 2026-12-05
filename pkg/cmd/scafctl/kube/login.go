@@ -101,9 +101,18 @@ func CommandLogin(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 			if w == nil {
 				return fmt.Errorf("writer not initialized in context")
 			}
-			if !loginTUIEligibleFormat(outputFlags.Output) {
+			tuiEligible := loginTUIEligibleFormat(outputFlags.Output) &&
+				!outputFlags.Interactive && outputFlags.Expression == "" && outputFlags.Where == ""
+			if !tuiEligible {
 				w = w.Clone(writer.WithHumanToStderr())
 				ctx = writer.WithWriter(ctx, w)
+			}
+			if flags.ShouldUseKvx(&outputFlags) {
+				preflightOpts := flags.ToKvxOutputOptions(&outputFlags, skvx.WithIOStreams(ioStreams))
+				if err := flags.ValidateMutatingOutputOptions(preflightOpts); err != nil {
+					w.Errorf("%v", err)
+					return exitcode.WithCode(err, exitcode.InvalidInput)
+				}
 			}
 
 			var cluster string
@@ -163,7 +172,7 @@ func CommandLogin(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 			// when stdout is a terminal and the output is not structured or
 			// quiet. Piped, non-TTY, -o json/table, or -o quiet output keeps the
 			// plain line-based path.
-			if ioStreams != nil && skvx.IsTerminal(ioStreams.Out) && loginTUIEligibleFormat(outputFlags.Output) {
+			if ioStreams != nil && skvx.IsTerminal(ioStreams.Out) && tuiEligible {
 				deps.LoginRunner = func(ctx context.Context, h kubelogin.Authenticator, opts auth.LoginOptions) (*auth.Result, error) {
 					if handler, ok := h.(auth.Handler); ok {
 						return loginui.RunLogin(ctx, w, binaryName, handler, opts)
@@ -216,7 +225,8 @@ func CommandLogin(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 				saveClusterAlias(cmd, w, saveAlias, res)
 			}
 
-			return renderLoginResult(ioStreams, &outputFlags, w, res)
+			noColor := cliParams != nil && cliParams.NoColor
+			return renderLoginResult(ctx, noColor, ioStreams, &outputFlags, w, res)
 		},
 	}
 
@@ -241,9 +251,9 @@ func CommandLogin(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 	return cmd
 }
 
-// renderLoginResult writes the login result as structured output or a human
-// summary.
-func renderLoginResult(ioStreams *terminal.IOStreams, outputFlags *flags.KvxOutputFlags, w *writer.Writer, res *kubelogin.Result) error {
+// renderLoginResult writes the login result through kvx when requested or as a
+// human summary by default.
+func renderLoginResult(ctx context.Context, noColor bool, ioStreams *terminal.IOStreams, outputFlags *flags.KvxOutputFlags, w *writer.Writer, res *kubelogin.Result) error {
 	row := map[string]any{
 		"context":          res.ContextName,
 		"server":           res.Server,
@@ -256,9 +266,11 @@ func renderLoginResult(ioStreams *terminal.IOStreams, outputFlags *flags.KvxOutp
 	}
 	opts := flags.ToKvxOutputOptions(outputFlags,
 		skvx.WithIOStreams(ioStreams),
+		skvx.WithOutputContext(ctx),
+		skvx.WithOutputNoColor(noColor),
 		skvx.WithOutputColumnOrder([]string{"context", "server", "kubeconfig", "authType", "handler", "user", "fallback", "perClusterTokens"}),
 	)
-	if skvx.IsStructuredFormat(opts.Format) {
+	if flags.ShouldUseKvx(outputFlags) {
 		return opts.Write([]map[string]any{row})
 	}
 
@@ -304,5 +316,5 @@ func saveClusterAlias(cmd *cobra.Command, w *writer.Writer, name string, res *ku
 // additionally gates on stdout being a terminal.
 func loginTUIEligibleFormat(output string) bool {
 	format, _ := skvx.ParseOutputFormat(output)
-	return !skvx.IsStructuredFormat(format) && !skvx.IsQuietFormat(format)
+	return !skvx.IsStructuredFormat(format) && !skvx.IsQuietFormat(format) && format != skvx.OutputFormatTree
 }

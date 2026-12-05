@@ -476,6 +476,9 @@ func (o *sharedResolverOptions) shouldRedactSensitive() bool {
 	if o.ShowSensitive {
 		return false
 	}
+	if o.Interactive {
+		return true
+	}
 
 	format, _ := kvx.ParseOutputFormat(o.Output)
 	// Structured formats are for machine consumption — don't redact.
@@ -508,12 +511,12 @@ func (o *sharedResolverOptions) checkValueSizes(results map[string]any, lgr logr
 
 // writeResolverOutput writes the resolver results in the specified format using the shared kvx output handler.
 func (o *sharedResolverOptions) writeResolverOutput(ctx context.Context, results map[string]any, appName string) error {
-	kvxOpts := flags.NewKvxOutputOptionsFromFlags(
-		o.Output,
-		o.Interactive,
-		o.Expression,
+	noColor := o.CliParams != nil && o.CliParams.NoColor
+	kvxOpts := flags.ToKvxOutputOptions(
+		&o.KvxOutputFlags,
+		kvx.WithIOStreams(o.IOStreams),
 		kvx.WithOutputContext(ctx),
-		kvx.WithOutputNoColor(o.CliParams.NoColor),
+		kvx.WithOutputNoColor(noColor),
 		kvx.WithOutputAppName(appName),
 		kvx.WithOutputHelp(appName, []string{
 			"Resolver Results Viewer",
@@ -523,7 +526,6 @@ func (o *sharedResolverOptions) writeResolverOutput(ctx context.Context, results
 			"Copy path: F5 | Quit: q or F10",
 		}),
 	)
-	kvxOpts.IOStreams = o.IOStreams
 
 	return kvxOpts.Write(results)
 }
@@ -750,11 +752,15 @@ func (o *sharedResolverOptions) executeResolvers(
 		providerOut := o.IOStreams.Out
 		providerErr := o.IOStreams.ErrOut
 		switch strings.ToLower(o.Output) {
-		case "json", "yaml", "tree":
+		case "json", "yaml", "tree", "csv", "toml", "mermaid":
 			providerOut = o.IOStreams.ErrOut
 		case "quiet":
 			providerOut = io.Discard
 			providerErr = io.Discard
+		default:
+			if o.Interactive || o.Expression != "" || o.Where != "" {
+				providerOut = o.IOStreams.ErrOut
+			}
 		}
 		ctx = provider.WithIOStreams(ctx, &provider.IOStreams{
 			Out:    providerOut,

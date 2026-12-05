@@ -1291,7 +1291,7 @@ telemetry:
 	assert.True(t, json.Valid(stdout.Bytes()), "0-arg config get -o json must emit valid JSON")
 	assert.Contains(t, out, `"internal-cat"`)
 	assert.Contains(t, out, `"visible-entra-id"`)
-	assert.Contains(t, out, `"configFile"`)
+	assert.NotContains(t, out, `"configFile"`, "0-arg config get must not inject synthetic configFile key into config map")
 	assert.Contains(t, out, appconfig.RedactedValue)
 	assert.NotContains(t, out, "top-secret-entra", "0-arg config get must redact entra clientSecret")
 	assert.NotContains(t, out, "top-secret-otel", "0-arg config get must redact telemetry header secret")

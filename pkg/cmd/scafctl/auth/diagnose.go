@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/MakeNowJust/heredoc/v2"
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	authpkg "github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/auth/diagnose"
 	"github.com/oakwood-commons/scafctl/pkg/auth/handlerinfo"
@@ -92,9 +93,10 @@ func CommandDiagnose(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 			}
 			outputFlags.AppName = cliParams.BinaryName
 
-			// When -o/--interactive/--expression is given, suppress human text and
+			// When any kvx flag (-o, -i, -e, -w) is given, suppress human text and
 			// emit only the structured data at the end.
-			structuredOutput := cmd.Flags().Changed("output") || outputFlags.Interactive || outputFlags.Expression != ""
+			outputFlags.FormatExplicit = cmd.Flags().Changed("output")
+			structuredOutput := flags.ShouldUseKvx(&outputFlags)
 
 			var checks []diagnose.Check
 			addCheck := func(c diagnose.Check) {
@@ -442,6 +444,12 @@ func CommandDiagnose(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 					kvx.WithOutputAppName(cliParams.BinaryName+" auth diagnose"),
 					kvx.WithOutputDisplaySchemaJSON(authDiagnoseDisplaySchema),
 					kvx.WithOutputColumnOrder([]string{"status", "category", "check", "message"}),
+					kvx.WithOutputColumnHints(map[string]tui.ColumnHint{
+						"status":   {MaxWidth: 8, Priority: 10},
+						"category": {MaxWidth: 12, Priority: 8},
+						"check":    {MaxWidth: 26, Priority: 9},
+						"message":  {MaxWidth: 34, Priority: 7, Flex: true},
+					}),
 				)
 				if err := outputOpts.Write(results); err != nil {
 					return err

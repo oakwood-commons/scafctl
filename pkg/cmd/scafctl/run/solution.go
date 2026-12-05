@@ -53,16 +53,7 @@ var ValidOutputTypes = kvx.BaseOutputFormats()
 
 // solutionOutputFormats lists the output formats accepted by run solution and
 // non-list run action invocations for shell completion.
-var solutionOutputFormats = []string{
-	string(kvx.OutputFormatAuto),
-	string(kvx.OutputFormatTable),
-	string(kvx.OutputFormatList),
-	string(kvx.OutputFormatTree),
-	string(kvx.OutputFormatJSON),
-	string(kvx.OutputFormatYAML),
-	string(kvx.OutputFormatQuiet),
-	string(kvx.OutputFormatTest),
-}
+var solutionOutputFormats = kvx.BaseOutputFormats()
 
 // SolutionOptions holds configuration for the run solution command
 type SolutionOptions struct {
@@ -492,6 +483,10 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 
 	// Skip action files during auto-discovery.
 	o.discoveryMode = settings.DiscoveryModeSolution
+
+	if err := cmdflags.ValidateInteractiveOutputOptions(cmdflags.ToKvxOutputOptions(&o.KvxOutputFlags, kvx.WithIOStreams(o.IOStreams))); err != nil {
+		return o.exitWithCode(ctx, err, exitcode.InvalidInput)
+	}
 
 	// Validate and prepare output directory before execution (fail-fast).
 	// In dry-run mode, resolve the path without creating the directory.
@@ -962,33 +957,45 @@ func (o *SolutionOptions) executeDryRun(resolverCtx, actionCtx context.Context, 
 
 // writeDryRunOutput renders a dry-run report in the requested output format.
 func (o *SolutionOptions) writeDryRunOutput(ctx context.Context, report *dryrun.Report) error {
-	w := writer.FromContext(ctx)
-	switch o.Output {
-	case "json":
-		data, err := json.MarshalIndent(report, "", "  ")
-		if err != nil {
-			return fmt.Errorf("failed to marshal dry-run report: %w", err)
-		}
-		w.Dataln(string(data))
+	if o.isQuietActionOutput() {
 		return nil
-	case "yaml":
-		data, err := yaml.Marshal(report)
-		if err != nil {
-			return fmt.Errorf("failed to marshal dry-run report: %w", err)
-		}
-		w.Data(string(data))
-		return nil
-	case "tree":
-		reportMap, err := kvx.StructToMap(report)
-		if err != nil {
-			return fmt.Errorf("failed to normalize dry-run report: %w", err)
-		}
-		return o.writeTreeData(ctx, reportMap)
-	case "quiet":
-		return nil
-	default:
+	}
+	if o.isHumanActionOutput() {
 		return o.writeDryRunTable(ctx, report)
 	}
+	trimmed := strings.TrimSpace(o.Output)
+	format, ok := kvx.ParseOutputFormat(strings.ToLower(trimmed))
+	if !ok {
+		return fmt.Errorf("unsupported output format: %s", o.Output)
+	}
+	if format == kvx.OutputFormatQuiet {
+		return nil
+	}
+	hasFilterOrInteractive := o.Interactive || o.Expression != "" || o.Where != ""
+	w := writer.FromContext(ctx)
+	if !hasFilterOrInteractive && w != nil {
+		switch format { //nolint:exhaustive // non-json/yaml formats route through writeKvxData below
+		case kvx.OutputFormatJSON:
+			data, err := json.MarshalIndent(report, "", "  ")
+			if err != nil {
+				return fmt.Errorf("failed to marshal dry-run report: %w", err)
+			}
+			w.Dataln(string(data))
+			return nil
+		case kvx.OutputFormatYAML:
+			data, err := yaml.Marshal(report)
+			if err != nil {
+				return fmt.Errorf("failed to marshal dry-run report: %w", err)
+			}
+			w.Data(string(data))
+			return nil
+		}
+	}
+	reportMap, err := kvx.StructToMap(report)
+	if err != nil {
+		return fmt.Errorf("failed to normalize dry-run report: %w", err)
+	}
+	return o.writeKvxData(ctx, reportMap, format)
 }
 
 // writeDryRunTable renders a human-readable WhatIf dry-run report to the terminal.
@@ -1077,19 +1084,32 @@ func (o *SolutionOptions) isQuietActionOutput() bool {
 }
 
 func (o *SolutionOptions) isHumanActionOutput() bool {
-	if o.isQuietActionOutput() {
+	if o.isQuietActionOutput() || o.Interactive || o.Expression != "" || o.Where != "" {
 		return false
 	}
 	if strings.TrimSpace(o.Output) == "" {
 		return true
 	}
 	f, ok := kvx.ParseOutputFormat(strings.ToLower(strings.TrimSpace(o.Output)))
-	return ok && !kvx.IsStructuredFormat(f) && !kvx.IsQuietFormat(f) && f != kvx.OutputFormatTree && f != kvx.OutputFormatTest
+	if !ok {
+		return false
+	}
+	if o.FormatExplicit && (f == kvx.OutputFormatTable || f == kvx.OutputFormatList || f == kvx.OutputFormatText) {
+		return false
+	}
+	return !kvx.IsStructuredFormat(f) && !kvx.IsQuietFormat(f) && f != kvx.OutputFormatTree && f != kvx.OutputFormatTest
 }
 
 func (o *SolutionOptions) shouldRenderActionFailureOutput() bool {
-	f, ok := kvx.ParseOutputFormat(strings.ToLower(strings.TrimSpace(o.Output)))
-	return !o.isQuietActionOutput() && (o.isHumanActionOutput() || (ok && (f == kvx.OutputFormatTree || f == kvx.OutputFormatTest)))
+	if o.isQuietActionOutput() || o.isStructuredOutput() || o.Interactive {
+		return false
+	}
+	trimmed := strings.TrimSpace(o.Output)
+	if trimmed == "" {
+		return true
+	}
+	_, ok := kvx.ParseOutputFormat(strings.ToLower(trimmed))
+	return ok
 }
 
 // getActionIOStreams returns the provider IO streams for action execution.
@@ -1134,29 +1154,32 @@ func (o *SolutionOptions) writeActionOutput(ctx context.Context, result *action.
 	if result == nil || o.isQuietActionOutput() {
 		return nil
 	}
-	trimmed := strings.TrimSpace(o.Output)
-	if trimmed == "" {
+	if o.isHumanActionOutput() {
 		return o.writeActionOutputDefault(ctx, result)
 	}
+	trimmed := strings.TrimSpace(o.Output)
 	format, ok := kvx.ParseOutputFormat(strings.ToLower(trimmed))
 	if !ok {
 		return fmt.Errorf("unsupported output format: %s", o.Output)
 	}
+	hasFilterOrInteractive := o.Interactive || o.Expression != "" || o.Where != ""
 	switch format {
 	case kvx.OutputFormatQuiet:
 		return nil
-	case kvx.OutputFormatAuto, kvx.OutputFormatTable, kvx.OutputFormatList, kvx.OutputFormatText:
-		return o.writeActionOutputDefault(ctx, result)
-	case kvx.OutputFormatJSON:
-		return o.writeActionOutputStructured(ctx, result, executionData, "json")
-	case kvx.OutputFormatYAML:
-		return o.writeActionOutputStructured(ctx, result, executionData, "yaml")
-	case kvx.OutputFormatTree:
-		return o.writeTreeData(ctx, o.buildStructuredActionOutput(ctx, result, executionData))
 	case kvx.OutputFormatTest:
 		return o.writeActionTestOutput(ctx, result, executionData)
-	case kvx.OutputFormatMermaid, kvx.OutputFormatCSV, kvx.OutputFormatTOML:
-		return fmt.Errorf("unsupported output format: %s", o.Output)
+	case kvx.OutputFormatJSON:
+		if !hasFilterOrInteractive {
+			return o.writeActionOutputStructured(ctx, result, executionData, "json")
+		}
+		return o.writeKvxData(ctx, o.buildStructuredActionOutput(ctx, result, executionData), format)
+	case kvx.OutputFormatYAML:
+		if !hasFilterOrInteractive {
+			return o.writeActionOutputStructured(ctx, result, executionData, "yaml")
+		}
+		return o.writeKvxData(ctx, o.buildStructuredActionOutput(ctx, result, executionData), format)
+	case kvx.OutputFormatAuto, kvx.OutputFormatTable, kvx.OutputFormatList, kvx.OutputFormatText, kvx.OutputFormatTree, kvx.OutputFormatMermaid, kvx.OutputFormatCSV, kvx.OutputFormatTOML:
+		return o.writeKvxData(ctx, o.buildStructuredActionOutput(ctx, result, executionData), format)
 	default:
 		return fmt.Errorf("unsupported output format: %s", o.Output)
 	}
@@ -1345,9 +1368,10 @@ func (o *SolutionOptions) writeActionOutputStructured(ctx context.Context, resul
 	return o.writeStructuredData(ctx, o.buildStructuredActionOutput(ctx, result, executionData), format)
 }
 
-// writeTreeData renders structured data as an ASCII tree through kvx, honoring
-// --no-color, -e/--expression, -w/--where, and the configured binary name.
-func (o *SolutionOptions) writeTreeData(ctx context.Context, data any) error {
+// writeKvxData renders structured data in the requested kvx format, honoring
+// --no-color, -i/--interactive, -e/--expression, -w/--where, and the configured
+// binary name.
+func (o *SolutionOptions) writeKvxData(ctx context.Context, data any, format kvx.OutputFormat) error {
 	w := writer.FromContext(ctx)
 	if w != nil && w.IsQuiet() {
 		return nil
@@ -1374,11 +1398,16 @@ func (o *SolutionOptions) writeTreeData(ctx context.Context, data any) error {
 		&o.KvxOutputFlags,
 		kvx.WithIOStreams(ioStreams),
 		kvx.WithOutputContext(ctx),
-		kvx.WithOutputFormat(kvx.OutputFormatTree),
+		kvx.WithOutputFormat(format),
 		kvx.WithOutputNoColor(noColor),
 		kvx.WithOutputAppName(appName),
 	)
 	return kvxOpts.Write(data)
+}
+
+// writeTreeData renders structured data as an ASCII tree through kvx.
+func (o *SolutionOptions) writeTreeData(ctx context.Context, data any) error {
+	return o.writeKvxData(ctx, data, kvx.OutputFormatTree)
 }
 
 // writeStructuredData marshals a structured map to JSON or YAML and writes it to

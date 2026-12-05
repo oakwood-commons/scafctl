@@ -28,6 +28,9 @@ func BuildFunctionDetail(fn *gotmpl.ExtFunction) map[string]any {
 	if fn.Description != "" {
 		m["description"] = fn.Description
 	}
+	if fn.Source != "" {
+		m["source"] = fn.Source
+	}
 	if len(fn.Links) > 0 {
 		m["links"] = fn.Links
 	}

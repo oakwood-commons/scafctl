@@ -127,8 +127,8 @@ func runShow(ctx context.Context, opts *ShowOptions, ioStreams *terminal.IOStrea
 		return exitcode.WithCode(err, exitcode.FileNotFound)
 	}
 
-	// Structured output requested via -o (or -i/-e/-w): emit through kvx.
-	if opts.Interactive || (opts.Output != "" && opts.Output != "auto") {
+	// Structured output requested via -o, -i, -e, or -w: emit through kvx.
+	if flags.ShouldUseKvx(&opts.KvxOutputFlags) {
 		if err := opts.writeOutput(ctx, snapshot); err != nil {
 			err = fmt.Errorf("failed to write output: %w", err)
 			writeErr(err)

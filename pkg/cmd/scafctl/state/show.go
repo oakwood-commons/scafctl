@@ -49,7 +49,12 @@ func CommandShow(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 				return err
 			}
 
-			kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags, kvx.WithIOStreams(ioStreams))
+			noColor := cliParams != nil && cliParams.NoColor
+			kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
+				kvx.WithIOStreams(ioStreams),
+				kvx.WithOutputContext(ctx),
+				kvx.WithOutputNoColor(noColor),
+			)
 
 			// Structured/interactive output, or any CEL filter (-e/--expression,
 			// -w/--where), operates on the whole state document in a single write

@@ -72,13 +72,17 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 				return err
 			}
 
+			noColor := cliParams != nil && cliParams.NoColor
 			opts := flags.ToKvxOutputOptions(&outputFlags,
 				skvx.WithIOStreams(ioStreams),
+				skvx.WithOutputContext(ctx),
+				skvx.WithOutputNoColor(noColor),
+				skvx.WithOutputAppName(cliParams.BinaryName+" kube status"),
 				skvx.WithOutputColumnOrder([]string{"context", "cluster", "server", "namespace", "userEntry", "managed", "identity", "groups"}),
 			)
 
 			if st.Context == "" {
-				if skvx.IsStructuredFormat(opts.Format) {
+				if flags.ShouldUseKvx(&outputFlags) || skvx.IsStructuredFormat(opts.Format) || skvx.IsQuietFormat(opts.Format) {
 					return opts.Write(map[string]any{})
 				}
 				w.Infof("No current kubeconfig context is set.")

@@ -128,6 +128,7 @@ Examples:
 
 			options.IOStreams = ioStreams
 			options.CliParams = cliParams
+			options.AppName = cliParams.BinaryName
 			options.BinaryName = cliParams.BinaryName
 
 			if len(args) > 0 {
@@ -214,10 +215,34 @@ func (o *Options) RunListFunctions(ctx context.Context) error {
 		}
 	}
 
-	// Full data for json/yaml and interactive TUI
-	if o.Output == "json" || o.Output == "yaml" || o.Interactive {
+	if o.Where != "" {
+		filtered, err := kvx.FilterSliceWhere(o.Where, funcs, func(fn gotmpl.ExtFunction) any {
+			m := gotmpldetail.BuildFunctionDetail(&fn)
+			if _, ok := m["description"]; !ok {
+				m["description"] = ""
+			}
+			if _, ok := m["source"]; !ok {
+				m["source"] = fn.Source
+			}
+			if _, ok := m["links"]; !ok {
+				m["links"] = []string{}
+			}
+			if _, ok := m["examples"]; !ok {
+				m["examples"] = []any{}
+			}
+			return m
+		})
+		if err != nil {
+			return err
+		}
+		funcs = filtered
+	}
+
+	// Full data for structured formats, tree, expression, and interactive TUI
+	format, _ := kvx.ParseOutputFormat(o.Output)
+	if kvx.IsStructuredFormat(format) || format == kvx.OutputFormatTree || o.Interactive || o.Expression != "" {
 		output := gotmpldetail.BuildFunctionList(funcs)
-		return o.writeOutput(ctx, output)
+		return o.writeOutputWithWhereCleared(ctx, output)
 	}
 
 	// Table-friendly summary for auto/table/quiet
@@ -230,7 +255,7 @@ func (o *Options) RunListFunctions(ctx context.Context) error {
 			Source:      fn.Source,
 		})
 	}
-	return o.writeOutput(ctx, summaries)
+	return o.writeOutputWithWhereCleared(ctx, summaries)
 }
 
 // RunGetFunction gets details about a specific function
@@ -254,8 +279,8 @@ func (o *Options) RunGetFunction(ctx context.Context, name string) error {
 		return exitcode.WithCode(err, exitcode.FileNotFound)
 	}
 
-	// Default: custom formatted view
-	if (o.Output == "auto" || o.Output == "") && !o.Interactive {
+	// Default: custom formatted view unless any kvx flag was passed
+	if !flags.ShouldUseKvx(&o.KvxOutputFlags) {
 		return o.printFunctionDetail(ctx, found)
 	}
 
@@ -338,15 +363,18 @@ func (o *Options) writeOutput(ctx context.Context, data any) error {
 	if bin == "" {
 		bin = settings.CliBinaryName
 	}
+	noColor := o.CliParams != nil && o.CliParams.NoColor
 	kvxOpts := flags.ToKvxOutputOptions(&o.KvxOutputFlags,
 		kvx.WithOutputContext(ctx),
-		kvx.WithOutputNoColor(o.CliParams.NoColor),
+		kvx.WithOutputNoColor(noColor),
 		kvx.WithOutputAppName(bin+" get template functions"),
 		kvx.WithIOStreams(o.IOStreams),
 		kvx.WithOutputDisplaySchemaJSON(gotmplFunctionSchemaJSON),
 		kvx.WithOutputColumnOrder([]string{"name", "description"}),
 		kvx.WithOutputColumnHints(map[string]tui.ColumnHint{
-			"name":          {MaxWidth: 25, Priority: 10},
+			"name":          {MaxWidth: 24, Priority: 10},
+			"description":   {MaxWidth: 50, Priority: 8, Flex: true},
+			"source":        {Hidden: true},
 			"custom":        {Hidden: true},
 			"functionNames": {Hidden: true},
 			"links":         {Hidden: true},
@@ -355,6 +383,13 @@ func (o *Options) writeOutput(ctx context.Context, data any) error {
 	)
 
 	return kvxOpts.Write(data)
+}
+
+func (o *Options) writeOutputWithWhereCleared(ctx context.Context, data any) error {
+	savedWhere := o.Where
+	o.Where = ""
+	defer func() { o.Where = savedWhere }()
+	return o.writeOutput(ctx, data)
 }
 
 // filterBySearch filters functions by substring match on name or description.

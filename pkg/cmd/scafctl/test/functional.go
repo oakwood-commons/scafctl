@@ -174,6 +174,16 @@ func runFunctional(ctx context.Context, opts *FunctionalOptions) error {
 		return exitcode.WithCode(opts.positionalPathErr, exitcode.InvalidInput)
 	}
 
+	if flags.ShouldUseKvx(&opts.KvxOutputFlags) {
+		preflightOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags, kvx.WithIOStreams(opts.IOStreams))
+		if err := flags.ValidateMutatingOutputOptions(preflightOpts); err != nil {
+			if w != nil {
+				w.Errorf("%s", err)
+			}
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+	}
+
 	// Priority: --tests-path > -f/positional arg > auto-discover. A URL,
 	// registry, or catalog reference is fetched to a temp directory.
 	local, err := localSolution(ctx, w, opts.selector, opts.TestsPath, opts.File, testsPathHint)
@@ -205,6 +215,21 @@ func runFunctional(ctx context.Context, opts *FunctionalOptions) error {
 	}
 
 	if len(solutions) == 0 {
+		if flags.ShouldUseKvx(&opts.KvxOutputFlags) {
+			noColor := opts.CliParams != nil && opts.CliParams.NoColor
+			outputOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
+				kvx.WithIOStreams(opts.IOStreams),
+				kvx.WithOutputContext(ctx),
+				kvx.WithOutputNoColor(noColor),
+			)
+			if err := soltesting.ReportResults([]soltesting.TestResult{}, outputOpts, opts.Verbose, 0, nil); err != nil {
+				if w != nil {
+					w.Errorf("reporting failed: %s", err)
+				}
+				return exitcode.WithCode(err, exitcode.GeneralError)
+			}
+			return nil
+		}
 		if w != nil {
 			w.Info("No solutions with tests found.")
 		}
@@ -485,9 +510,9 @@ func runWatchMode(ctx context.Context, opts *FunctionalOptions, w *writer.Writer
 // for structured/quiet formats, and whenever post-run CEL filtering (-w or -e)
 // is active so unfiltered test lines never leak to stdout or stderr.
 func shouldShowTestProgress(opts *FunctionalOptions) bool {
-	if opts == nil || opts.NoProgress || opts.DryRun || opts.Where != "" || opts.Expression != "" {
+	if opts == nil || opts.NoProgress || opts.DryRun || opts.Interactive || opts.Where != "" || opts.Expression != "" {
 		return false
 	}
 	format, _ := kvx.ParseOutputFormat(opts.Output)
-	return kvx.IsKvxFormat(format)
+	return format == kvx.OutputFormatAuto || format == kvx.OutputFormatTable || format == kvx.OutputFormatList || format == ""
 }

@@ -100,6 +100,18 @@ func CommandPrune(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 func runPrune(ctx context.Context, opts *PruneOptions, outputOpts *kvx.OutputOptions) error {
 	lgr := logger.FromContext(ctx)
 	w := writer.FromContext(ctx)
+	if outputOpts == nil && opts != nil {
+		outputOpts = flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
+			kvx.WithIOStreams(opts.IOStreams),
+			kvx.WithOutputContext(ctx),
+		)
+	}
+	if err := flags.ValidateMutatingOutputOptions(outputOpts); err != nil {
+		if w != nil {
+			w.Errorf("%v", err)
+		}
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
 
 	var kinds []catalog.ArtifactKind
 	if opts != nil && opts.Kind != "" {
@@ -134,7 +146,11 @@ func runPrune(ctx context.Context, opts *PruneOptions, outputOpts *kvx.OutputOpt
 
 	// For the default (no explicit -o, -i, -e, or -w flags), show styled human-readable message.
 	// Any explicit flag routes through kvx so filtering and format selection work.
-	if !outputOpts.FormatExplicit && !outputOpts.Interactive && outputOpts.Expression == "" && outputOpts.Where == "" {
+	useKvx := flags.ShouldUseKvx(&opts.KvxOutputFlags) ||
+		(outputOpts != nil && (outputOpts.FormatExplicit || outputOpts.Interactive ||
+			outputOpts.Expression != "" || outputOpts.Where != "" ||
+			(outputOpts.Format != "" && outputOpts.Format != kvx.OutputFormatAuto)))
+	if !useKvx {
 		if result.RemovedManifests == 0 && result.RemovedBlobs == 0 {
 			w.Infof("No orphaned content found")
 		} else {

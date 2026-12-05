@@ -90,6 +90,14 @@ func CommandLogout(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 				},
 			}
 
+			noColor := cliParams != nil && cliParams.NoColor
+			if flags.ShouldUseKvx(&outputFlags) {
+				preflightOpts := flags.ToKvxOutputOptions(&outputFlags, skvx.WithIOStreams(ioStreams))
+				if err := flags.ValidateMutatingOutputOptions(preflightOpts); err != nil {
+					w.Errorf("%v", err)
+					return exitcode.WithCode(err, exitcode.InvalidInput)
+				}
+			}
 			if all {
 				if cluster != "" {
 					w.Errorf("--all cannot be combined with a cluster argument")
@@ -102,7 +110,7 @@ func CommandLogout(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 					w.Errorf("%v", err)
 					return exitcode.WithCode(err, exitcode.GeneralError)
 				}
-				return renderLogoutAllResult(ioStreams, &outputFlags, w, cliParams.BinaryName, res)
+				return renderLogoutAllResult(ctx, noColor, ioStreams, &outputFlags, w, cliParams.BinaryName, res)
 			}
 
 			if handlerName != "" {
@@ -140,7 +148,7 @@ func CommandLogout(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 			if effectiveCluster == "" {
 				effectiveCluster = contextName
 			}
-			return renderLogoutResult(ioStreams, &outputFlags, w, effectiveCluster, res)
+			return renderLogoutResult(ctx, noColor, ioStreams, &outputFlags, w, effectiveCluster, res)
 		},
 	}
 
@@ -156,9 +164,9 @@ func CommandLogout(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 	return cmd
 }
 
-// renderLogoutResult writes the logout result as structured output or a human
-// summary.
-func renderLogoutResult(ioStreams *terminal.IOStreams, outputFlags *flags.KvxOutputFlags, w *writer.Writer, cluster string, res *kubelogin.LogoutResult) error {
+// renderLogoutResult writes the logout result through kvx when requested or as a
+// human summary by default.
+func renderLogoutResult(ctx context.Context, noColor bool, ioStreams *terminal.IOStreams, outputFlags *flags.KvxOutputFlags, w *writer.Writer, cluster string, res *kubelogin.LogoutResult) error {
 	row := map[string]any{
 		"cluster":  cluster,
 		"removed":  res.Removed,
@@ -166,9 +174,11 @@ func renderLogoutResult(ioStreams *terminal.IOStreams, outputFlags *flags.KvxOut
 	}
 	opts := flags.ToKvxOutputOptions(outputFlags,
 		skvx.WithIOStreams(ioStreams),
+		skvx.WithOutputContext(ctx),
+		skvx.WithOutputNoColor(noColor),
 		skvx.WithOutputColumnOrder([]string{"cluster", "removed", "fallback"}),
 	)
-	if skvx.IsStructuredFormat(opts.Format) {
+	if flags.ShouldUseKvx(outputFlags) {
 		return opts.Write([]map[string]any{row})
 	}
 
@@ -183,19 +193,21 @@ func renderLogoutResult(ioStreams *terminal.IOStreams, outputFlags *flags.KvxOut
 	return nil
 }
 
-// renderLogoutAllResult writes the outcome of a "logout --all" as structured
-// output or a human summary. binaryName keys the human strings so embedder CLIs
-// never leak the default brand.
-func renderLogoutAllResult(ioStreams *terminal.IOStreams, outputFlags *flags.KvxOutputFlags, w *writer.Writer, binaryName string, res *kubelogin.LogoutAllResult) error {
+// renderLogoutAllResult writes the outcome of a "logout --all" through kvx when
+// requested or as a human summary by default. binaryName keys the human strings
+// so embedder CLIs never leak the default brand.
+func renderLogoutAllResult(ctx context.Context, noColor bool, ioStreams *terminal.IOStreams, outputFlags *flags.KvxOutputFlags, w *writer.Writer, binaryName string, res *kubelogin.LogoutAllResult) error {
 	rows := make([]map[string]any, 0, len(res.Removed))
 	for _, ctxName := range res.Removed {
 		rows = append(rows, map[string]any{"context": ctxName, "removed": true})
 	}
 	opts := flags.ToKvxOutputOptions(outputFlags,
 		skvx.WithIOStreams(ioStreams),
+		skvx.WithOutputContext(ctx),
+		skvx.WithOutputNoColor(noColor),
 		skvx.WithOutputColumnOrder([]string{"context", "removed"}),
 	)
-	if skvx.IsStructuredFormat(opts.Format) {
+	if flags.ShouldUseKvx(outputFlags) {
 		return opts.Write(rows)
 	}
 

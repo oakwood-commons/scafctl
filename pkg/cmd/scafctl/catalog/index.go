@@ -62,10 +62,27 @@ type IndexListItem struct {
 // indexColumnHints controls table column display for index commands.
 var indexColumnHints = map[string]tui.ColumnHint{
 	"kind":          {MaxWidth: 12, Priority: 10},
-	"name":          {MaxWidth: 30, Priority: 10},
-	"latestVersion": {MaxWidth: 12, Priority: 8, DisplayName: "version"},
-	"displayName":   {MaxWidth: 25, Priority: 6, DisplayName: "display name"},
-	"category":      {MaxWidth: 15, Priority: 4},
+	"name":          {MaxWidth: 22, Priority: 10, Flex: true},
+	"latestVersion": {MaxWidth: 10, Priority: 8, DisplayName: "version"},
+	"displayName":   {MaxWidth: 18, Priority: 6, DisplayName: "display name", Flex: true},
+	"category":      {MaxWidth: 12, Priority: 4},
+	"description":   {Hidden: true},
+	"tags":          {Hidden: true},
+	"maintainers":   {Hidden: true},
+	"links":         {Hidden: true},
+	"providers":     {Hidden: true},
+	"parameters":    {Hidden: true},
+	"source":        {Hidden: true},
+	"annotations":   {Hidden: true},
+}
+
+// indexDiffColumnHints controls table column display for index diff output.
+var indexDiffColumnHints = map[string]tui.ColumnHint{
+	"change":        {MaxWidth: 15, Priority: 10},
+	"kind":          {MaxWidth: 12, Priority: 9},
+	"name":          {MaxWidth: 24, Priority: 10, Flex: true},
+	"latestVersion": {MaxWidth: 10, Priority: 8, DisplayName: "version"},
+	"prevVersion":   {MaxWidth: 10, Priority: 7, DisplayName: "previous"},
 }
 
 // IndexDiffItem represents an artifact entry in diff output.
@@ -136,8 +153,11 @@ func commandIndexPush(cliParams *settings.Run, ioStreams *terminal.IOStreams) *c
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			noColor := cliParams != nil && cliParams.NoColor
 			kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
 				kvx.WithIOStreams(ioStreams),
+				kvx.WithOutputContext(cmd.Context()),
+				kvx.WithOutputNoColor(noColor),
 				kvx.WithOutputColumnOrder([]string{"kind", "name", "latestVersion", "displayName", "category"}),
 				kvx.WithOutputColumnHints(indexColumnHints),
 				kvx.WithOutputDisplaySchemaJSON(indexSchemaJSON),
@@ -188,8 +208,11 @@ func commandIndexShow(cliParams *settings.Run, ioStreams *terminal.IOStreams) *c
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			noColor := cliParams != nil && cliParams.NoColor
 			kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
 				kvx.WithIOStreams(ioStreams),
+				kvx.WithOutputContext(cmd.Context()),
+				kvx.WithOutputNoColor(noColor),
 				kvx.WithOutputColumnOrder([]string{"kind", "name", "latestVersion", "displayName", "category"}),
 				kvx.WithOutputColumnHints(indexColumnHints),
 				kvx.WithOutputDisplaySchemaJSON(indexSchemaJSON),
@@ -212,6 +235,13 @@ func commandIndexShow(cliParams *settings.Run, ioStreams *terminal.IOStreams) *c
 func runIndexPush(ctx context.Context, opts *IndexPushOptions, outputOpts *kvx.OutputOptions) error {
 	w := writer.FromContext(ctx)
 	lgr := logger.FromContext(ctx)
+
+	if err := flags.ValidateMutatingOutputOptions(outputOpts); err != nil {
+		if w != nil {
+			w.Errorf("%v", err)
+		}
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
 
 	remoteCatalog, err := createIndexRemoteCatalog(ctx, opts.Catalog, opts.Insecure)
 	if err != nil {
@@ -400,12 +430,78 @@ func matchesSearch(a catalog.DiscoveredArtifact, query string) bool {
 		strings.Contains(strings.ToLower(a.Source), query)
 }
 
+// discoveredArtifactFilterMap builds a homogeneous map for CEL -w/-e evaluation
+// so optional fields omitted by json omitempty never fail with "no such key".
+func discoveredArtifactFilterMap(a catalog.DiscoveredArtifact) map[string]any {
+	tags := a.Tags
+	if tags == nil {
+		tags = []string{}
+	}
+	maintainers := a.Maintainers
+	if maintainers == nil {
+		maintainers = []string{}
+	}
+	links := a.Links
+	if links == nil {
+		links = []catalog.DiscoveredLink{}
+	}
+	providers := a.Providers
+	if providers == nil {
+		providers = []string{}
+	}
+	parameters := a.Parameters
+	if parameters == nil {
+		parameters = []string{}
+	}
+	annotations := a.Annotations
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	return map[string]any{
+		"kind":          string(a.Kind),
+		"name":          a.Name,
+		"latestVersion": a.LatestVersion,
+		"description":   a.Description,
+		"displayName":   a.DisplayName,
+		"category":      a.Category,
+		"tags":          tags,
+		"maintainers":   maintainers,
+		"links":         links,
+		"providers":     providers,
+		"parameters":    parameters,
+		"source":        a.Source,
+		"annotations":   annotations,
+	}
+}
+
 // writeIndexList writes the index artifact list using kvx output options.
-// Structured formats (json/yaml) get the full DiscoveredArtifact with all
-// metadata; table output gets a flat IndexListItem without array fields.
+// Structured, tree, interactive, and expression modes get the full DiscoveredArtifact
+// metadata; table/list/text output gets a flat IndexListItem without array fields
+// after evaluating any -w filter against the full artifact fields.
 func writeIndexList(artifacts []catalog.DiscoveredArtifact, outputOpts *kvx.OutputOptions) error {
-	if kvx.IsStructuredFormat(outputOpts.Format) {
-		return outputOpts.Write(artifacts)
+	if artifacts == nil {
+		artifacts = []catalog.DiscoveredArtifact{}
+	}
+	renderOpts := *outputOpts
+	if renderOpts.Where != "" {
+		filtered, err := kvx.FilterSliceWhere(renderOpts.Where, artifacts, func(a catalog.DiscoveredArtifact) any {
+			return discoveredArtifactFilterMap(a)
+		})
+		if err != nil {
+			return err
+		}
+		artifacts = filtered
+		renderOpts.Where = ""
+	}
+	if renderOpts.Expression != "" && !kvx.IsStructuredFormat(renderOpts.Format) {
+		maps := make([]map[string]any, len(artifacts))
+		for i, a := range artifacts {
+			maps[i] = discoveredArtifactFilterMap(a)
+		}
+		return renderOpts.Write(maps)
+	}
+	if kvx.IsStructuredFormat(renderOpts.Format) || renderOpts.Format == kvx.OutputFormatTree || renderOpts.Interactive || renderOpts.Expression != "" {
+		return renderOpts.Write(artifacts)
 	}
 
 	items := make([]IndexListItem, len(artifacts))
@@ -418,7 +514,7 @@ func writeIndexList(artifacts []catalog.DiscoveredArtifact, outputOpts *kvx.Outp
 			Category:      a.Category,
 		}
 	}
-	return outputOpts.Write(items)
+	return renderOpts.Write(items)
 }
 
 // writeIndexDiff writes the index diff entries using kvx output options.
@@ -434,6 +530,9 @@ func writeIndexDiff(diff catalog.IndexDiffSummary, outputOpts *kvx.OutputOptions
 		}
 	}
 
-	outputOpts.ColumnOrder = []string{"change", "kind", "name", "latestVersion", "prevVersion"}
-	return outputOpts.Write(items)
+	diffOpts := *outputOpts
+	diffOpts.DisplaySchemaJSON = nil
+	diffOpts.ColumnOrder = []string{"change", "kind", "name", "latestVersion", "prevVersion"}
+	diffOpts.ColumnHints = indexDiffColumnHints
+	return diffOpts.Write(items)
 }

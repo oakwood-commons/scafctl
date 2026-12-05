@@ -125,7 +125,7 @@ func (o *CmdOptionsVersion) ListSolutions(ctx context.Context) error {
 		if degraded != nil {
 			renderDegradedSignal(ctx, w, bin, degraded, structured, quiet, false)
 		}
-		if structured || kvx.IsQuietFormat(outputOpts.Format) || outputOpts.Interactive || outputOpts.Expression != "" || outputOpts.Where != "" {
+		if flags.ShouldUseKvx(&o.KvxOutputFlags) || structured || kvx.IsQuietFormat(outputOpts.Format) {
 			return outputOpts.Write([]catalogItem{})
 		}
 		if !quiet && w != nil {

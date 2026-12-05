@@ -261,7 +261,7 @@ func (o *Options) runGet(ctx context.Context, query string) error {
 		return exitcode.WithCode(fmt.Errorf("failed to read example: %w", err), exitcode.FileNotFound)
 	}
 
-	if o.FormatExplicit || o.Interactive {
+	if flags.ShouldUseKvx(&o.KvxOutputFlags) {
 		var parsed any
 		if err := yaml.Unmarshal([]byte(content), &parsed); err != nil {
 			return fmt.Errorf("failed to parse example as YAML: %w", err)

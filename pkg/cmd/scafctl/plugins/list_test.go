@@ -67,6 +67,33 @@ func TestPluginListColumnHints_NameVisible(t *testing.T) {
 	hint, ok := pluginListColumnHints["name"]
 	assert.True(t, ok, "name column hint should exist")
 	assert.False(t, hint.Hidden, "name should be visible")
+	assert.True(t, hint.Flex, "name column should flex to absorb extra terminal width")
+
+	rows := []pluginListItem{
+		{
+			Name:      "kubernetes-deployment-provider",
+			Kind:      "provider",
+			Version:   "1.2.3",
+			Platform:  "darwin/arm64",
+			Size:      16792576,
+			SizeHuman: "16.0 MB",
+			Path:      "/cache/plugins/provider-kubernetes-deployment-provider",
+		},
+	}
+	var out strings.Builder
+	err := kvx.View(rows,
+		kvx.WithIO(strings.NewReader(""), &out),
+		kvx.WithNoColor(true),
+		kvx.WithDimensions(100, 24),
+		kvx.WithColumnarMode(tui.ColumnarModeAlways),
+		kvx.WithDisplaySchemaJSON(pluginsListSchemaJSON),
+		kvx.WithColumnHints(pluginListColumnHints),
+		kvx.WithColumnOrder([]string{"name", "kind", "version", "platform", "sizeHuman"}),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "kubernetes-deployment-provider")
+	assert.Contains(t, out.String(), "SIZE")
+	assert.NotContains(t, out.String(), "[0]", "plugins list must not collapse to KV blocks at 100 columns")
 }
 
 func TestRunList_EmptyCache_EmitsEmptyJSON(t *testing.T) {

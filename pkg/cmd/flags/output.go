@@ -238,6 +238,48 @@ func ToKvxOutputOptions(flags *KvxOutputFlags, opts ...kvx.OutputOption) *kvx.Ou
 	return kvxOpts
 }
 
+// ShouldUseKvx reports whether the user requested any kvx-driven output mode
+// (interactive TUI, CEL expression, per-item where filter, or an explicit/non-auto
+// output format). Commands that emit bespoke human prose by default use this
+// predicate to decide when to hand structured data to kvx instead.
+func ShouldUseKvx(f *KvxOutputFlags) bool {
+	if f == nil {
+		return false
+	}
+	return f.Interactive || f.Expression != "" || f.Where != "" || f.FormatExplicit || (f.Output != "" && f.Output != "auto")
+}
+
+// ValidateInteractiveOutputOptions checks whether interactive TUI rendering
+// requires a terminal before a workflow command executes side effects.
+// Formats handled before interactive rendering (quiet, test, text) are allowed.
+func ValidateInteractiveOutputOptions(outputOpts *kvx.OutputOptions) error {
+	if outputOpts == nil || !outputOpts.Interactive {
+		return nil
+	}
+	if outputOpts.Format == kvx.OutputFormatQuiet ||
+		outputOpts.Format == kvx.OutputFormatTest ||
+		outputOpts.Format == kvx.OutputFormatText {
+		return nil
+	}
+	if outputOpts.IOStreams != nil && !kvx.IsTerminal(outputOpts.IOStreams.Out) {
+		return fmt.Errorf("interactive mode requires a terminal; use -o json or -o yaml for piped output")
+	}
+	return nil
+}
+
+// ValidateMutatingOutputOptions checks kvx output preconditions (unsupported
+// -o test format and non-TTY -i/--interactive) before a command performs
+// filesystem, credential-cache, or remote-registry mutations.
+func ValidateMutatingOutputOptions(outputOpts *kvx.OutputOptions) error {
+	if outputOpts == nil {
+		return nil
+	}
+	if outputOpts.Format == kvx.OutputFormatTest {
+		return fmt.Errorf("output format %q is not supported by this command", kvx.OutputFormatTest)
+	}
+	return ValidateInteractiveOutputOptions(outputOpts)
+}
+
 // ToKvxOutputOptionsFromCmd converts flag values to OutputOptions, auto-detecting
 // whether -o was explicitly set by checking cmd.Flags().Changed("output").
 func ToKvxOutputOptionsFromCmd(cmd *cobra.Command, flags *KvxOutputFlags, opts ...kvx.OutputOption) *kvx.OutputOptions {
@@ -246,7 +288,9 @@ func ToKvxOutputOptionsFromCmd(cmd *cobra.Command, flags *KvxOutputFlags, opts .
 }
 
 // NewKvxOutputOptionsFromFlags creates a new OutputOptions from command flags and options.
-// This is a convenience function that combines flag parsing with functional options.
+//
+// Deprecated: Use [ToKvxOutputOptions] or [ToKvxOutputOptionsFromCmd] instead so
+// Where, FormatExplicit, and AppName are preserved.
 func NewKvxOutputOptionsFromFlags(
 	outputFormat string,
 	interactive bool,

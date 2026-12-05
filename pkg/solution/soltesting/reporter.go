@@ -16,14 +16,14 @@ import (
 
 // ResultSummary holds aggregated counts for reporting.
 type ResultSummary struct {
-	Passed       int           `json:"passed"`
-	Failed       int           `json:"failed"`
-	Errors       int           `json:"errors"`
-	Skipped      int           `json:"skipped"`
-	Relaxed      int           `json:"relaxed,omitempty"`
-	Total        int           `json:"total"`
-	Duration     time.Duration `json:"duration"`
-	WallDuration time.Duration `json:"wallDuration,omitempty"`
+	Passed       int           `json:"passed" yaml:"passed"`
+	Failed       int           `json:"failed" yaml:"failed"`
+	Errors       int           `json:"errors" yaml:"errors"`
+	Skipped      int           `json:"skipped" yaml:"skipped"`
+	Relaxed      int           `json:"relaxed,omitempty" yaml:"relaxed,omitempty"`
+	Total        int           `json:"total" yaml:"total"`
+	Duration     time.Duration `json:"duration" yaml:"duration"`
+	WallDuration time.Duration `json:"wallDuration,omitempty" yaml:"wallDuration,omitempty"`
 }
 
 // ElapsedDuration returns WallDuration if set, otherwise falls back to
@@ -86,46 +86,46 @@ func ReportResults(results []TestResult, opts *kvx.OutputOptions, verbose bool, 
 	switch {
 	case kvx.IsQuietFormat(opts.Format):
 		return nil
-	case (opts.Format == kvx.OutputFormatTable || opts.Format == kvx.OutputFormatAuto || opts.Format == "" || opts.Format == kvx.OutputFormatList) && opts.Expression == "":
+	case (opts.Format == kvx.OutputFormatTable || opts.Format == kvx.OutputFormatAuto || opts.Format == "" || opts.Format == kvx.OutputFormatList) && !opts.Interactive && opts.Expression == "":
 		// List format falls back to table for test results since test output
 		// is inherently tabular. When Where filtered the slice, always render
 		// the matching rows instead of assuming live progress displayed them.
 		progressShown := progress != nil && !whereFiltered
 		return reportTable(results, opts.IOStreams.Out, verbose, elapsed, progressShown)
 	default:
-		// JSON / YAML / CEL expression (-e)
+		// JSON / YAML / Tree / Interactive (-i) / CEL expression (-e)
 		return opts.Write(buildReportData(results, elapsed))
 	}
 }
 
 // reportData is the structured output for JSON/YAML.
 type reportData struct {
-	Results []testResultOutput `json:"results"`
-	Summary ResultSummary      `json:"summary"`
+	Results []testResultOutput `json:"results" yaml:"results"`
+	Summary ResultSummary      `json:"summary" yaml:"summary"`
 }
 
 // testResultOutput is the JSON/YAML representation of a single test result.
 type testResultOutput struct {
-	Solution     string            `json:"solution"`
-	Test         string            `json:"test"`
-	Status       Status            `json:"status"`
-	Duration     string            `json:"duration"`
-	Message      string            `json:"message,omitempty"`
-	Stdout       string            `json:"stdout,omitempty"`
-	Stderr       string            `json:"stderr,omitempty"`
-	Assertions   []assertionOutput `json:"assertions,omitempty"`
-	RetryAttempt int               `json:"retryAttempt,omitempty"`
-	SandboxPath  string            `json:"sandboxPath,omitempty"`
-	Relaxed      bool              `json:"relaxed,omitempty"`
-	MaskMatches  map[string]int    `json:"maskMatches,omitempty"`
+	Solution     string            `json:"solution" yaml:"solution"`
+	Test         string            `json:"test" yaml:"test"`
+	Status       Status            `json:"status" yaml:"status"`
+	Duration     string            `json:"duration" yaml:"duration"`
+	Message      string            `json:"message,omitempty" yaml:"message,omitempty"`
+	Stdout       string            `json:"stdout,omitempty" yaml:"stdout,omitempty"`
+	Stderr       string            `json:"stderr,omitempty" yaml:"stderr,omitempty"`
+	Assertions   []assertionOutput `json:"assertions,omitempty" yaml:"assertions,omitempty"`
+	RetryAttempt int               `json:"retryAttempt,omitempty" yaml:"retryAttempt,omitempty"`
+	SandboxPath  string            `json:"sandboxPath,omitempty" yaml:"sandboxPath,omitempty"`
+	Relaxed      bool              `json:"relaxed,omitempty" yaml:"relaxed,omitempty"`
+	MaskMatches  map[string]int    `json:"maskMatches,omitempty" yaml:"maskMatches,omitempty"`
 }
 
 // assertionOutput is the JSON/YAML representation of an assertion result.
 type assertionOutput struct {
-	Type    string `json:"type"`
-	Input   string `json:"input"`
-	Passed  bool   `json:"passed"`
-	Message string `json:"message,omitempty"`
+	Type    string `json:"type" yaml:"type"`
+	Input   string `json:"input" yaml:"input"`
+	Passed  bool   `json:"passed" yaml:"passed"`
+	Message string `json:"message,omitempty" yaml:"message,omitempty"`
 }
 
 func toTestResultOutput(r TestResult) testResultOutput {
@@ -319,16 +319,16 @@ func formatMaskCounts(counts map[string]int) string {
 
 // listEntry holds test information for list display.
 type listEntry struct {
-	Solution string `json:"solution"`
-	Test     string `json:"test"`
-	Command  string `json:"command"`
-	Tags     string `json:"tags"`
-	Skip     string `json:"skip"`
+	Solution string `json:"solution" yaml:"solution"`
+	Test     string `json:"test" yaml:"test"`
+	Command  string `json:"command" yaml:"command"`
+	Tags     string `json:"tags" yaml:"tags"`
+	Skip     string `json:"skip" yaml:"skip"`
 }
 
 // ReportList formats and writes test discovery results.
 func ReportList(solutions []SolutionTests, opts *kvx.OutputOptions, includeBuiltins bool) error {
-	var entries []listEntry
+	entries := make([]listEntry, 0)
 	for _, st := range solutions {
 		if includeBuiltins {
 			builtins := BuiltinTests(st.Config)
@@ -383,7 +383,7 @@ func ReportList(solutions []SolutionTests, opts *kvx.OutputOptions, includeBuilt
 	switch {
 	case kvx.IsQuietFormat(opts.Format):
 		return nil
-	case kvx.IsKvxFormat(opts.Format) && opts.Expression == "":
+	case (opts.Format == kvx.OutputFormatTable || opts.Format == kvx.OutputFormatAuto || opts.Format == "" || opts.Format == kvx.OutputFormatList) && !opts.Interactive && opts.Expression == "":
 		return reportListTable(entries, opts.IOStreams.Out)
 	default:
 		return opts.Write(entries)

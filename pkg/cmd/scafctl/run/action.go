@@ -15,6 +15,7 @@ import (
 
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	cmdflags "github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/fingerprint"
@@ -386,6 +387,10 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		}
 	}
 
+	if err := cmdflags.ValidateInteractiveOutputOptions(cmdflags.ToKvxOutputOptions(&o.KvxOutputFlags, kvx.WithIOStreams(o.IOStreams))); err != nil {
+		return o.exitWithCode(ctx, err, exitcode.InvalidInput)
+	}
+
 	lgr.V(1).Info("running action",
 		"file", o.File,
 		"names", o.Names,
@@ -681,7 +686,8 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 	displayTracker := (&SolutionOptions{sharedResolverOptions: o.sharedResolverOptions}).displayRedactionTracker()
 	var progressCB *ActionProgressCallback
 	var actionProgressCallback action.ProgressCallback
-	if w := writer.FromContext(ctx); w != nil && o.Output != "quiet" {
+	isQuiet := (&SolutionOptions{sharedResolverOptions: o.sharedResolverOptions}).isQuietActionOutput()
+	if w := writer.FromContext(ctx); w != nil && !isQuiet {
 		cbWriter, syncedStreams := synchronizeActionStreams(w, actionStreams)
 		actionStreams = syncedStreams
 		actionCtx = writer.WithWriter(actionCtx, cbWriter)
@@ -743,6 +749,7 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		// An action failed hard. In structured output emit the full action
 		// envelope (status:"failed", per-action error, failedActions) before
 		// returning the non-zero exit so stdout stays parseable.
+		solOpts := &SolutionOptions{sharedResolverOptions: o.sharedResolverOptions}
 		if o.isStructuredOutput() {
 			if writeErr := o.writeActionOutput(ctx, result, executionData); writeErr == nil {
 				if !alreadyPrinted {
@@ -752,7 +759,7 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 				}
 				return exitcode.WithCode(fmt.Errorf("action execution failed: %w", err), exitcode.ActionFailed)
 			}
-		} else {
+		} else if solOpts.shouldRenderActionFailureOutput() {
 			_ = o.writeActionOutput(ctx, result, executionData)
 		}
 		if alreadyPrinted {

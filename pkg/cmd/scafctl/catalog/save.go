@@ -204,7 +204,11 @@ func runSave(ctx context.Context, opts *SaveOptions, outputOpts *kvx.OutputOptio
 	}
 
 	isQuiet := opts.CliParams != nil && opts.CliParams.IsQuiet
-	if !outputOpts.FormatExplicit && !outputOpts.Interactive && outputOpts.Expression == "" && outputOpts.Where == "" {
+	useKvx := flags.ShouldUseKvx(&opts.KvxOutputFlags) ||
+		(outputOpts != nil && (outputOpts.FormatExplicit || outputOpts.Interactive ||
+			outputOpts.Expression != "" || outputOpts.Where != "" ||
+			(outputOpts.Format != "" && outputOpts.Format != kvx.OutputFormatAuto)))
+	if !useKvx {
 		if !isQuiet && w != nil {
 			w.Successf("Saved %s%s to %s (%s)",
 				result.Reference.Name,
@@ -221,11 +225,5 @@ func runSave(ctx context.Context, opts *SaveOptions, outputOpts *kvx.OutputOptio
 // validateSaveOutputOptions rejects unsupported reporting modes before
 // LocalCatalog.SaveWithKinds creates or truncates the destination archive.
 func validateSaveOutputOptions(outputOpts *kvx.OutputOptions) error {
-	if outputOpts.Format == kvx.OutputFormatTest {
-		return fmt.Errorf("output format %q is not supported by this command", kvx.OutputFormatTest)
-	}
-	if outputOpts.Interactive && outputOpts.IOStreams != nil && !kvx.IsTerminal(outputOpts.IOStreams.Out) {
-		return fmt.Errorf("interactive mode requires a terminal; use -o json or -o yaml for piped output")
-	}
-	return nil
+	return flags.ValidateMutatingOutputOptions(outputOpts)
 }

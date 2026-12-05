@@ -302,7 +302,7 @@ func (o *Options) RunGetAuthHandler(ctx context.Context, name string) error {
 		if kvx.IsStructuredFormat(outputOpts.Format) {
 			outputOpts.Interactive = false
 		}
-		if kvx.IsStructuredFormat(outputOpts.Format) || o.Expression != "" || o.Where != "" || kvx.IsQuietFormat(outputOpts.Format) {
+		if flags.ShouldUseKvx(&o.KvxOutputFlags) || kvx.IsStructuredFormat(outputOpts.Format) || kvx.IsQuietFormat(outputOpts.Format) {
 			return outputOpts.Write(detail)
 		}
 		if w := writer.FromContext(ctx); w != nil {
