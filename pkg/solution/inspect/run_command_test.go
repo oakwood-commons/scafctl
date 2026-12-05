@@ -628,7 +628,15 @@ func TestBuildRunCommand_FallbackDefaultsAndRequiredParams(t *testing.T) {
 	assert.True(t, byResolver["parameterAliasWithoutDefault"].Required)
 	assert.Nil(t, byResolver["parameterAliasWithoutDefault"].Default)
 
-	assert.False(t, byResolver["mapModeKeys"].Required)
+	var mapKeys []string
+	for _, p := range info.Parameters {
+		if p.ResolverName == "mapModeKeys" {
+			assert.False(t, p.Required)
+			assert.Empty(t, p.Type)
+			mapKeys = append(mapKeys, p.Name)
+		}
+	}
+	assert.Equal(t, []string{"labelA", "labelB"}, mapKeys)
 	_, hasAllParams := byResolver["allParamsMap"]
 	assert.False(t, hasAllParams, "all: true parameter resolver does not have a named CLI key")
 
@@ -1387,4 +1395,59 @@ func TestBuildUsageCommand(t *testing.T) {
 		"scafctl get solution --usage --all oci://ghcr.io/org/solutions/my-app@1.2.0-beta.1",
 		BuildUsageCommand(catSol, "oci://ghcr.io/org/solutions/my-app:latest", "scafctl", WithPreRelease(true), WithIncludeInternal(true)),
 	)
+}
+
+func TestBuildRunCommand_DisplayNameSensitiveAndEffectiveType(t *testing.T) {
+	t.Parallel()
+
+	sol := &solution.Solution{
+		Metadata: solution.Metadata{Name: "param-meta"},
+		Spec: solution.Spec{
+			Resolvers: map[string]*resolver.Resolver{
+				"apiKey": {
+					DisplayName: "API Key",
+					Sensitive:   true,
+					Example:     "secret-example",
+					Resolve: &resolver.ResolvePhase{
+						With: []resolver.ProviderSource{
+							{
+								Provider: "parameter",
+								Inputs: map[string]*resolver.ValueRef{
+									"key": {Literal: "apiKey"},
+								},
+							},
+						},
+					},
+				},
+				"count": {
+					Resolve: &resolver.ResolvePhase{
+						With: []resolver.ProviderSource{
+							{
+								Provider: "parameter",
+								Inputs: map[string]*resolver.ValueRef{
+									"key":     {Literal: "count"},
+									"type":    {Literal: "int"},
+									"default": {Literal: 3},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	info, err := BuildRunCommand(sol, "solution.yaml", "mycli")
+	require.NoError(t, err)
+	assert.NotContains(t, info.Command, "secret-example")
+	assert.Contains(t, info.Command, "apiKey=<value>")
+
+	byName := make(map[string]ParamInfo, len(info.Parameters))
+	for _, p := range info.Parameters {
+		byName[p.Name] = p
+	}
+	assert.Equal(t, "API Key", byName["apiKey"].DisplayName)
+	assert.True(t, byName["apiKey"].Sensitive)
+	assert.Nil(t, byName["apiKey"].Example)
+	assert.Equal(t, "int", byName["count"].Type)
 }

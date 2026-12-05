@@ -1,0 +1,16 @@
+# UI customization overrides for examples/inspect/ui-schema.yaml:
+#   scafctl get schema -f examples/inspect/ui-schema.yaml --override-file examples/inspect/ui-schema-overrides.yaml -o json
+ui:order:
+  - serviceName
+  - environment
+  - replicas
+  - registryToken
+properties:
+  environment:
+    ui:widget: radio
+    ui:description: Choose the target deployment tier
+    ui:props:
+      inline: true
+  registryToken:
+    ui:widget: password
+    ui:description: Token is masked and never echoed in logs or snapshots

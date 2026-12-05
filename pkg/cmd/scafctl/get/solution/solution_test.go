@@ -25,6 +25,7 @@ import (
 	"github.com/oakwood-commons/kvx/pkg/core"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	appconfig "github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
@@ -1033,19 +1034,19 @@ func TestResolveDirectoryTarget_BareNameNotHijackedByCWDFolder(t *testing.T) {
 	ctx := provider.WithWorkingDirectory(context.Background(), cwd)
 
 	// Bare single-segment name must remain a catalog reference (isDir == false).
-	isDir, absTarget, err := resolveDirectoryTarget(ctx, "my-solution", "")
+	isDir, absTarget, err := cmdutil.ResolveDirectoryTarget(ctx, "my-solution", "")
 	require.NoError(t, err)
 	assert.False(t, isDir, "bare catalog name must not be hijacked by a same-named CWD folder")
 	assert.Empty(t, absTarget)
 
 	// Explicit './my-solution' path IS treated as a directory target.
-	isDirRel, absRel, errRel := resolveDirectoryTarget(ctx, "./my-solution", "")
+	isDirRel, absRel, errRel := cmdutil.ResolveDirectoryTarget(ctx, "./my-solution", "")
 	require.NoError(t, errRel)
 	assert.True(t, isDirRel)
 	assert.Equal(t, filepath.Join(cwd, "my-solution"), absRel)
 
 	// Explicit trailing-slash directory that does not exist returns FileNotFound.
-	_, _, errMissing := resolveDirectoryTarget(ctx, "./missing-dir/", "")
+	_, _, errMissing := cmdutil.ResolveDirectoryTarget(ctx, "./missing-dir/", "")
 	require.Error(t, errMissing)
 	assert.Equal(t, exitcode.FileNotFound, exitcode.GetCode(errMissing))
 }
@@ -1465,7 +1466,7 @@ func TestGetSolution_RegistryURLCatalogScope(t *testing.T) {
 	assert.Contains(t, result.RunCommand, "--catalog "+catalogURL)
 
 	// Unit-check urlFallbackCatalogAliases edge cases directly.
-	aliases := urlFallbackCatalogAliases{}
+	aliases := cmdutil.NewURLFallbackCatalogAliases(nil)
 	reg, ok := aliases.RegistryForAlias("oci://registry.example.com/solutions")
 	assert.True(t, ok)
 	assert.Equal(t, "registry.example.com/solutions", reg)

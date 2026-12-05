@@ -341,7 +341,7 @@ func TestIntegration_CLIGrammar_GetSingularPluralAndFormatting(t *testing.T) {
 	// 'get --help' lists canonical singular subcommands.
 	getHelp, _, getHelpCode := runScafctlWithEnv(t, env, "get", "--help")
 	require.Equal(t, 0, getHelpCode)
-	for _, want := range []string{"auth-handler", "cel", "command", "example", "openapi", "provider", "snapshot", "solution", "template"} {
+	for _, want := range []string{"auth-handler", "cel", "command", "example", "openapi", "provider", "schema", "snapshot", "solution", "template"} {
 		assert.Contains(t, getHelp, "\n  "+want+" ")
 	}
 	assert.NotContains(t, getHelp, "\n  commands ")
@@ -376,6 +376,8 @@ func TestIntegration_CLIGrammar_GetSingularPluralAndFormatting(t *testing.T) {
 		{"get", "solutions", "-o", "json"},
 		{"get", "snapshot", snapFile, "-o", "json"},
 		{"get", "snapshots", snapFile, "-o", "json"},
+		{"get", "schema", "-f", solFile, "-o", "json"},
+		{"get", "schemas", "-f", solFile, "-o", "json"},
 		{"get", "cel", "function", "-o", "json"},
 		{"get", "cel", "functions", "-o", "json"},
 		{"get", "template", "function", "-o", "json"},
