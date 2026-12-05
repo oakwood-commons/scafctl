@@ -1305,3 +1305,129 @@ properties:
 		assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
 	}
 }
+
+func TestFromSolution_MapModeKeysExpandedWithoutAggregateObjectType(t *testing.T) {
+	t.Parallel()
+
+	// Verify the committed parameters example expands featureBag's map-mode keys
+	// (tier, region, cluster) while preserving region's dedicated scalar metadata.
+	exampleBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "examples", "resolvers", "parameters.yaml"))
+	require.NoError(t, err)
+
+	var exampleSol solution.Solution
+	require.NoError(t, exampleSol.FromYAML(exampleBytes))
+
+	doc, err := formschema.FromSolution(t.Context(), &exampleSol)
+	require.NoError(t, err)
+	props := doc["properties"].(map[string]any)
+	assert.Contains(t, props, "tier")
+	assert.Contains(t, props, "region")
+	assert.Contains(t, props, "cluster")
+	assert.NotContains(t, props, "featureBag")
+
+	regionProp := props["region"].(map[string]any)
+	assert.Equal(t, "string", regionProp["type"])
+	assert.Equal(t, "Deployment region from CLI or dynamic fallback chain", regionProp["description"])
+
+	// Even when a map-mode resolver declares type: object and map-level validation,
+	// its expanded individual keys must not inherit type: object or map constraints.
+	const mapTypedYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: map-typed-params
+  version: 1.0.0
+spec:
+  resolvers:
+    featureBag:
+      displayName: Feature Bag
+      description: Aggregate map of optional feature flags
+      type: object
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              keys: [tier, region, cluster]
+              as: map
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "size(__self) >= 1"
+`
+	var typedSol solution.Solution
+	require.NoError(t, typedSol.FromYAML([]byte(mapTypedYAML)))
+
+	typedDoc, err := formschema.FromSolution(t.Context(), &typedSol)
+	require.NoError(t, err)
+	typedProps := typedDoc["properties"].(map[string]any)
+	assert.Len(t, typedProps, 3)
+	for _, key := range []string{"tier", "region", "cluster"} {
+		prop, ok := typedProps[key].(map[string]any)
+		require.True(t, ok, "expected property %q", key)
+		assert.Equal(t, "string", prop["type"])
+		assert.NotContains(t, prop, "title")
+		assert.NotContains(t, prop, "description")
+		assert.NotContains(t, prop, "minLength")
+		assert.NotContains(t, prop, "minProperties")
+	}
+	assert.NotContains(t, typedDoc, "required")
+}
+
+func TestFromSolution_MutuallyExclusiveConditionalResolversSkipUnconditionalConstraints(t *testing.T) {
+	t.Parallel()
+
+	const solYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: conditional-validation
+  version: 1.0.0
+spec:
+  resolvers:
+    env:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+              default: dev
+    devTarget:
+      type: string
+      when:
+        expr: "_.env == 'dev'"
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: target
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              match: "^dev-[a-z]+$"
+    prodTarget:
+      type: string
+      when:
+        expr: "_.env == 'prod'"
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: target
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              match: "^prod-[a-z]+$"
+`
+	var sol solution.Solution
+	require.NoError(t, sol.FromYAML([]byte(solYAML)))
+
+	doc, err := formschema.FromSolution(t.Context(), &sol)
+	require.NoError(t, err)
+	props := doc["properties"].(map[string]any)
+	targetProp := props["target"].(map[string]any)
+	assert.Equal(t, "string", targetProp["type"])
+	assert.NotContains(t, targetProp, "pattern")
+	assert.NotContains(t, targetProp, "allOf")
+}

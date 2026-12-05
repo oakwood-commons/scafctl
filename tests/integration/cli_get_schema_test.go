@@ -227,3 +227,35 @@ properties:
 	assert.Equal(t, exitcode.InvalidInput, code)
 	assert.Contains(t, stderr, "scafctl get schema orchestrator-service")
 }
+
+func TestIntegration_GetSchema_CommittedExample(t *testing.T) {
+	t.Parallel()
+
+	env := isolatedCatalogEnv(t)
+	projectRoot := findProjectRoot()
+	exampleFile := filepath.Join(projectRoot, "examples", "inspect", "ui-schema.yaml")
+	overridesFile := filepath.Join(projectRoot, "examples", "inspect", "ui-schema-overrides.yaml")
+
+	// Execute default workflow directly against the committed example.
+	provOut, stderr, code := runScafctlWithEnv(t, env, "run", "solution", "-f", exampleFile,
+		"-r", "serviceName=billing-api", "-r", "environment=staging", "-r", "replicas=3", "-r", "registryToken=tok-123")
+	require.Equal(t, exitcode.Success, code, "run solution on ui-schema example failed: %s", stderr)
+	assert.Contains(t, provOut, "Provisioning billing-api in staging (3 replicas, auth=true)")
+
+	// Execute the scoped explicit deploy entrypoint directly against the committed example.
+	deployOut, stderr, code := runScafctlWithEnv(t, env, "run", "action", "deploy", "-f", exampleFile,
+		"-r", "serviceName=billing-api", "-r", "rolloutStrategy=blue-green")
+	require.Equal(t, exitcode.Success, code, "run action deploy on ui-schema example failed: %s", stderr)
+	assert.Contains(t, deployOut, "Deploying billing-api using blue-green strategy")
+
+	// Verify get schema + overrides against the committed example files.
+	schemaOut, stderr, code := runScafctlWithEnv(t, env, "get", "schema", "-f", exampleFile, "--override-file", overridesFile, "-o", "json")
+	require.Equal(t, exitcode.Success, code, "get schema on ui-schema example failed: %s", stderr)
+	var schemaDoc map[string]any
+	require.NoError(t, json.Unmarshal([]byte(schemaOut), &schemaDoc))
+	assert.Equal(t, "Service Provisioner", schemaDoc["title"])
+	props := schemaDoc["properties"].(map[string]any)
+	assert.Contains(t, props, "serviceName")
+	assert.Contains(t, props, "registryToken")
+	assert.NotContains(t, props, "rolloutStrategy")
+}

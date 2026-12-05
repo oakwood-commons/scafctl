@@ -628,7 +628,15 @@ func TestBuildRunCommand_FallbackDefaultsAndRequiredParams(t *testing.T) {
 	assert.True(t, byResolver["parameterAliasWithoutDefault"].Required)
 	assert.Nil(t, byResolver["parameterAliasWithoutDefault"].Default)
 
-	assert.False(t, byResolver["mapModeKeys"].Required)
+	var mapKeys []string
+	for _, p := range info.Parameters {
+		if p.ResolverName == "mapModeKeys" {
+			assert.False(t, p.Required)
+			assert.Empty(t, p.Type)
+			mapKeys = append(mapKeys, p.Name)
+		}
+	}
+	assert.Equal(t, []string{"labelA", "labelB"}, mapKeys)
 	_, hasAllParams := byResolver["allParamsMap"]
 	assert.False(t, hasAllParams, "all: true parameter resolver does not have a named CLI key")
 

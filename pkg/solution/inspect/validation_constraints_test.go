@@ -45,6 +45,48 @@ func TestExtractResolverValidation(t *testing.T) {
 			},
 		},
 		{
+			name: "conditional resolver-level when is skipped",
+			rslvr: &resolver.Resolver{
+				Type: "string",
+				When: dynCond,
+				Validate: &resolver.ValidatePhase{
+					With: []resolver.ProviderValidation{
+						{
+							Provider: "validation",
+							Inputs: map[string]*resolver.ValueRef{
+								"match": {Literal: "^prod-[a-z]+$"},
+							},
+						},
+					},
+				},
+			},
+			check: func(t *testing.T, got *ParamValidation) {
+				assert.Nil(t, got)
+			},
+		},
+		{
+			name: "conditional resolve phase when is skipped",
+			rslvr: &resolver.Resolver{
+				Type: "string",
+				Resolve: &resolver.ResolvePhase{
+					When: dynCond,
+				},
+				Validate: &resolver.ValidatePhase{
+					With: []resolver.ProviderValidation{
+						{
+							Provider: "validation",
+							Inputs: map[string]*resolver.ValueRef{
+								"match": {Literal: "^dev-[a-z]+$"},
+							},
+						},
+					},
+				},
+			},
+			check: func(t *testing.T, got *ParamValidation) {
+				assert.Nil(t, got)
+			},
+		},
+		{
 			name: "conditional validate phase is skipped",
 			rslvr: &resolver.Resolver{
 				Type: "string",

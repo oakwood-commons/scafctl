@@ -156,6 +156,11 @@ type ParamInfo struct {
 	// Sensitive indicates the parameter holds secret/credential material and
 	// must be masked in interactive forms and never echoed as defaults/examples.
 	Sensitive bool `json:"sensitive,omitempty" yaml:"sensitive,omitempty" doc:"Whether parameter value is sensitive and should be masked in UIs and logs"`
+
+	// mapMode reports that this entry was expanded from a map-mode parameter
+	// selector (keys + as: map), so resolver-level aggregate type, validation,
+	// and allowed values do not apply to the individual key.
+	mapMode bool
 }
 
 // BuildRunCommand analyzes a solution and returns the exact CLI command to run it,
@@ -220,14 +225,36 @@ func BuildRunCommand(sol *solution.Solution, path, binaryName string, opts ...Ru
 					continue
 				}
 				inputs := firstStep.Inputs
+				stepKeys, _ := parameterStepKeys(context.Background(), inputs, name, definedResolvers)
+				_, resSensitive := sensitiveResolvers[name]
+				if ParameterStepIsMapMode(firstStep) {
+					seenKeys := make(map[string]struct{}, len(stepKeys))
+					for _, key := range stepKeys {
+						if key == "" {
+							continue
+						}
+						if _, dup := seenKeys[key]; dup {
+							continue
+						}
+						seenKeys[key] = struct{}{}
+						_, keySensitive := sensitiveKeys[key]
+						parameters = append(parameters, ParamInfo{
+							Name:         key,
+							ResolverName: name,
+							Required:     false,
+							Sensitive:    rslvr.Sensitive || keySensitive || resSensitive,
+							mapMode:      true,
+						})
+					}
+					continue
+				}
 				cliKey := parameterCLIKey(inputs, name)
-				if stepKeys, _ := parameterStepKeys(context.Background(), inputs, name, definedResolvers); len(stepKeys) > 0 {
+				if len(stepKeys) > 0 {
 					cliKey = stepKeys[0]
 				}
 				_, keySensitive := sensitiveKeys[cliKey]
-				_, resSensitive := sensitiveResolvers[name]
 				isSensitive := rslvr.Sensitive || keySensitive || resSensitive
-				hasInputDefault := (inputs != nil && inputs["default"] != nil) || ParameterStepIsMapMode(firstStep)
+				hasInputDefault := inputs != nil && inputs["default"] != nil
 				hasFallback := hasGuaranteedFallback(steps)
 				def := resolverDefaultValue(steps)
 				ex := rslvr.Example

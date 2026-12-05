@@ -223,6 +223,12 @@ func extractResolverValidationForSensitivity(ctx context.Context, rslvr *resolve
 	if rslvr == nil || rslvr.Validate == nil || len(rslvr.Validate.With) == 0 {
 		return nil
 	}
+	if !isUnconditionalCondition(rslvr.When) {
+		return nil
+	}
+	if rslvr.Resolve != nil && !isUnconditionalCondition(rslvr.Resolve.When) {
+		return nil
+	}
 	if resolverHasActiveTransform(rslvr) {
 		return nil
 	}

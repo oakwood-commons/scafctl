@@ -257,14 +257,19 @@ func BuildUsage(ctx context.Context, sol *solution.Solution, path, binaryName st
 
 	sensitiveKeys, sensitiveResolvers := collectSensitiveParameters(ctx, sol)
 
-	// Map resolver name -> CLI parameter key so allowed values (discovered by
-	// resolver name) attach to the right parameter and commands use the right
-	// `-r <key>=`.
+	// Map resolver name -> CLI parameter key(s). Scalar parameters map 1:1 for
+	// actionCommand equality suggestions, while resolverToKeys preserves every
+	// expanded map-mode key for action-scoped parameter summaries.
 	resolverToKey := make(map[string]string, len(runInfo.Parameters))
+	resolverToKeys := make(map[string][]string, len(runInfo.Parameters))
 	for _, p := range runInfo.Parameters {
-		if p.ResolverName != "" {
+		if p.ResolverName == "" {
+			continue
+		}
+		if !p.mapMode {
 			resolverToKey[p.ResolverName] = p.Name
 		}
+		resolverToKeys[p.ResolverName] = append(resolverToKeys[p.ResolverName], p.Name)
 	}
 
 	lookup := cfg.lookup
@@ -333,7 +338,7 @@ func BuildUsage(ctx context.Context, sol *solution.Solution, path, binaryName st
 	}
 
 	info.Params = buildParamUsage(ctx, sol, visibleParams, allowed, sensitiveKeys, sensitiveResolvers)
-	info.Actions = buildActionUsage(ctx, sol, runInfo.BaseCommand, runInfo.actionSource, binaryName, resolverToKey, sensitiveKeys, sensitiveResolvers, lookup, cfg.includeInternal)
+	info.Actions = buildActionUsage(ctx, sol, runInfo.BaseCommand, runInfo.actionSource, binaryName, resolverToKey, resolverToKeys, sensitiveKeys, sensitiveResolvers, lookup, cfg.includeInternal)
 
 	return info, nil
 }
@@ -502,11 +507,11 @@ func buildParamUsage(
 		if isSensitive {
 			def = nil
 			ex = nil
-		} else if !resolverHasActiveTransform(rslvr) {
+		} else if !p.mapMode && !resolverHasActiveTransform(rslvr) {
 			allowed = allowedByResolver[p.ResolverName]
 		}
 		var validation *ParamValidation
-		if rslvr != nil {
+		if rslvr != nil && !p.mapMode {
 			validation = extractResolverValidationForSensitivity(ctx, rslvr, isSensitive)
 		}
 		out = append(out, ParamUsage{
@@ -536,6 +541,7 @@ func buildActionUsage(
 	sol *solution.Solution,
 	base, actionSource, binaryName string,
 	resolverToKey map[string]string,
+	resolverToKeys map[string][]string,
 	sensitiveKeys, sensitiveResolvers map[string]struct{},
 	lookup resolver.DescriptorLookup,
 	includeInternal bool,
@@ -563,7 +569,7 @@ func buildActionUsage(
 			Default:     isDefault,
 			Internal:    act.Internal,
 			Command:     actionCommand(ctx, sol, binaryName, base, actionSource, name, act, resolverToKey, sensitiveKeys, sensitiveResolvers, includeInternal),
-			Parameters:  actionScopedParameterNames(sol, name, resolverToKey, lookup),
+			Parameters:  actionScopedParameterNames(sol, name, resolverToKeys, lookup),
 		})
 	}
 	return out
@@ -572,10 +578,10 @@ func buildActionUsage(
 func actionScopedParameterNames(
 	sol *solution.Solution,
 	actionName string,
-	resolverToKey map[string]string,
+	resolverToKeys map[string][]string,
 	lookup resolver.DescriptorLookup,
 ) []string {
-	if len(resolverToKey) == 0 || sol == nil || sol.Spec.Workflow == nil {
+	if len(resolverToKeys) == 0 || sol == nil || sol.Spec.Workflow == nil {
 		return nil
 	}
 	filteredWf, err := action.FilterWorkflowActions(sol.Spec.Workflow, []string{actionName})
@@ -597,7 +603,10 @@ func actionScopedParameterNames(
 		if r == nil {
 			continue
 		}
-		if key, ok := resolverToKey[r.Name]; ok && key != "" {
+		for _, key := range resolverToKeys[r.Name] {
+			if key == "" {
+				continue
+			}
 			if _, dup := seen[key]; !dup {
 				seen[key] = struct{}{}
 				keys = append(keys, key)
