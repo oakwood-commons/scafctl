@@ -252,11 +252,11 @@ func CommandLogin(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 	return cmd
 }
 
-// renderLoginResult writes the login result through kvx when requested or as a
-// human summary by default.
 //go:embed login_schema.json
 var kubeLoginSchemaJSON []byte
 
+// renderLoginResult writes the login result through kvx when requested or as a
+// human summary by default.
 func renderLoginResult(ctx context.Context, noColor bool, ioStreams *terminal.IOStreams, outputFlags *flags.KvxOutputFlags, w *writer.Writer, res *kubelogin.Result) error {
 	row := map[string]any{
 		"context":          res.ContextName,
