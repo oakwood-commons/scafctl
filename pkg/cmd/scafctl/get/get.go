@@ -16,6 +16,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/get/gotmplfunction"
 	getopenapi "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/get/openapi"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/get/provider"
+	getschema "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/get/schema"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/get/snapshot"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/get/solution"
 	gettemplate "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/get/template"
@@ -38,7 +39,7 @@ func CommandGet(cliParams *settings.Run, ioStreams *terminal.IOStreams, path str
 			plural resource names are accepted across subcommands. With a name,
 			directory ('.'), or -f/--file, it shows full details for that
 			instance (e.g. 'get solution my-app', 'get solution .',
-			'get solution --usage').
+			'get solution --usage', 'get schema -f solution.yaml').
 
 			See also:
 			  explain <kind>  Schema of a resource kind (valid fields and types)
@@ -52,6 +53,7 @@ func CommandGet(cliParams *settings.Run, ioStreams *terminal.IOStreams, path str
 	cCmd.AddCommand(snapshot.CommandSnapshot(cliParams, ioStreams, subPath))
 	cCmd.AddCommand(getexamples.CommandExamples(cliParams, ioStreams, subPath))
 	cCmd.AddCommand(getopenapi.CommandOpenAPI(cliParams, ioStreams, subPath))
+	cCmd.AddCommand(getschema.CommandSchema(cliParams, ioStreams, subPath))
 	cCmd.AddCommand(cel.CommandCel(cliParams, ioStreams, subPath))
 	cCmd.AddCommand(gettemplate.CommandTemplate(cliParams, ioStreams, subPath))
 	cCmd.AddCommand(celfunction.CommandCelFunctionDeprecated(cliParams, ioStreams, subPath))

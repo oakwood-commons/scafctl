@@ -29,7 +29,7 @@ scafctl <verb> <kind> [name[@version]] [key=value...] [flags]
 | `run resolver` | Implemented | Resolver-only execution for debugging and inspection (`-s/--solution` for catalog/remote/URL, `-a/--action` scope, `--show-execution`, `--graph`, `--snapshot`) |
 | `run provider` | Implemented | Executes a single provider directly for isolated testing and debugging |
 | `render` / `render solution` | Implemented | Renders executor-ready action graphs (`render` without subcommand runs `render solution` directly), `--action-graph`, `--effective` post-compose YAML, or `--snapshot --snapshot-file` |
-| `get solution/provider/auth-handler/example/openapi/snapshot/cel/template/command` | Implemented | Lists resources or inspects an instance in detail (`get solution .`, `get solution --usage`, `get auth-handler`, `get example`, `get openapi`); both singular and plural forms resolve |
+| `get solution/provider/auth-handler/example/openapi/schema/snapshot/cel/template/command` | Implemented | Lists resources or inspects an instance in detail (`get solution .`, `get solution --usage`, `get auth-handler`, `get example`, `get openapi`, `get schema`); both singular and plural forms resolve |
 | `explain <kind>` | Implemented | Schema documentation for resource kinds (`solution`, `provider`, `action`, `resolver`, `workflow`, `spec`, `valueref`, `tokenref`, etc.) |
 | `diff solution/bundle/snapshot` | Implemented | Structural comparison of solutions, bundled solution versions, or execution snapshots |
 | `package solution/plugin` | Implemented | Packages solutions or multi-platform plugins into the local OCI catalog (`build` alias retained) |
@@ -635,7 +635,7 @@ Run `scafctl options` to list all global flags inherited by every command:
 
 ### Common Per-Command Flag Conventions
 
-- **`-o` / `--output` (format) vs. `--output-file` (path)**: Across all commands, `-o` / `--output` is reserved exclusively for selecting the **data format** (`auto`, `table`, `json`, `yaml`, `quiet`, etc.) while `--output-file` (no `-o` shorthand) writes output to a **file path** instead of stdout (`render`, `render solution`, `new solution`, `catalog save`, `secrets export`, `get openapi`).
+- **`-o` / `--output` (format) vs. `--output-file` (path)**: Across all commands, `-o` / `--output` is reserved exclusively for selecting the **data format** (`auto`, `table`, `json`, `yaml`, `quiet`, etc.) while `--output-file` (no `-o` shorthand) writes output to a **file path** instead of stdout (`render`, `render solution`, `new solution`, `catalog save`, `secrets export`, `get openapi`, `get schema`).
 - **`-f` / `--file` vs. `--force` vs. `-y` / `--yes`**: `-f` is reserved exclusively for `--file` across all commands; `-y` / `--yes` skips interactive confirmation prompts on destructive commands (`--quiet` never auto-confirms); and long-only `--force` (`--force-refresh`) is reserved strictly for overriding safety locks or overwriting existing targets.
 - **`-i` / `--interactive` and `-e` / `-w` filtering**: `kvx`-backed commands support `-i` for interactive TUI browsing, `-e` / `--expression` for CEL projection over `_`, and `-w` / `--where` for per-item boolean filtering.
 - **`-c` / `--catalog`**: Per-command flag on `run`, `render`, `get solution`, `validate resolver`, and `catalog` commands targeting a configured catalog name or OCI registry URL.
@@ -1016,7 +1016,7 @@ scafctl lsp --stdio
 scafctl lsp document-selectors -o json
 ~~~
 
-### REST API Server (`serve`) and OpenAPI Export (`get openapi`)
+### REST API Server (`serve`), OpenAPI Export (`get openapi`), and Parameter UI Schema (`get schema`)
 
 ~~~bash
 # Start the REST API server (chi + Huma OpenAPI)
@@ -1025,6 +1025,11 @@ scafctl serve --port 9090
 
 # Export the OpenAPI specification without starting the server
 scafctl get openapi -o yaml --output-file openapi.yaml
+
+# Generate Draft 2020-12 JSON Schema for a solution's user-facing parameters
+scafctl get schema -f ./solution.yaml -o json
+scafctl get schema -f ./solution.yaml --action deploy -o json
+scafctl get schema -f ./solution.yaml --override-file ./overrides.yaml --output-file ./params.schema.json
 ~~~
 
 ---
@@ -1097,6 +1102,7 @@ scafctl run solution --help
 | `scafctl get command` | get | command |
 | `scafctl get example` | get | example |
 | `scafctl get openapi` | get | openapi |
+| `scafctl get schema` | get | schema |
 | `scafctl get snapshot` | get | snapshot |
 | `scafctl explain <kind>` | explain | `<kind>` |
 | `scafctl package solution` | package | solution |

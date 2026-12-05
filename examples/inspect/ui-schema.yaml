@@ -1,0 +1,118 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+# Demonstrates parameter UI JSON Schema generation:
+#   scafctl get schema -f examples/inspect/ui-schema.yaml
+#   scafctl get schema -f examples/inspect/ui-schema.yaml -o json
+#   scafctl get schema -f examples/inspect/ui-schema.yaml --action deploy -o json
+#   scafctl get schema -f examples/inspect/ui-schema.yaml --override-file examples/inspect/ui-schema-overrides.yaml -o json
+
+metadata:
+  name: service-provisioner
+  displayName: Service Provisioner
+  version: 1.0.0
+  category: inspect
+  description: Provision and deploy a managed service with UI schema generation.
+  tags: [schema, ui, parameters]
+  usage:
+    synopsis: Self-service workflow for provisioning and deploying a backend service
+
+spec:
+  resolvers:
+    serviceName:
+      displayName: Service Name
+      description: Lowercase DNS-compatible service identifier
+      type: string
+      example: billing-api
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: serviceName
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              match: "^[a-z][a-z0-9-]{2,62}$"
+              message: "Service name must be 3-63 lowercase alphanumeric characters or hyphens"
+
+    environment:
+      displayName: Environment
+      description: Target deployment environment
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: environment
+              default: dev
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: '__self in ["dev", "staging", "prod"]'
+              message: "Environment must be dev, staging, or prod"
+
+    replicas:
+      displayName: Replicas
+      description: Desired pod replica count
+      type: int
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: replicas
+              default: 2
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "__self >= 1 && __self <= 10"
+              message: "Replicas must be between 1 and 10"
+
+    registryToken:
+      displayName: Registry Token
+      description: Credentials used to pull container images
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: registryToken
+
+    rolloutStrategy:
+      displayName: Rollout Strategy
+      description: Deployment rollout strategy for explicit deploy action
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: rolloutStrategy
+              default: canary
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: '__self in ["canary", "rolling", "blue-green"]'
+
+  workflow:
+    actions:
+      provision:
+        description: Provision service namespace and baseline configuration
+        provider: message
+        inputs:
+          message:
+            expr: "'Provisioning ' + _.serviceName + ' in ' + _.environment + ' (' + string(_.replicas) + ' replicas, auth=' + string(size(_.registryToken) > 0) + ')'"
+          type: info
+
+      deploy:
+        alias: d
+        description: Roll out a new workload revision
+        explicit: true
+        provider: message
+        inputs:
+          message:
+            expr: "'Deploying ' + _.serviceName + ' using ' + _.rolloutStrategy + ' strategy'"
+          type: info

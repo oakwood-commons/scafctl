@@ -283,7 +283,7 @@ via the object-vs-subsystem test. Illustrative, not a commitment to build.
 | Live-follow output | Flag, not a verb: `-w`/`--watch` on operation verbs | `kubectl get -w` |
 | Plugins search (#535) | Lane 2: `plugins search` | `brew search` |
 | MCP inspector (#419) | Lane 2: `mcp tools` / `mcp call` / `mcp ping` | -- |
-| Schema/UI generation (#243) | Lane 1: `get schema` / `generate schema` | -- |
+| Schema/UI generation (#243) | Lane 1: `get schema` | -- |
 
 **Open question -- `pipeline` (#60):** catalog-regression testing does not fit
 cleanly. Options: a `test` sub-verb (`test catalog`), a Lane 2 subsystem

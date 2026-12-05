@@ -210,36 +210,51 @@ func isScalarValue(v any) bool {
 	}
 }
 
+// IsPlainScalarOrSlice reports whether v renders as bare plain-text lines in
+// WriteKvxResult (a scalar value or a non-byte slice/array whose elements are
+// all scalars). Empty interface slices qualify only when allowEmptyInterfaceSlice
+// is true.
+func IsPlainScalarOrSlice(v any, allowEmptyInterfaceSlice bool) bool {
+	if isScalarValue(v) {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return false
+		}
+		rv = rv.Elem()
+	}
+	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
+		return false
+	}
+	// Byte slices are raw buffers, not scalar lists.
+	if rv.Type().Elem().Kind() == reflect.Uint8 {
+		return false
+	}
+	if rv.Len() == 0 {
+		elemKind := rv.Type().Elem().Kind()
+		return isScalarKind(elemKind) || (allowEmptyInterfaceSlice && elemKind == reflect.Interface)
+	}
+	for i := range rv.Len() {
+		if !isScalarValue(rv.Index(i).Interface()) {
+			return false
+		}
+	}
+	return true
+}
+
 func writePlainScalars(out io.Writer, v any, allowEmptyInterfaceSlice bool) (bool, error) {
+	if !IsPlainScalarOrSlice(v, allowEmptyInterfaceSlice) {
+		return false, nil
+	}
 	if isScalarValue(v) {
 		_, err := fmt.Fprintln(out, v)
 		return true, err
 	}
 	rv := reflect.ValueOf(v)
 	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
-		if rv.IsNil() {
-			return false, nil
-		}
 		rv = rv.Elem()
-	}
-	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
-		return false, nil
-	}
-	// Byte slices are raw buffers, not scalar lists.
-	if rv.Type().Elem().Kind() == reflect.Uint8 {
-		return false, nil
-	}
-	if rv.Len() == 0 {
-		elemKind := rv.Type().Elem().Kind()
-		if isScalarKind(elemKind) || (allowEmptyInterfaceSlice && elemKind == reflect.Interface) {
-			return true, nil
-		}
-		return false, nil
-	}
-	for i := range rv.Len() {
-		if !isScalarValue(rv.Index(i).Interface()) {
-			return false, nil
-		}
 	}
 	for i := range rv.Len() {
 		if _, err := fmt.Fprintln(out, rv.Index(i).Interface()); err != nil {

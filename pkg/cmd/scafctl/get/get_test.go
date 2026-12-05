@@ -35,7 +35,7 @@ func TestCommandGet(t *testing.T) {
 			visibleNames = append(visibleNames, c.Name())
 		}
 	}
-	for _, want := range []string{"auth-handler", "provider", "solution", "snapshot", "example", "openapi", "cel", "template", "command"} {
+	for _, want := range []string{"auth-handler", "provider", "solution", "snapshot", "example", "openapi", "schema", "cel", "template", "command"} {
 		assert.Contains(t, visibleNames, want, "get should expose canonical singular %q subcommand", want)
 	}
 	for _, wantDeprecated := range []string{"cel-functions", "go-template-functions"} {
@@ -55,6 +55,8 @@ func TestCommandGet(t *testing.T) {
 		{"ex"},
 		{"openapi"},
 		{"openapis"},
+		{"schema"},
+		{"schemas"},
 		{"provider"},
 		{"providers"},
 		{"snapshot"},

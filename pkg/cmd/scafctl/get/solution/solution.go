@@ -7,12 +7,12 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
@@ -180,7 +180,7 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, pat
 					return exitcode.WithCode(source.ErrFileAndPositional, exitcode.InvalidInput)
 				}
 
-				isDir, absTarget, dirErr := resolveDirectoryTarget(ctx, args[0], options.Catalog)
+				isDir, absTarget, dirErr := cmdutil.ResolveDirectoryTarget(ctx, args[0], options.Catalog)
 				if dirErr != nil {
 					if w != nil {
 						w.Errorf("%v", dirErr)
@@ -223,34 +223,6 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, pat
 	flags.AddKvxOutputFlagsToStruct(cCmd, &options.KvxOutputFlags)
 
 	return cCmd
-}
-
-// resolveDirectoryTarget checks whether positional arg syntactically classifies
-// as a local filesystem path ('.', '..', './dir', '/abs/dir', 'sub/dir', 'dir/')
-// and resolves to an existing directory on disk. Bare single-segment names
-// classify as KindBareName and are never hijacked by same-named CWD folders.
-func resolveDirectoryTarget(ctx context.Context, arg, catalogFlag string) (bool, string, error) {
-	c, classifyErr := source.Classify(arg)
-	if classifyErr == nil && c.Kind == source.KindLocalFile {
-		isExplicitDir := arg == "." || arg == ".." || strings.HasSuffix(arg, "/") || strings.HasSuffix(arg, "\\")
-		absTarget, absErr := provider.AbsFromContext(ctx, arg)
-		switch {
-		case absErr != nil && isExplicitDir:
-			return false, "", absErr
-		case absErr == nil:
-			info, statErr := os.Stat(absTarget)
-			switch {
-			case statErr != nil && isExplicitDir:
-				return false, "", exitcode.WithCode(statErr, exitcode.FileNotFound)
-			case statErr == nil && info.IsDir():
-				if catalogFlag != "" {
-					return false, "", fmt.Errorf("--catalog cannot be used with local directory target %q", arg)
-				}
-				return true, absTarget, nil
-			}
-		}
-	}
-	return false, "", nil
 }
 
 // binaryName returns the configured embedder binary name or the default CLI name.
@@ -393,7 +365,7 @@ func (o *CmdOptionsVersion) selectSource(ctx context.Context) (load.Loader, sour
 	routerOpts := load.CLIRouterOptions(o.stdin(), o.NoCache, settings.DiscoveryModeDefault)
 	if o.Catalog != "" && catalog.LooksLikeCatalogURL(o.Catalog) {
 		routerOpts = append(routerOpts, load.WithCatalog(
-			urlFallbackCatalogAliases{base: catalogindex.FromContext(ctx)},
+			cmdutil.NewURLFallbackCatalogAliases(catalogindex.FromContext(ctx)),
 			load.SolutionFetcherFromContext(ctx, lgr, load.WithOnDemandRemotes()),
 		))
 	}
@@ -405,41 +377,6 @@ func (o *CmdOptionsVersion) selectSource(ctx context.Context) (load.Loader, sour
 		return nil, source.Classification{}, err
 	}
 	return router.SelectionLoader(sel), sel.Source, nil
-}
-
-// urlFallbackCatalogAliases delegates to configured catalog aliases first and
-// falls back to parsing registry URLs (such as oci://host/repo or host/repo)
-// into canonical remote catalog identifiers when --catalog specifies a URL.
-type urlFallbackCatalogAliases struct {
-	base load.CatalogAliases
-}
-
-func (a urlFallbackCatalogAliases) AliasForRegistry(registry string) (string, bool) {
-	if a.base != nil {
-		return a.base.AliasForRegistry(registry)
-	}
-	return "", false
-}
-
-func (a urlFallbackCatalogAliases) RegistryForAlias(alias string) (string, bool) {
-	if a.base != nil {
-		if reg, ok := a.base.RegistryForAlias(alias); ok {
-			return reg, true
-		}
-	}
-	if strings.Contains(alias, "://") &&
-		!strings.HasPrefix(alias, "oci://") &&
-		!strings.HasPrefix(alias, "https://") &&
-		!strings.HasPrefix(alias, "http://") {
-		return "", false
-	}
-	if catalog.LooksLikeCatalogURL(alias) {
-		registry, repository := catalog.ParseCatalogURL(alias)
-		if registry != "" {
-			return catalog.CanonicalRemoteCatalogID(registry, repository), true
-		}
-	}
-	return "", false
 }
 
 // Result is the structured detail output for 'get solution <target>'.

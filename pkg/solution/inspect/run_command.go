@@ -140,6 +140,7 @@ type ParamInfo struct {
 	ResolverName string `json:"resolverName,omitempty" yaml:"resolverName,omitempty" doc:"Resolver name (as referenced by _.<name> in expressions)" maxLength:"256"`
 
 	Type        string `json:"type,omitempty" yaml:"type,omitempty" doc:"Parameter type" maxLength:"64" example:"string"`
+	DisplayName string `json:"displayName,omitempty" yaml:"displayName,omitempty" doc:"Human-readable display name" maxLength:"80" example:"Project Name" pattern:"^[\\s\\S]*$" patternDescription:"Free-form display title"`
 	Description string `json:"description,omitempty" yaml:"description,omitempty" doc:"Parameter description" maxLength:"512" example:"Name of the project to create"`
 	Example     any    `json:"example,omitempty" yaml:"example,omitempty" doc:"Example value"`
 
@@ -151,6 +152,10 @@ type ParamInfo struct {
 	// Required is true when the parameter has no default value and must be
 	// supplied by the user.
 	Required bool `json:"required,omitempty" yaml:"required,omitempty" doc:"Whether the parameter must be supplied"`
+
+	// Sensitive indicates the parameter holds secret/credential material and
+	// must be masked in interactive forms and never echoed as defaults/examples.
+	Sensitive bool `json:"sensitive,omitempty" yaml:"sensitive,omitempty" doc:"Whether parameter value is sensitive and should be masked in UIs and logs"`
 }
 
 // BuildRunCommand analyzes a solution and returns the exact CLI command to run it,
@@ -185,7 +190,10 @@ func BuildRunCommand(sol *solution.Solution, path, binaryName string, opts ...Ru
 		return nil, fmt.Errorf("solution has neither resolvers nor a workflow")
 	}
 
-	// Find parameter-type resolvers
+	// Find parameter-type resolvers and propagate sensitivity across every
+	// consumer whose reachable parameter keys overlap a sensitive parameter key.
+	definedResolvers := definedResolverSet(sol)
+	sensitiveKeys, sensitiveResolvers := collectSensitiveParameters(context.Background(), sol)
 	var parameters []ParamInfo
 	if hasResolvers {
 		names := make([]string, 0, len(sol.Spec.Resolvers))
@@ -208,22 +216,35 @@ func BuildRunCommand(sol *solution.Solution, path, binaryName string, opts ...Ru
 			}
 			if steps[0].Provider == "parameter" {
 				firstStep := steps[0]
-				if parameterStepIsAllMode(firstStep) {
+				if defAll, _ := parameterStepAllState(context.Background(), firstStep, definedResolvers); defAll {
 					continue
 				}
 				inputs := firstStep.Inputs
+				cliKey := parameterCLIKey(inputs, name)
+				if stepKeys, _ := parameterStepKeys(context.Background(), inputs, name, definedResolvers); len(stepKeys) > 0 {
+					cliKey = stepKeys[0]
+				}
+				_, keySensitive := sensitiveKeys[cliKey]
+				_, resSensitive := sensitiveResolvers[name]
+				isSensitive := rslvr.Sensitive || keySensitive || resSensitive
 				hasInputDefault := (inputs != nil && inputs["default"] != nil) || ParameterStepIsMapMode(firstStep)
 				hasFallback := hasGuaranteedFallback(steps)
 				def := resolverDefaultValue(steps)
-				cliKey := parameterCLIKey(inputs, name)
+				ex := rslvr.Example
+				if isSensitive {
+					def = nil
+					ex = nil
+				}
 				parameters = append(parameters, ParamInfo{
 					Name:         cliKey,
 					ResolverName: name,
-					Type:         string(rslvr.Type),
+					Type:         parameterEffectiveType(rslvr, inputs),
+					DisplayName:  rslvr.DisplayName,
 					Description:  rslvr.Description,
-					Example:      rslvr.Example,
+					Example:      ex,
 					Default:      def,
 					Required:     !hasInputDefault && !hasFallback,
+					Sensitive:    isSensitive,
 				})
 			}
 		}
@@ -302,6 +323,263 @@ func BuildRunCommand(sol *solution.Solution, path, binaryName string, opts ...Ru
 		HasResolvers:    hasResolvers,
 		actionSource:    actionSource,
 	}, nil
+}
+
+// collectSensitiveParameters scans every reachable parameter read across all
+// resolvers in sol (including internal resolvers, multi-key `inputs.keys`
+// selectors, map-mode `keys` selectors, and fallback parameter steps) and
+// computes the transitive closure of sensitive CLI parameter keys and sensitive
+// resolvers across overlapping consumers.
+func collectSensitiveParameters(ctx context.Context, sol *solution.Solution) (sensitiveKeys, sensitiveResolvers map[string]struct{}) {
+	sensitiveKeys = make(map[string]struct{})
+	sensitiveResolvers = make(map[string]struct{})
+	if sol == nil || len(sol.Spec.Resolvers) == 0 {
+		return sensitiveKeys, sensitiveResolvers
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	definedResolvers := definedResolverSet(sol)
+
+	keysByResolver := make(map[string][]string, len(sol.Spec.Resolvers))
+	readsAllByResolver := make(map[string]bool, len(sol.Spec.Resolvers))
+	allKeysSensitive := false
+
+	for name, rslvr := range sol.Spec.Resolvers {
+		if rslvr == nil {
+			continue
+		}
+		if rslvr.Sensitive {
+			sensitiveResolvers[name] = struct{}{}
+		}
+		keys, readsAll := reachableParameterKeys(ctx, rslvr, name, definedResolvers)
+		if len(keys) > 0 {
+			keysByResolver[name] = keys
+		}
+		if readsAll {
+			readsAllByResolver[name] = true
+		}
+		if rslvr.Sensitive {
+			if readsAll {
+				allKeysSensitive = true
+			}
+			for _, k := range keys {
+				sensitiveKeys[k] = struct{}{}
+			}
+		}
+	}
+
+	if allKeysSensitive {
+		for name, keys := range keysByResolver {
+			sensitiveResolvers[name] = struct{}{}
+			for _, k := range keys {
+				sensitiveKeys[k] = struct{}{}
+			}
+		}
+		for name := range readsAllByResolver {
+			sensitiveResolvers[name] = struct{}{}
+		}
+		return sensitiveKeys, sensitiveResolvers
+	}
+
+	if len(sensitiveKeys) == 0 {
+		return sensitiveKeys, sensitiveResolvers
+	}
+
+	// Propagate sensitivity transitively across resolvers with overlapping
+	// parameter key sets or reachable `all: true` / dynamic-selector reads.
+	changed := true
+	for changed {
+		changed = false
+		for name, rslvr := range sol.Spec.Resolvers {
+			if rslvr == nil {
+				continue
+			}
+			keys := keysByResolver[name]
+			overlaps := readsAllByResolver[name] && len(sensitiveKeys) > 0
+			if !overlaps {
+				for _, k := range keys {
+					if _, ok := sensitiveKeys[k]; ok {
+						overlaps = true
+						break
+					}
+				}
+			}
+			if !overlaps {
+				continue
+			}
+			if _, already := sensitiveResolvers[name]; !already {
+				sensitiveResolvers[name] = struct{}{}
+				changed = true
+			}
+			for _, k := range keys {
+				if _, already := sensitiveKeys[k]; !already {
+					sensitiveKeys[k] = struct{}{}
+					changed = true
+				}
+			}
+		}
+	}
+
+	return sensitiveKeys, sensitiveResolvers
+}
+
+// reachableParameterKeys returns all statically resolvable CLI parameter keys
+// read by reachable parameter-provider steps in rslvr, plus readsWildcard when
+// any reachable parameter step sets `all: true` or uses an unresolvable dynamic
+// `key`/`keys` selector.
+func reachableParameterKeys(
+	ctx context.Context,
+	rslvr *resolver.Resolver,
+	resolverName string,
+	definedResolvers map[string]struct{},
+) ([]string, bool) {
+	if rslvr == nil || isStaticallyDisabledCondition(rslvr.When) ||
+		rslvr.Resolve == nil || isStaticallyDisabledCondition(rslvr.Resolve.When) {
+		return nil, false
+	}
+
+	seen := make(map[string]struct{})
+	var keys []string
+	readsWildcard := false
+
+	for _, step := range rslvr.Resolve.With {
+		if isStaticallyDisabledStep(step) {
+			continue
+		}
+		if step.Provider == "parameter" {
+			defAll, mayAll := parameterStepAllState(ctx, step, definedResolvers)
+			if defAll {
+				readsWildcard = true
+			} else {
+				if mayAll {
+					readsWildcard = true
+				}
+				stepKeys, hasUnresolved := parameterStepKeys(ctx, step.Inputs, resolverName, definedResolvers)
+				if hasUnresolved {
+					readsWildcard = true
+				}
+				for _, k := range stepKeys {
+					if _, dup := seen[k]; !dup {
+						seen[k] = struct{}{}
+						keys = append(keys, k)
+					}
+				}
+			}
+		}
+		if !stepMayFallThrough(step) {
+			break
+		}
+	}
+
+	return keys, readsWildcard
+}
+
+func definedResolverSet(sol *solution.Solution) map[string]struct{} {
+	if sol == nil || len(sol.Spec.Resolvers) == 0 {
+		return nil
+	}
+	out := make(map[string]struct{}, len(sol.Spec.Resolvers))
+	for name, rslvr := range sol.Spec.Resolvers {
+		if rslvr != nil && name != "" {
+			out[name] = struct{}{}
+		}
+	}
+	return out
+}
+
+// parameterStepAllState evaluates step.Inputs["all"] statically when possible.
+// It returns definitelyAll=true when `all` resolves statically to true, and
+// maybeAll=true when `all` is either statically true or an unresolved dynamic
+// ValueRef that could evaluate to true at runtime.
+func parameterStepAllState(
+	ctx context.Context,
+	step resolver.ProviderSource,
+	definedResolvers map[string]struct{},
+) (definitelyAll, maybeAll bool) {
+	if step.Inputs == nil {
+		return false, false
+	}
+	allRef, ok := step.Inputs["all"]
+	if !ok || allRef == nil {
+		return false, false
+	}
+	val, resolved := resolveSelectorValue(ctx, allRef, nil, definedResolvers)
+	if !resolved {
+		return false, true
+	}
+	if val == nil {
+		return false, false
+	}
+	if b, isBool := val.(bool); isBool {
+		return b, b
+	}
+	return false, false
+}
+
+func parameterStepKeys(
+	ctx context.Context,
+	inputs map[string]*resolver.ValueRef,
+	fallbackName string,
+	definedResolvers map[string]struct{},
+) ([]string, bool) {
+	var keys []string
+	hasSelector := false
+	hasUnresolved := false
+
+	if inputs != nil {
+		if ref, ok := inputs["key"]; ok && ref != nil {
+			hasSelector = true
+			if val, resolved := resolveSelectorValue(ctx, ref, nil, definedResolvers); resolved {
+				if s, isStr := val.(string); isStr && s != "" {
+					keys = append(keys, s)
+				}
+			} else {
+				hasUnresolved = true
+			}
+		}
+		if ref, ok := inputs["keys"]; ok && ref != nil {
+			hasSelector = true
+			if val, resolved := resolveSelectorValue(ctx, ref, nil, definedResolvers); resolved {
+				switch v := val.(type) {
+				case []any:
+					for _, e := range v {
+						if s, isStr := e.(string); isStr && s != "" {
+							keys = append(keys, s)
+						} else if !isStr {
+							hasUnresolved = true
+						}
+					}
+				case []string:
+					for _, s := range v {
+						if s != "" {
+							keys = append(keys, s)
+						}
+					}
+				default:
+					hasUnresolved = true
+				}
+			} else {
+				hasUnresolved = true
+			}
+		}
+	}
+
+	if !hasSelector && fallbackName != "" {
+		return []string{fallbackName}, false
+	}
+	return keys, hasUnresolved
+}
+
+func stepMayFallThrough(step resolver.ProviderSource) bool {
+	if !isUnconditionalStep(step) {
+		return true
+	}
+	if step.ContinueOnError != nil && step.ContinueOnError.Expr != nil {
+		return strings.TrimSpace(string(*step.ContinueOnError.Expr)) != "false"
+	}
+	return step.OnError != resolver.ErrorBehaviorFail
 }
 
 func isCatalogOrRemoteSource(sol *solution.Solution, sourceVal string, useFileFlag bool) bool {
@@ -791,7 +1069,7 @@ func resolveSelectorValue(
 	}
 	if IsLiteralValueRef(ref) {
 		switch v := ref.Literal.(type) {
-		case string, []string:
+		case string, []string, []any, bool:
 			return v, true
 		}
 	}
@@ -897,6 +1175,49 @@ func hasGuaranteedFallback(steps []resolver.ProviderSource) bool {
 		}
 	}
 	return false
+}
+
+// parameterEffectiveType returns the pre-transform parameter input type when an
+// active transform phase sits between CLI input and resolver output; otherwise
+// it prefers the resolver's declared type and falls back to the parameter
+// provider step's literal type input.
+func parameterEffectiveType(rslvr *resolver.Resolver, inputs map[string]*resolver.ValueRef) string {
+	stepType := parameterStepType(inputs)
+	if resolverHasActiveTransform(rslvr) {
+		return stepType
+	}
+	if rslvr != nil && rslvr.Type != "" {
+		return string(rslvr.Type)
+	}
+	return stepType
+}
+
+func parameterStepType(inputs map[string]*resolver.ValueRef) string {
+	if inputs == nil {
+		return ""
+	}
+	ref := inputs["type"]
+	if !IsLiteralValueRef(ref) {
+		return ""
+	}
+	raw, ok := ref.Literal.(string)
+	if !ok {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "string":
+		return "string"
+	case "int", "integer":
+		return "int"
+	case "float", "number":
+		return "float"
+	case "bool", "boolean":
+		return "bool"
+	case "csv":
+		return "array"
+	default:
+		return ""
+	}
 }
 
 // parameterCLIKey returns the CLI flag name a user passes to supply this

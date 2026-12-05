@@ -44,13 +44,16 @@ type UsageInfo struct {
 
 // ParamUsage describes a single user-supplied parameter in the usage view.
 type ParamUsage struct {
-	Name          string `json:"name" yaml:"name" doc:"Parameter name" maxLength:"256"`
-	Type          string `json:"type,omitempty" yaml:"type,omitempty" doc:"Parameter type" maxLength:"64"`
-	Description   string `json:"description,omitempty" yaml:"description,omitempty" doc:"Parameter description" maxLength:"512"`
-	Example       any    `json:"example,omitempty" yaml:"example,omitempty" doc:"Example value for the parameter"`
-	Default       any    `json:"default,omitempty" yaml:"default,omitempty" doc:"Default value when omitted"`
-	Required      bool   `json:"required,omitempty" yaml:"required,omitempty" doc:"Whether the parameter must be supplied"`
-	AllowedValues []any  `json:"allowedValues,omitempty" yaml:"allowedValues,omitempty" doc:"Discovered allowed values (best-effort)" maxItems:"100"`
+	Name          string           `json:"name" yaml:"name" doc:"Parameter name" maxLength:"256"`
+	Type          string           `json:"type,omitempty" yaml:"type,omitempty" doc:"Parameter type" maxLength:"64"`
+	DisplayName   string           `json:"displayName,omitempty" yaml:"displayName,omitempty" doc:"Human-readable display name" maxLength:"80" example:"Project Name" pattern:"^[\\s\\S]*$" patternDescription:"Free-form display title"`
+	Description   string           `json:"description,omitempty" yaml:"description,omitempty" doc:"Parameter description" maxLength:"512"`
+	Example       any              `json:"example,omitempty" yaml:"example,omitempty" doc:"Example value for the parameter"`
+	Default       any              `json:"default,omitempty" yaml:"default,omitempty" doc:"Default value when omitted"`
+	Required      bool             `json:"required,omitempty" yaml:"required,omitempty" doc:"Whether the parameter must be supplied"`
+	Sensitive     bool             `json:"sensitive,omitempty" yaml:"sensitive,omitempty" doc:"Whether parameter value is sensitive and should be masked in UIs and logs"`
+	AllowedValues []any            `json:"allowedValues,omitempty" yaml:"allowedValues,omitempty" doc:"Discovered allowed values (best-effort)" maxItems:"100"`
+	Validation    *ParamValidation `json:"validation,omitempty" yaml:"validation,omitempty" doc:"Statically extracted validation constraints"`
 }
 
 // ActionUsage describes a runnable action and the command to invoke it.
@@ -252,6 +255,8 @@ func BuildUsage(ctx context.Context, sol *solution.Solution, path, binaryName st
 		info.Examples = sol.Metadata.Usage.Examples
 	}
 
+	sensitiveKeys, sensitiveResolvers := collectSensitiveParameters(ctx, sol)
+
 	// Map resolver name -> CLI parameter key so allowed values (discovered by
 	// resolver name) attach to the right parameter and commands use the right
 	// `-r <key>=`.
@@ -301,10 +306,10 @@ func BuildUsage(ctx context.Context, sol *solution.Solution, path, binaryName st
 			Description: targetAct.Description,
 			Default:     !targetAct.Explicit && targetAct.When == nil,
 			Internal:    targetAct.Internal,
-			Command:     actionCommand(ctx, sol, binaryName, drillBase, runInfo.actionSource, targetName, targetAct, resolverToKey, cfg.includeInternal),
+			Command:     actionCommand(ctx, sol, binaryName, drillBase, runInfo.actionSource, targetName, targetAct, resolverToKey, sensitiveKeys, sensitiveResolvers, cfg.includeInternal),
 			Parameters:  paramNames,
 		}
-		info.Params = buildParamUsage(scopedParams, allowed)
+		info.Params = buildParamUsage(ctx, sol, scopedParams, allowed, sensitiveKeys, sensitiveResolvers)
 		info.Actions = []ActionUsage{actUsage}
 		info.Run = actUsage.Command
 		return info, nil
@@ -327,8 +332,8 @@ func BuildUsage(ctx context.Context, sol *solution.Solution, path, binaryName st
 		}
 	}
 
-	info.Params = buildParamUsage(visibleParams, allowed)
-	info.Actions = buildActionUsage(ctx, sol, runInfo.BaseCommand, runInfo.actionSource, binaryName, resolverToKey, lookup, cfg.includeInternal)
+	info.Params = buildParamUsage(ctx, sol, visibleParams, allowed, sensitiveKeys, sensitiveResolvers)
+	info.Actions = buildActionUsage(ctx, sol, runInfo.BaseCommand, runInfo.actionSource, binaryName, resolverToKey, sensitiveKeys, sensitiveResolvers, lookup, cfg.includeInternal)
 
 	return info, nil
 }
@@ -471,20 +476,50 @@ func usageLinks(links []solution.Link) []LinkInfo {
 // values. Allowed values are discovered keyed by RESOLVER name (what a
 // when-clause references), so they are looked up by ParamInfo.ResolverName; the
 // displayed parameter name is the CLI key (ParamInfo.Name).
-func buildParamUsage(params []ParamInfo, allowedByResolver map[string][]any) []ParamUsage {
+func buildParamUsage(
+	ctx context.Context,
+	sol *solution.Solution,
+	params []ParamInfo,
+	allowedByResolver map[string][]any,
+	sensitiveKeys, sensitiveResolvers map[string]struct{},
+) []ParamUsage {
 	if len(params) == 0 {
 		return nil
 	}
 	out := make([]ParamUsage, 0, len(params))
 	for _, p := range params {
+		var rslvr *resolver.Resolver
+		if sol != nil && p.ResolverName != "" {
+			rslvr = sol.Spec.Resolvers[p.ResolverName]
+		}
+		_, keySens := sensitiveKeys[p.Name]
+		_, resSens := sensitiveResolvers[p.ResolverName]
+		isSensitive := p.Sensitive || keySens || resSens || (rslvr != nil && rslvr.Sensitive)
+
+		def := p.Default
+		ex := p.Example
+		var allowed []any
+		if isSensitive {
+			def = nil
+			ex = nil
+		} else if !resolverHasActiveTransform(rslvr) {
+			allowed = allowedByResolver[p.ResolverName]
+		}
+		var validation *ParamValidation
+		if rslvr != nil {
+			validation = extractResolverValidationForSensitivity(ctx, rslvr, isSensitive)
+		}
 		out = append(out, ParamUsage{
 			Name:          p.Name,
 			Type:          p.Type,
+			DisplayName:   p.DisplayName,
 			Description:   p.Description,
-			Example:       p.Example,
-			Default:       p.Default,
+			Example:       ex,
+			Default:       def,
 			Required:      p.Required,
-			AllowedValues: allowedByResolver[p.ResolverName],
+			Sensitive:     isSensitive,
+			AllowedValues: allowed,
+			Validation:    validation,
 		})
 	}
 	return out
@@ -501,6 +536,7 @@ func buildActionUsage(
 	sol *solution.Solution,
 	base, actionSource, binaryName string,
 	resolverToKey map[string]string,
+	sensitiveKeys, sensitiveResolvers map[string]struct{},
 	lookup resolver.DescriptorLookup,
 	includeInternal bool,
 ) []ActionUsage {
@@ -526,7 +562,7 @@ func buildActionUsage(
 			Description: act.Description,
 			Default:     isDefault,
 			Internal:    act.Internal,
-			Command:     actionCommand(ctx, sol, binaryName, base, actionSource, name, act, resolverToKey, includeInternal),
+			Command:     actionCommand(ctx, sol, binaryName, base, actionSource, name, act, resolverToKey, sensitiveKeys, sensitiveResolvers, includeInternal),
 			Parameters:  actionScopedParameterNames(sol, name, resolverToKey, lookup),
 		})
 	}
@@ -617,6 +653,7 @@ func actionCommand(
 	binaryName, base, actionSource, name string,
 	act *action.Action,
 	resolverToKey map[string]string,
+	sensitiveKeys, sensitiveResolvers map[string]struct{},
 	includeInternal bool,
 ) string {
 	if act.Explicit {
@@ -629,14 +666,20 @@ func actionCommand(
 		if ok && reducible && len(eqs) == 1 {
 			for resolverName, vals := range eqs {
 				if len(vals) == 1 {
+					if _, resSens := sensitiveResolvers[resolverName]; resSens {
+						return base
+					}
 					if sol != nil {
-						if r := sol.Spec.Resolvers[resolverName]; r != nil && r.Internal && !includeInternal {
+						if r := sol.Spec.Resolvers[resolverName]; r != nil && (r.Sensitive || (r.Internal && !includeInternal)) {
 							return base
 						}
 					}
 					key := resolverName
 					if k, mapped := resolverToKey[resolverName]; mapped {
 						key = k
+					}
+					if _, keySens := sensitiveKeys[key]; keySens {
+						return base
 					}
 					return fmt.Sprintf("%s -r %s=%s", base, shellQuote(key), shellQuote(fmt.Sprintf("%v", vals[0])))
 				}
