@@ -92,28 +92,11 @@ func CommandDiagnose(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 				return fmt.Errorf("writer not initialized in context")
 			}
 			outputFlags.AppName = cliParams.BinaryName
-
-			// When any kvx flag (-o, -i, -e, -w) is given, suppress human text and
-			// emit only the structured data at the end.
 			outputFlags.FormatExplicit = cmd.Flags().Changed("output")
-			structuredOutput := flags.ShouldUseKvx(&outputFlags)
 
 			var checks []diagnose.Check
 			addCheck := func(c diagnose.Check) {
 				checks = append(checks, c)
-				if structuredOutput {
-					return
-				}
-				switch c.Status {
-				case diagnose.StatusOK:
-					w.Successf("[ok]   %s: %s", c.Name, c.Message)
-				case diagnose.StatusWarn:
-					w.Warningf("[warn] %s: %s", c.Name, c.Message)
-				case diagnose.StatusFail:
-					w.Errorf("[fail] %s: %s", c.Name, c.Message)
-				case diagnose.StatusInfo:
-					w.Infof("[info] %s: %s", c.Name, c.Message)
-				}
 			}
 
 			// ── 1. Auth registry ──────────────────────────────────────────────
@@ -399,68 +382,62 @@ func CommandDiagnose(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 
 			// ── 5. Summary ────────────────────────────────────────────────────
 			failCount := 0
-			warnCount := 0
-			okCount := 0
+			var failedNames []string
 			for _, c := range checks {
-				switch c.Status {
-				case diagnose.StatusFail:
+				if c.Status == diagnose.StatusFail {
 					failCount++
-				case diagnose.StatusWarn:
-					warnCount++
-				case diagnose.StatusOK:
-					okCount++
-				case diagnose.StatusInfo:
-					// info checks do not affect counts
+					failedNames = append(failedNames, c.Name)
 				}
 			}
 
-			if !structuredOutput {
-				w.Plainln("")
-				switch {
-				case failCount > 0:
-					w.Errorf("Diagnostics complete: %d failure(s), %d warning(s), %d ok", failCount, warnCount, okCount)
-				case warnCount > 0:
-					w.Warningf("Diagnostics complete: %d warning(s), %d ok (no failures)", warnCount, okCount)
-				default:
-					w.Successf("Diagnostics complete: all %d checks passed.", okCount)
-				}
+			results := make([]map[string]any, 0, len(checks))
+			for _, c := range checks {
+				results = append(results, map[string]any{
+					"category": c.Category,
+					"check":    c.Name,
+					"status":   string(c.Status),
+					"message":  c.Message,
+				})
 			}
-
-			// Structured output — only when explicitly requested.
-			if structuredOutput {
-				results := make([]map[string]any, 0, len(checks))
-				for _, c := range checks {
-					results = append(results, map[string]any{
-						"category": c.Category,
-						"check":    c.Name,
-						"status":   string(c.Status),
-						"message":  c.Message,
-					})
+			// Omit "category" from ColumnOrder so kvx auto-hides the grouped column
+			// when rendering grouped tables via x-kvx-groupBy: "category".
+			outputOpts := flags.ToKvxOutputOptions(&outputFlags,
+				kvx.WithIOStreams(ioStreams),
+				kvx.WithOutputContext(ctx),
+				kvx.WithOutputNoColor(cliParams.NoColor),
+				kvx.WithOutputAppName(cliParams.BinaryName+" auth diagnose"),
+				kvx.WithOutputDisplaySchemaJSON(authDiagnoseDisplaySchema),
+				kvx.WithOutputSchemaJSON(authDiagnoseDisplaySchema),
+				kvx.WithOutputColumnOrder([]string{"status", "check", "message"}),
+				kvx.WithOutputColumnHints(map[string]tui.ColumnHint{
+					"status":   {DisplayName: "Status", MaxWidth: 8, Priority: 10, Format: "status"},
+					"category": {DisplayName: "Category", MaxWidth: 12, Priority: 8},
+					"check":    {DisplayName: "Check", MaxWidth: 26, Priority: 9},
+					"message":  {DisplayName: "Message", MaxWidth: 34, Priority: 7, Flex: true},
+				}),
+				kvx.WithOutputArrayStyle(tui.ArrayStyleNone),
+			)
+			displayResults := results
+			if outputOpts.Where != "" {
+				filtered, filterErr := kvx.FilterSliceWhere(outputOpts.Where, results, nil)
+				if filterErr != nil {
+					return exitcode.WithCode(filterErr, exitcode.InvalidInput)
 				}
-				outputOpts := flags.ToKvxOutputOptions(&outputFlags,
-					kvx.WithIOStreams(ioStreams),
-					kvx.WithOutputContext(ctx),
-					kvx.WithOutputNoColor(cliParams.NoColor),
-					kvx.WithOutputAppName(cliParams.BinaryName+" auth diagnose"),
-					kvx.WithOutputDisplaySchemaJSON(authDiagnoseDisplaySchema),
-					kvx.WithOutputColumnOrder([]string{"status", "category", "check", "message"}),
-					kvx.WithOutputColumnHints(map[string]tui.ColumnHint{
-						"status":   {MaxWidth: 8, Priority: 10},
-						"category": {MaxWidth: 12, Priority: 8},
-						"check":    {MaxWidth: 26, Priority: 9},
-						"message":  {MaxWidth: 34, Priority: 7, Flex: true},
-					}),
-				)
-				if err := outputOpts.Write(results); err != nil {
-					return err
-				}
+				displayResults = filtered
+				outputOpts.Where = ""
+			}
+			outputOpts.SummaryFooter = formatAuthDiagnoseSummary(displayResults)
+			if err := outputOpts.Write(displayResults); err != nil {
+				return err
 			}
 
 			// Signal failure via a non-zero exit code in every output mode, so
 			// automated preflight (e.g. `auth diagnose -o json`) does not get a
 			// false all-clear when a check reports StatusFail.
 			if failCount > 0 {
-				return exitcode.WithCode(fmt.Errorf("one or more diagnostic checks failed"), exitcode.GeneralError)
+				err := fmt.Errorf("one or more diagnostic checks failed: %s", strings.Join(failedNames, ", "))
+				w.Errorf("%v", err)
+				return exitcode.WithCode(err, exitcode.GeneralError)
 			}
 			return nil
 		},
@@ -470,6 +447,30 @@ func CommandDiagnose(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 	cmd.Flags().BoolVar(&liveToken, "live-token", false, "Attempt a live token fetch for each authenticated handler to confirm end-to-end health")
 
 	return cmd
+}
+
+func formatAuthDiagnoseSummary(rows []map[string]any) string {
+	var failCount, warnCount, okCount int
+	for _, r := range rows {
+		switch fmt.Sprint(r["status"]) {
+		case string(diagnose.StatusFail):
+			failCount++
+		case string(diagnose.StatusWarn):
+			warnCount++
+		case string(diagnose.StatusOK):
+			okCount++
+		case string(diagnose.StatusInfo):
+			// info checks do not affect counts
+		}
+	}
+	switch {
+	case failCount > 0:
+		return fmt.Sprintf("Diagnostics complete: %d failure(s), %d warning(s), %d ok", failCount, warnCount, okCount)
+	case warnCount > 0:
+		return fmt.Sprintf("Diagnostics complete: %d warning(s), %d ok (no failures)", warnCount, okCount)
+	default:
+		return fmt.Sprintf("Diagnostics complete: all %d checks passed.", okCount)
+	}
 }
 
 // handlerSource classifies a handler's origin based on its registry presence:

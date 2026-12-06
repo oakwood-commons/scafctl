@@ -133,8 +133,8 @@ func TestIntegration_CLIDoctor(t *testing.T) {
 		stdout, stderr, exitCode := runDoctorInDir(t, workDir, env, "doctor", "--offline", "--category", "mcp")
 		require.Equal(t, 0, exitCode, "stderr: %s", stderr)
 		combined := stdout + stderr
-		assert.Contains(t, combined, "MCP")
-		assert.Contains(t, combined, "vscode (project):")
+		assert.Contains(t, combined, "-- mcp")
+		assert.Contains(t, combined, "vscode (project)")
 		assert.Contains(t, combined, "     -> scafctl mcp init --target vscode --scope project")
 		assert.NotContains(t, combined, "[warn]")
 		assert.NotContains(t, combined, "💡")

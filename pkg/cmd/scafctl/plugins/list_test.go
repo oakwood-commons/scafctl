@@ -525,7 +525,7 @@ func TestPluginsListDisplaySchema_ParsesAndRendersSnapshot(t *testing.T) {
 	assert.Contains(t, flatDetail, "auth-handler")
 	assert.Contains(t, flatDetail, "Binary")
 	assert.Contains(t, flatDetail, "/cache/plugins/auth-handler-entra")
-	assert.NotContains(t, flatDetail, "registryHash")
+	assert.NotContains(t, flatDetail, "Registry Hash")
 	assert.NotContains(t, flatDetail, "<nil>")
 
 	hashDetail := tui.RenderDetailView(rootItems[1], tui.DetailViewOptions{
@@ -536,7 +536,7 @@ func TestPluginsListDisplaySchema_ParsesAndRendersSnapshot(t *testing.T) {
 	})
 	assert.Contains(t, hashDetail, "provider")
 	assert.Contains(t, hashDetail, "Binary")
-	assert.Contains(t, hashDetail, "registryHash")
+	assert.Contains(t, hashDetail, "Registry Hash")
 	assert.Contains(t, hashDetail, "0123456789abcdef")
 }
 

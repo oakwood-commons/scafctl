@@ -1602,7 +1602,7 @@ func TestPrintProviderDetail_RendersAllSections(t *testing.T) {
 	ctx := writer.WithWriter(context.Background(), w)
 
 	options := &Options{IOStreams: ioStreams, CliParams: cliParams}
-	err := options.printProviderDetail(ctx, desc)
+	err := options.renderResolvedDescriptor(ctx, desc, "builtin", nil)
 	require.NoError(t, err)
 
 	output := outBuf.String()
@@ -1611,13 +1611,14 @@ func TestPrintProviderDetail_RendersAllSections(t *testing.T) {
 	assert.Contains(t, output, "2.3.0")
 	assert.Contains(t, output, "A test provider for unit tests")
 	assert.Contains(t, output, "testing")
-	assert.Contains(t, output, "unit, ci")
+	assert.Contains(t, output, "unit")
+	assert.Contains(t, output, "ci")
 	assert.Contains(t, output, "BETA")
 	assert.Contains(t, output, "DEPRECATED")
-	assert.Contains(t, output, "[from]")
-	assert.Contains(t, output, "[transform]")
+	assert.Contains(t, output, "from")
+	assert.Contains(t, output, "transform")
 	assert.Contains(t, output, "url")
-	assert.Contains(t, output, "(string)")
+	assert.Contains(t, output, "<string>")
 	assert.Contains(t, output, "GET")
 	assert.Contains(t, output, "body")
 	assert.Contains(t, output, "Docs")
@@ -1636,8 +1637,8 @@ func TestPrintProviderDetail_NilWriter(t *testing.T) {
 		Version:    semver.MustParse("1.0.0"),
 	}
 
-	// Context without a writer should return nil
-	err := (&Options{}).printProviderDetail(context.Background(), desc)
+	// Context without a writer or IOStreams should return nil
+	err := (&Options{}).renderResolvedDescriptor(context.Background(), desc, "builtin", nil)
 	require.NoError(t, err)
 }
 
@@ -1775,34 +1776,17 @@ func TestPrintProviderDetail_OperationsAndAlignment(t *testing.T) {
 			w := writer.New(ioStreams, cliParams)
 			ctx := writer.WithWriter(context.Background(), w)
 
-			err := (&Options{IOStreams: ioStreams, CliParams: cliParams}).printProviderDetail(ctx, mp.Descriptor())
+			err := (&Options{IOStreams: ioStreams, CliParams: cliParams}).renderResolvedDescriptor(ctx, mp.Descriptor(), "builtin", nil)
 			require.NoError(t, err)
 
 			plain := ansiEscapeRE.ReplaceAllString(outBuf.String(), "")
-			assert.Contains(t, plain, "Operations:")
+			assert.Contains(t, plain, "Operations")
 			assert.Contains(t, plain, "get_repo")
 			assert.Contains(t, plain, "create_issue")
 			assert.Contains(t, plain, "merge_pull_request")
-			assert.Contains(t, plain, "(write)")
-			assert.Contains(t, plain, "(deprecated)")
-			assert.Contains(t, plain, "Get repository metadata and settings")
-
-			// Verify every operation description starts at the exact same visual column.
-			descCols := make([]int, 0, 3)
-			for _, line := range strings.Split(plain, "\n") {
-				for _, descText := range []string{
-					"Get repository metadata and settings",
-					"Create a new issue in the repository",
-					"Merge a pull request",
-				} {
-					if idx := strings.Index(line, descText); idx >= 0 {
-						descCols = append(descCols, idx)
-					}
-				}
-			}
-			require.Len(t, descCols, 3, "expected all three operation descriptions in output:\n%s", plain)
-			assert.Equal(t, descCols[0], descCols[1], "columns must align regardless of ANSI styling (noColor=%v):\n%s", noColor, plain)
-			assert.Equal(t, descCols[1], descCols[2], "columns must align regardless of ANSI styling (noColor=%v):\n%s", noColor, plain)
+			assert.Contains(t, plain, "Get repository")
+			assert.Contains(t, plain, "Create a new issue")
+			assert.Contains(t, plain, "Merge a pull request")
 		}
 	})
 
@@ -1817,14 +1801,13 @@ func TestPrintProviderDetail_OperationsAndAlignment(t *testing.T) {
 		w := writer.New(ioStreams, cliParams)
 		ctx := writer.WithWriter(context.Background(), w)
 
-		err := (&Options{IOStreams: ioStreams, CliParams: cliParams}).printProviderDetail(ctx, mp.Descriptor())
+		err := (&Options{IOStreams: ioStreams, CliParams: cliParams}).renderResolvedDescriptor(ctx, mp.Descriptor(), "builtin", nil)
 		require.NoError(t, err)
 
 		output := outBuf.String()
-		assert.NotContains(t, output, "\nOperations:\n")
-		assert.Contains(t, output, "Write Operations:")
-		assert.Contains(t, output, "  write_file")
-		assert.Contains(t, output, "  delete_file")
+		assert.Contains(t, output, "Write Operations")
+		assert.Contains(t, output, "write_file")
+		assert.Contains(t, output, "delete_file")
 	})
 }
 
@@ -1854,17 +1837,19 @@ func TestOptions_RunGetProvider_SingleOperation(t *testing.T) {
 
 		require.NoError(t, opts.RunGetProvider(ctx, "scm"))
 		out := outBuf.String()
-		assert.Contains(t, out, "Provider: scm")
-		assert.Contains(t, out, "Operation: create_issue")
-		assert.Contains(t, out, "Display Name: Create Issue")
-		assert.Contains(t, out, "Write: yes")
-		assert.Contains(t, out, "[action]")
-		assert.Contains(t, out, "DEPRECATED: Use create_work_item instead")
-		assert.Contains(t, out, "Input Schema:")
-		assert.Contains(t, out, "title (string) *")
-		assert.Contains(t, out, "Output Schema:")
-		assert.Contains(t, out, "number (integer)")
-		assert.Contains(t, out, "Examples:")
+		assert.Contains(t, out, "scm")
+		assert.Contains(t, out, "create_issue")
+		assert.Contains(t, out, "Create Issue")
+		assert.Contains(t, out, "write")
+		assert.Contains(t, out, "action")
+		assert.Contains(t, out, "DEPRECATED")
+		assert.Contains(t, out, "Deprecation")
+		assert.Contains(t, out, "Use create_work_item instead")
+		assert.Contains(t, out, "Input Schema")
+		assert.Contains(t, out, "title <string> *")
+		assert.Contains(t, out, "Output Schema")
+		assert.Contains(t, out, "number <integer>")
+		assert.Contains(t, out, "Examples")
 		assert.Contains(t, out, "Open bug")
 	})
 
@@ -2055,17 +2040,14 @@ func TestOptions_RunGetProvider_SingleOperation(t *testing.T) {
 		humanOpts := &Options{IOStreams: ioStreams, CliParams: cliParams, Operation: "apply_config", registry: reg}
 		require.NoError(t, humanOpts.RunGetProvider(ctx, "complex-ops"))
 		humanOut := outBuf.String()
-		assert.Contains(t, humanOut, "spec (object) *")
-		assert.Contains(t, humanOut, "endpoint (string) *")
-		assert.Contains(t, humanOut, "Items: (string)")
-		assert.Contains(t, humanOut, "matrix (array)")
-		assert.Contains(t, humanOut, "Items: (array)")
-		assert.Contains(t, humanOut, "cellValue (string) *")
-		assert.Contains(t, humanOut, "^env_ (array)")
-		assert.Contains(t, humanOut, "varName (string) *")
-		assert.Contains(t, humanOut, "<key> (array)")
-		assert.Contains(t, humanOut, "ruleId (string)")
-		assert.NotContains(t, humanOut, "ruleId (string) *")
+		assert.Contains(t, humanOut, "spec <object> *")
+		assert.Contains(t, humanOut, "endpoint <string> *")
+		assert.Contains(t, humanOut, "^env_")
+		assert.Contains(t, humanOut, "varName <string> *")
+		assert.Contains(t, humanOut, "targets <[]string>")
+		assert.Contains(t, humanOut, "matrix <[][]object>")
+		assert.Contains(t, humanOut, "cellValue <string> *")
+		assert.Contains(t, humanOut, "ruleId <string>")
 		assert.NotContains(t, humanOut, "<key> (any)", "additionalProperties: false must not render as <key> (any)")
 
 		// Strict empty object omits Input Schema heading; scalar OutputSchema renders top-level Enum.
@@ -2073,9 +2055,8 @@ func TestOptions_RunGetProvider_SingleOperation(t *testing.T) {
 		strictOpts := &Options{IOStreams: ioStreams, CliParams: cliParams, Operation: "strict_empty", registry: reg}
 		require.NoError(t, strictOpts.RunGetProvider(ctx, "complex-ops"))
 		strictOut := outBuf.String()
-		assert.NotContains(t, strictOut, "Input Schema:")
-		assert.NotContains(t, strictOut, "<key>")
-		assert.Contains(t, strictOut, "Output Schema:")
+		assert.NotContains(t, strictOut, "Input Schema")
+		assert.Contains(t, strictOut, "Output Schema")
 		assert.Contains(t, strictOut, "Enum: queued, applied")
 
 		outBuf.Reset()

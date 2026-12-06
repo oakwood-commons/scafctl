@@ -5,6 +5,7 @@ package run
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -955,6 +956,9 @@ func (o *SolutionOptions) executeDryRun(resolverCtx, actionCtx context.Context, 
 	return o.writeDryRunOutput(resolverCtx, report)
 }
 
+//go:embed dryrun_plan_schema.json
+var dryRunPlanSchemaJSON []byte
+
 // writeDryRunOutput renders a dry-run report in the requested output format.
 func (o *SolutionOptions) writeDryRunOutput(ctx context.Context, report *dryrun.Report) error {
 	if o.isQuietActionOutput() {
@@ -991,6 +995,13 @@ func (o *SolutionOptions) writeDryRunOutput(ctx context.Context, report *dryrun.
 			return nil
 		}
 	}
+	if o.Interactive && o.Expression == "" && o.Where == "" {
+		planView := buildDryRunPlanView(report)
+		return o.writeKvxData(ctx, planView, format,
+			kvx.WithOutputDisplaySchemaJSON(dryRunPlanSchemaJSON),
+			kvx.WithOutputSummaryFooter(formatDryRunSummary(report)),
+		)
+	}
 	reportMap, err := kvx.StructToMap(report)
 	if err != nil {
 		return fmt.Errorf("failed to normalize dry-run report: %w", err)
@@ -998,80 +1009,190 @@ func (o *SolutionOptions) writeDryRunOutput(ctx context.Context, report *dryrun.
 	return o.writeKvxData(ctx, reportMap, format)
 }
 
-// writeDryRunTable renders a human-readable WhatIf dry-run report to the terminal.
+// writeDryRunTable renders a WhatIf dry-run report via kvx's x-kvx-plan view.
 func (o *SolutionOptions) writeDryRunTable(ctx context.Context, report *dryrun.Report) error {
 	w := writer.FromContext(ctx)
-	if w == nil {
+	if w == nil && (o.IOStreams == nil || o.IOStreams.Out == nil) {
+		return nil
+	}
+	if report == nil {
 		return nil
 	}
 
-	// Header
-	version := ""
+	if len(report.ActionPlan) == 0 && len(report.Warnings) == 0 {
+		if w != nil {
+			if !report.HasWorkflow {
+				w.Plainlnf("Dry run: %s -- No workflow defined.", formatDryRunSolutionLabel(report))
+			} else {
+				w.Plainlnf("Dry run: %s -- 0 action(s) planned.", formatDryRunSolutionLabel(report))
+			}
+		}
+		return nil
+	}
+
+	planView := buildDryRunPlanView(report)
+	return o.writeKvxData(ctx, planView, kvx.OutputFormatAuto,
+		kvx.WithOutputDisplaySchemaJSON(dryRunPlanSchemaJSON),
+		kvx.WithOutputSummaryFooter(formatDryRunSummary(report)),
+	)
+}
+
+func formatDryRunSolutionLabel(report *dryrun.Report) string {
+	if report == nil {
+		return ""
+	}
 	if report.Version != "" {
-		version = fmt.Sprintf(" (v%s)", report.Version)
+		return fmt.Sprintf("%s (v%s)", report.Solution, report.Version)
 	}
-	w.Plainlnf("=== DRY RUN: What would happen ===")
-	w.Plainln("")
-	w.Plainlnf("Solution: %s%s", report.Solution, version)
+	return report.Solution
+}
 
-	// Action plan grouped by phase
-	if len(report.ActionPlan) > 0 {
-		w.Plainln("")
-		var writeAction func(act dryrun.WhatIfAction, indent string)
-		writeAction = func(act dryrun.WhatIfAction, indent string) {
-			detailIndent := indent + "  "
-			w.Plainlnf("%sWhat if: [%s] %s", indent, act.Name, act.WhatIf)
-			if act.When != "" {
-				w.Plainlnf("%s(when: %s)", detailIndent, act.When)
-			}
-			if len(act.Dependencies) > 0 {
-				w.Plainlnf("%s(depends on: %s)", detailIndent, strings.Join(act.Dependencies, ", "))
-			}
-			if len(act.CrossSectionRefs) > 0 {
-				w.Plainlnf("%s(reads from: %s)", detailIndent, strings.Join(act.CrossSectionRefs, ", "))
-			}
-			if len(act.DeferredInputs) > 0 {
-				for _, k := range slices.Sorted(maps.Keys(act.DeferredInputs)) {
-					w.Plainlnf("%s(deferred: %s = %s)", detailIndent, k, act.DeferredInputs[k])
-				}
-			}
-			if act.FingerprintStatus != "" {
-				w.Plainlnf("%s(fingerprint: %s \u2014 %s)", detailIndent, act.FingerprintStatus, act.FingerprintReason)
-			}
-			if len(act.MaterializedInputs) > 0 {
-				w.Plainlnf("%sInputs:", detailIndent)
-				for _, k := range slices.Sorted(maps.Keys(act.MaterializedInputs)) {
-					w.Plainlnf("%s  %s: %v", detailIndent, k, act.MaterializedInputs[k])
-				}
-			}
-			for _, child := range act.Children {
-				writeAction(child, detailIndent)
-			}
-		}
-
-		currentPhase := -1
-		for _, act := range report.ActionPlan {
-			if act.Phase != currentPhase {
-				currentPhase = act.Phase
-				w.Plainlnf("Phase %d:", currentPhase)
-			}
-			writeAction(act, "  ")
-		}
-	} else if !report.HasWorkflow {
-		w.Plainln("")
-		w.Plainln("No workflow defined.")
+func formatDryRunSummary(report *dryrun.Report) string {
+	if report == nil {
+		return ""
 	}
-
-	// Warnings
+	label := formatDryRunSolutionLabel(report)
+	var parts []string
+	if label != "" {
+		parts = append(parts, "Dry run: "+label)
+	}
+	actionCount := report.TotalActions
+	if actionCount == 0 {
+		actionCount = len(report.ActionPlan)
+	}
+	switch {
+	case actionCount > 0:
+		phaseCount := report.TotalPhases
+		if phaseCount == 0 {
+			phases := make(map[int]struct{})
+			for _, a := range report.ActionPlan {
+				phases[a.Phase] = struct{}{}
+			}
+			phaseCount = len(phases)
+		}
+		parts = append(parts, fmt.Sprintf("%d action(s) across %d phase(s)", actionCount, phaseCount))
+	case !report.HasWorkflow:
+		parts = append(parts, "no workflow defined")
+	default:
+		parts = append(parts, "0 action(s) planned")
+	}
 	if len(report.Warnings) > 0 {
-		w.Plainln("")
-		w.Plainln("Warnings:")
-		for _, wn := range report.Warnings {
-			w.Plainlnf("  - %s", wn)
+		parts = append(parts, fmt.Sprintf("%d warning(s)", len(report.Warnings)))
+	}
+	return strings.Join(parts, " -- ")
+}
+
+// buildDryRunPlanView projects a dryrun.Report into a map aligned with
+// dryrun_plan_schema.json (x-kvx-plan) for human and interactive rendering.
+func buildDryRunPlanView(report *dryrun.Report) map[string]any {
+	out := map[string]any{
+		"solution": report.Solution,
+	}
+	if report.Version != "" {
+		out["version"] = report.Version
+	}
+	if len(report.ActionPlan) > 0 {
+		out["actionPlan"] = buildDryRunPlanActions(report.ActionPlan)
+	} else if report.HasWorkflow {
+		out["actionPlan"] = []any{}
+	}
+	if len(report.Warnings) > 0 {
+		warnings := make([]any, len(report.Warnings))
+		for i, wn := range report.Warnings {
+			warnings[i] = wn
+		}
+		out["warnings"] = warnings
+	}
+	return out
+}
+
+// buildDryRunPlanActions projects a workflow's planned actions into x-kvx-plan
+// entries while preserving the section boundary between main actions and
+// finally actions (whose phase numbers restart at 1).
+func buildDryRunPlanActions(actions []dryrun.WhatIfAction) []any {
+	maxMainPhase := 0
+	for _, act := range actions {
+		if act.Section != "finally" && act.Phase > maxMainPhase {
+			maxMainPhase = act.Phase
+		}
+	}
+	out := make([]any, 0, len(actions))
+	for _, act := range actions {
+		phase := act.Phase
+		if act.Section == "finally" {
+			if phase < 1 {
+				phase = 1
+			}
+			phase += maxMainPhase
+		}
+		out = append(out, buildDryRunPlanAction(act, phase))
+	}
+	return out
+}
+
+func buildDryRunPlanAction(act dryrun.WhatIfAction, displayPhase int) map[string]any {
+	status := "run"
+	switch strings.ToLower(strings.TrimSpace(act.FingerprintStatus)) {
+	case "up-to-date":
+		status = "skip"
+	case "error":
+		status = "error"
+	}
+
+	label := act.Name
+	if act.Section == "finally" {
+		label = act.Name + " (finally)"
+	}
+
+	m := map[string]any{
+		"name":    act.Name,
+		"label":   label,
+		"status":  status,
+		"wouldDo": act.WhatIf,
+		"phase":   displayPhase,
+	}
+	if act.Provider != "" {
+		m["provider"] = act.Provider
+	}
+	if act.When != "" {
+		m["when"] = act.When
+	}
+
+	deps := make([]any, 0, len(act.Dependencies)+len(act.CrossSectionRefs))
+	for _, d := range act.Dependencies {
+		deps = append(deps, d)
+	}
+	for _, ref := range act.CrossSectionRefs {
+		deps = append(deps, ref)
+	}
+	if len(deps) > 0 {
+		m["dependencies"] = deps
+	}
+
+	if len(act.DeferredInputs) > 0 {
+		parts := make([]string, 0, len(act.DeferredInputs))
+		for _, k := range slices.Sorted(maps.Keys(act.DeferredInputs)) {
+			parts = append(parts, fmt.Sprintf("%s = %s", k, act.DeferredInputs[k]))
+		}
+		m["deferred"] = strings.Join(parts, ", ")
+	}
+
+	if act.FingerprintStatus != "" {
+		if act.FingerprintReason != "" {
+			m["fingerprint"] = fmt.Sprintf("%s -- %s", act.FingerprintStatus, act.FingerprintReason)
+		} else {
+			m["fingerprint"] = act.FingerprintStatus
 		}
 	}
 
-	return nil
+	if len(act.MaterializedInputs) > 0 {
+		m["materializedInputs"] = act.MaterializedInputs
+	}
+
+	if len(act.Children) > 0 {
+		m["children"] = buildDryRunPlanActions(act.Children)
+	}
+	return m
 }
 
 func (o *SolutionOptions) isQuietFormatOnly() bool {
@@ -1371,7 +1492,7 @@ func (o *SolutionOptions) writeActionOutputStructured(ctx context.Context, resul
 // writeKvxData renders structured data in the requested kvx format, honoring
 // --no-color, -i/--interactive, -e/--expression, -w/--where, and the configured
 // binary name.
-func (o *SolutionOptions) writeKvxData(ctx context.Context, data any, format kvx.OutputFormat) error {
+func (o *SolutionOptions) writeKvxData(ctx context.Context, data any, format kvx.OutputFormat, extraOpts ...kvx.OutputOption) error {
 	w := writer.FromContext(ctx)
 	if w != nil && w.IsQuiet() {
 		return nil
@@ -1394,14 +1515,14 @@ func (o *SolutionOptions) writeKvxData(ctx context.Context, data any, format kvx
 		appName = binName + " run solution"
 	}
 
-	kvxOpts := cmdflags.ToKvxOutputOptions(
-		&o.KvxOutputFlags,
+	opts := slices.Concat([]kvx.OutputOption{
 		kvx.WithIOStreams(ioStreams),
 		kvx.WithOutputContext(ctx),
 		kvx.WithOutputFormat(format),
 		kvx.WithOutputNoColor(noColor),
 		kvx.WithOutputAppName(appName),
-	)
+	}, extraOpts)
+	kvxOpts := cmdflags.ToKvxOutputOptions(&o.KvxOutputFlags, opts...)
 	return kvxOpts.Write(data)
 }
 

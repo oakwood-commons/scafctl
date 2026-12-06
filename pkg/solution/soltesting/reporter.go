@@ -11,12 +11,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/format"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 )
 
 //go:embed test_list_schema.json
 var testListSchemaJSON []byte
+
+//go:embed test_results_schema.json
+var testResultsSchemaJSON []byte
 
 // ResultSummary holds aggregated counts for reporting.
 type ResultSummary struct {
@@ -90,14 +94,20 @@ func ReportResults(results []TestResult, opts *kvx.OutputOptions, verbose bool, 
 	switch {
 	case kvx.IsQuietFormat(opts.Format):
 		return nil
-	case (opts.Format == kvx.OutputFormatTable || opts.Format == kvx.OutputFormatAuto || opts.Format == "" || opts.Format == kvx.OutputFormatList) && !opts.Interactive && opts.Expression == "":
-		// List format falls back to table for test results since test output
-		// is inherently tabular. When Where filtered the slice, always render
-		// the matching rows instead of assuming live progress displayed them.
+	case opts.Interactive && opts.Expression == "":
+		optsCopy := *opts
+		if len(optsCopy.DisplaySchemaJSON) == 0 {
+			optsCopy.DisplaySchemaJSON = testResultsSchemaJSON
+		}
+		optsCopy.SummaryFooter = formatSummaryText(results, elapsed)
+		return optsCopy.Write(buildReportData(results, elapsed).Results)
+	case (opts.Format == kvx.OutputFormatTable || opts.Format == kvx.OutputFormatAuto || opts.Format == "" || opts.Format == kvx.OutputFormatList || opts.Format == kvx.OutputFormatText) && !opts.Interactive && opts.Expression == "":
+		// When Where filtered the slice, always render matching rows instead of
+		// assuming live progress displayed them.
 		progressShown := progress != nil && !whereFiltered
-		return reportTable(results, opts.IOStreams.Out, verbose, elapsed, progressShown)
+		return reportTable(results, opts, verbose, elapsed, progressShown)
 	default:
-		// JSON / YAML / Tree / Interactive (-i) / CEL expression (-e)
+		// JSON / YAML / CSV / TOML / Tree / CEL expression (-e)
 		return opts.Write(buildReportData(results, elapsed))
 	}
 }
@@ -170,60 +180,86 @@ func buildReportData(results []TestResult, elapsed time.Duration) reportData {
 	}
 }
 
-// reportTable writes a human-readable table to w.
-// When progressShown is true, per-test rows are omitted (they were already
-// displayed by the progress callback) and only failures + summary are shown.
-func reportTable(results []TestResult, w io.Writer, verbose bool, elapsed time.Duration, progressShown bool) error {
+// reportTable writes a kvx grouped table (by solution) with failure/relaxed
+// details and a summary footer. When progressShown is true, per-test rows are
+// omitted (they were already displayed by the progress callback) and only
+// failures, relaxed notes, and the summary line are shown.
+func reportTable(results []TestResult, opts *kvx.OutputOptions, verbose bool, elapsed time.Duration, progressShown bool) error {
+	w := opts.IOStreams.Out
 	if len(results) == 0 {
 		fmt.Fprintln(w, "No tests found.")
 		return nil
 	}
 
-	// When progress was not shown, render the full per-test table.
-	if !progressShown {
-		reportTableRows(results, w, verbose)
+	hasFailures := false
+	hasRelaxed := false
+	for _, r := range results {
+		if r.Status == StatusFail || r.Status == StatusError {
+			hasFailures = true
+		}
+		if r.Relaxed {
+			hasRelaxed = true
+		}
 	}
 
-	// Always show failure details and summary.
+	summaryText := formatSummaryText(results, elapsed)
+
+	// When progress was not shown, render the grouped kvx per-test table.
+	if !progressShown {
+		rows := make([]map[string]any, 0, len(results))
+		for _, r := range results {
+			row := map[string]any{
+				"solution": r.Solution,
+				"test":     r.Test,
+				"status":   statusLabel(r),
+				"duration": format.Duration(r.Duration),
+			}
+			if verbose {
+				row["assertions"] = formatAssertionCounts(r.Assertions)
+			}
+			rows = append(rows, row)
+		}
+
+		colOrder := []string{"test", "status", "duration"}
+		if verbose {
+			colOrder = append(colOrder, "assertions")
+		}
+		colHints := map[string]tui.ColumnHint{
+			"solution":   {DisplayName: "Solution", MaxWidth: 28, Priority: 6},
+			"test":       {DisplayName: "Test", MaxWidth: 32, Priority: 10, Flex: true},
+			"status":     {DisplayName: "Status", MaxWidth: 8, Priority: 10, Format: "status"},
+			"duration":   {DisplayName: "Duration", MaxWidth: 12, Priority: 8, Align: "right"},
+			"assertions": {DisplayName: "Assertions", MaxWidth: 12, Priority: 7, Align: "right"},
+		}
+
+		optsCopy := *opts
+		if optsCopy.Format == kvx.OutputFormatList {
+			optsCopy.Format = kvx.OutputFormatTable
+		}
+		optsCopy.DisplaySchemaJSON = testResultsSchemaJSON
+		optsCopy.SchemaJSON = testResultsSchemaJSON
+		optsCopy.ColumnOrder = colOrder
+		optsCopy.ColumnHints = colHints
+		optsCopy.ColumnarMode = tui.ColumnarModeAlways
+		optsCopy.ArrayStyle = tui.ArrayStyleNone
+		if !hasFailures && !hasRelaxed {
+			optsCopy.SummaryFooter = summaryText
+		}
+		if err := optsCopy.Write(rows); err != nil {
+			return err
+		}
+		if !hasFailures && !hasRelaxed {
+			return nil
+		}
+	}
+
+	// Show failure/relaxed details and trailing summary line.
 	reportFailures(results, w, verbose)
 	reportRelaxed(results, w)
-	reportSummaryLine(results, w, elapsed)
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, summaryText)
 
 	return nil
-}
-
-// reportTableRows writes column headers and one row per test result.
-func reportTableRows(results []TestResult, w io.Writer, verbose bool) {
-	// Compute column widths
-	solW, testW := 8, 4 // min widths for "SOLUTION" and "TEST"
-	for _, r := range results {
-		if len(r.Solution) > solW {
-			solW = len(r.Solution)
-		}
-		if len(r.Test) > testW {
-			testW = len(r.Test)
-		}
-	}
-
-	// Header
-	if verbose {
-		fmt.Fprintf(w, "%-*s  %-*s  %-8s  %-10s  %s\n", solW, "SOLUTION", testW, "TEST", "STATUS", "DURATION", "ASSERTIONS")
-	} else {
-		fmt.Fprintf(w, "%-*s  %-*s  %-8s  %s\n", solW, "SOLUTION", testW, "TEST", "STATUS", "DURATION")
-	}
-
-	// Rows
-	for _, r := range results {
-		status := statusLabel(r)
-		dur := format.Duration(r.Duration)
-
-		if verbose {
-			assertions := formatAssertionCounts(r.Assertions)
-			fmt.Fprintf(w, "%-*s  %-*s  %-8s  %-10s  %s\n", solW, r.Solution, testW, r.Test, status, dur, assertions)
-		} else {
-			fmt.Fprintf(w, "%-*s  %-*s  %-8s  %s\n", solW, r.Solution, testW, r.Test, status, dur)
-		}
-	}
 }
 
 // reportFailures writes detailed failure/error information.
@@ -265,16 +301,15 @@ func reportFailures(results []TestResult, w io.Writer, verbose bool) {
 	}
 }
 
-// reportSummaryLine writes the one-line summary (e.g. "5 passed, 1 failed, ...").
-func reportSummaryLine(results []TestResult, w io.Writer, elapsed time.Duration) {
+// formatSummaryText formats the one-line summary (e.g. "5 passed, 1 failed, ...").
+func formatSummaryText(results []TestResult, elapsed time.Duration) string {
 	summary := Summarize(results)
 	summary.WallDuration = elapsed
-	fmt.Fprintln(w)
 	relaxed := ""
 	if summary.Relaxed > 0 {
 		relaxed = fmt.Sprintf(", %d relaxed", summary.Relaxed)
 	}
-	fmt.Fprintf(w, "%d passed, %d failed, %d errors, %d skipped%s (%s)\n",
+	return fmt.Sprintf("%d passed, %d failed, %d errors, %d skipped%s (%s)",
 		summary.Passed, summary.Failed, summary.Errors, summary.Skipped, relaxed,
 		format.Duration(summary.ElapsedDuration()))
 }
@@ -387,8 +422,33 @@ func ReportList(solutions []SolutionTests, opts *kvx.OutputOptions, includeBuilt
 	switch {
 	case kvx.IsQuietFormat(opts.Format):
 		return nil
-	case (opts.Format == kvx.OutputFormatTable || opts.Format == kvx.OutputFormatAuto || opts.Format == "" || opts.Format == kvx.OutputFormatList) && !opts.Interactive && opts.Expression == "":
-		return reportListTable(entries, opts.IOStreams.Out)
+	case (opts.Format == kvx.OutputFormatTable || opts.Format == kvx.OutputFormatAuto || opts.Format == "" || opts.Format == kvx.OutputFormatList || opts.Format == kvx.OutputFormatText) && !opts.Interactive && opts.Expression == "":
+		if len(entries) == 0 {
+			fmt.Fprintln(opts.IOStreams.Out, "No tests found.")
+			return nil
+		}
+		solSet := make(map[string]struct{}, len(entries))
+		for _, e := range entries {
+			solSet[e.Solution] = struct{}{}
+		}
+		optsCopy := *opts
+		if len(optsCopy.DisplaySchemaJSON) == 0 {
+			optsCopy.DisplaySchemaJSON = testListSchemaJSON
+		}
+		optsCopy.SchemaJSON = testListSchemaJSON
+		// Omit "solution" from ColumnOrder so kvx auto-hides the grouped column.
+		optsCopy.ColumnOrder = []string{"test", "command", "tags", "skip"}
+		optsCopy.ColumnHints = map[string]tui.ColumnHint{
+			"solution": {DisplayName: "Solution", MaxWidth: 24, Priority: 6},
+			"test":     {DisplayName: "Test", MaxWidth: 22, Priority: 10},
+			"command":  {DisplayName: "Command", MaxWidth: 22, Priority: 9, Flex: true},
+			"tags":     {DisplayName: "Tags", MaxWidth: 14, Priority: 7},
+			"skip":     {DisplayName: "Skip", MaxWidth: 6, Priority: 5},
+		}
+		optsCopy.ColumnarMode = tui.ColumnarModeAlways
+		optsCopy.ArrayStyle = tui.ArrayStyleNone
+		optsCopy.SummaryFooter = fmt.Sprintf("%d test(s) across %d solution(s)", len(entries), len(solSet))
+		return optsCopy.Write(entries)
 	default:
 		if len(opts.DisplaySchemaJSON) == 0 {
 			optsCopy := *opts
@@ -397,36 +457,6 @@ func ReportList(solutions []SolutionTests, opts *kvx.OutputOptions, includeBuilt
 		}
 		return opts.Write(entries)
 	}
-}
-
-func reportListTable(entries []listEntry, w io.Writer) error {
-	if len(entries) == 0 {
-		fmt.Fprintln(w, "No tests found.")
-		return nil
-	}
-
-	// Compute column widths
-	solW, testW, cmdW, tagW := 8, 4, 7, 4
-	for _, le := range entries {
-		if len(le.Solution) > solW {
-			solW = len(le.Solution)
-		}
-		if len(le.Test) > testW {
-			testW = len(le.Test)
-		}
-		if len(le.Command) > cmdW {
-			cmdW = len(le.Command)
-		}
-		if len(le.Tags) > tagW {
-			tagW = len(le.Tags)
-		}
-	}
-
-	fmt.Fprintf(w, "%-*s  %-*s  %-*s  %-*s  %s\n", solW, "SOLUTION", testW, "TEST", cmdW, "COMMAND", tagW, "TAGS", "SKIP")
-	for _, le := range entries {
-		fmt.Fprintf(w, "%-*s  %-*s  %-*s  %-*s  %s\n", solW, le.Solution, testW, le.Test, cmdW, le.Command, tagW, le.Tags, le.Skip)
-	}
-	return nil
 }
 
 // statusIcon returns a human-readable status string.

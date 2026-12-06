@@ -628,3 +628,132 @@ func TestIsTerminal_RejectsDevNull(t *testing.T) {
 
 	assert.False(t, IsTerminal(devNull), "os.DevNull is a character device but not an interactive TTY")
 }
+
+func TestViewerOptions_GroupBySummaryAndRenderBranches(t *testing.T) {
+	t.Run("WithGroupBy and WithSummaryFooter populate options and TUI config", func(t *testing.T) {
+		opts := DefaultViewerOptions()
+		WithGroupBy("category")(opts)
+		WithSummaryFooter("3 checks complete")(opts)
+		assert.Equal(t, "category", opts.GroupBy)
+		assert.Equal(t, "3 checks complete", opts.SummaryFooter)
+
+		cfg, err := buildTUIConfig(opts)
+		require.NoError(t, err)
+		assert.Equal(t, "3 checks complete", cfg.SummaryFooter)
+		require.NotNil(t, cfg.DisplaySchema)
+		assert.Equal(t, "category", cfg.DisplaySchema.EffectiveGroupBy())
+
+		// Expression must bypass root DisplaySchema, GroupBy, and SummaryFooter in TUI config.
+		exprOpts := DefaultViewerOptions()
+		WithGroupBy("category")(exprOpts)
+		WithSummaryFooter("stale footer")(exprOpts)
+		WithDisplaySchemaJSON([]byte(`{"type":"object","x-kvx-detail":{"titleField":"name"}}`))(exprOpts)
+		WithExpression(`_.filter(x, x.ok)`)(exprOpts)
+		exprCfg, err := buildTUIConfig(exprOpts)
+		require.NoError(t, err)
+		assert.Nil(t, exprCfg.DisplaySchema)
+		assert.Empty(t, exprCfg.SummaryFooter)
+	})
+
+	t.Run("renderTable dispatches card and plan schemas and skips them when Expression is set", func(t *testing.T) {
+		detailSchema := []byte(`{
+			"type": "object",
+			"x-kvx-collectionTitle": "Item Card",
+			"x-kvx-detail": {
+				"titleField": "name",
+				"sections": [{"title": "Info", "fields": ["summary"], "layout": "paragraph"}]
+			}
+		}`)
+		planSchema := []byte(`{
+			"type": "object",
+			"x-kvx-plan": {
+				"actionsField": "actions",
+				"idField": "name",
+				"summaryField": "summary",
+				"phaseField": "phase"
+			}
+		}`)
+		arraySchema := []byte(`{
+			"type": "array",
+			"x-kvx-collectionTitle": "Items List",
+			"x-kvx-list": {"titleField": "name"},
+			"x-kvx-detail": {
+				"titleField": "name",
+				"sections": [{"title": "Info", "fields": ["summary"], "layout": "paragraph"}]
+			}
+		}`)
+
+		var cardBuf bytes.Buffer
+		cardOpts := DefaultViewerOptions()
+		cardOpts.Out = &cardBuf
+		cardOpts.NoColor = true
+		cardOpts.Width = 80
+		cardOpts.DisplaySchemaJSON = detailSchema
+		cardOpts.SummaryFooter = "card footer"
+		require.NoError(t, renderTable(map[string]any{"name": "demo", "summary": "Card body"}, cardOpts))
+		assert.Contains(t, cardBuf.String(), "Card body")
+		assert.Contains(t, cardBuf.String(), "card footer")
+
+		var planBuf bytes.Buffer
+		planOpts := DefaultViewerOptions()
+		planOpts.Out = &planBuf
+		planOpts.NoColor = true
+		planOpts.Width = 80
+		planOpts.DisplaySchemaJSON = planSchema
+		planOpts.SummaryFooter = "plan footer"
+		require.NoError(t, renderTable(map[string]any{
+			"actions": []any{map[string]any{"name": "deploy", "phase": 1, "summary": "Deploy app"}},
+		}, planOpts))
+		assert.Contains(t, planBuf.String(), "Phase 1")
+		assert.Contains(t, planBuf.String(), "Deploy app")
+		assert.Contains(t, planBuf.String(), "plan footer")
+
+		// Expression results must not be hijacked by root detail schema or summary footer.
+		var exprBuf bytes.Buffer
+		exprOpts := DefaultViewerOptions()
+		exprOpts.Out = &exprBuf
+		exprOpts.NoColor = true
+		exprOpts.Width = 80
+		exprOpts.Expression = `{"count": 2}`
+		exprOpts.DisplaySchemaJSON = detailSchema
+		exprOpts.SummaryFooter = "stale footer"
+		require.NoError(t, renderTable(map[string]any{"count": 2}, exprOpts))
+		assert.Contains(t, exprBuf.String(), "count")
+		assert.NotContains(t, exprBuf.String(), "stale footer")
+		assert.NotContains(t, exprBuf.String(), "Item Card")
+
+		// Array schema with both x-kvx-list and x-kvx-detail must not hijack single-object map rendering.
+		var arrBuf bytes.Buffer
+		arrOpts := DefaultViewerOptions()
+		arrOpts.Out = &arrBuf
+		arrOpts.NoColor = true
+		arrOpts.Width = 80
+		arrOpts.DisplaySchemaJSON = arraySchema
+		require.NoError(t, renderTable(map[string]any{"count": 3}, arrOpts))
+		assert.Contains(t, arrBuf.String(), "count")
+		assert.NotContains(t, arrBuf.String(), "Items List")
+	})
+
+	t.Run("renderList honors GroupBy and SummaryFooter and skips them on Expression", func(t *testing.T) {
+		rows := []any{
+			map[string]any{"group": "alpha", "name": "one"},
+			map[string]any{"group": "beta", "name": "two"},
+		}
+		var listBuf bytes.Buffer
+		opts := DefaultViewerOptions()
+		opts.Out = &listBuf
+		opts.NoColor = true
+		opts.Width = 80
+		opts.GroupBy = "group"
+		opts.SummaryFooter = "2 items"
+		require.NoError(t, renderList(rows, opts))
+		assert.Contains(t, listBuf.String(), "alpha")
+		assert.Contains(t, listBuf.String(), "2 items")
+
+		var exprListBuf bytes.Buffer
+		opts.Out = &exprListBuf
+		opts.Expression = "_"
+		require.NoError(t, renderList(rows, opts))
+		assert.NotContains(t, exprListBuf.String(), "2 items")
+	})
+}

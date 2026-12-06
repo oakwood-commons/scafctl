@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Test Results",
+  "description": "Functional test execution results grouped by solution",
+  "type": "array",
+
+  "x-kvx-icon": "🧪",
+  "x-kvx-collectionTitle": "Test Results",
+  "x-kvx-groupBy": "solution",
+
+  "x-kvx-list": {
+    "titleField": "test",
+    "subtitleField": "message",
+    "subtitleMaxLines": 2,
+    "badgeFields": ["status", "duration"]
+  },
+
+  "x-kvx-detail": {
+    "titleField": "test",
+    "hiddenFields": ["sandboxPath", "maskMatches"],
+    "sections": [
+      {
+        "title": "",
+        "fields": ["status", "solution", "duration", "retryAttempt", "relaxed"],
+        "layout": "inline"
+      },
+      {
+        "title": "Message",
+        "fields": ["message"],
+        "layout": "paragraph"
+      },
+      {
+        "title": "Assertions",
+        "fields": ["assertions"],
+        "layout": "table",
+        "columnOrder": ["type", "passed", "input", "message"]
+      },
+      {
+        "title": "Stdout",
+        "fields": ["stdout"],
+        "layout": "code"
+      },
+      {
+        "title": "Stderr",
+        "fields": ["stderr"],
+        "layout": "code"
+      }
+    ]
+  },
+
+  "items": {
+    "type": "object",
+    "required": ["solution", "test", "status", "duration"],
+    "properties": {
+      "solution": {
+        "type": "string",
+        "title": "Solution",
+        "maxLength": 28,
+        "x-kvx-priority": 6
+      },
+      "test": {
+        "type": "string",
+        "title": "Test",
+        "maxLength": 32,
+        "x-kvx-priority": 10
+      },
+      "status": {
+        "type": "string",
+        "title": "Status",
+        "maxLength": 8,
+        "x-kvx-priority": 10,
+        "x-kvx-format": "status"
+      },
+      "duration": {
+        "type": "string",
+        "title": "Duration",
+        "maxLength": 12,
+        "x-kvx-priority": 8
+      },
+      "assertions": {
+        "title": "Assertions",
+        "x-kvx-priority": 7
+      },
+      "message": {
+        "type": "string",
+        "title": "Message"
+      }
+    }
+  }
+}

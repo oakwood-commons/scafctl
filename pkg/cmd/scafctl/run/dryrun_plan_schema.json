@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Dry-Run Execution Plan",
+  "description": "Phased WhatIf execution plan for scafctl dry-run output",
+  "type": "object",
+
+  "x-kvx-icon": "🗺️",
+  "x-kvx-collectionTitle": "Dry-Run Plan",
+
+  "x-kvx-plan": {
+    "actionsField": "actionPlan",
+    "idField": "name",
+    "labelField": "label",
+    "statusField": "status",
+    "summaryField": "wouldDo",
+    "phaseField": "phase",
+    "dependsOnField": "dependencies",
+    "whenField": "when",
+    "deferredField": "deferred",
+    "fingerprintField": "fingerprint",
+    "inputsField": "materializedInputs",
+    "childrenField": "children",
+    "warningsField": "warnings",
+    "showInputs": true,
+    "splitPreview": "auto"
+  },
+
+  "properties": {
+    "solution": { "type": "string", "title": "Solution" },
+    "version": { "type": "string", "title": "Version" },
+    "actionPlan": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "title": "Action" },
+          "provider": { "type": "string", "title": "Provider" },
+          "status": { "type": "string", "title": "Status", "x-kvx-format": "status" },
+          "wouldDo": { "type": "string", "title": "What If" },
+          "phase": { "type": "integer", "title": "Phase" },
+          "dependencies": { "type": "array", "items": { "type": "string" } },
+          "when": { "type": "string", "title": "When" },
+          "deferred": { "type": "string", "title": "Deferred" },
+          "fingerprint": { "type": "string", "title": "Fingerprint" }
+        }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

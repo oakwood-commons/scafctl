@@ -1193,7 +1193,7 @@ func TestIntegration_GetProvider_CLIUsage(t *testing.T) {
 	stdout, _, exitCode := runScafctl(t, "get", "provider", "http")
 
 	assert.Equal(t, 0, exitCode)
-	assert.Contains(t, stdout, "CLI Usage:")
+	assert.Contains(t, stdout, "CLI Usage")
 	assert.Contains(t, stdout, "scafctl run provider http")
 	assert.Contains(t, stdout, "@inputs.yaml")
 }
@@ -3842,10 +3842,10 @@ func TestIntegration_RunSolution_DryRun(t *testing.T) {
 	)
 
 	assert.Equal(t, 0, exitCode)
-	// WhatIf-style output with phase grouping
-	assert.Contains(t, stdout, "DRY RUN: What would happen")
-	assert.Contains(t, stdout, "What if:")
-	assert.Contains(t, stdout, "Phase 1:")
+	// Execution plan output with phase grouping and summary footer
+	assert.Contains(t, stdout, "Phase 1")
+	assert.Contains(t, stdout, "[run]")
+	assert.Contains(t, stdout, "Dry run:")
 }
 
 func TestIntegration_RunResolver_Basic(t *testing.T) {
@@ -9808,7 +9808,7 @@ func TestIntegration_SolutionProvider_DryRun(t *testing.T) {
 	t.Logf("stderr: %s", stderr)
 	assert.Equal(t, 0, exitCode, "expected exit code 0, got %d", exitCode)
 	// Dry-run displays the execution plan without running actions
-	assert.Contains(t, stdout, "DRY RUN")
+	assert.Contains(t, stdout, "Dry run:")
 	assert.Contains(t, stdout, "run-child")
 }
 
@@ -13602,9 +13602,10 @@ func TestIntegration_RunSolution_DryRun_EnhancedOutput(t *testing.T) {
 	)
 
 	assert.Equal(t, 0, exitCode)
-	// Enhanced dry-run includes WhatIf-style output
-	assert.Contains(t, stdout, "DRY RUN: What would happen")
-	assert.Contains(t, stdout, "What if:")
+	// Enhanced dry-run renders phased execution plan output
+	assert.Contains(t, stdout, "Phase 1")
+	assert.Contains(t, stdout, "[run]")
+	assert.Contains(t, stdout, "Dry run:")
 }
 
 func TestIntegration_RunSolution_DryRun_JSON(t *testing.T) {
@@ -13839,8 +13840,8 @@ func TestIntegration_RunSolution_OutputDir_DryRun(t *testing.T) {
 	assert.True(t, os.IsNotExist(err),
 		"dry-run should not create the output directory")
 
-	// Should contain WhatIf dry-run output
-	assert.Contains(t, stdout, "DRY RUN: What would happen")
+	// Should contain dry-run execution plan output
+	assert.Contains(t, stdout, "Dry run:")
 }
 
 func TestIntegration_RunSolution_DryRun_Verbose(t *testing.T) {
@@ -19280,23 +19281,23 @@ func TestIntegration_ProviderOperations_DisplayAndEnforcement(t *testing.T) {
 
 	env := map[string]string{"XDG_CACHE_HOME": cacheHome}
 
-	// 1. Human detail view renders Operations table with capabilities, (write), and descriptions.
+	// 1. Human detail view renders Operations table with capabilities, write marker, and descriptions.
 	stdout, stderr, exitCode := runScafctlWithEnv(t, env, "get", "provider", "opsdemo")
 	require.Equal(t, 0, exitCode, "stderr: %s", stderr)
-	assert.Contains(t, stdout, "Operations:")
+	assert.Contains(t, stdout, "Operations")
 	assert.Contains(t, stdout, "get_item")
 	assert.Contains(t, stdout, "Fetch a single item by ID")
 	assert.Contains(t, stdout, "create_item")
-	assert.Contains(t, stdout, "(write)")
+	assert.Contains(t, stdout, "write")
 	assert.Contains(t, stdout, "Create a new item in storage")
 
 	// 2. Single-operation human and JSON inspection (--operation <op>).
 	opOut, opErr, opExit := runScafctlWithEnv(t, env, "get", "provider", "opsdemo", "--operation", "create_item", "--no-color")
 	require.Equal(t, 0, opExit, "stderr: %s", opErr)
-	assert.Contains(t, opOut, "Operation: create_item")
+	assert.Contains(t, opOut, "create_item")
 	assert.Contains(t, opOut, "Create a new item in storage")
-	assert.Contains(t, opOut, "Input Schema:")
-	assert.Contains(t, opOut, "title (string) *")
+	assert.Contains(t, opOut, "Input Schema")
+	assert.Contains(t, opOut, "title <string> *")
 	assert.Contains(t, opOut, "Create widget")
 
 	opJSON, opJSONErr, opJSONExit := runScafctlWithEnv(t, env, "get", "provider", "opsdemo", "--operation", "get_item", "-o", "json")

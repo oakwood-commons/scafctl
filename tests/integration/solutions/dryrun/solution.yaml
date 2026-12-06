@@ -70,9 +70,9 @@ spec:
         tags: [dryrun]
         assertions:
           - expression: __exitCode == 0
-          - contains: "DRY RUN: What would happen"
-          - contains: "What if:"
-          - contains: "Phase 1:"
+          - contains: "Phase 1"
+          - contains: "[run] greet:"
+          - contains: "Dry run:"
 
       dryrun-verbose-json:
         description: Verify --verbose includes materializedInputs in JSON output

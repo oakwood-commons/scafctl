@@ -5,9 +5,13 @@ package soltesting
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 	"time"
 
+	"charm.land/lipgloss/v2"
+	"github.com/oakwood-commons/kvx/pkg/core"
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/stretchr/testify/assert"
@@ -139,4 +143,66 @@ func TestTestListDisplaySchema_SnapshotListAndDetail(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, detailSnap, "run resolver")
 	assert.Contains(t, detailSnap, "unit")
+}
+
+func TestTestResultsAndList_GroupedResizeSnapshots(t *testing.T) {
+	// Not parallelized: kvx snapshot rendering mutates package-level expression provider state.
+
+	results := []TestResult{
+		{Solution: "sol-alpha", Test: "happy-path", Status: StatusPass, Duration: 25 * time.Millisecond},
+		{Solution: "sol-beta", Test: "edge-case", Status: StatusFail, Duration: 40 * time.Millisecond, Message: "expected 0"},
+	}
+	report := buildReportData(results, 65*time.Millisecond)
+	summary := formatSummaryText(results, 65*time.Millisecond)
+
+	for _, width := range []int{60, 80, 120} {
+		snap, err := kvx.Snapshot(report.Results,
+			kvx.WithNoColor(true),
+			kvx.WithDimensions(width, 24),
+			kvx.WithDisplaySchemaJSON(testResultsSchemaJSON),
+			kvx.WithSummaryFooter(summary),
+		)
+		require.NoError(t, err)
+		assert.Contains(t, snap, "happy-path")
+		assert.Contains(t, snap, "edge-case")
+		for _, ln := range strings.Split(strings.TrimRight(snap, "\n"), "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(ln), width, "test results snapshot line exceeds width %d: %q", width, ln)
+		}
+	}
+
+	// Detail drill-down with populated assertions must render assertions table and hide internal fields.
+	richResults := []TestResult{
+		{
+			Solution:    "sol-detail",
+			Test:        "check-assertions",
+			Status:      StatusFail,
+			Duration:    15 * time.Millisecond,
+			Message:     "assertion failed",
+			SandboxPath: "/tmp/hidden-sandbox",
+			MaskMatches: map[string]int{"secret": 3},
+			Assertions: []AssertionResult{
+				{Type: "expression", Input: "__exitCode == 0", Passed: true},
+				{Type: "contains", Input: "expected-text", Passed: false, Message: "substring missing"},
+			},
+		},
+	}
+	richReport := buildReportData(richResults, 15*time.Millisecond)
+	_, ds, err := tui.ParseSchemaWithDisplay(testResultsSchemaJSON)
+	require.NoError(t, err)
+	require.NotNil(t, ds)
+	rootObj, err := core.LoadObject(richReport.Results)
+	require.NoError(t, err)
+	rootItems, ok := rootObj.([]any)
+	require.True(t, ok)
+	require.Len(t, rootItems, 1)
+	detailSnap := tui.RenderDetailView(rootItems[0], tui.DetailViewOptions{
+		Width:   100,
+		Height:  30,
+		Schema:  ds,
+		NoColor: true,
+	})
+	assert.Contains(t, detailSnap, "Assertions")
+	assert.Contains(t, detailSnap, "substring missing")
+	assert.NotContains(t, detailSnap, "/tmp/hidden-sandbox")
+	assert.NotContains(t, detailSnap, "maskMatches")
 }

@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Provider Operation Detail",
+  "description": "Detailed schema, capabilities, and examples for a single provider operation",
+  "type": "object",
+
+  "x-kvx-icon": "⚡",
+  "x-kvx-collectionTitle": "Operation Detail",
+
+  "x-kvx-detail": {
+    "titleField": "name",
+    "hiddenFields": [],
+    "sections": [
+      {
+        "title": "",
+        "fields": ["provider", "displayName", "source", "isWrite", "deprecated"],
+        "layout": "inline"
+      },
+      {
+        "title": "Deprecation",
+        "fields": ["deprecationMessage"],
+        "layout": "paragraph"
+      },
+      {
+        "title": "Capabilities",
+        "fields": ["capabilities", "tags"],
+        "layout": "tags"
+      },
+      {
+        "title": "Description",
+        "fields": ["description"],
+        "layout": "paragraph"
+      },
+      {
+        "title": "Input Schema",
+        "fields": ["inputSchema"],
+        "layout": "schema"
+      },
+      {
+        "title": "Output Schema",
+        "fields": ["outputSchema"],
+        "layout": "schema"
+      },
+      {
+        "title": "Examples",
+        "fields": ["examples"],
+        "layout": "code"
+      }
+    ]
+  },
+
+  "properties": {
+    "provider": { "type": "string", "title": "Provider" },
+    "name": { "type": "string", "title": "Operation" },
+    "displayName": { "type": "string", "title": "Display Name" },
+    "source": { "type": "string", "title": "Source" },
+    "isWrite": { "type": "boolean", "title": "Write" },
+    "deprecated": { "type": "boolean", "title": "Deprecated" },
+    "deprecationMessage": { "type": "string", "title": "Deprecation Notice" },
+    "description": { "type": "string", "title": "Description" },
+    "capabilities": { "type": "array", "title": "Capabilities", "items": { "type": "string" } },
+    "tags": { "type": "array", "title": "Tags", "items": { "type": "string" } },
+    "inputSchema": { "type": "object", "title": "Input Schema" },
+    "outputSchema": { "type": "object", "title": "Output Schema" },
+    "examples": { "type": "array", "title": "Examples" }
+  }
+}

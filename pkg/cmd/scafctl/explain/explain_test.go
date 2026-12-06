@@ -9,8 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/lipgloss/v2"
+	"github.com/oakwood-commons/scafctl/pkg/schema"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -75,8 +78,9 @@ func TestCommandExplain(t *testing.T) {
 		require.NoError(t, err)
 
 		output := outBuf.String()
-		assert.Contains(t, output, "KIND:")
 		assert.Contains(t, output, "Descriptor")
+		assert.Contains(t, output, "provider")
+		assert.Contains(t, output, "Fields")
 	})
 
 	t.Run("explain -o json emits structured kind schema", func(t *testing.T) {
@@ -154,4 +158,46 @@ func TestCommandExplain(t *testing.T) {
 		require.NoError(t, cmd.Execute())
 		assert.Empty(t, outBuf.String())
 	})
+
+	t.Run("auto mode where filter preserves nested fields and expression projection does not hide goName", func(t *testing.T) {
+		ioStreams, outBuf, _ := terminal.NewTestIOStreams()
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+
+		cmd := CommandExplain(cliParams, ioStreams, "scafctl")
+		cmd.SetOut(outBuf)
+		cmd.SetArgs([]string{"action", "-w", "has(_.fields)"})
+		require.NoError(t, cmd.Execute())
+		assert.Contains(t, outBuf.String(), "retry")
+
+		outBuf.Reset()
+		cmd2 := CommandExplain(cliParams, ioStreams, "scafctl")
+		cmd2.SetOut(outBuf)
+		cmd2.SetArgs([]string{"action", "-e", `{"goName": "visible"}`})
+		require.NoError(t, cmd2.Execute())
+		assert.Contains(t, outBuf.String(), "goName")
+		assert.Contains(t, outBuf.String(), "visible")
+	})
+}
+
+func TestExplainDisplaySchema_ResizeSnapshots(t *testing.T) {
+	// Not parallelized: kvx snapshot rendering mutates package-level expression provider state.
+
+	kindDef, err := schema.GetKind("action")
+	require.NoError(t, err)
+	data := formatExplainCardData(kindDef.TypeInfo.ToMap(kindDef.Name, defaultStructuredDepth))
+
+	for _, width := range []int{60, 80, 120} {
+		snap, err := kvx.Snapshot(data,
+			kvx.WithNoColor(true),
+			kvx.WithDimensions(width, 26),
+			kvx.WithDisplaySchemaJSON(explainSchemaJSON),
+		)
+		require.NoError(t, err)
+		assert.Contains(t, snap, "Action")
+		assert.Contains(t, snap, "Fields")
+		for _, ln := range strings.Split(strings.TrimRight(snap, "\n"), "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(ln), width, "explain snapshot line exceeds width %d: %q", width, ln)
+		}
+	}
 }

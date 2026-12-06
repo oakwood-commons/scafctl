@@ -58,7 +58,7 @@ spec:
         files: ["sub/**"]
         assertions:
           - expression: __exitCode == 0
-          - expression: '__stdout.contains("  What if: [deployComponent]")'
-          - expression: '__stdout.contains("    What if: [prepareConfig]")'
-          - expression: '__stdout.contains("    What if: [deployGrandchild]")'
-          - expression: '__stdout.contains("      What if: [finalizeLeaf]")'
+          - expression: '__stdout.contains("  [run] deployComponent:")'
+          - expression: '__stdout.contains("    [run] prepareConfig:")'
+          - expression: '__stdout.contains("    [run] deployGrandchild:")'
+          - expression: '__stdout.contains("      [run] finalizeLeaf:")'
