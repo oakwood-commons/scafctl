@@ -250,6 +250,12 @@ func IsKvxFormat(format OutputFormat) bool {
 	return format == OutputFormatAuto || format == OutputFormatTable || format == OutputFormatList || format == OutputFormatCard || format == OutputFormatTree || format == OutputFormatGraph || format == ""
 }
 
+// IsDiagramFormat returns true if the format renders a terminal diagram (tree or graph)
+// that bypasses human section headers and tabular column projections.
+func IsDiagramFormat(format OutputFormat) bool {
+	return format == OutputFormatTree || format == OutputFormatGraph
+}
+
 // IsAutoFormat returns true if the format uses automatic layout selection.
 func IsAutoFormat(format OutputFormat) bool {
 	return format == OutputFormatAuto || format == ""
@@ -629,7 +635,15 @@ func (o *OutputOptions) Write(data any) error {
 	// Test generation is handled at the command level before reaching kvx.
 	// If it reaches here, the command does not implement test output support.
 	if o.Format == OutputFormatTest {
-		return fmt.Errorf("output format %q is not supported by this command; supported formats: auto, table, list, json, yaml, quiet", OutputFormatTest)
+		return fmt.Errorf("output format %q is not supported by this command; supported formats: %s", OutputFormatTest, strings.Join(BaseOutputFormats(), ", "))
+	}
+
+	// Guard against nil IOStreams/Out from direct embedder or test calls.
+	if o.IOStreams == nil || o.IOStreams.Out == nil {
+		if o.Interactive {
+			return fmt.Errorf("interactive mode requires a terminal; use -o json or -o yaml for piped output")
+		}
+		return nil
 	}
 
 	// Text format: plain ASCII table, works in any context.

@@ -260,8 +260,8 @@ func (o *Options) buildListPayload(funcs celexp.ExtFunctionList, format kvx.Outp
 		return maps
 	}
 
-	// Full data for structured formats and tree
-	if kvx.IsStructuredFormat(format) || format == kvx.OutputFormatTree {
+	// Full data for structured and diagram formats
+	if kvx.IsStructuredFormat(format) || kvx.IsDiagramFormat(format) {
 		return celdetail.BuildFunctionList(funcs)
 	}
 

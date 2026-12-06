@@ -367,5 +367,5 @@ func saveClusterAlias(cmd *cobra.Command, w *writer.Writer, name string, res *ku
 // additionally gates on stdout being a terminal.
 func loginTUIEligibleFormat(output string) bool {
 	format, _ := skvx.ParseOutputFormat(output)
-	return !skvx.IsStructuredFormat(format) && !skvx.IsQuietFormat(format) && format != skvx.OutputFormatTree && format != skvx.OutputFormatText
+	return !skvx.IsStructuredFormat(format) && !skvx.IsQuietFormat(format) && !skvx.IsDiagramFormat(format) && format != skvx.OutputFormatText
 }

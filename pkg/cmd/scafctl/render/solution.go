@@ -19,6 +19,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/flags"
+	"github.com/oakwood-commons/scafctl/pkg/graphview"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
@@ -35,6 +36,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/oakwood-commons/scafctl/pkg/state"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/output"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
@@ -49,7 +51,7 @@ type graphRenderer interface {
 }
 
 // ValidOutputTypes defines the supported output formats
-var ValidOutputTypes = []string{"json", "yaml", "test"}
+var ValidOutputTypes = []string{"json", "yaml", "graph", "test"}
 
 // SolutionOptions holds configuration for the render solution command
 type SolutionOptions struct {
@@ -82,7 +84,8 @@ type SolutionOptions struct {
 
 	// Mode flags (mutually exclusive)
 	ActionGraph  bool   // --action-graph: Show action dependency graph
-	GraphFormat  string // --graph-format: Graph format (ascii, dot, mermaid, json)
+	GraphFormat  string // --graph-format: Graph format (ascii, graph, dot, mermaid, json)
+	Interactive  bool   // -i/--interactive: Launch interactive TUI graph viewer
 	Snapshot     bool   // --snapshot: Save execution snapshot
 	SnapshotFile string // --snapshot-file: Snapshot output file
 	Redact       bool   // --redact: Redact sensitive values in snapshot
@@ -129,7 +132,9 @@ DEFAULT MODE (action graph):
 ACTION GRAPH MODE (--action-graph):
   Visualizes the action dependency graph showing execution phases, parallel actions,
   finally blocks, and dependencies. Useful for understanding action execution order.
-  Use --graph-format to control the output format (ascii, dot, mermaid, json).
+  Default/ascii format renders a phased terminal DAG via kvx (combine with -i for
+  interactive node browsing). Use --graph-format to emit dot, mermaid, or json for
+  external diagram pipelines.
 
 SNAPSHOT MODE (--snapshot):
   Executes resolvers and saves the execution state to a snapshot file for
@@ -138,6 +143,7 @@ SNAPSHOT MODE (--snapshot):
 OUTPUT FORMATS:
   json    JSON output (default) - uses pretty-print unless --compact is set
   yaml    YAML output - human-readable format
+  graph   Phased terminal DAG diagram via kvx (combine with -i for interactive TUI)
 
 Examples:
   # Render action graph to stdout (JSON)
@@ -266,6 +272,15 @@ func newSolutionRunE(options *SolutionOptions, cliParams *settings.Run, ioStream
 			writeSolutionErr(options, err)
 			return exitcode.WithCode(err, exitcode.InvalidInput)
 		}
+		if options.ActionGraph {
+			switch strings.ToLower(strings.TrimSpace(options.GraphFormat)) {
+			case "", "ascii", "graph", "dot", "mermaid", "json":
+			default:
+				err := fmt.Errorf("unsupported graph format: %s (supported: ascii, graph, dot, mermaid, json)", options.GraphFormat)
+				writeSolutionErr(options, err)
+				return exitcode.WithCode(err, exitcode.ValidationFailed)
+			}
+		}
 		if options.Output != "" && !options.ActionGraph {
 			err := output.ValidateOutputType(options.Output, ValidOutputTypes)
 			if err != nil {
@@ -273,10 +288,40 @@ func newSolutionRunE(options *SolutionOptions, cliParams *settings.Run, ioStream
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 		}
+		if !options.ActionGraph && options.OutputFile != "" && (strings.EqualFold(options.Output, "graph") || options.Interactive) {
+			err := fmt.Errorf("--output-file is not applicable with -o graph or --interactive")
+			writeSolutionErr(options, err)
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+
+		if options.Interactive {
+			if options.Snapshot || options.Effective {
+				err := fmt.Errorf("--interactive is not applicable with --snapshot or --effective")
+				writeSolutionErr(options, err)
+				return exitcode.WithCode(err, exitcode.InvalidInput)
+			}
+			if options.ActionGraph {
+				gf := strings.ToLower(strings.TrimSpace(options.GraphFormat))
+				if gf != "" && gf != "ascii" && gf != "graph" {
+					err := fmt.Errorf("--interactive is not supported with --graph-format=%s; use ascii or graph format", options.GraphFormat)
+					writeSolutionErr(options, err)
+					return exitcode.WithCode(err, exitcode.InvalidInput)
+				}
+			} else if options.flagsChanged["output"] && !strings.EqualFold(options.Output, "graph") {
+				err := fmt.Errorf("--interactive requires --action-graph or -o graph")
+				writeSolutionErr(options, err)
+				return exitcode.WithCode(err, exitcode.InvalidInput)
+			}
+			if ioStreams == nil || ioStreams.Out == nil || !kvx.IsTerminal(ioStreams.Out) {
+				err := fmt.Errorf("interactive mode requires a terminal; use -o json or -o yaml for piped output")
+				writeSolutionErr(options, err)
+				return exitcode.WithCode(err, exitcode.InvalidInput)
+			}
+		}
 
 		if options.Effective {
-			if options.Output == "test" {
-				err := fmt.Errorf("--output test is not applicable with --effective; use json or yaml")
+			if strings.EqualFold(options.Output, "test") || strings.EqualFold(options.Output, "graph") {
+				err := fmt.Errorf("--output %s is not applicable with --effective; use json or yaml", options.Output)
 				writeSolutionErr(options, err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
@@ -307,8 +352,9 @@ func registerSolutionFlags(cCmd *cobra.Command, options *SolutionOptions) {
 	cCmd.Flags().StringVar(&options.LockMode, "lock-mode", "", "Plugin version lock mode: strict, constrained, bestEffort (defaults to the same source-based mode as 'run')")
 
 	// Graph mode flags
-	cCmd.Flags().BoolVar(&options.ActionGraph, "action-graph", false, "Show action dependency graph (ASCII, DOT, Mermaid, JSON)")
-	cCmd.Flags().StringVar(&options.GraphFormat, "graph-format", "ascii", "Graph output format: ascii, dot, mermaid, json")
+	cCmd.Flags().BoolVar(&options.ActionGraph, "action-graph", false, "Show action dependency graph (kvx DAG, DOT, Mermaid, JSON)")
+	cCmd.Flags().StringVar(&options.GraphFormat, "graph-format", "ascii", "Graph output format: ascii, graph, dot, mermaid, json")
+	cCmd.Flags().BoolVarP(&options.Interactive, "interactive", "i", false, "Launch interactive TUI graph viewer (requires terminal)")
 
 	// Snapshot mode flags
 	cCmd.Flags().BoolVar(&options.Snapshot, "snapshot", false, "Save execution snapshot instead of rendering")
@@ -354,6 +400,14 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 		if _, err := prepare.ParseLockMode(o.LockMode); err != nil {
 			return o.exitWithCode(err, exitcode.InvalidInput)
 		}
+	}
+
+	// Validate --output-file incompatibility early for direct Run() callers too.
+	if !o.ActionGraph && o.OutputFile != "" && (strings.EqualFold(o.Output, "graph") || o.Interactive) {
+		return o.exitWithCode(
+			fmt.Errorf("--output-file is not applicable with -o graph or --interactive"),
+			exitcode.InvalidInput,
+		)
 	}
 
 	// Route to appropriate mode
@@ -486,6 +540,13 @@ func (o *SolutionOptions) runActionGraph(ctx context.Context, lgr logr.Logger) e
 	}
 	action.RedactGraphInputs(graph, redact.FromContext(ctx), execute.SensitiveResolverNames(sol, resolverExecCtx))
 
+	if strings.EqualFold(o.Output, "graph") || o.Interactive {
+		if o.OutputFile != "" {
+			return o.exitWithCode(fmt.Errorf("--output-file is not applicable with -o graph or --interactive"), exitcode.InvalidInput)
+		}
+		return o.renderActionGraphKvx(ctx, graph)
+	}
+
 	// For test generation, render as JSON and then derive assertions.
 	renderFormat := o.Output
 	if renderFormat == "test" {
@@ -587,8 +648,38 @@ func (o *SolutionOptions) runActionGraphVisualization(ctx context.Context, lgr l
 		"finallyPhases", len(graph.FinallyOrder))
 
 	// Build visualization data and render
+	format := strings.ToLower(strings.TrimSpace(o.GraphFormat))
+	if format == "" || format == "ascii" || format == "graph" {
+		return o.renderActionGraphKvx(ctx, graph)
+	}
 	viz := action.BuildVisualization(graph)
 	return o.renderGraph(viz, viz)
+}
+
+// renderActionGraphKvx renders the action dependency graph via kvx FormatGraph
+// (or interactive x-kvx-graph TUI when Interactive is set).
+func (o *SolutionOptions) renderActionGraphKvx(ctx context.Context, graph *action.Graph) error {
+	bin := settings.CliBinaryName
+	if o.CliParams != nil && o.CliParams.BinaryName != "" {
+		bin = o.CliParams.BinaryName
+	}
+	noColor := o.CliParams != nil && o.CliParams.NoColor
+	view := graphview.FromActionGraph(graph)
+	kvxOpts := kvx.NewOutputOptions(o.IOStreams)
+	kvxOpts.Ctx = ctx
+	kvxOpts.Format = kvx.OutputFormatGraph
+	kvxOpts.Interactive = o.Interactive
+	kvxOpts.NoColor = noColor
+	kvxOpts.AppName = bin + " render solution"
+	kvxOpts.DisplaySchemaJSON = graphview.SchemaJSON()
+	if err := kvxOpts.Write(view); err != nil {
+		code := exitcode.RenderFailed
+		if o.Interactive && (o.IOStreams == nil || !kvx.IsTerminal(o.IOStreams.Out)) {
+			code = exitcode.InvalidInput
+		}
+		return o.exitWithCode(fmt.Errorf("failed to render action graph: %w", err), code)
+	}
+	return nil
 }
 
 // runSnapshot saves execution snapshot (--snapshot mode)
@@ -1036,7 +1127,7 @@ func formatParams(params map[string]any) map[string]string {
 
 // renderGraph renders a graph in the specified format using the common interface.
 func (o *SolutionOptions) renderGraph(graph graphRenderer, data any) error {
-	switch o.GraphFormat {
+	switch strings.ToLower(strings.TrimSpace(o.GraphFormat)) {
 	case "ascii":
 		if err := graph.RenderASCII(o.IOStreams.Out); err != nil {
 			return o.exitWithCode(fmt.Errorf("failed to render ASCII graph: %w", err), exitcode.RenderFailed)
@@ -1060,7 +1151,7 @@ func (o *SolutionOptions) renderGraph(graph graphRenderer, data any) error {
 		}
 
 	default:
-		return o.exitWithCode(fmt.Errorf("unsupported graph format: %s (supported: ascii, dot, mermaid, json)", o.GraphFormat), exitcode.ValidationFailed)
+		return o.exitWithCode(fmt.Errorf("unsupported graph format: %s (supported: ascii, graph, dot, mermaid, json)", o.GraphFormat), exitcode.ValidationFailed)
 	}
 	return nil
 }

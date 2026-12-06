@@ -761,7 +761,7 @@ func (o *sharedResolverOptions) executeResolvers(
 		providerOut := o.IOStreams.Out
 		providerErr := o.IOStreams.ErrOut
 		switch strings.ToLower(o.Output) {
-		case "json", "yaml", "tree", "csv", "toml", "mermaid":
+		case "json", "yaml", "tree", "graph", "csv", "toml", "mermaid":
 			providerOut = o.IOStreams.ErrOut
 		case "quiet":
 			providerOut = io.Discard

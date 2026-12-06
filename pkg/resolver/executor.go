@@ -647,7 +647,7 @@ func (e *Executor) executePhase(ctx context.Context, phase *PhaseGroup, failedRe
 			}
 
 			resolverStart := time.Now()
-			skipped, err := e.executeResolver(phaseCtx, r, phase.Phase)
+			skipped, err := e.executeResolver(phaseCtx, r, phase.Phase, depsMap[r.Name])
 			resolverElapsed := time.Since(resolverStart)
 			switch {
 			case err != nil:
@@ -713,7 +713,7 @@ func (e *Executor) executePhase(ctx context.Context, phase *PhaseGroup, failedRe
 
 // executeResolver executes a single resolver through all phases and tracks execution metadata.
 // Returns (skipped, error) where skipped is true if the resolver was skipped due to when condition.
-func (e *Executor) executeResolver(ctx context.Context, r *Resolver, phaseNum int) (bool, error) {
+func (e *Executor) executeResolver(ctx context.Context, r *Resolver, phaseNum int, deps []string) (bool, error) {
 	lgr := logger.FromContext(ctx)
 
 	// Add resolver-specific context fields for all logging
@@ -775,9 +775,32 @@ func (e *Executor) executeResolver(ctx context.Context, r *Resolver, phaseNum in
 			result.ValueSizeBytes = calculateValueSize(result.Value)
 		}
 
-		// Count dependencies (nil lookup is acceptable for counting since provider-specific
-		// extraction would add more deps, not fewer - this is a conservative estimate)
-		result.DependencyCount = len(extractDependencies(r, nil))
+		// Record effective dependencies computed during phase planning (or fall
+		// back to static extraction when executeResolver is invoked without a
+		// pre-computed dependency slice).
+		rawDeps := deps
+		if rawDeps == nil {
+			rawDeps = extractDependencies(r, nil)
+		}
+		if len(rawDeps) > 0 {
+			seen := make(map[string]struct{}, len(rawDeps))
+			effectiveDeps := make([]string, 0, len(rawDeps))
+			for _, dep := range rawDeps {
+				if dep == "" {
+					continue
+				}
+				if _, ok := seen[dep]; ok {
+					continue
+				}
+				seen[dep] = struct{}{}
+				effectiveDeps = append(effectiveDeps, dep)
+			}
+			sort.Strings(effectiveDeps)
+			if len(effectiveDeps) > 0 {
+				result.DependsOn = effectiveDeps
+			}
+		}
+		result.DependencyCount = len(result.DependsOn)
 
 		// Collect failed attempts from context
 		runTracker := redact.FromContext(ctx)

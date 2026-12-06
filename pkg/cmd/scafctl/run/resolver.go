@@ -23,6 +23,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/flags"
+	"github.com/oakwood-commons/scafctl/pkg/graphview"
 	pkglint "github.com/oakwood-commons/scafctl/pkg/lint"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
@@ -165,10 +166,14 @@ SKIPPING PHASES:
 GRAPH MODE:
   Use --graph to visualize the resolver dependency graph without executing
   any providers. Shows execution phases, parallelization opportunities,
-  dependencies, and the critical path.
+  dependencies, and the critical path. Combine with -i/--interactive to browse
+  the phased DAG interactively and drill into individual nodes.
+
+  Use -o graph (without --graph) to execute resolvers and render the results
+  as a phased execution DAG with status and duration.
 
   Supported formats (--graph-format):
-    ascii   - Human-readable ASCII art (default)
+    ascii   - Phased terminal DAG via kvx FormatGraph (default; alias: graph)
     dot     - Graphviz DOT format (pipe to 'dot' command for PNG/SVG)
     mermaid - Mermaid diagram syntax
     json    - Machine-readable JSON format
@@ -192,6 +197,7 @@ VALIDATION POLICY:
 
 OUTPUT FORMATS:
   table    Bordered table view (default when terminal)
+  graph    Phased execution DAG diagram (combine with -i for interactive TUI)
   json     JSON output (for piping/scripting)
   yaml     YAML output (for piping/scripting)
   quiet    Suppress output (exit code only)
@@ -316,7 +322,7 @@ Examples:
 	cCmd.Flags().BoolVar(&options.IncludeDeps, "include-deps", false, "Include transitive dependency values in output when specific resolvers are requested")
 	cCmd.Flags().BoolVar(&options.SkipTransform, "skip-transform", false, "Skip transform and validation phases, returning raw resolved values")
 	cCmd.Flags().BoolVar(&options.Graph, "graph", false, "Show resolver dependency graph instead of executing")
-	cCmd.Flags().StringVar(&options.GraphFormat, "graph-format", "ascii", "Graph output format: ascii, dot, mermaid, json")
+	cCmd.Flags().StringVar(&options.GraphFormat, "graph-format", "ascii", "Graph output format: ascii, graph, dot, mermaid, json")
 	cCmd.Flags().BoolVar(&options.Snapshot, "snapshot", false, "Save execution snapshot instead of normal output")
 	cCmd.Flags().StringVar(&options.SnapshotFile, "snapshot-file", "", "Snapshot output file (required with --snapshot)")
 	cCmd.Flags().BoolVar(&options.Redact, "redact", false, "Redact sensitive values in snapshot")
@@ -507,6 +513,29 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 		return o.exitWithCode(ctx,
 			fmt.Errorf("--snapshot-file is required when using --snapshot"),
 			exitcode.InvalidInput)
+	}
+
+	// Validate graph flags and interactive TTY upfront before loading solutions/plugins.
+	if o.Graph {
+		gf := strings.ToLower(strings.TrimSpace(o.GraphFormat))
+		switch gf {
+		case "", "ascii", "graph":
+			if o.Interactive {
+				if err := cmdflags.ValidateInteractiveOutputOptions(cmdflags.ToKvxOutputOptions(&o.KvxOutputFlags, kvx.WithOutputFormat(kvx.OutputFormatGraph), kvx.WithIOStreams(o.IOStreams))); err != nil {
+					return o.exitWithCode(ctx, err, exitcode.InvalidInput)
+				}
+			}
+		case "dot", "mermaid", "json":
+			if o.Interactive {
+				return o.exitWithCode(ctx,
+					fmt.Errorf("--interactive is not supported with --graph-format=%s; use ascii or graph format", o.GraphFormat),
+					exitcode.InvalidInput)
+			}
+		default:
+			return o.exitWithCode(ctx,
+				fmt.Errorf("unsupported graph format: %s (supported: ascii, graph, dot, mermaid, json)", o.GraphFormat),
+				exitcode.InvalidInput)
+		}
 	}
 
 	if !o.Graph && !o.Snapshot {
@@ -962,7 +991,26 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 			localSolutionFile(sel, invokingCwd), results)
 	}
 
-	if err := o.writeResolverOutput(ctx, results, o.BinaryName+" run resolver"); err != nil {
+	if strings.EqualFold(o.Output, string(kvx.OutputFormatGraph)) {
+		graph, graphErr := resolver.BuildGraph(resolvers, lookup)
+		if graphErr != nil {
+			return o.exitWithCode(ctx, fmt.Errorf("failed to build dependency graph: %w", graphErr), exitcode.GeneralError)
+		}
+		sensitiveVals := o.humanDisplaySensitiveValues()
+		tracker := redact.FromContext(ctx)
+		execOpts := graphview.ExecutionOptions{
+			SensitiveNames: execute.SensitiveResolverNames(sol, resolverCtx),
+			ShowSensitive:  o.ShowSensitive,
+			RedactString: func(s string) string {
+				redacted, _ := execute.RedactDisplayValue(s, sensitiveVals, tracker).(string)
+				return redacted
+			},
+		}
+		view := graphview.FromResolverExecution(graph, resolverCtx, results, execOpts)
+		if err := o.writeGraphView(ctx, view, o.BinaryName+subCmd); err != nil {
+			return o.exitWithCode(ctx, err, exitcode.GeneralError)
+		}
+	} else if err := o.writeResolverOutput(ctx, results, o.BinaryName+subCmd); err != nil {
 		return err
 	}
 
@@ -1353,11 +1401,58 @@ func (o *ResolverOptions) showResolverGraph(ctx context.Context, resolvers []*re
 		return o.exitWithCode(ctx, fmt.Errorf("failed to build dependency graph: %w", err), exitcode.InvalidInput)
 	}
 
-	if err := execute.RenderGraph(o.IOStreams.Out, graph, graph, o.GraphFormat); err != nil {
-		return o.exitWithCode(ctx, fmt.Errorf("failed to render graph: %w", err), exitcode.GeneralError)
+	format := strings.ToLower(strings.TrimSpace(o.GraphFormat))
+	switch format {
+	case "", "ascii", "graph":
+		view := graphview.FromResolverGraph(graph)
+		if err := o.writeGraphView(ctx, view, o.BinaryName+" run resolver"); err != nil {
+			code := exitcode.GeneralError
+			if o.Interactive && (o.IOStreams == nil || !kvx.IsTerminal(o.IOStreams.Out)) {
+				code = exitcode.InvalidInput
+			}
+			return o.exitWithCode(ctx, fmt.Errorf("failed to render graph: %w", err), code)
+		}
+		return nil
+	case "dot", "mermaid", "json":
+		if o.Interactive {
+			return o.exitWithCode(ctx,
+				fmt.Errorf("--interactive is not supported with --graph-format=%s; use ascii or graph format", o.GraphFormat),
+				exitcode.InvalidInput)
+		}
+		if err := execute.RenderGraph(o.IOStreams.Out, graph, graph, format); err != nil {
+			return o.exitWithCode(ctx, fmt.Errorf("failed to render graph: %w", err), exitcode.GeneralError)
+		}
+		return nil
+	default:
+		return o.exitWithCode(ctx,
+			fmt.Errorf("unsupported graph format: %s (supported: ascii, graph, dot, mermaid, json)", o.GraphFormat),
+			exitcode.InvalidInput)
 	}
+}
 
-	return nil
+// writeGraphView renders a graphview.View via kvx FormatGraph (or interactive
+// x-kvx-graph TUI when Interactive is set).
+func (o *ResolverOptions) writeGraphView(ctx context.Context, view *graphview.View, appName string) error {
+	filtered, err := graphview.FilterWhere(view, o.Where)
+	if err != nil {
+		return err
+	}
+	noColor := o.CliParams != nil && o.CliParams.NoColor
+	flagsCopy := o.KvxOutputFlags
+	flagsCopy.Where = ""
+	kvxOpts := cmdflags.ToKvxOutputOptions(
+		&flagsCopy,
+		kvx.WithIOStreams(o.IOStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputFormat(kvx.OutputFormatGraph),
+		kvx.WithOutputNoColor(noColor),
+		kvx.WithOutputAppName(appName),
+		kvx.WithOutputDisplaySchemaJSON(graphview.SchemaJSON()),
+	)
+	if err := cmdflags.ValidateInteractiveOutputOptions(kvxOpts); err != nil {
+		return err
+	}
+	return kvxOpts.Write(filtered)
 }
 
 // showResolverSnapshot executes resolvers and saves the execution state as a snapshot file

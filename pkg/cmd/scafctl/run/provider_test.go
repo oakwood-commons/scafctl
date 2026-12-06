@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -295,4 +296,35 @@ func TestWriteMetrics_IncludesVersionColumn(t *testing.T) {
 	assert.Contains(t, stderr, "1.0.0")
 	assert.Contains(t, stderr, "ext-plugin")
 	assert.Contains(t, stderr, "2.1.0")
+}
+
+func TestProviderOptions_OutputGraph_RedirectsStreamingProviderOutput(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+	ioStreams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+	cliParams := settings.NewCliParams()
+	cliParams.NoColor = true
+
+	cmd := CommandProvider(cliParams, ioStreams, "scafctl run")
+	w := writer.New(ioStreams, cliParams)
+	ctx := writer.WithWriter(context.Background(), w)
+	ctx = logger.WithLogger(ctx, logger.Get(-1))
+	cmd.SetContext(ctx)
+	cmd.SetArgs([]string{
+		"debug",
+		"destination=stdout",
+		"label=stream-marker",
+		"colorize=true",
+		"-o", "graph",
+	})
+
+	require.NoError(t, cmd.Execute())
+
+	// Streaming debug output (including ANSI color escapes from colorize=true)
+	// must be routed to stderr so stdout contains only clean kvx graph output.
+	assert.Contains(t, stderr.String(), "stream-marker")
+	assert.Contains(t, stderr.String(), "\x1b[")
+	assert.NotContains(t, stdout.String(), "stream-marker")
+	assert.NotContains(t, stdout.String(), "\x1b[")
 }

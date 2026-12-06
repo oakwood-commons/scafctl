@@ -402,8 +402,9 @@ func TestWriteSolutionErr(t *testing.T) {
 func TestValidOutputTypes(t *testing.T) {
 	assert.Contains(t, ValidOutputTypes, "json")
 	assert.Contains(t, ValidOutputTypes, "yaml")
+	assert.Contains(t, ValidOutputTypes, "graph")
 	assert.Contains(t, ValidOutputTypes, "test")
-	assert.Len(t, ValidOutputTypes, 3)
+	assert.Len(t, ValidOutputTypes, 4)
 }
 
 func TestExitCodes(t *testing.T) {
@@ -479,6 +480,36 @@ func TestSolutionOptions_ModeValidation(t *testing.T) {
 			name:    "effective rejects output test",
 			args:    []string{"-f", solutionFile, "--effective", "-o", "test"},
 			wantErr: "--output test is not applicable with --effective",
+		},
+		{
+			name:    "effective rejects output graph",
+			args:    []string{"-f", solutionFile, "--effective", "-o", "graph"},
+			wantErr: "--output graph is not applicable with --effective",
+		},
+		{
+			name:    "interactive rejects snapshot",
+			args:    []string{"-f", solutionFile, "--snapshot", "--snapshot-file=" + filepath.Join(t.TempDir(), "snap.json"), "-i"},
+			wantErr: "--interactive is not applicable with --snapshot or --effective",
+		},
+		{
+			name:    "interactive rejects dot graph format",
+			args:    []string{"-f", solutionFile, "--action-graph", "--graph-format=dot", "-i"},
+			wantErr: "--interactive is not supported with --graph-format=dot",
+		},
+		{
+			name:    "interactive rejects explicit yaml output",
+			args:    []string{"-f", solutionFile, "-o", "yaml", "-i"},
+			wantErr: "--interactive requires --action-graph or -o graph",
+		},
+		{
+			name:    "interactive action-graph requires terminal",
+			args:    []string{"-f", solutionFile, "--action-graph", "-i"},
+			wantErr: "interactive mode requires a terminal",
+		},
+		{
+			name:    "output-file rejected upfront with output graph",
+			args:    []string{"-f", solutionFile, "-o", "graph", "--output-file=out.txt"},
+			wantErr: "--output-file is not applicable with -o graph",
 		},
 		{
 			name:    "effective rejects invalid section",
@@ -747,4 +778,80 @@ spec:
 	assert.NotContains(t, outBuf.String(), "9494")
 	assert.NotContains(t, outBuf.String(), "9595")
 	assert.Contains(t, outBuf.String(), "[REDACTED]")
+}
+
+func TestSolutionOptions_ActionGraphAndOutputGraph_KvxDAG(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "solution.yaml")
+	solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: action-graph-kvx
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      step1:
+        provider: message
+        inputs:
+          message: "first"
+      step2:
+        provider: message
+        dependsOn:
+          - step1
+        inputs:
+          message: "second"
+    finally:
+      cleanup:
+        provider: message
+        inputs:
+          message: "done"
+`
+	require.NoError(t, os.WriteFile(path, []byte(solYAML), 0o600))
+
+	t.Run("action-graph default renders kvx phased DAG", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, outBuf, _ := terminal.NewTestIOStreams()
+		cmd := CommandSolution(&settings.Run{BinaryName: "mycli", NoColor: true}, ioStreams, "render")
+		cmd.SetArgs([]string{"-f", path, "--action-graph"})
+		cmd.SetContext(verboseRenderContext(dir, ioStreams))
+
+		require.NoError(t, cmd.Execute())
+		out := outBuf.String()
+		assert.Contains(t, out, "Phase 1")
+		assert.Contains(t, out, "Phase 2")
+		assert.Contains(t, out, "Phase 3")
+		assert.Contains(t, out, "step1")
+		assert.Contains(t, out, "step2")
+		assert.Contains(t, out, "cleanup")
+		assert.Contains(t, out, "[<- step1]")
+	})
+
+	t.Run("output graph renders kvx phased DAG", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, outBuf, _ := terminal.NewTestIOStreams()
+		cmd := CommandSolution(&settings.Run{BinaryName: "mycli", NoColor: true}, ioStreams, "render")
+		cmd.SetArgs([]string{"-f", path, "-o", "graph"})
+		cmd.SetContext(verboseRenderContext(dir, ioStreams))
+
+		require.NoError(t, cmd.Execute())
+		out := outBuf.String()
+		assert.Contains(t, out, "Phase 1")
+		assert.Contains(t, out, "step1")
+		assert.Contains(t, out, "step2")
+		assert.Contains(t, out, "cleanup")
+	})
+
+	t.Run("action-graph dot format preserved for pipelines", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, outBuf, _ := terminal.NewTestIOStreams()
+		cmd := CommandSolution(&settings.Run{BinaryName: "mycli", NoColor: true}, ioStreams, "render")
+		cmd.SetArgs([]string{"-f", path, "--action-graph", "--graph-format=dot"})
+		cmd.SetContext(verboseRenderContext(dir, ioStreams))
+
+		require.NoError(t, cmd.Execute())
+		assert.Contains(t, outBuf.String(), "digraph Actions")
+	})
 }

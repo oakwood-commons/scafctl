@@ -582,6 +582,46 @@ func TestView_ScalarAndScalarSlice_InteractiveAndDiagramLayouts(t *testing.T) {
 	require.NoError(t, treeOpts.Write([]string{"alpha", "beta"}))
 	assert.Contains(t, treeBuf.String(), "[0]: alpha")
 	assert.Contains(t, treeBuf.String(), "[1]: beta")
+
+	// Graph format renders phased DAGs even when piped (non-TTY).
+	graphBuf := &bytes.Buffer{}
+	graphOpts := NewOutputOptions(&terminal.IOStreams{Out: graphBuf})
+	graphOpts.Format = OutputFormatGraph
+	graphOpts.NoColor = true
+	graphData := map[string]any{
+		"nodes": []any{
+			map[string]any{"id": "init", "status": "succeeded"},
+			map[string]any{"id": "deploy", "status": "pending", "dependsOn": []any{"init"}},
+		},
+	}
+	require.NoError(t, graphOpts.Write(graphData))
+	assert.Contains(t, graphBuf.String(), "Phase 1")
+	assert.Contains(t, graphBuf.String(), "Phase 2")
+	assert.Contains(t, graphBuf.String(), "init")
+	assert.Contains(t, graphBuf.String(), "deploy")
+
+	// RenderGraph and RenderCard helpers load structs/maps cleanly.
+	directGraph, err := RenderGraph(graphData, tui.GraphOptions{Width: 96, NoColor: true})
+	require.NoError(t, err)
+	assert.Contains(t, directGraph, "Phase 1")
+
+	cardSchema := []byte(`{
+		"type": "object",
+		"x-kvx-detail": {
+			"titleField": "title",
+			"sections": [{"title": "Summary", "layout": "inline", "fields": ["status"]}]
+		}
+	}`)
+	_, ds, err := tui.ParseSchemaWithDisplay(cardSchema)
+	require.NoError(t, err)
+	cardOut, err := RenderCard(map[string]any{"title": "Demo", "status": "succeeded"}, tui.TableOptions{
+		Width:   80,
+		NoColor: true,
+		Schema:  ds,
+	})
+	require.NoError(t, err)
+	assert.Contains(t, cardOut, "Demo")
+	assert.Contains(t, cardOut, "succeeded")
 }
 
 func TestCountVisibleDataColumns_SkipsHiddenColumns(t *testing.T) {

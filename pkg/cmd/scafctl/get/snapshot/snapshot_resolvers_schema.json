@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "array",
+  "x-kvx-collectionTitle": "Resolvers",
+  "x-kvx-list": {
+    "titleField": "name",
+    "subtitleField": "duration",
+    "badgeFields": [
+      "status",
+      "phase"
+    ],
+    "splitPreview": "auto",
+    "splitRatio": 0.45
+  },
+  "x-kvx-detail": {
+    "titleField": "name",
+    "sections": [
+      {
+        "title": "Execution",
+        "layout": "table",
+        "fields": [
+          "status",
+          "phase",
+          "duration",
+          "providerCalls",
+          "valueSizeBytes",
+          "sensitive"
+        ]
+      },
+      {
+        "title": "Value",
+        "layout": "paragraph",
+        "fields": [
+          "value"
+        ]
+      },
+      {
+        "title": "Error",
+        "layout": "paragraph",
+        "fields": [
+          "error"
+        ]
+      },
+      {
+        "title": "Failed Attempts",
+        "layout": "table",
+        "columnOrder": [
+          "provider",
+          "sourceStep",
+          "duration",
+          "error",
+          "timestamp"
+        ],
+        "fields": [
+          "failedAttempts"
+        ]
+      }
+    ]
+  },
+  "items": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "title": "Name"
+      },
+      "status": {
+        "type": "string",
+        "title": "Status",
+        "x-kvx-format": "status"
+      },
+      "phase": {
+        "type": "integer",
+        "title": "Phase"
+      },
+      "duration": {
+        "type": "string",
+        "title": "Duration",
+        "x-kvx-format": "duration"
+      },
+      "providerCalls": {
+        "type": "integer",
+        "title": "Calls"
+      },
+      "valueSizeBytes": {
+        "type": "integer",
+        "title": "Value Size"
+      },
+      "sensitive": {
+        "type": "boolean",
+        "title": "Sensitive"
+      },
+      "value": {
+        "title": "Value"
+      },
+      "error": {
+        "type": "string",
+        "title": "Error"
+      },
+      "failedAttempts": {
+        "type": "array",
+        "title": "Failed Attempts"
+      }
+    }
+  }
+}

@@ -1,0 +1,216 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "x-kvx-collectionTitle": "Execution Graph",
+  "x-kvx-graph": {
+    "nodesField": "nodes",
+    "idField": "id",
+    "labelField": "label",
+    "phaseField": "phase",
+    "dependsOnField": "dependsOn",
+    "statusField": "status",
+    "subtitleField": "subtitle",
+    "splitPreview": "auto",
+    "splitRatio": 0.5
+  },
+  "x-kvx-detail": {
+    "titleField": "label",
+    "sections": [
+      {
+        "title": "Overview",
+        "layout": "table",
+        "fields": [
+          "id",
+          "kind",
+          "phase",
+          "status",
+          "duration",
+          "provider",
+          "section",
+          "type",
+          "conditional",
+          "onCriticalPath"
+        ]
+      },
+      {
+        "title": "Plan",
+        "layout": "paragraph",
+        "fields": [
+          "wouldDo"
+        ]
+      },
+      {
+        "title": "Dependencies",
+        "layout": "tags",
+        "fields": [
+          "dependsOn",
+          "crossSectionRefs"
+        ]
+      },
+      {
+        "title": "Execution",
+        "layout": "table",
+        "fields": [
+          "providerCalls",
+          "valueSizeBytes",
+          "sensitive",
+          "forEachFrom"
+        ]
+      },
+      {
+        "title": "Value",
+        "layout": "paragraph",
+        "fields": [
+          "value"
+        ]
+      },
+      {
+        "title": "Inputs",
+        "layout": "paragraph",
+        "fields": [
+          "inputs",
+          "deferredInputs"
+        ]
+      },
+      {
+        "title": "Error",
+        "layout": "paragraph",
+        "fields": [
+          "error"
+        ]
+      },
+      {
+        "title": "Failed Attempts",
+        "layout": "table",
+        "columnOrder": [
+          "provider",
+          "sourceStep",
+          "duration",
+          "error",
+          "timestamp"
+        ],
+        "fields": [
+          "failedAttempts"
+        ]
+      }
+    ]
+  },
+  "properties": {
+    "title": {
+      "type": "string",
+      "title": "Title"
+    },
+    "summary": {
+      "type": "object",
+      "title": "Summary"
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "ID"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "phase": {
+            "type": "integer",
+            "title": "Phase"
+          },
+          "dependsOn": {
+            "type": "array",
+            "title": "Depends On",
+            "items": { "type": "string" }
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "x-kvx-format": "status"
+          },
+          "duration": {
+            "type": "string",
+            "title": "Duration",
+            "x-kvx-format": "duration"
+          },
+          "subtitle": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "wouldDo": {
+            "type": "string",
+            "title": "Would Do"
+          },
+          "provider": {
+            "type": "string",
+            "title": "Provider"
+          },
+          "section": {
+            "type": "string",
+            "title": "Section"
+          },
+          "type": {
+            "type": "string",
+            "title": "Type"
+          },
+          "conditional": {
+            "type": "boolean",
+            "title": "Conditional"
+          },
+          "onCriticalPath": {
+            "type": "boolean",
+            "title": "Critical Path"
+          },
+          "providerCalls": {
+            "type": "integer",
+            "title": "Provider Calls"
+          },
+          "valueSizeBytes": {
+            "type": "integer",
+            "title": "Value Size (bytes)"
+          },
+          "sensitive": {
+            "type": "boolean",
+            "title": "Sensitive"
+          },
+          "value": {
+            "title": "Value"
+          },
+          "error": {
+            "type": "string",
+            "title": "Error"
+          },
+          "failedAttempts": {
+            "type": "array",
+            "title": "Failed Attempts"
+          },
+          "crossSectionRefs": {
+            "type": "array",
+            "title": "Cross-Section Refs",
+            "items": { "type": "string" }
+          },
+          "forEachFrom": {
+            "type": "string",
+            "title": "ForEach Source"
+          },
+          "inputs": {
+            "type": "object",
+            "title": "Materialized Inputs"
+          },
+          "deferredInputs": {
+            "type": "array",
+            "title": "Deferred Inputs",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}

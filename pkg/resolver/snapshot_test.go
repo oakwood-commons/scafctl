@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/stretchr/testify/assert"
@@ -677,4 +678,66 @@ func TestCaptureAndSaveSnapshot_CredentialBackedScrubbingAndPermissions(t *testi
 	reloaded, err := LoadSnapshot(existingBroadFile)
 	require.NoError(t, err)
 	assert.Equal(t, "<redacted>", reloaded.Resolvers["credPin"].Value)
+}
+
+func TestCaptureSnapshot_PreservesEffectiveDependencies(t *testing.T) {
+	t.Parallel()
+
+	reg := newMockRegistry()
+	require.NoError(t, reg.Register(&mockProvider{
+		name: "static",
+		executeFunc: func(_ context.Context, inputs map[string]any) (*provider.Output, error) {
+			return &provider.Output{Data: inputs["value"]}, nil
+		},
+	}))
+
+	aRef := "a"
+	resolvers := []*Resolver{
+		{
+			Name: "a",
+			Type: TypeString,
+			Resolve: &ResolvePhase{
+				With: []ProviderSource{
+					{
+						Provider: "static",
+						Inputs: map[string]*ValueRef{
+							"value": {Literal: "alpha"},
+						},
+					},
+				},
+			},
+		},
+		{
+			Name: "b",
+			Type: TypeString,
+			Resolve: &ResolvePhase{
+				With: []ProviderSource{
+					{
+						Provider: "static",
+						Inputs: map[string]*ValueRef{
+							"value": {Resolver: &aRef},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	exec := NewExecutor(reg)
+	execCtx, err := exec.Execute(context.Background(), resolvers, nil)
+	require.NoError(t, err)
+
+	snap, err := CaptureSnapshot(execCtx, "dep-snap", "1.0.0", "dev", nil, 5*time.Millisecond, ExecutionStatusSuccess)
+	require.NoError(t, err)
+
+	assert.Empty(t, snap.Resolvers["a"].DependsOn)
+	assert.Equal(t, []string{"a"}, snap.Resolvers["b"].DependsOn)
+
+	snapPath := filepath.Join(t.TempDir(), "deps.json")
+	require.NoError(t, SaveSnapshot(snap, snapPath))
+
+	loaded, err := LoadSnapshot(snapPath)
+	require.NoError(t, err)
+	assert.Empty(t, loaded.Resolvers["a"].DependsOn)
+	assert.Equal(t, []string{"a"}, loaded.Resolvers["b"].DependsOn)
 }

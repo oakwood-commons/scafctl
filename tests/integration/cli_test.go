@@ -4039,6 +4039,20 @@ func TestIntegration_RunResolver_GraphASCII(t *testing.T) {
 	)
 
 	assert.Equal(t, 0, exitCode)
+	assert.Contains(t, stdout, "Phase 1")
+	assert.Contains(t, stdout, "environment")
+}
+
+func TestIntegration_RunResolver_OutputGraph(t *testing.T) {
+	t.Parallel()
+	stdout, _, exitCode := runScafctl(t,
+		"run", "resolver",
+		"-f", "examples/resolver-demo.yaml",
+		"-o", "graph",
+	)
+
+	assert.Equal(t, 0, exitCode)
+	assert.Contains(t, stdout, "Phase 1")
 	assert.Contains(t, stdout, "environment")
 }
 
@@ -5212,9 +5226,11 @@ func TestIntegration_ActionGraph(t *testing.T) {
 	)
 
 	assert.Equal(t, 0, exitCode)
-	// Should show action dependency graph
-	assert.Contains(t, stdout, "Action Dependency Graph")
-	assert.Contains(t, stdout, "Phase")
+	// Should render phased kvx DAG
+	assert.Contains(t, stdout, "Phase 1")
+	assert.Contains(t, stdout, "Phase 2")
+	assert.Contains(t, stdout, "checkout")
+	assert.Contains(t, stdout, "package")
 	t.Logf("action graph output: %s", stdout)
 }
 
@@ -5361,6 +5377,35 @@ func TestIntegration_ActionGraphJSON(t *testing.T) {
 	assert.Equal(t, 0, exitCode)
 	assert.Contains(t, stdout, "phases")
 	assert.Contains(t, stdout, "stats")
+}
+
+func TestIntegration_ActionGraphKvx(t *testing.T) {
+	t.Parallel()
+	stdout, _, exitCode := runScafctl(t,
+		"render", "solution",
+		"-f", "examples/actions/sequential-chain.yaml",
+		"--action-graph",
+	)
+
+	assert.Equal(t, 0, exitCode)
+	assert.Contains(t, stdout, "Phase 1")
+	assert.Contains(t, stdout, "Phase 2")
+}
+
+func TestIntegration_RunSolution_DryRunOutputGraph(t *testing.T) {
+	t.Parallel()
+	stdout, _, exitCode := runScafctl(t,
+		"run", "solution",
+		"-f", "examples/actions/sequential-chain.yaml",
+		"--dry-run",
+		"-o", "graph",
+	)
+
+	assert.Equal(t, 0, exitCode)
+	assert.Contains(t, stdout, "Phase 1")
+	assert.Contains(t, stdout, "Phase 2")
+	assert.Contains(t, stdout, "checkout")
+	assert.Contains(t, stdout, "build")
 }
 
 // ============================================================================
@@ -14933,13 +14978,32 @@ func TestIntegration_Snapshot_Show_Summary(t *testing.T) {
 	)
 	require.Equal(t, 0, exitCode, "failed to create snapshot")
 
-	// Show summary (default format)
+	// Show summary (default format: kvx detail card)
 	stdout, _, exitCode := runScafctl(t, "get", "snapshot", snapshotFile)
 	assert.Equal(t, 0, exitCode)
 	assert.Contains(t, stdout, "Snapshot Summary")
 	assert.Contains(t, stdout, "resolver-demo")
-	assert.Contains(t, stdout, "Resolvers:")
-	assert.Contains(t, stdout, "Success:")
+	assert.Contains(t, stdout, "Resolvers")
+	assert.Contains(t, stdout, "Success")
+}
+
+func TestIntegration_Snapshot_Show_Graph(t *testing.T) {
+	t.Parallel()
+	snapshotFile := filepath.Join(t.TempDir(), "snapshot.json")
+
+	_, _, exitCode := runScafctl(t,
+		"run", "resolver",
+		"-f", "examples/resolver-demo.yaml",
+		"--snapshot",
+		"--snapshot-file="+snapshotFile,
+	)
+	require.Equal(t, 0, exitCode, "failed to create snapshot")
+
+	stdout, _, exitCode := runScafctl(t, "get", "snapshot", snapshotFile, "-o", "graph")
+	assert.Equal(t, 0, exitCode)
+	assert.Contains(t, stdout, "Phase 1")
+	assert.Contains(t, stdout, "environment")
+	assert.Contains(t, stdout, "region")
 }
 
 func TestIntegration_Snapshot_Show_JSON(t *testing.T) {
@@ -14980,14 +15044,14 @@ func TestIntegration_Snapshot_Show_Resolvers(t *testing.T) {
 	)
 	require.Equal(t, 0, exitCode, "failed to create snapshot")
 
-	// Show resolvers detail view
+	// Show resolvers detail view (kvx table)
 	stdout, _, exitCode := runScafctl(t, "get", "snapshot", snapshotFile, "--detail")
 	assert.Equal(t, 0, exitCode)
-	assert.Contains(t, stdout, "Resolvers")
 	// resolver-demo.yaml has environment, region, port, exposedPort, hostname, config
 	assert.Contains(t, stdout, "environment")
 	assert.Contains(t, stdout, "region")
 	assert.Contains(t, stdout, "port")
+	assert.Contains(t, stdout, "succeeded")
 }
 
 func TestIntegration_Snapshot_Show_Verbose(t *testing.T) {
@@ -15006,8 +15070,9 @@ func TestIntegration_Snapshot_Show_Verbose(t *testing.T) {
 	// Show resolvers with verbose flag
 	stdout, _, exitCode := runScafctl(t, "get", "snapshot", snapshotFile, "--detail", "--verbose")
 	assert.Equal(t, 0, exitCode)
-	// Verbose should show values
-	assert.Contains(t, stdout, "Value:")
+	// Verbose should include resolved values
+	assert.Contains(t, stdout, "production")
+	assert.Contains(t, stdout, "us-west-2")
 }
 
 func TestIntegration_Snapshot_Show_MissingFile(t *testing.T) {
