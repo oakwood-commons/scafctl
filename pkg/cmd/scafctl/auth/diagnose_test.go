@@ -767,3 +767,26 @@ func TestAuthDiagnoseDisplaySchema_ParsesWithDisplay(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandDiagnose_GlobalQuietHandling(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	ioStreams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+	cliParams := &settings.Run{BinaryName: "scafctl", NoColor: true, IsQuiet: true}
+	ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
+	ctx = auth.WithRegistry(ctx, auth.NewRegistry())
+
+	cmd := CommandDiagnose(cliParams, ioStreams, "scafctl auth")
+	cmd.SetContext(ctx)
+	cmd.SetArgs([]string{})
+	require.Error(t, cmd.Execute())
+	assert.Empty(t, stdout.String(), "global --quiet must suppress default human diagnose table")
+	assert.Contains(t, stderr.String(), "one or more diagnostic checks failed", "failure diagnostic must still be reported under --quiet")
+
+	stdout.Reset()
+	stderr.Reset()
+	cmdJSON := CommandDiagnose(cliParams, ioStreams, "scafctl auth")
+	cmdJSON.SetContext(ctx)
+	cmdJSON.SetArgs([]string{"-o", "json"})
+	require.Error(t, cmdJSON.Execute())
+	assert.Contains(t, stdout.String(), `"auth registry"`, "explicit -o json must still render under --quiet")
+}

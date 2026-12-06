@@ -427,8 +427,11 @@ func CommandDiagnose(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 				outputOpts.Where = ""
 			}
 			outputOpts.SummaryFooter = formatAuthDiagnoseSummary(displayResults)
-			if err := outputOpts.Write(displayResults); err != nil {
-				return err
+			isQuiet := (cliParams != nil && cliParams.IsQuiet) || (w != nil && w.IsQuiet())
+			if !isQuiet || kvx.IsStructuredFormat(outputOpts.Format) || outputOpts.Expression != "" {
+				if err := outputOpts.Write(displayResults); err != nil {
+					return err
+				}
 			}
 
 			// Signal failure via a non-zero exit code in every output mode, so

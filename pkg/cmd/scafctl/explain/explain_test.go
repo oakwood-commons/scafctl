@@ -178,6 +178,27 @@ func TestCommandExplain(t *testing.T) {
 		assert.Contains(t, outBuf.String(), "goName")
 		assert.Contains(t, outBuf.String(), "visible")
 	})
+
+	t.Run("global quiet suppresses default human card while preserving structured output", func(t *testing.T) {
+		t.Parallel()
+		var outBuf, errBuf bytes.Buffer
+		ioStreams := terminal.NewIOStreams(nil, &outBuf, &errBuf, false)
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		cliParams.IsQuiet = true
+
+		cmd := CommandExplain(cliParams, ioStreams, "scafctl")
+		cmd.SetOut(&outBuf)
+		cmd.SetArgs([]string{"action"})
+		require.NoError(t, cmd.Execute())
+		assert.Empty(t, outBuf.String(), "global --quiet must suppress default human explain card")
+
+		cmdJSON := CommandExplain(cliParams, ioStreams, "scafctl")
+		cmdJSON.SetOut(&outBuf)
+		cmdJSON.SetArgs([]string{"action", "-o", "json"})
+		require.NoError(t, cmdJSON.Execute())
+		assert.Contains(t, outBuf.String(), `"Action"`, "explicit -o json must still render under --quiet")
+	})
 }
 
 func TestExplainDisplaySchema_ResizeSnapshots(t *testing.T) {

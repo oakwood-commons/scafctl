@@ -281,9 +281,12 @@ func (o *SchemaOptions) Run(ctx context.Context, args []string) error {
 		renderData = formatExplainCardData(data)
 	}
 
-	if err := cmdutil.WriteKvxResult(kvxOpts, renderData); err != nil {
-		w.Errorf("%v", err)
-		return exitcode.WithCode(err, exitcode.GeneralError)
+	isQuiet := (o.CliParams != nil && o.CliParams.IsQuiet) || (w != nil && w.IsQuiet())
+	if !isQuiet || kvx.IsStructuredFormat(kvxOpts.Format) || kvxOpts.Expression != "" {
+		if err := cmdutil.WriteKvxResult(kvxOpts, renderData); err != nil {
+			w.Errorf("%v", err)
+			return exitcode.WithCode(err, exitcode.GeneralError)
+		}
 	}
 	return nil
 }

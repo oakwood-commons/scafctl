@@ -403,4 +403,32 @@ func TestDoctor_WhereFiltersSummaryAndTreeSkipsRemediationProse(t *testing.T) {
 		assert.Contains(t, stdout.String(), "scafctl mcp init --target vscode")
 		assert.Contains(t, stderr.String(), "reported warnings (--strict)")
 	})
+
+	t.Run("global quiet suppresses default human output while retaining strict error and structured output", func(t *testing.T) {
+		t.Parallel()
+		var stdout, stderr bytes.Buffer
+		ioStreams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := &settings.Run{BinaryName: "scafctl", NoColor: true, IsQuiet: true}
+		ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
+		opts := &doctorcmd.Options{
+			IOStreams: ioStreams,
+			CliParams: cliParams,
+			Strict:    true,
+			DomainRunner: func(_ context.Context, _ doctor.Options) ([]doctor.CheckResult, error) {
+				return sampleResults, nil
+			},
+		}
+		err := opts.Run(ctx)
+		require.Error(t, err)
+		assert.Empty(t, stdout.String(), "global --quiet must suppress default human doctor table")
+		assert.Contains(t, stderr.String(), "reported warnings (--strict)")
+
+		stdout.Reset()
+		stderr.Reset()
+		opts.Strict = false
+		opts.Output = "json"
+		opts.FormatExplicit = true
+		require.NoError(t, opts.Run(ctx))
+		assert.Contains(t, stdout.String(), `"version"`, "explicit structured output must still render under --quiet")
+	})
 }

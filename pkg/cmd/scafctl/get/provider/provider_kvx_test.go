@@ -262,4 +262,24 @@ func TestFormatDetailCardData_SanitizationLegacyWriteAndSchemaNormalization(t *t
 		assert.Contains(t, outBuf.String(), "icon")
 		assert.Contains(t, outBuf.String(), "visible")
 	})
+
+	t.Run("global quiet suppresses default human detail card while preserving structured output", func(t *testing.T) {
+		t.Parallel()
+		var outBuf bytes.Buffer
+		ioStreams := terminal.NewIOStreams(nil, &outBuf, &outBuf, false)
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		cliParams.IsQuiet = true
+		opts := &Options{
+			IOStreams: ioStreams,
+			CliParams: cliParams,
+		}
+		require.NoError(t, opts.writeDetailOutputWithSchema(context.Background(), map[string]any{"name": "http"}, providerDetailSchemaJSON))
+		assert.Empty(t, outBuf.String(), "global --quiet must suppress default human provider detail card")
+
+		opts.Output = "json"
+		opts.FormatExplicit = true
+		require.NoError(t, opts.writeDetailOutputWithSchema(context.Background(), map[string]any{"name": "http"}, providerDetailSchemaJSON))
+		assert.Contains(t, outBuf.String(), `"http"`, "explicit -o json must still render under --quiet")
+	})
 }

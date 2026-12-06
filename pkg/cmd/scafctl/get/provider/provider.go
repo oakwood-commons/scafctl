@@ -1117,6 +1117,11 @@ func (o *Options) writeDetailOutputWithSchema(ctx context.Context, data any, sch
 		opts = append(opts, kvx.WithOutputDisplaySchemaJSON(schemaJSON))
 	}
 	kvxOpts := flags.ToKvxOutputOptions(&o.KvxOutputFlags, opts...)
+	w := writer.FromContext(ctx)
+	isQuiet := (o.CliParams != nil && o.CliParams.IsQuiet) || (w != nil && w.IsQuiet())
+	if isQuiet && !kvx.IsStructuredFormat(kvxOpts.Format) && kvxOpts.Expression == "" {
+		return nil
+	}
 
 	return cmdutil.WriteKvxResult(kvxOpts, data)
 }

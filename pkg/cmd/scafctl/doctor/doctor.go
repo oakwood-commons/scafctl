@@ -286,13 +286,16 @@ func (o *Options) Run(ctx context.Context) error {
 		kvxOpts.SummaryFooter = formatDoctorSummary(displaySummary, o.Strict)
 	}
 
-	if writeErr := kvxOpts.Write(displayResults); writeErr != nil {
-		return writeErr
-	}
+	isQuiet := (o.CliParams != nil && o.CliParams.IsQuiet) || (w != nil && w.IsQuiet())
+	if !isQuiet || kvx.IsStructuredFormat(kvxOpts.Format) || kvxOpts.Expression != "" {
+		if writeErr := kvxOpts.Write(displayResults); writeErr != nil {
+			return writeErr
+		}
 
-	// Preserve untruncated copy-pasteable -> Remediation hints below human tables.
-	if w != nil && !kvxOpts.Interactive && kvxOpts.Format != kvx.OutputFormatTree && !kvx.IsStructuredFormat(kvxOpts.Format) && !kvx.IsQuietFormat(kvxOpts.Format) && kvxOpts.Expression == "" {
-		renderDoctorRemediationHints(w, displayResults)
+		// Preserve untruncated copy-pasteable -> Remediation hints below human tables.
+		if w != nil && !kvxOpts.Interactive && kvxOpts.Format != kvx.OutputFormatTree && !kvx.IsStructuredFormat(kvxOpts.Format) && !kvx.IsQuietFormat(kvxOpts.Format) && kvxOpts.Expression == "" {
+			renderDoctorRemediationHints(w, displayResults)
+		}
 	}
 
 	if summary.Failed > 0 {
