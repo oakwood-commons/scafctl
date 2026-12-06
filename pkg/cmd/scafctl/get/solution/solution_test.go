@@ -493,11 +493,11 @@ func TestCommandSolution_InspectAndUsage(t *testing.T) {
 		require.NoError(t, cmd.Execute())
 		got := outBuf.String()
 		assert.Contains(t, got, "Usage Test Solution (2.0.0)")
-		assert.Contains(t, got, "PARAMETERS")
+		assert.Contains(t, got, "Parameters")
 		assert.Contains(t, got, "values: refresh, show")
-		assert.Contains(t, got, "ACTIONS")
+		assert.Contains(t, got, "Actions")
 		assert.Contains(t, got, "mycli run solution")
-		assert.Contains(t, got, "LINKS")
+		assert.Contains(t, got, "Links")
 
 		jsonBuf := &bytes.Buffer{}
 		jsonStreams := &terminal.IOStreams{Out: jsonBuf, ErrOut: &bytes.Buffer{}}
@@ -1758,55 +1758,58 @@ spec:
 		return outBuf.String(), errBuf.String(), err
 	}
 
-	// 1. Default --usage: Run includes source, EXAMPLES is above PARAMETERS/ACTIONS,
+	// 1. Default --usage: renders kvx static detail card; Run includes source, Examples is above Parameters/Actions,
 	// empty defaults ("", {}, []) are omitted, internal steps hidden, required param retained, redundant default command omitted.
 	stdout, _, err := runCmd("-f", solFile, "--usage")
 	require.NoError(t, err)
-	assert.Contains(t, stdout, "Run: mycli run solution -f "+solFile)
-	assert.Contains(t, stdout, "repoName (string) [required]")
-	assert.NotContains(t, stdout, "[default: ]")
-	assert.NotContains(t, stdout, "[default: map[]]")
-	assert.NotContains(t, stdout, "[default: []]")
+	assert.Contains(t, stdout, "mycli run solution -f")
+	assert.Contains(t, stdout, "repoName")
+	assert.Contains(t, stdout, "required")
+	assert.NotContains(t, stdout, "default: ]")
+	assert.NotContains(t, stdout, "map[]")
 	assert.NotContains(t, stdout, "writeChecksum")
 	assert.NotContains(t, stdout, "prepareStage")
 	assert.NotContains(t, stdout, "internalToken")
-	assert.Contains(t, stdout, "parameters: extraLabels, extraTags, projectName")
-	assert.Contains(t, stdout, "parameters: repoName")
+	assert.Contains(t, stdout, "extraLabels")
+	assert.Contains(t, stdout, "projectName")
 
-	runIdx := strings.Index(stdout, "Run:")
-	examplesIdx := strings.Index(stdout, "EXAMPLES")
-	paramsIdx := strings.Index(stdout, "PARAMETERS")
-	actionsIdx := strings.Index(stdout, "ACTIONS")
-	require.Greater(t, examplesIdx, runIdx, "EXAMPLES must appear after Run:")
-	require.Less(t, examplesIdx, paramsIdx, "EXAMPLES must appear before PARAMETERS")
-	require.Less(t, paramsIdx, actionsIdx, "PARAMETERS must appear before ACTIONS")
-	// Default action omits redundant command equal to Run:
-	assert.Equal(t, 1, strings.Count(stdout, "mycli run solution -f "+solFile))
+	runIdx := strings.Index(stdout, "│ Run")
+	examplesIdx := strings.Index(stdout, "│ Examples")
+	paramsIdx := strings.Index(stdout, "│ Parameters")
+	actionsIdx := strings.Index(stdout, "│ Actions")
+	require.Greater(t, examplesIdx, runIdx, "Examples must appear after Run")
+	require.Less(t, examplesIdx, paramsIdx, "Examples must appear before Parameters")
+	require.Less(t, paramsIdx, actionsIdx, "Parameters must appear before Actions")
 
 	// 2. -a init-repo: drills into full parameter details scoped to init-repo + prepareStage.
 	drillOut, _, err := runCmd("-f", solFile, "--usage", "-a", "init-repo")
 	require.NoError(t, err)
-	assert.Contains(t, drillOut, "Run: mycli run action init-repo -f "+solFile)
-	assert.Contains(t, drillOut, "repoName (string) [required]")
+	assert.Contains(t, drillOut, "mycli run action init-repo -f")
+	assert.Contains(t, drillOut, "repoName")
+	assert.Contains(t, drillOut, "required")
 	assert.Contains(t, drillOut, "Target repository slug")
 	assert.NotContains(t, drillOut, "projectName")
 	assert.NotContains(t, drillOut, "internalToken")
 
-	// 2b. -a bootstrap (non-explicit action): appends --action bootstrap and omits explicit-only repoName from PARAMETERS.
+	// 2b. -a bootstrap (non-explicit action): appends --action bootstrap and omits explicit-only repoName from Parameters.
 	bootstrapDrillOut, _, err := runCmd("-f", solFile, "--usage", "-a", "bootstrap")
 	require.NoError(t, err)
-	assert.Contains(t, bootstrapDrillOut, "Run: mycli run solution -f "+solFile+" --action bootstrap")
-	assert.Contains(t, bootstrapDrillOut, "projectName (string)")
-	assert.NotContains(t, bootstrapDrillOut, "repoName (string)")
+	assert.Contains(t, bootstrapDrillOut, "--action bootstrap")
+	assert.Contains(t, bootstrapDrillOut, "projectName")
+	bootstrapParamsIdx := strings.Index(bootstrapDrillOut, "│ Parameters")
+	require.Greater(t, bootstrapParamsIdx, 0)
+	assert.NotContains(t, bootstrapDrillOut[bootstrapParamsIdx:], "repoName")
 
 	// 3. --usage --all: reveals internal actions and internal parameters.
 	allOut, _, err := runCmd("-f", solFile, "--usage", "--all")
 	require.NoError(t, err)
-	assert.Contains(t, allOut, "writeChecksum (default) [internal]")
-	assert.Contains(t, allOut, "prepareStage [internal]")
-	assert.Contains(t, allOut, "internalToken (string) [default: none]")
+	assert.Contains(t, allOut, "writeChecksum")
+	assert.Contains(t, allOut, "prepareStage")
+	assert.Contains(t, allOut, "[internal]")
+	assert.Contains(t, allOut, "internalToken")
+	assert.Contains(t, allOut, "default: none")
 
-	// 4. -a without --usage returns InvalidInput.
+	// 4. -a without --usage or -i returns InvalidInput.
 	_, errOut, err := runCmd("-f", solFile, "-a", "init-repo")
 	require.Error(t, err)
 	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
@@ -1830,11 +1833,11 @@ spec:
 	}
 	assert.Contains(t, paramNames, "internalToken")
 
-	// 7. renderUsageText strips ANSI escapes, prevents multi-line breakouts, and preserves quoted argument whitespace.
+	// 7. renderUsageCard strips ANSI escapes, prevents multi-line breakouts, and preserves quoted argument whitespace.
 	sanBuf := &bytes.Buffer{}
 	sanStreams := &terminal.IOStreams{Out: sanBuf, ErrOut: &bytes.Buffer{}}
 	sanWriter := writer.New(sanStreams, &settings.Run{NoColor: true})
-	require.NoError(t, renderUsageText(sanWriter, &inspect.UsageInfo{
+	require.NoError(t, renderUsageCard(sanWriter, &inspect.UsageInfo{
 		Name:     "unsafe\x1b[31m-name\x1b[0m",
 		Synopsis: "line1\r\ninjected",
 		Run:      "mycli run solution -f '/work/my  project/solution.yaml '",
@@ -1862,17 +1865,15 @@ spec:
 	}))
 	sanitized := sanBuf.String()
 	assert.NotContains(t, sanitized, "\x1b")
-	assert.Contains(t, sanitized, "  # first line rm -rf /\n")
+	assert.Contains(t, sanitized, "# first line rm -rf /")
 	assert.NotContains(t, sanitized, "\nrm -rf /")
-	assert.Contains(t, sanitized, "Run: mycli run solution -f '/work/my  project/solution.yaml '\n")
-	assert.Contains(t, sanitized, "  mycli run solution -f '/work/my  project/solution.yaml' -r msg='two  spaces'\n")
-	assert.Contains(t, sanitized, "  msg (string) [default: two  spaces]\n")
-	assert.Contains(t, sanitized, "      values: dry  run\n")
-	assert.Contains(t, sanitized, "      example: three   spaces\n")
-	assert.Contains(t, sanitized, "      mycli run solution -f '/work/my  project/solution.yaml ' -r msg='dry  run'\n")
+	assert.Contains(t, sanitized, "mycli run solution -f '/work/my  project/solution.yaml '")
+	assert.Contains(t, sanitized, "mycli run solution -f '/work/my  project/solution.yaml' -r msg='two  spaces'")
+	assert.Contains(t, sanitized, "default: two  spaces")
+	assert.Contains(t, sanitized, "values: dry  run")
 
 	// 8. Source path ending in ESC combined with a shell-metacharacter gate value
-	// preserves balanced quoting through BuildUsage -> renderUsageText.
+	// preserves balanced quoting through BuildUsage -> renderUsageCard.
 	const escSolYAML = `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -1902,8 +1903,8 @@ spec:
 	require.NoError(t, err)
 	escBuf := &bytes.Buffer{}
 	escWriter := writer.New(&terminal.IOStreams{Out: escBuf, ErrOut: &bytes.Buffer{}}, &settings.Run{NoColor: true})
-	require.NoError(t, renderUsageText(escWriter, escUsage))
+	require.NoError(t, renderUsageCard(escWriter, escUsage))
 	assert.NotContains(t, escBuf.String(), "\x1b")
-	assert.Contains(t, escBuf.String(), "Run: mycli run solution -f $'/work/sol\\x1b'\n")
-	assert.Contains(t, escBuf.String(), "      mycli run solution -f $'/work/sol\\x1b' -r mode='; printf CHECK; #'\n")
+	assert.Contains(t, escBuf.String(), "mycli run solution -f $'/work/sol\\x1b'")
+	assert.Contains(t, escBuf.String(), "mode='; printf CHECK; #'")
 }

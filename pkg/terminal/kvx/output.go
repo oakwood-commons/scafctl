@@ -70,6 +70,34 @@ const (
 
 	// OutputFormatTOML outputs as TOML (for config files/scripting)
 	OutputFormatTOML OutputFormat = "toml"
+
+	// OutputFormatCard renders a single object (or slice of objects) as an unclipped
+	// width-wrapped x-kvx-detail card.
+	OutputFormatCard OutputFormat = "card"
+
+	// OutputFormatGraph renders a phased DAG visualization using x-kvx-graph.
+	OutputFormatGraph OutputFormat = "graph"
+
+	// FormatCard aliases OutputFormatCard for parity with upstream kvx's tui.FormatCard.
+	FormatCard OutputFormat = OutputFormatCard
+
+	// FormatGraph aliases OutputFormatGraph for parity with upstream kvx's tui.FormatGraph.
+	FormatGraph OutputFormat = OutputFormatGraph
+
+	// DisplayLayoutInline renders fields inline separated by middle dots.
+	DisplayLayoutInline = tui.DisplayLayoutInline
+
+	// DisplayLayoutParagraph renders fields as word-wrapped paragraphs.
+	DisplayLayoutParagraph = tui.DisplayLayoutParagraph
+
+	// DisplayLayoutTags renders array fields as styled tag chips.
+	DisplayLayoutTags = tui.DisplayLayoutTags
+
+	// DisplayLayoutTable renders fields as a key-value or nested columnar table.
+	DisplayLayoutTable = tui.DisplayLayoutTable
+
+	// DisplayLayoutCode renders command strings or code snippets as indented code blocks.
+	DisplayLayoutCode = tui.DisplayLayoutCode
 )
 
 const (
@@ -94,7 +122,9 @@ func BaseOutputFormats() []string {
 		string(OutputFormatAuto),
 		string(OutputFormatTable),
 		string(OutputFormatList),
+		string(OutputFormatCard),
 		string(OutputFormatTree),
+		string(OutputFormatGraph),
 		string(OutputFormatMermaid),
 		string(OutputFormatText),
 		string(OutputFormatJSON),
@@ -214,10 +244,10 @@ func dominantArray(data any) (arr []any, summary map[string]any, ok bool) {
 	return arrayVal, summary, true
 }
 
-// IsKvxFormat returns true if the format uses kvx visual output (auto, table, list, or tree).
+// IsKvxFormat returns true if the format uses kvx visual output (auto, table, list, card, tree, or graph).
 // These formats render human-readable output to the terminal.
 func IsKvxFormat(format OutputFormat) bool {
-	return format == OutputFormatAuto || format == OutputFormatTable || format == OutputFormatList || format == OutputFormatTree || format == ""
+	return format == OutputFormatAuto || format == OutputFormatTable || format == OutputFormatList || format == OutputFormatCard || format == OutputFormatTree || format == OutputFormatGraph || format == ""
 }
 
 // IsAutoFormat returns true if the format uses automatic layout selection.
@@ -263,6 +293,10 @@ func ParseOutputFormat(s string) (OutputFormat, bool) {
 		return OutputFormatCSV, true
 	case "toml":
 		return OutputFormatTOML, true
+	case "card":
+		return OutputFormatCard, true
+	case "graph":
+		return OutputFormatGraph, true
 	default:
 		return "", false
 	}
@@ -284,7 +318,7 @@ type OutputOptions struct {
 	// When nil, buildViewerOptions falls back to writer.FromContext(Ctx).
 	Writer *writer.Writer `json:"-" yaml:"-"`
 
-	// Format specifies the output format (table, json, yaml, quiet)
+	// Format specifies the output format (auto, table, list, card, tree, graph, mermaid, text, json, yaml, csv, toml, quiet, test)
 	Format OutputFormat `json:"format,omitempty" yaml:"format,omitempty" doc:"Output format" example:"table" maxLength:"10"`
 
 	// FormatExplicit is true when the user explicitly set -o on the command line.
@@ -338,6 +372,34 @@ type OutputOptions struct {
 	// When set, the TUI renders arrays as a scrollable card list with sectioned
 	// detail views instead of the default KEY/VALUE table.
 	DisplaySchemaJSON []byte `json:"-" yaml:"-" doc:"JSON Schema with x-kvx-* extensions for rich TUI rendering"`
+
+	// DisplaySchema provides a pre-parsed or programmatically constructed kvx DisplaySchema.
+	// Takes precedence over DisplaySchemaJSON when set.
+	DisplaySchema *tui.DisplaySchema `json:"-" yaml:"-"`
+
+	// Width is the terminal width override (0 = auto-detect).
+	Width int `json:"-" yaml:"-"`
+
+	// Height is the terminal height override (0 = auto-detect).
+	Height int `json:"-" yaml:"-"`
+
+	// SplitPreview controls interactive master-detail split-pane preview ("auto", "always", "off").
+	SplitPreview string `json:"-" yaml:"-"`
+
+	// SplitRatio controls the left-pane width ratio for split preview (0.2..0.8).
+	SplitRatio float64 `json:"-" yaml:"-"`
+
+	// OnFormSubmit is an optional callback invoked when an interactive x-kvx-form submits.
+	OnFormSubmit tui.FormSubmitFunc `json:"-" yaml:"-"`
+
+	// OnFormPreview is an optional callback invoked when an interactive x-kvx-form previews.
+	OnFormPreview tui.FormPreviewFunc `json:"-" yaml:"-"`
+
+	// Updates is an optional channel streaming live root snapshots into an interactive TUI.
+	Updates <-chan any `json:"-" yaml:"-"`
+
+	// StartKeys supplies scripted keystrokes for interactive snapshot tests.
+	StartKeys []string `json:"-" yaml:"-"`
 
 	// ColumnarMode controls when arrays of objects render as multi-column tables.
 	// Valid values: "auto" (default), "always", "never".
@@ -458,6 +520,49 @@ func WithOutputDisplaySchemaJSON(schema []byte) OutputOption {
 	return func(o *OutputOptions) { o.DisplaySchemaJSON = schema }
 }
 
+// WithOutputDisplaySchema sets a pre-parsed or programmatically constructed kvx DisplaySchema.
+func WithOutputDisplaySchema(schema *tui.DisplaySchema) OutputOption {
+	return func(o *OutputOptions) { o.DisplaySchema = schema }
+}
+
+// WithOutputDimensions sets explicit terminal dimensions for rendering and snapshots.
+func WithOutputDimensions(width, height int) OutputOption {
+	return func(o *OutputOptions) {
+		o.Width = width
+		o.Height = height
+	}
+}
+
+// WithOutputSplitPreview configures interactive split-preview mode ("auto", "always", "off").
+func WithOutputSplitPreview(mode string) OutputOption {
+	return func(o *OutputOptions) { o.SplitPreview = mode }
+}
+
+// WithOutputSplitRatio configures the left-pane width fraction for split preview (0.2..0.8).
+func WithOutputSplitRatio(ratio float64) OutputOption {
+	return func(o *OutputOptions) { o.SplitRatio = ratio }
+}
+
+// WithOutputOnFormSubmit configures the submit callback for interactive x-kvx-form views.
+func WithOutputOnFormSubmit(fn tui.FormSubmitFunc) OutputOption {
+	return func(o *OutputOptions) { o.OnFormSubmit = fn }
+}
+
+// WithOutputOnFormPreview configures the preview callback for interactive x-kvx-form views.
+func WithOutputOnFormPreview(fn tui.FormPreviewFunc) OutputOption {
+	return func(o *OutputOptions) { o.OnFormPreview = fn }
+}
+
+// WithOutputUpdates configures a live update channel for interactive TUI streaming.
+func WithOutputUpdates(ch <-chan any) OutputOption {
+	return func(o *OutputOptions) { o.Updates = ch }
+}
+
+// WithOutputStartKeys sets scripted startup keystrokes for interactive snapshot tests.
+func WithOutputStartKeys(keys []string) OutputOption {
+	return func(o *OutputOptions) { o.StartKeys = keys }
+}
+
 // WithOutputColumnarMode controls when arrays of objects render as multi-column tables.
 // Valid values: tui.ColumnarModeAuto ("auto"), tui.ColumnarModeAlways ("always"),
 // tui.ColumnarModeNever ("never"). Use "always" when data is intentionally multi-column
@@ -525,9 +630,10 @@ func (o *OutputOptions) Write(data any) error {
 	useKvx := IsKvxFormat(o.Format) || o.Interactive
 
 	// Scalar values (strings, numbers, bools) and simple scalar slices render
-	// as plain text lines without borders or headers. Exclude tree, interactive,
-	// and filtered invocations so writeKvx applies tree layout, TUI, and filters.
-	if useKvx && o.Format != OutputFormatTree && !o.Interactive && len(o.Where) == 0 && o.Expression == "" {
+	// as plain text lines without borders or headers. Exclude tree, card, graph,
+	// interactive, and filtered invocations so writeKvx applies structured layout,
+	// TUI, and filters.
+	if useKvx && o.Format != OutputFormatTree && o.Format != OutputFormatCard && o.Format != OutputFormatGraph && !o.Interactive && len(o.Where) == 0 && o.Expression == "" {
 		if val, ok := scalarValue(data); ok {
 			fmt.Fprintln(o.IOStreams.Out, val)
 			return nil
@@ -556,9 +662,9 @@ func (o *OutputOptions) Write(data any) error {
 
 // writeKvx handles table and interactive output using kvx.
 func (o *OutputOptions) writeKvx(data any) error {
-	// Tree and mermaid are text formats that should render regardless of TTY.
-	// Only table/list/auto/interactive need a terminal.
-	isTTYRequired := o.Format != OutputFormatTree && o.Format != OutputFormatMermaid
+	// Tree, mermaid, card, and graph are static formats that render regardless of TTY
+	// when not in interactive mode. Interactive mode and table/list/auto require a terminal.
+	isTTYRequired := o.Interactive || (o.Format != OutputFormatTree && o.Format != OutputFormatMermaid && o.Format != OutputFormatCard && o.Format != OutputFormatGraph)
 
 	// Check terminal requirement for table/interactive output
 	if isTTYRequired && !IsTerminal(o.IOStreams.Out) {
@@ -585,8 +691,12 @@ func (o *OutputOptions) writeKvx(data any) error {
 		kvxOpts = append(kvxOpts, WithLayout("list"))
 	case OutputFormatTable:
 		kvxOpts = append(kvxOpts, WithLayout("table"))
+	case OutputFormatCard:
+		kvxOpts = append(kvxOpts, WithLayout("card"))
 	case OutputFormatTree:
 		kvxOpts = append(kvxOpts, WithLayout("tree"))
+	case OutputFormatGraph:
+		kvxOpts = append(kvxOpts, WithLayout("graph"))
 	case OutputFormatMermaid:
 		kvxOpts = append(kvxOpts, WithLayout("mermaid"))
 	case OutputFormatAuto, OutputFormatJSON, OutputFormatYAML, OutputFormatCSV, OutputFormatTOML, OutputFormatQuiet, OutputFormatTest, OutputFormatText:
@@ -643,6 +753,30 @@ func (o *OutputOptions) buildViewerOptions() []Option {
 	}
 	if len(o.DisplaySchemaJSON) > 0 {
 		kvxOpts = append(kvxOpts, WithDisplaySchemaJSON(o.DisplaySchemaJSON))
+	}
+	if o.DisplaySchema != nil {
+		kvxOpts = append(kvxOpts, WithDisplaySchema(o.DisplaySchema))
+	}
+	if o.Width > 0 || o.Height > 0 {
+		kvxOpts = append(kvxOpts, WithDimensions(o.Width, o.Height))
+	}
+	if o.SplitPreview != "" {
+		kvxOpts = append(kvxOpts, WithSplitPreview(o.SplitPreview))
+	}
+	if o.SplitRatio > 0 {
+		kvxOpts = append(kvxOpts, WithSplitRatio(o.SplitRatio))
+	}
+	if o.OnFormSubmit != nil {
+		kvxOpts = append(kvxOpts, WithOnFormSubmit(o.OnFormSubmit))
+	}
+	if o.OnFormPreview != nil {
+		kvxOpts = append(kvxOpts, WithOnFormPreview(o.OnFormPreview))
+	}
+	if o.Updates != nil {
+		kvxOpts = append(kvxOpts, WithUpdates(o.Updates))
+	}
+	if len(o.StartKeys) > 0 {
+		kvxOpts = append(kvxOpts, WithStartKeys(o.StartKeys))
 	}
 	if o.ColumnarMode != "" {
 		kvxOpts = append(kvxOpts, WithColumnarMode(o.ColumnarMode))
@@ -771,7 +905,7 @@ func (o *OutputOptions) writeStructured(data any) error {
 			return fmt.Errorf("failed to normalize data for TOML output: %w", err)
 		}
 		return o.writeTOML(outputData)
-	case OutputFormatTable, OutputFormatAuto, OutputFormatList, OutputFormatTree, OutputFormatMermaid, OutputFormatText, OutputFormatQuiet, OutputFormatTest:
+	case OutputFormatTable, OutputFormatAuto, OutputFormatList, OutputFormatCard, OutputFormatTree, OutputFormatGraph, OutputFormatMermaid, OutputFormatText, OutputFormatQuiet, OutputFormatTest:
 		// These formats are handled upstream (writeKvx or command-level test generation),
 		// and should not reach writeStructured.
 		return fmt.Errorf("unexpected output format in writeStructured: %s", o.Format)
@@ -845,7 +979,10 @@ func (o *OutputOptions) writeText(data any) error {
 	groupBy := ""
 	summaryFooter := ""
 	if o.Expression == "" {
-		ds = resolveDisplaySchema(o.DisplaySchemaJSON)
+		ds = o.DisplaySchema
+		if ds == nil {
+			ds = resolveDisplaySchema(o.DisplaySchemaJSON)
+		}
 		groupBy = o.GroupBy
 		summaryFooter = o.SummaryFooter
 	}
@@ -954,6 +1091,7 @@ func (o *OutputOptions) writeText(data any) error {
 	output := tui.RenderTable(outputData, tui.TableOptions{
 		Bordered:      false,
 		NoColor:       true,
+		Width:         o.Width,
 		ColumnOrder:   o.ColumnOrder,
 		ColumnHints:   hints,
 		ColumnarMode:  o.ColumnarMode,
@@ -1465,9 +1603,12 @@ func csvApplyColumnOrder(headers, order []string) []string {
 	return result
 }
 
-// terminalWidth returns the current terminal width, falling back to
-// defaultTermWidth when detection fails (e.g., piped output).
+// terminalWidth returns the configured width override or detected terminal
+// width, falling back to defaultTermWidth when detection fails (e.g., piped output).
 func (o *OutputOptions) terminalWidth() int {
+	if o.Width > 0 {
+		return o.Width
+	}
 	if f, ok := o.IOStreams.Out.(*os.File); ok {
 		fd := f.Fd()
 		if fd <= uintptr(math.MaxInt) {

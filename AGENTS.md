@@ -351,17 +351,18 @@ by `continueOnError`:
 ### Diff subcommands (`pkg/cmd/scafctl/diff/**`)
 
 Every `diff` verb renders through **one shared pipeline** (`writeDiffOutput` in
-`output.go` + `pkg/diffreport`): a thin adapter `reportFrom<Kind>Diff(native)
-*diffreport.Report` lives in the command's own file (build it with
-`report.Add(...)` so the summary counts stay correct), rendered via
-`writeDiffOutput(native, report)`. Default/`auto`/`text` -> shared human
-report; `json`/`yaml` -> the native per-command struct (schema preserved);
-everything else -> the flattened `report.Entries` via the shared
-`diff_schema.json`. Output flags come from the standard
-`flags.KvxOutputFlags` (`-o`/`-i`/`-e`/`-w`, wired with
-`flags.AddKvxOutputFlagsToStruct`). Never hand-roll output formatting, add a
-per-command `-o` switch, duplicate the shared schema/column hints, or add
-bespoke styling; unit-test the adapter alongside its command.
+`output.go` + `pkg/terminal/kvx` wrapping `kvx/pkg/diff`): a thin adapter
+`reportFrom<Kind>Diff(native) *kvx.DiffReport` lives in the command's own file
+(build it with `report.Add(...)` so the summary counts stay correct), rendered
+via `writeDiffOutput(..., native, report)`. Default/`auto`/`text` -> kvx-themed
+static diff report (`kvx.RenderDiff`); `json`/`yaml` -> the native per-command
+struct (schema preserved); `-i` -> side-by-side `Before / After` `x-kvx-diff`
+TUI (`kvx.DefaultDiffDisplaySchema()`); everything else -> flattened
+`report.Entries`. Output flags come from the standard `flags.KvxOutputFlags`
+(`-o`/`-i`/`-e`/`-w`, wired with `flags.AddKvxOutputFlagsToStruct`). Never
+hand-roll output formatting, add a per-command `-o` switch, duplicate the
+shared schema/column hints, or add bespoke styling; unit-test the adapter
+alongside its command.
 
 ### API server (`pkg/api/**`)
 

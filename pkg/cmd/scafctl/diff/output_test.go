@@ -8,10 +8,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/oakwood-commons/kvx/pkg/core"
-	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
-	"github.com/oakwood-commons/scafctl/pkg/diffreport"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
@@ -20,29 +17,38 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestDiffDisplaySchema_ParsesAndRenders validates the embedded interactive
-// display schema (used by the -i card/detail view, which the non-TTY table
-// tests never exercise) and that flattened entries render through it.
+// TestDiffDisplaySchema_ParsesAndRenders validates the x-kvx-diff interactive
+// display schema across wide (side-by-side Before/After) and narrow (stacked)
+// terminal dimensions.
 func TestDiffDisplaySchema_ParsesAndRenders(t *testing.T) {
-	_, ds, err := tui.ParseSchemaWithDisplay(diffDisplaySchema)
-	require.NoError(t, err)
+	ds := kvx.DefaultDiffDisplaySchema()
 	require.NotNil(t, ds)
-	require.NotNil(t, ds.List)
-	assert.Equal(t, "path", ds.List.TitleField)
+	require.NotNil(t, ds.Diff)
+	assert.Equal(t, "entries", ds.Diff.EntriesField)
 
-	report := diffreport.New("snapshot", "a", "b")
-	report.Add(diffreport.Entry{Group: "res", Path: "value", Kind: diffreport.ChangeModified, Before: "x", After: "y"})
-	root, err := core.LoadObject(report.Entries)
+	report := kvx.NewDiffReport("snapshot", "before.json", "after.json")
+	report.Add(kvx.DiffEntry{Group: "res", Path: "value", Kind: kvx.DiffChangeModified, Before: "old-val", After: "new-val"})
+	report.Add(kvx.DiffEntry{Path: "extra", Kind: kvx.DiffChangeAdded, After: "added-val"})
+
+	wideOut, err := kvx.DiffSnapshot(report,
+		kvx.WithAppName("scafctl diff snapshot"),
+		kvx.WithDimensions(120, 28),
+		kvx.WithNoColor(true),
+	)
 	require.NoError(t, err)
+	assert.Contains(t, wideOut, "value")
+	assert.Contains(t, wideOut, "old-val")
+	assert.Contains(t, wideOut, "new-val")
 
-	out := tui.RenderSnapshot(root, tui.Config{
-		AppName:       "scafctl diff snapshot",
-		Width:         100,
-		Height:        24,
-		NoColor:       true,
-		DisplaySchema: ds,
-	})
-	assert.Contains(t, out, "value")
+	narrowOut, err := kvx.DiffSnapshot(report,
+		kvx.WithAppName("scafctl diff snapshot"),
+		kvx.WithDimensions(70, 28),
+		kvx.WithNoColor(true),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, narrowOut, "value")
+	assert.Contains(t, narrowOut, "old-val")
+	assert.Contains(t, narrowOut, "new-val")
 }
 
 func TestIsDefaultReportFormat(t *testing.T) {
@@ -67,9 +73,9 @@ func TestIsDefaultReportFormat(t *testing.T) {
 }
 
 func TestWriteDiffOutput_TableHasFieldColumns(t *testing.T) {
-	report := diffreport.New("snapshot", "a", "b")
-	report.Add(diffreport.Entry{Group: "res1", Path: "value", Kind: diffreport.ChangeModified, Before: "x", After: "y"})
-	report.Add(diffreport.Entry{Path: "res2", Kind: diffreport.ChangeAdded})
+	report := kvx.NewDiffReport("snapshot", "a", "b")
+	report.Add(kvx.DiffEntry{Group: "res1", Path: "value", Kind: kvx.DiffChangeModified, Before: "x", After: "y"})
+	report.Add(kvx.DiffEntry{Path: "res2", Kind: kvx.DiffChangeAdded})
 
 	var stdout, stderr bytes.Buffer
 	ioStreams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
@@ -88,8 +94,8 @@ func TestWriteDiffOutput_TableHasFieldColumns(t *testing.T) {
 }
 
 func TestWriteDiffOutput_Routing(t *testing.T) {
-	report := diffreport.New("solution", "a", "b")
-	report.Add(diffreport.Entry{Path: "metadata.name", Kind: diffreport.ChangeModified, Before: "x", After: "y"})
+	report := kvx.NewDiffReport("solution", "a", "b")
+	report.Add(kvx.DiffEntry{Path: "metadata.name", Kind: kvx.DiffChangeModified, Before: "x", After: "y"})
 	native := map[string]any{"nativeField": "present"}
 
 	tests := []struct {
@@ -98,12 +104,14 @@ func TestWriteDiffOutput_Routing(t *testing.T) {
 		interactive bool
 		wantContain string
 		wantEmpty   bool
+		wantErr     string
 	}{
-		{name: "default auto renders report", format: "", wantContain: "Diff: a -> b"},
-		{name: "text renders report", format: "text", wantContain: "Diff: a -> b"},
+		{name: "default auto renders report", format: "", wantContain: "Diff (solution): a -> b"},
+		{name: "text renders report", format: "text", wantContain: "Diff (solution): a -> b"},
 		{name: "json uses native", format: "json", wantContain: "nativeField"},
 		{name: "quiet is empty", format: "quiet", wantEmpty: true},
 		{name: "table uses entries", format: "table", wantContain: "metadata.name"},
+		{name: "interactive non-tty errors", interactive: true, wantErr: "interactive mode requires a terminal"},
 	}
 
 	for _, tc := range tests {
@@ -114,6 +122,11 @@ func TestWriteDiffOutput_Routing(t *testing.T) {
 			outputFlags := &flags.KvxOutputFlags{Output: tc.format, Interactive: tc.interactive}
 
 			err := writeDiffOutput(context.Background(), w, ioStreams, outputFlags, "scafctl diff solution", native, report)
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+				return
+			}
 			require.NoError(t, err)
 
 			if tc.wantEmpty {

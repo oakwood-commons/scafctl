@@ -6,6 +6,7 @@ package redact
 import (
 	"bytes"
 	"io"
+	"strings"
 	"sync"
 	"unicode/utf8"
 )
@@ -15,18 +16,53 @@ import (
 // bytes. Call Flush when the producer finishes to emit any remaining buffered
 // bytes after final redaction.
 type StreamWriter struct {
-	mu          sync.Mutex
-	w           io.Writer
-	tracker     *Tracker
-	emitMasks   bool
-	atLineStart bool
-	buf         []byte
+	mu             sync.Mutex
+	w              io.Writer
+	tracker        *Tracker
+	displayTracker *Tracker
+	shortTokens    []string
+	maxShortLen    int
+	hasShortMulti  bool
+	emitMasks      bool
+	atLineStart    bool
+	prevWordRune   bool
+	buf            []byte
 }
 
 // NewStreamWriter wraps w with chunk-boundary-safe secret redaction backed by tracker.
 // If w is nil, NewStreamWriter returns nil.
 func NewStreamWriter(w io.Writer, tracker *Tracker) *StreamWriter {
 	return NewStreamWriterWithMasks(w, tracker, false)
+}
+
+// NewStreamWriterWithValues wraps w with chunk-boundary-safe secret redaction
+// combining dynamic tracker secrets with exact sensitive values (including
+// numeric scalars and strings shorter than MinSecretLength).
+// If w is nil, NewStreamWriterWithValues returns nil.
+func NewStreamWriterWithValues(w io.Writer, tracker *Tracker, sensitiveValues []any) *StreamWriter {
+	if w == nil {
+		return nil
+	}
+	shortTokens := extractShortTokens(sensitiveValues)
+	maxShortLen := 0
+	hasShortMulti := false
+	for _, tok := range shortTokens {
+		if len(tok) > maxShortLen {
+			maxShortLen = len(tok)
+		}
+		if strings.ContainsAny(tok, "\r\n") {
+			hasShortMulti = true
+		}
+	}
+	return &StreamWriter{
+		w:              w,
+		tracker:        tracker.Root(),
+		displayTracker: NewDisplayTracker(sensitiveValues),
+		shortTokens:    shortTokens,
+		maxShortLen:    maxShortLen,
+		hasShortMulti:  hasShortMulti,
+		atLineStart:    true,
+	}
 }
 
 // NewStreamWriterWithMasks wraps w with chunk-boundary-safe secret redaction and,
@@ -52,6 +88,8 @@ func (s *StreamWriter) writeBytesLocked(b []byte) error {
 		return err
 	}
 	s.atLineStart = b[len(b)-1] == '\n'
+	lastRune, _ := utf8.DecodeLastRune(b)
+	s.prevWordRune = lastRune != utf8.RuneError && isWordRune(lastRune)
 	return nil
 }
 
@@ -63,7 +101,36 @@ func (s *StreamWriter) writeStringLocked(str string) error {
 		return err
 	}
 	s.atLineStart = str[len(str)-1] == '\n'
+	lastRune, _ := utf8.DecodeLastRuneInString(str)
+	s.prevWordRune = lastRune != utf8.RuneError && isWordRune(lastRune)
 	return nil
+}
+
+func (s *StreamWriter) hasActiveSecretsLocked() bool {
+	if s.tracker != nil && s.tracker.MaxSecretLen() > 0 {
+		return true
+	}
+	if s.displayTracker != nil && s.displayTracker.MaxSecretLen() > 0 {
+		return true
+	}
+	return len(s.shortTokens) > 0
+}
+
+func (s *StreamWriter) hasMultilineSecretsLocked() bool {
+	if s.hasShortMulti {
+		return true
+	}
+	if s.tracker != nil && s.tracker.HasMultiline() {
+		return true
+	}
+	if s.displayTracker != nil && s.displayTracker.HasMultiline() {
+		return true
+	}
+	return false
+}
+
+func (s *StreamWriter) redactCompleteLocked(data string) string {
+	return redactStringCombined(data, s.tracker, s.displayTracker, s.shortTokens, s.prevWordRune)
 }
 
 // Write buffers incoming bytes enough to detect secrets split across Write
@@ -78,7 +145,7 @@ func (s *StreamWriter) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.tracker == nil || s.tracker.MaxSecretLen() == 0 {
+	if !s.hasActiveSecretsLocked() {
 		if len(s.buf) > 0 {
 			if err := s.writeBytesLocked(s.buf); err != nil {
 				return 0, err
@@ -91,7 +158,7 @@ func (s *StreamWriter) Write(p []byte) (int, error) {
 		return origLen, nil
 	}
 
-	if s.emitMasks {
+	if s.emitMasks && s.tracker != nil {
 		var err error
 		s.atLineStart, err = s.tracker.emitGitHubActionsMasks(s.w, s.atLineStart)
 		if err != nil {
@@ -103,10 +170,10 @@ func (s *StreamWriter) Write(p []byte) (int, error) {
 
 	// Fast line-flush path: when no tracked secret contains a newline, any
 	// bytes up to and including the last '\n' cannot span into future chunks.
-	if !s.tracker.HasMultiline() {
+	if !s.hasMultilineSecretsLocked() {
 		if nl := bytes.LastIndexByte(s.buf, '\n'); nl >= 0 {
 			complete := string(s.buf[:nl+1])
-			scrubbed := s.tracker.RedactString(complete)
+			scrubbed := s.redactCompleteLocked(complete)
 			if err := s.writeStringLocked(scrubbed); err != nil {
 				return 0, err
 			}
@@ -122,34 +189,76 @@ func (s *StreamWriter) Write(p []byte) (int, error) {
 	return origLen, nil
 }
 
-// drainSafePrefixLocked scans s.buf up to len(s.buf)-(maxSecretLen-1), where
-// every candidate start index has at least maxSecretLen bytes available in
-// s.buf so longest-first matching cannot prematurely replace a shorter prefix
-// of a longer tracked secret.
+// drainSafePrefixLocked scans s.buf up to len(s.buf)-holdback, where every
+// candidate start index has enough lookahead so longest-first matching and
+// short-token boundary checks never split or prematurely replace a secret.
 func (s *StreamWriter) drainSafePrefixLocked() error {
-	s.tracker.mu.RLock()
-	maxLen := s.tracker.maxLen
-	if maxLen <= 0 || len(s.buf) < maxLen {
-		s.tracker.mu.RUnlock()
+	var trackerMax int
+	if s.tracker != nil {
+		s.tracker.mu.RLock()
+		trackerMax = s.tracker.maxLen
+	}
+	var dispMax int
+	if s.displayTracker != nil {
+		s.displayTracker.mu.RLock()
+		dispMax = s.displayTracker.maxLen
+	}
+	unlockTrackers := func() {
+		if s.displayTracker != nil {
+			s.displayTracker.mu.RUnlock()
+		}
+		if s.tracker != nil {
+			s.tracker.mu.RUnlock()
+		}
+	}
+
+	maxLen := max(trackerMax, dispMax)
+	holdback := 0
+	if maxLen > 0 {
+		holdback = maxLen - 1
+	}
+	if len(s.shortTokens) > 0 {
+		shortHoldback := s.maxShortLen + utf8.UTFMax
+		if shortHoldback > holdback {
+			holdback = shortHoldback
+		}
+	}
+	if holdback <= 0 || len(s.buf) <= holdback {
+		unlockTrackers()
 		return nil
 	}
 
-	holdback := maxLen - 1
 	safeEnd := len(s.buf) - holdback
 	bufStr := string(s.buf)
 
 	var out bytes.Buffer
 	cursor := 0
 	for cursor < safeEnd {
-		if matchLen := s.tracker.matchLongestAt(bufStr[cursor:]); matchLen > 0 {
+		bestLen := 0
+		if s.tracker != nil {
+			if m := s.tracker.matchLongestAt(bufStr[cursor:]); m > bestLen {
+				bestLen = m
+			}
+		}
+		if s.displayTracker != nil {
+			if m := s.displayTracker.matchLongestAt(bufStr[cursor:]); m > bestLen {
+				bestLen = m
+			}
+		}
+		if len(s.shortTokens) > 0 {
+			if m := matchShortTokenAt(bufStr, cursor, s.shortTokens, s.prevWordRune); m > bestLen {
+				bestLen = m
+			}
+		}
+		if bestLen > 0 {
 			out.WriteString(RedactedPlaceholder)
-			cursor += matchLen
+			cursor += bestLen
 			continue
 		}
 		out.WriteByte(bufStr[cursor])
 		cursor++
 	}
-	s.tracker.mu.RUnlock()
+	unlockTrackers()
 
 	// Avoid splitting a multi-byte UTF-8 sequence when advancing by single bytes
 	// without a match right at safeEnd.
@@ -192,8 +301,6 @@ func (s *StreamWriter) Flush() error {
 	}
 	data := string(s.buf)
 	s.buf = s.buf[:0]
-	if s.tracker != nil {
-		data = s.tracker.RedactString(data)
-	}
+	data = s.redactCompleteLocked(data)
 	return s.writeStringLocked(data)
 }

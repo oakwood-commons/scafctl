@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oakwood-commons/scafctl/pkg/diffreport"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -115,7 +115,7 @@ func TestRunSnapshotDiff_DefaultReport(t *testing.T) {
 
 	require.NoError(t, err)
 	output := stdout.String()
-	assert.Contains(t, output, "Diff: test-solution@1.0.0 -> test-solution@1.0.0")
+	assert.Contains(t, output, "Diff (snapshot): test-solution@1.0.0 -> test-solution@1.0.0")
 	assert.Contains(t, output, "test_resolver")
 	assert.Contains(t, output, "old-value")
 	assert.Contains(t, output, "new-value")
@@ -174,7 +174,7 @@ func TestReportFromSnapshotDiff(t *testing.T) {
 	assert.Equal(t, "sol@1.0.0", r.LeftRef)
 	assert.Equal(t, "sol@2.0.0", r.RightRef)
 
-	byPath := map[string]diffreport.Entry{}
+	byPath := map[string]kvx.DiffEntry{}
 	for _, e := range r.Entries {
 		byPath[e.Path] = e
 	}
@@ -183,15 +183,15 @@ func TestReportFromSnapshotDiff(t *testing.T) {
 	modEntry, ok := byPath["value"]
 	require.True(t, ok)
 	assert.Equal(t, "modr", modEntry.Group)
-	assert.Equal(t, diffreport.ChangeModified, modEntry.Kind)
+	assert.Equal(t, kvx.DiffChangeModified, modEntry.Kind)
 	assert.Equal(t, "old", modEntry.Before)
 	assert.Equal(t, "new", modEntry.After)
 
 	// A modified resolver with no field changes still yields one modified entry.
-	assert.Equal(t, diffreport.ChangeModified, byPath["modempty"].Kind)
+	assert.Equal(t, kvx.DiffChangeModified, byPath["modempty"].Kind)
 
 	// Unchanged resolvers are recorded when not ignored.
-	assert.Equal(t, diffreport.ChangeUnchanged, byPath["unch"].Kind)
+	assert.Equal(t, kvx.DiffChangeUnchanged, byPath["unch"].Kind)
 }
 
 func TestSnapshotRef(t *testing.T) {
@@ -217,7 +217,7 @@ func TestCommandDiffSnapshot_Execute(t *testing.T) {
 
 	err := cmd.Execute()
 	require.NoError(t, err)
-	assert.Contains(t, stdout.String(), "Diff: test-solution@1.0.0 -> test-solution@1.0.0")
+	assert.Contains(t, stdout.String(), "Diff (snapshot): test-solution@1.0.0 -> test-solution@1.0.0")
 }
 
 // Helper functions

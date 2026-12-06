@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Action Execution Plan",
+  "description": "Phased workflow DAG schema for dry-run action plans",
+  "type": "object",
+  "x-kvx-collectionTitle": "Action Plan",
+  "x-kvx-graph": {
+    "title": "Action Plan",
+    "nodesField": "actionPlan",
+    "idField": "name",
+    "labelField": "name",
+    "dependsOnField": "dependencies",
+    "phaseField": "phase",
+    "subtitleField": "provider",
+    "statusField": "fingerprintStatus",
+    "splitPreview": "auto"
+  },
+  "properties": {
+    "actionPlan": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "title": "Action" },
+          "provider": { "type": "string", "title": "Provider" },
+          "section": { "type": "string", "title": "Section" },
+          "wouldDo": { "type": "string", "title": "Would Do" },
+          "phase": { "type": "integer", "title": "Phase" },
+          "dependencies": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "fingerprintStatus": {
+            "type": "string",
+            "x-kvx-format": "status"
+          }
+        }
+      }
+    }
+  }
+}

@@ -112,6 +112,11 @@ type ResolverExecutionConfig struct {
 	// Resolvers optionally supplies a pre-filtered slice of resolvers to execute
 	// instead of all resolvers in sol.Spec.Resolvers. When nil, sol.Spec.ResolversToSlice() is used.
 	Resolvers []*resolver.Resolver `json:"-" yaml:"-"`
+
+	// SeededResults optionally pre-populates resolver results computed in an
+	// earlier pass (such as Phase-A state pre-load resolvers) so they are reused
+	// rather than re-executed.
+	SeededResults map[string]*resolver.ExecutionResult `json:"-" yaml:"-"`
 }
 
 // ResolverExecutionResult holds the structured output of resolver execution.
@@ -435,6 +440,9 @@ func Resolvers(
 	}
 	if cfg.SkipTransform {
 		executorOpts = append(executorOpts, resolver.WithSkipTransform(true))
+	}
+	if len(cfg.SeededResults) > 0 {
+		executorOpts = append(executorOpts, resolver.WithSeededResults(cfg.SeededResults))
 	}
 	if sol.Spec.HasCalls() {
 		executorOpts = append(executorOpts, resolver.WithCalls(sol.Spec.Calls))

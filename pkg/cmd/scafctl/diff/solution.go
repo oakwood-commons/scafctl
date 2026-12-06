@@ -11,13 +11,13 @@ import (
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
-	"github.com/oakwood-commons/scafctl/pkg/diffreport"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/soldiff"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -251,10 +251,10 @@ func runSolutionDiff(ctx context.Context, opts *SolutionDiffOptions, ioStreams *
 }
 
 // reportFromSolutionDiff maps a soldiff.Result into the shared diff report.
-func reportFromSolutionDiff(result *soldiff.Result) *diffreport.Report {
-	r := diffreport.New("solution", result.PathA, result.PathB)
+func reportFromSolutionDiff(result *soldiff.Result) *kvx.DiffReport {
+	r := kvx.NewDiffReport("solution", result.PathA, result.PathB)
 	for _, c := range result.Changes {
-		r.Add(diffreport.Entry{
+		r.Add(kvx.DiffEntry{
 			Path:   c.Field,
 			Kind:   changeKindFromString(c.Type),
 			Before: c.OldValue,
@@ -264,13 +264,13 @@ func reportFromSolutionDiff(result *soldiff.Result) *diffreport.Report {
 	return r
 }
 
-func changeKindFromString(t string) diffreport.ChangeKind {
+func changeKindFromString(t string) kvx.DiffChangeKind {
 	switch t {
 	case "added":
-		return diffreport.ChangeAdded
+		return kvx.DiffChangeAdded
 	case "removed":
-		return diffreport.ChangeRemoved
+		return kvx.DiffChangeRemoved
 	default: // "changed"
-		return diffreport.ChangeModified
+		return kvx.DiffChangeModified
 	}
 }

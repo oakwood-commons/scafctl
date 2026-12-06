@@ -10,10 +10,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/oakwood-commons/scafctl/pkg/diffreport"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/soldiff"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -36,11 +36,11 @@ func TestReportFromSolutionDiff(t *testing.T) {
 	assert.Equal(t, "a.yaml", r.LeftRef)
 	assert.Equal(t, "b.yaml", r.RightRef)
 	require.Len(t, r.Entries, 3)
-	assert.Equal(t, diffreport.ChangeModified, r.Entries[0].Kind)
+	assert.Equal(t, kvx.DiffChangeModified, r.Entries[0].Kind)
 	assert.Equal(t, "metadata.name", r.Entries[0].Path)
 	assert.Equal(t, "x", r.Entries[0].Before)
 	assert.Equal(t, "y", r.Entries[0].After)
-	assert.Equal(t, diffreport.Summary{Total: 3, Added: 1, Removed: 1, Modified: 1}, r.Summary)
+	assert.Equal(t, kvx.DiffSummary{Total: 3, Added: 1, Removed: 1, Modified: 1}, r.Summary)
 }
 
 func makeIOStreams() (*bytes.Buffer, terminal.IOStreams) {
@@ -117,7 +117,7 @@ func TestCommandDiffSolution_DefaultReport(t *testing.T) {
 	require.NoError(t, err)
 
 	output := out.String()
-	assert.Contains(t, output, "Diff:")
+	assert.Contains(t, output, "Diff (solution):")
 	assert.Contains(t, output, "metadata.version")
 	assert.Contains(t, output, "metadata.description")
 	assert.Contains(t, output, "spec.resolvers.new_resolver")

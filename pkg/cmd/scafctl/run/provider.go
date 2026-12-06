@@ -667,52 +667,14 @@ func (o *ProviderOptions) Run(ctx context.Context) error {
 		ctx = provider.WithResolvedVersion(ctx, resolvedVersion)
 	}
 	if desc.Name == solutionprovider.ProviderName {
-		filteredReg := runtimePolicy.FilterRegistry(reg)
-		if solutionprovider.LoaderFromContext(ctx) == nil {
-			ctx = solutionprovider.WithLoaderCtx(ctx, prepare.NewSubSolutionLoaderFromContext(ctx))
-		}
-		ctx = solutionprovider.WithProviderRegistry(ctx, filteredReg)
-		appCfg := config.FromContext(ctx)
-		baseOfficial := official.RegistryFromContext(ctx)
-		if baseOfficial == nil {
-			if appCfg != nil && appCfg.Settings.DisableOfficialProviders {
-				baseOfficial = official.NewRegistryFrom(nil)
-			} else {
-				baseOfficial = official.NewRegistry()
-			}
-		}
-		filteredOfficial := runtimePolicy.FilterOfficialRegistry(baseOfficial)
-		ctx = solutionprovider.WithOfficialProvidersCtx(ctx, filteredOfficial)
-		var provFetcher *plugin.Fetcher
-		fOverrides := prepare.PluginFetcherOverrides{
-			ExcludeOfficialCatalog: appCfg != nil && appCfg.Settings.DisableOfficialProviders,
-		}
-		if runtimePolicy != nil && len(runtimePolicy.AllowedCatalogs()) > 0 {
-			fOverrides.AllowedCatalogs = runtimePolicy.AllowedCatalogs()
-			fOverrides.ChainAllowedCatalogs = runtimePolicy.AllowedCatalogs()
-		}
-		if f, fErr := prepare.BuildPluginFetcherWithConfig(ctx, fOverrides); fErr == nil {
-			provFetcher = f
-			ctx = solutionprovider.WithPluginFetcherCtx(ctx, f)
-		}
-		ctx = solutionprovider.WithPluginConfigCtx(ctx, pluginCfg)
-		if len(clientOpts) > 0 {
-			ctx = solutionprovider.WithClientOptionsCtx(ctx, clientOpts)
-		}
-		childTracker := solutionprovider.NewChildClientTracker()
-		ctx = solutionprovider.WithChildClientTracker(ctx, childTracker)
-		defer childTracker.Close()
-		if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
-			var childCleanup func()
-			ctx, childCleanup = solutionprovider.AttachRuntimeProviderChildPolicy(
-				ctx,
-				runtimePolicy,
-				filteredReg,
-				filteredOfficial,
-				provFetcher,
-			)
-			defer childCleanup()
-		}
+		var solCleanup func()
+		ctx, solCleanup = prepare.AttachSolutionProviderContext(ctx, prepare.SolutionProviderContextConfig{
+			Registry:      reg,
+			RuntimePolicy: runtimePolicy,
+			PluginConfig:  pluginCfg,
+			ClientOpts:    clientOpts,
+		})
+		defer solCleanup()
 	}
 	tracker := redact.FromContext(ctx)
 
@@ -796,43 +758,7 @@ func logResolvedProviderVerbose(w *writer.Writer, name string, res *prepare.Reso
 // If --capability is specified, validates and uses it.
 // Otherwise, defaults to the first declared capability.
 func (o *ProviderOptions) resolveCapability(desc *provider.Descriptor, inputs map[string]any) (provider.Capability, error) {
-	if o.Capability != "" {
-		requested := provider.Capability(o.Capability)
-		if !requested.IsValid() {
-			return "", fmt.Errorf("invalid capability %q (valid: from, transform, validation, authentication, action)", o.Capability)
-		}
-
-		// Check if the provider supports this capability
-		for _, c := range desc.Capabilities {
-			if c == requested {
-				return requested, nil
-			}
-		}
-
-		capStrs := make([]string, len(desc.Capabilities))
-		for i, c := range desc.Capabilities {
-			capStrs[i] = string(c)
-		}
-		return "", fmt.Errorf("provider %q does not support capability %q (supported: %v)", desc.Name, o.Capability, capStrs)
-	}
-
-	// Default to first capability
-	if len(desc.Capabilities) == 0 {
-		return "", fmt.Errorf("provider %q declares no capabilities", desc.Name)
-	}
-
-	// Auto-escalate to action capability when the operation is a write operation.
-	// This lets `run provider` execute write operations (e.g., create_issue)
-	// without requiring an explicit --capability=action flag.
-	if operation, _ := inputs["operation"].(string); operation != "" && desc.IsWriteOperation(operation) {
-		for _, c := range desc.Capabilities {
-			if c == provider.CapabilityAction {
-				return provider.CapabilityAction, nil
-			}
-		}
-	}
-
-	return desc.Capabilities[0], nil
+	return provider.ResolveCapabilityForInputs(desc, o.Capability, inputs, "")
 }
 
 // parseProviderInputs parses dynamic args, stdin, and --input flags into a

@@ -275,6 +275,25 @@ func TestResolveProviderPlugin_LocalBuildAndPolicyGuardrails(t *testing.T) {
 	})
 }
 
+func TestPolicyFilteredRegistry(t *testing.T) {
+	t.Parallel()
+
+	unrestricted, err := PolicyFilteredRegistry(context.Background())
+	require.NoError(t, err)
+	assert.True(t, unrestricted.Has("static"))
+	assert.True(t, unrestricted.Has("message"))
+
+	deniedCtx := config.WithConfig(context.Background(), &config.Config{
+		Providers: config.ProvidersPolicyConfig{
+			Denied: []string{"message"},
+		},
+	})
+	filtered, err := PolicyFilteredRegistry(deniedCtx)
+	require.NoError(t, err)
+	assert.True(t, filtered.Has("static"))
+	assert.False(t, filtered.Has("message"))
+}
+
 func BenchmarkResolveProviderDependency(b *testing.B) {
 	officialReg := official.NewRegistry()
 	ctx := official.WithRegistry(context.Background(), officialReg)

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "CLI Commands",
-  "description": "Schema for CLI commands with display extensions",
+  "description": "Schema for CLI commands with split preview and interactive x-kvx-form builder",
   "type": "array",
 
   "x-kvx-icon": "⌘",
@@ -11,12 +11,23 @@
     "titleField": "name",
     "subtitleField": "short",
     "subtitleMaxLines": 1,
-    "badgeFields": ["group"]
+    "badgeFields": ["group"],
+    "splitPreview": "auto",
+    "form": {
+      "schemaField": "formSchema",
+      "actionLabel": "build",
+      "argStyle": "flags"
+    }
   },
 
   "x-kvx-detail": {
     "titleField": "name",
-    "hiddenFields": [],
+    "hiddenFields": ["formSchema"],
+    "form": {
+      "schemaField": "formSchema",
+      "actionLabel": "build",
+      "argStyle": "flags"
+    },
     "sections": [
       {
         "title": "",
@@ -27,6 +38,16 @@
         "title": "Description",
         "fields": ["short"],
         "layout": "paragraph"
+      },
+      {
+        "title": "Usage",
+        "fields": ["usage"],
+        "layout": "code"
+      },
+      {
+        "title": "Examples",
+        "fields": ["examples"],
+        "layout": "code"
       },
       {
         "title": "Aliases",
@@ -66,6 +87,16 @@
         "title": "Aliases",
         "description": "Command aliases"
       },
+      "usage": {
+        "type": "string",
+        "title": "Usage",
+        "description": "Command usage synopsis"
+      },
+      "examples": {
+        "type": "string",
+        "title": "Examples",
+        "description": "Example invocations"
+      },
       "flagCount": {
         "type": "integer",
         "title": "Flags",
@@ -80,6 +111,11 @@
         "type": "boolean",
         "title": "Deprecated",
         "description": "Whether the command is deprecated"
+      },
+      "formSchema": {
+        "type": "object",
+        "title": "Form Schema",
+        "description": "Interactive x-kvx-form schema for command flags"
       }
     }
   }

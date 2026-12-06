@@ -125,7 +125,9 @@ func WriteKvxResult(opts *kvx.OutputOptions, data any) error {
 	plainScalarEligible := !effective.Interactive &&
 		!kvx.IsStructuredFormat(effective.Format) &&
 		effective.Format != kvx.OutputFormatTest &&
-		effective.Format != kvx.OutputFormatTree
+		effective.Format != kvx.OutputFormatTree &&
+		effective.Format != kvx.OutputFormatCard &&
+		effective.Format != kvx.OutputFormatGraph
 	allowEmptyInterfaceSlice := kvx.IsAutoFormat(effective.Format) ||
 		effective.Format == kvx.OutputFormatText
 
@@ -154,6 +156,7 @@ func WriteKvxResult(opts *kvx.OutputOptions, data any) error {
 				return fmt.Errorf("expression evaluation failed: %w", err)
 			}
 			effective.Expression = ""
+			effective.DisplaySchema = nil
 			effective.DisplaySchemaJSON = nil
 			effective.SchemaJSON = nil
 			effective.GroupBy = ""

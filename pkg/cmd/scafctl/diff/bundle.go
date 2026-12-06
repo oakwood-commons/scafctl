@@ -9,12 +9,12 @@ import (
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
-	"github.com/oakwood-commons/scafctl/pkg/diffreport"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
@@ -138,8 +138,8 @@ func runBundleDiff(ctx context.Context, opts *BundleDiffOptions) error {
 }
 
 // reportFromBundleDiff maps a bundler.DiffResult into the shared diff report.
-func reportFromBundleDiff(result *bundler.DiffResult) *diffreport.Report {
-	r := diffreport.New("bundle", result.RefA, result.RefB)
+func reportFromBundleDiff(result *bundler.DiffResult) *kvx.DiffReport {
+	r := kvx.NewDiffReport("bundle", result.RefA, result.RefB)
 
 	if result.Solution != nil {
 		addBundleDiffSets(r, "resolvers", result.Solution.Resolvers)
@@ -147,48 +147,48 @@ func reportFromBundleDiff(result *bundler.DiffResult) *diffreport.Report {
 	}
 	if result.Files != nil {
 		for _, f := range result.Files.Added {
-			r.Add(diffreport.Entry{Group: "files", Path: f.Path, Kind: diffreport.ChangeAdded, Detail: bundler.FormatSize(f.Size)})
+			r.Add(kvx.DiffEntry{Group: "files", Path: f.Path, Kind: kvx.DiffChangeAdded, Detail: bundler.FormatSize(f.Size)})
 		}
 		for _, f := range result.Files.Modified {
-			r.Add(diffreport.Entry{Group: "files", Path: f.Path, Kind: diffreport.ChangeModified})
+			r.Add(kvx.DiffEntry{Group: "files", Path: f.Path, Kind: kvx.DiffChangeModified})
 		}
 		for _, f := range result.Files.Removed {
-			r.Add(diffreport.Entry{Group: "files", Path: f.Path, Kind: diffreport.ChangeRemoved})
+			r.Add(kvx.DiffEntry{Group: "files", Path: f.Path, Kind: kvx.DiffChangeRemoved})
 		}
 	}
 	if result.Vendored != nil {
 		for _, v := range result.Vendored.Added {
-			r.Add(diffreport.Entry{Group: "vendored", Path: v.Name, Kind: diffreport.ChangeAdded, Detail: v.Version})
+			r.Add(kvx.DiffEntry{Group: "vendored", Path: v.Name, Kind: kvx.DiffChangeAdded, Detail: v.Version})
 		}
 		for _, v := range result.Vendored.Upgraded {
-			r.Add(diffreport.Entry{Group: "vendored", Path: v.Name, Kind: diffreport.ChangeModified, Before: v.From, After: v.To, Detail: v.From + " -> " + v.To})
+			r.Add(kvx.DiffEntry{Group: "vendored", Path: v.Name, Kind: kvx.DiffChangeModified, Before: v.From, After: v.To, Detail: v.From + " -> " + v.To})
 		}
 		for _, v := range result.Vendored.Removed {
-			r.Add(diffreport.Entry{Group: "vendored", Path: v.Name, Kind: diffreport.ChangeRemoved, Detail: v.Version})
+			r.Add(kvx.DiffEntry{Group: "vendored", Path: v.Name, Kind: kvx.DiffChangeRemoved, Detail: v.Version})
 		}
 	}
 	if result.Plugins != nil {
 		for _, p := range result.Plugins.Added {
-			r.Add(diffreport.Entry{Group: "plugins", Path: p.Name, Kind: diffreport.ChangeAdded, Detail: p.VersionTo})
+			r.Add(kvx.DiffEntry{Group: "plugins", Path: p.Name, Kind: kvx.DiffChangeAdded, Detail: p.VersionTo})
 		}
 		for _, p := range result.Plugins.Modified {
-			r.Add(diffreport.Entry{Group: "plugins", Path: p.Name, Kind: diffreport.ChangeModified, Before: p.VersionFrom, After: p.VersionTo, Detail: p.VersionFrom + " -> " + p.VersionTo})
+			r.Add(kvx.DiffEntry{Group: "plugins", Path: p.Name, Kind: kvx.DiffChangeModified, Before: p.VersionFrom, After: p.VersionTo, Detail: p.VersionFrom + " -> " + p.VersionTo})
 		}
 		for _, p := range result.Plugins.Removed {
-			r.Add(diffreport.Entry{Group: "plugins", Path: p.Name, Kind: diffreport.ChangeRemoved, Detail: p.VersionFrom})
+			r.Add(kvx.DiffEntry{Group: "plugins", Path: p.Name, Kind: kvx.DiffChangeRemoved, Detail: p.VersionFrom})
 		}
 	}
 	return r
 }
 
-func addBundleDiffSets(r *diffreport.Report, group string, ds bundler.DiffSets) {
+func addBundleDiffSets(r *kvx.DiffReport, group string, ds bundler.DiffSets) {
 	for _, name := range ds.Added {
-		r.Add(diffreport.Entry{Group: group, Path: name, Kind: diffreport.ChangeAdded})
+		r.Add(kvx.DiffEntry{Group: group, Path: name, Kind: kvx.DiffChangeAdded})
 	}
 	// ds.Modified holds names present on both sides, not confirmed structural
 	// changes (see bundler.ComputeDiffSetsFromBool), so they are omitted to
 	// avoid reporting every shared resolver/action as modified.
 	for _, name := range ds.Removed {
-		r.Add(diffreport.Entry{Group: group, Path: name, Kind: diffreport.ChangeRemoved})
+		r.Add(kvx.DiffEntry{Group: group, Path: name, Kind: kvx.DiffChangeRemoved})
 	}
 }

@@ -6,7 +6,9 @@ package provider
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/oakwood-commons/scafctl/pkg/redact"
@@ -57,6 +59,10 @@ type RunResult struct {
 // If capabilityName is non-empty it is validated against the provider's
 // declared capabilities.  Otherwise the first declared capability is used.
 func ResolveCapability(desc *Descriptor, capabilityName string) (Capability, error) {
+	if desc == nil {
+		return "", fmt.Errorf("provider descriptor cannot be nil")
+	}
+
 	if capabilityName != "" {
 		requested := Capability(capabilityName)
 		if !requested.IsValid() {
@@ -78,6 +84,81 @@ func ResolveCapability(desc *Descriptor, capabilityName string) (Capability, err
 		return "", fmt.Errorf("provider %q declares no capabilities", desc.Name)
 	}
 	return desc.Capabilities[0], nil
+}
+
+// EffectiveOperation returns the selected operation from inputs["operation"]
+// when present and non-empty, falling back to defaultOperation.
+func EffectiveOperation(inputs map[string]any, defaultOperation string) string {
+	if op, ok := inputs["operation"].(string); ok && op != "" {
+		return op
+	}
+	return defaultOperation
+}
+
+// ResolveCapabilityForInputs selects the execution capability for a direct
+// provider invocation based on an optional explicit capabilityName and
+// operation metadata. When capabilityName is empty:
+//   - Write operations escalate to CapabilityAction when supported.
+//   - Operations whose declared capabilities exclude the provider's primary
+//     capability select the first operation capability supported by desc.
+//   - Otherwise the provider's first declared capability is returned.
+func ResolveCapabilityForInputs(desc *Descriptor, capabilityName string, inputs map[string]any, defaultOperation string) (Capability, error) {
+	capability, err := ResolveCapability(desc, capabilityName)
+	if err != nil || capabilityName != "" {
+		return capability, err
+	}
+
+	opName := EffectiveOperation(inputs, defaultOperation)
+	if opName != "" {
+		if desc.IsWriteOperation(opName) && descriptorHasCapability(desc, CapabilityAction) {
+			return CapabilityAction, nil
+		}
+		if op := desc.GetOperation(opName); op != nil && len(op.Capabilities) > 0 {
+			if !slices.Contains(op.Capabilities, capability) {
+				for _, c := range op.Capabilities {
+					if descriptorHasCapability(desc, c) {
+						return c, nil
+					}
+				}
+			}
+		}
+	}
+
+	return capability, nil
+}
+
+// CollectSensitiveInputValues returns all non-nil values across inputMaps whose
+// keys match desc.SensitiveFields or extraSensitiveKeys (case-insensitive).
+func CollectSensitiveInputValues(desc *Descriptor, extraSensitiveKeys []string, inputMaps ...map[string]any) []any {
+	secretKeys := make(map[string]bool)
+	for _, key := range extraSensitiveKeys {
+		if trimmed := strings.TrimSpace(key); trimmed != "" {
+			secretKeys[strings.ToLower(trimmed)] = true
+		}
+	}
+	if desc != nil {
+		for _, field := range desc.SensitiveFields {
+			if trimmed := strings.TrimSpace(field); trimmed != "" {
+				secretKeys[strings.ToLower(trimmed)] = true
+			}
+		}
+	}
+	if len(secretKeys) == 0 {
+		return nil
+	}
+
+	var vals []any
+	for _, m := range inputMaps {
+		for k, v := range m {
+			if v == nil {
+				continue
+			}
+			if secretKeys[strings.ToLower(k)] {
+				vals = append(vals, v)
+			}
+		}
+	}
+	return vals
 }
 
 // ValidateInputKeys checks that all keys in inputs exist in the provider
@@ -132,24 +213,11 @@ func RunProvider(ctx context.Context, opts RunOptions) (*RunResult, error) {
 		return nil, fmt.Errorf("provider returned a nil descriptor")
 	}
 
-	// Resolve capability
-	capability, err := ResolveCapability(desc, opts.Capability)
+	// Resolve capability, auto-promoting write operations to action mode when
+	// no explicit capability was requested.
+	capability, err := ResolveCapabilityForInputs(desc, opts.Capability, opts.Inputs, "")
 	if err != nil {
 		return nil, err
-	}
-
-	// Auto-promote to action when the caller did not explicitly request a
-	// capability and the default (typically "from") would block a write
-	// operation.  This is safe because RunProvider is only called from
-	// direct invocation contexts (CLI, MCP) where there is no resolver
-	// phase to protect.
-	if opts.Capability == "" && capability != CapabilityAction {
-		operation, _ := opts.Inputs["operation"].(string)
-		if operation != "" && desc.IsWriteOperation(operation) {
-			if descriptorHasCapability(desc, CapabilityAction) {
-				capability = CapabilityAction
-			}
-		}
 	}
 
 	// Validate input keys against schema

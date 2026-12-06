@@ -17,7 +17,6 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
-	provdetail "github.com/oakwood-commons/scafctl/pkg/provider/detail"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
@@ -76,13 +75,15 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, pat
 			With a target -- a catalog name, '.' (or a directory path) to auto-discover
 			a local solution, --local, or -f/--file -- inspects the solution's structure
 			(metadata, resolvers, actions, file dependencies, and run command) in any
-			kvx output format (table, JSON, YAML, tree, mermaid, interactive).
+			kvx output format (table, card, graph, JSON, YAML, tree, mermaid). Pass
+			-i/--interactive on a targeted solution (optionally with -a/--action) to
+			launch the x-kvx-form parameter builder with dry-run preview and execution.
 
-			Add --usage to render the consumer-facing usage view: synopsis, examples,
+			Add --usage to render the consumer-facing usage card: synopsis, examples,
 			parameters (with types, non-empty defaults, and discovered allowed values),
 			and the exact command and scoped parameters for each entrypoint action. Pass
-			-a/--action with --usage to drill into full parameter details for a single
-			workflow action, or --all to include internal actions and parameters.
+			-a/--action with --usage or -i to scope to a single workflow action, or
+			--all to include internal actions and parameters.
 		`), settings.CliBinaryName, binName),
 		Example: heredoc.Docf(`
 			# List all solutions in the catalog
@@ -113,6 +114,13 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, pat
 
 			# Filter resolvers with a CEL expression and where clause
 			$ %[1]s get solution -f ./solution.yaml -o json -e '_.resolvers' -w '_.conditional'
+
+			# Interactive parameter form with dry-run preview and execution
+			$ %[1]s get solution . -i
+			$ %[1]s get solution . -a deploy -i
+
+			# Render workflow actions as a phased DAG in the terminal
+			$ %[1]s get solution . -o graph
 
 			# Tree view of solution structure
 			$ %[1]s get solution . -o tree
@@ -253,8 +261,8 @@ func (o *CmdOptionsVersion) GetSolution(ctx context.Context) error {
 		ctx = writer.WithWriter(ctx, w)
 	}
 
-	if o.Action != "" && !o.Usage {
-		err := fmt.Errorf("cannot use -a/--action without --usage")
+	if o.Action != "" && !o.Usage && !o.Interactive {
+		err := fmt.Errorf("cannot use -a/--action without --usage or -i/--interactive")
 		if w != nil {
 			w.Errorf("%v", err)
 		}
@@ -266,22 +274,6 @@ func (o *CmdOptionsVersion) GetSolution(ctx context.Context) error {
 			w.Errorf("%v", err)
 		}
 		return exitcode.WithCode(err, exitcode.InvalidInput)
-	}
-
-	if o.Dir != "" {
-		ctx = provider.WithWorkingDirectory(ctx, o.Dir)
-	}
-
-	sol, err := o.loadSolution(ctx)
-	if err != nil {
-		if w != nil {
-			w.Errorf("%v", err)
-		}
-		code := prepare.ErrorExitCode(err)
-		if existing := exitcode.GetCode(err); existing != exitcode.GeneralError {
-			code = existing
-		}
-		return exitcode.WithCode(err, code)
 	}
 
 	bin := o.binaryName()
@@ -305,6 +297,26 @@ func (o *CmdOptionsVersion) GetSolution(ctx context.Context) error {
 		runCmdOpts = append(runCmdOpts, inspect.WithAction(o.Action))
 	}
 
+	if o.Dir != "" {
+		ctx = provider.WithWorkingDirectory(ctx, o.Dir)
+	}
+
+	if !o.Usage && flags.ShouldLaunchInteractiveForm(&o.KvxOutputFlags) {
+		return o.runInteractiveSolutionForm(ctx, w, invPrefix, runCmdOpts)
+	}
+
+	sol, err := o.loadSolution(ctx)
+	if err != nil {
+		if w != nil {
+			w.Errorf("%v", err)
+		}
+		code := prepare.ErrorExitCode(err)
+		if existing := exitcode.GetCode(err); existing != exitcode.GeneralError {
+			code = existing
+		}
+		return exitcode.WithCode(err, code)
+	}
+
 	if o.Usage {
 		usage, uErr := inspect.BuildUsage(ctx, sol, o.File, invPrefix, runCmdOpts...)
 		if uErr != nil {
@@ -313,8 +325,8 @@ func (o *CmdOptionsVersion) GetSolution(ctx context.Context) error {
 			}
 			return exitcode.WithCode(uErr, exitcode.InvalidInput)
 		}
-		if !flags.ShouldUseKvx(&o.KvxOutputFlags) {
-			return renderUsageText(w, usage)
+		if !flags.ShouldUseKvx(&o.KvxOutputFlags) || (kvxOpts.Format == kvx.OutputFormatCard && !o.Interactive && o.Expression == "" && o.Where == "") {
+			return renderUsageCard(w, usage)
 		}
 		if writeErr := kvxOpts.Write(usage); writeErr != nil {
 			if w != nil {
@@ -325,6 +337,21 @@ func (o *CmdOptionsVersion) GetSolution(ctx context.Context) error {
 		return nil
 	}
 
+	if kvxOpts.Format == kvx.OutputFormatGraph {
+		graphData := inspect.BuildWorkflowGraph(sol)
+		if len(graphData.Actions) == 0 && !o.Interactive && o.Expression == "" && o.Where == "" && w != nil {
+			w.PlainStderr("No workflow actions defined.")
+			return nil
+		}
+		kvxOpts.DisplaySchemaJSON = solutionGraphSchemaJSON
+		if writeErr := kvxOpts.Write(graphData); writeErr != nil {
+			if w != nil {
+				w.Errorf("%v", writeErr)
+			}
+			return exitcode.WithCode(writeErr, exitcode.GeneralError)
+		}
+		return nil
+	}
 	exp := inspect.BuildSolutionExplanation(sol)
 	result := buildInspectResult(exp, sol, o.File, invPrefix, runCmdOpts...)
 	if writeErr := kvxOpts.Write(result); writeErr != nil {
@@ -435,146 +462,4 @@ func buildInspectResult(exp *inspect.SolutionExplanation, sol *solution.Solution
 	}
 
 	return result
-}
-
-// renderUsageText renders the usage view as human-friendly sectioned output.
-// Used for the default (auto) non-interactive format when no CEL filter is active;
-// structured formats and expression queries go through the kvx pipeline instead.
-func renderUsageText(w *writer.Writer, u *inspect.UsageInfo) error {
-	if w == nil {
-		return nil
-	}
-
-	displayTitle := provdetail.SanitizeInlineText(u.Name)
-	if u.DisplayName != "" {
-		displayTitle = provdetail.SanitizeInlineText(u.DisplayName)
-	}
-	title := displayTitle
-	if u.Version != "" {
-		title = fmt.Sprintf("%s (%s)", displayTitle, provdetail.SanitizeInlineText(u.Version))
-	}
-	w.Plainlnf("%s", title)
-	if synopsis := provdetail.SanitizeInlineText(u.Synopsis); synopsis != "" {
-		w.Plainlnf("%s", synopsis)
-	}
-	if len(u.Tags) > 0 {
-		tags := make([]string, 0, len(u.Tags))
-		for _, t := range u.Tags {
-			tags = append(tags, provdetail.SanitizeInlineText(t))
-		}
-		w.Plainlnf("Tags: %s", strings.Join(tags, ", "))
-	}
-
-	if details := provdetail.SanitizeMultilineText(u.Details); details != "" {
-		w.Plainln("")
-		for _, line := range strings.Split(strings.TrimRight(details, "\n"), "\n") {
-			w.Plainlnf("%s", line)
-		}
-	}
-
-	runLine := provdetail.SanitizeCommandText(u.Run)
-	if runLine != "" {
-		w.Plainln("")
-		w.Plainlnf("Run: %s", runLine)
-	}
-
-	if len(u.Examples) > 0 {
-		w.Plainln("")
-		w.Plainln("EXAMPLES")
-		for _, ex := range u.Examples {
-			if desc := provdetail.SanitizeInlineText(ex.Description); desc != "" {
-				w.Plainlnf("  # %s", desc)
-			}
-			if exCmd := provdetail.SanitizeCommandText(ex.Command); exCmd != "" {
-				w.Plainlnf("  %s", exCmd)
-			}
-		}
-	}
-
-	if len(u.Params) > 0 {
-		w.Plainln("")
-		w.Plainln("PARAMETERS")
-		for _, p := range u.Params {
-			line := "  " + provdetail.SanitizeCommandText(p.Name)
-			if pType := provdetail.SanitizeInlineText(p.Type); pType != "" {
-				line += " (" + pType + ")"
-			}
-			if p.Required {
-				line += " [required]"
-			} else if defStr, ok := inspect.FormatParamDefault(p.Default); ok {
-				if cleanDef := provdetail.SanitizeCommandText(defStr); cleanDef != "" {
-					line += fmt.Sprintf(" [default: %s]", cleanDef)
-				}
-			}
-			w.Plainlnf("%s", line)
-			if desc := provdetail.SanitizeInlineText(p.Description); desc != "" {
-				w.Plainlnf("      %s", desc)
-			}
-			if len(p.AllowedValues) > 0 {
-				w.Plainlnf("      values: %s", joinAny(p.AllowedValues))
-			}
-			if exStr, ok := inspect.FormatParamDefault(p.Example); ok {
-				if cleanEx := provdetail.SanitizeCommandText(exStr); cleanEx != "" {
-					w.Plainlnf("      example: %s", cleanEx)
-				}
-			}
-		}
-	}
-
-	if len(u.Actions) > 0 {
-		w.Plainln("")
-		w.Plainln("ACTIONS")
-		for _, a := range u.Actions {
-			name := "  " + provdetail.SanitizeInlineText(a.Name)
-			if alias := provdetail.SanitizeInlineText(a.Alias); alias != "" {
-				name += " (" + alias + ")"
-			}
-			if a.Default {
-				name += " (default)"
-			}
-			if a.Internal {
-				name += " [internal]"
-			}
-			w.Plainlnf("%s", name)
-			if desc := provdetail.SanitizeInlineText(a.Description); desc != "" {
-				w.Plainlnf("      %s", desc)
-			}
-			cmdLine := provdetail.SanitizeCommandText(a.Command)
-			if cmdLine != "" && cmdLine != runLine {
-				w.Plainlnf("      %s", cmdLine)
-			}
-			if len(a.Parameters) > 0 {
-				params := make([]string, 0, len(a.Parameters))
-				for _, pn := range a.Parameters {
-					params = append(params, provdetail.SanitizeCommandText(pn))
-				}
-				w.Plainlnf("      parameters: %s", strings.Join(params, ", "))
-			}
-		}
-	}
-
-	if len(u.Links) > 0 {
-		w.Plainln("")
-		w.Plainln("LINKS")
-		for _, l := range u.Links {
-			lName := provdetail.SanitizeInlineText(l.Name)
-			lURL := provdetail.SanitizeCommandText(l.URL)
-			if lName != "" {
-				w.Plainlnf("  %s: %s", lName, lURL)
-			} else {
-				w.Plainlnf("  %s", lURL)
-			}
-		}
-	}
-
-	return nil
-}
-
-// joinAny formats a slice of literal values as a sanitized comma-separated string.
-func joinAny(vals []any) string {
-	parts := make([]string, len(vals))
-	for i, v := range vals {
-		parts[i] = provdetail.SanitizeCommandText(fmt.Sprintf("%v", v))
-	}
-	return strings.Join(parts, ", ")
 }

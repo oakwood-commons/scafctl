@@ -44,15 +44,18 @@ func TestBaseOutputFormats(t *testing.T) {
 	assert.Contains(t, formats, "auto")
 	assert.Contains(t, formats, "table")
 	assert.Contains(t, formats, "list")
+	assert.Contains(t, formats, "card")
 	assert.Contains(t, formats, "json")
 	assert.Contains(t, formats, "yaml")
 	assert.Contains(t, formats, "quiet")
 	assert.Contains(t, formats, "test")
 	assert.Contains(t, formats, "tree")
+	assert.Contains(t, formats, "graph")
 	assert.Contains(t, formats, "mermaid")
+	assert.Contains(t, formats, "text")
 	assert.Contains(t, formats, "csv")
 	assert.Contains(t, formats, "toml")
-	assert.Len(t, formats, 12)
+	assert.Len(t, formats, 14)
 }
 
 func TestIsStructuredFormat(t *testing.T) {

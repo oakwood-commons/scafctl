@@ -8,11 +8,11 @@ import (
 	"context"
 	"testing"
 
-	"github.com/oakwood-commons/scafctl/pkg/diffreport"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -63,7 +63,7 @@ func TestReportFromBundleDiff(t *testing.T) {
 	for _, e := range r.Entries {
 		if e.Group == "vendored" && e.Path == "dep" {
 			found = true
-			assert.Equal(t, diffreport.ChangeModified, e.Kind)
+			assert.Equal(t, kvx.DiffChangeModified, e.Kind)
 			assert.Equal(t, "1.0.0 -> 2.0.0", e.Detail)
 		}
 	}

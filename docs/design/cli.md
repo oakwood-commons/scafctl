@@ -1100,6 +1100,7 @@ scafctl run solution --help
 | `scafctl get provider` | get | provider |
 | `scafctl get auth-handler` | get | auth-handler |
 | `scafctl get command` | get | command |
+| `scafctl explore` | explore | `[command...]` |
 | `scafctl get example` | get | example |
 | `scafctl get openapi` | get | openapi |
 | `scafctl get schema` | get | schema |

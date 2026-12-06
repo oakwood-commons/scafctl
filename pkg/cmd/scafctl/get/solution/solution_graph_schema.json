@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Solution Workflow Graph",
+  "description": "Phased DAG display schema for solution workflow actions",
+  "type": "object",
+  "x-kvx-collectionTitle": "Workflow Actions",
+  "x-kvx-graph": {
+    "title": "Workflow Actions",
+    "nodesField": "actions",
+    "idField": "name",
+    "labelField": "name",
+    "dependsOnField": "dependsOn",
+    "phaseField": "phase",
+    "subtitleField": "provider",
+    "splitPreview": "auto"
+  },
+  "properties": {
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "title": "Action" },
+          "provider": { "type": "string", "title": "Provider" },
+          "section": { "type": "string", "title": "Section" },
+          "phase": { "type": "integer", "title": "Phase" },
+          "description": { "type": "string", "title": "Description" },
+          "dependsOn": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}

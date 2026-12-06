@@ -35,6 +35,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/explain"
 	extractcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/extract"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/get"
+	getcommands "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/get/commands"
 	gitcredcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/gitcredential"
 	kubecmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/kube"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/lint"
@@ -1345,6 +1346,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 
 	// Inspection Commands — explore and understand solutions
 	addSubcommand(groupInspect, get.CommandGet(cliParams, ioStreams, binaryName))
+	addSubcommand(groupInspect, getcommands.CommandExplore(cliParams, ioStreams, binaryName))
 	addSubcommand(groupInspect, explain.CommandExplain(cliParams, ioStreams, binaryName))
 	addSubcommand(groupInspect, eval.CommandEval(cliParams, ioStreams, binaryName))
 	addSubcommand(groupInspect, diffcmd.CommandDiff(cliParams, ioStreams, binaryName))

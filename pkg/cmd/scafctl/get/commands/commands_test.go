@@ -155,7 +155,7 @@ func TestCommandCommands_UseAliasesAndHelpFormatting(t *testing.T) {
 	cliParams := settings.NewCliParams()
 
 	cmd := CommandCommands(cliParams, ioStreams, "scafctl")
-	assert.Equal(t, "command", cmd.Use)
+	assert.Equal(t, "command [path...]", cmd.Use)
 	assert.Equal(t, []string{"commands", "cmd", "cmds"}, cmd.Aliases)
 	assert.NotContains(t, cmd.Long, "%!(")
 	assert.NotContains(t, cmd.Example, "%!(")
