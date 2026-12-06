@@ -859,6 +859,7 @@ func (o *OutputOptions) writeText(data any) error {
 	// x-kvx-detail for -i item drill-down) never trigger single-object cards.
 	if IsAutoFormat(o.Format) && ds != nil {
 		if ds.Plan != nil {
+			tuiLifecycleMu.Lock()
 			planOut := tui.Render(outputData, tui.FormatAuto, tui.TableOptions{
 				Width:         o.terminalWidth(),
 				NoColor:       true,
@@ -869,6 +870,7 @@ func (o *OutputOptions) writeText(data any) error {
 				Schema:        ds,
 				SummaryFooter: summaryFooter,
 			})
+			tuiLifecycleMu.Unlock()
 			if piped {
 				planOut = strings.ReplaceAll(planOut, "─", "-")
 			}
@@ -877,6 +879,7 @@ func (o *OutputOptions) writeText(data any) error {
 		}
 		if ds.Detail != nil && ds.List == nil {
 			if _, isMap := outputData.(map[string]any); isMap {
+				tuiLifecycleMu.Lock()
 				cardOut := tui.RenderCard(outputData, tui.TableOptions{
 					Width:         o.terminalWidth(),
 					NoColor:       true,
@@ -886,6 +889,7 @@ func (o *OutputOptions) writeText(data any) error {
 					Schema:        ds,
 					SummaryFooter: summaryFooter,
 				})
+				tuiLifecycleMu.Unlock()
 				if piped {
 					cardOut = strings.ReplaceAll(cardOut, "─", "-")
 				}
@@ -922,6 +926,7 @@ func (o *OutputOptions) writeText(data any) error {
 			if listSummaryFooter == "" && ds != nil {
 				listSummaryFooter = ds.SummaryFooter
 			}
+			tuiLifecycleMu.Lock()
 			output := tui.RenderList(outputData, tui.ListOptions{
 				NoColor:       true,
 				ArrayStyle:    o.ArrayStyle,
@@ -932,6 +937,7 @@ func (o *OutputOptions) writeText(data any) error {
 				SummaryFooter: listSummaryFooter,
 				Width:         width,
 			})
+			tuiLifecycleMu.Unlock()
 			fmt.Fprint(o.IOStreams.Out, output)
 			return nil
 		}
@@ -944,6 +950,7 @@ func (o *OutputOptions) writeText(data any) error {
 		outputData = normalizeSliceKeys(outputData)
 	}
 
+	tuiLifecycleMu.Lock()
 	output := tui.RenderTable(outputData, tui.TableOptions{
 		Bordered:      false,
 		NoColor:       true,
@@ -956,6 +963,7 @@ func (o *OutputOptions) writeText(data any) error {
 		GroupByField:  groupBy,
 		SummaryFooter: summaryFooter,
 	})
+	tuiLifecycleMu.Unlock()
 
 	// When piped on Windows the console defaults to OEM/CP437 encoding,
 	// which garbles UTF-8 box-drawing characters (e.g., ─ → ΓöÇ).

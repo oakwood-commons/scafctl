@@ -363,6 +363,7 @@ func renderTable(root any, options *ViewerOptions) error {
 
 	var output string
 	isAuto := options.Layout == "" || options.Layout == "auto"
+	tuiLifecycleMu.Lock()
 	switch {
 	case isAuto && ds != nil && ds.Plan != nil:
 		output = tui.Render(root, tui.FormatAuto, tableOpts)
@@ -371,6 +372,7 @@ func renderTable(root any, options *ViewerOptions) error {
 	default:
 		output = tui.RenderTable(root, tableOpts)
 	}
+	tuiLifecycleMu.Unlock()
 	fmt.Fprint(options.Out, output)
 	return nil
 }
@@ -537,6 +539,8 @@ func RenderTable(data any, opts tui.TableOptions) (string, error) {
 		root = normalizeSliceKeys(root)
 	}
 
+	tuiLifecycleMu.Lock()
+	defer tuiLifecycleMu.Unlock()
 	return tui.RenderTable(root, opts), nil
 }
 
@@ -548,6 +552,8 @@ func RenderList(data any, opts tui.ListOptions) (string, error) {
 		return "", fmt.Errorf("failed to load data: %w", err)
 	}
 
+	tuiLifecycleMu.Lock()
+	defer tuiLifecycleMu.Unlock()
 	return tui.RenderList(root, opts), nil
 }
 
