@@ -614,10 +614,20 @@ Prefer a `go:embed`-ed `<cmd>_schema.json` file. The schema is a JSON Schema who
 root `type` is `array`, decorated with `x-kvx-*` vendor extensions:
 
 - `x-kvx-icon`, `x-kvx-collectionTitle` -- collection-level chrome.
-- `x-kvx-list` -- card rendering (`titleField`, `subtitleField`, `badgeFields`).
+- `x-kvx-list` -- card rendering (`titleField`, `subtitleField`, `badgeFields`,
+  `splitPreview: "auto"` for wide-terminal master-detail previews at >= 110 cols).
 - `x-kvx-detail` -- detail pane (`titleField`, `hiddenFields`, `sections[]` with a
-  per-section `layout` of `inline`, `paragraph`, `tags`, or `table`).
-- `items` -- a standard JSON Schema object describing each element.
+  per-section `layout` of `inline`, `paragraph`, `tags`, `table`, or `code` for
+  wrapped YAML/snippet blocks). Also powers non-interactive single-object cards
+  via `kvx.RenderCard` (`tui.FormatCard`) and `kvx.ShouldDisableColor`.
+- `items` -- a standard JSON Schema object describing each element; properties may
+  declare `x-kvx-format` (`status`, `duration`, `relative-time`, `bytes`) for
+  theme-aware semantic cell styling.
+
+Commands whose interactive payloads contain JWTs or embedded JSON/YAML strings
+(for example `auth token -i` and `run resolver -i`) can attach
+`kvx.WithOutputAutoDecode(kvx.AutoDecodeLazy)` so navigating into those scalars
+decodes them on demand.
 
 The canonical example is `get provider`:
 

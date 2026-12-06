@@ -11,7 +11,8 @@
     "titleField": "handler",
     "subtitleField": "status",
     "subtitleMaxLines": 1,
-    "badgeFields": ["kind", "profile"]
+    "badgeFields": ["kind", "profile"],
+    "splitPreview": "auto"
   },
 
   "x-kvx-detail": {
@@ -57,7 +58,7 @@
     "properties": {
       "handler":        { "type": "string", "title": "Handler", "maxLength": 16 },
       "kind":           { "type": "string", "title": "Kind", "maxLength": 10 },
-      "status":         { "type": "string", "title": "Status", "maxLength": 22 },
+      "status":         { "type": "string", "title": "Status", "maxLength": 22, "x-kvx-format": "status" },
       "flow":           { "type": "string", "title": "Flow" },
       "user":           { "type": "string", "title": "User", "maxLength": 30 },
       "expiresIn":      { "type": "string", "title": "Expires", "maxLength": 10 },
@@ -71,8 +72,8 @@
       "tokenFile":      { "type": "string", "title": "Token File" },
       "name":           { "type": "string", "title": "Name" },
       "tenantId":       { "type": "string", "title": "Tenant ID" },
-      "expiresAt":      { "type": "string", "title": "Expires At" },
-      "lastRefresh":    { "type": "string", "title": "Last Refresh" },
+      "expiresAt":      { "type": "string", "title": "Expires At", "x-kvx-format": "relative-time" },
+      "lastRefresh":    { "type": "string", "title": "Last Refresh", "x-kvx-format": "relative-time" },
       "scopes":         { "type": "array", "items": { "type": "string" }, "title": "Scopes" },
       "cachedTokens":   { "type": "integer", "title": "Cached Tokens" },
       "hint":           { "type": "string", "title": "Hint" }

@@ -47,7 +47,7 @@ var authStatusSchema = []byte(`{
 		"properties": {
 			"handler":        { "type": "string", "title": "Handler", "maxLength": 16 },
 			"kind":           { "type": "string", "title": "Kind", "maxLength": 10 },
-			"status":         { "type": "string", "title": "Status", "maxLength": 22 },
+			"status":         { "type": "string", "title": "Status", "maxLength": 22, "x-kvx-format": "status" },
 			"flow":           { "type": "string", "title": "Flow", "enum": ["device_code", "interactive", "service_principal", "workload_identity", "pat", "gcloud_adc", "github_app", "client_credentials", "token"] },
 			"user":           { "type": "string", "title": "User", "maxLength": 30 },
 			"expiresIn":      { "type": "string", "title": "Expires", "maxLength": 10 },

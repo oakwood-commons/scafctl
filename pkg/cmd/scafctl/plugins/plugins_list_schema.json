@@ -11,7 +11,8 @@
     "titleField": "name",
     "subtitleField": "path",
     "subtitleMaxLines": 1,
-    "badgeFields": ["kind", "version", "platform"]
+    "badgeFields": ["kind", "version", "platform"],
+    "splitPreview": "auto"
   },
 
   "x-kvx-detail": {
@@ -63,7 +64,8 @@
       "size": {
         "type": "integer",
         "title": "Bytes",
-        "description": "Exact binary size in bytes"
+        "description": "Exact binary size in bytes",
+        "x-kvx-format": "bytes"
       },
       "path": {
         "type": "string",

@@ -89,6 +89,7 @@ func TestPluginsSearchDisplaySchema_ParsesAndRendersSnapshotAndDetail(t *testing
 	require.NotNil(t, ds.List)
 	assert.Equal(t, "name", ds.List.TitleField)
 	assert.Equal(t, "description", ds.List.SubtitleField)
+	assert.Equal(t, tui.SplitPreviewAuto, ds.List.SplitPreview)
 	assert.Equal(t, "Installed Version", hints["installedVersion"].DisplayName)
 
 	for _, col := range pluginSearchColumnOrder {

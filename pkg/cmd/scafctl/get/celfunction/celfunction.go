@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
@@ -24,6 +25,11 @@ import (
 
 //go:embed celfunction_schema.json
 var celFunctionSchemaJSON []byte
+
+var parsedCelFunctionDisplaySchema = sync.OnceValues(func() (*tui.DisplaySchema, error) {
+	_, ds, err := tui.ParseSchemaWithDisplay(celFunctionSchemaJSON)
+	return ds, err
+})
 
 // FunctionSummary is the table-friendly output for function listing.
 type FunctionSummary struct {
@@ -220,18 +226,43 @@ func (o *Options) RunListFunctions(ctx context.Context) error {
 	}
 
 	format, _ := kvx.ParseOutputFormat(o.Output)
+	return o.writeOutputWithWhereCleared(ctx, o.buildListPayload(funcs, format))
+}
+
+func (o *Options) buildListPayload(funcs celexp.ExtFunctionList, format kvx.OutputFormat) any {
+	// Every interactive route (including -i with -e or -o tree) needs both the
+	// normalized empty-field defaults for CEL predicates (links, examples,
+	// description, functionNames, functions) and the enriched card fields
+	// (origin, exampleCode) expected by celfunction_schema.json.
+	if o.Interactive {
+		output := make([]map[string]any, 0, len(funcs))
+		for i := range funcs {
+			item := celFunctionFilterMap(funcs[i])
+			enrichFunctionCardFields(item, &funcs[i])
+			output = append(output, item)
+		}
+		return output
+	}
+
+	if format == kvx.OutputFormatCard && o.Expression == "" {
+		output := make([]map[string]any, 0, len(funcs))
+		for i := range funcs {
+			output = append(output, buildFunctionCardData(&funcs[i]))
+		}
+		return output
+	}
+
 	if o.Expression != "" && !kvx.IsStructuredFormat(format) {
 		maps := make([]map[string]any, len(funcs))
 		for i, fn := range funcs {
 			maps[i] = celFunctionFilterMap(fn)
 		}
-		return o.writeOutputWithWhereCleared(ctx, maps)
+		return maps
 	}
 
-	// Full data for structured formats, tree, and interactive TUI
-	if kvx.IsStructuredFormat(format) || format == kvx.OutputFormatTree || o.Interactive {
-		output := celdetail.BuildFunctionList(funcs)
-		return o.writeOutputWithWhereCleared(ctx, output)
+	// Full data for structured formats and tree
+	if kvx.IsStructuredFormat(format) || format == kvx.OutputFormatTree {
+		return celdetail.BuildFunctionList(funcs)
 	}
 
 	// Table-friendly summary for auto/table/quiet
@@ -244,7 +275,7 @@ func (o *Options) RunListFunctions(ctx context.Context) error {
 			Custom:      fn.Custom,
 		})
 	}
-	return o.writeOutputWithWhereCleared(ctx, summaries)
+	return summaries
 }
 
 // RunGetFunction gets details about a specific function
@@ -280,86 +311,76 @@ func (o *Options) RunGetFunction(ctx context.Context, name string) error {
 		return o.printFunctionDetail(ctx, found)
 	}
 
-	output := celdetail.BuildFunctionDetail(found)
-	return o.writeOutput(ctx, output)
+	return o.writeOutput(ctx, o.buildDetailPayload(found))
 }
 
-// printFunctionDetail prints a nicely formatted function detail view
+func (o *Options) buildDetailPayload(fn *celexp.ExtFunction) map[string]any {
+	format, _ := kvx.ParseOutputFormat(o.Output)
+	if o.Interactive || (format == kvx.OutputFormatCard && o.Expression == "") {
+		return buildFunctionCardData(fn)
+	}
+	return celdetail.BuildFunctionDetail(fn)
+}
+
+// printFunctionDetail renders a theme-aware, NoColor-safe kvx detail card for a CEL function.
 func (o *Options) printFunctionDetail(ctx context.Context, fn *celexp.ExtFunction) error {
 	w := writer.FromContext(ctx)
 	if w == nil {
 		return nil
 	}
-	noColor := w.NoColor()
 
-	keyStyle := func(s string) string {
-		if noColor {
-			return s
-		}
-		return "\033[1;94m" + s + "\033[0m"
-	}
-	dimStyle := func(s string) string {
-		if noColor {
-			return s
-		}
-		return "\033[2m" + s + "\033[0m"
-	}
-	tagStyle := func(s string) string {
-		if noColor {
-			return "[" + s + "]"
-		}
-		return "\033[38;5;85;48;5;235m " + s + " \033[0m"
+	ds, err := parsedCelFunctionDisplaySchema()
+	if err != nil {
+		return fmt.Errorf("failed to parse CEL function display schema: %w", err)
 	}
 
-	// Name and type
-	w.Plainf("%s %s", keyStyle("Name:"), fn.Name)
-	if fn.Custom {
-		w.Plainf(" %s", tagStyle("custom"))
-	} else {
-		w.Plainf(" %s", tagStyle("built-in"))
-	}
-	w.Plainln("")
-
-	// Description
-	if fn.Description != "" {
-		w.Plainln("")
-		w.Plainln(keyStyle("Description:"))
-		w.Plainlnf("  %s", fn.Description)
+	card, err := kvx.RenderCard(buildFunctionCardData(fn), tui.TableOptions{
+		Schema:  ds,
+		NoColor: kvx.ShouldDisableColor(w),
+	})
+	if err != nil {
+		return fmt.Errorf("failed to render CEL function detail card: %w", err)
 	}
 
-	// Function names
-	if len(fn.FunctionNames) > 0 {
-		w.Plainln("")
-		w.Plainln(keyStyle("Functions:"))
-		for _, name := range fn.FunctionNames {
-			w.Plainlnf("  %s", name)
-		}
-	}
-
-	// Examples
-	if len(fn.Examples) > 0 {
-		w.Plainln("")
-		w.Plainln(keyStyle("Examples:"))
-		for _, ex := range fn.Examples {
-			if ex.Description != "" {
-				w.Plainlnf("  %s", dimStyle(ex.Description))
-			}
-			if ex.Expression != "" {
-				w.Plainlnf("    %s", ex.Expression)
-			}
-		}
-	}
-
-	// Links
-	if len(fn.Links) > 0 {
-		w.Plainln("")
-		w.Plainln(keyStyle("Links:"))
-		for _, link := range fn.Links {
-			w.Plainlnf("  %s", link)
-		}
-	}
-
+	w.Plain(card)
 	return nil
+}
+
+func buildFunctionCardData(fn *celexp.ExtFunction) map[string]any {
+	m := celdetail.BuildFunctionDetail(fn)
+	enrichFunctionCardFields(m, fn)
+	return m
+}
+
+func enrichFunctionCardFields(m map[string]any, fn *celexp.ExtFunction) {
+	if fn.Custom {
+		m["origin"] = "custom"
+	} else {
+		m["origin"] = "built-in"
+	}
+	if codeBlocks := formatCELExamples(fn.Examples); len(codeBlocks) > 0 {
+		m["exampleCode"] = codeBlocks
+	}
+}
+
+func formatCELExamples(examples []celexp.Example) []string {
+	if len(examples) == 0 {
+		return nil
+	}
+	blocks := make([]string, 0, len(examples))
+	for _, ex := range examples {
+		var lines []string
+		if ex.Description != "" {
+			lines = append(lines, "# "+ex.Description)
+		}
+		if ex.Expression != "" {
+			lines = append(lines, ex.Expression)
+		}
+		if len(lines) > 0 {
+			blocks = append(blocks, strings.Join(lines, "\n"))
+		}
+	}
+	return blocks
 }
 
 // writeOutput writes the output using kvx
@@ -369,6 +390,21 @@ func (o *Options) writeOutput(ctx context.Context, data any) error {
 		bin = settings.CliBinaryName
 	}
 	noColor := o.CliParams != nil && o.CliParams.NoColor
+	format, _ := kvx.ParseOutputFormat(o.Output)
+	hints := map[string]tui.ColumnHint{
+		"name":        {MaxWidth: 22, Priority: 10},
+		"functions":   {MaxWidth: 28, Priority: 8},
+		"description": {MaxWidth: 32, Priority: 6, Flex: true},
+	}
+	if !o.Interactive && format != kvx.OutputFormatCard {
+		hints["custom"] = tui.ColumnHint{Hidden: true}
+		hints["origin"] = tui.ColumnHint{Hidden: true}
+		hints["functionNames"] = tui.ColumnHint{Hidden: true}
+		hints["subFunctions"] = tui.ColumnHint{Hidden: true}
+		hints["links"] = tui.ColumnHint{Hidden: true}
+		hints["examples"] = tui.ColumnHint{Hidden: true}
+		hints["exampleCode"] = tui.ColumnHint{Hidden: true}
+	}
 	kvxOpts := flags.ToKvxOutputOptions(&o.KvxOutputFlags,
 		kvx.WithOutputContext(ctx),
 		kvx.WithOutputNoColor(noColor),
@@ -376,16 +412,7 @@ func (o *Options) writeOutput(ctx context.Context, data any) error {
 		kvx.WithIOStreams(o.IOStreams),
 		kvx.WithOutputDisplaySchemaJSON(celFunctionSchemaJSON),
 		kvx.WithOutputColumnOrder([]string{"name", "functions", "description"}),
-		kvx.WithOutputColumnHints(map[string]tui.ColumnHint{
-			"name":          {MaxWidth: 22, Priority: 10},
-			"functions":     {MaxWidth: 28, Priority: 8},
-			"description":   {MaxWidth: 32, Priority: 6, Flex: true},
-			"custom":        {Hidden: true},
-			"functionNames": {Hidden: true},
-			"subFunctions":  {Hidden: true},
-			"links":         {Hidden: true},
-			"examples":      {Hidden: true},
-		}),
+		kvx.WithOutputColumnHints(hints),
 	)
 
 	return kvxOpts.Write(data)

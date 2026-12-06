@@ -510,15 +510,16 @@ func (o *sharedResolverOptions) checkValueSizes(results map[string]any, lgr logr
 	return nil
 }
 
-// writeResolverOutput writes the resolver results in the specified format using the shared kvx output handler.
-func (o *sharedResolverOptions) writeResolverOutput(ctx context.Context, results map[string]any, appName string) error {
+// resolverOutputOptions builds the shared kvx output options for resolver results.
+func (o *sharedResolverOptions) resolverOutputOptions(ctx context.Context, appName string) *kvx.OutputOptions {
 	noColor := o.CliParams != nil && o.CliParams.NoColor
-	kvxOpts := flags.ToKvxOutputOptions(
+	return flags.ToKvxOutputOptions(
 		&o.KvxOutputFlags,
 		kvx.WithIOStreams(o.IOStreams),
 		kvx.WithOutputContext(ctx),
 		kvx.WithOutputNoColor(noColor),
 		kvx.WithOutputAppName(appName),
+		kvx.WithOutputAutoDecode(kvx.AutoDecodeLazy),
 		kvx.WithOutputHelp(appName, []string{
 			"Resolver Results Viewer",
 			"",
@@ -527,8 +528,11 @@ func (o *sharedResolverOptions) writeResolverOutput(ctx context.Context, results
 			"Copy path: F5 | Quit: q or F10",
 		}),
 	)
+}
 
-	return kvxOpts.Write(results)
+// writeResolverOutput writes the resolver results in the specified format using the shared kvx output handler.
+func (o *sharedResolverOptions) writeResolverOutput(ctx context.Context, results map[string]any, appName string) error {
+	return o.resolverOutputOptions(ctx, appName).Write(results)
 }
 
 // generateTestOutput generates a functional test definition from the given resolver results

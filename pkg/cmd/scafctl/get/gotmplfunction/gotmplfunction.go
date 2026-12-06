@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
@@ -24,6 +25,11 @@ import (
 
 //go:embed gotmplfunction_schema.json
 var gotmplFunctionSchemaJSON []byte
+
+var parsedGotmplFunctionDisplaySchema = sync.OnceValues(func() (*tui.DisplaySchema, error) {
+	_, ds, err := tui.ParseSchemaWithDisplay(gotmplFunctionSchemaJSON)
+	return ds, err
+})
 
 // FunctionSummary is the table-friendly output for function listing.
 type FunctionSummary struct {
@@ -217,20 +223,7 @@ func (o *Options) RunListFunctions(ctx context.Context) error {
 
 	if o.Where != "" {
 		filtered, err := kvx.FilterSliceWhere(o.Where, funcs, func(fn gotmpl.ExtFunction) any {
-			m := gotmpldetail.BuildFunctionDetail(&fn)
-			if _, ok := m["description"]; !ok {
-				m["description"] = ""
-			}
-			if _, ok := m["source"]; !ok {
-				m["source"] = fn.Source
-			}
-			if _, ok := m["links"]; !ok {
-				m["links"] = []string{}
-			}
-			if _, ok := m["examples"]; !ok {
-				m["examples"] = []any{}
-			}
-			return m
+			return gotmplFunctionFilterMap(fn)
 		})
 		if err != nil {
 			return err
@@ -240,9 +233,34 @@ func (o *Options) RunListFunctions(ctx context.Context) error {
 
 	// Full data for structured formats, tree, expression, and interactive TUI
 	format, _ := kvx.ParseOutputFormat(o.Output)
-	if kvx.IsStructuredFormat(format) || format == kvx.OutputFormatTree || o.Interactive || o.Expression != "" {
-		output := gotmpldetail.BuildFunctionList(funcs)
-		return o.writeOutputWithWhereCleared(ctx, output)
+	return o.writeOutputWithWhereCleared(ctx, o.buildListPayload(funcs, format))
+}
+
+func (o *Options) buildListPayload(funcs gotmpl.ExtFunctionList, format kvx.OutputFormat) any {
+	// Every interactive route (including -i with -e or -o tree) needs both the
+	// normalized empty-field defaults for CEL predicates (description, source,
+	// links, examples) and the enriched card fields (defaulted source,
+	// exampleCode) expected by gotmplfunction_schema.json.
+	if o.Interactive {
+		output := make([]map[string]any, 0, len(funcs))
+		for i := range funcs {
+			item := gotmplFunctionFilterMap(funcs[i])
+			enrichFunctionCardFields(item, &funcs[i])
+			output = append(output, item)
+		}
+		return output
+	}
+
+	if format == kvx.OutputFormatCard && o.Expression == "" {
+		output := make([]map[string]any, 0, len(funcs))
+		for i := range funcs {
+			output = append(output, buildFunctionCardData(&funcs[i]))
+		}
+		return output
+	}
+
+	if kvx.IsStructuredFormat(format) || format == kvx.OutputFormatTree || o.Expression != "" {
+		return gotmpldetail.BuildFunctionList(funcs)
 	}
 
 	// Table-friendly summary for auto/table/quiet
@@ -255,7 +273,7 @@ func (o *Options) RunListFunctions(ctx context.Context) error {
 			Source:      fn.Source,
 		})
 	}
-	return o.writeOutputWithWhereCleared(ctx, summaries)
+	return summaries
 }
 
 // RunGetFunction gets details about a specific function
@@ -284,77 +302,95 @@ func (o *Options) RunGetFunction(ctx context.Context, name string) error {
 		return o.printFunctionDetail(ctx, found)
 	}
 
-	output := gotmpldetail.BuildFunctionDetail(found)
-	return o.writeOutput(ctx, output)
+	return o.writeOutput(ctx, o.buildDetailPayload(found))
 }
 
-// printFunctionDetail prints a nicely formatted function detail view
+func (o *Options) buildDetailPayload(fn *gotmpl.ExtFunction) map[string]any {
+	format, _ := kvx.ParseOutputFormat(o.Output)
+	if o.Interactive || (format == kvx.OutputFormatCard && o.Expression == "") {
+		return buildFunctionCardData(fn)
+	}
+	return gotmpldetail.BuildFunctionDetail(fn)
+}
+
+// printFunctionDetail renders a theme-aware, NoColor-safe kvx detail card for a Go template function.
 func (o *Options) printFunctionDetail(ctx context.Context, fn *gotmpl.ExtFunction) error {
 	w := writer.FromContext(ctx)
 	if w == nil {
 		return nil
 	}
-	noColor := w.NoColor()
 
-	keyStyle := func(s string) string {
-		if noColor {
-			return s
-		}
-		return "\033[1;94m" + s + "\033[0m"
-	}
-	dimStyle := func(s string) string {
-		if noColor {
-			return s
-		}
-		return "\033[2m" + s + "\033[0m"
-	}
-	tagStyle := func(s string) string {
-		if noColor {
-			return "[" + s + "]"
-		}
-		return "\033[38;5;85;48;5;235m " + s + " \033[0m"
+	ds, err := parsedGotmplFunctionDisplaySchema()
+	if err != nil {
+		return fmt.Errorf("failed to parse template function display schema: %w", err)
 	}
 
-	// Name and type
-	w.Plainf("%s %s", keyStyle("Name:"), fn.Name)
-	if fn.Custom {
-		w.Plainf(" %s", tagStyle("custom"))
-	} else {
-		w.Plainf(" %s", tagStyle("sprig"))
-	}
-	w.Plainln("")
-
-	// Description
-	if fn.Description != "" {
-		w.Plainln("")
-		w.Plainln(keyStyle("Description:"))
-		w.Plainlnf("  %s", fn.Description)
+	card, err := kvx.RenderCard(buildFunctionCardData(fn), tui.TableOptions{
+		Schema:  ds,
+		NoColor: kvx.ShouldDisableColor(w),
+	})
+	if err != nil {
+		return fmt.Errorf("failed to render template function detail card: %w", err)
 	}
 
-	// Examples
-	if len(fn.Examples) > 0 {
-		w.Plainln("")
-		w.Plainln(keyStyle("Examples:"))
-		for _, ex := range fn.Examples {
-			if ex.Description != "" {
-				w.Plainlnf("  %s", dimStyle(ex.Description))
-			}
-			if ex.Template != "" {
-				w.Plainlnf("    %s", ex.Template)
-			}
-		}
-	}
-
-	// Links
-	if len(fn.Links) > 0 {
-		w.Plainln("")
-		w.Plainln(keyStyle("Links:"))
-		for _, link := range fn.Links {
-			w.Plainlnf("  %s", link)
-		}
-	}
-
+	w.Plain(card)
 	return nil
+}
+
+func buildFunctionCardData(fn *gotmpl.ExtFunction) map[string]any {
+	m := gotmpldetail.BuildFunctionDetail(fn)
+	enrichFunctionCardFields(m, fn)
+	return m
+}
+
+func enrichFunctionCardFields(m map[string]any, fn *gotmpl.ExtFunction) {
+	if _, ok := m["source"]; !ok || fn.Source == "" {
+		if fn.Custom {
+			m["source"] = "custom"
+		} else {
+			m["source"] = "sprig"
+		}
+	}
+	if codeBlocks := formatGotmplExamples(fn.Examples); len(codeBlocks) > 0 {
+		m["exampleCode"] = codeBlocks
+	}
+}
+
+func gotmplFunctionFilterMap(fn gotmpl.ExtFunction) map[string]any {
+	m := gotmpldetail.BuildFunctionDetail(&fn)
+	if _, ok := m["description"]; !ok {
+		m["description"] = ""
+	}
+	if _, ok := m["source"]; !ok {
+		m["source"] = fn.Source
+	}
+	if _, ok := m["links"]; !ok {
+		m["links"] = []string{}
+	}
+	if _, ok := m["examples"]; !ok {
+		m["examples"] = []any{}
+	}
+	return m
+}
+
+func formatGotmplExamples(examples []gotmpl.Example) []string {
+	if len(examples) == 0 {
+		return nil
+	}
+	blocks := make([]string, 0, len(examples))
+	for _, ex := range examples {
+		var lines []string
+		if ex.Description != "" {
+			lines = append(lines, "# "+ex.Description)
+		}
+		if ex.Template != "" {
+			lines = append(lines, ex.Template)
+		}
+		if len(lines) > 0 {
+			blocks = append(blocks, strings.Join(lines, "\n"))
+		}
+	}
+	return blocks
 }
 
 // writeOutput writes the output using kvx
@@ -364,6 +400,19 @@ func (o *Options) writeOutput(ctx context.Context, data any) error {
 		bin = settings.CliBinaryName
 	}
 	noColor := o.CliParams != nil && o.CliParams.NoColor
+	format, _ := kvx.ParseOutputFormat(o.Output)
+	hints := map[string]tui.ColumnHint{
+		"name":        {MaxWidth: 24, Priority: 10},
+		"description": {MaxWidth: 50, Priority: 8, Flex: true},
+	}
+	if !o.Interactive && format != kvx.OutputFormatCard {
+		hints["source"] = tui.ColumnHint{Hidden: true}
+		hints["custom"] = tui.ColumnHint{Hidden: true}
+		hints["functionNames"] = tui.ColumnHint{Hidden: true}
+		hints["links"] = tui.ColumnHint{Hidden: true}
+		hints["examples"] = tui.ColumnHint{Hidden: true}
+		hints["exampleCode"] = tui.ColumnHint{Hidden: true}
+	}
 	kvxOpts := flags.ToKvxOutputOptions(&o.KvxOutputFlags,
 		kvx.WithOutputContext(ctx),
 		kvx.WithOutputNoColor(noColor),
@@ -371,15 +420,7 @@ func (o *Options) writeOutput(ctx context.Context, data any) error {
 		kvx.WithIOStreams(o.IOStreams),
 		kvx.WithOutputDisplaySchemaJSON(gotmplFunctionSchemaJSON),
 		kvx.WithOutputColumnOrder([]string{"name", "description"}),
-		kvx.WithOutputColumnHints(map[string]tui.ColumnHint{
-			"name":          {MaxWidth: 24, Priority: 10},
-			"description":   {MaxWidth: 50, Priority: 8, Flex: true},
-			"source":        {Hidden: true},
-			"custom":        {Hidden: true},
-			"functionNames": {Hidden: true},
-			"links":         {Hidden: true},
-			"examples":      {Hidden: true},
-		}),
+		kvx.WithOutputColumnHints(hints),
 	)
 
 	return kvxOpts.Write(data)

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -321,6 +322,19 @@ func TestAuthStatusSchema_PropertySetUnchanged(t *testing.T) {
 	// label used by per-cluster rows.
 	assert.Equal(t, float64(60), schemaPropertyMaxLength(t, authStatusSchema, "profile"))
 	assert.Equal(t, float64(60), schemaPropertyMaxLength(t, authStatusDisplaySchema, "profile"))
+
+	statusHints, statusDS, err := tui.ParseSchemaWithDisplay(authStatusDisplaySchema)
+	require.NoError(t, err)
+	require.NotNil(t, statusDS)
+	require.NotNil(t, statusDS.List)
+	assert.Equal(t, tui.SplitPreviewAuto, statusDS.List.SplitPreview)
+	assert.Equal(t, "status", statusHints["status"].Format)
+	assert.Equal(t, "relative-time", statusHints["expiresAt"].Format)
+	assert.Equal(t, "relative-time", statusHints["lastRefresh"].Format)
+
+	inlineHints, err := tui.ParseSchema(authStatusSchema)
+	require.NoError(t, err)
+	assert.Equal(t, "status", inlineHints["status"].Format)
 }
 
 func schemaPropertyKeys(t *testing.T, raw []byte) []string {

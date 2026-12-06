@@ -333,11 +333,14 @@ func TestSecretsMetadataCLI_CustomEmbedderStoreCompatibility(t *testing.T) {
 
 func TestSecretsListSchemaAndTableSnapshotsWithMetadata(t *testing.T) {
 	// Not parallel: kvx/pkg/tui.RenderSnapshot mutates global keybindings state.
-	_, ds, err := tui.ParseSchemaWithDisplay(secretsListSchemaJSON)
+	hints, ds, err := tui.ParseSchemaWithDisplay(secretsListSchemaJSON)
 	require.NoError(t, err)
 	require.NotNil(t, ds)
 	assert.Equal(t, "name", ds.List.TitleField)
 	assert.Equal(t, "description", ds.List.SubtitleField)
+	assert.Equal(t, tui.SplitPreviewAuto, ds.List.SplitPreview)
+	assert.Equal(t, "relative-time", hints["createdAt"].Format)
+	assert.Equal(t, "relative-time", hints["updatedAt"].Format)
 
 	items := []secrets.SecretListItem{
 		{
@@ -366,6 +369,12 @@ func TestSecretsListSchemaAndTableSnapshotsWithMetadata(t *testing.T) {
 		})
 		assert.Contains(t, snap, "api-token")
 		assert.Contains(t, snap, "Production API token")
+		if width >= 110 {
+			assert.Contains(t, snap, "Created At", "wide split preview must render right detail pane")
+			assert.Contains(t, snap, "ago", "relative-time format must render human delta in split preview")
+		} else {
+			assert.NotContains(t, snap, "Created At", "narrow view must not render right detail pane inline")
+		}
 	}
 
 	// Verify non-interactive piped output over heterogeneous rows (metadata + tags + bare internal secret)

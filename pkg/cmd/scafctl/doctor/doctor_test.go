@@ -22,6 +22,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -185,11 +186,13 @@ func TestDoctorDisplaySchemaAndSnapshot(t *testing.T) {
 	schemaBytes, err := os.ReadFile("doctor_schema.json")
 	require.NoError(t, err)
 
-	_, ds, err := tui.ParseSchemaWithDisplay(schemaBytes)
+	hints, ds, err := tui.ParseSchemaWithDisplay(schemaBytes)
 	require.NoError(t, err)
 	require.NotNil(t, ds)
 	require.NotNil(t, ds.List)
 	assert.Equal(t, "check", ds.List.TitleField)
+	assert.Equal(t, tui.SplitPreviewAuto, ds.List.SplitPreview)
+	assert.Equal(t, "status", hints["status"].Format)
 
 	rows := []doctor.CheckResult{
 		{
@@ -212,16 +215,21 @@ func TestDoctorDisplaySchemaAndSnapshot(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, width := range []int{60, 80, 120} {
-		snapshot := tui.RenderSnapshot(rootObj, tui.Config{
-			AppName:       "scafctl doctor",
-			Width:         width,
-			Height:        28,
-			NoColor:       true,
-			DisplaySchema: ds,
-			SummaryFooter: "Doctor complete: 1 warning(s), 1 passed (0 failures).",
-		})
+		snapshot, snapErr := kvx.Snapshot(rows,
+			kvx.WithAppName("scafctl doctor"),
+			kvx.WithDimensions(width, 28),
+			kvx.WithNoColor(true),
+			kvx.WithDisplaySchemaJSON(schemaBytes),
+			kvx.WithSummaryFooter("Doctor complete: 1 warning(s), 1 passed (0 failures)."),
+		)
+		require.NoError(t, snapErr)
 		assert.Contains(t, snapshot, "config file")
 		assert.Contains(t, snapshot, "mcp: vscode (project)")
+		if width >= 110 {
+			assert.Contains(t, snapshot, "Details")
+		} else {
+			assert.NotContains(t, snapshot, "Details")
+		}
 		for _, ln := range strings.Split(strings.TrimRight(snapshot, "\n"), "\n") {
 			assert.LessOrEqual(t, lipgloss.Width(ln), width, "doctor snapshot line exceeds width %d: %q", width, ln)
 		}

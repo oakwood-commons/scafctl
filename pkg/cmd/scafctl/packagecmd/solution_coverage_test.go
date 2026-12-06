@@ -19,6 +19,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution/builder"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
@@ -571,6 +572,49 @@ func TestPrintDryRunOutput_Empty(t *testing.T) {
 
 	output := buf.String()
 	assert.Contains(t, output, "0 bundled file(s)")
+	assert.NotContains(t, output, "\x1b[", "NoColor dry-run card must not emit raw ANSI escapes")
+}
+
+func TestPrintDryRunOutput_NoColorAndSchemaAndSortedDefaults(t *testing.T) {
+	t.Parallel()
+
+	ds, err := parsedDryRunDisplaySchema()
+	require.NoError(t, err)
+	require.NotNil(t, ds)
+	require.NotNil(t, ds.Detail)
+
+	// Nil writer is a safe no-op.
+	printDryRunOutput(nil, dryRunView{file: "solution.yaml"})
+
+	var buf bytes.Buffer
+	ioStreams := terminal.NewIOStreams(nil, &buf, &buf, false)
+	params := settings.NewCliParams()
+	params.NoColor = true
+	w := writer.New(ioStreams, params)
+
+	sol := &solution.Solution{}
+	sol.Bundle.Plugins = []solution.PluginDependency{
+		{
+			Name:    "my-plugin",
+			Kind:    "provider",
+			Version: "1.2.0",
+			Defaults: map[string]*spec.ValueRef{
+				"zeta":  {Literal: 1},
+				"alpha": {Literal: 2},
+			},
+		},
+	}
+
+	printDryRunOutput(w, dryRunView{
+		file:      "solution.yaml",
+		solution:  sol,
+		discovery: &bundler.DiscoveryResult{},
+	})
+
+	output := buf.String()
+	assert.Contains(t, output, "Bundle analysis for solution.yaml")
+	assert.Contains(t, output, "defaults: alpha, zeta")
+	assert.NotContains(t, output, "\x1b[")
 }
 
 // Benchmarks

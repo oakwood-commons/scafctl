@@ -22,6 +22,10 @@ var testListSchemaJSON []byte
 //go:embed test_results_schema.json
 var testResultsSchemaJSON []byte
 
+// TestResultsDisplaySchemaJSON returns the embedded kvx display schema for
+// interactive functional test result exploration.
+func TestResultsDisplaySchemaJSON() []byte { return testResultsSchemaJSON }
+
 // ResultSummary holds aggregated counts for reporting.
 type ResultSummary struct {
 	Passed       int           `json:"passed" yaml:"passed"`

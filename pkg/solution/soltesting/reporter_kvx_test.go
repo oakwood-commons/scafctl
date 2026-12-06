@@ -206,3 +206,44 @@ func TestTestResultsAndList_GroupedResizeSnapshots(t *testing.T) {
 	assert.NotContains(t, detailSnap, "/tmp/hidden-sandbox")
 	assert.NotContains(t, detailSnap, "maskMatches")
 }
+
+func TestTestResultsDisplaySchema_SemanticFormatsAndSplitPreview(t *testing.T) {
+	// Not parallelized: kvx snapshot rendering mutates package-level expression provider state.
+
+	hints, ds, err := tui.ParseSchemaWithDisplay(TestResultsDisplaySchemaJSON())
+	require.NoError(t, err)
+	require.NotNil(t, ds)
+	require.NotNil(t, ds.List)
+	assert.Equal(t, tui.SplitPreviewAuto, ds.List.SplitPreview)
+	assert.Equal(t, "status", hints["status"].Format)
+	assert.Equal(t, "duration", hints["duration"].Format)
+
+	rows := []testResultOutput{
+		{
+			Solution: "demo-sol",
+			Test:     "happy-path",
+			Status:   StatusPass,
+			Duration: "15ms",
+			Message:  "all assertions passed",
+			Stdout:   "resolved: ok\n",
+		},
+	}
+
+	narrowSnap, err := kvx.Snapshot(rows,
+		kvx.WithNoColor(true),
+		kvx.WithDimensions(80, 24),
+		kvx.WithDisplaySchemaJSON(TestResultsDisplaySchemaJSON()),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, narrowSnap, "happy-path")
+	assert.NotContains(t, narrowSnap, "resolved: ok")
+
+	wideSnap, err := kvx.Snapshot(rows,
+		kvx.WithNoColor(true),
+		kvx.WithDimensions(120, 24),
+		kvx.WithDisplaySchemaJSON(TestResultsDisplaySchemaJSON()),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, wideSnap, "happy-path")
+	assert.Contains(t, wideSnap, "resolved: ok")
+}

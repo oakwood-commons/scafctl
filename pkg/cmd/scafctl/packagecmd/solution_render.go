@@ -5,10 +5,14 @@ package packagecmd
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
+	"sync"
 
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
@@ -16,8 +20,17 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/builder"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 )
+
+//go:embed dryrun_schema.json
+var dryRunSchemaJSON []byte
+
+var parsedDryRunDisplaySchema = sync.OnceValues(func() (*tui.DisplaySchema, error) {
+	_, ds, err := tui.ParseSchemaWithDisplay(dryRunSchemaJSON)
+	return ds, err
+})
 
 // preflightBlockedHint tells the user how to get past failed pre-flight checks.
 const preflightBlockedHint = "build blocked by pre-flight checks (use --skip-lint/--skip-tests to skip, or --ignore-preflight to override)"
@@ -204,78 +217,96 @@ type dryRunView struct {
 	noVendor bool
 }
 
-// printDryRunOutput produces a formatted summary of what would be bundled.
+// printDryRunOutput renders a theme-aware, NoColor-safe kvx detail card of what
+// would be bundled and emits any dynamic-path warnings to stderr.
 func printDryRunOutput(w *writer.Writer, v dryRunView) {
-	sol, discovery := v.solution, v.discovery
-
-	w.Plainf("")
-	w.Plainf("Bundle analysis for %s:", v.file)
-	w.Plainf("")
-
-	// Composed files
-	if len(v.compose) > 0 {
-		w.Plainf("  Composed files:")
-		for _, cf := range v.compose {
-			w.Plainf("    %s  → merged into solution", cf)
-		}
-		w.Plainf("")
+	if w == nil {
+		return
 	}
 
-	// Static analysis discovered files
-	var staticFiles, explicitFiles, testFiles []bundler.FileEntry
-	for _, f := range discovery.LocalFiles {
-		switch f.Source {
-		case bundler.StaticAnalysis:
-			staticFiles = append(staticFiles, f)
-		case bundler.ExplicitInclude:
-			explicitFiles = append(explicitFiles, f)
-		case bundler.TestInclude:
-			testFiles = append(testFiles, f)
+	ds, err := parsedDryRunDisplaySchema()
+	if err != nil {
+		w.Warningf("failed to parse dry-run display schema: %v", err)
+	} else {
+		card, renderErr := kvx.RenderCard(buildDryRunCardData(v), tui.TableOptions{
+			Schema:  ds,
+			NoColor: kvx.ShouldDisableColor(w),
+		})
+		if renderErr != nil {
+			w.Warningf("failed to render dry-run summary card: %v", renderErr)
+		} else {
+			w.Plain(card)
+		}
+	}
+
+	if v.solution != nil {
+		dynamicWarnings := bundler.DetectDynamicPaths(v.solution)
+		if len(dynamicWarnings) > 0 {
+			w.Warningf("Dynamic paths detected (ensure these are covered by bundle.include):")
+			for _, dw := range dynamicWarnings {
+				w.PlainStderrf("    %s: %s in %s", dw.Location, dw.Kind, dw.Expression)
+			}
+			w.PlainStderr("")
+		}
+	}
+}
+
+func buildDryRunCardData(v dryRunView) map[string]any {
+	sol, discovery := v.solution, v.discovery
+	card := map[string]any{
+		"title": fmt.Sprintf("Bundle analysis for %s", v.file),
+	}
+
+	if len(v.compose) > 0 {
+		composed := make([]string, 0, len(v.compose))
+		for _, cf := range v.compose {
+			composed = append(composed, fmt.Sprintf("%s -> merged into solution", cf))
+		}
+		card["composedFiles"] = composed
+	}
+
+	var staticFiles, explicitFiles, testFiles []string
+	var totalFiles, vendoredCount int
+	if discovery != nil {
+		totalFiles = len(discovery.LocalFiles)
+		vendoredCount = len(discovery.CatalogRefs)
+		for _, f := range discovery.LocalFiles {
+			switch f.Source {
+			case bundler.StaticAnalysis:
+				staticFiles = append(staticFiles, f.RelPath)
+			case bundler.ExplicitInclude:
+				explicitFiles = append(explicitFiles, f.RelPath)
+			case bundler.TestInclude:
+				testFiles = append(testFiles, f.RelPath)
+			}
+		}
+		if len(discovery.CatalogRefs) > 0 {
+			refs := make([]string, 0, len(discovery.CatalogRefs))
+			for _, ref := range discovery.CatalogRefs {
+				refs = append(refs, fmt.Sprintf("%s -> %s", ref.Ref, ref.VendorPath))
+			}
+			if v.noVendor {
+				card["unvendoredRefs"] = refs
+			} else {
+				card["vendoredDeps"] = refs
+			}
 		}
 	}
 
 	if len(staticFiles) > 0 {
-		w.Plainf("  Static analysis discovered:")
-		for _, f := range staticFiles {
-			w.Plainf("    %s", f.RelPath)
-		}
-		w.Plainf("")
+		card["staticFiles"] = staticFiles
 	}
-
-	// Explicit includes
 	if len(explicitFiles) > 0 {
-		w.Plainf("  Explicit includes (bundle.include):")
-		for _, f := range explicitFiles {
-			w.Plainf("    %s", f.RelPath)
-		}
-		w.Plainf("")
+		card["explicitFiles"] = explicitFiles
 	}
-
-	// Test file includes
 	if len(testFiles) > 0 {
-		w.Plainf("  Test file includes:")
-		for _, f := range testFiles {
-			w.Plainf("    %s", f.RelPath)
-		}
-		w.Plainf("")
+		card["testFiles"] = testFiles
 	}
 
-	// Catalog references
-	if len(discovery.CatalogRefs) > 0 {
-		if v.noVendor {
-			w.Plainf("  Catalog references (not vendored):")
-		} else {
-			w.Plainf("  Vendored catalog dependencies:")
-		}
-		for _, ref := range discovery.CatalogRefs {
-			w.Plainf("    %s  → %s", ref.Ref, ref.VendorPath)
-		}
-		w.Plainf("")
-	}
-
-	// Plugin dependencies
-	if len(sol.Bundle.Plugins) > 0 {
-		w.Plainf("  Plugin dependencies:")
+	var pluginCount int
+	if sol != nil && len(sol.Bundle.Plugins) > 0 {
+		pluginCount = len(sol.Bundle.Plugins)
+		plugins := make([]string, 0, pluginCount)
 		for _, p := range sol.Bundle.Plugins {
 			defaults := ""
 			if len(p.Defaults) > 0 {
@@ -283,33 +314,22 @@ func printDryRunOutput(w *writer.Writer, v dryRunView) {
 				for k := range p.Defaults {
 					keys = append(keys, k)
 				}
+				sort.Strings(keys)
 				defaults = fmt.Sprintf("   defaults: %s", strings.Join(keys, ", "))
 			}
-			w.Plainf("    %s (%s)        %s%s", p.DisplayName(), p.Kind, p.Version, defaults)
+			plugins = append(plugins, fmt.Sprintf("%s (%s) %s%s", p.DisplayName(), p.Kind, p.Version, defaults))
 		}
-		w.Plainf("")
+		card["plugins"] = plugins
 	}
 
-	// Dynamic path warnings
-	dynamicWarnings := bundler.DetectDynamicPaths(sol)
-	if len(dynamicWarnings) > 0 {
-		w.Warningf("Dynamic paths detected (ensure these are covered by bundle.include):")
-		for _, dw := range dynamicWarnings {
-			w.PlainStderrf("    %s: %s in %s", dw.Location, dw.Kind, dw.Expression)
-		}
-		w.PlainStderr("")
-	}
-
-	// Summary
-	total := len(discovery.LocalFiles)
-	vendored := len(discovery.CatalogRefs)
-	pluginCount := len(sol.Bundle.Plugins)
-	w.Plainf("  Total: %d bundled file(s)", total)
-	if vendored > 0 {
-		w.Plainf("       + %d vendored dependency(ies)", vendored)
+	summaryParts := []string{fmt.Sprintf("%d bundled file(s)", totalFiles)}
+	if vendoredCount > 0 {
+		summaryParts = append(summaryParts, fmt.Sprintf("+ %d vendored dependency(ies)", vendoredCount))
 	}
 	if pluginCount > 0 {
-		w.Plainf("       + %d plugin(s)", pluginCount)
+		summaryParts = append(summaryParts, fmt.Sprintf("+ %d plugin(s)", pluginCount))
 	}
-	w.Plainf("")
+	card["summary"] = strings.Join(summaryParts, " | ")
+
+	return card
 }

@@ -13,6 +13,7 @@ import (
 	pkglint "github.com/oakwood-commons/scafctl/pkg/lint"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -25,6 +26,38 @@ func TestFindingsSchemaJSON_ValidAndParses(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, hints)
 	assert.NotNil(t, ds)
+	require.NotNil(t, ds.List)
+	assert.Equal(t, tui.SplitPreviewAuto, ds.List.SplitPreview)
+	assert.Equal(t, "status", hints["severity"].Format)
+
+	findings := []*pkglint.Finding{
+		{
+			Severity:   pkglint.SeverityError,
+			RuleName:   "schema-violation",
+			Location:   "spec.resolvers.foo",
+			Message:    "missing provider",
+			Suggestion: "add provider: static under resolve.with",
+			Category:   "schema",
+		},
+	}
+
+	narrowSnap, err := kvx.Snapshot(findings,
+		kvx.WithNoColor(true),
+		kvx.WithDimensions(80, 24),
+		kvx.WithDisplaySchemaJSON(findingsSchemaJSON),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, narrowSnap, "schema-violation")
+	assert.NotContains(t, narrowSnap, "add provider: static")
+
+	wideSnap, err := kvx.Snapshot(findings,
+		kvx.WithNoColor(true),
+		kvx.WithDimensions(120, 24),
+		kvx.WithDisplaySchemaJSON(findingsSchemaJSON),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, wideSnap, "schema-violation")
+	assert.Contains(t, wideSnap, "add provider: static")
 }
 
 func TestResult_HumanCleanAndFindings(t *testing.T) {

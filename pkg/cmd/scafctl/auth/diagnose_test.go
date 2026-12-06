@@ -745,7 +745,10 @@ func TestAuthDiagnoseDisplaySchema_ParsesWithDisplay(t *testing.T) {
 	require.NoError(t, err, "auth_diagnose_schema.json must parse without error")
 	assert.NotNil(t, hints, "should produce column hints")
 	assert.NotNil(t, ds, "should produce display schema")
+	require.NotNil(t, ds.List)
 	assert.Equal(t, "category", ds.EffectiveGroupBy())
+	assert.Equal(t, tui.SplitPreviewAuto, ds.List.SplitPreview)
+	assert.Equal(t, "status", hints["status"].Format)
 
 	rows := []map[string]any{
 		{"category": "registry", "check": "auth registry", "status": "ok", "message": "registered handlers: [github]"},

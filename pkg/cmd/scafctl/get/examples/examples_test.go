@@ -8,10 +8,12 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	exampleslib "github.com/oakwood-commons/scafctl/pkg/examples"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -206,4 +208,48 @@ func TestCommandExamples_EmbedderBinaryName(t *testing.T) {
 		require.Error(t, cmdNotFound.Execute())
 		assert.Contains(t, errOutNotFound.String(), "Run '"+settings.CliBinaryName+" get examples'")
 	})
+}
+
+func TestExamplesSchema_SplitPreviewLiveYAML(t *testing.T) {
+	t.Parallel()
+
+	_, ds, err := tui.ParseSchemaWithDisplay(examplesSchemaJSON)
+	require.NoError(t, err)
+	require.NotNil(t, ds)
+	require.NotNil(t, ds.List)
+	require.NotNil(t, ds.Detail)
+	assert.Equal(t, tui.SplitPreviewAuto, ds.List.SplitPreview)
+
+	var foundCodeSection bool
+	for _, sec := range ds.Detail.Sections {
+		if sec.Title == "Solution" && sec.Layout == tui.DisplayLayoutCode {
+			foundCodeSection = true
+			break
+		}
+	}
+	assert.True(t, foundCodeSection, "Solution section must use DisplayLayoutCode for YAML preview")
+
+	items, err := exampleslib.Scan("")
+	require.NoError(t, err)
+	require.NotEmpty(t, items)
+
+	// Narrow (< 110 cols): list only, full solution YAML not rendered inline.
+	narrowSnap, err := kvx.Snapshot(items[:2],
+		kvx.WithNoColor(true),
+		kvx.WithDimensions(80, 24),
+		kvx.WithDisplaySchemaJSON(examplesSchemaJSON),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, narrowSnap, items[0].DisplayName)
+	assert.NotContains(t, narrowSnap, "apiVersion:")
+
+	// Wide (>= 110 cols): automatic right-pane split preview renders live example YAML.
+	wideSnap, err := kvx.Snapshot(items[:2],
+		kvx.WithNoColor(true),
+		kvx.WithDimensions(120, 28),
+		kvx.WithDisplaySchemaJSON(examplesSchemaJSON),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, wideSnap, items[0].DisplayName)
+	assert.Contains(t, wideSnap, "apiVersion:")
 }

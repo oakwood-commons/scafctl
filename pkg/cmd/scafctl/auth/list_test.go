@@ -489,6 +489,11 @@ func TestAuthListDisplaySchema_ParsesWithDisplay(t *testing.T) {
 	require.NoError(t, err, "auth_list_schema.json must parse without error")
 	assert.NotNil(t, hints, "should produce column hints")
 	assert.NotNil(t, ds, "should produce display schema")
+	require.NotNil(t, ds.List)
+	assert.Equal(t, tui.SplitPreviewAuto, ds.List.SplitPreview)
+	assert.Equal(t, "duration", hints["expiresIn"].Format)
+	assert.Equal(t, "relative-time", hints["expiresAt"].Format)
+	assert.Equal(t, "relative-time", hints["cachedAt"].Format)
 }
 
 func TestCommandTokenPurge_HumanAndJSON(t *testing.T) {

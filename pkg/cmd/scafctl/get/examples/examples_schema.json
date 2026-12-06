@@ -11,7 +11,8 @@
     "titleField": "displayName",
     "subtitleField": "description",
     "subtitleMaxLines": 1,
-    "badgeFields": ["category", "tags"]
+    "badgeFields": ["category", "tags"],
+    "splitPreview": "auto"
   },
 
   "x-kvx-detail": {
@@ -41,7 +42,7 @@
       {
         "title": "Solution",
         "fields": ["content"],
-        "layout": "paragraph"
+        "layout": "code"
       }
     ]
   },

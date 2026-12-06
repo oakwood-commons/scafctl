@@ -492,7 +492,9 @@ func TestPluginsListDisplaySchema_ParsesAndRendersSnapshot(t *testing.T) {
 	require.NotNil(t, hints)
 	require.NotNil(t, ds)
 	assert.Equal(t, "name", ds.List.TitleField)
+	assert.Equal(t, tui.SplitPreviewAuto, ds.List.SplitPreview)
 	assert.Equal(t, "Registry Hash", hints["registryHash"].DisplayName)
+	assert.Equal(t, "bytes", hints["size"].Format)
 
 	items := []pluginListItem{
 		{Name: "entra", Kind: "auth-handler", Version: "0.4.0", Platform: "darwin/arm64", Size: 4096, SizeHuman: "4.0 KB", Path: "/cache/plugins/auth-handler-entra"},
@@ -537,6 +539,7 @@ func TestPluginsListDisplaySchema_ParsesAndRendersSnapshot(t *testing.T) {
 	assert.Contains(t, hashDetail, "provider")
 	assert.Contains(t, hashDetail, "Binary")
 	assert.Contains(t, hashDetail, "Registry Hash")
+	assert.Contains(t, hashDetail, "8.2 KB")
 	assert.Contains(t, hashDetail, "0123456789abcdef")
 }
 

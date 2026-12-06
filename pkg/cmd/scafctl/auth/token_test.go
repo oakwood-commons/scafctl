@@ -13,10 +13,12 @@ import (
 	"time"
 
 	"github.com/oakwood-commons/scafctl/pkg/auth"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -877,4 +879,13 @@ func TestCommandToken_DecodeGroupsOverage(t *testing.T) {
 		_, ok := any(wrapper).(auth.GroupsProvider)
 		assert.True(t, ok)
 	})
+}
+
+func TestBuildTokenOutputOptions_EnablesLazyAutoDecode(t *testing.T) {
+	t.Parallel()
+
+	ioStreams, _, _ := terminal.NewTestIOStreams()
+	cmd := CommandToken(settings.NewCliParams(), ioStreams, "scafctl/auth")
+	kvxOpts := buildTokenOutputOptions(t.Context(), cmd, &flags.KvxOutputFlags{Interactive: true}, ioStreams, true, "scafctl auth token")
+	assert.Equal(t, kvx.AutoDecodeLazy, kvxOpts.AutoDecode)
 }

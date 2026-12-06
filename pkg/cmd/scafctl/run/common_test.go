@@ -24,6 +24,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 	"github.com/oakwood-commons/scafctl/pkg/state"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -829,4 +830,16 @@ func TestHasDisallowedTestArgs_OpaqueFileRefsAndInlineParams(t *testing.T) {
 		redact.NewScalarSet(),
 		tr,
 	))
+}
+
+func TestSharedResolverOptions_ResolverOutputOptions_EnablesLazyAutoDecode(t *testing.T) {
+	t.Parallel()
+
+	ioStreams, _, _ := terminal.NewTestIOStreams()
+	opts := &sharedResolverOptions{
+		IOStreams: ioStreams,
+		CliParams: settings.NewCliParams(),
+	}
+	kvxOpts := opts.resolverOutputOptions(t.Context(), "mycli run resolver")
+	assert.Equal(t, kvx.AutoDecodeLazy, kvxOpts.AutoDecode)
 }

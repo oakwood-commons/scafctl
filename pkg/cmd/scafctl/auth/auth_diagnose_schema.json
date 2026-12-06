@@ -12,7 +12,8 @@
     "titleField": "check",
     "subtitleField": "message",
     "subtitleMaxLines": 2,
-    "badgeFields": ["status", "category"]
+    "badgeFields": ["status", "category"],
+    "splitPreview": "auto"
   },
 
   "x-kvx-detail": {
