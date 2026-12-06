@@ -4,6 +4,7 @@
 package soltesting
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/format"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -806,8 +808,8 @@ func TestApplyMaskReport(t *testing.T) {
 }
 
 func TestReportTableEmpty(t *testing.T) {
-	var buf strings.Builder
-	err := reportTable(nil, &buf, false, 0, false)
+	var buf bytes.Buffer
+	err := reportTable(nil, newTestOutputOpts(&buf, kvx.OutputFormatTable), false, 0, false)
 	require.NoError(t, err)
 	assert.Contains(t, buf.String(), "No tests found")
 }
@@ -818,14 +820,14 @@ func TestReportTableBasic(t *testing.T) {
 		{Solution: "my-solution", Test: "fail-test", Status: StatusFail, Duration: 200 * time.Millisecond, Message: "exit code mismatch"},
 	}
 
-	var buf strings.Builder
-	err := reportTable(results, &buf, false, 0, false)
+	var buf bytes.Buffer
+	err := reportTable(results, newTestOutputOpts(&buf, kvx.OutputFormatTable), false, 0, false)
 	require.NoError(t, err)
 
 	output := buf.String()
-	assert.Contains(t, output, "SOLUTION")
-	assert.Contains(t, output, "TEST")
-	assert.Contains(t, output, "STATUS")
+	assert.Contains(t, output, "my-solution")
+	assert.Contains(t, output, "Test")
+	assert.Contains(t, output, "Status")
 	assert.Contains(t, output, "PASS")
 	assert.Contains(t, output, "FAIL")
 	assert.Contains(t, output, "1 passed, 1 failed")
@@ -847,12 +849,12 @@ func TestReportTableVerbose(t *testing.T) {
 		},
 	}
 
-	var buf strings.Builder
-	err := reportTable(results, &buf, true, 0, false)
+	var buf bytes.Buffer
+	err := reportTable(results, newTestOutputOpts(&buf, kvx.OutputFormatTable), true, 0, false)
 	require.NoError(t, err)
 
 	output := buf.String()
-	assert.Contains(t, output, "ASSERTIONS")
+	assert.Contains(t, output, "Assertions")
 	assert.Contains(t, output, "(2/2)")
 }
 
@@ -879,28 +881,33 @@ func TestFormatAssertionCounts(t *testing.T) {
 }
 
 func TestReportListTable(t *testing.T) {
-	entries := []listEntry{
-		{Solution: "sol1", Test: "test-a", Command: "run", Tags: "smoke", Skip: "false"},
-		{Solution: "sol1", Test: "test-b", Command: "lint", Tags: "", Skip: "true"},
+	sols := []SolutionTests{
+		{
+			SolutionName: "sol1",
+			Cases: map[string]*TestCase{
+				"test-a": {Name: "test-a", Command: []string{"run"}, Tags: []string{"smoke"}},
+				"test-b": {Name: "test-b", Command: []string{"lint"}, Skip: SkipValue{Static: true}},
+			},
+		},
 	}
 
-	var buf strings.Builder
-	err := reportListTable(entries, &buf)
+	var buf bytes.Buffer
+	err := ReportList(sols, newTestOutputOpts(&buf, kvx.OutputFormatTable), false)
 	require.NoError(t, err)
 
 	output := buf.String()
-	assert.Contains(t, output, "SOLUTION")
-	assert.Contains(t, output, "TEST")
-	assert.Contains(t, output, "COMMAND")
-	assert.Contains(t, output, "TAGS")
-	assert.Contains(t, output, "SKIP")
 	assert.Contains(t, output, "sol1")
+	assert.Contains(t, output, "Test")
+	assert.Contains(t, output, "Command")
+	assert.Contains(t, output, "Tags")
+	assert.Contains(t, output, "Skip")
 	assert.Contains(t, output, "test-a")
+	assert.Contains(t, output, "2 test(s) across 1 solution(s)")
 }
 
 func TestReportListTableEmpty(t *testing.T) {
-	var buf strings.Builder
-	err := reportListTable(nil, &buf)
+	var buf bytes.Buffer
+	err := ReportList(nil, newTestOutputOpts(&buf, kvx.OutputFormatTable), false)
 	require.NoError(t, err)
 	assert.Contains(t, buf.String(), "No tests found")
 }
@@ -1091,16 +1098,14 @@ func TestReportTable_ProgressShown_SkipsTableRows(t *testing.T) {
 		{Solution: "sol", Test: "test-b", Status: StatusPass, Duration: 60 * time.Millisecond},
 	}
 
-	var buf strings.Builder
-	err := reportTable(results, &buf, false, 0, true)
+	var buf bytes.Buffer
+	err := reportTable(results, newTestOutputOpts(&buf, kvx.OutputFormatTable), false, 0, true)
 	require.NoError(t, err)
 
 	output := buf.String()
 	// Should NOT contain the table header or per-test rows
-	assert.NotContains(t, output, "SOLUTION")
-	assert.NotContains(t, output, "TEST")
-	assert.NotContains(t, output, "STATUS")
-	assert.NotContains(t, output, "DURATION")
+	assert.NotContains(t, output, "Status")
+	assert.NotContains(t, output, "Duration")
 	assert.NotContains(t, output, "test-a")
 	assert.NotContains(t, output, "test-b")
 	// Should contain the summary line
@@ -1118,8 +1123,8 @@ func TestReportTable_ProgressShown_ShowsFailures(t *testing.T) {
 		},
 	}
 
-	var buf strings.Builder
-	err := reportTable(results, &buf, false, 0, true)
+	var buf bytes.Buffer
+	err := reportTable(results, newTestOutputOpts(&buf, kvx.OutputFormatTable), false, 0, true)
 	require.NoError(t, err)
 
 	output := buf.String()
@@ -1135,8 +1140,8 @@ func TestReportTable_ProgressShown_ShowsSummary(t *testing.T) {
 		{Solution: "sol", Test: "t2", Status: StatusSkip},
 	}
 
-	var buf strings.Builder
-	err := reportTable(results, &buf, false, 500*time.Millisecond, true)
+	var buf bytes.Buffer
+	err := reportTable(results, newTestOutputOpts(&buf, kvx.OutputFormatTable), false, 500*time.Millisecond, true)
 	require.NoError(t, err)
 
 	output := buf.String()
@@ -1156,8 +1161,8 @@ func TestReportTable_ProgressShown_VerboseAssertionCounts(t *testing.T) {
 		},
 	}
 
-	var buf strings.Builder
-	err := reportTable(results, &buf, true, 0, true)
+	var buf bytes.Buffer
+	err := reportTable(results, newTestOutputOpts(&buf, kvx.OutputFormatTable), true, 0, true)
 	require.NoError(t, err)
 
 	output := buf.String()
@@ -1170,12 +1175,12 @@ func TestReportTable_NoProgress_FullTable(t *testing.T) {
 		{Solution: "sol", Test: "test-x", Status: StatusPass, Duration: 100 * time.Millisecond},
 	}
 
-	var buf strings.Builder
-	err := reportTable(results, &buf, false, 0, false)
+	var buf bytes.Buffer
+	err := reportTable(results, newTestOutputOpts(&buf, kvx.OutputFormatTable), false, 0, false)
 	require.NoError(t, err)
 
 	output := buf.String()
-	assert.Contains(t, output, "SOLUTION")
+	assert.Contains(t, output, "sol")
 	assert.Contains(t, output, "test-x")
 	assert.Contains(t, output, "PASS")
 	assert.Contains(t, output, "1 passed")
@@ -1223,10 +1228,7 @@ func TestReportSummaryLine(t *testing.T) {
 		{Solution: "s", Test: "d", Status: StatusSkip},
 	}
 
-	var buf strings.Builder
-	reportSummaryLine(results, &buf, 200*time.Millisecond)
-
-	output := buf.String()
+	output := formatSummaryText(results, 200*time.Millisecond)
 	assert.Contains(t, output, "1 passed, 1 failed, 1 errors, 1 skipped (200ms)")
 }
 
@@ -1235,10 +1237,7 @@ func TestReportSummaryLine_WallDurationOverride(t *testing.T) {
 		{Solution: "s", Test: "a", Status: StatusPass, Duration: 50 * time.Millisecond},
 	}
 
-	var buf strings.Builder
-	reportSummaryLine(results, &buf, 1*time.Second)
-
-	output := buf.String()
+	output := formatSummaryText(results, 1*time.Second)
 	// Wall duration (1s) should override summed duration (50ms)
 	assert.Contains(t, output, "1.00s")
 }
@@ -1255,12 +1254,13 @@ func BenchmarkReportTable_Full(b *testing.B) {
 			Duration: time.Duration(i+1) * time.Millisecond,
 		}
 	}
-	var buf strings.Builder
+	var buf bytes.Buffer
+	opts := newTestOutputOpts(&buf, kvx.OutputFormatTable)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
 		buf.Reset()
-		_ = reportTable(results, &buf, false, 500*time.Millisecond, false)
+		_ = reportTable(results, opts, false, 500*time.Millisecond, false)
 	}
 }
 
@@ -1274,12 +1274,13 @@ func BenchmarkReportTable_ProgressShown(b *testing.B) {
 			Duration: time.Duration(i+1) * time.Millisecond,
 		}
 	}
-	var buf strings.Builder
+	var buf bytes.Buffer
+	opts := newTestOutputOpts(&buf, kvx.OutputFormatTable)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
 		buf.Reset()
-		_ = reportTable(results, &buf, false, 500*time.Millisecond, true)
+		_ = reportTable(results, opts, false, 500*time.Millisecond, true)
 	}
 }
 

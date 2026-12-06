@@ -36,10 +36,10 @@ func TestIntegration_DryRun_NestedSolutions(t *testing.T) {
 			"run", "solution", "-f", suitePath, "--dry-run", "-r", "targetEnv=production",
 		)
 		require.Equalf(t, 0, tableCode, "human dry-run failed: %s", tableErr)
-		assert.Contains(t, tableOut, "  What if: [deployComponent]")
-		assert.Contains(t, tableOut, "    What if: [prepareConfig]")
-		assert.Contains(t, tableOut, "    What if: [deployGrandchild]")
-		assert.Contains(t, tableOut, "      What if: [finalizeLeaf]")
+		assert.Contains(t, tableOut, "  [run] deployComponent:")
+		assert.Contains(t, tableOut, "    [run] prepareConfig:")
+		assert.Contains(t, tableOut, "    [run] deployGrandchild:")
+		assert.Contains(t, tableOut, "      [run] finalizeLeaf:")
 
 		// Confirm zero files were written to workDir by child or grandchild file actions.
 		assert.NoFileExists(t, filepath.Join(workDir, "rendered", "child-config.txt"))
@@ -242,9 +242,9 @@ spec:
 
 		stdout, stderr, code := runScafctlInDir(t, dir, "run", "solution", "-f", tolerantPath, "--dry-run")
 		require.Equalf(t, 0, code, "tolerant dry-run should succeed: %s", stderr)
-		assert.Contains(t, stdout, "[missingSub]")
+		assert.Contains(t, stdout, "missingSub")
 		assert.Contains(t, stdout, "failed to load")
-		assert.Contains(t, stdout, "Warnings:")
+		assert.Contains(t, stdout, "Warnings")
 
 		strictPath := filepath.Join(dir, "strict.yaml")
 		strictYAML := `apiVersion: scafctl.io/v1

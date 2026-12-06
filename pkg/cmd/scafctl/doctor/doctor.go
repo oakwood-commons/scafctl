@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"unicode"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/kvx/pkg/tui"
@@ -25,7 +24,6 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
-	"github.com/oakwood-commons/scafctl/pkg/terminal/styles"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -34,14 +32,16 @@ import (
 //go:embed doctor_schema.json
 var doctorSchemaJSON []byte
 
-var doctorColumnOrder = []string{"status", "category", "check", "message", "remediation"}
+// doctorColumnOrder omits "category" (auto-hidden by x-kvx-groupBy) and
+// "remediation" (rendered untruncated as copy-pasteable -> hints below human tables).
+var doctorColumnOrder = []string{"status", "check", "message"}
 
 var doctorColumnHints = map[string]tui.ColumnHint{
-	"status":      {DisplayName: "Status", MaxWidth: 6, Priority: 10},
-	"category":    {DisplayName: "Category", MaxWidth: 9, Priority: 9},
-	"check":       {DisplayName: "Check", MaxWidth: 20, Priority: 8},
-	"message":     {DisplayName: "Message", MaxWidth: 26, Priority: 7, Flex: true},
-	"remediation": {DisplayName: "Remediation", MaxWidth: 22, Priority: 6},
+	"status":      {DisplayName: "Status", MaxWidth: 6, Priority: 10, Format: "status"},
+	"category":    {DisplayName: "Category", MaxWidth: 12, Priority: 9},
+	"check":       {DisplayName: "Check", MaxWidth: 26, Priority: 8},
+	"message":     {DisplayName: "Message", MaxWidth: 34, Priority: 7, Flex: true},
+	"remediation": {DisplayName: "Remediation", MaxWidth: 24, Priority: 5, Hidden: true},
 }
 
 // Options configures the 'doctor' command execution.
@@ -244,189 +244,110 @@ func (o *Options) Run(ctx context.Context) error {
 		results = make([]doctor.CheckResult, 0)
 	}
 
-	useKvx := o.FormatExplicit || o.Interactive || o.Expression != "" || o.Where != ""
-	if useKvx {
-		noColor := o.CliParams != nil && o.CliParams.NoColor
-		kvxOpts := flags.ToKvxOutputOptions(&o.KvxOutputFlags,
-			kvx.WithIOStreams(ioStreams),
-			kvx.WithOutputContext(ctx),
-			kvx.WithOutputNoColor(noColor),
-			kvx.WithOutputAppName(binName+" doctor"),
+	summary := doctor.Summarize(results)
+	noColor := o.CliParams != nil && o.CliParams.NoColor
+	kvxOptionList := []kvx.OutputOption{
+		kvx.WithIOStreams(ioStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(noColor),
+		kvx.WithOutputAppName(binName + " doctor"),
+		kvx.WithOutputArrayStyle(tui.ArrayStyleNone),
+	}
+	if o.Expression == "" {
+		kvxOptionList = append(kvxOptionList,
 			kvx.WithOutputDisplaySchemaJSON(doctorSchemaJSON),
 			kvx.WithOutputSchemaJSON(doctorSchemaJSON),
 			kvx.WithOutputColumnOrder(doctorColumnOrder),
 			kvx.WithOutputColumnHints(doctorColumnHints),
 		)
-		if writeErr := kvxOpts.Write(results); writeErr != nil {
-			return writeErr
+	}
+	kvxOpts := flags.ToKvxOutputOptions(&o.KvxOutputFlags, kvxOptionList...)
+
+	displayResults := results
+	displaySummary := summary
+	if kvxOpts.Where != "" {
+		filtered, filterErr := kvx.FilterSliceWhere(kvxOpts.Where, results, func(r doctor.CheckResult) any {
+			return map[string]any{
+				"status":      string(r.Status),
+				"category":    r.Category,
+				"check":       r.Check,
+				"message":     r.Message,
+				"remediation": r.Remediation,
+			}
+		})
+		if filterErr != nil {
+			return exitcode.WithCode(filterErr, exitcode.InvalidInput)
 		}
-	} else if w != nil {
-		renderHumanOutput(w, results, o.Strict)
+		displayResults = filtered
+		displaySummary = doctor.Summarize(filtered)
+		kvxOpts.Where = ""
+	}
+	if o.Expression == "" {
+		kvxOpts.SummaryFooter = formatDoctorSummary(displaySummary, o.Strict)
 	}
 
-	summary := doctor.Summarize(results)
+	isQuiet := (o.CliParams != nil && o.CliParams.IsQuiet) || (w != nil && w.IsQuiet())
+	if !isQuiet || kvx.IsStructuredFormat(kvxOpts.Format) || kvxOpts.Expression != "" {
+		if writeErr := kvxOpts.Write(displayResults); writeErr != nil {
+			return writeErr
+		}
+
+		// Preserve untruncated copy-pasteable -> Remediation hints below human tables.
+		if w != nil && !kvxOpts.Interactive && kvxOpts.Format != kvx.OutputFormatTree && !kvx.IsStructuredFormat(kvxOpts.Format) && !kvx.IsQuietFormat(kvxOpts.Format) && kvxOpts.Expression == "" {
+			renderDoctorRemediationHints(w, displayResults)
+		}
+	}
+
 	if summary.Failed > 0 {
-		return exitcode.WithCode(
-			fmt.Errorf("%d diagnostic check(s) failed", summary.Failed),
-			exitcode.ValidationFailed,
-		)
+		err := fmt.Errorf("%d diagnostic check(s) failed", summary.Failed)
+		if w != nil {
+			w.Errorf("%v", err)
+		}
+		return exitcode.WithCode(err, exitcode.ValidationFailed)
 	}
 	if o.Strict && summary.Warnings > 0 {
-		return exitcode.WithCode(
-			fmt.Errorf("%d diagnostic check(s) reported warnings (--strict)", summary.Warnings),
-			exitcode.ValidationFailed,
-		)
+		err := fmt.Errorf("%d diagnostic check(s) reported warnings (--strict)", summary.Warnings)
+		if w != nil {
+			w.Errorf("%v", err)
+		}
+		return exitcode.WithCode(err, exitcode.ValidationFailed)
 	}
 	return nil
 }
 
-type categoryGroup struct {
-	category string
-	items    []doctor.CheckResult
-}
-
-func renderHumanOutput(w *writer.Writer, results []doctor.CheckResult, strict bool) {
-	groups := groupResultsByCategory(results)
-	noColor := w.NoColor()
-
-	for i, group := range groups {
-		if i > 0 {
-			w.Plainln("")
-		}
-		w.SectionHeader(categoryHeader(group.category))
-		for _, r := range group.items {
-			prefix := formatStatusPrefix(r.Status, noColor)
-			label := displayCheckLabel(r.Category, r.Check)
-			w.Plainlnf("%s%s: %s", prefix, label, r.Message)
-			if r.Remediation != "" && r.Status != doctor.StatusPass && r.Status != doctor.StatusInfo {
-				w.Plainlnf("     -> %s", r.Remediation)
-			}
-		}
-	}
-
-	summary := doctor.Summarize(results)
-	if len(groups) > 0 {
-		w.Plainln("")
-	}
+func formatDoctorSummary(summary doctor.Summary, strict bool) string {
 	infoSuffix := ""
 	if summary.Info > 0 {
 		infoSuffix = fmt.Sprintf(", %d info", summary.Info)
 	}
 	switch {
 	case summary.Failed > 0:
-		w.Errorf("Doctor complete: %d failure(s), %d warning(s), %d passed%s.", summary.Failed, summary.Warnings, summary.Passed, infoSuffix)
+		return fmt.Sprintf("Doctor complete: %d failure(s), %d warning(s), %d passed%s.", summary.Failed, summary.Warnings, summary.Passed, infoSuffix)
 	case summary.Warnings > 0 && strict:
-		w.Errorf("Doctor complete (--strict): %d warning(s), %d passed%s.", summary.Warnings, summary.Passed, infoSuffix)
+		return fmt.Sprintf("Doctor complete (--strict): %d warning(s), %d passed%s.", summary.Warnings, summary.Passed, infoSuffix)
 	case summary.Warnings > 0:
-		w.Warningf("Doctor complete: %d warning(s), %d passed%s (0 failures).", summary.Warnings, summary.Passed, infoSuffix)
+		return fmt.Sprintf("Doctor complete: %d warning(s), %d passed%s (0 failures).", summary.Warnings, summary.Passed, infoSuffix)
 	case summary.Info > 0:
-		w.Successf("Doctor complete: %d passed, %d info (0 warnings, 0 failures).", summary.Passed, summary.Info)
+		return fmt.Sprintf("Doctor complete: %d passed, %d info (0 warnings, 0 failures).", summary.Passed, summary.Info)
 	default:
-		w.Successf("Doctor complete: all %d check(s) passed.", summary.Passed)
+		return fmt.Sprintf("Doctor complete: all %d check(s) passed.", summary.Passed)
 	}
 }
 
-func groupResultsByCategory(results []doctor.CheckResult) []categoryGroup {
-	var groups []categoryGroup
-	indexByCategory := make(map[string]int)
+func renderDoctorRemediationHints(w *writer.Writer, results []doctor.CheckResult) {
+	var hints []doctor.CheckResult
 	for _, r := range results {
-		cat := strings.TrimSpace(r.Category)
-		if cat == "" {
-			cat = doctor.CategoryCustom
-		}
-		if idx, ok := indexByCategory[cat]; ok {
-			groups[idx].items = append(groups[idx].items, r)
-			continue
-		}
-		indexByCategory[cat] = len(groups)
-		groups = append(groups, categoryGroup{
-			category: cat,
-			items:    []doctor.CheckResult{r},
-		})
-	}
-	return groups
-}
-
-func categoryHeader(category string) string {
-	switch strings.ToLower(strings.TrimSpace(category)) {
-	case doctor.CategoryCLI:
-		return "CLI"
-	case doctor.CategoryConfig:
-		return "Configuration"
-	case doctor.CategorySecrets:
-		return "Secrets"
-	case doctor.CategoryAuth:
-		return "Authentication"
-	case doctor.CategoryCatalog:
-		return "Catalogs"
-	case doctor.CategoryPlugins:
-		return "Plugins"
-	case doctor.CategoryMCP:
-		return "MCP"
-	default:
-		return titleCaseIdentifier(category)
-	}
-}
-
-func titleCaseIdentifier(raw string) string {
-	fields := strings.FieldsFunc(strings.TrimSpace(raw), func(r rune) bool {
-		return r == '-' || r == '_' || unicode.IsSpace(r)
-	})
-	if len(fields) == 0 {
-		return "Custom"
-	}
-	for i, w := range fields {
-		runes := []rune(w)
-		runes[0] = unicode.ToUpper(runes[0])
-		fields[i] = string(runes)
-	}
-	return strings.Join(fields, " ")
-}
-
-func displayCheckLabel(category, check string) string {
-	trimmed := strings.TrimSpace(check)
-	cat := strings.ToLower(strings.TrimSpace(category))
-	if cat != "" {
-		colonPrefix := cat + ": "
-		if len(trimmed) > len(colonPrefix) && strings.EqualFold(trimmed[:len(colonPrefix)], colonPrefix) {
-			return strings.TrimSpace(trimmed[len(colonPrefix):])
+		if r.Remediation != "" && r.Status != doctor.StatusPass && r.Status != doctor.StatusInfo {
+			hints = append(hints, r)
 		}
 	}
-	if cat == doctor.CategoryPlugins && len(trimmed) > len("plugin: ") && strings.EqualFold(trimmed[:len("plugin: ")], "plugin: ") {
-		return strings.TrimSpace(trimmed[len("plugin: "):])
+	if len(hints) == 0 {
+		return
 	}
-	if cat == doctor.CategoryCLI && len(trimmed) > len("cli ") && strings.EqualFold(trimmed[:len("cli ")], "cli ") {
-		return strings.TrimSpace(trimmed[len("cli "):])
-	}
-	return trimmed
-}
-
-func formatStatusPrefix(status doctor.Status, noColor bool) string {
-	switch status {
-	case doctor.StatusPass:
-		if noColor {
-			return "  ✅ "
-		}
-		return " " + styles.SuccessStyle.Render("✅")
-	case doctor.StatusInfo:
-		if noColor {
-			return "  ℹ️ "
-		}
-		return " " + styles.InfoStyle.Render("ℹ️")
-	case doctor.StatusFail:
-		if noColor {
-			return "  ❌ "
-		}
-		return " " + styles.ErrorStyle.Render("❌")
-	case doctor.StatusWarn:
-		if noColor {
-			return "  ⚠️ "
-		}
-		return " " + styles.WarningStyle.Render("⚠️")
-	default:
-		if noColor {
-			return "  ⚠️ "
-		}
-		return " " + styles.WarningStyle.Render("⚠️")
+	w.Plainln("")
+	w.Plainln("Remediation:")
+	for _, r := range hints {
+		w.Plainlnf("  %s", r.Check)
+		w.Plainlnf("     -> %s", r.Remediation)
 	}
 }

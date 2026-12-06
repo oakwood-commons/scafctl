@@ -8,10 +8,13 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/adrg/xdg"
+	"github.com/oakwood-commons/kvx/pkg/core"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/auth/diagnose"
@@ -145,7 +148,7 @@ func TestCommandDiagnose_Authenticated(t *testing.T) {
 	require.NoError(t, err)
 
 	output := buf.String()
-	assert.Contains(t, output, "[ok]")
+	assert.Contains(t, output, "ok")
 	assert.Contains(t, output, "authenticated")
 }
 
@@ -170,7 +173,7 @@ func TestCommandDiagnose_NotAuthenticated(t *testing.T) {
 	require.NoError(t, err)
 
 	output := buf.String()
-	assert.Contains(t, output, "[warn]")
+	assert.Contains(t, output, "warn")
 	assert.Contains(t, output, "not authenticated")
 }
 
@@ -195,7 +198,7 @@ func TestCommandDiagnose_StatusError(t *testing.T) {
 	require.Error(t, err)
 
 	output := buf.String()
-	assert.Contains(t, output, "[fail]")
+	assert.Contains(t, output, "fail")
 }
 
 func TestCommandDiagnose_WithConfigSections(t *testing.T) {
@@ -290,7 +293,7 @@ func TestCommandDiagnose_TokenCache_SomeExpired(t *testing.T) {
 
 	output := buf.String()
 	assert.Contains(t, output, "1 expired")
-	assert.Contains(t, output, "[warn]")
+	assert.Contains(t, output, "warn")
 }
 
 func TestCommandDiagnose_TokenCache_Error(t *testing.T) {
@@ -370,7 +373,7 @@ func TestCommandDiagnose_LiveToken_Failure(t *testing.T) {
 	require.Error(t, err) // failCount > 0
 
 	output := buf.String()
-	assert.Contains(t, output, "[fail]")
+	assert.Contains(t, output, "fail")
 }
 
 func TestCommandDiagnose_LiveToken_RequiresScope(t *testing.T) {
@@ -395,7 +398,7 @@ func TestCommandDiagnose_LiveToken_RequiresScope(t *testing.T) {
 	require.NoError(t, err)
 
 	output := buf.String()
-	assert.Contains(t, output, "[info]")
+	assert.Contains(t, output, "info")
 	assert.Contains(t, output, "handler requires --scope")
 }
 
@@ -696,7 +699,7 @@ func TestCommandDiagnose_StartupLatency_SlowPlugin(t *testing.T) {
 
 	output := buf.String()
 	assert.Contains(t, output, "slow startup")
-	assert.Contains(t, output, "[warn]")
+	assert.Contains(t, output, "warn")
 }
 
 func TestCommandDiagnose_NoHandlers_ShowsOfficialAvailable(t *testing.T) {
@@ -737,9 +740,53 @@ func TestAuthDiagnoseDisplaySchema_IsValidJSON(t *testing.T) {
 }
 
 func TestAuthDiagnoseDisplaySchema_ParsesWithDisplay(t *testing.T) {
-	t.Parallel()
+	// Not parallelized: kvx snapshot rendering mutates package-level expression provider state.
 	hints, ds, err := tui.ParseSchemaWithDisplay(authDiagnoseDisplaySchema)
 	require.NoError(t, err, "auth_diagnose_schema.json must parse without error")
 	assert.NotNil(t, hints, "should produce column hints")
 	assert.NotNil(t, ds, "should produce display schema")
+	assert.Equal(t, "category", ds.EffectiveGroupBy())
+
+	rows := []map[string]any{
+		{"category": "registry", "check": "auth registry", "status": "ok", "message": "registered handlers: [github]"},
+		{"category": "handler", "check": "github: authenticated", "status": "warn", "message": "not authenticated"},
+	}
+	rootObj, err := core.LoadObject(rows)
+	require.NoError(t, err)
+	for _, width := range []int{60, 80, 120} {
+		cfg := tui.DefaultConfig()
+		cfg.Width = width
+		cfg.Height = 24
+		cfg.NoColor = true
+		cfg.DisplaySchema = ds
+		cfg.SummaryFooter = "Diagnostics complete: 1 warning(s), 1 ok (no failures)"
+		snap := tui.RenderSnapshot(rootObj, cfg)
+		assert.Contains(t, snap, "auth registry")
+		for _, ln := range strings.Split(strings.TrimRight(snap, "\n"), "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(ln), width, "auth diagnose snapshot line exceeds width %d: %q", width, ln)
+		}
+	}
+}
+
+func TestCommandDiagnose_GlobalQuietHandling(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	ioStreams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+	cliParams := &settings.Run{BinaryName: "scafctl", NoColor: true, IsQuiet: true}
+	ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
+	ctx = auth.WithRegistry(ctx, auth.NewRegistry())
+
+	cmd := CommandDiagnose(cliParams, ioStreams, "scafctl auth")
+	cmd.SetContext(ctx)
+	cmd.SetArgs([]string{})
+	require.Error(t, cmd.Execute())
+	assert.Empty(t, stdout.String(), "global --quiet must suppress default human diagnose table")
+	assert.Contains(t, stderr.String(), "one or more diagnostic checks failed", "failure diagnostic must still be reported under --quiet")
+
+	stdout.Reset()
+	stderr.Reset()
+	cmdJSON := CommandDiagnose(cliParams, ioStreams, "scafctl auth")
+	cmdJSON.SetContext(ctx)
+	cmdJSON.SetArgs([]string{"-o", "json"})
+	require.Error(t, cmdJSON.Execute())
+	assert.Contains(t, stdout.String(), `"auth registry"`, "explicit -o json must still render under --quiet")
 }

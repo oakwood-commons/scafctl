@@ -6,10 +6,9 @@ package provider
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
-	"slices"
 	"strings"
-	"unicode/utf8"
 
 	_ "embed"
 
@@ -37,6 +36,12 @@ import (
 
 //go:embed provider_schema.json
 var providerSchemaJSON []byte
+
+//go:embed provider_detail_schema.json
+var providerDetailSchemaJSON []byte
+
+//go:embed operation_detail_schema.json
+var operationDetailSchemaJSON []byte
 
 // Options holds configuration for the get provider command
 type Options struct {
@@ -371,14 +376,15 @@ func (o *Options) RunGetProvider(ctx context.Context, name string) error {
 	return o.renderResolvedDescriptor(ctx, p.Descriptor(), "builtin", nil)
 }
 
-// useDefaultDetailView reports whether human-formatted detail text should be
-// rendered rather than routing through kvx structured/expression output.
+// useDefaultDetailView reports whether the default kvx detail card view
+// should be rendered rather than raw structured/expression output.
 func (o *Options) useDefaultDetailView() bool {
 	return (o.Output == "auto" || o.Output == "") && !o.Interactive && o.Expression == "" && o.Where == ""
 }
 
 // renderResolvedDescriptor renders either a single operation (--operation) or
-// the full provider descriptor in human or structured kvx format.
+// the full provider descriptor through kvx (x-kvx-detail card on -o auto / -i,
+// and raw structured data for -o json|yaml|csv|toml|quiet and CEL filters).
 func (o *Options) renderResolvedDescriptor(ctx context.Context, desc *provider.Descriptor, source string, extra map[string]any) error {
 	if o.Operation != "" {
 		if len(desc.Operations) == 0 {
@@ -397,645 +403,262 @@ func (o *Options) renderResolvedDescriptor(ctx context.Context, desc *provider.D
 			}
 			return exitcode.WithCode(err, exitcode.FileNotFound)
 		}
-		if o.useDefaultDetailView() {
-			return o.printOperationDetail(ctx, desc, op)
-		}
 		output := provdetail.BuildOperationDetail(*op)
 		output["provider"] = desc.Name
 		output["source"] = source
-		return o.writeDetailOutput(ctx, output)
-	}
-
-	if o.useDefaultDetailView() {
-		return o.printProviderDetail(ctx, desc)
+		if o.useDefaultDetailView() || (o.Interactive && o.Expression == "" && o.Where == "") {
+			output = formatDetailCardData(output, false, desc.IsWriteOperation)
+		}
+		return o.writeDetailOutputWithSchema(ctx, output, operationDetailSchemaJSON)
 	}
 
 	output := BuildProviderDetail(*desc)
-	output["source"] = source
+	if source != "" {
+		output["source"] = source
+	}
 	for k, v := range extra {
 		output[k] = v
 	}
-	return o.writeDetailOutput(ctx, output)
+	if o.useDefaultDetailView() || (o.Interactive && o.Expression == "" && o.Where == "") {
+		output = formatDetailCardData(output, true, desc.IsWriteOperation)
+	}
+	return o.writeDetailOutputWithSchema(ctx, output, providerDetailSchemaJSON)
 }
 
-// printProviderDetail prints a nicely formatted provider detail view
-func (o *Options) printProviderDetail(ctx context.Context, desc *provider.Descriptor) error {
-	w := writer.FromContext(ctx)
-	if w == nil {
-		return nil
-	}
-	noColor := w.NoColor()
-
-	// Style helpers
-	keyStyle := func(s string) string {
-		if noColor {
-			return s
+// formatDetailCardData returns a display copy of a provider/operation detail
+// map tuned for x-kvx-detail card rendering:
+//   - sanitizes plugin-supplied text fields against terminal escape injection
+//   - formats YAML examples as readable code blocks
+//   - projects operations rows to compact summary columns (omitting nested schemas)
+//   - converts boolean status flags into human-readable labels for inline headers
+//   - normalizes scalar, scalar-array, and patternProperties operation schemas
+//     so layout: "schema" renders their constraints cleanly
+//
+// Structured formats (-o json/yaml/etc.) and CEL expressions receive the raw
+// map untouched.
+func formatDetailCardData(raw map[string]any, isProvider bool, isWriteOp func(string) bool) map[string]any {
+	view := maps.Clone(raw)
+	for _, key := range []string{"name", "displayName", "provider", "source", "category", "version", "apiVersion", "deprecationMessage"} {
+		if s, ok := view[key].(string); ok && s != "" {
+			view[key] = provdetail.SanitizeInlineText(s)
 		}
-		return "\033[1;94m" + s + "\033[0m" // Bold blue
 	}
-	valueStyle := func(s string) string {
-		return s
+	if desc, ok := view["description"].(string); ok && desc != "" {
+		view["description"] = provdetail.SanitizeMultilineText(desc)
 	}
-	capStyle := func(s string) string {
-		if noColor {
-			return "[" + s + "]"
-		}
-		return "\033[38;5;85;48;5;235m " + s + " \033[0m" // Green on dark bg
-	}
-	warnStyle := func(s string) string {
-		if noColor {
-			return s
-		}
-		return "\033[1;33m" + s + "\033[0m" // Bold yellow
-	}
-	errorStyle := func(s string) string {
-		if noColor {
-			return s
-		}
-		return "\033[1;31m" + s + "\033[0m" // Bold red
-	}
-	dimStyle := func(s string) string {
-		if noColor {
-			return s
-		}
-		return "\033[2m" + s + "\033[0m" // Dim
-	}
-
-	// Header
-	w.Plainlnf("%s %s", keyStyle("Name:"), valueStyle(desc.Name))
-	if desc.DisplayName != "" && desc.DisplayName != desc.Name {
-		w.Plainlnf("%s %s", keyStyle("Display Name:"), valueStyle(desc.DisplayName))
-	}
-	w.Plainlnf("%s %s", keyStyle("Version:"), valueStyle(desc.Version.String()))
-	w.Plainlnf("%s %s", keyStyle("API Version:"), valueStyle(desc.APIVersion))
-	w.Plainln("")
-
-	// Description
-	w.Plainln(keyStyle("Description:"))
-	w.Plainlnf("  %s\n", valueStyle(desc.Description))
-
-	// Capabilities
-	w.Plainf("%s ", keyStyle("Capabilities:"))
-	caps := make([]string, 0, len(desc.Capabilities))
-	for _, cp := range desc.Capabilities {
-		caps = append(caps, capStyle(string(cp)))
-	}
-	w.Plainln(strings.Join(caps, " "))
-
-	// Status flags
-	if desc.Beta {
-		w.Plainln(warnStyle("⚠ This provider is in BETA"))
-	}
-	if desc.IsDeprecated {
-		w.Plainln(errorStyle("⚠ This provider is DEPRECATED"))
-	}
-	w.Plainln("")
-
-	// Category/Tags
-	if desc.Category != "" {
-		w.Plainlnf("%s %s", keyStyle("Category:"), valueStyle(desc.Category))
-	}
-	if len(desc.Tags) > 0 {
-		w.Plainlnf("%s %s", keyStyle("Tags:"), valueStyle(strings.Join(desc.Tags, ", ")))
-	}
-
-	// Operations (rich metadata) or fallback to legacy WriteOperations
-	if len(desc.Operations) > 0 {
-		type opRow struct {
-			plainName  string
-			styledName string
-			plainMeta  string
-			styledMeta string
-			desc       string
-		}
-
-		rows := make([]opRow, 0, len(desc.Operations))
-		maxNameWidth := 0
-		maxMetaWidth := 0
-
-		for _, op := range desc.Operations {
-			safeOpName := provdetail.SanitizeInlineText(op.Name)
-			var plainMetaParts []string
-			var styledMetaParts []string
-
-			for _, cp := range op.Capabilities {
-				s := provdetail.SanitizeInlineText(string(cp))
-				plainMetaParts = append(plainMetaParts, "["+s+"]")
-				styledMetaParts = append(styledMetaParts, capStyle(s))
+	for _, listKey := range []string{"capabilities", "tags"} {
+		if items, ok := view[listKey].([]string); ok && len(items) > 0 {
+			clean := make([]string, len(items))
+			for i, item := range items {
+				clean[i] = provdetail.SanitizeInlineText(item)
 			}
-			if op.IsWrite || desc.IsWriteOperation(op.Name) {
-				plainMetaParts = append(plainMetaParts, "(write)")
-				styledMetaParts = append(styledMetaParts, warnStyle("(write)"))
-			}
-			if op.IsDeprecated {
-				plainMetaParts = append(plainMetaParts, "(deprecated)")
-				styledMetaParts = append(styledMetaParts, errorStyle("(deprecated)"))
-			}
-
-			plainMeta := strings.Join(plainMetaParts, " ")
-			styledMeta := strings.Join(styledMetaParts, " ")
-
-			nameWidth := utf8.RuneCountInString(safeOpName)
-			if nameWidth > maxNameWidth {
-				maxNameWidth = nameWidth
-			}
-			metaWidth := utf8.RuneCountInString(plainMeta)
-			if metaWidth > maxMetaWidth {
-				maxMetaWidth = metaWidth
-			}
-
-			rows = append(rows, opRow{
-				plainName:  safeOpName,
-				styledName: keyStyle(safeOpName),
-				plainMeta:  plainMeta,
-				styledMeta: styledMeta,
-				desc:       provdetail.SanitizeInlineText(op.Description),
-			})
+			view[listKey] = clean
 		}
-
-		w.Plainln("")
-		w.Plainln(keyStyle("Operations:"))
-		for _, r := range rows {
-			namePad := strings.Repeat(" ", maxNameWidth-utf8.RuneCountInString(r.plainName))
-			var b strings.Builder
-			b.WriteString("  ")
-			b.WriteString(r.styledName)
-			if maxMetaWidth > 0 {
-				if r.plainMeta != "" {
-					b.WriteString(namePad)
-					b.WriteString("  ")
-					b.WriteString(r.styledMeta)
-					if r.desc != "" {
-						b.WriteString(strings.Repeat(" ", maxMetaWidth-utf8.RuneCountInString(r.plainMeta)))
-						b.WriteString("  ")
-						b.WriteString(dimStyle(r.desc))
-					}
-				} else if r.desc != "" {
-					b.WriteString(namePad)
-					b.WriteString("  ")
-					b.WriteString(strings.Repeat(" ", maxMetaWidth))
-					b.WriteString("  ")
-					b.WriteString(dimStyle(r.desc))
-				}
-			} else if r.desc != "" {
-				b.WriteString(namePad)
-				b.WriteString("  ")
-				b.WriteString(dimStyle(r.desc))
-			}
-			w.Plainln(b.String())
-		}
-	} else if len(desc.WriteOperations) > 0 {
-		w.Plainln("")
-		w.Plainln(keyStyle("Write Operations:"))
-		for _, opName := range desc.WriteOperations {
-			w.Plainlnf("  %s", valueStyle(provdetail.SanitizeInlineText(opName)))
+	}
+	if name, _ := view["name"].(string); name != "" {
+		if dn, _ := view["displayName"].(string); dn == name {
+			delete(view, "displayName")
 		}
 	}
 
-	// Schema properties
-	if desc.Schema != nil && len(desc.Schema.Properties) > 0 {
-		// Build required set
-		requiredSet := make(map[string]bool, len(desc.Schema.Required))
-		for _, name := range desc.Schema.Required {
-			requiredSet[name] = true
-		}
-		propNames := make([]string, 0, len(desc.Schema.Properties))
-		for name := range desc.Schema.Properties {
-			propNames = append(propNames, name)
-		}
-		slices.Sort(propNames)
-
-		w.Plainln("")
-		w.Plainln(keyStyle("Schema Properties:"))
-		for _, name := range propNames {
-			prop := desc.Schema.Properties[name]
-			required := ""
-			if requiredSet[name] {
-				required = warnStyle(" *")
-			}
-			typeStr := "any"
-			if prop != nil && prop.Type != "" {
-				typeStr = prop.Type
-			}
-			w.Plainlnf("  %s %s%s", keyStyle(name), dimStyle("("+typeStr+")"), required)
-			if prop != nil {
-				if prop.Description != "" {
-					w.Plainlnf("    %s", dimStyle(provdetail.SanitizeInlineText(prop.Description)))
-				}
-				if prop.Default != nil {
-					w.Plainlnf("    %s %s", dimStyle("Default:"), string(prop.Default))
-				}
-				if len(prop.Enum) > 0 {
-					enumStrs := make([]string, len(prop.Enum))
-					for i, v := range prop.Enum {
-						enumStrs[i] = fmt.Sprintf("%v", v)
-					}
-					w.Plainlnf("    %s %s", dimStyle("Enum:"), strings.Join(enumStrs, ", "))
-				}
-			}
-		}
-	}
-
-	// Output schemas
-	if len(desc.OutputSchemas) > 0 {
-		capKeys := make([]string, 0, len(desc.OutputSchemas))
-		for cp := range desc.OutputSchemas {
-			capKeys = append(capKeys, string(cp))
-		}
-		slices.Sort(capKeys)
-
-		w.Plainln("")
-		w.Plainln(keyStyle("Output Schemas:"))
-		for _, cpStr := range capKeys {
-			schema := desc.OutputSchemas[provider.Capability(cpStr)]
-			w.Plainlnf("  %s", capStyle(cpStr))
-			if schema != nil {
-				propNames := make([]string, 0, len(schema.Properties))
-				for name := range schema.Properties {
-					propNames = append(propNames, name)
-				}
-				slices.Sort(propNames)
-				for _, name := range propNames {
-					prop := schema.Properties[name]
-					typeStr := "any"
-					if prop != nil && prop.Type != "" {
-						typeStr = prop.Type
-					}
-					w.Plainlnf("    %s %s", name, dimStyle("("+typeStr+")"))
-					if prop != nil && prop.Description != "" {
-						w.Plainlnf("      %s", dimStyle(provdetail.SanitizeInlineText(prop.Description)))
-					}
-				}
-			}
-		}
-	}
-
-	// Examples
-	if len(desc.Examples) > 0 {
-		w.Plainln("")
-		w.Plainln(keyStyle("Examples:"))
-		for _, ex := range desc.Examples {
-			w.Plainlnf("  %s", keyStyle(ex.Name))
-			if ex.Description != "" {
-				w.Plainlnf("    %s", dimStyle(ex.Description))
-			}
-			if ex.YAML != "" {
-				w.Plainln("    ---")
-				for _, line := range strings.Split(ex.YAML, "\n") {
-					if line != "" {
-						w.Plainlnf("    %s", line)
-					}
-				}
-			}
-		}
-	}
-
-	// CLI Usage examples (auto-generated from schema)
-	cliExamples := GenerateCLIExamples(desc)
-	if len(cliExamples) > 0 {
-		w.Plainln("")
-		w.Plainln(keyStyle("CLI Usage:"))
-		for _, example := range cliExamples {
-			w.Plainlnf("  %s", dimStyle(example))
-		}
-	}
-
-	// Links
-	if len(desc.Links) > 0 {
-		w.Plainln("")
-		w.Plainln(keyStyle("Links:"))
-		for _, link := range desc.Links {
-			w.Plainlnf("  %s: %s", link.Name, link.URL)
-		}
-	}
-
-	// Maintainers
-	if len(desc.Maintainers) > 0 {
-		w.Plainln("")
-		w.Plainln(keyStyle("Maintainers:"))
-		for _, m := range desc.Maintainers {
-			w.Plainlnf("  %s <%s>", m.Name, m.Email)
-		}
-	}
-
-	return nil
-}
-
-// printOperationDetail renders human-readable details for a single operation.
-func (o *Options) printOperationDetail(ctx context.Context, desc *provider.Descriptor, op *provider.OperationDescriptor) error {
-	w := writer.FromContext(ctx)
-	if w == nil {
-		return nil
-	}
-	noColor := w.NoColor()
-
-	keyStyle := func(s string) string {
-		if noColor {
-			return s
-		}
-		return "\033[1;94m" + s + "\033[0m"
-	}
-	capStyle := func(s string) string {
-		if noColor {
-			return "[" + s + "]"
-		}
-		return "\033[38;5;85;48;5;235m " + s + " \033[0m"
-	}
-	warnStyle := func(s string) string {
-		if noColor {
-			return s
-		}
-		return "\033[1;33m" + s + "\033[0m"
-	}
-	errorStyle := func(s string) string {
-		if noColor {
-			return s
-		}
-		return "\033[1;31m" + s + "\033[0m"
-	}
-	dimStyle := func(s string) string {
-		if noColor {
-			return s
-		}
-		return "\033[2m" + s + "\033[0m"
-	}
-
-	safeProvider := provdetail.SanitizeInlineText(desc.Name)
-	safeOpName := provdetail.SanitizeInlineText(op.Name)
-	safeDisplayName := provdetail.SanitizeInlineText(op.DisplayName)
-
-	w.Plainlnf("%s %s", keyStyle("Provider:"), safeProvider)
-	w.Plainlnf("%s %s", keyStyle("Operation:"), safeOpName)
-	if safeDisplayName != "" && safeDisplayName != safeOpName {
-		w.Plainlnf("%s %s", keyStyle("Display Name:"), safeDisplayName)
-	}
-
-	isWrite := op.IsWrite || desc.IsWriteOperation(op.Name)
-	if isWrite {
-		w.Plainlnf("%s %s", keyStyle("Write:"), warnStyle("yes (mutates external state; use in workflow actions)"))
-	} else {
-		w.Plainlnf("%s %s", keyStyle("Write:"), "no")
-	}
-
-	if len(op.Capabilities) > 0 {
-		caps := make([]string, 0, len(op.Capabilities))
-		for _, cp := range op.Capabilities {
-			caps = append(caps, capStyle(provdetail.SanitizeInlineText(string(cp))))
-		}
-		w.Plainlnf("%s %s", keyStyle("Capabilities:"), strings.Join(caps, " "))
-	}
-
-	if op.IsDeprecated {
-		if depMsg := provdetail.SanitizeInlineText(op.DeprecationMessage); depMsg != "" {
-			w.Plainln(errorStyle("⚠ This operation is DEPRECATED: " + depMsg))
+	if isProvider {
+		if b, _ := view["beta"].(bool); b {
+			view["beta"] = "BETA"
 		} else {
-			w.Plainln(errorStyle("⚠ This operation is DEPRECATED"))
+			delete(view, "beta")
 		}
-	}
-
-	if cleanDesc := provdetail.SanitizeMultilineText(op.Description); cleanDesc != "" {
-		w.Plainln("")
-		w.Plainln(keyStyle("Description:"))
-		for _, line := range strings.Split(cleanDesc, "\n") {
-			w.Plainlnf("  %s", line)
+		if d, _ := view["deprecated"].(bool); d {
+			view["deprecated"] = "DEPRECATED"
+		} else {
+			delete(view, "deprecated")
 		}
-	}
-
-	if len(op.Tags) > 0 {
-		safeTags := make([]string, 0, len(op.Tags))
-		for _, tag := range op.Tags {
-			if st := provdetail.SanitizeInlineText(tag); st != "" {
-				safeTags = append(safeTags, st)
-			}
-		}
-		if len(safeTags) > 0 {
-			w.Plainln("")
-			w.Plainlnf("%s %s", keyStyle("Tags:"), strings.Join(safeTags, ", "))
-		}
-	}
-
-	renderOperationSchemaSection(w, "Input Schema:", op.InputSchema, true, keyStyle, keyStyle, warnStyle, dimStyle)
-	renderOperationSchemaSection(w, "Output Schema:", op.OutputSchema, false, keyStyle, func(s string) string { return s }, warnStyle, dimStyle)
-
-	if len(op.Examples) > 0 {
-		w.Plainln("")
-		w.Plainln(keyStyle("Examples:"))
-		for _, ex := range op.Examples {
-			w.Plainlnf("  %s", keyStyle(provdetail.SanitizeInlineText(ex.Name)))
-			if exDesc := provdetail.SanitizeInlineText(ex.Description); exDesc != "" {
-				w.Plainlnf("    %s", dimStyle(exDesc))
-			}
-			if cleanYAML := provdetail.SanitizeMultilineText(ex.YAML); cleanYAML != "" {
-				w.Plainln("    ---")
-				for _, line := range strings.Split(cleanYAML, "\n") {
-					if line != "" {
-						w.Plainlnf("    %s", line)
+		if ops, ok := view["operations"].([]map[string]any); ok && len(ops) > 0 {
+			delete(view, "writeOperations")
+			rows := make([]map[string]any, 0, len(ops))
+			for _, op := range ops {
+				rawName := fmt.Sprint(op["name"])
+				row := map[string]any{
+					"name": provdetail.SanitizeInlineText(rawName),
+				}
+				if caps, ok := op["capabilities"].([]string); ok && len(caps) > 0 {
+					cleanCaps := make([]string, len(caps))
+					for i, c := range caps {
+						cleanCaps[i] = provdetail.SanitizeInlineText(c)
 					}
+					row["capabilities"] = strings.Join(cleanCaps, ", ")
+				}
+				w, _ := op["isWrite"].(bool)
+				if !w && isWriteOp != nil {
+					w = isWriteOp(rawName)
+				}
+				if w {
+					row["isWrite"] = "write"
+				} else {
+					row["isWrite"] = "read"
+				}
+				if dep, _ := op["deprecated"].(bool); dep {
+					row["deprecated"] = "deprecated"
+				}
+				if desc, ok := op["description"].(string); ok && desc != "" {
+					row["description"] = provdetail.SanitizeInlineText(desc)
+				}
+				rows = append(rows, row)
+			}
+			view["operations"] = rows
+		}
+	} else {
+		rawName, _ := raw["name"].(string)
+		w, _ := view["isWrite"].(bool)
+		if !w && isWriteOp != nil {
+			w = isWriteOp(rawName)
+		}
+		if w {
+			view["isWrite"] = "write"
+		} else {
+			view["isWrite"] = "read-only"
+		}
+		if d, _ := view["deprecated"].(bool); d {
+			view["deprecated"] = "DEPRECATED"
+			if msg, _ := view["deprecationMessage"].(string); msg == "" {
+				delete(view, "deprecationMessage")
+			}
+		} else {
+			delete(view, "deprecated")
+			delete(view, "deprecationMessage")
+		}
+		for _, schemaKey := range []string{"inputSchema", "outputSchema"} {
+			if sm, ok := view[schemaKey].(map[string]any); ok {
+				view[schemaKey] = normalizeOperationSchemaForCard(sm)
+			}
+		}
+	}
+
+	if examples, ok := view["examples"].([]map[string]any); ok && len(examples) > 0 {
+		blocks := make([]string, 0, len(examples))
+		for _, ex := range examples {
+			var lines []string
+			exName := provdetail.SanitizeInlineText(fmt.Sprint(ex["name"]))
+			exDesc := ""
+			if d, ok := ex["description"].(string); ok {
+				exDesc = provdetail.SanitizeInlineText(d)
+			}
+			switch {
+			case exName != "" && exDesc != "":
+				lines = append(lines, fmt.Sprintf("# %s -- %s", exName, exDesc))
+			case exName != "":
+				lines = append(lines, "# "+exName)
+			case exDesc != "":
+				lines = append(lines, "# "+exDesc)
+			}
+			if y, ok := ex["yaml"].(string); ok {
+				if cleanYAML := provdetail.SanitizeMultilineText(y); cleanYAML != "" {
+					lines = append(lines, cleanYAML)
+				}
+			}
+			if len(lines) > 0 {
+				blocks = append(blocks, strings.Join(lines, "\n"))
+			}
+		}
+		if len(blocks) > 0 {
+			view["examples"] = strings.Join(blocks, "\n\n")
+		}
+	}
+	return view
+}
+
+// normalizeOperationSchemaForCard recursively clones and adapts JSON Schemas
+// for kvx's layout: "schema" renderer:
+//   - sanitizes plugin-supplied title/description strings
+//   - folds patternProperties into properties so pattern-keyed maps render
+//   - wraps bare scalar root schemas and root arrays with scalar items so their
+//     type, description, default, and enum constraints are displayed
+func normalizeOperationSchemaForCard(sm map[string]any) map[string]any {
+	return normalizeOperationSchemaNode(sm, true)
+}
+
+func normalizeOperationSchemaNode(sm map[string]any, isRoot bool) map[string]any {
+	if sm == nil {
+		return nil
+	}
+	norm := maps.Clone(sm)
+	for _, tk := range []string{"title", "description"} {
+		if s, ok := norm[tk].(string); ok && s != "" {
+			norm[tk] = provdetail.SanitizeInlineText(s)
+		}
+	}
+
+	var mergedProps map[string]any
+	if props, ok := norm["properties"].(map[string]any); ok {
+		mergedProps = make(map[string]any, len(props))
+		for k, v := range props {
+			cleanKey := provdetail.SanitizeInlineText(k)
+			if child, isMap := v.(map[string]any); isMap {
+				mergedProps[cleanKey] = normalizeOperationSchemaNode(child, false)
+			} else {
+				mergedProps[cleanKey] = v
+			}
+		}
+	}
+	if patProps, ok := norm["patternProperties"].(map[string]any); ok && len(patProps) > 0 {
+		if mergedProps == nil {
+			mergedProps = make(map[string]any, len(patProps))
+		}
+		for k, v := range patProps {
+			cleanKey := provdetail.SanitizeInlineText(k)
+			if _, exists := mergedProps[cleanKey]; exists {
+				continue
+			}
+			if child, isMap := v.(map[string]any); isMap {
+				mergedProps[cleanKey] = normalizeOperationSchemaNode(child, false)
+			} else {
+				mergedProps[cleanKey] = v
+			}
+		}
+		delete(norm, "patternProperties")
+	}
+	if mergedProps != nil {
+		norm["properties"] = mergedProps
+		return norm
+	}
+
+	if addProps, ok := norm["additionalProperties"].(map[string]any); ok {
+		norm["additionalProperties"] = normalizeOperationSchemaNode(addProps, false)
+		return norm
+	}
+	if b, isBool := norm["additionalProperties"].(bool); isBool && b {
+		return norm
+	}
+
+	if items, ok := norm["items"].(map[string]any); ok {
+		normItems := normalizeOperationSchemaNode(items, false)
+		norm["items"] = normItems
+		if isRoot {
+			// Root arrays with object items (items.properties) are natively expanded
+			// by kvx; wrap scalar/unstructured items so type/enum/description render.
+			if _, hasItemProps := normItems["properties"]; !hasItemProps {
+				return map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"(items)": normItems,
+					},
 				}
 			}
 		}
+		return norm
 	}
 
-	return nil
-}
-
-const maxOperationSchemaDepth = 6
-
-// isFalseSchema reports whether schema represents the boolean JSON Schema `false`
-// (used by jsonschema-go for `"additionalProperties": false`).
-func isFalseSchema(schema *jsonschema.Schema) bool {
-	if schema == nil || schema.Not == nil {
-		return false
-	}
-	raw, err := schema.MarshalJSON()
-	return err == nil && string(raw) == "false"
-}
-
-func hasAllowedAdditionalProperties(schema *jsonschema.Schema) bool {
-	return schema != nil && schema.AdditionalProperties != nil && !isFalseSchema(schema.AdditionalProperties)
-}
-
-func hasAllowedItems(schema *jsonschema.Schema) bool {
-	return schema != nil && schema.Items != nil && !isFalseSchema(schema.Items)
-}
-
-func operationSchemaTypeLabel(schema *jsonschema.Schema) string {
-	if schema == nil {
-		return "any"
-	}
-	if safeType := provdetail.SanitizeInlineText(schema.Type); safeType != "" {
-		return safeType
-	}
-	if len(schema.Types) > 0 {
-		parts := make([]string, 0, len(schema.Types))
-		for _, t := range schema.Types {
-			if st := provdetail.SanitizeInlineText(t); st != "" {
-				parts = append(parts, st)
+	if isRoot {
+		typ, _ := norm["type"].(string)
+		if typ != "" && typ != "object" {
+			return map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"(value)": norm,
+				},
 			}
 		}
-		if len(parts) > 0 {
-			return strings.Join(parts, "|")
-		}
 	}
-	if len(schema.Properties) > 0 || schema.AdditionalProperties != nil || len(schema.PatternProperties) > 0 {
-		return "object"
-	}
-	if schema.Items != nil {
-		return "array"
-	}
-	return "any"
-}
-
-func renderOperationSchemaSection(
-	w *writer.Writer,
-	heading string,
-	schema *jsonschema.Schema,
-	markRequired bool,
-	headingStyle, propNameStyle, warnStyle, dimStyle func(string) string,
-) {
-	if schema == nil {
-		return
-	}
-	var lines []string
-	collectOperationSchemaLines(&lines, schema, "  ", markRequired, 0, propNameStyle, warnStyle, dimStyle)
-	if len(lines) == 0 {
-		return
-	}
-	w.Plainln("")
-	w.Plainln(headingStyle(heading))
-	for _, line := range lines {
-		w.Plainln(line)
-	}
-}
-
-func collectOperationSchemaLines(
-	lines *[]string,
-	schema *jsonschema.Schema,
-	indent string,
-	markRequired bool,
-	depth int,
-	propNameStyle, warnStyle, dimStyle func(string) string,
-) {
-	if schema == nil || depth > maxOperationSchemaDepth {
-		return
-	}
-
-	hasProps := len(schema.Properties) > 0
-	hasAddl := hasAllowedAdditionalProperties(schema)
-	hasPatternProps := len(schema.PatternProperties) > 0
-
-	if hasProps {
-		requiredSet := make(map[string]bool, len(schema.Required))
-		for _, name := range schema.Required {
-			requiredSet[name] = true
-		}
-		propNames := make([]string, 0, len(schema.Properties))
-		for name := range schema.Properties {
-			propNames = append(propNames, name)
-		}
-		slices.Sort(propNames)
-
-		for _, name := range propNames {
-			prop := schema.Properties[name]
-			safePropName := provdetail.SanitizeInlineText(name)
-			required := ""
-			if markRequired && requiredSet[name] {
-				required = warnStyle(" *")
-			}
-			typeStr := operationSchemaTypeLabel(prop)
-			*lines = append(*lines, fmt.Sprintf("%s%s %s%s", indent, propNameStyle(safePropName), dimStyle("("+typeStr+")"), required))
-			collectChildSchemaDetails(lines, prop, indent+"  ", markRequired, depth, propNameStyle, warnStyle, dimStyle)
-		}
-	}
-
-	if hasAddl {
-		valType := operationSchemaTypeLabel(schema.AdditionalProperties)
-		*lines = append(*lines, fmt.Sprintf("%s%s %s", indent, propNameStyle("<key>"), dimStyle("("+valType+")")))
-		collectChildSchemaDetails(lines, schema.AdditionalProperties, indent+"  ", markRequired, depth, propNameStyle, warnStyle, dimStyle)
-	}
-
-	if hasPatternProps {
-		patterns := make([]string, 0, len(schema.PatternProperties))
-		for p := range schema.PatternProperties {
-			patterns = append(patterns, p)
-		}
-		slices.Sort(patterns)
-		for _, pat := range patterns {
-			prop := schema.PatternProperties[pat]
-			safePat := provdetail.SanitizeInlineText(pat)
-			*lines = append(*lines, fmt.Sprintf("%s%s %s", indent, propNameStyle(safePat), dimStyle("("+operationSchemaTypeLabel(prop)+")")))
-			collectChildSchemaDetails(lines, prop, indent+"  ", markRequired, depth, propNameStyle, warnStyle, dimStyle)
-		}
-	}
-
-	if !hasProps && !hasAddl && !hasPatternProps {
-		descText := provdetail.SanitizeInlineText(schema.Description)
-		typeLabel := operationSchemaTypeLabel(schema)
-		if typeLabel != "any" && (typeLabel != "object" || descText != "") {
-			*lines = append(*lines, fmt.Sprintf("%s%s %s", indent, dimStyle("Type:"), typeLabel))
-		}
-		if descText != "" {
-			*lines = append(*lines, fmt.Sprintf("%s%s", indent, dimStyle(descText)))
-		}
-		if schema.Default != nil {
-			if defText := provdetail.SanitizeInlineText(string(schema.Default)); defText != "" {
-				*lines = append(*lines, fmt.Sprintf("%s%s %s", indent, dimStyle("Default:"), defText))
-			}
-		}
-		if len(schema.Enum) > 0 {
-			enumStrs := make([]string, len(schema.Enum))
-			for i, v := range schema.Enum {
-				enumStrs[i] = provdetail.SanitizeInlineText(fmt.Sprintf("%v", v))
-			}
-			*lines = append(*lines, fmt.Sprintf("%s%s %s", indent, dimStyle("Enum:"), strings.Join(enumStrs, ", ")))
-		}
-		if hasAllowedItems(schema) && depth < maxOperationSchemaDepth {
-			*lines = append(*lines, fmt.Sprintf("%s%s %s", indent, dimStyle("Items:"), dimStyle("("+operationSchemaTypeLabel(schema.Items)+")")))
-			collectChildSchemaDetails(lines, schema.Items, indent+"  ", markRequired, depth+1, propNameStyle, warnStyle, dimStyle)
-		}
-	}
-}
-
-// collectChildSchemaDetails renders metadata (description, default, enum) and
-// nested structure (object properties/additionalProperties/patternProperties as
-// well as array items, including arrays-of-arrays and array-valued maps) for a
-// child schema node while respecting maxOperationSchemaDepth.
-func collectChildSchemaDetails(
-	lines *[]string,
-	child *jsonschema.Schema,
-	indent string,
-	markRequired bool,
-	depth int,
-	propNameStyle, warnStyle, dimStyle func(string) string,
-) {
-	if child == nil {
-		return
-	}
-	if descText := provdetail.SanitizeInlineText(child.Description); descText != "" {
-		*lines = append(*lines, fmt.Sprintf("%s%s", indent, dimStyle(descText)))
-	}
-	if child.Default != nil {
-		if defText := provdetail.SanitizeInlineText(string(child.Default)); defText != "" {
-			*lines = append(*lines, fmt.Sprintf("%s%s %s", indent, dimStyle("Default:"), defText))
-		}
-	}
-	if len(child.Enum) > 0 {
-		enumStrs := make([]string, len(child.Enum))
-		for i, v := range child.Enum {
-			enumStrs[i] = provdetail.SanitizeInlineText(fmt.Sprintf("%v", v))
-		}
-		*lines = append(*lines, fmt.Sprintf("%s%s %s", indent, dimStyle("Enum:"), strings.Join(enumStrs, ", ")))
-	}
-	if depth >= maxOperationSchemaDepth {
-		return
-	}
-	if len(child.Properties) > 0 || hasAllowedAdditionalProperties(child) || len(child.PatternProperties) > 0 {
-		collectOperationSchemaLines(lines, child, indent, markRequired, depth+1, propNameStyle, warnStyle, dimStyle)
-	}
-	if hasAllowedItems(child) {
-		*lines = append(*lines, fmt.Sprintf("%s%s %s", indent, dimStyle("Items:"), dimStyle("("+operationSchemaTypeLabel(child.Items)+")")))
-		collectChildSchemaDetails(lines, child.Items, indent+"  ", markRequired, depth+1, propNameStyle, warnStyle, dimStyle)
-	}
+	return norm
 }
 
 // BuildProviderDetail delegates to pkg/provider/detail.BuildProviderDetail.
@@ -1466,12 +1089,39 @@ func (o *Options) writeOutput(ctx context.Context, data any) error {
 // writeDetailOutput writes single-provider or single-operation details using kvx
 // without hiding detail fields (capabilities, deprecated, category, etc.).
 func (o *Options) writeDetailOutput(ctx context.Context, data any) error {
-	kvxOpts := flags.ToKvxOutputOptions(&o.KvxOutputFlags,
-		kvx.WithOutputContext(ctx),
-		kvx.WithOutputNoColor(o.CliParams.NoColor),
-		kvx.WithOutputAppName(o.BinaryName+" get provider"),
-		kvx.WithIOStreams(o.IOStreams),
-	)
+	return o.writeDetailOutputWithSchema(ctx, data, providerDetailSchemaJSON)
+}
 
-	return kvxOpts.Write(data)
+func (o *Options) writeDetailOutputWithSchema(ctx context.Context, data any, schemaJSON []byte) error {
+	ioStreams := o.IOStreams
+	if ioStreams == nil {
+		if w := writer.FromContext(ctx); w != nil {
+			ioStreams = w.IOStreams()
+		}
+	}
+	if ioStreams == nil || ioStreams.Out == nil {
+		return nil
+	}
+	binName := o.BinaryName
+	if binName == "" {
+		binName = settings.CliBinaryName
+	}
+	noColor := o.CliParams != nil && o.CliParams.NoColor
+	opts := []kvx.OutputOption{
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(noColor),
+		kvx.WithOutputAppName(binName + " get provider"),
+		kvx.WithIOStreams(ioStreams),
+	}
+	if len(schemaJSON) > 0 && o.Expression == "" {
+		opts = append(opts, kvx.WithOutputDisplaySchemaJSON(schemaJSON))
+	}
+	kvxOpts := flags.ToKvxOutputOptions(&o.KvxOutputFlags, opts...)
+	w := writer.FromContext(ctx)
+	isQuiet := (o.CliParams != nil && o.CliParams.IsQuiet) || (w != nil && w.IsQuiet())
+	if isQuiet && !kvx.IsStructuredFormat(kvxOpts.Format) && kvxOpts.Expression == "" {
+		return nil
+	}
+
+	return cmdutil.WriteKvxResult(kvxOpts, data)
 }

@@ -4,12 +4,15 @@
 package doctor_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"charm.land/lipgloss/v2"
 	"github.com/oakwood-commons/kvx/pkg/core"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl"
@@ -19,6 +22,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -65,13 +69,14 @@ func TestCommandDoctor_HumanJSONStrictAndExitCodes(t *testing.T) {
 		require.NoError(t, err)
 
 		combined := stdout.String() + stderr.String()
-		assert.Contains(t, combined, "Configuration")
-		assert.Contains(t, combined, "config file: valid configuration loaded")
-		assert.Contains(t, combined, "Authentication")
-		assert.Contains(t, combined, "ℹ️")
-		assert.Contains(t, combined, "not logged in: entra, github")
-		assert.Contains(t, combined, "MCP")
-		assert.Contains(t, combined, "vscode (project): .vscode/mcp.json points to outdated binary")
+		assert.Contains(t, combined, "-- config")
+		assert.Contains(t, combined, "config file")
+		assert.Contains(t, combined, "valid configuration loaded")
+		assert.Contains(t, combined, "-- auth")
+		assert.Contains(t, combined, "not logged in")
+		assert.Contains(t, combined, "-- mcp")
+		assert.Contains(t, combined, "mcp: vscode (project)")
+		assert.Contains(t, combined, ".vscode/mcp.json points to outdated binary")
 		assert.Contains(t, combined, "     -> scafctl mcp init --target vscode --scope project")
 		assert.NotContains(t, combined, "[pass]")
 		assert.NotContains(t, combined, "[warn]")
@@ -94,8 +99,10 @@ func TestCommandDoctor_HumanJSONStrictAndExitCodes(t *testing.T) {
 		}
 
 		require.NoError(t, opts.Run(context.Background()))
-		assert.Contains(t, stdout.String(), "  ✅ config file: valid configuration loaded")
-		assert.Contains(t, stdout.String(), "  ℹ️ not logged in:")
+		assert.Contains(t, stdout.String(), "pass")
+		assert.Contains(t, stdout.String(), "config file")
+		assert.Contains(t, stdout.String(), "info")
+		assert.Contains(t, stdout.String(), "not logged in")
 		assert.Contains(t, stdout.String(), "1 passed, 1 info (0 warnings, 0 failures)")
 	})
 
@@ -173,7 +180,7 @@ func TestCommandDoctor_HumanJSONStrictAndExitCodes(t *testing.T) {
 }
 
 func TestDoctorDisplaySchemaAndSnapshot(t *testing.T) {
-	t.Parallel()
+	// Not parallelized: kvx snapshot rendering mutates package-level expression provider state.
 
 	schemaBytes, err := os.ReadFile("doctor_schema.json")
 	require.NoError(t, err)
@@ -204,15 +211,21 @@ func TestDoctorDisplaySchemaAndSnapshot(t *testing.T) {
 	rootObj, err := core.LoadObject(rows)
 	require.NoError(t, err)
 
-	snapshot := tui.RenderSnapshot(rootObj, tui.Config{
-		AppName:       "scafctl doctor",
-		Width:         120,
-		Height:        28,
-		NoColor:       true,
-		DisplaySchema: ds,
-	})
-	assert.Contains(t, snapshot, "config file")
-	assert.Contains(t, snapshot, "mcp: vscode (project)")
+	for _, width := range []int{60, 80, 120} {
+		snapshot := tui.RenderSnapshot(rootObj, tui.Config{
+			AppName:       "scafctl doctor",
+			Width:         width,
+			Height:        28,
+			NoColor:       true,
+			DisplaySchema: ds,
+			SummaryFooter: "Doctor complete: 1 warning(s), 1 passed (0 failures).",
+		})
+		assert.Contains(t, snapshot, "config file")
+		assert.Contains(t, snapshot, "mcp: vscode (project)")
+		for _, ln := range strings.Split(strings.TrimRight(snapshot, "\n"), "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(ln), width, "doctor snapshot line exceeds width %d: %q", width, ln)
+		}
+	}
 
 	tableOut := tui.RenderTable(rootObj, tui.TableOptions{
 		AppName:     "scafctl doctor",
@@ -320,4 +333,102 @@ func TestRootOptions_EmbedderDoctorChecksAndBinaryName(t *testing.T) {
 	}
 	nilOpts.FormatExplicit = true
 	require.NoError(t, nilOpts.Run(nil)) //nolint:staticcheck // intentionally testing nil context guard
+}
+
+func TestDoctor_WhereFiltersSummaryAndTreeSkipsRemediationProse(t *testing.T) {
+	t.Parallel()
+
+	sampleResults := []doctor.CheckResult{
+		{Status: doctor.StatusPass, Category: doctor.CategoryCLI, Check: "version", Message: "1.0.0"},
+		{Status: doctor.StatusWarn, Category: doctor.CategoryMCP, Check: "vscode", Message: "stale binary", Remediation: "scafctl mcp init --target vscode"},
+	}
+
+	t.Run("where filter updates displayed summary footer", func(t *testing.T) {
+		t.Parallel()
+		var stdout, stderr bytes.Buffer
+		ioStreams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := &settings.Run{BinaryName: "scafctl", NoColor: true}
+		ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
+		opts := &doctorcmd.Options{
+			IOStreams: ioStreams,
+			CliParams: cliParams,
+			DomainRunner: func(_ context.Context, _ doctor.Options) ([]doctor.CheckResult, error) {
+				return sampleResults, nil
+			},
+		}
+		opts.Where = `_.category == "cli"`
+		require.NoError(t, opts.Run(ctx))
+		rendered := stdout.String()
+		assert.Contains(t, rendered, "all 1 check(s) passed")
+		assert.NotContains(t, rendered, "vscode")
+	})
+
+	t.Run("tree format does not append human remediation prose", func(t *testing.T) {
+		t.Parallel()
+		var stdout, stderr bytes.Buffer
+		ioStreams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := &settings.Run{BinaryName: "scafctl", NoColor: true}
+		ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
+		opts := &doctorcmd.Options{
+			IOStreams: ioStreams,
+			CliParams: cliParams,
+			DomainRunner: func(_ context.Context, _ doctor.Options) ([]doctor.CheckResult, error) {
+				return sampleResults, nil
+			},
+		}
+		opts.Output = "tree"
+		opts.FormatExplicit = true
+		require.NoError(t, opts.Run(ctx))
+		assert.NotContains(t, stdout.String(), "Remediation:\n")
+	})
+
+	t.Run("expression projection preserves remediation column and strict warnings write stderr diagnostic", func(t *testing.T) {
+		t.Parallel()
+		var stdout, stderr bytes.Buffer
+		ioStreams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := &settings.Run{BinaryName: "scafctl", NoColor: true}
+		ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
+		opts := &doctorcmd.Options{
+			IOStreams: ioStreams,
+			CliParams: cliParams,
+			Strict:    true,
+			DomainRunner: func(_ context.Context, _ doctor.Options) ([]doctor.CheckResult, error) {
+				return sampleResults, nil
+			},
+		}
+		opts.Expression = `_.map(r, {"remediation": r.remediation})`
+		err := opts.Run(ctx)
+		require.Error(t, err)
+		assert.Equal(t, exitcode.ValidationFailed, exitcode.GetCode(err))
+		assert.Contains(t, stdout.String(), "scafctl mcp init --target vscode")
+		assert.Contains(t, stderr.String(), "reported warnings (--strict)")
+	})
+
+	t.Run("global quiet suppresses default human output while retaining strict error and structured output", func(t *testing.T) {
+		t.Parallel()
+		var stdout, stderr bytes.Buffer
+		ioStreams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := &settings.Run{BinaryName: "scafctl", NoColor: true, IsQuiet: true}
+		ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
+		opts := &doctorcmd.Options{
+			IOStreams: ioStreams,
+			CliParams: cliParams,
+			Strict:    true,
+			DomainRunner: func(_ context.Context, _ doctor.Options) ([]doctor.CheckResult, error) {
+				return sampleResults, nil
+			},
+		}
+		err := opts.Run(ctx)
+		require.Error(t, err)
+		assert.Empty(t, stdout.String(), "global --quiet must suppress default human doctor table")
+		assert.Contains(t, stderr.String(), "reported warnings (--strict)")
+
+		stdout.Reset()
+		stderr.Reset()
+		opts.Strict = false
+		opts.Output = "json"
+		opts.FormatExplicit = true
+		require.NoError(t, opts.Run(ctx))
+		assert.Contains(t, stdout.String(), `"version"`, "explicit structured output must still render under --quiet")
+	})
 }

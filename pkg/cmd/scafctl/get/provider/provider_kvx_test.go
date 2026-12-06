@@ -4,14 +4,23 @@
 package provider
 
 import (
+	"bytes"
+	"context"
 	"strings"
 	"testing"
 
+	"charm.land/lipgloss/v2"
+	"github.com/Masterminds/semver/v3"
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/oakwood-commons/kvx/pkg/core"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	provdetail "github.com/oakwood-commons/scafctl/pkg/provider/detail"
+	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -96,4 +105,181 @@ func TestGetProvider_TableColumnHintsAt100Cols(t *testing.T) {
 	assert.Contains(t, lines, "http")
 	assert.Contains(t, lines, "cel")
 	assert.NotContains(t, outBuf.String(), "┌")
+}
+
+func TestGetProviderDetail_ResizeSnapshots(t *testing.T) {
+	// Not parallelized: kvx snapshot rendering mutates package-level expression provider state.
+
+	desc := &provider.Descriptor{
+		Name:         "http",
+		DisplayName:  "HTTP Provider",
+		Description:  "Execute HTTP/HTTPS requests with retries and authentication.",
+		APIVersion:   "v1",
+		Version:      semver.MustParse("1.2.0"),
+		Category:     "network",
+		Capabilities: []provider.Capability{provider.CapabilityFrom, provider.CapabilityAction},
+		Schema: schemahelper.ObjectSchema([]string{"url"}, map[string]*jsonschema.Schema{
+			"url":    schemahelper.StringProp("Target URL"),
+			"method": schemahelper.StringProp("HTTP method", schemahelper.WithDefault("GET"), schemahelper.WithEnum("GET", "POST")),
+		}),
+		OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+			provider.CapabilityFrom: schemahelper.ObjectSchema(nil, map[string]*jsonschema.Schema{
+				"body": schemahelper.StringProp("Response body"),
+			}),
+		},
+		Examples: []provider.Example{
+			{Name: "get", Description: "Simple GET", YAML: "url: https://example.com\nmethod: GET"},
+		},
+		Operations: []provider.OperationDescriptor{
+			{
+				Name:         "send_request",
+				DisplayName:  "Send Request",
+				Description:  "Perform an HTTP request",
+				Capabilities: []provider.Capability{provider.CapabilityFrom},
+				InputSchema: &jsonschema.Schema{
+					Type:     "object",
+					Required: []string{"url"},
+					Properties: map[string]*jsonschema.Schema{
+						"url": {Type: "string", Description: "Request URL"},
+					},
+				},
+			},
+		},
+	}
+
+	provCard := formatDetailCardData(BuildProviderDetail(*desc), true, desc.IsWriteOperation)
+	for _, width := range []int{60, 80, 120} {
+		snap, err := kvx.Snapshot(provCard,
+			kvx.WithNoColor(true),
+			kvx.WithDimensions(width, 26),
+			kvx.WithDisplaySchemaJSON(providerDetailSchemaJSON),
+		)
+		require.NoError(t, err)
+		assert.Contains(t, snap, "http")
+		assert.Contains(t, snap, "Input Schema")
+		for _, ln := range strings.Split(strings.TrimRight(snap, "\n"), "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(ln), width, "provider detail line exceeds width %d: %q", width, ln)
+		}
+	}
+
+	opDetail := provdetail.BuildOperationDetail(desc.Operations[0])
+	opDetail["provider"] = desc.Name
+	opDetail["source"] = "builtin"
+	opCard := formatDetailCardData(opDetail, false, desc.IsWriteOperation)
+	rootObj, err := core.LoadObject(opCard)
+	require.NoError(t, err)
+	_, dsOp, err := tui.ParseSchemaWithDisplay(operationDetailSchemaJSON)
+	require.NoError(t, err)
+	for _, width := range []int{60, 80, 120} {
+		cfg := tui.DefaultConfig()
+		cfg.Width = width
+		cfg.Height = 24
+		cfg.NoColor = true
+		cfg.DisplaySchema = dsOp
+		snap := tui.RenderSnapshot(rootObj, cfg)
+		assert.Contains(t, snap, "send_request")
+		assert.Contains(t, snap, "Input Schema")
+		for _, ln := range strings.Split(strings.TrimRight(snap, "\n"), "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(ln), width, "operation detail line exceeds width %d: %q", width, ln)
+		}
+	}
+}
+
+func TestFormatDetailCardData_SanitizationLegacyWriteAndSchemaNormalization(t *testing.T) {
+	t.Parallel()
+
+	t.Run("sanitizes terminal escapes and honors legacy WriteOperations", func(t *testing.T) {
+		t.Parallel()
+		desc := provider.Descriptor{
+			Name:            "plug",
+			Version:         semver.MustParse("1.0.0"),
+			WriteOperations: []string{"legacy_mutate"},
+			Operations: []provider.OperationDescriptor{
+				{
+					Name:         "legacy_mutate",
+					DisplayName:  "\x1b[31mLegacy Mutate\x1b[0m",
+					Description:  "Mutates\x1b[2J state",
+					Capabilities: []provider.Capability{"\x1b[32maction\x1b[0m"},
+					Tags:         []string{"\x1b[33mtag1\x1b[0m"},
+					InputSchema: &jsonschema.Schema{
+						Type: "object",
+						PatternProperties: map[string]*jsonschema.Schema{
+							"^env_": {Type: "string", Description: "Env\x1b[31m var"},
+						},
+					},
+					OutputSchema: &jsonschema.Schema{
+						Type:  "array",
+						Items: &jsonschema.Schema{Type: "string", Description: "Item value"},
+					},
+				},
+			},
+		}
+
+		provCard := formatDetailCardData(BuildProviderDetail(desc), true, desc.IsWriteOperation)
+		opsRows, ok := provCard["operations"].([]map[string]any)
+		require.True(t, ok)
+		require.Len(t, opsRows, 1)
+		assert.Equal(t, "write", opsRows[0]["isWrite"])
+		assert.NotContains(t, opsRows[0]["description"], "\x1b")
+
+		opRaw := provdetail.BuildOperationDetail(desc.Operations[0])
+		opRaw["provider"] = desc.Name
+		opRaw["source"] = "plugin"
+		opCard := formatDetailCardData(opRaw, false, desc.IsWriteOperation)
+		assert.Equal(t, "write", opCard["isWrite"])
+		assert.NotContains(t, opCard["displayName"], "\x1b")
+		assert.NotContains(t, opCard["description"], "\x1b")
+		assert.Equal(t, []string{"action"}, opCard["capabilities"])
+		assert.Equal(t, []string{"tag1"}, opCard["tags"])
+
+		inSchema, ok := opCard["inputSchema"].(map[string]any)
+		require.True(t, ok)
+		inProps, ok := inSchema["properties"].(map[string]any)
+		require.True(t, ok)
+		envProp, ok := inProps["^env_"].(map[string]any)
+		require.True(t, ok)
+		assert.NotContains(t, envProp["description"], "\x1b")
+
+		outSchema, ok := opCard["outputSchema"].(map[string]any)
+		require.True(t, ok)
+		outProps, ok := outSchema["properties"].(map[string]any)
+		require.True(t, ok)
+		assert.Contains(t, outProps, "(items)")
+	})
+
+	t.Run("expression projection does not hide fields via root detail schema", func(t *testing.T) {
+		t.Parallel()
+		var outBuf bytes.Buffer
+		ioStreams := terminal.NewIOStreams(nil, &outBuf, &outBuf, false)
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		opts := &Options{
+			IOStreams: ioStreams,
+			CliParams: cliParams,
+		}
+		opts.Expression = `{"icon": "visible"}`
+		require.NoError(t, opts.writeDetailOutputWithSchema(context.Background(), map[string]any{"name": "http", "icon": "x"}, providerDetailSchemaJSON))
+		assert.Contains(t, outBuf.String(), "icon")
+		assert.Contains(t, outBuf.String(), "visible")
+	})
+
+	t.Run("global quiet suppresses default human detail card while preserving structured output", func(t *testing.T) {
+		t.Parallel()
+		var outBuf bytes.Buffer
+		ioStreams := terminal.NewIOStreams(nil, &outBuf, &outBuf, false)
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		cliParams.IsQuiet = true
+		opts := &Options{
+			IOStreams: ioStreams,
+			CliParams: cliParams,
+		}
+		require.NoError(t, opts.writeDetailOutputWithSchema(context.Background(), map[string]any{"name": "http"}, providerDetailSchemaJSON))
+		assert.Empty(t, outBuf.String(), "global --quiet must suppress default human provider detail card")
+
+		opts.Output = "json"
+		opts.FormatExplicit = true
+		require.NoError(t, opts.writeDetailOutputWithSchema(context.Background(), map[string]any{"name": "http"}, providerDetailSchemaJSON))
+		assert.Contains(t, outBuf.String(), `"http"`, "explicit -o json must still render under --quiet")
+	})
 }

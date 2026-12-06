@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
@@ -1026,10 +1027,22 @@ func addSharedResolverFlags(cCmd *cobra.Command, o *sharedResolverOptions) {
 	cCmd.Flags().StringVar(&o.LockMode, "lock-mode", "", "Lock file resolution mode: strict (pin exact version), constrained (use constraint range), or bestEffort (use lock when available, fall back when absent). Default is source-dependent: strict for catalog/remote solutions carrying an embedded lock layer, bestEffort for local files, stdin, and lock-less artifacts")
 }
 
-// writeMetrics outputs provider execution metrics to stderr
+var metricsColumnOrder = []string{"provider", "version", "total", "success", "failure", "avgDuration", "successRate"}
+
+var metricsColumnHints = map[string]tui.ColumnHint{
+	"provider":    {DisplayName: "Provider", MaxWidth: 16, Priority: 10, Flex: true},
+	"version":     {DisplayName: "Version", MaxWidth: 10, Priority: 8},
+	"total":       {DisplayName: "Total", MaxWidth: 6, Priority: 9, Align: "right"},
+	"success":     {DisplayName: "Success", MaxWidth: 7, Priority: 7, Align: "right"},
+	"failure":     {DisplayName: "Failure", MaxWidth: 7, Priority: 7, Align: "right"},
+	"avgDuration": {DisplayName: "Avg", MaxWidth: 10, Priority: 6, Align: "right"},
+	"successRate": {DisplayName: "Rate", MaxWidth: 7, Priority: 8, Align: "right"},
+}
+
+// writeMetrics outputs provider execution metrics as a kvx table on stderr.
 func writeMetrics(ctx context.Context) {
 	w := writer.FromContext(ctx)
-	if w == nil {
+	if w == nil || w.IsQuiet() {
 		return
 	}
 	rows := provider.GlobalMetrics.GetVersionedMetrics()
@@ -1037,26 +1050,53 @@ func writeMetrics(ctx context.Context) {
 		return
 	}
 
-	sep := strings.Repeat("-", provider.MetricsTableSeparatorWidth)
-	w.WarnStderrf("")
-	w.WarnStderrf("Provider Execution Metrics:")
-	w.WarnStderrf("%s", sep)
-	w.WarnStderrf("%s", provider.FormatMetricsHeader())
-	w.WarnStderrf("%s", sep)
-
+	tableRows := make([]any, 0, len(rows))
+	var totalExec, totalSuccess, totalFailure uint64
 	for row := range slices.Values(rows) {
 		m := row.Metrics
-		w.WarnStderrf("%s", provider.FormatMetricsRow(
-			row.Provider,
-			m.Version,
-			m.ExecutionCount,
-			m.SuccessCount,
-			m.FailureCount,
-			m.AverageDuration().Round(time.Millisecond),
-			m.SuccessRate(),
-		))
+		ver := m.Version
+		if ver == "" {
+			ver = "-"
+		}
+		totalExec += m.ExecutionCount
+		totalSuccess += m.SuccessCount
+		totalFailure += m.FailureCount
+		tableRows = append(tableRows, map[string]any{
+			"provider":    row.Provider,
+			"version":     ver,
+			"total":       m.ExecutionCount,
+			"success":     m.SuccessCount,
+			"failure":     m.FailureCount,
+			"avgDuration": m.AverageDuration().Round(time.Millisecond).String(),
+			"successRate": fmt.Sprintf("%.1f%%", m.SuccessRate()),
+		})
 	}
-	w.WarnStderrf("%s", sep)
+
+	var overallRate float64
+	if totalExec > 0 {
+		overallRate = float64(totalSuccess) / float64(totalExec) * 100
+	}
+	summary := fmt.Sprintf("Total: %d execution(s), %d succeeded, %d failed (%.1f%%)", totalExec, totalSuccess, totalFailure, overallRate)
+
+	isTTY := w.IOStreams() != nil && kvx.IsTerminal(w.IOStreams().ErrOut)
+	noColor := w.NoColor() || !isTTY
+	rendered := tui.RenderTable(tableRows, tui.TableOptions{
+		AppName:       "Provider Execution Metrics",
+		Bordered:      isTTY,
+		NoColor:       noColor,
+		ArrayStyle:    tui.ArrayStyleNone,
+		ColumnOrder:   metricsColumnOrder,
+		ColumnHints:   metricsColumnHints,
+		ColumnarMode:  tui.ColumnarModeAlways,
+		SummaryFooter: summary,
+	})
+	if !isTTY {
+		rendered = strings.ReplaceAll(rendered, "─", "-")
+	}
+
+	w.PlainStderr("")
+	w.PlainStderr("Provider Execution Metrics:")
+	w.PlainStderr(strings.TrimRight(rendered, "\n"))
 }
 
 // solutionMetaFromSolution converts a solution's metadata to a provider.SolutionMeta.

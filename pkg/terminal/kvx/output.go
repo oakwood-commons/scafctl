@@ -347,6 +347,14 @@ type OutputOptions struct {
 	// ArrayStyle controls how array indices are displayed in list and table rendering.
 	// Valid values: "index" (default), "numbered", "bullet", "none".
 	ArrayStyle string `json:"arrayStyle,omitempty" yaml:"arrayStyle,omitempty" doc:"Array index style for list rendering: index, numbered, bullet, none" example:"bullet" maxLength:"10"`
+
+	// GroupBy partitions tabular/list rows into labeled sections by this field name.
+	// Overrides x-kvx-groupBy in DisplaySchemaJSON when non-empty.
+	GroupBy string `json:"groupBy,omitempty" yaml:"groupBy,omitempty" doc:"Field name to group table/list rows by" example:"category" maxLength:"64"`
+
+	// SummaryFooter is an optional one-line summary rendered below human output
+	// formats (auto, table, list, card) while leaving structured formats unchanged.
+	SummaryFooter string `json:"summaryFooter,omitempty" yaml:"summaryFooter,omitempty" doc:"Summary line rendered below human output" maxLength:"512"`
 }
 
 // NewOutputOptions creates a new OutputOptions with default settings.
@@ -464,6 +472,17 @@ func WithOutputArrayStyle(style string) OutputOption {
 	return func(o *OutputOptions) { o.ArrayStyle = style }
 }
 
+// WithOutputGroupBy partitions table and list rows into labeled sections by field.
+func WithOutputGroupBy(field string) OutputOption {
+	return func(o *OutputOptions) { o.GroupBy = field }
+}
+
+// WithOutputSummaryFooter sets an optional one-line summary rendered below human
+// output formats (auto, table, list, card) without affecting structured formats.
+func WithOutputSummaryFooter(summary string) OutputOption {
+	return func(o *OutputOptions) { o.SummaryFooter = summary }
+}
+
 // WithOutputWriter sets the CLI writer used by context-aware CEL functions such as debug.out.
 func WithOutputWriter(w *writer.Writer) OutputOption {
 	return func(o *OutputOptions) { o.Writer = w }
@@ -547,10 +566,9 @@ func (o *OutputOptions) writeKvx(data any) error {
 		if o.Interactive {
 			return fmt.Errorf("interactive mode requires a terminal; use -o json or -o yaml for piped output")
 		}
-		// Fall back to plain text table for non-TTY output.
+		// Fall back to plain text / non-TTY rendering when piped.
 		// This preserves human-readable output when piping instead of
 		// silently switching to JSON.
-		o.Format = OutputFormatText
 		return o.writeText(data)
 	}
 
@@ -631,6 +649,12 @@ func (o *OutputOptions) buildViewerOptions() []Option {
 	}
 	if o.ArrayStyle != "" {
 		kvxOpts = append(kvxOpts, WithArrayStyle(o.ArrayStyle))
+	}
+	if o.GroupBy != "" {
+		kvxOpts = append(kvxOpts, WithGroupBy(o.GroupBy))
+	}
+	if o.SummaryFooter != "" {
+		kvxOpts = append(kvxOpts, WithSummaryFooter(o.SummaryFooter))
 	}
 
 	return kvxOpts
@@ -817,6 +841,64 @@ func (o *OutputOptions) writeText(data any) error {
 		return nil
 	}
 
+	var ds *tui.DisplaySchema
+	groupBy := ""
+	summaryFooter := ""
+	if o.Expression == "" {
+		ds = resolveDisplaySchema(o.DisplaySchemaJSON)
+		groupBy = o.GroupBy
+		summaryFooter = o.SummaryFooter
+	}
+	hints := resolveColumnHints(o.SchemaJSON, o.ColumnHints)
+	piped := !IsTerminal(o.IOStreams.Out)
+
+	// In auto mode, honor x-kvx-plan and x-kvx-detail schemas so piped/non-TTY
+	// output renders the same structured plan or detail card (without ANSI color
+	// or box walls) rather than collapsing via dominantArray into a raw table.
+	// Guard ds.Detail with ds.List == nil so array schemas (which include
+	// x-kvx-detail for -i item drill-down) never trigger single-object cards.
+	if IsAutoFormat(o.Format) && ds != nil {
+		if ds.Plan != nil {
+			tuiLifecycleMu.Lock()
+			planOut := tui.Render(outputData, tui.FormatAuto, tui.TableOptions{
+				Width:         o.terminalWidth(),
+				NoColor:       true,
+				Bordered:      false,
+				Borderless:    true,
+				AppName:       o.AppName,
+				ColumnHints:   hints,
+				Schema:        ds,
+				SummaryFooter: summaryFooter,
+			})
+			tuiLifecycleMu.Unlock()
+			if piped {
+				planOut = strings.ReplaceAll(planOut, "─", "-")
+			}
+			fmt.Fprint(o.IOStreams.Out, planOut)
+			return nil
+		}
+		if ds.Detail != nil && ds.List == nil {
+			if _, isMap := outputData.(map[string]any); isMap {
+				tuiLifecycleMu.Lock()
+				cardOut := tui.RenderCard(outputData, tui.TableOptions{
+					Width:         o.terminalWidth(),
+					NoColor:       true,
+					Borderless:    true,
+					AppName:       o.AppName,
+					ColumnHints:   hints,
+					Schema:        ds,
+					SummaryFooter: summaryFooter,
+				})
+				tuiLifecycleMu.Unlock()
+				if piped {
+					cardOut = strings.ReplaceAll(cardOut, "─", "-")
+				}
+				fmt.Fprint(o.IOStreams.Out, cardOut)
+				return nil
+			}
+		}
+	}
+
 	// When data is a map wrapping a single array of objects (common CLI
 	// pattern, e.g. {"file":"x","findings":[...],"errorCount":2}), render
 	// summary scalars as a header line and the array as a columnar table.
@@ -827,10 +909,6 @@ func (o *OutputOptions) writeText(data any) error {
 		outputData = arr
 	}
 
-	hints := resolveColumnHints(o.SchemaJSON, o.ColumnHints)
-
-	piped := !IsTerminal(o.IOStreams.Out)
-
 	// When there are many columns relative to the available width, a table
 	// becomes unreadable because each column gets only a few characters.
 	// Detect this and fall back to a vertical list layout.
@@ -840,12 +918,26 @@ func (o *OutputOptions) writeText(data any) error {
 	if cols := countVisibleDataColumns(outputData, hints); cols > 0 {
 		width := o.terminalWidth()
 		if o.ColumnarMode != tui.ColumnarModeAlways && (width/(cols+1) < minColumnWidth || (piped && hasVisibleNestedValues(outputData, hints))) {
+			listGroupBy := groupBy
+			if listGroupBy == "" && ds != nil {
+				listGroupBy = ds.EffectiveGroupBy()
+			}
+			listSummaryFooter := summaryFooter
+			if listSummaryFooter == "" && ds != nil {
+				listSummaryFooter = ds.SummaryFooter
+			}
+			tuiLifecycleMu.Lock()
 			output := tui.RenderList(outputData, tui.ListOptions{
 				NoColor:       true,
 				ArrayStyle:    o.ArrayStyle,
 				ColumnOrder:   o.ColumnOrder,
+				ColumnHints:   hints,
 				HiddenColumns: hiddenColumnsFromHints(hints),
+				GroupByField:  listGroupBy,
+				SummaryFooter: listSummaryFooter,
+				Width:         width,
 			})
+			tuiLifecycleMu.Unlock()
 			fmt.Fprint(o.IOStreams.Out, output)
 			return nil
 		}
@@ -858,6 +950,7 @@ func (o *OutputOptions) writeText(data any) error {
 		outputData = normalizeSliceKeys(outputData)
 	}
 
+	tuiLifecycleMu.Lock()
 	output := tui.RenderTable(outputData, tui.TableOptions{
 		Bordered:      false,
 		NoColor:       true,
@@ -866,8 +959,11 @@ func (o *OutputOptions) writeText(data any) error {
 		ColumnarMode:  o.ColumnarMode,
 		ArrayStyle:    o.ArrayStyle,
 		HiddenColumns: hiddenColumnsFromHints(hints),
-		Schema:        resolveDisplaySchema(o.DisplaySchemaJSON),
+		Schema:        ds,
+		GroupByField:  groupBy,
+		SummaryFooter: summaryFooter,
 	})
+	tuiLifecycleMu.Unlock()
 
 	// When piped on Windows the console defaults to OEM/CP437 encoding,
 	// which garbles UTF-8 box-drawing characters (e.g., ─ → ΓöÇ).

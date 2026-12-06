@@ -6,6 +6,7 @@ package kvx
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -1949,4 +1950,136 @@ func TestNormalizeSliceKeys_DoesNotMutateInput(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, map[string]any{"a": 1, "b": 2, "c": ""}, resultSlice[0])
 	assert.Equal(t, map[string]any{"a": 3, "b": "", "c": 4}, resultSlice[1])
+}
+
+func TestOutputOptions_GroupBySummaryCardAndPlan(t *testing.T) {
+	t.Parallel()
+
+	t.Run("grouped table with summary footer omits footer in json", func(t *testing.T) {
+		t.Parallel()
+		rows := []map[string]any{
+			{"group": "alpha", "name": "one", "status": "ok"},
+			{"group": "beta", "name": "two", "status": "warn"},
+		}
+		var out bytes.Buffer
+		opts := NewOutputOptions(&terminal.IOStreams{Out: &out})
+		WithOutputGroupBy("group")(opts)
+		WithOutputSummaryFooter("2 checks complete")(opts)
+		WithOutputColumnOrder([]string{"name", "status"})(opts)
+		require.NoError(t, opts.Write(rows))
+		rendered := out.String()
+		assert.Contains(t, rendered, "-- alpha")
+		assert.Contains(t, rendered, "-- beta")
+		assert.Contains(t, rendered, "2 checks complete")
+
+		out.Reset()
+		WithOutputFormat(OutputFormatJSON)(opts)
+		require.NoError(t, opts.Write(rows))
+		assert.NotContains(t, out.String(), "2 checks complete")
+		var decoded []map[string]any
+		require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
+		assert.Len(t, decoded, 2)
+	})
+
+	t.Run("detail schema renders card in auto mode", func(t *testing.T) {
+		t.Parallel()
+		schema := []byte(`{
+			"type": "object",
+			"x-kvx-detail": {
+				"titleField": "name",
+				"sections": [
+					{ "title": "Summary", "fields": ["summary"], "layout": "paragraph" }
+				]
+			}
+		}`)
+		var out bytes.Buffer
+		opts := NewOutputOptions(&terminal.IOStreams{Out: &out})
+		WithOutputDisplaySchemaJSON(schema)(opts)
+		WithOutputSummaryFooter("card footer")(opts)
+		require.NoError(t, opts.Write(map[string]any{"name": "demo", "summary": "Hello card"}))
+		rendered := out.String()
+		assert.Contains(t, rendered, "demo")
+		assert.Contains(t, rendered, "Hello card")
+		assert.Contains(t, rendered, "card footer")
+	})
+
+	t.Run("plan schema renders phased plan in auto mode", func(t *testing.T) {
+		t.Parallel()
+		schema := []byte(`{
+			"type": "object",
+			"x-kvx-plan": {
+				"actionsField": "actions",
+				"idField": "name",
+				"summaryField": "wouldDo",
+				"phaseField": "phase"
+			}
+		}`)
+		var out bytes.Buffer
+		opts := NewOutputOptions(&terminal.IOStreams{Out: &out})
+		WithOutputDisplaySchemaJSON(schema)(opts)
+		WithOutputSummaryFooter("plan footer")(opts)
+		require.NoError(t, opts.Write(map[string]any{
+			"actions": []any{
+				map[string]any{"name": "build", "phase": 1, "wouldDo": "Compile binary"},
+			},
+		}))
+		rendered := out.String()
+		assert.Contains(t, rendered, "Phase 1")
+		assert.Contains(t, rendered, "build")
+		assert.Contains(t, rendered, "Compile binary")
+		assert.Contains(t, rendered, "plan footer")
+	})
+
+	t.Run("expression bypasses root detail schema, groupBy, and summaryFooter", func(t *testing.T) {
+		t.Parallel()
+		schema := []byte(`{
+			"type": "array",
+			"x-kvx-collectionTitle": "Providers",
+			"x-kvx-groupBy": "group",
+			"x-kvx-list": {"titleField": "name"},
+			"x-kvx-detail": {
+				"titleField": "name",
+				"sections": [{"title": "Info", "fields": ["name"], "layout": "paragraph"}]
+			}
+		}`)
+		var out bytes.Buffer
+		opts := NewOutputOptions(&terminal.IOStreams{Out: &out})
+		WithOutputDisplaySchemaJSON(schema)(opts)
+		WithOutputGroupBy("group")(opts)
+		WithOutputSummaryFooter("pre-expression summary")(opts)
+		WithOutputExpression(`{"count": size(_)}`)(opts)
+		require.NoError(t, opts.Write([]map[string]any{{"group": "a", "name": "one"}}))
+		rendered := out.String()
+		assert.Contains(t, rendered, "count")
+		assert.NotContains(t, rendered, "Providers")
+		assert.NotContains(t, rendered, "pre-expression summary")
+	})
+
+	t.Run("detail schema falls back cleanly on non-map input and list format honors groupBy and summaryFooter", func(t *testing.T) {
+		t.Parallel()
+		detailSchema := []byte(`{
+			"type": "object",
+			"x-kvx-detail": {
+				"titleField": "name",
+				"sections": [{"title": "Summary", "fields": ["summary"], "layout": "paragraph"}]
+			}
+		}`)
+		var nonMapOut bytes.Buffer
+		opts := NewOutputOptions(&terminal.IOStreams{Out: &nonMapOut})
+		WithOutputDisplaySchemaJSON(detailSchema)(opts)
+		require.NoError(t, opts.Write([]map[string]any{{"name": "row1", "summary": "val1"}}))
+		assert.Contains(t, nonMapOut.String(), "row1")
+
+		var listOut bytes.Buffer
+		listOpts := NewOutputOptions(&terminal.IOStreams{Out: &listOut})
+		WithOutputFormat(OutputFormatList)(listOpts)
+		WithOutputGroupBy("group")(listOpts)
+		WithOutputSummaryFooter("list footer")(listOpts)
+		require.NoError(t, listOpts.Write([]map[string]any{
+			{"group": "g1", "name": "alpha"},
+			{"group": "g2", "name": "beta"},
+		}))
+		assert.Contains(t, listOut.String(), "alpha")
+		assert.Contains(t, listOut.String(), "list footer")
+	})
 }

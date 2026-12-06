@@ -4,6 +4,7 @@ go 1.27.4
 
 require (
 	charm.land/bubbletea/v2 v2.1.2
+	charm.land/lipgloss/v2 v2.0.6
 	github.com/MakeNowJust/heredoc/v2 v2.0.1
 	github.com/Masterminds/semver/v3 v3.5.0
 	github.com/Masterminds/sprig/v3 v3.3.0
@@ -32,7 +33,7 @@ require (
 	github.com/mark3labs/mcp-go v1.1.1
 	github.com/oakwood-commons/celexp v0.5.0
 	github.com/oakwood-commons/httpc v0.4.0
-	github.com/oakwood-commons/kvx v0.18.0
+	github.com/oakwood-commons/kvx v0.18.2-0.20261205190152-3d61e7ab9a79
 	github.com/oakwood-commons/oauth-helpers v0.4.0
 	github.com/oakwood-commons/scafctl-plugin-sdk v0.20.0
 	github.com/opencontainers/go-digest v1.0.0
@@ -90,7 +91,6 @@ require (
 require (
 	cel.dev/expr v0.26.0 // indirect
 	charm.land/bubbles/v2 v2.2.1 // indirect
-	charm.land/lipgloss/v2 v2.0.6 // indirect
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
 	dario.cat/mergo v1.0.2 // indirect
 	github.com/AliyunContainerService/ack-ram-tool/pkg/credentials/provider v0.14.0 // indirect

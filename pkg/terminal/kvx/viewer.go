@@ -111,6 +111,12 @@ type ViewerOptions struct {
 	// ArrayStyle controls how array indices are displayed in list rendering.
 	// Valid values: "index" (default), "numbered", "bullet", "none".
 	ArrayStyle string `json:"arrayStyle,omitempty" yaml:"arrayStyle,omitempty" doc:"Array index style for list rendering: index, numbered, bullet, none" example:"bullet" maxLength:"10"`
+
+	// GroupBy partitions table/list rows into labeled sections by this field name.
+	GroupBy string `json:"groupBy,omitempty" yaml:"groupBy,omitempty" doc:"Field name to group table/list rows by" example:"category" maxLength:"64"`
+
+	// SummaryFooter is an optional one-line summary rendered below human output.
+	SummaryFooter string `json:"summaryFooter,omitempty" yaml:"summaryFooter,omitempty" doc:"Summary line rendered below human output" maxLength:"512"`
 }
 
 // DefaultViewerOptions returns sensible defaults.
@@ -235,6 +241,16 @@ func WithArrayStyle(style string) Option {
 	return func(o *ViewerOptions) { o.ArrayStyle = style }
 }
 
+// WithGroupBy partitions table and list rows into labeled sections by field.
+func WithGroupBy(field string) Option {
+	return func(o *ViewerOptions) { o.GroupBy = field }
+}
+
+// WithSummaryFooter sets an optional one-line summary rendered below human output.
+func WithSummaryFooter(summary string) Option {
+	return func(o *ViewerOptions) { o.SummaryFooter = summary }
+}
+
 // WithContext sets the context for CEL expression evaluation.
 // This enables context-dependent features like debug.out when Writer is in context.
 func WithContext(ctx context.Context) Option {
@@ -315,13 +331,21 @@ func View(data any, opts ...Option) error {
 	}
 }
 
-// renderTable outputs data as a bordered table (non-interactive).
+// renderTable outputs data as a bordered table, detail card, or execution plan (non-interactive).
 func renderTable(root any, options *ViewerOptions) error {
 	hints := resolveColumnHints(options.SchemaJSON, options.ColumnHints)
+	var ds *tui.DisplaySchema
+	groupBy := ""
+	summaryFooter := ""
+	if options.Expression == "" {
+		ds = resolveDisplaySchema(options.DisplaySchemaJSON)
+		groupBy = options.GroupBy
+		summaryFooter = options.SummaryFooter
+	}
 	if options.ColumnarMode == tui.ColumnarModeAlways {
 		root = normalizeSliceKeys(root)
 	}
-	output := tui.RenderTable(root, tui.TableOptions{
+	tableOpts := tui.TableOptions{
 		AppName:       options.AppName,
 		Path:          "_",
 		Bordered:      true,
@@ -332,10 +356,30 @@ func renderTable(root any, options *ViewerOptions) error {
 		ColumnarMode:  options.ColumnarMode,
 		ArrayStyle:    options.ArrayStyle,
 		HiddenColumns: hiddenColumnsFromHints(hints),
-		Schema:        resolveDisplaySchema(options.DisplaySchemaJSON),
-	})
+		Schema:        ds,
+		GroupByField:  groupBy,
+		SummaryFooter: summaryFooter,
+	}
+
+	var output string
+	isAuto := options.Layout == "" || options.Layout == "auto"
+	tuiLifecycleMu.Lock()
+	switch {
+	case isAuto && ds != nil && ds.Plan != nil:
+		output = tui.Render(root, tui.FormatAuto, tableOpts)
+	case isAuto && ds != nil && ds.Detail != nil && ds.List == nil && isMapNode(root):
+		output = tui.RenderCard(root, tableOpts)
+	default:
+		output = tui.RenderTable(root, tableOpts)
+	}
+	tuiLifecycleMu.Unlock()
 	fmt.Fprint(options.Out, output)
 	return nil
+}
+
+func isMapNode(v any) bool {
+	_, ok := v.(map[string]any)
+	return ok
 }
 
 // resolveColumnHints merges schema-derived hints with programmatic hints.
@@ -369,11 +413,29 @@ func resolveColumnHints(schemaJSON []byte, programmatic map[string]tui.ColumnHin
 // renderList outputs data as a key-value list (non-interactive).
 func renderList(root any, options *ViewerOptions) error {
 	hints := resolveColumnHints(options.SchemaJSON, options.ColumnHints)
+	var ds *tui.DisplaySchema
+	groupBy := ""
+	summaryFooter := ""
+	if options.Expression == "" {
+		ds = resolveDisplaySchema(options.DisplaySchemaJSON)
+		groupBy = options.GroupBy
+		if groupBy == "" && ds != nil {
+			groupBy = ds.EffectiveGroupBy()
+		}
+		summaryFooter = options.SummaryFooter
+		if summaryFooter == "" && ds != nil {
+			summaryFooter = ds.SummaryFooter
+		}
+	}
 	output := tui.RenderList(root, tui.ListOptions{
 		NoColor:       options.NoColor,
 		ArrayStyle:    options.ArrayStyle,
 		HiddenColumns: hiddenColumnsFromHints(hints),
 		ColumnOrder:   options.ColumnOrder,
+		ColumnHints:   hints,
+		GroupByField:  groupBy,
+		SummaryFooter: summaryFooter,
+		Width:         options.Width,
 	})
 	fmt.Fprint(options.Out, output)
 	return nil
@@ -477,6 +539,8 @@ func RenderTable(data any, opts tui.TableOptions) (string, error) {
 		root = normalizeSliceKeys(root)
 	}
 
+	tuiLifecycleMu.Lock()
+	defer tuiLifecycleMu.Unlock()
 	return tui.RenderTable(root, opts), nil
 }
 
@@ -488,6 +552,8 @@ func RenderList(data any, opts tui.ListOptions) (string, error) {
 		return "", fmt.Errorf("failed to load data: %w", err)
 	}
 
+	tuiLifecycleMu.Lock()
+	defer tuiLifecycleMu.Unlock()
 	return tui.RenderList(root, opts), nil
 }
 
@@ -577,26 +643,45 @@ func buildTUIConfigLocked(options *ViewerOptions) (tui.Config, error) {
 		cfg.InitialExpr = options.InitialExpr
 	}
 
-	// Apply display schema (x-kvx-* extensions) for rich card-list and detail views.
-	// Also merge any derived column hints with programmatic hints.
-	if len(options.DisplaySchemaJSON) > 0 {
-		schemaHints, displaySchema, err := tui.ParseSchemaWithDisplay(options.DisplaySchemaJSON)
-		if err != nil {
-			return tui.Config{}, fmt.Errorf("failed to parse display schema: %w", err)
+	// Skip root presentation settings (summary footer, display schema, grouping)
+	// when a CEL expression transforms the data, so projected results do not
+	// retain stale root counts, card sections, or hidden fields.
+	if options.Expression == "" {
+		if options.SummaryFooter != "" {
+			cfg.SummaryFooter = options.SummaryFooter
 		}
-		if displaySchema != nil {
-			cfg.DisplaySchema = displaySchema
+
+		// Apply display schema (x-kvx-* extensions) for rich card-list and detail views.
+		// Also merge any derived column hints with programmatic hints.
+		if len(options.DisplaySchemaJSON) > 0 {
+			schemaHints, displaySchema, err := tui.ParseSchemaWithDisplay(options.DisplaySchemaJSON)
+			if err != nil {
+				return tui.Config{}, fmt.Errorf("failed to parse display schema: %w", err)
+			}
+			if displaySchema != nil {
+				cfg.DisplaySchema = displaySchema
+			}
+			// Merge schema-derived hints: programmatic hints take precedence
+			if len(schemaHints) > 0 {
+				merged := make(map[string]tui.ColumnHint, len(schemaHints))
+				for k, v := range schemaHints {
+					merged[k] = v
+				}
+				for k, v := range options.ColumnHints {
+					merged[k] = v
+				}
+				options.ColumnHints = merged
+			}
 		}
-		// Merge schema-derived hints: programmatic hints take precedence
-		if len(schemaHints) > 0 {
-			merged := make(map[string]tui.ColumnHint, len(schemaHints))
-			for k, v := range schemaHints {
-				merged[k] = v
+
+		if options.GroupBy != "" {
+			if cfg.DisplaySchema != nil {
+				dsCopy := *cfg.DisplaySchema
+				dsCopy.GroupBy = options.GroupBy
+				cfg.DisplaySchema = &dsCopy
+			} else {
+				cfg.DisplaySchema = &tui.DisplaySchema{GroupBy: options.GroupBy}
 			}
-			for k, v := range options.ColumnHints {
-				merged[k] = v
-			}
-			options.ColumnHints = merged
 		}
 	}
 

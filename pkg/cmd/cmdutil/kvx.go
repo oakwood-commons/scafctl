@@ -154,6 +154,12 @@ func WriteKvxResult(opts *kvx.OutputOptions, data any) error {
 				return fmt.Errorf("expression evaluation failed: %w", err)
 			}
 			effective.Expression = ""
+			effective.DisplaySchemaJSON = nil
+			effective.SchemaJSON = nil
+			effective.GroupBy = ""
+			effective.SummaryFooter = ""
+			effective.ColumnOrder = nil
+			effective.ColumnHints = nil
 		}
 		if written, wErr := writePlainScalars(effective.IOStreams.Out, evaluated, allowEmptyInterfaceSlice); written {
 			if wErr != nil {

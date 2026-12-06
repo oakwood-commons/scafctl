@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Resource Schema",
+  "description": "Schema documentation for a scafctl resource kind or nested field",
+  "type": "object",
+
+  "x-kvx-icon": "📐",
+  "x-kvx-collectionTitle": "Schema Reference",
+
+  "x-kvx-detail": {
+    "titleField": "name",
+    "hiddenFields": ["goName", "omitempty", "isPointer", "elemType", "keyType"],
+    "sections": [
+      {
+        "title": "",
+        "fields": ["kind", "type", "package", "required", "deprecated"],
+        "layout": "inline"
+      },
+      {
+        "title": "Deprecation",
+        "fields": ["deprecatedReplacement", "deprecatedMessage"],
+        "layout": "table"
+      },
+      {
+        "title": "Description",
+        "fields": ["description"],
+        "layout": "paragraph"
+      },
+      {
+        "title": "Validation",
+        "fields": ["format", "pattern", "patternDescription", "minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems", "enum", "default", "example"],
+        "layout": "table"
+      },
+      {
+        "title": "Fields",
+        "fields": ["fields"],
+        "layout": "schema"
+      }
+    ]
+  },
+
+  "properties": {
+    "kind": { "type": "string", "title": "Kind" },
+    "name": { "type": "string", "title": "Name" },
+    "type": { "type": "string", "title": "Type" },
+    "package": { "type": "string", "title": "Package" },
+    "description": { "type": "string", "title": "Description" },
+    "required": { "type": "boolean", "title": "Required" },
+    "deprecated": { "type": "boolean", "title": "Deprecated" },
+    "deprecatedReplacement": { "type": "string", "title": "Replacement" },
+    "deprecatedMessage": { "type": "string", "title": "Deprecation Notice" },
+    "format": { "type": "string", "title": "Format" },
+    "pattern": { "type": "string", "title": "Pattern" },
+    "patternDescription": { "type": "string", "title": "Pattern Description" },
+    "minLength": { "type": "integer", "title": "Min Length" },
+    "maxLength": { "type": "integer", "title": "Max Length" },
+    "minimum": { "type": "number", "title": "Minimum" },
+    "maximum": { "type": "number", "title": "Maximum" },
+    "minItems": { "type": "integer", "title": "Min Items" },
+    "maxItems": { "type": "integer", "title": "Max Items" },
+    "enum": { "type": "array", "title": "Enum" },
+    "default": { "type": "string", "title": "Default" },
+    "example": { "type": "string", "title": "Example" },
+    "fields": { "type": "array", "title": "Fields" }
+  }
+}

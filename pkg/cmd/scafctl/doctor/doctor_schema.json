@@ -6,6 +6,7 @@
 
   "x-kvx-icon": "🩺",
   "x-kvx-collectionTitle": "Environment Checks",
+  "x-kvx-groupBy": "category",
 
   "x-kvx-list": {
     "titleField": "check",
@@ -44,7 +45,8 @@
         "type": "string",
         "title": "Status",
         "description": "Diagnostic outcome (pass, info, warn, or fail)",
-        "maxLength": 6
+        "maxLength": 6,
+        "x-kvx-format": "status"
       },
       "category": {
         "type": "string",

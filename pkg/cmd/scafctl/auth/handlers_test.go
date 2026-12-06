@@ -311,7 +311,7 @@ func TestCommandHandlers_Detail_InstalledFormatted(t *testing.T) {
 	assert.Contains(t, output, "GitHub")
 	assert.Contains(t, output, "device_code")
 	assert.Contains(t, output, string(authpkg.CapScopesOnLogin))
-	assert.Contains(t, output, "capabilities")
+	assert.Contains(t, output, "Capabilities")
 	assert.NotContains(t, output, "deprecated")
 	assert.Contains(t, errBuf.String(), `Command "handlers" is deprecated`)
 }
