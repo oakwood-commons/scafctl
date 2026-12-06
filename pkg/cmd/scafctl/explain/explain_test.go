@@ -180,7 +180,6 @@ func TestCommandExplain(t *testing.T) {
 	})
 
 	t.Run("global quiet suppresses default human card while preserving structured output", func(t *testing.T) {
-		t.Parallel()
 		var outBuf, errBuf bytes.Buffer
 		ioStreams := terminal.NewIOStreams(nil, &outBuf, &errBuf, false)
 		cliParams := settings.NewCliParams()
