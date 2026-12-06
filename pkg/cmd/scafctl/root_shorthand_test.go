@@ -256,3 +256,68 @@ func TestRoot_ReservedShorthands(t *testing.T) {
 		}
 	})
 }
+
+func TestRoot_NoInputFlagAndEnv(t *testing.T) {
+	emptyCfg := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(emptyCfg, []byte("{}\n"), 0o600))
+
+	t.Run("--no-input flag sets cliParams.NoInput", func(t *testing.T) {
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		var gotParams *settings.Run
+		cmd, cleanup := Root(&RootOptions{
+			IOStreams:  ioStreams,
+			ConfigPath: emptyCfg,
+			PreRunHook: func(c *cobra.Command, _ []string) error {
+				gotParams, _ = settings.FromContext(c.Context())
+				return nil
+			},
+		})
+		defer cleanup()
+
+		cmd.SetArgs([]string{"--no-input", "version", "-o", "json"})
+		require.NoError(t, cmd.Execute())
+		require.NotNil(t, gotParams)
+		assert.True(t, gotParams.NoInput)
+	})
+
+	t.Run("embedder env prefix MYCLI_NO_INPUT sets cliParams.NoInput", func(t *testing.T) {
+		t.Setenv("MYCLI_NO_INPUT", "1")
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		var gotParams *settings.Run
+		cmd, cleanup := Root(&RootOptions{
+			BinaryName: "mycli",
+			IOStreams:  ioStreams,
+			ConfigPath: emptyCfg,
+			PreRunHook: func(c *cobra.Command, _ []string) error {
+				gotParams, _ = settings.FromContext(c.Context())
+				return nil
+			},
+		})
+		defer cleanup()
+
+		cmd.SetArgs([]string{"version", "-o", "json"})
+		require.NoError(t, cmd.Execute())
+		require.NotNil(t, gotParams)
+		assert.True(t, gotParams.NoInput)
+	})
+
+	t.Run("RootOptions.NoInput seeds default", func(t *testing.T) {
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		var gotParams *settings.Run
+		cmd, cleanup := Root(&RootOptions{
+			IOStreams:  ioStreams,
+			ConfigPath: emptyCfg,
+			NoInput:    true,
+			PreRunHook: func(c *cobra.Command, _ []string) error {
+				gotParams, _ = settings.FromContext(c.Context())
+				return nil
+			},
+		})
+		defer cleanup()
+
+		cmd.SetArgs([]string{"version", "-o", "json"})
+		require.NoError(t, cmd.Execute())
+		require.NotNil(t, gotParams)
+		assert.True(t, gotParams.NoInput)
+	})
+}

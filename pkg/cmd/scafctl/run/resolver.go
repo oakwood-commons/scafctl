@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	stdfilepath "path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -28,9 +29,11 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	resolverdetail "github.com/oakwood-commons/scafctl/pkg/resolver/detail"
+	"github.com/oakwood-commons/scafctl/pkg/schema/formschema"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
+	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
 	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting"
@@ -700,24 +703,61 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 
 	// Snapshot mode: execute resolvers and save snapshot
 	if o.Snapshot {
+		snapSubCmd := "run resolver"
+		if o.LintAfterValidate {
+			snapSubCmd = "validate resolver"
+		}
+		params, _, err = o.promptMissingParams(ctx, sol, runParamPromptRequest{
+			subcommand:        snapSubCmd,
+			source:            sel.Source,
+			actionNames:       o.Actions,
+			resolverNames:     positionalNames,
+			snapshot:          o.Snapshot,
+			snapshotFile:      o.SnapshotFile,
+			redact:            o.Redact,
+			resolveAll:        o.ResolveAll,
+			activeResolvers:   resolvers,
+			lookup:            lookup,
+			allRawParams:      allParams,
+			params:            params,
+			disableAutoPrompt: o.LintAfterValidate,
+		})
+		if err != nil {
+			return err
+		}
 		return o.showResolverSnapshot(ctx, sol, resolvers, params, reg)
 	}
 
-	// State lifecycle: load persisted state before resolver execution so that
-	// the state provider can serve previously saved values.
+	// State lifecycle & interactive parameter prompting:
+	// Collect missing state-load parameters (or all parameters when no state
+	// load block is configured) BEFORE LoadTwoPhase, and rebuild state/seeds if
+	// a post-load interactive form edits parameters.
+	promptSubCmd := "run resolver"
+	if o.LintAfterValidate {
+		promptSubCmd = "validate resolver"
+	}
+
 	var stateMgr *state.Manager
 	var stateData *state.Data
 	var stateSeed map[string]*resolver.ExecutionResult
+	var lastStateLoad *state.LoadResult
+	baseCtx := ctx
+
 	stateCfg, stateCfgErr := o.resolveStateConfig(ctx, sol)
 	if stateCfgErr != nil {
 		return o.exitWithCode(ctx, stateCfgErr, exitcode.InvalidInput)
 	}
-	if o.NoState {
-		warnStateSkipped(ctx, sol)
-	} else if stateCfg != nil {
+
+	loadState := func(loadParams map[string]any) error {
+		ctx = baseCtx
+		stateData = nil
+		stateSeed = nil
+		lastStateLoad = nil
+		params = maps.Clone(loadParams)
+
 		stateMgr = state.NewManager(stateCfg, reg, state.RuntimeProvenanceFromContext(ctx), o.stateManagerOptions(invokingCwd)...)
-		cmdInfo := buildCommandInfo("run resolver", params)
-		loadResult, loadErr := stateMgr.LoadTwoPhase(ctx, params, cmdInfo, o.buildStateTwoPhaseInput(sol, params, reg))
+		cmdInfo := buildCommandInfo("run resolver", loadParams)
+		loadResult, loadErr := stateMgr.LoadTwoPhase(ctx, loadParams, cmdInfo, o.buildStateTwoPhaseInput(sol, loadParams, reg))
 		if loadErr != nil {
 			return o.handleStateLoadError(ctx, loadErr)
 		}
@@ -728,13 +768,105 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 			return err
 		}
 		stateSeed = loadResult.Seed
+		lastStateLoad = loadResult.LoadResult
 		if !loadResult.Skipped {
 			ctx = loadResult.Ctx
 			stateData = loadResult.Data
 			params = loadResult.MergedParams
+		}
+		return nil
+	}
+
+	cliInputParams := maps.Clone(params)
+	promptedBeforeState := false
+	if o.NoState {
+		warnStateSkipped(ctx, sol)
+	} else if stateCfg != nil {
+		missingLoad := inspect.MissingStateLoadParams(ctx, sol, stateCfg, allResolvers, lookup, params)
+		switch {
+		case stateCfg.Load != nil && len(missingLoad) > 0:
+			phaseA := execute.StatePhaseAResolvers(sol, stateCfg, allResolvers, lookup)
+			updatedParams, _, promptErr := o.promptMissingParams(ctx, sol, runParamPromptRequest{
+				subcommand:          promptSubCmd,
+				source:              sel.Source,
+				actionNames:         o.Actions,
+				resolverNames:       positionalNames,
+				resolveAll:          o.ResolveAll,
+				activeResolvers:     phaseA,
+				lookup:              lookup,
+				allRawParams:        allParams,
+				params:              params,
+				extraRequiredParams: missingLoad,
+				disableAutoPrompt:   o.LintAfterValidate,
+				loadTimeOnly:        true,
+			})
+			if promptErr != nil {
+				return promptErr
+			}
+			params = updatedParams
+			cliInputParams = maps.Clone(params)
+		case stateCfg.Load == nil:
+			preResolvers := execute.UnionResolvers(resolvers, execute.StatePhaseAResolvers(sol, stateCfg, allResolvers, lookup))
+			updatedParams, _, promptErr := o.promptMissingParams(ctx, sol, runParamPromptRequest{
+				subcommand:          promptSubCmd,
+				source:              sel.Source,
+				actionNames:         o.Actions,
+				resolverNames:       positionalNames,
+				resolveAll:          o.ResolveAll,
+				activeResolvers:     preResolvers,
+				lookup:              lookup,
+				allRawParams:        allParams,
+				params:              params,
+				extraRequiredParams: missingLoad,
+				disableAutoPrompt:   o.LintAfterValidate,
+			})
+			if promptErr != nil {
+				return promptErr
+			}
+			params = updatedParams
+			cliInputParams = maps.Clone(params)
+			promptedBeforeState = true
+		}
+		if err := loadState(cliInputParams); err != nil {
+			return err
+		}
+	}
+
+	if !promptedBeforeState {
+		for pass := 0; pass < 2; pass++ {
+			preFormParams := maps.Clone(params)
+			updatedParams, formRan, promptErr := o.promptMissingParams(ctx, sol, runParamPromptRequest{
+				subcommand:        promptSubCmd,
+				source:            sel.Source,
+				actionNames:       o.Actions,
+				resolverNames:     positionalNames,
+				resolveAll:        o.ResolveAll,
+				activeResolvers:   resolvers,
+				lookup:            lookup,
+				allRawParams:      allParams,
+				params:            params,
+				disableAutoPrompt: o.LintAfterValidate,
+				missingOnly:       pass > 0,
+			})
+			if promptErr != nil {
+				return promptErr
+			}
+			params = updatedParams
+			if !formRan || o.NoState || stateCfg == nil || reflect.DeepEqual(preFormParams, params) {
+				break
+			}
+			cliInputParams = formschema.ApplyFormParamDiff(cliInputParams, preFormParams, params)
+			if err := loadState(cliInputParams); err != nil {
+				return err
+			}
+		}
+	}
+
+	if lastStateLoad != nil {
+		if stateData != nil {
 			warnSolutionMismatch(ctx, stateData, sol)
 		}
-		reportStateLoaded(ctx, loadResult.LoadResult)
+		reportStateLoaded(ctx, lastStateLoad)
 	}
 
 	// Track timing

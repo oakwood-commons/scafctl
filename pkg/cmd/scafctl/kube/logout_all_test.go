@@ -15,9 +15,10 @@ import (
 )
 
 // writeLogoutAllKubeconfig writes a fixture with one managed context (prod) for
-// binaryName and one foreign context (staging).
-func writeLogoutAllKubeconfig(t *testing.T, binaryName string) string {
+// mycli and one foreign context (staging).
+func writeLogoutAllKubeconfig(t *testing.T) string {
 	t.Helper()
+	const binaryName = "mycli"
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config")
 	content := `apiVersion: v1
@@ -59,12 +60,12 @@ users:
 func TestCommandLogout_AllRemovesManagedEntries(t *testing.T) {
 	t.Parallel()
 	ctx, buf := newTestContext(t)
-	path := writeLogoutAllKubeconfig(t, "mycli")
+	path := writeLogoutAllKubeconfig(t)
 
 	// No official registry in context: the kubeconfig provider is unavailable,
 	// so LogoutAll takes the static-fallback removal path.
 	cmd := CommandLogout(embedderParams(), terminal.NewIOStreams(nil, buf, buf, false), "mycli")
-	require.NoError(t, runCmd(t, cmd, ctx, "--all", "--kubeconfig", path))
+	require.NoError(t, runCmd(t, cmd, ctx, "--all", "--yes", "--kubeconfig", path))
 
 	// Output is branding-safe: it uses the embedder binary name, not "scafctl".
 	assert.Contains(t, buf.String(), "Removed 1 mycli-managed")
@@ -127,7 +128,7 @@ users:
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 
 	cmd := CommandLogout(embedderParams(), terminal.NewIOStreams(nil, buf, buf, false), "mycli")
-	require.NoError(t, runCmd(t, cmd, ctx, "--all", "--kubeconfig", path))
+	require.NoError(t, runCmd(t, cmd, ctx, "--all", "-y", "--kubeconfig", path))
 
 	out := buf.String()
 	assert.Contains(t, out, "Removed 2 mycli-managed")

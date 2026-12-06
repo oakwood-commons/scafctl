@@ -5,13 +5,16 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/MakeNowJust/heredoc/v2"
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	skvx "github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
@@ -20,6 +23,7 @@ import (
 type LogoutOptions struct {
 	Registry  string
 	All       bool
+	Yes       bool
 	CliParams *settings.Run
 	IOStreams *terminal.IOStreams
 }
@@ -42,14 +46,16 @@ func CommandLogout(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 			store. If the credentials were also written to a container auth file
 			(Docker/Podman config), those entries are cleaned up as well.
 
-			Use --all to remove all stored registry credentials at once.
+			Use --all to remove all stored registry credentials at once. On an
+			interactive terminal --all asks for confirmation unless --yes (-y) is set;
+			in non-interactive environments pass --yes (-y).
 
 			Examples:
 			  # Remove credentials for a specific registry
 			  %[1]s catalog logout ghcr.io
 
 			  # Remove all stored registry credentials
-			  %[1]s catalog logout --all
+			  %[1]s catalog logout --all --yes
 		`, bin),
 		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
@@ -70,6 +76,7 @@ func CommandLogout(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 	}
 
 	cmd.Flags().BoolVar(&options.All, "all", false, "Remove all stored registry credentials")
+	cmd.Flags().BoolVarP(&options.Yes, "yes", "y", false, "Skip the confirmation prompt when using --all")
 
 	return cmd
 }
@@ -98,13 +105,13 @@ func runCatalogLogout(ctx context.Context, opts *LogoutOptions) error {
 	}
 
 	if opts.All {
-		return logoutAll(w, nativeStore)
+		return logoutAll(ctx, w, nativeStore, opts)
 	}
 
 	return logoutRegistry(w, nativeStore, opts.Registry)
 }
 
-func logoutAll(w *writer.Writer, nativeStore *catalog.NativeCredentialStore) error {
+func logoutAll(ctx context.Context, w *writer.Writer, nativeStore *catalog.NativeCredentialStore, opts *LogoutOptions) error {
 	creds, err := nativeStore.ListCredentialEntries()
 	if err != nil {
 		err = fmt.Errorf("failed to list credentials: %w", err)
@@ -115,6 +122,47 @@ func logoutAll(w *writer.Writer, nativeStore *catalog.NativeCredentialStore) err
 	if len(creds) == 0 {
 		w.Info("No stored registry credentials found")
 		return nil
+	}
+
+	if opts == nil || !opts.Yes {
+		var ioStreams *terminal.IOStreams
+		var cliParams *settings.Run
+		if opts != nil {
+			ioStreams = opts.IOStreams
+			cliParams = opts.CliParams
+		}
+		gate := skvx.PromptGateOptions{
+			IOStreams: ioStreams,
+			CliParams: cliParams,
+		}
+		noun := "registries"
+		if len(creds) == 1 {
+			noun = "registry"
+		}
+		confirmed, confirmErr := skvx.Confirm(
+			ctx,
+			fmt.Sprintf("Remove stored credentials for all %d %s?", len(creds), noun),
+			gate,
+			tui.WithPromptDefaultConfirm(false),
+		)
+		if confirmErr != nil {
+			if errors.Is(confirmErr, skvx.ErrCancelled) {
+				w.Info("Logout cancelled.")
+				return exitcode.WithCode(confirmErr, exitcode.Interrupted)
+			}
+			if errors.Is(confirmErr, skvx.ErrNonInteractive) {
+				err := fmt.Errorf("cannot prompt for confirmation: pass --yes (-y) to confirm")
+				w.Errorf("%v", err)
+				return exitcode.WithCode(err, exitcode.GeneralError)
+			}
+			err := fmt.Errorf("failed to read confirmation: %w", confirmErr)
+			w.Errorf("%v", err)
+			return exitcode.WithCode(err, exitcode.GeneralError)
+		}
+		if !confirmed {
+			w.Info("Logout cancelled.")
+			return nil
+		}
 	}
 
 	// Clean up container auth entries first

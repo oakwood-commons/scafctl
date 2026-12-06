@@ -84,7 +84,7 @@ func TestLogoutAll_Empty(t *testing.T) {
 	store := catalog.NewNativeCredentialStoreWithPath(filepath.Join(t.TempDir(), "registries.json"))
 	w := writerFromCtx(ctx)
 
-	err := logoutAll(w, store)
+	err := logoutAll(ctx, w, store, &LogoutOptions{Yes: true})
 	require.NoError(t, err)
 }
 
@@ -98,7 +98,7 @@ func TestLogoutAll_WithCredentials(t *testing.T) {
 	require.NoError(t, store.SetCredential("quay.io", "user2", "pass2", ""))
 
 	w := writerFromCtx(ctx)
-	err := logoutAll(w, store)
+	err := logoutAll(ctx, w, store, &LogoutOptions{Yes: true})
 	require.NoError(t, err)
 
 	creds, err := store.ListCredentials()
@@ -202,6 +202,7 @@ func TestRunCatalogLogout_UsesContextSecretStoreAndBinaryName(t *testing.T) {
 	// --all logout removes remaining entries.
 	require.NoError(t, runCatalogLogout(ctx, &LogoutOptions{
 		All:       true,
+		Yes:       true,
 		CliParams: cliParams,
 	}))
 	_, err = mockStore.Get(ctx, "native-reg-quay.io")

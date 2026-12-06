@@ -325,7 +325,9 @@ func BuildUsage(ctx context.Context, sol *solution.Solution, path, binaryName st
 	allowed := discoverAllowedValues(ctx, sol)
 
 	visibleParams := runInfo.Parameters
-	if !cfg.includeInternal && len(visibleParams) > 0 && sol.Spec.HasWorkflow() &&
+	if cfg.hasActiveRes {
+		visibleParams = filterParamInfosByResolvers(visibleParams, cfg.activeResolvers, false)
+	} else if !cfg.includeInternal && len(visibleParams) > 0 && sol.Spec.HasWorkflow() &&
 		sol.Spec.Workflow != nil && workflowHasExplicitAction(sol.Spec.Workflow) {
 		if defaultWf, wfErr := action.FilterWorkflowActions(sol.Spec.Workflow, nil); wfErr == nil && defaultWf != nil {
 			defaultResolvers := resolversForUsageWorkflow(sol, defaultWf, sol.State, lookup)

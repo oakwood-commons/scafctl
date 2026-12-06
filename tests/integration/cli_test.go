@@ -20052,3 +20052,90 @@ spec:
 	require.Equal(t, 0, provCardCode, "get provider static -o card stderr=%s", provCardErr)
 	assert.Contains(t, provCardOut, "static")
 }
+
+func TestIntegration_InteractiveSafetyAndFlags(t *testing.T) {
+	t.Parallel()
+
+	// 1. Global --no-input flag is accepted across commands and fails fast on interactive flags.
+	_, stderr, exitCode := runScafctl(t, "--no-input", "new", "solution", "-i")
+	assert.NotEqual(t, 0, exitCode)
+	assert.Contains(t, stderr, "interactive terminal")
+
+	_, stderr, exitCode = runScafctl(t, "--no-input", "auth", "oauth2", "add", "-i")
+	assert.NotEqual(t, 0, exitCode)
+	assert.Contains(t, stderr, "interactive terminal")
+
+	_, stderr, exitCode = runScafctl(t, "--no-input", "secrets", "set", "-i")
+	assert.NotEqual(t, 0, exitCode)
+	assert.Contains(t, stderr, "interactive terminal")
+
+	// 2. kube logout --all with a managed entry refuses on non-TTY without --yes and succeeds with --yes.
+	kubeconfig := filepath.Join(t.TempDir(), "config")
+	kubeContent := `apiVersion: v1
+kind: Config
+current-context: prod
+clusters:
+  - name: prod
+    cluster:
+      server: https://api.prod.example.com:6443
+contexts:
+  - name: prod
+    context:
+      cluster: prod
+      user: prod
+users:
+  - name: prod
+    user:
+      exec:
+        command: scafctl
+        args: [auth, token, oidc]
+`
+	require.NoError(t, os.WriteFile(kubeconfig, []byte(kubeContent), 0o600))
+
+	_, stderr, exitCode = runScafctl(t, "kube", "logout", "--all", "--kubeconfig", kubeconfig)
+	assert.NotEqual(t, 0, exitCode)
+	assert.Contains(t, stderr, "pass --yes (-y) to confirm")
+
+	stdout, stderr, exitCode := runScafctl(t, "kube", "logout", "--all", "--yes", "--kubeconfig", kubeconfig)
+	assert.Equal(t, 0, exitCode, "stderr=%s", stderr)
+	assert.Contains(t, stdout+stderr, "Removed 1 scafctl-managed")
+
+	// 3. run solution / run resolver with missing required param fails fast under --no-input (never hangs).
+	solPath := filepath.Join(t.TempDir(), "missing-param.yaml")
+	require.NoError(t, os.WriteFile(solPath, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: missing-param-ci
+  version: 1.0.0
+spec:
+  resolvers:
+    env:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+  workflow:
+    actions:
+      say:
+        provider: message
+        inputs:
+          message:
+            expr: "_.env"
+`), 0o600))
+
+	_, _, exitCode = runScafctl(t, "--no-input", "run", "solution", "-f", solPath)
+	assert.NotEqual(t, 0, exitCode)
+
+	_, _, exitCode = runScafctl(t, "--no-input", "run", "resolver", "-f", solPath)
+	assert.NotEqual(t, 0, exitCode)
+
+	_, stderr, exitCode = runScafctl(t, "--no-input", "run", "solution", "-f", solPath, "--interactive-params")
+	assert.NotEqual(t, 0, exitCode)
+	assert.Contains(t, stderr, "interactive terminal")
+
+	// 4. catalog logout --all accepts --yes cleanly when no credentials exist.
+	_, stderr, exitCode = runScafctl(t, "catalog", "logout", "--all", "--yes")
+	assert.Equal(t, 0, exitCode, "stderr=%s", stderr)
+}

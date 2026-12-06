@@ -818,7 +818,7 @@ func TestCommandSet(t *testing.T) {
 	ioStreams, _, _ := terminal.NewTestIOStreams()
 	cmd := CommandSet(cliParams, ioStreams, "mycli/secrets")
 	require.NotNil(t, cmd)
-	assert.Equal(t, "set <name> [value]", cmd.Use)
+	assert.Equal(t, "set [name] [value]", cmd.Use)
 	assert.NotEmpty(t, cmd.Short)
 	assert.NotNil(t, cmd.RunE)
 	assert.Contains(t, cmd.Long, "mycli secrets set name -f /path/to/file")

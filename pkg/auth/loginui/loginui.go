@@ -32,6 +32,7 @@ import (
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
 	skvx "github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
@@ -125,7 +126,7 @@ func RunLogin(ctx context.Context, w *writer.Writer, binaryName string, handler 
 	case auth.FlowInteractive, auth.FlowGitHubApp, "":
 		interactiveFlow = true
 	case auth.FlowDeviceCode:
-		if skvx.IsTerminal(ioStreams.Out) {
+		if canRunStatusTUI(ctx, w, ioStreams) {
 			return runStatusTUI(ctx, w, binaryName, handler, opts, ioStreams)
 		}
 	case auth.FlowServicePrincipal, auth.FlowWorkloadIdentity, auth.FlowPAT,
@@ -133,7 +134,7 @@ func RunLogin(ctx context.Context, w *writer.Writer, binaryName string, handler 
 		// Non-interactive flows fall through to the plain-text path below.
 	}
 
-	if interactiveFlow && !w.IsQuiet() && isInteractiveTerminal(ioStreams) {
+	if interactiveFlow && canRunInteractiveLogin(ctx, w, ioStreams) {
 		return runInteractiveTUI(ctx, w, binaryName, handler, opts, ioStreams)
 	}
 
@@ -428,7 +429,7 @@ func (ps *pasteSession) readPlainFallback(
 	redirectURI string,
 ) (string, error) {
 	tuiErr := ps.plainFallbackErr()
-	if !canReadPlainPaste(ioStreams) {
+	if !canReadPlainPaste(loginCtx, w, ioStreams) {
 		return "", fmt.Errorf("paste-back prompt unavailable after status TUI error: %w", tuiErr)
 	}
 
@@ -622,11 +623,63 @@ func (b *tuiWarningBuffer) flush() {
 // code leaves it nil.
 var readPlainPasteLine func(ctx context.Context, in io.Reader, echo io.Writer) (string, error)
 
-func canReadPlainPaste(ioStreams *terminal.IOStreams) bool {
-	if readPlainPasteLine != nil {
-		return true
+func effectiveCliParams(ctx context.Context, w *writer.Writer) *settings.Run {
+	if w != nil && w.CliParams() != nil {
+		return w.CliParams()
 	}
-	return input.InteractiveLineSupported() && isTTY(ioStreams.In)
+	if cp, ok := settings.FromContext(ctx); ok && cp != nil {
+		return cp
+	}
+	return nil
+}
+
+func canRunStatusTUI(ctx context.Context, w *writer.Writer, ioStreams *terminal.IOStreams) bool {
+	if w != nil && w.IsQuiet() {
+		return false
+	}
+	if ioStreams == nil || !skvx.IsTerminal(ioStreams.Out) {
+		return false
+	}
+	gate := skvx.PromptGateOptions{
+		IOStreams: ioStreams,
+		CliParams: effectiveCliParams(ctx, w),
+	}
+	return skvx.CanPrompt(ctx, gate)
+}
+
+func canRunInteractiveLogin(ctx context.Context, w *writer.Writer, ioStreams *terminal.IOStreams) bool {
+	if w != nil && w.IsQuiet() {
+		return false
+	}
+	if !isInteractiveTerminal(ioStreams) {
+		return false
+	}
+	gate := skvx.PromptGateOptions{
+		IOStreams: ioStreams,
+		CliParams: effectiveCliParams(ctx, w),
+	}
+	checkCtx := ctx
+	if !interactiveTerminal(ioStreams) {
+		// Honor the isInteractiveTerminal test seam for TTY/CI checks while still
+		// enforcing explicit non-interactive flags (--no-input, --quiet, API, output format).
+		checkCtx = skvx.WithPromptHooks(ctx, &skvx.PromptHooks{BypassTTY: true})
+	}
+	return skvx.CanPrompt(checkCtx, gate)
+}
+
+func canReadPlainPaste(ctx context.Context, w *writer.Writer, ioStreams *terminal.IOStreams) bool {
+	if w != nil && w.IsQuiet() {
+		return false
+	}
+	gate := skvx.PromptGateOptions{
+		IOStreams: ioStreams,
+		CliParams: effectiveCliParams(ctx, w),
+	}
+	if readPlainPasteLine != nil {
+		checkCtx := skvx.WithPromptHooks(ctx, &skvx.PromptHooks{BypassTTY: true})
+		return skvx.CanPrompt(checkCtx, gate)
+	}
+	return input.InteractiveLineSupported() && skvx.CanPrompt(ctx, gate)
 }
 
 // runInteractiveTUI runs an interactive browser login inside the kvx status TUI

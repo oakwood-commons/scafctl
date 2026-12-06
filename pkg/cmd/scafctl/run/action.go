@@ -7,8 +7,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -25,6 +27,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/fileprovider"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
+	"github.com/oakwood-commons/scafctl/pkg/schema/formschema"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
@@ -553,23 +556,48 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 	// Ensure actions resolve output paths against the caller's original CWD.
 	actionCtx = provider.WithWorkingDirectory(actionCtx, originalCwd)
 
-	// State lifecycle: load persisted state before resolver execution so that
-	// the state provider can serve previously saved values.
+	// State lifecycle & interactive parameter prompting:
+	// Collect missing state-load parameters (or all parameters when no state
+	// load block is configured) BEFORE LoadTwoPhase, and rebuild state/seeds if
+	// a post-load interactive form edits parameters.
 	allResolvers := sol.Spec.ResolversToSlice()
+	var lookup resolver.DescriptorLookup
+	if reg != nil {
+		lookup = reg.DescriptorLookup()
+	}
+	scopeResolvers := func(cfg *state.Config) []*resolver.Resolver {
+		if len(names) > 0 && !o.ResolveAll {
+			skipValidation := validationPolicy == settings.ValidationIgnore || o.SkipTransform
+			return execute.ResolversForWorkflow(sol, workflow, cfg, lookup, execute.WithSkipValidationDeps(skipValidation))
+		}
+		return allResolvers
+	}
+
 	var stateMgr *state.Manager
 	var stateData *state.Data
 	var stateSeed map[string]*resolver.ExecutionResult
 	var effectiveStateCfg *state.Config
+	var lastStateLoad *state.LoadResult
+	baseCtx := ctx
+	baseActionCtx := actionCtx
+
 	stateCfg, stateCfgErr := o.resolveStateConfig(ctx, sol)
 	if stateCfgErr != nil {
 		return o.exitWithCode(ctx, stateCfgErr, exitcode.InvalidInput)
 	}
-	if o.NoState {
-		warnStateSkipped(ctx, sol)
-	} else if stateCfg != nil {
+
+	loadState := func(loadParams map[string]any) error {
+		ctx = baseCtx
+		actionCtx = baseActionCtx
+		stateData = nil
+		stateSeed = nil
+		effectiveStateCfg = nil
+		lastStateLoad = nil
+		params = maps.Clone(loadParams)
+
 		stateMgr = state.NewManager(stateCfg, reg, state.RuntimeProvenanceFromContext(ctx), o.stateManagerOptions(originalCwd)...)
-		cmdInfo := buildCommandInfo("run action", params)
-		loadResult, loadErr := stateMgr.LoadTwoPhase(ctx, params, cmdInfo, o.buildStateTwoPhaseInput(sol, params, reg))
+		cmdInfo := buildCommandInfo("run action", loadParams)
+		loadResult, loadErr := stateMgr.LoadTwoPhase(ctx, loadParams, cmdInfo, o.buildStateTwoPhaseInput(sol, loadParams, reg))
 		if loadErr != nil {
 			return o.handleStateLoadError(ctx, loadErr)
 		}
@@ -577,36 +605,119 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 			return err
 		}
 		stateSeed = loadResult.Seed
+		lastStateLoad = loadResult.LoadResult
 		if !loadResult.Skipped {
 			effectiveStateCfg = stateCfg
 			ctx = loadResult.Ctx
 			actionCtx = state.WithState(actionCtx, loadResult.Data)
 			stateData = loadResult.Data
 			params = loadResult.MergedParams
+		}
+		return nil
+	}
+
+	cliInputParams := maps.Clone(params)
+	promptedBeforeState := false
+	if o.NoState {
+		warnStateSkipped(ctx, sol)
+	} else if stateCfg != nil {
+		missingLoad := inspect.MissingStateLoadParams(ctx, sol, stateCfg, allResolvers, lookup, params)
+		switch {
+		case stateCfg.Load != nil && len(missingLoad) > 0:
+			phaseA := execute.StatePhaseAResolvers(sol, stateCfg, allResolvers, lookup)
+			updatedParams, _, promptErr := o.promptMissingParams(ctx, sol, runParamPromptRequest{
+				subcommand:          "run action",
+				source:              sel.Source,
+				actionNames:         names,
+				dryRun:              o.DryRun,
+				resolveAll:          o.ResolveAll,
+				activeResolvers:     phaseA,
+				lookup:              lookup,
+				allRawParams:        allParams,
+				params:              params,
+				extraRequiredParams: missingLoad,
+				loadTimeOnly:        true,
+			})
+			if promptErr != nil {
+				return promptErr
+			}
+			params = updatedParams
+			cliInputParams = maps.Clone(params)
+		case stateCfg.Load == nil:
+			preResolvers := execute.UnionResolvers(scopeResolvers(stateCfg), execute.StatePhaseAResolvers(sol, stateCfg, allResolvers, lookup))
+			updatedParams, _, promptErr := o.promptMissingParams(ctx, sol, runParamPromptRequest{
+				subcommand:          "run action",
+				source:              sel.Source,
+				actionNames:         names,
+				dryRun:              o.DryRun,
+				resolveAll:          o.ResolveAll,
+				activeResolvers:     preResolvers,
+				lookup:              lookup,
+				allRawParams:        allParams,
+				params:              params,
+				extraRequiredParams: missingLoad,
+			})
+			if promptErr != nil {
+				return promptErr
+			}
+			params = updatedParams
+			cliInputParams = maps.Clone(params)
+			promptedBeforeState = true
+		}
+		if err := loadState(cliInputParams); err != nil {
+			return err
+		}
+	}
+
+	resolvers := scopeResolvers(effectiveStateCfg)
+
+	if !promptedBeforeState {
+		for pass := 0; pass < 2; pass++ {
+			preFormParams := maps.Clone(params)
+			updatedParams, formRan, promptErr := o.promptMissingParams(ctx, sol, runParamPromptRequest{
+				subcommand:      "run action",
+				source:          sel.Source,
+				actionNames:     names,
+				dryRun:          o.DryRun,
+				resolveAll:      o.ResolveAll,
+				activeResolvers: resolvers,
+				lookup:          lookup,
+				allRawParams:    allParams,
+				params:          params,
+				missingOnly:     pass > 0,
+			})
+			if promptErr != nil {
+				return promptErr
+			}
+			params = updatedParams
+			if !formRan || o.NoState || stateCfg == nil || reflect.DeepEqual(preFormParams, params) {
+				break
+			}
+			cliInputParams = formschema.ApplyFormParamDiff(cliInputParams, preFormParams, params)
+			if err := loadState(cliInputParams); err != nil {
+				return err
+			}
+			resolvers = scopeResolvers(effectiveStateCfg)
+		}
+	}
+
+	if lastStateLoad != nil {
+		if stateData != nil {
 			warnSolutionMismatch(ctx, stateData, sol)
 		}
-		reportStateLoaded(ctx, loadResult.LoadResult)
+		reportStateLoaded(ctx, lastStateLoad)
+	}
+
+	if len(names) > 0 && !o.ResolveAll {
+		lgr.V(1).Info("resolver execution scoped to selected actions",
+			"targets", names,
+			"selectedResolvers", len(resolvers),
+			"totalResolvers", len(allResolvers))
 	}
 
 	fpCacheFile := o.fingerprintCachePath(ctx, stateCfg, workflow, originalCwd)
 	if fpCacheFile != "" && stateData == nil {
 		stateData = fingerprint.LoadCacheReadOnly(fpCacheFile)
-	}
-
-	// Scope resolver execution to the selected actions when explicit action
-	// targets remain after source selection (sel.Args) and --resolve-all is not set.
-	resolvers := allResolvers
-	if len(names) > 0 && !o.ResolveAll {
-		var lookup resolver.DescriptorLookup
-		if reg != nil {
-			lookup = reg.DescriptorLookup()
-		}
-		skipValidation := validationPolicy == settings.ValidationIgnore || o.SkipTransform
-		resolvers = execute.ResolversForWorkflow(sol, workflow, effectiveStateCfg, lookup, execute.WithSkipValidationDeps(skipValidation))
-		lgr.V(1).Info("resolver execution scoped to selected actions",
-			"targets", names,
-			"selectedResolvers", len(resolvers),
-			"totalResolvers", len(allResolvers))
 	}
 
 	// Dry run — execute resolvers with ctx (solution-dir aware, no working-dir

@@ -330,3 +330,30 @@ func shouldRouteHumanToStderr(execCmd *cobra.Command) bool {
 		return false
 	}
 }
+
+// nonInteractiveStdoutFormat returns the active stdout output format when it
+// represents structured or non-interactive output that must suppress prompts.
+// Commands writing formatted content to --output-file or --snapshot retain
+// interactive prompt eligibility on stdout.
+func nonInteractiveStdoutFormat(execCmd *cobra.Command) string {
+	if execCmd == nil {
+		return ""
+	}
+	if f := execCmd.Flag("output-file"); f != nil && f.Value.String() != "" {
+		return ""
+	}
+	if f := execCmd.Flag("snapshot"); f != nil && f.Value.String() == "true" {
+		return ""
+	}
+	outFlag := execCmd.Flag("output")
+	if outFlag == nil {
+		return ""
+	}
+	fmtVal := strings.ToLower(strings.TrimSpace(outFlag.Value.String()))
+	switch fmtVal {
+	case "json", "yaml", "yml", "csv", "toml", "quiet", "text", "tree", "test", "mermaid", "raw":
+		return fmtVal
+	default:
+		return ""
+	}
+}

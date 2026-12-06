@@ -635,6 +635,8 @@ Run `scafctl options` to list all global flags inherited by every command:
 
 ### Common Per-Command Flag Conventions
 
+- **`--no-input` (global)**: Disables all interactive prompts, pickers, and forms across the entire CLI (can also be set via `<ENV_PREFIX>_NO_INPUT=1`). Interactive prompts are also automatically suppressed in CI, non-TTY streams, `--quiet`, piped stdin (`-f -` / `-r @-`), and structured output (`-o json|yaml|quiet|text|tree`).
+- **`-y` / `--yes`**: Skips destructive confirmation prompts on commands such as `auth logout --all`, `catalog logout --all`, `kube logout --all`, `secrets delete`, and `secrets rotate`.
 - **`-o` / `--output` (format) vs. `--output-file` (path)**: Across all commands, `-o` / `--output` is reserved exclusively for selecting the **data format** (`auto`, `table`, `json`, `yaml`, `quiet`, etc.) while `--output-file` (no `-o` shorthand) writes output to a **file path** instead of stdout (`render`, `render solution`, `new solution`, `catalog save`, `secrets export`, `get openapi`, `get schema`).
 - **`-f` / `--file` vs. `--force` vs. `-y` / `--yes`**: `-f` is reserved exclusively for `--file` across all commands; `-y` / `--yes` skips interactive confirmation prompts on destructive commands (`--quiet` never auto-confirms); and long-only `--force` (`--force-refresh`) is reserved strictly for overriding safety locks or overwriting existing targets.
 - **`-i` / `--interactive` and `-e` / `-w` filtering**: `kvx`-backed commands support `-i` for interactive TUI browsing, `-e` / `--expression` for CEL projection over `_`, and `-w` / `--where` for per-item boolean filtering.
@@ -725,6 +727,8 @@ scafctl secrets list
 scafctl secrets list -w 'has(_.tags) && _.tags["env"] == "prod"'
 scafctl secrets list --all
 scafctl secrets get my-api-key
+scafctl secrets set my-api-key # prompts with masked input on a TTY
+scafctl secrets set -i # interactive form for name, masked value, description, tags
 echo -n "secret-value" | scafctl secrets set my-api-key --description "Production API key" --tag env=prod
 scafctl secrets set my-api-key --value="secret-value" --overwrite
 scafctl secrets set my-api-key --description "Updated description"
@@ -735,8 +739,9 @@ scafctl secrets delete my-api-key
 scafctl secrets export --output-file secrets.enc --encrypt
 scafctl secrets export --output-file secrets.json -o json --encrypt
 
-# Import secrets from a positional file path (format auto-detected)
+# Import secrets from a positional file path (format auto-detected; --password-stdin for CI)
 scafctl secrets import secrets.enc
+printf '%s\n' "$EXPORT_PASSWORD" | scafctl secrets import secrets.enc --password-stdin
 scafctl secrets import secrets.enc --dry-run
 
 # Rotate the master encryption key
@@ -899,9 +904,12 @@ scafctl eval refs --template '{{ ._.config.host }}:{{ ._.config.port }}'
 
 ## Creating New Solutions (`new solution`)
 
-Scaffold a new solution YAML from built-in templates (`-d`/`--description` is required; output defaults to stdout unless `--output-file` is given):
+Scaffold a new solution YAML from built-in templates (`-d`/`--description` is required unless `-i`/`--interactive` is used; output defaults to stdout unless `--output-file` is given):
 
 ~~~bash
+# Launch the interactive scaffold wizard with live YAML preview (Alt+D)
+scafctl new solution -i
+
 # Scaffold using positional name and write to a file
 scafctl new solution my-solution -d "My new solution" --output-file my-solution.yaml
 

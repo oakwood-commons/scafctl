@@ -25,6 +25,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	skvx "github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 )
 
@@ -1404,5 +1405,68 @@ func TestRunLogin_NonInteractiveFlowsBypassInteractiveTUIOnTTY(t *testing.T) {
 		require.NotNil(t, res)
 		assert.True(t, tuiEntered, "FlowInteractive on a TTY must enter runInteractiveTUI")
 		assert.True(t, pasteBackInjected, "FlowInteractive on a TTY must wire PasteBackFunc")
+	})
+
+	t.Run("no_input_blocks_interactive_TUI_and_paste_back_on_TTY", func(t *testing.T) {
+		tuiEntered := false
+		runStatusScreen = func(_ any, _ tui.Config, _ ...tea.ProgramOption) error {
+			tuiEntered = true
+			return errors.New("unexpected interactive status TUI invocation under --no-input")
+		}
+
+		pasteBackInjected := false
+		handler := &mockHandler{
+			name:        "gcp",
+			displayName: "Google Cloud Platform",
+			loginFunc: func(ctx context.Context, opts auth.LoginOptions) (*auth.Result, error) {
+				if auth.PasteBackFromContext(ctx) != nil {
+					pasteBackInjected = true
+				}
+				if opts.DeviceCodeCallback != nil {
+					opts.DeviceCodeCallback("", "https://accounts.example.com/o/oauth2/auth", "")
+				}
+				return &auth.Result{Claims: &auth.Claims{Email: "noinput@example.com"}}, nil
+			},
+		}
+
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		cliParams := settings.NewCliParams()
+		cliParams.NoInput = true
+		w := writer.New(ioStreams, cliParams)
+
+		res, err := RunLogin(settings.IntoContext(context.Background(), cliParams), w, "mycli", handler, auth.LoginOptions{Flow: auth.FlowInteractive})
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		assert.False(t, tuiEntered, "--no-input must not enter runInteractiveTUI")
+		assert.False(t, pasteBackInjected, "--no-input must not install PasteBackFunc")
+		assert.False(t, canReadPlainPaste(settings.IntoContext(context.Background(), cliParams), w, ioStreams), "--no-input must block plain paste-back")
+	})
+
+	t.Run("structured_output_format_blocks_interactive_TUI_on_TTY", func(t *testing.T) {
+		tuiEntered := false
+		runStatusScreen = func(_ any, _ tui.Config, _ ...tea.ProgramOption) error {
+			tuiEntered = true
+			return errors.New("unexpected interactive status TUI invocation under structured output")
+		}
+
+		pasteBackInjected := false
+		handler := &mockHandler{
+			name:        "gcp",
+			displayName: "Google Cloud Platform",
+			loginFunc: func(ctx context.Context, _ auth.LoginOptions) (*auth.Result, error) {
+				if auth.PasteBackFromContext(ctx) != nil {
+					pasteBackInjected = true
+				}
+				return &auth.Result{Claims: &auth.Claims{Email: "json@example.com"}}, nil
+			},
+		}
+
+		w := newTestWriter(t)
+		ctx := skvx.WithPromptOutputFormat(context.Background(), skvx.OutputFormatJSON)
+		res, err := RunLogin(ctx, w, "mycli", handler, auth.LoginOptions{Flow: auth.FlowInteractive})
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		assert.False(t, tuiEntered, "-o json must not enter runInteractiveTUI")
+		assert.False(t, pasteBackInjected, "-o json must not install PasteBackFunc")
 	})
 }
