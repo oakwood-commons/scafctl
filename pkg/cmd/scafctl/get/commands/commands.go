@@ -236,8 +236,8 @@ func runCommands(cmd *cobra.Command, args []string, opts *Options, appName strin
 		return kvxOpts.Write(maps)
 	}
 
-	// Full data for structured formats, tree, expression, and interactive TUI; flat summary for table/list/text
-	if kvx.IsStructuredFormat(kvxOpts.Format) || kvxOpts.Format == kvx.OutputFormatTree || opts.Interactive || opts.Expression != "" {
+	// Full data for structured formats, diagram formats, expression, and interactive TUI; flat summary for table/list/text
+	if kvx.IsStructuredFormat(kvxOpts.Format) || kvx.IsDiagramFormat(kvxOpts.Format) || opts.Interactive || opts.Expression != "" {
 		return kvxOpts.Write(commands)
 	}
 

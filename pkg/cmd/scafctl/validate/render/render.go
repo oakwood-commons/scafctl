@@ -74,7 +74,7 @@ func Result(
 
 	var outputData any = &renderTarget
 	if !kvx.IsStructuredFormat(kvxOpts.Format) &&
-		kvxOpts.Format != kvx.OutputFormatTree &&
+		!kvx.IsDiagramFormat(kvxOpts.Format) &&
 		kvxOpts.Format != kvx.OutputFormatTest &&
 		outputFlags.Expression == "" {
 		if len(renderTarget.Findings) == 0 && !outputFlags.Interactive && outputFlags.Where == "" && !outputFlags.FormatExplicit {
@@ -146,7 +146,7 @@ func BatchResult(
 
 	var outputData any = &renderBatch
 	if !kvx.IsStructuredFormat(kvxOpts.Format) &&
-		kvxOpts.Format != kvx.OutputFormatTree &&
+		!kvx.IsDiagramFormat(kvxOpts.Format) &&
 		kvxOpts.Format != kvx.OutputFormatTest &&
 		outputFlags.Expression == "" {
 		w := writer.FromContext(ctx)

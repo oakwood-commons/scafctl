@@ -503,7 +503,7 @@ func writeIndexList(artifacts []catalog.DiscoveredArtifact, outputOpts *kvx.Outp
 		}
 		return renderOpts.Write(maps)
 	}
-	if kvx.IsStructuredFormat(renderOpts.Format) || renderOpts.Format == kvx.OutputFormatTree || renderOpts.Interactive || renderOpts.Expression != "" {
+	if kvx.IsStructuredFormat(renderOpts.Format) || kvx.IsDiagramFormat(renderOpts.Format) || renderOpts.Interactive || renderOpts.Expression != "" {
 		return renderOpts.Write(artifacts)
 	}
 

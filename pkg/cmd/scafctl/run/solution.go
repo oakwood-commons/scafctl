@@ -26,6 +26,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/fingerprint"
 	"github.com/oakwood-commons/scafctl/pkg/flags"
+	"github.com/oakwood-commons/scafctl/pkg/graphview"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/fileprovider"
@@ -201,6 +202,7 @@ EXECUTION ORDER:
 OUTPUT FORMATS:
   table    Bordered table view (default when terminal)
   tree     ASCII tree structure
+  graph    Phased execution DAG diagram (combine with -i for interactive TUI)
   json     JSON output (for piping/scripting)
   yaml     YAML output (for piping/scripting)
   quiet    Suppress output (exit code only)
@@ -1119,8 +1121,19 @@ func (o *SolutionOptions) writeDryRunOutput(ctx context.Context, report *dryrun.
 	var target any = report
 	var extraOpts []kvx.OutputOption
 	if format == kvx.OutputFormatGraph {
-		if len(report.ActionPlan) == 0 && !o.Interactive && o.Expression == "" && o.Where == "" && w != nil {
-			w.PlainStderr("No workflow actions defined.")
+		if report != nil && len(report.Warnings) > 0 {
+			for _, wn := range report.Warnings {
+				if w != nil {
+					w.Warning(wn)
+				} else if o.IOStreams != nil && o.IOStreams.ErrOut != nil {
+					fmt.Fprintf(o.IOStreams.ErrOut, "Warning: %s\n", wn)
+				}
+			}
+		}
+		if report != nil && len(report.ActionPlan) == 0 && !o.Interactive && o.Expression == "" && o.Where == "" && w != nil {
+			if len(report.Warnings) == 0 {
+				w.PlainStderr("No workflow actions defined.")
+			}
 			return nil
 		}
 		target = dryrun.BuildGraphView(report)
@@ -1346,10 +1359,13 @@ func (o *SolutionOptions) isHumanActionOutput() bool {
 }
 
 func (o *SolutionOptions) shouldRenderActionFailureOutput() bool {
-	if o.isQuietActionOutput() || o.isStructuredOutput() || o.Interactive {
+	if o.isQuietActionOutput() || o.isStructuredOutput() {
 		return false
 	}
 	trimmed := strings.TrimSpace(o.Output)
+	if o.Interactive && !strings.EqualFold(trimmed, string(kvx.OutputFormatGraph)) {
+		return false
+	}
 	if trimmed == "" {
 		return true
 	}
@@ -1423,7 +1439,12 @@ func (o *SolutionOptions) writeActionOutput(ctx context.Context, result *action.
 			return o.writeActionOutputStructured(ctx, result, executionData, "yaml")
 		}
 		return o.writeKvxData(ctx, o.buildStructuredActionOutput(ctx, result, executionData), format)
-	case kvx.OutputFormatAuto, kvx.OutputFormatTable, kvx.OutputFormatList, kvx.OutputFormatCard, kvx.OutputFormatText, kvx.OutputFormatTree, kvx.OutputFormatGraph, kvx.OutputFormatMermaid, kvx.OutputFormatCSV, kvx.OutputFormatTOML:
+	case kvx.OutputFormatGraph:
+		view := graphview.FromActionExecution(result.Graph, result, func(s string) string {
+			return o.redactDisplayString(ctx, s)
+		})
+		return o.writeKvxGraphView(ctx, view)
+	case kvx.OutputFormatAuto, kvx.OutputFormatTable, kvx.OutputFormatList, kvx.OutputFormatCard, kvx.OutputFormatText, kvx.OutputFormatTree, kvx.OutputFormatMermaid, kvx.OutputFormatCSV, kvx.OutputFormatTOML:
 		return o.writeKvxData(ctx, o.buildStructuredActionOutput(ctx, result, executionData), format)
 	default:
 		return fmt.Errorf("unsupported output format: %s", o.Output)
@@ -1657,6 +1678,44 @@ func (o *SolutionOptions) writeKvxData(ctx context.Context, data any, format kvx
 // writeTreeData renders structured data as an ASCII tree through kvx.
 func (o *SolutionOptions) writeTreeData(ctx context.Context, data any) error {
 	return o.writeKvxData(ctx, data, kvx.OutputFormatTree)
+}
+
+// writeKvxGraphView renders a graphview.View via kvx FormatGraph with the
+// shared x-kvx-graph display schema, pre-filtering nodes when --where is set.
+func (o *SolutionOptions) writeKvxGraphView(ctx context.Context, view *graphview.View) error {
+	w := writer.FromContext(ctx)
+	if w != nil && w.IsQuiet() {
+		return nil
+	}
+	filtered, err := graphview.FilterWhere(view, o.Where)
+	if err != nil {
+		return err
+	}
+	ioStreams := o.IOStreams
+	if ioStreams == nil && w != nil {
+		ioStreams = w.IOStreams()
+	}
+	if ioStreams == nil || ioStreams.Out == nil {
+		return nil
+	}
+	noColor := (o.CliParams != nil && o.CliParams.NoColor) || (w != nil && w.NoColor())
+	binName := o.effectiveBinaryName(ctx)
+	appName := o.AppName
+	if appName == "" {
+		appName = binName + " run solution"
+	}
+	flagsCopy := o.KvxOutputFlags
+	flagsCopy.Where = ""
+	kvxOpts := cmdflags.ToKvxOutputOptions(
+		&flagsCopy,
+		kvx.WithIOStreams(ioStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputFormat(kvx.OutputFormatGraph),
+		kvx.WithOutputNoColor(noColor),
+		kvx.WithOutputAppName(appName),
+		kvx.WithOutputDisplaySchemaJSON(graphview.SchemaJSON()),
+	)
+	return kvxOpts.Write(filtered)
 }
 
 // writeStructuredData marshals a structured map to JSON or YAML and writes it to

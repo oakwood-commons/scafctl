@@ -518,32 +518,20 @@ The resolved values are still printed and diagnostics still appear on stderr, bu
 
 The `--graph` flag renders the resolver dependency graph **without executing any providers**. This is useful for understanding the structure and execution order of your resolvers.
 
-### ASCII Graph (default)
+### Terminal DAG (default)
 
 ```shell
+# Static dependency graph (does not execute providers)
 scafctl run resolver --graph -f dep-demo.yaml
+
+# Interactive DAG browser (requires terminal)
+scafctl run resolver --graph -i -f dep-demo.yaml
+
+# Execute resolvers and render results as a phased execution DAG with status and duration
+scafctl run resolver -o graph -f dep-demo.yaml
 ```
 
-Output:
-
-```
-Resolver Dependency Graph:
-
-Phase 1:
-  - unrelated
-  - base_url
-
-Phase 2:
-  - endpoint
-    depends on:
-      * base_url
-
-Statistics:
-  Total Resolvers: 3
-  Total Phases: 2
-  Max Parallelism: 2
-  Avg Dependencies: 0.33
-```
+The default `--graph` output renders a phased terminal DAG via kvx showing execution phases, types, critical-path markers, and dependency chips (`[<- dep]`). Pass `--graph-format=dot|mermaid|json` for external diagram pipelines.
 
 ### Graphviz DOT Format
 

@@ -163,6 +163,7 @@ ACTION SELECTION:
 OUTPUT FORMATS:
   table    Bordered table view (default when terminal)
   tree     ASCII tree structure
+  graph    Phased execution DAG diagram (combine with -i for interactive TUI)
   json     JSON output (for piping/scripting)
   yaml     YAML output (for piping/scripting)
   quiet    Suppress output (exit code only)

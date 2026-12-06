@@ -259,7 +259,7 @@ func (o *Options) buildListPayload(funcs gotmpl.ExtFunctionList, format kvx.Outp
 		return output
 	}
 
-	if kvx.IsStructuredFormat(format) || format == kvx.OutputFormatTree || o.Expression != "" {
+	if kvx.IsStructuredFormat(format) || kvx.IsDiagramFormat(format) || o.Expression != "" {
 		return gotmpldetail.BuildFunctionList(funcs)
 	}
 

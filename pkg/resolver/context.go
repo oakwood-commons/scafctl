@@ -62,6 +62,7 @@ type ExecutionResult struct {
 	PhaseMetrics      []PhaseMetrics    `json:"phaseMetrics" yaml:"phaseMetrics" doc:"Per-phase timing" maxItems:"3"`
 	ProviderCallCount int               `json:"providerCallCount" yaml:"providerCallCount" doc:"Number of provider calls made" example:"2"`
 	ValueSizeBytes    int64             `json:"valueSizeBytes" yaml:"valueSizeBytes" doc:"Size of the value in bytes" example:"1024"`
+	DependsOn         []string          `json:"dependsOn,omitempty" yaml:"dependsOn,omitempty" doc:"Effective resolver dependencies" maxItems:"1000"`
 	DependencyCount   int               `json:"dependencyCount" yaml:"dependencyCount" doc:"Number of dependencies" example:"3"`
 	FailedAttempts    []ProviderAttempt `json:"failedAttempts,omitempty" yaml:"failedAttempts,omitempty" doc:"Failed provider attempts (for debugging)" maxItems:"10"`
 	CredentialBacked  bool              `json:"credentialBacked,omitempty" yaml:"credentialBacked,omitempty" doc:"Whether execution resolved or derived from a tracked credential"`

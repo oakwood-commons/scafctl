@@ -88,6 +88,7 @@ func TestIsKvxFormat(t *testing.T) {
 		{OutputFormatTable, true},
 		{OutputFormatList, true},
 		{OutputFormatTree, true},
+		{OutputFormatGraph, true},
 		{"", true},
 		{OutputFormatJSON, false},
 		{OutputFormatYAML, false},
@@ -137,6 +138,7 @@ func TestParseOutputFormat(t *testing.T) {
 		{"test", OutputFormatTest, true},
 		{"tree", OutputFormatTree, true},
 		{"mermaid", OutputFormatMermaid, true},
+		{"graph", OutputFormatGraph, true},
 		{"invalid", "", false},
 		{"JSON", "", false},
 	}

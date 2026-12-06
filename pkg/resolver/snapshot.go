@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"sort"
 	"time"
 
 	"github.com/oakwood-commons/scafctl/pkg/redact"
@@ -53,6 +54,7 @@ type SnapshotResolver struct {
 	Value          any                     `json:"value" yaml:"value" doc:"Resolved value (or <redacted> if sensitive)"`
 	Status         string                  `json:"status" yaml:"status" doc:"Execution status (success, failed, skipped)" maxLength:"32" example:"success"`
 	Phase          int                     `json:"phase" yaml:"phase" doc:"Execution phase number" maximum:"100" example:"1"`
+	DependsOn      []string                `json:"dependsOn,omitempty" yaml:"dependsOn,omitempty" doc:"Effective resolver dependencies" maxItems:"1000"`
 	Duration       string                  `json:"duration" yaml:"duration" doc:"Execution duration" maxLength:"32" example:"250ms"`
 	ProviderCalls  int                     `json:"providerCalls" yaml:"providerCalls" doc:"Number of provider calls made" maximum:"1000" example:"3"`
 	ValueSizeBytes int64                   `json:"valueSizeBytes,omitempty" yaml:"valueSizeBytes,omitempty" doc:"Size of value in bytes" maximum:"1073741824" example:"1024"`
@@ -137,6 +139,24 @@ func CaptureSnapshot(
 			Phase:         result.Phase,
 			Duration:      format.Duration(result.TotalDuration),
 			ProviderCalls: result.ProviderCallCount,
+		}
+		if len(result.DependsOn) > 0 {
+			seen := make(map[string]struct{}, len(result.DependsOn))
+			deps := make([]string, 0, len(result.DependsOn))
+			for _, dep := range result.DependsOn {
+				if dep == "" {
+					continue
+				}
+				if _, ok := seen[dep]; ok {
+					continue
+				}
+				seen[dep] = struct{}{}
+				deps = append(deps, dep)
+			}
+			sort.Strings(deps)
+			if len(deps) > 0 {
+				sr.DependsOn = deps
+			}
 		}
 
 		// Unconditionally mask credential-backed entries and scrub any tracked

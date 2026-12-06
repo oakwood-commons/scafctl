@@ -283,7 +283,7 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 			noColor := cliParams != nil && cliParams.NoColor
 			format := kvx.OutputFormat(outputFlags.Output)
 			useUnified := kvx.IsStructuredFormat(format) ||
-				format == kvx.OutputFormatTree ||
+				kvx.IsDiagramFormat(format) ||
 				format == kvx.OutputFormatQuiet ||
 				outputFlags.Interactive ||
 				outputFlags.Expression != "" ||

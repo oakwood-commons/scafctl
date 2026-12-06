@@ -847,7 +847,7 @@ func (o *ProviderOptions) configureExecutionContext(ctx context.Context, capabil
 		providerOut := o.IOStreams.Out
 		providerErr := o.IOStreams.ErrOut
 		switch strings.ToLower(strings.TrimSpace(o.Output)) {
-		case "json", "yaml", "csv", "toml", "mermaid", "tree":
+		case "json", "yaml", "csv", "toml", "mermaid", "tree", "graph":
 			providerOut = o.IOStreams.ErrOut
 		case "quiet":
 			providerOut = io.Discard

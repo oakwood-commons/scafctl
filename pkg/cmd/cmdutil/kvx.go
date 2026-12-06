@@ -76,7 +76,7 @@ func StripFormatFixedTokens(text string) string {
 // should route its output through kvx rather than its human plain-text formatter.
 // It returns false on default -o auto (including explicit -o auto when neither
 // -i, -e, nor -w is set) and true when any non-auto format (-o json|yaml|table|
-// list|tree|mermaid|text|csv|toml|quiet|test) or -i/-e/-w is requested.
+// list|card|tree|mermaid|graph|text|csv|toml|quiet|test) or -i/-e/-w is requested.
 func ShouldUseKvx(opts *kvx.OutputOptions) bool {
 	if opts == nil {
 		return false

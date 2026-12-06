@@ -473,6 +473,97 @@ func TestSolutionOptions_writeDryRunOutput_Quiet(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestSolutionOptions_writeDryRunOutput_GraphEmitsWarningsOnStderr(t *testing.T) {
+	t.Parallel()
+
+	t.Run("non-interactive empty plan surfaces planning warnings on stderr", func(t *testing.T) {
+		t.Parallel()
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		w := writer.New(streams, cliParams)
+		ctx := writer.WithWriter(context.Background(), w)
+
+		opts := &SolutionOptions{
+			IOStreams: streams,
+			CliParams: cliParams,
+		}
+		opts.Output = "graph"
+
+		report := &dryrun.Report{
+			Solution:    "broken-plan",
+			HasWorkflow: true,
+			Warnings: []string{
+				"failed to build action graph: cyclic dependency detected",
+				"failed to materialize inputs for deploy: missing key",
+			},
+		}
+
+		require.NoError(t, opts.writeDryRunOutput(ctx, report))
+		assert.Contains(t, stderr.String(), "failed to build action graph: cyclic dependency detected")
+		assert.Contains(t, stderr.String(), "failed to materialize inputs for deploy: missing key")
+		assert.NotContains(t, stdout.String(), "cyclic dependency detected")
+	})
+
+	t.Run("quiet suppresses dry-run graph warnings", func(t *testing.T) {
+		t.Parallel()
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.IsQuiet = true
+		cliParams.NoColor = true
+		w := writer.New(streams, cliParams)
+		ctx := writer.WithWriter(context.Background(), w)
+
+		opts := &SolutionOptions{
+			IOStreams: streams,
+			CliParams: cliParams,
+		}
+		opts.Output = "graph"
+
+		report := &dryrun.Report{
+			Solution: "broken-plan",
+			Warnings: []string{"failed to build action graph: cyclic dependency detected"},
+		}
+
+		require.NoError(t, opts.writeDryRunOutput(ctx, report))
+		assert.Empty(t, stdout.String())
+		assert.Empty(t, stderr.String())
+	})
+
+	t.Run("interactive graph emits planning warnings on stderr before TUI", func(t *testing.T) {
+		t.Parallel()
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{In: io.NopCloser(strings.NewReader("q")), Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		w := writer.New(streams, cliParams)
+		ctx := writer.WithWriter(context.Background(), w)
+
+		opts := &SolutionOptions{
+			IOStreams: streams,
+			CliParams: cliParams,
+		}
+		opts.Output = "graph"
+		opts.Interactive = true
+
+		report := &dryrun.Report{
+			Solution: "broken-plan",
+			Warnings: []string{"failed to build action graph: cyclic dependency detected"},
+		}
+
+		err := opts.writeDryRunOutput(ctx, report)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "interactive mode requires a terminal")
+		assert.Contains(t, stderr.String(), "failed to build action graph: cyclic dependency detected")
+		assert.NotContains(t, stdout.String(), "cyclic dependency detected")
+	})
+}
+
 func TestSolutionOptions_writeDryRunTable(t *testing.T) {
 	t.Parallel()
 

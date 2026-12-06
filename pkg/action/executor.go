@@ -323,6 +323,10 @@ type ExecutionResult struct {
 
 	// SkippedActions contains names of actions that were skipped
 	SkippedActions []string `json:"skippedActions,omitempty" yaml:"skippedActions,omitempty" doc:"Names of skipped actions"`
+
+	// Graph retains the expanded action dependency graph used for execution so
+	// downstream renderers (such as -o graph) preserve phase and edge topology.
+	Graph *Graph `json:"-" yaml:"-"`
 }
 
 // Duration returns the total execution duration.
@@ -424,6 +428,7 @@ func (e *Executor) Execute(ctx context.Context, w *Workflow) (*ExecutionResult, 
 		span.SetStatus(codes.Error, err.Error())
 		return result, fmt.Errorf("failed to build action graph: %w", err)
 	}
+	result.Graph = graph
 
 	// Execute main actions
 	mainErr := e.executePhases(ctx, graph, graph.ExecutionOrder, false)

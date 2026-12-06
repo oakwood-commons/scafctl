@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "x-kvx-detail": {
+    "titleField": "title",
+    "sections": [
+      {
+        "title": "Overview",
+        "layout": "table",
+        "fields": [
+          "solution",
+          "version",
+          "status",
+          "totalDuration",
+          "timestamp",
+          "engine",
+          "cli"
+        ]
+      },
+      {
+        "title": "Resolvers",
+        "layout": "table",
+        "fields": [
+          "totalResolvers",
+          "success",
+          "failed",
+          "skipped",
+          "phaseCount",
+          "parameterCount"
+        ]
+      },
+      {
+        "title": "Phases",
+        "layout": "table",
+        "columnOrder": [
+          "phase",
+          "duration",
+          "resolvers"
+        ],
+        "fields": [
+          "phases"
+        ]
+      },
+      {
+        "title": "Parameters",
+        "layout": "table",
+        "columnOrder": [
+          "key",
+          "value"
+        ],
+        "fields": [
+          "parameters"
+        ]
+      }
+    ]
+  },
+  "properties": {
+    "title": {
+      "type": "string",
+      "title": "Title"
+    },
+    "solution": {
+      "type": "string",
+      "title": "Solution"
+    },
+    "version": {
+      "type": "string",
+      "title": "Version"
+    },
+    "status": {
+      "type": "string",
+      "title": "Status",
+      "x-kvx-format": "status"
+    },
+    "totalDuration": {
+      "type": "string",
+      "title": "Total Duration",
+      "x-kvx-format": "duration"
+    },
+    "timestamp": {
+      "type": "string",
+      "title": "Timestamp"
+    },
+    "engine": {
+      "type": "string",
+      "title": "Engine"
+    },
+    "cli": {
+      "type": "string",
+      "title": "CLI"
+    },
+    "totalResolvers": {
+      "type": "integer",
+      "title": "Resolvers"
+    },
+    "success": {
+      "type": "integer",
+      "title": "Success"
+    },
+    "failed": {
+      "type": "integer",
+      "title": "Failed"
+    },
+    "skipped": {
+      "type": "integer",
+      "title": "Skipped"
+    },
+    "phaseCount": {
+      "type": "integer",
+      "title": "Phases"
+    },
+    "parameterCount": {
+      "type": "integer",
+      "title": "Parameters"
+    },
+    "phases": {
+      "type": "array",
+      "title": "Phases",
+      "items": {
+        "type": "object",
+        "properties": {
+          "phase": { "type": "integer", "title": "Phase" },
+          "duration": { "type": "string", "title": "Duration", "x-kvx-format": "duration" },
+          "resolvers": { "type": "integer", "title": "Resolvers" }
+        }
+      }
+    },
+    "parameters": {
+      "type": "array",
+      "title": "Parameters",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string", "title": "Key" },
+          "value": { "type": "string", "title": "Value" }
+        }
+      }
+    }
+  }
+}

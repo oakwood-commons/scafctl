@@ -23,6 +23,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/debugprovider"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -1643,7 +1644,8 @@ spec:
 		format   string
 		contains string
 	}{
-		{"ascii", "a"},
+		{"ascii", "Phase 1"},
+		{"graph", "Phase 2"},
 		{"dot", "digraph"},
 		{"mermaid", "graph"},
 	}
@@ -1712,6 +1714,182 @@ spec:
 		assert.Contains(t, graphData, "nodes")
 		assert.Contains(t, graphData, "edges")
 		assert.Contains(t, graphData, "stats")
+	})
+
+	t.Run("output format graph executes and renders phased DAG", func(t *testing.T) {
+		t.Parallel()
+		var stdout bytes.Buffer
+		streams := &terminal.IOStreams{In: nil, Out: &stdout, ErrOut: &bytes.Buffer{}}
+		cliParams := settings.NewCliParams()
+		cliParams.ExitOnError = false
+		cliParams.NoColor = true
+
+		opts := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				File:            solutionPath,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "graph"},
+				ResolverTimeout: 30 * time.Second,
+				PhaseTimeout:    5 * time.Minute,
+				registry:        testRegistry(),
+			},
+		}
+
+		ctx := logger.WithLogger(context.Background(), logger.Get(0))
+		require.NoError(t, opts.Run(ctx))
+		out := stdout.String()
+		assert.Contains(t, out, "Phase 1")
+		assert.Contains(t, out, "Phase 2")
+		assert.Contains(t, out, "a")
+		assert.Contains(t, out, "b")
+		assert.Contains(t, out, "[<- a]")
+	})
+
+	t.Run("graph interactive rejects dot format", func(t *testing.T) {
+		t.Parallel()
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{In: nil, Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.ExitOnError = false
+
+		opts := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				File:            solutionPath,
+				KvxOutputFlags:  flags.KvxOutputFlags{Interactive: true},
+				ResolverTimeout: 30 * time.Second,
+				PhaseTimeout:    5 * time.Minute,
+				registry:        testRegistry(),
+			},
+			Graph:       true,
+			GraphFormat: "dot",
+		}
+
+		ctx := logger.WithLogger(context.Background(), logger.Get(0))
+		err := opts.Run(ctx)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--interactive is not supported with --graph-format=dot")
+	})
+
+	t.Run("graph interactive requires terminal", func(t *testing.T) {
+		t.Parallel()
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{In: nil, Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.ExitOnError = false
+
+		opts := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				File:            solutionPath,
+				KvxOutputFlags:  flags.KvxOutputFlags{Interactive: true},
+				ResolverTimeout: 30 * time.Second,
+				PhaseTimeout:    5 * time.Minute,
+				registry:        testRegistry(),
+			},
+			Graph:       true,
+			GraphFormat: "ascii",
+		}
+
+		ctx := logger.WithLogger(context.Background(), logger.Get(0))
+		err := opts.Run(ctx)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "interactive mode requires a terminal")
+	})
+
+	t.Run("output format graph supports --where filtering", func(t *testing.T) {
+		t.Parallel()
+		var stdout bytes.Buffer
+		streams := &terminal.IOStreams{In: nil, Out: &stdout, ErrOut: &bytes.Buffer{}}
+		cliParams := settings.NewCliParams()
+		cliParams.ExitOnError = false
+		cliParams.NoColor = true
+
+		opts := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				File:            solutionPath,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "graph", Where: `_.id == "b"`},
+				ResolverTimeout: 30 * time.Second,
+				PhaseTimeout:    5 * time.Minute,
+				registry:        testRegistry(),
+			},
+		}
+
+		ctx := logger.WithLogger(context.Background(), logger.Get(0))
+		require.NoError(t, opts.Run(ctx))
+		out := stdout.String()
+		assert.Contains(t, out, "b")
+		assert.Contains(t, out, "[<- a]")
+	})
+
+	t.Run("output format graph redirects streaming provider stdout to stderr", func(t *testing.T) {
+		t.Parallel()
+		debugSolPath := filepath.Join(t.TempDir(), "debug-sol.yaml")
+		debugSol := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: debug-graph-test
+  version: 1.0.0
+spec:
+  resolvers:
+    msg:
+      type: any
+      resolve:
+        with:
+          - provider: debug
+            inputs:
+              expression: "'streamed-diagnostic-line'"
+              colorize: true
+`
+		require.NoError(t, os.WriteFile(debugSolPath, []byte(debugSol), 0o600))
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{In: nil, Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.ExitOnError = false
+		cliParams.NoColor = true
+
+		opts := &ResolverOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				File:            debugSolPath,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "graph"},
+				ResolverTimeout: 30 * time.Second,
+				PhaseTimeout:    5 * time.Minute,
+				registry:        testRegistry(debugprovider.NewDebugProvider()),
+			},
+		}
+
+		ctx := logger.WithLogger(context.Background(), logger.Get(0))
+		require.NoError(t, opts.Run(ctx))
+		assert.Contains(t, stdout.String(), "Phase 1")
+		assert.Contains(t, stdout.String(), "msg")
+		assert.NotContains(t, stdout.String(), "streamed-diagnostic-line", "provider stream must not contaminate graph stdout")
+		assert.NotContains(t, stdout.String(), "\x1b[", "piped graph stdout must not contain ANSI escapes")
+		assert.Contains(t, stderr.String(), "streamed-diagnostic-line")
+	})
+
+	t.Run("shouldRenderActionFailureOutput allows interactive graph failure inspection", func(t *testing.T) {
+		t.Parallel()
+		graphInteractive := &SolutionOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				KvxOutputFlags: flags.KvxOutputFlags{Output: "graph", Interactive: true},
+			},
+		}
+		assert.True(t, graphInteractive.shouldRenderActionFailureOutput())
+
+		tableInteractive := &SolutionOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				KvxOutputFlags: flags.KvxOutputFlags{Output: "table", Interactive: true},
+			},
+		}
+		assert.False(t, tableInteractive.shouldRenderActionFailureOutput())
 	})
 }
 

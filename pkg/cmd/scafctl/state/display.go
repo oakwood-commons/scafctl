@@ -62,7 +62,7 @@ func loadStateForDisplay(w *writer.Writer, path string) (*state.Data, error) {
 // summary headers never leak into non-human output or split CEL evaluation.
 func wantsStructuredOutput(f *flags.KvxOutputFlags, format kvx.OutputFormat) bool {
 	return f.Interactive || kvx.IsStructuredFormat(format) ||
-		format == kvx.OutputFormatTree || format == kvx.OutputFormatQuiet ||
+		kvx.IsDiagramFormat(format) || format == kvx.OutputFormatQuiet ||
 		f.Expression != "" || f.Where != ""
 }
 

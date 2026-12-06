@@ -530,7 +530,7 @@ func runListRemote(ctx context.Context, opts *ListOptions, kinds []catalog.Artif
 				w.PlainStderrf("To pull an artifact directly:")
 				w.PlainStderrf("  %s catalog pull <artifact> --catalog %s", bin, opts.Catalog)
 				if kvx.IsStructuredFormat(outputOpts.Format) || kvx.IsQuietFormat(outputOpts.Format) ||
-					outputOpts.Format == kvx.OutputFormatTree || outputOpts.Interactive ||
+					kvx.IsDiagramFormat(outputOpts.Format) || outputOpts.Interactive ||
 					outputOpts.Expression != "" || outputOpts.Where != "" || outputOpts.FormatExplicit {
 					return outputOpts.Write([]ArtifactListItem{})
 				}
@@ -670,7 +670,7 @@ func writeArtifactList(ctx context.Context, w *writer.Writer, artifacts []catalo
 		if degraded != nil {
 			renderDegradedSignal(ctx, w, degraded, structured, quiet, false /* non-fatal */)
 		}
-		if structured || quiet || outputOpts.Format == kvx.OutputFormatTree ||
+		if structured || quiet || kvx.IsDiagramFormat(outputOpts.Format) ||
 			outputOpts.Interactive || outputOpts.Expression != "" ||
 			outputOpts.Where != "" || outputOpts.FormatExplicit {
 			return outputOpts.Write([]ArtifactListItem{})

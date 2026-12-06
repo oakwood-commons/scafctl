@@ -224,7 +224,7 @@ func runTags(ctx context.Context, opts *TagsOptions, outputOpts *kvx.OutputOptio
 func writeTags(w *writer.Writer, outputOpts *kvx.OutputOptions, repoPath string, tags []catalog.TagInfo) error {
 	if len(tags) == 0 {
 		if kvx.IsStructuredFormat(outputOpts.Format) || kvx.IsQuietFormat(outputOpts.Format) ||
-			outputOpts.Format == kvx.OutputFormatTree || outputOpts.Format == kvx.OutputFormatTest ||
+			kvx.IsDiagramFormat(outputOpts.Format) || outputOpts.Format == kvx.OutputFormatTest ||
 			outputOpts.Interactive || outputOpts.Expression != "" ||
 			outputOpts.Where != "" || outputOpts.FormatExplicit {
 			return outputOpts.Write([]TagsListItem{})

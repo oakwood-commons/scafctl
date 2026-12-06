@@ -518,9 +518,10 @@ func renderGraph(root any, options *ViewerOptions) error {
 	if ds != nil {
 		graphCfg = ds.Graph
 	}
+	noColor := options.NoColor || (options.Out != nil && !IsTerminal(options.Out))
 	output := tui.RenderGraph(root, tui.GraphOptions{
 		Width:       options.Width,
-		NoColor:     options.NoColor,
+		NoColor:     noColor,
 		Config:      graphCfg,
 		ColumnHints: hints,
 	})
@@ -744,6 +745,10 @@ func renderMermaid(root any, options *ViewerOptions) error {
 
 // runInteractive launches the kvx TUI
 func runInteractive(root any, options *ViewerOptions) error {
+	return runInteractiveWithProgramOptions(root, options, nil)
+}
+
+func runInteractiveWithProgramOptions(root any, options *ViewerOptions, extraTeaOpts []tea.ProgramOption) error {
 	tuiLifecycleMu.Lock()
 	defer tuiLifecycleMu.Unlock()
 
@@ -752,14 +757,32 @@ func runInteractive(root any, options *ViewerOptions) error {
 		return err
 	}
 
-	teaOpts := make([]tea.ProgramOption, 0, len(options.ProgramOptions)+2)
+	teaOpts := make([]tea.ProgramOption, 0, len(options.ProgramOptions)+len(extraTeaOpts)+2)
 	if len(options.ProgramOptions) > 0 {
 		teaOpts = append(teaOpts, options.ProgramOptions...)
 	} else if options.In != nil && options.Out != nil {
 		teaOpts = append(teaOpts, tui.WithIO(options.In, options.Out)...)
 	}
+	teaOpts = append(teaOpts, extraTeaOpts...)
 
 	return tui.Run(root, cfg, teaOpts...)
+}
+
+// RunInteractiveWithProgramOptions launches the kvx interactive TUI with
+// explicit Bubble Tea program options (such as tea.WithWindowSize) while
+// holding tuiLifecycleMu to serialize upstream kvx global lifecycle state.
+func RunInteractiveWithProgramOptions(data any, teaOpts []tea.ProgramOption, opts ...Option) error {
+	options := DefaultViewerOptions()
+	for _, opt := range opts {
+		opt(options)
+	}
+
+	root, err := core.LoadObject(data)
+	if err != nil {
+		return fmt.Errorf("failed to load data: %w", err)
+	}
+
+	return runInteractiveWithProgramOptions(root, options, teaOpts)
 }
 
 // IsTerminal checks if the writer is a terminal (TTY).

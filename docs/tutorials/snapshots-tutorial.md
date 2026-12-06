@@ -164,7 +164,19 @@ Parameters:
 scafctl get snapshot snapshot.json --detail
 ```
 
-Shows each resolver's name, status, value, duration, and provider calls.
+Renders each resolver in a responsive kvx table showing status, phase, duration, provider calls, and errors (pass `--verbose` to include values and sizes, or `-i` to browse interactively).
+
+### Execution DAG View (`-o graph` / `-i`)
+
+```shell
+# Render recorded execution phases as a phased terminal DAG
+scafctl get snapshot snapshot.json -o graph
+
+# Browse phases interactively and drill into failed nodes (requires terminal)
+scafctl get snapshot snapshot.json -i
+```
+
+Filters such as `-w '_.status == "failed"'` can be combined with `-o graph` to focus post-mortem debugging on failing resolvers.
 
 ### JSON Output
 
