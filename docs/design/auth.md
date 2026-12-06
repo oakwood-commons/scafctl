@@ -649,7 +649,7 @@ scafctl supports user-defined OAuth2 auth handlers for any OAuth2-compliant serv
 
 ### Configuration
 
-Custom OAuth2 entries can be managed via `scafctl auth oauth2 add|remove|list` (supporting flag-based setup, `--client-secret-stdin` encrypted secret storage, and `--from-file` for nested `tokenExchange` / `dynamicClientRegistration` blocks) or written directly under `auth.customOAuth2[]` in `config.yaml`:
+Custom OAuth2 entries can be managed via `scafctl auth oauth2 add|remove|list` (supporting flag-based setup, `-i`/`--interactive` guided form setup, `--client-secret-stdin` encrypted secret storage, and `--from-file` for nested `tokenExchange` / `dynamicClientRegistration` blocks) or written directly under `auth.customOAuth2[]` in `config.yaml`:
 
 ```yaml
 auth:

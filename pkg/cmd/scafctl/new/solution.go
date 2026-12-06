@@ -5,6 +5,7 @@ package newcmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -99,6 +100,9 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 			  composition  - Solution composition
 
 			Examples:
+			  # Launch interactive scaffold wizard with live YAML preview (Alt+D)
+			  scafctl new solution -i
+
 			  # Create a basic solution using a positional name
 			  scafctl new solution my-deploy -d "Deploy to Kubernetes"
 
@@ -148,14 +152,12 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 	}
 
 	cCmd.Flags().StringVarP(&opts.Name, "name", "n", "", "Solution name (lowercase, hyphens, 3-60 chars)")
-	cCmd.Flags().StringVarP(&opts.Description, "description", "d", "", "Brief description of the solution (required)")
+	cCmd.Flags().StringVarP(&opts.Description, "description", "d", "", "Brief description of the solution (required unless using -i)")
 	cCmd.Flags().StringVar(&opts.Version, "version", "", "Semantic version (optional, for catalog publishing)")
 	cCmd.Flags().StringVar(&opts.Features, "features", "", "Comma-separated features: parameters,resolvers,actions,transforms,validation,tests,composition")
 	cCmd.Flags().StringVar(&opts.Providers, "providers", "", "Comma-separated provider examples to include")
 	cCmd.Flags().StringVar(&opts.OutputFile, "output-file", "", "Output file path (default: stdout)")
 	flags.AddKvxOutputFlagsToStruct(cCmd, &opts.KvxOutputFlags)
-
-	_ = cCmd.MarkFlagRequired("description")
 
 	return cCmd
 }
@@ -168,6 +170,24 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 	}
 
 	if err := flags.ValidateKvxOutputFormat(o.Output); err != nil {
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
+	if name, posName := strings.TrimSpace(o.Name), strings.TrimSpace(o.PositionalName); name != "" && posName != "" && name != posName {
+		err := fmt.Errorf("conflicting solution names: positional argument %q does not match --name %q", posName, name)
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
+	if o.Interactive {
+		if err := o.runInteractiveWizard(ctx); err != nil {
+			return err
+		}
+	}
+
+	if strings.TrimSpace(o.Description) == "" {
+		err := fmt.Errorf("required flag \"description\" not set (pass -d/--description or use -i/--interactive)")
 		w.Errorf("%v", err)
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
@@ -272,5 +292,123 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 	// Default -o auto without --output-file: emit raw generated solution YAML to stdout.
 	w.Plain(result.YAML)
 
+	return nil
+}
+
+func (o *SolutionOptions) runInteractiveWizard(ctx context.Context) error {
+	w := writer.FromContext(ctx)
+	parsedFmt, _ := kvx.ParseOutputFormat(o.Output)
+	gate := kvx.PromptGateOptions{
+		IOStreams:    o.IOStreams,
+		CliParams:    o.CliParams,
+		OutputFormat: parsedFmt,
+	}
+	if err := kvx.CheckPromptGate(ctx, gate); err != nil {
+		err = fmt.Errorf("-i/--interactive requires an interactive terminal: %w", err)
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
+	binaryName := settings.CliBinaryName
+	if o.CliParams != nil && o.CliParams.BinaryName != "" {
+		binaryName = o.CliParams.BinaryName
+	}
+
+	schemaJSON, err := scaffold.SolutionFormSchema(binaryName)
+	if err != nil {
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.GeneralError)
+	}
+
+	initialValues := make(map[string]any)
+	initialName := strings.TrimSpace(o.Name)
+	if initialName == "" {
+		initialName = strings.TrimSpace(o.PositionalName)
+	}
+	if initialName != "" {
+		initialValues["name"] = initialName
+	}
+	if strings.TrimSpace(o.Description) != "" {
+		initialValues["description"] = strings.TrimSpace(o.Description)
+	}
+	if strings.TrimSpace(o.Version) != "" {
+		initialValues["version"] = strings.TrimSpace(o.Version)
+	}
+	if strings.TrimSpace(o.Features) != "" {
+		var featList []string
+		for _, f := range strings.Split(o.Features, ",") {
+			if trimmed := strings.TrimSpace(f); trimmed != "" {
+				featList = append(featList, trimmed)
+			}
+		}
+		if len(featList) > 0 {
+			initialValues["features"] = featList
+		}
+	}
+	if strings.TrimSpace(o.Providers) != "" {
+		var provList []string
+		for _, p := range strings.Split(o.Providers, ",") {
+			if trimmed := strings.TrimSpace(p); trimmed != "" {
+				provList = append(provList, trimmed)
+			}
+		}
+		if len(provList) > 0 {
+			initialValues["providers"] = provList
+		}
+	}
+	if strings.TrimSpace(o.OutputFile) != "" {
+		initialValues["output-file"] = strings.TrimSpace(o.OutputFile)
+	}
+
+	res, err := kvx.RunPromptForm(ctx, kvx.FormRunOptions{
+		Gate:          gate,
+		AppName:       binaryName + " new solution",
+		InitialValues: initialValues,
+		SchemaJSON:    schemaJSON,
+		NoColor:       o.CliParams != nil && o.CliParams.NoColor,
+		OnFormPreview: func(values map[string]any) (any, error) {
+			return scaffold.PreviewFromFormValues(values), nil
+		},
+		OnFormSubmit: func(formRes tui.FormResult) error {
+			return scaffold.ValidateFormValues(formRes.Values)
+		},
+	})
+	if err != nil {
+		if errors.Is(err, kvx.ErrCancelled) {
+			w.Info("Cancelled.")
+			return exitcode.WithCode(err, exitcode.Interrupted)
+		}
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.GeneralError)
+	}
+	if res == nil || !res.Submitted {
+		w.Info("Cancelled.")
+		return exitcode.WithCode(kvx.ErrCancelled, exitcode.Interrupted)
+	}
+
+	if err := scaffold.ValidateFormValues(res.Values); err != nil {
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
+	opts, outputFile := scaffold.OptionsFromFormValues(res.Values)
+	o.Name = opts.Name
+	o.PositionalName = ""
+	o.Description = opts.Description
+	o.Version = opts.Version
+	if len(opts.Features) > 0 {
+		o.Features = strings.Join(scaffold.FeatureKeys(opts.Features), ",")
+	} else {
+		o.Features = ""
+	}
+	if len(opts.Providers) > 0 {
+		o.Providers = strings.Join(opts.Providers, ",")
+	} else {
+		o.Providers = ""
+	}
+	o.OutputFile = outputFile
+	// Disable kvx output TUI after the wizard completes so the generated YAML
+	// is written directly to stdout or --output-file.
+	o.Interactive = false
 	return nil
 }

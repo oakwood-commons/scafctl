@@ -4,22 +4,30 @@
 package auth
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	appconfig "github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	skvx "github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
 
 // CommandSwitch creates the 'auth switch' command.
-func CommandSwitch(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *cobra.Command {
+func CommandSwitch(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	binaryName := settings.CliBinaryName
+	if cliParams != nil && cliParams.BinaryName != "" {
+		binaryName = cliParams.BinaryName
+	}
+
 	cmd := &cobra.Command{
 		Use:   "switch <handler> [profile]",
 		Short: "Switch the active auth profile",
@@ -31,6 +39,8 @@ func CommandSwitch(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 			--profile on every invocation.
 
 			Use an empty string "" or "built-in" to switch back to the built-in (unnamed) profile.
+			When [profile] is omitted on an interactive terminal, an inline profile picker is shown;
+			in non-interactive mode (or with --no-input), configured profiles are listed instead.
 
 			Examples:
 			  # Switch GitHub to the "work" profile
@@ -42,9 +52,9 @@ func CommandSwitch(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 			  # Switch back to the built-in profile
 			  scafctl auth switch github built-in
 
-			  # List configured profiles for a handler (no profile arg)
+			  # Pick a profile interactively on a TTY (or list profiles when non-interactive)
 			  scafctl auth switch github
-		`), settings.CliBinaryName, cliParams.BinaryName),
+		`), settings.CliBinaryName, binaryName),
 		SilenceUsage: true,
 		Args:         cobra.RangeArgs(1, 2),
 		ValidArgsFunction: func(cmd *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
@@ -76,31 +86,72 @@ func CommandSwitch(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 
-			// If no profile specified, list available profiles
+			// If no profile specified, present an interactive picker on a TTY or list available profiles.
+			var profileName string
 			if len(args) < 2 {
 				profiles := auth.ListConfiguredProfiles(ctx, handlerName)
 				activeProfile := auth.ResolveActiveProfile(ctx, handlerName)
 
 				if len(profiles) == 0 && activeProfile == "" {
 					w.Infof("No profiles configured for %s.", handlerName)
-					w.Sublinef("Use '%s auth login %s --profile <name>' to create a profile.", cliParams.BinaryName, handlerName)
+					w.Sublinef("Use '%s auth login %s --profile <name>' to create a profile.", binaryName, handlerName)
 					return nil
 				}
 
-				w.Infof("Profiles for %s:", handlerName)
 				allProfiles := append([]string{auth.BuiltinProfileName}, profiles...)
 				sort.Strings(allProfiles[1:])
-				for _, p := range allProfiles {
-					marker := ""
-					if (p == auth.BuiltinProfileName && activeProfile == "") || p == activeProfile {
-						marker = "* "
-					}
-					w.Sublinef("%s%s", marker, p)
-				}
-				return nil
-			}
 
-			profileName := args[1]
+				gate := skvx.PromptGateOptions{
+					IOStreams: ioStreams,
+					CliParams: cliParams,
+				}
+				if skvx.CanPrompt(ctx, gate) {
+					selectOpts := make([]tui.SelectOption, 0, len(allProfiles))
+					defaultChoice := auth.BuiltinProfileName
+					for _, p := range allProfiles {
+						isActive := (p == auth.BuiltinProfileName && activeProfile == "") || p == activeProfile
+						desc := ""
+						if isActive {
+							desc = "(active)"
+							defaultChoice = p
+						}
+						selectOpts = append(selectOpts, tui.SelectOption{
+							Label:       p,
+							Value:       p,
+							Description: desc,
+						})
+					}
+					selected, pickErr := skvx.SelectOne(
+						ctx,
+						fmt.Sprintf("Select profile for %s", handlerName),
+						selectOpts,
+						gate,
+						tui.WithPromptDefault(defaultChoice),
+						tui.WithPromptFilter(len(selectOpts) > 6),
+					)
+					if pickErr != nil {
+						if errors.Is(pickErr, skvx.ErrCancelled) {
+							w.Info("Cancelled.")
+							return exitcode.WithCode(pickErr, exitcode.Interrupted)
+						}
+						w.Errorf("%v", pickErr)
+						return exitcode.WithCode(pickErr, exitcode.GeneralError)
+					}
+					profileName = selected
+				} else {
+					w.Infof("Profiles for %s:", handlerName)
+					for _, p := range allProfiles {
+						marker := ""
+						if (p == auth.BuiltinProfileName && activeProfile == "") || p == activeProfile {
+							marker = "* "
+						}
+						w.Sublinef("%s%s", marker, p)
+					}
+					return nil
+				}
+			} else {
+				profileName = args[1]
+			}
 
 			// Normalize "default" and "built-in" to the unnamed built-in profile
 			profileName = auth.NormalizeProfileName(profileName)

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
@@ -26,6 +27,11 @@ import (
 
 // CommandLogout creates the top-level 'logout' command.
 func CommandLogout(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	binaryName := settings.CliBinaryName
+	if cliParams != nil && cliParams.BinaryName != "" {
+		binaryName = cliParams.BinaryName
+	}
+
 	var (
 		handlerName     string
 		clusterName     string
@@ -34,9 +40,10 @@ func CommandLogout(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 		kubeconfigPath  string
 		keepCredentials bool
 		all             bool
+		yes             bool
 		outputFlags     flags.KvxOutputFlags
 	)
-	outputFlags.AppName = cliParams.BinaryName
+	outputFlags.AppName = binaryName
 
 	cmd := &cobra.Command{
 		Use:   "logout [cluster]",
@@ -51,6 +58,10 @@ func CommandLogout(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 			--keep-credentials to remove only the kubeconfig entry (for example to
 			log out of the cluster while staying authenticated for other clusters).
 
+			Use --all to remove all managed kubeconfig entries at once. On an
+			interactive terminal --all asks for confirmation unless --yes (-y) is set;
+			in non-interactive environments pass --yes (-y).
+
 			Examples:
 			  # Log out of a cluster and revoke its credentials
 			  scafctl kube logout prod
@@ -60,7 +71,10 @@ func CommandLogout(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 
 			  # Remove the kubeconfig entry but keep cached credentials
 			  scafctl kube logout prod --keep-credentials
-		`), settings.CliBinaryName, cliParams.BinaryName),
+
+			  # Remove all managed kubeconfig entries without prompting
+			  scafctl kube logout --all --yes
+		`), settings.CliBinaryName, binaryName),
 		SilenceUsage:      true,
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: clusterArgCompletion,
@@ -76,12 +90,12 @@ func CommandLogout(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 				cluster = args[0]
 			}
 
-			mgr := kubeconfig.NewManager(cliParams.BinaryName)
+			mgr := kubeconfig.NewManager(binaryName)
 			defer func() { _ = mgr.Close() }()
 			deps := kubelogin.Deps{
 				Kubeconfig: mgr,
 				Resolver:   kubeapi.ResolverFromContext(ctx),
-				BinaryName: cliParams.BinaryName,
+				BinaryName: binaryName,
 				// Mirror the login auto-routing policy so logout revokes the same
 				// handler an auto-routed login selected when the resolved cluster
 				// carries an AuthType but no explicit DefaultHandler.
@@ -104,6 +118,45 @@ func CommandLogout(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 					w.Errorf("--all cannot be combined with a cluster argument")
 					return exitcode.WithCode(fmt.Errorf("--all cannot be combined with a cluster argument"), exitcode.InvalidInput)
 				}
+				if !yes {
+					entries, listErr := kubelogin.ListManaged(binaryName, kubeconfigPath)
+					if listErr != nil {
+						w.Errorf("failed to list managed kubeconfig entries: %v", listErr)
+						return exitcode.WithCode(listErr, exitcode.GeneralError)
+					}
+					if len(entries) > 0 {
+						parsedFmt, _ := skvx.ParseOutputFormat(outputFlags.Output)
+						gate := skvx.PromptGateOptions{
+							IOStreams:    ioStreams,
+							CliParams:    cliParams,
+							OutputFormat: parsedFmt,
+						}
+						confirmed, confirmErr := skvx.Confirm(
+							ctx,
+							fmt.Sprintf("Remove all %d %s-managed kubeconfig entr%s?", len(entries), binaryName, plural(len(entries))),
+							gate,
+							tui.WithPromptDefaultConfirm(false),
+						)
+						if confirmErr != nil {
+							if errors.Is(confirmErr, skvx.ErrCancelled) {
+								w.Info("Logout cancelled.")
+								return exitcode.WithCode(confirmErr, exitcode.Interrupted)
+							}
+							if errors.Is(confirmErr, skvx.ErrNonInteractive) {
+								err := fmt.Errorf("cannot prompt for confirmation: pass --yes (-y) to confirm")
+								w.Errorf("%v", err)
+								return exitcode.WithCode(err, exitcode.GeneralError)
+							}
+							err := fmt.Errorf("failed to read confirmation: %w", confirmErr)
+							w.Errorf("%v", err)
+							return exitcode.WithCode(err, exitcode.GeneralError)
+						}
+						if !confirmed {
+							w.Info("Logout cancelled.")
+							return nil
+						}
+					}
+				}
 				res, err := kubelogin.LogoutAll(ctx, deps, kubelogin.LogoutAllRequest{
 					KubeconfigPath: kubeconfigPath,
 				})
@@ -111,7 +164,7 @@ func CommandLogout(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 					w.Errorf("%v", err)
 					return exitcode.WithCode(err, exitcode.GeneralError)
 				}
-				return renderLogoutAllResult(ctx, noColor, ioStreams, &outputFlags, w, cliParams.BinaryName, res)
+				return renderLogoutAllResult(ctx, noColor, ioStreams, &outputFlags, w, binaryName, res)
 			}
 
 			if handlerName != "" {
@@ -159,7 +212,8 @@ func CommandLogout(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 	cmd.Flags().StringVar(&userName, "user", "", "kubeconfig user entry name (defaults to the cluster name)")
 	cmd.Flags().StringVar(&kubeconfigPath, "kubeconfig", "", "Path to the kubeconfig file (defaults to KUBECONFIG or ~/.kube/config)")
 	cmd.Flags().BoolVar(&keepCredentials, "keep-credentials", false, "Leave the handler's cached credentials in place")
-	cmd.Flags().BoolVar(&all, "all", false, fmt.Sprintf("Remove every %s-managed kubeconfig entry (credentials are left in place)", cliParams.BinaryName))
+	cmd.Flags().BoolVar(&all, "all", false, fmt.Sprintf("Remove every %s-managed kubeconfig entry (credentials are left in place)", binaryName))
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip the confirmation prompt when using --all")
 	flags.AddKvxOutputFlagsToStruct(cmd, &outputFlags)
 
 	return cmd

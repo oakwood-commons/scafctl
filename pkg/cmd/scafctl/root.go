@@ -81,6 +81,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/errfmt"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
+	skvx "github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/output"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/oakwood-commons/scafctl/pkg/update"
@@ -359,6 +360,12 @@ type RootOptions struct {
 	// redundant outer wrapper prefixes unless --debug is active and appending
 	// actionable Hint: sublines using the configured BinaryName and Use prefix.
 	ErrorFormatter writer.ErrorFormatter
+
+	// NoInput sets the default for the global --no-input flag, disabling all
+	// interactive prompts and forms when true. When unset (false, the default),
+	// interactive prompts are enabled on TTYs unless suppressed by --no-input,
+	// --quiet, structured output, piped stdin, or CI detection.
+	NoInput bool
 }
 
 // NewRootOptions returns a RootOptions with production defaults
@@ -415,6 +422,9 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 	envPrefix := settings.SafeEnvPrefix(binaryName)
 	cliParams.BinaryName = binaryName
 	paths.SetAppName(binaryName)
+
+	// Seed the embedder-supplied default for --no-input.
+	cliParams.NoInput = opts.NoInput
 
 	// Seed the embedder-supplied default for the --detailed-exit-code flag.
 	// RootOptions does not thread into the run subcommand tree, so the default
@@ -578,6 +588,17 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			}
 			if !execCmd.Flags().Changed("quiet") {
 				cliParams.IsQuiet = cfg.Settings.Quiet
+			}
+			if !execCmd.Flags().Changed("no-input") {
+				if envNoInput, ok := os.LookupEnv(envPrefix + "_NO_INPUT"); ok {
+					trimmed := strings.TrimSpace(envNoInput)
+					switch {
+					case trimmed == "" || trimmed == "0" || strings.EqualFold(trimmed, "false"):
+						cliParams.NoInput = false
+					default:
+						cliParams.NoInput = true
+					}
+				}
 			}
 
 			// Apply discovery config: embedder RootOptions take precedence; otherwise
@@ -755,6 +776,12 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			}
 			w := writer.New(ioStreams, cliParams, runWriterOpts...)
 			in := input.New(ioStreams, cliParams).WithContext(ctx)
+			if outFmt := nonInteractiveStdoutFormat(execCmd); outFmt != "" {
+				in = in.WithOutputFormat(outFmt)
+				if parsedFmt, ok := skvx.ParseOutputFormat(outFmt); ok {
+					ctx = skvx.WithPromptOutputFormat(ctx, parsedFmt)
+				}
+			}
 			ctx = paths.WithAppName(ctx, binaryName)
 			ctx = settings.IntoContext(ctx, cliParams)
 			ctx = logger.WithLogger(ctx, lgr)
@@ -1289,6 +1316,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 	cCmd.PersistentFlags().BoolVarP(&cliParams.IsQuiet, "quiet", "q", false, "Do not print additional information")
 	cCmd.PersistentFlags().BoolVar(&cliParams.Verbose, "verbose", false, "Enable verbose output across all commands")
 	cCmd.PersistentFlags().BoolVar(&cliParams.NoColor, "no-color", false, "Disable color output")
+	cCmd.PersistentFlags().BoolVar(&cliParams.NoInput, "no-input", opts.NoInput, "Disable interactive prompts and forms")
 	cCmd.PersistentFlags().StringVarP(&cwdFlag, "cwd", "C", "", "Change the working directory before executing the command (similar to git -C)")
 	// Use configPath (seeded from opts.ConfigPath) as the flag default so an
 	// embedder-provided ConfigPath is honored. StringVar would otherwise reset

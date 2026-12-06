@@ -81,6 +81,18 @@ type runCommandConfig struct {
 	includeInternal bool
 	actionName      string
 	lookup          resolver.DescriptorLookup
+	activeResolvers []*resolver.Resolver
+	hasActiveRes    bool
+}
+
+// WithResolvers restricts parameter extraction in BuildUsage to parameters
+// consumed by the provided active resolver set (including map-mode and alias
+// keys), bypassing default-workflow filtering when set.
+func WithResolvers(resolvers []*resolver.Resolver) RunCommandOption {
+	return func(c *runCommandConfig) {
+		c.activeResolvers = resolvers
+		c.hasActiveRes = true
+	}
 }
 
 // WithCatalog appends '--catalog <name>' to generated commands when the
@@ -921,6 +933,95 @@ func isStaticallyDisabledCondition(cond *resolver.Condition) bool {
 
 func isStaticallyDisabledStep(step resolver.ProviderSource) bool {
 	return isStaticallyDisabledCondition(step.When)
+}
+
+// FilterEnabledResolvers returns the subset of resolvers that are not
+// statically disabled via a constant false when-condition on either the
+// resolver or its resolve block.
+func FilterEnabledResolvers(resolvers []*resolver.Resolver) []*resolver.Resolver {
+	if resolvers == nil {
+		return nil
+	}
+	enabled := make([]*resolver.Resolver, 0, len(resolvers))
+	for _, r := range resolvers {
+		if r == nil {
+			continue
+		}
+		if isStaticallyDisabledCondition(r.When) {
+			continue
+		}
+		if r.Resolve != nil && isStaticallyDisabledCondition(r.Resolve.When) {
+			continue
+		}
+		enabled = append(enabled, r)
+	}
+	return enabled
+}
+
+// ParameterAliases inspects enabled parameter-backed resolvers and returns a map
+// from each canonical CLI parameter name (first candidate key) to its ordered
+// candidate key list (including the canonical key and all aliases from keys: [...]
+// or fallthrough parameter steps). Only parameters with at least one alias are
+// included.
+func ParameterAliases(ctx context.Context, resolvers []*resolver.Resolver, params map[string]any) map[string][]string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+
+	sorted := make([]*resolver.Resolver, 0, len(resolvers))
+	definedResolvers := make(map[string]struct{}, len(resolvers))
+	for _, r := range resolvers {
+		if r != nil {
+			sorted = append(sorted, r)
+			if r.Name != "" {
+				definedResolvers[r.Name] = struct{}{}
+			}
+		}
+	}
+	sort.Slice(sorted, func(i, j int) bool {
+		return sorted[i].Name < sorted[j].Name
+	})
+
+	aliases := make(map[string][]string)
+	for _, rslvr := range sorted {
+		if ctx.Err() != nil {
+			return aliases
+		}
+		if isStaticallyDisabledCondition(rslvr.When) || rslvr.Resolve == nil || isStaticallyDisabledCondition(rslvr.Resolve.When) {
+			continue
+		}
+		steps := trimLeadingDisabledSteps(rslvr.Resolve.With)
+		if len(steps) == 0 || steps[0].Provider != "parameter" || ParameterStepIsMapMode(steps[0]) {
+			continue
+		}
+		candidates := resolverCandidateKeys(ctx, steps, rslvr.Name, params, definedResolvers)
+		if len(candidates) < 2 {
+			continue
+		}
+		canonical := candidates[0]
+		if existing, ok := aliases[canonical]; ok {
+			seen := make(map[string]struct{}, len(existing))
+			for _, k := range existing {
+				seen[k] = struct{}{}
+			}
+			for _, k := range candidates {
+				if _, dup := seen[k]; !dup {
+					seen[k] = struct{}{}
+					existing = append(existing, k)
+				}
+			}
+			aliases[canonical] = existing
+		} else {
+			aliases[canonical] = candidates
+		}
+	}
+	if len(aliases) == 0 {
+		return nil
+	}
+	return aliases
 }
 
 // MissingParameters inspects resolvers and returns the sorted list of missing

@@ -133,6 +133,7 @@ type OAuth2AddOptions struct {
 	ConfigPath string
 
 	Name                      string
+	NameFlag                  string
 	FromFile                  string
 	DisplayName               string
 	AuthorizeURL              string
@@ -162,6 +163,7 @@ type OAuth2AddOptions struct {
 	GitHost                   string
 	GitUsername               string
 	Force                     bool
+	Interactive               bool
 }
 
 func commandOAuth2Add(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
@@ -225,11 +227,21 @@ func commandOAuth2Add(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ 
 			if len(args) > 0 {
 				opts.Name = args[0]
 			}
+			if opts.Name != "" && opts.NameFlag != "" && opts.Name != opts.NameFlag {
+				w := writer.FromContext(cmd.Context())
+				err := fmt.Errorf("conflicting handler names: positional argument %q does not match --name %q", opts.Name, opts.NameFlag)
+				emitAuthCmdError(w, err)
+				return exitcode.WithCode(err, exitcode.InvalidInput)
+			}
+			if opts.Name == "" {
+				opts.Name = opts.NameFlag
+			}
 			opts.ConfigPath = configPathFromCmd(cmd)
 			return runOAuth2Add(cmd.Context(), opts, cmd.Flags())
 		},
 	}
 
+	cmd.Flags().StringVar(&opts.NameFlag, "name", "", "Handler name (alternative to positional <name>)")
 	cmd.Flags().StringVar(&opts.FromFile, "from-file", "", "Load handler configuration from a YAML or JSON file")
 	cmd.Flags().StringVar(&opts.DisplayName, "display-name", "", "Human-readable display name")
 	cmd.Flags().StringVar(&opts.AuthorizeURL, "authorize-url", "", "OAuth2 authorization endpoint URL")
@@ -259,6 +271,7 @@ func commandOAuth2Add(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ 
 	cmd.Flags().StringVar(&opts.GitHost, "git-host", "", "Optional Git HTTPS host for automatic git-credential routing")
 	cmd.Flags().StringVar(&opts.GitUsername, "git-username", "", "Optional Git HTTPS username convention")
 	cmd.Flags().BoolVar(&opts.Force, "force", false, "Overwrite an existing custom OAuth2 handler with the same name")
+	cmd.Flags().BoolVarP(&opts.Interactive, "interactive", "i", false, "Configure the custom OAuth2 handler interactively in a form")
 
 	return cmd
 }
@@ -311,6 +324,75 @@ func runOAuth2Add(ctx context.Context, opts *OAuth2AddOptions, flagSet *pflag.Fl
 	}
 
 	applyOAuth2AddFlagOverrides(&entry, opts, flagSet)
+
+	if opts.Interactive {
+		if opts.ClientSecretStdin {
+			err := fmt.Errorf("-i/--interactive cannot be combined with --client-secret-stdin")
+			emitAuthCmdError(w, err)
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+		gate := kvx.PromptGateOptions{
+			IOStreams: opts.IOStreams,
+			CliParams: opts.CliParams,
+		}
+		if err := kvx.CheckPromptGate(ctx, gate); err != nil {
+			err = fmt.Errorf("-i/--interactive requires an interactive terminal: %w", err)
+			emitAuthCmdError(w, err)
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+		schemaJSON, err := customoauth2.AddFormSchema(binName)
+		if err != nil {
+			emitAuthCmdError(w, err)
+			return exitcode.WithCode(err, exitcode.GeneralError)
+		}
+		baseEntry := entry
+		res, err := kvx.RunPromptForm(ctx, kvx.FormRunOptions{
+			Gate:          gate,
+			AppName:       binName + " auth oauth2 add",
+			InitialValues: customoauth2.InitialFormValues(baseEntry, opts.Force),
+			SchemaJSON:    schemaJSON,
+			NoColor:       opts.CliParams != nil && opts.CliParams.NoColor,
+			OnFormPreview: func(values map[string]any) (any, error) {
+				return customoauth2.PreviewFromFormValues(baseEntry, values), nil
+			},
+			OnFormSubmit: func(formRes tui.FormResult) error {
+				candidate, _ := customoauth2.ConfigFromFormValues(baseEntry, formRes.Values)
+				for _, check := range []struct {
+					flag  string
+					val   string
+					stdin bool
+				}{
+					{flag: "client-secret", val: candidate.ClientSecret, stdin: true},
+					{flag: "federated-token", val: string(candidate.FederatedToken), stdin: false},
+					{flag: "token", val: string(candidate.Token), stdin: false},
+				} {
+					if vErr := customoauth2.ValidateFlagSecretRef(check.flag, check.val, check.stdin, binName); vErr != nil {
+						return vErr
+					}
+				}
+				return customoauth2.ValidateConfigFor(candidate, binName)
+			},
+		})
+		if err != nil {
+			if errors.Is(err, kvx.ErrCancelled) {
+				if w != nil {
+					w.Info("Cancelled.")
+				}
+				return exitcode.WithCode(err, exitcode.Interrupted)
+			}
+			emitAuthCmdError(w, err)
+			return exitcode.WithCode(err, exitcode.GeneralError)
+		}
+		if res == nil || !res.Submitted {
+			if w != nil {
+				w.Info("Cancelled.")
+			}
+			return exitcode.WithCode(kvx.ErrCancelled, exitcode.Interrupted)
+		}
+		var formForce bool
+		entry, formForce = customoauth2.ConfigFromFormValues(baseEntry, res.Values)
+		opts.Force = formForce
+	}
 
 	if entry.Name == "" {
 		err := fmt.Errorf("handler name is required: pass <name> as an argument or set 'name' in --from-file")

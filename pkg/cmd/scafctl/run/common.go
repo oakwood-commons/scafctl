@@ -299,6 +299,10 @@ type sharedResolverOptions struct {
 	// Empty defaults to bestEffort.
 	LockMode string
 
+	// InteractiveParams opens an interactive x-kvx-form to enter or edit
+	// solution parameters before execution on an interactive terminal.
+	InteractiveParams bool
+
 	// For dependency injection in tests
 	registry *provider.Registry
 
@@ -1015,6 +1019,7 @@ func addSharedResolverFlags(cCmd *cobra.Command, o *sharedResolverOptions) {
 	cCmd.Flags().BoolVar(&o.AllowMissingLocks, "allow-missing-locks", false, "Allow replaying state that has parameters but no immutable locks (e.g. an intent document); immutable values are re-derived and saved locks replaced")
 	cCmd.Flags().StringVar(&o.OnUnknownResolver, "on-unknown-resolver", string(settings.DefaultUnknownResolverPolicy), "Policy for -r keys not consumed by any declared parameter: error (reject), warn (proceed with warning), or ignore (accept silently)")
 	cCmd.Flags().StringVar(&o.LockMode, "lock-mode", "", "Lock file resolution mode: strict (pin exact version), constrained (use constraint range), or bestEffort (use lock when available, fall back when absent). Default is source-dependent: strict for catalog/remote solutions carrying an embedded lock layer, bestEffort for local files, stdin, and lock-less artifacts")
+	cCmd.Flags().BoolVar(&o.InteractiveParams, "interactive-params", false, "Prompt interactively for solution parameters in a form before execution")
 }
 
 var metricsColumnOrder = []string{"provider", "version", "total", "success", "failure", "avgDuration", "successRate"}

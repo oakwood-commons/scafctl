@@ -21,6 +21,7 @@ type Input struct {
 	ioStreams         *terminal.IOStreams
 	cliParams         *settings.Run
 	ctx               context.Context
+	outputFormat      string
 	testMode          bool
 	testResponses     []string
 	testIndex         int
@@ -42,6 +43,17 @@ func (i *Input) WithContext(ctx context.Context) *Input {
 		return nil
 	}
 	i.ctx = ctx
+	return i
+}
+
+// WithOutputFormat records the active stdout output format so structured or
+// machine-consumed formats (json, yaml, quiet, text, tree, test, csv, toml,
+// raw, mermaid) suppress interactive prompts.
+func (i *Input) WithOutputFormat(format string) *Input {
+	if i == nil {
+		return nil
+	}
+	i.outputFormat = strings.TrimSpace(format)
 	return i
 }
 
@@ -74,8 +86,19 @@ func (i *Input) Confirm(opts *ConfirmOptions) (bool, error) {
 	if opts.SkipCondition {
 		return opts.Default, nil
 	}
-	if !i.testMode && i.interactiveReader == nil && !i.isTTY() {
-		return false, fmt.Errorf("cannot prompt for confirmation: stdin is not a terminal (pass --yes (-y) to confirm)")
+	if reason := i.explicitNonInteractiveReason(); reason != "" {
+		return false, fmt.Errorf("cannot prompt for confirmation: %s (pass --yes (-y) to confirm)", reason)
+	}
+	if !i.testMode && i.interactiveReader == nil {
+		if !i.isTTY() {
+			return false, fmt.Errorf("cannot prompt for confirmation: stdin is not a terminal (pass --yes (-y) to confirm)")
+		}
+		if !i.isOutputTTY() {
+			return false, fmt.Errorf("cannot prompt for confirmation: stdout is not a terminal (pass --yes (-y) to confirm)")
+		}
+	}
+	if reason := i.envNonInteractiveReason(); reason != "" {
+		return false, fmt.Errorf("cannot prompt for confirmation: %s (pass --yes (-y) to confirm)", reason)
 	}
 	promptSuffix := " (y/N): "
 	if opts.Default {
@@ -105,8 +128,19 @@ func (i *Input) ReadPassword(opts *PasswordOptions) (string, error) {
 	if opts == nil {
 		opts = NewPasswordOptions()
 	}
-	if !i.testMode && i.interactiveReader == nil && !i.isTTY() {
-		return "", fmt.Errorf("cannot read password: stdin is not a terminal")
+	if reason := i.explicitNonInteractiveReason(); reason != "" {
+		return "", fmt.Errorf("cannot read password: %s", reason)
+	}
+	if !i.testMode && i.interactiveReader == nil {
+		if !i.isTTY() {
+			return "", fmt.Errorf("cannot read password: stdin is not a terminal")
+		}
+		if !i.isOutputTTY() {
+			return "", fmt.Errorf("cannot read password: stdout is not a terminal")
+		}
+	}
+	if reason := i.envNonInteractiveReason(); reason != "" {
+		return "", fmt.Errorf("cannot read password: %s", reason)
 	}
 	fmt.Fprint(i.ioStreams.ErrOut, opts.Prompt)
 	password, err := i.readPassword()
@@ -135,8 +169,19 @@ func (i *Input) ReadLine(opts *LineOptions) (string, error) {
 	if opts == nil {
 		opts = NewLineOptions()
 	}
-	if !i.testMode && i.interactiveReader == nil && !i.isTTY() {
-		return "", fmt.Errorf("cannot read input: stdin is not a terminal")
+	if reason := i.explicitNonInteractiveReason(); reason != "" {
+		return "", fmt.Errorf("cannot read input: %s", reason)
+	}
+	if !i.testMode && i.interactiveReader == nil {
+		if !i.isTTY() {
+			return "", fmt.Errorf("cannot read input: stdin is not a terminal")
+		}
+		if !i.isOutputTTY() {
+			return "", fmt.Errorf("cannot read input: stdout is not a terminal")
+		}
+	}
+	if reason := i.envNonInteractiveReason(); reason != "" {
+		return "", fmt.Errorf("cannot read input: %s", reason)
 	}
 	fullPrompt := opts.Prompt
 	if opts.Default != "" {
@@ -163,8 +208,64 @@ func (i *Input) ReadLine(opts *LineOptions) (string, error) {
 	return line, nil
 }
 
+func (i *Input) explicitNonInteractiveReason() string {
+	if i.cliParams != nil {
+		if i.cliParams.NoInput {
+			return "--no-input is set"
+		}
+		if i.cliParams.EntryPointSettings.FromAPI {
+			return "API execution context"
+		}
+	}
+	if isNonInteractiveOutputFormat(i.outputFormat) {
+		return fmt.Sprintf("output format %q is non-interactive", i.outputFormat)
+	}
+	return ""
+}
+
+func isNonInteractiveOutputFormat(format string) bool {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "json", "yaml", "yml", "csv", "toml", "quiet", "text", "tree", "test", "mermaid", "raw":
+		return true
+	default:
+		return false
+	}
+}
+
+func (i *Input) envNonInteractiveReason() string {
+	if i.testMode || i.interactiveReader != nil {
+		return ""
+	}
+	if i.cliParams != nil && i.cliParams.IsQuiet {
+		return "--quiet is set"
+	}
+	if ci := strings.TrimSpace(os.Getenv("CI")); ci != "" && ci != "0" && !strings.EqualFold(ci, "false") {
+		return "CI environment detected"
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("GITHUB_ACTIONS")), "true") {
+		return "CI environment detected"
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") {
+		return "TERM=dumb"
+	}
+	return ""
+}
+
 func (i *Input) isTTY() bool {
+	if i == nil || i.ioStreams == nil {
+		return false
+	}
 	if f, ok := i.ioStreams.In.(*os.File); ok {
+		return term.IsTerminal(int(f.Fd())) //nolint:gosec // G115: Fd() fits in int on all supported platforms
+	}
+	return false
+}
+
+func (i *Input) isOutputTTY() bool {
+	if i == nil || i.ioStreams == nil {
+		return false
+	}
+	if f, ok := i.ioStreams.Out.(*os.File); ok {
 		return term.IsTerminal(int(f.Fd())) //nolint:gosec // G115: Fd() fits in int on all supported platforms
 	}
 	return false

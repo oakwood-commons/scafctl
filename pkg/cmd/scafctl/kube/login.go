@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/MakeNowJust/heredoc/v2"
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/auth/loginui"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
@@ -119,6 +120,51 @@ func CommandLogin(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 			var cluster string
 			if len(args) == 1 {
 				cluster = args[0]
+			}
+
+			// Offer a quick interactive cluster picker when invoked with no
+			// positional cluster and no --server on an interactive terminal.
+			if cluster == "" && server == "" && tuiEligible {
+				parsedFmt, _ := skvx.ParseOutputFormat(outputFlags.Output)
+				gate := skvx.PromptGateOptions{
+					IOStreams:    ioStreams,
+					CliParams:    cliParams,
+					OutputFormat: parsedFmt,
+				}
+				if skvx.CanPrompt(ctx, gate) {
+					if r := kubeapi.ResolverFromContext(ctx); r != nil {
+						clusters, listErr := r.List(ctx)
+						if listErr != nil && len(clusters) == 0 {
+							w.WarnStderrf("cluster listing failed: %v", listErr)
+						}
+						if len(clusters) > 0 {
+							selectOpts := make([]tui.SelectOption, 0, len(clusters))
+							for _, c := range clusters {
+								selectOpts = append(selectOpts, tui.SelectOption{
+									Label:       c.Name,
+									Value:       c.Name,
+									Description: c.APIServerURL,
+								})
+							}
+							selected, pickErr := skvx.SelectOne(
+								ctx,
+								"Select cluster",
+								selectOpts,
+								gate,
+								tui.WithPromptFilter(len(selectOpts) > 6),
+							)
+							if pickErr != nil {
+								if errors.Is(pickErr, skvx.ErrCancelled) {
+									w.Info("Cancelled.")
+									return exitcode.WithCode(pickErr, exitcode.Interrupted)
+								}
+								w.Errorf("%v", pickErr)
+								return exitcode.WithCode(pickErr, exitcode.GeneralError)
+							}
+							cluster = selected
+						}
+					}
+				}
 			}
 
 			var effectiveBrowser string
@@ -321,5 +367,5 @@ func saveClusterAlias(cmd *cobra.Command, w *writer.Writer, name string, res *ku
 // additionally gates on stdout being a terminal.
 func loginTUIEligibleFormat(output string) bool {
 	format, _ := skvx.ParseOutputFormat(output)
-	return !skvx.IsStructuredFormat(format) && !skvx.IsQuietFormat(format) && format != skvx.OutputFormatTree
+	return !skvx.IsStructuredFormat(format) && !skvx.IsQuietFormat(format) && format != skvx.OutputFormatTree && format != skvx.OutputFormatText
 }
