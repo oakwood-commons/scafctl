@@ -453,7 +453,7 @@ func renderAuto(root any, options *ViewerOptions) error {
 	} else {
 		hints = resolveColumnHints(options.SchemaJSON, options.ColumnHints)
 	}
-	if options.ColumnarMode == tui.ColumnarModeAlways {
+	if shouldNormalizeSliceKeys(options.ColumnarMode, options.ColumnOrder, hints, ds) {
 		root = normalizeSliceKeys(root)
 	}
 	// Guard array schemas that define both x-kvx-list and x-kvx-detail so they
@@ -496,7 +496,7 @@ func renderTable(root any, options *ViewerOptions) error {
 	} else {
 		hints = resolveColumnHints(options.SchemaJSON, options.ColumnHints)
 	}
-	if options.ColumnarMode == tui.ColumnarModeAlways {
+	if shouldNormalizeSliceKeys(options.ColumnarMode, options.ColumnOrder, hints, ds) {
 		root = normalizeSliceKeys(root)
 	}
 	tableOpts := tui.TableOptions{
@@ -925,7 +925,7 @@ func RenderTable(data any, opts tui.TableOptions) (string, error) {
 		return "", fmt.Errorf("failed to load data: %w", err)
 	}
 
-	if opts.ColumnarMode == tui.ColumnarModeAlways {
+	if shouldNormalizeSliceKeys(opts.ColumnarMode, opts.ColumnOrder, opts.ColumnHints, opts.Schema) {
 		root = normalizeSliceKeys(root)
 	}
 

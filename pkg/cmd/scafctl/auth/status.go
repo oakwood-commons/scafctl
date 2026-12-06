@@ -502,7 +502,8 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 				outputFlags.Interactive ||
 				outputFlags.Expression != "" ||
 				outputFlags.Where != ""
-			if useUnified {
+			switch {
+			case useUnified:
 				all := make([]map[string]any, 0, len(handlerResults)+len(catalogResults)+len(registryResults))
 				all = append(all, handlerResults...)
 				if effectiveShowAll {
@@ -528,7 +529,7 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 				if err := outputOpts.Write(all); err != nil {
 					return err
 				}
-			} else if kvx.IsAutoFormat(format) {
+			case kvx.IsAutoFormat(format):
 				// Auto mode: emit one cohesive multi-section x-kvx-detail card
 				// (inline overview + bounded table sections) with no manual
 				// section headers or repeated kvx.Write calls. Detect terminal
@@ -580,7 +581,7 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 				if err := cardOpts.Write(doc); err != nil {
 					return err
 				}
-			} else {
+			default:
 				// Explicit table/list/text formats: render the combined flat rows
 				// with bounded column hints and required primary columns.
 				all := make([]map[string]any, 0, len(handlerResults)+len(catalogResults)+len(registryResults))

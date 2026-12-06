@@ -1136,3 +1136,47 @@ func TestSplitPreview_WindowSizeMsgAndWidthTransitions(t *testing.T) {
 		}
 	}
 }
+
+func TestView_HeterogeneousRowsNormalizeForTTY(t *testing.T) {
+	rows := []map[string]any{
+		{
+			"handler":   "entra",
+			"kind":      "access",
+			"status":    "valid",
+			"expiresIn": "55m",
+		},
+		{
+			"handler": "github",
+			"kind":    "access",
+			"status":  "expired",
+			// expiresIn intentionally omitted on expired token rows
+		},
+	}
+
+	for _, layout := range []string{"auto", "table"} {
+		t.Run(layout, func(t *testing.T) {
+			var out bytes.Buffer
+			err := View(rows,
+				WithIO(nil, &out),
+				WithNoColor(true),
+				WithLayout(layout),
+				WithDimensions(120, 24),
+				WithColumnOrder([]string{"handler", "kind", "status", "expiresIn"}),
+				WithColumnHints(map[string]tui.ColumnHint{
+					"handler":   {DisplayName: "Handler", Required: true, Priority: 20},
+					"kind":      {DisplayName: "Kind", Priority: 15},
+					"status":    {DisplayName: "Status", Priority: 18},
+					"expiresIn": {DisplayName: "Expires In", Priority: 10},
+				}),
+			)
+			require.NoError(t, err)
+			rendered := out.String()
+			assert.Contains(t, rendered, "Handler")
+			assert.Contains(t, rendered, "Expires In")
+			assert.Contains(t, rendered, "entra")
+			assert.Contains(t, rendered, "github")
+			assert.Contains(t, rendered, "55m")
+			assert.Contains(t, rendered, "expired")
+		})
+	}
+}

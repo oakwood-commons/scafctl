@@ -1172,7 +1172,7 @@ func (o *OutputOptions) writeText(data any) error {
 	// Normalize heterogeneous map arrays whenever columnar layout is guided by
 	// ColumnarModeAlways, ColumnOrder, ColumnHints, or a display schema so all
 	// elements share a consistent key set.
-	if o.ColumnarMode == tui.ColumnarModeAlways || len(o.ColumnOrder) > 0 || len(effectiveHints) > 0 || ds != nil {
+	if shouldNormalizeSliceKeys(o.ColumnarMode, o.ColumnOrder, effectiveHints, ds) {
 		outputData = normalizeSliceKeys(outputData)
 	}
 
@@ -2084,6 +2084,12 @@ func structFieldByJSONKey(v reflect.Value, key string) reflect.Value {
 	}
 
 	return reflect.Value{}
+}
+
+// shouldNormalizeSliceKeys reports whether heterogeneous map slices should be
+// key-padded before tabular rendering so all rows share a consistent key set.
+func shouldNormalizeSliceKeys(mode string, order []string, hints map[string]tui.ColumnHint, ds *tui.DisplaySchema) bool {
+	return mode == tui.ColumnarModeAlways || len(order) > 0 || len(hints) > 0 || ds != nil
 }
 
 // normalizeSliceKeys pads all maps in a []any so every map contains the

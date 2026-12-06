@@ -106,7 +106,7 @@ spec:
         injectFile: false
         assertions:
           - expression: __exitCode == 0
-          - contains: version
+          - contains: Version
 
       get-provider-version-column:
         description: Get provider includes version field in JSON
