@@ -42,7 +42,7 @@ func TestCommandLogout_AllConfirmationSafety(t *testing.T) {
 	t.Run("--all without --yes fails on non-TTY and keeps kubeconfig intact", func(t *testing.T) {
 		t.Parallel()
 		ctx, buf := newTestContext(t)
-		path := writeLogoutAllKubeconfig(t, "mycli")
+		path := writeLogoutAllKubeconfig(t)
 
 		cmd := CommandLogout(embedderParams(), terminal.NewIOStreams(nil, buf, buf, false), "mycli")
 		err := runCmd(t, cmd, ctx, "--all", "--kubeconfig", path)
@@ -63,7 +63,7 @@ func TestCommandLogout_AllConfirmationSafety(t *testing.T) {
 				return false, nil
 			},
 		})
-		path := writeLogoutAllKubeconfig(t, "mycli")
+		path := writeLogoutAllKubeconfig(t)
 
 		cmd := CommandLogout(embedderParams(), terminal.NewIOStreams(nil, buf, buf, false), "mycli")
 		require.NoError(t, runCmd(t, cmd, ctx, "--all", "--kubeconfig", path))
@@ -83,7 +83,7 @@ func TestCommandLogout_AllConfirmationSafety(t *testing.T) {
 				return true, nil
 			},
 		})
-		path := writeLogoutAllKubeconfig(t, "mycli")
+		path := writeLogoutAllKubeconfig(t)
 
 		cmd := CommandLogout(embedderParams(), terminal.NewIOStreams(nil, buf, buf, false), "mycli")
 		require.NoError(t, runCmd(t, cmd, ctx, "--all", "--kubeconfig", path))

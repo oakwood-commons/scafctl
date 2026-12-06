@@ -550,3 +550,152 @@ func normalizeJSONValue(v any) any {
 		return v
 	}
 }
+
+// ApplyFormParamDiff applies only keys that were added, modified, or removed
+// during an interactive form session onto baseCLI (the CLI-originated inputs,
+// without previously replayed state parameters). When a form edit switches the
+// loaded state document, reloading with the result prevents saved values from
+// the first state document from overriding values in the newly selected state.
+func ApplyFormParamDiff(baseCLI, beforeForm, afterForm map[string]any) map[string]any {
+	out := make(map[string]any, len(baseCLI))
+	maps.Copy(out, baseCLI)
+
+	for k, afterVal := range afterForm {
+		beforeVal, existed := beforeForm[k]
+		if !existed || !ValuesJSONEqual(beforeVal, afterVal) {
+			out[k] = afterVal
+		}
+	}
+	for k := range beforeForm {
+		if _, stillExists := afterForm[k]; !stillExists {
+			delete(out, k)
+		}
+	}
+	return out
+}
+
+// EnrichMissingParamMetadata appends ParamUsage metadata for extraRequired keys
+// not already present in scopedParams by looking them up in fullParams (including
+// alias resolution back to canonical parameter definitions).
+func EnrichMissingParamMetadata(
+	scopedParams, fullParams []inspect.ParamUsage,
+	extraRequired []string,
+	aliases map[string][]string,
+) []inspect.ParamUsage {
+	if len(extraRequired) == 0 {
+		return scopedParams
+	}
+	existing := make(map[string]struct{}, len(scopedParams))
+	metaByName := make(map[string]inspect.ParamUsage, len(scopedParams)+len(fullParams))
+	for _, p := range fullParams {
+		if p.Name != "" {
+			metaByName[p.Name] = p
+		}
+	}
+	for _, p := range scopedParams {
+		if p.Name != "" {
+			existing[p.Name] = struct{}{}
+			if _, ok := metaByName[p.Name]; !ok {
+				metaByName[p.Name] = p
+			}
+		}
+	}
+	aliasToCanonical := make(map[string]string)
+	for canonical, candidates := range aliases {
+		for _, cand := range candidates {
+			if cand != "" && cand != canonical {
+				if _, dup := aliasToCanonical[cand]; !dup {
+					aliasToCanonical[cand] = canonical
+				}
+			}
+		}
+	}
+
+	out := make([]inspect.ParamUsage, len(scopedParams), len(scopedParams)+len(extraRequired))
+	copy(out, scopedParams)
+	for _, name := range extraRequired {
+		if _, already := existing[name]; already {
+			continue
+		}
+		meta, ok := metaByName[name]
+		if !ok {
+			if canonical, isAlias := aliasToCanonical[name]; isAlias {
+				meta, ok = metaByName[canonical]
+			}
+		}
+		if ok {
+			meta.Name = name
+			meta.Required = true
+			out = append(out, meta)
+			existing[name] = struct{}{}
+		}
+	}
+	return out
+}
+
+// MergeExtraRequiredParams merges missingNames with any unprovided extraRequired
+// keys, returning the deduplicated sorted missing-key list and scopedParams
+// augmented with fallback string ParamUsage entries for keys lacking metadata.
+func MergeExtraRequiredParams(
+	missingNames []string,
+	missingDescs map[string]string,
+	scopedParams []inspect.ParamUsage,
+	extraRequired []string,
+	provided map[string]any,
+) ([]string, []inspect.ParamUsage) {
+	missingSet := make(map[string]struct{}, len(missingNames)+len(extraRequired))
+	mergedMissing := make([]string, 0, len(missingNames)+len(extraRequired))
+	for _, name := range missingNames {
+		if name == "" {
+			continue
+		}
+		if _, dup := missingSet[name]; dup {
+			continue
+		}
+		missingSet[name] = struct{}{}
+		mergedMissing = append(mergedMissing, name)
+	}
+	for _, name := range extraRequired {
+		if name == "" {
+			continue
+		}
+		if provided != nil {
+			if _, ok := provided[name]; ok {
+				continue
+			}
+		}
+		if _, dup := missingSet[name]; dup {
+			continue
+		}
+		missingSet[name] = struct{}{}
+		mergedMissing = append(mergedMissing, name)
+	}
+	sort.Strings(mergedMissing)
+
+	paramSet := make(map[string]struct{}, len(scopedParams))
+	for _, p := range scopedParams {
+		if p.Name != "" {
+			paramSet[p.Name] = struct{}{}
+		}
+	}
+
+	outParams := make([]inspect.ParamUsage, len(scopedParams), len(scopedParams)+len(mergedMissing))
+	copy(outParams, scopedParams)
+	for _, name := range mergedMissing {
+		if _, exists := paramSet[name]; exists {
+			continue
+		}
+		desc := missingDescs[name]
+		if desc == "" {
+			desc = "Required parameter"
+		}
+		outParams = append(outParams, inspect.ParamUsage{
+			Name:        name,
+			Type:        "string",
+			Required:    true,
+			Description: desc,
+		})
+		paramSet[name] = struct{}{}
+	}
+	return mergedMissing, outParams
+}

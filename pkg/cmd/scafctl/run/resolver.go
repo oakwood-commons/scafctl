@@ -29,9 +29,11 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	resolverdetail "github.com/oakwood-commons/scafctl/pkg/resolver/detail"
+	"github.com/oakwood-commons/scafctl/pkg/schema/formschema"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
+	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
 	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting"
@@ -780,10 +782,10 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 	if o.NoState {
 		warnStateSkipped(ctx, sol)
 	} else if stateCfg != nil {
-		missingLoad := missingStateLoadParams(ctx, sol, stateCfg, allResolvers, lookup, params)
+		missingLoad := inspect.MissingStateLoadParams(ctx, sol, stateCfg, allResolvers, lookup, params)
 		switch {
 		case stateCfg.Load != nil && len(missingLoad) > 0:
-			phaseA := statePhaseAResolvers(sol, stateCfg, allResolvers, lookup)
+			phaseA := execute.StatePhaseAResolvers(sol, stateCfg, allResolvers, lookup)
 			updatedParams, _, promptErr := o.promptMissingParams(ctx, sol, runParamPromptRequest{
 				subcommand:          promptSubCmd,
 				source:              sel.Source,
@@ -804,7 +806,7 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 			params = updatedParams
 			cliInputParams = maps.Clone(params)
 		case stateCfg.Load == nil:
-			preResolvers := unionResolvers(resolvers, statePhaseAResolvers(sol, stateCfg, allResolvers, lookup))
+			preResolvers := execute.UnionResolvers(resolvers, execute.StatePhaseAResolvers(sol, stateCfg, allResolvers, lookup))
 			updatedParams, _, promptErr := o.promptMissingParams(ctx, sol, runParamPromptRequest{
 				subcommand:          promptSubCmd,
 				source:              sel.Source,
@@ -853,7 +855,7 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 			if !formRan || o.NoState || stateCfg == nil || reflect.DeepEqual(preFormParams, params) {
 				break
 			}
-			cliInputParams = applyFormParamDiff(cliInputParams, preFormParams, params)
+			cliInputParams = formschema.ApplyFormParamDiff(cliInputParams, preFormParams, params)
 			if err := loadState(cliInputParams); err != nil {
 				return err
 			}

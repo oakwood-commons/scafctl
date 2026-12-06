@@ -382,3 +382,46 @@ func BenchmarkBuildRunFormSchema(b *testing.B) {
 		_, _ = formschema.BuildRunFormSchema(params, opts)
 	}
 }
+
+func TestApplyFormParamDiff(t *testing.T) {
+	t.Parallel()
+
+	baseCLI := map[string]any{"env": "dev", "keep": "cli"}
+	beforeForm := map[string]any{"env": "dev", "keep": "cli", "fromState": "oldStateVal", "removed": "bye"}
+	afterForm := map[string]any{"env": "prod", "keep": "cli", "fromState": "oldStateVal", "added": "new"}
+
+	diff := formschema.ApplyFormParamDiff(baseCLI, beforeForm, afterForm)
+	assert.Equal(t, map[string]any{
+		"env":   "prod",
+		"keep":  "cli",
+		"added": "new",
+	}, diff)
+	assert.NotContains(t, diff, "fromState", "unchanged state-replayed key must not leak into CLI base")
+	assert.NotContains(t, diff, "removed")
+}
+
+func TestEnrichAndMergeExtraRequiredParams(t *testing.T) {
+	t.Parallel()
+
+	scoped := []inspect.ParamUsage{{Name: "a", Type: "string"}}
+	full := []inspect.ParamUsage{{Name: "secret_token", Type: "string", Sensitive: true}}
+	aliases := map[string][]string{"secret_token": {"secret_token", "token"}}
+
+	enriched := formschema.EnrichMissingParamMetadata(scoped, full, []string{"token"}, aliases)
+	require.Len(t, enriched, 2)
+	assert.Equal(t, "token", enriched[1].Name)
+	assert.True(t, enriched[1].Sensitive)
+	assert.True(t, enriched[1].Required)
+
+	missing, params := formschema.MergeExtraRequiredParams(
+		[]string{"z"},
+		map[string]string{"z": "Z desc"},
+		enriched,
+		[]string{"token", "already"},
+		map[string]any{"already": "yes"},
+	)
+	assert.Equal(t, []string{"token", "z"}, missing)
+	require.Len(t, params, 3)
+	assert.Equal(t, "z", params[2].Name)
+	assert.Equal(t, "Z desc", params[2].Description)
+}

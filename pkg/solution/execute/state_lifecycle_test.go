@@ -16,6 +16,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/oakwood-commons/scafctl/pkg/state"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -250,3 +251,41 @@ spec:
 	require.Error(t, immErr)
 	assert.Contains(t, immErr.Error(), "region")
 }
+
+func TestStatePhaseAResolvers_AndUnionResolvers(t *testing.T) {
+	t.Parallel()
+
+	rBase := &resolver.Resolver{Name: "env"}
+	rDerived := &resolver.Resolver{
+		Name:      "key",
+		DependsOn: []string{"env"},
+	}
+	rUnrelated := &resolver.Resolver{Name: "other"}
+	all := []*resolver.Resolver{rBase, rDerived, rUnrelated}
+
+	sol := &solution.Solution{}
+	stateCfg := &state.Config{
+		Load: &state.LoadConfig{
+			Inputs: map[string]*spec.ValueRef{
+				"key": {Resolver: ptrStr("key")},
+			},
+		},
+	}
+
+	assert.Nil(t, execute.StatePhaseAResolvers(nil, stateCfg, all, nil))
+	assert.Nil(t, execute.StatePhaseAResolvers(sol, nil, all, nil))
+
+	phaseA := execute.StatePhaseAResolvers(sol, stateCfg, all, nil)
+	require.Len(t, phaseA, 2)
+	assert.Equal(t, "env", phaseA[0].Name)
+	assert.Equal(t, "key", phaseA[1].Name)
+
+	merged := execute.UnionResolvers([]*resolver.Resolver{rUnrelated, nil, rBase}, []*resolver.Resolver{rBase, rDerived, nil})
+	require.Len(t, merged, 3)
+	assert.Equal(t, "other", merged[0].Name)
+	assert.Equal(t, "env", merged[1].Name)
+	assert.Equal(t, "key", merged[2].Name)
+	assert.Equal(t, []*resolver.Resolver{rUnrelated}, execute.UnionResolvers([]*resolver.Resolver{rUnrelated}, nil))
+}
+
+func ptrStr(s string) *string { return &s }

@@ -7,8 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
-	"sort"
 	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
@@ -18,7 +16,6 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
-	"github.com/oakwood-commons/scafctl/pkg/state"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 )
 
@@ -134,11 +131,11 @@ func (o *sharedResolverOptions) promptMissingParams(
 		}
 		aliases = inspect.ParameterAliases(ctx, aliasResolvers, req.params)
 		if len(req.extraRequiredParams) > 0 {
-			scopedParams = enrichMissingParamMetadata(scopedParams, fullParams, req.extraRequiredParams, aliases)
+			scopedParams = formschema.EnrichMissingParamMetadata(scopedParams, fullParams, req.extraRequiredParams, aliases)
 		}
 	}
 
-	missingNames, scopedParams = mergeExtraRequiredParams(missingNames, missingDescs, scopedParams, req.extraRequiredParams, req.params)
+	missingNames, scopedParams = formschema.MergeExtraRequiredParams(missingNames, missingDescs, scopedParams, req.extraRequiredParams, req.params)
 	if req.loadTimeOnly {
 		// Before loading existing state, prompt strictly for missing load-time
 		// inputs so untouched defaults of non-load-time parameters cannot
@@ -234,225 +231,6 @@ func (o *sharedResolverOptions) promptMissingParams(
 	return formschema.MergeFormValuesWithAliases(req.params, res.Values, scopedParams, aliasUsed), true, nil
 }
 
-func enrichMissingParamMetadata(
-	scopedParams, fullParams []inspect.ParamUsage,
-	extraRequired []string,
-	aliases map[string][]string,
-) []inspect.ParamUsage {
-	if len(extraRequired) == 0 {
-		return scopedParams
-	}
-	existing := make(map[string]struct{}, len(scopedParams))
-	metaByName := make(map[string]inspect.ParamUsage, len(scopedParams)+len(fullParams))
-	for _, p := range fullParams {
-		if p.Name != "" {
-			metaByName[p.Name] = p
-		}
-	}
-	for _, p := range scopedParams {
-		if p.Name != "" {
-			existing[p.Name] = struct{}{}
-			if _, ok := metaByName[p.Name]; !ok {
-				metaByName[p.Name] = p
-			}
-		}
-	}
-	aliasToCanonical := make(map[string]string)
-	for canonical, candidates := range aliases {
-		for _, cand := range candidates {
-			if cand != "" && cand != canonical {
-				if _, dup := aliasToCanonical[cand]; !dup {
-					aliasToCanonical[cand] = canonical
-				}
-			}
-		}
-	}
-
-	out := make([]inspect.ParamUsage, len(scopedParams), len(scopedParams)+len(extraRequired))
-	copy(out, scopedParams)
-	for _, name := range extraRequired {
-		if _, already := existing[name]; already {
-			continue
-		}
-		meta, ok := metaByName[name]
-		if !ok {
-			if canonical, isAlias := aliasToCanonical[name]; isAlias {
-				meta, ok = metaByName[canonical]
-			}
-		}
-		if ok {
-			meta.Name = name
-			meta.Required = true
-			out = append(out, meta)
-			existing[name] = struct{}{}
-		}
-	}
-	return out
-}
-
-func mergeExtraRequiredParams(
-	missingNames []string,
-	missingDescs map[string]string,
-	scopedParams []inspect.ParamUsage,
-	extraRequired []string,
-	provided map[string]any,
-) ([]string, []inspect.ParamUsage) {
-	missingSet := make(map[string]struct{}, len(missingNames)+len(extraRequired))
-	mergedMissing := make([]string, 0, len(missingNames)+len(extraRequired))
-	for _, name := range missingNames {
-		if name == "" {
-			continue
-		}
-		if _, dup := missingSet[name]; dup {
-			continue
-		}
-		missingSet[name] = struct{}{}
-		mergedMissing = append(mergedMissing, name)
-	}
-	for _, name := range extraRequired {
-		if name == "" {
-			continue
-		}
-		if provided != nil {
-			if _, ok := provided[name]; ok {
-				continue
-			}
-		}
-		if _, dup := missingSet[name]; dup {
-			continue
-		}
-		missingSet[name] = struct{}{}
-		mergedMissing = append(mergedMissing, name)
-	}
-	sort.Strings(mergedMissing)
-
-	paramSet := make(map[string]struct{}, len(scopedParams))
-	for _, p := range scopedParams {
-		if p.Name != "" {
-			paramSet[p.Name] = struct{}{}
-		}
-	}
-
-	outParams := make([]inspect.ParamUsage, len(scopedParams), len(scopedParams)+len(mergedMissing))
-	copy(outParams, scopedParams)
-	for _, name := range mergedMissing {
-		if _, exists := paramSet[name]; exists {
-			continue
-		}
-		desc := missingDescs[name]
-		if desc == "" {
-			desc = "Required parameter"
-		}
-		outParams = append(outParams, inspect.ParamUsage{
-			Name:        name,
-			Type:        "string",
-			Required:    true,
-			Description: desc,
-		})
-		paramSet[name] = struct{}{}
-	}
-	return mergedMissing, outParams
-}
-
-// missingStateLoadParams returns the deduplicated, sorted list of CLI
-// parameters missing at state-load time, covering both direct __params.*
-// references in state.enabled / state.load.inputs and Phase A pre-load
-// resolvers.
-func missingStateLoadParams(
-	ctx context.Context,
-	sol *solution.Solution,
-	stateCfg *state.Config,
-	allResolvers []*resolver.Resolver,
-	lookup resolver.DescriptorLookup,
-	params map[string]any,
-) []string {
-	if stateCfg == nil {
-		return nil
-	}
-	seen := make(map[string]struct{})
-	var missing []string
-	add := func(k string) {
-		if k == "" {
-			return
-		}
-		if _, dup := seen[k]; dup {
-			return
-		}
-		seen[k] = struct{}{}
-		missing = append(missing, k)
-	}
-
-	for _, k := range state.MissingParams(ctx, stateCfg, params) {
-		add(k)
-	}
-
-	if phaseA := statePhaseAResolvers(sol, stateCfg, allResolvers, lookup); len(phaseA) > 0 {
-		phaseAMissing, _ := inspect.MissingParameters(ctx, phaseA, params)
-		for _, k := range phaseAMissing {
-			add(k)
-		}
-	}
-
-	sort.Strings(missing)
-	return missing
-}
-
-func statePhaseAResolvers(
-	sol *solution.Solution,
-	stateCfg *state.Config,
-	allResolvers []*resolver.Resolver,
-	lookup resolver.DescriptorLookup,
-) []*resolver.Resolver {
-	if sol == nil || stateCfg == nil || len(allResolvers) == 0 {
-		return nil
-	}
-	part := state.BuildPartition(allResolvers, lookup, sol.Spec.Calls, state.ReadProviderName)
-	roots := state.PhaseARoots(stateCfg, part)
-	if len(roots) == 0 {
-		return nil
-	}
-	phaseASet := resolver.TransitiveDependencies(allResolvers, lookup, sol.Spec.Calls, roots)
-	if len(phaseASet) == 0 {
-		return nil
-	}
-	subset := make([]*resolver.Resolver, 0, len(phaseASet))
-	for _, r := range allResolvers {
-		if r != nil && phaseASet[r.Name] {
-			subset = append(subset, r)
-		}
-	}
-	return subset
-}
-
-func unionResolvers(base, extra []*resolver.Resolver) []*resolver.Resolver {
-	if len(extra) == 0 {
-		return base
-	}
-	seen := make(map[string]struct{}, len(base)+len(extra))
-	out := make([]*resolver.Resolver, 0, len(base)+len(extra))
-	for _, r := range base {
-		if r == nil {
-			continue
-		}
-		if _, dup := seen[r.Name]; dup {
-			continue
-		}
-		seen[r.Name] = struct{}{}
-		out = append(out, r)
-	}
-	for _, r := range extra {
-		if r == nil {
-			continue
-		}
-		if _, dup := seen[r.Name]; dup {
-			continue
-		}
-		seen[r.Name] = struct{}{}
-		out = append(out, r)
-	}
-	return out
-}
-
 func (o *sharedResolverOptions) paramPromptGate(allRawParams []string) kvx.PromptGateOptions {
 	parsedFmt, _ := kvx.ParseOutputFormat(o.Output)
 	stdinConsumed := o.File == "-" || flags.ContainsStdinRef(allRawParams)
@@ -523,29 +301,6 @@ func buildRunCommandPrefix(binaryName string, req runParamPromptRequest) string 
 		}
 	}
 	return strings.Join(parts, " ")
-}
-
-// applyFormParamDiff applies only keys that were added, modified, or removed
-// during an interactive form session onto baseCLI (the CLI-originated inputs,
-// without previously replayed state parameters). When a form edit switches the
-// loaded state document, reloading with the result prevents saved values from
-// the first state document from overriding values in the newly selected state.
-func applyFormParamDiff(baseCLI, beforeForm, afterForm map[string]any) map[string]any {
-	out := make(map[string]any, len(baseCLI))
-	maps.Copy(out, baseCLI)
-
-	for k, afterVal := range afterForm {
-		beforeVal, existed := beforeForm[k]
-		if !existed || !formschema.ValuesJSONEqual(beforeVal, afterVal) {
-			out[k] = afterVal
-		}
-	}
-	for k := range beforeForm {
-		if _, stillExists := afterForm[k]; !stillExists {
-			delete(out, k)
-		}
-	}
-	return out
 }
 
 func shellQuoteArg(s string) string {

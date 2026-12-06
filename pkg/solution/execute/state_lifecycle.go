@@ -299,3 +299,65 @@ func LoadState(
 
 	return ctx, session, nil
 }
+
+// StatePhaseAResolvers returns the transitive dependency closure of Phase A
+// pre-load resolvers required to evaluate state.enabled and state.load.inputs
+// before existing state is loaded.
+func StatePhaseAResolvers(
+	sol *solution.Solution,
+	stateCfg *state.Config,
+	allResolvers []*resolver.Resolver,
+	lookup resolver.DescriptorLookup,
+) []*resolver.Resolver {
+	if sol == nil || stateCfg == nil || len(allResolvers) == 0 {
+		return nil
+	}
+	part := state.BuildPartition(allResolvers, lookup, sol.Spec.Calls, state.ReadProviderName)
+	roots := state.PhaseARoots(stateCfg, part)
+	if len(roots) == 0 {
+		return nil
+	}
+	phaseASet := resolver.TransitiveDependencies(allResolvers, lookup, sol.Spec.Calls, roots)
+	if len(phaseASet) == 0 {
+		return nil
+	}
+	subset := make([]*resolver.Resolver, 0, len(phaseASet))
+	for _, r := range allResolvers {
+		if r != nil && phaseASet[r.Name] {
+			subset = append(subset, r)
+		}
+	}
+	return subset
+}
+
+// UnionResolvers returns a deduplicated slice containing all non-nil resolvers
+// from base followed by any additional non-nil resolvers from extra not already
+// present by name.
+func UnionResolvers(base, extra []*resolver.Resolver) []*resolver.Resolver {
+	if len(extra) == 0 {
+		return base
+	}
+	seen := make(map[string]struct{}, len(base)+len(extra))
+	out := make([]*resolver.Resolver, 0, len(base)+len(extra))
+	for _, r := range base {
+		if r == nil {
+			continue
+		}
+		if _, dup := seen[r.Name]; dup {
+			continue
+		}
+		seen[r.Name] = struct{}{}
+		out = append(out, r)
+	}
+	for _, r := range extra {
+		if r == nil {
+			continue
+		}
+		if _, dup := seen[r.Name]; dup {
+			continue
+		}
+		seen[r.Name] = struct{}{}
+		out = append(out, r)
+	}
+	return out
+}
