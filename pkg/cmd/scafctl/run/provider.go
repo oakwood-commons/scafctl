@@ -667,52 +667,14 @@ func (o *ProviderOptions) Run(ctx context.Context) error {
 		ctx = provider.WithResolvedVersion(ctx, resolvedVersion)
 	}
 	if desc.Name == solutionprovider.ProviderName {
-		filteredReg := runtimePolicy.FilterRegistry(reg)
-		if solutionprovider.LoaderFromContext(ctx) == nil {
-			ctx = solutionprovider.WithLoaderCtx(ctx, prepare.NewSubSolutionLoaderFromContext(ctx))
-		}
-		ctx = solutionprovider.WithProviderRegistry(ctx, filteredReg)
-		appCfg := config.FromContext(ctx)
-		baseOfficial := official.RegistryFromContext(ctx)
-		if baseOfficial == nil {
-			if appCfg != nil && appCfg.Settings.DisableOfficialProviders {
-				baseOfficial = official.NewRegistryFrom(nil)
-			} else {
-				baseOfficial = official.NewRegistry()
-			}
-		}
-		filteredOfficial := runtimePolicy.FilterOfficialRegistry(baseOfficial)
-		ctx = solutionprovider.WithOfficialProvidersCtx(ctx, filteredOfficial)
-		var provFetcher *plugin.Fetcher
-		fOverrides := prepare.PluginFetcherOverrides{
-			ExcludeOfficialCatalog: appCfg != nil && appCfg.Settings.DisableOfficialProviders,
-		}
-		if runtimePolicy != nil && len(runtimePolicy.AllowedCatalogs()) > 0 {
-			fOverrides.AllowedCatalogs = runtimePolicy.AllowedCatalogs()
-			fOverrides.ChainAllowedCatalogs = runtimePolicy.AllowedCatalogs()
-		}
-		if f, fErr := prepare.BuildPluginFetcherWithConfig(ctx, fOverrides); fErr == nil {
-			provFetcher = f
-			ctx = solutionprovider.WithPluginFetcherCtx(ctx, f)
-		}
-		ctx = solutionprovider.WithPluginConfigCtx(ctx, pluginCfg)
-		if len(clientOpts) > 0 {
-			ctx = solutionprovider.WithClientOptionsCtx(ctx, clientOpts)
-		}
-		childTracker := solutionprovider.NewChildClientTracker()
-		ctx = solutionprovider.WithChildClientTracker(ctx, childTracker)
-		defer childTracker.Close()
-		if runtimePolicy != nil && runtimePolicy.HasRestrictions() {
-			var childCleanup func()
-			ctx, childCleanup = solutionprovider.AttachRuntimeProviderChildPolicy(
-				ctx,
-				runtimePolicy,
-				filteredReg,
-				filteredOfficial,
-				provFetcher,
-			)
-			defer childCleanup()
-		}
+		var solCleanup func()
+		ctx, solCleanup = prepare.AttachSolutionProviderContext(ctx, prepare.SolutionProviderContextConfig{
+			Registry:      reg,
+			RuntimePolicy: runtimePolicy,
+			PluginConfig:  pluginCfg,
+			ClientOpts:    clientOpts,
+		})
+		defer solCleanup()
 	}
 	tracker := redact.FromContext(ctx)
 

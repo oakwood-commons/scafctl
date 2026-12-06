@@ -58,7 +58,8 @@ type Options struct {
 	Operation  string // Show details for a single operation of a named provider
 
 	// For dependency injection in tests
-	registry *provider.Registry
+	registry              *provider.Registry
+	resolvePluginProvider func(ctx context.Context, name string) (provider.Provider, func(), error)
 }
 
 // CommandProvider creates the 'get provider' subcommand
@@ -81,13 +82,15 @@ viewing provider details using a card-list and sectioned detail view.
 
 With a provider name argument, shows detailed information about that provider
 including its operations, full schema, examples, and configuration options.
-Use --operation <op> with a provider name to inspect a single operation's
-description, capabilities, write classification, input/output schemas, and
-examples.
+Use -o card for a width-wrapped kvx detail card, or -i/--interactive to launch
+the x-kvx-form input builder with WhatIf preview and execution. Use
+--operation <op> with a provider name to inspect or interactively run a single
+operation.
 
 OUTPUT FORMATS:
   (default) Simple list of provider names and descriptions
   table     Table view with key information
+  card      Width-wrapped static detail card
   json      Full provider information as JSON
   yaml      Full provider information as YAML
   quiet     Provider names only (one per line)
@@ -115,6 +118,12 @@ Examples:
 
   # Inspect a single operation on an operation-based provider
   scafctl get provider github --operation create_issue
+
+  # Open the interactive input builder for a provider
+  scafctl get provider http -i
+
+  # Render provider details as a static kvx card
+  scafctl get provider http -o card
 
   # Get provider details as JSON
   scafctl get provider http -o json`, settings.CliBinaryName, binName),
@@ -382,9 +391,20 @@ func (o *Options) useDefaultDetailView() bool {
 	return (o.Output == "auto" || o.Output == "") && !o.Interactive && o.Expression == "" && o.Where == ""
 }
 
+// shouldFormatDetailCard reports whether provider/operation detail output
+// will be rendered as an x-kvx-detail card (default auto, explicit -o card,
+// or interactive detail view without CEL filtering) and therefore needs
+// card-tuned sanitization and schema normalization.
+func (o *Options) shouldFormatDetailCard() bool {
+	if o.Expression != "" || o.Where != "" {
+		return false
+	}
+	return o.useDefaultDetailView() || o.Output == string(kvx.OutputFormatCard) || o.Interactive
+}
+
 // renderResolvedDescriptor renders either a single operation (--operation) or
-// the full provider descriptor through kvx (x-kvx-detail card on -o auto / -i,
-// and raw structured data for -o json|yaml|csv|toml|quiet and CEL filters).
+// the full provider descriptor through kvx (x-kvx-detail card on -o auto/-o card,
+// x-kvx-form on -i, and raw structured data for -o json|yaml|csv|toml|quiet and CEL filters).
 func (o *Options) renderResolvedDescriptor(ctx context.Context, desc *provider.Descriptor, source string, extra map[string]any) error {
 	if o.Operation != "" {
 		if len(desc.Operations) == 0 {
@@ -403,13 +423,20 @@ func (o *Options) renderResolvedDescriptor(ctx context.Context, desc *provider.D
 			}
 			return exitcode.WithCode(err, exitcode.FileNotFound)
 		}
+		if flags.ShouldLaunchInteractiveForm(&o.KvxOutputFlags) {
+			return o.launchInteractiveProviderForm(ctx, desc)
+		}
 		output := provdetail.BuildOperationDetail(*op)
 		output["provider"] = desc.Name
 		output["source"] = source
-		if o.useDefaultDetailView() || (o.Interactive && o.Expression == "" && o.Where == "") {
+		if o.shouldFormatDetailCard() {
 			output = formatDetailCardData(output, false, desc.IsWriteOperation)
 		}
 		return o.writeDetailOutputWithSchema(ctx, output, operationDetailSchemaJSON)
+	}
+
+	if flags.ShouldLaunchInteractiveForm(&o.KvxOutputFlags) {
+		return o.launchInteractiveProviderForm(ctx, desc)
 	}
 
 	output := BuildProviderDetail(*desc)
@@ -419,7 +446,7 @@ func (o *Options) renderResolvedDescriptor(ctx context.Context, desc *provider.D
 	for k, v := range extra {
 		output[k] = v
 	}
-	if o.useDefaultDetailView() || (o.Interactive && o.Expression == "" && o.Where == "") {
+	if o.shouldFormatDetailCard() {
 		output = formatDetailCardData(output, true, desc.IsWriteOperation)
 	}
 	return o.writeDetailOutputWithSchema(ctx, output, providerDetailSchemaJSON)

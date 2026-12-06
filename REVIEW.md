@@ -107,7 +107,7 @@ Repo-specific:
   schema (`kvx.WithOutputDisplaySchemaJSON`), and structured/quiet formats
   emit a parseable document (`[]`, not `null`) with human "no results" text
   on stderr. Diff subcommands reuse the one shared `writeDiffOutput` /
-  diffreport pipeline rather than hand-rolled formatting. Before claiming a
+  `kvx/pkg/diff` pipeline rather than hand-rolled formatting. Before claiming a
   kvx rendering bug, load the `kvx-rendering` skill -- piped output shows
   only the flat text fallback, never the TUI.
 - **Reserved CLI flag shorthands**: across all commands, `-f` is reserved

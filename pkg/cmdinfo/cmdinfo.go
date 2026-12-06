@@ -46,16 +46,18 @@ func CollectCommands(root *cobra.Command, leafOnly bool) []CommandInfo {
 	defer cobraMu.Unlock()
 
 	var commands []CommandInfo
-	walkCommands(root, "", "", leafOnly, &commands)
+	walkCommandTree(root, "", "", leafOnly, func(_ *cobra.Command, info CommandInfo) {
+		commands = append(commands, info)
+	})
 	sort.Slice(commands, func(i, j int) bool {
 		return commands[i].Name < commands[j].Name
 	})
 	return commands
 }
 
-func walkCommands(cmd *cobra.Command, parentPath, parentGroup string, leafOnly bool, out *[]CommandInfo) {
-	// Skip hidden commands
-	if cmd.Hidden {
+func walkCommandTree(cmd *cobra.Command, parentPath, parentGroup string, leafOnly bool, visit func(*cobra.Command, CommandInfo)) {
+	// Skip nil or hidden commands
+	if cmd == nil || cmd.Hidden {
 		return
 	}
 
@@ -93,11 +95,11 @@ func walkCommands(cmd *cobra.Command, parentPath, parentGroup string, leafOnly b
 		if cmd.Deprecated != "" || cmd.Annotations[DeprecationAnnotationKey] != "" {
 			info.Deprecated = true
 		}
-		*out = append(*out, info)
+		visit(cmd, info)
 	}
 
 	for _, child := range children {
-		walkCommands(child, fullPath, group, leafOnly, out)
+		walkCommandTree(child, fullPath, group, leafOnly, visit)
 	}
 }
 

@@ -734,7 +734,7 @@ mcp.NewTool("diff_snapshots",
 }
 ```
 
-**Shared code:** `resolver.DiffSnapshotsWithOptions()` computes the diff; the CLI renders it through the shared `pkg/diffreport` report model.
+**Shared code:** `resolver.DiffSnapshotsWithOptions()` computes the diff; the CLI renders it through `pkg/terminal/kvx` (`kvx/pkg/diff`).
 
 **CLI counterpart:** Already exists as `scafctl diff snapshot`. No new CLI command needed.
 

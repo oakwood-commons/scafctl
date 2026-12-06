@@ -15,7 +15,7 @@ import (
 // KvxOutputFlags holds the flag values for kvx-enabled output.
 // This struct is typically embedded in command options structs.
 type KvxOutputFlags struct {
-	// Output specifies the output format (auto, table, list, tree, mermaid, json, yaml, quiet)
+	// Output specifies the output format (auto, table, list, card, tree, graph, mermaid, text, json, yaml, csv, toml, quiet, test)
 	Output string `json:"output,omitempty" yaml:"output,omitempty" doc:"Output format" example:"auto" maxLength:"10"`
 
 	// Interactive enables the kvx TUI for data exploration
@@ -135,8 +135,8 @@ func AddKvxOutputFormatFlagToStruct(cmd *cobra.Command, flags *KvxOutputFlags) {
 // AddKvxOutputFormatFlagToStructWithFormats is like AddKvxOutputFormatFlagToStruct
 // but restricts both the help text and PreRunE validation to the given subset
 // of kvx format names. Use when a command only produces meaningful output for
-// a few of the twelve kvx formats (for example, a scalar validator that only
-// renders usefully as auto/json/yaml/csv/toml/text/quiet).
+// a subset of the supported kvx formats (for example, a scalar validator that
+// only renders usefully as auto/json/yaml/csv/toml/text/quiet).
 //
 // If allowed is empty the full BaseOutputFormats() set is used, matching the
 // non-restricted helper. Format names outside allowed are rejected at parse
@@ -247,6 +247,19 @@ func ShouldUseKvx(f *KvxOutputFlags) bool {
 		return false
 	}
 	return f.Interactive || f.Expression != "" || f.Where != "" || f.FormatExplicit || (f.Output != "" && f.Output != "auto")
+}
+
+// ShouldLaunchInteractiveForm reports whether a command should open an
+// interactive x-kvx-form TUI rather than rendering a structured, filtered,
+// quiet, text, card, or graph output format.
+func ShouldLaunchInteractiveForm(f *KvxOutputFlags) bool {
+	if f == nil || !f.Interactive || f.Expression != "" || f.Where != "" {
+		return false
+	}
+	if f.FormatExplicit && f.Output != "" && f.Output != string(kvx.OutputFormatAuto) {
+		return false
+	}
+	return f.Output == "" || f.Output == string(kvx.OutputFormatAuto)
 }
 
 // ValidateInteractiveOutputOptions checks whether interactive TUI rendering

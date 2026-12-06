@@ -10,12 +10,12 @@ import (
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
-	"github.com/oakwood-commons/scafctl/pkg/diffreport"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
@@ -125,8 +125,8 @@ func runSnapshotDiff(ctx context.Context, opts *SnapshotDiffOptions, ioStreams *
 // reportFromSnapshotDiff maps a resolver.SnapshotDiff into the shared diff
 // report. Modified resolvers expand to one entry per field change (Group =
 // resolver name) so field-level detail survives the flat model.
-func reportFromSnapshotDiff(diff *resolver.SnapshotDiff) *diffreport.Report {
-	r := diffreport.New("snapshot", snapshotRef(diff.Before), snapshotRef(diff.After))
+func reportFromSnapshotDiff(diff *resolver.SnapshotDiff) *kvx.DiffReport {
+	r := kvx.NewDiffReport("snapshot", snapshotRef(diff.Before), snapshotRef(diff.After))
 
 	names := make([]string, 0, len(diff.Resolvers))
 	for name := range diff.Resolvers {
@@ -138,19 +138,19 @@ func reportFromSnapshotDiff(diff *resolver.SnapshotDiff) *diffreport.Report {
 		rd := diff.Resolvers[name]
 		switch rd.Type {
 		case resolver.DiffTypeAdded:
-			r.Add(diffreport.Entry{Path: name, Kind: diffreport.ChangeAdded, After: resolverValue(rd.After)})
+			r.Add(kvx.DiffEntry{Path: name, Kind: kvx.DiffChangeAdded, After: resolverValue(rd.After)})
 		case resolver.DiffTypeRemoved:
-			r.Add(diffreport.Entry{Path: name, Kind: diffreport.ChangeRemoved, Before: resolverValue(rd.Before)})
+			r.Add(kvx.DiffEntry{Path: name, Kind: kvx.DiffChangeRemoved, Before: resolverValue(rd.Before)})
 		case resolver.DiffTypeModified:
 			if len(rd.Changes) == 0 {
-				r.Add(diffreport.Entry{Path: name, Kind: diffreport.ChangeModified})
+				r.Add(kvx.DiffEntry{Path: name, Kind: kvx.DiffChangeModified})
 				continue
 			}
 			for _, c := range rd.Changes {
-				r.Add(diffreport.Entry{Group: name, Path: c.Field, Kind: diffreport.ChangeModified, Before: c.Before, After: c.After})
+				r.Add(kvx.DiffEntry{Group: name, Path: c.Field, Kind: kvx.DiffChangeModified, Before: c.Before, After: c.After})
 			}
 		case resolver.DiffTypeUnchanged:
-			r.Add(diffreport.Entry{Path: name, Kind: diffreport.ChangeUnchanged})
+			r.Add(kvx.DiffEntry{Path: name, Kind: kvx.DiffChangeUnchanged})
 		}
 	}
 	return r

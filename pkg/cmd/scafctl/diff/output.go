@@ -5,26 +5,22 @@ package diff
 
 import (
 	"context"
-	_ "embed"
 
 	"github.com/oakwood-commons/kvx/pkg/core"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
-	"github.com/oakwood-commons/scafctl/pkg/diffreport"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 )
 
-//go:embed diff_schema.json
-var diffDisplaySchema []byte
-
 // writeDiffOutput renders a diff in the configured output format, shared by all
 // diff subcommands:
 //   - quiet: nothing
 //   - json/yaml: the native per-command struct (shape preserved)
-//   - auto/text (non-interactive): the shared human diff report
-//   - everything else (table/list/tree/csv/toml/mermaid/-i): flattened entries
+//   - auto/text (non-interactive, no -e/-w): kvx-themed static diff report
+//   - interactive (-i, no -e/-w): x-kvx-diff side-by-side Before/After TUI
+//   - everything else (table/list/tree/csv/toml/mermaid or filtered): flattened entries
 func writeDiffOutput(
 	ctx context.Context,
 	w *writer.Writer,
@@ -32,14 +28,19 @@ func writeDiffOutput(
 	outputFlags *flags.KvxOutputFlags,
 	appName string,
 	native any,
-	report *diffreport.Report,
+	report *kvx.DiffReport,
 ) error {
+	if report == nil {
+		report = kvx.NewDiffReport("", "", "")
+	}
+
+	noColor := w != nil && w.NoColor()
 	opts := flags.ToKvxOutputOptions(outputFlags,
 		kvx.WithOutputContext(ctx),
 		kvx.WithIOStreams(ioStreams),
-		kvx.WithOutputNoColor(w.NoColor()),
+		kvx.WithOutputNoColor(noColor),
 		kvx.WithOutputAppName(appName),
-		kvx.WithOutputDisplaySchemaJSON(diffDisplaySchema),
+		kvx.WithOutputDisplaySchema(kvx.DefaultDiffDisplaySchema()),
 		// Entries are intentionally multi-column; force columnar rendering so the
 		// table shows field headers (kind/group/path) instead of collapsing to a
 		// KEY/VALUE object view when rows have omitempty/nested fields.
@@ -61,12 +62,20 @@ func writeDiffOutput(
 	case opts.Format == kvx.OutputFormatJSON || opts.Format == kvx.OutputFormatYAML:
 		return opts.Write(native)
 	case isDefaultReportFormat(opts):
-		diffreport.Render(w, report)
+		if w != nil {
+			w.Plain(kvx.RenderDiff(report, kvx.DiffRenderOptions{
+				NoColor:   noColor,
+				ThemeName: opts.Theme,
+			}))
+		}
 		return nil
+	case opts.Interactive && opts.Expression == "" && opts.Where == "":
+		return opts.Write(report)
 	default:
+		opts.DisplaySchema = nil
 		// Normalize the typed entry slice into kvx's generic form so tabular
-		// formats (csv/toml) serialize one row per entry instead of dumping the
-		// whole slice into a single cell.
+		// formats (csv/toml/table) serialize one row per entry instead of dumping
+		// the whole slice into a single cell.
 		rows, err := core.LoadObject(report.Entries)
 		if err != nil {
 			return err

@@ -11,7 +11,8 @@
     "titleField": "name",
     "subtitleField": "description",
     "subtitleMaxLines": 1,
-    "badgeFields": ["category", "version"]
+    "badgeFields": ["category", "version"],
+    "splitPreview": "auto"
   },
 
   "x-kvx-detail": {

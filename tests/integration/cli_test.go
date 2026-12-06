@@ -11063,7 +11063,7 @@ func TestIntegration_BundleDiff_SameVersion(t *testing.T) {
 	t.Logf("stdout: %s", stdout)
 	t.Logf("stderr: %s", stderr)
 	assert.Equal(t, 0, exitCode)
-	assert.Contains(t, stdout, "Diff:")
+	assert.Contains(t, stdout, "Diff (bundle):")
 	// Both builds share identical structure (only the version label differs), so
 	// shared resolvers/actions must not be reported as modified.
 	assert.Contains(t, stdout, "No differences found.")
@@ -15365,7 +15365,7 @@ func TestIntegration_SolutionDiff_Table(t *testing.T) {
 		"-f", "examples/soldiff/solution-v2.yaml",
 	)
 	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
-	assert.Contains(t, stdout, "Diff:")
+	assert.Contains(t, stdout, "Diff (solution):")
 	assert.Contains(t, stdout, "metadata.version")
 	assert.Contains(t, stdout, "Summary:")
 }
@@ -19969,4 +19969,86 @@ spec:
 	solOut, solErr, solCode := runScafctl(t, "run", "solution", "-f", solPath, "-o", "json")
 	require.Equal(t, 0, solCode, "run solution stderr=%s", solErr)
 	assert.NotContains(t, solOut, `"__request"`)
+}
+
+// ============================================================================
+// Kvx Detail Cards, Phased DAG Graph, and Explore Command Integration Tests
+// ============================================================================
+
+func TestIntegration_ExploreAndDryRunGraphAndUsageCard(t *testing.T) {
+	t.Parallel()
+
+	// 1. Top-level explore command help and non-TTY guard.
+	helpOut, helpErr, helpCode := runScafctl(t, "explore", "--help")
+	require.Equal(t, 0, helpCode, "explore --help stderr=%s", helpErr)
+	assert.Contains(t, helpOut, "explore [command...]")
+
+	_, nonTTYErr, nonTTYCode := runScafctl(t, "explore")
+	assert.NotEqual(t, 0, nonTTYCode)
+	assert.Contains(t, nonTTYErr, "interactive mode requires a terminal")
+
+	// 2. Dry-run phased DAG (-o graph) on run action and run solution, plus --usage card.
+	tmpDir := t.TempDir()
+	solPath := filepath.Join(tmpDir, "pipeline.yaml")
+	const solYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: dag-integration
+  displayName: DAG Integration
+  version: 1.0.0
+  description: Integration test for kvx card and graph outputs
+spec:
+  resolvers:
+    env:
+      type: string
+      description: Target environment
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+              default: dev
+  workflow:
+    actions:
+      lint:
+        description: Lint files
+        provider: message
+        inputs:
+          message: lint
+      test:
+        description: Run tests
+        provider: message
+        inputs:
+          message: test
+      ci:
+        description: Gate check
+        dependsOn: [lint, test]
+        provider: message
+        inputs:
+          message: "ci for {{ .env }}"
+`
+	require.NoError(t, os.WriteFile(solPath, []byte(solYAML), 0o600))
+
+	actGraphOut, actGraphErr, actGraphCode := runScafctl(t, "run", "action", "-f", solPath, "ci", "--dry-run", "-o", "graph")
+	require.Equal(t, 0, actGraphCode, "run action --dry-run -o graph stderr=%s", actGraphErr)
+	assert.Contains(t, actGraphOut, "Phase 1")
+	assert.Contains(t, actGraphOut, "Phase 2")
+	assert.Contains(t, actGraphOut, "lint")
+	assert.Contains(t, actGraphOut, "ci")
+
+	solGraphOut, solGraphErr, solGraphCode := runScafctl(t, "get", "solution", "-f", solPath, "-o", "graph")
+	require.Equal(t, 0, solGraphCode, "get solution -o graph stderr=%s", solGraphErr)
+	assert.Contains(t, solGraphOut, "Phase 1")
+	assert.Contains(t, solGraphOut, "Phase 2")
+	assert.Contains(t, solGraphOut, "ci")
+
+	usageOut, usageErr, usageCode := runScafctl(t, "get", "solution", "-f", solPath, "--usage")
+	require.Equal(t, 0, usageCode, "get solution --usage stderr=%s", usageErr)
+	assert.Contains(t, usageOut, "DAG Integration (1.0.0)")
+	assert.Contains(t, usageOut, "Parameters")
+	assert.Contains(t, usageOut, "Actions")
+
+	provCardOut, provCardErr, provCardCode := runScafctl(t, "get", "provider", "static", "-o", "card")
+	require.Equal(t, 0, provCardCode, "get provider static -o card stderr=%s", provCardErr)
+	assert.Contains(t, provCardOut, "static")
 }

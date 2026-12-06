@@ -33,7 +33,7 @@ require (
 	github.com/mark3labs/mcp-go v1.1.1
 	github.com/oakwood-commons/celexp v0.5.0
 	github.com/oakwood-commons/httpc v0.4.0
-	github.com/oakwood-commons/kvx v0.18.2-0.20261205190152-3d61e7ab9a79
+	github.com/oakwood-commons/kvx v0.19.0
 	github.com/oakwood-commons/oauth-helpers v0.4.0
 	github.com/oakwood-commons/scafctl-plugin-sdk v0.20.0
 	github.com/opencontainers/go-digest v1.0.0

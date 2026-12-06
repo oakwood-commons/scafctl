@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Solution Usage Card",
+  "description": "Static x-kvx-detail card layout for consumer-facing solution usage",
+  "type": "object",
+
+  "x-kvx-detail": {
+    "titleField": "title",
+    "hiddenFields": ["title", "name", "version"],
+    "sections": [
+      {
+        "title": "",
+        "fields": ["synopsis"],
+        "layout": "paragraph"
+      },
+      {
+        "title": "Tags",
+        "fields": ["tags"],
+        "layout": "tags"
+      },
+      {
+        "title": "Details",
+        "fields": ["details"],
+        "layout": "paragraph"
+      },
+      {
+        "title": "Run",
+        "fields": ["run"],
+        "layout": "code"
+      },
+      {
+        "title": "Examples",
+        "fields": ["examples"],
+        "layout": "code"
+      },
+      {
+        "title": "Parameters",
+        "fields": ["params"],
+        "layout": "table",
+        "columnOrder": ["name", "type", "status", "description"]
+      },
+      {
+        "title": "Actions",
+        "fields": ["actions"],
+        "layout": "table",
+        "columnOrder": ["name", "description", "parameters", "command"]
+      },
+      {
+        "title": "Links",
+        "fields": ["links"],
+        "layout": "table",
+        "columnOrder": ["name", "url"]
+      }
+    ]
+  },
+
+  "properties": {
+    "title": { "type": "string", "title": "Title" },
+    "name": { "type": "string", "title": "Name" },
+    "version": { "type": "string", "title": "Version" },
+    "synopsis": { "type": "string", "title": "Synopsis" },
+    "tags": {
+      "type": "array",
+      "items": { "type": "string" },
+      "title": "Tags"
+    },
+    "details": { "type": "string", "title": "Details" },
+    "run": { "type": "string", "title": "Run" },
+    "examples": {
+      "type": "array",
+      "items": { "type": "string" },
+      "title": "Examples"
+    },
+    "params": {
+      "type": "array",
+      "items": { "type": "object" },
+      "title": "Parameters"
+    },
+    "actions": {
+      "type": "array",
+      "items": { "type": "object" },
+      "title": "Actions"
+    },
+    "links": {
+      "type": "array",
+      "items": { "type": "object" },
+      "title": "Links"
+    }
+  }
+}

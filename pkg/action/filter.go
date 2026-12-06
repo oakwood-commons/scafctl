@@ -172,59 +172,131 @@ func ReferencedActionNames(w *Workflow) map[string]bool {
 	return collectActionClosure(w.Actions, roots)
 }
 
+// EffectiveActionDependencies returns the sorted, deduplicated effective
+// dependencies of action a within sectionActions (authored dependsOn plus
+// inferred same-section __actions references, resolving action aliases) and
+// sorted cross-section __actions references resolved against
+// otherSectionActions (for example, finally actions referencing main actions).
+func EffectiveActionDependencies(
+	a *Action,
+	selfName string,
+	sectionActions map[string]*Action,
+	otherSectionActions map[string]*Action,
+) (sameSection, crossSection []string) {
+	if a == nil {
+		return nil, nil
+	}
+
+	sectionAliases := buildSectionAliasMap(sectionActions)
+	otherAliases := buildSectionAliasMap(otherSectionActions)
+
+	sameSet := sets.Set[string]{}
+	crossSet := sets.Set[string]{}
+
+	resolveIn := func(raw string, actions map[string]*Action, aliases map[string]string) (string, bool) {
+		if raw == "" {
+			return "", false
+		}
+		if _, ok := actions[raw]; ok {
+			return raw, true
+		}
+		if canonical, ok := aliases[raw]; ok {
+			if _, exists := actions[canonical]; exists {
+				return canonical, true
+			}
+		}
+		return "", false
+	}
+
+	addCandidate := func(raw string) {
+		if name, ok := resolveIn(raw, sectionActions, sectionAliases); ok {
+			if name != selfName {
+				sameSet.Insert(name)
+			}
+			return
+		}
+		if name, ok := resolveIn(raw, otherSectionActions, otherAliases); ok {
+			if name != selfName {
+				crossSet.Insert(name)
+			}
+		}
+	}
+
+	for _, dep := range a.DependsOn {
+		addCandidate(dep)
+	}
+	for _, ref := range collectActionExpressionRefs(a) {
+		addCandidate(ref)
+	}
+
+	return sets.List(sameSet), sets.List(crossSet)
+}
+
+func buildSectionAliasMap(actions map[string]*Action) map[string]string {
+	if len(actions) == 0 {
+		return nil
+	}
+	aliases := make(map[string]string)
+	for name, act := range actions {
+		if act != nil && act.Alias != "" {
+			aliases[act.Alias] = name
+		}
+	}
+	return aliases
+}
+
+func collectActionExpressionRefs(a *Action) []string {
+	if a == nil {
+		return nil
+	}
+	refs := sets.Set[string]{}
+	for _, v := range a.Inputs {
+		if v != nil {
+			refs.Insert(extractActionsRefsFromValueRef(v)...)
+		}
+	}
+	for _, v := range a.Args {
+		if v != nil {
+			refs.Insert(extractActionsRefsFromValueRef(v)...)
+		}
+	}
+	if a.When != nil && a.When.Expr != nil {
+		refs.Insert(parseActionsRefsForGraph(string(*a.When.Expr))...)
+	}
+	if a.ForEach != nil && a.ForEach.In != nil {
+		refs.Insert(extractActionsRefsFromValueRef(a.ForEach.In)...)
+	}
+	if a.Retry != nil {
+		if a.Retry.RetryIf != nil {
+			refs.Insert(parseActionsRefsForGraph(string(*a.Retry.RetryIf))...)
+		}
+		if a.Retry.Until != nil {
+			refs.Insert(parseActionsRefsForGraph(string(*a.Retry.Until))...)
+		}
+	}
+	return sets.List(refs)
+}
+
 // inferredActionDeps returns sorted same-section action names referenced via
-// __actions.<name> in inputs, call args, when conditions, or retry conditions
-// (retryIf and until), matching computeEffectiveDependencies in BuildGraph.
+// __actions.<name> in inputs, call args, when conditions, forEach.in, or retry
+// conditions (retryIf and until), matching computeEffectiveDependencies in BuildGraph.
 func inferredActionDeps(a *Action, selfName string, sectionActions map[string]*Action) []string {
 	if a == nil {
 		return nil
 	}
+	sectionAliases := buildSectionAliasMap(sectionActions)
 	deps := sets.Set[string]{}
-	addCandidate := func(raw string) {
+	for _, raw := range collectActionExpressionRefs(a) {
 		if raw == "" || raw == selfName {
-			return
+			continue
 		}
 		if _, exists := sectionActions[raw]; exists {
 			deps.Insert(raw)
-		}
-	}
-
-	for _, v := range a.Inputs {
-		if v == nil {
 			continue
 		}
-		for _, ref := range extractActionsRefsFromValueRef(v) {
-			addCandidate(ref)
+		if canonical, ok := sectionAliases[raw]; ok && canonical != selfName {
+			deps.Insert(canonical)
 		}
 	}
-
-	for _, v := range a.Args {
-		if v == nil {
-			continue
-		}
-		for _, ref := range extractActionsRefsFromValueRef(v) {
-			addCandidate(ref)
-		}
-	}
-
-	if a.When != nil && a.When.Expr != nil {
-		for _, ref := range parseActionsRefsForGraph(string(*a.When.Expr)) {
-			addCandidate(ref)
-		}
-	}
-
-	if a.Retry != nil {
-		if a.Retry.RetryIf != nil {
-			for _, ref := range parseActionsRefsForGraph(string(*a.Retry.RetryIf)) {
-				addCandidate(ref)
-			}
-		}
-		if a.Retry.Until != nil {
-			for _, ref := range parseActionsRefsForGraph(string(*a.Retry.Until)) {
-				addCandidate(ref)
-			}
-		}
-	}
-
 	return sets.List(deps)
 }

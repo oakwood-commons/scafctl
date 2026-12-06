@@ -5,12 +5,16 @@ package redact
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"reflect"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ScalarSet indexes string and numeric scalar leaves extracted from sensitive
@@ -568,6 +572,23 @@ func maskValuesDepth(v any, sensitiveValues []any, scalarSet ScalarSet, depth in
 	}
 }
 
+// TrackDisplayValues registers all string leaves and formatted numeric scalars
+// (>= MinSecretLength bytes) from sensitiveValues on t so execution-time
+// redaction passes (such as provider.Executor.Execute) apply longest-match
+// redaction across both context secrets and numeric sensitive inputs.
+func (t *Tracker) TrackDisplayValues(sensitiveValues []any) {
+	if t == nil || len(sensitiveValues) == 0 {
+		return
+	}
+	scalarSet := NewScalarSet(sensitiveValues)
+	for _, sv := range sensitiveValues {
+		t.TrackValue(sv)
+	}
+	for s := range scalarSet.strings {
+		t.Track(s)
+	}
+}
+
 // NewDisplayTracker builds a substring redaction Tracker indexing both string
 // leaves and formatted numeric scalars (>= MinSecretLength bytes) from
 // sensitiveValues. Returns nil when no trackable patterns exist.
@@ -576,22 +597,16 @@ func NewDisplayTracker(sensitiveValues []any) *Tracker {
 		return nil
 	}
 	t := NewTracker()
-	scalarSet := NewScalarSet(sensitiveValues)
-	for _, sv := range sensitiveValues {
-		t.TrackValue(sv)
-	}
-	for s := range scalarSet.strings {
-		t.Track(s)
-	}
+	t.TrackDisplayValues(sensitiveValues)
 	if t.Count() == 0 {
 		return nil
 	}
 	return t
 }
 
-// DisplayError scrubs sensitiveValues (including numeric scalars and exact
-// short scalars) and ctxTracker secrets from err.Error() while preserving
-// errors.Is and errors.As matching.
+// DisplayError scrubs sensitiveValues (including numeric scalars and short
+// scalars) and ctxTracker secrets from err.Error() in a single longest-match
+// pass while preserving errors.Is and errors.As matching.
 func DisplayError(err error, sensitiveValues []any, ctxTracker *Tracker) error {
 	if err == nil {
 		return nil
@@ -600,13 +615,324 @@ func DisplayError(err error, sensitiveValues []any, ctxTracker *Tracker) error {
 	if masked, ok := MaskValues(s, sensitiveValues).(string); ok {
 		s = masked
 	}
-	if ctxTracker != nil {
-		s = ctxTracker.RedactString(s)
-	}
-	if dispTracker := NewDisplayTracker(sensitiveValues); dispTracker != nil {
-		s = dispTracker.RedactString(s)
-	}
+	dispTracker := NewDisplayTracker(sensitiveValues)
+	shortTokens := extractShortTokens(sensitiveValues)
+	s = redactStringCombined(s, ctxTracker, dispTracker, shortTokens, false)
 	return WrapRedactedError(s, err)
+}
+
+// DisplayAny recursively scrubs sensitiveValues (including numeric scalars,
+// exact short scalars, and token-bounded short secrets embedded in strings)
+// and ctxTracker secrets from v in a single longest-match pass for display output.
+// Typed maps and slices (such as []int or map[string]int) are normalized before
+// masking and combined redaction so sensitive values cannot bypass traversal.
+func DisplayAny(v any, sensitiveValues []any, ctxTracker *Tracker) any {
+	if v == nil {
+		return nil
+	}
+	dispTracker := NewDisplayTracker(sensitiveValues)
+	shortTokens := extractShortTokens(sensitiveValues)
+	hasCtx := ctxTracker != nil && ctxTracker.MaxSecretLen() > 0
+	hasDisp := dispTracker != nil && dispTracker.MaxSecretLen() > 0
+	if len(sensitiveValues) == 0 && !hasCtx && !hasDisp && len(shortTokens) == 0 {
+		return v
+	}
+	v = normalizeDisplayContainers(v, 0)
+	if len(sensitiveValues) > 0 {
+		v = MaskValues(v, sensitiveValues)
+	}
+	if !hasCtx && !hasDisp && len(shortTokens) == 0 {
+		return v
+	}
+	return redactAnyCombined(v, ctxTracker, dispTracker, shortTokens, 0)
+}
+
+// normalizeDisplayContainers recursively converts arbitrary typed maps and
+// slices/arrays (for example []int, map[string]int, map[int]string) into
+// []any / map[string]any so MaskValues and redactAnyCombined traverse every
+// element and key without losing redaction coverage on typed Go containers.
+func normalizeDisplayContainers(v any, depth int) any {
+	if v == nil || depth > maxRedactDepth {
+		return v
+	}
+	switch typed := v.(type) {
+	case string, []byte, bool,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64,
+		float32, float64, json.Number,
+		[]string, map[string]string, []map[string]string:
+		return typed
+	case []any:
+		out := make([]any, len(typed))
+		for i, elem := range typed {
+			out[i] = normalizeDisplayContainers(elem, depth+1)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for k, elem := range typed {
+			out[k] = normalizeDisplayContainers(elem, depth+1)
+		}
+		return out
+	case []map[string]any:
+		out := make([]map[string]any, len(typed))
+		for i, elem := range typed {
+			if elem == nil {
+				continue
+			}
+			if m, ok := normalizeDisplayContainers(elem, depth+1).(map[string]any); ok {
+				out[i] = m
+			}
+		}
+		return out
+	default:
+		rv := reflect.ValueOf(v)
+		//exhaustive:ignore
+		switch rv.Kind() {
+		case reflect.Pointer:
+			if rv.IsNil() {
+				return nil
+			}
+			return normalizeDisplayContainers(rv.Elem().Interface(), depth+1)
+		case reflect.Slice:
+			if rv.IsNil() {
+				return nil
+			}
+			if rv.Type().Elem().Kind() == reflect.Uint8 {
+				return rv.Bytes()
+			}
+			out := make([]any, rv.Len())
+			for i := 0; i < rv.Len(); i++ {
+				out[i] = normalizeDisplayContainers(rv.Index(i).Interface(), depth+1)
+			}
+			return out
+		case reflect.Array:
+			out := make([]any, rv.Len())
+			for i := 0; i < rv.Len(); i++ {
+				out[i] = normalizeDisplayContainers(rv.Index(i).Interface(), depth+1)
+			}
+			return out
+		case reflect.Map:
+			if rv.IsNil() {
+				return nil
+			}
+			out := make(map[string]any, rv.Len())
+			iter := rv.MapRange()
+			for iter.Next() {
+				k := fmt.Sprint(iter.Key().Interface())
+				out[k] = normalizeDisplayContainers(iter.Value().Interface(), depth+1)
+			}
+			return out
+		default:
+			return v
+		}
+	}
+}
+
+// redactStringCombined performs a single left-to-right longest-match pass across
+// ctxTracker, dispTracker, and boundary-checked shortTokens so a shorter secret
+// from one set can never split or partially expose a longer secret from another.
+func redactStringCombined(text string, ctxTracker, dispTracker *Tracker, shortTokens []string, prevWord bool) string {
+	if text == "" {
+		return text
+	}
+	ctxRoot := ctxTracker.Root()
+	dispRoot := dispTracker.Root()
+	hasCtx := ctxRoot != nil && ctxRoot.MaxSecretLen() > 0
+	hasDisp := dispRoot != nil && dispRoot.MaxSecretLen() > 0
+	if !hasCtx && !hasDisp && len(shortTokens) == 0 {
+		return text
+	}
+
+	if hasCtx {
+		ctxRoot.mu.RLock()
+		defer ctxRoot.mu.RUnlock()
+	}
+	if hasDisp && dispRoot != ctxRoot {
+		dispRoot.mu.RLock()
+		defer dispRoot.mu.RUnlock()
+	}
+
+	var out strings.Builder
+	i := 0
+	changed := false
+	for i < len(text) {
+		bestLen := 0
+		if hasCtx {
+			if m := ctxRoot.matchLongestAt(text[i:]); m > bestLen {
+				bestLen = m
+			}
+		}
+		if hasDisp {
+			if m := dispRoot.matchLongestAt(text[i:]); m > bestLen {
+				bestLen = m
+			}
+		}
+		if len(shortTokens) > 0 && !strings.HasPrefix(text[i:], RedactedPlaceholder) {
+			if m := matchShortTokenAt(text, i, shortTokens, prevWord); m > bestLen {
+				bestLen = m
+			}
+		}
+		if bestLen > 0 {
+			if !changed {
+				out.Grow(len(text))
+				out.WriteString(text[:i])
+				changed = true
+			}
+			out.WriteString(RedactedPlaceholder)
+			i += bestLen
+			continue
+		}
+		if strings.HasPrefix(text[i:], RedactedPlaceholder) {
+			if changed {
+				out.WriteString(RedactedPlaceholder)
+			}
+			i += len(RedactedPlaceholder)
+			continue
+		}
+		if changed {
+			out.WriteByte(text[i])
+		}
+		i++
+	}
+	if !changed {
+		return text
+	}
+	return out.String()
+}
+
+func redactAnyCombined(v any, ctxTracker, dispTracker *Tracker, shortTokens []string, depth int) any {
+	if v == nil || depth > maxRedactDepth {
+		return v
+	}
+	switch typed := v.(type) {
+	case string:
+		return redactStringCombined(typed, ctxTracker, dispTracker, shortTokens, false)
+	case []byte:
+		return []byte(redactStringCombined(string(typed), ctxTracker, dispTracker, shortTokens, false))
+	case []string:
+		out := make([]string, len(typed))
+		for i, elem := range typed {
+			out[i] = redactStringCombined(elem, ctxTracker, dispTracker, shortTokens, false)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, elem := range typed {
+			out[i] = redactAnyCombined(elem, ctxTracker, dispTracker, shortTokens, depth+1)
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(typed))
+		for k, elem := range typed {
+			rk := redactStringCombined(k, ctxTracker, dispTracker, shortTokens, false)
+			out[rk] = redactStringCombined(elem, ctxTracker, dispTracker, shortTokens, false)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for k, elem := range typed {
+			rk := redactStringCombined(k, ctxTracker, dispTracker, shortTokens, false)
+			out[rk] = redactAnyCombined(elem, ctxTracker, dispTracker, shortTokens, depth+1)
+		}
+		return out
+	case []map[string]any:
+		out := make([]map[string]any, len(typed))
+		for i, elem := range typed {
+			if elem == nil {
+				continue
+			}
+			if m, ok := redactAnyCombined(elem, ctxTracker, dispTracker, shortTokens, depth+1).(map[string]any); ok {
+				out[i] = m
+			}
+		}
+		return out
+	case []map[string]string:
+		out := make([]map[string]string, len(typed))
+		for i, elem := range typed {
+			if elem == nil {
+				continue
+			}
+			if m, ok := redactAnyCombined(elem, ctxTracker, dispTracker, shortTokens, depth+1).(map[string]string); ok {
+				out[i] = m
+			}
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// extractShortTokens returns unique non-empty scalar string representations
+// shorter than MinSecretLength extracted from sensitiveValues, sorted
+// longest-first then lexicographically.
+func extractShortTokens(sensitiveValues []any) []string {
+	if len(sensitiveValues) == 0 {
+		return nil
+	}
+	scalarSet := NewScalarSet(sensitiveValues)
+	if len(scalarSet.strings) == 0 {
+		return nil
+	}
+	tokens := make([]string, 0, len(scalarSet.strings))
+	for s := range scalarSet.strings {
+		if len(s) > 0 && len(s) < MinSecretLength {
+			tokens = append(tokens, s)
+		}
+	}
+	if len(tokens) == 0 {
+		return nil
+	}
+	sort.Slice(tokens, func(i, j int) bool {
+		if len(tokens[i]) != len(tokens[j]) {
+			return len(tokens[i]) > len(tokens[j])
+		}
+		return tokens[i] < tokens[j]
+	})
+	return tokens
+}
+
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
+}
+
+// matchShortTokenAt reports the byte length of the longest token in tokens
+// (pre-sorted longest-first) that matches text at byte offset pos with valid
+// non-word boundaries. prevWord indicates whether the character immediately
+// preceding text[0] was a word rune (used by chunked stream writers).
+func matchShortTokenAt(text string, pos int, tokens []string, prevWord bool) int {
+	if len(tokens) == 0 || pos >= len(text) {
+		return 0
+	}
+	rem := text[pos:]
+	for _, tok := range tokens {
+		if !strings.HasPrefix(rem, tok) {
+			continue
+		}
+		firstTokRune, _ := utf8.DecodeRuneInString(tok)
+		if isWordRune(firstTokRune) {
+			if pos == 0 {
+				if prevWord {
+					continue
+				}
+			} else {
+				prevRune, _ := utf8.DecodeLastRuneInString(text[:pos])
+				if isWordRune(prevRune) {
+					continue
+				}
+			}
+		}
+		lastTokRune, _ := utf8.DecodeLastRuneInString(tok)
+		end := pos + len(tok)
+		if isWordRune(lastTokRune) && end < len(text) {
+			nextRune, _ := utf8.DecodeRuneInString(text[end:])
+			if isWordRune(nextRune) {
+				continue
+			}
+		}
+		return len(tok)
+	}
+	return 0
 }
 
 // ContainsDisallowedArgs reports whether parsed inline CLI parameters

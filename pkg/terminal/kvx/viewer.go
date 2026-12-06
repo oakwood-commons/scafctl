@@ -75,7 +75,7 @@ type ViewerOptions struct {
 	Theme string `json:"theme,omitempty" yaml:"theme,omitempty" doc:"Color theme for TUI" example:"dark" maxLength:"20"`
 
 	// Layout controls the non-interactive rendering layout.
-	// Valid values: "auto" (default - kvx decides), "table" (force bordered table), "list" (force list view).
+	// Valid values: "auto" (default - kvx decides), "table", "list", "card", "tree", "graph", "mermaid".
 	Layout string `json:"layout,omitempty" yaml:"layout,omitempty" doc:"Rendering layout for non-interactive display" example:"auto" maxLength:"10"`
 
 	// InitialExpr is an initial expression to evaluate when launching TUI
@@ -102,6 +102,31 @@ type ViewerOptions struct {
 	// When set, the TUI renders arrays as a scrollable card list with sectioned
 	// detail views instead of the default KEY/VALUE table.
 	DisplaySchemaJSON []byte `json:"-" yaml:"-" doc:"JSON Schema with x-kvx-* extensions for rich TUI rendering"`
+
+	// DisplaySchema provides a pre-parsed or programmatically constructed kvx DisplaySchema.
+	// Takes precedence over DisplaySchemaJSON when set.
+	DisplaySchema *tui.DisplaySchema `json:"-" yaml:"-"`
+
+	// SplitPreview controls interactive split-preview mode ("auto", "always", "off").
+	SplitPreview string `json:"-" yaml:"-"`
+
+	// SplitRatio controls the left-pane width fraction for split preview (0.2..0.8).
+	SplitRatio float64 `json:"-" yaml:"-"`
+
+	// OnFormSubmit is called when an interactive x-kvx-form submits.
+	OnFormSubmit tui.FormSubmitFunc `json:"-" yaml:"-"`
+
+	// OnFormPreview is called when an interactive x-kvx-form requests a preview.
+	OnFormPreview tui.FormPreviewFunc `json:"-" yaml:"-"`
+
+	// Updates streams live root data updates into interactive TUI sessions.
+	Updates <-chan any `json:"-" yaml:"-"`
+
+	// StartKeys supplies scripted keystrokes for interactive tests and snapshots.
+	StartKeys []string `json:"-" yaml:"-"`
+
+	// ProgramOptions appends custom Bubble Tea program options (used by headless tests).
+	ProgramOptions []tea.ProgramOption `json:"-" yaml:"-"`
 
 	// ColumnarMode controls when arrays of objects render as multi-column tables.
 	// Valid values: "auto" (default), "always", "never".
@@ -186,7 +211,7 @@ func WithTheme(theme string) Option {
 }
 
 // WithLayout sets the rendering layout for non-interactive display.
-// Valid values: "auto" (default), "table", "list", "tree", "mermaid".
+// Valid values: "auto" (default), "table", "list", "card", "tree", "graph", "mermaid".
 func WithLayout(layout string) Option {
 	return func(o *ViewerOptions) { o.Layout = layout }
 }
@@ -225,6 +250,48 @@ func WithSchemaJSON(schema []byte) Option {
 // the schema are merged with any programmatic ColumnHints (programmatic take precedence).
 func WithDisplaySchemaJSON(schema []byte) Option {
 	return func(o *ViewerOptions) { o.DisplaySchemaJSON = schema }
+}
+
+// WithDisplaySchema sets a pre-parsed or programmatically constructed kvx DisplaySchema.
+func WithDisplaySchema(schema *tui.DisplaySchema) Option {
+	return func(o *ViewerOptions) { o.DisplaySchema = schema }
+}
+
+// WithSplitPreview sets the interactive split-preview mode ("auto", "always", "off").
+func WithSplitPreview(mode string) Option {
+	return func(o *ViewerOptions) { o.SplitPreview = mode }
+}
+
+// WithSplitRatio sets the left-pane width fraction for split preview (0.2..0.8).
+func WithSplitRatio(ratio float64) Option {
+	return func(o *ViewerOptions) { o.SplitRatio = ratio }
+}
+
+// WithOnFormSubmit sets the submit callback for interactive x-kvx-form sessions.
+func WithOnFormSubmit(fn tui.FormSubmitFunc) Option {
+	return func(o *ViewerOptions) { o.OnFormSubmit = fn }
+}
+
+// WithOnFormPreview sets the preview callback for interactive x-kvx-form sessions.
+func WithOnFormPreview(fn tui.FormPreviewFunc) Option {
+	return func(o *ViewerOptions) { o.OnFormPreview = fn }
+}
+
+// WithUpdates sets a channel that streams live root snapshots to an interactive TUI.
+func WithUpdates(ch <-chan any) Option {
+	return func(o *ViewerOptions) { o.Updates = ch }
+}
+
+// WithStartKeys supplies scripted keystrokes for interactive tests and snapshots.
+func WithStartKeys(keys []string) Option {
+	return func(o *ViewerOptions) { o.StartKeys = keys }
+}
+
+// WithProgramOptions appends Bubble Tea program options for interactive runs (e.g. headless tests).
+func WithProgramOptions(opts ...tea.ProgramOption) Option {
+	return func(o *ViewerOptions) {
+		o.ProgramOptions = append(o.ProgramOptions, opts...)
+	}
 }
 
 // WithColumnarMode controls when arrays of objects render as multi-column tables.
@@ -293,7 +360,7 @@ func View(data any, opts ...Option) error {
 	// Interactive mode: launch TUI before scalar plain-text shortcuts so -i
 	// works consistently regardless of data shape.
 	if options.Interactive {
-		if !IsTerminal(options.Out) {
+		if len(options.ProgramOptions) == 0 && !IsTerminal(options.Out) {
 			return fmt.Errorf("interactive mode requires a terminal; use -o json or -o yaml for piped output")
 		}
 		return runInteractive(root, options)
@@ -301,8 +368,8 @@ func View(data any, opts ...Option) error {
 
 	// Scalar values (and simple arrays of scalars, including typed Go slices)
 	// render as plain text lines without borders or headers in default/table/list
-	// layouts, while tree and mermaid layouts render structured diagrams.
-	if options.Layout != "tree" && options.Layout != "mermaid" {
+	// layouts, while card, tree, graph, and mermaid layouts render structured views.
+	if options.Layout != "tree" && options.Layout != "mermaid" && options.Layout != "card" && options.Layout != "graph" {
 		if val, ok := scalarValue(root); ok {
 			fmt.Fprintln(options.Out, val)
 			return nil
@@ -319,8 +386,12 @@ func View(data any, opts ...Option) error {
 	switch options.Layout {
 	case "list":
 		return renderList(root, options)
+	case "card":
+		return renderCard(root, options)
 	case "tree":
 		return renderTree(root, options)
+	case "graph":
+		return renderGraph(root, options)
 	case "mermaid":
 		return renderMermaid(root, options)
 	default:
@@ -338,7 +409,7 @@ func renderTable(root any, options *ViewerOptions) error {
 	groupBy := ""
 	summaryFooter := ""
 	if options.Expression == "" {
-		ds = resolveDisplaySchema(options.DisplaySchemaJSON)
+		ds = effectiveDisplaySchema(options)
 		groupBy = options.GroupBy
 		summaryFooter = options.SummaryFooter
 	}
@@ -382,6 +453,91 @@ func isMapNode(v any) bool {
 	return ok
 }
 
+// renderCard outputs data as an unclipped, width-wrapped x-kvx-detail card.
+func renderCard(root any, options *ViewerOptions) error {
+	var hints map[string]tui.ColumnHint
+	var ds *tui.DisplaySchema
+	groupBy := ""
+	summaryFooter := ""
+	if options.Expression == "" {
+		hints, ds = resolveDisplaySchemaAndHints(options)
+		groupBy = options.GroupBy
+		summaryFooter = options.SummaryFooter
+	} else {
+		hints = resolveColumnHints(options.SchemaJSON, options.ColumnHints)
+	}
+	output := tui.RenderCard(root, tui.TableOptions{
+		AppName:       options.AppName,
+		Path:          "_",
+		Bordered:      true,
+		Width:         options.Width,
+		NoColor:       options.NoColor,
+		ColumnOrder:   options.ColumnOrder,
+		ColumnHints:   hints,
+		HiddenColumns: hiddenColumnsFromHints(hints),
+		Schema:        ds,
+		GroupByField:  groupBy,
+		SummaryFooter: summaryFooter,
+	})
+	fmt.Fprint(options.Out, output)
+	return nil
+}
+
+// renderGraph outputs data as a phased terminal DAG using x-kvx-graph.
+func renderGraph(root any, options *ViewerOptions) error {
+	var hints map[string]tui.ColumnHint
+	var ds *tui.DisplaySchema
+	if options.Expression == "" {
+		hints, ds = resolveDisplaySchemaAndHints(options)
+	} else {
+		hints = resolveColumnHints(options.SchemaJSON, options.ColumnHints)
+	}
+	var graphCfg *tui.GraphDisplayConfig
+	if ds != nil {
+		graphCfg = ds.Graph
+	}
+	output := tui.RenderGraph(root, tui.GraphOptions{
+		Width:       options.Width,
+		NoColor:     options.NoColor,
+		Config:      graphCfg,
+		ColumnHints: hints,
+	})
+	fmt.Fprint(options.Out, output)
+	return nil
+}
+
+func effectiveDisplaySchema(options *ViewerOptions) *tui.DisplaySchema {
+	if options.DisplaySchema != nil {
+		return options.DisplaySchema
+	}
+	return resolveDisplaySchema(options.DisplaySchemaJSON)
+}
+
+func resolveDisplaySchemaAndHints(options *ViewerOptions) (map[string]tui.ColumnHint, *tui.DisplaySchema) {
+	hints := resolveColumnHints(options.SchemaJSON, options.ColumnHints)
+	if options.DisplaySchema != nil {
+		return hints, options.DisplaySchema
+	}
+	if len(options.DisplaySchemaJSON) == 0 {
+		return hints, nil
+	}
+	schemaHints, ds, err := tui.ParseSchemaWithDisplay(options.DisplaySchemaJSON)
+	if err != nil {
+		return hints, nil
+	}
+	if len(schemaHints) == 0 {
+		return hints, ds
+	}
+	merged := make(map[string]tui.ColumnHint, len(schemaHints)+len(hints))
+	for k, v := range schemaHints {
+		merged[k] = v
+	}
+	for k, v := range hints {
+		merged[k] = v
+	}
+	return merged, ds
+}
+
 // resolveColumnHints merges schema-derived hints with programmatic hints.
 // Programmatic hints take precedence over schema-derived ones on a per-key basis.
 func resolveColumnHints(schemaJSON []byte, programmatic map[string]tui.ColumnHint) map[string]tui.ColumnHint {
@@ -417,7 +573,7 @@ func renderList(root any, options *ViewerOptions) error {
 	groupBy := ""
 	summaryFooter := ""
 	if options.Expression == "" {
-		ds = resolveDisplaySchema(options.DisplaySchemaJSON)
+		ds = effectiveDisplaySchema(options)
 		groupBy = options.GroupBy
 		if groupBy == "" && ds != nil {
 			groupBy = ds.EffectiveGroupBy()
@@ -510,8 +666,10 @@ func runInteractive(root any, options *ViewerOptions) error {
 		return err
 	}
 
-	teaOpts := make([]tea.ProgramOption, 0)
-	if options.In != nil && options.Out != nil {
+	teaOpts := make([]tea.ProgramOption, 0, len(options.ProgramOptions)+2)
+	if len(options.ProgramOptions) > 0 {
+		teaOpts = append(teaOpts, options.ProgramOptions...)
+	} else if options.In != nil && options.Out != nil {
 		teaOpts = append(teaOpts, tui.WithIO(options.In, options.Out)...)
 	}
 
@@ -555,6 +713,27 @@ func RenderList(data any, opts tui.ListOptions) (string, error) {
 	tuiLifecycleMu.Lock()
 	defer tuiLifecycleMu.Unlock()
 	return tui.RenderList(root, opts), nil
+}
+
+// RenderCard renders a single object or slice of objects as an unclipped,
+// width-wrapped x-kvx-detail card string.
+func RenderCard(data any, opts tui.TableOptions) (string, error) {
+	root, err := core.LoadObject(data)
+	if err != nil {
+		return "", fmt.Errorf("failed to load data: %w", err)
+	}
+
+	return tui.RenderCard(root, opts), nil
+}
+
+// RenderGraph renders workflow or dependency data as a phased terminal DAG string.
+func RenderGraph(data any, opts tui.GraphOptions) (string, error) {
+	root, err := core.LoadObject(data)
+	if err != nil {
+		return "", fmt.Errorf("failed to load data: %w", err)
+	}
+
+	return tui.RenderGraph(root, opts), nil
 }
 
 // Snapshot renders a non-interactive snapshot of the TUI and returns it as a string.
@@ -642,6 +821,24 @@ func buildTUIConfigLocked(options *ViewerOptions) (tui.Config, error) {
 	if options.InitialExpr != "" {
 		cfg.InitialExpr = options.InitialExpr
 	}
+	if options.SplitPreview != "" {
+		cfg.SplitPreview = options.SplitPreview
+	}
+	if options.SplitRatio > 0 {
+		cfg.SplitRatio = options.SplitRatio
+	}
+	if options.OnFormSubmit != nil {
+		cfg.OnFormSubmit = options.OnFormSubmit
+	}
+	if options.OnFormPreview != nil {
+		cfg.OnFormPreview = options.OnFormPreview
+	}
+	if options.Updates != nil {
+		cfg.Updates = options.Updates
+	}
+	if len(options.StartKeys) > 0 {
+		cfg.StartKeys = options.StartKeys
+	}
 
 	// Skip root presentation settings (summary footer, display schema, grouping)
 	// when a CEL expression transforms the data, so projected results do not
@@ -651,9 +848,11 @@ func buildTUIConfigLocked(options *ViewerOptions) (tui.Config, error) {
 			cfg.SummaryFooter = options.SummaryFooter
 		}
 
-		// Apply display schema (x-kvx-* extensions) for rich card-list and detail views.
+		// Apply display schema (x-kvx-* extensions) for rich card-list, detail, graph, diff, and form views.
 		// Also merge any derived column hints with programmatic hints.
-		if len(options.DisplaySchemaJSON) > 0 {
+		if options.DisplaySchema != nil {
+			cfg.DisplaySchema = options.DisplaySchema
+		} else if len(options.DisplaySchemaJSON) > 0 {
 			schemaHints, displaySchema, err := tui.ParseSchemaWithDisplay(options.DisplaySchemaJSON)
 			if err != nil {
 				return tui.Config{}, fmt.Errorf("failed to parse display schema: %w", err)
@@ -683,6 +882,9 @@ func buildTUIConfigLocked(options *ViewerOptions) (tui.Config, error) {
 				cfg.DisplaySchema = &tui.DisplaySchema{GroupBy: options.GroupBy}
 			}
 		}
+	}
+	if len(options.ColumnHints) > 0 {
+		cfg.ColumnHints = options.ColumnHints
 	}
 
 	return cfg, nil

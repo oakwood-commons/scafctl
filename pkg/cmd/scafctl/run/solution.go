@@ -49,6 +49,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+//go:embed dryrun_graph_schema.json
+var dryrunGraphSchemaJSON []byte
+
 // ValidOutputTypes defines the supported output formats
 var ValidOutputTypes = kvx.BaseOutputFormats()
 
@@ -961,7 +964,7 @@ var dryRunPlanSchemaJSON []byte
 
 // writeDryRunOutput renders a dry-run report in the requested output format.
 func (o *SolutionOptions) writeDryRunOutput(ctx context.Context, report *dryrun.Report) error {
-	if o.isQuietActionOutput() {
+	if report == nil || o.isQuietActionOutput() {
 		return nil
 	}
 	if o.isHumanActionOutput() {
@@ -995,18 +998,28 @@ func (o *SolutionOptions) writeDryRunOutput(ctx context.Context, report *dryrun.
 			return nil
 		}
 	}
-	if o.Interactive && o.Expression == "" && o.Where == "" {
+	if o.Interactive && o.Expression == "" && o.Where == "" && format != kvx.OutputFormatGraph {
 		planView := buildDryRunPlanView(report)
 		return o.writeKvxData(ctx, planView, format,
 			kvx.WithOutputDisplaySchemaJSON(dryRunPlanSchemaJSON),
 			kvx.WithOutputSummaryFooter(formatDryRunSummary(report)),
 		)
 	}
-	reportMap, err := kvx.StructToMap(report)
+	var target any = report
+	var extraOpts []kvx.OutputOption
+	if format == kvx.OutputFormatGraph {
+		if len(report.ActionPlan) == 0 && !o.Interactive && o.Expression == "" && o.Where == "" && w != nil {
+			w.PlainStderr("No workflow actions defined.")
+			return nil
+		}
+		target = dryrun.BuildGraphView(report)
+		extraOpts = append(extraOpts, kvx.WithOutputDisplaySchemaJSON(dryrunGraphSchemaJSON))
+	}
+	reportMap, err := kvx.StructToMap(target)
 	if err != nil {
 		return fmt.Errorf("failed to normalize dry-run report: %w", err)
 	}
-	return o.writeKvxData(ctx, reportMap, format)
+	return o.writeKvxData(ctx, reportMap, format, extraOpts...)
 }
 
 // writeDryRunTable renders a WhatIf dry-run report via kvx's x-kvx-plan view.
@@ -1218,7 +1231,7 @@ func (o *SolutionOptions) isHumanActionOutput() bool {
 	if o.FormatExplicit && (f == kvx.OutputFormatTable || f == kvx.OutputFormatList || f == kvx.OutputFormatText) {
 		return false
 	}
-	return !kvx.IsStructuredFormat(f) && !kvx.IsQuietFormat(f) && f != kvx.OutputFormatTree && f != kvx.OutputFormatTest
+	return !kvx.IsStructuredFormat(f) && !kvx.IsQuietFormat(f) && f != kvx.OutputFormatTree && f != kvx.OutputFormatGraph && f != kvx.OutputFormatCard && f != kvx.OutputFormatTest
 }
 
 func (o *SolutionOptions) shouldRenderActionFailureOutput() bool {
@@ -1299,7 +1312,7 @@ func (o *SolutionOptions) writeActionOutput(ctx context.Context, result *action.
 			return o.writeActionOutputStructured(ctx, result, executionData, "yaml")
 		}
 		return o.writeKvxData(ctx, o.buildStructuredActionOutput(ctx, result, executionData), format)
-	case kvx.OutputFormatAuto, kvx.OutputFormatTable, kvx.OutputFormatList, kvx.OutputFormatText, kvx.OutputFormatTree, kvx.OutputFormatMermaid, kvx.OutputFormatCSV, kvx.OutputFormatTOML:
+	case kvx.OutputFormatAuto, kvx.OutputFormatTable, kvx.OutputFormatList, kvx.OutputFormatCard, kvx.OutputFormatText, kvx.OutputFormatTree, kvx.OutputFormatGraph, kvx.OutputFormatMermaid, kvx.OutputFormatCSV, kvx.OutputFormatTOML:
 		return o.writeKvxData(ctx, o.buildStructuredActionOutput(ctx, result, executionData), format)
 	default:
 		return fmt.Errorf("unsupported output format: %s", o.Output)
@@ -1515,14 +1528,18 @@ func (o *SolutionOptions) writeKvxData(ctx context.Context, data any, format kvx
 		appName = binName + " run solution"
 	}
 
-	opts := slices.Concat([]kvx.OutputOption{
+	kvxOpts := cmdflags.ToKvxOutputOptions(&o.KvxOutputFlags,
 		kvx.WithIOStreams(ioStreams),
 		kvx.WithOutputContext(ctx),
 		kvx.WithOutputFormat(format),
 		kvx.WithOutputNoColor(noColor),
 		kvx.WithOutputAppName(appName),
-	}, extraOpts)
-	kvxOpts := cmdflags.ToKvxOutputOptions(&o.KvxOutputFlags, opts...)
+	)
+	for _, opt := range extraOpts {
+		if opt != nil {
+			opt(kvxOpts)
+		}
+	}
 	return kvxOpts.Write(data)
 }
 
