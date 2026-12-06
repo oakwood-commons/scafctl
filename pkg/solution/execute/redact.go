@@ -4,12 +4,74 @@
 package execute
 
 import (
+	"context"
+	"errors"
 	"reflect"
 
 	"github.com/oakwood-commons/scafctl/pkg/redact"
+	"github.com/oakwood-commons/scafctl/pkg/resolver"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 )
 
 const maxEnvelopeWalkDepth = 32
+
+// EnsureRedactionTracker retrieves the active redact.Tracker from ctx or
+// attaches a new one, then registers sensitiveValues with it for display and
+// stream redaction.
+func EnsureRedactionTracker(ctx context.Context, sensitiveValues []any) (context.Context, *redact.Tracker) {
+	tracker := redact.FromContext(ctx)
+	if tracker == nil {
+		tracker = redact.NewTracker()
+		ctx = redact.WithTracker(ctx, tracker)
+	}
+	tracker.TrackDisplayValues(sensitiveValues)
+	return ctx, tracker
+}
+
+// CollectSensitiveResolverValues extracts non-nil resolved values for every
+// resolver marked sensitive: true in sol or CredentialBacked in resCtx.
+func CollectSensitiveResolverValues(sol *solution.Solution, resCtx *resolver.Context, resData map[string]any) []any {
+	names := SensitiveResolverNames(sol, resCtx)
+	if len(names) == 0 {
+		return nil
+	}
+	vals := make([]any, 0, len(names))
+	for name := range names {
+		if resCtx != nil {
+			if r, ok := resCtx.GetResult(name); ok && r != nil && r.Value != nil {
+				vals = append(vals, r.Value)
+				continue
+			}
+		}
+		if resData != nil {
+			if v, ok := resData[name]; ok && v != nil {
+				vals = append(vals, v)
+			}
+		}
+	}
+	return vals
+}
+
+// RedactExecutionError scrubs extraSensitive, tracker secrets, and any
+// sensitive resolver values present in a partial ResolverExecutionError before
+// returning err for display.
+func RedactExecutionError(
+	err error,
+	sol *solution.Solution,
+	extraSensitive []any,
+	tracker *redact.Tracker,
+) error {
+	if err == nil {
+		return nil
+	}
+	sensitiveVals := make([]any, 0, len(extraSensitive))
+	sensitiveVals = append(sensitiveVals, extraSensitive...)
+	var resExecErr *ResolverExecutionError
+	if errors.As(err, &resExecErr) && resExecErr != nil && resExecErr.PartialResult != nil {
+		sensitiveVals = append(sensitiveVals, CollectSensitiveResolverValues(sol, resExecErr.PartialResult.Context, resExecErr.PartialResult.Data)...)
+	}
+	return redact.DisplayError(err, sensitiveVals, tracker)
+}
 
 // RedactDisplayValue returns a redacted copy of data with sensitiveValues and
 // ctxTracker secrets masked by redact.RedactedPlaceholder. When data is a

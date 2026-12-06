@@ -6,10 +6,7 @@ package provider
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
-	"slices"
-	"strings"
 
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
@@ -162,12 +159,13 @@ func buildProviderPreviewFunc(
 	defaultOperation string,
 ) kvx.FormPreviewFunc {
 	return func(values map[string]any) (any, error) {
-		rawSecrets := collectProviderSensitiveValues(desc, formCfg, values, nil)
+		secretKeys := formSecretFieldNames(formCfg)
+		rawSecrets := provider.CollectSensitiveInputValues(desc, secretKeys, values)
 		decoded, err := provdetail.DecodeStructuredFormInputs(desc, defaultOperation, values)
 		if err != nil {
 			return nil, redact.DisplayError(err, rawSecrets, redact.FromContext(ctx))
 		}
-		sensitiveVals := collectProviderSensitiveValues(desc, formCfg, values, decoded)
+		sensitiveVals := provider.CollectSensitiveInputValues(desc, secretKeys, values, decoded)
 
 		redacted := decoded
 		if formCfg != nil {
@@ -177,7 +175,7 @@ func buildProviderPreviewFunc(
 			redacted = masked
 		}
 
-		capability, err := resolveInteractiveProviderCapability(desc, decoded, defaultOperation)
+		capability, err := provider.ResolveCapabilityForInputs(desc, "", decoded, defaultOperation)
 		if err != nil {
 			return nil, redact.DisplayError(err, sensitiveVals, redact.FromContext(ctx))
 		}
@@ -196,7 +194,7 @@ func buildProviderPreviewFunc(
 			"inputs":     redacted,
 			"wouldDo":    wouldDo,
 		}
-		if opName := effectiveOperation(decoded, defaultOperation); opName != "" {
+		if opName := provider.EffectiveOperation(decoded, defaultOperation); opName != "" {
 			payload["operation"] = opName
 		}
 		return payload, nil
@@ -236,7 +234,8 @@ func (o *Options) executeSubmittedProvider(
 		}
 	}
 
-	rawSecrets := collectProviderSensitiveValues(desc, formCfg, res.Values, nil)
+	secretKeys := formSecretFieldNames(formCfg)
+	rawSecrets := provider.CollectSensitiveInputValues(desc, secretKeys, res.Values)
 	inputs, decodeErr := provdetail.DecodeStructuredFormInputs(desc, o.Operation, res.Values)
 	if decodeErr != nil {
 		decodeErr = redact.DisplayError(decodeErr, rawSecrets, redact.FromContext(ctx))
@@ -245,9 +244,9 @@ func (o *Options) executeSubmittedProvider(
 		}
 		return exitcode.WithCode(decodeErr, exitcode.InvalidInput)
 	}
-	sensitiveVals := collectProviderSensitiveValues(desc, formCfg, res.Values, inputs)
+	sensitiveVals := provider.CollectSensitiveInputValues(desc, secretKeys, res.Values, inputs)
 
-	capability, capErr := resolveInteractiveProviderCapability(desc, inputs, o.Operation)
+	capability, capErr := provider.ResolveCapabilityForInputs(desc, "", inputs, o.Operation)
 	if capErr != nil {
 		capErr = redact.DisplayError(capErr, sensitiveVals, redact.FromContext(ctx))
 		if w != nil {
@@ -309,42 +308,17 @@ func (o *Options) executeSubmittedProvider(
 	return kvxOpts.Write(safeData)
 }
 
-func collectProviderSensitiveValues(
-	desc *provider.Descriptor,
-	formCfg *kvx.FormDisplayConfig,
-	rawValues, decodedValues map[string]any,
-) []any {
-	secretKeys := make(map[string]bool)
-	if formCfg != nil {
-		for _, f := range formCfg.Fields {
-			if f.IsSecret() {
-				secretKeys[strings.ToLower(f.Name)] = true
-			}
-		}
-	}
-	if desc != nil {
-		for _, f := range desc.SensitiveFields {
-			if trimmed := strings.TrimSpace(f); trimmed != "" {
-				secretKeys[strings.ToLower(trimmed)] = true
-			}
-		}
-	}
-	if len(secretKeys) == 0 {
+func formSecretFieldNames(formCfg *kvx.FormDisplayConfig) []string {
+	if formCfg == nil {
 		return nil
 	}
-
-	var vals []any
-	for _, m := range []map[string]any{rawValues, decodedValues} {
-		for k, v := range m {
-			if v == nil {
-				continue
-			}
-			if secretKeys[strings.ToLower(k)] {
-				vals = append(vals, v)
-			}
+	var names []string
+	for _, f := range formCfg.Fields {
+		if f.IsSecret() {
+			names = append(names, f.Name)
 		}
 	}
-	return vals
+	return names
 }
 
 func isProviderPolicyError(err error) bool {
@@ -359,38 +333,4 @@ func providerPolicyOrGeneralExitCode(err error) int {
 		return exitcode.ConfigError
 	}
 	return exitcode.GeneralError
-}
-
-func effectiveOperation(values map[string]any, fallback string) string {
-	if op, ok := values["operation"].(string); ok && op != "" {
-		return op
-	}
-	return fallback
-}
-
-// resolveInteractiveProviderCapability picks the execution capability for a
-// provider form preview/run, escalating to CapabilityAction for write operations
-// or operations whose declared capabilities exclude the provider's first capability.
-func resolveInteractiveProviderCapability(desc *provider.Descriptor, inputs map[string]any, defaultOperation string) (provider.Capability, error) {
-	if desc == nil || len(desc.Capabilities) == 0 {
-		return "", fmt.Errorf("provider declares no capabilities")
-	}
-
-	opName := effectiveOperation(inputs, defaultOperation)
-	if opName != "" {
-		if desc.IsWriteOperation(opName) && slices.Contains(desc.Capabilities, provider.CapabilityAction) {
-			return provider.CapabilityAction, nil
-		}
-		if op := desc.GetOperation(opName); op != nil && len(op.Capabilities) > 0 {
-			if !slices.Contains(op.Capabilities, desc.Capabilities[0]) {
-				for _, c := range op.Capabilities {
-					if slices.Contains(desc.Capabilities, c) {
-						return c, nil
-					}
-				}
-			}
-		}
-	}
-
-	return desc.Capabilities[0], nil
 }

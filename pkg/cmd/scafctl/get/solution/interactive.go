@@ -11,22 +11,17 @@ import (
 	"io"
 
 	"github.com/oakwood-commons/kvx/pkg/tui"
-	"github.com/oakwood-commons/scafctl/pkg/action"
-	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/dryrun"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
-	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
-	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/solutionprovider"
-	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
-	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/schema/formschema"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
+	"github.com/oakwood-commons/scafctl/pkg/state"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 )
@@ -74,6 +69,12 @@ func (o *CmdOptionsVersion) runInteractiveSolutionForm(
 	invPrefix string,
 	runCmdOpts []inspect.RunCommandOption,
 ) error {
+	// Capture the caller's original working directory before prepareForInteractive
+	// potentially switches into a temporary bundle extraction directory.
+	if originalCwd, wdErr := provider.GetWorkingDirectory(ctx); wdErr == nil && originalCwd != "" {
+		ctx = provider.WithInvokingDirectory(ctx, originalCwd)
+	}
+
 	prepared, err := o.prepareForInteractive(ctx)
 	if err != nil {
 		if w != nil {
@@ -170,6 +171,9 @@ func enrichPreparedContext(ctx context.Context, prepared *prepare.Result) contex
 	if prepared == nil {
 		return ctx
 	}
+	if prepared.BundleDir != "" {
+		ctx = provider.WithWorkingDirectory(ctx, "")
+	}
 	if prepared.SolutionDir != "" {
 		ctx = provider.WithSolutionDirectory(ctx, prepared.SolutionDir)
 	}
@@ -179,9 +183,27 @@ func enrichPreparedContext(ctx context.Context, prepared *prepare.Result) contex
 	return ctx
 }
 
+func resolveInteractiveWorkingDir(ctx context.Context) string {
+	if inv, ok := provider.InvokingDirectoryFromContext(ctx); ok && inv != "" {
+		return inv
+	}
+	if wd, err := provider.GetWorkingDirectory(ctx); err == nil {
+		return wd
+	}
+	return ""
+}
+
+func (o *CmdOptionsVersion) targetActions() []string {
+	if o.Action == "" {
+		return nil
+	}
+	return []string{o.Action}
+}
+
 // buildSolutionPreviewFunc returns an OnFormPreview callback wired to side-effect-free
-// resolver preview and dryrun.Generate using the policy-filtered registry, redacting
-// secret form values and scrubbing secrets from returned errors.
+// state pre-load, resolver preview, and dryrun.Generate using the policy-filtered
+// registry, redacting secret form values and scrubbing secrets from returned errors.
+// State is loaded read-only for preview and never checkpointed or saved.
 func (o *CmdOptionsVersion) buildSolutionPreviewFunc(
 	ctx context.Context,
 	sol *solution.Solution,
@@ -189,31 +211,43 @@ func (o *CmdOptionsVersion) buildSolutionPreviewFunc(
 	formCfg *kvx.FormDisplayConfig,
 ) kvx.FormPreviewFunc {
 	return func(values map[string]any) (any, error) {
-		previewCtx, tracker := ensureTrackedRedactionContext(ctx, formCfg, values)
-		previewCtx = spec.WithCredentialResolver(previewCtx, spec.PlaceholderCredentialResolver())
 		sensitiveVals := collectSecretFormValues(formCfg, values)
+		previewCtx, tracker := execute.EnsureRedactionTracker(ctx, sensitiveVals)
+		previewCtx = spec.WithCredentialResolver(previewCtx, spec.PlaceholderCredentialResolver())
 
 		lookup := reg
 		if lookup == nil {
-			resolvedReg, regErr := resolvePolicyFilteredRegistry(previewCtx)
+			resolvedReg, regErr := prepare.PolicyFilteredRegistry(previewCtx)
 			if regErr != nil {
 				return nil, redact.DisplayError(fmt.Errorf("loading provider registry: %w", regErr), sensitiveVals, tracker)
 			}
 			lookup = resolvedReg
 		}
 
-		wf, scopedResolvers, scopeErr := resolveScopedWorkflowAndResolvers(sol, o.Action, lookup)
+		workDir := resolveInteractiveWorkingDir(previewCtx)
+		resCfg := execute.ResolverExecutionConfigFromContext(previewCtx)
+		previewCtx, stateSession, stateErr := execute.LoadState(previewCtx, sol, values, lookup, execute.StateLoadOptions{
+			Subcommand:     "get solution",
+			WorkingDir:     workDir,
+			DryRun:         true,
+			ResolverConfig: resCfg,
+		})
+		if stateErr != nil {
+			return nil, execute.RedactExecutionError(stateErr, sol, sensitiveVals, tracker)
+		}
+
+		wf, scopedResolvers, scopeErr := execute.ScopeWorkflowAndResolvers(sol, o.targetActions(), stateSession.Config, lookup)
 		if scopeErr != nil {
 			return nil, redact.DisplayError(scopeErr, sensitiveVals, tracker)
 		}
 
-		resCfg := execute.ResolverExecutionConfigFromContext(previewCtx)
 		resCfg.Resolvers = scopedResolvers
-		resOut, resErr := execute.Resolvers(previewCtx, sol, values, lookup, resCfg)
+		resCfg.SeededResults = stateSession.Seed
+		resOut, resErr := execute.Resolvers(previewCtx, sol, stateSession.MergedParams, lookup, resCfg)
 		if resErr != nil {
-			return nil, redactSolutionExecutionError(resErr, sol, formCfg, values, tracker, nil)
+			return nil, execute.RedactExecutionError(resErr, sol, sensitiveVals, tracker)
 		}
-		sensitiveVals = append(sensitiveVals, collectSensitiveResolverValues(sol, resOut.Context, resOut.Data)...)
+		sensitiveVals = append(sensitiveVals, execute.CollectSensitiveResolverValues(sol, resOut.Context, resOut.Data)...)
 		tracker.TrackDisplayValues(sensitiveVals)
 
 		report, err := dryrun.Generate(previewCtx, sol, dryrun.Options{
@@ -221,9 +255,11 @@ func (o *CmdOptionsVersion) buildSolutionPreviewFunc(
 			ResolverData:    resOut.Data,
 			ResolverContext: resOut.Context,
 			Workflow:        wf,
+			StateData:       stateSession.Data,
+			Cwd:             workDir,
 		})
 		if err != nil {
-			return nil, redactSolutionExecutionError(err, sol, formCfg, values, tracker, sensitiveVals)
+			return nil, execute.RedactExecutionError(err, sol, sensitiveVals, tracker)
 		}
 
 		reportAny, err := kvx.StructToMap(report)
@@ -239,9 +275,11 @@ func (o *CmdOptionsVersion) buildSolutionPreviewFunc(
 	}
 }
 
-// executeSubmittedSolution runs the solution resolvers and optional workflow actions
-// cleanly on normal stdout/stderr after the interactive form alt-screen has exited,
-// enforcing runtime provider policy and scrubbing sensitive values from errors and streams.
+// executeSubmittedSolution runs the full solution lifecycle cleanly on normal
+// stdout/stderr after the interactive form alt-screen has exited: loading state,
+// executing scoped resolvers, verifying immutable locks before any side-effecting
+// actions, running workflow actions (with checkpointing), and saving state on
+// success while enforcing runtime provider policy and scrubbing sensitive values.
 func (o *CmdOptionsVersion) executeSubmittedSolution(
 	ctx context.Context,
 	w *writer.Writer,
@@ -250,12 +288,12 @@ func (o *CmdOptionsVersion) executeSubmittedSolution(
 	formCfg *kvx.FormDisplayConfig,
 	params map[string]any,
 ) error {
-	execCtx, tracker := ensureTrackedRedactionContext(ctx, formCfg, params)
 	sensitiveVals := collectSecretFormValues(formCfg, params)
+	execCtx, tracker := execute.EnsureRedactionTracker(ctx, sensitiveVals)
 
 	lookup := reg
 	if lookup == nil {
-		resolvedReg, err := resolvePolicyFilteredRegistry(execCtx)
+		resolvedReg, err := prepare.PolicyFilteredRegistry(execCtx)
 		if err != nil {
 			err = redact.DisplayError(err, sensitiveVals, tracker)
 			if w != nil {
@@ -266,7 +304,31 @@ func (o *CmdOptionsVersion) executeSubmittedSolution(
 		lookup = resolvedReg
 	}
 
-	_, scopedResolvers, scopeErr := resolveScopedWorkflowAndResolvers(sol, o.Action, lookup)
+	workDir := resolveInteractiveWorkingDir(execCtx)
+	resCfg := execute.ResolverExecutionConfigFromContext(execCtx)
+	subcommand := "run solution"
+	if !sol.Spec.HasWorkflow() {
+		subcommand = "run resolver"
+	}
+	execCtx, stateSession, stateErr := execute.LoadState(execCtx, sol, params, lookup, execute.StateLoadOptions{
+		Subcommand:     subcommand,
+		WorkingDir:     workDir,
+		ResolverConfig: resCfg,
+	})
+	if stateErr != nil {
+		code := exitcode.GeneralError
+		var missingLocksErr *state.MissingLocksError
+		if errors.As(stateErr, &missingLocksErr) {
+			code = exitcode.InvalidInput
+		}
+		stateErr = execute.RedactExecutionError(stateErr, sol, sensitiveVals, tracker)
+		if w != nil {
+			w.Errorf("%v", stateErr)
+		}
+		return exitcode.WithCode(stateErr, code)
+	}
+
+	_, scopedResolvers, scopeErr := execute.ScopeWorkflowAndResolvers(sol, o.targetActions(), stateSession.Config, lookup)
 	if scopeErr != nil {
 		scopeErr = redact.DisplayError(scopeErr, sensitiveVals, tracker)
 		if w != nil {
@@ -275,20 +337,37 @@ func (o *CmdOptionsVersion) executeSubmittedSolution(
 		return exitcode.WithCode(scopeErr, exitcode.InvalidInput)
 	}
 
-	resCfg := execute.ResolverExecutionConfigFromContext(execCtx)
 	resCfg.Resolvers = scopedResolvers
-	resOut, err := execute.Resolvers(execCtx, sol, params, lookup, resCfg)
+	resCfg.SeededResults = stateSession.Seed
+	resOut, err := execute.Resolvers(execCtx, sol, stateSession.MergedParams, lookup, resCfg)
 	if err != nil {
-		err = redactSolutionExecutionError(err, sol, formCfg, params, tracker, nil)
+		err = execute.RedactExecutionError(err, sol, sensitiveVals, tracker)
 		if w != nil {
 			w.Errorf("%v", err)
 		}
 		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
-	sensitiveVals = append(sensitiveVals, collectSensitiveResolverValues(sol, resOut.Context, resOut.Data)...)
+	sensitiveVals = append(sensitiveVals, execute.CollectSensitiveResolverValues(sol, resOut.Context, resOut.Data)...)
 	tracker.TrackDisplayValues(sensitiveVals)
 
+	// Verify immutable values against loaded locks before any side-effecting
+	// actions run or state is persisted.
+	if err := stateSession.VerifyImmutables(resOut.Context, scopedResolvers); err != nil {
+		err = execute.RedactExecutionError(fmt.Errorf("state: %w", err), sol, sensitiveVals, tracker)
+		if w != nil {
+			w.Errorf("%v", err)
+		}
+		return exitcode.WithCode(err, exitcode.GeneralError)
+	}
+
 	if !sol.Spec.HasWorkflow() {
+		if _, saveErr := stateSession.Save(execCtx, sol, resOut.Context, scopedResolvers, stateSession.MergedParams, resOut.Data, nil); saveErr != nil {
+			saveErr = execute.RedactExecutionError(fmt.Errorf("state save: %w", saveErr), sol, sensitiveVals, tracker)
+			if w != nil {
+				w.Errorf("%v", saveErr)
+			}
+			return exitcode.WithCode(saveErr, exitcode.GeneralError)
+		}
 		safeData := execute.SanitizeResolverDataForResponse(sol, resOut.Context, resOut.Data, tracker)
 		safeDataAny := redact.DisplayAny(safeData, sensitiveVals, tracker)
 		kvxOpts := kvx.NewOutputOptions(o.IOStreams)
@@ -298,8 +377,22 @@ func (o *CmdOptionsVersion) executeSubmittedSolution(
 		return kvxOpts.Write(safeDataAny)
 	}
 
-	actCfg := execute.ActionExecutionConfigFromContext(execCtx)
+	stateSkip, cpErr := stateSession.Checkpoint(execCtx, sol, resOut.Context, scopedResolvers, stateSession.MergedParams, resOut.Data)
+	if cpErr != nil {
+		cpErr = execute.RedactExecutionError(fmt.Errorf("state checkpoint: %w", cpErr), sol, sensitiveVals, tracker)
+		if w != nil {
+			w.Errorf("%v", cpErr)
+		}
+		return exitcode.WithCode(cpErr, exitcode.GeneralError)
+	}
+
+	actionCtx := execCtx
+	if workDir != "" {
+		actionCtx = provider.WithWorkingDirectory(actionCtx, workDir)
+	}
+	actCfg := execute.ActionExecutionConfigFromContext(actionCtx)
 	actCfg.ResolverContext = resOut.Context
+	actCfg.Cwd = workDir
 	if o.IOStreams != nil {
 		outW := redact.NewStreamWriterWithValues(o.IOStreams.Out, tracker, sensitiveVals)
 		errW := redact.NewStreamWriterWithValues(o.IOStreams.ErrOut, tracker, sensitiveVals)
@@ -315,106 +408,27 @@ func (o *CmdOptionsVersion) executeSubmittedSolution(
 	if o.Action != "" {
 		actCfg.TargetActions = []string{o.Action}
 	}
-	actRes, err := execute.Actions(execCtx, sol, resOut.Data, lookup, actCfg)
+	actRes, err := execute.Actions(actionCtx, sol, resOut.Data, lookup, actCfg)
 	if err != nil {
-		err = redactSolutionExecutionError(err, sol, formCfg, params, tracker, sensitiveVals)
+		err = execute.RedactExecutionError(err, sol, sensitiveVals, tracker)
 		if w != nil {
 			w.Errorf("%v", err)
 		}
 		return exitcode.WithCode(err, exitcode.ActionFailed)
 	}
 
+	if _, saveErr := stateSession.Save(execCtx, sol, resOut.Context, scopedResolvers, stateSession.MergedParams, resOut.Data, stateSkip); saveErr != nil {
+		saveErr = execute.RedactExecutionError(fmt.Errorf("state save: %w", saveErr), sol, sensitiveVals, tracker)
+		if w != nil {
+			w.Errorf("%v", saveErr)
+		}
+		return exitcode.WithCode(saveErr, exitcode.GeneralError)
+	}
+
 	if w != nil && actRes != nil && actRes.Result != nil {
 		w.Successf("Solution %q completed (%s)", sol.Metadata.Name, actRes.Result.FinalStatus)
 	}
 	return nil
-}
-
-// resolveScopedWorkflowAndResolvers filters sol.Spec.Workflow and computes the
-// matching resolver dependency closure when targetAction is set, matching
-// run/solution.go so unrelated actions' parameters are never executed.
-func resolveScopedWorkflowAndResolvers(
-	sol *solution.Solution,
-	targetAction string,
-	lookup execute.ProviderLookup,
-) (*action.Workflow, []*resolver.Resolver, error) {
-	if !sol.Spec.HasWorkflow() {
-		if targetAction != "" {
-			return nil, nil, fmt.Errorf("solution %q defines no workflow actions", sol.Metadata.Name)
-		}
-		return nil, nil, nil
-	}
-
-	var targetActions []string
-	if targetAction != "" {
-		targetActions = []string{targetAction}
-	}
-	wf, err := action.FilterWorkflowActions(sol.Spec.Workflow, targetActions)
-	if err != nil {
-		return nil, nil, err
-	}
-	if targetAction == "" {
-		return wf, nil, nil
-	}
-
-	var descLookup provider.DescriptorLookup
-	if lookup != nil {
-		descLookup = lookup.DescriptorLookup()
-	}
-	scoped := execute.ResolversForWorkflow(sol, wf, sol.State, descLookup)
-	if scoped == nil {
-		// Pass an explicit empty slice so execute.Resolvers does not fall back
-		// to executing all solution resolvers when the target action uses none.
-		scoped = []*resolver.Resolver{}
-	}
-	return wf, scoped, nil
-}
-
-func resolvePolicyFilteredRegistry(ctx context.Context) (*provider.Registry, error) {
-	policy, err := solutionprovider.ResolveRuntimeProviderPolicy(ctx, config.FromContext(ctx), official.RegistryFromContext(ctx))
-	if err != nil {
-		return nil, err
-	}
-	baseReg, err := builtin.DefaultRegistry(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if policy != nil && policy.HasRestrictions() {
-		return policy.FilterRegistry(baseReg), nil
-	}
-	return baseReg, nil
-}
-
-func ensureTrackedRedactionContext(ctx context.Context, formCfg *kvx.FormDisplayConfig, values map[string]any) (context.Context, *redact.Tracker) {
-	tracker := redact.FromContext(ctx)
-	if tracker == nil {
-		tracker = redact.NewTracker()
-		ctx = redact.WithTracker(ctx, tracker)
-	}
-	tracker.TrackDisplayValues(collectSecretFormValues(formCfg, values))
-	return ctx, tracker
-}
-
-func collectSensitiveResolverValues(sol *solution.Solution, resCtx *resolver.Context, resData map[string]any) []any {
-	names := execute.SensitiveResolverNames(sol, resCtx)
-	if len(names) == 0 {
-		return nil
-	}
-	vals := make([]any, 0, len(names))
-	for name := range names {
-		if resCtx != nil {
-			if r, ok := resCtx.GetResult(name); ok && r != nil && r.Value != nil {
-				vals = append(vals, r.Value)
-				continue
-			}
-		}
-		if resData != nil {
-			if v, ok := resData[name]; ok && v != nil {
-				vals = append(vals, v)
-			}
-		}
-	}
-	return vals
 }
 
 func collectSecretFormValues(formCfg *kvx.FormDisplayConfig, values map[string]any) []any {
@@ -431,23 +445,4 @@ func collectSecretFormValues(formCfg *kvx.FormDisplayConfig, values map[string]a
 		}
 	}
 	return secrets
-}
-
-func redactSolutionExecutionError(
-	err error,
-	sol *solution.Solution,
-	formCfg *kvx.FormDisplayConfig,
-	values map[string]any,
-	tracker *redact.Tracker,
-	extraSensitive []any,
-) error {
-	if err == nil {
-		return nil
-	}
-	sensitiveVals := append(collectSecretFormValues(formCfg, values), extraSensitive...)
-	var resExecErr *execute.ResolverExecutionError
-	if errors.As(err, &resExecErr) && resExecErr != nil && resExecErr.PartialResult != nil && resExecErr.PartialResult.Context != nil {
-		sensitiveVals = append(sensitiveVals, collectSensitiveResolverValues(sol, resExecErr.PartialResult.Context, resExecErr.PartialResult.Data)...)
-	}
-	return redact.DisplayError(err, sensitiveVals, tracker)
 }

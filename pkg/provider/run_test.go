@@ -390,6 +390,119 @@ func TestDescriptorHasCapability(t *testing.T) {
 	assert.False(t, descriptorHasCapability(desc, CapabilityTransform))
 }
 
+func TestEffectiveOperation(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "create", EffectiveOperation(map[string]any{"operation": "create"}, "read"))
+	assert.Equal(t, "read", EffectiveOperation(map[string]any{"operation": ""}, "read"))
+	assert.Equal(t, "read", EffectiveOperation(nil, "read"))
+	assert.Equal(t, "", EffectiveOperation(map[string]any{}, ""))
+}
+
+func TestResolveCapabilityForInputs(t *testing.T) {
+	t.Parallel()
+
+	multiDesc := &Descriptor{
+		Name:            "demo",
+		Capabilities:    []Capability{CapabilityFrom, CapabilityTransform, CapabilityAction},
+		WriteOperations: []string{"create_item"},
+		Operations: []OperationDescriptor{
+			{Name: "get_item", Capabilities: []Capability{CapabilityFrom}},
+			{Name: "create_item", IsWrite: true, Capabilities: []Capability{CapabilityAction}},
+			{Name: "shape_item", Capabilities: []Capability{CapabilityTransform}},
+		},
+	}
+
+	tests := []struct {
+		name      string
+		desc      *Descriptor
+		explicit  string
+		inputs    map[string]any
+		defaultOp string
+		want      Capability
+		wantErr   string
+	}{
+		{
+			name:    "nil descriptor errors",
+			desc:    nil,
+			wantErr: "descriptor cannot be nil",
+		},
+		{
+			name:    "no capabilities errors",
+			desc:    &Descriptor{Name: "empty"},
+			wantErr: "declares no capabilities",
+		},
+		{
+			name:     "explicit capability wins over write operation",
+			desc:     multiDesc,
+			explicit: "from",
+			inputs:   map[string]any{"operation": "create_item"},
+			want:     CapabilityFrom,
+		},
+		{
+			name:   "read operation keeps primary capability",
+			desc:   multiDesc,
+			inputs: map[string]any{"operation": "get_item"},
+			want:   CapabilityFrom,
+		},
+		{
+			name:   "write operation escalates to action",
+			desc:   multiDesc,
+			inputs: map[string]any{"operation": "create_item"},
+			want:   CapabilityAction,
+		},
+		{
+			name:      "defaultOperation escalates write operation when input omitted",
+			desc:      multiDesc,
+			defaultOp: "create_item",
+			want:      CapabilityAction,
+		},
+		{
+			name:   "operation excluding primary selects declared operation capability",
+			desc:   multiDesc,
+			inputs: map[string]any{"operation": "shape_item"},
+			want:   CapabilityTransform,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := ResolveCapabilityForInputs(tt.desc, tt.explicit, tt.inputs, tt.defaultOp)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestCollectSensitiveInputValues(t *testing.T) {
+	t.Parallel()
+
+	desc := &Descriptor{
+		Name:            "sec",
+		SensitiveFields: []string{"apiKey", " PIN "},
+	}
+	raw := map[string]any{
+		"apikey": "k-1",
+		"public": "visible",
+		"token":  "t-1",
+		"nilVal": nil,
+	}
+	decoded := map[string]any{
+		"pin":   42,
+		"token": "t-2",
+	}
+
+	vals := CollectSensitiveInputValues(desc, []string{"Token", " "}, raw, decoded)
+	assert.ElementsMatch(t, []any{"k-1", "t-1", 42, "t-2"}, vals)
+	assert.Nil(t, CollectSensitiveInputValues(&Descriptor{Name: "plain"}, nil, raw))
+}
+
 // ---------------------------------------------------------------------------
 // Benchmarks
 // ---------------------------------------------------------------------------

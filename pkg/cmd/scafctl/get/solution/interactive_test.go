@@ -533,3 +533,197 @@ spec:
 	assert.NotContains(t, failedOut, "short=xy")
 	assert.NotContains(t, failedOut, "pin=42")
 }
+
+func TestGetSolution_InteractiveStateLifecycle(t *testing.T) {
+	t.Parallel()
+
+	const statefulYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: interactive-state-demo
+  version: 1.0.0
+state:
+  enabled: true
+  load:
+    provider: file
+    inputs:
+      path: state.json
+  save:
+    - extends: load
+spec:
+  resolvers:
+    region:
+      type: string
+      immutable: true
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: region
+              default: us-east1
+    persistedRegion:
+      type: string
+      resolve:
+        with:
+          - provider: state
+            inputs:
+              operation: get
+              key: region
+              default: unset
+  workflow:
+    actions:
+      writeMarker:
+        provider: file
+        inputs:
+          operation: write
+          path: marker.txt
+          content:
+            tmpl: "region={{ .region }} prev={{ .persistedRegion }}"
+`
+	var sol solutionpkg.Solution
+	require.NoError(t, sol.FromYAML([]byte(statefulYAML)))
+
+	reg, err := builtin.DefaultRegistry(context.Background())
+	require.NoError(t, err)
+
+	workDir := t.TempDir()
+	stateFile := filepath.Join(workDir, "state.json")
+	markerFile := filepath.Join(workDir, "marker.txt")
+
+	type interactiveEnv struct {
+		opts   *CmdOptionsVersion
+		w      *writer.Writer
+		ctx    context.Context
+		out    *bytes.Buffer
+		errBuf *bytes.Buffer
+	}
+	newEnv := func() interactiveEnv {
+		var out, errBuf bytes.Buffer
+		ioStreams := &terminal.IOStreams{Out: &out, ErrOut: &errBuf}
+		cliParams := &settings.Run{NoColor: true, BinaryName: "mycli"}
+		w := writer.New(ioStreams, cliParams)
+		ctx := writer.WithWriter(context.Background(), w)
+		ctx = provider.WithInvokingDirectory(ctx, workDir)
+		opts := &CmdOptionsVersion{
+			IOStreams:  ioStreams,
+			CliParams:  cliParams,
+			BinaryName: "mycli",
+		}
+		return interactiveEnv{opts: opts, w: w, ctx: ctx, out: &out, errBuf: &errBuf}
+	}
+
+	// 1. Preview on fresh state must NOT save state.json or write marker.txt.
+	env := newEnv()
+	previewFn := env.opts.buildSolutionPreviewFunc(env.ctx, &sol, reg, nil)
+	previewRaw, err := previewFn(map[string]any{"region": "us-east1"})
+	require.NoError(t, err)
+	require.NotNil(t, previewRaw)
+	_, statErr := os.Stat(stateFile)
+	assert.True(t, os.IsNotExist(statErr), "preview must never create or save state")
+	_, markerStatErr := os.Stat(markerFile)
+	assert.True(t, os.IsNotExist(markerStatErr), "preview must never execute actions")
+
+	// 2. First submit runs action and persists state.json (with immutable lock for region).
+	env = newEnv()
+	require.NoError(t, env.opts.executeSubmittedSolution(env.ctx, env.w, &sol, reg, nil, map[string]any{"region": "us-east1"}))
+	assert.Contains(t, env.out.String(), "completed")
+
+	markerBytes, err := os.ReadFile(markerFile)
+	require.NoError(t, err)
+	assert.Equal(t, "region=us-east1 prev=unset", string(markerBytes))
+
+	savedBefore, err := os.ReadFile(stateFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(savedBefore), "us-east1")
+
+	// 3. Preview after save loads persisted state (state provider serves "us-east1")
+	// and does NOT modify state.json.
+	env = newEnv()
+	previewFn2 := env.opts.buildSolutionPreviewFunc(env.ctx, &sol, reg, nil)
+	previewRaw2, err := previewFn2(map[string]any{"region": "us-east1"})
+	require.NoError(t, err)
+	previewMap, ok := previewRaw2.(map[string]any)
+	require.True(t, ok)
+	actionPlan, ok := previewMap["actionPlan"].([]any)
+	require.True(t, ok)
+	require.NotEmpty(t, actionPlan)
+	savedAfterPreview, err := os.ReadFile(stateFile)
+	require.NoError(t, err)
+	assert.Equal(t, string(savedBefore), string(savedAfterPreview), "preview must not modify persisted state")
+
+	// 4. Submit with drifted immutable value MUST fail verification BEFORE the side-effecting
+	// action runs, leaving marker.txt untouched and state.json intact.
+	require.NoError(t, os.Remove(markerFile))
+	env = newEnv()
+	driftErr := env.opts.executeSubmittedSolution(env.ctx, env.w, &sol, reg, nil, map[string]any{"region": "eu-west1"})
+	require.Error(t, driftErr)
+	assert.Contains(t, driftErr.Error(), "region")
+	assert.Contains(t, env.errBuf.String(), "region")
+	_, markerStatErr = os.Stat(markerFile)
+	assert.True(t, os.IsNotExist(markerStatErr), "immutable drift must block side-effecting actions")
+
+	// 5. Submit with matching immutable value succeeds and state provider sees persisted value.
+	env = newEnv()
+	require.NoError(t, env.opts.executeSubmittedSolution(env.ctx, env.w, &sol, reg, nil, map[string]any{"region": "us-east1"}))
+	assert.Contains(t, env.out.String(), "completed")
+	markerBytes, err = os.ReadFile(markerFile)
+	require.NoError(t, err)
+	assert.Equal(t, "region=us-east1 prev=us-east1", string(markerBytes))
+
+	// 6. Resolver-only solution with state: preview never saves; submit verifies immutables & saves.
+	const resolverOnlyStatefulYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: resolver-only-state-demo
+  version: 1.0.0
+state:
+  enabled: true
+  load:
+    provider: file
+    inputs:
+      path: resolver-state.json
+  save:
+    - extends: load
+spec:
+  resolvers:
+    env:
+      type: string
+      immutable: true
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+              default: staging
+    prevEnv:
+      type: string
+      resolve:
+        with:
+          - provider: state
+            inputs:
+              operation: get
+              key: env
+              default: none
+`
+	var resOnlySol solutionpkg.Solution
+	require.NoError(t, resOnlySol.FromYAML([]byte(resolverOnlyStatefulYAML)))
+	resStateFile := filepath.Join(workDir, "resolver-state.json")
+
+	env = newEnv()
+	resPreview := env.opts.buildSolutionPreviewFunc(env.ctx, &resOnlySol, reg, nil)
+	_, err = resPreview(map[string]any{"env": "staging"})
+	require.NoError(t, err)
+	_, statErr = os.Stat(resStateFile)
+	assert.True(t, os.IsNotExist(statErr), "resolver-only preview must not save state")
+
+	env = newEnv()
+	require.NoError(t, env.opts.executeSubmittedSolution(env.ctx, env.w, &resOnlySol, reg, nil, map[string]any{"env": "staging"}))
+	assert.Contains(t, env.out.String(), "staging")
+	_, err = os.Stat(resStateFile)
+	require.NoError(t, err, "resolver-only submit must persist state")
+
+	env = newEnv()
+	driftResErr := env.opts.executeSubmittedSolution(env.ctx, env.w, &resOnlySol, reg, nil, map[string]any{"env": "prod"})
+	require.Error(t, driftResErr)
+	assert.Contains(t, driftResErr.Error(), "env")
+}

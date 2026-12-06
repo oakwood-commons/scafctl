@@ -848,23 +848,9 @@ func (o *sharedResolverOptions) buildStateTwoPhaseInput(
 	}
 }
 
-// deferredValidationFailures returns the set of resolver names whose deferred
-// (cross-resolver) validation failed, so their immutable values are not locked
-// even in collect-errors modes. Returns nil when the deferred validation phase
-// did not run or reported no failures.
+// deferredValidationFailures delegates to execute.DeferredValidationFailures.
 func deferredValidationFailures(resolverCtx *resolver.Context) map[string]bool {
-	if resolverCtx == nil {
-		return nil
-	}
-	summary := resolverCtx.DeferredValidation()
-	if summary == nil || len(summary.Results) == 0 {
-		return nil
-	}
-	failed := make(map[string]bool, len(summary.Results))
-	for _, rf := range summary.Results {
-		failed[rf.ResolverName] = true
-	}
-	return failed
+	return execute.DeferredValidationFailures(resolverCtx)
 }
 
 // sourceOptions scopes a solution source by --catalog and --version.
@@ -1115,27 +1101,14 @@ func solutionMetaFromSolution(sol *solution.Solution) *provider.SolutionMeta {
 	return meta
 }
 
-// buildCommandInfo creates a state.CommandInfo from parsed parameters and subcommand.
+// buildCommandInfo delegates to execute.BuildStateCommandInfo.
 func buildCommandInfo(subcommand string, params map[string]any) state.CommandInfo {
-	paramStrs := make(map[string]string, len(params))
-	for k, v := range params {
-		paramStrs[k] = fmt.Sprintf("%v", v)
-	}
-	return state.CommandInfo{
-		Subcommand: subcommand,
-		Parameters: paramStrs,
-	}
+	return execute.BuildStateCommandInfo(subcommand, params)
 }
 
-// buildStateSolutionMeta creates a state.SolutionMeta from a solution.
+// buildStateSolutionMeta delegates to execute.BuildStateSolutionMeta.
 func buildStateSolutionMeta(sol *solution.Solution) state.SolutionMeta {
-	meta := state.SolutionMeta{
-		Name: sol.Metadata.Name,
-	}
-	if sol.Metadata.Version != nil {
-		meta.Version = sol.Metadata.Version.String()
-	}
-	return meta
+	return execute.BuildStateSolutionMeta(sol)
 }
 
 // warnStateSkipped emits a one-line stderr notice when --no-state disables the

@@ -110,8 +110,8 @@ spec:
         tags: [inspect, usage]
         assertions:
           - expression: __exitCode == 0
-          - expression: '__stdout.contains("Tags: registry, test")'
-          - expression: __stdout.contains("PARAMETERS")
-          - expression: __stdout.contains("ACTIONS")
+          - expression: '__stdout.contains("Tags") && __stdout.contains("registry") && __stdout.contains("test")'
+          - expression: __stdout.contains("Parameters")
+          - expression: __stdout.contains("Actions")
           - expression: __stdout.contains("-r action=refresh")
-          - expression: __stdout.contains("LINKS")
+          - expression: __stdout.contains("Links")

@@ -195,9 +195,10 @@ func TestIntegration_RunAction_List_AllExplicitBareRun(t *testing.T) {
 
 		stdout, stderr, code := runScafctl(t, "get", "solution", "-f", actionsFile, "--usage")
 		require.Equal(t, exitcode.Success, code, "stderr: %s", stderr)
-		assert.Contains(t, stdout, "Run: scafctl run action <name>")
-		assert.Contains(t, stdout, "  build (b)\n")
-		assert.Contains(t, stdout, "  lint (l)\n")
+		assert.Contains(t, stdout, "Run")
+		assert.Contains(t, stdout, "scafctl run action <name>")
+		assert.Contains(t, stdout, "build (b)")
+		assert.Contains(t, stdout, "lint (l)")
 	})
 
 	t.Run("finally-only workflow still succeeds on bare run action", func(t *testing.T) {

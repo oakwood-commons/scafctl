@@ -170,8 +170,8 @@ func TestIntegration_GetSolution_TargetsAndFormats(t *testing.T) {
 	require.Equal(t, 0, code, "get solution --usage failed: %s", stderr)
 	assert.Contains(t, usageText, "Render Direct Demo (1.2.0)")
 	assert.Contains(t, usageText, "Render and inspect this demo solution")
-	assert.Contains(t, usageText, "PARAMETERS")
-	assert.Contains(t, usageText, "ACTIONS")
+	assert.Contains(t, usageText, "Parameters")
+	assert.Contains(t, usageText, "Actions")
 
 	// 4. tree, mermaid, -e, -w, and aliases (sol, sols, solutions, s)
 	for _, format := range []string{"tree", "mermaid"} {

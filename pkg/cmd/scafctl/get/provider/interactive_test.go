@@ -144,11 +144,11 @@ func TestProviderInteractive_PreviewCapabilityPolicyAndExecute(t *testing.T) {
 			{Name: "create_item", IsWrite: true, Capabilities: []provider.Capability{provider.CapabilityAction}},
 		},
 	}
-	capRead, err := resolveInteractiveProviderCapability(multiDesc, map[string]any{"operation": "get_item"}, "")
+	capRead, err := provider.ResolveCapabilityForInputs(multiDesc, "", map[string]any{"operation": "get_item"}, "")
 	require.NoError(t, err)
 	assert.Equal(t, provider.CapabilityFrom, capRead)
 
-	capWrite, err := resolveInteractiveProviderCapability(multiDesc, map[string]any{"operation": "create_item"}, "")
+	capWrite, err := provider.ResolveCapabilityForInputs(multiDesc, "", map[string]any{"operation": "create_item"}, "")
 	require.NoError(t, err)
 	assert.Equal(t, provider.CapabilityAction, capWrite)
 

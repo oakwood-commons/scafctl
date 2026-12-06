@@ -182,28 +182,33 @@ func TestIntegration_GetSolutionUsage_CatalogInternalAndDrilldown(t *testing.T) 
 
 	lines := strings.Split(strings.TrimRight(usageOut, "\n"), "\n")
 	assert.LessOrEqual(t, len(lines), 45, "top-level --usage should stay compact, got %d lines:\n%s", len(lines), usageOut)
-	assert.Contains(t, usageOut, "Run: scafctl run solution repo-toolkit")
-	assert.Contains(t, usageOut, "repoName (string) [required]")
-	assert.NotContains(t, usageOut, "visibility (string)")
-	assert.NotContains(t, usageOut, "goVersion (string)")
-	assert.NotContains(t, usageOut, "baseImage (string)")
-	assert.NotContains(t, usageOut, "[default: ]")
-	assert.NotContains(t, usageOut, "[default: map[]]")
-	assert.NotContains(t, usageOut, "[default: []]")
+	assert.Contains(t, usageOut, "scafctl run solution repo-toolkit")
+	assert.NotContains(t, usageOut, "default: ]")
+	assert.NotContains(t, usageOut, "default: map[]")
+	assert.NotContains(t, usageOut, "default: []")
 	assert.NotContains(t, usageOut, "writeChecksum")
 	assert.NotContains(t, usageOut, "prepareStage")
 	assert.NotContains(t, usageOut, "internalTrace")
-	assert.Contains(t, usageOut, "parameters: repoName, visibility")
-	assert.Contains(t, usageOut, "parameters: goVersion")
-	assert.Contains(t, usageOut, "parameters: baseImage")
 
-	runPos := strings.Index(usageOut, "Run: scafctl run solution repo-toolkit")
-	examplesPos := strings.Index(usageOut, "EXAMPLES")
-	paramsPos := strings.Index(usageOut, "PARAMETERS")
-	actionsPos := strings.Index(usageOut, "ACTIONS")
+	runPos := strings.Index(usageOut, "scafctl run solution repo-toolkit")
+	examplesPos := strings.Index(usageOut, "Examples")
+	paramsPos := strings.Index(usageOut, "Parameters")
+	actionsPos := strings.Index(usageOut, "Actions")
 	require.Greater(t, examplesPos, runPos)
 	require.Less(t, examplesPos, paramsPos)
 	require.Less(t, paramsPos, actionsPos)
+
+	paramsSection := usageOut[paramsPos:actionsPos]
+	assert.Contains(t, paramsSection, "repoName")
+	assert.Contains(t, paramsSection, "required")
+	assert.NotContains(t, paramsSection, "visibility")
+	assert.NotContains(t, paramsSection, "goVersion")
+	assert.NotContains(t, paramsSection, "baseImage")
+
+	actionsSection := usageOut[actionsPos:]
+	assert.Contains(t, actionsSection, "repoName, visibility")
+	assert.Contains(t, actionsSection, "goVersion")
+	assert.Contains(t, actionsSection, "baseImage")
 
 	// Executing the advertised bare command with the required parameter shown in
 	// top-level PARAMETERS succeeds and runs only the default workflow.
@@ -216,9 +221,11 @@ func TestIntegration_GetSolutionUsage_CatalogInternalAndDrilldown(t *testing.T) 
 	// 2. Action drill-down (-a init-repo): scopes parameters to init-repo + transitive internal deps.
 	drillOut, stderr, code := runScafctlWithEnvInDir(t, t.TempDir(), env, "get", "solution", "repo-toolkit", "--usage", "-a", "init-repo")
 	require.Equal(t, exitcode.Success, code, "get solution --usage -a init-repo failed: %s", stderr)
-	assert.Contains(t, drillOut, "Run: scafctl run action init-repo -s repo-toolkit")
-	assert.Contains(t, drillOut, "repoName (string) [required]")
-	assert.Contains(t, drillOut, "visibility (string) [default: private]")
+	assert.Contains(t, drillOut, "scafctl run action init-repo -s repo-toolkit")
+	assert.Contains(t, drillOut, "repoName")
+	assert.Contains(t, drillOut, "required")
+	assert.Contains(t, drillOut, "visibility")
+	assert.Contains(t, drillOut, "default: private")
 	assert.NotContains(t, drillOut, "goVersion")
 	assert.NotContains(t, drillOut, "baseImage")
 	assert.NotContains(t, drillOut, "projectName")
@@ -230,11 +237,15 @@ func TestIntegration_GetSolutionUsage_CatalogInternalAndDrilldown(t *testing.T) 
 	assert.Contains(t, initOut, `"prepareStage"`)
 
 	// 2b. Action drill-down on non-explicit action (-a bootstrap): selects --action bootstrap,
-	// omits repoName from PARAMETERS, and executing the advertised command succeeds without repoName.
+	// omits repoName from Parameters, and executing the advertised command succeeds without repoName.
 	bootDrillOut, stderr, code := runScafctlWithEnvInDir(t, t.TempDir(), env, "get", "solution", "repo-toolkit", "--usage", "-a", "bootstrap")
 	require.Equal(t, exitcode.Success, code, "get solution --usage -a bootstrap failed: %s", stderr)
-	assert.Contains(t, bootDrillOut, "Run: scafctl run solution repo-toolkit --action bootstrap")
-	assert.NotContains(t, bootDrillOut, "repoName (string)")
+	assert.Contains(t, bootDrillOut, "scafctl run solution repo-toolkit --action bootstrap")
+	bootParamsPos := strings.Index(bootDrillOut, "Parameters")
+	bootActionsPos := strings.Index(bootDrillOut, "Actions")
+	require.Greater(t, bootParamsPos, 0)
+	require.Greater(t, bootActionsPos, bootParamsPos)
+	assert.NotContains(t, bootDrillOut[bootParamsPos:bootActionsPos], "repoName")
 
 	bootRunOut, stderr, code := runScafctlWithEnvInDir(t, t.TempDir(), env, "run", "solution", "repo-toolkit", "--action", "bootstrap", "-o", "json")
 	require.Equal(t, exitcode.Success, code, "advertised --action bootstrap command failed: %s", stderr)
@@ -244,9 +255,10 @@ func TestIntegration_GetSolutionUsage_CatalogInternalAndDrilldown(t *testing.T) 
 	// 3. --all reveals internal steps and internal parameters.
 	allOut, stderr, code := runScafctlWithEnvInDir(t, t.TempDir(), env, "get", "solution", "repo-toolkit", "--usage", "--all")
 	require.Equal(t, exitcode.Success, code, "get solution --usage --all failed: %s", stderr)
-	assert.Contains(t, allOut, "writeChecksum (default) [internal]")
+	assert.Contains(t, allOut, "writeChecksum (default)")
 	assert.Contains(t, allOut, "prepareStage [internal]")
-	assert.Contains(t, allOut, "internalTrace (string) [default: disabled]")
+	assert.Contains(t, allOut, "internalTrace")
+	assert.Contains(t, allOut, "default: disabled")
 
 	// 4. Direct execution of an internal action still works; unknown action hint hides internal steps.
 	runInternalOut, stderr, code := runScafctl(t, "run", "action", "prepareStage", "-f", solFile, "-r", "repoName=demo", "-o", "json")
@@ -348,13 +360,22 @@ func TestIntegration_GetSolutionUsage_EmbedderBinaryName(t *testing.T) {
 	}
 
 	topOut := runEmbedder("get", "solution", "-f", solFile, "--usage")
-	assert.Contains(t, topOut, "Run: mycli run solution -f "+solFile)
-	assert.Contains(t, topOut, "mycli run action init-repo -f "+solFile)
+	assert.Contains(t, topOut, "mycli run solution -f")
+	assert.Contains(t, topOut, "mycli run action init-repo")
+	assert.NotContains(t, topOut, "scafctl")
+
+	topJSON := runEmbedder("get", "solution", "-f", solFile, "--usage", "-o", "json")
+	assert.Contains(t, topJSON, "mycli run solution -f "+solFile)
+	assert.Contains(t, topJSON, "mycli run action init-repo -f "+solFile)
 
 	drillOut := runEmbedder("get", "solution", "-f", solFile, "--usage", "-a", "ir")
-	assert.Contains(t, drillOut, "Run: mycli run action init-repo -f "+solFile)
-	assert.Contains(t, drillOut, "repoName (string) [required]")
+	assert.Contains(t, drillOut, "mycli run action init-repo -f")
+	assert.Contains(t, drillOut, "repoName")
+	assert.Contains(t, drillOut, "required")
 	assert.NotContains(t, drillOut, "scafctl")
+
+	drillJSON := runEmbedder("get", "solution", "-f", solFile, "--usage", "-a", "ir", "-o", "json")
+	assert.Contains(t, drillJSON, "mycli run action init-repo -f "+solFile)
 }
 
 func TestIntegration_GetSolutionUsage_PreservesQuotedSpacesInPathsAndValues(t *testing.T) {
@@ -397,12 +418,17 @@ spec:
 
 	usageOut, stderr, code := runScafctl(t, "get", "solution", "-f", solFile, "--usage")
 	require.Equal(t, exitcode.Success, code, "get solution --usage failed: %s", stderr)
-	assert.Contains(t, usageOut, "Run: scafctl run solution -f '"+solFile+"'")
+	assert.Contains(t, usageOut, "scafctl run solution -f")
+	assert.Contains(t, usageOut, "my  project/solution.yaml'")
 	assert.Contains(t, usageOut, "scafctl run solution -r mode='dry  run'")
-	assert.Contains(t, usageOut, "[default: fast  check]")
+	assert.Contains(t, usageOut, "default: fast  check")
 	assert.Contains(t, usageOut, "values: dry  run")
 	assert.Contains(t, usageOut, "example: dry  run")
-	assert.Contains(t, usageOut, "scafctl run solution -f '"+solFile+"' -r mode='dry  run'")
+
+	usageJSON, stderr, code := runScafctl(t, "get", "solution", "-f", solFile, "--usage", "-o", "json")
+	require.Equal(t, exitcode.Success, code, "get solution --usage -o json failed: %s", stderr)
+	assert.Contains(t, usageJSON, "scafctl run solution -f '"+solFile+"'")
+	assert.Contains(t, usageJSON, "scafctl run solution -f '"+solFile+"' -r mode='dry  run'")
 
 	runOut, stderr, code := runScafctl(t, "run", "solution", "-f", solFile, "-r", "mode=dry  run", "-o", "json")
 	require.Equal(t, exitcode.Success, code, "running solution with multi-space path and value failed: %s", stderr)

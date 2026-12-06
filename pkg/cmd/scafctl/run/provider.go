@@ -758,43 +758,7 @@ func logResolvedProviderVerbose(w *writer.Writer, name string, res *prepare.Reso
 // If --capability is specified, validates and uses it.
 // Otherwise, defaults to the first declared capability.
 func (o *ProviderOptions) resolveCapability(desc *provider.Descriptor, inputs map[string]any) (provider.Capability, error) {
-	if o.Capability != "" {
-		requested := provider.Capability(o.Capability)
-		if !requested.IsValid() {
-			return "", fmt.Errorf("invalid capability %q (valid: from, transform, validation, authentication, action)", o.Capability)
-		}
-
-		// Check if the provider supports this capability
-		for _, c := range desc.Capabilities {
-			if c == requested {
-				return requested, nil
-			}
-		}
-
-		capStrs := make([]string, len(desc.Capabilities))
-		for i, c := range desc.Capabilities {
-			capStrs[i] = string(c)
-		}
-		return "", fmt.Errorf("provider %q does not support capability %q (supported: %v)", desc.Name, o.Capability, capStrs)
-	}
-
-	// Default to first capability
-	if len(desc.Capabilities) == 0 {
-		return "", fmt.Errorf("provider %q declares no capabilities", desc.Name)
-	}
-
-	// Auto-escalate to action capability when the operation is a write operation.
-	// This lets `run provider` execute write operations (e.g., create_issue)
-	// without requiring an explicit --capability=action flag.
-	if operation, _ := inputs["operation"].(string); operation != "" && desc.IsWriteOperation(operation) {
-		for _, c := range desc.Capabilities {
-			if c == provider.CapabilityAction {
-				return provider.CapabilityAction, nil
-			}
-		}
-	}
-
-	return desc.Capabilities[0], nil
+	return provider.ResolveCapabilityForInputs(desc, o.Capability, inputs, "")
 }
 
 // parseProviderInputs parses dynamic args, stdin, and --input flags into a

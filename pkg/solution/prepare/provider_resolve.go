@@ -13,6 +13,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/solutionprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -68,6 +69,23 @@ type ResolveProviderResult struct {
 	// IsOfficial reports whether Name matched an entry in the official provider
 	// registry on ctx.
 	IsOfficial bool
+}
+
+// PolicyFilteredRegistry returns builtin.DefaultRegistry filtered by the active
+// runtime provider policy resolved from ctx.
+func PolicyFilteredRegistry(ctx context.Context) (*provider.Registry, error) {
+	policy, err := solutionprovider.ResolveRuntimeProviderPolicy(ctx, config.FromContext(ctx), official.RegistryFromContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	baseReg, err := builtin.DefaultRegistry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if policy != nil && policy.HasRestrictions() {
+		return policy.FilterRegistry(baseReg), nil
+	}
+	return baseReg, nil
 }
 
 // ResolveProviderDependency constructs the PluginDependency for a provider name
