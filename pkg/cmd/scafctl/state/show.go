@@ -23,8 +23,8 @@ type showOptions struct {
 
 // CommandShow creates the 'state show' command. It displays the full contents
 // of a state file -- schema version, metadata, command, parameters, resolvers,
-// and fingerprints -- grouped by section. Use 'state list' to see just the
-// persisted resolver values.
+// and fingerprints -- rendered as a single multi-section x-kvx-detail card in
+// auto mode. Use 'state list' to see just the persisted resolver values.
 func CommandShow(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &showOptions{
 		KvxOutputFlags: flags.KvxOutputFlags{AppName: cliParams.BinaryName},
@@ -34,9 +34,9 @@ func CommandShow(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 		Use:     "show",
 		Aliases: []string{"view"},
 		Short:   "Show the full contents of a state file",
-		Long: "Show the full contents of a state file, grouped by section (metadata, " +
-			"command, parameters, resolvers, fingerprints), led by a compact summary " +
-			"header. Use 'state list' to see just the persisted resolver values.",
+		Long: "Show the full contents of a state file as a multi-section overview " +
+			"(metadata, command, parameters, resolvers, fingerprints). Use 'state list' " +
+			"to see just the persisted resolver values.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 			w := writer.FromContext(ctx)
@@ -56,12 +56,10 @@ func CommandShow(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 				kvx.WithOutputNoColor(noColor),
 			)
 
-			// Structured/interactive output, or any CEL filter (-e/--expression,
-			// -w/--where), operates on the whole state document in a single write
-			// so the filter sees the complete object (e.g.
-			// '_.resolvers.current_token.value'). Normalize to native map/slice
-			// types first because CEL cannot introspect a raw Go struct.
-			if wantsStructuredOutput(&opts.KvxOutputFlags, kvxOpts.Format) {
+			// Non-auto formats (-o json, -o yaml, -o table, -o list, -o tree,
+			// -o quiet), interactive mode (-i), and CEL filters (-e/-w) operate
+			// on the complete normalized state document in a single write.
+			if !wantsCardView(&opts.KvxOutputFlags, kvxOpts.Format) {
 				normalized, err := kvx.StructToMap(sd)
 				if err != nil {
 					err = fmt.Errorf("failed to prepare state for output: %w", err)
@@ -71,10 +69,9 @@ func CommandShow(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 				return kvxOpts.Write(normalized)
 			}
 
-			// Human-readable output: summary header followed by each populated
-			// section. The view is built by reflecting over the state schema, so
-			// it mirrors the state file layout and adapts to schema changes.
-			return writeFullView(w, kvxOpts, sd, cliParams.IsQuiet)
+			// Default auto mode renders a single cohesive x-kvx-detail card
+			// with empty sections and blank fields omitted.
+			return writeFullView(w, kvxOpts, sd, cliParams != nil && cliParams.IsQuiet)
 		},
 	}
 

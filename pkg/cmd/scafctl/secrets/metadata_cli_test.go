@@ -4,6 +4,7 @@
 package secrets
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -21,6 +22,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/secrets/secretcrypto"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	zkeyring "github.com/zalando/go-keyring"
@@ -400,6 +402,26 @@ func TestSecretsListSchemaAndTableSnapshotsWithMetadata(t *testing.T) {
 	assert.Contains(t, outBuf.String(), "Production API token")
 	assert.Contains(t, outBuf.String(), "mycli.auth.token")
 	assert.NotContains(t, outBuf.String(), `{"createdAt":`)
+
+	// Verify relaxed name cap (48) avoids premature truncation of long secret names
+	// and primary column is marked required with consistent Title Case headers.
+	assert.True(t, secretsListColumnHints["name"].Required)
+	assert.GreaterOrEqual(t, secretsListColumnHints["name"].MaxWidth, 45)
+	assert.Equal(t, "Updated", secretsListColumnHints["updatedAt"].DisplayName)
+	longName := "production-primary-database-read-token"
+	longRows := []secrets.SecretListItem{{Name: longName, Type: "user", Description: "DB token", UpdatedAt: "2026-02-01T14:30:00Z"}}
+	var wideOut bytes.Buffer
+	require.NoError(t, kvx.View(longRows,
+		kvx.WithIO(nil, &wideOut),
+		kvx.WithNoColor(true),
+		kvx.WithDimensions(120, 24),
+		kvx.WithDisplaySchemaJSON(secretsListSchemaJSON),
+		kvx.WithColumnOrder([]string{"name", "type", "description", "updatedAt"}),
+		kvx.WithColumnHints(secretsListColumnHints),
+		kvx.WithColumnarMode(tui.ColumnarModeAlways),
+	))
+	assert.Contains(t, wideOut.String(), longName)
+	assert.Contains(t, wideOut.String(), "Updated")
 }
 
 type partialFailMetadataStore struct {

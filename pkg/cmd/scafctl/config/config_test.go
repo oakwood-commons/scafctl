@@ -1308,3 +1308,87 @@ telemetry:
 	assert.Contains(t, err.Error(), "not found")
 	assert.Empty(t, emptyOut.String())
 }
+
+func TestCommandViewAndGet_AutoTreeAndOmitEmpty(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte("settings:\n  defaultCatalog: local\n  noColor: false\n  defaultTimeout: 0\nlogging:\n  level: info\n"), 0o600))
+
+	t.Run("config view renders tree, elides empty sections, and retains false/0 leaves", func(t *testing.T) {
+		t.Parallel()
+		var stdout, stderr bytes.Buffer
+		ioStreams := terminal.NewIOStreams(nil, &stdout, &stderr, false)
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+
+		root := CommandConfig(cliParams, ioStreams, "scafctl")
+		root.PersistentFlags().String("config", configPath, "")
+		root.SetArgs([]string{"view"})
+		require.NoError(t, root.Execute())
+
+		got := stdout.String()
+		assert.Contains(t, got, "├──")
+		assert.Contains(t, got, "defaultCatalog: local")
+		assert.Contains(t, got, "enableCircuitBreaker: false")
+		assert.NotContains(t, got, "apiServer: {}")
+	})
+
+	t.Run("config get with no args renders tree with OmitEmpty and --verbose retains empty sections", func(t *testing.T) {
+		t.Parallel()
+		var outDefault, errDefault bytes.Buffer
+		cliDefault := settings.NewCliParams()
+		cliDefault.NoColor = true
+		rootDefault := CommandConfig(cliDefault, terminal.NewIOStreams(nil, &outDefault, &errDefault, false), "scafctl")
+		rootDefault.PersistentFlags().String("config", configPath, "")
+		rootDefault.SetArgs([]string{"get"})
+		require.NoError(t, rootDefault.Execute())
+		assert.Contains(t, outDefault.String(), "├──")
+		assert.Contains(t, outDefault.String(), "enableCircuitBreaker: false")
+		assert.NotContains(t, outDefault.String(), "apiServer: {}")
+
+		var outVerbose, errVerbose bytes.Buffer
+		cliVerbose := settings.NewCliParams()
+		cliVerbose.NoColor = true
+		cliVerbose.Verbose = true
+		rootVerbose := CommandConfig(cliVerbose, terminal.NewIOStreams(nil, &outVerbose, &errVerbose, false), "scafctl")
+		rootVerbose.PersistentFlags().String("config", configPath, "")
+		rootVerbose.SetArgs([]string{"get"})
+		require.NoError(t, rootVerbose.Execute())
+		assert.Contains(t, outVerbose.String(), "apiServer")
+	})
+
+	t.Run("config view --verbose retains empty sections in auto mode", func(t *testing.T) {
+		t.Parallel()
+		var stdout, stderr bytes.Buffer
+		ioStreams := terminal.NewIOStreams(nil, &stdout, &stderr, false)
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		cliParams.Verbose = true
+
+		root := CommandConfig(cliParams, ioStreams, "scafctl")
+		root.PersistentFlags().String("config", configPath, "")
+		root.SetArgs([]string{"view"})
+		require.NoError(t, root.Execute())
+
+		got := stdout.String()
+		assert.Contains(t, got, "├──")
+		assert.Contains(t, got, "apiServer")
+	})
+
+	t.Run("config get scalar returns bare plain text", func(t *testing.T) {
+		t.Parallel()
+		var stdout, stderr bytes.Buffer
+		ioStreams := terminal.NewIOStreams(nil, &stdout, &stderr, false)
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+
+		root := CommandConfig(cliParams, ioStreams, "scafctl")
+		root.PersistentFlags().String("config", configPath, "")
+		root.SetArgs([]string{"get", "settings.defaultCatalog"})
+		require.NoError(t, root.Execute())
+
+		assert.Equal(t, "local\n", stdout.String())
+	})
+}

@@ -1120,3 +1120,65 @@ func TestStatePositionalErgonomicsAndZeroArgGet(t *testing.T) {
 		require.ErrorContains(t, cmdDelMissing.Execute(), "key is required")
 	})
 }
+
+func TestCommandGet_AutoScalarAndNestedMap(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "nested.json")
+	sd := state.NewData()
+	sd.Parameters["region"] = "us-east-1"
+	sd.Resolvers["cluster"] = &state.PersistedEntry{
+		Value: map[string]any{
+			"endpoint": map[string]any{
+				"host": "api.example.com",
+				"port": 443,
+			},
+			"name": "primary",
+		},
+		Type: "object",
+	}
+	sd.Resolvers["flat"] = &state.PersistedEntry{
+		Value: map[string]any{
+			"host": "localhost",
+			"port": 8080,
+		},
+		Type: "object",
+	}
+	require.NoError(t, state.SaveToFile(path, "", sd))
+
+	t.Run("scalar lookup renders bare plain text", func(t *testing.T) {
+		t.Parallel()
+		ctx, buf := newTestContext(t)
+		cmd := CommandGet(&settings.Run{BinaryName: "testcli", NoColor: true}, &terminal.IOStreams{Out: buf, ErrOut: buf}, "")
+		cmd.SetContext(ctx)
+		cmd.SetArgs([]string{"region", "-f", path})
+		require.NoError(t, cmd.Execute())
+		assert.Equal(t, "us-east-1\n", buf.String())
+	})
+
+	t.Run("nested map lookup renders tree", func(t *testing.T) {
+		t.Parallel()
+		ctx, buf := newTestContext(t)
+		cmd := CommandGet(&settings.Run{BinaryName: "testcli", NoColor: true}, &terminal.IOStreams{Out: buf, ErrOut: buf}, "")
+		cmd.SetContext(ctx)
+		cmd.SetArgs([]string{"cluster", "-f", path})
+		require.NoError(t, cmd.Execute())
+		got := buf.String()
+		assert.Contains(t, got, "├──")
+		assert.Contains(t, got, "host: api.example.com")
+		assert.Contains(t, got, "name: primary")
+	})
+
+	t.Run("flat map lookup renders 2-column table", func(t *testing.T) {
+		t.Parallel()
+		ctx, buf := newTestContext(t)
+		cmd := CommandGet(&settings.Run{BinaryName: "testcli", NoColor: true}, &terminal.IOStreams{Out: buf, ErrOut: buf}, "")
+		cmd.SetContext(ctx)
+		cmd.SetArgs([]string{"flat", "-f", path})
+		require.NoError(t, cmd.Execute())
+		got := buf.String()
+		assert.NotContains(t, got, "├──")
+		assert.Contains(t, got, "host")
+		assert.Contains(t, got, "localhost")
+	})
+}

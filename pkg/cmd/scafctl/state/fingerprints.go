@@ -22,10 +22,10 @@ import (
 )
 
 var stateFingerprintsColumnHints = map[string]tui.ColumnHint{
-	"action":    {MaxWidth: 24, Priority: 10},
-	"type":      {MaxWidth: 12, Priority: 8},
-	"hash":      {MaxWidth: 28, Priority: 9, Flex: true},
-	"updatedAt": {MaxWidth: 20, Priority: 6, DisplayName: "updated"},
+	"action":    {DisplayName: "Action", MaxWidth: 48, Priority: 20, Required: true},
+	"type":      {DisplayName: "Type", MaxWidth: 12, Priority: 12},
+	"hash":      {DisplayName: "Hash", MaxWidth: 28, Priority: 15, Flex: true, Required: true},
+	"updatedAt": {DisplayName: "Updated", MaxWidth: 20, Priority: 6},
 }
 
 // fingerprintsOptions holds the options for the fingerprints command.
@@ -104,7 +104,6 @@ func runFingerprints(cmd *cobra.Command, opts *fingerprintsOptions, cliParams *s
 		kvx.WithOutputContext(ctx),
 		kvx.WithOutputNoColor(noColor),
 		kvx.WithOutputAppName(binName+" state fingerprints"),
-		kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
 		kvx.WithOutputColumnOrder([]string{"action", "type", "hash", "updatedAt"}),
 		kvx.WithOutputColumnHints(stateFingerprintsColumnHints),
 	)

@@ -50,7 +50,7 @@
         "type": "string",
         "title": "Handler",
         "description": "Auth handler that owns this token",
-        "maxLength": 16
+        "maxLength": 48
       },
       "cluster": {
         "type": "string",

@@ -444,12 +444,12 @@ var remoteListSchemaJSON []byte
 
 // remoteListColumnHints controls table column display for catalog remote list.
 var remoteListColumnHints = map[string]tui.ColumnHint{
-	"name":          {MaxWidth: 18, Priority: 10, DisplayName: "Name"},
-	"type":          {MaxWidth: 10, Priority: 8, DisplayName: "Type"},
-	"url":           {MaxWidth: 24, Flex: true, Priority: 9, DisplayName: "URL"},
-	"authProvider":  {MaxWidth: 10, Priority: 6, DisplayName: "Auth"},
+	"name":          {MaxWidth: 48, Priority: 20, Required: true, DisplayName: "Name"},
+	"type":          {MaxWidth: 10, Priority: 12, DisplayName: "Type"},
+	"url":           {MaxWidth: 24, Flex: true, Priority: 15, Required: true, DisplayName: "URL"},
+	"authProvider":  {MaxWidth: 12, Priority: 6, DisplayName: "Auth"},
 	"artifactKinds": {MaxWidth: 16, Priority: 5, DisplayName: "Kinds"},
-	"default":       {MaxWidth: 7, Priority: 7, DisplayName: "Default"},
+	"default":       {MaxWidth: 7, Priority: 10, DisplayName: "Default"},
 	"path":          {Hidden: true},
 	"authScope":     {Hidden: true},
 }

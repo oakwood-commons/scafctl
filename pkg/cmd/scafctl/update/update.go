@@ -39,11 +39,11 @@ var updateListColumnOrder = []string{
 }
 
 var updateListColumnHints = map[string]tui.ColumnHint{
-	"version":     {MaxWidth: 20, Priority: 10, DisplayName: "VERSION"},
-	"installed":   {MaxWidth: 10, Priority: 9, DisplayName: "INSTALLED"},
-	"prerelease":  {MaxWidth: 11, Priority: 8, DisplayName: "PRE-RELEASE"},
-	"publishedAt": {MaxWidth: 12, Priority: 7, DisplayName: "PUBLISHED"},
-	"url":         {MaxWidth: 36, Priority: 5, Flex: true, DisplayName: "URL"},
+	"version":     {DisplayName: "Version", MaxWidth: 24, Priority: 20, Required: true},
+	"installed":   {DisplayName: "Installed", MaxWidth: 10, Priority: 18, Required: true},
+	"prerelease":  {DisplayName: "Pre-Release", MaxWidth: 12, Priority: 12},
+	"publishedAt": {DisplayName: "Published", MaxWidth: 14, Priority: 14},
+	"url":         {DisplayName: "URL", MaxWidth: 24, Priority: 8, Flex: true},
 	"tag":         {Hidden: true},
 	"notes":       {Hidden: true},
 }

@@ -25,8 +25,8 @@ import (
 
 // aliasListColumnHints controls table column display for 'auth alias list'.
 var aliasListColumnHints = map[string]tui.ColumnHint{
-	"selector": {MaxWidth: 28, DisplayName: "Selector", Priority: 10},
-	"url":      {MaxWidth: 48, DisplayName: "Endpoint URL", Priority: 8, Flex: true},
+	"selector": {MaxWidth: 48, DisplayName: "Selector", Priority: 20, Required: true},
+	"url":      {MaxWidth: 36, DisplayName: "Endpoint URL", Priority: 10, Flex: true, Required: true},
 }
 
 //go:embed alias_list_schema.json

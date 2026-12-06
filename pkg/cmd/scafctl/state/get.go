@@ -79,10 +79,15 @@ func CommandGet(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string
 				return err
 			}
 
-			kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags, kvx.WithIOStreams(ioStreams))
+			noColor := cliParams != nil && cliParams.NoColor
+			kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
+				kvx.WithIOStreams(ioStreams),
+				kvx.WithOutputContext(ctx),
+				kvx.WithOutputNoColor(noColor),
+			)
 
 			if !hasKey {
-				if wantsStructuredOutput(&opts.KvxOutputFlags, kvxOpts.Format) {
+				if !wantsCardView(&opts.KvxOutputFlags, kvxOpts.Format) {
 					normalized, normErr := kvx.StructToMap(sd)
 					if normErr != nil {
 						normErr = fmt.Errorf("failed to prepare state for output: %w", normErr)
@@ -94,8 +99,16 @@ func CommandGet(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string
 				return writeFullView(w, kvxOpts, sd, cliParams != nil && cliParams.IsQuiet)
 			}
 
+			directAutoValue := kvx.IsAutoFormat(kvxOpts.Format) &&
+				!opts.Interactive &&
+				opts.Expression == "" &&
+				opts.Where == ""
+
 			// Check parameters first, then persisted resolvers
 			if val, ok := sd.Parameters[key]; ok {
+				if directAutoValue {
+					return kvxOpts.Write(val)
+				}
 				data := []map[string]any{{
 					"key":     key,
 					"value":   val,
@@ -105,6 +118,9 @@ func CommandGet(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string
 			}
 
 			if entry, ok := sd.Resolvers[key]; ok {
+				if directAutoValue {
+					return kvxOpts.Write(entry.Value)
+				}
 				createdAt := ""
 				if !entry.CreatedAt.IsZero() {
 					createdAt = entry.CreatedAt.Format("2006-01-02T15:04:05Z")

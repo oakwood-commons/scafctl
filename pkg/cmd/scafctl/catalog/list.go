@@ -61,12 +61,12 @@ var listSchemaJSON []byte
 
 // listColumnHints controls table column display for catalog list.
 var listColumnHints = map[string]tui.ColumnHint{
-	"name":        {MaxWidth: 18, Priority: 10, Flex: true},
-	"tag":         {MaxWidth: 9, Priority: 9},
-	"kind":        {MaxWidth: 12, Priority: 10},
-	"displayName": {MaxWidth: 14, Priority: 6, DisplayName: "display name", Flex: true},
-	"category":    {MaxWidth: 10, Priority: 4},
-	"catalog":     {MaxWidth: 10, Priority: 8},
+	"name":        {DisplayName: "Name", MaxWidth: 48, Priority: 20, Required: true},
+	"kind":        {DisplayName: "Kind", MaxWidth: 12, Priority: 18, Required: true},
+	"tag":         {DisplayName: "Tag", MaxWidth: 12, Priority: 15, Required: true},
+	"catalog":     {DisplayName: "Catalog", MaxWidth: 14, Priority: 12},
+	"displayName": {DisplayName: "Display Name", MaxWidth: 18, Priority: 6, Flex: true},
+	"category":    {DisplayName: "Category", MaxWidth: 12, Priority: 4},
 	"origin":      {Hidden: true},
 	"createdAt":   {Hidden: true},
 	"digest":      {Hidden: true},

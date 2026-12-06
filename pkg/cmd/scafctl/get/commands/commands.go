@@ -162,8 +162,8 @@ func runCommands(cmd *cobra.Command, args []string, opts *Options, appName strin
 		kvx.WithOutputDisplaySchemaJSON(commandsSchemaJSON),
 		kvx.WithOutputColumnOrder([]string{"name", "short"}),
 		kvx.WithOutputColumnHints(map[string]tui.ColumnHint{
-			"name":        {MaxWidth: 32, Priority: 10},
-			"short":       {DisplayName: "description", MaxWidth: 48, Priority: 8, Flex: true},
+			"name":        {DisplayName: "Name", MaxWidth: 48, Priority: 20, Required: true},
+			"short":       {DisplayName: "Description", MaxWidth: 36, Priority: 10, Flex: true},
 			"group":       {Hidden: true},
 			"aliases":     {Hidden: true},
 			"flagCount":   {Hidden: true},

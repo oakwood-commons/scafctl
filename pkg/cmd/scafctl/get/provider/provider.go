@@ -1086,10 +1086,10 @@ func summaryHasCapability(capabilitiesCSV, target string) bool {
 var providerListColumnOrder = []string{"name", "version", "source", "description"}
 
 var providerListColumnHints = map[string]tui.ColumnHint{
-	"name":         {MaxWidth: 20, Priority: 10},
-	"version":      {MaxWidth: 12, Priority: 7},
-	"source":       {MaxWidth: 10, Priority: 8},
-	"description":  {MaxWidth: 28, Priority: 6, Flex: true},
+	"name":         {DisplayName: "Name", MaxWidth: 48, Priority: 20, Required: true},
+	"source":       {DisplayName: "Source", MaxWidth: 10, Priority: 14},
+	"version":      {DisplayName: "Version", MaxWidth: 12, Priority: 10},
+	"description":  {DisplayName: "Description", MaxWidth: 28, Priority: 8, Flex: true},
 	"displayName":  {Hidden: true},
 	"category":     {Hidden: true},
 	"capabilities": {Hidden: true},

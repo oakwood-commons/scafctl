@@ -27,9 +27,9 @@ var tagsSchemaJSON []byte
 
 // tagsColumnHints controls table column display for catalog tags.
 var tagsColumnHints = map[string]tui.ColumnHint{
-	"tag":      {MaxWidth: 30, Priority: 10},
-	"version":  {MaxWidth: 20, Priority: 8},
-	"isSemver": {Priority: 4, DisplayName: "semver"},
+	"tag":      {DisplayName: "Tag", MaxWidth: 24, Priority: 20, Required: true, Flex: true},
+	"version":  {DisplayName: "Version", MaxWidth: 20, Priority: 14},
+	"isSemver": {DisplayName: "Semver", MaxWidth: 8, Priority: 6},
 }
 
 // TagsOptions holds options for the tags command.

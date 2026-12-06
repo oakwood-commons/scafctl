@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Lock Update",
+  "description": "Schema for rendering lock update results as a multi-section detail card",
+  "type": "object",
+
+  "x-kvx-icon": "🔒",
+  "x-kvx-collectionTitle": "Lock Update",
+
+  "x-kvx-detail": {
+    "hiddenFields": [],
+    "sections": [
+      {
+        "title": "Summary",
+        "fields": ["updateCount", "dryRun"],
+        "layout": "table"
+      },
+      {
+        "title": "Dependencies",
+        "fields": ["entries"],
+        "layout": "table",
+        "columnOrder": ["ref", "status", "lockedVersion", "latestVersion", "constraint"]
+      },
+      {
+        "title": "Plugins",
+        "fields": ["pluginEntries"],
+        "layout": "table",
+        "columnOrder": ["name", "kind", "status", "lockedVersion", "latestVersion", "resolvedFrom"]
+      },
+      {
+        "title": "Messages",
+        "fields": ["messages", "pluginMessages"],
+        "layout": "paragraph"
+      }
+    ]
+  },
+
+  "properties": {
+    "updateCount": {
+      "type": "integer",
+      "title": "Updates",
+      "description": "Number of entries changed"
+    },
+    "dryRun": {
+      "type": "boolean",
+      "title": "Dry Run",
+      "description": "Whether the operation ran in dry-run mode"
+    },
+    "entries": {
+      "type": "array",
+      "title": "Dependencies",
+      "description": "Resolved sub-solution dependency entries"
+    },
+    "pluginEntries": {
+      "type": "array",
+      "title": "Plugins",
+      "description": "Resolved plugin dependency entries"
+    },
+    "messages": {
+      "type": "array",
+      "items": { "type": "string" },
+      "title": "Messages",
+      "description": "Informational messages"
+    },
+    "pluginMessages": {
+      "type": "array",
+      "items": { "type": "string" },
+      "title": "Plugin Messages",
+      "description": "Plugin status messages"
+    }
+  }
+}

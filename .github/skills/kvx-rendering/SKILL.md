@@ -20,15 +20,19 @@ format and TTY (see `pkg/terminal/kvx/output.go` `Write` -> `writeKvx`):
   serialization. Empty results MUST still emit a parseable document (`[]`, not
   `null`; pass a **non-nil** empty slice). Human "no results" text goes to
   **stderr** only.
-- **`auto`/`table`/`list`, NON-interactive, real TTY** -> `renderTable` ->
-  `tui.RenderTable` (bordered, responsive: table when it fits, list when
-  narrow -- this is `FormatAuto`). The **display schema is also passed
-  here**, so column hints/order apply.
-- **`auto`/`table`, NON-interactive, NOT a TTY** (piped, tests, CI) -> falls
-  back to a plain **text** table (`writeText`). This is the flat `[index]` +
-  key/value block you see when you pipe output or run in a non-TTY shell. **It
-  is NOT the card list and NOT what a user sees in a terminal.** Do not judge
-  the TUI by piped output.
+- **`auto`, NON-interactive, real TTY** -> `renderAuto` -> `tui.Render(..., FormatAuto)`
+  (single objects with `x-kvx-detail` render as cards; nested maps without a
+  detail/graph schema render as trees honoring `WithOutputOmitEmpty`; flat maps
+  and object arrays render as bordered priority-elided tables with Title Case
+  headers; scalars render as bare plain text).
+- **`table`/`list`, NON-interactive, real TTY** -> `renderTable` / `renderList`
+  with display schema hints and column order applied.
+- **`auto`/`table`, NON-interactive, NOT a TTY** (piped, tests, CI) -> `writeText`
+  renders borderless, no-ANSI output matching `auto` layout selection (borderless
+  `x-kvx-detail` cards, ASCII trees for nested maps, plain tables with Title Case
+  headers for collections, or vertical lists when too wide). **Piped output is
+  still NOT the interactive `-i` TUI.** Do not judge `-i` card lists or split
+  previews by piped output.
 - **`-i` (interactive), real TTY** -> `runInteractive` -> `tui.Run` -> the
   full bubbletea TUI (card list + detail drill-down + search/filter).
 - **`-i`, NOT a TTY** -> hard error: `interactive mode requires a terminal`.

@@ -43,7 +43,7 @@ var authHandlerTableSchema = []byte(`{
 		"type": "object",
 		"required": ["name", "status", "source"],
 		"properties": {
-			"name":         { "type": "string", "title": "Name", "maxLength": 18 },
+			"name":         { "type": "string", "title": "Name", "maxLength": 48 },
 			"displayName":  { "type": "string", "title": "Display Name", "maxLength": 28 },
 			"status":       { "type": "string", "title": "Status", "maxLength": 12 },
 			"source":       { "type": "string", "title": "Source", "maxLength": 14 },
@@ -57,12 +57,12 @@ var authHandlerTableSchema = []byte(`{
 
 func listColumnHints() map[string]tui.ColumnHint {
 	return map[string]tui.ColumnHint{
-		"name":         {DisplayName: "Name", MaxWidth: 18, Priority: 20},
+		"name":         {DisplayName: "Name", MaxWidth: 48, Priority: 20, Required: true},
 		"displayName":  {DisplayName: "Display Name", MaxWidth: 28, Priority: 8},
-		"status":       {DisplayName: "Status", MaxWidth: 12, Priority: 18},
+		"status":       {DisplayName: "Status", MaxWidth: 12, Priority: 18, Required: true, Format: "status"},
 		"source":       {DisplayName: "Source", MaxWidth: 14, Priority: 16},
 		"version":      {DisplayName: "Version", MaxWidth: 12, Priority: 6},
-		"flows":        {DisplayName: "Flows", MaxWidth: 40, Flex: true, Priority: 12},
+		"flows":        {DisplayName: "Flows", MaxWidth: 30, Flex: true, Priority: 12},
 		"capabilities": {Hidden: true},
 		"hint":         {Hidden: true},
 	}
@@ -223,7 +223,6 @@ func (o *Options) RunListAuthHandlers(ctx context.Context) error {
 		kvx.WithOutputNoColor(o.CliParams != nil && o.CliParams.NoColor),
 		kvx.WithOutputAppName(appName),
 		kvx.WithOutputColumnOrder([]string{"name", "displayName", "status", "source", "version", "flows"}),
-		kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
 		kvx.WithOutputSchemaJSON(authHandlerTableSchema),
 		kvx.WithOutputColumnHints(listColumnHints()),
 	)

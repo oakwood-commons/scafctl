@@ -311,11 +311,12 @@ func TestArtifactListSchema_RequiredFields(t *testing.T) {
 		requiredNames[i] = v.(string)
 	}
 
-	// name, tag, kind, catalog are high priority (resist truncation)
+	// name, tag, kind are required primary columns (never dropped by priority elision);
+	// catalog is optional so narrow terminals can elide it before collapsing.
 	assert.Contains(t, requiredNames, "name")
 	assert.Contains(t, requiredNames, "tag")
 	assert.Contains(t, requiredNames, "kind")
-	assert.Contains(t, requiredNames, "catalog")
+	assert.NotContains(t, requiredNames, "catalog")
 
 	// digest should NOT be in required (lower priority, truncates first)
 	assert.NotContains(t, requiredNames, "digest")

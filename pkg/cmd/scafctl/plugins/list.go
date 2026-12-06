@@ -58,11 +58,11 @@ type pluginListItem struct {
 
 // pluginListColumnHints controls table column display for plugins list.
 var pluginListColumnHints = map[string]tui.ColumnHint{
-	"name":         {MaxWidth: 25, Priority: 10, Flex: true},
-	"kind":         {MaxWidth: 14, Priority: 9},
-	"version":      {MaxWidth: 14, Priority: 8},
-	"platform":     {MaxWidth: 15, Priority: 7},
-	"sizeHuman":    {MaxWidth: 10, Priority: 6, DisplayName: "SIZE"},
+	"name":         {DisplayName: "Name", MaxWidth: 24, Priority: 20, Required: true, Flex: true},
+	"kind":         {DisplayName: "Kind", MaxWidth: 14, Priority: 16, Required: true},
+	"version":      {DisplayName: "Version", MaxWidth: 14, Priority: 12},
+	"platform":     {DisplayName: "Platform", MaxWidth: 15, Priority: 8},
+	"sizeHuman":    {DisplayName: "Size", MaxWidth: 10, Priority: 6, Align: "right"},
 	"size":         {Hidden: true},
 	"path":         {Hidden: true},
 	"registryHash": {Hidden: true},
@@ -127,7 +127,6 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, path st
 				kvx.WithOutputNoColor(cliParams != nil && cliParams.NoColor),
 				kvx.WithOutputAppName(binName+" plugins list"),
 				kvx.WithOutputDisplaySchemaJSON(pluginsListSchemaJSON),
-				kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
 				kvx.WithOutputColumnHints(pluginListColumnHints),
 				kvx.WithOutputColumnOrder([]string{"name", "kind", "version", "platform", "sizeHuman"}),
 			)

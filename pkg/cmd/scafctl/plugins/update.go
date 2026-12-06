@@ -52,11 +52,11 @@ type updateResultItem struct {
 
 // updateColumnHints controls table column display for update results.
 var updateColumnHints = map[string]tui.ColumnHint{
-	"name":       {MaxWidth: 25, Priority: 10},
-	"kind":       {MaxWidth: 14, Priority: 9},
-	"oldVersion": {MaxWidth: 15, Priority: 8, DisplayName: "FROM"},
-	"newVersion": {MaxWidth: 15, Priority: 7, DisplayName: "TO"},
-	"status":     {MaxWidth: 12, Priority: 6},
+	"name":       {DisplayName: "Name", MaxWidth: 24, Priority: 20, Required: true, Flex: true},
+	"kind":       {DisplayName: "Kind", MaxWidth: 14, Priority: 16, Required: true},
+	"status":     {DisplayName: "Status", MaxWidth: 12, Priority: 18, Required: true, Format: "status"},
+	"newVersion": {DisplayName: "To", MaxWidth: 15, Priority: 14},
+	"oldVersion": {DisplayName: "From", MaxWidth: 15, Priority: 10},
 }
 
 // CommandUpdate creates the update subcommand.

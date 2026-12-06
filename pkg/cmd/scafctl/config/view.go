@@ -181,6 +181,7 @@ func sourcesToStringMap(in map[string]appconfig.Source) map[string]string {
 
 func (o *ViewOptions) writeOutput(ctx context.Context, data any) error {
 	noColor := o.CliParams != nil && o.CliParams.NoColor
+	verbose := o.CliParams != nil && o.CliParams.Verbose
 	kvxOpts := flags.ToKvxOutputOptions(
 		&o.KvxOutputFlags,
 		kvx.WithIOStreams(o.IOStreams),
@@ -188,6 +189,9 @@ func (o *ViewOptions) writeOutput(ctx context.Context, data any) error {
 		kvx.WithOutputNoColor(noColor),
 		kvx.WithOutputAppName(o.BinaryName+" config view"),
 	)
+	if !verbose && kvx.IsAutoFormat(kvxOpts.Format) {
+		kvxOpts.OmitEmpty = true
+	}
 
 	return kvxOpts.Write(data)
 }

@@ -29,11 +29,11 @@ var solutionSchemaJSON []byte
 // solutionColumnHints caps visible table columns so bordered kvx tables fit
 // standard ~90-120 column terminals while expanding description on wider ones.
 var solutionColumnHints = map[string]tui.ColumnHint{
-	"name":        {MaxWidth: 28, Priority: 10},
-	"version":     {MaxWidth: 14, Priority: 9},
-	"catalog":     {MaxWidth: 16, Priority: 8},
-	"description": {MaxWidth: 30, Priority: 6, Flex: true},
-	"displayName": {Hidden: true, DisplayName: "display name"},
+	"name":        {DisplayName: "Name", MaxWidth: 48, Priority: 20, Required: true},
+	"version":     {DisplayName: "Version", MaxWidth: 14, Priority: 15},
+	"catalog":     {DisplayName: "Catalog", MaxWidth: 16, Priority: 12},
+	"description": {DisplayName: "Description", MaxWidth: 28, Priority: 8, Flex: true},
+	"displayName": {Hidden: true, DisplayName: "Display Name"},
 	"category":    {Hidden: true},
 	"kind":        {Hidden: true},
 }

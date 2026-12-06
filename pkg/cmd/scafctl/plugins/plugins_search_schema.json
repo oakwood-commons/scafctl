@@ -44,14 +44,14 @@
 
   "items": {
     "type": "object",
-    "required": ["name", "kind", "version", "installed", "catalog"],
+    "required": ["name", "kind"],
     "properties": {
       "name": {
         "type": "string",
         "title": "Name",
         "description": "Plugin artifact identifier",
-        "maxLength": 24,
-        "x-kvx-priority": 10
+        "maxLength": 48,
+        "x-kvx-priority": 20
       },
       "kind": {
         "type": "string",

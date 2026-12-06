@@ -32,11 +32,11 @@ var searchColumnOrder = []string{"name", "kind", "version", "catalog", "descript
 // standard terminals without collapsing to flat key/value blocks, while Flex on
 // description expands to fill wider terminals.
 var searchColumnHints = map[string]tui.ColumnHint{
-	"name":        {MaxWidth: 28, Priority: 10},
-	"kind":        {MaxWidth: 14, Priority: 10},
-	"version":     {MaxWidth: 14, Priority: 8},
-	"catalog":     {MaxWidth: 20, Priority: 8},
-	"description": {MaxWidth: 24, Priority: 6, Flex: true},
+	"name":        {DisplayName: "Name", MaxWidth: 48, Priority: 20, Required: true},
+	"kind":        {DisplayName: "Kind", MaxWidth: 14, Priority: 18, Required: true},
+	"version":     {DisplayName: "Version", MaxWidth: 14, Priority: 14},
+	"catalog":     {DisplayName: "Catalog", MaxWidth: 20, Priority: 10},
+	"description": {DisplayName: "Description", MaxWidth: 24, Priority: 6, Flex: true},
 	"origin":      {Hidden: true},
 }
 

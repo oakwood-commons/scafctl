@@ -64,11 +64,11 @@ type IndexListItem struct {
 
 // indexColumnHints controls table column display for index commands.
 var indexColumnHints = map[string]tui.ColumnHint{
-	"kind":          {MaxWidth: 12, Priority: 10},
-	"name":          {MaxWidth: 22, Priority: 10, Flex: true},
-	"latestVersion": {MaxWidth: 10, Priority: 8, DisplayName: "version"},
-	"displayName":   {MaxWidth: 18, Priority: 6, DisplayName: "display name", Flex: true},
-	"category":      {MaxWidth: 12, Priority: 4},
+	"kind":          {DisplayName: "Kind", MaxWidth: 14, Priority: 16, Required: true},
+	"name":          {DisplayName: "Name", MaxWidth: 24, Priority: 20, Required: true, Flex: true},
+	"latestVersion": {DisplayName: "Version", MaxWidth: 14, Priority: 14},
+	"displayName":   {DisplayName: "Display Name", MaxWidth: 18, Priority: 10, Flex: true},
+	"category":      {DisplayName: "Category", MaxWidth: 14, Priority: 8},
 	"description":   {Hidden: true},
 	"tags":          {Hidden: true},
 	"maintainers":   {Hidden: true},
@@ -81,11 +81,11 @@ var indexColumnHints = map[string]tui.ColumnHint{
 
 // indexDiffColumnHints controls table column display for index diff output.
 var indexDiffColumnHints = map[string]tui.ColumnHint{
-	"change":        {MaxWidth: 15, Priority: 10},
-	"kind":          {MaxWidth: 12, Priority: 9},
-	"name":          {MaxWidth: 24, Priority: 10, Flex: true},
-	"latestVersion": {MaxWidth: 10, Priority: 8, DisplayName: "version"},
-	"prevVersion":   {MaxWidth: 10, Priority: 7, DisplayName: "previous"},
+	"change":        {DisplayName: "Change", MaxWidth: 15, Priority: 18, Required: true},
+	"kind":          {DisplayName: "Kind", MaxWidth: 14, Priority: 16, Required: true},
+	"name":          {DisplayName: "Name", MaxWidth: 24, Priority: 20, Required: true, Flex: true},
+	"latestVersion": {DisplayName: "Version", MaxWidth: 14, Priority: 14},
+	"prevVersion":   {DisplayName: "Previous", MaxWidth: 14, Priority: 10},
 }
 
 // IndexDiffItem represents an artifact entry in diff output.

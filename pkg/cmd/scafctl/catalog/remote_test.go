@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/oakwood-commons/kvx/pkg/core"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	appconfig "github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -819,18 +818,17 @@ func TestCommandRemoteList_TableWidths(t *testing.T) {
 		},
 	}
 
-	root, err := core.LoadObject(items)
-	require.NoError(t, err)
-
 	for _, width := range []int{90, 100, 120} {
-		rendered := tui.RenderTable(root, tui.TableOptions{
-			Bordered:      true,
-			Width:         width,
-			NoColor:       true,
-			ColumnOrder:   []string{"name", "type", "url", "authProvider", "artifactKinds", "default"},
-			ColumnHints:   remoteListColumnHints,
-			HiddenColumns: []string{"path", "authScope"},
-		})
+		var buf bytes.Buffer
+		require.NoError(t, kvx.View(items,
+			kvx.WithIO(nil, &buf),
+			kvx.WithLayout("table"),
+			kvx.WithDimensions(width, 24),
+			kvx.WithNoColor(true),
+			kvx.WithColumnOrder([]string{"name", "type", "url", "authProvider", "artifactKinds", "default"}),
+			kvx.WithColumnHints(remoteListColumnHints),
+		))
+		rendered := buf.String()
 		assert.Contains(t, rendered, "Name", "width %d must render bordered table header (not flat KV fallback)", width)
 		assert.Contains(t, rendered, "Kinds", "width %d must render Kinds column header", width)
 		assert.Contains(t, rendered, "official", "width %d must render official row", width)

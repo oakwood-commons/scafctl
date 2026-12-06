@@ -5420,6 +5420,62 @@ func TestIntegration_ConfigView(t *testing.T) {
 	t.Logf("exit code: %d, stdout: %s", exitCode, stdout)
 }
 
+func TestIntegration_ConfigView_AutoTreeAndOmitEmpty(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte(
+		"settings:\n  defaultCatalog: from-file\nlogging:\n  level: info\n",
+	), 0o600))
+
+	stdout, stderr, exitCode := runScafctlIsolatedEnv(t,
+		scafctlEnvKeys(),
+		nil,
+		"--config", configPath, "config", "view",
+	)
+	require.Equal(t, 0, exitCode, "stderr: %s", stderr)
+	assert.Contains(t, stdout, "├──")
+	assert.Contains(t, stdout, "defaultCatalog: from-file")
+	assert.NotContains(t, stdout, "apiServer: {}")
+}
+
+func TestIntegration_EvalCEL_AutoNestedMapTreeAndFlatMapTable(t *testing.T) {
+	t.Parallel()
+
+	nestedOut, stderr, exitCode := runScafctl(t, "eval", "cel", "--expression", `{"db": {"host": "localhost", "port": 5432}}`)
+	require.Equal(t, 0, exitCode, "stderr: %s", stderr)
+	assert.Contains(t, nestedOut, "├──")
+	assert.Contains(t, nestedOut, "host: localhost")
+
+	flatOut, stderr, exitCode := runScafctl(t, "eval", "cel", "--expression", `{"env": "prod", "region": "us-east-1"}`)
+	require.Equal(t, 0, exitCode, "stderr: %s", stderr)
+	assert.Contains(t, flatOut, "KEY")
+	assert.Contains(t, flatOut, "VALUE")
+	assert.Contains(t, flatOut, "prod")
+	assert.NotContains(t, flatOut, "├──")
+}
+
+func TestIntegration_StateGet_AutoNestedMapTreeAndFlatMapTable(t *testing.T) {
+	t.Parallel()
+
+	stateFile := filepath.Join(t.TempDir(), "state.json")
+	const content = `{"schemaVersion":3,"metadata":{"solution":"demo","version":"1.0.0"},"parameters":{"nested":{"db":{"host":"localhost","port":5432}},"flat":{"env":"prod","region":"us-east-1"}}}`
+	require.NoError(t, os.WriteFile(stateFile, []byte(content), 0o600))
+
+	nestedOut, stderr, exitCode := runScafctl(t, "state", "get", "nested", "--path", stateFile)
+	require.Equal(t, 0, exitCode, "stderr: %s", stderr)
+	assert.Contains(t, nestedOut, "├──")
+	assert.Contains(t, nestedOut, "host: localhost")
+
+	flatOut, stderr, exitCode := runScafctl(t, "state", "get", "flat", "--path", stateFile)
+	require.Equal(t, 0, exitCode, "stderr: %s", stderr)
+	assert.Contains(t, flatOut, "KEY")
+	assert.Contains(t, flatOut, "VALUE")
+	assert.Contains(t, flatOut, "prod")
+	assert.NotContains(t, flatOut, "├──")
+}
+
 func TestIntegration_ConfigView_ShowOrigin(t *testing.T) {
 	t.Parallel()
 
@@ -16609,10 +16665,10 @@ func TestIntegration_PluginsList_PathNotInTable(t *testing.T) {
 	stdout, _, exitCode := runScafctlWithEnv(t, map[string]string{"XDG_CACHE_HOME": cacheDir}, "plugins", "list")
 
 	assert.Equal(t, 0, exitCode)
-	// Table should render with the version column visible
-	assert.Contains(t, stdout, "version")
+	// Table should render with the Version column visible
+	assert.Contains(t, stdout, "Version")
 	// Path column should be hidden via column hints
-	assert.NotContains(t, stdout, "path")
+	assert.NotContains(t, stdout, "Path")
 }
 
 // TestIntegration_PluginsList_DedupesToLatestByDefault verifies that plugins
@@ -17523,9 +17579,11 @@ func TestIntegration_StateListResolversTable(t *testing.T) {
 	stdout, _, exitCode := runScafctl(t, "state", "list", "--path", stateFile)
 	require.Equal(t, 0, exitCode)
 
-	// Only the resolvers section renders.
-	assert.Contains(t, stdout, "Resolvers")
+	// Only the resolvers table renders directly (no summary header or section headings).
+	assert.Contains(t, stdout, "Key")
+	assert.Contains(t, stdout, "Value")
 	assert.Contains(t, stdout, "current_token")
+	assert.Contains(t, stdout, "alpha")
 	// No summary header and no other section headings.
 	assert.NotContains(t, stdout, "grouped-demo@2.0.0")
 	assert.NotContains(t, stdout, "Metadata")

@@ -196,9 +196,9 @@ func TestRunList_TableOutput(t *testing.T) {
 	require.NoError(t, err)
 
 	output := outBuf.String()
-	assert.Contains(t, output, "kind")
-	assert.Contains(t, output, "name")
-	assert.Contains(t, output, "source")
+	assert.Contains(t, output, "Kind")
+	assert.Contains(t, output, "Name")
+	assert.Contains(t, output, "Source")
 }
 
 func TestRunList_ToolKindFilter(t *testing.T) {

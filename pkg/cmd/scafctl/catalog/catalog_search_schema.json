@@ -39,13 +39,13 @@
 
   "items": {
     "type": "object",
-    "required": ["name", "kind", "version", "catalog"],
+    "required": ["name", "kind"],
     "properties": {
       "name": {
         "type": "string",
         "title": "Name",
-        "maxLength": 28,
-        "x-kvx-priority": 10
+        "maxLength": 48,
+        "x-kvx-priority": 20
       },
       "kind": {
         "type": "string",

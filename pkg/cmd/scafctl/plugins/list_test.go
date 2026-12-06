@@ -85,15 +85,22 @@ func TestPluginListColumnHints_NameVisible(t *testing.T) {
 		kvx.WithIO(strings.NewReader(""), &out),
 		kvx.WithNoColor(true),
 		kvx.WithDimensions(100, 24),
-		kvx.WithColumnarMode(tui.ColumnarModeAlways),
 		kvx.WithDisplaySchemaJSON(pluginsListSchemaJSON),
 		kvx.WithColumnHints(pluginListColumnHints),
 		kvx.WithColumnOrder([]string{"name", "kind", "version", "platform", "sizeHuman"}),
 	)
 	require.NoError(t, err)
-	assert.Contains(t, out.String(), "kubernetes-deployment-provider")
-	assert.Contains(t, out.String(), "SIZE")
-	assert.NotContains(t, out.String(), "[0]", "plugins list must not collapse to KV blocks at 100 columns")
+	rendered := out.String()
+	assert.Contains(t, rendered, "kubernetes-deployment-provider")
+	assert.NotContains(t, rendered, "SIZE", "headers must use consistent Title Case")
+	hasHeaderRow := false
+	for line := range strings.SplitSeq(rendered, "\n") {
+		if strings.Contains(line, "Name") && strings.Contains(line, "Size") {
+			hasHeaderRow = true
+			break
+		}
+	}
+	assert.True(t, hasHeaderRow, "plugins list must render columnar header row at 100 columns:\n%s", rendered)
 }
 
 func TestRunList_EmptyCache_EmitsEmptyJSON(t *testing.T) {
@@ -541,6 +548,25 @@ func TestPluginsListDisplaySchema_ParsesAndRendersSnapshot(t *testing.T) {
 	assert.Contains(t, hashDetail, "Registry Hash")
 	assert.Contains(t, hashDetail, "8.2 KB")
 	assert.Contains(t, hashDetail, "0123456789abcdef")
+
+	// Verify interactive snapshots render cleanly across narrow, standard, and wide resize dimensions,
+	// and that table-only Hidden hints (path, registryHash) stay visible in the detail pane.
+	for _, dims := range [][2]int{{60, 20}, {80, 24}, {120, 30}} {
+		resized, snapErr := kvx.Snapshot(items,
+			kvx.WithNoColor(true),
+			kvx.WithDimensions(dims[0], dims[1]),
+			kvx.WithDisplaySchemaJSON(pluginsListSchemaJSON),
+			kvx.WithColumnHints(pluginListColumnHints),
+			kvx.WithAppName("scafctl plugins list"),
+		)
+		require.NoError(t, snapErr, "dims=%dx%d", dims[0], dims[1])
+		assert.Contains(t, resized, "entra", "dims=%dx%d", dims[0], dims[1])
+		assert.Contains(t, resized, "github", "dims=%dx%d", dims[0], dims[1])
+		if dims[0] >= 120 {
+			assert.Contains(t, resized, "Binary", "split detail pane must retain Binary section despite table-only Hidden hints")
+			assert.Contains(t, resized, "/cache/plugins/auth-handler-entra", "split detail pane must show plugin path")
+		}
+	}
 }
 
 func TestRunList_RegistryHash_JSONTableAndAllVersions(t *testing.T) {

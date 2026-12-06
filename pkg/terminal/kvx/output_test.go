@@ -2088,3 +2088,304 @@ func TestOutputOptions_GroupBySummaryCardAndPlan(t *testing.T) {
 		assert.Contains(t, listOut.String(), "list footer")
 	})
 }
+
+func TestOutputOptions_Write_AutoNestedMapRendersTreeAndOmitEmpty(t *testing.T) {
+	t.Parallel()
+
+	nested := map[string]any{
+		"settings": map[string]any{
+			"defaultCatalog": "local",
+			"noColor":        false,
+		},
+		"emptySection": map[string]any{},
+		"nestedEmpty":  map[string]any{"child": map[string]any{}},
+	}
+
+	t.Run("non-TTY auto renders FormatTree for nested map", func(t *testing.T) {
+		t.Parallel()
+		out := &bytes.Buffer{}
+		opts := NewOutputOptions(&terminal.IOStreams{Out: out})
+		opts.Format = OutputFormatAuto
+
+		require.NoError(t, opts.Write(nested))
+		got := out.String()
+		assert.Contains(t, got, "├──")
+		assert.Contains(t, got, "defaultCatalog: local")
+		assert.Contains(t, got, "emptySection: {}")
+		assert.NotContains(t, got, `"defaultCatalog"`, "tree output must not serialize nested maps as JSON blobs")
+	})
+
+	t.Run("non-TTY auto with OmitEmpty elides empty sections", func(t *testing.T) {
+		t.Parallel()
+		out := &bytes.Buffer{}
+		opts := NewOutputOptions(&terminal.IOStreams{Out: out})
+		opts.Format = OutputFormatAuto
+		WithOutputOmitEmpty(true)(opts)
+
+		require.NoError(t, opts.Write(nested))
+		got := out.String()
+		assert.Contains(t, got, "defaultCatalog: local")
+		assert.Contains(t, got, "noColor: false")
+		assert.NotContains(t, got, "emptySection")
+		assert.NotContains(t, got, "nestedEmpty")
+	})
+
+	t.Run("structured JSON retains empty sections even with OmitEmpty", func(t *testing.T) {
+		t.Parallel()
+		out := &bytes.Buffer{}
+		opts := NewOutputOptions(&terminal.IOStreams{Out: out})
+		opts.Format = OutputFormatJSON
+		WithOutputOmitEmpty(true)(opts)
+
+		require.NoError(t, opts.Write(nested))
+		got := out.String()
+		assert.Contains(t, got, `"emptySection": {}`)
+		assert.Contains(t, got, `"nestedEmpty"`)
+	})
+
+	t.Run("flat map remains 2-column table in auto mode", func(t *testing.T) {
+		t.Parallel()
+		out := &bytes.Buffer{}
+		opts := NewOutputOptions(&terminal.IOStreams{Out: out})
+		opts.Format = OutputFormatAuto
+
+		require.NoError(t, opts.Write(map[string]any{"host": "localhost", "port": 5432}))
+		got := out.String()
+		assert.NotContains(t, got, "├──")
+		assert.Contains(t, got, "host")
+		assert.Contains(t, got, "localhost")
+	})
+
+	t.Run("explicit table layout forces table on nested map via View", func(t *testing.T) {
+		t.Parallel()
+		out := &bytes.Buffer{}
+		require.NoError(t, View(nested, WithIO(strings.NewReader(""), out), WithNoColor(true), WithLayout("table"), WithDimensions(100, 24)))
+		got := out.String()
+		assert.Contains(t, got, "KEY")
+		assert.NotContains(t, got, "├──")
+	})
+
+	t.Run("auto layout renders tree on nested map via View", func(t *testing.T) {
+		t.Parallel()
+		out := &bytes.Buffer{}
+		require.NoError(t, View(nested, WithIO(strings.NewReader(""), out), WithNoColor(true), WithLayout("auto"), WithOmitEmpty(true), WithDimensions(100, 24)))
+		got := out.String()
+		assert.Contains(t, got, "defaultCatalog: local")
+		assert.NotContains(t, got, "emptySection")
+	})
+
+	t.Run("piped typed map slice with long nested value falls back to list without truncating", func(t *testing.T) {
+		t.Parallel()
+		longEndpoint := "https://very-long-service-endpoint.internal.example.com/v2/clusters/prod-us-east-1/deployments/primary"
+		typedRows := []map[string]any{
+			{
+				"key": "cluster_config",
+				"value": map[string]any{
+					"endpoint": longEndpoint,
+					"region":   "us-east-1",
+				},
+			},
+		}
+		out := &bytes.Buffer{}
+		opts := NewOutputOptions(&terminal.IOStreams{Out: out})
+		opts.Format = OutputFormatAuto
+
+		require.NoError(t, opts.Write(typedRows))
+		got := out.String()
+		assert.Contains(t, got, longEndpoint, "long nested value in typed []map[string]any must not be truncated into a table cell")
+	})
+
+	t.Run("piped native map with typed child preserves int64 precision and CEL integer checks", func(t *testing.T) {
+		t.Parallel()
+		data := map[string]any{
+			"count": int64(9007199254740993),
+			"tags":  []string{"a"},
+		}
+		out := &bytes.Buffer{}
+		opts := NewOutputOptions(&terminal.IOStreams{Out: out})
+		opts.Format = OutputFormatAuto
+		require.NoError(t, opts.Write(data))
+		assert.Contains(t, out.String(), "9007199254740993")
+
+		celOut := &bytes.Buffer{}
+		celOpts := NewOutputOptions(&terminal.IOStreams{Out: celOut})
+		celOpts.Format = OutputFormatAuto
+		celOpts.Expression = "_.count == 9007199254740993"
+		require.NoError(t, celOpts.Write(data))
+		assert.Equal(t, "true\n", celOut.String())
+	})
+
+	t.Run("non-string-key maps render cleanly and preserve colliding distinct keys", func(t *testing.T) {
+		t.Parallel()
+		out := &bytes.Buffer{}
+		opts := NewOutputOptions(&terminal.IOStreams{Out: out})
+		opts.Format = OutputFormatAuto
+		require.NoError(t, opts.Write(map[any]any{int64(80): "http"}))
+		assert.Contains(t, out.String(), "80")
+		assert.Contains(t, out.String(), "http")
+
+		collidingOut := &bytes.Buffer{}
+		collidingOpts := NewOutputOptions(&terminal.IOStreams{Out: collidingOut})
+		collidingOpts.Format = OutputFormatAuto
+		require.NoError(t, collidingOpts.Write(map[any]any{
+			int64(80):    "int-port",
+			"80":         "str-port",
+			"80 (int64)": "literal-port",
+		}))
+		got := collidingOut.String()
+		assert.Contains(t, got, "int-port")
+		assert.Contains(t, got, "str-port")
+		assert.Contains(t, got, "literal-port")
+	})
+
+	t.Run("piped OutputFormatList renders vertical list without unwrapping dominant array into a table", func(t *testing.T) {
+		t.Parallel()
+		longProfile := "work / api.prod-us-east-1-cluster.internal.example.com:6443 (active)"
+		doc := map[string]any{
+			"summary": "1/1 authenticated",
+			"handlers": []map[string]any{
+				{
+					"handler": "openshift",
+					"profile": longProfile,
+					"status":  "authenticated",
+				},
+			},
+		}
+		out := &bytes.Buffer{}
+		opts := NewOutputOptions(&terminal.IOStreams{Out: out})
+		opts.Format = OutputFormatList
+		require.NoError(t, opts.Write(doc))
+		got := out.String()
+		assert.Contains(t, got, longProfile)
+		assert.Contains(t, got, "authenticated")
+		assert.NotContains(t, got, "---", "list format must not render a columnar table separator")
+	})
+
+	t.Run("cyclic maps and slices return errors without stack overflow while shared DAG maps succeed", func(t *testing.T) {
+		t.Parallel()
+
+		cyclicMap := map[string]any{}
+		cyclicMap["self"] = cyclicMap
+		out1 := &bytes.Buffer{}
+		opts1 := NewOutputOptions(&terminal.IOStreams{Out: out1})
+		opts1.Format = OutputFormatAuto
+		require.ErrorIs(t, opts1.Write(cyclicMap), errCyclicData)
+		require.ErrorIs(t, View(cyclicMap, WithIO(strings.NewReader(""), &bytes.Buffer{}), WithNoColor(true)), errCyclicData)
+
+		cyclicAnyMap := map[any]any{}
+		cyclicAnyMap[1] = cyclicAnyMap
+		out2 := &bytes.Buffer{}
+		opts2 := NewOutputOptions(&terminal.IOStreams{Out: out2})
+		opts2.Format = OutputFormatAuto
+		require.ErrorIs(t, opts2.Write(cyclicAnyMap), errCyclicData)
+		require.ErrorIs(t, View(cyclicAnyMap, WithIO(strings.NewReader(""), &bytes.Buffer{}), WithNoColor(true)), errCyclicData)
+
+		cyclicSlice := make([]any, 1)
+		cyclicSlice[0] = cyclicSlice
+		out3 := &bytes.Buffer{}
+		opts3 := NewOutputOptions(&terminal.IOStreams{Out: out3})
+		opts3.Format = OutputFormatAuto
+		require.ErrorIs(t, opts3.Write(cyclicSlice), errCyclicData)
+		require.ErrorIs(t, View(cyclicSlice, WithIO(strings.NewReader(""), &bytes.Buffer{}), WithNoColor(true)), errCyclicData)
+
+		shared := map[string]any{"k": "v"}
+		dag := map[string]any{"a": shared, "b": shared}
+		out4 := &bytes.Buffer{}
+		opts4 := NewOutputOptions(&terminal.IOStreams{Out: out4})
+		opts4.Format = OutputFormatAuto
+		require.NoError(t, opts4.Write(dag))
+		assert.Contains(t, out4.String(), "k: v")
+
+		// Deep multi-level diamond DAG (2^30 paths without memoization) with a
+		// typed []string leaf must normalize and project a scalar in linear time
+		// without exponential JSON expansion.
+		typedLeaf := map[string]any{"tags": []string{"alpha", "beta"}, "count": int64(9007199254740993)}
+		deepTypedDAG := typedLeaf
+		for range 30 {
+			deepTypedDAG = map[string]any{"left": deepTypedDAG, "right": deepTypedDAG}
+		}
+		deepRoot := map[string]any{"graph": deepTypedDAG, "title": "scalar-ok"}
+		projOut := &bytes.Buffer{}
+		projOpts := NewOutputOptions(&terminal.IOStreams{Out: projOut})
+		projOpts.Format = OutputFormatAuto
+		projOpts.Expression = "_.title"
+		require.NoError(t, projOpts.Write(deepRoot))
+		assert.Equal(t, "scalar-ok\n", projOut.String())
+
+		nonStrLeaf := map[any]any{80: "http"}
+		deepNonStr := map[string]any{"leaf": nonStrLeaf}
+		for range 30 {
+			deepNonStr = map[string]any{"left": deepNonStr, "right": deepNonStr}
+		}
+		normDeep, err := normalizeNonStringMaps(deepNonStr)
+		require.NoError(t, err)
+		assert.NotNil(t, normDeep)
+	})
+
+	t.Run("json.Number stays numeric for piped auto/text CEL expressions", func(t *testing.T) {
+		t.Parallel()
+		data := map[string]any{"count": json.Number("9007199254740993")}
+		out := &bytes.Buffer{}
+		opts := NewOutputOptions(&terminal.IOStreams{Out: out})
+		opts.Format = OutputFormatAuto
+		opts.Expression = "_.count + 1 == 9007199254740994"
+		require.NoError(t, opts.Write(data))
+		assert.Equal(t, "true\n", out.String())
+	})
+
+	t.Run("unexported embedded structs promote exported fields and ambiguous equal-depth fields are omitted", func(t *testing.T) {
+		t.Parallel()
+		type unexportedBase struct {
+			Weight float32 `json:"weight"`
+		}
+		type embedA struct {
+			Conflict string
+			Tagged   string `json:"Chosen"`
+		}
+		type embedB struct {
+			Conflict string
+			Chosen   string // untagged at same depth: tagged embedA.Tagged dominates
+		}
+		type row struct {
+			unexportedBase
+			embedA
+			embedB
+			Name string `json:"name"`
+		}
+
+		out := &bytes.Buffer{}
+		opts := NewOutputOptions(&terminal.IOStreams{Out: out})
+		opts.Format = OutputFormatAuto
+		require.NoError(t, opts.Write(row{
+			unexportedBase: unexportedBase{Weight: 2.5},
+			embedA:         embedA{Conflict: "a", Tagged: "winner"},
+			embedB:         embedB{Conflict: "b", Chosen: "loser"},
+			Name:           "alpha",
+		}))
+		got := out.String()
+		assert.Contains(t, got, "weight")
+		assert.Contains(t, got, "2.5")
+		assert.Contains(t, got, "winner")
+		assert.NotContains(t, got, "Conflict", "ambiguous equal-depth embedded fields must be omitted")
+		assert.NotContains(t, got, "loser", "tagged embedded field must dominate untagged sibling at equal depth")
+	})
+
+	t.Run("omitempty retains zero structs while omitzero omits them in piped auto/text output", func(t *testing.T) {
+		t.Parallel()
+		type childStruct struct {
+			Value string `json:"value"`
+		}
+		type holder struct {
+			Keep   childStruct `json:"keep,omitempty"`
+			Drop   childStruct `json:"drop,omitzero"`
+			Status string      `json:"status"`
+		}
+
+		out := &bytes.Buffer{}
+		opts := NewOutputOptions(&terminal.IOStreams{Out: out})
+		opts.Format = OutputFormatAuto
+		opts.Expression = `_.keep.value == "" && !("drop" in _)`
+		require.NoError(t, opts.Write(holder{Status: "ok"}))
+		assert.Equal(t, "true\n", out.String())
+	})
+}

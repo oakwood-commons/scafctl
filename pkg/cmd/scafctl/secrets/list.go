@@ -23,10 +23,10 @@ var secretsListSchemaJSON []byte
 
 // secretsListColumnHints configures table column widths and priority for secrets list.
 var secretsListColumnHints = map[string]tui.ColumnHint{
-	"name":        {MaxWidth: 28, Priority: 10},
-	"type":        {MaxWidth: 10, Priority: 8},
-	"description": {MaxWidth: 30, Priority: 9, Flex: true},
-	"updatedAt":   {MaxWidth: 20, Priority: 6, DisplayName: "updated"},
+	"name":        {DisplayName: "Name", MaxWidth: 48, Priority: 20, Required: true},
+	"type":        {DisplayName: "Type", MaxWidth: 10, Priority: 12},
+	"description": {DisplayName: "Description", MaxWidth: 30, Priority: 10, Flex: true},
+	"updatedAt":   {DisplayName: "Updated", MaxWidth: 20, Priority: 6},
 	"tags":        {Hidden: true},
 	"createdAt":   {Hidden: true},
 }
@@ -103,7 +103,6 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 				kvx.WithIOStreams(ioStreams),
 				kvx.WithOutputColumnOrder([]string{"name", "type", "description", "updatedAt"}),
 				kvx.WithOutputColumnHints(secretsListColumnHints),
-				kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
 			)
 
 			isQuiet := (cliParams != nil && cliParams.IsQuiet) || kvx.IsQuietFormat(kvxOpts.Format)

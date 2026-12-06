@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "State Overview",
+  "description": "Multi-section detail card for inspecting a state file",
+  "type": "object",
+
+  "x-kvx-icon": "📄",
+  "x-kvx-collectionTitle": "State",
+
+  "x-kvx-detail": {
+    "titleField": "title",
+    "hiddenFields": [],
+    "sections": [
+      {
+        "title": "",
+        "fields": ["schema", "updated", "counts"],
+        "layout": "inline"
+      },
+      {
+        "title": "Metadata",
+        "fields": ["metadata"],
+        "layout": "table",
+        "columnOrder": ["field", "value"]
+      },
+      {
+        "title": "Command",
+        "fields": ["command"],
+        "layout": "table",
+        "columnOrder": ["field", "value"]
+      },
+      {
+        "title": "Parameters",
+        "fields": ["parameters"],
+        "layout": "table",
+        "columnOrder": ["key", "value"]
+      },
+      {
+        "title": "Resolvers",
+        "fields": ["resolvers"],
+        "layout": "table",
+        "columnOrder": ["key", "value", "type", "immutable", "createdAt", "updatedAt"]
+      },
+      {
+        "title": "Fingerprints",
+        "fields": ["fingerprints"],
+        "layout": "table",
+        "columnOrder": ["key", "hash", "updatedAt"]
+      }
+    ]
+  },
+
+  "properties": {
+    "title": {
+      "type": "string",
+      "title": "Solution",
+      "description": "Solution name and version recorded in state metadata"
+    },
+    "schema": {
+      "type": "string",
+      "title": "Schema",
+      "description": "State schema version label"
+    },
+    "updated": {
+      "type": "string",
+      "title": "Updated",
+      "description": "Last update timestamp"
+    },
+    "counts": {
+      "type": "string",
+      "title": "Counts",
+      "description": "Counts of stored parameters, resolvers, and fingerprints"
+    },
+    "metadata": {
+      "type": "array",
+      "title": "Metadata",
+      "description": "Non-empty state metadata fields"
+    },
+    "command": {
+      "type": "array",
+      "title": "Command",
+      "description": "Last recorded command invocation fields"
+    },
+    "parameters": {
+      "type": "array",
+      "title": "Parameters",
+      "description": "Stored replay parameter rows"
+    },
+    "resolvers": {
+      "type": "array",
+      "title": "Resolvers",
+      "description": "Persisted resolver entries"
+    },
+    "fingerprints": {
+      "type": "array",
+      "title": "Fingerprints",
+      "description": "Stored action fingerprint rows"
+    }
+  }
+}

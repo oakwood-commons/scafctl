@@ -402,8 +402,8 @@ func (o *Options) writeOutput(ctx context.Context, data any) error {
 	noColor := o.CliParams != nil && o.CliParams.NoColor
 	format, _ := kvx.ParseOutputFormat(o.Output)
 	hints := map[string]tui.ColumnHint{
-		"name":        {MaxWidth: 24, Priority: 10},
-		"description": {MaxWidth: 50, Priority: 8, Flex: true},
+		"name":        {DisplayName: "Name", MaxWidth: 48, Priority: 20, Required: true},
+		"description": {DisplayName: "Description", MaxWidth: 36, Priority: 10, Flex: true},
 	}
 	if !o.Interactive && format != kvx.OutputFormatCard {
 		hints["source"] = tui.ColumnHint{Hidden: true}
