@@ -244,6 +244,14 @@ func (o *Options) buildListPayload(funcs celexp.ExtFunctionList, format kvx.Outp
 		return output
 	}
 
+	if format == kvx.OutputFormatCard && o.Expression == "" {
+		output := make([]map[string]any, 0, len(funcs))
+		for i := range funcs {
+			output = append(output, buildFunctionCardData(&funcs[i]))
+		}
+		return output
+	}
+
 	if o.Expression != "" && !kvx.IsStructuredFormat(format) {
 		maps := make([]map[string]any, len(funcs))
 		for i, fn := range funcs {
@@ -307,7 +315,8 @@ func (o *Options) RunGetFunction(ctx context.Context, name string) error {
 }
 
 func (o *Options) buildDetailPayload(fn *celexp.ExtFunction) map[string]any {
-	if o.Interactive {
+	format, _ := kvx.ParseOutputFormat(o.Output)
+	if o.Interactive || (format == kvx.OutputFormatCard && o.Expression == "") {
 		return buildFunctionCardData(fn)
 	}
 	return celdetail.BuildFunctionDetail(fn)
@@ -381,6 +390,21 @@ func (o *Options) writeOutput(ctx context.Context, data any) error {
 		bin = settings.CliBinaryName
 	}
 	noColor := o.CliParams != nil && o.CliParams.NoColor
+	format, _ := kvx.ParseOutputFormat(o.Output)
+	hints := map[string]tui.ColumnHint{
+		"name":        {MaxWidth: 22, Priority: 10},
+		"functions":   {MaxWidth: 28, Priority: 8},
+		"description": {MaxWidth: 32, Priority: 6, Flex: true},
+	}
+	if !o.Interactive && format != kvx.OutputFormatCard {
+		hints["custom"] = tui.ColumnHint{Hidden: true}
+		hints["origin"] = tui.ColumnHint{Hidden: true}
+		hints["functionNames"] = tui.ColumnHint{Hidden: true}
+		hints["subFunctions"] = tui.ColumnHint{Hidden: true}
+		hints["links"] = tui.ColumnHint{Hidden: true}
+		hints["examples"] = tui.ColumnHint{Hidden: true}
+		hints["exampleCode"] = tui.ColumnHint{Hidden: true}
+	}
 	kvxOpts := flags.ToKvxOutputOptions(&o.KvxOutputFlags,
 		kvx.WithOutputContext(ctx),
 		kvx.WithOutputNoColor(noColor),
@@ -388,18 +412,7 @@ func (o *Options) writeOutput(ctx context.Context, data any) error {
 		kvx.WithIOStreams(o.IOStreams),
 		kvx.WithOutputDisplaySchemaJSON(celFunctionSchemaJSON),
 		kvx.WithOutputColumnOrder([]string{"name", "functions", "description"}),
-		kvx.WithOutputColumnHints(map[string]tui.ColumnHint{
-			"name":          {MaxWidth: 22, Priority: 10},
-			"functions":     {MaxWidth: 28, Priority: 8},
-			"description":   {MaxWidth: 32, Priority: 6, Flex: true},
-			"custom":        {Hidden: true},
-			"origin":        {Hidden: true},
-			"functionNames": {Hidden: true},
-			"subFunctions":  {Hidden: true},
-			"links":         {Hidden: true},
-			"examples":      {Hidden: true},
-			"exampleCode":   {Hidden: true},
-		}),
+		kvx.WithOutputColumnHints(hints),
 	)
 
 	return kvxOpts.Write(data)

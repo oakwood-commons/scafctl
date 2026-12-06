@@ -511,9 +511,37 @@ func TestGotmplFunction_InteractivePayloadsAllRoutes(t *testing.T) {
 		}
 	})
 
+	t.Run("non-interactive card output enriches detail and list payloads", func(t *testing.T) {
+		t.Parallel()
+		ctx, buf, opts := newGotmplCtx(t)
+		opts.Output = "card"
+		opts.allFn = func() gotmpl.ExtFunctionList { return funcs }
+
+		detail := opts.buildDetailPayload(&funcs[0])
+		assert.Equal(t, "custom", detail["source"])
+		assert.Equal(t, []string{"# Basic usage\n{{ myFunc \"arg\" }}"}, detail["exampleCode"])
+
+		listPayload := opts.buildListPayload(funcs, kvx.OutputFormatCard)
+		items, ok := listPayload.([]map[string]any)
+		require.True(t, ok)
+		require.Len(t, items, 2)
+		assert.Equal(t, "custom", items[0]["source"])
+		assert.Equal(t, []string{"# Basic usage\n{{ myFunc \"arg\" }}"}, items[0]["exampleCode"])
+		assert.Equal(t, "sprig", items[1]["source"])
+
+		require.NoError(t, opts.RunGetFunction(ctx, "myFunc"))
+		assert.Contains(t, buf.String(), `{{ myFunc "arg" }}`)
+		assert.Contains(t, buf.String(), "custom")
+
+		opts.Expression = "_.examples"
+		exprDetail := opts.buildDetailPayload(&funcs[0])
+		assert.NotContains(t, exprDetail, "exampleCode")
+	})
+
 	t.Run("non-interactive structured output omits card-only fields", func(t *testing.T) {
 		t.Parallel()
 		opts := &Options{}
+		opts.Output = "json"
 
 		listPayload := opts.buildListPayload(funcs, kvx.OutputFormatJSON)
 		items, ok := listPayload.([]map[string]any)

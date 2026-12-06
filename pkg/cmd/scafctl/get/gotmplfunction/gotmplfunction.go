@@ -251,6 +251,14 @@ func (o *Options) buildListPayload(funcs gotmpl.ExtFunctionList, format kvx.Outp
 		return output
 	}
 
+	if format == kvx.OutputFormatCard && o.Expression == "" {
+		output := make([]map[string]any, 0, len(funcs))
+		for i := range funcs {
+			output = append(output, buildFunctionCardData(&funcs[i]))
+		}
+		return output
+	}
+
 	if kvx.IsStructuredFormat(format) || format == kvx.OutputFormatTree || o.Expression != "" {
 		return gotmpldetail.BuildFunctionList(funcs)
 	}
@@ -298,7 +306,8 @@ func (o *Options) RunGetFunction(ctx context.Context, name string) error {
 }
 
 func (o *Options) buildDetailPayload(fn *gotmpl.ExtFunction) map[string]any {
-	if o.Interactive {
+	format, _ := kvx.ParseOutputFormat(o.Output)
+	if o.Interactive || (format == kvx.OutputFormatCard && o.Expression == "") {
 		return buildFunctionCardData(fn)
 	}
 	return gotmpldetail.BuildFunctionDetail(fn)
@@ -391,6 +400,19 @@ func (o *Options) writeOutput(ctx context.Context, data any) error {
 		bin = settings.CliBinaryName
 	}
 	noColor := o.CliParams != nil && o.CliParams.NoColor
+	format, _ := kvx.ParseOutputFormat(o.Output)
+	hints := map[string]tui.ColumnHint{
+		"name":        {MaxWidth: 24, Priority: 10},
+		"description": {MaxWidth: 50, Priority: 8, Flex: true},
+	}
+	if !o.Interactive && format != kvx.OutputFormatCard {
+		hints["source"] = tui.ColumnHint{Hidden: true}
+		hints["custom"] = tui.ColumnHint{Hidden: true}
+		hints["functionNames"] = tui.ColumnHint{Hidden: true}
+		hints["links"] = tui.ColumnHint{Hidden: true}
+		hints["examples"] = tui.ColumnHint{Hidden: true}
+		hints["exampleCode"] = tui.ColumnHint{Hidden: true}
+	}
 	kvxOpts := flags.ToKvxOutputOptions(&o.KvxOutputFlags,
 		kvx.WithOutputContext(ctx),
 		kvx.WithOutputNoColor(noColor),
@@ -398,16 +420,7 @@ func (o *Options) writeOutput(ctx context.Context, data any) error {
 		kvx.WithIOStreams(o.IOStreams),
 		kvx.WithOutputDisplaySchemaJSON(gotmplFunctionSchemaJSON),
 		kvx.WithOutputColumnOrder([]string{"name", "description"}),
-		kvx.WithOutputColumnHints(map[string]tui.ColumnHint{
-			"name":          {MaxWidth: 24, Priority: 10},
-			"description":   {MaxWidth: 50, Priority: 8, Flex: true},
-			"source":        {Hidden: true},
-			"custom":        {Hidden: true},
-			"functionNames": {Hidden: true},
-			"links":         {Hidden: true},
-			"examples":      {Hidden: true},
-			"exampleCode":   {Hidden: true},
-		}),
+		kvx.WithOutputColumnHints(hints),
 	)
 
 	return kvxOpts.Write(data)

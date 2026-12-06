@@ -279,9 +279,40 @@ func TestCelFunction_InteractivePayloadsAllRoutes(t *testing.T) {
 		}
 	})
 
+	t.Run("non-interactive card output enriches detail and list payloads", func(t *testing.T) {
+		t.Parallel()
+		var buf bytes.Buffer
+		opts := mkTestOpts(&buf)
+		opts.Output = "card"
+
+		detail := opts.buildDetailPayload(&funcs[0])
+		assert.Equal(t, "custom", detail["origin"])
+		assert.Equal(t, []string{"# Basic usage\ntest.custom()"}, detail["exampleCode"])
+
+		listPayload := opts.buildListPayload(funcs, kvx.OutputFormatCard)
+		items, ok := listPayload.([]map[string]any)
+		require.True(t, ok)
+		require.Len(t, items, 2)
+		assert.Equal(t, "custom", items[0]["origin"])
+		assert.Equal(t, []string{"# Basic usage\ntest.custom()"}, items[0]["exampleCode"])
+		assert.Equal(t, "built-in", items[1]["origin"])
+
+		ctx := settings.IntoContext(context.Background(), opts.CliParams)
+		ctx = writer.WithWriter(ctx, writer.New(opts.IOStreams, opts.CliParams))
+		require.NoError(t, opts.RunGetFunction(ctx, "test.custom"))
+		assert.Contains(t, buf.String(), "test.custom()")
+		assert.Contains(t, buf.String(), "custom")
+
+		opts.Expression = "_.examples"
+		exprDetail := opts.buildDetailPayload(&funcs[0])
+		assert.NotContains(t, exprDetail, "exampleCode")
+		assert.NotContains(t, exprDetail, "origin")
+	})
+
 	t.Run("non-interactive structured output omits card-only fields", func(t *testing.T) {
 		t.Parallel()
 		opts := &Options{}
+		opts.Output = "json"
 
 		listPayload := opts.buildListPayload(funcs, kvx.OutputFormatJSON)
 		items, ok := listPayload.([]map[string]any)
