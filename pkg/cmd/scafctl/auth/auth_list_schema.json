@@ -11,7 +11,8 @@
     "titleField": "handler",
     "subtitleField": "scope",
     "subtitleMaxLines": 1,
-    "badgeFields": ["tokenKind", "expiresIn"]
+    "badgeFields": ["tokenKind", "expiresIn"],
+    "splitPreview": "auto"
   },
 
   "x-kvx-detail": {
@@ -73,7 +74,8 @@
         "type": "string",
         "title": "Expires",
         "description": "Human-readable time until expiry",
-        "maxLength": 10
+        "maxLength": 10,
+        "x-kvx-format": "duration"
       },
       "isExpired": {
         "type": "boolean",
@@ -98,12 +100,14 @@
       "expiresAt": {
         "type": "string",
         "title": "Expires At",
-        "description": "Absolute expiry timestamp"
+        "description": "Absolute expiry timestamp",
+        "x-kvx-format": "relative-time"
       },
       "cachedAt": {
         "type": "string",
         "title": "Cached At",
-        "description": "When the token was cached"
+        "description": "When the token was cached",
+        "x-kvx-format": "relative-time"
       },
       "getTokenCommand": {
         "type": "string",

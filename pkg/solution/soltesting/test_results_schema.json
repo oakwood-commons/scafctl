@@ -12,7 +12,8 @@
     "titleField": "test",
     "subtitleField": "message",
     "subtitleMaxLines": 2,
-    "badgeFields": ["status", "duration"]
+    "badgeFields": ["status", "duration"],
+    "splitPreview": "auto"
   },
 
   "x-kvx-detail": {
@@ -55,18 +56,21 @@
       "solution": {
         "type": "string",
         "title": "Solution",
+        "description": "Solution name owning this test",
         "maxLength": 28,
         "x-kvx-priority": 6
       },
       "test": {
         "type": "string",
         "title": "Test",
+        "description": "Test case name",
         "maxLength": 32,
         "x-kvx-priority": 10
       },
       "status": {
         "type": "string",
         "title": "Status",
+        "description": "Test outcome (pass, fail, error, skip)",
         "maxLength": 8,
         "x-kvx-priority": 10,
         "x-kvx-format": "status"
@@ -74,16 +78,36 @@
       "duration": {
         "type": "string",
         "title": "Duration",
+        "description": "Test execution duration",
         "maxLength": 12,
-        "x-kvx-priority": 8
+        "x-kvx-priority": 8,
+        "x-kvx-format": "duration"
       },
       "assertions": {
+        "type": "array",
         "title": "Assertions",
+        "description": "Evaluated test assertions",
         "x-kvx-priority": 7
       },
       "message": {
         "type": "string",
-        "title": "Message"
+        "title": "Message",
+        "description": "Failure or skip summary message"
+      },
+      "retryAttempt": {
+        "type": "integer",
+        "title": "Retry Attempt",
+        "description": "Number of retry attempts before completion"
+      },
+      "stdout": {
+        "type": "string",
+        "title": "Stdout",
+        "description": "Captured standard output from test execution"
+      },
+      "stderr": {
+        "type": "string",
+        "title": "Stderr",
+        "description": "Captured standard error from test execution"
       }
     }
   }

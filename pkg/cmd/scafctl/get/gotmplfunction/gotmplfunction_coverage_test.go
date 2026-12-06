@@ -8,10 +8,12 @@ import (
 	"context"
 	"testing"
 
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	cmdflags "github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -359,10 +361,14 @@ func TestPrintFunctionDetail_NoColor(t *testing.T) {
 
 	output := buf.String()
 	assert.Contains(t, output, "myFunc")
+	assert.Contains(t, output, "custom")
 	assert.Contains(t, output, "Does something useful")
 	assert.Contains(t, output, "Basic usage")
 	assert.Contains(t, output, `{{ myFunc "arg" }}`)
 	assert.Contains(t, output, "https://docs.example.com/myFunc")
+	assert.NotContains(t, output, "\x1b[", "NoColor detail card must not contain raw ANSI escapes")
+	assert.NotContains(t, output, "Custom", "hidden custom boolean must not appear as trailing fallback row")
+	assert.NotContains(t, output, "{description:", "raw examples map slice must not appear as trailing fallback row")
 }
 
 func TestPrintFunctionDetail_SprigFunction(t *testing.T) {
@@ -382,6 +388,142 @@ func TestPrintFunctionDetail_SprigFunction(t *testing.T) {
 	output := buf.String()
 	assert.Contains(t, output, "sprigDate")
 	assert.Contains(t, output, "sprig")
+	assert.NotContains(t, output, "\x1b[", "NoColor detail card must not contain raw ANSI escapes")
+}
+
+func TestGotmplFunctionSchema_SplitPreviewAndCodeExamples(t *testing.T) {
+	t.Parallel()
+
+	_, ds, err := tui.ParseSchemaWithDisplay(gotmplFunctionSchemaJSON)
+	require.NoError(t, err)
+	require.NotNil(t, ds)
+	require.NotNil(t, ds.List)
+	require.NotNil(t, ds.Detail)
+	assert.Equal(t, tui.SplitPreviewAuto, ds.List.SplitPreview)
+
+	var foundCode bool
+	for _, sec := range ds.Detail.Sections {
+		if sec.Title == "Examples" && sec.Layout == tui.DisplayLayoutCode {
+			foundCode = true
+			break
+		}
+	}
+	assert.True(t, foundCode, "Examples section must use DisplayLayoutCode")
+}
+
+func TestGotmplFunction_InteractivePayloadsAllRoutes(t *testing.T) {
+	t.Parallel()
+
+	funcs := gotmpl.ExtFunctionList{
+		{
+			Name:        "myFunc",
+			Description: "Custom template helper",
+			Custom:      true,
+			Examples: []gotmpl.Example{
+				{Description: "Basic usage", Template: `{{ myFunc "arg" }}`},
+			},
+		},
+		{
+			Name:        "sprigDate",
+			Description: "Sprig date helper",
+			Custom:      false,
+		},
+	}
+
+	for _, tc := range []struct {
+		name   string
+		expr   string
+		format kvx.OutputFormat
+	}{
+		{name: "interactive default", format: kvx.OutputFormatAuto},
+		{name: "interactive with expression", expr: "_", format: kvx.OutputFormatAuto},
+		{name: "interactive with tree format", format: kvx.OutputFormatTree},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			opts := &Options{}
+			opts.Interactive = true
+			opts.Expression = tc.expr
+			opts.Output = tc.format.String()
+
+			payload := opts.buildListPayload(funcs, tc.format)
+			items, ok := payload.([]map[string]any)
+			require.True(t, ok)
+			require.Len(t, items, 2)
+			assert.Equal(t, "custom", items[0]["source"])
+			assert.Equal(t, []string{"# Basic usage\n{{ myFunc \"arg\" }}"}, items[0]["exampleCode"])
+			assert.Equal(t, "sprig", items[1]["source"])
+
+			snap, err := kvx.Snapshot(payload,
+				kvx.WithNoColor(true),
+				kvx.WithDimensions(120, 28),
+				kvx.WithDisplaySchemaJSON(gotmplFunctionSchemaJSON),
+				kvx.WithExpression(tc.expr),
+			)
+			require.NoError(t, err)
+			if tc.expr == "" {
+				assert.Contains(t, snap, `{{ myFunc "arg" }}`)
+			} else {
+				// Expression projections bypass the root DisplaySchema, so the generic
+				// split-preview pane renders the raw enriched map fields.
+				assert.Contains(t, snap, "exampleCode")
+				assert.Contains(t, snap, "myFunc")
+			}
+		})
+	}
+
+	t.Run("named interactive detail includes source and exampleCode", func(t *testing.T) {
+		t.Parallel()
+		opts := &Options{}
+		opts.Interactive = true
+
+		detail := opts.buildDetailPayload(&funcs[0])
+		assert.Equal(t, "custom", detail["source"])
+		assert.Equal(t, []string{"# Basic usage\n{{ myFunc \"arg\" }}"}, detail["exampleCode"])
+
+		snap, err := kvx.Snapshot([]map[string]any{detail},
+			kvx.WithNoColor(true),
+			kvx.WithDimensions(120, 28),
+			kvx.WithDisplaySchemaJSON(gotmplFunctionSchemaJSON),
+		)
+		require.NoError(t, err)
+		assert.Contains(t, snap, `{{ myFunc "arg" }}`)
+	})
+
+	t.Run("interactive filter expressions tolerate empty optional fields", func(t *testing.T) {
+		t.Parallel()
+		opts := &Options{}
+		opts.Interactive = true
+
+		payload := opts.buildListPayload(funcs, kvx.OutputFormatAuto)
+		for _, expr := range []string{
+			"_.filter(f, size(f.examples) > 0)",
+			"_.filter(f, size(f.links) == 0)",
+		} {
+			snap, err := kvx.Snapshot(payload,
+				kvx.WithNoColor(true),
+				kvx.WithDimensions(120, 28),
+				kvx.WithDisplaySchemaJSON(gotmplFunctionSchemaJSON),
+				kvx.WithExpression(expr),
+			)
+			require.NoError(t, err, "expression %q must not fail on functions missing optional fields", expr)
+			assert.Contains(t, snap, "myFunc")
+		}
+	})
+
+	t.Run("non-interactive structured output omits card-only fields", func(t *testing.T) {
+		t.Parallel()
+		opts := &Options{}
+
+		listPayload := opts.buildListPayload(funcs, kvx.OutputFormatJSON)
+		items, ok := listPayload.([]map[string]any)
+		require.True(t, ok)
+		require.Len(t, items, 2)
+		assert.NotContains(t, items[0], "exampleCode")
+
+		detailPayload := opts.buildDetailPayload(&funcs[0])
+		assert.NotContains(t, detailPayload, "exampleCode")
+	})
 }
 
 // ── writeQuietOutput tests ────────────────────────────────────────────────────

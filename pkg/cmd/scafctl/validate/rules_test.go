@@ -24,13 +24,21 @@ func TestValidateRulesSchemas_ValidAndParse(t *testing.T) {
 	hintsR, dsR, errR := tui.ParseSchemaWithDisplay(validateRulesSchemaJSON)
 	require.NoError(t, errR)
 	assert.NotNil(t, hintsR)
-	assert.NotNil(t, dsR)
+	require.NotNil(t, dsR)
+	require.NotNil(t, dsR.List)
+	assert.Equal(t, tui.SplitPreviewAuto, dsR.List.SplitPreview)
+	assert.Equal(t, "status", hintsR["severity"].Format)
+	require.NotNil(t, dsR.Detail)
+	assert.Equal(t, tui.DisplayLayoutCode, dsR.Detail.Sections[len(dsR.Detail.Sections)-1].Layout)
 
 	assert.True(t, json.Valid(validateExplainSchemaJSON))
 	hintsE, dsE, errE := tui.ParseSchemaWithDisplay(validateExplainSchemaJSON)
 	require.NoError(t, errE)
 	assert.NotNil(t, hintsE)
-	assert.NotNil(t, dsE)
+	require.NotNil(t, dsE)
+	assert.Equal(t, "status", hintsE["severity"].Format)
+	require.NotNil(t, dsE.Detail)
+	assert.Equal(t, tui.DisplayLayoutCode, dsE.Detail.Sections[len(dsE.Detail.Sections)-1].Layout)
 }
 
 func TestCommandValidateRules_ZeroAndOneArg(t *testing.T) {

@@ -11,16 +11,17 @@
     "titleField": "name",
     "subtitleField": "description",
     "subtitleMaxLines": 1,
-    "badgeFields": ["source"]
+    "badgeFields": ["source"],
+    "splitPreview": "auto"
   },
 
   "x-kvx-detail": {
     "titleField": "name",
-    "hiddenFields": [],
+    "hiddenFields": ["custom", "examples"],
     "sections": [
       {
         "title": "",
-        "fields": ["name", "source", "custom"],
+        "fields": ["source"],
         "layout": "inline"
       },
       {
@@ -35,8 +36,8 @@
       },
       {
         "title": "Examples",
-        "fields": ["examples"],
-        "layout": "table"
+        "fields": ["exampleCode"],
+        "layout": "code"
       },
       {
         "title": "Links",
@@ -80,6 +81,12 @@
         "type": "array",
         "title": "Examples",
         "description": "Usage examples"
+      },
+      "exampleCode": {
+        "type": "array",
+        "items": { "type": "string" },
+        "title": "Examples",
+        "description": "Formatted code snippets for detail card rendering"
       },
       "links": {
         "type": "array",

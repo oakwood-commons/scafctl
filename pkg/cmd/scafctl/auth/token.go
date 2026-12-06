@@ -4,6 +4,7 @@
 package auth
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -401,14 +402,7 @@ func runTokenGet(
 		}
 
 		noColor := cliParams != nil && cliParams.NoColor
-		outputOpts := flags.ToKvxOutputOptionsFromCmd(
-			cmd,
-			&opts.outputFlags,
-			kvx.WithIOStreams(ioStreams),
-			kvx.WithOutputContext(ctx),
-			kvx.WithOutputNoColor(noColor),
-			kvx.WithOutputAppName(binName+" auth token --decode"),
-		)
+		outputOpts := buildTokenOutputOptions(ctx, cmd, &opts.outputFlags, ioStreams, noColor, binName+" auth token --decode")
 		return outputOpts.Write(decoded)
 	}
 
@@ -434,16 +428,28 @@ func runTokenGet(
 	}
 
 	noColor := cliParams != nil && cliParams.NoColor
-	outputOpts := flags.ToKvxOutputOptionsFromCmd(
+	outputOpts := buildTokenOutputOptions(ctx, cmd, &opts.outputFlags, ioStreams, noColor, binName+" auth token")
+
+	return outputOpts.Write(result)
+}
+
+func buildTokenOutputOptions(
+	ctx context.Context,
+	cmd *cobra.Command,
+	outputFlags *flags.KvxOutputFlags,
+	ioStreams *terminal.IOStreams,
+	noColor bool,
+	appName string,
+) *kvx.OutputOptions {
+	return flags.ToKvxOutputOptionsFromCmd(
 		cmd,
-		&opts.outputFlags,
+		outputFlags,
 		kvx.WithIOStreams(ioStreams),
 		kvx.WithOutputContext(ctx),
 		kvx.WithOutputNoColor(noColor),
-		kvx.WithOutputAppName(binName+" auth token"),
+		kvx.WithOutputAppName(appName),
+		kvx.WithOutputAutoDecode(kvx.AutoDecodeLazy),
 	)
-
-	return outputOpts.Write(result)
 }
 
 // hasGroupsOverage reports whether the decoded JWT payload contains a groups

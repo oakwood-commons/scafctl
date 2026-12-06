@@ -11,7 +11,8 @@
     "titleField": "rule",
     "subtitleField": "description",
     "subtitleMaxLines": 1,
-    "badgeFields": ["severity", "category"]
+    "badgeFields": ["severity", "category"],
+    "splitPreview": "auto"
   },
 
   "x-kvx-detail": {
@@ -41,7 +42,7 @@
       {
         "title": "Examples",
         "fields": ["examples"],
-        "layout": "paragraph"
+        "layout": "code"
       }
     ]
   },
@@ -58,7 +59,8 @@
       "severity": {
         "type": "string",
         "title": "Severity",
-        "description": "Rule severity level (error, warning, info)"
+        "description": "Rule severity level (error, warning, info)",
+        "x-kvx-format": "status"
       },
       "category": {
         "type": "string",

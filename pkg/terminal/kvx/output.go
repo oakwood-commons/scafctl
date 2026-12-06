@@ -417,6 +417,10 @@ type OutputOptions struct {
 	// SummaryFooter is an optional one-line summary rendered below human output
 	// formats (auto, table, list, card) while leaving structured formats unchanged.
 	SummaryFooter string `json:"summaryFooter,omitempty" yaml:"summaryFooter,omitempty" doc:"Summary line rendered below human output" maxLength:"512"`
+
+	// AutoDecode controls automatic decoding of serialized scalar values (JWT, JSON, YAML, TOML)
+	// in interactive mode. Valid values: "" (manual only), AutoDecodeLazy ("lazy"), AutoDecodeEager ("eager").
+	AutoDecode string `json:"autoDecode,omitempty" yaml:"autoDecode,omitempty" doc:"Auto-decode mode for serialized scalars: lazy or eager" example:"lazy" maxLength:"10"`
 }
 
 // NewOutputOptions creates a new OutputOptions with default settings.
@@ -586,6 +590,13 @@ func WithOutputGroupBy(field string) OutputOption {
 // output formats (auto, table, list, card) without affecting structured formats.
 func WithOutputSummaryFooter(summary string) OutputOption {
 	return func(o *OutputOptions) { o.SummaryFooter = summary }
+}
+
+// WithOutputAutoDecode sets the auto-decode mode for serialized scalars (JWT, JSON, YAML, TOML)
+// in interactive mode. Valid values: "" (manual only), AutoDecodeLazy ("lazy"),
+// AutoDecodeEager ("eager").
+func WithOutputAutoDecode(mode string) OutputOption {
+	return func(o *OutputOptions) { o.AutoDecode = mode }
 }
 
 // WithOutputWriter sets the CLI writer used by context-aware CEL functions such as debug.out.
@@ -790,6 +801,9 @@ func (o *OutputOptions) buildViewerOptions() []Option {
 	if o.SummaryFooter != "" {
 		kvxOpts = append(kvxOpts, WithSummaryFooter(o.SummaryFooter))
 	}
+	if o.AutoDecode != "" {
+		kvxOpts = append(kvxOpts, WithAutoDecode(o.AutoDecode))
+	}
 
 	return kvxOpts
 }
@@ -976,6 +990,7 @@ func (o *OutputOptions) writeText(data any) error {
 	}
 
 	var ds *tui.DisplaySchema
+	var hints map[string]tui.ColumnHint
 	groupBy := ""
 	summaryFooter := ""
 	if o.Expression == "" {
@@ -983,10 +998,12 @@ func (o *OutputOptions) writeText(data any) error {
 		if ds == nil {
 			ds = resolveDisplaySchema(o.DisplaySchemaJSON)
 		}
+		hints = resolveEffectiveColumnHints(o.SchemaJSON, o.DisplaySchemaJSON, o.ColumnHints)
 		groupBy = o.GroupBy
 		summaryFooter = o.SummaryFooter
+	} else {
+		hints = resolveColumnHints(o.SchemaJSON, o.ColumnHints)
 	}
-	hints := resolveColumnHints(o.SchemaJSON, o.ColumnHints)
 	piped := !IsTerminal(o.IOStreams.Out)
 
 	// In auto mode, honor x-kvx-plan and x-kvx-detail schemas so piped/non-TTY

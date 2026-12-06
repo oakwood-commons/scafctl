@@ -11,7 +11,8 @@
     "titleField": "ruleName",
     "subtitleField": "message",
     "subtitleMaxLines": 1,
-    "badgeFields": ["severity"]
+    "badgeFields": ["severity"],
+    "splitPreview": "auto"
   },
 
   "x-kvx-detail": {
@@ -53,7 +54,8 @@
       "severity": {
         "type": "string",
         "title": "Severity",
-        "description": "Issue severity level (error, warning, info)"
+        "description": "Issue severity level (error, warning, info)",
+        "x-kvx-format": "status"
       },
       "ruleName": {
         "type": "string",

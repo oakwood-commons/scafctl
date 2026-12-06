@@ -12,7 +12,8 @@
     "subtitleMaxLines": 1,
     "badgeFields": [
       "tags"
-    ]
+    ],
+    "splitPreview": "auto"
   },
   "x-kvx-detail": {
     "titleField": "test",

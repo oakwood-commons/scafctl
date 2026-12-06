@@ -6,11 +6,14 @@ package kvx
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"os"
 	"strings"
 	"sync"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+	"github.com/oakwood-commons/kvx/pkg/core"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
@@ -756,4 +759,255 @@ func TestViewerOptions_GroupBySummaryAndRenderBranches(t *testing.T) {
 		require.NoError(t, renderList(rows, opts))
 		assert.NotContains(t, exprListBuf.String(), "2 items")
 	})
+}
+
+func TestRenderCard_NoColorAndFallback(t *testing.T) {
+	t.Parallel()
+
+	schemaJSON := []byte(`{
+		"type": "object",
+		"x-kvx-detail": {
+			"titleField": "name",
+			"sections": [
+				{"title": "", "fields": ["origin"], "layout": "inline"},
+				{"title": "Examples", "fields": ["exampleCode"], "layout": "code"}
+			]
+		},
+		"properties": {
+			"name": {"type": "string"},
+			"origin": {"type": "string"},
+			"exampleCode": {"type": "array", "items": {"type": "string"}}
+		}
+	}`)
+	_, ds, err := tui.ParseSchemaWithDisplay(schemaJSON)
+	require.NoError(t, err)
+	require.NotNil(t, ds)
+
+	card, err := RenderCard(map[string]any{
+		"name":        "map.merge",
+		"origin":      "custom",
+		"exampleCode": []string{"# Merge two maps\nmap.merge(a, b)"},
+	}, tui.TableOptions{
+		Schema:  ds,
+		Width:   80,
+		NoColor: true,
+	})
+	require.NoError(t, err)
+	assert.Contains(t, card, "map.merge")
+	assert.Contains(t, card, "custom")
+	assert.Contains(t, card, "Examples")
+	assert.Contains(t, card, "# Merge two maps")
+	assert.Contains(t, card, "map.merge(a, b)")
+	assert.NotContains(t, card, "\x1b[", "NoColor card must emit zero ANSI escape sequences")
+
+	// Fallback when schema is nil renders table output without error.
+	fallback, err := RenderCard(map[string]any{"k": "v"}, tui.TableOptions{NoColor: true})
+	require.NoError(t, err)
+	assert.Contains(t, fallback, "v")
+
+	// Unloadable data propagates LoadObject error.
+	_, err = RenderCard(make(chan int), tui.TableOptions{Schema: ds})
+	require.Error(t, err)
+}
+
+func TestWithAutoDecode_ConfigAndLazyJWTSnapshot(t *testing.T) {
+	// Not parallel: tui.RenderSnapshot reads/writes package-level kvx theme state.
+	opts := NewOutputOptions(&terminal.IOStreams{Out: &bytes.Buffer{}})
+	WithOutputAutoDecode(AutoDecodeLazy)(opts)
+	assert.Equal(t, AutoDecodeLazy, opts.AutoDecode)
+
+	viewerOpts := DefaultViewerOptions()
+	for _, fn := range opts.buildViewerOptions() {
+		fn(viewerOpts)
+	}
+	assert.Equal(t, AutoDecodeLazy, viewerOpts.AutoDecode)
+
+	cfg, err := buildTUIConfig(viewerOpts)
+	require.NoError(t, err)
+	assert.Equal(t, AutoDecodeLazy, cfg.AutoDecode)
+
+	// Construct a synthetic unsigned JWT at runtime rather than embedding a literal JWT string.
+	jwtHeader := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
+	jwtPayload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"demo-user","role":"reader"}`))
+	sampleJWT := jwtHeader + "." + jwtPayload + ".sig"
+	data := map[string]any{
+		"accessToken": sampleJWT,
+		"embedded":    `{"env":"staging","replicas":3}`,
+	}
+	root, err := core.LoadObject(data)
+	require.NoError(t, err)
+
+	tuiLifecycleMu.Lock()
+	defer tuiLifecycleMu.Unlock()
+
+	cfg.Width = 100
+	cfg.Height = 24
+	cfg.NoColor = true
+	cfg.HideFooter = true
+	cfg.StartKeys = []string{"<Right>", "<Enter>"}
+	snapJWT := tui.RenderSnapshot(root, cfg)
+	assert.Contains(t, snapJWT, "header")
+	assert.Contains(t, snapJWT, "payload")
+
+	// Navigate to second row ("embedded") and trigger lazy decode of embedded JSON string.
+	cfg.StartKeys = []string{"j", "<Right>"}
+	snapJSON := tui.RenderSnapshot(root, cfg)
+	assert.Contains(t, snapJSON, "staging")
+}
+
+func TestResolveColumnHints_PreservesSemanticFormat(t *testing.T) {
+	t.Parallel()
+
+	schemaJSON := []byte(`{
+		"type": "array",
+		"items": {
+			"type": "object",
+			"properties": {
+				"status": {"type": "string", "x-kvx-format": "status"},
+				"size":   {"type": "integer", "x-kvx-format": "bytes"}
+			}
+		}
+	}`)
+	programmatic := map[string]tui.ColumnHint{
+		"status": {MaxWidth: 10, Priority: 10},
+		"size":   {MaxWidth: 12, Priority: 5},
+	}
+
+	merged := resolveColumnHints(schemaJSON, programmatic)
+	require.Contains(t, merged, "status")
+	assert.Equal(t, "status", merged["status"].Format)
+	assert.Equal(t, 10, merged["status"].MaxWidth)
+	assert.Equal(t, "bytes", merged["size"].Format)
+	assert.Equal(t, "right", merged["size"].Align)
+
+	// DisplaySchemaJSON semantic format also propagates when SchemaJSON is nil.
+	effective := resolveEffectiveColumnHints(nil, schemaJSON, programmatic)
+	assert.Equal(t, "status", effective["status"].Format)
+	assert.Equal(t, "bytes", effective["size"].Format)
+	// Programmatic map must not be mutated in place.
+	assert.Empty(t, programmatic["status"].Format)
+
+	// When both SchemaJSON and programmatic hints are nil, semantic formats from
+	// DisplaySchemaJSON are still surfaced for list/table rendering.
+	fromDisplayOnly := resolveEffectiveColumnHints(nil, schemaJSON, nil)
+	require.Contains(t, fromDisplayOnly, "status")
+	assert.Equal(t, "status", fromDisplayOnly["status"].Format)
+	require.Contains(t, fromDisplayOnly, "size")
+	assert.Equal(t, "bytes", fromDisplayOnly["size"].Format)
+	assert.Equal(t, "right", fromDisplayOnly["size"].Align)
+}
+
+func TestShouldDisableColor(t *testing.T) {
+	t.Parallel()
+
+	assert.True(t, ShouldDisableColor(nil), "nil writer must disable color")
+
+	noColorParams := settings.NewCliParams()
+	noColorParams.NoColor = true
+	wNoColor := writer.New(&terminal.IOStreams{Out: &bytes.Buffer{}}, noColorParams)
+	assert.True(t, ShouldDisableColor(wNoColor), "NoColor=true writer must disable color")
+
+	// Non-TTY buffer with NoColor=false still disables ANSI color for clean piped output.
+	wPiped := writer.New(&terminal.IOStreams{Out: &bytes.Buffer{}}, settings.NewCliParams())
+	assert.True(t, ShouldDisableColor(wPiped), "non-TTY output stream must disable color")
+
+	// Nil IOStreams disables color safely without panicking.
+	wNilStreams := writer.New(nil, settings.NewCliParams())
+	assert.True(t, ShouldDisableColor(wNilStreams), "nil IOStreams must disable color")
+}
+
+func TestSplitPreview_WindowSizeMsgAndWidthTransitions(t *testing.T) {
+	// Not parallel: tui.RenderSnapshot and tui.Run touch package-level kvx TUI state.
+	schemaJSON := []byte(`{
+		"type": "array",
+		"x-kvx-collectionTitle": "Checks",
+		"x-kvx-list": {
+			"titleField": "name",
+			"subtitleField": "summary",
+			"badgeFields": ["status"],
+			"splitPreview": "auto"
+		},
+		"x-kvx-detail": {
+			"titleField": "name",
+			"sections": [
+				{"title": "Details", "fields": ["detailOnly"], "layout": "code"}
+			]
+		},
+		"items": {
+			"type": "object",
+			"properties": {
+				"name":       {"type": "string"},
+				"status":     {"type": "string", "x-kvx-format": "status"},
+				"summary":    {"type": "string"},
+				"detailOnly": {"type": "string"}
+			}
+		}
+	}`)
+
+	items := []map[string]any{
+		{
+			"name":       "config-check",
+			"status":     "pass",
+			"summary":    "Configuration loaded",
+			"detailOnly": "apiVersion: scafctl.io/v1\nkind: Solution",
+		},
+	}
+
+	// Narrow width (< 110 cols): split preview stays off; detail-only YAML is not rendered inline.
+	narrowSnap, err := Snapshot(items,
+		WithNoColor(true),
+		WithDimensions(80, 24),
+		WithDisplaySchemaJSON(schemaJSON),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, narrowSnap, "config-check")
+	assert.NotContains(t, narrowSnap, "apiVersion: scafctl.io/v1")
+
+	// Wide width (>= 110 cols): split preview activates automatically and shows detail-only YAML.
+	wideSnap, err := Snapshot(items,
+		WithNoColor(true),
+		WithDimensions(120, 24),
+		WithDisplaySchemaJSON(schemaJSON),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, wideSnap, "config-check")
+	assert.Contains(t, wideSnap, "apiVersion: scafctl.io/v1")
+
+	// Live Bubble Tea WindowSizeMsg resize cycle via tui.Run with tea.WithWindowSize.
+	root, err := core.LoadObject(items)
+	require.NoError(t, err)
+	_, ds, err := tui.ParseSchemaWithDisplay(schemaJSON)
+	require.NoError(t, err)
+
+	tuiLifecycleMu.Lock()
+	defer tuiLifecycleMu.Unlock()
+
+	for _, tc := range []struct {
+		name      string
+		width     int
+		wantSplit bool
+	}{
+		{name: "wide WindowSizeMsg enables split preview", width: 120, wantSplit: true},
+		{name: "narrow WindowSizeMsg collapses split preview", width: 80, wantSplit: false},
+	} {
+		var out bytes.Buffer
+		cfg := tui.DefaultConfig()
+		cfg.AppName = "scafctl test"
+		cfg.Width = tc.width
+		cfg.Height = 24
+		cfg.NoColor = true
+		cfg.DisplaySchema = ds
+		cfg.StartKeys = []string{"q"}
+		runErr := tui.Run(root, cfg,
+			tea.WithInput(strings.NewReader("")),
+			tea.WithOutput(&out),
+			tea.WithWindowSize(tc.width, 24),
+		)
+		require.NoError(t, runErr, tc.name)
+		if tc.wantSplit {
+			assert.Contains(t, out.String(), "apiVersion: scafctl.io/v1", tc.name)
+		} else {
+			assert.NotContains(t, out.String(), "apiVersion: scafctl.io/v1", tc.name)
+		}
+	}
 }

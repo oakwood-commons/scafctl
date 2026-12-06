@@ -22,6 +22,14 @@ import (
 	"golang.org/x/term"
 )
 
+// Auto-decode modes for serialized scalars (JWT, JSON, YAML, TOML) in the TUI.
+const (
+	// AutoDecodeLazy decodes serialized scalars on demand when navigating into them.
+	AutoDecodeLazy = "lazy"
+	// AutoDecodeEager recursively decodes all serialized scalars at load time.
+	AutoDecodeEager = "eager"
+)
+
 // tuiLifecycleMu serializes calls into upstream kvx's TUI config/runtime
 // lifecycle (DefaultConfig, Config.Apply, Run, RenderSnapshot, and
 // SetExpressionProvider), which reads and writes unsynchronized package-level
@@ -142,6 +150,10 @@ type ViewerOptions struct {
 
 	// SummaryFooter is an optional one-line summary rendered below human output.
 	SummaryFooter string `json:"summaryFooter,omitempty" yaml:"summaryFooter,omitempty" doc:"Summary line rendered below human output" maxLength:"512"`
+
+	// AutoDecode controls automatic decoding of serialized scalar values (JWT, JSON, YAML, TOML)
+	// in interactive mode. Valid values: "" (manual only), AutoDecodeLazy ("lazy"), AutoDecodeEager ("eager").
+	AutoDecode string `json:"autoDecode,omitempty" yaml:"autoDecode,omitempty" doc:"Auto-decode mode for serialized scalars: lazy or eager" example:"lazy" maxLength:"10"`
 }
 
 // DefaultViewerOptions returns sensible defaults.
@@ -318,6 +330,13 @@ func WithSummaryFooter(summary string) Option {
 	return func(o *ViewerOptions) { o.SummaryFooter = summary }
 }
 
+// WithAutoDecode sets the auto-decode mode for serialized scalars (JWT, JSON, YAML, TOML)
+// in interactive mode. Valid values: "" (manual only), AutoDecodeLazy ("lazy"),
+// AutoDecodeEager ("eager").
+func WithAutoDecode(mode string) Option {
+	return func(o *ViewerOptions) { o.AutoDecode = mode }
+}
+
 // WithContext sets the context for CEL expression evaluation.
 // This enables context-dependent features like debug.out when Writer is in context.
 func WithContext(ctx context.Context) Option {
@@ -404,14 +423,17 @@ func View(data any, opts ...Option) error {
 
 // renderTable outputs data as a bordered table, detail card, or execution plan (non-interactive).
 func renderTable(root any, options *ViewerOptions) error {
-	hints := resolveColumnHints(options.SchemaJSON, options.ColumnHints)
+	var hints map[string]tui.ColumnHint
 	var ds *tui.DisplaySchema
 	groupBy := ""
 	summaryFooter := ""
 	if options.Expression == "" {
 		ds = effectiveDisplaySchema(options)
+		hints = resolveEffectiveColumnHints(options.SchemaJSON, options.DisplaySchemaJSON, options.ColumnHints)
 		groupBy = options.GroupBy
 		summaryFooter = options.SummaryFooter
+	} else {
+		hints = resolveColumnHints(options.SchemaJSON, options.ColumnHints)
 	}
 	if options.ColumnarMode == tui.ColumnarModeAlways {
 		root = normalizeSliceKeys(root)
@@ -533,13 +555,17 @@ func resolveDisplaySchemaAndHints(options *ViewerOptions) (map[string]tui.Column
 		merged[k] = v
 	}
 	for k, v := range hints {
+		if prev, exists := merged[k]; exists {
+			v = inheritSemanticHint(v, prev)
+		}
 		merged[k] = v
 	}
 	return merged, ds
 }
 
 // resolveColumnHints merges schema-derived hints with programmatic hints.
-// Programmatic hints take precedence over schema-derived ones on a per-key basis.
+// Programmatic hints take precedence over schema-derived ones on a per-key basis,
+// while inheriting semantic format metadata when omitted programmatically.
 func resolveColumnHints(schemaJSON []byte, programmatic map[string]tui.ColumnHint) map[string]tui.ColumnHint {
 	if len(schemaJSON) == 0 && len(programmatic) == 0 {
 		return nil
@@ -556,9 +582,16 @@ func resolveColumnHints(schemaJSON []byte, programmatic map[string]tui.ColumnHin
 
 	if len(programmatic) > 0 {
 		if merged == nil {
-			return programmatic
+			cloned := make(map[string]tui.ColumnHint, len(programmatic))
+			for k, v := range programmatic {
+				cloned[k] = v
+			}
+			return cloned
 		}
 		for k, v := range programmatic {
+			if prev, exists := merged[k]; exists {
+				v = inheritSemanticHint(v, prev)
+			}
 			merged[k] = v
 		}
 	}
@@ -566,13 +599,64 @@ func resolveColumnHints(schemaJSON []byte, programmatic map[string]tui.ColumnHin
 	return merged
 }
 
+// resolveEffectiveColumnHints resolves table/list column hints and propagates any
+// semantic format metadata (x-kvx-format, bounds, alignment) declared in
+// displaySchemaJSON onto matching hints (or adds semantic-only hints for columns
+// not yet present in hints).
+func resolveEffectiveColumnHints(schemaJSON, displaySchemaJSON []byte, programmatic map[string]tui.ColumnHint) map[string]tui.ColumnHint {
+	hints := resolveColumnHints(schemaJSON, programmatic)
+	if len(displaySchemaJSON) == 0 {
+		return hints
+	}
+	dsHints, err := tui.ParseSchema(displaySchemaJSON)
+	if err != nil || len(dsHints) == 0 {
+		return hints
+	}
+	for k, dsHint := range dsHints {
+		if dsHint.Format == "" {
+			continue
+		}
+		if hints == nil {
+			hints = make(map[string]tui.ColumnHint)
+		}
+		if existing, ok := hints[k]; ok {
+			hints[k] = inheritSemanticHint(existing, dsHint)
+		} else {
+			hints[k] = tui.ColumnHint{
+				Format: dsHint.Format,
+				Min:    dsHint.Min,
+				Max:    dsHint.Max,
+				Align:  dsHint.Align,
+			}
+		}
+	}
+	return hints
+}
+
+func inheritSemanticHint(dst, src tui.ColumnHint) tui.ColumnHint {
+	if dst.Format == "" && src.Format != "" {
+		dst.Format = src.Format
+		if dst.Min == nil {
+			dst.Min = src.Min
+		}
+		if dst.Max == nil {
+			dst.Max = src.Max
+		}
+		if dst.Align == "" {
+			dst.Align = src.Align
+		}
+	}
+	return dst
+}
+
 // renderList outputs data as a key-value list (non-interactive).
 func renderList(root any, options *ViewerOptions) error {
-	hints := resolveColumnHints(options.SchemaJSON, options.ColumnHints)
+	var hints map[string]tui.ColumnHint
 	var ds *tui.DisplaySchema
 	groupBy := ""
 	summaryFooter := ""
 	if options.Expression == "" {
+		hints = resolveEffectiveColumnHints(options.SchemaJSON, options.DisplaySchemaJSON, options.ColumnHints)
 		ds = effectiveDisplaySchema(options)
 		groupBy = options.GroupBy
 		if groupBy == "" && ds != nil {
@@ -582,6 +666,8 @@ func renderList(root any, options *ViewerOptions) error {
 		if summaryFooter == "" && ds != nil {
 			summaryFooter = ds.SummaryFooter
 		}
+	} else {
+		hints = resolveColumnHints(options.SchemaJSON, options.ColumnHints)
 	}
 	output := tui.RenderList(root, tui.ListOptions{
 		NoColor:       options.NoColor,
@@ -685,6 +771,17 @@ func IsTerminal(out io.Writer) bool {
 	return false
 }
 
+// ShouldDisableColor reports whether ANSI color output should be suppressed
+// for w: true when --no-color is enabled or stdout is not an interactive TTY
+// (e.g. piped output or non-TTY buffers).
+func ShouldDisableColor(w *writer.Writer) bool {
+	if w == nil || w.NoColor() {
+		return true
+	}
+	ios := w.IOStreams()
+	return ios == nil || !IsTerminal(ios.Out)
+}
+
 // RenderTable renders data as a non-interactive table string.
 // This is useful when you need the table output as a string rather than writing to a stream.
 func RenderTable(data any, opts tui.TableOptions) (string, error) {
@@ -722,6 +819,9 @@ func RenderCard(data any, opts tui.TableOptions) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to load data: %w", err)
 	}
+
+	tuiLifecycleMu.Lock()
+	defer tuiLifecycleMu.Unlock()
 
 	return tui.RenderCard(root, opts), nil
 }
@@ -839,6 +939,9 @@ func buildTUIConfigLocked(options *ViewerOptions) (tui.Config, error) {
 	if len(options.StartKeys) > 0 {
 		cfg.StartKeys = options.StartKeys
 	}
+	if options.AutoDecode != "" {
+		cfg.AutoDecode = options.AutoDecode
+	}
 
 	// Skip root presentation settings (summary footer, display schema, grouping)
 	// when a CEL expression transforms the data, so projected results do not
@@ -867,6 +970,9 @@ func buildTUIConfigLocked(options *ViewerOptions) (tui.Config, error) {
 					merged[k] = v
 				}
 				for k, v := range options.ColumnHints {
+					if prev, exists := merged[k]; exists {
+						v = inheritSemanticHint(v, prev)
+					}
 					merged[k] = v
 				}
 				options.ColumnHints = merged

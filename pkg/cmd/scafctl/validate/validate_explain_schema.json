@@ -33,7 +33,7 @@
       {
         "title": "Examples",
         "fields": ["examples"],
-        "layout": "paragraph"
+        "layout": "code"
       }
     ]
   },
@@ -47,7 +47,8 @@
     "severity": {
       "type": "string",
       "title": "Severity",
-      "description": "Rule severity level (error, warning, info)"
+      "description": "Rule severity level (error, warning, info)",
+      "x-kvx-format": "status"
     },
     "category": {
       "type": "string",

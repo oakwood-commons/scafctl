@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Package Dry-Run Analysis",
+  "description": "Schema for rendering solution package dry-run bundle analysis as a kvx detail card",
+  "type": "object",
+
+  "x-kvx-icon": "📦",
+
+  "x-kvx-detail": {
+    "titleField": "title",
+    "hiddenFields": [],
+    "sections": [
+      {
+        "title": "Composed files",
+        "fields": ["composedFiles"],
+        "layout": "code"
+      },
+      {
+        "title": "Static analysis discovered",
+        "fields": ["staticFiles"],
+        "layout": "code"
+      },
+      {
+        "title": "Explicit includes (bundle.include)",
+        "fields": ["explicitFiles"],
+        "layout": "code"
+      },
+      {
+        "title": "Test file includes",
+        "fields": ["testFiles"],
+        "layout": "code"
+      },
+      {
+        "title": "Vendored catalog dependencies",
+        "fields": ["vendoredDeps"],
+        "layout": "code"
+      },
+      {
+        "title": "Catalog references (not vendored)",
+        "fields": ["unvendoredRefs"],
+        "layout": "code"
+      },
+      {
+        "title": "Plugin dependencies",
+        "fields": ["plugins"],
+        "layout": "code"
+      },
+      {
+        "title": "Summary",
+        "fields": ["summary"],
+        "layout": "inline"
+      }
+    ]
+  },
+
+  "properties": {
+    "title": {
+      "type": "string",
+      "title": "Title",
+      "description": "Dry-run bundle analysis heading"
+    },
+    "composedFiles": {
+      "type": "array",
+      "items": { "type": "string" },
+      "title": "Composed files",
+      "description": "Compose parts merged into the solution"
+    },
+    "staticFiles": {
+      "type": "array",
+      "items": { "type": "string" },
+      "title": "Static analysis discovered",
+      "description": "Local files discovered by static analysis"
+    },
+    "explicitFiles": {
+      "type": "array",
+      "items": { "type": "string" },
+      "title": "Explicit includes (bundle.include)",
+      "description": "Local files explicitly included via bundle.include"
+    },
+    "testFiles": {
+      "type": "array",
+      "items": { "type": "string" },
+      "title": "Test file includes",
+      "description": "Local test files included in the bundle"
+    },
+    "vendoredDeps": {
+      "type": "array",
+      "items": { "type": "string" },
+      "title": "Vendored catalog dependencies",
+      "description": "Catalog dependencies vendored into the bundle"
+    },
+    "unvendoredRefs": {
+      "type": "array",
+      "items": { "type": "string" },
+      "title": "Catalog references (not vendored)",
+      "description": "Catalog dependencies referenced without vendoring"
+    },
+    "plugins": {
+      "type": "array",
+      "items": { "type": "string" },
+      "title": "Plugin dependencies",
+      "description": "Declared plugin dependencies"
+    },
+    "summary": {
+      "type": "string",
+      "title": "Summary",
+      "description": "Bundled file, dependency, and plugin count summary"
+    }
+  }
+}
