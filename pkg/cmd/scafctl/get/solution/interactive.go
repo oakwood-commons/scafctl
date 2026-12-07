@@ -6,9 +6,12 @@ package solution
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/dryrun"
@@ -43,6 +46,7 @@ func renderUsageCard(w *writer.Writer, u *inspect.UsageInfo) error {
 	if err != nil {
 		return fmt.Errorf("parsing usage card schema: %w", err)
 	}
+	hints = mergeNestedItemColumnHints(usageCardSchemaJSON, hints)
 
 	cardData := inspect.BuildUsageCardData(u)
 	rendered, err := kvx.RenderCard(cardData, tui.TableOptions{
@@ -57,6 +61,43 @@ func renderUsageCard(w *writer.Writer, u *inspect.UsageInfo) error {
 
 	w.Plain(rendered)
 	return nil
+}
+
+// mergeNestedItemColumnHints extracts Title Case DisplayName hints from
+// properties.<array>.items.properties in schemaJSON so nested inline tables in
+// x-kvx-detail cards render Title Case column headers instead of raw field keys.
+func mergeNestedItemColumnHints(schemaJSON []byte, base map[string]tui.ColumnHint) map[string]tui.ColumnHint {
+	var doc struct {
+		Properties map[string]struct {
+			Items struct {
+				Properties map[string]struct {
+					Title string `json:"title"`
+				} `json:"properties"`
+			} `json:"items"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(schemaJSON, &doc); err != nil {
+		return base
+	}
+	merged := make(map[string]tui.ColumnHint, len(base))
+	for k, v := range base {
+		merged[k] = v
+	}
+	for _, propName := range slices.Sorted(maps.Keys(doc.Properties)) {
+		prop := doc.Properties[propName]
+		for _, col := range slices.Sorted(maps.Keys(prop.Items.Properties)) {
+			colSpec := prop.Items.Properties[col]
+			if colSpec.Title == "" {
+				continue
+			}
+			h := merged[col]
+			if h.DisplayName == "" {
+				h.DisplayName = colSpec.Title
+				merged[col] = h
+			}
+		}
+	}
+	return merged
 }
 
 // runInteractiveSolutionForm prepares the solution through prepare.SolutionFromLoader

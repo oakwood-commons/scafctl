@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
@@ -112,14 +113,10 @@ func authHandlerColumnHints(hasClusterRows bool) map[string]tui.ColumnHint {
 // buildAuthStatusDetailDocument assembles a single cohesive root object for
 // rendering auth status through auth_status_detail_schema.json (FormatCard),
 // projecting each section's rows to its display columns, omitting all-empty
-// optional columns, and dropping lower-priority optional columns when needed
-// to fit maxWidth without clipping required identifiers or status text.
-//
-// It returns fitsCard == false when even the required identity columns
-// (handler, status, and profile when profile distinguishes repeated/cluster
-// sessions) exceed the card width budget so the caller can fall back to a
-// vertical list without losing session identity or clipping status text.
-func buildAuthStatusDetailDocument(handlerResults, catalogResults, registryResults []map[string]any, showAll, hasClusterRows bool, maxWidth int) (map[string]any, bool) {
+// optional columns, dropping lower-priority optional columns when needed, and
+// wrapping overlong required cells onto continuation rows so the card stays
+// bounded within maxWidth without clipping identifiers or status messages.
+func buildAuthStatusDetailDocument(handlerResults, catalogResults, registryResults []map[string]any, showAll, hasClusterRows bool, maxWidth int) map[string]any {
 	authCount := 0
 	for _, r := range handlerResults {
 		ok, _ := r["authenticated"].(bool)
@@ -144,7 +141,6 @@ func buildAuthStatusDetailDocument(handlerResults, catalogResults, registryResul
 	doc := map[string]any{
 		"summary": strings.Join(summaryParts, " · "),
 	}
-	fitsCard := true
 	if len(handlerResults) > 0 {
 		required := map[string]bool{"handler": true, "status": true}
 		dropOrder := []string{"expiresIn", "flow", "user", "profile"}
@@ -152,7 +148,7 @@ func buildAuthStatusDetailDocument(handlerResults, catalogResults, registryResul
 			required["profile"] = true
 			dropOrder = []string{"expiresIn", "flow", "user"}
 		}
-		rows, fits := projectStatusRows(
+		doc["handlers"] = projectStatusRows(
 			handlerResults,
 			[]string{"handler", "profile", "status", "user", "flow", "expiresIn"},
 			required,
@@ -160,11 +156,9 @@ func buildAuthStatusDetailDocument(handlerResults, catalogResults, registryResul
 			hints,
 			maxWidth,
 		)
-		doc["handlers"] = rows
-		fitsCard = fitsCard && fits
 	}
 	if showAll && len(catalogResults) > 0 {
-		rows, fits := projectStatusRows(
+		doc["catalogs"] = projectStatusRows(
 			catalogResults,
 			[]string{"handler", "status"},
 			map[string]bool{"handler": true, "status": true},
@@ -172,11 +166,9 @@ func buildAuthStatusDetailDocument(handlerResults, catalogResults, registryResul
 			hints,
 			maxWidth,
 		)
-		doc["catalogs"] = rows
-		fitsCard = fitsCard && fits
 	}
 	if showAll && len(registryResults) > 0 {
-		rows, fits := projectStatusRows(
+		doc["registryCredentials"] = projectStatusRows(
 			registryResults,
 			[]string{"handler", "user", "profile"},
 			map[string]bool{"handler": true},
@@ -184,10 +176,8 @@ func buildAuthStatusDetailDocument(handlerResults, catalogResults, registryResul
 			hints,
 			maxWidth,
 		)
-		doc["registryCredentials"] = rows
-		fitsCard = fitsCard && fits
 	}
-	return doc, fitsCard
+	return doc
 }
 
 // hasDistinguishingProfiles reports whether the profile column carries session
@@ -212,10 +202,10 @@ func hasDistinguishingProfiles(rows []map[string]any) bool {
 }
 
 // projectStatusRows projects rows to only the specified columns, omitting
-// non-required columns whose values are blank across every row and dropping
+// non-required columns whose values are blank across every row, dropping
 // optional columns in dropOrder when the table exceeds the detail card width
-// budget so required identifier and status columns never truncate prematurely.
-// The returned boolean reports whether the kept columns fit within maxWidth.
+// budget, and wrapping overlong required cells across continuation rows so
+// every row stays cleanly inside the card width without truncation.
 func projectStatusRows(
 	rows []map[string]any,
 	cols []string,
@@ -223,7 +213,7 @@ func projectStatusRows(
 	dropOrder []string,
 	hints map[string]tui.ColumnHint,
 	maxWidth int,
-) ([]map[string]any, bool) {
+) []map[string]any {
 	activeCols := make([]string, 0, len(cols))
 	for _, col := range cols {
 		if required[col] {
@@ -238,27 +228,46 @@ func projectStatusRows(
 		}
 	}
 
-	// Reserve 6 columns for bordered card chrome and section indentation
-	// matching kvx's detail-table inner width calculation.
-	const cardChromeOverhead = 6
-	fits := true
+	// Reserve 4 columns for bordered card chrome ("│ " + " │") matching kvx's
+	// RenderDetailCard inner content width calculation.
+	const cardChromeOverhead = 4
+	var colLimits map[string]int
 	if budget := maxWidth - cardChromeOverhead; maxWidth > 0 && budget > 0 {
-		activeCols, fits = fitDetailTableColumns(rows, activeCols, dropOrder, hints, budget)
+		activeCols, colLimits = fitDetailTableColumns(rows, activeCols, dropOrder, hints, budget)
 	}
 
 	projected := make([]map[string]any, 0, len(rows))
 	for _, r := range rows {
-		row := make(map[string]any, len(activeCols))
+		wrapped := make(map[string][]string, len(activeCols))
+		maxLines := 1
 		for _, col := range activeCols {
+			val := ""
 			if v, ok := r[col]; ok && v != nil {
-				row[col] = v
-			} else {
-				row[col] = ""
+				val = normalizeCellText(fmt.Sprint(v))
 			}
+			lines := []string{val}
+			if limit := colLimits[col]; limit > 0 && lipgloss.Width(val) > limit {
+				lines = wrapCellLines(val, limit)
+			}
+			if len(lines) > maxLines {
+				maxLines = len(lines)
+			}
+			wrapped[col] = lines
 		}
-		projected = append(projected, row)
+		for lineIdx := range maxLines {
+			row := make(map[string]any, len(activeCols))
+			for _, col := range activeCols {
+				lines := wrapped[col]
+				if lineIdx < len(lines) {
+					row[col] = lines[lineIdx]
+				} else {
+					row[col] = ""
+				}
+			}
+			projected = append(projected, row)
+		}
 	}
-	return projected, fits
+	return projected
 }
 
 func fitDetailTableColumns(
@@ -267,7 +276,8 @@ func fitDetailTableColumns(
 	dropOrder []string,
 	hints map[string]tui.ColumnHint,
 	budget int,
-) ([]string, bool) {
+) ([]string, map[string]int) {
+	headerWidths := make(map[string]int, len(activeCols))
 	colWidths := make(map[string]int, len(activeCols))
 	for _, col := range activeCols {
 		h := hints[col]
@@ -275,14 +285,12 @@ func fitDetailTableColumns(
 		if header == "" {
 			header = col
 		}
-		w := len([]rune(header))
+		hw := lipgloss.Width(header)
+		headerWidths[col] = hw
+		w := hw
 		for _, r := range rows {
 			if v, ok := r[col]; ok && v != nil {
-				cw := len([]rune(fmt.Sprint(v)))
-				if h.Format == "status" && cw > 0 {
-					cw += 2 // semantic status icon prefix (e.g. "✓ ")
-				}
-				if cw > w {
+				if cw := lipgloss.Width(normalizeCellText(fmt.Sprint(v))); cw > w {
 					w = cw
 				}
 			}
@@ -314,7 +322,109 @@ func fitDetailTableColumns(
 		}
 		kept = filtered
 	}
-	return kept, tableWidth(kept) <= budget
+
+	// If required columns still exceed budget (e.g. a long status message or
+	// cluster profile on an 80-col terminal), shrink the widest column(s) down
+	// to fit budget so projectStatusRows wraps overlong cells onto continuation
+	// rows instead of overflowing or abandoning the card.
+	for excess := tableWidth(kept) - budget; excess > 0; excess-- {
+		maxCol := ""
+		maxW := 0
+		for _, c := range kept {
+			floor := max(headerWidths[c], 3)
+			if colWidths[c] > floor && colWidths[c] > maxW {
+				maxCol = c
+				maxW = colWidths[c]
+			}
+		}
+		if maxCol == "" {
+			for _, c := range kept {
+				if colWidths[c] > 3 && colWidths[c] > maxW {
+					maxCol = c
+					maxW = colWidths[c]
+				}
+			}
+		}
+		if maxCol == "" {
+			break
+		}
+		colWidths[maxCol]--
+	}
+
+	limits := make(map[string]int, len(kept))
+	for _, c := range kept {
+		limits[c] = colWidths[c]
+	}
+	return kept, limits
+}
+
+// normalizeCellText flattens embedded line breaks into single spaces before
+// measuring or wrapping inline table cells so multiline auth reasons never
+// under-report display width or leak literal escape sequences.
+func normalizeCellText(s string) string {
+	if strings.ContainsAny(s, "\r\n") {
+		return strings.Join(strings.Fields(s), " ")
+	}
+	return s
+}
+
+// wrapCellLines splits s into lines of at most width terminal display columns,
+// preferring whitespace boundaries and hard-breaking single tokens that exceed width.
+func wrapCellLines(s string, width int) []string {
+	if width <= 0 || lipgloss.Width(s) <= width {
+		return []string{s}
+	}
+	words := strings.Fields(s)
+	if len(words) == 0 {
+		return []string{""}
+	}
+	var lines []string
+	current := ""
+	currentW := 0
+	for _, word := range words {
+		wordW := lipgloss.Width(word)
+		if wordW > width {
+			if current != "" {
+				lines = append(lines, current)
+				current = ""
+				currentW = 0
+			}
+			var chunk strings.Builder
+			chunkW := 0
+			for _, r := range word {
+				rw := lipgloss.Width(string(r))
+				if chunkW > 0 && chunkW+rw > width {
+					lines = append(lines, chunk.String())
+					chunk.Reset()
+					chunkW = 0
+				}
+				chunk.WriteRune(r)
+				chunkW += rw
+			}
+			if chunk.Len() > 0 {
+				current = chunk.String()
+				currentW = chunkW
+			}
+			continue
+		}
+		if current == "" {
+			current = word
+			currentW = wordW
+			continue
+		}
+		if currentW+1+wordW > width {
+			lines = append(lines, current)
+			current = word
+			currentW = wordW
+		} else {
+			current += " " + word
+			currentW += 1 + wordW
+		}
+	}
+	if current != "" {
+		lines = append(lines, current)
+	}
+	return lines
 }
 
 // hasClusterScopedRows reports whether any row represents a per-cluster session
@@ -540,41 +650,12 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 				if cardWidth <= 0 {
 					cardWidth = 120
 				}
-				doc, fitsCard := buildAuthStatusDetailDocument(handlerResults, catalogResults, registryResults, effectiveShowAll, hasClusterRows, cardWidth)
-				if !fitsCard {
-					// Required identity columns (handler, distinguishing profile,
-					// status) exceed the card width budget: fall back to a vertical
-					// list of the projected rows so session identity and status
-					// never clip, vanish, or serialize as nested JSON arrays.
-					var listRows []map[string]any
-					if rows, ok := doc["handlers"].([]map[string]any); ok {
-						listRows = append(listRows, rows...)
-					}
-					if effectiveShowAll {
-						if rows, ok := doc["catalogs"].([]map[string]any); ok {
-							listRows = append(listRows, rows...)
-						}
-						if rows, ok := doc["registryCredentials"].([]map[string]any); ok {
-							listRows = append(listRows, rows...)
-						}
-					}
-					listOpts := flags.ToKvxOutputOptions(&outputFlags,
-						kvx.WithIOStreams(ioStreams),
-						kvx.WithOutputContext(ctx),
-						kvx.WithOutputNoColor(noColor),
-						kvx.WithOutputFormat(kvx.OutputFormatList),
-						kvx.WithOutputColumnOrder([]string{"handler", "profile", "status", "user", "flow", "expiresIn"}),
-						kvx.WithOutputColumnHints(authHandlerColumnHints(hasClusterRows)),
-					)
-					if err := listOpts.Write(listRows); err != nil {
-						return err
-					}
-					return nil
-				}
+				doc := buildAuthStatusDetailDocument(handlerResults, catalogResults, registryResults, effectiveShowAll, hasClusterRows, cardWidth)
 				cardOpts := flags.ToKvxOutputOptions(&outputFlags,
 					kvx.WithIOStreams(ioStreams),
 					kvx.WithOutputContext(ctx),
 					kvx.WithOutputNoColor(noColor),
+					kvx.WithOutputDimensions(cardWidth, 0),
 					kvx.WithOutputDisplaySchemaJSON(authStatusDetailSchema),
 					kvx.WithOutputColumnHints(authHandlerColumnHints(hasClusterRows)),
 				)

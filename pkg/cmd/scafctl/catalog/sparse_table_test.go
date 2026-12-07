@@ -4,7 +4,7 @@
 package catalog
 
 import (
-	"bytes"
+	"io"
 	"sync/atomic"
 	"testing"
 
@@ -61,19 +61,24 @@ func TestCatalogSearchAndList_SparseRowTablesAndSplitPreview(t *testing.T) {
 		assert.Contains(t, narrowSnap, "alpha")
 
 		var sawResize atomic.Bool
+		pr, pw := io.Pipe()
+		defer pr.Close()
+		defer pw.Close()
 		err = kvx.View(items,
 			kvx.WithInteractive(true),
 			kvx.WithNoColor(true),
 			kvx.WithDimensions(130, 28),
 			kvx.WithDisplaySchemaJSON(catalogSearchSchemaJSON),
-			kvx.WithStartKeys([]string{"q"}),
 			kvx.WithProgramOptions(
 				tea.WithoutRenderer(),
-				tea.WithInput(bytes.NewReader(nil)),
+				tea.WithInput(pr),
 				tea.WithWindowSize(130, 28),
 				tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
-					if _, ok := msg.(tea.WindowSizeMsg); ok {
-						sawResize.Store(true)
+					if _, ok := msg.(tea.WindowSizeMsg); ok && sawResize.CompareAndSwap(false, true) {
+						go func() {
+							_, _ = pw.Write([]byte("q"))
+							_ = pw.Close()
+						}()
 					}
 					return msg
 				}),

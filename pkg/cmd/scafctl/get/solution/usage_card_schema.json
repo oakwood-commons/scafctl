@@ -73,17 +73,39 @@
     },
     "params": {
       "type": "array",
-      "items": { "type": "object" },
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "title": "Name" },
+          "type": { "type": "string", "title": "Type" },
+          "status": { "type": "string", "title": "Status" },
+          "description": { "type": "string", "title": "Description" }
+        }
+      },
       "title": "Parameters"
     },
     "actions": {
       "type": "array",
-      "items": { "type": "object" },
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "title": "Name" },
+          "description": { "type": "string", "title": "Description" },
+          "parameters": { "type": "string", "title": "Parameters" },
+          "command": { "type": "string", "title": "Command" }
+        }
+      },
       "title": "Actions"
     },
     "links": {
       "type": "array",
-      "items": { "type": "object" },
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "title": "Name" },
+          "url": { "type": "string", "title": "URL" }
+        }
+      },
       "title": "Links"
     }
   }

@@ -371,6 +371,9 @@ func TestArtifactListSchema_HiddenFields(t *testing.T) {
 		assert.True(t, exists, "field %q should have a column hint", field)
 		assert.True(t, hint.Hidden, "field %q column hint should be Hidden", field)
 	}
+
+	assert.False(t, listColumnHints["displayName"].Flex, "displayName column should not stretch with Flex across wide terminals")
+	assert.Equal(t, 40, listColumnHints["displayName"].MaxWidth)
 }
 
 func TestWriteArtifactList_LatestOnly(t *testing.T) {

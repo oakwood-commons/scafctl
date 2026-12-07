@@ -6,8 +6,10 @@ package render
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
+	"charm.land/lipgloss/v2"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	pkglint "github.com/oakwood-commons/scafctl/pkg/lint"
@@ -58,6 +60,84 @@ func TestFindingsSchemaJSON_ValidAndParses(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, wideSnap, "schema-violation")
 	assert.Contains(t, wideSnap, "add provider: static")
+
+	// Table rendering at 120 cols shows full rule names and locations without
+	// premature truncation while 80 cols stays cleanly bounded with zero overflow.
+	longFindings := []*pkglint.Finding{
+		{
+			Severity: pkglint.SeverityWarning,
+			RuleName: "missing-description",
+			Location: "spec.resolvers.target_env",
+			Message:  "Resolver is missing a description field",
+		},
+		{
+			Severity: pkglint.SeverityWarning,
+			RuleName: "missing-fallback-source",
+			Location: "spec.resolvers.api_endpoint",
+			Message:  "Consider adding a static fallback source",
+		},
+	}
+	rows := projectFindings(longFindings)
+	colOrder := []string{"severity", "ruleName", "location", "message"}
+	wideTable, err := kvx.RenderTable(rows, tui.TableOptions{
+		Width:       120,
+		Bordered:    true,
+		NoColor:     true,
+		ColumnOrder: colOrder,
+		ColumnHints: findingsColumnHints(),
+	})
+	require.NoError(t, err)
+	assert.Contains(t, wideTable, "missing-description")
+	assert.Contains(t, wideTable, "missing-fallback-source")
+	assert.Contains(t, wideTable, "spec.resolvers.target_env")
+	assert.Contains(t, wideTable, "spec.resolvers.api_endpoint")
+
+	narrowTable, err := kvx.RenderTable(rows, tui.TableOptions{
+		Width:       80,
+		Bordered:    true,
+		NoColor:     true,
+		ColumnOrder: colOrder,
+		ColumnHints: findingsColumnHints(),
+	})
+	require.NoError(t, err)
+	for ln := range strings.SplitSeq(strings.TrimRight(narrowTable, "\n"), "\n") {
+		assert.LessOrEqual(t, lipgloss.Width(ln), 80, "80-col findings table line overflows: %q", ln)
+	}
+
+	// Batch findings table also displays full rule names at 120 cols and stays bounded at 80 cols.
+	batchFindings := []*pkglint.Finding{
+		{
+			SourceFile: "solutions/app.yaml",
+			Severity:   pkglint.SeverityWarning,
+			RuleName:   "missing-fallback-source",
+			Location:   "spec.resolvers.api_endpoint",
+			Message:    "Consider adding a static fallback source",
+		},
+	}
+	batchRows := projectBatchFindings(batchFindings)
+	batchOrder := []string{"sourceFile", "severity", "ruleName", "location", "message"}
+	wideBatch, err := kvx.RenderTable(batchRows, tui.TableOptions{
+		Width:       120,
+		Bordered:    true,
+		NoColor:     true,
+		ColumnOrder: batchOrder,
+		ColumnHints: batchFindingsColumnHints(),
+	})
+	require.NoError(t, err)
+	assert.Contains(t, wideBatch, "missing-fallback-source")
+	assert.Contains(t, wideBatch, "solutions/app.yaml")
+
+	narrowBatch, err := kvx.RenderTable(batchRows, tui.TableOptions{
+		Width:       80,
+		Bordered:    true,
+		NoColor:     true,
+		ColumnOrder: batchOrder,
+		ColumnHints: batchFindingsColumnHints(),
+	})
+	require.NoError(t, err)
+	for ln := range strings.SplitSeq(strings.TrimRight(narrowBatch, "\n"), "\n") {
+		assert.LessOrEqual(t, lipgloss.Width(ln), 80, "80-col batch findings table line overflows: %q", ln)
+	}
 }
 
 func TestResult_HumanCleanAndFindings(t *testing.T) {

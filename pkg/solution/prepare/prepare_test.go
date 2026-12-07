@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/Masterminds/semver/v3"
 	"github.com/adrg/xdg"
 	"github.com/go-logr/logr"
@@ -311,12 +312,13 @@ func TestOptions(t *testing.T) {
 func TestWriteMetrics_Empty(t *testing.T) {
 	// writeMetrics with empty GlobalMetrics should return early without writing anything
 	var buf bytes.Buffer
-	writeMetrics(&buf)
+	writeMetrics(&buf, true, false)
 	assert.Empty(t, buf.String())
 }
 
 func TestWriteMetrics_WithData(t *testing.T) {
-	// Enable global metrics, record some executions, then verify output
+	// Enable global metrics, record some executions, then verify kvx table output
+	t.Setenv("COLUMNS", "80")
 	provider.GlobalMetrics.Enable()
 	defer func() {
 		provider.GlobalMetrics.Reset()
@@ -331,7 +333,7 @@ func TestWriteMetrics_WithData(t *testing.T) {
 	provider.GlobalMetrics.RecordWithVersion(context.Background(), "test-provider-c", "2.0.0", 35*time.Millisecond, true)
 
 	var buf bytes.Buffer
-	writeMetrics(&buf)
+	writeMetrics(&buf, true, false)
 
 	output := buf.String()
 	assert.Contains(t, output, "Provider Execution Metrics:")
@@ -344,6 +346,55 @@ func TestWriteMetrics_WithData(t *testing.T) {
 	assert.Contains(t, output, "-")
 	// Provider A: 2 total, 1 success, 1 failure
 	assert.Contains(t, output, "50.0%") // 1/2 success rate for provider A
+	assert.Contains(t, output, "Total: 5 execution(s), 4 succeeded, 1 failed (80.0%)")
+	for line := range strings.SplitSeq(strings.TrimRight(output, "\n"), "\n") {
+		assert.LessOrEqual(t, lipgloss.Width(line), 80, "metrics table line must fit 80 columns: %q", line)
+	}
+
+	// Quiet mode suppresses metrics output.
+	buf.Reset()
+	writeMetrics(&buf, true, true)
+	assert.Empty(t, buf.String())
+
+	// Exported WriteMetrics reads ErrOut, NoColor, and IsQuiet from the context writer.
+	var ctxOut, ctxErr bytes.Buffer
+	ioStreams := &terminal.IOStreams{Out: &ctxOut, ErrOut: &ctxErr}
+	ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, &settings.Run{NoColor: true}))
+	WriteMetrics(ctx, nil)
+	assert.Empty(t, ctxOut.String())
+	assert.Contains(t, ctxErr.String(), "Provider Execution Metrics:")
+	assert.Contains(t, ctxErr.String(), "Total: 5 execution(s), 4 succeeded, 1 failed (80.0%)")
+
+	ctxErr.Reset()
+	quietCtx := writer.WithWriter(context.Background(), writer.New(ioStreams, &settings.Run{NoColor: true, IsQuiet: true}))
+	WriteMetrics(quietCtx, nil)
+	assert.Empty(t, ctxErr.String())
+}
+
+func TestWriteMetrics_BorderedTTY(t *testing.T) {
+	t.Setenv("COLUMNS", "180")
+	provider.GlobalMetrics.Enable()
+	defer func() {
+		provider.GlobalMetrics.Reset()
+		provider.GlobalMetrics.Disable()
+	}()
+
+	provider.GlobalMetrics.RecordWithVersion(context.Background(), "static", "1.0.0", 10*time.Millisecond, true)
+	provider.GlobalMetrics.RecordWithVersion(context.Background(), "http", "2.1.0", 25*time.Millisecond, true)
+
+	assert.False(t, metricsColumnHints["provider"].Flex, "provider column should not stretch with Flex across wide terminals")
+	assert.Equal(t, 32, metricsColumnHints["provider"].MaxWidth)
+
+	var buf bytes.Buffer
+	writeMetricsWithTTY(&buf, true, false, true)
+
+	output := buf.String()
+	assert.NotContains(t, output, "Provider Execution Metrics:", "bordered TTY output already shows title in box border")
+	assert.Contains(t, output, "Provider Execution Metrics")
+	assert.Contains(t, output, "Total: 2 execution(s), 2 succeeded, 0 failed (100.0%)")
+	for line := range strings.SplitSeq(strings.TrimRight(output, "\n"), "\n") {
+		assert.LessOrEqual(t, lipgloss.Width(line), 100, "bordered metrics table must stay compact on 180-col terminals: %q", line)
+	}
 }
 
 // ── With* option tests ───────────────────────────────────────────────────────

@@ -5,6 +5,7 @@ package kvx
 
 import (
 	"bytes"
+	"io"
 	"sync/atomic"
 	"testing"
 
@@ -199,19 +200,24 @@ func TestRunFormAndFormSnapshot_WithWindowSizeResize(t *testing.T) {
 
 	// Narrow resize run (cancel via Esc).
 	var sawNarrowResize atomic.Bool
+	prNarrow, pwNarrow := io.Pipe()
+	defer prNarrow.Close()
+	defer pwNarrow.Close()
 	cancelRes, err := RunForm(
 		nil,
 		[]byte(testFormSchemaJSON),
 		WithNoColor(true),
 		WithDimensions(60, 20),
-		WithStartKeys([]string{"<Esc>"}),
 		WithProgramOptions(
 			tea.WithoutRenderer(),
-			tea.WithInput(bytes.NewReader(nil)),
+			tea.WithInput(prNarrow),
 			tea.WithWindowSize(60, 20),
 			tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
-				if ws, ok := msg.(tea.WindowSizeMsg); ok && ws.Width == 60 {
-					sawNarrowResize.Store(true)
+				if ws, ok := msg.(tea.WindowSizeMsg); ok && ws.Width == 60 && sawNarrowResize.CompareAndSwap(false, true) {
+					go func() {
+						_, _ = pwNarrow.Write([]byte{0x1b})
+						_ = pwNarrow.Close()
+					}()
 				}
 				return msg
 			}),
@@ -269,17 +275,22 @@ func TestDiffHelpersAndInteractiveWindowSizeResize(t *testing.T) {
 
 	// Headless ViewDiff exercising live WindowSizeMsg resize handling.
 	var sawDiffResize atomic.Bool
+	prDiff, pwDiff := io.Pipe()
+	defer prDiff.Close()
+	defer pwDiff.Close()
 	err = ViewDiff(report,
 		WithNoColor(true),
 		WithDimensions(72, 22),
-		WithStartKeys([]string{"q"}),
 		WithProgramOptions(
 			tea.WithoutRenderer(),
-			tea.WithInput(bytes.NewReader(nil)),
+			tea.WithInput(prDiff),
 			tea.WithWindowSize(72, 22),
 			tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
-				if ws, ok := msg.(tea.WindowSizeMsg); ok && ws.Width == 72 {
-					sawDiffResize.Store(true)
+				if ws, ok := msg.(tea.WindowSizeMsg); ok && ws.Width == 72 && sawDiffResize.CompareAndSwap(false, true) {
+					go func() {
+						_, _ = pwDiff.Write([]byte("q"))
+						_ = pwDiff.Close()
+					}()
 				}
 				return msg
 			}),

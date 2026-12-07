@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -189,17 +190,22 @@ func TestGetSolution_InteractiveFormPreviewExecutionAndResize(t *testing.T) {
 	assert.Contains(t, narrowSnap, "Pipeline Demo")
 
 	var sawResize atomic.Bool
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
 	_, err = kvx.RunForm(nil, schemaJSON,
 		kvx.WithNoColor(true),
 		kvx.WithDimensions(80, 24),
-		kvx.WithStartKeys([]string{"<Esc>"}),
 		kvx.WithProgramOptions(
 			tea.WithoutRenderer(),
-			tea.WithInput(bytes.NewReader(nil)),
+			tea.WithInput(pr),
 			tea.WithWindowSize(80, 24),
 			tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
-				if _, ok := msg.(tea.WindowSizeMsg); ok {
-					sawResize.Store(true)
+				if _, ok := msg.(tea.WindowSizeMsg); ok && sawResize.CompareAndSwap(false, true) {
+					go func() {
+						_, _ = pw.Write([]byte{0x1b})
+						_ = pw.Close()
+					}()
 				}
 				return msg
 			}),
@@ -267,19 +273,24 @@ func TestSolutionListSchema_SplitPreviewAndWindowSizeResize(t *testing.T) {
 	assert.Contains(t, narrowSnap, "app-one")
 
 	var sawResize atomic.Bool
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
 	err = kvx.View(items,
 		kvx.WithInteractive(true),
 		kvx.WithNoColor(true),
 		kvx.WithDimensions(130, 28),
 		kvx.WithDisplaySchemaJSON(solutionSchemaJSON),
-		kvx.WithStartKeys([]string{"q"}),
 		kvx.WithProgramOptions(
 			tea.WithoutRenderer(),
-			tea.WithInput(bytes.NewReader(nil)),
+			tea.WithInput(pr),
 			tea.WithWindowSize(130, 28),
 			tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
-				if _, ok := msg.(tea.WindowSizeMsg); ok {
-					sawResize.Store(true)
+				if _, ok := msg.(tea.WindowSizeMsg); ok && sawResize.CompareAndSwap(false, true) {
+					go func() {
+						_, _ = pw.Write([]byte("q"))
+						_ = pw.Close()
+					}()
 				}
 				return msg
 			}),

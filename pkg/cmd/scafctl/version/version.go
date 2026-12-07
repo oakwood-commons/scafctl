@@ -43,7 +43,7 @@ var versionColumnHints = map[string]tui.ColumnHint{
 	"latestVersion":  {MaxWidth: 22, Priority: 9},
 	"updateRequired": {MaxWidth: 14, Priority: 8},
 	"commit":         {MaxWidth: 16, Priority: 7},
-	"buildTime":      {MaxWidth: 24, Priority: 6, Flex: true},
+	"buildTime":      {MaxWidth: 28, Priority: 6},
 	"buildVersion":   {Hidden: true},
 }
 

@@ -126,8 +126,8 @@ Examples:
 
 			opts.IOStreams = ioStreams
 			opts.CliParams = cliParams
-			opts.AppName = cliParams.BinaryName
-			opts.Verbose = cliParams.Verbose
+			opts.AppName = resolveTestAppName(cliParams, "test")
+			opts.Verbose = cliParams != nil && cliParams.Verbose
 
 			return runFunctional(ctx, opts)
 		},

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"os/exec"
 	"strings"
+
+	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 )
 
 // Error type constants for categorization.
@@ -69,7 +71,7 @@ func NewErrorContext(err error, attempt, maxAttempts int) *ErrorContext {
 		return ctx
 	}
 
-	// Detect exec errors
+	// Detect native exec errors
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		ctx.Type = ErrorTypeExec
@@ -77,7 +79,8 @@ func NewErrorContext(err error, attempt, maxAttempts int) *ErrorContext {
 		return ctx
 	}
 
-	// Detect timeout errors
+	// Detect timeout errors before generic exit-code fallback so plugin-wrapped
+	// timeouts (which carry a non-zero transport exit code) stay classified as timeout.
 	if errors.Is(err, context.DeadlineExceeded) ||
 		strings.Contains(strings.ToLower(err.Error()), "timeout") ||
 		strings.Contains(strings.ToLower(err.Error()), "deadline exceeded") {
@@ -85,10 +88,19 @@ func NewErrorContext(err error, attempt, maxAttempts int) *ErrorContext {
 		return ctx
 	}
 
-	// Detect validation errors
+	// Detect validation errors before generic exit-code fallback.
 	if strings.Contains(strings.ToLower(err.Error()), "validation") ||
 		strings.Contains(strings.ToLower(err.Error()), "invalid") {
 		ctx.Type = ErrorTypeValidation
+		return ctx
+	}
+
+	// Fallback for plugin-reconstructed exit codes when no more specific error
+	// category matched.
+	var codeErr *exitcode.ExitError
+	if errors.As(err, &codeErr) && codeErr.Code != 0 {
+		ctx.Type = ErrorTypeExec
+		ctx.ExitCode = codeErr.Code
 		return ctx
 	}
 

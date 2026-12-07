@@ -5,9 +5,11 @@ package soltesting
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/stretchr/testify/assert"
@@ -224,6 +226,69 @@ func TestReportResults_AutoFormat_NoProgress(t *testing.T) {
 	output := buf.String()
 	// Auto format on non-TTY should behave like table
 	assert.Contains(t, output, "sol-a")
+}
+
+func TestReporterAppNames(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "scafctl test", testResultsAppName(""))
+	assert.Equal(t, "mycli test", testResultsAppName("mycli"))
+	assert.Equal(t, "mycli sub test", testResultsAppName("mycli sub"))
+	assert.Equal(t, "mycli test", testResultsAppName("mycli test"))
+	assert.Equal(t, "scafctl test list", testListAppName(""))
+	assert.Equal(t, "mycli test list", testListAppName("mycli"))
+	assert.Equal(t, "mycli sub test list", testListAppName("mycli sub"))
+	assert.Equal(t, "mycli test list", testListAppName("mycli test"))
+	assert.Equal(t, "mycli test list", testListAppName("mycli test list"))
+}
+
+func TestReporterWideTerminal_NoFlexStretch(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ReportResults table stays compact at 180 cols", func(t *testing.T) {
+		t.Parallel()
+		var buf bytes.Buffer
+		opts := newTestOutputOpts(&buf, kvx.OutputFormatTable)
+		opts.Width = 180
+		opts.NoColor = true
+
+		err := ReportResults([]TestResult{
+			{Solution: "sol-a", Test: "test-1", Status: StatusPass, Duration: 10 * time.Millisecond},
+		}, opts, false, 10*time.Millisecond, nil)
+		require.NoError(t, err)
+		for line := range strings.SplitSeq(strings.TrimRight(buf.String(), "\n"), "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(line), 100, "test results table must stay compact at 180 cols: %q", line)
+		}
+	})
+
+	t.Run("ReportList table stays compact at 180 cols and preserves skip expression", func(t *testing.T) {
+		t.Parallel()
+		var buf bytes.Buffer
+		opts := newTestOutputOpts(&buf, kvx.OutputFormatTable)
+		opts.Width = 180
+		opts.NoColor = true
+
+		err := ReportList([]SolutionTests{
+			{
+				SolutionName: "sol-a",
+				Cases: map[string]*TestCase{
+					"smoke-with-cel-skip": {
+						Name:    "smoke-with-cel-skip",
+						Command: []string{"run", "resolver"},
+						Tags:    []string{"fast", "integration"},
+						Skip:    SkipValue{Expression: `os == "windows"`},
+					},
+				},
+			},
+		}, opts, false)
+		require.NoError(t, err)
+		rendered := buf.String()
+		assert.Contains(t, rendered, `os == "windows"`)
+		assert.Contains(t, rendered, "fast, integration")
+		for line := range strings.SplitSeq(strings.TrimRight(rendered, "\n"), "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(line), 130, "test list table must stay compact at 180 cols: %q", line)
+		}
+	})
 }
 
 func BenchmarkReportResults_Table(b *testing.B) {

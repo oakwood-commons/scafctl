@@ -22,12 +22,14 @@ import (
 //go:embed findings_schema.json
 var findingsSchemaJSON []byte
 
-// Column width limits for table rendering so visible columns fit an 80-100 column terminal.
+// Column width limits for table rendering so 120-column terminals display full
+// rule names and locations without premature truncation while 80-column
+// terminals remain cleanly bounded with priority-based shrinking.
 const (
 	maxFileWidth     = 24
 	maxSeverityWidth = 8
-	maxRuleWidth     = 18
-	maxLocationWidth = 16
+	maxRuleWidth     = 32
+	maxLocationWidth = 32
 	minMessageWidth  = 20
 )
 
@@ -191,10 +193,10 @@ func BatchResult(
 
 func findingsColumnHints() map[string]tui.ColumnHint {
 	return map[string]tui.ColumnHint{
-		"severity":   {MaxWidth: maxSeverityWidth, DisplayName: "Severity"},
-		"ruleName":   {MaxWidth: maxRuleWidth, DisplayName: "Rule"},
-		"location":   {MaxWidth: maxLocationWidth, DisplayName: "Location"},
-		"message":    {MaxWidth: minMessageWidth, DisplayName: "Message", Flex: true},
+		"severity":   {MaxWidth: maxSeverityWidth, Priority: 20, Required: true, DisplayName: "Severity"},
+		"ruleName":   {MaxWidth: maxRuleWidth, Priority: 18, Required: true, DisplayName: "Rule"},
+		"location":   {MaxWidth: maxLocationWidth, Priority: 12, DisplayName: "Location"},
+		"message":    {MaxWidth: minMessageWidth, Priority: 10, DisplayName: "Message", Flex: true},
 		"category":   {Hidden: true},
 		"suggestion": {Hidden: true},
 		"sourceFile": {Hidden: true},
@@ -205,11 +207,11 @@ func findingsColumnHints() map[string]tui.ColumnHint {
 
 func batchFindingsColumnHints() map[string]tui.ColumnHint {
 	return map[string]tui.ColumnHint{
-		"sourceFile": {MaxWidth: maxFileWidth, DisplayName: "File"},
-		"severity":   {MaxWidth: maxSeverityWidth, DisplayName: "Severity"},
-		"ruleName":   {MaxWidth: maxRuleWidth, DisplayName: "Rule"},
-		"location":   {MaxWidth: maxLocationWidth, DisplayName: "Location"},
-		"message":    {MaxWidth: minMessageWidth, DisplayName: "Message", Flex: true},
+		"sourceFile": {MaxWidth: maxFileWidth, Priority: 16, DisplayName: "File"},
+		"severity":   {MaxWidth: maxSeverityWidth, Priority: 20, Required: true, DisplayName: "Severity"},
+		"ruleName":   {MaxWidth: maxRuleWidth, Priority: 18, Required: true, DisplayName: "Rule"},
+		"location":   {MaxWidth: maxLocationWidth, Priority: 12, DisplayName: "Location"},
+		"message":    {MaxWidth: minMessageWidth, Priority: 10, DisplayName: "Message", Flex: true},
 		"category":   {Hidden: true},
 		"suggestion": {Hidden: true},
 		"line":       {Hidden: true},

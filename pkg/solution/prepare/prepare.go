@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
@@ -38,6 +39,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/solution/providerdeps"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 )
 
@@ -666,7 +668,13 @@ func SolutionFromLoader(ctx context.Context, loader load.Loader, c source.Classi
 
 	cleanup := func() {
 		if cfg.showMetrics && cfg.metricsOut != nil {
-			writeMetrics(cfg.metricsOut)
+			noColor := cfg.pluginCfg != nil && cfg.pluginCfg.NoColor
+			quiet := cfg.pluginCfg != nil && cfg.pluginCfg.Quiet
+			if w := writer.FromContext(ctx); w != nil {
+				noColor = noColor || w.NoColor()
+				quiet = quiet || w.IsQuiet()
+			}
+			writeMetrics(cfg.metricsOut, noColor, quiet)
 		}
 		removeBundle()
 	}
@@ -875,33 +883,100 @@ func applyDefaultLockMode(cfg *prepareConfig, path string, isCatalogOrRemote boo
 	}
 }
 
-// writeMetrics writes provider execution metrics to the given writer.
-func writeMetrics(out io.Writer) {
+var metricsColumnOrder = []string{"provider", "version", "total", "success", "failure", "avgDuration", "successRate"}
+
+var metricsColumnHints = map[string]tui.ColumnHint{
+	"provider":    {DisplayName: "Provider", MaxWidth: 32, Priority: 10},
+	"version":     {DisplayName: "Version", MaxWidth: 10, Priority: 8},
+	"total":       {DisplayName: "Total", MaxWidth: 6, Priority: 9, Align: "right"},
+	"success":     {DisplayName: "Success", MaxWidth: 7, Priority: 7, Align: "right"},
+	"failure":     {DisplayName: "Failure", MaxWidth: 7, Priority: 7, Align: "right"},
+	"avgDuration": {DisplayName: "Avg", MaxWidth: 10, Priority: 6, Align: "right"},
+	"successRate": {DisplayName: "Rate", MaxWidth: 7, Priority: 8, Align: "right"},
+}
+
+// WriteMetrics outputs provider execution metrics as a kvx table with a summary
+// footer to out (or the context writer's ErrOut when out is nil). It respects
+// quiet mode, NoColor, and terminal width/TTY detection.
+func WriteMetrics(ctx context.Context, out io.Writer) {
+	noColor := false
+	quiet := false
+	if w := writer.FromContext(ctx); w != nil {
+		quiet = w.IsQuiet()
+		noColor = w.NoColor()
+		if out == nil && w.IOStreams() != nil {
+			out = w.IOStreams().ErrOut
+		}
+	}
+	writeMetrics(out, noColor, quiet)
+}
+
+// writeMetrics renders provider execution metrics as a kvx table + summary footer.
+func writeMetrics(out io.Writer, noColor, quiet bool) {
+	writeMetricsWithTTY(out, noColor, quiet, kvx.IsTerminal(out))
+}
+
+func writeMetricsWithTTY(out io.Writer, noColor, quiet, isTTY bool) {
+	if out == nil || quiet {
+		return
+	}
 	rows := provider.GlobalMetrics.GetVersionedMetrics()
 	if len(rows) == 0 {
 		return
 	}
 
-	sep := strings.Repeat("-", provider.MetricsTableSeparatorWidth)
-	fmt.Fprintln(out, "")
-	fmt.Fprintln(out, "Provider Execution Metrics:")
-	fmt.Fprintln(out, sep)
-	fmt.Fprintln(out, provider.FormatMetricsHeader())
-	fmt.Fprintln(out, sep)
-
+	tableRows := make([]any, 0, len(rows))
+	var totalExec, totalSuccess, totalFailure uint64
 	for row := range slices.Values(rows) {
 		m := row.Metrics
-		fmt.Fprintln(out, provider.FormatMetricsRow(
-			row.Provider,
-			m.Version,
-			m.ExecutionCount,
-			m.SuccessCount,
-			m.FailureCount,
-			m.AverageDuration().Round(time.Millisecond),
-			m.SuccessRate(),
-		))
+		ver := m.Version
+		if ver == "" {
+			ver = "-"
+		}
+		totalExec += m.ExecutionCount
+		totalSuccess += m.SuccessCount
+		totalFailure += m.FailureCount
+		tableRows = append(tableRows, map[string]any{
+			"provider":    row.Provider,
+			"version":     ver,
+			"total":       m.ExecutionCount,
+			"success":     m.SuccessCount,
+			"failure":     m.FailureCount,
+			"avgDuration": m.AverageDuration().Round(time.Millisecond).String(),
+			"successRate": fmt.Sprintf("%.1f%%", m.SuccessRate()),
+		})
 	}
-	fmt.Fprintln(out, sep)
+
+	var overallRate float64
+	if totalExec > 0 {
+		overallRate = float64(totalSuccess) / float64(totalExec) * 100
+	}
+	summary := fmt.Sprintf("Total: %d execution(s), %d succeeded, %d failed (%.1f%%)", totalExec, totalSuccess, totalFailure, overallRate)
+
+	effectiveNoColor := noColor || !isTTY
+	rendered, err := kvx.RenderTable(tableRows, tui.TableOptions{
+		AppName:       "Provider Execution Metrics",
+		Bordered:      isTTY,
+		NoColor:       effectiveNoColor,
+		ArrayStyle:    tui.ArrayStyleNone,
+		ColumnOrder:   metricsColumnOrder,
+		ColumnHints:   metricsColumnHints,
+		ColumnarMode:  tui.ColumnarModeAlways,
+		SummaryFooter: summary,
+	})
+	if err != nil {
+		fmt.Fprintf(out, "\nProvider Execution Metrics: %v\n", err)
+		return
+	}
+	if !isTTY {
+		rendered = strings.ReplaceAll(rendered, "─", "-")
+	}
+
+	fmt.Fprintln(out, "")
+	if !isTTY {
+		fmt.Fprintln(out, "Provider Execution Metrics:")
+	}
+	fmt.Fprintln(out, strings.TrimRight(rendered, "\n"))
 }
 
 // providerPoolDeps computes the provider plugin dependencies to acquire from

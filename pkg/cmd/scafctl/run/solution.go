@@ -1199,14 +1199,7 @@ func formatDryRunSummary(report *dryrun.Report) string {
 	}
 	switch {
 	case actionCount > 0:
-		phaseCount := report.TotalPhases
-		if phaseCount == 0 {
-			phases := make(map[int]struct{})
-			for _, a := range report.ActionPlan {
-				phases[a.Phase] = struct{}{}
-			}
-			phaseCount = len(phases)
-		}
+		phaseCount := countDryRunPlanPhases(report)
 		parts = append(parts, fmt.Sprintf("%d action(s) across %d phase(s)", actionCount, phaseCount))
 	case !report.HasWorkflow:
 		parts = append(parts, "no workflow defined")
@@ -1217,6 +1210,39 @@ func formatDryRunSummary(report *dryrun.Report) string {
 		parts = append(parts, fmt.Sprintf("%d warning(s)", len(report.Warnings)))
 	}
 	return strings.Join(parts, " -- ")
+}
+
+// countDryRunPlanPhases returns the total number of distinct rendered phases
+// across both main and finally sections, matching buildDryRunPlanActions so the
+// summary footer always agrees with the Phase N headings displayed above it.
+func countDryRunPlanPhases(report *dryrun.Report) int {
+	if report == nil {
+		return 0
+	}
+	if len(report.ActionPlan) == 0 {
+		return report.TotalPhases
+	}
+	maxMainPhase := 0
+	for _, act := range report.ActionPlan {
+		if act.Section != "finally" && act.Phase > maxMainPhase {
+			maxMainPhase = act.Phase
+		}
+	}
+	phases := make(map[int]struct{})
+	for _, act := range report.ActionPlan {
+		phase := act.Phase
+		if act.Section == "finally" {
+			if phase < 1 {
+				phase = 1
+			}
+			phase += maxMainPhase
+		}
+		phases[phase] = struct{}{}
+	}
+	if len(phases) > 0 {
+		return len(phases)
+	}
+	return report.TotalPhases
 }
 
 // buildDryRunPlanView projects a dryrun.Report into a map aligned with
@@ -1269,11 +1295,15 @@ func buildDryRunPlanActions(actions []dryrun.WhatIfAction) []any {
 
 func buildDryRunPlanAction(act dryrun.WhatIfAction, displayPhase int) map[string]any {
 	status := "run"
-	switch strings.ToLower(strings.TrimSpace(act.FingerprintStatus)) {
-	case "up-to-date":
+	if act.WhenSkipped {
 		status = "skip"
-	case "error":
-		status = "error"
+	} else {
+		switch strings.ToLower(strings.TrimSpace(act.FingerprintStatus)) {
+		case "up-to-date":
+			status = "skip"
+		case "error":
+			status = "error"
+		}
 	}
 
 	label := act.Name

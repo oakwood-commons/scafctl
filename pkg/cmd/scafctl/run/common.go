@@ -11,12 +11,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
-	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
@@ -1022,76 +1020,13 @@ func addSharedResolverFlags(cCmd *cobra.Command, o *sharedResolverOptions) {
 	cCmd.Flags().BoolVar(&o.InteractiveParams, "interactive-params", false, "Prompt interactively for solution parameters in a form before execution")
 }
 
-var metricsColumnOrder = []string{"provider", "version", "total", "success", "failure", "avgDuration", "successRate"}
-
-var metricsColumnHints = map[string]tui.ColumnHint{
-	"provider":    {DisplayName: "Provider", MaxWidth: 16, Priority: 10, Flex: true},
-	"version":     {DisplayName: "Version", MaxWidth: 10, Priority: 8},
-	"total":       {DisplayName: "Total", MaxWidth: 6, Priority: 9, Align: "right"},
-	"success":     {DisplayName: "Success", MaxWidth: 7, Priority: 7, Align: "right"},
-	"failure":     {DisplayName: "Failure", MaxWidth: 7, Priority: 7, Align: "right"},
-	"avgDuration": {DisplayName: "Avg", MaxWidth: 10, Priority: 6, Align: "right"},
-	"successRate": {DisplayName: "Rate", MaxWidth: 7, Priority: 8, Align: "right"},
-}
-
 // writeMetrics outputs provider execution metrics as a kvx table on stderr.
 func writeMetrics(ctx context.Context) {
 	w := writer.FromContext(ctx)
-	if w == nil || w.IsQuiet() {
+	if w == nil || w.IsQuiet() || w.IOStreams() == nil {
 		return
 	}
-	rows := provider.GlobalMetrics.GetVersionedMetrics()
-	if len(rows) == 0 {
-		return
-	}
-
-	tableRows := make([]any, 0, len(rows))
-	var totalExec, totalSuccess, totalFailure uint64
-	for row := range slices.Values(rows) {
-		m := row.Metrics
-		ver := m.Version
-		if ver == "" {
-			ver = "-"
-		}
-		totalExec += m.ExecutionCount
-		totalSuccess += m.SuccessCount
-		totalFailure += m.FailureCount
-		tableRows = append(tableRows, map[string]any{
-			"provider":    row.Provider,
-			"version":     ver,
-			"total":       m.ExecutionCount,
-			"success":     m.SuccessCount,
-			"failure":     m.FailureCount,
-			"avgDuration": m.AverageDuration().Round(time.Millisecond).String(),
-			"successRate": fmt.Sprintf("%.1f%%", m.SuccessRate()),
-		})
-	}
-
-	var overallRate float64
-	if totalExec > 0 {
-		overallRate = float64(totalSuccess) / float64(totalExec) * 100
-	}
-	summary := fmt.Sprintf("Total: %d execution(s), %d succeeded, %d failed (%.1f%%)", totalExec, totalSuccess, totalFailure, overallRate)
-
-	isTTY := w.IOStreams() != nil && kvx.IsTerminal(w.IOStreams().ErrOut)
-	noColor := w.NoColor() || !isTTY
-	rendered := tui.RenderTable(tableRows, tui.TableOptions{
-		AppName:       "Provider Execution Metrics",
-		Bordered:      isTTY,
-		NoColor:       noColor,
-		ArrayStyle:    tui.ArrayStyleNone,
-		ColumnOrder:   metricsColumnOrder,
-		ColumnHints:   metricsColumnHints,
-		ColumnarMode:  tui.ColumnarModeAlways,
-		SummaryFooter: summary,
-	})
-	if !isTTY {
-		rendered = strings.ReplaceAll(rendered, "─", "-")
-	}
-
-	w.PlainStderr("")
-	w.PlainStderr("Provider Execution Metrics:")
-	w.PlainStderr(strings.TrimRight(rendered, "\n"))
+	prepare.WriteMetrics(ctx, w.IOStreams().ErrOut)
 }
 
 // solutionMetaFromSolution converts a solution's metadata to a provider.SolutionMeta.

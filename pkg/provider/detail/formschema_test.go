@@ -92,6 +92,68 @@ func TestBuildProviderFormSchema(t *testing.T) {
 		assert.Equal(t, "scafctl run provider static", ds.Form.CommandPrefix)
 	})
 
+	t.Run("does not pin optional operation ahead of required fields when no Operations declared", func(t *testing.T) {
+		t.Parallel()
+		desc := &provider.Descriptor{
+			Name:        "http",
+			DisplayName: "HTTP",
+			Description: "HTTP client",
+			Version:     semver.MustParse("1.0.0"),
+			Schema: &jsonschema.Schema{
+				Type:     "object",
+				Required: []string{"url"},
+				Properties: map[string]*jsonschema.Schema{
+					"operation": {Type: "string", Description: "Optional state operation"},
+					"url":       {Type: "string", Description: "Target URL"},
+					"method":    {Type: "string", Description: "HTTP method"},
+					"timeout":   {Type: "integer", Description: "Request timeout"},
+				},
+			},
+		}
+
+		raw, _, err := BuildProviderFormSchema(desc, "mycli", "")
+		require.NoError(t, err)
+
+		_, ds, err := tui.ParseSchemaWithDisplay(raw)
+		require.NoError(t, err)
+		require.NotNil(t, ds.Form)
+		require.Len(t, ds.Form.Fields, 4)
+		// Required field 'url' must appear first; optional 'operation' stays sorted with other optional fields.
+		assert.Equal(t, "url", ds.Form.Fields[0].Name)
+		assert.Equal(t, "method", ds.Form.Fields[1].Name)
+		assert.Equal(t, "operation", ds.Form.Fields[2].Name)
+		assert.Equal(t, "timeout", ds.Form.Fields[3].Name)
+	})
+
+	t.Run("pins required operation first even when Operations slice is empty", func(t *testing.T) {
+		t.Parallel()
+		desc := &provider.Descriptor{
+			Name:        "custom-op",
+			Description: "Provider with required operation",
+			Version:     semver.MustParse("1.0.0"),
+			Schema: &jsonschema.Schema{
+				Type:     "object",
+				Required: []string{"operation", "target"},
+				Properties: map[string]*jsonschema.Schema{
+					"operation": {Type: "string"},
+					"target":    {Type: "string"},
+					"alpha":     {Type: "string"},
+				},
+			},
+		}
+
+		raw, _, err := BuildProviderFormSchema(desc, "mycli", "")
+		require.NoError(t, err)
+
+		_, ds, err := tui.ParseSchemaWithDisplay(raw)
+		require.NoError(t, err)
+		require.NotNil(t, ds.Form)
+		require.Len(t, ds.Form.Fields, 3)
+		assert.Equal(t, "operation", ds.Form.Fields[0].Name)
+		assert.Equal(t, "target", ds.Form.Fields[1].Name)
+		assert.Equal(t, "alpha", ds.Form.Fields[2].Name)
+	})
+
 	t.Run("marks SensitiveFields as writeOnly password and preserves 64-bit integer defaults", func(t *testing.T) {
 		t.Parallel()
 		desc := &provider.Descriptor{

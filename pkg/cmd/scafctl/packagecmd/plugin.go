@@ -44,7 +44,7 @@ type PluginPackageResult struct {
 
 var pluginPackageColumnHints = map[string]tui.ColumnHint{
 	"platform": {MaxWidth: 24, Priority: 10},
-	"size":     {MaxWidth: 16, Priority: 9, Flex: true},
+	"size":     {MaxWidth: 16, Priority: 9},
 }
 
 // PluginOptions holds options for the package plugin command.

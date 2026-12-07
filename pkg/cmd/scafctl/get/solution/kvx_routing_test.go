@@ -82,4 +82,26 @@ spec:
 		assert.Equal(t, "0", strings.TrimSpace(out.String()))
 		assert.NotContains(t, errOut.String(), "No solutions found")
 	})
+
+	t.Run("collapseDisplayDescriptions flattens multiline descriptions without mutating source items", func(t *testing.T) {
+		orig := []catalogItem{
+			{
+				Name:        "multi-line-sol",
+				Version:     "1.0.0",
+				Catalog:     "local",
+				Description: "First line of summary.\nSecond line with\r\n  extra spacing.",
+			},
+			{
+				Name:        "single-line-sol",
+				Version:     "1.0.0",
+				Catalog:     "local",
+				Description: "Single line description",
+			},
+		}
+		collapsed := collapseDisplayDescriptions(orig)
+		require.Len(t, collapsed, 2)
+		assert.Equal(t, "First line of summary. Second line with extra spacing.", collapsed[0].Description)
+		assert.Equal(t, "Single line description", collapsed[1].Description)
+		assert.Contains(t, orig[0].Description, "\n", "source slice must remain untouched for structured json/yaml output")
+	})
 }

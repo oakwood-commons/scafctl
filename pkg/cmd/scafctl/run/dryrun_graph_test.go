@@ -6,6 +6,7 @@ package run
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -158,19 +159,24 @@ func TestDryRunGraphSchema_SnapshotAndWindowSizeResize(t *testing.T) {
 	assert.Contains(t, narrowSnap, "ci")
 
 	var sawResize atomic.Bool
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
 	err = kvx.View(report,
 		kvx.WithInteractive(true),
 		kvx.WithNoColor(true),
 		kvx.WithDimensions(120, 28),
 		kvx.WithDisplaySchemaJSON(dryrunGraphSchemaJSON),
-		kvx.WithStartKeys([]string{"q"}),
 		kvx.WithProgramOptions(
 			tea.WithoutRenderer(),
-			tea.WithInput(bytes.NewReader(nil)),
+			tea.WithInput(pr),
 			tea.WithWindowSize(120, 28),
 			tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
-				if _, ok := msg.(tea.WindowSizeMsg); ok {
-					sawResize.Store(true)
+				if _, ok := msg.(tea.WindowSizeMsg); ok && sawResize.CompareAndSwap(false, true) {
+					go func() {
+						_, _ = pw.Write([]byte("q"))
+						_ = pw.Close()
+					}()
 				}
 				return msg
 			}),

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/auth/diagnose"
@@ -233,13 +234,12 @@ func TestAuthStatus_DetailCardAt80And120ColumnsAndResizeSnapshots(t *testing.T) 
 		{"handler": "ghcr.io", "user": "octocat", "profile": "default"},
 	}
 
-	doc, fitsWide := buildAuthStatusDetailDocument(handlers, catalogs, registries, true, false, 120)
-	assert.True(t, fitsWide)
+	doc := buildAuthStatusDetailDocument(handlers, catalogs, registries, true, false, 120)
 	assert.Contains(t, doc["summary"], "1/3 authenticated", "expired sessions must not be counted as authenticated")
 
 	for _, width := range []int{80, 120} {
 		var out bytes.Buffer
-		widthDoc, _ := buildAuthStatusDetailDocument(handlers, catalogs, registries, true, false, width)
+		widthDoc := buildAuthStatusDetailDocument(handlers, catalogs, registries, true, false, width)
 		require.NoError(t, kvx.View(widthDoc,
 			kvx.WithIO(strings.NewReader(""), &out),
 			kvx.WithNoColor(true),
@@ -279,8 +279,7 @@ func TestAuthStatus_DetailCardAt80And120ColumnsAndResizeSnapshots(t *testing.T) 
 		},
 	}
 	var narrowOut bytes.Buffer
-	narrowDoc, fitsNarrow := buildAuthStatusDetailDocument(longHandlers, nil, nil, false, false, 80)
-	assert.True(t, fitsNarrow)
+	narrowDoc := buildAuthStatusDetailDocument(longHandlers, nil, nil, false, false, 80)
 	require.NoError(t, kvx.View(narrowDoc,
 		kvx.WithIO(strings.NewReader(""), &narrowOut),
 		kvx.WithNoColor(true),
@@ -294,10 +293,73 @@ func TestAuthStatus_DetailCardAt80And120ColumnsAndResizeSnapshots(t *testing.T) 
 	assert.Contains(t, narrowStr, "not authenticated")
 	assert.Contains(t, narrowStr, "authenticated")
 
-	// Repeated handler sessions (e.g. multiple openshift clusters) must never
-	// drop profile even at 80 columns; if handler + profile + status exceed
-	// card width, buildAuthStatusDetailDocument signals fitsCard=false so the
-	// command falls back to a vertical list preserving full cluster identity.
+	// Long status message (e.g. 96-char gcloud ADC re-auth message) at 80 cols
+	// stays inside the Auth Status card, wraps cleanly onto continuation lines,
+	// and never overflows 80 columns.
+	longStatusHandlers := []map[string]any{
+		{
+			"handler":       "entra",
+			"profile":       "work (active)",
+			"status":        "authenticated",
+			"authenticated": true,
+		},
+		{
+			"handler":       "gcp",
+			"profile":       "default",
+			"status":        "gcloud ADC credentials expired; run 'gcloud auth application-default login' to re-authenticate",
+			"authenticated": false,
+		},
+	}
+	longStatusDoc := buildAuthStatusDetailDocument(longStatusHandlers, nil, nil, false, false, 80)
+	cardRendered, cardErr := kvx.RenderCard(longStatusDoc, tui.TableOptions{
+		Width:       80,
+		NoColor:     true,
+		Bordered:    true,
+		Schema:      ds,
+		ColumnHints: authHandlerColumnHints(false),
+	})
+	require.NoError(t, cardErr)
+	assert.Contains(t, cardRendered, "Auth Status")
+	assert.Contains(t, cardRendered, "1/2 authenticated")
+	assert.Contains(t, cardRendered, "gcloud ADC credentials expired")
+	assert.Contains(t, cardRendered, "application-default login")
+	assert.Contains(t, cardRendered, "re-authenticate")
+	assert.NotContains(t, cardRendered, "[0]", "must stay inside detail card, not unboxed list")
+	for ln := range strings.SplitSeq(strings.TrimRight(cardRendered, "\n"), "\n") {
+		assert.LessOrEqual(t, lipgloss.Width(ln), 80, "card line overflows 80 cols: %q", ln)
+	}
+
+	// Multiline auth reasons are normalized before width measurement and wrapping
+	// so every instruction line stays visible inside the 80-col card without clipping.
+	multilineHandlers := []map[string]any{
+		{
+			"handler":       "gcp",
+			"profile":       "default",
+			"status":        "gcloud ADC token expired\nrun 'gcloud auth application-default login'\nto refresh credentials",
+			"authenticated": false,
+		},
+	}
+	multilineDoc := buildAuthStatusDetailDocument(multilineHandlers, nil, nil, false, false, 80)
+	multilineCard, multilineErr := kvx.RenderCard(multilineDoc, tui.TableOptions{
+		Width:       80,
+		NoColor:     true,
+		Bordered:    true,
+		Schema:      ds,
+		ColumnHints: authHandlerColumnHints(false),
+	})
+	require.NoError(t, multilineErr)
+	assert.Contains(t, multilineCard, "gcloud ADC token expired")
+	assert.Contains(t, multilineCard, "application-default")
+	assert.Contains(t, multilineCard, "login'")
+	assert.Contains(t, multilineCard, "to refresh credentials")
+	assert.NotContains(t, multilineCard, `\n`, "multiline reason must not render literal newline escapes")
+	for ln := range strings.SplitSeq(strings.TrimRight(multilineCard, "\n"), "\n") {
+		assert.LessOrEqual(t, lipgloss.Width(ln), 80, "multiline card line overflows 80 cols: %q", ln)
+	}
+
+	// Repeated handler sessions (e.g. multiple openshift clusters) preserve
+	// distinguishing profile columns inside the Auth Status card at 80 columns
+	// by wrapping long profiles onto continuation rows with zero overflow.
 	clusterHandlers := []map[string]any{
 		{
 			"handler":        "openshift",
@@ -320,13 +382,26 @@ func TestAuthStatus_DetailCardAt80And120ColumnsAndResizeSnapshots(t *testing.T) 
 			"_clusterScoped": true,
 		},
 	}
-	clusterDoc, fitsCluster := buildAuthStatusDetailDocument(clusterHandlers, nil, nil, false, true, 80)
-	assert.False(t, fitsCluster, "overlong cluster profiles must trigger vertical list fallback at 80 cols")
+	clusterDoc := buildAuthStatusDetailDocument(clusterHandlers, nil, nil, false, true, 80)
 	clusterRows, ok := clusterDoc["handlers"].([]map[string]any)
 	require.True(t, ok)
-	require.Len(t, clusterRows, 2)
+	require.GreaterOrEqual(t, len(clusterRows), 2)
 	assert.Contains(t, clusterRows[0], "profile", "distinguishing cluster profile must never be dropped")
-	assert.Contains(t, clusterRows[1], "profile", "distinguishing cluster profile must never be dropped")
+	clusterCard, clusterCardErr := kvx.RenderCard(clusterDoc, tui.TableOptions{
+		Width:       80,
+		NoColor:     true,
+		Bordered:    true,
+		Schema:      ds,
+		ColumnHints: authHandlerColumnHints(true),
+	})
+	require.NoError(t, clusterCardErr)
+	assert.Contains(t, clusterCard, "Auth Status")
+	assert.Contains(t, clusterCard, "1/2 authenticated")
+	assert.Contains(t, clusterCard, "authenticated")
+	assert.Contains(t, clusterCard, "expired")
+	for ln := range strings.SplitSeq(strings.TrimRight(clusterCard, "\n"), "\n") {
+		assert.LessOrEqual(t, lipgloss.Width(ln), 80, "cluster card line overflows 80 cols: %q", ln)
+	}
 
 	// Verify interactive resize snapshots across narrow, standard, and wide dimensions.
 	for _, dims := range [][2]int{{60, 20}, {80, 24}, {120, 30}} {
@@ -383,7 +458,8 @@ func TestAuthStatus_PipedCommandUsesDetectedTerminalWidth(t *testing.T) {
 	assert.Contains(t, got, "not authenticated")
 
 	// Piped CommandStatus with overlong cluster-scoped sessions under COLUMNS=80
-	// triggers the vertical list fallback and preserves full cluster labels and status.
+	// stays inside the cohesive Auth Status detail card while preserving
+	// distinguishing cluster hostnames, statuses, and 80-col width bounds.
 	clusterReg := auth.NewRegistry()
 	osMock := auth.NewMockHandler("openshift")
 	osMock.CapabilitiesValue = []auth.Capability{auth.CapInstanceHostname}
@@ -416,11 +492,33 @@ func TestAuthStatus_PipedCommandUsesDetectedTerminalWidth(t *testing.T) {
 	clusterCmd.SetArgs(nil)
 	require.NoError(t, clusterCmd.Execute())
 
-	listStr := clusterOut.String()
-	assert.Contains(t, listStr, "api.prod-us-east-1-cluster.internal.example.com (active)")
-	assert.Contains(t, listStr, "api.staging-eu-west-1-cluster.internal.example.com")
-	assert.Contains(t, listStr, "authenticated")
-	assert.Contains(t, listStr, "expired")
-	assert.NotContains(t, listStr, "---", "overlong cluster fallback must render vertical list, not a table")
-	assert.NotContains(t, listStr, `[{"handler":`, "overlong cluster fallback must not dump nested rows as a JSON array")
+	cardStr := clusterOut.String()
+	assert.Contains(t, cardStr, "Auth Status")
+	assert.Contains(t, cardStr, "1/2 authenticated")
+	assert.Contains(t, cardStr, "api.prod-us-east-1-cluster.internal.example.com")
+	assert.Contains(t, cardStr, "(active)")
+	assert.Contains(t, cardStr, "api.staging-eu-west-1-cluster.internal.example.com")
+	assert.Contains(t, cardStr, "authenticated")
+	assert.Contains(t, cardStr, "expired")
+	assert.NotContains(t, cardStr, "[0]", "must stay inside Auth Status card rather than falling back to unboxed list")
+	assert.NotContains(t, cardStr, `[{"handler":`, "card must not dump nested rows as a JSON array")
+	for ln := range strings.SplitSeq(strings.TrimRight(cardStr, "\n"), "\n") {
+		assert.LessOrEqual(t, lipgloss.Width(ln), 80, "piped card line overflows 80 cols: %q", ln)
+	}
+
+	// Under COLUMNS=120, piped CommandStatus renders at the full detected 120-col
+	// card width rather than letting RenderDetailCard default to 80 cols and clip.
+	t.Setenv("COLUMNS", "120")
+	var wideOut, wideErr bytes.Buffer
+	wideIO := terminal.NewIOStreams(nil, &wideOut, &wideErr, false)
+	wideCtx := writer.WithWriter(auth.WithRegistry(context.Background(), clusterReg), writer.New(wideIO, cliParams))
+	wideCmd := CommandStatus(cliParams, wideIO, "mycli/auth")
+	wideCmd.SetContext(wideCtx)
+	wideCmd.SetArgs(nil)
+	require.NoError(t, wideCmd.Execute())
+
+	wideStr := wideOut.String()
+	assert.Contains(t, wideStr, "api.prod-us-east-1-cluster.internal.example.com (active)")
+	assert.Contains(t, wideStr, "api.staging-eu-west-1-cluster.internal.example.com")
+	assert.NotContains(t, wideStr, "...", "120-col piped card must not clip columns to an 80-col default")
 }

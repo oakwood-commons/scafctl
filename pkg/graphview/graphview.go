@@ -522,10 +522,15 @@ func FromDryRunReport(report *dryrun.Report) *View {
 		if section == "finally" {
 			subParts = append(subParts, "finally")
 		}
+		status := NormalizeStatus(act.FingerprintStatus)
+		if act.WhenSkipped {
+			status = "skipped"
+			subParts = append(subParts, "skipped")
+		}
 		if act.Provider != "" {
 			subParts = append(subParts, act.Provider)
 		}
-		if act.FingerprintStatus != "" {
+		if !act.WhenSkipped && act.FingerprintStatus != "" {
 			subParts = append(subParts, act.FingerprintStatus)
 		}
 
@@ -549,7 +554,7 @@ func FromDryRunReport(report *dryrun.Report) *View {
 			Kind:             kind,
 			Phase:            phase,
 			DependsOn:        sortedCopy(act.Dependencies),
-			Status:           NormalizeStatus(act.FingerprintStatus),
+			Status:           status,
 			Subtitle:         strings.Join(subParts, " · "),
 			WouldDo:          act.WhatIf,
 			Provider:         act.Provider,
@@ -563,12 +568,22 @@ func FromDryRunReport(report *dryrun.Report) *View {
 
 	sortNodes(nodes)
 	view.Nodes = nodes
+	totalPhases := report.TotalPhases
+	if len(nodes) > 0 {
+		phaseSet := make(map[int]struct{}, len(nodes))
+		for _, n := range nodes {
+			phaseSet[n.Phase] = struct{}{}
+		}
+		if len(phaseSet) > totalPhases {
+			totalPhases = len(phaseSet)
+		}
+	}
 	view.Summary = map[string]any{
 		"solution":     report.Solution,
 		"version":      report.Version,
 		"dryRun":       report.DryRun,
 		"totalActions": report.TotalActions,
-		"totalPhases":  report.TotalPhases,
+		"totalPhases":  totalPhases,
 	}
 	return view
 }
