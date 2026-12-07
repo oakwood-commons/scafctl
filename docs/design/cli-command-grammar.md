@@ -7,14 +7,16 @@ weight: 10
 
 ## Status
 
-Accepted (direction). Implementation is sequenced across phased PRs; see
-"Migration" below. This document is the ratified rule set that new commands must
-follow and that the seam fixes below will bring existing commands into line with.
+Implemented (ratified rule set). New and modified CLI commands must follow these
+rules, which are summarized in `.github/skills/cli-authoring/SKILL.md` and
+enforced automatically by `pkg/cmd/scafctl/root_contract_test.go` and
+`pkg/cmd/scafctl/root_shorthand_test.go`.
 
-Tracks issue #649. Builds on the information-command taxonomy
-(`docs/design/information-command-taxonomy.md`), which introduced
-`get`/`explain`/`inspect`; this document supersedes the `inspect` verb by
-folding instance detail into `get` (Rule 3).
+Tracks issue #649 and the follow-up CLI standardization wave. Builds on the
+information-command taxonomy (`docs/design/information-command-taxonomy.md`),
+which introduced `get`/`explain`/`inspect`; this document supersedes the
+`inspect` verb by folding instance detail into `get` (Rule 3) and folds
+standalone `lint` into `validate` (Rule 2).
 
 ## Problem
 
@@ -100,9 +102,10 @@ operate within. This single distinction chooses the lane:
 artifacts, single instances, and share the same verbs -- so they are **objects,
 verb-first**, and the top-level `solution`/`bundle`/`snapshot` groups are retired.
 `catalog`, `config`, `auth`, `kube`, `cache`, `secrets`, `state`, `plugins`,
-`mcp`, `eval`, and `vendor` all pass the subsystem tests -- standing surfaces with
-bespoke verbs -- so they stay **noun-first**. You would never say "diff catalog"
-or "login auth"; you *use* those subsystems, you do not act *on* them.
+`mcp`, `eval`, `lock`, `refactor`, `credential-helper`, and `git-credential` all
+pass the subsystem tests -- standing surfaces with bespoke verbs -- so they stay
+**noun-first**. You would never say "diff catalog" or "login auth"; you *use*
+those subsystems, you do not act *on* them.
 
 ### Lane 1 -- Operation verbs on objects: `<verb> <object> [name] [flags]`
 
@@ -116,12 +119,13 @@ learn the verb once, apply it to any object.
   `action`, `schema`, `plugin`, ... A new object type slots straight in
   (`diff <newthing>`, `validate <newthing>`).
 - **Single-target verbs** default to the solution -- the way `go test`,
-  `cargo build`, and `git commit` work. These are `render`, `validate`, `lint`,
-  and `test`: `scafctl render` renders the solution, `scafctl validate`
-  validates it, `scafctl test` tests it, and `scafctl lint` lints it. A
-  positional names a specific target; `-f` always points at a file. A
-  single-target verb may host closely-related sub-verbs (`test list`,
-  `lint rules`, `validate schema`), git-stash-style.
+  `cargo build`, and `git commit` work. These are `render`, `validate`, and
+  `test`: `scafctl render` renders the solution, `scafctl validate` validates
+  it, and `scafctl test` tests it. A positional names a specific target; `-f`
+  always points at a file. A single-target verb may host closely-related
+  sub-verbs (`test list`, `validate rules`, `validate schema`), git-stash-style.
+  (`lint` is retained only as a hidden deprecated compatibility shim forwarding
+  to `validate`.)
 - **Multi-noun verbs** span several objects, so the object is **explicit** and a
   bare invocation shows help (it lists the objects): `scafctl run` shows help;
   `scafctl run solution` runs a solution; `scafctl diff snapshot <a> <b>` diffs
@@ -143,18 +147,30 @@ Subsystems -- bounded management contexts with no single primary action -- are
 noun-first. The subsystem is a group; its children are verbs.
 
 - Subsystems: `config`, `auth`, `catalog`, `secrets`, `state`, `plugins`,
-  `cache`, `mcp`, `kube`, `eval`, `vendor`, `credential-helper`.
+  `cache`, `mcp`, `kube`, `eval`, `lock` (`vendor` retained as a hidden
+  deprecated shim), `refactor`, `credential-helper`, `git-credential`.
 - Children are verbs: `list`, `get`, `set`, `delete`, `login`, `push`, `pull`,
-  `install`, `update`, `prune`, ...
-- A bare subsystem shows help (it has no default action).
+  `install`, `update`, `prune`, `rename`, ...
+- A bare subsystem shows help via `cmdutil.MakeHelpOnlyGroup` (it has no default
+  action, and unknown subcommands fail non-zero).
+- **Root-only protocol requirement:** `credential-helper` and `git-credential`
+  must remain direct children of `Root()` (never nested under another group).
+  For standalone root binaries (`Use == "" || Use == BinaryName`), `Root()`
+  rewrites `docker-credential-<bin>` / `git-credential-<bin>` `argv[0]` aliases
+  directly to those top-level commands. When `Root()` is mounted as a
+  subcommand (`Use != BinaryName`), `Root()` skips `argv[0]` alias rewriting;
+  `credential-helper install` creates a forwarding shim script for
+  Docker/Podman and `git-credential install` writes `<bin> <prefix>
+  git-credential` into `~/.gitconfig` using `CommandPrefix`.
 
 ### Lane 3 -- Meta / self commands: `<verb> [flags]` (flat, top-level)
 
 Commands that operate on *the tool itself or the user's environment* -- not on an
 object (Lane 1), not on a subsystem (Lane 2) -- are flat top-level verbs.
 
-- Verbs: `version`, `update` (self-update), `doctor` (alias `diagnose`, environment diagnostics), `completion`, `options`, and future
-  diagnostics such as `env` / `status`.
+- Verbs: `version`, `update` (alias `upgrade`), `doctor` (alias `diagnose`),
+  `explore`, `completion`, `options`, plus single-purpose server entrypoints
+  `serve` and `lsp`.
 - Prior art: `brew doctor`, `gh extension upgrade`, `rustup update`,
   `kubectl completion`.
 - Keep this lane small; if a command grows sub-verbs or a managed resource, it
@@ -164,64 +180,71 @@ object (Lane 1), not on a subsystem (Lane 2) -- are flat top-level verbs.
 you act on, it is Lane 1 (verb-first). If it is a subsystem you operate within, it
 is Lane 2 (noun-first). If the command targets the tool/environment itself, it is
 Lane 3. Within Lane 1, a verb with a single natural target defaults to the
-solution (`lint`, `test`); a verb spanning several objects requires the object
-explicitly (`run`, `get`, `diff`, ...).
+solution (`render`, `validate`, `test`); a verb spanning several objects requires
+the object explicitly (`run`, `get`, `diff`, ...).
 
 ### Rules that apply across lanes
 
 1. **Verbs act; be natural and discoverable.** Prefer what a developer would
    naturally type (`scafctl test`, not `scafctl test run`). When the exact
    command is not obvious, it must be discoverable by walking the help tree.
-2. **One gate verb: `validate`. `lint` is its advisory subset. There is no
-   `verify`.** "validate", "verify", and "lint" are near-synonyms in plain
-   English; shipping all three would force users to guess which one gates their
-   CI. So the checking surface is deliberately minimal, organized by *when in the
-   lifecycle* a check happens, not by synonym:
-   - **`lint <object>`** answers "am I *authoring this well*?" -- style, smells,
-     deprecated fields, best-practice **warnings**. Advisory, fast, for the inner
-     authoring loop. Standalone and optional; you never *need* to run it
-     separately.
-   - **`validate <object>`** is **the** gate: "is this *good*?" It is pass/fail,
-     and it **runs lint internally** (lint findings surface as warnings; errors
-     fail). Each object defines what "good" means for it -- `validate solution`
-     (parses, schema-conforms, refs resolve), `validate schema` (data vs schema).
-     This is the single command a user or CI runs to know their source is sound.
+2. **One gate verb: `validate` (absorbing `lint`; there is no `verify`).**
+   "validate", "verify", and "lint" are near-synonyms in plain English; shipping
+   all three forces users to guess which one gates their CI. So the checking
+   surface is unified under `validate`:
+   - **`validate [solution]` / `validate solution`** is **the** pass/fail gate:
+     it loads solutions, validates JSON Schema conformance, expressions,
+     templates, dependencies, provider inputs, and authoring rules (`--strict`
+     makes warnings fatal and requires official providers to be declared;
+     `--fix` / `--fix-dry-run --diff` apply or preview auto-fixes).
+   - **`validate rules [name]`** lists all validation rules (0 args) or explains
+     a single rule in detail (1 positional arg).
+   - **`validate resolver`** executes resolvers and checks solution structure;
+     **`validate schema`** validates arbitrary JSON/YAML data against a JSON
+     Schema.
+   - **`lint` is a hidden deprecated shim:** `lint`, `lint solution`,
+     `lint rules`, `lint rule`, and `lint explain` forward to `validate` while
+     emitting a deprecation notice on `stderr`.
    - **Built-artifact completeness is not a verb.** Checking that a *built bundle*
      is complete (all files, globs, plugins present) rides on the two lifecycle
      transitions where it matters, automatically:
      - **Producer side -- `package`:** building an artifact completeness-checks
        its output; the build **fails** if the bundle is incomplete.
-     - **Consumer side -- `install` / `pull`:** acquiring a bundle
-       completeness-checks it before caching/running and **refuses or warns** on a
-       broken artifact -- the way `npm install`, `apt`, and `docker pull` verify
-       what they fetch. The consumer never runs a separate check verb.
-     A `--strict` flag on `package` / `install` exposes deep checks for CI.
+     - **Consumer side -- `catalog pull`:** after pulling a solution into the
+       local catalog, `catalog pull` verifies bundle completeness (warning by
+       default, failing with `--strict`, or skippable with `--no-verify`) -- the
+       way `npm`, `apt`, and `docker pull` check what they fetch without a
+       separate check verb. `plugins install` verifies cached plugin artifacts
+       separately rather than running solution bundle completeness checks.
+     A `--strict` flag on `catalog pull` makes incomplete pulled solution
+     bundles fail (useful in CI).
    - **Why this is enough.** To know an object is good, a user runs **one**
      command at the stage they are at: `validate` on source; nothing extra on a
      bundle (it is checked when produced and when acquired). A typical CI gate is
      two lines that both do real work -- `validate solution` then
      `package solution` -- with no dedicated "checking" commands to learn.
-   - **Help-text contract:** `validate` Short must read as the gate (e.g.
-     `Check a definition is correct and ready (runs lint; fails on errors)`);
-     `lint` Short must state it is the advisory subset (e.g.
-     `Report authoring warnings (a subset of 'validate'; advisory, non-fatal)`).
-     This is enforced by review so users never read this file to pick a verb.
 3. **Two information verbs, not three: `get` (data) and `explain` (schema); no
    `inspect`.** "get", "inspect", and "describe" all read as "show me the thing,"
    so scafctl keeps only the two that answer genuinely different questions:
    - **`get <object>`** returns *instances* -- at any depth. `get solution` lists
      many; `get solution my-app` shows that one; `get solution my-app -o yaml`
-     (or `--detail`) shows it in full. "List vs. detail" is a *depth* axis
-     expressed by the positional arg and output flags, not a separate verb -- the
-     way `kubectl get pods` / `kubectl get pod x -o yaml` and `gh pr list` /
-     `gh pr view` already work.
+     (or `--usage`) shows it in full or as consumer usage. "List vs. detail" is
+     a *depth* axis expressed by the positional arg and output flags, not a
+     separate verb -- the way `kubectl get pods` / `kubectl get pod x -o yaml`
+     and `gh pr list` / `gh pr view` already work.
+   - **Positional key-value lookup (`0` args = list/all, `1` arg = detail/key):**
+     Key-value and rule inspection commands follow the same positional shape
+     (`config get [key]`, `state get [key]`, `validate rules [name]`), never
+     requiring a flag-only `--key`. The sole security exception is `secrets`:
+     `secrets list` lists names/metadata without decrypting, while `secrets get
+     <name>` requires an explicit positional `<name>` so bare invocation never
+     dumps secret values.
    - **`explain <kind>`** documents the *schema/type* of a kind (its fields and
      docs), independent of any instance (kubectl `explain`). This is a different
      question -- definition, not data.
-   - There is no `inspect`/`describe` verb: it would duplicate `get`'s job on a
-     depth axis `get` already covers. If a "resolved/computed" view is needed
-     (effective config, resolved resolvers), it is a **flag on `get`**
-     (`get solution --resolved`), not a new verb.
+   - There is no top-level `inspect`/`describe` verb: it would duplicate `get`'s
+     job on a depth axis `get` already covers. If a "resolved/computed" view is
+     needed, it is a **flag on `get`** or `render`, not a new verb.
 4. **One term per concept.** Go templates are `template` everywhere
    (`eval template`, `get template functions`); help text may clarify "Go
    template," but the command word is `template`. CEL is `cel`. Do not mix
@@ -243,24 +266,41 @@ explicitly (`run`, `get`, `diff`, ...).
 8. **Bare invocation never errors with a raw cobra message.** A subsystem, a
    multi-noun verb, or a single-target verb with no discoverable target shows help
    or a clear, actionable error -- not `requires at least 1 arg`.
+9. **Reserved shorthands, confirmation safety, and `stderr` stream discipline
+   (`clig.dev`).** Across the entire command tree (enforced by
+   `pkg/cmd/scafctl/root_contract_test.go` and `root_shorthand_test.go`):
+   - `-f` (`--file`), `-o` (`--output` format selector), `-i` (`--interactive`),
+     `-e` (`--expression`), `-w` (`--where`), `-c` (`--catalog`), `-k`
+     (`--kind`), and `-y` (`--yes`) are globally reserved. File destinations use
+     long-only `--output-file`; safety-lock/overwrite overrides use long-only
+     `--force` / `--force-refresh`.
+   - Destructive commands confirm via `input.Confirm` on `stderr` and skip
+     prompts only on `-y`/`--yes`. `--quiet` (`-q`) never implies `--yes`;
+     non-TTY, `--no-input`, `CI`, `TERM=dumb`, and structured `-o` fail fast
+     with a `--yes (-y)` hint.
+   - Primary data writes to `stdout`; warnings, errors, `Hint:` sublines,
+     prompts, progress indicators, and empty-state notices write to `stderr`.
+   - Commands registering `--output` embed `flags.KvxOutputFlags` (outside the
+     locked legacy allowlist in `root_contract_test.go`).
 
 ## Seam fixes (bringing existing commands into line)
 
-| Seam | Today | Target | Rationale |
-|------|-------|--------|-----------|
+| Seam | Former Path | Current Standard | Rationale |
+|------|-------------|------------------|-----------|
 | artifact straddle -- diff | `solution diff` / `bundle diff` / `snapshot diff` (three spellings) | `diff solution` / `diff bundle` / `diff snapshot` | `diff` is one polymorphic operation verb; retires the top-level `solution`/`bundle`/`snapshot` groups. |
-| artifact straddle -- detail | `snapshot show <f>` | `get snapshot <f>` (with `-o`/`--detail`) | Snapshot is an object; showing its detail is `get` at depth, not a separate verb (Rule 3). |
-| artifact straddle -- completeness | `bundle verify <ref>` (standalone check-verb) | folded into `package` (producer) and `install`/`pull` (consumer); `verify` retired | Completeness is a guarantee of building/acquiring an artifact, not a verb users invoke; kills the `validate`/`verify` synonym clash (Rule 2). |
+| artifact straddle -- detail | `snapshot show <f>` | `get snapshot <f>` (with `-o`) | Snapshot is an object; showing its detail is `get` at depth, not a separate verb (Rule 3). |
+| artifact straddle -- completeness | `bundle verify <ref>` (standalone check-verb) | folded into `package` (producer) and `catalog pull` (consumer solution verification, `--strict` / `--no-verify`); `verify` retired | Completeness is a guarantee of building/acquiring a solution bundle, not a verb users invoke; kills the `validate`/`verify` synonym clash (Rule 2). |
 | artifact straddle -- extract | `bundle extract <ref>` | `extract bundle <ref>` | Extraction as a polymorphic verb, ready for `extract <other object>`. |
-| snapshot creation | `snapshot save` | `render solution --snapshot [file]` | Creating a snapshot is a *render output*, not an action on an existing snapshot; render already executes-and-captures. |
-| lint ergonomics | `lint [name]` + `lint rules` + `lint explain <rule>` | `lint [solution]` (acts) + `lint rules` (list) + `lint rule <name>` (detail) | `lint` acts by default; rule-metadata stay as sub-verbs; de-hyphenate `explain <rule>` -> `rule <name>`. |
-| test ergonomics | `test [ref]` + `test functional/init/list` | `test [solution]` (acts, runs functional) + `test list` + `test init` | `test` acts by default like `go test`; `functional` folds into the default (aliased). |
-| `auth handlers` dual-mode | `auth handlers [name]` (lists) + install/remove | `get auth-handler [name]` (canonical, `auth handlers [name]` alias); lifecycle unified under `plugins install` / `plugins remove` | Inspection belongs under `get`; plugin binary cache lifecycle belongs under `plugins` (Rule 3, Rule 5). |
-| `serve` + openapi | `serve` + `serve openapi` | `serve` (leaf, starts server); export moves to `get openapi` | Exporting the spec is a `get` of an artifact, not a sub-mode of the server. |
-| terminology | `eval template` vs `get go-template-functions` | `eval template` + `get template functions` | One term (`template`) per concept (Rule 4); de-hyphenate (Rule 7). |
-| hyphenated `get cel-functions` | verb + hyphenated token | `get cel functions` (nested) | Rule 7. |
+| snapshot creation | `snapshot save` | `render solution --snapshot --snapshot-file <f>` | Creating a snapshot is a *render output*, not an action on an existing snapshot; render already executes-and-captures. |
+| validation & lint unification | `lint [name]` + `lint rules` + `lint explain <rule>` | `validate [solution]` + `validate rules [name]` (`lint` retained as hidden deprecated shim) | One pass/fail gate verb; rule list and detail collapse into `validate rules [name]` (Rule 2, Rule 3). |
+| lockfile & vendoring | `vendor update` | `lock update` (`vendor` retained as hidden deprecated shim) | Names the artifact being managed (`solution.lock`). |
+| test ergonomics | `test [ref]` + `test functional/init/list` | `test [solution]` (acts, runs functional) + `test list` + `test init` | `test` acts by default like `go test`; `functional` folds into the default. |
+| `auth handlers` dual-mode | `auth handlers [name]` (lists) + install/remove | `get auth-handler [name]` (`auth handlers` hidden deprecated shim); lifecycle unified under `plugins install` / `plugins remove` | Inspection belongs under `get`; plugin binary cache lifecycle belongs under `plugins` (Rule 3, Rule 5). |
+| `serve` + openapi | `serve` + `serve openapi` | `serve` (starts server); export moves to `get openapi` (`serve openapi` hidden deprecated shim) | Exporting the spec is a `get` of an artifact, not a sub-mode of the server. |
+| terminology | `eval template` vs `get go-template-functions` | `eval template` + `get template function` (plural alias `functions`) | One term (`template`) per concept (Rule 4); de-hyphenate (Rule 7). |
+| hyphenated `get cel-functions` | verb + hyphenated token | `get cel function` (nested; plural alias `functions`) | Rule 7. |
 | `run provider` no-args | `requires at least 1 arg` | Show help (or a clear error) | Rule 8. |
-| New: schema/data validation | (does not exist) | `validate schema --schema <s> --data <d>` | The concrete driver for #649; lands in the operation-verb lane. |
+| schema/data validation | (did not exist) | `validate schema --schema <s> --data <d>` | The concrete driver for #649; lands in the operation-verb lane. |
 
 Note the two "validate" surfaces are reconciled by the lanes: `validate <object>`
 (solution/resolver/schema) is the operation-verb form; `eval validate` (CEL/
@@ -274,16 +314,16 @@ via the object-vs-subsystem test. Illustrative, not a commitment to build.
 
 | Anticipated capability | Lane / form | Prior art |
 |------------------------|-------------|-----------|
-| Self-update (#239) | Lane 3: `update` (alias `upgrade`) | `brew upgrade`, `rustup update` |
-| Setup diagnostics | Lane 3: `doctor` (alias `diagnose`) / `env` | `brew doctor`, `npm doctor` |
-| Inspect a provider (#319) | Lane 1: `get provider <name>` (with `--detail`) | `kubectl get -o yaml` |
+| Self-update (implemented) | Lane 3: `update` (alias `upgrade`) | `brew upgrade`, `rustup update` |
+| Setup diagnostics (implemented) | Lane 3: `doctor` (alias `diagnose`) | `brew doctor`, `npm doctor` |
+| Inspect a provider (implemented) | Lane 1: `get provider <name>` | `kubectl get -o yaml` |
 | Drift / replay (#242) | Lane 1: `diff solution` (against a snapshot), `replay solution` | `terraform plan` |
 | Format a solution file | Lane 1 single-target: `fmt` (defaults to solution) | `gofmt`, `terraform fmt` |
 | Edit in `$EDITOR` | Lane 1 single-target: `edit` | `kubectl edit` |
-| Live-follow output | Flag, not a verb: `-w`/`--watch` on operation verbs | `kubectl get -w` |
-| Plugins search (#535) | Lane 2: `plugins search` | `brew search` |
+| Live-follow output | Flag, not a verb: long-only `--watch` on operation verbs (`-w` is reserved for `--where`) | `kubectl get --watch` |
+| Plugins search (implemented) | Lane 2: `plugins search` | `brew search` |
 | MCP inspector (#419) | Lane 2: `mcp tools` / `mcp call` / `mcp ping` | -- |
-| Schema/UI generation (#243) | Lane 1: `get schema` | -- |
+| Schema/UI generation (implemented) | Lane 1: `get schema` | -- |
 
 **Open question -- `pipeline` (#60):** catalog-regression testing does not fit
 cleanly. Options: a `test` sub-verb (`test catalog`), a Lane 2 subsystem
@@ -300,41 +340,36 @@ feature is designed.
   pick the verb (Lane 1) or subsystem+verb (Lane 2).
 - The top-level `solution`, `bundle`, and `snapshot` groups are retired; their
   operations become polymorphic verbs (`diff`/`get`/`extract <object>`), and
-  bundle completeness folds into `package`/`install` (`verify` retired). This
-  resolves the #648 placement question.
+  solution bundle completeness folds into `package` / `catalog pull` (`verify`
+  retired). This resolves the #648 placement question.
 - Operation verbs are natural to type and consistent across objects -- learn
   `diff` once, use it on every artifact.
 
-## Migration (phased PRs)
+## Migration Status
 
-Too large for one PR. Suggested sequence, each its own PR. This project is
-pre-production, so phases that move commands choose a hard cutover (remove the
-old path outright) over aliasing.
+All phased seam cutovers from #649 and the CLI standardization wave have landed
+on `main`:
 
-1. **Grammar doc** (this document) -- ratify the rule set. No code.
-2. **`diff <object>`** -- add the polymorphic `diff` verb; hard-remove
-   `solution diff` / `bundle diff` / `snapshot diff` (no aliases); retire those
-   top-level groups. Resolves #648.
-3. **`extract` / `get` for artifacts** -- move `bundle extract` ->
-   `extract bundle`, `snapshot show` -> `get snapshot` (detail via `-o`/
-   `--detail`); retire `inspect` (folded into `get`); hard-remove old paths
-   (no aliases).
-4. **Retire `verify`; fold completeness into `package` + `install`** -- remove the
-   standalone `bundle verify`; make `package` fail on an incomplete build and
-   `install`/`pull` refuse/warn on a broken bundle (`--strict` for deep checks).
-5. **`validate` as the single gate** -- implement `validate schema` (the driver);
-   make `validate` run `lint` internally; align help text per Rule 2.
-6. **Tidy `lint`** -- `lint [solution]` acts; `lint explain <rule>` ->
-   `lint rule <name>`; keep `lint rules`; apply the ambiguity rule. Alias.
-7. **Tidy `test`** -- `test [solution]` acts (functional); fold `test functional`
-   into the default; keep `test list`/`test init`. De-dual-mode `auth handlers`;
-   move `serve openapi` -> `get openapi`.
-8. **Terminology + de-hyphenate** -- `template` everywhere;
-   `get cel functions` / `get template functions` (nested). Alias old paths.
-9. **Snapshot creation** -- `snapshot save` -> `render solution --snapshot`.
-10. **No-args UX sweep** -- every bare command shows help or acts on its default
-    target; fix `run provider` and audit the rest.
-
-Each PR updates `docs/design/cli.md`, integration tests, and MCP tool
-descriptions that reference the moved paths, and notes the breaking change and
-alias in its title/body.
+1. **Grammar doc** (this document) -- ratified rule set.
+2. **`diff <object>`** -- polymorphic `diff solution|bundle|snapshot`; top-level
+   `solution`/`bundle`/`snapshot` groups retired.
+3. **`extract` / `get` for artifacts** -- `extract bundle` and `get snapshot`;
+   top-level `inspect` retired.
+4. **Retire `verify`** -- solution bundle completeness folded into `package`
+   and `catalog pull` (`--strict` / `--no-verify`).
+5. **`validate` as the single gate** -- `validate` (`solution`, `resolver`,
+   `schema`, `rules`) absorbed `lint` (`lint` retained as a hidden deprecated
+   shim).
+6. **`lock update`** -- replaced `vendor update` (`vendor` retained as a hidden
+   deprecated shim).
+7. **`test`, `get auth-handler`, and `get openapi`** -- `test` defaults to
+   `test functional`; `get auth-handler` and `get openapi` replace `auth
+   handlers` and `serve openapi` (both retained as hidden deprecated shims).
+8. **Terminology + nesting** -- `get cel function` and `get template function`
+   (with plural `functions` aliases).
+9. **Snapshot creation** -- `render solution --snapshot --snapshot-file <f>`
+   (also available via `run resolver --snapshot`).
+10. **Contract tests & skill** -- `.github/skills/cli-authoring/SKILL.md` and
+    `pkg/cmd/scafctl/root_contract_test.go` guard shorthand reservations,
+    `KvxOutputFlags` standardization, `BinaryName` embeddability, root
+    credential helpers, and clean help formatting.

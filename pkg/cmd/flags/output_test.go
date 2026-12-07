@@ -50,6 +50,68 @@ func TestAddKvxOutputFlagsToStruct(t *testing.T) {
 	assert.Equal(t, "json", flags.Output)
 	assert.True(t, flags.Interactive)
 	assert.Equal(t, "_.name", flags.Expression)
+
+	outFlag := cmd.Flags().Lookup("output")
+	require.NotNil(t, outFlag)
+	assert.Equal(t, []string{"true"}, outFlag.Annotations[KvxOutputFlagAnnotation])
+}
+
+func TestKvxOutputFlagAnnotation(t *testing.T) {
+	tests := []struct {
+		name     string
+		register func(cmd *cobra.Command)
+		wantMark bool
+	}{
+		{
+			name: "AddKvxOutputFlagsToStruct marks output flag",
+			register: func(cmd *cobra.Command) {
+				AddKvxOutputFlagsToStruct(cmd, &KvxOutputFlags{})
+			},
+			wantMark: true,
+		},
+		{
+			name: "AddKvxOutputFlagsToStructWithDefault marks output flag",
+			register: func(cmd *cobra.Command) {
+				AddKvxOutputFlagsToStructWithDefault(cmd, &KvxOutputFlags{}, "json")
+			},
+			wantMark: true,
+		},
+		{
+			name: "AddKvxOutputFormatFlagToStruct marks output flag",
+			register: func(cmd *cobra.Command) {
+				AddKvxOutputFormatFlagToStruct(cmd, &KvxOutputFlags{})
+			},
+			wantMark: true,
+		},
+		{
+			name: "AddKvxOutputFormatFlagToStructWithFormats marks output flag",
+			register: func(cmd *cobra.Command) {
+				AddKvxOutputFormatFlagToStructWithFormats(cmd, &KvxOutputFlags{}, []string{"auto", "json"})
+			},
+			wantMark: true,
+		},
+		{
+			name: "raw --output flag does not carry annotation",
+			register: func(cmd *cobra.Command) {
+				cmd.Flags().StringP("output", "o", "auto", "Output format: auto, json")
+			},
+			wantMark: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := &cobra.Command{Use: "test"}
+			tt.register(cmd)
+			f := cmd.Flags().Lookup("output")
+			require.NotNil(t, f)
+			if tt.wantMark {
+				assert.Equal(t, []string{"true"}, f.Annotations[KvxOutputFlagAnnotation])
+			} else {
+				assert.Empty(t, f.Annotations[KvxOutputFlagAnnotation])
+			}
+		})
+	}
 }
 
 func TestAddKvxOutputFlagsToStructWithDefault(t *testing.T) {

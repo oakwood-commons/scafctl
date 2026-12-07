@@ -35,21 +35,22 @@ scafctl <verb> <kind> [name[@version]] [key=value...] [flags]
 | `package solution/plugin` | Implemented | Packages solutions or multi-platform plugins into the local OCI catalog (`build` alias retained) |
 | `extract bundle` | Implemented | Lists or extracts files from a bundled solution artifact (`--list-only`, `--output-dir`, `--resolver`, `--action`) |
 | `lock update` | Implemented | Re-resolves and updates `solution.lock` and vendored catalog dependencies (`vendor` hidden alias retained) |
-| `catalog *` | Implemented | `list`, `inspect`, `push`, `pull`, `delete`, `prune`, `save`, `load`, `tags`, `login`, `logout`, `remote` (`add`, `remove`, `default`, `list`), `attach`, `index` |
+| `catalog *` | Implemented | `list`, `search`, `inspect`, `push`, `pull`, `delete`, `prune`, `save`, `load`, `tags`, `login`, `logout`, `remote` (`add`, `remove`, `default`, `list`), `attach`, `index` |
 | `config *` | Implemented | `init`, `view`, `get [key]`, `set`, `unset`, `paths`, `schema`, `validate`, `reset` |
-| `secrets *` | Implemented | `list`, `get`, `set`, `delete`, `exists`, `export`, `import`, `rotate` |
+| `secrets *` | Implemented | `list`, `get <name>`, `set`, `delete`, `exists`, `export`, `import`, `rotate` |
 | `state *` | Implemented | `list`, `show` (alias `view`), `get [key]`, `set <key> <value>`, `delete <key>`, `clear`, `fingerprints` |
 | `auth *` | Implemented | `login`, `logout`, `status`, `token` (`get`, `list`, `purge`), `profile`, `switch`, `alias`, `oauth2`, `diagnose`, `migrate` |
 | `kube *` | Implemented | `login`, `logout`, `list`, `status` |
 | `cache *` | Implemented | `info`, `clear` (aliases `clean`, `rm`) |
-| `credential-helper *` | Implemented | `install`, `uninstall`, `get`, `store`, `erase`, `list` |
-| `plugins *` | Implemented | `install`, `list`, `update`, `prune` |
+| `credential-helper *` | Implemented | Root-only Docker/Podman credential helper protocol: `install`, `uninstall`, `get`, `store`, `erase`, `list` |
+| `git-credential *` | Implemented | Root-only Git HTTPS credential helper protocol: `install`, `uninstall`, `get`, `store`, `erase` |
+| `plugins *` | Implemented | `install`, `list`, `remove`, `search`, `update`, `prune` |
 | `mcp *` | Implemented | `init`, `serve`, `list` |
-| `serve` | Implemented | Starts the REST API server (`get openapi` exports the OpenAPI specification) |
+| `serve` | Implemented | Starts the REST API server (`get openapi` exports the OpenAPI specification; `serve openapi` retained as hidden deprecated shim) |
 | `lsp` / `lsp document-selectors` | Implemented | Runs the Language Server Protocol server over stdio and prints editor file-selector globs |
+| `explore` | Implemented | Interactively explores CLI commands and builds invocations |
 | `eval cel/template/validate/refs` | Implemented | Evaluates, validates syntax, or extracts resolver references from CEL expressions and Go templates |
-| `validate` / `validate solution/resolver/schema` | Implemented | Primary pass/fail gate: loads and lints solutions (`--strict` makes warnings fatal and requires official providers to be declared), validates resolvers, or checks JSON Schema conformance |
-| `lint` / `lint solution/rules/rule` | Implemented | Advisory authoring diagnostics, rule catalog (`lint rules`, `lint rule <id>`), and `--fix` auto-fixes |
+| `validate` / `validate solution/resolver/schema/rules` | Implemented | Primary pass/fail gate: validates solutions (`--strict`, `--fix`, `--fix-dry-run --diff`), lists/explains rules (`validate rules [name]`), validates resolvers, or checks JSON Schema conformance (`lint` retained as hidden deprecated shim) |
 | `test` / `test functional/init/list` | Implemented | Functional test execution (`test` without subcommand runs `test functional` with full flag parity) |
 | `refactor rename` | Implemented | Source-preserving rename across `resolver`, `action`, `call`, and `function` symbols |
 | `new solution` | Implemented | Scaffolds a new solution YAML from built-in templates |
@@ -252,7 +253,7 @@ scafctl render -f mysolution.yaml --effective -o yaml
 ~~~
 
 > [!NOTE]
-> The `-f`/`--file` flag is used consistently across `run`, `render`, `get`, `validate`, `lint`, `test`, `package`, and `diff` to indicate a local file path rather than a catalog lookup.
+> The `-f`/`--file` flag is used consistently across `run`, `render`, `get`, `validate`, `test`, `package`, `diff`, and `refactor` to indicate a local file path rather than a catalog lookup.
 
 ---
 
@@ -622,6 +623,7 @@ Run `scafctl options` to list all global flags inherited by every command:
 | `--quiet` | `-q` | Do not print additional informational output | Implemented |
 | `--verbose` | | Enable verbose diagnostic output across all commands | Implemented |
 | `--no-color` | | Disable colored output | Implemented |
+| `--no-input` | | Disable interactive prompts and forms (also via `<ENV_PREFIX>_NO_INPUT=1`) | Implemented |
 | `--config` | | Path to config file (default: `$XDG_CONFIG_HOME/scafctl/config.yaml` or `~/.config/scafctl/config.yaml`) | Implemented |
 | `--log-level` | | Set log level (`none`, `error`, `warn`, `info`, `debug`, `trace`, or numeric V-level; default `none`) | Implemented |
 | `--debug` | `-D` | Enable debug logging (shorthand for `--log-level debug`) | Implemented |
@@ -636,11 +638,11 @@ Run `scafctl options` to list all global flags inherited by every command:
 ### Common Per-Command Flag Conventions
 
 - **`--no-input` (global)**: Disables all interactive prompts, pickers, and forms across the entire CLI (can also be set via `<ENV_PREFIX>_NO_INPUT=1`). Interactive prompts are also automatically suppressed in CI, non-TTY streams, `--quiet`, piped stdin (`-f -` / `-r @-`), and structured output (`-o json|yaml|quiet|text|tree`).
-- **`-y` / `--yes`**: Skips destructive confirmation prompts on commands such as `auth logout --all`, `catalog logout --all`, `kube logout --all`, `secrets delete`, and `secrets rotate`.
-- **`-o` / `--output` (format) vs. `--output-file` (path)**: Across all commands, `-o` / `--output` is reserved exclusively for selecting the **data format** (`auto`, `table`, `json`, `yaml`, `quiet`, etc.) while `--output-file` (no `-o` shorthand) writes output to a **file path** instead of stdout (`render`, `render solution`, `new solution`, `catalog save`, `secrets export`, `get openapi`, `get schema`).
-- **`-f` / `--file` vs. `--force` vs. `-y` / `--yes`**: `-f` is reserved exclusively for `--file` across all commands; `-y` / `--yes` skips interactive confirmation prompts on destructive commands (`--quiet` never auto-confirms); and long-only `--force` (`--force-refresh`) is reserved strictly for overriding safety locks or overwriting existing targets.
+- **Reserved single-letter shorthands**: Across every command (enforced by `pkg/cmd/scafctl/root_contract_test.go`), `-f` is reserved for `--file`, `-o` for `--output` format selection (`auto`, `table`, `json`, `yaml`, `quiet`, etc.; file destinations use long-only `--output-file`), `-i` for `--interactive`, `-e` for `--expression`, `-w` for `--where`, `-c` for `--catalog`, `-k` for `--kind`, and `-y` for `--yes`.
+- **`-y` / `--yes` vs. long-only `--force`**: Confirmation-gated destructive commands (`auth logout --all`, `cache clear`, `catalog delete --all`, `catalog logout --all`, `config reset`, `kube logout --all`, `secrets delete`, `secrets export`, `secrets rotate`, `state clear`, `update`) prompt on `stderr` and skip prompts only with `-y` / `--yes` (`--quiet` never auto-confirms; non-TTY fails fast with a `--yes (-y)` hint). Long-only `--force` (`--force-refresh`) is reserved strictly for overriding safety locks or overwriting existing targets.
+- **`stderr` stream discipline**: Primary data writes to `stdout`; warnings, errors, `Hint:` sublines, interactive prompts, progress indicators, and empty-state notices write to `stderr`.
 - **`-i` / `--interactive` and `-e` / `-w` filtering**: `kvx`-backed commands support `-i` for interactive TUI browsing, `-e` / `--expression` for CEL projection over `_`, and `-w` / `--where` for per-item boolean filtering.
-- **`-c` / `--catalog`**: Per-command flag on `run`, `render`, `get solution`, `validate resolver`, and `catalog` commands targeting a configured catalog name or OCI registry URL.
+- **`-c` / `--catalog`**: Per-command flag on `run`, `render`, `get solution`, `validate resolver`, `plugins search`, and `catalog` commands targeting a configured catalog name or OCI registry URL.
 
 ---
 
@@ -797,10 +799,13 @@ scafctl auth profile delete entra personal
 scafctl auth token entra --scope "https://graph.microsoft.com/.default"
 scafctl auth logout entra
 
-# Wire kubectl/oc exec-credential authentication or Docker/Podman credential helpers
+# Wire kubectl/oc exec-credential authentication, Docker/Podman, or Git HTTPS credential helpers
 scafctl kube login cluster-a --handler openshift
 scafctl credential-helper install --docker
+scafctl git-credential install
 ~~~
+
+`credential-helper` and `git-credential` remain direct children of `Root()`. For standalone binaries (`Use == "" || Use == BinaryName`), `Root()` rewrites `docker-credential-<bin>` / `git-credential-<bin>` `argv[0]` aliases directly; when `Root()` is mounted as a subcommand (`Use != BinaryName`), `Root()` skips alias rewriting, `credential-helper install` writes a forwarding shim script for Docker/Podman, and `git-credential install` configures `<bin> <prefix> git-credential` in `~/.gitconfig`.
 
 **Supported auth handlers**:
 
@@ -898,7 +903,7 @@ scafctl eval refs --template '{{ ._.config.host }}:{{ ._.config.port }}'
 ~~~
 
 > [!NOTE]
-> To validate an entire solution YAML file, use `scafctl validate -f solution.yaml` (or `scafctl lint -f solution.yaml`).
+> To validate an entire solution YAML file, use `scafctl validate -f solution.yaml`.
 
 ---
 
@@ -925,7 +930,7 @@ scafctl new solution my-solution -d "Deploy service" \
 
 ## Validation Gate (`validate`) and Functional Testing (`test`)
 
-`validate` is the primary pass/fail gate for CI pipelines and pre-commit hooks. `lint` is the advisory subset that reports authoring findings and applies `--fix` rewrites.
+`validate` is the primary pass/fail gate for CI pipelines, pre-commit hooks, auto-fixes (`--fix`), and rule inspection (`validate rules [name]`). The former `lint` command hierarchy is retained only as a hidden deprecated compatibility shim forwarding to `validate`.
 
 ### Validate Solutions, Resolvers, and Schemas
 
@@ -1042,21 +1047,21 @@ scafctl get schema -f ./solution.yaml --override-file ./overrides.yaml --output-
 
 ---
 
-## Auto-fixing and Exploring Lint Rules (`lint`)
+## Auto-fixing and Exploring Validation Rules (`validate`)
 
 ~~~bash
-# Preview or apply auto-fixable lint rewrites (e.g. hyphenated-name -> camelCase)
-scafctl lint --fix-dry-run --diff -f ./solution.yaml
-scafctl lint --fix -f ./solution.yaml
+# Preview or apply auto-fixable validation rewrites (e.g. hyphenated-name -> camelCase)
+scafctl validate --fix-dry-run --diff -f ./solution.yaml
+scafctl validate --fix -f ./solution.yaml
 
-# List all lint rules or explain a single rule in detail
-scafctl lint rules
-scafctl lint rule no-default-action
-scafctl lint rule builtin-in-bundle-plugins -o json
+# List all validation rules or explain a single rule in detail
+scafctl validate rules
+scafctl validate rules no-default-action
+scafctl validate rules builtin-in-bundle-plugins -o json
 ~~~
 
 > [!NOTE]
-> The former `scafctl lint explain <rule-id>` remains available only as a hidden deprecated alias for `scafctl lint rule <rule-id>`.
+> The former `scafctl lint`, `scafctl lint rules`, `scafctl lint rule <rule-id>`, and `scafctl lint explain <rule-id>` remain available only as hidden deprecated shims forwarding to `validate` and `validate rules`.
 
 ---
 
@@ -1108,7 +1113,6 @@ scafctl run solution --help
 | `scafctl get provider` | get | provider |
 | `scafctl get auth-handler` | get | auth-handler |
 | `scafctl get command` | get | command |
-| `scafctl explore` | explore | `[command...]` |
 | `scafctl get example` | get | example |
 | `scafctl get openapi` | get | openapi |
 | `scafctl get schema` | get | schema |
@@ -1123,6 +1127,7 @@ scafctl run solution --help
 | `scafctl validate solution` | validate | solution |
 | `scafctl validate resolver` | validate | resolver |
 | `scafctl validate schema` | validate | schema |
+| `scafctl validate rules` | validate | rules (`[name]`) |
 | `scafctl new solution` | new | solution |
 
 **Noun-Verb** -- the subsystem noun is the top-level command, the action verb follows:
@@ -1130,6 +1135,7 @@ scafctl run solution --help
 | Command | Noun | Verb |
 |---------|------|------|
 | `scafctl catalog list` | catalog | list |
+| `scafctl catalog search` | catalog | search |
 | `scafctl catalog inspect` | catalog | inspect |
 | `scafctl catalog push` | catalog | push |
 | `scafctl catalog pull` | catalog | pull |
@@ -1138,23 +1144,28 @@ scafctl run solution --help
 | `scafctl lock update` | lock | update |
 | `scafctl config init` | config | init |
 | `scafctl config view` | config | view |
+| `scafctl config get` | config | get (`[key]`) |
 | `scafctl config set` | config | set |
-| `scafctl secrets get` | secrets | get |
+| `scafctl secrets list` | secrets | list |
+| `scafctl secrets get` | secrets | get (`<name>`) |
 | `scafctl secrets set` | secrets | set |
 | `scafctl secrets export` | secrets | export |
 | `scafctl state list` | state | list |
+| `scafctl state get` | state | get (`[key]`) |
 | `scafctl auth login` | auth | login |
 | `scafctl auth status` | auth | status |
 | `scafctl kube login` | kube | login |
 | `scafctl cache info` | cache | info |
 | `scafctl cache clear` | cache | clear |
+| `scafctl credential-helper install` | credential-helper | install (root-only protocol) |
+| `scafctl git-credential install` | git-credential | install (root-only protocol) |
 | `scafctl plugins install` | plugins | install |
 | `scafctl plugins list` | plugins | list |
+| `scafctl plugins search` | plugins | search |
+| `scafctl plugins remove` | plugins | remove |
 | `scafctl mcp init` | mcp | init |
 | `scafctl mcp serve` | mcp | serve |
 | `scafctl mcp list` | mcp | list |
-| `scafctl lint rules` | lint | rules |
-| `scafctl lint rule` | lint | rule |
 | `scafctl eval cel` | eval | cel |
 | `scafctl eval template` | eval | template |
 | `scafctl refactor rename` | refactor | rename |
@@ -1164,9 +1175,9 @@ scafctl run solution --help
 | Command | Notes |
 |---------|-------|
 | `scafctl render` | Runs `render solution` when no subcommand is given |
-| `scafctl validate` | Runs `validate solution` when no subcommand is given |
-| `scafctl lint` | Runs `lint solution` when no subcommand is given |
+| `scafctl validate` | Runs `validate solution` when no subcommand is given (`lint` retained as hidden deprecated shim) |
 | `scafctl test` | Runs `test functional` when no subcommand is given |
+| `scafctl explore` | Interactive command explorer and invocation builder |
 | `scafctl serve` | Starts the REST API server |
 | `scafctl lsp` | Starts the LSP server over stdio |
 | `scafctl update` | Checks for updates, lists versions, rolls back, or upgrades the CLI binary in place (`upgrade` alias) |
@@ -1255,14 +1266,14 @@ The hybrid pattern follows a clear principle:
 |----------|---------|-----------|--------------------|
 | **Core domain operations** | `<verb> <kind>` | The user thinks in terms of *what they want to do*: run, get, render, package, diff, validate. | `run solution`, `run action`, `get solution`, `get provider`, `render solution`, `package solution`, `new solution` |
 | **Infrastructure / services** | `<noun> <action>` | The user thinks in terms of *which subsystem* they need to manage. | `catalog push`, `catalog pull`, `catalog remote`, `lock update`, `config set`, `secrets get`, `auth login`, `mcp init` |
-| **Standalone / default entrypoints** | `<verb>` or `<noun>` | Single-purpose servers, info commands, or top-level gates with a default subcommand. | `render`, `validate`, `lint`, `test`, `serve`, `lsp`, `version`, `options` |
+| **Standalone / default entrypoints** | `<verb>` or `<noun>` | Single-purpose servers, info commands, or top-level gates with a default subcommand. | `render`, `validate`, `test`, `explore`, `serve`, `lsp`, `update`, `doctor`, `version`, `options` |
 
 ### Verdict on `scafctl`
 
 `scafctl` follows the established delineation consistently:
 
-- **Verb-noun** for core domain operations -- `run`, `render`, `get`, `explain`, `package`, `extract`, `diff`, `validate`, and `new` act on domain kinds (`solution`, `action`, `resolver`, `provider`, `bundle`, `snapshot`, `schema`).
-- **Noun-verb** for infrastructure and subsystems -- `catalog` (`list`, `inspect`, `push`, `pull`, `tags`, `remote`, `attach`, `index`), `lock` (`update`), `config`, `secrets`, `state`, `auth`, `kube`, `cache`, `credential-helper`, `plugins`, `mcp` (`init`, `serve`, `list`), `lint`, `eval`, and `refactor` group related subsystem operations cleanly.
-- **Standalone / default-subcommand entrypoints** -- `render`, `validate`, `lint`, `test`, `serve`, `lsp`, `version`, and `options`.
+- **Verb-noun** for core domain operations -- `run`, `render`, `get`, `explain`, `package`, `extract`, `diff`, `validate`, and `new` act on domain kinds (`solution`, `action`, `resolver`, `provider`, `bundle`, `snapshot`, `schema`, `rules`).
+- **Noun-verb** for infrastructure and subsystems -- `catalog` (`list`, `search`, `inspect`, `push`, `pull`, `tags`, `remote`, `attach`, `index`), `lock` (`update`), `config`, `secrets`, `state`, `auth`, `kube`, `cache`, `credential-helper`, `git-credential`, `plugins`, `mcp` (`init`, `serve`, `list`), `eval`, and `refactor` group related subsystem operations cleanly.
+- **Standalone / default-subcommand entrypoints** -- `render`, `validate`, `test`, `explore`, `serve`, `lsp`, `update`, `doctor`, `version`, and `options`.
 
 When adding a new command, ask *"Is the user performing a core domain action on a kind, or managing a subsystem?"* -- use verb-noun for the former and noun-verb for the latter.

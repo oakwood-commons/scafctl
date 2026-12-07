@@ -12,6 +12,22 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// KvxOutputFlagAnnotation is set on the --output flag registered by the
+// KvxOutputFlags struct helpers so contract tests can verify kvx wiring
+// without executing command PreRunE hooks.
+const KvxOutputFlagAnnotation = "scafctl.io/kvx-output"
+
+func markKvxOutputFlag(cmd *cobra.Command) {
+	f := cmd.Flags().Lookup("output")
+	if f == nil {
+		return
+	}
+	if f.Annotations == nil {
+		f.Annotations = map[string][]string{}
+	}
+	f.Annotations[KvxOutputFlagAnnotation] = []string{"true"}
+}
+
 // KvxOutputFlags holds the flag values for kvx-enabled output.
 // This struct is typically embedded in command options structs.
 type KvxOutputFlags struct {
@@ -90,6 +106,7 @@ func AddKvxOutputFlagsWithWhere(cmd *cobra.Command, outputFormat *string, intera
 // This is a convenience function when using the KvxOutputFlags struct directly.
 func AddKvxOutputFlagsToStruct(cmd *cobra.Command, flags *KvxOutputFlags) {
 	AddKvxOutputFlagsWithWhere(cmd, &flags.Output, &flags.Interactive, &flags.Expression, &flags.Where)
+	markKvxOutputFlag(cmd)
 
 	// Chain an additional PreRunE to detect explicit -o flag usage.
 	// AddKvxOutputFlagsWithWhere already set a PreRunE for validation;
@@ -155,6 +172,7 @@ func AddKvxOutputFormatFlagToStructWithFormats(cmd *cobra.Command, flags *KvxOut
 func addKvxOutputFormatFlag(cmd *cobra.Command, flags *KvxOutputFlags, allowed []string) {
 	cmd.Flags().StringVarP(&flags.Output, "output", "o", "auto",
 		fmt.Sprintf("Output format: %s", strings.Join(allowed, ", ")))
+	markKvxOutputFlag(cmd)
 
 	existingE := cmd.PreRunE
 	existingPre := cmd.PreRun

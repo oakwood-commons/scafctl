@@ -16,10 +16,11 @@ and you get all of it for free.
 `OutputOptions.Write(data)` (from `flags.ToKvxOutputOptions`) branches on
 format and TTY (see `pkg/terminal/kvx/output.go` `Write` -> `writeKvx`):
 
-- **`-o json`/`-o yaml`/`-o quiet`/`-o csv`/`-o toml`** -> structured
-  serialization. Empty results MUST still emit a parseable document (`[]`, not
-  `null`; pass a **non-nil** empty slice). Human "no results" text goes to
-  **stderr** only.
+- **`-o json`/`-o yaml`/`-o csv`/`-o toml`** -> structured serialization.
+  For empty results, pass a **non-nil** empty slice to the shared kvx renderer
+  (emits `[]`, not `null`, in JSON/YAML, and format-appropriate empty output in
+  CSV/TOML). **`-o quiet`** intentionally suppresses all `stdout` output. Human
+  "no results" text goes to **stderr** only.
 - **`auto`, NON-interactive, real TTY** -> `renderAuto` -> `tui.Render(..., FormatAuto)`
   (single objects with `x-kvx-detail` render as cards; nested maps without a
   detail/graph schema render as trees honoring `WithOutputOmitEmpty`; flat maps
@@ -187,8 +188,11 @@ detail section so drilling into an example shows the actual solution.
 
 ## Empty / not-found output discipline (applies to every array command)
 
-- Structured/quiet: always write a parseable empty document (`[]`) to
-  **stdout**; never emit human text on stdout in these modes.
+- Serializing structured formats (`-o json`/`-o yaml`/`-o csv`/`-o toml`):
+  pass a non-nil empty slice to the shared kvx renderer (emits `[]` in
+  JSON/YAML and format-appropriate empty output in CSV/TOML); `-o quiet`
+  intentionally suppresses all **stdout** output. Never emit human text on
+  stdout in these modes.
 - Human formats: put "no results"/guidance on **stderr** (`WarnStderrf`/
   `PlainStderrf`), leaving stdout clean.
 

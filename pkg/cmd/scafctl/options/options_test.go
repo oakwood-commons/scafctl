@@ -77,6 +77,31 @@ func TestCommandOptions_HiddenFlagsNotShown(t *testing.T) {
 	assert.Contains(t, output, "--quiet")
 }
 
+func TestCommandOptions_SubtreeMountInheritsParentAndSubtreeFlags(t *testing.T) {
+	t.Parallel()
+
+	cliParams := settings.NewCliParams()
+	var stdout bytes.Buffer
+	ioStreams := terminal.NewIOStreams(nil, &stdout, &bytes.Buffer{}, false)
+
+	parent := &cobra.Command{Use: "acme"}
+	parent.PersistentFlags().String("org", "", "Organization override")
+
+	subtree := &cobra.Command{Use: "platform"}
+	subtree.PersistentFlags().Bool("no-color", false, "Disable color output")
+	subtree.PersistentFlags().BoolP("quiet", "q", false, "Do not print additional information")
+	subtree.AddCommand(CommandOptions(cliParams, ioStreams, "acme"))
+
+	parent.AddCommand(subtree)
+	parent.SetArgs([]string{"platform", "options"})
+	require.NoError(t, parent.Execute())
+
+	output := stdout.String()
+	assert.Contains(t, output, "--org")
+	assert.Contains(t, output, "--no-color")
+	assert.Contains(t, output, "--quiet")
+}
+
 func BenchmarkCommandOptions(b *testing.B) {
 	cliParams := settings.NewCliParams()
 	var stdout bytes.Buffer
