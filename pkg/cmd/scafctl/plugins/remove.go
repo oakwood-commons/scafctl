@@ -39,9 +39,9 @@ type RemoveResult struct {
 }
 
 var removeColumnHints = map[string]tui.ColumnHint{
-	"name": {MaxWidth: 24, Priority: 10},
-	"kind": {MaxWidth: 14, Priority: 9},
-	"dir":  {MaxWidth: 34, Priority: 8, Flex: true},
+	"name": {DisplayName: "Name", MaxWidth: 48, Priority: 20, Required: true},
+	"kind": {DisplayName: "Kind", MaxWidth: 14, Priority: 16, Required: true},
+	"dir":  {DisplayName: "Directory", MaxWidth: 34, Priority: 8, Flex: true},
 }
 
 // RemoveOptions holds options for the remove command.

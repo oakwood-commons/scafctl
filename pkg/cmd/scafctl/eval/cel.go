@@ -150,14 +150,27 @@ func (o *CELOptions) Run(ctx context.Context) error {
 		Type:       fmt.Sprintf("%T", result),
 	}
 
-	kvxOpts := flags.ToKvxOutputOptions(&o.KvxOutputFlags, kvx.WithIOStreams(o.IOStreams))
-	// auto keeps the bespoke human output (just the value); json/yaml/text/quiet
-	// render the CELResult wrapper through kvx.
-	if kvxOpts.Format != kvx.OutputFormatAuto {
+	noColor := o.CliParams != nil && o.CliParams.NoColor
+	binName := settings.CliBinaryName
+	if o.CliParams != nil && o.CliParams.BinaryName != "" {
+		binName = o.CliParams.BinaryName
+	}
+	kvxOpts := flags.ToKvxOutputOptions(
+		&o.KvxOutputFlags,
+		kvx.WithIOStreams(o.IOStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(noColor),
+		kvx.WithOutputAppName(binName+" eval cel"),
+	)
+	// auto renders the evaluated value directly (bare plain text for scalars,
+	// 2-column table for flat maps, tree for nested maps); explicit structured
+	// and text/quiet formats render the CELResult wrapper through kvx.
+	if !kvx.IsAutoFormat(kvxOpts.Format) {
 		return kvxOpts.Write(celResult)
 	}
+	if o.CliParams != nil && o.CliParams.IsQuiet {
+		return nil
+	}
 
-	w.Plainf("%v\n", result)
-
-	return nil
+	return kvxOpts.Write(result)
 }

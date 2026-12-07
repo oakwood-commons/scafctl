@@ -39,12 +39,12 @@ var pluginSearchColumnOrder = []string{"name", "kind", "version", "installed", "
 // standard terminals without collapsing to flat key/value blocks, while Flex on
 // description expands to fill wider terminals.
 var pluginSearchColumnHints = map[string]tui.ColumnHint{
-	"name":             {MaxWidth: 24, Priority: 10},
-	"kind":             {MaxWidth: 14, Priority: 10},
-	"version":          {MaxWidth: 12, Priority: 9},
-	"installed":        {MaxWidth: 10, Priority: 8},
-	"catalog":          {MaxWidth: 16, Priority: 7},
-	"description":      {MaxWidth: 24, Priority: 6, Flex: true},
+	"name":             {DisplayName: "Name", MaxWidth: 48, Priority: 20, Required: true},
+	"kind":             {DisplayName: "Kind", MaxWidth: 14, Priority: 16, Required: true},
+	"version":          {DisplayName: "Version", MaxWidth: 12, Priority: 12},
+	"installed":        {DisplayName: "Installed", MaxWidth: 10, Priority: 10},
+	"catalog":          {DisplayName: "Catalog", MaxWidth: 16, Priority: 8},
+	"description":      {DisplayName: "Description", MaxWidth: 24, Priority: 6, Flex: true},
 	"installedVersion": {Hidden: true},
 	"displayName":      {Hidden: true},
 	"category":         {Hidden: true},
@@ -150,7 +150,6 @@ func CommandSearch(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 				kvx.WithOutputNoColor(cliParams != nil && cliParams.NoColor),
 				kvx.WithOutputAppName(effectiveBin+" plugins search"),
 				kvx.WithOutputDisplaySchemaJSON(pluginsSearchSchemaJSON),
-				kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
 				kvx.WithOutputColumnHints(pluginSearchColumnHints),
 				kvx.WithOutputColumnOrder(pluginSearchColumnOrder),
 			)

@@ -18,6 +18,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/go-logr/logr"
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	appconfig "github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
@@ -756,4 +757,119 @@ func TestCommandInspect_RemoteCatalogAndFullOCIRef(t *testing.T) {
 	outRef, _, err := execRemote("exec", "--referrers", "--catalog", "test-remote")
 	require.NoError(t, err)
 	assert.Contains(t, outRef, "No referrers found")
+}
+
+func TestWriteInspectDetail_CardAndBytesFormatting(t *testing.T) {
+	t.Parallel()
+
+	info := catalog.ArtifactInfo{
+		Reference: catalog.Reference{
+			Name:    "deploy-app",
+			Kind:    catalog.ArtifactKindSolution,
+			Version: semver.MustParse("1.4.2"),
+		},
+		Digest:    "sha256:0123456789abcdef0123456789abcdef",
+		Size:      2048,
+		CreatedAt: time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC),
+		Catalog:   "local",
+		Annotations: map[string]string{
+			catalog.AnnotationOrigin:         "built",
+			"org.opencontainers.image.title": "Deploy App",
+		},
+	}
+
+	var buf bytes.Buffer
+	ioStreams := terminal.NewIOStreams(nil, &buf, &buf, false)
+	outputOpts := kvx.NewOutputOptions(ioStreams)
+	outputOpts.Format = kvx.OutputFormatAuto
+	outputOpts.NoColor = true
+
+	require.NoError(t, writeInspectDetail(info, outputOpts))
+	got := buf.String()
+	assert.Contains(t, got, "deploy-app")
+	assert.Contains(t, got, "2.0 KB")
+	assert.Contains(t, got, "Annotations")
+	assert.Contains(t, got, "org.opencontainers.image.title")
+	assert.Contains(t, got, "Deploy App")
+	assert.NotContains(t, got, "{2 keys}", "annotations must render cleanly, not as map summary")
+	assert.NotContains(t, got, `{"org.opencontainers`, "annotations must not render as a JSON blob")
+
+	// Non-auto formats (e.g. -o json and -o table) preserve annotations as a map.
+	var jsonBuf bytes.Buffer
+	jsonIO := terminal.NewIOStreams(nil, &jsonBuf, &jsonBuf, false)
+	jsonOpts := kvx.NewOutputOptions(jsonIO)
+	jsonOpts.Format = kvx.OutputFormatJSON
+	require.NoError(t, writeInspectDetail(info, jsonOpts))
+	assert.Contains(t, jsonBuf.String(), `"org.opencontainers.image.title": "Deploy App"`)
+
+	var tableBuf bytes.Buffer
+	tableIO := terminal.NewIOStreams(nil, &tableBuf, &tableBuf, false)
+	tableOpts := kvx.NewOutputOptions(tableIO)
+	tableOpts.Format = kvx.OutputFormatTable
+	tableOpts.NoColor = true
+	require.NoError(t, writeInspectDetail(info, tableOpts))
+	assert.NotContains(t, tableBuf.String(), `[{"key":`, "table format must not mutate annotations into row slices")
+
+	// Verify schema parses cleanly and referrers hints bound columns properly.
+	_, ds, err := tui.ParseSchemaWithDisplay(catalogInspectSchema)
+	require.NoError(t, err)
+	require.NotNil(t, ds)
+	require.NotNil(t, ds.Detail)
+
+	refHints, refDS, err := tui.ParseSchemaWithDisplay(referrersSchema)
+	require.NoError(t, err)
+	require.NotNil(t, refDS)
+	assert.True(t, refHints["artifactType"].Required)
+	assert.True(t, refHints["digest"].Required)
+	assert.Equal(t, "bytes", refHints["size"].Format)
+
+	// Verify referrers table renders cleanly at 80 and 120 columns as a columnar table.
+	referrers := []catalog.ReferrerInfo{
+		{
+			ArtifactType: "application/vnd.cyclonedx+json",
+			Digest:       "sha256:abcdef0123456789abcdef0123456789",
+			Size:         4096,
+			Annotations:  map[string]string{"tool": "syft"},
+		},
+	}
+	for _, width := range []int{80, 120} {
+		var tblBuf bytes.Buffer
+		require.NoError(t, kvx.View(referrers,
+			kvx.WithIO(nil, &tblBuf),
+			kvx.WithNoColor(true),
+			kvx.WithDimensions(width, 24),
+			kvx.WithDisplaySchemaJSON(referrersSchema),
+			kvx.WithColumnOrder([]string{"artifactType", "digest", "size"}),
+			kvx.WithColumnHints(referrersColumnHints()),
+		))
+		out := tblBuf.String()
+		assert.Contains(t, out, "4.1 KB", "width=%d", width)
+		hasHeaderRow := false
+		for line := range strings.SplitSeq(out, "\n") {
+			if strings.Contains(line, "Artifact Type") && strings.Contains(line, "Size") {
+				hasHeaderRow = true
+				break
+			}
+		}
+		assert.True(t, hasHeaderRow, "referrers table must render columnar header row at width=%d:\n%s", width, out)
+	}
+
+	// Verify interactive snapshots render cleanly across narrow, standard, and wide dimensions,
+	// and that table-only Hidden annotations remain visible in the interactive detail pane.
+	for _, dims := range [][2]int{{60, 20}, {80, 24}, {120, 30}} {
+		snap, err := kvx.Snapshot(referrers,
+			kvx.WithNoColor(true),
+			kvx.WithDimensions(dims[0], dims[1]),
+			kvx.WithDisplaySchemaJSON(referrersSchema),
+			kvx.WithColumnOrder([]string{"artifactType", "digest", "size"}),
+			kvx.WithColumnHints(referrersColumnHints()),
+			kvx.WithAppName("mycli catalog inspect"),
+		)
+		require.NoError(t, err, "dims=%dx%d", dims[0], dims[1])
+		assert.Contains(t, snap, "Referrers", "dims=%dx%d", dims[0], dims[1])
+		assert.Contains(t, snap, "cyclonedx", "dims=%dx%d", dims[0], dims[1])
+		if dims[0] >= 120 {
+			assert.Contains(t, snap, "Annotations", "split detail pane must retain Annotations section despite table-only Hidden hint")
+		}
+	}
 }

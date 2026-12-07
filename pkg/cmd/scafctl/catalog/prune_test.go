@@ -234,11 +234,11 @@ func TestPruneColumnHints(t *testing.T) {
 	assert.Contains(t, pruneColumnHints, "reclaimedBytes")
 	assert.Contains(t, pruneColumnHints, "reclaimedHuman")
 
-	// Display names are human-friendly
-	assert.Equal(t, "removed manifests", pruneColumnHints["removedManifests"].DisplayName)
-	assert.Equal(t, "removed blobs", pruneColumnHints["removedBlobs"].DisplayName)
-	assert.Equal(t, "reclaimed", pruneColumnHints["reclaimedHuman"].DisplayName)
-	assert.Equal(t, "reclaimed bytes", pruneColumnHints["reclaimedBytes"].DisplayName)
+	// Display names are Title Case and human-friendly
+	assert.Equal(t, "Removed Manifests", pruneColumnHints["removedManifests"].DisplayName)
+	assert.Equal(t, "Removed Blobs", pruneColumnHints["removedBlobs"].DisplayName)
+	assert.Equal(t, "Reclaimed", pruneColumnHints["reclaimedHuman"].DisplayName)
+	assert.Equal(t, "Reclaimed Bytes", pruneColumnHints["reclaimedBytes"].DisplayName)
 }
 
 func TestPruneColumnOrder(t *testing.T) {

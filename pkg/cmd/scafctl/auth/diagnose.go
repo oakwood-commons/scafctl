@@ -409,12 +409,7 @@ func CommandDiagnose(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 				kvx.WithOutputDisplaySchemaJSON(authDiagnoseDisplaySchema),
 				kvx.WithOutputSchemaJSON(authDiagnoseDisplaySchema),
 				kvx.WithOutputColumnOrder([]string{"status", "check", "message"}),
-				kvx.WithOutputColumnHints(map[string]tui.ColumnHint{
-					"status":   {DisplayName: "Status", MaxWidth: 8, Priority: 10, Format: "status"},
-					"category": {DisplayName: "Category", MaxWidth: 12, Priority: 8},
-					"check":    {DisplayName: "Check", MaxWidth: 26, Priority: 9},
-					"message":  {DisplayName: "Message", MaxWidth: 34, Priority: 7, Flex: true},
-				}),
+				kvx.WithOutputColumnHints(authDiagnoseColumnHints()),
 				kvx.WithOutputArrayStyle(tui.ArrayStyleNone),
 			)
 			displayResults := results
@@ -473,6 +468,15 @@ func formatAuthDiagnoseSummary(rows []map[string]any) string {
 		return fmt.Sprintf("Diagnostics complete: %d warning(s), %d ok (no failures)", warnCount, okCount)
 	default:
 		return fmt.Sprintf("Diagnostics complete: all %d checks passed.", okCount)
+	}
+}
+
+func authDiagnoseColumnHints() map[string]tui.ColumnHint {
+	return map[string]tui.ColumnHint{
+		"status":   {DisplayName: "Status", MaxWidth: 10, Priority: 18, Required: true, Format: "status"},
+		"category": {DisplayName: "Category", MaxWidth: 12, Priority: 12},
+		"check":    {DisplayName: "Check", MaxWidth: 48, Priority: 20, Required: true},
+		"message":  {DisplayName: "Message", MaxWidth: 30, Priority: 8, Flex: true},
 	}
 }
 

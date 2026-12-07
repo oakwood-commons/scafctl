@@ -179,9 +179,9 @@ func (o *Options) listOutputOpts(ctx context.Context) *kvx.OutputOptions {
 			// `get provider`). Fixed columns get a MaxWidth so the table fits;
 			// description is a flex column that absorbs the remaining terminal
 			// width (MaxWidth is its minimum, not a cap).
-			"name":        {MaxWidth: 34, Priority: 10},
-			"category":    {MaxWidth: 14, Priority: 8},
-			"description": {MaxWidth: 40, Priority: 6, Flex: true},
+			"name":        {DisplayName: "Name", MaxWidth: 48, Priority: 20, Required: true},
+			"category":    {DisplayName: "Category", MaxWidth: 14, Priority: 12},
+			"description": {DisplayName: "Description", MaxWidth: 32, Priority: 8, Flex: true},
 			// displayName/tags/path/content are not table columns; they appear in
 			// the -i detail view and/or -o json/yaml. name/path are the fetch
 			// handles; content powers the -i detail "Solution" section.
@@ -233,10 +233,10 @@ func (o *Options) runGet(ctx context.Context, query string) error {
 			kvx.WithOutputDisplaySchemaJSON(examplesSchemaJSON),
 			kvx.WithOutputColumnOrder([]string{"name", "category", "path"}),
 			kvx.WithOutputColumnHints(map[string]tui.ColumnHint{
-				"name":     {MaxWidth: 34, Priority: 10},
-				"category": {MaxWidth: 18, Priority: 8},
+				"name":     {DisplayName: "Name", MaxWidth: 48, Priority: 20, Required: true},
+				"category": {DisplayName: "Category", MaxWidth: 18, Priority: 12},
 				// Show path alongside name so both fetch handles are visible.
-				"path":        {MaxWidth: 38, Priority: 6, Flex: true},
+				"path":        {DisplayName: "Path", MaxWidth: 32, Priority: 8, Flex: true},
 				"displayName": {Hidden: true},
 				"tags":        {Hidden: true},
 				"description": {Hidden: true},

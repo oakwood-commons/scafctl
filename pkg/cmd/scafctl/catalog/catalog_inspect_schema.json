@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Artifact Detail",
+  "description": "Schema for inspecting a single catalog artifact as a detail card",
+  "type": "object",
+
+  "x-kvx-icon": "📦",
+  "x-kvx-collectionTitle": "Artifact",
+
+  "x-kvx-detail": {
+    "titleField": "name",
+    "hiddenFields": [],
+    "sections": [
+      {
+        "title": "",
+        "fields": ["kind", "version", "catalog", "origin"],
+        "layout": "inline"
+      },
+      {
+        "title": "Details",
+        "fields": ["digest", "size", "createdAt"],
+        "layout": "table"
+      },
+      {
+        "title": "Annotations",
+        "fields": ["annotations"],
+        "layout": "table",
+        "columnOrder": ["key", "value"]
+      }
+    ]
+  },
+
+  "required": ["name", "kind"],
+  "properties": {
+    "name": {
+      "type": "string",
+      "title": "Name",
+      "description": "Artifact name"
+    },
+    "version": {
+      "type": "string",
+      "title": "Version",
+      "description": "Artifact semantic version"
+    },
+    "kind": {
+      "type": "string",
+      "title": "Kind",
+      "description": "Artifact kind (solution, provider, auth-handler)"
+    },
+    "catalog": {
+      "type": "string",
+      "title": "Catalog",
+      "description": "Catalog storing the artifact"
+    },
+    "origin": {
+      "type": "string",
+      "title": "Origin",
+      "description": "Artifact origin metadata"
+    },
+    "digest": {
+      "type": "string",
+      "title": "Digest",
+      "description": "OCI content digest"
+    },
+    "size": {
+      "type": "integer",
+      "title": "Size",
+      "x-kvx-format": "bytes",
+      "description": "Artifact size in bytes"
+    },
+    "createdAt": {
+      "type": "string",
+      "title": "Created At",
+      "description": "Timestamp when the artifact was created"
+    },
+    "annotations": {
+      "title": "Annotations",
+      "description": "OCI manifest annotations"
+    }
+  }
+}

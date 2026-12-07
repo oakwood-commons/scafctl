@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"sync"
@@ -31,7 +32,8 @@ const (
 )
 
 // tuiLifecycleMu serializes calls into upstream kvx's TUI config/runtime
-// lifecycle (DefaultConfig, Config.Apply, Run, RenderSnapshot, and
+// lifecycle (DefaultConfig, Config.Apply, Run, Render, RenderCard, RenderTable,
+// RenderList, RenderGraph, RenderTree, RenderMermaid, RenderSnapshot, and
 // SetExpressionProvider), which reads and writes unsynchronized package-level
 // theme, menu, and expression-provider state inside kvx/internal/ui.
 var tuiLifecycleMu sync.Mutex
@@ -154,6 +156,10 @@ type ViewerOptions struct {
 	// AutoDecode controls automatic decoding of serialized scalar values (JWT, JSON, YAML, TOML)
 	// in interactive mode. Valid values: "" (manual only), AutoDecodeLazy ("lazy"), AutoDecodeEager ("eager").
 	AutoDecode string `json:"autoDecode,omitempty" yaml:"autoDecode,omitempty" doc:"Auto-decode mode for serialized scalars: lazy or eager" example:"lazy" maxLength:"10"`
+
+	// OmitEmpty suppresses nil, empty string, and empty map/slice entries when
+	// rendering trees and vertical lists.
+	OmitEmpty bool `json:"omitEmpty,omitempty" yaml:"omitEmpty,omitempty" doc:"Suppress empty fields when rendering trees and lists"`
 }
 
 // DefaultViewerOptions returns sensible defaults.
@@ -337,6 +343,11 @@ func WithAutoDecode(mode string) Option {
 	return func(o *ViewerOptions) { o.AutoDecode = mode }
 }
 
+// WithOmitEmpty suppresses empty values when rendering trees and vertical lists.
+func WithOmitEmpty(omitEmpty bool) Option {
+	return func(o *ViewerOptions) { o.OmitEmpty = omitEmpty }
+}
+
 // WithContext sets the context for CEL expression evaluation.
 // This enables context-dependent features like debug.out when Writer is in context.
 func WithContext(ctx context.Context) Option {
@@ -352,8 +363,13 @@ func View(data any, opts ...Option) error {
 		opt(options)
 	}
 
-	// Load data using kvx's LoadObject
-	root, err := core.LoadObject(data)
+	// Load data using kvx's LoadObject (normalizing non-string-key maps first so
+	// CEL maps like {80: "http"} render cleanly in both TTY and piped modes).
+	prepared, err := normalizeNonStringMaps(data)
+	if err != nil {
+		return fmt.Errorf("failed to load data: %w", err)
+	}
+	root, err := core.LoadObject(prepared)
 	if err != nil {
 		return fmt.Errorf("failed to load data: %w", err)
 	}
@@ -413,12 +429,57 @@ func View(data any, opts ...Option) error {
 		return renderGraph(root, options)
 	case "mermaid":
 		return renderMermaid(root, options)
-	default:
-		// "auto", "table", and empty all use table rendering.
-		// The upstream tui.RenderTable with ColumnarMode "auto" (default)
-		// already handles smart layout detection for arrays vs objects.
+	case "table":
 		return renderTable(root, options)
+	default:
+		// "auto" and empty delegate to kvx's FormatAuto renderer (cards for
+		// x-kvx-detail objects, trees for nested maps, plain text for scalars,
+		// and priority-elided tables with Title Case headers for collections).
+		return renderAuto(root, options)
 	}
+}
+
+// renderAuto outputs data using kvx's automatic layout selection.
+func renderAuto(root any, options *ViewerOptions) error {
+	var hints map[string]tui.ColumnHint
+	var ds *tui.DisplaySchema
+	groupBy := ""
+	summaryFooter := ""
+	if options.Expression == "" {
+		ds = effectiveDisplaySchema(options)
+		hints = resolveEffectiveColumnHints(options.SchemaJSON, options.DisplaySchemaJSON, options.ColumnHints)
+		groupBy = options.GroupBy
+		summaryFooter = options.SummaryFooter
+	} else {
+		hints = resolveColumnHints(options.SchemaJSON, options.ColumnHints)
+	}
+	if shouldNormalizeSliceKeys(options.ColumnarMode, options.ColumnOrder, hints, ds) {
+		root = normalizeSliceKeys(root)
+	}
+	// Guard array schemas that define both x-kvx-list and x-kvx-detail so they
+	// do not hijack single-object map rendering into a detail card.
+	schemaForAuto := ds
+	if ds != nil && ds.List != nil && isMapNode(root) {
+		schemaForAuto = nil
+	}
+	output := renderAutoLocked(root, tui.TableOptions{
+		AppName:       options.AppName,
+		Path:          "_",
+		Bordered:      true,
+		Width:         options.Width,
+		NoColor:       options.NoColor,
+		ColumnOrder:   options.ColumnOrder,
+		ColumnHints:   hints,
+		ColumnarMode:  options.ColumnarMode,
+		ArrayStyle:    options.ArrayStyle,
+		HiddenColumns: hiddenColumnsFromHints(hints),
+		Schema:        schemaForAuto,
+		GroupByField:  groupBy,
+		SummaryFooter: summaryFooter,
+		OmitEmpty:     options.OmitEmpty,
+	})
+	fmt.Fprint(options.Out, output)
+	return nil
 }
 
 // renderTable outputs data as a bordered table, detail card, or execution plan (non-interactive).
@@ -435,7 +496,7 @@ func renderTable(root any, options *ViewerOptions) error {
 	} else {
 		hints = resolveColumnHints(options.SchemaJSON, options.ColumnHints)
 	}
-	if options.ColumnarMode == tui.ColumnarModeAlways {
+	if shouldNormalizeSliceKeys(options.ColumnarMode, options.ColumnOrder, hints, ds) {
 		root = normalizeSliceKeys(root)
 	}
 	tableOpts := tui.TableOptions{
@@ -452,20 +513,19 @@ func renderTable(root any, options *ViewerOptions) error {
 		Schema:        ds,
 		GroupByField:  groupBy,
 		SummaryFooter: summaryFooter,
+		OmitEmpty:     options.OmitEmpty,
 	}
 
 	var output string
 	isAuto := options.Layout == "" || options.Layout == "auto"
-	tuiLifecycleMu.Lock()
 	switch {
 	case isAuto && ds != nil && ds.Plan != nil:
-		output = tui.Render(root, tui.FormatAuto, tableOpts)
+		output = renderAutoLocked(root, tableOpts)
 	case isAuto && ds != nil && ds.Detail != nil && ds.List == nil && isMapNode(root):
-		output = tui.RenderCard(root, tableOpts)
+		output = renderCardLocked(root, tableOpts)
 	default:
-		output = tui.RenderTable(root, tableOpts)
+		output = renderTableLocked(root, tableOpts)
 	}
-	tuiLifecycleMu.Unlock()
 	fmt.Fprint(options.Out, output)
 	return nil
 }
@@ -488,18 +548,20 @@ func renderCard(root any, options *ViewerOptions) error {
 	} else {
 		hints = resolveColumnHints(options.SchemaJSON, options.ColumnHints)
 	}
-	output := tui.RenderCard(root, tui.TableOptions{
+	cardHints := tuiColumnHintsForDisplaySchema(hints, ds)
+	output := renderCardLocked(root, tui.TableOptions{
 		AppName:       options.AppName,
 		Path:          "_",
 		Bordered:      true,
 		Width:         options.Width,
 		NoColor:       options.NoColor,
 		ColumnOrder:   options.ColumnOrder,
-		ColumnHints:   hints,
-		HiddenColumns: hiddenColumnsFromHints(hints),
+		ColumnHints:   cardHints,
+		HiddenColumns: hiddenColumnsFromHints(cardHints),
 		Schema:        ds,
 		GroupByField:  groupBy,
 		SummaryFooter: summaryFooter,
+		OmitEmpty:     options.OmitEmpty,
 	})
 	fmt.Fprint(options.Out, output)
 	return nil
@@ -519,7 +581,7 @@ func renderGraph(root any, options *ViewerOptions) error {
 		graphCfg = ds.Graph
 	}
 	noColor := options.NoColor || (options.Out != nil && !IsTerminal(options.Out))
-	output := tui.RenderGraph(root, tui.GraphOptions{
+	output := renderGraphLocked(root, tui.GraphOptions{
 		Width:       options.Width,
 		NoColor:     noColor,
 		Config:      graphCfg,
@@ -564,6 +626,48 @@ func resolveDisplaySchemaAndHints(options *ViewerOptions) (map[string]tui.Column
 	return merged, ds
 }
 
+func renderAutoLocked(root any, opts tui.TableOptions) string {
+	tuiLifecycleMu.Lock()
+	defer tuiLifecycleMu.Unlock()
+	return tui.Render(root, tui.FormatAuto, opts)
+}
+
+func renderCardLocked(root any, opts tui.TableOptions) string {
+	tuiLifecycleMu.Lock()
+	defer tuiLifecycleMu.Unlock()
+	return tui.RenderCard(root, opts)
+}
+
+func renderTableLocked(root any, opts tui.TableOptions) string {
+	tuiLifecycleMu.Lock()
+	defer tuiLifecycleMu.Unlock()
+	return tui.RenderTable(root, opts)
+}
+
+func renderListLocked(root any, opts tui.ListOptions) string {
+	tuiLifecycleMu.Lock()
+	defer tuiLifecycleMu.Unlock()
+	return tui.RenderList(root, opts)
+}
+
+func renderGraphLocked(root any, opts tui.GraphOptions) string {
+	tuiLifecycleMu.Lock()
+	defer tuiLifecycleMu.Unlock()
+	return tui.RenderGraph(root, opts)
+}
+
+func renderTreeLocked(root any, opts tui.TreeOptions) string {
+	tuiLifecycleMu.Lock()
+	defer tuiLifecycleMu.Unlock()
+	return tui.RenderTree(root, opts)
+}
+
+func renderMermaidLocked(root any, opts tui.MermaidOptions) string {
+	tuiLifecycleMu.Lock()
+	defer tuiLifecycleMu.Unlock()
+	return tui.RenderMermaid(root, opts)
+}
+
 // resolveColumnHints merges schema-derived hints with programmatic hints.
 // Programmatic hints take precedence over schema-derived ones on a per-key basis,
 // while inheriting semantic format metadata when omitted programmatically.
@@ -600,38 +704,43 @@ func resolveColumnHints(schemaJSON []byte, programmatic map[string]tui.ColumnHin
 	return merged
 }
 
-// resolveEffectiveColumnHints resolves table/list column hints and propagates any
-// semantic format metadata (x-kvx-format, bounds, alignment) declared in
-// displaySchemaJSON onto matching hints (or adds semantic-only hints for columns
-// not yet present in hints).
+// resolveEffectiveColumnHints merges hints from DisplaySchemaJSON, SchemaJSON,
+// and programmatic ColumnHints in increasing precedence order while preserving
+// semantic format metadata (x-kvx-format, bounds, alignment) from lower layers
+// whenever an overriding hint does not declare its own Format.
 func resolveEffectiveColumnHints(schemaJSON, displaySchemaJSON []byte, programmatic map[string]tui.ColumnHint) map[string]tui.ColumnHint {
-	hints := resolveColumnHints(schemaJSON, programmatic)
-	if len(displaySchemaJSON) == 0 {
-		return hints
+	if len(schemaJSON) == 0 && len(displaySchemaJSON) == 0 && len(programmatic) == 0 {
+		return nil
 	}
-	dsHints, err := tui.ParseSchema(displaySchemaJSON)
-	if err != nil || len(dsHints) == 0 {
-		return hints
-	}
-	for k, dsHint := range dsHints {
-		if dsHint.Format == "" {
-			continue
-		}
-		if hints == nil {
-			hints = make(map[string]tui.ColumnHint)
-		}
-		if existing, ok := hints[k]; ok {
-			hints[k] = inheritSemanticHint(existing, dsHint)
-		} else {
-			hints[k] = tui.ColumnHint{
-				Format: dsHint.Format,
-				Min:    dsHint.Min,
-				Max:    dsHint.Max,
-				Align:  dsHint.Align,
+
+	merged := make(map[string]tui.ColumnHint)
+	if len(displaySchemaJSON) > 0 {
+		if parsed, err := tui.ParseSchema(displaySchemaJSON); err == nil {
+			for k, v := range parsed {
+				merged[k] = v
 			}
 		}
 	}
-	return hints
+	if len(schemaJSON) > 0 {
+		if parsed, err := tui.ParseSchema(schemaJSON); err == nil {
+			for k, v := range parsed {
+				if prev, exists := merged[k]; exists {
+					v = inheritSemanticHint(v, prev)
+				}
+				merged[k] = v
+			}
+		}
+	}
+	for k, v := range programmatic {
+		if prev, exists := merged[k]; exists {
+			v = inheritSemanticHint(v, prev)
+		}
+		merged[k] = v
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	return merged
 }
 
 func inheritSemanticHint(dst, src tui.ColumnHint) tui.ColumnHint {
@@ -657,8 +766,8 @@ func renderList(root any, options *ViewerOptions) error {
 	groupBy := ""
 	summaryFooter := ""
 	if options.Expression == "" {
-		hints = resolveEffectiveColumnHints(options.SchemaJSON, options.DisplaySchemaJSON, options.ColumnHints)
 		ds = effectiveDisplaySchema(options)
+		hints = resolveEffectiveColumnHints(options.SchemaJSON, options.DisplaySchemaJSON, options.ColumnHints)
 		groupBy = options.GroupBy
 		if groupBy == "" && ds != nil {
 			groupBy = ds.EffectiveGroupBy()
@@ -670,7 +779,7 @@ func renderList(root any, options *ViewerOptions) error {
 	} else {
 		hints = resolveColumnHints(options.SchemaJSON, options.ColumnHints)
 	}
-	output := tui.RenderList(root, tui.ListOptions{
+	output := renderListLocked(root, tui.ListOptions{
 		NoColor:       options.NoColor,
 		ArrayStyle:    options.ArrayStyle,
 		HiddenColumns: hiddenColumnsFromHints(hints),
@@ -679,6 +788,7 @@ func renderList(root any, options *ViewerOptions) error {
 		GroupByField:  groupBy,
 		SummaryFooter: summaryFooter,
 		Width:         options.Width,
+		OmitEmpty:     options.OmitEmpty,
 	})
 	fmt.Fprint(options.Out, output)
 	return nil
@@ -720,9 +830,11 @@ func renderTree(root any, options *ViewerOptions) error {
 		root = elems
 		expandArrays = true
 	}
-	output := tui.RenderTree(root, tui.TreeOptions{
+	output := renderTreeLocked(root, tui.TreeOptions{
 		ArrayStyle:   options.ArrayStyle,
 		ExpandArrays: expandArrays,
+		OmitEmpty:    options.OmitEmpty,
+		ColumnOrder:  options.ColumnOrder,
 	})
 	fmt.Fprint(options.Out, output)
 	return nil
@@ -735,7 +847,7 @@ func renderMermaid(root any, options *ViewerOptions) error {
 		root = elems
 		expandArrays = true
 	}
-	output := tui.RenderMermaid(root, tui.MermaidOptions{
+	output := renderMermaidLocked(root, tui.MermaidOptions{
 		ArrayStyle:   options.ArrayStyle,
 		ExpandArrays: expandArrays,
 	})
@@ -813,13 +925,11 @@ func RenderTable(data any, opts tui.TableOptions) (string, error) {
 		return "", fmt.Errorf("failed to load data: %w", err)
 	}
 
-	if opts.ColumnarMode == tui.ColumnarModeAlways {
+	if shouldNormalizeSliceKeys(opts.ColumnarMode, opts.ColumnOrder, opts.ColumnHints, opts.Schema) {
 		root = normalizeSliceKeys(root)
 	}
 
-	tuiLifecycleMu.Lock()
-	defer tuiLifecycleMu.Unlock()
-	return tui.RenderTable(root, opts), nil
+	return renderTableLocked(root, opts), nil
 }
 
 // RenderList renders data as a non-interactive list string.
@@ -830,9 +940,7 @@ func RenderList(data any, opts tui.ListOptions) (string, error) {
 		return "", fmt.Errorf("failed to load data: %w", err)
 	}
 
-	tuiLifecycleMu.Lock()
-	defer tuiLifecycleMu.Unlock()
-	return tui.RenderList(root, opts), nil
+	return renderListLocked(root, opts), nil
 }
 
 // RenderCard renders a single object or slice of objects as an unclipped,
@@ -843,10 +951,7 @@ func RenderCard(data any, opts tui.TableOptions) (string, error) {
 		return "", fmt.Errorf("failed to load data: %w", err)
 	}
 
-	tuiLifecycleMu.Lock()
-	defer tuiLifecycleMu.Unlock()
-
-	return tui.RenderCard(root, opts), nil
+	return renderCardLocked(root, opts), nil
 }
 
 // RenderGraph renders workflow or dependency data as a phased terminal DAG string.
@@ -856,7 +961,7 @@ func RenderGraph(data any, opts tui.GraphOptions) (string, error) {
 		return "", fmt.Errorf("failed to load data: %w", err)
 	}
 
-	return tui.RenderGraph(root, opts), nil
+	return renderGraphLocked(root, opts), nil
 }
 
 // Snapshot renders a non-interactive snapshot of the TUI and returns it as a string.
@@ -969,13 +1074,14 @@ func buildTUIConfigLocked(options *ViewerOptions) (tui.Config, error) {
 	// Skip root presentation settings (summary footer, display schema, grouping)
 	// when a CEL expression transforms the data, so projected results do not
 	// retain stale root counts, card sections, or hidden fields.
+	var displayHints map[string]tui.ColumnHint
 	if options.Expression == "" {
 		if options.SummaryFooter != "" {
 			cfg.SummaryFooter = options.SummaryFooter
 		}
 
 		// Apply display schema (x-kvx-* extensions) for rich card-list, detail, graph, diff, and form views.
-		// Also merge any derived column hints with programmatic hints.
+		// Also merge schema-derived and programmatic column hints onto cfg.ColumnHints.
 		if options.DisplaySchema != nil {
 			cfg.DisplaySchema = options.DisplaySchema
 		} else if len(options.DisplaySchemaJSON) > 0 {
@@ -986,20 +1092,7 @@ func buildTUIConfigLocked(options *ViewerOptions) (tui.Config, error) {
 			if displaySchema != nil {
 				cfg.DisplaySchema = displaySchema
 			}
-			// Merge schema-derived hints: programmatic hints take precedence
-			if len(schemaHints) > 0 {
-				merged := make(map[string]tui.ColumnHint, len(schemaHints))
-				for k, v := range schemaHints {
-					merged[k] = v
-				}
-				for k, v := range options.ColumnHints {
-					if prev, exists := merged[k]; exists {
-						v = inheritSemanticHint(v, prev)
-					}
-					merged[k] = v
-				}
-				options.ColumnHints = merged
-			}
+			displayHints = schemaHints
 		}
 
 		if options.GroupBy != "" {
@@ -1012,9 +1105,97 @@ func buildTUIConfigLocked(options *ViewerOptions) (tui.Config, error) {
 			}
 		}
 	}
-	if len(options.ColumnHints) > 0 {
-		cfg.ColumnHints = options.ColumnHints
+
+	merged := make(map[string]tui.ColumnHint)
+	for k, v := range displayHints {
+		merged[k] = v
+	}
+	if len(options.SchemaJSON) > 0 {
+		if parsed, err := tui.ParseSchema(options.SchemaJSON); err == nil {
+			for k, v := range parsed {
+				if prev, exists := merged[k]; exists {
+					v = inheritSemanticHint(v, prev)
+				}
+				merged[k] = v
+			}
+		}
+	}
+	for k, v := range options.ColumnHints {
+		if prev, exists := merged[k]; exists {
+			v = inheritSemanticHint(v, prev)
+		}
+		merged[k] = v
+	}
+	if len(merged) > 0 {
+		options.ColumnHints = merged
+		cfg.ColumnHints = tuiColumnHintsForDisplaySchema(merged, cfg.DisplaySchema)
+	}
+	if cfg.DisplaySchema != nil && len(cfg.DisplaySchema.ColumnHints) > 0 {
+		cfg.DisplaySchema = unhideDetailSectionFields(cfg.DisplaySchema)
 	}
 
 	return cfg, nil
+}
+
+// tuiColumnHintsForDisplaySchema copies merged column hints for the interactive
+// TUI while clearing table-only Hidden flags on fields explicitly referenced by
+// x-kvx-detail sections (unless also listed in x-kvx-detail.hiddenFields). This
+// keeps CLI tables compact without hiding detail-card sections during -i drill-down.
+func tuiColumnHintsForDisplaySchema(merged map[string]tui.ColumnHint, ds *tui.DisplaySchema) map[string]tui.ColumnHint {
+	if len(merged) == 0 {
+		return nil
+	}
+	out := maps.Clone(merged)
+	for field := range detailVisibleFields(ds) {
+		if h, ok := out[field]; ok && h.Hidden {
+			h.Hidden = false
+			out[field] = h
+		}
+	}
+	return out
+}
+
+func unhideDetailSectionFields(ds *tui.DisplaySchema) *tui.DisplaySchema {
+	visible := detailVisibleFields(ds)
+	if len(visible) == 0 {
+		return ds
+	}
+	var dsCopy *tui.DisplaySchema
+	for field := range visible {
+		if h, ok := ds.ColumnHints[field]; ok && h.Hidden {
+			if dsCopy == nil {
+				cp := *ds
+				cp.ColumnHints = maps.Clone(ds.ColumnHints)
+				dsCopy = &cp
+			}
+			h.Hidden = false
+			dsCopy.ColumnHints[field] = h
+		}
+	}
+	if dsCopy == nil {
+		return ds
+	}
+	return dsCopy
+}
+
+func detailVisibleFields(ds *tui.DisplaySchema) map[string]bool {
+	if ds == nil || ds.Detail == nil {
+		return nil
+	}
+	explicitHidden := make(map[string]bool, len(ds.Detail.HiddenFields))
+	for _, f := range ds.Detail.HiddenFields {
+		explicitHidden[f] = true
+	}
+	visible := make(map[string]bool)
+	if ds.Detail.TitleField != "" && !explicitHidden[ds.Detail.TitleField] {
+		visible[ds.Detail.TitleField] = true
+	}
+	for _, sec := range ds.Detail.Sections {
+		for _, f := range sec.Fields {
+			if f != "" && !explicitHidden[f] {
+				visible[f] = true
+			}
+		}
+	}
+	return visible
 }

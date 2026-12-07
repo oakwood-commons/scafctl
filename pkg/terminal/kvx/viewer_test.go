@@ -22,9 +22,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Note: Snapshot tests are not parallelized because kvx's DefaultMenuConfig
-// uses a package-level map that is not safe for concurrent access.
-
 func TestSnapshot_SimpleMap(t *testing.T) {
 	data := map[string]any{
 		"name":    "test-solution",
@@ -228,10 +225,54 @@ func TestBuildTUIConfig_MergesColumnHints(t *testing.T) {
 		"name": {MaxWidth: 30, Priority: 5},
 	}
 
-	_, err := buildTUIConfig(options)
+	cfg, err := buildTUIConfig(options)
 	require.NoError(t, err)
-	// Programmatic hints should take precedence
+	// Programmatic hints should take precedence and propagate onto cfg.ColumnHints.
 	assert.Equal(t, 30, options.ColumnHints["name"].MaxWidth)
+	assert.Equal(t, 30, cfg.ColumnHints["name"].MaxWidth)
+	assert.Equal(t, 5, cfg.ColumnHints["name"].Priority)
+}
+
+func TestBuildTUIConfig_TableHiddenDoesNotHideDetailSections(t *testing.T) {
+	schema := []byte(`{
+		"type": "array",
+		"x-kvx-list": {"titleField": "name"},
+		"x-kvx-detail": {
+			"titleField": "name",
+			"hiddenFields": ["internalId"],
+			"sections": [
+				{"title": "Details", "fields": ["path", "content"], "layout": "table"}
+			]
+		},
+		"items": {
+			"type": "object",
+			"properties": {
+				"name": {"type": "string"},
+				"path": {"type": "string"},
+				"content": {"type": "string", "x-kvx-visible": false},
+				"internalId": {"type": "string"}
+			}
+		}
+	}`)
+
+	options := DefaultViewerOptions()
+	options.DisplaySchemaJSON = schema
+	options.ColumnHints = map[string]tui.ColumnHint{
+		"name":       {DisplayName: "Name", Priority: 20},
+		"path":       {Hidden: true},
+		"content":    {Hidden: true},
+		"internalId": {Hidden: true},
+	}
+
+	cfg, err := buildTUIConfig(options)
+	require.NoError(t, err)
+	// Table hints remain hidden on options.ColumnHints, while detail-referenced
+	// fields are unhidden on cfg.ColumnHints and cfg.DisplaySchema.ColumnHints.
+	assert.True(t, options.ColumnHints["path"].Hidden)
+	assert.False(t, cfg.ColumnHints["path"].Hidden)
+	assert.False(t, cfg.ColumnHints["content"].Hidden)
+	assert.False(t, cfg.DisplaySchema.ColumnHints["content"].Hidden)
+	assert.True(t, cfg.ColumnHints["internalId"].Hidden, "explicit x-kvx-detail.hiddenFields must remain hidden")
 }
 
 func BenchmarkSnapshot(b *testing.B) {
@@ -376,9 +417,10 @@ func TestRenderTable_ColumnarModeAlways_ForcesColumnar(t *testing.T) {
 	assert.NoError(t, err)
 
 	output := out.String()
-	// Should contain column headers, not KEY/VALUE fallback
-	assert.Contains(t, output, "handler")
-	assert.Contains(t, output, "status")
+	// FormatAuto humanizes column headers to Title Case; should not fall back to KEY/VALUE.
+	assert.Contains(t, output, "Handler")
+	assert.Contains(t, output, "Status")
+	assert.Contains(t, output, "Expires In")
 	assert.NotContains(t, output, "[0]")
 	assert.NotContains(t, output, "[1]")
 }
@@ -799,6 +841,49 @@ func TestViewerOptions_GroupBySummaryAndRenderBranches(t *testing.T) {
 		require.NoError(t, renderList(rows, opts))
 		assert.NotContains(t, exprListBuf.String(), "2 items")
 	})
+
+	t.Run("buildTUIConfigLocked clones caller DisplaySchema hints and card layout keeps detail fields visible", func(t *testing.T) {
+		_, callerDS, err := tui.ParseSchemaWithDisplay([]byte(`{
+			"type": "object",
+			"properties": {
+				"name": { "type": "string", "title": "Name" },
+				"secretPath": { "type": "string", "title": "Path", "x-kvx-visible": false }
+			},
+			"x-kvx-detail": {
+				"titleField": "name",
+				"sections": [
+					{ "title": "Binary", "fields": ["secretPath"], "layout": "table" }
+				]
+			}
+		}`))
+		require.NoError(t, err)
+		require.NotNil(t, callerDS)
+		require.True(t, callerDS.ColumnHints["secretPath"].Hidden)
+
+		opts := DefaultViewerOptions()
+		WithDisplaySchema(callerDS)(opts)
+		cfg, err := buildTUIConfig(opts)
+		require.NoError(t, err)
+		assert.True(t, callerDS.ColumnHints["secretPath"].Hidden, "caller DisplaySchema.ColumnHints must not be mutated")
+		require.NotNil(t, cfg.DisplaySchema)
+		assert.False(t, cfg.DisplaySchema.ColumnHints["secretPath"].Hidden, "TUI config must unhide detail section fields")
+
+		var cardBuf bytes.Buffer
+		err = View(
+			map[string]any{"name": "entra", "secretPath": "/cache/plugins/entra"},
+			WithIO(strings.NewReader(""), &cardBuf),
+			WithNoColor(true),
+			WithDimensions(80, 24),
+			WithLayout("card"),
+			WithDisplaySchema(callerDS),
+			WithColumnHints(map[string]tui.ColumnHint{
+				"secretPath": {DisplayName: "Path", Hidden: true},
+			}),
+		)
+		require.NoError(t, err)
+		assert.Contains(t, cardBuf.String(), "/cache/plugins/entra")
+		assert.True(t, callerDS.ColumnHints["secretPath"].Hidden)
+	})
 }
 
 func TestRenderCard_NoColorAndFallback(t *testing.T) {
@@ -1049,5 +1134,49 @@ func TestSplitPreview_WindowSizeMsgAndWidthTransitions(t *testing.T) {
 		} else {
 			assert.NotContains(t, out.String(), "apiVersion: scafctl.io/v1", tc.name)
 		}
+	}
+}
+
+func TestView_HeterogeneousRowsNormalizeForTTY(t *testing.T) {
+	rows := []map[string]any{
+		{
+			"handler":   "entra",
+			"kind":      "access",
+			"status":    "valid",
+			"expiresIn": "55m",
+		},
+		{
+			"handler": "github",
+			"kind":    "access",
+			"status":  "expired",
+			// expiresIn intentionally omitted on expired token rows
+		},
+	}
+
+	for _, layout := range []string{"auto", "table"} {
+		t.Run(layout, func(t *testing.T) {
+			var out bytes.Buffer
+			err := View(rows,
+				WithIO(nil, &out),
+				WithNoColor(true),
+				WithLayout(layout),
+				WithDimensions(120, 24),
+				WithColumnOrder([]string{"handler", "kind", "status", "expiresIn"}),
+				WithColumnHints(map[string]tui.ColumnHint{
+					"handler":   {DisplayName: "Handler", Required: true, Priority: 20},
+					"kind":      {DisplayName: "Kind", Priority: 15},
+					"status":    {DisplayName: "Status", Priority: 18},
+					"expiresIn": {DisplayName: "Expires In", Priority: 10},
+				}),
+			)
+			require.NoError(t, err)
+			rendered := out.String()
+			assert.Contains(t, rendered, "Handler")
+			assert.Contains(t, rendered, "Expires In")
+			assert.Contains(t, rendered, "entra")
+			assert.Contains(t, rendered, "github")
+			assert.Contains(t, rendered, "55m")
+			assert.Contains(t, rendered, "expired")
+		})
 	}
 }

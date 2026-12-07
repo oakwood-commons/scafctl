@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Artifact Referrers",
+  "description": "Schema for OCI referrers attached to a catalog artifact",
+  "type": "array",
+
+  "x-kvx-icon": "🔗",
+  "x-kvx-collectionTitle": "Referrers",
+
+  "x-kvx-list": {
+    "titleField": "artifactType",
+    "subtitleField": "digest",
+    "subtitleMaxLines": 1,
+    "badgeFields": ["size"]
+  },
+
+  "x-kvx-detail": {
+    "titleField": "artifactType",
+    "sections": [
+      {
+        "title": "Details",
+        "fields": ["digest", "size"],
+        "layout": "table"
+      },
+      {
+        "title": "Annotations",
+        "fields": ["annotations"],
+        "layout": "table"
+      }
+    ]
+  },
+
+  "items": {
+    "type": "object",
+    "required": ["artifactType", "digest"],
+    "properties": {
+      "artifactType": {
+        "type": "string",
+        "title": "Artifact Type",
+        "maxLength": 48,
+        "description": "OCI media type or artifactType of the referrer"
+      },
+      "digest": {
+        "type": "string",
+        "title": "Digest",
+        "maxLength": 28,
+        "description": "OCI manifest digest of the referrer"
+      },
+      "size": {
+        "type": "integer",
+        "title": "Size",
+        "x-kvx-format": "bytes",
+        "description": "Referrer manifest size in bytes"
+      },
+      "annotations": {
+        "type": "object",
+        "title": "Annotations",
+        "description": "OCI referrer annotations"
+      }
+    }
+  }
+}

@@ -34,7 +34,7 @@
 
   "items": {
     "type": "object",
-    "required": ["name", "kind", "version", "platform"],
+    "required": ["name", "kind"],
     "properties": {
       "name": {
         "type": "string",

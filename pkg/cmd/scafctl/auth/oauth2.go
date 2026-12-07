@@ -35,10 +35,10 @@ var oauth2ListColumnOrder = []string{"name", "displayName", "defaultFlow", "toke
 // oauth2ListColumnHints caps every visible column so responsive tables fit standard
 // terminals (~90-100+ cols) and hides secondary fields (still available in -o json/yaml and -i).
 var oauth2ListColumnHints = map[string]tui.ColumnHint{
-	"name":                      {MaxWidth: 16, Priority: 10, DisplayName: "Name"},
-	"displayName":               {MaxWidth: 20, Priority: 8, DisplayName: "Display Name"},
-	"defaultFlow":               {MaxWidth: 18, Priority: 9, DisplayName: "Default Flow"},
-	"tokenURL":                  {MaxWidth: 26, Flex: true, Priority: 7, DisplayName: "Token URL"},
+	"name":                      {MaxWidth: 48, Priority: 20, Required: true, DisplayName: "Name"},
+	"displayName":               {MaxWidth: 24, Priority: 10, DisplayName: "Display Name"},
+	"defaultFlow":               {MaxWidth: 18, Priority: 15, DisplayName: "Default Flow"},
+	"tokenURL":                  {MaxWidth: 26, Flex: true, Priority: 12, DisplayName: "Token URL"},
 	"registry":                  {MaxWidth: 20, Priority: 6, DisplayName: "Registry"},
 	"authorizeURL":              {Hidden: true},
 	"deviceAuthURL":             {Hidden: true},
@@ -656,7 +656,6 @@ func commandOAuth2List(cliParams *settings.Run, ioStreams *terminal.IOStreams, _
 				kvx.WithOutputContext(cmd.Context()),
 				kvx.WithOutputNoColor(noColor),
 				kvx.WithOutputAppName(binName+" auth oauth2 list"),
-				kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
 				kvx.WithOutputColumnOrder(oauth2ListColumnOrder),
 				kvx.WithOutputDisplaySchemaJSON(oauth2ListSchemaJSON),
 				kvx.WithOutputColumnHints(oauth2ListColumnHints),

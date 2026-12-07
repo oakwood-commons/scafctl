@@ -35,6 +35,9 @@ import (
 //go:embed auth_status_schema.json
 var authStatusDisplaySchema []byte
 
+//go:embed auth_status_detail_schema.json
+var authStatusDetailSchema []byte
+
 // authStatusSchema controls table column display. Columns in the "required"
 // array resist truncation in table view. Fields marked "deprecated" are hidden
 // in table output but still included in json/yaml. Property declaration order
@@ -86,21 +89,232 @@ const (
 )
 
 // authHandlerColumnHints builds programmatic ColumnHints for the "Auth Handlers"
-// table section: hides the redundant "kind" ("auth") column, caps "flow" and
-// non-cluster "profile" widths (preserving the wider cap when cluster-scoped
-// rows are present), and marks "user" as Flex so the table fits ~90-100 column
-// terminals while expanding cleanly on wider screens.
+// table section: hides the redundant "kind" ("auth") column, marks "handler"
+// and "status" required with top priorities so 80-column priority elision keeps
+// core columns, caps "flow" and non-cluster "profile" widths (preserving the
+// wider cap when cluster-scoped rows are present), and marks "user" as Flex.
 func authHandlerColumnHints(hasClusterRows bool) map[string]tui.ColumnHint {
 	profileMaxWidth := authHandlerProfileMaxWidth
 	if hasClusterRows {
 		profileMaxWidth = authHandlerClusterProfileMaxWidth
 	}
 	return map[string]tui.ColumnHint{
-		"kind":    {Hidden: true},
-		"profile": {DisplayName: "Profile", MaxWidth: profileMaxWidth, Priority: authHandlerProfilePriority},
-		"user":    {DisplayName: "User", MaxWidth: authHandlerUserMinWidth, Flex: true, Priority: authHandlerUserPriority},
-		"flow":    {DisplayName: "Flow", MaxWidth: authHandlerFlowMaxWidth, Priority: authHandlerFlowPriority},
+		"handler":   {DisplayName: "Handler", MaxWidth: 48, Priority: 25, Required: true},
+		"status":    {DisplayName: "Status", MaxWidth: 22, Format: "status", Priority: 20, Required: true},
+		"kind":      {Hidden: true},
+		"profile":   {DisplayName: "Profile", MaxWidth: profileMaxWidth, Priority: authHandlerProfilePriority},
+		"user":      {DisplayName: "User", MaxWidth: authHandlerUserMinWidth, Flex: true, Priority: authHandlerUserPriority},
+		"flow":      {DisplayName: "Flow", MaxWidth: authHandlerFlowMaxWidth, Priority: authHandlerFlowPriority},
+		"expiresIn": {DisplayName: "Expires", MaxWidth: 10, Priority: 12},
 	}
+}
+
+// buildAuthStatusDetailDocument assembles a single cohesive root object for
+// rendering auth status through auth_status_detail_schema.json (FormatCard),
+// projecting each section's rows to its display columns, omitting all-empty
+// optional columns, and dropping lower-priority optional columns when needed
+// to fit maxWidth without clipping required identifiers or status text.
+//
+// It returns fitsCard == false when even the required identity columns
+// (handler, status, and profile when profile distinguishes repeated/cluster
+// sessions) exceed the card width budget so the caller can fall back to a
+// vertical list without losing session identity or clipping status text.
+func buildAuthStatusDetailDocument(handlerResults, catalogResults, registryResults []map[string]any, showAll, hasClusterRows bool, maxWidth int) (map[string]any, bool) {
+	authCount := 0
+	for _, r := range handlerResults {
+		ok, _ := r["authenticated"].(bool)
+		status, _ := r["status"].(string)
+		if ok && status != "expired" {
+			authCount++
+		}
+	}
+
+	summaryParts := []string{
+		fmt.Sprintf("%d/%d authenticated", authCount, len(handlerResults)),
+	}
+	if showAll && len(catalogResults) > 0 {
+		summaryParts = append(summaryParts, fmt.Sprintf("%d catalogs", len(catalogResults)))
+	}
+	if showAll && len(registryResults) > 0 {
+		summaryParts = append(summaryParts, fmt.Sprintf("%d registries", len(registryResults)))
+	}
+
+	clusterScoped := hasClusterRows || hasClusterScopedRows(handlerResults)
+	hints := authHandlerColumnHints(clusterScoped)
+	doc := map[string]any{
+		"summary": strings.Join(summaryParts, " · "),
+	}
+	fitsCard := true
+	if len(handlerResults) > 0 {
+		required := map[string]bool{"handler": true, "status": true}
+		dropOrder := []string{"expiresIn", "flow", "user", "profile"}
+		if clusterScoped || hasDistinguishingProfiles(handlerResults) {
+			required["profile"] = true
+			dropOrder = []string{"expiresIn", "flow", "user"}
+		}
+		rows, fits := projectStatusRows(
+			handlerResults,
+			[]string{"handler", "profile", "status", "user", "flow", "expiresIn"},
+			required,
+			dropOrder,
+			hints,
+			maxWidth,
+		)
+		doc["handlers"] = rows
+		fitsCard = fitsCard && fits
+	}
+	if showAll && len(catalogResults) > 0 {
+		rows, fits := projectStatusRows(
+			catalogResults,
+			[]string{"handler", "status"},
+			map[string]bool{"handler": true, "status": true},
+			nil,
+			hints,
+			maxWidth,
+		)
+		doc["catalogs"] = rows
+		fitsCard = fitsCard && fits
+	}
+	if showAll && len(registryResults) > 0 {
+		rows, fits := projectStatusRows(
+			registryResults,
+			[]string{"handler", "user", "profile"},
+			map[string]bool{"handler": true},
+			[]string{"profile", "user"},
+			hints,
+			maxWidth,
+		)
+		doc["registryCredentials"] = rows
+		fitsCard = fitsCard && fits
+	}
+	return doc, fitsCard
+}
+
+// hasDistinguishingProfiles reports whether the profile column carries session
+// identity that distinguishes rows (repeated handler entries or cluster-scoped
+// sessions) and therefore must never be dropped on narrow terminals.
+func hasDistinguishingProfiles(rows []map[string]any) bool {
+	if hasClusterScopedRows(rows) {
+		return true
+	}
+	seen := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		name := strings.TrimSpace(fmt.Sprint(r["handler"]))
+		if name == "" {
+			continue
+		}
+		if seen[name] {
+			return true
+		}
+		seen[name] = true
+	}
+	return false
+}
+
+// projectStatusRows projects rows to only the specified columns, omitting
+// non-required columns whose values are blank across every row and dropping
+// optional columns in dropOrder when the table exceeds the detail card width
+// budget so required identifier and status columns never truncate prematurely.
+// The returned boolean reports whether the kept columns fit within maxWidth.
+func projectStatusRows(
+	rows []map[string]any,
+	cols []string,
+	required map[string]bool,
+	dropOrder []string,
+	hints map[string]tui.ColumnHint,
+	maxWidth int,
+) ([]map[string]any, bool) {
+	activeCols := make([]string, 0, len(cols))
+	for _, col := range cols {
+		if required[col] {
+			activeCols = append(activeCols, col)
+			continue
+		}
+		for _, r := range rows {
+			if s := strings.TrimSpace(fmt.Sprint(r[col])); r[col] != nil && s != "" {
+				activeCols = append(activeCols, col)
+				break
+			}
+		}
+	}
+
+	// Reserve 6 columns for bordered card chrome and section indentation
+	// matching kvx's detail-table inner width calculation.
+	const cardChromeOverhead = 6
+	fits := true
+	if budget := maxWidth - cardChromeOverhead; maxWidth > 0 && budget > 0 {
+		activeCols, fits = fitDetailTableColumns(rows, activeCols, dropOrder, hints, budget)
+	}
+
+	projected := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		row := make(map[string]any, len(activeCols))
+		for _, col := range activeCols {
+			if v, ok := r[col]; ok && v != nil {
+				row[col] = v
+			} else {
+				row[col] = ""
+			}
+		}
+		projected = append(projected, row)
+	}
+	return projected, fits
+}
+
+func fitDetailTableColumns(
+	rows []map[string]any,
+	activeCols []string,
+	dropOrder []string,
+	hints map[string]tui.ColumnHint,
+	budget int,
+) ([]string, bool) {
+	colWidths := make(map[string]int, len(activeCols))
+	for _, col := range activeCols {
+		h := hints[col]
+		header := h.DisplayName
+		if header == "" {
+			header = col
+		}
+		w := len([]rune(header))
+		for _, r := range rows {
+			if v, ok := r[col]; ok && v != nil {
+				cw := len([]rune(fmt.Sprint(v)))
+				if h.Format == "status" && cw > 0 {
+					cw += 2 // semantic status icon prefix (e.g. "✓ ")
+				}
+				if cw > w {
+					w = cw
+				}
+			}
+		}
+		colWidths[col] = w
+	}
+
+	tableWidth := func(cols []string) int {
+		if len(cols) == 0 {
+			return 0
+		}
+		total := 2 * (len(cols) - 1) // 2-space column gap in kvx detail tables
+		for _, c := range cols {
+			total += colWidths[c]
+		}
+		return total
+	}
+
+	kept := append([]string(nil), activeCols...)
+	for _, drop := range dropOrder {
+		if tableWidth(kept) <= budget {
+			break
+		}
+		filtered := kept[:0]
+		for _, c := range kept {
+			if c != drop {
+				filtered = append(filtered, c)
+			}
+		}
+		kept = filtered
+	}
+	return kept, tableWidth(kept) <= budget
 }
 
 // hasClusterScopedRows reports whether any row represents a per-cluster session
@@ -288,7 +502,8 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 				outputFlags.Interactive ||
 				outputFlags.Expression != "" ||
 				outputFlags.Where != ""
-			if useUnified {
+			switch {
+			case useUnified:
 				all := make([]map[string]any, 0, len(handlerResults)+len(catalogResults)+len(registryResults))
 				all = append(all, handlerResults...)
 				if effectiveShowAll {
@@ -300,7 +515,6 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 					kvx.WithOutputContext(ctx),
 					kvx.WithOutputNoColor(noColor),
 					kvx.WithOutputColumnOrder([]string{"handler", "kind", "status", "flow", "user", "expiresIn", "profile"}),
-					kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
 					kvx.WithOutputSchemaJSON(authStatusSchema),
 					kvx.WithOutputDisplaySchemaJSON(authStatusDisplaySchema),
 				}
@@ -315,55 +529,83 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 				if err := outputOpts.Write(all); err != nil {
 					return err
 				}
-			} else {
-				// Table/list output: render sections with headers.
-				handlerOpts := flags.ToKvxOutputOptions(&outputFlags,
+			case kvx.IsAutoFormat(format):
+				// Auto mode: emit one cohesive multi-section x-kvx-detail card
+				// (inline overview + bounded table sections) with no manual
+				// section headers or repeated kvx.Write calls. Detect terminal
+				// width the same way kvx's card renderer does (stdout/stderr/stdin
+				// and COLUMNS, falling back to 120) so piped stdout with a narrow
+				// stderr terminal never over-budgets columns.
+				cardWidth, _ := tui.DetectTerminalSize()
+				if cardWidth <= 0 {
+					cardWidth = 120
+				}
+				doc, fitsCard := buildAuthStatusDetailDocument(handlerResults, catalogResults, registryResults, effectiveShowAll, hasClusterRows, cardWidth)
+				if !fitsCard {
+					// Required identity columns (handler, distinguishing profile,
+					// status) exceed the card width budget: fall back to a vertical
+					// list of the projected rows so session identity and status
+					// never clip, vanish, or serialize as nested JSON arrays.
+					var listRows []map[string]any
+					if rows, ok := doc["handlers"].([]map[string]any); ok {
+						listRows = append(listRows, rows...)
+					}
+					if effectiveShowAll {
+						if rows, ok := doc["catalogs"].([]map[string]any); ok {
+							listRows = append(listRows, rows...)
+						}
+						if rows, ok := doc["registryCredentials"].([]map[string]any); ok {
+							listRows = append(listRows, rows...)
+						}
+					}
+					listOpts := flags.ToKvxOutputOptions(&outputFlags,
+						kvx.WithIOStreams(ioStreams),
+						kvx.WithOutputContext(ctx),
+						kvx.WithOutputNoColor(noColor),
+						kvx.WithOutputFormat(kvx.OutputFormatList),
+						kvx.WithOutputColumnOrder([]string{"handler", "profile", "status", "user", "flow", "expiresIn"}),
+						kvx.WithOutputColumnHints(authHandlerColumnHints(hasClusterRows)),
+					)
+					if err := listOpts.Write(listRows); err != nil {
+						return err
+					}
+					return nil
+				}
+				cardOpts := flags.ToKvxOutputOptions(&outputFlags,
 					kvx.WithIOStreams(ioStreams),
 					kvx.WithOutputContext(ctx),
 					kvx.WithOutputNoColor(noColor),
-					kvx.WithOutputColumnOrder([]string{"handler", "profile", "status", "user", "flow", "expiresIn"}),
-					kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
-					kvx.WithOutputSchemaJSON(authStatusSchema),
+					kvx.WithOutputDisplaySchemaJSON(authStatusDetailSchema),
 					kvx.WithOutputColumnHints(authHandlerColumnHints(hasClusterRows)),
 				)
-
-				if len(handlerResults) > 0 {
-					w.SectionHeader("Auth Handlers")
-					if err := handlerOpts.Write(handlerResults); err != nil {
-						return err
-					}
+				if err := cardOpts.Write(doc); err != nil {
+					return err
 				}
-
-				if effectiveShowAll && len(catalogResults) > 0 {
-					w.Plainln("")
-					w.SectionHeader("Catalogs")
-					catalogOpts := flags.ToKvxOutputOptions(&outputFlags,
-						kvx.WithIOStreams(ioStreams),
-						kvx.WithOutputContext(ctx),
-						kvx.WithOutputNoColor(noColor),
-						kvx.WithOutputColumnOrder([]string{"handler", "status"}),
-						kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
-						kvx.WithOutputSchemaJSON(authStatusSchema),
-					)
-					if err := catalogOpts.Write(catalogResults); err != nil {
-						return err
-					}
+			default:
+				// Explicit table/list/text formats: render the combined flat rows
+				// with bounded column hints and required primary columns.
+				all := make([]map[string]any, 0, len(handlerResults)+len(catalogResults)+len(registryResults))
+				all = append(all, handlerResults...)
+				if effectiveShowAll {
+					all = append(all, catalogResults...)
+					all = append(all, registryResults...)
 				}
-
-				if effectiveShowAll && len(registryResults) > 0 {
-					w.Plainln("")
-					w.SectionHeader("Registry Credentials")
-					registryOpts := flags.ToKvxOutputOptions(&outputFlags,
-						kvx.WithIOStreams(ioStreams),
-						kvx.WithOutputContext(ctx),
-						kvx.WithOutputNoColor(noColor),
-						kvx.WithOutputColumnOrder([]string{"handler", "user", "profile"}),
-						kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
-						kvx.WithOutputSchemaJSON(authStatusSchema),
-					)
-					if err := registryOpts.Write(registryResults); err != nil {
-						return err
-					}
+				hints := authHandlerColumnHints(hasClusterRows)
+				colOrder := []string{"handler", "profile", "status", "user", "flow", "expiresIn"}
+				if effectiveShowAll {
+					delete(hints, "kind")
+					colOrder = []string{"handler", "kind", "profile", "status", "user", "flow", "expiresIn"}
+				}
+				tableOpts := flags.ToKvxOutputOptions(&outputFlags,
+					kvx.WithIOStreams(ioStreams),
+					kvx.WithOutputContext(ctx),
+					kvx.WithOutputNoColor(noColor),
+					kvx.WithOutputColumnOrder(colOrder),
+					kvx.WithOutputSchemaJSON(authStatusSchema),
+					kvx.WithOutputColumnHints(hints),
+				)
+				if err := tableOpts.Write(all); err != nil {
+					return err
 				}
 			}
 
@@ -435,7 +677,9 @@ func filterDefaultHandlerRows(ctx context.Context, results []map[string]any) []m
 		rows := byHandler[h]
 		var authRows []map[string]any
 		for _, r := range rows {
-			if authenticated, _ := r["authenticated"].(bool); authenticated {
+			authenticated, _ := r["authenticated"].(bool)
+			clusterScoped, _ := r["_clusterScoped"].(bool)
+			if authenticated || clusterScoped {
 				authRows = append(authRows, r)
 			}
 		}
@@ -722,8 +966,10 @@ func expandInstanceRows(ctx context.Context, handlerName string, handler auth.Ha
 		tk := s.Token
 		if tk.IsExpired {
 			row["status"] = "expired"
+			row["authenticated"] = false
 		} else {
 			row["status"] = "authenticated"
+			row["authenticated"] = true
 		}
 		if tk.Flow != "" {
 			row["flow"] = string(tk.Flow)

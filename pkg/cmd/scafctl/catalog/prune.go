@@ -38,10 +38,10 @@ type PruneOutput struct {
 
 // pruneColumnHints controls column display for prune output.
 var pruneColumnHints = map[string]tui.ColumnHint{
-	"removedManifests": {DisplayName: "removed manifests"},
-	"removedBlobs":     {DisplayName: "removed blobs"},
-	"reclaimedHuman":   {DisplayName: "reclaimed"},
-	"reclaimedBytes":   {DisplayName: "reclaimed bytes"},
+	"removedManifests": {DisplayName: "Removed Manifests"},
+	"removedBlobs":     {DisplayName: "Removed Blobs"},
+	"reclaimedHuman":   {DisplayName: "Reclaimed"},
+	"reclaimedBytes":   {DisplayName: "Reclaimed Bytes"},
 }
 
 // pruneColumnOrder defines the display order for prune output fields.

@@ -6,6 +6,7 @@ package kvx
 import (
 	"bytes"
 	"context"
+	"encoding"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -427,6 +428,10 @@ type OutputOptions struct {
 	// AutoDecode controls automatic decoding of serialized scalar values (JWT, JSON, YAML, TOML)
 	// in interactive mode. Valid values: "" (manual only), AutoDecodeLazy ("lazy"), AutoDecodeEager ("eager").
 	AutoDecode string `json:"autoDecode,omitempty" yaml:"autoDecode,omitempty" doc:"Auto-decode mode for serialized scalars: lazy or eager" example:"lazy" maxLength:"10"`
+
+	// OmitEmpty suppresses nil, empty string, and empty map/slice entries when
+	// rendering trees and vertical lists in human output modes.
+	OmitEmpty bool `json:"omitEmpty,omitempty" yaml:"omitEmpty,omitempty" doc:"Suppress empty fields when rendering trees and lists"`
 }
 
 // NewOutputOptions creates a new OutputOptions with default settings.
@@ -605,6 +610,12 @@ func WithOutputAutoDecode(mode string) OutputOption {
 	return func(o *OutputOptions) { o.AutoDecode = mode }
 }
 
+// WithOutputOmitEmpty suppresses nil, empty string, and empty map/slice entries
+// when rendering trees and vertical lists.
+func WithOutputOmitEmpty(omitEmpty bool) OutputOption {
+	return func(o *OutputOptions) { o.OmitEmpty = omitEmpty }
+}
+
 // WithOutputWriter sets the CLI writer used by context-aware CEL functions such as debug.out.
 func WithOutputWriter(w *writer.Writer) OutputOption {
 	return func(o *OutputOptions) { o.Writer = w }
@@ -698,8 +709,8 @@ func (o *OutputOptions) writeKvx(data any) error {
 			return fmt.Errorf("interactive mode requires a terminal; use -o json or -o yaml for piped output")
 		}
 		// Fall back to plain text / non-TTY rendering when piped.
-		// This preserves human-readable output when piping instead of
-		// silently switching to JSON.
+		// Preserve o.Format so auto mode can still choose trees/cards/plans while
+		// explicit -o table forces a plain ASCII table.
 		return o.writeText(data)
 	}
 
@@ -817,6 +828,9 @@ func (o *OutputOptions) buildViewerOptions() []Option {
 	}
 	if o.AutoDecode != "" {
 		kvxOpts = append(kvxOpts, WithAutoDecode(o.AutoDecode))
+	}
+	if o.OmitEmpty {
+		kvxOpts = append(kvxOpts, WithOmitEmpty(true))
 	}
 
 	return kvxOpts
@@ -1004,64 +1018,109 @@ func (o *OutputOptions) writeText(data any) error {
 	}
 
 	var ds *tui.DisplaySchema
-	var hints map[string]tui.ColumnHint
 	groupBy := ""
 	summaryFooter := ""
+	var effectiveHints map[string]tui.ColumnHint
 	if o.Expression == "" {
 		ds = o.DisplaySchema
 		if ds == nil {
 			ds = resolveDisplaySchema(o.DisplaySchemaJSON)
 		}
-		hints = resolveEffectiveColumnHints(o.SchemaJSON, o.DisplaySchemaJSON, o.ColumnHints)
 		groupBy = o.GroupBy
 		summaryFooter = o.SummaryFooter
+		effectiveHints = resolveEffectiveColumnHints(o.SchemaJSON, o.DisplaySchemaJSON, o.ColumnHints)
 	} else {
-		hints = resolveColumnHints(o.SchemaJSON, o.ColumnHints)
+		effectiveHints = resolveColumnHints(o.SchemaJSON, o.ColumnHints)
 	}
-	piped := !IsTerminal(o.IOStreams.Out)
 
-	// In auto mode, honor x-kvx-plan and x-kvx-detail schemas so piped/non-TTY
-	// output renders the same structured plan or detail card (without ANSI color
-	// or box walls) rather than collapsing via dominantArray into a raw table.
+	piped := !IsTerminal(o.IOStreams.Out)
+	isAuto := IsAutoFormat(o.Format)
+
+	if o.Format == OutputFormatList {
+		listGroupBy := groupBy
+		if listGroupBy == "" && ds != nil {
+			listGroupBy = ds.EffectiveGroupBy()
+		}
+		listSummaryFooter := summaryFooter
+		if listSummaryFooter == "" && ds != nil {
+			listSummaryFooter = ds.SummaryFooter
+		}
+		output := renderListLocked(outputData, tui.ListOptions{
+			NoColor:       true,
+			ArrayStyle:    o.ArrayStyle,
+			ColumnOrder:   o.ColumnOrder,
+			HiddenColumns: hiddenColumnsFromHints(effectiveHints),
+			ColumnHints:   effectiveHints,
+			GroupByField:  listGroupBy,
+			SummaryFooter: listSummaryFooter,
+			Width:         o.terminalWidth(),
+			OmitEmpty:     o.OmitEmpty,
+		})
+		fmt.Fprint(o.IOStreams.Out, output)
+		return nil
+	}
+
+	// In auto mode, honor x-kvx-plan, single-object x-kvx-detail cards, and
+	// nested-map trees so piped/non-TTY output matches TTY layout selection
+	// without ANSI color or box walls rather than collapsing via dominantArray.
 	// Guard ds.Detail with ds.List == nil so array schemas (which include
 	// x-kvx-detail for -i item drill-down) never trigger single-object cards.
-	if IsAutoFormat(o.Format) && ds != nil {
-		if ds.Plan != nil {
-			tuiLifecycleMu.Lock()
-			planOut := tui.Render(outputData, tui.FormatAuto, tui.TableOptions{
+	if isAuto {
+		if ds != nil && ds.Plan != nil {
+			planOut := renderAutoLocked(outputData, tui.TableOptions{
 				Width:         o.terminalWidth(),
 				NoColor:       true,
 				Bordered:      false,
 				Borderless:    true,
 				AppName:       o.AppName,
-				ColumnHints:   hints,
+				ColumnHints:   effectiveHints,
 				Schema:        ds,
 				SummaryFooter: summaryFooter,
 			})
-			tuiLifecycleMu.Unlock()
 			if piped {
 				planOut = strings.ReplaceAll(planOut, "─", "-")
 			}
 			fmt.Fprint(o.IOStreams.Out, planOut)
 			return nil
 		}
-		if ds.Detail != nil && ds.List == nil {
-			if _, isMap := outputData.(map[string]any); isMap {
-				tuiLifecycleMu.Lock()
-				cardOut := tui.RenderCard(outputData, tui.TableOptions{
-					Width:         o.terminalWidth(),
+		if m, isMap := outputData.(map[string]any); isMap {
+			if ds != nil && ds.Detail != nil && ds.List == nil {
+				cardWidth := o.Width
+				if cardWidth <= 0 && !piped {
+					cardWidth = o.terminalWidth()
+				}
+				cardOut := renderCardLocked(m, tui.TableOptions{
+					Width:         cardWidth,
 					NoColor:       true,
+					Bordered:      false,
 					Borderless:    true,
 					AppName:       o.AppName,
-					ColumnHints:   hints,
+					ColumnOrder:   o.ColumnOrder,
+					ColumnHints:   effectiveHints,
+					HiddenColumns: hiddenColumnsFromHints(effectiveHints),
 					Schema:        ds,
 					SummaryFooter: summaryFooter,
+					OmitEmpty:     o.OmitEmpty,
 				})
-				tuiLifecycleMu.Unlock()
 				if piped {
 					cardOut = strings.ReplaceAll(cardOut, "─", "-")
 				}
 				fmt.Fprint(o.IOStreams.Out, cardOut)
+				return nil
+			}
+			if (ds == nil || ((ds.Detail == nil || ds.List != nil) && ds.Graph == nil && ds.Plan == nil)) && hasNestedMapOrObjectSlice(m, effectiveHints) {
+				output := renderAutoLocked(m, tui.TableOptions{
+					Bordered:      false,
+					NoColor:       true,
+					ColumnOrder:   o.ColumnOrder,
+					ColumnHints:   effectiveHints,
+					ArrayStyle:    o.ArrayStyle,
+					HiddenColumns: hiddenColumnsFromHints(effectiveHints),
+					Schema:        ds,
+					OmitEmpty:     o.OmitEmpty,
+					SummaryFooter: summaryFooter,
+				})
+				fmt.Fprint(o.IOStreams.Out, output)
 				return nil
 			}
 		}
@@ -1083,9 +1142,9 @@ func (o *OutputOptions) writeText(data any) error {
 	// Also fall back when output is piped and data contains nested
 	// objects/arrays, because the columnar renderer serializes them as
 	// truncated one-line JSON which is unusable in scripts.
-	if cols := countVisibleDataColumns(outputData, hints); cols > 0 {
+	if cols := countVisibleDataColumns(outputData, effectiveHints); cols > 0 {
 		width := o.terminalWidth()
-		if o.ColumnarMode != tui.ColumnarModeAlways && (width/(cols+1) < minColumnWidth || (piped && hasVisibleNestedValues(outputData, hints))) {
+		if o.ColumnarMode != tui.ColumnarModeAlways && (width/(cols+1) < minColumnWidth || (piped && hasVisibleNestedValues(outputData, effectiveHints))) {
 			listGroupBy := groupBy
 			if listGroupBy == "" && ds != nil {
 				listGroupBy = ds.EffectiveGroupBy()
@@ -1094,45 +1153,47 @@ func (o *OutputOptions) writeText(data any) error {
 			if listSummaryFooter == "" && ds != nil {
 				listSummaryFooter = ds.SummaryFooter
 			}
-			tuiLifecycleMu.Lock()
-			output := tui.RenderList(outputData, tui.ListOptions{
+			output := renderListLocked(outputData, tui.ListOptions{
 				NoColor:       true,
 				ArrayStyle:    o.ArrayStyle,
 				ColumnOrder:   o.ColumnOrder,
-				ColumnHints:   hints,
-				HiddenColumns: hiddenColumnsFromHints(hints),
+				ColumnHints:   effectiveHints,
+				HiddenColumns: hiddenColumnsFromHints(effectiveHints),
 				GroupByField:  listGroupBy,
 				SummaryFooter: listSummaryFooter,
 				Width:         width,
+				OmitEmpty:     o.OmitEmpty,
 			})
-			tuiLifecycleMu.Unlock()
 			fmt.Fprint(o.IOStreams.Out, output)
 			return nil
 		}
 	}
 
-	// When ColumnarModeAlways is set, normalize heterogeneous map arrays so
-	// all elements share the same key set. Without this, kvx's homogeneity
-	// check fails and falls back to KEY/VALUE rendering.
-	if o.ColumnarMode == tui.ColumnarModeAlways {
+	// Normalize heterogeneous map arrays whenever columnar layout is guided by
+	// ColumnarModeAlways, ColumnOrder, ColumnHints, or a display schema so all
+	// elements share a consistent key set.
+	if shouldNormalizeSliceKeys(o.ColumnarMode, o.ColumnOrder, effectiveHints, ds) {
 		outputData = normalizeSliceKeys(outputData)
 	}
 
-	tuiLifecycleMu.Lock()
-	output := tui.RenderTable(outputData, tui.TableOptions{
+	tableOpts := tui.TableOptions{
 		Bordered:      false,
 		NoColor:       true,
 		Width:         o.Width,
 		ColumnOrder:   o.ColumnOrder,
-		ColumnHints:   hints,
+		ColumnHints:   effectiveHints,
 		ColumnarMode:  o.ColumnarMode,
 		ArrayStyle:    o.ArrayStyle,
-		HiddenColumns: hiddenColumnsFromHints(hints),
+		HiddenColumns: hiddenColumnsFromHints(effectiveHints),
 		Schema:        ds,
 		GroupByField:  groupBy,
 		SummaryFooter: summaryFooter,
-	})
-	tuiLifecycleMu.Unlock()
+		OmitEmpty:     o.OmitEmpty,
+	}
+	if isAuto {
+		tableOpts.HeaderCase = tui.HeaderCaseTitle
+	}
+	output := renderTableLocked(outputData, tableOpts)
 
 	// When piped on Windows the console defaults to OEM/CP437 encoding,
 	// which garbles UTF-8 box-drawing characters (e.g., ─ → ΓöÇ).
@@ -1145,21 +1206,664 @@ func (o *OutputOptions) writeText(data any) error {
 	return nil
 }
 
-// normalizeForText converts structs and slices of structs to map[string]any
-// (or []any) via a JSON round-trip. This ensures tui.RenderTable and
-// dominantArray can inspect the data structure. Values that are already
-// maps, slices, or scalars pass through unchanged.
+var (
+	errCyclicData     = errors.New("cyclic data structure detected")
+	jsonMarshalerType = reflect.TypeFor[json.Marshaler]()
+	textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
+)
+
+type cycleVisitKey struct {
+	ptr uintptr
+	typ reflect.Type
+	len int
+}
+
+// normalizeForText recursively converts structs, non-string-key maps, and typed
+// slices (including []map[string]any and []string) into generic map[string]any
+// and []any containers without a whole-document JSON round-trip. Active
+// ancestors are tracked for cycle detection and completed containers are
+// memoized so shared DAGs run in linear O(V+E) time and memory while preserving
+// integer precision and custom json.Marshaler / encoding.TextMarshaler formats.
 func normalizeForText(data any) (any, error) {
 	if data == nil {
-		return data, nil
+		return nil, nil
 	}
-	// Fast path: already a native type that tui.RenderTable handles.
-	switch data.(type) {
-	case map[string]any, []any, string, bool, float64, int:
-		return data, nil
+	return normalizeTextValueRec(data, make(map[cycleVisitKey]bool), make(map[cycleVisitKey]any))
+}
+
+func normalizeTextValueRec(v any, active map[cycleVisitKey]bool, memo map[cycleVisitKey]any) (any, error) {
+	if v == nil {
+		return nil, nil
 	}
-	// Struct or other type: round-trip through JSON.
-	return StructToMap(data)
+	switch val := v.(type) {
+	case string, bool, int, int64, float64:
+		return val, nil
+	case json.Number:
+		return convertSingleJSONNumber(val, reflect.Value{}), nil
+	}
+
+	rv := reflect.ValueOf(v)
+	// Preserve custom json.Marshaler / encoding.TextMarshaler semantics (e.g.
+	// time.Time, semver.Version, custom scalar types) before inspecting kinds.
+	if marshaled, ok, err := tryCustomMarshalLeaf(v, rv); ok || err != nil {
+		return marshaled, err
+	}
+
+	switch rv.Kind() {
+	case reflect.Pointer:
+		if rv.IsNil() {
+			return nil, nil
+		}
+		key := cycleVisitKey{ptr: rv.Pointer(), typ: rv.Type()}
+		if active[key] {
+			return nil, errCyclicData
+		}
+		if cached, ok := memo[key]; ok {
+			return cached, nil
+		}
+		active[key] = true
+		defer delete(active, key)
+		res, err := normalizeTextValueRec(rv.Elem().Interface(), active, memo)
+		if err != nil {
+			return nil, err
+		}
+		memo[key] = res
+		return res, nil
+
+	case reflect.Interface:
+		if rv.IsNil() {
+			return nil, nil
+		}
+		return normalizeTextValueRec(rv.Elem().Interface(), active, memo)
+
+	case reflect.Map:
+		if rv.IsNil() {
+			return nil, nil
+		}
+		key := cycleVisitKey{ptr: rv.Pointer(), typ: rv.Type()}
+		if active[key] {
+			return nil, errCyclicData
+		}
+		if cached, ok := memo[key]; ok {
+			return cached, nil
+		}
+		active[key] = true
+		defer delete(active, key)
+
+		if rv.Type().Key().Kind() == reflect.String {
+			out := make(map[string]any, rv.Len())
+			if m, ok := v.(map[string]any); ok {
+				for k, elem := range m {
+					normElem, err := normalizeTextValueRec(elem, active, memo)
+					if err != nil {
+						return nil, err
+					}
+					out[k] = normElem
+				}
+			} else {
+				iter := rv.MapRange()
+				for iter.Next() {
+					normElem, err := normalizeTextValueRec(iter.Value().Interface(), active, memo)
+					if err != nil {
+						return nil, err
+					}
+					out[iter.Key().String()] = normElem
+				}
+			}
+			memo[key] = out
+			return out, nil
+		}
+
+		out, err := normalizeNonStringMapEntries(rv, func(elem any) (any, error) {
+			return normalizeTextValueRec(elem, active, memo)
+		})
+		if err != nil {
+			return nil, err
+		}
+		memo[key] = out
+		return out, nil
+
+	case reflect.Slice:
+		if rv.IsNil() {
+			return nil, nil
+		}
+		// Match encoding/json semantics for []byte (base64 string).
+		if rv.Type().Elem().Kind() == reflect.Uint8 {
+			return jsonRoundTripLeaf(v, rv)
+		}
+		var key cycleVisitKey
+		track := rv.Len() > 0
+		if track {
+			key = cycleVisitKey{ptr: rv.Pointer(), typ: rv.Type(), len: rv.Len()}
+			if active[key] {
+				return nil, errCyclicData
+			}
+			if cached, ok := memo[key]; ok {
+				return cached, nil
+			}
+			active[key] = true
+			defer delete(active, key)
+		}
+		out := make([]any, rv.Len())
+		for i := range rv.Len() {
+			normElem, err := normalizeTextValueRec(rv.Index(i).Interface(), active, memo)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = normElem
+		}
+		if track {
+			memo[key] = out
+		}
+		return out, nil
+
+	case reflect.Array:
+		out := make([]any, rv.Len())
+		for i := range rv.Len() {
+			normElem, err := normalizeTextValueRec(rv.Index(i).Interface(), active, memo)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = normElem
+		}
+		return out, nil
+
+	case reflect.Struct:
+		out := make(map[string]any)
+		if err := normalizeStructFields(rv, out, active, memo); err != nil {
+			return nil, err
+		}
+		return out, nil
+
+	case reflect.String:
+		return rv.String(), nil
+	case reflect.Bool:
+		return rv.Bool(), nil
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return rv.Int(), nil
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		if u := rv.Uint(); u <= math.MaxInt64 {
+			return int64(u), nil
+		}
+		return rv.Uint(), nil
+	case reflect.Float32, reflect.Float64:
+		return rv.Float(), nil
+	case reflect.Invalid, reflect.Complex64, reflect.Complex128, reflect.Chan, reflect.Func, reflect.UnsafePointer:
+		return v, nil
+	}
+	return v, nil
+}
+
+func tryCustomMarshalLeaf(v any, rv reflect.Value) (any, bool, error) {
+	t := rv.Type()
+	// Plain containers do not implement custom marshalers; only check named types or pointers.
+	if t.Implements(jsonMarshalerType) || t.Implements(textMarshalerType) {
+		if rv.Kind() == reflect.Pointer && rv.IsNil() {
+			return nil, true, nil
+		}
+		res, err := jsonRoundTripLeaf(v, rv)
+		return res, true, err
+	}
+	if rv.Kind() == reflect.Struct {
+		ptrType := reflect.PointerTo(t)
+		if ptrType.Implements(jsonMarshalerType) || ptrType.Implements(textMarshalerType) {
+			ptr := reflect.New(t)
+			ptr.Elem().Set(rv)
+			res, err := jsonRoundTripLeaf(ptr.Interface(), ptr)
+			return res, true, err
+		}
+	}
+	return nil, false, nil
+}
+
+func jsonRoundTripLeaf(v any, orig reflect.Value) (any, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal to JSON: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var result any
+	if err := dec.Decode(&result); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal from JSON: %w", err)
+	}
+	return convertJSONNumbersWithTypes(result, orig), nil
+}
+
+type jsonIsZeroer interface {
+	IsZero() bool
+}
+
+var isZeroerType = reflect.TypeFor[jsonIsZeroer]()
+
+func normalizeStructFields(rv reflect.Value, out map[string]any, active map[cycleVisitKey]bool, memo map[cycleVisitKey]any) error {
+	type resolvedField struct {
+		name      string
+		val       reflect.Value
+		depth     int
+		tagged    bool
+		omitEmpty bool
+		omitZero  bool
+		ancestors map[cycleVisitKey]bool
+	}
+	type bfsNode struct {
+		val       reflect.Value
+		ancestors map[cycleVisitKey]bool
+	}
+
+	candidates := make(map[string][]resolvedField)
+	order := make([]string, 0)
+	current := []bfsNode{{val: rv}}
+	visitedTypeDepth := make(map[reflect.Type]int)
+
+	for depth := 0; len(current) > 0; depth++ {
+		var next []bfsNode
+		for _, node := range current {
+			t := node.val.Type()
+			if prevDepth, seen := visitedTypeDepth[t]; seen && prevDepth < depth {
+				continue
+			}
+			visitedTypeDepth[t] = depth
+
+			for i := range t.NumField() {
+				sf := t.Field(i)
+				name, omitEmpty, omitZero, skip := parseJSONStructTag(sf)
+				if skip {
+					continue
+				}
+				tagged := name != ""
+				fv := node.val.Field(i)
+
+				// Follow untagged anonymous struct (or pointer-to-struct) embeddings,
+				// including unexported anonymous structs, per encoding/json rules.
+				if sf.Anonymous && !tagged {
+					if fv.Kind() == reflect.Pointer {
+						if fv.IsNil() {
+							continue
+						}
+						if fv.Type().Elem().Kind() == reflect.Struct {
+							key := cycleVisitKey{ptr: fv.Pointer(), typ: fv.Type()}
+							if active[key] || node.ancestors[key] {
+								return errCyclicData
+							}
+							nextAnc := make(map[cycleVisitKey]bool, len(node.ancestors)+1)
+							for k, v := range node.ancestors {
+								nextAnc[k] = v
+							}
+							nextAnc[key] = true
+							next = append(next, bfsNode{val: fv.Elem(), ancestors: nextAnc})
+							continue
+						}
+					} else if fv.Kind() == reflect.Struct {
+						next = append(next, bfsNode{val: fv, ancestors: node.ancestors})
+						continue
+					}
+					if !sf.IsExported() {
+						continue
+					}
+				} else if !sf.IsExported() {
+					continue
+				}
+
+				if name == "" {
+					name = sf.Name
+				}
+				if _, exists := candidates[name]; !exists {
+					order = append(order, name)
+				}
+				candidates[name] = append(candidates[name], resolvedField{
+					name:      name,
+					val:       fv,
+					depth:     depth,
+					tagged:    tagged,
+					omitEmpty: omitEmpty,
+					omitZero:  omitZero,
+					ancestors: node.ancestors,
+				})
+			}
+		}
+		current = next
+	}
+
+	for _, name := range order {
+		cands := candidates[name]
+		// encoding/json dominance: shallowest depth wins; within the same depth,
+		// a single tagged field dominates untagged ones; otherwise ambiguous fields
+		// are omitted.
+		minDepth := cands[0].depth
+		for _, c := range cands[1:] {
+			if c.depth < minDepth {
+				minDepth = c.depth
+			}
+		}
+		var shallow []resolvedField
+		for _, c := range cands {
+			if c.depth == minDepth {
+				shallow = append(shallow, c)
+			}
+		}
+		var winner *resolvedField
+		if len(shallow) == 1 {
+			winner = &shallow[0]
+		} else {
+			var taggedCands []resolvedField
+			for _, c := range shallow {
+				if c.tagged {
+					taggedCands = append(taggedCands, c)
+				}
+			}
+			if len(taggedCands) == 1 {
+				winner = &taggedCands[0]
+			}
+		}
+		if winner == nil {
+			continue
+		}
+		if winner.omitEmpty && isJSONOmitEmptyValue(winner.val) {
+			continue
+		}
+		if winner.omitZero && isJSONOmitZeroValue(winner.val) {
+			continue
+		}
+		var addedAncestors []cycleVisitKey
+		for k := range winner.ancestors {
+			if !active[k] {
+				active[k] = true
+				addedAncestors = append(addedAncestors, k)
+			}
+		}
+		normVal, err := normalizeTextValueRec(winner.val.Interface(), active, memo)
+		for _, k := range addedAncestors {
+			delete(active, k)
+		}
+		if err != nil {
+			return err
+		}
+		out[name] = normVal
+	}
+	return nil
+}
+
+func parseJSONStructTag(f reflect.StructField) (name string, omitEmpty, omitZero, skip bool) {
+	tag := f.Tag.Get("json")
+	if tag == "-" {
+		return "", false, false, true
+	}
+	if tag == "" {
+		return "", false, false, false
+	}
+	parts := strings.Split(tag, ",")
+	name = parts[0]
+	for _, opt := range parts[1:] {
+		switch opt {
+		case "omitempty":
+			omitEmpty = true
+		case "omitzero":
+			omitZero = true
+		}
+	}
+	return name, omitEmpty, omitZero, false
+}
+
+// isJSONOmitEmptyValue matches encoding/json's omitempty semantics: false, 0,
+// nil pointer/interface, and empty array/slice/map/string are omitted, while
+// struct values are never omitted by omitempty alone.
+func isJSONOmitEmptyValue(rv reflect.Value) bool {
+	switch rv.Kind() {
+	case reflect.Array, reflect.Map, reflect.Slice, reflect.String:
+		return rv.Len() == 0
+	case reflect.Bool:
+		return !rv.Bool()
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return rv.Int() == 0
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return rv.Uint() == 0
+	case reflect.Float32, reflect.Float64:
+		return rv.Float() == 0
+	case reflect.Interface, reflect.Pointer:
+		return rv.IsNil()
+	case reflect.Struct, reflect.Invalid, reflect.Complex64, reflect.Complex128, reflect.Chan, reflect.Func, reflect.UnsafePointer:
+		return false
+	}
+	return false
+}
+
+// isJSONOmitZeroValue matches encoding/json's omitzero semantics: invokes
+// IsZero() bool when implemented by the field type (value or pointer receiver)
+// and otherwise falls back to reflect.Value.IsZero.
+func isJSONOmitZeroValue(rv reflect.Value) bool {
+	if !rv.IsValid() {
+		return true
+	}
+	t := rv.Type()
+	if t.Implements(isZeroerType) {
+		if rv.Kind() == reflect.Pointer && rv.IsNil() {
+			return true
+		}
+		if rv.CanInterface() {
+			if z, ok := rv.Interface().(jsonIsZeroer); ok {
+				return z.IsZero()
+			}
+		}
+	}
+	if rv.Kind() != reflect.Pointer && reflect.PointerTo(t).Implements(isZeroerType) {
+		ptr := reflect.New(t)
+		ptr.Elem().Set(rv)
+		if z, ok := ptr.Interface().(jsonIsZeroer); ok {
+			return z.IsZero()
+		}
+	}
+	return rv.IsZero()
+}
+
+func normalizeNonStringMapEntries(rv reflect.Value, normElem func(any) (any, error)) (map[string]any, error) {
+	type mapEntry struct {
+		rawKey   any
+		strKey   string
+		typeName string
+		val      any
+	}
+	entries := make([]mapEntry, 0, rv.Len())
+	counts := make(map[string]int, rv.Len())
+	iter := rv.MapRange()
+	for iter.Next() {
+		rk := iter.Key().Interface()
+		sk := fmt.Sprint(rk)
+		counts[sk]++
+		normVal, err := normElem(iter.Value().Interface())
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, mapEntry{
+			rawKey:   rk,
+			strKey:   sk,
+			typeName: fmt.Sprintf("%T", rk),
+			val:      normVal,
+		})
+	}
+	out := make(map[string]any, len(entries))
+	used := make(map[string]bool, len(entries))
+	var colliding []mapEntry
+	for _, e := range entries {
+		if counts[e.strKey] == 1 {
+			used[e.strKey] = true
+			out[e.strKey] = e.val
+		} else {
+			colliding = append(colliding, e)
+		}
+	}
+	sort.Slice(colliding, func(i, j int) bool {
+		if colliding[i].strKey != colliding[j].strKey {
+			return colliding[i].strKey < colliding[j].strKey
+		}
+		if colliding[i].typeName != colliding[j].typeName {
+			return colliding[i].typeName < colliding[j].typeName
+		}
+		return fmt.Sprintf("%#v", colliding[i].rawKey) < fmt.Sprintf("%#v", colliding[j].rawKey)
+	})
+	for _, e := range colliding {
+		base := fmt.Sprintf("%s (%s)", e.strKey, e.typeName)
+		candidate := base
+		for suffix := 2; used[candidate]; suffix++ {
+			candidate = fmt.Sprintf("%s #%d", base, suffix)
+		}
+		used[candidate] = true
+		out[candidate] = e.val
+	}
+	return out, nil
+}
+
+type normMemoEntry struct {
+	val     any
+	changed bool
+}
+
+// normalizeNonStringMaps recursively converts maps with non-string keys (such
+// as map[any]any from CEL evaluation) into map[string]any so display renderers
+// can handle them. Active ancestor containers are tracked for cycle detection
+// and completed nodes are memoized so shared DAGs run in linear time.
+func normalizeNonStringMaps(v any) (any, error) {
+	if v == nil {
+		return nil, nil
+	}
+	out, _, err := normalizeNonStringMapsRec(v, make(map[cycleVisitKey]bool), make(map[cycleVisitKey]normMemoEntry))
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func normalizeNonStringMapsRec(v any, active map[cycleVisitKey]bool, memo map[cycleVisitKey]normMemoEntry) (any, bool, error) {
+	if v == nil {
+		return nil, false, nil
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() { //nolint:exhaustive // only maps, slices, arrays, and pointers can contain nested containers
+	case reflect.Pointer:
+		if rv.IsNil() {
+			return v, false, nil
+		}
+		key := cycleVisitKey{ptr: rv.Pointer(), typ: rv.Type()}
+		if active[key] {
+			return nil, false, errCyclicData
+		}
+		if cached, ok := memo[key]; ok {
+			return cached.val, cached.changed, nil
+		}
+		active[key] = true
+		defer delete(active, key)
+		elemOut, changed, err := normalizeNonStringMapsRec(rv.Elem().Interface(), active, memo)
+		if err != nil {
+			return nil, false, err
+		}
+		resVal := v
+		if changed {
+			resVal = elemOut
+		}
+		memo[key] = normMemoEntry{val: resVal, changed: changed}
+		return resVal, changed, nil
+	case reflect.Map:
+		if rv.IsNil() {
+			return v, false, nil
+		}
+		key := cycleVisitKey{ptr: rv.Pointer(), typ: rv.Type()}
+		if active[key] {
+			return nil, false, errCyclicData
+		}
+		if cached, ok := memo[key]; ok {
+			return cached.val, cached.changed, nil
+		}
+		active[key] = true
+		defer delete(active, key)
+
+		if rv.Type().Key().Kind() == reflect.String {
+			if m, ok := v.(map[string]any); ok {
+				out := make(map[string]any, len(m))
+				anyChanged := false
+				for k, elem := range m {
+					normElem, changed, err := normalizeNonStringMapsRec(elem, active, memo)
+					if err != nil {
+						return nil, false, err
+					}
+					if changed {
+						anyChanged = true
+					}
+					out[k] = normElem
+				}
+				resVal := v
+				if anyChanged {
+					resVal = out
+				}
+				memo[key] = normMemoEntry{val: resVal, changed: anyChanged}
+				return resVal, anyChanged, nil
+			}
+			out := make(map[string]any, rv.Len())
+			iter := rv.MapRange()
+			for iter.Next() {
+				normVal, _, err := normalizeNonStringMapsRec(iter.Value().Interface(), active, memo)
+				if err != nil {
+					return nil, false, err
+				}
+				out[iter.Key().String()] = normVal
+			}
+			memo[key] = normMemoEntry{val: out, changed: true}
+			return out, true, nil
+		}
+
+		out, err := normalizeNonStringMapEntries(rv, func(elem any) (any, error) {
+			normVal, _, err := normalizeNonStringMapsRec(elem, active, memo)
+			return normVal, err
+		})
+		if err != nil {
+			return nil, false, err
+		}
+		memo[key] = normMemoEntry{val: out, changed: true}
+		return out, true, nil
+	case reflect.Slice, reflect.Array:
+		var sliceKey cycleVisitKey
+		trackSlice := rv.Kind() == reflect.Slice && !rv.IsNil() && rv.Len() > 0
+		if rv.Kind() == reflect.Slice && rv.IsNil() {
+			return v, false, nil
+		}
+		if trackSlice {
+			sliceKey = cycleVisitKey{ptr: rv.Pointer(), typ: rv.Type(), len: rv.Len()}
+			if active[sliceKey] {
+				return nil, false, errCyclicData
+			}
+			if cached, ok := memo[sliceKey]; ok {
+				return cached.val, cached.changed, nil
+			}
+			active[sliceKey] = true
+			defer delete(active, sliceKey)
+		}
+		var out []any
+		for i := range rv.Len() {
+			normElem, changed, err := normalizeNonStringMapsRec(rv.Index(i).Interface(), active, memo)
+			if err != nil {
+				return nil, false, err
+			}
+			if changed && out == nil {
+				out = make([]any, rv.Len())
+				for j := range i {
+					out[j] = rv.Index(j).Interface()
+				}
+			}
+			if out != nil {
+				out[i] = normElem
+			}
+		}
+		resVal := v
+		anyChanged := out != nil
+		if anyChanged {
+			resVal = out
+		}
+		if trackSlice {
+			memo[sliceKey] = normMemoEntry{val: resVal, changed: anyChanged}
+		}
+		return resVal, anyChanged, nil
+	default:
+		return v, false, nil
+	}
 }
 
 // normalizeForStructured converts Go structs and typed struct slices into
@@ -1380,6 +2084,12 @@ func structFieldByJSONKey(v reflect.Value, key string) reflect.Value {
 	}
 
 	return reflect.Value{}
+}
+
+// shouldNormalizeSliceKeys reports whether heterogeneous map slices should be
+// key-padded before tabular rendering so all rows share a consistent key set.
+func shouldNormalizeSliceKeys(mode string, order []string, hints map[string]tui.ColumnHint, ds *tui.DisplaySchema) bool {
+	return mode == tui.ColumnarModeAlways || len(order) > 0 || len(hints) > 0 || ds != nil
 }
 
 // normalizeSliceKeys pads all maps in a []any so every map contains the
@@ -1721,4 +2431,55 @@ func hasVisibleNestedValues(data any, hints map[string]tui.ColumnHint) bool {
 		}
 	}
 	return false
+}
+
+// hasNestedMapOrObjectSlice reports whether any non-hidden field in m contains
+// a nested map or a slice/array with map or slice elements, mirroring kvx's
+// FormatAuto tree trigger so piped and TTY output select the same layout.
+func hasNestedMapOrObjectSlice(m map[string]any, hints map[string]tui.ColumnHint) bool {
+	for k, val := range m {
+		if len(hints) > 0 && hints[k].Hidden {
+			continue
+		}
+		if isNestedContainer(val) {
+			return true
+		}
+	}
+	return false
+}
+
+func isNestedContainer(v any) bool {
+	if v == nil {
+		return false
+	}
+	switch val := v.(type) {
+	case map[string]any:
+		return true
+	case []any:
+		for _, elem := range val {
+			if isNestedContainer(elem) {
+				return true
+			}
+		}
+		return false
+	default:
+		rv := reflect.ValueOf(v)
+		for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+			if rv.IsNil() {
+				return false
+			}
+			rv = rv.Elem()
+		}
+		if rv.Kind() == reflect.Map && rv.Type().Key().Kind() == reflect.String {
+			return true
+		}
+		if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
+			for i := range rv.Len() {
+				if isNestedContainer(rv.Index(i).Interface()) {
+					return true
+				}
+			}
+		}
+		return false
+	}
 }

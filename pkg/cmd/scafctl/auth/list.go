@@ -37,7 +37,7 @@ var authListSchema = []byte(`{
 		"type": "object",
 		"required": ["handler", "tokenKind"],
 		"properties": {
-			"handler":         { "type": "string", "title": "Handler", "maxLength": 16 },
+			"handler":         { "type": "string", "title": "Handler", "maxLength": 48 },
 			"cluster":         { "type": "string", "title": "Cluster", "maxLength": 40 },
 			"tokenKind":       { "type": "string", "title": "Kind", "maxLength": 10 },
 			"scope":           { "type": "string", "title": "Scope", "maxLength": 40 },
@@ -57,12 +57,12 @@ var authListSchema = []byte(`{
 // 'auth token list' renders as a multi-column table on ~100-column terminals
 // instead of collapsing into per-row key/value blocks.
 var tokenListColumnHints = map[string]tui.ColumnHint{
-	"handler":   {MaxWidth: 12, DisplayName: "Handler", Priority: 10},
-	"cluster":   {MaxWidth: 16, DisplayName: "Cluster", Priority: 7},
-	"tokenKind": {MaxWidth: 8, DisplayName: "Kind", Priority: 9},
-	"scope":     {MaxWidth: 20, DisplayName: "Scope", Priority: 8, Flex: true},
-	"expiresIn": {MaxWidth: 9, DisplayName: "Expires", Priority: 6},
-	"isExpired": {MaxWidth: 7, DisplayName: "Expired", Priority: 5},
+	"handler":   {MaxWidth: 48, DisplayName: "Handler", Priority: 20, Required: true},
+	"tokenKind": {MaxWidth: 10, DisplayName: "Kind", Priority: 15, Required: true},
+	"scope":     {MaxWidth: 20, DisplayName: "Scope", Priority: 12, Flex: true},
+	"cluster":   {MaxWidth: 24, DisplayName: "Cluster", Priority: 10},
+	"expiresIn": {MaxWidth: 10, DisplayName: "Expires", Priority: 8},
+	"isExpired": {MaxWidth: 8, DisplayName: "Expired", Priority: 5},
 }
 
 // CommandTokenList creates the 'auth token list' command (alias 'ls').
@@ -175,7 +175,6 @@ func CommandTokenList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ 
 				kvx.WithOutputNoColor(cliParams.NoColor),
 				kvx.WithOutputAppName(binName+" auth token list"),
 				kvx.WithOutputColumnOrder([]string{"handler", "cluster", "tokenKind", "scope", "expiresIn", "isExpired"}),
-				kvx.WithOutputColumnarMode(tui.ColumnarModeAlways),
 				kvx.WithOutputSchemaJSON(authListSchema),
 				kvx.WithOutputColumnHints(tokenListColumnHints),
 				kvx.WithOutputDisplaySchemaJSON(authListDisplaySchema),

@@ -20,10 +20,10 @@ import (
 )
 
 var kubeListColumnHints = map[string]tui.ColumnHint{
-	"name":     {MaxWidth: 24, Priority: 10},
-	"server":   {MaxWidth: 36, Priority: 8, Flex: true},
-	"authType": {MaxWidth: 14, Priority: 7, DisplayName: "auth"},
-	"console":  {MaxWidth: 30, Priority: 4},
+	"name":     {DisplayName: "Name", MaxWidth: 48, Priority: 20, Required: true},
+	"server":   {DisplayName: "Server", MaxWidth: 32, Priority: 15, Flex: true, Required: true},
+	"authType": {DisplayName: "Auth", MaxWidth: 14, Priority: 10},
+	"console":  {DisplayName: "Console", MaxWidth: 30, Priority: 5},
 }
 
 // CommandList creates the 'kube list' subcommand.

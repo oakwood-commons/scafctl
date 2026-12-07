@@ -195,3 +195,70 @@ func TestCommandCEL_RequestMetadataBinding(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 	assert.Contains(t, out.String(), `"result": "cli-eval"`)
 }
+
+func TestCommandCEL_AutoNestedMapAndFlatMap(t *testing.T) {
+	t.Parallel()
+
+	t.Run("nested map renders hierarchical tree in auto mode", func(t *testing.T) {
+		t.Parallel()
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		ioStreams, out, _ := terminal.NewTestIOStreams()
+
+		cmd := CommandCEL(cliParams, ioStreams, "scafctl/eval")
+		cmd.SetArgs([]string{
+			"--expression", `{"db": {"host": "localhost", "port": 5432}, "env": "dev"}`,
+		})
+
+		require.NoError(t, cmd.Execute())
+		got := out.String()
+		assert.Contains(t, got, "├──")
+		assert.Contains(t, got, "host: localhost")
+		assert.Contains(t, got, "env: dev")
+		assert.NotContains(t, got, "map[")
+	})
+
+	t.Run("flat map renders 2-column table in auto mode", func(t *testing.T) {
+		t.Parallel()
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		ioStreams, out, _ := terminal.NewTestIOStreams()
+
+		cmd := CommandCEL(cliParams, ioStreams, "scafctl/eval")
+		cmd.SetArgs([]string{
+			"--expression", `{"host": "localhost", "env": "dev"}`,
+		})
+
+		require.NoError(t, cmd.Execute())
+		got := out.String()
+		assert.NotContains(t, got, "├──")
+		assert.NotContains(t, got, "map[")
+		assert.Contains(t, got, "host")
+		assert.Contains(t, got, "localhost")
+	})
+
+	t.Run("non-string-key map renders cleanly in piped auto mode without merging distinct keys", func(t *testing.T) {
+		t.Parallel()
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		ioStreams, out, _ := terminal.NewTestIOStreams()
+
+		cmd := CommandCEL(cliParams, ioStreams, "scafctl/eval")
+		cmd.SetArgs([]string{
+			"--expression", `{80: "http"}`,
+		})
+		require.NoError(t, cmd.Execute())
+		assert.Contains(t, out.String(), "80")
+		assert.Contains(t, out.String(), "http")
+
+		ioStreams2, out2, _ := terminal.NewTestIOStreams()
+		cmd2 := CommandCEL(cliParams, ioStreams2, "scafctl/eval")
+		cmd2.SetArgs([]string{
+			"--expression", `{80: "int-val", "80": "str-val", "80 (int64)": "literal-val"}`,
+		})
+		require.NoError(t, cmd2.Execute())
+		assert.Contains(t, out2.String(), "int-val")
+		assert.Contains(t, out2.String(), "str-val")
+		assert.Contains(t, out2.String(), "literal-val")
+	})
+}

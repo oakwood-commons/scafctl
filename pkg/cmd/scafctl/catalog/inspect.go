@@ -5,11 +5,14 @@ package catalog
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	catversion "github.com/oakwood-commons/scafctl/pkg/catalog/version"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
@@ -22,6 +25,28 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
+
+//go:embed catalog_inspect_schema.json
+var catalogInspectSchema []byte
+
+//go:embed referrers_schema.json
+var referrersSchema []byte
+
+func inspectDetailColumnHints() map[string]tui.ColumnHint {
+	return map[string]tui.ColumnHint{
+		"key":   {DisplayName: "Key"},
+		"value": {DisplayName: "Value"},
+	}
+}
+
+func referrersColumnHints() map[string]tui.ColumnHint {
+	return map[string]tui.ColumnHint{
+		"artifactType": {DisplayName: "Artifact Type", MaxWidth: 32, Flex: true, Priority: 20, Required: true},
+		"digest":       {DisplayName: "Digest", MaxWidth: 22, Priority: 15, Required: true},
+		"size":         {DisplayName: "Size", MaxWidth: 10, Align: "right", Format: "bytes", Priority: 10},
+		"annotations":  {Hidden: true},
+	}
+}
 
 // InspectOptions holds options for the inspect command.
 type InspectOptions struct {
@@ -169,7 +194,12 @@ func CommandInspect(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ st
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 
-			kvxOpts := flags.ToKvxOutputOptions(&options.KvxOutputFlags, kvx.WithIOStreams(ioStreams))
+			noColor := cliParams != nil && cliParams.NoColor
+			kvxOpts := flags.ToKvxOutputOptions(&options.KvxOutputFlags,
+				kvx.WithIOStreams(ioStreams),
+				kvx.WithOutputContext(cmd.Context()),
+				kvx.WithOutputNoColor(noColor),
+			)
 			if options.Referrers {
 				return runInspectReferrers(cmd.Context(), options, kvxOpts)
 			}
@@ -792,12 +822,42 @@ func writeInspectDetail(info catalog.ArtifactInfo, outputOpts *kvx.OutputOptions
 	}
 
 	// Convert struct to map[string]any so CEL expressions can access fields.
-	detailMap, err := kvx.StructToMap(detail)
+	detailMapAny, err := kvx.StructToMap(detail)
 	if err != nil {
 		return fmt.Errorf("failed to normalize artifact detail: %w", err)
 	}
 
-	return outputOpts.Write(detailMap)
+	useCard := kvx.IsAutoFormat(outputOpts.Format) &&
+		!outputOpts.Interactive &&
+		outputOpts.Expression == "" &&
+		outputOpts.Where == ""
+	if useCard {
+		cardOpts := *outputOpts
+		cardOpts.DisplaySchemaJSON = catalogInspectSchema
+		cardOpts.ColumnHints = inspectDetailColumnHints()
+		if m, ok := detailMapAny.(map[string]any); ok && len(info.Annotations) > 0 {
+			m["annotations"] = sortedAnnotationRows(info.Annotations)
+		}
+		return cardOpts.Write(detailMapAny)
+	}
+
+	return outputOpts.Write(detailMapAny)
+}
+
+func sortedAnnotationRows(annotations map[string]string) []map[string]any {
+	keys := make([]string, 0, len(annotations))
+	for k := range annotations {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	rows := make([]map[string]any, 0, len(keys))
+	for _, k := range keys {
+		rows = append(rows, map[string]any{
+			"key":   k,
+			"value": annotations[k],
+		})
+	}
+	return rows
 }
 
 // runInspectReferrers lists OCI referrers for a remote artifact.
@@ -905,12 +965,23 @@ func runInspectReferrers(ctx context.Context, opts *InspectOptions, outputOpts *
 		return exitcode.WithCode(err, exitcode.CatalogError)
 	}
 
+	referrerOpts := *outputOpts
+	referrerOpts.DisplaySchemaJSON = referrersSchema
+	referrerOpts.ColumnOrder = []string{"artifactType", "digest", "size"}
+	referrerOpts.ColumnHints = referrersColumnHints()
+
 	if len(referrers) == 0 {
+		if kvx.IsQuietFormat(referrerOpts.Format) {
+			return nil
+		}
+		if flags.ShouldUseKvx(&opts.KvxOutputFlags) {
+			return referrerOpts.Write([]catalog.ReferrerInfo{})
+		}
 		w.Infof("No referrers found for %s", opts.Reference)
 		return nil
 	}
 
-	return outputOpts.Write(referrers)
+	return referrerOpts.Write(referrers)
 }
 
 func containsKind(kinds []catalog.ArtifactKind, target catalog.ArtifactKind) bool {

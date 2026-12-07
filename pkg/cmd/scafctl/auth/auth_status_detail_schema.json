@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Auth Status Overview",
+  "description": "Multi-section authentication status card covering handlers, catalogs, and registry credentials",
+  "type": "object",
+
+  "x-kvx-icon": "🔐",
+  "x-kvx-collectionTitle": "Auth Status",
+
+  "x-kvx-detail": {
+    "hiddenFields": [],
+    "sections": [
+      {
+        "title": "",
+        "fields": ["summary"],
+        "layout": "inline"
+      },
+      {
+        "title": "Auth Handlers",
+        "fields": ["handlers"],
+        "layout": "table",
+        "columnOrder": ["handler", "profile", "status", "user", "flow", "expiresIn"]
+      },
+      {
+        "title": "Catalogs",
+        "fields": ["catalogs"],
+        "layout": "table",
+        "columnOrder": ["handler", "status"]
+      },
+      {
+        "title": "Registry Credentials",
+        "fields": ["registryCredentials"],
+        "layout": "table",
+        "columnOrder": ["handler", "user", "profile"]
+      }
+    ]
+  },
+
+  "properties": {
+    "summary": {
+      "type": "string",
+      "title": "Summary",
+      "description": "At-a-glance authentication counts"
+    },
+    "handlers": {
+      "type": "array",
+      "title": "Auth Handlers",
+      "description": "Authentication status rows for active handlers"
+    },
+    "catalogs": {
+      "type": "array",
+      "title": "Catalogs",
+      "description": "Authentication status rows for configured remote catalogs"
+    },
+    "registryCredentials": {
+      "type": "array",
+      "title": "Registry Credentials",
+      "description": "Stored OCI registry credentials"
+    }
+  }
+}

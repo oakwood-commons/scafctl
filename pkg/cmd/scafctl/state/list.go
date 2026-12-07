@@ -23,11 +23,11 @@ import (
 const resolversSection = "resolvers"
 
 var stateListColumnHints = map[string]tui.ColumnHint{
-	"key":       {MaxWidth: 24, Priority: 10},
-	"type":      {MaxWidth: 12, Priority: 8},
-	"value":     {MaxWidth: 32, Priority: 9, Flex: true},
-	"immutable": {MaxWidth: 10, Priority: 6},
-	"updatedAt": {MaxWidth: 20, Priority: 5, DisplayName: "updated"},
+	"key":       {DisplayName: "Key", MaxWidth: 48, Priority: 20, Required: true},
+	"type":      {DisplayName: "Type", MaxWidth: 12, Priority: 12},
+	"value":     {DisplayName: "Value", MaxWidth: 32, Priority: 15, Flex: true, Required: true},
+	"immutable": {DisplayName: "Immutable", MaxWidth: 10, Priority: 8},
+	"updatedAt": {DisplayName: "Updated", MaxWidth: 20, Priority: 5},
 	"createdAt": {Hidden: true},
 }
 
@@ -106,7 +106,7 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 				}
 				return nil
 			}
-			return writeSection(w, kvxOpts, *resolvers)
+			return kvxOpts.Write(resolvers.Rows)
 		},
 	}
 

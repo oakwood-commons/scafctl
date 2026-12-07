@@ -60,11 +60,11 @@ type InstallResult struct {
 }
 
 var installColumnHints = map[string]tui.ColumnHint{
-	"name":    {MaxWidth: 24, Priority: 10},
-	"kind":    {MaxWidth: 14, Priority: 9},
-	"version": {MaxWidth: 14, Priority: 8},
-	"source":  {MaxWidth: 12, Priority: 7},
-	"path":    {MaxWidth: 28, Priority: 6, Flex: true},
+	"name":    {DisplayName: "Name", MaxWidth: 48, Priority: 20, Required: true},
+	"kind":    {DisplayName: "Kind", MaxWidth: 14, Priority: 16, Required: true},
+	"version": {DisplayName: "Version", MaxWidth: 14, Priority: 12},
+	"source":  {DisplayName: "Source", MaxWidth: 12, Priority: 10},
+	"path":    {DisplayName: "Path", MaxWidth: 28, Priority: 6, Flex: true},
 }
 
 // InstallOptions holds options for the install command.

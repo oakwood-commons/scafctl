@@ -5,6 +5,7 @@ package vendor
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 
 	"github.com/MakeNowJust/heredoc/v2"
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
@@ -30,6 +32,24 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/spf13/cobra"
 )
+
+//go:embed lock_schema.json
+var lockSchemaJSON []byte
+
+func lockColumnHints() map[string]tui.ColumnHint {
+	return map[string]tui.ColumnHint{
+		"updateCount":   {DisplayName: "Updates"},
+		"dryRun":        {DisplayName: "Dry Run"},
+		"ref":           {DisplayName: "Ref"},
+		"name":          {DisplayName: "Name"},
+		"kind":          {DisplayName: "Kind"},
+		"status":        {DisplayName: "Status", Format: "status"},
+		"lockedVersion": {DisplayName: "Locked"},
+		"latestVersion": {DisplayName: "Latest"},
+		"constraint":    {DisplayName: "Constraint"},
+		"resolvedFrom":  {DisplayName: "Source"},
+	}
+}
 
 const defaultSolutionPath = "./solution.yaml"
 
@@ -178,7 +198,7 @@ func vendorWriter(ctx context.Context, opts *UpdateOptions) (context.Context, *w
 	kvxOpts := opts.kvxOptions(ctx, w)
 	if kvx.IsQuietFormat(kvxOpts.Format) {
 		w = w.Clone(writer.WithQuiet(), writer.WithHumanToStderr())
-	} else if cmdutil.ShouldUseKvx(kvxOpts) {
+	} else if flags.ShouldUseKvx(&opts.KvxOutputFlags) {
 		w = w.Clone(writer.WithHumanToStderr())
 	}
 	return writer.WithWriter(ctx, w), w
@@ -407,11 +427,12 @@ func renderVendorUpdateProgress(opts *UpdateOptions, w *writer.Writer, result *b
 }
 
 func emitVendorUpdateReport(ctx context.Context, opts *UpdateOptions, w *writer.Writer, result bundler.VendorUpdateResult) error {
-	kvxOpts := opts.kvxOptions(ctx, w)
-	if !cmdutil.ShouldUseKvx(kvxOpts) {
+	if !flags.ShouldUseKvx(&opts.KvxOutputFlags) {
 		return nil
 	}
-	if kvxOpts.Where != "" {
+	kvxOpts := opts.kvxOptions(ctx, w)
+	hadWhere := kvxOpts.Where != ""
+	if hadWhere {
 		filtered, err := kvx.FilterSliceWhere(kvxOpts.Where, result.Entries, nil)
 		if err != nil {
 			if w != nil {
@@ -422,13 +443,67 @@ func emitVendorUpdateReport(ctx context.Context, opts *UpdateOptions, w *writer.
 		result.Entries = filtered
 		kvxOpts.Where = ""
 	}
-	if err := cmdutil.WriteKvxResult(kvxOpts, result); err != nil {
+	var payload any = result
+	useCard := kvx.IsAutoFormat(kvxOpts.Format) &&
+		!kvxOpts.Interactive &&
+		kvxOpts.Expression == "" &&
+		!hadWhere
+	if useCard {
+		kvxOpts.DisplaySchemaJSON = lockSchemaJSON
+		kvxOpts.ColumnHints = lockColumnHints()
+		payload = buildLockCardPayload(result)
+	}
+	if err := cmdutil.WriteKvxResult(kvxOpts, payload); err != nil {
 		if w != nil {
 			w.Errorf("failed to write output: %v", err)
 		}
 		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
 	return nil
+}
+
+// buildLockCardPayload projects VendorUpdateResult into a display-focused map
+// for the x-kvx-detail card so nested dependency/plugin tables show concise
+// version and status columns without raw 64-char SHA digests.
+func buildLockCardPayload(result bundler.VendorUpdateResult) map[string]any {
+	doc := map[string]any{
+		"updateCount": result.UpdateCount,
+		"dryRun":      result.DryRun,
+	}
+	if len(result.Entries) > 0 {
+		entries := make([]map[string]any, 0, len(result.Entries))
+		for _, e := range result.Entries {
+			entries = append(entries, map[string]any{
+				"ref":           e.Ref,
+				"status":        e.Status,
+				"lockedVersion": displayLockedVersion(e.LockedVersion),
+				"latestVersion": e.LatestVersion,
+				"constraint":    e.Constraint,
+			})
+		}
+		doc["entries"] = entries
+	}
+	if len(result.PluginEntries) > 0 {
+		plugins := make([]map[string]any, 0, len(result.PluginEntries))
+		for _, p := range result.PluginEntries {
+			plugins = append(plugins, map[string]any{
+				"name":          p.DisplayName(),
+				"kind":          p.Kind,
+				"status":        p.Status,
+				"lockedVersion": displayLockedVersion(p.LockedVersion),
+				"latestVersion": p.LatestVersion,
+				"resolvedFrom":  p.ResolvedFrom,
+			})
+		}
+		doc["pluginEntries"] = plugins
+	}
+	if len(result.Messages) > 0 {
+		doc["messages"] = result.Messages
+	}
+	if len(result.PluginMessages) > 0 {
+		doc["pluginMessages"] = result.PluginMessages
+	}
+	return doc
 }
 
 func displayLockedVersion(v string) string {

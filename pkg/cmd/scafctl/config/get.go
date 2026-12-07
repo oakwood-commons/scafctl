@@ -137,7 +137,7 @@ func (o *GetOptions) Run(ctx context.Context) error {
 			output = map[string]any{}
 		}
 		w.Verbosef("Config file: %s", mgr.ConfigPath())
-		return o.writeOutput(ctx, output)
+		return o.writeOutput(ctx, output, true)
 	}
 
 	value := lookupSanitizedOrManagerValue(cfg, mgr, o.Key)
@@ -147,7 +147,7 @@ func (o *GetOptions) Run(ctx context.Context) error {
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
-	return o.writeOutput(ctx, value)
+	return o.writeOutput(ctx, value, false)
 }
 
 func lookupSanitizedOrManagerValue(cfg *appconfig.Config, mgr *appconfig.Manager, key string) any {
@@ -163,8 +163,9 @@ func lookupSanitizedOrManagerValue(cfg *appconfig.Config, mgr *appconfig.Manager
 	return appconfig.RedactedValue
 }
 
-func (o *GetOptions) writeOutput(ctx context.Context, data any) error {
+func (o *GetOptions) writeOutput(ctx context.Context, data any, fullConfig bool) error {
 	noColor := o.CliParams != nil && o.CliParams.NoColor
+	verbose := o.CliParams != nil && o.CliParams.Verbose
 	kvxOpts := flags.ToKvxOutputOptions(
 		&o.KvxOutputFlags,
 		kvx.WithOutputContext(ctx),
@@ -172,6 +173,9 @@ func (o *GetOptions) writeOutput(ctx context.Context, data any) error {
 		kvx.WithOutputAppName(o.BinaryName+" config get"),
 	)
 	kvxOpts.IOStreams = o.IOStreams
+	if fullConfig && !verbose && kvx.IsAutoFormat(kvxOpts.Format) {
+		kvxOpts.OmitEmpty = true
+	}
 
 	return kvxOpts.Write(data)
 }
