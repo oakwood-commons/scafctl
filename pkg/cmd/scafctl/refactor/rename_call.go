@@ -5,7 +5,7 @@ package refactor
 
 import (
 	"github.com/MakeNowJust/heredoc/v2"
-	pkgrefactor "github.com/oakwood-commons/scafctl/pkg/refactor"
+	"github.com/oakwood-commons/scafctl/pkg/refindex"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/spf13/cobra"
@@ -26,6 +26,10 @@ func CommandRenameCall(cliParams *settings.Run, ioStreams *terminal.IOStreams, p
 			from CEL or templates. The rename refuses to run when any reference to
 			the target call cannot be located byte-exact, so it never performs a
 			partial rewrite that would silently break the solution.
+
+			--include-templates is accepted for CLI consistency across rename
+			subcommands and is a no-op for calls because spec.calls cannot be
+			referenced from external Go templates.
 		`),
 		example: heredoc.Doc(`
 			# Rename call 'fetch' to 'download' in the discovered solution
@@ -34,7 +38,6 @@ func CommandRenameCall(cliParams *settings.Run, ioStreams *terminal.IOStreams, p
 			# Target a specific file and preview the change without writing
 			scafctl refactor rename call fetch download -f ./solution.yaml --dry-run
 		`),
-		kind:   "call",
-		rename: pkgrefactor.RenameCall,
+		symbolKind: refindex.SymbolCall,
 	})
 }

@@ -17,6 +17,7 @@ package refactor
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -25,7 +26,12 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/refindex"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/sourcepos"
+	"github.com/oakwood-commons/scafctl/pkg/tmplfiles"
 )
+
+// ErrMissingSolutionDir is returned by RenameSymbolWithTemplates when
+// IncludeTemplates is true and SolutionDir is empty.
+var ErrMissingSolutionDir = errors.New("include-templates requires a resolvable solution directory")
 
 // ResolverNamePattern is the canonical pattern a resolver name must match. It
 // mirrors the pattern enforced on resolver names and rslvr references in the
@@ -42,17 +48,62 @@ type TextEdit struct {
 	NewText string
 }
 
-// RenameResult is the outcome of a rename: the names involved and the edits
-// that carry it out.
-type RenameResult struct {
-	OldName string
-	NewName string
-	Edits   []TextEdit
+// FileEdits groups all text edits targeting a single file alongside its
+// original bytes so callers can compute rewritten buffers without re-reading
+// disk.
+type FileEdits struct {
+	Path     string
+	Original []byte
+	Edits    []TextEdit
 }
 
-// Apply applies the result's edits to raw and returns the rewritten bytes.
+// RenameOptions configures symbol renaming across external template files.
+type RenameOptions struct {
+	// IncludeTemplates enables discovering and rewriting byte-exact references
+	// in in-tree external Go template files. Ignored for SymbolCall because
+	// spec.calls are only referenced structurally in YAML, never in templates.
+	IncludeTemplates bool
+	// SolutionDir is the base directory used to resolve relative external
+	// template paths. Required when IncludeTemplates is true.
+	SolutionDir string
+}
+
+// RenameResult is the outcome of a rename: the names involved, the flat union
+// of edits across all files, per-file edit groupings, and any external
+// discovery caveats.
+type RenameResult struct {
+	OldName    string
+	NewName    string
+	Edits      []TextEdit
+	Files      []FileEdits
+	Incomplete bool
+	Reasons    []string
+}
+
+// Apply applies the result's edits to raw and returns the rewritten bytes
+// (single-file convenience helper).
 func (r *RenameResult) Apply(raw []byte) ([]byte, error) {
 	return Apply(raw, r.Edits)
+}
+
+// ApplyAll computes rewritten file buffers for every affected file in memory.
+// If any file has out-of-bounds or overlapping edits, it returns an error
+// before any caller touches disk.
+func (r *RenameResult) ApplyAll() (map[string][]byte, error) {
+	if len(r.Files) == 0 {
+		return map[string][]byte{}, nil
+	}
+	files := make(map[string][]byte, len(r.Files))
+	edits := r.Edits
+	if len(edits) == 0 {
+		for _, fe := range r.Files {
+			edits = append(edits, fe.Edits...)
+		}
+	}
+	for _, fe := range r.Files {
+		files[fe.Path] = fe.Original
+	}
+	return ApplyMulti(files, edits)
 }
 
 // RenameResolver computes the edits to rename a resolver and every reference to
@@ -104,14 +155,30 @@ func validateNewName(kind refindex.SymbolKind, name string) error {
 }
 
 // RenameSymbol computes the edits to rename a symbol of the given kind and every
-// reference to it. It returns an error, producing NO edits, when:
+// reference to it within the single solution file. See
+// RenameSymbolWithTemplates for the refusal conditions and multi-file options.
+func RenameSymbol(sol *solution.Solution, kind refindex.SymbolKind, oldName, newName string) (*RenameResult, error) {
+	return RenameSymbolWithTemplates(sol, kind, oldName, newName, RenameOptions{})
+}
+
+// RenameSymbolWithTemplates computes the edits to rename a symbol of the given
+// kind and every reference to it, optionally extending to discovered in-tree
+// external template files when opts.IncludeTemplates is true.
+//
+// It returns an error, producing NO edits, when:
+//   - sol is nil;
 //   - newName is not a valid name;
 //   - newName equals oldName;
+//   - opts.IncludeTemplates is true and opts.SolutionDir is empty;
 //   - oldName is not defined in the solution;
 //   - newName already names a symbol of the same kind (collision); or
-//   - the reference index is incomplete for oldName (some references could not be
-//     located), which would make a rename partial and unsafe.
-func RenameSymbol(sol *solution.Solution, kind refindex.SymbolKind, oldName, newName string) (*RenameResult, error) {
+//   - the reference index is incomplete for oldName (some references in the
+//     solution or in-tree external templates could not be located), which would
+//     make a rename partial and unsafe.
+//
+// For SymbolCall, spec.calls only exist in YAML (call:) and never in Go
+// templates, so external template scanning is a no-op.
+func RenameSymbolWithTemplates(sol *solution.Solution, kind refindex.SymbolKind, oldName, newName string, opts RenameOptions) (*RenameResult, error) {
 	if sol == nil {
 		return nil, fmt.Errorf("rename %s: nil solution", kind)
 	}
@@ -121,8 +188,24 @@ func RenameSymbol(sol *solution.Solution, kind refindex.SymbolKind, oldName, new
 	if oldName == newName {
 		return nil, fmt.Errorf("rename %s: new name equals old name %q", kind, oldName)
 	}
+	if opts.IncludeTemplates && opts.SolutionDir == "" {
+		return nil, fmt.Errorf("rename %s: %w", kind, ErrMissingSolutionDir)
+	}
 
-	idx, err := refindex.Build(sol)
+	var (
+		idx     *refindex.Index
+		buffers map[string][]byte
+		disc    tmplfiles.Discovery
+		err     error
+	)
+	if opts.IncludeTemplates && kind != refindex.SymbolCall {
+		idx, buffers, disc, err = refindex.BuildWithTemplates(sol, refindex.BuildOptions{
+			IncludeTemplates: true,
+			SolutionDir:      opts.SolutionDir,
+		})
+	} else {
+		idx, buffers, disc, err = refindex.BuildWithTemplates(sol, refindex.BuildOptions{})
+	}
 	if err != nil {
 		return nil, fmt.Errorf("rename %s: %w", kind, err)
 	}
@@ -143,12 +226,83 @@ func RenameSymbol(sol *solution.Solution, kind refindex.SymbolKind, oldName, new
 	}
 
 	occ := idx.Occurrences(kind, oldName)
-	edits := make([]TextEdit, 0, len(occ))
+	grouped := make(map[string][]TextEdit)
 	for _, r := range occ {
-		edits = append(edits, TextEdit{Range: r.Range, NewText: newName})
+		f := r.Range.Start.File
+		grouped[f] = append(grouped[f], TextEdit{Range: r.Range, NewText: newName})
 	}
 
-	return &RenameResult{OldName: oldName, NewName: newName, Edits: edits}, nil
+	// Order files deterministically: solution file first, then external files
+	// sorted alphabetically by path.
+	solPath := sol.GetPath()
+	orderedPaths := make([]string, 0, len(grouped))
+	if _, hasSol := grouped[solPath]; hasSol {
+		orderedPaths = append(orderedPaths, solPath)
+	}
+	var otherPaths []string
+	for p := range grouped {
+		if p == solPath {
+			continue
+		}
+		otherPaths = append(otherPaths, p)
+	}
+	sort.Strings(otherPaths)
+	orderedPaths = append(orderedPaths, otherPaths...)
+
+	fileEdits := make([]FileEdits, 0, len(orderedPaths))
+	flatEdits := make([]TextEdit, 0, len(occ))
+	for _, p := range orderedPaths {
+		pe := grouped[p]
+		fileEdits = append(fileEdits, FileEdits{
+			Path:     p,
+			Original: buffers[p],
+			Edits:    pe,
+		})
+		flatEdits = append(flatEdits, pe...)
+	}
+
+	return &RenameResult{
+		OldName:    oldName,
+		NewName:    newName,
+		Edits:      flatEdits,
+		Files:      fileEdits,
+		Incomplete: disc.Incomplete,
+		Reasons:    disc.Reasons,
+	}, nil
+}
+
+// ApplyMulti applies edits grouped by Range.Start.File against files and
+// returns a new map containing the rewritten bytes for every key in files.
+// Files with no edits are copied unchanged; input buffers are never mutated.
+// Returns an error if any edit targets a file missing from files, spans across
+// two different files, is out of bounds, or overlaps another edit.
+func ApplyMulti(files map[string][]byte, edits []TextEdit) (map[string][]byte, error) {
+	byFile := make(map[string][]TextEdit)
+	for _, e := range edits {
+		if e.Range.End.File != "" && e.Range.End.File != e.Range.Start.File {
+			return nil, fmt.Errorf("apply: edit spans multiple files (%q to %q)", e.Range.Start.File, e.Range.End.File)
+		}
+		if _, ok := files[e.Range.Start.File]; !ok {
+			return nil, fmt.Errorf("apply: no buffer for %q", e.Range.Start.File)
+		}
+		byFile[e.Range.Start.File] = append(byFile[e.Range.Start.File], e)
+	}
+
+	paths := make([]string, 0, len(files))
+	for p := range files {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+
+	out := make(map[string][]byte, len(files))
+	for _, p := range paths {
+		applied, err := Apply(files[p], byFile[p])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", p, err)
+		}
+		out[p] = applied
+	}
+	return out, nil
 }
 
 // Apply applies edits to raw and returns the rewritten bytes. Edits are applied

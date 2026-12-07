@@ -7,7 +7,7 @@ import (
 	"os"
 	"testing"
 
-	pkgrefactor "github.com/oakwood-commons/scafctl/pkg/refactor"
+	"github.com/oakwood-commons/scafctl/pkg/refindex"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -37,7 +37,7 @@ func TestRunRenameCall_HappyPath(t *testing.T) {
 	path := writeFixture(t, callCmdFixture)
 	ctx, bufs := testContext(t)
 
-	err := runRename(ctx, &renameOptions{File: path, CliParams: testCliParams()}, "call", pkgrefactor.RenameCall, "fetch", "download")
+	err := runRename(ctx, &renameOptions{File: path, CliParams: testCliParams()}, refindex.SymbolCall, "fetch", "download")
 	require.NoError(t, err)
 
 	got, readErr := os.ReadFile(path) //nolint:gosec // test-controlled path
@@ -54,7 +54,7 @@ func TestRunRenameCall_DryRun(t *testing.T) {
 	path := writeFixture(t, callCmdFixture)
 	ctx, bufs := testContext(t)
 
-	err := runRename(ctx, &renameOptions{File: path, DryRun: true, CliParams: testCliParams()}, "call", pkgrefactor.RenameCall, "fetch", "download")
+	err := runRename(ctx, &renameOptions{File: path, DryRun: true, CliParams: testCliParams()}, refindex.SymbolCall, "fetch", "download")
 	require.NoError(t, err)
 
 	got, _ := os.ReadFile(path) //nolint:gosec // test-controlled path

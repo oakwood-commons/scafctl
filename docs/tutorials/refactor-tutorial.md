@@ -201,6 +201,86 @@ untouched, because the rename is scoped to the names declared in
 `greet` is invoked from a resolver template and from inside the `loud` function's
 body.
 
+## Renaming across external template files
+
+By default, `refactor rename` only edits the single solution YAML file. This
+keeps the headline guarantee intact: within a single file, every reference is
+statically known, so the tool can promise to update all of them or abort with
+zero changes.
+
+When a solution renders external template files on disk (for example `.tf`,
+`.yaml`, or `.tpl` files included via `bundle.include` globs or read by a
+`directory` provider), pass `--include-templates` to also rewrite byte-exact
+references inside those files:
+
+- explicit resolver references (`{{ ._.name }}`)
+- explicit action references (`{{ .__actions.name }}`)
+- author-defined function invocations (`{{ name ... }}`)
+
+Custom `leftDelim` and `rightDelim` settings from `go-template` `render-tree`
+steps are honored, and files matched by `render-tree` `rawGlobs` are skipped
+because they are copied verbatim rather than parsed as templates.
+
+> **Note:** For `refactor rename call`, `--include-templates` is accepted for
+> CLI consistency and is a no-op because `spec.calls` are only referenced
+> structurally via `call:` in YAML, never in Go templates.
+
+### Why `--include-templates` is opt-in
+
+External-file discovery is necessarily heuristic: a `directory` provider's
+`path`, `recursive`, or `filterGlob` input (or a `render-tree` step's `entries`)
+can be computed at runtime via a CEL expression or template. Static analysis
+cannot prove that it found every file rendered at runtime.
+
+Making external template rewriting opt-in preserves the strict single-file
+guarantee by default. Within the set of discovered in-tree files, the byte-exact
+fail-safe still applies: if any located reference in a discovered in-tree
+template cannot be positioned (such as a bare `{{ .name }}` accessor), the
+entire rename aborts without modifying any file.
+
+Whenever discovery encounters an input it cannot resolve statically, `scafctl`
+sets `incomplete: true` and prints a warning listing each reason (both in
+`--dry-run` and on real runs) so you always know which runtime-chosen paths to
+check manually.
+
+### Out-of-tree files are never rewritten
+
+A `directory` provider `path` can point outside the solution directory (for
+example `../shared` or via a symlink escaping the solution root). To avoid
+silently mutating shared files outside the solution tree, out-of-tree files are
+never read or rewritten during a rename. Instead, they are reported in the
+discovery warnings (`skipped N file(s) outside the solution directory: ...`) so
+you can inspect or update them explicitly.
+
+### Walkthrough with `--dry-run --include-templates`
+
+The example at `examples/refactor/templates/solution.yaml` includes
+`templates/main.tf` via `bundle.include`, which references `{{ ._.environment }}`
+twice:
+
+```bash
+scafctl refactor rename resolver environment env \
+  -f examples/refactor/templates/solution.yaml --include-templates --dry-run
+```
+
+```text
+Would rename resolver "environment" to "env" (6 occurrence(s) across 2 file(s)):
+  examples/refactor/templates/solution.yaml (4 occurrence(s)):
+    examples/refactor/templates/solution.yaml:16:5  environment -> env
+    examples/refactor/templates/solution.yaml:27:11  environment -> env
+    examples/refactor/templates/solution.yaml:33:26  environment -> env
+    examples/refactor/templates/solution.yaml:42:60  environment -> env
+  .../examples/refactor/templates/templates/main.tf (2 occurrence(s)):
+    .../examples/refactor/templates/templates/main.tf:4:24  environment -> env
+    .../examples/refactor/templates/templates/main.tf:5:41  environment -> env
+```
+
+Drop `--dry-run` to apply the edits across both files. All new buffers are
+computed in memory and pre-flight checked for writability before any file is
+touched; each file is then written atomically. If an OS-level write fails after
+pre-flight, `scafctl` stops immediately and prints an exact report of which
+files were written and which remain unwritten.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -222,6 +302,9 @@ body.
   (`spec.functions`), rewriting every `{{ name ... }}` invocation (including in
   other function bodies); built-in/extension helpers are left unchanged.
 - Use `--dry-run` to preview; use `-f` to target a specific file.
+- Pass `--include-templates` to opt into rewriting byte-exact references in
+  discovered in-tree external template files (off by default; out-of-tree files
+  are skipped and reported).
 - The rename refuses rather than performing a partial, solution-breaking rewrite.
 
 ## See also

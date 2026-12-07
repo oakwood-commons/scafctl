@@ -22,6 +22,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/authorfuncs"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
+	"github.com/oakwood-commons/scafctl/pkg/fs"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
@@ -38,6 +39,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/sourcepos"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/oakwood-commons/scafctl/pkg/state"
+	"github.com/oakwood-commons/scafctl/pkg/tmplfiles"
 	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 	yaml "gopkg.in/yaml.v3"
 )
@@ -2389,14 +2391,8 @@ func collectReferencedResolvers(sol *solution.Solution) map[string]bool {
 }
 
 // collectTemplateFileResolverRefs scans external template files on disk
-// for resolver references. It discovers template files via:
-//  1. bundle.include glob patterns
-//  2. directory provider 'path' inputs from resolvers
-//
-// Files are treated as go-template sources by role -- a directory provider
-// renders every file it reads and bundle.include packages files for rendering --
-// so discovery does not filter by extension. Non-template files are skipped
-// naturally when ref extraction fails to parse them.
+// for resolver references via pkg/tmplfiles.Discover. Non-template files are
+// skipped naturally when ref extraction fails to parse them.
 //
 // Returns a set of resolver names referenced in external template files.
 func collectTemplateFileResolverRefs(sol *solution.Solution, solutionDir string) map[string]bool {
@@ -2405,11 +2401,18 @@ func collectTemplateFileResolverRefs(sol *solution.Solution, solutionDir string)
 		return refs
 	}
 
-	// Collect template file paths from bundle.include globs and directory provider inputs.
-	templateFiles := discoverTemplateFiles(sol, solutionDir)
-
-	for _, absPath := range templateFiles {
-		fileRefs, err := resolverRefs.ExtractFromTemplateFile(absPath, "", "")
+	disc := tmplfiles.Discover(sol, solutionDir)
+	for _, f := range disc.Files {
+		fi, statErr := os.Stat(f.Path)
+		if statErr != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		data, readErr := fs.ReadFileConfined(f.Path)
+		if readErr != nil {
+			continue
+		}
+		masked := string(tmplfiles.MaskIgnoredBlocks(data, f.IgnoredBlocks))
+		fileRefs, err := resolverRefs.ExtractFromTemplate(masked, f.LeftDelim, f.RightDelim)
 		if err != nil {
 			continue // Skip files that can't be parsed (non-template files, syntax errors)
 		}
@@ -2419,160 +2422,6 @@ func collectTemplateFileResolverRefs(sol *solution.Solution, solutionDir string)
 	}
 
 	return refs
-}
-
-// discoverTemplateFiles finds template files on disk from bundle.include patterns
-// and directory provider path inputs. Returns absolute paths.
-//
-// Discovery is role-based: files reached via bundle.include or a directory
-// provider are go-template sources regardless of extension (terraform .tf,
-// Kubernetes .yaml, etc. are routinely rendered as go-templates), so no
-// extension filter is applied. Files that are not valid templates are skipped
-// later when ref extraction fails to parse them.
-func discoverTemplateFiles(sol *solution.Solution, solutionDir string) []string {
-	seen := make(map[string]bool)
-	var files []string
-
-	addFile := func(absPath string) {
-		if seen[absPath] {
-			return
-		}
-		seen[absPath] = true
-		files = append(files, absPath)
-	}
-
-	// 1. Scan bundle.include patterns. Every matched file is a candidate
-	// go-template source; matches are confined to the solution base directory.
-	cleanedBase, baseErr := filepath.Abs(solutionDir)
-	if baseErr != nil {
-		cleanedBase = filepath.Clean(solutionDir)
-	}
-	basePrefix := cleanedBase
-	if !strings.HasSuffix(basePrefix, string(filepath.Separator)) {
-		basePrefix += string(filepath.Separator)
-	}
-	if len(sol.Bundle.Include) > 0 {
-		if baseRoot, rootErr := os.OpenRoot(cleanedBase); rootErr == nil {
-			defer func() { _ = baseRoot.Close() }()
-			for _, pattern := range sol.Bundle.Include {
-				if filepath.IsAbs(pattern) || strings.HasPrefix(pattern, "/") || strings.HasPrefix(pattern, "\\") {
-					continue
-				}
-				absPattern := filepath.Join(cleanedBase, pattern)
-				matches, err := doublestar.FilepathGlob(absPattern)
-				if err != nil {
-					continue
-				}
-				for _, match := range matches {
-					cleanedMatch := filepath.Clean(match)
-					if !strings.HasPrefix(cleanedMatch, basePrefix) {
-						continue
-					}
-					rel, relErr := filepath.Rel(cleanedBase, cleanedMatch)
-					if relErr != nil || !filepath.IsLocal(rel) {
-						continue
-					}
-					if info, statErr := baseRoot.Stat(rel); statErr == nil && !info.IsDir() {
-						addFile(cleanedMatch)
-					}
-				}
-			}
-		}
-	}
-
-	// 2. Scan directory provider path inputs for template directories.
-	if sol.Spec.Resolvers != nil {
-		for _, res := range sol.Spec.Resolvers {
-			if res == nil || res.Resolve == nil {
-				continue
-			}
-			for _, step := range res.Resolve.With {
-				if step.Provider != "directory" {
-					continue
-				}
-				pathVal, ok := step.Inputs["path"]
-				if !ok || pathVal == nil {
-					continue
-				}
-				// Only handle literal string paths (not expressions/templates).
-				pathStr, ok := pathVal.Literal.(string)
-				if !ok || pathStr == "" {
-					continue
-				}
-
-				absPath := pathStr
-				if !filepath.IsAbs(absPath) {
-					absPath = filepath.Join(solutionDir, absPath)
-				}
-
-				// Walk the directory for template files, honoring the directory
-				// provider's literal recursive/filterGlob inputs.
-				walkDirectoryProviderTemplates(step, absPath, addFile)
-			}
-		}
-	}
-
-	return files
-}
-
-// directoryWalkOptions holds the subset of directory-provider inputs that the
-// lint heuristics can honor statically so discovery better matches the files
-// the provider would actually return at runtime. Non-literal (expr/tmpl) inputs
-// cannot be evaluated statically and fall back to permissive defaults.
-type directoryWalkOptions struct {
-	recursive  bool
-	filterGlob string
-}
-
-// readDirectoryWalkOptions extracts literal recursive and filterGlob inputs from
-// a directory-provider step. recursive defaults to false to match the directory
-// provider's runtime default (it does not descend into subdirectories unless
-// recursive: true is set); filterGlob defaults to empty (no additional
-// filtering).
-func readDirectoryWalkOptions(step resolver.ProviderSource) directoryWalkOptions {
-	opts := directoryWalkOptions{recursive: false}
-	if v, ok := step.Inputs["recursive"]; ok && v != nil {
-		if b, ok := v.Literal.(bool); ok {
-			opts.recursive = b
-		}
-	}
-	if v, ok := step.Inputs["filterGlob"]; ok && v != nil {
-		if s, ok := v.Literal.(string); ok && s != "" {
-			opts.filterGlob = s
-		}
-	}
-	return opts
-}
-
-// walkDirectoryProviderTemplates walks absPath collecting the files the
-// directory provider would render, honoring its literal recursive and
-// filterGlob inputs. When recursive is false, nested directories are skipped.
-// When filterGlob is set, files whose entry name (basename) does not match the
-// glob are skipped -- matching the directory provider, which filters on entry
-// names rather than the full relative path; an invalid glob is ignored so
-// discovery stays best-effort. No extension filter is applied: every rendered
-// file is a go-template source by role.
-func walkDirectoryProviderTemplates(step resolver.ProviderSource, absPath string, addFile func(string)) {
-	opts := readDirectoryWalkOptions(step)
-	_ = filepath.Walk(absPath, func(path string, info os.FileInfo, err error) error { //nolint:errcheck // best-effort scan
-		if err != nil {
-			return err
-		}
-		if info.IsDir() {
-			// When not recursive, process the root directory but do not descend.
-			if !opts.recursive && path != absPath {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if opts.filterGlob != "" {
-			if matched, matchErr := doublestar.Match(opts.filterGlob, info.Name()); matchErr == nil && !matched {
-				return nil
-			}
-		}
-		addFile(path)
-		return nil
-	})
 }
 
 // lintTemplateFileDependencies checks that resolvers using the go-template
@@ -2625,8 +2474,8 @@ func lintTemplateFileDependencies(sol *solution.Solution, solutionDir string, re
 			// references inside them are not dependencies. Per-entry raw flags
 			// come from runtime entries and cannot be resolved statically, so
 			// they are not considered here (best-effort, glob-only).
-			if rawGlobs := rawGlobsFromStep(step); len(rawGlobs) > 0 {
-				root := directoryProviderRoot(sol, sourceResolverName, solutionDir)
+			if rawGlobs := tmplfiles.RawGlobsFromStep(step); len(rawGlobs) > 0 {
+				root := tmplfiles.DirectoryProviderRoot(sol, sourceResolverName, solutionDir)
 				templateFiles = filterOutRawTemplateFiles(templateFiles, root, rawGlobs)
 				if len(templateFiles) == 0 {
 					continue
@@ -2635,8 +2484,8 @@ func lintTemplateFileDependencies(sol *solution.Solution, solutionDir string, re
 
 			// Honor any custom delimiters configured on the render-tree step so
 			// template parsing matches go-template runtime behavior.
-			leftDelim := stringInput(step, "leftDelim")
-			rightDelim := stringInput(step, "rightDelim")
+			leftDelim := tmplfiles.StringInput(step, "leftDelim")
+			rightDelim := tmplfiles.StringInput(step, "rightDelim")
 
 			// Top-level keys provided by a literal "data" map are local template
 			// context, not resolver references, and must not require dependsOn.
@@ -2692,20 +2541,6 @@ func lintTemplateFileDependencies(sol *solution.Solution, solutionDir string, re
 	}
 }
 
-// stringInput returns the literal string value of the named step input, or an
-// empty string if the input is absent or not a string literal.
-func stringInput(step resolver.ProviderSource, key string) string {
-	val, ok := step.Inputs[key]
-	if !ok || val == nil {
-		return ""
-	}
-	s, ok := val.Literal.(string)
-	if !ok {
-		return ""
-	}
-	return s
-}
-
 // literalDataKeys returns the set of top-level keys from a render-tree step's
 // literal "data" map. These keys are local template context and must not be
 // treated as resolver references when checking template dependencies.
@@ -2751,158 +2586,19 @@ func fanOutAliasKeys(step resolver.ProviderSource) map[string]bool {
 	return keys
 }
 
-// findEntriesSourceResolver extracts the resolver name from a render-tree step's
-// entries input. Returns the resolver name if it's a direct rslvr: reference,
-// or tries to extract it from an expr: reference.
+// See tmplfiles.FindEntriesSourceResolver.
 func findEntriesSourceResolver(step resolver.ProviderSource, _ *solution.Solution) string {
-	entriesVal, ok := step.Inputs["entries"]
-	if !ok || entriesVal == nil {
-		return ""
-	}
-	if entriesVal.Resolver != nil {
-		return *entriesVal.Resolver
-	}
-	// Check expr for _.resolverName.entries or _["resolver-name"].entries pattern.
-	if entriesVal.Expr != nil {
-		expr := strings.TrimSpace(string(*entriesVal.Expr))
-		// Bracket notation: _["resolver-name"].entries or _['resolver-name'].entries
-		if strings.HasPrefix(expr, "_[") {
-			rest := strings.TrimPrefix(expr, "_[")
-			if len(rest) > 0 && (rest[0] == '"' || rest[0] == '\'') {
-				quote := rest[0]
-				rest = rest[1:]
-				if idx := strings.IndexByte(rest, quote); idx > 0 {
-					return rest[:idx]
-				}
-			}
-			return ""
-		}
-		// Dot notation: _.resolverName.entries
-		if strings.HasPrefix(expr, "_.") {
-			parts := strings.SplitN(strings.TrimPrefix(expr, "_."), ".", 2)
-			if len(parts) > 0 && parts[0] != "" {
-				return parts[0]
-			}
-		}
-	}
-	return ""
+	return tmplfiles.FindEntriesSourceResolver(step)
 }
 
-// discoverTemplateFilesFromResolver finds template files by looking at the
-// directory provider configuration of the given source resolver.
+// See tmplfiles.DiscoverFromResolver.
 func discoverTemplateFilesFromResolver(sol *solution.Solution, resolverName, solutionDir string) []string {
-	res, ok := sol.Spec.Resolvers[resolverName]
-	if !ok || res == nil || res.Resolve == nil {
-		return nil
-	}
-
-	for _, step := range res.Resolve.With {
-		if step.Provider != "directory" {
-			continue
-		}
-		pathVal, ok := step.Inputs["path"]
-		if !ok || pathVal == nil {
-			continue
-		}
-		pathStr, ok := pathVal.Literal.(string)
-		if !ok || pathStr == "" {
-			continue
-		}
-
-		absPath := pathStr
-		if !filepath.IsAbs(absPath) {
-			absPath = filepath.Join(solutionDir, absPath)
-		}
-
-		var files []string
-		walkDirectoryProviderTemplates(step, absPath, func(path string) {
-			files = append(files, path)
-		})
-		return files
-	}
-
-	return nil
+	return tmplfiles.DiscoverFromResolver(sol, resolverName, solutionDir)
 }
 
-// rawGlobsFromStep returns the literal rawGlobs patterns declared on a
-// render-tree step. Non-literal (expr/tmpl) or non-string entries are ignored;
-// only statically knowable string patterns participate in lint filtering.
-func rawGlobsFromStep(step resolver.ProviderSource) []string {
-	val, ok := step.Inputs["rawGlobs"]
-	if !ok || val == nil || val.Literal == nil {
-		return nil
-	}
-	list, ok := val.Literal.([]any)
-	if !ok {
-		return nil
-	}
-	globs := make([]string, 0, len(list))
-	for _, item := range list {
-		if s, ok := item.(string); ok && s != "" {
-			globs = append(globs, s)
-		}
-	}
-	return globs
-}
-
-// directoryProviderRoot returns the absolute base path scanned by the directory
-// provider step of the named resolver, or an empty string when it cannot be
-// determined statically (non-literal path or no directory step). rawGlobs are
-// matched against paths relative to this root.
-func directoryProviderRoot(sol *solution.Solution, resolverName, solutionDir string) string {
-	res, ok := sol.Spec.Resolvers[resolverName]
-	if !ok || res == nil || res.Resolve == nil {
-		return ""
-	}
-	for _, step := range res.Resolve.With {
-		if step.Provider != "directory" {
-			continue
-		}
-		pathVal, ok := step.Inputs["path"]
-		if !ok || pathVal == nil {
-			continue
-		}
-		pathStr, ok := pathVal.Literal.(string)
-		if !ok || pathStr == "" {
-			continue
-		}
-		absPath := pathStr
-		if !filepath.IsAbs(absPath) {
-			absPath = filepath.Join(solutionDir, absPath)
-		}
-		return absPath
-	}
-	return ""
-}
-
-// filterOutRawTemplateFiles drops files whose path, relative to root, matches
-// any rawGlobs pattern (doublestar, slash-normalized). Files that cannot be made
-// relative to root are retained (best-effort). When root is empty, no filtering
-// is applied because the relative entry path cannot be reconstructed.
+// See tmplfiles.FilterOutRawFiles.
 func filterOutRawTemplateFiles(files []string, root string, rawGlobs []string) []string {
-	if len(rawGlobs) == 0 || root == "" {
-		return files
-	}
-	kept := make([]string, 0, len(files))
-	for _, f := range files {
-		rel, err := filepath.Rel(root, f)
-		if err != nil {
-			kept = append(kept, f)
-			continue
-		}
-		rel = filepath.ToSlash(rel)
-		matched := false
-		for _, g := range rawGlobs {
-			if ok, matchErr := doublestar.Match(g, rel); matchErr == nil && ok {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			kept = append(kept, f)
-		}
-	}
-	return kept
+	return tmplfiles.FilterOutRawFiles(files, root, rawGlobs)
 }
 
 // collectReachableDependencies returns all resolver names reachable from the

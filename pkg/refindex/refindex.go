@@ -26,17 +26,21 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
+	"github.com/oakwood-commons/scafctl/pkg/fs"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/walk"
 	"github.com/oakwood-commons/scafctl/pkg/sourcepos"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
+	"github.com/oakwood-commons/scafctl/pkg/tmplfiles"
 	"gopkg.in/yaml.v3"
 )
 
@@ -220,20 +224,51 @@ func (i *Index) UnresolvedFor(kind SymbolKind, name string) int {
 	return i.unresolvedByKey[symbolKey{kind, name}] + i.unresolvedOther
 }
 
-// Build constructs a positioned reference index for the solution. It returns an
-// empty (non-nil) index when sol is nil.
+// BuildOptions configures reference index construction across external
+// template files.
+type BuildOptions struct {
+	// IncludeTemplates enables discovering and indexing in-tree external Go
+	// template files referenced via bundle.include or directory providers.
+	IncludeTemplates bool
+	// SolutionDir is the base directory used to resolve relative external
+	// template paths when IncludeTemplates is true.
+	SolutionDir string
+	// Discovery optionally supplies a pre-computed template discovery result.
+	// When nil and IncludeTemplates is true, BuildWithTemplates discovers files
+	// via tmplfiles.Discover(sol, opts.SolutionDir).
+	Discovery *tmplfiles.Discovery
+}
+
+// Build constructs a positioned reference index for the solution (single-file,
+// external templates disabled). It returns an empty (non-nil) index when sol is
+// nil.
 func Build(sol *solution.Solution) (*Index, error) {
+	idx, _, _, err := BuildWithTemplates(sol, BuildOptions{})
+	return idx, err
+}
+
+// BuildWithTemplates constructs a positioned reference index for sol and, when
+// opts.IncludeTemplates is true, also indexes discovered in-tree external Go
+// template files. Out-of-tree files are never read or indexed.
+//
+// It returns the index, a map of file path -> raw source bytes for the solution
+// and every indexed external template file, and the template discovery result.
+// Any unreadable in-tree template file or unlocatable reference is registered
+// as unresolved so callers (such as refactor rename) remain fail-safe.
+func BuildWithTemplates(sol *solution.Solution, opts BuildOptions) (*Index, map[string][]byte, tmplfiles.Discovery, error) {
 	idx := &Index{byKey: map[symbolKey][]Reference{}, unresolvedByKey: map[symbolKey]int{}}
+	buffers := map[string][]byte{}
 	if sol == nil {
-		return idx, nil
+		return idx, buffers, tmplfiles.Discovery{}, nil
 	}
 
 	raw := sol.RawContent()
 	idx.file = sol.GetPath()
+	buffers[idx.file] = raw
 
 	nodes, err := buildValueNodeMap(raw)
 	if err != nil {
-		return nil, fmt.Errorf("refindex: %w", err)
+		return nil, nil, tmplfiles.Discovery{}, fmt.Errorf("refindex: %w", err)
 	}
 
 	b := &builder{
@@ -307,7 +342,7 @@ func Build(sol *solution.Solution) (*Index, error) {
 	}
 
 	if err := walk.Walk(sol, v); err != nil {
-		return nil, fmt.Errorf("refindex: walk: %w", err)
+		return nil, nil, tmplfiles.Discovery{}, fmt.Errorf("refindex: walk: %w", err)
 	}
 
 	// Call and function definitions (and function bodies that invoke other
@@ -315,8 +350,146 @@ func Build(sol *solution.Solution) (*Index, error) {
 	b.addCallDefinitions(sol)
 	b.addFunctionDefinitionsAndBodies(sol)
 
+	var disc tmplfiles.Discovery
+	if opts.IncludeTemplates {
+		if opts.Discovery != nil {
+			disc = *opts.Discovery
+		} else {
+			disc = tmplfiles.Discover(sol, opts.SolutionDir)
+		}
+		b.indexExternalTemplates(disc, opts.SolutionDir, idx.file, buffers)
+	}
+
 	idx.finalize()
-	return idx, nil
+	return idx, buffers, disc, nil
+}
+
+// indexExternalTemplates reads every in-tree discovered template file and
+// indexes its positioned resolver, action, and author-function references.
+// Out-of-tree files are skipped without reading; unreadable in-tree files
+// register as unresolved so rename remains fail-safe.
+func (b *builder) indexExternalTemplates(disc tmplfiles.Discovery, solutionDir, solutionFile string, buffers map[string][]byte) {
+	if len(disc.Files) == 0 {
+		return
+	}
+
+	var solCanon string
+	if solutionFile != "" {
+		solCanon = canonicalFilePath(solutionFile)
+	}
+
+	var (
+		absSolDir   string
+		canonSolDir string
+		root        *os.Root
+		canonRoot   *os.Root
+	)
+	if solutionDir != "" {
+		var err error
+		absSolDir, err = filepath.Abs(solutionDir)
+		if err != nil {
+			absSolDir = filepath.Clean(solutionDir)
+		}
+		if r, rErr := os.OpenRoot(absSolDir); rErr == nil {
+			root = r
+			defer func() { _ = root.Close() }()
+		}
+		canonSolDir = canonicalFilePath(absSolDir)
+		if canonSolDir != absSolDir {
+			if cr, crErr := os.OpenRoot(canonSolDir); crErr == nil {
+				canonRoot = cr
+				defer func() { _ = canonRoot.Close() }()
+			}
+		}
+	}
+
+	origRaw, origLi := b.raw, b.li
+	defer func() {
+		b.raw, b.li = origRaw, origLi
+	}()
+
+	for _, df := range disc.Files {
+		if df.OutOfTree {
+			continue
+		}
+		if solCanon != "" && canonicalFilePath(df.Path) == solCanon {
+			continue
+		}
+		if df.ConflictingConfig {
+			// Conflicting render-tree delimiters or ignoredBlocks mean a single
+			// parse pass cannot cover all references; mark unresolved so rename
+			// refuses safely instead of leaving stale references behind.
+			b.markUnresolvedUnknown()
+			continue
+		}
+
+		fileBytes, readErr := readInTreeTemplate(root, absSolDir, canonRoot, canonSolDir, df.Path)
+		if readErr != nil {
+			b.markUnresolvedUnknown()
+			continue
+		}
+		buffers[df.Path] = fileBytes
+		if len(fileBytes) == 0 {
+			continue
+		}
+
+		b.raw = fileBytes
+		b.li = sourcepos.NewLineIndex(fileBytes, df.Path)
+		masked := string(tmplfiles.MaskIgnoredBlocks(fileBytes, df.IgnoredBlocks))
+		b.addTemplateResolverRefsWithDelims(masked, 0, df.LeftDelim, df.RightDelim)
+		b.addTemplateActionRefsWithDelims(masked, 0, df.LeftDelim, df.RightDelim)
+		b.addTemplateFunctionRefsWithDelims(masked, 0, df.LeftDelim, df.RightDelim)
+	}
+}
+
+func readInTreeTemplate(root *os.Root, absSolDir string, canonRoot *os.Root, canonSolDir, absPath string) ([]byte, error) {
+	if root != nil {
+		if rel, err := filepath.Rel(absSolDir, absPath); err == nil && filepath.IsLocal(rel) {
+			fi, statErr := root.Stat(rel)
+			if statErr != nil {
+				return nil, statErr
+			}
+			if !fi.Mode().IsRegular() {
+				return nil, fmt.Errorf("template path %q is not a regular file", absPath)
+			}
+			return root.ReadFile(rel)
+		}
+	}
+	if canonRoot != nil {
+		canonTarget := canonicalFilePath(absPath)
+		if rel, err := filepath.Rel(canonSolDir, canonTarget); err == nil && filepath.IsLocal(rel) {
+			fi, statErr := canonRoot.Stat(rel)
+			if statErr != nil {
+				return nil, statErr
+			}
+			if !fi.Mode().IsRegular() {
+				return nil, fmt.Errorf("template path %q is not a regular file", absPath)
+			}
+			return canonRoot.ReadFile(rel)
+		}
+	}
+	if root != nil || canonRoot != nil {
+		return nil, fmt.Errorf("template path %q is outside %q", absPath, absSolDir)
+	}
+	fi, statErr := os.Stat(absPath)
+	if statErr != nil {
+		return nil, statErr
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("template path %q is not a regular file", absPath)
+	}
+	return fs.ReadFileConfined(absPath)
+}
+
+func canonicalFilePath(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		abs = filepath.Clean(p)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(abs)
 }
 
 // functionNameSet returns the set (and sorted slice) of author-defined function
@@ -517,16 +690,23 @@ func (b *builder) addTemplateFunctionRefsAt(path, tmplStr string) {
 }
 
 // addTemplateFunctionRefs records invocations of author-defined functions
-// ({{ name ... }}) inside a Go template. Only names declared under
-// spec.functions are treated as references; built-in and extension functions
-// are ignored. Each author-function name the parser reports but that a
-// positioned occurrence did not cover is recorded as unresolved (fail-safe).
+// ({{ name ... }}) inside a Go template with default delimiters.
 func (b *builder) addTemplateFunctionRefs(tmplStr string, start int) {
+	b.addTemplateFunctionRefsWithDelims(tmplStr, start, "", "")
+}
+
+// addTemplateFunctionRefsWithDelims records invocations of author-defined
+// functions inside a Go template using the given delimiters. Only names
+// declared under spec.functions are treated as references; built-in and
+// extension functions are ignored. Each author-function name the parser reports
+// but that a positioned occurrence did not cover is recorded as unresolved
+// (fail-safe).
+func (b *builder) addTemplateFunctionRefsWithDelims(tmplStr string, start int, leftDelim, rightDelim string) {
 	if len(b.funcNames) == 0 {
 		return
 	}
 	// Authoritative set: author functions actually invoked in this template.
-	invoked, err := gotmpl.ExtractFunctionCalls(tmplStr, "", "", b.funcNameList)
+	invoked, err := gotmpl.ExtractFunctionCalls(tmplStr, leftDelim, rightDelim, b.funcNameList)
 	if err != nil {
 		b.markUnresolvedUnknown()
 		return
@@ -546,7 +726,7 @@ func (b *builder) addTemplateFunctionRefs(tmplStr string, start int) {
 		}
 		return
 	}
-	refs, err := gotmpl.GetGoTemplatePositionedFunctionCalls(tmplStr, "", "", b.funcNameList)
+	refs, err := gotmpl.GetGoTemplatePositionedFunctionCalls(tmplStr, leftDelim, rightDelim, b.funcNameList)
 	if err != nil {
 		b.markUnresolvedUnknown()
 		return
@@ -568,9 +748,16 @@ func (b *builder) addTemplateFunctionRefs(tmplStr string, start int) {
 }
 
 // addTemplateResolverRefs handles the resolver forms ({{ ._.name }}, and
-// context-dependent bare/$-rooted fields which are conservatively marked).
+// context-dependent bare/$-rooted fields which are conservatively marked) using
+// default delimiters.
 func (b *builder) addTemplateResolverRefs(tmplStr string, start int) {
-	candidates, cerr := gotmpl.UnscopedResolverRefs(tmplStr, "", "", b.funcNameList)
+	b.addTemplateResolverRefsWithDelims(tmplStr, start, "", "")
+}
+
+// addTemplateResolverRefsWithDelims handles resolver template forms using the
+// given delimiters.
+func (b *builder) addTemplateResolverRefsWithDelims(tmplStr string, start int, leftDelim, rightDelim string) {
+	candidates, cerr := gotmpl.UnscopedResolverRefs(tmplStr, leftDelim, rightDelim, b.funcNameList)
 	if cerr != nil {
 		b.markUnresolvedUnknown()
 		return
@@ -581,7 +768,7 @@ func (b *builder) addTemplateResolverRefs(tmplStr string, start int) {
 		}
 		return
 	}
-	refs, err := gotmpl.GetGoTemplatePositionedReferences(tmplStr, "", "", b.funcNameList)
+	refs, err := gotmpl.GetGoTemplatePositionedReferences(tmplStr, leftDelim, rightDelim, b.funcNameList)
 	if err != nil {
 		b.markUnresolvedUnknown()
 		return
@@ -606,9 +793,16 @@ func (b *builder) addTemplateResolverRefs(tmplStr string, start int) {
 	}
 }
 
-// addTemplateActionRefs handles the action form ({{ .__actions.name }}).
+// addTemplateActionRefs handles the action form ({{ .__actions.name }}) using
+// default delimiters.
 func (b *builder) addTemplateActionRefs(tmplStr string, start int) {
-	names, err := gotmpl.UnscopedActionRefs(tmplStr, "", "", b.funcNameList)
+	b.addTemplateActionRefsWithDelims(tmplStr, start, "", "")
+}
+
+// addTemplateActionRefsWithDelims handles the action form using the given
+// delimiters.
+func (b *builder) addTemplateActionRefsWithDelims(tmplStr string, start int, leftDelim, rightDelim string) {
+	names, err := gotmpl.UnscopedActionRefs(tmplStr, leftDelim, rightDelim, b.funcNameList)
 	if err != nil {
 		b.markUnresolvedUnknown()
 		return
@@ -622,7 +816,7 @@ func (b *builder) addTemplateActionRefs(tmplStr string, start int) {
 		}
 		return
 	}
-	refs, err := gotmpl.GetGoTemplatePositionedActionReferences(tmplStr, "", "", b.funcNameList)
+	refs, err := gotmpl.GetGoTemplatePositionedActionReferences(tmplStr, leftDelim, rightDelim, b.funcNameList)
 	if err != nil {
 		b.markUnresolvedUnknown()
 		return
@@ -812,6 +1006,9 @@ func (i *Index) record(r Reference) {
 }
 
 func lessRange(a, b sourcepos.Range) bool {
+	if a.Start.File != b.Start.File {
+		return a.Start.File < b.Start.File
+	}
 	if a.Start.Line != b.Start.Line {
 		return a.Start.Line < b.Start.Line
 	}

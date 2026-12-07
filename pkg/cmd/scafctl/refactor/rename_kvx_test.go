@@ -11,7 +11,7 @@ import (
 
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
-	pkgrefactor "github.com/oakwood-commons/scafctl/pkg/refactor"
+	"github.com/oakwood-commons/scafctl/pkg/refindex"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
@@ -107,7 +107,7 @@ func TestCommandRenameResolver_KvxOutputFlags(t *testing.T) {
 			CliParams:      cliParams,
 			IOStreams:      ioStreams,
 			KvxOutputFlags: flags.KvxOutputFlags{Output: "bogus"},
-		}, "resolver", pkgrefactor.RenameResolver, "environment", "env")
+		}, refindex.SymbolResolver, "environment", "env")
 		require.Error(t, directErr)
 		assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(directErr))
 	})

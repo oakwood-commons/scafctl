@@ -2032,6 +2032,29 @@ func TestCollectTemplateFileResolverRefs_SkipsNonTemplateFiles(t *testing.T) {
 	assert.True(t, refs["appName"], "should still find references in valid templates")
 }
 
+func TestCollectTemplateFileResolverRefs_MasksIgnoredBlocks(t *testing.T) {
+	tmpDir := t.TempDir()
+	tplDir := filepath.Join(tmpDir, "templates")
+	require.NoError(t, os.MkdirAll(tplDir, 0o750))
+
+	tplContent := `active: {{ .activeResolver }}
+invalid: ${{ secrets.TOKEN }} # scafctl:ignore
+{{/* scafctl:ignore:start */}}
+ignored: {{ .ignoredResolver }}
+{{/* scafctl:ignore:end */}}
+`
+	require.NoError(t, os.WriteFile(filepath.Join(tplDir, "workflow.yaml"), []byte(tplContent), 0o600))
+
+	sol := &solution.Solution{}
+	sol.Bundle = solution.Bundle{
+		Include: []string{"templates/*.yaml"},
+	}
+
+	refs := collectTemplateFileResolverRefs(sol, tmpDir)
+	assert.True(t, refs["activeResolver"], "should extract active reference outside ignored blocks")
+	assert.False(t, refs["ignoredResolver"], "must not count resolver referenced only inside ignored block")
+}
+
 // ---- missing-template-dependency ----
 
 func TestLintTemplateFileDependencies_MissingDep(t *testing.T) {

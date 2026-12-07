@@ -12,7 +12,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
-	pkgrefactor "github.com/oakwood-commons/scafctl/pkg/refactor"
+	"github.com/oakwood-commons/scafctl/pkg/refindex"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
@@ -75,7 +75,7 @@ func TestRunRenameResolver_HappyPath(t *testing.T) {
 	path := writeFixture(t, cmdFixture)
 	ctx, bufs := testContext(t)
 
-	err := runRename(ctx, &renameOptions{File: path, CliParams: testCliParams()}, "resolver", pkgrefactor.RenameResolver, "environment", "env")
+	err := runRename(ctx, &renameOptions{File: path, CliParams: testCliParams()}, refindex.SymbolResolver, "environment", "env")
 	require.NoError(t, err)
 
 	got, readErr := os.ReadFile(path) //nolint:gosec // test-controlled path
@@ -90,7 +90,7 @@ func TestRunRenameResolver_DryRunLeavesFileUnchanged(t *testing.T) {
 	path := writeFixture(t, cmdFixture)
 	ctx, bufs := testContext(t)
 
-	err := runRename(ctx, &renameOptions{File: path, DryRun: true, CliParams: testCliParams()}, "resolver", pkgrefactor.RenameResolver, "environment", "env")
+	err := runRename(ctx, &renameOptions{File: path, DryRun: true, CliParams: testCliParams()}, refindex.SymbolResolver, "environment", "env")
 	require.NoError(t, err)
 
 	got, _ := os.ReadFile(path) //nolint:gosec // test-controlled path
@@ -116,7 +116,7 @@ func TestRunRenameResolver_Errors(t *testing.T) {
 			path := writeFixture(t, cmdFixture)
 			ctx, bufs := testContext(t)
 
-			err := runRename(ctx, &renameOptions{File: path, CliParams: testCliParams()}, "resolver", pkgrefactor.RenameResolver, tt.old, tt.newName)
+			err := runRename(ctx, &renameOptions{File: path, CliParams: testCliParams()}, refindex.SymbolResolver, tt.old, tt.newName)
 			require.Error(t, err)
 			assert.Equal(t, tt.wantCode, exitcode.GetCode(err))
 			assert.Contains(t, bufs.errOut.String(), tt.wantMsg)
@@ -130,7 +130,7 @@ func TestRunRenameResolver_Errors(t *testing.T) {
 
 func TestRunRenameResolver_FileNotFound(t *testing.T) {
 	ctx, _ := testContext(t)
-	err := runRename(ctx, &renameOptions{File: "/no/such/solution.yaml", CliParams: testCliParams()}, "resolver", pkgrefactor.RenameResolver, "a", "b")
+	err := runRename(ctx, &renameOptions{File: "/no/such/solution.yaml", CliParams: testCliParams()}, refindex.SymbolResolver, "a", "b")
 	require.Error(t, err)
 	assert.Equal(t, exitcode.FileNotFound, exitcode.GetCode(err))
 }
@@ -142,7 +142,7 @@ func TestRunRenameResolver_AutoDiscover(t *testing.T) {
 	ctx, bufs := testContext(t)
 	ctx = provider.WithWorkingDirectory(ctx, filepath.Dir(path))
 
-	err := runRename(ctx, &renameOptions{CliParams: testCliParams()}, "resolver", pkgrefactor.RenameResolver, "environment", "env")
+	err := runRename(ctx, &renameOptions{CliParams: testCliParams()}, refindex.SymbolResolver, "environment", "env")
 	require.NoError(t, err)
 
 	got, readErr := os.ReadFile(path) //nolint:gosec // test-controlled path
@@ -172,7 +172,7 @@ func TestRunRenameResolver_AutoDiscoverErrors(t *testing.T) {
 			ctx, bufs := testContext(t)
 			ctx = provider.WithWorkingDirectory(ctx, dir)
 
-			err := runRename(ctx, &renameOptions{CliParams: testCliParams()}, "resolver", pkgrefactor.RenameResolver, "environment", "env")
+			err := runRename(ctx, &renameOptions{CliParams: testCliParams()}, refindex.SymbolResolver, "environment", "env")
 			require.ErrorIs(t, err, tt.wantErr)
 			assert.Equal(t, exitcode.FileNotFound, exitcode.GetCode(err))
 			assert.Contains(t, bufs.errOut.String(), "failed to resolve solution")
@@ -200,6 +200,7 @@ func TestCommandRefactor_Tree(t *testing.T) {
 	assert.Equal(t, "resolver", resolver.Name())
 	require.NotNil(t, resolver.Flags().Lookup("file"))
 	require.NotNil(t, resolver.Flags().Lookup("dry-run"))
+	require.NotNil(t, resolver.Flags().Lookup("include-templates"))
 	// Exactly two positional args (old, new).
 	assert.Error(t, resolver.Args(resolver, []string{"only-one"}))
 	assert.NoError(t, resolver.Args(resolver, []string{"a", "b"}))

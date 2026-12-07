@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -18,6 +19,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/fs"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	pkgrefactor "github.com/oakwood-commons/scafctl/pkg/refactor"
+	"github.com/oakwood-commons/scafctl/pkg/refindex"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
@@ -29,11 +31,19 @@ import (
 
 // RenameEditOutput describes a single source-preserving text edit.
 type RenameEditOutput struct {
+	File      string `json:"file,omitempty" yaml:"file,omitempty" doc:"Target file path" maxLength:"1024" example:"./solution.yaml"`
 	Line      int    `json:"line" yaml:"line" doc:"1-based start line" maximum:"1000000" example:"12"`
 	Column    int    `json:"column" yaml:"column" doc:"1-based start column" maximum:"100000" example:"5"`
 	EndLine   int    `json:"endLine" yaml:"endLine" doc:"1-based exclusive end line" maximum:"1000000" example:"12"`
 	EndColumn int    `json:"endColumn" yaml:"endColumn" doc:"1-based exclusive end column" maximum:"100000" example:"16"`
 	NewText   string `json:"newText" yaml:"newText" doc:"Replacement text" maxLength:"1024" example:"env"`
+}
+
+// RenameFileOutput describes the planned or applied edits for a single file.
+type RenameFileOutput struct {
+	Path        string             `json:"path" yaml:"path" doc:"Target file path" maxLength:"1024" example:"templates/main.tf"`
+	Occurrences int                `json:"occurrences" yaml:"occurrences" doc:"Number of occurrences updated in this file" maximum:"100000" example:"2"`
+	Edits       []RenameEditOutput `json:"edits" yaml:"edits" doc:"Source edits in this file" maxItems:"100000"`
 }
 
 // RenameOutput represents the structured output of a refactor rename operation.
@@ -44,15 +54,19 @@ type RenameOutput struct {
 	NewName     string             `json:"newName" yaml:"newName" doc:"New symbol name" maxLength:"255" example:"env"`
 	Occurrences int                `json:"occurrences" yaml:"occurrences" doc:"Number of occurrences updated" maximum:"100000" example:"3"`
 	DryRun      bool               `json:"dryRun,omitempty" yaml:"dryRun,omitempty" doc:"Whether this was a dry run"`
+	Incomplete  bool               `json:"incomplete,omitempty" yaml:"incomplete,omitempty" doc:"Whether external template discovery could not statically resolve all inputs"`
+	Reasons     []string           `json:"reasons,omitempty" yaml:"reasons,omitempty" doc:"Human-readable discovery caveats or skipped out-of-tree notes" maxItems:"1000"`
+	Files       []RenameFileOutput `json:"files,omitempty" yaml:"files,omitempty" doc:"Per-file edit summaries" maxItems:"10000"`
 	Edits       []RenameEditOutput `json:"edits" yaml:"edits" doc:"Source edits applied or planned" maxItems:"100000"`
 }
 
 // renameOptions holds flags for a `refactor rename <kind>` command.
 type renameOptions struct {
-	File      string
-	DryRun    bool
-	CliParams *settings.Run
-	IOStreams *terminal.IOStreams
+	File             string
+	DryRun           bool
+	IncludeTemplates bool
+	CliParams        *settings.Run
+	IOStreams        *terminal.IOStreams
 	flags.KvxOutputFlags
 }
 
@@ -72,7 +86,9 @@ func (o *renameOptions) kvxOptions(ctx context.Context, kind string) *kvx.Output
 		kvx.WithOutputNoColor(noColor),
 		kvx.WithOutputAppName(appName),
 		kvx.WithOutputColumnHints(map[string]tui.ColumnHint{
-			"edits": {Hidden: true},
+			"edits":   {Hidden: true},
+			"files":   {Hidden: true},
+			"reasons": {Hidden: true},
 		}),
 	)
 }
@@ -80,12 +96,11 @@ func (o *renameOptions) kvxOptions(ctx context.Context, kind string) *kvx.Output
 // renameCommandConfig captures the kind-specific pieces of a `refactor rename
 // <kind>` subcommand; the wiring is shared by newRenameCommand.
 type renameCommandConfig struct {
-	use     string // cobra Use line, e.g. "resolver <old-name> <new-name>"
-	short   string
-	long    string
-	example string // uses settings.CliBinaryName as a placeholder for the binary name
-	kind    string // symbol label used in output ("resolver"/"action")
-	rename  renameFunc
+	use        string // cobra Use line, e.g. "resolver <old-name> <new-name>"
+	short      string
+	long       string
+	example    string // uses settings.CliBinaryName as a placeholder for the binary name
+	symbolKind refindex.SymbolKind
 }
 
 // newRenameCommand builds a `refactor rename <kind>` subcommand. All rename
@@ -96,11 +111,12 @@ func newRenameCommand(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ 
 	if cliParams != nil && cliParams.BinaryName != "" {
 		binaryName = cliParams.BinaryName
 	}
+	kindLabel := cfg.symbolKind.String()
 
 	opts := &renameOptions{
 		CliParams:      cliParams,
 		IOStreams:      ioStreams,
-		KvxOutputFlags: flags.KvxOutputFlags{AppName: binaryName + " refactor rename " + cfg.kind},
+		KvxOutputFlags: flags.KvxOutputFlags{AppName: binaryName + " refactor rename " + kindLabel},
 	}
 
 	cmd := &cobra.Command{
@@ -112,15 +128,16 @@ func newRenameCommand(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ 
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.FormatExplicit = cmd.Flags().Changed("output")
-			opts.AppName = binaryName + " refactor rename " + cfg.kind
+			opts.AppName = binaryName + " refactor rename " + kindLabel
 			ctx := settings.IntoContext(cmd.Context(), cliParams)
 			ctx = logger.WithLogger(ctx, logger.FromContext(cmd.Context()))
-			return runRename(ctx, opts, cfg.kind, cfg.rename, args[0], args[1])
+			return runRename(ctx, opts, cfg.symbolKind, args[0], args[1])
 		},
 	}
 
 	cmd.Flags().StringVarP(&opts.File, "file", "f", "", "Solution file path (auto-discovered if not provided)")
-	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Show what would change without modifying the file")
+	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Show what would change without modifying any files")
+	cmd.Flags().BoolVar(&opts.IncludeTemplates, "include-templates", false, "Also rewrite references in discovered external template files (bundle.include and directory providers)")
 	flags.AddKvxOutputFlagsToStruct(cmd, &opts.KvxOutputFlags)
 
 	return cmd
@@ -142,6 +159,12 @@ func CommandRenameResolver(cliParams *settings.Run, ioStreams *terminal.IOStream
 			'{{ .field }}' template reference, a '$'-rooted reference, or an
 			inline reference nested inside a literal), so it never performs a
 			partial rewrite that would silently break the solution.
+
+			By default only the solution YAML file is edited. Pass
+			--include-templates to also rewrite byte-exact references inside
+			discovered in-tree external template files (bundle.include globs and
+			directory provider paths); files outside the solution directory are
+			reported and never modified.
 		`),
 		example: heredoc.Doc(`
 			# Rename resolver 'environment' to 'env' in the discovered solution
@@ -149,20 +172,19 @@ func CommandRenameResolver(cliParams *settings.Run, ioStreams *terminal.IOStream
 
 			# Target a specific file and preview the change without writing
 			scafctl refactor rename resolver environment env -f ./solution.yaml --dry-run
+
+			# Preview renaming across the solution and discovered external template files
+			scafctl refactor rename resolver environment env -f ./solution.yaml --include-templates --dry-run
 		`),
-		kind:   "resolver",
-		rename: pkgrefactor.RenameResolver,
+		symbolKind: refindex.SymbolResolver,
 	})
 }
 
-// renameFunc computes rename edits for a symbol of a specific kind.
-type renameFunc func(sol *solution.Solution, oldName, newName string) (*pkgrefactor.RenameResult, error)
-
 // runRename resolves the target file, computes the rename edits via pkg/refactor,
-// and either writes the result or previews it (--dry-run). kind labels the symbol
-// ("resolver", "action") in output.
-func runRename(ctx context.Context, opts *renameOptions, kind string, rename renameFunc, oldName, newName string) error {
+// and either writes the result or previews it (--dry-run).
+func runRename(ctx context.Context, opts *renameOptions, kind refindex.SymbolKind, oldName, newName string) error {
 	w := writer.FromContext(ctx)
+	kindLabel := kind.String()
 
 	if err := flags.ValidateKvxOutputFormat(opts.Output); err != nil {
 		return fail(w, exitcode.InvalidInput, err)
@@ -170,7 +192,7 @@ func runRename(ctx context.Context, opts *renameOptions, kind string, rename ren
 
 	resolvedPath := opts.File
 	if resolvedPath == "" {
-		// Rename mutates a file, so ambiguous auto-discovery must error (high
+		// Rename mutates files, so ambiguous auto-discovery must error (high
 		// risk) rather than silently pick one of several matches.
 		var err error
 		resolvedPath, err = load.DiscoverPath(ctx, load.DiscoveryRiskHigh)
@@ -188,74 +210,218 @@ func runRename(ctx context.Context, opts *renameOptions, kind string, rename ren
 	}
 
 	sol := &solution.Solution{}
+	// Set the path before unmarshalling so SourceMap/Range positions carry the
+	// exact file key required by ApplyMulti / ApplyAll.
+	sol.SetPath(resolvedPath)
 	if err := sol.UnmarshalFromBytes(raw); err != nil {
 		return fail(w, exitcode.FileNotFound, fmt.Errorf("failed to parse %s: %w", resolvedPath, err))
 	}
 
-	result, err := rename(sol, oldName, newName)
+	var renameOpts pkgrefactor.RenameOptions
+	if opts.IncludeTemplates {
+		absPath, absErr := filepath.Abs(resolvedPath)
+		if absErr != nil {
+			absPath = resolvedPath
+		}
+		renameOpts = pkgrefactor.RenameOptions{
+			IncludeTemplates: true,
+			SolutionDir:      filepath.Dir(absPath),
+		}
+	}
+
+	result, err := pkgrefactor.RenameSymbolWithTemplates(sol, kind, oldName, newName, renameOpts)
 	if err != nil {
 		return fail(w, exitcode.ValidationFailed, err)
 	}
 
-	newContent, err := result.Apply(raw)
+	rewritten, err := result.ApplyAll()
 	if err != nil {
 		return fail(w, exitcode.GeneralError, fmt.Errorf("failed to apply rename: %w", err))
 	}
 
-	kvxOpts := opts.kvxOptions(ctx, kind)
+	kvxOpts := opts.kvxOptions(ctx, kindLabel)
 	shouldKvx := cmdutil.ShouldUseKvx(kvxOpts)
 
-	emitKvxRename := func(dryRun bool) error {
-		out := buildRenameOutput(kind, resolvedPath, result, dryRun)
+	// Prepare and validate structured output (including -w/--where CEL filters)
+	// before mutating disk so an invalid filter fails cleanly without side effects.
+	var preparedOut RenameOutput
+	if shouldKvx {
+		preparedOut = buildRenameOutput(kindLabel, resolvedPath, result, opts.DryRun)
 		if kvxOpts.Where != "" {
-			filtered, fErr := kvx.FilterSliceWhere(kvxOpts.Where, out.Edits, nil)
+			filtered, fErr := kvx.FilterSliceWhere(kvxOpts.Where, preparedOut.Edits, nil)
 			if fErr != nil {
 				return fail(w, exitcode.InvalidInput, fErr)
 			}
-			out.Edits = filtered
+			preparedOut.Edits = filtered
 			kvxOpts.Where = ""
 		}
-		if wErr := cmdutil.WriteKvxResult(kvxOpts, out); wErr != nil {
+	}
+
+	if opts.DryRun {
+		emitDiscoveryWarnings(w, result)
+		if shouldKvx {
+			if wErr := cmdutil.WriteKvxResult(kvxOpts, preparedOut); wErr != nil {
+				return fail(w, exitcode.GeneralError, wErr)
+			}
+			return nil
+		}
+		printRenamePreview(w, resolvedPath, kindLabel, result)
+		return nil
+	}
+
+	targets := make([]fileWriteTarget, 0, len(result.Files))
+	for _, fe := range result.Files {
+		targets = append(targets, fileWriteTarget{
+			path: fe.Path,
+			data: rewritten[fe.Path],
+		})
+	}
+	if err := writeFilesChecked(targets, fs.WriteFileAtomic); err != nil {
+		return fail(w, exitcode.GeneralError, err)
+	}
+
+	emitDiscoveryWarnings(w, result)
+
+	if shouldKvx {
+		if wErr := cmdutil.WriteKvxResult(kvxOpts, preparedOut); wErr != nil {
 			return fail(w, exitcode.GeneralError, wErr)
 		}
 		return nil
 	}
 
-	if opts.DryRun {
-		if shouldKvx {
-			return emitKvxRename(true)
-		}
-		printRenamePreview(w, resolvedPath, kind, result)
-		return nil
-	}
-
-	mode := os.FileMode(0o644)
-	if fi, statErr := os.Stat(resolvedPath); statErr == nil {
-		mode = fi.Mode().Perm()
-	}
-	if err := fs.WriteFileAtomic(resolvedPath, newContent, mode); err != nil {
-		return fail(w, exitcode.GeneralError, fmt.Errorf("failed to write %s: %w", resolvedPath, err))
-	}
-
-	if shouldKvx {
-		return emitKvxRename(false)
-	}
-
 	if w != nil {
-		w.Successf("Renamed %s %q to %q (%d occurrence(s)) in %s", kind, oldName, newName, len(result.Edits), resolvedPath)
+		if len(result.Files) <= 1 {
+			w.Successf("Renamed %s %q to %q (%d occurrence(s)) in %s", kindLabel, oldName, newName, len(result.Edits), resolvedPath)
+		} else {
+			w.Successf("Renamed %s %q to %q (%d occurrence(s)) across %d file(s)", kindLabel, oldName, newName, len(result.Edits), len(result.Files))
+			for _, fe := range result.Files {
+				w.Sublinef("%s (%d occurrence(s))", fe.Path, len(fe.Edits))
+			}
+		}
 	}
 	return nil
+}
+
+type fileWriteTarget struct {
+	path string
+	data []byte
+	mode os.FileMode
+}
+
+// preflightWriteTargets verifies every target exists as a writable regular file
+// and that each target's parent directory accepts temp file creation before any
+// file is modified on disk.
+func preflightWriteTargets(targets []fileWriteTarget) error {
+	checkedDirs := make(map[string]bool, len(targets))
+	for i := range targets {
+		p := targets[i].path
+		fi, err := os.Stat(p)
+		if err != nil {
+			return fmt.Errorf("preflight check failed for %s: %w (no files were modified)", p, err)
+		}
+		if !fi.Mode().IsRegular() {
+			return fmt.Errorf("preflight check failed for %s: target is not a regular file (no files were modified)", p)
+		}
+		targets[i].mode = fi.Mode().Perm()
+
+		dir := filepath.Dir(p)
+		base := filepath.Base(p)
+		dirRoot, rootErr := os.OpenRoot(dir)
+		if rootErr != nil {
+			return fmt.Errorf("preflight check failed for %s: %w (no files were modified)", p, rootErr)
+		}
+		f, openErr := dirRoot.OpenFile(base, os.O_WRONLY, 0)
+		_ = dirRoot.Close()
+		if openErr != nil {
+			return fmt.Errorf("preflight check failed for %s: %w (no files were modified)", p, openErr)
+		}
+		_ = f.Close()
+
+		if !checkedDirs[dir] {
+			probe, probeErr := os.CreateTemp(dir, "."+base+".preflight-*")
+			if probeErr != nil {
+				return fmt.Errorf("preflight check failed for directory %s: %w (no files were modified)", dir, probeErr)
+			}
+			probeName := probe.Name()
+			_ = probe.Close()
+			_ = os.Remove(probeName)
+			checkedDirs[dir] = true
+		}
+	}
+	return nil
+}
+
+// writeFilesChecked runs pre-flight writability checks across all targets, then
+// writes each target via writeFn. On a post-preflight failure, it stops and
+// returns an exact written/unwritten report.
+func writeFilesChecked(targets []fileWriteTarget, writeFn func(path string, data []byte, mode os.FileMode) error) error {
+	if err := preflightWriteTargets(targets); err != nil {
+		return err
+	}
+	written := make([]string, 0, len(targets))
+	for i, t := range targets {
+		if err := writeFn(t.path, t.data, t.mode); err != nil {
+			unwritten := make([]string, 0, len(targets)-i)
+			for _, rem := range targets[i:] {
+				unwritten = append(unwritten, rem.path)
+			}
+			if len(written) == 0 {
+				return fmt.Errorf("failed to write %s: %w (written: none; unwritten: %s)",
+					t.path, err, strings.Join(unwritten, ", "))
+			}
+			return fmt.Errorf("partial multi-file write failure on %s: %w (written (%d): %s; unwritten (%d): %s)",
+				t.path, err, len(written), strings.Join(written, ", "), len(unwritten), strings.Join(unwritten, ", "))
+		}
+		written = append(written, t.path)
+	}
+	return nil
+}
+
+func emitDiscoveryWarnings(w *writer.Writer, res *pkgrefactor.RenameResult) {
+	if w == nil || (!res.Incomplete && len(res.Reasons) == 0) {
+		return
+	}
+	if res.Incomplete {
+		w.Warningf("External template discovery was incomplete; some runtime-chosen template files may not have been updated:")
+		for _, reason := range res.Reasons {
+			w.Warningf("  - %s", reason)
+		}
+		return
+	}
+	for _, reason := range res.Reasons {
+		w.Warningf("%s", reason)
+	}
 }
 
 func buildRenameOutput(kind, file string, res *pkgrefactor.RenameResult, dryRun bool) RenameOutput {
 	edits := make([]RenameEditOutput, 0, len(res.Edits))
 	for _, e := range res.Edits {
 		edits = append(edits, RenameEditOutput{
+			File:      e.Range.Start.File,
 			Line:      e.Range.Start.Line,
 			Column:    e.Range.Start.Column,
 			EndLine:   e.Range.End.Line,
 			EndColumn: e.Range.End.Column,
 			NewText:   e.NewText,
+		})
+	}
+	files := make([]RenameFileOutput, 0, len(res.Files))
+	for _, fe := range res.Files {
+		fEdits := make([]RenameEditOutput, 0, len(fe.Edits))
+		for _, e := range fe.Edits {
+			fEdits = append(fEdits, RenameEditOutput{
+				File:      e.Range.Start.File,
+				Line:      e.Range.Start.Line,
+				Column:    e.Range.Start.Column,
+				EndLine:   e.Range.End.Line,
+				EndColumn: e.Range.End.Column,
+				NewText:   e.NewText,
+			})
+		}
+		files = append(files, RenameFileOutput{
+			Path:        fe.Path,
+			Occurrences: len(fe.Edits),
+			Edits:       fEdits,
 		})
 	}
 	return RenameOutput{
@@ -265,6 +431,9 @@ func buildRenameOutput(kind, file string, res *pkgrefactor.RenameResult, dryRun 
 		NewName:     res.NewName,
 		Occurrences: len(res.Edits),
 		DryRun:      dryRun,
+		Incomplete:  res.Incomplete,
+		Reasons:     res.Reasons,
+		Files:       files,
 		Edits:       edits,
 	}
 }
@@ -279,13 +448,27 @@ func fail(w *writer.Writer, code int, err error) error {
 	return exitcode.WithCode(err, code)
 }
 
-// printRenamePreview lists the planned edits without modifying the file.
+// printRenamePreview lists the planned edits without modifying any files.
 func printRenamePreview(w *writer.Writer, path, kind string, res *pkgrefactor.RenameResult) {
 	if w == nil {
 		return
 	}
-	w.Plainlnf("Would rename %s %q to %q (%d occurrence(s)):", kind, res.OldName, res.NewName, len(res.Edits))
-	for _, e := range res.Edits {
-		w.Plainlnf("  %s:%d:%d  %s -> %s", path, e.Range.Start.Line, e.Range.Start.Column, res.OldName, res.NewName)
+	if len(res.Files) <= 1 {
+		w.Plainlnf("Would rename %s %q to %q (%d occurrence(s)):", kind, res.OldName, res.NewName, len(res.Edits))
+		for _, e := range res.Edits {
+			f := e.Range.Start.File
+			if f == "" {
+				f = path
+			}
+			w.Plainlnf("  %s:%d:%d  %s -> %s", f, e.Range.Start.Line, e.Range.Start.Column, res.OldName, res.NewName)
+		}
+		return
+	}
+	w.Plainlnf("Would rename %s %q to %q (%d occurrence(s) across %d file(s)):", kind, res.OldName, res.NewName, len(res.Edits), len(res.Files))
+	for _, fe := range res.Files {
+		w.Plainlnf("  %s (%d occurrence(s)):", fe.Path, len(fe.Edits))
+		for _, e := range fe.Edits {
+			w.Plainlnf("    %s:%d:%d  %s -> %s", fe.Path, e.Range.Start.Line, e.Range.Start.Column, res.OldName, res.NewName)
+		}
 	}
 }

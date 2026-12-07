@@ -1,0 +1,42 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: refactor-templates-demo
+  version: 1.0.0
+  description: >-
+    Demonstrates `scafctl refactor rename resolver --include-templates`. The
+    resolver `environment` is referenced both in this solution YAML and inside
+    the external template `templates/main.tf` included via `bundle.include`.
+bundle:
+  include:
+    - "templates/*.tf"
+spec:
+  resolvers:
+    # Try: scafctl refactor rename resolver environment env -f examples/refactor/templates/solution.yaml --include-templates --dry-run
+    environment:
+      description: Target deployment environment
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: dev
+
+    appName:
+      description: Application name derived from environment
+      dependsOn:
+        - environment
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: '_.environment == "dev" ? "app-dev" : "app-prod"'
+
+    greeting:
+      description: Deployment banner rendered with environment
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              template:
+                tmpl: "Deploying {{ ._.appName }} to {{ ._.environment }}"
