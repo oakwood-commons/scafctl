@@ -322,15 +322,32 @@ func Discover(sol *solution.Solution, solutionDir string) Discovery {
 					}
 					info, statErr := baseRoot.Stat(rel)
 					if statErr != nil {
-						// os.Root.Stat fails on symlinks that escape the root or
-						// are dangling; distinguish broken vs escaping symlinks.
+						// os.Root.Stat rejects absolute symlink targets even when they
+						// resolve inside solutionDir, as well as escaping or dangling
+						// symlinks. Classify containment on the resolved target.
 						if linfo, lerr := os.Lstat(cleanedMatch); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
-							if _, evalErr := filepath.EvalSymlinks(cleanedMatch); evalErr != nil {
+							normPath, outOfTree, broken := resolvePathContainment(cleanedMatch, cleanedBase, canonicalBase)
+							if broken {
 								disc.Incomplete = true
 								disc.Reasons = append(disc.Reasons, fmt.Sprintf("skipped broken symlink %s", cleanedMatch))
-							} else {
-								recordOutOfTree(cleanedMatch)
+								continue
 							}
+							if outOfTree {
+								recordOutOfTree(cleanedMatch)
+								continue
+							}
+							targetInfo, targetErr := os.Stat(normPath)
+							if targetErr != nil || targetInfo.IsDir() {
+								continue
+							}
+							if rawExcluded[cleanedMatch] || rawExcluded[normPath] || rawExcluded[canonicalPath(normPath)] {
+								continue
+							}
+							addFile(DiscoveredFile{
+								Path:      normPath,
+								Source:    OriginBundleInclude,
+								OutOfTree: false,
+							}, false)
 						}
 						continue
 					}

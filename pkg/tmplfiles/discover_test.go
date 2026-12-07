@@ -734,6 +734,35 @@ func TestDiscover_TransformWorkflowCallAndSymlinks(t *testing.T) {
 	assert.False(t, byPath[wfFile].OutOfTree)
 }
 
+func TestDiscover_BundleIncludeAbsoluteInTreeSymlink(t *testing.T) {
+	t.Parallel()
+
+	solDir := t.TempDir()
+	commonDir := filepath.Join(solDir, "common")
+	tplDir := filepath.Join(solDir, "templates")
+	require.NoError(t, os.MkdirAll(commonDir, 0o750))
+	require.NoError(t, os.MkdirAll(tplDir, 0o750))
+
+	actualPath := filepath.Join(commonDir, "actual.tf")
+	require.NoError(t, os.WriteFile(actualPath, []byte(`env = "{{ ._.environment }}"`), 0o600))
+	linkPath := filepath.Join(tplDir, "link.tf")
+	if err := os.Symlink(actualPath, linkPath); err != nil {
+		t.Skipf("symlink creation not supported: %v", err)
+	}
+
+	sol := &solution.Solution{}
+	sol.Bundle.Include = []string{"templates/*.tf"}
+
+	disc := Discover(sol, solDir)
+	assert.False(t, disc.Incomplete, "in-tree absolute symlink should not mark incomplete; reasons=%v", disc.Reasons)
+	assert.Empty(t, disc.Reasons)
+
+	require.Len(t, disc.Files, 1)
+	assert.Equal(t, actualPath, disc.Files[0].Path)
+	assert.False(t, disc.Files[0].OutOfTree)
+	assert.Equal(t, OriginBundleInclude, disc.Files[0].Source)
+}
+
 func countSubstr(s, sub string) int {
 	n := 0
 	for i := 0; i+len(sub) <= len(s); i++ {

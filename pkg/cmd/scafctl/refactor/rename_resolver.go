@@ -269,14 +269,14 @@ func runRename(ctx context.Context, opts *renameOptions, kind refindex.SymbolKin
 		return nil
 	}
 
-	targets := make([]fileWriteTarget, 0, len(result.Files))
+	targets := make([]fs.FileWriteTarget, 0, len(result.Files))
 	for _, fe := range result.Files {
-		targets = append(targets, fileWriteTarget{
-			path: fe.Path,
-			data: rewritten[fe.Path],
+		targets = append(targets, fs.FileWriteTarget{
+			Path: fe.Path,
+			Data: rewritten[fe.Path],
 		})
 	}
-	if err := writeFilesChecked(targets, fs.WriteFileAtomic); err != nil {
+	if err := fs.WriteFilesChecked(targets, fs.WriteFileAtomic); err != nil {
 		return fail(w, exitcode.GeneralError, err)
 	}
 
@@ -298,81 +298,6 @@ func runRename(ctx context.Context, opts *renameOptions, kind refindex.SymbolKin
 				w.Sublinef("%s (%d occurrence(s))", fe.Path, len(fe.Edits))
 			}
 		}
-	}
-	return nil
-}
-
-type fileWriteTarget struct {
-	path string
-	data []byte
-	mode os.FileMode
-}
-
-// preflightWriteTargets verifies every target exists as a writable regular file
-// and that each target's parent directory accepts temp file creation before any
-// file is modified on disk.
-func preflightWriteTargets(targets []fileWriteTarget) error {
-	checkedDirs := make(map[string]bool, len(targets))
-	for i := range targets {
-		p := targets[i].path
-		fi, err := os.Stat(p)
-		if err != nil {
-			return fmt.Errorf("preflight check failed for %s: %w (no files were modified)", p, err)
-		}
-		if !fi.Mode().IsRegular() {
-			return fmt.Errorf("preflight check failed for %s: target is not a regular file (no files were modified)", p)
-		}
-		targets[i].mode = fi.Mode().Perm()
-
-		dir := filepath.Dir(p)
-		base := filepath.Base(p)
-		dirRoot, rootErr := os.OpenRoot(dir)
-		if rootErr != nil {
-			return fmt.Errorf("preflight check failed for %s: %w (no files were modified)", p, rootErr)
-		}
-		f, openErr := dirRoot.OpenFile(base, os.O_WRONLY, 0)
-		_ = dirRoot.Close()
-		if openErr != nil {
-			return fmt.Errorf("preflight check failed for %s: %w (no files were modified)", p, openErr)
-		}
-		_ = f.Close()
-
-		if !checkedDirs[dir] {
-			probe, probeErr := os.CreateTemp(dir, "."+base+".preflight-*")
-			if probeErr != nil {
-				return fmt.Errorf("preflight check failed for directory %s: %w (no files were modified)", dir, probeErr)
-			}
-			probeName := probe.Name()
-			_ = probe.Close()
-			_ = os.Remove(probeName)
-			checkedDirs[dir] = true
-		}
-	}
-	return nil
-}
-
-// writeFilesChecked runs pre-flight writability checks across all targets, then
-// writes each target via writeFn. On a post-preflight failure, it stops and
-// returns an exact written/unwritten report.
-func writeFilesChecked(targets []fileWriteTarget, writeFn func(path string, data []byte, mode os.FileMode) error) error {
-	if err := preflightWriteTargets(targets); err != nil {
-		return err
-	}
-	written := make([]string, 0, len(targets))
-	for i, t := range targets {
-		if err := writeFn(t.path, t.data, t.mode); err != nil {
-			unwritten := make([]string, 0, len(targets)-i)
-			for _, rem := range targets[i:] {
-				unwritten = append(unwritten, rem.path)
-			}
-			if len(written) == 0 {
-				return fmt.Errorf("failed to write %s: %w (written: none; unwritten: %s)",
-					t.path, err, strings.Join(unwritten, ", "))
-			}
-			return fmt.Errorf("partial multi-file write failure on %s: %w (written (%d): %s; unwritten (%d): %s)",
-				t.path, err, len(written), strings.Join(written, ", "), len(unwritten), strings.Join(unwritten, ", "))
-		}
-		written = append(written, t.path)
 	}
 	return nil
 }
