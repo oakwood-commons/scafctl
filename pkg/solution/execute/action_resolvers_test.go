@@ -1112,3 +1112,91 @@ func BenchmarkResolversForWorkflow(b *testing.B) {
 		_ = ResolversForWorkflow(sol, wf, nil, nil)
 	}
 }
+
+func TestWorkflowResolverRefs_IncludesWorkflowOutputs(t *testing.T) {
+	t.Parallel()
+
+	sol := &solution.Solution{
+		Spec: solution.Spec{
+			Resolvers: map[string]*resolver.Resolver{
+				"usedByAction": testStaticResolver("usedByAction", nil),
+				"onlyInRslvr":  testStaticResolver("onlyInRslvr", nil),
+				"onlyInExpr":   testStaticResolver("onlyInExpr", nil),
+				"onlyInTmpl":   testStaticResolver("onlyInTmpl", nil),
+				"unused":       testStaticResolver("unused", nil),
+			},
+			Workflow: &action.Workflow{
+				Actions: map[string]*action.Action{
+					"deploy": {
+						Name:     "deploy",
+						Provider: "message",
+						Inputs:   map[string]*spec.ValueRef{"message": {Resolver: testStrPtr("usedByAction")}},
+					},
+				},
+				Outputs: map[string]*action.WorkflowOutput{
+					"r": {Value: &spec.ValueRef{Resolver: testStrPtr("onlyInRslvr")}},
+					"e": {Value: &spec.ValueRef{Expr: testExprPtr("_.onlyInExpr + '-ok'")}},
+					"t": {Value: &spec.ValueRef{Tmpl: testTmplPtr("https://{{ .onlyInTmpl }}/app")}},
+				},
+			},
+		},
+	}
+
+	got := WorkflowResolverRefs(sol, sol.Spec.Workflow, nil, nil)
+	assert.ElementsMatch(t, []string{"usedByAction", "onlyInRslvr", "onlyInExpr", "onlyInTmpl"}, got)
+	assert.NotContains(t, got, "unused")
+
+	resolved := ResolversForWorkflow(sol, sol.Spec.Workflow, nil, nil)
+	names := make([]string, 0, len(resolved))
+	for _, r := range resolved {
+		names = append(names, r.Name)
+	}
+	assert.ElementsMatch(t, []string{"usedByAction", "onlyInRslvr", "onlyInExpr", "onlyInTmpl"}, names)
+}
+
+func TestWorkflowResolverRefs_SkipsOutputsReferencingPrunedActions(t *testing.T) {
+	t.Parallel()
+
+	sol := &solution.Solution{
+		Spec: solution.Spec{
+			Resolvers: map[string]*resolver.Resolver{
+				"keepRes":   testStaticResolver("keepRes", nil),
+				"prunedRes": testStaticResolver("prunedRes", nil),
+				"optAlias":  testStaticResolver("optAlias", nil),
+			},
+			Workflow: &action.Workflow{
+				Actions: map[string]*action.Action{
+					"keep": {
+						Name:     "keep",
+						Provider: "message",
+						Inputs:   map[string]*spec.ValueRef{"message": {Resolver: testStrPtr("keepRes")}},
+					},
+					"optional": {
+						Name:     "optional",
+						Alias:    "optAlias",
+						Explicit: true,
+						Provider: "message",
+						Inputs:   map[string]*spec.ValueRef{"message": {Literal: "opt"}},
+					},
+				},
+				Outputs: map[string]*action.WorkflowOutput{
+					"kept": {
+						Value: &spec.ValueRef{Expr: testExprPtr("__actions.keep.results.message")},
+					},
+					"prunedByName": {
+						Value: &spec.ValueRef{Expr: testExprPtr("_.prunedRes + ':' + __actions.optional.results.message")},
+					},
+					"prunedByAlias": {
+						Value: &spec.ValueRef{Tmpl: testTmplPtr("{{ .prunedRes }}-{{ .optAlias.results.message }}")},
+					},
+				},
+			},
+		},
+	}
+
+	filtered, err := action.FilterWorkflowActions(sol.Spec.Workflow, nil)
+	require.NoError(t, err)
+
+	got := WorkflowResolverRefs(sol, filtered, nil, nil)
+	assert.Equal(t, []string{"keepRes"}, got)
+}

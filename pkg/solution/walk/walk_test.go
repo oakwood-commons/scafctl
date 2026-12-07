@@ -528,3 +528,33 @@ func TestWalk_ActionRetryConditions(t *testing.T) {
 		{path: "spec.workflow.finally.verifyCleanup.retry.until", kind: "until"},
 	}, got)
 }
+
+func TestWalk_WorkflowOutputs(t *testing.T) {
+	t.Parallel()
+
+	expr := celexp.Expression("__actions.deploy.results.url")
+	sol := &solution.Solution{
+		Spec: solution.Spec{
+			Workflow: &action.Workflow{
+				Outputs: map[string]*action.WorkflowOutput{
+					"zebra": {Value: &spec.ValueRef{Literal: "z"}},
+					"alpha": {Value: &spec.ValueRef{Expr: &expr}},
+					"empty": nil,
+				},
+			},
+		},
+	}
+
+	var paths []string
+	err := Walk(sol, &Visitor{
+		ValueRef: func(path string, _ *spec.ValueRef) error {
+			paths = append(paths, path)
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"spec.workflow.outputs.alpha.value",
+		"spec.workflow.outputs.zebra.value",
+	}, paths)
+}

@@ -4579,3 +4579,131 @@ spec:
 		}
 	})
 }
+
+func TestAPI_SolutionRunAndInspect_WorkflowOutputs(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{
+		HTTPClient: loopbackHTTPClientConfig(),
+		APIServer: config.APIServerConfig{
+			APIVersion: settings.DefaultAPIVersion,
+		},
+	}
+
+	reg := provider.NewRegistry()
+	require.NoError(t, reg.Register(staticprovider.New()))
+	require.NoError(t, reg.Register(celprovider.NewCelProvider()))
+	require.NoError(t, reg.Register(messageprovider.NewMessageProvider()))
+
+	srv, err := api.NewServer(
+		api.WithServerConfig(cfg),
+		api.WithServerVersion("test-dev"),
+		api.WithServerRegistry(reg),
+		api.WithServerCompositeRegistry(provider.NewCompositeRegistryFromBase(reg)),
+		api.WithServerPluginPool(&mockPluginPool{}),
+	)
+	require.NoError(t, err)
+
+	apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &cfg.APIServer, logr.Discard())
+	require.NoError(t, err)
+	srv.SetAPIRouter(apiRouter)
+	srv.InitAPI()
+	endpoints.RegisterAll(srv.API(), srv.Router(), srv.HandlerCtx())
+
+	ts := httptest.NewServer(srv.Router())
+	defer ts.Close()
+	e := httpexpect.Default(t, ts.URL)
+
+	solURL := serveBuiltinSolutionYAML(t, `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: api-workflow-outputs
+  version: 1.0.0
+  description: Workflow outputs API integration test
+spec:
+  resolvers:
+    host:
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: api.example.test
+    publicShortPin:
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "73"
+  workflow:
+    actions:
+      mint:
+        provider: cel
+        inputs:
+          expression: '{"appId": "app-99", "token": "api-secret-output-token-7788", "pin": "42", "ok": true}'
+      skipped:
+        provider: message
+        when:
+          expr: "false"
+        inputs:
+          message: "never"
+    outputs:
+      url:
+        description: Deployed URL
+        value:
+          tmpl: "https://{{ .host }}/apps/{{ .__actions.mint.results.appId }}"
+      apiToken:
+        description: API token
+        sensitive: true
+        value:
+          expr: "__actions.mint.results.token"
+      shortPin:
+        sensitive: true
+        value:
+          expr: "__actions.mint.results.pin"
+      resolverSecret:
+        sensitive: true
+        value:
+          rslvr: publicShortPin
+      skippedRef:
+        value:
+          expr: "__actions.skipped.results.message"
+`)
+
+	// 1. POST /v1/solutions/inspect exposes workflowOutputs metadata.
+	inspectObj := e.POST("/v1/solutions/inspect").
+		WithJSON(map[string]any{"path": solURL}).
+		Expect().
+		Status(http.StatusOK).
+		JSON().Object()
+	inspectOutputs := inspectObj.Value("workflowOutputs").Array()
+	inspectOutputs.Length().IsEqual(5)
+
+	// 2. POST /v1/solutions/run returns evaluated outputs, masks sensitive long & short outputs,
+	//    and scrubs secrets from actionResult.actions[].results.
+	runResp := e.POST("/v1/solutions/run").
+		WithJSON(map[string]any{"path": solURL, "lockMode": "bestEffort"}).
+		Expect().
+		Status(http.StatusOK)
+	rawBody := runResp.Body().Raw()
+	assert.NotContains(t, rawBody, "api-secret-output-token-7788")
+
+	actResult := runResp.JSON().Object().Value("actionResult").Object()
+	outputs := actResult.Value("outputs").Object()
+	outputs.Value("url").Object().HasValue("value", "https://api.example.test/apps/app-99")
+	outputs.Value("apiToken").Object().HasValue("value", "[REDACTED]")
+	outputs.Value("apiToken").Object().HasValue("sensitive", true)
+	outputs.Value("shortPin").Object().HasValue("value", "[REDACTED]")
+	outputs.Value("shortPin").Object().HasValue("sensitive", true)
+	outputs.Value("skippedRef").Object().Value("value").IsNull()
+	outputs.Value("skippedRef").Object().Value("warning").String().Contains("skipped (skipped)")
+
+	mintRes := actResult.Value("actions").Object().Value("mint").Object().Value("results").Object()
+	mintRes.HasValue("token", "[REDACTED]")
+	mintRes.HasValue("pin", "[REDACTED]")
+	mintRes.HasValue("ok", true)
+
+	// Public resolver supplying a sensitive workflow output must also be scrubbed from resolverData.
+	resData := runResp.JSON().Object().Value("resolverData").Object()
+	resData.HasValue("host", "api.example.test")
+	resData.HasValue("publicShortPin", "[REDACTED]")
+}

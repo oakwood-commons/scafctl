@@ -26,6 +26,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
+	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -226,11 +227,12 @@ func TestBuildRunResult(t *testing.T) {
 		},
 	}
 
-	result := buildRunResult(sol, map[string]any{"key": "val"}, actionResult, true)
+	result := buildRunResult(sol, map[string]any{"key": "val"}, actionResult, true, nil)
 	assert.Equal(t, "succeeded", result["status"])
 	assert.Equal(t, "test-sol", result["solution"])
 	assert.NotNil(t, result["duration"])
 	assert.NotNil(t, result["resolverData"])
+	assert.NotContains(t, result, "outputs")
 
 	actions := result["actions"].([]map[string]any)
 	assert.Len(t, actions, 1)
@@ -238,6 +240,84 @@ func TestBuildRunResult(t *testing.T) {
 	assert.Equal(t, "file", actions[0]["provider"])
 	assert.Equal(t, "1.0.0", actions[0]["providerVersion"])
 	assert.Equal(t, "builtin", actions[0]["providerSource"])
+}
+
+func TestBuildRunResult_WorkflowOutputsAndMasking(t *testing.T) {
+	t.Parallel()
+
+	sol := &solution.Solution{}
+	sol.Metadata.Name = "outputs-sol"
+
+	now := time.Now()
+	tracker := redact.NewTracker()
+	tracker.Track("leaked-secret-value")
+
+	actionResult := &action.ExecutionResult{
+		FinalStatus: action.ExecutionSucceeded,
+		StartTime:   now,
+		EndTime:     now.Add(10 * time.Millisecond),
+		Actions: map[string]*action.ActionResult{
+			"mint": {
+				Status:  action.StatusSucceeded,
+				Results: map[string]any{"secret": "leaked-secret-value", "pin": "ab", "code": 42, "ok": true},
+				Error:   "failed with leaked-secret-value",
+			},
+		},
+		Outputs: map[string]action.OutputResult{
+			"url": {
+				Value: "https://example.com",
+			},
+			"shortSecret": {
+				Value:     "ab",
+				Sensitive: true,
+			},
+			"numericSecret": {
+				Value:     42,
+				Sensitive: true,
+			},
+			"scrubbedPlain": {
+				Value: "contains leaked-secret-value here",
+			},
+			"skippedRef": {
+				Value:   nil,
+				Warning: `output "skippedRef" set to null because referenced action(s) did not succeed: opt (skipped)`,
+			},
+		},
+	}
+
+	result := buildRunResult(sol, map[string]any{
+		"public":       "ok",
+		"shortFromRes": "ab",
+		"numFromRes":   42,
+	}, actionResult, true, tracker)
+	outputs, ok := result["outputs"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "https://example.com", outputs["url"])
+	assert.Equal(t, redact.RedactedPlaceholder, outputs["shortSecret"])
+	assert.Equal(t, redact.RedactedPlaceholder, outputs["numericSecret"])
+	assert.Equal(t, "contains "+redact.RedactedPlaceholder+" here", outputs["scrubbedPlain"])
+	assert.Nil(t, outputs["skippedRef"])
+
+	resData, ok := result["resolverData"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "ok", resData["public"])
+	assert.Equal(t, redact.RedactedPlaceholder, resData["shortFromRes"])
+	assert.Equal(t, redact.RedactedPlaceholder, resData["numFromRes"])
+
+	actions, ok := result["actions"].([]map[string]any)
+	require.True(t, ok)
+	require.Len(t, actions, 1)
+	actRes := actions[0]["results"].(map[string]any)
+	assert.Equal(t, redact.RedactedPlaceholder, actRes["secret"])
+	assert.Equal(t, redact.RedactedPlaceholder, actRes["pin"])
+	assert.Equal(t, redact.RedactedPlaceholder, actRes["code"])
+	assert.Equal(t, true, actRes["ok"])
+	assert.NotContains(t, actions[0]["error"], "leaked-secret-value")
+
+	warnings, ok := result["outputWarnings"].([]string)
+	require.True(t, ok)
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0], "skippedRef")
 }
 
 func TestHandleRunSolution_ShowExecutionProvenance(t *testing.T) {

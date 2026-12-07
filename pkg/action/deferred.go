@@ -10,6 +10,7 @@ import (
 
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 )
 
@@ -220,11 +221,16 @@ func evaluateValueRefWithActionVars(
 
 	if vr.Tmpl != nil {
 		templateData := mergeTemplateActionData(ctx, resolverData, additionalVars, iterCtx)
-		result, err := gotmpl.Execute(ctx, gotmpl.TemplateOptions{
+		opts := gotmpl.TemplateOptions{
 			Content:    string(*vr.Tmpl),
 			Data:       templateData,
 			MissingKey: gotmpl.MissingKeyError,
-		})
+		}
+		if binder, ok := provider.TemplateFuncBinderFromContext(ctx); ok && binder != nil {
+			opts.Funcs = binder.Bind(ctx)
+			opts.FuncsFingerprint = binder.Fingerprint()
+		}
+		result, err := gotmpl.Execute(ctx, opts)
 		if err != nil {
 			return nil, fmt.Errorf("failed to execute deferred template: %w", err)
 		}
@@ -306,8 +312,8 @@ func Materialize(ctx context.Context, v *spec.ValueRef, resolverData map[string]
 		return nil, nil
 	}
 
-	// Defer if the value references __actions, dynamic root lookups, or contains scrt:/tkn: credentials.
-	if v.ReferencesVariable(celexp.VarActions) || v.ReferencesVariable("__dynamic_root") || v.ContainsCredentialRef() {
+	// Defer if the value references __actions, dynamic root/action lookups, or contains scrt:/tkn: credentials.
+	if v.ReferencesVariable(celexp.VarActions) || v.ReferencesVariable("__dynamic_root") || v.ReferencesVariable("__dynamic_actions") || v.ContainsCredentialRef() {
 		return materializeDeferredWithIter(v, nil)
 	}
 

@@ -1580,7 +1580,58 @@ func (o *SolutionOptions) writeActionOutputDefault(ctx context.Context, result *
 		}
 	}
 
+	if len(result.Outputs) > 0 {
+		o.writeWorkflowOutputsDefault(ctx, w, dialect, result.Outputs)
+	}
+
 	return nil
+}
+
+// writeWorkflowOutputsDefault emits any workflow output warnings to stderr and
+// prints a Terraform-style Outputs section to stdout, masking sensitive outputs.
+func (o *SolutionOptions) writeWorkflowOutputsDefault(
+	ctx context.Context,
+	w *writer.Writer,
+	dialect output.CIDialect,
+	outputs map[string]action.OutputResult,
+) {
+	outNames := slices.Sorted(maps.Keys(outputs))
+	for _, name := range outNames {
+		out := outputs[name]
+		if out.Warning != "" {
+			w.Warning(dialect.SanitizeMultiline(o.redactDisplayString(ctx, out.Warning)))
+		}
+	}
+
+	w.Plainln("Outputs:")
+	for _, name := range outNames {
+		out := outputs[name]
+		safeName := dialect.SanitizeInline(name)
+		var displayVal string
+		switch {
+		case out.Sensitive && out.Value != nil:
+			displayVal = "<sensitive>"
+		case out.Value == nil:
+			displayVal = "null"
+		default:
+			displayVal = dialect.SanitizeMultiline(o.formatWorkflowOutputValue(ctx, out.Value))
+		}
+		w.Plainlnf("  %s = %s", safeName, displayVal)
+	}
+}
+
+func (o *SolutionOptions) formatWorkflowOutputValue(ctx context.Context, v any) string {
+	switch typed := v.(type) {
+	case string:
+		return o.redactDisplayString(ctx, typed)
+	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return o.redactDisplayString(ctx, fmt.Sprintf("%v", typed))
+	default:
+		if b, err := json.Marshal(typed); err == nil {
+			return o.redactDisplayString(ctx, string(b))
+		}
+		return o.redactDisplayString(ctx, fmt.Sprintf("%v", typed))
+	}
 }
 
 // writeVerboseActionStatus writes a single action status line to stderr.
@@ -1660,10 +1711,30 @@ func (o *SolutionOptions) buildStructuredActionOutput(ctx context.Context, resul
 	}
 	if o.isFunctionalTestReplay(ctx) && !o.ShowSensitive {
 		if redacted, ok := o.redactTreeDisplayData(ctx, outputData).(map[string]any); ok {
-			return redacted
+			outputData = redacted
+		}
+	} else {
+		outputData = o.redactCredentialData(ctx, outputData)
+	}
+	if sensVals := collectSensitiveOutputValues(result); len(sensVals) > 0 {
+		if redacted, ok := execute.RedactDisplayValue(outputData, sensVals, redact.FromContext(ctx)).(map[string]any); ok {
+			outputData = redacted
 		}
 	}
-	return o.redactCredentialData(ctx, outputData)
+	return outputData
+}
+
+func collectSensitiveOutputValues(result *action.ExecutionResult) []any {
+	if result == nil || len(result.Outputs) == 0 {
+		return nil
+	}
+	var vals []any
+	for _, out := range result.Outputs {
+		if out.Sensitive && out.Value != nil {
+			vals = append(vals, out.Value)
+		}
+	}
+	return vals
 }
 
 // writeActionOutputStructured writes action results as JSON or YAML (the full execution envelope).

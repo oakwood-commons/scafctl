@@ -1354,11 +1354,17 @@ func lintWorkflow(sol *solution.Solution, result *Result, registry providerLooku
 		lintValueRefMap(workflow.Env, "workflow.env", result, declaredFuncs)
 	}
 
+	if len(workflow.Outputs) > 0 {
+		lintWorkflowOutputs(workflow.Outputs, result, declaredFuncs)
+	}
+
 	if len(workflow.Actions) == 0 && len(workflow.Finally) == 0 {
-		result.addFinding(SeverityWarning, "structure", "workflow",
-			"workflow defined but contains no actions",
-			"Add actions or remove the empty workflow section",
-			"empty-workflow")
+		if len(workflow.Outputs) == 0 {
+			result.addFinding(SeverityWarning, "structure", "workflow",
+				"workflow defined but contains no actions",
+				"Add actions or remove the empty workflow section",
+				"empty-workflow")
+		}
 		validateWorkflowStructure(workflow, registry, result)
 		return
 	}
@@ -1785,6 +1791,23 @@ func lintNilInputs(inputs map[string]*spec.ValueRef, location string, result *Re
 	}
 }
 
+func lintWorkflowOutputs(outputs map[string]*action.WorkflowOutput, result *Result, declaredFuncs []string) {
+	names := make([]string, 0, len(outputs))
+	for name := range outputs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	for _, name := range names {
+		out := outputs[name]
+		if out == nil || out.Value == nil {
+			continue
+		}
+		loc := fmt.Sprintf("workflow.outputs.%s.value", name)
+		lintSingleValueRef(out.Value, loc, result, declaredFuncs)
+	}
+}
+
 func lintExpressions(inputs map[string]*spec.ValueRef, location string, result *Result, declaredFuncs []string) {
 	lintValueRefMap(inputs, location+".inputs", result, declaredFuncs)
 }
@@ -1796,32 +1819,75 @@ func lintValueRefMap(inputs map[string]*spec.ValueRef, mapLocation string, resul
 		}
 
 		inputLoc := fmt.Sprintf("%s.%s", mapLocation, key)
+		lintSingleValueRef(val, inputLoc, result, declaredFuncs)
+	}
+}
 
-		if val.Expr != nil && string(*val.Expr) != "" {
-			ast, err := parseCELForLint(string(*val.Expr))
-			if err != nil {
-				result.addFinding(SeverityError, "expression", inputLoc,
-					fmt.Sprintf("invalid CEL expression: %v", err),
-					"Fix the expression syntax",
-					"invalid-expression")
-			} else {
-				lintOrValueOnConcrete(ast, inputLoc, result)
-			}
+func lintSingleValueRef(val *spec.ValueRef, inputLoc string, result *Result, declaredFuncs []string) {
+	lintSingleValueRefDepth(val, inputLoc, result, declaredFuncs, 0)
+}
+
+func lintSingleValueRefDepth(val *spec.ValueRef, inputLoc string, result *Result, declaredFuncs []string, depth int) {
+	if val == nil || depth > 32 {
+		return
+	}
+
+	if val.Expr != nil && string(*val.Expr) != "" {
+		ast, err := parseCELForLint(string(*val.Expr))
+		if err != nil {
+			result.addFinding(SeverityError, "expression", inputLoc,
+				fmt.Sprintf("invalid CEL expression: %v", err),
+				"Fix the expression syntax",
+				"invalid-expression")
+		} else {
+			lintOrValueOnConcrete(ast, inputLoc, result)
+		}
+	}
+
+	if val.Tmpl != nil && string(*val.Tmpl) != "" {
+		tmplStr := string(*val.Tmpl)
+		if err := validateTemplateSyntax(tmplStr, declaredFuncs); err != nil {
+			result.addFinding(SeverityError, "template", inputLoc,
+				fmt.Sprintf("invalid Go template: %v", err),
+				"Fix the template syntax",
+				"invalid-template")
 		}
 
-		if val.Tmpl != nil && string(*val.Tmpl) != "" {
-			tmplStr := string(*val.Tmpl)
-			if err := validateTemplateSyntax(tmplStr, declaredFuncs); err != nil {
-				result.addFinding(SeverityError, "template", inputLoc,
-					fmt.Sprintf("invalid Go template: %v", err),
-					"Fix the template syntax",
-					"invalid-template")
-			}
+		// Check for _.resolverName pattern in Go templates — now valid at
+		// runtime, but worth an informational note since direct access is
+		// shorter and the alias only exists for CEL/template parity.
+		lintTemplateUnderscorePrefix(tmplStr, inputLoc, result)
+	}
 
-			// Check for _.resolverName pattern in Go templates — now valid at
-			// runtime, but worth an informational note since direct access is
-			// shorter and the alias only exists for CEL/template parity.
-			lintTemplateUnderscorePrefix(tmplStr, inputLoc, result)
+	if val.Literal != nil {
+		lintNestedValueRefs(val.Literal, inputLoc, result, declaredFuncs, depth+1)
+	}
+}
+
+func lintNestedValueRefs(node any, loc string, result *Result, declaredFuncs []string, depth int) {
+	if node == nil || depth > 32 {
+		return
+	}
+	switch typed := node.(type) {
+	case map[string]any:
+		if spec.IsValueRefMap(typed) {
+			nested, err := spec.ParseNestedValueRef(typed)
+			if err == nil && nested != nil {
+				lintSingleValueRefDepth(nested, loc, result, declaredFuncs, depth+1)
+			}
+			return
+		}
+		keys := make([]string, 0, len(typed))
+		for k := range typed {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			lintNestedValueRefs(typed[k], fmt.Sprintf("%s.%s", loc, k), result, declaredFuncs, depth+1)
+		}
+	case []any:
+		for i, elem := range typed {
+			lintNestedValueRefs(elem, fmt.Sprintf("%s[%d]", loc, i), result, declaredFuncs, depth+1)
 		}
 	}
 }

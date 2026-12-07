@@ -22,6 +22,7 @@ type WorkflowResult struct {
 type Envelope struct {
 	Resolvers map[string]any  `json:"resolvers" yaml:"resolvers" doc:"Resolver values from the sub-solution"`
 	Workflow  *WorkflowResult `json:"workflow,omitempty" yaml:"workflow,omitempty" doc:"Aggregate workflow status (action capability only)"`
+	Outputs   map[string]any  `json:"outputs,omitempty" yaml:"outputs,omitempty" doc:"Evaluated workflow outputs from the sub-solution (action capability only)"`
 	Status    string          `json:"status" yaml:"status" doc:"Overall status: success or failed"`
 	Errors    []ResolverError `json:"errors" yaml:"errors" doc:"Resolver errors encountered during execution"`
 	Success   *bool           `json:"success,omitempty" yaml:"success,omitempty" doc:"Whether the solution succeeded (action capability only)"`
@@ -52,8 +53,9 @@ func BuildFromEnvelope(resolverData map[string]any, errors []ResolverError) *Env
 }
 
 // BuildActionEnvelope constructs the output envelope for the `action` capability.
-// It includes resolver values, workflow aggregate status, and a success boolean.
-func BuildActionEnvelope(resolverData map[string]any, workflowResult *WorkflowResult, errors []ResolverError) *Envelope {
+// It includes resolver values, workflow aggregate status, evaluated workflow outputs,
+// and a success boolean.
+func BuildActionEnvelope(resolverData map[string]any, workflowResult *WorkflowResult, outputs map[string]any, errors []ResolverError) *Envelope {
 	status := "success"
 	if len(errors) > 0 {
 		status = "failed"
@@ -69,6 +71,10 @@ func BuildActionEnvelope(resolverData map[string]any, workflowResult *WorkflowRe
 		resolverData = map[string]any{}
 	}
 
+	if outputs == nil {
+		outputs = map[string]any{}
+	}
+
 	if errors == nil {
 		errors = []ResolverError{}
 	}
@@ -76,6 +82,7 @@ func BuildActionEnvelope(resolverData map[string]any, workflowResult *WorkflowRe
 	return &Envelope{
 		Resolvers: resolverData,
 		Workflow:  workflowResult,
+		Outputs:   outputs,
 		Status:    status,
 		Errors:    errors,
 		Success:   &success,
@@ -83,7 +90,7 @@ func BuildActionEnvelope(resolverData map[string]any, workflowResult *WorkflowRe
 }
 
 // BuildDryRunEnvelope constructs a mock envelope for dry-run mode.
-// When isAction is true, it includes workflow and success fields.
+// When isAction is true, it includes workflow, outputs, and success fields.
 func BuildDryRunEnvelope(isAction bool) *Envelope {
 	dryRun := true
 
@@ -101,6 +108,7 @@ func BuildDryRunEnvelope(isAction bool) *Envelope {
 			FailedActions:  []string{},
 			SkippedActions: []string{},
 		}
+		envelope.Outputs = map[string]any{}
 		envelope.Success = &success
 	}
 
@@ -122,6 +130,10 @@ func (e *Envelope) ToMap() map[string]any {
 			"failedActions":  e.Workflow.FailedActions,
 			"skippedActions": e.Workflow.SkippedActions,
 		}
+	}
+
+	if e.Outputs != nil {
+		result["outputs"] = e.Outputs
 	}
 
 	if e.Success != nil {

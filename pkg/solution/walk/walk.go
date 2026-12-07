@@ -296,7 +296,30 @@ func walkWorkflow(sol *solution.Solution, v *Visitor) error {
 		return err
 	}
 
-	return walkActions(v, "spec.workflow.finally", "finally", w.Finally)
+	if err := walkActions(v, "spec.workflow.finally", "finally", w.Finally); err != nil {
+		return err
+	}
+
+	return walkWorkflowOutputs(v, "spec.workflow.outputs", w.Outputs)
+}
+
+func walkWorkflowOutputs(v *Visitor, basePath string, outputs map[string]*action.WorkflowOutput) error {
+	if len(outputs) == 0 {
+		return nil
+	}
+
+	names := sortedKeys(outputs)
+	for _, name := range names {
+		out := outputs[name]
+		if out == nil || out.Value == nil {
+			continue
+		}
+		if err := visitValueRef(v, basePath+"."+name+".value", out.Value); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func walkActions(v *Visitor, basePath, section string, actions map[string]*action.Action) error {

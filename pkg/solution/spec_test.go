@@ -12,6 +12,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/ptrs"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1049,6 +1050,22 @@ func TestSpec_ReferencedAuthHandlerNames(t *testing.T) {
 				},
 			},
 			want: []string{"azure-devops"},
+		},
+		{
+			name: "token ref inside workflow.outputs",
+			spec: &Spec{
+				Workflow: &action.Workflow{
+					Outputs: map[string]*action.WorkflowOutput{
+						"tok": {
+							Sensitive: true,
+							Value: &spec.ValueRef{
+								Token: &spec.TokenRef{Handler: "github"},
+							},
+						},
+					},
+				},
+			},
+			want: []string{"github"},
 		},
 	}
 

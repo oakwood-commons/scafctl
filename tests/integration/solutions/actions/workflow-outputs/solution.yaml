@@ -1,0 +1,115 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: test-action-workflow-outputs
+  version: 1.0.0
+  description: |
+    Integration tests for spec.workflow.outputs: parent/child output passing
+    (including sensitive outputs), standalone outputs, and skipped-action safety.
+
+spec:
+  resolvers:
+    appName:
+      description: Application name to pass to child workflow
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "billing"
+
+    runOptional:
+      description: Controls optional action execution
+      type: bool
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: false
+
+  workflow:
+    actions:
+      provision:
+        description: Invoke reusable child workflow
+        provider: solution
+        inputs:
+          source: "./child.yaml"
+          inputs:
+            appName:
+              rslvr: appName
+
+      verify:
+        description: Consume both regular and sensitive outputs from child workflow in memory
+        provider: cel
+        dependsOn: [provision]
+        inputs:
+          expression: |
+            {
+              "url": url,
+              "tokenMatches": token == ("child-secret-token-" + _.appName)
+            }
+          variables:
+            expr: '{"url": __actions.provision.results.outputs.url, "token": __actions.provision.results.outputs.apiToken}'
+
+      optionalStep:
+        description: Conditionally skipped action
+        provider: message
+        when:
+          expr: "_.runOptional"
+        inputs:
+          message: "optional ran"
+
+    outputs:
+      deployedUrl:
+        description: Deployed URL from child workflow
+        value:
+          expr: "__actions.verify.results.url"
+      tokenVerified:
+        description: Confirms parent action received the real sensitive child output
+        value:
+          expr: "__actions.verify.results.tokenMatches"
+      forwardedSecret:
+        description: Forwarded sensitive output
+        sensitive: true
+        value:
+          expr: "__actions.provision.results.outputs.apiToken"
+      skippedOutput:
+        description: Output referencing a skipped action evaluates to null with warning
+        value:
+          expr: "__actions.optionalStep.results.message"
+
+  testing:
+    config:
+      skipBuiltins: [resolve-defaults]
+
+    cases:
+      parent-child-outputs-json:
+        description: Parent consumes regular and sensitive child outputs while JSON output masks sensitive values and nulls skipped refs
+        command: [run, solution]
+        args: ["-o", "json"]
+        tags: [action, workflow-outputs, smoke]
+        files: ["child.yaml"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.status == "succeeded"
+          - expression: __output.outputs.deployedUrl == "https://billing.example.test"
+          - expression: __output.outputs.tokenVerified == true
+          - expression: __output.outputs.forwardedSecret == "[REDACTED]"
+          - expression: __output.outputs.skippedOutput == null
+          - expression: __output.actions.provision.results.outputs.apiToken == "[REDACTED]"
+          - expression: '!__stdout.contains("child-secret-token-billing")'
+
+      parent-child-outputs-human:
+        description: Human output prints Terraform-style Outputs section with <sensitive> masking and stderr warning for skipped ref
+        command: [run, solution]
+        tags: [action, workflow-outputs]
+        files: ["child.yaml"]
+        assertions:
+          - expression: __exitCode == 0
+          - contains: "Outputs:"
+          - contains: "deployedUrl = https://billing.example.test"
+          - contains: "forwardedSecret = <sensitive>"
+          - contains: "skippedOutput = null"
+          - notContains: "child-secret-token-billing"
+          - expression: '__stderr.contains("skippedOutput")'

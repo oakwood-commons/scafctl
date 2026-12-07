@@ -419,9 +419,10 @@ type Result struct {
 
 	RunCommand string `json:"runCommand,omitempty" yaml:"runCommand,omitempty"`
 
-	Resolvers []inspect.ResolverInfo `json:"resolvers,omitempty" yaml:"resolvers,omitempty"`
-	Actions   []inspect.ActionInfo   `json:"actions,omitempty" yaml:"actions,omitempty"`
-	Finally   []inspect.ActionInfo   `json:"finally,omitempty" yaml:"finally,omitempty"`
+	Resolvers       []inspect.ResolverInfo       `json:"resolvers,omitempty" yaml:"resolvers,omitempty"`
+	Actions         []inspect.ActionInfo         `json:"actions,omitempty" yaml:"actions,omitempty"`
+	Finally         []inspect.ActionInfo         `json:"finally,omitempty" yaml:"finally,omitempty"`
+	WorkflowOutputs []inspect.WorkflowOutputInfo `json:"workflowOutputs,omitempty" yaml:"workflowOutputs,omitempty"`
 
 	Parameters []inspect.ParamInfo `json:"parameters,omitempty" yaml:"parameters,omitempty"`
 
@@ -448,6 +449,7 @@ func buildInspectResult(exp *inspect.SolutionExplanation, sol *solution.Solution
 		Resolvers:        exp.Resolvers,
 		Actions:          exp.Actions,
 		Finally:          exp.Finally,
+		WorkflowOutputs:  exp.WorkflowOutputs,
 		State:            exp.State,
 		Tags:             exp.Tags,
 		Links:            exp.Links,

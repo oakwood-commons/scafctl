@@ -132,14 +132,29 @@ func maskForEachItemBySpec(inVR *spec.ValueRef, index int, item any, sensitiveRe
 	return masked
 }
 
+// childSecretMask holds per-action sensitive child workflow output keys and
+// alias mappings so downstream parent inputs and workflow outputs referencing
+// sensitive child outputs are structurally masked regardless of value length or
+// Go type.
+type childSecretMask struct {
+	keysByAction map[string][]string
+	aliasMap     map[string]string
+}
+
+func (m *childSecretMask) active() bool {
+	return m != nil && len(m.keysByAction) > 0
+}
+
 // maskResolvedActionInputs builds a copy of resolvedInputs suitable for
 // ActionResult.Inputs (and __actions.<name>.inputs) by structurally masking
-// inputs derived from scrt:, tkn:, or sensitive/credential-backed resolvers
-// before applying tracker.RedactMap. It also returns the set of top-level
-// property names carrying secret material so provider coercion errors are masked.
+// inputs derived from scrt:, tkn:, sensitive/credential-backed resolvers, or
+// sensitive child workflow outputs before applying tracker.RedactMap. It also
+// returns the set of top-level property names carrying secret material so
+// provider coercion errors are masked.
 func (e *Executor) maskResolvedActionInputs(
 	action *ExpandedAction,
 	resolvedInputs map[string]any,
+	aliasMap map[string]string,
 	tracker *redact.Tracker,
 ) (map[string]any, map[string]bool) {
 	if resolvedInputs == nil {
@@ -147,6 +162,15 @@ func (e *Executor) maskResolvedActionInputs(
 	}
 
 	effectiveSensitive, _ := effectiveSensitiveVarsForAction(action, e.sensitiveResolvers)
+	var childMask *childSecretMask
+	if e.actionContext != nil {
+		if sensKeys := e.actionContext.GetSensitiveOutputKeys(); len(sensKeys) > 0 {
+			childMask = &childSecretMask{
+				keysByAction: sensKeys,
+				aliasMap:     aliasMap,
+			}
+		}
+	}
 	masked := make(map[string]any, len(resolvedInputs))
 	secretProps := make(map[string]bool)
 
@@ -154,7 +178,7 @@ func (e *Executor) maskResolvedActionInputs(
 		def := e.calls[action.Call]
 		taintedArgs := make(map[string]bool)
 		for argName, argVR := range action.Args {
-			if valueRefIsSecret(argVR, effectiveSensitive, nil) {
+			if valueRefIsSecretWithChildOutputs(argVR, effectiveSensitive, nil, childMask) {
 				taintedArgs[argName] = true
 			}
 		}
@@ -164,7 +188,7 @@ func (e *Executor) maskResolvedActionInputs(
 					continue
 				}
 				defVR := spec.ValueRef{Literal: paramDef.Default}
-				if valueRefIsSecret(&defVR, effectiveSensitive, nil) {
+				if valueRefIsSecretWithChildOutputs(&defVR, effectiveSensitive, nil, childMask) {
 					taintedArgs[argName] = true
 				}
 			}
@@ -177,17 +201,17 @@ func (e *Executor) maskResolvedActionInputs(
 			if action.Action != nil && action.Inputs != nil {
 				actVR = action.Inputs[k]
 			}
-			mVal, isSec := maskValueByRef(defVR, val, effectiveSensitive, taintedArgs, 0)
+			mVal, isSec := maskValueByRefWithChild(defVR, val, effectiveSensitive, taintedArgs, childMask, 0)
 			if actVR != nil {
 				var actSec bool
-				mVal, actSec = maskValueByRef(actVR, mVal, effectiveSensitive, nil, 0)
+				mVal, actSec = maskValueByRefWithChild(actVR, mVal, effectiveSensitive, nil, childMask, 0)
 				if actSec {
 					isSec = true
 				}
 			}
 			if k == "env" && len(action.WorkflowEnv) > 0 {
 				var wfSec bool
-				mVal, wfSec = maskInheritedWorkflowEnv(action.WorkflowEnv, []*spec.ValueRef{defVR, actVR}, mVal, effectiveSensitive, nil)
+				mVal, wfSec = maskInheritedWorkflowEnvWithChild(action.WorkflowEnv, []*spec.ValueRef{defVR, actVR}, mVal, effectiveSensitive, nil, childMask)
 				if wfSec {
 					isSec = true
 				}
@@ -203,10 +227,10 @@ func (e *Executor) maskResolvedActionInputs(
 			if action != nil && action.Action != nil && action.Inputs != nil {
 				vr = action.Inputs[k]
 			}
-			mVal, isSec := maskValueByRef(vr, val, effectiveSensitive, nil, 0)
+			mVal, isSec := maskValueByRefWithChild(vr, val, effectiveSensitive, nil, childMask, 0)
 			if k == "env" && action != nil && len(action.WorkflowEnv) > 0 {
 				var wfSec bool
-				mVal, wfSec = maskInheritedWorkflowEnv(action.WorkflowEnv, []*spec.ValueRef{vr}, mVal, effectiveSensitive, nil)
+				mVal, wfSec = maskInheritedWorkflowEnvWithChild(action.WorkflowEnv, []*spec.ValueRef{vr}, mVal, effectiveSensitive, nil, childMask)
 				if wfSec {
 					isSec = true
 				}
@@ -230,6 +254,17 @@ func maskInheritedWorkflowEnv(
 	envVal any,
 	sensitiveResolvers map[string]bool,
 	taintedArgs map[string]bool,
+) (any, bool) {
+	return maskInheritedWorkflowEnvWithChild(workflowEnv, overrideVRs, envVal, sensitiveResolvers, taintedArgs, nil)
+}
+
+func maskInheritedWorkflowEnvWithChild(
+	workflowEnv map[string]*spec.ValueRef,
+	overrideVRs []*spec.ValueRef,
+	envVal any,
+	sensitiveResolvers map[string]bool,
+	taintedArgs map[string]bool,
+	childMask *childSecretMask,
 ) (any, bool) {
 	valMap, ok := envVal.(map[string]any)
 	if !ok || len(workflowEnv) == 0 {
@@ -256,7 +291,7 @@ func maskInheritedWorkflowEnv(
 			out[k] = elemVal
 			continue
 		}
-		mElem, isSec := maskValueByRef(wfVR, elemVal, sensitiveResolvers, taintedArgs, 1)
+		mElem, isSec := maskValueByRefWithChild(wfVR, elemVal, sensitiveResolvers, taintedArgs, childMask, 1)
 		out[k] = mElem
 		if isSec {
 			anySecret = true
@@ -270,6 +305,17 @@ func maskValueByRef(
 	val any,
 	sensitiveResolvers map[string]bool,
 	taintedArgs map[string]bool,
+	depth int,
+) (any, bool) {
+	return maskValueByRefWithChild(vr, val, sensitiveResolvers, taintedArgs, nil, depth)
+}
+
+func maskValueByRefWithChild(
+	vr *spec.ValueRef,
+	val any,
+	sensitiveResolvers map[string]bool,
+	taintedArgs map[string]bool,
+	childMask *childSecretMask,
 	depth int,
 ) (any, bool) {
 	if vr == nil || depth > 32 {
@@ -288,14 +334,14 @@ func maskValueByRef(
 	}
 
 	if vr.Expr != nil || vr.Tmpl != nil {
-		if exprOrTmplIsTainted(vr, sensitiveResolvers, taintedArgs) {
+		if exprOrTmplIsTainted(vr, sensitiveResolvers, taintedArgs) || valueRefTouchesSensitiveChildOutput(vr, childMask) {
 			return redact.RedactedPlaceholder, true
 		}
 		return val, false
 	}
 
 	if vr.Literal != nil {
-		return maskLiteralBySpec(vr.Literal, val, sensitiveResolvers, taintedArgs, depth+1)
+		return maskLiteralBySpecWithChild(vr.Literal, val, sensitiveResolvers, taintedArgs, childMask, depth+1)
 	}
 
 	return val, false
@@ -306,6 +352,17 @@ func maskLiteralBySpec(
 	val any,
 	sensitiveResolvers map[string]bool,
 	taintedArgs map[string]bool,
+	depth int,
+) (any, bool) {
+	return maskLiteralBySpecWithChild(specNode, val, sensitiveResolvers, taintedArgs, nil, depth)
+}
+
+func maskLiteralBySpecWithChild(
+	specNode any,
+	val any,
+	sensitiveResolvers map[string]bool,
+	taintedArgs map[string]bool,
+	childMask *childSecretMask,
 	depth int,
 ) (any, bool) {
 	if depth > 32 || specNode == nil || val == nil {
@@ -319,7 +376,7 @@ func maskLiteralBySpec(
 			if err != nil {
 				return val, false
 			}
-			return maskValueByRef(nestedVR, val, sensitiveResolvers, taintedArgs, depth+1)
+			return maskValueByRefWithChild(nestedVR, val, sensitiveResolvers, taintedArgs, childMask, depth+1)
 		}
 		valMap, ok := val.(map[string]any)
 		if !ok {
@@ -333,7 +390,7 @@ func maskLiteralBySpec(
 				out[k] = elemVal
 				continue
 			}
-			mChild, childSec := maskLiteralBySpec(specChild, elemVal, sensitiveResolvers, taintedArgs, depth+1)
+			mChild, childSec := maskLiteralBySpecWithChild(specChild, elemVal, sensitiveResolvers, taintedArgs, childMask, depth+1)
 			out[k] = mChild
 			if childSec {
 				anySecret = true
@@ -353,7 +410,7 @@ func maskLiteralBySpec(
 				out[i] = elemVal
 				continue
 			}
-			mChild, childSec := maskLiteralBySpec(typedSpec[i], elemVal, sensitiveResolvers, taintedArgs, depth+1)
+			mChild, childSec := maskLiteralBySpecWithChild(typedSpec[i], elemVal, sensitiveResolvers, taintedArgs, childMask, depth+1)
 			out[i] = mChild
 			if childSec {
 				anySecret = true
@@ -367,6 +424,14 @@ func maskLiteralBySpec(
 }
 
 func valueRefIsSecret(vr *spec.ValueRef, sensitiveResolvers, taintedArgs map[string]bool) bool {
+	return valueRefIsSecretWithChildOutputs(vr, sensitiveResolvers, taintedArgs, nil)
+}
+
+func valueRefIsSecretWithChildOutputs(
+	vr *spec.ValueRef,
+	sensitiveResolvers, taintedArgs map[string]bool,
+	childMask *childSecretMask,
+) bool {
 	if vr == nil {
 		return false
 	}
@@ -376,16 +441,26 @@ func valueRefIsSecret(vr *spec.ValueRef, sensitiveResolvers, taintedArgs map[str
 	if vr.Resolver != nil && bindingIsTainted(*vr.Resolver, sensitiveResolvers, taintedArgs) {
 		return true
 	}
-	if (vr.Expr != nil || vr.Tmpl != nil) && exprOrTmplIsTainted(vr, sensitiveResolvers, taintedArgs) {
+	if (vr.Expr != nil || vr.Tmpl != nil) &&
+		(exprOrTmplIsTainted(vr, sensitiveResolvers, taintedArgs) || valueRefTouchesSensitiveChildOutput(vr, childMask)) {
 		return true
 	}
 	if vr.Literal != nil {
-		return literalSpecIsTainted(vr.Literal, sensitiveResolvers, taintedArgs, 0)
+		return literalSpecIsTaintedWithChild(vr.Literal, sensitiveResolvers, taintedArgs, childMask, 0)
 	}
 	return false
 }
 
 func literalSpecIsTainted(specNode any, sensitiveResolvers, taintedArgs map[string]bool, depth int) bool {
+	return literalSpecIsTaintedWithChild(specNode, sensitiveResolvers, taintedArgs, nil, depth)
+}
+
+func literalSpecIsTaintedWithChild(
+	specNode any,
+	sensitiveResolvers, taintedArgs map[string]bool,
+	childMask *childSecretMask,
+	depth int,
+) bool {
 	if depth > 32 || specNode == nil {
 		return false
 	}
@@ -396,16 +471,16 @@ func literalSpecIsTainted(specNode any, sensitiveResolvers, taintedArgs map[stri
 			if err != nil {
 				return false
 			}
-			return valueRefIsSecret(nestedVR, sensitiveResolvers, taintedArgs)
+			return valueRefIsSecretWithChildOutputs(nestedVR, sensitiveResolvers, taintedArgs, childMask)
 		}
 		for _, elem := range typed {
-			if literalSpecIsTainted(elem, sensitiveResolvers, taintedArgs, depth+1) {
+			if literalSpecIsTaintedWithChild(elem, sensitiveResolvers, taintedArgs, childMask, depth+1) {
 				return true
 			}
 		}
 	case []any:
 		for _, elem := range typed {
-			if literalSpecIsTainted(elem, sensitiveResolvers, taintedArgs, depth+1) {
+			if literalSpecIsTaintedWithChild(elem, sensitiveResolvers, taintedArgs, childMask, depth+1) {
 				return true
 			}
 		}
@@ -474,4 +549,273 @@ func exprOrTmplIsTainted(vr *spec.ValueRef, sensitiveResolvers, taintedArgs map[
 		}
 	}
 	return false
+}
+
+// valueRefTouchesSensitiveChildOutput reports whether an expression or template
+// ValueRef accesses a sensitive child workflow output from any completed action
+// (either directly via a sensitive key, via a synthesized forEach base/alias
+// whose expanded iterations contain sensitive child outputs, via dynamic/whole
+// __actions access, or by referencing the whole action/results/outputs map
+// without narrowing to a specific non-sensitive field).
+func valueRefTouchesSensitiveChildOutput(vr *spec.ValueRef, childMask *childSecretMask) bool {
+	if vr == nil || !childMask.active() {
+		return false
+	}
+	var text string
+	switch {
+	case vr.Expr != nil:
+		text = string(*vr.Expr)
+	case vr.Tmpl != nil:
+		text = string(*vr.Tmpl)
+	default:
+		return false
+	}
+	if text == "" {
+		return false
+	}
+
+	// Dynamic or whole-namespace __actions access (e.g. __actions[_.step],
+	// toJson(__actions), index .__actions $k) can reach any completed action's
+	// sensitive child outputs, so treat it conservatively as sensitive.
+	if vr.ReferencesVariable("__dynamic_actions") || vr.ReferencesVariable("__dynamic_root") {
+		return true
+	}
+	if vr.Expr != nil && celHasDynamicOrWholeActionsAccess(text) {
+		return true
+	}
+	if vr.Tmpl != nil && tmplHasDynamicOrWholeActionsAccess(text) {
+		return true
+	}
+
+	referenced := ExtractOutputActionRefs(vr, childMask.aliasMap)
+	if len(referenced) == 0 {
+		return false
+	}
+
+	for _, actName := range referenced {
+		// If actName is the base name of an expanded forEach action whose
+		// iterations recorded sensitive child outputs (stored under "actName[i]"),
+		// conservatively classify the base/alias reference as sensitive.
+		prefix := actName + "["
+		for k, iterSens := range childMask.keysByAction {
+			if len(iterSens) > 0 && strings.HasPrefix(k, prefix) {
+				return true
+			}
+		}
+
+		sensKeys := childMask.keysByAction[actName]
+		if len(sensKeys) == 0 {
+			continue
+		}
+		sensSet := make(map[string]bool, len(sensKeys))
+		for _, k := range sensKeys {
+			sensSet[k] = true
+		}
+
+		aliasesForAct := make([]string, 0, 1)
+		for alias, target := range childMask.aliasMap {
+			if target == actName {
+				aliasesForAct = append(aliasesForAct, alias)
+			}
+		}
+		if textTouchesSensitiveOutputs(text, actName, aliasesForAct, sensSet) {
+			return true
+		}
+	}
+	return false
+}
+
+// celHasDynamicOrWholeActionsAccess reports whether a CEL expression accesses
+// __actions dynamically (e.g. __actions[_.step]) or as a whole map (e.g.
+// toJson(__actions)).
+func celHasDynamicOrWholeActionsAccess(s string) bool {
+	const sentinel = "__actions"
+	idx := 0
+	quoteChar := byte(0)
+
+	for idx < len(s) {
+		ch := s[idx]
+		if quoteChar == 0 {
+			if ch == '"' || ch == '\'' || ch == '`' {
+				quoteChar = ch
+				idx++
+				continue
+			}
+		} else {
+			if quoteChar != '`' && ch == '\\' && idx+1 < len(s) {
+				idx += 2
+				continue
+			}
+			if ch == quoteChar {
+				quoteChar = 0
+			}
+			idx++
+			continue
+		}
+
+		if !strings.HasPrefix(s[idx:], sentinel) {
+			idx++
+			continue
+		}
+		if idx > 0 && isIdentByte(s[idx-1]) {
+			idx++
+			continue
+		}
+		end := idx + len(sentinel)
+		if end < len(s) && isIdentByte(s[end]) {
+			idx = end
+			continue
+		}
+
+		// Skip optional whitespace between __actions and . or [.
+		next := end
+		for next < len(s) && (s[next] == ' ' || s[next] == '\t' || s[next] == '\n' || s[next] == '\r') {
+			next++
+		}
+		if next >= len(s) {
+			return true
+		}
+		switch s[next] {
+		case '.':
+			// Static field access (__actions.foo).
+		case '[':
+			inner := next + 1
+			for inner < len(s) && (s[inner] == ' ' || s[inner] == '\t') {
+				inner++
+			}
+			if inner >= len(s) || (s[inner] != '"' && s[inner] != '\'') {
+				return true
+			}
+		default:
+			// Whole-namespace use such as toJson(__actions) or size(__actions).
+			return true
+		}
+		idx = end
+	}
+	return false
+}
+
+// tmplHasDynamicOrWholeActionsAccess reports whether a Go template accesses
+// .__actions / $.__actions as a whole map or via a non-literal index key.
+func tmplHasDynamicOrWholeActionsAccess(tmpl string) bool {
+	refs, err := gotmpl.GetGoTemplateReferences(tmpl, "", "")
+	if err != nil {
+		return false
+	}
+	for _, ref := range refs {
+		if ref.Scoped {
+			continue
+		}
+		switch ref.Path {
+		case ".__actions", "__actions", ".__dynamic_actions", ".__dynamic_root":
+			return true
+		}
+	}
+	return false
+}
+
+// textTouchesSensitiveOutputs inspects every reference to actName (or its
+// aliases) in text and returns true if any occurrence accesses a key in sensSet
+// or fails to narrow past results/outputs to a specific non-sensitive key.
+func textTouchesSensitiveOutputs(text, actName string, aliases []string, sensSet map[string]bool) bool {
+	patterns := []string{
+		"__actions." + actName,
+		`__actions["` + actName + `"]`,
+		`__actions['` + actName + `']`,
+		`(index .__actions "` + actName + `")`,
+		`(index $.__actions "` + actName + `")`,
+	}
+
+	matchedAny := false
+	for _, pat := range patterns {
+		searchFrom := 0
+		for searchFrom < len(text) {
+			pos := strings.Index(text[searchFrom:], pat)
+			if pos < 0 {
+				break
+			}
+			end := searchFrom + pos + len(pat)
+			if strings.HasPrefix(pat, "__actions.") && end < len(text) && isIdentByte(text[end]) {
+				searchFrom = end
+				continue
+			}
+			matchedAny = true
+			if !actionAccessSuffixIsSafe(text[end:], sensSet) {
+				return true
+			}
+			searchFrom = end
+		}
+	}
+
+	for _, alias := range aliases {
+		searchFrom := 0
+		for searchFrom < len(text) {
+			pos := strings.Index(text[searchFrom:], alias)
+			if pos < 0 {
+				break
+			}
+			absStart := searchFrom + pos
+			end := absStart + len(alias)
+			if absStart > 0 && (isIdentByte(text[absStart-1]) || text[absStart-1] == '.') {
+				searchFrom = end
+				continue
+			}
+			if end < len(text) && isIdentByte(text[end]) {
+				searchFrom = end
+				continue
+			}
+			matchedAny = true
+			if !actionAccessSuffixIsSafe(text[end:], sensSet) {
+				return true
+			}
+			searchFrom = end
+		}
+	}
+
+	// If ExtractOutputActionRefs matched actName via an uncommon form (e.g.
+	// multi-arg `index .__actions "act" "results" "outputs" "key"`), conservatively
+	// treat as sensitive.
+	return !matchedAny
+}
+
+// actionAccessSuffixIsSafe returns true only when the suffix immediately
+// following an action reference narrows to a non-results field, a non-outputs
+// results field, or a literal non-sensitive key under .results.outputs.
+func actionAccessSuffixIsSafe(suffix string, sensSet map[string]bool) bool {
+	if !strings.HasPrefix(suffix, ".") {
+		return false
+	}
+	field := parseIdentifier(suffix[1:])
+	if field == "" {
+		return false
+	}
+	if field != "results" {
+		return true
+	}
+	afterResults := suffix[1+len(field):]
+	if !strings.HasPrefix(afterResults, ".") {
+		return false
+	}
+	subField := parseIdentifier(afterResults[1:])
+	if subField == "" {
+		return false
+	}
+	if subField != "outputs" {
+		return true
+	}
+	afterOutputs := afterResults[1+len(subField):]
+	switch {
+	case strings.HasPrefix(afterOutputs, "."):
+		key := parseIdentifier(afterOutputs[1:])
+		return key != "" && !sensSet[key]
+	case strings.HasPrefix(afterOutputs, "["):
+		key := parseQuotedString(afterOutputs[1:])
+		return key != "" && !sensSet[key]
+	default:
+		return false
+	}
+}
+
+func isIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
 }

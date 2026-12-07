@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
+	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"k8s.io/apimachinery/pkg/util/sets"
 )
@@ -740,6 +741,11 @@ func extractActionsRefsFromValueRef(v *spec.ValueRef) []string {
 	}
 	if v.Tmpl != nil {
 		refs.Insert(parseActionsRefsForGraph(string(*v.Tmpl))...)
+		tmplRefs := make(map[string]struct{})
+		extractRefsFromTemplate(v.Tmpl, tmplRefs)
+		for ref := range tmplRefs {
+			refs.Insert(ref)
+		}
 	}
 	if v.Literal != nil {
 		extractActionsRefsFromNestedLiteral(v.Literal, refs, 0)
@@ -759,6 +765,12 @@ func extractActionsRefsFromNestedLiteral(val any, refs sets.Set[string], depth i
 			}
 			if tmplStr, ok := typed["tmpl"].(string); ok {
 				refs.Insert(parseActionsRefsForGraph(tmplStr)...)
+				tmplContent := gotmpl.GoTemplatingContent(tmplStr)
+				tmplRefs := make(map[string]struct{})
+				extractRefsFromTemplate(&tmplContent, tmplRefs)
+				for ref := range tmplRefs {
+					refs.Insert(ref)
+				}
 			}
 			return
 		}
@@ -993,6 +1005,9 @@ func referencesActionsOrAlias(v *spec.ValueRef, aliasNames []string) bool {
 		return true
 	}
 	if _, ok := vars["__dynamic_root"]; ok {
+		return true
+	}
+	if _, ok := vars["__dynamic_actions"]; ok {
 		return true
 	}
 	if _, ok := vars[celexp.VarCwd]; ok {

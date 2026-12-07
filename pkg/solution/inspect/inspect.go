@@ -38,9 +38,10 @@ type SolutionExplanation struct {
 
 	Catalog *CatalogInfo `json:"catalog,omitempty" yaml:"catalog,omitempty" doc:"Catalog visibility info"`
 
-	Resolvers []ResolverInfo `json:"resolvers,omitempty" yaml:"resolvers,omitempty" doc:"Resolver configurations" maxItems:"1000"`
-	Actions   []ActionInfo   `json:"actions,omitempty" yaml:"actions,omitempty" doc:"Action configurations" maxItems:"1000"`
-	Finally   []ActionInfo   `json:"finally,omitempty" yaml:"finally,omitempty" doc:"Finally/cleanup actions" maxItems:"100"`
+	Resolvers       []ResolverInfo       `json:"resolvers,omitempty" yaml:"resolvers,omitempty" doc:"Resolver configurations" maxItems:"1000"`
+	Actions         []ActionInfo         `json:"actions,omitempty" yaml:"actions,omitempty" doc:"Action configurations" maxItems:"1000"`
+	Finally         []ActionInfo         `json:"finally,omitempty" yaml:"finally,omitempty" doc:"Finally/cleanup actions" maxItems:"100"`
+	WorkflowOutputs []WorkflowOutputInfo `json:"workflowOutputs,omitempty" yaml:"workflowOutputs,omitempty" doc:"Declared workflow outputs" maxItems:"100"`
 
 	Source      string            `json:"source,omitempty" yaml:"source,omitempty" doc:"Source repository URL" maxLength:"500"`
 	Annotations map[string]string `json:"annotations,omitempty" yaml:"annotations,omitempty" doc:"Free-form key-value annotations"`
@@ -84,6 +85,14 @@ type ActionInfo struct {
 	Internal    bool                `json:"internal,omitempty" yaml:"internal,omitempty" doc:"Whether action is an internal helper step"`
 	HasRetry    bool                `json:"hasRetry,omitempty" yaml:"hasRetry,omitempty" doc:"Whether retry is configured"`
 	HasForEach  bool                `json:"hasForEach,omitempty" yaml:"hasForEach,omitempty" doc:"Whether forEach is configured"`
+	SourcePos   *sourcepos.Position `json:"sourcePos,omitempty" yaml:"sourcePos,omitempty" doc:"Source file location"`
+}
+
+// WorkflowOutputInfo holds structured metadata about a declared workflow output.
+type WorkflowOutputInfo struct {
+	Name        string              `json:"name" yaml:"name" doc:"Output name" maxLength:"256" example:"appUrl"`
+	Description string              `json:"description,omitempty" yaml:"description,omitempty" doc:"Human-readable description of the output" maxLength:"500" example:"URL of the deployed application"`
+	Sensitive   bool                `json:"sensitive,omitempty" yaml:"sensitive,omitempty" doc:"Whether the output value is marked sensitive"`
 	SourcePos   *sourcepos.Position `json:"sourcePos,omitempty" yaml:"sourcePos,omitempty" doc:"Source file location"`
 }
 
@@ -202,6 +211,11 @@ func BuildSolutionExplanation(sol *solution.Solution) *SolutionExplanation {
 	if sol.Spec.HasActions() && sol.Spec.Workflow != nil {
 		exp.Actions = buildActionInfos(sol.Spec.Workflow.Actions, sm, "spec.workflow.actions")
 		exp.Finally = buildActionInfos(sol.Spec.Workflow.Finally, sm, "spec.workflow.finally")
+	}
+
+	// Workflow outputs
+	if sol.Spec.Workflow != nil && len(sol.Spec.Workflow.Outputs) > 0 {
+		exp.WorkflowOutputs = buildWorkflowOutputInfos(sol.Spec.Workflow.Outputs, sm)
 	}
 
 	// State
@@ -348,6 +362,40 @@ func buildActionInfos(actions map[string]*action.Action, sm *sourcepos.SourceMap
 			}
 		}
 
+		infos = append(infos, info)
+	}
+
+	return infos
+}
+
+// buildWorkflowOutputInfos extracts structured metadata for declared workflow outputs.
+func buildWorkflowOutputInfos(outputs map[string]*action.WorkflowOutput, sm *sourcepos.SourceMap) []WorkflowOutputInfo {
+	if len(outputs) == 0 {
+		return nil
+	}
+
+	names := make([]string, 0, len(outputs))
+	for name := range outputs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	infos := make([]WorkflowOutputInfo, 0, len(names))
+	for _, name := range names {
+		out := outputs[name]
+		if out == nil {
+			continue
+		}
+		info := WorkflowOutputInfo{
+			Name:        name,
+			Description: out.Description,
+			Sensitive:   out.Sensitive,
+		}
+		if sm != nil {
+			if pos, ok := sm.Get("spec.workflow.outputs." + name); ok {
+				info.SourcePos = &pos
+			}
+		}
 		infos = append(infos, info)
 	}
 

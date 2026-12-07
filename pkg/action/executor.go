@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -304,10 +305,28 @@ type ProgressCallback interface {
 	RetryObserver
 }
 
+// OutputResult holds the evaluated result of a single declared workflow output.
+type OutputResult struct {
+	// Value is the evaluated output value (nil when a referenced action did not succeed).
+	Value any `json:"value" yaml:"value" doc:"Evaluated output value"`
+
+	// Description is the declared output description, if any.
+	Description string `json:"description,omitempty" yaml:"description,omitempty" doc:"Human-readable description of the output" maxLength:"500" example:"URL of the deployed application"`
+
+	// Sensitive indicates whether the output is marked sensitive.
+	Sensitive bool `json:"sensitive,omitempty" yaml:"sensitive,omitempty" doc:"Whether the output value is sensitive"`
+
+	// Warning holds a non-fatal diagnostic message when a referenced action did not succeed.
+	Warning string `json:"warning,omitempty" yaml:"warning,omitempty" doc:"Warning message when a referenced action did not succeed" maxLength:"1024" example:"output \"url\" set to null because referenced action(s) did not succeed: deploy (failed)"`
+}
+
 // ExecutionResult contains the final execution state.
 type ExecutionResult struct {
 	// Actions contains results for all executed actions
 	Actions map[string]*ActionResult `json:"actions" yaml:"actions" doc:"Results for all actions"`
+
+	// Outputs contains evaluated workflow outputs keyed by output name.
+	Outputs map[string]OutputResult `json:"outputs,omitempty" yaml:"outputs,omitempty" doc:"Evaluated workflow outputs"`
 
 	// FinalStatus is the overall execution status
 	FinalStatus ExecutionStatus `json:"finalStatus" yaml:"finalStatus" doc:"Overall execution status"`
@@ -395,6 +414,13 @@ func (e *Executor) Execute(ctx context.Context, w *Workflow) (*ExecutionResult, 
 		ctx = redact.WithTracker(ctx, runTracker)
 	}
 
+	// Attach author-defined template functions once for the full workflow
+	// execution so graph building, action inputs, and workflow.outputs templates
+	// can all invoke declared spec.functions helpers.
+	if e.templateFuncBinder != nil {
+		ctx = provider.WithTemplateFuncBinder(ctx, e.templateFuncBinder)
+	}
+
 	// Create a span for the full workflow execution.
 	ctx, span := telemetry.Tracer(telemetry.TracerAction).Start(ctx, "action.Execute",
 		trace.WithAttributes(attribute.Int("action.count", len(w.Actions))),
@@ -469,19 +495,340 @@ func (e *Executor) Execute(ctx context.Context, w *Workflow) (*ExecutionResult, 
 		}
 	}
 
-	// Determine final status
-	result.FinalStatus = e.determineFinalStatus(ctx, mainErr, finallyErr, result)
+	// Evaluate workflow outputs after all actions (including finally) complete,
+	// even when main or finally actions failed.
+	sensitiveOutputVals, outputErr := e.evaluateOutputs(ctx, w, graph, result)
 
-	if result.FinalStatus == ExecutionFailed {
+	if len(sensitiveOutputVals) > 0 || (runTracker != nil && runTracker.Count() > 0) {
 		if mainErr != nil {
-			return result, mainErr
+			mainErr = redact.DisplayError(mainErr, sensitiveOutputVals, runTracker)
 		}
 		if finallyErr != nil {
-			return result, finallyErr
+			finallyErr = redact.DisplayError(finallyErr, sensitiveOutputVals, runTracker)
+		}
+	}
+
+	// Determine final status
+	result.FinalStatus = e.determineFinalStatus(ctx, mainErr, finallyErr, result)
+	if outputErr != nil && result.FinalStatus != ExecutionCancelled {
+		result.FinalStatus = ExecutionFailed
+	}
+
+	if result.FinalStatus == ExecutionFailed {
+		var errs []error
+		if mainErr != nil {
+			errs = append(errs, mainErr)
+		}
+		if finallyErr != nil {
+			errs = append(errs, finallyErr)
+		}
+		if outputErr != nil {
+			errs = append(errs, outputErr)
+		}
+		if len(errs) == 1 {
+			return result, errs[0]
+		}
+		if len(errs) > 1 {
+			return result, errors.Join(errs...)
 		}
 	}
 
 	return result, nil
+}
+
+// evaluateOutputs evaluates declared workflow.outputs once after all regular
+// and finally actions complete. Outputs referencing actions that did not
+// succeed evaluate to nil with a warning; genuine expression/template errors
+// fail the run. Sensitive output values are tracked on the context redaction
+// tracker while remaining intact in result.Outputs for in-memory consumers
+// such as parent workflows; non-sensitive outputs, warnings, errors, and
+// result.Actions are retroactively scrubbed against all sensitive output values.
+func (e *Executor) evaluateOutputs(ctx context.Context, w *Workflow, graph *Graph, result *ExecutionResult) ([]any, error) {
+	if w == nil || len(w.Outputs) == 0 {
+		return nil, nil
+	}
+
+	evalCtx := ctx
+	if evalCtx.Err() != nil {
+		grace := e.gracePeriod
+		if grace <= 0 {
+			grace = settings.DefaultGracePeriod
+		}
+		var cancel context.CancelFunc
+		evalCtx, cancel = context.WithTimeout(context.WithoutCancel(evalCtx), grace)
+		defer cancel()
+	}
+
+	var graphAliases map[string]string
+	if graph != nil {
+		graphAliases = graph.AliasMap
+	}
+	fullAliasMap := w.EffectiveAliasMap()
+	for alias, canonical := range graphAliases {
+		if fullAliasMap == nil {
+			fullAliasMap = make(map[string]string, len(graphAliases))
+		}
+		fullAliasMap[alias] = canonical
+	}
+
+	additionalVars := e.buildAdditionalVarsWithContext(evalCtx, graphAliases)
+	e.synthesizeForEachBaseNamespaceEntries(w, graph, additionalVars)
+
+	var childMask *childSecretMask
+	if e.actionContext != nil {
+		if sensKeys := e.actionContext.GetSensitiveOutputKeys(); len(sensKeys) > 0 {
+			childMask = &childSecretMask{
+				keysByAction: sensKeys,
+				aliasMap:     fullAliasMap,
+			}
+		}
+	}
+
+	runTracker := redact.FromContext(evalCtx)
+	lgr := logger.FromContext(evalCtx)
+
+	names := make([]string, 0, len(w.Outputs))
+	for name := range w.Outputs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	result.Outputs = make(map[string]OutputResult, len(w.Outputs))
+	var (
+		evalErrs      []error
+		sensitiveVals []any
+	)
+
+	for _, name := range names {
+		outDef := w.Outputs[name]
+		if outDef == nil || outDef.Value == nil {
+			continue
+		}
+
+		if nonSucceeded := e.nonSucceededReferencedActions(outDef.Value, w, graph, fullAliasMap); len(nonSucceeded) > 0 {
+			warning := fmt.Sprintf("output %q set to null because referenced action(s) did not succeed: %s", name, strings.Join(nonSucceeded, ", "))
+			lgr.V(0).Info("workflow output evaluated to null due to non-succeeded action reference",
+				"output", name,
+				"warning", warning,
+			)
+			result.Outputs[name] = OutputResult{
+				Value:       nil,
+				Description: outDef.Description,
+				Sensitive:   outDef.Sensitive,
+				Warning:     warning,
+			}
+			continue
+		}
+
+		outCtx := evalCtx
+		var childTracker *redact.Tracker
+		if runTracker != nil {
+			childTracker = redact.NewChildTracker(runTracker)
+			outCtx = redact.WithTracker(evalCtx, childTracker)
+		}
+
+		val, err := evaluateValueRefWithActionVars(outCtx, outDef.Value, e.resolverData, additionalVars, nil)
+		if err != nil {
+			evalErrs = append(evalErrs, fmt.Errorf("workflow output %q: %w", name, err))
+			continue
+		}
+
+		effectiveSensitive := outDef.Sensitive ||
+			(childTracker != nil && childTracker.HadCredential()) ||
+			valueRefIsSecretWithChildOutputs(outDef.Value, e.sensitiveResolvers, nil, childMask)
+
+		if effectiveSensitive && val != nil {
+			if runTracker != nil {
+				runTracker.TrackDisplayValues([]any{val})
+			}
+			sensitiveVals = append(sensitiveVals, val)
+		}
+
+		result.Outputs[name] = OutputResult{
+			Value:       val,
+			Description: outDef.Description,
+			Sensitive:   effectiveSensitive,
+		}
+	}
+
+	// Scrub non-sensitive outputs, warnings, evaluation errors, and action
+	// snapshots after all outputs have been evaluated so alphabetical order
+	// never leaks a later sensitive output into an earlier error or action entry.
+	hasSecrets := len(sensitiveVals) > 0 || (runTracker != nil && runTracker.Count() > 0)
+	if hasSecrets {
+		for _, name := range names {
+			out, ok := result.Outputs[name]
+			if !ok {
+				continue
+			}
+			changed := false
+			if !out.Sensitive && out.Value != nil {
+				out.Value = redact.DisplayAny(out.Value, sensitiveVals, runTracker)
+				changed = true
+			}
+			if out.Warning != "" {
+				out.Warning = redact.DisplayError(errors.New(out.Warning), sensitiveVals, runTracker).Error()
+				changed = true
+			}
+			if changed {
+				result.Outputs[name] = out
+			}
+		}
+
+		if len(sensitiveVals) > 0 {
+			for actName, ar := range result.Actions {
+				if ar == nil {
+					continue
+				}
+				cp := *ar
+				if ar.Results != nil {
+					cp.Results = redact.DisplayAny(ar.Results, sensitiveVals, runTracker)
+				}
+				if ar.Inputs != nil {
+					if m, ok := redact.DisplayAny(ar.Inputs, sensitiveVals, runTracker).(map[string]any); ok {
+						cp.Inputs = m
+					}
+				}
+				if ar.Error != "" {
+					cp.Error = redact.DisplayError(errors.New(ar.Error), sensitiveVals, runTracker).Error()
+				}
+				result.Actions[actName] = &cp
+			}
+		}
+
+		for i, err := range evalErrs {
+			evalErrs[i] = redact.DisplayError(err, sensitiveVals, runTracker)
+		}
+	}
+
+	if len(evalErrs) > 0 {
+		return sensitiveVals, errors.Join(evalErrs...)
+	}
+	return sensitiveVals, nil
+}
+
+type forEachIterEntry struct {
+	name  string
+	index int
+}
+
+// forEachIterationsForBase returns all expanded forEach action entries for
+// baseName sorted numerically by ForEachMetadata.Index.
+func forEachIterationsForBase(graph *Graph, baseName string) []forEachIterEntry {
+	if graph == nil {
+		return nil
+	}
+	var entries []forEachIterEntry
+	for expName, ea := range graph.Actions {
+		if ea != nil && ea.ForEachMetadata != nil && ea.ForEachMetadata.ExpandedFrom == baseName {
+			entries = append(entries, forEachIterEntry{
+				name:  expName,
+				index: ea.ForEachMetadata.Index,
+			})
+		}
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].index != entries[j].index {
+			return entries[i].index < entries[j].index
+		}
+		return entries[i].name < entries[j].name
+	})
+	return entries
+}
+
+// synthesizeForEachBaseNamespaceEntries populates aggregated __actions.<base>
+// (and alias) entries in additionalVars for workflow forEach actions so
+// workflow.outputs referencing a forEach base name or alias resolve an ordered
+// results slice (including [] for a 0-item loop).
+func (e *Executor) synthesizeForEachBaseNamespaceEntries(w *Workflow, graph *Graph, additionalVars map[string]any) {
+	if w == nil || additionalVars == nil {
+		return
+	}
+	namespace, ok := additionalVars[celexp.VarActions].(map[string]any)
+	if !ok {
+		return
+	}
+	for _, section := range []map[string]*Action{w.Actions, w.Finally} {
+		for baseName, act := range section {
+			if act == nil || act.ForEach == nil {
+				continue
+			}
+			if _, exists := namespace[baseName]; exists {
+				continue
+			}
+			iters := forEachIterationsForBase(graph, baseName)
+			iterResults := make([]any, 0, len(iters))
+			for _, it := range iters {
+				if entry, ok := namespace[it.name].(map[string]any); ok {
+					iterResults = append(iterResults, entry["results"])
+				}
+			}
+			agg := map[string]any{
+				"results": iterResults,
+				"status":  string(StatusSucceeded),
+			}
+			namespace[baseName] = agg
+			if act.Alias != "" {
+				additionalVars[act.Alias] = agg
+			}
+		}
+	}
+}
+
+// nonSucceededReferencedActions returns sorted human-readable descriptions
+// ("<name> (<status>)") for every action referenced by vr (via __actions,
+// Go template index .__actions, or top-level action aliases) that did not
+// complete with StatusSucceeded.
+func (e *Executor) nonSucceededReferencedActions(vr *spec.ValueRef, w *Workflow, graph *Graph, fullAliasMap map[string]string) []string {
+	if vr == nil {
+		return nil
+	}
+
+	sortedRefs := ExtractOutputActionRefs(vr, fullAliasMap)
+	if len(sortedRefs) == 0 {
+		return nil
+	}
+
+	var nonSucceeded []string
+	for _, actName := range sortedRefs {
+		if ar, ok := e.actionContext.GetResult(actName); ok {
+			if !ar.Status.IsSuccess() {
+				nonSucceeded = append(nonSucceeded, fmt.Sprintf("%s (%s)", actName, ar.Status))
+			}
+			continue
+		}
+
+		// If actName is the base name of an expanded forEach action, inspect its
+		// expanded iterations in numeric index order.
+		iters := forEachIterationsForBase(graph, actName)
+		if len(iters) > 0 {
+			for _, iter := range iters {
+				if ar, ok := e.actionContext.GetResult(iter.name); ok {
+					if !ar.Status.IsSuccess() {
+						nonSucceeded = append(nonSucceeded, fmt.Sprintf("%s (%s)", iter.name, ar.Status))
+					}
+				} else {
+					nonSucceeded = append(nonSucceeded, fmt.Sprintf("%s (not-run)", iter.name))
+				}
+			}
+			continue
+		}
+
+		// A non-filtered forEach action (in actions or finally) whose `in` evaluated
+		// to an empty slice expands to zero iterations and is a valid empty completion.
+		if w != nil {
+			if act, exists := w.Actions[actName]; exists && act != nil && act.ForEach != nil {
+				continue
+			}
+			if act, exists := w.Finally[actName]; exists && act != nil && act.ForEach != nil {
+				continue
+			}
+		}
+
+		nonSucceeded = append(nonSucceeded, fmt.Sprintf("%s (not-run)", actName))
+	}
+
+	return nonSucceeded
 }
 
 // executePhases executes actions phase by phase with parallel execution within each phase.
@@ -890,7 +1237,7 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 		return err
 	}
 
-	redactedInputs, secretProps := e.maskResolvedActionInputs(action, resolvedInputs, actionTracker)
+	redactedInputs, secretProps := e.maskResolvedActionInputs(action, resolvedInputs, graph.AliasMap, actionTracker)
 	if needFingerprintInputs && fingerprintInputs == nil {
 		if fpIn, fpErr := e.resolveFingerprintInputs(ctx, action, graph.AliasMap, actionTracker); fpErr == nil {
 			fingerprintInputs = fpIn
@@ -931,6 +1278,8 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 	pollingUntil := action.Retry != nil && action.Retry.Until != nil
 
 	// Create the execution function
+	sensOutputSink := &sensitiveOutputSink{}
+
 	callFn := func(execCtx context.Context) (*provider.Output, provider.CapturedStreamLogs, error) {
 		// Install the resolver data as the provider resolver context so
 		// providers that render templates or expressions internally (e.g. the
@@ -962,6 +1311,8 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 		if len(secretProps) > 0 {
 			execCtx = provider.WithSecretProperties(execCtx, secretProps)
 		}
+		sensOutputSink.reset()
+		execCtx = withSensitiveOutputSink(execCtx, sensOutputSink)
 		return e.callResolvedProvider(execCtx, providerName, resolvedProv, provVer, provFound, resolvedInputs)
 	}
 
@@ -974,10 +1325,11 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 			val, dedupErr := e.dedupMemo.Do(callPlan.DedupKey, func() (any, error) {
 				out, logs, callErr := inner(execCtx)
 				return dedupProviderResult{
-					output:  out,
-					logs:    logs,
-					provVer: provVer,
-					provSrc: provSrc,
+					output:   out,
+					logs:     logs,
+					provVer:  provVer,
+					provSrc:  provSrc,
+					sensKeys: sensOutputSink.keys(),
 				}, callErr
 			})
 			var res dedupProviderResult
@@ -987,8 +1339,12 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 				if !ok && dedupErr == nil {
 					return nil, provider.CapturedStreamLogs{}, fmt.Errorf("action %q: dedup memo returned unexpected type %T (want dedupProviderResult)", actionName, val)
 				}
-				if ok && providerName != "" {
-					e.actionContext.RecordProviderInfo(actionName, providerName, res.provVer, res.provSrc)
+				if ok {
+					sensOutputSink.reset()
+					sensOutputSink.record(res.sensKeys)
+					if providerName != "" {
+						e.actionContext.RecordProviderInfo(actionName, providerName, res.provVer, res.provSrc)
+					}
 				}
 			}
 			return res.output, res.logs, dedupErr
@@ -1079,6 +1435,11 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 	// Handle results
 	if actionCtx.Err() == context.DeadlineExceeded {
 		failedResults, streamed := e.flushFinalActionOutput(ctx, output, lastCapturedLogs, lastAttemptCapture, lastOrigStreamed, actionTracker)
+		if output != nil {
+			if sensKeys := sensOutputSink.keys(); len(sensKeys) > 0 {
+				failedResults, _ = splitSensitiveChildOutputs(failedResults, output.Data, sensKeys)
+			}
+		}
 		e.actionContext.RecordOutput(actionName, failedResults, streamed)
 		e.actionContext.MarkTimeout(actionName)
 		if cb != nil {
@@ -1092,6 +1453,11 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 
 	if err != nil {
 		failedResults, streamed := e.flushFinalActionOutput(ctx, output, lastCapturedLogs, lastAttemptCapture, lastOrigStreamed, actionTracker)
+		if output != nil {
+			if sensKeys := sensOutputSink.keys(); len(sensKeys) > 0 {
+				failedResults, _ = splitSensitiveChildOutputs(failedResults, output.Data, sensKeys)
+			}
+		}
 		e.actionContext.RecordOutput(actionName, failedResults, streamed)
 
 		// Evaluate continueOnError before recording/reporting the failure so any
@@ -1137,6 +1503,11 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 				switch mode {
 				case ResultSchemaModeError:
 					failedResults, streamed := e.flushFinalActionOutput(ctx, output, lastCapturedLogs, lastAttemptCapture, lastOrigStreamed, actionTracker)
+					if output != nil {
+						if sensKeys := sensOutputSink.keys(); len(sensKeys) > 0 {
+							failedResults, _ = splitSensitiveChildOutputs(failedResults, output.Data, sensKeys)
+						}
+					}
 					e.actionContext.RecordOutput(actionName, failedResults, streamed)
 					cont, decideErr := e.actionShouldContinue(ctx, action, validationErr, attempts, maxAttempts)
 					reportErr := validationErr
@@ -1169,7 +1540,13 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 
 	results, streamed := e.flushFinalActionOutput(ctx, output, lastCapturedLogs, lastAttemptCapture, lastOrigStreamed, actionTracker)
 
-	e.actionContext.MarkSucceeded(actionName, results)
+	var namespaceResults any
+	sensKeys := sensOutputSink.keys()
+	if len(sensKeys) > 0 {
+		results, namespaceResults = splitSensitiveChildOutputs(results, rawResults, sensKeys)
+	}
+
+	e.actionContext.MarkSucceededWithNamespace(actionName, results, namespaceResults, sensKeys)
 
 	// Record fingerprint after successful execution using symbolic credential
 	// identity markers (no live credential bytes) so rotating JWT claims stay
@@ -1199,10 +1576,11 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 }
 
 type dedupProviderResult struct {
-	output  *provider.Output
-	logs    provider.CapturedStreamLogs
-	provVer string
-	provSrc string
+	output   *provider.Output
+	logs     provider.CapturedStreamLogs
+	provVer  string
+	provSrc  string
+	sensKeys []string
 }
 
 type streamChunkRecord struct {
@@ -1834,7 +2212,116 @@ func (e *Executor) callResolvedProvider(ctx context.Context, providerName string
 type (
 	displayTrackerKey         struct{}
 	suppressDisplayTrackerKey struct{}
+	sensitiveOutputSinkKey    struct{}
 )
+
+// sensitiveOutputSink records child workflow output keys marked sensitive: true
+// during a single provider invocation so the parent executor can preserve real
+// values in __actions.<step>.results.outputs for downstream parent steps while
+// masking those keys in ActionResult.Results (CLI/MCP/API/logs).
+type sensitiveOutputSink struct {
+	mu      sync.Mutex
+	keyList []string
+}
+
+func (s *sensitiveOutputSink) reset() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keyList = nil
+}
+
+func (s *sensitiveOutputSink) record(keys []string) {
+	if s == nil || len(keys) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keyList = append(s.keyList, keys...)
+}
+
+func (s *sensitiveOutputSink) keys() []string {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.keyList) == 0 {
+		return nil
+	}
+	cp := make([]string, len(s.keyList))
+	copy(cp, s.keyList)
+	return cp
+}
+
+func withSensitiveOutputSink(ctx context.Context, sink *sensitiveOutputSink) context.Context {
+	if ctx == nil || sink == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, sensitiveOutputSinkKey{}, sink)
+}
+
+// RecordSensitiveOutputKeys notifies the enclosing action executor that the
+// named keys under the provider's returned "outputs" map hold sensitive values
+// that should remain intact in the parent's in-memory __actions namespace while
+// being masked in ActionResult.Results.
+func RecordSensitiveOutputKeys(ctx context.Context, keys []string) {
+	if ctx == nil {
+		return
+	}
+	sink, ok := ctx.Value(sensitiveOutputSinkKey{}).(*sensitiveOutputSink)
+	if !ok || sink == nil || len(keys) == 0 {
+		return
+	}
+	sink.record(keys)
+}
+
+// splitSensitiveChildOutputs masks sensitive keys in redactedResults["outputs"]
+// (even for short or numeric values below redact.MinSecretLength) while building
+// an in-memory namespaceResults copy that restores raw values for those keys
+// from rawResults["outputs"].
+func splitSensitiveChildOutputs(redactedResults, rawResults any, sensitiveKeys []string) (maskedResults, namespaceResults any) {
+	redMap, redOK := redactedResults.(map[string]any)
+	rawMap, rawOK := rawResults.(map[string]any)
+	if !redOK || !rawOK {
+		return redactedResults, nil
+	}
+	rawOutputs, rawOutOK := rawMap["outputs"].(map[string]any)
+	if !rawOutOK || len(rawOutputs) == 0 {
+		return redactedResults, nil
+	}
+
+	redOutputs, _ := redMap["outputs"].(map[string]any)
+	maskedOutputs := make(map[string]any, len(rawOutputs))
+	nsOutputs := make(map[string]any, len(rawOutputs))
+
+	if redOutputs != nil {
+		maps.Copy(maskedOutputs, redOutputs)
+		maps.Copy(nsOutputs, redOutputs)
+	} else {
+		maps.Copy(maskedOutputs, rawOutputs)
+		maps.Copy(nsOutputs, rawOutputs)
+	}
+
+	for _, key := range sensitiveKeys {
+		if rawVal, exists := rawOutputs[key]; exists {
+			nsOutputs[key] = rawVal
+			if rawVal != nil {
+				maskedOutputs[key] = redact.RedactedPlaceholder
+			}
+		}
+	}
+
+	maskedMap := maps.Clone(redMap)
+	maskedMap["outputs"] = maskedOutputs
+
+	nsMap := maps.Clone(redMap)
+	nsMap["outputs"] = nsOutputs
+
+	return maskedMap, nsMap
+}
 
 // WithDisplayTracker attaches a display-only secret Tracker to ctx so live and
 // buffered terminal output streams scrub non-credential sensitive values per

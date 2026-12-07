@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
@@ -34,18 +35,19 @@ func captureContextKey(fn func(context.Context)) any {
 }
 
 var (
-	parentParametersKey         = captureContextKey(func(c context.Context) { _, _ = provider.ParametersFromContext(c) })
-	parentIterationContextKey   = captureContextKey(func(c context.Context) { _, _ = provider.IterationContextFromContext(c) })
-	parentTemplateFuncBinderKey = captureContextKey(func(c context.Context) { _, _ = provider.TemplateFuncBinderFromContext(c) })
-	parentStateKey              = captureContextKey(func(c context.Context) { _, _ = state.FromContext(c) })
-	parentSecretPropertiesKey   = captureContextKey(func(c context.Context) { _ = provider.SecretPropertiesFromContext(c) })
-	parentPreResolvedInputsKey  = captureContextKey(func(c context.Context) { _ = provider.PreResolvedInputsFromContext(c) })
-	parentDeclaredScalarTypeKey = captureContextKey(func(c context.Context) { _, _ = provider.DeclaredScalarTypeFromContext(c) })
-	parentExecutionModeKey      = captureContextKey(func(c context.Context) { _, _ = provider.ExecutionModeFromContext(c) })
-	parentResolverCtxKey        = captureContextKey(func(c context.Context) { _, _ = resolver.FromContext(c) })
-	parentWorkingDirectoryKey   = captureContextKey(func(c context.Context) { _, _ = provider.WorkingDirectoryFromContext(c) })
-	parentSolutionDirectoryKey  = captureContextKey(func(c context.Context) { _, _ = provider.SolutionDirectoryFromContext(c) })
-	parentInvokingDirectoryKey  = captureContextKey(func(c context.Context) { _, _ = provider.InvokingDirectoryFromContext(c) })
+	parentParametersKey          = captureContextKey(func(c context.Context) { _, _ = provider.ParametersFromContext(c) })
+	parentIterationContextKey    = captureContextKey(func(c context.Context) { _, _ = provider.IterationContextFromContext(c) })
+	parentTemplateFuncBinderKey  = captureContextKey(func(c context.Context) { _, _ = provider.TemplateFuncBinderFromContext(c) })
+	parentStateKey               = captureContextKey(func(c context.Context) { _, _ = state.FromContext(c) })
+	parentSecretPropertiesKey    = captureContextKey(func(c context.Context) { _ = provider.SecretPropertiesFromContext(c) })
+	parentPreResolvedInputsKey   = captureContextKey(func(c context.Context) { _ = provider.PreResolvedInputsFromContext(c) })
+	parentDeclaredScalarTypeKey  = captureContextKey(func(c context.Context) { _, _ = provider.DeclaredScalarTypeFromContext(c) })
+	parentExecutionModeKey       = captureContextKey(func(c context.Context) { _, _ = provider.ExecutionModeFromContext(c) })
+	parentResolverCtxKey         = captureContextKey(func(c context.Context) { _, _ = resolver.FromContext(c) })
+	parentWorkingDirectoryKey    = captureContextKey(func(c context.Context) { _, _ = provider.WorkingDirectoryFromContext(c) })
+	parentSolutionDirectoryKey   = captureContextKey(func(c context.Context) { _, _ = provider.SolutionDirectoryFromContext(c) })
+	parentInvokingDirectoryKey   = captureContextKey(func(c context.Context) { _, _ = provider.InvokingDirectoryFromContext(c) })
+	parentSensitiveOutputSinkKey = captureContextKey(func(c context.Context) { action.RecordSensitiveOutputKeys(c, nil) })
 )
 
 // isolatedContext masks parent-only context keys so sub-solutions never observe
@@ -71,7 +73,8 @@ func (c *isolatedContext) Value(key any) any {
 		parentResolverCtxKey,
 		parentWorkingDirectoryKey,
 		parentSolutionDirectoryKey,
-		parentInvokingDirectoryKey:
+		parentInvokingDirectoryKey,
+		parentSensitiveOutputSinkKey:
 		return nil
 	default:
 		return c.Context.Value(key)

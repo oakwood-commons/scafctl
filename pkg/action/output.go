@@ -6,6 +6,8 @@ package action
 import (
 	"maps"
 	"time"
+
+	"github.com/oakwood-commons/scafctl/pkg/redact"
 )
 
 // BuildOutputData transforms an ExecutionResult and optional execution metadata
@@ -16,6 +18,7 @@ import (
 //   - "startTime", "endTime": RFC3339 timestamps
 //   - "duration": human-readable duration
 //   - "actions": map of action name → {status, provider?, providerVersion?, providerSource?, results?, error?, skipReason?}
+//   - "outputs": map of evaluated workflow output name → value (when declared; sensitive values masked)
 //   - "failedActions", "skippedActions": lists (if non-empty)
 //   - "__execution": execution metadata (if provided)
 func BuildOutputData(result *ExecutionResult, executionData map[string]any) map[string]any {
@@ -52,6 +55,18 @@ func BuildOutputData(result *ExecutionResult, executionData map[string]any) map[
 		actions[name] = actionOutput
 	}
 	output["actions"] = actions
+
+	if len(result.Outputs) > 0 {
+		outputs := make(map[string]any, len(result.Outputs))
+		for name, out := range result.Outputs {
+			if out.Sensitive && out.Value != nil {
+				outputs[name] = redact.RedactedPlaceholder
+			} else {
+				outputs[name] = out.Value
+			}
+		}
+		output["outputs"] = outputs
+	}
 
 	if len(result.FailedActions) > 0 {
 		output["failedActions"] = result.FailedActions

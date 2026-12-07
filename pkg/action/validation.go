@@ -180,7 +180,122 @@ func ValidateWorkflow(w *Workflow, registry RegistryInterface) error {
 	// Validate workflow-level env map after sections so allAliases is complete.
 	validateWorkflowEnv(w, allAliases, errs)
 
+	// Validate workflow outputs after sections so allActionNames is complete.
+	validateWorkflowOutputs(w, allActionNames, errs)
+
 	return errs.ToError()
+}
+
+func validateWorkflowOutputs(w *Workflow, allActionNames map[string]string, errs *AggregatedValidationError) {
+	if w == nil || len(w.Outputs) == 0 {
+		return
+	}
+
+	names := make([]string, 0, len(w.Outputs))
+	for name := range w.Outputs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	for _, name := range names {
+		if !actionNameRegex.MatchString(name) {
+			errs.AddError(&ValidationError{
+				Section:    "outputs",
+				ActionName: name,
+				Field:      "name",
+				Message:    fmt.Sprintf("output name must match pattern ^[a-zA-Z_][a-zA-Z0-9_-]*$, got %q", name),
+			})
+		}
+		if strings.HasPrefix(name, "__") {
+			errs.AddError(&ValidationError{
+				Section:    "outputs",
+				ActionName: name,
+				Field:      "name",
+				Message:    "output names starting with '__' are reserved",
+			})
+		}
+		if strings.ContainsAny(name, "[]") {
+			errs.AddError(&ValidationError{
+				Section:    "outputs",
+				ActionName: name,
+				Field:      "name",
+				Message:    "output names cannot contain '[' or ']'",
+			})
+		}
+
+		out := w.Outputs[name]
+		if out == nil {
+			errs.AddError(&ValidationError{
+				Section:    "outputs",
+				ActionName: name,
+				Message:    "output definition cannot be nil",
+			})
+			continue
+		}
+
+		if out.Value == nil {
+			errs.AddError(&ValidationError{
+				Section:    "outputs",
+				ActionName: name,
+				Field:      "value",
+				Message:    "output value is required",
+			})
+			continue
+		}
+
+		vars := out.Value.ReferencedVariables()
+		disallowedVars := []struct {
+			name   string
+			reason string
+		}{
+			{celexp.VarItem, "not inside a forEach loop"},
+			{celexp.VarIndex, "not inside a forEach loop"},
+			{celexp.VarError, "only available in error-handling expressions"},
+			{celexp.VarSelf, "only available in resolver transform/validate phases"},
+			{"__result", "only available in retry.until expressions"},
+			{celexp.VarPlan, "only available in resolver phases"},
+			{celexp.VarParams, "only available in resolver phases"},
+		}
+		for _, dv := range disallowedVars {
+			if _, ok := vars[dv.name]; ok {
+				errs.AddError(&ValidationError{
+					Section:    "outputs",
+					ActionName: name,
+					Field:      "value",
+					Message:    fmt.Sprintf("workflow.outputs cannot reference %s (%s)", dv.name, dv.reason),
+				})
+			}
+		}
+
+		actionRefs := make(map[string]struct{})
+		extractRefsFromValueRef(out.Value, actionRefs)
+		if len(actionRefs) > 0 {
+			sortedRefs := make([]string, 0, len(actionRefs))
+			for ref := range actionRefs {
+				sortedRefs = append(sortedRefs, ref)
+			}
+			sort.Strings(sortedRefs)
+
+			for _, ref := range sortedRefs {
+				// Strip optional forEach index suffix (e.g., "deploy[0]" -> "deploy")
+				// so outputs referencing expanded forEach iterations validate cleanly.
+				baseRef := ref
+				if idx := strings.IndexByte(ref, '['); idx > 0 {
+					baseRef = ref[:idx]
+				}
+				if _, exists := allActionNames[ref]; !exists {
+					if _, baseExists := allActionNames[baseRef]; !baseExists {
+						errs.AddError(&ValidationError{
+							Section:    "outputs",
+							ActionName: name,
+							Field:      "value",
+							Message:    fmt.Sprintf("__actions reference to %q: action not found", ref),
+						})
+					}
+				}
+			}
+		}
+	}
 }
 
 func validateWorkflowEnv(w *Workflow, allAliases map[string]string, errs *AggregatedValidationError) {
@@ -795,9 +910,16 @@ func extractRefsFromTemplate(tmpl *gotmpl.GoTemplatingContent, refs map[string]s
 		}
 
 		// Template references come as .__actions.name.field or __actions.name.field
+		// (including hyphenated or indexed keys from `index .__actions "deploy[0]"`).
 		path := ref.Path
-		if strings.HasPrefix(path, ".__actions.") || strings.HasPrefix(path, "__actions.") {
-			parseActionsRefsFromString(path, refs)
+		if rest, ok := strings.CutPrefix(path, ".__actions."); ok {
+			if name, _, _ := strings.Cut(rest, "."); name != "" {
+				refs[name] = struct{}{}
+			}
+		} else if rest, ok := strings.CutPrefix(path, "__actions."); ok {
+			if name, _, _ := strings.Cut(rest, "."); name != "" {
+				refs[name] = struct{}{}
+			}
 		}
 	}
 }

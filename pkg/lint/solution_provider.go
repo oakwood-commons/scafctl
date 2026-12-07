@@ -1313,6 +1313,17 @@ func mergeInMemoryComposePart(dst *solution.Solution, part *inMemoryComposePart,
 				dst.Spec.Workflow.Finally[name] = a
 			}
 		}
+		if len(part.Spec.Workflow.Outputs) > 0 {
+			if dst.Spec.Workflow.Outputs == nil {
+				dst.Spec.Workflow.Outputs = make(map[string]*action.WorkflowOutput, len(part.Spec.Workflow.Outputs))
+			}
+			for name, out := range part.Spec.Workflow.Outputs {
+				if _, exists := dst.Spec.Workflow.Outputs[name]; exists {
+					return fmt.Errorf("duplicate workflow output %q in composed file %s", name, sourceFile)
+				}
+				dst.Spec.Workflow.Outputs[name] = out
+			}
+		}
 	}
 	return nil
 }

@@ -122,9 +122,9 @@ func newActionRefCollector() *actionRefCollector {
 }
 
 // WorkflowResolverRefs returns the sorted, deduplicated root resolver names
-// referenced across workflow.Actions, workflow.Finally, and stateCfg. When any
-// expression or template accesses the resolver namespace as a whole, all
-// resolvers defined on sol are returned conservatively.
+// referenced across workflow.Actions, workflow.Finally, workflow.Outputs, and
+// stateCfg. When any expression or template accesses the resolver namespace as
+// a whole, all resolvers defined on sol are returned conservatively.
 //
 // Invalid CEL syntax in action conditions or inputs is ignored here (matching
 // resolver.ExtractDependencies) so expression errors continue to surface at
@@ -162,6 +162,20 @@ func WorkflowResolverRefs(
 		}
 		if anyAcceptsEnv {
 			scanWorkflowEnvRefs(workflow.Env, scanCtx, col)
+		}
+		if len(workflow.Outputs) > 0 {
+			fullAliases := workflow.EffectiveAliasMap()
+			if sol != nil && sol.Spec.Workflow != nil {
+				for alias, canonical := range sol.Spec.Workflow.EffectiveAliasMap() {
+					if fullAliases == nil {
+						fullAliases = make(map[string]string)
+					}
+					if _, exists := fullAliases[alias]; !exists {
+						fullAliases[alias] = canonical
+					}
+				}
+			}
+			scanWorkflowOutputRefs(workflow, fullAliases, scanCtx, col)
 		}
 	}
 
@@ -457,6 +471,57 @@ func scanWorkflowEnvRefs(
 	for _, vr := range env {
 		scanActionValueRef(vr, envScan, col)
 	}
+}
+
+func scanWorkflowOutputRefs(
+	workflow *action.Workflow,
+	fullAliases map[string]string,
+	scanCtx actionRefScanCtx,
+	col *actionRefCollector,
+) {
+	if workflow == nil || len(workflow.Outputs) == 0 {
+		return
+	}
+	aliasSet := copyBoolMap(scanCtx.actionAliases)
+	for alias := range fullAliases {
+		aliasSet[alias] = true
+	}
+	outScan := gotmpl.ResolverDepsInput{Aliases: aliasSet}
+	for _, out := range workflow.Outputs {
+		if out == nil || out.Value == nil {
+			continue
+		}
+		if outputReferencesPrunedAction(out.Value, workflow, fullAliases) {
+			continue
+		}
+		scanActionValueRef(out.Value, outScan, col)
+	}
+}
+
+func outputReferencesPrunedAction(vr *spec.ValueRef, workflow *action.Workflow, fullAliases map[string]string) bool {
+	if vr == nil || workflow == nil {
+		return false
+	}
+	for _, ref := range action.ExtractOutputActionRefs(vr, fullAliases) {
+		baseRef := ref
+		if idx := strings.IndexByte(ref, '['); idx > 0 {
+			baseRef = ref[:idx]
+		}
+		if _, inActions := workflow.Actions[ref]; inActions {
+			continue
+		}
+		if _, inBaseActions := workflow.Actions[baseRef]; inBaseActions {
+			continue
+		}
+		if _, inFinally := workflow.Finally[ref]; inFinally {
+			continue
+		}
+		if _, inBaseFinally := workflow.Finally[baseRef]; inBaseFinally {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func scanActionCondition(

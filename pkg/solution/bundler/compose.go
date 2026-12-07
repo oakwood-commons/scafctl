@@ -51,7 +51,7 @@ func WithReadFileFunc(fn func(string) ([]byte, error)) ComposeOption {
 
 // Compose loads and merges all composed files referenced by the solution.
 // The composed files are expected to contain partial YAML with spec.resolvers,
-// spec.workflow.{actions,finally}, spec.testing, and/or bundle.include sections.
+// spec.workflow.{env,actions,finally,outputs}, spec.testing, and/or bundle.include sections.
 //
 // Returns a new Solution with all parts merged and each fragment's path, raw
 // bytes, and SourceMap recorded in ComposedParts() without mutating the primary
@@ -63,6 +63,7 @@ func WithReadFileFunc(fn func(string) ([]byte, error)) ComposeOption {
 //   - Resolvers: merged by name. Duplicate resolver names across files are rejected.
 //   - Actions: merged by name. Duplicate action names across files are rejected.
 //   - Finally actions: merged by name. Same duplicate rules apply.
+//   - Workflow outputs: merged by name. Duplicate output names across files are rejected.
 //   - Testing.Cases: merged by name. Duplicate test names across files are rejected.
 //   - Testing.Config: skipBuiltins (true-wins for bool, union for lists), env (last wins),
 //     setup/cleanup (appended in compose-file order).
@@ -244,6 +245,19 @@ func mergeWorkflow(merged *solution.Solution, workflow *action.Workflow, sourceF
 				return fmt.Errorf("duplicate finally action %q: already defined (conflict in composed file %s)", name, sourceFile)
 			}
 			merged.Spec.Workflow.Finally[name] = a
+		}
+	}
+
+	// Merge workflow outputs (duplicate names are rejected).
+	if len(workflow.Outputs) > 0 {
+		if merged.Spec.Workflow.Outputs == nil {
+			merged.Spec.Workflow.Outputs = make(map[string]*action.WorkflowOutput, len(workflow.Outputs))
+		}
+		for name, out := range workflow.Outputs {
+			if _, exists := merged.Spec.Workflow.Outputs[name]; exists {
+				return fmt.Errorf("duplicate workflow output %q: already defined (conflict in composed file %s)", name, sourceFile)
+			}
+			merged.Spec.Workflow.Outputs[name] = out
 		}
 	}
 

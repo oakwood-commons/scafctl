@@ -90,7 +90,7 @@ func ExtractFromCEL(ctx context.Context, expr string) ([]string, error) {
 // e.g., "._.config.host" -> "config", ".config" -> "config"
 func ExtractResolverName(path string) string {
 	path = strings.TrimPrefix(path, ".")
-	if path == "" || path == "_" || path == "_." || path == "__dynamic_root" || path == "__dynamic_resolvers" {
+	if path == "" || path == "_" || path == "_." || path == "__dynamic_root" || path == "__dynamic_resolvers" || path == "__dynamic_actions" {
 		return ""
 	}
 	path = strings.TrimPrefix(path, "_.")

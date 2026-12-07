@@ -1,0 +1,42 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: workflow-outputs-child
+  version: 1.0.0
+  description: Reusable child workflow exposing regular and sensitive outputs
+
+spec:
+  resolvers:
+    appName:
+      description: Application name passed from parent
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: appName
+              default: "demo-app"
+
+  workflow:
+    actions:
+      provision:
+        description: Provision application metadata
+        provider: cel
+        inputs:
+          expression: |
+            {
+              "url": "https://" + _.appName + ".example.test",
+              "token": "child-secret-token-" + _.appName
+            }
+
+    outputs:
+      url:
+        description: Public URL of the provisioned application
+        value:
+          expr: "__actions.provision.results.url"
+      apiToken:
+        description: Provisioned API token for parent consumption
+        sensitive: true
+        value:
+          expr: "__actions.provision.results.token"
