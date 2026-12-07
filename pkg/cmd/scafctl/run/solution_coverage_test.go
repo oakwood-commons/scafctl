@@ -4,18 +4,33 @@
 package run
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/oakwood-commons/scafctl/pkg/action"
+	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	cmdflags "github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/dryrun"
+	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
+	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
+	"github.com/oakwood-commons/scafctl/pkg/redact"
+	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/output"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -125,8 +140,9 @@ func TestActionProgressCallback_Methods(t *testing.T) {
 		buf, cb := newCB()
 		cb.OnActionFailed("deploy", assert.AnError)
 		out := buf.String()
-		assert.Contains(t, out, "failed")
+		assert.Contains(t, out, "✗")
 		assert.Contains(t, out, "deploy")
+		assert.Contains(t, out, assert.AnError.Error())
 	})
 
 	t.Run("OnActionFailed_with_timing", func(t *testing.T) {
@@ -136,7 +152,8 @@ func TestActionProgressCallback_Methods(t *testing.T) {
 		cb.OnActionFailed("deploy", assert.AnError)
 		out := buf.String()
 		assert.Contains(t, out, "==> deploy")
-		assert.Contains(t, out, "failed")
+		assert.Contains(t, out, "✗")
+		assert.Contains(t, out, "deploy (")
 	})
 
 	t.Run("OnActionSkipped", func(t *testing.T) {
@@ -829,7 +846,7 @@ func TestActionProgressCallback_GitHubActionsSingleActiveGroup(t *testing.T) {
 		assert.Equal(t, "::endgroup::", lines[3])
 		assert.Equal(t, "::group::test: Unit tests", lines[4])
 		assert.Contains(t, lines[5], "==> test: Unit tests")
-		assert.Contains(t, lines[6], "failed: test")
+		assert.Contains(t, lines[6], "[fail] test (")
 		assert.Equal(t, "::endgroup::", lines[7])
 		assert.Contains(t, lines[8], "::error title=test::")
 		assert.True(t, cb.PrintedFailure())
@@ -1008,12 +1025,581 @@ func TestWriteActionOutputDefault_DeterministicOrderStdoutBeforeStderrAndNoColor
 	assert.NotContains(t, stderr, "✗")
 	assert.NotContains(t, stderr, "○")
 	assert.NotContains(t, stderr, "Error [c-fail]", "duplicate Error line must be suppressed when progress callback already printed failure")
+	assert.NotContains(t, stderr, "[fail] c-fail", "verbose failure status must not repeat after progress callback printed failure")
+	assert.NotContains(t, stderr, "[fail] d-timeout", "verbose timeout status must not repeat after progress callback printed failure")
 
 	idxA := strings.Index(stderr, "  [ok] a-ok")
 	idxB := strings.Index(stderr, "  [skip] b-skip")
-	idxC := strings.Index(stderr, "  [fail] c-fail")
-	idxD := strings.Index(stderr, "  [fail] d-timeout")
 	idxZ := strings.Index(stderr, "  [cancel] z-cancel")
-	assert.True(t, idxA >= 0 && idxA < idxB && idxB < idxC && idxC < idxD && idxD < idxZ,
-		"actions must be rendered in deterministic sorted order: %s", stderr)
+	assert.True(t, idxA >= 0 && idxA < idxB && idxB < idxZ,
+		"non-failed actions must be rendered in deterministic sorted order: %s", stderr)
+
+	// When progress callback did not print failures, --verbose renders all statuses in sorted order.
+	outBuf.Reset()
+	errBuf.Reset()
+	opts.progressPrintedFailure = false
+	require.NoError(t, opts.writeActionOutputDefault(ctx, result))
+	stderrAll := errBuf.String()
+	idxA2 := strings.Index(stderrAll, "  [ok] a-ok")
+	idxB2 := strings.Index(stderrAll, "  [skip] b-skip")
+	idxC2 := strings.Index(stderrAll, "  [fail] c-fail")
+	idxD2 := strings.Index(stderrAll, "  [fail] d-timeout")
+	idxZ2 := strings.Index(stderrAll, "  [cancel] z-cancel")
+	assert.True(t, idxA2 >= 0 && idxA2 < idxB2 && idxB2 < idxC2 && idxC2 < idxD2 && idxD2 < idxZ2,
+		"all actions must be rendered in deterministic sorted order when progressPrintedFailure is false: %s", stderrAll)
+}
+
+func TestActionProgressCallback_OnActionFailed_ErrfmtRedactionAndHint(t *testing.T) {
+	t.Parallel()
+
+	var errBuf bytes.Buffer
+	cliParams := settings.NewCliParams()
+	w := writer.New(&terminal.IOStreams{Out: &bytes.Buffer{}, ErrOut: &errBuf}, cliParams)
+	cb := NewActionProgressCallbackWithDialect(w, output.PlainCIDialect())
+	tracker := redact.NewTracker()
+	tracker.Track("top-secret-password")
+	cb.tracker = tracker
+
+	dirErr := fmt.Errorf("action failed after 1 attempt(s): %w",
+		fmt.Errorf("provider execution failed: %w",
+			fmt.Errorf("directory: token=top-secret-password: %w", &fs.PathError{
+				Op:   "mkdir",
+				Path: "/path/output/us-east-1",
+				Err:  syscall.EEXIST,
+			}),
+		),
+	)
+
+	cb.OnActionFailed("createRegionDirs[0]", dirErr)
+
+	got := errBuf.String()
+	assert.Contains(t, got, "✗")
+	assert.Contains(t, got, "createRegionDirs[0]")
+	assert.NotContains(t, got, "action failed after")
+	assert.NotContains(t, got, "provider execution failed:")
+	assert.NotContains(t, got, "directory:")
+	assert.NotContains(t, got, "top-secret-password")
+	assert.Contains(t, got, "[REDACTED]")
+	assert.Contains(t, got, "Hint: target directory already exists")
+	assert.Contains(t, got, "choose a different path")
+}
+
+func TestActionErrorRedactionHintsAndCIDialect(t *testing.T) {
+	t.Parallel()
+
+	t.Run("OnActionFailed and writeSanitizedActionError redact secrets surfaced via RedactedError.As hints", func(t *testing.T) {
+		t.Parallel()
+		secretHost := "secret-internal-registry.example.invalid"
+		redactStr := func(s string) string {
+			return strings.ReplaceAll(s, secretHost, redact.RedactedPlaceholder)
+		}
+		degraded := &catalog.AuthDegradedError{Registry: secretHost}
+		redactedErr := redact.WrapRedactedError("auth failed for [REDACTED]", degraded)
+
+		// 1. OnActionFailed scrubs hints produced by errfmt via RedactedError.As.
+		var cbErrBuf bytes.Buffer
+		cbWriter := writer.New(&terminal.IOStreams{Out: &bytes.Buffer{}, ErrOut: &cbErrBuf}, settings.NewCliParams())
+		cb := NewActionProgressCallbackWithDialect(cbWriter, output.GitHubActionsDialect())
+		cb.redactStringFn = redactStr
+		cb.OnActionFailed("push", redactedErr)
+		assert.NotContains(t, cbErrBuf.String(), secretHost, "OnActionFailed must redact secrets in errfmt hints")
+		assert.Contains(t, cbErrBuf.String(), "Hint:")
+		assert.Contains(t, cbErrBuf.String(), "[REDACTED]")
+
+		// 2. writeSanitizedActionError scrubs hints and sanitizes GitHub Actions workflow commands.
+		var topErrBuf bytes.Buffer
+		topWriter := writer.New(
+			&terminal.IOStreams{Out: &bytes.Buffer{}, ErrOut: &topErrBuf},
+			settings.NewCliParams(),
+			writer.WithErrorFormatter(func(_ error, _ string, _ bool) writer.FormattedError {
+				return writer.FormattedError{
+					Message: "failed on " + secretHost + "\n::add-mask::spoof",
+					Hints:   []string{"re-login to " + secretHost + "\n::error::injected\n##[error]spoof"},
+				}
+			}),
+		)
+		writeSanitizedActionError(topWriter, redactedErr, output.GitHubActionsDialect(), redactStr)
+		got := topErrBuf.String()
+		assert.NotContains(t, got, secretHost, "writeSanitizedActionError must redact secrets in message and hints")
+		assert.Contains(t, got, "[REDACTED]")
+		for _, line := range strings.Split(got, "\n") {
+			trimmed := strings.TrimLeft(line, " \t")
+			assert.False(t, strings.HasPrefix(trimmed, "::"), "unexpected raw workflow command line: %q", line)
+			assert.False(t, strings.HasPrefix(trimmed, "##["), "unexpected raw ##[ command line: %q", line)
+		}
+
+		// 3. Explicit WithErrorFormatter(nil) disables formatting/hints.
+		var optOutBuf bytes.Buffer
+		optOutWriter := writer.New(
+			&terminal.IOStreams{Out: &bytes.Buffer{}, ErrOut: &optOutBuf},
+			settings.NewCliParams(),
+			writer.WithErrorFormatter(nil),
+		)
+		rawDirErr := fmt.Errorf("action failed after 1 attempt(s): %w", os.ErrExist)
+		writeSanitizedActionError(optOutWriter, rawDirErr, output.PlainCIDialect(), nil)
+		assert.Contains(t, optOutBuf.String(), "action failed after 1 attempt(s):")
+		assert.NotContains(t, optOutBuf.String(), "Hint:")
+	})
+
+	t.Run("redactDisplayString masks short (<4 byte) sensitive strings and numeric scalars in hints", func(t *testing.T) {
+		t.Parallel()
+		solOpts := &SolutionOptions{
+			sharedResolverOptions: sharedResolverOptions{
+				sensitiveValues: []any{"abc", 42},
+			},
+		}
+		ctx := context.Background()
+		redactFn := func(s string) string {
+			return solOpts.redactDisplayString(ctx, s)
+		}
+
+		// Short string "abc" recovered via RedactedError.As in AuthDegradedError hint.
+		shortDegraded := &catalog.AuthDegradedError{Registry: "abc"}
+		shortRedacted := redact.WrapRedactedError("auth failed for [REDACTED]", shortDegraded)
+
+		var cbBuf bytes.Buffer
+		cbWriter := writer.New(&terminal.IOStreams{Out: &bytes.Buffer{}, ErrOut: &cbBuf}, settings.NewCliParams())
+		cb := NewActionProgressCallbackWithDialect(cbWriter, output.PlainCIDialect())
+		cb.redactStringFn = redactFn
+		cb.OnActionFailed("push", shortRedacted)
+		assert.NotContains(t, cbBuf.String(), "abc", "short sensitive string must be scrubbed from live failure hints")
+		assert.Contains(t, cbBuf.String(), "catalog login [REDACTED]")
+
+		// Numeric scalar 42 in formatted hint via writeSanitizedActionError.
+		var topBuf bytes.Buffer
+		topWriter := writer.New(
+			&terminal.IOStreams{Out: &bytes.Buffer{}, ErrOut: &topBuf},
+			settings.NewCliParams(),
+			writer.WithErrorFormatter(func(_ error, _ string, _ bool) writer.FormattedError {
+				return writer.FormattedError{
+					Message: "pin=42 rejected for abc",
+					Hints:   []string{"verify pin 42 against abc"},
+				}
+			}),
+		)
+		writeSanitizedActionError(topWriter, shortRedacted, output.PlainCIDialect(), redactFn)
+		got := topBuf.String()
+		assert.NotContains(t, got, "42", "numeric sensitive scalar must be scrubbed from formatted error and hints")
+		assert.NotContains(t, got, "abc", "short sensitive string must be scrubbed from formatted error and hints")
+		assert.Contains(t, got, "[REDACTED]")
+	})
+}
+
+type failingActionTestProvider struct {
+	name string
+	err  error
+}
+
+func (p *failingActionTestProvider) Descriptor() *provider.Descriptor {
+	return &provider.Descriptor{
+		Name:         p.name,
+		APIVersion:   "v1",
+		Version:      semver.MustParse("1.0.0"),
+		Description:  "Failing action provider for tests",
+		Capabilities: []provider.Capability{provider.CapabilityAction},
+		Schema:       schemahelper.ObjectSchema(nil, map[string]*jsonschema.Schema{}),
+		OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+			provider.CapabilityAction: schemahelper.ObjectSchema(nil, map[string]*jsonschema.Schema{
+				"success": schemahelper.BoolProp("Action succeeded"),
+			}),
+		},
+	}
+}
+
+func (p *failingActionTestProvider) Execute(_ context.Context, _ any) (*provider.Output, error) {
+	return nil, p.err
+}
+
+func TestVerboseActionFailurePrintsOnceEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: verbose-fail-once
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      boom:
+        provider: failprov
+        inputs: {}
+`
+	solPath := filepath.Join(tmpDir, "solution.yaml")
+	require.NoError(t, os.WriteFile(solPath, []byte(solYAML), 0o600))
+
+	failProv := &failingActionTestProvider{
+		name: "failprov",
+		err:  fmt.Errorf("boom-sentinel-failure"),
+	}
+
+	t.Run("run solution --verbose prints failing action once", func(t *testing.T) {
+		t.Parallel()
+		var outBuf, errBuf bytes.Buffer
+		streams := &terminal.IOStreams{Out: &outBuf, ErrOut: &errBuf}
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		cliParams.Verbose = true
+
+		opts := &SolutionOptions{
+			Verbose:       true,
+			ActionTimeout: 10 * time.Second,
+			CIOutput:      "none",
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				File:            solPath,
+				KvxOutputFlags:  cmdflags.KvxOutputFlags{Output: "auto"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        testRegistry(failProv),
+			},
+		}
+		opts.flagsChanged = map[string]bool{"ci-output": true}
+
+		ctx := settings.IntoContext(context.Background(), cliParams)
+		ctx = logger.WithLogger(ctx, logger.Get(0))
+		ctx = writer.WithWriter(ctx, writer.New(streams, cliParams))
+
+		require.Error(t, opts.Run(ctx))
+		assert.Equal(t, 1, strings.Count(errBuf.String(), "boom-sentinel-failure"),
+			"failing action error must appear once under --verbose:\n%s", errBuf.String())
+	})
+
+	t.Run("run action --verbose prints failing action once", func(t *testing.T) {
+		t.Parallel()
+		var outBuf, errBuf bytes.Buffer
+		streams := &terminal.IOStreams{Out: &outBuf, ErrOut: &errBuf}
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		cliParams.Verbose = true
+
+		opts := &ActionOptions{
+			Names:         []string{"boom"},
+			Verbose:       true,
+			ActionTimeout: 10 * time.Second,
+			CIOutput:      "none",
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				File:            solPath,
+				KvxOutputFlags:  cmdflags.KvxOutputFlags{Output: "auto"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        testRegistry(failProv),
+			},
+		}
+		opts.flagsChanged = map[string]bool{"ci-output": true}
+
+		ctx := settings.IntoContext(context.Background(), cliParams)
+		ctx = logger.WithLogger(ctx, logger.Get(0))
+		ctx = writer.WithWriter(ctx, writer.New(streams, cliParams))
+
+		require.Error(t, opts.Run(ctx))
+		assert.Equal(t, 1, strings.Count(errBuf.String(), "boom-sentinel-failure"),
+			"failing action error must appear once under run action --verbose:\n%s", errBuf.String())
+	})
+}
+
+func TestExecuteResolvers_ProgressNonTTYDegradesCleanly(t *testing.T) {
+	t.Parallel()
+
+	var outBuf, errBuf bytes.Buffer
+	ioStreams := &terminal.IOStreams{Out: &outBuf, ErrOut: &errBuf}
+	cliParams := settings.NewCliParams()
+	ctx := logger.WithLogger(context.Background(), logger.Get(0))
+	reg, err := builtin.DefaultRegistry(ctx)
+	require.NoError(t, err)
+
+	opts := &sharedResolverOptions{
+		IOStreams:       ioStreams,
+		CliParams:       cliParams,
+		Progress:        true,
+		ResolverTimeout: 10 * time.Second,
+		PhaseTimeout:    30 * time.Second,
+	}
+	sol := &solution.Solution{}
+	sol.Metadata.Name = "progress-non-tty"
+	sol.Spec.Resolvers = map[string]*resolver.Resolver{
+		"greeting": {
+			Name: "greeting",
+			Resolve: &resolver.ResolvePhase{
+				With: []resolver.ProviderSource{
+					{
+						Provider: "static",
+						Inputs: map[string]*resolver.ValueRef{
+							"value": {Literal: "hello"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	data, _, err := opts.executeResolvers(ctx, sol, sol.Spec.ResolversToSlice(), nil, reg)
+	require.NoError(t, err)
+	assert.Equal(t, "hello", data["greeting"])
+	assert.NotContains(t, errBuf.String(), "\x1b[", "non-TTY ErrOut must not emit raw mpb ANSI escape sequences")
+
+	// Nil IOStreams with Progress=true must not panic.
+	optsNilStreams := &sharedResolverOptions{
+		IOStreams:       nil,
+		CliParams:       cliParams,
+		Progress:        true,
+		ResolverTimeout: 10 * time.Second,
+		PhaseTimeout:    30 * time.Second,
+	}
+	dataNil, _, err := optsNilStreams.executeResolvers(ctx, sol, sol.Spec.ResolversToSlice(), nil, reg)
+	require.NoError(t, err)
+	assert.Equal(t, "hello", dataNil["greeting"])
+}
+
+func TestSolutionAndActionDynamicHelp(t *testing.T) {
+	tmpDir := t.TempDir()
+	solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: demo-help-solution
+  version: 1.0.0
+spec:
+  resolvers:
+    environment:
+      type: string
+      description: Target environment
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: environment
+          - provider: static
+            inputs:
+              value: dev
+  workflow:
+    actions:
+      deploy:
+        description: Deploy the service
+        provider: message
+        inputs:
+          message: deploying
+`
+	actionsYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: demo-actions-file
+  version: 1.0.0
+spec:
+  resolvers:
+    target:
+      type: string
+      description: Build target
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: target
+          - provider: static
+            inputs:
+              value: all
+  workflow:
+    actions:
+      lint:
+        description: Run project linters
+        provider: message
+        inputs:
+          message: linting
+`
+	solPath := filepath.Join(tmpDir, "solution.yaml")
+	actPath := filepath.Join(tmpDir, "actions.yaml")
+	require.NoError(t, os.WriteFile(solPath, []byte(solYAML), 0o600))
+	require.NoError(t, os.WriteFile(actPath, []byte(actionsYAML), 0o600))
+
+	t.Run("run solution --help auto-discovers solution.yaml and handles StringSlice -a", func(t *testing.T) {
+		t.Chdir(tmpDir)
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		cmd := CommandSolution(settings.NewCliParams(), ioStreams, "scafctl/run")
+		var helpBuf bytes.Buffer
+		cmd.SetOut(&helpBuf)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"-a", "deploy", "--help"})
+		require.NoError(t, cmd.Execute())
+
+		out := helpBuf.String()
+		assert.Contains(t, out, "Solution Resolvers (demo-help-solution):")
+		assert.Contains(t, out, "environment")
+		assert.Contains(t, out, "Solution Actions (demo-help-solution):")
+		assert.Contains(t, out, "deploy")
+		assert.NotContains(t, out, "demo-actions-file", "run solution uses DiscoveryModeSolution and skips actions.yaml")
+	})
+
+	t.Run("run solution -f explicit file renders parameters and actions", func(t *testing.T) {
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		cmd := CommandSolution(settings.NewCliParams(), ioStreams, "scafctl/run")
+		var helpBuf bytes.Buffer
+		cmd.SetOut(&helpBuf)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"-f", solPath, "--help"})
+		require.NoError(t, cmd.Execute())
+
+		out := helpBuf.String()
+		assert.Contains(t, out, "Solution Resolvers (demo-help-solution):")
+		assert.Contains(t, out, "Solution Actions (demo-help-solution):")
+	})
+
+	t.Run("run action --help auto-discovers actions.yaml first and supports positional action name", func(t *testing.T) {
+		t.Chdir(tmpDir)
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		cmd := CommandAction(settings.NewCliParams(), ioStreams, "scafctl/run")
+		var helpBuf bytes.Buffer
+		cmd.SetOut(&helpBuf)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"lint", "--help"})
+		require.NoError(t, cmd.Execute())
+
+		out := helpBuf.String()
+		assert.Contains(t, out, "Solution Resolvers (demo-actions-file):")
+		assert.Contains(t, out, "target")
+		assert.Contains(t, out, "Solution Actions (demo-actions-file):")
+		assert.Contains(t, out, "lint")
+	})
+
+	t.Run("run action -f explicit solution renders its resolvers and actions", func(t *testing.T) {
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		cmd := CommandAction(settings.NewCliParams(), ioStreams, "scafctl/run")
+		var helpBuf bytes.Buffer
+		cmd.SetOut(&helpBuf)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"-f", solPath, "--help"})
+		require.NoError(t, cmd.Execute())
+
+		out := helpBuf.String()
+		assert.Contains(t, out, "Solution Resolvers (demo-help-solution):")
+		assert.Contains(t, out, "Solution Actions (demo-help-solution):")
+	})
+
+	t.Run("run solution rejects invalid positional refs and extra positional args silently on --help", func(t *testing.T) {
+		t.Chdir(tmpDir)
+		// Local path passed positionally (must use -f) produces standard help without crashing or leaking auto-discovered solution.
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		cmdLocal := CommandSolution(settings.NewCliParams(), ioStreams, "scafctl/run")
+		var bufLocal bytes.Buffer
+		cmdLocal.SetOut(&bufLocal)
+		cmdLocal.SetErr(&bytes.Buffer{})
+		cmdLocal.SetArgs([]string{"./solution.yaml", "--help"})
+		require.NoError(t, cmdLocal.Execute())
+		assert.NotContains(t, bufLocal.String(), "Solution Resolvers (demo-help-solution):")
+
+		// Multiple positional names are rejected cleanly on --help.
+		cmdMulti := CommandSolution(settings.NewCliParams(), ioStreams, "scafctl/run")
+		var bufMulti bytes.Buffer
+		cmdMulti.SetOut(&bufMulti)
+		cmdMulti.SetErr(&bytes.Buffer{})
+		cmdMulti.SetArgs([]string{"app-one", "app-two", "--help"})
+		require.NoError(t, cmdMulti.Execute())
+		assert.NotContains(t, bufMulti.String(), "Solution Resolvers (demo-help-solution):")
+	})
+
+	t.Run("hasActionFlag supports StringSlice --action flag on run solution", func(t *testing.T) {
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		cmd := CommandSolution(settings.NewCliParams(), ioStreams, "scafctl/run")
+		require.NoError(t, cmd.Flags().Parse([]string{"-a", "deploy"}))
+		assert.True(t, hasActionFlag(cmd, nil))
+	})
+
+	t.Run("loadHelpSolutionWithConfig returns nil on canceled context", func(t *testing.T) {
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		cmd := CommandSolution(settings.NewCliParams(), ioStreams, "scafctl/run")
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		assert.Nil(t, loadHelpSolutionWithConfig(canceledCtx, cmd, ioStreams, []string{"-f", solPath}, solutionRunHelpConfig))
+	})
+
+	t.Run("loadHelpSolutionWithConfig bounds open stdin pipes without hanging", func(t *testing.T) {
+		// 1. Open OS pipe (simulating `sleep 60 | scafctl run solution -f - --help`).
+		rFile, wFile, err := os.Pipe()
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_ = wFile.Close()
+			_ = rFile.Close()
+		})
+
+		ioStreams := &terminal.IOStreams{In: rFile, Out: &bytes.Buffer{}, ErrOut: &bytes.Buffer{}}
+		cmd := CommandSolution(settings.NewCliParams(), ioStreams, "scafctl/run")
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+		defer cancel()
+
+		start := time.Now()
+		got := loadHelpSolutionWithConfig(ctx, cmd, ioStreams, []string{"-f", "-"}, solutionRunHelpConfig)
+		assert.Nil(t, got)
+		assert.Less(t, time.Since(start), 2*time.Second, "open OS pipe must time out promptly during --help")
+
+		// 2. Open io.PipeReader also unblocks cleanly on timeout.
+		pr, pw := io.Pipe()
+		t.Cleanup(func() {
+			_ = pw.Close()
+			_ = pr.Close()
+		})
+		ioStreamsPipe := &terminal.IOStreams{In: pr, Out: &bytes.Buffer{}, ErrOut: &bytes.Buffer{}}
+		cmdPipe := CommandSolution(settings.NewCliParams(), ioStreamsPipe, "scafctl/run")
+		ctxPipe, cancelPipe := context.WithTimeout(context.Background(), 120*time.Millisecond)
+		defer cancelPipe()
+
+		startPipe := time.Now()
+		gotPipe := loadHelpSolutionWithConfig(ctxPipe, cmdPipe, ioStreamsPipe, []string{"-f", "-"}, solutionRunHelpConfig)
+		assert.Nil(t, gotPipe)
+		assert.Less(t, time.Since(startPipe), 2*time.Second, "open io.PipeReader must time out promptly during --help")
+
+		// 3. Wrapped open pipe (io.NopCloser(bufio.NewReader(openPipe)) and io.NopCloser(openOSPipe))
+		// implements io.WriterTo but must be skipped rather than blocking past the deadline.
+		prBuf, pwBuf := io.Pipe()
+		t.Cleanup(func() {
+			_ = pwBuf.Close()
+			_ = prBuf.Close()
+		})
+		ioStreamsWrapped := &terminal.IOStreams{
+			In:     io.NopCloser(bufio.NewReader(prBuf)),
+			Out:    &bytes.Buffer{},
+			ErrOut: &bytes.Buffer{},
+		}
+		cmdWrapped := CommandSolution(settings.NewCliParams(), ioStreamsWrapped, "scafctl/run")
+		ctxWrapped, cancelWrapped := context.WithTimeout(context.Background(), 120*time.Millisecond)
+		defer cancelWrapped()
+
+		startWrapped := time.Now()
+		gotWrapped := loadHelpSolutionWithConfig(ctxWrapped, cmdWrapped, ioStreamsWrapped, []string{"-f", "-"}, solutionRunHelpConfig)
+		assert.Nil(t, gotWrapped)
+		assert.Less(t, time.Since(startWrapped), 2*time.Second, "wrapped open pipe must not hang during --help")
+
+		ioStreamsWrappedOS := &terminal.IOStreams{
+			In:     io.NopCloser(rFile),
+			Out:    &bytes.Buffer{},
+			ErrOut: &bytes.Buffer{},
+		}
+		cmdWrappedOS := CommandSolution(settings.NewCliParams(), ioStreamsWrappedOS, "scafctl/run")
+		startWrappedOS := time.Now()
+		gotWrappedOS := loadHelpSolutionWithConfig(ctxWrapped, cmdWrappedOS, ioStreamsWrappedOS, []string{"-f", "-"}, solutionRunHelpConfig)
+		assert.Nil(t, gotWrappedOS)
+		assert.Less(t, time.Since(startWrappedOS), 2*time.Second, "io.NopCloser(openOSPipe) must not hang during --help")
+
+		// 4. Redirected regular file (`< solution.yaml`) and io.NopCloser(bytes.NewReader) load normally.
+		regFile, err := os.Open(solPath)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = regFile.Close() })
+
+		ioStreamsReg := &terminal.IOStreams{In: regFile, Out: &bytes.Buffer{}, ErrOut: &bytes.Buffer{}}
+		cmdReg := CommandSolution(settings.NewCliParams(), ioStreamsReg, "scafctl/run")
+		loaded := loadHelpSolutionWithConfig(context.Background(), cmdReg, ioStreamsReg, []string{"-f", "-"}, solutionRunHelpConfig)
+		require.NotNil(t, loaded)
+		assert.Equal(t, "demo-help-solution", loaded.Metadata.Name)
+
+		ioStreamsMem := &terminal.IOStreams{
+			In:     io.NopCloser(bytes.NewReader([]byte(solYAML))),
+			Out:    &bytes.Buffer{},
+			ErrOut: &bytes.Buffer{},
+		}
+		cmdMem := CommandSolution(settings.NewCliParams(), ioStreamsMem, "scafctl/run")
+		loadedMem := loadHelpSolutionWithConfig(context.Background(), cmdMem, ioStreamsMem, []string{"-f", "-"}, solutionRunHelpConfig)
+		require.NotNil(t, loadedMem)
+		assert.Equal(t, "demo-help-solution", loadedMem.Metadata.Name)
+	})
 }

@@ -494,6 +494,30 @@ func TestRunList_AuthHandlerNormalizedAndKindFilter(t *testing.T) {
 	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
 }
 
+func TestRunList_EmptyHumanVsStructured(t *testing.T) {
+	t.Parallel()
+	emptyCache := t.TempDir()
+
+	// Human output writes EmptyState to stderr and leaves stdout empty.
+	ioHuman, outHuman, errHuman := terminal.NewTestIOStreams()
+	wHuman := writer.New(ioHuman, settings.NewCliParams())
+	ctxHuman := writer.WithWriter(t.Context(), wHuman)
+	optsHuman := kvx.NewOutputOptions(ioHuman)
+	require.NoError(t, runList(ctxHuman, &ListOptions{BinaryName: "mycli", CacheDir: emptyCache}, optsHuman))
+	assert.Empty(t, outHuman.String())
+	assert.Contains(t, errHuman.String(), "No plugins cached. Use 'mycli plugins install' to fetch plugins.")
+
+	// Structured JSON output emits [] on stdout and zero stderr noise.
+	ioJSON, outJSON, errJSON := terminal.NewTestIOStreams()
+	wJSON := writer.New(ioJSON, settings.NewCliParams())
+	ctxJSON := writer.WithWriter(t.Context(), wJSON)
+	optsJSON := kvx.NewOutputOptions(ioJSON)
+	optsJSON.Format = "json"
+	require.NoError(t, runList(ctxJSON, &ListOptions{BinaryName: "mycli", CacheDir: emptyCache}, optsJSON))
+	assert.Equal(t, "[]\n", outJSON.String())
+	assert.Empty(t, errJSON.String())
+}
+
 func TestPluginsListDisplaySchema_ParsesAndRendersSnapshot(t *testing.T) {
 	t.Parallel()
 

@@ -472,7 +472,8 @@ spec:
 		assert.Equal(t, exitcode.ActionFailed, code, "stderr: %s", stderr)
 		assert.Equal(t, "--- FAIL: TestWidget (0.01s)\n    widget_test.go:14: expected 200, got 500\n", stdout)
 		assert.Contains(t, stderr, "FAIL\texample/widget\t0.012s\n")
-		assert.Contains(t, stderr, "mockexec: command exited with code 1")
+		assert.Contains(t, stderr, "command exited with code 1")
+		assert.NotContains(t, stderr, "provider execution failed:")
 		assert.NotContains(t, stderr, "mockexec: mockexec:")
 		assert.NotContains(t, stderr, "provider execution failed: provider execution failed:")
 		assert.Equal(t, 1, strings.Count(stderr, "command exited with code 1"),

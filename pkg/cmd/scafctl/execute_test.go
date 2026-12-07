@@ -156,7 +156,9 @@ func TestExecute_UnhandledCobraErrorWritesToErrOut(t *testing.T) {
 	})
 	assert.Equal(t, exitcode.GeneralError, code)
 	assert.Empty(t, outBuf.String())
-	assert.Contains(t, errBuf.String(), "Error:")
+	assert.Contains(t, errBuf.String(), "unknown command")
+	assert.True(t, strings.Contains(errBuf.String(), "✗") || strings.Contains(errBuf.String(), "[fail]"),
+		"unhandled CLI error must use output.ErrorMessage formatting: %q", errBuf.String())
 }
 
 func TestRoot_StructuredOutputRoutesHumanAndWarningsToStderr(t *testing.T) {
@@ -267,7 +269,7 @@ func TestExecute_ErrorFormatterDeduplicatesAndEmitsHintsAndHonorsOverrides(t *te
 		assert.Equal(t, exitcode.GeneralError, code)
 		assert.Empty(t, outBuf.String())
 		assert.NotContains(t, errBuf.String(), "loading solution:")
-		assert.Contains(t, errBuf.String(), "Error: no solution path provided")
+		assert.Contains(t, errBuf.String(), "[fail] no solution path provided")
 		assert.Contains(t, errBuf.String(), `Hint: pass -f <path> or run 'mycli new solution <name> --description "<description>" --output-file solution.yaml' to scaffold one.`)
 	})
 
@@ -286,7 +288,7 @@ func TestExecute_ErrorFormatterDeduplicatesAndEmitsHintsAndHonorsOverrides(t *te
 			},
 		})
 		assert.Equal(t, exitcode.GeneralError, code)
-		assert.Contains(t, errBuf.String(), "Error: loading solution: no solution path provided")
+		assert.Contains(t, errBuf.String(), "[fail] loading solution: no solution path provided")
 		assert.NotContains(t, errBuf.String(), "Hint:")
 	})
 
@@ -311,7 +313,7 @@ func TestExecute_ErrorFormatterDeduplicatesAndEmitsHintsAndHonorsOverrides(t *te
 			},
 		})
 		assert.Equal(t, exitcode.GeneralError, code)
-		assert.Contains(t, errBuf.String(), "Error: custom(mycli):")
+		assert.Contains(t, errBuf.String(), "[fail] custom(mycli):")
 		assert.Contains(t, errBuf.String(), "Hint: custom-hint")
 	})
 }
@@ -539,4 +541,55 @@ func TestRoot_AuthTokenLocalProfileOverridesHint(t *testing.T) {
 		assert.Contains(t, stderr, "custom(mycli):")
 		assert.Contains(t, stderr, "Hint: custom-token-hint")
 	})
+}
+
+func TestExecute_WrappedCommandErrorsPrintOnce(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("{}\n"), 0o600))
+
+	// A regular file passed as --cache-dir causes plugin cache listing to fail.
+	notADir := filepath.Join(t.TempDir(), "not-a-dir")
+	require.NoError(t, os.WriteFile(notADir, []byte("x"), 0o600))
+
+	badKubeconfig := filepath.Join(t.TempDir(), "bad-kubeconfig")
+	require.NoError(t, os.WriteFile(badKubeconfig, []byte(":::not valid yaml:::["), 0o600))
+
+	origArgs := os.Args
+	t.Cleanup(func() { os.Args = origArgs })
+
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{
+			name: "plugins list",
+			args: []string{"scafctl", "--no-color", "plugins", "list", "--cache-dir", notADir},
+		},
+		{
+			name: "plugins prune",
+			args: []string{"scafctl", "--no-color", "plugins", "prune", "--all", "--cache-dir", notADir},
+		},
+		{
+			name: "plugins remove",
+			args: []string{"scafctl", "--no-color", "plugins", "remove", "nonexistent", "--cache-dir", notADir},
+		},
+		{
+			name: "kube status",
+			args: []string{"scafctl", "--no-color", "kube", "status", "--kubeconfig", badKubeconfig},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ioStreams, _, errBuf := terminal.NewTestIOStreams()
+			os.Args = tc.args
+			code := Execute(context.Background(), &RootOptions{
+				IOStreams:  ioStreams,
+				ConfigPath: cfgPath,
+			})
+			assert.NotEqual(t, exitcode.Success, code)
+			assert.Equal(t, 1, strings.Count(errBuf.String(), "[fail]"),
+				"command error must be printed exactly once: %q", errBuf.String())
+		})
+	}
 }

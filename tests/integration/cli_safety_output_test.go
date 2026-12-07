@@ -229,7 +229,8 @@ func TestIntegration_CLISafety_TermDumbSuppressesANSIAndStatusIcons(t *testing.T
 	combined := stdout + stderr
 	assert.NotContains(t, combined, "\x1b[", "TERM=dumb must suppress ANSI escape sequences")
 	assert.NotContains(t, combined, "✅", "TERM=dumb must suppress status emojis")
-	assert.Contains(t, stdout, "Valid: "+cfgPath)
+	assert.NotContains(t, combined, "✓", "TERM=dumb must suppress Unicode status glyphs")
+	assert.Contains(t, stdout, "[ok] Valid: "+cfgPath)
 	assert.Contains(t, stdout, "  Version: 1")
 	assert.Contains(t, stdout, "  Default catalog: local")
 }

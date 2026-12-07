@@ -138,6 +138,7 @@ func TestIntegration_CLIDoctor(t *testing.T) {
 		assert.Contains(t, combined, "     -> scafctl mcp init --target vscode --scope project")
 		assert.NotContains(t, combined, "[warn]")
 		assert.NotContains(t, combined, "💡")
+		assert.NotContains(t, combined, " i ")
 
 		// --strict turns warnings into exitcode.ValidationFailed (2)
 		_, _, strictCode := runDoctorInDir(t, workDir, env, "doctor", "--offline", "--category", "mcp", "--strict")

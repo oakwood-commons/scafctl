@@ -222,6 +222,69 @@ func TestRoot_UsageTemplateHidesGlobalFlags(t *testing.T) {
 	}
 }
 
+func TestRoot_QuickStartFooter(t *testing.T) {
+	t.Parallel()
+
+	t.Run("default root help includes Quick Start with explore, new solution, and doctor", func(t *testing.T) {
+		t.Parallel()
+		cmd, cleanup := Root(nil)
+		defer cleanup()
+		var buf strings.Builder
+		cmd.SetOut(&buf)
+		cmd.SetArgs([]string{"--help"})
+		require.NoError(t, cmd.Execute())
+		out := buf.String()
+		assert.Contains(t, out, "Quick Start:")
+		assert.Contains(t, out, "scafctl explore")
+		assert.Contains(t, out, "scafctl new solution")
+		assert.Contains(t, out, "scafctl doctor")
+	})
+
+	t.Run("embedder BinaryName and DisabledCommands customize Quick Start", func(t *testing.T) {
+		t.Parallel()
+		cmd, cleanup := Root(&RootOptions{
+			BinaryName:       "mycli",
+			DisabledCommands: []string{"doctor"},
+		})
+		defer cleanup()
+		var buf strings.Builder
+		cmd.SetOut(&buf)
+		cmd.SetArgs([]string{"--help"})
+		require.NoError(t, cmd.Execute())
+		out := buf.String()
+		assert.Contains(t, out, "Quick Start:")
+		assert.Contains(t, out, "mycli explore")
+		assert.Contains(t, out, "mycli new solution")
+		assert.NotContains(t, out, "mycli doctor")
+		assert.NotContains(t, out, "scafctl")
+	})
+
+	t.Run("omits Quick Start completely when all three commands are disabled", func(t *testing.T) {
+		t.Parallel()
+		cmd, cleanup := Root(&RootOptions{
+			BinaryName:       "mycli",
+			DisabledCommands: []string{"explore", "new", "doctor"},
+		})
+		defer cleanup()
+		var buf strings.Builder
+		cmd.SetOut(&buf)
+		cmd.SetArgs([]string{"--help"})
+		require.NoError(t, cmd.Execute())
+		assert.NotContains(t, buf.String(), "Quick Start:")
+	})
+
+	t.Run("subcommand help does not show root Quick Start footer", func(t *testing.T) {
+		t.Parallel()
+		cmd, cleanup := Root(nil)
+		defer cleanup()
+		var buf strings.Builder
+		cmd.SetOut(&buf)
+		cmd.SetArgs([]string{"run", "--help"})
+		require.NoError(t, cmd.Execute())
+		assert.NotContains(t, buf.String(), "Quick Start:")
+	})
+}
+
 func TestRoot_ParallelConstruction(t *testing.T) {
 	t.Parallel()
 	// Verify that constructing multiple Root() commands concurrently

@@ -101,9 +101,7 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 			view := state.BuildListView(sd)
 			resolvers := view.SectionByName(resolversSection)
 			if resolvers == nil || len(resolvers.Rows) == 0 {
-				if cliParams == nil || !cliParams.IsQuiet {
-					w.Warning("State file has no persisted resolver values")
-				}
+				w.EmptyState("State file has no persisted resolver values.", fmt.Sprintf("Run '%s state set --persist <key> <value>' to store one.", binName))
 				return nil
 			}
 			return kvxOpts.Write(resolvers.Rows)

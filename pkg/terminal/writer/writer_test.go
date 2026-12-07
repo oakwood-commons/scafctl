@@ -45,7 +45,7 @@ func TestSuccess(t *testing.T) {
 
 	w.Success("Operation completed")
 	assert.Contains(t, outBuf.String(), "Operation completed")
-	assert.Contains(t, outBuf.String(), "✅")
+	assert.Contains(t, outBuf.String(), "✓")
 }
 
 func TestSuccessf(t *testing.T) {
@@ -53,7 +53,7 @@ func TestSuccessf(t *testing.T) {
 	w.cliParams.NoColor = true
 
 	w.Successf("Processed %d items in %s", 42, "5s")
-	assert.Contains(t, outBuf.String(), "Processed 42 items in 5s")
+	assert.Contains(t, outBuf.String(), "[ok] Processed 42 items in 5s")
 }
 
 func TestSuccess_NoColor(t *testing.T) {
@@ -61,8 +61,8 @@ func TestSuccess_NoColor(t *testing.T) {
 	w.cliParams.NoColor = true
 
 	w.Success("Operation completed")
-	assert.Contains(t, outBuf.String(), "Operation completed")
-	assert.NotContains(t, outBuf.String(), "✅")
+	assert.Contains(t, outBuf.String(), "[ok] Operation completed")
+	assert.NotContains(t, outBuf.String(), "✓")
 }
 
 func TestSuccess_Quiet(t *testing.T) {
@@ -79,7 +79,7 @@ func TestWarning(t *testing.T) {
 	w.Warning("Something might be wrong")
 	assert.Empty(t, outBuf.String(), "Warning must write to stderr, not stdout")
 	assert.Contains(t, errBuf.String(), "Something might be wrong")
-	assert.Contains(t, errBuf.String(), "⚠️")
+	assert.Contains(t, errBuf.String(), "!")
 }
 
 func TestWarningf(t *testing.T) {
@@ -106,7 +106,7 @@ func TestWarnStderr(t *testing.T) {
 	w.WarnStderr("System diagnostic")
 	assert.Empty(t, outBuf.String(), "WarnStderr should not write to stdout")
 	assert.Contains(t, errBuf.String(), "System diagnostic")
-	assert.Contains(t, errBuf.String(), "⚠️")
+	assert.Contains(t, errBuf.String(), "!")
 }
 
 func TestWarnStderrf(t *testing.T) {
@@ -132,7 +132,7 @@ func TestPlainStderr(t *testing.T) {
 	w.PlainStderr("diagnostic output")
 	assert.Empty(t, outBuf.String(), "PlainStderr should not write to stdout")
 	assert.Contains(t, errBuf.String(), "diagnostic output")
-	assert.NotContains(t, errBuf.String(), "⚠️", "PlainStderr should not add warning styling")
+	assert.NotContains(t, errBuf.String(), " ! ", "PlainStderr should not add warning styling")
 }
 
 func TestPlainStderrf(t *testing.T) {
@@ -156,7 +156,7 @@ func TestError(t *testing.T) {
 
 	w.Error("Something went wrong")
 	assert.Contains(t, errBuf.String(), "Something went wrong")
-	assert.Contains(t, errBuf.String(), "❌")
+	assert.Contains(t, errBuf.String(), "✗")
 }
 
 func TestErrorf(t *testing.T) {
@@ -164,7 +164,7 @@ func TestErrorf(t *testing.T) {
 	w.cliParams.NoColor = true
 
 	w.Errorf("Failed to open %s: %v", "file.txt", "not found")
-	assert.Contains(t, errBuf.String(), "Failed to open file.txt: not found")
+	assert.Contains(t, errBuf.String(), "[fail] Failed to open file.txt: not found")
 }
 
 func TestError_NoColor(t *testing.T) {
@@ -172,8 +172,8 @@ func TestError_NoColor(t *testing.T) {
 	w.cliParams.NoColor = true
 
 	w.Error("Something went wrong")
-	assert.Contains(t, errBuf.String(), "Something went wrong")
-	assert.NotContains(t, errBuf.String(), "❌")
+	assert.Contains(t, errBuf.String(), "[fail] Something went wrong")
+	assert.NotContains(t, errBuf.String(), "✗")
 }
 
 func TestError_NotSuppressedByQuiet(t *testing.T) {
@@ -233,7 +233,7 @@ func TestInfo(t *testing.T) {
 
 	w.Info("Here's some information")
 	assert.Contains(t, outBuf.String(), "Here's some information")
-	assert.Contains(t, outBuf.String(), "💡")
+	assert.Contains(t, outBuf.String(), " i ")
 }
 
 func TestInfof(t *testing.T) {
@@ -258,7 +258,7 @@ func TestDebug(t *testing.T) {
 
 	w.Debug("Debug information")
 	assert.Contains(t, outBuf.String(), "Debug information")
-	assert.Contains(t, outBuf.String(), "🐛")
+	assert.Contains(t, outBuf.String(), " * ")
 }
 
 func TestDebugf(t *testing.T) {
@@ -693,9 +693,9 @@ func TestSublineAndSublinef(t *testing.T) {
 		wantErr       string
 	}{
 		{
-			name:    "color enabled indents 4 spaces on stdout",
+			name:    "color enabled indents 3 spaces on stdout",
 			noColor: false,
-			wantOut: "    Run 'scafctl update' to upgrade.\n",
+			wantOut: "   Run 'scafctl update' to upgrade.\n",
 		},
 		{
 			name:    "no-color indents 2 spaces on stdout",
@@ -706,13 +706,13 @@ func TestSublineAndSublinef(t *testing.T) {
 			name:      "Sublinef formats with color indent",
 			noColor:   false,
 			useFormat: true,
-			wantOut:   "    Run 'scafctl update' to upgrade.\n",
+			wantOut:   "   Run 'scafctl update' to upgrade.\n",
 		},
 		{
 			name:          "WithHumanToStderr routes subline to stderr",
 			noColor:       false,
 			humanToStderr: true,
-			wantErr:       "    Run 'scafctl update' to upgrade.\n",
+			wantErr:       "   Run 'scafctl update' to upgrade.\n",
 		},
 		{
 			name:    "quiet suppresses subline",
@@ -958,7 +958,7 @@ func TestWriteError_ErrorFormatterAndQuietNoColorDebug(t *testing.T) {
 		w.WriteError(wrapped)
 
 		assert.Empty(t, outBuf.String(), "WriteError and Hints must never write to stdout")
-		assert.Equal(t, "concise failure\n  Hint: run 'mycli platform doctor'\n", errBuf.String())
+		assert.Equal(t, "[fail] concise failure\n  Hint: run 'mycli platform doctor'\n", errBuf.String())
 		assert.Equal(t, "mycli platform", *seenPrefix)
 		assert.False(t, *seenDebug)
 		assert.True(t, *seenIsSentinel)
@@ -968,14 +968,14 @@ func TestWriteError_ErrorFormatterAndQuietNoColorDebug(t *testing.T) {
 		assert.Nil(t, w.LastHintsFor(errors.New("unrelated")))
 	})
 
-	t.Run("color mode indents Hint by 4 spaces", func(t *testing.T) {
+	t.Run("color mode indents Hint by 3 spaces", func(t *testing.T) {
 		t.Parallel()
 		formatter, _, _, _ := newRecorderFormatter()
 		w, _, errBuf := newTestWriter(WithErrorFormatter(formatter))
 		w.cliParams.NoColor = false
 
 		w.WriteError(wrapped)
-		assert.Contains(t, errBuf.String(), "\n    Hint: run 'scafctl doctor'\n")
+		assert.Contains(t, errBuf.String(), "\n   Hint: run 'scafctl doctor'\n")
 	})
 
 	t.Run("quiet keeps primary error visible and suppresses Hints", func(t *testing.T) {
@@ -987,7 +987,7 @@ func TestWriteError_ErrorFormatterAndQuietNoColorDebug(t *testing.T) {
 
 		w.WriteError(wrapped)
 		assert.Empty(t, outBuf.String())
-		assert.Equal(t, "concise failure\n", errBuf.String())
+		assert.Equal(t, "[fail] concise failure\n", errBuf.String())
 	})
 
 	t.Run("debug passes debug=true to ErrorFormatter", func(t *testing.T) {
@@ -1048,7 +1048,7 @@ func TestWriteError_ErrorFormatterAndQuietNoColorDebug(t *testing.T) {
 		// Non-error trailing arguments and indexed format verbs fall back cleanly.
 		errBuf.Reset()
 		w.Errorf("plain string: %v", "not-an-error")
-		assert.Equal(t, "plain string: not-an-error\n", errBuf.String())
+		assert.Equal(t, "[fail] plain string: not-an-error\n", errBuf.String())
 
 		errBuf.Reset()
 		w.Errorf("indexed %[1]s: %v", "label", sentinel)
@@ -1068,12 +1068,12 @@ func TestWriteError_ErrorFormatterAndQuietNoColorDebug(t *testing.T) {
 			w.Errorf("%v", typedNil)
 			assert.False(t, w.WasHinted(typedNil))
 		})
-		assert.Equal(t, "<nil>\n", errBuf.String())
+		assert.Equal(t, "[fail] <nil>\n", errBuf.String())
 
 		errBuf.Reset()
 		w.WriteError(sentinel)
 		assert.False(t, w.WasHinted(sentinel), "whitespace-only hints must not mark error as hinted")
-		assert.Equal(t, "sentinel failure\n", errBuf.String())
+		assert.Equal(t, "[fail] sentinel failure\n", errBuf.String())
 	})
 
 	t.Run("Clone preserves WithErrorFormatter and WithErrorFormatter(nil) disables default", func(t *testing.T) {
@@ -1085,7 +1085,7 @@ func TestWriteError_ErrorFormatterAndQuietNoColorDebug(t *testing.T) {
 		var cloneErr bytes.Buffer
 		cloned := base.Clone(WithIOStreams(&terminal.IOStreams{Out: &bytes.Buffer{}, ErrOut: &cloneErr}))
 		cloned.WriteError(wrapped)
-		assert.Equal(t, "concise failure\n  Hint: run 'scafctl doctor'\n", cloneErr.String())
+		assert.Equal(t, "[fail] concise failure\n  Hint: run 'scafctl doctor'\n", cloneErr.String())
 
 		var rawErr bytes.Buffer
 		disabled := base.Clone(
@@ -1093,7 +1093,7 @@ func TestWriteError_ErrorFormatterAndQuietNoColorDebug(t *testing.T) {
 			WithErrorFormatter(nil),
 		)
 		disabled.WriteError(wrapped)
-		assert.Equal(t, "outer context: sentinel failure\n", rawErr.String())
+		assert.Equal(t, "[fail] outer context: sentinel failure\n", rawErr.String())
 	})
 
 	t.Run("nil safety on WriteError, Hint, and WasHinted", func(t *testing.T) {
@@ -1128,5 +1128,109 @@ func TestSetDefaultErrorFormatter(t *testing.T) {
 	w.cliParams.NoColor = true
 	w.Errorf("%v", errors.New("boom"))
 	assert.Empty(t, outBuf.String())
-	assert.Equal(t, "default:boom\n  Hint: check scafctl\n", errBuf.String())
+	assert.Equal(t, "[fail] default:boom\n  Hint: check scafctl\n", errBuf.String())
+}
+
+func TestEmptyState(t *testing.T) {
+	t.Parallel()
+
+	t.Run("writes message and hint to stderr only", func(t *testing.T) {
+		t.Parallel()
+		w, outBuf, errBuf := newTestWriter()
+		w.EmptyState("No secrets found.", "Run 'scafctl secrets set <name>' to add one.")
+		assert.Empty(t, outBuf.String())
+		assert.Equal(t, "No secrets found. Run 'scafctl secrets set <name>' to add one.\n", errBuf.String())
+	})
+
+	t.Run("writes message alone when hint is empty", func(t *testing.T) {
+		t.Parallel()
+		w, outBuf, errBuf := newTestWriter()
+		w.EmptyState("No resolvers recorded in snapshot.", "")
+		assert.Empty(t, outBuf.String())
+		assert.Equal(t, "No resolvers recorded in snapshot.\n", errBuf.String())
+	})
+
+	t.Run("suppressed when quiet", func(t *testing.T) {
+		t.Parallel()
+		w, outBuf, errBuf := newTestWriter()
+		w.cliParams.IsQuiet = true
+		w.EmptyState("No secrets found.", "Run 'scafctl secrets set <name>' to add one.")
+		assert.Empty(t, outBuf.String())
+		assert.Empty(t, errBuf.String())
+	})
+
+	t.Run("nil safe and empty no-op", func(t *testing.T) {
+		t.Parallel()
+		var nilWriter *Writer
+		nilWriter.EmptyState("ignored", "ignored")
+
+		w, outBuf, errBuf := newTestWriter()
+		w.EmptyState("   ", "  ")
+		assert.Empty(t, outBuf.String())
+		assert.Empty(t, errBuf.String())
+	})
+}
+
+func TestFormatErrorAndFallback(t *testing.T) {
+	t.Parallel()
+
+	sampleErr := errors.New("boom")
+	fallback := func(err error, bin string, debug bool) FormattedError {
+		return FormattedError{
+			Message: fmt.Sprintf("fallback(%s,%t): %s", bin, debug, err.Error()),
+			Hints:   []string{"fallback-hint"},
+		}
+	}
+
+	t.Run("nil receiver and nil/typed-nil errors are safe", func(t *testing.T) {
+		t.Parallel()
+		var nilWriter *Writer
+		assert.Equal(t, FormattedError{}, nilWriter.FormatError(nil))
+		assert.Equal(t, FormattedError{}, nilWriter.FormatErrorWithFallback(nil, fallback))
+
+		var typedNil *os.PathError
+		w, _, _ := newTestWriter()
+		assert.Equal(t, FormattedError{}, w.FormatError(typedNil))
+		assert.Equal(t, FormattedError{}, w.FormatErrorWithFallback(typedNil, fallback))
+	})
+
+	t.Run("explicit WithErrorFormatter overrides fallback", func(t *testing.T) {
+		t.Parallel()
+		w, _, _ := newTestWriter(WithErrorFormatter(func(err error, _ string, _ bool) FormattedError {
+			return FormattedError{Message: "custom:" + err.Error(), Hints: []string{"custom-hint"}}
+		}))
+		got := w.FormatError(sampleErr)
+		assert.Equal(t, "custom:boom", got.Message)
+		assert.Equal(t, []string{"custom-hint"}, got.Hints)
+
+		gotWithFallback := w.FormatErrorWithFallback(sampleErr, fallback)
+		assert.Equal(t, got, gotWithFallback)
+	})
+
+	t.Run("explicit WithErrorFormatter(nil) disables fallback", func(t *testing.T) {
+		t.Parallel()
+		w, _, _ := newTestWriter(WithErrorFormatter(nil))
+		got := w.FormatErrorWithFallback(sampleErr, fallback)
+		assert.Equal(t, "boom", got.Message)
+		assert.Empty(t, got.Hints)
+	})
+
+	t.Run("unset formatter uses fallback when no default formatter is active", func(t *testing.T) {
+		// Isolate against any process-wide default formatter for this check.
+		prev := getDefaultErrorFormatter()
+		SetDefaultErrorFormatter(nil)
+		t.Cleanup(func() { SetDefaultErrorFormatter(prev) })
+
+		w, _, _ := newTestWriter()
+		w.cliParams.BinaryName = "mycli"
+		w.cliParams.MinLogLevel = "debug"
+
+		got := w.FormatErrorWithFallback(sampleErr, fallback)
+		assert.Equal(t, "fallback(mycli,true): boom", got.Message)
+		assert.Equal(t, []string{"fallback-hint"}, got.Hints)
+
+		gotNilFallback := w.FormatErrorWithFallback(sampleErr, nil)
+		assert.Equal(t, "boom", gotNilFallback.Message)
+		assert.Empty(t, gotNilFallback.Hints)
+	})
 }

@@ -44,6 +44,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/oakwood-commons/scafctl/pkg/state"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/errfmt"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/output"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -354,6 +355,8 @@ Examples:
 	// Defaults from cliParams (embedder/config); the flag overrides it.
 	cCmd.Flags().BoolVar(&options.DetailedExitCode, "detailed-exit-code", detailedDefault, "Return a distinct exit code (12) when the run completes with partial success (some continueOnError actions failed); default off (partial success exits 0)")
 	cCmd.Flags().StringVar(&options.CIOutput, "ci-output", settings.DefaultActionCIOutput, "CI output format for action banners and annotations (auto|none|github-actions)")
+
+	setSolutionHelpFunc(cCmd, cliParams, ioStreams, solutionRunHelpConfig)
 
 	return cCmd
 }
@@ -913,6 +916,12 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 		actionCtx = writer.WithWriter(actionCtx, cbWriter)
 		progressCB = NewActionProgressCallbackWithDialect(cbWriter, ciDialect)
 		progressCB.tracker = displayTracker
+		progressCB.redactStringFn = func(s string) string {
+			return o.redactDisplayString(actionCtx, s)
+		}
+		progressCB.redactErrorFn = func(err error) error {
+			return o.redactDisplayError(actionCtx, err)
+		}
 		actionProgressCallback = progressCB
 	}
 	actionCtx = action.WithDisplayTracker(actionCtx, displayTracker)
@@ -968,9 +977,8 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 			executionData = resolverExecutionData
 		}
 		alreadyPrinted := o.progressPrintedFailure && result.FinalStatus != action.ExecutionCancelled
-		errMsg := wrappedErr.Error()
-		if ciDialect != nil {
-			errMsg = ciDialect.SanitizeMultiline(errMsg)
+		redactStr := func(s string) string {
+			return o.redactDisplayString(actionCtx, s)
 		}
 		// An action failed hard. In structured output the full action envelope
 		// (status:"failed", per-action error, failedActions) is far more useful
@@ -978,9 +986,7 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 		if o.isStructuredOutput() {
 			if writeErr := o.writeActionOutput(ctx, result, executionData); writeErr == nil {
 				if !alreadyPrinted {
-					if w := writer.FromContext(ctx); w != nil {
-						w.Error(errMsg)
-					}
+					writeSanitizedActionError(writer.FromContext(ctx), wrappedErr, ciDialect, redactStr)
 				}
 				return exitcode.WithCode(wrappedErr, exitcode.ActionFailed)
 			}
@@ -990,9 +996,7 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 		if alreadyPrinted {
 			return exitcode.WithCode(wrappedErr, exitcode.ActionFailed)
 		}
-		if w := writer.FromContext(ctx); w != nil {
-			w.Error(errMsg)
-		}
+		writeSanitizedActionError(writer.FromContext(ctx), wrappedErr, ciDialect, redactStr)
 		return exitcode.WithCode(wrappedErr, exitcode.ActionFailed)
 	}
 
@@ -1493,7 +1497,7 @@ func (o *SolutionOptions) displayRedactionTracker() *redact.Tracker {
 }
 
 func (o *SolutionOptions) redactDisplayString(ctx context.Context, s string) string {
-	out, _ := execute.RedactDisplayValue(s, o.humanDisplaySensitiveValues(), redact.FromContext(ctx)).(string)
+	out, _ := redact.DisplayAny(s, o.humanDisplaySensitiveValues(), redact.FromContext(ctx)).(string)
 	return out
 }
 
@@ -1536,8 +1540,11 @@ func (o *SolutionOptions) writeActionOutputDefault(ctx context.Context, result *
 			continue
 		}
 		safeName := dialect.SanitizeInline(name)
-		// Verbose: show a status line for every action on stderr
-		if o.Verbose {
+		// Verbose: show a status line for every action on stderr, skipping
+		// failed/timed-out entries when ActionProgressCallback already reported
+		// the failure during live execution.
+		isActionFailure := ar.Status == action.StatusFailed || ar.Status == action.StatusTimeout
+		if o.Verbose && (!isActionFailure || !o.progressPrintedFailure) {
 			o.writeVerboseActionStatus(w, name, ar, o.redactDisplayString(ctx, ar.Error))
 		}
 
@@ -2072,13 +2079,15 @@ func synchronizeActionStreams(w *writer.Writer, actionStreams *provider.IOStream
 // GitHub Actions), it wraps at most one active action at a time in ::group:: /
 // ::endgroup:: markers and emits ::error annotations on failure or timeout.
 type ActionProgressCallback struct {
-	w           *writer.Writer
-	dialect     output.CIDialect
-	tracker     *redact.Tracker
-	mu          sync.Mutex
-	activeGroup string
-	printedFail bool
-	starts      sync.Map // actionName -> time.Time
+	w              *writer.Writer
+	dialect        output.CIDialect
+	tracker        *redact.Tracker
+	redactStringFn func(string) string
+	redactErrorFn  func(error) error
+	mu             sync.Mutex
+	activeGroup    string
+	printedFail    bool
+	starts         sync.Map // actionName -> time.Time
 }
 
 // NewActionProgressCallback creates a new action progress callback with plain formatting.
@@ -2127,7 +2136,7 @@ func (a *ActionProgressCallback) OnActionStart(actionName, description string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	description = a.tracker.RedactString(description)
+	description = a.redactString(description)
 	if !a.w.IsQuiet() && a.activeGroup == "" {
 		if grp := a.dialect.GroupStart(actionName, description); grp != "" {
 			a.w.PlainStderrDirective(grp)
@@ -2152,6 +2161,56 @@ func (a *ActionProgressCallback) OnActionComplete(actionName string, _ any) {
 	a.closeGroupLocked(actionName)
 }
 
+func formatActionError(w *writer.Writer, err error) writer.FormattedError {
+	if err == nil {
+		return writer.FormattedError{}
+	}
+	return w.FormatErrorWithFallback(err, errfmt.Format)
+}
+
+func writeSanitizedActionError(w *writer.Writer, err error, dialect output.CIDialect, redactStr func(string) string) {
+	if w == nil || err == nil {
+		return
+	}
+	if dialect == nil {
+		dialect = output.PlainCIDialect()
+	}
+	fe := formatActionError(w, err)
+	msg := fe.Message
+	if msg == "" {
+		msg = err.Error()
+	}
+	if redactStr != nil {
+		msg = redactStr(msg)
+	}
+	w.Error(dialect.SanitizeMultiline(msg))
+	for _, h := range fe.Hints {
+		if redactStr != nil {
+			h = redactStr(h)
+		}
+		if trimmed := strings.TrimSpace(h); trimmed != "" {
+			w.Hint(dialect.SanitizeMultiline(trimmed))
+		}
+	}
+}
+
+func (a *ActionProgressCallback) redactString(s string) string {
+	if a.redactStringFn != nil {
+		s = a.redactStringFn(s)
+	}
+	return a.tracker.RedactString(s)
+}
+
+func (a *ActionProgressCallback) redactError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if a.redactErrorFn != nil {
+		err = a.redactErrorFn(err)
+	}
+	return a.tracker.RedactError(err)
+}
+
 func (a *ActionProgressCallback) OnActionFailed(actionName string, err error) {
 	elapsed := a.elapsed(actionName)
 	a.mu.Lock()
@@ -2159,11 +2218,32 @@ func (a *ActionProgressCallback) OnActionFailed(actionName string, err error) {
 
 	a.printedFail = true
 	safeName := a.dialect.SanitizeInline(actionName)
-	errText := ""
+	var (
+		errText string
+		hints   []string
+	)
 	if err != nil {
-		errText = a.tracker.RedactString(err.Error())
+		redactedErr := a.redactError(err)
+		fe := formatActionError(a.w, redactedErr)
+		errText = fe.Message
+		if errText == "" {
+			errText = redactedErr.Error()
+		}
+		errText = a.redactString(errText)
+		for _, h := range fe.Hints {
+			if cleaned := strings.TrimSpace(a.redactString(h)); cleaned != "" {
+				hints = append(hints, a.dialect.SanitizeMultiline(cleaned))
+			}
+		}
 	}
-	a.w.Errorf("    failed: %s (%s): %s", safeName, formatElapsed(elapsed), a.dialect.SanitizeMultiline(errText))
+	if errText != "" {
+		a.w.Error(fmt.Sprintf("%s (%s): %s", safeName, formatElapsed(elapsed), a.dialect.SanitizeMultiline(errText)))
+	} else {
+		a.w.Error(fmt.Sprintf("%s (%s)", safeName, formatElapsed(elapsed)))
+	}
+	for _, h := range hints {
+		a.w.Hint(h)
+	}
 	a.forceCloseGroupLocked()
 	if err != nil {
 		if ann := a.dialect.ErrorAnnotation(actionName, errText); ann != "" {
@@ -2173,6 +2253,8 @@ func (a *ActionProgressCallback) OnActionFailed(actionName string, err error) {
 }
 
 func (a *ActionProgressCallback) OnActionSkipped(actionName, reason string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.w.PlainStderrf("    skipped: %s (%s)", a.dialect.SanitizeInline(actionName), a.dialect.SanitizeInline(reason))
 }
 
@@ -2182,7 +2264,7 @@ func (a *ActionProgressCallback) OnActionTimeout(actionName string, timeout time
 	defer a.mu.Unlock()
 
 	a.printedFail = true
-	a.w.Errorf("    timeout: %s (after %s)", a.dialect.SanitizeInline(actionName), formatElapsed(elapsed))
+	a.w.Errorf("timeout: %s (after %s)", a.dialect.SanitizeInline(actionName), formatElapsed(elapsed))
 	a.forceCloseGroupLocked()
 	msg := fmt.Sprintf("action timed out after %s", formatElapsed(elapsed))
 	if timeout > 0 {
@@ -2203,14 +2285,18 @@ func (a *ActionProgressCallback) OnActionCancelled(actionName string) {
 }
 
 func (a *ActionProgressCallback) OnRetryAttempt(actionName string, attempt, maxAttempts int, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	errText := ""
 	if err != nil {
-		errText = a.dialect.SanitizeMultiline(a.tracker.RedactString(err.Error()))
+		errText = a.dialect.SanitizeMultiline(a.redactString(err.Error()))
 	}
 	a.w.PlainStderrf("    retry %d/%d: %s: %s", attempt, maxAttempts, a.dialect.SanitizeInline(actionName), errText)
 }
 
 func (a *ActionProgressCallback) OnForEachProgress(actionName string, completed, total int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.w.Verbosef("[ACTION] %s: %d/%d iterations complete", a.dialect.SanitizeInline(actionName), completed, total)
 }
 

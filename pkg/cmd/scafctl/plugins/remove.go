@@ -183,7 +183,7 @@ func runRemove(ctx context.Context, opts *RemoveOptions, args []string) error {
 	})
 	if err != nil {
 		w.Errorf("%v", err)
-		return err
+		return exitcode.WithCode(err, exitcode.GetCode(err))
 	}
 
 	appName := opts.AppName

@@ -154,28 +154,28 @@ func TestSuccessMessage(t *testing.T) {
 		expected string
 	}{
 		{
-			name:     "noColor true returns plain message",
+			name:     "noColor true returns ASCII prefix",
 			msg:      "Operation completed",
 			noColor:  true,
-			expected: "Operation completed",
+			expected: "[ok] Operation completed",
 		},
 		{
 			name:     "noColor false returns styled message",
 			msg:      "Operation completed",
 			noColor:  false,
-			expected: " ✅ Operation completed", // styles.SuccessStyle.Render("✅") returns "✅" in tests
+			expected: " ✓ Operation completed",
 		},
 		{
 			name:     "empty message with noColor true",
 			msg:      "",
 			noColor:  true,
-			expected: "",
+			expected: "[ok]",
 		},
 		{
 			name:     "empty message with noColor false",
 			msg:      "",
 			noColor:  false,
-			expected: " ✅ ", // styles.SuccessStyle.Render("✅") returns "✅" in tests
+			expected: " ✓ ",
 		},
 	}
 
@@ -197,28 +197,28 @@ func TestWarningMessage(t *testing.T) {
 		expected string
 	}{
 		{
-			name:     "noColor true returns plain message",
+			name:     "noColor true returns ASCII prefix",
 			msg:      "Check your input",
 			noColor:  true,
-			expected: "Check your input",
+			expected: "[warn] Check your input",
 		},
 		{
 			name:     "noColor false returns styled message",
 			msg:      "Check your input",
 			noColor:  false,
-			expected: " ⚠️ Check your input", // styles.WarningStyle.Render("⚠️") returns "⚠️" in tests
+			expected: " ! Check your input",
 		},
 		{
 			name:     "empty message with noColor true",
 			msg:      "",
 			noColor:  true,
-			expected: "",
+			expected: "[warn]",
 		},
 		{
 			name:     "empty message with noColor false",
 			msg:      "",
 			noColor:  false,
-			expected: " ⚠️ ", // styles.WarningStyle.Render("⚠️") returns "⚠️" in tests
+			expected: " ! ",
 		},
 	}
 
@@ -240,28 +240,28 @@ func TestErrorMessage(t *testing.T) {
 		expected string
 	}{
 		{
-			name:     "noColor true returns plain message",
+			name:     "noColor true returns ASCII prefix",
 			msg:      "An error occurred",
 			noColor:  true,
-			expected: "An error occurred",
+			expected: "[fail] An error occurred",
 		},
 		{
 			name:     "noColor false returns styled message",
 			msg:      "An error occurred",
 			noColor:  false,
-			expected: " ❌ An error occurred", // styles.ErrorStyle.Render("❌") returns "❌" in tests
+			expected: " ✗ An error occurred",
 		},
 		{
 			name:     "empty message with noColor true",
 			msg:      "",
 			noColor:  true,
-			expected: "",
+			expected: "[fail]",
 		},
 		{
 			name:     "empty message with noColor false",
 			msg:      "",
 			noColor:  false,
-			expected: " ❌ ", // styles.ErrorStyle.Render("❌") returns "❌" in tests
+			expected: " ✗ ",
 		},
 	}
 
@@ -283,28 +283,28 @@ func TestInfoMessage(t *testing.T) {
 		expected string
 	}{
 		{
-			name:     "noColor true returns plain message",
+			name:     "noColor true returns ASCII prefix",
 			msg:      "Here is some info",
 			noColor:  true,
-			expected: "Here is some info",
+			expected: "[info] Here is some info",
 		},
 		{
 			name:     "noColor false returns styled message",
 			msg:      "Here is some info",
 			noColor:  false,
-			expected: " 💡 Here is some info", // styles.InfoStyle.Render("💡") returns "💡" in tests
+			expected: " i Here is some info",
 		},
 		{
 			name:     "empty message with noColor true",
 			msg:      "",
 			noColor:  true,
-			expected: "",
+			expected: "[info]",
 		},
 		{
 			name:     "empty message with noColor false",
 			msg:      "",
 			noColor:  false,
-			expected: " 💡 ", // styles.InfoStyle.Render("💡") returns "💡" in tests
+			expected: " i ",
 		},
 	}
 
@@ -326,28 +326,28 @@ func TestDebugMessage(t *testing.T) {
 		expected string
 	}{
 		{
-			name:     "noColor true returns plain message",
+			name:     "noColor true returns ASCII prefix",
 			msg:      "Debug information",
 			noColor:  true,
-			expected: "Debug information",
+			expected: "[debug] Debug information",
 		},
 		{
 			name:     "noColor false returns styled message",
 			msg:      "Debug information",
 			noColor:  false,
-			expected: " 🐛 Debug information", // styles.DebugStyle.Render("🐛") returns "🐛" in tests
+			expected: " * Debug information",
 		},
 		{
 			name:     "empty message with noColor true",
 			msg:      "",
 			noColor:  true,
-			expected: "",
+			expected: "[debug]",
 		},
 		{
 			name:     "empty message with noColor false",
 			msg:      "",
 			noColor:  false,
-			expected: " 🐛 ", // styles.DebugStyle.Render("🐛") returns "🐛" in tests
+			expected: " * ",
 		},
 	}
 
@@ -412,10 +412,10 @@ func TestSublineMessage(t *testing.T) {
 		expected string
 	}{
 		{
-			name:     "noColor false indents 4 spaces under icon headline text",
+			name:     "noColor false indents 3 spaces under icon headline text",
 			msg:      "Run 'scafctl update' to upgrade.",
 			noColor:  false,
-			expected: "    Run 'scafctl update' to upgrade.",
+			expected: "   Run 'scafctl update' to upgrade.",
 		},
 		{
 			name:     "noColor true indents 2 spaces",
@@ -427,7 +427,7 @@ func TestSublineMessage(t *testing.T) {
 			name:     "empty message with noColor false",
 			msg:      "",
 			noColor:  false,
-			expected: "    ",
+			expected: "   ",
 		},
 		{
 			name:     "empty message with noColor true",
@@ -498,28 +498,28 @@ func TestWriteDebug(t *testing.T) {
 		expected string
 	}{
 		{
-			name:     "noColor true returns plain message",
+			name:     "noColor true returns ASCII prefix",
 			msg:      "Debug output",
 			noColor:  true,
-			expected: "Debug output\n",
+			expected: "[debug] Debug output\n",
 		},
 		{
 			name:     "noColor false returns styled message",
 			msg:      "Debug output",
 			noColor:  false,
-			expected: " 🐛 Debug output\n",
+			expected: " * Debug output\n",
 		},
 		{
 			name:     "empty message with noColor true",
 			msg:      "",
 			noColor:  true,
-			expected: "\n",
+			expected: "[debug]\n",
 		},
 		{
 			name:     "empty message with noColor false",
 			msg:      "",
 			noColor:  false,
-			expected: " 🐛 \n",
+			expected: " * \n",
 		},
 	}
 
@@ -556,7 +556,7 @@ func TestWriteMessageOptions_WriteMessage(t *testing.T) {
 			exitOnError: false,
 			msg:         "Operation completed",
 			wantErr:     false,
-			wantOut:     " ✅ Operation completed\n",
+			wantOut:     " ✓ Operation completed\n",
 			wantErrOut:  "",
 		},
 		{
@@ -566,7 +566,7 @@ func TestWriteMessageOptions_WriteMessage(t *testing.T) {
 			exitOnError: false,
 			msg:         "Operation completed",
 			wantErr:     false,
-			wantOut:     "Operation completed\n",
+			wantOut:     "[ok] Operation completed\n",
 			wantErrOut:  "",
 		},
 		{
@@ -576,7 +576,7 @@ func TestWriteMessageOptions_WriteMessage(t *testing.T) {
 			exitOnError: false,
 			msg:         "Check your input",
 			wantErr:     false,
-			wantOut:     " ⚠️ Check your input\n",
+			wantOut:     " ! Check your input\n",
 			wantErrOut:  "",
 		},
 		{
@@ -586,7 +586,7 @@ func TestWriteMessageOptions_WriteMessage(t *testing.T) {
 			exitOnError: false,
 			msg:         "Check your input",
 			wantErr:     false,
-			wantOut:     "Check your input\n",
+			wantOut:     "[warn] Check your input\n",
 			wantErrOut:  "",
 		},
 		{
@@ -596,7 +596,7 @@ func TestWriteMessageOptions_WriteMessage(t *testing.T) {
 			exitOnError: false,
 			msg:         "Here is some info",
 			wantErr:     false,
-			wantOut:     " 💡 Here is some info\n",
+			wantOut:     " i Here is some info\n",
 			wantErrOut:  "",
 		},
 		{
@@ -606,7 +606,7 @@ func TestWriteMessageOptions_WriteMessage(t *testing.T) {
 			exitOnError: false,
 			msg:         "Here is some info",
 			wantErr:     false,
-			wantOut:     "Here is some info\n",
+			wantOut:     "[info] Here is some info\n",
 			wantErrOut:  "",
 		},
 		{
@@ -617,7 +617,7 @@ func TestWriteMessageOptions_WriteMessage(t *testing.T) {
 			msg:         "An error occurred",
 			wantErr:     true,
 			wantOut:     "",
-			wantErrOut:  " ❌ An error occurred\n",
+			wantErrOut:  " ✗ An error occurred\n",
 		},
 		{
 			name:        "error_message_no_color_no_exit",
@@ -627,7 +627,7 @@ func TestWriteMessageOptions_WriteMessage(t *testing.T) {
 			msg:         "An error occurred",
 			wantErr:     true,
 			wantOut:     "",
-			wantErrOut:  "An error occurred\n",
+			wantErrOut:  "[fail] An error occurred\n",
 		},
 		{
 			name:           "error_message_with_exit",
@@ -637,7 +637,7 @@ func TestWriteMessageOptions_WriteMessage(t *testing.T) {
 			msg:            "Fatal error",
 			wantErr:        true,
 			wantOut:        "",
-			wantErrOut:     "Fatal error\n",
+			wantErrOut:     "[fail] Fatal error\n",
 			exitFuncCalled: true,
 		},
 		{
@@ -647,7 +647,7 @@ func TestWriteMessageOptions_WriteMessage(t *testing.T) {
 			exitOnError: false,
 			msg:         "",
 			wantErr:     false,
-			wantOut:     "\n",
+			wantOut:     "[ok]\n",
 			wantErrOut:  "",
 		},
 		{

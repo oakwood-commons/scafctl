@@ -76,8 +76,8 @@ func CommandDelete(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 
 			// Warn about internal secret deletion
 			if !isQuiet && (secrets.IsInternalSecretFor(name, prefix) || secrets.IsInternalSecret(name)) {
-				w.Warningf("⚠️  WARNING: This is an internal secret managed by %s.", binName)
-				w.Warning("   Deleting it may break authentication or other functionality.")
+				w.Warningf("WARNING: This is an internal secret managed by %s.", binName)
+				w.Warning("Deleting it may break authentication or other functionality.")
 			}
 
 			// Confirm deletion unless --yes (-y) is set; --quiet only suppresses output.
@@ -109,7 +109,7 @@ func CommandDelete(cliParams *settings.Run, _ *terminal.IOStreams, _ string) *co
 			}
 
 			if !isQuiet {
-				w.Successf("Deleted secret '%s'\n", name)
+				w.Successf("Deleted secret '%s'", name)
 			}
 			return nil
 		},

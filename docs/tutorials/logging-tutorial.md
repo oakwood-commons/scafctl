@@ -30,10 +30,10 @@ Run any command — you'll see only styled user-facing messages:
 
 ```shell
 scafctl run solution -f solution.yaml
-# Output: styled results, errors show as ❌ messages
+# Output: styled results, errors show as ✗ messages
 
 scafctl run solution -f invalid.yaml
-# Output: ❌ failed to load solution from 'invalid.yaml': ...
+# Output: ✗ failed to load solution from 'invalid.yaml': ...
 # No JSON log noise on stderr
 ```
 

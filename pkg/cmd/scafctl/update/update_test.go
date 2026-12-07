@@ -297,8 +297,8 @@ func TestCommandUpdate_HumanCheckDryRunAndRollbackModes(t *testing.T) {
 	require.NoError(t, cmdAvail.Execute())
 	assert.Empty(t, stderr.String())
 	assert.Contains(t, stdout.String(), "1.1.0 -> 1.2.0")
-	assert.Equal(t, 1, strings.Count(stdout.String(), "💡"), "expected lightbulb icon only on headline")
-	assert.Contains(t, stdout.String(), "\n    Run 'scafctl update' to upgrade.\n")
+	assert.Equal(t, 1, strings.Count(stdout.String(), " i "), "expected info glyph only on headline")
+	assert.Contains(t, stdout.String(), "\n   Run 'scafctl update' to upgrade.\n")
 
 	// Human --check when already up to date.
 	ioStreams2, stdout2, _ := terminal.NewTestIOStreams()
@@ -449,7 +449,7 @@ func TestCommandUpdate_ThreeTierProgressAndQuietJSONStderr(t *testing.T) {
 	assert.Equal(t, exitcode.ValidationFailed, exitcode.GetCode(downErr))
 	assert.Empty(t, outDown.String())
 	assert.NotContains(t, errDown.String(), "Checking releases")
-	assert.Equal(t, 1, strings.Count(errDown.String(), "❌"), "expected single error line")
+	assert.Equal(t, 1, strings.Count(errDown.String(), "✗"), "expected single error line")
 
 	// 2. Full update -y -o json emits pure JSON on stdout and ZERO bytes on stderr!
 	ioJSON, outJSON, errJSON := terminal.NewTestIOStreams()
@@ -469,7 +469,7 @@ func TestCommandUpdate_ThreeTierProgressAndQuietJSONStderr(t *testing.T) {
 	require.NoError(t, json.Unmarshal(outJSON.Bytes(), &jsonRes))
 	assert.Equal(t, pkgupdate.StatusUpdated, jsonRes.Status)
 
-	// 3. Human update -y emits 3 chevron ("▸") steps on stderr (never "💡") and "✅" outcome on stdout.
+	// 3. Human update -y emits 3 chevron ("▸") steps on stderr (never info glyph) and "✓" outcome on stdout.
 	require.NoError(t, os.WriteFile(installedPath, binPayload, 0o600))
 	ioHuman, outHuman, errHuman := terminal.NewTestIOStreams()
 	optsHuman := &Options{
@@ -481,14 +481,14 @@ func TestCommandUpdate_ThreeTierProgressAndQuietJSONStderr(t *testing.T) {
 		updaterOpts: []pkgupdate.UpdaterOption{exeInspector, noopSmoke},
 	}
 	require.NoError(t, optsHuman.Run(context.Background()))
-	assert.NotContains(t, errHuman.String(), "💡", "stderr progress must use step chevrons, not info lightbulbs")
+	assert.NotContains(t, errHuman.String(), " i ", "stderr progress must use step chevrons, not info glyphs")
 	assert.NotContains(t, errHuman.String(), "Checking releases")
 	assert.NotContains(t, errHuman.String(), "Extracting and validating binary")
 	assert.Equal(t, 3, strings.Count(errHuman.String(), "▸"), "expected exactly 3 high-signal step lines on stderr")
 	assert.Contains(t, errHuman.String(), "Verifying release authenticity...")
 	assert.Contains(t, errHuman.String(), "Downloading "+archiveName+"...")
 	assert.Contains(t, errHuman.String(), "Installing scafctl 1.2.0 to "+installedPath+"...")
-	assert.Contains(t, outHuman.String(), "✅")
+	assert.Contains(t, outHuman.String(), "✓")
 	assert.Contains(t, outHuman.String(), "Updated scafctl from 1.1.0 to 1.2.0")
 
 	// 4. --verbose includes granular sub-steps on stderr even with -o json while keeping stdout clean JSON.

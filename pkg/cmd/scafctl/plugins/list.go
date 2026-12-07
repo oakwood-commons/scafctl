@@ -169,8 +169,9 @@ func runList(ctx context.Context, opts *ListOptions, kvxOpts *kvx.OutputOptions)
 	cache := plugin.NewCache(cacheDir)
 	cached, err := cache.List()
 	if err != nil {
-		w.Errorf("failed to list cached plugins: %v", err)
-		return err
+		err = fmt.Errorf("failed to list cached plugins: %w", err)
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.GetCode(err))
 	}
 
 	quietOutput := kvxOpts != nil && kvx.IsQuietFormat(kvxOpts.Format)
@@ -198,11 +199,23 @@ func runList(ctx context.Context, opts *ListOptions, kvxOpts *kvx.OutputOptions)
 	}
 
 	if len(items) == 0 {
-		if !quietOutput {
+		skipStderrNotice := kvxOpts != nil && (quietOutput ||
+			kvx.IsStructuredFormat(kvxOpts.Format) ||
+			kvxOpts.Format == kvx.OutputFormatTest ||
+			kvxOpts.Interactive ||
+			kvxOpts.Expression != "" ||
+			kvxOpts.Where != "")
+		if !skipStderrNotice {
 			if opts.Kind != "" {
-				w.PlainStderrf("No %s plugins cached. Use '%s plugins install' to fetch plugins.", opts.Kind, opts.BinaryName)
+				w.EmptyState(
+					fmt.Sprintf("No %s plugins cached.", opts.Kind),
+					fmt.Sprintf("Use '%s plugins install' to fetch plugins.", opts.BinaryName),
+				)
 			} else {
-				w.PlainStderrf("No plugins cached. Use '%s plugins install' to fetch plugins.", opts.BinaryName)
+				w.EmptyState(
+					"No plugins cached.",
+					fmt.Sprintf("Use '%s plugins install' to fetch plugins.", opts.BinaryName),
+				)
 				w.PlainStderrf("To see locally-built artifacts: %s catalog list --kind provider --pre-release --all-versions", opts.BinaryName)
 			}
 		}

@@ -123,8 +123,9 @@ func runInit(ctx context.Context, opts *InitOptions) error {
 	// Marshal to YAML and write to stdout
 	out, err := soltesting.ScaffoldToYAML(result)
 	if err != nil {
-		w.Errorf("marshalling test YAML: %s", err)
-		return fmt.Errorf("marshalling test YAML: %w", err)
+		err = fmt.Errorf("marshalling test YAML: %w", err)
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
 
 	// Write YAML header comment

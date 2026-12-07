@@ -685,15 +685,34 @@ func TestCommandList(t *testing.T) {
 		assert.Empty(t, parsed)
 		assert.Empty(t, errBuf.String())
 
-		// Default human mode: "No secrets found." goes to stderr, not stdout
+		// Default human mode: empty-state notice + next command goes to stderr and stdout stays empty (no empty table)
 		outBuf.Reset()
 		errBuf.Reset()
 		autoCmd := CommandList(cliParams, streams, "mycli/secrets")
 		autoCmd.SetContext(ctx)
 		autoCmd.SetArgs([]string{})
 		require.NoError(t, autoCmd.Execute())
-		assert.NotContains(t, outBuf.String(), "No secrets found")
-		assert.Contains(t, errBuf.String(), "No secrets found.")
+		assert.Empty(t, outBuf.String(), "empty human mode must not render an empty table underneath")
+		assert.Contains(t, errBuf.String(), "No secrets found. Run 'mycli secrets set <name>' to add one.")
+
+		// Quiet mode on empty store suppresses both stderr notice and stdout empty table.
+		quietParams := &settings.Run{BinaryName: "mycli", IsQuiet: true}
+		qStreams, qOut, qErr, qCtx := newTestCommandContext(t, quietParams)
+		qCtx = secrets.WithStore(qCtx, mockStore)
+		quietCmd := CommandList(quietParams, qStreams, "mycli/secrets")
+		quietCmd.SetContext(qCtx)
+		quietCmd.SetArgs([]string{})
+		require.NoError(t, quietCmd.Execute())
+		assert.Empty(t, qOut.String(), "--quiet on empty store must not render an empty table")
+		assert.Empty(t, qErr.String(), "--quiet must suppress empty-state stderr notice")
+
+		// Unsupported -o test must still fail validation even on an empty store.
+		tStreams, _, _, tCtx := newTestCommandContext(t, cliParams)
+		tCtx = secrets.WithStore(tCtx, mockStore)
+		testFmtCmd := CommandList(cliParams, tStreams, "mycli/secrets")
+		testFmtCmd.SetContext(tCtx)
+		testFmtCmd.SetArgs([]string{"-o", "test"})
+		require.Error(t, testFmtCmd.Execute(), "-o test must not be silently accepted on an empty store")
 	})
 
 	t.Run("sorts items, classifies mycli.* as internal, and supports -w CEL filtering", func(t *testing.T) {

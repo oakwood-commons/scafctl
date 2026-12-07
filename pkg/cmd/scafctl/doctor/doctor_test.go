@@ -82,6 +82,7 @@ func TestCommandDoctor_HumanJSONStrictAndExitCodes(t *testing.T) {
 		assert.NotContains(t, combined, "[pass]")
 		assert.NotContains(t, combined, "[warn]")
 		assert.NotContains(t, combined, "💡")
+		assert.NotContains(t, combined, " i ")
 		assert.Contains(t, combined, "1 warning(s), 1 passed, 1 info")
 	})
 

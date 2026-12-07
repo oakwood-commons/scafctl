@@ -359,6 +359,37 @@ func (w *Writer) isDebug() bool {
 	return w != nil && w.cliParams != nil && logger.IsDebugLevel(w.cliParams.MinLogLevel)
 }
 
+// FormatError formats err using the active ErrorFormatter (configured via
+// WithErrorFormatter or SetDefaultErrorFormatter). When no formatter is active
+// or formatting was explicitly disabled via WithErrorFormatter(nil), Message
+// falls back to err.Error() with no hints.
+func (w *Writer) FormatError(err error) FormattedError {
+	if isNilErr(err) {
+		return FormattedError{}
+	}
+	return w.formatError(err)
+}
+
+// FormatErrorWithFallback formats err using w's active ErrorFormatter, falling
+// back to fallback only when neither WithErrorFormatter nor
+// SetDefaultErrorFormatter has been configured. An explicit
+// WithErrorFormatter(nil) opt-out is preserved and does not invoke fallback.
+func (w *Writer) FormatErrorWithFallback(err error, fallback ErrorFormatter) FormattedError {
+	if isNilErr(err) {
+		return FormattedError{}
+	}
+	if w != nil && w.errorFormatterSet {
+		return w.formatError(err)
+	}
+	if fn := getDefaultErrorFormatter(); fn != nil {
+		return fn(err, w.binaryPrefix(), w.isDebug())
+	}
+	if fallback != nil {
+		return fallback(err, w.binaryPrefix(), w.isDebug())
+	}
+	return FormattedError{Message: err.Error()}
+}
+
 func (w *Writer) formatError(err error) FormattedError {
 	if fn := w.effectiveErrorFormatter(); fn != nil {
 		return fn(err, w.binaryPrefix(), w.isDebug())
@@ -674,6 +705,29 @@ func (w *Writer) PlainStderr(msg string) {
 // Respects --quiet flag only.
 func (w *Writer) PlainStderrf(format string, args ...any) {
 	w.PlainStderr(fmt.Sprintf(format, args...))
+}
+
+// EmptyState writes a concise empty-result notice to stderr for human output,
+// optionally followed by a copy-pasteable next-command hint on the same line.
+// Callers handling structured formats (-o json, -o yaml, etc.) should emit an
+// empty collection on stdout instead of calling EmptyState. Respects --quiet.
+func (w *Writer) EmptyState(msg, nextCmdHint string) {
+	if w != nil {
+		w.lastHinted.Store(nil)
+	}
+	if w == nil || w.IsQuiet() || w.ioStreams == nil || w.ioStreams.ErrOut == nil {
+		return
+	}
+	msg = strings.TrimSpace(msg)
+	nextCmdHint = strings.TrimSpace(nextCmdHint)
+	switch {
+	case msg != "" && nextCmdHint != "":
+		fmt.Fprintf(w.ioStreams.ErrOut, "%s %s\n", msg, nextCmdHint)
+	case msg != "":
+		fmt.Fprintln(w.ioStreams.ErrOut, msg)
+	case nextCmdHint != "":
+		fmt.Fprintln(w.ioStreams.ErrOut, nextCmdHint)
+	}
 }
 
 // Stderrln writes an unstyled line to stderr regardless of --quiet.

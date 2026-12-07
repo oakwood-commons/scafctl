@@ -233,11 +233,12 @@ func (o *Options) RunListAuthHandlers(ctx context.Context) error {
 	if len(summaries) == 0 &&
 		!kvx.IsStructuredFormat(outputOpts.Format) &&
 		!kvx.IsQuietFormat(outputOpts.Format) &&
+		outputOpts.Format != kvx.OutputFormatTest &&
 		!o.Interactive &&
 		o.Expression == "" &&
 		o.Where == "" {
 		if w := writer.FromContext(ctx); w != nil {
-			w.PlainStderrf("No auth handlers found.\n")
+			w.EmptyState("No auth handlers found.", fmt.Sprintf("Pass '--catalog' or run '%s catalog list --kind auth-handler' to discover handlers.", binName))
 		}
 		return nil
 	}

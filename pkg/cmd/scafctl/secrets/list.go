@@ -105,15 +105,16 @@ func CommandList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ strin
 				kvx.WithOutputColumnHints(secretsListColumnHints),
 			)
 
-			isQuiet := (cliParams != nil && cliParams.IsQuiet) || kvx.IsQuietFormat(kvxOpts.Format)
-			showEmptyNotice := len(items) == 0 &&
+			isQuietFormat := kvx.IsQuietFormat(kvxOpts.Format)
+			if len(items) == 0 &&
 				!kvx.IsStructuredFormat(kvxOpts.Format) &&
-				!isQuiet &&
+				!isQuietFormat &&
+				kvxOpts.Format != kvx.OutputFormatTest &&
 				!opts.Interactive &&
 				opts.Expression == "" &&
-				opts.Where == ""
-			if showEmptyNotice {
-				w.PlainStderr("No secrets found.")
+				opts.Where == "" {
+				w.EmptyState("No secrets found.", fmt.Sprintf("Run '%s secrets set <name>' to add one.", activeBin))
+				return nil
 			}
 
 			if err := kvxOpts.Write(items); err != nil {

@@ -267,6 +267,8 @@ Examples:
 	cCmd.Flags().BoolVar(&options.DetailedExitCode, "detailed-exit-code", cliParams.DetailedExitCode, "Return a distinct exit code (12) when the run completes with partial success (some continueOnError actions failed); default off (partial success exits 0)")
 	cCmd.Flags().StringVar(&options.CIOutput, "ci-output", settings.DefaultActionCIOutput, "CI output format for action banners and annotations (auto|none|github-actions)")
 
+	setSolutionHelpFunc(cCmd, cliParams, ioStreams, actionRunHelpConfig)
+
 	return cCmd
 }
 
@@ -795,16 +797,23 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 	// writer.FromContext returns nil when no writer is in context (e.g. direct Run calls in tests);
 	// in that case we skip the callback so the executor's nil-guard suppresses output safely.
 	actionStreams := o.getActionIOStreams()
-	displayTracker := (&SolutionOptions{sharedResolverOptions: o.sharedResolverOptions}).displayRedactionTracker()
+	solRedactHelper := &SolutionOptions{sharedResolverOptions: o.sharedResolverOptions}
+	displayTracker := solRedactHelper.displayRedactionTracker()
 	var progressCB *ActionProgressCallback
 	var actionProgressCallback action.ProgressCallback
-	isQuiet := (&SolutionOptions{sharedResolverOptions: o.sharedResolverOptions}).isQuietActionOutput()
+	isQuiet := solRedactHelper.isQuietActionOutput()
 	if w := writer.FromContext(ctx); w != nil && !isQuiet {
 		cbWriter, syncedStreams := synchronizeActionStreams(w, actionStreams)
 		actionStreams = syncedStreams
 		actionCtx = writer.WithWriter(actionCtx, cbWriter)
 		progressCB = NewActionProgressCallbackWithDialect(cbWriter, ciDialect)
 		progressCB.tracker = displayTracker
+		progressCB.redactStringFn = func(s string) string {
+			return solRedactHelper.redactDisplayString(actionCtx, s)
+		}
+		progressCB.redactErrorFn = func(err error) error {
+			return solRedactHelper.redactDisplayError(actionCtx, err)
+		}
 		actionProgressCallback = progressCB
 	}
 	actionCtx = action.WithDisplayTracker(actionCtx, displayTracker)
@@ -848,39 +857,33 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		o.progressPrintedFailure = progressCB.PrintedFailure()
 	}
 	if err != nil && result != nil && result.FinalStatus != action.ExecutionPartialSuccess {
-		err = (&SolutionOptions{sharedResolverOptions: o.sharedResolverOptions}).redactDisplayError(ctx, err)
+		wrappedErr := solRedactHelper.redactDisplayError(actionCtx, fmt.Errorf("action execution failed: %w", err))
+		redactStr := func(s string) string {
+			return solRedactHelper.redactDisplayString(actionCtx, s)
+		}
 		var executionData map[string]any
 		if o.ShowExecution {
 			executionData = resolverExecutionData
 		}
 		alreadyPrinted := o.progressPrintedFailure && result.FinalStatus != action.ExecutionCancelled
-		errMsg := fmt.Sprintf("action execution failed: %v", err)
-		if ciDialect != nil {
-			errMsg = ciDialect.SanitizeMultiline(errMsg)
-		}
 		// An action failed hard. In structured output emit the full action
 		// envelope (status:"failed", per-action error, failedActions) before
 		// returning the non-zero exit so stdout stays parseable.
-		solOpts := &SolutionOptions{sharedResolverOptions: o.sharedResolverOptions}
 		if o.isStructuredOutput() {
 			if writeErr := o.writeActionOutput(ctx, result, executionData); writeErr == nil {
 				if !alreadyPrinted {
-					if w := writer.FromContext(ctx); w != nil {
-						w.Error(errMsg)
-					}
+					writeSanitizedActionError(writer.FromContext(ctx), wrappedErr, ciDialect, redactStr)
 				}
-				return exitcode.WithCode(fmt.Errorf("action execution failed: %w", err), exitcode.ActionFailed)
+				return exitcode.WithCode(wrappedErr, exitcode.ActionFailed)
 			}
-		} else if solOpts.shouldRenderActionFailureOutput() {
+		} else if solRedactHelper.shouldRenderActionFailureOutput() {
 			_ = o.writeActionOutput(ctx, result, executionData)
 		}
 		if alreadyPrinted {
-			return exitcode.WithCode(fmt.Errorf("action execution failed: %w", err), exitcode.ActionFailed)
+			return exitcode.WithCode(wrappedErr, exitcode.ActionFailed)
 		}
-		if w := writer.FromContext(ctx); w != nil {
-			w.Error(errMsg)
-		}
-		return exitcode.WithCode(fmt.Errorf("action execution failed: %w", err), exitcode.ActionFailed)
+		writeSanitizedActionError(writer.FromContext(ctx), wrappedErr, ciDialect, redactStr)
+		return exitcode.WithCode(wrappedErr, exitcode.ActionFailed)
 	}
 
 	// State lifecycle: write every save target after successful action

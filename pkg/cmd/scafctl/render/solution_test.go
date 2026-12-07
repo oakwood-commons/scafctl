@@ -374,7 +374,7 @@ func TestWriteSolutionErr(t *testing.T) {
 
 		writeSolutionErr(options, fmt.Errorf("test error message"))
 		assert.Empty(t, outBuf.String())
-		assert.Equal(t, "formatted: test error message\n  Hint: pass -f ./solution.yaml\n", errBuf.String())
+		assert.Equal(t, "[fail] formatted: test error message\n  Hint: pass -f ./solution.yaml\n", errBuf.String())
 	})
 
 	t.Run("honors ExitOnError and nil guards", func(t *testing.T) {

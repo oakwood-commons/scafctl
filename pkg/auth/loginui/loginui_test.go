@@ -202,6 +202,7 @@ func TestRunLogin_PlainDeviceCodeCallback(t *testing.T) {
 		t.Parallel()
 		out := run(t, auth.FlowInteractive, "")
 		assert.NotContains(t, out, "💡")
+		assert.NotContains(t, out, " i ")
 		assert.Equal(t, 1, strings.Count(out, signInHeading))
 		lines := strings.Split(strings.TrimSpace(out), "\n")
 		require.NotEmpty(t, lines)

@@ -261,9 +261,13 @@ func (o *ShowOptions) writeResolversOutput(ctx context.Context, snapshot *resolv
 	if err := flags.ValidateInteractiveOutputOptions(kvxOpts); err != nil {
 		return err
 	}
-	if len(rows) == 0 && !kvx.IsStructuredFormat(kvxOpts.Format) && !kvx.IsQuietFormat(kvxOpts.Format) && !kvxOpts.Interactive {
+	if len(rows) == 0 &&
+		!kvx.IsStructuredFormat(kvxOpts.Format) &&
+		!kvx.IsQuietFormat(kvxOpts.Format) &&
+		kvxOpts.Format != kvx.OutputFormatTest &&
+		!kvxOpts.Interactive {
 		if w := writer.FromContext(ctx); w != nil {
-			w.WarnStderrf("No resolvers recorded in snapshot.")
+			w.EmptyState("No resolvers recorded in snapshot.", "")
 		}
 		return nil
 	}
