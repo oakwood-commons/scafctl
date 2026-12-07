@@ -1466,7 +1466,7 @@ spec:
 		assert.NotContains(t, out, "unused")
 		assert.True(t, bytes.Contains(stdout.Bytes(), []byte("├──")) || bytes.Contains(stdout.Bytes(), []byte("└──")),
 			"expected tree branch connectors in output:\n%s", out)
-		assert.Contains(t, stderr.String(), "==> list-files")
+		assert.NotContains(t, stderr.String(), "==> list-files", "scrolling ==> banners must be gated behind --verbose")
 		assert.NotContains(t, out, "==> list-files")
 	})
 

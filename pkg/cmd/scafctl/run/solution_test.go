@@ -117,9 +117,11 @@ func TestCommandSolution_FlagDefaults(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, expression)
 
-	progress, err := flags.GetBool("progress")
+	progress, err := flags.GetString("progress")
 	require.NoError(t, err)
-	assert.False(t, progress)
+	assert.Equal(t, settings.DefaultProgressMode, progress)
+	require.NotNil(t, flags.Lookup("progress"))
+	assert.Equal(t, "tty", flags.Lookup("progress").NoOptDefVal)
 
 	resolveAll, err := flags.GetBool("resolve-all")
 	require.NoError(t, err)
@@ -1728,7 +1730,7 @@ spec:
 		assert.Contains(t, out, "succeeded")
 		assert.True(t, bytes.Contains(stdout.Bytes(), []byte("├──")) || bytes.Contains(stdout.Bytes(), []byte("└──")),
 			"expected ASCII/UTF-8 tree branch connectors in output:\n%s", out)
-		assert.Contains(t, stderr.String(), "==> list-files", "progress banners must stay on stderr")
+		assert.NotContains(t, stderr.String(), "==> list-files", "scrolling ==> banners must be gated behind --verbose")
 		assert.NotContains(t, out, "==> list-files", "progress banners must not corrupt tree stdout")
 	})
 

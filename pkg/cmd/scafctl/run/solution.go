@@ -15,7 +15,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/oakwood-commons/scafctl/pkg/action"
@@ -452,6 +451,10 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 	// Validate --lock-mode early so an invalid value fails with InvalidInput
 	// instead of a misleading FileNotFound from prepareSolutionFromSource.
 	if err := o.validateLockMode(); err != nil {
+		return o.exitWithCode(ctx, err, exitcode.InvalidInput)
+	}
+
+	if err := o.validateProgressMode(); err != nil {
 		return o.exitWithCode(ctx, err, exitcode.InvalidInput)
 	}
 
@@ -903,26 +906,37 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 		"mainPhases", len(graph.ExecutionOrder),
 		"finallyPhases", len(graph.FinallyOrder))
 
-	// Action banners are always enabled (default-on like go-task/make); suppressed by --quiet.
-	// writer.FromContext returns nil when no writer is in context (e.g. direct Run calls in tests);
-	// in that case we skip the callback so the executor's nil-guard suppresses output safely.
 	actionStreams := o.getActionIOStreams()
 	displayTracker := o.displayRedactionTracker()
 	var progressCB *ActionProgressCallback
 	var actionProgressCallback action.ProgressCallback
+	var liveRenderer *output.LiveRenderer
 	if w := writer.FromContext(ctx); w != nil && !o.isQuietFormatOnly() {
-		cbWriter, syncedStreams := synchronizeActionStreams(w, actionStreams)
-		actionStreams = syncedStreams
-		actionCtx = writer.WithWriter(actionCtx, cbWriter)
-		progressCB = NewActionProgressCallbackWithDialect(cbWriter, ciDialect)
-		progressCB.tracker = displayTracker
-		progressCB.redactStringFn = func(s string) string {
-			return o.redactDisplayString(actionCtx, s)
-		}
-		progressCB.redactErrorFn = func(err error) error {
-			return o.redactDisplayError(actionCtx, err)
-		}
-		actionProgressCallback = progressCB
+		setup := setupActionProgress(
+			w,
+			actionStreams,
+			o.Progress,
+			ciDialect,
+			displayTracker,
+			len(graph.Actions),
+			o.Verbose,
+			o.isQuietActionOutput(),
+			o.Interactive,
+			!o.isHumanActionOutput(),
+			func(s string) string {
+				return o.redactDisplayString(actionCtx, s)
+			},
+			func(err error) error {
+				return o.redactDisplayError(actionCtx, err)
+			},
+		)
+		actionStreams = setup.actionStreams
+		actionCtx = writer.WithWriter(actionCtx, setup.writer)
+		progressCB = setup.callback
+		actionProgressCallback = setup.progressCB
+		liveRenderer = setup.renderer
+		liveRenderer.Start()
+		defer liveRenderer.Stop()
 	}
 	actionCtx = action.WithDisplayTracker(actionCtx, displayTracker)
 
@@ -958,6 +972,9 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 	}
 
 	result, err := actionExecutor.Execute(actionCtx, workflow)
+	if liveRenderer != nil {
+		liveRenderer.Stop()
+	}
 	if fpCacheFile != "" && !o.NoStateOutput {
 		if saveErr := fingerprint.SaveCache(fpCacheFile, fpChecker, sol.Metadata.Name); saveErr != nil {
 			lgr.V(1).Info("failed to save fingerprint cache", "path", fpCacheFile, "error", saveErr.Error())
@@ -2021,92 +2038,30 @@ func (o *SolutionOptions) writeActionTestOutput(ctx context.Context, result *act
 	return nil
 }
 
-// sharedSyncWriter serializes concurrent writes from ActionProgressCallback,
-// writer.FromContext(actionCtx), and provider IOStreams when targeting the same
-// underlying stream while keeping ordinary Write calls strictly byte-preserving.
-// Explicit CI directives use WriteDirectiveLine to align onto column 0.
-type sharedSyncWriter struct {
-	mu          sync.Mutex
-	w           io.Writer
-	atLineStart bool
-}
-
-func newSharedSyncWriter(w io.Writer) io.Writer {
-	if w == nil {
-		return nil
-	}
-	if _, ok := w.(*sharedSyncWriter); ok {
-		return w
-	}
-	return &sharedSyncWriter{w: w, atLineStart: true}
-}
-
-func (s *sharedSyncWriter) Write(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	n, err := s.w.Write(p)
-	if n > 0 {
-		s.atLineStart = p[n-1] == '\n'
-	}
-	return n, err
-}
-
-// WriteDirectiveLine writes a CI workflow directive on its own line, inserting
-// a leading newline first when preceding output did not end with '\n'.
-func (s *sharedSyncWriter) WriteDirectiveLine(line string) error {
-	trimmed := strings.TrimRight(line, "\r\n")
-	if trimmed == "" {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if dlw, ok := s.w.(interface{ WriteDirectiveLine(string) error }); ok {
-		if err := dlw.WriteDirectiveLine(trimmed); err != nil {
-			return err
-		}
-		s.atLineStart = true
-		return nil
-	}
-	if !s.atLineStart {
-		if _, err := s.w.Write([]byte{'\n'}); err != nil {
-			return err
-		}
-		s.atLineStart = true
-	}
-	target := trimmed + "\n"
-	n, err := io.WriteString(s.w, target)
-	if n > 0 {
-		s.atLineStart = target[n-1] == '\n'
-	}
-	return err
-}
-
-func sameUnderlyingWriter(a, b io.Writer) bool {
-	if a == nil || b == nil {
-		return false
-	}
-	ta := reflect.TypeOf(a)
-	tb := reflect.TypeOf(b)
-	if ta != tb || !ta.Comparable() {
-		return false
-	}
-	return a == b
-}
-
 func synchronizeActionStreams(w *writer.Writer, actionStreams *provider.IOStreams) (*writer.Writer, *provider.IOStreams) {
 	if w == nil || w.IOStreams() == nil {
 		return w, actionStreams
 	}
+	renderer := output.NewLiveRenderer(w.IOStreams().ErrOut,
+		output.WithProgressMode(output.ProgressModePlain),
+		output.WithNoColor(w.NoColor()),
+		output.WithVerbose(w.VerboseEnabled()),
+		output.WithQuiet(w.IsQuiet()),
+	)
+	return synchronizeActionStreamsWithRenderer(w, actionStreams, renderer)
+}
+
+func synchronizeActionStreamsWithRenderer(w *writer.Writer, actionStreams *provider.IOStreams, renderer *output.LiveRenderer) (*writer.Writer, *provider.IOStreams) {
+	if w == nil || w.IOStreams() == nil || renderer == nil {
+		return w, actionStreams
+	}
 	base := w.IOStreams()
-	syncOut := newSharedSyncWriter(base.Out)
+	syncOut := renderer.WrapWriter(base.Out)
 	var syncErr io.Writer
-	if sameUnderlyingWriter(base.Out, base.ErrOut) {
+	if output.SameUnderlyingWriter(base.Out, base.ErrOut) {
 		syncErr = syncOut
 	} else {
-		syncErr = newSharedSyncWriter(base.ErrOut)
+		syncErr = renderer.WrapWriter(base.ErrOut)
 	}
 	termStreams := &terminal.IOStreams{
 		In:           base.In,
@@ -2120,22 +2075,22 @@ func synchronizeActionStreams(w *writer.Writer, actionStreams *provider.IOStream
 	}
 
 	actOut := syncOut
-	if !sameUnderlyingWriter(actionStreams.Out, base.Out) {
-		if sameUnderlyingWriter(actionStreams.Out, base.ErrOut) {
+	if !output.SameUnderlyingWriter(actionStreams.Out, base.Out) {
+		if output.SameUnderlyingWriter(actionStreams.Out, base.ErrOut) {
 			actOut = syncErr
 		} else {
-			actOut = newSharedSyncWriter(actionStreams.Out)
+			actOut = renderer.WrapWriter(actionStreams.Out)
 		}
 	}
 	actErr := syncErr
-	if !sameUnderlyingWriter(actionStreams.ErrOut, base.ErrOut) {
+	if !output.SameUnderlyingWriter(actionStreams.ErrOut, base.ErrOut) {
 		switch {
-		case sameUnderlyingWriter(actionStreams.ErrOut, base.Out):
+		case output.SameUnderlyingWriter(actionStreams.ErrOut, base.Out):
 			actErr = syncOut
-		case sameUnderlyingWriter(actionStreams.ErrOut, actionStreams.Out):
+		case output.SameUnderlyingWriter(actionStreams.ErrOut, actionStreams.Out):
 			actErr = actOut
 		default:
-			actErr = newSharedSyncWriter(actionStreams.ErrOut)
+			actErr = renderer.WrapWriter(actionStreams.ErrOut)
 		}
 	}
 	return clonedWriter, &provider.IOStreams{
@@ -2144,21 +2099,15 @@ func synchronizeActionStreams(w *writer.Writer, actionStreams *provider.IOStream
 	}
 }
 
-// ActionProgressCallback implements action.ProgressCallback for CLI output.
-// Action banners are written to stderr by default (like go-task/make) and are
-// suppressed only by --quiet. When configured with a CI dialect (such as
-// GitHub Actions), it wraps at most one active action at a time in ::group:: /
-// ::endgroup:: markers and emits ::error annotations on failure or timeout.
+// ActionProgressCallback adapts action.ProgressCallback events onto the unified
+// output.LiveRenderer while applying secret redaction and errfmt error formatting.
 type ActionProgressCallback struct {
 	w              *writer.Writer
+	renderer       *output.LiveRenderer
 	dialect        output.CIDialect
 	tracker        *redact.Tracker
 	redactStringFn func(string) string
 	redactErrorFn  func(error) error
-	mu             sync.Mutex
-	activeGroup    string
-	printedFail    bool
-	starts         sync.Map // actionName -> time.Time
 }
 
 // NewActionProgressCallback creates a new action progress callback with plain formatting.
@@ -2171,65 +2120,59 @@ func NewActionProgressCallbackWithDialect(w *writer.Writer, dialect output.CIDia
 	if dialect == nil {
 		dialect = output.PlainCIDialect()
 	}
+	var errOut io.Writer
+	if w != nil && w.IOStreams() != nil {
+		errOut = w.IOStreams().ErrOut
+	}
+	renderer := output.NewLiveRenderer(errOut,
+		output.WithProgressMode(output.ProgressModePlain),
+		output.WithCIDialect(dialect),
+		output.WithNoColor(w != nil && w.NoColor()),
+		output.WithVerbose(w != nil && w.VerboseEnabled()),
+		output.WithQuiet(w != nil && w.IsQuiet()),
+	)
+	return NewActionProgressCallbackWithRenderer(w, renderer, dialect)
+}
+
+// NewActionProgressCallbackWithRenderer creates an ActionProgressCallback backed
+// by an existing LiveRenderer.
+func NewActionProgressCallbackWithRenderer(w *writer.Writer, renderer *output.LiveRenderer, dialect output.CIDialect) *ActionProgressCallback {
+	if dialect == nil {
+		dialect = output.PlainCIDialect()
+	}
+	if renderer == nil {
+		renderer = output.NewLiveRenderer(io.Discard, output.WithProgressMode(output.ProgressModeNone))
+	}
 	return &ActionProgressCallback{
-		w:       w,
-		dialect: dialect,
+		w:        w,
+		renderer: renderer,
+		dialect:  dialect,
 	}
 }
 
 // PrintedFailure reports whether this callback emitted a failure or timeout diagnostic.
 func (a *ActionProgressCallback) PrintedFailure() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.printedFail
+	return a.renderer.PrintedFailure()
 }
 
-func (a *ActionProgressCallback) closeGroupLocked(actionName string) {
-	if a.activeGroup != "" && a.activeGroup == actionName {
-		if end := a.dialect.GroupEnd(); end != "" {
-			a.w.PlainStderrDirective(end)
-		}
-		a.activeGroup = ""
-	}
-}
-
-func (a *ActionProgressCallback) forceCloseGroupLocked() {
-	if a.activeGroup != "" {
-		if end := a.dialect.GroupEnd(); end != "" {
-			a.w.PlainStderrDirective(end)
-		}
-		a.activeGroup = ""
-	}
+// Stop flushes and terminates the underlying LiveRenderer.
+func (a *ActionProgressCallback) Stop() time.Duration {
+	return a.renderer.Stop()
 }
 
 func (a *ActionProgressCallback) OnActionStart(actionName, description string) {
-	a.starts.Store(actionName, time.Now())
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	description = a.redactString(description)
-	if !a.w.IsQuiet() && a.activeGroup == "" {
-		if grp := a.dialect.GroupStart(actionName, description); grp != "" {
-			a.w.PlainStderrDirective(grp)
-			a.activeGroup = actionName
-		}
-	}
-	safeName := a.dialect.SanitizeInline(actionName)
-	safeDesc := a.dialect.SanitizeInline(description)
-	if safeDesc != "" {
-		a.w.PlainStderrf("==> %s: %s", safeName, safeDesc)
-	} else {
-		a.w.PlainStderrf("==> %s", safeName)
-	}
+	a.renderer.Emit(output.ProgressEvent{
+		Kind:        output.ProgressEventItemStart,
+		Name:        actionName,
+		Description: a.redactString(description),
+	})
 }
 
 func (a *ActionProgressCallback) OnActionComplete(actionName string, _ any) {
-	elapsed := a.elapsed(actionName)
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	a.w.PlainStderrf("    done: %s (%s)", a.dialect.SanitizeInline(actionName), formatElapsed(elapsed))
-	a.closeGroupLocked(actionName)
+	a.renderer.Emit(output.ProgressEvent{
+		Kind: output.ProgressEventItemComplete,
+		Name: actionName,
+	})
 }
 
 func formatActionError(w *writer.Writer, err error) writer.FormattedError {
@@ -2283,18 +2226,13 @@ func (a *ActionProgressCallback) redactError(err error) error {
 }
 
 func (a *ActionProgressCallback) OnActionFailed(actionName string, err error) {
-	elapsed := a.elapsed(actionName)
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	a.printedFail = true
-	safeName := a.dialect.SanitizeInline(actionName)
 	var (
-		errText string
-		hints   []string
+		redactedErr error
+		errText     string
+		hints       []string
 	)
 	if err != nil {
-		redactedErr := a.redactError(err)
+		redactedErr = a.redactError(err)
 		fe := formatActionError(a.w, redactedErr)
 		errText = fe.Message
 		if errText == "" {
@@ -2303,96 +2241,93 @@ func (a *ActionProgressCallback) OnActionFailed(actionName string, err error) {
 		errText = a.redactString(errText)
 		for _, h := range fe.Hints {
 			if cleaned := strings.TrimSpace(a.redactString(h)); cleaned != "" {
-				hints = append(hints, a.dialect.SanitizeMultiline(cleaned))
+				hints = append(hints, cleaned)
 			}
 		}
 	}
-	if errText != "" {
-		a.w.Error(fmt.Sprintf("%s (%s): %s", safeName, formatElapsed(elapsed), a.dialect.SanitizeMultiline(errText)))
-	} else {
-		a.w.Error(fmt.Sprintf("%s (%s)", safeName, formatElapsed(elapsed)))
-	}
-	for _, h := range hints {
-		a.w.Hint(h)
-	}
-	a.forceCloseGroupLocked()
-	if err != nil {
-		if ann := a.dialect.ErrorAnnotation(actionName, errText); ann != "" {
-			a.w.StderrDirective(ann)
-		}
-	}
+	a.renderer.Emit(output.ProgressEvent{
+		Kind:    output.ProgressEventItemFailed,
+		Name:    actionName,
+		Err:     redactedErr,
+		ErrText: errText,
+		Hints:   hints,
+	})
 }
 
 func (a *ActionProgressCallback) OnActionSkipped(actionName, reason string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.w.PlainStderrf("    skipped: %s (%s)", a.dialect.SanitizeInline(actionName), a.dialect.SanitizeInline(reason))
+	a.renderer.Emit(output.ProgressEvent{
+		Kind:   output.ProgressEventItemSkipped,
+		Name:   actionName,
+		Reason: reason,
+	})
 }
 
 func (a *ActionProgressCallback) OnActionTimeout(actionName string, timeout time.Duration) {
-	elapsed := a.elapsed(actionName)
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	a.printedFail = true
-	a.w.Errorf("timeout: %s (after %s)", a.dialect.SanitizeInline(actionName), formatElapsed(elapsed))
-	a.forceCloseGroupLocked()
-	msg := fmt.Sprintf("action timed out after %s", formatElapsed(elapsed))
-	if timeout > 0 {
-		msg = fmt.Sprintf("action timed out after %v", timeout)
-	}
-	if ann := a.dialect.ErrorAnnotation(actionName, msg); ann != "" {
-		a.w.StderrDirective(ann)
-	}
+	a.renderer.Emit(output.ProgressEvent{
+		Kind:    output.ProgressEventItemTimeout,
+		Name:    actionName,
+		Timeout: timeout,
+	})
 }
 
 func (a *ActionProgressCallback) OnActionCancelled(actionName string) {
-	elapsed := a.elapsed(actionName)
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	a.w.PlainStderrf("    cancelled: %s (%s)", a.dialect.SanitizeInline(actionName), formatElapsed(elapsed))
-	a.closeGroupLocked(actionName)
+	a.renderer.Emit(output.ProgressEvent{
+		Kind: output.ProgressEventItemCancelled,
+		Name: actionName,
+	})
 }
 
 func (a *ActionProgressCallback) OnRetryAttempt(actionName string, attempt, maxAttempts int, err error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	var redactedErr error
 	errText := ""
 	if err != nil {
-		errText = a.dialect.SanitizeMultiline(a.redactString(err.Error()))
+		redactedErr = a.redactError(err)
+		errText = a.redactString(redactedErr.Error())
 	}
-	a.w.PlainStderrf("    retry %d/%d: %s: %s", attempt, maxAttempts, a.dialect.SanitizeInline(actionName), errText)
+	a.renderer.Emit(output.ProgressEvent{
+		Kind:        output.ProgressEventItemRetry,
+		Name:        actionName,
+		Attempt:     attempt,
+		MaxAttempts: maxAttempts,
+		Err:         redactedErr,
+		ErrText:     errText,
+	})
 }
 
 func (a *ActionProgressCallback) OnForEachProgress(actionName string, completed, total int) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.w.Verbosef("[ACTION] %s: %d/%d iterations complete", a.dialect.SanitizeInline(actionName), completed, total)
+	a.renderer.Emit(output.ProgressEvent{
+		Kind:      output.ProgressEventForEachUpdate,
+		Name:      actionName,
+		Completed: completed,
+		Total:     total,
+	})
 }
 
-func (a *ActionProgressCallback) OnPhaseStart(_ int, _ []string) {}
-func (a *ActionProgressCallback) OnPhaseComplete(_ int)          {}
-func (a *ActionProgressCallback) OnFinallyStart()                {}
-func (a *ActionProgressCallback) OnFinallyComplete()             {}
-
-// elapsed returns the duration since the action started, or 0 if not found.
-// The entry is deleted from starts after reading to avoid stale entries on retries.
-func (a *ActionProgressCallback) elapsed(actionName string) time.Duration {
-	if v, ok := a.starts.LoadAndDelete(actionName); ok {
-		if t, ok := v.(time.Time); ok {
-			return time.Since(t)
-		}
-	}
-	return 0
+func (a *ActionProgressCallback) OnPhaseStart(phase int, actionNames []string) {
+	a.renderer.Emit(output.ProgressEvent{
+		Kind:      output.ProgressEventPhaseStart,
+		Phase:     phase,
+		ItemNames: actionNames,
+	})
 }
 
-// formatElapsed formats a duration as a compact human-readable string.
-func formatElapsed(d time.Duration) string {
-	if d < time.Second {
-		return fmt.Sprintf("%dms", d.Milliseconds())
-	}
-	return fmt.Sprintf("%.1fs", d.Seconds())
+func (a *ActionProgressCallback) OnPhaseComplete(phase int) {
+	a.renderer.Emit(output.ProgressEvent{
+		Kind:  output.ProgressEventPhaseComplete,
+		Phase: phase,
+	})
+}
+
+func (a *ActionProgressCallback) OnFinallyStart() {
+	a.renderer.Emit(output.ProgressEvent{
+		Kind: output.ProgressEventFinallyStart,
+	})
+}
+
+func (a *ActionProgressCallback) OnFinallyComplete() {
+	a.renderer.Emit(output.ProgressEvent{
+		Kind: output.ProgressEventFinallyComplete,
+	})
 }
 
 // redactActionTestData returns a redacted copy of action output data before test

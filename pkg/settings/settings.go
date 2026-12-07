@@ -107,6 +107,9 @@ const (
 	// DefaultActionCIOutput is the default CI output mode for action execution ("auto", "none", "github-actions").
 	DefaultActionCIOutput = "auto"
 
+	// DefaultProgressMode is the default progress display mode for execution commands ("auto", "tty", "plain", "none").
+	DefaultProgressMode = "auto"
+
 	// DefaultPluginFetchTimeout is the default timeout for fetching plugins from catalogs.
 	DefaultPluginFetchTimeout = 2 * time.Minute
 

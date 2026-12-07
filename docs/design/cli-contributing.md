@@ -1071,17 +1071,29 @@ func (o *Options) loadData(ctx context.Context) ([]byte, error) {
 
 ### Progress Reporting
 
-For long-running operations:
+For long-running operations, use `output.ResolveProgressMode` and `output.LiveRenderer`:
 
 ```go
-if o.Progress {
-    progress := NewProgressReporter(o.IOStreams.ErrOut, totalItems)
-    defer progress.Wait()
-    
-    // Update progress
-    progress.Update(itemName, "processing")
-    progress.Complete(itemName)
+mode, err := output.ResolveProgressMode(o.Progress, output.ProgressResolveOptions{
+    IsTTY:            output.IsTerminalWriter(o.IOStreams.ErrOut),
+    Quiet:            o.CliParams.IsQuiet,
+    Interactive:      o.Interactive,
+    StructuredOutput: o.isStructuredOutput(),
+    Verbose:          o.Verbose,
+})
+if err != nil {
+    return err
 }
+renderer := output.NewLiveRenderer(o.IOStreams.ErrOut,
+    output.WithProgressMode(mode),
+    output.WithNoColor(o.CliParams.NoColor),
+    output.WithTotal(totalItems),
+)
+renderer.Start()
+defer renderer.Stop()
+
+renderer.Emit(output.ProgressEvent{Kind: output.ProgressEventItemStart, Name: itemName})
+renderer.Emit(output.ProgressEvent{Kind: output.ProgressEventItemComplete, Name: itemName})
 ```
 
 ---

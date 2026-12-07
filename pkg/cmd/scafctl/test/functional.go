@@ -292,7 +292,7 @@ func runFunctional(ctx context.Context, opts *FunctionalOptions) error {
 	// active (per-test progress would emit unfiltered results before filtering).
 	if shouldShowTestProgress(opts) {
 		if kvx.IsTerminal(opts.IOStreams.ErrOut) {
-			runner.Progress = NewMPBTestProgress(opts.IOStreams.ErrOut)
+			runner.Progress = NewLiveTestProgress(opts.IOStreams.ErrOut, opts.CliParams != nil && opts.CliParams.NoColor)
 		} else {
 			runner.Progress = NewLineTestProgress(w)
 		}
@@ -427,11 +427,14 @@ func runWatchMode(ctx context.Context, opts *FunctionalOptions, w *writer.Writer
 		TestsPath: testsPath,
 		Options: soltesting.WatchOptions{
 			OnRunStart: func(triggerFile string) {
-				// Set up progress for each run (mpb instances are single-use).
+				// Set up a fresh progress renderer for each watch run.
+				if runner.Progress != nil {
+					runner.Progress.Wait()
+				}
 				runner.Progress = nil
 				if shouldShowTestProgress(opts) {
 					if isTTY {
-						runner.Progress = NewMPBTestProgress(opts.IOStreams.ErrOut)
+						runner.Progress = NewLiveTestProgress(opts.IOStreams.ErrOut, opts.CliParams != nil && opts.CliParams.NoColor)
 					} else {
 						runner.Progress = NewLineTestProgress(w)
 					}
