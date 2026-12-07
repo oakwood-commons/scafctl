@@ -217,8 +217,8 @@ func buildExecutionRegistryCLI(
 // It validates its pool-path collaborators up front: shared and resolver must
 // be present before the pipeline runs. pluginResolver and acquire are both
 // optional and validated lazily at the point of use: pluginResolver defaults to
-// poisonPluginResolver (which fails only if a dep actually needs upstream
-// resolution -- see needsRegistryResolution), and acquire is only required by
+// poisonPluginResolver (which fails only if a catalogless dep actually needs
+// upstream resolution), and acquire is only required by
 // PoolBinder when there are external plugins to pin, so builtin-only and
 // pure-CEL solutions may omit both.
 //

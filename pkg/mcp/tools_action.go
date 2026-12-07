@@ -6,7 +6,6 @@ package mcp
 import (
 	"context"
 	"fmt"
-	"os"
 	"sort"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -80,7 +79,7 @@ func (s *Server) handlePreviewAction(_ context.Context, request mcp.CallToolRequ
 		}
 	}
 
-	// Capture caller's CWD before preparation may os.Chdir to a bundle temp dir
+	// Capture the caller's CWD for the action context.
 	originalCwd, err := provider.GetWorkingDirectory(ctx)
 	if err != nil {
 		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("failed to get working directory: %v", err),
@@ -89,7 +88,7 @@ func (s *Server) handlePreviewAction(_ context.Context, request mcp.CallToolRequ
 	}
 
 	// Load solution
-	prepResult, err := s.prepareSolution(ctx, path)
+	pooled, ctx, err := s.preparePooled(ctx, path)
 	if err != nil {
 		return newStructuredError(ErrCodeLoadFailed, fmt.Sprintf("loading solution: %v", err),
 			WithField("path"),
@@ -97,23 +96,7 @@ func (s *Server) handlePreviewAction(_ context.Context, request mcp.CallToolRequ
 			WithRelatedTools("lint_solution", "inspect_solution"),
 		), nil
 	}
-	if prepResult.Cleanup != nil {
-		defer prepResult.Cleanup()
-	}
-	if prepResult.ProviderCtx != nil {
-		ctx = prepResult.ProviderCtx(ctx)
-	}
-
-	// Anchor solution-relative reads (relativeTo: solution, directory, hcl) to
-	// the solution file's directory instead of the MCP server's CWD.
-	ctx = withSolutionDir(ctx, prepResult.SolutionDir)
-
-	// If bundle extraction changed the process CWD, pin the resolver context
-	// to the bundle dir so file reads resolve within the extracted bundle,
-	// not against any caller-provided cwd override.
-	if bundleCwd, cwdErr := os.Getwd(); cwdErr == nil && bundleCwd != originalCwd {
-		ctx = provider.WithWorkingDirectory(ctx, bundleCwd)
-	}
+	defer pooled.Release()
 
 	// Preview never accesses keyrings or mints live tokens.
 	ctx = spec.WithCredentialResolver(ctx, spec.PlaceholderCredentialResolver())
@@ -121,7 +104,7 @@ func (s *Server) handlePreviewAction(_ context.Context, request mcp.CallToolRequ
 	// Separate action context resolves paths against the caller's CWD.
 	actionCtx := provider.WithWorkingDirectory(ctx, originalCwd)
 
-	sol := prepResult.Solution
+	sol := pooled.Staged.Solution
 
 	if !sol.Spec.HasWorkflow() {
 		return newStructuredError(ErrCodeInvalidInput, "solution does not define a workflow",
@@ -131,7 +114,7 @@ func (s *Server) handlePreviewAction(_ context.Context, request mcp.CallToolRequ
 	}
 
 	// Execute resolvers to get data for action inputs
-	previewResult, err := s.executeResolversWithContextForRender(ctx, sol, params, prepResult.Registry)
+	previewResult, err := s.executeResolversWithContextForRender(ctx, sol, params, pooled.Registry)
 	if err != nil {
 		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("resolver execution failed: %v", err),
 			WithSuggestion("Check resolver configurations with preview_resolvers. Missing parameters can be passed via the params field."),

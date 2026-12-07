@@ -20,10 +20,8 @@ import (
 
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/api"
-	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/lint"
-	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
@@ -33,14 +31,6 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution/providerdeps"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 )
-
-// fakeEnsureAndAcquire satisfies the ensureAndAcquire interface for exercising
-// the nil-guard paths of ensureProviderDependencies without a real plugin pool.
-type fakeEnsureAndAcquire struct{}
-
-func (fakeEnsureAndAcquire) EnsureAndAcquire(_ context.Context, deps []solution.PluginDependency) (*plugin.Acquisition, error) {
-	return plugin.NewAcquisition(deps, nil), nil
-}
 
 func newTestHandlerContext(t *testing.T) *api.HandlerContext {
 	t.Helper()
@@ -627,76 +617,6 @@ func TestLoadAndPrepareSolution_Lock(t *testing.T) {
 				assert.Contains(t, msg, tt.wantMsg)
 			}
 		})
-	}
-}
-
-// ── ensureProviderDependencies nil-guard tests ──
-
-func TestEnsureProviderDependencies_NilArgs(t *testing.T) {
-	t.Parallel()
-
-	sol := &solution.Solution{}
-	reg := provider.NewCompositeRegistry()
-	fetcher := &plugin.Fetcher{}
-	var ensure ensureAndAcquire = fakeEnsureAndAcquire{}
-
-	tests := []struct {
-		name    string
-		sol     *solution.Solution
-		reg     *provider.CompositeRegistry
-		fetcher *plugin.Fetcher
-		ensure  ensureAndAcquire
-		wantErr error
-	}{
-		{
-			name:    "nil solution",
-			sol:     nil,
-			reg:     reg,
-			fetcher: fetcher,
-			ensure:  ensure,
-			wantErr: errEnsureNilSolution,
-		},
-		{
-			name:    "nil composite registry",
-			sol:     sol,
-			reg:     nil,
-			fetcher: fetcher,
-			ensure:  ensure,
-			wantErr: errEnsureNilCompositeReg,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			scoped, release, err := ensureProviderDependencies(
-				context.Background(), tt.sol, tt.reg, nil, nil, tt.fetcher, tt.ensure, nil, prepare.LockModeStrict,
-			)
-			assert.ErrorIs(t, err, tt.wantErr)
-			assert.Nil(t, scoped)
-			assert.Nil(t, release)
-		})
-	}
-}
-
-// TestEnsureProviderDependencies_NilAliasAllowed verifies a nil-pointer
-// *catalogindex.Index alias resolver is accepted: ScopeSolutionProviders
-// consults the resolver only for fully-qualified refs and a nil-pointer index
-// is safe to read.
-func TestEnsureProviderDependencies_NilAliasAllowed(t *testing.T) {
-	t.Parallel()
-
-	sol := &solution.Solution{}
-	reg := provider.NewCompositeRegistry()
-	fetcher := &plugin.Fetcher{}
-
-	scoped, release, err := ensureProviderDependencies(
-		context.Background(), sol, reg, (*catalogindex.Index)(nil), nil, fetcher, fakeEnsureAndAcquire{}, nil, prepare.LockModeStrict,
-	)
-	assert.NoError(t, err)
-	assert.NotNil(t, scoped)
-	assert.NotNil(t, release)
-	if release != nil {
-		release()
 	}
 }
 

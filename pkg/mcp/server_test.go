@@ -570,86 +570,87 @@ func TestHandler_ReturnsCachedInstance(t *testing.T) {
 	assert.Equal(t, h1, h2, "Handler() should return the same instance on subsequent calls")
 }
 
-func TestNewServer_PluginPoolRequiresRegistry(t *testing.T) {
+func TestNewServer_VersionPoolOptions(t *testing.T) {
 	reg := provider.NewRegistry()
-	pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard())
-	defer pool.Shutdown()
+	composite := provider.NewCompositeRegistryFromBase(reg)
+	vp := plugin.NewVersionPool(context.Background(), nil, composite)
+	t.Cleanup(vp.Shutdown)
+	fetcher := plugin.NewFetcher(plugin.FetcherConfig{Cache: plugin.NewCache(t.TempDir()), Logger: logr.Discard()})
 
-	t.Run("pool without registry returns error", func(t *testing.T) {
-		_, err := NewServer(WithServerPluginPool(pool))
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "WithServerPluginPool requires WithServerRegistry")
-	})
-
-	t.Run("pool with registry succeeds", func(t *testing.T) {
-		srv, err := NewServer(WithServerPluginPool(pool), WithServerRegistry(reg))
-		require.NoError(t, err)
-		assert.NotNil(t, srv)
-	})
+	tests := []struct {
+		name    string
+		opts    []ServerOption
+		wantErr string
+		check   func(t *testing.T, srv *Server)
+	}{
+		{
+			name:    "version pool without composite",
+			opts:    []ServerOption{WithServerVersionPool(vp), WithServerRegistry(reg)},
+			wantErr: "WithServerVersionPool requires WithServerCompositeRegistry",
+		},
+		{
+			name:    "composite base differs from registry",
+			opts:    []ServerOption{WithServerCompositeRegistry(composite), WithServerRegistry(provider.NewRegistry())},
+			wantErr: "WithServerCompositeRegistry base tier must be the WithServerRegistry registry",
+		},
+		{
+			name: "composite alone sets the registry",
+			opts: []ServerOption{WithServerVersionPool(vp), WithServerCompositeRegistry(composite)},
+			check: func(t *testing.T, srv *Server) {
+				assert.Same(t, reg, srv.registry)
+				assert.Same(t, composite, srv.composite)
+				assert.NotNil(t, srv.versionPool)
+			},
+		},
+		{
+			name: "registry alone gets a composite",
+			opts: []ServerOption{WithServerRegistry(reg)},
+			check: func(t *testing.T, srv *Server) {
+				require.NotNil(t, srv.composite)
+				assert.Same(t, reg, srv.composite.Base())
+				assert.Nil(t, srv.versionPool)
+			},
+		},
+		{
+			name: "fetcher backs plugin resolution",
+			opts: []ServerOption{WithServerRegistry(reg), WithServerPluginFetcher(fetcher)},
+			check: func(t *testing.T, srv *Server) {
+				assert.Same(t, fetcher, srv.pluginFetcher)
+				assert.NotNil(t, srv.resolvePlugins)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, err := NewServer(tc.opts...)
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			tc.check(t, srv)
+		})
+	}
 }
 
-func TestNewServer_DeclaresEntrypointToPool(t *testing.T) {
-	t.Run("defaults a bare pool's entrypoint to mcp", func(t *testing.T) {
-		reg := provider.NewRegistry()
-		pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard())
-		defer pool.Shutdown()
-
-		srv, err := NewServer(WithServerName("mycli"), WithServerPluginPool(pool), WithServerRegistry(reg))
-		require.NoError(t, err)
-		assert.Equal(t, prepare.EntrypointMCP, srv.entrypoint)
-		assert.Equal(t, prepare.EntrypointMCP, pool.BaseEntrypoint())
-		assert.Equal(t, "mycli", pool.BaseProviderConfig().BinaryName)
-	})
-
-	t.Run("WithEntrypoint overrides the default", func(t *testing.T) {
-		reg := provider.NewRegistry()
-		pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard())
-		defer pool.Shutdown()
-
-		srv, err := NewServer(
-			WithServerPluginPool(pool),
-			WithServerRegistry(reg),
-			WithEntrypoint(prepare.EntrypointAPI),
-		)
-		require.NoError(t, err)
-		assert.Equal(t, prepare.EntrypointAPI, srv.entrypoint)
-		assert.Equal(t, prepare.EntrypointAPI, pool.BaseEntrypoint())
-	})
-
-	t.Run("empty WithEntrypoint normalizes to mcp", func(t *testing.T) {
-		reg := provider.NewRegistry()
-		pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard())
-		defer pool.Shutdown()
-
-		srv, err := NewServer(
-			WithServerPluginPool(pool),
-			WithServerRegistry(reg),
-			WithEntrypoint("   "),
-		)
-		require.NoError(t, err)
-		assert.Equal(t, prepare.EntrypointMCP, srv.entrypoint)
-		assert.Equal(t, prepare.EntrypointMCP, pool.BaseEntrypoint())
-	})
-
-	t.Run("does not clobber a pool that already declares an entrypoint", func(t *testing.T) {
-		reg := provider.NewRegistry()
-		// Simulate the CLI (or an embedder) wiring its own base config first.
-		pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard(),
-			plugin.WithBaseProviderConfig(prepare.HostStaticProviderConfig("cli-name", prepare.EntrypointCLI)),
-		)
-		defer pool.Shutdown()
-
-		_, err := NewServer(WithServerPluginPool(pool), WithServerRegistry(reg))
-		require.NoError(t, err)
-		assert.Equal(t, prepare.EntrypointCLI, pool.BaseEntrypoint(), "explicit config must win")
-		assert.Equal(t, "cli-name", pool.BaseProviderConfig().BinaryName)
-	})
-
-	t.Run("no pool is a no-op", func(t *testing.T) {
-		srv, err := NewServer()
-		require.NoError(t, err)
-		assert.Equal(t, prepare.EntrypointMCP, srv.entrypoint)
-	})
+func TestNewServer_Entrypoint(t *testing.T) {
+	tests := []struct {
+		name string
+		opts []ServerOption
+		want string
+	}{
+		{name: "defaults to mcp", opts: []ServerOption{WithServerName("mycli")}, want: prepare.EntrypointMCP},
+		{name: "WithEntrypoint overrides the default", opts: []ServerOption{WithEntrypoint(prepare.EntrypointAPI)}, want: prepare.EntrypointAPI},
+		{name: "empty WithEntrypoint normalizes to mcp", opts: []ServerOption{WithEntrypoint("   ")}, want: prepare.EntrypointMCP},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, err := NewServer(tc.opts...)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, srv.entrypoint)
+		})
+	}
 }
 
 // ── Server-initiated request wrapper tests ───────────────────────────────────

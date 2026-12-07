@@ -18,6 +18,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
+	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 )
 
 var (
@@ -58,6 +59,7 @@ type Staged struct {
 	SolutionDir string
 
 	execSettings map[string]json.RawMessage
+	source       source.Classification
 	cleanupOnce  sync.Once
 }
 
@@ -92,7 +94,35 @@ func Stage(ctx context.Context, ms *load.MaterializedSolution, opts StageOptions
 		Lock:         lock,
 		SolutionDir:  dir,
 		execSettings: buildPerSolutionSettings(opts.Entrypoint, sol),
+		source:       ms.Source,
 	}, nil
+}
+
+// LocalSolutionDir returns the absolute directory of a solution loaded from a
+// local file (explicitly or by auto-discovery), for resolving
+// solution-relative paths. It returns "" for every other source: stdin has no
+// directory, and a remote solution's files live in its extracted bundle
+// (Staged.SolutionDir).
+func LocalSolutionDir(ctx context.Context, ms *load.MaterializedSolution) string {
+	if ms == nil || ms.Solution == nil {
+		return ""
+	}
+	switch ms.Source.Kind {
+	case source.KindLocalFile, source.KindAutoDiscover:
+		return resolveSolutionDir(ctx, ms.Solution, ms.Source.Ref, "")
+	case source.KindUnknown, source.KindStdin, source.KindURL, source.KindRemoteRef,
+		source.KindCatalogQualified, source.KindBareName:
+	}
+	return ""
+}
+
+// autoLockMode returns the source-aware lock mode that LockModeAuto resolves
+// to for the staged solution: best-effort for local sources, strict for
+// catalog or registry sources that carry a lock, and best-effort (with a
+// warning logged to ctx's logger) for catalog or registry sources without one.
+// This is the same default the CLI applies when no --lock-mode is given.
+func (s *Staged) autoLockMode(ctx context.Context) LockMode {
+	return defaultLockMode(s.source.Ref, isCatalogSource(s.source.Kind), s.Lock != nil, logger.FromContext(ctx))
 }
 
 // Context returns ctx carrying the solution directory (when a bundle was

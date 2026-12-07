@@ -10,11 +10,17 @@ package prepare
 type LockMode uint8
 
 const (
+	// LockModeAuto is the zero value: the caller did not choose a mode, so the
+	// source-aware default applies (see defaultLockMode). It is never a
+	// resolved mode -- IsValid reports false -- and is replaced before any
+	// dependency is resolved.
+	LockModeAuto LockMode = iota
+
 	// LockModeStrict pins dep.Version to the lock entry's resolved version
 	// (lp.Version). The pool routes through ensureOneByVersion with no
 	// network resolution, producing a fully deterministic run. Requires a
 	// non-nil lock file.
-	LockModeStrict LockMode = iota + 1
+	LockModeStrict
 
 	// LockModeConstrained keeps the lock entry's original constraint
 	// (lp.Constraint, falling back to dep.Version) as dep.Version. The pool
@@ -33,7 +39,7 @@ const (
 	LockModeBestEffort
 )
 
-// OrDefault returns LockModeStrict when m is the zero value or invalid.
+// OrDefault returns LockModeStrict when m is LockModeAuto or invalid.
 func (m LockMode) OrDefault() LockMode {
 	if m.IsValid() {
 		return m
@@ -49,6 +55,8 @@ func (m LockMode) IsValid() bool {
 // String returns the lowercase name of the mode.
 func (m LockMode) String() string {
 	switch m {
+	case LockModeAuto:
+		return "auto"
 	case LockModeStrict:
 		return "strict"
 	case LockModeConstrained:

@@ -369,6 +369,17 @@ func (f *Fetcher) wrapOfflineHint(err error) error {
 	return fmt.Errorf("%w %s", err, hint)
 }
 
+// TODO(version-pool): ResolvePlugins is network-only, so a cached plugin cannot
+// be acquired offline through the VersionPool path (the classic pool fetched
+// cache-first). Planned rule:
+//  1. Known catalog (official name, explicit catalog/source.registry, lock, or
+//     prior pin): use a cached version satisfying the constraint, else network.
+//  2. Unknown catalog, exactly one allowed catalog with a satisfying cached
+//     version: bind to it from cache.
+//  3. Unknown catalog, several cached catalogs: network decides (chain order);
+//     offline, fall back to the highest-priority cached catalog with a warning.
+//  4. Never use the cache under signature enforce mode, for policy-blocked
+//     catalogs, or when the network gives a definitive answer (not found).
 func (s *Fetcher) ResolvePlugins(ctx context.Context, deps []solution.PluginDependency) ([]catalog.ArtifactInfo, error) {
 	infos, err := resolvePlugins(ctx, s, deps)
 	if err != nil {
@@ -471,22 +482,35 @@ func (f *Fetcher) candidateIdentities(ctx context.Context) []catalogindex.Catalo
 	return nil
 }
 
-func (f *Fetcher) checkCatalogCandidate(ctx context.Context, dep pluginArtifact, catalogName string) error {
-	if f.catalogIndex != nil {
-		if err := f.catalogIndex.CheckAllowed(catalogName); err != nil {
-			return err
-		}
-		if err := f.catalogIndex.CheckPluginAllowed(catalogName, dep.ArtifactName()); err != nil {
-			return err
-		}
+// checkIndexPolicy enforces idx's catalog allowlist and per-catalog plugin
+// policies for artifact resolved from catalogName. A nil idx permits everything.
+func checkIndexPolicy(idx *catalogindex.Index, catalogName, artifact string) error {
+	if idx == nil {
+		return nil
 	}
-	if ctxIdx := catalogindex.FromContext(ctx); ctxIdx != nil {
-		if err := ctxIdx.CheckAllowed(catalogName); err != nil {
-			return err
-		}
-		if err := ctxIdx.CheckPluginAllowed(catalogName, dep.ArtifactName()); err != nil {
-			return err
-		}
+	if err := idx.CheckAllowed(catalogName); err != nil {
+		return err
+	}
+	return idx.CheckPluginAllowed(catalogName, artifact)
+}
+
+// checkCatalogCandidate enforces the fetcher's own catalog policy and then the
+// request-scoped policy on ctx for dep resolved from catalogName.
+func (f *Fetcher) checkCatalogCandidate(ctx context.Context, dep pluginArtifact, catalogName string) error {
+	if err := checkIndexPolicy(f.catalogIndex, catalogName, dep.ArtifactName()); err != nil {
+		return err
+	}
+	return checkRequestPolicy(ctx, dep, catalogName)
+}
+
+// checkRequestPolicy enforces only the request-scoped policy carried on ctx: the
+// request catalog index (allowlist and per-catalog plugin policies) and the
+// request fetched-plugin check (provider kind only). It is evaluated on every
+// fetch and on every pool acquisition, so a plugin already pooled for another
+// request is never handed to a request that could not have fetched it.
+func checkRequestPolicy(ctx context.Context, dep pluginArtifact, catalogName string) error {
+	if err := checkIndexPolicy(catalogindex.FromContext(ctx), catalogName, dep.ArtifactName()); err != nil {
+		return err
 	}
 	if ctxFn := FetchedPluginCheckFromContext(ctx); ctxFn != nil &&
 		(dep.PluginKind() == "" || dep.PluginKind() == solution.PluginKindProvider) {

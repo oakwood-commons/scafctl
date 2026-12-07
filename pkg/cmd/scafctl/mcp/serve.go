@@ -146,7 +146,7 @@ func runServe(ctx context.Context, opts *ServeOptions) error {
 		ctx = authofficial.WithRegistry(ctx, authofficial.NewRegistry())
 	}
 
-	// Build the plugin pool for on-demand official and third-party plugin provider
+	// Build the plugin host for on-demand official and third-party plugin provider
 	// resolution, wiring lazy closures over srv so HostService callbacks observe
 	// reloaded config and session-level auth_set_profile overrides without restarting.
 	var srvRef atomic.Pointer[mcpserver.Server]
@@ -164,9 +164,9 @@ func runServe(ctx context.Context, opts *ServeOptions) error {
 	}
 	unbindLiveAuth := plugin.BindAuthRegistryLiveHost(authReg, ctx, hostCfgFn, profileOverrideFn)
 	defer unbindLiveAuth()
-	pluginPool, poolCtx := buildMCPPluginPoolWithDynamicHost(ctx, cfg, reg, lgr, hostCfgFn, profileOverrideFn)
-	defer pluginPool.Shutdown()
-	ctx = poolCtx
+	pluginHost, hostCtx := buildMCPPluginHostWithDynamicConfig(ctx, cfg, reg, lgr, hostCfgFn, profileOverrideFn)
+	defer pluginHost.Shutdown()
+	ctx = hostCtx
 
 	// Build server options
 	serverOpts := []mcpserver.ServerOption{
@@ -175,8 +175,8 @@ func runServe(ctx context.Context, opts *ServeOptions) error {
 		mcpserver.WithServerContext(ctx),
 		mcpserver.WithServerVersion(settings.EffectiveVersionFromContext(ctx)),
 		mcpserver.WithServerEngineVersion(settings.EngineVersion()),
-		mcpserver.WithServerPluginPool(pluginPool),
 	}
+	serverOpts = append(serverOpts, pluginHost.serverOptions()...)
 	if s, ok := settings.FromContext(ctx); ok && s.BinaryName != "" {
 		serverOpts = append(serverOpts, mcpserver.WithServerName(s.BinaryName))
 	}
@@ -241,22 +241,53 @@ func runServe(ctx context.Context, opts *ServeOptions) error {
 	}
 }
 
-// buildMCPPluginPool creates the official provider registry (unless disabled),
-// plugin fetcher, and plugin pool for on-demand official and third-party plugin
-// provider resolution. When enabled, the returned context has the official
-// registry injected. Pool defaults (5m idle timeout, 50 max plugins) are used.
-func buildMCPPluginPool(ctx context.Context, cfg *config.Config, reg *provider.Registry, lgr *logr.Logger) (*plugin.Pool, context.Context) {
-	return buildMCPPluginPoolWithDynamicHost(ctx, cfg, reg, lgr, nil, nil)
+// mcpPluginHost is the plugin runtime `mcp serve` shares across requests:
+// a composite registry whose base tier is the host registry, the fetcher that
+// binds and downloads plugins, and the version pool that runs them.
+type mcpPluginHost struct {
+	Composite *provider.CompositeRegistry
+	// Fetcher is nil when no catalog chain could be built.
+	Fetcher *plugin.Fetcher
+	// Pool is nil when Fetcher is nil: the pool cannot resolve plugins
+	// without one, so only host-provided providers are available.
+	Pool *plugin.VersionPool
 }
 
-func buildMCPPluginPoolWithDynamicHost(
+// serverOptions returns the MCP server options that wire this plugin host.
+func (h *mcpPluginHost) serverOptions() []mcpserver.ServerOption {
+	opts := []mcpserver.ServerOption{mcpserver.WithServerCompositeRegistry(h.Composite)}
+	if h.Fetcher != nil {
+		opts = append(opts, mcpserver.WithServerPluginFetcher(h.Fetcher))
+	}
+	if h.Pool != nil {
+		opts = append(opts, mcpserver.WithServerVersionPool(h.Pool))
+	}
+	return opts
+}
+
+// Shutdown stops every plugin process the pool started.
+func (h *mcpPluginHost) Shutdown() {
+	if h.Pool != nil {
+		h.Pool.Shutdown()
+	}
+}
+
+// buildMCPPluginHost creates the official provider registry (unless disabled),
+// plugin fetcher, and version pool for on-demand official and third-party
+// plugin provider resolution. When enabled, the returned context has the
+// official registry injected.
+func buildMCPPluginHost(ctx context.Context, cfg *config.Config, reg *provider.Registry, lgr *logr.Logger) (*mcpPluginHost, context.Context) {
+	return buildMCPPluginHostWithDynamicConfig(ctx, cfg, reg, lgr, nil, nil)
+}
+
+func buildMCPPluginHostWithDynamicConfig(
 	ctx context.Context,
 	cfg *config.Config,
 	reg *provider.Registry,
 	lgr *logr.Logger,
 	hostCfgFn func() *config.Config,
 	profileOverrideFn func() string,
-) (*plugin.Pool, context.Context) {
+) (*mcpPluginHost, context.Context) {
 	// Build official provider registry for auto-resolution
 	var officialReg *official.Registry
 	if cfg == nil || !cfg.Settings.DisableOfficialProviders {
@@ -283,37 +314,43 @@ func buildMCPPluginPoolWithDynamicHost(
 	if fetcher, fetchErr := prepare.BuildPluginFetcherWithConfig(fetchCtx, fetcherOverrides); fetchErr == nil {
 		pluginFetcher = fetcher
 	} else {
-		lgr.V(1).Info("plugin fetcher not available; plugin providers will only be available from cache", "error", fetchErr)
+		lgr.V(1).Info("plugin fetcher not available; only host-provided providers are available", "error", fetchErr)
 	}
 
-	// Create plugin pool for lazy on-demand resolution of official and third-party
-	// plugin providers. MCP is interactive so plugin providers are allowed unless
-	// restricted by config. Disable env sanitization so plugins can access host
-	// credentials (SSH_AUTH_SOCK, GITHUB_TOKEN, etc.) during interactive sessions.
-	var poolOpts []plugin.PoolOption
-	poolOpts = append(poolOpts, plugin.WithSanitizeEnv(false))
-	// Deliver host-static runtime metadata (build info, entrypoint, command,
-	// args) to pooled plugins so the metadata provider and any other
+	host := &mcpPluginHost{
+		Composite: provider.NewCompositeRegistryFromBase(reg),
+		Fetcher:   pluginFetcher,
+	}
+	if pluginFetcher == nil {
+		return host, ctx
+	}
+
+	// MCP is interactive so plugin providers are allowed unless restricted by
+	// config (enforced per request). Disable env sanitization so plugins can
+	// access host credentials (SSH_AUTH_SOCK, GITHUB_TOKEN, etc.) during
+	// interactive sessions. Deliver host-static runtime metadata (build info,
+	// entrypoint, command, args) so the metadata provider and any other
 	// Settings-driven plugin behave the same under this long-lived host as
 	// under one-shot per-call hosts.
-	//
-	// pkg/mcp also defaults this pool's entrypoint to "mcp" (see
-	// mcp.WithEntrypoint / Pool.SetBaseProviderConfigIfAbsent), so this call is
-	// not strictly required for the entrypoint alone. It is kept as the CLI's
-	// explicit declaration of intent -- and because it also carries the resolved
-	// binary name and the full host-static blob -- and, being set first, it
-	// wins over the pkg/mcp default (which is a no-op once an entrypoint is set).
-	poolOpts = append(poolOpts, plugin.WithBaseProviderConfig(
-		prepare.HostStaticProviderConfig(settings.BinaryNameFromContext(ctx), prepare.EntrypointMCP),
-	))
+	poolOpts := []plugin.Option{
+		plugin.WithLogger(*lgr),
+		plugin.WithVersionPoolSanitizeEnv(false),
+		plugin.WithVersionPoolIdleTimeout(plugin.DefaultVersionPoolIdleTimeout),
+		plugin.WithVersionPoolMaxPlugins(plugin.DefaultVersionPoolMaxPlugins),
+		plugin.WithVersionPoolBaseProviderConfig(
+			prepare.HostStaticProviderConfig(settings.BinaryNameFromContext(ctx), prepare.EntrypointMCP),
+		),
+		// Resolve "latest" from the plugin cache when a catalog is unreachable.
+		plugin.WithVersionPoolResolver(plugin.WithCacheFallback(pluginFetcher.ResolvePlugins, pluginFetcher.ResolveCached)),
+	}
 	// Wire auth host dependencies so plugins can use host auth
 	if authOpts := plugin.AuthClientOptsWithDynamicConfig(ctx, hostCfgFn, profileOverrideFn); len(authOpts) > 0 {
-		poolOpts = append(poolOpts, plugin.WithClientOptions(authOpts...))
+		poolOpts = append(poolOpts, plugin.WithVersionPoolClientOptions(authOpts...))
 	}
 	// Wire gRPC max message size from config
 	if cfg != nil && cfg.Plugins.GRPCMaxMessageSize > 0 {
-		poolOpts = append(poolOpts, plugin.WithClientOptions(plugin.WithGRPCMaxMessageSize(cfg.Plugins.GRPCMaxMessageSize)))
+		poolOpts = append(poolOpts, plugin.WithVersionPoolClientOptions(plugin.WithGRPCMaxMessageSize(cfg.Plugins.GRPCMaxMessageSize)))
 	}
-	pool := plugin.NewPool(ctx, pluginFetcher, reg, *lgr, poolOpts...)
-	return pool, ctx
+	host.Pool = plugin.NewVersionPool(ctx, pluginFetcher, host.Composite, poolOpts...)
+	return host, ctx
 }

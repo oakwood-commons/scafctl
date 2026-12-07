@@ -555,7 +555,7 @@ func (s *Server) handleRenderSolution(_ context.Context, request mcp.CallToolReq
 		}
 	}
 
-	// Capture caller's CWD before preparation may os.Chdir to a bundle temp dir
+	// Capture the caller's CWD for the action context.
 	originalCwd, err := provider.GetWorkingDirectory(ctx)
 	if err != nil {
 		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("failed to get working directory: %v", err),
@@ -564,7 +564,7 @@ func (s *Server) handleRenderSolution(_ context.Context, request mcp.CallToolReq
 	}
 
 	// Load and prepare the solution
-	prepResult, err := s.prepareSolution(ctx, path)
+	pooled, ctx, err := s.preparePooled(ctx, path)
 	if err != nil {
 		errMsg := err.Error()
 
@@ -596,29 +596,13 @@ func (s *Server) handleRenderSolution(_ context.Context, request mcp.CallToolReq
 			WithRelatedTools("lint_solution", "inspect_solution"),
 		), nil
 	}
-	if prepResult.Cleanup != nil {
-		defer prepResult.Cleanup()
-	}
-	if prepResult.ProviderCtx != nil {
-		ctx = prepResult.ProviderCtx(ctx)
-	}
-
-	// Anchor solution-relative reads (relativeTo: solution, directory, hcl) to
-	// the solution file's directory instead of the MCP server's CWD.
-	ctx = withSolutionDir(ctx, prepResult.SolutionDir)
-
-	// If bundle extraction changed the process CWD, pin the resolver context
-	// to the bundle dir so file reads resolve within the extracted bundle,
-	// not against any caller-provided cwd override.
-	if bundleCwd, cwdErr := os.Getwd(); cwdErr == nil && bundleCwd != originalCwd {
-		ctx = provider.WithWorkingDirectory(ctx, bundleCwd)
-	}
+	defer pooled.Release()
 
 	// Separate action context resolves paths against the caller's CWD.
 	actionCtx := provider.WithWorkingDirectory(ctx, originalCwd)
 
-	sol := prepResult.Solution
-	reg := prepResult.Registry
+	sol := pooled.Staged.Solution
+	reg := pooled.Registry
 
 	// Auto-fallback: if the user requested the default "action" graph but the
 	// solution has no workflow, automatically switch to the resolver graph
@@ -869,16 +853,8 @@ func (s *Server) handlePreviewResolvers(reqCtx context.Context, request mcp.Call
 		}
 	}
 
-	// Capture caller's CWD before preparation may os.Chdir to a bundle temp dir.
-	originalCwd, err := provider.GetWorkingDirectory(ctx)
-	if err != nil {
-		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("failed to get working directory: %v", err),
-			WithSuggestion("This is an internal error -- please report it"),
-		), nil
-	}
-
 	// Load solution
-	prepResult, err := s.prepareSolution(ctx, path)
+	pooled, ctx, err := s.preparePooled(ctx, path)
 	if err != nil {
 		errMsg := err.Error()
 
@@ -904,27 +880,10 @@ func (s *Server) handlePreviewResolvers(reqCtx context.Context, request mcp.Call
 			WithRelatedTools("lint_solution"),
 		), nil
 	}
-	if prepResult.Cleanup != nil {
-		defer prepResult.Cleanup()
-	}
-	if prepResult.ProviderCtx != nil {
-		ctx = prepResult.ProviderCtx(ctx)
-	}
-	ctx = provider.WithInvokingDirectory(ctx, originalCwd)
+	defer pooled.Release()
 
-	// Anchor solution-relative reads (relativeTo: solution, directory, hcl) to
-	// the solution file's directory instead of the MCP server's CWD.
-	ctx = withSolutionDir(ctx, prepResult.SolutionDir)
-
-	// When a bundle archive was extracted, pin the resolver context to the
-	// extracted bundle directory so bundled relative file reads resolve inside
-	// the bundle rather than against any caller-provided cwd override.
-	if prepResult.BundleDir != "" {
-		ctx = provider.WithWorkingDirectory(ctx, prepResult.BundleDir)
-	}
-
-	sol := prepResult.Solution
-	reg := prepResult.Registry
+	sol := pooled.Staged.Solution
+	reg := pooled.Registry
 
 	resolverFilter := request.GetString("resolver", "")
 	strict := request.GetBool("strict", false)
@@ -966,16 +925,6 @@ func (s *Server) handlePreviewResolvers(reqCtx context.Context, request mcp.Call
 				WithField(fmt.Sprintf("resolvers.%s", name)),
 				WithSuggestion("Resolver entries must be objects, not null. Define the resolver steps or remove this entry."),
 				WithRelatedTools("lint_solution"),
-			), nil
-		}
-	}
-
-	if reg == nil {
-		reg, err = builtin.DefaultRegistry(ctx)
-		if err != nil {
-			return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("failed to create provider registry: %v", err),
-				WithSuggestion("Check provider configurations"),
-				WithRelatedTools("list_providers"),
 			), nil
 		}
 	}

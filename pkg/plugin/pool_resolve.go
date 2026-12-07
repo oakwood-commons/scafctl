@@ -35,17 +35,37 @@ func (p *Pool) HasFetcher() bool {
 
 // CacheDir returns the directory of the pool fetcher's plugin cache, or "".
 func (p *Pool) CacheDir() string {
-	if p == nil || p.fetcher == nil || p.fetcher.cache == nil {
-		return ""
-	}
-	return p.fetcher.cache.Dir()
+	return p.poolFetcher().CacheDir()
 }
 
 // DescriptorCacheAllowed reports whether persisted descriptor-cache fallback is permitted under active signature policy.
 func (p *Pool) DescriptorCacheAllowed(ctx context.Context) bool {
+	return p.poolFetcher().DescriptorCacheAllowed(ctx)
+}
+
+func (p *Pool) poolFetcher() *Fetcher {
+	if p == nil {
+		return nil
+	}
+	return p.fetcher
+}
+
+// CacheDir returns the directory of the fetcher's plugin cache, or "" when f
+// is nil or has no cache.
+func (f *Fetcher) CacheDir() string {
+	if f == nil || f.cache == nil {
+		return ""
+	}
+	return f.cache.Dir()
+}
+
+// DescriptorCacheAllowed reports whether persisted descriptor-cache fallback
+// is permitted under the active signature policy. A nil fetcher uses the
+// policy from ctx alone.
+func (f *Fetcher) DescriptorCacheAllowed(ctx context.Context) bool {
 	var override *SignaturePolicy
-	if p.HasFetcher() {
-		override = p.fetcher.sigPolicy
+	if f != nil {
+		override = f.sigPolicy
 	}
 	pol, err := resolveCachedSignaturePolicy(ctx, override)
 	return err == nil && (pol == nil || pol.Mode != SignatureModeEnforce)
@@ -126,24 +146,33 @@ func (p *Pool) EnsureProvider(ctx context.Context, opts PoolProviderOptions) (re
 }
 
 func (p *Pool) cachedResolveConfig(ctx context.Context, binaryName, cacheDir string, cache *Cache, logger logr.Logger) CachedResolveConfig {
-	cfg := CachedResolveConfig{BinaryName: cmp.Or(binaryName, settings.BinaryNameFromContext(ctx)), CacheDir: cacheDir, Cache: cache, Logger: logger}
+	if p != nil && logger.GetSink() == nil {
+		logger = p.logger
+	}
+	cfg := fetcherCachedResolveConfig(ctx, p.poolFetcher(), binaryName, cacheDir, cache, logger)
 	if p != nil {
-		if cfg.Logger.GetSink() == nil {
-			cfg.Logger = p.logger
-		}
 		for k, ok := range p.opts.allowedPlugins {
 			if ok {
 				cfg.AllowedPlugins = append(cfg.AllowedPlugins, k)
 			}
 		}
-		if f := p.fetcher; f != nil {
-			cfg.BinaryName = cmp.Or(cfg.BinaryName, f.binaryName)
-			cfg.Cache, cfg.Platform, cfg.NoCache, cfg.SignaturePolicy, cfg.DisallowLocalBuilds = cmp.Or(cfg.Cache, f.cache), f.platform, f.noCache, f.sigPolicy, f.disallowLocalBuilds
-			if f.catalogIndex != nil && (len(f.catalogIndex.All()) > 0 || f.catalogIndex.HasAllowlist() || f.catalogIndex.HasPluginPolicies()) {
-				cfg.CatalogIndex = f.catalogIndex
-			}
+	}
+	return cfg
+}
+
+// fetcherCachedResolveConfig builds the cache-only resolve config from f's
+// cache, platform, signature policy, and catalog topology, layered with any
+// catalog index on ctx. A nil f uses settings defaults.
+func fetcherCachedResolveConfig(ctx context.Context, f *Fetcher, binaryName, cacheDir string, cache *Cache, logger logr.Logger) CachedResolveConfig {
+	cfg := CachedResolveConfig{BinaryName: binaryName, CacheDir: cacheDir, Cache: cache, Logger: logger}
+	if f != nil {
+		cfg.BinaryName = cmp.Or(cfg.BinaryName, f.binaryName)
+		cfg.Cache, cfg.Platform, cfg.NoCache, cfg.SignaturePolicy, cfg.DisallowLocalBuilds = cmp.Or(cfg.Cache, f.cache), f.platform, f.noCache, f.sigPolicy, f.disallowLocalBuilds
+		if f.catalogIndex != nil && (len(f.catalogIndex.All()) > 0 || f.catalogIndex.HasAllowlist() || f.catalogIndex.HasPluginPolicies()) {
+			cfg.CatalogIndex = f.catalogIndex
 		}
 	}
+	cfg.BinaryName = cmp.Or(cfg.BinaryName, settings.BinaryNameFromContext(ctx))
 	if ctxIdx := catalogindex.FromContext(ctx); ctxIdx != nil &&
 		(len(ctxIdx.All()) > 0 || ctxIdx.HasAllowlist() || ctxIdx.HasPluginPolicies()) {
 		if cfg.CatalogIndex == nil {
@@ -333,7 +362,11 @@ type DiscoveredCachedProvider struct {
 
 // CachedProviderProbeConfig configures offline descriptor discovery/probing for cached providers.
 type CachedProviderProbeConfig struct {
-	Pool                                 *Pool
+	// Fetcher supplies the cache, platform, signature policy, and catalog
+	// topology. Nil uses settings defaults for BinaryName.
+	Fetcher *Fetcher
+	// DisableExternal suppresses all cached-provider discovery and probing.
+	DisableExternal                      bool
 	Cache                                *Cache
 	DescriptorCache                      *DescriptorCache
 	CacheDir, BinaryName                 string
@@ -344,10 +377,10 @@ type CachedProviderProbeConfig struct {
 
 // DiscoverCachedProviders scans the local plugin cache via ResolveCachedPlugin and ProbePluginDescriptor.
 func DiscoverCachedProviders(ctx context.Context, cfg CachedProviderProbeConfig, skip map[string]bool) []DiscoveredCachedProvider {
-	if cfg.Pool != nil && cfg.Pool.opts.disableExternal {
+	if cfg.DisableExternal {
 		return nil
 	}
-	resolveCfg := cfg.Pool.cachedResolveConfig(ctx, cfg.BinaryName, cfg.CacheDir, cfg.Cache, cfg.Logger)
+	resolveCfg := fetcherCachedResolveConfig(ctx, cfg.Fetcher, cfg.BinaryName, cfg.CacheDir, cfg.Cache, cfg.Logger)
 	cfg.Cache, cfg.BinaryName, cfg.useWarmCache = resolveCfg.Cache, resolveCfg.BinaryName, true
 	cached, _ := cfg.Cache.ListCurrentPlatform()
 	var out []DiscoveredCachedProvider
@@ -376,10 +409,10 @@ func probeCachedProvider(ctx context.Context, name string, cfg CachedProviderPro
 	if name == "" || strings.HasPrefix(name, "auth-handler-") || provider.IsBuiltinProvider(name) {
 		return nil, "", nil
 	}
-	if cfg.Pool != nil && cfg.Pool.opts.disableExternal {
+	if cfg.DisableExternal {
 		return nil, "", fmt.Errorf("plugin %q: %w", name, ErrExternalDisabled)
 	}
-	resolveCfg := cfg.Pool.cachedResolveConfig(ctx, cfg.BinaryName, cfg.CacheDir, cfg.Cache, cfg.Logger)
+	resolveCfg := fetcherCachedResolveConfig(ctx, cfg.Fetcher, cfg.BinaryName, cfg.CacheDir, cfg.Cache, cfg.Logger)
 	res, ok, err := ResolveCachedPlugin(ctx, solution.PluginDependency{Name: name, Kind: solution.PluginKindProvider}, resolveCfg)
 	if res.Release != nil {
 		defer res.Release()
@@ -397,11 +430,10 @@ func probeCachedProvider(ctx context.Context, name string, cfg CachedProviderPro
 		resWithCat.Catalog = resolvedCat
 	}
 	dep := solution.PluginDependency{Name: name, Kind: solution.PluginKindProvider}
-	if cfg.Pool != nil {
-		if polErr := cfg.Pool.evaluateFetchedPolicy(ctx, dep, resWithCat); polErr != nil {
-			return nil, "", polErr
-		}
-	} else if ctxFn := FetchedPluginCheckFromContext(ctx); ctxFn != nil {
+	if polErr := checkCatalogIndexPolicy(ctx, cfg.Fetcher, dep, resWithCat); polErr != nil {
+		return nil, "", polErr
+	}
+	if ctxFn := FetchedPluginCheckFromContext(ctx); ctxFn != nil {
 		if polErr := ctxFn(dep, resWithCat); polErr != nil {
 			return nil, "", polErr
 		}

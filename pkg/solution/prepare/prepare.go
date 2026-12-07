@@ -867,19 +867,25 @@ func (c *prepareConfig) effectiveLockFile() *bundler.LockFile {
 //   - Catalog/remote without lock layer: BestEffort + warning -- old artifact
 //     predating the lock feature; plugins resolve unpinned.
 func applyDefaultLockMode(cfg *prepareConfig, path string, isCatalogOrRemote bool, lgr *logr.Logger) {
-	if cfg.lockMode != 0 {
+	if cfg.lockMode != LockModeAuto {
 		return // caller explicitly set a mode via WithLockMode
 	}
+	cfg.lockMode = defaultLockMode(path, isCatalogOrRemote, cfg.lockFile != nil, lgr)
+}
+
+// defaultLockMode returns the source-aware lock mode described on
+// applyDefaultLockMode. path is only used in the unpinned-catalog warning.
+func defaultLockMode(path string, isCatalogOrRemote, hasLock bool, lgr *logr.Logger) LockMode {
 	switch {
 	case !isCatalogOrRemote:
-		cfg.lockMode = LockModeBestEffort
-	case cfg.lockFile != nil:
-		cfg.lockMode = LockModeStrict
+		return LockModeBestEffort
+	case hasLock:
+		return LockModeStrict
 	default:
-		cfg.lockMode = LockModeBestEffort
 		if lgr != nil {
 			lgr.V(0).Info("solution has no embedded lock layer; external plugin versions are unpinned; re-package to embed a lock if it uses external providers", "path", path)
 		}
+		return LockModeBestEffort
 	}
 }
 

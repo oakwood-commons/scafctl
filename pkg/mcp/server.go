@@ -84,10 +84,21 @@ type Server struct {
 	// Prompts not in this set are tagged as plugin/embedder prompts.
 	corePrompts map[string]struct{}
 
-	// pluginPool manages shared, long-lived plugin processes with lazy
-	// initialization and idle eviction. When set, provider tool handlers
-	// auto-resolve official plugins on demand.
-	pluginPool *plugin.Pool
+	// versionPool acquires plugin providers on demand for the provider tools,
+	// registering them in composite's external tier. Nil when unset.
+	versionPool PluginPool
+
+	// composite is the provider registry shared with versionPool. Its base
+	// tier is registry.
+	composite *provider.CompositeRegistry
+
+	// pluginFetcher reads the plugin cache and backs resolvePlugins.
+	pluginFetcher *plugin.Fetcher
+
+	// resolvePlugins binds provider short names to concrete catalog
+	// versions, falling back to the plugin cache when a catalog is
+	// unreachable. Nil when no fetcher is configured.
+	resolvePlugins prepare.ResolvePluginsFunc
 
 	// entrypoint is the host entrypoint this server declares to pooled plugins
 	// (e.g. "mcp"), so the metadata provider reports it. See WithEntrypoint.
@@ -139,8 +150,17 @@ type serverConfig struct {
 	errorLogger              *log.Logger
 	supplementalInstructions string
 	rootCmd                  *cobra.Command
-	pluginPool               *plugin.Pool
+	versionPool              PluginPool
+	composite                *provider.CompositeRegistry
+	pluginFetcher            *plugin.Fetcher
 	entrypoint               string
+}
+
+// PluginPool acquires plugin providers on demand. *plugin.VersionPool
+// satisfies it; acquired providers must be registered in the composite
+// registry passed to WithServerCompositeRegistry.
+type PluginPool interface {
+	EnsureAndAcquire(ctx context.Context, deps []solution.PluginDependency) (*plugin.Acquisition, error)
 }
 
 // WithRootCommand sets the cobra root command for CLI introspection tools.
@@ -150,13 +170,35 @@ func WithRootCommand(cmd *cobra.Command) ServerOption {
 	}
 }
 
-// WithServerPluginPool sets the plugin pool for auto-resolving official
-// plugin providers on demand. When set, provider tool handlers (run_provider,
-// get_provider_schema, get_provider_output_shape) will attempt to fetch and
-// load official plugins that are not yet in the provider registry.
-func WithServerPluginPool(pool *plugin.Pool) ServerOption {
+// WithServerVersionPool sets the pool the provider tools (run_provider,
+// get_provider_schema, get_provider_output_shape) and the solution tools
+// acquire plugin providers from when a name is not host-provided. It requires
+// WithServerCompositeRegistry. When unset, only host-provided providers and
+// cached plugin descriptors are available.
+func WithServerVersionPool(pool PluginPool) ServerOption {
 	return func(c *serverConfig) {
-		c.pluginPool = pool
+		c.versionPool = pool
+	}
+}
+
+// WithServerCompositeRegistry sets the composite provider registry shared
+// with the pool from WithServerVersionPool. Its base tier must be the
+// registry passed to WithServerRegistry; when WithServerRegistry is unset,
+// the base tier becomes the server registry. When unset, a composite is
+// built around the server registry.
+func WithServerCompositeRegistry(reg *provider.CompositeRegistry) ServerOption {
+	return func(c *serverConfig) {
+		c.composite = reg
+	}
+}
+
+// WithServerPluginFetcher sets the plugin fetcher used to bind provider short
+// names to catalog versions and to locate the plugin cache. When unset, names
+// that need catalog resolution fail and the cache directory falls back to
+// the binary-name default.
+func WithServerPluginFetcher(f *plugin.Fetcher) ServerOption {
+	return func(c *serverConfig) {
+		c.pluginFetcher = f
 	}
 }
 
@@ -167,10 +209,10 @@ func WithServerPluginPool(pool *plugin.Pool) ServerOption {
 // exists so a custom host wrapping pkg/mcp can label itself accurately. An empty
 // value is normalized back to the "mcp" default.
 //
-// The entrypoint is applied to the configured plugin pool at construction only
-// if that pool does not already declare one (see
-// plugin.Pool.SetBaseProviderConfigIfAbsent), so an embedder or the CLI that
-// wired its own base ProviderConfig always wins.
+// The entrypoint is declared on each staged solution run. Pooled plugins
+// receive host-static metadata only from the pool's own base config, so hosts
+// building a plugin.VersionPool should also pass it via
+// plugin.WithVersionPoolBaseProviderConfig (as `mcp serve` does).
 func WithEntrypoint(entrypoint string) ServerOption {
 	return func(c *serverConfig) {
 		c.entrypoint = entrypoint
@@ -486,20 +528,21 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 		cfg.entrypoint = prepare.EntrypointMCP
 	}
 
-	// Validate that a registry is set when a plugin pool is configured,
-	// otherwise ensureProvider would panic on nil registry access.
-	if cfg.pluginPool != nil && cfg.registry == nil {
-		return nil, errors.New("WithServerPluginPool requires WithServerRegistry")
+	// The composite's base tier is the server registry: host lookups and the
+	// pool's external tier must see the same providers.
+	if cfg.composite != nil {
+		switch {
+		case cfg.registry == nil:
+			cfg.registry = cfg.composite.Base()
+		case cfg.composite.Base() != cfg.registry:
+			return nil, errors.New("WithServerCompositeRegistry base tier must be the WithServerRegistry registry")
+		}
 	}
-
-	// Declare this host's entrypoint to the plugin pool so pooled plugins
-	// receive it at load time. This is set-once and skipped if the caller (an
-	// embedder or the CLI) already wired a base ProviderConfig carrying an
-	// entrypoint, so an explicit configuration always wins.
-	if cfg.pluginPool != nil {
-		cfg.pluginPool.SetBaseProviderConfigIfAbsent(
-			prepare.HostStaticProviderConfig(cfg.name, cfg.entrypoint),
-		)
+	if cfg.versionPool != nil && cfg.composite == nil {
+		return nil, errors.New("WithServerVersionPool requires WithServerCompositeRegistry")
+	}
+	if cfg.composite == nil && cfg.registry != nil {
+		cfg.composite = provider.NewCompositeRegistryFromBase(cfg.registry)
 	}
 
 	// Build the MCP context for tool handlers
@@ -565,10 +608,15 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 		authReg:       cfg.authReg,
 		config:        cfg.config,
 		rootCmd:       cfg.rootCmd,
-		pluginPool:    cfg.pluginPool,
+		versionPool:   cfg.versionPool,
+		composite:     cfg.composite,
+		pluginFetcher: cfg.pluginFetcher,
 		entrypoint:    cfg.entrypoint,
 		coreTools:     make(map[string]struct{}, 64),
 		corePrompts:   make(map[string]struct{}, 16),
+	}
+	if cfg.pluginFetcher != nil {
+		s.resolvePlugins = plugin.WithCacheFallback(cfg.pluginFetcher.ResolvePlugins, cfg.pluginFetcher.ResolveCached)
 	}
 
 	// Ensure the official provider registry is available in the server
@@ -620,20 +668,6 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 		}
 	}
 	s.cfgReloader = newConfigReloaderWithLoader(initialCfg, configReloaderTTL, s.logger, reloadFn)
-	if s.pluginPool != nil {
-		s.pluginPool.SetFetchedPluginValidator(func(reqCtx context.Context, dep solution.PluginDependency, res plugin.FetchResult) error {
-			evalCtx, cancel := s.requestContext(reqCtx)
-			defer cancel()
-			runtimePolicy, polErr := s.runtimeProviderPolicy(evalCtx)
-			if polErr != nil {
-				return polErr
-			}
-			if runtimePolicy == nil || !runtimePolicy.HasRestrictions() {
-				return nil
-			}
-			return runtimePolicy.CheckFetchedPlugin(dep, res)
-		})
-	}
 
 	// Build observability hooks and add subscription lifecycle hooks so the
 	// server can deliver live resources/updated notifications. The hooks

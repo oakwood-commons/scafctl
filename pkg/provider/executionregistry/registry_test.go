@@ -444,6 +444,22 @@ func TestExecutionRegistry_List(t *testing.T) {
 	})
 }
 
+func TestExecutionRegistry_ResolvedNames(t *testing.T) {
+	t.Parallel()
+
+	shared := provider.NewCompositeRegistry()
+	sr := NewExecutionRegistry[PluginArtifact](shared, map[string]PluginArtifact{
+		"echo":  providerDep("echo", "ghcr.io/org", "1.2.0"),
+		"alias": providerDep("tf", "ghcr.io/org", "2.0.0"),
+	})
+	assert.ElementsMatch(t, []string{"echo", "alias"}, sr.ResolvedNames())
+
+	assert.Empty(t, NewExecutionRegistry[PluginArtifact](shared, nil).ResolvedNames())
+
+	var nilReg *ExecutionRegistry[PluginArtifact]
+	assert.Nil(t, nilReg.ResolvedNames())
+}
+
 func TestExecutionRegistry_ProviderInfo(t *testing.T) {
 	t.Parallel()
 

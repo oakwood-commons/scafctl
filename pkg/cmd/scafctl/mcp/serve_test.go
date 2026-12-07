@@ -15,6 +15,7 @@ import (
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
+	mcpserver "github.com/oakwood-commons/scafctl/pkg/mcp"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
@@ -99,12 +100,50 @@ func TestServeOptions(t *testing.T) {
 	})
 }
 
-func TestBuildMCPPluginPool(t *testing.T) {
+// buildTestPluginHost builds the MCP plugin host, registers its shutdown, and
+// requires the version pool to be wired.
+func buildTestPluginHost(t *testing.T, ctx context.Context, cfg *config.Config, reg *provider.Registry) (*mcpPluginHost, context.Context) {
+	t.Helper()
+	lgr := logr.Discard()
+	host, hostCtx := buildMCPPluginHost(ctx, cfg, reg, &lgr)
+	t.Cleanup(host.Shutdown)
+	require.NotNil(t, host.Fetcher, "plugin fetcher should be wired")
+	require.NotNil(t, host.Pool, "version pool should be wired when a fetcher exists")
+	return host, hostCtx
+}
+
+func TestMCPPluginHost(t *testing.T) {
+	t.Run("composite base tier is the host registry", func(t *testing.T) {
+		reg := provider.NewRegistry()
+		host, _ := buildTestPluginHost(t, context.Background(), nil, reg)
+		assert.Same(t, reg, host.Composite.Base())
+		assert.Len(t, host.serverOptions(), 3, "composite, fetcher, and pool options")
+	})
+
+	t.Run("without fetcher only the composite is wired", func(t *testing.T) {
+		host := &mcpPluginHost{Composite: provider.NewCompositeRegistryFromBase(provider.NewRegistry())}
+		assert.Len(t, host.serverOptions(), 1)
+		assert.NotPanics(t, host.Shutdown)
+	})
+
+	t.Run("server accepts the host options", func(t *testing.T) {
+		reg := provider.NewRegistry()
+		host, ctx := buildTestPluginHost(t, context.Background(), nil, reg)
+		opts := append([]mcpserver.ServerOption{
+			mcpserver.WithServerRegistry(reg),
+			mcpserver.WithServerContext(ctx),
+			mcpserver.WithServerName("mycli"),
+		}, host.serverOptions()...)
+		srv, err := mcpserver.NewServer(opts...)
+		require.NoError(t, err)
+		srv.Close()
+	})
+}
+
+func TestBuildMCPPluginHost(t *testing.T) {
 	t.Run("nil config enables official registry", func(t *testing.T) {
 		reg := provider.NewRegistry()
-		lgr := logr.Discard()
-		pool, ctx := buildMCPPluginPool(context.Background(), nil, reg, &lgr)
-		defer pool.Shutdown()
+		_, ctx := buildTestPluginHost(t, context.Background(), nil, reg)
 
 		// Official registry should be injected into context
 		officialReg := official.RegistryFromContext(ctx)
@@ -116,18 +155,14 @@ func TestBuildMCPPluginPool(t *testing.T) {
 		t.Setenv("XDG_CACHE_HOME", t.TempDir())
 
 		reg := provider.NewRegistry()
-		lgr := logr.Discard()
 		cfg := &config.Config{
 			Settings: config.Settings{DisableOfficialProviders: true},
 		}
-		pool, ctx := buildMCPPluginPool(context.Background(), cfg, reg, &lgr)
-		defer pool.Shutdown()
-
-		// Official registry should NOT be in context, while plugin fetcher stays wired
-		// so third-party and local plugin providers still load on demand.
-		officialReg := official.RegistryFromContext(ctx)
-		assert.Nil(t, officialReg, "official registry should not be in context when disabled")
-		assert.True(t, pool.HasFetcher(), "plugin fetcher should remain wired when official providers are disabled")
+		// Official registry should NOT be in context, while the plugin fetcher and
+		// pool stay wired so third-party and local plugin providers still load on
+		// demand (buildTestPluginHost requires both).
+		_, ctx := buildTestPluginHost(t, context.Background(), cfg, reg)
+		assert.Nil(t, official.RegistryFromContext(ctx), "official registry should not be in context when disabled")
 	})
 
 	t.Run("DisableOfficialProviders keeps third-party cached plugin resolution active for custom binary", func(t *testing.T) {
@@ -147,23 +182,23 @@ func TestBuildMCPPluginPool(t *testing.T) {
 		baseCtx := settings.IntoContext(config.WithConfig(context.Background(), cfg), cliParams)
 
 		reg := provider.NewRegistry()
-		lgr := logr.Discard()
-		pool, poolCtx := buildMCPPluginPool(baseCtx, cfg, reg, &lgr)
-		defer pool.Shutdown()
+		host, hostCtx := buildTestPluginHost(t, baseCtx, cfg, reg)
 
-		assert.Nil(t, official.RegistryFromContext(poolCtx))
-		assert.True(t, pool.HasFetcher())
-		assert.Equal(t, settings.PluginCacheDirFor("mycli"), pool.CacheDir())
+		assert.Nil(t, official.RegistryFromContext(hostCtx))
+		assert.Equal(t, settings.PluginCacheDirFor("mycli"), host.Fetcher.CacheDir())
+
+		var meta map[string]any
+		require.NoError(t, json.Unmarshal(host.Pool.BaseProviderConfig().Settings["metadata"], &meta))
+		assert.Equal(t, prepare.EntrypointMCP, meta["entrypoint"])
+		assert.Equal(t, "mycli", host.Pool.BaseProviderConfig().BinaryName)
 	})
 
 	t.Run("enabled config creates official registry", func(t *testing.T) {
 		reg := provider.NewRegistry()
-		lgr := logr.Discard()
 		cfg := &config.Config{
 			Settings: config.Settings{DisableOfficialProviders: false},
 		}
-		pool, ctx := buildMCPPluginPool(context.Background(), cfg, reg, &lgr)
-		defer pool.Shutdown()
+		_, ctx := buildTestPluginHost(t, context.Background(), cfg, reg)
 
 		officialReg := official.RegistryFromContext(ctx)
 		assert.NotNil(t, officialReg, "official registry should be in context")
@@ -171,21 +206,17 @@ func TestBuildMCPPluginPool(t *testing.T) {
 
 	t.Run("pool does not sanitize env for MCP interactive sessions", func(t *testing.T) {
 		reg := provider.NewRegistry()
-		lgr := logr.Discard()
-		pool, _ := buildMCPPluginPool(context.Background(), nil, reg, &lgr)
-		defer pool.Shutdown()
+		host, _ := buildTestPluginHost(t, context.Background(), nil, reg)
 
 		// MCP pools should not sanitize env so host credentials are available
-		assert.False(t, pool.SanitizeEnv(), "MCP pool should not sanitize env")
+		assert.False(t, host.Pool.SanitizeEnv(), "MCP pool should not sanitize env")
 	})
 
 	t.Run("wires host-static metadata base config with mcp entrypoint", func(t *testing.T) {
 		reg := provider.NewRegistry()
-		lgr := logr.Discard()
-		pool, _ := buildMCPPluginPool(context.Background(), nil, reg, &lgr)
-		defer pool.Shutdown()
+		host, _ := buildTestPluginHost(t, context.Background(), nil, reg)
 
-		base := pool.BaseProviderConfig()
+		base := host.Pool.BaseProviderConfig()
 		raw, ok := base.Settings["metadata"]
 		require.True(t, ok, "base config should carry host metadata settings")
 
@@ -197,56 +228,47 @@ func TestBuildMCPPluginPool(t *testing.T) {
 
 	t.Run("wires auth client opts when auth registry in context", func(t *testing.T) {
 		reg := provider.NewRegistry()
-		lgr := logr.Discard()
 		authReg := auth.NewRegistry()
 		ctx := auth.WithRegistry(context.Background(), authReg)
 
-		pool, resultCtx := buildMCPPluginPool(ctx, nil, reg, &lgr)
-		defer pool.Shutdown()
+		host, resultCtx := buildTestPluginHost(t, ctx, nil, reg)
 
-		// Auth opts should be wired into the pool via WithClientOptions
+		// Auth opts should be wired into the pool via WithVersionPoolClientOptions
 		opts := plugin.AuthClientOptsFromContext(resultCtx)
 		assert.NotNil(t, opts, "auth client opts should be available from context")
-		assert.False(t, pool.SanitizeEnv())
-		// Verify client opts were actually wired into the pool configuration
-		assert.Greater(t, pool.ClientOptsLen(), 0, "pool should have client opts configured from auth registry")
+		assert.False(t, host.Pool.SanitizeEnv())
+		assert.Greater(t, host.Pool.ClientOptsLen(), 0, "pool should have client opts configured from auth registry")
 	})
 
 	t.Run("no auth client opts when no auth registry", func(t *testing.T) {
 		reg := provider.NewRegistry()
-		lgr := logr.Discard()
-		pool, resultCtx := buildMCPPluginPool(context.Background(), nil, reg, &lgr)
-		defer pool.Shutdown()
+		host, resultCtx := buildTestPluginHost(t, context.Background(), nil, reg)
 
 		opts := plugin.AuthClientOptsFromContext(resultCtx)
 		assert.Nil(t, opts, "no auth client opts when no auth registry")
-		assert.Equal(t, 0, pool.ClientOptsLen(), "pool should have no client opts without auth registry")
+		assert.Equal(t, 0, host.Pool.ClientOptsLen(), "pool should have no client opts without auth registry")
 	})
 
 	t.Run("wires gRPC max message size from config", func(t *testing.T) {
 		reg := provider.NewRegistry()
-		lgr := logr.Discard()
 		cfg := &config.Config{
 			Plugins: config.PluginsConfig{
 				GRPCMaxMessageSize: 128 * 1024 * 1024, // 128 MB
 			},
 		}
-		pool, _ := buildMCPPluginPool(context.Background(), cfg, reg, &lgr)
-		defer pool.Shutdown()
+		host, _ := buildTestPluginHost(t, context.Background(), cfg, reg)
 
 		// Exactly one client option should be added for the gRPC max message size.
-		assert.Equal(t, 1, pool.ClientOptsLen(), "pool should have exactly one client opt for gRPC max message size")
+		assert.Equal(t, 1, host.Pool.ClientOptsLen(), "pool should have exactly one client opt for gRPC max message size")
 	})
 
 	t.Run("zero GRPCMaxMessageSize is noop", func(t *testing.T) {
 		reg := provider.NewRegistry()
-		lgr := logr.Discard()
 		cfg := &config.Config{} // GRPCMaxMessageSize defaults to 0
-		pool, _ := buildMCPPluginPool(context.Background(), cfg, reg, &lgr)
-		defer pool.Shutdown()
+		host, _ := buildTestPluginHost(t, context.Background(), cfg, reg)
 
 		// No extra client opts should be added when size is zero.
-		assert.Equal(t, 0, pool.ClientOptsLen(), "zero GRPCMaxMessageSize should not add a client opt")
+		assert.Equal(t, 0, host.Pool.ClientOptsLen(), "zero GRPCMaxMessageSize should not add a client opt")
 	})
 
 	t.Run("runServe --info exposes cold-start auth tools with empty auth registry", func(t *testing.T) {
@@ -294,8 +316,7 @@ func TestBuildMCPPluginPool(t *testing.T) {
 			{Name: "custom-prov", DefaultVersion: "latest", Capabilities: []string{"from"}},
 		})
 		ctxWithProv := official.WithRegistry(context.Background(), customProvReg)
-		pool, resultCtx := buildMCPPluginPool(ctxWithProv, nil, reg, &lgr)
-		defer pool.Shutdown()
+		_, resultCtx := buildTestPluginHost(t, ctxWithProv, nil, reg)
 		assert.Same(t, customProvReg, official.RegistryFromContext(resultCtx))
 
 		// DisableOfficialAuthHandlers hides auth_status/list_auth_handlers when authReg is empty.

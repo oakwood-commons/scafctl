@@ -78,7 +78,7 @@ func TestOptionsFromContext_Defaults(t *testing.T) {
 	assert.Nil(t, cfg.registry)
 	assert.False(t, cfg.strict)
 	assert.Nil(t, cfg.pluginCfg)
-	assert.Equal(t, LockMode(0), cfg.lockMode, "no --lock-mode leaves the mode unset for source-based default")
+	assert.Equal(t, LockModeAuto, cfg.lockMode, "no --lock-mode leaves the mode unset for source-based default")
 }
 
 func TestOptionsFromContext_ScalarFields(t *testing.T) {
