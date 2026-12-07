@@ -324,6 +324,10 @@ type sharedResolverOptions struct {
 	selectedLocalFile string
 	hasSelectedSource bool
 	invokingCwd       string
+
+	// liveTUIRunner optionally overrides launching the interactive kvx viewer
+	// during live streaming (-i) execution for headless tests. Nil in production.
+	liveTUIRunner func(kvxOpts *kvx.OutputOptions, initial any) error
 }
 
 // getEffectiveResolverConfig returns resolver config values, using app config
@@ -636,6 +640,14 @@ type execResolverConfig struct {
 	// state two-phase pre-load). Seeded resolvers are reused instead of being
 	// re-executed, avoiding duplicate side effects from http/exec providers.
 	seed map[string]*resolver.ExecutionResult
+
+	// progressCB overrides the default LiveRenderer-backed progress callback
+	// (used by live interactive -i streaming to route updates into kvx).
+	progressCB resolver.ProgressCallback
+
+	// suppressStreams routes provider stdout/stderr to io.Discard so live
+	// interactive alt-screen TUIs are never corrupted by raw provider writes.
+	suppressStreams bool
 }
 
 // execResolverOption configures a single executeResolvers invocation.
@@ -645,6 +657,18 @@ type execResolverOption func(*execResolverConfig)
 // instead of re-executing those resolvers. A nil or empty map is a no-op.
 func withSeededResults(seed map[string]*resolver.ExecutionResult) execResolverOption {
 	return func(c *execResolverConfig) { c.seed = seed }
+}
+
+// withResolverProgressCallback routes resolver lifecycle events to cb instead
+// of starting a stderr LiveRenderer.
+func withResolverProgressCallback(cb resolver.ProgressCallback) execResolverOption {
+	return func(c *execResolverConfig) { c.progressCB = cb }
+}
+
+// withSuppressResolverStreams discards provider stdout/stderr during resolver
+// execution so raw terminal writes cannot corrupt an active alt-screen TUI.
+func withSuppressResolverStreams(suppress bool) execResolverOption {
+	return func(c *execResolverConfig) { c.suppressStreams = suppress }
 }
 
 type providerLookup interface {
@@ -692,10 +716,13 @@ func (o *sharedResolverOptions) executeResolvers(
 		return resolverData, rctx, nil
 	}
 
-	// Set up unified progress reporter for resolver execution.
+	// Set up unified progress reporter for resolver execution unless an
+	// external callback (such as the live interactive TUI adapter) owns it.
 	var progress *ProgressReporter
-	var progressCallback *ProgressCallback
-	if o.IOStreams != nil && o.IOStreams.ErrOut != nil {
+	var progressCallback resolver.ProgressCallback
+	if execCfg.progressCB != nil {
+		progressCallback = execCfg.progressCB
+	} else if o.IOStreams != nil && o.IOStreams.ErrOut != nil {
 		noColor := o.CliParams != nil && o.CliParams.NoColor
 		quiet := o.CliParams != nil && o.CliParams.IsQuiet
 		verbose := o.CliParams != nil && o.CliParams.Verbose
@@ -810,7 +837,12 @@ func (o *sharedResolverOptions) executeResolvers(
 	// during resolver execution. For formatted envelope modes (json/yaml/tree), route provider
 	// stdout to stderr to avoid corrupting the rendered document on stdout.
 	// For quiet mode, discard all provider output to honour the --quiet contract.
-	if o.IOStreams != nil {
+	if execCfg.suppressStreams {
+		ctx = provider.WithIOStreams(ctx, &provider.IOStreams{
+			Out:    io.Discard,
+			ErrOut: io.Discard,
+		})
+	} else if o.IOStreams != nil {
 		providerOut := o.IOStreams.Out
 		providerErr := o.IOStreams.ErrOut
 		switch strings.ToLower(o.Output) {

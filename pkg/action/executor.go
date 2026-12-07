@@ -75,6 +75,11 @@ type Executor struct {
 	// initialized at the start of Execute and cleared on Reset.
 	activeIOStreams *provider.IOStreams
 
+	// perActionStreams optionally supplies isolated IOStreams per action name
+	// (e.g., bounded ring buffers under interactive TUI mode). When set and
+	// returning non-nil for an action, it takes precedence over ioStreams.
+	perActionStreams func(actionName string) *provider.IOStreams
+
 	// cwd is the original working directory captured at executor creation time.
 	// Exposed as __cwd in action expressions for referencing the original CWD.
 	cwd string
@@ -179,6 +184,17 @@ func WithDefaultTimeout(d time.Duration) ExecutorOption {
 func WithIOStreams(streams *provider.IOStreams) ExecutorOption {
 	return func(e *Executor) {
 		e.ioStreams = streams
+	}
+}
+
+// WithPerActionStreams sets a factory that supplies isolated IOStreams per
+// action name during execution (for example, bounded capture buffers under
+// interactive TUI mode so raw output never corrupts the alt-screen terminal).
+// When the factory returns a non-nil *provider.IOStreams for an action, it
+// takes precedence over WithIOStreams for that action and its child workflows.
+func WithPerActionStreams(fn func(actionName string) *provider.IOStreams) ExecutorOption {
+	return func(e *Executor) {
+		e.perActionStreams = fn
 	}
 }
 
@@ -1055,8 +1071,12 @@ func (e *Executor) executePhase(ctx context.Context, graph *Graph, actionNames [
 
 			// Inject IOStreams into context for streaming providers
 			actionCtx := ctx
-			if streams := e.streams(); streams != nil {
+			if streams := e.streamsForAction(actionName); streams != nil {
 				actionCtx = provider.WithIOStreams(ctx, streams)
+				if inherited, ok := InheritedExecutorConfigFromContext(actionCtx); ok {
+					inherited.IOStreams = streams
+					actionCtx = WithInheritedExecutorConfig(actionCtx, inherited)
+				}
 			}
 
 			// Execute the action
@@ -1388,7 +1408,7 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 		provLogs := capture.providerLogs(actionTracker)
 		candidateLogs := mergeCapturedStreamLogs(logs, provLogs)
 		resultLogs := logs
-		if shouldMergeAttemptLogsIntoResults(out, e.streams() != nil, providerName) {
+		if shouldMergeAttemptLogsIntoResults(out, e.actionStreamsFromContext(ctx) != nil, providerName) {
 			resultLogs = candidateLogs
 		}
 		if out == nil && (!resultLogs.Empty() || (capture != nil && !capture.empty())) {
@@ -1725,7 +1745,7 @@ func (e *Executor) flushFinalActionOutput(
 		return e.flushBufferedActionOutput(ctx, output, capturedLogs, actionTracker)
 	}
 
-	streams := e.streams()
+	streams := e.actionStreamsFromContext(ctx)
 	if streams == nil {
 		return e.flushBufferedActionOutput(ctx, output, capturedLogs, actionTracker)
 	}
@@ -1842,7 +1862,7 @@ func (e *Executor) flushBufferedActionOutput(
 		results = redactedLogs.MergeIntoData(results)
 	}
 
-	streams := e.streams()
+	streams := e.actionStreamsFromContext(ctx)
 	if streamed || streams == nil {
 		return results, streamed
 	}
@@ -2497,6 +2517,24 @@ func (e *Executor) streams() *provider.IOStreams {
 		return e.activeIOStreams
 	}
 	return e.ioStreams
+}
+
+func (e *Executor) streamsForAction(actionName string) *provider.IOStreams {
+	if e.perActionStreams != nil {
+		if streams := e.perActionStreams(actionName); streams != nil {
+			return synchronizeIOStreams(streams)
+		}
+	}
+	return e.streams()
+}
+
+func (e *Executor) actionStreamsFromContext(ctx context.Context) *provider.IOStreams {
+	if !provider.IsFallbackIOStreams(ctx) {
+		if streams, ok := provider.IOStreamsFromContext(ctx); ok && streams != nil {
+			return streams
+		}
+	}
+	return e.streams()
 }
 
 // determineFinalStatus determines the overall execution status.

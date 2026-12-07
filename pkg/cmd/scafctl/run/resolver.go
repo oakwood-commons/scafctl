@@ -452,9 +452,7 @@ func parseResolverArgs(args []string, options *ResolverOptions) {
 
 // Run executes the resolver-only flow
 func (o *ResolverOptions) Run(ctx context.Context) error {
-	if o.BinaryName == "" {
-		o.BinaryName = settings.CliBinaryName
-	}
+	o.BinaryName = o.resolveBinaryName(ctx, o.BinaryName)
 	o.invokingCwd = ""
 
 	// Reject mutually exclusive state flags before any work begins.
@@ -543,7 +541,7 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 		}
 	}
 
-	if !o.Graph && !o.Snapshot {
+	if !o.Graph && !o.Snapshot && o.liveTUIRunner == nil {
 		if err := cmdflags.ValidateInteractiveOutputOptions(cmdflags.ToKvxOutputOptions(&o.KvxOutputFlags, kvx.WithIOStreams(o.IOStreams))); err != nil {
 			return o.exitWithCode(ctx, err, exitcode.InvalidInput)
 		}
@@ -901,6 +899,32 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 			warnSolutionMismatch(ctx, stateData, sol)
 		}
 		reportStateLoaded(ctx, lastStateLoad)
+	}
+
+	// Live interactive streaming (-i and -o graph -i): launch kvx immediately
+	// and stream resolver progress until completion or early cancel.
+	if o.shouldStreamLiveInteractive() {
+		if err := o.executeResolversLiveInteractive(ctx, resolverLiveExecInput{
+			sol:             sol,
+			reg:             reg,
+			resolvers:       resolvers,
+			params:          params,
+			lookup:          lookup,
+			stateMgr:        stateMgr,
+			stateData:       stateData,
+			stateSeed:       stateSeed,
+			positionalNames: positionalNames,
+			policy:          policy,
+			appName:         o.BinaryName + subCmd,
+		}); err != nil {
+			return err
+		}
+		if o.LintAfterValidate {
+			if err := o.runLintGate(ctx, sol, reg); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 
 	// Track timing

@@ -73,6 +73,13 @@
         ]
       },
       {
+        "title": "Output",
+        "layout": "code",
+        "fields": [
+          "output"
+        ]
+      },
+      {
         "title": "Error",
         "layout": "paragraph",
         "fields": [
@@ -208,6 +215,10 @@
             "type": "array",
             "title": "Deferred Inputs",
             "items": { "type": "string" }
+          },
+          "output": {
+            "type": "string",
+            "title": "Output"
           }
         }
       }

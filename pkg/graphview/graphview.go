@@ -87,6 +87,7 @@ type Node struct {
 	ForEachFrom      string          `json:"forEachFrom,omitempty" yaml:"forEachFrom,omitempty" doc:"Base action name for forEach expansions" maxLength:"256" example:"deploy"`
 	Inputs           map[string]any  `json:"inputs,omitempty" yaml:"inputs,omitempty" doc:"Materialized inputs"`
 	DeferredInputs   []string        `json:"deferredInputs,omitempty" yaml:"deferredInputs,omitempty" doc:"Input keys deferred to runtime"`
+	Output           string          `json:"output,omitempty" yaml:"output,omitempty" doc:"Captured stdout/stderr output preview" maxLength:"65536"`
 }
 
 // NormalizeStatus maps scafctl execution status strings onto kvx's semantic
