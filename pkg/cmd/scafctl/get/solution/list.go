@@ -138,7 +138,36 @@ func (o *CmdOptionsVersion) ListSolutions(ctx context.Context) error {
 		renderDegradedSignal(ctx, w, bin, degraded, structured, quiet, false)
 	}
 
+	if !structured && !kvx.IsDiagramFormat(outputOpts.Format) && outputOpts.Format != kvx.OutputFormatTest && !o.Interactive && o.Expression == "" {
+		if outputOpts.Where != "" {
+			filtered, filterErr := kvx.FilterSliceWhere(outputOpts.Where, items, nil)
+			if filterErr != nil {
+				if w != nil {
+					w.Errorf("%v", filterErr)
+				}
+				return exitcode.WithCode(filterErr, exitcode.InvalidInput)
+			}
+			items = filtered
+			outputOpts.Where = ""
+		}
+		items = collapseDisplayDescriptions(items)
+	}
+
 	return outputOpts.Write(items)
+}
+
+// collapseDisplayDescriptions normalizes embedded newlines and surrounding
+// whitespace in multiline descriptions to single spaces for non-interactive
+// visual/table display so cells never emit literal '\n' escape sequences.
+func collapseDisplayDescriptions(items []catalogItem) []catalogItem {
+	out := make([]catalogItem, len(items))
+	for i, it := range items {
+		if strings.ContainsAny(it.Description, "\r\n") {
+			it.Description = strings.Join(strings.Fields(it.Description), " ")
+		}
+		out[i] = it
+	}
+	return out
 }
 
 // listChainCatalogSolutions queries locally built solutions in the local catalog

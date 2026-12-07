@@ -58,7 +58,7 @@ type pluginListItem struct {
 
 // pluginListColumnHints controls table column display for plugins list.
 var pluginListColumnHints = map[string]tui.ColumnHint{
-	"name":         {DisplayName: "Name", MaxWidth: 24, Priority: 20, Required: true, Flex: true},
+	"name":         {DisplayName: "Name", MaxWidth: 40, Priority: 20, Required: true},
 	"kind":         {DisplayName: "Kind", MaxWidth: 14, Priority: 16, Required: true},
 	"version":      {DisplayName: "Version", MaxWidth: 14, Priority: 12},
 	"platform":     {DisplayName: "Platform", MaxWidth: 15, Priority: 8},

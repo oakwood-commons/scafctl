@@ -242,8 +242,9 @@ func (o *RulesOptions) RunList(ctx context.Context) error {
 }
 
 // NonInteractiveDetailOutputOptions builds the kvx OutputOptions for structured
-// and non-interactive visual rule detail rendering. Uses WithOutputSchemaJSON
-// (column hints) rather than WithOutputDisplaySchemaJSON (reserved for -i).
+// and non-interactive visual rule detail rendering. Uses WithOutputDisplaySchemaJSON
+// so visual output renders the unwrapped x-kvx-detail card while structured formats
+// (json/yaml) continue emitting the raw RuleMeta document.
 func (o *RulesOptions) NonInteractiveDetailOutputOptions(ctx context.Context) *kvx.OutputOptions {
 	if ctx == nil {
 		ctx = context.Background()
@@ -263,7 +264,7 @@ func (o *RulesOptions) NonInteractiveDetailOutputOptions(ctx context.Context) *k
 		kvx.WithOutputContext(ctx),
 		kvx.WithOutputNoColor(noColor),
 		kvx.WithOutputAppName(appName),
-		kvx.WithOutputSchemaJSON(validateExplainSchemaJSON),
+		kvx.WithOutputDisplaySchemaJSON(validateExplainSchemaJSON),
 		kvx.WithOutputColumnOrder(explainColumnOrder),
 		kvx.WithOutputColumnHints(map[string]tui.ColumnHint{
 			"fixable": {Hidden: true},

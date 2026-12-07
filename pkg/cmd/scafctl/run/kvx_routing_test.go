@@ -287,11 +287,15 @@ func TestDryRunPlan_ResizeSnapshots(t *testing.T) {
 	require.NoError(t, solOpts.writeDryRunTable(ctx, emptyReport))
 	assert.Contains(t, stdout.String(), "Dry run: empty-wf (v0.1.0) -- 0 action(s) planned.")
 
-	// Finally actions must be ordered after main phases (both top-level and nested).
+	// Finally actions must be ordered after main phases (both top-level and nested),
+	// summary phase counts must match the rendered phases (main + finally), and
+	// pre-skipped actions must display status "skip".
 	finallyReport := &dryrun.Report{
-		DryRun:      true,
-		Solution:    "with-finally",
-		HasWorkflow: true,
+		DryRun:       true,
+		Solution:     "with-finally",
+		HasWorkflow:  true,
+		TotalActions: 4,
+		TotalPhases:  2, // main-only phase count from graph.TotalPhases()
 		ActionPlan: []dryrun.WhatIfAction{
 			{
 				Name:    "deploy",
@@ -303,18 +307,35 @@ func TestDryRunPlan_ResizeSnapshots(t *testing.T) {
 					{Name: "childCleanup", Phase: 1, Section: "finally", WhatIf: "Child cleanup"},
 				},
 			},
+			{
+				Name:        "canary",
+				Phase:       2,
+				Section:     "actions",
+				When:        "_.features.enable_canary",
+				WhenSkipped: true,
+				WhatIf:      `Would be skipped (when condition "_.features.enable_canary" evaluated to false)`,
+			},
 			{Name: "cleanup", Phase: 1, Section: "finally", WhatIf: "Would clean up"},
+			{Name: "notify", Phase: 2, Section: "finally", WhatIf: "Would notify"},
 		},
 	}
+	assert.Contains(t, formatDryRunSummary(finallyReport), "4 action(s) across 4 phase(s)")
 	finallyView := buildDryRunPlanView(finallyReport)
 	planItems, ok := finallyView["actionPlan"].([]any)
 	require.True(t, ok)
-	require.Len(t, planItems, 2)
+	require.Len(t, planItems, 4)
 	mainItem := planItems[0].(map[string]any)
-	cleanupItem := planItems[1].(map[string]any)
+	canaryItem := planItems[1].(map[string]any)
+	cleanupItem := planItems[2].(map[string]any)
+	notifyItem := planItems[3].(map[string]any)
 	assert.Equal(t, 1, mainItem["phase"])
-	assert.Equal(t, 2, cleanupItem["phase"])
+	assert.Equal(t, "run", mainItem["status"])
+	assert.Equal(t, 2, canaryItem["phase"])
+	assert.Equal(t, "skip", canaryItem["status"])
+	assert.Equal(t, 3, cleanupItem["phase"])
 	assert.Equal(t, "cleanup (finally)", cleanupItem["label"])
+	assert.Equal(t, 4, notifyItem["phase"])
+	assert.Equal(t, "notify (finally)", notifyItem["label"])
 	childItems := mainItem["children"].([]any)
 	require.Len(t, childItems, 2)
 	assert.Equal(t, 1, childItems[0].(map[string]any)["phase"])

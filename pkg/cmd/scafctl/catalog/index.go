@@ -65,9 +65,9 @@ type IndexListItem struct {
 // indexColumnHints controls table column display for index commands.
 var indexColumnHints = map[string]tui.ColumnHint{
 	"kind":          {DisplayName: "Kind", MaxWidth: 14, Priority: 16, Required: true},
-	"name":          {DisplayName: "Name", MaxWidth: 24, Priority: 20, Required: true, Flex: true},
+	"name":          {DisplayName: "Name", MaxWidth: 40, Priority: 20, Required: true},
 	"latestVersion": {DisplayName: "Version", MaxWidth: 14, Priority: 14},
-	"displayName":   {DisplayName: "Display Name", MaxWidth: 18, Priority: 10, Flex: true},
+	"displayName":   {DisplayName: "Display Name", MaxWidth: 40, Priority: 10},
 	"category":      {DisplayName: "Category", MaxWidth: 14, Priority: 8},
 	"description":   {Hidden: true},
 	"tags":          {Hidden: true},
@@ -83,7 +83,7 @@ var indexColumnHints = map[string]tui.ColumnHint{
 var indexDiffColumnHints = map[string]tui.ColumnHint{
 	"change":        {DisplayName: "Change", MaxWidth: 15, Priority: 18, Required: true},
 	"kind":          {DisplayName: "Kind", MaxWidth: 14, Priority: 16, Required: true},
-	"name":          {DisplayName: "Name", MaxWidth: 24, Priority: 20, Required: true, Flex: true},
+	"name":          {DisplayName: "Name", MaxWidth: 40, Priority: 20, Required: true},
 	"latestVersion": {DisplayName: "Version", MaxWidth: 14, Priority: 14},
 	"prevVersion":   {DisplayName: "Previous", MaxWidth: 14, Priority: 10},
 }

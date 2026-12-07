@@ -291,24 +291,29 @@ func TestFromActionExecutionAndDryRunAndFilterWhere(t *testing.T) {
 		DryRun:       true,
 		Solution:     "release",
 		Version:      "1.0.0",
-		TotalActions: 3,
-		TotalPhases:  3,
+		TotalActions: 4,
+		TotalPhases:  1,
 		ActionPlan: []dryrun.WhatIfAction{
 			{Name: "build", Provider: "exec", Phase: 1, Section: "actions", WhatIf: "Would build binary"},
+			{Name: "canary", Provider: "exec", Phase: 1, Section: "actions", When: "false", WhenSkipped: true, WhatIf: "Would be skipped"},
 			{Name: "notify", Provider: "http", Phase: 1, Section: "finally", WhatIf: "Would post status"},
 			{Name: "archive", Provider: "exec", Phase: 2, Section: "finally", Dependencies: []string{"notify"}, WhatIf: "Would archive logs"},
 		},
 	}
 	dryView := FromDryRunReport(report)
-	require.Len(t, dryView.Nodes, 3)
+	require.Len(t, dryView.Nodes, 4)
+	assert.Equal(t, 3, dryView.Summary["totalPhases"])
 	assert.Equal(t, "build", dryView.Nodes[0].ID)
 	assert.Equal(t, 1, dryView.Nodes[0].Phase)
-	assert.Equal(t, "notify", dryView.Nodes[1].ID)
-	assert.Equal(t, 2, dryView.Nodes[1].Phase)
-	assert.Equal(t, "Would post status", dryView.Nodes[1].WouldDo)
-	assert.Equal(t, "archive", dryView.Nodes[2].ID)
-	assert.Equal(t, 3, dryView.Nodes[2].Phase)
-	assert.Equal(t, []string{"notify"}, dryView.Nodes[2].DependsOn)
+	assert.Equal(t, "canary", dryView.Nodes[1].ID)
+	assert.Equal(t, "skipped", dryView.Nodes[1].Status)
+	assert.Contains(t, dryView.Nodes[1].Subtitle, "skipped")
+	assert.Equal(t, "notify", dryView.Nodes[2].ID)
+	assert.Equal(t, 2, dryView.Nodes[2].Phase)
+	assert.Equal(t, "Would post status", dryView.Nodes[2].WouldDo)
+	assert.Equal(t, "archive", dryView.Nodes[3].ID)
+	assert.Equal(t, 3, dryView.Nodes[3].Phase)
+	assert.Equal(t, []string{"notify"}, dryView.Nodes[3].DependsOn)
 }
 
 func TestFromActionGraph(t *testing.T) {

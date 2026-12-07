@@ -1033,6 +1033,17 @@ func TestGenerate_NestedPlanProvider(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, called, "NestedPlanProvider must not be invoked for deferred source or pre-skipped action")
 		require.Len(t, report.ActionPlan, 3)
+		var skippedEntry *WhatIfAction
+		for i := range report.ActionPlan {
+			if report.ActionPlan[i].Name == "skippedChild" {
+				skippedEntry = &report.ActionPlan[i]
+				break
+			}
+		}
+		require.NotNil(t, skippedEntry)
+		assert.True(t, skippedEntry.WhenSkipped)
+		assert.Contains(t, skippedEntry.WhatIf, "Would be skipped")
+		assert.Contains(t, skippedEntry.WhatIf, "false")
 	})
 
 	t.Run("leaves runtime-deferred inputs unexpanded while expanding credential-only deferred inputs and sensitive forEach items", func(t *testing.T) {

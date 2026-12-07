@@ -127,18 +127,32 @@ func TestCommandValidateRules_ZeroAndOneArg(t *testing.T) {
 		assert.Contains(t, errBuf.String(), "does-not-exist")
 	})
 
-	t.Run("non-interactive detail uses SchemaJSON not DisplaySchemaJSON", func(t *testing.T) {
+	t.Run("non-interactive detail uses DisplaySchemaJSON for x-kvx-detail card rendering", func(t *testing.T) {
 		t.Parallel()
 		ioStreams, _, _ := terminal.NewTestIOStreams()
 		opts := &RulesOptions{
 			BinaryName:     "scafctl",
 			IOStreams:      ioStreams,
 			CliParams:      testCliParams(),
-			KvxOutputFlags: flags.KvxOutputFlags{Output: "table"},
+			KvxOutputFlags: flags.KvxOutputFlags{Output: "auto"},
 		}
 		outputOpts := opts.NonInteractiveDetailOutputOptions(testContext(ioStreams))
-		assert.Equal(t, validateExplainSchemaJSON, outputOpts.SchemaJSON)
-		assert.Empty(t, outputOpts.DisplaySchemaJSON)
+		assert.Equal(t, validateExplainSchemaJSON, outputOpts.DisplaySchemaJSON)
+		assert.Empty(t, outputOpts.SchemaJSON)
+
+		// Render a real rule with prose why/fix fields and verify full unwrapped card sections.
+		outIO, outBuf, _ := terminal.NewTestIOStreams()
+		params := settings.NewCliParams()
+		params.NoColor = true
+		cmd := CommandValidateRules(params, outIO, "scafctl/validate")
+		cmd.SetArgs([]string{"missing-description"})
+		require.NoError(t, cmd.Execute())
+		got := outBuf.String()
+		assert.Contains(t, got, "missing-description")
+		assert.Contains(t, got, "Description")
+		assert.Contains(t, got, "Why")
+		assert.Contains(t, got, "How to Fix")
+		assert.NotContains(t, got, "KEY")
 	})
 
 	t.Run("where filter on fixable works in table output", func(t *testing.T) {

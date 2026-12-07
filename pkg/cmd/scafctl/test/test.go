@@ -63,8 +63,8 @@ under a tests/ directory.`, path, path),
 
 			opts.IOStreams = ioStreams
 			opts.CliParams = cliParams
-			opts.AppName = cliParams.BinaryName
-			opts.Verbose = cliParams.Verbose
+			opts.AppName = resolveTestAppName(cliParams, "test")
+			opts.Verbose = cliParams != nil && cliParams.Verbose
 
 			if writer.FromContext(ctx) == nil {
 				ctx = writer.WithWriter(ctx, writer.New(ioStreams, cliParams))

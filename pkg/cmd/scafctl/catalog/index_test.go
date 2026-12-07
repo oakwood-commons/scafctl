@@ -18,6 +18,13 @@ import (
 func TestCommandIndex(t *testing.T) {
 	t.Parallel()
 
+	assert.False(t, indexColumnHints["name"].Flex, "index name column should not stretch with Flex")
+	assert.Equal(t, 40, indexColumnHints["name"].MaxWidth)
+	assert.False(t, indexColumnHints["displayName"].Flex, "index displayName column should not stretch with Flex")
+	assert.Equal(t, 40, indexColumnHints["displayName"].MaxWidth)
+	assert.False(t, indexDiffColumnHints["name"].Flex, "index diff name column should not stretch with Flex")
+	assert.Equal(t, 40, indexDiffColumnHints["name"].MaxWidth)
+
 	cliParams := settings.NewCliParams()
 	ioStreams, _, _ := terminal.NewTestIOStreams()
 	cmd := CommandIndex(cliParams, ioStreams, "scafctl/catalog")

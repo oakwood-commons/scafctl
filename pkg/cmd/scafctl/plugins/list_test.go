@@ -67,7 +67,13 @@ func TestPluginListColumnHints_NameVisible(t *testing.T) {
 	hint, ok := pluginListColumnHints["name"]
 	assert.True(t, ok, "name column hint should exist")
 	assert.False(t, hint.Hidden, "name should be visible")
-	assert.True(t, hint.Flex, "name column should flex to absorb extra terminal width")
+	assert.False(t, hint.Flex, "name column should not stretch with Flex across wide terminals")
+	assert.Equal(t, 40, hint.MaxWidth, "name column should allow compact names up to 40 chars")
+
+	assert.False(t, updateColumnHints["name"].Flex, "update name column should not stretch with Flex")
+	assert.Equal(t, 40, updateColumnHints["name"].MaxWidth)
+	assert.False(t, pruneColumnHints["name"].Flex, "prune name column should not stretch with Flex")
+	assert.Equal(t, 40, pruneColumnHints["name"].MaxWidth)
 
 	rows := []pluginListItem{
 		{

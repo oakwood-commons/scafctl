@@ -52,7 +52,7 @@ type updateResultItem struct {
 
 // updateColumnHints controls table column display for update results.
 var updateColumnHints = map[string]tui.ColumnHint{
-	"name":       {DisplayName: "Name", MaxWidth: 24, Priority: 20, Required: true, Flex: true},
+	"name":       {DisplayName: "Name", MaxWidth: 40, Priority: 20, Required: true},
 	"kind":       {DisplayName: "Kind", MaxWidth: 14, Priority: 16, Required: true},
 	"status":     {DisplayName: "Status", MaxWidth: 12, Priority: 18, Required: true, Format: "status"},
 	"newVersion": {DisplayName: "To", MaxWidth: 15, Priority: 14},

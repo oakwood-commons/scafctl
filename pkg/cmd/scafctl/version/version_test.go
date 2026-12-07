@@ -428,3 +428,10 @@ func TestCommandVersion_DefaultFourLineAndKvxExpressions(t *testing.T) {
 		assert.Empty(t, stdout.String())
 	})
 }
+
+func TestVersionColumnHints_BuildTimeNotFlex(t *testing.T) {
+	t.Parallel()
+
+	assert.False(t, versionColumnHints["buildTime"].Flex, "buildTime column should not stretch with Flex")
+	assert.Equal(t, 28, versionColumnHints["buildTime"].MaxWidth)
+}

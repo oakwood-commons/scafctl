@@ -4,9 +4,9 @@
 package commands
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"sync/atomic"
 	"testing"
 
@@ -106,19 +106,24 @@ func TestCommandsSchema_SplitPreviewFormAndWindowSizeResize(t *testing.T) {
 	assert.Contains(t, narrowSnap, "mycli")
 
 	var sawListResize atomic.Bool
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
 	err = kvx.View(items,
 		kvx.WithInteractive(true),
 		kvx.WithNoColor(true),
 		kvx.WithDimensions(130, 28),
 		kvx.WithDisplaySchemaJSON(commandsSchemaJSON),
-		kvx.WithStartKeys([]string{"q"}),
 		kvx.WithProgramOptions(
 			tea.WithoutRenderer(),
-			tea.WithInput(bytes.NewReader(nil)),
+			tea.WithInput(pr),
 			tea.WithWindowSize(130, 28),
 			tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
-				if _, ok := msg.(tea.WindowSizeMsg); ok {
-					sawListResize.Store(true)
+				if _, ok := msg.(tea.WindowSizeMsg); ok && sawListResize.CompareAndSwap(false, true) {
+					go func() {
+						_, _ = pw.Write([]byte("q"))
+						_ = pw.Close()
+					}()
 				}
 				return msg
 			}),

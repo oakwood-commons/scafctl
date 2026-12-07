@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/oakwood-commons/kvx/pkg/tui"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/format"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 )
@@ -100,6 +101,7 @@ func ReportResults(results []TestResult, opts *kvx.OutputOptions, verbose bool, 
 		return nil
 	case opts.Interactive && opts.Expression == "":
 		optsCopy := *opts
+		optsCopy.AppName = testResultsAppName(optsCopy.AppName)
 		if len(optsCopy.DisplaySchemaJSON) == 0 {
 			optsCopy.DisplaySchemaJSON = testResultsSchemaJSON
 		}
@@ -230,13 +232,14 @@ func reportTable(results []TestResult, opts *kvx.OutputOptions, verbose bool, el
 		}
 		colHints := map[string]tui.ColumnHint{
 			"solution":   {DisplayName: "Solution", MaxWidth: 28, Priority: 6},
-			"test":       {DisplayName: "Test", MaxWidth: 32, Priority: 10, Flex: true},
+			"test":       {DisplayName: "Test", MaxWidth: 48, Priority: 10},
 			"status":     {DisplayName: "Status", MaxWidth: 8, Priority: 10, Format: "status"},
 			"duration":   {DisplayName: "Duration", MaxWidth: 12, Priority: 8, Align: "right"},
 			"assertions": {DisplayName: "Assertions", MaxWidth: 12, Priority: 7, Align: "right"},
 		}
 
 		optsCopy := *opts
+		optsCopy.AppName = testResultsAppName(optsCopy.AppName)
 		if optsCopy.Format == kvx.OutputFormatList {
 			optsCopy.Format = kvx.OutputFormatTable
 		}
@@ -436,6 +439,7 @@ func ReportList(solutions []SolutionTests, opts *kvx.OutputOptions, includeBuilt
 			solSet[e.Solution] = struct{}{}
 		}
 		optsCopy := *opts
+		optsCopy.AppName = testListAppName(optsCopy.AppName)
 		if len(optsCopy.DisplaySchemaJSON) == 0 {
 			optsCopy.DisplaySchemaJSON = testListSchemaJSON
 		}
@@ -444,23 +448,48 @@ func ReportList(solutions []SolutionTests, opts *kvx.OutputOptions, includeBuilt
 		optsCopy.ColumnOrder = []string{"test", "command", "tags", "skip"}
 		optsCopy.ColumnHints = map[string]tui.ColumnHint{
 			"solution": {DisplayName: "Solution", MaxWidth: 24, Priority: 6},
-			"test":     {DisplayName: "Test", MaxWidth: 22, Priority: 10},
-			"command":  {DisplayName: "Command", MaxWidth: 22, Priority: 9, Flex: true},
-			"tags":     {DisplayName: "Tags", MaxWidth: 14, Priority: 7},
-			"skip":     {DisplayName: "Skip", MaxWidth: 6, Priority: 5},
+			"test":     {DisplayName: "Test", MaxWidth: 36, Priority: 10},
+			"command":  {DisplayName: "Command", MaxWidth: 32, Priority: 9},
+			"tags":     {DisplayName: "Tags", MaxWidth: 24, Priority: 7},
+			"skip":     {DisplayName: "Skip", MaxWidth: 24, Priority: 5},
 		}
 		optsCopy.ColumnarMode = tui.ColumnarModeAlways
 		optsCopy.ArrayStyle = tui.ArrayStyleNone
 		optsCopy.SummaryFooter = fmt.Sprintf("%d test(s) across %d solution(s)", len(entries), len(solSet))
 		return optsCopy.Write(entries)
 	default:
-		if len(opts.DisplaySchemaJSON) == 0 {
-			optsCopy := *opts
+		optsCopy := *opts
+		optsCopy.AppName = testListAppName(optsCopy.AppName)
+		if len(optsCopy.DisplaySchemaJSON) == 0 {
 			optsCopy.DisplaySchemaJSON = testListSchemaJSON
-			opts = &optsCopy
 		}
-		return opts.Write(entries)
+		return optsCopy.Write(entries)
 	}
+}
+
+func testResultsAppName(appName string) string {
+	trimmed := strings.TrimSpace(appName)
+	if trimmed == "" {
+		return settings.CliBinaryName + " test"
+	}
+	if !strings.HasSuffix(trimmed, " test") {
+		return trimmed + " test"
+	}
+	return trimmed
+}
+
+func testListAppName(appName string) string {
+	trimmed := strings.TrimSpace(appName)
+	if trimmed == "" {
+		return settings.CliBinaryName + " test list"
+	}
+	if strings.HasSuffix(trimmed, " test list") {
+		return trimmed
+	}
+	if strings.HasSuffix(trimmed, " test") {
+		return trimmed + " list"
+	}
+	return trimmed + " test list"
 }
 
 // statusIcon returns a human-readable status string.

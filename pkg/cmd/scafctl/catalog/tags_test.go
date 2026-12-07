@@ -171,6 +171,8 @@ func TestTagsColumnHints_Fields(t *testing.T) {
 		_, ok := tagsColumnHints[field]
 		assert.True(t, ok, "column hint missing for field %q", field)
 	}
+	assert.False(t, tagsColumnHints["tag"].Flex, "tag column should not stretch with Flex across wide terminals")
+	assert.Equal(t, 36, tagsColumnHints["tag"].MaxWidth)
 }
 
 func TestWriteTags_JSONOutput(t *testing.T) {

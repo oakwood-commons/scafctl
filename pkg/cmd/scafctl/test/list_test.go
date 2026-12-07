@@ -81,6 +81,11 @@ func TestCommandList_EmbedderBinaryName(t *testing.T) {
 
 	assert.Contains(t, cmd.Long, "mycli test list my-solution@1.0.0")
 	assert.NotContains(t, cmd.Long, "scafctl")
+
+	assert.Equal(t, "scafctl test", resolveTestAppName(nil, "test"))
+	assert.Equal(t, "scafctl test list", resolveTestAppName(&settings.Run{}, "test list"))
+	assert.Equal(t, "mycli test", resolveTestAppName(&settings.Run{BinaryName: "mycli"}, "test"))
+	assert.Equal(t, "mycli sub test list", resolveTestAppName(&settings.Run{BinaryName: "mycli", CommandPrefix: []string{"sub"}}, "test list"))
 }
 
 func TestCommandList_Flags(t *testing.T) {

@@ -498,6 +498,14 @@ func TestCommandSolution_InspectAndUsage(t *testing.T) {
 		assert.Contains(t, got, "Actions")
 		assert.Contains(t, got, "mycli run solution")
 		assert.Contains(t, got, "Links")
+		assert.Contains(t, got, "Type")
+		assert.Contains(t, got, "Status")
+		assert.Contains(t, got, "Description")
+		assert.Contains(t, got, "Command")
+		assert.Contains(t, got, "URL")
+		assert.NotContains(t, got, "Name  type")
+		assert.NotContains(t, got, "Name  description")
+		assert.NotContains(t, got, "Name  url")
 
 		jsonBuf := &bytes.Buffer{}
 		jsonStreams := &terminal.IOStreams{Out: jsonBuf, ErrOut: &bytes.Buffer{}}

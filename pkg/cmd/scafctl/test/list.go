@@ -78,7 +78,7 @@ Examples:
 
 			opts.IOStreams = ioStreams
 			opts.CliParams = cliParams
-			opts.AppName = cliParams.BinaryName
+			opts.AppName = resolveTestAppName(cliParams, "test list")
 
 			return runList(ctx, opts)
 		},
@@ -135,11 +135,24 @@ func runList(ctx context.Context, opts *ListOptions) error {
 	}
 
 	// Report
+	noColor := opts.CliParams != nil && opts.CliParams.NoColor
 	outputOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
 		kvx.WithIOStreams(opts.IOStreams),
 		kvx.WithOutputContext(ctx),
-		kvx.WithOutputNoColor(opts.CliParams.NoColor),
+		kvx.WithOutputNoColor(noColor),
 	)
 
 	return soltesting.ReportList(solutions, outputOpts, opts.IncludeBuiltins)
+}
+
+func resolveTestAppName(cliParams *settings.Run, subcmd string) string {
+	bin := settings.CliBinaryName
+	var cmdPrefix []string
+	if cliParams != nil {
+		if cliParams.BinaryName != "" {
+			bin = cliParams.BinaryName
+		}
+		cmdPrefix = cliParams.CommandPrefix
+	}
+	return settings.InvocationPrefix(bin, cmdPrefix) + " " + subcmd
 }

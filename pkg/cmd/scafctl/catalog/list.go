@@ -65,7 +65,7 @@ var listColumnHints = map[string]tui.ColumnHint{
 	"kind":        {DisplayName: "Kind", MaxWidth: 12, Priority: 18, Required: true},
 	"tag":         {DisplayName: "Tag", MaxWidth: 12, Priority: 15, Required: true},
 	"catalog":     {DisplayName: "Catalog", MaxWidth: 14, Priority: 12},
-	"displayName": {DisplayName: "Display Name", MaxWidth: 18, Priority: 6, Flex: true},
+	"displayName": {DisplayName: "Display Name", MaxWidth: 40, Priority: 6},
 	"category":    {DisplayName: "Category", MaxWidth: 12, Priority: 4},
 	"origin":      {Hidden: true},
 	"createdAt":   {Hidden: true},

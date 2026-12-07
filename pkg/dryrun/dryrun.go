@@ -58,6 +58,7 @@ type WhatIfAction struct {
 	Dependencies       []string          `json:"dependencies,omitempty" yaml:"dependencies,omitempty" doc:"Action dependencies" maxItems:"100"`
 	CrossSectionRefs   []string          `json:"crossSectionRefs,omitempty" yaml:"crossSectionRefs,omitempty" doc:"Cross-section action references (informational, not scheduling)" maxItems:"100"`
 	When               string            `json:"when,omitempty" yaml:"when,omitempty" doc:"Conditional expression" maxLength:"2048" example:"_.enabled == true"`
+	WhenSkipped        bool              `json:"whenSkipped,omitempty" yaml:"whenSkipped,omitempty" doc:"Whether the action will be skipped because its when condition evaluated to false at plan time"`
 	MaterializedInputs map[string]any    `json:"materializedInputs,omitempty" yaml:"materializedInputs,omitempty" doc:"Inputs resolved at plan time (only with --verbose)"`
 	DeferredInputs     map[string]string `json:"deferredInputs,omitempty" yaml:"deferredInputs,omitempty" doc:"Inputs deferred until runtime"`
 	FingerprintStatus  string            `json:"fingerprintStatus,omitempty" yaml:"fingerprintStatus,omitempty" doc:"Fingerprint cache status: up-to-date, stale, or error" maxLength:"32" example:"up-to-date"`
@@ -407,10 +408,11 @@ func Generate(ctx context.Context, sol *solution.Solution, opts Options) (*Repor
 					CrossSectionRefs: ea.CrossSectionRefs,
 					Section:          ea.Section,
 					Phase:            phaseMap[name],
+					WhenSkipped:      ea.WhenSkipped,
 				}
 
 				if ea.When != nil && ea.When.Expr != nil {
-					entry.When = string(*ea.When.Expr)
+					entry.When = tracker.RedactString(string(*ea.When.Expr))
 				}
 
 				// Deferred inputs
@@ -421,12 +423,22 @@ func Generate(ctx context.Context, sol *solution.Solution, opts Options) (*Repor
 					}
 				}
 
-				// Generate WhatIf message from the provider
+				// Generate WhatIf message from the provider, unless the action was
+				// already determined to be skipped by its when condition at plan time
+				// (in which case inputs were intentionally not materialized).
 				matInputs := tracker.RedactMap(ea.MaterializedInputs)
-				entry.WhatIf = tracker.RedactString(describeWhatIf(ctx, reg, ea.Provider, matInputs))
+				if ea.WhenSkipped {
+					if entry.When != "" {
+						entry.WhatIf = tracker.RedactString(fmt.Sprintf("Would be skipped (when condition %q evaluated to false)", entry.When))
+					} else {
+						entry.WhatIf = "Would be skipped (when condition evaluated to false)"
+					}
+				} else {
+					entry.WhatIf = tracker.RedactString(describeWhatIf(ctx, reg, ea.Provider, matInputs))
+				}
 
 				// Check fingerprint status for actions with sources
-				if len(ea.Sources) > 0 && opts.StateData != nil && opts.Cwd != "" {
+				if !ea.WhenSkipped && len(ea.Sources) > 0 && opts.StateData != nil && opts.Cwd != "" {
 					entry.FingerprintStatus, entry.FingerprintReason = checkFingerprintStatus(
 						ctx, ea, opts.StateData, opts.Cwd,
 					)

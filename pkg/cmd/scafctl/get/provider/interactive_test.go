@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -96,17 +97,22 @@ func TestProviderSchemas_SplitPreviewFormAndWindowSizeResize(t *testing.T) {
 	assert.Contains(t, narrowSnap, "static")
 
 	var sawResize atomic.Bool
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
 	_, err = kvx.RunForm(initial, schemaJSON,
 		kvx.WithNoColor(true),
 		kvx.WithDimensions(90, 24),
-		kvx.WithStartKeys([]string{"<Esc>"}),
 		kvx.WithProgramOptions(
 			tea.WithoutRenderer(),
-			tea.WithInput(bytes.NewReader(nil)),
+			tea.WithInput(pr),
 			tea.WithWindowSize(90, 24),
 			tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
-				if _, ok := msg.(tea.WindowSizeMsg); ok {
-					sawResize.Store(true)
+				if _, ok := msg.(tea.WindowSizeMsg); ok && sawResize.CompareAndSwap(false, true) {
+					go func() {
+						_, _ = pw.Write([]byte{0x1b})
+						_ = pw.Close()
+					}()
 				}
 				return msg
 			}),

@@ -109,3 +109,10 @@ func TestFormatBytes(t *testing.T) {
 		assert.Equal(t, tt.want, format.Bytes(tt.input))
 	}
 }
+
+func TestPluginPackageColumnHints_SizeNotFlex(t *testing.T) {
+	t.Parallel()
+
+	assert.False(t, pluginPackageColumnHints["size"].Flex, "size column should not stretch with Flex")
+	assert.Equal(t, 16, pluginPackageColumnHints["size"].MaxWidth)
+}

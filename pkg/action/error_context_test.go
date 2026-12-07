@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"testing"
 
+	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -82,6 +83,31 @@ func TestNewErrorContext(t *testing.T) {
 
 		assert.Equal(t, ErrorTypeHTTP, ctx.Type)
 		assert.Equal(t, 503, ctx.StatusCode)
+	})
+
+	t.Run("plugin exitcode.ExitError populates exec type and exitCode", func(t *testing.T) {
+		err := exitcode.WithCode(errors.New("command exited with status 2"), 2)
+		ctx := NewErrorContext(err, 1, 3)
+
+		assert.Equal(t, ErrorTypeExec, ctx.Type)
+		assert.Equal(t, 2, ctx.ExitCode)
+		assert.Equal(t, 2, ctx.ToMap()["exitCode"])
+	})
+
+	t.Run("transport-wrapped timeout error preserves timeout classification", func(t *testing.T) {
+		err := exitcode.WithCode(errors.New("command deadline exceeded"), 1)
+		ctx := NewErrorContext(err, 1, 3)
+
+		assert.Equal(t, ErrorTypeTimeout, ctx.Type)
+		assert.Equal(t, 0, ctx.ExitCode)
+	})
+
+	t.Run("transport-wrapped validation error preserves validation classification", func(t *testing.T) {
+		err := exitcode.WithCode(errors.New("validation failed: missing command"), 2)
+		ctx := NewErrorContext(err, 1, 3)
+
+		assert.Equal(t, ErrorTypeValidation, ctx.Type)
+		assert.Equal(t, 0, ctx.ExitCode)
 	})
 }
 

@@ -469,7 +469,7 @@ spec:
         retry:
           maxAttempts: 5
           initialDelay: "5s"
-          retryIf: '_.__actions.waitForDeployment.results.exitCode != 0'
+          retryIf: '__error.exitCode != 0'
         inputs:
           command:
             expr: "'kubectl get pods -n ' + _.environment + ' -l app=' + _.appName"

@@ -105,7 +105,7 @@ func BuildProviderFormSchema(desc *provider.Descriptor, binaryName, operation st
 		}
 	}
 
-	fieldOrder := orderProviderFields(doc)
+	fieldOrder := orderProviderFields(doc, len(desc.Operations) > 0)
 	formExt := map[string]any{
 		"title":         SanitizeInlineText(title),
 		"target":        SanitizeInlineText(desc.Name),
@@ -174,7 +174,7 @@ func markSensitiveProviderProperties(props map[string]any, sensitiveFields []str
 	}
 }
 
-func orderProviderFields(doc map[string]any) []string {
+func orderProviderFields(doc map[string]any, hasDeclaredOps bool) []string {
 	props, ok := doc["properties"].(map[string]any)
 	if !ok || len(props) == 0 {
 		return nil
@@ -189,11 +189,11 @@ func orderProviderFields(doc map[string]any) []string {
 		}
 	}
 
-	var hasOperation bool
+	pinOperation := false
 	var required, optional []string
 	for name := range props {
-		if name == "operation" {
-			hasOperation = true
+		if name == "operation" && (requiredSet["operation"] || hasDeclaredOps) {
+			pinOperation = true
 			continue
 		}
 		if requiredSet[name] {
@@ -206,7 +206,7 @@ func orderProviderFields(doc map[string]any) []string {
 	sort.Strings(optional)
 
 	out := make([]string, 0, len(props))
-	if hasOperation {
+	if pinOperation {
 		out = append(out, "operation")
 	}
 	out = append(out, required...)
