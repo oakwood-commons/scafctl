@@ -175,7 +175,7 @@ type sharedResolverOptions struct {
 	Solution        string
 	ResolverParams  []string
 	ResolveAll      bool
-	Progress        bool
+	Progress        string
 	ValidateAll     bool
 	SkipTransform   bool
 	ShowMetrics     bool
@@ -404,6 +404,35 @@ func (o *sharedResolverOptions) isStructuredOutput() bool {
 		return false
 	}
 	return format == kvx.OutputFormatJSON || format == kvx.OutputFormatYAML
+}
+
+func (o *sharedResolverOptions) validateProgressMode() error {
+	_, err := output.ParseProgressMode(o.Progress)
+	return err
+}
+
+func (o *sharedResolverOptions) isProgressSuppressedForResolvers() bool {
+	if o.Interactive || o.Expression != "" || o.Where != "" {
+		return true
+	}
+	if o.CliParams != nil && o.CliParams.IsQuiet {
+		return true
+	}
+	trimmed := strings.ToLower(strings.TrimSpace(o.Output))
+	if trimmed == "" || trimmed == string(kvx.OutputFormatAuto) {
+		return false
+	}
+	f, ok := kvx.ParseOutputFormat(trimmed)
+	if !ok {
+		return false
+	}
+	if kvx.IsStructuredFormat(f) || kvx.IsQuietFormat(f) {
+		return true
+	}
+	if o.FormatExplicit && (f == kvx.OutputFormatTable || f == kvx.OutputFormatList || f == kvx.OutputFormatText) {
+		return true
+	}
+	return f == kvx.OutputFormatTree || f == kvx.OutputFormatGraph || f == kvx.OutputFormatMermaid || f == kvx.OutputFormatCard || f == kvx.OutputFormatTest
 }
 
 // buildResolverOutputMap builds the output map from resolver data with format-aware redaction for sensitive values.
@@ -663,12 +692,38 @@ func (o *sharedResolverOptions) executeResolvers(
 		return resolverData, rctx, nil
 	}
 
-	// Set up progress reporter if enabled and stderr is a TTY.
+	// Set up unified progress reporter for resolver execution.
 	var progress *ProgressReporter
 	var progressCallback *ProgressCallback
-	if o.Progress && o.IOStreams != nil && kvx.IsTerminal(o.IOStreams.ErrOut) {
-		progress = NewProgressReporter(o.IOStreams.ErrOut, len(resolvers))
-		progressCallback = NewProgressCallback(progress)
+	if o.IOStreams != nil && o.IOStreams.ErrOut != nil {
+		noColor := o.CliParams != nil && o.CliParams.NoColor
+		quiet := o.CliParams != nil && o.CliParams.IsQuiet
+		verbose := o.CliParams != nil && o.CliParams.Verbose
+		resolvedMode, modeErr := output.ResolveProgressMode(o.Progress, output.ProgressResolveOptions{
+			IsTTY:               output.IsTerminalWriter(o.IOStreams.ErrOut),
+			IsCI:                os.Getenv("GITHUB_ACTIONS") == "true",
+			Quiet:               quiet,
+			Interactive:         o.Interactive,
+			StructuredOutput:    o.isProgressSuppressedForResolvers(),
+			Verbose:             verbose,
+			SilentWhenAutoPlain: true,
+		})
+		if modeErr == nil && resolvedMode != output.ProgressModeNone {
+			commitCompleted := resolvedMode == output.ProgressModePlain
+			renderer := output.NewLiveRenderer(o.IOStreams.ErrOut,
+				output.WithProgressMode(resolvedMode),
+				output.WithNoColor(noColor),
+				output.WithVerbose(verbose),
+				output.WithQuiet(quiet),
+				output.WithTotal(len(resolvers)),
+				output.WithLabel("Resolving"),
+				output.WithCommitCompleted(commitCompleted),
+			)
+			progress = NewProgressReporterWithRenderer(renderer, len(resolvers))
+			progressCallback = NewProgressCallback(progress)
+			renderer.Start()
+			defer progress.Wait()
+		}
 	}
 
 	// Get effective resolver config (CLI flags override app config)
@@ -768,6 +823,10 @@ func (o *sharedResolverOptions) executeResolvers(
 			if o.Interactive || o.Expression != "" || o.Where != "" {
 				providerOut = o.IOStreams.ErrOut
 			}
+		}
+		if progress != nil {
+			providerOut = progress.WrapWriter(providerOut)
+			providerErr = progress.WrapWriter(providerErr)
 		}
 		ctx = provider.WithIOStreams(ctx, &provider.IOStreams{
 			Out:    providerOut,
@@ -993,7 +1052,13 @@ func addSharedResolverFlags(cCmd *cobra.Command, o *sharedResolverOptions) {
 	_ = cCmd.RegisterFlagCompletionFunc("output", compFn)
 
 	cCmd.Flags().BoolVar(&o.ResolveAll, "resolve-all", false, "Execute all resolvers regardless of action requirements")
-	cCmd.Flags().BoolVar(&o.Progress, "progress", false, "Show resolver phase progress bars (requires TTY)")
+	cCmd.Flags().StringVar(&o.Progress, "progress", settings.DefaultProgressMode, "Progress display mode (auto|tty|plain|none; bare --progress forces tty, use --progress=<mode> for explicit values)")
+	if pf := cCmd.Flags().Lookup("progress"); pf != nil {
+		pf.NoOptDefVal = string(output.ProgressModeTTY)
+	}
+	_ = cCmd.RegisterFlagCompletionFunc("progress", func(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		return filterOutputFormatCompletions(output.ValidProgressModes(), toComplete)
+	})
 	cCmd.Flags().BoolVar(&o.ValidateAll, "validate-all", false, "Continue execution and show all validation/resolver errors")
 	cCmd.Flags().StringVar(&o.OnValidationError, "on-validation-error", "", "Policy for resolver validation failures: error (abort and exit non-zero), warn (report as non-fatal diagnostics and continue, preserving resolved values), or ignore (skip validation entirely). Defaults to warn for 'run resolver' and error for 'run solution' / 'run action'; overrides resolver.onValidationError config")
 	cCmd.Flags().BoolVar(&o.ShowMetrics, "show-metrics", false, "Show provider execution metrics after completion (output to stderr)")

@@ -117,6 +117,7 @@ spec:
         description: Verify HTTP check-run polling and multi-attempt stateful polling succeed
         extends: [_base]
         command: [run, solution]
+        args: ["-o", "json", "--config", "config.yaml", "--verbose"]
         tags: [smoke]
         assertions:
           - expression: __exitCode == 0

@@ -302,19 +302,19 @@ spec:
 ### Step 2: Run and Observe Phases
 
 ```shell
-scafctl run resolver -f config.yaml --progress
+scafctl run resolver -f config.yaml --progress=plain
 ```
 
-The `--progress` flag shows how resolvers execute in phases based on dependencies:
+The `--progress` flag (`auto|tty|plain|none`, with bare `--progress` enabling `tty` mode) shows resolver execution progress on stderr without polluting structured stdout output:
 
 ```
-[1] environment  ✓   <time>
-[1] port         ✓   <time>
-[2] base_url     ✓   <time>
-[3] config       ✓   <time>
+✓ environment (0ms)
+✓ port (0ms)
+✓ base_url (0ms)
+✓ config (1ms)
 ```
 
-Phase numbers in brackets show concurrent execution groups. Resolvers in the same phase run concurrently.
+On an interactive TTY, `--progress=auto` (the default) shows a single pinned spinner line for runs that take longer than the brief anti-flicker delay and clears it cleanly before printing the resolved values.
 
 ### Dependency Rules
 

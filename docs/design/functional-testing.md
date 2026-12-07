@@ -1029,9 +1029,9 @@ terraform-scaffold   temporarily-disabled        render solution                
 
 ### Interactive Progress (default, TTY)
 
-When running on a TTY terminal, tests show animated spinners that resolve to
-final status lines as each test completes. Completed tests scroll upward
-(via mpb's `PopCompletedMode`) while active tests animate at the bottom.
+When running on a TTY terminal, tests use the shared `LiveRenderer` to commit
+completed test status lines into scrollback above a single pinned bottom
+spinner for active tests.
 
 After all tests complete, only failure details and a summary line are printed —
 the per-test table is **not** repeated since the progress lines already showed

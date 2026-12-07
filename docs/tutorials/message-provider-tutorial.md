@@ -405,8 +405,9 @@ eval "$(scafctl run solution -f ./proxy.yaml)"
 scafctl run solution -f ./proxy.yaml | Invoke-Expression   # PowerShell
 ```
 
-For debugging multi-action workflows, use `--progress` to see action
-start/complete events or `--show-execution` for full metadata.
+For debugging multi-action workflows, use `--verbose` to see full action
+start/complete/skip transcripts, `--progress=auto|tty|plain|none` to control
+live progress output, or `--show-execution` for full metadata.
 
 > **Note:** When using structured output modes (`-o json`, `-o yaml`, `-o quiet`),
 > terminal messages are redirected to stderr so they don't corrupt the structured

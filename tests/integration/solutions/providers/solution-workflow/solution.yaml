@@ -156,7 +156,7 @@ spec:
       composed-workflow-explicit-and-finally:
         description: Verify composed child workflow excludes standalone explicit actions, keeps dependsOn closure, runs finally, and prefixes progress
         command: [run, solution]
-        args: ["-o", "json"]
+        args: ["-o", "json", "--verbose"]
         tags: [provider, solution-provider, action, smoke]
         files: ["child.yaml", "resolver-only-child.yaml"]
         assertions:

@@ -192,32 +192,30 @@ func TestFmtDuration(t *testing.T) {
 	}
 }
 
-// ── MPBTestProgress tests ────────────────────────────────────────────────────
+// ── LiveTestProgress tests ───────────────────────────────────────────────────
 
-func TestNewMPBTestProgress(t *testing.T) {
+func TestNewLiveTestProgress(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
-	p := NewMPBTestProgress(&buf)
+	p := NewLiveTestProgress(&buf, true)
 	require.NotNil(t, p)
-	// Wait should not block since no bars were added
 	p.Wait()
 }
 
-func TestMPBTestProgress_BarKey(t *testing.T) {
+func TestLiveTestProgress_BarKey(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
-	p := NewMPBTestProgress(&buf)
+	p := NewLiveTestProgress(&buf, true)
 
 	key := p.barKey("my-solution", "my-test")
 	assert.Equal(t, "my-solution :: my-test", key)
 	p.Wait()
 }
 
-func TestMPBTestProgress_OnTestComplete_WithoutStart(t *testing.T) {
+func TestLiveTestProgress_OnTestComplete_WithoutStart(t *testing.T) {
 	t.Parallel()
-	// completing a test without calling OnTestStart should not panic
 	var buf bytes.Buffer
-	p := NewMPBTestProgress(&buf)
+	p := NewLiveTestProgress(&buf, true)
 
 	result := soltesting.TestResult{
 		Solution: "sol",
@@ -227,12 +225,13 @@ func TestMPBTestProgress_OnTestComplete_WithoutStart(t *testing.T) {
 	}
 	p.OnTestComplete(result)
 	p.Wait()
+	assert.Contains(t, buf.String(), "sol :: no-start-test")
 }
 
-func TestMPBTestProgress_OnTestComplete_FailWithoutStart(t *testing.T) {
+func TestLiveTestProgress_OnTestComplete_FailWithoutStart(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
-	p := NewMPBTestProgress(&buf)
+	p := NewLiveTestProgress(&buf, true)
 
 	result := soltesting.TestResult{
 		Solution: "sol",
@@ -242,27 +241,31 @@ func TestMPBTestProgress_OnTestComplete_FailWithoutStart(t *testing.T) {
 	}
 	p.OnTestComplete(result)
 	p.Wait()
+	assert.Contains(t, buf.String(), "[fail]")
+	assert.Contains(t, buf.String(), "sol :: fail-no-start")
 }
 
-func TestMPBTestProgress_OnTestComplete_ErrorWithoutStart(t *testing.T) {
+func TestLiveTestProgress_OnTestComplete_ErrorWithoutStart(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
-	p := NewMPBTestProgress(&buf)
+	p := NewLiveTestProgress(&buf, true)
 
 	result := soltesting.TestResult{
 		Solution: "sol",
 		Test:     "error-no-start",
 		Status:   soltesting.StatusError,
+		Message:  "setup failed",
 		Duration: 3 * time.Millisecond,
 	}
 	p.OnTestComplete(result)
 	p.Wait()
+	assert.Contains(t, buf.String(), "setup failed")
 }
 
-func TestMPBTestProgress_OnTestComplete_SkipWithoutStart(t *testing.T) {
+func TestLiveTestProgress_OnTestComplete_SkipWithoutStart(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
-	p := NewMPBTestProgress(&buf)
+	p := NewLiveTestProgress(&buf, true)
 
 	result := soltesting.TestResult{
 		Solution: "sol",
@@ -272,12 +275,13 @@ func TestMPBTestProgress_OnTestComplete_SkipWithoutStart(t *testing.T) {
 	}
 	p.OnTestComplete(result)
 	p.Wait()
+	assert.Contains(t, buf.String(), "[skip]")
 }
 
-func TestMPBTestProgress_OnTestStart_ThenComplete(t *testing.T) {
+func TestLiveTestProgress_OnTestStart_ThenComplete(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
-	p := NewMPBTestProgress(&buf)
+	p := NewLiveTestProgress(&buf, true)
 
 	p.OnTestStart("solution-a", "test-1")
 	p.OnTestComplete(soltesting.TestResult{
@@ -287,12 +291,13 @@ func TestMPBTestProgress_OnTestStart_ThenComplete(t *testing.T) {
 		Duration: 50 * time.Millisecond,
 	})
 	p.Wait()
+	assert.Contains(t, buf.String(), "[ok] solution-a :: test-1")
 }
 
-func TestMPBTestProgress_OnTestStart_ThenFail(t *testing.T) {
+func TestLiveTestProgress_OnTestStart_ThenFail(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
-	p := NewMPBTestProgress(&buf)
+	p := NewLiveTestProgress(&buf, true)
 
 	p.OnTestStart("solution-b", "test-fail")
 	p.OnTestComplete(soltesting.TestResult{
@@ -302,6 +307,7 @@ func TestMPBTestProgress_OnTestStart_ThenFail(t *testing.T) {
 		Duration: 25 * time.Millisecond,
 	})
 	p.Wait()
+	assert.Contains(t, buf.String(), "[fail] solution-b :: test-fail")
 }
 
 // ── Concurrent safety tests ───────────────────────────────────────────────────
@@ -384,11 +390,11 @@ func BenchmarkFmtDuration(b *testing.B) {
 	}
 }
 
-func BenchmarkMPBTestProgress_Lifecycle(b *testing.B) {
+func BenchmarkLiveTestProgress_Lifecycle(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		var buf bytes.Buffer
-		p := NewMPBTestProgress(&buf)
+		p := NewLiveTestProgress(&buf, true)
 		p.OnTestStart("sol", "test-1")
 		p.OnTestComplete(soltesting.TestResult{
 			Solution: "sol",
@@ -400,100 +406,40 @@ func BenchmarkMPBTestProgress_Lifecycle(b *testing.B) {
 	}
 }
 
-// ── MPBTestProgress decorator logic tests ─────────────────────────────────────
-
-func TestMPBTestProgress_SkipResult_StoredCorrectly(t *testing.T) {
+func TestLiveTestProgress_ResultsStoredCorrectly(t *testing.T) {
 	t.Parallel()
-	var buf bytes.Buffer
-	p := NewMPBTestProgress(&buf)
 
-	p.OnTestStart("sol", "skip-test")
-	p.OnTestComplete(soltesting.TestResult{
-		Solution: "sol",
-		Test:     "skip-test",
-		Status:   soltesting.StatusSkip,
-		Duration: 0,
-	})
+	cases := []struct {
+		name     string
+		status   soltesting.Status
+		duration time.Duration
+		wantSucc int
+		wantFail int
+		wantSkip int
+	}{
+		{name: "skip", status: soltesting.StatusSkip, duration: 0, wantSkip: 1},
+		{name: "fail", status: soltesting.StatusFail, duration: 100 * time.Millisecond, wantFail: 1},
+		{name: "error", status: soltesting.StatusError, duration: 5 * time.Millisecond, wantFail: 1},
+		{name: "pass", status: soltesting.StatusPass, duration: 50 * time.Millisecond, wantSucc: 1},
+	}
 
-	key := p.barKey("sol", "skip-test")
-	v, ok := p.results.Load(key)
-	require.True(t, ok, "result should be stored after completion")
-	r := v.(*soltesting.TestResult)
-	assert.Equal(t, soltesting.StatusSkip, r.Status)
-
-	elapsed, ok := p.barElapsed.Load(key)
-	require.True(t, ok)
-	assert.Equal(t, time.Duration(0), elapsed.(time.Duration))
-
-	p.Wait()
-}
-
-func TestMPBTestProgress_FailResult_StoredCorrectly(t *testing.T) {
-	t.Parallel()
-	var buf bytes.Buffer
-	p := NewMPBTestProgress(&buf)
-
-	p.OnTestStart("sol", "fail-test")
-	p.OnTestComplete(soltesting.TestResult{
-		Solution: "sol",
-		Test:     "fail-test",
-		Status:   soltesting.StatusFail,
-		Duration: 100 * time.Millisecond,
-	})
-
-	key := p.barKey("sol", "fail-test")
-	v, ok := p.results.Load(key)
-	require.True(t, ok)
-	r := v.(*soltesting.TestResult)
-	assert.Equal(t, soltesting.StatusFail, r.Status)
-
-	p.Wait()
-}
-
-func TestMPBTestProgress_ErrorResult_StoredCorrectly(t *testing.T) {
-	t.Parallel()
-	var buf bytes.Buffer
-	p := NewMPBTestProgress(&buf)
-
-	p.OnTestStart("sol", "err-test")
-	p.OnTestComplete(soltesting.TestResult{
-		Solution: "sol",
-		Test:     "err-test",
-		Status:   soltesting.StatusError,
-		Duration: 5 * time.Millisecond,
-	})
-
-	key := p.barKey("sol", "err-test")
-	v, ok := p.results.Load(key)
-	require.True(t, ok)
-	r := v.(*soltesting.TestResult)
-	assert.Equal(t, soltesting.StatusError, r.Status)
-
-	p.Wait()
-}
-
-func TestMPBTestProgress_PassResult_StoredCorrectly(t *testing.T) {
-	t.Parallel()
-	var buf bytes.Buffer
-	p := NewMPBTestProgress(&buf)
-
-	p.OnTestStart("sol", "pass-test")
-	p.OnTestComplete(soltesting.TestResult{
-		Solution: "sol",
-		Test:     "pass-test",
-		Status:   soltesting.StatusPass,
-		Duration: 50 * time.Millisecond,
-	})
-
-	key := p.barKey("sol", "pass-test")
-	v, ok := p.results.Load(key)
-	require.True(t, ok)
-	r := v.(*soltesting.TestResult)
-	assert.Equal(t, soltesting.StatusPass, r.Status)
-
-	elapsed, ok := p.barElapsed.Load(key)
-	require.True(t, ok)
-	assert.Equal(t, 50*time.Millisecond, elapsed.(time.Duration))
-
-	p.Wait()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var buf bytes.Buffer
+			p := NewLiveTestProgress(&buf, true)
+			p.OnTestStart("sol", tc.name+"-test")
+			p.OnTestComplete(soltesting.TestResult{
+				Solution: "sol",
+				Test:     tc.name + "-test",
+				Status:   tc.status,
+				Duration: tc.duration,
+			})
+			snap := p.renderer.Snapshot()
+			assert.Equal(t, tc.wantSucc, snap.Succeeded)
+			assert.Equal(t, tc.wantFail, snap.Failed)
+			assert.Equal(t, tc.wantSkip, snap.Skipped)
+			p.Wait()
+		})
+	}
 }

@@ -96,9 +96,11 @@ func TestCommandResolver_FlagDefaults(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, skipTransform)
 
-	progress, err := ff.GetBool("progress")
+	progress, err := ff.GetString("progress")
 	require.NoError(t, err)
-	assert.False(t, progress)
+	assert.Equal(t, settings.DefaultProgressMode, progress)
+	require.NotNil(t, ff.Lookup("progress"))
+	assert.Equal(t, "tty", ff.Lookup("progress").NoOptDefVal)
 
 	resolveAll, err := ff.GetBool("resolve-all")
 	require.NoError(t, err)

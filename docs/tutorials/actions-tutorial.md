@@ -1276,8 +1276,13 @@ Run a solution (resolvers + actions):
 # Basic execution
 scafctl run solution -f hello-world.yaml
 
-# Run with progress output
+# Control progress display (auto|tty|plain|none; bare --progress forces tty)
 scafctl run solution -f hello-world.yaml --progress
+scafctl run solution -f hello-world.yaml --progress=plain
+scafctl run solution -f hello-world.yaml --progress=none
+
+# Show full sequential action transcript (==>, done:, skipped:)
+scafctl run solution -f hello-world.yaml --verbose
 
 # JSON output (for scripts/pipelines)
 scafctl run solution -f hello-world.yaml -o json

@@ -841,14 +841,12 @@ func TestActionProgressCallback_GitHubActionsSingleActiveGroup(t *testing.T) {
 
 		lines := strings.Split(strings.TrimSpace(errBuf.String()), "\n")
 		require.Equal(t, "::group::build: Compile", lines[0])
-		assert.Contains(t, lines[1], "==> build: Compile")
-		assert.Contains(t, lines[2], "done: build")
-		assert.Equal(t, "::endgroup::", lines[3])
-		assert.Equal(t, "::group::test: Unit tests", lines[4])
-		assert.Contains(t, lines[5], "==> test: Unit tests")
-		assert.Contains(t, lines[6], "[fail] test (")
-		assert.Equal(t, "::endgroup::", lines[7])
-		assert.Contains(t, lines[8], "::error title=test::")
+		assert.Contains(t, lines[1], "[ok] build (")
+		assert.Equal(t, "::endgroup::", lines[2])
+		assert.Equal(t, "::group::test: Unit tests", lines[3])
+		assert.Contains(t, lines[4], "[fail] test (")
+		assert.Equal(t, "::endgroup::", lines[5])
+		assert.Contains(t, lines[6], "::error title=test::")
 		assert.True(t, cb.PrintedFailure())
 	})
 
@@ -868,8 +866,8 @@ func TestActionProgressCallback_GitHubActionsSingleActiveGroup(t *testing.T) {
 		stderr := errBuf.String()
 		assert.Equal(t, 1, strings.Count(stderr, "::group::"), "parallel actions must not nest ::group::")
 		assert.Equal(t, 1, strings.Count(stderr, "::endgroup::"), "::endgroup:: must close once when activeGroup finishes")
-		assert.Contains(t, stderr, "==> lint: Lint")
-		assert.Contains(t, stderr, "==> test: Test")
+		assert.Contains(t, stderr, "[ok] lint (")
+		assert.Contains(t, stderr, "[ok] test (")
 	})
 
 	t.Run("timeout closes active group and emits error annotation", func(t *testing.T) {
@@ -1315,7 +1313,7 @@ func TestExecuteResolvers_ProgressNonTTYDegradesCleanly(t *testing.T) {
 	opts := &sharedResolverOptions{
 		IOStreams:       ioStreams,
 		CliParams:       cliParams,
-		Progress:        true,
+		Progress:        "auto",
 		ResolverTimeout: 10 * time.Second,
 		PhaseTimeout:    30 * time.Second,
 	}
@@ -1340,13 +1338,22 @@ func TestExecuteResolvers_ProgressNonTTYDegradesCleanly(t *testing.T) {
 	data, _, err := opts.executeResolvers(ctx, sol, sol.Spec.ResolversToSlice(), nil, reg)
 	require.NoError(t, err)
 	assert.Equal(t, "hello", data["greeting"])
-	assert.NotContains(t, errBuf.String(), "\x1b[", "non-TTY ErrOut must not emit raw mpb ANSI escape sequences")
+	assert.NotContains(t, errBuf.String(), "\x1b[", "non-TTY ErrOut must not emit raw ANSI escape sequences")
 
-	// Nil IOStreams with Progress=true must not panic.
+	// Explicit --progress=plain on a non-TTY buffer with color enabled must still emit zero ANSI escapes.
+	errBuf.Reset()
+	opts.Progress = "plain"
+	dataPlain, _, err := opts.executeResolvers(ctx, sol, sol.Spec.ResolversToSlice(), nil, reg)
+	require.NoError(t, err)
+	assert.Equal(t, "hello", dataPlain["greeting"])
+	assert.Contains(t, errBuf.String(), "greeting")
+	assert.NotContains(t, errBuf.String(), "\x1b[", "non-TTY plain progress must not emit ANSI color escapes")
+
+	// Nil IOStreams with Progress=tty must not panic.
 	optsNilStreams := &sharedResolverOptions{
 		IOStreams:       nil,
 		CliParams:       cliParams,
-		Progress:        true,
+		Progress:        "tty",
 		ResolverTimeout: 10 * time.Second,
 		PhaseTimeout:    30 * time.Second,
 	}

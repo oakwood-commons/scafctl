@@ -368,6 +368,10 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		return o.exitWithCode(ctx, err, exitcode.InvalidInput)
 	}
 
+	if err := o.validateProgressMode(); err != nil {
+		return o.exitWithCode(ctx, err, exitcode.InvalidInput)
+	}
+
 	actionCfg := o.getEffectiveActionConfig(ctx)
 	ciDialect, err := output.ResolveCIDialect(actionCfg.CIOutput, os.Getenv)
 	if err != nil {
@@ -793,28 +797,39 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		"mainPhases", len(graph.ExecutionOrder),
 		"finallyPhases", len(graph.FinallyOrder))
 
-	// Action banners are always enabled (default-on like go-task/make); suppressed by --quiet.
-	// writer.FromContext returns nil when no writer is in context (e.g. direct Run calls in tests);
-	// in that case we skip the callback so the executor's nil-guard suppresses output safely.
 	actionStreams := o.getActionIOStreams()
 	solRedactHelper := &SolutionOptions{sharedResolverOptions: o.sharedResolverOptions}
 	displayTracker := solRedactHelper.displayRedactionTracker()
 	var progressCB *ActionProgressCallback
 	var actionProgressCallback action.ProgressCallback
-	isQuiet := solRedactHelper.isQuietActionOutput()
-	if w := writer.FromContext(ctx); w != nil && !isQuiet {
-		cbWriter, syncedStreams := synchronizeActionStreams(w, actionStreams)
-		actionStreams = syncedStreams
-		actionCtx = writer.WithWriter(actionCtx, cbWriter)
-		progressCB = NewActionProgressCallbackWithDialect(cbWriter, ciDialect)
-		progressCB.tracker = displayTracker
-		progressCB.redactStringFn = func(s string) string {
-			return solRedactHelper.redactDisplayString(actionCtx, s)
-		}
-		progressCB.redactErrorFn = func(err error) error {
-			return solRedactHelper.redactDisplayError(actionCtx, err)
-		}
-		actionProgressCallback = progressCB
+	var liveRenderer *output.LiveRenderer
+	isQuietFormat := solRedactHelper.isQuietFormatOnly()
+	if w := writer.FromContext(ctx); w != nil && !isQuietFormat {
+		setup := setupActionProgress(
+			w,
+			actionStreams,
+			o.Progress,
+			ciDialect,
+			displayTracker,
+			len(graph.Actions),
+			o.Verbose,
+			solRedactHelper.isQuietActionOutput(),
+			o.Interactive,
+			!solRedactHelper.isHumanActionOutput(),
+			func(s string) string {
+				return solRedactHelper.redactDisplayString(actionCtx, s)
+			},
+			func(err error) error {
+				return solRedactHelper.redactDisplayError(actionCtx, err)
+			},
+		)
+		actionStreams = setup.actionStreams
+		actionCtx = writer.WithWriter(actionCtx, setup.writer)
+		progressCB = setup.callback
+		actionProgressCallback = setup.progressCB
+		liveRenderer = setup.renderer
+		liveRenderer.Start()
+		defer liveRenderer.Stop()
 	}
 	actionCtx = action.WithDisplayTracker(actionCtx, displayTracker)
 
@@ -847,6 +862,9 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 	}
 
 	result, err := actionExecutor.Execute(actionCtx, workflow)
+	if liveRenderer != nil {
+		liveRenderer.Stop()
+	}
 	if fpCacheFile != "" && !o.NoStateOutput {
 		if saveErr := fingerprint.SaveCache(fpCacheFile, fpChecker, sol.Metadata.Name); saveErr != nil {
 			lgr.V(1).Info("failed to save fingerprint cache", "path", fpCacheFile, "error", saveErr.Error())
