@@ -72,11 +72,17 @@ auth:
 		require.Equal(t, 0, buildExit, "package plugin %v failed: %s", spec, buildErr)
 	}
 
-	// 1. Empty cache: 'plugins list -o json' emits [] on stdout and guidance on stderr.
+	// 1. Empty cache: 'plugins list -o json' emits clean [] on stdout with no stderr noise,
+	// while human 'plugins list' emits guidance on stderr.
 	listOut, listErr, listExit := runScafctlWithEnv(t, env, "plugins", "list", "-o", "json")
 	require.Equal(t, 0, listExit)
 	assert.Equal(t, "[]\n", listOut)
-	assert.Contains(t, listErr, "No plugins cached")
+	assert.Empty(t, listErr)
+
+	humanOut, humanErr, humanExit := runScafctlWithEnv(t, env, "plugins", "list")
+	require.Equal(t, 0, humanExit)
+	assert.Empty(t, humanOut)
+	assert.Contains(t, humanErr, "No plugins cached")
 
 	// 2. Smart kind install: 'plugins install entra@0.3.0' auto-detects auth-handler; then install latest 0.4.0.
 	_, errOut, exitCode := runScafctlWithEnv(t, env, "plugins", "install", "entra@0.3.0")
