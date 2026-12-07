@@ -20433,4 +20433,40 @@ spec:
 	// 4. catalog logout --all accepts --yes cleanly when no credentials exist.
 	_, stderr, exitCode = runScafctl(t, "catalog", "logout", "--all", "--yes")
 	assert.Equal(t, 0, exitCode, "stderr=%s", stderr)
+
+	// 5. run solution/action/resolver with -i or -o graph -i fail fast on non-TTY without executing side effects.
+	liveSolPath := filepath.Join(t.TempDir(), "live-non-tty.yaml")
+	require.NoError(t, os.WriteFile(liveSolPath, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: live-non-tty-test
+  version: 1.0.0
+spec:
+  resolvers:
+    env:
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: dev
+  workflow:
+    actions:
+      say:
+        provider: message
+        inputs:
+          message: hello
+`), 0o600))
+
+	for _, args := range [][]string{
+		{"run", "solution", "-f", liveSolPath, "-i"},
+		{"run", "solution", "-f", liveSolPath, "-o", "graph", "-i"},
+		{"run", "action", "-f", liveSolPath, "-i"},
+		{"run", "action", "-f", liveSolPath, "-o", "graph", "-i"},
+		{"run", "resolver", "-f", liveSolPath, "-i"},
+		{"run", "resolver", "-f", liveSolPath, "-o", "graph", "-i"},
+	} {
+		_, stderr, exitCode = runScafctl(t, args...)
+		assert.Equal(t, 3, exitCode, "args=%v stderr=%s", args, stderr)
+		assert.Contains(t, stderr, "interactive mode requires a terminal", "args=%v", args)
+	}
 }

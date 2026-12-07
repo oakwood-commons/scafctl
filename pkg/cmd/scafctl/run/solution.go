@@ -498,8 +498,10 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 	// Skip action files during auto-discovery.
 	o.discoveryMode = settings.DiscoveryModeSolution
 
-	if err := cmdflags.ValidateInteractiveOutputOptions(cmdflags.ToKvxOutputOptions(&o.KvxOutputFlags, kvx.WithIOStreams(o.IOStreams))); err != nil {
-		return o.exitWithCode(ctx, err, exitcode.InvalidInput)
+	if o.liveTUIRunner == nil {
+		if err := cmdflags.ValidateInteractiveOutputOptions(cmdflags.ToKvxOutputOptions(&o.KvxOutputFlags, kvx.WithIOStreams(o.IOStreams))); err != nil {
+			return o.exitWithCode(ctx, err, exitcode.InvalidInput)
+		}
 	}
 
 	// Validate and prepare output directory before execution (fail-fast).
@@ -841,6 +843,28 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 	// override for accurate output-dir resolution.
 	if o.DryRun {
 		return o.executeDryRun(ctx, actionCtx, sol, reg, params, workflow, resolvers, stateData, originalCwd, stateSeed)
+	}
+
+	// Live interactive streaming (-i and -o graph -i): launch kvx immediately
+	// and stream resolver + action progress until completion or early cancel.
+	if o.shouldStreamLiveInteractive() {
+		return o.executeWorkflowLiveInteractive(ctx, actionCtx, workflowLiveExecInput{
+			sol:              sol,
+			reg:              reg,
+			workflow:         workflow,
+			resolvers:        resolvers,
+			params:           params,
+			lookup:           lookup,
+			stateMgr:         stateMgr,
+			stateData:        stateData,
+			stateSeed:        stateSeed,
+			fpCacheFile:      fpCacheFile,
+			originalCwd:      originalCwd,
+			validationPolicy: validationPolicy,
+			actionCfg:        actionCfg,
+			ciDialect:        ciDialect,
+			appName:          o.AppName,
+		})
 	}
 
 	// Track timing for execution metadata

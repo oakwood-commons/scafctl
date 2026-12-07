@@ -397,8 +397,10 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		}
 	}
 
-	if err := cmdflags.ValidateInteractiveOutputOptions(cmdflags.ToKvxOutputOptions(&o.KvxOutputFlags, kvx.WithIOStreams(o.IOStreams))); err != nil {
-		return o.exitWithCode(ctx, err, exitcode.InvalidInput)
+	if o.liveTUIRunner == nil {
+		if err := cmdflags.ValidateInteractiveOutputOptions(cmdflags.ToKvxOutputOptions(&o.KvxOutputFlags, kvx.WithIOStreams(o.IOStreams))); err != nil {
+			return o.exitWithCode(ctx, err, exitcode.InvalidInput)
+		}
 	}
 
 	lgr.V(1).Info("running action",
@@ -732,6 +734,44 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 	// Pass actionCtx so WhatIf generation sees CLI overrides (output-dir, etc.).
 	if o.DryRun {
 		return o.executeDryRun(ctx, actionCtx, sol, reg, params, workflow, resolvers, stateData, originalCwd, stateSeed)
+	}
+
+	// Live interactive streaming (-i and -o graph -i): launch kvx immediately
+	// and stream resolver + action progress until completion or early cancel.
+	if o.shouldStreamLiveInteractive() {
+		actionNames := o.Names
+		if o.hasSelectedNames {
+			actionNames = o.selectedNames
+		}
+		s := &SolutionOptions{
+			BinaryName:            o.BinaryName,
+			sharedResolverOptions: o.sharedResolverOptions,
+			ActionNames:           actionNames,
+			DynamicArgs:           o.DynamicArgs,
+			Verbose:               o.Verbose,
+			ShowExecution:         o.ShowExecution,
+			DetailedExitCode:      o.DetailedExitCode,
+			SkipFingerprint:       o.SkipFingerprint,
+			ciDialect:             o.ciDialect,
+		}
+		s.AppName = o.actionAppName()
+		return s.executeWorkflowLiveInteractive(ctx, actionCtx, workflowLiveExecInput{
+			sol:              sol,
+			reg:              reg,
+			workflow:         workflow,
+			resolvers:        resolvers,
+			params:           params,
+			lookup:           lookup,
+			stateMgr:         stateMgr,
+			stateData:        stateData,
+			stateSeed:        stateSeed,
+			fpCacheFile:      fpCacheFile,
+			originalCwd:      originalCwd,
+			validationPolicy: validationPolicy,
+			actionCfg:        actionCfg,
+			ciDialect:        ciDialect,
+			appName:          o.actionAppName(),
+		})
 	}
 
 	// Execute resolvers
