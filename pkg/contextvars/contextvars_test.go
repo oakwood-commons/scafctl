@@ -82,11 +82,11 @@ func TestCanonicalNamesTrackEngine(t *testing.T) {
 func TestCorrectedScoping(t *testing.T) {
 	cwd, ok := Get(celexp.VarCwd)
 	require.True(t, ok)
-	assert.Equal(t, []string{PhaseResolve, PhaseTransform, PhaseValidate, PhaseForEach, PhaseAction}, cwd.Phases, "__cwd must be available across resolver phases and actions")
+	assert.Equal(t, []string{PhaseResolve, PhaseTransform, PhaseValidate, PhaseForEach, PhaseAction, PhaseOutput}, cwd.Phases, "__cwd must be available across resolver phases, actions, and workflow outputs")
 
 	reqVar, ok := Get(celexp.VarRequest)
 	require.True(t, ok)
-	assert.Equal(t, []string{PhaseResolve, PhaseTransform, PhaseValidate, PhaseForEach, PhaseAction, PhaseError}, reqVar.Phases, "__request must be available across resolver phases, actions, and error handlers")
+	assert.Equal(t, []string{PhaseResolve, PhaseTransform, PhaseValidate, PhaseForEach, PhaseAction, PhaseOutput, PhaseError}, reqVar.Phases, "__request must be available across resolver phases, actions, workflow outputs, and error handlers")
 
 	params, ok := Get(celexp.VarParams)
 	require.True(t, ok)
@@ -163,8 +163,27 @@ func TestPhases(t *testing.T) {
 	}
 	assert.Contains(t, phases, PhaseResolve)
 	assert.Contains(t, phases, PhaseAction)
+	assert.Contains(t, phases, PhaseOutput)
 	assert.Contains(t, phases, PhaseTemplateFile)
 	assert.Contains(t, phases, PhaseForEach)
+}
+
+func TestByPhase_Output(t *testing.T) {
+	vars := ByPhase(PhaseOutput)
+	require.NotEmpty(t, vars)
+	names := make(map[string]bool, len(vars))
+	for _, v := range vars {
+		names[v.Name] = true
+		assert.Contains(t, v.Phases, PhaseOutput)
+	}
+	assert.True(t, names["_"])
+	assert.True(t, names[celexp.VarActions])
+	assert.True(t, names[celexp.VarExecution])
+	assert.True(t, names[celexp.VarCwd])
+	assert.True(t, names[celexp.VarRequest])
+	assert.False(t, names[celexp.VarSelf])
+	assert.False(t, names[celexp.VarItem])
+	assert.False(t, names[celexp.VarPlan])
 }
 
 // TestList_ReturnsDeepCopy asserts callers cannot mutate the package registry

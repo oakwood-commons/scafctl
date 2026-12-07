@@ -5,6 +5,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -295,8 +296,18 @@ func (s *Server) handleRunSolution(reqCtx context.Context, request mcp.CallToolR
 
 	actionResult, err := execute.Actions(actionCtx, sol, resolverData, reg, actionCfg)
 	if err != nil {
-		msg := fmt.Sprintf("action execution failed: %v", err)
-		if authRes, ok := s.authRequiredToolError(msg, err, ""); ok {
+		var sensVals []any
+		var execErr *execute.ActionExecutionError
+		if errors.As(err, &execErr) && execErr.PartialResult != nil {
+			for _, out := range execErr.PartialResult.Outputs {
+				if out.Sensitive && out.Value != nil {
+					sensVals = append(sensVals, out.Value)
+				}
+			}
+		}
+		scrubbedErr := redact.DisplayError(err, sensVals, runTracker)
+		msg := fmt.Sprintf("action execution failed: %v", scrubbedErr)
+		if authRes, ok := s.authRequiredToolError(msg, scrubbedErr, ""); ok {
 			return authRes, nil
 		}
 		return newStructuredError(ErrCodeExecFailed, msg,
@@ -307,7 +318,7 @@ func (s *Server) handleRunSolution(reqCtx context.Context, request mcp.CallToolR
 
 	progress.report(ctx, 3, "Execution complete")
 
-	runResp := buildRunResult(sol, execute.SanitizeResolverDataForResponse(sol, resolverExecCtx, resolverData, runTracker), actionResult.Result, showExecution)
+	runResp := buildRunResult(sol, execute.SanitizeResolverDataForResponse(sol, resolverExecCtx, resolverData, runTracker), actionResult.Result, showExecution, runTracker)
 	if showExecution {
 		if executionData == nil {
 			executionData = make(map[string]any)
@@ -322,11 +333,19 @@ func (s *Server) handleRunSolution(reqCtx context.Context, request mcp.CallToolR
 }
 
 // buildRunResult constructs the structured response from a solution execution.
-func buildRunResult(sol *solution.Solution, resolverData map[string]any, result *action.ExecutionResult, showExecution bool) map[string]any {
+func buildRunResult(sol *solution.Solution, resolverData map[string]any, result *action.ExecutionResult, showExecution bool, runTracker *redact.Tracker) map[string]any {
 	response := map[string]any{
 		"status":   string(result.FinalStatus),
 		"solution": sol.Metadata.Name,
 	}
+
+	var sensVals []any
+	for _, out := range result.Outputs {
+		if out.Sensitive && out.Value != nil {
+			sensVals = append(sensVals, out.Value)
+		}
+	}
+	hasSecrets := len(sensVals) > 0 || (runTracker != nil && runTracker.Count() > 0)
 
 	// Summarize actions.
 	actionSummary := make([]map[string]any, 0, len(result.Actions))
@@ -352,10 +371,18 @@ func buildRunResult(sol *solution.Solution, resolverData map[string]any, result 
 			entry["providerSource"] = ar.ProviderSource
 		}
 		if ar.Error != "" {
-			entry["error"] = ar.Error
+			if hasSecrets {
+				entry["error"] = redact.DisplayError(errors.New(ar.Error), sensVals, runTracker).Error()
+			} else {
+				entry["error"] = ar.Error
+			}
 		}
 		if ar.Results != nil {
-			entry["results"] = ar.Results
+			if hasSecrets {
+				entry["results"] = redact.DisplayAny(ar.Results, sensVals, runTracker)
+			} else {
+				entry["results"] = ar.Results
+			}
 		}
 		if showExecution {
 			entry["duration"] = ar.Duration().String()
@@ -371,9 +398,45 @@ func buildRunResult(sol *solution.Solution, resolverData map[string]any, result 
 		response["skippedActions"] = result.SkippedActions
 	}
 
+	if len(result.Outputs) > 0 {
+		outputs := make(map[string]any, len(result.Outputs))
+		var outputWarnings []string
+		outNames := make([]string, 0, len(result.Outputs))
+		for name := range result.Outputs {
+			outNames = append(outNames, name)
+		}
+		sort.Strings(outNames)
+		for _, name := range outNames {
+			out := result.Outputs[name]
+			switch {
+			case out.Sensitive && out.Value != nil:
+				outputs[name] = redact.RedactedPlaceholder
+			case out.Value != nil && hasSecrets:
+				outputs[name] = redact.DisplayAny(out.Value, sensVals, runTracker)
+			default:
+				outputs[name] = out.Value
+			}
+			if out.Warning != "" {
+				warn := out.Warning
+				if hasSecrets {
+					warn = redact.DisplayError(errors.New(warn), sensVals, runTracker).Error()
+				}
+				outputWarnings = append(outputWarnings, warn)
+			}
+		}
+		response["outputs"] = outputs
+		if len(outputWarnings) > 0 {
+			response["outputWarnings"] = outputWarnings
+		}
+	}
+
 	if showExecution {
 		response["duration"] = result.Duration().String()
-		response["resolverData"] = resolverData
+		if hasSecrets && resolverData != nil {
+			response["resolverData"] = redact.DisplayAny(resolverData, sensVals, runTracker)
+		} else {
+			response["resolverData"] = resolverData
+		}
 	}
 
 	return response

@@ -1916,3 +1916,41 @@ spec:
 	assert.Contains(t, escBuf.String(), "mycli run solution -f $'/work/sol\\x1b'")
 	assert.Contains(t, escBuf.String(), "mode='; printf CHECK; #'")
 }
+
+func TestBuildInspectResult_IncludesWorkflowOutputs(t *testing.T) {
+	t.Parallel()
+
+	solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: outputs-inspect
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      deploy:
+        provider: message
+        inputs:
+          message: ok
+    outputs:
+      url:
+        description: Deployed URL
+        value:
+          expr: __actions.deploy.results.message
+      token:
+        description: API token
+        sensitive: true
+        value:
+          literal: secret
+`
+	var sol solutionpkg.Solution
+	require.NoError(t, sol.FromYAML([]byte(solYAML)))
+
+	exp := inspect.BuildSolutionExplanation(&sol)
+	res := buildInspectResult(exp, &sol, "solution.yaml", "mycli")
+	require.Len(t, res.WorkflowOutputs, 2)
+	assert.Equal(t, "token", res.WorkflowOutputs[0].Name)
+	assert.True(t, res.WorkflowOutputs[0].Sensitive)
+	assert.Equal(t, "url", res.WorkflowOutputs[1].Name)
+	assert.Equal(t, "Deployed URL", res.WorkflowOutputs[1].Description)
+}

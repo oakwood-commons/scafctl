@@ -15,6 +15,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/api"
 	"github.com/oakwood-commons/scafctl/pkg/dryrun"
 	scafpath "github.com/oakwood-commons/scafctl/pkg/filepath"
@@ -363,11 +364,11 @@ func RegisterSolutionEndpoints(humaAPI huma.API, hctx *api.HandlerContext, prefi
 		}
 
 		resp := &SolutionRunResponse{}
-		resp.Body.ResolverData = execute.SanitizeResolverDataForResponse(sol, resolverResult.Context, resolverResult.Data, redact.FromContext(ctx))
 
 		// Execute actions if workflow exists. In API server mode, action working
 		// and output directories are confined to the configured action.outputDir
 		// or the per-request staged workspace directory (never the host CWD).
+		var sensOutputVals []any
 		if sol.Spec.HasWorkflow() {
 			actionCfg.ResolverContext = resolverResult.Context
 			actionCtx := provider.WithWorkingDirectory(ctx, cwd)
@@ -375,8 +376,21 @@ func RegisterSolutionEndpoints(humaAPI huma.API, hctx *api.HandlerContext, prefi
 			if err != nil {
 				return nil, api.HandleError(ctx, err, "solution-run", http.StatusInternalServerError, "action execution failed")
 			}
-			resp.Body.ActionResult = actionResult.Result
+			sensOutputVals = collectSensitiveOutputValsForAPI(actionResult.Result)
+			resp.Body.ActionResult = sanitizeActionResultForAPI(actionResult.Result, redact.FromContext(ctx))
 		}
+
+		// Sanitize resolverData after workflow execution so secrets tracked during
+		// action/output evaluation (including short/numeric sensitive outputs sourced
+		// from otherwise public resolvers) are redacted from resolverData as well.
+		tracker := redact.FromContext(ctx)
+		sanitizedResolvers := execute.SanitizeResolverDataForResponse(sol, resolverResult.Context, resolverResult.Data, tracker)
+		if len(sensOutputVals) > 0 && sanitizedResolvers != nil {
+			if scrubbed, ok := redact.DisplayAny(sanitizedResolvers, sensOutputVals, tracker).(map[string]any); ok {
+				sanitizedResolvers = scrubbed
+			}
+		}
+		resp.Body.ResolverData = sanitizedResolvers
 
 		return resp, nil
 	})
@@ -432,6 +446,74 @@ func RegisterSolutionEndpoints(humaAPI huma.API, hctx *api.HandlerContext, prefi
 		resp.Body.Validation = validation
 		return resp, nil
 	})
+}
+
+func collectSensitiveOutputValsForAPI(result *action.ExecutionResult) []any {
+	if result == nil || len(result.Outputs) == 0 {
+		return nil
+	}
+	var sensVals []any
+	for _, out := range result.Outputs {
+		if out.Sensitive && out.Value != nil {
+			sensVals = append(sensVals, out.Value)
+		}
+	}
+	return sensVals
+}
+
+// sanitizeActionResultForAPI returns a response-safe copy of result with
+// sensitive workflow outputs explicitly masked and all action snapshots and
+// non-sensitive output values scrubbed against tracker and sensitive outputs.
+func sanitizeActionResultForAPI(result *action.ExecutionResult, tracker *redact.Tracker) *action.ExecutionResult {
+	if result == nil {
+		return nil
+	}
+	sensVals := collectSensitiveOutputValsForAPI(result)
+	hasSecrets := len(sensVals) > 0 || (tracker != nil && tracker.Count() > 0)
+	if len(result.Outputs) == 0 && !hasSecrets {
+		return result
+	}
+
+	cp := *result
+	if len(result.Actions) > 0 && hasSecrets {
+		cp.Actions = make(map[string]*action.ActionResult, len(result.Actions))
+		for name, ar := range result.Actions {
+			if ar == nil {
+				cp.Actions[name] = nil
+				continue
+			}
+			actCopy := *ar
+			if ar.Inputs != nil {
+				if m, ok := redact.DisplayAny(ar.Inputs, sensVals, tracker).(map[string]any); ok {
+					actCopy.Inputs = m
+				}
+			}
+			if ar.Results != nil {
+				actCopy.Results = redact.DisplayAny(ar.Results, sensVals, tracker)
+			}
+			if ar.Error != "" {
+				actCopy.Error = redact.DisplayError(errors.New(ar.Error), sensVals, tracker).Error()
+			}
+			cp.Actions[name] = &actCopy
+		}
+	}
+	if len(result.Outputs) > 0 {
+		cp.Outputs = make(map[string]action.OutputResult, len(result.Outputs))
+		for name, out := range result.Outputs {
+			sanitized := out
+			switch {
+			case out.Sensitive && out.Value != nil:
+				sanitized.Value = redact.RedactedPlaceholder
+			case out.Value != nil && hasSecrets:
+				sanitized.Value = redact.DisplayAny(out.Value, sensVals, tracker)
+			}
+			if sanitized.Warning != "" && hasSecrets {
+				sanitized.Warning = redact.DisplayError(errors.New(sanitized.Warning), sensVals, tracker).Error()
+			}
+			cp.Outputs[name] = sanitized
+		}
+	}
+	return &cp
 }
 
 type ensureAndAcquire interface {

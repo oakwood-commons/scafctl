@@ -551,3 +551,45 @@ spec:
 	require.NoError(t, err)
 	assert.Equal(t, "discovered", sol.Metadata.Name)
 }
+
+func TestBuildSolutionExplanation_WorkflowOutputs(t *testing.T) {
+	t.Parallel()
+
+	const solYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: outputs-inspect
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      announce:
+        provider: message
+        inputs:
+          message: hello
+    outputs:
+      url:
+        description: Service endpoint URL
+        value: "https://example.test"
+      apiKey:
+        description: Service API key
+        sensitive: true
+        value: "secret-key"
+`
+	var sol solution.Solution
+	require.NoError(t, sol.LoadFromBytes([]byte(solYAML)))
+
+	exp := BuildSolutionExplanation(&sol)
+	require.Len(t, exp.WorkflowOutputs, 2)
+
+	// Sorted alphabetically by output name.
+	assert.Equal(t, "apiKey", exp.WorkflowOutputs[0].Name)
+	assert.Equal(t, "Service API key", exp.WorkflowOutputs[0].Description)
+	assert.True(t, exp.WorkflowOutputs[0].Sensitive)
+	assert.NotNil(t, exp.WorkflowOutputs[0].SourcePos)
+
+	assert.Equal(t, "url", exp.WorkflowOutputs[1].Name)
+	assert.Equal(t, "Service endpoint URL", exp.WorkflowOutputs[1].Description)
+	assert.False(t, exp.WorkflowOutputs[1].Sensitive)
+	assert.NotNil(t, exp.WorkflowOutputs[1].SourcePos)
+}

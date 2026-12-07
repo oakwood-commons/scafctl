@@ -17,6 +17,17 @@ type Context struct {
 	// actions stores results keyed by action name
 	actions map[string]*ActionResult
 
+	// namespaceResults stores optional unredacted in-memory results keyed by
+	// action name for __actions expression evaluation (used when a child
+	// solution returns sensitive workflow outputs that downstream parent
+	// steps must consume while ActionResult.Results stays masked).
+	namespaceResults map[string]any
+
+	// sensitiveOutputKeys records sensitive child workflow output key names
+	// keyed by parent action name so downstream actions consuming those keys
+	// structurally mask ActionResult.Inputs and mark provider secretProps.
+	sensitiveOutputKeys map[string][]string
+
 	// iterations stores forEach iteration results keyed by base action name
 	iterations map[string][]*ForEachIterationResult
 }
@@ -24,8 +35,10 @@ type Context struct {
 // NewContext creates a new action context for workflow execution.
 func NewContext() *Context {
 	return &Context{
-		actions:    make(map[string]*ActionResult),
-		iterations: make(map[string][]*ForEachIterationResult),
+		actions:             make(map[string]*ActionResult),
+		namespaceResults:    make(map[string]any),
+		sensitiveOutputKeys: make(map[string][]string),
+		iterations:          make(map[string][]*ForEachIterationResult),
 	}
 }
 
@@ -35,6 +48,8 @@ func (c *Context) SetResult(name string, result *ActionResult) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.actions[name] = result
+	delete(c.namespaceResults, name)
+	delete(c.sensitiveOutputKeys, name)
 }
 
 // GetResult retrieves an action's result by name.
@@ -54,6 +69,32 @@ func (c *Context) HasResult(name string) bool {
 	return ok
 }
 
+// SetNamespaceResults records an in-memory results value for name used only
+// when building the __actions namespace (GetNamespace), leaving the stored
+// ActionResult.Results masked for display and structured serialization.
+func (c *Context) SetNamespaceResults(name string, results any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.namespaceResults[name] = results
+}
+
+// GetSensitiveOutputKeys returns a copy of the map from completed action names
+// to sensitive child workflow output key names.
+func (c *Context) GetSensitiveOutputKeys() map[string][]string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if len(c.sensitiveOutputKeys) == 0 {
+		return nil
+	}
+	cp := make(map[string][]string, len(c.sensitiveOutputKeys))
+	for k, v := range c.sensitiveOutputKeys {
+		keysCopy := make([]string, len(v))
+		copy(keysCopy, v)
+		cp[k] = keysCopy
+	}
+	return cp
+}
+
 // GetNamespace returns the __actions map for CEL/template evaluation.
 // The returned map contains action results in a format suitable for
 // expression evaluation (e.g., __actions.build.results.exitCode).
@@ -63,7 +104,11 @@ func (c *Context) GetNamespace() map[string]any {
 
 	namespace := make(map[string]any, len(c.actions))
 	for name, result := range c.actions {
-		namespace[name] = actionResultToMap(result)
+		m := actionResultToMap(result)
+		if nsRes, ok := c.namespaceResults[name]; ok && m != nil {
+			m["results"] = nsRes
+		}
+		namespace[name] = m
 	}
 	return namespace
 }
@@ -211,6 +256,14 @@ func (c *Context) MarkRunning(name string, inputs map[string]any) {
 
 // MarkSucceeded marks an action as successfully completed.
 func (c *Context) MarkSucceeded(name string, results any) {
+	c.MarkSucceededWithNamespace(name, results, nil, nil)
+}
+
+// MarkSucceededWithNamespace atomically marks an action as succeeded with
+// display-safe results while optionally recording an unredacted in-memory
+// namespace results object and sensitive child output key names under the same
+// lock so concurrent readers never observe a half-updated state.
+func (c *Context) MarkSucceededWithNamespace(name string, results, nsResults any, sensOutputKeys []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -226,6 +279,18 @@ func (c *Context) MarkSucceeded(name string, results any) {
 			StartTime: &now,
 			EndTime:   &now,
 		}
+	}
+	if nsResults != nil {
+		c.namespaceResults[name] = nsResults
+	} else {
+		delete(c.namespaceResults, name)
+	}
+	if len(sensOutputKeys) > 0 {
+		keysCopy := make([]string, len(sensOutputKeys))
+		copy(keysCopy, sensOutputKeys)
+		c.sensitiveOutputKeys[name] = keysCopy
+	} else {
+		delete(c.sensitiveOutputKeys, name)
 	}
 }
 
@@ -316,6 +381,8 @@ func (c *Context) MarkFailed(name, errMsg string) {
 			Error:     errMsg,
 		}
 	}
+	delete(c.namespaceResults, name)
+	delete(c.sensitiveOutputKeys, name)
 }
 
 // MarkSkipped marks an action as skipped with a reason.
@@ -330,6 +397,8 @@ func (c *Context) MarkSkipped(name string, reason SkipReason) {
 		StartTime:  &now,
 		EndTime:    &now,
 	}
+	delete(c.namespaceResults, name)
+	delete(c.sensitiveOutputKeys, name)
 }
 
 // MarkTimeout marks an action as timed out.
@@ -350,6 +419,8 @@ func (c *Context) MarkTimeout(name string) {
 			Error:     "action timed out",
 		}
 	}
+	delete(c.namespaceResults, name)
+	delete(c.sensitiveOutputKeys, name)
 }
 
 // MarkCancelled marks an action as cancelled.
@@ -368,6 +439,8 @@ func (c *Context) MarkCancelled(name string) {
 			EndTime:   &now,
 		}
 	}
+	delete(c.namespaceResults, name)
+	delete(c.sensitiveOutputKeys, name)
 }
 
 // AllActionNames returns all action names that have results.
@@ -394,6 +467,8 @@ func (c *Context) Reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.actions = make(map[string]*ActionResult)
+	c.namespaceResults = make(map[string]any)
+	c.sensitiveOutputKeys = make(map[string][]string)
 	c.iterations = make(map[string][]*ForEachIterationResult)
 }
 
@@ -428,6 +503,15 @@ func (c *Context) Clone() *Context {
 			clonedResult.EndTime = &t
 		}
 		clone.actions[name] = clonedResult
+	}
+
+	for name, nsRes := range c.namespaceResults {
+		clone.namespaceResults[name] = nsRes
+	}
+	for name, sensKeys := range c.sensitiveOutputKeys {
+		keysCopy := make([]string, len(sensKeys))
+		copy(keysCopy, sensKeys)
+		clone.sensitiveOutputKeys[name] = keysCopy
 	}
 
 	for name, iterations := range c.iterations {

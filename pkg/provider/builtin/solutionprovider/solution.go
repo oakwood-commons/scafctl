@@ -405,7 +405,7 @@ func (p *SolutionProvider) Execute(ctx context.Context, input any) (*provider.Ou
 	// Build isolated context for sub-solution execution.
 	subCtx := buildIsolatedContext(ctx, displayName, in.Inputs, childSolutionDir)
 
-	return p.executeSubSolution(subCtx, mode, displayName, displaySource, parentWorkDir, sol, in, reg, filteredWorkflow, timeoutDur)
+	return p.executeSubSolution(ctx, subCtx, mode, displayName, displaySource, parentWorkDir, sol, in, reg, filteredWorkflow, timeoutDur)
 }
 
 var _ dryrun.NestedPlanProvider = (*SolutionProvider)(nil)
@@ -1419,8 +1419,12 @@ func applyStepDefaults(inputs *map[string]*spec.ValueRef, defaults map[string]*s
 }
 
 // executeSubSolution runs the child solution through the shared execute.Resolvers
-// and (in CapabilityAction mode) execute.Actions pipelines.
+// and (in CapabilityAction mode) execute.Actions pipelines. callerCtx is the
+// pre-isolation parent context used solely to report child sensitive output keys
+// to the directly enclosing parent action without exposing the parent sink to
+// grandchild executions.
 func (p *SolutionProvider) executeSubSolution(
+	callerCtx context.Context,
 	ctx context.Context,
 	mode provider.Capability,
 	displayName string,
@@ -1501,7 +1505,7 @@ func (p *SolutionProvider) executeSubSolution(
 
 		if isAction {
 			sanitized := execute.SanitizeResolverDataForResponse(sol, resolverCtx, resolverData, tracker)
-			envelope := BuildActionEnvelope(sanitized, nil, resolverErrors)
+			envelope := BuildActionEnvelope(sanitized, nil, nil, resolverErrors)
 			return &provider.Output{
 				Data: envelope.ToMap(),
 				Warnings: []string{
@@ -1533,7 +1537,7 @@ func (p *SolutionProvider) executeSubSolution(
 	// credential-backed child resolvers before exposing them in action results.
 	if !sol.Spec.HasWorkflow() {
 		sanitized := execute.SanitizeResolverDataForResponse(sol, resolverCtx, resolverData, tracker)
-		envelope := BuildActionEnvelope(sanitized, nil, resolverErrors)
+		envelope := BuildActionEnvelope(sanitized, nil, nil, resolverErrors)
 		return &provider.Output{Data: envelope.ToMap()}, nil
 	}
 
@@ -1547,13 +1551,19 @@ func (p *SolutionProvider) executeSubSolution(
 	actionCfg.TargetActions = in.Actions
 	actResult, actErr := execute.Actions(childActionCtx, sol, resolverData, reg, actionCfg)
 
-	var workflowResult *WorkflowResult
+	var (
+		workflowResult  *WorkflowResult
+		workflowOutputs map[string]any
+		sensitiveKeys   []string
+	)
 	if actResult != nil && actResult.Result != nil {
 		workflowResult = buildWorkflowResult(actResult.Result)
+		workflowOutputs, sensitiveKeys = extractWorkflowOutputs(actResult.Result)
 	} else if actErr != nil {
 		var execErr *execute.ActionExecutionError
 		if errors.As(actErr, &execErr) && execErr.PartialResult != nil {
 			workflowResult = buildWorkflowResult(execErr.PartialResult)
+			workflowOutputs, sensitiveKeys = extractWorkflowOutputs(execErr.PartialResult)
 		}
 	}
 
@@ -1572,8 +1582,12 @@ func (p *SolutionProvider) executeSubSolution(
 		}
 	}
 
+	if len(sensitiveKeys) > 0 {
+		action.RecordSensitiveOutputKeys(callerCtx, sensitiveKeys)
+	}
+
 	sanitized := execute.SanitizeResolverDataForResponse(sol, resolverCtx, resolverData, tracker)
-	envelope := BuildActionEnvelope(sanitized, workflowResult, resolverErrors)
+	envelope := BuildActionEnvelope(sanitized, workflowResult, workflowOutputs, resolverErrors)
 	output := &provider.Output{Data: envelope.ToMap()}
 
 	if envelope.Status == "failed" {
@@ -1689,7 +1703,7 @@ func buildActionTargetFilterFailure(tracker *redact.Tracker, displaySource strin
 	if in.shouldPropagateErrors() {
 		return nil, fmt.Errorf("solution %q: workflow failed: %w", displaySource, redactedErr)
 	}
-	envelope := BuildActionEnvelope(nil, nil, []ResolverError{{Resolver: "_workflow", Message: tracker.RedactString(redactedErr.Error())}})
+	envelope := BuildActionEnvelope(nil, nil, nil, []ResolverError{{Resolver: "_workflow", Message: tracker.RedactString(redactedErr.Error())}})
 	return &provider.Output{
 		Data:     envelope.ToMap(),
 		Warnings: []string{fmt.Sprintf("sub-solution %q failed", displaySource)},
@@ -1747,7 +1761,7 @@ func buildLoadFailureOutput(ctx context.Context, src string, loadErr error) *pro
 	mode, _ := provider.ExecutionModeFromContext(ctx)
 	var envelope *Envelope
 	if mode == provider.CapabilityAction {
-		envelope = BuildActionEnvelope(nil, nil, errors)
+		envelope = BuildActionEnvelope(nil, nil, nil, errors)
 	} else {
 		envelope = BuildFromEnvelope(nil, errors)
 	}
@@ -1863,6 +1877,26 @@ func buildWorkflowResult(result *action.ExecutionResult) *WorkflowResult {
 	}
 
 	return wr
+}
+
+// extractWorkflowOutputs extracts evaluated workflow outputs from an
+// ExecutionResult into a flat map suitable for Envelope.Outputs along with the
+// sorted names of outputs marked sensitive: true. Real evaluated values are
+// passed through in memory so parent workflows can consume child secrets/tokens
+// while the shared redact.Tracker masks them across logs, streams, and display.
+func extractWorkflowOutputs(result *action.ExecutionResult) (outputs map[string]any, sensitiveKeys []string) {
+	if result == nil || len(result.Outputs) == 0 {
+		return map[string]any{}, nil
+	}
+	outputs = make(map[string]any, len(result.Outputs))
+	for name, out := range result.Outputs {
+		outputs[name] = out.Value
+		if out.Sensitive && out.Value != nil {
+			sensitiveKeys = append(sensitiveKeys, name)
+		}
+	}
+	sort.Strings(sensitiveKeys)
+	return outputs, sensitiveKeys
 }
 
 // --- Input ---
@@ -2212,6 +2246,7 @@ func buildDescriptor() *provider.Descriptor {
 			provider.CapabilityAction: schemahelper.ObjectSchema(nil, map[string]*jsonschema.Schema{
 				"resolvers": schemahelper.AnyProp("Resolver values from the sub-solution"),
 				"workflow":  schemahelper.AnyProp("Aggregate workflow status"),
+				"outputs":   schemahelper.AnyProp("Evaluated workflow outputs from the sub-solution"),
 				"status":    schemahelper.StringProp("Overall status: success or failed"),
 				"errors":    schemahelper.ArrayProp("Resolver errors encountered during execution"),
 				"success":   schemahelper.BoolProp("Whether the solution succeeded"),

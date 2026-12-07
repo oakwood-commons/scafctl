@@ -154,7 +154,7 @@ func resetSolutionSchemaForTesting() {
 // GenerateComposePartSchema generates a JSON Schema for a partial YAML file
 // referenced in a solution's compose list. It reuses the patched component
 // $defs from GenerateSolutionSchema and restricts the document envelope to the
-// sections bundler.Compose merges: spec.resolvers, spec.workflow.{actions,finally},
+// sections bundler.Compose merges: spec.resolvers, spec.workflow.{env,actions,finally,outputs},
 // spec.testing, and bundle.include, with additionalProperties: false at every
 // wrapper object.
 func GenerateComposePartSchema() ([]byte, error) {
@@ -215,6 +215,10 @@ func buildComposePartSchema() ([]byte, error) {
 	if !ok {
 		return nil, fmt.Errorf("ActionWorkflow schema missing finally property")
 	}
+	outputsProp, ok := wfProps["outputs"]
+	if !ok {
+		return nil, fmt.Errorf("ActionWorkflow schema missing outputs property")
+	}
 
 	bundleProps, err := defProperties(defs, "SolutionBundle")
 	if err != nil {
@@ -247,6 +251,7 @@ func buildComposePartSchema() ([]byte, error) {
 							"env":     envProp,
 							"actions": actionsProp,
 							"finally": finallyProp,
+							"outputs": outputsProp,
 						},
 					},
 					"testing": testingProp,

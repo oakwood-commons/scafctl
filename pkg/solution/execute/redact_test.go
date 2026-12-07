@@ -158,3 +158,34 @@ func TestEnsureRedactionTrackerAndErrorRedaction(t *testing.T) {
 	assert.Contains(t, redactedErr.Error(), redact.RedactedPlaceholder)
 	assert.NoError(t, RedactExecutionError(nil, sol, nil, tracker))
 }
+
+func TestRedactDisplayValue_PreservesWorkflowOutputsKeys(t *testing.T) {
+	t.Parallel()
+
+	tracker := redact.NewTracker()
+	tracker.Track("secret-token-value")
+
+	envelope := map[string]any{
+		"status": "succeeded",
+		"actions": map[string]any{
+			"deploy": map[string]any{
+				"status":  "succeeded",
+				"results": map[string]any{"token": "secret-token-value"},
+			},
+		},
+		"outputs": map[string]any{
+			"url":      "https://app.example.test",
+			"apiToken": "secret-token-value",
+			"shortPin": "42",
+		},
+	}
+
+	got, ok := RedactDisplayValue(envelope, []any{"42"}, tracker).(map[string]any)
+	require.True(t, ok)
+
+	outputs, ok := got["outputs"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "https://app.example.test", outputs["url"])
+	assert.Equal(t, redact.RedactedPlaceholder, outputs["apiToken"])
+	assert.Equal(t, redact.RedactedPlaceholder, outputs["shortPin"])
+}

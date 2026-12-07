@@ -275,6 +275,11 @@ func (s *Spec) ReferencedAuthHandlerNames() []string {
 				addValueRef(act.ForEach.In)
 			}
 		}
+		for _, out := range s.Workflow.Outputs {
+			if out != nil {
+				addValueRef(out.Value)
+			}
+		}
 	}
 
 	for _, c := range s.Calls {

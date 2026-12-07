@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 )
@@ -185,6 +186,43 @@ func Compare(solA, solB *solution.Solution) *Result {
 	for name := range finallyA {
 		if !finallyB[name] {
 			changes = append(changes, Change{Field: fmt.Sprintf("spec.workflow.finally.%s", name), Type: "removed"})
+		}
+	}
+
+	// Compare workflow outputs
+	outputsA := make(map[string]*action.WorkflowOutput)
+	outputsB := make(map[string]*action.WorkflowOutput)
+	if solA.Spec.HasWorkflow() && solA.Spec.Workflow.Outputs != nil {
+		outputsA = solA.Spec.Workflow.Outputs
+	}
+	if solB.Spec.HasWorkflow() && solB.Spec.Workflow.Outputs != nil {
+		outputsB = solB.Spec.Workflow.Outputs
+	}
+
+	for name := range outputsB {
+		if _, ok := outputsA[name]; !ok {
+			changes = append(changes, Change{Field: fmt.Sprintf("spec.workflow.outputs.%s", name), Type: "added"})
+		}
+	}
+	for name := range outputsA {
+		if _, ok := outputsB[name]; !ok {
+			changes = append(changes, Change{Field: fmt.Sprintf("spec.workflow.outputs.%s", name), Type: "removed"})
+		}
+	}
+	for name, outA := range outputsA {
+		if outB, ok := outputsB[name]; ok && outA != nil && outB != nil {
+			if outA.Description != outB.Description {
+				changes = append(changes, Change{
+					Field: fmt.Sprintf("spec.workflow.outputs.%s.description", name), Type: "changed",
+					OldValue: outA.Description, NewValue: outB.Description,
+				})
+			}
+			if outA.Sensitive != outB.Sensitive {
+				changes = append(changes, Change{
+					Field: fmt.Sprintf("spec.workflow.outputs.%s.sensitive", name), Type: "changed",
+					OldValue: outA.Sensitive, NewValue: outB.Sensitive,
+				})
+			}
 		}
 	}
 

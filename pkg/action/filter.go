@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"k8s.io/apimachinery/pkg/util/sets"
 )
 
@@ -52,7 +53,9 @@ func FilterWorkflowActions(w *Workflow, targetNames []string) (*Workflow, error)
 			Env:              w.Env,
 			Actions:          make(map[string]*Action, len(needed)),
 			Finally:          w.Finally,
+			Outputs:          w.Outputs,
 			ResultSchemaMode: w.ResultSchemaMode,
+			AllAliases:       w.EffectiveAliasMap(),
 		}
 		for name := range needed {
 			filtered.Actions[name] = w.Actions[name]
@@ -94,7 +97,9 @@ func FilterWorkflowActions(w *Workflow, targetNames []string) (*Workflow, error)
 		Env:              w.Env,
 		Actions:          filtered,
 		Finally:          w.Finally,
+		Outputs:          w.Outputs,
 		ResultSchemaMode: w.ResultSchemaMode,
+		AllAliases:       w.EffectiveAliasMap(),
 	}, nil
 }
 
@@ -299,4 +304,38 @@ func inferredActionDeps(a *Action, selfName string, sectionActions map[string]*A
 		}
 	}
 	return sets.List(deps)
+}
+
+// ExtractOutputActionRefs returns sorted canonical action names referenced by
+// vr via __actions.<name>, __actions["<name>"], Go template `index .__actions`,
+// or top-level action aliases resolved through aliasMap.
+func ExtractOutputActionRefs(vr *spec.ValueRef, aliasMap map[string]string) []string {
+	if vr == nil {
+		return nil
+	}
+	refSet := make(map[string]struct{})
+	extractRefsFromValueRef(vr, refSet)
+
+	canonical := make(map[string]struct{}, len(refSet))
+	for raw := range refSet {
+		if target, isAlias := aliasMap[raw]; isAlias {
+			canonical[target] = struct{}{}
+		} else {
+			canonical[raw] = struct{}{}
+		}
+	}
+	for _, alias := range collectTopLevelActionAliasRefs(vr, aliasMap) {
+		if target, ok := aliasMap[alias]; ok {
+			canonical[target] = struct{}{}
+		}
+	}
+	if len(canonical) == 0 {
+		return nil
+	}
+	sorted := make([]string, 0, len(canonical))
+	for ref := range canonical {
+		sorted = append(sorted, ref)
+	}
+	sort.Strings(sorted)
+	return sorted
 }

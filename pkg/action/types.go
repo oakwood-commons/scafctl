@@ -15,8 +15,9 @@ import (
 )
 
 // Workflow contains the action execution specification.
-// It defines two sections: regular actions that execute based on dependencies,
-// and finally actions that execute after all regular actions complete.
+// It defines regular actions that execute based on dependencies, finally actions
+// that execute after all regular actions complete, and optional named outputs
+// evaluated once after all actions complete.
 type Workflow struct {
 	// Env defines default environment variables inherited by workflow actions
 	// whose target provider schema accepts an object-compatible env input.
@@ -32,9 +33,59 @@ type Workflow struct {
 	// access all regular action results. They have an implicit dependency on all regular actions.
 	Finally map[string]*Action `json:"finally,omitempty" yaml:"finally,omitempty" doc:"Cleanup/finalization actions that run after all regular actions"`
 
+	// Outputs defines named values evaluated once after all regular and finally
+	// actions complete, with access to resolver values (_) and action results (__actions).
+	// They form the public contract of a reusable workflow and are also surfaced
+	// when the solution runs standalone.
+	Outputs map[string]*WorkflowOutput `json:"outputs,omitempty" yaml:"outputs,omitempty" doc:"Named output values evaluated after workflow completion"`
+
 	// ResultSchemaMode sets the default validation behavior for resultSchema across all actions.
 	// Individual actions can override this setting. Default is "error".
 	ResultSchemaMode ResultSchemaMode `json:"resultSchemaMode,omitempty" yaml:"resultSchemaMode,omitempty" doc:"Default result schema validation mode" maxLength:"16" example:"error" default:"error"`
+
+	// AllAliases preserves the unfiltered alias -> canonical action name mapping
+	// across FilterWorkflowActions so workflow.outputs referencing aliases of
+	// pruned actions still resolve to "(not-run)" warnings instead of undeclared
+	// variable errors.
+	AllAliases map[string]string `json:"-" yaml:"-"`
+}
+
+// EffectiveAliasMap returns the merged alias -> canonical action name map across
+// AllAliases (if populated by FilterWorkflowActions), Actions, and Finally.
+func (w *Workflow) EffectiveAliasMap() map[string]string {
+	if w == nil {
+		return nil
+	}
+	aliases := make(map[string]string, len(w.AllAliases))
+	for alias, canonical := range w.AllAliases {
+		aliases[alias] = canonical
+	}
+	for name, act := range w.Actions {
+		if act != nil && act.Alias != "" {
+			aliases[act.Alias] = name
+		}
+	}
+	for name, act := range w.Finally {
+		if act != nil && act.Alias != "" {
+			aliases[act.Alias] = name
+		}
+	}
+	return aliases
+}
+
+// WorkflowOutput defines a single named output evaluated after workflow completion.
+type WorkflowOutput struct {
+	// Value specifies how to compute the output value (literal, rslvr, expr, or tmpl).
+	// Evaluated once after all regular and finally actions complete.
+	Value *spec.ValueRef `json:"value" yaml:"value" doc:"Output value specification (literal, resolver reference, CEL expression, or Go template)"`
+
+	// Description provides human-readable documentation for the output.
+	Description string `json:"description,omitempty" yaml:"description,omitempty" doc:"Human-readable description of the output" maxLength:"500" example:"URL of the deployed application"`
+
+	// Sensitive masks the output value in human output, structured CLI/MCP/API responses, and logs.
+	// In parent/child workflow composition, the real evaluated value is passed in memory to the
+	// parent workflow while being tracked for redaction across streams, logs, and responses.
+	Sensitive bool `json:"sensitive,omitempty" yaml:"sensitive,omitempty" doc:"If true, mask the output value in CLI/MCP output and logs"`
 }
 
 // Workflow section identifiers. A dependsOn entry may only reference actions in

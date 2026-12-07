@@ -63,10 +63,11 @@ func TestBuildActionEnvelope_Success(t *testing.T) {
 		SkippedActions: []string{},
 	}
 
-	envelope := BuildActionEnvelope(resolverData, workflow, nil)
+	envelope := BuildActionEnvelope(resolverData, workflow, map[string]any{"url": "https://example.com"}, nil)
 
 	assert.Equal(t, "success", envelope.Status)
 	assert.Equal(t, resolverData, envelope.Resolvers)
+	assert.Equal(t, map[string]any{"url": "https://example.com"}, envelope.Outputs)
 	require.NotNil(t, envelope.Workflow)
 	assert.Equal(t, "succeeded", envelope.Workflow.FinalStatus)
 	require.NotNil(t, envelope.Success)
@@ -84,9 +85,11 @@ func TestBuildActionEnvelope_WorkflowFailed(t *testing.T) {
 		SkippedActions: []string{"verify"},
 	}
 
-	envelope := BuildActionEnvelope(resolverData, workflow, nil)
+	envelope := BuildActionEnvelope(resolverData, workflow, nil, nil)
 
 	assert.Equal(t, "failed", envelope.Status)
+	assert.NotNil(t, envelope.Outputs)
+	assert.Empty(t, envelope.Outputs)
 	require.NotNil(t, envelope.Success)
 	assert.False(t, *envelope.Success)
 	assert.Equal(t, []string{"deploy"}, envelope.Workflow.FailedActions)
@@ -98,7 +101,7 @@ func TestBuildActionEnvelope_ResolverErrors(t *testing.T) {
 		{Resolver: "config", Message: "timeout"},
 	}
 
-	envelope := BuildActionEnvelope(nil, nil, errors)
+	envelope := BuildActionEnvelope(nil, nil, nil, errors)
 
 	assert.Equal(t, "failed", envelope.Status)
 	require.NotNil(t, envelope.Success)
@@ -107,7 +110,7 @@ func TestBuildActionEnvelope_ResolverErrors(t *testing.T) {
 }
 
 func TestBuildActionEnvelope_NilWorkflow(t *testing.T) {
-	envelope := BuildActionEnvelope(map[string]any{"key": "val"}, nil, nil)
+	envelope := BuildActionEnvelope(map[string]any{"key": "val"}, nil, nil, nil)
 
 	assert.Equal(t, "success", envelope.Status)
 	assert.Nil(t, envelope.Workflow)
@@ -125,6 +128,7 @@ func TestBuildDryRunEnvelope_FromCapability(t *testing.T) {
 	require.NotNil(t, envelope.DryRun)
 	assert.True(t, *envelope.DryRun)
 	assert.Nil(t, envelope.Workflow, "from dry-run should not have workflow")
+	assert.Nil(t, envelope.Outputs, "from dry-run should not have outputs")
 	assert.Nil(t, envelope.Success, "from dry-run should not have success bool")
 }
 
@@ -142,6 +146,8 @@ func TestBuildDryRunEnvelope_ActionCapability(t *testing.T) {
 	assert.Equal(t, "succeeded", envelope.Workflow.FinalStatus)
 	assert.Empty(t, envelope.Workflow.FailedActions)
 	assert.Empty(t, envelope.Workflow.SkippedActions)
+	assert.NotNil(t, envelope.Outputs)
+	assert.Empty(t, envelope.Outputs)
 
 	require.NotNil(t, envelope.Success)
 	assert.True(t, *envelope.Success)
@@ -162,6 +168,8 @@ func TestEnvelope_ToMap_FromCapability(t *testing.T) {
 	// from capability should not include workflow or success
 	_, hasWorkflow := m["workflow"]
 	assert.False(t, hasWorkflow)
+	_, hasOutputs := m["outputs"]
+	assert.False(t, hasOutputs)
 	_, hasSuccess := m["success"]
 	assert.False(t, hasSuccess)
 	_, hasDryRun := m["dryRun"]
@@ -177,6 +185,7 @@ func TestEnvelope_ToMap_ActionCapability(t *testing.T) {
 	envelope := BuildActionEnvelope(
 		map[string]any{"region": "us-east-1"},
 		workflow,
+		map[string]any{"appId": "app-123"},
 		nil,
 	)
 
@@ -185,6 +194,7 @@ func TestEnvelope_ToMap_ActionCapability(t *testing.T) {
 	assert.Equal(t, "success", m["status"])
 	assert.Equal(t, true, m["success"])
 	assert.Equal(t, map[string]any{"region": "us-east-1"}, m["resolvers"])
+	assert.Equal(t, map[string]any{"appId": "app-123"}, m["outputs"])
 
 	wf, ok := m["workflow"].(map[string]any)
 	require.True(t, ok)
@@ -199,6 +209,7 @@ func TestEnvelope_ToMap_DryRun(t *testing.T) {
 	assert.Equal(t, true, m["dryRun"])
 	assert.Equal(t, true, m["success"])
 	assert.Equal(t, "success", m["status"])
+	assert.Equal(t, map[string]any{}, m["outputs"])
 }
 
 func TestEnvelope_ToMap_WithErrors(t *testing.T) {

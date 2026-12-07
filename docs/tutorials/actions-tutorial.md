@@ -1138,6 +1138,76 @@ finally:
 
 ---
 
+## Workflow Outputs
+
+Use `spec.workflow.outputs` to expose named values evaluated once after all regular and `finally` actions complete. Outputs have access to resolver values (`_`), action results (`__actions` and action aliases), `__execution`, `__cwd`, and `__request`.
+
+Outputs serve two purposes:
+
+1. **Public contract for reusable workflows**: When a parent workflow invokes a child solution via the `solution` provider, the child's evaluated outputs are returned under `__actions.<step>.results.outputs.<name>`.
+2. **Standalone run results**: When running a solution directly (`scafctl run solution`), outputs appear in a Terraform-style `Outputs:` section in human output and under the top-level `outputs` key in `-o json` / `-o yaml`.
+
+```yaml
+spec:
+  workflow:
+    actions:
+      create-app:
+        provider: exec
+        inputs:
+          command: ./create.sh
+    outputs:
+      appId:
+        description: ID of the created application
+        value:
+          expr: "__actions['create-app'].results.stdout.trim()"
+      url:
+        value:
+          tmpl: "https://{{ .host }}/apps"
+      apiToken:
+        description: Generated API token
+        sensitive: true
+        value:
+          expr: "__actions['create-app'].results.token"
+```
+
+### Output Fields
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `value` | Yes | A `ValueRef` (literal, `rslvr`, `expr`, or `tmpl`) evaluated after all actions including `finally`. |
+| `description` | No | Human-readable documentation for the output (surfaced by `inspect_solution`). |
+| `sensitive` | No | When `true`, masks the value in human output (`<sensitive>`), structured CLI/MCP/API output (`[REDACTED]`), and logs. |
+
+### Parent Consumption
+
+Parent workflows read a child workflow's outputs from `__actions.<step>.results.outputs`:
+
+```yaml
+spec:
+  workflow:
+    actions:
+      deploy:
+        provider: solution
+        inputs:
+          source: ./deploy-app.yaml
+      verify:
+        provider: exec
+        dependsOn: [deploy]
+        inputs:
+          command:
+            expr: "'curl ' + __actions.deploy.results.outputs.url"
+```
+
+For `sensitive: true` child outputs, the real evaluated value is passed in memory into `__actions.<step>.results.outputs` so downstream parent steps can consume minted secrets or tokens, while the value is simultaneously tracked for redaction across terminal streams, logs, errors, and structured CLI/MCP/API output.
+
+### Failure and Skipped-Action Semantics
+
+- Outputs are evaluated even when the workflow fails, so partial results from actions that did succeed remain available in CLI structured failure envelopes and `propagateErrors: false` parent envelopes.
+- If an output references an action that did not succeed (`failed`, `timeout`, `skipped`, `cancelled`, or filtered out), the output evaluates to `null` with a warning on `stderr` rather than failing the run.
+- Genuine expression or template evaluation errors (such as division by zero or invalid template access) fail the run with a diagnostic.
+
+---
+
 ## Inputs Reference
 
 Inputs are passed to the provider and support several value types:

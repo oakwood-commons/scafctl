@@ -39,6 +39,9 @@ const (
 	PhaseForEach = "forEach"
 	// PhaseAction is an action's when conditions and inputs.
 	PhaseAction = "action"
+	// PhaseOutput is workflow output evaluation (spec.workflow.outputs.<name>.value),
+	// evaluated once after all regular and finally actions complete.
+	PhaseOutput = "output"
 	// PhaseState is state configuration expressions: state.enabled, the load
 	// inputs, and each save target's inputs and enabled condition.
 	PhaseState = "state"
@@ -107,8 +110,8 @@ var builtinVariables = []ContextVariable{
 	{
 		Name:        "_",
 		Languages:   langBoth,
-		Phases:      []string{PhaseResolve, PhaseTransform, PhaseValidate, PhaseForEach, PhaseAction},
-		Description: "Map of resolved resolver values, keyed by resolver name. The primary way to reference other resolvers' outputs. Available in both CEL (_.region) and Go templates ({{ ._.region }}). Referencing _.other also creates an implicit dependency edge. Resolver data is in scope during forEach iterations too.",
+		Phases:      []string{PhaseResolve, PhaseTransform, PhaseValidate, PhaseForEach, PhaseAction, PhaseOutput},
+		Description: "Map of resolved resolver values, keyed by resolver name. The primary way to reference other resolvers' outputs. Available in both CEL (_.region) and Go templates ({{ ._.region }}). Referencing _.other also creates an implicit dependency edge. Resolver data is in scope during forEach iterations and workflow output evaluation too.",
 		Example:     "_.region",
 	},
 	{
@@ -149,28 +152,28 @@ var builtinVariables = []ContextVariable{
 	{
 		Name:        celexp.VarExecution, // "__execution"
 		Languages:   langBoth,
-		Phases:      []string{PhaseAction},
-		Description: "Resolver execution metadata available to actions: __execution.resolvers.<name>.{status,phase,duration,provider,providerVersion,providerSource}, __execution.providerSummary.<provider>.{version,source,callCount,resolverCount,totalDuration}, and __execution.summary.{phaseCount,resolverCount,totalDuration}. Available in CEL and Go templates.",
+		Phases:      []string{PhaseAction, PhaseOutput},
+		Description: "Resolver execution metadata available to actions and workflow outputs: __execution.resolvers.<name>.{status,phase,duration,provider,providerVersion,providerSource}, __execution.providerSummary.<provider>.{version,source,callCount,resolverCount,totalDuration}, and __execution.summary.{phaseCount,resolverCount,totalDuration}. Available in CEL and Go templates.",
 		Example:     "__execution.resolvers.build.status",
 	},
 	{
 		Name:        celexp.VarActions, // "__actions"
 		Languages:   langBoth,
-		Phases:      []string{PhaseAction},
-		Description: "Results of completed actions, keyed by action name: __actions.<name>.{results,status,provider,providerVersion,providerSource}. Available in downstream action when conditions and inputs, in both CEL (__actions.build.results) and Go templates ({{ .__actions.build.results }}).",
+		Phases:      []string{PhaseAction, PhaseOutput},
+		Description: "Results of completed actions, keyed by action name: __actions.<name>.{results,status,provider,providerVersion,providerSource}. Available in downstream action when conditions and inputs and in workflow.outputs expressions, in both CEL (__actions.build.results) and Go templates ({{ .__actions.build.results }}).",
 		Example:     "__actions.build.results.exitCode",
 	},
 	{
 		Name:        celexp.VarCwd, // "__cwd"
 		Languages:   langBoth,
-		Phases:      []string{PhaseResolve, PhaseTransform, PhaseValidate, PhaseForEach, PhaseAction},
-		Description: "The caller's original invoking working directory, captured before any bundle extraction or directory switch. Available across resolver phases (resolve, transform, validate, forEach) and actions in both CEL (__cwd) and Go templates ({{ .__cwd }}). Useful when a packaged catalog solution's resolver inspects the caller's repository or files while bundled asset paths continue resolving against the extracted bundle directory, or when --output-dir redirects action output. Empty when running on the multi-tenant API server.",
+		Phases:      []string{PhaseResolve, PhaseTransform, PhaseValidate, PhaseForEach, PhaseAction, PhaseOutput},
+		Description: "The caller's original invoking working directory, captured before any bundle extraction or directory switch. Available across resolver phases (resolve, transform, validate, forEach), actions, and workflow outputs in both CEL (__cwd) and Go templates ({{ .__cwd }}). Useful when a packaged catalog solution's resolver inspects the caller's repository or files while bundled asset paths continue resolving against the extracted bundle directory, or when --output-dir redirects action output. Empty when running on the multi-tenant API server.",
 		Example:     "__cwd + \"/dist\"",
 	},
 	{
 		Name:        celexp.VarRequest, // "__request"
 		Languages:   langBoth,
-		Phases:      []string{PhaseResolve, PhaseTransform, PhaseValidate, PhaseForEach, PhaseAction, PhaseError},
+		Phases:      []string{PhaseResolve, PhaseTransform, PhaseValidate, PhaseForEach, PhaseAction, PhaseOutput, PhaseError},
 		Description: "Sanitized inbound HTTP request metadata when running under the API server (scafctl serve), with a portable CLI/unauthenticated default so expressions work identically across CLI and server modes. Exposes .authenticated (bool), .callerType (\"user\", \"app\", or \"\"), .method, .path, .requestId, .clientIp, .headers (lowercase map of headers explicitly listed in apiServer.requestContext.allowedHeaders; sensitive headers are always blocked), and .claims (verified OIDC claims: sub, tid, oid, idtyp, iss, aud, groups, roles, exp, provider, plus email/name only when apiServer.requestContext.includePII is true). In CLI and unauthenticated API calls, .authenticated is false, string fields are empty, and .headers/.claims are non-nil empty maps.",
 		Example:     "__request.authenticated && __request.callerType == \"user\"",
 	},

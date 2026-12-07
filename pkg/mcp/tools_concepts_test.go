@@ -116,6 +116,7 @@ func TestListContextVariables_EnumMatchesRegistry(t *testing.T) {
 		contextvars.PhaseValidate,
 		contextvars.PhaseForEach,
 		contextvars.PhaseAction,
+		contextvars.PhaseOutput,
 		contextvars.PhaseState,
 		contextvars.PhaseError,
 		contextvars.PhaseTemplateFile,

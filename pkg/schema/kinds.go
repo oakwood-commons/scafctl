@@ -219,10 +219,11 @@ on other actions for sequencing and data flow.`,
 		{
 			Name:    "workflow",
 			Aliases: []string{"workflows", "wf", "w"},
-			Description: `Workflow contains the action execution specification. It defines 
-shared default environment variables (env), regular actions that execute 
-based on dependencies, and finally actions that execute after all regular 
-actions complete.`,
+			Description: `Workflow contains the action execution specification. It defines
+shared default environment variables (env), regular actions that execute
+based on dependencies, finally actions that execute after all regular
+actions complete, and optional named outputs evaluated once after all
+actions complete (forming the public contract of a reusable workflow).`,
 			TypeInstance: (*action.Workflow)(nil),
 		},
 		{

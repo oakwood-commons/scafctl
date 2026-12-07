@@ -50,6 +50,7 @@ func (s *Server) registerConceptTools() {
 				contextvars.PhaseValidate,
 				contextvars.PhaseForEach,
 				contextvars.PhaseAction,
+				contextvars.PhaseOutput,
 				contextvars.PhaseState,
 				contextvars.PhaseError,
 				contextvars.PhaseTemplateFile,

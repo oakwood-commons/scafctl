@@ -22,6 +22,7 @@ This directory contains example action configurations demonstrating the Actions 
 | [go-template-inline.yaml](go-template-inline.yaml) | Inline Go templates with loops and conditionals |
 | [result-schema-validation.yaml](result-schema-validation.yaml) | JSON Schema validation of action results |
 | [tmpl-with-actions.yaml](tmpl-with-actions.yaml) | Using tmpl: ValueRef to format __actions results |
+| [workflow-outputs.yaml](workflow-outputs.yaml) | Named workflow outputs evaluated after actions and finally |
 
 ## Running Examples
 

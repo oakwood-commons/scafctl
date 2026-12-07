@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/api"
 	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/config"
@@ -25,6 +26,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
+	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
@@ -749,4 +751,53 @@ func TestHandleEnsureError_GenericFallsThroughToPoolMapping(t *testing.T) {
 	var statusErr huma.StatusError
 	require.ErrorAs(t, err, &statusErr)
 	assert.Equal(t, http.StatusBadGateway, statusErr.GetStatus())
+}
+
+func TestSanitizeActionResultForAPI(t *testing.T) {
+	t.Parallel()
+
+	tracker := redact.NewTracker()
+	tracker.Track("tracked-api-secret")
+
+	orig := &action.ExecutionResult{
+		FinalStatus: action.ExecutionSucceeded,
+		Actions: map[string]*action.ActionResult{
+			"mint": {
+				Status:  action.StatusSucceeded,
+				Inputs:  map[string]any{"pin": "ab", "pub": "ok"},
+				Results: map[string]any{"token": "tracked-api-secret", "pin": "ab", "ok": true},
+				Error:   "failed with ab and tracked-api-secret",
+			},
+		},
+		Outputs: map[string]action.OutputResult{
+			"public": {Value: "https://example.test"},
+			"secret": {Value: "ab", Sensitive: true},
+			"leaked": {Value: "token=tracked-api-secret"},
+			"warned": {Value: nil, Sensitive: true, Warning: "skipped tracked-api-secret"},
+		},
+	}
+
+	sanitized := sanitizeActionResultForAPI(orig, tracker)
+	require.NotNil(t, sanitized)
+	// Original result must not be mutated.
+	assert.Equal(t, "ab", orig.Outputs["secret"].Value)
+	assert.Equal(t, "ab", orig.Actions["mint"].Results.(map[string]any)["pin"])
+
+	assert.Equal(t, "https://example.test", sanitized.Outputs["public"].Value)
+	assert.Equal(t, redact.RedactedPlaceholder, sanitized.Outputs["secret"].Value)
+	assert.Equal(t, "token="+redact.RedactedPlaceholder, sanitized.Outputs["leaked"].Value)
+	assert.Nil(t, sanitized.Outputs["warned"].Value)
+	assert.Equal(t, "skipped "+redact.RedactedPlaceholder, sanitized.Outputs["warned"].Warning)
+
+	// Action inputs, results, and errors are scrubbed against both tracker and short sensitive outputs.
+	sanMint := sanitized.Actions["mint"]
+	require.NotNil(t, sanMint)
+	assert.Equal(t, redact.RedactedPlaceholder, sanMint.Inputs["pin"])
+	assert.Equal(t, "ok", sanMint.Inputs["pub"])
+	sanRes := sanMint.Results.(map[string]any)
+	assert.Equal(t, redact.RedactedPlaceholder, sanRes["token"])
+	assert.Equal(t, redact.RedactedPlaceholder, sanRes["pin"])
+	assert.Equal(t, true, sanRes["ok"])
+	assert.NotContains(t, sanMint.Error, "tracked-api-secret")
+	assert.NotContains(t, sanMint.Error, " ab ")
 }

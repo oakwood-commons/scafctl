@@ -621,7 +621,7 @@ func valueRefReferencesRuntimeState(vr *spec.ValueRef, aliasMap map[string]strin
 	}
 	for varName := range vr.ReferencedVariables() {
 		switch varName {
-		case celexp.VarActions, celexp.VarCwd, celexp.VarExecution, celexp.VarRequest, "__dynamic_root":
+		case celexp.VarActions, celexp.VarCwd, celexp.VarExecution, celexp.VarRequest, "__dynamic_root", "__dynamic_actions":
 			return true
 		}
 		if _, isAlias := aliasMap[varName]; isAlias {

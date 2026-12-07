@@ -284,7 +284,31 @@ func TestService_GetReferences(t *testing.T) {
 				Content: `{{ range (index .__actions "write-files" "results" "filesStatus") }}  - {{ .path }}
 {{ end }}`,
 			},
-			want: []string{".__actions", ".path"},
+			want: []string{".__actions.write-files.results.filesStatus", ".path"},
+		},
+		{
+			name: "chained index on __actions with hyphenated key",
+			opts: TemplateOptions{
+				Name:    "index-actions-chain.tmpl",
+				Content: `https://{{ .host }}/apps/{{ (index .__actions "create-app").results.appId }}`,
+			},
+			want: []string{".host", ".__actions.create-app", ".__actions.create-app.results.appId"},
+		},
+		{
+			name: "chained index on root dollar __actions with indexed key",
+			opts: TemplateOptions{
+				Name:    "index-dollar-actions-chain.tmpl",
+				Content: `{{ with .items }}{{ (index $.__actions "deploy[0]").results.url }}{{ end }}`,
+			},
+			want: []string{".items", ".__actions.deploy[0]", ".__actions.deploy[0].results.url"},
+		},
+		{
+			name: "dynamic index on __actions emits dynamic marker",
+			opts: TemplateOptions{
+				Name:    "index-actions-dynamic.tmpl",
+				Content: `{{ $k := "step" }}{{ (index .__actions $k).results.url }}`,
+			},
+			want: []string{".__dynamic_actions"},
 		},
 		{
 			name: "builtin len function",

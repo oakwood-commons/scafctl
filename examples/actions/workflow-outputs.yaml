@@ -1,0 +1,67 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: workflow-outputs-example
+  version: 1.0.0
+  description: Demonstrates workflow.outputs evaluated after actions and finally complete
+
+spec:
+  resolvers:
+    host:
+      description: Base host for the deployed application
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: host
+              default: "apps.example.test"
+
+    appName:
+      description: Name of the application being deployed
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: appName
+              default: "hello-service"
+
+  workflow:
+    actions:
+      create-app:
+        description: Create application metadata
+        provider: cel
+        inputs:
+          expression: |
+            {
+              "appId": _.appName + "-001",
+              "apiToken": "tok-" + _.appName + "-example-secret"
+            }
+
+    finally:
+      record-audit:
+        description: Record completion timestamp in finally
+        provider: cel
+        inputs:
+          expression: '{"recorded": true}'
+
+    outputs:
+      appId:
+        description: ID of the created application
+        value:
+          expr: "__actions['create-app'].results.appId"
+      url:
+        description: Public URL of the deployed application
+        value:
+          tmpl: 'https://{{ .host }}/apps/{{ (index .__actions "create-app").results.appId }}'
+      apiToken:
+        description: Generated API token (masked in CLI output and logs)
+        sensitive: true
+        value:
+          expr: "__actions['create-app'].results.apiToken"
+      audited:
+        description: Whether the finally audit action completed
+        value:
+          expr: "__actions['record-audit'].results.recorded"

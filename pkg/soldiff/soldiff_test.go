@@ -720,3 +720,36 @@ metadata:
 	assert.Equal(t, pathA, result.PathA)
 	assert.Equal(t, pathB, result.PathB)
 }
+
+func TestCompare_WorkflowOutputs(t *testing.T) {
+	a := makeSolution("app", "", nil)
+	a.Spec.Workflow = &action.Workflow{
+		Outputs: map[string]*action.WorkflowOutput{
+			"removed": {Description: "old"},
+			"changed": {Description: "before", Sensitive: false},
+		},
+	}
+	b := makeSolution("app", "", nil)
+	b.Spec.Workflow = &action.Workflow{
+		Outputs: map[string]*action.WorkflowOutput{
+			"added":   {Description: "new"},
+			"changed": {Description: "after", Sensitive: true},
+		},
+	}
+
+	r := Compare(a, b)
+
+	byField := make(map[string]Change, len(r.Changes))
+	for _, c := range r.Changes {
+		byField[c.Field] = c
+	}
+
+	assert.Equal(t, "added", byField["spec.workflow.outputs.added"].Type)
+	assert.Equal(t, "removed", byField["spec.workflow.outputs.removed"].Type)
+	assert.Equal(t, "changed", byField["spec.workflow.outputs.changed.description"].Type)
+	assert.Equal(t, "before", byField["spec.workflow.outputs.changed.description"].OldValue)
+	assert.Equal(t, "after", byField["spec.workflow.outputs.changed.description"].NewValue)
+	assert.Equal(t, "changed", byField["spec.workflow.outputs.changed.sensitive"].Type)
+	assert.Equal(t, false, byField["spec.workflow.outputs.changed.sensitive"].OldValue)
+	assert.Equal(t, true, byField["spec.workflow.outputs.changed.sensitive"].NewValue)
+}

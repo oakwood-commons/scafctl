@@ -264,6 +264,16 @@ func redactActionEnvelopeMap(
 			} else {
 				out[k] = redactPayload(v)
 			}
+		case "outputs":
+			if outMap, ok := v.(map[string]any); ok {
+				outCopy := make(map[string]any, len(outMap))
+				for oName, oVal := range outMap {
+					outCopy[oName] = redactPayload(oVal)
+				}
+				out[k] = outCopy
+			} else {
+				out[k] = redactPayload(v)
+			}
 		case "__execution":
 			out[k] = redactExecutionMetadata(v, redactPayload)
 		default:
