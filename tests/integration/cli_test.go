@@ -13428,7 +13428,9 @@ func TestIntegration_LintRule_KnownRule(t *testing.T) {
 	stdout, _, exitCode := runScafctl(t, "lint", "rule", "missing-description")
 	assert.Equal(t, 0, exitCode)
 	assert.Contains(t, stdout, "missing-description")
-	assert.Contains(t, stdout, "severity")
+	assert.Contains(t, stdout, "info")
+	assert.Contains(t, stdout, "Description")
+	assert.Contains(t, stdout, "How to Fix")
 }
 
 func TestIntegration_LintRule_UnknownRule(t *testing.T) {
@@ -13463,7 +13465,9 @@ func TestIntegration_LintExplain_KnownRule(t *testing.T) {
 	stdout, _, exitCode := runScafctl(t, "lint", "explain", "missing-description")
 	assert.Equal(t, 0, exitCode)
 	assert.Contains(t, stdout, "missing-description")
-	assert.Contains(t, stdout, "severity")
+	assert.Contains(t, stdout, "info")
+	assert.Contains(t, stdout, "Description")
+	assert.Contains(t, stdout, "How to Fix")
 }
 
 func TestIntegration_LintExplain_UnknownRule(t *testing.T) {
