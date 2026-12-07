@@ -18434,6 +18434,174 @@ func TestIntegration_RefactorRenameFunctionApply(t *testing.T) {
 	assert.NotContains(t, s, "greet")
 }
 
+// ── refactor rename --include-templates ───────────────────────────────────────
+
+const refactorIncludeTemplatesFixture = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: refactor-templates-int
+  version: 1.0.0
+bundle:
+  include:
+    - "templates/*.tf"
+spec:
+  resolvers:
+    environment:
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: dev
+    greeting:
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              template:
+                tmpl: "env={{ ._.environment }}"
+`
+
+const refactorIncludeTemplatesExternalTF = `# External Terraform template
+locals {
+  environment = "{{ ._.environment }}"
+}
+`
+
+func TestIntegration_RefactorRenameIncludeTemplates(t *testing.T) {
+	t.Parallel()
+
+	t.Run("default off leaves external template untouched", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		tplDir := filepath.Join(dir, "templates")
+		require.NoError(t, os.MkdirAll(tplDir, 0o750))
+		solPath := filepath.Join(dir, "solution.yaml")
+		tplPath := filepath.Join(tplDir, "main.tf")
+		require.NoError(t, os.WriteFile(solPath, []byte(refactorIncludeTemplatesFixture), 0o600))
+		require.NoError(t, os.WriteFile(tplPath, []byte(refactorIncludeTemplatesExternalTF), 0o600))
+
+		stdout, _, exitCode := runScafctl(t, "refactor", "rename", "resolver", "environment", "env", "-f", solPath)
+		assert.Equal(t, 0, exitCode)
+		assert.Contains(t, stdout, "Renamed resolver")
+
+		tplGot, err := os.ReadFile(tplPath) //nolint:gosec // test-controlled path
+		require.NoError(t, err)
+		assert.Equal(t, refactorIncludeTemplatesExternalTF, string(tplGot))
+	})
+
+	t.Run("dry-run --include-templates prints per-file plan without writing", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		tplDir := filepath.Join(dir, "templates")
+		require.NoError(t, os.MkdirAll(tplDir, 0o750))
+		solPath := filepath.Join(dir, "solution.yaml")
+		tplPath := filepath.Join(tplDir, "main.tf")
+		require.NoError(t, os.WriteFile(solPath, []byte(refactorIncludeTemplatesFixture), 0o600))
+		require.NoError(t, os.WriteFile(tplPath, []byte(refactorIncludeTemplatesExternalTF), 0o600))
+
+		stdout, _, exitCode := runScafctl(t, "refactor", "rename", "resolver", "environment", "env", "-f", solPath, "--include-templates", "--dry-run")
+		assert.Equal(t, 0, exitCode)
+		assert.Contains(t, stdout, "across 2 file(s)")
+		assert.Contains(t, stdout, solPath)
+		assert.Contains(t, stdout, tplPath)
+
+		solGot, _ := os.ReadFile(solPath) //nolint:gosec // test-controlled path
+		tplGot, _ := os.ReadFile(tplPath) //nolint:gosec // test-controlled path
+		assert.Equal(t, refactorIncludeTemplatesFixture, string(solGot))
+		assert.Equal(t, refactorIncludeTemplatesExternalTF, string(tplGot))
+	})
+
+	t.Run("apply --include-templates rewrites both files and solution still lints and resolves", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		tplDir := filepath.Join(dir, "templates")
+		require.NoError(t, os.MkdirAll(tplDir, 0o750))
+		solPath := filepath.Join(dir, "solution.yaml")
+		tplPath := filepath.Join(tplDir, "main.tf")
+		require.NoError(t, os.WriteFile(solPath, []byte(refactorIncludeTemplatesFixture), 0o600))
+		require.NoError(t, os.WriteFile(tplPath, []byte(refactorIncludeTemplatesExternalTF), 0o600))
+
+		stdout, _, exitCode := runScafctl(t, "refactor", "rename", "resolver", "environment", "env", "-f", solPath, "--include-templates")
+		assert.Equal(t, 0, exitCode)
+		assert.Contains(t, stdout, "across 2 file(s)")
+
+		solGot, err := os.ReadFile(solPath) //nolint:gosec // test-controlled path
+		require.NoError(t, err)
+		assert.Contains(t, string(solGot), "env:")
+		assert.Contains(t, string(solGot), "env={{ ._.env }}")
+
+		tplGot, err := os.ReadFile(tplPath) //nolint:gosec // test-controlled path
+		require.NoError(t, err)
+		assert.Contains(t, string(tplGot), `environment = "{{ ._.env }}"`)
+		assert.NotContains(t, string(tplGot), "{{ ._.environment }}")
+
+		// Verify renamed solution still lints cleanly and resolves.
+		_, _, lintCode := runScafctl(t, "lint", "-f", solPath)
+		assert.Equal(t, 0, lintCode)
+
+		resolveOut, _, resolveCode := runScafctl(t, "run", "resolver", "-f", solPath, "-o", "json")
+		assert.Equal(t, 0, resolveCode)
+		assert.Contains(t, resolveOut, `"env": "dev"`)
+		assert.Contains(t, resolveOut, `"greeting": "env=dev"`)
+	})
+
+	t.Run("incomplete and out-of-tree warnings surfaced on stderr and out-of-tree never written", func(t *testing.T) {
+		t.Parallel()
+		outer := t.TempDir()
+		solDir := filepath.Join(outer, "sol")
+		sharedDir := filepath.Join(outer, "shared")
+		require.NoError(t, os.MkdirAll(solDir, 0o750))
+		require.NoError(t, os.MkdirAll(sharedDir, 0o750))
+
+		outPath := filepath.Join(sharedDir, "outside.tf")
+		origOut := `env = "{{ ._.environment }}"`
+		require.NoError(t, os.WriteFile(outPath, []byte(origOut), 0o600))
+
+		solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: refactor-warn-int
+  version: 1.0.0
+spec:
+  resolvers:
+    environment:
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: dev
+    extDir:
+      resolve:
+        with:
+          - provider: directory
+            inputs:
+              path: ../shared
+    dynDir:
+      resolve:
+        with:
+          - provider: directory
+            inputs:
+              path:
+                expr: _.environment
+`
+		solPath := filepath.Join(solDir, "solution.yaml")
+		require.NoError(t, os.WriteFile(solPath, []byte(solYAML), 0o600))
+
+		_, stderr, exitCode := runScafctl(t, "refactor", "rename", "resolver", "environment", "env", "-f", solPath, "--include-templates", "--dry-run")
+		assert.Equal(t, 0, exitCode)
+		assert.Contains(t, stderr, "incomplete")
+		assert.Contains(t, stderr, "outside the solution directory")
+
+		// Real run must still leave out-of-tree file untouched.
+		_, _, applyCode := runScafctl(t, "refactor", "rename", "resolver", "environment", "env", "-f", solPath, "--include-templates")
+		assert.Equal(t, 0, applyCode)
+
+		outGot, err := os.ReadFile(outPath) //nolint:gosec // test-controlled path
+		require.NoError(t, err)
+		assert.Equal(t, origOut, string(outGot))
+	})
+}
+
 func TestIntegration_AuthPluginCallbackPages_SubprocessRoundTrip(t *testing.T) {
 	// Build the sibling scafctl-plugin-auth-entra checkout when running inside a
 	// multi-repo workspace; otherwise build the self-contained in-repo testdata

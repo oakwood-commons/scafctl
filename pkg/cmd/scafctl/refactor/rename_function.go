@@ -5,7 +5,7 @@ package refactor
 
 import (
 	"github.com/MakeNowJust/heredoc/v2"
-	pkgrefactor "github.com/oakwood-commons/scafctl/pkg/refactor"
+	"github.com/oakwood-commons/scafctl/pkg/refindex"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/spf13/cobra"
@@ -27,6 +27,12 @@ func CommandRenameFunction(cliParams *settings.Run, ioStreams *terminal.IOStream
 			The rename refuses to run when any invocation cannot be located
 			byte-exact, so it never performs a partial rewrite that would silently
 			break the solution.
+
+			By default only the solution YAML file is edited. Pass
+			--include-templates to also rewrite byte-exact invocations inside
+			discovered in-tree external template files (bundle.include globs and
+			directory provider paths); files outside the solution directory are
+			reported and never modified.
 		`),
 		example: heredoc.Doc(`
 			# Rename function 'greet' to 'salute' in the discovered solution
@@ -34,8 +40,10 @@ func CommandRenameFunction(cliParams *settings.Run, ioStreams *terminal.IOStream
 
 			# Target a specific file and preview the change without writing
 			scafctl refactor rename function greet salute -f ./solution.yaml --dry-run
+
+			# Preview renaming across the solution and discovered external template files
+			scafctl refactor rename function greet salute -f ./solution.yaml --include-templates --dry-run
 		`),
-		kind:   "function",
-		rename: pkgrefactor.RenameFunction,
+		symbolKind: refindex.SymbolFunction,
 	})
 }

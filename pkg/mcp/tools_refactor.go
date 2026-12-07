@@ -26,7 +26,7 @@ func (s *Server) registerRefactorTools() {
 
 	s.addTool(newRenameTool(
 		"rename_resolver", "Rename Resolver", "resolver",
-		"Rename a resolver and every reference to it in a solution file, returning the rewritten content with comments and formatting preserved (only the affected identifiers change). Refuses without changes if the new name is invalid, collides with an existing resolver, or any reference cannot be located byte-exact -- so it never produces a partial, broken rename. Returns the new content for you to write back; operates on a single solution file (not composed/bundled solutions).",
+		"Rename a resolver and every reference to it in a solution YAML file -- and optionally in discovered in-tree external Go template files when include_templates is true -- returning per-file rewritten content with comments and formatting preserved (only the affected identifiers change). Refuses without changes if the new name is invalid, collides with an existing resolver, or any reference in the solution or discovered in-tree templates cannot be located byte-exact -- so it never produces a partial, broken rename. External template discovery is heuristic (runtime-chosen directory paths cannot be statically resolved); top-level incomplete and reasons report any caveats or skipped out-of-tree files. Strictly read-only (never writes to disk); returns per-file rewritten content keyed by path under 'files' (and solution YAML under 'content') for you to write back.",
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return s.handleRename(ctx, request, refindex.SymbolResolver, "resolver")
 	})
@@ -40,7 +40,7 @@ func (s *Server) registerRefactorTools() {
 
 	s.addTool(newRenameTool(
 		"rename_action", "Rename Action", "action",
-		"Rename a workflow action and every reference to it in a solution file, returning the rewritten content with comments and formatting preserved (only the affected identifiers change). Rewrites dependsOn entries, CEL '__actions.name' uses, explicit template '.__actions.name' uses, and the definition. Refuses without changes if the new name is invalid, collides with an existing action, or any reference cannot be located byte-exact -- so it never produces a partial, broken rename. An action's 'alias' is independent and is not changed. Returns the new content for you to write back; operates on a single solution file (not composed/bundled solutions).",
+		"Rename a workflow action and every reference to it in a solution YAML file -- and optionally in discovered in-tree external Go template files when include_templates is true -- returning per-file rewritten content with comments and formatting preserved (only the affected identifiers change). Rewrites dependsOn entries, CEL '__actions.name' uses, explicit template '.__actions.name' uses, and the definition. Refuses without changes if the new name is invalid, collides with an existing action, or any reference in the solution or discovered in-tree templates cannot be located byte-exact -- so it never produces a partial, broken rename. An action's 'alias' is independent and is not changed. External template discovery is heuristic; top-level incomplete and reasons report any caveats or skipped out-of-tree files. Strictly read-only (never writes to disk); returns per-file rewritten content keyed by path under 'files' (and solution YAML under 'content') for you to write back.",
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return s.handleRename(ctx, request, refindex.SymbolAction, "action")
 	})
@@ -54,7 +54,7 @@ func (s *Server) registerRefactorTools() {
 
 	s.addTool(newRenameTool(
 		"rename_call", "Rename Call", "call",
-		"Rename a reusable call (spec.calls) and every 'call:' reference to it in a solution file, returning the rewritten content with comments and formatting preserved (only the affected identifiers change). Refuses without changes if the new name is invalid, collides with an existing call, or any reference cannot be located byte-exact -- so it never produces a partial, broken rename. Returns the new content for you to write back; operates on a single solution file (not composed/bundled solutions).",
+		"Rename a reusable call (spec.calls) and every 'call:' reference to it in a solution YAML file, returning rewritten content with comments and formatting preserved (only the affected identifiers change). Refuses without changes if the new name is invalid, collides with an existing call, or any reference cannot be located byte-exact -- so it never produces a partial, broken rename. Accepts include_templates for parity across rename tools, though external template scanning is a no-op because spec.calls are only referenced structurally via 'call:' in YAML, never in Go templates. Strictly read-only (never writes to disk); returns per-file rewritten content keyed by path under 'files' (and solution YAML under 'content') for you to write back.",
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return s.handleRename(ctx, request, refindex.SymbolCall, "call")
 	})
@@ -68,7 +68,7 @@ func (s *Server) registerRefactorTools() {
 
 	s.addTool(newRenameTool(
 		"rename_function", "Rename Function", "function",
-		"Rename an author-defined function (spec.functions) and every '{{ name ... }}' invocation of it across templates (including other function bodies) in a solution file, returning the rewritten content with comments and formatting preserved (only the affected identifiers change). Built-in and extension functions that share the name are not touched. Refuses without changes if the new name is invalid, collides with an existing function, or any invocation cannot be located byte-exact -- so it never produces a partial, broken rename. Returns the new content for you to write back; operates on a single solution file (not composed/bundled solutions).",
+		"Rename an author-defined function (spec.functions) and every '{{ name ... }}' invocation of it across templates (including other function bodies) in a solution YAML file -- and optionally in discovered in-tree external Go template files when include_templates is true -- returning per-file rewritten content with comments and formatting preserved (only the affected identifiers change). Built-in and extension functions that share the name are not touched. Refuses without changes if the new name is invalid, collides with an existing function, or any invocation in the solution or discovered in-tree templates cannot be located byte-exact -- so it never produces a partial, broken rename. External template discovery is heuristic; top-level incomplete and reasons report any caveats or skipped out-of-tree files. Strictly read-only (never writes to disk); returns per-file rewritten content keyed by path under 'files' (and solution YAML under 'content') for you to write back.",
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return s.handleRename(ctx, request, refindex.SymbolFunction, "function")
 	})
@@ -124,6 +124,9 @@ func newRenameTool(name, title, symbolLabel, description string) mcp.Tool {
 		mcp.WithString("new_name",
 			mcp.Description(fmt.Sprintf("New %s name", symbolLabel)),
 			mcp.Required(),
+		),
+		mcp.WithBoolean("include_templates",
+			mcp.Description("Also rewrite byte-exact references in discovered in-tree external Go template files (bundle.include globs and directory provider paths); defaults to false"),
 		),
 		mcp.WithString("cwd",
 			mcp.Description(cwdDescFilePaths),
@@ -188,6 +191,7 @@ func (s *Server) handleRename(_ context.Context, request mcp.CallToolRequest, ki
 		return newStructuredError(ErrCodeInvalidInput, err.Error(), WithField("new_name")), nil
 	}
 	cwd := request.GetString("cwd", "")
+	includeTemplates := request.GetBool("include_templates", false)
 
 	sol, loadErr := s.loadSolutionRaw(file, cwd)
 	if loadErr != nil {
@@ -195,7 +199,19 @@ func (s *Server) handleRename(_ context.Context, request mcp.CallToolRequest, ki
 			WithField("file"), WithSuggestion("Check the file exists and contains valid solution YAML")), nil
 	}
 
-	renameResult, err := refactor.RenameSymbol(sol, kind, oldName, newName)
+	var renameOpts refactor.RenameOptions
+	if includeTemplates {
+		absPath, absErr := filepath.Abs(sol.GetPath())
+		if absErr != nil {
+			absPath = sol.GetPath()
+		}
+		renameOpts = refactor.RenameOptions{
+			IncludeTemplates: true,
+			SolutionDir:      filepath.Dir(absPath),
+		}
+	}
+
+	renameResult, err := refactor.RenameSymbolWithTemplates(sol, kind, oldName, newName, renameOpts)
 	if err != nil {
 		relatedTool := "find_resolver_references"
 		switch kind {
@@ -213,24 +229,51 @@ func (s *Server) handleRename(_ context.Context, request mcp.CallToolRequest, ki
 			WithRelatedTools(relatedTool)), nil
 	}
 
-	newContent, err := renameResult.Apply(sol.RawContent())
+	rewritten, err := renameResult.ApplyAll()
 	if err != nil {
 		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("applying rename: %v", err), WithField("file")), nil
 	}
 
 	occurrences := make([]map[string]any, 0, len(renameResult.Edits))
 	for _, e := range renameResult.Edits {
-		occurrences = append(occurrences, map[string]any{
+		occ := map[string]any{
 			"line":   e.Range.Start.Line,
 			"column": e.Range.Start.Column,
-		})
+		}
+		if e.Range.Start.File != "" {
+			occ["file"] = e.Range.Start.File
+		}
+		occurrences = append(occurrences, occ)
+	}
+
+	filesOut := make(map[string]map[string]any, len(renameResult.Files))
+	for _, fe := range renameResult.Files {
+		fileOcc := make([]map[string]any, 0, len(fe.Edits))
+		for _, e := range fe.Edits {
+			fileOcc = append(fileOcc, map[string]any{
+				"line":   e.Range.Start.Line,
+				"column": e.Range.Start.Column,
+			})
+		}
+		filesOut[fe.Path] = map[string]any{
+			"occurrences": fileOcc,
+			"content":     string(rewritten[fe.Path]),
+		}
+	}
+
+	reasons := renameResult.Reasons
+	if reasons == nil {
+		reasons = []string{}
 	}
 
 	return mcp.NewToolResultJSON(map[string]any{
 		"oldName":     oldName,
 		"newName":     newName,
 		"occurrences": occurrences,
-		"content":     string(newContent),
+		"content":     string(rewritten[sol.GetPath()]),
+		"files":       filesOut,
+		"incomplete":  renameResult.Incomplete,
+		"reasons":     reasons,
 	})
 }
 

@@ -1,0 +1,76 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: refactor-templates
+  version: 1.0.0
+  description: |
+    Integration fixture with an external template file referenced via
+    bundle.include that uses {{ ._.environment }} for testing
+    refactor rename --include-templates.
+
+bundle:
+  include:
+    - "templates/**"
+
+spec:
+  resolvers:
+    environment:
+      description: Target deployment environment
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: dev
+
+    appName:
+      description: Application name derived from environment
+      dependsOn:
+        - environment
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: '_.environment == "dev" ? "app-dev" : "app-prod"'
+
+    greeting:
+      description: Greeting template using environment
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              template:
+                tmpl: "Deploying {{ ._.appName }} to {{ ._.environment }}"
+
+  testing:
+    cases:
+      dry-run-include-templates:
+        description: Dry-run with --include-templates reports edits across both solution YAML and external template
+        command: [refactor, rename, resolver]
+        args: ["environment", "env", "--include-templates", "--dry-run", "-o", "json"]
+        files: ["templates/**"]
+        tags: [refactor, templates]
+        assertions:
+          - expression: __exitCode == 0
+            message: "dry-run with --include-templates should succeed"
+          - expression: __output.occurrences == 6
+            message: "Expected 4 occurrences in solution.yaml + 2 in templates/main.tf"
+          - expression: __output.files.size() == 2
+            message: "Expected edits across 2 files"
+          - expression: __output.dryRun == true
+            message: "Expected dryRun to be true"
+
+      apply-include-templates:
+        description: Apply with --include-templates updates solution YAML and external template
+        command: [refactor, rename, resolver]
+        args: ["environment", "env", "--include-templates", "-o", "json"]
+        files: ["templates/**"]
+        tags: [refactor, templates]
+        assertions:
+          - expression: __exitCode == 0
+            message: "apply with --include-templates should succeed"
+          - expression: __output.occurrences == 6
+            message: "Expected 6 total occurrences updated"
+          - expression: __output.files.size() == 2
+            message: "Expected 2 files updated"

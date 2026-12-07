@@ -533,3 +533,170 @@ func TestHandleRenameFunction_InvalidName(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(extractText(t, result)), &te))
 	assert.Equal(t, ErrCodeValidationError, te.Code)
 }
+
+func TestRenameTools_IncludeTemplatesSchemaAndDescription(t *testing.T) {
+	srv, err := NewServer(WithServerVersion("test"))
+	require.NoError(t, err)
+
+	expected := map[string]bool{
+		"rename_resolver": false,
+		"rename_action":   false,
+		"rename_call":     false,
+		"rename_function": false,
+	}
+	for _, st := range srv.mcpServer.ListTools() {
+		if st.Tool.Name == "find_resolver_references" || st.Tool.Name == "find_action_references" ||
+			st.Tool.Name == "find_call_references" || st.Tool.Name == "find_function_references" {
+			_, hasParam := st.Tool.InputSchema.Properties["include_templates"]
+			assert.False(t, hasParam, "%s must not expose include_templates parameter", st.Tool.Name)
+			continue
+		}
+		if _, ok := expected[st.Tool.Name]; !ok {
+			continue
+		}
+		expected[st.Tool.Name] = true
+		assert.NotContains(t, st.Tool.Description, "operates on a single solution file")
+		assert.Contains(t, st.Tool.Description, "include_templates")
+		_, hasParam := st.Tool.InputSchema.Properties["include_templates"]
+		assert.True(t, hasParam, "%s must expose include_templates parameter", st.Tool.Name)
+		require.NotNil(t, st.Tool.Annotations.ReadOnlyHint)
+		assert.True(t, *st.Tool.Annotations.ReadOnlyHint)
+	}
+	for name, seen := range expected {
+		assert.True(t, seen, "tool %s must be registered", name)
+	}
+}
+
+func TestHandleRename_IncludeTemplatesMultiFileReadOnly(t *testing.T) {
+	srv, err := NewServer(WithServerVersion("test"))
+	require.NoError(t, err)
+
+	outer := t.TempDir()
+	solDir := filepath.Join(outer, "sol")
+	sharedDir := filepath.Join(outer, "shared")
+	tplDir := filepath.Join(solDir, "templates")
+	require.NoError(t, os.MkdirAll(tplDir, 0o750))
+	require.NoError(t, os.MkdirAll(sharedDir, 0o750))
+
+	inTreeTpl := filepath.Join(tplDir, "main.tf")
+	origTpl := "# external\nenv = \"{{ ._.environment }}\"\nmsg = \"{{ greet ._.environment }}\"\nact = \"{{ .__actions.build.results.stdout }}\"\n"
+	require.NoError(t, os.WriteFile(inTreeTpl, []byte(origTpl), 0o600))
+
+	outOfTreeTpl := filepath.Join(sharedDir, "outside.tf")
+	origOut := "env = \"{{ ._.environment }}\"\n"
+	require.NoError(t, os.WriteFile(outOfTreeTpl, []byte(origOut), 0o600))
+
+	solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: mcp-multi-file
+bundle:
+  include:
+    - "templates/*.tf"
+spec:
+  functions:
+    greet:
+      params:
+        - name: who
+      template: "hi {{ .args.who }}"
+  resolvers:
+    environment:
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              value: dev
+    externalDir:
+      resolve:
+        with:
+          - provider: directory
+            inputs:
+              path: ../shared
+  workflow:
+    actions:
+      build:
+        provider: message
+        inputs:
+          message: ok
+`
+	solPath := filepath.Join(solDir, "solution.yaml")
+	require.NoError(t, os.WriteFile(solPath, []byte(solYAML), 0o600))
+
+	// Rename resolver with include_templates: true.
+	_, data := callTool(t, "rename_resolver", map[string]any{
+		"file":              solPath,
+		"old_name":          "environment",
+		"new_name":          "env",
+		"include_templates": true,
+	}, renameResolver(srv))
+
+	assert.Equal(t, false, data["incomplete"])
+	reasons, ok := data["reasons"].([]any)
+	require.True(t, ok)
+	require.NotEmpty(t, reasons)
+	assert.Contains(t, reasons[0].(string), "outside the solution directory")
+
+	filesMap, ok := data["files"].(map[string]any)
+	require.True(t, ok)
+	assert.Contains(t, filesMap, solPath)
+	assert.Contains(t, filesMap, inTreeTpl)
+	assert.NotContains(t, filesMap, outOfTreeTpl, "out-of-tree file must not be returned for rewriting")
+
+	tplEntry := filesMap[inTreeTpl].(map[string]any)
+	assert.Contains(t, tplEntry["content"].(string), "{{ ._.env }}")
+	assert.NotContains(t, tplEntry["content"].(string), "{{ ._.environment }}")
+
+	// Rename action with include_templates: true.
+	_, actData := callTool(t, "rename_action", map[string]any{
+		"file":              solPath,
+		"old_name":          "build",
+		"new_name":          "compile",
+		"include_templates": true,
+	}, renameAction(srv))
+	actFiles := actData["files"].(map[string]any)
+	require.Contains(t, actFiles, inTreeTpl)
+	assert.Contains(t, actFiles[inTreeTpl].(map[string]any)["content"].(string), ".__actions.compile.results.stdout")
+
+	// Rename function with include_templates: true.
+	_, fnData := callTool(t, "rename_function", map[string]any{
+		"file":              solPath,
+		"old_name":          "greet",
+		"new_name":          "welcome",
+		"include_templates": true,
+	}, renameFunction(srv))
+	fnFiles := fnData["files"].(map[string]any)
+	require.Contains(t, fnFiles, inTreeTpl)
+	assert.Contains(t, fnFiles[inTreeTpl].(map[string]any)["content"].(string), "{{ welcome ._.environment }}")
+
+	// Strictly read-only: disk files must be completely unchanged.
+	solDisk, _ := os.ReadFile(solPath)      //nolint:gosec // test fixture
+	tplDisk, _ := os.ReadFile(inTreeTpl)    //nolint:gosec // test fixture
+	outDisk, _ := os.ReadFile(outOfTreeTpl) //nolint:gosec // test fixture
+	assert.Equal(t, solYAML, string(solDisk))
+	assert.Equal(t, origTpl, string(tplDisk))
+	assert.Equal(t, origOut, string(outDisk))
+}
+
+func TestHandleRenameCall_IncludeTemplatesIsNoOp(t *testing.T) {
+	srv, _ := NewServer(WithServerVersion("test"))
+	dir := t.TempDir()
+	tplDir := filepath.Join(dir, "templates")
+	require.NoError(t, os.MkdirAll(tplDir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(tplDir, "broken.tf"), []byte("{{ broken"), 0o600))
+
+	solPath := filepath.Join(dir, "solution.yaml")
+	require.NoError(t, os.WriteFile(solPath, []byte(callRefactorFixture), 0o600))
+
+	_, data := callTool(t, "rename_call", map[string]any{
+		"file":              solPath,
+		"old_name":          "fetch",
+		"new_name":          "download",
+		"include_templates": true,
+	}, renameCall(srv))
+
+	assert.Equal(t, "download", data["newName"])
+	assert.Equal(t, false, data["incomplete"])
+	filesMap := data["files"].(map[string]any)
+	assert.Len(t, filesMap, 1)
+	assert.Contains(t, filesMap, solPath)
+}
