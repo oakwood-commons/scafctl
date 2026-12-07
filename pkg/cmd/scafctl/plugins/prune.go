@@ -180,7 +180,7 @@ func runPrune(ctx context.Context, opts *PruneOptions, args []string, kvxOpts *k
 	summary, err := cache.Prune(pruneOpts, opts.DryRun)
 	if err != nil {
 		w.Errorf("%v", err)
-		return err
+		return exitcode.WithCode(err, exitcode.GetCode(err))
 	}
 
 	if !opts.DryRun && len(summary.Removed) > 0 && isDefaultPluginCacheDir(cacheDir, binaryName) {

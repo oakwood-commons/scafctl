@@ -675,7 +675,13 @@ func writeArtifactList(ctx context.Context, w *writer.Writer, artifacts []catalo
 			outputOpts.Where != "" || outputOpts.FormatExplicit {
 			return outputOpts.Write([]ArtifactListItem{})
 		}
-		w.Infof("No artifacts found in catalog.")
+		bin := settings.CliBinaryName
+		if w != nil && w.CliParams() != nil && w.CliParams().BinaryName != "" {
+			bin = w.CliParams().BinaryName
+		} else if fromCtx := settings.BinaryNameFromContext(ctx); fromCtx != "" {
+			bin = fromCtx
+		}
+		w.EmptyState("No artifacts found in catalog.", fmt.Sprintf("Run '%s package solution' to build one.", bin))
 		return nil
 	}
 

@@ -254,13 +254,21 @@ func runSearch(ctx context.Context, opts *SearchOptions, kvxOpts *kvx.OutputOpti
 		}
 		skipStderrNotice := kvxOpts != nil && (kvx.IsQuietFormat(kvxOpts.Format) ||
 			kvx.IsStructuredFormat(kvxOpts.Format) ||
+			kvxOpts.Format == kvx.OutputFormatTest ||
 			kvxOpts.Interactive ||
-			kvxOpts.Expression != "")
+			kvxOpts.Expression != "" ||
+			kvxOpts.Where != "")
 		if !skipStderrNotice {
 			if opts.Query != "" {
-				w.WarnStderrf("No plugins matching %q found in catalog.", opts.Query)
+				w.EmptyState(
+					fmt.Sprintf("No plugins matching %q found in catalog.", opts.Query),
+					fmt.Sprintf("Run '%s plugins search' to list all available plugins.", binName),
+				)
 			} else {
-				w.WarnStderrf("No plugins found in catalog.")
+				w.EmptyState(
+					"No plugins found in catalog.",
+					fmt.Sprintf("Run '%s catalog list' to inspect configured catalogs.", binName),
+				)
 			}
 		}
 		return nil

@@ -158,7 +158,7 @@ func writeUnhandledCLIError(targetCmd *cobra.Command, opts *RootOptions, errOut 
 	if fe.Message == "" {
 		fe.Message = err.Error()
 	}
-	fmt.Fprintf(errOut, "Error: %s\n", fe.Message)
+	fmt.Fprintln(errOut, output.ErrorMessage(fe.Message, noColor))
 	if quiet {
 		return
 	}

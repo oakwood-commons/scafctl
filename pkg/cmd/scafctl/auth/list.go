@@ -210,11 +210,9 @@ func CommandTokenList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ 
 				if flags.ShouldUseKvx(&outputFlags) {
 					return outputOpts.Write(results)
 				}
-				w.Infof("No cached tokens found.")
+				w.EmptyState("No cached tokens found.", fmt.Sprintf("Run '%s auth login <handler>' to authenticate.", binName))
 				if unconfigured := listUnconfiguredOfficialHandlers(ctx); len(unconfigured) > 0 {
-					w.Plainln("")
-					w.Sublinef("Hint: additional official auth handlers: %s", strings.Join(unconfigured, ", "))
-					w.Sublinef("Run '%s auth login <handler>' to authenticate.", binName)
+					w.PlainStderrf("Additional official auth handlers: %s", strings.Join(unconfigured, ", "))
 				}
 				return nil
 			}
@@ -236,7 +234,7 @@ func CommandTokenList(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ 
 				if flags.ShouldUseKvx(&outputFlags) {
 					return outputOpts.Write(results)
 				}
-				w.Infof("No cached tokens matched the filter.")
+				w.EmptyState("No cached tokens matched the filter.", fmt.Sprintf("Run '%s auth token list' to see all cached tokens.", binName))
 				return nil
 			}
 

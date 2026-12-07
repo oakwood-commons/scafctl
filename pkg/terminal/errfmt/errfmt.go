@@ -268,6 +268,7 @@ func deduplicateMessage(err error, msg string) string {
 		}
 	}
 
+	msg = stripActionProviderWrappers(msg)
 	msg = stripSolutionPassThroughPrefixes(msg)
 	msg = stripRedundantReferencePrefix(msg)
 	msg = collapseAdjacentDuplicateClauses(msg)
@@ -367,6 +368,95 @@ func containsBoundedToken(prefix, token string) bool {
 
 func isIdentChar(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+// stripActionProviderWrappers strips leading internal action retry and provider
+// execution wrapper prefixes ("action failed after N attempt(s): " and
+// "provider execution failed: [<provider>: ]"), optionally following a single
+// outer action-execution prefix (such as "action execution failed: "). Once
+// inner error text begins, scanning stops so untrusted inner messages are never
+// rewritten.
+func stripActionProviderWrappers(msg string) string {
+	var out strings.Builder
+	remaining := msg
+	changed := false
+	seenOuterAction := false
+	for {
+		clause, rest, ok := cutUnquotedColonSpace(remaining)
+		if !ok || rest == "" {
+			if !changed {
+				return msg
+			}
+			out.WriteString(remaining)
+			return out.String()
+		}
+		if isActionRetryClause(clause) {
+			remaining = rest
+			changed = true
+			continue
+		}
+		if clause == "provider execution failed" {
+			remaining = rest
+			changed = true
+			if prov, afterProv, hasProv := cutUnquotedColonSpace(remaining); hasProv && afterProv != "" && isProviderNameToken(prov) {
+				remaining = afterProv
+			}
+			continue
+		}
+		if !changed && !seenOuterAction && isOuterActionPrefix(clause) {
+			seenOuterAction = true
+			out.WriteString(clause)
+			out.WriteString(": ")
+			remaining = rest
+			continue
+		}
+		if !changed {
+			return msg
+		}
+		out.WriteString(remaining)
+		return out.String()
+	}
+}
+
+func isOuterActionPrefix(clause string) bool {
+	if clause == "action execution failed" {
+		return true
+	}
+	return strings.HasPrefix(clause, "action ") && strings.HasSuffix(clause, " failed")
+}
+
+func isActionRetryClause(s string) bool {
+	rest, ok := strings.CutPrefix(s, "action failed after ")
+	if !ok {
+		return false
+	}
+	digits, ok := strings.CutSuffix(rest, " attempt(s)")
+	if !ok || digits == "" {
+		return false
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// isProviderNameToken reports whether s matches scafctl provider identifier
+// syntax (lowercase ASCII letter followed by lowercase alphanumerics, hyphens,
+// or underscores). It intentionally excludes dotted filenames (config.yaml),
+// numeric status codes (403), and uppercase errno names (EACCES).
+func isProviderNameToken(s string) bool {
+	if s == "" || s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		b := s[i]
+		if (b < 'a' || b > 'z') && (b < '0' || b > '9') && b != '-' && b != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 func stripSolutionPassThroughPrefixes(msg string) string {
@@ -600,6 +690,17 @@ func collectHints(err error, msg, bin string, cfg *config.Config, selectedCatalo
 		errors.Is(err, secrets.ErrOrphanedSecrets) {
 		if !strings.Contains(msg, " doctor") && !strings.Contains(msg, "auth diagnose") {
 			addHint(fmt.Sprintf("run '%s doctor' or '%s auth diagnose' to inspect keyring and secrets setup.", bin, bin))
+		}
+	}
+
+	if errors.Is(err, os.ErrExist) {
+		lowerMsg := strings.ToLower(msg)
+		if !strings.Contains(lowerMsg, "--force") && !strings.Contains(lowerMsg, "on-conflict") && !strings.Contains(lowerMsg, "onconflict") && !strings.Contains(lowerMsg, "already exists;") {
+			if strings.Contains(lowerMsg, "mkdir") || strings.Contains(lowerMsg, "directory") {
+				addHint("target directory already exists; remove it or choose a different path.")
+			} else {
+				addHint("target path already exists; remove it or choose a different path.")
+			}
 		}
 	}
 

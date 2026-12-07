@@ -154,7 +154,7 @@ func runExport(ctx context.Context, cliParams *settings.Run, opts exportRunOptio
 	for _, name := range filtered {
 		value, err := store.Get(ctx, name)
 		if err != nil {
-			w.Warningf("Skipping secret '%s': %v\n", name, err)
+			w.Warningf("Skipping secret '%s': %v", name, err)
 			continue
 		}
 		item := secretcrypto.ExportedSecret{
@@ -200,9 +200,9 @@ func runExport(ctx context.Context, cliParams *settings.Run, opts exportRunOptio
 		}
 	} else {
 		// Show scary warning for plaintext export
-		w.Warning("⚠️  WARNING: Exporting secrets in PLAINTEXT!")
-		w.Warning("   This file will contain UNENCRYPTED secrets.")
-		w.Warning("   Store it securely or use --encrypt flag.")
+		w.Warning("WARNING: Exporting secrets in PLAINTEXT!")
+		w.Warning("This file will contain UNENCRYPTED secrets.")
+		w.Warning("Store it securely or use --encrypt flag.")
 
 		isQuiet := cliParams != nil && cliParams.IsQuiet
 		var confirmed bool
@@ -251,9 +251,9 @@ func runExport(ctx context.Context, cliParams *settings.Run, opts exportRunOptio
 	}
 
 	if opts.encrypt {
-		w.Successf("✓ Exported %d secrets to %s (encrypted)\n", len(exportData.Secrets), opts.outputFile)
+		w.Successf("Exported %d secrets to %s (encrypted)", len(exportData.Secrets), opts.outputFile)
 	} else {
-		w.Successf("Exported %d secrets to %s (plaintext)\n", len(exportData.Secrets), opts.outputFile)
+		w.Successf("Exported %d secrets to %s (plaintext)", len(exportData.Secrets), opts.outputFile)
 	}
 
 	return nil

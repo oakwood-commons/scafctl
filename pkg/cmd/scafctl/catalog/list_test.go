@@ -871,17 +871,19 @@ func TestWriteArtifactList_EmptyStaleButFilteredOut_NonFatal(t *testing.T) {
 		"must not use the fatal empty-catalog framing when emptiness came from filtering")
 	assert.Contains(t, errBuf.String(), "Catalog listing is incomplete",
 		"should still surface the degraded/partial warning")
-	assert.Contains(t, outBuf.String(), "No artifacts found in catalog.")
+	assert.Empty(t, outBuf.String(), "empty state must write to stderr, not stdout")
+	assert.Contains(t, errBuf.String(), "No artifacts found in catalog.")
 }
 
 func TestWriteArtifactList_EmptyNoStale_Unchanged(t *testing.T) {
-	ioStreams, outBuf, _ := terminal.NewTestIOStreams()
+	ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
 	outputOpts := kvx.NewOutputOptions(ioStreams)
 	w := writer.New(ioStreams, &settings.Run{})
 
 	err := writeArtifactList(context.Background(), w, nil, false, outputOpts, nil, 0)
 	require.NoError(t, err)
-	assert.Contains(t, outBuf.String(), "No artifacts found in catalog.")
+	assert.Empty(t, outBuf.String())
+	assert.Contains(t, errBuf.String(), "No artifacts found in catalog.")
 }
 
 func TestWriteArtifactList_NonEmptyStale_WarnsButSucceeds(t *testing.T) {

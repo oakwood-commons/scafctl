@@ -19,6 +19,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
+	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
@@ -653,4 +654,90 @@ func TestNewFormatter_CustomOAuth2AndCatalogAuthProvider(t *testing.T) {
 
 	gotDefaultOverride := NewFormatter(sharedHostCfg, WithSelectedCatalog("team-b"), WithAuthProfile("default"))(&errcode.ErrorResponse{StatusCode: http.StatusUnauthorized, URL: catalogEndpointURL}, "mycli", false)
 	assert.Equal(t, []string{"run 'mycli auth login github --auth-profile default' to authenticate."}, gotDefaultOverride.Hints)
+}
+
+func TestFormat_ActionProviderWrappersAndExistHintThroughRedactedError(t *testing.T) {
+	t.Parallel()
+
+	mkExistErr := &fs.PathError{
+		Op:   "mkdir",
+		Path: "/path/output/us-east-1",
+		Err:  syscall.EEXIST,
+	}
+	dirErr := fmt.Errorf("action failed after 1 attempt(s): %w",
+		fmt.Errorf("provider execution failed: %w",
+			fmt.Errorf("directory: failed to create directory: %w", mkExistErr),
+		),
+	)
+
+	t.Run("strips action retry and provider execution wrappers and emits directory ErrExist hint", func(t *testing.T) {
+		t.Parallel()
+		got := Format(dirErr, "scafctl", false)
+		assert.Equal(t, "failed to create directory: mkdir /path/output/us-east-1: "+syscall.EEXIST.Error(), got.Message)
+		require.Len(t, got.Hints, 1)
+		assert.Contains(t, got.Hints[0], "target directory already exists")
+		assert.Contains(t, got.Hints[0], "choose a different path")
+	})
+
+	t.Run("preserves full wrapper chain in debug mode while still emitting hint", func(t *testing.T) {
+		t.Parallel()
+		got := Format(dirErr, "scafctl", true)
+		assert.Equal(t, dirErr.Error(), got.Message)
+		require.Len(t, got.Hints, 1)
+		assert.Contains(t, got.Hints[0], "target directory already exists")
+	})
+
+	t.Run("works through redact.RedactedError without exposing Unwrap", func(t *testing.T) {
+		t.Parallel()
+		tracker := redact.NewTracker()
+		tracker.Track("super-secret-token")
+
+		rawWithSecret := fmt.Errorf("action failed after 2 attempt(s): %w",
+			fmt.Errorf("provider execution failed: %w",
+				fmt.Errorf("directory: token=super-secret-token: %w", mkExistErr),
+			),
+		)
+		redacted := tracker.RedactError(rawWithSecret)
+		assert.Nil(t, errors.Unwrap(redacted), "RedactedError must not expose raw Unwrap")
+
+		got := Format(redacted, "scafctl", false)
+		assert.NotContains(t, got.Message, "super-secret-token")
+		assert.Contains(t, got.Message, "[REDACTED]")
+		assert.NotContains(t, got.Message, "action failed after")
+		assert.NotContains(t, got.Message, "provider execution failed:")
+		require.Len(t, got.Hints, 1)
+		assert.Contains(t, got.Hints[0], "target directory already exists")
+	})
+
+	t.Run("preserves outer prefix, non-provider tokens, mid-message text, and suppresses duplicate hints", func(t *testing.T) {
+		t.Parallel()
+		execErr := fmt.Errorf("action execution failed: action failed after 3 attempt(s): provider execution failed: exec: command exited with code 1")
+		got := Format(execErr, "scafctl", false)
+		assert.Equal(t, "action execution failed: command exited with code 1", got.Message)
+
+		transient := fmt.Errorf("provider execution failed: transient failure: connection reset")
+		gotTransient := Format(transient, "scafctl", false)
+		assert.Equal(t, "transient failure: connection reset", gotTransient.Message)
+
+		// Dotted filenames, numeric codes, and uppercase errnos must not be stripped as provider names.
+		dotted := fmt.Errorf("provider execution failed: config.yaml: invalid syntax")
+		assert.Equal(t, "config.yaml: invalid syntax", Format(dotted, "scafctl", false).Message)
+		numeric := fmt.Errorf("provider execution failed: 403: forbidden")
+		assert.Equal(t, "403: forbidden", Format(numeric, "scafctl", false).Message)
+		errno := fmt.Errorf("provider execution failed: EACCES: permission denied")
+		assert.Equal(t, "EACCES: permission denied", Format(errno, "scafctl", false).Message)
+
+		// Mid-message literal wrapper text inside untrusted output must not be rewritten.
+		innerLiteral := fmt.Errorf("http response body: provider execution failed: exec: echo hi")
+		assert.Equal(t, innerLiteral.Error(), Format(innerLiteral, "scafctl", false).Message)
+
+		fileExist := fmt.Errorf("writing output file: %w", &fs.PathError{Op: "open", Path: "/out/config.yaml", Err: os.ErrExist})
+		gotFile := Format(fileExist, "scafctl", false)
+		require.Len(t, gotFile.Hints, 1)
+		assert.Contains(t, gotFile.Hints[0], "target path already exists")
+
+		// Duplicate hint suppression when message already mentions --force or on-conflict.
+		alreadyHinted := fmt.Errorf("output exists (use --force to overwrite): %w", os.ErrExist)
+		assert.Empty(t, Format(alreadyHinted, "scafctl", false).Hints)
+	})
 }

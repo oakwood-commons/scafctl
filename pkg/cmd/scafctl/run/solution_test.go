@@ -2787,7 +2787,7 @@ spec:
 	assert.Contains(t, out, "parallel-visible")
 	assert.NotContains(t, out, "very-long-sensitive-resolver-secret-token-value-exceeding-short-output")
 	assert.NotContains(t, err.Error(), "very-long-sensitive-resolver-secret-token-value-exceeding-short-output")
-	assert.Less(t, strings.Index(out, "visible-output"), strings.Index(out, "failed: stepA"),
+	assert.Less(t, strings.Index(out, "visible-output"), strings.Index(out, "stepA ("),
 		"unterminated producer output must flush before OnActionFailed:\n%s", out)
 
 	// 2. ActionOptions.Run (run action) drains unterminated streamed output before OnActionFailed.

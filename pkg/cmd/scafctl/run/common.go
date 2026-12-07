@@ -663,10 +663,10 @@ func (o *sharedResolverOptions) executeResolvers(
 		return resolverData, rctx, nil
 	}
 
-	// Set up progress reporter if enabled
+	// Set up progress reporter if enabled and stderr is a TTY.
 	var progress *ProgressReporter
 	var progressCallback *ProgressCallback
-	if o.Progress {
+	if o.Progress && o.IOStreams != nil && kvx.IsTerminal(o.IOStreams.ErrOut) {
 		progress = NewProgressReporter(o.IOStreams.ErrOut, len(resolvers))
 		progressCallback = NewProgressCallback(progress)
 	}

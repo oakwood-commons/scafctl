@@ -116,7 +116,12 @@ Flags:
 {{.NonInheritedFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}{{end}}{{if .HasHelpSubCommands}}
 
 Additional help topics:{{range .Commands}}{{if .IsAdditionalHelpTopicCommand}}
-  {{rpad .CommandPath .CommandPathPadding}} {{.Short}}{{end}}{{end}}{{end}}{{if .HasAvailableSubCommands}}
+  {{rpad .CommandPath .CommandPathPadding}} {{.Short}}{{end}}{{end}}{{end}}{{if and .Annotations (eq (index .Annotations "commandType") "main")}}{{$hasQuickStart := false}}{{range .Commands}}{{if and .IsAvailableCommand (or (eq .Name "explore") (eq .Name "new") (eq .Name "doctor"))}}{{$hasQuickStart = true}}{{end}}{{end}}{{if $hasQuickStart}}
+
+Quick Start:{{range .Commands}}{{if and .IsAvailableCommand (eq .Name "explore")}}
+  {{$.CommandPath}} explore        Interactive tour of commands and capabilities{{end}}{{end}}{{range .Commands}}{{if and .IsAvailableCommand (eq .Name "new")}}
+  {{$.CommandPath}} new solution   Scaffold a new solution file{{end}}{{end}}{{range .Commands}}{{if and .IsAvailableCommand (eq .Name "doctor")}}
+  {{$.CommandPath}} doctor         Check environment, auth, and tool setup{{end}}{{end}}{{end}}{{end}}{{if .HasAvailableSubCommands}}
 
 Use "{{.CommandPath}} [command] --help" for more information about a command.{{end}}
 Use "{{if and .Annotations (eq (index .Annotations "commandType") "main")}}{{.CommandPath}}{{else if and .Parent .Parent.Annotations (eq (index .Parent.Annotations "commandType") "main")}}{{.Parent.CommandPath}}{{else if and .Parent .Parent.Parent .Parent.Parent.Annotations (eq (index .Parent.Parent.Annotations "commandType") "main")}}{{.Parent.Parent.CommandPath}}{{else if and .Parent .Parent.Parent .Parent.Parent.Parent .Parent.Parent.Parent.Annotations (eq (index .Parent.Parent.Parent.Annotations "commandType") "main")}}{{.Parent.Parent.Parent.CommandPath}}{{else}}{{.Root.CommandPath}}{{end}} options" for a list of global command-line options (applies to all commands).

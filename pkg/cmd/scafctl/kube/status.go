@@ -11,6 +11,7 @@ import (
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
+	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	kubelogin "github.com/oakwood-commons/scafctl/pkg/kube/login"
 	"github.com/oakwood-commons/scafctl/pkg/kubeconfig"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -69,7 +70,7 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 			st, err := kubelogin.Status(ctx, deps, kubeconfigPath)
 			if err != nil {
 				w.Errorf("%v", err)
-				return err
+				return exitcode.WithCode(err, exitcode.GetCode(err))
 			}
 
 			noColor := cliParams != nil && cliParams.NoColor

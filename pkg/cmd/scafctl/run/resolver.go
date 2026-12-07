@@ -4,6 +4,7 @@
 package run
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -1561,11 +1562,47 @@ type resolverAdapter struct {
 func (a *resolverAdapter) GetName() string    { return a.name }
 func (a *resolverAdapter) GetSensitive() bool { return a.sensitive }
 
+type solutionHelpConfig struct {
+	commandName    string
+	discoveryMode  settings.DiscoveryMode
+	argPolicy      load.ArgPolicy
+	positionalRef  bool
+	includeActions bool
+}
+
+var (
+	resolverHelpConfig = solutionHelpConfig{
+		commandName:   "run resolver",
+		discoveryMode: settings.DiscoveryModeResolver,
+		argPolicy:     load.ArgsAreNamesOrCatalog,
+	}
+	solutionRunHelpConfig = solutionHelpConfig{
+		commandName:    "run solution",
+		discoveryMode:  settings.DiscoveryModeSolution,
+		argPolicy:      load.ArgsAreNames,
+		positionalRef:  true,
+		includeActions: true,
+	}
+	actionRunHelpConfig = solutionHelpConfig{
+		commandName:    "run action",
+		discoveryMode:  settings.DiscoveryModeAction,
+		argPolicy:      load.ArgsAreNames,
+		includeActions: true,
+	}
+)
+
 // setResolverHelpFunc installs a custom help function that appends dynamic
 // resolver input documentation when a solution file is available.
 // For example, `scafctl run resolver -f solution.yaml --help` will show the
 // standard command help plus the solution's resolver parameter table.
 func setResolverHelpFunc(cmd *cobra.Command, cliParams *settings.Run, ioStreams *terminal.IOStreams) {
+	setSolutionHelpFunc(cmd, cliParams, ioStreams, resolverHelpConfig)
+}
+
+// setSolutionHelpFunc installs a custom help function that appends dynamic
+// solution parameter (and optionally action) documentation when a solution
+// source is provided or auto-discovered for cmd's discovery mode.
+func setSolutionHelpFunc(cmd *cobra.Command, cliParams *settings.Run, ioStreams *terminal.IOStreams, cfg solutionHelpConfig) {
 	defaultHelp := cmd.HelpFunc()
 	cmd.SetHelpFunc(func(c *cobra.Command, args []string) {
 		// Cobra skips PersistentPreRun on --help; seed cliParams, config, and
@@ -1582,17 +1619,55 @@ func setResolverHelpFunc(cmd *cobra.Command, cliParams *settings.Run, ioStreams 
 		defaultHelp(c, args)
 
 		// Load the solution (best effort -- don't fail help on errors)
-		sol := loadHelpSolution(ctx, c, ioStreams, args)
+		sol := loadHelpSolutionWithConfig(ctx, c, ioStreams, args, cfg)
 		if sol == nil {
 			return
 		}
 
-		helpText := resolverdetail.FormatResolverInputHelp(sol)
-		if helpText != "" {
+		if helpText := resolverdetail.FormatResolverInputHelp(sol); helpText != "" {
 			fmt.Fprintln(c.OutOrStdout())
 			fmt.Fprint(c.OutOrStdout(), helpText)
 		}
+		if cfg.includeActions {
+			if actionText := formatSolutionActionHelp(sol); actionText != "" {
+				fmt.Fprintln(c.OutOrStdout())
+				fmt.Fprint(c.OutOrStdout(), actionText)
+			}
+		}
 	})
+}
+
+func formatSolutionActionHelp(sol *solution.Solution) string {
+	if sol == nil || !sol.Spec.HasWorkflow() || sol.Spec.Workflow == nil || len(sol.Spec.Workflow.Actions) == 0 {
+		return ""
+	}
+	names := slices.Sorted(maps.Keys(sol.Spec.Workflow.Actions))
+	actions := make([]inspect.ActionUsage, 0, len(names))
+	for _, name := range names {
+		act := sol.Spec.Workflow.Actions[name]
+		if act == nil || act.Internal {
+			continue
+		}
+		actions = append(actions, inspect.ActionUsage{
+			Name:        name,
+			Alias:       act.Alias,
+			Description: act.Description,
+			Default:     !act.Explicit && act.When == nil,
+		})
+	}
+	if len(actions) == 0 {
+		return ""
+	}
+	solutionName := sol.Metadata.Name
+	if solutionName == "" {
+		solutionName = "unknown"
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Solution Actions (%s):\n", solutionName)
+	for _, line := range inspect.FormatAvailableActions(actions) {
+		sb.WriteString(line + "\n")
+	}
+	return sb.String()
 }
 
 // helpDiscoveryContext seeds settings, loaded configuration, and the catalog
@@ -1752,14 +1827,20 @@ func extractSolutionPathWithArgs(c *cobra.Command, helpArgs []string) string {
 }
 
 func extractHelpSourceWithArgs(c *cobra.Command, helpArgs []string) helpSourceSpec {
+	return extractHelpSourceWithConfig(c, helpArgs, resolverHelpConfig)
+}
+
+func extractHelpSourceWithConfig(c *cobra.Command, helpArgs []string, cfg solutionHelpConfig) helpSourceSpec {
 	var fileVal, solVal, catalogVal, versionVal string
 	var preRelease, noCache bool
 
 	if f := c.Flags().Lookup("file"); f != nil && f.Value.String() != "" {
 		fileVal = f.Value.String()
 	}
-	if s := c.Flags().Lookup("solution"); s != nil && s.Value.String() != "" {
-		solVal = s.Value.String()
+	if !cfg.positionalRef {
+		if s := c.Flags().Lookup("solution"); s != nil && s.Value.String() != "" {
+			solVal = s.Value.String()
+		}
 	}
 	if cat := c.Flags().Lookup("catalog"); cat != nil && cat.Value.String() != "" {
 		catalogVal = cat.Value.String()
@@ -1797,15 +1878,15 @@ func extractHelpSourceWithArgs(c *cobra.Command, helpArgs []string) helpSourceSp
 			if fileVal == "" {
 				fileVal = strings.TrimPrefix(arg, "--file=")
 			}
-		case (arg == "-s" || arg == "--solution") && i+1 < len(rawArgs):
+		case !cfg.positionalRef && (arg == "-s" || arg == "--solution") && i+1 < len(rawArgs):
 			if solVal == "" {
 				solVal = rawArgs[i+1]
 			}
-		case strings.HasPrefix(arg, "-s="):
+		case !cfg.positionalRef && strings.HasPrefix(arg, "-s="):
 			if solVal == "" {
 				solVal = strings.TrimPrefix(arg, "-s=")
 			}
-		case strings.HasPrefix(arg, "--solution="):
+		case !cfg.positionalRef && strings.HasPrefix(arg, "--solution="):
 			if solVal == "" {
 				solVal = strings.TrimPrefix(arg, "--solution=")
 			}
@@ -1840,9 +1921,13 @@ func extractHelpSourceWithArgs(c *cobra.Command, helpArgs []string) helpSourceSp
 		source.WithCatalog(catalogVal),
 		source.WithVersion(versionVal),
 	}
+	cmdName := cfg.commandName
+	if cmdName == "" {
+		cmdName = "run resolver"
+	}
 
 	if solVal != "" {
-		if _, err := source.ValidateSolutionFlag(solVal, fileVal, "run resolver"); err != nil {
+		if _, err := source.ValidateSolutionFlag(solVal, fileVal, cmdName); err != nil {
 			return helpSourceSpec{invalid: true}
 		}
 		cls, err := source.Classify(solVal, srcOpts...)
@@ -1859,8 +1944,14 @@ func extractHelpSourceWithArgs(c *cobra.Command, helpArgs []string) helpSourceSp
 		}
 	}
 	if fileVal != "" {
-		if _, err := source.ValidateFileFlagSolution(fileVal, "run resolver"); err != nil {
-			return helpSourceSpec{invalid: true}
+		if cfg.positionalRef {
+			if _, err := source.ValidateFileFlagPositional(fileVal, cmdName); err != nil {
+				return helpSourceSpec{invalid: true}
+			}
+		} else {
+			if _, err := source.ValidateFileFlagSolution(fileVal, cmdName); err != nil {
+				return helpSourceSpec{invalid: true}
+			}
 		}
 		cls, err := source.Classify(fileVal, srcOpts...)
 		if err != nil {
@@ -1883,11 +1974,19 @@ func extractHelpSourceWithArgs(c *cobra.Command, helpArgs []string) helpSourceSp
 	}
 }
 
-func loadHelpSolution(ctx context.Context, c *cobra.Command, ioStreams *terminal.IOStreams, helpArgs []string) *solution.Solution {
-	spec := extractHelpSourceWithArgs(c, helpArgs)
+const helpSolutionLoadTimeout = 3 * time.Second
+
+func loadHelpSolutionWithConfig(ctx context.Context, c *cobra.Command, ioStreams *terminal.IOStreams, helpArgs []string, cfg solutionHelpConfig) *solution.Solution {
+	if ctx.Err() != nil {
+		return nil
+	}
+	spec := extractHelpSourceWithConfig(c, helpArgs, cfg)
 	if spec.invalid {
 		return nil
 	}
+	helpCtx, cancel := context.WithTimeout(ctx, helpSolutionLoadTimeout)
+	defer cancel()
+	ctx = helpCtx
 	if spec.preRelease {
 		ctx = catalog.WithIncludePreRelease(ctx)
 	}
@@ -1896,18 +1995,22 @@ func loadHelpSolution(ctx context.Context, c *cobra.Command, ioStreams *terminal
 	if len(rawArgs) == 0 {
 		rawArgs = os.Args
 	}
-	mode := settings.DiscoveryModeResolver
-	if hasActionFlag(c, rawArgs) {
+	mode := cfg.discoveryMode
+	if mode == settings.DiscoveryModeResolver && hasActionFlag(c, rawArgs) {
 		mode = settings.DiscoveryModeAction
 	}
 
 	var stdinReader io.Reader
 	if spec.hasSource && spec.source.Kind == source.KindStdin {
+		rawIn := c.InOrStdin()
 		if ioStreams != nil && ioStreams.In != nil {
-			stdinReader = ioStreams.In
-		} else {
-			stdinReader = c.InOrStdin()
+			rawIn = ioStreams.In
 		}
+		data, ok := readHelpStdinBounded(ctx, rawIn)
+		if !ok {
+			return nil
+		}
+		stdinReader = bytes.NewReader(data)
 	}
 
 	lgr := logger.FromContext(ctx)
@@ -1921,10 +2024,35 @@ func loadHelpSolution(ctx context.Context, c *cobra.Command, ioStreams *terminal
 	}
 
 	positionalNames, _ := splitNamesAndParams(c.Flags().Args())
-	sel, err := router.Select(ctx, "", positionalNames, load.ArgsAreNamesOrCatalog,
-		source.WithCatalog(spec.catalog),
-		source.WithVersion(spec.version),
+	var (
+		sel load.Selection
+		err error
 	)
+	if cfg.positionalRef {
+		if len(positionalNames) >= 2 {
+			return nil
+		}
+		explicitRef := ""
+		if len(positionalNames) == 1 {
+			cmdName := cfg.commandName
+			if cmdName == "" {
+				cmdName = "run solution"
+			}
+			if _, valErr := source.ValidatePositionalRef(positionalNames[0], "", cmdName); valErr != nil {
+				return nil
+			}
+			explicitRef = positionalNames[0]
+		}
+		sel, err = router.Select(ctx, explicitRef, nil, load.ArgsAreNames,
+			source.WithCatalog(spec.catalog),
+			source.WithVersion(spec.version),
+		)
+	} else {
+		sel, err = router.Select(ctx, "", positionalNames, cfg.argPolicy,
+			source.WithCatalog(spec.catalog),
+			source.WithVersion(spec.version),
+		)
+	}
 	if err != nil {
 		return nil
 	}
@@ -1935,9 +2063,96 @@ func loadHelpSolution(ctx context.Context, c *cobra.Command, ioStreams *terminal
 	return ms.Solution
 }
 
+// readHelpStdinBounded reads help-time stdin input without blocking past ctx's
+// deadline or on interactive terminals and blocking OS streams. It reads
+// regular files (e.g., redirected `< solution.yaml`), cancellable
+// *io.PipeReader streams, and concrete in-memory readers (including those
+// wrapped with io.NopCloser). Terminals, non-regular *os.File streams
+// (pipes/FIFOs/sockets), and arbitrary wrappers such as bufio.Reader around an
+// open pipe are skipped so best-effort --help never hangs waiting for an open
+// producer.
+func readHelpStdinBounded(ctx context.Context, r io.Reader) ([]byte, bool) {
+	if r == nil || ctx.Err() != nil {
+		return nil, false
+	}
+	r = unwrapNopCloser(r)
+	if r == nil {
+		return nil, false
+	}
+	if f, ok := r.(*os.File); ok {
+		if kvx.IsTerminal(f) {
+			return nil, false
+		}
+		fi, err := f.Stat()
+		if err != nil || !fi.Mode().IsRegular() {
+			return nil, false
+		}
+		data, readErr := io.ReadAll(f)
+		return data, readErr == nil
+	}
+	if pr, ok := r.(*io.PipeReader); ok {
+		done := make(chan struct{})
+		watcherDone := make(chan struct{})
+		go func() {
+			defer close(watcherDone)
+			select {
+			case <-ctx.Done():
+				_ = pr.CloseWithError(ctx.Err())
+			case <-done:
+			}
+		}()
+		data, err := io.ReadAll(pr)
+		close(done)
+		<-watcherDone
+		if err != nil {
+			return nil, false
+		}
+		return data, true
+	}
+	// Accept only concrete non-blocking in-memory readers. Unknown wrappers
+	// (including arbitrary io.WriterTo types such as *bufio.Reader) are skipped
+	// because they may wrap a blocking pipe that ignores context cancellation.
+	switch r.(type) {
+	case *bytes.Buffer, *bytes.Reader, *strings.Reader:
+		data, err := io.ReadAll(r)
+		return data, err == nil
+	default:
+		return nil, false
+	}
+}
+
+// unwrapNopCloser strips stdlib io.NopCloser wrappers (which embed an exported
+// Reader field) so readHelpStdinBounded can inspect the concrete underlying
+// reader type rather than treating all io.WriterTo wrappers as non-blocking.
+func unwrapNopCloser(r io.Reader) io.Reader {
+	for r != nil {
+		rv := reflect.ValueOf(r)
+		if rv.Kind() != reflect.Struct {
+			return r
+		}
+		rt := rv.Type()
+		if rt.PkgPath() != "io" || rt.NumField() != 1 || rt.Field(0).Name != "Reader" {
+			return r
+		}
+		f := rv.Field(0)
+		if !f.CanInterface() {
+			return r
+		}
+		inner, ok := f.Interface().(io.Reader)
+		if !ok {
+			return nil
+		}
+		r = inner
+	}
+	return r
+}
+
 // hasActionFlag reports whether --action was provided on c or in rawArgs.
 func hasActionFlag(c *cobra.Command, rawArgs []string) bool {
 	if actions, err := c.Flags().GetStringArray("action"); err == nil && len(actions) > 0 {
+		return true
+	}
+	if actions, err := c.Flags().GetStringSlice("action"); err == nil && len(actions) > 0 {
 		return true
 	}
 	return hasActionFlagInArgs(rawArgs)

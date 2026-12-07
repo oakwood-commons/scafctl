@@ -129,7 +129,7 @@ func (o *CmdOptionsVersion) ListSolutions(ctx context.Context) error {
 			return outputOpts.Write([]catalogItem{})
 		}
 		if !quiet && w != nil {
-			w.PlainStderrf("No solutions found in catalog. Try '%s get solution .' to inspect a solution in the current directory.", bin)
+			w.EmptyState("No solutions found in catalog.", fmt.Sprintf("Try '%s get solution .' to inspect a solution in the current directory.", bin))
 		}
 		return nil
 	}

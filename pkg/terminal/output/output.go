@@ -47,36 +47,40 @@ type WriteMessageOptions struct {
 	ExitFunc    func(code int)
 }
 
-// SuccessMessage returns a success message string, optionally prefixed with a success icon.
-// If noColor is true, the message is returned without any styling or icon.
-// Otherwise, the message is prefixed with a styled success icon.
+func formatNoColor(prefix, msg string) string {
+	if msg == "" {
+		return prefix
+	}
+	return prefix + " " + msg
+}
+
+// SuccessMessage returns a success message string prefixed with a status glyph
+// (or an ASCII "[ok]" prefix when noColor is true).
 func SuccessMessage(msg string, noColor bool) string {
 	if noColor {
-		return msg
+		return formatNoColor("[ok]", msg)
 	}
-	return styles.SuccessStyle.Render("✅") + msg
+	return styles.SuccessStyle.Render("✓") + msg
 }
 
-// WarningMessage returns a warning message string, optionally prefixed with a warning icon and styled.
-// If noColor is true, the message is returned without styling or icon.
-// Otherwise, the message is prefixed with a styled warning icon.
+// WarningMessage returns a warning message string prefixed with a status glyph
+// (or an ASCII "[warn]" prefix when noColor is true).
 func WarningMessage(msg string, noColor bool) string {
 	if noColor {
-		return msg
+		return formatNoColor("[warn]", msg)
 	}
-	return styles.WarningStyle.Render("⚠️") + msg
+	return styles.WarningStyle.Render("!") + msg
 }
 
-// ErrorMessage returns an error message string, optionally prefixed with a styled error icon.
-// If noColor is true, the message is returned without styling or icon.
-// Otherwise, the message is prefixed with a styled "❌" icon and the text is rendered in red.
+// ErrorMessage returns an error message string prefixed with a styled "✗" glyph
+// (or an ASCII "[fail]" prefix when noColor is true).
 // Multi-line messages are styled per-line to avoid double-spacing on Windows
 // (lipgloss inserts \r\n for each embedded newline on Windows terminals).
 func ErrorMessage(msg string, noColor bool) string {
 	if noColor {
-		return msg
+		return formatNoColor("[fail]", msg)
 	}
-	icon := styles.ErrorStyle.Render("❌")
+	icon := styles.ErrorStyle.Render("✗")
 	lines := strings.Split(msg, "\n")
 	for i, line := range lines {
 		lines[i] = styles.ErrorTextStyle.Render(line)
@@ -84,14 +88,13 @@ func ErrorMessage(msg string, noColor bool) string {
 	return icon + strings.Join(lines, "\n")
 }
 
-// InfoMessage formats an informational message for terminal output.
-// If noColor is true, the message is returned without styling.
-// Otherwise, it prepends an informational icon and applies styling.
+// InfoMessage formats an informational message for terminal output prefixed
+// with a status glyph (or an ASCII "[info]" prefix when noColor is true).
 func InfoMessage(msg string, noColor bool) string {
 	if noColor {
-		return msg
+		return formatNoColor("[info]", msg)
 	}
-	return styles.InfoStyle.Render("💡") + msg
+	return styles.InfoStyle.Render("i") + msg
 }
 
 // SectionHeaderMessage formats a section header for terminal output.
@@ -104,14 +107,13 @@ func SectionHeaderMessage(msg string, noColor bool) string {
 	return styles.SectionHeaderStyle.Render(msg)
 }
 
-// DebugMessage formats a debug message for terminal output.
-// If noColor is true, the message is returned without styling.
-// Otherwise, it prepends a debug icon and applies magenta bold styling.
+// DebugMessage formats a debug message for terminal output prefixed with a
+// status glyph (or an ASCII "[debug]" prefix when noColor is true).
 func DebugMessage(msg string, noColor bool) string {
 	if noColor {
-		return msg
+		return formatNoColor("[debug]", msg)
 	}
-	return styles.DebugStyle.Render("🐛") + msg
+	return styles.DebugStyle.Render("*") + msg
 }
 
 // VerboseMessage formats a verbose/trace message for terminal output.
@@ -127,13 +129,13 @@ func VerboseMessage(msg string, noColor bool) string {
 // SublineMessage formats a secondary detail or remediation line indented to
 // align beneath the text column of an icon-prefixed headline (SuccessMessage,
 // InfoMessage, WarningMessage, ErrorMessage). When noColor is true, a 2-space
-// indent is used; otherwise a 4-space indent aligns under the text column
-// following the 1-space left pad + 2-cell icon + 1-space right pad.
+// indent is used; otherwise a 3-space indent aligns under the text column
+// following the 1-space left pad + 1-cell glyph + 1-space right pad.
 func SublineMessage(msg string, noColor bool) string {
 	if noColor {
 		return "  " + msg
 	}
-	return "    " + msg
+	return "   " + msg
 }
 
 // StepMessage formats an in-progress execution step for stderr output.

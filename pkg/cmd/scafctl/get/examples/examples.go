@@ -128,19 +128,21 @@ func (o *Options) runList(ctx context.Context) error {
 		// document on stdout -- never human text. Emit [] (a non-nil empty
 		// slice so JSON/YAML render "[]", not "null") and put any guidance on
 		// stderr only.
-		if structured {
+		if structured || outputOpts.Format == kvx.OutputFormatTest {
 			if writeErr := outputOpts.Write([]exampleslib.Example{}); writeErr != nil {
 				return writeErr
 			}
+			return nil
 		}
 		if !structured && !quiet {
 			if o.Category != "" {
-				w.WarnStderrf("No examples found in category %q.", o.Category)
+				var hint string
 				if cats, catErr := exampleslib.Categories(); catErr == nil && len(cats) > 0 {
-					w.PlainStderrf("Available categories: %s", strings.Join(cats, ", "))
+					hint = fmt.Sprintf("Available categories: %s.", strings.Join(cats, ", "))
 				}
+				w.EmptyState(fmt.Sprintf("No examples found in category %q.", o.Category), hint)
 			} else {
-				w.WarnStderrf("No examples available.")
+				w.EmptyState("No examples available.", "")
 			}
 		}
 		return nil
