@@ -4,8 +4,6 @@
 package options
 
 import (
-	"fmt"
-
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -31,12 +29,10 @@ func CommandOptions(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ st
 			ctx = writer.WithWriter(ctx, w)
 			cmd.SetContext(ctx)
 
-			root := cmd.Root()
-			if root == nil {
-				return fmt.Errorf("unable to determine root command")
+			flags := cmd.InheritedFlags()
+			if !cmd.HasParent() {
+				flags = cmd.PersistentFlags()
 			}
-
-			flags := root.PersistentFlags()
 			w.Plainf("The following options can be passed to any command:\n\n")
 			w.Plainf("%s", flags.FlagUsages())
 			return nil

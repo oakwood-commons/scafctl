@@ -60,7 +60,7 @@ func CommandRefs(_ *settings.Run, ioStreams *terminal.IOStreams, binaryName stri
 			$ %[1]s eval refs --template-file template.tmpl
 			
 			# Extract references with custom delimiters
-			$ %[1]s eval refs --template-file template.tmpl --left-delim '<%' --right-delim '%%>'
+			$ %[1]s eval refs --template-file template.tmpl --left-delim '<%%' --right-delim '%%>'
 			
 			# Extract references from inline template
 			$ %[1]s eval refs --template '{{ ._.config.host }}:{{ ._.port }}'

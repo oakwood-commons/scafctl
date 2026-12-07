@@ -5,7 +5,7 @@ weight: 12
 
 # CLI Implementation Guide
 
-This document describes how to implement CLI commands in scafctl. It provides patterns, code examples, and best practices based on the existing codebase.
+This document describes how to implement CLI commands in scafctl. It provides patterns, code examples, and best practices based on the existing codebase. For the concise authoring checklist and conventions, see `.github/skills/cli-authoring/SKILL.md`; for the full command grammar specification, see [`docs/design/cli-command-grammar.md`](cli-command-grammar.md).
 
 ---
 
@@ -22,152 +22,129 @@ This document describes how to implement CLI commands in scafctl. It provides pa
 9. [Testing Commands](#testing-commands)
 10. [Common Patterns](#common-patterns)
 11. [Checklist](#checklist)
+12. [Global Flags](#global-flags)
 
 ---
 
 ## Architecture Overview
 
-The scafctl CLI follows a kubectl-style command structure:
+The scafctl CLI follows a `<verb> <noun> [target] [flags]` command grammar (see [`docs/design/cli-command-grammar.md`](cli-command-grammar.md)):
 
 ```text
-scafctl <verb> <kind> <name[@version]> [flags]
+scafctl <verb> <kind> [name[@version]] [flags]
 ```
 
-The CLI is built using [Cobra](https://github.com/spf13/cobra) and organized into a hierarchical command tree:
+The CLI is built using [Cobra](https://github.com/spf13/cobra) and organized into six command groups plus additional utility commands:
 
-```
+~~~text
 root (scafctl)
-├── version
-├── get
-│   ├── solution / solutions      # Get or list solutions
-│   ├── provider / providers      # Get or list providers
-│   └── catalog / catalogs        # Get or list catalogs
-├── run
-│   └── solution                  # Execute resolvers + actions
-├── render
-│   └── solution                  # Dry-run with options:
-│                                 #   --graph: Show dependency graph
-│                                 #   --snapshot: Save execution snapshot
-├── package
-│   ├── solution                  # Package solution into local catalog
-│   └── plugin                    # Package plugin into local catalog
-├── push
-│   ├── solution                  # Push solution to remote catalog
-│   └── plugin                    # Push plugin to remote catalog
-├── pull
-│   ├── solution                  # Pull solution from remote catalog
-│   └── plugin                    # Pull plugin from remote catalog
-├── inspect
-│   ├── solution                  # Inspect solution metadata
-│   └── plugin                    # Inspect plugin metadata/providers
-├── tag
-│   ├── solution                  # Tag solution version
-│   └── plugin                    # Tag plugin version
-├── save
-│   ├── solution                  # Export solution to tar
-│   └── plugin                    # Export plugin to tar
-├── load                          # Import artifact from tar
-├── explain
-│   ├── solution                  # Explain solution metadata
-│   └── provider                  # Explain provider schema
-├── snapshot
-│   ├── show                      # Display saved snapshot
-│   └── diff                      # Compare two snapshots
-├── delete
-│   └── solution                  # Delete solution from catalog
-├── plugins
-│   ├── install                   # Pre-fetch plugin binaries from catalogs
-│   └── list                      # List cached plugin binaries
-└── config
-    ├── view                      # View current config
-    ├── get                       # Get a config value
-    ├── set                       # Set a config value
-    ├── unset                     # Remove a config value
-    ├── add-catalog               # Add a catalog
-    ├── remove-catalog            # Remove a catalog
-    └── use-catalog               # Set default catalog
-```
+|-- Core Commands:
+|   |-- new solution                          # Scaffold a new solution
+|   |-- refactor rename {action|call|function|resolver}
+|   |-- render [solution]                     # Dry-run render, graph, or snapshot
+|   |-- run {solution|action|resolver|provider}
+|   |-- test [functional|init|list]           # Run or scaffold functional tests
+|   `-- validate [solution|resolver|schema|rules]  # (hidden deprecated shim: lint)
+|-- Inspection Commands:
+|   |-- diff {solution|bundle|snapshot}       # Compare solutions, bundles, or snapshots
+|   |-- eval {cel|template|validate|refs}     # Evaluate or validate expressions
+|   |-- explain <kind>                        # Explain solution/spec kinds or concepts
+|   |-- explore [command...]                  # Browse CLI command hierarchy
+|   `-- get {solution|provider|auth-handler|command|example|openapi|schema|snapshot|cel function|template function}
+|-- Packaging & Distribution Commands:
+|   |-- catalog {attach|delete|index|inspect|list|load|login|logout|prune|pull|push|remote|save|search|tags}
+|   |-- extract bundle                        # Extract bundle contents
+|   |-- lock update                           # Update lockfile dependencies (hidden shim: vendor)
+|   `-- package {solution|plugin}             # Package artifacts ('build' alias retained)
+|-- Configuration & Security Commands:
+|   |-- auth {alias|diagnose|login|logout|migrate|oauth2|profile|status|switch|token}
+|   |-- cache {clear|info}                    # Manage local caches
+|   |-- config {get|init|paths|reset|schema|set|unset|validate|view}
+|   |-- credential-helper {erase|get|install|list|store|uninstall}  # Root-only protocol
+|   |-- git-credential {erase|get|install|store|uninstall}            # Root-only protocol
+|   |-- kube {list|login|logout|status}       # Manage Kubernetes contexts/auth
+|   |-- secrets {delete|exists|export|get|import|list|rotate|set}
+|   `-- state {clear|delete|fingerprints|get|list|set|show}
+|-- Plugin Commands:
+|   |-- mcp {init|list|serve}                 # Manage and run MCP server
+|   `-- plugins {install|list|prune|remove|search|update}
+|-- Server Commands:
+|   |-- lsp [document-selectors]              # Start language server
+|   `-- serve                                 # Start HTTP API server
+`-- Additional Commands:
+    |-- completion {bash|fish|powershell|zsh} # Shell completion scripts
+    |-- doctor                                # Environment diagnostics ('diagnose' alias)
+    |-- options                               # List global flags
+    |-- update                                # Self-update binary ('upgrade' alias)
+    `-- version                               # Print version information
+~~~
 
-> **Note**: Singular and plural forms are supported for listing (e.g., `get solution` and `get solutions` both list all solutions when no name is provided).
+> **Note**: Singular and plural forms are supported for listing where applicable (e.g., `get solution` and `get solutions`, `get provider` and `get providers`).
 
 ---
 
 ## Package Structure
 
-Commands live under `pkg/cmd/scafctl/`:
+Shared CLI helpers live under `pkg/cmd/cmdutil/` and `pkg/cmd/flags/`, and commands live under `pkg/cmd/scafctl/`:
 
-```
-pkg/cmd/scafctl/
-├── root.go              # Root command and global flags
-├── root_test.go
-├── flags/               # Shared flag helpers
-│   ├── output.go        # kvx output flags
-│   └── output_test.go
-├── get/                 # 'get' verb
-│   ├── get.go           # Parent command
-│   ├── solution/        # 'get solution' subcommand
-│   │   ├── solution.go
-│   │   └── solution_test.go
-│   ├── provider/        # 'get provider' subcommand
-│   ├── catalog/         # 'get catalog' subcommand
-│   └── snapshot/        # 'get snapshot' display saved snapshot
-├── run/                 # 'run' verb
-│   ├── run.go           # Parent command
-│   ├── solution.go      # 'run solution' (resolvers + actions)
-│   ├── solution_test.go
-│   ├── common.go        # Shared helpers
-│   ├── params.go        # Parameter parsing
-│   └── progress.go      # Progress reporting
-├── render/              # 'render' verb
-│   ├── render.go
-│   ├── solution.go      # 'render solution' (dry-run, --action-graph, --snapshot)
-│   └── graph.go         # Graph rendering logic
-├── packagecmd/          # 'package' verb ('build' alias, analogous to docker build)
-│   ├── package.go
-│   ├── solution.go      # 'package solution' to local catalog
-│   └── plugin.go        # 'package plugin' to local catalog
-├── push/                # 'push' verb (analogous to docker push)
-│   ├── push.go
-│   ├── solution.go      # 'push solution' to remote catalog
-│   └── plugin.go        # 'push plugin' to remote catalog
-├── pull/                # 'pull' verb (analogous to docker pull)
-│   ├── pull.go
-│   ├── solution.go      # 'pull solution' from remote catalog
-│   └── plugin.go        # 'pull plugin' from remote catalog
-├── save/                # 'save' verb (analogous to docker save)
-│   ├── save.go
-│   ├── solution.go      # 'save solution' export to tar
-│   └── plugin.go        # 'save plugin' export to tar
-├── load/                # 'load' verb (analogous to docker load)
-│   └── load.go          # 'load' import from tar
-├── explain/             # 'explain' verb
-│   ├── explain.go
-│   ├── solution.go      # 'explain solution' metadata
-│   └── provider.go      # 'explain provider' schema
-├── extract/             # 'extract' verb (polymorphic extraction)
-│   ├── extract.go
-│   └── bundle.go        # 'extract bundle' extract bundle contents
-├── diff/                # 'diff' verb (polymorphic comparison)
-│   ├── diff.go
-│   ├── solution.go      # 'diff solution' compare solution files
-│   ├── bundle.go        # 'diff bundle' compare two bundles
-│   └── snapshot.go      # 'diff snapshot' compare snapshots
-├── delete/              # 'delete' verb
-│   ├── delete.go
-│   └── solution.go      # 'delete solution' from catalog
-├── config/              # 'config' verb
-│   ├── config.go
-│   ├── view.go
-│   ├── get.go
-│   ├── set.go
-│   ├── unset.go
-│   ├── add_catalog.go
-│   ├── remove_catalog.go
-│   └── use_catalog.go
-└── version/
-    ├── version.go
-    └── version_test.go
-```
+~~~text
+pkg/cmd/
+|-- cmdutil/                         # Shared Cobra, kvx, and solution-target helpers
+|   |-- cmdutil.go                   # MakeHelpOnlyGroup
+|   |-- kvx.go                       # ReplaceBinaryName, kvx rendering helpers
+|   |-- solution_target.go           # Solution target resolution helpers
+|   `-- verifyrender.go              # Render verification helpers
+|-- flags/                           # Shared flag helpers
+|   |-- args.go                      # Positional argument helpers
+|   |-- catalog.go                   # Catalog flag helpers
+|   `-- output.go                    # KvxOutputFlags and AddKvxOutput* helpers
+`-- scafctl/
+    |-- root.go                      # Root(opts *RootOptions) and global flags
+    |-- execute.go                   # Top-level Execute entrypoint
+    |-- defaults.go                  # Default RootOptions values
+    |-- root_test.go                 # Root command unit tests
+    |-- root_contract_test.go        # Reserved shorthands, output standardization, group contracts
+    |-- root_shorthand_test.go       # No shorthand collisions, -D vs -d contract
+    |-- root_binaryname_test.go      # BinaryName embedder propagation tests
+    |-- root_embed_test.go           # Embedder RootOptions integration tests
+    |-- root_authpage_test.go
+    |-- root_coverage_test.go
+    |-- root_secret_scope_test.go
+    |-- root_update_test.go
+    |-- embedder_credentials_test.go
+    |-- aliassave/                   # Shared save/alias helpers
+    |-- auth/                        # 'auth' command group
+    |-- cache/                       # 'cache' command group
+    |-- catalog/                     # 'catalog' command group
+    |-- config/                      # 'config' command group
+    |-- credentialhelper/            # 'credential-helper' command group
+    |-- diff/                        # 'diff' command group
+    |-- doctor/                      # 'doctor' command
+    |-- eval/                        # 'eval' command group
+    |-- explain/                     # 'explain' command
+    |-- extract/                     # 'extract' command group
+    |-- get/                         # 'get' command group
+    |-- gitcredential/               # 'git-credential' command group
+    |-- kube/                        # 'kube' command group
+    |-- lint/                        # Hidden deprecated 'lint' shim (forwards to validate)
+    |-- lsp/                         # 'lsp' command
+    |-- mcp/                         # 'mcp' command group
+    |-- new/                         # 'new' command group
+    |-- options/                     # 'options' command
+    |-- packagecmd/                  # 'package' command group ('build' alias)
+    |-- plugins/                     # 'plugins' command group
+    |-- refactor/                    # 'refactor' command group
+    |-- render/                      # 'render' command group
+    |-- run/                         # 'run' command group
+    |-- secrets/                     # 'secrets' command group
+    |-- serve/                       # 'serve' command
+    |-- state/                       # 'state' command group
+    |-- test/                        # 'test' command group
+    |-- update/                      # 'update' command
+    |-- validate/                    # 'validate' command group
+    |-- vendor/                      # 'lock' command group (+ hidden 'vendor' shim)
+    `-- version/                     # 'version' command
+~~~
 
 ### Naming Conventions
 
@@ -187,13 +164,14 @@ pkg/cmd/scafctl/
 
 For a new verb `foo`:
 
-```go
+~~~go
 // pkg/cmd/scafctl/foo/foo.go
 package foo
 
 import (
     "fmt"
 
+    "github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
     "github.com/oakwood-commons/scafctl/pkg/settings"
     "github.com/oakwood-commons/scafctl/pkg/terminal"
     "github.com/spf13/cobra"
@@ -201,33 +179,37 @@ import (
 
 // CommandFoo creates the 'foo' command.
 func CommandFoo(cliParams *settings.Run, ioStreams *terminal.IOStreams, path string) *cobra.Command {
-    cCmd := &cobra.Command{
+    binName := settings.CliBinaryName
+    if cliParams != nil && cliParams.BinaryName != "" {
+        binName = cliParams.BinaryName
+    }
+
+    cCmd := cmdutil.MakeHelpOnlyGroup(&cobra.Command{
         Use:     "foo",
         Aliases: []string{"f"},
-        Short:   fmt.Sprintf("Does foo things with %s", settings.CliBinaryName),
+        Short:   fmt.Sprintf("Does foo things with %s", binName),
         Long: `Longer description of what foo does.
 
 SUBCOMMANDS:
   bar    Do bar things`,
         SilenceUsage: true,
-    }
+    })
 
     // Add subcommands
     cCmd.AddCommand(CommandBar(cliParams, ioStreams, fmt.Sprintf("%s/%s", path, cCmd.Use)))
 
     return cCmd
 }
-```
+~~~
 
 ### Step 2: Create the Subcommand
 
-```go
+~~~go
 // pkg/cmd/scafctl/foo/bar.go
 package foo
 
 import (
     "context"
-    "fmt"
 
     "github.com/oakwood-commons/scafctl/pkg/cmd/flags"
     "github.com/oakwood-commons/scafctl/pkg/logger"
@@ -243,11 +225,12 @@ import (
 type BarOptions struct {
     IOStreams  *terminal.IOStreams
     CliParams  *settings.Run
-    
+    BinaryName string
+
     // Command-specific flags
-    File       string
-    Verbose    bool
-    
+    File    string
+    Verbose bool
+
     // kvx output flags (for data-returning commands)
     flags.KvxOutputFlags
 }
@@ -255,21 +238,29 @@ type BarOptions struct {
 // CommandBar creates the 'foo bar' subcommand.
 func CommandBar(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
     options := &BarOptions{}
+    binName := settings.CliBinaryName
+    if cliParams != nil && cliParams.BinaryName != "" {
+        binName = cliParams.BinaryName
+    }
 
+    // Keep construction-time help examples free of hardcoded command prefixes so
+    // they stay accurate both for renamed roots and mounted subtrees (where
+    // CommandPrefix is resolved after parent.AddCommand). In RunE hints, use
+    // settings.InvocationPrefixFromContext(ctx) or cCmd.CommandPath().
     cCmd := &cobra.Command{
         Use:     "bar",
         Aliases: []string{"b"},
         Short:   "Do bar things",
         Long: `Detailed description of the bar command.
 
-Examples:
+Examples (relative to Usage above):
   # Basic usage
-  scafctl foo bar -f config.yaml
+  -f config.yaml
 
   # With verbose output
-  scafctl foo bar -f config.yaml --verbose`,
+  -f config.yaml --verbose`,
         RunE: func(cCmd *cobra.Command, args []string) error {
-            ctx := settings.IntoContext(context.Background(), cliParams)
+            ctx := settings.IntoContext(cCmd.Context(), cliParams)
 
             // Get logger from parent context
             lgr := logger.FromContext(cCmd.Context())
@@ -287,16 +278,11 @@ Examples:
             // Attach streams and params
             options.IOStreams = ioStreams
             options.CliParams = cliParams
+            options.BinaryName = binName
 
             // Validate arguments if needed
             if err := output.ValidateCommands(args); err != nil {
-                w.Error(err.Error())
-                return err
-            }
-
-            // Validate output format
-            if err := flags.ValidateKvxOutputFormat(options.Output); err != nil {
-                w.Error(err.Error())
+                w.WriteError(err)
                 return err
             }
 
@@ -308,8 +294,8 @@ Examples:
     // Add flags
     cCmd.Flags().StringVarP(&options.File, "file", "f", "", "Path to config file")
     cCmd.Flags().BoolVar(&options.Verbose, "verbose", false, "Enable verbose output")
-    
-    // Add kvx output flags (-o, -i, -e)
+
+    // Add kvx output flags (-o, -i, -e, -w)
     flags.AddKvxOutputFlagsToStruct(cCmd, &options.KvxOutputFlags)
 
     return cCmd
@@ -336,12 +322,12 @@ func (o *BarOptions) writeOutput(ctx context.Context, data any) error {
         kvx.WithIOStreams(o.IOStreams),
         kvx.WithOutputContext(ctx),
         kvx.WithOutputNoColor(o.CliParams.NoColor),
-        kvx.WithOutputAppName("scafctl foo bar"),
+        kvx.WithOutputAppName(o.BinaryName+" foo bar"),
     )
 
     return kvxOpts.Write(data)
 }
-```
+~~~
 
 ### Step 3: Register with Root Command
 
@@ -353,12 +339,12 @@ import (
     "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/foo"
 )
 
-func Root() *cobra.Command {
+func Root(opts *RootOptions) (*cobra.Command, func()) {
     // ... existing setup
 
-    cCmd.AddCommand(foo.CommandFoo(cliParams, ioStreams, settings.CliBinaryName))
-    
-    return cCmd
+    addSubcommand(groupCore, foo.CommandFoo(cliParams, ioStreams, binaryName))
+
+    return cCmd, cleanup
 }
 ```
 
@@ -537,20 +523,23 @@ import "github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 
 type Options struct {
     // ... other fields
-    flags.KvxOutputFlags  // Embeds Output, Interactive, Expression
+    BinaryName string
+    flags.KvxOutputFlags // Embeds Output, Interactive, Expression, Where
 }
 
 func CommandFoo(...) *cobra.Command {
     options := &Options{}
-    
+
     cCmd := &cobra.Command{...}
-    
-    // Add -o/--output, -i/--interactive, -e/--expression flags
+
+    // Add -o/--output, -i/--interactive, -e/--expression, -w/--where flags
     flags.AddKvxOutputFlagsToStruct(cCmd, &options.KvxOutputFlags)
-    
+
     return cCmd
 }
 ```
+
+For scalar or single-object commands that only need `-o/--output` (without `-i`, `-e`, or `-w`), use `flags.AddKvxOutputFormatFlagToStruct` or `flags.AddKvxOutputFormatFlagToStructWithFormats`.
 
 ### Writing kvx Output
 
@@ -566,7 +555,7 @@ func (o *Options) writeOutput(ctx context.Context, data any) error {
         kvx.WithIOStreams(o.IOStreams),
         kvx.WithOutputContext(ctx),
         kvx.WithOutputNoColor(o.CliParams.NoColor),
-        kvx.WithOutputAppName("scafctl foo bar"),
+        kvx.WithOutputAppName(o.BinaryName+" foo bar"),
         kvx.WithOutputHelp("Results", []string{
             "Navigate: up/down arrows",
             "Search: /",
@@ -582,7 +571,8 @@ func (o *Options) writeOutput(ctx context.Context, data any) error {
 
 | Format | Flag | Description |
 |--------|------|-------------|
-| `table` | `-o table` | Interactive table view (default for terminals) |
+| `auto` | `-o auto` | Automatic format selection (default: table/card on terminals, plain text when piped) |
+| `table` | `-o table` | Table view |
 | `json` | `-o json` | JSON output for piping |
 | `yaml` | `-o yaml` | YAML output for piping |
 | `quiet` | `-o quiet` | No output, exit code only |
@@ -671,18 +661,22 @@ scafctl run solution -f config.yaml -e 'size(_.results)'
 
 ### Flag Naming Conventions
 
-Keep flag names and single-letter shorthands consistent across every command:
+Keep flag names and single-letter shorthands consistent across every command. Eight single-letter shorthands are globally reserved across the entire command tree (enforced by `pkg/cmd/scafctl/root_contract_test.go` and `pkg/cmd/scafctl/root_shorthand_test.go`):
 
 | Flag | Shorthand | Purpose |
 |------|-----------|---------|
-| `--output` | `-o` | Output **format** (`auto`, `table`, `json`, `yaml`, `quiet`) -- reserved globally; never a file path |
-| `--output-file` | *(none)* | Destination file path when writing command output to disk |
 | `--file` | `-f` | Input file path (solution file, data context file, secret file, or state file) -- reserved globally |
-| `--yes` | `-y` | Skip interactive confirmation prompts (`--quiet` never auto-confirms) |
+| `--output` | `-o` | Output **format** (`auto`, `table`, `json`, `yaml`, `quiet`, etc.) -- reserved globally; never a file path |
+| `--interactive` | `-i` | Launch interactive kvx TUI mode -- reserved globally |
+| `--expression` | `-e` | CEL expression to filter/transform output -- reserved globally |
+| `--where` | `-w` | Per-item CEL boolean filter for list data -- reserved globally |
+| `--catalog` | `-c` | Target or source catalog name/URL -- reserved globally |
+| `--kind` | `-k` | Resource or artifact kind -- reserved globally |
+| `--yes` | `-y` | Skip interactive confirmation prompts (`--quiet` never auto-confirms) -- reserved globally |
+| `--output-file` | *(none)* | Destination file path when writing command output to disk |
 | `--force` / `--force-refresh` | *(none)* | Override safety locks or overwrite existing targets -- always long-only (never `-f`) |
 | `--description` / `--data` | `-d` | Command-local description (`new solution`) or inline data context (`eval`) |
 | `--debug` | `-D` | Global debug logging shorthand on the root command (leaves `-d` free for subcommands) |
-| `--catalog` | `-c` | Target or source catalog name/URL |
 
 ### Standard Flags
 
@@ -915,7 +909,7 @@ func TestCommandFoo_FlagDefaults(t *testing.T) {
 
     output, err := flags.GetString("output")
     require.NoError(t, err)
-    assert.Equal(t, "table", output)
+    assert.Equal(t, "auto", output)
 }
 ```
 
@@ -1102,19 +1096,22 @@ renderer.Emit(output.ProgressEvent{Kind: output.ProgressEventItemComplete, Name:
 
 Before submitting a new command:
 
+- [ ] Reviewed `.github/skills/cli-authoring/SKILL.md` and [`docs/design/cli-command-grammar.md`](cli-command-grammar.md)
+- [ ] Parent command groups with no default action use `cmdutil.MakeHelpOnlyGroup`
 - [ ] Options struct has proper JSON/YAML tags and Huma validation tags
-- [ ] Command has `Use`, `Aliases`, `Short`, `Long`, and examples
+- [ ] Command has `Use`, `Aliases`, `Short`, `Long`, and examples (using `cmdutil.ReplaceBinaryName` or `cliParams.BinaryName`)
 - [ ] `SilenceUsage: true` is set
+- [ ] Reserved shorthands (`-f`, `-o`, `-i`, `-e`, `-w`, `-c`, `-k`, `-y`) are respected
 - [ ] Logger is retrieved from context: `logger.FromContext(ctx)`
-- [ ] Writer is used for all terminal output (no `fmt.Fprintf`)
+- [ ] Writer is used for all terminal output (no `fmt.Fprintf`); errors go through `w.WriteError` / `errfmt` and empty results use `w.EmptyState` (or `[]` for structured output)
+- [ ] Destructive confirmations use `input.Confirm` with `-y`/`--yes` and `--no-input` support
 - [ ] Errors are wrapped with context: `fmt.Errorf("context: %w", err)`
-- [ ] Data output uses kvx for structured data
-- [ ] Unit tests cover command setup and flag defaults
-- [ ] Unit tests cover main execution paths
-- [ ] Tests use dependency injection for external services
-- [ ] `golangci-lint run` passes
-- [ ] Command is registered in parent command
-- [ ] Documentation in `Long` field includes examples
+- [ ] Data output uses kvx for structured data (`flags.KvxOutputFlags`)
+- [ ] No hardcoded `"scafctl"` binary name; embedders can override `BinaryName` via `RootOptions`
+- [ ] Unit tests cover command setup, flag defaults, and main execution paths with dependency injection
+- [ ] `go test -race ./pkg/cmd/scafctl/...` passes
+- [ ] `./dist/scafctl run action lint-changed` passes
+- [ ] Command is registered in parent command or `Root(opts *RootOptions)` with the appropriate group
 
 ---
 
@@ -1200,509 +1197,38 @@ func (o *Options) Run(ctx context.Context) error {
 
 ---
 
-## Implementation Priority
+## Implementation Status
 
-Recommended order for implementing CLI changes:
-
-### Phase 1: Core Fixes (High Priority) ✅ COMPLETED
-
-1. **Fix `run solution`** - Execute resolvers AND actions (not just resolvers) ✅
-2. **Remove `run workflow`** - Merge functionality into `run solution` ✅
-3. **Add singular/plural aliases** - `solution`/`solutions`, `provider`/`providers`, `catalog`/`catalogs`
-
-### Phase 2: Render Enhancements
-
-4. **Add `--graph` to `render solution`** - Move from `resolver graph`
-5. **Add `--snapshot` to `render solution`** - Move from `snapshot save`
-6. **Remove old commands** - Delete `resolver graph`, `snapshot save`
-
-### Phase 3: Discovery Commands
-
-7. **Implement `get providers`** - List all registered providers
-8. **Implement `explain provider`** - Show provider schema/docs
-9. **Implement `explain solution`** - Show solution metadata
-
-### Phase 4: Configuration
-
-10. **Implement `config view`** - View current configuration
-11. **Implement `config get/set/unset`** - Manage config values
-12. **Implement catalog config commands** - `add-catalog`, `remove-catalog`, `use-catalog`
-
-### Phase 5: Catalog Integration
-
-13. **Implement `get catalogs`** - List configured catalogs
-14. **Implement `get catalog`** - Show catalog details
-15. **Implement `get solutions`** - List solutions from catalog
-16. **Implement `publish solution`** - Publish to catalog
-17. **Implement `delete solution`** - Remove from catalog
-18. **Add `name@version` resolution** - Catalog lookup for all commands
-
----
-
-## Command Implementation Status
-
-This section tracks which commands from the design are implemented and what work remains.
-
-### Legend
-
-| Status | Meaning |
-|--------|---------|
-| ✅ | Implemented |
-| ⚠️ | Partially implemented (needs changes) |
-| ❌ | Not implemented |
-
-### Current Status
-
-| Command | Status | Notes |
-|---------|--------|-------|
-| `version` | ✅ | Complete |
-| `get solution` | ✅ | Complete with catalog support |
-| `get solutions` | ✅ | List all solutions (plural alias) |
-| `get provider` | ✅ | Show provider metadata |
-| `get providers` | ✅ | List all registered providers (plural alias) |
-| `eval refs` | ✅ | Extract resolver references from templates/expressions (was `get resolver refs`) |
-| `get celfunction` | ✅ | Show CEL function details |
-| `run solution` | ✅ | Executes resolvers AND actions |
-| `run resolver` | ✅ | Executes resolvers only (for debugging and inspection) |
-| `render solution` | ✅ | Includes `--action-graph`, `--snapshot`, `--redact` flags |
-| `package solution` | ✅ | Package solution into local catalog (verifies bundle completeness; `--strict` also requires declared official providers; `--no-verify`) |
-| `catalog push` | ✅ | Push artifacts to remote catalog |
-| `catalog pull` | ✅ | Pull artifacts from remote catalog (re-checks bundle completeness; warns, or `--strict` to fail) |
-| `catalog list` | ✅ | List catalog contents |
-| `catalog inspect` | ✅ | Inspect artifact metadata |
-| `catalog delete` | ✅ | Delete artifact from catalog |
-| `catalog prune` | ✅ | Prune unused catalog entries |
-| `catalog save` | ✅ | Export artifact to tar |
-| `catalog load` | ✅ | Import artifact from tar |
-| `get solution` | ✅ | List catalog solutions or inspect solution structure/metadata (`--usage` for the usage view) |
-| `explain provider` | ✅ | Show provider schema/docs |
-| `get snapshot` | ✅ | Display saved snapshot |
-| `diff snapshot` | ✅ | Compare two snapshots |
-| `config view` | ✅ | View current configuration |
-| `config get` | ✅ | Get specific config value |
-| `config set` | ✅ | Set config value |
-| `config unset` | ✅ | Remove config value |
-| `catalog remote add` | ✅ | Add catalog configuration |
-| `catalog remote remove` | ✅ | Remove catalog |
-| `catalog remote default` | ✅ | Set default catalog |
-| `config init` | ✅ | Initialize configuration |
-| `config schema` | ✅ | Show config schema |
-| `config validate` | ✅ | Validate config file |
-| `eval cel` | ✅ | Evaluate CEL expressions |
-| `eval template` | ✅ | Evaluate Go templates |
-| `eval validate` | ✅ | Validate expressions |
-| `new solution` | ✅ | Scaffold new solution |
-| `lint` | ✅ | Lint solution files |
-| `lint rules` | ✅ | List lint rules |
-| `lint rule` | ✅ | Explain a lint rule (was `lint explain`, now a hidden deprecated alias) |
-| `test functional` | ✅ | Run functional tests |
-| `test list` | ✅ | List test cases |
-| `test init` | ✅ | Scaffold test suite |
-| `examples list` | ✅ | List available examples |
-| `examples get` | ✅ | Get an example |
-| `diff bundle` | ✅ | Diff two bundles |
-| `extract bundle` | ✅ | Extract bundle contents |
-| `vendor update` | ✅ | Update vendored dependencies |
-| `secrets list` | ✅ | List secrets |
-| `secrets get` | ✅ | Get a secret |
-| `secrets set` | ✅ | Set a secret |
-| `secrets delete` | ✅ | Delete a secret |
-| `secrets exists` | ✅ | Check if a secret exists |
-| `secrets export` | ✅ | Export secrets |
-| `secrets import` | ✅ | Import secrets |
-| `secrets rotate` | ✅ | Rotate encryption key |
-| `auth login` | ✅ | Authenticate with a handler |
-| `auth logout` | ✅ | Clear stored credentials |
-| `auth status` | ✅ | Show auth status |
-| `auth token` | ✅ | Get an access token or manage cached tokens (`list`, `purge`, `get`) |
-| `get auth-handler` / `auth handlers` | ✅ | List or inspect auth handlers |
-| `mcp serve` | ✅ | Start MCP server |
-| `cache clear` | ✅ | Clear caches |
-
-### Commands Removed/Refactored
-
-| Command | Action | Reason |
-|---------|--------|--------|
-| `run workflow` | ✅ **Removed** | Merged into `run solution` (solution now runs resolvers + actions) |
-| `snapshot save` | ✅ **Removed** | Replaced with `render solution --snapshot` |
-| `resolver graph` | ✅ **Removed** | Replaced with `run resolver --graph` |
-| `auth list` | ✅ **Moved** | Replaced with `auth token list` (and `get auth-handler` for handler discovery) |
-
-### Code Changes Required
-
-#### 1. Fix `run solution` ✅ COMPLETED
-
-**Previous behavior**: Executed resolvers only, output resolver results.
-
-**New behavior**: Executes resolvers AND actions. Per design doc:
-> "Execute a solution's resolver and perform its actions."
-
-**Changes made**:
-- Removed `pkg/cmd/scafctl/run/workflow.go` (merged into solution.go)
-- Updated `run/solution.go` to execute actions after resolvers complete
-- Added `run resolver` command for resolver-only execution (debugging/inspection)
-- Added `--dry-run` flag to show what would execute
-- Added `--action-timeout` and `--max-action-concurrency` flags
-- Actions run using the action executor with resolver results in context
-
-```go
-// After resolver execution succeeds:
-if sol.Spec.HasWorkflow() {
-    actionExecutor := action.NewExecutor(...)
-    result, err := actionExecutor.Execute(ctx, sol.Spec.Workflow)
-    // ...
-}
-```
-
-#### 2. Add `--graph` and `--snapshot` to `render solution`
-
-**Changes needed**:
-- Move graph logic from `pkg/cmd/scafctl/resolver/graph.go` to `pkg/cmd/scafctl/render/`
-- Remove `pkg/cmd/scafctl/resolver/` directory
-- Remove `pkg/cmd/scafctl/snapshot/save.go`
-- Add flags to `render solution`:
-
-```go
-type RenderOptions struct {
-    // ... existing fields
-    
-    // Graph mode - show dependency graph instead of rendering
-    Graph       bool   `json:"graph,omitempty" yaml:"graph,omitempty" doc:"Show dependency graph"`
-    GraphFormat string `json:"graphFormat,omitempty" yaml:"graphFormat,omitempty" doc:"Graph format: ascii, dot, mermaid, json" example:"ascii" maxLength:"10"`
-    
-    // Snapshot mode - save execution snapshot to file
-    Snapshot    string `json:"snapshot,omitempty" yaml:"snapshot,omitempty" doc:"Save snapshot to file" maxLength:"4096"`
-    Redact      bool   `json:"redact,omitempty" yaml:"redact,omitempty" doc:"Redact sensitive values in snapshot"`
-}
-```
-
-**Examples**:
-```bash
-# Normal render (resolvers + action preview)
-scafctl render solution -f solution.yaml
-
-# Show resolver dependency graph
-scafctl run resolver -f solution.yaml --graph
-scafctl run resolver -f solution.yaml --graph --graph-format dot | dot -Tpng > graph.png
-scafctl run resolver -f solution.yaml --graph --graph-format mermaid
-
-# Save snapshot
-scafctl render solution -f solution.yaml --snapshot output.json
-scafctl render solution -f solution.yaml --snapshot output.json --redact
-```
-
-#### 3. Implement `get provider` / `get providers`
-
-```go
-// pkg/cmd/scafctl/get/provider/provider.go
-
-func CommandProvider(...) *cobra.Command {
-    // get provider <name> - show provider details
-    // get provider (no name) OR get providers - list all
-}
-```
-
-**Output for `get provider <name>`**:
-- Provider name and version
-- Description
-- Supported operations
-- Configuration schema
-- Example usage
-
-**Output for `get providers`**:
-- Table of all registered providers with name, version, description
-
-#### 4. Implement Singular/Plural Aliases
-
-Use Cobra aliases for plural forms:
-
-```go
-func CommandSolution(...) *cobra.Command {
-    cmd := &cobra.Command{
-        Use:     "solution [name[@version]]",
-        Aliases: []string{"solutions"},  // Plural alias
-        Short:   "Get solution(s)",
-        // ...
-    }
-    // ...
-}
-```
-
-Apply to all `get` subcommands:
-- `solution` / `solutions`
-- `provider` / `providers`
-- `catalog` / `catalogs`
-
-#### 5. Implement `get catalog` / `get catalogs`
-
-```go
-// pkg/cmd/scafctl/get/catalog/catalog.go
-
-func CommandCatalog(...) *cobra.Command {
-    // get catalog <name> - show catalog details
-    // get catalog (no name) OR get catalogs - list all configured
-}
-```
-
-#### 6. Implement Catalog Artifact Commands
-
-##### `package solution` / `package plugin`
-
-```go
-// pkg/cmd/scafctl/packagecmd/solution.go
-
-type SolutionOptions struct {
-    File string // -f flag
-}
-```
-
-**Flags**:
-- `package solution`: `-f, --file` - Solution file path
-- `package plugin`: `--name`, `--kind`, `--version`, and one or more `--platform os/arch=path`
-
-**Examples**:
-```bash
-scafctl package solution -f ./solution.yaml
-scafctl package plugin --name my-plugin --kind provider --version 1.0.0 \
-  --platform linux/amd64=./bin/my-plugin
-```
-
-##### `push solution` / `push plugin`
-
-```go
-// pkg/cmd/scafctl/push/solution.go
-
-type PushOptions struct {
-    Name    string // From args (name@version)
-    Catalog string // --catalog for target
-}
-```
-
-**Flags**:
-- `--catalog` - Target catalog for publishing
-
-**Examples**:
-```bash
-scafctl push solution my-solution@1.7.0
-scafctl push plugin aws-provider@1.5.0
-scafctl push solution my-solution@1.7.0 --catalog=production
-```
-
-##### `pull solution` / `pull plugin`
-
-```go
-// pkg/cmd/scafctl/pull/solution.go
-
-type PullOptions struct {
-    Name string // From args (name@version)
-}
-```
-
-**Examples**:
-```bash
-scafctl pull solution example@1.7.0
-scafctl pull plugin aws-provider@1.5.0
-```
-
-##### `get solution`
-
-```go
-// pkg/cmd/scafctl/get/solution/solution.go
-
-type CmdOptionsVersion struct {
-    File  string // -f flag or positional catalog ref
-    Usage bool   // --usage consumer projection
-}
-```
-
-**Examples**:
-```bash
-scafctl get solution example@1.7.0
-scafctl get solution . --usage
-```
-
-##### `catalog save`
-
-```go
-// pkg/cmd/scafctl/catalog/save.go
-
-type SaveOptions struct {
-    Reference  string // From args (name[@version])
-    OutputPath string // --output-file flag for output archive
-    flags.KvxOutputFlags
-}
-```
-
-**Examples**:
-```bash
-scafctl catalog save my-solution@1.2.3 --output-file solution.tar
-scafctl catalog save my-solution@1.2.3 --output-file solution.tar -o json
-```
-
-##### `catalog load`
-
-```go
-// pkg/cmd/scafctl/catalog/load.go
-
-type LoadOptions struct {
-    InputPath string // --input flag for input archive
-    Force     bool   // --force flag (long-only)
-    flags.KvxOutputFlags
-}
-```
-
-**Examples**:
-```bash
-scafctl catalog load --input solution.tar
-scafctl catalog load --input solution.tar --force
-```
-
-#### 7. Implement `explain solution`
-
-```go
-// pkg/cmd/scafctl/explain/solution.go
-
-type ExplainSolutionOptions struct {
-    File   string // -f flag for local file
-    Name   string // Solution name from catalog
-    Output string // Output format
-}
-```
-
-**Output for `explain solution`**:
-- Name, version, description
-- List of resolvers with their providers
-- List of actions with types
-- Required parameters (from parameter provider usage)
-- Dependencies between resolvers (summary)
-
-**Examples**:
-```bash
-scafctl explain solution -f solution.yaml
-scafctl explain solution example
-scafctl explain solution example@1.0.0
-```
-
-#### 8. Implement `explain provider`
-
-```go
-// pkg/cmd/scafctl/explain/provider.go
-
-type ExplainOptions struct {
-    ProviderName string
-}
-```
-
-**Output**: Detailed documentation for a provider including:
-- Description
-- Configuration schema with types and validation
-- Example configurations
-- Supported features
-
-#### 9. Implement `config` Commands
-
-```go
-// pkg/cmd/scafctl/config/config.go
-
-func CommandConfig(...) *cobra.Command {
-    cmd.AddCommand(CommandView(...))
-    cmd.AddCommand(CommandGet(...))
-    cmd.AddCommand(CommandSet(...))
-    cmd.AddCommand(CommandUnset(...))
-    cmd.AddCommand(CommandAddCatalog(...))
-    cmd.AddCommand(CommandRemoveCatalog(...))
-    cmd.AddCommand(CommandUseCatalog(...))
-}
-```
-
-**Config file location**: `~/.scafctl/config.yaml`
-
-**Config structure**:
-```yaml
-catalogs:
-  - name: default
-    type: filesystem
-    path: ./
-  - name: internal
-    type: oci
-    url: oci://registry.example.com/scafctl
-settings:
-  defaultCatalog: default
-```
-
-#### 10. Implement `delete solution`
-
-```go
-// pkg/cmd/scafctl/delete/solution.go
-
-type DeleteSolutionOptions struct {
-    Name    string // Solution name (from args)
-    Version string // Version (parsed from name@version)
-    Catalog string // --catalog flag
-    Yes     bool   // -y, --yes skip confirmation
-}
-```
-
-**Flags**:
-- `--catalog` - Target catalog (inherited from global)
-- `-y` / `--yes` - Skip confirmation prompt
-
-**Examples**:
-```bash
-scafctl delete solution example@1.7.0
-scafctl delete solution example@1.7.0 --catalog=staging
-scafctl delete solution example@1.7.0 --yes
-```
-
-**Behavior**:
-- Requires `name@version` (cannot delete all versions at once)
-- Prompts for confirmation unless `--yes` (`-y`)
-- Requires catalog support
-
-### Catalog Dependency
-
-Many commands require catalog functionality for `name@version` resolution:
-
-| Command | Catalog Required? |
-|---------|-------------------|
-| `run solution -f file.yaml` | No |
-| `run solution example` | Yes (lookup by name) |
-| `run solution example@1.0.0` | Yes (lookup by name + version) |
-| `get solutions` | Yes (list from catalog) |
-| `publish solution` | Yes (publish to catalog) |
-| `delete solution` | Yes (delete from catalog) |
-
-**Recommendation**: Implement CLI structure first with file-based operations (`-f` flag), then add catalog support. Commands requiring catalog can return helpful errors:
-
-```go
-if o.File == "" && name != "" {
-    return fmt.Errorf("catalog lookup not yet implemented; use -f flag to specify a file")
-}
-```
+All core, inspection, packaging/distribution, configuration/security, plugin, and server commands are implemented. For the live command reference and grammar contract, see [`docs/design/cli.md`](cli.md) and [`docs/design/cli-command-grammar.md`](cli-command-grammar.md).
 
 ---
 
 ## Global Flags
 
 Global flags are available on all commands. Users can view them via `scafctl options`.
-They are defined as persistent flags on the root command in `root.go` and are **hidden from `--help` output** — instead, every command's help footer says:
+They are defined as persistent flags on the root command in `root.go` and are **hidden from `--help` output** -- instead, every command's help footer says:
 
-```
+```text
 Use "scafctl options" for a list of global command-line options (applies to all commands).
 ```
 
 | Flag | Short | Type | Default | Description |
 |------|-------|------|---------|-------------|
+| `--allow-providers` | | stringSlice | `[]` | Restrict execution to the listed built-in or plugin providers |
+| `--auth-profile` | | string | `""` | Override the auth profile for all auth operations (e.g. `work`, `personal`) |
+| `--config` | | string | `$XDG_CONFIG_HOME/scafctl/config.yaml` | Path to config file (or `~/.config/scafctl/config.yaml`) |
 | `--cwd` | `-C` | string | `""` | Change the working directory before executing the command (similar to `git -C`) |
-| `--catalog` | | string | `""` | Target a specific configured catalog |
-| `--output` | `-o` | string | `table` | Output format: `table`, `json`, `yaml`, `quiet` |
-| `--quiet` | `-q` | bool | `false` | Suppress non-essential output |
+| `--debug` | `-D` | bool | `false` | Enable debug logging (shorthand for `--log-level debug`) |
+| `--deny-providers` | | stringSlice | `[]` | Block the listed built-in or plugin providers from executing (overrides `--allow-providers`) |
+| `--log-file` | | string | `""` | Write logs to a file instead of stderr |
+| `--log-format` | | string | `console` | Log format: `console` (colored) or `json` (structured) |
+| `--log-level` | | string | `none` | Log level: `none`, `error`, `warn`, `info`, `debug`, `trace`, or numeric V-level |
 | `--no-color` | | bool | `false` | Disable colored output |
-| `--config` | | string | `~/.scafctl/config.yaml` | Path to config file |
-| `--log-level` | | string | `none` | Log level: none, error, warn, info, debug, trace, or numeric V-level |
-| `--debug` | `-D` | bool | `false` | Enable debug logging (shorthand for --log-level debug) |
-| `--log-format` | | string | `console` | Log format: console (colored) or json (structured) |
-| `--log-file` | | string | `""` | Write logs to a file path |
+| `--no-input` | | bool | `false` | Disable interactive prompts and forms |
+| `--otel-endpoint` | | string | `""` | OpenTelemetry OTLP exporter endpoint (overrides `OTEL_EXPORTER_OTLP_ENDPOINT`) |
+| `--otel-insecure` | | bool | `false` | Disable TLS for OTLP connection (development only) |
+| `--quiet` | `-q` | bool | `false` | Do not print additional information |
+| `--verbose` | | bool | `false` | Enable verbose output across all commands |
 
 ### Adding Global Flags
 
@@ -1710,32 +1236,33 @@ Global flags are defined as persistent flags in `root.go`. The custom usage temp
 they are hidden from all `--help` output and only shown via `scafctl options`:
 
 ```go
-func Root() *cobra.Command {
-    cCmd.PersistentFlags().StringVar(&cliParams.Catalog, "catalog", "", 
-        "Target a specific configured catalog")
-    cCmd.PersistentFlags().StringVar(&cliParams.ConfigFile, "config", "", 
-        "Path to config file (default: ~/.scafctl/config.yaml)")
+func Root(opts *RootOptions) (*cobra.Command, func()) {
+    // ...
+    cCmd.PersistentFlags().StringVar(&cliParams.MinLogLevel, "log-level", "none", "Set the log level (none, error, warn, info, debug, trace, or a numeric V-level)")
+    cCmd.PersistentFlags().StringVar(&configPath, "config", configPath, fmt.Sprintf("Path to config file (default: $XDG_CONFIG_HOME/%s/config.yaml or ~/.config/%s/config.yaml)", binaryName, binaryName))
     // ... existing flags
+    return cCmd, cleanup
 }
 ```
 
 ### Command Groups
 
 Top-level commands are organized into named groups using Cobra's `AddGroup()` API.
-Groups are defined in `root.go` and each command is assigned via the `withGroup()` helper:
+Groups are defined in `root.go` and each command is registered via the `addSubcommand()` helper:
 
 | Group ID | Title | Commands |
 |----------|-------|----------|
-| `core` | Core Commands | run, render, lint, test |
-| `inspect` | Inspection Commands | eval, explain, get, snapshot, solution |
-| `scaffold` | Scaffolding Commands | new, build, bundle, catalog, vendor |
-| `config` | Configuration & Security Commands | auth, cache, config, secrets |
-| `plugin` | Plugin Commands | mcp, plugins |
+| `core` | Core Commands | `new`, `run`, `render`, `test`, `validate` (hidden shim: `lint`), `refactor` |
+| `inspect` | Inspection Commands | `get`, `explore`, `explain`, `eval`, `diff` |
+| `artifact` | Packaging & Distribution Commands | `package` (`build` alias), `extract`, `lock` (hidden shim: `vendor`), `catalog` |
+| `config` | Configuration & Security Commands | `config`, `secrets`, `state`, `auth`, `kube`, `cache`, `credential-helper`, `git-credential` |
+| `plugin` | Plugin Commands | `plugins`, `mcp` |
+| `server` | Server Commands | `serve`, `lsp` |
 
-Commands without a group (e.g., completion, examples, help, options, version) appear under **Additional Commands**.
+Commands without a group (`completion`, `doctor` / `diagnose`, `help`, `options`, `update` / `upgrade`, `version`) appear under **Additional Commands**.
 
 When adding a new top-level command, assign it to the appropriate group:
 
 ```go
-cCmd.AddCommand(withGroup(groupCore, myCmd.CommandMyCmd(cliParams, ioStreams, settings.CliBinaryName)))
+addSubcommand(groupCore, myCmd.CommandMyCmd(cliParams, ioStreams, binaryName))
 ```

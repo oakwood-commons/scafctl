@@ -13,10 +13,11 @@ Do not restate this repo's engineering process here -- read it directly:
 - `AGENTS.md` -- canonical repo guidance: build/test/lint commands, key
   patterns, business-logic placement, embedder contract, Go/testing
   conventions, per-area rules.
-- `.github/skills/` -- on-demand deep dives: `kvx-rendering` (CLI array output
-  and the `-i` TUI), `cel-extensions` (writing CEL extension functions),
-  `cel-patterns`, `go-template-patterns`, `provider-authoring`,
-  `solution-spec`, `publish-hygiene`.
+- `.github/skills/` -- on-demand deep dives: `cli-authoring` (CLI command
+  grammar, flags, streams, `EmptyState`/`errfmt`, and embeddability),
+  `kvx-rendering` (CLI array output and the `-i` TUI), `cel-extensions`
+  (writing CEL extension functions), `cel-patterns`, `go-template-patterns`,
+  `provider-authoring`, `solution-spec`, `publish-hygiene`.
 
 Where this file's guidance and one of the sources above conflict on a
 repo-specific convention, the source above wins; this file only governs *how*
@@ -110,12 +111,16 @@ Repo-specific:
   `kvx/pkg/diff` pipeline rather than hand-rolled formatting. Before claiming a
   kvx rendering bug, load the `kvx-rendering` skill -- piped output shows
   only the flat text fallback, never the TUI.
-- **Reserved CLI flag shorthands**: across all commands, `-f` is reserved
-  exclusively for `--file` and `-o` is reserved exclusively for `--output`
-  format selection (`TestRoot_ReservedShorthands` in
+- **CLI authoring & reserved shorthands**: follow `.github/skills/cli-authoring/SKILL.md`.
+  Across all commands, `-f` (`--file`), `-o` (`--output` format), `-i`
+  (`--interactive`), `-e` (`--expression`), `-w` (`--where`), `-c` (`--catalog`),
+  `-k` (`--kind`), and `-y` (`--yes`) are reserved (enforced by
+  `pkg/cmd/scafctl/root_contract_test.go` and
   `pkg/cmd/scafctl/root_shorthand_test.go`). Flag any command that binds `-f`
-  to `--force` or `--force-refresh` (must stay long-only) or binds `-o` to a
-  destination file path (must use `--output-file` without `-o`).
+  to `--force` or `--force-refresh` (must stay long-only), binds `-o` to a
+  destination file path (must use `--output-file` without `-o`), registers
+  `--output` outside `flags.KvxOutputFlags` without an allowlist justification,
+  or omits TTY/non-interactive guards on prompts or progress bars.
 - **Coverage**: 70%+ patch coverage per PR, no new file at 0%, and tests
   must exercise the actual change (not just restate its claims) --
   including integration tests in the right file (CLI -> `cli_test.go`,

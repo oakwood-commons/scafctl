@@ -313,6 +313,10 @@ by `continueOnError`:
 
 ### CLI commands (`pkg/cmd/scafctl/**`)
 
+- **Before adding or editing CLI commands, load the `cli-authoring` skill**
+  (`.github/skills/cli-authoring/`) for lane grammar, positional vs flag rules,
+  reserved shorthands, confirmation/TTY guards, `EmptyState`/`errfmt`, and
+  embedder contracts.
 - Commands are **thin wiring only**: they parse flags, call domain packages,
   and render output.
 - Use `cobra.Command`; wire `settings.Run` parameters from flags.
@@ -323,16 +327,16 @@ by `continueOnError`:
 - Programmatic filtering is `-e`/`--expression` (CEL over the whole result,
   bound to `_`) and `-w`/`--where` (per-item CEL) -- already wired via
   `flags.ToKvxOutputOptions`; do not add a bespoke search/filter flag.
-- **Reserved flag shorthands**: `-f` is reserved exclusively for `--file` and
-  `-o` is reserved exclusively for `--output` format (`auto`, `table`, `json`,
-  `yaml`, `quiet`, etc.) across the entire command tree (enforced by
-  `TestRoot_ReservedShorthands` in `pkg/cmd/scafctl/root_shorthand_test.go`).
-  Never bind `-f` to `--force` or `--force-refresh` (keep override/destructive
-  flags long-only), and never bind `-o` to an output file path (use
-  `--output-file` without `-o`). Confirmation-gated destructive commands use
-  `-y` / `--yes` exclusively to skip prompts (`--quiet` never auto-confirms,
-  and long-only `--force` is reserved strictly for safety-lock or overwrite
-  overrides).
+- **Reserved flag shorthands**: `-f` (`--file`), `-o` (`--output` format),
+  `-i` (`--interactive`), `-e` (`--expression`), `-w` (`--where`), `-c`
+  (`--catalog`), `-k` (`--kind`), and `-y` (`--yes`) are reserved across the
+  entire command tree (enforced by `pkg/cmd/scafctl/root_contract_test.go` and
+  `pkg/cmd/scafctl/root_shorthand_test.go`). Never bind `-f` to `--force` or
+  `--force-refresh` (keep override/destructive flags long-only), and never bind
+  `-o` to an output file path (use `--output-file` without `-o`). Confirmation-
+  gated destructive commands use `-y` / `--yes` exclusively to skip prompts
+  (`--quiet` never auto-confirms, and long-only `--force` is reserved strictly
+  for safety-lock or overwrite overrides).
 - **Human output conventions (`writer.Writer`)**:
   | Method | Stream | When to use |
   |---|---|---|
@@ -344,8 +348,10 @@ by `continueOnError`:
   | `Warning` / `Warningf` | `stderr` | Non-fatal diagnostic warnings (always `stderr` so structured `stdout` stays parseable) |
   | `Error` / `Errorf` | `stderr` | Failures (ignores `--quiet`; always visible) |
   | `Verbose` / `Verbosef` | `stderr` | Opt-in `--verbose` diagnostics |
-- Structured/quiet formats always emit a parseable document (`[]`, not
-  `null`; non-nil empty slice); human "no results" text goes to stderr.
+- Serializing structured formats (`-o json|yaml|csv|toml`) pass a non-nil empty
+  slice to the shared kvx renderer (emitting `[]`, not `null`, in JSON/YAML and
+  format-appropriate empty output in CSV/TOML), while `-o quiet` intentionally
+  suppresses all `stdout` output; human "no results" text goes to stderr.
 - Extract complex RunE logic into testable helpers.
 
 ### Diff subcommands (`pkg/cmd/scafctl/diff/**`)
