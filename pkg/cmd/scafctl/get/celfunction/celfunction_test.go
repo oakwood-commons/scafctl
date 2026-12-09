@@ -325,6 +325,20 @@ func TestCelFunction_InteractivePayloadsAllRoutes(t *testing.T) {
 		assert.NotContains(t, detailPayload, "exampleCode")
 		assert.NotContains(t, detailPayload, "origin")
 	})
+
+	t.Run("interactive non-TTY returns ErrNonInteractive", func(t *testing.T) {
+		t.Parallel()
+		var buf bytes.Buffer
+		opts := mkTestOpts(&buf)
+		opts.Interactive = true
+		ctx := settings.IntoContext(context.Background(), opts.CliParams)
+		ctx = writer.WithWriter(ctx, writer.New(opts.IOStreams, opts.CliParams))
+
+		err := opts.RunListFunctions(ctx)
+		require.Error(t, err)
+		require.ErrorIs(t, err, kvx.ErrNonInteractive)
+		assert.Contains(t, err.Error(), "interactive mode requires a terminal")
+	})
 }
 
 func TestRunGetFunction_NotFound(t *testing.T) {

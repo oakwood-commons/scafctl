@@ -101,6 +101,21 @@ Every command emitting structured data or registering `--output` must embed
   cap every visible column in `ColumnHints` with `MaxWidth` (plus `Flex: true`
   on the expanding column). Load `.github/skills/kvx-rendering/SKILL.md` before
   editing array views or debugging `-i` rendering.
+- **Detail cards under `-i` (lossless drillable vs lossy summary):** kvx
+  v0.20.0 supports native recursive drill-down (`Enter`/`l` into nested fields,
+  breadcrumbs, `Esc` back, `/`, `f`, `y`/`Y`) inside `x-kvx-detail` cards:
+  - **Lossless drillable detail cards** (e.g. `explain <kind>`): keep the
+    `x-kvx-detail` schema under plain `-i` (`auto` format, no `-e`) and load
+    full nested depth (`recursiveStructuredDepth`) so users can drill cleanly
+    through nested cards without `-R`.
+  - **Lossy summary cards** (e.g. `state show`, or compacted provider
+    operations that strip nested `inputSchema`/`outputSchema`): bypass card
+    projection and `x-kvx-detail` schemas under `-i` (unless the command
+    explicitly supports `-i -o card`, such as `get provider`) so interactive
+    exploration receives the full unprojected document.
+  - **Explicit non-card interactive formats (`-i -o tree`, `-i -o table`):**
+    always bypass `x-kvx-detail` schemas and card-specific formatting so the
+    generic kvx explorer renders the complete raw document.
 - **Allowlist lock:** Only the allowlisted legacy/protocol commands in
   `pkg/cmd/scafctl/root_contract_test.go` (`secrets get`, `secrets export`,
   `get openapi`, `serve openapi`, `render` / `render solution`, `eval refs`) may

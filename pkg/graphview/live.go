@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
@@ -103,75 +104,6 @@ func normalizeLiveOptions(opts LiveOptions, defaultTitle string) LiveOptions {
 		opts.OutputBufferLines = DefaultOutputBufferLines
 	}
 	return opts
-}
-
-// livePublisher manages a non-blocking, latest-wins capacity-1 channel for
-// kvx.WithUpdates so slow TUI frames never stall concurrent execution.
-type livePublisher struct {
-	mu      sync.Mutex
-	ch      chan any
-	lastSeq uint64
-	closed  bool
-}
-
-func newLivePublisher() *livePublisher {
-	return &livePublisher{
-		ch: make(chan any, 1),
-	}
-}
-
-func (p *livePublisher) updates() <-chan any {
-	return p.ch
-}
-
-func (p *livePublisher) publish(seq uint64, snapshot any) {
-	if snapshot == nil {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed || seq <= p.lastSeq {
-		return
-	}
-	p.lastSeq = seq
-	select {
-	case <-p.ch:
-	default:
-	}
-	select {
-	case p.ch <- snapshot:
-	default:
-	}
-}
-
-func (p *livePublisher) finish(finalPayload any) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return
-	}
-	if finalPayload != nil {
-		select {
-		case <-p.ch:
-		default:
-		}
-		select {
-		case p.ch <- finalPayload:
-		default:
-		}
-	}
-	p.closed = true
-	close(p.ch)
-}
-
-func (p *livePublisher) close() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return
-	}
-	p.closed = true
-	close(p.ch)
 }
 
 type liveTicker struct {
@@ -477,10 +409,9 @@ func buildSnapshotsFromNodes(
 // latest-wins kvx.WithUpdates channel.
 type LiveActionAdapter struct {
 	opts LiveOptions
-	pub  *livePublisher
+	pub  *tui.LivePublisher
 
 	mu                sync.Mutex
-	seq               uint64
 	startedAt         time.Time
 	currentPhase      int
 	inFinally         bool
@@ -505,7 +436,7 @@ func NewLiveActionAdapter(graph *action.Graph, opts LiveOptions) *LiveActionAdap
 
 	a := &LiveActionAdapter{
 		opts:      opts,
-		pub:       newLivePublisher(),
+		pub:       tui.NewLivePublisher(),
 		startedAt: time.Now(),
 		nodes:     make(map[string]*liveNodeState),
 		buffers:   make(map[string]*LineRingBuffer),
@@ -587,7 +518,7 @@ func (a *LiveActionAdapter) LoadActionGraph(graph *action.Graph) {
 	a.loadActionGraphLocked(graph)
 	seq, snap := a.nextSnapshotLocked(time.Now())
 	a.mu.Unlock()
-	a.pub.publish(seq, snap)
+	a.pub.PublishSeq(seq, snap)
 }
 
 // ResolverCallback returns a resolver.ProgressCallback that streams resolver
@@ -611,7 +542,7 @@ func (b *liveActionResolverBridge) OnPhaseStart(phaseNum int, resolverNames []st
 	}
 	seq, snap := b.parent.nextSnapshotLocked(now)
 	b.parent.mu.Unlock()
-	b.parent.pub.publish(seq, snap)
+	b.parent.pub.PublishSeq(seq, snap)
 }
 
 func (b *liveActionResolverBridge) OnResolverComplete(resolverName string, elapsed time.Duration) {
@@ -623,7 +554,7 @@ func (b *liveActionResolverBridge) OnResolverComplete(resolverName string, elaps
 	st.hasDuration = true
 	seq, snap := b.parent.nextSnapshotLocked(now)
 	b.parent.mu.Unlock()
-	b.parent.pub.publish(seq, snap)
+	b.parent.pub.PublishSeq(seq, snap)
 }
 
 func (b *liveActionResolverBridge) OnResolverFailed(resolverName string, _ error) {
@@ -639,7 +570,7 @@ func (b *liveActionResolverBridge) OnResolverFailed(resolverName string, _ error
 	// resolver values cannot surface before post-execution redaction runs.
 	seq, snap := b.parent.nextSnapshotLocked(now)
 	b.parent.mu.Unlock()
-	b.parent.pub.publish(seq, snap)
+	b.parent.pub.PublishSeq(seq, snap)
 }
 
 func (b *liveActionResolverBridge) OnResolverSkipped(resolverName string) {
@@ -650,7 +581,7 @@ func (b *liveActionResolverBridge) OnResolverSkipped(resolverName string) {
 	st.skipReason = "condition"
 	seq, snap := b.parent.nextSnapshotLocked(now)
 	b.parent.mu.Unlock()
-	b.parent.pub.publish(seq, snap)
+	b.parent.pub.PublishSeq(seq, snap)
 }
 
 func (a *LiveActionAdapter) ensureResolverNodeLocked(name string, phase int) *liveNodeState {
@@ -696,7 +627,7 @@ func (a *LiveActionAdapter) ensureActionNodeLocked(name string) *liveNodeState {
 
 // Updates returns the read-only update channel to pass to kvx.WithOutputUpdates.
 func (a *LiveActionAdapter) Updates() <-chan any {
-	return a.pub.updates()
+	return a.pub.Channel()
 }
 
 // InitialSnapshot returns the initial snapshot to pass to kvx before execution begins.
@@ -716,8 +647,7 @@ func (a *LiveActionAdapter) buildSnapshotLocked(now time.Time) any {
 }
 
 func (a *LiveActionAdapter) nextSnapshotLocked(now time.Time) (uint64, any) {
-	a.seq++
-	return a.seq, a.buildSnapshotLocked(now)
+	return a.pub.NextSeq(), a.buildSnapshotLocked(now)
 }
 
 // StreamFactory returns a per-action IOStreams factory suitable for
@@ -758,7 +688,7 @@ func (a *LiveActionAdapter) onStreamWrite() {
 	a.lastStreamPublish = now
 	seq, snap := a.nextSnapshotLocked(now)
 	a.mu.Unlock()
-	a.pub.publish(seq, snap)
+	a.pub.PublishSeq(seq, snap)
 }
 
 // CapturedOutput returns the captured stdout/stderr preview for actionName.
@@ -790,7 +720,7 @@ func (a *LiveActionAdapter) Start() {
 		}
 		a.mu.Unlock()
 		if snap != nil {
-			a.pub.publish(seq, snap)
+			a.pub.PublishSeq(seq, snap)
 		}
 	})
 }
@@ -804,14 +734,19 @@ func (a *LiveActionAdapter) Stop() {
 // intermediate snapshot), and closes the updates channel cleanly.
 func (a *LiveActionAdapter) Finish(finalPayload any) {
 	a.Stop()
-	a.pub.finish(finalPayload)
+	a.mu.Lock()
+	if finalPayload != nil {
+		a.pub.Publish(finalPayload)
+	}
+	a.pub.Close()
+	a.mu.Unlock()
 }
 
 // Close stops the ticker and closes the updates channel without publishing a
 // final payload (used on early TUI exit / cancellation).
 func (a *LiveActionAdapter) Close() {
 	a.Stop()
-	a.pub.close()
+	a.pub.Close()
 }
 
 // FinalGraphView builds the completed x-kvx-graph View enriched with captured
@@ -940,7 +875,7 @@ func (a *LiveActionAdapter) OnPhaseStart(phase int, actionNames []string) {
 	}
 	seq, snap := a.nextSnapshotLocked(now)
 	a.mu.Unlock()
-	a.pub.publish(seq, snap)
+	a.pub.PublishSeq(seq, snap)
 }
 
 // OnPhaseComplete publishes a snapshot at the end of a phase.
@@ -949,7 +884,7 @@ func (a *LiveActionAdapter) OnPhaseComplete(_ int) {
 	a.mu.Lock()
 	seq, snap := a.nextSnapshotLocked(now)
 	a.mu.Unlock()
-	a.pub.publish(seq, snap)
+	a.pub.PublishSeq(seq, snap)
 }
 
 // OnFinallyStart marks transition into the finally section.
@@ -959,7 +894,7 @@ func (a *LiveActionAdapter) OnFinallyStart() {
 	a.inFinally = true
 	seq, snap := a.nextSnapshotLocked(now)
 	a.mu.Unlock()
-	a.pub.publish(seq, snap)
+	a.pub.PublishSeq(seq, snap)
 }
 
 // OnFinallyComplete marks completion of the finally section.
@@ -969,7 +904,7 @@ func (a *LiveActionAdapter) OnFinallyComplete() {
 	a.inFinally = false
 	seq, snap := a.nextSnapshotLocked(now)
 	a.mu.Unlock()
-	a.pub.publish(seq, snap)
+	a.pub.PublishSeq(seq, snap)
 }
 
 // OnActionStart marks actionName as running and publishes a live snapshot.
@@ -985,7 +920,7 @@ func (a *LiveActionAdapter) OnActionStart(actionName, _ string) {
 	st.cancelled = false
 	seq, snap := a.nextSnapshotLocked(now)
 	a.mu.Unlock()
-	a.pub.publish(seq, snap)
+	a.pub.PublishSeq(seq, snap)
 }
 
 // OnActionComplete marks actionName as succeeded and publishes a live snapshot.
@@ -1000,7 +935,7 @@ func (a *LiveActionAdapter) OnActionComplete(actionName string, _ any) {
 	}
 	seq, snap := a.nextSnapshotLocked(now)
 	a.mu.Unlock()
-	a.pub.publish(seq, snap)
+	a.pub.PublishSeq(seq, snap)
 }
 
 // OnActionFailed marks actionName as failed with a scrubbed error message.
@@ -1018,7 +953,7 @@ func (a *LiveActionAdapter) OnActionFailed(actionName string, err error) {
 	}
 	seq, snap := a.nextSnapshotLocked(now)
 	a.mu.Unlock()
-	a.pub.publish(seq, snap)
+	a.pub.PublishSeq(seq, snap)
 }
 
 // OnActionSkipped marks actionName as skipped with reason.
@@ -1030,7 +965,7 @@ func (a *LiveActionAdapter) OnActionSkipped(actionName, reason string) {
 	st.skipReason = strings.TrimSpace(reason)
 	seq, snap := a.nextSnapshotLocked(now)
 	a.mu.Unlock()
-	a.pub.publish(seq, snap)
+	a.pub.PublishSeq(seq, snap)
 }
 
 // OnActionTimeout marks actionName as failed due to timeout.
@@ -1052,7 +987,7 @@ func (a *LiveActionAdapter) OnActionTimeout(actionName string, timeout time.Dura
 	}
 	seq, snap := a.nextSnapshotLocked(now)
 	a.mu.Unlock()
-	a.pub.publish(seq, snap)
+	a.pub.PublishSeq(seq, snap)
 }
 
 // OnActionCancelled marks actionName as cancelled.
@@ -1068,7 +1003,7 @@ func (a *LiveActionAdapter) OnActionCancelled(actionName string) {
 	}
 	seq, snap := a.nextSnapshotLocked(now)
 	a.mu.Unlock()
-	a.pub.publish(seq, snap)
+	a.pub.PublishSeq(seq, snap)
 }
 
 // OnRetryAttempt records the current retry attempt for actionName.
@@ -1081,7 +1016,7 @@ func (a *LiveActionAdapter) OnRetryAttempt(actionName string, attempt, maxAttemp
 	st.retryMax = maxAttempts
 	seq, snap := a.nextSnapshotLocked(now)
 	a.mu.Unlock()
-	a.pub.publish(seq, snap)
+	a.pub.PublishSeq(seq, snap)
 }
 
 // OnForEachProgress updates iteration progress for a forEach action.
@@ -1093,7 +1028,7 @@ func (a *LiveActionAdapter) OnForEachProgress(actionName string, completed, tota
 	st.forEachTotal = total
 	seq, snap := a.nextSnapshotLocked(now)
 	a.mu.Unlock()
-	a.pub.publish(seq, snap)
+	a.pub.PublishSeq(seq, snap)
 }
 
 // Compile-time check that LiveActionAdapter implements action.ProgressCallback.
@@ -1103,11 +1038,10 @@ var _ action.ProgressCallback = (*LiveActionAdapter)(nil)
 // latest-wins kvx.WithUpdates channel for run resolver -i and -o graph -i.
 type LiveResolverAdapter struct {
 	opts  LiveOptions
-	pub   *livePublisher
+	pub   *tui.LivePublisher
 	graph *resolver.Graph
 
 	mu           sync.Mutex
-	seq          uint64
 	startedAt    time.Time
 	currentPhase int
 	nodes        map[string]*liveNodeState
@@ -1125,7 +1059,7 @@ func NewLiveResolverAdapter(graph *resolver.Graph, opts LiveOptions) *LiveResolv
 
 	a := &LiveResolverAdapter{
 		opts:      opts,
-		pub:       newLivePublisher(),
+		pub:       tui.NewLivePublisher(),
 		graph:     graph,
 		startedAt: time.Now(),
 		nodes:     make(map[string]*liveNodeState),
@@ -1166,7 +1100,7 @@ func (a *LiveResolverAdapter) ensureNodeLocked(name string, phase int) *liveNode
 
 // Updates returns the read-only update channel to pass to kvx.WithOutputUpdates.
 func (a *LiveResolverAdapter) Updates() <-chan any {
-	return a.pub.updates()
+	return a.pub.Channel()
 }
 
 // InitialSnapshot returns the initial snapshot to pass to kvx before execution begins.
@@ -1182,8 +1116,7 @@ func (a *LiveResolverAdapter) Snapshot() any {
 }
 
 func (a *LiveResolverAdapter) nextSnapshotLocked(now time.Time) (uint64, any) {
-	a.seq++
-	return a.seq, buildSnapshotsFromNodes(a.opts, a.startedAt, a.nodes, nil, now)
+	return a.pub.NextSeq(), buildSnapshotsFromNodes(a.opts, a.startedAt, a.nodes, nil, now)
 }
 
 // Start launches the background elapsed-time refresh ticker. Idempotent.
@@ -1204,7 +1137,7 @@ func (a *LiveResolverAdapter) Start() {
 		}
 		a.mu.Unlock()
 		if snap != nil {
-			a.pub.publish(seq, snap)
+			a.pub.PublishSeq(seq, snap)
 		}
 	})
 }
@@ -1218,14 +1151,19 @@ func (a *LiveResolverAdapter) Stop() {
 // intermediate snapshot), and closes the updates channel cleanly.
 func (a *LiveResolverAdapter) Finish(finalPayload any) {
 	a.Stop()
-	a.pub.finish(finalPayload)
+	a.mu.Lock()
+	if finalPayload != nil {
+		a.pub.Publish(finalPayload)
+	}
+	a.pub.Close()
+	a.mu.Unlock()
 }
 
 // Close stops the ticker and closes the updates channel without publishing a
 // final payload.
 func (a *LiveResolverAdapter) Close() {
 	a.Stop()
-	a.pub.close()
+	a.pub.Close()
 }
 
 // FinalGraphView builds the completed resolver x-kvx-graph View and applies
@@ -1254,7 +1192,7 @@ func (a *LiveResolverAdapter) OnPhaseStart(phaseNum int, resolverNames []string)
 	}
 	seq, snap := a.nextSnapshotLocked(now)
 	a.mu.Unlock()
-	a.pub.publish(seq, snap)
+	a.pub.PublishSeq(seq, snap)
 }
 
 // OnResolverComplete marks resolverName as succeeded with elapsed duration.
@@ -1267,7 +1205,7 @@ func (a *LiveResolverAdapter) OnResolverComplete(resolverName string, elapsed ti
 	st.hasDuration = true
 	seq, snap := a.nextSnapshotLocked(now)
 	a.mu.Unlock()
-	a.pub.publish(seq, snap)
+	a.pub.PublishSeq(seq, snap)
 }
 
 // OnResolverFailed marks resolverName as failed without exposing raw error
@@ -1283,7 +1221,7 @@ func (a *LiveResolverAdapter) OnResolverFailed(resolverName string, _ error) {
 	}
 	seq, snap := a.nextSnapshotLocked(now)
 	a.mu.Unlock()
-	a.pub.publish(seq, snap)
+	a.pub.PublishSeq(seq, snap)
 }
 
 // OnResolverSkipped marks resolverName as skipped.
@@ -1295,7 +1233,7 @@ func (a *LiveResolverAdapter) OnResolverSkipped(resolverName string) {
 	st.skipReason = "condition"
 	seq, snap := a.nextSnapshotLocked(now)
 	a.mu.Unlock()
-	a.pub.publish(seq, snap)
+	a.pub.PublishSeq(seq, snap)
 }
 
 // Compile-time check that LiveResolverAdapter implements resolver.ProgressCallback.

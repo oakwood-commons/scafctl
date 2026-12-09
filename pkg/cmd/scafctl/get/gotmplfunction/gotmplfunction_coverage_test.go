@@ -552,6 +552,18 @@ func TestGotmplFunction_InteractivePayloadsAllRoutes(t *testing.T) {
 		detailPayload := opts.buildDetailPayload(&funcs[0])
 		assert.NotContains(t, detailPayload, "exampleCode")
 	})
+
+	t.Run("interactive non-TTY returns ErrNonInteractive", func(t *testing.T) {
+		t.Parallel()
+		ctx, _, opts := newGotmplCtx(t)
+		opts.Interactive = true
+		opts.allFn = func() gotmpl.ExtFunctionList { return funcs }
+
+		err := opts.RunListFunctions(ctx)
+		require.Error(t, err)
+		require.ErrorIs(t, err, kvx.ErrNonInteractive)
+		assert.Contains(t, err.Error(), "interactive mode requires a terminal")
+	})
 }
 
 // ── writeQuietOutput tests ────────────────────────────────────────────────────

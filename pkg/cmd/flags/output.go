@@ -293,7 +293,7 @@ func ValidateInteractiveOutputOptions(outputOpts *kvx.OutputOptions) error {
 		return nil
 	}
 	if outputOpts.IOStreams == nil || outputOpts.IOStreams.Out == nil || !kvx.IsTerminal(outputOpts.IOStreams.Out) {
-		return fmt.Errorf("interactive mode requires a terminal; use -o json or -o yaml for piped output")
+		return fmt.Errorf("%w; use -o json or -o yaml for piped output", kvx.ErrNonInteractive)
 	}
 	return nil
 }

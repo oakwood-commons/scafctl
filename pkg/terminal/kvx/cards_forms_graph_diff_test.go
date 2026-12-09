@@ -163,6 +163,7 @@ func TestRunFormAndFormSnapshot_WithWindowSizeResize(t *testing.T) {
 	// Non-TTY without custom ProgramOptions returns terminal error.
 	_, err := RunForm(nil, []byte(testFormSchemaJSON), WithIO(bytes.NewReader(nil), &bytes.Buffer{}))
 	require.Error(t, err)
+	require.ErrorIs(t, err, ErrNonInteractive)
 	assert.Contains(t, err.Error(), "interactive mode requires a terminal")
 
 	// Headless RunForm with preview, submit, and WindowSizeMsg delivery.

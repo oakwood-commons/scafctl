@@ -50,7 +50,7 @@ func RunForm(initialValues map[string]any, schemaJSON []byte, opts ...Option) (*
 	}
 
 	if len(options.ProgramOptions) == 0 && !IsTerminal(options.Out) {
-		return nil, fmt.Errorf("interactive mode requires a terminal; use -o json or -o yaml for piped output")
+		return nil, fmt.Errorf("%w; use -o json or -o yaml for piped output", ErrNonInteractive)
 	}
 
 	tuiLifecycleMu.Lock()

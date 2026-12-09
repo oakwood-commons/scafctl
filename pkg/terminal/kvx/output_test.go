@@ -360,7 +360,15 @@ func TestOutputOptions_Write_InteractiveErrorWhenNotTTY(t *testing.T) {
 	err := opts.Write(data)
 
 	require.Error(t, err)
+	require.ErrorIs(t, err, ErrNonInteractive)
 	assert.Contains(t, err.Error(), "interactive mode requires a terminal")
+
+	nilOpts := NewOutputOptions(nil)
+	nilOpts.Interactive = true
+	nilErr := nilOpts.Write(data)
+	require.Error(t, nilErr)
+	require.ErrorIs(t, nilErr, ErrNonInteractive)
+	assert.Contains(t, nilErr.Error(), "interactive mode requires a terminal")
 }
 
 func TestOutputOptions_Write_KvxNonTTY_WithExpression(t *testing.T) {
@@ -785,6 +793,7 @@ func TestView_Interactive_NonTTY(t *testing.T) {
 	data := map[string]any{"key": "val"}
 	err := View(data, WithIO(strings.NewReader(""), out), WithInteractive(true))
 	require.Error(t, err)
+	require.ErrorIs(t, err, ErrNonInteractive)
 	assert.Contains(t, err.Error(), "interactive mode requires a terminal")
 }
 

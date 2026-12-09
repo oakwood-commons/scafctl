@@ -652,7 +652,7 @@ func (o *OutputOptions) Write(data any) error {
 	// Guard against nil IOStreams/Out from direct embedder or test calls.
 	if o.IOStreams == nil || o.IOStreams.Out == nil {
 		if o.Interactive {
-			return fmt.Errorf("interactive mode requires a terminal; use -o json or -o yaml for piped output")
+			return fmt.Errorf("%w; use -o json or -o yaml for piped output", ErrNonInteractive)
 		}
 		return nil
 	}
@@ -706,7 +706,7 @@ func (o *OutputOptions) writeKvx(data any) error {
 	if isTTYRequired && !IsTerminal(o.IOStreams.Out) {
 		// Interactive mode always requires a terminal.
 		if o.Interactive {
-			return fmt.Errorf("interactive mode requires a terminal; use -o json or -o yaml for piped output")
+			return fmt.Errorf("%w; use -o json or -o yaml for piped output", ErrNonInteractive)
 		}
 		// Fall back to plain text / non-TTY rendering when piped.
 		// Preserve o.Format so auto mode can still choose trees/cards/plans while

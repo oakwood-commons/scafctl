@@ -5,11 +5,13 @@ package explain
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 
 	"charm.land/lipgloss/v2"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/schema"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
@@ -220,4 +222,234 @@ func TestExplainDisplaySchema_ResizeSnapshots(t *testing.T) {
 			assert.LessOrEqual(t, lipgloss.Width(ln), width, "explain snapshot line exceeds width %d: %q", width, ln)
 		}
 	}
+}
+
+func findFieldByName(t *testing.T, node map[string]any, name string) map[string]any {
+	t.Helper()
+	fields, ok := node["fields"].([]any)
+	require.True(t, ok, "expected fields slice on %v", node["name"])
+	for _, raw := range fields {
+		fm, ok := raw.(map[string]any)
+		if ok && fm["name"] == name {
+			return fm
+		}
+	}
+	t.Fatalf("field %q not found on %v", name, node["name"])
+	return nil
+}
+
+func TestPrepareExplainRender_InteractiveAndFormatModes(t *testing.T) {
+	t.Parallel()
+
+	solKind, err := schema.GetKind("solution")
+	require.NoError(t, err)
+	actKind, err := schema.GetKind("action")
+	require.NoError(t, err)
+
+	newOpts := func(output string, interactive, recursive bool, expr string) *SchemaOptions {
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		return &SchemaOptions{
+			IOStreams: ioStreams,
+			CliParams: settings.NewCliParams(),
+			KvxOutputFlags: flags.KvxOutputFlags{
+				Output:      output,
+				Interactive: interactive,
+				Expression:  expr,
+			},
+			Recursive: recursive,
+		}
+	}
+
+	t.Run("plain -i loads full recursive depth and keeps drillable card schema", func(t *testing.T) {
+		t.Parallel()
+		opts := newOpts("auto", true, false, "")
+		kvxOpts, data, err := opts.prepareExplainRender(context.Background(), solKind, nil)
+		require.NoError(t, err)
+		assert.Equal(t, explainSchemaJSON, kvxOpts.DisplaySchemaJSON)
+
+		specField := findFieldByName(t, data, "spec")
+		assert.NotContains(t, specField, "required", "optional child field should omit false required flag")
+		assert.NotContains(t, specField, "deprecated", "non-deprecated child field should omit false deprecated flag")
+
+		workflowField := findFieldByName(t, specField, "workflow")
+		actionsField := findFieldByName(t, workflowField, "actions")
+		retryField := findFieldByName(t, actionsField, "retry")
+		assert.NotEmpty(t, retryField["fields"], "plain -i must load full nested fields through spec -> workflow -> actions -> retry")
+
+		// Verify required child field preserves bool required for layout:schema AND sets requiredLabel for drilled-in inline header.
+		metaField := findFieldByName(t, data, "metadata")
+		if req, ok := metaField["required"].(bool); ok && req {
+			assert.Equal(t, "required", metaField["requiredLabel"])
+		}
+
+		// Verify deprecated child field on action preserves bool deprecated, sets deprecatedLabel, and folds replacement hint.
+		_, actData, err := opts.prepareExplainRender(context.Background(), actKind, nil)
+		require.NoError(t, err)
+		onErrorField := findFieldByName(t, actData, "onError")
+		assert.Equal(t, true, onErrorField["deprecated"])
+		assert.Equal(t, "DEPRECATED", onErrorField["deprecatedLabel"])
+		assert.Contains(t, onErrorField["description"], "(use continueOnError)")
+	})
+
+	t.Run("-i -o tree and -i -o table bypass card schema and formatting while keeping full recursive depth", func(t *testing.T) {
+		t.Parallel()
+		for _, format := range []string{"tree", "table"} {
+			t.Run(format, func(t *testing.T) {
+				t.Parallel()
+				opts := newOpts(format, true, false, "")
+				kvxOpts, data, err := opts.prepareExplainRender(context.Background(), solKind, nil)
+				require.NoError(t, err)
+				assert.Empty(t, kvxOpts.DisplaySchemaJSON)
+
+				specField := findFieldByName(t, data, "spec")
+				assert.Contains(t, specField, "required", "raw unformatted data preserves boolean required field")
+				assert.NotContains(t, specField, "requiredLabel")
+
+				workflowField := findFieldByName(t, specField, "workflow")
+				actionsField := findFieldByName(t, workflowField, "actions")
+				retryField := findFieldByName(t, actionsField, "retry")
+				assert.NotEmpty(t, retryField["fields"])
+			})
+		}
+	})
+
+	t.Run("-i -o card keeps card schema and full recursive depth", func(t *testing.T) {
+		t.Parallel()
+		opts := newOpts("card", true, false, "")
+		kvxOpts, data, err := opts.prepareExplainRender(context.Background(), solKind, nil)
+		require.NoError(t, err)
+		assert.Equal(t, explainSchemaJSON, kvxOpts.DisplaySchemaJSON)
+
+		specField := findFieldByName(t, data, "spec")
+		workflowField := findFieldByName(t, specField, "workflow")
+		assert.NotEmpty(t, workflowField["fields"])
+	})
+
+	t.Run("-i with -e bypasses card schema and formatting while keeping full recursive depth", func(t *testing.T) {
+		t.Parallel()
+		opts := newOpts("auto", true, false, "_.fields")
+		kvxOpts, data, err := opts.prepareExplainRender(context.Background(), solKind, nil)
+		require.NoError(t, err)
+		assert.Empty(t, kvxOpts.DisplaySchemaJSON)
+
+		specField := findFieldByName(t, data, "spec")
+		workflowField := findFieldByName(t, specField, "workflow")
+		assert.NotEmpty(t, workflowField["fields"])
+		assert.Contains(t, specField, "required")
+	})
+
+	t.Run("non-interactive default stays depth-1 card and -R expands recursively", func(t *testing.T) {
+		t.Parallel()
+		optsDefault := newOpts("auto", false, false, "")
+		kvxOpts, data, err := optsDefault.prepareExplainRender(context.Background(), solKind, nil)
+		require.NoError(t, err)
+		assert.Equal(t, explainSchemaJSON, kvxOpts.DisplaySchemaJSON)
+		specDefault := findFieldByName(t, data, "spec")
+		assert.NotContains(t, specDefault, "fields", "non-interactive default card must remain depth 1")
+
+		optsRec := newOpts("auto", false, true, "")
+		kvxOptsRec, dataRec, err := optsRec.prepareExplainRender(context.Background(), solKind, nil)
+		require.NoError(t, err)
+		assert.Equal(t, explainSchemaJSON, kvxOptsRec.DisplaySchemaJSON)
+		specRec := findFieldByName(t, dataRec, "spec")
+		workflowRec := findFieldByName(t, specRec, "workflow")
+		assert.NotEmpty(t, workflowRec["fields"], "non-interactive -R must expand nested fields")
+	})
+
+	t.Run("non-interactive -o json bypasses card schema and uses default structured depth", func(t *testing.T) {
+		t.Parallel()
+		opts := newOpts("json", false, false, "")
+		kvxOpts, data, err := opts.prepareExplainRender(context.Background(), solKind, nil)
+		require.NoError(t, err)
+		assert.Empty(t, kvxOpts.DisplaySchemaJSON)
+		specField := findFieldByName(t, data, "spec")
+		assert.Contains(t, specField, "fields", "default structured depth includes immediate nested fields")
+		assert.Contains(t, specField, "required")
+	})
+
+	t.Run("interactive non-TTY fails with ErrNonInteractive", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
+		cliParams := settings.NewCliParams()
+		cmd := CommandExplain(cliParams, ioStreams, "scafctl")
+		cmd.SetOut(outBuf)
+		cmd.SetErr(errBuf)
+		cmd.SetArgs([]string{"solution", "-i"})
+
+		err := cmd.Execute()
+		require.Error(t, err)
+		require.ErrorIs(t, err, kvx.ErrNonInteractive)
+		assert.Contains(t, err.Error(), "interactive mode requires a terminal")
+	})
+}
+
+func TestExplainDisplaySchema_InteractiveDrilldownSnapshot(t *testing.T) {
+	// Not parallelized: kvx snapshot rendering mutates package-level expression provider state.
+
+	solKind, err := schema.GetKind("solution")
+	require.NoError(t, err)
+
+	ioStreams, _, _ := terminal.NewTestIOStreams()
+	opts := &SchemaOptions{
+		IOStreams: ioStreams,
+		CliParams: settings.NewCliParams(),
+		KvxOutputFlags: flags.KvxOutputFlags{
+			Output:      "auto",
+			Interactive: true,
+		},
+	}
+	kvxOpts, data, err := opts.prepareExplainRender(context.Background(), solKind, nil)
+	require.NoError(t, err)
+	require.Equal(t, explainSchemaJSON, kvxOpts.DisplaySchemaJSON)
+
+	// Exercise kvx v0.20.0 native target selection and recursive card drill-down
+	// from the root Solution card: filter to "spec", press Enter to drill in,
+	// then verify clean child card rendering and Esc pop back to root.
+	drilledSnap, err := kvx.Snapshot(data,
+		kvx.WithNoColor(true),
+		kvx.WithDimensions(100, 28),
+		kvx.WithDisplaySchemaJSON(kvxOpts.DisplaySchemaJSON),
+		kvx.WithStartKeys([]string{"fspec<Enter><Enter>"}),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, drilledSnap, "spec")
+	assert.Contains(t, drilledSnap, "struct · Spec")
+	assert.Contains(t, drilledSnap, "resolvers")
+	assert.NotContains(t, drilledSnap, "false · false")
+
+	backSnap, err := kvx.Snapshot(data,
+		kvx.WithNoColor(true),
+		kvx.WithDimensions(100, 28),
+		kvx.WithDisplaySchemaJSON(kvxOpts.DisplaySchemaJSON),
+		kvx.WithStartKeys([]string{"fspec<Enter><Enter><Esc>"}),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, backSnap, "Solution")
+
+	// Render nested workflow and deprecated onError child cards directly as well.
+	specField := findFieldByName(t, data, "spec")
+	workflowField := findFieldByName(t, specField, "workflow")
+	workflowSnap, err := kvx.Snapshot(workflowField,
+		kvx.WithNoColor(true),
+		kvx.WithDimensions(100, 28),
+		kvx.WithDisplaySchemaJSON(explainSchemaJSON),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, workflowSnap, "workflow")
+	assert.Contains(t, workflowSnap, "actions")
+	assert.NotContains(t, workflowSnap, "false · false")
+
+	actKind, err := schema.GetKind("action")
+	require.NoError(t, err)
+	_, actData, err := opts.prepareExplainRender(context.Background(), actKind, nil)
+	require.NoError(t, err)
+	onErrorField := findFieldByName(t, actData, "onError")
+	onErrorSnap, err := kvx.Snapshot(onErrorField,
+		kvx.WithNoColor(true),
+		kvx.WithDimensions(100, 24),
+		kvx.WithDisplaySchemaJSON(explainSchemaJSON),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, onErrorSnap, "DEPRECATED")
+	assert.Contains(t, onErrorSnap, "continueOnError")
 }

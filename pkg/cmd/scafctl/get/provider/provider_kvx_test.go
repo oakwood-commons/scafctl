@@ -283,3 +283,138 @@ func TestFormatDetailCardData_SanitizationLegacyWriteAndSchemaNormalization(t *t
 		assert.Contains(t, outBuf.String(), `"http"`, "explicit -o json must still render under --quiet")
 	})
 }
+
+func TestGetProviderDetail_InteractiveAndFormatRouting(t *testing.T) {
+	t.Parallel()
+
+	desc := &provider.Descriptor{
+		Name:         "demo",
+		DisplayName:  "Demo Provider",
+		Description:  "Multi-operation provider with nested schemas.",
+		APIVersion:   "v1",
+		Version:      semver.MustParse("1.0.0"),
+		Category:     "utility",
+		Capabilities: []provider.Capability{provider.CapabilityFrom, provider.CapabilityAction},
+		Operations: []provider.OperationDescriptor{
+			{
+				Name:         "run_task",
+				Description:  "Run a task",
+				Capabilities: []provider.Capability{provider.CapabilityAction},
+				InputSchema: &jsonschema.Schema{
+					Type:     "object",
+					Required: []string{"command"},
+					Properties: map[string]*jsonschema.Schema{
+						"command": {Type: "string", Description: "Shell command"},
+					},
+				},
+				OutputSchema: &jsonschema.Schema{
+					Type: "object",
+					Properties: map[string]*jsonschema.Schema{
+						"exitCode": {Type: "integer", Description: "Exit status"},
+					},
+				},
+			},
+		},
+	}
+
+	t.Run("plain -i launches interactive form", func(t *testing.T) {
+		t.Parallel()
+		opts := &Options{
+			KvxOutputFlags: flags.KvxOutputFlags{Output: "auto", Interactive: true},
+		}
+		assert.True(t, flags.ShouldLaunchInteractiveForm(&opts.KvxOutputFlags))
+		assert.False(t, opts.shouldFormatDetailCard())
+	})
+
+	t.Run("-i -o tree and -i -o table bypass card schema and preserve nested operation schemas", func(t *testing.T) {
+		t.Parallel()
+		for _, format := range []string{"tree", "table"} {
+			t.Run(format, func(t *testing.T) {
+				t.Parallel()
+				opts := &Options{
+					KvxOutputFlags: flags.KvxOutputFlags{
+						Output:         format,
+						FormatExplicit: true,
+						Interactive:    true,
+					},
+				}
+				assert.False(t, flags.ShouldLaunchInteractiveForm(&opts.KvxOutputFlags))
+				assert.False(t, opts.shouldFormatDetailCard())
+
+				payload, schemaJSON := opts.prepareProviderDetailRender(desc, nil, "builtin", nil)
+				assert.Nil(t, schemaJSON, "interactive -o %s must not attach providerDetailSchemaJSON", format)
+
+				ops, ok := payload["operations"].([]map[string]any)
+				require.True(t, ok)
+				require.Len(t, ops, 1)
+				assert.Contains(t, ops[0], "inputSchema", "unprojected provider detail must retain nested operation inputSchema")
+				assert.Contains(t, ops[0], "outputSchema", "unprojected provider detail must retain nested operation outputSchema")
+
+				opPayload, opSchemaJSON := opts.prepareProviderDetailRender(desc, &desc.Operations[0], "builtin", nil)
+				assert.Nil(t, opSchemaJSON, "interactive -o %s must not attach operationDetailSchemaJSON", format)
+				assert.Equal(t, false, opPayload["isWrite"], "unprojected operation detail preserves boolean isWrite")
+			})
+		}
+	})
+
+	t.Run("-i -o card and default auto attach card schema and project operations", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name        string
+			output      string
+			explicit    bool
+			interactive bool
+		}{
+			{name: "default non-interactive auto", output: "auto", explicit: false, interactive: false},
+			{name: "non-interactive explicit card", output: "card", explicit: true, interactive: false},
+			{name: "interactive explicit card", output: "card", explicit: true, interactive: true},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				opts := &Options{
+					KvxOutputFlags: flags.KvxOutputFlags{
+						Output:         tc.output,
+						FormatExplicit: tc.explicit,
+						Interactive:    tc.interactive,
+					},
+				}
+				assert.False(t, flags.ShouldLaunchInteractiveForm(&opts.KvxOutputFlags))
+				assert.True(t, opts.shouldFormatDetailCard())
+
+				payload, schemaJSON := opts.prepareProviderDetailRender(desc, nil, "builtin", nil)
+				assert.Equal(t, providerDetailSchemaJSON, schemaJSON)
+
+				ops, ok := payload["operations"].([]map[string]any)
+				require.True(t, ok)
+				require.Len(t, ops, 1)
+				assert.NotContains(t, ops[0], "inputSchema", "card projection compacts operation rows")
+				assert.Equal(t, "read", ops[0]["isWrite"])
+
+				opPayload, opSchemaJSON := opts.prepareProviderDetailRender(desc, &desc.Operations[0], "builtin", nil)
+				assert.Equal(t, operationDetailSchemaJSON, opSchemaJSON)
+				assert.Equal(t, "read-only", opPayload["isWrite"])
+			})
+		}
+	})
+
+	t.Run("interactive -o tree and -o table fail cleanly with ErrNonInteractive on non-TTY", func(t *testing.T) {
+		t.Parallel()
+		for _, format := range []string{"tree", "table"} {
+			t.Run(format, func(t *testing.T) {
+				t.Parallel()
+				var out, errBuf bytes.Buffer
+				ioStreams := &terminal.IOStreams{Out: &out, ErrOut: &errBuf}
+				cliParams := &settings.Run{NoColor: true, BinaryName: "mycli"}
+				ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
+
+				cmd := CommandProvider(cliParams, ioStreams, "get")
+				cmd.SetArgs([]string{"file", "-i", "-o", format})
+				cmd.SetContext(ctx)
+				err := cmd.Execute()
+				require.Error(t, err)
+				require.ErrorIs(t, err, kvx.ErrNonInteractive)
+			})
+		}
+	})
+}

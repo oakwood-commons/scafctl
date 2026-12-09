@@ -604,10 +604,12 @@ func TestView_ScalarAndScalarSlice_InteractiveAndDiagramLayouts(t *testing.T) {
 	// rather than silently writing plain text.
 	errScalar := View("hello", WithIO(strings.NewReader(""), &bytes.Buffer{}), WithInteractive(true))
 	require.Error(t, errScalar)
+	require.ErrorIs(t, errScalar, ErrNonInteractive)
 	assert.Contains(t, errScalar.Error(), "interactive mode requires a terminal")
 
 	errSlice := View([]string{"alpha", "beta"}, WithIO(strings.NewReader(""), &bytes.Buffer{}), WithInteractive(true))
 	require.Error(t, errSlice)
+	require.ErrorIs(t, errSlice, ErrNonInteractive)
 	assert.Contains(t, errSlice.Error(), "interactive mode requires a terminal")
 
 	// Mermaid and tree layouts on scalar slices must render diagrams, not bare plain text.

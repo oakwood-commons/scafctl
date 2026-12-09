@@ -14,6 +14,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
@@ -548,31 +549,31 @@ func TestLiveResolverAdapter_TickerFailureAndFinalGraphView(t *testing.T) {
 func TestLivePublisher_RejectsOutOfOrderStaleSnapshot(t *testing.T) {
 	t.Parallel()
 
-	pub := newLivePublisher()
-	defer pub.close()
+	pub := tui.NewLivePublisher()
+	defer pub.Close()
 
-	pub.publish(2, "succeeded")
-	pub.publish(1, "running") // stale out-of-order snapshot must be dropped
-	pub.publish(2, "duplicate")
+	assert.True(t, pub.PublishSeq(2, "succeeded"))
+	assert.False(t, pub.PublishSeq(1, "running")) // stale out-of-order snapshot must be dropped
+	assert.False(t, pub.PublishSeq(2, "duplicate"))
 
 	select {
-	case got := <-pub.updates():
+	case got := <-pub.Channel():
 		assert.Equal(t, "succeeded", got)
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for published snapshot")
 	}
 
 	// Verify a subsequent older sequence after draining is still dropped.
-	pub.publish(1, "late-stale")
+	assert.False(t, pub.PublishSeq(1, "late-stale"))
 	select {
-	case got := <-pub.updates():
+	case got := <-pub.Channel():
 		t.Fatalf("expected stale snapshot to be dropped, got %v", got)
 	default:
 	}
 
-	pub.publish(3, "final-tick")
+	assert.True(t, pub.PublishSeq(3, "final-tick"))
 	select {
-	case got := <-pub.updates():
+	case got := <-pub.Channel():
 		assert.Equal(t, "final-tick", got)
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for newer snapshot")
