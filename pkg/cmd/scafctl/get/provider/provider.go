@@ -750,8 +750,8 @@ func (o *Options) appendOfficialProviders(ctx context.Context, output []Summary)
 		seen[s.Name] = true
 	}
 
-	var nilPool *plugin.Pool
-	descCacheAllowed := nilPool.DescriptorCacheAllowed(ctx)
+	var nilFetcher *plugin.Fetcher
+	descCacheAllowed := nilFetcher.DescriptorCacheAllowed(ctx)
 	descCache := o.descriptorCache()
 	cache := plugin.NewCache(settings.PluginCacheDirFor(o.BinaryName))
 	officialReg := official.RegistryFromContext(ctx)
@@ -834,9 +834,9 @@ func (o *Options) appendCachedPlugins(ctx context.Context, output []Summary) []S
 		}
 	}
 
-	var nilPool *plugin.Pool
+	var nilFetcher *plugin.Fetcher
 	var descCache *plugin.DescriptorCache
-	if nilPool.DescriptorCacheAllowed(ctx) {
+	if nilFetcher.DescriptorCacheAllowed(ctx) {
 		descCache = o.descriptorCache()
 	}
 

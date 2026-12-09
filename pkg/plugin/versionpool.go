@@ -25,6 +25,16 @@ import (
 
 var ErrUnresolvedDependency = errors.New("dependency has no catalog; must be resolved to a concrete catalog before reaching the pool")
 
+const (
+	// DefaultVersionPoolIdleTimeout is the idle eviction timeout long-lived
+	// hosts (such as the MCP server) apply via WithVersionPoolIdleTimeout.
+	DefaultVersionPoolIdleTimeout = 5 * time.Minute
+	// DefaultVersionPoolMaxPlugins is the distinct plugin-version bound
+	// long-lived hosts (such as the MCP server) apply via
+	// WithVersionPoolMaxPlugins.
+	DefaultVersionPoolMaxPlugins = 50
+)
+
 type (
 	pluginIdentity        = identity.PluginIdentity
 	pluginVersionIdentity = identity.VersionedPluginIdentity
@@ -174,6 +184,7 @@ type options struct {
 	sanitizeEnv     bool           // prepend WithSanitizedEnv() on spawn
 	baseConfig      ProviderConfig // host-static config delivered to each pooled provider at load
 	tracerProvider  trace.TracerProvider
+	resolver        func(context.Context, []solution.PluginDependency) ([]catalog.ArtifactInfo, error)
 }
 
 type Option func(*options)
@@ -249,6 +260,23 @@ func WithVersionPoolClientOptions(opts ...ClientOption) Option {
 	}
 }
 
+// WithVersionPoolClientSpawner overrides how the pool launches plugin clients
+// from a resolved binary path. When nil (the default), NewClient is used.
+// Intended for tests that back pooled providers with in-process ProviderPlugin
+// mocks (see NewClientFromPlugin). It mirrors WithClientSpawner (a PoolOption)
+// but returns an Option for NewVersionPool.
+func WithVersionPoolClientSpawner(fn func(path string, opts ...ClientOption) (*Client, error)) Option {
+	return func(o *options) {
+		if fn == nil {
+			o.newClient = defaultClientFactory
+			return
+		}
+		o.newClient = func(path string, opts ...ClientOption) (pluginClient, error) {
+			return fn(path, opts...)
+		}
+	}
+}
+
 // WithVersionPoolSanitizeEnv controls whether spawned plugin clients get a
 // sanitized environment (true) or inherit the host environment (false). API
 // server deployments should use true; MCP interactive sessions may use false so
@@ -306,6 +334,17 @@ func WithVersionPoolBaseProviderConfig(cfg ProviderConfig) Option {
 func WithVersionPoolTracerProvider(tp trace.TracerProvider) Option {
 	return func(o *options) {
 		o.tracerProvider = tp
+	}
+}
+
+// WithVersionPoolResolver overrides how the pool resolves the "latest" (and
+// empty) version of a dependency to a concrete catalog version. When unset (or
+// nil), the fetcher's ResolvePlugins is used, which requires the catalog to be
+// reachable. Wrap it with WithCacheFallback to resolve from the local plugin
+// cache when the catalog is unreachable.
+func WithVersionPoolResolver(fn func(context.Context, []solution.PluginDependency) ([]catalog.ArtifactInfo, error)) Option {
+	return func(o *options) {
+		o.resolver = fn
 	}
 }
 
@@ -416,8 +455,9 @@ func (vp *VersionPool) ensureOneByConstraint(ctx context.Context, dep solution.P
 // ensureOneByLatest handles the "latest" sentinel (and the empty version
 // string). Unlike a concrete version or a range, "latest" cannot be matched
 // against the index without first learning which concrete version it currently
-// points at, so this path ALWAYS resolves it via the fetcher (which caches the
-// resolution) and only then decides whether the pool already has that version.
+// points at, so this path ALWAYS resolves it via the pool's resolver (see
+// WithVersionPoolResolver) and only then decides whether the pool already has
+// that version.
 //
 // The flow is: resolve -> reuse the pooled entry for the resolved version if we
 // already have it (cheap, no download) -> otherwise fetch the binary and spawn.
@@ -429,11 +469,15 @@ func (vp *VersionPool) ensureOneByLatest(ctx context.Context, dep solution.Plugi
 		return nil, false, fmt.Errorf("plugin fetcher not available")
 	}
 
-	// Always resolve the sentinel to a concrete version. The fetcher caches this
-	// resolution, and scoping it to dep's catalog keeps it consistent with the
-	// fetch below (a chain fallback would risk resolving against a different
-	// catalog than the one we later download from).
-	infos, err := vp.fetcher.ResolvePlugins(ctx, []solution.PluginDependency{dep})
+	// Always resolve the sentinel to a concrete version. Scoping it to dep's
+	// catalog keeps it consistent with the fetch below (a chain fallback would
+	// risk resolving against a different catalog than the one we later
+	// download from).
+	resolve := vp.fetcher.ResolvePlugins
+	if vp.opts.resolver != nil {
+		resolve = vp.opts.resolver
+	}
+	infos, err := resolve(ctx, []solution.PluginDependency{dep})
 	if err != nil {
 		return nil, false, withStage(StageResolve, fmt.Errorf("resolving latest for plugin %q: %w", dep.DisplayName(), err))
 	}
@@ -479,11 +523,14 @@ func (vp *VersionPool) ensureOneByLatest(ctx context.Context, dep solution.Plugi
 	}
 	vp.mu.Unlock()
 
-	// Not pooled: fetch the binary and spawn. fetchResolveCommit keys the entry
-	// off the version the fetch resolves, so a between-calls upstream move is
-	// committed consistently (and its own re-check still catches a concurrent
-	// load of the same version).
-	return vp.fetchResolveCommit(ctx, dep, id, acquire)
+	// Not pooled: fetch the binary and spawn. Pin the fetch to the version we
+	// just resolved: passing "latest" through would let the fetcher re-resolve
+	// it independently (e.g. prefer an older cached copy), so the spawned
+	// version could differ from the one the resolver chose. fetchResolveCommit's
+	// own re-check still catches a concurrent load of the same version.
+	pinned := dep
+	pinned.Version = version.String()
+	return vp.fetchResolveCommit(ctx, pinned, id, acquire)
 }
 
 // fetchResolveCommit is the shared slow path for the constraint and latest
@@ -705,14 +752,33 @@ func (vp *VersionPool) registerProviders(ctx context.Context, entry *poolEntry, 
 
 // newSpawnContext derives a context for a background spawn. It is bounded by
 // the pool's lifetime (not the request's), so a cancelled request never aborts
-// a spawn other waiters depend on, but it carries the request's span context so
-// the spawn's spans join the request's trace instead of starting orphan traces.
+// a spawn other waiters depend on, but it carries the request's values (catalog
+// index, fetched-plugin checks, config) and span context so the fetch honors
+// the requester's policy and the spawn's spans join the request's trace.
 func (vp *VersionPool) newSpawnContext(parent context.Context) (context.Context, context.CancelFunc) {
-	ctx := trace.ContextWithSpanContext(vp.ctx, trace.SpanContextFromContext(parent))
+	ctx := context.Context(&spawnValuesContext{
+		Context: trace.ContextWithSpanContext(vp.ctx, trace.SpanContextFromContext(parent)),
+		values:  context.WithoutCancel(parent),
+	})
 	if vp.opts.spawnTimeout > 0 {
 		return context.WithTimeout(ctx, vp.opts.spawnTimeout)
 	}
 	return context.WithCancel(ctx)
+}
+
+// spawnValuesContext takes cancellation and deadline from the embedded pool
+// context and resolves values from the requesting context first, falling back
+// to the pool context.
+type spawnValuesContext struct {
+	context.Context
+	values context.Context
+}
+
+func (c *spawnValuesContext) Value(key any) any {
+	if v := c.values.Value(key); v != nil {
+		return v
+	}
+	return c.Context.Value(key)
 }
 
 // tracer returns the tracer for the pool's spans.
@@ -762,6 +828,15 @@ func (vp *VersionPool) ensureOne(ctx context.Context, dep solution.PluginDepende
 	}
 	if vp.opts.deniedPlugins.IsDenied(dep.CatalogName(), dep.ArtifactName()) {
 		return nil, false, fmt.Errorf("plugin %q: %w", dep.ArtifactName(), ErrPluginDenied)
+	}
+	// Request-scoped policy (catalog allowlist, per-catalog plugin rules, and
+	// the request plugin check) is re-evaluated on every acquisition, pinned and
+	// pooled entries included. Those rules otherwise run only on a fresh fetch,
+	// so a plugin pooled for one request could reach a request that could not
+	// have fetched it. Policy has no version dimension and entries are keyed by
+	// {catalog, name}, so this runs before any entry is selected or acquired.
+	if err := checkRequestPolicy(ctx, dep, dep.CatalogName()); err != nil {
+		return nil, false, requestPolicyError(dep, err)
 	}
 	// Startup-adopted (pinned) entries remain usable even when external plugin
 	// loading is disabled or restricted by an allowlist, matching Pool.Adopt
@@ -908,6 +983,17 @@ func (vp *VersionPool) releaseEntry(entry *poolEntry) {
 	if client != nil {
 		client.Kill()
 	}
+}
+
+// requestPolicyError wraps a request-policy rejection with the plugin name.
+// Errors that already carry a policy sentinel keep it; catalog policy errors
+// from the request index are tagged ErrPluginNotAllowed so callers map them
+// like every other allowlist rejection.
+func requestPolicyError(dep solution.PluginDependency, err error) error {
+	if errors.Is(err, ErrPluginDenied) || errors.Is(err, ErrPluginNotAllowed) || errors.Is(err, ErrExternalDisabled) {
+		return fmt.Errorf("plugin %q: %w", dep.DisplayName(), err)
+	}
+	return fmt.Errorf("plugin %q: %w: %w", dep.DisplayName(), ErrPluginNotAllowed, err)
 }
 
 func (vp *VersionPool) validateEnsure(dep pluginArtifact) error {

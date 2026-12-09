@@ -18,7 +18,6 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	pkglint "github.com/oakwood-commons/scafctl/pkg/lint"
-	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting"
@@ -1829,28 +1828,6 @@ spec:
 			})
 		}
 	}
-}
-
-// TestWithSolutionDir verifies the withSolutionDir helper: an empty directory
-// leaves the context untouched (stdin / unbundled catalog runs), while a
-// non-empty directory is anchored on the context for solution-relative reads.
-func TestWithSolutionDir(t *testing.T) {
-	t.Run("empty solutionDir leaves context unchanged", func(t *testing.T) {
-		ctx := context.Background()
-		got := withSolutionDir(ctx, "")
-
-		_, ok := provider.SolutionDirectoryFromContext(got)
-		assert.False(t, ok, "no solution directory should be set for empty input")
-	})
-
-	t.Run("non-empty solutionDir is anchored on the context", func(t *testing.T) {
-		dir := t.TempDir()
-		got := withSolutionDir(context.Background(), dir)
-
-		solDir, ok := provider.SolutionDirectoryFromContext(got)
-		require.True(t, ok, "solution directory should be set")
-		assert.Equal(t, dir, solDir)
-	})
 }
 
 func TestHandleGetRunCommand(t *testing.T) {

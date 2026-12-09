@@ -40,8 +40,6 @@ func TestMCP_ProviderPolicyEnforcement(t *testing.T) {
 
 	officialReg := official.NewRegistry()
 	baseCtx := official.WithRegistry(context.Background(), officialReg)
-	pool := plugin.NewPool(baseCtx, nil, regClone, logr.Discard())
-	defer pool.Shutdown()
 
 	appCfg := &config.Config{
 		Providers: config.ProvidersPolicyConfig{
@@ -56,7 +54,6 @@ func TestMCP_ProviderPolicyEnforcement(t *testing.T) {
 
 	srv, err := NewServer(
 		WithServerRegistry(regClone),
-		WithServerPluginPool(pool),
 		WithServerConfig(appCfg),
 		WithServerContext(config.WithConfig(baseCtx, appCfg)),
 		WithServerVersion("test"),
@@ -325,18 +322,13 @@ func TestMCP_EnsureProvider_EnforcesResolvedCatalogPolicyBeforeSpawnAndAcrossRel
 		regClone := reg.ShallowClone()
 
 		var spawnCount atomic.Int32
-		pool := plugin.NewPool(
-			context.Background(),
-			fetcher,
-			regClone,
-			logr.Discard(),
-			plugin.WithIdleTimeout(0),
-			plugin.WithClientSpawner(func(_ string, _ ...plugin.ClientOption) (*plugin.Client, error) {
+		poolOpts := versionPoolOpts(t, context.Background(), fetcher, regClone,
+			plugin.WithVersionPoolIdleTimeout(0),
+			plugin.WithVersionPoolClientSpawner(func(_ string, _ ...plugin.ClientOption) (*plugin.Client, error) {
 				spawnCount.Add(1)
 				return nil, fmt.Errorf("spawner must not be invoked")
 			}),
 		)
-		defer pool.Shutdown()
 
 		denyCatCfg := &config.Config{
 			Catalogs: baseCfg.Catalogs,
@@ -347,15 +339,14 @@ func TestMCP_EnsureProvider_EnforcesResolvedCatalogPolicyBeforeSpawnAndAcrossRel
 				},
 			},
 		}
-		srv, err := NewServer(
-			WithServerRegistry(regClone),
-			WithServerPluginPool(pool),
+		srv, err := NewServer(append(poolOpts,
 			WithServerConfig(denyCatCfg),
 			WithServerContext(catalogindex.WithIndex(config.WithConfig(context.Background(), denyCatCfg), idx)),
 			WithServerVersion("test"),
-		)
+		)...)
 		require.NoError(t, err)
 		defer srv.Close()
+		srv.resolvePlugins = pinnedResolver("untrusted", "1.0.0")
 
 		schemaReq := mcp.CallToolRequest{}
 		schemaReq.Params.Name = "get_provider_schema"
@@ -381,13 +372,9 @@ func TestMCP_EnsureProvider_EnforcesResolvedCatalogPolicyBeforeSpawnAndAcrossRel
 		regClone := reg.ShallowClone()
 
 		var spawnCount atomic.Int32
-		pool := plugin.NewPool(
-			context.Background(),
-			fetcher,
-			regClone,
-			logr.Discard(),
-			plugin.WithIdleTimeout(0),
-			plugin.WithClientSpawner(func(_ string, _ ...plugin.ClientOption) (*plugin.Client, error) {
+		poolOpts := versionPoolOpts(t, context.Background(), fetcher, regClone,
+			plugin.WithVersionPoolIdleTimeout(0),
+			plugin.WithVersionPoolClientSpawner(func(_ string, _ ...plugin.ClientOption) (*plugin.Client, error) {
 				spawnCount.Add(1)
 				return plugin.NewClientFromPlugin(&stubMCPProviderPlugin{
 					name: "untrusted-prov",
@@ -401,18 +388,16 @@ func TestMCP_EnsureProvider_EnforcesResolvedCatalogPolicyBeforeSpawnAndAcrossRel
 				}, "untrusted-prov"), nil
 			}),
 		)
-		defer pool.Shutdown()
 
 		currentCfg := &config.Config{Catalogs: baseCfg.Catalogs}
-		srv, err := NewServer(
-			WithServerRegistry(regClone),
-			WithServerPluginPool(pool),
+		srv, err := NewServer(append(poolOpts,
 			WithServerConfig(currentCfg),
 			WithServerContext(catalogindex.WithIndex(config.WithConfig(context.Background(), currentCfg), idx)),
 			WithServerVersion("test"),
-		)
+		)...)
 		require.NoError(t, err)
 		defer srv.Close()
+		srv.resolvePlugins = pinnedResolver("untrusted", "1.0.0")
 
 		activeCfg := atomic.Pointer[config.Config]{}
 		activeCfg.Store(currentCfg)
@@ -421,9 +406,9 @@ func TestMCP_EnsureProvider_EnforcesResolvedCatalogPolicyBeforeSpawnAndAcrossRel
 		})
 
 		// Initially unrestricted: provider resolves and spawns once.
-		rel, ensureErr := srv.ensureProvider(context.Background(), "untrusted-prov")
+		acq, ensureErr := srv.ensureProvider(context.Background(), "untrusted-prov")
 		require.NoError(t, ensureErr)
-		rel()
+		acq.Release()
 		assert.Equal(t, int32(1), spawnCount.Load())
 
 		// Reload config with denied: [untrusted/*] -> already-pooled entry is rejected and evicted.
@@ -450,9 +435,6 @@ func TestMCP_EnsureProvider_EnforcesResolvedCatalogPolicyBeforeSpawnAndAcrossRel
 		require.NoError(t, err)
 		regClone := reg.ShallowClone()
 
-		pool := plugin.NewPool(context.Background(), nil, regClone, logr.Discard())
-		defer pool.Shutdown()
-
 		disabledCfg := &config.Config{
 			Settings: config.Settings{
 				DisableOfficialProviders: true,
@@ -460,7 +442,6 @@ func TestMCP_EnsureProvider_EnforcesResolvedCatalogPolicyBeforeSpawnAndAcrossRel
 		}
 		srv, err := NewServer(
 			WithServerRegistry(regClone),
-			WithServerPluginPool(pool),
 			WithServerConfig(disabledCfg),
 			WithServerContext(config.WithConfig(context.Background(), disabledCfg)),
 			WithServerVersion("test"),
@@ -557,11 +538,7 @@ spec:
 		assert.True(t, gitRes.IsError)
 		assert.Contains(t, gitRes.Content[0].(mcp.TextContent).Text, "denied by provider policy")
 
-		// 2. prepareOptions keeps base fetcher unrestricted by providers.allowedCatalogs so auth-handler catalogs stay available.
-		prepOpts := srv.prepareOptions(baseCtx)
-		assert.NotEmpty(t, prepOpts)
-
-		// 3. Reload failure fails closed even after starting with a valid snapshot.
+		// 2. Reload failure fails closed even after starting with a valid snapshot.
 		var reloadFail atomic.Bool
 		reloadFail.Store(true)
 		srv.cfgReloader = newConfigReloaderWithLoader(initialCfg, 0, logr.Discard(), func() (*config.Config, error) {
@@ -588,7 +565,7 @@ spec:
 		require.NoError(t, err)
 		assert.False(t, okRes.IsError)
 
-		// 4. Without a plugin pool, list_providers preserves cached catalog provenance for trusted/* and skips excluded cached binaries before probing.
+		// 3. Without a plugin pool, list_providers preserves cached catalog provenance for trusted/* and skips excluded cached binaries before probing.
 		cacheHome := t.TempDir()
 		t.Setenv("XDG_CACHE_HOME", cacheHome)
 		catIdx := catalogindex.FromConfig(initialCfg)
@@ -744,42 +721,35 @@ spec:
 				provider.CapabilityFrom: schemahelper.ObjectSchema(nil, nil),
 			},
 		}
-		pool := plugin.NewPool(
-			baseCtx,
-			fetcher,
-			regClone,
-			logr.Discard(),
-			plugin.WithClientSpawner(func(binPath string, _ ...plugin.ClientOption) (*plugin.Client, error) {
+		poolOpts := versionPoolOpts(t, baseCtx, fetcher, regClone,
+			plugin.WithVersionPoolClientSpawner(func(binPath string, _ ...plugin.ClientOption) (*plugin.Client, error) {
 				spawnedPath.Store(binPath)
 				return plugin.NewClientFromPlugin(&stubMCPProviderPlugin{name: "shared-prov", desc: stubDesc}, "shared-prov"), nil
 			}),
 		)
-		defer pool.Shutdown()
 
 		// Seed a startup load error on s.ctx so nested fallbackContext in pool validator tests ClearLoadError marker survival.
 		serverStartupCtx := config.WithLoadError(baseCtx, fmt.Errorf("startup malformed config"))
-		srv, err := NewServer(
-			WithServerRegistry(regClone),
-			WithServerPluginPool(pool),
+		srv, err := NewServer(append(poolOpts,
 			WithServerConfig(multiCatCfg),
 			WithServerContext(serverStartupCtx),
 			WithServerVersion("test"),
-		)
+		)...)
 		require.NoError(t, err)
 		defer srv.Close()
+		// Catalog selection is the resolver's job; pin to the trusted copy offline.
+		srv.resolvePlugins = pinnedResolver("trusted", "1.0.0")
 
 		srv.cfgReloader = newConfigReloaderWithLoader(nil, 0, logr.Discard(), func() (*config.Config, error) {
 			return multiCatCfg, nil
 		})
 
 		// Direct MCP ensureProvider skips earlier untrusted cache copy, selects trusted copy, and clears startup error across nested fallbackContext.
-		rel, ensureErr := srv.ensureProvider(context.Background(), "shared-prov")
+		acq, ensureErr := srv.ensureProvider(context.Background(), "shared-prov")
 		require.NoError(t, ensureErr)
-		rel()
+		acq.Release()
 		assert.Equal(t, trustedBinPath, spawnedPath.Load())
-		_, provSrc, hasProv := pool.ProvenanceForProvider("shared-prov")
-		assert.True(t, hasProv)
-		assert.Equal(t, "trusted", provSrc)
+		assert.Equal(t, "trusted", acq.Dep.CatalogName())
 	})
 
 	t.Run("fails closed via Manager.Load reload when signature config is invalid and preserves inherited server catalog restrictions", func(t *testing.T) {

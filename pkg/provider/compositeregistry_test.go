@@ -492,6 +492,19 @@ func TestProviderRegistry_GetBuiltin_Unknown(t *testing.T) {
 	assert.Nil(t, got)
 }
 
+// TestCompositeRegistry_Base verifies Base returns the registry the composite
+// was built around, so base-tier registrations are visible through it.
+func TestCompositeRegistry_Base(t *testing.T) {
+	t.Parallel()
+
+	base := NewRegistry()
+	r := NewCompositeRegistryFromBase(base)
+	assert.Same(t, base, r.Base())
+
+	require.NoError(t, r.RegisterBase(newMockProvider("shell", "1.0.0")))
+	assert.True(t, r.Base().Has("shell"))
+}
+
 // TestProviderRegistry_External delegates registration, lookup, and removal to
 // the versioned tier keyed by {catalog, name, version}.
 func TestProviderRegistry_External(t *testing.T) {

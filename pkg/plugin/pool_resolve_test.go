@@ -344,10 +344,8 @@ func TestDiscoverCachedProviders_And_ProbeCachedProviderDescriptor(t *testing.T)
 	require.NotNil(t, probed)
 	assert.Equal(t, "echo", probed.Name)
 
-	disabledPool := NewPool(context.Background(), nil, provider.NewRegistry(), logr.Discard(), WithDisableExternal(true))
-	defer disabledPool.Shutdown()
-	assert.Empty(t, DiscoverCachedProviders(context.Background(), CachedProviderProbeConfig{Pool: disabledPool, BinaryName: "mycli"}, nil))
-	_, extErr := ProbeCachedProviderDescriptor(context.Background(), "echo", CachedProviderProbeConfig{Pool: disabledPool, BinaryName: "mycli"})
+	assert.Empty(t, DiscoverCachedProviders(context.Background(), CachedProviderProbeConfig{DisableExternal: true, BinaryName: "mycli"}, nil))
+	_, extErr := ProbeCachedProviderDescriptor(context.Background(), "echo", CachedProviderProbeConfig{DisableExternal: true, BinaryName: "mycli"})
 	require.ErrorIs(t, extErr, ErrExternalDisabled)
 
 	// Without a pool, WithFetchedPluginCheck rejects excluded cached plugins BEFORE probing binaries.

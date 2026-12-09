@@ -149,6 +149,19 @@ func (sr *ExecutionRegistry[T]) List() []provider.Provider {
 	return providers
 }
 
+// ResolvedNames returns the raw provider names (as written in the solution)
+// that resolve against the external tier, in unspecified order.
+func (sr *ExecutionRegistry[T]) ResolvedNames() []string {
+	if sr == nil {
+		return nil
+	}
+	names := make([]string, 0, len(sr.resolution))
+	for name := range sr.resolution {
+		names = append(names, name)
+	}
+	return names
+}
+
 func (sr *ExecutionRegistry[T]) getExternal(dep T) (provider.Provider, bool) {
 	return sr.composite.GetExternal(dep.ArtifactName(),
 		provider.WithCatalogName(dep.CatalogName()),

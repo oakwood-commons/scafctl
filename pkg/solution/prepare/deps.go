@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Masterminds/semver/v3"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
@@ -140,12 +139,6 @@ func effectiveProviderDependencies(sol *solution.Solution, strategy executionReg
 		}
 	}
 	return result, nil
-}
-
-// isOfficialShortName reports whether dep is a short-name dependency bound to
-// the official catalog by providerdeps.Effective.
-func isOfficialShortName(dep solution.PluginDependency) bool {
-	return dep.Source == nil && strings.EqualFold(dep.Catalog, official.CatalogName)
 }
 
 // resolveRemoteRegistry resolves the registry origins of sourced provider dependencies to configured catalog aliases. It returns an error if any registry is not a configured catalog.
@@ -295,7 +288,7 @@ func depKindLabel(dep solution.PluginDependency) string {
 // withhold from the fetcher.
 func resolveByLockModeInternal(ctx context.Context, dep solution.PluginDependency, lock *bundler.LockFile, mode LockMode, resolver RegistryAliasResolver) (solution.PluginDependency, *bundler.LockPlugin, error) {
 	switch mode.OrDefault() {
-	case LockModeStrict:
+	case LockModeStrict, LockModeAuto: // OrDefault maps Auto to Strict; listed for exhaustiveness.
 		resolved, err := resolveStrict(dep, lock, resolver)
 		return resolved, nil, err
 	case LockModeConstrained:
@@ -538,16 +531,15 @@ func poisonPluginResolver(_ context.Context, _ []solution.PluginDependency) ([]c
 // registryCatalogBinder is the pool-path strategy: it resolves every catalogless
 // dep to a concrete catalog via the registry batch resolver and guarantees a
 // non-empty catalog on every dep, erroring if the resolver leaves one unbound.
-// It also pins official short-name deps that carry a constraint (or "latest")
-// to a concrete version within the official catalog, so the pool acquires the
-// same version for every request.
+// Deps already bound to a catalog (official short names included) go to the
+// pool unchanged; the pool resolves their version constraint itself.
 // Postcondition: no catalogless deps remain.
 func registryCatalogBinder(resolve ResolvePluginsFunc) catalogBinder {
 	return func(ctx context.Context, deps []providerDependency) ([]providerDependency, error) {
 		depsToResolve := make([]solution.PluginDependency, 0, len(deps))
 		originalIndices := make([]int, 0, len(deps))
 		for i, dep := range deps {
-			if needsRegistryResolution(dep.PluginDependency) {
+			if dep.CatalogName() == "" {
 				depsToResolve = append(depsToResolve, dep.PluginDependency)
 				originalIndices = append(originalIndices, i)
 			}
@@ -583,29 +575,6 @@ func registryCatalogBinder(resolve ResolvePluginsFunc) catalogBinder {
 
 		return deps, nil
 	}
-}
-
-// needsRegistryResolution reports whether the pool path must resolve dep
-// through the registry before acquiring it:
-//   - a catalogless dep needs a catalog bound;
-//   - an official short name declared with a constraint or "latest" needs a
-//     concrete version pinned, so every request acquires the same version.
-func needsRegistryResolution(dep solution.PluginDependency) bool {
-	switch {
-	case dep.CatalogName() == "":
-		return true
-	case isOfficialShortName(dep):
-		return !isExactVersion(dep.Version)
-	default:
-		return false
-	}
-}
-
-// isExactVersion reports whether v is a concrete semantic version rather than
-// a constraint or "latest".
-func isExactVersion(v string) bool {
-	_, err := semver.StrictNewVersion(strings.TrimPrefix(v, "v"))
-	return err == nil
 }
 
 // ProviderBinder makes deps available in a composite registry. lockPlugins

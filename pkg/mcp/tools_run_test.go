@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -450,6 +449,33 @@ func (p *pooledDualCapPlugin) ExtractDependencies(_ context.Context, _ string, _
 	return nil, nil
 }
 
+// newVersionPoolTestServer builds an MCP server whose plugin providers are
+// served by a VersionPool over a clone of the built-in registry. spawn stands
+// in for launching plugin binaries.
+func newVersionPoolTestServer(t *testing.T, fetcher *plugin.Fetcher, spawn func(path string, opts ...plugin.ClientOption) (*plugin.Client, error)) (*Server, *plugin.VersionPool) {
+	t.Helper()
+	reg := cloneBuiltinRegistry(t)
+	composite := provider.NewCompositeRegistryFromBase(reg)
+	pool := plugin.NewVersionPool(
+		context.Background(),
+		fetcher,
+		composite,
+		plugin.WithVersionPoolIdleTimeout(0),
+		plugin.WithVersionPoolClientSpawner(spawn),
+	)
+	t.Cleanup(pool.Shutdown)
+
+	srv, err := NewServer(
+		WithServerRegistry(reg),
+		WithServerCompositeRegistry(composite),
+		WithServerVersionPool(pool),
+		WithServerPluginFetcher(fetcher),
+		WithServerVersion("test"),
+	)
+	require.NoError(t, err)
+	return srv, pool
+}
+
 func TestHandleRunSolution_PooledPluginProvenance(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", tmpDir)
@@ -457,41 +483,24 @@ func TestHandleRunSolution_PooledPluginProvenance(t *testing.T) {
 	xdg.Reload()
 	t.Cleanup(func() { xdg.Reload() })
 
-	cache := plugin.NewCache(filepath.Join(tmpDir, "plugin-cache"))
-	platform := plugin.CurrentPlatform()
-	cacheKey := plugin.PluginCacheKey("mockpoolprov", solution.PluginKindProvider)
-	_, err := cache.Put(cacheKey, "1.4.2", platform, []byte("pooled-bin-142"))
-	require.NoError(t, err)
-
 	fetcher := plugin.NewFetcher(plugin.FetcherConfig{
-		Cache:      cache,
-		Platform:   platform,
+		CatalogFetcher: &mockProvenanceCatalogFetcher{
+			artifacts: map[string][]mockProvenanceCatalogArtifact{
+				"mockpoolprov": {{version: "1.4.2", catalog: "official"}},
+			},
+		},
+		Cache:      plugin.NewCache(filepath.Join(tmpDir, "plugin-cache")),
+		Platform:   plugin.CurrentPlatform(),
 		BinaryName: "mycli",
 		Logger:     logr.Discard(),
 	})
 
-	reg := cloneBuiltinRegistry(t)
-	pool := plugin.NewPool(
-		context.Background(),
-		fetcher,
-		reg,
-		logr.Discard(),
-		plugin.WithIdleTimeout(0),
-		plugin.WithClientSpawner(func(_ string, _ ...plugin.ClientOption) (*plugin.Client, error) {
-			return plugin.NewClientFromPlugin(&pooledDualCapPlugin{
-				name:        "mockpoolprov",
-				selfVersion: "0.1.0",
-			}, "mockpoolprov"), nil
-		}),
-	)
-	defer pool.Shutdown()
-
-	srv, err := NewServer(
-		WithServerRegistry(reg),
-		WithServerPluginPool(pool),
-		WithServerVersion("test"),
-	)
-	require.NoError(t, err)
+	srv, _ := newVersionPoolTestServer(t, fetcher, func(_ string, _ ...plugin.ClientOption) (*plugin.Client, error) {
+		return plugin.NewClientFromPlugin(&pooledDualCapPlugin{
+			name:        "mockpoolprov",
+			selfVersion: "0.1.0",
+		}, "mockpoolprov"), nil
+	})
 
 	solContent := `apiVersion: scafctl.io/v1
 kind: Solution
@@ -548,7 +557,7 @@ spec:
 	act0 := actionItems[0].(map[string]any)
 	assert.Equal(t, "mockpoolprov", act0["provider"])
 	assert.Equal(t, "1.4.2", act0["providerVersion"])
-	assert.Equal(t, "plugin", act0["providerSource"])
+	assert.Equal(t, "official", act0["providerSource"], "pooled providers report their bound catalog")
 
 	execMeta, ok := body["__execution"].(map[string]any)
 	require.True(t, ok, "expected __execution when show_execution is true")
@@ -562,18 +571,18 @@ spec:
 	fetchedMeta := resMeta["fetched"].(map[string]any)
 	assert.Equal(t, "mockpoolprov", fetchedMeta["provider"])
 	assert.Equal(t, "1.4.2", fetchedMeta["providerVersion"])
-	assert.Equal(t, "plugin", fetchedMeta["providerSource"])
+	assert.Equal(t, "official", fetchedMeta["providerSource"])
 
 	execActions := execMeta["actions"].(map[string]any)
 	applyMeta := execActions["applyFetched"].(map[string]any)
 	assert.Equal(t, "mockpoolprov", applyMeta["provider"])
 	assert.Equal(t, "1.4.2", applyMeta["providerVersion"])
-	assert.Equal(t, "plugin", applyMeta["providerSource"])
+	assert.Equal(t, "official", applyMeta["providerSource"])
 
 	provSummary := execMeta["providerSummary"].(map[string]any)
 	poolProvSummary := provSummary["mockpoolprov"].(map[string]any)
 	assert.Equal(t, "1.4.2", poolProvSummary["version"])
-	assert.Equal(t, "plugin", poolProvSummary["source"])
+	assert.Equal(t, "official", poolProvSummary["source"])
 }
 
 func TestHandleRunSolution_PooledNestedChildProvenance(t *testing.T) {
@@ -590,41 +599,24 @@ func TestHandleRunSolution_PooledNestedChildProvenance(t *testing.T) {
 		provider.GlobalMetrics.Disable()
 	})
 
-	cache := plugin.NewCache(filepath.Join(tmpDir, "plugin-cache"))
-	platform := plugin.CurrentPlatform()
-	cacheKey := plugin.PluginCacheKey("mockpoolprov", solution.PluginKindProvider)
-	_, err := cache.Put(cacheKey, "1.4.2", platform, []byte("pooled-bin-142"))
-	require.NoError(t, err)
-
 	fetcher := plugin.NewFetcher(plugin.FetcherConfig{
-		Cache:      cache,
-		Platform:   platform,
+		CatalogFetcher: &mockProvenanceCatalogFetcher{
+			artifacts: map[string][]mockProvenanceCatalogArtifact{
+				"mockpoolprov": {{version: "1.4.2", catalog: "official"}},
+			},
+		},
+		Cache:      plugin.NewCache(filepath.Join(tmpDir, "plugin-cache")),
+		Platform:   plugin.CurrentPlatform(),
 		BinaryName: "mycli",
 		Logger:     logr.Discard(),
 	})
 
-	reg := cloneBuiltinRegistry(t)
-	pool := plugin.NewPool(
-		context.Background(),
-		fetcher,
-		reg,
-		logr.Discard(),
-		plugin.WithIdleTimeout(0),
-		plugin.WithClientSpawner(func(_ string, _ ...plugin.ClientOption) (*plugin.Client, error) {
-			return plugin.NewClientFromPlugin(&pooledDualCapPlugin{
-				name:        "mockpoolprov",
-				selfVersion: "0.1.0",
-			}, "mockpoolprov"), nil
-		}),
-	)
-	defer pool.Shutdown()
-
-	srv, err := NewServer(
-		WithServerRegistry(reg),
-		WithServerPluginPool(pool),
-		WithServerVersion("test"),
-	)
-	require.NoError(t, err)
+	srv, _ := newVersionPoolTestServer(t, fetcher, func(_ string, _ ...plugin.ClientOption) (*plugin.Client, error) {
+		return plugin.NewClientFromPlugin(&pooledDualCapPlugin{
+			name:        "mockpoolprov",
+			selfVersion: "0.1.0",
+		}, "mockpoolprov"), nil
+	})
 
 	outputDir := filepath.Join(tmpDir, "nested-out")
 	childContent := `apiVersion: scafctl.io/v1
@@ -670,7 +662,11 @@ bundle:
 spec:
   workflow:
     actions:
+      parentAct:
+        provider: mockpoolprov
+        inputs: {}
       invokeChild:
+        dependsOn: [parentAct]
         provider: solution
         inputs:
           source: child.yaml
@@ -695,14 +691,14 @@ spec:
 	var childProv map[string]any
 	require.NoError(t, json.Unmarshal(rawChildProv, &childProv))
 	assert.Equal(t, "1.4.2", childProv["resolverVer"])
-	assert.Equal(t, "plugin", childProv["resolverSrc"])
+	assert.Equal(t, "official", childProv["resolverSrc"])
 	assert.Equal(t, "1.4.2", childProv["summaryVer"])
 	assert.Equal(t, "1.4.2", childProv["actionVer"])
-	assert.Equal(t, "plugin", childProv["actionSrc"])
+	assert.Equal(t, "official", childProv["actionSrc"])
 
 	m142 := provider.GlobalMetrics.GetMetricsForVersion("mockpoolprov", "1.4.2")
 	require.NotNil(t, m142)
-	assert.Equal(t, uint64(2), m142.ExecutionCount)
+	assert.Equal(t, uint64(3), m142.ExecutionCount)
 	assert.Nil(t, provider.GlobalMetrics.GetMetricsForVersion("mockpoolprov", "0.1.0"))
 }
 
@@ -807,28 +803,12 @@ func TestHandleRunSolution_PooledChildOnlyOfficialProviderProvenance(t *testing.
 		Logger:         logr.Discard(),
 	})
 
-	reg := cloneBuiltinRegistry(t)
-	pool := plugin.NewPool(
-		context.Background(),
-		fetcher,
-		reg,
-		logr.Discard(),
-		plugin.WithIdleTimeout(0),
-		plugin.WithClientSpawner(func(_ string, _ ...plugin.ClientOption) (*plugin.Client, error) {
-			return plugin.NewClientFromPlugin(&pooledDualCapPlugin{
-				name:        "childonlyprov",
-				selfVersion: "0.1.0",
-			}, "childonlyprov"), nil
-		}),
-	)
-	defer pool.Shutdown()
-
-	srv, err := NewServer(
-		WithServerRegistry(reg),
-		WithServerPluginPool(pool),
-		WithServerVersion("test"),
-	)
-	require.NoError(t, err)
+	srv, pool := newVersionPoolTestServer(t, fetcher, func(_ string, _ ...plugin.ClientOption) (*plugin.Client, error) {
+		return plugin.NewClientFromPlugin(&pooledDualCapPlugin{
+			name:        "childonlyprov",
+			selfVersion: "0.1.0",
+		}, "childonlyprov"), nil
+	})
 
 	outputDir := filepath.Join(tmpDir, "child-only-out")
 	childContent := `apiVersion: scafctl.io/v1
@@ -894,7 +874,7 @@ spec:
 	res, err := srv.handleRunSolution(ctx, req)
 	require.NoError(t, err)
 	require.False(t, res.IsError, "expected success, got: %+v", res.Content)
-	assert.True(t, pool.Has("childonlyprov"), "child-only official provider must be managed by the shared pool")
+	assert.Equal(t, 1, pool.Stats().Total, "child-only official provider must be managed by the shared pool")
 
 	raw, err := os.ReadFile(filepath.Join(outputDir, "child-only-provenance.json"))
 	require.NoError(t, err)
@@ -911,210 +891,6 @@ spec:
 	require.NotNil(t, m231)
 	assert.Equal(t, uint64(2), m231.ExecutionCount)
 	assert.Nil(t, provider.GlobalMetrics.GetMetricsForVersion("childonlyprov", "0.1.0"))
-}
-
-func TestHandleRunSolution_PooledChildConcurrentReplacementBoundProvenance(t *testing.T) {
-	tmpDir := t.TempDir()
-	t.Setenv("XDG_DATA_HOME", tmpDir)
-	t.Setenv("XDG_CACHE_HOME", tmpDir)
-	xdg.Reload()
-	t.Cleanup(func() { xdg.Reload() })
-
-	provider.GlobalMetrics.Reset()
-	provider.GlobalMetrics.Enable()
-	t.Cleanup(func() {
-		provider.GlobalMetrics.Reset()
-		provider.GlobalMetrics.Disable()
-	})
-
-	catFetcher := &mockProvenanceCatalogFetcher{
-		artifacts: map[string][]mockProvenanceCatalogArtifact{
-			"idleprov": {
-				{version: "1.4.2", catalog: "cat-a"},
-				{version: "2.0.0", catalog: "cat-b"},
-			},
-		},
-	}
-	fetcher := plugin.NewFetcher(plugin.FetcherConfig{
-		CatalogFetcher: catFetcher,
-		Cache:          plugin.NewCache(filepath.Join(tmpDir, "plugin-cache")),
-		Platform:       plugin.CurrentPlatform(),
-		BinaryName:     "mycli",
-		Logger:         logr.Discard(),
-	})
-
-	reg := cloneBuiltinRegistry(t)
-	var pool *plugin.Pool
-	var attemptedMidRunSwap atomic.Bool
-	var midRunSwapErr error
-	pool = plugin.NewPool(
-		context.Background(),
-		fetcher,
-		reg,
-		logr.Discard(),
-		plugin.WithIdleTimeout(0),
-		plugin.WithClientSpawner(func(path string, _ ...plugin.ClientOption) (*plugin.Client, error) {
-			if filepath.Base(filepath.Dir(filepath.Dir(path))) == "1.4.2" {
-				return plugin.NewClientFromPlugin(&pooledDualCapPlugin{
-					name:        "idleprov",
-					selfVersion: "0.1.0",
-					onExec: func(_ context.Context) (*provider.Output, error) {
-						if attemptedMidRunSwap.CompareAndSwap(false, true) {
-							// Child run holds an acquired reference on idleprov@1.4.2, so a
-							// concurrent replacement attempt to 2.0.0 must be rejected rather
-							// than killing the in-flight plugin mid-run.
-							midRunSwapErr = pool.Ensure(context.Background(), []solution.PluginDependency{{
-								Name:    "idleprov",
-								Kind:    solution.PluginKindProvider,
-								Version: "2.0.0",
-							}})
-						}
-						return &provider.Output{Data: map[string]any{"success": true, "actual": "1.4.2"}}, nil
-					},
-				}, "idleprov"), nil
-			}
-			return plugin.NewClientFromPlugin(&pooledDualCapPlugin{
-				name:        "idleprov",
-				selfVersion: "0.1.0",
-				onExec: func(_ context.Context) (*provider.Output, error) {
-					return &provider.Output{Data: map[string]any{"success": true, "actual": "2.0.0"}}, nil
-				},
-			}, "idleprov"), nil
-		}),
-	)
-	defer pool.Shutdown()
-
-	// Pre-warm idleprov at 1.4.2 without acquiring a reference so it starts idle
-	// when the parent solution (which does not declare idleprov) executes.
-	require.NoError(t, pool.Ensure(context.Background(), []solution.PluginDependency{{
-		Name:    "idleprov",
-		Kind:    solution.PluginKindProvider,
-		Version: "1.4.2",
-	}}))
-	oldInst, oldVer, oldSrc, ok := provider.ResolveProvider(reg, "idleprov")
-	require.True(t, ok)
-	assert.Equal(t, "1.4.2", oldVer)
-	assert.Equal(t, "cat-a", oldSrc)
-
-	srv, err := NewServer(
-		WithServerRegistry(reg),
-		WithServerPluginPool(pool),
-		WithServerVersion("test"),
-	)
-	require.NoError(t, err)
-
-	outputDir := filepath.Join(tmpDir, "swap-out")
-	childContent := `apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: child-idle-swap
-  version: 1.0.0
-spec:
-  resolvers:
-    beforeSwap:
-      type: any
-      resolve:
-        with:
-          - provider: idleprov
-            inputs: {}
-  workflow:
-    actions:
-      afterSwap:
-        provider: idleprov
-        inputs: {}
-      recordSwap:
-        dependsOn: [afterSwap]
-        provider: file
-        inputs:
-          operation: write
-          path: swap-provenance.json
-          content:
-            expr: 'json.marshal({"beforeVer": __execution.resolvers.beforeSwap.providerVersion, "beforeSrc": __execution.resolvers.beforeSwap.providerSource, "beforeActual": _.beforeSwap.actual, "afterVer": __actions.afterSwap.providerVersion, "afterSrc": __actions.afterSwap.providerSource, "afterActual": __actions.afterSwap.results.actual})'
-`
-	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "child-swap.yaml"), []byte(childContent), 0o600))
-
-	parentContent := `apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: parent-unacquired-idle
-  version: 1.0.0
-spec:
-  workflow:
-    actions:
-      invokeChild:
-        provider: solution
-        inputs:
-          source: child-swap.yaml
-`
-	parentFile := filepath.Join(tmpDir, "parent-swap.yaml")
-	require.NoError(t, os.WriteFile(parentFile, []byte(parentContent), 0o600))
-
-	req := mcp.CallToolRequest{}
-	req.Params.Name = "run_solution"
-	req.Params.Arguments = map[string]any{
-		"path":           parentFile,
-		"output_dir":     outputDir,
-		"show_execution": true,
-	}
-
-	res, err := srv.handleRunSolution(context.Background(), req)
-	require.NoError(t, err)
-	require.False(t, res.IsError, "expected success, got: %+v", res.Content)
-	assert.ErrorIs(t, midRunSwapErr, plugin.ErrPluginBusyVersionConflict,
-		"reused pool-managed child provider must stay acquired at inherited 1.4.2 pin during child run")
-
-	raw, err := os.ReadFile(filepath.Join(outputDir, "swap-provenance.json"))
-	require.NoError(t, err)
-	var got map[string]any
-	require.NoError(t, json.Unmarshal(raw, &got))
-	assert.Equal(t, "1.4.2", got["beforeActual"])
-	assert.Equal(t, "1.4.2", got["beforeVer"])
-	assert.Equal(t, "cat-a", got["beforeSrc"])
-	assert.Equal(t, "1.4.2", got["afterActual"])
-	assert.Equal(t, "1.4.2", got["afterVer"])
-	assert.Equal(t, "cat-a", got["afterSrc"])
-
-	// Once the child run finishes and releases idleprov, replacing with 2.0.0
-	// succeeds while the previously resolved 1.4.2 wrapper instance retains its
-	// bound provenance.
-	require.NoError(t, pool.Ensure(context.Background(), []solution.PluginDependency{{
-		Name:    "idleprov",
-		Kind:    solution.PluginKindProvider,
-		Version: "2.0.0",
-	}}))
-	instVer, instSrc := provider.InfoFromInstance("idleprov", oldInst)
-	assert.Equal(t, "1.4.2", instVer)
-	assert.Equal(t, "cat-a", instSrc)
-
-	outputDir2 := filepath.Join(tmpDir, "swap-out-2")
-	req2 := mcp.CallToolRequest{}
-	req2.Params.Name = "run_solution"
-	req2.Params.Arguments = map[string]any{
-		"path":           parentFile,
-		"output_dir":     outputDir2,
-		"show_execution": true,
-	}
-	res2, err := srv.handleRunSolution(context.Background(), req2)
-	require.NoError(t, err)
-	require.False(t, res2.IsError, "expected success, got: %+v", res2.Content)
-	raw2, err := os.ReadFile(filepath.Join(outputDir2, "swap-provenance.json"))
-	require.NoError(t, err)
-	var got2 map[string]any
-	require.NoError(t, json.Unmarshal(raw2, &got2))
-	assert.Equal(t, "2.0.0", got2["beforeActual"])
-	assert.Equal(t, "2.0.0", got2["beforeVer"])
-	assert.Equal(t, "cat-b", got2["beforeSrc"])
-	assert.Equal(t, "2.0.0", got2["afterActual"])
-	assert.Equal(t, "2.0.0", got2["afterVer"])
-	assert.Equal(t, "cat-b", got2["afterSrc"])
-
-	m142 := provider.GlobalMetrics.GetMetricsForVersion("idleprov", "1.4.2")
-	require.NotNil(t, m142)
-	assert.Equal(t, uint64(2), m142.ExecutionCount)
-	m200 := provider.GlobalMetrics.GetMetricsForVersion("idleprov", "2.0.0")
-	require.NotNil(t, m200)
-	assert.Equal(t, uint64(2), m200.ExecutionCount)
-	assert.Nil(t, provider.GlobalMetrics.GetMetricsForVersion("idleprov", "0.1.0"))
 }
 
 func TestRegisterFetchedPlugins_BindsFetchedProvenance(t *testing.T) {

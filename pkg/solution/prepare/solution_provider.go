@@ -21,6 +21,12 @@ type SolutionProviderContextConfig struct {
 	RuntimePolicy *solutionprovider.RuntimeProviderPolicy
 	PluginConfig  *plugin.ProviderConfig
 	ClientOpts    []plugin.ClientOption
+	// ServerPool, when set, acquires the provider plugins of nested solutions
+	// from a long-lived host's version pool instead of fetching per call.
+	ServerPool solutionprovider.ChildAcquirePool
+	// Composite is the registry ServerPool registers acquired providers into.
+	// Used only when ServerPool is set.
+	Composite *provider.CompositeRegistry
 }
 
 // AttachSolutionProviderContext attaches the sub-solution loader, policy-filtered
@@ -78,6 +84,17 @@ func AttachSolutionProviderContext(
 
 	childTracker := solutionprovider.NewChildClientTracker()
 	ctx = solutionprovider.WithChildClientTracker(ctx, childTracker)
+
+	if cfg.ServerPool != nil && solutionprovider.ChildRuntimePolicyFromContext(ctx) == nil {
+		ctx = solutionprovider.WithChildRuntimePolicy(ctx, &solutionprovider.ChildRuntimePolicy{
+			FallbackRegistry:          filteredReg,
+			FallbackOfficialProviders: filteredOfficial,
+			FallbackFetcher:           provFetcher,
+			ServerPool:                cfg.ServerPool,
+			PoolRegistry:              cfg.Registry,
+			CompositeRegistry:         cfg.Composite,
+		})
+	}
 
 	var childCleanup func()
 	if cfg.RuntimePolicy != nil && cfg.RuntimePolicy.HasRestrictions() {

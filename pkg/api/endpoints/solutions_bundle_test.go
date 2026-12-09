@@ -227,8 +227,7 @@ func TestLoadAndPrepareSolution_BundleCleanedUpOnEnsureError(t *testing.T) {
 	assert.Nil(t, sol)
 	assert.Nil(t, reg)
 
-	require.NotNil(t, release, "staged bundle must be released by the caller")
-	releaseFunc(release)
+	assert.Nil(t, release, "error path releases everything before returning")
 	entries, err := os.ReadDir(tmp)
 	require.NoError(t, err)
 	assert.Empty(t, entries, "bundle dir must be removed on the error path")

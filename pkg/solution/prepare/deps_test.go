@@ -126,33 +126,6 @@ func TestEffectiveProviderDependencies(t *testing.T) {
 	})
 }
 
-func TestNeedsRegistryResolution(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name string
-		dep  solution.PluginDependency
-		want bool
-	}{
-		{name: "catalogless", dep: solution.PluginDependency{Name: "echo", Version: "1.0.0"}, want: true},
-		{name: "official constraint", dep: solution.PluginDependency{Name: "terraform", Version: ">=1.0.0", Catalog: official.CatalogName}, want: true},
-		{name: "official latest", dep: solution.PluginDependency{Name: "terraform", Version: "latest", Catalog: official.CatalogName}, want: true},
-		{name: "official exact", dep: solution.PluginDependency{Name: "terraform", Version: "v1.2.0", Catalog: official.CatalogName}, want: false},
-		{name: "other catalog constraint", dep: solution.PluginDependency{Name: "echo", Version: "^1.0.0", Catalog: "prod"}, want: false},
-		{
-			name: "sourced dep bound to the official catalog",
-			dep:  solution.PluginDependency{Name: "x", Version: "^1.0.0", Catalog: official.CatalogName, Source: &solution.PluginSource{Registry: "ghcr.io/x"}},
-			want: false,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, tt.want, needsRegistryResolution(tt.dep))
-		})
-	}
-}
-
 func TestResolveLockModeOfficialShortName(t *testing.T) {
 	t.Parallel()
 

@@ -822,72 +822,71 @@ func TestEnsureProvider(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		release, err := srv.ensureProvider(context.Background(), "exec")
+		acq, err := srv.ensureProvider(context.Background(), "exec")
 		assert.Error(t, err)
-		assert.Nil(t, release)
-		assert.Contains(t, err.Error(), "plugin pool not configured")
+		assert.Nil(t, acq)
+		assert.ErrorIs(t, err, plugin.ErrPoolNotConfigured)
 	})
 
-	t.Run("returns error when official registry auto-injected but no fetcher", func(t *testing.T) {
-		// The official registry is always auto-injected; known providers
-		// proceed to the pool load stage which fails without a fetcher.
+	t.Run("returns error when official provider needs a fetcher", func(t *testing.T) {
 		reg := provider.NewRegistry()
-		pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard(), plugin.WithIdleTimeout(0))
-		defer pool.Shutdown()
-
-		srv, err := NewServer(
+		srv, err := NewServer(append(versionPoolOpts(t, context.Background(), nil, reg, plugin.WithVersionPoolIdleTimeout(0)),
 			WithServerVersion("test"),
-			WithServerRegistry(reg),
-			WithServerPluginPool(pool),
-		)
+		)...)
 		require.NoError(t, err)
 
-		release, err := srv.ensureProvider(context.Background(), "exec")
+		acq, err := srv.ensureProvider(context.Background(), "exec")
 		assert.Error(t, err)
-		assert.Nil(t, release)
-		assert.Contains(t, err.Error(), "loading plugin")
+		assert.Nil(t, acq)
+		assert.Contains(t, err.Error(), `provider "exec"`)
 	})
 
-	t.Run("returns error for unknown provider", func(t *testing.T) {
+	t.Run("returns not found for unknown provider", func(t *testing.T) {
 		reg := provider.NewRegistry()
-		officialReg := official.NewRegistry()
-		pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard(), plugin.WithIdleTimeout(0))
-		defer pool.Shutdown()
-
-		ctx := official.WithRegistry(context.Background(), officialReg)
-		srv, err := NewServer(
+		ctx := official.WithRegistry(context.Background(), official.NewRegistry())
+		srv, err := NewServer(append(versionPoolOpts(t, context.Background(), nil, reg, plugin.WithVersionPoolIdleTimeout(0)),
 			WithServerVersion("test"),
-			WithServerRegistry(reg),
-			WithServerPluginPool(pool),
 			WithServerContext(ctx),
-		)
+		)...)
 		require.NoError(t, err)
 
-		release, err := srv.ensureProvider(context.Background(), "nonexistent-provider")
+		acq, err := srv.ensureProvider(context.Background(), "nonexistent-provider")
 		assert.Error(t, err)
-		assert.Nil(t, release)
-		assert.Contains(t, err.Error(), "loading plugin")
+		assert.Nil(t, acq)
 	})
 
-	t.Run("returns error when pool has no fetcher", func(t *testing.T) {
+	t.Run("acquires plugin provider from the pool", func(t *testing.T) {
 		reg := provider.NewRegistry()
-		officialReg := official.NewRegistry()
-		pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard(), plugin.WithIdleTimeout(0))
-		defer pool.Shutdown()
-
-		ctx := official.WithRegistry(context.Background(), officialReg)
-		srv, err := NewServer(
-			WithServerVersion("test"),
-			WithServerRegistry(reg),
-			WithServerPluginPool(pool),
-			WithServerContext(ctx),
-		)
+		pool, opts := newFakePoolServerOpts(t, reg, "acme", "1.2.3")
+		srv, err := NewServer(append(opts, WithServerVersion("test"))...)
 		require.NoError(t, err)
+		pool.attach(t, srv)
 
-		release, err := srv.ensureProvider(context.Background(), "exec")
-		assert.Error(t, err)
-		assert.Nil(t, release)
-		assert.Contains(t, err.Error(), "loading plugin")
+		acq, err := srv.ensureProvider(context.Background(), "custom-prov")
+		require.NoError(t, err)
+		require.NotNil(t, acq)
+		assert.False(t, acq.Host)
+		assert.Equal(t, "custom-prov", acq.Provider.Descriptor().Name)
+		assert.Equal(t, "acme", acq.Dep.CatalogName())
+		assert.Equal(t, "1.2.3", acq.Dep.Version)
+		acq.Release()
+		acq.Release()
+		assert.Equal(t, 1, pool.released)
+	})
+
+	t.Run("host provider is returned without a pool reference", func(t *testing.T) {
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(&provider.MockProvider{Name: "hostp"}))
+		pool, opts := newFakePoolServerOpts(t, reg, "acme", "1.2.3")
+		srv, err := NewServer(append(opts, WithServerVersion("test"))...)
+		require.NoError(t, err)
+		pool.attach(t, srv)
+
+		acq, err := srv.ensureProvider(context.Background(), "hostp")
+		require.NoError(t, err)
+		assert.True(t, acq.Host)
+		acq.Release()
+		assert.Empty(t, pool.acquired)
 	})
 }
 
@@ -1063,20 +1062,16 @@ func TestHandleGetProviderOutputShape_MissingName(t *testing.T) {
 
 func TestHandleRunProvider_AutoResolve_PoolError(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	// When pool exists with official registry but EnsureAndAcquire fails (no fetcher),
+	// When the version pool exists but acquisition fails (no fetcher),
 	// handleRunProvider should return LOAD_FAILED with the pool error.
 	reg := provider.NewRegistry()
 	officialReg := official.NewRegistry()
 	ctx := official.WithRegistry(context.Background(), officialReg)
-	pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard(), plugin.WithIdleTimeout(0))
-	defer pool.Shutdown()
 
-	srv, err := NewServer(
-		WithServerRegistry(reg),
+	srv, err := NewServer(append(versionPoolOpts(t, context.Background(), nil, reg, plugin.WithVersionPoolIdleTimeout(0)),
 		WithServerVersion("test"),
 		WithServerContext(ctx),
-		WithServerPluginPool(pool),
-	)
+	)...)
 	require.NoError(t, err)
 
 	request := mcp.CallToolRequest{}
@@ -1095,31 +1090,22 @@ func TestHandleRunProvider_AutoResolve_PoolError(t *testing.T) {
 }
 
 func TestHandleRunProvider_AutoResolve_RegistryMiss(t *testing.T) {
-	// When auto-resolve succeeds (adopted entry) but provider is still not in
-	// the registry, handleRunProvider should fall through to NOT_FOUND.
+	// When acquisition succeeds but the plugin does not export the requested
+	// provider, handleRunProvider should fall through to NOT_FOUND.
 	reg := provider.NewRegistry()
-	officialReg := official.NewRegistry()
-	ctx := official.WithRegistry(context.Background(), officialReg)
-	pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard(), plugin.WithIdleTimeout(0))
-	defer pool.Shutdown()
+	pool, opts := newFakePoolServerOpts(t, reg, "acme", "1.0.0")
+	pool.newProvider = func(solution.PluginDependency) provider.Provider {
+		return &provider.MockProvider{Name: "other-prov"}
+	}
 
-	// Adopt a mock client so EnsureAndAcquire succeeds
-	mockClient := &plugin.Client{}
-	dep := solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider}
-	pool.Adopt("exec", mockClient, dep, nil)
-
-	srv, err := NewServer(
-		WithServerRegistry(reg),
-		WithServerVersion("test"),
-		WithServerContext(ctx),
-		WithServerPluginPool(pool),
-	)
+	srv, err := NewServer(append(opts, WithServerVersion("test"))...)
 	require.NoError(t, err)
+	pool.attach(t, srv)
 
 	request := mcp.CallToolRequest{}
 	request.Params.Name = "run_provider"
 	request.Params.Arguments = map[string]any{
-		"provider": "exec",
+		"provider": "custom-prov",
 		"inputs":   map[string]any{},
 	}
 
@@ -1128,30 +1114,27 @@ func TestHandleRunProvider_AutoResolve_RegistryMiss(t *testing.T) {
 	assert.True(t, result.IsError)
 	text := result.Content[0].(mcp.TextContent).Text
 	assert.Contains(t, text, "NOT_FOUND")
+	assert.Equal(t, 1, pool.released, "failed lookup must release the pool reference")
 }
 
 func TestHandleGetProviderSchema_AutoResolve_RegistryMiss(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	// When auto-resolve succeeds but provider is still not in the registry,
+	// When acquisition succeeds but provider is still not in the registry,
 	// handleGetProviderSchema should fall back to official registry info.
 	reg := provider.NewRegistry()
 	officialReg := official.NewRegistry()
 	ctx := official.WithRegistry(context.Background(), officialReg)
-	pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard(), plugin.WithIdleTimeout(0))
-	defer pool.Shutdown()
+	pool, opts := newFakePoolServerOpts(t, reg, official.CatalogName, "1.0.0")
+	pool.newProvider = func(solution.PluginDependency) provider.Provider {
+		return &provider.MockProvider{Name: "other-prov"}
+	}
 
-	// Adopt so EnsureAndAcquire succeeds
-	mockClient := &plugin.Client{}
-	dep := solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider}
-	pool.Adopt("exec", mockClient, dep, nil)
-
-	srv, err := NewServer(
-		WithServerRegistry(reg),
+	srv, err := NewServer(append(opts,
 		WithServerVersion("test"),
 		WithServerContext(ctx),
-		WithServerPluginPool(pool),
-	)
+	)...)
 	require.NoError(t, err)
+	pool.attach(t, srv)
 
 	request := mcp.CallToolRequest{}
 	request.Params.Name = "get_provider_schema"
@@ -1169,26 +1152,22 @@ func TestHandleGetProviderSchema_AutoResolve_RegistryMiss(t *testing.T) {
 
 func TestHandleGetProviderOutputShape_AutoResolve_RegistryMiss(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	// When auto-resolve succeeds but provider is still not in the registry,
+	// When acquisition succeeds but provider is still not in the registry,
 	// handleGetProviderOutputShape should return NOT_FOUND.
 	reg := provider.NewRegistry()
 	officialReg := official.NewRegistry()
 	ctx := official.WithRegistry(context.Background(), officialReg)
-	pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard(), plugin.WithIdleTimeout(0))
-	defer pool.Shutdown()
+	pool, opts := newFakePoolServerOpts(t, reg, official.CatalogName, "1.0.0")
+	pool.newProvider = func(solution.PluginDependency) provider.Provider {
+		return &provider.MockProvider{Name: "other-prov"}
+	}
 
-	// Adopt so EnsureAndAcquire succeeds
-	mockClient := &plugin.Client{}
-	dep := solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider}
-	pool.Adopt("exec", mockClient, dep, nil)
-
-	srv, err := NewServer(
-		WithServerRegistry(reg),
+	srv, err := NewServer(append(opts,
 		WithServerVersion("test"),
 		WithServerContext(ctx),
-		WithServerPluginPool(pool),
-	)
+	)...)
 	require.NoError(t, err)
+	pool.attach(t, srv)
 
 	// Use an empty temp dir for the descriptor cache so no prior cached
 	// entries interfere with this test.
@@ -1328,12 +1307,14 @@ func TestServerClose_IsNoOp(t *testing.T) {
 
 func TestServerClose_WithExternalPool(t *testing.T) {
 	reg := provider.NewRegistry()
-	pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard(), plugin.WithIdleTimeout(0))
+	composite := provider.NewCompositeRegistryFromBase(reg)
+	pool := plugin.NewVersionPool(context.Background(), nil, composite, plugin.WithVersionPoolIdleTimeout(0))
 
 	srv, err := NewServer(
 		WithServerRegistry(reg),
 		WithServerVersion("test"),
-		WithServerPluginPool(pool),
+		WithServerCompositeRegistry(composite),
+		WithServerVersionPool(pool),
 	)
 	require.NoError(t, err)
 
@@ -1545,17 +1526,26 @@ func (p *testInProcProviderPlugin) ExtractDependencies(_ context.Context, _ stri
 	return nil, nil
 }
 
-func TestHandleRunProvider_PooledVersionSwapAcquireAndBusyConflict(t *testing.T) {
+func TestHandleRunProvider_VersionPoolPinsCoexistAndSyncDescriptorCache(t *testing.T) {
 	t.Parallel()
+
+	const provName = "toolkit-prov"
+	cfg := &config.Config{Catalogs: []config.CatalogConfig{
+		{Name: "acme", Type: config.CatalogTypeOCI, URL: "oci://acme.example.com/plugins"},
+	}}
+	idx := catalogindex.FromConfig(cfg)
+	acmeID, ok := idx.IdentityForAlias("acme")
+	require.True(t, ok)
+	inAcme := plugin.WithRegistryHash(acmeID.RegistryHash())
 
 	cacheDir := t.TempDir()
 	cache := plugin.NewCache(cacheDir)
 	platform := plugin.CurrentPlatform()
-	cacheKey := plugin.PluginCacheKey("exec", solution.PluginKindProvider)
+	cacheKey := plugin.PluginCacheKey(provName, solution.PluginKindProvider)
 
-	pathV1, err := cache.Put(cacheKey, "1.0.0", platform, []byte("exec-v1"))
+	pathV1, err := cache.Put(cacheKey, "1.0.0", platform, []byte("v1"), inAcme)
 	require.NoError(t, err)
-	pathV2, err := cache.Put(cacheKey, "2.0.0", platform, []byte("exec-v2"))
+	pathV2, err := cache.Put(cacheKey, "2.0.0", platform, []byte("v2"), inAcme)
 	require.NoError(t, err)
 
 	fetcher := plugin.NewFetcher(plugin.FetcherConfig{
@@ -1569,18 +1559,16 @@ func TestHandleRunProvider_PooledVersionSwapAcquireAndBusyConflict(t *testing.T)
 	enteredV1SecondCall := make(chan struct{})
 	var v1Calls int32
 
+	// The catalog index reaches the pool's fetch via the request context only.
+	poolCtx := catalogindex.WithIndex(config.WithConfig(context.Background(), cfg), idx)
 	reg := provider.NewRegistry()
-	pool := plugin.NewPool(
-		context.Background(),
-		fetcher,
-		reg,
-		logr.Discard(),
-		plugin.WithIdleTimeout(0),
-		plugin.WithClientSpawner(func(path string, _ ...plugin.ClientOption) (*plugin.Client, error) {
+	poolOpts := versionPoolOpts(t, context.Background(), fetcher, reg,
+		plugin.WithVersionPoolIdleTimeout(0),
+		plugin.WithVersionPoolClientSpawner(func(path string, _ ...plugin.ClientOption) (*plugin.Client, error) {
 			switch path {
 			case pathV1:
 				return plugin.NewClientFromPlugin(&testInProcProviderPlugin{
-					name:    "exec",
+					name:    provName,
 					version: "1.0.0",
 					onExec: func(_ context.Context) (*provider.Output, error) {
 						if n := atomic.AddInt32(&v1Calls, 1); n == 2 {
@@ -1589,36 +1577,37 @@ func TestHandleRunProvider_PooledVersionSwapAcquireAndBusyConflict(t *testing.T)
 						}
 						return &provider.Output{Data: map[string]any{"version": "1.0.0"}}, nil
 					},
-				}, "exec"), nil
+				}, provName), nil
 			case pathV2:
 				return plugin.NewClientFromPlugin(&testInProcProviderPlugin{
-					name:    "exec",
+					name:    provName,
 					version: "2.0.0",
-				}, "exec"), nil
+				}, provName), nil
 			default:
 				return plugin.NewClientFromPlugin(&testInProcProviderPlugin{
-					name:    "exec",
+					name:    provName,
 					version: "3.0.0",
-				}, "exec"), nil
+				}, provName), nil
 			}
 		}),
 	)
-	defer pool.Shutdown()
 
-	srv, err := NewServer(
+	srv, err := NewServer(append(poolOpts,
 		WithServerName("mycli"),
-		WithServerRegistry(reg),
 		WithServerVersion("test"),
-		WithServerPluginPool(pool),
-	)
+		WithServerConfig(cfg),
+		WithServerContext(poolCtx),
+	)...)
 	require.NoError(t, err)
 	srv.descriptorCache = plugin.NewDescriptorCache(t.TempDir(), time.Hour)
+	// Unpinned requests resolve to 3.0.0 offline; exact pins keep their version.
+	srv.resolvePlugins = pinnedResolver("acme", "3.0.0")
 
 	runReq := func(ver string) (*mcp.CallToolResult, error) {
 		req := mcp.CallToolRequest{}
 		req.Params.Name = "run_provider"
 		args := map[string]any{
-			"provider": "exec",
+			"provider": provName,
 			"inputs":   map[string]any{},
 		}
 		if ver != "" {
@@ -1628,66 +1617,63 @@ func TestHandleRunProvider_PooledVersionSwapAcquireAndBusyConflict(t *testing.T)
 		return srv.handleRunProvider(context.Background(), req)
 	}
 
-	// Seed a stale persisted 0.9.0 descriptor before any pool entry is loaded:
-	// loading 1.0.0 must invalidate the stale persisted descriptor even when prevVersion == "".
-	require.NoError(t, srv.descriptorCache.Put("exec", provider.Descriptor{
-		Name:         "exec",
-		DisplayName:  "Exec",
+	// Seed a stale persisted 0.9.0 descriptor: loading 1.0.0 must invalidate it.
+	require.NoError(t, srv.descriptorCache.Put(provName, provider.Descriptor{
+		Name:         provName,
+		DisplayName:  "Toolkit",
 		APIVersion:   "v1",
 		Version:      semver.MustParse("0.9.0"),
 		Capabilities: []provider.Capability{provider.CapabilityFrom},
 	}))
 
-	// 1. Explicit pin to 1.0.0 loads 1.0.0 into pool, invalidating stale 0.9.0 descriptor.
+	// 1. Explicit pin to 1.0.0 invalidates the stale 0.9.0 descriptor.
 	res1, err := runReq("1.0.0")
 	require.NoError(t, err)
-	require.False(t, res1.IsError)
+	require.False(t, res1.IsError, res1.Content[0].(mcp.TextContent).Text)
 	assert.Contains(t, res1.Content[0].(mcp.TextContent).Text, `"1.0.0"`)
-	assert.Nil(t, srv.descriptorCache.Get("exec"), "stale persisted descriptor must be invalidated on initial load of newer version")
-	provV1, ok := reg.Get("exec")
-	require.True(t, ok)
-	require.NoError(t, srv.descriptorCache.Put("exec", *provV1.Descriptor()))
-	require.NotNil(t, srv.descriptorCache.Get("exec"))
+	assert.Nil(t, srv.descriptorCache.Get(provName), "stale persisted descriptor must be invalidated")
 
-	// 2. Second call to 1.0.0 acquires refCount while executing; a concurrent
-	//    request for 2.0.0 returns VERSION_MISMATCH without killing 1.0.0.
+	// 2. While 1.0.0 is executing, a 2.0.0 request runs side by side.
 	secondDone := make(chan *mcp.CallToolResult, 1)
 	go func() {
 		r, callErr := runReq("1.0.0")
-		require.NoError(t, callErr)
+		assert.NoError(t, callErr)
 		secondDone <- r
 	}()
-
 	<-enteredV1SecondCall
-	assert.Equal(t, 1, pool.Stats().Active, "2nd+ run_provider call must hold a pool reference during execution")
 
-	busyRes, err := runReq("2.0.0")
+	resV2, err := runReq("2.0.0")
 	require.NoError(t, err)
-	require.True(t, busyRes.IsError)
-	assert.Contains(t, busyRes.Content[0].(mcp.TextContent).Text, "VERSION_MISMATCH")
+	require.False(t, resV2.IsError, resV2.Content[0].(mcp.TextContent).Text)
+	assert.Contains(t, resV2.Content[0].(mcp.TextContent).Text, `"2.0.0"`)
 
 	close(blockV1)
 	res2 := <-secondDone
+	require.NotNil(t, res2)
 	require.False(t, res2.IsError)
-	assert.Equal(t, 0, pool.Stats().Active)
+	assert.Contains(t, res2.Content[0].(mcp.TextContent).Text, `"1.0.0"`)
 
-	// 3. Now idle (refCount == 0): requesting 2.0.0 swaps cleanly and invalidates
-	//    stale 1.0.0 descriptorCache entry.
-	resSwap, err := runReq("2.0.0")
+	// 3. A matching cached descriptor is kept across runs.
+	require.NoError(t, srv.descriptorCache.Put(provName, provider.Descriptor{
+		Name:         provName,
+		APIVersion:   "v1",
+		Version:      semver.MustParse("2.0.0"),
+		Capabilities: []provider.Capability{provider.CapabilityFrom},
+	}))
+	resV2Again, err := runReq("2.0.0")
 	require.NoError(t, err)
-	require.False(t, resSwap.IsError)
-	assert.Contains(t, resSwap.Content[0].(mcp.TextContent).Text, `"2.0.0"`)
-	assert.Nil(t, srv.descriptorCache.Get("exec"), "descriptorCache must be invalidated when pooled provider version changes")
+	require.False(t, resV2Again.IsError)
+	assert.NotNil(t, srv.descriptorCache.Get(provName), "descriptor matching the acquired version must be kept")
 
-	// 4. Install 3.0.0 into plugin cache while idle: unpinned run_provider swaps
-	//    automatically to the newly cached 3.0.0 binary.
-	_, err = cache.Put(cacheKey, "3.0.0", platform, []byte("exec-v3"))
+	// 4. Unpinned run resolves to the newly cached 3.0.0.
+	_, err = cache.Put(cacheKey, "3.0.0", platform, []byte("v3"), inAcme)
 	require.NoError(t, err)
 
 	resLatest, err := runReq("")
 	require.NoError(t, err)
-	require.False(t, resLatest.IsError)
+	require.False(t, resLatest.IsError, resLatest.Content[0].(mcp.TextContent).Text)
 	assert.Contains(t, resLatest.Content[0].(mcp.TextContent).Text, `"3.0.0"`)
+	assert.Nil(t, srv.descriptorCache.Get(provName), "descriptor must be invalidated when the acquired version changes")
 }
 
 func TestMCPAuthDiscovery_MidSessionCachedOfficialHandler(t *testing.T) {
@@ -1749,17 +1735,17 @@ func TestMCPAuthDiscovery_MidSessionCachedOfficialHandler(t *testing.T) {
 	assert.Contains(t, listRes.Content[0].(mcp.TextContent).Text, `"device_code"`)
 }
 
-func TestHandleRunProvider_AdoptedPoolMismatchAndRenamedPlugin(t *testing.T) {
+func TestHandleRunProvider_HostVersionPinAndDefaultVersionConstraint(t *testing.T) {
 	t.Parallel()
 
-	t.Run("adopted official provider in nil-fetcher pool rejects mismatched plugin_version", func(t *testing.T) {
+	t.Run("host provider rejects mismatched plugin_version", func(t *testing.T) {
 		t.Parallel()
 		reg := provider.NewRegistry()
 		require.NoError(t, reg.Register(&versionMismatchProvider{
 			desc: &provider.Descriptor{
 				Name:         "exec",
 				DisplayName:  "Exec",
-				Description:  "Adopted exec",
+				Description:  "Host exec",
 				APIVersion:   "v1",
 				Version:      semver.MustParse("1.0.0"),
 				Capabilities: []provider.Capability{provider.CapabilityFrom},
@@ -1769,17 +1755,13 @@ func TestHandleRunProvider_AdoptedPoolMismatchAndRenamedPlugin(t *testing.T) {
 			},
 		}))
 
-		pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard(), plugin.WithIdleTimeout(0))
-		defer pool.Shutdown()
-		pool.Adopt("exec", &plugin.Client{}, solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider}, []string{"exec"})
-
-		srv, err := NewServer(
+		pool, poolOpts := newFakePoolServerOpts(t, reg, official.CatalogName, "2.0.0")
+		srv, err := NewServer(append(poolOpts,
 			WithServerName("mycli"),
-			WithServerRegistry(reg),
-			WithServerPluginPool(pool),
 			WithServerVersion("test"),
-		)
+		)...)
 		require.NoError(t, err)
+		pool.attach(t, srv)
 
 		req := mcp.CallToolRequest{}
 		req.Params.Name = "run_provider"
@@ -1792,273 +1774,53 @@ func TestHandleRunProvider_AdoptedPoolMismatchAndRenamedPlugin(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, res.IsError)
 		assert.Contains(t, res.Content[0].(mcp.TextContent).Text, "VERSION_MISMATCH")
+		assert.Empty(t, pool.acquired, "host providers must not be acquired from the pool")
 	})
 
-	t.Run("non-official pooled plugin exporting differently named provider swaps version and holds reference", func(t *testing.T) {
+	t.Run("unpinned official provider hands its DefaultVersion constraint to the pool", func(t *testing.T) {
 		t.Parallel()
-		cacheDir := t.TempDir()
-		cache := plugin.NewCache(cacheDir)
-		platform := plugin.CurrentPlatform()
-		cacheKey := plugin.PluginCacheKey("toolkit", solution.PluginKindProvider)
-
-		pathV1, err := cache.Put(cacheKey, "1.0.0", platform, []byte("toolkit-v1"))
-		require.NoError(t, err)
-		pathV2, err := cache.Put(cacheKey, "2.0.0", platform, []byte("toolkit-v2"))
-		require.NoError(t, err)
-
-		fetcher := plugin.NewFetcher(plugin.FetcherConfig{
-			Cache:      cache,
-			Platform:   platform,
-			BinaryName: "mycli",
-			Logger:     logr.Discard(),
-		})
-
-		var activeChecked atomic.Bool
 		reg := provider.NewRegistry()
-		var pool *plugin.Pool
-		pool = plugin.NewPool(
-			context.Background(),
-			fetcher,
-			reg,
-			logr.Discard(),
-			plugin.WithIdleTimeout(0),
-			plugin.WithClientSpawner(func(path string, _ ...plugin.ClientOption) (*plugin.Client, error) {
-				ver := "3.0.0"
-				switch path {
-				case pathV1:
-					ver = "1.0.0"
-				case pathV2:
-					ver = "2.0.0"
-				}
-				return plugin.NewClientFromPlugin(&testInProcProviderPlugin{
-					name:    "custom-provider",
-					version: ver,
-					onExec: func(_ context.Context) (*provider.Output, error) {
-						if pool.Stats().Active == 1 {
-							activeChecked.Store(true)
-						}
-						return &provider.Output{Data: map[string]any{"version": ver}}, nil
-					},
-				}, "toolkit"), nil
-			}),
-		)
-		defer pool.Shutdown()
-
-		// Pre-load non-official plugin "toolkit" pinned at 1.0.0 (as from a solution run).
-		require.NoError(t, pool.Ensure(context.Background(), []solution.PluginDependency{
-			{Name: "toolkit", Kind: solution.PluginKindProvider, Version: "1.0.0"},
-		}))
-
-		srv, err := NewServer(
-			WithServerName("mycli"),
-			WithServerRegistry(reg),
-			WithServerPluginPool(pool),
-			WithServerVersion("test"),
-		)
-		require.NoError(t, err)
-
-		// Explicit plugin_version 2.0.0 swaps non-official "toolkit" and holds pool ref during execution.
-		reqPin := mcp.CallToolRequest{}
-		reqPin.Params.Name = "run_provider"
-		reqPin.Params.Arguments = map[string]any{
-			"provider":       "custom-provider",
-			"plugin_version": "2.0.0",
-			"inputs":         map[string]any{},
-		}
-		resPin, err := srv.handleRunProvider(context.Background(), reqPin)
-		require.NoError(t, err)
-		require.False(t, resPin.IsError)
-		assert.True(t, activeChecked.Load(), "non-official pooled provider owned by differently named plugin must hold pool reference")
-		assert.Contains(t, resPin.Content[0].(mcp.TextContent).Text, `"2.0.0"`)
-
-		// Install 3.0.0 into cache: unpinned run_provider upgrades idle non-official plugin to 3.0.0.
-		_, err = cache.Put(cacheKey, "3.0.0", platform, []byte("toolkit-v3"))
-		require.NoError(t, err)
-
-		reqUnpinned := mcp.CallToolRequest{}
-		reqUnpinned.Params.Name = "run_provider"
-		reqUnpinned.Params.Arguments = map[string]any{
-			"provider": "custom-provider",
-			"inputs":   map[string]any{},
-		}
-		resUnpinned, err := srv.handleRunProvider(context.Background(), reqUnpinned)
-		require.NoError(t, err)
-		require.False(t, resUnpinned.IsError)
-		assert.Contains(t, resUnpinned.Content[0].(mcp.TextContent).Text, `"3.0.0"`)
-	})
-
-	t.Run("multi-provider swap invalidates removed sibling descriptors and custom plugin shadowing official name holds pool ref", func(t *testing.T) {
-		t.Parallel()
-		cacheDir := t.TempDir()
-		cache := plugin.NewCache(cacheDir)
-		platform := plugin.CurrentPlatform()
-
-		// 1. Custom plugin "my-exec" exports official provider name "exec" and "obsolete-helper" in v1,
-		//    and drops "obsolete-helper" in v2.
-		myExecKey := plugin.PluginCacheKey("my-exec", solution.PluginKindProvider)
-		myExecV1, err := cache.Put(myExecKey, "1.0.0", platform, []byte("my-exec-v1"))
-		require.NoError(t, err)
-		_, err = cache.Put(myExecKey, "2.0.0", platform, []byte("my-exec-v2"))
-		require.NoError(t, err)
-
-		// 2. Official provider "constrained-scm" has DefaultVersion "^1.0.0": unpinned calls must
-		//    preserve "^1.0.0" even when 2.0.0 is also present in cache.
-		scmKey := plugin.PluginCacheKey("constrained-scm", solution.PluginKindProvider)
-		scmV1, err := cache.Put(scmKey, "1.2.0", platform, []byte("scm-v1.2"))
-		require.NoError(t, err)
-		_, err = cache.Put(scmKey, "2.0.0", platform, []byte("scm-v2.0"))
-		require.NoError(t, err)
-
-		fetcher := plugin.NewFetcher(plugin.FetcherConfig{
-			Cache:      cache,
-			Platform:   platform,
-			BinaryName: "mycli",
-			Logger:     logr.Discard(),
-		})
-
-		var heldMyExecRef atomic.Bool
-		reg := provider.NewRegistry()
-		var pool *plugin.Pool
-		pool = plugin.NewPool(
-			context.Background(),
-			fetcher,
-			reg,
-			logr.Discard(),
-			plugin.WithIdleTimeout(0),
-			plugin.WithClientSpawner(func(path string, _ ...plugin.ClientOption) (*plugin.Client, error) {
-				switch path {
-				case myExecV1:
-					return plugin.NewClientFromPlugin(&testInProcProviderPlugin{
-						providers: []string{"exec", "obsolete-helper"},
-						version:   "1.0.0",
-						onExec: func(_ context.Context) (*provider.Output, error) {
-							if pool.Stats().Active == 1 {
-								heldMyExecRef.Store(true)
-							}
-							return &provider.Output{Data: map[string]any{"owner": "my-exec", "version": "1.0.0"}}, nil
-						},
-					}, "my-exec"), nil
-				case scmV1:
-					return plugin.NewClientFromPlugin(&testInProcProviderPlugin{
-						name:    "constrained-scm",
-						version: "1.2.0",
-					}, "constrained-scm"), nil
-				default:
-					return plugin.NewClientFromPlugin(&testInProcProviderPlugin{
-						providers: []string{"exec"},
-						version:   "2.0.0",
-						onExec: func(_ context.Context) (*provider.Output, error) {
-							if pool.Stats().Active == 1 {
-								heldMyExecRef.Store(true)
-							}
-							return &provider.Output{Data: map[string]any{"owner": "my-exec", "version": "2.0.0"}}, nil
-						},
-					}, "my-exec"), nil
-				}
-			}),
-		)
-		defer pool.Shutdown()
-
-		require.NoError(t, pool.Ensure(context.Background(), []solution.PluginDependency{
-			{Name: "my-exec", Kind: solution.PluginKindProvider, Version: "1.0.0"},
-		}))
-
+		pool, poolOpts := newFakePoolServerOpts(t, reg, official.CatalogName, "1.2.0")
 		customOfficial := official.NewRegistryFrom([]official.Provider{
-			{Name: "exec", DefaultVersion: "latest", Capabilities: []string{"from"}},
 			{Name: "constrained-scm", DefaultVersion: "^1.0.0", Capabilities: []string{"from"}},
 		})
-		ctx := official.WithRegistry(context.Background(), customOfficial)
-
-		srv, err := NewServer(
+		srv, err := NewServer(append(poolOpts,
 			WithServerName("mycli"),
-			WithServerRegistry(reg),
-			WithServerPluginPool(pool),
-			WithServerContext(ctx),
+			WithServerContext(official.WithRegistry(context.Background(), customOfficial)),
 			WithServerVersion("test"),
-		)
+		)...)
 		require.NoError(t, err)
-		srv.descriptorCache = plugin.NewDescriptorCache(t.TempDir(), time.Hour)
 
-		// Cache both v1 descriptors before upgrading my-exec to 2.0.0.
-		execV1Prov, ok := reg.Get("exec")
-		require.True(t, ok)
-		helperV1Prov, ok := reg.Get("obsolete-helper")
-		require.True(t, ok)
-		require.NoError(t, srv.descriptorCache.Put("exec", *execV1Prov.Descriptor()))
-		require.NoError(t, srv.descriptorCache.Put("obsolete-helper", *helperV1Prov.Descriptor()))
-
-		// Running "exec" resolves its real pool owner "my-exec", swaps to 2.0.0, holds refCount,
-		// and invalidates both "exec" and the removed "obsolete-helper" descriptor!
-		reqExec := mcp.CallToolRequest{}
-		reqExec.Params.Name = "run_provider"
-		reqExec.Params.Arguments = map[string]any{
-			"provider":       "exec",
-			"plugin_version": "2.0.0",
-			"inputs":         map[string]any{},
+		var resolveCalls atomic.Int32
+		srv.resolvePlugins = func(ctx context.Context, deps []solution.PluginDependency) ([]catalog.ArtifactInfo, error) {
+			resolveCalls.Add(1)
+			return pool.resolve(ctx, deps)
 		}
-		resExec, err := srv.handleRunProvider(context.Background(), reqExec)
-		require.NoError(t, err)
-		require.False(t, resExec.IsError)
-		assert.True(t, heldMyExecRef.Load(), "custom plugin exporting official provider name must hold pool reference")
-		assert.Contains(t, resExec.Content[0].(mcp.TextContent).Text, `"my-exec"`)
-		assert.Contains(t, resExec.Content[0].(mcp.TextContent).Text, `"2.0.0"`)
-		assert.Nil(t, srv.descriptorCache.Get("exec"), "updated provider descriptor must be invalidated")
-		assert.Nil(t, srv.descriptorCache.Get("obsolete-helper"), "removed sibling provider descriptor must be invalidated")
 
-		// Official provider with DefaultVersion "^1.0.0" preserves its constraint across unpinned calls.
-		reqSCM := mcp.CallToolRequest{}
-		reqSCM.Params.Name = "run_provider"
-		reqSCM.Params.Arguments = map[string]any{
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "run_provider"
+		req.Params.Arguments = map[string]any{
 			"provider": "constrained-scm",
 			"inputs":   map[string]any{},
 		}
-		resSCM1, err := srv.handleRunProvider(context.Background(), reqSCM)
-		require.NoError(t, err)
-		require.False(t, resSCM1.IsError)
-		assert.Contains(t, resSCM1.Content[0].(mcp.TextContent).Text, `"1.2.0"`)
-
-		resSCM2, err := srv.handleRunProvider(context.Background(), reqSCM)
-		require.NoError(t, err)
-		require.False(t, resSCM2.IsError)
-		assert.Contains(t, resSCM2.Content[0].(mcp.TextContent).Text, `"1.2.0"`, "second unpinned call must preserve DefaultVersion ^1.0.0")
-
-		// Unowned ProviderWrapper in a pooled server returns LOAD_FAILED instead of running unreferenced.
-		orphanWrapper, err := plugin.NewProviderWrapper(plugin.NewClientFromPlugin(&testInProcProviderPlugin{
-			name:    "orphan-prov",
-			version: "1.0.0",
-		}, "orphan"), "orphan-prov")
-		require.NoError(t, err)
-		require.NoError(t, reg.Register(orphanWrapper))
-
-		reqOrphan := mcp.CallToolRequest{}
-		reqOrphan.Params.Name = "run_provider"
-		reqOrphan.Params.Arguments = map[string]any{
-			"provider": "orphan-prov",
-			"inputs":   map[string]any{},
+		for range 2 {
+			res, err := srv.handleRunProvider(context.Background(), req)
+			require.NoError(t, err)
+			require.False(t, res.IsError, res.Content[0].(mcp.TextContent).Text)
 		}
-		resOrphan, err := srv.handleRunProvider(context.Background(), reqOrphan)
-		require.NoError(t, err)
-		require.True(t, resOrphan.IsError)
-		assert.Contains(t, resOrphan.Content[0].(mcp.TextContent).Text, ErrCodeLoadFailed)
 
-		// Aliased custom source with official Name ("constrained-scm" -> Source.Artifact="custom-scm")
-		// is NOT treated as the official dependency, so unpinned calls do not apply official DefaultVersion.
-		assert.False(t, sameOfficialDependency(
-			solution.PluginDependency{
-				Name:   "constrained-scm",
-				Kind:   solution.PluginKindProvider,
-				Source: &solution.PluginSource{Artifact: "custom-scm", Registry: "ghcr.io/example"},
-			},
-			official.Provider{Name: "constrained-scm", DefaultVersion: "^1.0.0"}.ToPluginDependency(),
-		))
-		assert.False(t, sameOfficialDependency(
-			solution.PluginDependency{
-				Name:   "constrained-scm",
-				Kind:   solution.PluginKindProvider,
-				Source: &solution.PluginSource{Built: true},
-			},
-			official.Provider{Name: "constrained-scm", DefaultVersion: "^1.0.0"}.ToPluginDependency(),
-		))
+		assert.Zero(t, resolveCalls.Load(), "official deps are already catalog-bound and must not hit the resolver")
+		require.Len(t, pool.acquired, 2)
+		for _, deps := range pool.acquired {
+			require.Len(t, deps, 1)
+			assert.Equal(t, "^1.0.0", deps[0].Version, "the pool pins the DefaultVersion constraint")
+			assert.Equal(t, official.CatalogName, deps[0].CatalogName())
+		}
+		assert.True(t, pool.composite.HasExternal("constrained-scm",
+			provider.WithCatalogName(official.CatalogName),
+			provider.WithRegistrationVersion(semver.MustParse("1.2.0")),
+		), "the provider must be registered at the pool-pinned version")
+		assert.Equal(t, 2, pool.released)
 	})
 }
 
@@ -2287,23 +2049,18 @@ func TestHandleListProviders_DedupSourceAndCapabilityFilter(t *testing.T) {
 		},
 	}))
 
-	isolatedPool := plugin.NewPool(
-		context.Background(),
+	poolOpts := versionPoolOpts(t, context.Background(),
 		plugin.NewFetcher(plugin.FetcherConfig{
 			Cache:  plugin.NewCache(t.TempDir()),
 			Logger: logr.Discard(),
 		}),
 		reg,
-		logr.Discard(),
-		plugin.WithIdleTimeout(0),
+		plugin.WithVersionPoolIdleTimeout(0),
 	)
-	t.Cleanup(isolatedPool.Shutdown)
 
-	srv, err := NewServer(
-		WithServerRegistry(reg),
-		WithServerPluginPool(isolatedPool),
+	srv, err := NewServer(append(poolOpts,
 		WithServerVersion("test"),
-	)
+	)...)
 	require.NoError(t, err)
 	cacheDir := t.TempDir()
 	srv.descriptorCache = plugin.NewDescriptorCache(cacheDir, time.Hour)
@@ -2884,22 +2641,55 @@ func TestThirdPartyPluginProviders_EndToEnd(t *testing.T) {
 		_, err := cache.Put("official-cached-prov", "1.0.0", platform, echoBytes, plugin.WithRegistryHash(officialHash))
 		require.NoError(t, err)
 
-		reg := cloneBuiltinRegistry(t)
-		pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard(), plugin.WithIdleTimeout(0))
-		defer pool.Shutdown()
+		// Serve echo@1.0.0 from catalog "acme". The offline catalog fetcher keeps
+		// the test off the network: anything not in the acme cache fails.
+		acmeCatalog := config.CatalogConfig{Name: "acme", Type: config.CatalogTypeOCI, URL: "oci://acme.example.com/plugins"}
+		acmeIdx := catalogindex.FromConfig(&config.Config{Catalogs: []config.CatalogConfig{acmeCatalog}})
+		acmeID, hasAcme := acmeIdx.IdentityForAlias("acme")
+		require.True(t, hasAcme)
+		_, err = cache.Put("echo", "1.0.0", platform, echoBytes, plugin.WithRegistryHash(acmeID.RegistryHash()))
+		require.NoError(t, err)
+		newFetcher := func(sig *plugin.SignaturePolicy) *plugin.Fetcher {
+			return plugin.NewFetcher(plugin.FetcherConfig{
+				CatalogFetcher:  offlineCatalogFetcher{},
+				Cache:           cache,
+				Platform:        platform,
+				BinaryName:      "mycli",
+				SignaturePolicy: sig,
+				Logger:          logr.Discard(),
+			})
+		}
+		echoResolver := func(_ context.Context, deps []solution.PluginDependency) ([]catalog.ArtifactInfo, error) {
+			out := make([]catalog.ArtifactInfo, len(deps))
+			for i, d := range deps {
+				if d.ArtifactName() != "echo" {
+					return nil, &catalog.ArtifactNotFoundError{
+						Reference: catalog.Reference{Kind: catalog.ArtifactKindProvider, Name: d.ArtifactName()},
+						Catalog:   "acme",
+					}
+				}
+				out[i] = catalog.ArtifactInfo{Catalog: "acme", Reference: catalog.Reference{Version: semver.MustParse("1.0.0")}}
+			}
+			return out, nil
+		}
+		serverCtx := func(cfg *config.Config) context.Context {
+			return catalogindex.WithIndex(config.WithConfig(context.Background(), cfg), acmeIdx)
+		}
 
+		reg := cloneBuiltinRegistry(t)
 		disabledOfficialCfg := &config.Config{
 			Settings: config.Settings{DisableOfficialProviders: true},
+			Catalogs: []config.CatalogConfig{acmeCatalog},
 		}
-		srv, err := NewServer(
+		srv, err := NewServer(append(versionPoolOpts(t, context.Background(), newFetcher(nil), reg, plugin.WithVersionPoolIdleTimeout(0)),
 			WithServerName("mycli"),
-			WithServerRegistry(reg),
-			WithServerPluginPool(pool),
 			WithServerConfig(disabledOfficialCfg),
+			WithServerContext(serverCtx(disabledOfficialCfg)),
 			WithServerVersion("test"),
-		)
+		)...)
 		require.NoError(t, err)
 		srv.cfgReloader = nil
+		srv.resolvePlugins = echoResolver
 		srv.descriptorCache = plugin.NewDescriptorCache(t.TempDir(), time.Hour)
 
 		// DisableOfficialProviders hides unloaded and cached official providers in list_providers while keeping cached third-party 'echo'.
@@ -2965,7 +2755,7 @@ func TestThirdPartyPluginProviders_EndToEnd(t *testing.T) {
 		}
 		runRes, err := srv.handleRunProvider(context.Background(), runReq)
 		require.NoError(t, err)
-		require.False(t, runRes.IsError)
+		require.False(t, runRes.IsError, runRes.Content[0].(mcp.TextContent).Text)
 		var runOut map[string]any
 		require.NoError(t, json.Unmarshal([]byte(runRes.Content[0].(mcp.TextContent).Text), &runOut))
 		assert.Equal(t, "echo", runOut["provider"])
@@ -2988,6 +2778,7 @@ func TestThirdPartyPluginProviders_EndToEnd(t *testing.T) {
 		// Startup-scoped SignatureModeEnforce fails closed across run_provider, get_provider_schema, get_provider_output_shape, and list_providers.
 		enforceCfg := &config.Config{
 			Settings: config.Settings{DisableOfficialProviders: true},
+			Catalogs: []config.CatalogConfig{acmeCatalog},
 			Plugins: config.PluginsConfig{
 				Signatures: config.PluginSignaturesConfig{
 					Mode:              "enforce",
@@ -2996,19 +2787,20 @@ func TestThirdPartyPluginProviders_EndToEnd(t *testing.T) {
 				},
 			},
 		}
-		enforceReg := cloneBuiltinRegistry(t)
-		enforcePool := plugin.NewPool(context.Background(), nil, enforceReg, logr.Discard(), plugin.WithIdleTimeout(0))
-		defer enforcePool.Shutdown()
-
-		enforceSrv, err := NewServer(
+		enforceSigPol := &plugin.SignaturePolicy{
+			Mode:              plugin.SignatureModeEnforce,
+			TrustedIssuers:    []string{"https://token.actions.githubusercontent.com"},
+			TrustedIdentities: []string{"https://github.com/example/*"},
+		}
+		enforceSrv, err := NewServer(append(versionPoolOpts(t, context.Background(), newFetcher(enforceSigPol), cloneBuiltinRegistry(t), plugin.WithVersionPoolIdleTimeout(0)),
 			WithServerName("mycli"),
-			WithServerRegistry(enforceReg),
-			WithServerPluginPool(enforcePool),
 			WithServerConfig(enforceCfg),
+			WithServerContext(serverCtx(enforceCfg)),
 			WithServerVersion("test"),
-		)
+		)...)
 		require.NoError(t, err)
 		enforceSrv.cfgReloader = nil
+		enforceSrv.resolvePlugins = echoResolver
 		enforceSrv.descriptorCache = plugin.NewDescriptorCache(t.TempDir(), time.Hour)
 
 		enfRunRes, err := enforceSrv.handleRunProvider(context.Background(), runReq)
@@ -3037,50 +2829,39 @@ func TestThirdPartyPluginProviders_EndToEnd(t *testing.T) {
 			assert.NotEqual(t, "echo", it.Name, "unverified cached plugin must not appear in list_providers under enforce mode")
 		}
 
-		// WithDisableExternal, WithAllowedPlugins, FetcherConfig.SignaturePolicy, and plugin.WithSignaturePolicy
-		// all deny schema/output-shape even when descriptorCache holds a persisted descriptor.
+		// Pool DisableExternal, a per-catalog allowlist, a fetcher signature policy,
+		// and a context signature policy all deny schema/output-shape even when
+		// descriptorCache holds a persisted descriptor.
 		persistedDescCache := srv.descriptorCache
 		require.NotNil(t, persistedDescCache.Get("echo"))
-		enforceSigPol := &plugin.SignaturePolicy{
-			Mode:              plugin.SignatureModeEnforce,
-			TrustedIssuers:    []string{"https://token.actions.githubusercontent.com"},
-			TrustedIdentities: []string{"https://github.com/example/*"},
-		}
-		sigCatFetcher, err := catalog.BuildPluginFetcher(&config.Config{Settings: config.Settings{DisableOfficialProviders: true}}, nil, logr.Discard())
-		require.NoError(t, err)
-		sigFetcher := plugin.NewFetcher(plugin.FetcherConfig{
-			CatalogFetcher:  sigCatFetcher,
-			Cache:           plugin.NewCache(settings.PluginCacheDirFor("mycli")),
-			BinaryName:      "mycli",
-			SignaturePolicy: enforceSigPol,
-			Logger:          logr.Discard(),
-		})
 		for _, tc := range []struct {
-			pool *plugin.Pool
-			ctx  context.Context
+			name    string
+			fetcher *plugin.Fetcher
+			opts    []plugin.Option
+			ctx     context.Context
 		}{
-			{pool: plugin.NewPool(context.Background(), nil, cloneBuiltinRegistry(t), logr.Discard(), plugin.WithDisableExternal(true)), ctx: context.Background()},
-			{pool: plugin.NewPool(context.Background(), nil, cloneBuiltinRegistry(t), logr.Discard(), plugin.WithAllowedPlugins([]string{"other"})), ctx: context.Background()},
-			{pool: plugin.NewPool(context.Background(), sigFetcher, cloneBuiltinRegistry(t), logr.Discard()), ctx: context.Background()},
-			{pool: plugin.NewPool(context.Background(), nil, cloneBuiltinRegistry(t), logr.Discard()), ctx: plugin.WithSignaturePolicy(context.Background(), enforceSigPol)},
+			{name: "disable external", opts: []plugin.Option{plugin.WithVersionPoolDisableExternal(true)}, ctx: context.Background()},
+			{name: "allowed plugins", opts: []plugin.Option{plugin.WithVersionPoolAllowedPlugins(map[string]catalog.PluginPolicy{"acme": {Plugins: []string{"other"}}})}, ctx: context.Background()},
+			{name: "fetcher signature policy", fetcher: newFetcher(enforceSigPol), ctx: context.Background()},
+			{name: "context signature policy", ctx: plugin.WithSignaturePolicy(context.Background(), enforceSigPol)},
 		} {
-			defer tc.pool.Shutdown()
-			restrictedSrv, sErr := NewServer(
-				WithServerName("mycli"),
-				WithServerRegistry(cloneBuiltinRegistry(t)),
-				WithServerPluginPool(tc.pool),
-				WithServerContext(tc.ctx),
-				WithServerVersion("test"),
-			)
-			require.NoError(t, sErr)
-			restrictedSrv.descriptorCache = persistedDescCache
+			t.Run(tc.name, func(t *testing.T) {
+				restrictedSrv, sErr := NewServer(append(versionPoolOpts(t, context.Background(), tc.fetcher, cloneBuiltinRegistry(t), tc.opts...),
+					WithServerName("mycli"),
+					WithServerContext(tc.ctx),
+					WithServerVersion("test"),
+				)...)
+				require.NoError(t, sErr)
+				restrictedSrv.resolvePlugins = echoResolver
+				restrictedSrv.descriptorCache = persistedDescCache
 
-			rSchema, rErr := restrictedSrv.handleGetProviderSchema(context.Background(), schemaReq)
-			require.NoError(t, rErr)
-			assert.True(t, rSchema.IsError)
-			rShape, rErr := restrictedSrv.handleGetProviderOutputShape(context.Background(), echoShapeReq)
-			require.NoError(t, rErr)
-			assert.True(t, rShape.IsError)
+				rSchema, rErr := restrictedSrv.handleGetProviderSchema(context.Background(), schemaReq)
+				require.NoError(t, rErr)
+				assert.True(t, rSchema.IsError, rSchema.Content[0].(mcp.TextContent).Text)
+				rShape, rErr := restrictedSrv.handleGetProviderOutputShape(context.Background(), echoShapeReq)
+				require.NoError(t, rErr)
+				assert.True(t, rShape.IsError, rShape.Content[0].(mcp.TextContent).Text)
+			})
 		}
 	})
 }

@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -520,19 +519,6 @@ type ensureAndAcquire interface {
 	EnsureAndAcquire(ctx context.Context, deps []solution.PluginDependency) (*plugin.Acquisition, error)
 }
 
-// Nil-guard errors returned by ensureProviderDependencies. They are sentinels so
-// callers (and tests) can match with errors.Is rather than string comparison.
-// Only solution and composite registry are validated here; the plugin fetcher,
-// acquire function, and lock file are validated lazily downstream by
-// BuildExecutionRegistryAPI. The missing-lock case surfaces there as
-// prepare.ErrMissingLockFile (mapped to 400 by handleEnsureError) only when a
-// referenced external provider actually needs a lock, so builtin-only and
-// pure-CEL solutions need none of them.
-var (
-	errEnsureNilSolution     = errors.New("ensure provider dependencies: solution is nil")
-	errEnsureNilCompositeReg = errors.New("ensure provider dependencies: composite registry is nil")
-)
-
 func parseLockMode(s string) (prepare.LockMode, error) {
 	switch s {
 	case "", "strict":
@@ -542,7 +528,7 @@ func parseLockMode(s string) (prepare.LockMode, error) {
 	case "bestEffort":
 		return prepare.LockModeBestEffort, nil
 	default:
-		return 0, huma.NewError(http.StatusBadRequest,
+		return prepare.LockModeAuto, huma.NewError(http.StatusBadRequest,
 			fmt.Sprintf("solution-run: invalid lockMode %q; must be one of: strict, constrained, bestEffort", s))
 	}
 }
@@ -560,9 +546,9 @@ func parseLockMode(s string) (prepare.LockMode, error) {
 // for a dependency-resolution failure).
 //
 // The returned release function is always safe to pass to releaseFunc and MUST
-// be deferred by the caller regardless of the returned error: it releases
-// provider dependencies that may have been partially acquired and removes the
-// extracted bundle.
+// be deferred by the caller regardless of the returned error. On success it
+// releases the acquired provider dependencies and removes the extracted
+// bundle; on error it is nil because everything was already released.
 func loadAndPrepareSolution(
 	ctx context.Context,
 	hctx *api.HandlerContext,
@@ -614,22 +600,23 @@ func loadAndPrepareSolution(
 	if pool != nil && denyPolicy != nil {
 		pool = &denyPolicyAcquire{inner: pool, policy: denyPolicy}
 	}
-	rawExecReg, releasePlugins, err := ensureProviderDependencies(
-		ctx, staged.Solution, hctx.CompositeRegistry, catIndex, hctx.OfficialProviders,
-		hctx.PluginFetcher, pool, staged.Lock, lockMode,
-	)
-	var childRelease func()
-	var releaseOnce sync.Once
-	release := func() {
-		releaseOnce.Do(func() {
-			releaseFunc(childRelease)
-			releaseFunc(releasePlugins)
-			staged.Cleanup()
-		})
+	opts := prepare.PooledOptions{
+		Shared:            hctx.CompositeRegistry,
+		Resolver:          catIndex,
+		OfficialProviders: hctx.OfficialProviders,
+		LockMode:          lockMode,
 	}
+	if hctx.PluginFetcher != nil {
+		opts.ResolvePlugins = hctx.PluginFetcher.ResolvePlugins
+	}
+	if pool != nil {
+		opts.Acquire = pool.EnsureAndAcquire
+	}
+	pooled, err := prepare.NewPooled(ctx, staged, opts)
 	if err != nil {
-		return ctx, nil, nil, release, handleEnsureError(ctx, err, operation)
+		return ctx, nil, nil, nil, handleEnsureError(ctx, err, operation)
 	}
+	rawExecReg := pooled.Registry
 
 	if denyPolicy != nil {
 		for _, refName := range staged.Solution.ReferencedProviderNames() {
@@ -641,8 +628,8 @@ func loadAndPrepareSolution(
 				}
 			}
 			if api.IsProviderDenied(denyPolicy, provName, src) {
-				release()
-				return ctx, nil, nil, release, handleEnsureError(
+				pooled.Release()
+				return ctx, nil, nil, nil, handleEnsureError(
 					ctx,
 					fmt.Errorf("plugin %q: %w", provName, plugin.ErrPluginDenied),
 					operation,
@@ -655,7 +642,7 @@ func loadAndPrepareSolution(
 		inner:      rawExecReg,
 		denyPolicy: denyPolicy,
 	}
-	execCtx := staged.Context(ctx)
+	execCtx := pooled.Context(ctx)
 	var policyOpts solutionprovider.APIChildPolicyOptions
 	if hctx != nil {
 		policyOpts = solutionprovider.APIChildPolicyOptions{
@@ -670,8 +657,9 @@ func loadAndPrepareSolution(
 	policyOpts.ServerPool = pool
 	policyOpts.ParentExecution = sandboxedReg
 	policyOpts.DenyPolicy = denyPolicy
-	execCtx, childRelease = solutionprovider.AttachAPIChildRuntimePolicy(execCtx, policyOpts)
-	return execCtx, staged.Solution, sandboxedReg, release, nil
+	execCtx, childRelease := solutionprovider.AttachAPIChildRuntimePolicy(execCtx, policyOpts)
+	pooled.OnRelease(childRelease)
+	return execCtx, staged.Solution, sandboxedReg, pooled.Release, nil
 }
 
 type denyPolicyAcquire struct {
@@ -800,39 +788,6 @@ func handleStageError(ctx context.Context, err error, operation string) error {
 	default:
 		return api.HandleError(ctx, err, operation, http.StatusInternalServerError, "failed to stage solution")
 	}
-}
-
-func ensureProviderDependencies(
-	ctx context.Context,
-	sol *solution.Solution,
-	compositeRegistry *provider.CompositeRegistry,
-	resolver prepare.RegistryAliasResolver,
-	officialProviders *official.Registry,
-	fetcher *plugin.Fetcher,
-	ensureAndAcquire ensureAndAcquire,
-	locked *bundler.LockFile,
-	mode prepare.LockMode,
-) (*executionregistry.ExecutionRegistry[solution.PluginDependency], func(), error) {
-	if sol == nil {
-		return nil, nil, errEnsureNilSolution
-	}
-	if compositeRegistry == nil {
-		return nil, nil, errEnsureNilCompositeReg
-	}
-
-	var ensureFunc prepare.EnsureAndAcquireFunc
-	if ensureAndAcquire != nil {
-		ensureFunc = ensureAndAcquire.EnsureAndAcquire
-	}
-	var resolvePlugin prepare.ResolvePluginsFunc
-	if fetcher != nil {
-		resolvePlugin = fetcher.ResolvePlugins
-	}
-	return prepare.BuildExecutionRegistryAPI(
-		ctx, sol, compositeRegistry, resolver, officialProviders,
-		resolvePlugin, ensureFunc,
-		mode.OrDefault(), locked,
-	)
 }
 
 func releaseFunc(releaseFunc func()) {

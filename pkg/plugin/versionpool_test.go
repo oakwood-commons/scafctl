@@ -824,10 +824,17 @@ type fakePluginFetcher struct {
 	resolveInfo  catalog.ArtifactInfo
 	resolveErr   error
 	resolveCalls int32
+
+	// fetchedMu guards fetched, which records every dep passed to FetchPlugins.
+	fetchedMu sync.Mutex
+	fetched   []solution.PluginDependency
 }
 
-func (f *fakePluginFetcher) FetchPlugins(context.Context, []solution.PluginDependency, []bundler.LockPlugin) ([]FetchResult, error) {
+func (f *fakePluginFetcher) FetchPlugins(_ context.Context, deps []solution.PluginDependency, _ []bundler.LockPlugin) ([]FetchResult, error) {
 	atomic.AddInt32(&f.calls, 1)
+	f.fetchedMu.Lock()
+	f.fetched = append(f.fetched, deps...)
+	f.fetchedMu.Unlock()
 	if f.hook != nil {
 		f.hook()
 	}
@@ -844,6 +851,13 @@ func (f *fakePluginFetcher) ResolvePlugins(_ context.Context, deps []solution.Pl
 	}
 	return []catalog.ArtifactInfo{f.resolveInfo}, nil
 }
+
+func (f *fakePluginFetcher) fetchedDeps() []solution.PluginDependency {
+	f.fetchedMu.Lock()
+	defer f.fetchedMu.Unlock()
+	return append([]solution.PluginDependency(nil), f.fetched...)
+}
+
 func (f *fakePluginFetcher) callCount() int32        { return atomic.LoadInt32(&f.calls) }
 func (f *fakePluginFetcher) resolveCallCount() int32 { return atomic.LoadInt32(&f.resolveCalls) }
 
@@ -1207,6 +1221,52 @@ func TestVersionPool_ensureOneByLatest(t *testing.T) {
 		assert.Equal(t, int32(0), ff.callCount(), "a version-less resolve must not fetch")
 	})
 
+	t.Run("a configured resolver replaces the fetcher's ResolvePlugins", func(t *testing.T) {
+		t.Parallel()
+		ff := &fakePluginFetcher{resolveErr: errors.New("fetcher resolve must not be called")}
+		var got []solution.PluginDependency
+		resolver := func(_ context.Context, deps []solution.PluginDependency) ([]catalog.ArtifactInfo, error) {
+			got = deps
+			return []catalog.ArtifactInfo{resolvedInfo("1.5.0")}, nil
+		}
+		vp := NewVersionPool(context.Background(), ff, &fakeProviderRegistry{}, WithVersionPoolResolver(resolver))
+		entry := seedEntry(vp, id, "1.5.0", dep)
+
+		_, acquired, err := vp.ensureOneByLatest(context.Background(), dep, true)
+		require.NoError(t, err)
+		assert.True(t, acquired)
+		assert.Equal(t, int32(1), atomic.LoadInt32(&entry.refCount))
+		assert.Equal(t, []solution.PluginDependency{dep}, got)
+		assert.Zero(t, ff.resolveCallCount())
+	})
+
+	t.Run("a nil resolver keeps the fetcher's ResolvePlugins", func(t *testing.T) {
+		t.Parallel()
+		ff := &fakePluginFetcher{resolveInfo: resolvedInfo("1.5.0")}
+		vp := NewVersionPool(context.Background(), ff, &fakeProviderRegistry{}, WithVersionPoolResolver(nil))
+		seedEntry(vp, id, "1.5.0", dep)
+
+		_, _, err := vp.ensureOneByLatest(context.Background(), dep, false)
+		require.NoError(t, err)
+		assert.Equal(t, int32(1), ff.resolveCallCount())
+	})
+
+	t.Run("a configured resolver error is wrapped", func(t *testing.T) {
+		t.Parallel()
+		ff := &fakePluginFetcher{}
+		unreachable := &catalog.UnreachableError{Catalog: "official", Cause: errors.New("connection refused")}
+		resolver := func(context.Context, []solution.PluginDependency) ([]catalog.ArtifactInfo, error) {
+			return nil, unreachable
+		}
+		vp := NewVersionPool(context.Background(), ff, &fakeProviderRegistry{}, WithVersionPoolResolver(resolver))
+
+		_, acquired, err := vp.ensureOneByLatest(context.Background(), dep, true)
+		assert.False(t, acquired)
+		require.ErrorIs(t, err, catalog.ErrCatalogUnreachable)
+		assert.ErrorContains(t, err, "resolving latest for plugin")
+		assert.Zero(t, ff.callCount(), "a failed resolve must not fetch")
+	})
+
 	t.Run("already pooled resolved version is reused without fetching", func(t *testing.T) {
 		t.Parallel()
 		ff := &fakePluginFetcher{resolveInfo: resolvedInfo("1.5.0")}
@@ -1353,6 +1413,28 @@ func TestVersionPool_ensureOneByLatest(t *testing.T) {
 		assert.Equal(t, int32(1), ff.resolveCallCount(), "latest must always resolve")
 		assert.Equal(t, int32(1), ff.callCount(), "a pool miss must fetch the binary")
 		assert.Equal(t, int32(1), atomic.LoadInt32(&released), "spawnFromResult must release the fetch pin")
+	})
+
+	t.Run("fetch is pinned to the resolved version, not latest", func(t *testing.T) {
+		t.Parallel()
+		ff := &fakePluginFetcher{
+			resolveInfo: resolvedInfo("2.0.0"),
+			results:     []FetchResult{{Version: "2.0.0", Path: "/fake/plugin"}},
+		}
+		vp := NewVersionPool(context.Background(), ff, &fakeProviderRegistry{})
+		vp.opts.newClient = func(string, ...ClientOption) (pluginClient, error) {
+			return &fakePluginClient{}, nil
+		}
+
+		_, _, err := vp.ensureOneByLatest(context.Background(), dep, true)
+		require.NoError(t, err)
+
+		fetched := ff.fetchedDeps()
+		require.Len(t, fetched, 1)
+		assert.Equal(t, "2.0.0", fetched[0].Version, "the fetch must use the resolved version so the fetcher cannot substitute an older cached copy")
+		assert.Equal(t, dep.Name, fetched[0].Name)
+		assert.Equal(t, dep.Catalog, fetched[0].Catalog)
+		assert.Equal(t, "latest", dep.Version, "the caller's dep must not be mutated")
 	})
 }
 
@@ -1703,6 +1785,39 @@ func TestVersionPool_EnsureAndAcquire_PinsDepsIndexAligned(t *testing.T) {
 	acq.Release()
 	assert.Equal(t, int32(0), atomic.LoadInt32(&entryV1.refCount))
 	assert.Equal(t, int32(0), atomic.LoadInt32(&entryV2.refCount))
+}
+
+func TestWithVersionPoolClientSpawner(t *testing.T) {
+	t.Parallel()
+
+	t.Run("spawns through the injected client and registers its providers", func(t *testing.T) {
+		t.Parallel()
+		dep := solution.PluginDependency{Name: "echo", Catalog: "official", Version: "1.0.0", Kind: solution.PluginKindProvider}
+		ff := &fakePluginFetcher{results: []FetchResult{{Version: "1.0.0", Path: "/fake/echo"}}}
+		reg := provider.NewCompositeRegistry()
+		var spawnedPath string
+		vp := NewVersionPool(context.Background(), ff, reg,
+			WithVersionPoolClientSpawner(func(path string, _ ...ClientOption) (*Client, error) {
+				spawnedPath = path
+				return NewClientFromPlugin(&stubPoolProviderPlugin{name: "echo", version: "1.0.0"}, "echo"), nil
+			}))
+		t.Cleanup(vp.Shutdown)
+
+		acq, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
+		require.NoError(t, err)
+		t.Cleanup(acq.Release)
+
+		assert.Equal(t, "/fake/echo", spawnedPath)
+		assert.True(t, reg.HasExternal("echo",
+			provider.WithCatalogName("official"),
+			provider.WithRegistrationVersion(semver.MustParse("1.0.0"))))
+	})
+
+	t.Run("nil restores the default client factory", func(t *testing.T) {
+		t.Parallel()
+		vp := NewVersionPool(context.Background(), nil, &fakeProviderRegistry{}, WithVersionPoolClientSpawner(nil))
+		assert.NotNil(t, vp.opts.newClient)
+	})
 }
 
 func TestVersionPool_Adopt(t *testing.T) {

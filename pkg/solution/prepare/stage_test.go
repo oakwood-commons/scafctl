@@ -21,6 +21,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
+	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -432,6 +433,38 @@ func TestStage_TempDirUsesAppName(t *testing.T) {
 
 	assert.True(t, strings.HasPrefix(filepath.Base(staged.SolutionDir), "mycli-bundle-"),
 		"temp dir %q should use the embedder's app name", staged.SolutionDir)
+}
+
+func TestLocalSolutionDir(t *testing.T) {
+	t.Parallel()
+
+	cwd := t.TempDir()
+	ctx := provider.WithWorkingDirectory(context.Background(), cwd)
+	ms := func(kind source.Kind, ref string) *load.MaterializedSolution {
+		return &load.MaterializedSolution{Solution: minimalSolution(), Source: source.Classification{Kind: kind, Ref: ref}}
+	}
+
+	tests := []struct {
+		name string
+		ms   *load.MaterializedSolution
+		want string
+	}{
+		{name: "nil materialized solution", want: ""},
+		{name: "nil solution", ms: &load.MaterializedSolution{Source: localFile("solution.yaml")}, want: ""},
+		{name: "relative local file", ms: ms(source.KindLocalFile, filepath.Join("sub", "solution.yaml")), want: filepath.Join(cwd, "sub")},
+		{name: "absolute local file", ms: ms(source.KindLocalFile, filepath.Join(cwd, "abs", "solution.yaml")), want: filepath.Join(cwd, "abs")},
+		{name: "auto-discovered file", ms: ms(source.KindAutoDiscover, "solution.yaml"), want: cwd},
+		{name: "stdin", ms: ms(source.KindStdin, "-"), want: ""},
+		{name: "catalog bare name", ms: ms(source.KindBareName, "my-app"), want: ""},
+		{name: "remote reference", ms: ms(source.KindRemoteRef, "oci://example.com/app:1.0.0"), want: ""},
+		{name: "url", ms: ms(source.KindURL, "https://example.com/solution.yaml"), want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, LocalSolutionDir(ctx, tt.ms))
+		})
+	}
 }
 
 func BenchmarkStage(b *testing.B) {

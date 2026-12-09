@@ -7,14 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"sort"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/dryrun"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
-	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/fileprovider"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
@@ -127,7 +125,7 @@ func (s *Server) handleDryRunSolution(reqCtx context.Context, request mcp.CallTo
 		return actionArgErr, nil
 	}
 
-	// Capture caller's CWD before preparation may os.Chdir to a bundle temp dir.
+	// Capture the caller's CWD for the action context.
 	originalCwd, err := provider.GetWorkingDirectory(ctx)
 	if err != nil {
 		return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("failed to get working directory: %v", err),
@@ -136,7 +134,7 @@ func (s *Server) handleDryRunSolution(reqCtx context.Context, request mcp.CallTo
 	}
 
 	// Load solution.
-	prepResult, err := s.prepareSolution(ctx, path)
+	pooled, ctx, err := s.preparePooled(ctx, path)
 	if err != nil {
 		msg := fmt.Sprintf("loading solution: %v", err)
 		if authRes, ok := s.authRequiredToolError(msg, err, ""); ok {
@@ -148,23 +146,7 @@ func (s *Server) handleDryRunSolution(reqCtx context.Context, request mcp.CallTo
 			WithRelatedTools("lint_solution", "inspect_solution"),
 		), nil
 	}
-	if prepResult.Cleanup != nil {
-		defer prepResult.Cleanup()
-	}
-	if prepResult.ProviderCtx != nil {
-		ctx = prepResult.ProviderCtx(ctx)
-	}
-
-	// Anchor solution-relative reads (relativeTo: solution, directory, hcl) to
-	// the solution file's directory instead of the MCP server's CWD.
-	ctx = withSolutionDir(ctx, prepResult.SolutionDir)
-
-	// If bundle extraction changed the process CWD, pin the resolver context
-	// to the bundle dir so file reads resolve within the extracted bundle,
-	// not against any caller-provided cwd override.
-	if bundleCwd, cwdErr := os.Getwd(); cwdErr == nil && bundleCwd != originalCwd {
-		ctx = provider.WithWorkingDirectory(ctx, bundleCwd)
-	}
+	defer pooled.Release()
 
 	// Inject placeholder CredentialResolver so dry-run never touches keyrings or mints live tokens.
 	ctx = spec.WithCredentialResolver(ctx, spec.PlaceholderCredentialResolver())
@@ -172,16 +154,8 @@ func (s *Server) handleDryRunSolution(reqCtx context.Context, request mcp.CallTo
 	// Separate action context resolves paths against the caller's CWD.
 	actionCtx := provider.WithWorkingDirectory(ctx, originalCwd)
 
-	sol := prepResult.Solution
-	reg := prepResult.Registry
-	if reg == nil {
-		reg, err = builtin.DefaultRegistry(s.ctx)
-		if err != nil {
-			return newStructuredError(ErrCodeExecFailed, fmt.Sprintf("failed to create provider registry: %v", err),
-				WithSuggestion("This is an internal error -- please report it"),
-			), nil
-		}
-	}
+	sol := pooled.Staged.Solution
+	reg := pooled.Registry
 
 	// Validate and filter workflow actions before resolver execution so invalid
 	// targets fail fast, bare invocations exclude opt-in explicit actions, and

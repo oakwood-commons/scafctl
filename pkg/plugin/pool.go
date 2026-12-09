@@ -509,6 +509,12 @@ func (p *Pool) hasCatalogIndexRestrictions(reqCtx context.Context) bool {
 }
 
 func (p *Pool) checkCatalogIndexPolicy(reqCtx context.Context, dep solution.PluginDependency, res FetchResult) error {
+	return checkCatalogIndexPolicy(reqCtx, p.poolFetcher(), dep, res)
+}
+
+// checkCatalogIndexPolicy enforces the catalog allowlist and per-catalog
+// plugin policies from f's catalog index and any index on reqCtx.
+func checkCatalogIndexPolicy(reqCtx context.Context, f *Fetcher, dep solution.PluginDependency, res FetchResult) error {
 	artifact := res.Name
 	if artifact == "" {
 		artifact = dep.ArtifactName()
@@ -518,19 +524,13 @@ func (p *Pool) checkCatalogIndexPolicy(reqCtx context.Context, dep solution.Plug
 		cat = dep.CatalogName()
 	}
 	checkIdx := func(idx *catalogindex.Index) error {
-		if idx == nil {
-			return nil
-		}
-		if err := idx.CheckAllowed(cat); err != nil {
-			return fmt.Errorf("plugin %q: %w: %w", dep.DisplayName(), ErrPluginNotAllowed, err)
-		}
-		if err := idx.CheckPluginAllowed(cat, artifact); err != nil {
+		if err := checkIndexPolicy(idx, cat, artifact); err != nil {
 			return fmt.Errorf("plugin %q: %w: %w", dep.DisplayName(), ErrPluginNotAllowed, err)
 		}
 		return nil
 	}
-	if p != nil && p.fetcher != nil {
-		if err := checkIdx(p.fetcher.catalogIndex); err != nil {
+	if f != nil {
+		if err := checkIdx(f.catalogIndex); err != nil {
 			return err
 		}
 	}

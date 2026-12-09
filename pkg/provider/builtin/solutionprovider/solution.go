@@ -2626,7 +2626,7 @@ func (p *SolutionProvider) resolveChildProvidersWithPolicy(
 						extP, ok = lookupChildExternal(policy.CompositeRegistry, policy.PoolRegistry, sd.provName, dep)
 					}
 					if ok {
-						_ = workReg.Register(aliasChildProviderIfNeeded(extP, sd.provName))
+						_ = workReg.Register(AliasProvider(extP, sd.provName))
 					}
 				}
 			}
@@ -2656,7 +2656,7 @@ func (p *SolutionProvider) resolveChildProvidersWithPolicy(
 						return nil, nil, err
 					}
 				}
-				_ = workReg.Register(aliasChildProviderIfNeeded(extP, name))
+				_ = workReg.Register(AliasProvider(extP, name))
 			}
 		}
 	}
@@ -2830,7 +2830,7 @@ func (p *SolutionProvider) executeCheckedChildDeps(
 				for _, dep := range checkedDeps {
 					if dep.LocalName() == provName && dep.ArtifactName() != "" && dep.ArtifactName() != provName {
 						if prov, ok := pluginPool.RegisteredProvider(dep.ArtifactName()); ok {
-							_ = workReg.Register(aliasChildProviderIfNeeded(prov, provName))
+							_ = workReg.Register(AliasProvider(prov, provName))
 						}
 						break
 					}
@@ -2915,7 +2915,7 @@ func (p *SolutionProvider) executeCheckedChildDeps(
 	for _, dep := range checkedDeps {
 		if dep.LocalName() != "" && dep.ArtifactName() != "" && dep.LocalName() != dep.ArtifactName() && !workReg.Has(dep.LocalName()) {
 			if prov, ok := workReg.Get(dep.ArtifactName()); ok {
-				_ = workReg.Register(aliasChildProviderIfNeeded(prov, dep.LocalName()))
+				_ = workReg.Register(AliasProvider(prov, dep.LocalName()))
 			}
 		}
 	}
@@ -3012,7 +3012,11 @@ func (a *aliasedChildProvider) ExecuteStream(ctx context.Context, input any, std
 	return a.Execute(ctx, input)
 }
 
-func aliasChildProviderIfNeeded(prov provider.Provider, localName string) provider.Provider {
+// AliasProvider returns prov registered under localName: when the names
+// differ, a wrapper whose descriptor carries localName while version, source,
+// and artifact-name provenance still report the wrapped provider's. It returns
+// prov unchanged when the names already match or either argument is empty.
+func AliasProvider(prov provider.Provider, localName string) provider.Provider {
 	if prov == nil || localName == "" || prov.Descriptor() == nil || prov.Descriptor().Name == localName {
 		return prov
 	}
@@ -3153,7 +3157,7 @@ func resolveExplicitChildDepState(
 		}
 		if dep.IsAliased() {
 			if prov, ok := workReg.Get(artName); ok && matchProviderInstance(prov, artName) {
-				_ = workReg.Register(aliasChildProviderIfNeeded(prov, localName))
+				_ = workReg.Register(AliasProvider(prov, localName))
 				return checkDep, true
 			}
 		}

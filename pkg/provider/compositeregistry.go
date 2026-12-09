@@ -320,3 +320,9 @@ func (r *CompositeRegistry) HasBase(name string) bool {
 func (r *CompositeRegistry) ListBase() []string {
 	return r.base.List()
 }
+
+// Base returns the built-in/base tier registry. It is the same *Registry
+// passed to NewCompositeRegistryFromBase.
+func (r *CompositeRegistry) Base() *Registry {
+	return r.base
+}
