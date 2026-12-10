@@ -24,6 +24,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/auth/loginui"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/httpc"
+	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
@@ -77,6 +78,17 @@ func WithGHTokenFallback(fn func(ctx context.Context, apiBaseURL string) (string
 	}
 }
 
+// WithReadOnlyAuth prevents GitHubBackend from triggering lazy auth-handler
+// plugin downloads or refreshing unauthenticated/expired credentials when
+// resolving tokens from auth.Registry. Read-only diagnostic callers (such as
+// doctor) use this option so version checks never mutate the plugin cache,
+// XDG directories, or credential stores.
+func WithReadOnlyAuth() GitHubOption {
+	return func(b *GitHubBackend) {
+		b.readOnlyAuth = true
+	}
+}
+
 // GitHubBackend implements Backend against the GitHub Releases REST API
 // (supporting both public github.com and private/enterprise repositories).
 type GitHubBackend struct {
@@ -87,6 +99,7 @@ type GitHubBackend struct {
 	authPrompter     AuthPromptFunc
 	isInteractiveTTY func() bool
 	ghTokenFallback  func(ctx context.Context, apiBaseURL string) (string, error)
+	readOnlyAuth     bool
 
 	tokenMu     sync.Mutex
 	cachedToken string
@@ -121,6 +134,25 @@ func NewGitHubBackend(cfg GitHubConfig, binaryName string, opts ...GitHubOption)
 		b.authPrompter = b.defaultAuthPrompt
 	}
 	return b
+}
+
+func (b *GitHubBackend) cloneWithOptions(opts ...GitHubOption) *GitHubBackend {
+	cloned := &GitHubBackend{
+		cfg:              b.cfg,
+		binaryName:       b.binaryName,
+		ioStreams:        b.ioStreams,
+		cliParams:        b.cliParams,
+		authPrompter:     b.authPrompter,
+		isInteractiveTTY: b.isInteractiveTTY,
+		ghTokenFallback:  b.ghTokenFallback,
+		readOnlyAuth:     b.readOnlyAuth,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(cloned)
+		}
+	}
+	return cloned
 }
 
 // githubReleasePayload models the GitHub REST API release JSON object.
@@ -558,7 +590,7 @@ func (b *GitHubBackend) resolveTokenFromRegistry(ctx context.Context, allowFallb
 	var handler auth.Handler
 	if reg.HasContext(ctx, b.cfg.AuthHandler) {
 		handler, _ = reg.GetRegistered(b.cfg.AuthHandler)
-	} else if allowFallbackFetch {
+	} else if allowFallbackFetch && !b.readOnlyAuth {
 		fetched, err := reg.GetContext(ctx, b.cfg.AuthHandler)
 		if err != nil {
 			return "", err
@@ -574,9 +606,43 @@ func (b *GitHubBackend) resolveTokenFromRegistry(ctx context.Context, allowFallb
 		tokenCtx = auth.WithProfile(ctx, profile)
 	}
 
+	if b.readOnlyAuth {
+		tokenCtx = auth.WithReadOnlyTokens(tokenCtx)
+		st, err := handler.Status(tokenCtx)
+		if err != nil {
+			return "", err
+		}
+		if st == nil || !st.Authenticated {
+			return "", nil
+		}
+		if st.ExpiresAt.IsZero() {
+			// Headless/mint-on-demand flows report authenticated status with zero
+			// expiry when credentials are configured but no token is cached yet;
+			// skip them so read-only checks never mint or persist tokens, while
+			// preserving non-expiring personal access tokens.
+			switch st.Flow { //nolint:exhaustive // only mint-on-demand flows require skipping on zero expiry
+			case auth.FlowClientCredentials,
+				auth.FlowWorkloadIdentity,
+				auth.FlowServicePrincipal,
+				auth.FlowGitHubApp,
+				auth.FlowMetadata,
+				auth.FlowOnBehalfOf:
+				return "", nil
+			}
+		} else if !st.ExpiresAt.After(time.Now().Add(auth.DefaultMinValidFor)) {
+			return "", nil
+		}
+	}
+
 	tok, err := handler.GetToken(tokenCtx, auth.TokenOptions{})
-	if err != nil || tok == nil {
+	if err != nil {
+		if b.readOnlyAuth && (errors.Is(err, secrets.ErrReadOnlyStore) || errors.Is(err, auth.ErrNotAuthenticated)) {
+			return "", nil
+		}
 		return "", err
+	}
+	if tok == nil {
+		return "", nil
 	}
 	return strings.TrimSpace(tok.AccessToken), nil
 }

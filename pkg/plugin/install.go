@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/go-logr/logr"
+	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/auth/handlerdep"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
@@ -792,6 +794,75 @@ func CheckAuthHandlerUpdatePolicy(ctx context.Context, artifactOrHandlerName str
 	}
 	_, _, err := handlerdep.Resolve(ctx, target)
 	return err
+}
+
+// RemotePolicyFetchers holds policy-aware remote catalog fetchers constructed
+// for plugin update planning and execution.
+type RemotePolicyFetchers struct {
+	// CatalogFetcher enforces provider and auth-handler enablement policies across
+	// DefaultRemote and ProviderRemote. Nil when no remote catalogs or policies apply.
+	CatalogFetcher CatalogFetcher
+	// DefaultRemote is the remote plugin fetcher built with the full catalog config.
+	DefaultRemote *catalog.PluginFetcher
+	// ProviderRemote is the remote plugin fetcher built with the official catalog
+	// disabled when settings.disableOfficialProviders is true.
+	ProviderRemote *catalog.PluginFetcher
+}
+
+// BuildRemotePolicyCatalogFetchers constructs remote catalog fetchers honoring
+// provider and auth-handler enablement policies from cfg. Any supplied chainOpts
+// are forwarded to catalog.BuildRemotePluginFetcher after WithChainContext(ctx).
+func BuildRemotePolicyCatalogFetchers(
+	ctx context.Context,
+	cfg *config.Config,
+	authRegistry *auth.Registry,
+	lgr logr.Logger,
+	chainOpts ...catalog.ChainCatalogOption,
+) RemotePolicyFetchers {
+	if lgr.GetSink() == nil {
+		lgr = logr.Discard()
+	}
+
+	opts := make([]catalog.ChainCatalogOption, 0, len(chainOpts)+1)
+	opts = append(opts, catalog.WithChainContext(ctx))
+	opts = append(opts, chainOpts...)
+
+	excludeOfficialProv := cfg != nil && cfg.Settings.DisableOfficialProviders
+
+	remoteFetcher, err := catalog.BuildRemotePluginFetcher(cfg, authRegistry, lgr, opts...)
+	if err != nil {
+		lgr.V(1).Info("remote catalogs not available, proceeding without catalog", "error", err)
+	}
+
+	var provRemoteFetcher *catalog.PluginFetcher
+	if excludeOfficialProv {
+		cfgNoOfficial := *cfg
+		cfgNoOfficial.Settings.DisableOfficialCatalog = true
+		if pf, pfErr := catalog.BuildRemotePluginFetcher(&cfgNoOfficial, authRegistry, lgr, opts...); pfErr == nil && pf != nil {
+			provRemoteFetcher = pf
+		}
+	}
+
+	policyCtx := ctx
+	if cfg != nil && config.FromContext(policyCtx) != cfg {
+		policyCtx = config.WithConfig(policyCtx, cfg)
+	}
+
+	var catalogFetcher CatalogFetcher
+	if remoteFetcher != nil || provRemoteFetcher != nil || excludeOfficialProv ||
+		(cfg != nil && (cfg.Settings.DisableOfficialAuthHandlers || cfg.Settings.DisableThirdPartyAuthHandlers)) {
+		catalogFetcher = NewPolicyCatalogFetcher(policyCtx, PolicyCatalogFetcherConfig{
+			DefaultFetcher:           remoteFetcher,
+			ProviderFetcher:          provRemoteFetcher,
+			ExcludeOfficialProviders: excludeOfficialProv,
+		})
+	}
+
+	return RemotePolicyFetchers{
+		CatalogFetcher: catalogFetcher,
+		DefaultRemote:  remoteFetcher,
+		ProviderRemote: provRemoteFetcher,
+	}
 }
 
 // PolicyCatalogFetcherConfig configures a PolicyCatalogFetcher.

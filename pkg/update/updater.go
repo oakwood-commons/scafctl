@@ -295,6 +295,8 @@ func LatestVersionNonInteractive(ctx context.Context, cfg *Config, ghOpts ...Git
 	cloned := cfg.Clone()
 	if cloned.Backend == nil && cloned.GitHub != nil {
 		cloned.Backend = NewGitHubBackend(*cloned.GitHub, cloned.BinaryName, ghOpts...)
+	} else if ghBackend, ok := cloned.Backend.(*GitHubBackend); ok && ghBackend != nil && len(ghOpts) > 0 {
+		cloned.Backend = ghBackend.cloneWithOptions(ghOpts...)
 	}
 	u, err := NewUpdater(cloned)
 	if err != nil {

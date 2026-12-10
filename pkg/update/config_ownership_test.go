@@ -314,3 +314,16 @@ func TestFilterAndSortReleasesAndAssetMatching(t *testing.T) {
 	require.True(t, ok)
 	assert.EqualValues(t, 12, bndlAsset.ID)
 }
+
+func TestUpgradeCommand(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "scafctl update", UpgradeCommand(PackageManagerNone, "scafctl"))
+	assert.Equal(t, "", UpgradeCommand(PackageManagerGoRun, "scafctl"))
+	assert.Equal(t, "brew upgrade oakwood-commons/tap/scafctl", UpgradeCommand(PackageManagerHomebrew, "scafctl"))
+	assert.Equal(t, "brew upgrade mycli", UpgradeCommand(PackageManagerHomebrew, "mycli"))
+	assert.Equal(t, "winget upgrade OakwoodCommons.scafctl", UpgradeCommand(PackageManagerWinget, "scafctl"))
+	assert.Equal(t, "winget upgrade mycli", UpgradeCommand(PackageManagerWinget, "mycli"))
+	assert.Equal(t, "nix profile upgrade", UpgradeCommand(PackageManagerNix, "scafctl"))
+	assert.Equal(t, "sudo snap refresh mycli", UpgradeCommand(PackageManagerSnap, "mycli"))
+}

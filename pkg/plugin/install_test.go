@@ -252,3 +252,94 @@ func TestPolicyCatalogFetcher_EnforcesKindPoliciesAndTypedNilSafety(t *testing.T
 	require.NoError(t, err)
 	assert.Equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("prov-bin"))), dgst.ContentDigest)
 }
+
+func TestBuildRemotePolicyCatalogFetchers(t *testing.T) {
+	t.Run("nil config returns empty fetchers", func(t *testing.T) {
+		got := BuildRemotePolicyCatalogFetchers(t.Context(), nil, nil, logr.Discard(), catalog.WithReadOnlyChain("testbin"))
+		assert.Nil(t, got.DefaultRemote)
+		assert.Nil(t, got.ProviderRemote)
+		assert.Nil(t, got.CatalogFetcher)
+	})
+
+	t.Run("no remote catalogs and no policies returns empty fetchers", func(t *testing.T) {
+		cfg := &config.Config{
+			Settings: config.Settings{DisableOfficialCatalog: true},
+		}
+		got := BuildRemotePolicyCatalogFetchers(t.Context(), cfg, nil, logr.Logger{}, catalog.WithReadOnlyChain("testbin"))
+		assert.Nil(t, got.DefaultRemote)
+		assert.Nil(t, got.ProviderRemote)
+		assert.Nil(t, got.CatalogFetcher)
+	})
+
+	t.Run("disableOfficialProviders with no custom catalogs builds policy fetcher failing providers", func(t *testing.T) {
+		cfg := &config.Config{
+			Settings: config.Settings{
+				DisableOfficialCatalog:   true,
+				DisableOfficialProviders: true,
+			},
+		}
+		got := BuildRemotePolicyCatalogFetchers(t.Context(), cfg, nil, logr.Discard(), catalog.WithReadOnlyChain("testbin"))
+		assert.Nil(t, got.DefaultRemote)
+		assert.Nil(t, got.ProviderRemote)
+		require.NotNil(t, got.CatalogFetcher)
+
+		_, err := got.CatalogFetcher.ResolvePlugin(t.Context(), "exec", catalog.ArtifactKindProvider, "")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "disableOfficialProviders")
+	})
+
+	t.Run("disableOfficialProviders excludes official catalog from ProviderRemote while keeping DefaultRemote", func(t *testing.T) {
+		cfg := &config.Config{
+			Catalogs: []config.CatalogConfig{
+				{
+					Name: config.CatalogNameOfficial,
+					Type: config.CatalogTypeOCI,
+					URL:  "oci://ghcr.io/oakwood-commons/scafctl",
+				},
+				{
+					Name: "custom",
+					Type: config.CatalogTypeOCI,
+					URL:  "oci://registry.example.com/team/plugins",
+				},
+			},
+			Settings: config.Settings{
+				DisableOfficialProviders: true,
+			},
+		}
+		got := BuildRemotePolicyCatalogFetchers(t.Context(), cfg, nil, logr.Discard(), catalog.WithReadOnlyChain("testbin"))
+		require.NotNil(t, got.DefaultRemote)
+		require.NotNil(t, got.ProviderRemote)
+		require.NotNil(t, got.CatalogFetcher)
+
+		defaultCats := got.DefaultRemote.Catalogs()
+		provCats := got.ProviderRemote.Catalogs()
+		assert.Len(t, defaultCats, 2)
+		assert.Len(t, provCats, 1)
+		assert.Equal(t, "custom", provCats[0].Name())
+	})
+
+	t.Run("auth-handler policy binds supplied cfg even when ctx has no config", func(t *testing.T) {
+		cfg := &config.Config{
+			Catalogs: []config.CatalogConfig{
+				{
+					Name: "custom",
+					Type: config.CatalogTypeOCI,
+					URL:  "oci://registry.example.com/team/plugins",
+				},
+			},
+			Settings: config.Settings{
+				DisableOfficialCatalog:        true,
+				DisableThirdPartyAuthHandlers: true,
+			},
+		}
+		// Pass a plain context without config.WithConfig to verify cfg is bound into the policy wrapper.
+		got := BuildRemotePolicyCatalogFetchers(t.Context(), cfg, nil, logr.Discard(), catalog.WithReadOnlyChain("testbin"))
+		require.NotNil(t, got.DefaultRemote)
+		assert.Nil(t, got.ProviderRemote)
+		require.NotNil(t, got.CatalogFetcher)
+
+		_, err := got.CatalogFetcher.ResolvePlugin(t.Context(), "rogue-idp", catalog.ArtifactKindAuthHandler, "")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "third-party auth handlers are disabled")
+	})
+}

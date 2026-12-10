@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/oakwood-commons/scafctl/pkg/auth/diagnose"
+	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/update"
 )
 
@@ -45,6 +46,15 @@ const (
 const (
 	// DefaultCatalogProbeTimeout bounds each online OCI /v2/ catalog reachability probe.
 	DefaultCatalogProbeTimeout = 5 * time.Second
+
+	// DefaultPluginUpdateTimeout bounds online plugin update planning checks.
+	DefaultPluginUpdateTimeout = 10 * time.Second
+
+	// MaxCAFileBytes bounds telemetry CA certificate bundle files read during PEM validation.
+	MaxCAFileBytes int64 = 1 << 20
+
+	// MaxSystemCAFileBytes bounds SSL_CERT_FILE system CA bundle files read during PEM validation.
+	MaxSystemCAFileBytes int64 = 16 << 20
 
 	// MaxShimHeaderBytes bounds how many bytes are scanned when inspecting a credential-helper shim.
 	MaxShimHeaderBytes = 512
@@ -132,8 +142,11 @@ type Options struct {
 	HomeDir string
 	// PluginCacheDir overrides settings.PluginCacheDirFor(BinaryName) when non-empty.
 	PluginCacheDir string
-	// Offline skips all network-dependent checks (clock skew, remote catalog reachability, OnlineOnly custom checks).
+	// Offline skips all network-dependent checks (CLI version freshness, clock skew,
+	// remote catalog reachability, outdated plugin checks, and OnlineOnly custom checks).
 	Offline bool
+	// UpdateConfig enables online CLI version freshness checks when non-nil and not disabled.
+	UpdateConfig *update.Config
 	// Category restricts execution to one or more comma-separated categories when non-empty.
 	Category string
 	// Categories restricts execution to one or more categories (supports repeatable and comma-separated values).
@@ -142,12 +155,14 @@ type Options struct {
 	CustomChecks []Check
 
 	// Injectable seams for deterministic unit testing without host side effects.
-	HTTPClient        diagnose.HTTPDoer
-	InspectExecutable func(binaryName string) (update.ExecutableInfo, error)
-	LookPath          func(file string) (string, error)
-	SecretsStoreCheck func(binaryName string, requireSecureKeyring bool) diagnose.Check
-	GOOS              string
-	GOARCH            string
+	HTTPClient           diagnose.HTTPDoer
+	PluginCatalogFetcher plugin.CatalogFetcher
+	InspectExecutable    func(binaryName string) (update.ExecutableInfo, error)
+	LookPath             func(file string) (string, error)
+	LookupEnv            func(key string) (string, bool)
+	SecretsStoreCheck    func(binaryName string, requireSecureKeyring bool) diagnose.Check
+	GOOS                 string
+	GOARCH               string
 }
 
 // BuiltinCategories returns the ordered built-in category identifiers.

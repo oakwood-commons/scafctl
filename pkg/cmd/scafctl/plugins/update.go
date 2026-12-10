@@ -280,34 +280,16 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 		}
 	})
 
-	remoteFetcher, err := catalog.BuildRemotePluginFetcher(
+	policyFetchers := plugin.BuildRemotePolicyCatalogFetchers(
+		ctx,
 		appCfg,
 		auth.RegistryFromContext(ctx),
 		chainLogger,
-		catalog.WithChainContext(ctx),
 		warnOpt,
 	)
-	if err != nil {
-		chainLogger.V(1).Info("remote catalogs not available, proceeding without catalog", "error", err)
-	}
-
-	var provRemoteFetcher *catalog.PluginFetcher
-	if excludeOfficialProv {
-		cfgNoOfficial := *appCfg
-		cfgNoOfficial.Settings.DisableOfficialCatalog = true
-		if pf, pfErr := catalog.BuildRemotePluginFetcher(&cfgNoOfficial, auth.RegistryFromContext(ctx), chainLogger, catalog.WithChainContext(ctx), warnOpt); pfErr == nil && pf != nil {
-			provRemoteFetcher = pf
-		}
-	}
-
-	var catalogFetcher plugin.CatalogFetcher
-	if remoteFetcher != nil || provRemoteFetcher != nil || excludeOfficialProv || (appCfg != nil && (appCfg.Settings.DisableOfficialAuthHandlers || appCfg.Settings.DisableThirdPartyAuthHandlers)) {
-		catalogFetcher = plugin.NewPolicyCatalogFetcher(ctx, plugin.PolicyCatalogFetcherConfig{
-			DefaultFetcher:           remoteFetcher,
-			ProviderFetcher:          provRemoteFetcher,
-			ExcludeOfficialProviders: excludeOfficialProv,
-		})
-	}
+	remoteFetcher := policyFetchers.DefaultRemote
+	provRemoteFetcher := policyFetchers.ProviderRemote
+	catalogFetcher := policyFetchers.CatalogFetcher
 
 	// Plan updates.
 	plan, err := plugin.PlanUpdates(ctx, cache, catalogFetcher, plugin.UpdateOptions{

@@ -5117,3 +5117,297 @@ func TestNew_DirectEmbedderFallbackUsesBinaryName(t *testing.T) {
 	_, statErr := os.Stat(filepath.Join(dataHome, "mycli", "secrets"))
 	require.NoError(t, statErr)
 }
+
+func TestHandler_WithReadOnlyTokens_NonMutatingAndCredentials(t *testing.T) {
+	ctx := context.Background()
+	roCtx := auth.WithReadOnlyTokens(ctx)
+
+	findSingleEncFile := func(t *testing.T, dir string) string {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		var encFiles []string
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), ".enc") {
+				encFiles = append(encFiles, filepath.Join(dir, e.Name()))
+			}
+		}
+		require.Len(t, encFiles, 1)
+		return encFiles[0]
+	}
+
+	t.Run("corrupt session_state on disk is neither deleted nor overwritten", func(t *testing.T) {
+		secretsDir := filepath.Join(t.TempDir(), "secrets")
+		t.Setenv("MYCLI_SECRETS_DIR", secretsDir)
+		t.Setenv("MYCLI_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+
+		rwStore, err := secrets.New(secrets.WithBinaryName("mycli"))
+		require.NoError(t, err)
+		require.NoError(t, rwStore.Set(ctx, "scafctl.auth.oauth2.ro-state.session_state", []byte("logged_out")))
+
+		encPath := findSingleEncFile(t, secretsDir)
+		corruptBytes := []byte("corrupt-ciphertext-payload")
+		require.NoError(t, os.WriteFile(encPath, corruptBytes, 0o600))
+
+		h, err := New(config.CustomOAuth2Config{
+			Name:  "ro-state",
+			Token: config.SecretRef("env:NONEXISTENT_PAT"),
+		}, WithSecretStore(rwStore), WithLogger(logr.Discard()))
+		require.NoError(t, err)
+
+		st, stErr := h.Status(roCtx)
+		require.NoError(t, stErr)
+		assert.False(t, st.Authenticated)
+		assert.Equal(t, "session state unreadable", st.Reason)
+
+		gotBytes, readErr := os.ReadFile(encPath)
+		require.NoError(t, readErr, "WithReadOnlyTokens must not delete corrupt session_state file")
+		assert.Equal(t, corruptBytes, gotBytes, "WithReadOnlyTokens must not overwrite corrupt session_state file with a repair marker")
+
+		_, tokErr := h.GetToken(roCtx, auth.TokenOptions{})
+		require.Error(t, tokErr)
+		assert.Contains(t, tokErr.Error(), "session_state")
+
+		// Invalid plaintext session_state in a writable store must also be rejected
+		// in-memory without writing a "corrupt" repair marker back to the store.
+		mockStore := secrets.NewMockStore()
+		require.NoError(t, mockStore.Set(ctx, "scafctl.auth.oauth2.ro-state-plain.session_state", []byte("bogus")))
+
+		hPlain, err := New(config.CustomOAuth2Config{
+			Name: "ro-state-plain",
+		}, WithSecretStore(mockStore), WithLogger(logr.Discard()))
+		require.NoError(t, err)
+
+		stPlain, stPlainErr := hPlain.Status(roCtx)
+		require.NoError(t, stPlainErr)
+		assert.False(t, stPlain.Authenticated)
+
+		storedRaw, getErr := mockStore.Get(ctx, "scafctl.auth.oauth2.ro-state-plain.session_state")
+		require.NoError(t, getErr)
+		assert.Equal(t, "bogus", string(storedRaw), "WithReadOnlyTokens must not persist corrupt marker over invalid session_state")
+
+		// In-memory rejection must remain active on subsequent calls.
+		_, tokPlainErr := hPlain.GetToken(roCtx, auth.TokenOptions{})
+		require.Error(t, tokPlainErr)
+		assert.Contains(t, tokPlainErr.Error(), "session_state")
+	})
+
+	t.Run("corrupt and empty session_version are neither deleted nor reseeded", func(t *testing.T) {
+		secretsDir := filepath.Join(t.TempDir(), "secrets")
+		t.Setenv("MYCLI_SECRETS_DIR", secretsDir)
+		t.Setenv("MYCLI_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+
+		rwStore, err := secrets.New(secrets.WithBinaryName("mycli"))
+		require.NoError(t, err)
+		require.NoError(t, rwStore.Set(ctx, "scafctl.auth.oauth2.ro-ver.session_version", []byte("epoch-1")))
+
+		encPath := findSingleEncFile(t, secretsDir)
+		corruptBytes := []byte("corrupt-session-version")
+		require.NoError(t, os.WriteFile(encPath, corruptBytes, 0o600))
+
+		h, err := New(config.CustomOAuth2Config{
+			Name: "ro-ver",
+		}, WithSecretStore(rwStore), WithLogger(logr.Discard()))
+		require.NoError(t, err)
+
+		_, tokErr := h.GetToken(roCtx, auth.TokenOptions{})
+		require.Error(t, tokErr)
+		assert.Contains(t, tokErr.Error(), "session_version")
+
+		gotBytes, readErr := os.ReadFile(encPath)
+		require.NoError(t, readErr, "WithReadOnlyTokens must not delete corrupt session_version file")
+		assert.Equal(t, corruptBytes, gotBytes, "WithReadOnlyTokens must not reseed corrupt session_version file")
+
+		// Empty session_version must fail without reseeding a new epoch.
+		mockStore := secrets.NewMockStore()
+		require.NoError(t, mockStore.Set(ctx, "scafctl.auth.oauth2.ro-ver-empty.session_version", []byte("   ")))
+		hEmpty, err := New(config.CustomOAuth2Config{
+			Name: "ro-ver-empty",
+		}, WithSecretStore(mockStore), WithLogger(logr.Discard()))
+		require.NoError(t, err)
+
+		_, emptyErr := hEmpty.GetToken(roCtx, auth.TokenOptions{})
+		require.Error(t, emptyErr)
+		assert.Contains(t, emptyErr.Error(), "session_version")
+
+		storedVer, getErr := mockStore.Get(ctx, "scafctl.auth.oauth2.ro-ver-empty.session_version")
+		require.NoError(t, getErr)
+		assert.Equal(t, "   ", string(storedVer), "WithReadOnlyTokens must not reseed empty session_version")
+	})
+
+	t.Run("corrupt metadata file on disk is not deleted", func(t *testing.T) {
+		secretsDir := filepath.Join(t.TempDir(), "secrets")
+		t.Setenv("MYCLI_SECRETS_DIR", secretsDir)
+		t.Setenv("MYCLI_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+
+		rwStore, err := secrets.New(secrets.WithBinaryName("mycli"))
+		require.NoError(t, err)
+		require.NoError(t, rwStore.Set(ctx, "scafctl.auth.oauth2.ro-meta.metadata", []byte(`{}`)))
+
+		encPath := findSingleEncFile(t, secretsDir)
+		corruptBytes := []byte("corrupt-metadata-ciphertext")
+		require.NoError(t, os.WriteFile(encPath, corruptBytes, 0o600))
+
+		h, err := New(config.CustomOAuth2Config{
+			Name: "ro-meta",
+		}, WithSecretStore(rwStore), WithLogger(logr.Discard()))
+		require.NoError(t, err)
+
+		st, stErr := h.Status(roCtx)
+		require.NoError(t, stErr)
+		assert.False(t, st.Authenticated)
+		assert.Equal(t, "metadata corrupt or unreadable", st.Reason)
+
+		gotBytes, readErr := os.ReadFile(encPath)
+		require.NoError(t, readErr, "WithReadOnlyTokens must not delete corrupt metadata file")
+		assert.Equal(t, corruptBytes, gotBytes)
+	})
+
+	t.Run("writable store without login metadata allows static PAT and cached headless token", func(t *testing.T) {
+		// 1. Static PAT with writable store and no login metadata.
+		patFile := filepath.Join(t.TempDir(), "pat")
+		patVal := "static-" + "pat-value"
+		require.NoError(t, os.WriteFile(patFile, []byte(patVal+"\n"), 0o600))
+
+		patStore := secrets.NewMockStore()
+		hPAT, err := New(config.CustomOAuth2Config{
+			Name:        "ro-static-pat",
+			Token:       config.SecretRef("file://" + patFile),
+			Username:    "ci-bot",
+			DefaultFlow: "pat",
+		}, WithSecretStore(patStore), WithLogger(logr.Discard()))
+		require.NoError(t, err)
+
+		stPAT, err := hPAT.Status(roCtx)
+		require.NoError(t, err)
+		require.True(t, stPAT.Authenticated)
+		assert.Equal(t, auth.FlowPAT, stPAT.Flow)
+
+		tokPAT, err := hPAT.GetToken(roCtx, auth.TokenOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, patVal, tokPAT.AccessToken)
+		assert.Equal(t, auth.FlowPAT, tokPAT.Flow)
+
+		keys, err := patStore.List(ctx)
+		require.NoError(t, err)
+		assert.Empty(t, keys, "static PAT read under WithReadOnlyTokens must not write to store")
+
+		// 2. Valid cached headless client_credentials token with writable store and no login metadata.
+		var mintHits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			mintHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"cached-cc-tok","token_type":"Bearer","expires_in":3600}`))
+		}))
+		defer srv.Close()
+
+		ccStore := secrets.NewMockStore()
+		hCC, err := New(config.CustomOAuth2Config{
+			Name:         "ro-cached-cc",
+			ClientID:     "cid",
+			ClientSecret: "test-" + "cc-placeholder",
+			TokenURL:     srv.URL + "/token",
+			DefaultFlow:  "client_credentials",
+			Scopes:       []string{"registry"},
+		}, WithSecretStore(ccStore), WithHTTPClient(srv.Client()), WithLogger(logr.Discard()))
+		require.NoError(t, err)
+
+		// Before caching, read-only mode refuses to mint.
+		_, uncachedErr := hCC.GetToken(roCtx, auth.TokenOptions{Scope: "registry"})
+		require.ErrorIs(t, uncachedErr, secrets.ErrReadOnlyStore)
+		assert.Equal(t, int32(0), mintHits.Load())
+
+		// Mint once in normal mode (populates token cache without login metadata).
+		minted, err := hCC.GetToken(ctx, auth.TokenOptions{Scope: "registry"})
+		require.NoError(t, err)
+		assert.Equal(t, "cached-cc-tok", minted.AccessToken)
+		assert.Equal(t, int32(1), mintHits.Load())
+
+		_, metaErr := ccStore.Get(ctx, "scafctl.auth.oauth2.ro-cached-cc.metadata")
+		require.ErrorIs(t, metaErr, secrets.ErrNotFound, "precondition: headless mint does not persist login metadata")
+
+		// Fresh handler over the same writable store serves the cached token in read-only mode.
+		hCCFresh, err := New(config.CustomOAuth2Config{
+			Name:         "ro-cached-cc",
+			ClientID:     "cid",
+			ClientSecret: "test-" + "cc-placeholder",
+			TokenURL:     srv.URL + "/token",
+			DefaultFlow:  "client_credentials",
+			Scopes:       []string{"registry"},
+		}, WithSecretStore(ccStore), WithHTTPClient(srv.Client()), WithLogger(logr.Discard()))
+		require.NoError(t, err)
+
+		stCC, err := hCCFresh.Status(roCtx)
+		require.NoError(t, err)
+		require.True(t, stCC.Authenticated)
+		assert.Equal(t, auth.FlowClientCredentials, stCC.Flow)
+		assert.False(t, stCC.ExpiresAt.IsZero())
+
+		cachedTok, err := hCCFresh.GetToken(roCtx, auth.TokenOptions{Scope: "registry"})
+		require.NoError(t, err)
+		assert.Equal(t, "cached-cc-tok", cachedTok.AccessToken)
+		assert.Equal(t, int32(1), mintHits.Load(), "read-only cache hit must not call token endpoint")
+
+		// Cache miss on a different scope still fails closed without minting.
+		_, scopeMissErr := hCCFresh.GetToken(roCtx, auth.TokenOptions{Scope: "other-scope"})
+		require.ErrorIs(t, scopeMissErr, secrets.ErrReadOnlyStore)
+		assert.Equal(t, int32(1), mintHits.Load())
+	})
+
+	t.Run("flow precedence and stored refresh session fail closed under WithReadOnlyTokens", func(t *testing.T) {
+		patFile := filepath.Join(t.TempDir(), "fallback-pat")
+		require.NoError(t, os.WriteFile(patFile, []byte("fallback-pat-tok\n"), 0o600))
+
+		var tokenHits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/device/code":
+				_, _ = w.Write([]byte(`{"device_code":"dev-1","user_code":"ABCD-1234","verification_uri":"https://example.test/verify","expires_in":60,"interval":0}`))
+			case "/token":
+				tokenHits.Add(1)
+				_, _ = w.Write([]byte(`{"access_token":"dc-tok-1","refresh_token":"dc-rt-1","token_type":"Bearer","expires_in":3600}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		// 1. Uncached higher-priority client_credentials must fail with ErrReadOnlyStore
+		// rather than silently falling through to lower-priority static PAT.
+		hPrec, err := New(config.CustomOAuth2Config{
+			Name:         "ro-precedence",
+			ClientID:     "cid",
+			ClientSecret: "test-" + "cc-placeholder",
+			TokenURL:     srv.URL + "/token",
+			Token:        config.SecretRef("file://" + patFile),
+			DefaultFlow:  "client_credentials",
+		}, WithSecretStore(secrets.NewMockStore()), WithHTTPClient(srv.Client()), WithLogger(logr.Discard()))
+		require.NoError(t, err)
+
+		_, precErr := hPrec.GetToken(roCtx, auth.TokenOptions{})
+		require.ErrorIs(t, precErr, secrets.ErrReadOnlyStore)
+		assert.Equal(t, int32(0), tokenHits.Load())
+
+		// 2. Stored device_code session with matching refresh_token must fail closed on
+		// scope cache miss rather than refreshing or falling through to static PAT.
+		sessionStore := secrets.NewMockStore()
+		hSess, err := New(config.CustomOAuth2Config{
+			Name:          "ro-session",
+			ClientID:      "cid",
+			TokenURL:      srv.URL + "/token",
+			DeviceAuthURL: srv.URL + "/device/code",
+			Token:         config.SecretRef("file://" + patFile),
+			Scopes:        []string{"repo"},
+		}, WithSecretStore(sessionStore), WithHTTPClient(srv.Client()), WithLogger(logr.Discard()))
+		require.NoError(t, err)
+
+		_, loginErr := hSess.Login(ctx, auth.LoginOptions{Flow: auth.FlowDeviceCode})
+		require.NoError(t, loginErr)
+		hitsAfterLogin := tokenHits.Load()
+
+		_, sessMissErr := hSess.GetToken(roCtx, auth.TokenOptions{Scope: "repo read:org"})
+		require.ErrorIs(t, sessMissErr, secrets.ErrReadOnlyStore)
+		assert.Equal(t, hitsAfterLogin, tokenHits.Load(), "stored refresh session must not refresh in read-only mode")
+	})
+}

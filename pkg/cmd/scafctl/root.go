@@ -1081,7 +1081,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			// tag, version, help). The resolver handles both official handlers and
 			// third-party handlers resolved by name against configured catalogs;
 			// per-name policy is enforced by handlerdep.Resolve.
-			if !cfg.Settings.DisableOfficialAuthHandlers || !cfg.Settings.DisableThirdPartyAuthHandlers {
+			if !isDoctorCmd && (!cfg.Settings.DisableOfficialAuthHandlers || !cfg.Settings.DisableThirdPartyAuthHandlers) {
 				var cooldownDuration time.Duration
 				if cfg.Plugins.FetchCooldown != "" {
 					if d, parseErr := time.ParseDuration(cfg.Plugins.FetchCooldown); parseErr == nil {
@@ -1436,7 +1436,14 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 	if updateEnabled {
 		addSubcommand("", updatecmd.CommandUpdate(cliParams, ioStreams, binaryName, effectiveUpdateCfg))
 	}
-	addSubcommand("", doctorcmd.CommandDoctor(cliParams, ioStreams, binaryName, opts.DoctorChecks...))
+	var doctorOpts []doctorcmd.Option
+	if len(opts.DoctorChecks) > 0 {
+		doctorOpts = append(doctorOpts, doctorcmd.WithCustomChecks(opts.DoctorChecks...))
+	}
+	if updateEnabled {
+		doctorOpts = append(doctorOpts, doctorcmd.WithUpdateConfig(effectiveUpdateCfg))
+	}
+	addSubcommand("", doctorcmd.CommandDoctor(cliParams, ioStreams, binaryName, doctorOpts...))
 	addSubcommand("", options.CommandOptions(cliParams, ioStreams, binaryName))
 
 	// Command groups — only register groups that have at least one non-disabled

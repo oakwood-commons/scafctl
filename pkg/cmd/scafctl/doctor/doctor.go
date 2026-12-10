@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 
+	"charm.land/lipgloss/v2"
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
@@ -24,7 +25,9 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/styles"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
+	"github.com/oakwood-commons/scafctl/pkg/update"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -44,6 +47,23 @@ var doctorColumnHints = map[string]tui.ColumnHint{
 	"remediation": {DisplayName: "Remediation", MaxWidth: 24, Priority: 5, Hidden: true},
 }
 
+// Option configures CommandDoctor.
+type Option func(*Options)
+
+// WithCustomChecks appends embedder-registered diagnostic checks to CommandDoctor.
+func WithCustomChecks(checks ...doctor.Check) Option {
+	return func(o *Options) {
+		o.CustomChecks = append(o.CustomChecks, checks...)
+	}
+}
+
+// WithUpdateConfig configures online CLI version freshness checks for CommandDoctor.
+func WithUpdateConfig(cfg *update.Config) Option {
+	return func(o *Options) {
+		o.UpdateConfig = cfg
+	}
+}
+
 // Options configures the 'doctor' command execution.
 type Options struct {
 	BinaryName   string
@@ -54,7 +74,9 @@ type Options struct {
 	Category     string
 	Categories   []string
 	Strict       bool
+	Problems     bool
 	CustomChecks []doctor.Check
+	UpdateConfig *update.Config
 
 	// DomainRunner overrides doctor.Run in unit tests when non-nil.
 	DomainRunner func(ctx context.Context, opts doctor.Options) ([]doctor.CheckResult, error)
@@ -63,12 +85,17 @@ type Options struct {
 }
 
 // CommandDoctor creates the top-level 'doctor' command (aliased as 'diagnose').
-func CommandDoctor(cliParams *settings.Run, ioStreams *terminal.IOStreams, binaryName string, customChecks ...doctor.Check) *cobra.Command {
+func CommandDoctor(cliParams *settings.Run, ioStreams *terminal.IOStreams, binaryName string, cmdOpts ...Option) *cobra.Command {
 	opts := &Options{
-		IOStreams:    ioStreams,
-		CliParams:    cliParams,
-		CustomChecks: slices.Clone(customChecks),
+		IOStreams: ioStreams,
+		CliParams: cliParams,
 	}
+	for _, opt := range cmdOpts {
+		if opt != nil {
+			opt(opts)
+		}
+	}
+	opts.CustomChecks = slices.Clone(opts.CustomChecks)
 
 	binName := binaryName
 	if cliParams != nil && cliParams.BinaryName != "" {
@@ -77,7 +104,7 @@ func CommandDoctor(cliParams *settings.Run, ioStreams *terminal.IOStreams, binar
 	if binName == "" {
 		binName = settings.CliBinaryName
 	}
-	validCats := strings.Join(doctor.ValidCategories(customChecks), ", ")
+	validCats := strings.Join(doctor.ValidCategories(opts.CustomChecks), ", ")
 
 	cCmd := &cobra.Command{
 		Use:     "doctor",
@@ -85,16 +112,16 @@ func CommandDoctor(cliParams *settings.Run, ioStreams *terminal.IOStreams, binar
 		Short:   "Run end-to-end environment and setup diagnostics",
 		Long: strings.ReplaceAll(heredoc.Docf(`
 			Run categorized read-only health checks across your local scafctl setup
-			and print copy-pasteable remediation commands for any warnings or failures.
-			Also available via the 'scafctl diagnose' alias.
+			and print full details plus copy-pasteable remediation commands for any
+			warnings or failures. Also available via the 'scafctl diagnose' alias.
 
 			Categories (--category, comma-separated or repeated): %s
-			  - cli      Binary version, executable path/ownership, and credential-helper shims
-			  - config   config.yaml validity and XDG config/data/cache directory permissions
+			  - cli      Binary version, PATH shadowing, release freshness, and credential-helper shims
+			  - config   config.yaml validity, proxy/CA environment, and XDG directory permissions
 			  - secrets  Master-key accessibility, keyring backend, and master.key 0600 permissions
 			  - auth     Registered auth handlers, cached token validity, env vars, and clock skew
 			  - catalog  Configured catalog syntax, signature policy, and registry reachability
-			  - plugins  Cached plugin OS/architecture match and local solution.lock consistency
+			  - plugins  Cached plugin OS/arch match, cache hygiene, available updates, and solution.lock
 			  - mcp      Workspace and user MCP harness config entries for 'scafctl mcp serve'
 
 			Exit codes:
@@ -106,7 +133,10 @@ func CommandDoctor(cliParams *settings.Run, ioStreams *terminal.IOStreams, binar
 			  # Run full environment diagnostics (or 'scafctl diagnose')
 			  scafctl doctor
 
-			  # Skip network checks (clock skew and remote catalog reachability)
+			  # Show only warnings and failures
+			  scafctl doctor --problems
+
+			  # Skip network checks (CLI version freshness, clock skew, catalogs, plugin updates)
 			  scafctl doctor --offline
 
 			  # Scope checks to one or more categories
@@ -167,9 +197,10 @@ func CommandDoctor(cliParams *settings.Run, ioStreams *terminal.IOStreams, binar
 	}
 
 	flags.AddKvxOutputFlagsToStruct(cCmd, &opts.KvxOutputFlags)
-	cCmd.Flags().BoolVar(&opts.Offline, "offline", false, "Skip network-dependent checks (clock skew, remote catalog reachability)")
+	cCmd.Flags().BoolVar(&opts.Offline, "offline", false, "Skip network-dependent checks (CLI version freshness, clock skew, remote catalogs, plugin updates)")
 	cCmd.Flags().StringSliceVar(&opts.Categories, "category", nil, fmt.Sprintf("Scope checks to one or more categories, comma-separated or repeated (%s)", validCats))
 	cCmd.Flags().BoolVar(&opts.Strict, "strict", false, "Treat warnings as failures (exit non-zero on warn)")
+	cCmd.Flags().BoolVar(&opts.Problems, "problems", false, "Show only warnings and failures")
 
 	return cCmd
 }
@@ -223,6 +254,7 @@ func (o *Options) Run(ctx context.Context) error {
 		EmbedderVersion: embedderVer,
 		ConfigPath:      o.ConfigPath,
 		Offline:         o.Offline,
+		UpdateConfig:    o.UpdateConfig,
 		Category:        o.Category,
 		Categories:      o.Categories,
 		CustomChecks:    o.CustomChecks,
@@ -265,8 +297,18 @@ func (o *Options) Run(ctx context.Context) error {
 
 	displayResults := results
 	displaySummary := summary
-	if kvxOpts.Where != "" {
-		filtered, filterErr := kvx.FilterSliceWhere(kvxOpts.Where, results, func(r doctor.CheckResult) any {
+	if o.Problems {
+		problemRows := make([]doctor.CheckResult, 0)
+		for _, r := range displayResults {
+			if r.Status == doctor.StatusWarn || r.Status == doctor.StatusFail {
+				problemRows = append(problemRows, r)
+			}
+		}
+		displayResults = problemRows
+	}
+	hadWhere := kvxOpts.Where != ""
+	if hadWhere {
+		filtered, filterErr := kvx.FilterSliceWhere(kvxOpts.Where, displayResults, func(r doctor.CheckResult) any {
 			return map[string]any{
 				"status":      string(r.Status),
 				"category":    r.Category,
@@ -287,14 +329,31 @@ func (o *Options) Run(ctx context.Context) error {
 	}
 
 	isQuiet := (o.CliParams != nil && o.CliParams.IsQuiet) || (w != nil && w.IsQuiet())
+	isDefaultChecklist := kvx.IsAutoFormat(kvxOpts.Format) && !kvxOpts.Interactive && kvxOpts.Expression == ""
+	isHumanTable := !isDefaultChecklist && !kvxOpts.Interactive && kvxOpts.Format != kvx.OutputFormatTree && kvxOpts.Format != kvx.OutputFormatTest && !kvx.IsDiagramFormat(kvxOpts.Format) && !kvx.IsStructuredFormat(kvxOpts.Format) && !kvx.IsQuietFormat(kvxOpts.Format) && kvxOpts.Expression == ""
 	if !isQuiet || kvx.IsStructuredFormat(kvxOpts.Format) || kvxOpts.Expression != "" {
-		if writeErr := kvxOpts.Write(displayResults); writeErr != nil {
-			return writeErr
-		}
+		if isDefaultChecklist {
+			if o.Problems && !hadWhere && len(displayResults) == 0 {
+				if w != nil {
+					infoSuffix := ""
+					if summary.Info > 0 {
+						infoSuffix = fmt.Sprintf(", %d info", summary.Info)
+					}
+					w.Successf("No problems found (%d passed%s).", summary.Passed, infoSuffix)
+				}
+			} else {
+				checklistNoColor := noColor || settings.IsNoColorEnv() || (w != nil && w.NoColor()) || !ioStreams.ColorEnabled || !kvx.IsTerminal(ioStreams.Out)
+				renderDoctorChecklist(w, displayResults, displaySummary, o.Strict, checklistNoColor)
+			}
+		} else {
+			if writeErr := kvxOpts.Write(displayResults); writeErr != nil {
+				return writeErr
+			}
 
-		// Preserve untruncated copy-pasteable -> Remediation hints below human tables.
-		if w != nil && !kvxOpts.Interactive && kvxOpts.Format != kvx.OutputFormatTree && !kvx.IsStructuredFormat(kvxOpts.Format) && !kvx.IsQuietFormat(kvxOpts.Format) && kvxOpts.Expression == "" {
-			renderDoctorRemediationHints(w, displayResults)
+			// Preserve untruncated details and copy-pasteable -> Remediation hints below explicit human tables.
+			if w != nil && isHumanTable {
+				renderDoctorRemediationHints(w, displayResults)
+			}
 		}
 	}
 
@@ -334,10 +393,130 @@ func formatDoctorSummary(summary doctor.Summary, strict bool) string {
 	}
 }
 
+const maxChecklistCheckWidth = 32
+
+func doctorStatusGlyph(status doctor.Status, noColor bool) string {
+	switch status {
+	case doctor.StatusPass:
+		if noColor {
+			return "✓"
+		}
+		return styles.SuccessStyle.Padding(0).Render("✓")
+	case doctor.StatusInfo:
+		if noColor {
+			return "·"
+		}
+		return styles.InfoStyle.Padding(0).Render("·")
+	case doctor.StatusWarn:
+		if noColor {
+			return "!"
+		}
+		return styles.WarningStyle.Padding(0).Bold(true).Render("!")
+	case doctor.StatusFail:
+		if noColor {
+			return "✗"
+		}
+		return styles.ErrorStyle.Padding(0).Render("✗")
+	default:
+		if noColor {
+			return "!"
+		}
+		return styles.WarningStyle.Padding(0).Bold(true).Render("!")
+	}
+}
+
+func renderDoctorChecklist(w *writer.Writer, results []doctor.CheckResult, summary doctor.Summary, strict, noColor bool) {
+	if w == nil {
+		return
+	}
+
+	var categories []string
+	grouped := make(map[string][]doctor.CheckResult)
+	maxCheckWidth := 0
+	for _, r := range results {
+		cat := r.Category
+		if cat == "" {
+			cat = doctor.CategoryCustom
+		}
+		if _, exists := grouped[cat]; !exists {
+			categories = append(categories, cat)
+		}
+		grouped[cat] = append(grouped[cat], r)
+		if cw := lipgloss.Width(r.Check); cw > maxCheckWidth {
+			maxCheckWidth = cw
+		}
+	}
+	if maxCheckWidth > maxChecklistCheckWidth {
+		maxCheckWidth = maxChecklistCheckWidth
+	}
+
+	for i, cat := range categories {
+		if i > 0 {
+			w.Dataln("")
+		}
+		catHeader := cat
+		if !noColor {
+			catHeader = styles.SectionHeaderStyle.Padding(0).Render(cat)
+		}
+		w.Dataln(catHeader)
+
+		for _, r := range grouped[cat] {
+			glyph := doctorStatusGlyph(r.Status, noColor)
+			checkWidth := lipgloss.Width(r.Check)
+			pad := maxCheckWidth - checkWidth
+			if pad < 0 {
+				pad = 0
+			}
+			// Column alignment: "  " (2) + glyph (1) + " " (1) + check + pad + "  " (2).
+			msgCol := max(maxCheckWidth, checkWidth) + 6
+			indent := strings.Repeat(" ", msgCol)
+
+			if r.Message == "" {
+				w.Dataln(fmt.Sprintf("  %s %s", glyph, r.Check))
+			} else {
+				msgLines := strings.Split(strings.ReplaceAll(r.Message, "\r\n", "\n"), "\n")
+				if msgLines[0] == "" {
+					w.Dataln(fmt.Sprintf("  %s %s", glyph, r.Check))
+				} else {
+					w.Dataln(fmt.Sprintf("  %s %s%s  %s", glyph, r.Check, strings.Repeat(" ", pad), msgLines[0]))
+				}
+				for _, extra := range msgLines[1:] {
+					if extra == "" {
+						w.Dataln("")
+						continue
+					}
+					w.Dataln(indent + extra)
+				}
+			}
+			if r.Remediation != "" && (r.Status == doctor.StatusWarn || r.Status == doctor.StatusFail) {
+				remLines := strings.Split(strings.ReplaceAll(r.Remediation, "\r\n", "\n"), "\n")
+				arrow := "->"
+				if !noColor {
+					arrow = styles.VerboseStyle.Padding(0).Render("->")
+				}
+				w.Dataln(fmt.Sprintf("%s%s %s", indent, arrow, remLines[0]))
+				remContIndent := indent + "   "
+				for _, extra := range remLines[1:] {
+					if extra == "" {
+						w.Dataln("")
+						continue
+					}
+					w.Dataln(remContIndent + extra)
+				}
+			}
+		}
+	}
+
+	if len(categories) > 0 {
+		w.Dataln("")
+	}
+	w.Dataln(formatDoctorSummary(summary, strict))
+}
+
 func renderDoctorRemediationHints(w *writer.Writer, results []doctor.CheckResult) {
 	var hints []doctor.CheckResult
 	for _, r := range results {
-		if r.Remediation != "" && r.Status != doctor.StatusPass && r.Status != doctor.StatusInfo {
+		if r.Status == doctor.StatusWarn || r.Status == doctor.StatusFail {
 			hints = append(hints, r)
 		}
 	}
@@ -347,7 +526,12 @@ func renderDoctorRemediationHints(w *writer.Writer, results []doctor.CheckResult
 	w.Plainln("")
 	w.Plainln("Remediation:")
 	for _, r := range hints {
-		w.Plainlnf("  %s", r.Check)
-		w.Plainlnf("     -> %s", r.Remediation)
+		w.Plainlnf("  %s / %s (%s)", r.Category, r.Check, r.Status)
+		if r.Message != "" {
+			w.Plainlnf("     %s", r.Message)
+		}
+		if r.Remediation != "" {
+			w.Plainlnf("     -> %s", r.Remediation)
+		}
 	}
 }
