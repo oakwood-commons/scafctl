@@ -1273,6 +1273,13 @@ func (vp *VersionPool) unregisterProviders(entry *poolEntry, providers []string)
 // Adopt registers an already-running plugin client into the pool so that its
 // shutdown lifecycle is managed by the pool. Pre-loaded entries registered via
 // Adopt are marked pinned so periodic idle eviction sweeps never evict them.
+//
+// The pool owns the client from the moment it is handed over. If the pool is
+// closed it cannot manage the client, and nothing else holds a reference to
+// stop it, so the client is killed rather than left running. The closed check
+// is made under the same lock Shutdown takes to snapshot the entries, so an
+// Adopt that races Shutdown either lands in the snapshot or sees the pool
+// closed; it can never insert an entry after the snapshot and escape both.
 func (vp *VersionPool) Adopt(
 	id pluginIdentity,
 	version *semver.Version,
@@ -1280,9 +1287,6 @@ func (vp *VersionPool) Adopt(
 	dep solution.PluginDependency,
 	registeredProviders []string,
 ) {
-	if vp.closed.Load() {
-		return
-	}
 	ready := make(chan struct{})
 	close(ready) // already ready — no spawn to wait on
 	entry := &poolEntry{
@@ -1297,9 +1301,14 @@ func (vp *VersionPool) Adopt(
 		pinned:              true,
 	}
 	vp.mu.Lock()
-	defer vp.mu.Unlock()
-
+	if vp.closed.Load() {
+		vp.mu.Unlock()
+		// Kill can block while the process exits, so it runs outside the lock.
+		client.Kill()
+		return
+	}
 	vp.insert(id, version, entry)
+	vp.mu.Unlock()
 }
 
 // Stats returns a point-in-time snapshot of pool metrics. It walks the index
