@@ -19,19 +19,6 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/terminal/format"
 )
 
-// LiveMode selects the interactive streaming representation emitted by live
-// progress adapters.
-type LiveMode string
-
-const (
-	// LiveModePlan emits ordered []LiveStep status rows for plain -i runs
-	// and transitions in-place to the final result document on completion.
-	LiveModePlan LiveMode = "plan"
-
-	// LiveModeGraph emits View snapshots (x-kvx-graph) for -o graph -i runs.
-	LiveModeGraph LiveMode = "graph"
-)
-
 const (
 	// DefaultLiveTickInterval is the elapsed-time refresh cadence while at
 	// least one node is actively running.
@@ -42,37 +29,22 @@ const (
 	DefaultStreamPublishInterval = 100 * time.Millisecond
 )
 
-// LiveStep represents one live-updating execution row (resolver, action, or
-// finally action) streamed in plain -i interactive mode before transitioning
-// in-place to final results on completion.
-type LiveStep struct {
-	ID            string   `json:"id" yaml:"id" doc:"Unique step identifier" maxLength:"256" example:"build"`
-	Name          string   `json:"name" yaml:"name" doc:"Display name" maxLength:"256" example:"build"`
-	Kind          string   `json:"kind,omitempty" yaml:"kind,omitempty" doc:"Step kind (resolver, action, finally)" maxLength:"32" example:"action"`
-	Phase         int      `json:"phase" yaml:"phase" doc:"1-based execution phase" maximum:"1000" example:"1"`
-	Status        string   `json:"status" yaml:"status" doc:"Semantic execution status" maxLength:"32" example:"running"`
-	Elapsed       string   `json:"elapsed,omitempty" yaml:"elapsed,omitempty" doc:"Elapsed execution duration" maxLength:"32" example:"1.2s"`
-	Provider      string   `json:"provider,omitempty" yaml:"provider,omitempty" doc:"Primary provider name" maxLength:"128" example:"exec"`
-	DependsOn     []string `json:"dependsOn,omitempty" yaml:"dependsOn,omitempty" doc:"Upstream dependency IDs" maxItems:"1000"`
-	Summary       string   `json:"summary,omitempty" yaml:"summary,omitempty" doc:"Inline status and trailing output line preview" maxLength:"512" example:"1.2s · building image..."`
-	OutputPreview string   `json:"outputPreview,omitempty" yaml:"outputPreview,omitempty" doc:"Captured stdout/stderr output preview" maxLength:"65536"`
-	Error         string   `json:"error,omitempty" yaml:"error,omitempty" doc:"Failure message" maxLength:"4096"`
-}
-
 // LiveOptions configures LiveActionAdapter and LiveResolverAdapter.
 type LiveOptions struct {
-	// Title is the base heading shown in the live view.
+	// Title is the base heading shown in the live graph view.
 	Title string
 
-	// Mode selects LiveModePlan (default) or LiveModeGraph.
-	Mode LiveMode
-
-	// Where is an optional per-item CEL filter applied to LiveModeGraph views.
+	// Where is an optional per-item CEL filter applied to live graph views.
 	Where string
 
 	// RedactString scrubs sensitive or credential substrings from live errors
 	// and captured stdout/stderr previews.
 	RedactString func(string) string
+
+	// RedactValue scrubs sensitive resolver values, tracked credentials, and
+	// sensitive output values from structured workflow outputs before attaching
+	// them to the final graph view.
+	RedactValue func(any) any
 
 	// TickInterval sets the periodic elapsed-duration refresh cadence.
 	// Zero uses DefaultLiveTickInterval; negative values disable the ticker.
@@ -88,9 +60,6 @@ type LiveOptions struct {
 }
 
 func normalizeLiveOptions(opts LiveOptions, defaultTitle string) LiveOptions {
-	if opts.Mode == "" {
-		opts.Mode = LiveModePlan
-	}
 	if strings.TrimSpace(opts.Title) == "" {
 		opts.Title = defaultTitle
 	}
@@ -104,6 +73,34 @@ func normalizeLiveOptions(opts LiveOptions, defaultTitle string) LiveOptions {
 		opts.OutputBufferLines = DefaultOutputBufferLines
 	}
 	return opts
+}
+
+// NewFailureGraphView builds a single-node failed View for surfacing pre-graph
+// or post-execution errors inside the live graph TUI.
+func NewFailureGraphView(title, message string) *View {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		t = "Execution Failed"
+	}
+	msg := strings.TrimSpace(message)
+	return &View{
+		Title: fmt.Sprintf("%s (failed)", t),
+		Nodes: []Node{
+			{
+				ID:       "__error",
+				Label:    "Error",
+				Kind:     "summary",
+				Phase:    1,
+				Status:   "failed",
+				Subtitle: firstLine(msg),
+				Error:    msg,
+			},
+		},
+		Summary: map[string]any{
+			"status": "failed",
+			"error":  msg,
+		},
+	}
 }
 
 type liveTicker struct {
@@ -304,7 +301,7 @@ func buildSnapshotsFromNodes(
 	nodes map[string]*liveNodeState,
 	buffers map[string]*LineRingBuffer,
 	now time.Time,
-) any {
+) *View {
 	total, succeeded, running, failed, skipped, pending := countStatuses(nodes)
 	overall := overallLiveStatus(total, succeeded, running, failed, skipped, pending)
 	elapsed := format.Duration(max(now.Sub(startedAt), 0))
@@ -321,53 +318,7 @@ func buildSnapshotsFromNodes(
 		"pending":   pending,
 	}
 
-	if opts.Mode == LiveModeGraph {
-		graphNodes := make([]Node, 0, len(nodes))
-		for _, st := range nodes {
-			var outPreview, lastLine string
-			if buf := buffers[st.id]; buf != nil {
-				outPreview = buf.String()
-				lastLine = buf.LastNonEmptyLine()
-			}
-			durStr := ""
-			if d := st.effectiveDuration(now); d > 0 {
-				durStr = format.Duration(d)
-			}
-			graphNodes = append(graphNodes, Node{
-				ID:               st.id,
-				Label:            st.label,
-				Kind:             st.kind,
-				Phase:            max(st.phase, 1),
-				DependsOn:        slices.Clone(st.dependsOn),
-				Status:           st.status,
-				Duration:         durStr,
-				Subtitle:         st.buildSubtitle(now, lastLine),
-				Provider:         st.provider,
-				Section:          st.section,
-				Type:             st.nodeType,
-				Conditional:      st.conditional,
-				OnCriticalPath:   st.onCriticalPath,
-				Error:            st.errText,
-				CrossSectionRefs: slices.Clone(st.crossSectionRefs),
-				ForEachFrom:      st.forEachFrom,
-				Output:           outPreview,
-			})
-		}
-		sortNodes(graphNodes)
-		view := &View{
-			Title:   title,
-			Nodes:   graphNodes,
-			Summary: summary,
-		}
-		if opts.Where != "" {
-			if filtered, err := FilterWhere(view, opts.Where); err == nil {
-				return filtered
-			}
-		}
-		return view
-	}
-
-	steps := make([]LiveStep, 0, len(nodes))
+	graphNodes := make([]Node, 0, len(nodes))
 	for _, st := range nodes {
 		var outPreview, lastLine string
 		if buf := buffers[st.id]; buf != nil {
@@ -378,30 +329,81 @@ func buildSnapshotsFromNodes(
 		if d := st.effectiveDuration(now); d > 0 {
 			durStr = format.Duration(d)
 		}
-		steps = append(steps, LiveStep{
-			ID:            st.id,
-			Name:          st.label,
-			Kind:          st.kind,
-			Phase:         max(st.phase, 1),
-			Status:        st.status,
-			Elapsed:       durStr,
-			Provider:      st.provider,
-			DependsOn:     slices.Clone(st.dependsOn),
-			Summary:       st.buildSubtitle(now, lastLine),
-			OutputPreview: outPreview,
-			Error:         st.errText,
+		graphNodes = append(graphNodes, Node{
+			ID:               st.id,
+			Label:            st.label,
+			Kind:             st.kind,
+			Phase:            max(st.phase, 1),
+			DependsOn:        slices.Clone(st.dependsOn),
+			Status:           st.status,
+			Duration:         durStr,
+			Subtitle:         st.buildSubtitle(now, lastLine),
+			Provider:         st.provider,
+			Section:          st.section,
+			Type:             st.nodeType,
+			Conditional:      st.conditional,
+			OnCriticalPath:   st.onCriticalPath,
+			Error:            st.errText,
+			CrossSectionRefs: slices.Clone(st.crossSectionRefs),
+			ForEachFrom:      st.forEachFrom,
+			Output:           outPreview,
 		})
 	}
-	slices.SortFunc(steps, func(a, b LiveStep) int {
-		if a.Phase != b.Phase {
-			if a.Phase < b.Phase {
-				return -1
-			}
-			return 1
+	sortNodes(graphNodes)
+	view := &View{
+		Title:   title,
+		Nodes:   graphNodes,
+		Summary: summary,
+	}
+	if opts.Where != "" {
+		if filtered, err := FilterWhere(view, opts.Where); err == nil {
+			return filtered
 		}
-		return strings.Compare(a.ID, b.ID)
+	}
+	return view
+}
+
+func uniqueNodeID(nodes []Node, base string) string {
+	existing := make(map[string]struct{}, len(nodes))
+	for _, n := range nodes {
+		existing[n.ID] = struct{}{}
+	}
+	if _, taken := existing[base]; !taken {
+		return base
+	}
+	for i := 2; ; i++ {
+		candidate := fmt.Sprintf("%s_%d", base, i)
+		if _, taken := existing[candidate]; !taken {
+			return candidate
+		}
+	}
+}
+
+func sortedOutputItems(outputs map[string]any) []OutputItem {
+	if len(outputs) == 0 {
+		return nil
+	}
+	items := make([]OutputItem, 0, len(outputs))
+	for name, val := range outputs {
+		items = append(items, OutputItem{
+			Name:  name,
+			Value: val,
+		})
+	}
+	slices.SortFunc(items, func(a, b OutputItem) int {
+		return strings.Compare(a.Name, b.Name)
 	})
-	return steps
+	return items
+}
+
+func joinNonEmpty(sep string, parts ...string) string {
+	var out []string
+	for _, p := range parts {
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, sep)
 }
 
 // LiveActionAdapter bridges action.ProgressCallback (and optionally a preceding
@@ -428,11 +430,7 @@ type LiveActionAdapter struct {
 // be nil when starting in a preceding resolver phase before LoadActionGraph is
 // called).
 func NewLiveActionAdapter(graph *action.Graph, opts LiveOptions) *LiveActionAdapter {
-	defaultTitle := "Action Execution"
-	if opts.Mode == LiveModeGraph {
-		defaultTitle = "Action Execution Graph"
-	}
-	opts = normalizeLiveOptions(opts, defaultTitle)
+	opts = normalizeLiveOptions(opts, "Action Execution Graph")
 
 	a := &LiveActionAdapter{
 		opts:      opts,
@@ -814,22 +812,92 @@ func (a *LiveActionAdapter) FinalGraphView(result *action.ExecutionResult) (*Vie
 		view.Summary = make(map[string]any)
 	}
 	if result != nil {
-		view.Summary["status"] = NormalizeStatus(string(result.FinalStatus))
-		view.Summary["duration"] = format.Duration(result.Duration())
+		overallStatus := NormalizeStatus(string(result.FinalStatus))
+		dur := format.Duration(result.Duration())
+		view.Summary["status"] = overallStatus
+		view.Summary["duration"] = dur
+
+		var outputs map[string]any
 		if len(result.Outputs) > 0 {
-			outputs := make(map[string]any, len(result.Outputs))
+			outputs = make(map[string]any, len(result.Outputs))
 			for name, out := range result.Outputs {
-				switch {
-				case out.Sensitive && out.Value != nil:
+				if out.Sensitive && out.Value != nil {
 					outputs[name] = redact.RedactedPlaceholder
-				case len(sensOutputVals) > 0 && out.Value != nil:
-					outputs[name] = redact.DisplayAny(out.Value, sensOutputVals, nil)
-				default:
-					outputs[name] = out.Value
+					continue
 				}
+				val := out.Value
+				if val != nil && a.opts.RedactValue != nil {
+					val = a.opts.RedactValue(val)
+				}
+				if val != nil && len(sensOutputVals) > 0 {
+					val = redact.DisplayAny(val, sensOutputVals, nil)
+				}
+				outputs[name] = val
 			}
 			view.Summary["outputs"] = outputs
 		}
+
+		maxPhase := 0
+		totalNodes := len(view.Nodes)
+		succeededCount := 0
+		failedCount := 0
+		for _, n := range view.Nodes {
+			if n.Phase > maxPhase {
+				maxPhase = n.Phase
+			}
+			switch n.Status {
+			case "succeeded":
+				succeededCount++
+			case "failed":
+				failedCount++
+			}
+		}
+
+		var terminalNode Node
+		if len(outputs) > 0 {
+			countLabel := fmt.Sprintf("%d outputs", len(outputs))
+			if len(outputs) == 1 {
+				countLabel = "1 output"
+			}
+			subParts := []string{dur, countLabel}
+			if failedCount > 0 {
+				subParts = append(subParts, fmt.Sprintf("%d failed", failedCount))
+			}
+			terminalNode = Node{
+				ID:       uniqueNodeID(view.Nodes, "__outputs"),
+				Label:    "Outputs",
+				Kind:     "outputs",
+				Phase:    maxPhase + 1,
+				Status:   overallStatus,
+				Duration: dur,
+				Subtitle: joinNonEmpty(" · ", subParts...),
+				Outputs:  sortedOutputItems(outputs),
+			}
+		} else {
+			label := "Run Complete"
+			switch overallStatus {
+			case "failed":
+				label = "Run Failed"
+			case "warning":
+				label = "Partial Success"
+			}
+			var countPart string
+			if failedCount > 0 {
+				countPart = fmt.Sprintf("%d failed", failedCount)
+			} else if totalNodes > 0 {
+				countPart = fmt.Sprintf("%d/%d succeeded", succeededCount, totalNodes)
+			}
+			terminalNode = Node{
+				ID:       uniqueNodeID(view.Nodes, "__summary"),
+				Label:    label,
+				Kind:     "summary",
+				Phase:    maxPhase + 1,
+				Status:   overallStatus,
+				Duration: dur,
+				Subtitle: joinNonEmpty(" · ", dur, countPart),
+			}
+		}
+		view.Nodes = append(view.Nodes, terminalNode)
 	}
 
 	if a.opts.Where != "" {
@@ -1035,7 +1103,7 @@ func (a *LiveActionAdapter) OnForEachProgress(actionName string, completed, tota
 var _ action.ProgressCallback = (*LiveActionAdapter)(nil)
 
 // LiveResolverAdapter bridges resolver.ProgressCallback onto a non-blocking
-// latest-wins kvx.WithUpdates channel for run resolver -i and -o graph -i.
+// latest-wins kvx.WithUpdates channel for run resolver -o graph -i.
 type LiveResolverAdapter struct {
 	opts  LiveOptions
 	pub   *tui.LivePublisher
@@ -1051,11 +1119,7 @@ type LiveResolverAdapter struct {
 
 // NewLiveResolverAdapter creates a LiveResolverAdapter seeded from graph.
 func NewLiveResolverAdapter(graph *resolver.Graph, opts LiveOptions) *LiveResolverAdapter {
-	defaultTitle := "Resolver Execution"
-	if opts.Mode == LiveModeGraph {
-		defaultTitle = "Resolver Execution Graph"
-	}
-	opts = normalizeLiveOptions(opts, defaultTitle)
+	opts = normalizeLiveOptions(opts, "Resolver Execution Graph")
 
 	a := &LiveResolverAdapter{
 		opts:      opts,
@@ -1166,18 +1230,100 @@ func (a *LiveResolverAdapter) Close() {
 	a.pub.Close()
 }
 
-// FinalGraphView builds the completed resolver x-kvx-graph View and applies
-// any configured Where filter.
+// FinalResolverGraphView builds a completed resolver x-kvx-graph View with a
+// terminal summary node using this adapter's title, timing, redaction fallback,
+// and Where filter (used when a workflow fails during its preceding resolver phase).
+func (a *LiveActionAdapter) FinalResolverGraphView(
+	graph *resolver.Graph,
+	execCtx *resolver.Context,
+	redactedValues map[string]any,
+	execOpts ExecutionOptions,
+) (*View, error) {
+	a.mu.Lock()
+	startedAt := a.startedAt
+	a.mu.Unlock()
+	return buildFinalResolverGraphView(graph, execCtx, redactedValues, execOpts, a.opts, time.Since(startedAt))
+}
+
+func buildFinalResolverGraphView(
+	graph *resolver.Graph,
+	execCtx *resolver.Context,
+	redactedValues map[string]any,
+	execOpts ExecutionOptions,
+	opts LiveOptions,
+	elapsedDur time.Duration,
+) (*View, error) {
+	if execOpts.RedactString == nil {
+		execOpts.RedactString = opts.RedactString
+	}
+	view := FromResolverExecution(graph, execCtx, redactedValues, execOpts)
+	elapsed := format.Duration(max(elapsedDur, 0))
+
+	maxPhase := 0
+	totalNodes := len(view.Nodes)
+	succeededCount := 0
+	failedCount := 0
+	for _, n := range view.Nodes {
+		if n.Phase > maxPhase {
+			maxPhase = n.Phase
+		}
+		switch n.Status {
+		case "succeeded":
+			succeededCount++
+		case "failed":
+			failedCount++
+		}
+	}
+
+	overall := "succeeded"
+	label := "Resolvers Complete"
+	if failedCount > 0 {
+		overall = "failed"
+		label = "Resolvers Failed"
+	}
+
+	if opts.Title != "" {
+		view.Title = fmt.Sprintf("%s (%s · %s)", opts.Title, overall, elapsed)
+	}
+	if view.Summary == nil {
+		view.Summary = make(map[string]any)
+	}
+	view.Summary["status"] = overall
+	view.Summary["duration"] = elapsed
+
+	var countPart string
+	if failedCount > 0 {
+		countPart = fmt.Sprintf("%d failed", failedCount)
+	} else if totalNodes > 0 {
+		countPart = fmt.Sprintf("%d/%d succeeded", succeededCount, totalNodes)
+	}
+	view.Nodes = append(view.Nodes, Node{
+		ID:       uniqueNodeID(view.Nodes, "__summary"),
+		Label:    label,
+		Kind:     "summary",
+		Phase:    maxPhase + 1,
+		Status:   overall,
+		Duration: elapsed,
+		Subtitle: joinNonEmpty(" · ", elapsed, countPart),
+	})
+
+	if opts.Where != "" {
+		return FilterWhere(view, opts.Where)
+	}
+	return view, nil
+}
+
+// FinalGraphView builds the completed resolver x-kvx-graph View with a
+// terminal summary node and applies any configured Where filter.
 func (a *LiveResolverAdapter) FinalGraphView(
 	execCtx *resolver.Context,
 	redactedValues map[string]any,
 	execOpts ExecutionOptions,
 ) (*View, error) {
-	view := FromResolverExecution(a.graph, execCtx, redactedValues, execOpts)
-	if a.opts.Where != "" {
-		return FilterWhere(view, a.opts.Where)
-	}
-	return view, nil
+	a.mu.Lock()
+	startedAt := a.startedAt
+	a.mu.Unlock()
+	return buildFinalResolverGraphView(a.graph, execCtx, redactedValues, execOpts, a.opts, time.Since(startedAt))
 }
 
 // OnPhaseStart marks all resolvers in phaseNum as running.

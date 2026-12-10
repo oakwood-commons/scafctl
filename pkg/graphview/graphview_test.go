@@ -44,7 +44,65 @@ func TestSchemaJSON_ParsesWithGraphAndDetail(t *testing.T) {
 	assert.Equal(t, "subtitle", ds.Graph.SubtitleField)
 	assert.Equal(t, "status", hints["status"].Format)
 	assert.Equal(t, "duration", hints["duration"].Format)
-	assert.NotEmpty(t, ds.Detail.Sections)
+	assert.Equal(t, []string{"subtitle"}, ds.Detail.HiddenFields)
+	require.GreaterOrEqual(t, len(ds.Detail.Sections), 2)
+	assert.Equal(t, "Overview", ds.Detail.Sections[0].Title)
+	assert.Equal(t, "Outputs", ds.Detail.Sections[1].Title)
+	assert.Equal(t, "table", ds.Detail.Sections[1].Layout)
+	assert.Equal(t, []string{"outputs"}, ds.Detail.Sections[1].Fields)
+	assert.Equal(t, []string{"name", "value"}, ds.Detail.Sections[1].ColumnOrder)
+
+	sectionsByTitle := make(map[string]struct {
+		layout string
+		fields []string
+	}, len(ds.Detail.Sections))
+	for _, sec := range ds.Detail.Sections {
+		sectionsByTitle[sec.Title] = struct {
+			layout string
+			fields []string
+		}{layout: sec.Layout, fields: sec.Fields}
+	}
+	assert.Equal(t, "table", sectionsByTitle["Value"].layout)
+	assert.Equal(t, []string{"value"}, sectionsByTitle["Value"].fields)
+	assert.Equal(t, "table", sectionsByTitle["Inputs"].layout)
+	assert.Equal(t, []string{"inputs", "deferredInputs"}, sectionsByTitle["Inputs"].fields)
+}
+
+func TestSchemaJSON_DetailHidesSubtitleAndRendersTableValueAndInputs(t *testing.T) {
+	t.Parallel()
+
+	view := &View{
+		Title: "Detail Render Check",
+		Nodes: []Node{
+			{
+				ID:       "config",
+				Label:    "config",
+				Kind:     "resolver",
+				Phase:    1,
+				Status:   "succeeded",
+				Duration: "135ms",
+				Subtitle: "unique-subtitle-marker",
+				Value: map[string]any{
+					"host": "db.internal",
+					"port": 5432,
+				},
+				Inputs: map[string]any{
+					"env": "staging",
+				},
+			},
+		},
+	}
+
+	out, err := kvx.Snapshot(view,
+		kvx.WithDisplaySchemaJSON(SchemaJSON()),
+		kvx.WithDimensions(120, 28),
+		kvx.WithNoColor(true),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, out, "unique-subtitle-marker", "graph card should keep rendering subtitle")
+	assert.NotContains(t, out, "Summary  unique-subtitle-marker", "hiddenFields should suppress trailing Summary detail row")
+	assert.Contains(t, out, "db.internal")
+	assert.Contains(t, out, "staging")
 }
 
 func TestNormalizeStatus(t *testing.T) {
@@ -57,6 +115,9 @@ func TestNormalizeStatus(t *testing.T) {
 		{"success", "succeeded"},
 		{"SUCCESS", "succeeded"},
 		{"succeeded", "succeeded"},
+		{"partial-success", "warning"},
+		{"partial_success", "warning"},
+		{"PARTIAL-SUCCESS", "warning"},
 		{"failed", "failed"},
 		{"error", "failed"},
 		{"skipped", "skipped"},
