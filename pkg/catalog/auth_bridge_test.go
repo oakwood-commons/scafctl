@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -411,10 +412,27 @@ func TestReadOnlyStoreAndCatalogAuth_NeverRefreshOrCreateLocks(t *testing.T) {
 	t.Setenv("MYCLI_SECRETS_DIR", secretsDir)
 	t.Setenv("MYCLI_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
 
-	var tokenEndpointHits int
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		tokenEndpointHits++
-		w.WriteHeader(http.StatusOK)
+	var refreshHits int
+	var ccMintHits int
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/device/code":
+			_, _ = w.Write([]byte(`{"device_code":"dev-1","user_code":"ABCD-1234","verification_uri":"https://example.test/verify","expires_in":60,"interval":0}`))
+		case "/token":
+			switch r.FormValue("grant_type") {
+			case "refresh_token":
+				refreshHits++
+				_, _ = w.Write([]byte(`{"access_token":"refreshed-tok","token_type":"Bearer","expires_in":3600}`))
+			case "client_credentials":
+				ccMintHits++
+				_, _ = w.Write([]byte(`{"access_token":"cached-cc-tok","token_type":"Bearer","expires_in":3600}`))
+			default:
+				_, _ = w.Write([]byte(`{"access_token":"initial-tok","refresh_token":"rotating-rt-1","token_type":"Bearer","expires_in":3600}`))
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
 	}))
 	defer srv.Close()
 
@@ -423,16 +441,19 @@ func TestReadOnlyStoreAndCatalogAuth_NeverRefreshOrCreateLocks(t *testing.T) {
 	require.NoError(t, err)
 
 	oauthCfg := config.CustomOAuth2Config{
-		Name:         "corp-reg",
-		ClientID:     "cid",
-		TokenURL:     srv.URL + "/token",
-		AuthorizeURL: srv.URL + "/auth",
-		Scopes:       []string{"registry"},
+		Name:          "corp-reg",
+		ClientID:      "cid",
+		TokenURL:      srv.URL + "/token",
+		DeviceAuthURL: srv.URL + "/device/code",
+		Scopes:        []string{"registry"},
 	}
 
-	// Seed an expired metadata + refresh token in rwStore, then reopen with WithReadOnly(true).
-	require.NoError(t, rwStore.Set(ctx, "scafctl.auth.corp-reg.refresh_token", []byte(`{"value":"rotating-rt-1","flow":"interactive"}`)))
-	require.NoError(t, rwStore.Set(ctx, "scafctl.auth.corp-reg.metadata", []byte(`{"expiresAt":"2020-01-01T00:00:00Z","lastLoginFlow":"interactive"}`)))
+	// Perform a real device_code login to seed genuine metadata + refresh_token fingerprint,
+	// then reopen with WithReadOnly(true) and request a different scope to force a cache miss.
+	seedHandler, err := oauth2.New(oauthCfg, oauth2.WithSecretStore(rwStore), oauth2.WithHTTPClient(srv.Client()), oauth2.WithLogger(logr.Discard()))
+	require.NoError(t, err)
+	_, err = seedHandler.Login(ctx, auth.LoginOptions{Flow: auth.FlowDeviceCode})
+	require.NoError(t, err)
 
 	roStore, err := secrets.New(secrets.WithBinaryName("mycli"), secrets.WithReadOnly(true))
 	require.NoError(t, err)
@@ -441,9 +462,9 @@ func TestReadOnlyStoreAndCatalogAuth_NeverRefreshOrCreateLocks(t *testing.T) {
 	roHandler, err := oauth2.New(oauthCfg, oauth2.WithSecretStore(roStore), oauth2.WithHTTPClient(srv.Client()), oauth2.WithLogger(logr.Discard()))
 	require.NoError(t, err)
 
-	_, tokErr := roHandler.GetToken(ctx, auth.TokenOptions{Scope: "registry"})
+	_, tokErr := roHandler.GetToken(ctx, auth.TokenOptions{Scope: "pull"})
 	require.ErrorIs(t, tokErr, secrets.ErrReadOnlyStore)
-	assert.Equal(t, 0, tokenEndpointHits, "read-only GetToken must never hit the OAuth2 refresh endpoint")
+	assert.Equal(t, 0, refreshHits, "read-only GetToken must never hit the OAuth2 refresh endpoint")
 
 	entries, err := os.ReadDir(secretsDir)
 	require.NoError(t, err)
@@ -460,4 +481,105 @@ func TestReadOnlyStoreAndCatalogAuth_NeverRefreshOrCreateLocks(t *testing.T) {
 	_, _, bridgeErr := BridgeAuthToRegistry(ctx, wrapped, "registry.example.com", "pull")
 	require.ErrorIs(t, bridgeErr, secrets.ErrReadOnlyStore)
 	assert.Empty(t, expiredExt.GetTokenCalls, "expired handler GetToken must not be called in read-only mode")
+
+	// Also verify readOnlyCatalogAuthHandler blocks scope-miss refresh even when wrapping
+	// a writable OAuth2 handler whose metadata has valid future expiry and a real refresh token.
+	writableOAuth, err := oauth2.New(oauthCfg, oauth2.WithSecretStore(rwStore), oauth2.WithHTTPClient(srv.Client()), oauth2.WithLogger(logr.Discard()))
+	require.NoError(t, err)
+	wSt, wStErr := writableOAuth.Status(ctx)
+	require.NoError(t, wStErr)
+	require.True(t, wSt.Authenticated, "precondition: metadata expiry must report Authenticated=true")
+
+	_, _, scopeMissErr := BridgeAuthToRegistry(ctx, newReadOnlyCatalogAuthHandler(writableOAuth), "registry.example.com", "pull")
+	require.ErrorIs(t, scopeMissErr, secrets.ErrReadOnlyStore)
+	assert.Equal(t, 0, refreshHits, "readOnlyCatalogAuthHandler must not refresh writable OAuth2 handler on scope cache miss")
+
+	// Zero-expiry client-credentials headless flow with no cached token must not mint.
+	ccStore := secrets.NewMockStore()
+	ccCfg := config.CustomOAuth2Config{
+		Name:         "corp-cc",
+		ClientID:     "cid",
+		ClientSecret: "test-" + "cc-placeholder",
+		TokenURL:     srv.URL + "/token",
+		DefaultFlow:  "client_credentials",
+		Scopes:       []string{"registry"},
+	}
+	ccHandler, err := oauth2.New(ccCfg, oauth2.WithSecretStore(ccStore), oauth2.WithHTTPClient(srv.Client()), oauth2.WithLogger(logr.Discard()))
+	require.NoError(t, err)
+	ccSt, ccStErr := ccHandler.Status(ctx)
+	require.NoError(t, ccStErr)
+	require.True(t, ccSt.Authenticated, "precondition: headless client_credentials must report Authenticated=true with zero expiry")
+	require.True(t, ccSt.ExpiresAt.IsZero())
+
+	_, _, headlessBridgeErr := BridgeAuthToRegistry(ctx, newReadOnlyCatalogAuthHandler(ccHandler), "registry.example.com", "registry")
+	require.ErrorIs(t, headlessBridgeErr, secrets.ErrReadOnlyStore)
+	assert.Equal(t, 0, ccMintHits, "readOnlyCatalogAuthHandler must not mint headless tokens with zero expiry")
+
+	// Once a headless client_credentials token is cached (still without login metadata),
+	// readOnlyCatalogAuthHandler must return it without minting.
+	_, err = ccHandler.GetToken(ctx, auth.TokenOptions{Scope: "registry"})
+	require.NoError(t, err)
+	require.Equal(t, 1, ccMintHits)
+
+	ccFresh, err := oauth2.New(ccCfg, oauth2.WithSecretStore(ccStore), oauth2.WithHTTPClient(srv.Client()), oauth2.WithLogger(logr.Discard()))
+	require.NoError(t, err)
+	_, ccPass, ccCachedErr := BridgeAuthToRegistry(ctx, newReadOnlyCatalogAuthHandler(ccFresh), "registry.example.com", "registry")
+	require.NoError(t, ccCachedErr)
+	assert.Equal(t, "cached-cc-tok", ccPass)
+	assert.Equal(t, 1, ccMintHits, "cached headless token must not re-mint")
+
+	// Static PAT configured on a writable OAuth2 handler without login metadata must work.
+	patFile := filepath.Join(t.TempDir(), "catalog-pat")
+	patVal := "catalog-" + "static-pat"
+	require.NoError(t, os.WriteFile(patFile, []byte(patVal+"\n"), 0o600))
+
+	patStore := secrets.NewMockStore()
+	patHandler, err := oauth2.New(config.CustomOAuth2Config{
+		Name:        "corp-pat",
+		Token:       config.SecretRef("file://" + patFile),
+		Username:    "acme+robot",
+		Registry:    "registry.example.com",
+		DefaultFlow: "pat",
+	}, oauth2.WithSecretStore(patStore), oauth2.WithLogger(logr.Discard()))
+	require.NoError(t, err)
+
+	patUser, patPass, patBridgeErr := BridgeAuthToRegistry(ctx, newReadOnlyCatalogAuthHandler(patHandler), "registry.example.com", "")
+	require.NoError(t, patBridgeErr)
+	assert.Equal(t, "acme+robot", patUser)
+	assert.Equal(t, patVal, patPass)
+	patKeys, err := patStore.List(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, patKeys, "static PAT bridge in read-only mode must not write to store")
+
+	// Corrupt session_state on a writable disk store must fail without deleting or repairing the file.
+	corruptDir := filepath.Join(t.TempDir(), "corrupt-secrets")
+	t.Setenv("MYCLI_SECRETS_DIR", corruptDir)
+	corruptStore, err := secrets.New(secrets.WithBinaryName("mycli"))
+	require.NoError(t, err)
+	require.NoError(t, corruptStore.Set(ctx, "scafctl.auth.oauth2.corp-corrupt.session_state", []byte("logged_out")))
+
+	corruptEntries, err := os.ReadDir(corruptDir)
+	require.NoError(t, err)
+	var corruptEncPath string
+	for _, e := range corruptEntries {
+		if strings.HasSuffix(e.Name(), ".enc") {
+			corruptEncPath = filepath.Join(corruptDir, e.Name())
+		}
+	}
+	require.NotEmpty(t, corruptEncPath)
+	corruptPayload := []byte("corrupt-catalog-session-state")
+	require.NoError(t, os.WriteFile(corruptEncPath, corruptPayload, 0o600))
+
+	corruptHandler, err := oauth2.New(config.CustomOAuth2Config{
+		Name:        "corp-corrupt",
+		Token:       config.SecretRef("file://" + patFile),
+		DefaultFlow: "pat",
+	}, oauth2.WithSecretStore(corruptStore), oauth2.WithLogger(logr.Discard()))
+	require.NoError(t, err)
+
+	_, _, corruptErr := BridgeAuthToRegistry(ctx, newReadOnlyCatalogAuthHandler(corruptHandler), "registry.example.com", "")
+	require.Error(t, corruptErr)
+	gotCorrupt, readErr := os.ReadFile(corruptEncPath)
+	require.NoError(t, readErr, "readOnlyCatalogAuthHandler must not delete corrupt session_state file")
+	assert.Equal(t, corruptPayload, gotCorrupt, "readOnlyCatalogAuthHandler must not overwrite corrupt session_state file")
 }

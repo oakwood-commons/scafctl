@@ -564,7 +564,7 @@ func (h *Handler) detectClientCredentialsAvailability(ctx context.Context) (bool
 			return true, "persisted dynamic client credentials are available"
 		}
 		if h.cfg.DynamicClientRegistration.InitialAccessToken != "" {
-			if _, err := config.ResolveCredentialValue(ctx, h.cfg.DynamicClientRegistration.InitialAccessToken, h.secretStore, h.reservedBinaryNames()...); err != nil {
+			if _, err := config.ResolveCredentialValue(ctx, h.cfg.DynamicClientRegistration.InitialAccessToken, h.effectiveSecretStore(ctx), h.reservedBinaryNames()...); err != nil {
 				return false, err.Error()
 			}
 		}
@@ -577,7 +577,7 @@ func (h *Handler) detectClientCredentialsAvailability(ctx context.Context) (bool
 		if h.cfg.DefaultFlow == "interactive" || h.cfg.DefaultFlow == "device_code" {
 			return false, fmt.Sprintf("defaultFlow is %s", h.cfg.DefaultFlow)
 		}
-		secret, err := config.ResolveCredentialValue(ctx, h.cfg.ClientSecret, h.secretStore, h.reservedBinaryNames()...)
+		secret, err := config.ResolveCredentialValue(ctx, h.cfg.ClientSecret, h.effectiveSecretStore(ctx), h.reservedBinaryNames()...)
 		if err != nil {
 			return false, err.Error()
 		}
@@ -635,7 +635,8 @@ func (h *Handler) storeDynamicClient(ctx context.Context, client *dynamicClient)
 
 func (h *Handler) loadDynamicClient(ctx context.Context) (*dynamicClient, error) {
 	profile := auth.ProfileFromContext(ctx)
-	if h.secretStore == nil {
+	store := h.effectiveSecretStore(ctx)
+	if store == nil {
 		h.mu.RLock()
 		var c *dynamicClient
 		if h.dcrClients != nil {
@@ -648,7 +649,7 @@ func (h *Handler) loadDynamicClient(ctx context.Context) (*dynamicClient, error)
 		cp := *c
 		return &cp, nil
 	}
-	data, err := h.secretStore.Get(ctx, h.profileSecretKey(ctx, dynamicClientSecretKey))
+	data, err := store.Get(ctx, h.profileSecretKey(ctx, dynamicClientSecretKey))
 	if err != nil {
 		return nil, err
 	}
@@ -1213,16 +1214,17 @@ func (e *sessionReplacedError) Unwrap() error {
 }
 
 func (h *Handler) readPersistedSessionVersion(ctx context.Context) (string, error) {
-	if h.secretStore == nil {
+	store := h.effectiveSecretStore(ctx)
+	if store == nil {
 		return "", nil
 	}
 	key := h.profileSecretKey(ctx, secretKeySessionVersionSuffix)
-	data, err := h.secretStore.Get(ctx, key)
+	data, err := store.Get(ctx, key)
 	if err != nil {
 		if errors.Is(err, secrets.ErrNotFound) {
 			return "", nil
 		}
-		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		if !h.isReadOnlyTokenMode(ctx) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			// Real secrets.Store.Get auto-deletes corrupted .enc files before
 			// returning ErrCorrupted. Re-seed a fresh non-empty epoch so
 			// subsequent reads cannot revert to ErrNotFound ("") and match
@@ -1233,7 +1235,9 @@ func (h *Handler) readPersistedSessionVersion(ctx context.Context) (string, erro
 	}
 	ver := strings.TrimSpace(string(data))
 	if ver == "" {
-		_ = h.secretStore.Set(context.WithoutCancel(ctx), key, []byte(newSessionEpoch()))
+		if !h.isReadOnlyTokenMode(ctx) {
+			_ = h.secretStore.Set(context.WithoutCancel(ctx), key, []byte(newSessionEpoch()))
+		}
 		return "", fmt.Errorf("session version is empty or corrupt")
 	}
 	return ver, nil
@@ -1657,18 +1661,35 @@ func (h *Handler) headlessStatus(ctx context.Context) *auth.Status {
 	return nil
 }
 
+func (h *Handler) isReadOnlyTokenMode(ctx context.Context) bool {
+	return secrets.IsReadOnly(h.secretStore) || auth.ReadOnlyTokensFromContext(ctx)
+}
+
+// effectiveSecretStore returns a non-mutating ReadOnlyView of h.secretStore when
+// ctx requires read-only token acquisition, suppressing corrupt-file deletion on
+// Get and blocking any write against an embedder-supplied writable store.
+func (h *Handler) effectiveSecretStore(ctx context.Context) secrets.Store {
+	if h.secretStore == nil {
+		return nil
+	}
+	if h.isReadOnlyTokenMode(ctx) {
+		return secrets.ReadOnlyView(h.secretStore)
+	}
+	return h.secretStore
+}
+
 // GetToken returns a valid access token, refreshing or acquiring via configured
 // non-interactive pipeline credentials (workload_identity -> client_credentials
 // -> pat) when no interactive session is stored.
 // If tokenExchange is configured (on non-PAT flows), returns the derived token.
 func (h *Handler) GetToken(ctx context.Context, opts auth.TokenOptions) (*auth.Token, error) {
-	if opts.ForceRefresh && secrets.IsReadOnly(h.secretStore) {
+	if opts.ForceRefresh && h.isReadOnlyTokenMode(ctx) {
 		return nil, auth.NewError(h.cfg.Name, "get_token", secrets.ErrReadOnlyStore)
 	}
 	tok, err := h.getTokenOnce(ctx, opts)
 	if err != nil {
 		var replErr *sessionReplacedError
-		if errors.As(err, &replErr) && h.secretStore != nil && !secrets.IsReadOnly(h.secretStore) {
+		if errors.As(err, &replErr) && h.secretStore != nil && !h.isReadOnlyTokenMode(ctx) {
 			resolvedCtx := h.resolveContextProfile(ctx)
 			profile := auth.ProfileFromContext(resolvedCtx)
 			var shouldRetry bool
@@ -1792,12 +1813,6 @@ func (h *Handler) getTokenOnce(ctx context.Context, opts auth.TokenOptions) (*au
 			}
 		}
 
-		// In read-only diagnostic mode, never acquire lock files, rotate/refresh
-		// tokens, perform dynamic client registration, or persist new credentials.
-		if secrets.IsReadOnly(h.secretStore) {
-			return nil, auth.NewError(h.cfg.Name, "get_token", secrets.ErrReadOnlyStore)
-		}
-
 		// Try stored OAuth refresh token if present and matching the current
 		// issuer/client configuration fingerprint. If a matching refresh token is
 		// stored for this session and refresh fails, fail closed rather than
@@ -1807,6 +1822,12 @@ func (h *Handler) getTokenOnce(ctx context.Context, opts auth.TokenOptions) (*au
 			return nil, auth.NewError(h.cfg.Name, "refresh_token", err)
 		}
 		if hasRefresh {
+			// In read-only diagnostic mode, never acquire lock files, rotate/refresh
+			// tokens, or persist new credentials; fail closed rather than falling
+			// through to ambient headless credentials over a stored refresh session.
+			if h.isReadOnlyTokenMode(ctx) {
+				return nil, auth.NewError(h.cfg.Name, "get_token", secrets.ErrReadOnlyStore)
+			}
 			sessionFlow := h.resolveDefaultFlow()
 			if storedRefreshFlow != "" {
 				sessionFlow = storedRefreshFlow
@@ -1835,15 +1856,17 @@ func (h *Handler) getTokenOnce(ctx context.Context, opts auth.TokenOptions) (*au
 		if activeErr := h.ensureSessionActive(ctx, profile, snap, token.Flow); activeErr != nil {
 			return nil, activeErr
 		}
-		if curState, curErr := h.getSessionState(ctx); curErr == nil && curState == sessionStateLoginFailed {
-			if unlockCommit, lockErr := h.acquireSessionCommitLock(ctx, profile); lockErr == nil {
-				pubMu := h.profilePublishLock(profile)
-				pubMu.Lock()
-				if ok, verErr := h.matchesSessionSnapshotLocked(ctx, profile, snap); verErr == nil && ok {
-					_ = h.clearSessionState(ctx)
+		if !h.isReadOnlyTokenMode(ctx) {
+			if curState, curErr := h.getSessionState(ctx); curErr == nil && curState == sessionStateLoginFailed {
+				if unlockCommit, lockErr := h.acquireSessionCommitLock(ctx, profile); lockErr == nil {
+					pubMu := h.profilePublishLock(profile)
+					pubMu.Lock()
+					if ok, verErr := h.matchesSessionSnapshotLocked(ctx, profile, snap); verErr == nil && ok {
+						_ = h.clearSessionState(ctx)
+					}
+					pubMu.Unlock()
+					unlockCommit()
 				}
-				pubMu.Unlock()
-				unlockCommit()
 			}
 		}
 		return token, nil
@@ -2096,6 +2119,9 @@ func (h *Handler) acquireHeadlessToken(ctx context.Context, scope string, opts a
 }
 
 func (h *Handler) mintHeadlessOAuthToken(ctx context.Context, flow auth.Flow, scope string, opts auth.TokenOptions, snap sessionSnapshot) (*auth.Token, error) {
+	if h.isReadOnlyTokenMode(ctx) {
+		return nil, auth.NewError(h.cfg.Name, "get_token", secrets.ErrReadOnlyStore)
+	}
 	profile := auth.ProfileFromContext(ctx)
 	sfKey := fmt.Sprintf("mint|%s|%s|%s|min=%d|force=%t|gen=%d|ver=%s", profile, flow, scope, opts.MinValidFor, opts.ForceRefresh, snap.gen, snap.persistedVer)
 	return h.doSingleflightToken(ctx, sfKey, func(sfCtx context.Context) (*auth.Token, error) {
@@ -2200,6 +2226,19 @@ func (h *Handler) acquirePATToken(ctx context.Context, scope string, updateStore
 	}
 
 	profile := auth.ProfileFromContext(ctx)
+	if h.isReadOnlyTokenMode(ctx) {
+		if activeErr := h.ensureSessionActive(ctx, profile, snap, auth.FlowPAT); activeErr != nil {
+			return nil, activeErr
+		}
+		h.setActivePAT(ctx, username)
+		return &auth.Token{
+			AccessToken: tok,
+			TokenType:   defaultTokenType,
+			ExpiresAt:   time.Time{},
+			Scope:       scope,
+			Flow:        auth.FlowPAT,
+		}, nil
+	}
 	unlockCommit, commitErr := h.acquireSessionCommitLock(ctx, profile)
 	if commitErr != nil {
 		return nil, commitErr
@@ -2445,7 +2484,7 @@ func (h *Handler) markSessionStateCorrupt(ctx context.Context, profile string, s
 		// Restore the persistent logged_out marker if the secret store auto-deleted
 		// a corrupted session_state file so a subsequent handler instance cannot
 		// silently reactivate ambient credentials.
-		if h.secretStore != nil {
+		if h.secretStore != nil && !h.isReadOnlyTokenMode(ctx) {
 			_ = h.secretStore.Set(context.WithoutCancel(ctx), h.profileSecretKey(ctx, secretKeySessionStateSuffix), []byte(sessionStateLoggedOut))
 		}
 		return
@@ -2455,7 +2494,7 @@ func (h *Handler) markSessionStateCorrupt(ctx context.Context, profile string, s
 	}
 	h.sessionStates[profile] = sessionStateCorrupt
 	h.mu.Unlock()
-	if h.secretStore != nil {
+	if h.secretStore != nil && !h.isReadOnlyTokenMode(ctx) {
 		_ = h.secretStore.Set(context.WithoutCancel(ctx), h.profileSecretKey(ctx, secretKeySessionStateSuffix), []byte(sessionStateCorrupt))
 	}
 }
@@ -2483,8 +2522,8 @@ func (h *Handler) getSessionStateInternal(ctx context.Context, pubLocked bool) (
 		return "", fmt.Errorf("session state is corrupt")
 	}
 
-	if h.secretStore != nil {
-		data, err := h.secretStore.Get(ctx, h.profileSecretKey(ctx, secretKeySessionStateSuffix))
+	if store := h.effectiveSecretStore(ctx); store != nil {
+		data, err := store.Get(ctx, h.profileSecretKey(ctx, secretKeySessionStateSuffix))
 		if err != nil {
 			if errors.Is(err, secrets.ErrNotFound) {
 				return localState, nil
@@ -2627,7 +2666,7 @@ func (h *Handler) resolveClientCredentials(ctx context.Context) (string, string,
 	if cfgSecret == "" {
 		return cfgID, "", nil
 	}
-	resolved, err := config.ResolveCredentialValue(ctx, cfgSecret, h.secretStore, h.reservedBinaryNames()...)
+	resolved, err := config.ResolveCredentialValue(ctx, cfgSecret, h.effectiveSecretStore(ctx), h.reservedBinaryNames()...)
 	if err != nil {
 		return "", "", fmt.Errorf("resolve clientSecret: %w", err)
 	}
@@ -2641,7 +2680,7 @@ func (h *Handler) resolveFederatedToken(ctx context.Context) (string, error) {
 	)
 	switch {
 	case h.cfg.FederatedToken != "":
-		raw, err = h.cfg.FederatedToken.ResolveWithStore(ctx, h.secretStore, h.reservedBinaryNames()...)
+		raw, err = h.cfg.FederatedToken.ResolveWithStore(ctx, h.effectiveSecretStore(ctx), h.reservedBinaryNames()...)
 	case h.cfg.FederatedTokenFile != "":
 		raw, err = config.SecretRef("file://" + h.cfg.FederatedTokenFile).Resolve()
 	default:
@@ -2661,7 +2700,7 @@ func (h *Handler) resolvePATToken(ctx context.Context) (string, error) {
 	if h.cfg.Token == "" {
 		return "", fmt.Errorf("token is required for pat flow")
 	}
-	raw, err := h.cfg.Token.ResolveWithStore(ctx, h.secretStore, h.reservedBinaryNames()...)
+	raw, err := h.cfg.Token.ResolveWithStore(ctx, h.effectiveSecretStore(ctx), h.reservedBinaryNames()...)
 	if err != nil {
 		return "", fmt.Errorf("resolve token: %w", err)
 	}
@@ -2676,7 +2715,7 @@ func (h *Handler) resolvePATUsername(ctx context.Context) (string, error) {
 	if h.cfg.Username == "" {
 		return "", nil
 	}
-	raw, err := config.ResolveCredentialValue(ctx, h.cfg.Username, h.secretStore, h.reservedBinaryNames()...)
+	raw, err := config.ResolveCredentialValue(ctx, h.cfg.Username, h.effectiveSecretStore(ctx), h.reservedBinaryNames()...)
 	if err != nil {
 		return "", fmt.Errorf("resolve username: %w", err)
 	}
@@ -2761,10 +2800,11 @@ func (h *Handler) storePATSessionSecrets(ctx context.Context, patToken, username
 }
 
 func (h *Handler) loadValidStoredPATSession(ctx context.Context) (*persistedPATSession, bool, error) {
-	if h.secretStore == nil {
+	store := h.effectiveSecretStore(ctx)
+	if store == nil {
 		return nil, false, nil
 	}
-	data, err := h.secretStore.Get(ctx, h.profileSecretKey(ctx, secretKeyPATTokenSuffix))
+	data, err := store.Get(ctx, h.profileSecretKey(ctx, secretKeyPATTokenSuffix))
 	if err != nil {
 		if errors.Is(err, secrets.ErrNotFound) {
 			return nil, false, nil
@@ -3591,10 +3631,11 @@ func (h *Handler) loadRefreshTokenWithFlow(ctx context.Context) (string, auth.Fl
 }
 
 func (h *Handler) loadRefreshTokenEnvelope(ctx context.Context) (*persistedRefreshToken, bool, error) {
-	if h.secretStore == nil {
+	store := h.effectiveSecretStore(ctx)
+	if store == nil {
 		return nil, false, nil
 	}
-	data, err := h.secretStore.Get(ctx, h.profileSecretKey(ctx, secretKeyRefreshSuffix))
+	data, err := store.Get(ctx, h.profileSecretKey(ctx, secretKeyRefreshSuffix))
 	if err != nil {
 		if errors.Is(err, secrets.ErrNotFound) {
 			return nil, false, nil
@@ -3721,7 +3762,11 @@ func (h *Handler) loadDerivedToken(ctx context.Context) (*auth.Token, error) {
 }
 
 func (h *Handler) loadDerivedTokenForFlow(ctx context.Context, flow auth.Flow) (*auth.Token, error) {
-	data, err := h.secretStore.Get(ctx, h.profileSecretKey(ctx, derivedTokenSuffix))
+	store := h.effectiveSecretStore(ctx)
+	if store == nil {
+		return nil, secrets.ErrNotFound
+	}
+	data, err := store.Get(ctx, h.profileSecretKey(ctx, derivedTokenSuffix))
 	if err != nil {
 		return nil, err
 	}
@@ -3737,7 +3782,7 @@ func (h *Handler) loadDerivedTokenForFlow(ctx context.Context, flow auth.Flow) (
 	// belongs to the current authentication and exchange configuration fingerprint.
 	username := stored.Username
 	if username == "" {
-		if usernameData, usernameErr := h.secretStore.Get(ctx, h.profileSecretKey(ctx, derivedUsernameSuffix)); usernameErr == nil && len(usernameData) > 0 {
+		if usernameData, usernameErr := store.Get(ctx, h.profileSecretKey(ctx, derivedUsernameSuffix)); usernameErr == nil && len(usernameData) > 0 {
 			username = string(usernameData)
 		}
 	}
@@ -3749,7 +3794,11 @@ func (h *Handler) loadDerivedTokenForFlow(ctx context.Context, flow auth.Flow) (
 }
 
 func (h *Handler) loadMetadata(ctx context.Context) (*auth.HandlerMetadata, error) {
-	data, err := h.secretStore.Get(ctx, h.profileSecretKey(ctx, secretKeyMetadataSuffix))
+	store := h.effectiveSecretStore(ctx)
+	if store == nil {
+		return nil, secrets.ErrNotFound
+	}
+	data, err := store.Get(ctx, h.profileSecretKey(ctx, secretKeyMetadataSuffix))
 	if err != nil {
 		return nil, err
 	}
@@ -3896,17 +3945,18 @@ func (h *Handler) tokenCacheForProfile(profile string) string {
 }
 
 // profileTokenCache returns a TokenCache for the active profile in context.
-// If no profile is set, returns the default token cache.
+// If no profile is set and read-only token mode is inactive, returns the default token cache.
 func (h *Handler) profileTokenCache(ctx context.Context) *auth.TokenCache {
-	profile := auth.NormalizeProfileName(auth.ProfileFromContext(ctx))
-	if profile == "" {
-		return h.tokenCache
-	}
-	if h.secretStore == nil {
+	store := h.effectiveSecretStore(ctx)
+	if store == nil {
 		return nil
 	}
+	profile := auth.NormalizeProfileName(auth.ProfileFromContext(ctx))
+	if profile == "" && !h.isReadOnlyTokenMode(ctx) {
+		return h.tokenCache
+	}
 	prefix := h.tokenCacheForProfile(profile)
-	return auth.NewTokenCache(h.secretStore, prefix)
+	return auth.NewTokenCache(store, prefix)
 }
 
 func (h *Handler) ensureSecrets() error {

@@ -6,14 +6,22 @@ package doctor
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"debug/elf"
 	"debug/macho"
 	"debug/pe"
 	"encoding/binary"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -24,12 +32,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/auth/diagnose"
+	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/httpc"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/update"
@@ -48,6 +59,70 @@ func (c *countingHTTPDoer) Do(req *http.Request) (*http.Response, error) {
 		return c.fn(req)
 	}
 	return nil, errors.New("unexpected network call")
+}
+
+type countingPluginCatalogFetcher struct {
+	calls     atomic.Int32
+	resolveFn func(ctx context.Context, name string, kind catalog.ArtifactKind, constraint string) (catalog.ArtifactInfo, error)
+}
+
+func (c *countingPluginCatalogFetcher) ResolvePlugin(ctx context.Context, name string, kind catalog.ArtifactKind, constraint string, _ ...catalog.Option) (catalog.ArtifactInfo, error) {
+	c.calls.Add(1)
+	if c.resolveFn != nil {
+		return c.resolveFn(ctx, name, kind, constraint)
+	}
+	return catalog.ArtifactInfo{}, errors.New("unexpected plugin catalog call")
+}
+
+func (c *countingPluginCatalogFetcher) FetchPlugin(_ context.Context, _ string, _ catalog.ArtifactKind, _, _ string, _ ...catalog.Option) ([]byte, catalog.ArtifactInfo, error) {
+	c.calls.Add(1)
+	return nil, catalog.ArtifactInfo{}, errors.New("unexpected plugin fetch call")
+}
+
+func (c *countingPluginCatalogFetcher) ResolveContentDigest(_ context.Context, _ string, _ catalog.ArtifactKind, _, _, _ string, _ ...catalog.Option) (catalog.ContentDigestInfo, error) {
+	c.calls.Add(1)
+	return catalog.ContentDigestInfo{}, errors.New("unexpected content digest call")
+}
+
+type countingUpdateBackend struct {
+	calls    atomic.Int32
+	latestFn func(ctx context.Context, opts update.ResolveOptions) (*update.Release, error)
+}
+
+func (c *countingUpdateBackend) Latest(ctx context.Context, opts update.ResolveOptions) (*update.Release, error) {
+	c.calls.Add(1)
+	if c.latestFn != nil {
+		return c.latestFn(ctx, opts)
+	}
+	return nil, errors.New("unexpected release lookup")
+}
+
+func (c *countingUpdateBackend) ListReleases(_ context.Context, _ update.ListOptions) ([]update.Release, error) {
+	c.calls.Add(1)
+	return nil, errors.New("unexpected release list call")
+}
+
+func (c *countingUpdateBackend) Download(_ context.Context, _ update.Asset, _ io.Writer) error {
+	c.calls.Add(1)
+	return errors.New("unexpected download call")
+}
+
+func writeTestSelfSignedCertPEM(t *testing.T, destPath string) {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "test-ca.local"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		IsCA:         true,
+		KeyUsage:     x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	require.NoError(t, err)
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	require.NoError(t, os.WriteFile(destPath, pemBytes, 0o600))
 }
 
 // writeExecutableFixture creates a regular executable file at destPath using
@@ -85,6 +160,14 @@ func isolatedXDG(t *testing.T) string {
 	t.Setenv("AZURE_FEDERATED_TOKEN_FILE", "")
 	t.Setenv("GITHUB_TOKEN", "")
 	t.Setenv("GH_TOKEN", "")
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("http_proxy", "")
+	t.Setenv("HTTPS_PROXY", "")
+	t.Setenv("https_proxy", "")
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+	t.Setenv("SSL_CERT_FILE", "")
+	t.Setenv("SSL_CERT_DIR", "")
 	return dataHome
 }
 
@@ -145,14 +228,30 @@ func TestRun_OfflineZeroNetworkRequests(t *testing.T) {
 	ctx := config.WithConfig(context.Background(), cfg)
 
 	httpDoer := &countingHTTPDoer{}
+	pluginFetcher := &countingPluginCatalogFetcher{}
+	updateBackend := &countingUpdateBackend{}
 	onlineCustomCalled := false
 
+	pluginCacheDir := t.TempDir()
+	seedCache := plugin.NewCache(pluginCacheDir)
+	_, putErr := seedCache.Put("demo-prov", "1.0.0", "linux/amd64", []byte("#!/bin/sh\n"), plugin.WithRegistryHash("0123456789abcdef"))
+	require.NoError(t, putErr)
+
 	results, err := Run(ctx, Options{
-		BinaryName: "scafctl",
-		WorkDir:    workDir,
-		HomeDir:    homeDir,
-		Offline:    true,
-		HTTPClient: httpDoer,
+		BinaryName:           "scafctl",
+		WorkDir:              workDir,
+		HomeDir:              homeDir,
+		PluginCacheDir:       pluginCacheDir,
+		GOOS:                 "linux",
+		GOARCH:               "amd64",
+		Offline:              true,
+		HTTPClient:           httpDoer,
+		PluginCatalogFetcher: pluginFetcher,
+		UpdateConfig: &update.Config{
+			BinaryName:     "scafctl",
+			CurrentVersion: "1.0.0",
+			Backend:        updateBackend,
+		},
 		InspectExecutable: func(_ string) (update.ExecutableInfo, error) {
 			return update.ExecutableInfo{
 				ExecPath:     "/usr/local/bin/scafctl",
@@ -185,12 +284,20 @@ func TestRun_OfflineZeroNetworkRequests(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, int32(0), httpDoer.calls.Load(), "offline mode must make zero HTTP requests")
+	assert.Equal(t, int32(0), pluginFetcher.calls.Load(), "offline mode must make zero plugin catalog requests")
+	assert.Equal(t, int32(0), updateBackend.calls.Load(), "offline mode must make zero release backend requests")
 	assert.False(t, onlineCustomCalled, "OnlineOnly custom check must be skipped when Offline is true")
 
 	_, hasClockSkew := findCheck(results, CategoryAuth, "clock skew")
 	assert.False(t, hasClockSkew, "clock skew check must not run in offline mode")
 
-	catCheck, ok := findCheck(results, CategoryCatalog, "catalog: acme-oci")
+	_, hasCLIVersion := findCheck(results, CategoryCLI, "cli version")
+	assert.False(t, hasCLIVersion, "cli version check must not run in offline mode")
+
+	_, hasPluginUpdates := findCheck(results, CategoryPlugins, "plugin updates")
+	assert.False(t, hasPluginUpdates, "plugin updates check must not run in offline mode")
+
+	catCheck, ok := findCheck(results, CategoryCatalog, "acme-oci")
 	require.True(t, ok)
 	assert.Equal(t, StatusPass, catCheck.Status)
 	assert.Contains(t, catCheck.Message, "offline mode")
@@ -383,7 +490,7 @@ func TestRun_AuthAndOnlineCatalogChecks(t *testing.T) {
 	assert.Empty(t, notLoggedInCheck.Remediation)
 	assert.Equal(t, "github (run 'mycli auth login <handler>' when needed)", notLoggedInCheck.Message)
 
-	entraCheck, ok := findCheck(authResults, CategoryAuth, "auth: entra")
+	entraCheck, ok := findCheck(authResults, CategoryAuth, "entra")
 	require.True(t, ok)
 	assert.Equal(t, StatusWarn, entraCheck.Status)
 	assert.Equal(t, "mycli auth login entra", entraCheck.Remediation)
@@ -404,7 +511,7 @@ func TestRun_AuthAndOnlineCatalogChecks(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, StatusWarn, defCatCheck.Status)
 
-	ociCheck, ok := findCheck(catResults, CategoryCatalog, "catalog: acme-oci")
+	ociCheck, ok := findCheck(catResults, CategoryCatalog, "acme-oci")
 	require.True(t, ok)
 	assert.Equal(t, StatusPass, ociCheck.Status)
 	assert.Contains(t, ociCheck.Message, "HTTP 401")
@@ -505,12 +612,12 @@ spec:
 	})
 	require.NoError(t, err)
 
-	foreignCheck, ok := findCheck(results, CategoryPlugins, "plugin: aws-only-win")
+	foreignCheck, ok := findCheck(results, CategoryPlugins, "aws-only-win")
 	require.True(t, ok)
 	assert.Equal(t, StatusWarn, foreignCheck.Status)
 	assert.Equal(t, "mycli plugins install aws-only-win --kind provider", foreignCheck.Remediation)
 
-	mismatchCheck, ok := findCheck(results, CategoryPlugins, "plugin: arch-mismatch@1.2.0")
+	mismatchCheck, ok := findCheck(results, CategoryPlugins, "arch-mismatch@1.2.0")
 	require.True(t, ok)
 	assert.Equal(t, StatusWarn, mismatchCheck.Status)
 	assert.Contains(t, mismatchCheck.Message, "ELF architecture amd64 does not match host linux/arm64")
@@ -567,19 +674,19 @@ func TestRun_MCPChecks(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	vsCheck, ok := findCheck(results, CategoryMCP, "mcp: vscode (project)")
+	vsCheck, ok := findCheck(results, CategoryMCP, "vscode (project)")
 	require.True(t, ok)
 	assert.Equal(t, StatusWarn, vsCheck.Status)
 	assert.Contains(t, vsCheck.Message, "missing binary")
 	assert.Equal(t, "mycli mcp init --target vscode --scope project", vsCheck.Remediation)
 
-	curCheck, ok := findCheck(results, CategoryMCP, "mcp: cursor (project)")
+	curCheck, ok := findCheck(results, CategoryMCP, "cursor (project)")
 	require.True(t, ok)
 	assert.Equal(t, StatusWarn, curCheck.Status)
 	assert.Contains(t, curCheck.Message, "outdated binary")
 	assert.Equal(t, "mycli mcp init --target cursor --scope project", curCheck.Remediation)
 
-	ocCheck, ok := findCheck(results, CategoryMCP, "mcp: opencode (project)")
+	ocCheck, ok := findCheck(results, CategoryMCP, "opencode (project)")
 	require.True(t, ok)
 	assert.Equal(t, StatusPass, ocCheck.Status)
 	assert.Empty(t, ocCheck.Remediation)
@@ -666,7 +773,7 @@ func TestRun_AdditionalCoveragePaths(t *testing.T) {
 		assert.Equal(t, StatusPass, sigRes.Status)
 		assert.Contains(t, sigRes.Message, "warn")
 
-		fsRes, ok := findCheck(catRes, CategoryCatalog, "catalog: fs-cat")
+		fsRes, ok := findCheck(catRes, CategoryCatalog, "fs-cat")
 		require.True(t, ok)
 		assert.Equal(t, StatusPass, fsRes.Status)
 
@@ -761,17 +868,17 @@ spec:
 		})
 		require.NoError(t, err)
 
-		vsRes, ok := findCheck(res, CategoryMCP, "mcp: vscode (project)")
+		vsRes, ok := findCheck(res, CategoryMCP, "vscode (project)")
 		require.True(t, ok)
 		assert.Equal(t, StatusWarn, vsRes.Status)
 		assert.Contains(t, vsRes.Message, "resolves")
 
-		clRes, ok := findCheck(res, CategoryMCP, "mcp: claude (project)")
+		clRes, ok := findCheck(res, CategoryMCP, "claude (project)")
 		require.True(t, ok)
 		assert.Equal(t, StatusWarn, clRes.Status)
 		assert.Contains(t, clRes.Message, "not found on PATH")
 
-		curRes, ok := findCheck(res, CategoryMCP, "mcp: cursor (project)")
+		curRes, ok := findCheck(res, CategoryMCP, "cursor (project)")
 		require.True(t, ok)
 		assert.Equal(t, StatusWarn, curRes.Status)
 		assert.Contains(t, curRes.Message, "do not invoke 'mcp serve'")
@@ -843,12 +950,12 @@ spec:
 		})
 		require.NoError(t, err)
 
-		ssoCheck, ok := findCheck(authRes, CategoryAuth, "auth: corp-sso")
+		ssoCheck, ok := findCheck(authRes, CategoryAuth, "corp-sso")
 		require.True(t, ok)
 		assert.Equal(t, StatusWarn, ssoCheck.Status)
 		assert.Equal(t, "mycli auth token purge corp-sso", ssoCheck.Remediation)
 
-		brokenCheck, ok := findCheck(authRes, CategoryAuth, "auth: broken-sso")
+		brokenCheck, ok := findCheck(authRes, CategoryAuth, "broken-sso")
 		require.True(t, ok)
 		assert.Equal(t, StatusFail, brokenCheck.Status)
 		assert.Equal(t, "mycli auth diagnose broken-sso", brokenCheck.Remediation)
@@ -1005,7 +1112,7 @@ spec:
 		})
 		ssrfRes, err := Run(ssrfCfg, Options{BinaryName: "mycli", Category: CategoryCatalog, HTTPClient: ssrfDoer})
 		require.NoError(t, err)
-		ssrfCat, ok := findCheck(ssrfRes, CategoryCatalog, "catalog: internal")
+		ssrfCat, ok := findCheck(ssrfRes, CategoryCatalog, "internal")
 		require.True(t, ok)
 		assert.Contains(t, ssrfCat.Remediation, "allowedPrivateCIDRs")
 
@@ -1036,7 +1143,7 @@ func TestRun_EdgeCasesAndInvariants(t *testing.T) {
 			Offline:    true,
 		})
 		require.NoError(t, err)
-		chk, ok := findCheck(res, CategoryAuth, "auth: corp-oauth")
+		chk, ok := findCheck(res, CategoryAuth, "corp-oauth")
 		require.True(t, ok)
 		assert.Equal(t, StatusWarn, chk.Status)
 		assert.Contains(t, chk.Message, "1/1 readable cached token(s) expired")
@@ -1061,7 +1168,7 @@ func TestRun_EdgeCasesAndInvariants(t *testing.T) {
 			HTTPClient: srv.Client(),
 		})
 		require.NoError(t, err)
-		chk, ok := findCheck(res, CategoryCatalog, "catalog: notfound-reg")
+		chk, ok := findCheck(res, CategoryCatalog, "notfound-reg")
 		require.True(t, ok)
 		assert.Equal(t, StatusWarn, chk.Status)
 		assert.Contains(t, chk.Message, "HTTP 404")
@@ -1136,7 +1243,7 @@ func TestRun_EdgeCasesAndInvariants(t *testing.T) {
 			GOOS:       "linux",
 		})
 		require.NoError(t, err)
-		vsChk, ok := findCheck(mcpRes, CategoryMCP, "mcp: vscode (project)")
+		vsChk, ok := findCheck(mcpRes, CategoryMCP, "vscode (project)")
 		require.True(t, ok)
 		assert.Equal(t, StatusWarn, vsChk.Status)
 		assert.Contains(t, vsChk.Message, "not executable")
@@ -1247,7 +1354,7 @@ spec:
 		})
 		require.NoError(t, err)
 
-		oldPlugChk, ok := findCheck(res, CategoryPlugins, "plugin: multi-ver@1.0.0")
+		oldPlugChk, ok := findCheck(res, CategoryPlugins, "multi-ver@1.0.0")
 		require.True(t, ok, "older corrupted cached version must not be hidden by newer healthy version")
 		assert.Equal(t, StatusFail, oldPlugChk.Status)
 
@@ -1422,7 +1529,7 @@ spec:
 			},
 		})
 		require.NoError(t, err)
-		relMcpChk, ok := findCheck(mcpRelRes, CategoryMCP, "mcp: vscode (project)")
+		relMcpChk, ok := findCheck(mcpRelRes, CategoryMCP, "vscode (project)")
 		require.True(t, ok)
 		assert.Equal(t, StatusPass, relMcpChk.Status, "message: %s", relMcpChk.Message)
 
@@ -1464,7 +1571,7 @@ spec:
 			GOARCH:         "amd64",
 		})
 		require.NoError(t, err)
-		nonExecChk, ok := findCheck(nonExecRes, CategoryPlugins, "plugin: broken-exec@1.4.2")
+		nonExecChk, ok := findCheck(nonExecRes, CategoryPlugins, "broken-exec@1.4.2")
 		require.True(t, ok)
 		assert.Equal(t, StatusFail, nonExecChk.Status)
 		assert.Equal(t, "mycli plugins install broken-exec@1.4.2 --kind provider --no-cache", nonExecChk.Remediation)
@@ -1579,23 +1686,23 @@ func TestRun_MultiCategoryWorkspaceVarsShellMCPAndAuthInfo(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		gcpChk, ok := findCheck(res, CategoryAuth, "auth: gcp")
+		gcpChk, ok := findCheck(res, CategoryAuth, "gcp")
 		require.True(t, ok)
 		assert.Equal(t, StatusWarn, gcpChk.Status)
 		assert.Equal(t, "mycli auth token purge gcp", gcpChk.Remediation)
 
-		ocpChk, ok := findCheck(res, CategoryAuth, "auth: openshift")
+		ocpChk, ok := findCheck(res, CategoryAuth, "openshift")
 		require.True(t, ok)
 		assert.Equal(t, StatusWarn, ocpChk.Status)
 		assert.Equal(t, "mycli auth login openshift", ocpChk.Remediation)
 
-		expSessChk, ok := findCheck(res, CategoryAuth, "auth: oauth-expired")
+		expSessChk, ok := findCheck(res, CategoryAuth, "oauth-expired")
 		require.True(t, ok)
 		assert.Equal(t, StatusWarn, expSessChk.Status)
 		assert.Contains(t, expSessChk.Message, "session expired")
 		assert.Equal(t, "mycli auth login oauth-expired", expSessChk.Remediation)
 
-		corruptChk, ok := findCheck(res, CategoryAuth, "auth: oauth-corrupt")
+		corruptChk, ok := findCheck(res, CategoryAuth, "oauth-corrupt")
 		require.True(t, ok)
 		assert.Equal(t, StatusWarn, corruptChk.Status)
 		assert.Contains(t, corruptChk.Message, "metadata corrupt or unreadable")
@@ -1668,22 +1775,22 @@ func TestRun_MultiCategoryWorkspaceVarsShellMCPAndAuthInfo(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		vsChk, ok := findCheck(res, CategoryMCP, "mcp: vscode (project)")
+		vsChk, ok := findCheck(res, CategoryMCP, "vscode (project)")
 		require.True(t, ok)
 		assert.Equal(t, StatusPass, vsChk.Status, "message: %s", vsChk.Message)
 
-		curChk, ok := findCheck(res, CategoryMCP, "mcp: cursor (project)")
+		curChk, ok := findCheck(res, CategoryMCP, "cursor (project)")
 		require.True(t, ok)
 		assert.Equal(t, StatusInfo, curChk.Status, "message: %s", curChk.Message)
 		assert.Contains(t, curChk.Message, "custom shell wrapper")
 		assert.NotContains(t, curChk.Message, "topsecret-value", "inline shell env values must never leak in messages")
 
-		clChk, ok := findCheck(res, CategoryMCP, "mcp: claude (project)")
+		clChk, ok := findCheck(res, CategoryMCP, "claude (project)")
 		require.True(t, ok)
 		assert.Equal(t, StatusWarn, clChk.Status)
 		assert.Contains(t, clChk.Message, "outdated binary")
 
-		ocChk, ok := findCheck(res, CategoryMCP, "mcp: opencode (user)")
+		ocChk, ok := findCheck(res, CategoryMCP, "opencode (user)")
 		require.True(t, ok)
 		assert.Equal(t, StatusWarn, ocChk.Status)
 		assert.Contains(t, ocChk.Message, "points to missing shell")
@@ -1727,11 +1834,11 @@ func TestRun_MultiCategoryWorkspaceVarsShellMCPAndAuthInfo(t *testing.T) {
 			},
 		})
 		require.NoError(t, err)
-		winVS, ok := findCheck(winRes, CategoryMCP, "mcp: vscode (project)")
+		winVS, ok := findCheck(winRes, CategoryMCP, "vscode (project)")
 		require.True(t, ok)
 		assert.Equal(t, StatusPass, winVS.Status, "message: %s", winVS.Message)
 
-		winCur, ok := findCheck(winRes, CategoryMCP, "mcp: cursor (project)")
+		winCur, ok := findCheck(winRes, CategoryMCP, "cursor (project)")
 		require.True(t, ok)
 		assert.Equal(t, StatusInfo, winCur.Status, "message: %s", winCur.Message)
 
@@ -1768,11 +1875,11 @@ func TestRun_MultiCategoryWorkspaceVarsShellMCPAndAuthInfo(t *testing.T) {
 			},
 		})
 		require.NoError(t, err)
-		vsLit, found := findCheck(litRes, CategoryMCP, "mcp: vscode (project)")
+		vsLit, found := findCheck(litRes, CategoryMCP, "vscode (project)")
 		require.True(t, found)
 		assert.Equal(t, StatusWarn, vsLit.Status)
 		assert.Contains(t, vsLit.Message, "missing binary")
-		for _, badChkName := range []string{"mcp: cursor (project)", "mcp: claude (project)"} {
+		for _, badChkName := range []string{"cursor (project)", "claude (project)"} {
 			chk, ok := findCheck(litRes, CategoryMCP, badChkName)
 			require.True(t, ok)
 			assert.Equal(t, StatusWarn, chk.Status)
@@ -1811,7 +1918,7 @@ func TestRun_RelocatedXDGConfigHomeUserMCP(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	ocUserChk, ok := findCheck(res, CategoryMCP, "mcp: opencode (user)")
+	ocUserChk, ok := findCheck(res, CategoryMCP, "opencode (user)")
 	require.True(t, ok, "expected opencode user config from relocated XDG_CONFIG_HOME")
 	assert.Equal(t, StatusPass, ocUserChk.Status, "message: %s", ocUserChk.Message)
 
@@ -1851,4 +1958,879 @@ func TestRun_AuthHandler_ResolvesActiveProfileForTokenScan(t *testing.T) {
 	assert.Equal(t, "work", h.LastContextProfile)
 	require.NotEmpty(t, results)
 	assert.Equal(t, StatusPass, results[0].Status)
+}
+
+func TestRun_CLIPathShadowing(t *testing.T) {
+	t.Parallel()
+
+	t.Run("0 binaries on PATH emits StatusInfo", func(t *testing.T) {
+		t.Parallel()
+		emptyDir := t.TempDir()
+		results, err := Run(context.Background(), Options{
+			BinaryName: "mycli",
+			Category:   CategoryCLI,
+			HomeDir:    t.TempDir(),
+			GOOS:       "linux",
+			LookupEnv: func(k string) (string, bool) {
+				if k == "PATH" {
+					return emptyDir, true
+				}
+				return "", false
+			},
+			InspectExecutable: func(_ string) (update.ExecutableInfo, error) {
+				return update.ExecutableInfo{ExecPath: "/opt/mycli", ResolvedPath: "/opt/mycli"}, nil
+			},
+		})
+		require.NoError(t, err)
+		chk, ok := findCheck(results, CategoryCLI, "PATH")
+		require.True(t, ok)
+		assert.Equal(t, StatusInfo, chk.Status)
+		assert.Contains(t, chk.Message, "not found on PATH")
+	})
+
+	t.Run("1 binary matching current or symlinked across two PATH dirs deduplicates to StatusPass", func(t *testing.T) {
+		t.Parallel()
+		dir1 := t.TempDir()
+		dir2 := t.TempDir()
+		binPath := filepath.Join(dir1, "mycli")
+		writeExecutableFixture(t, binPath, []byte("#!/bin/sh\n"))
+		require.NoError(t, os.Symlink(binPath, filepath.Join(dir2, "mycli")))
+
+		results, err := Run(context.Background(), Options{
+			BinaryName: "mycli",
+			Category:   CategoryCLI,
+			HomeDir:    t.TempDir(),
+			GOOS:       "linux",
+			LookupEnv: func(k string) (string, bool) {
+				if k == "PATH" {
+					return dir1 + ":" + dir2, true
+				}
+				return "", false
+			},
+			InspectExecutable: func(_ string) (update.ExecutableInfo, error) {
+				return update.ExecutableInfo{ExecPath: binPath, ResolvedPath: binPath}, nil
+			},
+		})
+		require.NoError(t, err)
+		chk, ok := findCheck(results, CategoryCLI, "PATH")
+		require.True(t, ok)
+		assert.Equal(t, StatusPass, chk.Status)
+		assert.Contains(t, chk.Message, binPath)
+	})
+
+	t.Run("1 binary on PATH differing from explicit running binary emits StatusInfo not StatusWarn", func(t *testing.T) {
+		t.Parallel()
+		pathDir := t.TempDir()
+		otherDir := t.TempDir()
+		pathBin := filepath.Join(pathDir, "mycli")
+		runningBin := filepath.Join(otherDir, "mycli")
+		writeExecutableFixture(t, pathBin, []byte("#!/bin/sh\n# path"))
+		writeExecutableFixture(t, runningBin, []byte("#!/bin/sh\n# running"))
+
+		results, err := Run(context.Background(), Options{
+			BinaryName: "mycli",
+			Category:   CategoryCLI,
+			HomeDir:    t.TempDir(),
+			GOOS:       "linux",
+			LookupEnv: func(k string) (string, bool) {
+				if k == "PATH" {
+					return pathDir, true
+				}
+				return "", false
+			},
+			InspectExecutable: func(_ string) (update.ExecutableInfo, error) {
+				return update.ExecutableInfo{ExecPath: runningBin, ResolvedPath: runningBin}, nil
+			},
+		})
+		require.NoError(t, err)
+		chk, ok := findCheck(results, CategoryCLI, "PATH")
+		require.True(t, ok)
+		assert.Equal(t, StatusInfo, chk.Status)
+		assert.Contains(t, chk.Message, pathBin)
+		assert.Contains(t, chk.Message, runningBin)
+	})
+
+	t.Run("2 distinct binaries on PATH emits StatusWarn with remediation", func(t *testing.T) {
+		t.Parallel()
+		dir1 := t.TempDir()
+		dir2 := t.TempDir()
+		bin1 := filepath.Join(dir1, "mycli")
+		bin2 := filepath.Join(dir2, "mycli")
+		writeExecutableFixture(t, bin1, []byte("#!/bin/sh\n# v1"))
+		writeExecutableFixture(t, bin2, []byte("#!/bin/sh\n# v2"))
+
+		results, err := Run(context.Background(), Options{
+			BinaryName: "mycli",
+			Category:   CategoryCLI,
+			HomeDir:    t.TempDir(),
+			GOOS:       "linux",
+			LookupEnv: func(k string) (string, bool) {
+				if k == "PATH" {
+					return dir1 + ":" + dir2, true
+				}
+				return "", false
+			},
+			InspectExecutable: func(_ string) (update.ExecutableInfo, error) {
+				return update.ExecutableInfo{ExecPath: bin1, ResolvedPath: bin1}, nil
+			},
+		})
+		require.NoError(t, err)
+		chk, ok := findCheck(results, CategoryCLI, "PATH")
+		require.True(t, ok)
+		assert.Equal(t, StatusWarn, chk.Status)
+		assert.Contains(t, chk.Message, bin1)
+		assert.Contains(t, chk.Message, bin2)
+		assert.NotEmpty(t, chk.Remediation)
+	})
+
+	t.Run("unix empty PATH entry denotes current working directory and detects shadowing", func(t *testing.T) {
+		t.Parallel()
+		workDir := t.TempDir()
+		optDir := t.TempDir()
+		cwdBin := filepath.Join(workDir, "mycli")
+		optBin := filepath.Join(optDir, "mycli")
+		writeExecutableFixture(t, cwdBin, []byte("#!/bin/sh\n# cwd"))
+		writeExecutableFixture(t, optBin, []byte("#!/bin/sh\n# opt"))
+
+		results, err := Run(context.Background(), Options{
+			BinaryName: "mycli",
+			Category:   CategoryCLI,
+			WorkDir:    workDir,
+			HomeDir:    t.TempDir(),
+			GOOS:       "linux",
+			LookupEnv: func(k string) (string, bool) {
+				if k == "PATH" {
+					return ":" + optDir, true
+				}
+				return "", false
+			},
+			InspectExecutable: func(_ string) (update.ExecutableInfo, error) {
+				return update.ExecutableInfo{ExecPath: optBin, ResolvedPath: optBin}, nil
+			},
+		})
+		require.NoError(t, err)
+		chk, ok := findCheck(results, CategoryCLI, "PATH")
+		require.True(t, ok)
+		assert.Equal(t, StatusWarn, chk.Status)
+		assert.Contains(t, chk.Message, cwdBin)
+		assert.Contains(t, chk.Message, optBin)
+	})
+
+	t.Run("non-empty relative PATH entry resolves against configured WorkDir", func(t *testing.T) {
+		t.Parallel()
+		workDir := t.TempDir()
+		relBinDir := filepath.Join(workDir, "bin")
+		require.NoError(t, os.MkdirAll(relBinDir, 0o700))
+		optDir := t.TempDir()
+		relBin := filepath.Join(relBinDir, "mycli")
+		optBin := filepath.Join(optDir, "mycli")
+		writeExecutableFixture(t, relBin, []byte("#!/bin/sh\n# rel"))
+		writeExecutableFixture(t, optBin, []byte("#!/bin/sh\n# opt"))
+
+		results, err := Run(context.Background(), Options{
+			BinaryName: "mycli",
+			Category:   CategoryCLI,
+			WorkDir:    workDir,
+			HomeDir:    t.TempDir(),
+			GOOS:       "linux",
+			LookupEnv: func(k string) (string, bool) {
+				if k == "PATH" {
+					return "bin:" + optDir, true
+				}
+				return "", false
+			},
+			InspectExecutable: func(_ string) (update.ExecutableInfo, error) {
+				return update.ExecutableInfo{ExecPath: optBin, ResolvedPath: optBin}, nil
+			},
+		})
+		require.NoError(t, err)
+		chk, ok := findCheck(results, CategoryCLI, "PATH")
+		require.True(t, ok)
+		assert.Equal(t, StatusWarn, chk.Status)
+		assert.Contains(t, chk.Message, relBin)
+		assert.Contains(t, chk.Message, optBin)
+	})
+
+	t.Run("windows PATH uses semicolon separator and PATHEXT extensions", func(t *testing.T) {
+		t.Parallel()
+		dir1 := t.TempDir()
+		dir2 := t.TempDir()
+		bin1 := filepath.Join(dir1, "mycli.exe")
+		bin2 := filepath.Join(dir2, "mycli.cmd")
+		require.NoError(t, os.WriteFile(bin1, []byte("MZ"), 0o600))
+		require.NoError(t, os.WriteFile(bin2, []byte("@echo off\r\n"), 0o600))
+
+		results, err := Run(context.Background(), Options{
+			BinaryName: "mycli",
+			Category:   CategoryCLI,
+			HomeDir:    t.TempDir(),
+			GOOS:       "windows",
+			LookupEnv: func(k string) (string, bool) {
+				switch k {
+				case "PATH":
+					return dir1 + ";" + dir2, true
+				case "PATHEXT":
+					return ".EXE;.CMD", true
+				default:
+					return "", false
+				}
+			},
+			InspectExecutable: func(_ string) (update.ExecutableInfo, error) {
+				return update.ExecutableInfo{ExecPath: bin1, ResolvedPath: bin1}, nil
+			},
+		})
+		require.NoError(t, err)
+		chk, ok := findCheck(results, CategoryCLI, "PATH")
+		require.True(t, ok)
+		assert.Equal(t, StatusWarn, chk.Status)
+		assert.Contains(t, chk.Message, "mycli.exe")
+		assert.Contains(t, chk.Message, "mycli.cmd")
+	})
+}
+
+func TestRun_CLIVersionFreshnessAndEmptyBuildVersion(t *testing.T) {
+	origBuildVer := settings.VersionInformation.BuildVersion
+	t.Cleanup(func() {
+		settings.VersionInformation.BuildVersion = origBuildVer
+	})
+
+	t.Run("empty BuildVersion avoids double space in cli binary message", func(t *testing.T) {
+		settings.VersionInformation.BuildVersion = ""
+		results, err := Run(context.Background(), Options{
+			BinaryName: "scafctl",
+			Category:   CategoryCLI,
+			HomeDir:    t.TempDir(),
+			Offline:    true,
+			LookupEnv:  func(string) (string, bool) { return "", false },
+			InspectExecutable: func(_ string) (update.ExecutableInfo, error) {
+				return update.ExecutableInfo{ExecPath: "/usr/local/bin/scafctl", ResolvedPath: "/usr/local/bin/scafctl"}, nil
+			},
+		})
+		require.NoError(t, err)
+		chk, ok := findCheck(results, CategoryCLI, "cli binary")
+		require.True(t, ok)
+		assert.NotContains(t, chk.Message, "scafctl  at")
+	})
+
+	t.Run("outdated standalone binary warns with binary update remediation", func(t *testing.T) {
+		backend := &countingUpdateBackend{
+			latestFn: func(_ context.Context, _ update.ResolveOptions) (*update.Release, error) {
+				return &update.Release{Version: "v2.0.0"}, nil
+			},
+		}
+		results, err := Run(context.Background(), Options{
+			BinaryName: "mycli",
+			Category:   CategoryCLI,
+			HomeDir:    t.TempDir(),
+			LookupEnv:  func(string) (string, bool) { return "", false },
+			UpdateConfig: &update.Config{
+				BinaryName:     "mycli",
+				CurrentVersion: "v1.2.0",
+				Backend:        backend,
+			},
+			InspectExecutable: func(_ string) (update.ExecutableInfo, error) {
+				return update.ExecutableInfo{
+					ExecPath:       "/usr/local/bin/mycli",
+					ResolvedPath:   "/usr/local/bin/mycli",
+					PackageManager: update.PackageManagerNone,
+				}, nil
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, int32(1), backend.calls.Load())
+		chk, ok := findCheck(results, CategoryCLI, "cli version")
+		require.True(t, ok)
+		assert.Equal(t, StatusWarn, chk.Status)
+		assert.Contains(t, chk.Message, "1.2.0")
+		assert.Contains(t, chk.Message, "2.0.0")
+		assert.Equal(t, "mycli update", chk.Remediation)
+	})
+
+	t.Run("outdated homebrew binary uses clean package manager upgrade command", func(t *testing.T) {
+		backend := &countingUpdateBackend{
+			latestFn: func(_ context.Context, _ update.ResolveOptions) (*update.Release, error) {
+				return &update.Release{Version: "2.1.0"}, nil
+			},
+		}
+		results, err := Run(context.Background(), Options{
+			BinaryName: "mycli",
+			Category:   CategoryCLI,
+			HomeDir:    t.TempDir(),
+			LookupEnv:  func(string) (string, bool) { return "", false },
+			UpdateConfig: &update.Config{
+				BinaryName:     "mycli",
+				CurrentVersion: "2.0.0",
+				Backend:        backend,
+			},
+			InspectExecutable: func(bin string) (update.ExecutableInfo, error) {
+				return update.InspectExecutablePath("/opt/homebrew/bin/mycli", "/opt/homebrew/Cellar/mycli/2.0.0/bin/mycli", bin), nil
+			},
+		})
+		require.NoError(t, err)
+		chk, ok := findCheck(results, CategoryCLI, "cli version")
+		require.True(t, ok)
+		assert.Equal(t, StatusWarn, chk.Status)
+		assert.Equal(t, "brew upgrade mycli", chk.Remediation)
+	})
+
+	t.Run("fallback EmbedderVersion preserves prerelease detection and non-semver latest emits StatusInfo", func(t *testing.T) {
+		var sawPreRelease bool
+		backend := &countingUpdateBackend{
+			latestFn: func(_ context.Context, opts update.ResolveOptions) (*update.Release, error) {
+				sawPreRelease = opts.IncludePreReleases
+				return &update.Release{Version: "not-a-semver"}, nil
+			},
+		}
+		results, err := Run(context.Background(), Options{
+			BinaryName:      "mycli",
+			EmbedderVersion: "1.0.0-alpha.2",
+			Category:        CategoryCLI,
+			HomeDir:         t.TempDir(),
+			LookupEnv:       func(string) (string, bool) { return "", false },
+			UpdateConfig: &update.Config{
+				BinaryName: "mycli",
+				Backend:    backend,
+			},
+			InspectExecutable: func(_ string) (update.ExecutableInfo, error) {
+				return update.ExecutableInfo{ExecPath: "/usr/local/bin/mycli", ResolvedPath: "/usr/local/bin/mycli"}, nil
+			},
+		})
+		require.NoError(t, err)
+		assert.True(t, sawPreRelease, "prerelease EmbedderVersion must propagate CurrentVersion to LatestVersionNonInteractive")
+		chk, ok := findCheck(results, CategoryCLI, "cli version")
+		require.True(t, ok)
+		assert.Equal(t, StatusInfo, chk.Status)
+		assert.Contains(t, chk.Message, "could not parse latest release version")
+	})
+
+	t.Run("up to date version passes and backend error emits StatusInfo", func(t *testing.T) {
+		upToDateBackend := &countingUpdateBackend{
+			latestFn: func(_ context.Context, _ update.ResolveOptions) (*update.Release, error) {
+				return &update.Release{Version: "v1.5.0"}, nil
+			},
+		}
+		results, err := Run(context.Background(), Options{
+			BinaryName: "mycli",
+			Category:   CategoryCLI,
+			HomeDir:    t.TempDir(),
+			LookupEnv:  func(string) (string, bool) { return "", false },
+			UpdateConfig: &update.Config{
+				BinaryName:     "mycli",
+				CurrentVersion: "1.5.0",
+				Backend:        upToDateBackend,
+			},
+			InspectExecutable: func(_ string) (update.ExecutableInfo, error) {
+				return update.ExecutableInfo{ExecPath: "/usr/local/bin/mycli", ResolvedPath: "/usr/local/bin/mycli"}, nil
+			},
+		})
+		require.NoError(t, err)
+		chk, ok := findCheck(results, CategoryCLI, "cli version")
+		require.True(t, ok)
+		assert.Equal(t, StatusPass, chk.Status)
+
+		errBackend := &countingUpdateBackend{
+			latestFn: func(_ context.Context, _ update.ResolveOptions) (*update.Release, error) {
+				return nil, errors.New("network timeout")
+			},
+		}
+		errResults, err := Run(context.Background(), Options{
+			BinaryName: "mycli",
+			Category:   CategoryCLI,
+			HomeDir:    t.TempDir(),
+			LookupEnv:  func(string) (string, bool) { return "", false },
+			UpdateConfig: &update.Config{
+				BinaryName:     "mycli",
+				CurrentVersion: "1.5.0",
+				Backend:        errBackend,
+			},
+			InspectExecutable: func(_ string) (update.ExecutableInfo, error) {
+				return update.ExecutableInfo{ExecPath: "/usr/local/bin/mycli", ResolvedPath: "/usr/local/bin/mycli"}, nil
+			},
+		})
+		require.NoError(t, err)
+		errChk, ok := findCheck(errResults, CategoryCLI, "cli version")
+		require.True(t, ok)
+		assert.Equal(t, StatusInfo, errChk.Status)
+		assert.Contains(t, errChk.Message, "network timeout")
+	})
+
+	t.Run("skipped for dev, unknown, nightly, non-semver, or disabled update config", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			ver      string
+			disabled bool
+		}{
+			{name: "dev", ver: "dev"},
+			{name: "unknown", ver: "unknown"},
+			{name: "nightly", ver: "v0.0.0-nightly"},
+			{name: "non-semver", ver: "snapshot-abc"},
+			{name: "disabled", ver: "1.0.0", disabled: true},
+		} {
+			backend := &countingUpdateBackend{}
+			results, err := Run(context.Background(), Options{
+				BinaryName: "mycli",
+				Category:   CategoryCLI,
+				HomeDir:    t.TempDir(),
+				LookupEnv:  func(string) (string, bool) { return "", false },
+				UpdateConfig: &update.Config{
+					BinaryName:     "mycli",
+					CurrentVersion: tc.ver,
+					Disabled:       tc.disabled,
+					Backend:        backend,
+				},
+				InspectExecutable: func(_ string) (update.ExecutableInfo, error) {
+					return update.ExecutableInfo{ExecPath: "/usr/local/bin/mycli", ResolvedPath: "/usr/local/bin/mycli"}, nil
+				},
+			})
+			require.NoError(t, err, tc.name)
+			assert.Equal(t, int32(0), backend.calls.Load(), tc.name)
+			_, found := findCheck(results, CategoryCLI, "cli version")
+			assert.False(t, found, tc.name)
+		}
+	})
+}
+
+func TestRun_ProxyAndCAEnv(t *testing.T) {
+	isolatedXDG(t)
+
+	t.Run("emits zero proxy or CA rows when unset", func(t *testing.T) {
+		results, err := Run(config.WithConfig(context.Background(), &config.Config{Version: 1}), Options{
+			BinaryName: "scafctl",
+			Category:   CategoryConfig,
+			LookupEnv:  func(string) (string, bool) { return "", false },
+		})
+		require.NoError(t, err)
+		for _, name := range []string{"proxy environment", "SSL_CERT_FILE", "SSL_CERT_DIR", "telemetry.caFile"} {
+			_, found := findCheck(results, CategoryConfig, name)
+			assert.False(t, found, "unexpected %q check when unset", name)
+		}
+	})
+
+	t.Run("valid proxy redacts credentials and reports trustedProxy=false as Info and true as Pass", func(t *testing.T) {
+		testUser := "testuser"
+		testCred := "redacted-placeholder-val"
+		proxyWithAuth := (&url.URL{
+			Scheme:   "http",
+			User:     url.UserPassword(testUser, testCred),
+			Host:     "proxy.example.com:8080",
+			RawQuery: "q=redacted-query",
+			Fragment: "frag",
+		}).String()
+
+		envLookup := func(k string) (string, bool) {
+			switch k {
+			case "HTTPS_PROXY":
+				return proxyWithAuth, true
+			case "HTTP_PROXY":
+				return "proxy.internal.local:3128", true
+			case "NO_PROXY":
+				return "localhost,127.0.0.1", true
+			default:
+				return "", false
+			}
+		}
+
+		untrustedRes, err := Run(config.WithConfig(context.Background(), &config.Config{Version: 1}), Options{
+			BinaryName: "mycli",
+			Category:   CategoryConfig,
+			LookupEnv:  envLookup,
+		})
+		require.NoError(t, err)
+		chk, ok := findCheck(untrustedRes, CategoryConfig, "proxy environment")
+		require.True(t, ok)
+		assert.Equal(t, StatusInfo, chk.Status)
+		assert.Contains(t, chk.Message, "http://proxy.example.com:8080")
+		assert.Contains(t, chk.Message, "http://proxy.internal.local:3128")
+		assert.NotContains(t, chk.Message, testCred)
+		assert.NotContains(t, chk.Message, testUser)
+		assert.NotContains(t, chk.Message, "redacted-query")
+		assert.Equal(t, "mycli config set httpClient.trustedProxy true", chk.Remediation)
+
+		trustedVal := true
+		trustedCfg := &config.Config{
+			Version:    1,
+			HTTPClient: config.HTTPClientConfig{TrustedProxy: &trustedVal},
+		}
+		trustedRes, err := Run(config.WithConfig(context.Background(), trustedCfg), Options{
+			BinaryName: "mycli",
+			Category:   CategoryConfig,
+			LookupEnv:  envLookup,
+		})
+		require.NoError(t, err)
+		tChk, ok := findCheck(trustedRes, CategoryConfig, "proxy environment")
+		require.True(t, ok)
+		assert.Equal(t, StatusPass, tChk.Status)
+		assert.NotContains(t, tChk.Message, testCred)
+		assert.Empty(t, tChk.Remediation)
+	})
+
+	t.Run("malformed proxy URL warns without echoing credentials", func(t *testing.T) {
+		testUser := "testuser"
+		testCred := "redacted-placeholder-val"
+		for _, tc := range []struct {
+			name     string
+			rawURL   string
+			redacted string
+		}{
+			{
+				name:     "invalid port",
+				rawURL:   fmt.Sprintf("http://%s:%s@proxy.local:notaport", testUser, testCred),
+				redacted: testCred,
+			},
+			{
+				name:     "unescaped slash in userinfo",
+				rawURL:   fmt.Sprintf("http://%s:1234/%s@proxy.example.com:8080", testUser, testCred),
+				redacted: testCred,
+			},
+			{
+				name:     "unescaped query delimiter in userinfo",
+				rawURL:   fmt.Sprintf("http://%s:1234?%s@proxy.example.com:8080", testUser, testCred),
+				redacted: testCred,
+			},
+			{
+				name:     "unescaped fragment delimiter in userinfo",
+				rawURL:   fmt.Sprintf("http://%s:1234#%s@proxy.example.com:8080", testUser, testCred),
+				redacted: testCred,
+			},
+			{
+				name:     "unexpected path segment",
+				rawURL:   "http://proxy.example.com:8080/internal-path",
+				redacted: "internal-path",
+			},
+		} {
+			results, err := Run(config.WithConfig(context.Background(), &config.Config{Version: 1}), Options{
+				BinaryName: "scafctl",
+				Category:   CategoryConfig,
+				LookupEnv: func(k string) (string, bool) {
+					if k == "HTTPS_PROXY" {
+						return tc.rawURL, true
+					}
+					return "", false
+				},
+			})
+			require.NoError(t, err, tc.name)
+			chk, ok := findCheck(results, CategoryConfig, "proxy environment")
+			require.True(t, ok, tc.name)
+			assert.Equal(t, StatusWarn, chk.Status, tc.name)
+			assert.Contains(t, chk.Message, "HTTPS_PROXY", tc.name)
+			assert.NotContains(t, chk.Message, tc.redacted, tc.name)
+			assert.NotContains(t, chk.Message, testUser, tc.name)
+			assert.NotContains(t, chk.Message, "1234", tc.name)
+		}
+
+		// Catalog display URL sanitization must also reject unescaped /, ?, and # in userinfo.
+		for _, delim := range []string{"/", "?", "#"} {
+			malformedCatalogURL := fmt.Sprintf("oci://%s:1234%s%s@registry.example.com/org", testUser, delim, testCred)
+			assert.Equal(t, "<malformed-catalog-url>", sanitizeCatalogURLForDisplay(malformedCatalogURL), "delimiter %q", delim)
+		}
+	})
+
+	t.Run("windows case-insensitive LookupEnv deduplicates proxy and NO_PROXY entries", func(t *testing.T) {
+		trustedVal := true
+		trustedCfg := &config.Config{
+			Version:    1,
+			HTTPClient: config.HTTPClientConfig{TrustedProxy: &trustedVal},
+		}
+		results, err := Run(config.WithConfig(context.Background(), trustedCfg), Options{
+			BinaryName: "scafctl",
+			Category:   CategoryConfig,
+			GOOS:       "windows",
+			LookupEnv: func(k string) (string, bool) {
+				switch strings.ToUpper(k) {
+				case "HTTPS_PROXY":
+					return "http://proxy.example.com:8080", true
+				case "NO_PROXY":
+					return "localhost", true
+				default:
+					return "", false
+				}
+			},
+		})
+		require.NoError(t, err)
+		chk, ok := findCheck(results, CategoryConfig, "proxy environment")
+		require.True(t, ok)
+		assert.Equal(t, StatusPass, chk.Status)
+		assert.Equal(t, 1, strings.Count(chk.Message, "proxy.example.com:8080"))
+		assert.Equal(t, 1, strings.Count(chk.Message, "NO_PROXY"))
+		assert.NotContains(t, chk.Message, "localhost", "NO_PROXY value must not be printed verbatim")
+	})
+
+	t.Run("NO_PROXY alone never echoes verbatim values containing credentials", func(t *testing.T) {
+		misconfiguredNoProxy := fmt.Sprintf("http://%s:%s@proxy.example.com", "testuser", "redacted-noproxy-val")
+		results, err := Run(config.WithConfig(context.Background(), &config.Config{Version: 1}), Options{
+			BinaryName: "scafctl",
+			Category:   CategoryConfig,
+			LookupEnv: func(k string) (string, bool) {
+				if k == "NO_PROXY" {
+					return misconfiguredNoProxy, true
+				}
+				return "", false
+			},
+		})
+		require.NoError(t, err)
+		chk, ok := findCheck(results, CategoryConfig, "proxy environment")
+		require.True(t, ok)
+		assert.Equal(t, StatusPass, chk.Status)
+		assert.Contains(t, chk.Message, "NO_PROXY")
+		assert.NotContains(t, chk.Message, "redacted-noproxy-val")
+		assert.NotContains(t, chk.Message, "testuser")
+	})
+
+	t.Run("tilde expansion applies to telemetry.caFile but not SSL_CERT_FILE", func(t *testing.T) {
+		fakeHome := t.TempDir()
+		homeCert := filepath.Join(fakeHome, "ca.pem")
+		writeTestSelfSignedCertPEM(t, homeCert)
+
+		cfg := &config.Config{
+			Version:   1,
+			Telemetry: config.TelemetryConfig{CAFile: "~/ca.pem"},
+		}
+		results, err := Run(config.WithConfig(context.Background(), cfg), Options{
+			BinaryName: "scafctl",
+			Category:   CategoryConfig,
+			HomeDir:    fakeHome,
+			LookupEnv: func(k string) (string, bool) {
+				if k == "SSL_CERT_FILE" {
+					return "~/ca.pem", true
+				}
+				return "", false
+			},
+		})
+		require.NoError(t, err)
+
+		telChk, ok := findCheck(results, CategoryConfig, "telemetry.caFile")
+		require.True(t, ok)
+		assert.Equal(t, StatusPass, telChk.Status)
+
+		sslChk, ok := findCheck(results, CategoryConfig, "SSL_CERT_FILE")
+		require.True(t, ok)
+		assert.Equal(t, StatusWarn, sslChk.Status)
+	})
+
+	t.Run("validates SSL_CERT_FILE, telemetry.caFile, and SSL_CERT_DIR", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		validPEM := filepath.Join(tmpDir, "ca.pem")
+		writeTestSelfSignedCertPEM(t, validPEM)
+
+		badPEM := filepath.Join(tmpDir, "bad.pem")
+		require.NoError(t, os.WriteFile(badPEM, []byte("not a certificate"), 0o600))
+
+		oversizedPEM := filepath.Join(tmpDir, "oversized.pem")
+		require.NoError(t, os.WriteFile(oversizedPEM, bytes.Repeat([]byte("A"), int(MaxCAFileBytes)+16), 0o600))
+
+		certDir := filepath.Join(tmpDir, "certs")
+		require.NoError(t, os.MkdirAll(certDir, 0o700))
+
+		validCfg := &config.Config{
+			Version:   1,
+			Telemetry: config.TelemetryConfig{CAFile: validPEM},
+		}
+		passRes, err := Run(config.WithConfig(context.Background(), validCfg), Options{
+			BinaryName: "scafctl",
+			Category:   CategoryConfig,
+			GOOS:       "linux",
+			LookupEnv: func(k string) (string, bool) {
+				switch k {
+				case "SSL_CERT_FILE":
+					return validPEM, true
+				case "SSL_CERT_DIR":
+					return certDir, true
+				default:
+					return "", false
+				}
+			},
+		})
+		require.NoError(t, err)
+		sslFileChk, ok := findCheck(passRes, CategoryConfig, "SSL_CERT_FILE")
+		require.True(t, ok)
+		assert.Equal(t, StatusPass, sslFileChk.Status)
+		telCAChk, ok := findCheck(passRes, CategoryConfig, "telemetry.caFile")
+		require.True(t, ok)
+		assert.Equal(t, StatusPass, telCAChk.Status)
+		sslDirChk, ok := findCheck(passRes, CategoryConfig, "SSL_CERT_DIR")
+		require.True(t, ok)
+		assert.Equal(t, StatusPass, sslDirChk.Status)
+
+		badCfg := &config.Config{
+			Version:   1,
+			Telemetry: config.TelemetryConfig{CAFile: oversizedPEM},
+		}
+		warnRes, err := Run(config.WithConfig(context.Background(), badCfg), Options{
+			BinaryName: "scafctl",
+			Category:   CategoryConfig,
+			GOOS:       "linux",
+			LookupEnv: func(k string) (string, bool) {
+				switch k {
+				case "SSL_CERT_FILE":
+					return certDir, true
+				case "SSL_CERT_DIR":
+					return certDir + ":" + filepath.Join(tmpDir, "no-such-dir"), true
+				default:
+					return "", false
+				}
+			},
+		})
+		require.NoError(t, err)
+		badSSLFile, ok := findCheck(warnRes, CategoryConfig, "SSL_CERT_FILE")
+		require.True(t, ok)
+		assert.Equal(t, StatusWarn, badSSLFile.Status)
+		assert.Contains(t, badSSLFile.Message, "not a regular file")
+
+		badTelCA, ok := findCheck(warnRes, CategoryConfig, "telemetry.caFile")
+		require.True(t, ok)
+		assert.Equal(t, StatusWarn, badTelCA.Status)
+		assert.Contains(t, badTelCA.Message, "exceeds maximum")
+
+		badSSLDir, ok := findCheck(warnRes, CategoryConfig, "SSL_CERT_DIR")
+		require.True(t, ok)
+		assert.Equal(t, StatusWarn, badSSLDir.Status)
+		assert.Contains(t, badSSLDir.Message, "no-such-dir")
+
+		invalidPEMRes, err := Run(config.WithConfig(context.Background(), &config.Config{Version: 1}), Options{
+			BinaryName: "scafctl",
+			Category:   CategoryConfig,
+			LookupEnv: func(k string) (string, bool) {
+				if k == "SSL_CERT_FILE" {
+					return badPEM, true
+				}
+				return "", false
+			},
+		})
+		require.NoError(t, err)
+		invalidPEMChk, ok := findCheck(invalidPEMRes, CategoryConfig, "SSL_CERT_FILE")
+		require.True(t, ok)
+		assert.Equal(t, StatusWarn, invalidPEMChk.Status)
+		assert.Contains(t, invalidPEMChk.Message, "no valid PEM")
+	})
+}
+
+func TestRun_PluginCacheHygieneAndOutdatedUpdates(t *testing.T) {
+	isolatedXDG(t)
+
+	t.Run("offline cache hygiene reports reclaimable versions and legacy flat layout as StatusInfo", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		cache := plugin.NewCache(cacheDir)
+		const plat = "linux/amd64"
+		const regHash = "0123456789abcdef"
+
+		_, err := cache.Put("exec", "1.0.0", plat, []byte("#!/bin/sh\necho old\n"), plugin.WithRegistryHash(regHash))
+		require.NoError(t, err)
+		_, err = cache.Put("exec", "1.1.0", plat, []byte("#!/bin/sh\necho new\n"), plugin.WithRegistryHash(regHash))
+		require.NoError(t, err)
+		// Legacy flat entry without registry hash.
+		_, err = cache.Put("auth-handler-entra", "0.5.0", plat, []byte("#!/bin/sh\necho legacy\n"))
+		require.NoError(t, err)
+
+		results, err := Run(context.Background(), Options{
+			BinaryName:     "mycli",
+			Category:       CategoryPlugins,
+			PluginCacheDir: cacheDir,
+			GOOS:           "linux",
+			GOARCH:         "amd64",
+			Offline:        true,
+		})
+		require.NoError(t, err)
+
+		verChk, ok := findCheck(results, CategoryPlugins, "plugin cache versions")
+		require.True(t, ok)
+		assert.Equal(t, StatusInfo, verChk.Status)
+		assert.Contains(t, verChk.Message, "1 older cached version(s)")
+		assert.Contains(t, verChk.Message, "1 plugin(s)")
+		assert.Equal(t, "mycli plugins prune", verChk.Remediation)
+
+		layoutChk, ok := findCheck(results, CategoryPlugins, "plugin cache layout")
+		require.True(t, ok)
+		assert.Equal(t, StatusInfo, layoutChk.Status)
+		assert.Contains(t, layoutChk.Message, "entra (auth-handler)")
+		assert.Equal(t, "mycli plugins prune", layoutChk.Remediation)
+	})
+
+	t.Run("online outdated plugins emit StatusWarn with update remediation and StatusInfo on failure", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		cache := plugin.NewCache(cacheDir)
+		const plat = "linux/amd64"
+		const regHash = "0123456789abcdef"
+
+		_, err := cache.Put("exec", "1.0.0", plat, []byte("#!/bin/sh\n"), plugin.WithRegistryHash(regHash))
+		require.NoError(t, err)
+		_, err = cache.Put("auth-handler-entra", "0.5.0", plat, []byte("#!/bin/sh\n"), plugin.WithRegistryHash(regHash))
+		require.NoError(t, err)
+
+		fetcher := &countingPluginCatalogFetcher{
+			resolveFn: func(_ context.Context, name string, kind catalog.ArtifactKind, _ string) (catalog.ArtifactInfo, error) {
+				if kind == catalog.ArtifactKindProvider && name == "exec" {
+					return catalog.ArtifactInfo{
+						Reference: catalog.Reference{Kind: kind, Name: name, Version: semver.MustParse("1.2.0")},
+					}, nil
+				}
+				return catalog.ArtifactInfo{}, errors.New("registry unavailable")
+			},
+		}
+
+		results, err := Run(context.Background(), Options{
+			BinaryName:           "mycli",
+			Category:             CategoryPlugins,
+			PluginCacheDir:       cacheDir,
+			GOOS:                 "linux",
+			GOARCH:               "amd64",
+			PluginCatalogFetcher: fetcher,
+		})
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, fetcher.calls.Load(), int32(2))
+
+		execChk, ok := findCheck(results, CategoryPlugins, "exec (provider)")
+		require.True(t, ok)
+		assert.Equal(t, StatusWarn, execChk.Status)
+		assert.Equal(t, "cached 1.0.0; 1.2.0 available", execChk.Message)
+		assert.Equal(t, "mycli plugins update exec --kind provider", execChk.Remediation)
+
+		failChk, ok := findCheck(results, CategoryPlugins, "plugin updates")
+		require.True(t, ok)
+		assert.Equal(t, StatusInfo, failChk.Status)
+		assert.Contains(t, failChk.Message, "entra")
+	})
+
+	t.Run("online up to date plugins emit single StatusPass and nil context config skips network", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		cache := plugin.NewCache(cacheDir)
+		const plat = "linux/amd64"
+		const regHash = "0123456789abcdef"
+
+		_, err := cache.Put("exec", "1.2.0", plat, []byte("#!/bin/sh\n"), plugin.WithRegistryHash(regHash))
+		require.NoError(t, err)
+
+		upToDateFetcher := &countingPluginCatalogFetcher{
+			resolveFn: func(_ context.Context, name string, kind catalog.ArtifactKind, _ string) (catalog.ArtifactInfo, error) {
+				return catalog.ArtifactInfo{
+					Reference: catalog.Reference{Kind: kind, Name: name, Version: semver.MustParse("1.2.0")},
+				}, nil
+			},
+		}
+
+		results, err := Run(context.Background(), Options{
+			BinaryName:           "mycli",
+			Category:             CategoryPlugins,
+			PluginCacheDir:       cacheDir,
+			GOOS:                 "linux",
+			GOARCH:               "amd64",
+			PluginCatalogFetcher: upToDateFetcher,
+		})
+		require.NoError(t, err)
+		updChk, ok := findCheck(results, CategoryPlugins, "plugin updates")
+		require.True(t, ok)
+		assert.Equal(t, StatusPass, updChk.Status)
+		assert.Contains(t, updChk.Message, "up to date")
+
+		// Without config in context and without PluginCatalogFetcher, no update check runs.
+		noCfgResults, err := Run(context.Background(), Options{
+			BinaryName:     "mycli",
+			Category:       CategoryPlugins,
+			PluginCacheDir: cacheDir,
+			GOOS:           "linux",
+			GOARCH:         "amd64",
+		})
+		require.NoError(t, err)
+		_, hasUpd := findCheck(noCfgResults, CategoryPlugins, "plugin updates")
+		assert.False(t, hasUpd)
+	})
 }

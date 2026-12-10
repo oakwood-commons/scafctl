@@ -208,10 +208,15 @@ func newReadOnlyCatalogAuthHandler(h auth.Handler) auth.Handler {
 	return &readOnlyCatalogAuthHandler{Handler: h}
 }
 
+func (r *readOnlyCatalogAuthHandler) Status(ctx context.Context) (*auth.Status, error) {
+	return r.Handler.Status(auth.WithReadOnlyTokens(ctx))
+}
+
 func (r *readOnlyCatalogAuthHandler) GetToken(ctx context.Context, opts auth.TokenOptions) (*auth.Token, error) {
 	if opts.ForceRefresh {
 		return nil, secrets.ErrReadOnlyStore
 	}
+	ctx = auth.WithReadOnlyTokens(ctx)
 	st, err := r.Status(ctx)
 	if err != nil {
 		return nil, err
@@ -223,7 +228,17 @@ func (r *readOnlyCatalogAuthHandler) GetToken(ctx context.Context, opts auth.Tok
 	if minValid <= 0 {
 		minValid = auth.DefaultMinValidFor
 	}
-	if !st.ExpiresAt.IsZero() && !st.ExpiresAt.After(time.Now().Add(minValid)) {
+	if st.ExpiresAt.IsZero() {
+		switch st.Flow { //nolint:exhaustive // only mint-on-demand flows can report zero expiry without a cached token
+		case auth.FlowClientCredentials,
+			auth.FlowWorkloadIdentity,
+			auth.FlowServicePrincipal,
+			auth.FlowGitHubApp,
+			auth.FlowMetadata,
+			auth.FlowOnBehalfOf:
+			return nil, secrets.ErrReadOnlyStore
+		}
+	} else if !st.ExpiresAt.After(time.Now().Add(minValid)) {
 		return nil, secrets.ErrReadOnlyStore
 	}
 	return r.Handler.GetToken(ctx, opts)
@@ -250,6 +265,7 @@ func (r *readOnlyCatalogAuthHandler) RegistryUsername() string {
 }
 
 func (r *readOnlyCatalogAuthHandler) RegistryUsernameForContext(ctx context.Context) string {
+	ctx = auth.WithReadOnlyTokens(ctx)
 	if p, ok := r.Handler.(ContextualRegistryUsernameProvider); ok {
 		return p.RegistryUsernameForContext(ctx)
 	}

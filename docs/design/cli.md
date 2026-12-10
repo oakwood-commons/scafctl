@@ -55,7 +55,7 @@ scafctl <verb> <kind> [name[@version]] [key=value...] [flags]
 | `refactor rename` | Implemented | Source-preserving rename across `resolver`, `action`, `call`, and `function` symbols |
 | `new solution` | Implemented | Scaffolds a new solution YAML from built-in templates |
 | `update` (alias `upgrade`) | Implemented | Checks for new releases, lists versions, rolls back backups, or upgrades the binary in place with SHA-256 + Sigstore verification |
-| `doctor` (alias `diagnose`) | Implemented | Runs categorized read-only environment and setup diagnostics across CLI shims, config, XDG paths, secrets, auth, catalogs, plugins, `solution.lock`, and MCP harnesses (`--offline`, `--category`, `--strict`) |
+| `doctor` (alias `diagnose`) | Implemented | Runs categorized read-only environment and setup diagnostics across CLI shims, config, XDG paths, secrets, auth, catalogs, plugins, `solution.lock`, and MCP harnesses (`--offline`, `--category`, `--strict`, `--problems`) |
 | `version` (`--offline` / `--client`) | Implemented | Prints build metadata and latest release version (`--offline` skips remote lookup) |
 | `-c` / `--catalog` flag | Implemented | Targets a configured catalog name or OCI registry URL (`run`, `render`, `validate resolver`, `catalog *`) |
 | Version constraints (`--version "^1.2"`) | Implemented | Resolves semver ranges (`^1.2`, `~2.1`, `>=1.0 <2.0`) via `--version` on CLI commands (and `@^1.2` / `version: "^1.2"` in YAML dependencies) |

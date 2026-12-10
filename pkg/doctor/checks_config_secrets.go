@@ -4,10 +4,14 @@
 package doctor
 
 import (
+	"bytes"
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,6 +21,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/auth/diagnose"
 	customoauth2 "github.com/oakwood-commons/scafctl/pkg/auth/oauth2"
 	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/httpc"
 	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -25,12 +30,14 @@ import (
 const masterKeyFileName = "master.key"
 
 func runConfigChecks(ctx context.Context, r *runner) []CheckResult {
-	results := make([]CheckResult, 0, 5)
+	results := make([]CheckResult, 0, 8)
 
-	results = append(results, checkConfigurationFile(ctx, r))
-	if polCheck, ok := checkProviderPolicy(ctx, r); ok {
+	cfgCheck, cfg := checkConfigurationFile(ctx, r)
+	results = append(results, cfgCheck)
+	if polCheck, ok := checkProviderPolicy(ctx, cfg); ok {
 		results = append(results, polCheck)
 	}
+	results = append(results, checkProxyAndCAEnv(ctx, r, cfg)...)
 
 	xdgDirs := []struct {
 		name string
@@ -47,7 +54,7 @@ func runConfigChecks(ctx context.Context, r *runner) []CheckResult {
 	return results
 }
 
-func checkConfigurationFile(ctx context.Context, r *runner) CheckResult {
+func checkConfigurationFile(ctx context.Context, r *runner) (CheckResult, *config.Config) {
 	remediation := fmt.Sprintf("%s config validate", r.binName)
 
 	if loadErr := config.LoadErrorFromContext(ctx); loadErr != nil {
@@ -57,7 +64,7 @@ func checkConfigurationFile(ctx context.Context, r *runner) CheckResult {
 			Check:       "config file",
 			Message:     fmt.Sprintf("configuration failed to load: %v", loadErr),
 			Remediation: remediation,
-		}
+		}, nil
 	}
 
 	cfgPath, cfgExists := locateConfigFile(r.opts.ConfigPath, r.binName)
@@ -68,7 +75,7 @@ func checkConfigurationFile(ctx context.Context, r *runner) CheckResult {
 			Check:       "config file",
 			Message:     fmt.Sprintf("explicit config file not found: %s", r.opts.ConfigPath),
 			Remediation: fmt.Sprintf("verify --config path or run '%s config init'", r.binName),
-		}
+		}, nil
 	}
 
 	mgrOpts := config.ManagerOptionsFromContext(ctx)
@@ -88,7 +95,7 @@ func checkConfigurationFile(ctx context.Context, r *runner) CheckResult {
 				Check:       "config file",
 				Message:     fmt.Sprintf("configuration failed to load: %v", err),
 				Remediation: remediation,
-			}
+			}, nil
 		}
 		cfg = loaded
 	}
@@ -100,7 +107,7 @@ func checkConfigurationFile(ctx context.Context, r *runner) CheckResult {
 			Check:       "config file",
 			Message:     fmt.Sprintf("configuration validation failed: %v", err),
 			Remediation: remediation,
-		}
+		}, cfg
 	}
 	for i, oc := range cfg.Auth.CustomOAuth2 {
 		if err := customoauth2.ValidateConfigFor(oc, r.binName); err != nil {
@@ -110,7 +117,7 @@ func checkConfigurationFile(ctx context.Context, r *runner) CheckResult {
 				Check:       "config file",
 				Message:     fmt.Sprintf("auth.customOAuth2[%d] validation failed: %v", i, err),
 				Remediation: remediation,
-			}
+			}, cfg
 		}
 	}
 	if err := auth.ValidateAuthProfiles(cfg); err != nil {
@@ -120,7 +127,7 @@ func checkConfigurationFile(ctx context.Context, r *runner) CheckResult {
 			Check:       "config file",
 			Message:     fmt.Sprintf("auth profile configuration invalid: %v", err),
 			Remediation: remediation,
-		}
+		}, cfg
 	}
 
 	if mgr == nil {
@@ -132,7 +139,7 @@ func checkConfigurationFile(ctx context.Context, r *runner) CheckResult {
 				Check:       "config file",
 				Message:     fmt.Sprintf("configuration failed to load: %v", err),
 				Remediation: remediation,
-			}
+			}, cfg
 		}
 	}
 	if unknown := mgr.GetUnknownKeys(); len(unknown) > 0 {
@@ -144,7 +151,7 @@ func checkConfigurationFile(ctx context.Context, r *runner) CheckResult {
 				Check:       "config file",
 				Message:     fmt.Sprintf("configuration loaded from %s contains unrecognized keys: %s", cfgPath, strings.Join(unknown, ", ")),
 				Remediation: fmt.Sprintf("remove unrecognized keys from %s or run '%s config view'", cfgPath, r.binName),
-			}
+			}, cfg
 		}
 		return CheckResult{
 			Status:      StatusWarn,
@@ -152,7 +159,7 @@ func checkConfigurationFile(ctx context.Context, r *runner) CheckResult {
 			Check:       "config file",
 			Message:     fmt.Sprintf("effective configuration (config.d or base defaults) contains unrecognized keys: %s", strings.Join(unknown, ", ")),
 			Remediation: fmt.Sprintf("inspect %s or run '%s config view'", filepath.Join(filepath.Dir(cfgPath), "config.d"), r.binName),
-		}
+		}, cfg
 	}
 
 	if cfgExists {
@@ -161,36 +168,19 @@ func checkConfigurationFile(ctx context.Context, r *runner) CheckResult {
 			Category: CategoryConfig,
 			Check:    "config file",
 			Message:  fmt.Sprintf("valid configuration loaded from %s", cfgPath),
-		}
+		}, cfg
 	}
 	return CheckResult{
 		Status:   StatusPass,
 		Category: CategoryConfig,
 		Check:    "config file",
 		Message:  fmt.Sprintf("no config file found (using built-in defaults; optional: '%s config init')", r.binName),
-	}
+	}, cfg
 }
 
-func checkProviderPolicy(ctx context.Context, r *runner) (CheckResult, bool) {
-	if config.LoadErrorFromContext(ctx) != nil {
+func checkProviderPolicy(ctx context.Context, cfg *config.Config) (CheckResult, bool) {
+	if config.LoadErrorFromContext(ctx) != nil || cfg == nil {
 		return CheckResult{}, false
-	}
-
-	cfg := config.FromContext(ctx)
-	if cfg == nil {
-		cfgPath, cfgExists := locateConfigFile(r.opts.ConfigPath, r.binName)
-		if r.opts.ConfigPath != "" && !cfgExists {
-			return CheckResult{}, false
-		}
-		mgrOpts := config.ManagerOptionsFromContext(ctx)
-		if len(mgrOpts) == 0 && r.binName != settings.CliBinaryName {
-			mgrOpts = []config.ManagerOption{config.WithEnvPrefix(r.binName)}
-		}
-		loaded, err := config.NewManager(cfgPath, mgrOpts...).Load()
-		if err != nil {
-			return CheckResult{}, false
-		}
-		cfg = loaded
 	}
 
 	if !cfg.Providers.HasRestrictions() {
@@ -217,6 +207,379 @@ func checkProviderPolicy(ctx context.Context, r *runner) (CheckResult, bool) {
 		Check:    "provider policy",
 		Message:  "active provider restrictions: " + strings.Join(parts, "; "),
 	}, true
+}
+
+func checkProxyAndCAEnv(ctx context.Context, r *runner, cfg *config.Config) []CheckResult {
+	var results []CheckResult
+
+	proxyURLPairs := [][2]string{
+		{"HTTP_PROXY", "http_proxy"},
+		{"HTTPS_PROXY", "https_proxy"},
+	}
+	noProxyPairs := [][2]string{
+		{"NO_PROXY", "no_proxy"},
+	}
+
+	lookupEnvPair := func(upper, lower string) []struct {
+		name string
+		val  string
+	} {
+		var found []struct {
+			name string
+			val  string
+		}
+		upperRaw, upperOK := r.lookupEnv(upper)
+		upperTrim := strings.TrimSpace(upperRaw)
+		if upperOK && upperTrim != "" {
+			found = append(found, struct {
+				name string
+				val  string
+			}{name: upper, val: upperRaw})
+		}
+		lowerRaw, lowerOK := r.lookupEnv(lower)
+		lowerTrim := strings.TrimSpace(lowerRaw)
+		if lowerOK && lowerTrim != "" {
+			// On Windows, environment variables are case-insensitive; skip the
+			// lowercase lookup when it resolves to the same value as uppercase.
+			if r.goos == "windows" && upperOK && upperTrim != "" && lowerRaw == upperRaw {
+				return found
+			}
+			found = append(found, struct {
+				name string
+				val  string
+			}{name: lower, val: lowerRaw})
+		}
+		return found
+	}
+
+	var malformedVars []string
+	var validProxies []string
+	for _, pair := range proxyURLPairs {
+		for _, entry := range lookupEnvPair(pair[0], pair[1]) {
+			redacted, valid := parseAndRedactProxyURL(entry.val)
+			if !valid {
+				malformedVars = append(malformedVars, entry.name)
+				continue
+			}
+			validProxies = append(validProxies, fmt.Sprintf("%s=%s", entry.name, redacted))
+		}
+	}
+
+	var noProxyList []string
+	for _, pair := range noProxyPairs {
+		for _, entry := range lookupEnvPair(pair[0], pair[1]) {
+			// Report only the variable name so a misconfigured NO_PROXY value
+			// carrying credentials cannot leak into diagnostic output.
+			noProxyList = append(noProxyList, entry.name)
+		}
+	}
+
+	if len(malformedVars) > 0 || len(validProxies) > 0 || len(noProxyList) > 0 {
+		trusted := httpc.TrustedProxyFromContext(ctx) || (cfg != nil && httpc.TrustedProxy(&cfg.HTTPClient))
+		switch {
+		case len(malformedVars) > 0:
+			msg := fmt.Sprintf("malformed proxy URL in %s", strings.Join(malformedVars, ", "))
+			if len(validProxies) > 0 {
+				msg = fmt.Sprintf("%s (valid: %s)", msg, strings.Join(validProxies, ", "))
+			}
+			results = append(results, CheckResult{
+				Status:      StatusWarn,
+				Category:    CategoryConfig,
+				Check:       "proxy environment",
+				Message:     msg,
+				Remediation: fmt.Sprintf("fix or unset %s", strings.Join(malformedVars, ", ")),
+			})
+		case len(validProxies) > 0 && !trusted:
+			desc := strings.Join(validProxies, ", ")
+			if len(noProxyList) > 0 {
+				desc = fmt.Sprintf("%s (%s set)", desc, strings.Join(noProxyList, ", "))
+			}
+			results = append(results, CheckResult{
+				Status:      StatusInfo,
+				Category:    CategoryConfig,
+				Check:       "proxy environment",
+				Message:     fmt.Sprintf("%s set, but httpClient.trustedProxy is false (HTTP provider, update, and version checks bypass the proxy)", desc),
+				Remediation: fmt.Sprintf("%s config set httpClient.trustedProxy true", r.binName),
+			})
+		case len(validProxies) > 0:
+			desc := strings.Join(validProxies, ", ")
+			if len(noProxyList) > 0 {
+				desc = fmt.Sprintf("%s (%s set)", desc, strings.Join(noProxyList, ", "))
+			}
+			results = append(results, CheckResult{
+				Status:   StatusPass,
+				Category: CategoryConfig,
+				Check:    "proxy environment",
+				Message:  fmt.Sprintf("%s (httpClient.trustedProxy=true)", desc),
+			})
+		default:
+			results = append(results, CheckResult{
+				Status:   StatusPass,
+				Category: CategoryConfig,
+				Check:    "proxy environment",
+				Message:  fmt.Sprintf("%s set (no HTTP_PROXY/HTTPS_PROXY active)", strings.Join(noProxyList, ", ")),
+			})
+		}
+	}
+
+	if rawCertFile, ok := r.lookupEnv("SSL_CERT_FILE"); ok && strings.TrimSpace(rawCertFile) != "" {
+		results = append(results, validateCABundleFile(
+			"SSL_CERT_FILE",
+			strings.TrimSpace(rawCertFile),
+			r.homeDir,
+			false,
+			MaxSystemCAFileBytes,
+			"verify SSL_CERT_FILE points to a readable PEM CA bundle or unset it",
+		))
+	}
+
+	if cfg != nil && strings.TrimSpace(cfg.Telemetry.CAFile) != "" {
+		results = append(results, validateCABundleFile(
+			"telemetry.caFile",
+			strings.TrimSpace(cfg.Telemetry.CAFile),
+			r.homeDir,
+			true,
+			MaxCAFileBytes,
+			fmt.Sprintf("verify telemetry.caFile points to a readable PEM CA bundle or run '%s config validate'", r.binName),
+		))
+	}
+
+	if rawCertDir, ok := r.lookupEnv("SSL_CERT_DIR"); ok && strings.TrimSpace(rawCertDir) != "" {
+		results = append(results, validateCACertDirs(rawCertDir, r.goos))
+	}
+
+	return results
+}
+
+func parseAndRedactProxyURL(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n") {
+		return "", false
+	}
+	candidate := trimmed
+	if !strings.Contains(candidate, "://") {
+		candidate = "http://" + candidate
+	}
+	u, err := url.Parse(candidate)
+	if err != nil {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return "", false
+	}
+	if u.Opaque != "" || (u.Path != "" && u.Path != "/") || strings.Contains(u.Path, "@") ||
+		strings.Contains(u.RawQuery, "@") || strings.Contains(u.Fragment, "@") {
+		return "", false
+	}
+	if u.Hostname() == "" {
+		return "", false
+	}
+	clean := &url.URL{
+		Scheme: scheme,
+		Host:   u.Host,
+	}
+	return clean.String(), true
+}
+
+func validateCABundleFile(checkName, rawPath, homeDir string, expandHome bool, maxBytes int64, remediation string) CheckResult {
+	if strings.ContainsRune(rawPath, 0) {
+		return CheckResult{
+			Status:      StatusWarn,
+			Category:    CategoryConfig,
+			Check:       checkName,
+			Message:     "CA file path contains a NUL byte",
+			Remediation: remediation,
+		}
+	}
+
+	expanded := rawPath
+	if expandHome && (expanded == "~" || strings.HasPrefix(expanded, "~/") || strings.HasPrefix(expanded, `~\`)) {
+		if homeDir != "" {
+			if expanded == "~" {
+				expanded = homeDir
+			} else {
+				expanded = filepath.Join(homeDir, expanded[2:])
+			}
+		}
+	}
+
+	absPath, err := filepath.Abs(filepath.Clean(expanded))
+	if err != nil {
+		return CheckResult{
+			Status:      StatusWarn,
+			Category:    CategoryConfig,
+			Check:       checkName,
+			Message:     fmt.Sprintf("cannot resolve %s: %v", rawPath, err),
+			Remediation: remediation,
+		}
+	}
+
+	resolvedPath, err := filepath.EvalSymlinks(absPath)
+	if err != nil {
+		return CheckResult{
+			Status:      StatusWarn,
+			Category:    CategoryConfig,
+			Check:       checkName,
+			Message:     fmt.Sprintf("cannot access %s: %v", rawPath, err),
+			Remediation: remediation,
+		}
+	}
+
+	root, err := os.OpenRoot(filepath.Dir(resolvedPath))
+	if err != nil {
+		return CheckResult{
+			Status:      StatusWarn,
+			Category:    CategoryConfig,
+			Check:       checkName,
+			Message:     fmt.Sprintf("cannot open parent directory for %s: %v", rawPath, err),
+			Remediation: remediation,
+		}
+	}
+	defer func() { _ = root.Close() }()
+
+	baseName := filepath.Base(resolvedPath)
+	info, err := root.Lstat(baseName)
+	if err != nil {
+		return CheckResult{
+			Status:      StatusWarn,
+			Category:    CategoryConfig,
+			Check:       checkName,
+			Message:     fmt.Sprintf("cannot stat %s: %v", rawPath, err),
+			Remediation: remediation,
+		}
+	}
+	if !info.Mode().IsRegular() {
+		return CheckResult{
+			Status:      StatusWarn,
+			Category:    CategoryConfig,
+			Check:       checkName,
+			Message:     fmt.Sprintf("%s is not a regular file", rawPath),
+			Remediation: remediation,
+		}
+	}
+
+	f, err := root.Open(baseName)
+	if err != nil {
+		return CheckResult{
+			Status:      StatusWarn,
+			Category:    CategoryConfig,
+			Check:       checkName,
+			Message:     fmt.Sprintf("cannot read %s: %v", rawPath, err),
+			Remediation: remediation,
+		}
+	}
+	data, readErr := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	_ = f.Close()
+	if readErr != nil {
+		return CheckResult{
+			Status:      StatusWarn,
+			Category:    CategoryConfig,
+			Check:       checkName,
+			Message:     fmt.Sprintf("failed to read %s: %v", rawPath, readErr),
+			Remediation: remediation,
+		}
+	}
+	if int64(len(data)) > maxBytes {
+		return CheckResult{
+			Status:      StatusWarn,
+			Category:    CategoryConfig,
+			Check:       checkName,
+			Message:     fmt.Sprintf("%s exceeds maximum supported CA bundle size (%d bytes)", rawPath, maxBytes),
+			Remediation: remediation,
+		}
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return CheckResult{
+			Status:      StatusWarn,
+			Category:    CategoryConfig,
+			Check:       checkName,
+			Message:     fmt.Sprintf("%s is empty", rawPath),
+			Remediation: remediation,
+		}
+	}
+
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(data) {
+		return CheckResult{
+			Status:      StatusWarn,
+			Category:    CategoryConfig,
+			Check:       checkName,
+			Message:     fmt.Sprintf("%s contains no valid PEM certificates", rawPath),
+			Remediation: remediation,
+		}
+	}
+
+	return CheckResult{
+		Status:   StatusPass,
+		Category: CategoryConfig,
+		Check:    checkName,
+		Message:  fmt.Sprintf("%s (valid PEM CA bundle)", rawPath),
+	}
+}
+
+func validateCACertDirs(rawDirs, goos string) CheckResult {
+	remediation := "verify SSL_CERT_DIR contains readable certificate directories or unset it"
+	dirs := splitEnvPathList(rawDirs, goos)
+	if len(dirs) == 0 {
+		return CheckResult{
+			Status:      StatusWarn,
+			Category:    CategoryConfig,
+			Check:       "SSL_CERT_DIR",
+			Message:     "SSL_CERT_DIR contains no valid directory entries",
+			Remediation: remediation,
+		}
+	}
+
+	var bad []string
+	for _, dir := range dirs {
+		cleanDir := filepath.Clean(dir)
+		info, err := os.Stat(cleanDir)
+		if err != nil {
+			bad = append(bad, fmt.Sprintf("%s (%v)", dir, err))
+			continue
+		}
+		if !info.IsDir() {
+			bad = append(bad, fmt.Sprintf("%s (not a directory)", dir))
+			continue
+		}
+		root, err := os.OpenRoot(cleanDir)
+		if err != nil {
+			bad = append(bad, fmt.Sprintf("%s (%v)", dir, err))
+			continue
+		}
+		f, err := root.Open(".")
+		if err != nil {
+			_ = root.Close()
+			bad = append(bad, fmt.Sprintf("%s (%v)", dir, err))
+			continue
+		}
+		_, readErr := f.Readdirnames(1)
+		_ = f.Close()
+		_ = root.Close()
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			bad = append(bad, fmt.Sprintf("%s (%v)", dir, readErr))
+		}
+	}
+
+	if len(bad) > 0 {
+		return CheckResult{
+			Status:      StatusWarn,
+			Category:    CategoryConfig,
+			Check:       "SSL_CERT_DIR",
+			Message:     fmt.Sprintf("unreadable or invalid CA directory entries: %s", strings.Join(bad, "; ")),
+			Remediation: remediation,
+		}
+	}
+
+	return CheckResult{
+		Status:   StatusPass,
+		Category: CategoryConfig,
+		Check:    "SSL_CERT_DIR",
+		Message:  fmt.Sprintf("%d readable CA directory(ies) (%s)", len(dirs), strings.Join(dirs, ", ")),
+	}
 }
 
 func locateConfigFile(explicitPath, binaryName string) (string, bool) {

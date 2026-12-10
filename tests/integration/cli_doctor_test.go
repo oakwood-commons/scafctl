@@ -87,6 +87,14 @@ func isolatedDoctorEnv(t *testing.T) map[string]string {
 	env["AZURE_FEDERATED_TOKEN_FILE"] = ""
 	env["GITHUB_TOKEN"] = ""
 	env["GH_TOKEN"] = ""
+	env["HTTP_PROXY"] = ""
+	env["http_proxy"] = ""
+	env["HTTPS_PROXY"] = ""
+	env["https_proxy"] = ""
+	env["NO_PROXY"] = ""
+	env["no_proxy"] = ""
+	env["SSL_CERT_FILE"] = ""
+	env["SSL_CERT_DIR"] = ""
 
 	rawKey := make([]byte, 32)
 	for i := range rawKey {
@@ -132,13 +140,34 @@ func TestIntegration_CLIDoctor(t *testing.T) {
 
 		stdout, stderr, exitCode := runDoctorInDir(t, workDir, env, "doctor", "--offline", "--category", "mcp")
 		require.Equal(t, 0, exitCode, "stderr: %s", stderr)
-		combined := stdout + stderr
-		assert.Contains(t, combined, "-- mcp")
-		assert.Contains(t, combined, "vscode (project)")
-		assert.Contains(t, combined, "     -> scafctl mcp init --target vscode --scope project")
-		assert.NotContains(t, combined, "[warn]")
-		assert.NotContains(t, combined, "💡")
-		assert.NotContains(t, combined, " i ")
+		assert.Empty(t, stderr, "default checklist should write solely to stdout")
+		assert.Contains(t, stdout, "mcp\n")
+		assert.Contains(t, stdout, "  ! vscode (project)")
+		assert.Contains(t, stdout, "-> scafctl mcp init --target vscode --scope project")
+		assert.NotContains(t, stdout, "│")
+		assert.NotContains(t, stdout, "Remediation:\n")
+		assert.NotContains(t, stdout, "[warn]")
+		assert.NotContains(t, stdout, "💡")
+		assert.NotContains(t, stdout, " i ")
+
+		// Explicit -o table keeps bordered table + bottom Remediation footer
+		tableOut, tableErr, tableCode := runDoctorInDir(t, workDir, env, "doctor", "--offline", "--category", "mcp", "-o", "table")
+		require.Equal(t, 0, tableCode, "stderr: %s", tableErr)
+		tableCombined := tableOut + tableErr
+		assert.Contains(t, tableCombined, "-- mcp")
+		assert.Contains(t, tableCombined, "Remediation:")
+		assert.Contains(t, tableCombined, "  mcp / vscode (project) (warn)")
+		assert.Contains(t, tableCombined, "     -> scafctl mcp init --target vscode --scope project")
+		assert.NotContains(t, tableCombined, "[warn]")
+
+		// --problems shows only the warning row in JSON and exits 0 without --strict
+		probOut, probErr, probCode := runDoctorInDir(t, workDir, env, "doctor", "--offline", "--category", "mcp", "--problems", "-o", "json")
+		require.Equal(t, 0, probCode, "stderr: %s", probErr)
+		var probRows []doctor.CheckResult
+		require.NoError(t, json.Unmarshal([]byte(probOut), &probRows))
+		require.Len(t, probRows, 1)
+		assert.Equal(t, doctor.StatusWarn, probRows[0].Status)
+		assert.Equal(t, "vscode (project)", probRows[0].Check)
 
 		// --strict turns warnings into exitcode.ValidationFailed (2)
 		_, _, strictCode := runDoctorInDir(t, workDir, env, "doctor", "--offline", "--category", "mcp", "--strict")
@@ -172,11 +201,11 @@ func TestIntegration_CLIDoctor(t *testing.T) {
 			if r.Category == doctor.CategoryCLI {
 				sawCLI = true
 			}
-			if r.Category == doctor.CategoryMCP && r.Check == "mcp: vscode (project)" {
+			if r.Category == doctor.CategoryMCP && r.Check == "vscode (project)" {
 				sawVSCode = true
 				assert.Equal(t, doctor.StatusPass, r.Status, "vscode message: %s", r.Message)
 			}
-			if r.Category == doctor.CategoryMCP && r.Check == "mcp: cursor (project)" {
+			if r.Category == doctor.CategoryMCP && r.Check == "cursor (project)" {
 				sawCursor = true
 				assert.Equal(t, doctor.StatusPass, r.Status, "cursor message: %s", r.Message)
 			}
@@ -224,6 +253,16 @@ func TestIntegration_CLIDoctor(t *testing.T) {
 		assert.Contains(t, helpOut, "--offline")
 		assert.Contains(t, helpOut, "--category")
 		assert.Contains(t, helpOut, "--strict")
+		assert.Contains(t, helpOut, "--problems")
+
+		// --problems with healthy category emits [] in JSON and concise summary in human mode
+		probJSON, stderr, probJSONCode := runDoctorInDir(t, workDir, env, "doctor", "--offline", "--category", "config", "--problems", "-o", "json")
+		require.Equal(t, 0, probJSONCode, "stderr: %s", stderr)
+		assert.JSONEq(t, "[]", probJSON)
+
+		probHuman, probHumanErr, probHumanCode := runDoctorInDir(t, workDir, env, "doctor", "--offline", "--category", "config", "--problems")
+		require.Equal(t, 0, probHumanCode, "stderr: %s", probHumanErr)
+		assert.Contains(t, probHuman+probHumanErr, "No problems found")
 
 		stdout, stderr, exitCode := runDoctorInDir(t, workDir, env,
 			"doctor", "--offline", "-w", `_.status == "fail"`, "-o", "json")

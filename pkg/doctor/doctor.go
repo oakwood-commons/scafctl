@@ -29,6 +29,7 @@ type runner struct {
 	goarch            string
 	inspectExecutable func(binaryName string) (update.ExecutableInfo, error)
 	lookPath          func(file string) (string, error)
+	lookupEnv         func(key string) (string, bool)
 	secretsStoreCheck func(binaryName string, requireSecureKeyring bool) diagnose.Check
 }
 
@@ -65,6 +66,11 @@ func newRunner(ctx context.Context, opts Options) *runner {
 		lookPathFn = exec.LookPath
 	}
 
+	lookupEnvFn := opts.LookupEnv
+	if lookupEnvFn == nil {
+		lookupEnvFn = os.LookupEnv
+	}
+
 	secretsFn := opts.SecretsStoreCheck
 	if secretsFn == nil {
 		secretsFn = diagnose.RunSecretsStoreCheckFor
@@ -79,6 +85,7 @@ func newRunner(ctx context.Context, opts Options) *runner {
 		goarch:            cmp.Or(opts.GOARCH, runtime.GOARCH),
 		inspectExecutable: inspectFn,
 		lookPath:          lookPathFn,
+		lookupEnv:         lookupEnvFn,
 		secretsStoreCheck: secretsFn,
 	}
 }
@@ -181,6 +188,7 @@ func Run(ctx context.Context, opts Options) ([]CheckResult, error) {
 	if tracker := redact.FromContext(ctx); tracker != nil {
 		for i := range results {
 			results[i].Message = tracker.RedactString(results[i].Message)
+			results[i].Remediation = tracker.RedactString(results[i].Remediation)
 		}
 	}
 

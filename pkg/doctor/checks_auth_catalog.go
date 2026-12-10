@@ -118,7 +118,7 @@ func checkRegisteredAuthHandler(ctx context.Context, handler auth.Handler, cfg *
 	name := handler.Name()
 	profile := auth.ResolveActiveProfile(ctx, name)
 	ctx = auth.WithProfileResolved(auth.WithProfile(ctx, profile))
-	checkName := fmt.Sprintf("auth: %s", name)
+	checkName := name
 	loginRemediation := fmt.Sprintf("%s auth login %s", binName, name)
 
 	if offline {
@@ -436,7 +436,7 @@ func checkSingleCatalog(ctx context.Context, r *runner, cat config.CatalogConfig
 	if name == "" {
 		name = "<unnamed>"
 	}
-	checkName := fmt.Sprintf("catalog: %s", name)
+	checkName := name
 	cfgRemediation := fmt.Sprintf("%s config validate", r.binName)
 
 	if err := cat.Validate(); err != nil {
@@ -588,7 +588,8 @@ func sanitizeCatalogURLForDisplay(raw string) string {
 	}
 	if strings.Contains(trimmed, "://") {
 		u, err := url.Parse(trimmed)
-		if err != nil {
+		if err != nil || u.Opaque != "" || strings.Contains(u.Path, "@") ||
+			strings.Contains(u.RawQuery, "@") || strings.Contains(u.Fragment, "@") {
 			return "<malformed-catalog-url>"
 		}
 		u.User = nil

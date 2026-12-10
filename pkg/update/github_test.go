@@ -7,17 +7,24 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/oakwood-commons/scafctl/pkg/auth"
+	"github.com/oakwood-commons/scafctl/pkg/auth/oauth2"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/httpc"
+	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/input"
@@ -269,6 +276,233 @@ func TestGitHubBackend_RequireAuth_TTYPromptStderrVsNonTTYFailFast(t *testing.T)
 		assert.Len(t, mockHandler.LoginCalls, 1)
 		assert.Empty(t, outBuf.String(), "stdout must stay 100% empty during stderr auth prompt + login")
 		assert.Contains(t, errBuf.String(), "Authentication is required to access releases in example-org/private-cli")
+	})
+
+	t.Run("WithReadOnlyAuth skips fallback downloads and expired registered handler token refresh", func(t *testing.T) {
+		t.Setenv("GH_TOKEN", "")
+		t.Setenv("GITHUB_TOKEN", "")
+
+		reg := auth.NewRegistry()
+		fallbackCalled := false
+		reg.SetFallbackResolver(func(_ context.Context, _ string) (auth.Handler, error) {
+			fallbackCalled = true
+			return nil, errors.New("unexpected fallback fetch")
+		})
+		ctx := auth.WithRegistry(context.Background(), reg)
+
+		backend := NewGitHubBackend(
+			GitHubConfig{
+				Owner:                "example-org",
+				Repo:                 "private-cli",
+				AuthHandler:          "github",
+				RequireAuth:          true,
+				DisableGHCLIFallback: true,
+			},
+			"mycli",
+			WithReadOnlyAuth(),
+		)
+
+		tok, err := backend.resolveTokenFromRegistry(ctx, true)
+		require.NoError(t, err)
+		assert.Empty(t, tok)
+		assert.False(t, fallbackCalled, "read-only auth must not call registry fallback resolver")
+
+		// Registered handler with expired token must not trigger GetToken refresh.
+		expiredHandler := auth.NewMockHandler("github")
+		expiredHandler.StatusResult = &auth.Status{
+			Authenticated: true,
+			ExpiresAt:     time.Now().Add(-time.Minute),
+		}
+		expiredHandler.GetTokenResult = &auth.Token{AccessToken: "refreshed-tok"}
+		require.NoError(t, reg.Register(expiredHandler))
+
+		tok, err = backend.resolveTokenFromRegistry(ctx, true)
+		require.NoError(t, err)
+		assert.Empty(t, tok)
+		assert.Empty(t, expiredHandler.GetTokenCalls, "read-only auth must not invoke GetToken on expired credentials")
+
+		// Pre-constructed *GitHubBackend supplied on Config.Backend must also honor
+		// WithReadOnlyAuth via LatestVersionNonInteractive without mutating the shared backend.
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		t.Cleanup(srv.Close)
+
+		sharedBackend := NewGitHubBackend(
+			GitHubConfig{
+				Owner:                "example-org",
+				Repo:                 "private-cli",
+				APIBaseURL:           srv.URL,
+				AuthHandler:          "github",
+				RequireAuth:          true,
+				DisableGHCLIFallback: true,
+			},
+			"mycli",
+		)
+		_, lookupErr := LatestVersionNonInteractive(ctx, &Config{
+			BinaryName:     "mycli",
+			CurrentVersion: "1.0.0",
+			Backend:        sharedBackend,
+		}, WithReadOnlyAuth())
+		require.Error(t, lookupErr)
+		assert.False(t, sharedBackend.readOnlyAuth, "LatestVersionNonInteractive must not mutate caller's shared GitHubBackend")
+		assert.Empty(t, expiredHandler.GetTokenCalls, "pre-constructed GitHubBackend must not refresh expired credentials under WithReadOnlyAuth")
+
+		// Zero-expiry headless flows without a cached token must not invoke GetToken.
+		for _, flow := range []auth.Flow{auth.FlowClientCredentials, auth.FlowWorkloadIdentity} {
+			headlessReg := auth.NewRegistry()
+			headlessHandler := auth.NewMockHandler("github")
+			headlessHandler.StatusResult = &auth.Status{
+				Authenticated: true,
+				Flow:          flow,
+			}
+			headlessHandler.GetTokenResult = &auth.Token{AccessToken: "minted-tok"}
+			require.NoError(t, headlessReg.Register(headlessHandler))
+
+			headlessTok, headlessErr := backend.resolveTokenFromRegistry(auth.WithRegistry(context.Background(), headlessReg), true)
+			require.NoError(t, headlessErr, "flow %s", flow)
+			assert.Empty(t, headlessTok, "flow %s", flow)
+			assert.Empty(t, headlessHandler.GetTokenCalls, "read-only auth must not mint tokens for zero-expiry flow %s", flow)
+		}
+
+		// Non-expiring PAT flows with zero expiry remain readable under WithReadOnlyAuth.
+		patReg := auth.NewRegistry()
+		patHandler := auth.NewMockHandler("github")
+		patHandler.StatusResult = &auth.Status{
+			Authenticated: true,
+			Flow:          auth.FlowPAT,
+		}
+		patHandler.GetTokenResult = &auth.Token{AccessToken: "pat-tok"}
+		require.NoError(t, patReg.Register(patHandler))
+
+		patTok, patErr := backend.resolveTokenFromRegistry(auth.WithRegistry(context.Background(), patReg), true)
+		require.NoError(t, patErr)
+		assert.Equal(t, "pat-tok", patTok)
+		assert.Len(t, patHandler.GetTokenCalls, 1)
+
+		// Writable OAuth2 handler with valid future metadata expiry and a real matching
+		// refresh_token must never refresh or persist credentials on a scope cache miss.
+		var refreshHits atomic.Int32
+		var ccMintHits atomic.Int32
+		oauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/device/code":
+				_, _ = w.Write([]byte(`{"device_code":"dev-1","user_code":"ABCD-1234","verification_uri":"https://example.test/verify","expires_in":60,"interval":0}`))
+			case "/token":
+				switch r.FormValue("grant_type") {
+				case "refresh_token":
+					refreshHits.Add(1)
+					_, _ = w.Write([]byte(`{"access_token":"refreshed-tok","token_type":"Bearer","expires_in":3600}`))
+				case "client_credentials":
+					ccMintHits.Add(1)
+					_, _ = w.Write([]byte(`{"access_token":"cached-cc-gh-tok","token_type":"Bearer","expires_in":3600}`))
+				default:
+					_, _ = w.Write([]byte(`{"access_token":"initial-tok","refresh_token":"rt-1","token_type":"Bearer","expires_in":3600}`))
+				}
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(oauthSrv.Close)
+
+		writableStore := secrets.NewMockStore()
+		seedOAuth, err := oauth2.New(
+			config.CustomOAuth2Config{
+				Name:          "github",
+				ClientID:      "cid",
+				TokenURL:      oauthSrv.URL + "/token",
+				DeviceAuthURL: oauthSrv.URL + "/device/code",
+				Scopes:        []string{"repo"},
+			},
+			oauth2.WithSecretStore(writableStore),
+			oauth2.WithHTTPClient(oauthSrv.Client()),
+			oauth2.WithLogger(logr.Discard()),
+		)
+		require.NoError(t, err)
+		_, err = seedOAuth.Login(context.Background(), auth.LoginOptions{Flow: auth.FlowDeviceCode})
+		require.NoError(t, err)
+
+		// Reconfigure with changed scopes over the same store so metadata still has
+		// valid future expiry and refresh_token matches, but the token cache misses.
+		oauthHandler, err := oauth2.New(
+			config.CustomOAuth2Config{
+				Name:          "github",
+				ClientID:      "cid",
+				TokenURL:      oauthSrv.URL + "/token",
+				DeviceAuthURL: oauthSrv.URL + "/device/code",
+				Scopes:        []string{"repo", "read:org"},
+			},
+			oauth2.WithSecretStore(writableStore),
+			oauth2.WithHTTPClient(oauthSrv.Client()),
+			oauth2.WithLogger(logr.Discard()),
+		)
+		require.NoError(t, err)
+
+		st, stErr := oauthHandler.Status(context.Background())
+		require.NoError(t, stErr)
+		require.True(t, st.Authenticated, "precondition: metadata expiry must report Authenticated=true so GetToken is actually invoked")
+
+		writableReg := auth.NewRegistry()
+		require.NoError(t, writableReg.Register(oauthHandler))
+
+		scopeMissTok, scopeMissErr := backend.resolveTokenFromRegistry(auth.WithRegistry(context.Background(), writableReg), true)
+		require.NoError(t, scopeMissErr)
+		assert.Empty(t, scopeMissTok)
+		assert.Equal(t, int32(0), refreshHits.Load(), "WithReadOnlyAuth must not refresh on scope cache miss with writable store")
+
+		// Real OAuth2 handler with static PAT and writable store (no login metadata) must succeed.
+		patFile := filepath.Join(t.TempDir(), "gh-pat")
+		patVal := "gh-static-" + "pat-val"
+		require.NoError(t, os.WriteFile(patFile, []byte(patVal+"\n"), 0o600))
+
+		patStore := secrets.NewMockStore()
+		realPATHandler, err := oauth2.New(
+			config.CustomOAuth2Config{
+				Name:        "github",
+				Token:       config.SecretRef("file://" + patFile),
+				DefaultFlow: "pat",
+			},
+			oauth2.WithSecretStore(patStore),
+			oauth2.WithLogger(logr.Discard()),
+		)
+		require.NoError(t, err)
+
+		realPATReg := auth.NewRegistry()
+		require.NoError(t, realPATReg.Register(realPATHandler))
+
+		realPATTok, realPATErr := backend.resolveTokenFromRegistry(auth.WithRegistry(context.Background(), realPATReg), true)
+		require.NoError(t, realPATErr)
+		assert.Equal(t, patVal, realPATTok)
+		patKeys, err := patStore.List(context.Background())
+		require.NoError(t, err)
+		assert.Empty(t, patKeys, "static PAT lookup under WithReadOnlyAuth must not write to store")
+
+		// Real OAuth2 handler with cached client_credentials token and writable store (no login metadata) must succeed.
+		ccStore := secrets.NewMockStore()
+		ccCfg := config.CustomOAuth2Config{
+			Name:         "github",
+			ClientID:     "cid",
+			ClientSecret: "test-" + "cc-placeholder",
+			TokenURL:     oauthSrv.URL + "/token",
+			DefaultFlow:  "client_credentials",
+			Scopes:       []string{"repo"},
+		}
+		ccSeed, err := oauth2.New(ccCfg, oauth2.WithSecretStore(ccStore), oauth2.WithHTTPClient(oauthSrv.Client()), oauth2.WithLogger(logr.Discard()))
+		require.NoError(t, err)
+		_, err = ccSeed.GetToken(context.Background(), auth.TokenOptions{})
+		require.NoError(t, err)
+		require.Equal(t, int32(1), ccMintHits.Load())
+
+		ccFresh, err := oauth2.New(ccCfg, oauth2.WithSecretStore(ccStore), oauth2.WithHTTPClient(oauthSrv.Client()), oauth2.WithLogger(logr.Discard()))
+		require.NoError(t, err)
+		ccReg := auth.NewRegistry()
+		require.NoError(t, ccReg.Register(ccFresh))
+
+		ccTok, ccErr := backend.resolveTokenFromRegistry(auth.WithRegistry(context.Background(), ccReg), true)
+		require.NoError(t, ccErr)
+		assert.Equal(t, "cached-cc-gh-tok", ccTok)
+		assert.Equal(t, int32(1), ccMintHits.Load(), "cached headless token lookup under WithReadOnlyAuth must not re-mint")
 	})
 }
 

@@ -20,6 +20,11 @@ import (
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/go-logr/logr"
+	"github.com/oakwood-commons/scafctl/pkg/auth"
+	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/mcp/initconfig"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
@@ -31,15 +36,18 @@ import (
 )
 
 func runPluginChecks(ctx context.Context, r *runner) []CheckResult {
-	results := make([]CheckResult, 0, 4)
-	results = append(results, checkPluginCache(r)...)
+	results := make([]CheckResult, 0, 6)
+	results = append(results, checkPluginCache(ctx, r)...)
+	if ctx.Err() != nil {
+		return results
+	}
 	if lockRes, ok := checkLocalSolutionLock(ctx, r); ok {
 		results = append(results, lockRes)
 	}
 	return results
 }
 
-func checkPluginCache(r *runner) []CheckResult {
+func checkPluginCache(ctx context.Context, r *runner) []CheckResult {
 	cacheDir := r.opts.PluginCacheDir
 	if cacheDir == "" {
 		cacheDir = settings.PluginCacheDirFor(r.binName)
@@ -95,7 +103,7 @@ func checkPluginCache(r *runner) []CheckResult {
 			results = append(results, CheckResult{
 				Status:      StatusWarn,
 				Category:    CategoryPlugins,
-				Check:       fmt.Sprintf("plugin: %s", shortName),
+				Check:       shortName,
 				Message:     fmt.Sprintf("cached only for %s; no binary for current platform %s", strings.Join(plats, ", "), currentPlatform),
 				Remediation: fmt.Sprintf("%s plugins install %s --kind %s", r.binName, shortName, kind),
 			})
@@ -130,7 +138,7 @@ func checkPluginCache(r *runner) []CheckResult {
 			results = append(results, CheckResult{
 				Status:      status,
 				Category:    CategoryPlugins,
-				Check:       fmt.Sprintf("plugin: %s@%s", shortName, entry.Version),
+				Check:       fmt.Sprintf("%s@%s", shortName, entry.Version),
 				Message:     fmt.Sprintf("%s (%s)", issue, entry.Path),
 				Remediation: reinstallCmd,
 			})
@@ -148,7 +156,160 @@ func checkPluginCache(r *runner) []CheckResult {
 		})
 	}
 
+	if pruneSummary, pruneErr := cache.Prune(plugin.PruneOptions{Keep: 1}, true); pruneErr == nil && pruneSummary != nil && len(pruneSummary.Removed) > 0 {
+		type pluginKey struct {
+			name string
+			kind string
+		}
+		affected := make(map[pluginKey]bool, len(pruneSummary.Removed))
+		for _, rem := range pruneSummary.Removed {
+			affected[pluginKey{name: rem.Name, kind: rem.Kind}] = true
+		}
+		results = append(results, CheckResult{
+			Status:      StatusInfo,
+			Category:    CategoryPlugins,
+			Check:       "plugin cache versions",
+			Message:     fmt.Sprintf("%d older cached version(s) across %d plugin(s) (%s reclaimable)", len(pruneSummary.Removed), len(affected), formatHumanBytes(pruneSummary.TotalFreed)),
+			Remediation: fmt.Sprintf("%s plugins prune", r.binName),
+		})
+	}
+
+	legacySet := make(map[string]bool)
+	for _, e := range entries {
+		if e.RegistryHash == "" {
+			shortName, kind := plugin.PluginKindFromCacheKey(e.Name)
+			legacySet[fmt.Sprintf("%s (%s)", shortName, kind)] = true
+		}
+	}
+	if len(legacySet) > 0 {
+		legacyList := make([]string, 0, len(legacySet))
+		for k := range legacySet {
+			legacyList = append(legacyList, k)
+		}
+		slices.Sort(legacyList)
+		results = append(results, CheckResult{
+			Status:      StatusInfo,
+			Category:    CategoryPlugins,
+			Check:       "plugin cache layout",
+			Message:     fmt.Sprintf("%d plugin(s) use legacy flat cache layout (%s)", len(legacyList), strings.Join(legacyList, ", ")),
+			Remediation: fmt.Sprintf("%s plugins prune", r.binName),
+		})
+	}
+
+	if !r.opts.Offline && len(currentEntries) > 0 && ctx.Err() == nil {
+		results = append(results, checkOutdatedPlugins(ctx, r, cache, currentEntries, currentPlatform)...)
+	}
+
 	return results
+}
+
+func checkOutdatedPlugins(
+	ctx context.Context,
+	r *runner,
+	cache *plugin.Cache,
+	currentEntries []plugin.CachedPlugin,
+	currentPlatform string,
+) []CheckResult {
+	if len(currentEntries) == 0 {
+		return nil
+	}
+
+	fetcher := r.opts.PluginCatalogFetcher
+	if fetcher == nil {
+		cfg := config.FromContext(ctx)
+		if cfg == nil {
+			return nil
+		}
+		var chainLogger logr.Logger
+		if lgr := logger.FromContext(ctx); lgr != nil {
+			chainLogger = *lgr
+		} else {
+			chainLogger = logr.Discard()
+		}
+		policyFetchers := plugin.BuildRemotePolicyCatalogFetchers(
+			ctx,
+			cfg,
+			auth.RegistryFromContext(ctx),
+			chainLogger,
+			catalog.WithReadOnlyChain(r.binName),
+		)
+		if policyFetchers.DefaultRemote == nil && policyFetchers.ProviderRemote == nil {
+			return nil
+		}
+		fetcher = policyFetchers.CatalogFetcher
+	}
+
+	planCtx, cancel := context.WithTimeout(ctx, DefaultPluginUpdateTimeout)
+	defer cancel()
+
+	plan, err := plugin.PlanUpdates(planCtx, cache, fetcher, plugin.UpdateOptions{
+		All:      true,
+		Target:   plugin.UpdateTargetLatest,
+		Platform: currentPlatform,
+	})
+	if ctx.Err() != nil {
+		return nil
+	}
+	if err != nil {
+		return []CheckResult{{
+			Status:   StatusInfo,
+			Category: CategoryPlugins,
+			Check:    "plugin updates",
+			Message:  fmt.Sprintf("could not check for plugin updates: %v", err),
+		}}
+	}
+
+	var results []CheckResult
+	for _, u := range plan.Updates {
+		results = append(results, CheckResult{
+			Status:      StatusWarn,
+			Category:    CategoryPlugins,
+			Check:       fmt.Sprintf("%s (%s)", u.Name, u.Kind),
+			Message:     fmt.Sprintf("cached %s; %s available", u.OldVersion, u.NewVersion),
+			Remediation: fmt.Sprintf("%s plugins update %s --kind %s", r.binName, u.Name, u.Kind),
+		})
+	}
+	if len(plan.Failed) > 0 {
+		first := plan.Failed[0]
+		msg := fmt.Sprintf("could not check updates for %d plugin(s) (first: %s: %s)", len(plan.Failed), first.Name, first.Error)
+		if len(plan.Failed) == 1 {
+			msg = fmt.Sprintf("could not check updates for %s: %s", first.Name, first.Error)
+		}
+		results = append(results, CheckResult{
+			Status:   StatusInfo,
+			Category: CategoryPlugins,
+			Check:    "plugin updates",
+			Message:  msg,
+		})
+	}
+	if len(plan.Updates) == 0 && len(plan.Failed) == 0 && len(plan.UpToDate) > 0 {
+		results = append(results, CheckResult{
+			Status:   StatusPass,
+			Category: CategoryPlugins,
+			Check:    "plugin updates",
+			Message:  fmt.Sprintf("all %d cached plugin(s) are up to date", len(plan.UpToDate)),
+		})
+	}
+
+	return results
+}
+
+func formatHumanBytes(b int64) string {
+	const (
+		kb = 1024
+		mb = kb * 1024
+		gb = mb * 1024
+	)
+	switch {
+	case b >= gb:
+		return fmt.Sprintf("%.1f GB", float64(b)/float64(gb))
+	case b >= mb:
+		return fmt.Sprintf("%.1f MB", float64(b)/float64(mb))
+	case b >= kb:
+		return fmt.Sprintf("%.1f KB", float64(b)/float64(kb))
+	default:
+		return fmt.Sprintf("%d B", b)
+	}
 }
 
 func verifyCachedPluginBinary(fullPath, expectedOS, expectedArch string) (issue string, fatal bool) {
@@ -694,7 +855,7 @@ func runMCPChecks(ctx context.Context, r *runner) []CheckResult {
 	matchedAny := false
 
 	for _, item := range inspected {
-		checkName := fmt.Sprintf("mcp: %s (%s)", item.Target, item.Scope)
+		checkName := fmt.Sprintf("%s (%s)", item.Target, item.Scope)
 		reinitCmd := fmt.Sprintf("%s mcp init --target %s --scope %s", r.binName, item.Target, item.Scope)
 
 		if item.ParseErr != nil {

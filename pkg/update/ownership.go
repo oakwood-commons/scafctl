@@ -178,6 +178,35 @@ func detectPackageManager(execPath, resolvedPath string) PackageManager {
 	return PackageManagerNone
 }
 
+// UpgradeCommand returns a copy-pasteable upgrade command for mgr and binaryName,
+// or an empty string when no direct command applies (such as a temporary 'go run' binary).
+func UpgradeCommand(mgr PackageManager, binaryName string) string {
+	switch mgr {
+	case PackageManagerNone:
+		return fmt.Sprintf("%s update", binaryName)
+	case PackageManagerGoRun:
+		return ""
+	case PackageManagerHomebrew:
+		formula := binaryName
+		if binaryName == settings.CliBinaryName {
+			formula = "oakwood-commons/tap/scafctl"
+		}
+		return fmt.Sprintf("brew upgrade %s", formula)
+	case PackageManagerWinget:
+		pkgID := binaryName
+		if binaryName == settings.CliBinaryName {
+			pkgID = "OakwoodCommons.scafctl"
+		}
+		return fmt.Sprintf("winget upgrade %s", pkgID)
+	case PackageManagerNix:
+		return "nix profile upgrade"
+	case PackageManagerSnap:
+		return fmt.Sprintf("sudo snap refresh %s", binaryName)
+	default:
+		return fmt.Sprintf("%s update", binaryName)
+	}
+}
+
 func formatRemediation(mgr PackageManager, binaryName string) string {
 	switch mgr {
 	case PackageManagerNone:

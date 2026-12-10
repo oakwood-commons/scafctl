@@ -130,6 +130,28 @@ func ResetProfileResolution(ctx context.Context) context.Context {
 	return context.WithValue(ctx, profileResolvedContextKey, false)
 }
 
+type readOnlyTokensKey struct{}
+
+// WithReadOnlyTokens marks ctx so auth handlers only serve already-cached or
+// static non-persisted credentials and never refresh tokens, mint new headless
+// tokens, acquire lock files, or write to credential stores.
+func WithReadOnlyTokens(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, readOnlyTokensKey{}, true)
+}
+
+// ReadOnlyTokensFromContext reports whether ctx requires cache-only,
+// non-mutating token acquisition.
+func ReadOnlyTokensFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(readOnlyTokensKey{}).(bool)
+	return v
+}
+
 // NormalizeProfileName maps the reserved names "built-in" and "default" to the
 // internal empty string representation, and canonicalizes named profiles to
 // lowercase so CLI flags, secret keys, and Viper-persisted config keys share
