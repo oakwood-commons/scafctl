@@ -21,6 +21,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -528,6 +529,9 @@ func TestSolutionOptions_ModeValidation(t *testing.T) {
 			err := cmd.Execute()
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.wantErr)
+			if tc.name == "interactive action-graph requires terminal" {
+				require.ErrorIs(t, err, kvx.ErrNonInteractive)
+			}
 		})
 	}
 }
@@ -584,6 +588,9 @@ func TestCommandSolution_PositionalArgValidation(t *testing.T) {
 			err := cmd.Execute()
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.wantErr)
+			if tc.name == "interactive action-graph requires terminal" {
+				require.ErrorIs(t, err, kvx.ErrNonInteractive)
+			}
 		})
 	}
 }

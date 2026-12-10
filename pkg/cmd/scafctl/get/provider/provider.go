@@ -392,19 +392,49 @@ func (o *Options) useDefaultDetailView() bool {
 }
 
 // shouldFormatDetailCard reports whether provider/operation detail output
-// will be rendered as an x-kvx-detail card (default auto, explicit -o card,
-// or interactive detail view without CEL filtering) and therefore needs
-// card-tuned sanitization and schema normalization.
+// will be rendered as an x-kvx-detail card (default non-interactive auto or
+// explicit -o card without CEL filtering, including -i -o card) and therefore
+// needs card-tuned sanitization, schema normalization, and display-schema
+// attachment. Explicit non-card interactive formats (-i -o tree, -i -o table)
+// bypass card projection so nested operation schemas remain intact.
 func (o *Options) shouldFormatDetailCard() bool {
 	if o.Expression != "" || o.Where != "" {
 		return false
 	}
-	return o.useDefaultDetailView() || o.Output == string(kvx.OutputFormatCard) || o.Interactive
+	parsedFmt, _ := kvx.ParseOutputFormat(o.Output)
+	return o.useDefaultDetailView() || parsedFmt == kvx.OutputFormatCard
+}
+
+// prepareProviderDetailRender constructs the detail payload and optional
+// x-kvx-detail display schema for a provider or single operation.
+func (o *Options) prepareProviderDetailRender(desc *provider.Descriptor, op *provider.OperationDescriptor, source string, extra map[string]any) (map[string]any, []byte) {
+	if op != nil {
+		output := provdetail.BuildOperationDetail(*op)
+		output["provider"] = desc.Name
+		output["source"] = source
+		if o.shouldFormatDetailCard() {
+			return formatDetailCardData(output, false, desc.IsWriteOperation), operationDetailSchemaJSON
+		}
+		return output, nil
+	}
+
+	output := BuildProviderDetail(*desc)
+	if source != "" {
+		output["source"] = source
+	}
+	for k, v := range extra {
+		output[k] = v
+	}
+	if o.shouldFormatDetailCard() {
+		return formatDetailCardData(output, true, desc.IsWriteOperation), providerDetailSchemaJSON
+	}
+	return output, nil
 }
 
 // renderResolvedDescriptor renders either a single operation (--operation) or
 // the full provider descriptor through kvx (x-kvx-detail card on -o auto/-o card,
-// x-kvx-form on -i, and raw structured data for -o json|yaml|csv|toml|quiet and CEL filters).
+// x-kvx-form on plain -i, and unprojected structured data for -o json|yaml|csv|toml|quiet,
+// -i -o tree|table, and CEL filters).
 func (o *Options) renderResolvedDescriptor(ctx context.Context, desc *provider.Descriptor, source string, extra map[string]any) error {
 	if o.Operation != "" {
 		if len(desc.Operations) == 0 {
@@ -426,30 +456,16 @@ func (o *Options) renderResolvedDescriptor(ctx context.Context, desc *provider.D
 		if flags.ShouldLaunchInteractiveForm(&o.KvxOutputFlags) {
 			return o.launchInteractiveProviderForm(ctx, desc)
 		}
-		output := provdetail.BuildOperationDetail(*op)
-		output["provider"] = desc.Name
-		output["source"] = source
-		if o.shouldFormatDetailCard() {
-			output = formatDetailCardData(output, false, desc.IsWriteOperation)
-		}
-		return o.writeDetailOutputWithSchema(ctx, output, operationDetailSchemaJSON)
+		output, detailSchema := o.prepareProviderDetailRender(desc, op, source, nil)
+		return o.writeDetailOutputWithSchema(ctx, output, detailSchema)
 	}
 
 	if flags.ShouldLaunchInteractiveForm(&o.KvxOutputFlags) {
 		return o.launchInteractiveProviderForm(ctx, desc)
 	}
 
-	output := BuildProviderDetail(*desc)
-	if source != "" {
-		output["source"] = source
-	}
-	for k, v := range extra {
-		output[k] = v
-	}
-	if o.shouldFormatDetailCard() {
-		output = formatDetailCardData(output, true, desc.IsWriteOperation)
-	}
-	return o.writeDetailOutputWithSchema(ctx, output, providerDetailSchemaJSON)
+	output, detailSchema := o.prepareProviderDetailRender(desc, nil, source, extra)
+	return o.writeDetailOutputWithSchema(ctx, output, detailSchema)
 }
 
 // formatDetailCardData returns a display copy of a provider/operation detail
@@ -1116,7 +1132,11 @@ func (o *Options) writeOutput(ctx context.Context, data any) error {
 // writeDetailOutput writes single-provider or single-operation details using kvx
 // without hiding detail fields (capabilities, deprecated, category, etc.).
 func (o *Options) writeDetailOutput(ctx context.Context, data any) error {
-	return o.writeDetailOutputWithSchema(ctx, data, providerDetailSchemaJSON)
+	var detailSchema []byte
+	if o.shouldFormatDetailCard() {
+		detailSchema = providerDetailSchemaJSON
+	}
+	return o.writeDetailOutputWithSchema(ctx, data, detailSchema)
 }
 
 func (o *Options) writeDetailOutputWithSchema(ctx context.Context, data any, schemaJSON []byte) error {

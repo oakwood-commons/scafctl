@@ -396,7 +396,7 @@ func View(data any, opts ...Option) error {
 	// works consistently regardless of data shape.
 	if options.Interactive {
 		if len(options.ProgramOptions) == 0 && !IsTerminal(options.Out) {
-			return fmt.Errorf("interactive mode requires a terminal; use -o json or -o yaml for piped output")
+			return fmt.Errorf("%w; use -o json or -o yaml for piped output", ErrNonInteractive)
 		}
 		return runInteractive(root, options)
 	}

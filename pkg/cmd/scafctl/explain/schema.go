@@ -219,22 +219,55 @@ func (o *SchemaOptions) Run(ctx context.Context, args []string) error {
 		}
 	}
 
+	kvxOpts, renderData, err := o.prepareExplainRender(ctx, kindDef, fieldInfo)
+	if err != nil {
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
+	isQuiet := (o.CliParams != nil && o.CliParams.IsQuiet) || (w != nil && w.IsQuiet())
+	if !isQuiet || kvx.IsStructuredFormat(kvxOpts.Format) || kvxOpts.Expression != "" {
+		if err := cmdutil.WriteKvxResult(kvxOpts, renderData); err != nil {
+			w.Errorf("%v", err)
+			return exitcode.WithCode(err, exitcode.GeneralError)
+		}
+	}
+	return nil
+}
+
+// shouldUseExplainCard reports whether the explain output renders through the
+// x-kvx-detail Resource Schema card (default auto or explicit -o card, including
+// plain -i and -i -o card, without a CEL expression). Explicit non-auto/non-card
+// formats such as -i -o tree or -i -o table bypass the card schema and formatting.
+func (o *SchemaOptions) shouldUseExplainCard() bool {
+	if o.Expression != "" {
+		return false
+	}
+	parsedFmt, _ := kvx.ParseOutputFormat(o.Output)
+	return kvx.IsAutoFormat(parsedFmt) || parsedFmt == kvx.OutputFormatCard
+}
+
+// prepareExplainRender builds the kvx OutputOptions and formatted or raw schema
+// payload for a resolved kind or field.
+func (o *SchemaOptions) prepareExplainRender(ctx context.Context, kindDef *schema.KindDefinition, fieldInfo *schema.FieldInfo) (*kvx.OutputOptions, map[string]any, error) {
 	appName := o.AppName
 	if appName == "" {
 		appName = resolveExplainBinaryName(o.CliParams) + " explain"
 	}
 	noColor := o.CliParams != nil && o.CliParams.NoColor
+	parsedFmt, _ := kvx.ParseOutputFormat(o.Output)
+	isCard := o.shouldUseExplainCard()
+
 	kvxOptionList := []kvx.OutputOption{
 		kvx.WithIOStreams(o.IOStreams),
 		kvx.WithOutputContext(ctx),
 		kvx.WithOutputNoColor(noColor),
 		kvx.WithOutputAppName(appName),
 	}
-	if o.Expression == "" {
+	if isCard {
 		kvxOptionList = append(kvxOptionList, kvx.WithOutputDisplaySchemaJSON(explainSchemaJSON))
 	}
-	parsedFmt, _ := kvx.ParseOutputFormat(o.Output)
-	if !kvx.IsAutoFormat(parsedFmt) && !o.Interactive && o.Expression == "" {
+	if !kvx.IsAutoFormat(parsedFmt) && parsedFmt != kvx.OutputFormatCard && !o.Interactive && o.Expression == "" {
 		kvxOptionList = append(kvxOptionList,
 			kvx.WithOutputColumnOrder(explainColumnOrder),
 			kvx.WithOutputColumnHints(explainColumnHints),
@@ -243,13 +276,11 @@ func (o *SchemaOptions) Run(ctx context.Context, args []string) error {
 	}
 	kvxOpts := flags.ToKvxOutputOptions(&o.KvxOutputFlags, kvxOptionList...)
 
-	isCard := (kvx.IsAutoFormat(kvxOpts.Format) || kvxOpts.Interactive) && kvxOpts.Expression == ""
-
 	maxDepth := defaultStructuredDepth
-	if isCard && !o.Recursive && kvxOpts.Where == "" {
+	if isCard && !o.Recursive && !kvxOpts.Interactive && kvxOpts.Where == "" {
 		maxDepth = 1
 	}
-	if o.Recursive {
+	if o.Recursive || kvxOpts.Interactive {
 		maxDepth = recursiveStructuredDepth
 	}
 	var data map[string]any
@@ -268,8 +299,7 @@ func (o *SchemaOptions) Run(ctx context.Context, args []string) error {
 		if rawFields, ok := data["fields"].([]any); ok {
 			filtered, filterErr := kvx.FilterSliceWhere(kvxOpts.Where, rawFields, nil)
 			if filterErr != nil {
-				w.Errorf("%v", filterErr)
-				return exitcode.WithCode(filterErr, exitcode.InvalidInput)
+				return nil, nil, filterErr
 			}
 			data["fields"] = filtered
 			kvxOpts.Where = ""
@@ -280,72 +310,57 @@ func (o *SchemaOptions) Run(ctx context.Context, args []string) error {
 	if isCard {
 		renderData = formatExplainCardData(data)
 	}
-
-	isQuiet := (o.CliParams != nil && o.CliParams.IsQuiet) || (w != nil && w.IsQuiet())
-	if !isQuiet || kvx.IsStructuredFormat(kvxOpts.Format) || kvxOpts.Expression != "" {
-		if err := cmdutil.WriteKvxResult(kvxOpts, renderData); err != nil {
-			w.Errorf("%v", err)
-			return exitcode.WithCode(err, exitcode.GeneralError)
-		}
-	}
-	return nil
+	return kvxOpts, renderData, nil
 }
 
-// formatExplainCardData adapts top-level boolean flags (required, deprecated)
-// and child deprecation replacement notes on an explain object for human
-// x-kvx-detail card rendering while leaving structured output (-o json|yaml),
-// tabular formats, and CEL expressions untouched.
+// formatExplainCardData adapts boolean flags (required, deprecated) and child
+// deprecation replacement notes on an explain object and its nested fields for
+// human x-kvx-detail card rendering while leaving structured output (-o json|yaml),
+// tabular/tree formats, and CEL expressions untouched.
 func formatExplainCardData(raw map[string]any) map[string]any {
+	return formatExplainCardNode(raw, false)
+}
+
+func formatExplainCardNode(raw map[string]any, isChild bool) map[string]any {
 	view := maps.Clone(raw)
 	if req, ok := view["required"].(bool); ok {
 		if req {
-			view["required"] = "required"
+			view["requiredLabel"] = "required"
 		} else {
 			delete(view, "required")
 		}
 	}
 	if dep, ok := view["deprecated"].(bool); ok {
 		if dep {
-			view["deprecated"] = "DEPRECATED"
+			view["deprecatedLabel"] = "DEPRECATED"
+			if isChild {
+				if repl, _ := view["deprecatedReplacement"].(string); repl != "" {
+					desc, _ := view["description"].(string)
+					hint := "(use " + repl + ")"
+					if !strings.Contains(desc, hint) {
+						if desc != "" {
+							view["description"] = hint + " " + desc
+						} else {
+							view["description"] = hint
+						}
+					}
+				}
+			}
 		} else {
 			delete(view, "deprecated")
 		}
 	}
 	if rawFields, ok := view["fields"].([]any); ok {
-		view["fields"] = annotateDeprecatedSchemaFields(rawFields)
+		out := make([]any, len(rawFields))
+		for i, elem := range rawFields {
+			fm, ok := elem.(map[string]any)
+			if !ok {
+				out[i] = elem
+				continue
+			}
+			out[i] = formatExplainCardNode(fm, true)
+		}
+		view["fields"] = out
 	}
 	return view
-}
-
-// annotateDeprecatedSchemaFields folds (use <replacement>) guidance into
-// deprecated child field descriptions so layout: "schema" surfaces replacement
-// hints alongside the [DEPRECATED] badge.
-func annotateDeprecatedSchemaFields(rawFields []any) []any {
-	out := make([]any, len(rawFields))
-	for i, elem := range rawFields {
-		fm, ok := elem.(map[string]any)
-		if !ok {
-			out[i] = elem
-			continue
-		}
-		cloned := maps.Clone(fm)
-		if dep, _ := cloned["deprecated"].(bool); dep {
-			if repl, _ := cloned["deprecatedReplacement"].(string); repl != "" {
-				desc, _ := cloned["description"].(string)
-				hint := "(use " + repl + ")"
-				if !strings.Contains(desc, hint) {
-					if desc != "" {
-						cloned["description"] = hint + " " + desc
-					} else {
-						cloned["description"] = hint
-					}
-				}
-			}
-		}
-		if nested, ok := cloned["fields"].([]any); ok && len(nested) > 0 {
-			cloned["fields"] = annotateDeprecatedSchemaFields(nested)
-		}
-		out[i] = cloned
-	}
-	return out
 }

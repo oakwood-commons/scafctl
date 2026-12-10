@@ -313,7 +313,7 @@ func newSolutionRunE(options *SolutionOptions, cliParams *settings.Run, ioStream
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 			if ioStreams == nil || ioStreams.Out == nil || !kvx.IsTerminal(ioStreams.Out) {
-				err := fmt.Errorf("interactive mode requires a terminal; use -o json or -o yaml for piped output")
+				err := fmt.Errorf("%w; use -o json or -o yaml for piped output", kvx.ErrNonInteractive)
 				writeSolutionErr(options, err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}

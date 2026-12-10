@@ -4,8 +4,10 @@
 package flags
 
 import (
+	"bytes"
 	"testing"
 
+	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -623,4 +625,23 @@ func TestShouldUseKvx(t *testing.T) {
 			assert.Equal(t, tt.want, ShouldUseKvx(tt.flags))
 		})
 	}
+}
+
+func TestValidateInteractiveOutputOptions_ErrNonInteractive(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	opts := kvx.NewOutputOptions(&terminal.IOStreams{Out: &out})
+	opts.Interactive = true
+
+	err := ValidateInteractiveOutputOptions(opts)
+	require.Error(t, err)
+	require.ErrorIs(t, err, kvx.ErrNonInteractive)
+	assert.Equal(t, "interactive mode requires a terminal; use -o json or -o yaml for piped output", err.Error())
+
+	nilOpts := kvx.NewOutputOptions(nil)
+	nilOpts.Interactive = true
+	nilErr := ValidateInteractiveOutputOptions(nilOpts)
+	require.Error(t, nilErr)
+	require.ErrorIs(t, nilErr, kvx.ErrNonInteractive)
 }

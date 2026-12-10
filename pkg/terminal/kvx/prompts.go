@@ -23,7 +23,8 @@ var (
 	// via Esc, Ctrl+C, or context cancellation.
 	ErrCancelled = tui.ErrCancelled
 
-	// ErrNonInteractive is returned when interactive prompting is blocked by the
+	// ErrNonInteractive is returned when interactive TUI rendering, forms, or
+	// prompting cannot run because terminal I/O is unavailable or blocked by the
 	// safety gate (non-TTY, CI, --no-input, --quiet, structured output, piped
 	// stdin, or API/MCP execution context).
 	ErrNonInteractive = tui.ErrNonInteractive

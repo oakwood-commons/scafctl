@@ -9,11 +9,11 @@
 
   "x-kvx-detail": {
     "titleField": "name",
-    "hiddenFields": ["goName", "omitempty", "isPointer", "elemType", "keyType"],
+    "hiddenFields": ["goName", "omitempty", "isPointer", "elemType", "keyType", "required", "deprecated"],
     "sections": [
       {
         "title": "",
-        "fields": ["kind", "type", "package", "required", "deprecated"],
+        "fields": ["kind", "type", "package", "requiredLabel", "deprecatedLabel"],
         "layout": "inline"
       },
       {
@@ -46,7 +46,9 @@
     "package": { "type": "string", "title": "Package" },
     "description": { "type": "string", "title": "Description" },
     "required": { "type": "boolean", "title": "Required" },
+    "requiredLabel": { "type": "string", "title": "Required" },
     "deprecated": { "type": "boolean", "title": "Deprecated" },
+    "deprecatedLabel": { "type": "string", "title": "Deprecated" },
     "deprecatedReplacement": { "type": "string", "title": "Replacement" },
     "deprecatedMessage": { "type": "string", "title": "Deprecation Notice" },
     "format": { "type": "string", "title": "Format" },

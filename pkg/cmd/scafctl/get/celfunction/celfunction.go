@@ -194,8 +194,8 @@ func (o *Options) RunListFunctions(ctx context.Context) error {
 
 	// Interactive mode
 	if o.Interactive {
-		if !kvx.IsTerminal(o.IOStreams.Out) {
-			err := fmt.Errorf("interactive mode requires a terminal")
+		if o.IOStreams == nil || o.IOStreams.Out == nil || !kvx.IsTerminal(o.IOStreams.Out) {
+			err := kvx.ErrNonInteractive
 			if w := writer.FromContext(ctx); w != nil {
 				w.Errorf("%v", err)
 			}
