@@ -89,6 +89,26 @@ func TestLineRingBuffer_ConcurrentWritesRace(t *testing.T) {
 	assert.True(t, buf.Truncated())
 }
 
+func TestNewFailureGraphView(t *testing.T) {
+	t.Parallel()
+
+	v := NewFailureGraphView("deploy-app", "first error line\nsecond detail line")
+	require.NotNil(t, v)
+	assert.Equal(t, "deploy-app (failed)", v.Title)
+	require.Len(t, v.Nodes, 1)
+	assert.Equal(t, "__error", v.Nodes[0].ID)
+	assert.Equal(t, "Error", v.Nodes[0].Label)
+	assert.Equal(t, "summary", v.Nodes[0].Kind)
+	assert.Equal(t, 1, v.Nodes[0].Phase)
+	assert.Equal(t, "failed", v.Nodes[0].Status)
+	assert.Equal(t, "first error line", v.Nodes[0].Subtitle)
+	assert.Equal(t, "first error line\nsecond detail line", v.Nodes[0].Error)
+	assert.Equal(t, "failed", v.Summary["status"])
+
+	fallback := NewFailureGraphView("   ", "boom")
+	assert.Equal(t, "Execution Failed (failed)", fallback.Title)
+}
+
 func TestLiveActionAdapter_CoalescingUnderBursts(t *testing.T) {
 	t.Parallel()
 
@@ -104,7 +124,6 @@ func TestLiveActionAdapter_CoalescingUnderBursts(t *testing.T) {
 
 	adapter := NewLiveActionAdapter(g, LiveOptions{
 		Title:        "burst-test",
-		Mode:         LiveModeGraph,
 		TickInterval: -1,
 	})
 	defer adapter.Close()
@@ -136,131 +155,296 @@ func TestLiveActionAdapter_CoalescingUnderBursts(t *testing.T) {
 	assert.Equal(t, "succeeded", view.Nodes[0].Status)
 }
 
-func TestLiveActionAdapter_PlanAndGraphLifecycleWithStreams(t *testing.T) {
+func TestLiveActionAdapter_GraphLifecycleWithStreamsAndTerminalOutputs(t *testing.T) {
 	t.Parallel()
 
-	for _, mode := range []LiveMode{LiveModePlan, LiveModeGraph} {
-		t.Run(string(mode), func(t *testing.T) {
-			t.Parallel()
-
-			g := &action.Graph{
-				Actions: map[string]*action.ExpandedAction{
-					"build": {
-						Action:  &action.Action{Name: "build", Provider: "exec"},
-						Section: "actions",
-					},
-					"deploy": {
-						Action:       &action.Action{Name: "deploy", Provider: "exec"},
-						Section:      "actions",
-						Dependencies: []string{"build"},
-					},
-					"cleanup": {
-						Action:  &action.Action{Name: "cleanup", Provider: "message"},
-						Section: "finally",
-					},
-				},
-				ExecutionOrder: [][]string{{"build"}, {"deploy"}},
-				FinallyOrder:   [][]string{{"cleanup"}},
-			}
-
-			adapter := NewLiveActionAdapter(g, LiveOptions{
-				Title:                 "deploy-app",
-				Mode:                  mode,
-				TickInterval:          20 * time.Millisecond,
-				StreamPublishInterval: -1,
-				RedactString: func(s string) string {
-					return strings.ReplaceAll(s, "SECRET_TOKEN", redact.RedactedPlaceholder)
-				},
-			})
-			defer adapter.Close()
-
-			adapter.Start()
-			adapter.OnPhaseStart(0, []string{"build"})
-			adapter.OnActionStart("build", "Build container")
-
-			// Stream stdout/stderr into per-action ring buffer.
-			streams := adapter.StreamFactory()("build")
-			_, err := fmt.Fprintln(streams.Out, "compiling binary with SECRET_TOKEN")
-			require.NoError(t, err)
-			_, err = fmt.Fprintln(streams.ErrOut, "warning: cache miss")
-			require.NoError(t, err)
-
-			time.Sleep(30 * time.Millisecond)
-			adapter.OnActionComplete("build", nil)
-
-			adapter.OnPhaseStart(1, []string{"deploy"})
-			adapter.OnActionStart("deploy", "Deploy service")
-			adapter.OnRetryAttempt("deploy", 1, 3, errors.New("transient"))
-			adapter.OnActionFailed("deploy", errors.New("failed with SECRET_TOKEN"))
-
-			adapter.OnFinallyStart()
-			adapter.OnPhaseStart(0, []string{"cleanup"})
-			adapter.OnActionSkipped("cleanup", "condition")
-			adapter.OnFinallyComplete()
-
-			snap := adapter.Snapshot()
-			switch mode {
-			case LiveModeGraph:
-				view, ok := snap.(*View)
-				require.True(t, ok)
-				require.Len(t, view.Nodes, 3)
-				assert.Equal(t, 1, view.Nodes[0].Phase)
-				assert.Equal(t, "succeeded", view.Nodes[0].Status)
-				assert.Contains(t, view.Nodes[0].Output, "compiling binary with "+redact.RedactedPlaceholder)
-				assert.NotContains(t, view.Nodes[0].Output, "SECRET_TOKEN")
-				assert.Equal(t, 2, view.Nodes[1].Phase)
-				assert.Equal(t, "failed", view.Nodes[1].Status)
-				assert.NotContains(t, view.Nodes[1].Error, "SECRET_TOKEN")
-				assert.Equal(t, "skipped", view.Nodes[2].Status)
-				assert.Equal(t, 3, view.Nodes[2].Phase)
-			case LiveModePlan:
-				steps, ok := snap.([]LiveStep)
-				require.True(t, ok)
-				require.Len(t, steps, 3)
-				assert.Equal(t, 1, steps[0].Phase)
-				assert.Equal(t, "succeeded", steps[0].Status)
-				assert.Contains(t, steps[0].OutputPreview, redact.RedactedPlaceholder)
-				assert.Equal(t, 2, steps[1].Phase)
-				assert.Equal(t, "failed", steps[1].Status)
-				assert.Equal(t, 3, steps[2].Phase)
-				assert.Equal(t, "skipped", steps[2].Status)
-			}
-
-			// FinalGraphView enriches with captured outputs and redacted workflow outputs.
-			now := time.Now()
-			t0 := now.Add(-200 * time.Millisecond)
-			finalRes := &action.ExecutionResult{
-				Graph:       g,
-				FinalStatus: action.ExecutionFailed,
-				StartTime:   t0,
-				EndTime:     now,
-				Actions: map[string]*action.ActionResult{
-					"build":  {Status: action.StatusSucceeded, Provider: "exec", StartTime: &t0, EndTime: &now},
-					"deploy": {Status: action.StatusFailed, Provider: "exec", Error: "failed with SECRET_TOKEN", StartTime: &t0, EndTime: &now},
-				},
-				Outputs: map[string]action.OutputResult{
-					"url":    {Value: "https://example.invalid"},
-					"secret": {Value: "super-secret", Sensitive: true},
-				},
-			}
-			finalGraph, err := adapter.FinalGraphView(finalRes)
-			require.NoError(t, err)
-			require.NotNil(t, finalGraph.Summary)
-			outputsMap, ok := finalGraph.Summary["outputs"].(map[string]any)
-			require.True(t, ok)
-			assert.Equal(t, "https://example.invalid", outputsMap["url"])
-			assert.Equal(t, redact.RedactedPlaceholder, outputsMap["secret"])
-			assert.Contains(t, finalGraph.Nodes[0].Output, "compiling binary")
-
-			adapter.Finish(finalGraph)
-			// Channel must close cleanly after delivering the final payload.
-			var drained any
-			for v := range adapter.Updates() {
-				drained = v
-			}
-			assert.Same(t, finalGraph, drained)
-		})
+	g := &action.Graph{
+		Actions: map[string]*action.ExpandedAction{
+			"build": {
+				Action:  &action.Action{Name: "build", Provider: "exec"},
+				Section: "actions",
+			},
+			"deploy": {
+				Action:       &action.Action{Name: "deploy", Provider: "exec"},
+				Section:      "actions",
+				Dependencies: []string{"build"},
+			},
+			"cleanup": {
+				Action:  &action.Action{Name: "cleanup", Provider: "message"},
+				Section: "finally",
+			},
+		},
+		ExecutionOrder: [][]string{{"build"}, {"deploy"}},
+		FinallyOrder:   [][]string{{"cleanup"}},
 	}
+
+	adapter := NewLiveActionAdapter(g, LiveOptions{
+		Title:                 "deploy-app",
+		TickInterval:          20 * time.Millisecond,
+		StreamPublishInterval: -1,
+		RedactString: func(s string) string {
+			return strings.ReplaceAll(s, "SECRET_TOKEN", redact.RedactedPlaceholder)
+		},
+		RedactValue: func(v any) any {
+			if s, ok := v.(string); ok {
+				return strings.ReplaceAll(s, "RESOLVER_SECRET", redact.RedactedPlaceholder)
+			}
+			return v
+		},
+	})
+	defer adapter.Close()
+
+	adapter.Start()
+	adapter.OnPhaseStart(0, []string{"build"})
+	adapter.OnActionStart("build", "Build container")
+
+	// Stream stdout/stderr into per-action ring buffer.
+	streams := adapter.StreamFactory()("build")
+	_, err := fmt.Fprintln(streams.Out, "compiling binary with SECRET_TOKEN")
+	require.NoError(t, err)
+	_, err = fmt.Fprintln(streams.ErrOut, "warning: cache miss")
+	require.NoError(t, err)
+
+	time.Sleep(30 * time.Millisecond)
+	adapter.OnActionComplete("build", nil)
+
+	adapter.OnPhaseStart(1, []string{"deploy"})
+	adapter.OnActionStart("deploy", "Deploy service")
+	adapter.OnRetryAttempt("deploy", 1, 3, errors.New("transient"))
+	adapter.OnActionFailed("deploy", errors.New("failed with SECRET_TOKEN"))
+
+	adapter.OnFinallyStart()
+	adapter.OnPhaseStart(0, []string{"cleanup"})
+	adapter.OnActionSkipped("cleanup", "condition")
+	adapter.OnFinallyComplete()
+
+	snap := adapter.Snapshot()
+	view, ok := snap.(*View)
+	require.True(t, ok)
+	require.Len(t, view.Nodes, 3)
+	assert.Equal(t, 1, view.Nodes[0].Phase)
+	assert.Equal(t, "succeeded", view.Nodes[0].Status)
+	assert.Contains(t, view.Nodes[0].Output, "compiling binary with "+redact.RedactedPlaceholder)
+	assert.NotContains(t, view.Nodes[0].Output, "SECRET_TOKEN")
+	assert.Equal(t, 2, view.Nodes[1].Phase)
+	assert.Equal(t, "failed", view.Nodes[1].Status)
+	assert.NotContains(t, view.Nodes[1].Error, "SECRET_TOKEN")
+	assert.Equal(t, "skipped", view.Nodes[2].Status)
+	assert.Equal(t, 3, view.Nodes[2].Phase)
+
+	// FinalGraphView enriches with captured outputs, redacted workflow outputs,
+	// and appends the terminal __outputs node at maxPhase + 1.
+	now := time.Now()
+	t0 := now.Add(-200 * time.Millisecond)
+	finalRes := &action.ExecutionResult{
+		Graph:       g,
+		FinalStatus: action.ExecutionFailed,
+		StartTime:   t0,
+		EndTime:     now,
+		Actions: map[string]*action.ActionResult{
+			"build":  {Status: action.StatusSucceeded, Provider: "exec", StartTime: &t0, EndTime: &now},
+			"deploy": {Status: action.StatusFailed, Provider: "exec", Error: "failed with SECRET_TOKEN", StartTime: &t0, EndTime: &now},
+		},
+		Outputs: map[string]action.OutputResult{
+			"url":    {Value: "https://example.invalid"},
+			"secret": {Value: "super-secret", Sensitive: true},
+			"echoed": {Value: "token=RESOLVER_SECRET"},
+		},
+	}
+	finalGraph, err := adapter.FinalGraphView(finalRes)
+	require.NoError(t, err)
+	require.NotNil(t, finalGraph.Summary)
+	outputsMap, ok := finalGraph.Summary["outputs"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "https://example.invalid", outputsMap["url"])
+	assert.Equal(t, redact.RedactedPlaceholder, outputsMap["secret"])
+	assert.Equal(t, "token="+redact.RedactedPlaceholder, outputsMap["echoed"])
+	assert.Contains(t, finalGraph.Nodes[0].Output, "compiling binary")
+
+	require.Len(t, finalGraph.Nodes, 4)
+	term := finalGraph.Nodes[3]
+	assert.Equal(t, "__outputs", term.ID)
+	assert.Equal(t, "Outputs", term.Label)
+	assert.Equal(t, "outputs", term.Kind)
+	assert.Equal(t, 4, term.Phase)
+	assert.Nil(t, term.DependsOn)
+	assert.Equal(t, "failed", term.Status)
+	assert.Contains(t, term.Subtitle, "3 outputs")
+	assert.Contains(t, term.Subtitle, "1 failed")
+	assert.Equal(t, []OutputItem{
+		{Name: "echoed", Value: "token=" + redact.RedactedPlaceholder},
+		{Name: "secret", Value: redact.RedactedPlaceholder},
+		{Name: "url", Value: "https://example.invalid"},
+	}, term.Outputs)
+
+	adapter.Finish(finalGraph)
+	var drained any
+	for v := range adapter.Updates() {
+		drained = v
+	}
+	assert.Same(t, finalGraph, drained)
+}
+
+func TestLiveActionAdapter_FinalGraphView_SummaryStatusesCollisionAndWhere(t *testing.T) {
+	t.Parallel()
+
+	t.Run("no outputs appends __summary for succeeded, failed, and partial-success", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name        string
+			finalStatus action.ExecutionStatus
+			actionStat  action.ActionStatus
+			wantLabel   string
+			wantStatus  string
+			wantSubPart string
+		}{
+			{
+				name:        "succeeded",
+				finalStatus: action.ExecutionSucceeded,
+				actionStat:  action.StatusSucceeded,
+				wantLabel:   "Run Complete",
+				wantStatus:  "succeeded",
+				wantSubPart: "1/1 succeeded",
+			},
+			{
+				name:        "failed",
+				finalStatus: action.ExecutionFailed,
+				actionStat:  action.StatusFailed,
+				wantLabel:   "Run Failed",
+				wantStatus:  "failed",
+				wantSubPart: "1 failed",
+			},
+			{
+				name:        "partial-success maps to warning",
+				finalStatus: action.ExecutionPartialSuccess,
+				actionStat:  action.StatusFailed,
+				wantLabel:   "Partial Success",
+				wantStatus:  "warning",
+				wantSubPart: "1 failed",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				g := &action.Graph{
+					Actions: map[string]*action.ExpandedAction{
+						"step": {Action: &action.Action{Name: "step", Provider: "exec"}, Section: "actions"},
+					},
+					ExecutionOrder: [][]string{{"step"}},
+				}
+				adapter := NewLiveActionAdapter(g, LiveOptions{Title: "sum-demo", TickInterval: -1})
+				defer adapter.Close()
+
+				now := time.Now()
+				t0 := now.Add(-50 * time.Millisecond)
+				fv, err := adapter.FinalGraphView(&action.ExecutionResult{
+					Graph:       g,
+					FinalStatus: tc.finalStatus,
+					StartTime:   t0,
+					EndTime:     now,
+					Actions: map[string]*action.ActionResult{
+						"step": {Status: tc.actionStat, StartTime: &t0, EndTime: &now},
+					},
+				})
+				require.NoError(t, err)
+				require.Len(t, fv.Nodes, 2)
+				term := fv.Nodes[1]
+				assert.Equal(t, "__summary", term.ID)
+				assert.Equal(t, "summary", term.Kind)
+				assert.Equal(t, tc.wantLabel, term.Label)
+				assert.Equal(t, tc.wantStatus, term.Status)
+				assert.Equal(t, 2, term.Phase)
+				assert.Nil(t, term.DependsOn)
+				assert.Contains(t, term.Subtitle, tc.wantSubPart)
+			})
+		}
+	})
+
+	t.Run("collision-safe terminal node IDs when action uses reserved name", func(t *testing.T) {
+		t.Parallel()
+		g := &action.Graph{
+			Actions: map[string]*action.ExpandedAction{
+				"__outputs": {Action: &action.Action{Name: "__outputs", Provider: "exec"}, Section: "actions"},
+				"__summary": {Action: &action.Action{Name: "__summary", Provider: "exec"}, Section: "actions"},
+			},
+			ExecutionOrder: [][]string{{"__outputs", "__summary"}},
+		}
+		adapter := NewLiveActionAdapter(g, LiveOptions{Title: "collision-demo", TickInterval: -1})
+		defer adapter.Close()
+
+		now := time.Now()
+		t0 := now.Add(-20 * time.Millisecond)
+
+		fvOutputs, err := adapter.FinalGraphView(&action.ExecutionResult{
+			Graph:       g,
+			FinalStatus: action.ExecutionSucceeded,
+			StartTime:   t0,
+			EndTime:     now,
+			Actions: map[string]*action.ActionResult{
+				"__outputs": {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+				"__summary": {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+			},
+			Outputs: map[string]action.OutputResult{
+				"k": {Value: "v"},
+			},
+		})
+		require.NoError(t, err)
+		require.Len(t, fvOutputs.Nodes, 3)
+		assert.Equal(t, "__outputs_2", fvOutputs.Nodes[2].ID)
+		assert.Equal(t, 2, fvOutputs.Nodes[2].Phase)
+		assert.Contains(t, fvOutputs.Nodes[2].Subtitle, "1 output")
+
+		fvSummary, err := adapter.FinalGraphView(&action.ExecutionResult{
+			Graph:       g,
+			FinalStatus: action.ExecutionSucceeded,
+			StartTime:   t0,
+			EndTime:     now,
+			Actions: map[string]*action.ActionResult{
+				"__outputs": {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+				"__summary": {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+			},
+		})
+		require.NoError(t, err)
+		require.Len(t, fvSummary.Nodes, 3)
+		assert.Equal(t, "__summary_2", fvSummary.Nodes[2].ID)
+	})
+
+	t.Run("terminal node appended before Where filter", func(t *testing.T) {
+		t.Parallel()
+		g := &action.Graph{
+			Actions: map[string]*action.ExpandedAction{
+				"build": {Action: &action.Action{Name: "build", Provider: "exec"}, Section: "actions"},
+			},
+			ExecutionOrder: [][]string{{"build"}},
+		}
+		now := time.Now()
+		t0 := now.Add(-15 * time.Millisecond)
+		res := &action.ExecutionResult{
+			Graph:       g,
+			FinalStatus: action.ExecutionSucceeded,
+			StartTime:   t0,
+			EndTime:     now,
+			Actions: map[string]*action.ActionResult{
+				"build": {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+			},
+			Outputs: map[string]action.OutputResult{"url": {Value: "https://example.invalid"}},
+		}
+
+		onlyOutputs := NewLiveActionAdapter(g, LiveOptions{Title: "where-out", Where: `_.kind == "outputs"`, TickInterval: -1})
+		defer onlyOutputs.Close()
+		fv1, err := onlyOutputs.FinalGraphView(res)
+		require.NoError(t, err)
+		require.Len(t, fv1.Nodes, 1)
+		assert.Equal(t, "__outputs", fv1.Nodes[0].ID)
+
+		onlyBuild := NewLiveActionAdapter(g, LiveOptions{Title: "where-build", Where: `_.id == "build"`, TickInterval: -1})
+		defer onlyBuild.Close()
+		fv2, err := onlyBuild.FinalGraphView(res)
+		require.NoError(t, err)
+		require.Len(t, fv2.Nodes, 1)
+		assert.Equal(t, "build", fv2.Nodes[0].ID)
+	})
 }
 
 func TestLiveResolverAdapter_TransitionsAndFinalView(t *testing.T) {
@@ -280,7 +464,6 @@ func TestLiveResolverAdapter_TransitionsAndFinalView(t *testing.T) {
 
 	adapter := NewLiveResolverAdapter(g, LiveOptions{
 		Title:        "demo-resolvers",
-		Mode:         LiveModeGraph,
 		TickInterval: -1,
 	})
 	defer adapter.Close()
@@ -303,118 +486,191 @@ func TestLiveResolverAdapter_TransitionsAndFinalView(t *testing.T) {
 	assert.Equal(t, "succeeded", doneView.Nodes[0].Status)
 	assert.Equal(t, "skipped", doneView.Nodes[1].Status)
 
-	finalPayload := map[string]any{"env": "dev"}
-	adapter.Finish(finalPayload)
+	rctx := resolver.NewContext()
+	rctx.SetResult("env", &resolver.ExecutionResult{Status: resolver.ExecutionStatusSuccess, Value: "dev"})
+	rctx.SetResult("url", &resolver.ExecutionResult{Status: resolver.ExecutionStatusSkipped})
 
+	fv, err := adapter.FinalGraphView(rctx, map[string]any{"env": "dev"}, ExecutionOptions{})
+	require.NoError(t, err)
+	require.Len(t, fv.Nodes, 3)
+	term := fv.Nodes[2]
+	assert.Equal(t, "__summary", term.ID)
+	assert.Equal(t, "summary", term.Kind)
+	assert.Equal(t, "Resolvers Complete", term.Label)
+	assert.Equal(t, 3, term.Phase)
+	assert.Equal(t, "succeeded", term.Status)
+	assert.Contains(t, term.Subtitle, "1/2 succeeded")
+
+	adapter.Finish(fv)
 	var last any
 	for msg := range adapter.Updates() {
 		last = msg
 	}
-	assert.Equal(t, finalPayload, last)
+	assert.Same(t, fv, last)
 }
 
-func TestLiveSteps_TransitionsInKvx(t *testing.T) {
-	t.Parallel()
-
-	g := &action.Graph{
-		Actions: map[string]*action.ExpandedAction{
-			"build": {
-				Action:  &action.Action{Name: "build", Provider: "exec"},
-				Section: "actions",
-			},
-		},
-		ExecutionOrder: [][]string{{"build"}},
+func TestLiveGraphView_TransitionsAndOutputsInKvx(t *testing.T) {
+	// Not parallel: invokes upstream kvx tui.Run.
+	widths := []struct {
+		name   string
+		width  int
+		height int
+	}{
+		{name: "wide_120x28", width: 120, height: 28},
+		{name: "narrow_70x24", width: 70, height: 24},
 	}
-	adapter := NewLiveActionAdapter(g, LiveOptions{
-		Title:        "transition-demo",
-		Mode:         LiveModePlan,
-		TickInterval: -1,
-	})
 
-	// Snapshot of live steps renders the pending step row.
-	snapOut, err := kvx.Snapshot(adapter.InitialSnapshot(),
-		kvx.WithAppName("scafctl run solution"),
-		kvx.WithDimensions(120, 24),
-		kvx.WithNoColor(true),
-	)
-	require.NoError(t, err)
-	assert.Contains(t, snapOut, "build")
-	assert.Contains(t, snapOut, "pending")
-
-	// Headless Bubble Tea run verifying live -> final results (with outputs) transition
-	// and clean immediate quit via 'q'.
-	pr, pw := io.Pipe()
-	defer pr.Close()
-	defer pw.Close()
-
-	var sawFinalView atomic.Bool
-	var quitOnce sync.Once
-	stopProbe := make(chan struct{})
-	sendQuit := func() {
-		quitOnce.Do(func() {
-			close(stopProbe)
-			go func() {
-				_, _ = pw.Write([]byte("q"))
-				_ = pw.Close()
-			}()
-		})
-	}
-	safetyTimer := time.AfterFunc(5*time.Second, sendQuit)
-	defer safetyTimer.Stop()
-
-	go func() {
-		ticker := time.NewTicker(25 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stopProbe:
-				return
-			case <-ticker.C:
-				_, _ = pw.Write([]byte("k"))
+	for _, dims := range widths {
+		t.Run(dims.name, func(t *testing.T) {
+			g := &action.Graph{
+				Actions: map[string]*action.ExpandedAction{
+					"build": {
+						Action:  &action.Action{Name: "build", Provider: "exec"},
+						Section: "actions",
+					},
+					"deploy": {
+						Action:       &action.Action{Name: "deploy", Provider: "exec"},
+						Section:      "actions",
+						Dependencies: []string{"build"},
+					},
+				},
+				ExecutionOrder: [][]string{{"build"}, {"deploy"}},
 			}
-		}
-	}()
+			adapter := NewLiveActionAdapter(g, LiveOptions{
+				Title:        "graph-transition-demo",
+				TickInterval: -1,
+			})
 
-	go func() {
-		time.Sleep(30 * time.Millisecond)
-		adapter.OnPhaseStart(0, []string{"build"})
-		adapter.OnActionStart("build", "Building")
-		time.Sleep(30 * time.Millisecond)
-		adapter.OnActionComplete("build", nil)
-		adapter.Finish(map[string]any{
-			"status":   "succeeded",
-			"duration": "60ms",
-			"actions": map[string]any{
-				"build": map[string]any{"status": "succeeded"},
-			},
-			"outputs": map[string]any{
-				"endpoint": "https://service.local",
-			},
-		})
-	}()
+			// Snapshot of initial pending graph renders both actions.
+			snapOut, err := kvx.Snapshot(adapter.InitialSnapshot(),
+				kvx.WithAppName("scafctl run solution"),
+				kvx.WithDisplaySchemaJSON(SchemaJSON()),
+				kvx.WithDimensions(dims.width, dims.height),
+				kvx.WithNoColor(true),
+			)
+			require.NoError(t, err)
+			assert.Contains(t, snapOut, "build")
+			assert.Contains(t, snapOut, "deploy")
 
-	err = kvx.View(adapter.InitialSnapshot(),
-		kvx.WithInteractive(true),
-		kvx.WithNoColor(true),
-		kvx.WithDimensions(120, 26),
-		kvx.WithUpdates(adapter.Updates()),
-		kvx.WithProgramOptions(
-			tea.WithoutRenderer(),
-			tea.WithInput(pr),
-			tea.WithWindowSize(120, 26),
-			tea.WithFilter(func(m tea.Model, msg tea.Msg) tea.Msg {
-				if v := m.View().Content; strings.Contains(v, "outputs") && strings.Contains(v, "succeeded") {
-					if sawFinalView.CompareAndSwap(false, true) {
-						sendQuit()
+			// Headless Bubble Tea run verifying live graph updates -> final graph
+			// containing the terminal Outputs node and clean immediate quit via 'q'.
+			pr, pw := io.Pipe()
+			defer pr.Close()
+			defer pw.Close()
+
+			var sawOutputsCard atomic.Bool
+			var sawOutputsDetail atomic.Bool
+			var navigatedToOutputs atomic.Bool
+			var lastViewMu sync.Mutex
+			var lastView string
+			var quitOnce sync.Once
+			stopProbe := make(chan struct{})
+			sendQuit := func() {
+				quitOnce.Do(func() {
+					close(stopProbe)
+					go func() {
+						_, _ = pw.Write([]byte("q"))
+						_ = pw.Close()
+					}()
+				})
+			}
+			safetyTimer := time.AfterFunc(5*time.Second, sendQuit)
+			defer safetyTimer.Stop()
+
+			go func() {
+				ticker := time.NewTicker(25 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-stopProbe:
+						return
+					case <-ticker.C:
+						if sawOutputsCard.Load() && navigatedToOutputs.CompareAndSwap(false, true) {
+							// Navigate from Phase 1 -> Phase 3 (Outputs): Right advances phases in
+							// kvx graph view; wide split-preview updates detail inline while narrow
+							// layout opens detail on Enter.
+							if dims.width >= 100 {
+								_, _ = pw.Write([]byte("\x1b[C\x1b[C"))
+							} else {
+								_, _ = pw.Write([]byte("\x1b[C\x1b[C\r"))
+							}
+							continue
+						}
+						// Harmless key to trigger filter inspection after live update arrives.
+						_, _ = pw.Write([]byte("k"))
 					}
 				}
-				return msg
-			}),
-		),
-	)
-	sendQuit()
-	require.NoError(t, err)
-	assert.True(t, sawFinalView.Load(), "expected kvx TUI to transition in-place from []LiveStep to final results containing outputs")
+			}()
+
+			go func() {
+				time.Sleep(30 * time.Millisecond)
+				adapter.OnPhaseStart(0, []string{"build"})
+				adapter.OnActionStart("build", "Building")
+				time.Sleep(30 * time.Millisecond)
+				adapter.OnActionComplete("build", nil)
+				adapter.OnPhaseStart(1, []string{"deploy"})
+				adapter.OnActionStart("deploy", "Deploying")
+				time.Sleep(20 * time.Millisecond)
+				adapter.OnActionComplete("deploy", nil)
+
+				now := time.Now()
+				t0 := now.Add(-80 * time.Millisecond)
+				fv, fvErr := adapter.FinalGraphView(&action.ExecutionResult{
+					Graph:       g,
+					FinalStatus: action.ExecutionSucceeded,
+					StartTime:   t0,
+					EndTime:     now,
+					Actions: map[string]*action.ActionResult{
+						"build":  {Status: action.StatusSucceeded, Provider: "exec", StartTime: &t0, EndTime: &now},
+						"deploy": {Status: action.StatusSucceeded, Provider: "exec", StartTime: &t0, EndTime: &now},
+					},
+					Outputs: map[string]action.OutputResult{
+						"endpoint": {Value: "https://service.local"},
+					},
+				})
+				if fvErr == nil {
+					adapter.Finish(fv)
+				} else {
+					adapter.Finish(NewFailureGraphView("graph-transition-demo", fvErr.Error()))
+				}
+			}()
+
+			err = kvx.View(adapter.InitialSnapshot(),
+				kvx.WithInteractive(true),
+				kvx.WithNoColor(true),
+				kvx.WithDimensions(dims.width, dims.height),
+				kvx.WithDisplaySchemaJSON(SchemaJSON()),
+				kvx.WithUpdates(adapter.Updates()),
+				kvx.WithProgramOptions(
+					tea.WithoutRenderer(),
+					tea.WithInput(pr),
+					tea.WithWindowSize(dims.width, dims.height),
+					tea.WithFilter(func(m tea.Model, msg tea.Msg) tea.Msg {
+						v := m.View().Content
+						lastViewMu.Lock()
+						lastView = v
+						lastViewMu.Unlock()
+						if strings.Contains(v, "Outputs") && strings.Contains(v, "Phase 3") {
+							sawOutputsCard.Store(true)
+						}
+						if strings.Contains(v, "endpoint") && strings.Contains(v, "https://service.local") {
+							if sawOutputsDetail.CompareAndSwap(false, true) {
+								sendQuit()
+							}
+						}
+						return msg
+					}),
+				),
+			)
+			sendQuit()
+			require.NoError(t, err)
+			lastViewMu.Lock()
+			captured := lastView
+			lastViewMu.Unlock()
+			assert.True(t, sawOutputsCard.Load(), "expected kvx graph TUI (%s) to render terminal Outputs node card; last view:\n%s", dims.name, captured)
+			assert.True(t, sawOutputsDetail.Load(), "expected kvx graph TUI (%s) to render Outputs detail table with endpoint value; last view:\n%s", dims.name, captured)
+		})
+	}
 }
 
 func TestLiveActionAdapter_ResolverBridgeTimeoutCancelledAndDynamicNodes(t *testing.T) {
@@ -428,7 +684,6 @@ func TestLiveActionAdapter_ResolverBridgeTimeoutCancelledAndDynamicNodes(t *test
 	}
 	adapter := NewLiveActionAdapter(nil, LiveOptions{
 		Title:        "bridge-demo",
-		Mode:         LiveModeGraph,
 		TickInterval: -1,
 		RedactString: func(s string) string {
 			return strings.ReplaceAll(s, "SECRET", redact.RedactedPlaceholder)
@@ -519,7 +774,6 @@ func TestLiveResolverAdapter_TickerFailureAndFinalGraphView(t *testing.T) {
 	}
 	adapter := NewLiveResolverAdapter(g, LiveOptions{
 		Title:        "res-ticker",
-		Mode:         LiveModeGraph,
 		Where:        `_.id == "a"`,
 		TickInterval: 15 * time.Millisecond,
 		RedactString: func(s string) string {
@@ -544,6 +798,53 @@ func TestLiveResolverAdapter_TickerFailureAndFinalGraphView(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, fv.Nodes, 1)
 	assert.Equal(t, "a", fv.Nodes[0].ID)
+
+	// Without Where filter, terminal __summary reflects failure status and
+	// LiveOptions.RedactString acts as default when ExecutionOptions.RedactString is nil.
+	noFilter := NewLiveResolverAdapter(g, LiveOptions{
+		Title:        "res-fail",
+		TickInterval: -1,
+		RedactString: func(s string) string {
+			return strings.ReplaceAll(s, "PASS", redact.RedactedPlaceholder)
+		},
+	})
+	defer noFilter.Close()
+	fvFail, err := noFilter.FinalGraphView(rctx, map[string]any{"b": "ok"}, ExecutionOptions{})
+	require.NoError(t, err)
+	require.Len(t, fvFail.Nodes, 3)
+	assert.Contains(t, fvFail.Nodes[0].Error, redact.RedactedPlaceholder)
+	assert.NotContains(t, fvFail.Nodes[0].Error, "PASS")
+	assert.Equal(t, "__summary", fvFail.Nodes[2].ID)
+	assert.Equal(t, "Resolvers Failed", fvFail.Nodes[2].Label)
+	assert.Equal(t, "failed", fvFail.Nodes[2].Status)
+	assert.Contains(t, fvFail.Nodes[2].Subtitle, "1 failed")
+
+	// Deferred (cross-resolver) validation failures overlay onto nodes and mark summary failed.
+	dvCtx := resolver.NewContext()
+	dvCtx.SetResult("a", &resolver.ExecutionResult{Status: resolver.ExecutionStatusSuccess, Value: "ok"})
+	dvCtx.SetResult("b", &resolver.ExecutionResult{Status: resolver.ExecutionStatusSuccess, Value: "bad"})
+	dvCtx.SetDeferredValidation(&resolver.DeferredValidationSummary{
+		Failed: 1,
+		Results: []resolver.DeferredValidationFailure{
+			{
+				ResolverName: "b",
+				Failures: []resolver.ValidationFailure{
+					{Rule: 0, Message: "cross-check failed with PASS"},
+				},
+			},
+		},
+	})
+	fvDeferred, err := noFilter.FinalGraphView(dvCtx, map[string]any{"a": "ok", "b": "bad"}, ExecutionOptions{})
+	require.NoError(t, err)
+	require.Len(t, fvDeferred.Nodes, 3)
+	assert.Equal(t, "succeeded", fvDeferred.Nodes[0].Status)
+	assert.Equal(t, "failed", fvDeferred.Nodes[1].Status)
+	assert.Contains(t, fvDeferred.Nodes[1].Error, redact.RedactedPlaceholder)
+	assert.NotContains(t, fvDeferred.Nodes[1].Error, "PASS")
+	assert.Equal(t, "__summary", fvDeferred.Nodes[2].ID)
+	assert.Equal(t, "Resolvers Failed", fvDeferred.Nodes[2].Label)
+	assert.Equal(t, "failed", fvDeferred.Nodes[2].Status)
+	assert.Contains(t, fvDeferred.Nodes[2].Subtitle, "1 failed")
 }
 
 func TestLivePublisher_RejectsOutOfOrderStaleSnapshot(t *testing.T) {
@@ -591,7 +892,6 @@ func TestLiveActionAdapter_FinalGraphView_ScrubsShortNumericSensitiveOutput(t *t
 	}
 	adapter := NewLiveActionAdapter(actGraph, LiveOptions{
 		Title: "pin-demo",
-		Mode:  LiveModeGraph,
 	})
 	defer adapter.Close()
 
@@ -617,11 +917,22 @@ func TestLiveActionAdapter_FinalGraphView_ScrubsShortNumericSensitiveOutput(t *t
 
 	fv, err := adapter.FinalGraphView(finalRes)
 	require.NoError(t, err)
-	require.Len(t, fv.Nodes, 1)
+	require.Len(t, fv.Nodes, 2)
 	assert.NotContains(t, fv.Nodes[0].Output, "42")
 	assert.Contains(t, fv.Nodes[0].Output, redact.RedactedPlaceholder)
+
 	outputs, ok := fv.Summary["outputs"].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, redact.RedactedPlaceholder, outputs["pin"])
 	assert.NotContains(t, fmt.Sprint(outputs["echo"]), "42")
+
+	// Terminal Outputs node also reflects redacted values.
+	term := fv.Nodes[1]
+	assert.Equal(t, "__outputs", term.ID)
+	assert.Equal(t, "outputs", term.Kind)
+	require.Len(t, term.Outputs, 2)
+	assert.Equal(t, "echo", term.Outputs[0].Name)
+	assert.NotContains(t, fmt.Sprint(term.Outputs[0].Value), "42")
+	assert.Equal(t, "pin", term.Outputs[1].Name)
+	assert.Equal(t, redact.RedactedPlaceholder, term.Outputs[1].Value)
 }

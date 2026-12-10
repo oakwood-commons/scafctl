@@ -288,6 +288,9 @@ Examples:
   # Explore results interactively
   scafctl run resolver -f ./my-solution.yaml -i
 
+  # Watch live resolver execution as an interactive phased DAG graph
+  scafctl run resolver -f ./my-solution.yaml -o graph -i
+
   # Show execution progress
   scafctl run resolver --progress -f ./my-solution.yaml
 
@@ -901,9 +904,9 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 		reportStateLoaded(ctx, lastStateLoad)
 	}
 
-	// Live interactive streaming (-i and -o graph -i): launch kvx immediately
-	// and stream resolver progress until completion or early cancel.
-	if o.shouldStreamLiveInteractive() {
+	// Live interactive graph streaming (-o graph -i): launch kvx immediately
+	// and stream resolver DAG progress until completion or early cancel.
+	if o.shouldStreamLiveGraph() {
 		if err := o.executeResolversLiveInteractive(ctx, resolverLiveExecInput{
 			sol:             sol,
 			reg:             reg,

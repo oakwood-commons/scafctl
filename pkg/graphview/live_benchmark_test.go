@@ -29,7 +29,6 @@ func BenchmarkLiveActionAdapter_PublishCoalesced(b *testing.B) {
 	}
 	adapter := NewLiveActionAdapter(g, LiveOptions{
 		Title:        "bench",
-		Mode:         LiveModeGraph,
 		TickInterval: -1,
 	})
 	defer adapter.Close()

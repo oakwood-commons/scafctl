@@ -108,9 +108,14 @@ func ParseProgressMode(raw string) (ProgressMode, error) {
 // ProgressResolveOptions captures the execution environment inputs used to
 // resolve an effective ProgressMode from a raw --progress flag value.
 type ProgressResolveOptions struct {
-	IsTTY               bool
-	IsCI                bool
-	Quiet               bool
+	IsTTY bool
+	IsCI  bool
+	Quiet bool
+	// Interactive suppresses inline stderr progress when an interactive
+	// full-screen TUI owns the terminal concurrently with execution (such as
+	// live-streaming -o graph -i). Commands that open an interactive viewer
+	// only after execution completes should leave this false so inline
+	// progress renders while work runs.
 	Interactive         bool
 	StructuredOutput    bool
 	Verbose             bool
@@ -118,8 +123,9 @@ type ProgressResolveOptions struct {
 }
 
 // ResolveProgressMode determines the effective ProgressMode for a command run.
-// Quiet (-q), interactive (-i), and structured (-o) invocations suppress TTY
-// spinners; verbose runs switch to sequential plain transcripts.
+// Quiet (-q), concurrent interactive TUI sessions (opts.Interactive), and
+// structured (-o) invocations suppress TTY spinners; verbose runs switch to
+// sequential plain transcripts.
 func ResolveProgressMode(raw string, opts ProgressResolveOptions) (ProgressMode, error) {
 	mode, err := ParseProgressMode(raw)
 	if err != nil {

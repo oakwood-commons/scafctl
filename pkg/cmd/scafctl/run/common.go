@@ -326,7 +326,7 @@ type sharedResolverOptions struct {
 	invokingCwd       string
 
 	// liveTUIRunner optionally overrides launching the interactive kvx viewer
-	// during live streaming (-i) execution for headless tests. Nil in production.
+	// for both post-run (-i) and live graph (-o graph -i) headless tests. Nil in production.
 	liveTUIRunner func(kvxOpts *kvx.OutputOptions, initial any) error
 }
 
@@ -415,11 +415,33 @@ func (o *sharedResolverOptions) validateProgressMode() error {
 	return err
 }
 
-func (o *sharedResolverOptions) isProgressSuppressedForResolvers() bool {
-	if o.Interactive || o.Expression != "" || o.Where != "" {
+// isInteractiveInlineProgressFormat reports whether an interactive (-i) output
+// format runs with inline stderr progress and opens the kvx viewer after
+// execution completes (plain -i and visual non-graph formats).
+func isInteractiveInlineProgressFormat(raw string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" || trimmed == string(kvx.OutputFormatAuto) {
 		return true
 	}
+	f, ok := kvx.ParseOutputFormat(trimmed)
+	if !ok {
+		return false
+	}
+	return f == kvx.OutputFormatAuto ||
+		f == kvx.OutputFormatTable ||
+		f == kvx.OutputFormatList ||
+		f == kvx.OutputFormatCard ||
+		f == kvx.OutputFormatTree
+}
+
+func (o *sharedResolverOptions) isProgressSuppressedForResolvers() bool {
 	if o.CliParams != nil && o.CliParams.IsQuiet {
+		return true
+	}
+	if o.Interactive {
+		return !isInteractiveInlineProgressFormat(o.Output)
+	}
+	if o.Expression != "" || o.Where != "" {
 		return true
 	}
 	trimmed := strings.ToLower(strings.TrimSpace(o.Output))
@@ -567,7 +589,11 @@ func (o *sharedResolverOptions) resolverOutputOptions(ctx context.Context, appNa
 
 // writeResolverOutput writes the resolver results in the specified format using the shared kvx output handler.
 func (o *sharedResolverOptions) writeResolverOutput(ctx context.Context, results map[string]any, appName string) error {
-	return o.resolverOutputOptions(ctx, appName).Write(results)
+	kvxOpts := o.resolverOutputOptions(ctx, appName)
+	if o.Interactive && o.liveTUIRunner != nil {
+		return o.liveTUIRunner(kvxOpts, results)
+	}
+	return kvxOpts.Write(results)
 }
 
 // generateTestOutput generates a functional test definition from the given resolver results
@@ -642,7 +668,7 @@ type execResolverConfig struct {
 	seed map[string]*resolver.ExecutionResult
 
 	// progressCB overrides the default LiveRenderer-backed progress callback
-	// (used by live interactive -i streaming to route updates into kvx).
+	// (used by live interactive -o graph -i streaming to route updates into kvx).
 	progressCB resolver.ProgressCallback
 
 	// suppressStreams routes provider stdout/stderr to io.Discard so live
@@ -730,7 +756,7 @@ func (o *sharedResolverOptions) executeResolvers(
 			IsTTY:               output.IsTerminalWriter(o.IOStreams.ErrOut),
 			IsCI:                os.Getenv("GITHUB_ACTIONS") == "true",
 			Quiet:               quiet,
-			Interactive:         o.Interactive,
+			Interactive:         false,
 			StructuredOutput:    o.isProgressSuppressedForResolvers(),
 			Verbose:             verbose,
 			SilentWhenAutoPlain: true,
@@ -836,8 +862,10 @@ func (o *sharedResolverOptions) executeResolvers(
 	// Inject IOStreams so streaming providers (message, exec, etc.) can write to the terminal
 	// during resolver execution. For formatted envelope modes (json/yaml/tree), route provider
 	// stdout to stderr to avoid corrupting the rendered document on stdout.
-	// For quiet mode, discard all provider output to honour the --quiet contract.
-	if execCfg.suppressStreams {
+	// For interactive runs (plain -i and -o graph -i) and explicit stream suppression, discard
+	// provider output so sensitive resolver values cannot leak into terminal scrollback and
+	// alt-screen TUIs stay uncorrupted; inline progress remains enabled independently.
+	if execCfg.suppressStreams || o.Interactive {
 		ctx = provider.WithIOStreams(ctx, &provider.IOStreams{
 			Out:    io.Discard,
 			ErrOut: io.Discard,
@@ -852,7 +880,7 @@ func (o *sharedResolverOptions) executeResolvers(
 			providerOut = io.Discard
 			providerErr = io.Discard
 		default:
-			if o.Interactive || o.Expression != "" || o.Where != "" {
+			if o.Expression != "" || o.Where != "" {
 				providerOut = o.IOStreams.ErrOut
 			}
 		}

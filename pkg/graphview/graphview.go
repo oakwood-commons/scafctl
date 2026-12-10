@@ -61,11 +61,18 @@ type FailedAttempt struct {
 	Timestamp  string `json:"timestamp,omitempty" yaml:"timestamp,omitempty" doc:"Attempt timestamp" maxLength:"64" example:"2026-01-01T00:00:00Z"`
 }
 
+// OutputItem represents a single named workflow output displayed in the
+// terminal Outputs graph node detail table.
+type OutputItem struct {
+	Name  string `json:"name" yaml:"name" doc:"Output name" maxLength:"256" example:"endpoint"`
+	Value any    `json:"value" yaml:"value" doc:"Resolved output value (redacted when sensitive)"`
+}
+
 // Node represents one phased node in an x-kvx-graph DAG.
 type Node struct {
 	ID               string          `json:"id" yaml:"id" doc:"Unique node identifier" maxLength:"256" example:"config"`
 	Label            string          `json:"label,omitempty" yaml:"label,omitempty" doc:"Display label" maxLength:"256" example:"config"`
-	Kind             string          `json:"kind,omitempty" yaml:"kind,omitempty" doc:"Node kind (resolver, action, finally)" maxLength:"32" example:"resolver"`
+	Kind             string          `json:"kind,omitempty" yaml:"kind,omitempty" doc:"Node kind (resolver, action, finally, outputs, summary)" maxLength:"32" example:"resolver"`
 	Phase            int             `json:"phase" yaml:"phase" doc:"1-based execution phase" maximum:"1000" example:"1"`
 	DependsOn        []string        `json:"dependsOn,omitempty" yaml:"dependsOn,omitempty" doc:"Upstream dependency node IDs" maxItems:"1000"`
 	Status           string          `json:"status,omitempty" yaml:"status,omitempty" doc:"Semantic execution status" maxLength:"32" example:"succeeded"`
@@ -88,6 +95,7 @@ type Node struct {
 	Inputs           map[string]any  `json:"inputs,omitempty" yaml:"inputs,omitempty" doc:"Materialized inputs"`
 	DeferredInputs   []string        `json:"deferredInputs,omitempty" yaml:"deferredInputs,omitempty" doc:"Input keys deferred to runtime"`
 	Output           string          `json:"output,omitempty" yaml:"output,omitempty" doc:"Captured stdout/stderr output preview" maxLength:"65536"`
+	Outputs          []OutputItem    `json:"outputs,omitempty" yaml:"outputs,omitempty" doc:"Workflow outputs summary items" maxItems:"1000"`
 }
 
 // NormalizeStatus maps scafctl execution status strings onto kvx's semantic
@@ -96,6 +104,8 @@ func NormalizeStatus(status string) string {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "success", "succeeded", "up-to-date":
 		return "succeeded"
+	case "partial-success", "partial_success":
+		return "warning"
 	case "failed", "failure", "error", "timeout":
 		return "failed"
 	case "skipped", "cancelled", "canceled":
@@ -216,56 +226,79 @@ func FromResolverExecution(
 		return opts.RedactString(s)
 	}
 
+	var deferredByName map[string]resolver.DeferredValidationFailure
+	if dv := execCtx.DeferredValidation(); dv != nil && dv.HasFailures() {
+		deferredByName = make(map[string]resolver.DeferredValidationFailure, len(dv.Results))
+		for _, rf := range dv.Results {
+			if len(rf.Failures) > 0 {
+				deferredByName[rf.ResolverName] = rf
+			}
+		}
+	}
+
 	for i := range view.Nodes {
 		n := &view.Nodes[i]
 		res, ok := execCtx.GetResult(n.ID)
-		if !ok || res == nil {
-			continue
-		}
-		n.Status = NormalizeStatus(string(res.Status))
-		if res.TotalDuration > 0 {
-			n.Duration = format.Duration(res.TotalDuration)
-			n.Subtitle = n.Duration
-		}
-		if res.Provider != "" {
-			n.Provider = res.Provider
-		}
-		n.ProviderCalls = res.ProviderCallCount
-
-		isSensitive := res.CredentialBacked || opts.SensitiveNames[n.ID]
-		if isSensitive {
-			n.Sensitive = true
-		}
-
-		val, hasRedactedVal := redactedValues[n.ID]
-		if hasRedactedVal {
-			n.Value = val
-		}
-
-		hideSize := !hasRedactedVal || res.CredentialBacked || (isSensitive && !opts.ShowSensitive)
-		if !hideSize && res.ValueSizeBytes > 0 {
-			n.ValueSizeBytes = res.ValueSizeBytes
-		}
-
-		if res.Error != nil {
-			n.Error = scrub(res.Error.Error())
-		}
-		if len(res.FailedAttempts) > 0 {
-			attempts := make([]FailedAttempt, 0, len(res.FailedAttempts))
-			for _, fa := range res.FailedAttempts {
-				ts := ""
-				if !fa.Timestamp.IsZero() {
-					ts = fa.Timestamp.Format(time.RFC3339)
-				}
-				attempts = append(attempts, FailedAttempt{
-					Provider:   fa.Provider,
-					SourceStep: fa.SourceStep,
-					Error:      scrub(fa.Error),
-					Duration:   format.Duration(fa.Duration),
-					Timestamp:  ts,
-				})
+		if ok && res != nil {
+			n.Status = NormalizeStatus(string(res.Status))
+			if res.TotalDuration > 0 {
+				n.Duration = format.Duration(res.TotalDuration)
+				n.Subtitle = n.Duration
 			}
-			n.FailedAttempts = attempts
+			if res.Provider != "" {
+				n.Provider = res.Provider
+			}
+			n.ProviderCalls = res.ProviderCallCount
+
+			isSensitive := res.CredentialBacked || opts.SensitiveNames[n.ID]
+			if isSensitive {
+				n.Sensitive = true
+			}
+
+			val, hasRedactedVal := redactedValues[n.ID]
+			if hasRedactedVal {
+				n.Value = val
+			}
+
+			hideSize := !hasRedactedVal || res.CredentialBacked || (isSensitive && !opts.ShowSensitive)
+			if !hideSize && res.ValueSizeBytes > 0 {
+				n.ValueSizeBytes = res.ValueSizeBytes
+			}
+
+			if res.Error != nil {
+				n.Error = scrub(res.Error.Error())
+			}
+			if len(res.FailedAttempts) > 0 {
+				attempts := make([]FailedAttempt, 0, len(res.FailedAttempts))
+				for _, fa := range res.FailedAttempts {
+					ts := ""
+					if !fa.Timestamp.IsZero() {
+						ts = fa.Timestamp.Format(time.RFC3339)
+					}
+					attempts = append(attempts, FailedAttempt{
+						Provider:   fa.Provider,
+						SourceStep: fa.SourceStep,
+						Error:      scrub(fa.Error),
+						Duration:   format.Duration(fa.Duration),
+						Timestamp:  ts,
+					})
+				}
+				n.FailedAttempts = attempts
+			}
+		}
+
+		if dvf, hasDeferred := deferredByName[n.ID]; hasDeferred {
+			n.Status = "failed"
+			msgs := make([]string, 0, len(dvf.Failures))
+			for _, f := range dvf.Failures {
+				msgs = append(msgs, scrub(f.Error()))
+			}
+			joined := strings.Join(msgs, "; ")
+			if n.Error != "" {
+				n.Error = n.Error + "; " + joined
+			} else {
+				n.Error = joined
+			}
 		}
 	}
 

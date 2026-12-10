@@ -5,7 +5,6 @@ package run
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -32,27 +31,18 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 )
 
-// shouldStreamLiveInteractive reports whether this invocation should launch the
-// live-streaming interactive kvx TUI (-i or -o graph -i). Quiet, test, and text
-// formats bypass interactive TUI rendering.
-func (o *sharedResolverOptions) shouldStreamLiveInteractive() bool {
+// shouldStreamLiveGraph reports whether this invocation should launch the
+// live-streaming interactive graph TUI (-o graph -i). Plain -i and other
+// interactive formats run with inline stderr progress first and open the
+// interactive kvx viewer once execution completes.
+func (o *sharedResolverOptions) shouldStreamLiveGraph() bool {
 	if !o.Interactive {
 		return false
 	}
 	if o.CliParams != nil && o.CliParams.IsQuiet {
 		return false
 	}
-	trimmed := strings.ToLower(strings.TrimSpace(o.Output))
-	if trimmed == "" {
-		return true
-	}
-	format, ok := kvx.ParseOutputFormat(trimmed)
-	if !ok {
-		return false
-	}
-	return format != kvx.OutputFormatQuiet &&
-		format != kvx.OutputFormatTest &&
-		format != kvx.OutputFormatText
+	return strings.EqualFold(strings.TrimSpace(o.Output), string(kvx.OutputFormatGraph))
 }
 
 type liveSessionConfig struct {
@@ -142,86 +132,17 @@ func quietExecutionContext(ctx context.Context, cliParams *settings.Run) context
 	return logger.WithLogger(ctx, logger.GetNoopLogger())
 }
 
-// applyFinalLiveFilters applies optional -w/--where (when applyWhere is true)
-// and -e/--expression CEL filters to the completed payload before pushing it to
-// the live kvx viewer, matching kvx.View's Where-then-Expression pipeline.
-func applyFinalLiveFilters(ctx context.Context, data any, where, expr string, applyWhere bool) (any, error) {
-	hasWhere := applyWhere && strings.TrimSpace(where) != ""
-	hasExpr := strings.TrimSpace(expr) != ""
-	if !hasWhere && !hasExpr {
+// applyFinalLiveExpression applies an optional -e/--expression CEL projection
+// to the completed graph payload before pushing it to the live kvx viewer.
+func applyFinalLiveExpression(ctx context.Context, data any, expr string) (any, error) {
+	if strings.TrimSpace(expr) == "" {
 		return data, nil
 	}
 	root, err := core.LoadObject(data)
 	if err != nil {
-		return nil, fmt.Errorf("failed to prepare final data for filter: %w", err)
+		return nil, fmt.Errorf("failed to prepare final data for expression: %w", err)
 	}
-	if hasWhere {
-		if arr, ok := root.([]any); ok {
-			engine, engErr := core.New()
-			if engErr != nil {
-				return nil, fmt.Errorf("failed to create CEL engine for where filter: %w", engErr)
-			}
-			filtered, fErr := engine.FilterWhere(where, arr)
-			if fErr != nil {
-				return nil, fmt.Errorf("where filter failed: %w", fErr)
-			}
-			root = filtered
-		}
-	}
-	if hasExpr {
-		return kvx.EvaluateWithScafctlCEL(ctx, expr, root)
-	}
-	return root, nil
-}
-
-// resolveLiveKvxFormat preserves explicit non-structured visual formats
-// (table, list, card, tree, graph) and defaults structured/empty formats to
-// auto when launching interactive live mode.
-func resolveLiveKvxFormat(raw string, isGraph bool) kvx.OutputFormat {
-	if isGraph {
-		return kvx.OutputFormatGraph
-	}
-	if f, ok := kvx.ParseOutputFormat(strings.ToLower(strings.TrimSpace(raw))); ok && kvx.IsKvxFormat(f) {
-		return f
-	}
-	return kvx.OutputFormatAuto
-}
-
-// attachCapturedOutputsToActionData preserves per-action captured stdout/stderr
-// previews on plain -i final action entries when the action's structured
-// results do not already contain stdout/stderr. When scrub is non-nil, each
-// captured string is scrubbed before attachment.
-func attachCapturedOutputsToActionData(
-	outData map[string]any,
-	adapter *graphview.LiveActionAdapter,
-	scrub func(string) string,
-) {
-	if outData == nil || adapter == nil {
-		return
-	}
-	actionsMap, ok := outData["actions"].(map[string]any)
-	if !ok {
-		return
-	}
-	for name, entry := range actionsMap {
-		actionMap, ok := entry.(map[string]any)
-		if !ok {
-			continue
-		}
-		if resMap, ok := actionMap["results"].(map[string]any); ok {
-			stdout, _ := resMap["stdout"].(string)
-			stderr, _ := resMap["stderr"].(string)
-			if stdout != "" || stderr != "" {
-				continue
-			}
-		}
-		if captured := adapter.CapturedOutput(name); captured != "" {
-			if scrub != nil {
-				captured = scrub(captured)
-			}
-			actionMap["output"] = captured
-		}
-	}
+	return kvx.EvaluateWithScafctlCEL(ctx, expr, root)
 }
 
 type workflowLiveExecInput struct {
@@ -255,12 +176,6 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 		actionCtx = redact.WithTracker(actionCtx, runTracker)
 	}
 
-	isGraph := strings.EqualFold(strings.TrimSpace(o.Output), string(kvx.OutputFormatGraph))
-	liveMode := graphview.LiveModePlan
-	if isGraph {
-		liveMode = graphview.LiveModeGraph
-	}
-
 	title := in.sol.Metadata.Name
 	if strings.TrimSpace(title) == "" {
 		title = "Workflow"
@@ -272,10 +187,12 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 
 	liveOpts := graphview.LiveOptions{
 		Title: title,
-		Mode:  liveMode,
 		Where: o.Where,
 		RedactString: func(s string) string {
 			return o.redactDisplayString(ctx, s)
+		},
+		RedactValue: func(v any) any {
+			return redact.DisplayAny(v, o.humanDisplaySensitiveValues(), redact.FromContext(ctx))
 		},
 	}
 
@@ -297,9 +214,9 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 		adapter = graphview.NewLiveActionAdapter(preBuiltActionGraph, liveOpts)
 	}
 
-	// Validate --where up front in graph mode so invalid expressions fail fast
-	// before launching the interactive TUI.
-	if isGraph && o.Where != "" {
+	// Validate --where up front so invalid expressions fail fast before
+	// launching the interactive graph TUI.
+	if o.Where != "" {
 		if initView, ok := adapter.InitialSnapshot().(*graphview.View); ok {
 			if _, err := graphview.FilterWhere(initView, o.Where); err != nil {
 				return o.exitWithCode(ctx, err, exitcode.InvalidInput)
@@ -321,24 +238,15 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 	flagsCopy.Expression = ""
 	flagsCopy.Where = ""
 
-	kvxFormat := resolveLiveKvxFormat(o.Output, isGraph)
-	kvxExtraOpts := []kvx.OutputOption{
+	kvxOpts := cmdflags.ToKvxOutputOptions(&flagsCopy,
 		kvx.WithIOStreams(ioStreams),
 		kvx.WithOutputContext(ctx),
-		kvx.WithOutputFormat(kvxFormat),
+		kvx.WithOutputFormat(kvx.OutputFormatGraph),
 		kvx.WithOutputNoColor(noColor),
 		kvx.WithOutputAppName(appName),
 		kvx.WithOutputUpdates(adapter.Updates()),
-	}
-	// Attach a display schema only in graph mode: plain -i transitions in place
-	// from []LiveStep to an arbitrary final result map, whereas a list/detail
-	// schema intercepts root objects or leaves PathInput on an array index.
-	if isGraph {
-		kvxExtraOpts = append(kvxExtraOpts,
-			kvx.WithOutputDisplaySchemaJSON(graphview.SchemaJSON()),
-		)
-	}
-	kvxOpts := cmdflags.ToKvxOutputOptions(&flagsCopy, kvxExtraOpts...)
+		kvx.WithOutputDisplaySchemaJSON(graphview.SchemaJSON()),
+	)
 
 	initialSnapshot := adapter.InitialSnapshot()
 
@@ -389,24 +297,27 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 					redactedErr := o.redactDisplayError(execResCtx, resErr)
 					resolverOut := o.buildRedactedResolverOutputMap(execResCtx, resolverCtx, resolverData, in.sol)
 					var failPayload any
-					if isGraph && resGraph != nil && resolverCtx != nil {
-						failPayload = graphview.FromResolverExecution(resGraph, resolverCtx, resolverOut, graphview.ExecutionOptions{
+					if resGraph != nil && resolverCtx != nil {
+						failView, fvErr := adapter.FinalResolverGraphView(resGraph, resolverCtx, resolverOut, graphview.ExecutionOptions{
 							SensitiveNames: execute.SensitiveResolverNames(in.sol, resolverCtx),
 							ShowSensitive:  o.ShowSensitive,
 							RedactString: func(s string) string {
 								return o.redactDisplayString(execResCtx, s)
 							},
 						})
-					} else {
-						env := execute.BuildFailureEnvelope(resErr, resolverOut)
-						if o.shouldRedactSensitive() {
-							if redacted, ok := o.redactTreeDisplayData(execResCtx, env).(map[string]any); ok {
-								env = redacted
-							}
+						if fvErr != nil || failView == nil || failView.Summary["status"] != "failed" {
+							failPayload = graphview.NewFailureGraphView(title, redactedErr.Error())
 						} else {
-							env = o.redactCredentialData(execResCtx, env)
+							projected, exprErr := applyFinalLiveExpression(execResCtx, failView, o.Expression)
+							if exprErr != nil {
+								exprErr = o.redactDisplayError(execResCtx, exprErr)
+								failPayload = graphview.NewFailureGraphView(title, exprErr.Error())
+							} else {
+								failPayload = projected
+							}
 						}
-						failPayload = env
+					} else {
+						failPayload = graphview.NewFailureGraphView(title, redactedErr.Error())
 					}
 					finishLive(failPayload)
 					return func() {
@@ -423,7 +334,7 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 			if in.stateMgr != nil && in.stateData != nil {
 				if immErr := o.verifyImmutables(execResCtx, in.stateMgr, in.stateData, resolverCtx, in.resolvers); immErr != nil {
 					redactedImm := o.redactDisplayError(execResCtx, immErr)
-					finishLive(map[string]any{"status": "failed", "error": redactedImm.Error()})
+					finishLive(graphview.NewFailureGraphView(title, redactedImm.Error()))
 					return func() {
 						if origW := writer.FromContext(ctx); origW != nil {
 							origW.WriteError(redactedImm)
@@ -433,7 +344,7 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 				stateSkip = deferredValidationFailures(resolverCtx)
 				if cpErr := in.stateMgr.Checkpoint(execResCtx, in.stateData, resolverCtx, in.resolvers, in.params, resolverData, buildStateSolutionMeta(in.sol), stateSkip); cpErr != nil {
 					wrapped := o.redactDisplayError(execResCtx, fmt.Errorf("state checkpoint: %w", cpErr))
-					finishLive(map[string]any{"status": "failed", "error": wrapped.Error()})
+					finishLive(graphview.NewFailureGraphView(title, wrapped.Error()))
 					return func() {
 						if origW := writer.FromContext(ctx); origW != nil {
 							origW.WriteError(wrapped)
@@ -453,7 +364,7 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 				})
 				if graphErr != nil {
 					redactedErr := o.redactDisplayError(execResCtx, fmt.Errorf("failed to build action graph: %w", graphErr))
-					finishLive(map[string]any{"status": "failed", "error": redactedErr.Error()})
+					finishLive(graphview.NewFailureGraphView(title, redactedErr.Error()))
 					return func() {
 						if origW := writer.FromContext(ctx); origW != nil {
 							origW.WriteError(redactedErr)
@@ -470,7 +381,7 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 			funcBinder, funcBinderErr := in.sol.TemplateFuncBinder()
 			if funcBinderErr != nil {
 				wrapped := fmt.Errorf("compiling spec.functions: %w", funcBinderErr)
-				finishLive(map[string]any{"status": "failed", "error": wrapped.Error()})
+				finishLive(graphview.NewFailureGraphView(title, wrapped.Error()))
 				return func() {
 					if origW := writer.FromContext(ctx); origW != nil {
 						origW.WriteError(wrapped)
@@ -532,11 +443,6 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 				}
 			}
 
-			var executionData map[string]any
-			if o.ShowExecution {
-				executionData = resolverExecutionData
-			}
-
 			sensOutputVals := collectSensitiveOutputValues(result)
 			tracker := redact.FromContext(execResCtx)
 			scrubCaptured := func(s string) string {
@@ -551,8 +457,7 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 
 			var finalPayload any
 			var filterErr error
-			switch {
-			case isGraph:
+			if result != nil {
 				var finalView *graphview.View
 				finalView, filterErr = adapter.FinalGraphView(result)
 				if filterErr == nil {
@@ -565,48 +470,19 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 								finalView.Nodes[i].Error = scrubCaptured(finalView.Nodes[i].Error)
 							}
 						}
-						if finalView.Summary != nil {
-							if rawOutputs, ok := finalView.Summary["outputs"].(map[string]any); ok {
-								if o.shouldRedactSensitive() {
-									if redacted, rOK := o.redactTreeDisplayData(execResCtx, rawOutputs).(map[string]any); rOK {
-										rawOutputs = redacted
-									}
-								} else {
-									rawOutputs = o.redactCredentialData(execResCtx, rawOutputs)
-								}
-								if len(sensOutputVals) > 0 {
-									if redacted, rOK := execute.RedactDisplayValue(rawOutputs, sensOutputVals, tracker).(map[string]any); rOK {
-										rawOutputs = redacted
-									}
-								}
-								finalView.Summary["outputs"] = rawOutputs
-							}
-						}
 					}
-					finalPayload, filterErr = applyFinalLiveFilters(execResCtx, finalView, "", o.Expression, false)
+					finalPayload, filterErr = applyFinalLiveExpression(execResCtx, finalView, o.Expression)
 				}
-			case result != nil:
-				outData := o.buildStructuredActionOutput(execResCtx, result, executionData)
-				attachCapturedOutputsToActionData(outData, adapter, scrubCaptured)
-				if o.shouldRedactSensitive() {
-					if redacted, ok := o.redactTreeDisplayData(execResCtx, outData).(map[string]any); ok {
-						outData = redacted
-					}
-				} else {
-					outData = o.redactCredentialData(execResCtx, outData)
+			} else {
+				errMsg := "action execution failed"
+				if execErr != nil {
+					errMsg = o.redactDisplayError(execActCtx, execErr).Error()
 				}
-				if len(sensOutputVals) > 0 {
-					if redacted, ok := execute.RedactDisplayValue(outData, sensOutputVals, tracker).(map[string]any); ok {
-						outData = redacted
-					}
-				}
-				finalPayload, filterErr = applyFinalLiveFilters(execResCtx, outData, o.Where, o.Expression, true)
-			default:
-				finalPayload = map[string]any{"status": "failed"}
+				finalPayload = graphview.NewFailureGraphView(title, errMsg)
 			}
 			if filterErr != nil {
 				filterErr = o.redactDisplayError(execResCtx, filterErr)
-				finalPayload = map[string]any{"status": "failed", "error": filterErr.Error()}
+				finalPayload = graphview.NewFailureGraphView(title, filterErr.Error())
 			}
 			finishLive(finalPayload)
 
@@ -688,14 +564,9 @@ func (o *ResolverOptions) executeResolversLiveInteractive(
 	if redact.FromContext(ctx) == nil {
 		ctx = redact.WithTracker(ctx, redact.NewTracker())
 	}
-	isGraph := strings.EqualFold(strings.TrimSpace(o.Output), string(kvx.OutputFormatGraph))
-	liveMode := graphview.LiveModePlan
-	if isGraph {
-		liveMode = graphview.LiveModeGraph
-	}
 
 	resGraph, graphErr := resolver.BuildGraph(in.resolvers, in.lookup)
-	if isGraph && graphErr != nil {
+	if graphErr != nil {
 		return o.exitWithCode(ctx, fmt.Errorf("failed to build dependency graph: %w", graphErr), exitcode.GeneralError)
 	}
 
@@ -706,7 +577,6 @@ func (o *ResolverOptions) executeResolversLiveInteractive(
 
 	adapter := graphview.NewLiveResolverAdapter(resGraph, graphview.LiveOptions{
 		Title: title,
-		Mode:  liveMode,
 		Where: o.Where,
 		RedactString: func(s string) string {
 			redacted, _ := execute.RedactDisplayValue(s, o.humanDisplaySensitiveValues(), redact.FromContext(ctx)).(string)
@@ -714,7 +584,7 @@ func (o *ResolverOptions) executeResolversLiveInteractive(
 		},
 	})
 
-	if isGraph && o.Where != "" {
+	if o.Where != "" {
 		if initView, ok := adapter.InitialSnapshot().(*graphview.View); ok {
 			if _, err := graphview.FilterWhere(initView, o.Where); err != nil {
 				return o.exitWithCode(ctx, err, exitcode.InvalidInput)
@@ -731,15 +601,15 @@ func (o *ResolverOptions) executeResolversLiveInteractive(
 	flagsCopy.Expression = ""
 	flagsCopy.Where = ""
 
-	kvxFormat := resolveLiveKvxFormat(o.Output, isGraph)
-	kvxExtraOpts := []kvx.OutputOption{
+	kvxOpts := cmdflags.ToKvxOutputOptions(&flagsCopy,
 		kvx.WithIOStreams(o.IOStreams),
 		kvx.WithOutputContext(ctx),
-		kvx.WithOutputFormat(kvxFormat),
+		kvx.WithOutputFormat(kvx.OutputFormatGraph),
 		kvx.WithOutputNoColor(noColor),
 		kvx.WithOutputAppName(appName),
 		kvx.WithOutputAutoDecode(kvx.AutoDecodeLazy),
 		kvx.WithOutputUpdates(adapter.Updates()),
+		kvx.WithOutputDisplaySchemaJSON(graphview.SchemaJSON()),
 		kvx.WithOutputHelp(appName, []string{
 			"Resolver Results Viewer",
 			"",
@@ -747,15 +617,7 @@ func (o *ResolverOptions) executeResolversLiveInteractive(
 			"Search: / or F3 | Expression: F6",
 			"Copy path: F5 | Quit: q or F10",
 		}),
-	}
-	// Attach a display schema only in graph mode so plain -i transitions cleanly
-	// from []LiveStep to the final resolver map without schema interference.
-	if isGraph {
-		kvxExtraOpts = append(kvxExtraOpts,
-			kvx.WithOutputDisplaySchemaJSON(graphview.SchemaJSON()),
-		)
-	}
-	kvxOpts := cmdflags.ToKvxOutputOptions(&flagsCopy, kvxExtraOpts...)
+	)
 
 	initialSnapshot := adapter.InitialSnapshot()
 
@@ -772,7 +634,6 @@ func (o *ResolverOptions) executeResolversLiveInteractive(
 			}
 
 			execResCtx := quietExecutionContext(execCtx, o.CliParams)
-			start := time.Now()
 			resolverData, resolverCtx, execErr := o.executeResolvers(
 				execResCtx,
 				in.sol,
@@ -788,9 +649,7 @@ func (o *ResolverOptions) executeResolversLiveInteractive(
 			}
 			if execErr != nil && resolverCtx == nil {
 				redactedErr := redact.DisplayError(execErr, o.humanDisplaySensitiveValues(), redact.FromContext(execResCtx))
-				env := execute.InjectResolverFailureEnvelope(nil, execErr)
-				env[execute.DiagnosticsKey] = execute.RedactDisplayValue(env[execute.DiagnosticsKey], o.credentialValues, redact.FromContext(execResCtx))
-				finishLive(env)
+				finishLive(graphview.NewFailureGraphView(title, redactedErr.Error()))
 				return func() {
 					if origW := writer.FromContext(ctx); origW != nil {
 						origW.WriteError(redactedErr)
@@ -798,13 +657,11 @@ func (o *ResolverOptions) executeResolversLiveInteractive(
 				}, exitcode.WithCode(redactedErr, exitcode.GeneralError)
 			}
 
-			elapsed := time.Since(start)
-
 			var savedStateRes *state.SaveResult
 			if in.stateMgr != nil && in.stateData != nil && execErr == nil {
 				if immErr := o.verifyImmutables(execResCtx, in.stateMgr, in.stateData, resolverCtx, in.resolvers); immErr != nil {
 					redactedImm := redact.DisplayError(immErr, o.humanDisplaySensitiveValues(), redact.FromContext(execResCtx))
-					finishLive(map[string]any{"status": "failed", "error": redactedImm.Error()})
+					finishLive(graphview.NewFailureGraphView(title, redactedImm.Error()))
 					return func() {
 						if origW := writer.FromContext(ctx); origW != nil {
 							origW.WriteError(redactedImm)
@@ -816,7 +673,7 @@ func (o *ResolverOptions) executeResolversLiveInteractive(
 				savedStateRes, saveErr = in.stateMgr.Save(execResCtx, in.stateData, resolverCtx, in.resolvers, in.params, resolverData, solMeta, nil)
 				if saveErr != nil {
 					wrapped := redact.DisplayError(fmt.Errorf("state save: %w", saveErr), o.humanDisplaySensitiveValues(), redact.FromContext(execResCtx))
-					finishLive(map[string]any{"status": "failed", "error": wrapped.Error()})
+					finishLive(graphview.NewFailureGraphView(title, wrapped.Error()))
 					return func() {
 						reportStateSaved(ctx, savedStateRes)
 						if origW := writer.FromContext(ctx); origW != nil {
@@ -836,7 +693,7 @@ func (o *ResolverOptions) executeResolversLiveInteractive(
 			results := o.buildScopedResolverOutputMap(execResCtx, resolverCtx, resolverData, in.sol, in.positionalNames)
 			quietLgr := logger.FromContext(execResCtx)
 			if sizeErr := o.checkValueSizes(results, *quietLgr); sizeErr != nil {
-				finishLive(results)
+				finishLive(graphview.NewFailureGraphView(title, sizeErr.Error()))
 				return func() {
 					flushDeferredLogs()
 					if origW := writer.FromContext(ctx); origW != nil {
@@ -854,50 +711,29 @@ func (o *ResolverOptions) executeResolversLiveInteractive(
 				})
 			}
 
-			if o.ShowExecution {
-				executionData := execute.BuildExecutionData(resolverCtx, in.resolvers, elapsed)
-				if resGraph != nil {
-					if err := resGraph.RenderDiagrams(); err != nil {
-						renderErr := err
-						deferredLogs = append(deferredLogs, func() {
-							lgr.V(1).Info("failed to render dependency graph diagrams", "error", renderErr)
-						})
-					}
-					if graphJSON, err := json.Marshal(resGraph); err == nil {
-						var graphMap map[string]any
-						if err := json.Unmarshal(graphJSON, &graphMap); err == nil {
-							executionData["dependencyGraph"] = graphMap
-						}
-					}
-				}
-				executionData["providerSummary"] = execute.BuildProviderSummary(resolverCtx, in.resolvers)
-				results["__execution"] = executionData
+			sensitiveVals := o.humanDisplaySensitiveValues()
+			tracker := redact.FromContext(execResCtx)
+			execOpts := graphview.ExecutionOptions{
+				SensitiveNames: execute.SensitiveResolverNames(in.sol, resolverCtx),
+				ShowSensitive:  o.ShowSensitive,
+				RedactString: func(s string) string {
+					redacted, _ := redact.DisplayAny(s, sensitiveVals, tracker).(string)
+					return redacted
+				},
 			}
-
 			var finalPayload any
-			var filterErr error
-			if isGraph {
-				sensitiveVals := o.humanDisplaySensitiveValues()
-				tracker := redact.FromContext(execResCtx)
-				execOpts := graphview.ExecutionOptions{
-					SensitiveNames: execute.SensitiveResolverNames(in.sol, resolverCtx),
-					ShowSensitive:  o.ShowSensitive,
-					RedactString: func(s string) string {
-						redacted, _ := redact.DisplayAny(s, sensitiveVals, tracker).(string)
-						return redacted
-					},
+			finalView, filterErr := adapter.FinalGraphView(resolverCtx, results, execOpts)
+			if filterErr == nil {
+				if execErr != nil && (finalView == nil || finalView.Summary["status"] != "failed") {
+					redactedExecErr := redact.DisplayError(execErr, sensitiveVals, tracker)
+					finalPayload = graphview.NewFailureGraphView(title, redactedExecErr.Error())
+				} else {
+					finalPayload, filterErr = applyFinalLiveExpression(execResCtx, finalView, o.Expression)
 				}
-				var finalView *graphview.View
-				finalView, filterErr = adapter.FinalGraphView(resolverCtx, results, execOpts)
-				if filterErr == nil {
-					finalPayload, filterErr = applyFinalLiveFilters(execResCtx, finalView, "", o.Expression, false)
-				}
-			} else {
-				finalPayload, filterErr = applyFinalLiveFilters(execResCtx, results, o.Where, o.Expression, true)
 			}
 			if filterErr != nil {
-				filterErr = redact.DisplayError(filterErr, o.humanDisplaySensitiveValues(), redact.FromContext(execResCtx))
-				finalPayload = map[string]any{"status": "failed", "error": filterErr.Error()}
+				filterErr = redact.DisplayError(filterErr, sensitiveVals, tracker)
+				finalPayload = graphview.NewFailureGraphView(title, filterErr.Error())
 			}
 			finishLive(finalPayload)
 

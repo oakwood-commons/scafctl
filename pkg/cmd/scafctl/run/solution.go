@@ -275,8 +275,11 @@ Examples:
   # Dry run (validate and show what would execute)
   scafctl run solution -f ./my-solution.yaml --dry-run
 
-  # Explore resolver results interactively
+  # Explore completed results interactively
   scafctl run solution -f ./my-solution.yaml -i
+
+  # Watch live execution as an interactive phased DAG graph
+  scafctl run solution -f ./my-solution.yaml -o graph -i
 
   # JSON output for piping
   scafctl run solution -f ./my-solution.yaml -o json | jq .
@@ -845,9 +848,9 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 		return o.executeDryRun(ctx, actionCtx, sol, reg, params, workflow, resolvers, stateData, originalCwd, stateSeed)
 	}
 
-	// Live interactive streaming (-i and -o graph -i): launch kvx immediately
-	// and stream resolver + action progress until completion or early cancel.
-	if o.shouldStreamLiveInteractive() {
+	// Live interactive graph streaming (-o graph -i): launch kvx immediately
+	// and stream resolver + action DAG progress until completion or early cancel.
+	if o.shouldStreamLiveGraph() {
 		return o.executeWorkflowLiveInteractive(ctx, actionCtx, workflowLiveExecInput{
 			sol:              sol,
 			reg:              reg,
@@ -945,8 +948,8 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 			len(graph.Actions),
 			o.Verbose,
 			o.isQuietActionOutput(),
-			o.Interactive,
-			!o.isHumanActionOutput(),
+			false,
+			o.isProgressSuppressedForActions(),
 			func(s string) string {
 				return o.redactDisplayString(actionCtx, s)
 			},
@@ -1433,6 +1436,16 @@ func (o *SolutionOptions) isHumanActionOutput() bool {
 	return !kvx.IsStructuredFormat(f) && !kvx.IsQuietFormat(f) && f != kvx.OutputFormatTree && f != kvx.OutputFormatGraph && f != kvx.OutputFormatCard && f != kvx.OutputFormatTest
 }
 
+func (o *SolutionOptions) isProgressSuppressedForActions() bool {
+	if o.isQuietActionOutput() {
+		return true
+	}
+	if o.Interactive {
+		return !isInteractiveInlineProgressFormat(o.Output)
+	}
+	return !o.isHumanActionOutput()
+}
+
 func (o *SolutionOptions) shouldRenderActionFailureOutput() bool {
 	if o.isQuietActionOutput() || o.isStructuredOutput() {
 		return false
@@ -1820,6 +1833,9 @@ func (o *SolutionOptions) writeKvxData(ctx context.Context, data any, format kvx
 		if opt != nil {
 			opt(kvxOpts)
 		}
+	}
+	if o.Interactive && o.liveTUIRunner != nil {
+		return o.liveTUIRunner(kvxOpts, data)
 	}
 	return kvxOpts.Write(data)
 }

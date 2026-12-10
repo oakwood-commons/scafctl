@@ -206,7 +206,7 @@ func headlessLiveTUIRunner(
 	}
 }
 
-func TestShouldStreamLiveInteractive(t *testing.T) {
+func TestShouldStreamLiveGraph(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -215,24 +215,49 @@ func TestShouldStreamLiveInteractive(t *testing.T) {
 		want bool
 	}{
 		{
-			name: "plain -i defaults to auto -> live",
-			opts: sharedResolverOptions{KvxOutputFlags: cmdflags.KvxOutputFlags{Interactive: true}},
-			want: true,
-		},
-		{
-			name: "-o graph -i -> live",
+			name: "-o graph -i -> true",
 			opts: sharedResolverOptions{KvxOutputFlags: cmdflags.KvxOutputFlags{Interactive: true, Output: "graph"}},
 			want: true,
 		},
 		{
-			name: "non-interactive -> false",
+			name: "-o GRAPH -i (case-insensitive) -> true",
+			opts: sharedResolverOptions{KvxOutputFlags: cmdflags.KvxOutputFlags{Interactive: true, Output: " GRAPH "}},
+			want: true,
+		},
+		{
+			name: "plain -i (empty output) -> false",
+			opts: sharedResolverOptions{KvxOutputFlags: cmdflags.KvxOutputFlags{Interactive: true}},
+			want: false,
+		},
+		{
+			name: "-i -o auto -> false",
+			opts: sharedResolverOptions{KvxOutputFlags: cmdflags.KvxOutputFlags{Interactive: true, Output: "auto"}},
+			want: false,
+		},
+		{
+			name: "-i -o table -> false",
+			opts: sharedResolverOptions{KvxOutputFlags: cmdflags.KvxOutputFlags{Interactive: true, Output: "table"}},
+			want: false,
+		},
+		{
+			name: "-i -o tree -> false",
+			opts: sharedResolverOptions{KvxOutputFlags: cmdflags.KvxOutputFlags{Interactive: true, Output: "tree"}},
+			want: false,
+		},
+		{
+			name: "-i -o json -> false",
+			opts: sharedResolverOptions{KvxOutputFlags: cmdflags.KvxOutputFlags{Interactive: true, Output: "json"}},
+			want: false,
+		},
+		{
+			name: "non-interactive -o graph -> false",
 			opts: sharedResolverOptions{KvxOutputFlags: cmdflags.KvxOutputFlags{Interactive: false, Output: "graph"}},
 			want: false,
 		},
 		{
-			name: "-i with --quiet -> false",
+			name: "-o graph -i with --quiet -> false",
 			opts: sharedResolverOptions{
-				KvxOutputFlags: cmdflags.KvxOutputFlags{Interactive: true},
+				KvxOutputFlags: cmdflags.KvxOutputFlags{Interactive: true, Output: "graph"},
 				CliParams:      &settings.Run{IsQuiet: true},
 			},
 			want: false,
@@ -257,22 +282,66 @@ func TestShouldStreamLiveInteractive(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.want, tc.opts.shouldStreamLiveInteractive())
+			assert.Equal(t, tc.want, tc.opts.shouldStreamLiveGraph())
 		})
 	}
 }
 
-func TestRunSolution_LivePlainInteractive_TransitionsToFinalOutputs(t *testing.T) {
-	// Not parallel: invokes upstream kvx tui.Run which mutates unsynchronized
-	// package-level state in kvx/internal/ui concurrently read by direct
-	// tui.RenderSnapshot tests in this package.
+func TestInteractiveProgressSuppression(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		interactive    bool
+		output         string
+		quiet          bool
+		wantSuppressed bool
+	}{
+		{name: "plain -i empty output allows inline progress", interactive: true, output: "", wantSuppressed: false},
+		{name: "-i -o auto allows inline progress", interactive: true, output: "auto", wantSuppressed: false},
+		{name: "-i -o table allows inline progress", interactive: true, output: "table", wantSuppressed: false},
+		{name: "-i -o list allows inline progress", interactive: true, output: "list", wantSuppressed: false},
+		{name: "-i -o card allows inline progress", interactive: true, output: "card", wantSuppressed: false},
+		{name: "-i -o tree allows inline progress", interactive: true, output: "tree", wantSuppressed: false},
+		{name: "-i -o graph suppresses inline progress", interactive: true, output: "graph", wantSuppressed: true},
+		{name: "-i -o json suppresses inline progress", interactive: true, output: "json", wantSuppressed: true},
+		{name: "-i -o yaml suppresses inline progress", interactive: true, output: "yaml", wantSuppressed: true},
+		{name: "-i -o quiet suppresses inline progress", interactive: true, output: "quiet", wantSuppressed: true},
+		{name: "-i --quiet suppresses inline progress", interactive: true, output: "auto", quiet: true, wantSuppressed: true},
+		{name: "non-interactive default allows inline progress", interactive: false, output: "", wantSuppressed: false},
+		{name: "non-interactive -o json suppresses inline progress", interactive: false, output: "json", wantSuppressed: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			shared := sharedResolverOptions{
+				CliParams: &settings.Run{IsQuiet: tc.quiet},
+				KvxOutputFlags: cmdflags.KvxOutputFlags{
+					Interactive:    tc.interactive,
+					Output:         tc.output,
+					FormatExplicit: tc.output != "",
+				},
+			}
+			assert.Equal(t, tc.wantSuppressed, shared.isProgressSuppressedForResolvers(), "resolvers")
+			sol := &SolutionOptions{sharedResolverOptions: shared}
+			assert.Equal(t, tc.wantSuppressed, sol.isProgressSuppressedForActions(), "actions")
+			if tc.interactive {
+				assert.False(t, sol.isHumanActionOutput(), "isHumanActionOutput must remain false for interactive runs")
+			}
+		})
+	}
+}
+
+func TestRunSolution_PlainInteractive_InlineProgressThenPostRunKvx(t *testing.T) {
+	// Not parallel: invokes upstream kvx tui.Run.
 
 	dir := t.TempDir()
 	solPath := filepath.Join(dir, "solution.yaml")
 	solYAML := `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
-  name: live-plain-demo
+  name: plain-interactive-demo
   version: 1.0.0
 spec:
   resolvers:
@@ -303,8 +372,7 @@ spec:
 
 	prov := &slowStreamProvider{
 		name:  "slow-stream",
-		delay: 40 * time.Millisecond,
-		lines: []string{"building artifact...", "artifact ready"},
+		delay: 20 * time.Millisecond,
 	}
 	reg := newTestRegistryWithSlow(t, prov)
 
@@ -314,6 +382,16 @@ spec:
 	ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
 
 	var sawFinalOutputs atomic.Bool
+	var gotUpdatesNil bool
+	var capturedData any
+	headless := headlessLiveTUIRunner(t, nil, func(view string) bool {
+		if strings.Contains(view, "outputs") && strings.Contains(view, "succeeded") {
+			sawFinalOutputs.Store(true)
+			return true
+		}
+		return false
+	})
+
 	opts := &SolutionOptions{
 		BinaryName:    "scafctl",
 		ActionTimeout: settings.DefaultActionTimeout,
@@ -328,25 +406,88 @@ spec:
 				Interactive: true,
 				Output:      "auto",
 			},
-			liveTUIRunner: headlessLiveTUIRunner(t, nil, func(view string) bool {
-				if strings.Contains(view, "outputs") && strings.Contains(view, "succeeded") {
-					sawFinalOutputs.Store(true)
-					return true
-				}
-				return false
-			}),
+			liveTUIRunner: func(kvxOpts *kvx.OutputOptions, data any) error {
+				gotUpdatesNil = kvxOpts.Updates == nil
+				capturedData = data
+				return headless(kvxOpts, data)
+			},
 		},
 	}
 
 	err := opts.Run(ctx)
 	require.NoError(t, err)
-	assert.True(t, sawFinalOutputs.Load(), "expected plain -i TUI to transition in-place to final results containing workflow outputs")
-	// Raw stdout/stderr must remain clean during live -i execution (alt-screen isolation).
-	assert.Empty(t, outBuf.String(), "raw stdout should not be written during live -i execution")
-	assert.Empty(t, errBuf.String(), "raw stderr/LiveRenderer should stay silent during live -i execution")
+	assert.True(t, gotUpdatesNil, "plain -i must open post-run kvx without a live Updates channel")
+	assert.True(t, sawFinalOutputs.Load(), "expected post-run kvx TUI to render completed workflow outputs")
+	assert.Empty(t, outBuf.String(), "raw stdout should stay clean for kvx")
+	assert.Contains(t, errBuf.String(), "[ok] step1", "plain -i should render inline progress on stderr during execution")
+	assert.Contains(t, errBuf.String(), "[ok] step2")
+
+	finalMap, ok := capturedData.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "succeeded", finalMap["status"])
+	outputsMap, ok := finalMap["outputs"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "hello-world", outputsMap["result"])
 }
 
-func TestRunSolution_LiveGraphInteractive_StreamsNodeTransitions(t *testing.T) {
+func TestRunSolution_PlainInteractive_ActionHardFailReturnsActionFailedWithoutTUI(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	solPath := filepath.Join(dir, "solution.yaml")
+	solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: plain-fail-demo
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      failing:
+        provider: slow-stream
+        inputs:
+          value: fail
+`
+	require.NoError(t, os.WriteFile(solPath, []byte(solYAML), 0o600))
+
+	prov := &slowStreamProvider{name: "slow-stream", fail: true}
+	reg := newTestRegistryWithSlow(t, prov)
+
+	var outBuf, errBuf bytes.Buffer
+	ioStreams := terminal.NewIOStreams(io.NopCloser(strings.NewReader("")), &outBuf, &errBuf, false)
+	cliParams := &settings.Run{BinaryName: "scafctl", NoColor: true}
+	ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
+
+	tuiLaunched := false
+	opts := &SolutionOptions{
+		BinaryName:    "scafctl",
+		ActionTimeout: settings.DefaultActionTimeout,
+		sharedResolverOptions: sharedResolverOptions{
+			IOStreams:       ioStreams,
+			CliParams:       cliParams,
+			File:            solPath,
+			registry:        reg,
+			ResolverTimeout: settings.DefaultResolverTimeout,
+			PhaseTimeout:    settings.DefaultPhaseTimeout,
+			KvxOutputFlags: cmdflags.KvxOutputFlags{
+				Interactive: true,
+				Output:      "auto",
+			},
+			liveTUIRunner: func(_ *kvx.OutputOptions, _ any) error {
+				tuiLaunched = true
+				return nil
+			},
+		},
+	}
+
+	err := opts.Run(ctx)
+	require.Error(t, err)
+	assert.Equal(t, exitcode.ActionFailed, exitcode.GetCode(err))
+	assert.False(t, tuiLaunched, "plain -i should not launch kvx TUI on action hard failure")
+	assert.Contains(t, errBuf.String(), "boom from slow provider")
+}
+
+func TestRunSolution_LiveGraphInteractive_StreamsNodeTransitionsAndTerminalOutputs(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -403,6 +544,7 @@ spec:
 				Output:      "graph",
 			},
 			liveTUIRunner: func(kvxOpts *kvx.OutputOptions, initial any) error {
+				require.NotNil(t, kvxOpts.Updates)
 				capturedPayloads = append(capturedPayloads, initial)
 				for upd := range kvxOpts.Updates {
 					capturedPayloads = append(capturedPayloads, upd)
@@ -437,13 +579,22 @@ spec:
 		}
 	}
 
-	// Final payload must be a succeeded graphview.View with captured output and workflow outputs.
+	// Final payload must be a succeeded graphview.View with captured output,
+	// workflow outputs in Summary, and terminal __outputs node at Phase 3.
 	finalView, ok := capturedPayloads[len(capturedPayloads)-1].(*graphview.View)
 	require.True(t, ok)
-	require.Len(t, finalView.Nodes, 2)
+	require.Len(t, finalView.Nodes, 3)
 	assert.Equal(t, "succeeded", finalView.Nodes[0].Status)
 	assert.Contains(t, finalView.Nodes[0].Output, "step log line 1")
 	assert.Equal(t, "succeeded", finalView.Nodes[1].Status)
+	term := finalView.Nodes[2]
+	assert.Equal(t, "__outputs", term.ID)
+	assert.Equal(t, "Outputs", term.Label)
+	assert.Equal(t, "outputs", term.Kind)
+	assert.Equal(t, 3, term.Phase)
+	assert.Equal(t, "succeeded", term.Status)
+	assert.Equal(t, []graphview.OutputItem{{Name: "status", Value: "built"}}, term.Outputs)
+
 	require.NotNil(t, finalView.Summary)
 	outputsMap, ok := finalView.Summary["outputs"].(map[string]any)
 	require.True(t, ok)
@@ -453,7 +604,7 @@ spec:
 	assert.Empty(t, errBuf.String())
 }
 
-func TestRunAction_LiveInteractive_EmbedderBinaryName(t *testing.T) {
+func TestRunAction_PlainInteractive_EmbedderBinaryName(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -480,6 +631,7 @@ spec:
 	ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
 
 	var seenAppName string
+	var gotUpdatesNil bool
 	var finalPayload any
 	opts := &ActionOptions{
 		BinaryName:    "mycli",
@@ -495,13 +647,10 @@ spec:
 				Interactive: true,
 				Output:      "auto",
 			},
-			liveTUIRunner: func(kvxOpts *kvx.OutputOptions, initial any) error {
+			liveTUIRunner: func(kvxOpts *kvx.OutputOptions, data any) error {
 				seenAppName = kvxOpts.AppName
-				_, isSteps := initial.([]graphview.LiveStep)
-				assert.True(t, isSteps, "expected initial plain -i payload to be []graphview.LiveStep")
-				for upd := range kvxOpts.Updates {
-					finalPayload = upd
-				}
+				gotUpdatesNil = kvxOpts.Updates == nil
+				finalPayload = data
 				return nil
 			},
 		},
@@ -510,13 +659,14 @@ spec:
 	err := opts.Run(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, "mycli run action", seenAppName)
+	assert.True(t, gotUpdatesNil, "plain -i on run action must open post-run kvx without Updates")
 	finalMap, ok := finalPayload.(map[string]any)
-	require.True(t, ok, "expected final plain -i payload to transition to structured action result map")
+	require.True(t, ok, "expected final plain -i payload to be structured action result map")
 	assert.Equal(t, "succeeded", finalMap["status"])
-	assert.Empty(t, errBuf.String())
+	assert.Contains(t, errBuf.String(), "[ok] hello", "plain -i on run action should emit inline progress on stderr")
 }
 
-func TestRunResolver_LiveInteractive_PlainAndGraph(t *testing.T) {
+func TestRunResolver_PlainAndGraphInteractive(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -543,71 +693,164 @@ spec:
 `
 	require.NoError(t, os.WriteFile(solPath, []byte(solYAML), 0o600))
 
-	for _, outFmt := range []string{"auto", "graph"} {
-		t.Run("format_"+outFmt, func(t *testing.T) {
-			t.Parallel()
+	t.Run("plain -i runs with inline progress then opens post-run kvx", func(t *testing.T) {
+		t.Parallel()
 
-			prov := &slowStreamProvider{
-				name:  "slow-stream",
-				delay: 30 * time.Millisecond,
-				lines: []string{"resolver stream noise that must be suppressed"},
-			}
-			reg := newTestRegistryWithSlow(t, prov)
+		prov := &slowStreamProvider{
+			name:  "slow-stream",
+			delay: 20 * time.Millisecond,
+			lines: []string{"sensitive-resolver-stream-must-be-suppressed"},
+		}
+		reg := newTestRegistryWithSlow(t, prov)
 
-			var outBuf, errBuf bytes.Buffer
-			ioStreams := terminal.NewIOStreams(io.NopCloser(strings.NewReader("")), &outBuf, &errBuf, false)
-			cliParams := &settings.Run{BinaryName: "scafctl", NoColor: true}
-			ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
+		var outBuf, errBuf bytes.Buffer
+		ioStreams := terminal.NewIOStreams(io.NopCloser(strings.NewReader("")), &outBuf, &errBuf, false)
+		cliParams := &settings.Run{BinaryName: "scafctl", NoColor: true}
+		ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
 
-			var initialPayload, finalPayload any
-			opts := &ResolverOptions{
-				BinaryName: "scafctl",
-				sharedResolverOptions: sharedResolverOptions{
-					IOStreams:       ioStreams,
-					CliParams:       cliParams,
-					File:            solPath,
-					registry:        reg,
-					ResolverTimeout: settings.DefaultResolverTimeout,
-					PhaseTimeout:    settings.DefaultPhaseTimeout,
-					KvxOutputFlags: cmdflags.KvxOutputFlags{
-						Interactive: true,
-						Output:      outFmt,
-					},
-					liveTUIRunner: func(kvxOpts *kvx.OutputOptions, initial any) error {
-						initialPayload = initial
-						for upd := range kvxOpts.Updates {
-							finalPayload = upd
-						}
-						return nil
-					},
+		var gotUpdatesNil bool
+		var finalPayload any
+		opts := &ResolverOptions{
+			BinaryName: "scafctl",
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       ioStreams,
+				CliParams:       cliParams,
+				File:            solPath,
+				Progress:        "plain",
+				registry:        reg,
+				ResolverTimeout: settings.DefaultResolverTimeout,
+				PhaseTimeout:    settings.DefaultPhaseTimeout,
+				KvxOutputFlags: cmdflags.KvxOutputFlags{
+					Interactive: true,
+					Output:      "auto",
 				},
-			}
+				liveTUIRunner: func(kvxOpts *kvx.OutputOptions, data any) error {
+					gotUpdatesNil = kvxOpts.Updates == nil
+					finalPayload = data
+					return nil
+				},
+			},
+		}
 
-			err := opts.Run(ctx)
-			require.NoError(t, err)
-			assert.Empty(t, outBuf.String())
-			assert.Empty(t, errBuf.String(), "resolver provider streams must not leak to stderr during live -i")
+		require.NoError(t, opts.Run(ctx))
+		assert.True(t, gotUpdatesNil)
+		assert.Empty(t, outBuf.String())
+		assert.Contains(t, errBuf.String(), "[ok] env", "plain -i resolver run should emit inline progress on stderr")
+		assert.NotContains(t, errBuf.String(), "sensitive-resolver-stream-must-be-suppressed", "plain -i resolver run must suppress provider output streams")
+		fm, ok := finalPayload.(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, map[string]any{"success": true, "value": "staging"}, fm["env"])
+		assert.Equal(t, "env=staging", fm["banner"])
+	})
 
-			if outFmt == "graph" {
-				_, ok := initialPayload.(*graphview.View)
-				require.True(t, ok)
-				fv, ok := finalPayload.(*graphview.View)
-				require.True(t, ok)
-				require.Len(t, fv.Nodes, 2)
-				assert.Equal(t, "succeeded", fv.Nodes[0].Status)
-				assert.Equal(t, "succeeded", fv.Nodes[1].Status)
-			} else {
-				_, ok := initialPayload.([]graphview.LiveStep)
-				require.True(t, ok)
-				fm, ok := finalPayload.(map[string]any)
-				require.True(t, ok)
-				assert.Equal(t, map[string]any{"success": true, "value": "staging"}, fm["env"])
-			}
-		})
-	}
+	t.Run("-o graph -i streams live DAG and appends terminal summary node", func(t *testing.T) {
+		t.Parallel()
+
+		prov := &slowStreamProvider{
+			name:  "slow-stream",
+			delay: 30 * time.Millisecond,
+			lines: []string{"resolver stream noise that must be suppressed"},
+		}
+		reg := newTestRegistryWithSlow(t, prov)
+
+		var outBuf, errBuf bytes.Buffer
+		ioStreams := terminal.NewIOStreams(io.NopCloser(strings.NewReader("")), &outBuf, &errBuf, false)
+		cliParams := &settings.Run{BinaryName: "scafctl", NoColor: true}
+		ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
+
+		var initialPayload, finalPayload any
+		opts := &ResolverOptions{
+			BinaryName: "scafctl",
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       ioStreams,
+				CliParams:       cliParams,
+				File:            solPath,
+				registry:        reg,
+				ResolverTimeout: settings.DefaultResolverTimeout,
+				PhaseTimeout:    settings.DefaultPhaseTimeout,
+				KvxOutputFlags: cmdflags.KvxOutputFlags{
+					Interactive: true,
+					Output:      "graph",
+				},
+				liveTUIRunner: func(kvxOpts *kvx.OutputOptions, initial any) error {
+					require.NotNil(t, kvxOpts.Updates)
+					initialPayload = initial
+					for upd := range kvxOpts.Updates {
+						finalPayload = upd
+					}
+					return nil
+				},
+			},
+		}
+
+		require.NoError(t, opts.Run(ctx))
+		assert.Empty(t, outBuf.String())
+		assert.Empty(t, errBuf.String(), "resolver provider streams must not leak to stderr during live -o graph -i")
+
+		_, ok := initialPayload.(*graphview.View)
+		require.True(t, ok)
+		fv, ok := finalPayload.(*graphview.View)
+		require.True(t, ok)
+		require.Len(t, fv.Nodes, 3)
+		assert.Equal(t, "succeeded", fv.Nodes[0].Status)
+		assert.Equal(t, "succeeded", fv.Nodes[1].Status)
+		assert.Equal(t, "__summary", fv.Nodes[2].ID)
+		assert.Equal(t, "Resolvers Complete", fv.Nodes[2].Label)
+		assert.Equal(t, "summary", fv.Nodes[2].Kind)
+		assert.Equal(t, 3, fv.Nodes[2].Phase)
+	})
+
+	t.Run("-o graph -i phase timeout falls back to failure graph view", func(t *testing.T) {
+		t.Parallel()
+
+		prov := &slowStreamProvider{
+			name:  "slow-stream",
+			delay: 200 * time.Millisecond,
+		}
+		reg := newTestRegistryWithSlow(t, prov)
+
+		var outBuf, errBuf bytes.Buffer
+		ioStreams := terminal.NewIOStreams(io.NopCloser(strings.NewReader("")), &outBuf, &errBuf, false)
+		cliParams := &settings.Run{BinaryName: "scafctl", NoColor: true}
+		ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
+
+		var finalPayload any
+		opts := &ResolverOptions{
+			BinaryName: "scafctl",
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       ioStreams,
+				CliParams:       cliParams,
+				File:            solPath,
+				registry:        reg,
+				ResolverTimeout: settings.DefaultResolverTimeout,
+				PhaseTimeout:    time.Nanosecond,
+				KvxOutputFlags: cmdflags.KvxOutputFlags{
+					Interactive: true,
+					Output:      "graph",
+				},
+				liveTUIRunner: func(kvxOpts *kvx.OutputOptions, initial any) error {
+					finalPayload = initial
+					for upd := range kvxOpts.Updates {
+						finalPayload = upd
+					}
+					return nil
+				},
+			},
+		}
+
+		err := opts.Run(ctx)
+		require.Error(t, err)
+		assert.Equal(t, exitcode.GeneralError, exitcode.GetCode(err))
+		fv, ok := finalPayload.(*graphview.View)
+		require.True(t, ok)
+		assert.Equal(t, "failed", fv.Summary["status"], "phase timeout must render a failed graph view instead of Resolvers Complete")
+		for _, n := range fv.Nodes {
+			assert.NotEqual(t, "Resolvers Complete", n.Label)
+		}
+	})
 }
 
-func TestRunSolution_LiveInteractive_EarlyExitCancelsWithInterrupted(t *testing.T) {
+func TestRunSolution_LiveGraphInteractive_EarlyExitCancelsWithInterrupted(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -655,7 +898,6 @@ spec:
 				Output:      "graph",
 			},
 			liveTUIRunner: func(_ *kvx.OutputOptions, _ any) error {
-				// Wait until the action actually starts running, then simulate early 'q' exit.
 				select {
 				case <-prov.started:
 				case <-time.After(3 * time.Second):
@@ -677,7 +919,7 @@ spec:
 	}
 }
 
-func TestRunResolver_LiveInteractive_EarlyExitCancelsWithInterrupted(t *testing.T) {
+func TestRunResolver_LiveGraphInteractive_EarlyExitCancelsWithInterrupted(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -722,7 +964,7 @@ spec:
 			PhaseTimeout:    settings.DefaultPhaseTimeout,
 			KvxOutputFlags: cmdflags.KvxOutputFlags{
 				Interactive: true,
-				Output:      "auto",
+				Output:      "graph",
 			},
 			liveTUIRunner: func(_ *kvx.OutputOptions, _ any) error {
 				select {
@@ -746,7 +988,7 @@ spec:
 	}
 }
 
-func TestRunSolution_LiveInteractive_ActionFailureReturnsActionFailedAfterTUIExit(t *testing.T) {
+func TestRunSolution_LiveGraphInteractive_ActionFailureReturnsActionFailedAfterTUIExit(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -790,7 +1032,7 @@ spec:
 			PhaseTimeout:    settings.DefaultPhaseTimeout,
 			KvxOutputFlags: cmdflags.KvxOutputFlags{
 				Interactive: true,
-				Output:      "auto",
+				Output:      "graph",
 			},
 			liveTUIRunner: func(kvxOpts *kvx.OutputOptions, _ any) error {
 				for upd := range kvxOpts.Updates {
@@ -804,16 +1046,20 @@ spec:
 	err := opts.Run(ctx)
 	require.Error(t, err)
 	assert.Equal(t, exitcode.ActionFailed, exitcode.GetCode(err))
-	fm, ok := finalPayload.(map[string]any)
+	fv, ok := finalPayload.(*graphview.View)
 	require.True(t, ok)
-	assert.Equal(t, "failed", fm["status"])
+	require.Len(t, fv.Nodes, 2)
+	assert.Equal(t, "failed", fv.Nodes[0].Status)
+	assert.Equal(t, "__summary", fv.Nodes[1].ID)
+	assert.Equal(t, "Run Failed", fv.Nodes[1].Label)
+	assert.Equal(t, "failed", fv.Nodes[1].Status)
 	assert.Contains(t, errBuf.String(), "boom from slow provider")
 }
 
-func TestRunSolution_LiveInteractive_ExpressionProjectionAndResolverFailure(t *testing.T) {
+func TestRunSolution_LiveGraphInteractive_ExpressionRedactionAndFailures(t *testing.T) {
 	t.Parallel()
 
-	t.Run("expression projection applied on final payload", func(t *testing.T) {
+	t.Run("expression projection applied on final graph payload", func(t *testing.T) {
 		t.Parallel()
 
 		dir := t.TempDir()
@@ -854,8 +1100,8 @@ spec:
 				PhaseTimeout:    settings.DefaultPhaseTimeout,
 				KvxOutputFlags: cmdflags.KvxOutputFlags{
 					Interactive: true,
-					Output:      "auto",
-					Expression:  "_.outputs.greeting",
+					Output:      "graph",
+					Expression:  "_.summary.outputs.greeting",
 				},
 				liveTUIRunner: func(kvxOpts *kvx.OutputOptions, _ any) error {
 					for upd := range kvxOpts.Updates {
@@ -870,7 +1116,67 @@ spec:
 		assert.Equal(t, "world", finalPayload)
 	})
 
-	t.Run("resolver failure surfaces failure envelope and returns GeneralError", func(t *testing.T) {
+	t.Run("invalid expression emits NewFailureGraphView and exits GeneralError", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		solPath := filepath.Join(dir, "solution.yaml")
+		solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: bad-expr-demo
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      hello:
+        provider: message
+        inputs:
+          message: "hi"
+`
+		require.NoError(t, os.WriteFile(solPath, []byte(solYAML), 0o600))
+		reg := newTestRegistryWithSlow(t, nil)
+		var outBuf, errBuf bytes.Buffer
+		ioStreams := terminal.NewIOStreams(io.NopCloser(strings.NewReader("")), &outBuf, &errBuf, false)
+		cliParams := &settings.Run{BinaryName: "scafctl", NoColor: true}
+		ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
+
+		var finalPayload any
+		opts := &SolutionOptions{
+			BinaryName:    "scafctl",
+			ActionTimeout: settings.DefaultActionTimeout,
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       ioStreams,
+				CliParams:       cliParams,
+				File:            solPath,
+				registry:        reg,
+				ResolverTimeout: settings.DefaultResolverTimeout,
+				PhaseTimeout:    settings.DefaultPhaseTimeout,
+				KvxOutputFlags: cmdflags.KvxOutputFlags{
+					Interactive: true,
+					Output:      "graph",
+					Expression:  "invalid ===",
+				},
+				liveTUIRunner: func(kvxOpts *kvx.OutputOptions, _ any) error {
+					for upd := range kvxOpts.Updates {
+						finalPayload = upd
+					}
+					return nil
+				},
+			},
+		}
+
+		err := opts.Run(ctx)
+		require.Error(t, err)
+		assert.Equal(t, exitcode.GeneralError, exitcode.GetCode(err))
+		fv, ok := finalPayload.(*graphview.View)
+		require.True(t, ok, "failure fallback must be a *graphview.View")
+		require.Len(t, fv.Nodes, 1)
+		assert.Equal(t, "__error", fv.Nodes[0].ID)
+		assert.Equal(t, "failed", fv.Nodes[0].Status)
+	})
+
+	t.Run("resolver failure surfaces failure graph view and returns GeneralError", func(t *testing.T) {
 		t.Parallel()
 
 		dir := t.TempDir()
@@ -917,7 +1223,7 @@ spec:
 				PhaseTimeout:    settings.DefaultPhaseTimeout,
 				KvxOutputFlags: cmdflags.KvxOutputFlags{
 					Interactive: true,
-					Output:      "auto",
+					Output:      "graph",
 				},
 				liveTUIRunner: func(kvxOpts *kvx.OutputOptions, _ any) error {
 					for upd := range kvxOpts.Updates {
@@ -931,12 +1237,17 @@ spec:
 		err := opts.Run(ctx)
 		require.Error(t, err)
 		assert.Equal(t, exitcode.GeneralError, exitcode.GetCode(err))
-		fm, ok := finalPayload.(map[string]any)
+		fv, ok := finalPayload.(*graphview.View)
 		require.True(t, ok)
-		assert.Equal(t, "failed", fm["status"])
+		assert.Contains(t, fv.Title, "res-fail-live-demo")
+		require.Len(t, fv.Nodes, 2)
+		assert.Equal(t, "failed", fv.Nodes[0].Status)
+		assert.Equal(t, "__summary", fv.Nodes[1].ID)
+		assert.Equal(t, "Resolvers Failed", fv.Nodes[1].Label)
+		assert.Equal(t, "failed", fv.Nodes[1].Status)
 	})
 
-	t.Run("plain -i preserves captured stream output and graph -i scrubs sensitive resolver outputs", func(t *testing.T) {
+	t.Run("plain -i and -o graph -i both scrub sensitive resolver outputs", func(t *testing.T) {
 		t.Parallel()
 
 		dir := t.TempDir()
@@ -966,6 +1277,9 @@ spec:
       echoed:
         value:
           expr: "__actions.work.results.value"
+      envelopeShaped:
+        value:
+          expr: '{"status": __actions.work.results.value, "actions": {}}'
 `
 		require.NoError(t, os.WriteFile(solPath, []byte(solYAML), 0o600))
 		prov := &slowStreamProvider{
@@ -974,7 +1288,7 @@ spec:
 		}
 		reg := newTestRegistryWithSlow(t, prov)
 
-		// 1. Plain -i preserves captured output on action entry and redacts sensitive value.
+		// 1. Plain -i redacts sensitive resolver values in post-run kvx payload.
 		var outBuf, errBuf bytes.Buffer
 		ioStreams := terminal.NewIOStreams(io.NopCloser(strings.NewReader("")), &outBuf, &errBuf, false)
 		cliParams := &settings.Run{BinaryName: "scafctl", NoColor: true}
@@ -992,10 +1306,9 @@ spec:
 				ResolverTimeout: settings.DefaultResolverTimeout,
 				PhaseTimeout:    settings.DefaultPhaseTimeout,
 				KvxOutputFlags:  cmdflags.KvxOutputFlags{Interactive: true, Output: "auto"},
-				liveTUIRunner: func(kvxOpts *kvx.OutputOptions, _ any) error {
-					for upd := range kvxOpts.Updates {
-						plainFinal = upd
-					}
+				liveTUIRunner: func(kvxOpts *kvx.OutputOptions, data any) error {
+					assert.Nil(t, kvxOpts.Updates)
+					plainFinal = data
 					return nil
 				},
 			},
@@ -1003,15 +1316,9 @@ spec:
 		require.NoError(t, opts.Run(ctx))
 		plainMap, ok := plainFinal.(map[string]any)
 		require.True(t, ok)
-		actionsMap, ok := plainMap["actions"].(map[string]any)
-		require.True(t, ok)
-		workMap, ok := actionsMap["work"].(map[string]any)
-		require.True(t, ok)
-		captured, _ := workMap["output"].(string)
-		assert.Contains(t, captured, "captured line alpha")
-		assert.NotContains(t, captured, "super-secret-value-12345")
+		assert.NotContains(t, fmt.Sprintf("%v", plainMap), "super-secret-value-12345")
 
-		// 2. -o graph -i redacts sensitive resolver values echoed into workflow outputs.
+		// 2. -o graph -i redacts sensitive resolver values in Summary["outputs"] and terminal __outputs node.
 		var graphFinal any
 		graphOpts := &SolutionOptions{
 			BinaryName:    "scafctl",
@@ -1038,6 +1345,12 @@ spec:
 		outMap, ok := fv.Summary["outputs"].(map[string]any)
 		require.True(t, ok)
 		assert.NotContains(t, fmt.Sprintf("%v", outMap["echoed"]), "super-secret-value-12345")
+		assert.NotContains(t, fmt.Sprintf("%v", outMap["envelopeShaped"]), "super-secret-value-12345")
+		require.Len(t, fv.Nodes, 2)
+		assert.Equal(t, "__outputs", fv.Nodes[1].ID)
+		require.Len(t, fv.Nodes[1].Outputs, 2)
+		assert.NotContains(t, fmt.Sprintf("%v", fv.Nodes[1].Outputs[0].Value), "super-secret-value-12345")
+		assert.NotContains(t, fmt.Sprintf("%v", fv.Nodes[1].Outputs[1].Value), "super-secret-value-12345")
 	})
 
 	t.Run("run resolver -i show-execution, validation error, invalid where, and binary fallback", func(t *testing.T) {
@@ -1102,8 +1415,9 @@ spec:
 		require.Error(t, err)
 		assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
 
-		// ValidationError policy + ShowExecution + BinaryName fallback from CliParams.
+		// Plain -i with ValidationError policy + ShowExecution + BinaryName fallback from CliParams.
 		var seenAppName string
+		var gotUpdatesNil bool
 		var finalRes any
 		valOpts := &ResolverOptions{
 			ShowExecution: true,
@@ -1116,11 +1430,10 @@ spec:
 				ResolverTimeout:   settings.DefaultResolverTimeout,
 				PhaseTimeout:      settings.DefaultPhaseTimeout,
 				KvxOutputFlags:    cmdflags.KvxOutputFlags{Interactive: true, Output: "auto"},
-				liveTUIRunner: func(kvxOpts *kvx.OutputOptions, _ any) error {
+				liveTUIRunner: func(kvxOpts *kvx.OutputOptions, data any) error {
 					seenAppName = kvxOpts.AppName
-					for upd := range kvxOpts.Updates {
-						finalRes = upd
-					}
+					gotUpdatesNil = kvxOpts.Updates == nil
+					finalRes = data
 					return nil
 				},
 			},
@@ -1129,6 +1442,7 @@ spec:
 		require.Error(t, err)
 		assert.Equal(t, exitcode.ValidationFailed, exitcode.GetCode(err))
 		assert.Equal(t, "mycli run resolver", seenAppName)
+		assert.True(t, gotUpdatesNil)
 		resMap, ok := finalRes.(map[string]any)
 		require.True(t, ok)
 		assert.Contains(t, resMap, "__execution")
@@ -1231,7 +1545,7 @@ spec:
 	}
 }
 
-func TestRunSolution_LiveInteractive_ScrubsShortNumericSensitiveWorkflowOutput(t *testing.T) {
+func TestRunSolution_Interactive_ScrubsShortNumericSensitiveWorkflowOutput(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -1247,7 +1561,7 @@ spec:
       emit:
         provider: slow-stream
         inputs:
-          value: done
+          value: "PIN: 42"
     outputs:
       pin:
         value: 42
@@ -1287,8 +1601,10 @@ spec:
 					},
 					liveTUIRunner: func(kvxOpts *kvx.OutputOptions, initial any) error {
 						finalPayload = initial
-						for upd := range kvxOpts.Updates {
-							finalPayload = upd
+						if kvxOpts.Updates != nil {
+							for upd := range kvxOpts.Updates {
+								finalPayload = upd
+							}
 						}
 						return nil
 					},
@@ -1300,25 +1616,25 @@ spec:
 			if outFmt == "graph" {
 				fv, ok := finalPayload.(*graphview.View)
 				require.True(t, ok)
-				require.Len(t, fv.Nodes, 1)
+				require.Len(t, fv.Nodes, 2)
 				assert.NotContains(t, fv.Nodes[0].Output, "42")
 				assert.Contains(t, fv.Nodes[0].Output, redact.RedactedPlaceholder)
 				outputs, ok := fv.Summary["outputs"].(map[string]any)
 				require.True(t, ok)
 				assert.Equal(t, redact.RedactedPlaceholder, outputs["pin"])
+				assert.Equal(t, "__outputs", fv.Nodes[1].ID)
+				assert.Equal(t, []graphview.OutputItem{{Name: "pin", Value: redact.RedactedPlaceholder}}, fv.Nodes[1].Outputs)
 			} else {
 				fm, ok := finalPayload.(map[string]any)
 				require.True(t, ok)
+				outputs, ok := fm["outputs"].(map[string]any)
+				require.True(t, ok)
+				assert.Equal(t, redact.RedactedPlaceholder, outputs["pin"])
 				actionsMap, ok := fm["actions"].(map[string]any)
 				require.True(t, ok)
 				emitMap, ok := actionsMap["emit"].(map[string]any)
 				require.True(t, ok)
-				captured, _ := emitMap["output"].(string)
-				assert.NotContains(t, captured, "42")
-				assert.Contains(t, captured, redact.RedactedPlaceholder)
-				outputs, ok := fm["outputs"].(map[string]any)
-				require.True(t, ok)
-				assert.Equal(t, redact.RedactedPlaceholder, outputs["pin"])
+				assert.NotContains(t, fmt.Sprintf("%v", emitMap["results"]), "42")
 			}
 		})
 	}
@@ -1341,7 +1657,7 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-func TestRunResolver_LiveInteractive_DefersWarnValueSizeLogUntilPostTUI(t *testing.T) {
+func TestRunResolver_LiveGraphInteractive_DefersWarnValueSizeLogUntilPostTUI(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -1384,7 +1700,7 @@ spec:
 			WarnValueSize:   4,
 			KvxOutputFlags: cmdflags.KvxOutputFlags{
 				Interactive: true,
-				Output:      "auto",
+				Output:      "graph",
 			},
 			liveTUIRunner: func(kvxOpts *kvx.OutputOptions, _ any) error {
 				logLenAtTUIStart = len(logBuf.String())

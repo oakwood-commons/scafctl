@@ -215,6 +215,9 @@ Examples:
   # Render action results as a tree
   scafctl run action lint -o tree
 
+  # Watch live action execution as an interactive phased DAG graph
+  scafctl run action lint -o graph -i
+
   # Dry run
   scafctl run action lint --dry-run`, settings.CliBinaryName, cliParams.BinaryName),
 		Args: cobra.ArbitraryArgs,
@@ -736,9 +739,9 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		return o.executeDryRun(ctx, actionCtx, sol, reg, params, workflow, resolvers, stateData, originalCwd, stateSeed)
 	}
 
-	// Live interactive streaming (-i and -o graph -i): launch kvx immediately
-	// and stream resolver + action progress until completion or early cancel.
-	if o.shouldStreamLiveInteractive() {
+	// Live interactive graph streaming (-o graph -i): launch kvx immediately
+	// and stream resolver + action DAG progress until completion or early cancel.
+	if o.shouldStreamLiveGraph() {
 		actionNames := o.Names
 		if o.hasSelectedNames {
 			actionNames = o.selectedNames
@@ -854,8 +857,8 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 			len(graph.Actions),
 			o.Verbose,
 			solRedactHelper.isQuietActionOutput(),
-			o.Interactive,
-			!solRedactHelper.isHumanActionOutput(),
+			false,
+			solRedactHelper.isProgressSuppressedForActions(),
 			func(s string) string {
 				return solRedactHelper.redactDisplayString(actionCtx, s)
 			},
