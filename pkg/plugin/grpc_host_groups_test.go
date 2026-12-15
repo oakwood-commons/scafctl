@@ -65,7 +65,7 @@ func TestHostServiceServer_GetAuthGroups_Denied(t *testing.T) {
 		HandlerName: "entra",
 	})
 	require.NoError(t, err)
-	assert.Contains(t, resp.Error, "access denied")
+	assert.Contains(t, resp.Error, "not granted")
 }
 
 func TestHostServiceServer_GetAuthGroups_FuncError(t *testing.T) {
@@ -124,7 +124,7 @@ func TestHostServiceServer_GetAuthGroups_WiredFromRegistry_Denied(t *testing.T) 
 		HandlerName: "entra",
 	})
 	require.NoError(t, err)
-	assert.Contains(t, resp.Error, "access denied")
+	assert.Contains(t, resp.Error, "not granted")
 	assert.Nil(t, resp.Groups)
 
 	// Empty HandlerName must also be rejected rather than bypassing the allowlist via default handler.
@@ -132,7 +132,7 @@ func TestHostServiceServer_GetAuthGroups_WiredFromRegistry_Denied(t *testing.T) 
 		HandlerName: "",
 	})
 	require.NoError(t, err)
-	assert.Contains(t, resp.Error, "access denied")
+	assert.Contains(t, resp.Error, "not granted")
 	assert.Nil(t, resp.Groups)
 }
 

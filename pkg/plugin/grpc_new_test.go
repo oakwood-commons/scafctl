@@ -1070,7 +1070,7 @@ func TestHostServiceServer_AuthHandlerRestriction(t *testing.T) {
 	called = false
 	resp, err = server.GetAuthIdentity(ctx, &proto.GetAuthIdentityRequest{HandlerName: "aws", Scope: "admin"})
 	require.NoError(t, err)
-	assert.Contains(t, resp.Error, "access denied")
+	assert.Contains(t, resp.Error, "not granted")
 	assert.False(t, called)
 
 	// Empty handler is denied when an allowlist is configured (prevents
@@ -1078,7 +1078,7 @@ func TestHostServiceServer_AuthHandlerRestriction(t *testing.T) {
 	called = false
 	resp, err = server.GetAuthIdentity(ctx, &proto.GetAuthIdentityRequest{HandlerName: "", Scope: "read"})
 	require.NoError(t, err)
-	assert.Contains(t, resp.Error, "access denied")
+	assert.Contains(t, resp.Error, "not granted")
 	assert.False(t, called)
 }
 

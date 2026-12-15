@@ -374,6 +374,22 @@ catalogs:
 # Plugins - Plugin management configuration
 # =============================================================================
 plugins:
+  # Environment variables every provider plugin process may see, on top of the
+  # minimal built-in set (PATH, HOME, TMPDIR, USER, locale and timezone
+  # variables, and the Windows equivalents). A provider plugin started by
+  # scafctl never inherits the rest of your environment, so credentials such as
+  # GITHUB_TOKEN or AWS_SECRET_ACCESS_KEY stay out of reach unless granted here
+  # or by the plugin's own bundle.plugins[].env list.
+  # Entries are exact variable names or a prefix with one trailing '*' (at most
+  # 64). This list only widens the environment; it cannot grant auth handlers
+  # or secrets, which are granted per plugin in the solution.
+  # env:
+  #   allow:
+  #     - "HTTPS_PROXY"
+  #     - "NO_PROXY"
+  #     - "SSL_CERT_FILE"
+  #     - "MYCORP_*"
+
   # Sigstore/cosign signature verification for plugin binaries
   signatures:
     # Verification mode:

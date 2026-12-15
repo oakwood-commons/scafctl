@@ -265,8 +265,14 @@ func TestProviderOptions_Run_RejectsPluginDirBeforeStartupUnderPolicy(t *testing
 	assert.False(t, spawned.Load(), "directory plugin binary must not be started when policy restrictions are active")
 
 	// Confirm the symlinked helper fixture actually spawns when no restrictions are active.
+	// Provider plugin processes get a sanitized environment by default (see
+	// plugin-isolation.md), so the fixture's callback address must be granted
+	// explicitly, the same way a real deployment would grant it via
+	// plugins.env.allow.
 	unrestrictedCtx := logger.WithLogger(context.Background(), &lgr)
-	unrestrictedCtx = config.WithConfig(unrestrictedCtx, &config.Config{})
+	unrestrictedCtx = config.WithConfig(unrestrictedCtx, &config.Config{
+		Plugins: config.PluginsConfig{Env: config.PluginEnvConfig{Allow: []string{"SCAFCTL_TEST_PLUGIN_CALLBACK_ADDR"}}},
+	})
 	unrestrictedCtx = writer.WithWriter(unrestrictedCtx, writer.New(ioStreams, cliParams))
 	require.NoError(t, opts.Run(unrestrictedCtx))
 	assert.Eventually(t, spawned.Load, time.Second, 10*time.Millisecond, "unrestricted --plugin-dir should attempt to start the symlinked plugin fixture")

@@ -53,8 +53,8 @@ func PoolErrorHTTPStatus(err error) int {
 		return 403 // Forbidden — the server does not serve that registry
 	case errors.Is(err, ErrCatalogConflict):
 		return 400 // Bad Request — the dependency's source and catalog contradict
-	case errors.Is(err, ErrPluginBusyVersionConflict):
-		return 409 // Conflict — active version in use
+	case errors.Is(err, ErrPluginBusyVersionConflict), errors.Is(err, ErrPluginGrantsConflict):
+		return 409 // Conflict: the running process serves other requests with a different version or grants
 	case errors.Is(err, ErrPoolFull):
 		return 503 // Service Unavailable — capacity exhaustion
 	case errors.Is(err, ErrPoolClosed):
@@ -424,12 +424,16 @@ func (p *Pool) Adopt(name string, client *Client, dep solution.PluginDependency,
 // Ensure guarantees that all plugins in deps are running and registered in
 // the provider registry. For plugins already in the pool and healthy, this
 // is a no-op. For new plugins, it fetches, spawns, and registers them.
+//
+// Ensure holds no reference, so a plugin it loaded can be replaced afterwards
+// (for example by a request that grants it different things); callers that run
+// a plugin use EnsureAndAcquire.
 func (p *Pool) Ensure(ctx context.Context, deps []solution.PluginDependency) error {
 	for _, dep := range deps {
 		if dep.Kind != solution.PluginKindProvider {
 			continue
 		}
-		if _, err := p.ensureOne(ctx, dep, false); err != nil {
+		if _, err := p.ensureGranted(ctx, dep, false); err != nil {
 			return err
 		}
 	}
@@ -451,7 +455,7 @@ func (p *Pool) EnsureAndAcquire(ctx context.Context, deps []solution.PluginDepen
 		if dep.Kind != solution.PluginKindProvider {
 			continue
 		}
-		ok, eErr := p.ensureOne(ctx, dep, true)
+		ok, eErr := p.ensureGranted(ctx, dep, true)
 		if eErr != nil {
 			// Release anything already acquired before returning the error.
 			for _, name := range acquired {
@@ -851,7 +855,9 @@ func (p *Pool) spawnLocked(ctx context.Context, name string, dep solution.Plugin
 		return false, nil
 	}
 
-	// Security: reject if external plugins are disabled entirely.
+	// Security: reject if external plugins are disabled entirely. Pool.spawnPermitted
+	// repeats this check and the allowlist check below, and
+	// Pool.cacheSpawnPermitted repeats ensureCacheOnly's; keep them in step.
 	if p.opts.disableExternal {
 		p.mu.Unlock()
 		if replaced != nil {
@@ -1137,7 +1143,10 @@ func (p *Pool) spawn(ctx, reqCtx context.Context, entry *poolEntry, cancel conte
 	}
 
 	// Spawn client, optionally sanitizing the environment.
-	clientOpts := buildSpawnClientOpts(p.opts.sanitizeEnv, p.opts.clientOpts)
+	clientOpts := providerSpawnOptions(p.opts.sanitizeEnv, p.opts.clientOpts)
+	// Per-declaration credential grants: the entry's dependency carries the
+	// solution's grants (env, authHandlers, secrets) for this plugin.
+	clientOpts = append(clientOpts, GrantClientOptions(entry.dep, "")...)
 	spawner := NewClient
 	if p.opts.clientSpawner != nil {
 		spawner = p.opts.clientSpawner

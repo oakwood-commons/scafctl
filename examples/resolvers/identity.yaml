@@ -13,6 +13,15 @@ metadata:
     - resolver-example
   description: Identity provider examples - access authentication info without exposing tokens
 
+bundle:
+  plugins:
+    - name: identity
+      kind: provider
+      version: latest
+      # A provider plugin reaches only the auth handlers its entry grants, and
+      # every request must name one (the default handler is never implied).
+      authHandlers: [entra, github]
+
 spec:
   resolvers:
     # Example 1: Get identity claims from authenticated user
@@ -24,6 +33,7 @@ spec:
           - provider: identity
             inputs:
               operation: claims
+              handler: entra
 
     # Example 2: Get authentication status
     auth_status:
@@ -34,6 +44,7 @@ spec:
           - provider: identity
             inputs:
               operation: status
+              handler: entra
 
     # Example 3: Get status from specific handler
     entra_status:
@@ -57,9 +68,9 @@ spec:
               operation: status
               handler: github
 
-    # Example 4: List all available auth handlers
+    # Example 4: List the auth handlers this plugin is granted
     available_handlers:
-      description: List all registered auth handlers
+      description: List the auth handlers granted to the identity plugin
       type: any
       resolve:
         with:

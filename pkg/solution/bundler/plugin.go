@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 )
 
@@ -34,6 +35,10 @@ func ValidatePlugins(sol *solution.Solution) error {
 		}
 
 		if err := p.ValidateSource(); err != nil {
+			return fmt.Errorf("bundle.plugins[%d] (%s): %w", i, p.LocalName(), err)
+		}
+
+		if err := p.ValidateGrants(settings.CliBinaryName); err != nil {
 			return fmt.Errorf("bundle.plugins[%d] (%s): %w", i, p.LocalName(), err)
 		}
 	}

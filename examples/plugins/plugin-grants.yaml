@@ -1,0 +1,129 @@
+# Plugin Grants Demo
+#
+# A provider plugin is separate, third-party code. It starts with a minimal
+# environment and no access to the host's auth handlers or user secrets. Each
+# bundle.plugins entry grants exactly what that plugin needs:
+#
+#   env           environment variables the plugin process can see
+#                 (exact names, or a prefix ending in one '*')
+#   authHandlers  auth handlers the plugin can ask the host for tokens,
+#                 identity, and groups
+#   secrets       user secrets the plugin can read, read-only
+#                 (exact names, or a prefix ending in one '*')
+#
+# Anything not granted is withheld: a variable reads as unset, and a request for
+# a handler or secret fails with a message naming the YAML to add.
+#
+# Run it (no login required):
+#   scafctl run resolver -f examples/plugins/plugin-grants.yaml
+#
+# Try it with a value the solution grants and one it does not:
+#   DEPLOY_ENV=staging OTHER_VAR=visible scafctl run resolver -f examples/plugins/plugin-grants.yaml
+#   echo "s3cr3t-value" | scafctl secrets set demo-api-token
+#
+# Variables every plugin on a machine needs (proxy settings, certificate
+# bundles) are an operator decision; list them under plugins.env.allow in the
+# scafctl config instead of in each solution.
+#
+# Related documentation:
+#   - docs/tutorials/bundle-plugins-tutorial.md
+#   - docs/tutorials/security-hardening.md
+#   - docs/design/plugin-isolation.md
+
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: plugin-grants-demo
+  displayName: Plugin Grants Demo
+  category: developer-tools
+  tags:
+    - plugin
+    - security
+  description: |
+    Shows how a bundle.plugins entry grants a provider plugin environment
+    variables, auth handlers, and user secrets.
+
+bundle:
+  plugins:
+    # The env provider reads DEPLOY_ENV and any MYAPP_* variable. OTHER_VAR and
+    # every other variable in your shell stay invisible to it.
+    - name: env
+      kind: provider
+      version: latest
+      env: [DEPLOY_ENV, "MYAPP_*"]
+
+    # The secret provider reads and lists demo-api-token and demo-db-* secrets.
+    # Every other user secret is withheld, including from listings.
+    - name: secret
+      kind: provider
+      version: latest
+      secrets: [demo-api-token, "demo-db-*"]
+
+    # The identity provider can reach the github handler and no other. Without
+    # this entry (or with an empty list) every handler is denied.
+    - name: identity
+      kind: provider
+      version: latest
+      authHandlers: [github]
+
+spec:
+  resolvers:
+    deployEnv:
+      description: A granted variable, with a default when the shell does not set it
+      type: string
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: DEPLOY_ENV
+              default: dev
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: __self.value
+
+    appVariables:
+      description: Every MYAPP_* variable; the prefix scopes the listing
+      type: any
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: list
+              prefix: MYAPP_
+
+    ungrantedVariable:
+      description: A variable the env entry does not grant always reads as unset
+      type: any
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: OTHER_VAR
+              default: withheld-from-the-plugin
+
+    grantedSecret:
+      description: A granted secret, with a fallback when it is not set
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: secret
+            inputs:
+              operation: get
+              name: demo-api-token
+              required: false
+              fallback: not-configured
+
+    grantedHandlers:
+      description: Only the handlers the identity entry grants are visible
+      type: any
+      resolve:
+        with:
+          - provider: identity
+            inputs:
+              operation: list

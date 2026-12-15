@@ -367,7 +367,7 @@ func TestHostServiceBroker_PlaceholderModeInDryRunAndWhatIf(t *testing.T) {
 
 		deniedTok, err := hostServer.GetAuthToken(context.Background(), &proto.GetAuthTokenRequest{HandlerName: "gcp"})
 		require.NoError(t, err)
-		assert.Contains(t, deniedTok.Error, "not in the allowed set")
+		assert.Contains(t, deniedTok.Error, "not granted")
 
 		// Allowed secret and handler return symbolic placeholders without calling SecretStore or AuthTokenFunc!
 		okSec, err := hostServer.GetSecret(context.Background(), &proto.GetSecretRequest{Name: "app.api-key"})

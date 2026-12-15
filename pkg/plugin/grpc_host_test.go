@@ -267,7 +267,7 @@ func TestAuthClientOptsWithDynamicConfig_LiveReloadAndProfileOverride(t *testing
 		o(cOpts)
 	}
 	require.NotNil(t, cOpts.hostDeps)
-	srv := &HostServiceServer{Deps: *providerPluginHostDeps(cOpts.hostDeps)}
+	srv := &HostServiceServer{Deps: *providerPluginHostDeps(cOpts.hostDeps, *cOpts)}
 
 	// 1. When liveCfg is nil, static HostConfig fallback applies.
 	resp, err := srv.GetAuthToken(context.Background(), &proto.GetAuthTokenRequest{

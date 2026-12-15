@@ -1189,6 +1189,7 @@ func TestPoolErrorHTTPStatus(t *testing.T) {
 		{"unconfigured registry", fmt.Errorf("plugin %q: %w", "qux", ErrUnconfiguredRegistry), 403},
 		{"catalog conflict", fmt.Errorf("plugin %q: %w", "qux", ErrCatalogConflict), 400},
 		{"busy version conflict", fmt.Errorf("plugin %q: %w", "qux", ErrPluginBusyVersionConflict), 409},
+		{"grants conflict", grantsConflictError(solution.PluginDependency{Name: "qux", Kind: solution.PluginKindProvider}), 409},
 		{"pool full", fmt.Errorf("plugin %q: %w", "baz", ErrPoolFull), 503},
 		{"pool closed", ErrPoolClosed, 503},
 		{"context canceled", fmt.Errorf("fetching: %w", context.Canceled), 499},

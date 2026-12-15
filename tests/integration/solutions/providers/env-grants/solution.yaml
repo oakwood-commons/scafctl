@@ -1,0 +1,116 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: test-env-grants
+  version: 1.0.0
+  description: |
+    A provider plugin sees only the environment variables its bundle.plugins
+    entry grants. The env plugin below is granted one exact name and one
+    prefix; a variable the host sets but the entry does not grant reads as
+    unset and never appears in a listing.
+
+bundle:
+  plugins:
+    - name: env
+      kind: provider
+      version: latest
+      env: [GRANTED_VAR, "GRANTED_PREFIX_*"]
+
+spec:
+  resolvers:
+    granted:
+      description: An exact-name grant
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: GRANTED_VAR
+              default: not-visible
+
+    prefixGranted:
+      description: A prefix grant covers every matching variable
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: GRANTED_PREFIX_TWO
+              default: not-visible
+
+    prefixListing:
+      description: Listing under a granted prefix
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: list
+              prefix: GRANTED_PREFIX_
+
+    withheld:
+      description: A variable the host sets but the entry does not grant
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: WITHHELD_VAR
+              default: not-visible
+
+    withheldListing:
+      description: Listing under a prefix that no grant covers
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: list
+              prefix: WITHHELD_
+
+  testing:
+    config:
+      skipBuiltins: [resolve-defaults]
+      env:
+        GRANTED_VAR: granted-value
+        GRANTED_PREFIX_ONE: "1"
+        GRANTED_PREFIX_TWO: "2"
+        WITHHELD_VAR: must-not-be-visible
+
+    cases:
+      _base:
+        description: Base template for env grant tests
+        command: [run, resolver]
+        args: ["-o", "json"]
+        tags: [provider, env, security, plugin-grants]
+        assertions:
+          - expression: __exitCode == 0
+
+      exact-grant-is-visible:
+        description: A granted variable reaches the plugin
+        extends: [_base]
+        tags: [smoke]
+        assertions:
+          - expression: __output.granted.value == "granted-value"
+            message: "the exact-name grant must expose GRANTED_VAR"
+          - expression: __output.granted.exists == true
+
+      prefix-grant-is-visible:
+        description: A prefix grant covers every matching variable
+        extends: [_base]
+        assertions:
+          - expression: __output.prefixGranted.value == "2"
+            message: "the prefix grant must expose GRANTED_PREFIX_TWO"
+          - expression: __output.prefixListing.variables["GRANTED_PREFIX_ONE"] == "1"
+          - expression: __output.prefixListing.variables["GRANTED_PREFIX_TWO"] == "2"
+          - expression: __output.prefixListing.count == 2
+
+      ungranted-variable-reads-as-unset:
+        description: A host variable the entry does not grant reads as unset
+        extends: [_base]
+        assertions:
+          - expression: __output.withheld.exists == false
+            message: "WITHHELD_VAR must not reach the plugin"
+          - expression: __output.withheld.value == "not-visible"
+            message: "the default stands in for the withheld variable"
+          - expression: __output.withheldListing.count == 0
+            message: "a listing must not reveal an ungranted variable"

@@ -233,6 +233,27 @@ type PluginDependency struct {
 
 	// Source records the resolved OCI origin (registry/artifact) for this plugin.
 	Source *PluginSource `json:"source,omitempty" yaml:"source,omitempty" doc:"Resolved OCI source (registry and artifact) for this plugin" required:"false"`
+
+	// Env lists environment variables this plugin's process additionally
+	// receives when the host sanitizes plugin environments. Entries are exact
+	// variable names or prefixes with one trailing '*' (e.g. MYAPP_*). They
+	// widen the base allowlist for this plugin alone; the operator-wide half
+	// lives in config plugins.env.allow. Ignored for sessions that keep the
+	// full host environment (interactive MCP) and for auth-handler plugins.
+	Env []string `json:"env,omitempty" yaml:"env,omitempty" doc:"Environment variable names or prefix patterns (trailing '*') granted to this plugin's process" maxItems:"64" example:"[\"MYAPP_*\"]"`
+
+	// AuthHandlers lists the auth handler names this provider plugin may use
+	// through HostService callbacks (GetAuthToken, GetAuthIdentity,
+	// GetAuthGroups, ListAuthHandlers). Unset means no handler is granted;
+	// ListAuthHandlers reports only the granted names.
+	AuthHandlers []string `json:"authHandlers,omitempty" yaml:"authHandlers,omitempty" doc:"Auth handler names this provider plugin may request tokens, identity, or groups for" maxItems:"32" example:"[\"github\"]"`
+
+	// Secrets lists user secret names this provider plugin may read through
+	// HostService GetSecret and ListSecrets (read-only as every provider
+	// grant is). Entries are exact names or prefixes with one trailing '*'
+	// (e.g. npm-token, mydb-*). The internal namespaces (scafctl. and
+	// <binaryName>.) can never be granted.
+	Secrets []string `json:"secrets,omitempty" yaml:"secrets,omitempty" doc:"User secret names or prefix patterns (trailing '*') this provider plugin may read" maxItems:"64" example:"[\"npm-token\"]"`
 }
 
 // PluginSource records the resolved OCI origin of a sourced plugin dependency.
@@ -657,6 +678,7 @@ func (s *Solution) Validate() error {
 	}
 
 	problems = append(problems, stateConfigProblems(s.State)...)
+	problems = append(problems, pluginGrantProblems(s.Bundle.Plugins)...)
 
 	if len(problems) > 0 {
 		return fmt.Errorf("solution validation failed: %s", strings.Join(problems, "; "))
