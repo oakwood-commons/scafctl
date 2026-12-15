@@ -322,12 +322,12 @@ func TestProtocolContract_RefusedPluginIsStoppedByEveryWayOfLoadingIt(t *testing
 		pool := NewVersionPool(context.Background(), fetcher, reg)
 		t.Cleanup(pool.Shutdown)
 
-		release, err := pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
+		acq, err := pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
 			{Name: plugintestutil.ProviderName, Kind: solution.PluginKindProvider, Catalog: "cat", Version: "1.0.0"},
 		})
 
 		assertRefused(t, sb, err)
-		assert.Nil(t, release)
+		assert.Nil(t, acq)
 		assert.False(t, reg.HasExternal(plugintestutil.ProviderName, provider.WithCatalogName("cat"), provider.WithRegistrationVersion(semver.MustParse("1.0.0"))))
 		assert.Equal(t, 0, pool.Stats().Active+pool.Stats().Idle, "the failed entry is not kept")
 	})
@@ -474,10 +474,13 @@ func TestProtocolContract_DiscoveryWarnsAboutAPluginThatFailsToStart(t *testing.
 
 	clients, err := DiscoverContext(out.context(true, false, 0), []string{filepath.Dir(sb.Binary)})
 
+	// The writer prefixes warnings with "[warn] " when color is off and keeps
+	// go-plugin's diagnosis after it, so only the part after that prefix is
+	// asserted here.
 	require.NoError(t, err, "a plugin that cannot start never fails discovery")
 	assert.Empty(t, clients)
 	warning := out.stderr.String()
-	assert.True(t, strings.HasPrefix(warning, "skipping plugin "+sb.Binary+": failed to connect to plugin"), "the warning names the plugin and says why: %q", warning)
+	assert.True(t, strings.HasPrefix(warning, "[warn] skipping plugin "+sb.Binary+": failed to connect to plugin"), "the warning names the plugin and says why: %q", warning)
 	assert.Equal(t, 1, strings.Count(warning, "skipping plugin"), "one warning for the one plugin")
 }
 
@@ -687,12 +690,12 @@ func TestProtocolContract_VersionPoolLoadsOlderAndNewerPlugins(t *testing.T) {
 			pool := NewVersionPool(context.Background(), fetcher, reg)
 			t.Cleanup(pool.Shutdown)
 
-			release, err := pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
+			acq, err := pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
 				{Name: plugintestutil.ProviderName, Kind: solution.PluginKindProvider, Catalog: "cat", Version: "1.0.0"},
 			})
 
 			require.NoError(t, err)
-			t.Cleanup(release)
+			t.Cleanup(acq.Release)
 			assert.True(t, reg.HasExternal(plugintestutil.ProviderName, provider.WithCatalogName("cat"), provider.WithRegistrationVersion(semver.MustParse("1.0.0"))))
 			pool.Shutdown()
 			sb.RequireClean(t, lifecycleTimeout)
