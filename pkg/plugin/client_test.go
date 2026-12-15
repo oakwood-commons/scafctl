@@ -7,6 +7,7 @@ import (
 	"context"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -161,6 +162,43 @@ func TestBuildPluginClient_ConnectError(t *testing.T) {
 	assert.Nil(t, typed)
 	assert.Nil(t, client)
 	assert.Empty(t, socketDir)
+}
+
+// A dispensed plugin of the wrong interface already started the host-owned
+// HostService callback server; the failed type check must stop it (and so
+// remove its socket file) before the process is killed, or the failure path
+// leaks the very listener Kill's cleanup exists to remove.
+func TestBuildPluginClient_WrongTypeStopsTheCallbackServer(t *testing.T) {
+	var stops atomic.Int32
+	raw := &stopRecordingStub{onStop: func() { stops.Add(1) }}
+
+	_, _, _, err := buildPluginClient( //nolint:dogsled // only the error is relevant on this failure path
+		"ignored-plugin-path",
+		nil,
+		func(_ string, _ pluginConfig) (any, *hplugin.Client, error) {
+			return raw, &hplugin.Client{}, nil
+		},
+		func(_ clientOptions, logger hclog.Logger, cmdFn func(string) *exec.Cmd) pluginConfig {
+			return pluginConfig{logger: logger, cmdFn: cmdFn}
+		},
+		func(any) (ProviderPlugin, error) {
+			return nil, assert.AnError
+		},
+	)
+	require.Error(t, err)
+	assert.Equal(t, int32(1), stops.Load(), "the callback server was stopped once")
+}
+
+// stopRecordingStub implements the Kill-time stopper seam without being a
+// valid ProviderPlugin, so the type assertion in buildPluginClient fails.
+type stopRecordingStub struct {
+	onStop func()
+}
+
+func (s *stopRecordingStub) StopHostService() {
+	if s.onStop != nil {
+		s.onStop()
+	}
 }
 
 func TestConnectPlugin_MissingBinaryReturnsWrappedError(t *testing.T) {
