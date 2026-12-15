@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestExplain_ExecutionError(t *testing.T) {
@@ -169,6 +170,71 @@ func TestExplain_StateMissingParams(t *testing.T) {
 	assert.Contains(t, exp.Suggestions[0], "-r project=<value>")
 	assert.Contains(t, exp.Suggestions[0], "-r env=<value>")
 	assert.Contains(t, exp.RootCause, "__params")
+}
+
+func TestExplain_PluginProtocolVersion(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		errText  string
+		wantName string
+		wantMin  string
+	}{
+		"provider with a path": {
+			errText:  `registering fetched plugins: echo: configure: protocol version 1 reported by plugin "echo" (/cache/plugins/echo/1.0.0/echo) is not supported: provider plugins must report version 2 or later (this application implements version 3); upgrade the plugin by rebuilding it with a newer scafctl-plugin-sdk`,
+			wantName: `Plugin "echo" (/cache/plugins/echo/1.0.0/echo) reports protocol version 1`,
+			wantMin:  "2",
+		},
+		"auth handler": {
+			errText:  `protocol version 1 reported by plugin "entra" (/p/entra) is not supported: auth handler plugins must report version 2 or later (this application implements version 3); upgrade the plugin by rebuilding it with a newer scafctl-plugin-sdk`,
+			wantName: `Plugin "entra" (/p/entra) reports protocol version 1`,
+			wantMin:  "2",
+		},
+		"a plugin whose name is unknown": {
+			errText:  `protocol version -4 reported by the plugin is not supported: provider plugins must report version 2 or later (this application implements version 3); upgrade the plugin by rebuilding it with a newer scafctl-plugin-sdk`,
+			wantName: "The plugin reports protocol version -4",
+			wantMin:  "2",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			exp := Explain(tt.errText)
+
+			assert.Equal(t, "plugin_protocol", exp.Category)
+			assert.Contains(t, exp.Summary, tt.wantName, "the summary names the plugin, its path and the version it reports")
+			assert.Contains(t, exp.RootCause, "must report protocol version "+tt.wantMin+" or later")
+			assert.Contains(t, exp.RootCause, "implements version 3", "both sides' versions are named")
+			require.NotEmpty(t, exp.Suggestions)
+			assert.Contains(t, exp.Suggestions[0], "Rebuild the plugin with a newer scafctl-plugin-sdk", "the first suggestion is how to fix it")
+		})
+	}
+}
+
+func TestExplain_PluginHandshakeVersion(t *testing.T) {
+	t.Parallel()
+
+	exp := Explain(`registering fetched plugins: loading plugin echo from /cache/echo: handshake version 99 announced by plugin "echo" (/cache/echo) does not match the version 1 this application requires of provider plugins; the plugin and this application are from incompatible plugin generations, so rebuild the plugin with a scafctl-plugin-sdk release that matches this application, or use the release of this application that the plugin was built for`)
+
+	assert.Equal(t, "plugin_handshake", exp.Category)
+	assert.Contains(t, exp.Summary, `Plugin "echo" (/cache/echo) speaks handshake version 99`)
+	assert.Contains(t, exp.Summary, "requires version 1 of provider plugins", "both sides' versions are named")
+	assert.Contains(t, exp.RootCause, "different plugin generation")
+	require.NotEmpty(t, exp.Suggestions)
+	assert.Contains(t, exp.Suggestions[0], "Rebuild the plugin with a scafctl-plugin-sdk release that matches this application")
+	assert.Contains(t, exp.Suggestions[1], "upgrade the application instead")
+
+	auth := Explain(`handshake version 1 announced by the plugin does not match the version 2 this application requires of auth handler plugins`)
+	assert.Equal(t, "plugin_handshake", auth.Category)
+	assert.Contains(t, auth.Summary, "requires version 2 of auth handler plugins")
+}
+
+func TestExplain_UpperFirst(t *testing.T) {
+	t.Parallel()
+
+	assert.Empty(t, upperFirst(""))
+	assert.Equal(t, "Plugin", upperFirst("plugin"))
+	assert.Equal(t, "Already", upperFirst("Already"))
 }
 
 func BenchmarkExplain(b *testing.B) {
