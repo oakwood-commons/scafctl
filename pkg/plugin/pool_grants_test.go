@@ -212,11 +212,11 @@ func TestPool_Grants_SpawnCarriesTheDeclarationsGrants(t *testing.T) {
 	t.Setenv("DEPLOY_SECRET", "hidden")
 	g := newGrantPool(t)
 
-	rel, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{deployDep(solution.PluginDependency{
+	acq, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{deployDep(solution.PluginDependency{
 		Env: []string{"DEPLOY_REGION"}, AuthHandlers: []string{"github"}, Secrets: []string{"npm-token"},
 	})})
 	require.NoError(t, err)
-	defer rel()
+	defer acq.Release()
 
 	deps := g.lastDeps(t)
 	assert.Equal(t, []string{"github"}, deps.AllowedAuthHandlers)
@@ -231,9 +231,9 @@ func TestPool_Grants_NoGrantsStartsDefaultDeny(t *testing.T) {
 	t.Parallel()
 	g := newGrantPool(t)
 
-	rel, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{deployDep(solution.PluginDependency{})})
+	acq, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{deployDep(solution.PluginDependency{})})
 	require.NoError(t, err)
-	defer rel()
+	defer acq.Release()
 
 	deps := g.lastDeps(t)
 	assert.NotNil(t, deps.AllowedAuthHandlers)
@@ -249,12 +249,12 @@ func TestPool_Grants_SameGrantsShareOneProcess(t *testing.T) {
 	first := deployDep(solution.PluginDependency{Env: []string{"A", "B"}, Secrets: []string{"x"}})
 	second := deployDep(solution.PluginDependency{Env: []string{"B", "A", "A"}, Secrets: []string{"x"}})
 
-	rel1, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{first})
+	acq1, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{first})
 	require.NoError(t, err)
-	rel2, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{second})
+	acq2, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{second})
 	require.NoError(t, err, "a busy process is shared by a request with the same grants")
-	rel1()
-	rel2()
+	acq1.Release()
+	acq2.Release()
 
 	assert.Equal(t, int32(1), g.spawns.Load())
 }
@@ -266,14 +266,14 @@ func TestPool_Grants_IdleProcessIsReplacedForDifferentGrants(t *testing.T) {
 	withGithub := deployDep(solution.PluginDependency{AuthHandlers: []string{"github"}})
 	withEntra := deployDep(solution.PluginDependency{AuthHandlers: []string{"entra"}})
 
-	rel, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{withGithub})
+	acq, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{withGithub})
 	require.NoError(t, err)
-	rel()
+	acq.Release()
 	require.Equal(t, int32(1), g.spawns.Load())
 
-	rel, err = g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{withEntra})
+	acq, err = g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{withEntra})
 	require.NoError(t, err)
-	defer rel()
+	defer acq.Release()
 
 	assert.Equal(t, int32(2), g.spawns.Load(), "different grants need a process started with them")
 	assert.Equal(t, []string{"entra"}, g.lastDeps(t).AllowedAuthHandlers)
@@ -288,7 +288,7 @@ func TestPool_Grants_BusyProcessIsNeverHandedToDifferentGrants(t *testing.T) {
 	granted := deployDep(solution.PluginDependency{Secrets: []string{"prod-db"}})
 	none := deployDep(solution.PluginDependency{})
 
-	rel, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{granted})
+	acq, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{granted})
 	require.NoError(t, err)
 
 	// A request without the grant must not share the process that holds
@@ -306,10 +306,10 @@ func TestPool_Grants_BusyProcessIsNeverHandedToDifferentGrants(t *testing.T) {
 	assert.ErrorIs(t, g.pool.Ensure(context.Background(), []solution.PluginDependency{none}), ErrPluginGrantsConflict)
 
 	// Once the first request is done the process can be replaced.
-	rel()
-	rel2, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{none})
+	acq.Release()
+	acq2, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{none})
 	require.NoError(t, err)
-	defer rel2()
+	defer acq2.Release()
 	assert.Equal(t, int32(2), g.spawns.Load())
 	assert.Empty(t, g.lastDeps(t).AllowedSecretPatterns)
 	assert.NotNil(t, g.lastDeps(t).AllowedSecretPatterns, "the replacement is default deny, not unrestricted")
@@ -324,9 +324,9 @@ func TestPool_Grants_PreloadedProcessIsReplaced(t *testing.T) {
 	// process started with it.
 	g.pool.Adopt("deploy", &Client{name: "deploy", path: "/fake"}, solution.PluginDependency{Name: "deploy", Kind: solution.PluginKindProvider}, []string{"deploy"})
 
-	rel, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{deployDep(solution.PluginDependency{AuthHandlers: []string{"github"}})})
+	acq, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{deployDep(solution.PluginDependency{AuthHandlers: []string{"github"}})})
 	require.NoError(t, err)
-	defer rel()
+	defer acq.Release()
 
 	assert.Equal(t, int32(1), g.spawns.Load(), "the preloaded process cannot serve a granted request")
 	assert.Equal(t, []string{"github"}, g.lastDeps(t).AllowedAuthHandlers)
@@ -338,9 +338,9 @@ func TestPool_Grants_PreloadedProcessServesRequestsWithoutGrants(t *testing.T) {
 
 	g.pool.Adopt("deploy", &Client{name: "deploy", path: "/fake"}, solution.PluginDependency{Name: "deploy", Kind: solution.PluginKindProvider}, []string{"deploy"})
 
-	rel, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{deployDep(solution.PluginDependency{})})
+	acq, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{deployDep(solution.PluginDependency{})})
 	require.NoError(t, err)
-	defer rel()
+	defer acq.Release()
 
 	assert.Equal(t, int32(0), g.spawns.Load(), "a request that grants nothing reuses the default-deny process")
 }
@@ -382,9 +382,9 @@ func TestPool_Grants_PreloadedProcessSurvivesAPolicyThatForbidsRestartingIt(t *t
 			entry.mu.Unlock()
 			assert.Equal(t, entryReady, state)
 
-			rel, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{deployDep(solution.PluginDependency{})})
+			acq, err := g.pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{deployDep(solution.PluginDependency{})})
 			require.NoError(t, err, "requests that grant nothing keep using it")
-			rel()
+			acq.Release()
 			assert.Equal(t, int32(0), g.spawns.Load())
 		})
 	}
@@ -493,9 +493,9 @@ func TestVersionPool_Grants_SpawnCarriesTheDeclarationsGrants(t *testing.T) {
 	vp, spawns, lastDeps := newVersionGrantPool(t)
 
 	dep := versionedDep("1.0.0", solution.PluginDependency{AuthHandlers: []string{"github"}, Secrets: []string{"npm-token"}})
-	rel, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
+	acq, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
 	require.NoError(t, err)
-	defer rel()
+	defer acq.Release()
 
 	assert.Equal(t, int32(1), spawns.Load())
 	assert.Equal(t, []string{"github"}, lastDeps().AllowedAuthHandlers)
@@ -507,17 +507,50 @@ func TestVersionPool_Grants_IdleProcessIsReplacedForDifferentGrants(t *testing.T
 	vp, spawns, lastDeps := newVersionGrantPool(t)
 	id := identity.DependencyToPluginIdentity(versionedDep("1.0.0", solution.PluginDependency{}))
 
-	rel, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{versionedDep("1.0.0", solution.PluginDependency{AuthHandlers: []string{"github"}})})
+	acq, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{versionedDep("1.0.0", solution.PluginDependency{AuthHandlers: []string{"github"}})})
 	require.NoError(t, err)
-	rel()
+	acq.Release()
 
-	rel, err = vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{versionedDep("1.0.0", solution.PluginDependency{AuthHandlers: []string{"entra"}})})
+	acq, err = vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{versionedDep("1.0.0", solution.PluginDependency{AuthHandlers: []string{"entra"}})})
 	require.NoError(t, err)
-	defer rel()
+	defer acq.Release()
 
 	assert.Equal(t, int32(2), spawns.Load())
 	assert.Equal(t, []string{"entra"}, lastDeps().AllowedAuthHandlers)
 	assert.Equal(t, []string{"entra"}, entryGrantsOf(vp, id, "1.0.0"))
+}
+
+func TestVersionPool_Grants_UnsanitizedPoolIgnoresEnvForReuseAndConflict(t *testing.T) {
+	t.Parallel()
+	vp, spawns, lastDeps := newVersionGrantPool(t)
+	vp.opts.sanitizeEnv = false
+	id := identity.DependencyToPluginIdentity(versionedDep("1.0.0", solution.PluginDependency{}))
+
+	// The pool does not sanitize environments, so a declaration's env grants
+	// have no effect on the spawned process: two requests differing only in
+	// Env must share one process instead of forking a second.
+	acq1, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
+		versionedDep("1.0.0", solution.PluginDependency{Env: []string{"A"}}),
+	})
+	require.NoError(t, err)
+	acq2, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
+		versionedDep("1.0.0", solution.PluginDependency{Env: []string{"B"}}),
+	})
+	require.NoError(t, err, "env-only differences must not conflict when the pool is unsanitized")
+	acq1.Release()
+	acq2.Release()
+	assert.Equal(t, int32(1), spawns.Load(), "env-only differences must not fork a second process")
+
+	// Auth handler and secret grants still apply: they scope credentials
+	// regardless of environment sanitization.
+	acq3, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
+		versionedDep("1.0.0", solution.PluginDependency{Env: []string{"A"}, AuthHandlers: []string{"github"}}),
+	})
+	require.NoError(t, err)
+	defer acq3.Release()
+	assert.Equal(t, int32(2), spawns.Load(), "an auth handler grant difference still forks a new process")
+	assert.Equal(t, []string{"github"}, lastDeps().AllowedAuthHandlers)
+	assert.Equal(t, []string{"github"}, entryGrantsOf(vp, id, "1.0.0"))
 }
 
 func TestVersionPool_Grants_BusyProcessIsNeverHandedToDifferentGrants(t *testing.T) {
@@ -526,7 +559,7 @@ func TestVersionPool_Grants_BusyProcessIsNeverHandedToDifferentGrants(t *testing
 	id := identity.DependencyToPluginIdentity(versionedDep("1.0.0", solution.PluginDependency{}))
 
 	granted := versionedDep("1.0.0", solution.PluginDependency{AuthHandlers: []string{"github"}})
-	rel, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{granted})
+	acq, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{granted})
 	require.NoError(t, err)
 
 	none := versionedDep("1.0.0", solution.PluginDependency{})
@@ -539,10 +572,10 @@ func TestVersionPool_Grants_BusyProcessIsNeverHandedToDifferentGrants(t *testing
 	require.NotNil(t, entry)
 	assert.Equal(t, int32(1), atomic.LoadInt32(&entry.refCount), "the refused requests must not leak references")
 
-	rel()
-	rel2, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{none})
+	acq.Release()
+	acq2, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{none})
 	require.NoError(t, err)
-	defer rel2()
+	defer acq2.Release()
 	assert.Equal(t, int32(2), spawns.Load())
 }
 
@@ -551,8 +584,10 @@ func TestVersionPool_Grants_ConstraintRoutesOnlyConsiderServingVersions(t *testi
 	vp, spawns, _ := newVersionGrantPool(t)
 	id := identity.DependencyToPluginIdentity(versionedDep("1.0.0", solution.PluginDependency{}))
 
-	// A busy 2.x process with another solution's grants does not block a
-	// request pinned to 1.x: it could never serve it.
+	// A busy 2.x process with another solution's grants is irrelevant to a
+	// request pinned to 1.x: it could never serve it, and #1091 pins
+	// execution to the exact version this call acquires, so the single-entry
+	// grants check never looks at it.
 	busy := versionedDep("2.0.0", solution.PluginDependency{AuthHandlers: []string{"github"}})
 	seedEntry(vp, id, "2.0.0", busy)
 	vp.mu.RLock()
@@ -560,14 +595,19 @@ func TestVersionPool_Grants_ConstraintRoutesOnlyConsiderServingVersions(t *testi
 	vp.mu.RUnlock()
 	atomic.AddInt32(&busyEntry.refCount, 1)
 
-	rel, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{versionedDep("1.0.0", solution.PluginDependency{})})
+	acq, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{versionedDep("1.0.0", solution.PluginDependency{})})
 	require.NoError(t, err)
-	defer rel()
+	defer acq.Release()
 	assert.Equal(t, int32(1), spawns.Load())
 
-	// An open request could be routed to that 2.x process, so it conflicts.
-	_, err = vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{versionedDep("latest", solution.PluginDependency{})})
-	assert.ErrorIs(t, err, ErrPluginGrantsConflict)
+	// A range constraint satisfied by the 1.x entry reuses it and never
+	// touches the unrelated busy 2.x process, so no conflict: the pool no
+	// longer scans every version that could serve an open request, only the
+	// one entry it acquires.
+	acq2, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{versionedDep("^1.0.0", solution.PluginDependency{})})
+	require.NoError(t, err)
+	defer acq2.Release()
+	assert.Equal(t, int32(1), spawns.Load(), "the 1.x entry is reused, not respawned")
 }
 
 func TestVersionPool_Grants_PreloadedProcessSurvivesAPolicyThatForbidsRestartingIt(t *testing.T) {
@@ -608,9 +648,9 @@ func TestVersionPool_Grants_PreloadedProcessSurvivesAPolicyThatForbidsRestarting
 			assert.True(t, entry.pinned)
 
 			if !errors.Is(tt.wantErr, ErrPluginDenied) {
-				rel, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
+				acq, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
 				require.NoError(t, err, "requests that grant nothing keep using it")
-				rel()
+				acq.Release()
 				assert.Equal(t, int32(0), spawns.Load())
 			}
 		})
@@ -626,15 +666,99 @@ func TestVersionPool_Grants_PreloadedProcessIsReplaced(t *testing.T) {
 	vp.Adopt(id, semver.MustParse("1.0.0"), &Client{name: "plugin", path: "/fake/plugin"}, dep, nil)
 
 	// A request that grants nothing reuses the preloaded default-deny process.
-	rel, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
+	acq, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
 	require.NoError(t, err)
-	rel()
+	acq.Release()
 	assert.Equal(t, int32(0), spawns.Load())
 
 	// One that grants something replaces it, despite the pin.
-	rel, err = vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{versionedDep("1.0.0", solution.PluginDependency{AuthHandlers: []string{"github"}})})
+	acq, err = vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{versionedDep("1.0.0", solution.PluginDependency{AuthHandlers: []string{"github"}})})
 	require.NoError(t, err)
-	defer rel()
+	defer acq.Release()
 	assert.Equal(t, int32(1), spawns.Load())
 	assert.Equal(t, []string{"github"}, lastDeps().AllowedAuthHandlers)
+}
+
+// TestVersionPool_Grants_EnsureEvictsIdleMismatchedEntryWithoutHoldingARef
+// proves the plain-Ensure path (acquire=false) applies the same grants
+// guarantee without ever taking a reference: an idle entry with other grants
+// is evicted and respawned, the reference count ends at zero, and Ensure never
+// blocks another request's grant-driven eviction by holding a transient ref.
+func TestVersionPool_Grants_EnsureEvictsIdleMismatchedEntryWithoutHoldingARef(t *testing.T) {
+	t.Parallel()
+	vp, spawns, _ := newVersionGrantPool(t)
+	dep := versionedDep("1.0.0", solution.PluginDependency{})
+	id := identity.DependencyToPluginIdentity(dep)
+
+	acq, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{versionedDep("1.0.0", solution.PluginDependency{AuthHandlers: []string{"github"}})})
+	require.NoError(t, err)
+	acq.Release()
+	require.Equal(t, int32(1), spawns.Load())
+
+	// Ensure (no reference) with different grants: the idle entry is replaced.
+	require.NoError(t, vp.Ensure(context.Background(), []solution.PluginDependency{dep}))
+	assert.Equal(t, int32(2), spawns.Load(), "the mismatched idle entry is replaced for the new grants")
+
+	entry := vp.GetByVersion(id, semver.MustParse("1.0.0"))
+	require.NotNil(t, entry)
+	entry.mu.Lock()
+	state := entry.state
+	refs := atomic.LoadInt32(&entry.refCount)
+	grants := entry.dep.AuthHandlers
+	entry.mu.Unlock()
+	assert.Equal(t, entryReady, state)
+	assert.Equal(t, int32(0), refs, "Ensure must not leave a reference behind")
+	assert.Empty(t, grants, "the entry now carries the new declaration's grants")
+}
+
+// TestVersionPool_Grants_ConcurrentEnsureAndAcquireShareOneProcess proves a
+// plain Ensure racing an EnsureAndAcquire with the SAME grants converges on
+// one process: the pool never forks a second process for the pair, Ensure
+// holds no reference of its own, and neither request can be refused by a
+// transient reference the other took. (A concurrent pair with DIFFERENT
+// grants is order-dependent by design: whoever replaces the idle entry first
+// serves, and the other either replaces it again or, if it is already busy,
+// gets the documented grants conflict — so that case is pinned by the
+// sequential tests above instead.)
+func TestVersionPool_Grants_ConcurrentEnsureAndAcquireShareOneProcess(t *testing.T) {
+	t.Parallel()
+	vp, spawns, _ := newVersionGrantPool(t)
+	dep := versionedDep("1.0.0", solution.PluginDependency{})
+	id := identity.DependencyToPluginIdentity(dep)
+
+	// An idle process with different grants to replace.
+	acq, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{versionedDep("1.0.0", solution.PluginDependency{Env: []string{"A"}})})
+	require.NoError(t, err)
+	acq.Release()
+	require.Equal(t, int32(1), spawns.Load())
+
+	// Race a plain Ensure and an EnsureAndAcquire with identical grants.
+	var wg sync.WaitGroup
+	errCh := make(chan error, 2)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		errCh <- vp.Ensure(context.Background(), []solution.PluginDependency{dep})
+	}()
+	go func() {
+		defer wg.Done()
+		acq, aErr := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
+		if aErr == nil {
+			acq.Release()
+		}
+		errCh <- aErr
+	}()
+	wg.Wait()
+	close(errCh)
+	for e := range errCh {
+		require.NoError(t, e)
+	}
+
+	assert.Equal(t, int32(2), spawns.Load(), "the pair replaces the old-grants process with exactly one new process")
+	entry := vp.GetByVersion(id, semver.MustParse("1.0.0"))
+	require.NotNil(t, entry)
+	entry.mu.Lock()
+	refs := atomic.LoadInt32(&entry.refCount)
+	entry.mu.Unlock()
+	assert.Equal(t, int32(0), refs, "after release no reference may remain -- Ensure never held one")
 }

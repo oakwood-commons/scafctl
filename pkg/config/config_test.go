@@ -2219,7 +2219,6 @@ func BenchmarkMatchAllowedUpstreamURL(b *testing.B) {
 	}
 }
 
-<<<<<<< HEAD
 func TestManager_APIRequestContext_LoadEnvEmbedderAndSetSave(t *testing.T) {
 	t.Run("loads YAML and trims SCAFCTL env overrides", func(t *testing.T) {
 		dir := t.TempDir()

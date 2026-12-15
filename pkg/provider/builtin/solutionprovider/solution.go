@@ -2443,6 +2443,13 @@ type childPoolOwnerLookup interface {
 	OwnsProviderInstance(p provider.Provider) (solution.PluginDependency, bool)
 }
 
+// childGrantsMatcher is the optional grants comparison a server pool exposes
+// when it knows how it compares grants itself (sanitize-aware). A pool that
+// does not implement it falls back to plugin.SameGrants.
+type childGrantsMatcher interface {
+	GrantsMatch(dep, running solution.PluginDependency) bool
+}
+
 func (p *SolutionProvider) hasInstancePluginRuntime() bool {
 	p.mu.Lock()
 	has := p.pluginPool != nil || p.pluginFetcher != nil
@@ -3067,6 +3074,23 @@ func resolveExplicitChildDepState(
 		ownerLookup, _ = policy.ServerPool.(childPoolOwnerLookup)
 	}
 
+	// grantsMatch compares the child's declaration with the grants a running
+	// process was started with, using the owning pool's own comparison when it
+	// exposes one -- a pool that does not sanitize environments ignores env
+	// grants, and the inheritance decision must agree with that pool's own
+	// reuse decision rather than fork processes over env-only differences.
+	// Without a matching pool (or with pools that predate the method) it falls
+	// back to the full comparison.
+	grantsMatch := func(running solution.PluginDependency) bool {
+		if matcher, ok := ownerLookup.(childGrantsMatcher); ok {
+			return matcher.GrantsMatch(dep, running)
+		}
+		if pluginPool != nil {
+			return pluginPool.GrantsMatch(dep, running)
+		}
+		return plugin.SameGrants(dep, running)
+	}
+
 	matchesCatalogAndVersion := func(loadedCat, loadedVer string) bool {
 		if wantCat := checkDep.CatalogName(); wantCat != "" && loadedCat != "" &&
 			loadedCat != provider.SourcePlugin && loadedCat != provider.SourceBuiltin &&
@@ -3114,6 +3138,16 @@ func resolveExplicitChildDepState(
 				if ownerDep.ArtifactName() != artName && ownerDep.LocalName() != artName {
 					return false
 				}
+				// A child only inherits a parent-resolved plugin when its own
+				// declared grants match the process's (under the owning pool's
+				// comparison): otherwise the parent's grants would leak to a
+				// child that declared none (or less), or a child that declared
+				// grants the parent omitted would silently run without them.
+				// Either way the child must acquire or spawn its own process
+				// with its own grants.
+				if !grantsMatch(ownerDep) {
+					return false
+				}
 				ownerCat := ownerDep.CatalogName()
 				if ownerCat == "" {
 					ownerCat = loadedSrc
@@ -3128,6 +3162,10 @@ func resolveExplicitChildDepState(
 		if pluginPool != nil {
 			if ownerDep, owned := pluginPool.OwnsProviderInstance(prov); owned {
 				if ownerDep.ArtifactName() != artName && ownerDep.LocalName() != artName {
+					return false
+				}
+				// Same grants boundary as above, for the fetch-path pool.
+				if !grantsMatch(ownerDep) {
 					return false
 				}
 				pVer, pSrc, hasProv := pluginPool.ProvenanceForProvider(lookupKey)

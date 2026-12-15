@@ -103,6 +103,31 @@ func sameGrants(a, b solution.PluginDependency) bool {
 		slices.Equal(grantSet(a.Secrets), grantSet(b.Secrets))
 }
 
+// SameGrants reports whether two plugin dependency declarations grant a
+// plugin the same environment variables, auth handlers and secrets (order and
+// repetition do not matter). It is the exported form of the comparison the
+// pools use to decide whether a process may be reused, for callers outside
+// this package that must decide whether to reuse an already-running provider
+// instance for a declaration -- for example a nested solution deciding whether
+// it may inherit a provider its parent resolved. It always compares env
+// grants; a pool that does not sanitize environments ignores them, and such a
+// pool exposes that through its GrantsMatch method, which callers holding a
+// pool instance should prefer.
+func SameGrants(a, b solution.PluginDependency) bool {
+	return sameGrants(a, b)
+}
+
+// sameGrantsIgnoringEnv is sameGrants without the environment comparison, for
+// a pool whose spawned plugins are not environment-sanitized (sanitizeEnv
+// false, as mcp serve configures): every plugin there inherits the full host
+// environment regardless of what a declaration's env list says, so that list
+// has no effect on the running process and two declarations that differ only
+// in Env are still the same grants for reuse and conflict purposes.
+func sameGrantsIgnoringEnv(a, b solution.PluginDependency) bool {
+	return slices.Equal(grantSet(a.AuthHandlers), grantSet(b.AuthHandlers)) &&
+		slices.Equal(grantSet(a.Secrets), grantSet(b.Secrets))
+}
+
 // providerSpawnOptions returns the client options a plugin pool starts a
 // provider plugin with: default-deny credentials (DenyCredentialOptions), then
 // the pool's own options (see buildSpawnClientOpts). The declaration's

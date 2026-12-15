@@ -153,7 +153,11 @@ through the action's `env` input from a value read by another provider.
 - The pools already sanitized by default (`sanitizeEnv: true`); they now
   additionally honor the per-plugin grants of whatever declaration caused the
   spawn, and the operator-wide grants.
-- MCP keeps its explicit `WithSanitizeEnv(false)`.
+- MCP keeps its explicit `WithVersionPoolSanitizeEnv(false)`. When `sanitizeEnv`
+  is disabled, the pool's grants comparison also ignores `env` (every spawned
+  plugin inherits the full host environment regardless of a declaration's env
+  list, so that list has no effect on reuse or conflict detection); auth
+  handler and secret grants still apply.
 - Helper providers the host starts for itself (the kubeconfig manager, nested
   solution execution) are sanitized the same way. The kubeconfig manager also
   grants its plugin `KUBECONFIG`, the variable that names the file it edits.

@@ -75,13 +75,37 @@ func (p *Pool) cacheSpawnPermitted(dep solution.PluginDependency) error {
 func (p *Pool) grantsDiffer(name string, dep solution.PluginDependency) bool {
 	p.mu.Lock()
 	entry, ok := p.entries[name]
+	sanitize := p.opts.sanitizeEnv
 	p.mu.Unlock()
 	if !ok {
 		return false
 	}
+	same := sameGrants
+	if !sanitize {
+		same = sameGrantsIgnoringEnv
+	}
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
-	return entry.state != entryDead && !sameGrants(entry.dep, dep)
+	return entry.state != entryDead && !same(entry.dep, dep)
+}
+
+// GrantsMatch reports whether a plugin declaration may be served by a process
+// started for dep, under this pool's grants comparison: identical
+// env/authHandlers/secrets grants when the pool sanitizes environments, or
+// identical authHandlers/secrets (env ignored) when it does not, because an
+// unsanitized process inherits the full host environment either way. Hosts
+// deciding whether a nested or child request may reuse a pooled provider
+// instance call this instead of SameGrants so their decision matches the
+// pool's own reuse decision.
+func (p *Pool) GrantsMatch(dep, running solution.PluginDependency) bool {
+	p.mu.Lock()
+	sanitize := p.opts.sanitizeEnv
+	p.mu.Unlock()
+	same := sameGrants
+	if !sanitize {
+		same = sameGrantsIgnoringEnv
+	}
+	return same(dep, running)
 }
 
 // verifyGrants checks that the entry serving dep was started with dep's
@@ -168,40 +192,6 @@ func servesDep(version *semver.Version, dep solution.PluginDependency) bool {
 	return constraint.Check(version)
 }
 
-// grantMismatches returns the live entries of id that could serve dep and were
-// started with grants other than dep's. The execution registry, not the pool,
-// picks which loaded version runs a latest or range request, so every entry
-// that could be picked must carry dep's grants; a request is therefore refused
-// when a servable entry of another version has other grants and is in use, even
-// if the registry would have picked a different one.
-func (vp *VersionPool) grantMismatches(id pluginIdentity, dep solution.PluginDependency) []*poolEntry {
-	vp.mu.RLock()
-	defer vp.mu.RUnlock()
-
-	var out []*poolEntry
-	for key, versions := range vp.index.All() {
-		if key != id {
-			continue
-		}
-		for _, sv := range versions {
-			if !servesDep(sv, dep) {
-				continue
-			}
-			entry, ok := vp.store.Get(identity.IdentityWithVersion(id, sv.String()))
-			if !ok {
-				continue
-			}
-			entry.mu.Lock()
-			differs := entry.state != entryDead && !sameGrants(entry.dep, dep)
-			entry.mu.Unlock()
-			if differs {
-				out = append(out, entry)
-			}
-		}
-	}
-	return out
-}
-
 // evictEntryIfIdle removes a ready, unreferenced entry from the pool and tears
 // it down. It reports whether the entry is gone: true when it was removed (or
 // was already replaced), false when it is starting or in use.
@@ -236,55 +226,91 @@ func (vp *VersionPool) evictEntryIfIdle(entry *poolEntry) bool {
 	return true
 }
 
-// reconcileGrants replaces every idle entry of id that could serve dep but was
-// started with other grants. It fails without touching any entry when the
-// pool's spawn policy does not let it start dep again, and fails with
-// ErrPluginGrantsConflict when an entry that is in use (or starting) remains.
-func (vp *VersionPool) reconcileGrants(id pluginIdentity, dep solution.PluginDependency) error {
-	mismatched := vp.grantMismatches(id, dep)
-	if len(mismatched) == 0 {
-		return nil
-	}
-	if err := vp.validateEnsure(dep); err != nil {
-		return notRestartableError(dep, err)
-	}
-	conflict := false
-	for _, entry := range mismatched {
-		if !vp.evictEntryIfIdle(entry) {
-			conflict = true
-		}
-	}
-	if conflict {
-		return grantsConflictError(dep)
-	}
-	return nil
-}
-
 // ensureOneGranted is ensureOne with the grants guarantee: no request is handed
-// an entry started with grants other than its own declaration's. Entries that
-// could serve dep with other grants are replaced first when idle, and checked
-// again after loading, so a request that raced another onto the same process
-// releases it and fails with ErrPluginGrantsConflict instead of running on
-// grants it was not declared with.
+// an entry started with grants other than its own declaration's. ensureOne runs
+// FIRST, before any grants bookkeeping, so a request the request-policy or
+// spawn policy rejects never disturbs an entry the pool already holds -- in
+// particular a policy-rejected request never evicts an idle preloaded plugin.
+// The grants check then applies only to the single entry this call acquired,
+// the entry that will serve the request: #1091 pins execution to the exact
+// version acquired, so no other loaded version can serve this request, and a
+// mismatch elsewhere in the index is irrelevant to it. When the acquired entry
+// carries other grants it is replaced if idle (subject to the pool's spawn
+// policy, so a preloaded process exempt from that policy is left running and
+// the request refused when the replacement may not start) and the load is
+// retried; while it is starting or serving other requests, the request fails
+// with ErrPluginGrantsConflict instead of running on grants it was not
+// declared with.
 func (vp *VersionPool) ensureOneGranted(ctx context.Context, dep solution.PluginDependency, acquire bool) (*poolEntry, bool, error) {
-	id := identity.DependencyToPluginIdentity(dep)
+	same := vp.grantsEquator()
 	for range maxEnsureAttempts {
-		if err := vp.reconcileGrants(id, dep); err != nil {
-			return nil, false, err
-		}
+		// The load honors acquire directly: a plain Ensure (acquire=false)
+		// takes no reference, so it never transiently blocks another
+		// request's grant-driven eviction. waitAndValidate still returns the
+		// ready entry handle on the non-acquire path, which is all the
+		// grants check needs; the handle is borrowed (no reference held).
 		entry, acquired, err := vp.ensureOne(ctx, dep, acquire)
 		if err != nil {
 			return entry, acquired, err
 		}
-		if len(vp.grantMismatches(id, dep)) == 0 {
+		entry.mu.Lock()
+		differs := entry.state != entryDead && !same(entry.dep, dep)
+		entry.mu.Unlock()
+		if !differs {
+			// On the non-acquire path the entry must NOT be handed out as if
+			// the caller held a reference; Ensure callers ignore it.
+			if !acquire {
+				return nil, false, nil
+			}
 			return entry, acquired, nil
 		}
+		// The entry that would serve dep was started with other grants. Drop
+		// this call's reference first (when it took one) so the entry can be
+		// evicted. The pool's spawn policy is checked next (preloaded entries
+		// are exempt from it until this point), so a preloaded or otherwise
+		// policy-exempt entry is left running -- never evicted -- when the
+		// replacement may not start; only then is it replaced if idle and the
+		// load retried. While it is starting or serving other requests, the
+		// request fails with ErrPluginGrantsConflict.
 		if acquired {
 			vp.releaseEntry(entry)
 		}
-		if err := vp.reconcileGrants(id, dep); err != nil {
-			return nil, false, err
+		if err := vp.validateEnsure(dep); err != nil {
+			return nil, false, notRestartableError(dep, err)
+		}
+		if !vp.evictEntryIfIdle(entry) {
+			return nil, false, grantsConflictError(dep)
 		}
 	}
 	return nil, false, fmt.Errorf("plugin %q: concurrent pool state changed repeatedly during acquisition", dep.DisplayName())
+}
+
+// grantsEquator returns the grants comparison this VersionPool applies to its
+// entries: the full declaration comparison, or -- when the pool does not
+// sanitize environments -- one that ignores env grants. A pool with
+// sanitizeEnv disabled (mcp serve) hands every spawned plugin the full host
+// environment, so a declaration's env grants have no effect on the process
+// and must not fork processes or refuse requests over differences only in
+// env. Auth handler and secret grants still apply: they scope credentials
+// regardless of sanitization.
+func (vp *VersionPool) grantsEquator() func(a, b solution.PluginDependency) bool {
+	vp.mu.RLock()
+	sanitize := vp.opts.sanitizeEnv
+	vp.mu.RUnlock()
+	if sanitize {
+		return sameGrants
+	}
+	return sameGrantsIgnoringEnv
+}
+
+// GrantsMatch reports whether a plugin declaration may be served by a process
+// started for dep, under this pool's grants comparison: identical
+// env/authHandlers/secrets grants when the pool sanitizes environments, or
+// identical authHandlers/secrets (env ignored) when it does not, because an
+// unsanitized process inherits the full host environment either way. Hosts
+// deciding whether a nested or child request may reuse a pooled provider
+// instance call this instead of SameGrants so their decision matches the
+// pool's own reuse decision.
+func (vp *VersionPool) GrantsMatch(dep, running solution.PluginDependency) bool {
+	return vp.grantsEquator()(dep, running)
 }
