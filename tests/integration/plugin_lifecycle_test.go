@@ -41,15 +41,15 @@ func TestIntegration_PluginLifecycle_RunProviderLeavesNothingBehind(t *testing.T
 		},
 		"the output cannot be decoded": {
 			inputs:  []string{"action=malformed"},
-			wantErr: "failed to decode output",
+			wantErr: "returned output that could not be decoded",
 		},
 		"the plugin crashes mid-call": {
 			inputs:  []string{"action=crash"},
-			wantErr: "stream receive error",
+			wantErr: "exited unexpectedly while running lifecycle-fixture",
 		},
 		"the plugin panics mid-call": {
 			inputs:  []string{"action=panic"},
-			wantErr: "stream receive error",
+			wantErr: "exited unexpectedly while running lifecycle-fixture",
 		},
 		"the plugin fails to start": {
 			cfg:    plugintestutil.Config{Startup: plugintestutil.StartupExit},

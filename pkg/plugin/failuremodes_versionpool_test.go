@@ -85,11 +85,12 @@ func (fp *fixtureVersionPool) registered() bool {
 
 func (fp *fixtureVersionPool) acquire(t *testing.T) (provider.Provider, func()) {
 	t.Helper()
-	rel, err := fp.pool.EnsureAndAcquire(context.Background(), fp.deps)
+	acq, err := fp.pool.EnsureAndAcquire(context.Background(), fp.deps)
 	require.NoError(t, err)
+	require.NoError(t, CheckAcquisition(acq, len(fp.deps)))
 	prov, ok := fp.lookup()
 	require.True(t, ok, "the pool registered the provider")
-	return prov, rel
+	return prov, acq.Release
 }
 
 func TestVersionPoolFailureModes_RetiredEntryIsRespawned(t *testing.T) {
@@ -250,15 +251,16 @@ func TestVersionPoolFailureModes_AdoptedPluginIsRetiredNotRestarted(t *testing.T
 			fp.pool.Adopt(identity.DependencyToPluginIdentity(fp.deps[0]), version, client, fp.deps[0], []string{plugintestutil.ProviderName})
 
 			// Hold the adopted entry the way a request does.
-			release, err := fp.pool.EnsureAndAcquire(context.Background(), fp.deps)
+			acq, err := fp.pool.EnsureAndAcquire(context.Background(), fp.deps)
 			require.NoError(t, err)
+			require.NoError(t, CheckAcquisition(acq, len(fp.deps)))
 
 			_, err = callProvider(wrapper, mode, defaultCallLimit, map[string]any{"action": plugintestutil.ActionCrash})
 			require.Error(t, err)
 			assert.ErrorIs(t, err, ErrPluginExited)
 
 			assert.False(t, fp.registered(), "its providers are unregistered")
-			release()
+			acq.Release()
 			sb.RequireClean(t, lifecycleTimeout)
 			assert.Equal(t, 0, fp.pool.Stats().Total, "the entry is dropped")
 			assert.Equal(t, int32(0), fp.spawns.Load(), "the pool did not start it again")

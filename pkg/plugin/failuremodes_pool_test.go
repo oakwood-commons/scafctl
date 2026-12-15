@@ -158,11 +158,12 @@ func newFixturePool(t *testing.T, sb *plugintestutil.Sandbox) *fixturePool {
 // acquire ensures the plugin and returns its provider and the release func.
 func (fp *fixturePool) acquire(t *testing.T) (provider.Provider, func()) {
 	t.Helper()
-	rel, err := fp.pool.EnsureAndAcquire(context.Background(), fp.deps)
+	acq, err := fp.pool.EnsureAndAcquire(context.Background(), fp.deps)
 	require.NoError(t, err)
+	require.NoError(t, CheckAcquisition(acq, len(fp.deps)))
 	prov, ok := fp.reg.Get(plugintestutil.ProviderName)
 	require.True(t, ok, "the pool registered the provider")
-	return prov, rel
+	return prov, acq.Release
 }
 
 func TestPoolFailureModes_RetiredEntryIsRespawned(t *testing.T) {
