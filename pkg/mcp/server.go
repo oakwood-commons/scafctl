@@ -116,6 +116,16 @@ type Server struct {
 	sseServer *server.SSEServer
 	// httpServer is the Streamable HTTP transport server (nil for stdio).
 	httpServer *server.StreamableHTTPServer
+	// httpHandlerMu guards lazy initialization of httpServer and httpHandler.
+	httpHandlerMu sync.Mutex
+	// httpHandler is the cached secured http.Handler returned by Handler.
+	httpHandler http.Handler
+
+	// HTTP/SSE transport security configuration.
+	httpAuthToken      string
+	httpAuthMiddleware func(http.Handler) http.Handler
+	allowedOrigins     map[string]struct{}
+	corsAllowedHeaders string
 
 	// profileOverride holds an optional auth profile name set via the
 	// auth_set_profile MCP tool. When non-empty, freshConfigContext injects
@@ -154,6 +164,10 @@ type serverConfig struct {
 	composite                *provider.CompositeRegistry
 	pluginFetcher            *plugin.Fetcher
 	entrypoint               string
+	httpAuthToken            string
+	httpAuthMiddleware       func(http.Handler) http.Handler
+	allowedOrigins           []string
+	corsAllowedHeaders       []string
 }
 
 // PluginPool acquires plugin providers on demand. *plugin.VersionPool
@@ -352,6 +366,58 @@ func WithErrorLog(lgr *log.Logger) ServerOption {
 func WithSupplementalInstructions(instructions string) ServerOption {
 	return func(c *serverConfig) {
 		c.supplementalInstructions = instructions
+	}
+}
+
+// WithHTTPAuthToken configures static bearer-token authentication for the SSE,
+// Streamable HTTP, and Handler transports. Incoming requests must present an
+// Authorization: Bearer <token> header (query parameters are never accepted);
+// tokens are validated using constant-time comparison and failures return 401
+// Unauthorized with WWW-Authenticate: Bearer.
+//
+// Leading and trailing whitespace is trimmed. An empty or whitespace-only token
+// disables static bearer authentication and does not satisfy the non-loopback
+// bind guard.
+func WithHTTPAuthToken(token string) ServerOption {
+	return func(c *serverConfig) {
+		c.httpAuthToken = strings.TrimSpace(token)
+	}
+}
+
+// WithHTTPAuthMiddleware wraps the SSE, Streamable HTTP, and Handler
+// transports with custom HTTP authentication middleware. Configuring a non-nil
+// middleware also satisfies the non-loopback bind guard on ServeSSE and
+// ServeHTTP.
+func WithHTTPAuthMiddleware(fn func(http.Handler) http.Handler) ServerOption {
+	return func(c *serverConfig) {
+		c.httpAuthMiddleware = fn
+	}
+}
+
+// WithAllowedOrigins configures the explicit list of browser Origin URLs
+// (scheme + host + optional port, e.g. "https://app.example.com") allowed to
+// access the SSE, Streamable HTTP, and Handler transports.
+//
+// When non-empty, only listed origins are permitted and receive matching
+// Access-Control-Allow-Origin headers (replacing the default loopback-origin
+// allowance). Every entry must be a strict http or https origin without path,
+// query, fragment, or userinfo; invalid entries cause NewServer to return an
+// error.
+func WithAllowedOrigins(origins []string) ServerOption {
+	return func(c *serverConfig) {
+		c.allowedOrigins = slices.Clone(origins)
+	}
+}
+
+// WithCORSAllowedHeaders appends custom HTTP request header names (such as
+// "X-Custom-Auth" or "X-Tenant") to the default MCP headers advertised in
+// Access-Control-Allow-Headers on CORS preflight responses.
+//
+// Each header name must be a non-empty valid RFC 9110 HTTP token; invalid
+// entries cause NewServer to return an error.
+func WithCORSAllowedHeaders(headers []string) ServerOption {
+	return func(c *serverConfig) {
+		c.corsAllowedHeaders = slices.Clone(headers)
 	}
 }
 
@@ -599,21 +665,34 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 		mcpCtx = mergeContext(cfg.ctx, mcpCtx)
 	}
 
+	allowedOrigins, err := normalizeAllowedOrigins(cfg.allowedOrigins)
+	if err != nil {
+		return nil, err
+	}
+	corsAllowedHeaders, err := normalizeCORSAllowedHeaders(cfg.corsAllowedHeaders)
+	if err != nil {
+		return nil, err
+	}
+
 	s := &Server{
-		ctx:           mcpCtx,
-		version:       cfg.version,
-		engineVersion: cfg.engineVersion,
-		name:          cfg.name,
-		registry:      cfg.registry,
-		authReg:       cfg.authReg,
-		config:        cfg.config,
-		rootCmd:       cfg.rootCmd,
-		versionPool:   cfg.versionPool,
-		composite:     cfg.composite,
-		pluginFetcher: cfg.pluginFetcher,
-		entrypoint:    cfg.entrypoint,
-		coreTools:     make(map[string]struct{}, 64),
-		corePrompts:   make(map[string]struct{}, 16),
+		ctx:                mcpCtx,
+		version:            cfg.version,
+		engineVersion:      cfg.engineVersion,
+		name:               cfg.name,
+		registry:           cfg.registry,
+		authReg:            cfg.authReg,
+		config:             cfg.config,
+		rootCmd:            cfg.rootCmd,
+		versionPool:        cfg.versionPool,
+		composite:          cfg.composite,
+		pluginFetcher:      cfg.pluginFetcher,
+		entrypoint:         cfg.entrypoint,
+		httpAuthToken:      cfg.httpAuthToken,
+		httpAuthMiddleware: cfg.httpAuthMiddleware,
+		allowedOrigins:     allowedOrigins,
+		corsAllowedHeaders: corsAllowedHeaders,
+		coreTools:          make(map[string]struct{}, 64),
+		corePrompts:        make(map[string]struct{}, 16),
 	}
 	if cfg.pluginFetcher != nil {
 		s.resolvePlugins = plugin.WithCacheFallback(cfg.pluginFetcher.ResolvePlugins, cfg.pluginFetcher.ResolveCached)
@@ -839,54 +918,125 @@ func (s *Server) serveWithContextShutdown(startFn func() error, shutdownFn func(
 
 // ServeSSE starts the MCP server on SSE transport at the given address.
 // Server context values are injected into every request context (see Serve).
+//
+// Binding a non-loopback address returns ErrNonLoopbackBindRequiresAuth unless
+// HTTP authentication is configured via WithHTTPAuthToken or
+// WithHTTPAuthMiddleware. Requests are guarded by Host DNS-rebinding checks
+// (on loopback binds), strict Origin validation, wildcard CORS suppression,
+// and any configured authentication middleware.
+//
+// ServeSSE owns the underlying *http.Server to enforce these guards (any
+// server.WithHTTPServer option passed in opts is overridden).
 func (s *Server) ServeSSE(addr string, opts ...server.SSEOption) error {
+	isLoopback, err := s.validateListenAddr(addr)
+	if err != nil {
+		return err
+	}
+
 	contextOpt := server.WithSSEContextFunc(func(ctx context.Context, _ *http.Request) context.Context {
 		return s.freshConfigContext(ctx)
 	})
-	allOpts := make([]server.SSEOption, len(opts)+1)
-	copy(allOpts, opts)
-	allOpts[len(opts)] = contextOpt
-	s.sseServer = server.NewSSEServer(s.mcpServer, allOpts...)
+	httpSrv := &http.Server{
+		Addr:              addr,
+		ReadHeaderTimeout: defaultHTTPReadHeaderTimeout,
+	}
+	allOpts := make([]server.SSEOption, 0, len(opts)+2)
+	allOpts = append(allOpts, opts...)
+	allOpts = append(allOpts, contextOpt, server.WithHTTPServer(httpSrv))
+
+	sseSrv := server.NewSSEServer(s.mcpServer, allOpts...)
+	httpSrv.Handler = s.wrapHTTPHandler(sseSrv, wellKnownMetadataHandler(sseSrv), httpSecurityMode{
+		isLoopback: isLoopback,
+	})
+	s.sseServer = sseSrv
+
 	s.logger.Info("starting SSE server", "addr", addr)
 	return s.serveWithContextShutdown(
-		func() error { return s.sseServer.Start(addr) },
-		s.sseServer.Shutdown,
+		func() error { return sseSrv.Start(addr) },
+		sseSrv.Shutdown,
 	)
 }
 
-// ServeHTTP starts the MCP server on Streamable HTTP transport at the given address.
-// Server context values are injected into every request context (see Serve).
+// ServeHTTP starts the MCP server on Streamable HTTP transport at the given
+// address, mounting the MCP endpoint at "/mcp". Server context values are
+// injected into every request context (see Serve).
+//
+// Binding a non-loopback address returns ErrNonLoopbackBindRequiresAuth unless
+// HTTP authentication is configured via WithHTTPAuthToken or
+// WithHTTPAuthMiddleware. Requests are guarded by Host DNS-rebinding checks
+// (on loopback binds), strict Origin validation, wildcard CORS suppression,
+// and any configured authentication middleware.
+//
+// ServeHTTP owns the underlying *http.Server and "/mcp" mux to enforce these
+// guards (any server.WithStreamableHTTPServer or server.WithEndpointPath option
+// passed in opts is overridden; embedders needing custom routing or a custom
+// *http.Server should mount Handler() directly).
 func (s *Server) ServeHTTP(addr string, opts ...server.StreamableHTTPOption) error {
+	isLoopback, err := s.validateListenAddr(addr)
+	if err != nil {
+		return err
+	}
+
 	contextOpt := server.WithHTTPContextFunc(func(ctx context.Context, _ *http.Request) context.Context {
 		return s.freshConfigContext(ctx)
 	})
-	allOpts := make([]server.StreamableHTTPOption, len(opts)+1)
-	copy(allOpts, opts)
-	allOpts[len(opts)] = contextOpt
-	s.httpServer = server.NewStreamableHTTPServer(s.mcpServer, allOpts...)
+	httpSrv := &http.Server{
+		Addr:              addr,
+		ReadHeaderTimeout: defaultHTTPReadHeaderTimeout,
+	}
+	allOpts := make([]server.StreamableHTTPOption, 0, len(opts)+2)
+	allOpts = append(allOpts, opts...)
+	allOpts = append(allOpts, contextOpt, server.WithStreamableHTTPServer(httpSrv))
+
+	httpTransport := server.NewStreamableHTTPServer(s.mcpServer, allOpts...)
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", httpTransport)
+	wkHandler := wellKnownMetadataHandler(httpTransport)
+	httpSrv.Handler = s.wrapHTTPHandler(mux, wkHandler, httpSecurityMode{
+		isLoopback: isLoopback,
+	})
+
+	s.httpHandlerMu.Lock()
+	s.httpServer = httpTransport
+	s.httpHandler = s.wrapHTTPHandler(httpTransport, wkHandler, httpSecurityMode{
+		detectLoopbackFromConn: true,
+	})
+	s.httpHandlerMu.Unlock()
+
 	s.logger.Info("starting Streamable HTTP server", "addr", addr)
 	return s.serveWithContextShutdown(
-		func() error { return s.httpServer.Start(addr) },
-		s.httpServer.Shutdown,
+		func() error { return httpTransport.Start(addr) },
+		httpTransport.Shutdown,
 	)
 }
 
-// Handler returns an http.Handler for the Streamable HTTP transport.
+// Handler returns an http.Handler for the Streamable HTTP transport wrapped
+// with Origin validation, wildcard CORS suppression, loopback DNS-rebinding
+// protection (when served over a loopback listener), and any configured HTTP
+// authentication middleware.
 // Server context values are injected into every request context (see Serve).
 // If the HTTP server was already created (by a prior call to Handler or ServeHTTP),
-// the existing instance is returned and opts are ignored.
+// the existing handler instance is returned and opts are ignored.
 func (s *Server) Handler(opts ...server.StreamableHTTPOption) http.Handler {
-	if s.httpServer != nil {
-		return s.httpServer
+	s.httpHandlerMu.Lock()
+	defer s.httpHandlerMu.Unlock()
+
+	if s.httpHandler != nil {
+		return s.httpHandler
 	}
-	contextOpt := server.WithHTTPContextFunc(func(ctx context.Context, _ *http.Request) context.Context {
-		return s.freshConfigContext(ctx)
+	if s.httpServer == nil {
+		contextOpt := server.WithHTTPContextFunc(func(ctx context.Context, _ *http.Request) context.Context {
+			return s.freshConfigContext(ctx)
+		})
+		allOpts := make([]server.StreamableHTTPOption, len(opts)+1)
+		copy(allOpts, opts)
+		allOpts[len(opts)] = contextOpt
+		s.httpServer = server.NewStreamableHTTPServer(s.mcpServer, allOpts...)
+	}
+	s.httpHandler = s.wrapHTTPHandler(s.httpServer, wellKnownMetadataHandler(s.httpServer), httpSecurityMode{
+		detectLoopbackFromConn: true,
 	})
-	allOpts := make([]server.StreamableHTTPOption, len(opts)+1)
-	copy(allOpts, opts)
-	allOpts[len(opts)] = contextOpt
-	s.httpServer = server.NewStreamableHTTPServer(s.mcpServer, allOpts...)
-	return s.httpServer
+	return s.httpHandler
 }
 
 // MCPServer returns the underlying mcp-go MCPServer.

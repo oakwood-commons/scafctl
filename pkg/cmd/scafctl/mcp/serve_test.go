@@ -7,7 +7,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net"
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/scafctl-plugin-sdk/plugin/proto"
@@ -77,6 +81,28 @@ func TestCommandServe(t *testing.T) {
 		infoFlag := cmd.Flags().Lookup("info")
 		require.NotNil(t, infoFlag)
 		assert.Equal(t, "false", infoFlag.DefValue)
+
+		addrFlag := cmd.Flags().Lookup("addr")
+		require.NotNil(t, addrFlag)
+		assert.Equal(t, "127.0.0.1:8080", addrFlag.DefValue)
+		assert.Contains(t, addrFlag.Usage, "SCAFCTL_MCP_AUTH_TOKEN")
+
+		originsFlag := cmd.Flags().Lookup("allowed-origins")
+		require.NotNil(t, originsFlag)
+		assert.Contains(t, cmd.Long, "SCAFCTL_MCP_AUTH_TOKEN")
+	})
+
+	t.Run("derives auth env var from custom binary name", func(t *testing.T) {
+		cliParams := &settings.Run{BinaryName: "mycli"}
+		ioStreams := &terminal.IOStreams{}
+		cmd := CommandServe(cliParams, ioStreams, "mycli/mcp")
+
+		assert.Contains(t, cmd.Long, "MYCLI_MCP_AUTH_TOKEN")
+		assert.NotContains(t, cmd.Long, "SCAFCTL_MCP_AUTH_TOKEN")
+		assert.Contains(t, cmd.Example, "MYCLI_MCP_AUTH_TOKEN")
+		addrFlag := cmd.Flags().Lookup("addr")
+		require.NotNil(t, addrFlag)
+		assert.Contains(t, addrFlag.Usage, "MYCLI_MCP_AUTH_TOKEN")
 	})
 
 	t.Run("has RunE set", func(t *testing.T) {
@@ -391,5 +417,138 @@ func TestBuildMCPPluginHost(t *testing.T) {
 		require.NoError(t, tokErr)
 		require.Empty(t, tokResp.Error)
 		assert.Equal(t, "startup-only", mock.LastContextProfile)
+	})
+}
+
+func TestRunServe_NetworkSecurity(t *testing.T) {
+	newServeCtx := func(t *testing.T, base context.Context, binName string) (context.Context, *settings.Run, *terminal.IOStreams) {
+		t.Helper()
+		var outBuf, errBuf bytes.Buffer
+		ios := &terminal.IOStreams{Out: &outBuf, ErrOut: &errBuf}
+		cliParams := &settings.Run{BinaryName: binName, NoColor: true}
+		lgr := logr.Discard()
+
+		ctx := logger.WithLogger(base, &lgr)
+		ctx = settings.IntoContext(ctx, cliParams)
+		ctx = auth.WithRegistry(ctx, auth.NewRegistry())
+		ctx = redact.WithSuppressGitHubActionsMasks(ctx)
+		ctx = writer.WithWriter(ctx, writer.New(ios, cliParams))
+		return ctx, cliParams, ios
+	}
+
+	t.Run("rejects non-loopback http and sse binds without auth env var", func(t *testing.T) {
+		t.Setenv("SCAFCTL_MCP_AUTH_TOKEN", "")
+		for _, transport := range []string{"http", "sse"} {
+			for _, addr := range []string{"0.0.0.0:8080", ":8080", "[::]:8080"} {
+				ctx, cliParams, ios := newServeCtx(t, context.Background(), "scafctl")
+				err := runServe(ctx, &ServeOptions{
+					Transport: transport,
+					Addr:      addr,
+					CliParams: cliParams,
+					IOStreams: ios,
+				})
+				require.Error(t, err, "transport=%s addr=%s should fail without auth", transport, addr)
+				assert.ErrorIs(t, err, mcpserver.ErrNonLoopbackBindRequiresAuth)
+				assert.Contains(t, err.Error(), "SCAFCTL_MCP_AUTH_TOKEN")
+			}
+		}
+	})
+
+	t.Run("rejects invalid allowed-origins flag value", func(t *testing.T) {
+		ctx, cliParams, ios := newServeCtx(t, context.Background(), "scafctl")
+		err := runServe(ctx, &ServeOptions{
+			Transport:      "http",
+			Addr:           "127.0.0.1:8080",
+			AllowedOrigins: []string{"*"},
+			CliParams:      cliParams,
+			IOStreams:      ios,
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "invalid allowed origin")
+	})
+
+	t.Run("reads binary-scoped auth env var and allowed-origins for non-loopback bind", func(t *testing.T) {
+		t.Setenv("MYCLI_MCP_AUTH_TOKEN", "cli-secret-token")
+
+		var lc net.ListenConfig
+		ln, err := lc.Listen(t.Context(), "tcp4", "0.0.0.0:0")
+		require.NoError(t, err)
+		_, port, err := net.SplitHostPort(ln.Addr().String())
+		require.NoError(t, err)
+		require.NoError(t, ln.Close())
+
+		runCtx, cancel := context.WithCancel(context.Background())
+		ctx, cliParams, ios := newServeCtx(t, runCtx, "mycli")
+
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- runServe(ctx, &ServeOptions{
+				Transport:      "http",
+				Addr:           "0.0.0.0:" + port,
+				AllowedOrigins: []string{"https://app.example.com"},
+				CliParams:      cliParams,
+				IOStreams:      ios,
+			})
+		}()
+		t.Cleanup(func() {
+			cancel()
+			select {
+			case <-errCh:
+			case <-time.After(10 * time.Second):
+				t.Errorf("runServe did not shut down after context cancellation")
+			}
+		})
+
+		connectAddr := "127.0.0.1:" + port
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			var d net.Dialer
+			d.Timeout = 50 * time.Millisecond
+			conn, dialErr := d.DialContext(t.Context(), "tcp", connectAddr)
+			if dialErr == nil {
+				_ = conn.Close()
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+
+		client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+		t.Cleanup(client.CloseIdleConnections)
+
+		// Disallowed origin -> 403.
+		badOriginReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+connectAddr+"/mcp", bytes.NewReader([]byte(`{}`)))
+		require.NoError(t, err)
+		badOriginReq.Header.Set("Origin", "https://evil.com")
+		badOriginResp, err := client.Do(badOriginReq)
+		require.NoError(t, err)
+		_, _ = io.Copy(io.Discard, badOriginResp.Body)
+		_ = badOriginResp.Body.Close()
+		assert.Equal(t, http.StatusForbidden, badOriginResp.StatusCode)
+
+		// Allowed origin without token -> 401 + WWW-Authenticate: Bearer.
+		noAuthReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+connectAddr+"/mcp", bytes.NewReader([]byte(`{}`)))
+		require.NoError(t, err)
+		noAuthReq.Header.Set("Origin", "https://app.example.com")
+		noAuthResp, err := client.Do(noAuthReq)
+		require.NoError(t, err)
+		_, _ = io.Copy(io.Discard, noAuthResp.Body)
+		_ = noAuthResp.Body.Close()
+		assert.Equal(t, http.StatusUnauthorized, noAuthResp.StatusCode)
+		assert.Equal(t, "Bearer", noAuthResp.Header.Get("WWW-Authenticate"))
+
+		// Allowed origin with valid token -> 200 on initialize request.
+		initBody := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}`)
+		okReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+connectAddr+"/mcp", bytes.NewReader(initBody))
+		require.NoError(t, err)
+		okReq.Header.Set("Content-Type", "application/json")
+		okReq.Header.Set("Accept", "application/json, text/event-stream")
+		okReq.Header.Set("Origin", "https://app.example.com")
+		okReq.Header.Set("Authorization", "Bearer cli-secret-token")
+		okResp, err := client.Do(okReq)
+		require.NoError(t, err)
+		_, _ = io.Copy(io.Discard, okResp.Body)
+		_ = okResp.Body.Close()
+		assert.Equal(t, http.StatusOK, okResp.StatusCode)
+		assert.Equal(t, "https://app.example.com", okResp.Header.Get("Access-Control-Allow-Origin"))
 	})
 }

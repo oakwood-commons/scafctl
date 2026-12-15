@@ -12854,8 +12854,21 @@ func TestIntegration_MCPServeHelp(t *testing.T) {
 	assert.Equal(t, 0, exitCode)
 	assert.Contains(t, stdout, "Start the MCP server")
 	assert.Contains(t, stdout, "--transport")
+	assert.Contains(t, stdout, "--addr")
+	assert.Contains(t, stdout, "--allowed-origins")
+	assert.Contains(t, stdout, "SCAFCTL_MCP_AUTH_TOKEN")
 	assert.Contains(t, stdout, "--info")
 	assert.Contains(t, stdout, "--log-file")
+}
+
+func TestIntegration_MCPServeNonLoopbackRequiresAuth(t *testing.T) {
+	t.Parallel()
+
+	_, stderr, exitCode := runScafctlWithEnv(t, map[string]string{"SCAFCTL_MCP_AUTH_TOKEN": ""}, "mcp", "serve", "--transport", "http", "--addr", "0.0.0.0:8080")
+
+	assert.NotEqual(t, 0, exitCode)
+	assert.Contains(t, stderr, "non-loopback bind requires HTTP authentication")
+	assert.Contains(t, stderr, "SCAFCTL_MCP_AUTH_TOKEN")
 }
 
 func TestIntegration_MCPServeInfo(t *testing.T) {
