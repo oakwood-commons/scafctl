@@ -18,10 +18,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// These tests pin the order in which Pool.spawn makes a plugin's providers
-// available: each provider is configured first and registered second, so a
-// caller that finds a provider in the registry can rely on it being configured,
-// and a provider that fails to configure never appears there at all.
+// These tests pin the order in which a Pool makes a plugin's providers
+// available, on both of its spawn paths (the fetcher-backed Pool.spawn and the
+// cache-only Pool.spawnCacheEntry that EnsureProvider uses without a fetcher):
+// each provider is configured first and registered second, so a caller that
+// finds a provider in the registry can rely on it being configured, and a
+// provider that fails to configure never appears there at all.
 
 const configureOrderTimeout = 10 * time.Second
 
@@ -86,19 +88,34 @@ func newConfigureOrderPool(t *testing.T, plug ProviderPlugin) (*Pool, *provider.
 	return pool, reg, solution.PluginDependency{Name: name, Kind: solution.PluginKindProvider}
 }
 
-func TestPool_Spawn_RegistersOnlyAfterConfigure(t *testing.T) {
-	plug := newConfigureGatePlugin(&stubPoolProviderPlugin{name: "acme-echo", version: "1.0.0"})
+// newCacheOnlyConfigureOrderPool returns a Pool with no fetcher, so
+// EnsureProvider resolves the plugin from the local cache and spawns plug.
+func newCacheOnlyConfigureOrderPool(t *testing.T, plug ProviderPlugin) (*Pool, *provider.Registry, PoolProviderOptions) {
+	t.Helper()
+	const name = "acme-echo"
+	cacheDir := t.TempDir()
+	_, err := NewCache(cacheDir).Put(name, "1.0.0", CurrentPlatform(), []byte("bin"))
+	require.NoError(t, err)
+
+	reg := provider.NewRegistry()
+	pool := NewPool(context.Background(), nil, reg, logr.Discard(), WithIdleTimeout(0),
+		WithClientSpawner(func(string, ...ClientOption) (*Client, error) {
+			return NewClientFromPlugin(plug, name), nil
+		}))
+	t.Cleanup(pool.Shutdown)
+	return pool, reg, PoolProviderOptions{Name: name, CacheDir: cacheDir}
+}
+
+// assertRegisteredOnlyAfterConfigure runs ensure while plug's Configure is held
+// open and checks that the provider is absent from reg until Configure returns.
+// A resolver looking the provider up while Configure is running would Execute
+// against a plugin that has not yet been told how to reach the host.
+func assertRegisteredOnlyAfterConfigure(t *testing.T, plug *configureGatePlugin, reg *provider.Registry, ensure func() error) {
+	t.Helper()
 	plug.release = make(chan struct{})
-	pool, reg, dep := newConfigureOrderPool(t, plug)
 
 	done := make(chan error, 1)
-	go func() {
-		release, err := pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
-		if err == nil {
-			release()
-		}
-		done <- err
-	}()
+	go func() { done <- ensure() }()
 
 	select {
 	case <-plug.entered:
@@ -106,13 +123,10 @@ func TestPool_Spawn_RegistersOnlyAfterConfigure(t *testing.T) {
 		t.Fatal("the plugin was never asked to configure its provider")
 	}
 
-	// Configure is now running and blocked. A resolver looking the provider up
-	// at this moment must not find it: it would Execute against a plugin that
-	// has not yet been told how to reach the host.
 	assert.False(t, reg.Has("acme-echo"), "the provider is not registered while Configure is still running")
 	select {
 	case err := <-done:
-		t.Fatalf("EnsureAndAcquire returned before Configure finished: %v", err)
+		t.Fatalf("the pool returned before Configure finished: %v", err)
 	default:
 	}
 
@@ -121,10 +135,36 @@ func TestPool_Spawn_RegistersOnlyAfterConfigure(t *testing.T) {
 	case err := <-done:
 		require.NoError(t, err)
 	case <-time.After(configureOrderTimeout):
-		t.Fatal("EnsureAndAcquire did not return after Configure finished")
+		t.Fatal("the pool did not return after Configure finished")
 	}
 	assert.True(t, reg.Has("acme-echo"), "the provider is registered once it is configured")
 	assert.Equal(t, int32(1), plug.configured.Load(), "the provider was configured exactly once")
+}
+
+func TestPool_Spawn_RegistersOnlyAfterConfigure(t *testing.T) {
+	plug := newConfigureGatePlugin(&stubPoolProviderPlugin{name: "acme-echo", version: "1.0.0"})
+	pool, reg, dep := newConfigureOrderPool(t, plug)
+
+	assertRegisteredOnlyAfterConfigure(t, plug, reg, func() error {
+		acq, err := pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
+		if err == nil {
+			acq.Release()
+		}
+		return err
+	})
+}
+
+func TestPool_EnsureProvider_CacheOnlyRegistersOnlyAfterConfigure(t *testing.T) {
+	plug := newConfigureGatePlugin(&stubPoolProviderPlugin{name: "acme-echo", version: "1.0.0"})
+	pool, reg, opts := newCacheOnlyConfigureOrderPool(t, plug)
+
+	assertRegisteredOnlyAfterConfigure(t, plug, reg, func() error {
+		rel, _, err := pool.EnsureProvider(context.Background(), opts)
+		if err == nil {
+			rel()
+		}
+		return err
+	})
 }
 
 func TestPool_Spawn_ConfigureFailureLeavesNoRegistration(t *testing.T) {
@@ -132,9 +172,23 @@ func TestPool_Spawn_ConfigureFailureLeavesNoRegistration(t *testing.T) {
 	plug.err = errors.New("configure refused")
 	pool, reg, dep := newConfigureOrderPool(t, plug)
 
-	release, err := pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
+	acq, err := pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
 	require.NoError(t, err, "the plugin itself loaded; only its provider was skipped")
-	defer release()
+	defer acq.Release()
+
+	assert.Equal(t, int32(1), plug.configured.Load())
+	assert.False(t, reg.Has("acme-echo"), "a provider that failed to configure is never registered")
+	assert.Empty(t, pool.ProvidersForPlugin("acme-echo"), "the pool does not claim a provider it did not register")
+}
+
+func TestPool_EnsureProvider_CacheOnlyConfigureFailureLeavesNoRegistration(t *testing.T) {
+	plug := newConfigureGatePlugin(&stubPoolProviderPlugin{name: "acme-echo", version: "1.0.0"})
+	plug.err = errors.New("configure refused")
+	pool, reg, opts := newCacheOnlyConfigureOrderPool(t, plug)
+
+	rel, _, err := pool.EnsureProvider(context.Background(), opts)
+	require.NoError(t, err, "the plugin itself loaded; only its provider was skipped")
+	defer rel()
 
 	assert.Equal(t, int32(1), plug.configured.Load())
 	assert.False(t, reg.Has("acme-echo"), "a provider that failed to configure is never registered")
@@ -154,9 +208,9 @@ func TestPool_Spawn_NameTakenAfterConfigureIsSkipped(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, reg.Register(owner))
 
-	release, err := pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
+	acq, err := pool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
 	require.NoError(t, err)
-	release()
+	acq.Release()
 
 	assert.Equal(t, int32(1), plug.configured.Load(), "the provider was configured before registration was attempted")
 	assert.Empty(t, pool.ProvidersForPlugin("acme-echo"), "the pool did not claim the name another plugin owns")
