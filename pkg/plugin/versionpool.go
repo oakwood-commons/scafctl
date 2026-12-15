@@ -1218,8 +1218,13 @@ func (vp *VersionPool) waitForEntry(ctx context.Context, id pluginIdentity, entr
 // waitAndValidate blocks until entry is ready (or ctx is cancelled), then
 // validates its health. When acquire is true and the entry is ready, a
 // reference is taken under the entry lock (atomic with the readiness check) and
-// the entry handle is returned so the caller can later release it directly. On
-// the non-acquire or error paths the returned entry is nil.
+// acquired reports true. On every path -- non-acquire success included -- the
+// ready entry handle is returned so callers that never asked to hold a
+// reference (a plain Ensure, or the grants check of an internal re-load) can
+// still inspect entry.dep and decide what to do with the entry. On the error
+// paths the returned entry is nil. Callers that did not acquire MUST treat the
+// handle as borrowed: they own no reference, so the entry can be evicted or
+// torn down out from under it at any time unless they hold vp.mu.
 func (vp *VersionPool) waitAndValidate(ctx context.Context, entry *poolEntry, acquire bool) (*poolEntry, bool, error) {
 	select {
 	case <-entry.ready:
@@ -1238,7 +1243,7 @@ func (vp *VersionPool) waitAndValidate(ctx context.Context, entry *poolEntry, ac
 		atomic.AddInt32(&entry.refCount, 1)
 		return entry, true, nil
 	}
-	return nil, false, nil
+	return entry, false, nil
 }
 
 func (vp *VersionPool) teardownEntry(entry *poolEntry) {

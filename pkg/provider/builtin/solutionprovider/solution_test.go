@@ -6155,3 +6155,119 @@ func TestExecute_ChildRuntimePolicy_InvalidAcquisition(t *testing.T) {
 	require.Len(t, pool.gotDeps, 1)
 	assert.Equal(t, int32(1), pool.releases.Load(), "invalid acquisition must still be released")
 }
+
+// ownerLookupPool is a minimal ChildAcquirePool that also answers
+// childPoolOwnerLookup and childGrantsMatcher, so a test can make
+// resolveExplicitChildDepState see a provider instance in workReg as
+// pool-owned by a given dependency (and compare grants with a configured
+// sanitization mode) without standing up a real plugin pool.
+type ownerLookupPool struct {
+	owned       map[provider.Provider]solution.PluginDependency
+	grantsMatch func(dep, running solution.PluginDependency) bool
+}
+
+func (o *ownerLookupPool) EnsureAndAcquire(_ context.Context, deps []solution.PluginDependency) (*plugin.Acquisition, error) {
+	return plugin.NewAcquisition(deps, func() {}), nil
+}
+
+func (o *ownerLookupPool) OwnsProviderInstance(p provider.Provider) (solution.PluginDependency, bool) {
+	dep, ok := o.owned[p]
+	return dep, ok
+}
+
+func (o *ownerLookupPool) GrantsMatch(dep, running solution.PluginDependency) bool {
+	if o.grantsMatch != nil {
+		return o.grantsMatch(dep, running)
+	}
+	return plugin.SameGrants(dep, running)
+}
+
+// TestResolveExplicitChildDepState_GrantsMismatch_DoesNotInherit proves that a
+// child declaring different grants than the parent-resolved process does not
+// reuse it: the parent's grants must never leak to a child that asked for
+// less (or different) access.
+func TestResolveExplicitChildDepState_GrantsMismatch_DoesNotInherit(t *testing.T) {
+	prov := &mockProvider{name: "deploy"}
+	ownerDep := solution.PluginDependency{
+		Name: "deploy", Kind: solution.PluginKindProvider, Version: "1.0.0",
+		Catalog: official.CatalogName, AuthHandlers: []string{"github"}, Secrets: []string{"npm-token"},
+	}
+	pool := &ownerLookupPool{owned: map[provider.Provider]solution.PluginDependency{prov: ownerDep}}
+
+	workReg := provider.NewRegistry(provider.WithAllowOverwrite(true))
+	require.NoError(t, workReg.Register(prov))
+
+	// The child's own declaration grants nothing: it must not inherit the
+	// parent's github/npm-token access.
+	childDep := solution.PluginDependency{Name: "deploy", Kind: solution.PluginKindProvider, Version: "1.0.0"}
+	policy := &ChildRuntimePolicy{ServerPool: pool}
+
+	_, alreadyCached := resolveExplicitChildDepState(testContext(), childDep, workReg, policy, nil, nil)
+	assert.False(t, alreadyCached, "a child with other grants must not inherit the parent's process")
+	_, stillThere := workReg.Get("deploy")
+	assert.False(t, stillThere, "the mismatched instance must be unregistered so it is re-acquired with the child's own grants")
+}
+
+// TestResolveExplicitChildDepState_GrantsMatch_Inherits proves that a child
+// declaring the same grants as the parent-resolved process does reuse it,
+// so a matching child is not starved into spawning a redundant process.
+func TestResolveExplicitChildDepState_GrantsMatch_Inherits(t *testing.T) {
+	prov := &mockProvider{name: "deploy"}
+	ownerDep := solution.PluginDependency{
+		Name: "deploy", Kind: solution.PluginKindProvider, Version: "1.0.0",
+		Catalog: official.CatalogName, AuthHandlers: []string{"github"}, Secrets: []string{"npm-token"},
+	}
+	pool := &ownerLookupPool{owned: map[provider.Provider]solution.PluginDependency{prov: ownerDep}}
+
+	workReg := provider.NewRegistry(provider.WithAllowOverwrite(true))
+	require.NoError(t, workReg.Register(prov))
+
+	// The child declares the exact same grants as the running process.
+	childDep := solution.PluginDependency{
+		Name: "deploy", Kind: solution.PluginKindProvider, Version: "1.0.0",
+		AuthHandlers: []string{"github"}, Secrets: []string{"npm-token"},
+	}
+	policy := &ChildRuntimePolicy{ServerPool: pool}
+
+	_, alreadyCached := resolveExplicitChildDepState(testContext(), childDep, workReg, policy, nil, nil)
+	assert.True(t, alreadyCached, "a child with matching grants must inherit the parent's process")
+	_, stillThere := workReg.Get("deploy")
+	assert.True(t, stillThere, "a matching instance must stay registered")
+}
+
+// TestResolveExplicitChildDepState_UnsanitizedPool_EnvOnlyDiffInherits proves
+// that a pool which does not sanitize environments compares grants without
+// env: a child whose declaration differs from the parent-resolved process only
+// in env grants still inherits, matching the pool's own reuse decision, since
+// an unsanitized process inherits the full host environment either way.
+func TestResolveExplicitChildDepState_UnsanitizedPool_EnvOnlyDiffInherits(t *testing.T) {
+	prov := &mockProvider{name: "deploy"}
+	ownerDep := solution.PluginDependency{
+		Name: "deploy", Kind: solution.PluginKindProvider, Version: "1.0.0",
+		Catalog: official.CatalogName, Env: []string{"PARENT_*"}, AuthHandlers: []string{"github"},
+	}
+	pool := &ownerLookupPool{
+		owned: map[provider.Provider]solution.PluginDependency{prov: ownerDep},
+		grantsMatch: func(dep, running solution.PluginDependency) bool {
+			// Unsantized comparator: env ignored, credentials compared.
+			return plugin.SameGrants(
+				solution.PluginDependency{AuthHandlers: dep.AuthHandlers, Secrets: dep.Secrets},
+				solution.PluginDependency{AuthHandlers: running.AuthHandlers, Secrets: running.Secrets},
+			)
+		},
+	}
+
+	workReg := provider.NewRegistry(provider.WithAllowOverwrite(true))
+	require.NoError(t, workReg.Register(prov))
+
+	childDep := solution.PluginDependency{
+		Name: "deploy", Kind: solution.PluginKindProvider, Version: "1.0.0",
+		Env: []string{"CHILD_*"}, AuthHandlers: []string{"github"},
+	}
+	policy := &ChildRuntimePolicy{ServerPool: pool}
+
+	_, alreadyCached := resolveExplicitChildDepState(testContext(), childDep, workReg, policy, nil, nil)
+	assert.True(t, alreadyCached, "an env-only difference must not block inheritance under an unsanitized pool")
+	_, stillThere := workReg.Get("deploy")
+	assert.True(t, stillThere, "the instance must stay registered")
+}
