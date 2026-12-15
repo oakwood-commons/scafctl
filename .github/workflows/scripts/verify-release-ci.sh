@@ -68,14 +68,17 @@ while true; do
   jobs_api_failed=0
   while IFS=$'\t' read -r run_id run_url; do
     [ -n "${run_id}" ] || continue
-    if ! jobs_response="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100")"; then
+    if ! jobs_response="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?filter=all&per_page=100")"; then
       retry_or_fail_api "Failed to query jobs for ${WORKFLOW_FILE} run ${run_id}"
       jobs_api_failed=1
       break
     fi
 
-    total_jobs="$(jq -r '(.jobs // []) | length' <<< "${jobs_response}")"
-    non_success_jobs="$(jq -r '[(.jobs // [])[] | select(.status != "completed" or .conclusion != "success") | "\(.name) (\(.status)/\(.conclusion // "none"))"] | join(", ")' <<< "${jobs_response}")"
+    # Merge all paginated pages and pick the latest attempt per job name so
+    # partial reruns cannot hide skipped or failed jobs from earlier attempts.
+    latest_jobs="$(jq -sc '[.[] | (.jobs // [])[]] | group_by(.name) | map(max_by([(.run_attempt // 0), (.id // 0)]))' <<< "${jobs_response}")"
+    total_jobs="$(jq -r 'length' <<< "${latest_jobs}")"
+    non_success_jobs="$(jq -r '[.[] | select(.status != "completed" or .conclusion != "success") | "\(.name) (\(.status)/\(.conclusion // "none"))"] | join(", ")' <<< "${latest_jobs}")"
     if [ "${total_jobs}" -gt 0 ] && [ -z "${non_success_jobs}" ]; then
       echo "Verified complete successful CI (${WORKFLOW_FILE}) push run on ${BRANCH} for ${commit_sha} (${total_jobs} jobs passed): ${run_url}"
       exit 0

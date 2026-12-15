@@ -17,6 +17,10 @@ ALL_PASS_JOBS='{"jobs":[{"name":"Build & Smoke","status":"completed","conclusion
 SKIPPED_JOBS='{"jobs":[{"name":"Build & Smoke","status":"completed","conclusion":"success"},{"name":"Unit Tests","status":"completed","conclusion":"skipped"}]}'
 FAILED_JOB='{"jobs":[{"name":"Build & Smoke","status":"completed","conclusion":"success"},{"name":"Unit Tests","status":"completed","conclusion":"failure"}]}'
 EMPTY_JOBS='{"jobs":[]}'
+PARTIAL_RERUN_SKIPPED_JOBS='{"jobs":[{"id":1,"name":"Build & Smoke","run_attempt":1,"status":"completed","conclusion":"success"},{"id":2,"name":"Unit Tests","run_attempt":1,"status":"completed","conclusion":"skipped"},{"id":3,"name":"Build & Smoke","run_attempt":2,"status":"completed","conclusion":"success"}]}'
+PARTIAL_RERUN_RECOVERED_JOBS='{"jobs":[{"id":1,"name":"Build & Smoke","run_attempt":1,"status":"completed","conclusion":"success"},{"id":2,"name":"Unit Tests","run_attempt":1,"status":"completed","conclusion":"failure"},{"id":3,"name":"Unit Tests","run_attempt":2,"status":"completed","conclusion":"success"}]}'
+PAGINATED_JOBS_PAGE1='{"jobs":[{"id":1,"name":"Build & Smoke","run_attempt":1,"status":"completed","conclusion":"success"}]}'
+PAGINATED_JOBS_PAGE2='{"jobs":[{"id":2,"name":"Unit Tests","run_attempt":1,"status":"completed","conclusion":"skipped"}]}'
 
 # run_case <name> <expect_rc> <expect_substr> <max_wait> <discovery_wait> <poll_interval> <max_api_errors> <plan_json> [expect_endpoint_substr]
 run_case() {
@@ -60,7 +64,11 @@ if [ "\${1:-}" != "api" ]; then
   echo "unexpected gh subcommand: \${1:-}" >&2
   exit 1
 fi
-printf '%s\n' "\${2:-}" >> "${workdir}/calls.log"
+shift
+while [ "\$#" -gt 0 ] && [[ "\$1" == -* ]]; do
+  shift
+done
+printf '%s\n' "\${1:-}" >> "${workdir}/calls.log"
 idx="\$(cat "${workdir}/idx")"
 len="\$(jq -r 'length' "${workdir}/plan.json")"
 if [ "\${idx}" -ge "\${len}" ]; then
@@ -74,7 +82,7 @@ if [ "\${fail}" = "true" ]; then
   echo "HTTP 502 Bad Gateway" >&2
   exit 1
 fi
-jq -c ".[\${sel}].body" "${workdir}/plan.json"
+jq -c "if .[\${sel}] | has(\"pages\") then .[\${sel}].pages[] else .[\${sel}].body end" "${workdir}/plan.json"
 EOF
   chmod +x "${workdir}/gh"
 
@@ -243,6 +251,31 @@ run_case \
   "after 3 consecutive failure(s)" \
   900 60 30 3 \
   "[{\"fail\":true}]"
+
+# ---- Test 16: partial rerun of passing job does not mask earlier skipped job ----
+run_case \
+  "rejects partial rerun when earlier attempt skipped jobs" \
+  1 \
+  "Unit Tests (completed/skipped)" \
+  900 60 30 3 \
+  "[{\"body\":{\"workflow_runs\":[{\"id\":115,\"status\":\"completed\",\"conclusion\":\"success\",\"html_url\":\"https://example.test/runs/115\"}]}},{\"body\":${PARTIAL_RERUN_SKIPPED_JOBS}}]" \
+  "repos/oakwood-commons/scafctl/actions/runs/115/jobs?filter=all&per_page=100"
+
+# ---- Test 17: partial rerun of previously failed job succeeds once latest attempt passes ----
+run_case \
+  "accepts partial rerun when previously failed job passes on later attempt" \
+  0 \
+  "2 jobs passed): https://example.test/runs/116" \
+  900 60 30 3 \
+  "[{\"body\":{\"workflow_runs\":[{\"id\":116,\"status\":\"completed\",\"conclusion\":\"success\",\"html_url\":\"https://example.test/runs/116\"}]}},{\"body\":${PARTIAL_RERUN_RECOVERED_JOBS}}]"
+
+# ---- Test 18: multi-page paginated jobs response catches skipped job on page 2 ----
+run_case \
+  "rejects multi-page jobs response with skipped job on page 2" \
+  1 \
+  "Unit Tests (completed/skipped)" \
+  900 60 30 3 \
+  "[{\"body\":{\"workflow_runs\":[{\"id\":117,\"status\":\"completed\",\"conclusion\":\"success\",\"html_url\":\"https://example.test/runs/117\"}]}},{\"pages\":[${PAGINATED_JOBS_PAGE1},${PAGINATED_JOBS_PAGE2}]}]"
 
 # ---- Summary ----
 echo ""

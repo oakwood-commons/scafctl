@@ -367,7 +367,7 @@ func TestIntegration_RepoActionsYAML_LintAndStructure(t *testing.T) {
 	for _, requiredScriptMarker := range []string{
 		"event=push",
 		`conclusion == "success"`,
-		"/jobs?per_page=100",
+		"/jobs?filter=all&per_page=100",
 		"CI_FULL=true",
 	} {
 		assert.Contains(t, string(verifyScriptBytes), requiredScriptMarker)
