@@ -133,6 +133,10 @@ func (f *fixture) ExecuteProviderStream(req *proto.ExecuteProviderRequest, strea
 		return f.streamNormal(stream, req.GetProviderName(), in)
 	case plugintestutil.ActionPartialStream:
 		return f.streamPartial(stream, in)
+	case plugintestutil.ActionStreamError:
+		return f.streamError(stream, in)
+	case plugintestutil.ActionStreamHang:
+		return f.streamHang(stream)
 	}
 
 	resp, err := f.execute(stream.Context(), req.GetProviderName(), in)

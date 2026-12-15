@@ -685,7 +685,7 @@ func (o *ProviderOptions) Run(ctx context.Context) error {
 
 	if err != nil {
 		err = tracker.RedactError(err)
-		w.Errorf("provider execution failed: %v", err)
+		w.Error(providerFailureMessage(err))
 		if errors.Is(err, solutionprovider.ErrProviderPolicy) ||
 			errors.Is(err, plugin.ErrPluginDenied) ||
 			errors.Is(err, plugin.ErrPluginNotAllowed) ||
@@ -716,6 +716,17 @@ func (o *ProviderOptions) Run(ctx context.Context) error {
 	}
 
 	return o.writeOutput(ctx, output)
+}
+
+// providerFailureMessage is the message shown when the provider fails. The
+// provider executor already begins its errors with "provider execution failed:",
+// so the prefix is added only to errors that lack it, never stacked twice.
+func providerFailureMessage(err error) string {
+	const prefix = "provider execution failed"
+	if strings.HasPrefix(err.Error(), prefix) {
+		return err.Error()
+	}
+	return prefix + ": " + err.Error()
 }
 
 func providerFetchExitCode(err error) int {
