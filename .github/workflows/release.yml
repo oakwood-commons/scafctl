@@ -12,14 +12,18 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
-  test:
-    name: Verify
+  verify:
+    name: Verify Release Pre-flight
     runs-on: ubuntu-latest
-    env:
-      SCAFCTL_SECRET_KEY: ${{ secrets.SCAFCTL_SECRET_KEY }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Validate release secret
         shell: bash
+        env:
+          SCAFCTL_SECRET_KEY: ${{ secrets.SCAFCTL_SECRET_KEY }}
         run: |
           if [ -z "${SCAFCTL_SECRET_KEY}" ]; then
             echo "::error title=Missing release secret::secrets.SCAFCTL_SECRET_KEY is required for release builds. Configure it in repository or organization secrets."
@@ -31,43 +35,40 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: 'go.mod'
-          cache: true
-          cache-dependency-path: |
-            go.sum
-            e2e/go.sum
+      - name: Verify tagged commit is on main
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+            if ! git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main; then
+              echo "::error title=Missing main branch::Could not resolve or fetch refs/remotes/origin/main."
+              exit 1
+            fi
+          fi
+          target_commit="$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          if ! git merge-base --is-ancestor "${target_commit}" refs/remotes/origin/main; then
+            echo "::error title=Tag not on main::Tagged commit ${target_commit} (${GITHUB_REF_NAME}) is not an ancestor of origin/main. Releases must be tagged from commits merged into main."
+            exit 1
+          fi
+          echo "Verified commit ${target_commit} (${GITHUB_REF_NAME}) is an ancestor of origin/main."
 
-      - name: Cache scafctl plugins
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/scafctl/plugins
-          key: scafctl-plugins-integration-${{ runner.os }}-${{ hashFiles('actions.yaml') }}
-          restore-keys: |
-            scafctl-plugins-integration-${{ runner.os }}-
-
-      - name: Build scafctl
-        run: CGO_ENABLED=0 GOWORK=off go build -trimpath -o dist/scafctl ./cmd/scafctl/scafctl.go
-
-      - name: Cross-compile all release targets
-        # Guard against OS-specific compile breaks across all packages (including
-        # pkg/lsp) before goreleaser runs the release build.
-        run: ./dist/scafctl run action cross-compile
-
-      - name: Run unit tests with coverage
-        run: ./dist/scafctl run action test-unit
-
-      - name: Run race detector tests
-        run: ./dist/scafctl run action test-race
-
-      - name: Run integration and solution tests
-        run: ./dist/scafctl run action test-integration
+      - name: Verify CI succeeded for tagged commit
+        # Require a completed push run of test.yml on main (not workflow_dispatch,
+        # which can run a partial suite) where every job succeeded without skips.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WORKFLOW_FILE: test.yml
+          BRANCH: main
+          MAX_WAIT_SECONDS: 900
+          INITIAL_DISCOVERY_WAIT_SECONDS: 60
+          POLL_INTERVAL_SECONDS: 30
+          MAX_API_ERRORS: 3
+        run: bash .github/workflows/scripts/verify-release-ci.sh
 
   release:
     name: Create Release
-    needs: [test]
+    needs: [verify]
     runs-on: ubuntu-latest
     permissions:
       contents: write

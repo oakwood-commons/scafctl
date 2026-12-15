@@ -320,17 +320,72 @@ func TestIntegration_RepoActionsYAML_LintAndStructure(t *testing.T) {
 		}
 	}
 
-	// Verify release.yml Verify job runs test-unit, test-race, and test-integration.
+	// Verify release.yml uses the lightweight verify pre-flight gate (secret check,
+	// main ancestry check, and CI push-run verification on test.yml) before release.
 	require.NotNil(t, releaseWfDoc, "expected .github/workflows/release.yml")
 	releaseJobs, ok := releaseWfDoc["jobs"].(map[string]any)
 	require.True(t, ok)
-	verifyJob, ok := releaseJobs["test"].(map[string]any)
-	require.True(t, ok)
-	verifyStepsBytes, err := json.Marshal(verifyJob["steps"])
-	require.NoError(t, err)
-	for _, requiredReleaseAction := range []string{"run action test-unit", "run action test-race", "run action test-integration"} {
-		assert.Contains(t, string(verifyStepsBytes), requiredReleaseAction)
+	assert.NotContains(t, releaseJobs, "test", "release.yml must not keep the legacy serial test job")
+	verifyJob, ok := releaseJobs["verify"].(map[string]any)
+	require.True(t, ok, "release.yml must define verify pre-flight job")
+	assert.Equal(t, "Verify Release Pre-flight", verifyJob["name"])
+	verifyPerms, ok := verifyJob["permissions"].(map[string]any)
+	require.True(t, ok, "release.yml verify job must declare minimal permissions")
+	assert.Equal(t, map[string]any{"contents": "read", "actions": "read"}, verifyPerms)
+	verifySteps, ok := verifyJob["steps"].([]any)
+	require.True(t, ok, "release.yml verify job must define steps")
+	var verifyRunScripts strings.Builder
+	verifyEnv := map[string]any{}
+	for _, rawStep := range verifySteps {
+		stepMap, isMap := rawStep.(map[string]any)
+		require.True(t, isMap)
+		if envMap, hasEnv := stepMap["env"].(map[string]any); hasEnv {
+			for k, v := range envMap {
+				verifyEnv[k] = v
+			}
+		}
+		if runScript, hasRun := stepMap["run"].(string); hasRun {
+			assert.NotContains(t, runScript, "${{", "release.yml verify step %q must pass expressions via env, not shell interpolation", stepMap["name"])
+			verifyRunScripts.WriteString(runScript)
+			verifyRunScripts.WriteByte('\n')
+		}
 	}
+	assert.Contains(t, verifyEnv, "SCAFCTL_SECRET_KEY", "release.yml verify job must validate SCAFCTL_SECRET_KEY via env")
+	assert.Contains(t, verifyEnv, "GH_TOKEN", "release.yml verify job must pass GH_TOKEN via env")
+	assert.Equal(t, "test.yml", verifyEnv["WORKFLOW_FILE"], "release.yml verify job must target test.yml")
+	allVerifyRuns := verifyRunScripts.String()
+	for _, requiredPreFlightMarker := range []string{
+		"SCAFCTL_SECRET_KEY",
+		"git merge-base --is-ancestor",
+		"verify-release-ci.sh",
+	} {
+		assert.Contains(t, allVerifyRuns, requiredPreFlightMarker)
+	}
+	verifyScriptPath := filepath.Join(root, ".github", "workflows", "scripts", "verify-release-ci.sh")
+	verifyScriptBytes, err := os.ReadFile(verifyScriptPath)
+	require.NoError(t, err, "expected %s", verifyScriptPath)
+	for _, requiredScriptMarker := range []string{
+		"event=push",
+		`conclusion == "success"`,
+		"/jobs?per_page=100",
+		"CI_FULL=true",
+	} {
+		assert.Contains(t, string(verifyScriptBytes), requiredScriptMarker)
+	}
+	verifyTestScriptPath := filepath.Join(root, ".github", "workflows", "tests", "test-verify-release-ci.sh")
+	_, err = os.Stat(verifyTestScriptPath)
+	require.NoError(t, err, "expected workflow script test %s", verifyTestScriptPath)
+	functionalJob, ok := testJobs["test-functional"].(map[string]any)
+	require.True(t, ok, "test.yml must define test-functional job")
+	functionalStepsBytes, err := json.Marshal(functionalJob["steps"])
+	require.NoError(t, err)
+	assert.Contains(t, string(functionalStepsBytes), "test-verify-release-ci.sh", "test.yml must execute test-verify-release-ci.sh")
+	releaseCreateJob, ok := releaseJobs["release"].(map[string]any)
+	require.True(t, ok, "release.yml must define release job")
+	assert.Contains(t, releaseCreateJob["needs"], "verify", "release job must depend on verify")
+	releaseBenchJob, ok := releaseJobs["benchmark"].(map[string]any)
+	require.True(t, ok, "release.yml must define benchmark job")
+	assert.Contains(t, releaseBenchJob["needs"], "release", "benchmark job must depend on release")
 
 	// Verify fingerprint scoping invariants: only artifact-producing actions
 	// declare sources/generates/fingerprint, never test-* or lint-* actions.
