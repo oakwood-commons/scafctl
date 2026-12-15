@@ -58,13 +58,19 @@ locally and in CI via `scafctl run action <name>`.
 
 - **Triggers**: Version tags (`v*`)
 - **Jobs**:
-  - `test` (Verify): runs `./dist/scafctl run action cross-compile`,
-    `test-unit`, `test-race`, and `test-integration`
-  - `release` (Create Release): runs `scafctl run action release` (GoReleaser +
-    keyless Cosign + Syft SBOMs) and `scafctl run action generate-index`, then
-    uploads `dist/index.html` to the GitHub release
-  - `benchmark`: compares release benchmarks against the previous release tag
-    using `benchstat`
+  - `verify` (Verify Release Pre-flight): fast pre-flight gate that validates
+    `SCAFCTL_SECRET_KEY` is configured, verifies the tagged commit is an
+    ancestor of `origin/main`, and verifies via the GitHub Actions API that a
+    `push` run of `test.yml` on `main` succeeded with all jobs passing (no
+    skipped suites) for the exact tagged commit SHA (polling up to 15 minutes
+    if `main` CI is still in progress; forks and mirrors must set repository
+    variable `CI_FULL=true` so all suites run on `main`)
+  - `release` (Create Release, `needs: [verify]`): runs
+    `scafctl run action release` (GoReleaser + keyless Cosign + Syft SBOMs) and
+    `scafctl run action generate-index`, then uploads `dist/index.html` to the
+    GitHub release
+  - `benchmark` (`needs: [release]`): compares release benchmarks against the
+    previous release tag using `benchstat`
 
 ### 3. **`codeql.yml`** -- CodeQL Static Analysis
 
@@ -109,8 +115,8 @@ Secrets and variables -> Actions:
 - **`CI_FULL`** (variable) -- Optional boolean string (`true`) enabling the full
   parallel CI matrix by default on contributor forks or mirrors outside
   `oakwood-commons`
-- **`SCAFCTL_SECRET_KEY`** -- Required by `release.yml` (`Verify` and
-  `Benchmark` jobs)
+- **`SCAFCTL_SECRET_KEY`** -- Required by `release.yml`
+  (`Verify Release Pre-flight` and `Benchmark vs Previous Release` jobs)
 - **`CODECOV_TOKEN`** -- Optional token for uploading coverage reports in
   `test.yml`
 - **`HOMEBREW_TAP_TOKEN`** -- Token for updating the Homebrew cask during

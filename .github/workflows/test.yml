@@ -379,7 +379,9 @@ jobs:
         run: ./dist/scafctl run action lint-solutions
 
       - name: Run workflow script tests
-        run: bash .github/workflows/tests/test-sign-plugin-parsing.sh
+        run: |
+          bash .github/workflows/tests/test-sign-plugin-parsing.sh
+          bash .github/workflows/tests/test-verify-release-ci.sh
 
   test-e2e:
     name: E2E Tests
