@@ -1084,8 +1084,9 @@ func (m *Manager) SaveAs(path string) error {
 // writeConfig persists the configuration, pruning any values that came solely
 // from the config.d drop-in layer so they are not baked into the user's config
 // file (which would defeat config.d layering). When path is empty the manager's
-// current config file is used. Writes go to a private 0600 temporary file in
-// the target directory and atomically replace the destination.
+// current config file is used. Writes go to a private 0600 temporary file and
+// atomically replace the destination (preserving symlinks; see
+// writePrivateConfigFileAtomic).
 func (m *Manager) writeConfig(v *viper.Viper, path string) error {
 	target := path
 	if target == "" {
@@ -1208,11 +1209,41 @@ func writeViperConfigToBuffer(v *viper.Viper, target string, buf *bytes.Buffer) 
 	return v.WriteConfigTo(buf)
 }
 
+// writePrivateConfigFileAtomic writes data to target atomically with 0600
+// permissions. When target is an existing symlink, it resolves the symlink via
+// filepath.EvalSymlinks and stages and renames the temporary file in the
+// resolved target's directory so the symlink itself remains intact (supporting
+// dotfile managers). Unresolvable symlinks (broken, cyclic, or permission
+// errors) and symlinks resolving to a non-regular file (such as a directory,
+// FIFO, socket, or device node) return an error rather than replacing the
+// symlink.
 func writePrivateConfigFileAtomic(target string, data []byte) error {
 	if target == "" {
 		return fmt.Errorf("no config file path available for save")
 	}
-	return fs.WriteFileAtomic(target, data, 0o600)
+
+	dest := target
+	fi, err := os.Lstat(target)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return fmt.Errorf("statting config file %s: %w", target, err)
+		}
+	} else if fi.Mode()&os.ModeSymlink != 0 {
+		resolved, err := filepath.EvalSymlinks(target)
+		if err != nil {
+			return fmt.Errorf("resolving symlinked config file %s: %w", target, err)
+		}
+		resolvedInfo, err := os.Stat(resolved)
+		if err != nil {
+			return fmt.Errorf("statting resolved config target %s: %w", resolved, err)
+		}
+		if !resolvedInfo.Mode().IsRegular() {
+			return fmt.Errorf("symlinked config file %s resolves to a non-regular file: %s", target, resolved)
+		}
+		dest = resolved
+	}
+
+	return fs.WriteFileAtomic(dest, data, 0o600)
 }
 
 func userSettingsWithPersistedAuth(userSettings, effMap map[string]any, hasPersistedCustomOAuth2 bool) map[string]any {

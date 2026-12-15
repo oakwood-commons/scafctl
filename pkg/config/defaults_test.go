@@ -747,3 +747,90 @@ func TestAPIRateLimitConfig_EffectiveGlobal(t *testing.T) {
 		assert.Zero(t, got.MaxRequests)
 	})
 }
+
+func TestEnsureDefaults_Symlink(t *testing.T) {
+	t.Parallel()
+
+	t.Run("preserves symlink and merges defaults into target", func(t *testing.T) {
+		t.Parallel()
+
+		root := t.TempDir()
+		dotfilesDir := filepath.Join(root, "dotfiles")
+		configDir := filepath.Join(root, "config")
+		require.NoError(t, os.MkdirAll(dotfilesDir, 0o700))
+		require.NoError(t, os.MkdirAll(configDir, 0o700))
+
+		realConfig := filepath.Join(dotfilesDir, "config.yaml")
+		require.NoError(t, os.WriteFile(realConfig, []byte("settings:\n  defaultCatalog: my-catalog\n"), 0o600))
+		before, err := os.Stat(realConfig)
+		require.NoError(t, err)
+
+		linkConfig := filepath.Join(configDir, "config.yaml")
+		requireSymlink(t, realConfig, linkConfig)
+
+		require.NoError(t, EnsureDefaults(linkConfig))
+
+		fi, err := os.Lstat(linkConfig)
+		require.NoError(t, err)
+		assert.NotZero(t, fi.Mode()&os.ModeSymlink, "EnsureDefaults must preserve symlink")
+		gotTarget, err := os.Readlink(linkConfig)
+		require.NoError(t, err)
+		assert.Equal(t, realConfig, gotTarget)
+
+		data, err := os.ReadFile(realConfig)
+		require.NoError(t, err)
+		assert.Contains(t, string(data), "local")
+		assert.Contains(t, string(data), "my-catalog")
+
+		if runtime.GOOS != "windows" {
+			after, statErr := os.Stat(realConfig)
+			require.NoError(t, statErr)
+			assert.Equal(t, os.FileMode(0o600), after.Mode().Perm())
+			assert.False(t, os.SameFile(before, after), "symlink target must be atomically replaced")
+		}
+	})
+
+	t.Run("dangling symlink returns error without clobbering link", func(t *testing.T) {
+		t.Parallel()
+
+		root := t.TempDir()
+		missing := filepath.Join(root, "dotfiles", "missing.yaml")
+		linkConfig := filepath.Join(root, "config.yaml")
+		requireSymlink(t, missing, linkConfig)
+
+		err := EnsureDefaults(linkConfig)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "resolving symlinked config file")
+
+		fi, lstatErr := os.Lstat(linkConfig)
+		require.NoError(t, lstatErr)
+		assert.NotZero(t, fi.Mode()&os.ModeSymlink, "dangling symlink must remain intact")
+		gotTarget, rlErr := os.Readlink(linkConfig)
+		require.NoError(t, rlErr)
+		assert.Equal(t, missing, gotTarget)
+		_, statErr := os.Lstat(missing)
+		assert.True(t, os.IsNotExist(statErr), "dangling target must not be created")
+	})
+
+	t.Run("cyclic symlink returns error without clobbering link", func(t *testing.T) {
+		t.Parallel()
+
+		root := t.TempDir()
+		linkA := filepath.Join(root, "a.yaml")
+		linkB := filepath.Join(root, "b.yaml")
+		requireSymlink(t, linkB, linkA)
+		requireSymlink(t, linkA, linkB)
+
+		err := EnsureDefaults(linkA)
+		require.Error(t, err)
+
+		for linkPath, wantTarget := range map[string]string{linkA: linkB, linkB: linkA} {
+			fi, lstatErr := os.Lstat(linkPath)
+			require.NoError(t, lstatErr)
+			assert.NotZero(t, fi.Mode()&os.ModeSymlink)
+			gotTarget, rlErr := os.Readlink(linkPath)
+			require.NoError(t, rlErr)
+			assert.Equal(t, wantTarget, gotTarget)
+		}
+	})
+}
