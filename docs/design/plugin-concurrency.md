@@ -61,7 +61,9 @@ Neither pool spawns a process per caller:
 ## Register/Configure ordering (pools)
 
 Both pools Configure a provider BEFORE registering it in the provider
-registry, so:
+registry, on every spawn path: the version pool's `registerProviders`, and the
+classic pool's fetcher-backed `spawn` and its cache-only `spawnCacheEntry`
+(used by `EnsureProvider` when the pool has no fetcher). So:
 
 - a resolver that looks the provider up concurrently can never Execute
   against an unconfigured plugin (no zero host-service-ID callback dial), and
@@ -71,15 +73,24 @@ registry, so:
 
 A configure failure skips the provider and is logged at the default level; the
 remaining providers of the plugin are unaffected. The classic pool used to
-register a provider whose Configure failed anyway, and now skips it like the
-version pool does. A plugin whose providers ALL fail to configure stays loaded
-and ready with nothing registered, so a resolver that names one of its
-providers is told the provider is not found; deciding whether such an entry
-should be marked dead belongs to failure handling, not to registration order.
+register a provider whose Configure failed anyway (and its cache-only path
+discarded the error), and now skips it like the version pool does. A plugin
+whose providers ALL fail to configure stays loaded and ready with nothing
+registered, so a resolver that names one of its providers is told the provider
+is not found; deciding whether such an entry should be marked dead belongs to
+failure handling, not to registration order.
 
-The ordering is pinned by `TestPool_Spawn_RegistersOnlyAfterConfigure` (the
-registry is inspected while Configure is blocked),
-`TestPool_Spawn_ConfigureFailureLeavesNoRegistration`,
+The startup registration helpers (`RegisterFetchedPlugins`,
+`RegisterFetchedPluginsV2`) still register first and configure second, and only
+log a configure failure. They run once while the host starts, before any
+resolver or request exists, so no concurrent lookup can observe an
+unconfigured provider; they are not pool paths and were left as they are.
+
+The ordering is pinned by `TestPool_Spawn_RegistersOnlyAfterConfigure` and
+`TestPool_EnsureProvider_CacheOnlyRegistersOnlyAfterConfigure` (the registry is
+inspected while Configure is blocked),
+`TestPool_Spawn_ConfigureFailureLeavesNoRegistration` and
+`TestPool_EnsureProvider_CacheOnlyConfigureFailureLeavesNoRegistration`,
 `TestPool_Spawn_NameTakenAfterConfigureIsSkipped` (the pool neither claims nor
 retracts a name another plugin owns), and the `register error` /
 `configure error` subtests of `TestVersionPool_startAndRegister`.
