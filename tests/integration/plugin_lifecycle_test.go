@@ -41,15 +41,15 @@ func TestIntegration_PluginLifecycle_RunProviderLeavesNothingBehind(t *testing.T
 		},
 		"the output cannot be decoded": {
 			inputs:  []string{"action=malformed"},
-			wantErr: "provider execution failed",
+			wantErr: "failed to decode output",
 		},
 		"the plugin crashes mid-call": {
 			inputs:  []string{"action=crash"},
-			wantErr: "provider execution failed",
+			wantErr: "stream receive error",
 		},
 		"the plugin panics mid-call": {
 			inputs:  []string{"action=panic"},
-			wantErr: "provider execution failed",
+			wantErr: "stream receive error",
 		},
 		"the plugin fails to start": {
 			cfg:    plugintestutil.Config{Startup: plugintestutil.StartupExit},
