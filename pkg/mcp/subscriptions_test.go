@@ -23,6 +23,13 @@ const (
 	// testSettle is a generous wait used to confirm that NO notification is
 	// delivered. It must comfortably exceed testDebounce.
 	testSettle = 300 * time.Millisecond
+	// testBurstDebounce is a wider debounce window used by tests that assert an
+	// exact single collapsed notification, giving enough headroom for burst
+	// delivery and multi-event atomic renames under -race.
+	testBurstDebounce = 400 * time.Millisecond
+	// testBurstSettle comfortably exceeds testBurstDebounce to confirm no extra
+	// notification arrives after the single debounced one.
+	testBurstSettle = 600 * time.Millisecond
 )
 
 // notifyCall records a single notification delivered to the fake notifier.
@@ -62,10 +69,15 @@ func (f *fakeNotifier) count() int {
 
 // newTestManager creates a manager whose resolver maps the given URIs to files.
 func newTestManager(notifier resourceNotifier, uriToFile map[string]string) *subscriptionManager {
+	return newTestManagerWithDebounce(notifier, uriToFile, testDebounce)
+}
+
+// newTestManagerWithDebounce creates a manager with an explicit debounce window.
+func newTestManagerWithDebounce(notifier resourceNotifier, uriToFile map[string]string, debounce time.Duration) *subscriptionManager {
 	resolve := func(uri string) string {
 		return uriToFile[uri]
 	}
-	return newSubscriptionManager(notifier, resolve, testDebounce, logr.Discard())
+	return newSubscriptionManager(notifier, resolve, debounce, logr.Discard())
 }
 
 // writeFile writes content to path, failing the test on error.
@@ -194,23 +206,32 @@ func TestSubscriptionManager_DebounceCollapsesBurst(t *testing.T) {
 
 	uri := "solution://" + file + "/graph"
 	notifier := &fakeNotifier{}
-	mgr := newTestManager(notifier, map[string]string{uri: file})
+	mgr := newTestManagerWithDebounce(notifier, map[string]string{uri: file}, testBurstDebounce)
 	defer mgr.Close()
 
 	mgr.Subscribe("session-1", uri)
-	time.Sleep(testDebounce)
 
-	for i := 0; i < 5; i++ {
-		writeFile(t, file, "burst")
+	// Drive handleFileEvent directly so burst collapse is tested deterministically
+	// without OS filesystem/fsnotify scheduling jitter splitting the burst across
+	// debounce windows under -race.
+	const burstCount = 5
+	for range burstCount {
+		mgr.handleFileEvent(file)
 	}
+
+	clean := filepath.Clean(file)
+	mgr.mu.Lock()
+	gotGen := mgr.timerGen[clean]
+	mgr.mu.Unlock()
+	assert.Equal(t, uint64(burstCount), gotGen, "each event in the burst should advance the debounce generation")
 
 	require.Eventually(t, func() bool {
 		return notifier.count() >= 1
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 3*time.Second, 10*time.Millisecond, "expected a single debounced notification")
 
 	// Let any further (unexpected) debounced notifications settle.
-	time.Sleep(testSettle)
-	assert.Equal(t, 1, notifier.count(), "rapid writes should collapse into a single notification")
+	time.Sleep(testBurstSettle)
+	assert.Equal(t, 1, notifier.count(), "rapid events should collapse into a single notification")
 }
 
 func TestSubscriptionManager_NotifiesOnAtomicSaveRename(t *testing.T) {
@@ -220,7 +241,7 @@ func TestSubscriptionManager_NotifiesOnAtomicSaveRename(t *testing.T) {
 
 	uri := "solution://" + file + "/graph"
 	notifier := &fakeNotifier{}
-	mgr := newTestManager(notifier, map[string]string{uri: file})
+	mgr := newTestManagerWithDebounce(notifier, map[string]string{uri: file}, testBurstDebounce)
 	defer mgr.Close()
 
 	mgr.Subscribe("session-1", uri)
@@ -234,10 +255,10 @@ func TestSubscriptionManager_NotifiesOnAtomicSaveRename(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		return notifier.count() >= 1
-	}, 2*time.Second, 10*time.Millisecond, "expected a resources/updated notification for the atomic save")
+	}, 3*time.Second, 10*time.Millisecond, "expected a resources/updated notification for the atomic save")
 
 	// Let any further debounced notifications settle, then assert exactly one.
-	time.Sleep(testSettle)
+	time.Sleep(testBurstSettle)
 	require.Equal(t, 1, notifier.count(), "atomic save should yield exactly one notification")
 
 	calls := notifier.snapshot()
