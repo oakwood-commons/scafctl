@@ -1014,14 +1014,20 @@ The MCP server supports three transport protocols:
 # Default: stdio (JSON-RPC 2.0 over stdin/stdout)
 scafctl mcp serve
 
-# SSE: Server-Sent Events over HTTP
-scafctl mcp serve --transport sse --addr :8080
+# SSE: Server-Sent Events over HTTP (loopback default)
+scafctl mcp serve --transport sse --addr 127.0.0.1:8080
 
-# HTTP: Streamable HTTP transport
-scafctl mcp serve --transport http --addr :8080
+# HTTP: Streamable HTTP transport (loopback default)
+scafctl mcp serve --transport http --addr 127.0.0.1:8080
+
+# Non-loopback bind requires bearer token authentication
+SCAFCTL_MCP_AUTH_TOKEN=<secret> scafctl mcp serve --transport http --addr 0.0.0.0:8080
+
+# Allow specific browser origins for HTTP/SSE transport
+scafctl mcp serve --transport http --addr 127.0.0.1:8080 --allowed-origins https://app.example.com
 ```
 
-SSE and HTTP transports are useful for remote or multi-client scenarios where stdio is not available.
+SSE and HTTP transports default to loopback (`127.0.0.1:8080`) with Origin validation, wildcard CORS disabled, and Host DNS-rebinding protection enabled. Non-loopback binds require `SCAFCTL_MCP_AUTH_TOKEN` (clients send `Authorization: Bearer <token>`), and cross-origin browser access requires explicitly listing origins via `--allowed-origins`.
 
 ### Protocol Versions and Result Caching
 

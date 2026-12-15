@@ -5,7 +5,10 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"sync/atomic"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -32,6 +35,7 @@ import (
 type ServeOptions struct {
 	Transport      string
 	Addr           string
+	AllowedOrigins []string
 	LogFile        string
 	Info           bool
 	WorkerPoolSize int
@@ -41,12 +45,27 @@ type ServeOptions struct {
 	rootCmd        *cobra.Command
 }
 
+const mcpAuthTokenEnvSuffix = "_MCP_AUTH_TOKEN" //nolint:gosec // environment variable name suffix, not a credential
+
+func mcpAuthTokenEnvVar(binaryName string) string {
+	if strings.TrimSpace(binaryName) == "" {
+		binaryName = settings.CliBinaryName
+	}
+	return settings.SafeEnvPrefix(binaryName) + mcpAuthTokenEnvSuffix
+}
+
 // CommandServe creates the `scafctl mcp serve` command.
 func CommandServe(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
 	opts := &ServeOptions{
 		CliParams: cliParams,
 		IOStreams: ioStreams,
 	}
+
+	binName := settings.CliBinaryName
+	if cliParams != nil && strings.TrimSpace(cliParams.BinaryName) != "" {
+		binName = cliParams.BinaryName
+	}
+	authTokenEnvVar := mcpAuthTokenEnvVar(binName)
 
 	cmd := &cobra.Command{
 		Use:   "serve",
@@ -60,6 +79,16 @@ func CommandServe(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 			  - stdio: JSON-RPC 2.0 over stdin/stdout (default)
 			  - sse: Server-Sent Events over HTTP
 			  - http: Streamable HTTP transport
+
+			Network transport security (sse, http):
+			  - Listens on loopback (127.0.0.1:8080) by default with Origin, CORS, and
+			    Host DNS-rebinding protections enabled.
+			  - Binding a non-loopback address (such as :8080 or 0.0.0.0:8080) is refused
+			    unless bearer token authentication is configured via %[2]s.
+			    When %[2]s is set, all HTTP/SSE requests must include an
+			    "Authorization: Bearer <token>" header.
+			  - Use --allowed-origins to permit cross-origin browser requests from specific
+			    http(s) origins.
 
 			Example VS Code configuration (.vscode/mcp.json):
 
@@ -76,16 +105,22 @@ func CommandServe(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 			Use --info to print the server's capabilities and exit (useful for debugging):
 
 			  %[1]s mcp serve --info
-		`), cliParams.BinaryName),
+		`), binName, authTokenEnvVar),
 		Example: fmt.Sprintf(heredoc.Doc(`
 			# Start the MCP server (stdio transport)
 			%[1]s mcp serve
 
-			# Start with SSE transport on port 8080
-			%[1]s mcp serve --transport sse --addr :8080
+			# Start with SSE transport on loopback port 8080
+			%[1]s mcp serve --transport sse --addr 127.0.0.1:8080
 
-			# Start with streamable HTTP transport
-			%[1]s mcp serve --transport http --addr :8080
+			# Start with streamable HTTP transport on loopback port 8080
+			%[1]s mcp serve --transport http --addr 127.0.0.1:8080
+
+			# Bind all interfaces with required bearer token authentication
+			%[2]s=<secret> %[1]s mcp serve --transport http --addr 0.0.0.0:8080
+
+			# Allow specific browser origins for HTTP/SSE transport
+			%[1]s mcp serve --transport http --addr 127.0.0.1:8080 --allowed-origins https://app.example.com
 
 			# Print server capabilities as JSON and exit
 			%[1]s mcp serve --info
@@ -95,7 +130,7 @@ func CommandServe(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 
 			# Tune stdio worker pool and queue
 			%[1]s mcp serve --worker-pool-size 4 --queue-size 200
-		`), cliParams.BinaryName),
+		`), binName, authTokenEnvVar),
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -105,7 +140,8 @@ func CommandServe(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ stri
 	}
 
 	cmd.Flags().StringVar(&opts.Transport, "transport", "stdio", "Transport protocol (stdio, sse, http)")
-	cmd.Flags().StringVar(&opts.Addr, "addr", "127.0.0.1:8080", "Listen address for SSE/HTTP transports (defaults to loopback; use 0.0.0.0:8080 to bind all interfaces)")
+	cmd.Flags().StringVar(&opts.Addr, "addr", "127.0.0.1:8080", fmt.Sprintf("Listen address for SSE/HTTP transports (defaults to loopback; non-loopback binds require %s)", authTokenEnvVar))
+	cmd.Flags().StringSliceVar(&opts.AllowedOrigins, "allowed-origins", nil, "Allowed browser Origin URLs for SSE/HTTP transports (e.g. https://app.example.com); defaults to loopback origins on loopback binds")
 	cmd.Flags().StringVar(&opts.LogFile, "log-file", "", "Write server logs to file (default: stderr)")
 	cmd.Flags().BoolVar(&opts.Info, "info", false, "Print server capabilities as JSON and exit")
 	cmd.Flags().IntVar(&opts.WorkerPoolSize, "worker-pool-size", 0, "Stdio worker pool size (0 = SDK default)")
@@ -199,6 +235,20 @@ func runServe(ctx context.Context, opts *ServeOptions) error {
 		serverOpts = append(serverOpts, mcpserver.WithRootCommand(opts.rootCmd))
 	}
 
+	var binName string
+	if s, ok := settings.FromContext(ctx); ok && s != nil && strings.TrimSpace(s.BinaryName) != "" {
+		binName = s.BinaryName
+	} else if opts.CliParams != nil {
+		binName = opts.CliParams.BinaryName
+	}
+	authTokenEnvVar := mcpAuthTokenEnvVar(binName)
+	if authToken := strings.TrimSpace(os.Getenv(authTokenEnvVar)); authToken != "" {
+		serverOpts = append(serverOpts, mcpserver.WithHTTPAuthToken(authToken))
+	}
+	if len(opts.AllowedOrigins) > 0 {
+		serverOpts = append(serverOpts, mcpserver.WithAllowedOrigins(opts.AllowedOrigins))
+	}
+
 	// Create server
 	srv, err := mcpserver.NewServer(serverOpts...)
 	if err != nil {
@@ -232,10 +282,22 @@ func runServe(ctx context.Context, opts *ServeOptions) error {
 		return srv.Serve(stdioOpts...)
 	case "sse":
 		lgr.Info("SSE server listening", "addr", opts.Addr)
-		return srv.ServeSSE(opts.Addr)
+		if err := srv.ServeSSE(opts.Addr); err != nil {
+			if errors.Is(err, mcpserver.ErrNonLoopbackBindRequiresAuth) {
+				return fmt.Errorf("%w (set %s to configure bearer authentication)", err, authTokenEnvVar)
+			}
+			return err
+		}
+		return nil
 	case "http":
 		lgr.Info("HTTP server listening", "addr", opts.Addr)
-		return srv.ServeHTTP(opts.Addr)
+		if err := srv.ServeHTTP(opts.Addr); err != nil {
+			if errors.Is(err, mcpserver.ErrNonLoopbackBindRequiresAuth) {
+				return fmt.Errorf("%w (set %s to configure bearer authentication)", err, authTokenEnvVar)
+			}
+			return err
+		}
+		return nil
 	default:
 		return fmt.Errorf("unsupported transport %q: use stdio, sse, or http", opts.Transport)
 	}
