@@ -2363,3 +2363,423 @@ apiServer:
 		assert.False(t, reloaded.APIServer.RequestContext.TrustProxy)
 	})
 }
+
+func requireSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unavailable on Windows without developer mode: %v", err)
+		}
+		require.NoError(t, err)
+	}
+}
+
+func TestWritePrivateConfigFileAtomic(t *testing.T) {
+	t.Parallel()
+
+	type setupResult struct {
+		target        string
+		resolvedPath  string
+		expectSymlink bool
+		expectedLink  string
+		extraLinks    map[string]string
+		checkNewInode bool
+		inodeBefore   os.FileInfo
+	}
+
+	tests := []struct {
+		name        string
+		setup       func(t *testing.T, root string) setupResult
+		wantErrPart string
+	}{
+		{
+			name: "empty target returns error",
+			setup: func(_ *testing.T, _ string) setupResult {
+				return setupResult{target: ""}
+			},
+			wantErrPart: "no config file path available",
+		},
+		{
+			name: "new regular file",
+			setup: func(_ *testing.T, root string) setupResult {
+				p := filepath.Join(root, "config.yaml")
+				return setupResult{target: p, resolvedPath: p}
+			},
+		},
+		{
+			name: "existing regular file replaced atomically",
+			setup: func(t *testing.T, root string) setupResult {
+				p := filepath.Join(root, "config.yaml")
+				require.NoError(t, os.WriteFile(p, []byte("logging:\n  level: info\n"), 0o600))
+				before, err := os.Stat(p)
+				require.NoError(t, err)
+				return setupResult{
+					target:        p,
+					resolvedPath:  p,
+					checkNewInode: true,
+					inodeBefore:   before,
+				}
+			},
+		},
+		{
+			name: "absolute symlink to existing target file",
+			setup: func(t *testing.T, root string) setupResult {
+				dotfilesDir := filepath.Join(root, "dotfiles")
+				configDir := filepath.Join(root, "config")
+				require.NoError(t, os.MkdirAll(dotfilesDir, 0o700))
+				require.NoError(t, os.MkdirAll(configDir, 0o700))
+
+				realFile := filepath.Join(dotfilesDir, "config.yaml")
+				require.NoError(t, os.WriteFile(realFile, []byte("logging:\n  level: info\n"), 0o600))
+				before, err := os.Stat(realFile)
+				require.NoError(t, err)
+
+				link := filepath.Join(configDir, "config.yaml")
+				requireSymlink(t, realFile, link)
+
+				return setupResult{
+					target:        link,
+					resolvedPath:  realFile,
+					expectSymlink: true,
+					expectedLink:  realFile,
+					checkNewInode: true,
+					inodeBefore:   before,
+				}
+			},
+		},
+		{
+			name: "relative symlink to existing target file",
+			setup: func(t *testing.T, root string) setupResult {
+				dotfilesDir := filepath.Join(root, "dotfiles")
+				configDir := filepath.Join(root, "config")
+				require.NoError(t, os.MkdirAll(dotfilesDir, 0o700))
+				require.NoError(t, os.MkdirAll(configDir, 0o700))
+
+				realFile := filepath.Join(dotfilesDir, "config.yaml")
+				require.NoError(t, os.WriteFile(realFile, []byte("logging:\n  level: info\n"), 0o600))
+				before, err := os.Stat(realFile)
+				require.NoError(t, err)
+
+				relTarget := filepath.Join("..", "dotfiles", "config.yaml")
+				link := filepath.Join(configDir, "config.yaml")
+				requireSymlink(t, relTarget, link)
+
+				return setupResult{
+					target:        link,
+					resolvedPath:  realFile,
+					expectSymlink: true,
+					expectedLink:  relTarget,
+					checkNewInode: true,
+					inodeBefore:   before,
+				}
+			},
+		},
+		{
+			name: "chained symlinks preserved and final target updated",
+			setup: func(t *testing.T, root string) setupResult {
+				dotfilesDir := filepath.Join(root, "dotfiles")
+				stageDir := filepath.Join(root, "stage")
+				configDir := filepath.Join(root, "config")
+				require.NoError(t, os.MkdirAll(dotfilesDir, 0o700))
+				require.NoError(t, os.MkdirAll(stageDir, 0o700))
+				require.NoError(t, os.MkdirAll(configDir, 0o700))
+
+				realFile := filepath.Join(dotfilesDir, "config.yaml")
+				require.NoError(t, os.WriteFile(realFile, []byte("logging:\n  level: info\n"), 0o600))
+				before, err := os.Stat(realFile)
+				require.NoError(t, err)
+
+				midLink := filepath.Join(stageDir, "mid.yaml")
+				requireSymlink(t, realFile, midLink)
+
+				relMid := filepath.Join("..", "stage", "mid.yaml")
+				topLink := filepath.Join(configDir, "config.yaml")
+				requireSymlink(t, relMid, topLink)
+
+				return setupResult{
+					target:        topLink,
+					resolvedPath:  realFile,
+					expectSymlink: true,
+					expectedLink:  relMid,
+					extraLinks:    map[string]string{midLink: realFile},
+					checkNewInode: true,
+					inodeBefore:   before,
+				}
+			},
+		},
+		{
+			name: "broken dangling symlink returns error and stays intact",
+			setup: func(t *testing.T, root string) setupResult {
+				missing := filepath.Join(root, "dotfiles", "missing.yaml")
+				link := filepath.Join(root, "config.yaml")
+				requireSymlink(t, missing, link)
+				return setupResult{
+					target:        link,
+					resolvedPath:  missing,
+					expectSymlink: true,
+					expectedLink:  missing,
+				}
+			},
+			wantErrPart: "resolving symlinked config file",
+		},
+		{
+			name: "cyclic symlink returns error and stays intact",
+			setup: func(t *testing.T, root string) setupResult {
+				linkA := filepath.Join(root, "a.yaml")
+				linkB := filepath.Join(root, "b.yaml")
+				requireSymlink(t, linkB, linkA)
+				requireSymlink(t, linkA, linkB)
+				return setupResult{
+					target:        linkA,
+					expectSymlink: true,
+					expectedLink:  linkB,
+					extraLinks:    map[string]string{linkB: linkA},
+				}
+			},
+			wantErrPart: "resolving symlinked config file",
+		},
+		{
+			name: "symlink to directory returns error and stays intact",
+			setup: func(t *testing.T, root string) setupResult {
+				dirTarget := filepath.Join(root, "target-dir")
+				require.NoError(t, os.MkdirAll(dirTarget, 0o700))
+				link := filepath.Join(root, "config.yaml")
+				requireSymlink(t, dirTarget, link)
+				return setupResult{
+					target:        link,
+					expectSymlink: true,
+					expectedLink:  dirTarget,
+				}
+			},
+			wantErrPart: "resolves to a non-regular file",
+		},
+		{
+			name: "symlink to device node returns error and stays intact",
+			setup: func(t *testing.T, root string) setupResult {
+				if runtime.GOOS == "windows" {
+					t.Skip("POSIX /dev/null device node test only")
+				}
+				link := filepath.Join(root, "config.yaml")
+				requireSymlink(t, "/dev/null", link)
+				return setupResult{
+					target:        link,
+					expectSymlink: true,
+					expectedLink:  "/dev/null",
+				}
+			},
+			wantErrPart: "resolves to a non-regular file",
+		},
+		{
+			name: "non-not-exist lstat error returns error",
+			setup: func(_ *testing.T, root string) setupResult {
+				return setupResult{target: filepath.Join(root, "bad\x00config.yaml")}
+			},
+			wantErrPart: "statting config file",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			s := tt.setup(t, root)
+
+			wantContent := []byte("logging:\n  level: debug\n")
+			err := writePrivateConfigFileAtomic(s.target, wantContent)
+
+			if tt.wantErrPart != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErrPart)
+
+				if s.expectSymlink {
+					fi, lstatErr := os.Lstat(s.target)
+					require.NoError(t, lstatErr)
+					assert.NotZero(t, fi.Mode()&os.ModeSymlink, "symlink must remain intact on error")
+					gotLink, rlErr := os.Readlink(s.target)
+					require.NoError(t, rlErr)
+					assert.Equal(t, s.expectedLink, gotLink)
+				}
+				for linkPath, wantTarget := range s.extraLinks {
+					fi, lstatErr := os.Lstat(linkPath)
+					require.NoError(t, lstatErr)
+					assert.NotZero(t, fi.Mode()&os.ModeSymlink)
+					gotLink, rlErr := os.Readlink(linkPath)
+					require.NoError(t, rlErr)
+					assert.Equal(t, wantTarget, gotLink)
+				}
+				if s.resolvedPath != "" {
+					_, statErr := os.Lstat(s.resolvedPath)
+					assert.True(t, os.IsNotExist(statErr), "dangling target must not be created")
+				}
+				return
+			}
+
+			require.NoError(t, err)
+
+			if s.expectSymlink {
+				fi, lstatErr := os.Lstat(s.target)
+				require.NoError(t, lstatErr)
+				assert.NotZero(t, fi.Mode()&os.ModeSymlink, "symlink must be preserved after write")
+				gotLink, rlErr := os.Readlink(s.target)
+				require.NoError(t, rlErr)
+				assert.Equal(t, s.expectedLink, gotLink)
+			}
+			for linkPath, wantTarget := range s.extraLinks {
+				fi, lstatErr := os.Lstat(linkPath)
+				require.NoError(t, lstatErr)
+				assert.NotZero(t, fi.Mode()&os.ModeSymlink)
+				gotLink, rlErr := os.Readlink(linkPath)
+				require.NoError(t, rlErr)
+				assert.Equal(t, wantTarget, gotLink)
+			}
+
+			gotViaTarget, err := os.ReadFile(s.target)
+			require.NoError(t, err)
+			assert.Equal(t, wantContent, gotViaTarget)
+
+			gotResolved, err := os.ReadFile(s.resolvedPath)
+			require.NoError(t, err)
+			assert.Equal(t, wantContent, gotResolved)
+
+			if runtime.GOOS != "windows" {
+				resolvedInfo, statErr := os.Stat(s.resolvedPath)
+				require.NoError(t, statErr)
+				assert.Equal(t, os.FileMode(0o600), resolvedInfo.Mode().Perm())
+				if s.checkNewInode {
+					assert.False(t, os.SameFile(s.inodeBefore, resolvedInfo), "target file must be atomically replaced")
+				}
+			}
+		})
+	}
+}
+
+func TestManager_SymlinkedConfig_Save_SaveAs_Delete(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Save, SaveAs, and Delete preserve symlinked config files", func(t *testing.T) {
+		t.Parallel()
+
+		root := t.TempDir()
+		dotfilesDir := filepath.Join(root, "dotfiles")
+		configDir := filepath.Join(root, "xdg", "mycli")
+		require.NoError(t, os.MkdirAll(dotfilesDir, 0o700))
+		require.NoError(t, os.MkdirAll(configDir, 0o700))
+
+		realConfig := filepath.Join(dotfilesDir, "config.yaml")
+		require.NoError(t, os.WriteFile(realConfig, []byte("logging:\n  level: info\n"), 0o600))
+
+		linkConfig := filepath.Join(configDir, "config.yaml")
+		requireSymlink(t, realConfig, linkConfig)
+
+		mgr := NewManager(linkConfig, WithAppName("mycli"))
+		cfg, err := mgr.Load()
+		require.NoError(t, err)
+		assert.Equal(t, "info", cfg.Logging.Level)
+
+		// Save through the direct (no drop-in) writeConfig path.
+		mgr.Set("logging.level", "debug")
+		require.NoError(t, mgr.Save())
+
+		fi, err := os.Lstat(linkConfig)
+		require.NoError(t, err)
+		assert.NotZero(t, fi.Mode()&os.ModeSymlink, "Manager.Save must preserve symlink")
+
+		targetData, err := os.ReadFile(realConfig)
+		require.NoError(t, err)
+		assert.Contains(t, string(targetData), "debug")
+		if runtime.GOOS != "windows" {
+			targetInfo, statErr := os.Stat(realConfig)
+			require.NoError(t, statErr)
+			assert.Equal(t, os.FileMode(0o600), targetInfo.Mode().Perm())
+		}
+
+		// SaveAs onto another symlinked target.
+		realSaveAs := filepath.Join(dotfilesDir, "save-as.yaml")
+		require.NoError(t, os.WriteFile(realSaveAs, []byte("logging:\n  level: warn\n"), 0o600))
+		linkSaveAs := filepath.Join(configDir, "save-as.yaml")
+		requireSymlink(t, realSaveAs, linkSaveAs)
+
+		require.NoError(t, mgr.SaveAs(linkSaveAs))
+		saveAsInfo, err := os.Lstat(linkSaveAs)
+		require.NoError(t, err)
+		assert.NotZero(t, saveAsInfo.Mode()&os.ModeSymlink, "Manager.SaveAs must preserve symlink")
+		saveAsData, err := os.ReadFile(realSaveAs)
+		require.NoError(t, err)
+		assert.Contains(t, string(saveAsData), "debug")
+
+		// Delete through the symlinked config path.
+		removed, err := mgr.Delete("logging.level")
+		require.NoError(t, err)
+		assert.True(t, removed)
+		delInfo, err := os.Lstat(linkConfig)
+		require.NoError(t, err)
+		assert.NotZero(t, delInfo.Mode()&os.ModeSymlink, "Manager.Delete must preserve symlink")
+		afterDelete, err := os.ReadFile(realConfig)
+		require.NoError(t, err)
+		assert.NotContains(t, string(afterDelete), "debug")
+	})
+
+	t.Run("Save with config.d drop-ins preserves symlink", func(t *testing.T) {
+		t.Parallel()
+
+		root := t.TempDir()
+		dotfilesDir := filepath.Join(root, "dotfiles")
+		configDir := filepath.Join(root, "config")
+		dropInDir := filepath.Join(configDir, ConfigDirName)
+		require.NoError(t, os.MkdirAll(dotfilesDir, 0o700))
+		require.NoError(t, os.MkdirAll(dropInDir, 0o700))
+
+		require.NoError(t, os.WriteFile(
+			filepath.Join(dropInDir, "10-logging.yaml"),
+			[]byte("logging:\n  format: json\n"),
+			0o600,
+		))
+
+		realConfig := filepath.Join(dotfilesDir, "config.yaml")
+		require.NoError(t, os.WriteFile(realConfig, []byte("logging:\n  level: info\n"), 0o600))
+
+		linkConfig := filepath.Join(configDir, "config.yaml")
+		requireSymlink(t, realConfig, linkConfig)
+
+		mgr := NewManager(linkConfig)
+		_, err := mgr.Load()
+		require.NoError(t, err)
+
+		mgr.Set("logging.level", "warn")
+		require.NoError(t, mgr.Save())
+
+		fi, err := os.Lstat(linkConfig)
+		require.NoError(t, err)
+		assert.NotZero(t, fi.Mode()&os.ModeSymlink, "Manager.Save with drop-ins must preserve symlink")
+
+		targetData, err := os.ReadFile(realConfig)
+		require.NoError(t, err)
+		assert.Contains(t, string(targetData), "warn")
+		assert.NotContains(t, string(targetData), "json", "drop-in value must not be baked into symlink target")
+	})
+
+	t.Run("Save against dangling symlink fails without clobbering link", func(t *testing.T) {
+		t.Parallel()
+
+		root := t.TempDir()
+		missingTarget := filepath.Join(root, "dotfiles", "missing.yaml")
+		linkConfig := filepath.Join(root, "config.yaml")
+		requireSymlink(t, missingTarget, linkConfig)
+
+		mgr := NewManager(linkConfig)
+		_, err := mgr.Load()
+		require.NoError(t, err)
+
+		mgr.Set("logging.level", "debug")
+		err = mgr.Save()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "resolving symlinked config file")
+
+		fi, lstatErr := os.Lstat(linkConfig)
+		require.NoError(t, lstatErr)
+		assert.NotZero(t, fi.Mode()&os.ModeSymlink, "dangling symlink must remain intact")
+		gotTarget, rlErr := os.Readlink(linkConfig)
+		require.NoError(t, rlErr)
+		assert.Equal(t, missingTarget, gotTarget)
+	})
+}

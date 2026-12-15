@@ -331,6 +331,8 @@ Override with the `--config` flag on any command:
 scafctl run solution my-solution --config ./custom-config.yaml
 ```
 
+Symlinked config files (for example, managed by dotfile tools such as `chezmoi`, GNU `stow`, or Home Manager) are preserved on write: `scafctl` resolves the symlink and atomically updates the target file in place with `0600` permissions. Broken, cyclic, or non-regular symlink targets return an error rather than being overwritten.
+
 ## Examples
 
 ### Minimal Config
