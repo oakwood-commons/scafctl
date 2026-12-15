@@ -184,11 +184,21 @@ before the process is killed. go-plugin itself can still leave a socket file
 behind inside a failed `Accept`, before the host ever sees a listener; that is
 upstream and outside the host's reach.
 
-Pinned by `TestConcurrent_KillLeavesNoSocketFiles` (repeated rounds, the
-callback listener included, concurrent `Kill` calls),
+Pinned by two groups of tests. The in-process
+`TestGRPCClient_KillRightAfterStartLeavesNoCallbackSocket` (provider and auth
+handler clients, repeated) starts a client and stops it at once -- the race
+itself -- and requires an empty temp directory afterwards; it fails on the
+previous fire-and-forget design, which left the callback socket behind.
+`TestGRPCClient_CallbackListenerExistsFromStartAndIsRemovedOnStop` and
+`TestGRPCClient_NoHostDepsCreatesNoCallbackListener` pin the synchronous
+accept, the removal on stop, idempotence, and the no-host-deps case. The tests
+that drive a real fixture process --
+`TestConcurrent_KillLeavesNoSocketFiles` (repeated rounds, the callback
+listener included, concurrent `Kill` calls),
 `TestConcurrent_HostCallbackServerStopsAfterDial`,
-`TestConcurrent_ManyPluginsKilledTogether`, and
-`TestBuildPluginClient_WrongTypeStopsTheCallbackServer`.
+`TestConcurrent_ManyPluginsKilledTogether` -- pin that everything a real plugin
+leaves is gone after `Kill`, and `TestBuildPluginClient_WrongTypeStopsTheCallbackServer`
+pins the failed-interface-check path.
 
 ## Per-client isolation
 
