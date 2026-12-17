@@ -488,16 +488,18 @@ type HTTPClientConfig struct {
 	// be resolved locally to proceed, leaving egress policy to the proxy.
 	//
 	// When a proxy is in use the destination address is not dialed directly, so
-	// the target is checked by resolving it here instead. That fails closed: in
-	// a proxy-only environment with no direct resolver, every request is refused.
-	// Enable this only where the proxy itself is trusted to enforce egress
-	// policy.
+	// the target is checked by resolving it here instead. In CLI mode (including
+	// local stdio MCP), an unset (nil) value defaults to true so proxy-only
+	// environments without direct DNS work out of the box. In server mode
+	// (serve, HTTP/SSE MCP) and direct library usage, an unset value defaults to
+	// false (fail closed). Setting true or false explicitly overrides either
+	// default.
 	//
-	// This is the one setting that can weaken the otherwise unconditional
-	// metadata and private-address blocks, because it hands the address
-	// decision to the proxy: a proxy willing to resolve a hostname to a
+	// This setting can weaken the otherwise unconditional metadata and
+	// private-address blocks when a proxy is active, because it hands the
+	// address decision to the proxy: a proxy willing to resolve a hostname to a
 	// metadata or private address will reach it.
-	TrustProxyResolution *bool `json:"trustProxyResolution,omitempty" yaml:"trustProxyResolution,omitempty" mapstructure:"trustProxyResolution" doc:"Allow a proxied request whose target does not resolve locally to proceed, leaving egress policy to the proxy (default: false, which fails closed)." example:"false"`
+	TrustProxyResolution *bool `json:"trustProxyResolution,omitempty" yaml:"trustProxyResolution,omitempty" mapstructure:"trustProxyResolution" doc:"Allow a proxied request whose target does not resolve locally to proceed, leaving egress policy to the proxy (when unset: true in CLI/stdio MCP mode, false in API/HTTP-SSE MCP server and library modes)." example:"false"`
 
 	// TrustedProxy marks a configured HTTP/HTTPS proxy (HTTP_PROXY, HTTPS_PROXY,
 	// or a caller-supplied Transport) as trusted to enforce its own
@@ -512,15 +514,14 @@ type HTTPClientConfig struct {
 	// request to the proxy. If the proxy's own resolution differs (split-
 	// horizon DNS, a rebind between check and connect), the proxy can still
 	// connect somewhere the local check never saw, even with
-	// TrustProxyResolution left at its default false.
+	// TrustProxyResolution set to false.
 	//
-	// Defaults to false, which disables proxy routing entirely for
-	// policy-protected clients: no HTTP_PROXY/HTTPS_PROXY environment
-	// variable is honoured, closing the gap by not using a proxy at all.
-	// Set this to true only when the configured proxy is known to enforce an
-	// equivalent (or stricter) destination-address policy itself, restoring
-	// normal environment-based proxy behaviour.
-	TrustedProxy *bool `json:"trustedProxy,omitempty" yaml:"trustedProxy,omitempty" mapstructure:"trustedProxy" doc:"Trust a configured HTTP/HTTPS proxy to enforce its own egress policy (default: false, which disables proxy routing for policy-protected clients since the proxy hop cannot be checked at dial time)." example:"false"`
+	// When unset (nil), CLI commands (including local stdio MCP) default to true
+	// so ambient HTTP_PROXY/HTTPS_PROXY settings work out of the box, while
+	// network servers (serve, HTTP/SSE MCP) and direct library usage default to
+	// false (fail closed, disabling proxy routing for policy-protected clients).
+	// Setting true or false explicitly always overrides the mode default.
+	TrustedProxy *bool `json:"trustedProxy,omitempty" yaml:"trustedProxy,omitempty" mapstructure:"trustedProxy" doc:"Trust a configured HTTP/HTTPS proxy to enforce its own egress policy (when unset: true in CLI/stdio MCP mode, false in API/HTTP-SSE MCP server and library modes)." example:"false"`
 
 	// MaxResponseBodySize is the maximum number of bytes the HTTP provider will
 	// read from a single response body. Prevents denial-of-service via unbounded

@@ -15,6 +15,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/cmdinfo"
 	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/httpc"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
@@ -1215,4 +1216,50 @@ func TestBuildVersionedPluginPool_DeniedPluginsAndEmbedderBinaryName(t *testing.
 		{Name: "exec", Catalog: "official", Kind: solution.PluginKindProvider, Version: "1.0.0"},
 	})
 	require.ErrorIs(t, err, plugin.ErrPluginDenied)
+}
+
+func TestAPIBaseProviderConfig_FailClosedAndExplicitSettings(t *testing.T) {
+	t.Parallel()
+
+	t.Run("strips inherited CLI proxy marker and stays fail-closed when unset", func(t *testing.T) {
+		t.Parallel()
+		cliCtx := httpc.WithCLIProxyDefaults(settings.IntoContext(context.Background(), &settings.Run{BinaryName: "mycli"}))
+		cfg := &config.Config{}
+
+		base := apiBaseProviderConfig(cliCtx, cfg)
+		_, hasHTTP := base.Settings["httpClient"]
+		assert.False(t, hasHTTP, "API base provider config must stay fail-closed even if parent ctx carries CLI proxy defaults")
+
+		reg := provider.NewCompositeRegistry()
+		lgr := logr.Discard()
+		pool := buildVersionedPluginPool(cliCtx, cfg, nil, reg, &lgr, nil, nil)
+		defer pool.Shutdown()
+		_, poolHasHTTP := pool.BaseProviderConfig().Settings["httpClient"]
+		assert.False(t, poolHasHTTP)
+	})
+
+	t.Run("propagates explicit httpClient settings to pooled API plugins", func(t *testing.T) {
+		t.Parallel()
+		trusted := true
+		cfg := &config.Config{
+			HTTPClient: config.HTTPClientConfig{
+				TrustedProxy:         &trusted,
+				TrustProxyResolution: &trusted,
+				AllowedPrivateCIDRs:  config.PrivateCIDRList("10.0.0.0/8"),
+			},
+		}
+		ctx := settings.IntoContext(context.Background(), &settings.Run{BinaryName: "mycli"})
+		reg := provider.NewCompositeRegistry()
+		lgr := logr.Discard()
+		pool := buildVersionedPluginPool(ctx, cfg, nil, reg, &lgr, nil, nil)
+		defer pool.Shutdown()
+
+		raw, ok := pool.BaseProviderConfig().Settings["httpClient"]
+		require.True(t, ok, "explicit httpClient config must be propagated to pooled API plugins")
+		var got map[string]any
+		require.NoError(t, json.Unmarshal(raw, &got))
+		assert.Equal(t, true, got["trustedProxy"])
+		assert.Equal(t, true, got["trustProxyResolution"])
+		assert.Equal(t, []any{"10.0.0.0/8"}, got["allowedPrivateCIDRs"])
+	})
 }

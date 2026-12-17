@@ -281,7 +281,7 @@ func getLatestVersionFromURL(ctx context.Context, releaseURL string) (string, er
 
 	resp, err := client.Do(req) //nolint:gosec // releaseURL is latestReleaseURL or an in-package test server URL
 	if err != nil {
-		return "", fmt.Errorf("fetching latest release: %w", httpc.ExplainBlocked(err))
+		return "", fmt.Errorf("fetching latest release: %w", httpc.ExplainRequestError(ctx, req, err))
 	}
 	defer resp.Body.Close()
 

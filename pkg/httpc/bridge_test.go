@@ -4,6 +4,7 @@
 package httpc
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -171,6 +172,45 @@ func TestHTTPClientConfigFromAppConfig_TransportFollowsTrustedProxy(t *testing.T
 			"a trusted proxy explicitly restores http.DefaultTransport's environment-based proxy selection")
 		assert.Nil(t, transport.DialContext,
 			"the trusted transport carries no preinstalled dialer, so upstream installs its enforcing dialer for direct dials")
+	})
+}
+
+func TestHTTPClientConfigFromContext_CLIProxyDefaults(t *testing.T) {
+	t.Run("CLI context with nil config enables proxy routing and proxy resolution", func(t *testing.T) {
+		clientCfg := httpClientConfigFromContext(WithCLIProxyDefaults(context.Background()), logr.Discard())
+		require.NotNil(t, clientCfg.IPPolicy)
+		assert.True(t, clientCfg.IPPolicy.TrustProxyResolution)
+
+		transport, ok := clientCfg.Transport.(*http.Transport)
+		require.True(t, ok)
+		require.NotNil(t, transport.Proxy)
+		assert.Equal(t,
+			reflect.ValueOf(http.ProxyFromEnvironment).Pointer(),
+			reflect.ValueOf(transport.Proxy).Pointer(),
+		)
+	})
+
+	t.Run("CLI context with explicit false opts out", func(t *testing.T) {
+		disabled := false
+		ctx := WithCLIProxyDefaults(config.WithConfig(context.Background(), &config.Config{
+			HTTPClient: config.HTTPClientConfig{
+				TrustedProxy:         &disabled,
+				TrustProxyResolution: &disabled,
+			},
+		}))
+		clientCfg := httpClientConfigFromContext(ctx, logr.Discard())
+		require.NotNil(t, clientCfg.IPPolicy)
+		assert.False(t, clientCfg.IPPolicy.TrustProxyResolution)
+
+		transport, ok := clientCfg.Transport.(*http.Transport)
+		require.True(t, ok)
+		assert.Nil(t, transport.Proxy)
+	})
+
+	t.Run("NewClientFromContext returns a usable client", func(t *testing.T) {
+		client := NewClientFromContext(WithCLIProxyDefaults(context.Background()), logr.Discard())
+		require.NotNil(t, client)
+		require.NoError(t, client.Close())
 	})
 }
 

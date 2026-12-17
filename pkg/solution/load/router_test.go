@@ -553,6 +553,12 @@ func TestNewRouterFromContext(t *testing.T) {
 
 		rNilWins := NewRouter("scafctl", withAppConfigURL(appCfg), WithURL(nil))
 		assert.Same(t, httpc.FetchClientFromConfig(nil), rNilWins.url.client)
+
+		cliCtx := httpc.WithCLIProxyDefaults(config.WithConfig(t.Context(), appCfg))
+		rCLI := NewRouterFromContext(cliCtx, logr.Discard())
+		assert.Same(t, httpc.AppClient(cliCtx), rCLI.url.client)
+		assert.NotSame(t, httpc.AppClientFromConfig(appCfg), rCLI.url.client,
+			"CLI-default router must not share fail-closed server client")
 	})
 
 	t.Run("catalog references are enabled", func(t *testing.T) {

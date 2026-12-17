@@ -26,6 +26,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/httpc"
 	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
@@ -138,6 +139,11 @@ type Server struct {
 	// subscriptions tracks MCP resource subscriptions and delivers live
 	// resources/updated notifications when a watched solution file changes.
 	subscriptions *subscriptionManager
+
+	// networkTransport is set when the server serves over SSE or Streamable HTTP
+	// so request contexts stay fail-closed for HTTP proxy defaults even if an
+	// embedder supplied a CLI-marked parent context.
+	networkTransport atomic.Bool
 }
 
 // ServerOption configures the MCP server.
@@ -870,6 +876,9 @@ func (s *Server) freshConfigContext(ctx context.Context) context.Context {
 		merged = auth.WithProfile(merged, *p)
 		merged = auth.WithProfileResolved(merged)
 	}
+	if s.networkTransport.Load() {
+		merged = httpc.WithoutCLIProxyDefaults(merged)
+	}
 	return merged
 }
 
@@ -928,6 +937,7 @@ func (s *Server) serveWithContextShutdown(startFn func() error, shutdownFn func(
 // ServeSSE owns the underlying *http.Server to enforce these guards (any
 // server.WithHTTPServer option passed in opts is overridden).
 func (s *Server) ServeSSE(addr string, opts ...server.SSEOption) error {
+	s.networkTransport.Store(true)
 	isLoopback, err := s.validateListenAddr(addr)
 	if err != nil {
 		return err
@@ -972,6 +982,7 @@ func (s *Server) ServeSSE(addr string, opts ...server.SSEOption) error {
 // passed in opts is overridden; embedders needing custom routing or a custom
 // *http.Server should mount Handler() directly).
 func (s *Server) ServeHTTP(addr string, opts ...server.StreamableHTTPOption) error {
+	s.networkTransport.Store(true)
 	isLoopback, err := s.validateListenAddr(addr)
 	if err != nil {
 		return err
@@ -1018,6 +1029,7 @@ func (s *Server) ServeHTTP(addr string, opts ...server.StreamableHTTPOption) err
 // If the HTTP server was already created (by a prior call to Handler or ServeHTTP),
 // the existing handler instance is returned and opts are ignored.
 func (s *Server) Handler(opts ...server.StreamableHTTPOption) http.Handler {
+	s.networkTransport.Store(true)
 	s.httpHandlerMu.Lock()
 	defer s.httpHandlerMu.Unlock()
 

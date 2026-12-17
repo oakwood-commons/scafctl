@@ -22,6 +22,7 @@ import (
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/httpc"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
@@ -924,6 +925,45 @@ func TestInjectHTTPClientSettings_PresentEmptyAllowlistOverridesAllowPrivateIPs(
 	require.True(t, ok)
 	assert.Empty(t, cidrs)
 	assert.Equal(t, true, settings["allowPrivateIPs"])
+}
+
+func TestInjectHTTPClientSettings_CLIProxyDefaults(t *testing.T) {
+	t.Run("CLI context injects effective proxy defaults without config", func(t *testing.T) {
+		cfg := &plugin.ProviderConfig{}
+		ctx := httpc.WithCLIProxyDefaults(context.Background())
+		injectHTTPClientSettings(ctx, cfg)
+
+		require.NotNil(t, cfg.Settings)
+		raw, ok := cfg.Settings["httpClient"]
+		require.True(t, ok)
+
+		var settings map[string]any
+		require.NoError(t, json.Unmarshal(raw, &settings))
+		assert.Equal(t, true, settings["trustedProxy"])
+		assert.Equal(t, true, settings["trustProxyResolution"])
+		assert.Equal(t, false, settings["allowPrivateIPs"])
+	})
+
+	t.Run("CLI context respects explicit false opt-out", func(t *testing.T) {
+		cfg := &plugin.ProviderConfig{}
+		disabled := false
+		ctx := httpc.WithCLIProxyDefaults(config.WithConfig(context.Background(), &config.Config{
+			HTTPClient: config.HTTPClientConfig{
+				TrustedProxy:         &disabled,
+				TrustProxyResolution: &disabled,
+			},
+		}))
+		injectHTTPClientSettings(ctx, cfg)
+
+		require.NotNil(t, cfg.Settings)
+		raw, ok := cfg.Settings["httpClient"]
+		require.True(t, ok)
+
+		var settings map[string]any
+		require.NoError(t, json.Unmarshal(raw, &settings))
+		assert.Equal(t, false, settings["trustedProxy"])
+		assert.Equal(t, false, settings["trustProxyResolution"])
+	})
 }
 
 func TestWithOfficialAuthHandlers(t *testing.T) {

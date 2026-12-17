@@ -31,7 +31,7 @@ Each `*Client` owns an isolated `*http.Transport` clone so its idle-connection p
 - **`FetchClient(ctx)` / `FetchClientFromConfig(cfg)`**: shared client that applies all `cfg.HTTPClient` settings while forcing `EnableCache: false`. Use for non-cached URL fetches (parameter URLs, flag `@url` resolution, `--no-cache` solution loads, and authenticated hostname inventory fetches where response caching must not ignore `Authorization` headers). Do **not** call `Close` on the returned client.
 - **`AppClient(ctx)` / `AppClientFromConfig(cfg)`**: shared client honoring `cfg.HTTPClient` in full, including `EnableCache`. Use for repeatable application fetches such as solution URL loading when caching is permitted. Do **not** call `Close` on the returned client.
 - **`ClientPool`** (`NewClientPool(capacity)`, `DefaultClientPoolCap = 16`, `GetOrBuild(key, build)`, `Close()`, `Len()`): bounded, thread-safe pool for components like `HTTPProvider` whose client key combines `ConfigKey(cfg)` with per-call timeout and retry settings.
-- **`ConfigKey(cfg)` / `HTTPConfigKey(httpCfg)`**: deterministic keys incorporating the active application name (`paths.AppName()`) and serialized `config.HTTPClientConfig` (preserving `nil` vs empty `AllowedPrivateCIDRs`) so distinct SSRF or embedder configurations never share a connection pool.
+- **`ConfigKey(cfg)` / `ConfigKeyFromContext(ctx)` / `HTTPConfigKey(httpCfg)`**: deterministic keys incorporating the active application name (`paths.AppName()`), serialized `config.HTTPClientConfig` (preserving `nil` vs empty `AllowedPrivateCIDRs`), and (for `ConfigKeyFromContext`) the CLI proxy-defaults context marker so distinct SSRF, proxy-default, or embedder configurations never share a connection pool.
 
 ## Re-exported symbols
 
@@ -56,6 +56,11 @@ actually dialed is checked, not just the address a URL initially resolved to.
   configuration.
 - `ExplainBlocked(err)` rewrites a policy denial to name the configuration key
   that would permit it, instead of the upstream library's internal field name.
+- `ExplainRequestError(ctx, req, err)` / `ExplainURLError(ctx, rawURL, err)`
+  additionally inspect local DNS "no such host" failures against ambient
+  `HTTP_PROXY`/`HTTPS_PROXY` (honoring `NO_PROXY`) and annotate them with
+  `httpClient.trustedProxy` or `httpClient.trustProxyResolution` when proxy
+  policy caused the failure.
 
 The `PrivateIPsAllowed(ctx)` preflight helper is gone -- callers no longer
 enforce SSRF themselves at the call site; the policy above is applied once,
@@ -64,7 +69,7 @@ is still re-exported for ad-hoc, call-site text checks, but policy-protected
 call sites in this repo no longer rely on it -- the dial-time check
 supersedes it.)
 
-### Proxy routing is disabled unless explicitly trusted
+### Proxy routing: fail-closed in server/library mode, ambient-proxy default in CLI mode
 
 A proxied request is dialed to the proxy, not the target, so the dial-time
 check above never runs for that hop -- the target is instead checked once
@@ -73,20 +78,30 @@ proxy whose own resolution differs (split-horizon DNS, a rebind between
 check and hand-off) can still connect somewhere that local check never saw.
 
 - `ProxyAwareTransport(trustedProxy bool) http.RoundTripper` returns a
-  transport with proxy selection disabled (`trustedProxy=false`, the
-  default) or one that explicitly restores `http.DefaultTransport`'s normal
+  transport with proxy selection disabled (`trustedProxy=false`) or one that
+  explicitly restores `http.DefaultTransport`'s normal
   `HTTP_PROXY`/`HTTPS_PROXY` behaviour (`trustedProxy=true`). `NewClient`
-  defaults an omitted `Transport` to the disabled variant, so ambient proxy
-  routing is always an explicit opt-in.
+  defaults an omitted `Transport` to the disabled variant, so library callers
+  remain fail-closed unless they opt in.
 - Neither variant preinstalls a dialer: the upstream library installs its
   own enforcing dialer instead, whose Control hook refuses a blocked address
   before the connection is established (`ProxyAwareTransport(false)` would
   otherwise connect first and reject only afterwards).
-- `TrustedProxy(cfg)` / `TrustedProxyFromContext(ctx)` read
-  `httpClient.trustedProxy` from application configuration; both default to
-  `false`.
-- `NewClientFromAppConfig` and every other policy-protected client
-  constructor in this package wire `ProxyAwareTransport` in automatically
-  when the caller has not already supplied its own `Transport`. Set
-  `httpClient.trustedProxy: true` only once the configured proxy is known
-  to enforce an equivalent destination-address policy itself.
+- `WithCLIProxyDefaults(ctx)` / `WithoutCLIProxyDefaults(ctx)` /
+  `CLIProxyDefaultsFromContext(ctx)` carry an execution-mode marker on the
+  context without mutating `config.Config`. The CLI root attaches
+  `WithCLIProxyDefaults` for local CLI commands (including stdio `mcp serve`),
+  while `serve` and remote `mcp serve --transport sse|http` never attach it
+  (and explicitly clear it via `WithoutCLIProxyDefaults`).
+- `TrustedProxyFromContext(ctx)`, `TrustProxyResolutionFromContext(ctx)`, and
+  `PolicyFromContext(ctx)` apply three-way precedence:
+  1. Explicit `httpClient.trustedProxy` / `httpClient.trustProxyResolution`
+     in config (`true` or `false`) always wins.
+  2. Otherwise, `CLIProxyDefaultsFromContext(ctx)` defaults both to `true` in
+     CLI mode.
+  3. Otherwise, both default to `false` (server and library fail-closed
+     default).
+- `TrustedProxy(cfg)` and `TrustProxyResolution(cfg)` (config-only helpers)
+  and `NewClientFromAppConfig(cfg, logger)` stay fail-closed (`false`) when
+  unset; use `FetchClient(ctx)`, `AppClient(ctx)`, or
+  `NewClientFromContext(ctx, logger)` when running under a CLI context.

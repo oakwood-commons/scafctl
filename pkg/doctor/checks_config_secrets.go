@@ -275,7 +275,24 @@ func checkProxyAndCAEnv(ctx context.Context, r *runner, cfg *config.Config) []Ch
 	}
 
 	if len(malformedVars) > 0 || len(validProxies) > 0 || len(noProxyList) > 0 {
-		trusted := httpc.TrustedProxyFromContext(ctx) || (cfg != nil && httpc.TrustedProxy(&cfg.HTTPClient))
+		evalCtx := ctx
+		if cfg != nil {
+			evalCtx = config.WithConfig(ctx, cfg)
+		}
+		effectiveCfg := config.FromContext(evalCtx)
+		var cfgTrustedPtr, cfgTrustResPtr *bool
+		if effectiveCfg != nil {
+			cfgTrustedPtr = effectiveCfg.HTTPClient.TrustedProxy
+			cfgTrustResPtr = effectiveCfg.HTTPClient.TrustProxyResolution
+		}
+		cliDefaults := httpc.CLIProxyDefaultsFromContext(evalCtx)
+		trusted := httpc.TrustedProxyFromContext(evalCtx)
+		trustRes := httpc.TrustProxyResolutionFromContext(evalCtx)
+		trustedDesc := describeProxySetting(cfgTrustedPtr, trusted, cliDefaults)
+		trustResDesc := describeProxySetting(cfgTrustResPtr, trustRes, cliDefaults)
+		bothRemediation := fmt.Sprintf("%s config set %s true; %s config set %s true",
+			r.binName, httpc.TrustedProxyKey, r.binName, httpc.TrustProxyResolutionKey)
+
 		switch {
 		case len(malformedVars) > 0:
 			msg := fmt.Sprintf("malformed proxy URL in %s", strings.Join(malformedVars, ", "))
@@ -295,11 +312,29 @@ func checkProxyAndCAEnv(ctx context.Context, r *runner, cfg *config.Config) []Ch
 				desc = fmt.Sprintf("%s (%s set)", desc, strings.Join(noProxyList, ", "))
 			}
 			results = append(results, CheckResult{
-				Status:      StatusInfo,
-				Category:    CategoryConfig,
-				Check:       "proxy environment",
-				Message:     fmt.Sprintf("%s set, but httpClient.trustedProxy is false (HTTP provider, update, and version checks bypass the proxy)", desc),
-				Remediation: fmt.Sprintf("%s config set httpClient.trustedProxy true", r.binName),
+				Status:   StatusInfo,
+				Category: CategoryConfig,
+				Check:    "proxy environment",
+				Message: fmt.Sprintf(
+					"%s set, but %s=%s (%s=%s; HTTP provider, update, and version checks bypass the proxy)",
+					desc, httpc.TrustedProxyKey, trustedDesc, httpc.TrustProxyResolutionKey, trustResDesc,
+				),
+				Remediation: bothRemediation,
+			})
+		case len(validProxies) > 0 && !trustRes:
+			desc := strings.Join(validProxies, ", ")
+			if len(noProxyList) > 0 {
+				desc = fmt.Sprintf("%s (%s set)", desc, strings.Join(noProxyList, ", "))
+			}
+			results = append(results, CheckResult{
+				Status:   StatusInfo,
+				Category: CategoryConfig,
+				Check:    "proxy environment",
+				Message: fmt.Sprintf(
+					"%s set, with %s=%s but %s=%s (proxied hosts that cannot resolve via local DNS will fail)",
+					desc, httpc.TrustedProxyKey, trustedDesc, httpc.TrustProxyResolutionKey, trustResDesc,
+				),
+				Remediation: bothRemediation,
 			})
 		case len(validProxies) > 0:
 			desc := strings.Join(validProxies, ", ")
@@ -310,7 +345,10 @@ func checkProxyAndCAEnv(ctx context.Context, r *runner, cfg *config.Config) []Ch
 				Status:   StatusPass,
 				Category: CategoryConfig,
 				Check:    "proxy environment",
-				Message:  fmt.Sprintf("%s (httpClient.trustedProxy=true)", desc),
+				Message: fmt.Sprintf(
+					"%s (%s=%s, %s=%s)",
+					desc, httpc.TrustedProxyKey, trustedDesc, httpc.TrustProxyResolutionKey, trustResDesc,
+				),
 			})
 		default:
 			results = append(results, CheckResult{
@@ -349,6 +387,19 @@ func checkProxyAndCAEnv(ctx context.Context, r *runner, cfg *config.Config) []Ch
 	}
 
 	return results
+}
+
+func describeProxySetting(cfgPtr *bool, effective, cliDefaults bool) string {
+	if cfgPtr != nil {
+		if *cfgPtr {
+			return "true (explicit)"
+		}
+		return "false (explicit)"
+	}
+	if effective && cliDefaults {
+		return "true (CLI default)"
+	}
+	return "false (default)"
 }
 
 func parseAndRedactProxyURL(raw string) (string, bool) {

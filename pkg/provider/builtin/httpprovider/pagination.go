@@ -314,7 +314,7 @@ func (p *HTTPProvider) executePaginated(
 		// Execute the request for this page
 		resp, err := p.doRequest(ctx, client, method, currentURL, bodyContent, headers)
 		if err != nil {
-			return nil, fmt.Errorf("%s: page %d request failed: %w", ProviderName, pageCount, httpc.ExplainBlocked(err))
+			return nil, fmt.Errorf("%s: page %d request failed: %w", ProviderName, pageCount, httpc.ExplainURLError(ctx, currentURL, err))
 		}
 		lastResponse = resp
 

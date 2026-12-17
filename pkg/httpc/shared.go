@@ -158,7 +158,8 @@ func (p *ClientPool) Len() int {
 }
 
 // FetchClient returns the shared non-caching client for retrieving a URL under
-// the application HTTP client configuration carried on ctx.
+// the application HTTP client configuration and CLI proxy-defaults marker
+// carried on ctx.
 //
 // All settings from cfg.HTTPClient (timeouts, retries, circuit breaker,
 // compression, max response body size, dial-time IPPolicy, and trusted-proxy
@@ -167,49 +168,58 @@ func (p *ClientPool) Len() int {
 //
 // The returned client is shared. Do NOT call Close on it.
 func FetchClient(ctx context.Context) *Client {
-	return FetchClientFromConfig(config.FromContext(ctx))
+	return fetchClientWithDefaults(config.FromContext(ctx), CLIProxyDefaultsFromContext(ctx))
 }
 
 // FetchClientFromConfig returns the shared non-caching client for cfg (nil uses
-// secure defaults). All cfg.HTTPClient settings are applied while EnableCache
-// is forced false.
+// fail-closed defaults). All cfg.HTTPClient settings are applied while
+// EnableCache is forced false.
 //
 // The returned client is shared. Do NOT call Close on it.
 func FetchClientFromConfig(cfg *config.Config) *Client {
-	key := shapeFetch + "|" + ConfigKey(cfg)
+	return fetchClientWithDefaults(cfg, false)
+}
+
+func fetchClientWithDefaults(cfg *config.Config, cliProxyDefaults bool) *Client {
+	key := shapeFetch + "|" + configKeyWithDefaults(paths.AppName(), paths.HTTPCacheDir(), cfg, cliProxyDefaults)
 
 	return defaultPool.GetOrBuild(key, func() *Client {
 		var httpCfg *config.HTTPClientConfig
 		if cfg != nil {
 			httpCfg = &cfg.HTTPClient
 		}
-		clientCfg := httpClientConfigFromAppConfig(httpCfg, logr.Discard())
+		clientCfg := httpClientConfigFromAppConfigWithDefaults(httpCfg, cliProxyDefaults, logr.Discard())
 		clientCfg.EnableCache = false
 		return NewClient(clientCfg)
 	})
 }
 
 // AppClient returns the shared client honoring the full application HTTP
-// client configuration carried on ctx, including response caching.
+// client configuration and CLI proxy-defaults marker carried on ctx, including
+// response caching.
 //
 // The returned client is shared. Do NOT call Close on it.
 func AppClient(ctx context.Context) *Client {
-	return AppClientFromConfig(config.FromContext(ctx))
+	return appClientWithDefaults(config.FromContext(ctx), CLIProxyDefaultsFromContext(ctx))
 }
 
 // AppClientFromConfig returns the shared client honoring cfg.HTTPClient (nil
-// uses secure defaults), including EnableCache.
+// uses fail-closed defaults), including EnableCache.
 //
 // The returned client is shared. Do NOT call Close on it.
 func AppClientFromConfig(cfg *config.Config) *Client {
-	key := shapeApp + "|" + ConfigKey(cfg)
+	return appClientWithDefaults(cfg, false)
+}
+
+func appClientWithDefaults(cfg *config.Config, cliProxyDefaults bool) *Client {
+	key := shapeApp + "|" + configKeyWithDefaults(paths.AppName(), paths.HTTPCacheDir(), cfg, cliProxyDefaults)
 
 	return defaultPool.GetOrBuild(key, func() *Client {
 		var httpCfg *config.HTTPClientConfig
 		if cfg != nil {
 			httpCfg = &cfg.HTTPClient
 		}
-		return NewClient(httpClientConfigFromAppConfig(httpCfg, logr.Discard()))
+		return NewClient(httpClientConfigFromAppConfigWithDefaults(httpCfg, cliProxyDefaults, logr.Discard()))
 	})
 }
 
@@ -218,6 +228,23 @@ func AppClientFromConfig(cfg *config.Config) *Client {
 // "mycli") never collide on default cache paths or cache key prefixes.
 func ConfigKey(cfg *config.Config) string {
 	return configKeyForApp(paths.AppName(), paths.HTTPCacheDir(), cfg)
+}
+
+// ConfigKeyFromContext returns a stable pool key incorporating both the
+// application HTTP client configuration and the CLI proxy-defaults marker on
+// ctx. Callers pooling clients built with PolicyFromContext or
+// TrustedProxyFromContext should key on ConfigKeyFromContext(ctx) so CLI and
+// fail-closed server contexts never share a pooled client.
+func ConfigKeyFromContext(ctx context.Context) string {
+	return configKeyWithDefaults(paths.AppName(), paths.HTTPCacheDir(), config.FromContext(ctx), CLIProxyDefaultsFromContext(ctx))
+}
+
+func configKeyWithDefaults(appName, defaultCacheDir string, cfg *config.Config, cliProxyDefaults bool) string {
+	base := configKeyForApp(appName, defaultCacheDir, cfg)
+	if cliProxyDefaults {
+		return "cli|" + base
+	}
+	return base
 }
 
 func configKeyForApp(appName, defaultCacheDir string, cfg *config.Config) string {

@@ -345,7 +345,7 @@ func (b *GitHubBackend) Download(ctx context.Context, asset Asset, dest io.Write
 		}
 		resp, doErr := dlClient.Do(req) //nolint:gosec // URL originates from verified release asset API response
 		if doErr != nil {
-			return nil, fmt.Errorf("downloading asset %s: %w", asset.Name, httpc.ExplainBlocked(doErr))
+			return nil, fmt.Errorf("downloading asset %s: %w", asset.Name, httpc.ExplainRequestError(ctx, req, doErr))
 		}
 		return resp, nil
 	}
@@ -382,6 +382,27 @@ func (b *GitHubBackend) Download(ctx context.Context, asset Asset, dest io.Write
 }
 
 func buildAssetDownloadClient(ctx context.Context) *httpc.Client {
+	dlClient := httpc.NewClient(buildAssetDownloadClientConfig(ctx))
+	if rc := dlClient.RetryableClient(); rc != nil && rc.HTTPClient != nil {
+		prevRedirect := rc.HTTPClient.CheckRedirect
+		rc.HTTPClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if len(via) > 0 {
+				origin := via[0].URL
+				if !strings.EqualFold(req.URL.Host, origin.Host) || !strings.EqualFold(req.URL.Scheme, origin.Scheme) {
+					req.Header.Del("Authorization")
+				}
+			}
+			if prevRedirect != nil {
+				return prevRedirect(req, via)
+			}
+			return nil
+		}
+	}
+
+	return dlClient
+}
+
+func buildAssetDownloadClientConfig(ctx context.Context) *httpc.ClientConfig {
 	appCfg := config.FromContext(ctx)
 	var httpCfg *config.HTTPClientConfig
 	if appCfg != nil {
@@ -393,12 +414,8 @@ func buildAssetDownloadClient(ctx context.Context) *httpc.Client {
 	clientCfg.Timeout = DefaultDownloadTimeout
 	clientCfg.MaxResponseBodySize = DefaultMaxAssetBytes
 
-	policy, policyErr := httpc.PolicyFromAppConfig(httpCfg)
-	if policyErr != nil {
-		policy = &httpc.IPPolicy{}
-	}
-	clientCfg.IPPolicy = policy
-	clientCfg.Transport = httpc.ProxyAwareTransport(httpc.TrustedProxy(httpCfg))
+	clientCfg.IPPolicy = httpc.PolicyFromContext(ctx)
+	clientCfg.Transport = httpc.ProxyAwareTransport(httpc.TrustedProxyFromContext(ctx))
 
 	if httpCfg != nil {
 		if d, err := time.ParseDuration(httpCfg.Timeout); err == nil && d > DefaultDownloadTimeout {
@@ -424,24 +441,7 @@ func buildAssetDownloadClient(ctx context.Context) *httpc.Client {
 		}
 	}
 
-	dlClient := httpc.NewClient(clientCfg)
-	if rc := dlClient.RetryableClient(); rc != nil && rc.HTTPClient != nil {
-		prevRedirect := rc.HTTPClient.CheckRedirect
-		rc.HTTPClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-			if len(via) > 0 {
-				origin := via[0].URL
-				if !strings.EqualFold(req.URL.Host, origin.Host) || !strings.EqualFold(req.URL.Scheme, origin.Scheme) {
-					req.Header.Del("Authorization")
-				}
-			}
-			if prevRedirect != nil {
-				return prevRedirect(req, via)
-			}
-			return nil
-		}
-	}
-
-	return dlClient
+	return clientCfg
 }
 
 type statusError struct {
@@ -477,7 +477,7 @@ func (b *GitHubBackend) getJSON(ctx context.Context, endpoint string, allowInter
 		}
 		resp, doErr := client.Do(req) //nolint:gosec // endpoint is built from configured GitHub API base URL
 		if doErr != nil {
-			return nil, fmt.Errorf("requesting GitHub releases metadata: %w", httpc.ExplainBlocked(doErr))
+			return nil, fmt.Errorf("requesting GitHub releases metadata: %w", httpc.ExplainRequestError(ctx, req, doErr))
 		}
 		return resp, nil
 	}

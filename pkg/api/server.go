@@ -33,6 +33,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/credentials"
+	"github.com/oakwood-commons/scafctl/pkg/httpc"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
@@ -312,6 +313,9 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
+	// API servers remain fail-closed for HTTP proxy defaults even if an embedder
+	// supplied a CLI-marked parent context.
+	baseCtx = httpc.WithoutCLIProxyDefaults(baseCtx)
 	secretStore := sc.secretStore
 	if secretStore == nil {
 		secretStore = secrets.FromContext(baseCtx)
@@ -408,6 +412,7 @@ func withServerRuntimeDeps(authReg *auth.Registry, secretStore secrets.Store) fu
 				rctx = credentials.WithResolver(rctx, resolver)
 			}
 			rctx = runmode.WithMode(rctx, runmode.API)
+			rctx = httpc.WithoutCLIProxyDefaults(rctx)
 			rctx = redact.WithTracker(rctx, redact.NewTracker())
 			rctx = redact.WithSuppressGitHubActionsMasks(rctx)
 			rctx = provider.WithFallbackWriters(rctx, io.Discard, io.Discard)
@@ -861,7 +866,7 @@ func (s *Server) buildHTTPServerLocked() string {
 		IdleTimeout:       parseTimeoutOrDefault(apiCfg.IdleTimeout, settings.DefaultAPIIdleTimeout),
 		MaxHeaderBytes:    maxHeaderBytes,
 		BaseContext: func(_ net.Listener) context.Context {
-			return runmode.WithMode(s.ctx, runmode.API)
+			return httpc.WithoutCLIProxyDefaults(runmode.WithMode(s.ctx, runmode.API))
 		},
 	}
 

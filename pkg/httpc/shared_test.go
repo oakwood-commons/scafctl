@@ -398,6 +398,26 @@ func TestConfigKey(t *testing.T) {
 	assert.NotEqual(t, HTTPConfigKey(&config.HTTPClientConfig{}), HTTPConfigKey(&config.HTTPClientConfig{AllowedPrivateCIDRs: config.PrivateCIDRList()}))
 }
 
+func TestSharedClients_CLIAndServerContextsDoNotCollide(t *testing.T) {
+	resetSharedClients(t)
+
+	cfg := &config.Config{}
+	serverCtx := config.WithConfig(context.Background(), cfg)
+	cliCtx := WithCLIProxyDefaults(serverCtx)
+
+	assert.NotEqual(t, ConfigKeyFromContext(serverCtx), ConfigKeyFromContext(cliCtx))
+
+	serverFetch := FetchClient(serverCtx)
+	cliFetch := FetchClient(cliCtx)
+	assert.NotSame(t, serverFetch, cliFetch, "CLI-default and fail-closed server contexts must not share FetchClient")
+	assert.Same(t, cliFetch, FetchClient(cliCtx), "CLI-default FetchClient must still be pooled")
+
+	serverApp := AppClient(serverCtx)
+	cliApp := AppClient(cliCtx)
+	assert.NotSame(t, serverApp, cliApp, "CLI-default and fail-closed server contexts must not share AppClient")
+	assert.Same(t, cliApp, AppClient(cliCtx), "CLI-default AppClient must still be pooled")
+}
+
 func TestConfigKey_EmbedderAndCacheDirIsolation(t *testing.T) {
 	t.Parallel()
 

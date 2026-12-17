@@ -18,6 +18,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/httpc"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	mcpserver "github.com/oakwood-commons/scafctl/pkg/mcp"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
@@ -250,6 +251,47 @@ func TestBuildMCPPluginHost(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &meta))
 		assert.Equal(t, prepare.EntrypointMCP, meta["entrypoint"])
 		assert.Contains(t, meta, "buildVersion")
+	})
+
+	t.Run("propagates CLI proxy defaults to pooled plugin base config in stdio mode", func(t *testing.T) {
+		reg := provider.NewRegistry()
+		stdioCtx := httpc.WithCLIProxyDefaults(context.Background())
+		host, _ := buildTestPluginHost(t, stdioCtx, &config.Config{}, reg)
+
+		raw, ok := host.Pool.BaseProviderConfig().Settings["httpClient"]
+		require.True(t, ok, "stdio MCP pool base config should carry httpClient proxy defaults")
+
+		var httpSettings map[string]any
+		require.NoError(t, json.Unmarshal(raw, &httpSettings))
+		assert.Equal(t, true, httpSettings["trustedProxy"])
+		assert.Equal(t, true, httpSettings["trustProxyResolution"])
+	})
+
+	t.Run("preserves explicit false opt-out in stdio MCP pooled plugin base config", func(t *testing.T) {
+		reg := provider.NewRegistry()
+		disabled := false
+		cfg := &config.Config{
+			HTTPClient: config.HTTPClientConfig{TrustedProxy: &disabled},
+		}
+		stdioCtx := httpc.WithCLIProxyDefaults(config.WithConfig(context.Background(), cfg))
+		host, _ := buildTestPluginHost(t, stdioCtx, cfg, reg)
+
+		raw, ok := host.Pool.BaseProviderConfig().Settings["httpClient"]
+		require.True(t, ok)
+
+		var httpSettings map[string]any
+		require.NoError(t, json.Unmarshal(raw, &httpSettings))
+		assert.Equal(t, false, httpSettings["trustedProxy"])
+		assert.Equal(t, true, httpSettings["trustProxyResolution"])
+	})
+
+	t.Run("keeps pooled plugin base config fail-closed in network MCP mode", func(t *testing.T) {
+		reg := provider.NewRegistry()
+		netCtx := httpc.WithoutCLIProxyDefaults(context.Background())
+		host, _ := buildTestPluginHost(t, netCtx, &config.Config{}, reg)
+
+		_, ok := host.Pool.BaseProviderConfig().Settings["httpClient"]
+		assert.False(t, ok, "network MCP pool base config must remain fail-closed when unset")
 	})
 
 	t.Run("wires auth client opts when auth registry in context", func(t *testing.T) {

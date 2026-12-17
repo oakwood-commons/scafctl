@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -379,4 +380,51 @@ func BenchmarkPolicyFromContext(b *testing.B) {
 	for b.Loop() {
 		_ = httpc.PolicyFromContext(ctx)
 	}
+}
+
+func TestHTTPProvider_CLIProxyDefaultsAndPoolIsolation(t *testing.T) {
+	t.Parallel()
+
+	p := NewHTTPProvider()
+	defer func() { _ = p.Close() }()
+
+	cfg := &config.Config{}
+	serverCtx := config.WithConfig(context.Background(), cfg)
+	cliCtx := httpc.WithCLIProxyDefaults(serverCtx)
+	disabled := false
+	optOutCtx := httpc.WithCLIProxyDefaults(config.WithConfig(context.Background(), &config.Config{
+		HTTPClient: config.HTTPClientConfig{
+			TrustedProxy:         &disabled,
+			TrustProxyResolution: &disabled,
+		},
+	}))
+
+	// Pool keys must isolate CLI-default and fail-closed server contexts.
+	serverClient := p.clientFor(serverCtx, 5*time.Second, nil)
+	cliClient := p.clientFor(cliCtx, 5*time.Second, nil)
+	assert.NotSame(t, serverClient, cliClient, "CLI-default and server contexts must not share a pooled HTTPProvider client")
+	assert.Same(t, cliClient, p.clientFor(cliCtx, 5*time.Second, nil), "repeated CLI requests should reuse their pooled client")
+
+	// Verify buildHTTPClientConfig honors three-way precedence.
+	serverCfg := buildHTTPClientConfig(serverCtx, 5*time.Second, nil)
+	assert.False(t, serverCfg.IPPolicy.TrustProxyResolution)
+	serverTransport, ok := serverCfg.Transport.(*http.Transport)
+	require.True(t, ok)
+	assert.Nil(t, serverTransport.Proxy)
+
+	cliCfg := buildHTTPClientConfig(cliCtx, 5*time.Second, nil)
+	assert.True(t, cliCfg.IPPolicy.TrustProxyResolution)
+	cliTransport, ok := cliCfg.Transport.(*http.Transport)
+	require.True(t, ok)
+	require.NotNil(t, cliTransport.Proxy)
+	assert.Equal(t,
+		reflect.ValueOf(http.ProxyFromEnvironment).Pointer(),
+		reflect.ValueOf(cliTransport.Proxy).Pointer(),
+	)
+
+	optOutCfg := buildHTTPClientConfig(optOutCtx, 5*time.Second, nil)
+	assert.False(t, optOutCfg.IPPolicy.TrustProxyResolution)
+	optOutTransport, ok := optOutCfg.Transport.(*http.Transport)
+	require.True(t, ok)
+	assert.Nil(t, optOutTransport.Proxy)
 }

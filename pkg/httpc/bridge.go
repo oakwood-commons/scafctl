@@ -4,6 +4,7 @@
 package httpc
 
 import (
+	"context"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -39,26 +40,46 @@ func NewClientFromAppConfig(cfg *config.HTTPClientConfig, logger logr.Logger) *C
 	return NewClient(httpClientConfigFromAppConfig(cfg, logger))
 }
 
+// NewClientFromContext creates an httpc.Client from the application
+// configuration and CLI proxy-defaults marker carried on ctx. Callers running
+// inside a CLI command receive CLI proxy defaults unless explicitly overridden
+// in config; callers outside CLI mode (servers, library embedders) remain
+// fail-closed by default.
+func NewClientFromContext(ctx context.Context, logger logr.Logger) *Client {
+	return NewClient(httpClientConfigFromContext(ctx, logger))
+}
+
+// httpClientConfigFromContext builds the ClientConfig for ctx, honoring both
+// config.FromContext(ctx) and CLIProxyDefaultsFromContext(ctx).
+func httpClientConfigFromContext(ctx context.Context, logger logr.Logger) *ClientConfig {
+	var httpCfg *config.HTTPClientConfig
+	if appCfg := config.FromContext(ctx); appCfg != nil {
+		httpCfg = &appCfg.HTTPClient
+	}
+	return httpClientConfigFromAppConfigWithDefaults(httpCfg, CLIProxyDefaultsFromContext(ctx), logger)
+}
+
 // httpClientConfigFromAppConfig builds the ClientConfig that
 // NewClientFromAppConfig hands to NewClient. Split out from
 // NewClientFromAppConfig so tests can assert on the resolved IPPolicy and
 // Transport directly, rather than reaching through the client's wrapped
 // transport chain (OTel, retry, cache) to find them.
 func httpClientConfigFromAppConfig(cfg *config.HTTPClientConfig, logger logr.Logger) *ClientConfig {
+	return httpClientConfigFromAppConfigWithDefaults(cfg, false, logger)
+}
+
+func httpClientConfigFromAppConfigWithDefaults(cfg *config.HTTPClientConfig, cliProxyDefaults bool, logger logr.Logger) *ClientConfig {
 	clientCfg := DefaultConfig()
 	clientCfg.Logger = logger
 
 	if cfg == nil {
-		// nil is the documented secure default, so it must get the same
-		// protections as an explicit, all-fields-unset configuration: the
-		// default deny-private policy (PolicyFromAppConfig(nil)'s result)
-		// and a transport that never routes through an ambient proxy
-		// (TrustedProxy(nil) is false). Returning before these were set left
-		// http.DefaultTransport's environment-based proxy selection in force
-		// for exactly the callers -- such as hostname inventory fetches --
-		// with no trustedProxy opt-in to have relied on it.
-		clientCfg.IPPolicy = &IPPolicy{}
-		clientCfg.Transport = ProxyAwareTransport(false)
+		// nil gets the same protections as an explicit, all-fields-unset
+		// configuration: the default deny-private policy, with proxy routing
+		// and proxy DNS resolution enabled only when cliProxyDefaults is set.
+		clientCfg.IPPolicy = &IPPolicy{
+			TrustProxyResolution: cliProxyDefaults,
+		}
+		clientCfg.Transport = ProxyAwareTransport(cliProxyDefaults)
 		return clientCfg
 	}
 
@@ -125,15 +146,23 @@ func httpClientConfigFromAppConfig(cfg *config.HTTPClientConfig, logger logr.Log
 				"field", AllowedPrivateCIDRsKey)
 		}
 		policy = &IPPolicy{}
+	} else if cfg.TrustProxyResolution == nil && cliProxyDefaults {
+		withTrust := *policy
+		withTrust.TrustProxyResolution = true
+		policy = &withTrust
 	}
 	clientCfg.IPPolicy = policy
 
 	// A proxied request is dialed to the proxy, not the target, so it never
 	// reaches the dial-time check the rest of this policy relies on. Disable
-	// proxy routing by default (TrustedProxy unset/false) rather than accept
-	// that gap silently; see ProxyAwareTransport for the full reasoning.
+	// proxy routing by default outside CLI mode unless TrustedProxy is set
+	// explicitly; see ProxyAwareTransport for the full reasoning.
+	trustedProxy := TrustedProxy(cfg)
+	if cfg.TrustedProxy == nil && cliProxyDefaults {
+		trustedProxy = true
+	}
 	if clientCfg.Transport == nil {
-		clientCfg.Transport = ProxyAwareTransport(TrustedProxy(cfg))
+		clientCfg.Transport = ProxyAwareTransport(trustedProxy)
 	}
 
 	if cfg.MaxResponseBodySize > 0 {
