@@ -137,16 +137,17 @@ type RollbackOptions struct {
 
 // CheckResult holds the structured output of 'update --check'.
 type CheckResult struct {
-	BinaryName      string         `json:"binaryName" yaml:"binaryName" doc:"CLI binary name" maxLength:"64" example:"scafctl"`
-	CurrentVersion  string         `json:"currentVersion" yaml:"currentVersion" doc:"Currently installed version" maxLength:"128" example:"1.1.0"`
-	LatestVersion   string         `json:"latestVersion" yaml:"latestVersion" doc:"Latest matching release version" maxLength:"128" example:"1.2.0"`
-	UpdateAvailable bool           `json:"updateAvailable" yaml:"updateAvailable" doc:"Whether a newer version is available"`
-	Prerelease      bool           `json:"prerelease" yaml:"prerelease" doc:"Whether the resolved release is a pre-release"`
-	PublishedAt     string         `json:"publishedAt,omitempty" yaml:"publishedAt,omitempty" doc:"Release publication date (RFC3339)" maxLength:"64" example:"2026-01-15T12:00:00Z"`
-	ReleaseURL      string         `json:"releaseUrl,omitempty" yaml:"releaseUrl,omitempty" doc:"Browser URL for the release" maxLength:"1024" example:"https://github.com/oakwood-commons/scafctl/releases/tag/v1.2.0"`
-	InstallPath     string         `json:"installPath,omitempty" yaml:"installPath,omitempty" doc:"Resolved filesystem path of the running binary" maxLength:"1024" example:"/usr/local/bin/scafctl"`
-	PackageManager  PackageManager `json:"packageManager,omitempty" yaml:"packageManager,omitempty" doc:"Detected external package manager if any" maxLength:"32" example:"homebrew"`
-	Remediation     string         `json:"remediation,omitempty" yaml:"remediation,omitempty" doc:"Recommended package-manager upgrade command when externally managed" maxLength:"512" example:"scafctl is installed via Homebrew; run 'brew upgrade oakwood-commons/tap/scafctl'"`
+	BinaryName        string         `json:"binaryName" yaml:"binaryName" doc:"CLI binary name" maxLength:"64" example:"scafctl"`
+	CurrentVersion    string         `json:"currentVersion" yaml:"currentVersion" doc:"Currently installed version" maxLength:"128" example:"1.1.0"`
+	LatestVersion     string         `json:"latestVersion" yaml:"latestVersion" doc:"Latest matching release version" maxLength:"128" example:"1.2.0"`
+	UpdateAvailable   bool           `json:"updateAvailable" yaml:"updateAvailable" doc:"Whether a newer version is available"`
+	NewerMajorVersion string         `json:"newerMajorVersion,omitempty" yaml:"newerMajorVersion,omitempty" doc:"Newest available release in a newer major version outside the default same-major range" maxLength:"128" example:"2.0.0"`
+	Prerelease        bool           `json:"prerelease" yaml:"prerelease" doc:"Whether the resolved release is a pre-release"`
+	PublishedAt       string         `json:"publishedAt,omitempty" yaml:"publishedAt,omitempty" doc:"Release publication date (RFC3339)" maxLength:"64" example:"2026-01-15T12:00:00Z"`
+	ReleaseURL        string         `json:"releaseUrl,omitempty" yaml:"releaseUrl,omitempty" doc:"Browser URL for the release" maxLength:"1024" example:"https://github.com/oakwood-commons/scafctl/releases/tag/v1.2.0"`
+	InstallPath       string         `json:"installPath,omitempty" yaml:"installPath,omitempty" doc:"Resolved filesystem path of the running binary" maxLength:"1024" example:"/usr/local/bin/scafctl"`
+	PackageManager    PackageManager `json:"packageManager,omitempty" yaml:"packageManager,omitempty" doc:"Detected external package manager if any" maxLength:"32" example:"homebrew"`
+	Remediation       string         `json:"remediation,omitempty" yaml:"remediation,omitempty" doc:"Recommended package-manager upgrade command when externally managed" maxLength:"512" example:"scafctl is installed via Homebrew; run 'brew upgrade oakwood-commons/tap/scafctl'"`
 }
 
 // VersionEntry represents a single row emitted by 'update --list'.
@@ -163,18 +164,20 @@ type VersionEntry struct {
 // Result holds the structured output of 'update', 'update --dry-run', and
 // 'update --rollback'.
 type Result struct {
-	Status           Status           `json:"status" yaml:"status" doc:"Outcome of the update operation" maxLength:"32" example:"updated"`
-	DryRun           bool             `json:"dryRun" yaml:"dryRun" doc:"Whether execution stopped before modifying disk"`
-	BinaryName       string           `json:"binaryName" yaml:"binaryName" doc:"CLI binary name" maxLength:"64" example:"scafctl"`
-	PreviousVersion  string           `json:"previousVersion" yaml:"previousVersion" doc:"Previously installed version" maxLength:"128" example:"1.1.0"`
-	TargetVersion    string           `json:"targetVersion" yaml:"targetVersion" doc:"Target or restored version" maxLength:"128" example:"1.2.0"`
-	InstallPath      string           `json:"installPath" yaml:"installPath" doc:"Resolved target executable path" maxLength:"1024" example:"/usr/local/bin/scafctl"`
-	BackupPath       string           `json:"backupPath,omitempty" yaml:"backupPath,omitempty" doc:"Rollback backup path in XDG_DATA_HOME" maxLength:"1024" example:"/home/user/.local/share/scafctl/backups/scafctl-1.1.0-1700000000000"`
-	AssetName        string           `json:"assetName,omitempty" yaml:"assetName,omitempty" doc:"Release archive filename" maxLength:"256" example:"scafctl_1.2.0_Darwin_arm64.tar.gz"`
-	SHA256           string           `json:"sha256,omitempty" yaml:"sha256,omitempty" doc:"Verified archive SHA-256 digest" maxLength:"64" example:"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"`
-	VerificationMode VerificationMode `json:"verificationMode,omitempty" yaml:"verificationMode,omitempty" doc:"Cryptographic verification mode applied" maxLength:"32" example:"sigstore-oidc"`
-	ReleaseURL       string           `json:"releaseUrl,omitempty" yaml:"releaseUrl,omitempty" doc:"Browser URL for the release" maxLength:"1024" example:"https://github.com/oakwood-commons/scafctl/releases/tag/v1.2.0"`
-	Message          string           `json:"message,omitempty" yaml:"message,omitempty" doc:"Human-readable status summary" maxLength:"512" example:"Updated scafctl from 1.1.0 to 1.2.0"`
+	Status            Status           `json:"status" yaml:"status" doc:"Outcome of the update operation" maxLength:"32" example:"updated"`
+	DryRun            bool             `json:"dryRun" yaml:"dryRun" doc:"Whether execution stopped before modifying disk"`
+	BinaryName        string           `json:"binaryName" yaml:"binaryName" doc:"CLI binary name" maxLength:"64" example:"scafctl"`
+	PreviousVersion   string           `json:"previousVersion" yaml:"previousVersion" doc:"Previously installed version" maxLength:"128" example:"1.1.0"`
+	TargetVersion     string           `json:"targetVersion" yaml:"targetVersion" doc:"Target or restored version" maxLength:"128" example:"1.2.0"`
+	NewerMajorVersion string           `json:"newerMajorVersion,omitempty" yaml:"newerMajorVersion,omitempty" doc:"Newest available release in a newer major version outside the default same-major range" maxLength:"128" example:"2.0.0"`
+	InstallPath       string           `json:"installPath" yaml:"installPath" doc:"Resolved target executable path" maxLength:"1024" example:"/usr/local/bin/scafctl"`
+	PackageManager    PackageManager   `json:"packageManager,omitempty" yaml:"packageManager,omitempty" doc:"Detected external package manager if any" maxLength:"32" example:"homebrew"`
+	BackupPath        string           `json:"backupPath,omitempty" yaml:"backupPath,omitempty" doc:"Rollback backup path in XDG_DATA_HOME" maxLength:"1024" example:"/home/user/.local/share/scafctl/backups/scafctl-1.1.0-1700000000000"`
+	AssetName         string           `json:"assetName,omitempty" yaml:"assetName,omitempty" doc:"Release archive filename" maxLength:"256" example:"scafctl_1.2.0_Darwin_arm64.tar.gz"`
+	SHA256            string           `json:"sha256,omitempty" yaml:"sha256,omitempty" doc:"Verified archive SHA-256 digest" maxLength:"64" example:"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"`
+	VerificationMode  VerificationMode `json:"verificationMode,omitempty" yaml:"verificationMode,omitempty" doc:"Cryptographic verification mode applied" maxLength:"32" example:"sigstore-oidc"`
+	ReleaseURL        string           `json:"releaseUrl,omitempty" yaml:"releaseUrl,omitempty" doc:"Browser URL for the release" maxLength:"1024" example:"https://github.com/oakwood-commons/scafctl/releases/tag/v1.2.0"`
+	Message           string           `json:"message,omitempty" yaml:"message,omitempty" doc:"Human-readable status summary" maxLength:"512" example:"Updated scafctl from 1.1.0 to 1.2.0"`
 }
 
 // Updater coordinates release lookup, ownership pre-flight, Sigstore/SHA-256
@@ -306,15 +309,11 @@ func LatestVersionNonInteractive(ctx context.Context, cfg *Config, ghOpts ...Git
 	checkCtx, cancel := context.WithTimeout(ctx, DefaultVersionCheckTimeout)
 	defer cancel()
 
-	rel, err := u.backend.Latest(checkCtx, ResolveOptions{
-		VersionConstraint:    u.cfg.VersionConstraint,
-		IncludePreReleases:   u.effectiveIncludePre(false),
-		AllowInteractiveAuth: false,
-	})
+	resolved, err := u.resolveTargetRelease(checkCtx, "", u.effectiveIncludePre(false), false)
 	if err != nil {
 		return "", err
 	}
-	return NormalizeVersion(rel.Version), nil
+	return NormalizeVersion(resolved.release.Version), nil
 }
 
 // Check resolves the latest matching release without downloading or modifying
@@ -322,24 +321,26 @@ func LatestVersionNonInteractive(ctx context.Context, cfg *Config, ghOpts ...Git
 func (u *Updater) Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 	stopStatus := u.emitStatus(fmt.Sprintf("Checking releases for %s...", u.cfg.BinaryName))
 	defer stopStatus()
-	rel, err := u.backend.Latest(withTransientStop(ctx, stopStatus), ResolveOptions{
-		TargetVersion:        opts.TargetVersion,
-		VersionConstraint:    u.cfg.VersionConstraint,
-		IncludePreReleases:   u.effectiveIncludePre(opts.IncludePreReleases),
-		AllowInteractiveAuth: true,
-	})
+	resolved, err := u.resolveTargetRelease(
+		withTransientStop(ctx, stopStatus),
+		opts.TargetVersion,
+		u.effectiveIncludePre(opts.IncludePreReleases),
+		true,
+	)
 	stopStatus()
 	if err != nil {
 		return nil, err
 	}
+	rel := resolved.release
 
 	res := &CheckResult{
-		BinaryName:      u.cfg.BinaryName,
-		CurrentVersion:  u.cfg.CurrentVersion,
-		LatestVersion:   NormalizeVersion(rel.Version),
-		UpdateAvailable: isNewerVersion(u.cfg.CurrentVersion, rel.Version),
-		Prerelease:      rel.Prerelease,
-		ReleaseURL:      rel.HTMLURL,
+		BinaryName:        u.cfg.BinaryName,
+		CurrentVersion:    u.cfg.CurrentVersion,
+		LatestVersion:     NormalizeVersion(rel.Version),
+		UpdateAvailable:   isNewerVersion(u.cfg.CurrentVersion, rel.Version),
+		NewerMajorVersion: resolved.newerMajorVersion,
+		Prerelease:        rel.Prerelease,
+		ReleaseURL:        rel.HTMLURL,
 	}
 	if !rel.PublishedAt.IsZero() {
 		res.PublishedAt = rel.PublishedAt.UTC().Format(time.RFC3339)
@@ -414,38 +415,49 @@ func (u *Updater) Update(ctx context.Context, opts RunOptions) (*Result, error) 
 
 	// 2. Resolve target release.
 	stopStatus := u.emitStatus(fmt.Sprintf("Checking releases for %s...", u.cfg.BinaryName))
-	rel, err := u.backend.Latest(withTransientStop(ctx, stopStatus), ResolveOptions{
-		TargetVersion:        opts.TargetVersion,
-		VersionConstraint:    u.cfg.VersionConstraint,
-		IncludePreReleases:   u.effectiveIncludePre(opts.IncludePreReleases),
-		AllowInteractiveAuth: true,
-	})
+	resolved, err := u.resolveTargetRelease(
+		withTransientStop(ctx, stopStatus),
+		opts.TargetVersion,
+		u.effectiveIncludePre(opts.IncludePreReleases),
+		true,
+	)
 	stopStatus()
 	if err != nil {
 		return nil, err
 	}
+	rel := resolved.release
 
 	targetVer := NormalizeVersion(rel.Version)
 	cmp := compareVersions(u.cfg.CurrentVersion, targetVer)
 	if cmp == 0 && !opts.Force {
 		return &Result{
-			Status:          StatusUpToDate,
-			DryRun:          opts.DryRun,
-			BinaryName:      u.cfg.BinaryName,
-			PreviousVersion: u.cfg.CurrentVersion,
-			TargetVersion:   targetVer,
-			InstallPath:     exeInfo.ResolvedPath,
-			ReleaseURL:      rel.HTMLURL,
-			Message:         fmt.Sprintf("%s %s is already up to date", u.cfg.BinaryName, targetVer),
+			Status:            StatusUpToDate,
+			DryRun:            opts.DryRun,
+			BinaryName:        u.cfg.BinaryName,
+			PreviousVersion:   u.cfg.CurrentVersion,
+			TargetVersion:     targetVer,
+			NewerMajorVersion: resolved.newerMajorVersion,
+			InstallPath:       exeInfo.ResolvedPath,
+			PackageManager:    exeInfo.PackageManager,
+			ReleaseURL:        rel.HTMLURL,
+			Message:           fmt.Sprintf("%s %s is already up to date", u.cfg.BinaryName, targetVer),
 		}, nil
 	}
-	if cmp < 0 && !opts.Force {
+	if resolved.synthesized {
+		invPrefix := settings.InvocationPrefix(u.cfg.BinaryName, settings.CommandPrefixFromContext(ctx))
+		return nil, fmt.Errorf(
+			"%w in current major version for %s %s (v%s is available -- run '%s update --version %s' to upgrade across major versions)",
+			ErrNoMatchingRelease, u.cfg.BinaryName, targetVer, resolved.newerMajorVersion, invPrefix, resolved.newerMajorVersion,
+		)
+	}
+	if cmp < 0 && strings.TrimSpace(opts.TargetVersion) == "" && !opts.Force {
 		return nil, &DowngradeError{
 			BinaryName:     u.cfg.BinaryName,
 			CurrentVersion: u.cfg.CurrentVersion,
 			TargetVersion:  targetVer,
 		}
 	}
+	crossMajor := isCrossMajorUpgrade(u.cfg.CurrentVersion, targetVer)
 
 	// 3. Locate required release assets for the target OS/arch before downloading.
 	proj := u.projectName()
@@ -491,34 +503,42 @@ func (u *Updater) Update(ctx context.Context, opts RunOptions) (*Result, error) 
 
 	if opts.DryRun {
 		return &Result{
-			Status:           StatusDryRun,
-			DryRun:           true,
-			BinaryName:       u.cfg.BinaryName,
-			PreviousVersion:  u.cfg.CurrentVersion,
-			TargetVersion:    targetVer,
-			InstallPath:      exeInfo.ResolvedPath,
-			AssetName:        archiveAsset.Name,
-			VerificationMode: plannedMode,
-			ReleaseURL:       rel.HTMLURL,
-			Message:          fmt.Sprintf("[dry-run] Would update %s from %s to %s at %s", u.cfg.BinaryName, u.cfg.CurrentVersion, targetVer, exeInfo.ResolvedPath),
+			Status:            StatusDryRun,
+			DryRun:            true,
+			BinaryName:        u.cfg.BinaryName,
+			PreviousVersion:   u.cfg.CurrentVersion,
+			TargetVersion:     targetVer,
+			NewerMajorVersion: resolved.newerMajorVersion,
+			InstallPath:       exeInfo.ResolvedPath,
+			PackageManager:    exeInfo.PackageManager,
+			AssetName:         archiveAsset.Name,
+			VerificationMode:  plannedMode,
+			ReleaseURL:        rel.HTMLURL,
+			Message:           formatDryRunMessage(u.cfg.BinaryName, u.cfg.CurrentVersion, targetVer, exeInfo.ResolvedPath, cmp, crossMajor),
 		}, nil
 	}
 
 	// 5. Interactive confirmation prompt (written strictly to stderr by ConfirmFunc).
 	if !opts.SkipConfirm && u.confirmFn != nil {
-		prompt := fmt.Sprintf("Update %s from %s to %s (%s)?", u.cfg.BinaryName, u.cfg.CurrentVersion, targetVer, exeInfo.ResolvedPath)
+		prompt := formatConfirmPrompt(u.cfg.BinaryName, u.cfg.CurrentVersion, targetVer, exeInfo.ResolvedPath, cmp, crossMajor)
 		confirmed, confirmErr := u.confirmFn(ctx, prompt)
 		if confirmErr != nil {
 			return nil, confirmErr
 		}
 		if !confirmed {
+			cancelMsg := "Update cancelled"
+			if cmp < 0 {
+				cancelMsg = "Downgrade cancelled"
+			}
 			return &Result{
-				Status:          StatusCancelled,
-				BinaryName:      u.cfg.BinaryName,
-				PreviousVersion: u.cfg.CurrentVersion,
-				TargetVersion:   targetVer,
-				InstallPath:     exeInfo.ResolvedPath,
-				Message:         "Update cancelled",
+				Status:            StatusCancelled,
+				BinaryName:        u.cfg.BinaryName,
+				PreviousVersion:   u.cfg.CurrentVersion,
+				TargetVersion:     targetVer,
+				NewerMajorVersion: resolved.newerMajorVersion,
+				InstallPath:       exeInfo.ResolvedPath,
+				PackageManager:    exeInfo.PackageManager,
+				Message:           cancelMsg,
 			}, nil
 		}
 	}
@@ -642,18 +662,25 @@ func (u *Updater) Update(ctx context.Context, opts RunOptions) (*Result, error) 
 			u.cfg.BinaryName, targetVer, exeInfo.ResolvedPath, backupEntry.BackupPath, err)
 	}
 
+	doneMsg := fmt.Sprintf("Updated %s from %s to %s", u.cfg.BinaryName, u.cfg.CurrentVersion, targetVer)
+	if cmp < 0 {
+		doneMsg = fmt.Sprintf("Downgraded %s from %s to %s", u.cfg.BinaryName, u.cfg.CurrentVersion, targetVer)
+	}
+
 	return &Result{
-		Status:           StatusUpdated,
-		BinaryName:       u.cfg.BinaryName,
-		PreviousVersion:  u.cfg.CurrentVersion,
-		TargetVersion:    targetVer,
-		InstallPath:      exeInfo.ResolvedPath,
-		BackupPath:       backupEntry.BackupPath,
-		AssetName:        archiveAsset.Name,
-		SHA256:           verifiedDigest,
-		VerificationMode: verifiedMode,
-		ReleaseURL:       rel.HTMLURL,
-		Message:          fmt.Sprintf("Updated %s from %s to %s", u.cfg.BinaryName, u.cfg.CurrentVersion, targetVer),
+		Status:            StatusUpdated,
+		BinaryName:        u.cfg.BinaryName,
+		PreviousVersion:   u.cfg.CurrentVersion,
+		TargetVersion:     targetVer,
+		NewerMajorVersion: resolved.newerMajorVersion,
+		InstallPath:       exeInfo.ResolvedPath,
+		PackageManager:    exeInfo.PackageManager,
+		BackupPath:        backupEntry.BackupPath,
+		AssetName:         archiveAsset.Name,
+		SHA256:            verifiedDigest,
+		VerificationMode:  verifiedMode,
+		ReleaseURL:        rel.HTMLURL,
+		Message:           doneMsg,
 	}, nil
 }
 
@@ -690,6 +717,7 @@ func (u *Updater) Rollback(ctx context.Context, opts RollbackOptions) (*Result, 
 			PreviousVersion: u.cfg.CurrentVersion,
 			TargetVersion:   backup.PreviousVersion,
 			InstallPath:     exeInfo.ResolvedPath,
+			PackageManager:  exeInfo.PackageManager,
 			BackupPath:      backup.BackupPath,
 			Message:         fmt.Sprintf("[dry-run] Would roll back %s from %s to %s (%s)", u.cfg.BinaryName, u.cfg.CurrentVersion, backup.PreviousVersion, backup.BackupPath),
 		}, nil
@@ -712,6 +740,7 @@ func (u *Updater) Rollback(ctx context.Context, opts RollbackOptions) (*Result, 
 				PreviousVersion: u.cfg.CurrentVersion,
 				TargetVersion:   backup.PreviousVersion,
 				InstallPath:     exeInfo.ResolvedPath,
+				PackageManager:  exeInfo.PackageManager,
 				BackupPath:      backup.BackupPath,
 				Message:         "Rollback cancelled",
 			}, nil
@@ -751,6 +780,7 @@ func (u *Updater) Rollback(ctx context.Context, opts RollbackOptions) (*Result, 
 		PreviousVersion: u.cfg.CurrentVersion,
 		TargetVersion:   backup.PreviousVersion,
 		InstallPath:     exeInfo.ResolvedPath,
+		PackageManager:  exeInfo.PackageManager,
 		BackupPath:      backup.BackupPath,
 		Message:         fmt.Sprintf("Rolled back %s from %s to %s", u.cfg.BinaryName, u.cfg.CurrentVersion, backup.PreviousVersion),
 	}, nil
@@ -781,6 +811,280 @@ func compareVersions(currentVer, targetVer string) int {
 
 func isNewerVersion(currentVer, latestVer string) bool {
 	return compareVersions(currentVer, latestVer) > 0
+}
+
+type resolvedRelease struct {
+	release           *Release
+	newerMajorVersion string
+	synthesized       bool
+}
+
+func parseCurrentMajor(currentVersion string) (uint64, string, bool) {
+	norm := NormalizeVersion(currentVersion)
+	if norm == "" ||
+		strings.EqualFold(norm, "dev") ||
+		strings.EqualFold(norm, "unknown") ||
+		strings.EqualFold(norm, "0.0.0-nightly") {
+		return 0, "", false
+	}
+	sv, err := semver.NewVersion(norm)
+	if err != nil {
+		return 0, "", false
+	}
+	return sv.Major(), norm, true
+}
+
+// defaultSameMajorConstraint returns a semver range that bounds automatic
+// release discovery to the same major version as currentVersion.
+//
+// For 0.x releases, returns "< 1.0.0-0". For major version M >= 1, returns
+// ">= M.0.0-0, < (M+1).0.0-0". Returns "" (unconstrained) when currentVersion
+// is empty, a synthetic local development placeholder ("dev", "unknown",
+// "0.0.0-nightly"), or not a valid semantic version.
+func defaultSameMajorConstraint(currentVersion string) string {
+	major, _, ok := parseCurrentMajor(currentVersion)
+	if !ok {
+		return ""
+	}
+	if major == 0 {
+		return "< 1.0.0-0"
+	}
+	return fmt.Sprintf(">= %d.0.0-0, < %d.0.0-0", major, major+1)
+}
+
+func (u *Updater) resolveTargetRelease(
+	ctx context.Context,
+	targetVersion string,
+	includePre bool,
+	allowInteractiveAuth bool,
+) (*resolvedRelease, error) {
+	if trimmed := strings.TrimSpace(targetVersion); trimmed != "" {
+		rel, err := u.backend.Latest(ctx, ResolveOptions{
+			TargetVersion:        trimmed,
+			VersionConstraint:    "",
+			IncludePreReleases:   true,
+			AllowInteractiveAuth: allowInteractiveAuth,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &resolvedRelease{release: rel}, nil
+	}
+
+	if explicit := strings.TrimSpace(u.cfg.VersionConstraint); explicit != "" {
+		rel, err := u.backend.Latest(ctx, ResolveOptions{
+			VersionConstraint:    explicit,
+			IncludePreReleases:   includePre,
+			AllowInteractiveAuth: allowInteractiveAuth,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &resolvedRelease{release: rel}, nil
+	}
+
+	curMajor, curNorm, hasMajor := parseCurrentMajor(u.cfg.CurrentVersion)
+	sameMajorConstraint := defaultSameMajorConstraint(u.cfg.CurrentVersion)
+
+	// When pre-release tracking is enabled on GitHubBackend, Latest always reads
+	// paginated /releases; fetch once and derive both the same-major target and
+	// any newer-major notice without issuing a duplicate discovery scan.
+	if includePre && hasMajor && sameMajorConstraint != "" {
+		if ghBackend, ok := u.backend.(*GitHubBackend); ok {
+			return resolveGitHubSameMajorSinglePass(ctx, ghBackend, curMajor, curNorm, sameMajorConstraint, allowInteractiveAuth)
+		}
+	}
+
+	rel, err := u.backend.Latest(ctx, ResolveOptions{
+		IncludePreReleases:   includePre,
+		AllowInteractiveAuth: allowInteractiveAuth,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !hasMajor || sameMajorConstraint == "" {
+		return &resolvedRelease{release: rel}, nil
+	}
+
+	constraint, err := semver.NewConstraint(sameMajorConstraint)
+	if err != nil {
+		return nil, fmt.Errorf("invalid same-major constraint %q: %w", sameMajorConstraint, err)
+	}
+	constraint.IncludePrerelease = true
+
+	var isNewerMajor bool
+	var newerMajor string
+	relSV, relNorm, relOK := releaseVersion(rel)
+	if relOK {
+		if constraint.Check(relSV) {
+			return &resolvedRelease{release: rel}, nil
+		}
+		if relSV.Major() > curMajor {
+			isNewerMajor = true
+			newerMajor = relNorm
+		}
+	}
+
+	sameRel, sameErr := u.backend.Latest(ctx, ResolveOptions{
+		VersionConstraint:    sameMajorConstraint,
+		IncludePreReleases:   includePre,
+		AllowInteractiveAuth: allowInteractiveAuth,
+	})
+	if sameErr == nil {
+		if sameSV, _, sameOK := releaseVersion(sameRel); sameOK && constraint.Check(sameSV) {
+			return &resolvedRelease{
+				release:           sameRel,
+				newerMajorVersion: newerMajor,
+			}, nil
+		}
+		// Custom backend ignored VersionConstraint; treat as no matching same-major release.
+		sameErr = ErrNoMatchingRelease
+	}
+
+	if !isNoMatchingReleaseError(sameErr) {
+		return nil, sameErr
+	}
+
+	if !relOK {
+		label := rel.Tag
+		if label == "" {
+			label = relNorm
+		}
+		invPrefix := settings.InvocationPrefix(u.cfg.BinaryName, settings.CommandPrefixFromContext(ctx))
+		return nil, fmt.Errorf("could not parse latest release version %q as semantic version; run '%s update --version %s' to install it explicitly", label, invPrefix, label)
+	}
+
+	if !isNewerMajor {
+		return &resolvedRelease{release: rel}, nil
+	}
+
+	return &resolvedRelease{
+		release: &Release{
+			Tag:        "v" + curNorm,
+			Version:    curNorm,
+			Prerelease: IsPreReleaseVersion(curNorm),
+		},
+		newerMajorVersion: newerMajor,
+		synthesized:       true,
+	}, nil
+}
+
+func resolveGitHubSameMajorSinglePass(
+	ctx context.Context,
+	ghBackend *GitHubBackend,
+	curMajor uint64,
+	curNorm string,
+	sameMajorConstraint string,
+	allowInteractiveAuth bool,
+) (*resolvedRelease, error) {
+	allSorted, matched, scanned, truncated, err := ghBackend.listReleasesForLatest(ctx, sameMajorConstraint, true, allowInteractiveAuth)
+	if err != nil {
+		return nil, err
+	}
+	if truncated {
+		return nil, fmt.Errorf("pagination limit reached after scanning %d GitHub releases in %s/%s for constraint %q", scanned, ghBackend.cfg.Owner, ghBackend.cfg.Repo, sameMajorConstraint)
+	}
+
+	var newerMajor string
+	if len(allSorted) > 0 {
+		if topSV, topNorm, ok := releaseVersion(&allSorted[0]); ok && topSV.Major() > curMajor {
+			newerMajor = topNorm
+		}
+	}
+
+	if len(matched) > 0 {
+		rel := matched[0]
+		return &resolvedRelease{
+			release:           &rel,
+			newerMajorVersion: newerMajor,
+		}, nil
+	}
+	if len(allSorted) == 0 {
+		return nil, fmt.Errorf("%w: no releases found in %s/%s", ErrNoMatchingRelease, ghBackend.cfg.Owner, ghBackend.cfg.Repo)
+	}
+	if newerMajor == "" {
+		rel := allSorted[0]
+		return &resolvedRelease{release: &rel}, nil
+	}
+	return &resolvedRelease{
+		release: &Release{
+			Tag:        "v" + curNorm,
+			Version:    curNorm,
+			Prerelease: IsPreReleaseVersion(curNorm),
+		},
+		newerMajorVersion: newerMajor,
+		synthesized:       true,
+	}, nil
+}
+
+func releaseVersion(rel *Release) (*semver.Version, string, bool) {
+	if rel == nil {
+		return nil, "", false
+	}
+	norm := NormalizeVersion(rel.Version)
+	if norm == "" {
+		norm = NormalizeVersion(rel.Tag)
+	}
+	if norm == "" {
+		return nil, "", false
+	}
+	sv, err := semver.NewVersion(norm)
+	if err != nil {
+		return nil, norm, false
+	}
+	return sv, norm, true
+}
+
+func isNoMatchingReleaseError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrNoMatchingRelease) {
+		return true
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrAuthRequired) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no releases") || strings.Contains(msg, "no matching release")
+}
+
+func isCrossMajorUpgrade(currentVer, targetVer string) bool {
+	normCur := NormalizeVersion(currentVer)
+	if normCur == "" ||
+		strings.EqualFold(normCur, "dev") ||
+		strings.EqualFold(normCur, "unknown") ||
+		strings.EqualFold(normCur, "0.0.0-nightly") {
+		return false
+	}
+	curSV, curErr := semver.NewVersion(normCur)
+	tgtSV, tgtErr := semver.NewVersion(NormalizeVersion(targetVer))
+	if curErr != nil || tgtErr != nil {
+		return false
+	}
+	return tgtSV.Compare(curSV) > 0 && tgtSV.Major() > curSV.Major()
+}
+
+func formatConfirmPrompt(binaryName, currentVer, targetVer, installPath string, cmp int, crossMajor bool) string {
+	switch {
+	case cmp < 0:
+		return fmt.Sprintf("Downgrade %s from %s to %s (%s)?", binaryName, currentVer, targetVer, installPath)
+	case crossMajor:
+		return fmt.Sprintf("Upgrade %s across major version from %s to %s (%s)?", binaryName, currentVer, targetVer, installPath)
+	default:
+		return fmt.Sprintf("Update %s from %s to %s (%s)?", binaryName, currentVer, targetVer, installPath)
+	}
+}
+
+func formatDryRunMessage(binaryName, currentVer, targetVer, installPath string, cmp int, crossMajor bool) string {
+	switch {
+	case cmp < 0:
+		return fmt.Sprintf("[dry-run] Would downgrade %s from %s to %s at %s", binaryName, currentVer, targetVer, installPath)
+	case crossMajor:
+		return fmt.Sprintf("[dry-run] Would upgrade %s across major version from %s to %s at %s", binaryName, currentVer, targetVer, installPath)
+	default:
+		return fmt.Sprintf("[dry-run] Would update %s from %s to %s at %s", binaryName, currentVer, targetVer, installPath)
+	}
 }
 
 func sameInstalledFile(before, after os.FileInfo) bool {

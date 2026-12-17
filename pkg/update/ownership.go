@@ -42,6 +42,10 @@ var (
 	// ErrAuthRequired is returned when a release repository requires
 	// authentication and no credentials could be obtained.
 	ErrAuthRequired = errors.New("authentication required to access release repository")
+
+	// ErrNoMatchingRelease is returned when a backend finds no published release
+	// satisfying the requested constraint or pre-release filter.
+	ErrNoMatchingRelease = errors.New("no matching release found")
 )
 
 // ExternalManagerError reports that the running binary is managed by an
@@ -62,8 +66,9 @@ func (e *ExternalManagerError) Error() string {
 	return fmt.Sprintf("%s at %s is managed by %s (pass --force to overwrite in place)", e.BinaryName, e.ResolvedExe, e.Manager)
 }
 
-// DowngradeError reports that the requested version is older than the currently
-// installed version and --force was not specified.
+// DowngradeError reports that an implicit update resolved to a release older
+// than the currently installed version and --force was not specified. Explicit
+// --version targets bypass this guard.
 type DowngradeError struct {
 	BinaryName     string
 	CurrentVersion string

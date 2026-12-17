@@ -578,10 +578,10 @@ func TestCoverageExtra_SmokeCheckSessionsAndHelpers(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "1.4.0", gotRel.Version)
 
-		// Version constraint mismatch on explicit target version.
-		_, err = b.Latest(loopCtx, ResolveOptions{TargetVersion: "v2.0.0", VersionConstraint: "<2.0.0"})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "does not satisfy")
+		// Explicit target version bypasses VersionConstraint.
+		gotConstrained, err := b.Latest(loopCtx, ResolveOptions{TargetVersion: "v2.0.0", VersionConstraint: "<2.0.0"})
+		require.NoError(t, err)
+		assert.Equal(t, "2.0.0", gotConstrained.Version)
 
 		// Draft tag rejected.
 		_, err = b.Latest(loopCtx, ResolveOptions{TargetVersion: "vdraft"})

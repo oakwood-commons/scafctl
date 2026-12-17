@@ -434,14 +434,15 @@ func TestCommandUpdate_ThreeTierProgressAndQuietJSONStderr(t *testing.T) {
 	assert.Empty(t, errDry.String(), "non-verbose --dry-run must not leave Checking releases lines on stderr")
 	assert.Contains(t, outDry.String(), "[dry-run] Would update scafctl from 1.1.0 to 1.2.0")
 
+	// Implicit downgrade (no --version) when installed binary exceeds latest returns DowngradeError
+	// with zero leftover "Checking releases..." lines on stderr.
 	ioDown, outDown, errDown := terminal.NewTestIOStreams()
 	optsDown := &Options{
 		IOStreams:   ioDown,
 		CliParams:   settings.NewCliParams(),
 		BinaryName:  "scafctl",
-		Version:     "0.48.0",
 		DryRun:      true,
-		Config:      &pkgupdate.Config{BinaryName: "scafctl", CurrentVersion: "0.49.0-dev", Backend: fb},
+		Config:      &pkgupdate.Config{BinaryName: "scafctl", CurrentVersion: "1.3.0", Backend: fb},
 		updaterOpts: []pkgupdate.UpdaterOption{exeInspector, noopSmoke},
 	}
 	downErr := optsDown.Run(context.Background())
@@ -554,6 +555,284 @@ func buildTestArchiveBytes(t *testing.T, archiveName, entryName string, content 
 	require.NoError(t, tw.Close())
 	require.NoError(t, gz.Close())
 	return buf.Bytes()
+}
+
+func TestCommandUpdate_SameMajorNoticeExplicitVersionAndHelpText(t *testing.T) {
+	t.Parallel()
+
+	pub := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	fb := &fakeBackend{
+		releases: []pkgupdate.Release{
+			{Tag: "v2.0.0", Version: "2.0.0", PublishedAt: pub, HTMLURL: "https://example.com/v2.0.0"},
+			{Tag: "v1.3.0", Version: "1.3.0", PublishedAt: pub, HTMLURL: "https://example.com/v1.3.0"},
+			{Tag: "v1.2.0", Version: "1.2.0", PublishedAt: pub, HTMLURL: "https://example.com/v1.2.0"},
+		},
+	}
+
+	t.Run("--check human output uses package-manager guidance for newer major on externally managed installs", func(t *testing.T) {
+		t.Parallel()
+		ioBrew, outBrew, errBrew := terminal.NewTestIOStreams()
+		optsBrew := &Options{
+			IOStreams:  ioBrew,
+			CliParams:  settings.NewCliParams(),
+			BinaryName: "scafctl",
+			Check:      true,
+			Config: &pkgupdate.Config{
+				BinaryName:     "scafctl",
+				CurrentVersion: "1.3.0",
+				Backend:        fb,
+			},
+			updaterOpts: []pkgupdate.UpdaterOption{
+				pkgupdate.WithExecutableInspector(func(bin string) (pkgupdate.ExecutableInfo, error) {
+					return pkgupdate.InspectExecutablePath("/opt/homebrew/bin/scafctl", "/opt/homebrew/Cellar/scafctl/1.3.0/bin/scafctl", bin), nil
+				}),
+			},
+		}
+		require.NoError(t, optsBrew.Run(context.Background()))
+		assert.Empty(t, errBrew.String())
+		assert.Contains(t, outBrew.String(), "Note: v2.0.0 is available -- upgrade via your package manager (brew upgrade oakwood-commons/tap/scafctl).")
+		assert.NotContains(t, outBrew.String(), "scafctl update --version")
+
+		ioGoRun, outGoRun, errGoRun := terminal.NewTestIOStreams()
+		optsGoRun := &Options{
+			IOStreams:  ioGoRun,
+			CliParams:  settings.NewCliParams(),
+			BinaryName: "scafctl",
+			Check:      true,
+			Config: &pkgupdate.Config{
+				BinaryName:     "scafctl",
+				CurrentVersion: "1.3.0",
+				Backend:        fb,
+			},
+			updaterOpts: []pkgupdate.UpdaterOption{
+				pkgupdate.WithExecutableInspector(func(bin string) (pkgupdate.ExecutableInfo, error) {
+					return pkgupdate.InspectExecutablePath("/tmp/go-build123/b001/exe/scafctl", "/tmp/go-build123/b001/exe/scafctl", bin), nil
+				}),
+			},
+		}
+		require.NoError(t, optsGoRun.Run(context.Background()))
+		assert.Empty(t, errGoRun.String())
+		assert.Contains(t, outGoRun.String(), "Note: v2.0.0 is available.")
+		assert.NotContains(t, outGoRun.String(), "scafctl update --version")
+	})
+
+	t.Run("forced update on Homebrew install preserves package-manager notice in Result", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, stdout, stderr := terminal.NewTestIOStreams()
+		opts := &Options{
+			IOStreams:  ioStreams,
+			CliParams:  settings.NewCliParams(),
+			BinaryName: "mycli",
+			Force:      true,
+			DryRun:     true,
+			Config: &pkgupdate.Config{
+				BinaryName:     "mycli",
+				CurrentVersion: "1.2.0",
+				Backend: &fakeBackend{
+					releases: []pkgupdate.Release{
+						{Tag: "v2.0.0", Version: "2.0.0", PublishedAt: pub},
+						{
+							Tag:         "v1.3.0",
+							Version:     "1.3.0",
+							PublishedAt: pub,
+							Assets: []pkgupdate.Asset{
+								{Name: pkgupdate.ExpectedArchiveNames("mycli", "1.3.0", runtime.GOOS, runtime.GOARCH)[0], Size: 1024},
+								{Name: "mycli_1.3.0_SHA256SUMS", Size: 64},
+							},
+						},
+					},
+				},
+			},
+			updaterOpts: []pkgupdate.UpdaterOption{
+				pkgupdate.WithExecutableInspector(func(bin string) (pkgupdate.ExecutableInfo, error) {
+					dir := t.TempDir()
+					cellarPath := filepath.Join(dir, "opt", "homebrew", "Cellar", bin, "1.2.0", "bin", bin)
+					require.NoError(t, os.MkdirAll(filepath.Dir(cellarPath), 0o700))
+					require.NoError(t, os.WriteFile(cellarPath, []byte("bin"), 0o600))
+					return pkgupdate.InspectExecutablePath("/opt/homebrew/bin/"+bin, cellarPath, bin), nil
+				}),
+			},
+		}
+		require.NoError(t, opts.Run(context.Background()))
+		assert.Empty(t, stderr.String())
+		assert.Contains(t, stdout.String(), "Note: v2.0.0 is available -- upgrade via your package manager (brew upgrade mycli).")
+		assert.NotContains(t, stdout.String(), "mycli update --version")
+	})
+
+	t.Run("mounted command tree uses invocation prefix for self-update hints", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, stdout, stderr := terminal.NewTestIOStreams()
+		params := settings.NewCliParams()
+		params.BinaryName = "acme"
+		params.CommandPrefix = []string{"platform"}
+		opts := &Options{
+			IOStreams:  ioStreams,
+			CliParams:  params,
+			BinaryName: "acme",
+			Check:      true,
+			Config: &pkgupdate.Config{
+				BinaryName:     "acme",
+				CurrentVersion: "1.2.0",
+				Backend:        fb,
+			},
+			updaterOpts: []pkgupdate.UpdaterOption{
+				pkgupdate.WithExecutableInspector(func(bin string) (pkgupdate.ExecutableInfo, error) {
+					return pkgupdate.InspectExecutablePath("/usr/local/bin/"+bin, "/usr/local/bin/"+bin, bin), nil
+				}),
+			},
+		}
+		require.NoError(t, opts.Run(context.Background()))
+		assert.Empty(t, stderr.String())
+		assert.Contains(t, stdout.String(), "Run 'acme platform update' to upgrade.")
+		assert.Contains(t, stdout.String(), "Note: v2.0.0 is available -- run 'acme platform update --version 2.0.0' to upgrade across major versions.")
+
+		// Explicit --check --version also uses mounted invocation prefix.
+		ioVer, outVer, errVer := terminal.NewTestIOStreams()
+		optsVer := &Options{
+			IOStreams:  ioVer,
+			CliParams:  params,
+			BinaryName: "acme",
+			Check:      true,
+			Version:    "2.0.0",
+			Config: &pkgupdate.Config{
+				BinaryName:     "acme",
+				CurrentVersion: "1.2.0",
+				Backend:        fb,
+			},
+			updaterOpts: []pkgupdate.UpdaterOption{
+				pkgupdate.WithExecutableInspector(func(bin string) (pkgupdate.ExecutableInfo, error) {
+					return pkgupdate.InspectExecutablePath("/usr/local/bin/"+bin, "/usr/local/bin/"+bin, bin), nil
+				}),
+			},
+		}
+		require.NoError(t, optsVer.Run(context.Background()))
+		assert.Empty(t, errVer.String())
+		assert.Contains(t, outVer.String(), "Run 'acme platform update --version 2.0.0' to upgrade.")
+	})
+
+	t.Run("--check human output shows newer major notice when same-major update exists", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, stdout, stderr := terminal.NewTestIOStreams()
+		cmd := CommandUpdate(settings.NewCliParams(), ioStreams, "mycli", &pkgupdate.Config{
+			BinaryName:     "mycli",
+			CurrentVersion: "1.2.0",
+			Backend:        fb,
+		})
+		cmd.SetArgs([]string{"--check"})
+		require.NoError(t, cmd.Execute())
+		assert.Empty(t, stderr.String())
+		assert.Contains(t, stdout.String(), "1.2.0 -> 1.3.0")
+		assert.Contains(t, stdout.String(), "Run 'mycli update' to upgrade.")
+		assert.Contains(t, stdout.String(), "Note: v2.0.0 is available -- run 'mycli update --version 2.0.0' to upgrade across major versions.")
+	})
+
+	t.Run("--check human output shows newer major notice when current major is up to date", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, stdout, stderr := terminal.NewTestIOStreams()
+		cmd := CommandUpdate(settings.NewCliParams(), ioStreams, "scafctl", &pkgupdate.Config{
+			BinaryName:     "scafctl",
+			CurrentVersion: "1.3.0",
+			Backend:        fb,
+		})
+		cmd.SetArgs([]string{"--check"})
+		require.NoError(t, cmd.Execute())
+		assert.Empty(t, stderr.String())
+		assert.Contains(t, stdout.String(), "scafctl 1.3.0 is up to date (latest: 1.3.0).")
+		assert.Contains(t, stdout.String(), "Note: v2.0.0 is available -- run 'scafctl update --version 2.0.0' to upgrade across major versions.")
+	})
+
+	t.Run("--check --version 2.0.0 suggests explicit --version upgrade command", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, stdout, stderr := terminal.NewTestIOStreams()
+		cmd := CommandUpdate(settings.NewCliParams(), ioStreams, "scafctl", &pkgupdate.Config{
+			BinaryName:     "scafctl",
+			CurrentVersion: "1.2.0",
+			Backend:        fb,
+		})
+		cmd.SetArgs([]string{"--check", "--version", "2.0.0"})
+		require.NoError(t, cmd.Execute())
+		assert.Empty(t, stderr.String())
+		assert.Contains(t, stdout.String(), "1.2.0 -> 2.0.0")
+		assert.Contains(t, stdout.String(), "Run 'scafctl update --version 2.0.0' to upgrade.")
+		assert.NotContains(t, stdout.String(), "Note: v2.0.0")
+	})
+
+	t.Run("--check -o json includes newerMajorVersion on clean stdout", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, stdout, stderr := terminal.NewTestIOStreams()
+		cmd := CommandUpdate(settings.NewCliParams(), ioStreams, "scafctl", &pkgupdate.Config{
+			BinaryName:     "scafctl",
+			CurrentVersion: "1.3.0",
+			Backend:        fb,
+		})
+		cmd.SetArgs([]string{"--check", "-o", "json"})
+		require.NoError(t, cmd.Execute())
+		assert.Empty(t, stderr.String())
+		var decoded pkgupdate.CheckResult
+		require.NoError(t, json.Unmarshal(stdout.Bytes(), &decoded))
+		assert.Equal(t, "1.3.0", decoded.LatestVersion)
+		assert.False(t, decoded.UpdateAvailable)
+		assert.Equal(t, "2.0.0", decoded.NewerMajorVersion)
+	})
+
+	t.Run("--list keeps showing next-major releases when no VersionConstraint is configured", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, stdout, stderr := terminal.NewTestIOStreams()
+		cmd := CommandUpdate(settings.NewCliParams(), ioStreams, "scafctl", &pkgupdate.Config{
+			BinaryName:     "scafctl",
+			CurrentVersion: "1.2.0",
+			Backend:        fb,
+		})
+		cmd.SetArgs([]string{"--list", "-o", "json"})
+		require.NoError(t, cmd.Execute())
+		assert.Empty(t, stderr.String())
+		var entries []pkgupdate.VersionEntry
+		require.NoError(t, json.Unmarshal(stdout.Bytes(), &entries))
+		require.Len(t, entries, 3)
+		assert.Equal(t, "2.0.0", entries[0].Version)
+	})
+
+	t.Run("human update up-to-date surfaces newer major notice", func(t *testing.T) {
+		t.Parallel()
+		exePath := filepath.Join(t.TempDir(), "mycli")
+		require.NoError(t, os.WriteFile(exePath, []byte("bin"), 0o600))
+		ioStreams, stdout, stderr := terminal.NewTestIOStreams()
+		opts := &Options{
+			IOStreams:  ioStreams,
+			CliParams:  settings.NewCliParams(),
+			BinaryName: "mycli",
+			Config: &pkgupdate.Config{
+				BinaryName:     "mycli",
+				CurrentVersion: "1.3.0",
+				Backend:        fb,
+			},
+			updaterOpts: []pkgupdate.UpdaterOption{
+				pkgupdate.WithExecutableInspector(func(_ string) (pkgupdate.ExecutableInfo, error) {
+					return pkgupdate.InspectExecutablePath(exePath, exePath, "mycli"), nil
+				}),
+			},
+		}
+		require.NoError(t, opts.Run(context.Background()))
+		assert.Empty(t, stderr.String())
+		assert.Contains(t, stdout.String(), "mycli 1.3.0 is already up to date")
+		assert.Contains(t, stdout.String(), "Note: v2.0.0 is available -- run 'mycli update --version 2.0.0' to upgrade across major versions.")
+	})
+
+	t.Run("help text documents same-major default, --version targeting, and --force scope", func(t *testing.T) {
+		t.Parallel()
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		cmd := CommandUpdate(settings.NewCliParams(), ioStreams, "scafctl", pkgupdate.DefaultScafctlConfig("scafctl", "1.0.0"))
+		assert.Contains(t, cmd.Long, "currently installed major version")
+		assert.Contains(t, cmd.Long, "--version")
+
+		verFlag := cmd.Flags().Lookup("version")
+		require.NotNil(t, verFlag)
+		assert.Contains(t, verFlag.Usage, "next-major")
+
+		forceFlag := cmd.Flags().Lookup("force")
+		require.NotNil(t, forceFlag)
+		assert.Contains(t, forceFlag.Usage, "implicit downgrade")
+	})
 }
 
 func BenchmarkCommandUpdate_Construction(b *testing.B) {

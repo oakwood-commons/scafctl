@@ -236,10 +236,17 @@ func TestUpdater_FullLifecycle_SymlinkSwapBackupAndRollback(t *testing.T) {
 	assert.Equal(t, StatusUpToDate, noopRes.Status)
 	assert.Equal(t, hitsBefore, downloadHits.Load())
 
-	// Downgrade 1.2.0 -> 1.1.0 without Force returns DowngradeError.
-	_, err = u120.Update(ctx, RunOptions{TargetVersion: "1.1.0", SkipConfirm: true})
+	// Implicit downgrade 1.3.0 -> 1.2.0 (no TargetVersion) without Force returns DowngradeError.
+	u130 := makeUpdater("1.3.0", resolvedExeInfo, func(_ context.Context, _ string) error { return nil })
+	_, err = u130.Update(ctx, RunOptions{SkipConfirm: true})
 	var dgErr *DowngradeError
 	require.ErrorAs(t, err, &dgErr)
+
+	// Explicit --version downgrade 1.2.0 -> 1.1.0 succeeds in dry-run without Force.
+	dgDryRes, err := u120.Update(ctx, RunOptions{TargetVersion: "1.1.0", DryRun: true, SkipConfirm: true})
+	require.NoError(t, err)
+	assert.Equal(t, StatusDryRun, dgDryRes.Status)
+	assert.Contains(t, dgDryRes.Message, "Would downgrade scafctl from 1.2.0 to 1.1.0")
 
 	// 7. Rollback 1.2.0 -> 1.1.0 restores backup from XDG_DATA_HOME/scafctl/backups!
 	rbRes, err := u120.Rollback(ctx, RollbackOptions{SkipConfirm: true})
