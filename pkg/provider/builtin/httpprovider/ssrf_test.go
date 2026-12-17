@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -427,4 +428,98 @@ func TestHTTPProvider_CLIProxyDefaultsAndPoolIsolation(t *testing.T) {
 	optOutTransport, ok := optOutCfg.Transport.(*http.Transport)
 	require.True(t, ok)
 	assert.Nil(t, optOutTransport.Proxy)
+}
+
+// TestHTTPProvider_Execute_CLIProxyDefaultsEndToEnd executes real HTTPProvider
+// requests against a local forward proxy using an RFC 2606 .invalid hostname
+// that cannot resolve via local DNS, verifying transport-level routing in CLI
+// mode and fail-closed behavior in server mode or under explicit opt-out.
+func TestHTTPProvider_Execute_CLIProxyDefaultsEndToEnd(t *testing.T) {
+	// Not parallel: mutates HTTP_PROXY/NO_PROXY via t.Setenv.
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		if r.Host != "proxy-only.invalid" || r.URL.Path != "/data" {
+			http.Error(w, fmt.Sprintf("unexpected proxied request: host=%q path=%q", r.Host, r.URL.Path), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"proxied":true,"host":"proxy-only.invalid"}`))
+	}))
+	defer proxySrv.Close()
+
+	t.Setenv("HTTP_PROXY", proxySrv.URL)
+	t.Setenv("http_proxy", "")
+	t.Setenv("HTTPS_PROXY", "")
+	t.Setenv("https_proxy", "")
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+
+	p := NewHTTPProvider()
+	defer func() { _ = p.Close() }()
+
+	const targetURL = "http://proxy-only.invalid/data"
+	inputs := map[string]any{
+		"url":           targetURL,
+		"method":        "GET",
+		"autoParseJson": true,
+		"timeout":       5,
+	}
+
+	t.Run("CLI default context routes through HTTP_PROXY and returns proxied response", func(t *testing.T) {
+		proxyHits.Store(0)
+		ctx := httpc.WithCLIProxyDefaults(config.WithConfig(context.Background(), &config.Config{}))
+
+		out, err := p.Execute(ctx, inputs)
+		require.NoError(t, err)
+		require.NotNil(t, out)
+
+		data, ok := out.Data.(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, http.StatusOK, data["statusCode"])
+		assert.Equal(t, map[string]any{"proxied": true, "host": "proxy-only.invalid"}, data["body"])
+		assert.Equal(t, int32(1), proxyHits.Load(), "request must route through the forward proxy")
+	})
+
+	t.Run("server default context fails closed without hitting proxy", func(t *testing.T) {
+		proxyHits.Store(0)
+		ctx := config.WithConfig(context.Background(), &config.Config{})
+
+		_, err := p.Execute(ctx, inputs)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), httpc.TrustedProxyKey)
+		assert.Equal(t, int32(0), proxyHits.Load(), "fail-closed server context must never dial the proxy")
+	})
+
+	t.Run("explicit trustedProxy=false opt-out fails closed without hitting proxy", func(t *testing.T) {
+		proxyHits.Store(0)
+		disabled := false
+		ctx := httpc.WithCLIProxyDefaults(config.WithConfig(context.Background(), &config.Config{
+			HTTPClient: config.HTTPClientConfig{
+				TrustedProxy: &disabled,
+			},
+		}))
+
+		_, err := p.Execute(ctx, inputs)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), httpc.TrustedProxyKey)
+		assert.Equal(t, int32(0), proxyHits.Load(), "explicit trustedProxy=false must never dial the proxy")
+	})
+
+	t.Run("explicit trustedProxy=true with trustProxyResolution=false fails closed without hitting proxy", func(t *testing.T) {
+		proxyHits.Store(0)
+		enabled, disabled := true, false
+		ctx := httpc.WithCLIProxyDefaults(config.WithConfig(context.Background(), &config.Config{
+			HTTPClient: config.HTTPClientConfig{
+				TrustedProxy:         &enabled,
+				TrustProxyResolution: &disabled,
+			},
+		}))
+
+		_, err := p.Execute(ctx, inputs)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), httpc.TrustProxyResolutionKey)
+		assert.Equal(t, int32(0), proxyHits.Load(), "trustProxyResolution=false must block unresolvable host before dialing the proxy")
+	})
 }

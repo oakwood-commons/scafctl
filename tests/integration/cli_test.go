@@ -32,6 +32,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20482,4 +20483,110 @@ spec:
 		assert.Equal(t, 3, exitCode, "args=%v stderr=%s", args, stderr)
 		assert.Contains(t, stderr, "interactive mode requires a terminal", "args=%v", args)
 	}
+}
+
+func TestCLI_HTTPProviderProxyDefaults(t *testing.T) {
+	t.Parallel()
+
+	newForwardProxy := func(t *testing.T) (*httptest.Server, *atomic.Int32) {
+		t.Helper()
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			if r.Host != "proxy-only.invalid" || r.URL.Path != "/data" {
+				http.Error(w, fmt.Sprintf("unexpected proxied request: host=%q path=%q", r.Host, r.URL.Path), http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"proxied":true,"source":"local-proxy"}`))
+		}))
+		t.Cleanup(srv.Close)
+		return srv, &hits
+	}
+
+	solContent := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: cli-proxy-defaults-test
+  version: 1.0.0
+spec:
+  resolvers:
+    proxiedData:
+      resolve:
+        with:
+          - provider: http
+            inputs:
+              url: "http://proxy-only.invalid/data"
+              method: GET
+              autoParseJson: true
+              timeout: 5
+`
+	unsetProxyEnv := []string{
+		"HTTP_PROXY", "http_proxy",
+		"HTTPS_PROXY", "https_proxy",
+		"NO_PROXY", "no_proxy",
+	}
+
+	newEnv := func(t *testing.T, proxyURL string) (solPath, dir string, env map[string]string) {
+		t.Helper()
+		dir = t.TempDir()
+		solPath = filepath.Join(dir, "proxy-solution.yaml")
+		require.NoError(t, os.WriteFile(solPath, []byte(solContent), 0o600))
+		env = map[string]string{
+			"HTTP_PROXY":      proxyURL,
+			"XDG_CONFIG_HOME": filepath.Join(dir, "xdg-config"),
+			"XDG_DATA_HOME":   filepath.Join(dir, "xdg-data"),
+			"XDG_CACHE_HOME":  filepath.Join(dir, "xdg-cache"),
+		}
+		return solPath, dir, env
+	}
+
+	t.Run("default CLI config routes unresolvable host through HTTP_PROXY", func(t *testing.T) {
+		t.Parallel()
+		proxySrv, proxyHits := newForwardProxy(t)
+		solPath, workDir, env := newEnv(t, proxySrv.URL)
+		cfgPath := filepath.Join(workDir, "default-config.yaml")
+		require.NoError(t, os.WriteFile(cfgPath, []byte("{}\n"), 0o600))
+
+		stdout, stderr, exitCode := runScafctlIsolatedEnv(t, unsetProxyEnv, env,
+			"run", "resolver", "-f", solPath, "--config", cfgPath, "-o", "json")
+		require.Equal(t, 0, exitCode, "stdout=%s stderr=%s", stdout, stderr)
+
+		var result map[string]any
+		require.NoError(t, json.Unmarshal([]byte(stdout), &result), "stdout=%s", stdout)
+		proxied, ok := result["proxiedData"].(map[string]any)
+		require.True(t, ok, "expected proxiedData object in %v", result)
+		assert.Equal(t, float64(http.StatusOK), proxied["statusCode"])
+		assert.Equal(t, map[string]any{"proxied": true, "source": "local-proxy"}, proxied["body"])
+		assert.Equal(t, int32(1), proxyHits.Load(), "default CLI run must route through HTTP_PROXY")
+	})
+
+	t.Run("explicit trustedProxy=false opt-out fails closed without hitting proxy", func(t *testing.T) {
+		t.Parallel()
+		proxySrv, proxyHits := newForwardProxy(t)
+		solPath, workDir, env := newEnv(t, proxySrv.URL)
+		cfgPath := filepath.Join(workDir, "opt-out-trusted-proxy.yaml")
+		require.NoError(t, os.WriteFile(cfgPath, []byte("httpClient:\n  trustedProxy: false\n"), 0o600))
+
+		_, stderr, exitCode := runScafctlIsolatedEnv(t, unsetProxyEnv, env,
+			"run", "resolver", "-f", solPath, "--config", cfgPath, "-o", "json")
+		assert.NotEqual(t, 0, exitCode)
+		assert.Contains(t, stderr, "httpClient.trustedProxy")
+		assert.Equal(t, int32(0), proxyHits.Load(), "explicit trustedProxy=false must never dial the proxy")
+	})
+
+	t.Run("explicit trustProxyResolution=false opt-out fails closed without hitting proxy", func(t *testing.T) {
+		t.Parallel()
+		proxySrv, proxyHits := newForwardProxy(t)
+		solPath, workDir, env := newEnv(t, proxySrv.URL)
+		cfgPath := filepath.Join(workDir, "opt-out-proxy-resolution.yaml")
+		require.NoError(t, os.WriteFile(cfgPath, []byte("httpClient:\n  trustedProxy: true\n  trustProxyResolution: false\n"), 0o600))
+
+		_, stderr, exitCode := runScafctlIsolatedEnv(t, unsetProxyEnv, env,
+			"run", "resolver", "-f", solPath, "--config", cfgPath, "-o", "json")
+		assert.NotEqual(t, 0, exitCode)
+		assert.Contains(t, stderr, "httpClient.trustProxyResolution")
+		assert.Equal(t, int32(0), proxyHits.Load(), "explicit trustProxyResolution=false must block unresolvable host before dialing the proxy")
+	})
 }
