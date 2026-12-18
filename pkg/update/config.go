@@ -100,7 +100,10 @@ type Config struct {
 	CurrentVersion string
 
 	// VersionConstraint is an optional semver range (for example ">= 1.0.0-0" or
-	// "^2.0") that filters candidate releases in both version and update.
+	// "^2.0") that filters candidate releases during automatic discovery in both
+	// version and update. When empty, automatic discovery stays within the
+	// currently installed major version. Explicit --version targets bypass both
+	// VersionConstraint and the default same-major range.
 	VersionConstraint string
 
 	// IncludePreReleases includes pre-release versions (alpha, beta, rc) by

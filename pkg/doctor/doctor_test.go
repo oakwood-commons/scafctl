@@ -2215,7 +2215,7 @@ func TestRun_CLIVersionFreshnessAndEmptyBuildVersion(t *testing.T) {
 	t.Run("outdated standalone binary warns with binary update remediation", func(t *testing.T) {
 		backend := &countingUpdateBackend{
 			latestFn: func(_ context.Context, _ update.ResolveOptions) (*update.Release, error) {
-				return &update.Release{Version: "v2.0.0"}, nil
+				return &update.Release{Version: "v1.5.0"}, nil
 			},
 		}
 		results, err := Run(context.Background(), Options{
@@ -2242,8 +2242,71 @@ func TestRun_CLIVersionFreshnessAndEmptyBuildVersion(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, StatusWarn, chk.Status)
 		assert.Contains(t, chk.Message, "1.2.0")
-		assert.Contains(t, chk.Message, "2.0.0")
+		assert.Contains(t, chk.Message, "1.5.0")
 		assert.Equal(t, "mycli update", chk.Remediation)
+	})
+
+	t.Run("same-major discovery stays within current major when newer major exists", func(t *testing.T) {
+		releases := []update.Release{
+			{Tag: "v2.0.0", Version: "2.0.0"},
+			{Tag: "v1.4.0", Version: "1.4.0"},
+			{Tag: "v1.2.0", Version: "1.2.0"},
+		}
+		backend := &countingUpdateBackend{
+			latestFn: func(_ context.Context, opts update.ResolveOptions) (*update.Release, error) {
+				filtered, err := update.FilterAndSortReleases(releases, opts.VersionConstraint, opts.IncludePreReleases)
+				if err != nil {
+					return nil, err
+				}
+				if len(filtered) == 0 {
+					return nil, update.ErrNoMatchingRelease
+				}
+				return &filtered[0], nil
+			},
+		}
+
+		// On v1.2.0: reports v1.4.0 (same major), not v2.0.0.
+		results, err := Run(context.Background(), Options{
+			BinaryName: "mycli",
+			Category:   CategoryCLI,
+			HomeDir:    t.TempDir(),
+			LookupEnv:  func(string) (string, bool) { return "", false },
+			UpdateConfig: &update.Config{
+				BinaryName:     "mycli",
+				CurrentVersion: "v1.2.0",
+				Backend:        backend,
+			},
+			InspectExecutable: func(_ string) (update.ExecutableInfo, error) {
+				return update.ExecutableInfo{ExecPath: "/usr/local/bin/mycli", ResolvedPath: "/usr/local/bin/mycli"}, nil
+			},
+		})
+		require.NoError(t, err)
+		chk, ok := findCheck(results, CategoryCLI, "cli version")
+		require.True(t, ok)
+		assert.Equal(t, StatusWarn, chk.Status)
+		assert.Contains(t, chk.Message, "1.4.0")
+		assert.NotContains(t, chk.Message, "2.0.0")
+
+		// On v1.4.0: passes as up to date within major 1 even though v2.0.0 exists.
+		resultsUpToDate, err := Run(context.Background(), Options{
+			BinaryName: "mycli",
+			Category:   CategoryCLI,
+			HomeDir:    t.TempDir(),
+			LookupEnv:  func(string) (string, bool) { return "", false },
+			UpdateConfig: &update.Config{
+				BinaryName:     "mycli",
+				CurrentVersion: "v1.4.0",
+				Backend:        backend,
+			},
+			InspectExecutable: func(_ string) (update.ExecutableInfo, error) {
+				return update.ExecutableInfo{ExecPath: "/usr/local/bin/mycli", ResolvedPath: "/usr/local/bin/mycli"}, nil
+			},
+		})
+		require.NoError(t, err)
+		chkUp, ok := findCheck(resultsUpToDate, CategoryCLI, "cli version")
+		require.True(t, ok)
+		assert.Equal(t, StatusPass, chkUp.Status)
+		assert.Contains(t, chkUp.Message, "up to date")
 	})
 
 	t.Run("outdated homebrew binary uses clean package manager upgrade command", func(t *testing.T) {

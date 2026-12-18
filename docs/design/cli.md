@@ -1208,6 +1208,7 @@ scafctl update --rollback --yes
 
 Key behaviors:
 
+- **Same-major default & explicit `--version` targeting**: Automatic release discovery (`update`, `update --check`, `version`, `doctor`) stays within the currently installed major version by default, and `update` / `update --check` surface an informational notice when a newer major version exists. Passing `--version <ver>` explicitly targets any published release (older, pre-release, or next-major) without requiring `--force`; `--force` remains reserved for external package-manager overrides, same-version reinstalls, and implicit downgrades.
 - **Package-manager guard**: Homebrew, Winget/MSIX, Nix, Snap, and `go run` executables are detected before any download and display the appropriate upgrade command unless `--force` is specified.
 - **Cryptographic verification**: Archives are verified against `<ProjectName>_<Version>_SHA256SUMS` before extraction, with three `RootOptions.UpdateConfig.Sigstore` modes: keyless OIDC + Rekor `.bundle` (default for `scafctl`), offline static `PublicKeyPEM` `.bundle` (`IgnoreTlog: true`), or checksum-only (`Sigstore: nil`).
 - **Stream hygiene**: All progress, confirmation, and authentication prompts write strictly to `stderr` so `-o json` and `-o yaml` on `stdout` remain machine-parseable.

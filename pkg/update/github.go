@@ -37,6 +37,7 @@ const (
 	githubOctetAccept      = "application/octet-stream"
 	githubReleasesPerPage  = 100
 	maxGitHubReleasePages  = 3
+	maxLatestSearchPages   = 10
 	ghCLITokenTimeout      = 2 * time.Second
 )
 
@@ -218,19 +219,21 @@ func (b *GitHubBackend) Latest(ctx context.Context, opts ResolveOptions) (*Relea
 		return &rel, nil
 	}
 
-	releases, err := b.ListReleases(ctx, ListOptions{
-		VersionConstraint:    opts.VersionConstraint,
-		IncludePreReleases:   opts.IncludePreReleases,
-		AllowInteractiveAuth: opts.AllowInteractiveAuth,
-	})
+	_, releases, scanned, truncated, err := b.listReleasesForLatest(ctx, opts.VersionConstraint, opts.IncludePreReleases, opts.AllowInteractiveAuth)
 	if err != nil {
 		return nil, err
 	}
+	if truncated {
+		if strings.TrimSpace(opts.VersionConstraint) != "" {
+			return nil, fmt.Errorf("pagination limit reached after scanning %d GitHub releases in %s/%s for constraint %q", scanned, b.cfg.Owner, b.cfg.Repo, opts.VersionConstraint)
+		}
+		return nil, fmt.Errorf("pagination limit reached after scanning %d GitHub releases in %s/%s", scanned, b.cfg.Owner, b.cfg.Repo)
+	}
 	if len(releases) == 0 {
 		if opts.VersionConstraint != "" {
-			return nil, fmt.Errorf("no releases in %s/%s satisfy constraint %q", b.cfg.Owner, b.cfg.Repo, opts.VersionConstraint)
+			return nil, fmt.Errorf("%w: no releases in %s/%s satisfy constraint %q", ErrNoMatchingRelease, b.cfg.Owner, b.cfg.Repo, opts.VersionConstraint)
 		}
-		return nil, fmt.Errorf("no releases found in %s/%s", b.cfg.Owner, b.cfg.Repo)
+		return nil, fmt.Errorf("%w: no releases found in %s/%s", ErrNoMatchingRelease, b.cfg.Owner, b.cfg.Repo)
 	}
 	return &releases[0], nil
 }
@@ -256,15 +259,6 @@ func (b *GitHubBackend) fetchReleaseByVersion(ctx context.Context, target string
 			rel := payload.toRelease()
 			if rel.Draft {
 				return nil, fmt.Errorf("release %q in %s/%s is an unpublished draft", rel.Tag, b.cfg.Owner, b.cfg.Repo)
-			}
-			if strings.TrimSpace(opts.VersionConstraint) != "" {
-				filtered, filterErr := FilterAndSortReleases([]Release{rel}, opts.VersionConstraint, true)
-				if filterErr != nil {
-					return nil, filterErr
-				}
-				if len(filtered) == 0 {
-					return nil, fmt.Errorf("release %s does not satisfy configured version constraint %q", rel.Version, opts.VersionConstraint)
-				}
 			}
 			return &rel, nil
 		}
@@ -306,6 +300,67 @@ func (b *GitHubBackend) ListReleases(ctx context.Context, opts ListOptions) ([]R
 	}
 
 	return FilterAndSortReleases(rawReleases, opts.VersionConstraint, opts.IncludePreReleases)
+}
+
+// listReleasesForLatest paginates GitHub releases for Latest and same-major
+// resolution until the release list ends or the page cap is reached
+// (maxGitHubReleasePages without a constraint, maxLatestSearchPages with one).
+// Because GitHub release pages are not ordered by semantic version, truncated
+// is true whenever the page cap is reached without observing a short final page
+// so callers do not return a stale match or synthesize a false up-to-date stub.
+func (b *GitHubBackend) listReleasesForLatest(
+	ctx context.Context,
+	constraint string,
+	includePre bool,
+	allowInteractiveAuth bool,
+) (allSorted, matched []Release, scanned int, truncated bool, err error) {
+	rawReleases := make([]Release, 0, githubReleasesPerPage)
+	hasConstraint := strings.TrimSpace(constraint) != ""
+
+	maxPages := maxGitHubReleasePages
+	if hasConstraint {
+		maxPages = maxLatestSearchPages
+	}
+
+	exhausted := false
+	for page := 1; page <= maxPages; page++ {
+		endpoint := fmt.Sprintf(
+			"%s/repos/%s/%s/releases?per_page=%d&page=%d",
+			b.cfg.APIBaseURL,
+			url.PathEscape(b.cfg.Owner),
+			url.PathEscape(b.cfg.Repo),
+			githubReleasesPerPage,
+			page,
+		)
+		var pagePayloads []githubReleasePayload
+		if reqErr := b.getJSON(ctx, endpoint, allowInteractiveAuth, &pagePayloads); reqErr != nil {
+			return nil, nil, 0, false, reqErr
+		}
+		for i := range pagePayloads {
+			rawReleases = append(rawReleases, pagePayloads[i].toRelease())
+		}
+		if len(pagePayloads) < githubReleasesPerPage {
+			exhausted = true
+			break
+		}
+	}
+
+	if !exhausted {
+		return nil, nil, len(rawReleases), true, nil
+	}
+
+	allSorted, err = FilterAndSortReleases(rawReleases, "", includePre)
+	if err != nil {
+		return nil, nil, len(rawReleases), false, err
+	}
+	if !hasConstraint {
+		return allSorted, allSorted, len(rawReleases), false, nil
+	}
+	matched, err = FilterAndSortReleases(rawReleases, constraint, includePre)
+	if err != nil {
+		return nil, nil, len(rawReleases), false, err
+	}
+	return allSorted, matched, len(rawReleases), false, nil
 }
 
 // Download streams asset into dest via the GitHub Release Asset REST API

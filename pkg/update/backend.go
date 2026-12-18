@@ -20,7 +20,8 @@ import (
 // backup, and atomic binary replacement.
 type Backend interface {
 	// Latest resolves a single target release: either opts.TargetVersion when
-	// non-empty, or the highest release satisfying opts.VersionConstraint and
+	// non-empty (bypassing VersionConstraint and IncludePreReleases), or the
+	// highest release satisfying opts.VersionConstraint and
 	// opts.IncludePreReleases.
 	Latest(ctx context.Context, opts ResolveOptions) (*Release, error)
 

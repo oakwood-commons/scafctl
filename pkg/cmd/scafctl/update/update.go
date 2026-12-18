@@ -89,6 +89,12 @@ func CommandUpdate(cliParams *settings.Run, ioStreams *terminal.IOStreams, binar
 			Check for newer releases, list available versions, roll back a prior upgrade,
 			or atomically upgrade %s in place with cryptographic checksum and Sigstore verification.
 
+			By default, automatic updates stay within the currently installed major version
+			to avoid unexpected breaking changes; when a newer major version exists, it is
+			reported without installing automatically. Pass --version <ver> to explicitly
+			target any release, including older versions, pre-releases, or newer major
+			versions, without needing --force.
+
 			Installations managed by Homebrew, Winget, Nix, or Snap are detected automatically
 			before downloading and display the appropriate package-manager upgrade command
 			unless --force is specified.
@@ -134,12 +140,12 @@ func CommandUpdate(cliParams *settings.Run, ioStreams *terminal.IOStreams, binar
 
 	cCmd.Flags().BoolVar(&opts.Check, "check", false, "Check whether a newer version is available and exit without modifying disk")
 	cCmd.Flags().BoolVar(&opts.List, "list", false, "List available versions matching any configured constraint")
-	cCmd.Flags().StringVar(&opts.Version, "version", "", "Install or check a specific release version instead of the latest")
+	cCmd.Flags().StringVar(&opts.Version, "version", "", "Install or check a specific release version (supports older, pre-release, or next-major releases)")
 	cCmd.Flags().BoolVar(&opts.PreRelease, "pre-release", false, "Include pre-release versions (alpha, beta, rc)")
 	cCmd.Flags().BoolVar(&opts.Rollback, "rollback", false, "Restore the previous binary backed up during the last update")
 	cCmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Resolve target version, verify ownership and write permissions, and report planned actions")
 	cCmd.Flags().BoolVarP(&opts.Yes, "yes", "y", false, "Skip interactive confirmation prompt")
-	cCmd.Flags().BoolVar(&opts.Force, "force", false, "Override downgrade protection, reinstall current version, or overwrite external package-manager installs")
+	cCmd.Flags().BoolVar(&opts.Force, "force", false, "Reinstall current version, overwrite external package-manager installs, or override implicit downgrade protection")
 	flags.AddKvxOutputFlagsToStruct(cCmd, &opts.KvxOutputFlags)
 
 	return cCmd
@@ -307,17 +313,23 @@ func (o *Options) runCheck(ctx context.Context, w, stderrW *writer.Writer, updat
 		return nil
 	}
 
+	invPrefix := o.invocationPrefix(ctx, res.BinaryName)
 	if res.UpdateAvailable {
 		w.Infof("A newer version of %s is available: %s -> %s", res.BinaryName, res.CurrentVersion, res.LatestVersion)
-		if res.Remediation != "" {
+		switch {
+		case res.Remediation != "":
 			w.Subline(res.Remediation)
-		} else {
-			w.Sublinef("Run '%s update' to upgrade.", res.BinaryName)
+		case o.Version != "":
+			w.Sublinef("Run '%s update --version %s' to upgrade.", invPrefix, res.LatestVersion)
+		default:
+			w.Sublinef("Run '%s update' to upgrade.", invPrefix)
 		}
+		writeNewerMajorNotice(w, invPrefix, res.BinaryName, res.NewerMajorVersion, res.PackageManager)
 		return nil
 	}
 
 	w.Successf("%s %s is up to date (latest: %s).", res.BinaryName, res.CurrentVersion, res.LatestVersion)
+	writeNewerMajorNotice(w, invPrefix, res.BinaryName, res.NewerMajorVersion, res.PackageManager)
 	return nil
 }
 
@@ -333,7 +345,7 @@ func (o *Options) runUpdate(ctx context.Context, w, stderrW *writer.Writer, upda
 		return reportUpdateError(stderrW, err)
 	}
 
-	return o.renderUpdateResult(w, stderrW, res)
+	return o.renderUpdateResult(ctx, w, stderrW, res)
 }
 
 func (o *Options) runRollback(ctx context.Context, w, stderrW *writer.Writer, updater *pkgupdate.Updater) error {
@@ -346,10 +358,10 @@ func (o *Options) runRollback(ctx context.Context, w, stderrW *writer.Writer, up
 		return reportUpdateError(stderrW, err)
 	}
 
-	return o.renderUpdateResult(w, stderrW, res)
+	return o.renderUpdateResult(ctx, w, stderrW, res)
 }
 
-func (o *Options) renderUpdateResult(w, stderrW *writer.Writer, res *pkgupdate.Result) error {
+func (o *Options) renderUpdateResult(ctx context.Context, w, stderrW *writer.Writer, res *pkgupdate.Result) error {
 	if o.wantsKvxRender() {
 		kvxOpts := flags.ToKvxOutputOptions(&o.KvxOutputFlags, kvx.WithIOStreams(o.IOStreams))
 		if err := kvxOpts.Write(res); err != nil {
@@ -365,7 +377,35 @@ func (o *Options) renderUpdateResult(w, stderrW *writer.Writer, res *pkgupdate.R
 	case pkgupdate.StatusDryRun, pkgupdate.StatusCancelled:
 		w.Info(res.Message)
 	}
+	writeNewerMajorNotice(w, o.invocationPrefix(ctx, res.BinaryName), res.BinaryName, res.NewerMajorVersion, res.PackageManager)
 	return nil
+}
+
+func (o *Options) invocationPrefix(ctx context.Context, binaryName string) string {
+	bin := binaryName
+	if bin == "" {
+		bin = o.BinaryName
+	}
+	cmdPrefix := settings.CommandPrefixFromContext(ctx)
+	if len(cmdPrefix) == 0 && o.CliParams != nil {
+		cmdPrefix = o.CliParams.CommandPrefix
+	}
+	return settings.InvocationPrefix(bin, cmdPrefix)
+}
+
+func writeNewerMajorNotice(w *writer.Writer, invPrefix, binaryName, newerMajor string, pkgMgr pkgupdate.PackageManager) {
+	if newerMajor == "" {
+		return
+	}
+	if pkgMgr != pkgupdate.PackageManagerNone {
+		if upgradeCmd := pkgupdate.UpgradeCommand(pkgMgr, binaryName); upgradeCmd != "" {
+			w.Sublinef("Note: v%s is available -- upgrade via your package manager (%s).", newerMajor, upgradeCmd)
+			return
+		}
+		w.Sublinef("Note: v%s is available.", newerMajor)
+		return
+	}
+	w.Sublinef("Note: v%s is available -- run '%s update --version %s' to upgrade across major versions.", newerMajor, invPrefix, newerMajor)
 }
 
 func (o *Options) wantsKvxRender() bool {
