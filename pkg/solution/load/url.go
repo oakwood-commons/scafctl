@@ -76,7 +76,7 @@ func (l *URLLoader) Load(ctx context.Context, c source.Classification) (*Materia
 	// denials surface here as errors wrapping httpc.ErrBlockedByPolicy.
 	resp, err := l.client.Get(ctx, url)
 	if err != nil {
-		err = httpc.ExplainBlocked(err)
+		err = httpc.ExplainURLError(ctx, url, err)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		if errors.Is(err, httpc.ErrBlockedByPolicy) {

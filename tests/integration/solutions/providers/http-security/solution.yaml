@@ -64,6 +64,17 @@ spec:
                 nextURLPath: "body.next"
                 collectPath: "body.items"
 
+    # Proxy: request to a proxy-only unresolvable hostname (RFC 2606 .invalid)
+    proxyOnlyResponse:
+      description: GET request to a proxy-only hostname routed via ambient HTTP_PROXY
+      resolve:
+        with:
+          - provider: http
+            inputs:
+              url: "http://proxy-only.invalid/api/proxy-only"
+              method: GET
+              timeout: 5
+
     mockBaseUrl:
       description: Base URL of mock server from env
       resolve:
@@ -202,3 +213,92 @@ spec:
             message: "Pagination switching port must fail"
           - expression: __stderr.contains("cross-origin pagination is not permitted")
             message: "Error should report cross-origin pagination rejection"
+
+      proxy-cli-default-routes-unresolvable-host:
+        description: CLI default routes a proxy-only unresolvable hostname through ambient HTTP_PROXY
+        extends: [_base]
+        args: ["proxyOnlyResponse", "-o", "json", "--config", "config.yaml"]
+        env:
+          http_proxy: ""
+          HTTPS_PROXY: ""
+          https_proxy: ""
+          NO_PROXY: ""
+          no_proxy: ""
+        services:
+          - name: forward-proxy
+            type: http
+            baseUrlEnv: HTTP_PROXY
+            routes:
+              - path: /api/proxy-only
+                method: GET
+                status: 200
+                body: "proxied-ok"
+                headers:
+                  Content-Type: text/plain
+        init:
+          - command: "printf '{}\\n' > config.yaml"
+        assertions:
+          - expression: __exitCode == 0
+            message: "Default CLI run should route unresolvable host through HTTP_PROXY"
+          - expression: __output.proxyOnlyResponse.statusCode == 200
+            message: "Proxied response status should be 200"
+          - expression: __output.proxyOnlyResponse.body == "proxied-ok"
+            message: "Proxied response body should be returned"
+
+      proxy-opt-out-trusted-proxy-false:
+        description: Explicit httpClient.trustedProxy=false disables ambient proxy routing with actionable error
+        extends: [_base]
+        args: ["proxyOnlyResponse", "-o", "json", "--config", "config.yaml"]
+        env:
+          http_proxy: ""
+          HTTPS_PROXY: ""
+          https_proxy: ""
+          NO_PROXY: ""
+          no_proxy: ""
+        services:
+          - name: forward-proxy
+            type: http
+            baseUrlEnv: HTTP_PROXY
+            routes:
+              - path: /api/proxy-only
+                method: GET
+                status: 200
+                body: "proxied-ok"
+                headers:
+                  Content-Type: text/plain
+        init:
+          - command: "printf 'httpClient:\\n  trustedProxy: false\\n' > config.yaml"
+        assertions:
+          - expression: __exitCode != 0
+            message: "Explicit trustedProxy=false should fail on proxy-only hostname"
+          - expression: __stderr.contains("httpClient.trustedProxy")
+            message: "Error should name httpClient.trustedProxy"
+
+      proxy-opt-out-trust-proxy-resolution-false:
+        description: Explicit httpClient.trustProxyResolution=false blocks unresolvable proxied host with actionable error
+        extends: [_base]
+        args: ["proxyOnlyResponse", "-o", "json", "--config", "config.yaml"]
+        env:
+          http_proxy: ""
+          HTTPS_PROXY: ""
+          https_proxy: ""
+          NO_PROXY: ""
+          no_proxy: ""
+        services:
+          - name: forward-proxy
+            type: http
+            baseUrlEnv: HTTP_PROXY
+            routes:
+              - path: /api/proxy-only
+                method: GET
+                status: 200
+                body: "proxied-ok"
+                headers:
+                  Content-Type: text/plain
+        init:
+          - command: "printf 'httpClient:\\n  trustedProxy: true\\n  trustProxyResolution: false\\n' > config.yaml"
+        assertions:
+          - expression: __exitCode != 0
+            message: "Explicit trustProxyResolution=false should fail on proxy-only hostname"
+          - expression: __stderr.contains("httpClient.trustProxyResolution")
+            message: "Error should name httpClient.trustProxyResolution"

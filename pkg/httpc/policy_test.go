@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
+	"net/url"
 	"path/filepath"
 	"testing"
 
@@ -360,6 +362,174 @@ func TestTrustedProxyFromContext(t *testing.T) {
 	})
 }
 
+func TestTrustProxyResolution(t *testing.T) {
+	t.Parallel()
+
+	assert.False(t, TrustProxyResolution(nil))
+	assert.False(t, TrustProxyResolution(&config.HTTPClientConfig{}))
+
+	disabled := false
+	assert.False(t, TrustProxyResolution(&config.HTTPClientConfig{TrustProxyResolution: &disabled}))
+
+	enabled := true
+	assert.True(t, TrustProxyResolution(&config.HTTPClientConfig{TrustProxyResolution: &enabled}))
+}
+
+func TestCLIProxyDefaultsContext(t *testing.T) {
+	t.Parallel()
+
+	assert.False(t, CLIProxyDefaultsFromContext(nil)) //nolint:staticcheck // testing nil-context safety
+	assert.False(t, CLIProxyDefaultsFromContext(context.Background()))
+
+	cliCtx := WithCLIProxyDefaults(context.Background())
+	assert.True(t, CLIProxyDefaultsFromContext(cliCtx))
+
+	clearedCtx := WithoutCLIProxyDefaults(cliCtx)
+	assert.False(t, CLIProxyDefaultsFromContext(clearedCtx))
+
+	assert.True(t, CLIProxyDefaultsFromContext(WithCLIProxyDefaults(nil)))     //nolint:staticcheck // testing nil-context safety
+	assert.False(t, CLIProxyDefaultsFromContext(WithoutCLIProxyDefaults(nil))) //nolint:staticcheck // testing nil-context safety
+}
+
+func TestProxySettings_ThreeWayPrecedence(t *testing.T) {
+	t.Parallel()
+
+	trueVal := true
+	falseVal := false
+
+	tests := []struct {
+		name              string
+		cliMarker         bool
+		clearMarker       bool
+		cfg               *config.Config
+		wantTrustedProxy  bool
+		wantTrustProxyRes bool
+	}{
+		{
+			name:              "nil config in server mode fails closed",
+			cfg:               nil,
+			wantTrustedProxy:  false,
+			wantTrustProxyRes: false,
+		},
+		{
+			name:              "nil config in CLI mode enables defaults",
+			cliMarker:         true,
+			cfg:               nil,
+			wantTrustedProxy:  true,
+			wantTrustProxyRes: true,
+		},
+		{
+			name:              "unset fields in server mode fail closed",
+			cfg:               &config.Config{},
+			wantTrustedProxy:  false,
+			wantTrustProxyRes: false,
+		},
+		{
+			name:              "unset fields in CLI mode enable defaults without mutating config",
+			cliMarker:         true,
+			cfg:               &config.Config{},
+			wantTrustedProxy:  true,
+			wantTrustProxyRes: true,
+		},
+		{
+			name:        "unset fields with cleared CLI marker fail closed",
+			cliMarker:   true,
+			clearMarker: true,
+			cfg:         &config.Config{},
+		},
+		{
+			name:      "explicit false opts out in CLI mode",
+			cliMarker: true,
+			cfg: &config.Config{
+				HTTPClient: config.HTTPClientConfig{
+					TrustedProxy:         &falseVal,
+					TrustProxyResolution: &falseVal,
+				},
+			},
+			wantTrustedProxy:  false,
+			wantTrustProxyRes: false,
+		},
+		{
+			name:      "explicit true honored in server mode",
+			cliMarker: false,
+			cfg: &config.Config{
+				HTTPClient: config.HTTPClientConfig{
+					TrustedProxy:         &trueVal,
+					TrustProxyResolution: &trueVal,
+				},
+			},
+			wantTrustedProxy:  true,
+			wantTrustProxyRes: true,
+		},
+		{
+			name:      "mixed: trustedProxy explicit false, trustProxyResolution unset in CLI mode",
+			cliMarker: true,
+			cfg: &config.Config{
+				HTTPClient: config.HTTPClientConfig{
+					TrustedProxy: &falseVal,
+				},
+			},
+			wantTrustedProxy:  false,
+			wantTrustProxyRes: true,
+		},
+		{
+			name:      "mixed: trustedProxy unset, trustProxyResolution explicit false in CLI mode",
+			cliMarker: true,
+			cfg: &config.Config{
+				HTTPClient: config.HTTPClientConfig{
+					TrustProxyResolution: &falseVal,
+				},
+			},
+			wantTrustedProxy:  true,
+			wantTrustProxyRes: false,
+		},
+		{
+			name:      "malformed allowlist fails closed even in CLI mode",
+			cliMarker: true,
+			cfg: &config.Config{
+				HTTPClient: config.HTTPClientConfig{
+					AllowedPrivateCIDRs: config.PrivateCIDRList("not-a-cidr"),
+				},
+			},
+			wantTrustedProxy:  true,
+			wantTrustProxyRes: false, // PolicyFromContext fails closed on malformed allowlist
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			if tt.cfg != nil {
+				ctx = config.WithConfig(ctx, tt.cfg)
+			}
+			if tt.cliMarker {
+				ctx = WithCLIProxyDefaults(ctx)
+			}
+			if tt.clearMarker {
+				ctx = WithoutCLIProxyDefaults(ctx)
+			}
+
+			assert.Equal(t, tt.wantTrustedProxy, TrustedProxyFromContext(ctx))
+
+			policy := PolicyFromContext(ctx)
+			require.NotNil(t, policy)
+			assert.Equal(t, tt.wantTrustProxyRes, policy.TrustProxyResolution)
+
+			// For valid configs, TrustProxyResolutionFromContext matches PolicyFromContext.
+			if tt.cfg == nil || tt.cfg.HTTPClient.AllowedPrivateCIDRs == nil {
+				assert.Equal(t, tt.wantTrustProxyRes, TrustProxyResolutionFromContext(ctx))
+			}
+
+			// Critical invariant: config.Config fields must never be mutated.
+			if tt.name == "unset fields in CLI mode enable defaults without mutating config" {
+				assert.Nil(t, tt.cfg.HTTPClient.TrustedProxy)
+				assert.Nil(t, tt.cfg.HTTPClient.TrustProxyResolution)
+			}
+		})
+	}
+}
+
 func TestExplainBlocked(t *testing.T) {
 	t.Parallel()
 
@@ -417,6 +587,201 @@ func TestExplainBlocked(t *testing.T) {
 		assert.NotContains(t, got.Error(), AllowedPrivateCIDRsKey,
 			"telling the operator to add an allowlist entry for metadata would be contradictory")
 		assert.ErrorIs(t, got, ErrBlockedByPolicy)
+	})
+}
+
+type stubResolver struct {
+	err error
+}
+
+func (r stubResolver) LookupIPAddr(_ context.Context, _ string) ([]net.IPAddr, error) {
+	return nil, r.err
+}
+
+func TestExplainRequestError(t *testing.T) {
+	// Not parallel: subtests mutate HTTP_PROXY / HTTPS_PROXY / NO_PROXY via t.Setenv.
+	notFoundErr := &net.DNSError{
+		Err:        "no such host",
+		Name:       "api.example.com",
+		IsNotFound: true,
+	}
+	wrappedNotFound := &url.Error{
+		Op:  "Get",
+		URL: "https://api.example.com/v1/items",
+		Err: notFoundErr,
+	}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://api.example.com/v1/items", nil)
+	require.NoError(t, err)
+
+	trueVal := true
+	falseVal := false
+
+	t.Run("nil error stays nil", func(t *testing.T) {
+		assert.NoError(t, ExplainRequestError(context.Background(), req, nil))
+		assert.NoError(t, ExplainURLError(context.Background(), "https://api.example.com", nil))
+	})
+
+	t.Run("HTTP_PROXY unset leaves DNS not-found error unchanged", func(t *testing.T) {
+		t.Setenv("HTTP_PROXY", "")
+		t.Setenv("HTTPS_PROXY", "")
+		t.Setenv("http_proxy", "")
+		t.Setenv("https_proxy", "")
+		t.Setenv("NO_PROXY", "")
+		t.Setenv("no_proxy", "")
+
+		got := ExplainRequestError(context.Background(), req, wrappedNotFound)
+		assert.Equal(t, wrappedNotFound, got)
+	})
+
+	t.Run("HTTPS_PROXY set with trustedProxy false points to httpClient.trustedProxy", func(t *testing.T) {
+		t.Setenv("HTTPS_PROXY", "http://proxy.example.net:8080")
+		t.Setenv("NO_PROXY", "")
+		t.Setenv("no_proxy", "")
+
+		got := ExplainRequestError(context.Background(), req, wrappedNotFound)
+		require.Error(t, got)
+		assert.Contains(t, got.Error(), TrustedProxyKey)
+		var dnsErr *net.DNSError
+		require.ErrorAs(t, got, &dnsErr, "wrapping must preserve errors.As")
+		assert.True(t, dnsErr.IsNotFound)
+	})
+
+	t.Run("HTTPS_PROXY set with trustedProxy explicit false in CLI mode points to httpClient.trustedProxy", func(t *testing.T) {
+		t.Setenv("HTTPS_PROXY", "http://proxy.example.net:8080")
+		t.Setenv("NO_PROXY", "")
+		t.Setenv("no_proxy", "")
+
+		ctx := WithCLIProxyDefaults(config.WithConfig(context.Background(), &config.Config{
+			HTTPClient: config.HTTPClientConfig{TrustedProxy: &falseVal},
+		}))
+		got := ExplainRequestError(ctx, req, wrappedNotFound)
+		require.Error(t, got)
+		assert.Contains(t, got.Error(), TrustedProxyKey)
+	})
+
+	t.Run("HTTPS_PROXY set with trustedProxy true and trustProxyResolution false points to httpClient.trustProxyResolution", func(t *testing.T) {
+		t.Setenv("HTTPS_PROXY", "http://proxy.example.net:8080")
+		t.Setenv("NO_PROXY", "")
+		t.Setenv("no_proxy", "")
+
+		ctx := config.WithConfig(context.Background(), &config.Config{
+			HTTPClient: config.HTTPClientConfig{
+				TrustedProxy:         &trueVal,
+				TrustProxyResolution: &falseVal,
+			},
+		})
+		got := ExplainRequestError(ctx, req, wrappedNotFound)
+		require.Error(t, got)
+		assert.Contains(t, got.Error(), TrustProxyResolutionKey)
+		var dnsErr *net.DNSError
+		require.ErrorAs(t, got, &dnsErr, "wrapping must preserve errors.As")
+	})
+
+	t.Run("real upstream ValidateURLResolved IsNotFound error points to trustProxyResolution", func(t *testing.T) {
+		t.Setenv("HTTPS_PROXY", "http://proxy.example.net:8080")
+		t.Setenv("NO_PROXY", "")
+		t.Setenv("no_proxy", "")
+
+		policy := &upstream.IPPolicy{Resolver: stubResolver{err: notFoundErr}}
+		upstreamErr := policy.ValidateURLResolved(context.Background(), "https://api.example.com/v1/items")
+		require.Error(t, upstreamErr)
+
+		ctx := config.WithConfig(context.Background(), &config.Config{
+			HTTPClient: config.HTTPClientConfig{
+				TrustedProxy:         &trueVal,
+				TrustProxyResolution: &falseVal,
+			},
+		})
+		got := ExplainRequestError(ctx, req, upstreamErr)
+		assert.Contains(t, got.Error(), TrustProxyResolutionKey)
+		var dnsErr *net.DNSError
+		require.ErrorAs(t, got, &dnsErr)
+	})
+
+	t.Run("HTTPS_PROXY set with both trustedProxy and trustProxyResolution true leaves DNS error unchanged", func(t *testing.T) {
+		t.Setenv("HTTPS_PROXY", "http://proxy.example.net:8080")
+		t.Setenv("NO_PROXY", "")
+		t.Setenv("no_proxy", "")
+
+		ctx := WithCLIProxyDefaults(context.Background())
+		got := ExplainRequestError(ctx, req, wrappedNotFound)
+		assert.Equal(t, wrappedNotFound, got)
+	})
+
+	t.Run("NO_PROXY match suppresses proxy annotation", func(t *testing.T) {
+		t.Setenv("HTTPS_PROXY", "http://proxy.example.net:8080")
+		t.Setenv("NO_PROXY", "api.example.com")
+		t.Setenv("no_proxy", "")
+
+		got := ExplainRequestError(context.Background(), req, wrappedNotFound)
+		assert.Equal(t, wrappedNotFound, got)
+	})
+
+	t.Run("redirect hop matching NO_PROXY suppresses proxy annotation", func(t *testing.T) {
+		t.Setenv("HTTPS_PROXY", "http://proxy.example.net:8080")
+		t.Setenv("NO_PROXY", "redirected.internal")
+		t.Setenv("no_proxy", "")
+
+		redirectErr := &url.Error{
+			Op:  "Get",
+			URL: "https://redirected.internal/target",
+			Err: &net.DNSError{Err: "no such host", Name: "redirected.internal", IsNotFound: true},
+		}
+		got := ExplainRequestError(context.Background(), req, redirectErr)
+		assert.Equal(t, redirectErr, got)
+	})
+
+	t.Run("unresolvable proxy host is not misattributed to target host", func(t *testing.T) {
+		t.Setenv("HTTPS_PROXY", "http://bad-proxy.invalid:8080")
+		t.Setenv("NO_PROXY", "")
+		t.Setenv("no_proxy", "")
+
+		proxyDNSErr := &url.Error{
+			Op:  "Get",
+			URL: "https://api.example.com/v1/items",
+			Err: &net.DNSError{Err: "no such host", Name: "bad-proxy.invalid", IsNotFound: true},
+		}
+		ctx := config.WithConfig(context.Background(), &config.Config{
+			HTTPClient: config.HTTPClientConfig{
+				TrustedProxy:         &trueVal,
+				TrustProxyResolution: &falseVal,
+			},
+		})
+		got := ExplainRequestError(ctx, req, proxyDNSErr)
+		assert.Equal(t, proxyDNSErr, got)
+	})
+
+	t.Run("non-NotFound DNS error (including upstream cannot resolve host timeout) is not annotated as proxy policy", func(t *testing.T) {
+		t.Setenv("HTTPS_PROXY", "http://proxy.example.net:8080")
+		t.Setenv("NO_PROXY", "")
+		t.Setenv("no_proxy", "")
+
+		timeoutErr := &net.DNSError{Err: "i/o timeout", Name: "api.example.com", IsTimeout: true}
+		got := ExplainRequestError(context.Background(), req, timeoutErr)
+		assert.Equal(t, timeoutErr, got)
+
+		policy := &upstream.IPPolicy{Resolver: stubResolver{err: timeoutErr}}
+		upstreamTimeout := policy.ValidateURLResolved(context.Background(), "https://api.example.com/v1/items")
+		require.Error(t, upstreamTimeout)
+		ctx := config.WithConfig(context.Background(), &config.Config{
+			HTTPClient: config.HTTPClientConfig{
+				TrustedProxy:         &trueVal,
+				TrustProxyResolution: &falseVal,
+			},
+		})
+		assert.Equal(t, upstreamTimeout, ExplainRequestError(ctx, req, upstreamTimeout))
+	})
+
+	t.Run("ExplainURLError and url.Error fallback both annotate proxy errors", func(t *testing.T) {
+		t.Setenv("HTTPS_PROXY", "http://proxy.example.net:8080")
+		t.Setenv("NO_PROXY", "")
+		t.Setenv("no_proxy", "")
+
+		gotFromURL := ExplainURLError(context.Background(), "https://api.example.com/v1/items", notFoundErr)
+		assert.Contains(t, gotFromURL.Error(), TrustedProxyKey)
+
+		gotFromURLErr := ExplainRequestError(context.Background(), nil, wrappedNotFound)
+		assert.Contains(t, gotFromURLErr.Error(), TrustedProxyKey)
 	})
 }
 

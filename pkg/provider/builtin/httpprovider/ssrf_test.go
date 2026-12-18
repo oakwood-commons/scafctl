@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -379,4 +381,145 @@ func BenchmarkPolicyFromContext(b *testing.B) {
 	for b.Loop() {
 		_ = httpc.PolicyFromContext(ctx)
 	}
+}
+
+func TestHTTPProvider_CLIProxyDefaultsAndPoolIsolation(t *testing.T) {
+	t.Parallel()
+
+	p := NewHTTPProvider()
+	defer func() { _ = p.Close() }()
+
+	cfg := &config.Config{}
+	serverCtx := config.WithConfig(context.Background(), cfg)
+	cliCtx := httpc.WithCLIProxyDefaults(serverCtx)
+	disabled := false
+	optOutCtx := httpc.WithCLIProxyDefaults(config.WithConfig(context.Background(), &config.Config{
+		HTTPClient: config.HTTPClientConfig{
+			TrustedProxy:         &disabled,
+			TrustProxyResolution: &disabled,
+		},
+	}))
+
+	// Pool keys must isolate CLI-default and fail-closed server contexts.
+	serverClient := p.clientFor(serverCtx, 5*time.Second, nil)
+	cliClient := p.clientFor(cliCtx, 5*time.Second, nil)
+	assert.NotSame(t, serverClient, cliClient, "CLI-default and server contexts must not share a pooled HTTPProvider client")
+	assert.Same(t, cliClient, p.clientFor(cliCtx, 5*time.Second, nil), "repeated CLI requests should reuse their pooled client")
+
+	// Verify buildHTTPClientConfig honors three-way precedence.
+	serverCfg := buildHTTPClientConfig(serverCtx, 5*time.Second, nil)
+	assert.False(t, serverCfg.IPPolicy.TrustProxyResolution)
+	serverTransport, ok := serverCfg.Transport.(*http.Transport)
+	require.True(t, ok)
+	assert.Nil(t, serverTransport.Proxy)
+
+	cliCfg := buildHTTPClientConfig(cliCtx, 5*time.Second, nil)
+	assert.True(t, cliCfg.IPPolicy.TrustProxyResolution)
+	cliTransport, ok := cliCfg.Transport.(*http.Transport)
+	require.True(t, ok)
+	require.NotNil(t, cliTransport.Proxy)
+	assert.Equal(t,
+		reflect.ValueOf(http.ProxyFromEnvironment).Pointer(),
+		reflect.ValueOf(cliTransport.Proxy).Pointer(),
+	)
+
+	optOutCfg := buildHTTPClientConfig(optOutCtx, 5*time.Second, nil)
+	assert.False(t, optOutCfg.IPPolicy.TrustProxyResolution)
+	optOutTransport, ok := optOutCfg.Transport.(*http.Transport)
+	require.True(t, ok)
+	assert.Nil(t, optOutTransport.Proxy)
+}
+
+// TestHTTPProvider_Execute_CLIProxyDefaultsEndToEnd executes real HTTPProvider
+// requests against a local forward proxy using an RFC 2606 .invalid hostname
+// that cannot resolve via local DNS, verifying transport-level routing in CLI
+// mode and fail-closed behavior in server mode or under explicit opt-out.
+func TestHTTPProvider_Execute_CLIProxyDefaultsEndToEnd(t *testing.T) {
+	// Not parallel: mutates HTTP_PROXY/NO_PROXY via t.Setenv.
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		if r.Host != "proxy-only.invalid" || r.URL.Path != "/data" {
+			http.Error(w, fmt.Sprintf("unexpected proxied request: host=%q path=%q", r.Host, r.URL.Path), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"proxied":true,"host":"proxy-only.invalid"}`))
+	}))
+	defer proxySrv.Close()
+
+	t.Setenv("HTTP_PROXY", proxySrv.URL)
+	t.Setenv("http_proxy", "")
+	t.Setenv("HTTPS_PROXY", "")
+	t.Setenv("https_proxy", "")
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+
+	p := NewHTTPProvider()
+	defer func() { _ = p.Close() }()
+
+	const targetURL = "http://proxy-only.invalid/data"
+	inputs := map[string]any{
+		"url":           targetURL,
+		"method":        "GET",
+		"autoParseJson": true,
+		"timeout":       5,
+	}
+
+	t.Run("CLI default context routes through HTTP_PROXY and returns proxied response", func(t *testing.T) {
+		proxyHits.Store(0)
+		ctx := httpc.WithCLIProxyDefaults(config.WithConfig(context.Background(), &config.Config{}))
+
+		out, err := p.Execute(ctx, inputs)
+		require.NoError(t, err)
+		require.NotNil(t, out)
+
+		data, ok := out.Data.(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, http.StatusOK, data["statusCode"])
+		assert.Equal(t, map[string]any{"proxied": true, "host": "proxy-only.invalid"}, data["body"])
+		assert.Equal(t, int32(1), proxyHits.Load(), "request must route through the forward proxy")
+	})
+
+	t.Run("server default context fails closed without hitting proxy", func(t *testing.T) {
+		proxyHits.Store(0)
+		ctx := config.WithConfig(context.Background(), &config.Config{})
+
+		_, err := p.Execute(ctx, inputs)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), httpc.TrustedProxyKey)
+		assert.Equal(t, int32(0), proxyHits.Load(), "fail-closed server context must never dial the proxy")
+	})
+
+	t.Run("explicit trustedProxy=false opt-out fails closed without hitting proxy", func(t *testing.T) {
+		proxyHits.Store(0)
+		disabled := false
+		ctx := httpc.WithCLIProxyDefaults(config.WithConfig(context.Background(), &config.Config{
+			HTTPClient: config.HTTPClientConfig{
+				TrustedProxy: &disabled,
+			},
+		}))
+
+		_, err := p.Execute(ctx, inputs)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), httpc.TrustedProxyKey)
+		assert.Equal(t, int32(0), proxyHits.Load(), "explicit trustedProxy=false must never dial the proxy")
+	})
+
+	t.Run("explicit trustedProxy=true with trustProxyResolution=false fails closed without hitting proxy", func(t *testing.T) {
+		proxyHits.Store(0)
+		enabled, disabled := true, false
+		ctx := httpc.WithCLIProxyDefaults(config.WithConfig(context.Background(), &config.Config{
+			HTTPClient: config.HTTPClientConfig{
+				TrustedProxy:         &enabled,
+				TrustProxyResolution: &disabled,
+			},
+		}))
+
+		_, err := p.Execute(ctx, inputs)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), httpc.TrustProxyResolutionKey)
+		assert.Equal(t, int32(0), proxyHits.Load(), "trustProxyResolution=false must block unresolvable host before dialing the proxy")
+	})
 }

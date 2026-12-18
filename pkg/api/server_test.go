@@ -15,6 +15,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/httpc"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
@@ -85,6 +86,34 @@ func TestNewServer_AttachesAppConfigToRequestContext(t *testing.T) {
 	require.NotNil(t, gotFromContext.HTTPClient.AllowPrivateIPs)
 	assert.True(t, *gotFromContext.HTTPClient.AllowPrivateIPs,
 		"the exact config instance passed to NewServer must be reachable from request context")
+}
+
+func TestNewServer_StripsCLIProxyDefaultsOnRequests(t *testing.T) {
+	cfg := &config.Config{}
+	srv, err := NewServer(
+		WithServerConfig(cfg),
+		WithServerContext(httpc.WithCLIProxyDefaults(context.Background())),
+	)
+	require.NoError(t, err)
+
+	var gotCLIMarker, gotTrustedProxy, gotTrustProxyRes bool
+	srv.Router().Get("/proxy-probe", func(_ http.ResponseWriter, r *http.Request) {
+		gotCLIMarker = httpc.CLIProxyDefaultsFromContext(r.Context())
+		gotTrustedProxy = httpc.TrustedProxyFromContext(r.Context())
+		gotTrustProxyRes = httpc.TrustProxyResolutionFromContext(r.Context())
+	})
+
+	req := httptest.NewRequestWithContext(httpc.WithCLIProxyDefaults(t.Context()), http.MethodGet, "/proxy-probe", nil)
+	srv.Router().ServeHTTP(httptest.NewRecorder(), req)
+
+	assert.False(t, gotCLIMarker, "API request context must clear CLI proxy defaults")
+	assert.False(t, gotTrustedProxy, "API server must stay fail-closed for trustedProxy by default")
+	assert.False(t, gotTrustProxyRes, "API server must stay fail-closed for trustProxyResolution by default")
+
+	assert.False(t, httpc.CLIProxyDefaultsFromContext(srv.Context()), "Server.Context must clear CLI proxy defaults")
+	assert.False(t, httpc.TrustedProxyFromContext(srv.Context()))
+	assert.False(t, httpc.CLIProxyDefaultsFromContext(srv.HandlerCtx().ServerContext), "HandlerCtx.ServerContext must clear CLI proxy defaults")
+	assert.False(t, httpc.TrustedProxyFromContext(srv.HandlerCtx().ServerContext))
 }
 
 func TestServer_SetAPIRouter(t *testing.T) {

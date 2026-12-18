@@ -212,20 +212,23 @@ httpClient:
   # Cloud metadata addresses can NEVER be reached, under any combination of
   # the two settings above.
 
-  # HTTP_PROXY/HTTPS_PROXY proxy routing is DISABLED by default for
-  # policy-protected clients: a proxied request is dialed to the proxy, not
-  # the target, so the dial-time address check above cannot cover that hop.
-  # Set this to true only once the configured proxy is known to enforce an
-  # equivalent destination-address policy itself.
-  # Default: false
-  # trustedProxy: false
+  # Controls whether HTTP_PROXY/HTTPS_PROXY routing is enabled for
+  # policy-protected clients. A proxied request is dialed to the proxy, not the
+  # target, so the dial-time address check above cannot cover that hop.
+  # When unset: defaults to true in CLI mode (including local stdio MCP) so
+  # ambient proxy settings work out of the box, and false (fail closed) in
+  # API server (`serve`), HTTP/SSE MCP (`mcp serve --transport sse|http`), and
+  # library mode. Set explicitly to false to disable proxy routing in CLI mode,
+  # or true to opt in on a server whose proxy enforces an equivalent policy.
+  # trustedProxy: true
 
-  # Additional relaxation for the trusted-proxy path only: allow a proxied
-  # request whose target hostname does not resolve locally to proceed,
-  # leaving egress policy to the proxy. Has no effect unless trustedProxy
-  # above is true. Defaults to false, which fails closed. Enable only in a
-  # proxy-only environment with no direct resolver.
-  # trustProxyResolution: false
+  # Controls whether a proxied request whose target hostname does not resolve
+  # via local DNS may still be forwarded to the proxy. Has no effect unless
+  # proxy routing is active. When unset: defaults to true in CLI mode
+  # (including local stdio MCP) and false (fail closed) in server/library mode.
+  # Set explicitly to false to require local DNS resolution in CLI mode, or
+  # true on a server in a proxy-only environment without direct DNS.
+  # trustProxyResolution: true
 
 # =============================================================================
 # CEL - Common Expression Language engine configuration

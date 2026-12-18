@@ -61,6 +61,7 @@ type routerConfig struct {
 	urlClient     *httpc.Client
 	urlFromAppCfg bool
 	urlAppCfg     *config.Config
+	urlCtx        context.Context
 	urlOpts       []URLOption
 	aliases       CatalogAliases
 	fetcher       SolutionFetcher
@@ -91,6 +92,7 @@ func WithURL(client *httpc.Client, opts ...URLOption) RouterOption {
 		c.urlClient = client
 		c.urlFromAppCfg = false
 		c.urlAppCfg = nil
+		c.urlCtx = nil
 		c.urlOpts = append(c.urlOpts, opts...)
 	})
 }
@@ -105,6 +107,19 @@ func withAppConfigURL(cfg *config.Config) RouterOption {
 		c.urlClient = nil
 		c.urlFromAppCfg = true
 		c.urlAppCfg = cfg
+		c.urlCtx = nil
+	})
+}
+
+// withContextURL enables URL loading backed by the shared httpc client pool for
+// ctx, preserving both app config and any CLI proxy-defaults marker on ctx.
+func withContextURL(ctx context.Context) RouterOption {
+	return routerOptionFunc(func(c *routerConfig) {
+		c.urlEnabled = true
+		c.urlClient = nil
+		c.urlFromAppCfg = true
+		c.urlAppCfg = config.FromContext(ctx)
+		c.urlCtx = ctx
 	})
 }
 
@@ -164,9 +179,14 @@ func NewRouter(binaryName string, opts ...RouterOption) *Router {
 	if cfg.urlEnabled {
 		client := cfg.urlClient
 		if client == nil && cfg.urlFromAppCfg {
-			if cfg.noCache {
+			switch {
+			case cfg.urlCtx != nil && cfg.noCache:
+				client = httpc.FetchClient(cfg.urlCtx)
+			case cfg.urlCtx != nil:
+				client = httpc.AppClient(cfg.urlCtx)
+			case cfg.noCache:
 				client = httpc.FetchClientFromConfig(cfg.urlAppCfg)
-			} else {
+			default:
 				client = httpc.AppClientFromConfig(cfg.urlAppCfg)
 			}
 		}
@@ -194,7 +214,7 @@ func NewRouter(binaryName string, opts ...RouterOption) *Router {
 // override them.
 func NewRouterFromContext(ctx context.Context, lgr logr.Logger, opts ...RouterOption) *Router {
 	defaults := []RouterOption{
-		withAppConfigURL(config.FromContext(ctx)),
+		withContextURL(ctx),
 		WithCatalog(catalogindex.FromContext(ctx), SolutionFetcherFromContext(ctx, lgr, WithOnDemandRemotes())),
 	}
 	if discOpts := DiscoveryOptionsFromContext(ctx); len(discOpts) > 0 {

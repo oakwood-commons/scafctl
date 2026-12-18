@@ -62,6 +62,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/doctor"
 	"github.com/oakwood-commons/scafctl/pkg/gitcredential"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
+	"github.com/oakwood-commons/scafctl/pkg/httpc"
 	"github.com/oakwood-commons/scafctl/pkg/kube"
 	"github.com/oakwood-commons/scafctl/pkg/kube/clusterconfig"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
@@ -793,6 +794,11 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			ctx = writer.WithWriter(ctx, w)
 			ctx = input.WithInput(ctx, in)
 			ctx = config.WithConfig(ctx, cfg)
+			if isNetworkServerCommand(execCmd, cCmd) {
+				ctx = httpc.WithoutCLIProxyDefaults(ctx)
+			} else {
+				ctx = httpc.WithCLIProxyDefaults(ctx)
+			}
 			if configLoadErr != nil {
 				ctx = config.WithLoadError(ctx, configLoadErr)
 			}
@@ -1597,6 +1603,29 @@ func buildBaseAuthClientOpts(authHostDeps *plugin.HostServiceDeps, minLogLevel s
 // "scafctl.auth.<name>." namespace, not other handlers' (e.g. refresh tokens).
 func scopedAuthClientOpts(base []plugin.ClientOption, name string) []plugin.ClientOption {
 	return slices.Concat(base, []plugin.ClientOption{plugin.WithSecretScope(name)})
+}
+
+// isNetworkServerCommand reports whether execCmd starts a network-listening
+// server (`serve`, or `mcp serve` with a non-stdio transport such as `sse` or
+// `http`). Network servers keep fail-closed HTTP proxy defaults unless the
+// operator explicitly opts in via config, whereas local CLI commands (including
+// stdio `mcp serve`) honor ambient HTTP_PROXY/HTTPS_PROXY by default.
+func isNetworkServerCommand(execCmd, rootCmd *cobra.Command) bool {
+	if execCmd == nil {
+		return false
+	}
+	if execCmd.Name() == "serve" && execCmd.Parent() == rootCmd {
+		return true
+	}
+	if execCmd.Name() == "serve" && execCmd.Parent() != nil && execCmd.Parent().Name() == "mcp" && execCmd.Parent().Parent() == rootCmd {
+		transport, err := execCmd.Flags().GetString("transport")
+		if err != nil {
+			// Fail closed if the transport flag cannot be read.
+			return true
+		}
+		return !strings.EqualFold(strings.TrimSpace(transport), "stdio")
+	}
+	return false
 }
 
 // cachedAuthHandlerConfig builds the lazy wrapper config for a cached official

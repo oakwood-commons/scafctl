@@ -7,18 +7,73 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/url"
 	"strings"
+
+	"golang.org/x/net/http/httpproxy"
 
 	upstream "github.com/oakwood-commons/httpc"
 
 	"github.com/oakwood-commons/scafctl/pkg/config"
 )
 
-// AllowedPrivateCIDRsKey is the configuration path users set to exempt an
-// address range from private-address blocking. Error messages cite it so a
-// denial points at something the user can actually change, rather than at the
-// Go field the upstream library names.
-const AllowedPrivateCIDRsKey = "httpClient.allowedPrivateCIDRs"
+// Configuration path constants cited in user-facing error messages so a denial
+// or proxy-policy failure points at a setting the user can actually change,
+// rather than at a Go struct field name.
+const (
+	// AllowedPrivateCIDRsKey is the configuration path users set to exempt an
+	// address range from private-address blocking.
+	AllowedPrivateCIDRsKey = "httpClient.allowedPrivateCIDRs"
+
+	// TrustedProxyKey is the configuration path controlling whether ambient
+	// HTTP_PROXY/HTTPS_PROXY routing is enabled for policy-protected clients.
+	TrustedProxyKey = "httpClient.trustedProxy"
+
+	// TrustProxyResolutionKey is the configuration path controlling whether a
+	// proxied request whose target host does not resolve locally may proceed.
+	TrustProxyResolutionKey = "httpClient.trustProxyResolution"
+)
+
+type cliProxyDefaultsKey struct{}
+
+// WithCLIProxyDefaults marks ctx as an interactive CLI execution context where
+// unset httpClient.trustedProxy and httpClient.trustProxyResolution settings
+// default to true so ambient HTTP_PROXY/HTTPS_PROXY environments work without
+// extra configuration. Explicit values in config.Config (including false) always
+// take precedence over this marker.
+//
+// Do not attach this marker to network-serving contexts (REST API server,
+// remote HTTP/SSE MCP) or untrusted library hosts; leaving it absent keeps
+// proxy routing and proxy DNS resolution fail-closed by default.
+func WithCLIProxyDefaults(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, cliProxyDefaultsKey{}, true)
+}
+
+// WithoutCLIProxyDefaults clears any CLI proxy default marker on ctx so
+// network-serving handlers remain fail-closed even when wrapped around a parent
+// context that carried WithCLIProxyDefaults.
+func WithoutCLIProxyDefaults(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, cliProxyDefaultsKey{}, false)
+}
+
+// CLIProxyDefaultsFromContext reports whether ctx carries the CLI proxy
+// defaults marker (WithCLIProxyDefaults). Returns false for nil or unmarked
+// contexts.
+func CLIProxyDefaultsFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(cliProxyDefaultsKey{}).(bool)
+	return v
+}
 
 // ErrBlockedByPolicy reports that a request was refused because its destination
 // address is not permitted. Errors wrap it, so callers match with errors.Is.
@@ -93,19 +148,32 @@ func PolicyFromAppConfig(cfg *config.HTTPClientConfig) (*upstream.IPPolicy, erro
 // PolicyFromContext derives the destination-address policy from the application
 // configuration carried on ctx.
 //
-// Missing configuration and an unusable allowlist both yield the default deny
-// policy, so a configuration problem narrows what a client may reach rather
-// than widening it. Callers that need to report why an allowlist was rejected
-// should use PolicyFromAppConfig directly; configuration validation already
-// rejects a malformed allowlist at startup.
+// An unusable allowlist yields the default fail-closed deny policy so a
+// configuration problem narrows what a client may reach rather than widening
+// it. Callers that need to report why an allowlist was rejected should use
+// PolicyFromAppConfig directly; configuration validation already rejects a
+// malformed allowlist at startup.
+//
+// TrustProxyResolution follows three-way precedence:
+//  1. Explicit httpClient.trustProxyResolution in config (true or false) wins.
+//  2. Otherwise, CLIProxyDefaultsFromContext(ctx) defaults it to true in CLI
+//     mode.
+//  3. Otherwise, it defaults to false (server / library fail-closed default).
 func PolicyFromContext(ctx context.Context) *upstream.IPPolicy {
 	appCfg := config.FromContext(ctx)
 	if appCfg == nil {
-		return &upstream.IPPolicy{}
+		return &upstream.IPPolicy{
+			TrustProxyResolution: CLIProxyDefaultsFromContext(ctx),
+		}
 	}
 	policy, err := PolicyFromAppConfig(&appCfg.HTTPClient)
 	if err != nil {
 		return &upstream.IPPolicy{}
+	}
+	if appCfg.HTTPClient.TrustProxyResolution == nil && CLIProxyDefaultsFromContext(ctx) {
+		withTrust := *policy
+		withTrust.TrustProxyResolution = true
+		return &withTrust
 	}
 	return policy
 }
@@ -129,16 +197,36 @@ func TrustedProxy(cfg *config.HTTPClientConfig) bool {
 	return *cfg.TrustedProxy
 }
 
-// TrustedProxyFromContext derives the trusted-proxy setting from the
-// application configuration carried on ctx, defaulting to false (proxy
-// routing disabled) when configuration is missing -- the same fail-safe
-// posture as PolicyFromContext.
-func TrustedProxyFromContext(ctx context.Context) bool {
-	appCfg := config.FromContext(ctx)
-	if appCfg == nil {
+// TrustProxyResolution reports whether cfg explicitly allows a proxied request
+// whose target hostname cannot be resolved locally to proceed. Defaults to
+// false when cfg is nil or the field is unset.
+func TrustProxyResolution(cfg *config.HTTPClientConfig) bool {
+	if cfg == nil || cfg.TrustProxyResolution == nil {
 		return false
 	}
-	return TrustedProxy(&appCfg.HTTPClient)
+	return *cfg.TrustProxyResolution
+}
+
+// TrustedProxyFromContext derives the effective trusted-proxy setting from ctx:
+//  1. Explicit httpClient.trustedProxy in config (true or false) wins.
+//  2. Otherwise, CLIProxyDefaultsFromContext(ctx) defaults it to true in CLI
+//     mode.
+//  3. Otherwise, it defaults to false (server / library fail-closed default).
+func TrustedProxyFromContext(ctx context.Context) bool {
+	if appCfg := config.FromContext(ctx); appCfg != nil && appCfg.HTTPClient.TrustedProxy != nil {
+		return *appCfg.HTTPClient.TrustedProxy
+	}
+	return CLIProxyDefaultsFromContext(ctx)
+}
+
+// TrustProxyResolutionFromContext derives the effective proxy DNS resolution
+// setting from ctx using the same three-way precedence as
+// TrustedProxyFromContext: explicit config value > CLI context marker > false.
+func TrustProxyResolutionFromContext(ctx context.Context) bool {
+	if appCfg := config.FromContext(ctx); appCfg != nil && appCfg.HTTPClient.TrustProxyResolution != nil {
+		return *appCfg.HTTPClient.TrustProxyResolution
+	}
+	return CLIProxyDefaultsFromContext(ctx)
 }
 
 // ExplainBlocked annotates a destination-address denial with the configuration
@@ -163,4 +251,96 @@ func ExplainBlocked(err error) error {
 	}
 	return fmt.Errorf("%w (to permit this destination, add its address range to %s; "+
 		"cloud metadata addresses can never be permitted)", err, AllowedPrivateCIDRsKey)
+}
+
+// ExplainRequestError annotates an HTTP request error with actionable
+// configuration guidance when SSRF or proxy policy blocked the request, and
+// returns all other errors unchanged. Every annotated error wraps err with %w
+// so callers' errors.Is and errors.As checks continue to match.
+//
+// In addition to ExplainBlocked's destination-address explanations, this checks
+// whether an ambient proxy (HTTP_PROXY/HTTPS_PROXY, honoring NO_PROXY) applies
+// to the failing request URL when local DNS returned "no such host" for the
+// target host:
+//   - If proxy routing is disabled (TrustedProxyFromContext(ctx) == false),
+//     points to httpClient.trustedProxy.
+//   - If proxy routing is enabled but local DNS resolution is still required
+//     (TrustProxyResolutionFromContext(ctx) == false), points to
+//     httpClient.trustProxyResolution.
+func ExplainRequestError(ctx context.Context, req *http.Request, err error) error {
+	if err == nil {
+		return nil
+	}
+
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+		reqURL := requestURL(req, err)
+		if dnsMatchesTargetHost(dnsErr, reqURL) && proxyMatchesURL(reqURL) {
+			if !TrustedProxyFromContext(ctx) {
+				return fmt.Errorf("%w (HTTP_PROXY/HTTPS_PROXY is configured for this host, "+
+					"but proxy routing is disabled; set %s to true to route through the proxy)",
+					err, TrustedProxyKey)
+			}
+			if !TrustProxyResolutionFromContext(ctx) {
+				return fmt.Errorf("%w (local DNS could not resolve the target host for a proxied request; "+
+					"set %s to true to let the proxy resolve it)",
+					err, TrustProxyResolutionKey)
+			}
+		}
+	}
+
+	return ExplainBlocked(err)
+}
+
+// ExplainURLError is a convenience wrapper around ExplainRequestError for
+// callers that only hold the target URL string (such as client.Get calls).
+func ExplainURLError(ctx context.Context, rawURL string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var req *http.Request
+	if rawURL != "" {
+		if u, parseErr := url.Parse(rawURL); parseErr == nil {
+			req = &http.Request{URL: u}
+		}
+	}
+	return ExplainRequestError(ctx, req, err)
+}
+
+// dnsMatchesTargetHost reports whether dnsErr's host matches reqURL's host so a
+// DNS failure for the proxy server itself is never misattributed to the target.
+func dnsMatchesTargetHost(dnsErr *net.DNSError, reqURL *url.URL) bool {
+	if reqURL == nil {
+		return false
+	}
+	targetHost := strings.TrimSuffix(reqURL.Hostname(), ".")
+	if dnsErr == nil || dnsErr.Name == "" || targetHost == "" {
+		return true
+	}
+	dnsHost := strings.TrimSuffix(dnsErr.Name, ".")
+	return strings.EqualFold(dnsHost, targetHost)
+}
+
+// requestURL prefers urlErr.URL over req.URL so failures on a redirect hop are
+// evaluated against the failing hop's URL (and NO_PROXY entry) rather than the
+// initial request URL.
+func requestURL(req *http.Request, err error) *url.URL {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.URL != "" {
+		if u, parseErr := url.Parse(urlErr.URL); parseErr == nil {
+			return u
+		}
+	}
+	if req != nil && req.URL != nil {
+		return req.URL
+	}
+	return nil
+}
+
+func proxyMatchesURL(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	proxyURL, err := httpproxy.FromEnvironment().ProxyFunc()(u)
+	return err == nil && proxyURL != nil
 }

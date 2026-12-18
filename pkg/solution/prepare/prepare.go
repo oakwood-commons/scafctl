@@ -25,6 +25,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/httpc"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
@@ -1765,31 +1766,46 @@ func HostStaticProviderConfig(binaryName, entrypoint string) plugin.ProviderConf
 	return cfg
 }
 
-// injectHTTPClientSettings propagates httpClient network policy from the app
-// config to ProviderConfig.Settings["httpClient"] so external plugins can apply
-// the same rules as the host.
+// InjectHTTPClientSettings propagates the effective httpClient network policy
+// (SSRF allowlists and proxy defaults) from ctx onto cfg.Settings["httpClient"]
+// so external plugin providers configured once at startup or per-call observe
+// the same rules as built-in HTTP clients.
 //
 // The field names match the host's own configuration keys, so a plugin reading
 // them gets the same precedence: allowedPrivateCIDRs, when present, narrows the
 // plugin to those ranges regardless of allowPrivateIPs.
+func InjectHTTPClientSettings(ctx context.Context, cfg *plugin.ProviderConfig) {
+	injectHTTPClientSettings(ctx, cfg)
+}
+
 func injectHTTPClientSettings(ctx context.Context, cfg *plugin.ProviderConfig) {
 	if cfg == nil {
 		return
 	}
 
 	appCfg := config.FromContext(ctx)
-	if appCfg == nil {
+	cliDefaults := httpc.CLIProxyDefaultsFromContext(ctx)
+	if appCfg == nil && !cliDefaults {
 		return
 	}
 
-	// Only inject if there's something to communicate. An operator who sets
-	// only one of these must still have it reach the plugin, so all four have
-	// to be absent before this is a no-op.
-	cidrs, cidrsSet := appCfg.HTTPClient.PrivateCIDRs()
-	if appCfg.HTTPClient.AllowPrivateIPs == nil &&
-		!cidrsSet &&
-		appCfg.HTTPClient.TrustProxyResolution == nil &&
-		appCfg.HTTPClient.TrustedProxy == nil {
+	var cidrs []string
+	var cidrsSet bool
+	var hasAppHTTPSetting bool
+	if appCfg != nil {
+		cidrs, cidrsSet = appCfg.HTTPClient.PrivateCIDRs()
+		hasAppHTTPSetting = appCfg.HTTPClient.AllowPrivateIPs != nil ||
+			cidrsSet ||
+			appCfg.HTTPClient.TrustProxyResolution != nil ||
+			appCfg.HTTPClient.TrustedProxy != nil
+	}
+
+	trustedProxy := httpc.TrustedProxyFromContext(ctx)
+	trustProxyResolution := httpc.TrustProxyResolutionFromContext(ctx)
+
+	// Only inject if there's something to communicate: either an explicit app
+	// config field or an active CLI proxy default.
+	if !hasAppHTTPSetting && !trustedProxy && !trustProxyResolution {
 		return
 	}
 
@@ -1807,18 +1823,15 @@ func injectHTTPClientSettings(ctx context.Context, cfg *plugin.ProviderConfig) {
 		TrustedProxy         bool     `json:"trustedProxy"`
 	}
 
-	settings := httpClientSettings{}
+	settings := httpClientSettings{
+		TrustProxyResolution: trustProxyResolution,
+		TrustedProxy:         trustedProxy,
+	}
 	if cidrsSet {
 		settings.AllowedPrivateCIDRs = cidrs
 	}
-	if appCfg.HTTPClient.AllowPrivateIPs != nil {
+	if appCfg != nil && appCfg.HTTPClient.AllowPrivateIPs != nil {
 		settings.AllowPrivateIPs = *appCfg.HTTPClient.AllowPrivateIPs
-	}
-	if appCfg.HTTPClient.TrustProxyResolution != nil {
-		settings.TrustProxyResolution = *appCfg.HTTPClient.TrustProxyResolution
-	}
-	if appCfg.HTTPClient.TrustedProxy != nil {
-		settings.TrustedProxy = *appCfg.HTTPClient.TrustedProxy
 	}
 
 	raw, err := json.Marshal(settings)

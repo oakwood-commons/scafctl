@@ -343,7 +343,7 @@ func (f *httpcTUFFetcher) DownloadFile(urlPath string, maxLength int64, timeout 
 		resp, err = fc.Do(req) //nolint:gosec // TUF repository target URL
 	}
 	if err != nil {
-		return nil, httpc.ExplainBlocked(err)
+		return nil, httpc.ExplainRequestError(reqCtx, req, err)
 	}
 	defer resp.Body.Close()
 

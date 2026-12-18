@@ -29,7 +29,7 @@ func (p *HTTPProvider) executeStateLoad(ctx context.Context, client *httpc.Clien
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("state load: request failed: %w", httpc.ExplainBlocked(err))
+		return nil, fmt.Errorf("state load: request failed: %w", httpc.ExplainRequestError(ctx, req, err))
 	}
 	defer resp.Body.Close()
 
@@ -100,7 +100,7 @@ func (p *HTTPProvider) executeStateSave(
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("state save: request failed: %w", httpc.ExplainBlocked(err))
+		return nil, fmt.Errorf("state save: request failed: %w", httpc.ExplainRequestError(ctx, req, err))
 	}
 	defer resp.Body.Close()
 
@@ -127,7 +127,7 @@ func (p *HTTPProvider) executeStateDelete(ctx context.Context, client *httpc.Cli
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("state delete: request failed: %w", httpc.ExplainBlocked(err))
+		return nil, fmt.Errorf("state delete: request failed: %w", httpc.ExplainRequestError(ctx, req, err))
 	}
 	defer resp.Body.Close()
 

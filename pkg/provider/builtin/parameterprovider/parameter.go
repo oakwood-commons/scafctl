@@ -782,7 +782,7 @@ func (p *ParameterProvider) fetchURL(ctx context.Context, url string) (string, e
 
 	resp, err := client.Get(ctx, url)
 	if err != nil {
-		return "", fmt.Errorf("failed to fetch URL %q: %w", url, httpc.ExplainBlocked(err))
+		return "", fmt.Errorf("failed to fetch URL %q: %w", url, httpc.ExplainURLError(ctx, url, err))
 	}
 	defer resp.Body.Close()
 

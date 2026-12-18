@@ -50,11 +50,10 @@ func defaultFetch(ctx context.Context, src config.HostnameResolverSource, bearer
 
 	resp, err := client.Do(req) //nolint:gosec // URL from trusted admin config (auth.handlers.<name>.hostname.resolver.source.url)
 	if err != nil {
-		// ExplainBlocked leaves non-policy errors unchanged and rewrites a
-		// destination-address denial to name httpClient.allowedPrivateCIDRs,
-		// the configuration key an operator can actually change, instead of
-		// the upstream library's Go field wording.
-		return nil, fmt.Errorf("inventory request failed: %w", httpc.ExplainBlocked(err))
+		// ExplainRequestError leaves unrelated errors unchanged and annotates
+		// destination-address denials and proxy-policy DNS failures with the
+		// configuration key an operator can change.
+		return nil, fmt.Errorf("inventory request failed: %w", httpc.ExplainRequestError(ctx, req, err))
 	}
 	defer resp.Body.Close()
 

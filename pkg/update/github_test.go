@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -519,4 +520,74 @@ func (h *loginFlippingHandler) Login(ctx context.Context, opts auth.LoginOptions
 		h.GetTokenErr = nil
 	}
 	return res, err
+}
+
+func TestBuildAssetDownloadClientConfig_RespectsCLIProxyDefaults(t *testing.T) {
+	t.Parallel()
+
+	trueVal := true
+	falseVal := false
+
+	tests := []struct {
+		name              string
+		ctx               context.Context
+		wantProxy         bool
+		wantTrustProxyRes bool
+	}{
+		{
+			name:              "CLI mode enables proxy routing and proxy DNS resolution by default",
+			ctx:               httpc.WithCLIProxyDefaults(context.Background()),
+			wantProxy:         true,
+			wantTrustProxyRes: true,
+		},
+		{
+			name:              "non-CLI mode stays fail-closed by default",
+			ctx:               context.Background(),
+			wantProxy:         false,
+			wantTrustProxyRes: false,
+		},
+		{
+			name: "CLI mode respects explicit false opt-outs",
+			ctx: httpc.WithCLIProxyDefaults(config.WithConfig(context.Background(), &config.Config{
+				HTTPClient: config.HTTPClientConfig{
+					TrustedProxy:         &falseVal,
+					TrustProxyResolution: &falseVal,
+				},
+			})),
+			wantProxy:         false,
+			wantTrustProxyRes: false,
+		},
+		{
+			name: "non-CLI mode honors explicit true settings",
+			ctx: config.WithConfig(context.Background(), &config.Config{
+				HTTPClient: config.HTTPClientConfig{
+					TrustedProxy:         &trueVal,
+					TrustProxyResolution: &trueVal,
+				},
+			}),
+			wantProxy:         true,
+			wantTrustProxyRes: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			clientCfg := buildAssetDownloadClientConfig(tt.ctx)
+			require.NotNil(t, clientCfg.IPPolicy)
+			assert.Equal(t, tt.wantTrustProxyRes, clientCfg.IPPolicy.TrustProxyResolution)
+
+			transport, ok := clientCfg.Transport.(*http.Transport)
+			require.True(t, ok)
+			if tt.wantProxy {
+				require.NotNil(t, transport.Proxy)
+				assert.Equal(t,
+					reflect.ValueOf(http.ProxyFromEnvironment).Pointer(),
+					reflect.ValueOf(transport.Proxy).Pointer(),
+				)
+			} else {
+				assert.Nil(t, transport.Proxy)
+			}
+		})
+	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/httpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -287,6 +288,67 @@ func TestToolMiddleware_RefreshesContextPerCall(t *testing.T) {
 		_, err = c.CallTool(t.Context(), req)
 		require.NoError(t, err)
 		assert.Empty(t, capturedProfile, "cleared override should not appear")
+	})
+
+	t.Run("stdio MCP preserves CLI proxy defaults across config reloads", func(t *testing.T) {
+		reloadCount := 0
+		srv, err := NewServer(
+			WithServerContext(httpc.WithCLIProxyDefaults(context.Background())),
+			WithServerConfig(&config.Config{Version: 1}),
+			WithServerName("testcli"),
+		)
+		require.NoError(t, err)
+		srv.cfgReloader = newConfigReloaderWithLoader(&config.Config{Version: 1}, 0, logr.Discard(), func() (*config.Config, error) {
+			reloadCount++
+			return &config.Config{Version: reloadCount + 1}, nil
+		})
+
+		ctx := srv.freshConfigContext(context.Background())
+		assert.Equal(t, 2, config.FromContext(ctx).Version)
+		assert.True(t, httpc.CLIProxyDefaultsFromContext(ctx))
+		assert.True(t, httpc.TrustedProxyFromContext(ctx))
+		assert.True(t, httpc.TrustProxyResolutionFromContext(ctx))
+		assert.Nil(t, config.FromContext(ctx).HTTPClient.TrustedProxy)
+
+		reqCtx, cancel := srv.requestContext(context.Background())
+		defer cancel()
+		assert.True(t, httpc.CLIProxyDefaultsFromContext(reqCtx))
+		assert.True(t, httpc.TrustedProxyFromContext(reqCtx))
+		assert.True(t, httpc.TrustProxyResolutionFromContext(reqCtx))
+	})
+
+	t.Run("network MCP transport strips CLI proxy defaults and stays fail-closed", func(t *testing.T) {
+		srv, err := NewServer(
+			WithServerContext(httpc.WithCLIProxyDefaults(context.Background())),
+			WithServerConfig(&config.Config{Version: 1}),
+			WithServerName("testcli"),
+		)
+		require.NoError(t, err)
+		_ = srv.Handler()
+
+		ctx := srv.freshConfigContext(context.Background())
+		assert.False(t, httpc.CLIProxyDefaultsFromContext(ctx))
+		assert.False(t, httpc.TrustedProxyFromContext(ctx))
+		assert.False(t, httpc.TrustProxyResolutionFromContext(ctx))
+
+		reqCtx, cancel := srv.requestContext(context.Background())
+		defer cancel()
+		assert.False(t, httpc.CLIProxyDefaultsFromContext(reqCtx))
+		assert.False(t, httpc.TrustedProxyFromContext(reqCtx))
+		assert.False(t, httpc.TrustProxyResolutionFromContext(reqCtx))
+
+		cwdCtx, cwdErr := srv.contextWithCwd("")
+		require.NoError(t, cwdErr)
+		assert.False(t, httpc.CLIProxyDefaultsFromContext(cwdCtx))
+		assert.False(t, httpc.TrustedProxyFromContext(cwdCtx))
+
+		// Verify solution resource handlers use requestContext (which strips CLI
+		// proxy defaults on network transports) rather than raw s.ctx.
+		_, resErr := srv.handleSolutionResource(context.Background(), mcp.ReadResourceRequest{
+			Params: mcp.ReadResourceParams{URI: "solution://http://127.0.0.1:1/nonexistent.yaml"},
+		})
+		require.Error(t, resErr)
+		assert.ErrorIs(t, resErr, httpc.ErrBlockedByPolicy)
 	})
 }
 

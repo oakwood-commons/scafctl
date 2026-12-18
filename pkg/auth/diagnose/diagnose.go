@@ -321,7 +321,7 @@ func runClockSkewCheck(ctx context.Context, client HTTPDoer, endpoint string) Ch
 			Category: "clock",
 			Name:     "clock skew",
 			Status:   StatusWarn,
-			Message:  fmt.Sprintf("could not reach %s to check clock skew: %v", endpoint, err),
+			Message:  fmt.Sprintf("could not reach %s to check clock skew: %v", endpoint, httpc.ExplainRequestError(probeCtx, req, err)),
 		}
 	}
 	defer resp.Body.Close()

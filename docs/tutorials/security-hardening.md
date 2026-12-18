@@ -122,34 +122,42 @@ restrictive cannot quietly reload as permissive.
 
 #### Behind an HTTP proxy
 
-Proxy routing (`HTTP_PROXY`/`HTTPS_PROXY`) is **disabled by default**. A
-proxied request is dialed to the proxy, not the target, so the dial-time
-check above never runs for that hop -- the target is instead checked once
-against a local DNS answer before the request is handed to the proxy, and a
-proxy whose own resolution differs (split-horizon DNS, a rebind between check
-and hand-off) could reach somewhere that local check never saw. Rather than
-accept that gap silently, no proxy is used until you say the configured proxy
-can be trusted:
+Proxy behavior depends on how scafctl is running when `httpClient.trustedProxy`
+and `httpClient.trustProxyResolution` are unset:
+
+- **CLI mode** (including local `mcp serve --transport stdio`): both default to
+  `true` so corporate and proxy-only workstations with `HTTP_PROXY`/`HTTPS_PROXY`
+  work out of the box. Set either key to `false` to opt out in CLI mode.
+- **Server and library modes** (`serve`, `mcp serve --transport sse|http`, and
+  direct Go library usage): both default to `false` (**fail closed**). A proxied
+  request is dialed to the proxy, not the target, so the dial-time check above
+  never runs for that hop -- the target is instead checked once against a local
+  DNS answer before the request is handed to the proxy, and a proxy whose own
+  resolution differs (split-horizon DNS, a rebind between check and hand-off)
+  could reach somewhere that local check never saw. Rather than accept that gap
+  silently on a network server, no proxy is used until you say the configured
+  proxy can be trusted:
 
 ```yaml
 httpClient:
   trustedProxy: true
 ```
 
-With a trusted proxy in use, scafctl still resolves the target hostname
-locally first and refuses one that resolves into blocked space. That **fails
-closed**: in a proxy-only environment with no direct resolver, every request
-is refused. If the proxy itself enforces egress policy and target names may
-not resolve locally at all, additionally relax just that case:
+On a server with `trustedProxy: true` and `trustProxyResolution` left unset,
+scafctl still resolves the target hostname locally first and refuses one that
+resolves into blocked space. That **fails closed**: in a proxy-only environment
+with no direct resolver, requests fail local DNS. If the proxy itself enforces
+egress policy and target names may not resolve locally at all, additionally
+relax just that case:
 
 ```yaml
 httpClient:
-  trustedProxy: true          # required: re-enables proxy routing
-  trustProxyResolution: true  # optional: also allow a target that fails to resolve locally
+  trustedProxy: true          # required on servers: enables proxy routing
+  trustProxyResolution: true  # optional on servers: also allow a target that fails to resolve locally
 ```
 
-`trustProxyResolution` has no effect on its own -- without `trustedProxy:
-true`, proxy routing stays disabled and nothing is ever forwarded to a proxy.
+`trustProxyResolution` has no effect unless proxy routing is active (`trustedProxy`
+is effective `true`).
 
 #### Cloud metadata is never reachable
 
@@ -192,8 +200,10 @@ to a check on the address actually connected to. Four behaviors change:
    the most likely source of a newly-failing solution.
 2. **Every redirect hop is checked.** A public URL that redirects into private
    space is now refused at the redirect.
-3. **Requests through a proxy fail closed** when the target hostname does not
-   resolve locally -- see `trustProxyResolution` above.
+3. **Server and library requests through a proxy fail closed by default** until
+   `httpClient.trustedProxy` (and, when local DNS cannot resolve proxied hosts,
+   `httpClient.trustProxyResolution`) are explicitly enabled -- CLI invocations
+   (including local stdio MCP) honor ambient proxy settings by default.
 4. **Cloud metadata is unreachable even with `allowPrivateIPs: true`.**
    Previously that setting skipped the address check entirely, which left
    `169.254.169.254` (and the other metadata addresses) reachable. They are now

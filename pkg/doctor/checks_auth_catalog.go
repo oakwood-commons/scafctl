@@ -531,9 +531,14 @@ func checkSingleCatalog(ctx context.Context, r *runner, cat config.CatalogConfig
 			}
 		}
 
-		statusCode, probeErr := probeOCIRegistry(ctx, r.httpClient(ctx), registry, cat.Insecure || strings.HasPrefix(cat.URL, "http://"))
+		insecureProbe := cat.Insecure || strings.HasPrefix(cat.URL, "http://")
+		statusCode, probeErr := probeOCIRegistry(ctx, r.httpClient(ctx), registry, insecureProbe)
 		if probeErr != nil {
-			explained := httpc.ExplainBlocked(probeErr)
+			probeScheme := "https"
+			if insecureProbe {
+				probeScheme = "http"
+			}
+			explained := httpc.ExplainURLError(ctx, fmt.Sprintf("%s://%s/v2/", probeScheme, registry), probeErr)
 			probeRemediation := fmt.Sprintf("check network connectivity or run '%s catalog login %s'", r.binName, registry)
 			if errors.Is(probeErr, httpc.ErrBlockedByPolicy) {
 				probeRemediation = fmt.Sprintf("add the registry range to httpClient.allowedPrivateCIDRs in config.yaml or check '%s config view'", r.binName)

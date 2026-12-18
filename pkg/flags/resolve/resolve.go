@@ -121,7 +121,7 @@ func fetchURL(ctx context.Context, urlStr string) ([]byte, error) {
 	// Shared across fetches with the same policy, so it is not closed here.
 	resp, err := httpc.FetchClient(ctx).Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch URL: %w", httpc.ExplainBlocked(err))
+		return nil, fmt.Errorf("failed to fetch URL: %w", httpc.ExplainRequestError(ctx, req, err))
 	}
 	defer resp.Body.Close()
 

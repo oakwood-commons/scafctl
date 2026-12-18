@@ -20,6 +20,8 @@ import (
 	"github.com/go-logr/logr"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/httpc"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
@@ -922,4 +924,177 @@ func TestRoot_ProviderPolicyFlags_AndFailClosedOnInvalidConfig(t *testing.T) {
 	staticErr := failClosedStaticCmd.Execute()
 	require.Error(t, staticErr)
 	assert.Contains(t, staticErr.Error()+errOut3.String(), "configuration failed to load")
+}
+
+func TestRoot_CLIProxyDefaults(t *testing.T) {
+	t.Parallel()
+
+	findSubcommand := func(t *testing.T, root *cobra.Command, path ...string) *cobra.Command {
+		t.Helper()
+		cur := root
+		for _, name := range path {
+			var found *cobra.Command
+			for _, sub := range cur.Commands() {
+				if sub.Name() == name {
+					found = sub
+					break
+				}
+			}
+			require.NotNilf(t, found, "subcommand %v not found", path)
+			cur = found
+		}
+		return cur
+	}
+
+	tests := []struct {
+		name              string
+		cmdPath           []string
+		args              []string
+		configYAML        string
+		seedCLIMarker     bool
+		wantCLIMarker     bool
+		wantTrustedProxy  bool
+		wantTrustProxyRes bool
+	}{
+		{
+			name:              "standard CLI command enables CLI proxy defaults without mutating config",
+			cmdPath:           []string{"version"},
+			args:              []string{"version"},
+			wantCLIMarker:     true,
+			wantTrustedProxy:  true,
+			wantTrustProxyRes: true,
+		},
+		{
+			name:              "CLI command with explicit trustedProxy false opts out",
+			cmdPath:           []string{"version"},
+			args:              []string{"version"},
+			configYAML:        "version: 1\nhttpClient:\n  trustedProxy: false\n",
+			wantCLIMarker:     true,
+			wantTrustedProxy:  false,
+			wantTrustProxyRes: true,
+		},
+		{
+			name:              "CLI command with explicit trustProxyResolution false opts out",
+			cmdPath:           []string{"version"},
+			args:              []string{"version"},
+			configYAML:        "version: 1\nhttpClient:\n  trustProxyResolution: false\n",
+			wantCLIMarker:     true,
+			wantTrustedProxy:  true,
+			wantTrustProxyRes: false,
+		},
+		{
+			name:              "API serve command stays fail-closed by default",
+			cmdPath:           []string{"serve"},
+			args:              []string{"serve"},
+			wantCLIMarker:     false,
+			wantTrustedProxy:  false,
+			wantTrustProxyRes: false,
+		},
+		{
+			name:              "serve openapi local export gets CLI proxy defaults",
+			cmdPath:           []string{"serve", "openapi"},
+			args:              []string{"serve", "openapi"},
+			wantCLIMarker:     true,
+			wantTrustedProxy:  true,
+			wantTrustProxyRes: true,
+		},
+		{
+			name:              "mcp serve default stdio transport gets CLI proxy defaults",
+			cmdPath:           []string{"mcp", "serve"},
+			args:              []string{"mcp", "serve"},
+			wantCLIMarker:     true,
+			wantTrustedProxy:  true,
+			wantTrustProxyRes: true,
+		},
+		{
+			name:              "mcp serve explicit stdio transport gets CLI proxy defaults",
+			cmdPath:           []string{"mcp", "serve"},
+			args:              []string{"mcp", "serve", "--transport", "stdio"},
+			wantCLIMarker:     true,
+			wantTrustedProxy:  true,
+			wantTrustProxyRes: true,
+		},
+		{
+			name:              "mcp serve sse transport stays fail-closed",
+			cmdPath:           []string{"mcp", "serve"},
+			args:              []string{"mcp", "serve", "--transport", "sse"},
+			wantCLIMarker:     false,
+			wantTrustedProxy:  false,
+			wantTrustProxyRes: false,
+		},
+		{
+			name:              "mcp serve http transport stays fail-closed",
+			cmdPath:           []string{"mcp", "serve"},
+			args:              []string{"mcp", "serve", "--transport", "http"},
+			wantCLIMarker:     false,
+			wantTrustedProxy:  false,
+			wantTrustProxyRes: false,
+		},
+		{
+			name:              "API serve clears an inherited CLI proxy marker",
+			cmdPath:           []string{"serve"},
+			args:              []string{"serve"},
+			seedCLIMarker:     true,
+			wantCLIMarker:     false,
+			wantTrustedProxy:  false,
+			wantTrustProxyRes: false,
+		},
+		{
+			name:              "mcp serve http clears an inherited CLI proxy marker",
+			cmdPath:           []string{"mcp", "serve"},
+			args:              []string{"mcp", "serve", "--transport", "http"},
+			seedCLIMarker:     true,
+			wantCLIMarker:     false,
+			wantTrustedProxy:  false,
+			wantTrustProxyRes: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ioStreams, _, _ := terminal.NewTestIOStreams()
+			cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+			if tt.configYAML != "" {
+				require.NoError(t, os.WriteFile(cfgPath, []byte(tt.configYAML), 0o600))
+			} else {
+				require.NoError(t, os.WriteFile(cfgPath, []byte("version: 1\n"), 0o600))
+			}
+
+			rootCmd, cleanup := Root(&RootOptions{
+				IOStreams:  ioStreams,
+				ConfigPath: cfgPath,
+			})
+			defer cleanup()
+
+			var capturedCtx context.Context
+			target := findSubcommand(t, rootCmd, tt.cmdPath...)
+			target.RunE = func(cmd *cobra.Command, _ []string) error {
+				capturedCtx = cmd.Context()
+				return nil
+			}
+			target.Run = nil
+
+			rootCmd.SetArgs(tt.args)
+			if tt.seedCLIMarker {
+				require.NoError(t, rootCmd.ExecuteContext(httpc.WithCLIProxyDefaults(context.Background())))
+			} else {
+				require.NoError(t, rootCmd.Execute())
+			}
+			require.NotNil(t, capturedCtx)
+
+			assert.Equal(t, tt.wantCLIMarker, httpc.CLIProxyDefaultsFromContext(capturedCtx))
+			assert.Equal(t, tt.wantTrustedProxy, httpc.TrustedProxyFromContext(capturedCtx))
+			assert.Equal(t, tt.wantTrustProxyRes, httpc.TrustProxyResolutionFromContext(capturedCtx))
+			assert.Equal(t, tt.wantTrustProxyRes, httpc.PolicyFromContext(capturedCtx).TrustProxyResolution)
+
+			// Verify config.Config fields are never mutated by PersistentPreRun.
+			if tt.configYAML == "" {
+				appCfg := config.FromContext(capturedCtx)
+				require.NotNil(t, appCfg)
+				assert.Nil(t, appCfg.HTTPClient.TrustedProxy)
+				assert.Nil(t, appCfg.HTTPClient.TrustProxyResolution)
+			}
+		})
+	}
 }

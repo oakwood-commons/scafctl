@@ -21,7 +21,6 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/api/middleware"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	hostnameresolver "github.com/oakwood-commons/scafctl/pkg/auth/hostname"
-	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/httpc"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
@@ -642,7 +641,7 @@ func (p *HTTPProvider) Close() error {
 }
 
 func (p *HTTPProvider) clientFor(ctx context.Context, timeoutDuration time.Duration, retryCfg *retryConfig) *httpc.Client {
-	key := httpc.ConfigKey(config.FromContext(ctx)) + "|" + timeoutDuration.String() + "|" + retryConfigKey(retryCfg) + "|" + upstreamAllowlistKey(ctx)
+	key := httpc.ConfigKeyFromContext(ctx) + "|" + timeoutDuration.String() + "|" + retryConfigKey(retryCfg) + "|" + upstreamAllowlistKey(ctx)
 	return p.pool().GetOrBuild(key, func() *httpc.Client {
 		return newHTTPClient(buildHTTPClientConfig(ctx, timeoutDuration, retryCfg))
 	})
@@ -964,9 +963,10 @@ func buildHTTPClientConfig(ctx context.Context, timeout time.Duration, retryCfg 
 		// hostnames pointing at internal infrastructure and redirects into it.
 		IPPolicy: httpc.PolicyFromContext(ctx),
 		// A proxied request bypasses the dial-time check above (the transport
-		// dials the proxy, not the target), so proxy routing is disabled here
-		// too unless httpClient.trustedProxy explicitly says the proxy
-		// enforces its own policy. See httpc.ProxyAwareTransport.
+		// dials the proxy, not the target). TrustedProxyFromContext applies
+		// three-way precedence: explicit httpClient.trustedProxy > CLI context
+		// default (true) > fail-closed server/library default (false).
+		// See httpc.ProxyAwareTransport.
 		Transport: httpc.ProxyAwareTransport(httpc.TrustedProxyFromContext(ctx)),
 	}
 	if retryCfg == nil {
@@ -1040,7 +1040,7 @@ func (p *HTTPProvider) execute(
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s: request failed: %w", ProviderName, httpc.ExplainBlocked(err))
+		return nil, fmt.Errorf("%s: request failed: %w", ProviderName, httpc.ExplainRequestError(ctx, req, err))
 	}
 	defer resp.Body.Close()
 

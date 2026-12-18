@@ -2507,12 +2507,33 @@ func TestRun_ProxyAndCAEnv(t *testing.T) {
 		assert.NotContains(t, chk.Message, testCred)
 		assert.NotContains(t, chk.Message, testUser)
 		assert.NotContains(t, chk.Message, "redacted-query")
-		assert.Equal(t, "mycli config set httpClient.trustedProxy true", chk.Remediation)
+		assert.Equal(t, "mycli config set httpClient.trustedProxy true; mycli config set httpClient.trustProxyResolution true", chk.Remediation)
 
 		trustedVal := true
-		trustedCfg := &config.Config{
+		trustedOnlyCfg := &config.Config{
 			Version:    1,
 			HTTPClient: config.HTTPClientConfig{TrustedProxy: &trustedVal},
+		}
+		trustedOnlyRes, err := Run(config.WithConfig(context.Background(), trustedOnlyCfg), Options{
+			BinaryName: "mycli",
+			Category:   CategoryConfig,
+			LookupEnv:  envLookup,
+		})
+		require.NoError(t, err)
+		tOnlyChk, ok := findCheck(trustedOnlyRes, CategoryConfig, "proxy environment")
+		require.True(t, ok)
+		assert.Equal(t, StatusInfo, tOnlyChk.Status)
+		assert.Contains(t, tOnlyChk.Message, "httpClient.trustedProxy=true (explicit)")
+		assert.Contains(t, tOnlyChk.Message, "httpClient.trustProxyResolution=false (default)")
+		assert.NotContains(t, tOnlyChk.Message, testCred)
+		assert.Equal(t, "mycli config set httpClient.trustedProxy true; mycli config set httpClient.trustProxyResolution true", tOnlyChk.Remediation)
+
+		trustedCfg := &config.Config{
+			Version: 1,
+			HTTPClient: config.HTTPClientConfig{
+				TrustedProxy:         &trustedVal,
+				TrustProxyResolution: &trustedVal,
+			},
 		}
 		trustedRes, err := Run(config.WithConfig(context.Background(), trustedCfg), Options{
 			BinaryName: "mycli",
@@ -2523,8 +2544,106 @@ func TestRun_ProxyAndCAEnv(t *testing.T) {
 		tChk, ok := findCheck(trustedRes, CategoryConfig, "proxy environment")
 		require.True(t, ok)
 		assert.Equal(t, StatusPass, tChk.Status)
+		assert.Contains(t, tChk.Message, "httpClient.trustedProxy=true (explicit)")
+		assert.Contains(t, tChk.Message, "httpClient.trustProxyResolution=true (explicit)")
 		assert.NotContains(t, tChk.Message, testCred)
 		assert.Empty(t, tChk.Remediation)
+	})
+
+	t.Run("CLI defaults vs explicit true vs explicit false for both proxy settings", func(t *testing.T) {
+		proxyEnv := func(k string) (string, bool) {
+			if k == "HTTPS_PROXY" {
+				return "http://proxy.example.com:8080", true
+			}
+			return "", false
+		}
+		trueVal := true
+		falseVal := false
+
+		t.Run("CLI mode with both unset passes and reports CLI defaults", func(t *testing.T) {
+			ctx := httpc.WithCLIProxyDefaults(config.WithConfig(context.Background(), &config.Config{Version: 1}))
+			res, err := Run(ctx, Options{BinaryName: "mycli", Category: CategoryConfig, LookupEnv: proxyEnv})
+			require.NoError(t, err)
+			chk, ok := findCheck(res, CategoryConfig, "proxy environment")
+			require.True(t, ok)
+			assert.Equal(t, StatusPass, chk.Status)
+			assert.Contains(t, chk.Message, "httpClient.trustedProxy=true (CLI default)")
+			assert.Contains(t, chk.Message, "httpClient.trustProxyResolution=true (CLI default)")
+			assert.Empty(t, chk.Remediation)
+		})
+
+		t.Run("CLI mode with explicit trustedProxy=false reports Info and hints both keys", func(t *testing.T) {
+			cfg := &config.Config{
+				Version:    1,
+				HTTPClient: config.HTTPClientConfig{TrustedProxy: &falseVal},
+			}
+			ctx := httpc.WithCLIProxyDefaults(config.WithConfig(context.Background(), cfg))
+			res, err := Run(ctx, Options{BinaryName: "mycli", Category: CategoryConfig, LookupEnv: proxyEnv})
+			require.NoError(t, err)
+			chk, ok := findCheck(res, CategoryConfig, "proxy environment")
+			require.True(t, ok)
+			assert.Equal(t, StatusInfo, chk.Status)
+			assert.Contains(t, chk.Message, "httpClient.trustedProxy=false (explicit)")
+			assert.Contains(t, chk.Message, "httpClient.trustProxyResolution=true (CLI default)")
+			assert.Contains(t, chk.Remediation, "httpClient.trustedProxy")
+			assert.Contains(t, chk.Remediation, "httpClient.trustProxyResolution")
+		})
+
+		t.Run("CLI mode with explicit trustProxyResolution=false reports Info and hints both keys", func(t *testing.T) {
+			cfg := &config.Config{
+				Version:    1,
+				HTTPClient: config.HTTPClientConfig{TrustProxyResolution: &falseVal},
+			}
+			ctx := httpc.WithCLIProxyDefaults(config.WithConfig(context.Background(), cfg))
+			res, err := Run(ctx, Options{BinaryName: "mycli", Category: CategoryConfig, LookupEnv: proxyEnv})
+			require.NoError(t, err)
+			chk, ok := findCheck(res, CategoryConfig, "proxy environment")
+			require.True(t, ok)
+			assert.Equal(t, StatusInfo, chk.Status)
+			assert.Contains(t, chk.Message, "httpClient.trustedProxy=true (CLI default)")
+			assert.Contains(t, chk.Message, "httpClient.trustProxyResolution=false (explicit)")
+			assert.Contains(t, chk.Remediation, "httpClient.trustedProxy")
+			assert.Contains(t, chk.Remediation, "httpClient.trustProxyResolution")
+		})
+
+		t.Run("CLI mode with both explicit true passes and reports explicit", func(t *testing.T) {
+			cfg := &config.Config{
+				Version: 1,
+				HTTPClient: config.HTTPClientConfig{
+					TrustedProxy:         &trueVal,
+					TrustProxyResolution: &trueVal,
+				},
+			}
+			ctx := httpc.WithCLIProxyDefaults(config.WithConfig(context.Background(), cfg))
+			res, err := Run(ctx, Options{BinaryName: "mycli", Category: CategoryConfig, LookupEnv: proxyEnv})
+			require.NoError(t, err)
+			chk, ok := findCheck(res, CategoryConfig, "proxy environment")
+			require.True(t, ok)
+			assert.Equal(t, StatusPass, chk.Status)
+			assert.Contains(t, chk.Message, "httpClient.trustedProxy=true (explicit)")
+			assert.Contains(t, chk.Message, "httpClient.trustProxyResolution=true (explicit)")
+			assert.Empty(t, chk.Remediation)
+		})
+
+		t.Run("non-CLI mode with explicit trustedProxy=true and explicit trustProxyResolution=false hints both keys", func(t *testing.T) {
+			cfg := &config.Config{
+				Version: 1,
+				HTTPClient: config.HTTPClientConfig{
+					TrustedProxy:         &trueVal,
+					TrustProxyResolution: &falseVal,
+				},
+			}
+			ctx := config.WithConfig(context.Background(), cfg)
+			res, err := Run(ctx, Options{BinaryName: "mycli", Category: CategoryConfig, LookupEnv: proxyEnv})
+			require.NoError(t, err)
+			chk, ok := findCheck(res, CategoryConfig, "proxy environment")
+			require.True(t, ok)
+			assert.Equal(t, StatusInfo, chk.Status)
+			assert.Contains(t, chk.Message, "httpClient.trustedProxy=true (explicit)")
+			assert.Contains(t, chk.Message, "httpClient.trustProxyResolution=false (explicit)")
+			assert.Contains(t, chk.Remediation, "httpClient.trustedProxy")
+			assert.Contains(t, chk.Remediation, "httpClient.trustProxyResolution")
+		})
 	})
 
 	t.Run("malformed proxy URL warns without echoing credentials", func(t *testing.T) {
@@ -2591,8 +2710,11 @@ func TestRun_ProxyAndCAEnv(t *testing.T) {
 	t.Run("windows case-insensitive LookupEnv deduplicates proxy and NO_PROXY entries", func(t *testing.T) {
 		trustedVal := true
 		trustedCfg := &config.Config{
-			Version:    1,
-			HTTPClient: config.HTTPClientConfig{TrustedProxy: &trustedVal},
+			Version: 1,
+			HTTPClient: config.HTTPClientConfig{
+				TrustedProxy:         &trustedVal,
+				TrustProxyResolution: &trustedVal,
+			},
 		}
 		results, err := Run(config.WithConfig(context.Background(), trustedCfg), Options{
 			BinaryName: "scafctl",

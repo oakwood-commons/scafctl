@@ -394,14 +394,15 @@ func buildMCPPluginHostWithDynamicConfig(
 	// entrypoint, command, args) so the metadata provider and any other
 	// Settings-driven plugin behave the same under this long-lived host as
 	// under one-shot per-call hosts.
+	// VersionPool BaseConfig is initialized at server startup (restarting the MCP server applies config changes to pooled plugins).
+	baseProviderCfg := prepare.HostStaticProviderConfig(settings.BinaryNameFromContext(ctx), prepare.EntrypointMCP)
+	prepare.InjectHTTPClientSettings(fetchCtx, &baseProviderCfg)
 	poolOpts := []plugin.Option{
 		plugin.WithLogger(*lgr),
 		plugin.WithVersionPoolSanitizeEnv(false),
 		plugin.WithVersionPoolIdleTimeout(plugin.DefaultVersionPoolIdleTimeout),
 		plugin.WithVersionPoolMaxPlugins(plugin.DefaultVersionPoolMaxPlugins),
-		plugin.WithVersionPoolBaseProviderConfig(
-			prepare.HostStaticProviderConfig(settings.BinaryNameFromContext(ctx), prepare.EntrypointMCP),
-		),
+		plugin.WithVersionPoolBaseProviderConfig(baseProviderCfg),
 		// Resolve "latest" from the plugin cache when a catalog is unreachable.
 		plugin.WithVersionPoolResolver(plugin.WithCacheFallback(pluginFetcher.ResolvePlugins, pluginFetcher.ResolveCached)),
 	}

@@ -9,6 +9,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/credentials"
+	"github.com/oakwood-commons/scafctl/pkg/httpc"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
@@ -200,6 +201,9 @@ func (s *Server) requestContext(ctx context.Context) (context.Context, context.C
 			out = auth.WithProfileResolved(out)
 		}
 	}
+	if s != nil && s.networkTransport.Load() {
+		out = httpc.WithoutCLIProxyDefaults(out)
+	}
 	return redact.WithTracker(out, redact.NewTracker()), cancel
 }
 
@@ -230,6 +234,9 @@ func (s *Server) contextWithCwd(cwd string) (context.Context, error) {
 	if p := s.ActiveProfileOverride(); p != "" {
 		baseCtx = auth.WithProfile(baseCtx, p)
 		baseCtx = auth.WithProfileResolved(baseCtx)
+	}
+	if s.networkTransport.Load() {
+		baseCtx = httpc.WithoutCLIProxyDefaults(baseCtx)
 	}
 	if cwd == "" {
 		return baseCtx, nil

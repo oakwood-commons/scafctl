@@ -82,13 +82,16 @@ func (s *Server) routeSolutionResource(ctx context.Context, request mcp.ReadReso
 }
 
 // handleSolutionResource returns the raw YAML content of a solution.
-func (s *Server) handleSolutionResource(_ context.Context, request mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
+func (s *Server) handleSolutionResource(ctx context.Context, request mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
 	name := extractNameFromURI(request.Params.URI, "solution://")
 	if name == "" {
 		return nil, fmt.Errorf("solution name is required in URI (e.g., solution://path/to/solution.yaml)")
 	}
 
-	sol, err := inspect.LoadSolution(s.ctx, name)
+	reqCtx, cancel := s.requestContext(ctx)
+	defer cancel()
+
+	sol, err := inspect.LoadSolution(reqCtx, name)
 	if err != nil {
 		return nil, fmt.Errorf("loading solution %q: %w", name, err)
 	}
@@ -108,14 +111,17 @@ func (s *Server) handleSolutionResource(_ context.Context, request mcp.ReadResou
 }
 
 // handleSolutionSchemaResource returns a JSON Schema for a solution's input parameters.
-func (s *Server) handleSolutionSchemaResource(_ context.Context, request mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
+func (s *Server) handleSolutionSchemaResource(ctx context.Context, request mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
 	name := extractNameFromURI(request.Params.URI, "solution://")
 	name = strings.TrimSuffix(name, "/schema")
 	if name == "" {
 		return nil, fmt.Errorf("solution name is required in URI (e.g., solution://path/to/solution.yaml/schema)")
 	}
 
-	sol, err := inspect.LoadSolution(s.ctx, name)
+	reqCtx, cancel := s.requestContext(ctx)
+	defer cancel()
+
+	sol, err := inspect.LoadSolution(reqCtx, name)
 	if err != nil {
 		return nil, fmt.Errorf("loading solution %q: %w", name, err)
 	}
@@ -136,14 +142,17 @@ func (s *Server) handleSolutionSchemaResource(_ context.Context, request mcp.Rea
 }
 
 // handleSolutionGraphResource returns the resolver dependency graph for a solution.
-func (s *Server) handleSolutionGraphResource(_ context.Context, request mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
+func (s *Server) handleSolutionGraphResource(ctx context.Context, request mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
 	name := extractNameFromURI(request.Params.URI, "solution://")
 	name = strings.TrimSuffix(name, "/graph")
 	if name == "" {
 		return nil, fmt.Errorf("solution name is required in URI (e.g., solution://path/to/solution.yaml/graph)")
 	}
 
-	sol, err := inspect.LoadSolution(s.ctx, name)
+	reqCtx, cancel := s.requestContext(ctx)
+	defer cancel()
+
+	sol, err := inspect.LoadSolution(reqCtx, name)
 	if err != nil {
 		return nil, fmt.Errorf("loading solution %q: %w", name, err)
 	}

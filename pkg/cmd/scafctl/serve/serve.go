@@ -20,6 +20,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/httpc"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	pluginidentity "github.com/oakwood-commons/scafctl/pkg/plugin/identity"
@@ -540,7 +541,7 @@ func preloadOfficialProviders(
 	}
 
 	clientOpts := preloadServerClientOpts(ctx, options.grpcMaxMessageSize)
-	baseCfg := prepare.HostStaticProviderConfig(settings.BinaryNameFromContext(ctx), prepare.EntrypointAPI)
+	baseCfg := apiBaseProviderConfig(ctx, config.FromContext(ctx))
 
 	clients, regErr := plugin.RegisterFetchedPlugins(ctx, reg, fetchResults, &baseCfg, clientOpts...)
 	if regErr != nil {
@@ -671,7 +672,7 @@ func preloadVersionedOfficialProviders(
 	}
 
 	clientOpts := preloadServerClientOpts(ctx, options.grpcMaxMessageSize)
-	baseCfg := prepare.HostStaticProviderConfig(settings.BinaryNameFromContext(ctx), prepare.EntrypointAPI)
+	baseCfg := apiBaseProviderConfig(ctx, config.FromContext(ctx))
 
 	clients, regErr := plugin.RegisterFetchedVersionedPlugins(ctx, sandboxWrappingExternalRegistry{inner: reg}, fetchResults, &baseCfg, nil, nil, clientOpts...)
 	if regErr != nil {
@@ -733,18 +734,17 @@ func buildVersionedPreloadDeps(
 // adopts any pre-loaded official plugin clients into it.
 func buildPluginPool(ctx context.Context, cfg *config.Config, fetcher *plugin.Fetcher, reg *provider.Registry, lgr *logr.Logger, preloaded []*plugin.Client, allowedPluginNames []string) *plugin.Pool {
 	denyPolicy := resolveServeDenyPolicy(cfg)
+	baseCfg := apiBaseProviderConfig(ctx, cfg)
 	poolOpts := []plugin.PoolOption{
 		plugin.WithIdleTimeout(5 * time.Minute),
 		plugin.WithMaxPlugins(50),
 		plugin.WithDisableExternal(!cfg.APIServer.Plugins.AllowExternal),
 		plugin.WithDeniedPlugins(denyPolicy),
 		// Deliver host-static runtime metadata (build info, entrypoint,
-		// command, args) to pooled plugins so the metadata provider and any
-		// other Settings-driven plugin behave the same under this long-lived
-		// API host as under one-shot per-call hosts.
-		plugin.WithBaseProviderConfig(
-			prepare.HostStaticProviderConfig(settings.BinaryNameFromContext(ctx), prepare.EntrypointAPI),
-		),
+		// command, args) and explicit httpClient policy to pooled plugins so
+		// Settings-driven plugins behave consistently under this long-lived
+		// API host while keeping fail-closed proxy defaults.
+		plugin.WithBaseProviderConfig(baseCfg),
 	}
 	if len(allowedPluginNames) > 0 {
 		poolOpts = append(poolOpts, plugin.WithAllowedPlugins(allowedPluginNames))
@@ -783,6 +783,7 @@ func buildPluginPool(ctx context.Context, cfg *config.Config, fetcher *plugin.Fe
 func buildVersionedPluginPool(ctx context.Context, cfg *config.Config, fetcher *plugin.Fetcher, reg *provider.CompositeRegistry, lgr *logr.Logger, preloaded []*plugin.VersionedClient, perCatalog map[string]catalog.PluginPolicy) *plugin.VersionPool {
 	denyPolicy := resolveServeDenyPolicy(cfg)
 	perCatalog = denyPolicy.FilterCatalogPolicies(perCatalog)
+	baseCfg := apiBaseProviderConfig(ctx, cfg)
 	poolOpts := []plugin.Option{
 		plugin.WithVersionPoolIdleTimeout(5 * time.Minute),
 		plugin.WithVersionPoolMaxPlugins(50),
@@ -790,12 +791,10 @@ func buildVersionedPluginPool(ctx context.Context, cfg *config.Config, fetcher *
 		plugin.WithVersionPoolDeniedPlugins(denyPolicy),
 		plugin.WithLogger(*lgr),
 		// Deliver host-static runtime metadata (build info, entrypoint,
-		// command, args) to pooled plugins so the metadata provider and any
-		// other Settings-driven plugin behave the same under this long-lived
-		// API host as under one-shot per-call hosts.
-		plugin.WithVersionPoolBaseProviderConfig(
-			prepare.HostStaticProviderConfig(settings.BinaryNameFromContext(ctx), prepare.EntrypointAPI),
-		),
+		// command, args) and explicit httpClient policy to pooled plugins so
+		// Settings-driven plugins behave consistently under this long-lived
+		// API host while keeping fail-closed proxy defaults.
+		plugin.WithVersionPoolBaseProviderConfig(baseCfg),
 	}
 	if len(perCatalog) > 0 {
 		poolOpts = append(poolOpts, plugin.WithVersionPoolAllowedPlugins(perCatalog))
@@ -918,4 +917,17 @@ func configureAuthServerMode(ctx context.Context, registry *auth.Registry, cfg *
 	}
 
 	return nil
+}
+
+// apiBaseProviderConfig constructs the host-static ProviderConfig for API
+// server plugin pools and preloaded providers, stripping any CLI proxy-defaults
+// marker so pooled API plugins remain fail-closed unless explicitly configured.
+func apiBaseProviderConfig(ctx context.Context, cfg *config.Config) plugin.ProviderConfig {
+	baseCfg := prepare.HostStaticProviderConfig(settings.BinaryNameFromContext(ctx), prepare.EntrypointAPI)
+	policyCtx := httpc.WithoutCLIProxyDefaults(ctx)
+	if cfg != nil {
+		policyCtx = config.WithConfig(policyCtx, cfg)
+	}
+	prepare.InjectHTTPClientSettings(policyCtx, &baseCfg)
+	return baseCfg
 }
