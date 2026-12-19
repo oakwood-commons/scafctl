@@ -1731,7 +1731,11 @@ type CustomOAuth2Config struct {
 	CallbackHost           string   `json:"callbackHost,omitempty" yaml:"callbackHost,omitempty" mapstructure:"callbackHost" doc:"Callback host for the redirect URI (default: localhost)" enum:"localhost,127.0.0.1,::1" maxLength:"253" example:"127.0.0.1"`
 	DeviceCodePollInterval int      `json:"deviceCodePollInterval,omitempty" yaml:"deviceCodePollInterval,omitempty" mapstructure:"deviceCodePollInterval" doc:"Polling interval in seconds for device_code flow (0 = server default)" minimum:"0" maximum:"30" example:"5"`
 	DisablePKCE            bool     `json:"disablePKCE,omitempty" yaml:"disablePKCE,omitempty" mapstructure:"disablePKCE" doc:"Disable PKCE for servers that reject code_challenge parameters"`
-	ResponseType           string   `json:"responseType,omitempty" yaml:"responseType,omitempty" mapstructure:"responseType" doc:"OAuth2 response type: code (default) or token (implicit grant)" enum:"code,token" maxLength:"16" example:"token"`
+	// DisableState opts out of OAuth2 state validation for non-compliant
+	// implicit-grant servers (e.g., Quay) that omit state in fragment callbacks.
+	// Only valid when ResponseType is "token".
+	DisableState bool   `json:"disableState,omitempty" yaml:"disableState,omitempty" mapstructure:"disableState" doc:"Disable OAuth2 state validation for non-compliant implicit-grant servers that omit state in redirect fragments (only valid when responseType is token)"`
+	ResponseType string `json:"responseType,omitempty" yaml:"responseType,omitempty" mapstructure:"responseType" doc:"OAuth2 response type: code (default) or token (implicit grant)" enum:"code,token" maxLength:"16" example:"token"`
 
 	// Token verification
 	VerifyURL      string                `json:"verifyURL,omitempty" yaml:"verifyURL,omitempty" mapstructure:"verifyURL" doc:"Token verification endpoint (optional)" maxLength:"2048" example:"https://quay.io/api/v1/user/"`

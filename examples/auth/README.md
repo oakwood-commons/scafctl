@@ -377,6 +377,7 @@ scafctl auth oauth2 add quay \
   --client-id your-quay-app-client-id \
   --default-flow interactive \
   --response-type token \
+  --disable-state \
   --callback-port 8400 \
   --registry quay.io \
   --registry-username '$oauthtoken'

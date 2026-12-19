@@ -662,6 +662,7 @@ auth:
       defaultFlow: interactive                    # interactive | device_code | workload_identity | client_credentials | pat
       responseType: token                # implicit grant (Quay only supports response_type=token)
       disablePKCE: true                  # auto-implied by responseType: token
+      disableState: true                 # opt out of state check for implicit-grant servers that omit state (only valid when responseType: token)
       scopes: ["repo:read"]
       registry: "quay.io"               # auto-inferred for catalog login
       registryUsername: "$oauthtoken"    # OCI username convention

@@ -16,6 +16,7 @@ scafctl auth oauth2 add quay \
   --client-id your-quay-app-client-id \
   --default-flow interactive \
   --response-type token \
+  --disable-state \
   --callback-port 8400 \
   --scopes repo:read \
   --registry quay.io \
@@ -160,7 +161,10 @@ against the registry's OAuth2 authorization endpoint.
 
 Quay.io and self-hosted Quay OAuth applications use the OAuth2 implicit grant
 (`responseType: token`, which automatically disables PKCE; `tokenURL` is
-optional when `responseType: token` is set):
+optional when `responseType: token` is set). Because Quay omits the `state`
+parameter in its fragment redirect, set `disableState: true` (`--disable-state`)
+to opt out of callback `state` validation (`disableState` is rejected unless
+`responseType: token`):
 
 ```yaml
 # ~/.config/scafctl/config.yaml
@@ -173,6 +177,7 @@ auth:
       clientID: "your-quay-app-client-id"
       defaultFlow: interactive
       responseType: token
+      disableState: true
       # Match the Redirect URI registered on the Quay OAuth application
       # (for example, http://localhost:8400)
       callbackPort: 8400

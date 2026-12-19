@@ -43,6 +43,7 @@ func AddFormSchema(binaryName string) ([]byte, error) {
 		"callback-host",
 		"device-code-poll-interval",
 		"disable-pkce",
+		"disable-state",
 		"response-type",
 		"verify-url",
 		"registry",
@@ -205,6 +206,12 @@ func AddFormSchema(binaryName string) ([]byte, error) {
 				"description": "Disable PKCE for servers that reject code_challenge parameters",
 				"default":     false,
 			},
+			"disable-state": map[string]any{
+				"type":        "boolean",
+				"title":       "Disable State",
+				"description": "Disable OAuth2 state validation for non-compliant implicit-grant servers that omit state (only valid when responseType is token)",
+				"default":     false,
+			},
 			"response-type": map[string]any{
 				"type":        "string",
 				"title":       "Response Type",
@@ -295,6 +302,9 @@ func InitialFormValues(entry appconfig.CustomOAuth2Config, force bool) map[strin
 	}
 	if entry.DisablePKCE {
 		vals["disable-pkce"] = true
+	}
+	if entry.DisableState {
+		vals["disable-state"] = true
 	}
 	setStr("response-type", entry.ResponseType)
 	setStr("verify-url", entry.VerifyURL)
@@ -422,6 +432,9 @@ func ConfigFromFormValues(base appconfig.CustomOAuth2Config, values map[string]a
 	}
 	if b, ok := values["disable-pkce"].(bool); ok {
 		entry.DisablePKCE = b
+	}
+	if b, ok := values["disable-state"].(bool); ok {
+		entry.DisableState = b
 	}
 	if s, ok := strVal("response-type"); ok {
 		entry.ResponseType = s
