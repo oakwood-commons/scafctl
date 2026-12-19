@@ -3079,7 +3079,7 @@ func TestRun_CatalogCredentialSourcePrecedence(t *testing.T) {
 			Settings: config.Settings{DisableOfficialCatalog: true},
 			Catalogs: []config.CatalogConfig{
 				{Name: "explicit-handler", Type: config.CatalogTypeOCI, URL: "oci://helper.example.com/org", AuthProvider: "custom-auth"},
-				{Name: "inferred-handler", Type: config.CatalogTypeOCI, URL: "oci://ghcr.io/org/cat"},
+				{Name: "no-auth-provider-ghcr", Type: config.CatalogTypeOCI, URL: "oci://ghcr.io/org/cat"},
 				{Name: "cred-helper", Type: config.CatalogTypeOCI, URL: "oci://helper.example.com/org", AuthProvider: "unauth-handler"},
 				{Name: "docker-live", Type: config.CatalogTypeOCI, URL: "http://" + liveHost + "/org/cat", Insecure: true},
 				{Name: "native-cat", Type: config.CatalogTypeOCI, URL: "oci://native.example.com/org"},
@@ -3111,7 +3111,9 @@ func TestRun_CatalogCredentialSourcePrecedence(t *testing.T) {
 		}
 
 		assert.Contains(t, checkMsg(offlineRes, "explicit-handler"), "credentials: auth handler (custom-auth)")
-		assert.Contains(t, checkMsg(offlineRes, "inferred-handler"), "credentials: auth handler (github)")
+		ghcrMsg := checkMsg(offlineRes, "no-auth-provider-ghcr")
+		assert.NotContains(t, ghcrMsg, "auth handler")
+		assert.Contains(t, ghcrMsg, "credentials: docker auths ("+dockerPath+")")
 		assert.Contains(t, checkMsg(offlineRes, "cred-helper"), "credentials: docker credHelper: nonexistent-helper ("+dockerPath+") (unverified)")
 		assert.Contains(t, checkMsg(offlineRes, "docker-live"), "credentials: docker auths ("+dockerPath+")")
 		assert.Contains(t, checkMsg(offlineRes, "native-cat"), "credentials: native store")
@@ -3145,8 +3147,78 @@ func TestRun_CatalogCredentialSourcePrecedence(t *testing.T) {
 		})
 		require.NoError(t, err)
 		assert.Contains(t, checkMsg(envRes, "explicit-handler"), "credentials: auth handler (custom-auth)")
+		assert.Contains(t, checkMsg(envRes, "no-auth-provider-ghcr"), "credentials: environment variable (SCAFCTL_REGISTRY_*)")
 		assert.Contains(t, checkMsg(envRes, "docker-live"), "credentials: environment variable (SCAFCTL_REGISTRY_*)")
 		assert.Contains(t, checkMsg(envRes, "anon-cat"), "credentials: environment variable (SCAFCTL_REGISTRY_*)")
+	})
+
+	t.Run("empty authProvider on known registry host uses CredentialStore instead of host inference", func(t *testing.T) {
+		isolatedXDG(t)
+
+		gh := auth.NewMockHandler("github")
+		gh.SetAuthenticated(&auth.Claims{Username: "octocat"})
+		reg := auth.NewRegistry()
+		require.NoError(t, reg.Register(gh))
+
+		cfg := &config.Config{
+			Settings: config.Settings{DisableOfficialCatalog: true},
+			Catalogs: []config.CatalogConfig{
+				{Name: "ghcr-empty", Type: config.CatalogTypeOCI, URL: "oci://ghcr.io/org/repo"},
+				{Name: "ghcr-explicit", Type: config.CatalogTypeOCI, URL: "oci://ghcr.io/org/repo", AuthProvider: "github"},
+			},
+		}
+		ctx := config.WithConfig(auth.WithRegistry(context.Background(), reg), cfg)
+
+		// 1. Docker config present: empty authProvider reports Docker auths, not github handler.
+		dockerDir := t.TempDir()
+		dockerPath := filepath.Join(dockerDir, "config.json")
+		encoded := base64.StdEncoding.EncodeToString([]byte("alice:docker-secret-token"))
+		require.NoError(t, os.WriteFile(dockerPath, []byte(`{"auths":{"ghcr.io":{"auth":"`+encoded+`"}}}`), 0o600))
+		t.Setenv("DOCKER_CONFIG", dockerDir)
+
+		dockerRes, err := Run(ctx, Options{
+			BinaryName: "mycli",
+			Category:   CategoryCatalog,
+			Offline:    true,
+		})
+		require.NoError(t, err)
+		dockerEmptyChk, ok := findCheck(dockerRes, CategoryCatalog, "ghcr-empty")
+		require.True(t, ok)
+		assert.NotContains(t, dockerEmptyChk.Message, "auth handler")
+		assert.Contains(t, dockerEmptyChk.Message, "credentials: docker auths ("+dockerPath+")")
+		dockerExplicitChk, ok := findCheck(dockerRes, CategoryCatalog, "ghcr-explicit")
+		require.True(t, ok)
+		assert.Contains(t, dockerExplicitChk.Message, "credentials: auth handler (github)")
+
+		// 2. No Docker config, native credential stored: empty authProvider reports native store.
+		t.Setenv("DOCKER_CONFIG", t.TempDir())
+		ns := catalog.NewNativeCredentialStoreFor("mycli", nil)
+		require.NoError(t, ns.SetCredential("ghcr.io", "nativeuser", "native-secret-token", ""))
+
+		nativeRes, err := Run(ctx, Options{
+			BinaryName: "mycli",
+			Category:   CategoryCatalog,
+			Offline:    true,
+		})
+		require.NoError(t, err)
+		nativeEmptyChk, ok := findCheck(nativeRes, CategoryCatalog, "ghcr-empty")
+		require.True(t, ok)
+		assert.NotContains(t, nativeEmptyChk.Message, "auth handler")
+		assert.Contains(t, nativeEmptyChk.Message, "credentials: native store")
+
+		// 3. No Docker config and no native credential: empty authProvider reports anonymous.
+		require.NoError(t, ns.DeleteCredential("ghcr.io"))
+
+		anonRes, err := Run(ctx, Options{
+			BinaryName: "mycli",
+			Category:   CategoryCatalog,
+			Offline:    true,
+		})
+		require.NoError(t, err)
+		anonEmptyChk, ok := findCheck(anonRes, CategoryCatalog, "ghcr-empty")
+		require.True(t, ok)
+		assert.NotContains(t, anonEmptyChk.Message, "auth handler")
+		assert.Contains(t, anonEmptyChk.Message, "credentials: anonymous")
 	})
 
 	t.Run("reports credsStore even when auths is empty and reports Podman auth.json", func(t *testing.T) {

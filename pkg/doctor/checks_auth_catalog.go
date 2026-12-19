@@ -595,9 +595,11 @@ func checkSingleCatalog(ctx context.Context, r *runner, cfg *config.Config, cred
 }
 
 // resolveCatalogCredentialSource determines the effective credential source
-// that runtime OCI catalog access would use for cat/registry, matching the
-// precedence in pkg/catalog/remote.go: authenticated auth handler -> env vars
-// -> Docker/Podman config -> native store -> anonymous.
+// that runtime OCI catalog access would use for cat/registry, matching
+// configured-catalog wiring in pkg/catalog/chain_builder.go and
+// pkg/catalog/resolve_remotes.go and fallback precedence in
+// pkg/catalog/remote.go: explicit authenticated authProvider -> env vars ->
+// Docker/Podman config -> native store -> anonymous.
 func resolveCatalogCredentialSource(
 	ctx context.Context,
 	r *runner,
@@ -607,13 +609,6 @@ func resolveCatalogCredentialSource(
 	registry string,
 ) string {
 	handlerName := cat.AuthProvider
-	if handlerName == "" {
-		var customHandlers []config.CustomOAuth2Config
-		if cfg != nil {
-			customHandlers = cfg.Auth.CustomOAuth2
-		}
-		handlerName = catalog.InferAuthHandler(registry, customHandlers)
-	}
 
 	if handlerName != "" {
 		effectiveProvider := catalog.ApplyRequestAuthProfile(cfg, handlerName, catalog.RequestAuthProfileFromContext(ctx))
