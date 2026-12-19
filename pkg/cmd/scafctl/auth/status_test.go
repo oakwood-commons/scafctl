@@ -6,8 +6,10 @@ package auth
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -651,9 +653,17 @@ func TestAuthHandlersTable_PreservesWiderProfileForClusterScopedRows(t *testing.
 func isolateAuthStatusXDG(t *testing.T) {
 	t.Helper()
 	tmpDir := t.TempDir()
+	fakeHome := filepath.Join(tmpDir, "home")
+	dockerDir := filepath.Join(tmpDir, "docker")
+	require.NoError(t, os.MkdirAll(dockerDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dockerDir, "config.json"), []byte(`{}`), 0o600))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, "cfg"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpDir, "data"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmpDir, "cache"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmpDir, "run"))
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+	t.Setenv("DOCKER_CONFIG", dockerDir)
 }
 
 func TestCommandStatus_MixedAuthenticatedAndUnauthenticatedHandlers(t *testing.T) {
@@ -993,16 +1003,270 @@ func TestCommandStatus_ExitCode_MixedHandlers(t *testing.T) {
 }
 
 func TestAppendRegistryCredentials_UsesBinaryName(t *testing.T) {
-	cfgHome := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	isolateAuthStatusXDG(t)
 
 	ns := catalog.NewNativeCredentialStoreFor("mycli", nil)
 	require.NoError(t, ns.SetCredentialWithSource("ghcr.io", "octocat", "", "", "github", "default"))
 
-	assert.Empty(t, appendRegistryCredentials("scafctl", nil))
+	assert.Empty(t, appendRegistryCredentials("scafctl"))
 
-	rows := appendRegistryCredentials("mycli", nil)
+	rows := appendRegistryCredentials("mycli")
 	require.Len(t, rows, 1)
 	assert.Equal(t, "ghcr.io", rows[0]["handler"])
 	assert.Equal(t, "octocat", rows[0]["username"])
+	assert.Equal(t, "native store (github / default)", rows[0]["profile"])
+}
+
+func TestAppendRegistryCredentials_DockerPodmanAndPrecedence(t *testing.T) {
+	t.Run("combines Docker config and native store preserving precedence and redacting secrets", func(t *testing.T) {
+		isolateAuthStatusXDG(t)
+		fakeHome := t.TempDir()
+		t.Setenv("HOME", fakeHome)
+		t.Setenv("USERPROFILE", fakeHome)
+		t.Setenv("DOCKER_CONFIG", "")
+
+		const (
+			dockerPass = "docker-top-secret-pw"
+			nativePass = "native-top-secret-pw"
+			idToken    = "secret-oauth-id-token"
+		)
+		encoded := base64.StdEncoding.EncodeToString([]byte("dockeruser:" + dockerPass))
+
+		dockerDir := filepath.Join(fakeHome, ".docker")
+		require.NoError(t, os.MkdirAll(dockerDir, 0o700))
+		dockerConfig := `{
+			"credHelpers": {
+				"helper.example.com": "desktop"
+			},
+			"auths": {
+				"ghcr.io": { "auth": "` + encoded + `" },
+				"https://ghcr.io": { "auth": "` + encoded + `" },
+				"token.example.com": { "identitytoken": "` + idToken + `" }
+			}
+		}`
+		require.NoError(t, os.WriteFile(filepath.Join(dockerDir, "config.json"), []byte(dockerConfig), 0o600))
+
+		ns := catalog.NewNativeCredentialStoreFor("mycli", nil)
+		require.NoError(t, ns.SetCredentialWithSource("ghcr.io", "octocat", nativePass, "", "github", "work"))
+		require.NoError(t, ns.SetCredential("native-only.example.com", "nativeuser", nativePass, ""))
+
+		rows := appendRegistryCredentials("mycli")
+		// Expected order (sorted by host, then Docker before native for same host):
+		// 1. ghcr.io (docker auths)
+		// 2. ghcr.io (native store)
+		// 3. helper.example.com (docker credHelper)
+		// 4. native-only.example.com (native store)
+		// 5. token.example.com (docker auths)
+		require.Len(t, rows, 5)
+
+		assert.Equal(t, "ghcr.io", rows[0]["handler"])
+		assert.Equal(t, "dockeruser", rows[0]["user"])
+		assert.Equal(t, "credential stored", rows[0]["status"])
+		assert.Equal(t, true, rows[0]["authenticated"])
+		assert.Contains(t, rows[0]["profile"], "docker auths")
+		assert.Contains(t, rows[0]["profile"], "config.json")
+
+		assert.Equal(t, "ghcr.io", rows[1]["handler"])
+		assert.Equal(t, "octocat", rows[1]["user"])
+		assert.Equal(t, true, rows[1]["authenticated"])
+		assert.Equal(t, "native store (github / work)", rows[1]["profile"])
+
+		assert.Equal(t, "helper.example.com", rows[2]["handler"])
+		assert.Equal(t, "credential helper", rows[2]["status"])
+		assert.Equal(t, false, rows[2]["authenticated"])
+		assert.Contains(t, rows[2]["profile"], "docker credHelper: desktop")
+
+		assert.Equal(t, "native-only.example.com", rows[3]["handler"])
+		assert.Equal(t, "nativeuser", rows[3]["user"])
+		assert.Equal(t, "native store", rows[3]["profile"])
+
+		assert.Equal(t, "token.example.com", rows[4]["handler"])
+		assert.Empty(t, rows[4]["user"])
+		assert.Contains(t, rows[4]["profile"], "docker auths")
+
+		rawJSON, err := json.Marshal(rows)
+		require.NoError(t, err)
+		for _, secret := range []string{dockerPass, nativePass, idToken, encoded} {
+			assert.NotContains(t, string(rawJSON), secret)
+		}
+	})
+
+	t.Run("surfaces credsStore entries for empty auths objects", func(t *testing.T) {
+		isolateAuthStatusXDG(t)
+		dockerDir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dockerDir, "config.json"), []byte(`{
+			"credsStore": "osxkeychain",
+			"auths": { "keychain.example.com": {} }
+		}`), 0o600))
+		t.Setenv("DOCKER_CONFIG", dockerDir)
+
+		rows := appendRegistryCredentials("mycli")
+		require.Len(t, rows, 1)
+		assert.Equal(t, "keychain.example.com", rows[0]["handler"])
+		assert.Equal(t, "credential helper", rows[0]["status"])
+		assert.Equal(t, false, rows[0]["authenticated"])
+		assert.Contains(t, rows[0]["profile"], "docker credsStore: osxkeychain")
+	})
+
+	t.Run("surfaces Podman auth.json entries with podman label", func(t *testing.T) {
+		isolateAuthStatusXDG(t)
+		fakeHome := t.TempDir()
+		runtimeDir := t.TempDir()
+		t.Setenv("HOME", fakeHome)
+		t.Setenv("USERPROFILE", fakeHome)
+		t.Setenv("DOCKER_CONFIG", "")
+		t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+
+		encoded := base64.StdEncoding.EncodeToString([]byte("poduser:pod-secret-pw"))
+		podmanDir := filepath.Join(runtimeDir, "containers")
+		require.NoError(t, os.MkdirAll(podmanDir, 0o700))
+		authPath := filepath.Join(podmanDir, "auth.json")
+		require.NoError(t, os.WriteFile(authPath, []byte(`{"auths":{"quay.io":{"auth":"`+encoded+`"}}}`), 0o600))
+
+		rows := appendRegistryCredentials("mycli")
+		require.Len(t, rows, 1)
+		assert.Equal(t, "quay.io", rows[0]["handler"])
+		assert.Equal(t, "poduser", rows[0]["user"])
+		assert.Equal(t, "podman auths ("+authPath+")", rows[0]["profile"])
+	})
+
+	t.Run("falls back cleanly to native store when Docker config is malformed", func(t *testing.T) {
+		isolateAuthStatusXDG(t)
+		dockerDir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dockerDir, "config.json"), []byte(`{not-valid-json`), 0o600))
+		t.Setenv("DOCKER_CONFIG", dockerDir)
+
+		ns := catalog.NewNativeCredentialStoreFor("mycli", nil)
+		require.NoError(t, ns.SetCredential("quay.io", "fallbackuser", "fallbackpass", ""))
+
+		rows := appendRegistryCredentials("mycli")
+		require.Len(t, rows, 1)
+		assert.Equal(t, "quay.io", rows[0]["handler"])
+		assert.Equal(t, "fallbackuser", rows[0]["user"])
+		assert.Equal(t, "native store", rows[0]["profile"])
+	})
+}
+
+func TestCommandStatus_DockerRegistryCredentialsOutput(t *testing.T) {
+	isolateAuthStatusXDG(t)
+	dockerDir := t.TempDir()
+	t.Setenv("DOCKER_CONFIG", dockerDir)
+
+	const secretPass = "cli-output-secret-password"
+	encoded := base64.StdEncoding.EncodeToString([]byte("alice:" + secretPass))
+	configPath := filepath.Join(dockerDir, "config.json")
+	require.NoError(t, os.WriteFile(configPath, []byte(`{"auths":{"ghcr.io":{"auth":"`+encoded+`"}}}`), 0o600))
+
+	newCtx := func(t *testing.T) (context.Context, *bytes.Buffer) {
+		t.Helper()
+		ctx, buf := newTestContext(t)
+		ctx = config.WithConfig(ctx, &config.Config{
+			Settings: config.Settings{DisableThirdPartyAuthHandlers: true},
+		})
+		gh := auth.NewMockHandler("github")
+		gh.DisplayNameValue = "GitHub"
+		gh.SetNotAuthenticated()
+		reg := auth.NewRegistry()
+		require.NoError(t, reg.Register(gh))
+		return auth.WithRegistry(ctx, reg), buf
+	}
+
+	t.Run("default auth status stays concise without registry rows", func(t *testing.T) {
+		ctx, buf := newCtx(t)
+		cliParams := &settings.Run{BinaryName: "mycli", NoColor: true}
+		cmd := CommandStatus(cliParams, terminal.NewIOStreams(nil, buf, buf, false), "mycli/auth")
+		cmd.SetContext(ctx)
+		cmd.SetArgs([]string{"-o", "json"})
+
+		require.NoError(t, cmd.Execute())
+		var rows []map[string]any
+		require.NoError(t, json.Unmarshal(buf.Bytes(), &rows))
+		require.Len(t, rows, 1)
+		assert.Equal(t, "auth", rows[0]["kind"])
+		assert.NotContains(t, buf.String(), secretPass)
+	})
+
+	t.Run("--all -o json includes Docker registry credentials without leaking secrets", func(t *testing.T) {
+		ctx, buf := newCtx(t)
+		cliParams := &settings.Run{BinaryName: "mycli", NoColor: true}
+		cmd := CommandStatus(cliParams, terminal.NewIOStreams(nil, buf, buf, false), "mycli/auth")
+		cmd.SetContext(ctx)
+		cmd.SetArgs([]string{"--all", "-o", "json"})
+
+		require.NoError(t, cmd.Execute())
+		out := buf.String()
+		assert.NotContains(t, out, secretPass)
+		assert.NotContains(t, out, encoded)
+
+		var rows []map[string]any
+		require.NoError(t, json.Unmarshal(buf.Bytes(), &rows))
+		require.Len(t, rows, 2)
+		assert.Equal(t, "registry", rows[1]["kind"])
+		assert.Equal(t, "ghcr.io", rows[1]["handler"])
+		assert.Equal(t, "alice", rows[1]["user"])
+		assert.Equal(t, "docker auths ("+configPath+")", rows[1]["profile"])
+	})
+
+	t.Run("--all auto card renders Registry Credentials section with source path", func(t *testing.T) {
+		ctx, buf := newCtx(t)
+		cliParams := &settings.Run{BinaryName: "mycli", NoColor: true}
+		cmd := CommandStatus(cliParams, terminal.NewIOStreams(nil, buf, buf, false), "mycli/auth")
+		cmd.SetContext(ctx)
+		cmd.SetArgs([]string{"--all"})
+
+		require.NoError(t, cmd.Execute())
+		out := buf.String()
+		assert.Contains(t, out, "Registry Credentials")
+		assert.Contains(t, out, "ghcr.io")
+		assert.Contains(t, out, "alice")
+		assert.Contains(t, out, "docker auths")
+		assert.NotContains(t, out, secretPass)
+		assert.NotContains(t, out, encoded)
+	})
+
+	t.Run("--all works with Docker registry credentials when no auth handlers are installed", func(t *testing.T) {
+		newEmptyRegCtx := func(t *testing.T) (context.Context, *bytes.Buffer) {
+			t.Helper()
+			ctx, buf := newTestContext(t)
+			ctx = config.WithConfig(ctx, &config.Config{
+				Settings: config.Settings{DisableThirdPartyAuthHandlers: true},
+			})
+			return auth.WithRegistry(ctx, auth.NewRegistry()), buf
+		}
+
+		ctx, buf := newEmptyRegCtx(t)
+		cliParams := &settings.Run{BinaryName: "mycli", NoColor: true}
+		cmd := CommandStatus(cliParams, terminal.NewIOStreams(nil, buf, buf, false), "mycli/auth")
+		cmd.SetContext(ctx)
+		cmd.SetArgs([]string{"--all", "-o", "json"})
+
+		require.NoError(t, cmd.Execute())
+		var rows []map[string]any
+		require.NoError(t, json.Unmarshal(buf.Bytes(), &rows))
+		require.Len(t, rows, 1)
+		assert.Equal(t, "registry", rows[0]["kind"])
+		assert.Equal(t, "ghcr.io", rows[0]["handler"])
+		assert.Equal(t, "docker auths ("+configPath+")", rows[0]["profile"])
+		assert.NotContains(t, buf.String(), secretPass)
+
+		// Auto card mode renders Registry Credentials without a bogus "0/0 authenticated" summary.
+		cardCtx, cardBuf := newEmptyRegCtx(t)
+		cardCmd := CommandStatus(cliParams, terminal.NewIOStreams(nil, cardBuf, cardBuf, false), "mycli/auth")
+		cardCmd.SetContext(cardCtx)
+		cardCmd.SetArgs([]string{"--all"})
+		require.NoError(t, cardCmd.Execute())
+		assert.Contains(t, cardBuf.String(), "Registry Credentials")
+		assert.Contains(t, cardBuf.String(), "ghcr.io")
+		assert.NotContains(t, cardBuf.String(), "0/0 authenticated")
+		assert.NotContains(t, cardBuf.String(), secretPass)
+
+		// Default mode (without --all) still fails when no auth handlers are installed.
+		defCtx, defBuf := newEmptyRegCtx(t)
+		defCmd := CommandStatus(cliParams, terminal.NewIOStreams(nil, defBuf, defBuf, false), "mycli/auth")
+		defCmd.SetContext(defCtx)
+		defCmd.SetArgs([]string{})
+		err := defCmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "no auth handlers found")
+	})
 }

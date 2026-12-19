@@ -15,6 +15,7 @@ import (
 	"debug/elf"
 	"debug/macho"
 	"debug/pe"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/pem"
 	"errors"
@@ -168,6 +169,13 @@ func isolatedXDG(t *testing.T) string {
 	t.Setenv("no_proxy", "")
 	t.Setenv("SSL_CERT_FILE", "")
 	t.Setenv("SSL_CERT_DIR", "")
+	dockerDir := filepath.Join(fakeHome, ".isolated-docker")
+	require.NoError(t, os.MkdirAll(dockerDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dockerDir, "config.json"), []byte(`{}`), 0o600))
+	t.Setenv("DOCKER_CONFIG", dockerDir)
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(fakeHome, ".isolated-runtime"))
+	t.Setenv("SCAFCTL_REGISTRY_USERNAME", "")
+	t.Setenv("SCAFCTL_REGISTRY_PASSWORD", "")
 	return dataHome
 }
 
@@ -3018,4 +3026,322 @@ func TestRun_PluginCacheHygieneAndOutdatedUpdates(t *testing.T) {
 		_, hasUpd := findCheck(noCfgResults, CategoryPlugins, "plugin updates")
 		assert.False(t, hasUpd)
 	})
+}
+
+func TestRun_CatalogCredentialSourcePrecedence(t *testing.T) {
+	t.Run("offline and online report effective credential source across auth handler, env, docker/podman, native, and anonymous", func(t *testing.T) {
+		isolatedXDG(t)
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v2/" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+		liveHost := srv.Listener.Addr().String()
+
+		const (
+			dockerSecret = "doctor-docker-secret-pw"
+			nativeSecret = "doctor-native-secret-pw"
+			envSecret    = "doctor-env-secret-pw"
+		)
+		encoded := base64.StdEncoding.EncodeToString([]byte("alice:" + dockerSecret))
+
+		dockerDir := t.TempDir()
+		dockerPath := filepath.Join(dockerDir, "config.json")
+		require.NoError(t, os.WriteFile(dockerPath, []byte(`{
+			"credHelpers": { "helper.example.com": "nonexistent-helper" },
+			"auths": {
+				"ghcr.io": { "auth": "`+encoded+`" },
+				"`+liveHost+`": { "auth": "`+encoded+`" }
+			}
+		}`), 0o600))
+		t.Setenv("DOCKER_CONFIG", dockerDir)
+
+		ns := catalog.NewNativeCredentialStoreFor("mycli", nil)
+		require.NoError(t, ns.SetCredential("native.example.com", "nativeuser", nativeSecret, ""))
+
+		gh := auth.NewMockHandler("github")
+		gh.SetAuthenticated(&auth.Claims{Username: "octocat"})
+		customAuth := auth.NewMockHandler("custom-auth")
+		customAuth.SetAuthenticated(&auth.Claims{Username: "customuser"})
+		unauthHandler := auth.NewMockHandler("unauth-handler")
+		unauthHandler.SetNotAuthenticated()
+
+		reg := auth.NewRegistry()
+		require.NoError(t, reg.Register(gh))
+		require.NoError(t, reg.Register(customAuth))
+		require.NoError(t, reg.Register(unauthHandler))
+
+		cfg := &config.Config{
+			Settings: config.Settings{DisableOfficialCatalog: true},
+			Catalogs: []config.CatalogConfig{
+				{Name: "explicit-handler", Type: config.CatalogTypeOCI, URL: "oci://helper.example.com/org", AuthProvider: "custom-auth"},
+				{Name: "no-auth-provider-ghcr", Type: config.CatalogTypeOCI, URL: "oci://ghcr.io/org/cat"},
+				{Name: "cred-helper", Type: config.CatalogTypeOCI, URL: "oci://helper.example.com/org", AuthProvider: "unauth-handler"},
+				{Name: "docker-live", Type: config.CatalogTypeOCI, URL: "http://" + liveHost + "/org/cat", Insecure: true},
+				{Name: "native-cat", Type: config.CatalogTypeOCI, URL: "oci://native.example.com/org"},
+				{Name: "anon-cat", Type: config.CatalogTypeOCI, URL: "oci://anon.example.com/org"},
+			},
+		}
+
+		ctx := config.WithConfig(auth.WithRegistry(context.Background(), reg), cfg)
+
+		// Offline mode: reports credential source for every OCI catalog with zero network calls.
+		offlineDoer := &countingHTTPDoer{}
+		offlineRes, err := Run(ctx, Options{
+			BinaryName: "mycli",
+			Category:   CategoryCatalog,
+			Offline:    true,
+			HTTPClient: offlineDoer,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, int32(0), offlineDoer.calls.Load())
+
+		checkMsg := func(results []CheckResult, name string) string {
+			chk, ok := findCheck(results, CategoryCatalog, name)
+			require.True(t, ok, "missing check %q", name)
+			for _, secret := range []string{dockerSecret, nativeSecret, envSecret, encoded} {
+				assert.NotContains(t, chk.Message, secret)
+				assert.NotContains(t, chk.Remediation, secret)
+			}
+			return chk.Message
+		}
+
+		assert.Contains(t, checkMsg(offlineRes, "explicit-handler"), "credentials: auth handler (custom-auth)")
+		ghcrMsg := checkMsg(offlineRes, "no-auth-provider-ghcr")
+		assert.NotContains(t, ghcrMsg, "auth handler")
+		assert.Contains(t, ghcrMsg, "credentials: docker auths ("+dockerPath+")")
+		assert.Contains(t, checkMsg(offlineRes, "cred-helper"), "credentials: docker credHelper: nonexistent-helper ("+dockerPath+") (unverified)")
+		assert.Contains(t, checkMsg(offlineRes, "docker-live"), "credentials: docker auths ("+dockerPath+")")
+		assert.Contains(t, checkMsg(offlineRes, "native-cat"), "credentials: native store")
+		assert.Contains(t, checkMsg(offlineRes, "anon-cat"), "credentials: anonymous")
+
+		// Online mode: probe runs and message still includes effective credential source.
+		liveCfg := &config.Config{
+			Settings: config.Settings{DisableOfficialCatalog: true},
+			Catalogs: []config.CatalogConfig{
+				{Name: "docker-live", Type: config.CatalogTypeOCI, URL: "http://" + liveHost + "/org/cat", Insecure: true},
+			},
+		}
+		liveCtx := config.WithConfig(auth.WithRegistry(context.Background(), reg), liveCfg)
+		onlineRes, err := Run(liveCtx, Options{
+			BinaryName: "mycli",
+			Category:   CategoryCatalog,
+			HTTPClient: srv.Client(),
+		})
+		require.NoError(t, err)
+		liveMsg := checkMsg(onlineRes, "docker-live")
+		assert.Contains(t, liveMsg, "HTTP 401")
+		assert.Contains(t, liveMsg, "credentials: docker auths ("+dockerPath+")")
+
+		// Environment variables override Docker/Podman/native, while authenticated auth handler still takes precedence.
+		t.Setenv("SCAFCTL_REGISTRY_USERNAME", "envuser")
+		t.Setenv("SCAFCTL_REGISTRY_PASSWORD", envSecret)
+		envRes, err := Run(ctx, Options{
+			BinaryName: "mycli",
+			Category:   CategoryCatalog,
+			Offline:    true,
+		})
+		require.NoError(t, err)
+		assert.Contains(t, checkMsg(envRes, "explicit-handler"), "credentials: auth handler (custom-auth)")
+		assert.Contains(t, checkMsg(envRes, "no-auth-provider-ghcr"), "credentials: environment variable (SCAFCTL_REGISTRY_*)")
+		assert.Contains(t, checkMsg(envRes, "docker-live"), "credentials: environment variable (SCAFCTL_REGISTRY_*)")
+		assert.Contains(t, checkMsg(envRes, "anon-cat"), "credentials: environment variable (SCAFCTL_REGISTRY_*)")
+	})
+
+	t.Run("empty authProvider on known registry host uses CredentialStore instead of host inference", func(t *testing.T) {
+		isolatedXDG(t)
+
+		gh := auth.NewMockHandler("github")
+		gh.SetAuthenticated(&auth.Claims{Username: "octocat"})
+		reg := auth.NewRegistry()
+		require.NoError(t, reg.Register(gh))
+
+		cfg := &config.Config{
+			Settings: config.Settings{DisableOfficialCatalog: true},
+			Catalogs: []config.CatalogConfig{
+				{Name: "ghcr-empty", Type: config.CatalogTypeOCI, URL: "oci://ghcr.io/org/repo"},
+				{Name: "ghcr-explicit", Type: config.CatalogTypeOCI, URL: "oci://ghcr.io/org/repo", AuthProvider: "github"},
+			},
+		}
+		ctx := config.WithConfig(auth.WithRegistry(context.Background(), reg), cfg)
+
+		// 1. Docker config present: empty authProvider reports Docker auths, not github handler.
+		dockerDir := t.TempDir()
+		dockerPath := filepath.Join(dockerDir, "config.json")
+		encoded := base64.StdEncoding.EncodeToString([]byte("alice:docker-secret-token"))
+		require.NoError(t, os.WriteFile(dockerPath, []byte(`{"auths":{"ghcr.io":{"auth":"`+encoded+`"}}}`), 0o600))
+		t.Setenv("DOCKER_CONFIG", dockerDir)
+
+		dockerRes, err := Run(ctx, Options{
+			BinaryName: "mycli",
+			Category:   CategoryCatalog,
+			Offline:    true,
+		})
+		require.NoError(t, err)
+		dockerEmptyChk, ok := findCheck(dockerRes, CategoryCatalog, "ghcr-empty")
+		require.True(t, ok)
+		assert.NotContains(t, dockerEmptyChk.Message, "auth handler")
+		assert.Contains(t, dockerEmptyChk.Message, "credentials: docker auths ("+dockerPath+")")
+		dockerExplicitChk, ok := findCheck(dockerRes, CategoryCatalog, "ghcr-explicit")
+		require.True(t, ok)
+		assert.Contains(t, dockerExplicitChk.Message, "credentials: auth handler (github)")
+
+		// 2. No Docker config, native credential stored: empty authProvider reports native store.
+		t.Setenv("DOCKER_CONFIG", t.TempDir())
+		ns := catalog.NewNativeCredentialStoreFor("mycli", nil)
+		require.NoError(t, ns.SetCredential("ghcr.io", "nativeuser", "native-secret-token", ""))
+
+		nativeRes, err := Run(ctx, Options{
+			BinaryName: "mycli",
+			Category:   CategoryCatalog,
+			Offline:    true,
+		})
+		require.NoError(t, err)
+		nativeEmptyChk, ok := findCheck(nativeRes, CategoryCatalog, "ghcr-empty")
+		require.True(t, ok)
+		assert.NotContains(t, nativeEmptyChk.Message, "auth handler")
+		assert.Contains(t, nativeEmptyChk.Message, "credentials: native store")
+
+		// 3. No Docker config and no native credential: empty authProvider reports anonymous.
+		require.NoError(t, ns.DeleteCredential("ghcr.io"))
+
+		anonRes, err := Run(ctx, Options{
+			BinaryName: "mycli",
+			Category:   CategoryCatalog,
+			Offline:    true,
+		})
+		require.NoError(t, err)
+		anonEmptyChk, ok := findCheck(anonRes, CategoryCatalog, "ghcr-empty")
+		require.True(t, ok)
+		assert.NotContains(t, anonEmptyChk.Message, "auth handler")
+		assert.Contains(t, anonEmptyChk.Message, "credentials: anonymous")
+	})
+
+	t.Run("reports credsStore even when auths is empty and reports Podman auth.json", func(t *testing.T) {
+		isolatedXDG(t)
+
+		dockerDir := t.TempDir()
+		dockerPath := filepath.Join(dockerDir, "config.json")
+		require.NoError(t, os.WriteFile(dockerPath, []byte(`{"credsStore":"osxkeychain"}`), 0o600))
+		t.Setenv("DOCKER_CONFIG", dockerDir)
+
+		cfg := &config.Config{
+			Settings: config.Settings{DisableOfficialCatalog: true},
+			Catalogs: []config.CatalogConfig{
+				{Name: "keychain-cat", Type: config.CatalogTypeOCI, URL: "oci://quay.io/org/cat"},
+			},
+		}
+		ctx := config.WithConfig(context.Background(), cfg)
+
+		res, err := Run(ctx, Options{
+			BinaryName: "mycli",
+			Category:   CategoryCatalog,
+			Offline:    true,
+		})
+		require.NoError(t, err)
+		chk, ok := findCheck(res, CategoryCatalog, "keychain-cat")
+		require.True(t, ok)
+		assert.Contains(t, chk.Message, "credentials: docker credsStore: osxkeychain ("+dockerPath+") (unverified)")
+
+		// Switch to Podman auth.json under XDG_RUNTIME_DIR.
+		runtimeDir := t.TempDir()
+		podmanDir := filepath.Join(runtimeDir, "containers")
+		require.NoError(t, os.MkdirAll(podmanDir, 0o700))
+		podmanAuth := filepath.Join(podmanDir, "auth.json")
+		encoded := base64.StdEncoding.EncodeToString([]byte("poduser:pod-secret"))
+		require.NoError(t, os.WriteFile(podmanAuth, []byte(`{"auths":{"quay.io":{"auth":"`+encoded+`"}}}`), 0o600))
+		t.Setenv("DOCKER_CONFIG", "")
+		t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+
+		podRes, err := Run(ctx, Options{
+			BinaryName: "mycli",
+			Category:   CategoryCatalog,
+			Offline:    true,
+		})
+		require.NoError(t, err)
+		podChk, ok := findCheck(podRes, CategoryCatalog, "keychain-cat")
+		require.True(t, ok)
+		assert.Contains(t, podChk.Message, "credentials: podman auths ("+podmanAuth+")")
+		assert.NotContains(t, podChk.Message, "pod-secret")
+	})
+
+	t.Run("supports profile-qualified AuthProvider, read-only token context, discovery, and expired handler fallback", func(t *testing.T) {
+		isolatedXDG(t)
+
+		var sawProfile string
+		var sawReadOnly bool
+		profileHandler := &profileInspectHandler{
+			MockHandler: auth.NewMockHandler("github"),
+			onStatus: func(ctx context.Context) (*auth.Status, error) {
+				sawProfile = auth.ProfileFromContext(ctx)
+				sawReadOnly = auth.ReadOnlyTokensFromContext(ctx)
+				return &auth.Status{
+					Authenticated: true,
+					ExpiresAt:     time.Now().Add(time.Hour),
+				}, nil
+			},
+		}
+
+		expiredHandler := auth.NewMockHandler("expired-auth")
+		expiredHandler.SetAuthenticated(&auth.Claims{Username: "olduser"})
+		expiredHandler.StatusResult.ExpiresAt = time.Now().Add(-time.Hour)
+
+		reg := auth.NewRegistry()
+		discovered := false
+		reg.SetDiscoveryFunc(func(_ context.Context) error {
+			if discovered {
+				return nil
+			}
+			discovered = true
+			_ = reg.Register(profileHandler)
+			_ = reg.Register(expiredHandler)
+			return nil
+		})
+
+		ns := catalog.NewNativeCredentialStoreFor("mycli", nil)
+		require.NoError(t, ns.SetCredential("expired.example.com", "fallbackuser", "fallbackpass", ""))
+
+		cfg := &config.Config{
+			Settings: config.Settings{DisableOfficialCatalog: true},
+			Catalogs: []config.CatalogConfig{
+				{Name: "profile-cat", Type: config.CatalogTypeOCI, URL: "oci://ghcr.io/org/cat", AuthProvider: "github@work"},
+				{Name: "expired-cat", Type: config.CatalogTypeOCI, URL: "oci://expired.example.com/org/cat", AuthProvider: "expired-auth"},
+			},
+		}
+		ctx := config.WithConfig(auth.WithRegistry(context.Background(), reg), cfg)
+
+		res, err := Run(ctx, Options{
+			BinaryName: "mycli",
+			Category:   CategoryCatalog,
+			Offline:    true,
+		})
+		require.NoError(t, err)
+		assert.True(t, discovered, "CategoryCatalog run must trigger auth registry discovery")
+		assert.Equal(t, "work", sawProfile)
+		assert.True(t, sawReadOnly, "doctor must inspect handler status with WithReadOnlyTokens")
+
+		profChk, ok := findCheck(res, CategoryCatalog, "profile-cat")
+		require.True(t, ok)
+		assert.Contains(t, profChk.Message, "credentials: auth handler (github@work)")
+
+		expChk, ok := findCheck(res, CategoryCatalog, "expired-cat")
+		require.True(t, ok)
+		assert.Contains(t, expChk.Message, "credentials: native store")
+	})
+}
+
+type profileInspectHandler struct {
+	*auth.MockHandler
+	onStatus func(ctx context.Context) (*auth.Status, error)
+}
+
+func (h *profileInspectHandler) Status(ctx context.Context) (*auth.Status, error) {
+	if h.onStatus != nil {
+		return h.onStatus(ctx)
+	}
+	return h.MockHandler.Status(ctx)
 }

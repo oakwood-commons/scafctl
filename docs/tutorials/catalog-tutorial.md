@@ -822,6 +822,16 @@ scafctl checks these credential locations in order:
 | 3 | `$XDG_RUNTIME_DIR/containers/auth.json` |
 | 4 | `~/.config/containers/auth.json` |
 
+To inspect which container-config and native registry credentials scafctl discovers (and which credential source each configured OCI catalog uses), run:
+
+```shell
+# List auth handlers, catalogs, and discovered Docker/Podman/native registry credentials
+scafctl auth status --all
+
+# Check configured OCI catalogs and their effective credential source (works with --offline too)
+scafctl doctor --category catalog
+```
+
 ### Step 2: Push a Solution to a Remote Registry
 
 Make sure `greeting@1.0.0` is in your local catalog, then push it:
