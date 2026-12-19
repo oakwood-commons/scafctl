@@ -181,10 +181,35 @@ func TestCommandOAuth2_AddListRemove_EndToEndUnit(t *testing.T) {
 		"--callback-host", "localhost",
 		"--callback-path", "/callback",
 		"--disable-pkce",
+		"--disable-state",
 		"--force",
 	)
 	require.NoError(t, err, "stderr: %s", stderr)
 	assert.Contains(t, stdout, `Updated custom OAuth2 handler "quay"`)
+
+	// Verify disableState and responseType round-trip through config persistence and list output.
+	listAfterUpdate, _, err := executeOAuth2RootCmd(t, ctx, cliParams, configPath, "", "list", "-o", "json")
+	require.NoError(t, err)
+	var updatedList []appconfig.SanitizedCustomOAuth2
+	require.NoError(t, json.Unmarshal([]byte(listAfterUpdate), &updatedList))
+	require.Len(t, updatedList, 3)
+	assert.Equal(t, "quay", updatedList[0].Name)
+	assert.Equal(t, "token", updatedList[0].ResponseType)
+	assert.True(t, updatedList[0].DisablePKCE)
+	assert.True(t, updatedList[0].DisableState)
+
+	// Reject --disable-state without --response-type token.
+	_, stderr, err = executeOAuth2RootCmd(
+		t, ctx, cliParams, configPath, "",
+		"add", "bad-state",
+		"--authorize-url", "https://idp.example.com/oauth2/authorize",
+		"--token-url", "https://idp.example.com/oauth2/token",
+		"--client-id", "cid",
+		"--disable-state",
+	)
+	require.Error(t, err)
+	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+	assert.Contains(t, stderr, "disableState is only valid when responseType is token")
 
 	// 7. Shell completion on remove suggests configured customOAuth2 names.
 	rmCmd := commandOAuth2Remove(cliParams, terminal.NewIOStreams(nil, &bytes.Buffer{}, &bytes.Buffer{}, false), "")

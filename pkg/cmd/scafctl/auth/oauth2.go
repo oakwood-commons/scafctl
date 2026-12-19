@@ -57,6 +57,7 @@ var oauth2ListColumnHints = map[string]tui.ColumnHint{
 	"callbackHost":              {Hidden: true},
 	"deviceCodePollInterval":    {Hidden: true},
 	"disablePKCE":               {Hidden: true},
+	"disableState":              {Hidden: true},
 	"responseType":              {Hidden: true},
 	"verifyURL":                 {Hidden: true},
 	"identityFields":            {Hidden: true},
@@ -156,6 +157,7 @@ type OAuth2AddOptions struct {
 	CallbackHost              string
 	DeviceCodePollInterval    int
 	DisablePKCE               bool
+	DisableState              bool
 	ResponseType              string
 	VerifyURL                 string
 	Registry                  string
@@ -197,6 +199,7 @@ func commandOAuth2Add(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ 
 			    --client-id my-quay-app \
 			    --default-flow interactive \
 			    --response-type token \
+			    --disable-state \
 			    --callback-port 8400 \
 			    --scopes repo:read \
 			    --registry quay.io \
@@ -264,6 +267,7 @@ func commandOAuth2Add(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ 
 	cmd.Flags().StringVar(&opts.CallbackHost, "callback-host", "", "Callback host for interactive flow (localhost, 127.0.0.1, ::1)")
 	cmd.Flags().IntVar(&opts.DeviceCodePollInterval, "device-code-poll-interval", 0, "Polling interval in seconds for device_code flow (0 = server default)")
 	cmd.Flags().BoolVar(&opts.DisablePKCE, "disable-pkce", false, "Disable PKCE for servers that reject code_challenge parameters")
+	cmd.Flags().BoolVar(&opts.DisableState, "disable-state", false, "Disable OAuth2 state validation for non-compliant implicit-grant servers that omit state (requires --response-type token)")
 	cmd.Flags().StringVar(&opts.ResponseType, "response-type", "", "OAuth2 authorization response type (code or token)")
 	cmd.Flags().StringVar(&opts.VerifyURL, "verify-url", "", "Optional token verification endpoint URL")
 	cmd.Flags().StringVar(&opts.Registry, "registry", "", "Optional OCI registry host for automatic credential bridging")
@@ -526,6 +530,9 @@ func applyOAuth2AddFlagOverrides(entry *appconfig.CustomOAuth2Config, opts *OAut
 	}
 	if isSet("disable-pkce", opts.DisablePKCE) {
 		entry.DisablePKCE = opts.DisablePKCE
+	}
+	if isSet("disable-state", opts.DisableState) {
+		entry.DisableState = opts.DisableState
 	}
 	if isSet("response-type", opts.ResponseType != "") {
 		entry.ResponseType = opts.ResponseType

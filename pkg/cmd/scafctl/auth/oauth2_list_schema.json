@@ -54,7 +54,8 @@
           "callbackPort",
           "callbackPath",
           "deviceCodePollInterval",
-          "disablePKCE"
+          "disablePKCE",
+          "disableState"
         ],
         "layout": "table"
       },
@@ -199,6 +200,11 @@
         "type": "boolean",
         "title": "Disable PKCE",
         "description": "Whether PKCE is disabled for interactive flow"
+      },
+      "disableState": {
+        "type": "boolean",
+        "title": "Disable State",
+        "description": "Whether OAuth2 state validation is disabled for implicit grant flow"
       },
       "responseType": {
         "type": "string",

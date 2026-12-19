@@ -182,6 +182,9 @@ func TestSanitizeConfig(t *testing.T) {
 						SubjectTokenType:          DefaultSubjectTokenType,
 						Token:                     "secret://quay-robot-token",
 						Username:                  "myorg+ci_robot",
+						DisablePKCE:               true,
+						DisableState:              true,
+						ResponseType:              "token",
 						TokenExchange: &TokenExchangeConfig{
 							URL:         "https://quay.io/api/v1/user/apptoken",
 							RequestBody: "should-not-appear-either",
@@ -210,6 +213,9 @@ func TestSanitizeConfig(t *testing.T) {
 		assert.Equal(t, RedactedValue, oc.FederatedToken)
 		assert.Equal(t, RedactedValue, oc.Token)
 		assert.Equal(t, "myorg+ci_robot", oc.Username, "literal username should be preserved")
+		assert.True(t, oc.DisablePKCE)
+		assert.True(t, oc.DisableState)
+		assert.Equal(t, "token", oc.ResponseType)
 		assert.Equal(t, "api://quay", oc.Audience)
 		assert.Equal(t, WorkloadIdentityGrantTokenExchange, oc.WorkloadIdentityGrantType)
 		assert.Equal(t, DefaultSubjectTokenType, oc.SubjectTokenType)

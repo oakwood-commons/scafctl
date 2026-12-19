@@ -463,6 +463,9 @@ func TestValidateConfig(t *testing.T) {
 		{name: "responseType token no tokenURL ok", cfg: config.CustomOAuth2Config{Name: "t", ClientID: "c", AuthorizeURL: "https://x.com/a", ResponseType: "token"}},
 		{name: "responseType invalid", cfg: config.CustomOAuth2Config{Name: "t", TokenURL: "https://x.com/token", ClientID: "c", ResponseType: "bad"}, wantErr: "unknown responseType"},
 		{name: "responseType token with device_code flow", cfg: config.CustomOAuth2Config{Name: "t", ClientID: "c", AuthorizeURL: "https://x.com/a", ResponseType: "token", DefaultFlow: "device_code"}, wantErr: "implicit grant (responseType=token) only supports interactive flow"},
+		{name: "disableState with responseType token valid", cfg: config.CustomOAuth2Config{Name: "t", ClientID: "c", AuthorizeURL: "https://x.com/a", ResponseType: "token", DisableState: true}},
+		{name: "disableState with responseType code rejected", cfg: config.CustomOAuth2Config{Name: "t", TokenURL: "https://x.com/token", ClientID: "c", AuthorizeURL: "https://x.com/a", ResponseType: "code", DisableState: true}, wantErr: "disableState is only valid when responseType is token"},
+		{name: "disableState with default responseType rejected", cfg: config.CustomOAuth2Config{Name: "t", TokenURL: "https://x.com/token", ClientID: "c", AuthorizeURL: "https://x.com/a", DisableState: true}, wantErr: "disableState is only valid when responseType is token"},
 		{name: "invalid callbackHost", cfg: config.CustomOAuth2Config{Name: "t", TokenURL: "https://x.com/token", ClientID: "c", AuthorizeURL: "https://x.com/a", CallbackHost: "evil.com"}, wantErr: "not allowed"},
 		{name: "invalid callbackPath", cfg: config.CustomOAuth2Config{Name: "t", TokenURL: "https://x.com/token", ClientID: "c", AuthorizeURL: "https://x.com/a", CallbackPath: "no-slash"}, wantErr: "must start with /"},
 		{name: "valid callbackHost and path", cfg: config.CustomOAuth2Config{Name: "t", TokenURL: "https://x.com/token", ClientID: "c", AuthorizeURL: "https://x.com/a", CallbackHost: "127.0.0.1", CallbackPath: "/auth/callback"}},
@@ -765,6 +768,197 @@ func TestHandler_ImplicitGrantLogin_ContextCancelled(t *testing.T) {
 	}
 	// Should fail with context cancelled (server can't start or times out)
 	assert.Error(t, err)
+}
+
+func TestNew_DisableStateRequiresResponseTypeToken(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name         string
+		responseType string
+		wantErr      bool
+	}{
+		{name: "default empty responseType rejected", responseType: "", wantErr: true},
+		{name: "code responseType rejected", responseType: "code", wantErr: true},
+		{name: "token responseType allowed", responseType: "token", wantErr: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, err := New(config.CustomOAuth2Config{
+				Name:         "test-disable-state",
+				ClientID:     "cid",
+				AuthorizeURL: "https://example.com/authorize",
+				TokenURL:     "https://example.com/token",
+				ResponseType: tc.responseType,
+				DisableState: true,
+			}, WithSecretStore(secrets.NewMockStore()))
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "disableState is only valid when responseType is token")
+				assert.Nil(t, h)
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, h)
+				assert.True(t, h.cfg.DisableState)
+				assert.True(t, h.cfg.DisablePKCE)
+			}
+		})
+	}
+}
+
+func TestHandler_ImplicitGrant_DisableState(t *testing.T) {
+	t.Parallel()
+
+	t.Run("omitting state fails with 403 and timeout hint when DisableState is false", func(t *testing.T) {
+		t.Parallel()
+
+		store := secrets.NewMockStore()
+		h, err := New(config.CustomOAuth2Config{
+			Name:         "imp-state-required",
+			ClientID:     "cid",
+			AuthorizeURL: "https://example.com/authorize",
+			ResponseType: "token",
+			DisableState: false,
+		}, WithSecretStore(store))
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		statusCh := make(chan int, 1)
+		errCh := make(chan error, 1)
+		h.openBrowser = func(_ context.Context, rawAuthURL string) error {
+			u, parseErr := url.Parse(rawAuthURL)
+			if parseErr != nil {
+				return parseErr
+			}
+			assert.True(t, u.Query().Has("state"), "authorize URL must include state when DisableState is false")
+			assert.NotEmpty(t, u.Query().Get("state"))
+			redirectURI := u.Query().Get("redirect_uri")
+			go func() {
+				reqCtx, reqCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer reqCancel()
+				req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodPost, redirectURI+"/token",
+					strings.NewReader("access_token=omitted-state-tok&token_type=Bearer&expires_in=3600"))
+				if reqErr != nil {
+					errCh <- reqErr
+					cancel()
+					return
+				}
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				req.Header.Set("Origin", redirectURI)
+				resp, doErr := http.DefaultClient.Do(req)
+				if doErr != nil {
+					errCh <- doErr
+					cancel()
+					return
+				}
+				_ = resp.Body.Close()
+				statusCh <- resp.StatusCode
+				// Cancel after receiving 403 because callback server does not emit a result on state mismatch.
+				cancel()
+			}()
+			return nil
+		}
+
+		_, loginErr := h.Login(ctx, auth.LoginOptions{Flow: auth.FlowInteractive})
+		select {
+		case reqErr := <-errCh:
+			require.NoError(t, reqErr)
+		default:
+		}
+		assert.Equal(t, http.StatusForbidden, <-statusCh)
+		require.ErrorIs(t, loginErr, auth.ErrTimeout)
+		assert.Contains(t, loginErr.Error(), "disableState: true")
+		assert.Contains(t, loginErr.Error(), "--disable-state")
+
+		_, tokErr := h.GetToken(context.Background(), auth.TokenOptions{})
+		require.Error(t, tokErr, "no token should be stored after rejected callback")
+	})
+
+	t.Run("omitting state succeeds and stores token when DisableState is true", func(t *testing.T) {
+		t.Parallel()
+
+		store := secrets.NewMockStore()
+		h, err := New(config.CustomOAuth2Config{
+			Name:         "imp-state-disabled",
+			ClientID:     "cid",
+			AuthorizeURL: "https://example.com/authorize?state=preexisting&prompt=login",
+			ResponseType: "token",
+			DisableState: true,
+		}, WithSecretStore(store))
+		require.NoError(t, err)
+
+		statusCh := make(chan int, 1)
+		errCh := make(chan error, 1)
+		h.openBrowser = func(_ context.Context, rawAuthURL string) error {
+			u, parseErr := url.Parse(rawAuthURL)
+			if parseErr != nil {
+				return parseErr
+			}
+			assert.False(t, u.Query().Has("state"), "authorize URL must omit state (including any pre-existing state param) when DisableState is true")
+			assert.Equal(t, "login", u.Query().Get("prompt"), "unrelated query params on authorizeURL must be preserved")
+			redirectURI := u.Query().Get("redirect_uri")
+			go func() {
+				reqCtx, reqCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer reqCancel()
+				req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodPost, redirectURI+"/token",
+					strings.NewReader("access_token=quay-implicit-tok&token_type=Bearer&expires_in=3600"))
+				if reqErr != nil {
+					errCh <- reqErr
+					return
+				}
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				req.Header.Set("Origin", redirectURI)
+				resp, doErr := http.DefaultClient.Do(req)
+				if doErr != nil {
+					errCh <- doErr
+					return
+				}
+				_ = resp.Body.Close()
+				statusCh <- resp.StatusCode
+			}()
+			return nil
+		}
+
+		res, loginErr := h.Login(context.Background(), auth.LoginOptions{Flow: auth.FlowInteractive})
+		require.NoError(t, loginErr)
+		require.NotNil(t, res)
+		select {
+		case reqErr := <-errCh:
+			require.NoError(t, reqErr)
+		default:
+		}
+		assert.Equal(t, http.StatusOK, <-statusCh)
+
+		tok, tokErr := h.GetToken(context.Background(), auth.TokenOptions{})
+		require.NoError(t, tokErr)
+		assert.Equal(t, "quay-implicit-tok", tok.AccessToken)
+	})
+
+	t.Run("timeout when DisableState is true returns plain ErrTimeout without disableState hint", func(t *testing.T) {
+		t.Parallel()
+
+		store := secrets.NewMockStore()
+		h, err := New(config.CustomOAuth2Config{
+			Name:         "imp-state-disabled-timeout",
+			ClientID:     "cid",
+			AuthorizeURL: "https://example.com/authorize",
+			ResponseType: "token",
+			DisableState: true,
+		}, WithSecretStore(store))
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		h.openBrowser = func(_ context.Context, _ string) error {
+			cancel()
+			return nil
+		}
+
+		_, loginErr := h.Login(ctx, auth.LoginOptions{Flow: auth.FlowInteractive})
+		require.ErrorIs(t, loginErr, auth.ErrTimeout)
+		assert.NotContains(t, loginErr.Error(), "disableState")
+	})
 }
 
 func BenchmarkHandler_ExchangeAuthCode(b *testing.B) {

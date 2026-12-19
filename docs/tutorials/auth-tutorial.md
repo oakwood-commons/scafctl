@@ -2753,6 +2753,7 @@ scafctl auth oauth2 add quay \
   --client-id your-app-client-id \
   --default-flow interactive \
   --response-type token \
+  --disable-state \
   --callback-port 8400 \
   --scopes repo:read \
   --registry quay.io \
@@ -2788,6 +2789,7 @@ auth:
       clientID: "your-app-client-id"
       defaultFlow: interactive
       responseType: token    # Quay uses implicit grant (response_type=token; tokenURL not needed)
+      disableState: true     # Required for Quay (omits state in redirect fragment); only valid when responseType is token
       callbackPort: 8400     # Match the Redirect URI registered on the Quay OAuth app (http://localhost:8400)
       scopes:
         - "repo:read"
@@ -2814,7 +2816,7 @@ scafctl catalog login quay.io
 
 Custom handlers support five authentication flows:
 
-- **Interactive** (authorization code + PKCE) -- requires `authorizeURL`. Set `responseType: token` for implicit grant servers. Set `disablePKCE: true` for servers that support auth code but reject PKCE parameters
+- **Interactive** (authorization code + PKCE) -- requires `authorizeURL`. Set `responseType: token` for implicit grant servers. Set `disablePKCE: true` for servers that support auth code but reject PKCE parameters. Set `disableState: true` (`--disable-state`) only when `responseType: token` is configured and the implicit-grant server omits `state` from its redirect fragment (for example, Quay); rejected for authorization code flows so CSRF state protection cannot be disabled there
 - **Device code** (RFC 8628) -- requires `deviceAuthURL`
 - **Workload identity** (`workload_identity`, RFC 7523 JWT client assertion & RFC 8693 token exchange) -- requires `federatedToken` (`file://`, `env://`, or `secret://`) or `federatedTokenFile`; re-reads rotated token files automatically on refresh
 - **Client credentials** (`client_credentials`, RFC 6749) -- requires `clientSecret` (supports `secret://`, `file://`, `env://`, or literal) or `dynamicClientRegistration`

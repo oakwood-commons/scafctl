@@ -201,6 +201,7 @@ type SanitizedCustomOAuth2 struct {
 	CallbackHost              string                              `json:"callbackHost,omitempty" yaml:"callbackHost,omitempty" doc:"Callback host" maxLength:"253"`
 	DeviceCodePollInterval    int                                 `json:"deviceCodePollInterval,omitempty" yaml:"deviceCodePollInterval,omitempty" doc:"Device code poll interval"`
 	DisablePKCE               bool                                `json:"disablePKCE,omitempty" yaml:"disablePKCE,omitempty" doc:"Disable PKCE"`
+	DisableState              bool                                `json:"disableState,omitempty" yaml:"disableState,omitempty" doc:"Disable OAuth2 state validation (implicit grant only)"`
 	ResponseType              string                              `json:"responseType,omitempty" yaml:"responseType,omitempty" doc:"OAuth2 response type" maxLength:"16"`
 	VerifyURL                 string                              `json:"verifyURL,omitempty" yaml:"verifyURL,omitempty" doc:"Token verification endpoint" maxLength:"2048"`
 	IdentityFields            *IdentityFieldMapping               `json:"identityFields,omitempty" yaml:"identityFields,omitempty" doc:"Field mapping from verify response to identity claims"`
@@ -438,6 +439,7 @@ func SanitizeCustomOAuth2(oc CustomOAuth2Config) SanitizedCustomOAuth2 {
 		CallbackHost:              oc.CallbackHost,
 		DeviceCodePollInterval:    oc.DeviceCodePollInterval,
 		DisablePKCE:               oc.DisablePKCE,
+		DisableState:              oc.DisableState,
 		ResponseType:              oc.ResponseType,
 		VerifyURL:                 oc.VerifyURL,
 		IdentityFields:            oc.IdentityFields,

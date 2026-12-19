@@ -261,6 +261,10 @@ func (h *Handler) IsCustomConfig() bool {
 
 // New creates a new generic OAuth2 auth handler from a CustomOAuth2Config.
 func New(cfg config.CustomOAuth2Config, opts ...Option) (*Handler, error) {
+	if cfg.DisableState && cfg.ResponseType != "token" {
+		return nil, fmt.Errorf("custom OAuth2 handler %q: disableState is only valid when responseType is token (implicit grant); authorization code flows require CSRF state protection", cfg.Name)
+	}
+
 	// Implicit grant flow does not use PKCE.
 	if cfg.ResponseType == "token" {
 		cfg.DisablePKCE = true
@@ -3000,9 +3004,13 @@ func (h *Handler) exchangeAuthCode(ctx context.Context, code, redirectURI, codeV
 // ---------- flow: implicit grant (response_type=token) ----------
 
 func (h *Handler) implicitGrantLogin(ctx context.Context, opts auth.LoginOptions, scopes []string, callbackPort int) (*tokenResponse, *oauth.CallbackServer, bool, error) {
-	state, err := oauth.GenerateCodeVerifier()
-	if err != nil {
-		return nil, nil, false, fmt.Errorf("generate state: %w", err)
+	var state string
+	if !h.cfg.DisableState {
+		var err error
+		state, err = oauth.GenerateCodeVerifier()
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("generate state: %w", err)
+		}
 	}
 
 	callbackServer, err := oauth.StartImplicitCallbackServer(ctx, callbackPort, state, h.callbackOpts(ctx)...)
@@ -3019,7 +3027,11 @@ func (h *Handler) implicitGrantLogin(ctx context.Context, opts auth.LoginOptions
 	q.Set("response_type", "token")
 	q.Set("client_id", h.effectiveClientID(ctx))
 	q.Set("redirect_uri", callbackServer.RedirectURI)
-	q.Set("state", state)
+	if h.cfg.DisableState {
+		q.Del("state")
+	} else {
+		q.Set("state", state)
+	}
 	if len(scopes) > 0 {
 		q.Set("scope", strings.Join(scopes, " "))
 	}
@@ -3059,6 +3071,10 @@ func (h *Handler) implicitGrantLogin(ctx context.Context, opts auth.LoginOptions
 		}
 		return resp, callbackServer, true, nil
 	case <-ctx.Done():
+		if !h.cfg.DisableState {
+			h.logger.V(1).Info("implicit grant callback timed out while state validation is enabled; if the server omits state in the redirect fragment, set disableState: true (--disable-state)")
+			return nil, callbackServer, false, fmt.Errorf("%w: if the browser showed a state mismatch (HTTP 403) because the server omitted the state parameter in the redirect fragment (for example, Quay), set disableState: true (or --disable-state) on this handler", auth.ErrTimeout)
+		}
 		return nil, callbackServer, false, auth.ErrTimeout
 	}
 }
@@ -4118,6 +4134,9 @@ func ValidateConfigFor(cfg config.CustomOAuth2Config, binaryNames ...string) err
 	switch cfg.ResponseType {
 	case "", "code":
 		// default authorization code flow
+		if cfg.DisableState {
+			return fmt.Errorf("custom OAuth2 handler %q: disableState is only valid when responseType is token (implicit grant); authorization code flows require CSRF state protection", cfg.Name)
+		}
 	case "token":
 		if cfg.AuthorizeURL == "" {
 			return fmt.Errorf("custom OAuth2 handler %q: authorizeURL is required when responseType is token", cfg.Name)
