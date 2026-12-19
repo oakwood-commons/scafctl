@@ -367,6 +367,13 @@ func (s *NativeCredentialStore) GetPreviousUsername(host string) string {
 	return ""
 }
 
+// HasCredential reports whether the native credential index contains an entry
+// with a non-empty username for host, without accessing the encrypted secrets
+// store or decrypting passwords.
+func (s *NativeCredentialStore) HasCredential(host string) bool {
+	return s.GetPreviousUsername(host) != ""
+}
+
 // DeleteCredential removes the credential for the given registry host.
 // The host is normalized so that Docker Hub variants resolve to the canonical key.
 func (s *NativeCredentialStore) DeleteCredential(host string) error {

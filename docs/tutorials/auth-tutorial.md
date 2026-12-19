@@ -1351,6 +1351,9 @@ To see your current authentication status:
 # Show status for all handlers
 scafctl auth status
 
+# Include catalogs and registry credentials (Docker/Podman config and native store)
+scafctl auth status --all
+
 # Show status for a specific handler
 scafctl auth status entra
 
@@ -1360,6 +1363,8 @@ scafctl auth status github
 # Output as JSON
 scafctl auth status -o json
 ```
+
+`scafctl auth status --all` (and interactive `-i`) surfaces discovered Docker/Podman container config entries (`$DOCKER_CONFIG/config.json`, `~/.docker/config.json`, and Podman `auth.json` -- including `auths`, `credHelpers`, and `credsStore`) alongside native registry credentials, labeled with their source mechanism and file path without exposing secrets or invoking external credential helpers.
 
 ### Example Output
 

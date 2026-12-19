@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/auth/diagnose"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
@@ -314,6 +315,11 @@ func runCatalogChecks(ctx context.Context, r *runner) []CheckResult {
 		}
 	}
 
+	if authReg := auth.RegistryFromContext(ctx); authReg != nil {
+		_ = authReg.ListContext(ctx)
+	}
+	credStore := catalog.NewCredentialStoreMetadataOnly(logr.Discard(), r.binName)
+
 	checkedCount := 0
 	for i := range cfg.Catalogs {
 		if ctx.Err() != nil {
@@ -324,7 +330,7 @@ func runCatalogChecks(ctx context.Context, r *runner) []CheckResult {
 			continue
 		}
 		checkedCount++
-		res := checkSingleCatalog(ctx, r, cat)
+		res := checkSingleCatalog(ctx, r, cfg, credStore, cat)
 		if ctx.Err() != nil {
 			return results
 		}
@@ -431,7 +437,7 @@ func checkSignaturePolicy(ctx context.Context, cfg *config.Config, binName strin
 	}
 }
 
-func checkSingleCatalog(ctx context.Context, r *runner, cat config.CatalogConfig) CheckResult {
+func checkSingleCatalog(ctx context.Context, r *runner, cfg *config.Config, credStore *catalog.CredentialStore, cat config.CatalogConfig) CheckResult {
 	name := cat.Name
 	if name == "" {
 		name = "<unnamed>"
@@ -522,12 +528,14 @@ func checkSingleCatalog(ctx context.Context, r *runner, cat config.CatalogConfig
 			}
 		}
 
+		credSource := resolveCatalogCredentialSource(ctx, r, cfg, credStore, cat, registry)
+
 		if r.opts.Offline {
 			return CheckResult{
 				Status:   StatusPass,
 				Category: CategoryCatalog,
 				Check:    checkName,
-				Message:  fmt.Sprintf("OCI catalog %s syntax valid (reachability skipped in offline mode)", safeDisplayURL),
+				Message:  fmt.Sprintf("OCI catalog %s syntax valid (reachability skipped in offline mode; credentials: %s)", safeDisplayURL, credSource),
 			}
 		}
 
@@ -547,7 +555,7 @@ func checkSingleCatalog(ctx context.Context, r *runner, cat config.CatalogConfig
 				Status:      StatusWarn,
 				Category:    CategoryCatalog,
 				Check:       checkName,
-				Message:     fmt.Sprintf("could not reach OCI registry %s: %v", registry, explained),
+				Message:     fmt.Sprintf("could not reach OCI registry %s (credentials: %s): %v", registry, credSource, explained),
 				Remediation: probeRemediation,
 			}
 		}
@@ -556,7 +564,7 @@ func checkSingleCatalog(ctx context.Context, r *runner, cat config.CatalogConfig
 				Status:   StatusPass,
 				Category: CategoryCatalog,
 				Check:    checkName,
-				Message:  fmt.Sprintf("OCI registry %s reachable (HTTP %d auth challenge on /v2/)", registry, statusCode),
+				Message:  fmt.Sprintf("OCI registry %s reachable (HTTP %d auth challenge on /v2/; credentials: %s)", registry, statusCode, credSource),
 			}
 		}
 		if statusCode < http.StatusOK || statusCode >= http.StatusMultipleChoices {
@@ -564,7 +572,7 @@ func checkSingleCatalog(ctx context.Context, r *runner, cat config.CatalogConfig
 				Status:      StatusWarn,
 				Category:    CategoryCatalog,
 				Check:       checkName,
-				Message:     fmt.Sprintf("OCI registry %s returned unexpected HTTP %d on /v2/", registry, statusCode),
+				Message:     fmt.Sprintf("OCI registry %s returned unexpected HTTP %d on /v2/ (credentials: %s)", registry, statusCode, credSource),
 				Remediation: fmt.Sprintf("verify OCI /v2/ endpoint and registry URL for %s", registry),
 			}
 		}
@@ -572,7 +580,7 @@ func checkSingleCatalog(ctx context.Context, r *runner, cat config.CatalogConfig
 			Status:   StatusPass,
 			Category: CategoryCatalog,
 			Check:    checkName,
-			Message:  fmt.Sprintf("OCI registry %s reachable (HTTP %d)", registry, statusCode),
+			Message:  fmt.Sprintf("OCI registry %s reachable (HTTP %d; credentials: %s)", registry, statusCode, credSource),
 		}
 
 	default:
@@ -584,6 +592,59 @@ func checkSingleCatalog(ctx context.Context, r *runner, cat config.CatalogConfig
 			Remediation: cfgRemediation,
 		}
 	}
+}
+
+// resolveCatalogCredentialSource determines the effective credential source
+// that runtime OCI catalog access would use for cat/registry, matching the
+// precedence in pkg/catalog/remote.go: authenticated auth handler -> env vars
+// -> Docker/Podman config -> native store -> anonymous.
+func resolveCatalogCredentialSource(
+	ctx context.Context,
+	r *runner,
+	cfg *config.Config,
+	credStore *catalog.CredentialStore,
+	cat config.CatalogConfig,
+	registry string,
+) string {
+	handlerName := cat.AuthProvider
+	if handlerName == "" {
+		var customHandlers []config.CustomOAuth2Config
+		if cfg != nil {
+			customHandlers = cfg.Auth.CustomOAuth2
+		}
+		handlerName = catalog.InferAuthHandler(registry, customHandlers)
+	}
+
+	if handlerName != "" {
+		effectiveProvider := catalog.ApplyRequestAuthProfile(cfg, handlerName, catalog.RequestAuthProfileFromContext(ctx))
+		baseHandler, explicitProfile := auth.ParseProfileKey(effectiveProvider)
+		if authReg := auth.RegistryFromContext(ctx); authReg != nil && baseHandler != "" {
+			if h, ok := authReg.GetRegistered(baseHandler); ok && h != nil {
+				skipStatus := false
+				if r.opts.Offline {
+					if lazy, isLazy := h.(*plugin.LazyAuthHandlerWrapper); isLazy && !lazy.IsInitialized() && lazy.HasVerifyBeforeStart() {
+						skipStatus = true
+					}
+				}
+				if !skipStatus {
+					profile := explicitProfile
+					if !strings.Contains(effectiveProvider, auth.ProfileSeparator) {
+						profile = auth.ResolveActiveProfile(ctx, baseHandler)
+					}
+					hCtx := auth.WithReadOnlyTokens(auth.WithProfileResolved(auth.WithProfile(ctx, profile)))
+					if st, err := h.Status(hCtx); err == nil && st != nil && st.Authenticated &&
+						(st.ExpiresAt.IsZero() || !time.Now().After(st.ExpiresAt)) {
+						return fmt.Sprintf("auth handler (%s)", effectiveProvider)
+					}
+				}
+			}
+		}
+	}
+
+	if credStore != nil {
+		return credStore.DescribeCredentialSource(registry)
+	}
+	return "anonymous"
 }
 
 func sanitizeCatalogURLForDisplay(raw string) string {

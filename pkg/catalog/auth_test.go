@@ -590,3 +590,383 @@ func TestNewCredentialStore_BinaryNameAndContext(t *testing.T) {
 		assert.Equal(t, "mycli-encrypted-secret", cred.Password)
 	})
 }
+
+func TestListDockerConfigEntries(t *testing.T) {
+	t.Run("parses DOCKER_CONFIG auths, identityToken, credHelpers, and deduplicates normalized hosts without leaking secrets", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		t.Setenv("DOCKER_CONFIG", tmpDir)
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+
+		const (
+			secretPass   = "super-secret-password-123"
+			schemePass   = "scheme-secret-password-456"
+			explicitPass = "explicit-secret-password-789"
+			idToken      = "eyJhbGciOiJSUzI1NiJ9.secret-identity-token"
+		)
+		inlineAuth := base64.StdEncoding.EncodeToString([]byte("alice:" + secretPass))
+		schemeAuth := base64.StdEncoding.EncodeToString([]byte("bob:" + schemePass))
+
+		configJSON := `{
+			"credHelpers": {
+				"helper.example.com": "nonexistent-helper-must-not-exec",
+				"https://ghcr.io": "ignored-scheme-alias-helper",
+				"empty-helper.example.com": ""
+			},
+			"auths": {
+				"ghcr.io": { "auth": "` + inlineAuth + `" },
+				"https://ghcr.io": { "auth": "` + schemeAuth + `" },
+				"https://scheme-only.example.com": { "auth": "` + schemeAuth + `" },
+				"explicit.example.com": { "username": "carol", "password": "` + explicitPass + `" },
+				"token.example.com": { "identitytoken": "` + idToken + `" },
+				"https://index.docker.io/v1/": { "auth": "` + inlineAuth + `" },
+				"helper.example.com": { "auth": "` + inlineAuth + `" }
+			}
+		}`
+		configPath := filepath.Join(tmpDir, "config.json")
+		require.NoError(t, os.WriteFile(configPath, []byte(configJSON), 0o600))
+
+		entries, err := ListDockerConfigEntries()
+		require.NoError(t, err)
+
+		byHost := make(map[string]DockerCredentialEntry, len(entries))
+		for _, e := range entries {
+			byHost[e.Host] = e
+			assert.Equal(t, configPath, e.SourcePath)
+			src := e.FormatSource()
+			for _, secret := range []string{secretPass, schemePass, explicitPass, idToken, inlineAuth, schemeAuth} {
+				assert.NotContains(t, e.Username, secret)
+				assert.NotContains(t, e.HelperName, secret)
+				assert.NotContains(t, src, secret)
+			}
+		}
+
+		// Entries are sorted deterministically by normalized host.
+		require.Len(t, entries, 6)
+		assert.Equal(t, []string{
+			"explicit.example.com",
+			"ghcr.io",
+			"helper.example.com",
+			"https://index.docker.io/v1/",
+			"scheme-only.example.com",
+			"token.example.com",
+		}, []string{
+			entries[0].Host,
+			entries[1].Host,
+			entries[2].Host,
+			entries[3].Host,
+			entries[4].Host,
+			entries[5].Host,
+		})
+
+		// Exact normalized key "ghcr.io" wins over "https://ghcr.io" and is NOT
+		// shadowed by an unconsulted credHelpers["https://ghcr.io"] alias.
+		assert.Equal(t, DockerAuthMechanismAuths, byHost["ghcr.io"].Mechanism)
+		assert.Equal(t, "alice", byHost["ghcr.io"].Username)
+		assert.Contains(t, byHost["ghcr.io"].FormatSource(), "docker auths")
+
+		// Scheme-prefixed auths entry is normalized to scheme-stripped host.
+		assert.Equal(t, DockerAuthMechanismAuths, byHost["scheme-only.example.com"].Mechanism)
+		assert.Equal(t, "bob", byHost["scheme-only.example.com"].Username)
+
+		// Explicit username/password decoded without leaking password.
+		assert.Equal(t, DockerAuthMechanismAuths, byHost["explicit.example.com"].Mechanism)
+		assert.Equal(t, "carol", byHost["explicit.example.com"].Username)
+
+		// IdentityToken reported as auths with no token leaked.
+		assert.Equal(t, DockerAuthMechanismAuths, byHost["token.example.com"].Mechanism)
+		assert.Empty(t, byHost["token.example.com"].Username)
+
+		// Docker Hub canonical key preserved.
+		assert.Equal(t, DockerAuthMechanismAuths, byHost["https://index.docker.io/v1/"].Mechanism)
+		assert.Equal(t, "alice", byHost["https://index.docker.io/v1/"].Username)
+
+		// Exact credHelpers entry takes precedence over auths for the same host.
+		assert.Equal(t, DockerAuthMechanismCredHelper, byHost["helper.example.com"].Mechanism)
+		assert.Equal(t, "nonexistent-helper-must-not-exec", byHost["helper.example.com"].HelperName)
+		assert.Contains(t, byHost["helper.example.com"].FormatSource(), "docker credHelper: nonexistent-helper-must-not-exec")
+
+		// CredentialStore methods match package-level helper.
+		cs := NewCredentialStoreMetadataOnly(logr.Discard(), "mycli")
+		assert.Equal(t, configPath, cs.ConfigPath())
+		csEntries, err := cs.ListDockerConfigEntries()
+		require.NoError(t, err)
+		assert.Equal(t, entries, csEntries)
+	})
+
+	t.Run("credsStore applies to empty and inline auths entries matching runtime precedence while credHelpers wins", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		t.Setenv("DOCKER_CONFIG", tmpDir)
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+
+		inlineAuth := base64.StdEncoding.EncodeToString([]byte("alice:inline-secret"))
+		configJSON := `{
+			"credsStore": "osxkeychain",
+			"credHelpers": {
+				"helper.example.com": "desktop"
+			},
+			"auths": {
+				"desktop.example.com": {},
+				"ghcr.io": { "auth": "` + inlineAuth + `" },
+				"https://index.docker.io/v1/": {},
+				"helper.example.com": {}
+			}
+		}`
+		require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "config.json"), []byte(configJSON), 0o600))
+
+		entries, err := ListDockerConfigEntries()
+		require.NoError(t, err)
+		require.Len(t, entries, 4)
+
+		byHost := make(map[string]DockerCredentialEntry, len(entries))
+		for _, e := range entries {
+			byHost[e.Host] = e
+			assert.NotContains(t, e.Username, "inline-secret")
+		}
+
+		assert.Equal(t, DockerAuthMechanismCredsStore, byHost["desktop.example.com"].Mechanism)
+		assert.Equal(t, "osxkeychain", byHost["desktop.example.com"].HelperName)
+		assert.Contains(t, byHost["desktop.example.com"].FormatSource(), "docker credsStore: osxkeychain")
+
+		// credsStore takes precedence over inline auths in CredentialWithSource.
+		assert.Equal(t, DockerAuthMechanismCredsStore, byHost["ghcr.io"].Mechanism)
+		assert.Equal(t, "osxkeychain", byHost["ghcr.io"].HelperName)
+		assert.Empty(t, byHost["ghcr.io"].Username)
+
+		assert.Equal(t, DockerAuthMechanismCredsStore, byHost["https://index.docker.io/v1/"].Mechanism)
+		assert.Equal(t, DockerAuthMechanismCredHelper, byHost["helper.example.com"].Mechanism)
+		assert.Equal(t, "desktop", byHost["helper.example.com"].HelperName)
+	})
+
+	t.Run("skips empty and malformed auths entries when credsStore is absent", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		t.Setenv("DOCKER_CONFIG", tmpDir)
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+
+		noColon := base64.StdEncoding.EncodeToString([]byte("nocolon"))
+		configJSON := `{
+			"auths": {
+				"empty.example.com": {},
+				"invalid-b64.example.com": { "auth": "!!!bad!!!" },
+				"no-colon.example.com": { "auth": "` + noColon + `" },
+				"user-only.example.com": { "username": "onlyuser" }
+			}
+		}`
+		require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "config.json"), []byte(configJSON), 0o600))
+
+		entries, err := ListDockerConfigEntries()
+		require.NoError(t, err)
+		assert.Empty(t, entries)
+	})
+
+	t.Run("accepts base64 colon auth consistently with runtime without falling through to https alias or native store", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		cfgHome := t.TempDir()
+		t.Setenv("DOCKER_CONFIG", tmpDir)
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("XDG_CONFIG_HOME", cfgHome)
+		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+		t.Setenv("SCAFCTL_REGISTRY_USERNAME", "")
+		t.Setenv("SCAFCTL_REGISTRY_PASSWORD", "")
+
+		emptyColon := base64.StdEncoding.EncodeToString([]byte(":"))
+		fallbackAuth := base64.StdEncoding.EncodeToString([]byte("fallbackuser:fallbackpass"))
+		configPath := filepath.Join(tmpDir, "config.json")
+		require.NoError(t, os.WriteFile(configPath, []byte(`{
+			"auths": {
+				"ghcr.io": { "auth": "`+emptyColon+`" },
+				"https://ghcr.io": { "auth": "`+fallbackAuth+`" }
+			}
+		}`), 0o600))
+
+		ns := NewNativeCredentialStoreFor("mycli", nil)
+		require.NoError(t, ns.SetCredential("ghcr.io", "nativeuser", "nativepass", ""))
+
+		cs := NewCredentialStoreMetadataOnly(logr.Discard(), "mycli")
+		assert.Equal(t, "docker auths ("+configPath+")", cs.DescribeCredentialSource("ghcr.io"))
+
+		entries, err := cs.ListDockerConfigEntries()
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		assert.Equal(t, "ghcr.io", entries[0].Host)
+		assert.Equal(t, DockerAuthMechanismAuths, entries[0].Mechanism)
+		assert.Empty(t, entries[0].Username)
+	})
+
+	t.Run("discovers Podman auth.json under XDG_RUNTIME_DIR and HOME", func(t *testing.T) {
+		fakeHome := t.TempDir()
+		runtimeDir := t.TempDir()
+		t.Setenv("DOCKER_CONFIG", "")
+		t.Setenv("HOME", fakeHome)
+		t.Setenv("USERPROFILE", fakeHome)
+		t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+
+		encoded := base64.StdEncoding.EncodeToString([]byte("poduser:podsecret"))
+		podmanDir := filepath.Join(runtimeDir, "containers")
+		require.NoError(t, os.MkdirAll(podmanDir, 0o700))
+		runtimeAuthPath := filepath.Join(podmanDir, "auth.json")
+		require.NoError(t, os.WriteFile(runtimeAuthPath, []byte(`{"auths":{"quay.io":{"auth":"`+encoded+`"}}}`), 0o600))
+
+		entries, err := ListDockerConfigEntries()
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		assert.Equal(t, "quay.io", entries[0].Host)
+		assert.Equal(t, "poduser", entries[0].Username)
+		assert.Equal(t, runtimeAuthPath, entries[0].SourcePath)
+		assert.Equal(t, "podman auths ("+runtimeAuthPath+")", entries[0].FormatSource())
+
+		// Remove runtime auth.json and verify ~/.config/containers/auth.json with ~ shortening.
+		require.NoError(t, os.Remove(runtimeAuthPath))
+		homePodmanDir := filepath.Join(fakeHome, ".config", "containers")
+		require.NoError(t, os.MkdirAll(homePodmanDir, 0o700))
+		homeAuthPath := filepath.Join(homePodmanDir, "auth.json")
+		require.NoError(t, os.WriteFile(homeAuthPath, []byte(`{"auths":{"ghcr.io":{"auth":"`+encoded+`"}}}`), 0o600))
+
+		homeEntries, err := ListDockerConfigEntries()
+		require.NoError(t, err)
+		require.Len(t, homeEntries, 1)
+		assert.Equal(t, "ghcr.io", homeEntries[0].Host)
+		assert.Equal(t, homeAuthPath, homeEntries[0].SourcePath)
+		assert.Equal(t, "podman auths (~"+string(filepath.Separator)+filepath.Join(".config", "containers", "auth.json")+")", homeEntries[0].FormatSource())
+	})
+
+	t.Run("returns error for malformed JSON config and nil for nil store", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		t.Setenv("DOCKER_CONFIG", tmpDir)
+		require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "config.json"), []byte(`{invalid-json`), 0o600))
+
+		_, err := ListDockerConfigEntries()
+		require.Error(t, err)
+
+		cs := NewCredentialStoreMetadataOnly(logr.Discard(), "mycli")
+		_, csErr := cs.ListDockerConfigEntries()
+		require.Error(t, csErr)
+
+		var nilStore *CredentialStore
+		assert.Empty(t, nilStore.ConfigPath())
+		nilEntries, nilErr := nilStore.ListDockerConfigEntries()
+		require.NoError(t, nilErr)
+		assert.Nil(t, nilEntries)
+		assert.Equal(t, "anonymous", nilStore.DescribeCredentialSource("ghcr.io"))
+
+		emptyStore := &CredentialStore{logger: logr.Discard()}
+		assert.Empty(t, emptyStore.ConfigPath())
+		emptyEntries, emptyErr := emptyStore.ListDockerConfigEntries()
+		require.NoError(t, emptyErr)
+		assert.Nil(t, emptyEntries)
+	})
+
+	t.Run("returns nil without error when no container config file exists", func(t *testing.T) {
+		fakeHome := t.TempDir()
+		t.Setenv("DOCKER_CONFIG", t.TempDir())
+		t.Setenv("HOME", fakeHome)
+		t.Setenv("USERPROFILE", fakeHome)
+		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+
+		if findDockerConfig() != "" {
+			t.Skip("host has system-level /run/containers/<uid>/auth.json")
+		}
+		entries, err := ListDockerConfigEntries()
+		require.NoError(t, err)
+		assert.Nil(t, entries)
+
+		cs := NewCredentialStoreMetadataOnly(logr.Discard(), "mycli")
+		assert.Empty(t, cs.ConfigPath())
+		csEntries, csErr := cs.ListDockerConfigEntries()
+		require.NoError(t, csErr)
+		assert.Nil(t, csEntries)
+	})
+}
+
+func TestCredentialStore_DescribeCredentialSource_Precedence(t *testing.T) {
+	fakeHome := t.TempDir()
+	cfgHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("SCAFCTL_REGISTRY_USERNAME", "")
+	t.Setenv("SCAFCTL_REGISTRY_PASSWORD", "")
+
+	// Seed a native credential for ghcr.io under custom binary name "mycli".
+	ns := NewNativeCredentialStoreFor("mycli", nil)
+	require.NoError(t, ns.SetCredential("ghcr.io", "nativeuser", "native-secret-xyz", ""))
+
+	dockerDir := filepath.Join(fakeHome, ".docker")
+	require.NoError(t, os.MkdirAll(dockerDir, 0o700))
+	dockerPath := filepath.Join(dockerDir, "config.json")
+	t.Setenv("DOCKER_CONFIG", "")
+
+	t.Run("env beats credHelpers, credsStore, auths, and native store", func(t *testing.T) {
+		t.Setenv("SCAFCTL_REGISTRY_USERNAME", "envuser")
+		t.Setenv("SCAFCTL_REGISTRY_PASSWORD", "env-secret-abc")
+		require.NoError(t, os.WriteFile(dockerPath, []byte(`{"credHelpers":{"ghcr.io":"desktop"},"credsStore":"osxkeychain"}`), 0o600))
+
+		cs := NewCredentialStoreMetadataOnly(logr.Discard(), "mycli")
+		src := cs.DescribeCredentialSource("ghcr.io")
+		assert.Equal(t, "environment variable (SCAFCTL_REGISTRY_*)", src)
+		assert.NotContains(t, src, "env-secret-abc")
+	})
+
+	t.Run("credHelpers beats credsStore, auths, and native store without executing helper and notes fallback", func(t *testing.T) {
+		require.NoError(t, os.WriteFile(dockerPath, []byte(`{"credHelpers":{"ghcr.io":"nonexistent-helper"},"credsStore":"osxkeychain"}`), 0o600))
+
+		shortPath := "~" + string(filepath.Separator) + filepath.Join(".docker", "config.json")
+		cs := NewCredentialStoreMetadataOnly(logr.Discard(), "mycli")
+		src := cs.DescribeCredentialSource("ghcr.io")
+		assert.Equal(t, "docker credHelper: nonexistent-helper ("+shortPath+") (unverified; fallback: docker credsStore: osxkeychain ("+shortPath+"))", src)
+
+		// Without credsStore, credHelpers notes native store fallback.
+		require.NoError(t, os.WriteFile(dockerPath, []byte(`{"credHelpers":{"ghcr.io":"nonexistent-helper"}}`), 0o600))
+		csNoStore := NewCredentialStoreMetadataOnly(logr.Discard(), "mycli")
+		assert.Equal(t, "docker credHelper: nonexistent-helper ("+shortPath+") (unverified; fallback: native store)", csNoStore.DescribeCredentialSource("ghcr.io"))
+	})
+
+	t.Run("credsStore applies even when auths and credHelpers are empty and notes static fallback when present", func(t *testing.T) {
+		shortPath := "~" + string(filepath.Separator) + filepath.Join(".docker", "config.json")
+		require.NoError(t, os.WriteFile(dockerPath, []byte(`{"credsStore":"osxkeychain"}`), 0o600))
+
+		cs := NewCredentialStoreMetadataOnly(logr.Discard(), "mycli")
+		assert.Equal(t, "docker credsStore: osxkeychain ("+shortPath+") (unverified)", cs.DescribeCredentialSource("quay.io"))
+		assert.Equal(t, "docker credsStore: osxkeychain ("+shortPath+") (unverified; fallback: native store)", cs.DescribeCredentialSource("ghcr.io"))
+	})
+
+	t.Run("auths bare host and https-prefixed host beat native store", func(t *testing.T) {
+		encoded := base64.StdEncoding.EncodeToString([]byte("u:inline-secret"))
+		require.NoError(t, os.WriteFile(dockerPath, []byte(`{"auths":{"ghcr.io":{"auth":"`+encoded+`"},"https://scheme.example.com":{"auth":"`+encoded+`"}}}`), 0o600))
+
+		cs := NewCredentialStoreMetadataOnly(logr.Discard(), "mycli")
+		assert.Equal(t, "docker auths (~"+string(filepath.Separator)+filepath.Join(".docker", "config.json")+")", cs.DescribeCredentialSource("ghcr.io"))
+		assert.Equal(t, "docker auths (~"+string(filepath.Separator)+filepath.Join(".docker", "config.json")+")", cs.DescribeCredentialSource("scheme.example.com"))
+	})
+
+	t.Run("empty auths without credsStore falls back to native store and anonymous", func(t *testing.T) {
+		require.NoError(t, os.WriteFile(dockerPath, []byte(`{"auths":{"ghcr.io":{}}}`), 0o600))
+
+		cs := NewCredentialStoreMetadataOnly(logr.Discard(), "mycli")
+		assert.Equal(t, "native store", cs.DescribeCredentialSource("ghcr.io"))
+		assert.Equal(t, "anonymous", cs.DescribeCredentialSource("unknown.example.com"))
+
+		// Different binary name does not see mycli's native store.
+		otherCS := NewCredentialStoreMetadataOnly(logr.Discard(), "othercli")
+		assert.Equal(t, "anonymous", otherCS.DescribeCredentialSource("ghcr.io"))
+	})
+}
+
+func BenchmarkListDockerConfigEntries(b *testing.B) {
+	tmpDir := b.TempDir()
+	b.Setenv("DOCKER_CONFIG", tmpDir)
+	encoded := base64.StdEncoding.EncodeToString([]byte("alice:secret"))
+	configJSON := `{"credsStore":"osxkeychain","credHelpers":{"helper.example.com":"desktop"},"auths":{"ghcr.io":{"auth":"` + encoded + `"},"quay.io":{}}}`
+	if err := os.WriteFile(filepath.Join(tmpDir, "config.json"), []byte(configJSON), 0o600); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_, _ = ListDockerConfigEntries()
+	}
+}

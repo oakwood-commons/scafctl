@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -19,12 +20,42 @@ import (
 	"oras.land/oras-go/v2/registry/remote/auth"
 )
 
+const (
+	// DockerAuthMechanismAuths indicates inline static credentials in the "auths" map.
+	DockerAuthMechanismAuths = "auths"
+	// DockerAuthMechanismCredHelper indicates a host-specific helper in "credHelpers".
+	DockerAuthMechanismCredHelper = "credHelper"
+	// DockerAuthMechanismCredsStore indicates a default credential store in "credsStore".
+	DockerAuthMechanismCredsStore = "credsStore"
+)
+
+// DockerCredentialEntry describes non-secret metadata for a registry credential
+// discovered in a Docker or Podman config file. Secret material (passwords,
+// tokens, identity tokens, raw base64 auth strings) is never stored or returned.
+type DockerCredentialEntry struct {
+	Host       string `json:"host" yaml:"host"`
+	SourcePath string `json:"sourcePath" yaml:"sourcePath"`
+	Mechanism  string `json:"mechanism" yaml:"mechanism"`
+	HelperName string `json:"helperName,omitempty" yaml:"helperName,omitempty"`
+	Username   string `json:"username,omitempty" yaml:"username,omitempty"`
+}
+
+// FormatSource returns a concise human-readable label describing the container
+// config mechanism, optional helper name, and shortened source file path
+// (e.g. "docker auths (~/.docker/config.json)",
+// "docker credHelper: desktop (~/.docker/config.json)",
+// "docker credsStore: osxkeychain (~/.docker/config.json)").
+func (e DockerCredentialEntry) FormatSource() string {
+	return formatDockerConfigSource(e.Mechanism, e.HelperName, e.SourcePath)
+}
+
 // CredentialStore provides OCI registry credentials from docker config.
 // It supports both static credentials and docker credential helpers,
 // with a fallback to scafctl's native credential store.
 type CredentialStore struct {
 	configPath  string
 	config      *dockerConfig
+	configErr   error
 	nativeStore *NativeCredentialStore
 	logger      logr.Logger
 }
@@ -66,6 +97,16 @@ func NewCredentialStore(logger logr.Logger) (*CredentialStore, error) {
 // directory creation.
 func NewCredentialStoreReadOnly(logger logr.Logger, binaryName string) (*CredentialStore, error) {
 	return newCredentialStore(logger, binaryName, true)
+}
+
+// NewCredentialStoreMetadataOnly creates a strictly read-only credential store
+// for inspecting credential sources (Docker/Podman config and native registry
+// index metadata) without opening the encrypted secrets store, touching the OS
+// keyring, or executing external credential helpers.
+func NewCredentialStoreMetadataOnly(logger logr.Logger, binaryName string) *CredentialStore {
+	nativeStore := NewNativeCredentialStoreFor(binaryName, nil)
+	store, _ := newCredentialStoreWithNativeStore(logger, nativeStore)
+	return store
 }
 
 // NewCredentialStoreFromContext creates a credential store scoped to the binary
@@ -139,6 +180,7 @@ func newCredentialStoreWithNativeStore(logger logr.Logger, nativeStore *NativeCr
 	if configPath != "" {
 		store.logger.V(1).Info("found container auth config", "path", configPath)
 		if err := store.loadConfig(); err != nil {
+			store.configErr = err
 			store.logger.V(1).Info("failed to load docker config, using anonymous auth",
 				"path", configPath,
 				"error", err.Error())
@@ -148,6 +190,117 @@ func newCredentialStoreWithNativeStore(logger logr.Logger, nativeStore *NativeCr
 	}
 
 	return store, nil
+}
+
+// ConfigPath returns the discovered Docker or Podman config file path, or an
+// empty string if no container auth config file was found.
+func (c *CredentialStore) ConfigPath() string {
+	if c == nil {
+		return ""
+	}
+	return c.configPath
+}
+
+// ListDockerConfigEntries returns read-only, non-secret metadata for registry
+// credentials discovered in the store's Docker/Podman config file. It never
+// executes external credential helper binaries and never returns passwords,
+// tokens, identity tokens, or raw base64 auth strings.
+func (c *CredentialStore) ListDockerConfigEntries() ([]DockerCredentialEntry, error) {
+	if c == nil {
+		return nil, nil
+	}
+	if c.config == nil {
+		return nil, c.configErr
+	}
+	return listDockerConfigEntries(c.configPath, c.config), nil
+}
+
+// ListDockerConfigEntries locates and parses the default Docker/Podman config
+// file strictly read-only and returns sorted, deduplicated non-secret metadata
+// entries without opening a secrets store or executing external helpers.
+func ListDockerConfigEntries() ([]DockerCredentialEntry, error) {
+	store, err := newCredentialStoreWithNativeStore(logr.Discard(), nil)
+	if err != nil {
+		return nil, err
+	}
+	return store.ListDockerConfigEntries()
+}
+
+// DescribeCredentialSource reports the effective credential source that
+// CredentialWithSource would consult for host, in runtime precedence order:
+// environment variables -> credHelpers[host] -> credsStore ->
+// auths[host]/https://host -> native store -> anonymous.
+//
+// It inspects local configuration and metadata only: it never invokes external
+// credential helper binaries and never exposes secret material. Because helper
+// binaries are not executed, credHelper and credsStore entries are labeled as
+// unverified along with the next fallback candidate when present.
+func (c *CredentialStore) DescribeCredentialSource(host string) string {
+	if c == nil {
+		return "anonymous"
+	}
+
+	if os.Getenv("SCAFCTL_REGISTRY_USERNAME") != "" && os.Getenv("SCAFCTL_REGISTRY_PASSWORD") != "" {
+		return "environment variable (SCAFCTL_REGISTRY_*)"
+	}
+
+	normHost := normalizeRegistryHost(host)
+
+	if c.config != nil {
+		if helper, ok := c.config.CredHelpers[normHost]; ok && strings.TrimSpace(helper) != "" {
+			primary := formatDockerConfigSource(DockerAuthMechanismCredHelper, strings.TrimSpace(helper), c.configPath)
+			return formatUnverifiedHelperSource(primary, c.describeHelperFallback(normHost, true))
+		}
+
+		if store := strings.TrimSpace(c.config.CredsStore); store != "" {
+			primary := formatDockerConfigSource(DockerAuthMechanismCredsStore, store, c.configPath)
+			return formatUnverifiedHelperSource(primary, c.describeHelperFallback(normHost, false))
+		}
+	}
+
+	if staticSrc := c.describeStaticCredentialSource(normHost); staticSrc != "" {
+		return staticSrc
+	}
+
+	return "anonymous"
+}
+
+func (c *CredentialStore) describeHelperFallback(normHost string, includeCredsStore bool) string {
+	if includeCredsStore && c.config != nil {
+		if store := strings.TrimSpace(c.config.CredsStore); store != "" {
+			return formatDockerConfigSource(DockerAuthMechanismCredsStore, store, c.configPath)
+		}
+	}
+	return c.describeStaticCredentialSource(normHost)
+}
+
+func (c *CredentialStore) describeStaticCredentialSource(normHost string) string {
+	if c.config != nil {
+		if entry, ok := c.config.Auths[normHost]; ok {
+			if valid, _ := extractInlineAuthMetadata(entry); valid {
+				return formatDockerConfigSource(DockerAuthMechanismAuths, "", c.configPath)
+			}
+		}
+
+		if entry, ok := c.config.Auths["https://"+normHost]; ok {
+			if valid, _ := extractInlineAuthMetadata(entry); valid {
+				return formatDockerConfigSource(DockerAuthMechanismAuths, "", c.configPath)
+			}
+		}
+	}
+
+	if c.nativeStore != nil && c.nativeStore.HasCredential(normHost) {
+		return "native store"
+	}
+
+	return ""
+}
+
+func formatUnverifiedHelperSource(primary, fallback string) string {
+	if fallback != "" {
+		return fmt.Sprintf("%s (unverified; fallback: %s)", primary, fallback)
+	}
+	return fmt.Sprintf("%s (unverified)", primary)
 }
 
 // findDockerConfig locates the docker/podman config file.
@@ -225,6 +378,182 @@ func (c *CredentialStore) loadConfig() error {
 		"credHelpers", len(config.CredHelpers))
 
 	return nil
+}
+
+func listDockerConfigEntries(configPath string, cfg *dockerConfig) []DockerCredentialEntry {
+	if cfg == nil {
+		return nil
+	}
+
+	entriesByHost := make(map[string]DockerCredentialEntry, len(cfg.CredHelpers)+len(cfg.Auths))
+
+	// Process credHelpers first (highest precedence within container config).
+	// Only keys that CredentialWithSource actually looks up (exact normalized
+	// host) are considered so unusable aliases cannot shadow usable auths entries.
+	helperKeys := sortedDockerConfigKeys(cfg.CredHelpers)
+	for _, rawHost := range helperKeys {
+		helper := strings.TrimSpace(cfg.CredHelpers[rawHost])
+		if strings.TrimSpace(rawHost) == "" || helper == "" {
+			continue
+		}
+		normHost := normalizeRegistryHost(rawHost)
+		if rawHost != normHost {
+			continue
+		}
+		if _, exists := entriesByHost[normHost]; exists {
+			continue
+		}
+		entriesByHost[normHost] = DockerCredentialEntry{
+			Host:       normHost,
+			SourcePath: configPath,
+			Mechanism:  DockerAuthMechanismCredHelper,
+			HelperName: helper,
+		}
+	}
+
+	// Process auths entries next, matching CredentialWithSource precedence:
+	// when credsStore is set, it takes precedence over inline auths; otherwise
+	// only valid inline auths entries matching runtime lookup keys are included.
+	credsStore := strings.TrimSpace(cfg.CredsStore)
+	authKeys := sortedDockerConfigKeys(cfg.Auths)
+	for _, rawHost := range authKeys {
+		if strings.TrimSpace(rawHost) == "" {
+			continue
+		}
+		normHost := normalizeRegistryHost(rawHost)
+		if rawHost != normHost && rawHost != "https://"+normHost {
+			continue
+		}
+		if _, exists := entriesByHost[normHost]; exists {
+			continue
+		}
+		if credsStore != "" {
+			entriesByHost[normHost] = DockerCredentialEntry{
+				Host:       normHost,
+				SourcePath: configPath,
+				Mechanism:  DockerAuthMechanismCredsStore,
+				HelperName: credsStore,
+			}
+			continue
+		}
+		entry := cfg.Auths[rawHost]
+		if valid, username := extractInlineAuthMetadata(entry); valid {
+			entriesByHost[normHost] = DockerCredentialEntry{
+				Host:       normHost,
+				SourcePath: configPath,
+				Mechanism:  DockerAuthMechanismAuths,
+				Username:   username,
+			}
+		}
+	}
+
+	if len(entriesByHost) == 0 {
+		return nil
+	}
+
+	entries := make([]DockerCredentialEntry, 0, len(entriesByHost))
+	for _, entry := range entriesByHost {
+		entries = append(entries, entry)
+	}
+	slices.SortFunc(entries, func(a, b DockerCredentialEntry) int {
+		return strings.Compare(a.Host, b.Host)
+	})
+	return entries
+}
+
+// sortedDockerConfigKeys returns map keys sorted deterministically by normalized
+// host, preferring exact normalized keys over "https://"-prefixed keys and other
+// aliases so deduplication matches CredentialWithSource lookup priority.
+func sortedDockerConfigKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b string) int {
+		normA := normalizeRegistryHost(a)
+		normB := normalizeRegistryHost(b)
+		if c := strings.Compare(normA, normB); c != 0 {
+			return c
+		}
+		rankA := dockerConfigKeyRank(a, normA)
+		rankB := dockerConfigKeyRank(b, normB)
+		if rankA != rankB {
+			if rankA < rankB {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+	return keys
+}
+
+func dockerConfigKeyRank(raw, norm string) int {
+	if raw == norm {
+		return 0
+	}
+	if raw == "https://"+norm {
+		return 1
+	}
+	return 2
+}
+
+// extractInlineAuthMetadata reports whether entry contains inline credentials
+// usable by credentialFromAuthEntry and returns the non-secret username when
+// available. Passwords, identity tokens, and raw base64 auth strings are never
+// returned.
+func extractInlineAuthMetadata(entry dockerAuthEntry) (bool, string) {
+	if entry.IdentityToken != "" {
+		return true, entry.Username
+	}
+	if entry.Username != "" && entry.Password != "" {
+		return true, entry.Username
+	}
+	if entry.Auth != "" {
+		decoded, err := base64.StdEncoding.DecodeString(entry.Auth)
+		if err != nil {
+			return false, ""
+		}
+		user, _, ok := strings.Cut(string(decoded), ":")
+		if ok {
+			return true, user
+		}
+	}
+	return false, ""
+}
+
+func formatDockerConfigSource(mechanism, helperName, configPath string) string {
+	tool := "docker"
+	if configPath != "" && strings.EqualFold(filepath.Base(configPath), "auth.json") {
+		tool = "podman"
+	}
+
+	label := tool + " " + mechanism
+	if helperName != "" {
+		label += ": " + helperName
+	}
+
+	if displayPath := shortenHomePath(configPath); displayPath != "" {
+		return fmt.Sprintf("%s (%s)", label, displayPath)
+	}
+	return label
+}
+
+func shortenHomePath(p string) string {
+	if p == "" {
+		return ""
+	}
+	homeDir, err := paths.HomeDir()
+	if err != nil || homeDir == "" {
+		return p
+	}
+	rel, err := filepath.Rel(homeDir, p)
+	if err != nil || rel == "." || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(filepath.Separator)) ||
+		filepath.IsAbs(rel) {
+		return p
+	}
+	return "~" + string(filepath.Separator) + rel
 }
 
 // Credential returns the auth credential for a registry host.

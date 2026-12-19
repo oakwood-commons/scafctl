@@ -120,7 +120,7 @@ func CommandDoctor(cliParams *settings.Run, ioStreams *terminal.IOStreams, binar
 			  - config   config.yaml validity, proxy/CA environment, and XDG directory permissions
 			  - secrets  Master-key accessibility, keyring backend, and master.key 0600 permissions
 			  - auth     Registered auth handlers, cached token validity, env vars, and clock skew
-			  - catalog  Configured catalog syntax, signature policy, and registry reachability
+			  - catalog  Configured catalog syntax, signature policy, effective OCI credentials, and registry reachability
 			  - plugins  Cached plugin OS/arch match, cache hygiene, available updates, and solution.lock
 			  - mcp      Workspace and user MCP harness config entries for 'scafctl mcp serve'
 

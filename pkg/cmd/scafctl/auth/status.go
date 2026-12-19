@@ -92,11 +92,12 @@ const (
 // authHandlerColumnHints builds programmatic ColumnHints for the "Auth Handlers"
 // table section: hides the redundant "kind" ("auth") column, marks "handler"
 // and "status" required with top priorities so 80-column priority elision keeps
-// core columns, caps "flow" and non-cluster "profile" widths (preserving the
-// wider cap when cluster-scoped rows are present), and marks "user" as Flex.
-func authHandlerColumnHints(hasClusterRows bool) map[string]tui.ColumnHint {
+// core columns, caps "flow" and default "profile" widths (preserving the wider
+// cap when cluster-scoped or registry source rows are present), and marks
+// "user" as Flex.
+func authHandlerColumnHints(wideProfile bool) map[string]tui.ColumnHint {
 	profileMaxWidth := authHandlerProfileMaxWidth
-	if hasClusterRows {
+	if wideProfile {
 		profileMaxWidth = authHandlerClusterProfileMaxWidth
 	}
 	return map[string]tui.ColumnHint{
@@ -126,8 +127,9 @@ func buildAuthStatusDetailDocument(handlerResults, catalogResults, registryResul
 		}
 	}
 
-	summaryParts := []string{
-		fmt.Sprintf("%d/%d authenticated", authCount, len(handlerResults)),
+	var summaryParts []string
+	if len(handlerResults) > 0 {
+		summaryParts = append(summaryParts, fmt.Sprintf("%d/%d authenticated", authCount, len(handlerResults)))
 	}
 	if showAll && len(catalogResults) > 0 {
 		summaryParts = append(summaryParts, fmt.Sprintf("%d catalogs", len(catalogResults)))
@@ -168,11 +170,13 @@ func buildAuthStatusDetailDocument(handlerResults, catalogResults, registryResul
 		)
 	}
 	if showAll && len(registryResults) > 0 {
+		// Keep handler, user (when non-empty), and profile (source + path) visible
+		// rather than dropping columns; fitDetailTableColumns wraps long paths.
 		doc["registryCredentials"] = projectStatusRows(
 			registryResults,
 			[]string{"handler", "user", "profile"},
 			map[string]bool{"handler": true},
-			[]string{"profile", "user"},
+			nil,
 			hints,
 			maxWidth,
 		)
@@ -535,26 +539,26 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 				w.Warningf("%s", warn)
 			}
 
-			if len(results) == 0 {
-				err := fmt.Errorf("no auth handlers found")
-				w.Errorf("%v", err)
-				return exitcode.WithCode(err, exitcode.GeneralError)
-			}
+			// In interactive mode, show all sections by default -- the TUI lets
+			// users filter/explore freely so there is no reason to hide data.
+			effectiveShowAll := showAll || outputFlags.Interactive
 
-			// Collect catalog and registry data (always, for structured output).
+			// Collect catalog and registry data when all sections are shown.
 			var catalogResults, registryResults []map[string]any
-			if len(args) == 0 {
+			if len(args) == 0 && effectiveShowAll {
 				catalogResults = appendCatalogStatus(ctx, cliParams, nil)
 				binName := ""
 				if cliParams != nil {
 					binName = cliParams.BinaryName
 				}
-				registryResults = appendRegistryCredentials(binName, nil)
+				registryResults = appendRegistryCredentials(binName)
 			}
 
-			// In interactive mode, show all sections by default — the TUI lets
-			// users filter/explore freely so there is no reason to hide data.
-			effectiveShowAll := showAll || outputFlags.Interactive
+			if len(results) == 0 && len(catalogResults) == 0 && len(registryResults) == 0 {
+				err := fmt.Errorf("no auth handlers found")
+				w.Errorf("%v", err)
+				return exitcode.WithCode(err, exitcode.GeneralError)
+			}
 
 			// Filter secondary unauthenticated profile rows per handler unless --all / interactive is set.
 			handlerResults := results
@@ -591,6 +595,7 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 			}
 
 			hasClusterRows := hasClusterScopedRows(handlerResults)
+			wideProfiles := hasClusterRows || (effectiveShowAll && len(registryResults) > 0)
 
 			// Remove internal fields (prefixed with _) before output rendering.
 			for _, r := range results {
@@ -629,7 +634,7 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 					kvx.WithOutputDisplaySchemaJSON(authStatusDisplaySchema),
 				}
 				if !outputFlags.Interactive && !kvx.IsStructuredFormat(format) {
-					hints := authHandlerColumnHints(hasClusterRows)
+					hints := authHandlerColumnHints(wideProfiles)
 					if effectiveShowAll {
 						delete(hints, "kind")
 					}
@@ -657,7 +662,7 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 					kvx.WithOutputNoColor(noColor),
 					kvx.WithOutputDimensions(cardWidth, 0),
 					kvx.WithOutputDisplaySchemaJSON(authStatusDetailSchema),
-					kvx.WithOutputColumnHints(authHandlerColumnHints(hasClusterRows)),
+					kvx.WithOutputColumnHints(authHandlerColumnHints(wideProfiles)),
 				)
 				if err := cardOpts.Write(doc); err != nil {
 					return err
@@ -671,7 +676,7 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 					all = append(all, catalogResults...)
 					all = append(all, registryResults...)
 				}
-				hints := authHandlerColumnHints(hasClusterRows)
+				hints := authHandlerColumnHints(wideProfiles)
 				colOrder := []string{"handler", "profile", "status", "user", "flow", "expiresIn"}
 				if effectiveShowAll {
 					delete(hints, "kind")
@@ -1167,80 +1172,101 @@ func appendCatalogStatus(ctx context.Context, cliParams *settings.Run, results [
 	return results
 }
 
-// appendRegistryCredentials adds rows for stored OCI registry credentials
-// (from `catalog login` or auth bridge). These are shown so users can see all
-// credential sources in one place. Registries already represented by a catalog
-// row are skipped to avoid duplicates.
-func appendRegistryCredentials(binaryName string, results []map[string]any) []map[string]any {
+// appendRegistryCredentials collects rows for discovered OCI registry
+// credentials from Docker/Podman container config files and the native
+// credential store (`catalog login` or auth bridge). Container config entries
+// are ordered before native store entries for the same host to match runtime
+// credential precedence, with each source clearly labeled in the profile column.
+func appendRegistryCredentials(binaryName string) []map[string]any {
+	dockerEntries, _ := catalog.ListDockerConfigEntries()
+
 	nativeStore := catalog.NewNativeCredentialStoreFor(binaryName, nil)
-	entries, err := nativeStore.ListCredentialEntries()
-	if err != nil || len(entries) == 0 {
-		return results
+	nativeEntries, _ := nativeStore.ListCredentialEntries()
+
+	if len(dockerEntries) == 0 && len(nativeEntries) == 0 {
+		return nil
 	}
 
-	// Build set of hosts already represented by a catalog/handler row.
-	// Check both handler names and any registry hosts that might be listed.
-	existingHosts := make(map[string]struct{}, len(results))
-	for _, r := range results {
-		if h, ok := r["handler"].(string); ok {
-			existingHosts[h] = struct{}{}
+	type registryRow struct {
+		host       string
+		precedence int
+		row        map[string]any
+	}
+	rows := make([]registryRow, 0, len(dockerEntries)+len(nativeEntries))
+
+	for _, entry := range dockerEntries {
+		statusStr := "credential stored"
+		flowStr := "token"
+		authenticated := true
+		if entry.Mechanism == catalog.DockerAuthMechanismCredHelper ||
+			entry.Mechanism == catalog.DockerAuthMechanismCredsStore {
+			statusStr = "credential helper"
+			flowStr = ""
+			authenticated = false
 		}
-		// Also track registry hosts from the registryHost field if present
-		if rh, ok := r["registryHost"].(string); ok && rh != "" {
-			existingHosts[rh] = struct{}{}
-		}
+		rows = append(rows, registryRow{
+			host:       entry.Host,
+			precedence: 0,
+			row:        newRegistryStatusRow(entry.Host, entry.Username, statusStr, flowStr, entry.FormatSource(), authenticated),
+		})
 	}
 
-	// Sort hosts for deterministic output.
-	hosts := make([]string, 0, len(entries))
-	for host := range entries {
-		hosts = append(hosts, host)
-	}
-	sort.Strings(hosts)
-
-	for _, host := range hosts {
-		if _, exists := existingHosts[host]; exists {
-			continue
-		}
-		cred := entries[host]
-
-		// Build source string from handler/profile metadata.
-		source := ""
+	for host, cred := range nativeEntries {
+		source := "native store"
 		if cred.Handler != "" {
-			source = cred.Handler
+			meta := cred.Handler
 			if cred.Profile != "" {
-				source += " / " + cred.Profile
+				meta += " / " + cred.Profile
 			}
+			source = fmt.Sprintf("native store (%s)", meta)
 		}
+		rows = append(rows, registryRow{
+			host:       host,
+			precedence: 1,
+			row:        newRegistryStatusRow(host, cred.Username, "credential stored", "token", source, true),
+		})
+	}
 
-		result := map[string]any{
-			"handler":       host,
-			"displayName":   host,
-			"kind":          "registry",
-			"type":          "registry",
-			"status":        "credential stored",
-			"authenticated": true,
-			"email":         "",
-			"username":      cred.Username,
-			"user":          cred.Username,
-			"expiresIn":     "",
-			"flow":          "token",
-			"hint":          "",
-			"identityType":  "",
-			"clientId":      "",
-			"tokenFile":     "",
-			"name":          "",
-			"tenantId":      "",
-			"expiresAt":     "",
-			"lastRefresh":   "",
-			"scopes":        []string{},
-			"cachedTokens":  0,
-			"profile":       source,
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].host != rows[j].host {
+			return rows[i].host < rows[j].host
 		}
-		results = append(results, result)
+		return rows[i].precedence < rows[j].precedence
+	})
+
+	results := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		results = append(results, r.row)
 	}
 
 	return results
+}
+
+func newRegistryStatusRow(host, username, statusStr, flowStr, source string, authenticated bool) map[string]any {
+	return map[string]any{
+		"handler":       host,
+		"displayName":   host,
+		"kind":          "registry",
+		"type":          "registry",
+		"status":        statusStr,
+		"authenticated": authenticated,
+		"email":         "",
+		"username":      username,
+		"user":          username,
+		"expiresIn":     "",
+		"flow":          flowStr,
+		"hint":          "",
+		"identityType":  "",
+		"clientId":      "",
+		"tokenFile":     "",
+		"name":          "",
+		"tenantId":      "",
+		"expiresAt":     "",
+		"lastRefresh":   "",
+		"scopes":        []string{},
+		"cachedTokens":  0,
+		"profile":       source,
+	}
 }
 
 // isValidExpiryTime returns true if the time is a valid expiration/refresh time.
