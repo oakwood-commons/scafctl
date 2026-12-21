@@ -1205,7 +1205,15 @@ func (vp *VersionPool) waitForEntry(ctx context.Context, id pluginIdentity, entr
 		// Referenced dead entries stay in the map so their final Release can
 		// finalize the deferred teardown.
 		if dead && refs == 0 {
-			vp.delete(id, entry.version)
+			// The key may already name a replacement. An entry evicted while
+			// this call waited on it was removed by its evictor, and a request
+			// that needed it again has since inserted a new entry under the
+			// same key. Removing by key alone would drop that live entry from
+			// the pool while requests still hold it, so remove only what this
+			// call waited on.
+			if cur, ok := vp.store.Get(identity.IdentityWithVersion(id, entry.version.String())); ok && cur == entry {
+				vp.delete(id, entry.version)
+			}
 			vp.mu.Unlock()
 			vp.teardownEntry(entry)
 		} else {

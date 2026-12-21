@@ -5,6 +5,7 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 
@@ -232,9 +233,9 @@ func (vp *VersionPool) evictEntryIfIdle(entry *poolEntry) bool {
 // spawn policy rejects never disturbs an entry the pool already holds -- in
 // particular a policy-rejected request never evicts an idle preloaded plugin.
 // The grants check then applies only to the single entry this call acquired,
-// the entry that will serve the request: #1091 pins execution to the exact
-// version acquired, so no other loaded version can serve this request, and a
-// mismatch elsewhere in the index is irrelevant to it. When the acquired entry
+// the entry that will serve the request: an acquisition pins execution to the
+// exact version it acquired, so no other loaded version can serve this request
+// and a mismatch elsewhere in the index is irrelevant to it. When the acquired entry
 // carries other grants it is replaced if idle (subject to the pool's spawn
 // policy, so a preloaded process exempt from that policy is left running and
 // the request refused when the replacement may not start) and the load is
@@ -251,6 +252,12 @@ func (vp *VersionPool) ensureOneGranted(ctx context.Context, dep solution.Plugin
 		// grants check needs; the handle is borrowed (no reference held).
 		entry, acquired, err := vp.ensureOne(ctx, dep, acquire)
 		if err != nil {
+			// The entry this request was about to use was replaced while it
+			// waited (another request needed different grants): load again,
+			// as the name-keyed pool does.
+			if errors.Is(err, errEntryEvictedIdle) {
+				continue
+			}
 			return entry, acquired, err
 		}
 		entry.mu.Lock()

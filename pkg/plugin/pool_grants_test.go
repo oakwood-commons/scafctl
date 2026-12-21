@@ -585,7 +585,7 @@ func TestVersionPool_Grants_ConstraintRoutesOnlyConsiderServingVersions(t *testi
 	id := identity.DependencyToPluginIdentity(versionedDep("1.0.0", solution.PluginDependency{}))
 
 	// A busy 2.x process with another solution's grants is irrelevant to a
-	// request pinned to 1.x: it could never serve it, and #1091 pins
+	// request pinned to 1.x: it could never serve it, and an acquisition pins
 	// execution to the exact version this call acquires, so the single-entry
 	// grants check never looks at it.
 	busy := versionedDep("2.0.0", solution.PluginDependency{AuthHandlers: []string{"github"}})
