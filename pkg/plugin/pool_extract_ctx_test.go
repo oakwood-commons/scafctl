@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -72,6 +73,32 @@ func (p *parityPooledPlugin) ExtractDependencies(ctx context.Context, _ string, 
 	return []string{"dep"}, nil
 }
 
+// parityExtractAcrossSpawnEnd starts a dependency extraction on a provider a
+// pool is registering, lets the spawn end while the call is in flight, and
+// expects the plugin's own result. The spawn registers the provider and then
+// configures it, which blocks in the plugin; taking the pool's lock there keeps
+// the spawn from finishing until the call has started.
+func parityExtractAcrossSpawnEnd(t *testing.T, pool *Pool, reg *provider.Registry, plug *parityPooledPlugin, name string) {
+	t.Helper()
+
+	spawnCtx := parityReceive(t, plug.configured, "the spawn to configure the provider")
+	pool.mu.Lock()
+	unlock := sync.OnceFunc(pool.mu.Unlock)
+	defer unlock()
+	plug.releaseConfigure()
+
+	registered, ok := reg.Get(name)
+	require.True(t, ok)
+	done := parityExtractAsync(registered)
+	parityReceive(t, plug.extracting, "the extraction call to start")
+
+	unlock()
+	parityReceive(t, spawnCtx.Done(), "the spawn to end")
+	plug.releaseExtract()
+
+	assert.Equal(t, []string{"dep"}, parityReceive(t, done, "extraction to end"))
+}
+
 // A request can start a dependency extraction on a provider a pool has just
 // registered, while the spawn that registered it is still running. The spawn
 // context ends when the spawn does, and the call must survive that.
@@ -103,25 +130,35 @@ func TestPool_ExtractionSurvivesTheEndOfTheSpawn(t *testing.T) {
 			ensured <- ensureErr
 		}()
 
-		// The spawn registers the wrapper and then configures it. Holding the
-		// pool's lock keeps the spawn from finishing once it has.
-		spawnCtx := parityReceive(t, plug.configured, "the spawn to configure the provider")
-		pool.mu.Lock()
-		unlock := sync.OnceFunc(pool.mu.Unlock)
-		defer unlock()
-		plug.releaseConfigure()
-
-		registered, ok := reg.Get("parity-ext")
-		require.True(t, ok)
-		done := parityExtractAsync(registered)
-		parityReceive(t, plug.extracting, "the extraction call to start")
-
-		unlock()
-		parityReceive(t, spawnCtx.Done(), "the spawn to end")
-		plug.releaseExtract()
-
-		assert.Equal(t, []string{"dep"}, parityReceive(t, done, "extraction to end"))
+		parityExtractAcrossSpawnEnd(t, pool, reg, plug, "parity-ext")
 		require.NoError(t, parityReceive(t, ensured, "EnsureProvider to return"))
+	})
+
+	t.Run("pool fetching through its fetcher", func(t *testing.T) {
+		t.Parallel()
+
+		cache := NewCache(t.TempDir())
+		platform := CurrentPlatform()
+		_, err := cache.Put(PluginCacheKey("parity-ext", solution.PluginKindProvider), "1.0.0", platform, []byte("v1"))
+		require.NoError(t, err)
+
+		plug := newParityPooledPlugin(t, "parity-ext")
+		reg := provider.NewRegistry()
+		fetcher := NewFetcher(FetcherConfig{Cache: cache, Platform: platform, BinaryName: "mycli", Logger: logr.Discard()})
+		pool := NewPool(context.Background(), fetcher, reg, logr.Discard(), WithIdleTimeout(0),
+			WithClientSpawner(func(string, ...ClientOption) (*Client, error) {
+				return NewClientFromPlugin(plug, "parity-ext"), nil
+			}),
+		)
+		defer pool.Shutdown()
+
+		ensured := make(chan error, 1)
+		go func() {
+			ensured <- pool.Ensure(context.Background(), []solution.PluginDependency{{Name: "parity-ext", Kind: solution.PluginKindProvider}})
+		}()
+
+		parityExtractAcrossSpawnEnd(t, pool, reg, plug, "parity-ext")
+		require.NoError(t, parityReceive(t, ensured, "Ensure to return"))
 	})
 
 	t.Run("version pool", func(t *testing.T) {
