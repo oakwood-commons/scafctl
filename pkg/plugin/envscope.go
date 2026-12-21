@@ -152,9 +152,9 @@ var proxyEnvGrants = []string{
 	"http_proxy", "https_proxy", "no_proxy", "all_proxy",
 }
 
-// trustRootEnvGrants names the variables that point a plugin's TLS stack at a
-// custom certificate bundle or directory, which an intercepting corporate
-// proxy requires.
+// trustRootEnvGrants names the variables that point Go's TLS stack at a custom
+// certificate bundle or directory, which an intercepting corporate proxy
+// requires.
 var trustRootEnvGrants = []string{"SSL_CERT_FILE", "SSL_CERT_DIR"}
 
 // cliEnvGrants returns the variables an interactive CLI hands every provider
@@ -164,11 +164,14 @@ var trustRootEnvGrants = []string{"SSL_CERT_FILE", "SSL_CERT_DIR"}
 // environment, so withholding them would break a plugin behind a proxy.
 //
 // The TLS trust-root variables are granted whenever ctx carries the CLI
-// marker. The proxy variables follow the effective httpClient.trustedProxy
-// setting as well, so an explicit opt-out also keeps proxy URLs (which can
-// embed credentials) out of the plugin. Without the CLI marker (the API
-// server and remote MCP transports) nothing is granted: an operator lists
-// what such a server's plugins need under plugins.env.allow.
+// marker. They are the CA variables Go's TLS stack honors, so a non-Go plugin
+// behind a TLS-intercepting proxy that reads another variable (for example
+// REQUESTS_CA_BUNDLE, CURL_CA_BUNDLE, or NODE_EXTRA_CA_CERTS) needs an explicit
+// plugins.env.allow entry for it. The proxy variables follow the effective
+// httpClient.trustedProxy setting as well, so an explicit opt-out also keeps
+// proxy URLs (which can embed credentials) out of the plugin. Without the CLI
+// marker (the API server and remote MCP transports) nothing is granted: an
+// operator lists what such a server's plugins need under plugins.env.allow.
 func cliEnvGrants(ctx context.Context) []string {
 	if !httpc.CLIProxyDefaultsFromContext(ctx) {
 		return nil

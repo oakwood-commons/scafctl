@@ -99,10 +99,12 @@ The regression tests assert `AWS_*`, `KUBECONFIG`, `SSH_AUTH_SOCK`,
 (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`) are
 **not** in the base list: proxy URLs can embed credentials
 (`http://user:pass@proxy:8080`) and CA bundle paths vary by provisioning. An
-interactive CLI shares them on top of the base list (see
-[Proxy and certificate variables in CLI mode](#proxy-and-certificate-variables-in-cli-mode)),
-and every other mode grants them explicitly. `LC_ALL` is in the base list: it is
-locale formatting only and cannot carry credentials.
+interactive CLI shares the proxy variables, `SSL_CERT_FILE` and `SSL_CERT_DIR` on
+top of the base list (see
+[Proxy and certificate variables in CLI mode](#proxy-and-certificate-variables-in-cli-mode));
+every other mode, and the other certificate variables, need an explicit grant.
+`LC_ALL` is in the base list: it is locale formatting only and cannot carry
+credentials.
 
 Environment variable names compare **case-sensitively** everywhere except
 Windows, where they compare without regard to case (`Path` and `PATH` are one
@@ -134,9 +136,12 @@ a proxy or a custom CA bundle lists the variables under `plugins.env.allow`;
 `httpClient.trustedProxy: true` alone does not forward them. Interactive stdio
 MCP carries the defaults but keeps the full host environment regardless.
 
-Only the named variables are shared. Other certificate variables
-(`CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`) and every other
-credential-bearing variable stay withheld until granted.
+Only the named variables are shared. CLI mode grants the CA variables Go's TLS
+stack honors (`SSL_CERT_FILE`, `SSL_CERT_DIR`) automatically, but a non-Go plugin
+behind a TLS-intercepting proxy that reads another variable (for example
+`REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, or `NODE_EXTRA_CA_CERTS`) needs an
+explicit `plugins.env.allow` entry for it, as does every other
+credential-bearing variable.
 
 ### Grant syntax
 
