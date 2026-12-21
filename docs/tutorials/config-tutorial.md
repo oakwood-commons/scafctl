@@ -300,7 +300,7 @@ shown as `(not present)`.
 | `providers.denied` | []string | `[]` | Explicit denylist of built-in or plugin providers (`exec`, `official/exec`, `untrusted/*`); always takes precedence over `providers.allowed` (overridden by `--deny-providers` or `<PREFIX>_PROVIDERS_DENIED`) |
 | `providers.allowedCatalogs` | []string | `[]` | Optional catalog allowlist restricting provider plugin auto-fetch (`<PREFIX>_PROVIDERS_ALLOWED_CATALOGS`) |
 | `providers.allowExternal` | bool | `true` | Permit non-official external bundle provider plugins on CLI and MCP (`<PREFIX>_PROVIDERS_ALLOW_EXTERNAL`) |
-| `plugins.env.allow` | []string | `[]` | Environment variables every provider plugin process may see, beyond the minimal built-in set. Exact names or a prefix with one trailing `*` (max 64). Widens the environment only; credentials are granted per plugin in the solution |
+| `plugins.env.allow` | []string | `[]` | Environment variables every provider plugin process may see, beyond the minimal built-in set. Exact names or a prefix with one trailing `*` (max 64). Widens the environment only; credentials are granted per plugin in the solution. Interactive CLI commands already pass the proxy and CA bundle variables, so this is where a server lists them |
 | `settings.disableOfficialAuthHandlers` | bool | `false` | Disable auto-resolution of the official auth handlers (`entra`, `github`, `gcp`) |
 | `settings.disableThirdPartyAuthHandlers` | bool | `false` | Disable catalog-by-name resolution of non-official auth handlers (official-only policy) |
 | `auth.browser` | string | unset | Preferred web browser for interactive login (`msedge`, `chrome`, `firefox`, `safari`, `default`, or an executable path; overridden by `--browser`, falls back to `$BROWSER` and OS default) |

@@ -76,8 +76,10 @@ A variable that is not granted reads as unset, with no error. A handler or
 secret that is not granted fails with the YAML to add, for example
 `plugin "github" is not granted auth handler "github": add it to
 bundle.plugins[name=github].authHandlers`. Environment variables that every
-plugin on a machine needs, such as proxy and certificate settings, go in your
-config under `plugins.env.allow`. See
+plugin on a machine needs go in your config under `plugins.env.allow`; an
+interactive CLI command already passes the standard proxy and CA bundle variables
+(`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY`, `SSL_CERT_FILE`,
+`SSL_CERT_DIR`) to its plugins. See
 [Granting a Plugin Access to Your Environment and Credentials](bundle-plugins-tutorial.md#granting-a-plugin-access-to-your-environment-and-credentials)
 and [Plugin Isolation and Credential Scoping](../design/plugin-isolation.md).
 
@@ -808,7 +810,7 @@ The git provider enforces several security measures:
 - **Netrc injection prevention**: Username and password inputs are validated to reject whitespace and control characters (`<= 0x20` or `0x7f`). The netrc format is whitespace-delimited, so embedded spaces, tabs, or newlines could inject additional machine entries.
 - **Automatic cleanup**: The temporary credential directory is automatically removed after the git operation completes.
 - **Terminal prompt disabled**: `GIT_TERMINAL_PROMPT=0` is set to prevent git from hanging on interactive credential prompts in automated environments.
-- **Scoped environment**: The provider runs with a minimal environment. Git over SSH needs your agent socket, so grant it on the plugin's entry (`env: [SSH_AUTH_SOCK]`); a proxy or custom CA bundle is granted the same way or machine-wide under `plugins.env.allow`.
+- **Scoped environment**: The provider runs with a minimal environment. Git over SSH needs your agent socket, so grant it on the plugin's entry (`env: [SSH_AUTH_SOCK]`); an interactive CLI command passes its proxy and custom CA bundle variables on its own, and a server grants them machine-wide under `plugins.env.allow`.
 
 ---
 

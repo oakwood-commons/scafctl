@@ -158,6 +158,15 @@ config's `plugins.env.allow`, from `RootOptions.PluginEnvAllow`, or from
 for a sanitized provider plugin process including those grants. Names compare
 case-sensitively, except on Windows.
 
+An interactive CLI context (`httpc.WithCLIProxyDefaults`) also shares the proxy
+variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY` and their
+lower-case spellings) and the trust-root variables (`SSL_CERT_FILE`,
+`SSL_CERT_DIR`) with its plugins through `SanitizedEnvOptions`, because the host
+tells those plugins to honor the proxy and a plugin reads it from its own
+environment. An explicit `httpClient.trustedProxy: false` withholds the proxy
+variables. A context without the CLI marker (the API server, the remote MCP
+transports) shares none of them; `EnvGrantOptions` never does.
+
 Pools (`Pool` for MCP, `VersionPool` for the API server) share one process among
 requests, so a process is handed only to a request whose declaration grants
 exactly what it was started with: a request with different grants replaces an

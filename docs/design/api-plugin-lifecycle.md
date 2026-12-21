@@ -286,7 +286,9 @@ environment variables: PATH, HOME, TMPDIR, USER, LANG, LC_ALL, TZ, the Windows
 counterparts, and the go-plugin protocol variables (ports, magic cookie), plus
 the variables the operator lists under `plugins.env.allow` and the plugin's own
 `bundle.plugins[].env` grants. All other variables (including credentials,
-tokens, and application-prefixed vars) are stripped via `WithSanitizedEnv()`.
+tokens, proxy and CA bundle settings, and application-prefixed vars) are stripped
+via `WithSanitizedEnv()`; the pool shares none of them on its own, so the operator
+lists what the plugins need under `plugins.env.allow`.
 Auth handler and user secret access is default deny and granted per plugin in
 `bundle.plugins` (`authHandlers`, `secrets`).
 

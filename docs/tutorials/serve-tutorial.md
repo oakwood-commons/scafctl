@@ -121,7 +121,10 @@ official providers are preloaded at startup without grants, so with
 is refused with HTTP 403, and the preloaded provider keeps serving every other
 request. Set `allowExternal: true` to let such a request restart the provider with
 its grants. Variables every plugin should see are listed once under
-`plugins.env.allow` in the server's configuration.
+`plugins.env.allow` in the server's configuration. The server passes no proxy or
+CA bundle variable to its plugins on its own: list `HTTPS_PROXY`, `NO_PROXY`, and
+`SSL_CERT_FILE` there (and the lower-case spellings your tools read) if they
+need them.
 
 ## API Endpoints
 

@@ -91,7 +91,9 @@ func TestSafeEnvKeys_NoProxyOrCertificateDefaults(t *testing.T) {
 	t.Parallel()
 
 	// Proxy URLs can embed credentials and CA bundle locations vary by
-	// provisioning, so both stay opt-in through plugins.env.allow.
+	// provisioning, so the base allowlist never carries them. An interactive
+	// CLI shares the proxy and trust-root variables through cliEnvGrants;
+	// every other mode lists them under plugins.env.allow.
 	for _, key := range []string{
 		"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
 		"http_proxy", "https_proxy", "all_proxy", "no_proxy",

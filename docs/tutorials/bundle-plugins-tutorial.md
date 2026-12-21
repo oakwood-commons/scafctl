@@ -242,7 +242,8 @@ and leaves `solution.lock` untouched when every dependency is already up to date
 
 A provider plugin is separate, third-party code. It starts with a minimal
 environment (`PATH`, `HOME`, `TMPDIR`, `USER`, `LANG`, `LC_ALL`, `TZ`, and the
-Windows equivalents) and **no** access to your auth handlers or user secrets.
+Windows equivalents, plus your proxy and CA bundle variables when you run an
+interactive CLI command) and **no** access to your auth handlers or user secrets.
 Give each plugin exactly what it needs on its own `bundle.plugins` entry:
 
 | Field | Grants | Syntax |

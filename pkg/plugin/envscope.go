@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/httpc"
 )
 
 // foldEnvNames reports whether environment variable names compare without
@@ -130,10 +131,51 @@ func EnvGrantOptions(ctx context.Context, cfg *config.Config) []ClientOption {
 
 // SanitizedEnvOptions returns the client options that give a provider plugin
 // process the default sanitized environment: WithSanitizedEnv plus the
-// operator-wide grants (see EnvGrantOptions) for the context. Every spawn
+// variables an interactive CLI shares with its plugins (see cliEnvGrants) and
+// the operator-wide grants (see EnvGrantOptions) for the context. Every spawn
 // site that is not an interactive host (the one-shot CLI, the API server's
 // pools and preload, helper providers such as kubeconfig) composes its
 // options with it.
 func SanitizedEnvOptions(ctx context.Context) []ClientOption {
-	return append([]ClientOption{WithSanitizedEnv()}, EnvGrantOptions(ctx, nil)...)
+	opts := []ClientOption{WithSanitizedEnv()}
+	if grants := cliEnvGrants(ctx); len(grants) > 0 {
+		opts = append(opts, WithEnvGrants(grants...))
+	}
+	return append(opts, EnvGrantOptions(ctx, nil)...)
+}
+
+// proxyEnvGrants names the variables that route a plugin's HTTP traffic through
+// the user's proxy, in the upper- and lower-case spellings Unix tools read
+// (names are case-sensitive there).
+var proxyEnvGrants = []string{
+	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+	"http_proxy", "https_proxy", "no_proxy", "all_proxy",
+}
+
+// trustRootEnvGrants names the variables that point a plugin's TLS stack at a
+// custom certificate bundle or directory, which an intercepting corporate
+// proxy requires.
+var trustRootEnvGrants = []string{"SSL_CERT_FILE", "SSL_CERT_DIR"}
+
+// cliEnvGrants returns the variables an interactive CLI hands every provider
+// plugin so it reaches the network the way the host does. The host's own HTTP
+// clients honor the ambient proxy and certificate variables in CLI mode (see
+// httpc.WithCLIProxyDefaults), and a plugin reads them from its own process
+// environment, so withholding them would break a plugin behind a proxy.
+//
+// The TLS trust-root variables are granted whenever ctx carries the CLI
+// marker. The proxy variables follow the effective httpClient.trustedProxy
+// setting as well, so an explicit opt-out also keeps proxy URLs (which can
+// embed credentials) out of the plugin. Without the CLI marker (the API
+// server and remote MCP transports) nothing is granted: an operator lists
+// what such a server's plugins need under plugins.env.allow.
+func cliEnvGrants(ctx context.Context) []string {
+	if !httpc.CLIProxyDefaultsFromContext(ctx) {
+		return nil
+	}
+	grants := slices.Clone(trustRootEnvGrants)
+	if httpc.TrustedProxyFromContext(ctx) {
+		grants = append(grants, proxyEnvGrants...)
+	}
+	return grants
 }

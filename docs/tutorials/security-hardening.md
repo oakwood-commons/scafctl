@@ -333,7 +333,7 @@ deny:
 
 | Resource | A provider plugin gets | Granted by |
 | --- | --- | --- |
-| Environment variables | A minimal set (`PATH`, `HOME`, `TMPDIR`, `USER`, `LANG`, `LC_ALL`, `TZ`, and the Windows equivalents) | `bundle.plugins[].env` (per plugin) and `plugins.env.allow` (config) |
+| Environment variables | A minimal set (`PATH`, `HOME`, `TMPDIR`, `USER`, `LANG`, `LC_ALL`, `TZ`, and the Windows equivalents); an interactive CLI also passes the proxy and CA variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY`, their lower-case spellings, `SSL_CERT_FILE`, `SSL_CERT_DIR`) | `bundle.plugins[].env` (per plugin) and `plugins.env.allow` (config) |
 | Auth handlers (`GetAuthToken`, `GetAuthIdentity`, `GetAuthGroups`, `ListAuthHandlers`) | None | `bundle.plugins[].authHandlers` |
 | User secrets (`GetSecret`, `ListSecrets`; read-only) | None | `bundle.plugins[].secrets` |
 
@@ -588,7 +588,7 @@ apiServer:
 ```
 
 - [ ] Use lock files for all solutions (`scafctl package solution`)
-- [ ] Grant each provider plugin only the environment variables, auth handlers, and secrets it needs (`bundle.plugins[].env`, `authHandlers`, `secrets`); keep `plugins.env.allow` to operator-level variables such as proxy settings
+- [ ] Grant each provider plugin only the environment variables, auth handlers, and secrets it needs (`bundle.plugins[].env`, `authHandlers`, `secrets`); keep `plugins.env.allow` to operator-level variables, such as the proxy settings a server's plugins need (an interactive CLI passes its own proxy and CA variables to plugins automatically)
 - [ ] Store GitHub App private keys in the secret store
 - [ ] Enable `requireSecureKeyring` in production
 - [ ] Leave private-address access at its default (blocked); if an internal endpoint is genuinely needed, name it in `allowedPrivateCIDRs` rather than setting `allowPrivateIPs: true`
