@@ -124,7 +124,11 @@ A deadline that expires now exits with `9` (`exitcode.TimeoutError`) instead of
 - A run that collects several resolver failures is a timeout if any of them is:
   `AggregatedExecutionError` matches `context.DeadlineExceeded` when a failed
   resolver's error does, so one resolver that timed out makes the run exit `9`
-  even when another failed for a different reason. It matches no other sentinel.
+  even when another failed for a different reason. Cancellation outranks the
+  deadline: when a failed resolver's error matches `context.Canceled` the
+  aggregate matches `context.Canceled` instead and not `context.DeadlineExceeded`,
+  so the run is not a timeout, and an aggregate that carries no exit code of its
+  own reports `130`. It matches no other sentinel.
 
 The deadlines the contract covers: a resolver that outlives its timeout
 (`--resolver-timeout`, default 30s, or the resolver's own `timeout`), an action
