@@ -1160,7 +1160,7 @@ func (p *Pool) spawn(ctx, reqCtx context.Context, entry *poolEntry, cancel conte
 	entrySrc := poolEntrySource(result, entry.dep)
 	for _, provName := range providers {
 		wrapper, wErr := NewProviderWrapper(client, provName,
-			WithContext(ctx),
+			WithSpawnContext(ctx),
 			WithFetchedProvenance(result.Version, entrySrc),
 		)
 		if wErr != nil {

@@ -42,17 +42,22 @@ type DepScanContext struct {
 }
 
 // DepScanContextFromValue returns the DepScanContext carried by v, the value
-// found under DepScanContextKey in a provider's inputs. It accepts the struct,
-// which an in-process provider receives, and the generic JSON object form
-// (map[string]any), which an out-of-process provider receives because the inputs
-// cross the plugin wire as JSON. Field names match without regard to case. It
-// reports false for any other type, for an object that has none of the
-// context's fields, and for an object that does not decode, so a value that is
-// not a scan context never stands in for one.
+// found under DepScanContextKey in a provider's inputs. It accepts the struct or
+// a pointer to it, which an in-process provider receives, and the generic JSON
+// object form (map[string]any), which an out-of-process provider receives
+// because the inputs cross the plugin wire as JSON. Field names match without
+// regard to case. It reports false for a nil pointer, for any other type, for an
+// object that has none of the context's fields, and for an object that does not
+// decode, so a value that is not a scan context never stands in for one.
 func DepScanContextFromValue(v any) (DepScanContext, bool) {
 	switch c := v.(type) {
 	case DepScanContext:
 		return c, true
+	case *DepScanContext:
+		if c == nil {
+			return DepScanContext{}, false
+		}
+		return *c, true
 	case map[string]any:
 		if !hasDepScanContextField(c) {
 			return DepScanContext{}, false

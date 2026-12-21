@@ -335,7 +335,7 @@ func (p *Pool) spawnCacheEntry(spawnCtx, resolveCtx context.Context, entry *pool
 	var registered []string
 	entrySrc := poolEntrySource(res, entry.dep)
 	for _, provName := range providers {
-		if w, wErr := NewProviderWrapper(client, provName, WithContext(spawnCtx), WithFetchedProvenance(res.Version, entrySrc)); wErr == nil && p.registry.Register(w) == nil {
+		if w, wErr := NewProviderWrapper(client, provName, WithSpawnContext(spawnCtx), WithFetchedProvenance(res.Version, entrySrc)); wErr == nil && p.registry.Register(w) == nil {
 			_ = w.Configure(spawnCtx, p.opts.baseConfig)
 			registered = append(registered, provName)
 		}

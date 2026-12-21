@@ -5,15 +5,19 @@ package plugin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/oakwood-commons/scafctl-plugin-sdk/plugin/proto"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/staticprovider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 )
 
 // parityWaitTimeout bounds how long a test waits for a call that is expected to end
@@ -27,6 +31,15 @@ func TestWhatIfInputs(t *testing.T) {
 	type named struct {
 		Value string `json:"value"`
 	}
+	type counts struct {
+		Small int64   `json:"small"`
+		Big   int64   `json:"big"`
+		Least int64   `json:"least"`
+		Huge  uint64  `json:"huge"`
+		Ratio float64 `json:"ratio"`
+	}
+	// The first integer a float64 cannot hold.
+	const beyondFloat64 = int64(1)<<53 + 1
 	var nilMap map[string]string
 	var nilPointer *named
 
@@ -42,6 +55,19 @@ func TestWhatIfInputs(t *testing.T) {
 		{name: "map[string]string", in: map[string]string{"value": "x"}, want: map[string]any{"value": "x"}, wantOK: true},
 		{name: "struct", in: named{Value: "x"}, want: map[string]any{"value": "x"}, wantOK: true},
 		{name: "pointer to struct", in: &named{Value: "x"}, want: map[string]any{"value": "x"}, wantOK: true},
+		{
+			name: "struct with integers at the limits of their types",
+			in:   counts{Small: 7, Big: math.MaxInt64, Least: math.MinInt64, Huge: math.MaxUint64, Ratio: 1.5},
+			want: map[string]any{
+				"small": json.Number("7"),
+				"big":   json.Number("9223372036854775807"),
+				"least": json.Number("-9223372036854775808"),
+				"huge":  json.Number("18446744073709551615"),
+				"ratio": json.Number("1.5"),
+			},
+			wantOK: true,
+		},
+		{name: "map with an integer beyond float64 precision", in: map[string]int64{"n": beyondFloat64}, want: map[string]any{"n": json.Number("9007199254740993")}, wantOK: true},
 		{name: "typed nil map", in: nilMap, wantOK: true},
 		{name: "typed nil pointer", in: nilPointer, wantOK: true},
 		{name: "string", in: "x"},
@@ -111,6 +137,56 @@ func TestParityFix_WhatIfInputThatIsNotAMap(t *testing.T) {
 	}
 }
 
+// parityWhatIfService is a plugin service whose DescribeWhatIf records the
+// request it receives.
+type parityWhatIfService struct {
+	proto.PluginServiceClient
+	got chan *proto.DescribeWhatIfRequest
+}
+
+func (s *parityWhatIfService) DescribeWhatIf(_ context.Context, req *proto.DescribeWhatIfRequest, _ ...grpc.CallOption) (*proto.DescribeWhatIfResponse, error) {
+	s.got <- req
+	return &proto.DescribeWhatIfResponse{Description: "described"}, nil
+}
+
+// parityWhatIfPlugin sends DescribeWhatIf through the host's gRPC client onto a
+// recording service and leaves every other call to the mock.
+type parityWhatIfPlugin struct {
+	*MockProviderPlugin
+	wire *GRPCClient
+}
+
+func (p parityWhatIfPlugin) DescribeWhatIf(ctx context.Context, name string, input map[string]any) (string, error) {
+	return p.wire.DescribeWhatIf(ctx, name, input)
+}
+
+// The host encodes a WhatIf input that is not a map[string]any without losing a
+// digit of any integer, so a plugin that reads the request with its integers
+// kept receives them as they were. The SDK's server does not read them that way
+// (D1, D2), which is where a number changes.
+func TestParityFix_WhatIfInputKeepsIntegerDigitsOnTheWire(t *testing.T) {
+	t.Parallel()
+
+	type counts struct {
+		Big   int64 `json:"big"`
+		Least int64 `json:"least"`
+	}
+	svc := &parityWhatIfService{got: make(chan *proto.DescribeWhatIfRequest, 1)}
+	mock := &MockProviderPlugin{descriptors: map[string]*provider.Descriptor{
+		"test": {Name: "test", APIVersion: "v1", Version: semver.MustParse("1.0.0")},
+	}}
+	plug := parityWhatIfPlugin{MockProviderPlugin: mock, wire: &GRPCClient{client: svc}}
+	w, err := NewProviderWrapper(NewClientFromPlugin(plug, "test"), "test")
+	require.NoError(t, err)
+
+	text, err := w.Descriptor().WhatIf(context.Background(), counts{Big: math.MaxInt64, Least: math.MinInt64})
+	require.NoError(t, err)
+
+	assert.Equal(t, "described", text)
+	req := parityReceive(t, svc.got, "the request")
+	assert.Equal(t, `{"big":9223372036854775807,"least":-9223372036854775808}`, string(req.GetInput()))
+}
+
 // parityExtractionMock builds a wrapper over a mock plugin whose ExtractDependencies
 // is extract, with the given wrapper options.
 func parityExtractionMock(t *testing.T, extract func(ctx context.Context) ([]string, error), opts ...WrapperOption) *ProviderWrapper {
@@ -132,9 +208,9 @@ func parityExtractionMock(t *testing.T, extract func(ctx context.Context) ([]str
 	return w
 }
 
-// parityExtractAsync runs the wrapper's dependency extraction on its own goroutine and
-// returns a channel that delivers the result.
-func parityExtractAsync(w *ProviderWrapper) <-chan []string {
+// parityExtractAsync runs the provider's dependency extraction on its own
+// goroutine and returns a channel that delivers the result.
+func parityExtractAsync(w provider.Provider) <-chan []string {
 	done := make(chan []string, 1)
 	go func() { done <- w.Descriptor().ExtractDependencies(map[string]any{}) }()
 	return done
@@ -245,21 +321,21 @@ func TestParityFix_ExtractDependenciesHonorsTheWrapperContext(t *testing.T) {
 		assert.WithinDuration(t, start.Add(time.Minute), got, 10*time.Second)
 	})
 
-	// A pool builds its wrappers under a context that ends as soon as the plugin
-	// has loaded, long before the wrappers stop being used.
-	t.Run("a wrapper context that is already done is not used", func(t *testing.T) {
+	t.Run("a wrapper context that is already cancelled ends the call at once", func(t *testing.T) {
 		t.Parallel()
 
 		parent, cancel := context.WithCancel(context.Background())
+		ended := make(chan error, 1)
 		w := parityExtractionMock(t, func(ctx context.Context) ([]string, error) {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			return []string{"dep"}, nil
+			<-ctx.Done()
+			ended <- ctx.Err()
+			return nil, ctx.Err()
 		}, WithContext(parent))
 		cancel()
 
-		assert.Equal(t, []string{"dep"}, w.Descriptor().ExtractDependencies(map[string]any{}))
+		// Without this the call would wait for the extraction timeout.
+		assert.Nil(t, parityReceive(t, parityExtractAsync(w), "extraction to end"))
+		assert.ErrorIs(t, parityReceive(t, ended, "the plugin call to end"), context.Canceled)
 	})
 
 	t.Run("without a wrapper context the call still has the default bound", func(t *testing.T) {
@@ -290,35 +366,144 @@ func TestParityFix_ExtractDependenciesHonorsTheWrapperContext(t *testing.T) {
 	})
 }
 
-func TestExtractDependenciesContext(t *testing.T) {
+// A plugin pool registers its wrappers under the context that bounds the
+// plugin's spawn, which ends as soon as the spawn does, long before the wrappers
+// stop being used. Extraction through such a wrapper must not end with it.
+func TestParityFix_ExtractDependenciesOutlivesTheSpawnContext(t *testing.T) {
 	t.Parallel()
 
-	t.Run("nil parent", func(t *testing.T) {
+	t.Run("cancelling the spawn context during a call does not end the call", func(t *testing.T) {
 		t.Parallel()
-		//nolint:staticcheck // SA1012: a nil context is the case under test.
-		ctx, cancel := extractDependenciesContext(nil, time.Minute)
+
+		spawn, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		require.NoError(t, ctx.Err())
-		_, ok := ctx.Deadline()
-		assert.True(t, ok)
+		started, release := make(chan struct{}), make(chan struct{})
+		w := parityExtractionMock(t, func(ctx context.Context) ([]string, error) {
+			close(started)
+			<-release
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return []string{"dep"}, nil
+		}, WithSpawnContext(spawn))
+
+		done := parityExtractAsync(w)
+		parityReceive(t, started, "the plugin call to start")
+		cancel()
+		close(release)
+
+		assert.Equal(t, []string{"dep"}, parityReceive(t, done, "extraction to end"))
 	})
 
-	t.Run("live parent is the parent of the call", func(t *testing.T) {
+	t.Run("a call made after the spawn context ended runs", func(t *testing.T) {
 		t.Parallel()
-		parent, cancelParent := context.WithCancel(context.Background())
-		ctx, cancel := extractDependenciesContext(parent, time.Minute)
-		defer cancel()
-		require.NoError(t, ctx.Err())
-		cancelParent()
-		assert.ErrorIs(t, ctx.Err(), context.Canceled)
+
+		cancelled, cancel := context.WithCancel(context.Background())
+		cancel()
+		expired, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer stop()
+
+		for name, spawn := range map[string]context.Context{"cancelled": cancelled, "past its deadline": expired} {
+			w := parityExtractionMock(t, func(ctx context.Context) ([]string, error) {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				return []string{"dep"}, nil
+			}, WithSpawnContext(spawn))
+
+			assert.Equal(t, []string{"dep"}, w.Descriptor().ExtractDependencies(map[string]any{}), name)
+		}
 	})
 
-	t.Run("done parent is replaced", func(t *testing.T) {
+	t.Run("the call carries the values of the spawn context after it ended", func(t *testing.T) {
 		t.Parallel()
-		parent, cancelParent := context.WithCancel(context.Background())
-		cancelParent()
-		ctx, cancel := extractDependenciesContext(parent, time.Minute)
-		defer cancel()
-		assert.NoError(t, ctx.Err())
+
+		seen := make(chan any, 1)
+		spawn, cancel := context.WithCancel(context.WithValue(context.Background(), parityExtractCtxKey{}, "from the spawn"))
+		w := parityExtractionMock(t, func(ctx context.Context) ([]string, error) {
+			seen <- ctx.Value(parityExtractCtxKey{})
+			return []string{"dep"}, nil
+		}, WithSpawnContext(spawn))
+		cancel()
+
+		assert.Equal(t, []string{"dep"}, w.Descriptor().ExtractDependencies(map[string]any{}))
+		assert.Equal(t, "from the spawn", parityReceive(t, seen, "the plugin call"))
 	})
+
+	t.Run("the extraction timeout still bounds the call", func(t *testing.T) {
+		t.Parallel()
+
+		spawn, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		ended := make(chan error, 1)
+		w := parityExtractionMock(t, func(ctx context.Context) ([]string, error) {
+			<-ctx.Done()
+			ended <- ctx.Err()
+			return nil, ctx.Err()
+		}, WithSpawnContext(spawn), withExtractTimeout(50*time.Millisecond))
+
+		assert.Nil(t, parityReceive(t, parityExtractAsync(w), "extraction to end"))
+		assert.ErrorIs(t, parityReceive(t, ended, "the plugin call to end"), context.DeadlineExceeded)
+	})
+}
+
+// parityBlockingDescriptorPlugin is a plugin whose GetProviderDescriptor does
+// not return until its context ends.
+type parityBlockingDescriptorPlugin struct{ *MockProviderPlugin }
+
+func (parityBlockingDescriptorPlugin) GetProviderDescriptor(ctx context.Context, _ string) (*provider.Descriptor, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The spawn context bounds building the wrapper, so a plugin that does not
+// answer GetProviderDescriptor ends the spawn at its timeout.
+func TestParityFix_SpawnContextBoundsBuildingTheWrapper(t *testing.T) {
+	t.Parallel()
+
+	spawn, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	client := NewClientFromPlugin(parityBlockingDescriptorPlugin{&MockProviderPlugin{}}, "test")
+
+	built := make(chan error, 1)
+	go func() {
+		_, err := NewProviderWrapper(client, "test", WithSpawnContext(spawn))
+		built <- err
+	}()
+
+	assert.ErrorIs(t, parityReceive(t, built, "building the wrapper to end"), context.DeadlineExceeded)
+}
+
+func TestWrapperContextOptions(t *testing.T) {
+	t.Parallel()
+
+	first := context.WithValue(context.Background(), parityExtractCtxKey{}, "first")
+	second := context.WithValue(context.Background(), parityExtractCtxKey{}, "second")
+	var nilCtx context.Context
+
+	tests := []struct {
+		name       string
+		opts       []WrapperOption
+		wantCtx    context.Context
+		wantDetach bool
+	}{
+		{name: "none", wantCtx: context.Background()},
+		{name: "WithContext", opts: []WrapperOption{WithContext(first)}, wantCtx: first},
+		{name: "WithSpawnContext", opts: []WrapperOption{WithSpawnContext(first)}, wantCtx: first, wantDetach: true},
+		{name: "a later WithContext replaces WithSpawnContext", opts: []WrapperOption{WithSpawnContext(first), WithContext(second)}, wantCtx: second},
+		{name: "a later WithSpawnContext replaces WithContext", opts: []WrapperOption{WithContext(first), WithSpawnContext(second)}, wantCtx: second, wantDetach: true},
+		{name: "nil WithContext is ignored", opts: []WrapperOption{WithSpawnContext(first), WithContext(nilCtx)}, wantCtx: first, wantDetach: true},
+		{name: "nil WithSpawnContext is ignored", opts: []WrapperOption{WithContext(first), WithSpawnContext(nilCtx)}, wantCtx: first},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := wrapperConfig{ctx: context.Background()}
+			for _, o := range tt.opts {
+				o(&cfg)
+			}
+			assert.Equal(t, tt.wantCtx, cfg.ctx)
+			assert.Equal(t, tt.wantDetach, cfg.detachExtraction)
+		})
+	}
 }

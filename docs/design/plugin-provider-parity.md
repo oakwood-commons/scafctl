@@ -161,8 +161,8 @@ Update the row and the assertion together.
 | ID | Difference | Class | Pinned by |
 | -- | ---------- | ----- | --------- |
 | F1 | The scan context that `go-template` reads to ignore `forEach` aliases and data keys arrived as a JSON object and was silently ignored, so a plugin reported dependencies the built-in did not. | Fixed | `TestParity_Dependencies/go-template`, `TestExtractDependencies_DepScanContextWireForm`, `TestDepScanContextFromValue` |
-| F2 | `WhatIf` text for an input that is not a `map[string]any` dropped the input and described the provider generically. | Fixed | `TestParityFix_WhatIfInputThatIsNotAMap`, `TestWhatIfInputs` |
-| F3 | Dependency extraction ran under a fresh background context, ignoring the context the wrapper was built with. It now runs under that context, with the 30 second limit as the upper bound. A context cancelled during a call ends that call, which then falls back as in `D12`. A context that is already done when the call starts is ignored, because a plugin pool builds its wrappers under a context that ends once the plugin has loaded. | Fixed | `TestParityFix_ExtractDependenciesHonorsTheWrapperContext`, `TestExtractDependenciesContext` |
+| F2 | `WhatIf` text for an input that is not a `map[string]any` dropped the input and described the provider generically. Such an input now reaches the plugin as the JSON object it encodes to, with every integer digit kept on the wire; the SDK's server then reads numbers as `float64` (`D1`, `D2`). | Fixed | `TestParityFix_WhatIfInputThatIsNotAMap`, `TestWhatIfInputs`, `TestParityFix_WhatIfInputKeepsIntegerDigitsOnTheWire` |
+| F3 | Dependency extraction ran under a fresh background context, ignoring the context the wrapper was built with. It now runs under that context, with the 30 second limit as the upper bound, so cancelling it, or a deadline on it, ends a call, including one made after the cancellation. A call ended that way falls back as in `D12`. A wrapper a plugin pool registers outlives the context that bounds the plugin's spawn, which ends with the spawn, so the pool builds it with `WithSpawnContext`: building the wrapper is still bounded by that context, while its extraction calls keep the context's values and do not end with it. | Fixed | `TestParityFix_ExtractDependenciesHonorsTheWrapperContext`, `TestParityFix_ExtractDependenciesOutlivesTheSpawnContext`, `TestParityFix_SpawnContextBoundsBuildingTheWrapper`, `TestWrapperContextOptions`, `TestPool_ExtractionSurvivesTheEndOfTheSpawn` |
 | D1 | Every number in an input arrives as `float64`. An integer given to CEL becomes a double and `x * 3` fails; a template comparing an integer fails; `WhatIf` prints `1e+06` for a million. | Filed (SDK) | `D1 input numbers arrive as float64`, `D1 integers given to CEL and templates behave as doubles` |
 | D2 | Integers above 2^53 and `uint64` values change value, because `float64` cannot hold them. | Filed (SDK) | `D2 integers beyond float64 precision change value` |
 | D3 | A value comes back as a JSON type: `int` as `int64`, an integral `float64` as `int64`, typed slices and maps as `[]any` and `map[string]any`, `time.Time` and `[]byte` as strings. | By design | `D3 output values come back as JSON types` |
@@ -189,9 +189,11 @@ including schemas, sensitive fields and write operations.
 The SDK's server decodes the request input without preserving integers, so a
 number is a `float64` on the plugin side whatever the host sent. The output
 direction is not affected: the host decodes a response with the integers kept, so
-an integer a plugin returns comes back as `int64`. Nothing in scafctl can fix
-this from the host side without changing the wire format, which this change does
-not do.
+an integer a plugin returns comes back as `int64`. The host's own encoding of a
+request does not lose digits either: a `WhatIf` input converted from a typed map
+or a struct (`F2`) goes out with its integers intact, so the change happens in
+the SDK's server. Nothing in scafctl can fix this from the host side without
+changing the wire format, which this change does not do.
 
 ### D7: context values
 
@@ -228,6 +230,7 @@ no terminal (`D13`).
   serialization dominated their cost.
 - Changing the wire format, forwarding more context, or changing SDK behavior.
 - Plugin lifecycle: sockets, pools, eviction, protocol checks, crashes and
-  timeouts.
+  timeouts. The only change to a pool is the option it passes when it builds a
+  wrapper (`F3`).
 - A public SDK helper that adapts a provider into a plugin. The adapter here is
   internal and for tests.

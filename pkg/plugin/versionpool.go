@@ -721,7 +721,7 @@ func (vp *VersionPool) registerProviders(ctx context.Context, entry *poolEntry, 
 			entryVer = entry.version.String()
 		}
 		wrapper, wErr := vp.opts.newWrapper(client, provName,
-			WithContext(ctx),
+			WithSpawnContext(ctx),
 			WithFetchedProvenance(entryVer, entry.id.Catalog()),
 		)
 		if wErr != nil {
