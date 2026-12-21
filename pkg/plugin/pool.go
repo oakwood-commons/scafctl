@@ -114,6 +114,10 @@ type poolEntry struct {
 	// sweeps never evict them; Shutdown still tears down all entries cleanly.
 	pinned  bool
 	version *semver.Version
+	// startFailure is the first failure a call reported while the spawn was
+	// still running (see deferStartFailure). The spawn retires the entry with it
+	// instead of marking the entry ready.
+	startFailure error
 }
 
 // poolOptions holds Pool configuration.
@@ -1166,8 +1170,9 @@ func (p *Pool) spawn(ctx, reqCtx context.Context, entry *poolEntry, cancel conte
 	}
 
 	// The hook goes in before the first provider is registered: from then on a
-	// request can look the provider up, and a call of its that fails must
-	// retire this entry.
+	// request can look the provider up, and a call of its that fails must be
+	// seen. While the entry is still starting the hook only records the
+	// failure; the finalization below retires the entry with it.
 	observeFailures(client, p.callFailureHook(entry.dep.LocalName(), entry))
 
 	var registered []string
@@ -1213,19 +1218,20 @@ func (p *Pool) spawn(ctx, reqCtx context.Context, entry *poolEntry, cancel conte
 	entry.client = client
 	entry.result = result
 	entry.registeredProviders = registered
-	// A call that failed while the providers were being registered has already
-	// retired the entry, and the pool has already dropped it. It stays retired,
-	// and its client and providers, known only now, are torn down here.
-	retired := entry.state == entryDead
-	if !retired {
+	// A call that failed while the providers were being registered was
+	// recorded by the hook. The entry stays in its starting state until it is
+	// retired below, so nothing is served from it and no request starts a
+	// second spawn alongside this one.
+	startFailure := entry.startFailure
+	if startFailure == nil {
 		entry.state = entryReady
 	}
 	entry.lastUsed = p.opts.clock()
 	entry.mu.Unlock()
 	p.mu.Unlock()
 
-	if retired {
-		p.teardownEntry(entry)
+	if startFailure != nil {
+		p.retire(entry.dep.LocalName(), entry, startFailure)
 		return
 	}
 

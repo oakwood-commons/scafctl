@@ -172,6 +172,15 @@ Properties:
   is retired once. The hook belongs to the entry that owned the client, not to a
   name, so a late failure from a client the pool has already replaced retires only
   that old entry and never the one that replaced it.
+- **A failure while the plugin is still starting counts.** The hook is installed
+  before the first provider is registered, so a call that fails once a provider
+  can be looked up is not missed even if its spawn has not finished. The hook
+  records the failure, and the spawn, once it has registered its providers,
+  retires the entry instead of marking it ready: it stops the process and
+  unregisters the providers it registered. Until then the entry stays in the pool,
+  so a request for the plugin waits for the spawn and no second process is started
+  alongside the failed one. The request that started the plugin gets
+  `plugin "<name>" is dead: <cause>`, and the next `Ensure` starts a fresh process.
 - **At most one process per plugin.** While the failed entry still has callers,
   `Ensure` does not start a second process next to it. A request that arrives in
   that window gets `plugin "<name>" is dead: <cause>` and can retry: it succeeds
@@ -239,7 +248,9 @@ The fixture plugin (`pkg/plugin/testdata/lifecycleplugin`, driven by
 (`no-result`, `abort`, `crash`), `stream-error`, `stream-hang`, and the one-shot
 `crash-once` and `hang-once` that misbehave only the first time anything in the
 sandbox asks, which lets a test show a retry succeeding on a respawned plugin.
-The `Sandbox` counts the processes, sockets and socket directories a test leaves.
+`crash`, `panic` and `hang` also take effect through the input of a what-if or a
+dependency-extraction request. The `Sandbox` counts the processes, sockets and
+socket directories a test leaves.
 
 | Area | Where |
 |------|-------|
@@ -247,7 +258,9 @@ The `Sandbox` counts the processes, sockets and socket directories a test leaves
 | Wrapper: message shape, partial output kept | `pkg/plugin/failuremodes_wrapper_test.go` |
 | `Pool`: retire, respawn, concurrency, adopted, retry | `pkg/plugin/failuremodes_pool_test.go` |
 | `VersionPool`: the same | `pkg/plugin/failuremodes_versionpool_test.go` |
-| Classification, messages, hook, drop-if-drained | `pkg/plugin/failuremodes_test.go` |
+| A failure while a pool is still registering a plugin's providers | `pkg/plugin/failuremodes_spawn_test.go` |
+| Classification, messages, hook, drop-if-drained, calls that never start | `pkg/plugin/failuremodes_test.go` |
 | Exit-code mapping | `pkg/exitcode/timeout_test.go` |
+| Timeout versus cancellation in a run that collects resolver failures | `pkg/resolver/errors_timeout_test.go` |
 | Built binary: messages, exit codes, no hang, no orphan | `tests/integration/plugin_failure_modes_test.go` |
 | Solution-level resolver timeout (official plugin) | `tests/integration/solutions/edge-cases/timeout-enforcement` |

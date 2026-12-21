@@ -1020,4 +1020,119 @@ func TestVersionPool_markDeadAndDrop(t *testing.T) {
 		assert.NotPanics(t, func() { vp.dropIfDrained(nil) })
 		assert.Equal(t, 1, vp.Stats().Total)
 	})
+
+	t.Run("a dead entry that was dropped does not take its replacement with it", func(t *testing.T) {
+		t.Parallel()
+		vp, old := newPoolWithEntry(t, entryDead, 0, nil, false)
+		ready := make(chan struct{})
+		close(ready)
+		old.ready = ready
+		old.err = errors.New("gone")
+		replacement := &poolEntry{id: old.id, version: old.version, state: entryReady, ready: ready}
+		vp.store.Set(identity.IdentityWithVersion(old.id, old.version.String()), replacement)
+
+		_, _, err := vp.waitForEntry(context.Background(), old.id, old, false)
+
+		require.Error(t, err)
+		assert.Equal(t, 1, vp.Stats().Total, "the replacement stays")
+		assert.Equal(t, entryReady, replacement.state)
+	})
+
+	t.Run("a dead entry that is still stored is removed by the request that waited for it", func(t *testing.T) {
+		t.Parallel()
+		vp, old := newPoolWithEntry(t, entryDead, 0, nil, false)
+		ready := make(chan struct{})
+		close(ready)
+		old.ready = ready
+		old.err = errors.New("gone")
+
+		_, _, err := vp.waitForEntry(context.Background(), old.id, old, false)
+
+		require.Error(t, err)
+		assert.Equal(t, 0, vp.Stats().Total)
+	})
+}
+
+// While an entry's spawn is running its client and providers are not recorded
+// yet, so the failure hook only notes the first failure; the spawn retires the
+// entry with it. Nothing is torn down, and the entry is not dropped, so a
+// request for the plugin waits for the spawn instead of starting another.
+func TestFailureHook_DefersWhileTheEntryIsStarting(t *testing.T) {
+	t.Parallel()
+
+	first, second := errors.New("first"), errors.New("second")
+
+	t.Run("an entry that is starting records the first failure", func(t *testing.T) {
+		t.Parallel()
+		e := &poolEntry{state: entryStarting}
+		assert.True(t, e.deferStartFailure(first))
+		assert.True(t, e.deferStartFailure(second))
+		assert.Equal(t, first, e.startFailure)
+		assert.Equal(t, entryStarting, e.state)
+	})
+
+	for name, state := range map[string]entryState{"ready": entryReady, "dead": entryDead} {
+		t.Run("an entry that is "+name+" records nothing", func(t *testing.T) {
+			t.Parallel()
+			e := &poolEntry{state: state}
+			assert.False(t, e.deferStartFailure(first))
+			assert.NoError(t, e.startFailure)
+		})
+	}
+
+	t.Run("Pool", func(t *testing.T) {
+		t.Parallel()
+		p := NewPool(context.Background(), nil, provider.NewRegistry(), logr.Discard(), WithIdleTimeout(0))
+		t.Cleanup(p.Shutdown)
+		client := &fakePluginClient{}
+		e := &poolEntry{state: entryStarting, client: client}
+		p.entries["x"] = e
+
+		hook := p.callFailureHook("x", e)
+		hook(first)
+		hook(second)
+
+		assert.Equal(t, entryStarting, e.state, "nothing is acted on while the spawn runs")
+		assert.Equal(t, first, e.startFailure)
+		assert.True(t, p.Has("x"), "the entry is not dropped")
+		assert.Equal(t, 0, client.killCount())
+
+		// The spawn retires the entry with the recorded failure.
+		p.retire("x", e, e.startFailure)
+		assert.Equal(t, entryDead, e.state)
+		assert.Equal(t, first, e.err)
+		assert.False(t, p.Has("x"), "dropped with nothing holding it")
+		assert.Equal(t, 1, client.killCount(), "and its process stopped")
+	})
+
+	t.Run("VersionPool", func(t *testing.T) {
+		t.Parallel()
+		vp := NewVersionPool(context.Background(), nil, nil)
+		t.Cleanup(vp.Shutdown)
+		version := semver.MustParse("1.0.0")
+		client := &fakePluginClient{}
+		e := &poolEntry{
+			id:      identity.NewPluginIdentity("plugin", "official"),
+			dep:     solution.PluginDependency{Name: "plugin", Catalog: "official", Kind: solution.PluginKindProvider},
+			version: version,
+			state:   entryStarting,
+			client:  client,
+		}
+		vp.insert(e.id, version, e)
+
+		hook := vp.callFailureHook(e)
+		hook(first)
+		hook(second)
+
+		assert.Equal(t, entryStarting, e.state, "nothing is acted on while the spawn runs")
+		assert.Equal(t, first, e.startFailure)
+		assert.Equal(t, 1, vp.Stats().Total, "the entry is not dropped")
+		assert.Equal(t, 0, client.killCount())
+
+		vp.retire(e, e.startFailure)
+		assert.Equal(t, entryDead, e.state)
+		assert.Equal(t, first, e.err)
+		assert.Equal(t, 0, vp.Stats().Total, "dropped with nothing holding it")
+		assert.Equal(t, 1, client.killCount(), "and its process stopped")
+	})
 }

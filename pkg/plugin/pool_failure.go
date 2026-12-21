@@ -28,16 +28,43 @@ import (
 //
 // The hook is installed before the client's providers are registered, so a call
 // that fails from the first moment a provider can be looked up is never missed.
-// An entry retired while it is still starting stays retired: the spawn does not
-// mark it ready, and tears down the client and providers it had started.
+// An entry that is still starting is not retired at once: the spawn has not yet
+// recorded the client and providers to tear down, and dropping the entry would
+// let a request start a second spawn alongside the first, whose providers the
+// first spawn's teardown would then remove. The hook records the failure on the
+// entry instead, and the spawn retires the entry with it rather than marking it
+// ready.
+
+// deferStartFailure records cause as the failure of an entry whose spawn is
+// still running, and reports true. It keeps the first failure. It reports false,
+// and records nothing, for an entry that is no longer starting.
+func (e *poolEntry) deferStartFailure(cause error) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state != entryStarting {
+		return false
+	}
+	if e.startFailure == nil {
+		e.startFailure = cause
+	}
+	return true
+}
 
 // callFailureHook returns the hook for the client of entry, which the pool
 // keys under name.
 func (p *Pool) callFailureHook(name string, entry *poolEntry) func(error) {
 	return func(cause error) {
-		p.markDead(name, entry, cause)
-		p.dropIfDrained(name, entry)
+		if entry.deferStartFailure(cause) {
+			return
+		}
+		p.retire(name, entry, cause)
 	}
+}
+
+// retire marks an entry dead for cause and drops it once nothing holds it.
+func (p *Pool) retire(name string, entry *poolEntry, cause error) {
+	p.markDead(name, entry, cause)
+	p.dropIfDrained(name, entry)
 }
 
 // dropIfDrained removes a dead entry from the pool once nothing holds a
@@ -61,9 +88,17 @@ func (p *Pool) dropIfDrained(name string, entry *poolEntry) {
 // callFailureHook returns the hook for the client of entry.
 func (vp *VersionPool) callFailureHook(entry *poolEntry) func(error) {
 	return func(cause error) {
-		vp.markDead(entry, cause)
-		vp.dropIfDrained(entry)
+		if entry.deferStartFailure(cause) {
+			return
+		}
+		vp.retire(entry, cause)
 	}
+}
+
+// retire marks an entry dead for cause and drops it once nothing holds it.
+func (vp *VersionPool) retire(entry *poolEntry, cause error) {
+	vp.markDead(entry, cause)
+	vp.dropIfDrained(entry)
 }
 
 // markDead retires an entry whose plugin process is gone or wedged: it is

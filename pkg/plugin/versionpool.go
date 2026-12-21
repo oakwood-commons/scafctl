@@ -684,8 +684,9 @@ func (vp *VersionPool) startAndRegister(ctx context.Context, entry *poolEntry, r
 	span.AddEvent(eventProvidersListed)
 
 	// The hook goes in before the first provider is registered: from then on a
-	// request can look the provider up, and a call of its that fails must
-	// retire this entry.
+	// request can look the provider up, and a call of its that fails must be
+	// seen. While the entry is still starting the hook only records the
+	// failure; the finalization below retires the entry with it.
 	observeFailures(client, vp.callFailureHook(entry))
 
 	registered := vp.registerProviders(ctx, entry, client, providers)
@@ -695,18 +696,19 @@ func (vp *VersionPool) startAndRegister(ctx context.Context, entry *poolEntry, r
 	entry.client = client
 	entry.result = result
 	entry.registeredProviders = registered
-	// A call that failed while the providers were being registered has already
-	// retired the entry, and the pool has already dropped it. It stays retired,
-	// and its client and providers, known only now, are torn down here.
-	retired := entry.state == entryDead
-	if !retired {
+	// A call that failed while the providers were being registered was
+	// recorded by the hook. The entry stays in its starting state until it is
+	// retired below, so nothing is served from it and no request starts a
+	// second spawn alongside this one.
+	startFailure := entry.startFailure
+	if startFailure == nil {
 		entry.state = entryReady
 	}
 	entry.lastUsed = vp.opts.clock()
 	entry.mu.Unlock()
 
-	if retired {
-		vp.teardownEntry(entry)
+	if startFailure != nil {
+		vp.retire(entry, startFailure)
 		return
 	}
 
@@ -1218,9 +1220,13 @@ func (vp *VersionPool) waitForEntry(ctx context.Context, id pluginIdentity, entr
 		entry.mu.Unlock()
 		// Only remove entries that genuinely failed and are unreferenced.
 		// Referenced dead entries stay in the map so their final Release can
-		// finalize the deferred teardown.
+		// finalize the deferred teardown. An entry the pool has already dropped
+		// may have a replacement stored under the same identity; that one is
+		// left alone.
 		if dead && refs == 0 {
-			vp.delete(id, entry.version)
+			if cur, ok := vp.store.Get(identity.IdentityWithVersion(id, entry.version.String())); ok && cur == entry {
+				vp.delete(id, entry.version)
+			}
 			vp.mu.Unlock()
 			vp.teardownEntry(entry)
 		} else {
