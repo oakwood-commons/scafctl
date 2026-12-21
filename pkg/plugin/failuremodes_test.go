@@ -19,6 +19,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/plugin/identity"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -543,26 +544,52 @@ func TestGRPCClient_WhatIfAndDependencyFailureMessages(t *testing.T) {
 
 // --- Client failure hook ---
 
-// failingPlugin is a ProviderPlugin whose runtime calls all fail with err.
+// failingPlugin is a ProviderPlugin whose runtime calls all fail with err. It
+// counts the calls it receives.
 type failingPlugin struct {
 	*MockProviderPlugin
-	err error
+	err   error
+	calls atomic.Int32
 }
 
 func (f *failingPlugin) ExecuteProvider(context.Context, string, map[string]any) (*provider.Output, error) {
+	f.calls.Add(1)
 	return nil, f.err
 }
 
 func (f *failingPlugin) ExecuteProviderStream(context.Context, string, map[string]any, func(StreamChunk)) error {
+	f.calls.Add(1)
 	return f.err
 }
 
 func (f *failingPlugin) DescribeWhatIf(context.Context, string, map[string]any) (string, error) {
+	f.calls.Add(1)
 	return "", f.err
 }
 
 func (f *failingPlugin) ExtractDependencies(context.Context, string, map[string]any) ([]string, error) {
+	f.calls.Add(1)
 	return nil, f.err
+}
+
+// clientCalls are the calls a Client makes that run a provider, each against
+// the provider "shell".
+var clientCalls = map[string]func(ctx context.Context, c *Client) error{
+	"ExecuteProvider": func(ctx context.Context, c *Client) error {
+		_, err := c.ExecuteProvider(ctx, "shell", nil)
+		return err
+	},
+	"ExecuteProviderStream": func(ctx context.Context, c *Client) error {
+		return c.ExecuteProviderStream(ctx, "shell", nil, func(StreamChunk) {})
+	},
+	"DescribeWhatIf": func(ctx context.Context, c *Client) error {
+		_, err := c.DescribeWhatIf(ctx, "shell", nil)
+		return err
+	},
+	"ExtractDependencies": func(ctx context.Context, c *Client) error {
+		_, err := c.ExtractDependencies(ctx, "shell", nil)
+		return err
+	},
 }
 
 func TestClient_FailureHook(t *testing.T) {
@@ -732,24 +759,7 @@ func TestClient_TimeoutMessageStatesTheCallersLimit(t *testing.T) {
 	// The transport measured 500ms because the call had already waited.
 	measured := wrapCallFailure("exec", "shell", 500*time.Millisecond, slow)
 
-	calls := map[string]func(c *Client, ctx context.Context) error{
-		"unary": func(c *Client, ctx context.Context) error {
-			_, err := c.ExecuteProvider(ctx, "shell", nil)
-			return err
-		},
-		"streaming": func(c *Client, ctx context.Context) error {
-			return c.ExecuteProviderStream(ctx, "shell", nil, func(StreamChunk) {})
-		},
-		"what-if": func(c *Client, ctx context.Context) error {
-			_, err := c.DescribeWhatIf(ctx, "shell", nil)
-			return err
-		},
-		"dependency extraction": func(c *Client, ctx context.Context) error {
-			_, err := c.ExtractDependencies(ctx, "shell", nil)
-			return err
-		},
-	}
-	for name, call := range calls {
+	for name, call := range clientCalls {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			client := NewClientFromPlugin(&failingPlugin{MockProviderPlugin: &MockProviderPlugin{}, err: measured}, "exec")
@@ -758,7 +768,7 @@ func TestClient_TimeoutMessageStatesTheCallersLimit(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 
-			err := call(client, ctx)
+			err := call(ctx, client)
 
 			require.ErrorIs(t, err, context.DeadlineExceeded)
 			assert.InDelta(t, (2 * time.Minute).Seconds(), durationWithin(t, err.Error()).Seconds(), 1, "the limit the caller gave")
@@ -766,6 +776,87 @@ func TestClient_TimeoutMessageStatesTheCallersLimit(t *testing.T) {
 			assert.Equal(t, err.Error(), reported.Error(), "the failure hook sees the same message")
 		})
 	}
+}
+
+// A call whose context has ended before the call is sent is the caller's timing,
+// not the plugin's: the plugin is never asked, is not reported to the failure
+// hook, and the call fails the way the caller's context says it ended. The
+// client's turn is given back, so other runs are not held up behind it.
+func TestClient_EndedContextIsNotSentToThePlugin(t *testing.T) {
+	t.Parallel()
+
+	timeout := status.Error(codes.DeadlineExceeded, "context deadline exceeded")
+
+	newClient := func() (*Client, *failingPlugin, *atomic.Int32) {
+		plug := &failingPlugin{MockProviderPlugin: &MockProviderPlugin{}, err: timeout}
+		client := NewClientFromPlugin(plug, "exec")
+		client.trackerSlot = newBrokerTrackerSlot()
+		reported := &atomic.Int32{}
+		client.setFailureHook(func(error) { reported.Add(1) })
+		return client, plug, reported
+	}
+
+	for name, call := range clientCalls {
+		t.Run(name+", deadline passed", func(t *testing.T) {
+			t.Parallel()
+			client, plug, reported := newClient()
+			ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+			defer cancel()
+
+			err := call(ctx, client)
+
+			require.Error(t, err)
+			assert.Equal(t, "plugin exec did not respond before the deadline while running shell: context deadline exceeded", err.Error())
+			assert.ErrorIs(t, err, context.DeadlineExceeded)
+			assert.Equal(t, exitcode.TimeoutError, exitcode.GetCode(err))
+			assert.Zero(t, plug.calls.Load(), "the plugin was never asked")
+			assert.Zero(t, reported.Load(), "the plugin is not blamed")
+		})
+
+		t.Run(name+", cancelled", func(t *testing.T) {
+			t.Parallel()
+			client, plug, reported := newClient()
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+
+			err := call(ctx, client)
+
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Equal(t, exitcode.Interrupted, exitcode.GetCode(err))
+			assert.Zero(t, plug.calls.Load(), "the plugin was never asked")
+			assert.Zero(t, reported.Load())
+		})
+
+		t.Run(name+", the client's turn is given back", func(t *testing.T) {
+			t.Parallel()
+			client, _, _ := newClient()
+			ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+			defer cancel()
+			require.Error(t, call(ctx, client))
+
+			// Another run, with its own tracker, takes its turn at once.
+			next, cancelNext := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancelNext()
+			start := time.Now()
+			release, err := client.trackerSlot.acquire(next, redact.NewTracker())
+			require.NoError(t, err)
+			release()
+			assert.Less(t, time.Since(start), time.Second)
+		})
+	}
+
+	t.Run("a call with time left is sent", func(t *testing.T) {
+		t.Parallel()
+		client, plug, reported := newClient()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+
+		err := clientCalls["ExecuteProvider"](ctx, client)
+
+		require.Error(t, err)
+		assert.Equal(t, int32(1), plug.calls.Load(), "the plugin was asked")
+		assert.Equal(t, int32(1), reported.Load(), "its own timeout is reported")
+	})
 }
 
 // --- Dropping a retired entry ---

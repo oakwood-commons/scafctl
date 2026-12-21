@@ -120,9 +120,10 @@ The pool accepts three options, which can be tuned via server options:
   (`DeadlineExceeded`), the pool marks the entry as dead and unregisters its
   providers at once. The process is killed when the last in-flight request
   releases the entry, or immediately if none holds it. An application error, bad
-  output, or a cancelled call does not mark an entry dead. A healthy but slow
-  plugin is replaced after a caller's timeout: the pool cannot tell it from a
-  wedged one.
+  output, a cancelled call, or a call whose deadline had already passed when its
+  turn on the plugin came (it is never sent) does not mark an entry dead. A
+  healthy but slow plugin is replaced after a caller's timeout: the pool cannot
+  tell it from a wedged one.
 - **Recovery**: When the last request releases a dead entry it is dropped, and the
   next `pool.Ensure()` spawns a fresh process. A request that arrives while the
   failed requests are still running gets a `plugin ... is dead` error and can

@@ -133,6 +133,29 @@ func TestVersionPoolFailureModes_RetiredEntryIsRespawned(t *testing.T) {
 	}
 }
 
+// A call whose deadline has already passed when its turn on the plugin comes
+// never reaches the plugin: it fails with the caller's timeout, the entry stays
+// live, and the next call is served by the same process.
+func TestVersionPoolFailureModes_EndedContextDoesNotRetireAHealthyPlugin(t *testing.T) {
+	for name, call := range endedContextCalls {
+		t.Run(name, func(t *testing.T) {
+			sb := plugintestutil.NewSandbox(t, plugintestutil.Config{})
+			fp := newFixtureVersionPool(t, sb)
+			prov, release := fp.acquire(t)
+			defer release()
+			first := echoPID(t, prov, callModes[0])
+
+			err := call(prov)
+
+			requireCallerTimeout(t, err)
+			assert.Equal(t, 0, fp.pool.Stats().Dead, "the plugin was not retired")
+			assert.True(t, fp.registered(), "the provider is still registered")
+			assert.Equal(t, first, echoPID(t, prov, callModes[0]), "the same process serves the next call")
+			assert.Equal(t, int32(1), fp.spawns.Load(), "no replacement was started")
+		})
+	}
+}
+
 func TestVersionPoolFailureModes_SlowPluginIsReplacedAfterATimeout(t *testing.T) {
 	for _, mode := range callModes {
 		t.Run(mode.name, func(t *testing.T) {

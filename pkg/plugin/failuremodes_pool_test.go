@@ -62,6 +62,47 @@ func echoPID(t *testing.T, prov provider.Provider, mode callMode) int64 {
 	return pid
 }
 
+// withEndedContext runs call with a context whose deadline passed a second ago.
+func withEndedContext(call func(ctx context.Context) error) error {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	return call(ctx)
+}
+
+// endedContextCalls call a provider with a context whose deadline passed before
+// the call began: an execution through each of the two RPCs, and a what-if
+// preview.
+var endedContextCalls = map[string]func(prov provider.Provider) error{
+	"unary": func(prov provider.Provider) error {
+		return withEndedContext(func(ctx context.Context) error {
+			_, err := prov.Execute(callModes[0].ctx(ctx), map[string]any{"action": plugintestutil.ActionEcho})
+			return err
+		})
+	},
+	"streaming": func(prov provider.Provider) error {
+		return withEndedContext(func(ctx context.Context) error {
+			_, err := prov.Execute(callModes[1].ctx(ctx), map[string]any{"action": plugintestutil.ActionEcho})
+			return err
+		})
+	},
+	"what-if": func(prov provider.Provider) error {
+		return withEndedContext(func(ctx context.Context) error {
+			_, err := prov.Descriptor().WhatIf(ctx, map[string]any{"action": plugintestutil.ActionEcho})
+			return err
+		})
+	},
+}
+
+// requireCallerTimeout checks that err is the caller's own timeout: a deadline
+// error that exits with the timeout code and does not say the plugin exited.
+func requireCallerTimeout(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.NotErrorIs(t, err, ErrPluginExited)
+	assert.Equal(t, exitcode.TimeoutError, exitcode.GetCode(err))
+}
+
 // logRecorder captures what a pool logs, so a test can count events.
 type logRecorder struct {
 	mu    sync.Mutex
@@ -400,6 +441,30 @@ func TestPoolFailureModes_RetryAfterACrashSucceedsOnARespawnedPlugin(t *testing.
 
 // The first call after a restart pays for the restart and nothing more: calling
 // a healthy plugin never retires it.
+// A call whose deadline has already passed when its turn on the plugin comes
+// never reaches the plugin, so it says nothing about the plugin: it fails with
+// the caller's timeout, the entry stays live, and the next call is served by
+// the same process.
+func TestPoolFailureModes_EndedContextDoesNotRetireAHealthyPlugin(t *testing.T) {
+	for name, call := range endedContextCalls {
+		t.Run(name, func(t *testing.T) {
+			sb := plugintestutil.NewSandbox(t, plugintestutil.Config{})
+			fp := newFixturePool(t, sb)
+			prov, release := fp.acquire(t)
+			defer release()
+			first := echoPID(t, prov, callModes[0])
+
+			err := call(prov)
+
+			requireCallerTimeout(t, err)
+			assert.Equal(t, 0, fp.pool.Stats().Dead, "the plugin was not retired")
+			assert.True(t, fp.reg.Has(plugintestutil.ProviderName), "the provider is still registered")
+			assert.Equal(t, first, echoPID(t, prov, callModes[0]), "the same process serves the next call")
+			assert.Equal(t, int32(1), fp.spawns.Load(), "no replacement was started")
+		})
+	}
+}
+
 func TestPoolFailureModes_HealthyAndProviderErrorsDoNotRetire(t *testing.T) {
 	sb := plugintestutil.NewSandbox(t, plugintestutil.Config{})
 	fp := newFixturePool(t, sb)

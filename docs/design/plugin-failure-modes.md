@@ -53,7 +53,7 @@ catalog that is its artifact name. The limit in the timeout message is how long
 the caller allowed the call when it began (`30s`, `1m0s`), not how long the call
 ran. A call that never reached the plugin because it was queued behind another
 call on the same plugin reports the same timeout message when its deadline
-passes.
+passes. So does a call whose deadline had already passed when its turn came.
 
 The crash and timeout messages already name the provider, so the wrapper does not
 add its usual `<provider>:` prefix in front of them. The other messages do not
@@ -187,7 +187,9 @@ Properties:
   already missed a deadline. Size caller timeouts for the plugin's real latency.
 - **Only these two failures retire an entry.** An application error the provider
   reports, undecodable output, a stream without a result, and a call the caller
-  cancelled say nothing about the process and leave the entry alone.
+  cancelled say nothing about the process and leave the entry alone. So does a
+  call whose deadline had already passed when its turn on the plugin came: it is
+  not sent, it reports the caller's timeout, and the plugin keeps serving.
 - **No background health checker.** Health is learned from calls (and from `Ping`
   when a caller asks). `WithHealthCheckInterval` is accepted and has no effect.
 
