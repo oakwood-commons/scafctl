@@ -36,8 +36,9 @@ import (
 // ready.
 
 // deferStartFailure records cause as the failure of an entry whose spawn is
-// still running, and reports true. It keeps the first failure. It reports false,
-// and records nothing, for an entry that is no longer starting.
+// still running, and reports true. It keeps the first failure, which is the one
+// that names the cause: a call that fails later fails because of it. It reports
+// false, and records nothing, for an entry that is no longer starting.
 func (e *poolEntry) deferStartFailure(cause error) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
