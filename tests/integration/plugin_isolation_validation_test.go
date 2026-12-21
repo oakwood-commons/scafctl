@@ -4,13 +4,21 @@
 package integration
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/oakwood-commons/scafctl/pkg/lint"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 )
 
 const invalidGrantsSolution = `apiVersion: scafctl.io/v1
@@ -126,4 +134,80 @@ func TestIntegration_PluginGrants_ConfigSchemaIncludesEnvAllow(t *testing.T) {
 	plugins := asMap(t, asMap(t, props["plugins"])["properties"])
 	env := asMap(t, asMap(t, plugins["env"])["properties"])
 	assert.Contains(t, env, "allow")
+}
+
+// parseShippedSolution returns the solution held by data, or false when data is
+// not a valid solution document.
+func parseShippedSolution(data []byte) (solution.Solution, bool) {
+	var sol solution.Solution
+	if err := sol.FromYAML(data); err != nil {
+		return solution.Solution{}, false
+	}
+	return sol, true
+}
+
+// TestIntegration_PluginGrants_NoShippedSolutionTripsTheRule proves the
+// invalid-plugin-grant rule reports nothing on any solution the repository
+// ships: the examples, the integration fixtures and the root actions file. The
+// rule is an error, so a false positive would fail the user's own valid
+// solution.
+func TestIntegration_PluginGrants_NoShippedSolutionTripsTheRule(t *testing.T) {
+	t.Parallel()
+
+	root := findProjectRoot()
+	reg, err := builtin.DefaultRegistry(context.Background())
+	require.NoError(t, err)
+
+	roots := []string{
+		filepath.Join(root, "examples"),
+		filepath.Join(root, "tests", "integration", "solutions"),
+		filepath.Join(root, "actions.yaml"),
+	}
+
+	var linted, declaringGrants int
+	for _, start := range roots {
+		walkErr := filepath.WalkDir(start, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || (filepath.Ext(path) != ".yaml" && filepath.Ext(path) != ".yml") {
+				return nil
+			}
+			data, readErr := os.ReadFile(path)
+			if readErr != nil {
+				return readErr
+			}
+			if !bytes.Contains(data, []byte("kind: Solution")) {
+				return nil
+			}
+
+			sol, ok := parseShippedSolution(data)
+			if !ok {
+				// A fixture that is deliberately not a valid document has no
+				// plugin grants to report on.
+				return nil
+			}
+			linted++
+			for _, p := range sol.Bundle.Plugins {
+				if len(p.Env)+len(p.AuthHandlers)+len(p.Secrets) > 0 {
+					declaringGrants++
+					break
+				}
+			}
+
+			for _, f := range lint.Solution(&sol, path, reg).Findings {
+				if f.RuleName == "invalid-plugin-grant" {
+					rel, _ := filepath.Rel(root, path)
+					t.Errorf("%s: false positive at %s: %s", filepath.ToSlash(rel), f.Location, strings.TrimSpace(f.Message))
+				}
+			}
+			return nil
+		})
+		require.NoError(t, walkErr)
+	}
+
+	// The check must really have run over the shipped solutions, and over
+	// solutions that declare grants, or a broken walk would pass it vacuously.
+	assert.Greater(t, linted, 100, "the shipped solutions must have been linted")
+	assert.Greater(t, declaringGrants, 5, "the shipped solutions that declare grants must have been linted")
 }

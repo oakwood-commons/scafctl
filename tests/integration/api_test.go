@@ -4838,14 +4838,21 @@ spec:
 	assert.Empty(t, plain.Secrets)
 }
 
-// TestAPI_PreloadedPlugin_GrantsRefusedWhenExternalPluginsDisabled proves that
-// on a server that keeps external plugins disabled (the default), a solution
-// declaring grants for a plugin the server preloaded is refused with 403 and
-// the preloaded process stays in the pool for every other request. Replacing
-// it for the request would have been refused after the process was already
-// stopped, which lost the provider for every later request until the server
-// restarted.
-func TestAPI_PreloadedPlugin_GrantsRefusedWhenExternalPluginsDisabled(t *testing.T) {
+// preloadedPluginServer is an API server over a real version pool that holds
+// one preloaded provider, "preloaded-plugin", started with no grants.
+type preloadedPluginServer struct {
+	url  string
+	pool *plugin.VersionPool
+}
+
+// newPreloadedPluginServer starts the API server with allowExternal as the
+// server's external plugin setting and poolOpts applied to the pool, then
+// preloads the provider. The pool has no binary source: a process it would have
+// to start fails to fetch, which is how a test tells "the pool tried to start
+// one" from "the pool refused".
+func newPreloadedPluginServer(t *testing.T, allowExternal bool, poolOpts ...plugin.Option) preloadedPluginServer {
+	t.Helper()
+
 	catalogFetcher, err := catalog.NewPluginFetcher(logr.Discard(), nil, catalog.NewMockPluginSource(
 		official.CatalogName,
 		catalog.WithResolveFunc(func(_ context.Context, ref catalog.Reference) (catalog.ArtifactInfo, error) {
@@ -4863,16 +4870,20 @@ func TestAPI_PreloadedPlugin_GrantsRefusedWhenExternalPluginsDisabled(t *testing
 
 	cfg := &config.Config{
 		HTTPClient: loopbackHTTPClientConfig(),
-		APIServer:  config.APIServerConfig{APIVersion: settings.DefaultAPIVersion},
+		APIServer: config.APIServerConfig{
+			APIVersion: settings.DefaultAPIVersion,
+			Plugins:    config.APIPluginConfig{AllowExternal: allowExternal},
+		},
 	}
 	reg := provider.NewRegistry()
 	require.NoError(t, reg.Register(staticprovider.New()))
 	compositeReg := provider.NewCompositeRegistryFromBase(reg)
 
-	pool := plugin.NewVersionPool(context.Background(), fetcher, compositeReg,
+	opts := append([]plugin.Option{
 		plugin.WithVersionPoolIdleTimeout(0),
-		plugin.WithVersionPoolDisableExternal(!cfg.APIServer.Plugins.AllowExternal),
-	)
+		plugin.WithVersionPoolDisableExternal(!allowExternal),
+	}, poolOpts...)
+	pool := plugin.NewVersionPool(context.Background(), fetcher, compositeReg, opts...)
 	t.Cleanup(pool.Shutdown)
 	pool.Adopt(
 		identity.NewPluginIdentity("preloaded-plugin", official.CatalogName),
@@ -4900,8 +4911,14 @@ func TestAPI_PreloadedPlugin_GrantsRefusedWhenExternalPluginsDisabled(t *testing
 	ts := httptest.NewServer(srv.Router())
 	t.Cleanup(ts.Close)
 
-	solutionWith := func(grants string) string {
-		return serveBuiltinSolutionYAML(t, `apiVersion: scafctl.io/v1
+	return preloadedPluginServer{url: ts.URL, pool: pool}
+}
+
+// preloadedPluginSolution serves a solution that uses the preloaded provider
+// and declares grants (a YAML fragment of bundle.plugins entry fields, or "").
+func preloadedPluginSolution(t *testing.T, grants string) string {
+	t.Helper()
+	return serveBuiltinSolutionYAML(t, `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
   name: preloaded-plugin-grants
@@ -4922,16 +4939,26 @@ spec:
             inputs:
               operation: get
 `)
-	}
-	e := httpexpect.Default(t, ts.URL)
+}
+
+// TestAPI_PreloadedPlugin_GrantsRefusedWhenExternalPluginsDisabled proves that
+// on a server that keeps external plugins disabled (the default), a solution
+// declaring grants for a plugin the server preloaded is refused with 403 and
+// the preloaded process stays in the pool for every other request. Replacing
+// it for the request would have been refused after the process was already
+// stopped, which lost the provider for every later request until the server
+// restarted.
+func TestAPI_PreloadedPlugin_GrantsRefusedWhenExternalPluginsDisabled(t *testing.T) {
+	srv := newPreloadedPluginServer(t, false)
+	e := httpexpect.Default(t, srv.url)
 
 	e.POST("/v1/solutions/run").
-		WithJSON(map[string]any{"path": solutionWith("      authHandlers: [github]"), "lockMode": "bestEffort"}).
+		WithJSON(map[string]any{"path": preloadedPluginSolution(t, "      authHandlers: [github]"), "lockMode": "bestEffort"}).
 		Expect().
 		Status(http.StatusForbidden).
 		Body().Contains("external plugins disabled")
 
-	stats := pool.Stats()
+	stats := srv.pool.Stats()
 	assert.Equal(t, 1, stats.Total, "the preloaded process must still be in the pool")
 	assert.Equal(t, 1, stats.Idle)
 	assert.Equal(t, 0, stats.Evicted, "it must not have been stopped to make room for a replacement the policy forbids")
@@ -4940,11 +4967,125 @@ spec:
 	// still hands it the preloaded process. The stand-in process registers no
 	// provider, so the run fails further on, for a reason other than the pool.
 	e.POST("/v1/solutions/run").
-		WithJSON(map[string]any{"path": solutionWith(""), "lockMode": "bestEffort"}).
+		WithJSON(map[string]any{"path": preloadedPluginSolution(t, ""), "lockMode": "bestEffort"}).
 		Expect().
 		Body().NotContains("external plugins disabled")
 
-	stats = pool.Stats()
+	stats = srv.pool.Stats()
 	assert.Equal(t, 1, stats.Total)
 	assert.Equal(t, 0, stats.Evicted)
+}
+
+// TestAPI_PreloadedPlugin_GrantsRefusedByEverySpawnPolicy proves the same 403
+// and the same preserved process when the server does allow external plugins
+// but its policy still forbids starting this one: it is not on the allowlist,
+// or it is denied outright.
+func TestAPI_PreloadedPlugin_GrantsRefusedByEverySpawnPolicy(t *testing.T) {
+	tests := []struct {
+		name string
+		opts []plugin.Option
+		// refusesEveryRequest is set when the policy refuses the plugin
+		// regardless of grants (a denied plugin), so even a request that
+		// declares none is turned away.
+		refusesEveryRequest bool
+		wantBody            string
+	}{
+		{
+			name: "not on the allowlist",
+			opts: []plugin.Option{plugin.WithVersionPoolAllowedPlugins(map[string]catalog.PluginPolicy{
+				official.CatalogName: {Plugins: []string{"some-other-plugin"}},
+			})},
+			wantBody: "may not be started again with them",
+		},
+		{
+			name:                "denied",
+			opts:                []plugin.Option{plugin.WithVersionPoolDeniedPlugins(plugin.NewDenyPolicy(plugin.DeniedPlugin(official.CatalogName + "/preloaded-plugin")))},
+			refusesEveryRequest: true,
+			wantBody:            "plugin is denied by policy",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := newPreloadedPluginServer(t, true, tt.opts...)
+			e := httpexpect.Default(t, srv.url)
+
+			e.POST("/v1/solutions/run").
+				WithJSON(map[string]any{"path": preloadedPluginSolution(t, "      authHandlers: [github]"), "lockMode": "bestEffort"}).
+				Expect().
+				Status(http.StatusForbidden).
+				Body().Contains(tt.wantBody)
+
+			stats := srv.pool.Stats()
+			assert.Equal(t, 1, stats.Total, "the preloaded process must still be in the pool")
+			assert.Equal(t, 0, stats.Evicted, "it must not have been stopped to make room for a replacement the policy forbids")
+
+			noGrants := e.POST("/v1/solutions/run").
+				WithJSON(map[string]any{"path": preloadedPluginSolution(t, ""), "lockMode": "bestEffort"}).
+				Expect()
+			if tt.refusesEveryRequest {
+				noGrants.Status(http.StatusForbidden).Body().Contains(tt.wantBody)
+			} else {
+				noGrants.Body().NotContains(tt.wantBody)
+			}
+
+			stats = srv.pool.Stats()
+			assert.Equal(t, 1, stats.Total)
+			assert.Equal(t, 0, stats.Evicted)
+		})
+	}
+}
+
+// TestAPI_PooledPlugin_DifferentGrantsWhileBusyIs409 proves a solution whose
+// plugin grants differ from those of a process that is serving another request
+// is refused with 409, leaving that process alone; once the process is idle the
+// pool replaces it for the new grants instead.
+func TestAPI_PooledPlugin_DifferentGrantsWhileBusyIs409(t *testing.T) {
+	srv := newPreloadedPluginServer(t, true)
+	e := httpexpect.Default(t, srv.url)
+
+	// Another request is using the preloaded process, which holds no grants.
+	busy, err := srv.pool.EnsureAndAcquire(t.Context(), []solution.PluginDependency{{
+		Name: "preloaded-plugin", Kind: solution.PluginKindProvider, Catalog: official.CatalogName, Version: "1.0.0",
+	}})
+	require.NoError(t, err)
+	released := false
+	t.Cleanup(func() {
+		if !released {
+			busy.Release()
+		}
+	})
+
+	withGrants := preloadedPluginSolution(t, "      authHandlers: [github]")
+	e.POST("/v1/solutions/run").
+		WithJSON(map[string]any{"path": withGrants, "lockMode": "bestEffort"}).
+		Expect().
+		Status(http.StatusConflict).
+		Body().Contains("different env, authHandlers or secrets grants")
+
+	stats := srv.pool.Stats()
+	assert.Equal(t, 1, stats.Total, "the busy process must be left alone")
+	assert.Equal(t, 1, stats.Active, "and keep serving the request that holds it")
+	assert.Equal(t, 0, stats.Evicted)
+
+	// A request that declares the grants the process already has shares it.
+	e.POST("/v1/solutions/run").
+		WithJSON(map[string]any{"path": preloadedPluginSolution(t, ""), "lockMode": "bestEffort"}).
+		Expect().
+		Body().NotContains("different env, authHandlers or secrets grants")
+
+	// Once nothing is using the process, the same request is not a conflict:
+	// the pool replaces the idle process (the stand-in has no binary
+	// to start again, so the run fails for that reason, not with 409).
+	busy.Release()
+	released = true
+
+	resp := e.POST("/v1/solutions/run").
+		WithJSON(map[string]any{"path": withGrants, "lockMode": "bestEffort"}).
+		Expect()
+	resp.Body().NotContains("different env, authHandlers or secrets grants")
+	raw := resp.Raw()
+	defer func() { _ = raw.Body.Close() }()
+	assert.NotEqual(t, http.StatusConflict, raw.StatusCode)
+	assert.Equal(t, 1, srv.pool.Stats().Evicted, "the idle process must have been replaced for the new grants")
 }
