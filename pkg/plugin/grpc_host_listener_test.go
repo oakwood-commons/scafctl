@@ -4,13 +4,21 @@
 package plugin
 
 import (
+	"context"
+	"net"
 	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	goplugin "github.com/hashicorp/go-plugin"
+	"github.com/oakwood-commons/scafctl-plugin-sdk/plugin/proto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 // socketEntries lists what is left in dir, which the test dedicates to one
@@ -135,4 +143,215 @@ func TestGRPCClient_NoHostDepsCreatesNoCallbackListener(t *testing.T) {
 	assert.NotPanics(t, dispensed.(*GRPCClient).StopHostService)
 
 	require.NoError(t, client.Close())
+}
+
+// hostStopWatchdog turns a hung stopHostService into a clear test failure
+// instead of a suite-wide timeout. It sits well above the default bound, so a
+// shortened bound that was ignored shows up as an elapsed-time failure first.
+const hostStopWatchdog = 3 * hostServiceShutdownTimeout
+
+// blockingHostService is a HostService whose GetSecret reports that a callback
+// is in flight and then holds it until the server cancels it or the test
+// releases it.
+type blockingHostService struct {
+	proto.UnimplementedHostServiceServer
+	entered  chan struct{}
+	released chan struct{}
+	once     sync.Once
+}
+
+func newBlockingHostService() *blockingHostService {
+	return &blockingHostService{entered: make(chan struct{}), released: make(chan struct{})}
+}
+
+// release lets the held callback return normally. It is safe to call more than once.
+func (s *blockingHostService) release() {
+	s.once.Do(func() { close(s.released) })
+}
+
+func (s *blockingHostService) GetSecret(ctx context.Context, _ *proto.GetSecretRequest) (*proto.GetSecretResponse, error) {
+	close(s.entered)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-s.released:
+		return &proto.GetSecretResponse{}, nil
+	}
+}
+
+// listenCallbackSocket opens a unix listener in a fresh short directory.
+// Closing the listener removes the socket file, as the broker's does.
+func listenCallbackSocket(t *testing.T) (net.Listener, string) {
+	t.Helper()
+	sock := filepath.Join(shortTempDir(t), "cb.sock")
+	var lc net.ListenConfig
+	lis, err := lc.Listen(t.Context(), "unix", sock)
+	require.NoError(t, err)
+	return lis, sock
+}
+
+// serveInFlightCallback serves a blocking HostService through a
+// hostCallbackServer with the given shutdown timeout, starts one callback
+// against it, and returns once that callback is in flight. The error channel
+// delivers the callback's outcome.
+func serveInFlightCallback(t *testing.T, shutdownTimeout time.Duration) (*hostCallbackServer, string, *blockingHostService, <-chan error) {
+	t.Helper()
+	lis, sock := listenCallbackSocket(t)
+	svc := newBlockingHostService()
+	server := grpc.NewServer()
+	proto.RegisterHostServiceServer(server, svc)
+	h := &hostCallbackServer{
+		shutdownTimeout: shutdownTimeout,
+		listener:        lis,
+		server:          server,
+		done:            make(chan struct{}),
+	}
+	h.serve()
+	t.Cleanup(h.stopHostService)
+	t.Cleanup(svc.release)
+
+	conn, err := grpc.NewClient("unix://"+sock, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	callErr := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*hostStopWatchdog)
+		defer cancel()
+		_, err := proto.NewHostServiceClient(conn).GetSecret(ctx, &proto.GetSecretRequest{Name: "any"})
+		callErr <- err
+	}()
+	select {
+	case <-svc.entered:
+	case <-time.After(hostStopWatchdog):
+		t.Fatal("the callback never reached the server")
+	}
+	return h, sock, svc, callErr
+}
+
+// stopInBackground runs stopHostService and returns a channel that closes
+// when it returns.
+func stopInBackground(h *hostCallbackServer) <-chan struct{} {
+	stopped := make(chan struct{})
+	go func() {
+		h.stopHostService()
+		close(stopped)
+	}()
+	return stopped
+}
+
+// A callback that never finishes must not hang Kill: once the graceful drain
+// has had its full bound the server is forced down, which cancels the
+// callback, and the listener -- with its socket file -- is still removed.
+func TestHostCallbackServer_StopForcesShutdownWhenACallbackNeverFinishes(t *testing.T) {
+	h, sock, _, callErr := serveInFlightCallback(t, 100*time.Millisecond)
+
+	start := time.Now()
+	stopped := stopInBackground(h)
+	select {
+	case <-stopped:
+	case <-time.After(hostStopWatchdog):
+		t.Fatal("stopHostService hung on a callback that never finishes")
+	}
+	elapsed := time.Since(start)
+
+	assert.GreaterOrEqual(t, elapsed, h.shutdownTimeout, "the graceful drain was given its full bound before the server was forced down")
+	assert.Less(t, elapsed, hostServiceShutdownTimeout, "the shortened bound applied, not the default")
+	select {
+	case err := <-callErr:
+		assert.Error(t, err, "forcing the server down cancels the callback")
+	case <-time.After(hostServiceShutdownTimeout):
+		t.Fatal("the in-flight callback was never cancelled, so the server was not forced down")
+	}
+	assert.NoFileExists(t, sock, "the listener is closed even though the callback never finished")
+}
+
+// A callback that finishes while the server drains is allowed to: the
+// graceful stop waits for it and nothing is forced down.
+func TestHostCallbackServer_StopLetsAnInFlightCallbackFinish(t *testing.T) {
+	// The bound is far beyond the test, so only a graceful stop can end it.
+	h, sock, svc, callErr := serveInFlightCallback(t, time.Minute)
+
+	stopped := stopInBackground(h)
+	select {
+	case <-stopped:
+		t.Fatal("stopHostService returned while a callback was still in flight")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	svc.release()
+	select {
+	case err := <-callErr:
+		require.NoError(t, err, "the in-flight callback completed instead of being cut off")
+	case <-time.After(hostStopWatchdog):
+		t.Fatal("the released callback never returned")
+	}
+	select {
+	case <-stopped:
+	case <-time.After(hostStopWatchdog):
+		t.Fatal("stopHostService did not return once the callback finished")
+	}
+	assert.NoFileExists(t, sock)
+}
+
+// A serve goroutine that never returns must not hang Kill either: the wait for
+// it is bounded, and the listener is already closed by then.
+func TestHostCallbackServer_StopGivesUpOnAServeGoroutineThatNeverReturns(t *testing.T) {
+	lis, sock := listenCallbackSocket(t)
+	h := &hostCallbackServer{
+		shutdownTimeout: 100 * time.Millisecond,
+		listener:        lis,
+		server:          grpc.NewServer(),
+		done:            make(chan struct{}), // nothing serves, so nothing ever closes it
+	}
+
+	start := time.Now()
+	stopped := stopInBackground(h)
+	select {
+	case <-stopped:
+	case <-time.After(hostStopWatchdog):
+		t.Fatal("stopHostService hung on a serve goroutine that never returns")
+	}
+	elapsed := time.Since(start)
+
+	assert.GreaterOrEqual(t, elapsed, h.shutdownTimeout, "the serve goroutine was given its full bound")
+	assert.Less(t, elapsed, hostServiceShutdownTimeout, "the shortened bound applied, not the default")
+	assert.NoFileExists(t, sock, "the listener was closed before the wait")
+}
+
+// Stopping logs one debug line per server, however many times Kill runs, and
+// nothing at the default verbosity.
+func TestHostCallbackServer_StopLogsOnceAtDebugVerbosity(t *testing.T) {
+	tests := []struct {
+		name      string
+		verbosity int
+		wantLines int
+	}{
+		{name: "debug verbosity logs the stop once", verbosity: 1, wantLines: 1},
+		{name: "default verbosity stays quiet", verbosity: 0, wantLines: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lis, _ := listenCallbackSocket(t)
+			var lines []string
+			h := &hostCallbackServer{
+				shutdownTimeout: time.Second,
+				serviceID:       7,
+				log:             funcr.New(func(_, args string) { lines = append(lines, args) }, funcr.Options{Verbosity: tt.verbosity}),
+				listener:        lis,
+				server:          grpc.NewServer(),
+				done:            make(chan struct{}),
+			}
+			h.serve()
+
+			h.stopHostService()
+			h.stopHostService()
+
+			require.Len(t, lines, tt.wantLines)
+			if tt.wantLines > 0 {
+				assert.Contains(t, lines[0], "HostService callback server stopped")
+				assert.Contains(t, lines[0], `"serviceID"=7`)
+			}
+		})
+	}
 }

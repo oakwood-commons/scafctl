@@ -58,7 +58,7 @@ func (p *GRPCPlugin) GRPCClient(ctx context.Context, broker *plugin.GRPCBroker, 
 	var callbackServer *hostCallbackServer
 	if p.HostDeps != nil {
 		id := broker.NextId()
-		srv, err := startHostCallbackServer(broker, id, p.HostDeps)
+		srv, err := startHostCallbackServer(ctx, broker, id, p.HostDeps)
 		if err != nil {
 			return nil, err
 		}

@@ -4,20 +4,24 @@
 package plugin
 
 import (
+	"context"
 	"net"
 	"sync"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/hashicorp/go-plugin"
 	"github.com/oakwood-commons/scafctl-plugin-sdk/plugin/proto"
+	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"google.golang.org/grpc"
 )
 
-// hostServiceShutdownTimeout bounds how long stopHostService waits for the
-// grpc server to drain in-flight callbacks and for the serve goroutine to
-// return once the server is stopped and the listener is closed. Serve
-// returns promptly once the listener closes; the bounds exist so a wedged
-// server or callback can never hang Kill.
+// hostServiceShutdownTimeout is the default for
+// hostCallbackServer.shutdownTimeout: how long stopHostService waits for the
+// grpc server to drain in-flight callbacks and, separately, for the serve
+// goroutine to return once the server is stopped and the listener is closed.
+// Serve returns promptly once the listener closes; the bounds exist so a
+// wedged server or callback can never hang Kill.
 const hostServiceShutdownTimeout = 5 * time.Second
 
 // hostCallbackServer serves HostService callbacks to a plugin on a listener
@@ -37,6 +41,14 @@ const hostServiceShutdownTimeout = 5 * time.Second
 // plugin died must still be killed to release its callback listener -- as
 // every path that starts a plugin client must already do.
 type hostCallbackServer struct {
+	// shutdownTimeout bounds each of the two waits in stopHostService. It is
+	// hostServiceShutdownTimeout unless a test shortens it.
+	shutdownTimeout time.Duration
+	// serviceID is the broker service ID the plugin dials; log carries the
+	// debug line stopHostService emits.
+	serviceID uint32
+	log       logr.Logger
+
 	// mu guards the fields below so concurrent Kill calls and a late
 	// serve-loop return cannot race on them.
 	mu       sync.Mutex
@@ -56,7 +68,7 @@ type hostCallbackServer struct {
 // owns, or it returns an error and the plugin start fails cleanly with no
 // listener created on our side (go-plugin may leave behind a socket file it
 // created internally before failing, which the host cannot reach).
-func startHostCallbackServer(broker *plugin.GRPCBroker, id uint32, deps *HostServiceDeps) (*hostCallbackServer, error) {
+func startHostCallbackServer(ctx context.Context, broker *plugin.GRPCBroker, id uint32, deps *HostServiceDeps) (*hostCallbackServer, error) {
 	if deps == nil {
 		return nil, nil
 	}
@@ -71,17 +83,26 @@ func startHostCallbackServer(broker *plugin.GRPCBroker, id uint32, deps *HostSer
 	server := grpc.NewServer()
 	proto.RegisterHostServiceServer(server, &HostServiceServer{Deps: *deps})
 	h := &hostCallbackServer{
-		listener: listener,
-		server:   server,
-		done:     make(chan struct{}),
+		shutdownTimeout: hostServiceShutdownTimeout,
+		serviceID:       id,
+		log:             *logger.FromContext(ctx),
+		listener:        listener,
+		server:          server,
+		done:            make(chan struct{}),
 	}
+	h.serve()
+	return h, nil
+}
+
+// serve runs the gRPC server on the listener in a goroutine that closes done
+// when it returns, so stopHostService can wait for it.
+func (h *hostCallbackServer) serve() {
 	go func() {
 		defer close(h.done)
 		// Serve returns once the listener is closed or the server is
 		// stopped; its return is only a shutdown signal.
-		_ = server.Serve(listener)
+		_ = h.server.Serve(h.listener)
 	}()
-	return h, nil
 }
 
 // stopHostService stops the callback server, closes its listener (removing
@@ -109,7 +130,7 @@ func (h *hostCallbackServer) stopHostService() {
 	}()
 	select {
 	case <-drained:
-	case <-time.After(hostServiceShutdownTimeout):
+	case <-time.After(h.shutdownTimeout):
 		// In-flight callbacks refused to finish within the bound; force the
 		// server down so Kill cannot hang on a wedged callback.
 		h.server.Stop()
@@ -120,9 +141,10 @@ func (h *hostCallbackServer) stopHostService() {
 	// outlives the plugin client it belonged to.
 	select {
 	case <-h.done:
-	case <-time.After(hostServiceShutdownTimeout):
+	case <-time.After(h.shutdownTimeout):
 		// Serve did not return even after the listener was closed; the
 		// goroutine is stuck in the server (it will exit when the process
 		// does). Nothing further can be done here without unbounded wait.
 	}
+	h.log.V(1).Info("HostService callback server stopped", "serviceID", h.serviceID)
 }
