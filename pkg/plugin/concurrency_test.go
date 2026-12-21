@@ -442,10 +442,12 @@ func TestConcurrent_KillLeavesNoSocketFiles(t *testing.T) {
 	}
 }
 
-// TestConcurrent_HostCallbackServerStopsAfterDial proves Kill tears down the
-// host's own callback listener, not just the plugin process: a plugin that
-// successfully dialed the callback server leaves two sockets while alive, and
-// zero after Kill.
+// TestConcurrent_HostCallbackServerStopsAfterDial verifies ordinary cleanup of
+// the host's callback listener: a plugin that dialed the callback server leaves
+// two sockets while alive (its own and the callback listener's) and none after
+// Kill. It does not exercise the race between Kill and the listener's creation,
+// which is what can leak the socket file; the regression guard for that is
+// TestGRPCClient_KillRightAfterStartLeavesNoCallbackSocket.
 func TestConcurrent_HostCallbackServerStopsAfterDial(t *testing.T) {
 	sb := plugintestutil.NewSandbox(t, plugintestutil.Config{})
 	client, err := NewClient(sb.Binary, WithHostDeps(hostDepsWithStore()))
