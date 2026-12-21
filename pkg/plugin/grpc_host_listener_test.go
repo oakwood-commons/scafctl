@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -333,24 +334,35 @@ func TestHostCallbackServer_StopLogsOnceAtDebugVerbosity(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			lis, _ := listenCallbackSocket(t)
-			var lines []string
+			// The sink runs on whichever goroutine logs, so mu guards lines.
+			var (
+				mu    sync.Mutex
+				lines []string
+			)
 			h := &hostCallbackServer{
 				shutdownTimeout: time.Second,
 				serviceID:       7,
-				log:             funcr.New(func(_, args string) { lines = append(lines, args) }, funcr.Options{Verbosity: tt.verbosity}),
-				listener:        lis,
-				server:          grpc.NewServer(),
-				done:            make(chan struct{}),
+				log: funcr.New(func(_, args string) {
+					mu.Lock()
+					defer mu.Unlock()
+					lines = append(lines, args)
+				}, funcr.Options{Verbosity: tt.verbosity}),
+				listener: lis,
+				server:   grpc.NewServer(),
+				done:     make(chan struct{}),
 			}
 			h.serve()
 
 			h.stopHostService()
 			h.stopHostService()
 
-			require.Len(t, lines, tt.wantLines)
+			mu.Lock()
+			got := slices.Clone(lines)
+			mu.Unlock()
+			require.Len(t, got, tt.wantLines)
 			if tt.wantLines > 0 {
-				assert.Contains(t, lines[0], "HostService callback server stopped")
-				assert.Contains(t, lines[0], `"serviceID"=7`)
+				assert.Contains(t, got[0], "HostService callback server stopped")
+				assert.Contains(t, got[0], `"serviceID"=7`)
 			}
 		})
 	}
