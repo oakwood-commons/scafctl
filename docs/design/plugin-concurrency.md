@@ -71,20 +71,31 @@ classic pool's fetcher-backed `spawn` and its cache-only `spawnCacheEntry`
   pool's `unregisterProviders` cannot retract (the registry holds no client
   whose process the pool later kills).
 
-A configure failure skips the provider and is logged at the default level; the
-remaining providers of the plugin are unaffected. The classic pool used to
-register a provider whose Configure failed anyway (and its cache-only path
-discarded the error), and now skips it like the version pool does. A plugin
-whose providers ALL fail to configure stays loaded and ready with nothing
-registered, so a resolver that names one of its providers is told the provider
-is not found; deciding whether such an entry should be marked dead belongs to
-failure handling, not to registration order.
+A configure failure skips the provider and logs `plugin provider skipped: it
+failed to configure` at `V(0)`, the `info` log level (the default `--log-level
+none` shows nothing). The line comes from the spawn path, so it appears once per
+skipped provider per plugin spawn, never per call. Measured on the built binary
+under `mcp serve` with a plugin that serves two providers and whose
+`ConfigureProvider` always fails: ten calls (five sequential, five concurrent)
+produced one spawn and two lines, and sixteen calls across two plugin versions
+produced two spawns and four lines. The one-shot CLI never reaches it: it does
+not use the pools (see the registration helpers below). The remaining providers
+of the plugin are unaffected. The classic pool used to register a provider
+whose Configure failed anyway (and its cache-only path discarded the error), and
+now skips it like the version pool does. A plugin whose providers ALL fail to
+configure stays loaded and ready with nothing registered, so a resolver that
+names one of its providers is told the provider is not found; deciding whether
+such an entry should be marked dead belongs to failure handling, not to
+registration order.
 
-The startup registration helpers (`RegisterFetchedPlugins`,
-`RegisterFetchedPluginsV2`) still register first and configure second, and only
-log a configure failure. They run once while the host starts, before any
-resolver or request exists, so no concurrent lookup can observe an
-unconfigured provider; they are not pool paths and were left as they are.
+The one-shot registration helpers (`RegisterFetchedPlugins` and
+`RegisterFetchedVersionedPlugins`, used by the CLI's per-run registry, `serve`'s
+startup pre-load, and child-solution runs) still register first and configure
+second, and only log a configure failure (at `V(1)`, and only when a base
+provider config is supplied). The ordering change is scoped to the long-lived
+pools, whose registry concurrent resolvers read while a spawn is in flight;
+these helpers register into a registry built for one operation and were left as
+they are.
 
 The ordering is pinned by `TestPool_Spawn_RegistersOnlyAfterConfigure` and
 `TestPool_EnsureProvider_CacheOnlyRegistersOnlyAfterConfigure` (the registry is
@@ -179,26 +190,44 @@ because no client in this package enables AutoMTLS or a TLS config (a client
 that did would need the same credentials passed to this server). Only `Kill`
 stops it -- as with the goroutine it replaces, it is not tied to the plugin
 process's exit -- so a client whose plugin died must still be killed. A client
-whose dispensed plugin fails the interface check stops its callback server
-before the process is killed. go-plugin itself can still leave a socket file
-behind inside a failed `Accept`, before the host ever sees a listener; that is
-upstream and outside the host's reach.
+whose dispensed plugin fails the interface check is killed and then has its
+callback server stopped, the same order as `Kill`. go-plugin itself can still
+leave a socket file behind inside a failed `Accept`, before the host ever sees
+a listener; that is upstream and outside the host's reach.
 
-Pinned by two groups of tests. The in-process
-`TestGRPCClient_KillRightAfterStartLeavesNoCallbackSocket` (provider and auth
-handler clients, repeated) starts a client and stops it at once -- the race
-itself -- and requires an empty temp directory afterwards; it fails on the
-previous fire-and-forget design, which left the callback socket behind.
-`TestGRPCClient_CallbackListenerExistsFromStartAndIsRemovedOnStop` and
-`TestGRPCClient_NoHostDepsCreatesNoCallbackListener` pin the synchronous
-accept, the removal on stop, idempotence, and the no-host-deps case. The tests
-that drive a real fixture process --
-`TestConcurrent_KillLeavesNoSocketFiles` (repeated rounds, the callback
-listener included, concurrent `Kill` calls),
-`TestConcurrent_HostCallbackServerStopsAfterDial`,
-`TestConcurrent_ManyPluginsKilledTogether` -- pin that everything a real plugin
-leaves is gone after `Kill`, and `TestBuildPluginClient_WrongTypeStopsTheCallbackServer`
-pins the failed-interface-check path.
+Stopping the server has two waits, each bounded by the server's
+`shutdownTimeout` (`hostServiceShutdownTimeout`, 5 seconds, unless a test
+shortens it): the graceful drain of in-flight callbacks, after which the server
+is forced down, and the serve goroutine's return after the listener closes,
+after which the goroutine is left to exit with the process. Neither can hang
+`Kill`. Each stop logs one `V(1)` line, `HostService callback server stopped`,
+with the service ID.
+
+Pinned by three groups of tests:
+
+- In process, with no fixture binary. The
+  `TestGRPCClient_KillRightAfterStartLeavesNoCallbackSocket` test (provider and
+  auth handler clients, repeated) starts a client and stops it at once -- the
+  race itself -- and requires an empty temp directory afterwards; it fails on
+  the previous fire-and-forget design, which left the callback socket behind.
+  `TestGRPCClient_CallbackListenerExistsFromStartAndIsRemovedOnStop` and
+  `TestGRPCClient_NoHostDepsCreatesNoCallbackListener` pin the synchronous
+  accept, the removal on stop, idempotence, and the no-host-deps case.
+  `TestBuildPluginClient_WrongTypeStopsTheCallbackServer` pins the
+  failed-interface-check path.
+- The shutdown bounds, driving the server directly with a shortened
+  `shutdownTimeout` (`TestHostCallbackServer_*`): a callback that never
+  finishes is cancelled by the forced stop and the socket file is still removed
+  (`StopForcesShutdownWhenACallbackNeverFinishes`); a callback that finishes
+  during the drain completes untouched (`StopLetsAnInFlightCallbackFinish`); a
+  serve goroutine that never returns is abandoned after its bound
+  (`StopGivesUpOnAServeGoroutineThatNeverReturns`); and the stop is logged once
+  at debug verbosity (`StopLogsOnceAtDebugVerbosity`).
+- A real fixture process: `TestConcurrent_KillLeavesNoSocketFiles` (repeated
+  rounds, the callback listener included, concurrent `Kill` calls),
+  `TestConcurrent_HostCallbackServerStopsAfterDial`, and
+  `TestConcurrent_ManyPluginsKilledTogether` pin that everything a real plugin
+  leaves is gone after `Kill`.
 
 ## Per-client isolation
 
