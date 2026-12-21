@@ -153,8 +153,10 @@ deadline returns at the deadline; a deadline that expires exits with code `9`.
 In a `Pool` or `VersionPool`, a call that fails because the process exited or did
 not answer in time retires the entry that owns the client: its providers are
 unregistered at once, the process is stopped when in-flight requests release it,
-and the next `Ensure` starts a fresh process. The host never retries a call by
-itself. See `docs/design/plugin-failure-modes.md` for the full contract.
+and the next `Ensure` starts a fresh process. A call whose deadline had already
+passed when its turn on the plugin came is never sent and does not retire it. The
+host never retries a call by itself. See `docs/design/plugin-failure-modes.md` for
+the full contract.
 
 ## Protocol Version Negotiation
 

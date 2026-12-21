@@ -399,7 +399,8 @@ func (e *AggregatedExecutionError) HasErrors() bool {
 // outranks a deadline: an interrupted run is interrupted however it unwound. So
 // the aggregate matches context.Canceled when any failed resolver's error does,
 // and context.DeadlineExceeded only when one does and none matches
-// context.Canceled.
+// context.Canceled. The aggregate cannot tell a run that was cancelled from a
+// resolver that cancelled its own work; both are reported as interrupted.
 //
 // Only those two sentinels are looked through. The aggregate has no single
 // cause, so errors.As and Unwrap are unchanged, and one resolver's failure is
