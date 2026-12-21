@@ -683,18 +683,32 @@ func (vp *VersionPool) startAndRegister(ctx context.Context, entry *poolEntry, r
 	}
 	span.AddEvent(eventProvidersListed)
 
+	// The hook goes in before the first provider is registered: from then on a
+	// request can look the provider up, and a call of its that fails must
+	// retire this entry.
+	observeFailures(client, vp.callFailureHook(entry))
+
 	registered := vp.registerProviders(ctx, entry, client, providers)
 	span.SetAttributes(attrProvidersRegistered.Int(len(registered)))
-
-	observeFailures(client, vp.callFailureHook(entry))
 
 	entry.mu.Lock()
 	entry.client = client
 	entry.result = result
 	entry.registeredProviders = registered
-	entry.state = entryReady
+	// A call that failed while the providers were being registered has already
+	// retired the entry, and the pool has already dropped it. It stays retired,
+	// and its client and providers, known only now, are torn down here.
+	retired := entry.state == entryDead
+	if !retired {
+		entry.state = entryReady
+	}
 	entry.lastUsed = vp.opts.clock()
 	entry.mu.Unlock()
+
+	if retired {
+		vp.teardownEntry(entry)
+		return
+	}
 
 	vp.logger.V(0).Info("plugin loaded into pool",
 		"plugin", entry.id.Name(), "version", result.Version, "providers", providers)

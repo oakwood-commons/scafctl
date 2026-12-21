@@ -25,6 +25,11 @@ import (
 // once. The hook is bound to the entry that owned the client when it was
 // installed, never to a name, so a late report from a client the pool has
 // already replaced retires only the entry that is already dead.
+//
+// The hook is installed before the client's providers are registered, so a call
+// that fails from the first moment a provider can be looked up is never missed.
+// An entry retired while it is still starting stays retired: the spawn does not
+// mark it ready, and tears down the client and providers it had started.
 
 // callFailureHook returns the hook for the client of entry, which the pool
 // keys under name.

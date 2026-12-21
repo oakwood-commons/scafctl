@@ -1165,6 +1165,11 @@ func (p *Pool) spawn(ctx, reqCtx context.Context, entry *poolEntry, cancel conte
 		return
 	}
 
+	// The hook goes in before the first provider is registered: from then on a
+	// request can look the provider up, and a call of its that fails must
+	// retire this entry.
+	observeFailures(client, p.callFailureHook(entry.dep.LocalName(), entry))
+
 	var registered []string
 	entrySrc := poolEntrySource(result, entry.dep)
 	for _, provName := range providers {
@@ -1200,8 +1205,6 @@ func (p *Pool) spawn(ctx, reqCtx context.Context, entry *poolEntry, cancel conte
 		registered = append(registered, provName)
 	}
 
-	observeFailures(client, p.callFailureHook(entry.dep.LocalName(), entry))
-
 	p.mu.Lock()
 	if !p.closed {
 		p.recordEntryProvidersLocked(entry.dep.LocalName(), entry.dep, registered, true)
@@ -1210,10 +1213,21 @@ func (p *Pool) spawn(ctx, reqCtx context.Context, entry *poolEntry, cancel conte
 	entry.client = client
 	entry.result = result
 	entry.registeredProviders = registered
-	entry.state = entryReady
+	// A call that failed while the providers were being registered has already
+	// retired the entry, and the pool has already dropped it. It stays retired,
+	// and its client and providers, known only now, are torn down here.
+	retired := entry.state == entryDead
+	if !retired {
+		entry.state = entryReady
+	}
 	entry.lastUsed = p.opts.clock()
 	entry.mu.Unlock()
 	p.mu.Unlock()
+
+	if retired {
+		p.teardownEntry(entry)
+		return
+	}
 
 	p.logger.V(0).Info("plugin loaded into pool",
 		"plugin", entry.dep.DisplayName(), "version", result.Version, "providers", providers)
