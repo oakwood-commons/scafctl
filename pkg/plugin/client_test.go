@@ -166,8 +166,8 @@ func TestBuildPluginClient_ConnectError(t *testing.T) {
 
 // A dispensed plugin of the wrong interface already started the host-owned
 // HostService callback server; the failed type check must stop it (and so
-// remove its socket file) before the process is killed, or the failure path
-// leaks the very listener Kill's cleanup exists to remove.
+// remove its socket file), or the failure path leaks the very listener
+// Kill's cleanup exists to remove.
 func TestBuildPluginClient_WrongTypeStopsTheCallbackServer(t *testing.T) {
 	var stops atomic.Int32
 	raw := &stopRecordingStub{onStop: func() { stops.Add(1) }}

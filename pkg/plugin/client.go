@@ -556,11 +556,12 @@ func buildPluginClient[T any](
 
 	typed, err := assertPlugin(raw)
 	if err != nil {
-		// The dispensed plugin already started the host-owned HostService
-		// callback server; stop it before killing the process or its
-		// listener (and its socket file) would outlive this failure.
-		stopHostServiceOf(raw)
+		// Kill the plugin process first, as Client.Kill does, then stop the
+		// host-owned HostService callback server the dispensed plugin already
+		// started; otherwise its listener (and socket file) would outlive
+		// this failure.
 		client.Kill()
+		stopHostServiceOf(raw)
 		removeSocketDir(socketDir)
 		return zero, nil, "", err
 	}
