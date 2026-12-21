@@ -2405,15 +2405,11 @@ func (p *SolutionProvider) autoResolveChildProviders(ctx context.Context, sol *s
 		cfg = &plugin.ProviderConfig{}
 	}
 
-	spawnOpts := clientOpts
-	// Provider plugin processes get a sanitized environment on every host
-	// mode: the one-shot CLI flips with the rest of the entry points, API
-	// already sanitized explicitly, and MCP child fetches sanitize here too
-	// (the MCP pool's unsanitized environment applies to the plugins the
-	// POOL spawns; a child-solution fetch fallback is a fresh spawn).
-	if !clientOptsHaveSanitizedEnv(spawnOpts) {
-		spawnOpts = append(slices.Clone(clientOpts), plugin.ProviderClientOptions(ctx)...)
-	}
+	// A fetched child provider always starts with a sanitized environment and
+	// default-deny credentials, whatever the host mode: the MCP pool's full
+	// host environment applies only to the plugins that pool spawns, and a
+	// child-solution fetch is a fresh spawn outside it.
+	spawnOpts := childSpawnOptions(ctx, clientOpts)
 
 	pClients, err := plugin.RegisterFetchedPluginsDeps(ctx, reg, results, deps, cfg, spawnOpts...)
 	if err != nil {
@@ -2915,14 +2911,9 @@ func (p *SolutionProvider) executeCheckedChildDeps(
 	if cfg == nil {
 		cfg = &plugin.ProviderConfig{}
 	}
-	spawnOpts := clientOpts
-	// Provider plugin processes get a sanitized environment on every host
-	// mode (see the auto-resolve path above).
-	if !clientOptsHaveSanitizedEnv(spawnOpts) {
-		spawnOpts = append(slices.Clone(clientOpts), plugin.ProviderClientOptions(ctx)...)
-	}
-	// Pair the checked child dependencies with the fetch results by position:
-	// deps order defines results order in FetchPlugins.
+	spawnOpts := childSpawnOptions(ctx, clientOpts)
+	// Each checked dependency pairs with its fetch result by artifact name and
+	// kind, so every provider starts with the grants its own declaration lists.
 	pClients, err := plugin.RegisterFetchedPluginsDeps(ctx, workReg, results, checkedDeps, cfg, spawnOpts...)
 	releasePins()
 	if err != nil {
@@ -3279,6 +3270,21 @@ func resolveExplicitChildDepState(
 	}
 
 	return checkDep, false
+}
+
+// childSpawnOptions returns the client options a fetched child provider plugin
+// starts with. Default-deny credentials come first, so the grants the
+// dependency's declaration adds afterwards and any grants the host's own
+// options carry replace them; then the host's options; then, unless those
+// already sanitize the environment, the sanitized environment with the
+// operator-wide grants. Credentials are therefore default deny whatever
+// sanitization the caller already composed.
+func childSpawnOptions(ctx context.Context, clientOpts []plugin.ClientOption) []plugin.ClientOption {
+	opts := slices.Concat(plugin.DenyCredentialOptions(), clientOpts)
+	if !clientOptsHaveSanitizedEnv(clientOpts) {
+		opts = append(opts, plugin.SanitizedEnvOptions(ctx)...)
+	}
+	return opts
 }
 
 // clientOptsHaveSanitizedEnv reports whether opts already carry the
