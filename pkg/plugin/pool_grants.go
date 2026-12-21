@@ -218,6 +218,7 @@ func (vp *VersionPool) evictEntryIfIdle(entry *poolEntry) bool {
 	entry.err = errEntryEvictedIdle
 	entry.mu.Unlock()
 	vp.delete(entry.id, entry.version)
+	vp.retractProviders(entry)
 	vp.evicted++
 	vp.mu.Unlock()
 
@@ -261,6 +262,10 @@ func (vp *VersionPool) ensureOneGranted(ctx context.Context, dep solution.Plugin
 			return entry, acquired, err
 		}
 		entry.mu.Lock()
+		// An entry removed since the load is neither a mismatch nor loaded
+		// again: a non-acquiring load holds no reference, so being replaced
+		// afterwards is part of its contract, and loading again would only
+		// trade evictions with the request that replaced the entry.
 		differs := entry.state != entryDead && !same(entry.dep, dep)
 		entry.mu.Unlock()
 		if !differs {

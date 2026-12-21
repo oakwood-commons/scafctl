@@ -13,12 +13,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/oakwood-commons/scafctl/pkg/plugin/identity"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 )
 
@@ -358,4 +360,177 @@ func TestVersionPool_WaitForEntry_FailedEntryIsRemoved(t *testing.T) {
 	current := vp.GetByVersion(id, semver.MustParse("1.0.0"))
 	vp.mu.RUnlock()
 	assert.Nil(t, current, "a failed entry with no references must be removed from the pool")
+}
+
+// TestVersionPool_Evict_RequestThatLostTheRaceNeverAcquiresAStoppedProcess pins
+// the interleaving in which a request has looked an entry up, the idle sweep
+// then removes it and stops its process, and only then does the request examine
+// the entry it holds. The request must be told the entry was evicted, so that it
+// loads again, instead of taking a reference on a process that is already
+// stopped.
+func TestVersionPool_Evict_RequestThatLostTheRaceNeverAcquiresAStoppedProcess(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	vp := NewVersionPool(context.Background(), nil, &fakeProviderRegistry{})
+	t.Cleanup(vp.Shutdown)
+	vp.opts.idleTimeout = time.Minute
+	vp.opts.clock = func() time.Time { return now }
+
+	dep := versionedDep("1.0.0", solution.PluginDependency{})
+	id := identity.DependencyToPluginIdentity(dep)
+	version := semver.MustParse("1.0.0")
+
+	var live atomic.Int32
+	live.Add(1)
+	client := &liveCountingClient{live: &live}
+	entry := seedEntry(vp, id, "1.0.0", dep, withClient(client), withLastUsed(now.Add(-10*time.Minute)))
+	entry.id = id
+
+	// The request looked the entry up while it was still in the pool.
+	vp.mu.RLock()
+	held := vp.GetByVersion(id, version)
+	vp.mu.RUnlock()
+	require.Same(t, entry, held)
+
+	// The idle sweep removes it and stops its process.
+	vp.evict()
+	require.Zero(t, live.Load(), "the sweep stopped the process")
+	vp.mu.RLock()
+	require.Nil(t, vp.GetByVersion(id, version), "the sweep removed the entry from the pool")
+	vp.mu.RUnlock()
+
+	// Only now does the request examine the entry it holds.
+	_, acquired, err := vp.waitAndValidate(context.Background(), held, true)
+	require.ErrorIs(t, err, errEntryEvictedIdle, "a stopped process must not be handed out")
+	assert.False(t, acquired)
+	assert.Zero(t, atomic.LoadInt32(&held.refCount), "no reference may be taken on a stopped process")
+}
+
+// stallingRegistry is the shared registry with one change: the first
+// UnregisterExternal announces itself on entered, then waits for release
+// before taking effect. It stands in for an evictor that is descheduled between
+// removing an entry from the pool and retracting that entry's providers.
+type stallingRegistry struct {
+	*provider.CompositeRegistry
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (r *stallingRegistry) UnregisterExternal(name string, v *semver.Version, opts ...provider.VersionedRegistryOptionFunc) error {
+	select {
+	case r.entered <- struct{}{}:
+	default:
+	}
+	<-r.release
+	return r.CompositeRegistry.UnregisterExternal(name, v, opts...)
+}
+
+// namedProvider is a registrable provider with a real descriptor, so the shared
+// registry accepts it.
+type namedProvider struct{ fakeRegistrableProvider }
+
+func (p *namedProvider) Descriptor() *provider.Descriptor { return &provider.Descriptor{Name: p.name} }
+
+// TestVersionPool_Eviction_RetractsProvidersBeforeAReplacementCanRegister proves
+// the registry never ends up without the providers of a live process. The
+// registry keys providers by {catalog, name, version}, a registration is
+// skipped while that identity is taken, and an unregistration removes whatever
+// holds the identity. So a replacement that registers while the evicted
+// entry's providers are still registered would find its identity taken, skip
+// registering, and then lose the departed entry's registration to the late
+// retraction: a live process nothing can reach. Both removal paths therefore
+// retract the providers before any replacement can be inserted.
+func TestVersionPool_Eviction_RetractsProvidersBeforeAReplacementCanRegister(t *testing.T) {
+	t.Parallel()
+
+	version := semver.MustParse("1.0.0")
+	future := time.Now().Add(time.Hour)
+
+	tests := []struct {
+		name  string
+		evict func(t *testing.T, vp *VersionPool, entry *poolEntry)
+	}{
+		{
+			name: "replaced for different grants",
+			evict: func(t *testing.T, vp *VersionPool, entry *poolEntry) {
+				t.Helper()
+				assert.True(t, vp.evictEntryIfIdle(entry))
+			},
+		},
+		{
+			name: "idle sweep",
+			evict: func(t *testing.T, vp *VersionPool, _ *poolEntry) {
+				t.Helper()
+				vp.opts.idleTimeout = time.Minute
+				vp.opts.clock = func() time.Time { return future }
+				vp.evict()
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			reg := &stallingRegistry{
+				CompositeRegistry: provider.NewCompositeRegistry(),
+				entered:           make(chan struct{}, 1),
+				release:           make(chan struct{}),
+			}
+			vp := NewVersionPool(context.Background(),
+				&fakePluginFetcher{results: []FetchResult{{Version: "1.0.0", Path: "/fake/plugin"}}}, reg)
+			vp.opts.newClient = func(string, ...ClientOption) (pluginClient, error) {
+				return &fakePluginClient{providers: []string{"p"}}, nil
+			}
+			vp.opts.newWrapper = func(_ pluginClient, name string, _ ...WrapperOption) (registrableProvider, error) {
+				return &namedProvider{fakeRegistrableProvider{name: name}}, nil
+			}
+			t.Cleanup(vp.Shutdown)
+
+			dep := versionedDep("1.0.0", solution.PluginDependency{})
+			id := identity.DependencyToPluginIdentity(dep)
+			registered := func() bool {
+				return reg.HasExternal("p",
+					provider.WithCatalogName(id.Catalog()), provider.WithRegistrationVersion(version))
+			}
+
+			require.NoError(t, vp.Ensure(context.Background(), []solution.PluginDependency{dep}))
+			require.True(t, registered(), "the loaded process's provider is registered")
+			vp.mu.RLock()
+			entry := vp.GetByVersion(id, version)
+			vp.mu.RUnlock()
+			require.NotNil(t, entry)
+
+			// The evictor removes the entry, then stalls before retracting.
+			evicted := make(chan struct{})
+			go func() {
+				defer close(evicted)
+				tt.evict(t, vp, entry)
+			}()
+			<-reg.entered
+
+			// A request for the same plugin loads a replacement meanwhile.
+			loaded := make(chan error, 1)
+			go func() {
+				_, _, err := vp.ensureOne(context.Background(), dep, false)
+				loaded <- err
+			}()
+			var loadErr error
+			select {
+			case loadErr = <-loaded:
+				loaded = nil
+			case <-time.After(250 * time.Millisecond):
+			}
+
+			close(reg.release)
+			<-evicted
+			if loaded != nil {
+				loadErr = <-loaded
+			}
+
+			require.NoError(t, loadErr)
+			assert.True(t, registered(),
+				"the replacement process must have its provider registered after the evicted entry's retraction")
+		})
+	}
 }

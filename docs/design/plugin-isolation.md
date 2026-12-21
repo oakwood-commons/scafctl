@@ -314,8 +314,11 @@ request whose declaration grants **exactly** what the process was started with
   replaced for the request nor a reason to refuse it.
 - The pool loads the process before it looks at its grants, so a request the
   server's policy rejects never disturbs a process the pool already holds. A
-  request that was waiting on a process another request replaced in the meantime
-  loads again instead of failing.
+  request that was waiting on a process that another request replaced, or that
+  the idle sweep removed, in the meantime loads again instead of failing or being
+  handed a process that is already stopped. A removed process's providers leave
+  the shared registry before any replacement can be inserted, so a replacement
+  always registers its own.
 
 Two solutions that grant the same plugin different things therefore cannot use it
 at the same moment on one server; the second is refused and retries. Operators who

@@ -1125,6 +1125,14 @@ func (vp *VersionPool) evict() {
 				vp.opts.idleTimeout > 0 &&
 				now.Sub(entry.lastUsed) > vp.opts.idleTimeout
 			dead := entry.state == entryDead && refs == 0
+			if idle {
+				// Mark the entry dead under the lock that found it idle. A
+				// request that already holds it then sees it was evicted and
+				// loads again, instead of taking a reference on a process
+				// that is about to be stopped.
+				entry.state = entryDead
+				entry.err = errEntryEvictedIdle
+			}
 			entry.mu.Unlock()
 
 			if idle || dead {
@@ -1136,6 +1144,7 @@ func (vp *VersionPool) evict() {
 	// the range above completes, so the index map is not mutated mid-iteration.
 	for _, c := range candidates {
 		vp.delete(c.id, c.version)
+		vp.retractProviders(c.entry)
 		vp.evicted++
 	}
 	vp.mu.Unlock()
@@ -1274,6 +1283,22 @@ func (vp *VersionPool) teardownEntry(entry *poolEntry) {
 	entry.mu.Unlock()
 	vp.unregisterProviders(entry, registered)
 	client.Kill()
+}
+
+// retractProviders removes the entry's providers from the shared registry and
+// forgets them, so a later teardown does not retract them again. Every path
+// that removes an entry from the pool calls it while still holding vp.mu. A
+// replacement for the same identity can be inserted, and so can register its own
+// providers, only after vp.mu is released; the registry skips a registration
+// whose identity is taken and removes by identity, so a retraction that ran
+// after the replacement registered would leave the live replacement with no
+// registered providers.
+func (vp *VersionPool) retractProviders(entry *poolEntry) {
+	entry.mu.Lock()
+	registered := entry.registeredProviders
+	entry.registeredProviders = nil
+	entry.mu.Unlock()
+	vp.unregisterProviders(entry, registered)
 }
 
 // unregisterProviders retracts the given provider names from the shared
