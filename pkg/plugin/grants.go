@@ -6,6 +6,7 @@ package plugin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/oakwood-commons/scafctl/pkg/solution"
@@ -92,6 +93,62 @@ func grantSet(list []string) []string {
 	set := slices.Clone(list)
 	slices.Sort(set)
 	return slices.Compact(set)
+}
+
+// ErrPluginGrantsUnmatched is returned when a fetched provider plugin has no
+// dependency declaration to take its credential grants from. Starting it would
+// hand it another plugin's grants or none, so the registration fails before
+// any process is started.
+var ErrPluginGrantsUnmatched = errors.New("fetched provider plugin has no matching dependency declaration")
+
+// grantDeclarations pairs every provider result with the declaration whose
+// grants its process starts with, by artifact name and kind. The pairing never
+// depends on the two lists having the same length: a batch fetch returns no
+// result for a provider compiled into the host (see isBuiltinProviderDep), so
+// a result's index is not its declaration's index.
+//
+// Results and declarations that share an artifact name pair in list order,
+// which fetching preserves on both sides. The returned slice is index-aligned
+// with results and holds nil for a result that is not a provider. It is nil
+// when deps is empty: the caller has no declarations and every result starts
+// without grants. A provider result with no declaration fails with
+// ErrPluginGrantsUnmatched.
+func grantDeclarations(results []FetchResult, deps []solution.PluginDependency) ([]*solution.PluginDependency, error) {
+	if len(deps) == 0 {
+		return nil, nil
+	}
+
+	candidates := make(map[string][]int, len(deps))
+	for i, dep := range deps {
+		if dep.PluginKind() != solution.PluginKindProvider || isBuiltinProviderDep(dep) {
+			continue
+		}
+		name := dep.ArtifactName()
+		candidates[name] = append(candidates[name], i)
+	}
+
+	paired := make([]*solution.PluginDependency, len(results))
+	for i, r := range results {
+		if r.Kind != solution.PluginKindProvider {
+			continue
+		}
+		queue := candidates[r.Name]
+		if len(queue) == 0 {
+			return nil, fmt.Errorf("plugin %q (%s) from %s: %w", r.Name, r.Kind, r.Path, ErrPluginGrantsUnmatched)
+		}
+		paired[i] = &deps[queue[0]]
+		candidates[r.Name] = queue[1:]
+	}
+	return paired, nil
+}
+
+// grantOptionsFor returns the credential grant options for the result at index
+// i of a pairing from grantDeclarations, or nil when it has no declaration.
+func grantOptionsFor(paired []*solution.PluginDependency, i int) []ClientOption {
+	if i >= len(paired) || paired[i] == nil {
+		return nil
+	}
+	return GrantClientOptions(*paired[i], "")
 }
 
 // sameGrants reports whether two declarations grant a plugin the same
