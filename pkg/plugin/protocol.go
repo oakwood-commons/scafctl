@@ -195,7 +195,10 @@ func (s *onceSet) first(key string) bool {
 // processWarnings is the set of plugin warnings this process has shown. A
 // plugin is warned about once per process, however many providers it exposes,
 // however many times it is configured, and however often a pool starts it
-// again.
+// again. It is a deliberate exception to the rule against package-level mutable
+// state, because the one-warning-per-plugin-per-process contract needs a record
+// that outlives every client; tests inject their own set through
+// pluginPeer.warned.
 var processWarnings onceSet
 
 // pluginPeer identifies the plugin process a gRPC client talks to, so the

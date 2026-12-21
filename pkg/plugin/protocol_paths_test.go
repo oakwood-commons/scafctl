@@ -45,6 +45,22 @@ func (p *refusingPlugin) ConfigureProvider(context.Context, string, ProviderConf
 	return p.err
 }
 
+// refusingHandlerPlugin is an auth handler plugin that configures every handler
+// but the one named by refuse, which it answers with err.
+type refusingHandlerPlugin struct {
+	*MockAuthHandlerPlugin
+
+	refuse string
+	err    error
+}
+
+func (p *refusingHandlerPlugin) ConfigureAuthHandler(ctx context.Context, name string, cfg ProviderConfig) error {
+	if name == p.refuse {
+		return p.err
+	}
+	return p.MockAuthHandlerPlugin.ConfigureAuthHandler(ctx, name, cfg)
+}
+
 func requireRefused(t *testing.T, err error, plugin string) {
 	t.Helper()
 	require.Error(t, err)
@@ -304,6 +320,23 @@ func TestConfigureAndRegisterAuthHandlers_RefusesAPluginTheHostDoesNotSupport(t 
 		assert.Nil(t, registered)
 		assert.False(t, reg.Has("handler-a"))
 		assert.False(t, reg.Has("handler-b"))
+		assert.Empty(t, client.ensureAndSnapshotWrappers(nil), "no handler of the refused plugin stays attached to its client")
+	})
+
+	t.Run("a handler registered before the refusal is taken back from the registry and the client", func(t *testing.T) {
+		t.Parallel()
+		reg := auth.NewRegistry()
+		mock := &refusingHandlerPlugin{MockAuthHandlerPlugin: &MockAuthHandlerPlugin{}, refuse: "handler-b", err: refused(1)}
+		client := &AuthHandlerClient{plugin: mock, name: "entra"}
+
+		registered, err := configureAndRegisterAuthHandlers(context.Background(), reg, client, handlers, &ProviderConfig{BinaryName: "cli"})
+
+		require.Error(t, err)
+		assert.True(t, isProtocolRejection(err))
+		assert.Nil(t, registered)
+		assert.False(t, reg.Has("handler-a"), "the handler configured before the refusal is taken back")
+		assert.False(t, reg.Has("handler-b"))
+		assert.Empty(t, client.ensureAndSnapshotWrappers(nil), "neither handler stays attached to the client")
 	})
 
 	t.Run("a plugin that fails to configure for another reason still registers", func(t *testing.T) {
