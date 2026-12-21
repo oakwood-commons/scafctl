@@ -49,9 +49,9 @@ Rows are host entry points; columns are the resources a plugin may touch.
 
 | Entry point \ Resource | Provider plugin: process environment | Provider plugin: auth handlers | Provider plugin: user secrets | Auth-handler plugin: environment | Auth-handler plugin: secrets |
 | --- | --- | --- | --- | --- | --- |
-| `run solution` / `run resolver` / `run action` / `render` (one-shot CLI) | sanitized: base allowlist + `plugins.env.allow` + `bundle.plugins[].env` | only `bundle.plugins[].authHandlers` | only `bundle.plugins[].secrets` (read-only) | inherits host env (unchanged) | own `scafctl.auth.<name>.` namespace (unchanged) |
-| `run provider` (one provider, no solution) | sanitized: base allowlist + `plugins.env.allow` (no declaration to carry more) | default deny (no declaration) | default deny (no declaration) | n/a | n/a |
-| `scafctl serve` (API server, pools) | sanitized (pool default) + `plugins.env.allow` | grants of the declaration that started the process; a process is reused only by requests with identical grants (see [Pooled plugin processes](#pooled-plugin-processes)) | same | inherits host env | own namespace |
+| `run solution` / `run resolver` / `run action` / `render` (one-shot CLI) | sanitized: base allowlist + the CLI proxy and trust-root variables (see [below](#proxy-and-certificate-variables-in-cli-mode)) + `plugins.env.allow` + `bundle.plugins[].env` | only `bundle.plugins[].authHandlers` | only `bundle.plugins[].secrets` (read-only) | inherits host env (unchanged) | own `scafctl.auth.<name>.` namespace (unchanged) |
+| `run provider` (one provider, no solution) | sanitized: base allowlist + the CLI proxy and trust-root variables + `plugins.env.allow` (no declaration to carry more) | default deny (no declaration) | default deny (no declaration) | n/a | n/a |
+| `scafctl serve` (API server, pools) | sanitized (pool default) + `plugins.env.allow`; no proxy or certificate variable unless listed there | grants of the declaration that started the process; a process is reused only by requests with identical grants (see [Pooled plugin processes](#pooled-plugin-processes)) | same | inherits host env | own namespace |
 | `scafctl mcp serve` (MCP pool) | **full host environment, by design** (interactive) | only granted handlers (same pooling rule) | only granted secrets (same pooling rule) | full host environment | own namespace |
 | Probes and discovery (`describe`, auth-handler probing, provider discovery) | always sanitized; no HostService wiring | none (no HostService) | none (no HostService) | always sanitized | none |
 | Embedder code calling `plugin.NewClient` directly | the embedder's choice (`WithSanitizedEnv`, `WithEnvGrants`) | nil allowlist = unrestricted (the embedder's choice) | nil patterns = unrestricted (the embedder's choice) | unchanged | unchanged |
@@ -97,14 +97,46 @@ The regression tests assert `AWS_*`, `KUBECONFIG`, `SSH_AUTH_SOCK`,
 `GITHUB_TOKEN`, `NPM_TOKEN`, and `DATABASE_URL` are not in it. Proxy variables
 (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY`) and certificate variables
 (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`) are
-**not** added to the base list: proxy URLs can embed credentials
-(`http://user:pass@proxy:8080`) and CA bundle paths vary by provisioning, so
-both belong to explicit grants. `LC_ALL` is in the base list: it is locale
-formatting only and cannot carry credentials.
+**not** in the base list: proxy URLs can embed credentials
+(`http://user:pass@proxy:8080`) and CA bundle paths vary by provisioning. An
+interactive CLI shares them on top of the base list (see
+[Proxy and certificate variables in CLI mode](#proxy-and-certificate-variables-in-cli-mode)),
+and every other mode grants them explicitly. `LC_ALL` is in the base list: it is
+locale formatting only and cannot carry credentials.
 
 Environment variable names compare **case-sensitively** everywhere except
 Windows, where they compare without regard to case (`Path` and `PATH` are one
 variable there).
+
+### Proxy and certificate variables in CLI mode
+
+The host's own HTTP clients honor the ambient proxy in interactive CLI mode and
+tell their plugins so: `httpClient.trustedProxy` and
+`httpClient.trustProxyResolution` default to true for a command that carries the
+CLI proxy defaults. A plugin reads the proxy from its own process environment,
+so withholding the variables would leave a plugin behind a corporate proxy
+unable to reach the network. A command that carries the CLI proxy defaults
+(every command except the network servers) therefore adds these variables to a
+provider plugin's environment, on top of the base allowlist:
+
+- the TLS trust-root variables `SSL_CERT_FILE` and `SSL_CERT_DIR`;
+- the proxy variables `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and `ALL_PROXY`,
+  and their lower-case spellings `http_proxy`, `https_proxy`, `no_proxy` and
+  `all_proxy` (Unix environment names are case-sensitive, and tools read both
+  spellings). They follow the effective `httpClient.trustedProxy`: an explicit
+  `false` withholds them, which also keeps proxy URLs, which can embed
+  credentials, out of the plugin.
+
+The API server (`serve`) and the remote MCP transports
+(`mcp serve --transport sse|http`) never carry the CLI proxy defaults, so they
+share none of these variables and stay fail-closed. A server whose plugins need
+a proxy or a custom CA bundle lists the variables under `plugins.env.allow`;
+`httpClient.trustedProxy: true` alone does not forward them. Interactive stdio
+MCP carries the defaults but keeps the full host environment regardless.
+
+Only the named variables are shared. Other certificate variables
+(`CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`) and every other
+credential-bearing variable stay withheld until granted.
 
 ### Grant syntax
 
@@ -124,6 +156,7 @@ A provider plugin process's environment is
 
 ~~~text
 base allowlist
+  + proxy and trust-root variables (a command with the CLI proxy defaults only)
   + config plugins.env.allow
   + embedder grants (RootOptions.PluginEnvAllow)
   + the plugin's own bundle.plugins[].env list
@@ -273,13 +306,16 @@ request whose declaration grants **exactly** what the process was started with
   process applies to a conflicting version.
 - A process started with no declaration (a preloaded official provider, a plugin
   adopted without grants) is default deny.
-- On the API server, a `latest` or range constraint can be served by any loaded
-  version of the plugin, and the execution registry (not the pool) picks the one
-  that runs. The rule therefore covers every loaded version the request could be
-  routed to: an idle version with other grants is replaced, and one in use refuses
-  the request even when the registry would have picked another version. The
-  refusal is the safe direction, and a request that pins an exact version is
-  checked against that version only.
+- A `latest` or range constraint resolves to one loaded version when the request
+  acquires its process, and the request runs on exactly that version: the
+  execution registry is handed the pinned version, never the constraint. The
+  grants rule therefore applies to the one process the request acquired. Another
+  loaded version of the plugin that was started with other grants is neither
+  replaced for the request nor a reason to refuse it.
+- The pool loads the process before it looks at its grants, so a request the
+  server's policy rejects never disturbs a process the pool already holds. A
+  request that was waiting on a process another request replaced in the meantime
+  loads again instead of failing.
 
 Two solutions that grant the same plugin different things therefore cannot use it
 at the same moment on one server; the second is refused and retries. Operators who
@@ -297,7 +333,9 @@ plugins:
 
 `plugins.env.allow` applies to every provider plugin in every sanitized
 execution on the machine (it widens the base allowlist; it cannot grant
-credentials, only environment variables). There is intentionally **no** global
+credentials, only environment variables). An interactive CLI needs no entry for
+the proxy and trust-root variables; list them for the API server and the remote
+MCP transports. There is intentionally **no** global
 auth-handler or secret grant: credentials are per-solution decisions, and a
 machine-wide grant would be indistinguishable from the old open behavior. There
 is also no switch that restores the old open behavior; the escape hatch is the
@@ -436,7 +474,8 @@ This change is **breaking** for five classes of solution:
    ~~~
 
    or by granting it machine-wide in config (`plugins.env.allow`), which is the
-   place for operator-level needs such as proxy and certificate variables.
+   place for operator-level needs. An interactive CLI already shares the proxy
+   and trust-root variables with its plugins; a server lists them here.
 
 2. **Solutions whose provider plugins call back for auth tokens or read user
    secrets** (the official `github`, `identity`, and `secret` providers): those
