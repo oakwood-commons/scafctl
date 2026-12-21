@@ -137,7 +137,7 @@ func (p *Pool) EnsureProvider(ctx context.Context, opts PoolProviderOptions) (re
 			rel = acq.Release
 		}
 	} else {
-		rel, err = p.ensureCacheOnly(ctx, dep, p.cachedResolveConfig(ctx, opts.BinaryName, opts.CacheDir, nil, logr.Logger{}), opts.ExcludeOfficialCatalog)
+		rel, err = p.ensureCacheOnlyGranted(ctx, dep, p.cachedResolveConfig(ctx, opts.BinaryName, opts.CacheDir, nil, logr.Logger{}), opts.ExcludeOfficialCatalog)
 	}
 	if err != nil {
 		return nil, "", fmt.Errorf("loading plugin for provider %q: %w", opts.Name, err)
@@ -267,6 +267,8 @@ func (p *Pool) ensureCacheOnly(ctx context.Context, dep solution.PluginDependenc
 			p.mu.Unlock()
 			return func() {}, nil
 		}
+		// Pool.cacheSpawnPermitted repeats the two policy checks below; keep them
+		// in step.
 		var policyErr error
 		switch {
 		case p.opts.disableExternal:
@@ -321,7 +323,7 @@ func (p *Pool) spawnCacheEntry(spawnCtx, resolveCtx context.Context, entry *pool
 	if spawner == nil {
 		spawner = NewClient
 	}
-	client, err := spawner(res.Path, buildSpawnClientOpts(p.opts.sanitizeEnv, p.opts.clientOpts)...)
+	client, err := spawner(res.Path, append(providerSpawnOptions(p.opts.sanitizeEnv, p.opts.clientOpts), GrantClientOptions(entry.dep, "")...)...)
 	if err != nil {
 		entry.failWith(fmt.Errorf("starting process: %w", err))
 		return

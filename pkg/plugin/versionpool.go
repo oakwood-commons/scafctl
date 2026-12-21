@@ -663,7 +663,10 @@ func (vp *VersionPool) startAndRegister(ctx context.Context, entry *poolEntry, r
 	var spawnErr error
 	defer func() { endSpan(span, spawnErr) }()
 
-	clientOpts := buildSpawnClientOpts(vp.opts.sanitizeEnv, vp.opts.clientOpts)
+	clientOpts := providerSpawnOptions(vp.opts.sanitizeEnv, vp.opts.clientOpts)
+	// Per-declaration credential grants: the entry's dependency carries the
+	// solution's grants (env, authHandlers, secrets) for this plugin.
+	clientOpts = append(clientOpts, GrantClientOptions(entry.dep, "")...)
 	client, err := vp.opts.newClient(result.Path, clientOpts...)
 	if err != nil {
 		spawnErr = withStage(StageSpawn, fmt.Errorf("starting process: %w", err))
@@ -871,6 +874,10 @@ func (vp *VersionPool) ensureOne(ctx context.Context, dep solution.PluginDepende
 // not already present, without taking a reference. Non-provider kinds are
 // skipped. It returns the first error encountered.
 //
+// Ensure holds no reference, so a plugin it loaded can be replaced afterwards
+// (for example by a request that grants it different things); callers that run
+// a plugin use EnsureAndAcquire.
+//
 // Precondition: every provider dependency must already be resolved to a
 // concrete catalog (dep.Catalog != ""). Callers bind short names via ResolveDeps
 // first; an unresolved dependency fails with ErrUnresolvedDependency.
@@ -879,7 +886,7 @@ func (vp *VersionPool) Ensure(ctx context.Context, deps []solution.PluginDepende
 		if dep.Kind != solution.PluginKindProvider {
 			continue
 		}
-		if _, _, err := vp.ensureOne(ctx, dep, false); err != nil {
+		if _, _, err := vp.ensureOneGranted(ctx, dep, false); err != nil {
 			return err
 		}
 	}
@@ -925,7 +932,7 @@ func (vp *VersionPool) EnsureAndAcquire(ctx context.Context, deps []solution.Plu
 		if dep.Kind != solution.PluginKindProvider {
 			continue
 		}
-		entry, ok, eErr := vp.ensureOne(ctx, dep, true)
+		entry, ok, eErr := vp.ensureOneGranted(ctx, dep, true)
 		if eErr != nil {
 			for _, e := range acquired {
 				vp.releaseEntry(e)
@@ -1118,6 +1125,14 @@ func (vp *VersionPool) evict() {
 				vp.opts.idleTimeout > 0 &&
 				now.Sub(entry.lastUsed) > vp.opts.idleTimeout
 			dead := entry.state == entryDead && refs == 0
+			if idle {
+				// Mark the entry dead under the lock that found it idle. A
+				// request that already holds it then sees it was evicted and
+				// loads again, instead of taking a reference on a process
+				// that is about to be stopped.
+				entry.state = entryDead
+				entry.err = errEntryEvictedIdle
+			}
 			entry.mu.Unlock()
 
 			if idle || dead {
@@ -1129,6 +1144,7 @@ func (vp *VersionPool) evict() {
 	// the range above completes, so the index map is not mutated mid-iteration.
 	for _, c := range candidates {
 		vp.delete(c.id, c.version)
+		vp.retractProviders(c.entry)
 		vp.evicted++
 	}
 	vp.mu.Unlock()
@@ -1198,7 +1214,15 @@ func (vp *VersionPool) waitForEntry(ctx context.Context, id pluginIdentity, entr
 		// Referenced dead entries stay in the map so their final Release can
 		// finalize the deferred teardown.
 		if dead && refs == 0 {
-			vp.delete(id, entry.version)
+			// The key may already name a replacement. An entry evicted while
+			// this call waited on it was removed by its evictor, and a request
+			// that needed it again has since inserted a new entry under the
+			// same key. Removing by key alone would drop that live entry from
+			// the pool while requests still hold it, so remove only what this
+			// call waited on.
+			if cur, ok := vp.store.Get(identity.IdentityWithVersion(id, entry.version.String())); ok && cur == entry {
+				vp.delete(id, entry.version)
+			}
 			vp.mu.Unlock()
 			vp.teardownEntry(entry)
 		} else {
@@ -1211,8 +1235,13 @@ func (vp *VersionPool) waitForEntry(ctx context.Context, id pluginIdentity, entr
 // waitAndValidate blocks until entry is ready (or ctx is cancelled), then
 // validates its health. When acquire is true and the entry is ready, a
 // reference is taken under the entry lock (atomic with the readiness check) and
-// the entry handle is returned so the caller can later release it directly. On
-// the non-acquire or error paths the returned entry is nil.
+// acquired reports true. On every path -- non-acquire success included -- the
+// ready entry handle is returned so callers that never asked to hold a
+// reference (a plain Ensure, or the grants check of an internal re-load) can
+// still inspect entry.dep and decide what to do with the entry. On the error
+// paths the returned entry is nil. Callers that did not acquire MUST treat the
+// handle as borrowed: they own no reference, so the entry can be evicted or
+// torn down out from under it at any time unless they hold vp.mu.
 func (vp *VersionPool) waitAndValidate(ctx context.Context, entry *poolEntry, acquire bool) (*poolEntry, bool, error) {
 	select {
 	case <-entry.ready:
@@ -1231,7 +1260,7 @@ func (vp *VersionPool) waitAndValidate(ctx context.Context, entry *poolEntry, ac
 		atomic.AddInt32(&entry.refCount, 1)
 		return entry, true, nil
 	}
-	return nil, false, nil
+	return entry, false, nil
 }
 
 func (vp *VersionPool) teardownEntry(entry *poolEntry) {
@@ -1254,6 +1283,22 @@ func (vp *VersionPool) teardownEntry(entry *poolEntry) {
 	entry.mu.Unlock()
 	vp.unregisterProviders(entry, registered)
 	client.Kill()
+}
+
+// retractProviders removes the entry's providers from the shared registry and
+// forgets them, so a later teardown does not retract them again. Every path
+// that removes an entry from the pool calls it while still holding vp.mu. A
+// replacement for the same identity can be inserted, and so can register its own
+// providers, only after vp.mu is released; the registry skips a registration
+// whose identity is taken and removes by identity, so a retraction that ran
+// after the replacement registered would leave the live replacement with no
+// registered providers.
+func (vp *VersionPool) retractProviders(entry *poolEntry) {
+	entry.mu.Lock()
+	registered := entry.registeredProviders
+	entry.registeredProviders = nil
+	entry.mu.Unlock()
+	vp.unregisterProviders(entry, registered)
 }
 
 // unregisterProviders retracts the given provider names from the shared

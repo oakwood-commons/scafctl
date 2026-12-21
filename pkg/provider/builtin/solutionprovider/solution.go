@@ -2405,12 +2405,13 @@ func (p *SolutionProvider) autoResolveChildProviders(ctx context.Context, sol *s
 		cfg = &plugin.ProviderConfig{}
 	}
 
-	spawnOpts := clientOpts
-	if runmode.FromContext(ctx) == runmode.API {
-		spawnOpts = append(slices.Clone(clientOpts), plugin.WithSanitizedEnv())
-	}
+	// A fetched child provider always starts with a sanitized environment and
+	// default-deny credentials, whatever the host mode: the MCP pool's full
+	// host environment applies only to the plugins that pool spawns, and a
+	// child-solution fetch is a fresh spawn outside it.
+	spawnOpts := childSpawnOptions(ctx, clientOpts)
 
-	pClients, err := plugin.RegisterFetchedPlugins(ctx, reg, results, cfg, spawnOpts...)
+	pClients, err := plugin.RegisterFetchedPluginsDeps(ctx, reg, results, deps, cfg, spawnOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("registering child solution providers: %w", err)
 	}
@@ -2436,6 +2437,13 @@ type childServerDep struct {
 
 type childPoolOwnerLookup interface {
 	OwnsProviderInstance(p provider.Provider) (solution.PluginDependency, bool)
+}
+
+// childGrantsMatcher is the optional grants comparison a server pool exposes
+// when it knows how it compares grants itself (sanitize-aware). A pool that
+// does not implement it falls back to plugin.SameGrants.
+type childGrantsMatcher interface {
+	GrantsMatch(dep, running solution.PluginDependency) bool
 }
 
 func (p *SolutionProvider) hasInstancePluginRuntime() bool {
@@ -2903,11 +2911,10 @@ func (p *SolutionProvider) executeCheckedChildDeps(
 	if cfg == nil {
 		cfg = &plugin.ProviderConfig{}
 	}
-	spawnOpts := clientOpts
-	if runmode.FromContext(ctx) == runmode.API {
-		spawnOpts = append(slices.Clone(clientOpts), plugin.WithSanitizedEnv())
-	}
-	pClients, err := plugin.RegisterFetchedPlugins(ctx, workReg, results, cfg, spawnOpts...)
+	spawnOpts := childSpawnOptions(ctx, clientOpts)
+	// Each checked dependency pairs with its fetch result by artifact name and
+	// kind, so every provider starts with the grants its own declaration lists.
+	pClients, err := plugin.RegisterFetchedPluginsDeps(ctx, workReg, results, checkedDeps, cfg, spawnOpts...)
 	releasePins()
 	if err != nil {
 		return nil, fmt.Errorf("registering child solution providers: %w", err)
@@ -3058,6 +3065,23 @@ func resolveExplicitChildDepState(
 		ownerLookup, _ = policy.ServerPool.(childPoolOwnerLookup)
 	}
 
+	// grantsMatch compares the child's declaration with the grants a running
+	// process was started with, using the owning pool's own comparison when it
+	// exposes one -- a pool that does not sanitize environments ignores env
+	// grants, and the inheritance decision must agree with that pool's own
+	// reuse decision rather than fork processes over env-only differences.
+	// Without a matching pool (or with pools that predate the method) it falls
+	// back to the full comparison.
+	grantsMatch := func(running solution.PluginDependency) bool {
+		if matcher, ok := ownerLookup.(childGrantsMatcher); ok {
+			return matcher.GrantsMatch(dep, running)
+		}
+		if pluginPool != nil {
+			return pluginPool.GrantsMatch(dep, running)
+		}
+		return plugin.SameGrants(dep, running)
+	}
+
 	matchesCatalogAndVersion := func(loadedCat, loadedVer string) bool {
 		if wantCat := checkDep.CatalogName(); wantCat != "" && loadedCat != "" &&
 			loadedCat != provider.SourcePlugin && loadedCat != provider.SourceBuiltin &&
@@ -3105,6 +3129,16 @@ func resolveExplicitChildDepState(
 				if ownerDep.ArtifactName() != artName && ownerDep.LocalName() != artName {
 					return false
 				}
+				// A child only inherits a parent-resolved plugin when its own
+				// declared grants match the process's (under the owning pool's
+				// comparison): otherwise the parent's grants would leak to a
+				// child that declared none (or less), or a child that declared
+				// grants the parent omitted would silently run without them.
+				// Either way the child must acquire or spawn its own process
+				// with its own grants.
+				if !grantsMatch(ownerDep) {
+					return false
+				}
 				ownerCat := ownerDep.CatalogName()
 				if ownerCat == "" {
 					ownerCat = loadedSrc
@@ -3119,6 +3153,10 @@ func resolveExplicitChildDepState(
 		if pluginPool != nil {
 			if ownerDep, owned := pluginPool.OwnsProviderInstance(prov); owned {
 				if ownerDep.ArtifactName() != artName && ownerDep.LocalName() != artName {
+					return false
+				}
+				// Same grants boundary as above, for the fetch-path pool.
+				if !grantsMatch(ownerDep) {
 					return false
 				}
 				pVer, pSrc, hasProv := pluginPool.ProvenanceForProvider(lookupKey)
@@ -3232,4 +3270,25 @@ func resolveExplicitChildDepState(
 	}
 
 	return checkDep, false
+}
+
+// childSpawnOptions returns the client options a fetched child provider plugin
+// starts with. Default-deny credentials come first, so the grants the
+// dependency's declaration adds afterwards and any grants the host's own
+// options carry replace them; then the host's options; then, unless those
+// already sanitize the environment, the sanitized environment with the
+// operator-wide grants. Credentials are therefore default deny whatever
+// sanitization the caller already composed.
+func childSpawnOptions(ctx context.Context, clientOpts []plugin.ClientOption) []plugin.ClientOption {
+	opts := slices.Concat(plugin.DenyCredentialOptions(), clientOpts)
+	if !clientOptsHaveSanitizedEnv(clientOpts) {
+		opts = append(opts, plugin.SanitizedEnvOptions(ctx)...)
+	}
+	return opts
+}
+
+// clientOptsHaveSanitizedEnv reports whether opts already carry the
+// sanitizer, so callers composing spawn options do not append a duplicate.
+func clientOptsHaveSanitizedEnv(opts []plugin.ClientOption) bool {
+	return plugin.SanitizeEnvEnabled(opts...)
 }

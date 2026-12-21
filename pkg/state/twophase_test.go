@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
@@ -228,4 +229,55 @@ func TestLoadTwoPhase_RunnerError(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "boom")
+}
+
+// TestLoadTwoPhase_DoesNotReplayMaskedParameters proves both branches of the
+// two-phase load drop a parameter that was persisted masked, so a resolver
+// never receives the placeholder as the parameter's value, and that a value
+// passed again wins.
+func TestLoadTwoPhase_DoesNotReplayMaskedParameters(t *testing.T) {
+	tests := []struct {
+		name  string
+		path  *spec.ValueRef
+		input TwoPhaseInput
+	}{
+		{
+			name:  "no load-time field references a resolver",
+			path:  literalValueRef("s.json"),
+			input: TwoPhaseInput{Resolvers: []*resolver.Resolver{staticResolver("unused")}},
+		},
+		{
+			name: "a load input references a resolver",
+			path: rslvrRef("app_name"),
+			input: TwoPhaseInput{
+				Resolvers:    []*resolver.Resolver{staticResolver("app_name")},
+				RunResolvers: seedRunner(nil, map[string]any{"app_name": "my-app.json"}),
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			saved := NewData()
+			saved.Parameters["env"] = "prod"
+			saved.Parameters["token"] = redact.RedactedPlaceholder
+
+			cfg := &Config{
+				Enabled: literalValueRef(true),
+				Load:    &LoadConfig{Provider: "mock-state", Inputs: map[string]*spec.ValueRef{"path": tt.path}},
+			}
+			reg := newTestRegistry(t, &mockBackendProvider{loadData: saved})
+			mgr := NewManager(cfg, reg, settings.RuntimeProvenance{EngineName: "scafctl", EngineVersion: "test-version"})
+
+			res, err := mgr.LoadTwoPhase(context.Background(), nil, twoPhaseCommand(), tt.input)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]any{"env": "prod"}, res.MergedParams, "the masked value must not be replayed as the parameter")
+			assert.Equal(t, redact.RedactedPlaceholder, res.Data.Parameters["token"], "the loaded document keeps what was persisted")
+
+			res, err = mgr.LoadTwoPhase(context.Background(), map[string]any{"token": "fresh-secret"}, twoPhaseCommand(), tt.input)
+			require.NoError(t, err)
+			assert.Equal(t, "fresh-secret", res.MergedParams["token"], "a value passed again wins")
+			assert.Equal(t, "prod", res.MergedParams["env"])
+		})
+	}
 }

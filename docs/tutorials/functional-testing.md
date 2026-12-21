@@ -505,6 +505,24 @@ change the test status. Init failures cause the test to report as `error` (not `
 The runner automatically injects `SCAFCTL_SANDBOX_DIR` (the absolute path to the sandbox
 directory) into every init step and test command.
 
+Variables the runner or a test injects (`SCAFCTL_SANDBOX_DIR`, per-test and
+`testing.config.env` values, the base URL a mock service publishes with `baseUrlEnv` or
+`portEnv`) reach the `scafctl` process under test. A provider **plugin** in the solution,
+such as the official `env` provider, still sees only the variables its `bundle.plugins`
+entry grants, so a solution that reads one of these through a plugin declares it:
+
+```yaml
+bundle:
+  plugins:
+    - name: env
+      kind: provider
+      version: latest
+      env: [SCAFCTL_SANDBOX_DIR, MOCK_BASE_URL]
+```
+
+A variable that is not granted reads as unset, so a missing grant shows up as a resolver
+falling back to its default rather than as an error.
+
 ---
 
 ## Per-Test Environment Variables

@@ -384,7 +384,7 @@ func TestLintBundlePlugins(t *testing.T) {
 			sol := &solution.Solution{Bundle: solution.Bundle{Plugins: tt.plugins}}
 			result := &Result{Findings: make([]*Finding, 0)}
 
-			lintBundlePlugins(sol, result)
+			lintBundlePlugins(context.Background(), sol, result)
 
 			assert.ElementsMatch(t, tt.wantBuiltin, findingLocations(result.Findings))
 			for _, f := range result.Findings {

@@ -1098,3 +1098,256 @@ func TestRoot_CLIProxyDefaults(t *testing.T) {
 		})
 	}
 }
+
+// TestRoot_PluginEnvAllow_Wired verifies that an embedder's PluginEnvAllow
+// reaches the context, is merged with config grants, and is what a sanitized
+// provider plugin spawn would receive -- under a non-default binary name.
+func TestRoot_PluginEnvAllow_Wired(t *testing.T) {
+	t.Setenv("MYCLI_PROXY", "proxy")
+	t.Setenv("MYCLI_UNGRANTED", "hidden")
+	ioStreams, _, _ := terminal.NewTestIOStreams()
+
+	var env []string
+	var sanitized bool
+	probe := &cobra.Command{
+		Use: "probe",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			env, sanitized = plugin.SpawnEnvironment(plugin.SanitizedEnvOptions(cmd.Context())...)
+			return nil
+		},
+	}
+
+	cmd, _ := Root(&RootOptions{
+		IOStreams:      ioStreams,
+		BinaryName:     "mycli",
+		PluginEnvAllow: []string{"MYCLI_PROXY"},
+	})
+	cmd.AddCommand(probe)
+	cmd.SetArgs([]string{"probe"})
+
+	require.NoError(t, cmd.Execute())
+	require.True(t, sanitized)
+	assert.Contains(t, env, "MYCLI_PROXY=proxy", "the embedder grant must reach the plugin environment")
+	assert.NotContains(t, env, "MYCLI_UNGRANTED=hidden")
+}
+
+// TestRoot_PluginEnvAllow_NoneByDefault verifies nothing is granted when the
+// embedder sets no PluginEnvAllow.
+func TestRoot_PluginEnvAllow_NoneByDefault(t *testing.T) {
+	t.Setenv("MYCLI_PROXY", "proxy")
+	ioStreams, _, _ := terminal.NewTestIOStreams()
+
+	var env []string
+	probe := &cobra.Command{
+		Use: "probe",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			env, _ = plugin.SpawnEnvironment(plugin.SanitizedEnvOptions(cmd.Context())...)
+			return nil
+		},
+	}
+
+	cmd, _ := Root(&RootOptions{IOStreams: ioStreams})
+	cmd.AddCommand(probe)
+	cmd.SetArgs([]string{"probe"})
+
+	require.NoError(t, cmd.Execute())
+	assert.NotContains(t, env, "MYCLI_PROXY=proxy")
+}
+
+// TestRoot_PluginEnvAllow_InvalidEntryFails verifies an invalid embedder grant
+// is rejected through the exit path instead of silently widening or narrowing
+// the environment.
+func TestRoot_PluginEnvAllow_InvalidEntryFails(t *testing.T) {
+	ioStreams, _, errBuf := terminal.NewTestIOStreams()
+
+	var exitCode int
+	exitCalled := false
+	cmd, _ := Root(&RootOptions{
+		IOStreams:      ioStreams,
+		PluginEnvAllow: []string{"GOOD_*", "bad-entry"},
+		ExitFunc:       func(code int) { exitCalled = true; exitCode = code },
+	})
+	cmd.AddCommand(&cobra.Command{Use: "probe", RunE: func(_ *cobra.Command, _ []string) error { return nil }})
+	cmd.SetArgs([]string{"probe"})
+	_ = cmd.Execute()
+
+	assert.True(t, exitCalled, "an invalid grant must go through the exit path")
+	assert.NotZero(t, exitCode)
+	assert.Contains(t, errBuf.String(), "invalid plugin environment grants")
+	assert.Contains(t, errBuf.String(), "bad-entry")
+}
+
+// captureRootContext runs args against a freshly built root command whose
+// target subcommand is replaced by a probe, and returns the context that
+// subcommand receives once PersistentPreRun has attached everything to it.
+func captureRootContext(t *testing.T, opts *RootOptions, seed context.Context, path, args []string) context.Context {
+	t.Helper()
+
+	rootCmd, cleanup := Root(opts)
+	t.Cleanup(cleanup)
+
+	target := rootCmd
+	for _, name := range path {
+		var found *cobra.Command
+		for _, sub := range target.Commands() {
+			if sub.Name() == name {
+				found = sub
+				break
+			}
+		}
+		require.NotNilf(t, found, "subcommand %v not found", path)
+		target = found
+	}
+
+	var captured context.Context
+	target.RunE = func(cmd *cobra.Command, _ []string) error {
+		captured = cmd.Context()
+		return nil
+	}
+	target.Run = nil
+
+	rootCmd.SetArgs(args)
+	require.NoError(t, rootCmd.ExecuteContext(seed))
+	require.NotNil(t, captured)
+	return captured
+}
+
+// writeRootConfig writes a config file with the given body and returns its path.
+func writeRootConfig(t *testing.T, body string) string {
+	t.Helper()
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte(body), 0o600))
+	return cfgPath
+}
+
+// TestRoot_PluginEnvProxyGrants verifies, through the real root command, which
+// commands hand their provider plugins the ambient proxy and trust-root
+// variables: interactive commands do (unless httpClient.trustedProxy is
+// explicitly false, which keeps the proxy URLs out), network servers never do.
+func TestRoot_PluginEnvProxyGrants(t *testing.T) {
+	proxyVars := map[string]string{
+		"HTTP_PROXY":  "http://proxy.invalid:3128",
+		"HTTPS_PROXY": "http://proxy.invalid:3128",
+		"NO_PROXY":    "127.0.0.1",
+		"ALL_PROXY":   "http://proxy.invalid:3128",
+	}
+	trustRootVars := map[string]string{
+		"SSL_CERT_FILE": "/etc/corp/ca.pem",
+		"SSL_CERT_DIR":  "/etc/corp/certs",
+	}
+	for k, v := range proxyVars {
+		t.Setenv(k, v)
+	}
+	for k, v := range trustRootVars {
+		t.Setenv(k, v)
+	}
+	if runtime.GOOS != "windows" {
+		t.Setenv("https_proxy", "http://lower.invalid:3128")
+	}
+
+	tests := []struct {
+		name          string
+		path          []string
+		args          []string
+		configYAML    string
+		seedCLIMarker bool
+		wantProxy     bool
+		wantTrustRoot bool
+	}{
+		{name: "standard CLI command", path: []string{"version"}, args: []string{"version"}, wantProxy: true, wantTrustRoot: true},
+		{
+			name: "explicit trustedProxy false withholds only the proxy variables", path: []string{"version"}, args: []string{"version"},
+			configYAML: "version: 1\nhttpClient:\n  trustedProxy: false\n", wantTrustRoot: true,
+		},
+		{name: "mcp serve stdio", path: []string{"mcp", "serve"}, args: []string{"mcp", "serve"}, wantProxy: true, wantTrustRoot: true},
+		{name: "API server", path: []string{"serve"}, args: []string{"serve"}},
+		{name: "API server clears an inherited CLI marker", path: []string{"serve"}, args: []string{"serve"}, seedCLIMarker: true},
+		{name: "mcp serve sse", path: []string{"mcp", "serve"}, args: []string{"mcp", "serve", "--transport", "sse"}},
+		{name: "mcp serve http", path: []string{"mcp", "serve"}, args: []string{"mcp", "serve", "--transport", "http"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ioStreams, _, _ := terminal.NewTestIOStreams()
+			body := tt.configYAML
+			if body == "" {
+				body = "version: 1\n"
+			}
+			seed := context.Background()
+			if tt.seedCLIMarker {
+				seed = httpc.WithCLIProxyDefaults(seed)
+			}
+
+			ctx := captureRootContext(t, &RootOptions{IOStreams: ioStreams, ConfigPath: writeRootConfig(t, body)}, seed, tt.path, tt.args)
+			env, sanitized := plugin.SpawnEnvironment(plugin.SanitizedEnvOptions(ctx)...)
+			require.True(t, sanitized)
+
+			for k, v := range proxyVars {
+				if tt.wantProxy {
+					assert.Contains(t, env, k+"="+v, "%s must reach plugins started by this command", k)
+				} else {
+					assert.NotContains(t, env, k+"="+v, "%s must not reach plugins started by this command", k)
+				}
+			}
+			if runtime.GOOS != "windows" {
+				if tt.wantProxy {
+					assert.Contains(t, env, "https_proxy=http://lower.invalid:3128")
+				} else {
+					assert.NotContains(t, env, "https_proxy=http://lower.invalid:3128")
+				}
+			}
+			for k, v := range trustRootVars {
+				if tt.wantTrustRoot {
+					assert.Contains(t, env, k+"="+v, "%s must reach plugins started by this command", k)
+				} else {
+					assert.NotContains(t, env, k+"="+v, "%s must not reach plugins started by this command", k)
+				}
+			}
+		})
+	}
+}
+
+// TestRoot_PluginEnvAllow_ReachesEveryCommandIncludingNetworkServers verifies
+// the embedder's PluginEnvAllow grants are attached independently of the CLI
+// proxy defaults: the API server and the remote MCP transports clear those
+// defaults, and must still hand their plugins the embedder's grants.
+func TestRoot_PluginEnvAllow_ReachesEveryCommandIncludingNetworkServers(t *testing.T) {
+	t.Setenv("MYCLI_REGION", "eu")
+	t.Setenv("MYCLI_UNGRANTED", "hidden")
+
+	tests := []struct {
+		name          string
+		path          []string
+		args          []string
+		wantCLIMarker bool
+	}{
+		{name: "standard CLI command", path: []string{"version"}, args: []string{"version"}, wantCLIMarker: true},
+		{name: "mcp serve stdio", path: []string{"mcp", "serve"}, args: []string{"mcp", "serve"}, wantCLIMarker: true},
+		{name: "API server", path: []string{"serve"}, args: []string{"serve"}},
+		{name: "mcp serve sse", path: []string{"mcp", "serve"}, args: []string{"mcp", "serve", "--transport", "sse"}},
+		{name: "mcp serve http", path: []string{"mcp", "serve"}, args: []string{"mcp", "serve", "--transport", "http"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ioStreams, _, _ := terminal.NewTestIOStreams()
+			ctx := captureRootContext(t, &RootOptions{
+				IOStreams:      ioStreams,
+				BinaryName:     "mycli",
+				ConfigPath:     writeRootConfig(t, "version: 1\n"),
+				PluginEnvAllow: []string{"MYCLI_REGION"},
+			}, context.Background(), tt.path, tt.args)
+
+			assert.Equal(t, tt.wantCLIMarker, httpc.CLIProxyDefaultsFromContext(ctx))
+
+			env, sanitized := plugin.SpawnEnvironment(plugin.SanitizedEnvOptions(ctx)...)
+			require.True(t, sanitized)
+			assert.Contains(t, env, "MYCLI_REGION=eu", "the embedder grant must reach every command's plugins")
+			assert.NotContains(t, env, "MYCLI_UNGRANTED=hidden")
+
+			// The pools the servers build compose the grants from the same context.
+			poolEnv, _ := plugin.SpawnEnvironment(append([]plugin.ClientOption{plugin.WithSanitizedEnv()}, plugin.EnvGrantOptions(ctx, nil)...)...)
+			assert.Contains(t, poolEnv, "MYCLI_REGION=eu")
+		})
+	}
+}

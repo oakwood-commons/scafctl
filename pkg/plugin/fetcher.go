@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -999,7 +1000,7 @@ func fetchPlugins[T pluginArtifact](ctx context.Context, f *Fetcher, deps []T, l
 	// provider installer).
 	filtered := make([]T, 0, len(deps))
 	for _, dep := range deps {
-		if dep.PluginKind() == solution.PluginKindProvider && provider.IsBuiltinProvider(dep.LocalName()) {
+		if isBuiltinProviderDep(dep) {
 			f.logger.V(1).Info("skipping builtin provider in plugin fetch", "name", dep.DisplayName())
 			continue
 		}
@@ -1021,6 +1022,14 @@ func fetchPlugins[T pluginArtifact](ctx context.Context, f *Fetcher, deps []T, l
 	return results, nil
 }
 
+// isBuiltinProviderDep reports whether dep names a provider compiled into the
+// host. Fetching never downloads such a dependency, so a batch fetch returns no
+// result for it and its position in the declaration list does not carry over to
+// the result list.
+func isBuiltinProviderDep(dep pluginArtifact) bool {
+	return dep.PluginKind() == solution.PluginKindProvider && provider.IsBuiltinProvider(dep.LocalName())
+}
+
 // FetchPlugin resolves and downloads the binary for a single plugin dependency.
 // It checks the local cache first, uses a matching lock file entry for a pinned
 // version when available, and falls back to catalog resolution.
@@ -1028,7 +1037,7 @@ func fetchPlugins[T pluginArtifact](ctx context.Context, f *Fetcher, deps []T, l
 // Built-in providers are compiled into the binary and cannot be fetched; passing
 // one returns ErrBuiltinProvider.
 func (f *Fetcher) FetchPlugin(ctx context.Context, dep solution.PluginDependency, lockPlugins []bundler.LockPlugin) (FetchResult, error) {
-	if dep.Kind == solution.PluginKindProvider && provider.IsBuiltinProvider(dep.LocalName()) {
+	if isBuiltinProviderDep(dep) {
 		return FetchResult{}, fmt.Errorf("plugin %s (%s): %w", dep.DisplayName(), dep.Kind, ErrBuiltinProvider)
 	}
 
@@ -1629,15 +1638,38 @@ func NewVersionedClient(client *Client, version, catalog string) *VersionedClien
 // plugins from directories), this loads specific binaries by path.
 // Returns the created clients (caller should Kill() them on cleanup).
 func RegisterFetchedPlugins(ctx context.Context, registry *provider.Registry, results []FetchResult, cfg *ProviderConfig, clientOpts ...ClientOption) ([]*Client, error) {
+	return RegisterFetchedPluginsDeps(ctx, registry, results, nil, cfg, clientOpts...)
+}
+
+// RegisterFetchedPluginsDeps is RegisterFetchedPlugins with the fetched
+// dependencies paired to the results by artifact name and kind, so each started
+// provider client receives the solution's per-plugin credential grants (env,
+// authHandlers, secrets) from its own declaration whatever the two lists'
+// lengths and order are (a batch fetch returns no result for a provider
+// compiled into the host). An empty deps means the caller has no declarations
+// and every client starts without grants, which for a provider client means
+// default deny for credentials. With a non-empty deps, a provider result that
+// matches no declaration fails with ErrPluginGrantsUnmatched before any process
+// is started.
+func RegisterFetchedPluginsDeps(ctx context.Context, registry *provider.Registry, results []FetchResult, deps []solution.PluginDependency, cfg *ProviderConfig, clientOpts ...ClientOption) ([]*Client, error) {
+	paired, err := grantDeclarations(results, deps)
+	if err != nil {
+		return nil, withStage(StageSpawn, err)
+	}
+
 	var clients []*Client
 
-	for _, r := range results {
+	for i, r := range results {
 		if r.Kind != solution.PluginKindProvider {
 			// Non-provider plugins are handled by RegisterFetchedAuthHandlerPlugins.
 			continue
 		}
+		spawnClientOpts := clientOpts
+		if grants := grantOptionsFor(paired, i); len(grants) > 0 {
+			spawnClientOpts = append(slices.Clone(clientOpts), grants...)
+		}
 
-		client, err := NewClient(r.Path, clientOpts...)
+		client, err := NewClient(r.Path, spawnClientOpts...)
 		if err != nil {
 			// Kill any clients we've already started
 			for _, c := range clients {
@@ -1721,11 +1753,40 @@ func RegisterFetchedVersionedPlugins(
 	newWrapper WrapperFactory,
 	clientOpts ...ClientOption,
 ) ([]*VersionedClient, error) {
+	return RegisterFetchedVersionedPluginsDeps(ctx, registry, results, nil, cfg, newClient, newWrapper, clientOpts...)
+}
+
+// RegisterFetchedVersionedPluginsDeps is RegisterFetchedVersionedPlugins with
+// the fetched dependencies paired to the results by artifact name and kind, so
+// each started provider client receives the solution's per-plugin credential
+// grants (env, authHandlers, secrets) from its own declaration whatever the two
+// lists' lengths and order are. An empty deps means the caller has no
+// declarations and every client starts without grants, which for a provider
+// client means default deny for credentials. With a non-empty deps, a provider
+// result that matches no declaration fails with ErrPluginGrantsUnmatched before
+// any process is started.
+func RegisterFetchedVersionedPluginsDeps(
+	ctx context.Context,
+	registry interface {
+		RegisterExternal(provider provider.Provider, opts ...provider.VersionedRegistryOptionFunc) error
+	},
+	results []FetchResult,
+	deps []solution.PluginDependency,
+	cfg *ProviderConfig,
+	newClient ClientFactory,
+	newWrapper WrapperFactory,
+	clientOpts ...ClientOption,
+) ([]*VersionedClient, error) {
 	if newClient == nil {
 		newClient = NewClient
 	}
 	if newWrapper == nil {
 		newWrapper = NewProviderWrapper
+	}
+
+	paired, err := grantDeclarations(results, deps)
+	if err != nil {
+		return nil, withStage(StageSpawn, err)
 	}
 
 	var clients []*VersionedClient
@@ -1736,13 +1797,16 @@ func RegisterFetchedVersionedPlugins(
 		}
 	}
 
-	for _, r := range results {
+	for i, r := range results {
 		if r.Kind != solution.PluginKindProvider {
 			// Non-provider plugins are handled by RegisterFetchedAuthHandlerPlugins.
 			continue
 		}
-
-		client, err := newClient(r.Path, clientOpts...)
+		spawnClientOpts := clientOpts
+		if grants := grantOptionsFor(paired, i); len(grants) > 0 {
+			spawnClientOpts = append(slices.Clone(clientOpts), grants...)
+		}
+		client, err := newClient(r.Path, spawnClientOpts...)
 		if err != nil {
 			killAll()
 			return nil, withStage(StageSpawn, fmt.Errorf("loading plugin %s from %s: %w", r.Name, r.Path, err))

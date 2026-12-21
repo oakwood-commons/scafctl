@@ -13,6 +13,7 @@ import (
 	"github.com/Masterminds/semver/v3"
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
+	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
@@ -289,3 +290,124 @@ func TestStatePhaseAResolvers_AndUnionResolvers(t *testing.T) {
 }
 
 func ptrStr(s string) *string { return &s }
+
+// TestLoadState_Lifecycle_SensitiveParameterIsMaskedAndNotReplayed drives the
+// state lifecycle the CLI, MCP and API share, against the file backend: a
+// parameter read by a sensitive resolver is written masked, the next run does
+// not receive the placeholder as that parameter, and a value passed again wins
+// and is masked again.
+func TestLoadState_Lifecycle_SensitiveParameterIsMaskedAndNotReplayed(t *testing.T) {
+	t.Parallel()
+
+	const solYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: state-sensitive-lifecycle-test
+  version: 1.0.0
+state:
+  enabled: true
+  load:
+    provider: file
+    inputs:
+      path: state.json
+  save:
+    - extends: load
+spec:
+  resolvers:
+    token:
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: token
+          - provider: static
+            inputs:
+              value: no-token
+    env:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+          - provider: static
+            inputs:
+              value: dev
+`
+	var sol solution.Solution
+	require.NoError(t, sol.FromYAML([]byte(solYAML)))
+
+	reg, err := builtin.DefaultRegistry(context.Background())
+	require.NoError(t, err)
+
+	workDir := t.TempDir()
+	statePath := filepath.Join(workDir, "state.json")
+
+	// run performs one full load -> resolve -> checkpoint -> save cycle and
+	// returns what the resolvers produced and what the session replayed.
+	run := func(t *testing.T, params map[string]any) (resolved, replayed map[string]any) {
+		t.Helper()
+		ctx, session, loadErr := execute.LoadState(context.Background(), &sol, params, reg, execute.StateLoadOptions{
+			Subcommand: "run resolver",
+			WorkingDir: workDir,
+		})
+		require.NoError(t, loadErr)
+		require.True(t, session.Active())
+		replayed = session.MergedParams
+
+		_, scoped, scopeErr := execute.ScopeWorkflowAndResolvers(&sol, nil, session.Config, reg)
+		require.NoError(t, scopeErr)
+
+		out, resErr := execute.Resolvers(ctx, &sol, session.MergedParams, reg, execute.ResolverExecutionConfig{
+			Resolvers:     scoped,
+			SeededResults: session.Seed,
+		})
+		require.NoError(t, resErr)
+
+		skip, cpErr := session.Checkpoint(ctx, &sol, out.Context, scoped, session.MergedParams, out.Data)
+		require.NoError(t, cpErr)
+		_, saveErr := session.Save(ctx, &sol, out.Context, scoped, session.MergedParams, out.Data, skip)
+		require.NoError(t, saveErr)
+		return out.Data, replayed
+	}
+	readState := func(t *testing.T) (raw string, doc map[string]any) {
+		t.Helper()
+		data, readErr := os.ReadFile(statePath)
+		require.NoError(t, readErr)
+		require.NoError(t, json.Unmarshal(data, &doc))
+		return string(data), doc
+	}
+
+	// 1. The run sees the real value; the state file never does.
+	resolved, _ := run(t, map[string]any{"token": "hunter2-secret", "env": "prod"})
+	assert.Equal(t, "hunter2-secret", resolved["token"], "the run itself receives the real value")
+
+	raw, doc := readState(t)
+	assert.NotContains(t, raw, "hunter2-secret", "the secret must appear nowhere in the state file")
+	params, _ := doc["parameters"].(map[string]any)
+	assert.Equal(t, redact.RedactedPlaceholder, params["token"])
+	assert.Equal(t, "prod", params["env"])
+	command, _ := doc["command"].(map[string]any)
+	commandParams, _ := command["parameters"].(map[string]any)
+	assert.Equal(t, redact.RedactedPlaceholder, commandParams["token"], "the invocation record is masked too")
+
+	// 2. The next run replays the ordinary parameter and treats the masked one
+	// as not supplied: the resolver falls back to its default.
+	resolved, replayed := run(t, map[string]any{})
+	assert.Equal(t, "prod", replayed["env"])
+	assert.NotContains(t, replayed, "token", "the placeholder must not be replayed as the parameter")
+	assert.Equal(t, "no-token", resolved["token"], "the resolver must not be handed the placeholder")
+	assert.Equal(t, "prod", resolved["env"])
+
+	// 3. A value passed again wins and is masked again.
+	resolved, replayed = run(t, map[string]any{"token": "second-secret"})
+	assert.Equal(t, "second-secret", replayed["token"])
+	assert.Equal(t, "second-secret", resolved["token"])
+
+	raw, doc = readState(t)
+	assert.NotContains(t, raw, "second-secret", "the new secret must not reach the state file either")
+	params, _ = doc["parameters"].(map[string]any)
+	assert.Equal(t, redact.RedactedPlaceholder, params["token"])
+}
