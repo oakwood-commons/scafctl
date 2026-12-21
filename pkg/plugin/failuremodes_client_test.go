@@ -170,6 +170,80 @@ func TestFailureModes_UnaryCall(t *testing.T) {
 	}
 }
 
+// What-if and dependency extraction are calls to the plugin like any other: a
+// plugin that exits or hangs in the middle of one is reported with the same
+// message, sentinel and exit code as for a provider call, and a hung call
+// returns at the caller's deadline.
+func TestFailureModes_WhatIfAndDependencyCalls(t *testing.T) {
+	calls := map[string]func(ctx context.Context, c *Client, input map[string]any) error{
+		"what-if": func(ctx context.Context, c *Client, input map[string]any) error {
+			_, err := c.DescribeWhatIf(ctx, plugintestutil.ProviderName, input)
+			return err
+		},
+		"dependency extraction": func(ctx context.Context, c *Client, input map[string]any) error {
+			_, err := c.ExtractDependencies(ctx, plugintestutil.ProviderName, input)
+			return err
+		},
+	}
+
+	crashed := outcome{
+		contains: []string{exitedMessage(), "Unavailable"},
+		is:       []error{ErrPluginExited},
+		isNot:    []error{context.DeadlineExceeded, ErrMalformedOutput},
+		exit:     exitcode.GeneralError,
+	}
+	tests := map[string]struct {
+		input map[string]any
+		limit time.Duration
+		want  outcome
+	}{
+		"the plugin exits in the middle of the call": {
+			input: map[string]any{"action": plugintestutil.ActionCrash},
+			want:  crashed,
+		},
+		"the plugin panics in the middle of the call": {
+			input: map[string]any{"action": plugintestutil.ActionPanic},
+			want:  crashed,
+		},
+		"the plugin never answers": {
+			input: map[string]any{"action": plugintestutil.ActionHang},
+			limit: hangLimit,
+			want: outcome{
+				matches:  timeoutMessageRE(),
+				contains: []string{"DeadlineExceeded"},
+				is:       []error{context.DeadlineExceeded},
+				isNot:    []error{ErrPluginExited, ErrMalformedOutput},
+				exit:     exitcode.TimeoutError,
+			},
+		},
+	}
+	for callName, call := range calls {
+		for name, tt := range tests {
+			t.Run(callName+"/"+name, func(t *testing.T) {
+				sb := plugintestutil.NewSandbox(t, plugintestutil.Config{})
+				client := newFixtureClient(t, sb)
+				limit := tt.limit
+				if limit == 0 {
+					limit = defaultCallLimit
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), limit)
+				defer cancel()
+
+				start := time.Now()
+				err := call(ctx, client, tt.input)
+				elapsed := time.Since(start)
+
+				tt.want.check(t, err, 0)
+				assert.Less(t, elapsed, limit+slack, "the call returned by the caller's deadline instead of hanging")
+				t.Logf("%v", err)
+
+				client.Kill()
+				sb.RequireClean(t, lifecycleTimeout)
+			})
+		}
+	}
+}
+
 func TestFailureModes_EmptyAndNullOutputAreEmptySuccess(t *testing.T) {
 	for _, kind := range []string{plugintestutil.MalformedEmpty, plugintestutil.MalformedNull} {
 		t.Run(kind+" unary", func(t *testing.T) {

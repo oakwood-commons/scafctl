@@ -72,6 +72,67 @@ func TestFixture_OneShotActionsMisbehaveOnlyOnce(t *testing.T) {
 	})
 }
 
+// What-if and dependency extraction take their action from their own input:
+// crash, panic and hang end or wedge the process in the middle of the call, and
+// any other action is answered normally.
+func TestFixture_WhatIfAndDependencyCallsFollowTheInputAction(t *testing.T) {
+	calls := map[string]func(ctx context.Context, c *plugin.Client, input map[string]any) error{
+		"what-if": func(ctx context.Context, c *plugin.Client, input map[string]any) error {
+			_, err := c.DescribeWhatIf(ctx, ProviderName, input)
+			return err
+		},
+		"dependency extraction": func(ctx context.Context, c *plugin.Client, input map[string]any) error {
+			_, err := c.ExtractDependencies(ctx, ProviderName, input)
+			return err
+		},
+	}
+	for callName, call := range calls {
+		t.Run(callName+" answers any other action", func(t *testing.T) {
+			sb := NewSandbox(t, Config{})
+			client := startHost(t, sb)
+			ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+			defer cancel()
+
+			for _, input := range []map[string]any{nil, {"action": ActionEcho}, {"action": ActionError, "message": "boom"}} {
+				require.NoError(t, call(ctx, client, input), "input %v", input)
+			}
+			assert.Len(t, sb.LivePIDs(), 1, "the plugin is still running")
+		})
+
+		for _, action := range []string{ActionCrash, ActionPanic} {
+			t.Run(callName+" "+action+" ends the process", func(t *testing.T) {
+				sb := NewSandbox(t, Config{})
+				client := startHost(t, sb)
+				pid := sb.LivePIDs()[0]
+				ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+				defer cancel()
+
+				err := call(ctx, client, map[string]any{"action": action})
+
+				require.Error(t, err)
+				assert.ErrorIs(t, err, plugin.ErrPluginExited)
+				assert.True(t, sb.WaitForExit(pid, cleanTimeout), "the process is gone")
+			})
+		}
+
+		t.Run(callName+" hang wedges the process", func(t *testing.T) {
+			sb := NewSandbox(t, Config{})
+			client := startHost(t, sb)
+			pid := sb.LivePIDs()[0]
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+
+			err := call(ctx, client, map[string]any{"action": ActionHang})
+
+			require.Error(t, err)
+			assert.ErrorIs(t, err, context.DeadlineExceeded)
+			assert.Contains(t, sb.LivePIDs(), pid, "the wedged plugin is still running")
+			killWithin(t, client.Kill)
+			sb.RequireClean(t, cleanTimeout)
+		})
+	}
+}
+
 func TestFixture_StreamFailureActions(t *testing.T) {
 	t.Run("stream-error sends a chunk and then a result carrying the error", func(t *testing.T) {
 		sb := NewSandbox(t, Config{})

@@ -19,6 +19,25 @@ const defaultOnceToken = "default"
 // oncePattern restricts tokens to what is safe in a file name.
 var oncePattern = regexp.MustCompile(`[^a-z0-9-]+`)
 
+// misbehave ends or wedges the process when the JSON input selects the crash,
+// panic or hang action, as ExecuteProvider does, and returns for any other
+// input. It lets the RPCs that have no action of their own (what-if and
+// dependency extraction) fail in the middle of a call too.
+func misbehave(raw []byte) {
+	in, err := decodeInput(raw)
+	if err != nil {
+		return
+	}
+	switch actionOf(in) {
+	case plugintestutil.ActionCrash:
+		crash(in)
+	case plugintestutil.ActionPanic:
+		panic(inducedPanic)
+	case plugintestutil.ActionHang:
+		select {}
+	}
+}
+
 // firstTime reports whether this is the first request in the sandbox to ask for
 // the one-shot behavior named by action and the input's token. The answer is
 // kept on disk, in the sandbox, so it is shared by every plugin process the

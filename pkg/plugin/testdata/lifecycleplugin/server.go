@@ -150,6 +150,7 @@ func (f *fixture) ExecuteProviderStream(req *proto.ExecuteProviderRequest, strea
 
 func (f *fixture) DescribeWhatIf(_ context.Context, req *proto.DescribeWhatIfRequest) (*proto.DescribeWhatIfResponse, error) {
 	f.log.record("DescribeWhatIf", req.GetProviderName())
+	misbehave(req.GetInput())
 	resp := &proto.DescribeWhatIfResponse{Description: "lifecycle fixture would run its action"}
 	f.decorate(resp)
 	return resp, nil
@@ -157,6 +158,7 @@ func (f *fixture) DescribeWhatIf(_ context.Context, req *proto.DescribeWhatIfReq
 
 func (f *fixture) ExtractDependencies(_ context.Context, req *proto.ExtractDependenciesRequest) (*proto.ExtractDependenciesResponse, error) {
 	f.log.record("ExtractDependencies", req.GetProviderName())
+	misbehave(req.GetInputs())
 	resp := &proto.ExtractDependenciesResponse{}
 	f.decorate(resp)
 	return resp, nil

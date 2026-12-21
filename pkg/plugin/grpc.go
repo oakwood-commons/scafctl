@@ -872,6 +872,7 @@ func (c *GRPCClient) DescribeWhatIf(ctx context.Context, providerName string, in
 		return "", fmt.Errorf("failed to encode input: %w", err)
 	}
 
+	limit := callBudget(ctx)
 	resp, err := c.client.DescribeWhatIf(ctx, &proto.DescribeWhatIfRequest{
 		ProviderName: providerName,
 		Input:        inputBytes,
@@ -882,7 +883,7 @@ func (c *GRPCClient) DescribeWhatIf(ctx context.Context, providerName string, in
 		if s, ok := status.FromError(err); ok && s.Code() == codes.Unimplemented {
 			return "", nil
 		}
-		return "", err
+		return "", wrapCallFailure(c.pluginLabel(providerName), providerName, limit, err)
 	}
 
 	if resp.Error != "" {
@@ -899,6 +900,7 @@ func (c *GRPCClient) ExtractDependencies(ctx context.Context, providerName strin
 		return nil, fmt.Errorf("failed to encode inputs: %w", err)
 	}
 
+	limit := callBudget(ctx)
 	resp, err := c.client.ExtractDependencies(ctx, &proto.ExtractDependenciesRequest{
 		ProviderName: providerName,
 		Inputs:       inputBytes,
@@ -909,7 +911,7 @@ func (c *GRPCClient) ExtractDependencies(ctx context.Context, providerName strin
 		if s, ok := status.FromError(err); ok && s.Code() == codes.Unimplemented {
 			return nil, nil
 		}
-		return nil, err
+		return nil, wrapCallFailure(c.pluginLabel(providerName), providerName, limit, err)
 	}
 
 	if resp.Error != "" {

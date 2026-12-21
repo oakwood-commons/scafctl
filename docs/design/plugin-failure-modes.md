@@ -37,7 +37,9 @@ and callers that use `errors.Is` / `errors.As` still reach it.
 ## Where messages come from
 
 Each failure is classified where the host talks to the plugin
-(`pkg/plugin/grpc.go`, `pkg/plugin/failuremodes.go`):
+(`pkg/plugin/grpc.go`, `pkg/plugin/failuremodes.go`). An exit or a timeout is
+named the same way for every call that runs a provider: execute, stream,
+what-if (`DescribeWhatIf`) and dependency extraction (`ExtractDependencies`).
 
 | Cause | Detected as | Matches |
 |-------|-------------|---------|

@@ -756,13 +756,14 @@ func (c *Client) DescribeWhatIf(ctx context.Context, providerName string, input 
 	}
 	defer release()
 	description, err := c.plugin.DescribeWhatIf(execCtx, providerName, input)
-	return description, c.observeFailure(err)
+	return description, c.observeFailure(restateLimit(err, limit))
 }
 
 // ExtractDependencies returns resolver dependency names from the provider's inputs.
 func (c *Client) ExtractDependencies(ctx context.Context, providerName string, inputs map[string]any) ([]string, error) {
+	limit := callBudget(ctx)
 	deps, err := c.plugin.ExtractDependencies(ctx, providerName, inputs)
-	return deps, c.observeFailure(err)
+	return deps, c.observeFailure(restateLimit(err, limit))
 }
 
 // Kill terminates the plugin process and removes the directory that held its

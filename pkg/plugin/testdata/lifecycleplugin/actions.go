@@ -26,6 +26,9 @@ const (
 // errNoHostService is reported when the host did not offer a HostService.
 var errNoHostService = errors.New("host service not available")
 
+// inducedPanic is the panic value of ActionPanic.
+const inducedPanic = "lifecycleplugin: induced panic"
+
 // execute runs the per-call behavior selected by the "action" input key.
 func (f *fixture) execute(ctx context.Context, name string, in map[string]any) (*proto.ExecuteProviderResponse, error) {
 	switch actionOf(in) {
@@ -54,7 +57,7 @@ func (f *fixture) execute(ctx context.Context, name string, in map[string]any) (
 	case plugintestutil.ActionStreamHang:
 		select {}
 	case plugintestutil.ActionPanic:
-		panic("lifecycleplugin: induced panic")
+		panic(inducedPanic)
 	case plugintestutil.ActionError, plugintestutil.ActionStreamError:
 		return &proto.ExecuteProviderResponse{
 			Error:    str(in, "message"),

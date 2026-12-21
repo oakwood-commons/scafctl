@@ -448,6 +448,99 @@ func TestGRPCClient_FailureMessages(t *testing.T) {
 	})
 }
 
+// What-if and dependency extraction report a plugin that exited or did not
+// answer the way a provider call does: the message names the plugin and the
+// provider, the underlying error stays in the chain, and the deadline message
+// states the limit the caller gave.
+func TestGRPCClient_WhatIfAndDependencyFailureMessages(t *testing.T) {
+	t.Parallel()
+
+	gone := status.Error(codes.Unavailable, "error reading from server: EOF")
+	slow := status.Error(codes.DeadlineExceeded, "context deadline exceeded")
+
+	calls := map[string]struct {
+		serve func(err error) *mockPluginServiceClient
+		call  func(ctx context.Context, c *GRPCClient) error
+	}{
+		"what-if": {
+			serve: func(err error) *mockPluginServiceClient {
+				return &mockPluginServiceClient{describeWhatIfErr: err}
+			},
+			call: func(ctx context.Context, c *GRPCClient) error {
+				_, err := c.DescribeWhatIf(ctx, "shell", map[string]any{})
+				return err
+			},
+		},
+		"dependency extraction": {
+			serve: func(err error) *mockPluginServiceClient {
+				return &mockPluginServiceClient{extractDependenciesErr: err}
+			},
+			call: func(ctx context.Context, c *GRPCClient) error {
+				_, err := c.ExtractDependencies(ctx, "shell", map[string]any{})
+				return err
+			},
+		},
+	}
+
+	for callName, tc := range calls {
+		t.Run(callName+", process gone", func(t *testing.T) {
+			t.Parallel()
+			client := &GRPCClient{client: tc.serve(gone), pluginName: "exec"}
+			err := tc.call(context.Background(), client)
+			require.Error(t, err)
+			assert.Equal(t, "plugin exec exited unexpectedly while running shell: "+gone.Error(), err.Error())
+			assert.ErrorIs(t, err, ErrPluginExited)
+			assert.ErrorIs(t, err, gone, "the gRPC error stays in the chain")
+			assert.Equal(t, exitcode.GeneralError, exitcode.GetCode(err))
+		})
+
+		t.Run(callName+", deadline", func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			client := &GRPCClient{client: tc.serve(slow), pluginName: "exec"}
+			err := tc.call(ctx, client)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "plugin exec did not respond within ")
+			assert.True(t, strings.HasSuffix(err.Error(), " while running shell: "+slow.Error()))
+			assert.InDelta(t, (30 * time.Second).Seconds(), durationWithin(t, err.Error()).Seconds(), 1, "the limit the caller gave")
+			assert.ErrorIs(t, err, context.DeadlineExceeded)
+			assert.ErrorIs(t, err, slow, "the gRPC error stays in the chain")
+			assert.Equal(t, exitcode.TimeoutError, exitcode.GetCode(err))
+		})
+
+		t.Run(callName+", deadline without a limit", func(t *testing.T) {
+			t.Parallel()
+			client := &GRPCClient{client: tc.serve(slow), pluginName: "exec"}
+			err := tc.call(context.Background(), client)
+			require.Error(t, err)
+			assert.Equal(t, "plugin exec did not respond before the deadline while running shell: "+slow.Error(), err.Error())
+			assert.ErrorIs(t, err, context.DeadlineExceeded)
+		})
+
+		t.Run(callName+", the plugin name defaults to the provider", func(t *testing.T) {
+			t.Parallel()
+			client := &GRPCClient{client: tc.serve(gone)}
+			err := tc.call(context.Background(), client)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "plugin shell exited unexpectedly while running shell")
+		})
+
+		t.Run(callName+", other transport error is untouched", func(t *testing.T) {
+			t.Parallel()
+			other := status.Error(codes.Internal, "oops")
+			client := &GRPCClient{client: tc.serve(other), pluginName: "exec"}
+			assert.Equal(t, other, tc.call(context.Background(), client))
+		})
+
+		t.Run(callName+", an old plugin without the call is not a failure", func(t *testing.T) {
+			t.Parallel()
+			client := &GRPCClient{client: tc.serve(status.Error(codes.Unimplemented, "not implemented")), pluginName: "exec"}
+			assert.NoError(t, tc.call(context.Background(), client))
+		})
+	}
+}
+
 // --- Client failure hook ---
 
 // failingPlugin is a ProviderPlugin whose runtime calls all fail with err.
@@ -646,6 +739,14 @@ func TestClient_TimeoutMessageStatesTheCallersLimit(t *testing.T) {
 		},
 		"streaming": func(c *Client, ctx context.Context) error {
 			return c.ExecuteProviderStream(ctx, "shell", nil, func(StreamChunk) {})
+		},
+		"what-if": func(c *Client, ctx context.Context) error {
+			_, err := c.DescribeWhatIf(ctx, "shell", nil)
+			return err
+		},
+		"dependency extraction": func(c *Client, ctx context.Context) error {
+			_, err := c.ExtractDependencies(ctx, "shell", nil)
+			return err
 		},
 	}
 	for name, call := range calls {
