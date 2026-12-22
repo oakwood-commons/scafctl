@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 )
 
@@ -49,6 +51,10 @@ type UpdateOptions struct {
 
 	// Platform overrides the target platform. If empty, CurrentPlatform() is used.
 	Platform string
+
+	// ResolveTimeout bounds each catalog version lookup during planning.
+	// Zero or negative uses settings.DefaultPluginResolveTimeout.
+	ResolveTimeout time.Duration
 }
 
 // UpdatePlan describes what an update operation would do.
@@ -178,6 +184,10 @@ func PlanUpdates(ctx context.Context, cache *Cache, catalogFetcher CatalogFetche
 	if platform == "" {
 		platform = CurrentPlatform()
 	}
+	resolveTimeout := opts.ResolveTimeout
+	if resolveTimeout <= 0 {
+		resolveTimeout = settings.DefaultPluginResolveTimeout
+	}
 
 	target := opts.Target
 	if target == "" {
@@ -265,7 +275,9 @@ func PlanUpdates(ctx context.Context, cache *Cache, catalogFetcher CatalogFetche
 		// Build version constraint based on target.
 		constraint := buildUpdateConstraint(currentVer, target)
 
-		info, err := catalogFetcher.ResolvePlugin(ctx, name, artifactKind, constraint)
+		lookupCtx, cancel := context.WithTimeout(ctx, resolveTimeout)
+		info, err := catalogFetcher.ResolvePlugin(lookupCtx, name, artifactKind, constraint)
+		cancel()
 		if err != nil {
 			plan.Failed = append(plan.Failed, UpdateError{
 				Name:  name,

@@ -150,6 +150,13 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("discovery: %w", err)
 	}
 
+	// Validate plugin fetch/resolve tuning before signatures: only signature
+	// failures are classified as signature-only (tolerated by
+	// CheckProviderConfigLoad), so tuning errors must surface on their own.
+	if _, err := c.Plugins.ToFetchValues(); err != nil {
+		return fmt.Errorf("plugins: %w", err)
+	}
+
 	// Validate plugins config
 	if err := c.Plugins.Validate(); err != nil {
 		return &signatureOnlyValidationError{err: fmt.Errorf("plugins: %w", err)}
@@ -289,6 +296,9 @@ func (p *PluginsConfig) Validate() error {
 	}
 	if err := p.Signatures.Validate(); err != nil {
 		return fmt.Errorf("signatures: %w", err)
+	}
+	if _, err := p.ToFetchValues(); err != nil {
+		return err
 	}
 	return nil
 }

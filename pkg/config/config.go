@@ -577,6 +577,12 @@ func (m *Manager) setDefaults() {
 	m.v.SetDefault("action.outputDir", "")
 	m.v.SetDefault("action.ciOutput", settings.DefaultActionCIOutput)
 
+	// Plugin fetch/resolve defaults - all values from settings package
+	m.v.SetDefault("plugins.fetchTimeout", settings.DefaultPluginFetchTimeout.String())
+	m.v.SetDefault("plugins.resolveTimeout", settings.DefaultPluginResolveTimeout.String())
+	m.v.SetDefault("plugins.fetchConcurrency", settings.DefaultFetchConcurrency)
+	m.v.SetDefault("plugins.resolveConcurrency", settings.DefaultResolveConcurrency)
+
 	// Build defaults - all values from settings package
 	m.v.SetDefault("build.enableCache", true)
 	m.v.SetDefault("build.cacheDir", buildCacheDir)

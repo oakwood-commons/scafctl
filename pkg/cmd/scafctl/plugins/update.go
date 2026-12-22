@@ -291,6 +291,14 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 	provRemoteFetcher := policyFetchers.ProviderRemote
 	catalogFetcher := policyFetchers.CatalogFetcher
 
+	// Resolve plugin fetch tuning before planning so each planning lookup
+	// honors plugins.resolveTimeout (including --dry-run).
+	var baseFetcherCfg plugin.FetcherConfig
+	if err := prepare.ApplyPluginFetchConfig(appCfg, &baseFetcherCfg); err != nil {
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.ConfigError)
+	}
+
 	// Plan updates.
 	plan, err := plugin.PlanUpdates(ctx, cache, catalogFetcher, plugin.UpdateOptions{
 		Names:          planNames,
@@ -299,6 +307,7 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 		All:            opts.All,
 		Target:         target,
 		Platform:       opts.Platform,
+		ResolveTimeout: baseFetcherCfg.ResolveTimeout,
 	})
 	if err != nil {
 		w.Errorf("failed to plan updates: %v", err)
@@ -420,21 +429,22 @@ func runUpdate(ctx context.Context, opts *UpdateOptions, args []string, kvxOpts 
 		return exitcode.WithCode(sigErr, exitcode.ConfigError)
 	}
 
+	baseFetcherCfg.Cache = cache
+	baseFetcherCfg.Platform = opts.Platform
+	baseFetcherCfg.NoCache = opts.NoCache
+	baseFetcherCfg.BinaryName = binaryName
+	baseFetcherCfg.Logger = chainLogger
+	baseFetcherCfg.SignaturePolicy = sigPolicy
+
 	// Perform the updates by fetching new versions.
 	if !quietOutput {
 		w.PlainStderrf("Updating %d plugin(s)...", len(plan.Updates))
 	}
 
 	newKindFetcher := func(cf plugin.CatalogFetcher) *plugin.Fetcher {
-		return plugin.NewFetcher(plugin.FetcherConfig{
-			CatalogFetcher:  cf,
-			Cache:           cache,
-			Platform:        opts.Platform,
-			NoCache:         opts.NoCache,
-			BinaryName:      binaryName,
-			Logger:          chainLogger,
-			SignaturePolicy: sigPolicy,
-		})
+		fc := baseFetcherCfg
+		fc.CatalogFetcher = cf
+		return plugin.NewFetcher(fc)
 	}
 
 	authFetcher := newKindFetcher(plugin.NewPolicyCatalogFetcher(ctx, plugin.PolicyCatalogFetcherConfig{

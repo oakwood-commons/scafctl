@@ -1000,6 +1000,85 @@ func TestPluginSignaturesConfig_TagsMatchRuntimeLimits(t *testing.T) {
 	}
 }
 
+func TestPluginsConfig_ValidateFetchTuning(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		config  PluginsConfig
+		wantErr string
+	}{
+		{name: "unset values are valid", config: PluginsConfig{}},
+		{
+			name: "explicit valid values",
+			config: PluginsConfig{
+				FetchTimeout:       "3m",
+				ResolveTimeout:     "15s",
+				FetchConcurrency:   8,
+				ResolveConcurrency: 4,
+			},
+		},
+		{name: "invalid fetch timeout", config: PluginsConfig{FetchTimeout: "abc"}, wantErr: "fetchTimeout: invalid duration"},
+		{name: "zero resolve timeout", config: PluginsConfig{ResolveTimeout: "0"}, wantErr: "resolveTimeout: must be positive"},
+		{name: "negative fetch concurrency", config: PluginsConfig{FetchConcurrency: -2}, wantErr: "fetchConcurrency: must not be negative"},
+		{name: "resolve concurrency too high", config: PluginsConfig{ResolveConcurrency: 1000}, wantErr: "resolveConcurrency: must be at most"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			err := tt.config.Validate()
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+
+	t.Run("top-level validation prefixes plugins", func(t *testing.T) {
+		t.Parallel()
+		cfg := &Config{Plugins: PluginsConfig{FetchTimeout: "nope"}}
+		err := cfg.Validate()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "plugins: fetchTimeout: invalid duration")
+		assert.False(t, isSignatureOnlyValidationError(fmt.Errorf("invalid config: %w", err)),
+			"fetch tuning errors must not be tolerated as signature-only")
+	})
+}
+
+func TestPluginsConfig_FetchTuningTagsMatchRuntimeLimits(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		field string
+		tag   string
+		want  int
+	}{
+		{"FetchConcurrency", "maximum", settings.MaxPluginFetchConcurrency},
+		{"ResolveConcurrency", "maximum", settings.MaxPluginResolveConcurrency},
+	}
+
+	for _, typ := range []reflect.Type{reflect.TypeOf(PluginsConfig{}), reflect.TypeOf(PluginFetchValues{})} {
+		for _, tt := range tests {
+			t.Run(typ.Name()+"/"+tt.field, func(t *testing.T) {
+				t.Parallel()
+
+				field, ok := typ.FieldByName(tt.field)
+				require.True(t, ok, "%s has no field %s", typ.Name(), tt.field)
+
+				raw, ok := field.Tag.Lookup(tt.tag)
+				require.True(t, ok, "%s is missing its `%s` tag", tt.field, tt.tag)
+
+				got, err := strconv.Atoi(raw)
+				require.NoError(t, err, "%s `%s` tag is not an integer", tt.field, tt.tag)
+				assert.Equal(t, tt.want, got)
+			})
+		}
+	}
+}
+
 func TestNormalizeCIDR(t *testing.T) {
 	t.Parallel()
 

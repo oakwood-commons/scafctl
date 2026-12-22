@@ -365,6 +365,14 @@ const (
 	DefaultFetchConcurrency = 4
 	// DefaultResolveConcurrency is the max concurrency for plugin resolves in ResolvePlugins (errgroup limit).
 	DefaultResolveConcurrency = 8
+	// MaxPluginFetchConcurrency is the upper bound accepted for the
+	// plugins.fetchConcurrency config value. Matches the maximum:"64"
+	// validation tag on the config struct.
+	MaxPluginFetchConcurrency = 64
+	// MaxPluginResolveConcurrency is the upper bound accepted for the
+	// plugins.resolveConcurrency config value. Matches the maximum:"64"
+	// validation tag on the config struct.
+	MaxPluginResolveConcurrency = 64
 )
 
 // API server defaults

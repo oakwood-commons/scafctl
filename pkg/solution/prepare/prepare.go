@@ -1419,7 +1419,29 @@ func BuildPluginFetcherWithConfig(ctx context.Context, override PluginFetcherOve
 	if override.NoCache {
 		cfg.NoCache = true
 	}
+	if err := ApplyPluginFetchConfig(appCfg, &cfg); err != nil {
+		return nil, err
+	}
 	return plugin.NewFetcher(cfg), nil
+}
+
+// ApplyPluginFetchConfig copies the plugins.fetchTimeout, resolveTimeout,
+// fetchConcurrency, and resolveConcurrency values from appCfg onto cfg. Unset
+// config values resolve to the settings defaults. A nil appCfg leaves cfg
+// unchanged so plugin.NewFetcher applies its own defaults.
+func ApplyPluginFetchConfig(appCfg *config.Config, cfg *plugin.FetcherConfig) error {
+	if appCfg == nil || cfg == nil {
+		return nil
+	}
+	vals, err := appCfg.Plugins.ToFetchValues()
+	if err != nil {
+		return fmt.Errorf("plugins: %w", err)
+	}
+	cfg.FetchTimeout = vals.FetchTimeout
+	cfg.ResolveTimeout = vals.ResolveTimeout
+	cfg.FetchConcurrency = vals.FetchConcurrency
+	cfg.ResolveConcurrency = vals.ResolveConcurrency
+	return nil
 }
 
 // ErrSignaturePolicy indicates that the plugin signature verification policy

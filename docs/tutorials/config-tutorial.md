@@ -296,6 +296,10 @@ shown as `(not present)`.
 | `discovery.additionalFileNames` | []string | `[]` | Additional bare solution file names appended after built-in solution file names during auto-discovery (max 20) |
 | `plugins.grpcMaxMessageSize` | int | `67108864` | Max gRPC message size in bytes for plugin communication (64 MB default). Increase for very large provider inputs/outputs |
 | `plugins.fetchCooldown` | duration | `5m` | Cooldown between failed plugin auto-fetch retries |
+| `plugins.fetchTimeout` | duration | `2m` | Per-plugin download timeout |
+| `plugins.resolveTimeout` | duration | `30s` | Per-plugin catalog/version resolution timeout |
+| `plugins.fetchConcurrency` | int | `4` | Maximum parallel plugin downloads (1-64) |
+| `plugins.resolveConcurrency` | int | `8` | Maximum parallel plugin resolutions (1-64) |
 | `providers.allowed` | []string | `[]` | Explicit allowlist of built-in or plugin providers (`http`, `file`, `official/git`, `official/*`); empty permits all non-denied providers (overridden by `--allow-providers` or `<PREFIX>_PROVIDERS_ALLOWED`) |
 | `providers.denied` | []string | `[]` | Explicit denylist of built-in or plugin providers (`exec`, `official/exec`, `untrusted/*`); always takes precedence over `providers.allowed` (overridden by `--deny-providers` or `<PREFIX>_PROVIDERS_DENIED`) |
 | `providers.allowedCatalogs` | []string | `[]` | Optional catalog allowlist restricting provider plugin auto-fetch (`<PREFIX>_PROVIDERS_ALLOWED_CATALOGS`) |

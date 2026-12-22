@@ -10,10 +10,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -459,5 +461,58 @@ func BenchmarkResolveCachedKeys(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		_ = ResolveCachedKeys(c, "github", "", plat)
+	}
+}
+
+func TestPlanUpdates_ResolveTimeout(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		timeout time.Duration
+		wantMax time.Duration
+		wantMin time.Duration
+	}{
+		{name: "configured timeout bounds each lookup", timeout: 50 * time.Millisecond, wantMin: 40 * time.Millisecond, wantMax: time.Second},
+		{name: "zero uses default", timeout: 0, wantMin: settings.DefaultPluginResolveTimeout - time.Second, wantMax: settings.DefaultPluginResolveTimeout + time.Second},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cacheDir := t.TempDir()
+			seedUpdaterCache(t, cacheDir, "github", "1.0.0")
+
+			var remaining time.Duration
+			fetcher := newUpdaterFetcher(t, func(ctx context.Context, _ catalog.Reference) (catalog.ArtifactInfo, error) {
+				deadline, ok := ctx.Deadline()
+				if !ok {
+					return catalog.ArtifactInfo{}, fmt.Errorf("lookup has no deadline")
+				}
+				remaining = time.Until(deadline)
+				if tt.timeout > 0 {
+					<-ctx.Done()
+					return catalog.ArtifactInfo{}, ctx.Err()
+				}
+				return catalog.ArtifactInfo{}, fmt.Errorf("stop")
+			})
+
+			plan, err := PlanUpdates(t.Context(), NewCache(cacheDir), fetcher, UpdateOptions{
+				All:            true,
+				Target:         UpdateTargetLatest,
+				ResolveTimeout: tt.timeout,
+			})
+			require.NoError(t, err)
+			require.Len(t, plan.Failed, 1)
+			assert.NotContains(t, plan.Failed[0].Error, "no deadline")
+			assert.GreaterOrEqual(t, remaining, time.Duration(0))
+			assert.LessOrEqual(t, remaining, tt.wantMax)
+			if tt.timeout > 0 {
+				assert.Contains(t, plan.Failed[0].Error, context.DeadlineExceeded.Error())
+			} else {
+				assert.GreaterOrEqual(t, remaining, tt.wantMin)
+			}
+		})
 	}
 }

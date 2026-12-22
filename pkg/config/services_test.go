@@ -4,6 +4,7 @@
 package config
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -304,6 +305,121 @@ func TestResolverConfig_ToResolverValues(t *testing.T) {
 			got, err := tt.config.ToResolverValues()
 			if tt.wantErr {
 				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestPluginsConfig_ToFetchValues(t *testing.T) {
+	t.Parallel()
+
+	defaults := PluginFetchValues{
+		FetchTimeout:       settings.DefaultPluginFetchTimeout,
+		ResolveTimeout:     settings.DefaultPluginResolveTimeout,
+		FetchConcurrency:   settings.DefaultFetchConcurrency,
+		ResolveConcurrency: settings.DefaultResolveConcurrency,
+	}
+
+	tests := []struct {
+		name    string
+		config  PluginsConfig
+		want    PluginFetchValues
+		wantErr string
+	}{
+		{
+			name:   "empty config uses defaults",
+			config: PluginsConfig{},
+			want:   defaults,
+		},
+		{
+			name: "custom values",
+			config: PluginsConfig{
+				FetchTimeout:       "5m",
+				ResolveTimeout:     "45s",
+				FetchConcurrency:   2,
+				ResolveConcurrency: 16,
+			},
+			want: PluginFetchValues{
+				FetchTimeout:       5 * time.Minute,
+				ResolveTimeout:     45 * time.Second,
+				FetchConcurrency:   2,
+				ResolveConcurrency: 16,
+			},
+		},
+		{
+			name: "partial config fills the rest with defaults",
+			config: PluginsConfig{
+				ResolveTimeout:   "10s",
+				FetchConcurrency: 1,
+			},
+			want: PluginFetchValues{
+				FetchTimeout:       settings.DefaultPluginFetchTimeout,
+				ResolveTimeout:     10 * time.Second,
+				FetchConcurrency:   1,
+				ResolveConcurrency: settings.DefaultResolveConcurrency,
+			},
+		},
+		{
+			name: "concurrency at the maximum is accepted",
+			config: PluginsConfig{
+				FetchConcurrency:   settings.MaxPluginFetchConcurrency,
+				ResolveConcurrency: settings.MaxPluginResolveConcurrency,
+			},
+			want: PluginFetchValues{
+				FetchTimeout:       settings.DefaultPluginFetchTimeout,
+				ResolveTimeout:     settings.DefaultPluginResolveTimeout,
+				FetchConcurrency:   settings.MaxPluginFetchConcurrency,
+				ResolveConcurrency: settings.MaxPluginResolveConcurrency,
+			},
+		},
+		{
+			name:    "unparseable fetch timeout",
+			config:  PluginsConfig{FetchTimeout: "soon"},
+			wantErr: `fetchTimeout: invalid duration "soon"`,
+		},
+		{
+			name:    "unparseable resolve timeout",
+			config:  PluginsConfig{ResolveTimeout: "10"},
+			wantErr: `resolveTimeout: invalid duration "10"`,
+		},
+		{
+			name:    "zero fetch timeout",
+			config:  PluginsConfig{FetchTimeout: "0s"},
+			wantErr: `fetchTimeout: must be positive, got "0s"`,
+		},
+		{
+			name:    "negative resolve timeout",
+			config:  PluginsConfig{ResolveTimeout: "-1s"},
+			wantErr: `resolveTimeout: must be positive, got "-1s"`,
+		},
+		{
+			name:    "negative fetch concurrency",
+			config:  PluginsConfig{FetchConcurrency: -1},
+			wantErr: "fetchConcurrency: must not be negative, got -1",
+		},
+		{
+			name:    "resolve concurrency above the maximum",
+			config:  PluginsConfig{ResolveConcurrency: settings.MaxPluginResolveConcurrency + 1},
+			wantErr: fmt.Sprintf("resolveConcurrency: must be at most %d, got %d", settings.MaxPluginResolveConcurrency, settings.MaxPluginResolveConcurrency+1),
+		},
+		{
+			name:    "fetch concurrency above the maximum",
+			config:  PluginsConfig{FetchConcurrency: settings.MaxPluginFetchConcurrency + 1},
+			wantErr: fmt.Sprintf("fetchConcurrency: must be at most %d, got %d", settings.MaxPluginFetchConcurrency, settings.MaxPluginFetchConcurrency+1),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := tt.config.ToFetchValues()
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				assert.Equal(t, PluginFetchValues{}, got)
 				return
 			}
 			require.NoError(t, err)
