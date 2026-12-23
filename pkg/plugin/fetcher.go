@@ -55,6 +55,7 @@ var ErrLocalBuildNotAllowed = errors.New("locally built plugins are not allowed"
 type resolver interface {
 	bindCatalog(dep pluginArtifact) (pluginArtifact, error)
 	resolvePlugin(ctx context.Context, kind catalog.ArtifactKind, name, version, catalogName string) (catalog.ArtifactInfo, error)
+	ResolveConcurrency() int
 }
 
 var _ resolver = (*Fetcher)(nil)
@@ -117,6 +118,13 @@ type Fetcher struct {
 	// tracerProvider is the source of plugin.fetch spans; nil uses the
 	// global provider.
 	tracerProvider trace.TracerProvider
+	// fetchTimeout, resolveTimeout, fetchConcurrency, and resolveConcurrency
+	// tune catalog I/O; non-positive values use the settings defaults (see
+	// the matching getters).
+	fetchTimeout       time.Duration
+	resolveTimeout     time.Duration
+	fetchConcurrency   int
+	resolveConcurrency int
 }
 type pluginFetchResult struct {
 	bytes []byte
@@ -201,6 +209,24 @@ type FetcherConfig struct {
 	// OpenTelemetry provider is used.
 	TracerProvider trace.TracerProvider
 
+	// FetchTimeout bounds a single plugin artifact download. When zero or
+	// negative, settings.DefaultPluginFetchTimeout is used.
+	FetchTimeout time.Duration
+
+	// ResolveTimeout bounds a single plugin version or content-digest
+	// resolution. When zero or negative, settings.DefaultPluginResolveTimeout
+	// is used.
+	ResolveTimeout time.Duration
+
+	// FetchConcurrency is the maximum number of plugin downloads run in
+	// parallel. When zero or negative, settings.DefaultFetchConcurrency is used.
+	FetchConcurrency int
+
+	// ResolveConcurrency is the maximum number of plugin version resolutions
+	// run in parallel. When zero or negative,
+	// settings.DefaultResolveConcurrency is used.
+	ResolveConcurrency int
+
 	// Logger for logging operations.
 	Logger logr.Logger
 }
@@ -257,7 +283,48 @@ func NewFetcher(cfg FetcherConfig) *Fetcher {
 		tracerProvider: cfg.TracerProvider,
 
 		disallowLocalBuilds: cfg.DisallowLocalBuilds,
+		fetchTimeout:        cfg.FetchTimeout,
+		resolveTimeout:      cfg.ResolveTimeout,
+		fetchConcurrency:    cfg.FetchConcurrency,
+		resolveConcurrency:  cfg.ResolveConcurrency,
 	}
+}
+
+// FetchTimeout returns the timeout applied to a single plugin artifact
+// download, falling back to settings.DefaultPluginFetchTimeout when unset.
+func (f *Fetcher) FetchTimeout() time.Duration {
+	if f == nil || f.fetchTimeout <= 0 {
+		return settings.DefaultPluginFetchTimeout
+	}
+	return f.fetchTimeout
+}
+
+// ResolveTimeout returns the timeout applied to a single plugin version or
+// content-digest resolution, falling back to
+// settings.DefaultPluginResolveTimeout when unset.
+func (f *Fetcher) ResolveTimeout() time.Duration {
+	if f == nil || f.resolveTimeout <= 0 {
+		return settings.DefaultPluginResolveTimeout
+	}
+	return f.resolveTimeout
+}
+
+// FetchConcurrency returns the maximum number of parallel plugin downloads,
+// falling back to settings.DefaultFetchConcurrency when unset.
+func (f *Fetcher) FetchConcurrency() int {
+	if f == nil || f.fetchConcurrency <= 0 {
+		return settings.DefaultFetchConcurrency
+	}
+	return f.fetchConcurrency
+}
+
+// ResolveConcurrency returns the maximum number of parallel plugin version
+// resolutions, falling back to settings.DefaultResolveConcurrency when unset.
+func (f *Fetcher) ResolveConcurrency() int {
+	if f == nil || f.resolveConcurrency <= 0 {
+		return settings.DefaultResolveConcurrency
+	}
+	return f.resolveConcurrency
 }
 
 // CatalogIndex returns the catalog topology and allowlist index derived from
@@ -389,7 +456,7 @@ func (s *Fetcher) ResolvePlugins(ctx context.Context, deps []solution.PluginDepe
 }
 
 func resolvePlugins[T pluginArtifact](ctx context.Context, s resolver, deps []T) ([]catalog.ArtifactInfo, error) {
-	infos, err := mapConcurrent(ctx, settings.DefaultResolveConcurrency, deps,
+	infos, err := mapConcurrent(ctx, s.ResolveConcurrency(), deps,
 		func(ctx context.Context, dep T) (catalog.ArtifactInfo, error) {
 			bound, err := s.bindCatalog(dep)
 			if err != nil {
@@ -674,7 +741,7 @@ func (f *Fetcher) resolveScopedAcrossPermittedCatalogs(ctx context.Context, dep 
 // Concurrent identical requests are deduplicated.
 func (s *Fetcher) resolveCatalogPlugin(ctx context.Context, kind catalog.ArtifactKind, name, version, catalogName string) (catalog.ArtifactInfo, error) {
 	key := fmt.Sprintf("%s/%s/%s/%s/pre=%t", name, kind, version, catalogName, catalog.IncludePreReleaseFromContext(ctx))
-	return dedupeRequest(ctx, &s.sfResolver, key, settings.DefaultPluginResolveTimeout, func(ctx context.Context) (catalog.ArtifactInfo, error) {
+	return dedupeRequest(ctx, &s.sfResolver, key, s.ResolveTimeout(), func(ctx context.Context) (catalog.ArtifactInfo, error) {
 		var opts []catalog.Option
 		if catalogName != "" {
 			opts = append(opts, catalog.WithCatalog(catalogName))
@@ -689,7 +756,7 @@ func (s *Fetcher) resolveCatalogPlugin(ctx context.Context, kind catalog.Artifac
 // and an unscoped fetch of the same reference are never conflated.
 func (s *Fetcher) fetchPlugin(ctx context.Context, kind catalog.ArtifactKind, name, version, platform, catalogName string) ([]byte, catalog.ArtifactInfo, error) {
 	checkKey := name + "/" + string(kind) + "/" + version + "/" + platform + "/" + catalogName
-	result, err := dedupeRequest(ctx, &s.sfFetcher, checkKey, settings.DefaultPluginFetchTimeout, func(ctx context.Context) (pluginFetchResult, error) {
+	result, err := dedupeRequest(ctx, &s.sfFetcher, checkKey, s.FetchTimeout(), func(ctx context.Context) (pluginFetchResult, error) {
 		var opts []catalog.Option
 		if catalogName != "" {
 			opts = append(opts, catalog.WithCatalog(catalogName))
@@ -741,7 +808,7 @@ func dedupeRequest[T any](ctx context.Context, g *singleflight.Group, key string
 // requests for the same plugin/platform are deduplicated via singleflight.
 func (s *Fetcher) resolveContentDigest(ctx context.Context, kind catalog.ArtifactKind, name, version, platform, mediaType, catalogName string) (catalog.ContentDigestInfo, error) {
 	key := "cd/" + name + "/" + string(kind) + "/" + version + "/" + platform + "/" + catalogName
-	return dedupeRequest(ctx, &s.sfResolver, key, settings.DefaultPluginResolveTimeout, func(ctx context.Context) (catalog.ContentDigestInfo, error) {
+	return dedupeRequest(ctx, &s.sfResolver, key, s.ResolveTimeout(), func(ctx context.Context) (catalog.ContentDigestInfo, error) {
 		var opts []catalog.Option
 		if catalogName != "" {
 			opts = append(opts, catalog.WithCatalog(catalogName))
@@ -1006,7 +1073,7 @@ func fetchPlugins[T pluginArtifact](ctx context.Context, f *Fetcher, deps []T, l
 		filtered = append(filtered, dep)
 	}
 
-	results, err := mapConcurrent(ctx, settings.DefaultFetchConcurrency, filtered,
+	results, err := mapConcurrent(ctx, f.FetchConcurrency(), filtered,
 		func(ctx context.Context, dep T) (FetchResult, error) {
 			locked := findLockPluginByDep(lockPlugins, dep)
 			result, err := f.fetchOne(ctx, dep, locked)

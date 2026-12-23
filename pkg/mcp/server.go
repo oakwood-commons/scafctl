@@ -701,7 +701,7 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 		corePrompts:        make(map[string]struct{}, 16),
 	}
 	if cfg.pluginFetcher != nil {
-		s.resolvePlugins = plugin.WithCacheFallback(cfg.pluginFetcher.ResolvePlugins, cfg.pluginFetcher.ResolveCached)
+		s.resolvePlugins = plugin.WithCacheFallback(cfg.pluginFetcher.ResolveConcurrency(), cfg.pluginFetcher.ResolvePlugins, cfg.pluginFetcher.ResolveCached)
 	}
 
 	// Ensure the official provider registry is available in the server

@@ -42,18 +42,22 @@ type fetchPluginFunc func(ctx context.Context, dep solution.PluginDependency, lo
 // results in the same order as deps. The positional correspondence is
 // guaranteed: out[i] is the result for deps[i], so callers can pair results back
 // to dependencies by index without carrying the dependency alongside each
-// result. Fetches run concurrently, bounded by settings.DefaultFetchConcurrency;
-// if any fetch fails, the first error is returned and partial results are
-// discarded.
+// result. Fetches run concurrently, bounded by limit (zero or negative uses
+// settings.DefaultFetchConcurrency); if any fetch fails, the first error is
+// returned and partial results are discarded.
 func fetchDependencies(
 	ctx context.Context,
 	deps []solution.PluginDependency,
 	lockPlugins []bundler.LockPlugin,
+	limit int,
 	fetch fetchPluginFunc,
 ) ([]plugin.FetchResult, error) {
+	if limit <= 0 {
+		limit = settings.DefaultFetchConcurrency
+	}
 	out := make([]plugin.FetchResult, len(deps))
 	g, ctx := errgroup.WithContext(ctx)
-	g.SetLimit(settings.DefaultFetchConcurrency)
+	g.SetLimit(limit)
 	for i, dep := range deps {
 		g.Go(func() error {
 			res, err := fetch(ctx, dep, lockPlugins)
@@ -109,7 +113,7 @@ func fetchAndRegisterIntoComposite(
 		fetchCtx = plugin.WithFetchedPluginCheck(fetchCtx, runtimePolicy.CheckFetchedPlugin)
 	}
 
-	fetchResults, fetchErr := fetchDependencies(fetchCtx, deps, lockPlugins, cfg.pluginFetcher.FetchPlugin)
+	fetchResults, fetchErr := fetchDependencies(fetchCtx, deps, lockPlugins, cfg.pluginFetcher.FetchConcurrency(), cfg.pluginFetcher.FetchPlugin)
 	if fetchErr != nil {
 		return nil, nil, fmt.Errorf("auto-fetching plugins: %w", fetchErr)
 	}

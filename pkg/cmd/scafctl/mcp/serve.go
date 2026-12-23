@@ -404,7 +404,7 @@ func buildMCPPluginHostWithDynamicConfig(
 		plugin.WithVersionPoolMaxPlugins(plugin.DefaultVersionPoolMaxPlugins),
 		plugin.WithVersionPoolBaseProviderConfig(baseProviderCfg),
 		// Resolve "latest" from the plugin cache when a catalog is unreachable.
-		plugin.WithVersionPoolResolver(plugin.WithCacheFallback(pluginFetcher.ResolvePlugins, pluginFetcher.ResolveCached)),
+		plugin.WithVersionPoolResolver(plugin.WithCacheFallback(pluginFetcher.ResolveConcurrency(), pluginFetcher.ResolvePlugins, pluginFetcher.ResolveCached)),
 	}
 	// Wire auth host dependencies so plugins can use host auth
 	if authOpts := plugin.AuthClientOptsWithDynamicConfig(ctx, hostCfgFn, profileOverrideFn); len(authOpts) > 0 {

@@ -607,9 +607,10 @@ func (s *Server) resolveProviderDescriptor(ctx context.Context, name string) (de
 	}
 	source = s.providerSource(name, reqCtx)
 	if err != nil {
-		fetchCtx, fetchCancel := context.WithTimeout(reqCtx, settings.DefaultPluginResolveTimeout)
-		defer fetchCancel()
-		acq, resolveErr := s.ensureProvider(fetchCtx, name)
+		// No outer deadline: the fetcher bounds resolution (plugins.resolveTimeout)
+		// and download (plugins.fetchTimeout) separately, and plugin startup has
+		// its own handshake timeout. A single cap here would cut valid downloads.
+		acq, resolveErr := s.ensureProvider(reqCtx, name)
 		if resolveErr == nil {
 			defer acq.Release()
 			desc, err = acq.Provider.Descriptor(), nil

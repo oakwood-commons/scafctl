@@ -1126,6 +1126,22 @@ type PluginsConfig struct {
 	// communication. Applies to both send and receive directions. Default: 64MB.
 	// Increase this if plugin providers handle very large inputs or outputs.
 	GRPCMaxMessageSize int `json:"grpcMaxMessageSize,omitempty" yaml:"grpcMaxMessageSize,omitempty" mapstructure:"grpcMaxMessageSize" doc:"Maximum gRPC message size in bytes for plugin communication" minimum:"1048576" example:"67108864"`
+
+	// FetchTimeout bounds a single plugin artifact download from a catalog.
+	// Use Go duration syntax (e.g., "2m", "90s"). Empty uses the default (2m).
+	FetchTimeout string `json:"fetchTimeout,omitempty" yaml:"fetchTimeout,omitempty" mapstructure:"fetchTimeout" doc:"Timeout for a single plugin artifact download" maxLength:"20" example:"2m"`
+
+	// ResolveTimeout bounds a single plugin version/digest resolution against
+	// a catalog. Use Go duration syntax (e.g., "30s"). Empty uses the default (30s).
+	ResolveTimeout string `json:"resolveTimeout,omitempty" yaml:"resolveTimeout,omitempty" mapstructure:"resolveTimeout" doc:"Timeout for a single plugin version resolution" maxLength:"20" example:"30s"`
+
+	// FetchConcurrency is the maximum number of plugin artifacts downloaded
+	// in parallel. Zero uses the default (4).
+	FetchConcurrency int `json:"fetchConcurrency,omitempty" yaml:"fetchConcurrency,omitempty" mapstructure:"fetchConcurrency" doc:"Maximum number of plugin downloads run in parallel (0 uses the default)" minimum:"0" maximum:"64" example:"4"`
+
+	// ResolveConcurrency is the maximum number of plugin version resolutions
+	// run in parallel. Zero uses the default (8).
+	ResolveConcurrency int `json:"resolveConcurrency,omitempty" yaml:"resolveConcurrency,omitempty" mapstructure:"resolveConcurrency" doc:"Maximum number of plugin version resolutions run in parallel (0 uses the default)" minimum:"0" maximum:"64" example:"8"`
 }
 
 // Provider execution policy configuration limits matching struct validation tags.

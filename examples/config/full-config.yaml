@@ -417,6 +417,18 @@ plugins:
   # Default: "5m"
   # fetchCooldown: "5m"
 
+  # Per-plugin download timeout (must be positive). Default: "2m"
+  # fetchTimeout: "2m"
+
+  # Per-plugin catalog/version resolution timeout. Default: "30s"
+  # resolveTimeout: "30s"
+
+  # Maximum plugins downloaded in parallel (0 = default, max 64). Default: 4
+  # fetchConcurrency: 4
+
+  # Maximum plugins resolved in parallel (0 = default, max 64). Default: 8
+  # resolveConcurrency: 8
+
   # Maximum gRPC message size in bytes for plugin communication.
   # Applies to both send and receive directions (host side).
   # Increase if plugin providers handle very large inputs or outputs.

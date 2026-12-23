@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/oakwood-commons/scafctl/pkg/api/middleware"
 	"github.com/oakwood-commons/scafctl/pkg/paths"
@@ -2781,5 +2782,54 @@ func TestManager_SymlinkedConfig_Save_SaveAs_Delete(t *testing.T) {
 		gotTarget, rlErr := os.Readlink(linkConfig)
 		require.NoError(t, rlErr)
 		assert.Equal(t, missingTarget, gotTarget)
+	})
+}
+
+//nolint:paralleltest // subtests use t.Setenv
+func TestManager_Load_PluginFetchTuning(t *testing.T) {
+	t.Run("defaults applied when unset", func(t *testing.T) {
+		cfg, err := NewManager(filepath.Join(t.TempDir(), "config.yaml")).Load()
+		require.NoError(t, err)
+
+		vals, err := cfg.Plugins.ToFetchValues()
+		require.NoError(t, err)
+		assert.Equal(t, settings.DefaultPluginFetchTimeout, vals.FetchTimeout)
+		assert.Equal(t, settings.DefaultPluginResolveTimeout, vals.ResolveTimeout)
+		assert.Equal(t, settings.DefaultFetchConcurrency, vals.FetchConcurrency)
+		assert.Equal(t, settings.DefaultResolveConcurrency, vals.ResolveConcurrency)
+	})
+
+	t.Run("file values override defaults", func(t *testing.T) {
+		cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+		content := "plugins:\n  fetchTimeout: 5m\n  resolveTimeout: 10s\n  fetchConcurrency: 2\n  resolveConcurrency: 16\n"
+		require.NoError(t, os.WriteFile(cfgPath, []byte(content), 0o600))
+
+		cfg, err := NewManager(cfgPath).Load()
+		require.NoError(t, err)
+
+		vals, err := cfg.Plugins.ToFetchValues()
+		require.NoError(t, err)
+		assert.Equal(t, 5*time.Minute, vals.FetchTimeout)
+		assert.Equal(t, 10*time.Second, vals.ResolveTimeout)
+		assert.Equal(t, 2, vals.FetchConcurrency)
+		assert.Equal(t, 16, vals.ResolveConcurrency)
+	})
+
+	t.Run("custom env prefix overrides plugins tuning", func(t *testing.T) {
+		t.Setenv("MYCLI_PLUGINS_FETCHTIMEOUT", "90s")
+		t.Setenv("MYCLI_PLUGINS_RESOLVECONCURRENCY", "3")
+		cfg, err := NewManager(filepath.Join(t.TempDir(), "config.yaml"), WithEnvPrefix("mycli")).Load()
+		require.NoError(t, err)
+		assert.Equal(t, "90s", cfg.Plugins.FetchTimeout)
+		assert.Equal(t, 3, cfg.Plugins.ResolveConcurrency)
+	})
+
+	t.Run("invalid value fails load", func(t *testing.T) {
+		cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(cfgPath, []byte("plugins:\n  fetchTimeout: soon\n"), 0o600))
+
+		_, err := NewManager(cfgPath).Load()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "plugins: fetchTimeout")
 	})
 }

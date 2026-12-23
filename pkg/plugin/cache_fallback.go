@@ -27,12 +27,20 @@ import (
 // layout) cannot bind a dep and counts as a miss. When both fail, the online
 // error is returned, joined with the cache error when the cache rejected the
 // dep rather than missing it.
+//
+// limit caps how many deps are resolved in parallel; zero or negative uses
+// settings.DefaultResolveConcurrency (pass (*Fetcher).ResolveConcurrency to
+// honor the configured plugins.resolveConcurrency).
 func WithCacheFallback(
+	limit int,
 	online func(context.Context, []solution.PluginDependency) ([]catalog.ArtifactInfo, error),
 	cached func(context.Context, solution.PluginDependency) (FetchResult, bool, error),
 ) func(context.Context, []solution.PluginDependency) ([]catalog.ArtifactInfo, error) {
+	if limit <= 0 {
+		limit = settings.DefaultResolveConcurrency
+	}
 	return func(ctx context.Context, deps []solution.PluginDependency) ([]catalog.ArtifactInfo, error) {
-		infos, err := mapConcurrent(ctx, settings.DefaultResolveConcurrency, deps,
+		infos, err := mapConcurrent(ctx, limit, deps,
 			func(ctx context.Context, dep solution.PluginDependency) (catalog.ArtifactInfo, error) {
 				resolved, err := online(ctx, []solution.PluginDependency{dep})
 				if err == nil {

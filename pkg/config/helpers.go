@@ -4,6 +4,7 @@
 package config
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -122,6 +123,75 @@ func (r *ResolverConfig) ToResolverValues() (ResolverConfigValues, error) {
 		MaxValueSize:   maxValueSize,
 		ValidateAll:    r.ValidateAll,
 	}, nil
+}
+
+// PluginFetchValues holds parsed plugin fetch/resolve tuning values.
+type PluginFetchValues struct {
+	FetchTimeout       time.Duration `json:"fetchTimeout" yaml:"fetchTimeout" doc:"Timeout for a single plugin artifact download"`
+	ResolveTimeout     time.Duration `json:"resolveTimeout" yaml:"resolveTimeout" doc:"Timeout for a single plugin version resolution"`
+	FetchConcurrency   int           `json:"fetchConcurrency" yaml:"fetchConcurrency" doc:"Maximum number of plugin downloads run in parallel" maximum:"64" example:"4"`
+	ResolveConcurrency int           `json:"resolveConcurrency" yaml:"resolveConcurrency" doc:"Maximum number of plugin version resolutions run in parallel" maximum:"64" example:"8"`
+}
+
+// ToFetchValues converts the plugin fetch/resolve tuning fields to a
+// PluginFetchValues struct. Empty durations and zero concurrency values use
+// the defaults from settings. Unparseable or non-positive durations, negative
+// concurrency, and concurrency above the settings maximum return an error.
+func (p *PluginsConfig) ToFetchValues() (PluginFetchValues, error) {
+	fetchTimeout, err := parsePositiveDuration("fetchTimeout", p.FetchTimeout, settings.DefaultPluginFetchTimeout)
+	if err != nil {
+		return PluginFetchValues{}, err
+	}
+	resolveTimeout, err := parsePositiveDuration("resolveTimeout", p.ResolveTimeout, settings.DefaultPluginResolveTimeout)
+	if err != nil {
+		return PluginFetchValues{}, err
+	}
+	fetchConcurrency, err := boundedConcurrency("fetchConcurrency", p.FetchConcurrency, settings.DefaultFetchConcurrency, settings.MaxPluginFetchConcurrency)
+	if err != nil {
+		return PluginFetchValues{}, err
+	}
+	resolveConcurrency, err := boundedConcurrency("resolveConcurrency", p.ResolveConcurrency, settings.DefaultResolveConcurrency, settings.MaxPluginResolveConcurrency)
+	if err != nil {
+		return PluginFetchValues{}, err
+	}
+	return PluginFetchValues{
+		FetchTimeout:       fetchTimeout,
+		ResolveTimeout:     resolveTimeout,
+		FetchConcurrency:   fetchConcurrency,
+		ResolveConcurrency: resolveConcurrency,
+	}, nil
+}
+
+// parsePositiveDuration parses raw as a Go duration, returning def when raw is
+// empty. Values that fail to parse or are not positive return an error
+// prefixed with field.
+func parsePositiveDuration(field, raw string, def time.Duration) (time.Duration, error) {
+	if raw == "" {
+		return def, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s: invalid duration %q: %w", field, raw, err)
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("%s: must be positive, got %q", field, raw)
+	}
+	return d, nil
+}
+
+// boundedConcurrency returns def when v is zero and v when it is within
+// [1, maxVal]. Negative values or values above maxVal return an error
+// prefixed with field.
+func boundedConcurrency(field string, v, def, maxVal int) (int, error) {
+	switch {
+	case v == 0:
+		return def, nil
+	case v < 0:
+		return 0, fmt.Errorf("%s: must not be negative, got %d", field, v)
+	case v > maxVal:
+		return 0, fmt.Errorf("%s: must be at most %d, got %d", field, maxVal, v)
+	}
+	return v, nil
 }
 
 // ActionConfigValues holds parsed action config values with durations.
