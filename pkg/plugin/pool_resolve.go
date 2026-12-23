@@ -335,10 +335,22 @@ func (p *Pool) spawnCacheEntry(spawnCtx, resolveCtx context.Context, entry *pool
 	var registered []string
 	entrySrc := poolEntrySource(res, entry.dep)
 	for _, provName := range providers {
-		if w, wErr := NewProviderWrapper(client, provName, WithContext(spawnCtx), WithFetchedProvenance(res.Version, entrySrc)); wErr == nil && p.registry.Register(w) == nil {
-			_ = w.Configure(spawnCtx, p.opts.baseConfig)
-			registered = append(registered, provName)
+		w, wErr := NewProviderWrapper(client, provName, WithContext(spawnCtx), WithFetchedProvenance(res.Version, entrySrc))
+		if wErr != nil {
+			continue
 		}
+		// Configure before registering, as spawn does: a resolver that looks the
+		// provider up concurrently must never reach an unconfigured plugin, and a
+		// provider that fails to configure must never be registered.
+		if cErr := w.Configure(spawnCtx, p.opts.baseConfig); cErr != nil {
+			p.logger.V(0).Info("plugin provider skipped: it failed to configure",
+				"plugin", entry.dep.DisplayName(), "provider", provName, "error", cErr)
+			continue
+		}
+		if p.registry.Register(w) != nil {
+			continue
+		}
+		registered = append(registered, provName)
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()

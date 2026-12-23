@@ -25,6 +25,7 @@ Architecture and design documentation for scafctl.
 - [Catalog](catalog.md) -- Catalog system design
 - [CLI](cli.md) -- Command-line interface design
 - [Plugins](plugins.md) -- Plugin system architecture and auto-fetch
+- [Plugin Concurrency](plugin-concurrency.md) -- How plugins are shared, started once, and cleaned up when a resolver DAG runs in parallel
 - [Testing](testing.md) -- Testing strategy and patterns
 - [Miscellaneous](misc.md) -- Cross-cutting design considerations
 

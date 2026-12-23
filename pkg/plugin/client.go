@@ -556,12 +556,26 @@ func buildPluginClient[T any](
 
 	typed, err := assertPlugin(raw)
 	if err != nil {
+		// Kill the plugin process first, as Client.Kill does, then stop the
+		// host-owned HostService callback server the dispensed plugin already
+		// started; otherwise its listener (and socket file) would outlive
+		// this failure.
 		client.Kill()
+		stopHostServiceOf(raw)
 		removeSocketDir(socketDir)
 		return zero, nil, "", err
 	}
 
 	return typed, client, socketDir, nil
+}
+
+// stopHostServiceOf stops the host-owned HostService callback server of a
+// dispensed plugin implementation, when it has one. It is safe to call on
+// implementations without the stopper and more than once.
+func stopHostServiceOf(p any) {
+	if stopper, ok := p.(interface{ StopHostService() }); ok {
+		stopper.StopHostService()
+	}
 }
 
 // newClientWithConnector creates a provider plugin client using the given connector.
@@ -711,10 +725,12 @@ func (c *Client) ExtractDependencies(ctx context.Context, providerName string, i
 	return c.plugin.ExtractDependencies(ctx, providerName, inputs)
 }
 
-// Kill terminates the plugin process and removes the directory that held its
-// socket. Removing the directory is what makes a plugin that died without
-// closing its socket, by crashing or being killed, leave nothing behind. It is
-// safe to call more than once.
+// Kill terminates the plugin process and removes every file the invocation
+// created: the directory that held the plugin's socket, and the host-owned
+// callback listener the HostService server served on (if any). Stopping the
+// callback server is what removes its unix socket file, which otherwise
+// surfaces as a leftover file for every killed plugin. It is safe to call
+// more than once.
 func (c *Client) Kill() {
 	if c == nil {
 		return
@@ -722,6 +738,7 @@ func (c *Client) Kill() {
 	if c.pluginClient != nil {
 		c.pluginClient.Kill()
 	}
+	stopHostServiceOf(c.plugin)
 	removeSocketDir(c.socketDir)
 }
 
@@ -976,12 +993,18 @@ func (c *AuthHandlerClient) ActivateServerMode(ctx context.Context, settings []b
 	return fmt.Errorf("activate server mode failed: plugin does not support server mode")
 }
 
-// Kill terminates the plugin process and removes the directory that held its
-// socket. It is safe to call more than once.
+// Kill terminates the plugin process and removes every file the invocation
+// created: the directory that held the plugin's socket, and the host-owned
+// callback listener the HostService server served on (if any). It is safe to
+// call more than once.
 func (c *AuthHandlerClient) Kill() {
+	if c == nil {
+		return
+	}
 	if c.pluginClient != nil {
 		c.pluginClient.Kill()
 	}
+	stopHostServiceOf(c.plugin)
 	removeSocketDir(c.socketDir)
 }
 
