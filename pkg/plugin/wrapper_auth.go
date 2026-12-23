@@ -1076,7 +1076,12 @@ func (w *AuthHandlerWrapper) getHostConfig() hostConfig {
 // It also sets trusted verification domains on each wrapper from the official
 // auth handler registry (per-handler) plus config.Auth.TrustedVerificationDomains.
 // Returns the names of successfully registered handlers.
-func configureAndRegisterAuthHandlers(ctx context.Context, registry *auth.Registry, client *AuthHandlerClient, handlers []AuthHandlerInfo, cfg *ProviderConfig) []string {
+//
+// When the plugin reports a protocol version the host does not support, the
+// client has already stopped it; every handler registered from it is removed
+// again, from the registry and from the client, and the error is a
+// *ProtocolVersionError tagged StageHandshake.
+func configureAndRegisterAuthHandlers(ctx context.Context, registry *auth.Registry, client *AuthHandlerClient, handlers []AuthHandlerInfo, cfg *ProviderConfig) ([]string, error) {
 	lgr := logger.FromContext(ctx)
 
 	// Resolve trusted verification domains from context sources.
@@ -1089,6 +1094,7 @@ func configureAndRegisterAuthHandlers(ctx context.Context, registry *auth.Regist
 	}
 
 	var registered []string
+	var registeredWrappers []*AuthHandlerWrapper
 
 	for _, info := range handlers {
 		// Pre-check registration before sending config to the plugin.
@@ -1141,6 +1147,7 @@ func configureAndRegisterAuthHandlers(ctx context.Context, registry *auth.Regist
 		}
 
 		registered = append(registered, info.Name)
+		registeredWrappers = append(registeredWrappers, wrapper)
 
 		// Configure only after successful registration so secrets are
 		// never sent to a plugin that won't actually be used.
@@ -1165,10 +1172,17 @@ func configureAndRegisterAuthHandlers(ctx context.Context, registry *auth.Regist
 			}
 			wrapper.broadcastLocked()
 			wrapper.configMu.Unlock()
+			if isProtocolRejection(cfgErr) {
+				for i, name := range registered {
+					_ = registry.Unregister(name)
+					client.unregisterWrapper(registeredWrappers[i])
+				}
+				return nil, cfgErr
+			}
 		}
 	}
 
-	return registered
+	return registered, nil
 }
 
 // propagateStartupLatency sets startup latency on each wrapper registered by a
@@ -1394,7 +1408,7 @@ func RegisterScopedAuthHandlerPlugins(
 	cfgFn func() *ProviderConfig,
 	baseClientOpts ...ClientOption,
 ) ([]*AuthHandlerClient, error) {
-	probeClients, err := DiscoverAuthHandlers(pluginDirs, probeDiscoveryClientOpts(baseClientOpts)...)
+	probeClients, err := DiscoverAuthHandlersContext(ctx, pluginDirs, probeDiscoveryClientOpts(baseClientOpts)...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to discover auth handler plugins: %w", err)
 	}
