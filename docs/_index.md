@@ -9,6 +9,9 @@ type: docs
 
 `scafctl` is a cross-platform CLI and workflow engine that turns project setup, configuration, and automation into testable, reusable **Solutions**. Gather live data from APIs, files, Git, and environments, transform and merge configuration safely with [CEL](https://cel.dev/), execute parallel action graphs identically across Linux, macOS, Windows, and CI, distribute versioned bundles through OCI registries, and let AI coding assistants inspect schemas, lint, and preview changes deterministically via `scafctl mcp serve`.
 
+> [!NOTE]
+> **Status: Beta (`v0.x`)** -- Core Solution YAML (`scafctl.io/v1`) and CLI workflows are settled for day-to-day use, patch releases (`0.x.PATCH`) ship backward-compatible bug and security fixes only, and deprecations on Stable-track surfaces carry at least one minor (`0.x`) release of warning before removal. See [Stability & Versioning](stability.md) for full details.
+
 ## Quick Install
 
 ```bash
@@ -44,6 +47,7 @@ scafctl run resolver -f hello.yaml -o yaml
 ## Documentation
 
 - **[Getting Started](tutorials/getting-started/)**: Install `scafctl` and run your first solution
+- **[Stability & Versioning](stability.md)**: Pre-1.0 Beta guarantees, version semantics, and deprecation policy
 - **[Tutorials](tutorials/)**: Step-by-step guides for resolvers, actions, CEL, catalogs, MCP, and more
 - **[Authoring & Publishing Catalog Solutions](tutorials/publishing-solutions-tutorial/)**: Design, test, sign, and publish reusable solutions
 - **[MCP Server](tutorials/mcp-server-tutorial/)**: Expose live schemas and dry-run validation to AI coding agents

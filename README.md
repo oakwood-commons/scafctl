@@ -7,6 +7,7 @@
 </div>
 
 <p align="center">
+  <a href="https://scafctl.oakwood-commons.org/docs/stability/"><img src="https://img.shields.io/badge/Status-Beta-00b4d8" alt="Status: Beta"></a>
   <a href="https://goreportcard.com/report/github.com/oakwood-commons/scafctl"><img src="https://goreportcard.com/badge/github.com/oakwood-commons/scafctl" alt="Go Report Card"></a>
   <a href="https://github.com/oakwood-commons/scafctl/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License"></a>
   <a href="https://github.com/oakwood-commons/scafctl/releases"><img src="https://img.shields.io/github/v/release/oakwood-commons/scafctl" alt="Release"></a>
@@ -15,10 +16,16 @@
   <a href="https://scafctl.oakwood-commons.org/"><img src="https://img.shields.io/badge/docs-scafctl.oakwood--commons.org-blue" alt="Documentation"></a>
 </p>
 
-> **Alpha**: `scafctl` is under active development. APIs and CLI commands may
-> change between releases. Breaking changes are documented in release notes.
-> Questions? Open an issue or start a
-> [Discussion](https://github.com/oakwood-commons/scafctl/discussions).
+> **Beta** (`v0.x`): Core Solution YAML (`scafctl.io/v1`) and CLI workflows are
+> settled with no sweeping rewrites planned. Patch releases (`0.x.PATCH`) ship
+> backward-compatible bug and security fixes only, and any pre-1.0 rename or
+> removal on Stable-track surfaces (such as Solution YAML fields or core CLI
+> commands/flags) ships with a deprecation warning for at least one minor (`0.x`)
+> release first. See
+> [Stability & Versioning](https://scafctl.oakwood-commons.org/docs/stability/)
+> for details, or start a
+> [Discussion](https://github.com/oakwood-commons/scafctl/discussions) with
+> questions.
 
 **Declaratively discover data, shape configuration, and run portable workflows for humans and AI agents.**
 

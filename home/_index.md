@@ -19,6 +19,7 @@ type: docs
         <a class="bp-btn-secondary" href="docs/tutorials/">Explore Tutorials</a>
       </div>
       <div class="bp-hero-badges">
+        <a href="docs/stability/"><img src="https://img.shields.io/badge/Status-Beta-00b4d8" alt="Status: Beta"></a>
         <a href="https://goreportcard.com/report/github.com/oakwood-commons/scafctl"><img src="https://goreportcard.com/badge/github.com/oakwood-commons/scafctl" alt="Go Report Card"></a>
         <a href="https://github.com/oakwood-commons/scafctl/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License"></a>
         <a href="https://github.com/oakwood-commons/scafctl/releases"><img src="https://img.shields.io/github/v/release/oakwood-commons/scafctl" alt="Release"></a>
@@ -215,6 +216,7 @@ scafctl explain provider http
 - [Getting Started](docs/tutorials/getting-started/): Install and run your first solution
 - [Resolvers](docs/tutorials/resolver-tutorial/): Gather and transform data
 - [Actions](docs/tutorials/actions-tutorial/): Execute operations
+- [Stability & Versioning](docs/stability/): Pre-1.0 Beta guarantees and deprecation policy
 
 ### Go Deeper
 - [CEL Expressions](docs/tutorials/cel-tutorial/): Dynamic evaluation

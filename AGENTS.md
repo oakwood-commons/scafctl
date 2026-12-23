@@ -9,9 +9,21 @@ task before deep work in that area.
 
 Go-based CLI and workflow engine to declaratively discover data, shape
 configuration, and run portable workflows for humans and AI agents (powered by
-CEL, OCI solution bundles, and built-in MCP tooling). Pre-production: breaking
-changes are allowed (note them in the commit/PR); do not add backward
-compatibility for removed behavior.
+CEL, OCI solution bundles, and built-in MCP tooling). Pre-1.0 Beta (`v0.x`): `0.x.PATCH` releases ship backward-compatible bug and
+security fixes only (zero breaking changes). Public Solution YAML fields
+(`scafctl.io/v1`), core CLI commands/flags, structured `-o json`/`-o yaml`
+output, `solution.lock`, OCI bundle layout, and supported Beta state file
+formats follow at least a one-minor-release deprecation runway before removal
+(see `### Deprecating a spec field` and [`docs/stability.md`](docs/stability.md));
+gRPC plugin wire and handshake changes preserve additive protobuf compatibility,
+`Unimplemented` RPC fallbacks on both host and plugin, and a warning release
+followed by a major release before raising minimum supported protocol versions
+or changing handshakes (see
+[`docs/design/plugin-protocol-contract.md`](docs/design/plugin-protocol-contract.md));
+internal Go packages (`pkg/...`), Go-side `scafctl-plugin-sdk` helpers, MCP/REST
+schemas, `lsp`, and human TTY/TUI layout may evolve in `0.MINOR.0` (note
+breaking changes with `!` in the commit/PR) and do not carry compatibility shims
+once superseded.
 
 ## Git
 
@@ -243,7 +255,8 @@ by `continueOnError`:
      lint warning.
 
 2. Keep the old field fully functional (parse + translate) for at least one
-   major version. Never delete a field in the same release you deprecate it.
+   minor release in `0.x` Beta (and at least one major version post-1.0). Never
+   delete a field in the same release you deprecate it.
    Provide a translation path and document the mapping in the new field's
    `doc` tag (worked example: `onError: continue` -> `continueOnError: true`,
    `onError: fail` -> `continueOnError: false`).
@@ -261,9 +274,10 @@ by `continueOnError`:
    `deprecated-field-conflict` emits an ERROR when both are set (runtime: the
    new field wins).
 
-5. Escalate by SEMVER, not wall-clock time: warn now -> error in the next major
-   -> remove in the major after that. CI can opt into strict mode by treating
-   lint warnings as failures.
+5. Escalate by SEMVER, not wall-clock time: in `0.x` Beta, warn for `>= 1`
+   minor release before removal (`>= 1` major version post-1.0: warn now ->
+   error in the next major -> remove in the major after that). CI can opt into
+   strict mode by treating lint warnings as failures.
 
 6. Migrate first-party docs and examples to the new field, but keep ONE example
    of the deprecated field to demonstrate the warning, and keep a test asserting

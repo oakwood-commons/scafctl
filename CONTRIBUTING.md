@@ -491,11 +491,18 @@ func CommandMyCommand(cliParams *settings.Run, ioStreams *terminal.IOStreams, pa
 
 ## Breaking Changes
 
-This project is pre-1.0, so breaking changes are allowed. When making them:
+`scafctl` is in pre-1.0 Beta (`v0.x`). See [Stability & Versioning](docs/stability.md) for the full surface tier contract:
 
-1. Document in commit message: `feat!: remove deprecated API`
-2. Update migration notes if needed
-3. Ensure integration tests are updated
+- **Patch releases (`0.x.PATCH`)**: Zero breaking changes -- backward-compatible bug fixes and security patches only.
+- **Stable-track surfaces** (public `apiVersion: scafctl.io/v1` Solution YAML fields, core CLI commands/flags and reserved shorthands, `-o json` / `-o yaml` output, `solution.lock`, OCI bundle layout, and supported Beta state file formats): Keep deprecated behavior functional **and** emit a deprecation warning through at least one `0.MINOR` release and all its `0.N.x` patches before removal (`deprecated:"true"` / `deprecated-field` plus continued parse/translate support for spec fields; a hidden forwarding alias or deprecated flag that still works while writing a deprecation notice to `stderr` for CLI changes; and continued read support with a deprecation warning plus a documented migration path before retiring a supported Beta artifact/state format).
+- **gRPC plugin wire & handshake protocol**: Governed by the [Plugin Protocol Contract](docs/design/plugin-protocol-contract.md) -- keep protobuf wire changes additive, handle `Unimplemented` for new RPCs on both host and plugin, and require a warning release followed by a major release before raising the minimum supported protocol version or changing a handshake version.
+- **Flexible pre-1.0 surfaces** (`pkg/...` Go packages and Go-side `scafctl-plugin-sdk` helpers, MCP tool and `serve` REST schemas, `scafctl lsp`, `beta: true` providers/solutions, and human TTY/TUI layout): May evolve in `0.MINOR.0` releases without compatibility shims once superseded.
+
+When introducing a breaking change in `0.MINOR.0` (including removing a Stable-track surface after its deprecation window):
+
+1. Mark the commit and PR title with `!` (`feat!: remove deprecated ...`) and include a `BREAKING CHANGE:` note describing the migration path
+2. Update affected documentation, examples, and release/migration notes
+3. Ensure unit and integration tests are updated
 
 ## Release Process
 
