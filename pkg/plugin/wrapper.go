@@ -6,6 +6,7 @@ package plugin
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -31,21 +32,56 @@ type ProviderWrapper struct {
 
 // wrapperConfig holds configuration for NewProviderWrapper.
 type wrapperConfig struct {
-	ctx            context.Context
-	fetchedVersion string
-	fetchedSource  string
+	ctx context.Context
+	// detachExtraction makes dependency-extraction calls inherit the values of
+	// ctx but not its cancellation or deadline.
+	detachExtraction bool
+	fetchedVersion   string
+	fetchedSource    string
+	extractTimeout   time.Duration
 }
+
+// defaultExtractDependenciesTimeout is the longest a single ExtractDependencies
+// call on a plugin may take, whatever deadline the wrapper's context carries.
+const defaultExtractDependenciesTimeout = 30 * time.Second
 
 // WrapperOption configures NewProviderWrapper.
 type WrapperOption func(*wrapperConfig)
 
+// withExtractTimeout overrides defaultExtractDependenciesTimeout. It exists so
+// tests can exercise the bound without waiting for the real one.
+func withExtractTimeout(d time.Duration) WrapperOption {
+	return func(c *wrapperConfig) { c.extractTimeout = d }
+}
+
 // WithContext sets the context used during wrapper initialisation (e.g. for
-// the initial GetProviderDescriptor RPC). Defaults to context.Background().
-// A nil context is silently replaced with context.Background().
+// the initial GetProviderDescriptor RPC) and as the parent of each of the
+// plugin's dependency-extraction calls, so cancelling it, or a deadline on it,
+// ends those calls; a call made once the context is done ends at once. A call
+// ended that way returns no dependencies, and the graph builder falls back to
+// generic extraction. A wrapper that outlives ctx should use WithSpawnContext
+// instead. Defaults to context.Background(). A nil context is silently replaced
+// with context.Background().
 func WithContext(ctx context.Context) WrapperOption {
 	return func(c *wrapperConfig) {
 		if ctx != nil {
 			c.ctx = ctx
+			c.detachExtraction = false
+		}
+	}
+}
+
+// WithSpawnContext is WithContext for a wrapper that outlives the context it is
+// built under, such as one a plugin pool registers under the context that bounds
+// the plugin's spawn and ends with it. ctx bounds wrapper initialisation as
+// WithContext does. Dependency-extraction calls inherit its values, such as its
+// logger, but neither its cancellation nor its deadline, so only the extraction
+// timeout bounds them. A nil context is ignored.
+func WithSpawnContext(ctx context.Context) WrapperOption {
+	return func(c *wrapperConfig) {
+		if ctx != nil {
+			c.ctx = ctx
+			c.detachExtraction = true
 		}
 	}
 }
@@ -62,7 +98,7 @@ func WithFetchedProvenance(version, source string) WrapperOption {
 
 // NewProviderWrapper creates a new provider wrapper for a plugin provider
 func NewProviderWrapper(client *Client, providerName string, opts ...WrapperOption) (*ProviderWrapper, error) {
-	wCfg := wrapperConfig{ctx: context.Background()}
+	wCfg := wrapperConfig{ctx: context.Background(), extractTimeout: defaultExtractDependenciesTimeout}
 	for _, o := range opts {
 		o(&wCfg)
 	}
@@ -91,16 +127,15 @@ func NewProviderWrapper(client *Client, providerName string, opts ...WrapperOpti
 		fetchedSource:  wCfg.fetchedSource,
 	}
 
-	// Wire up WhatIf to call the plugin over gRPC
+	// Wire up WhatIf to call the plugin over gRPC. The wire carries the input
+	// as a JSON object, so an input that is not already a map[string]any is
+	// converted through its JSON form; one with no object form is described
+	// generically.
 	name := providerName
 	desc.WhatIf = func(ctx context.Context, input any) (string, error) {
-		var inputs map[string]any
-		if input != nil {
-			var ok bool
-			inputs, ok = input.(map[string]any)
-			if !ok {
-				return "", nil
-			}
+		inputs, ok := whatIfInputs(input)
+		if !ok {
+			return "", nil
 		}
 		return client.DescribeWhatIf(ctx, name, inputs)
 	}
@@ -108,11 +143,18 @@ func NewProviderWrapper(client *Client, providerName string, opts ...WrapperOpti
 	// Wire ExtractDependencies when the plugin declares custom extraction.
 	// protoToDescriptor sets a placeholder function when the proto
 	// has_extract_dependencies flag is true; replace it with a real RPC call.
-	// Note: Descriptor.ExtractDependencies does not accept a context, so we use
-	// a timeout to prevent blocking indefinitely on an unresponsive plugin.
+	// Descriptor.ExtractDependencies does not accept a context, so each call
+	// derives from the wrapper's own context (see WithContext and
+	// WithSpawnContext) and is always bounded by the extraction timeout, which
+	// stops an unresponsive plugin blocking indefinitely.
 	if desc.ExtractDependencies != nil {
+		parent := wCfg.ctx
+		if wCfg.detachExtraction {
+			parent = context.WithoutCancel(parent)
+		}
+		timeout := wCfg.extractTimeout
 		desc.ExtractDependencies = func(inputs map[string]any) []string {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			ctx, cancel := context.WithTimeout(parent, timeout)
 			defer cancel()
 			deps, err := client.ExtractDependencies(ctx, name, inputs)
 			if err != nil {
@@ -125,6 +167,32 @@ func NewProviderWrapper(client *Client, providerName string, opts ...WrapperOpti
 	}
 
 	return w, nil
+}
+
+// whatIfInputs converts the input handed to Descriptor.WhatIf into the map the
+// wire carries. A nil input and a map[string]any are used as they are. Any other
+// value is converted through its JSON form, so a typed map or a struct reaches
+// the plugin with its content intact, and a number keeps every digit because it
+// is a json.Number, not a float64. It reports false for a value that has no
+// object form, such as a scalar or a slice.
+func whatIfInputs(input any) (map[string]any, bool) {
+	switch v := input.(type) {
+	case nil:
+		return nil, true
+	case map[string]any:
+		return v, true
+	}
+	raw, err := json.Marshal(input)
+	if err != nil {
+		return nil, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var inputs map[string]any
+	if err := dec.Decode(&inputs); err != nil {
+		return nil, false
+	}
+	return inputs, true
 }
 
 // ProviderVersion returns the catalog/fetch version bound to this wrapper
