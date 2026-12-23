@@ -50,6 +50,10 @@ type ExecutionOptions struct {
 	// RedactString scrubs sensitive or credential substrings from error messages
 	// and failed-attempt diagnostics.
 	RedactString func(string) string
+	// ValidationWarn maps validation-failed resolver statuses to "warning"
+	// rather than "failed" when non-fatal validation allows workflow execution
+	// to continue.
+	ValidationWarn bool
 }
 
 // FailedAttempt records a failed provider attempt attached to a graph node.
@@ -68,11 +72,22 @@ type OutputItem struct {
 	Value any    `json:"value" yaml:"value" doc:"Resolved output value (redacted when sensitive)"`
 }
 
+// ResolverItem represents a single resolver's status, timing, value, and error
+// displayed in the workflow Resolvers stage node detail table.
+type ResolverItem struct {
+	Name     string `json:"name" yaml:"name" doc:"Resolver name" maxLength:"256" example:"env"`
+	Phase    int    `json:"phase" yaml:"phase" doc:"1-based resolver execution phase" maximum:"1000" example:"1"`
+	Status   string `json:"status" yaml:"status" doc:"Semantic resolver execution status" maxLength:"32" example:"succeeded"`
+	Duration string `json:"duration,omitempty" yaml:"duration,omitempty" doc:"Resolver execution duration" maxLength:"32" example:"15ms"`
+	Value    any    `json:"value,omitempty" yaml:"value,omitempty" doc:"Resolved value (redacted when sensitive)"`
+	Error    string `json:"error,omitempty" yaml:"error,omitempty" doc:"Scrubbed resolver failure message" maxLength:"4096" example:"validation failed"`
+}
+
 // Node represents one phased node in an x-kvx-graph DAG.
 type Node struct {
 	ID               string          `json:"id" yaml:"id" doc:"Unique node identifier" maxLength:"256" example:"config"`
 	Label            string          `json:"label,omitempty" yaml:"label,omitempty" doc:"Display label" maxLength:"256" example:"config"`
-	Kind             string          `json:"kind,omitempty" yaml:"kind,omitempty" doc:"Node kind (resolver, action, finally, outputs, summary)" maxLength:"32" example:"resolver"`
+	Kind             string          `json:"kind,omitempty" yaml:"kind,omitempty" doc:"Node kind (resolver, resolvers, action, finally, outputs, summary)" maxLength:"32" example:"resolver"`
 	Phase            int             `json:"phase" yaml:"phase" doc:"1-based execution phase" maximum:"1000" example:"1"`
 	DependsOn        []string        `json:"dependsOn,omitempty" yaml:"dependsOn,omitempty" doc:"Upstream dependency node IDs" maxItems:"1000"`
 	Status           string          `json:"status,omitempty" yaml:"status,omitempty" doc:"Semantic execution status" maxLength:"32" example:"succeeded"`
@@ -95,6 +110,7 @@ type Node struct {
 	Inputs           map[string]any  `json:"inputs,omitempty" yaml:"inputs,omitempty" doc:"Materialized inputs"`
 	DeferredInputs   []string        `json:"deferredInputs,omitempty" yaml:"deferredInputs,omitempty" doc:"Input keys deferred to runtime"`
 	Output           string          `json:"output,omitempty" yaml:"output,omitempty" doc:"Captured stdout/stderr output preview" maxLength:"65536"`
+	Resolvers        []ResolverItem  `json:"resolvers,omitempty" yaml:"resolvers,omitempty" doc:"Per-resolver execution summary items" maxItems:"10000"`
 	Outputs          []OutputItem    `json:"outputs,omitempty" yaml:"outputs,omitempty" doc:"Workflow outputs summary items" maxItems:"1000"`
 }
 
@@ -239,8 +255,16 @@ func FromResolverExecution(
 	for i := range view.Nodes {
 		n := &view.Nodes[i]
 		res, ok := execCtx.GetResult(n.ID)
+		fatalFailure := false
 		if ok && res != nil {
 			n.Status = NormalizeStatus(string(res.Status))
+			if n.Status == "failed" {
+				if opts.ValidationWarn && isValidationOnlyResolverError(res.Error) {
+					n.Status = "warning"
+				} else {
+					fatalFailure = true
+				}
+			}
 			if res.TotalDuration > 0 {
 				n.Duration = format.Duration(res.TotalDuration)
 				n.Subtitle = n.Duration
@@ -288,7 +312,13 @@ func FromResolverExecution(
 		}
 
 		if dvf, hasDeferred := deferredByName[n.ID]; hasDeferred {
-			n.Status = "failed"
+			if !fatalFailure {
+				if opts.ValidationWarn {
+					n.Status = "warning"
+				} else {
+					n.Status = "failed"
+				}
+			}
 			msgs := make([]string, 0, len(dvf.Failures))
 			for _, f := range dvf.Failures {
 				msgs = append(msgs, scrub(f.Error()))
@@ -359,6 +389,9 @@ func FromActionGraph(graph *action.Graph) *View {
 		var conditional bool
 		if act.Action != nil {
 			providerName = act.Provider
+			if providerName == "" && act.Call != "" {
+				providerName = "call:" + act.Call
+			}
 			conditional = act.When != nil
 		}
 

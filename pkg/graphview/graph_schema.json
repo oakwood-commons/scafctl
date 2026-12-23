@@ -36,6 +36,20 @@
         ]
       },
       {
+        "title": "Resolvers",
+        "layout": "table",
+        "columnOrder": [
+          "name",
+          "phase",
+          "status",
+          "duration",
+          "value"
+        ],
+        "fields": [
+          "resolvers"
+        ]
+      },
+      {
         "title": "Outputs",
         "layout": "table",
         "columnOrder": [
@@ -233,6 +247,40 @@
           "output": {
             "type": "string",
             "title": "Output"
+          },
+          "resolvers": {
+            "type": "array",
+            "title": "Resolvers",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "title": "Name"
+                },
+                "phase": {
+                  "type": "integer",
+                  "title": "Phase"
+                },
+                "status": {
+                  "type": "string",
+                  "title": "Status",
+                  "x-kvx-format": "status"
+                },
+                "duration": {
+                  "type": "string",
+                  "title": "Duration",
+                  "x-kvx-format": "duration"
+                },
+                "value": {
+                  "title": "Value"
+                },
+                "error": {
+                  "type": "string",
+                  "title": "Error"
+                }
+              }
+            }
           },
           "outputs": {
             "type": "array",

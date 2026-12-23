@@ -74,11 +74,56 @@ func TestBuildWorkflowGraph_EffectiveDepsAndFinallyOffset(t *testing.T) {
 		assert.Equal(t, 3, byName["notify"].Phase)
 		assert.Equal(t, "finally", byName["notify"].Section)
 		assert.Equal(t, []string{"deploy"}, byName["notify"].DependsOn)
+		assert.Empty(t, byName["notify"].SameSectionDeps)
 		assert.Equal(t, []string{"deploy"}, byName["notify"].CrossSectionRefs)
 
 		assert.Equal(t, 4, byName["archive"].Phase)
 		assert.Equal(t, "finally", byName["archive"].Section)
 		assert.Equal(t, []string{"notify"}, byName["archive"].DependsOn)
+		assert.Equal(t, []string{"notify"}, byName["archive"].SameSectionDeps)
+	})
+
+	t.Run("BuildWorkflowGraphFromWorkflow exposes Conditional, Call label, and SameSectionDeps without barrier edges", func(t *testing.T) {
+		t.Parallel()
+		condExpr := celexp.Expression(`true`)
+		wf := &action.Workflow{
+			Actions: map[string]*action.Action{
+				"build": {
+					Call: "ci/build",
+				},
+				"deploy": {
+					Provider:  "exec",
+					DependsOn: []string{"build"},
+					When:      &spec.Condition{Expr: &condExpr},
+				},
+			},
+			Finally: map[string]*action.Action{
+				"cleanup": {
+					Provider: "exec",
+				},
+			},
+		}
+
+		g := BuildWorkflowGraphFromWorkflow(wf)
+		require.Empty(t, g.Solution)
+		require.Len(t, g.Actions, 3)
+
+		byName := make(map[string]WorkflowGraphNode, len(g.Actions))
+		for _, n := range g.Actions {
+			byName[n.Name] = n
+		}
+
+		assert.Equal(t, "call:ci/build", byName["build"].Provider)
+		assert.False(t, byName["build"].Conditional)
+		assert.Empty(t, byName["build"].SameSectionDeps)
+
+		assert.True(t, byName["deploy"].Conditional)
+		assert.Equal(t, []string{"build"}, byName["deploy"].SameSectionDeps)
+		assert.Equal(t, []string{"build"}, byName["deploy"].DependsOn)
+
+		assert.Equal(t, 3, byName["cleanup"].Phase)
+		assert.Equal(t, []string{"deploy"}, byName["cleanup"].DependsOn)
+		assert.Empty(t, byName["cleanup"].SameSectionDeps)
 	})
 
 	t.Run("finally-only workflow produces nodes starting at phase 1", func(t *testing.T) {
@@ -138,5 +183,6 @@ func TestBuildWorkflowGraph_EffectiveDepsAndFinallyOffset(t *testing.T) {
 		t.Parallel()
 		assert.Empty(t, BuildWorkflowGraph(nil).Actions)
 		assert.Empty(t, BuildWorkflowGraph(&solution.Solution{}).Actions)
+		assert.Empty(t, BuildWorkflowGraphFromWorkflow(nil).Actions)
 	})
 }

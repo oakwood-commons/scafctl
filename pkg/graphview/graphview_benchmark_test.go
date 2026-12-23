@@ -96,3 +96,34 @@ func BenchmarkFromSnapshotAndSummary(b *testing.B) {
 		_ = BuildSnapshotResolverRows(snap)
 	}
 }
+
+func BenchmarkLiveActionAdapter_ContinuousSnapshot(b *testing.B) {
+	resGraph := &resolver.Graph{
+		Nodes: make([]*resolver.GraphNode, 0, 20),
+	}
+	for i := range 20 {
+		resGraph.Nodes = append(resGraph.Nodes, &resolver.GraphNode{
+			Name:  fmt.Sprintf("r%02d", i),
+			Type:  resolver.TypeString,
+			Phase: (i / 10) + 1,
+		})
+	}
+	wf := &action.Workflow{
+		Actions: make(map[string]*action.Action, 10),
+	}
+	for i := range 10 {
+		name := fmt.Sprintf("act%02d", i)
+		wf.Actions[name] = &action.Action{Name: name, Provider: "exec"}
+	}
+
+	adapter := NewLiveActionAdapter(nil, LiveOptions{Title: "bench-live", TickInterval: -1})
+	defer adapter.Close()
+	adapter.SetResolverGraph(resGraph)
+	adapter.SetWorkflowPreview(wf)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = adapter.Snapshot()
+	}
+}

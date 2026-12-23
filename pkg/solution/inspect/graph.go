@@ -15,20 +15,22 @@ import (
 // projected for phased DAG graph rendering with effective dependencies and
 // section-aware phases.
 type WorkflowGraphNode struct {
-	Name             string   `json:"name" yaml:"name" doc:"Action name"`
-	Provider         string   `json:"provider,omitempty" yaml:"provider,omitempty" doc:"Provider or reusable call target"`
-	Description      string   `json:"description,omitempty" yaml:"description,omitempty" doc:"Action description"`
-	Section          string   `json:"section" yaml:"section" doc:"Workflow section (actions or finally)"`
-	Phase            int      `json:"phase" yaml:"phase" doc:"1-based execution phase (finally actions are offset after main phases)"`
-	DependsOn        []string `json:"dependsOn,omitempty" yaml:"dependsOn,omitempty" doc:"Effective dependency action names (authored, inferred, and barrier)"`
-	CrossSectionRefs []string `json:"crossSectionRefs,omitempty" yaml:"crossSectionRefs,omitempty" doc:"References from finally actions into main actions"`
+	Name             string   `json:"name" yaml:"name" doc:"Action name" maxLength:"256" example:"build"`
+	Provider         string   `json:"provider,omitempty" yaml:"provider,omitempty" doc:"Provider or reusable call target" maxLength:"128" example:"exec"`
+	Description      string   `json:"description,omitempty" yaml:"description,omitempty" doc:"Action description" maxLength:"1024" example:"Build artifacts"`
+	Section          string   `json:"section" yaml:"section" doc:"Workflow section (actions or finally)" maxLength:"32" example:"actions"`
+	Phase            int      `json:"phase" yaml:"phase" doc:"1-based execution phase (finally actions are offset after main phases)" maximum:"1000" example:"1"`
+	Conditional      bool     `json:"conditional,omitempty" yaml:"conditional,omitempty" doc:"Whether execution is guarded by a when condition"`
+	DependsOn        []string `json:"dependsOn,omitempty" yaml:"dependsOn,omitempty" doc:"Effective dependency action names (authored, inferred, and barrier)" maxItems:"1000"`
+	SameSectionDeps  []string `json:"sameSectionDeps,omitempty" yaml:"sameSectionDeps,omitempty" doc:"Effective same-section dependency action names without cross-section or barrier edges" maxItems:"1000"`
+	CrossSectionRefs []string `json:"crossSectionRefs,omitempty" yaml:"crossSectionRefs,omitempty" doc:"References from finally actions into main actions" maxItems:"1000"`
 }
 
 // WorkflowGraph is a section-aware phased DAG projection of a solution's
 // workflow (covering both actions and finally sections).
 type WorkflowGraph struct {
-	Solution string              `json:"solution,omitempty" yaml:"solution,omitempty" doc:"Solution name"`
-	Actions  []WorkflowGraphNode `json:"actions" yaml:"actions" doc:"Flattened workflow actions ordered by phase and section"`
+	Solution string              `json:"solution,omitempty" yaml:"solution,omitempty" doc:"Solution name" maxLength:"256" example:"my-solution"`
+	Actions  []WorkflowGraphNode `json:"actions" yaml:"actions" doc:"Flattened workflow actions ordered by phase and section" maxItems:"1000"`
 }
 
 // BuildWorkflowGraph constructs a static WorkflowGraph from sol's workflow
@@ -37,18 +39,31 @@ type WorkflowGraph struct {
 // finally are placed in phases strictly after all main actions and root finally
 // actions carry barrier edges from terminal main actions.
 func BuildWorkflowGraph(sol *solution.Solution) *WorkflowGraph {
+	if sol == nil {
+		return &WorkflowGraph{Actions: []WorkflowGraphNode{}}
+	}
+	var wf *action.Workflow
+	if sol.Spec.HasWorkflow() {
+		wf = sol.Spec.Workflow
+	}
+	g := BuildWorkflowGraphFromWorkflow(wf)
+	g.Solution = sol.Metadata.Name
+	return g
+}
+
+// BuildWorkflowGraphFromWorkflow constructs a static WorkflowGraph directly
+// from wf without requiring a full Solution or resolved runtime data. Each node
+// carries both full graph DependsOn (including finally cross-section and
+// barrier edges) and SameSectionDeps (same-section effective dependencies only,
+// matching runtime FromActionGraph edges).
+func BuildWorkflowGraphFromWorkflow(wf *action.Workflow) *WorkflowGraph {
 	g := &WorkflowGraph{
 		Actions: []WorkflowGraphNode{},
 	}
-	if sol == nil {
-		return g
-	}
-	g.Solution = sol.Metadata.Name
-	if !sol.Spec.HasWorkflow() || sol.Spec.Workflow == nil {
+	if wf == nil {
 		return g
 	}
 
-	wf := sol.Spec.Workflow
 	mainDeps := make(map[string][]string, len(wf.Actions))
 	mainNames := make([]string, 0, len(wf.Actions))
 	for name, act := range wf.Actions {
@@ -66,13 +81,16 @@ func BuildWorkflowGraph(sol *solution.Solution) *WorkflowGraph {
 
 	for _, name := range mainNames {
 		act := wf.Actions[name]
+		sameDeps := slices.Clone(mainDeps[name])
 		g.Actions = append(g.Actions, WorkflowGraphNode{
-			Name:        name,
-			Provider:    workflowActionProviderLabel(act),
-			Description: act.Description,
-			Section:     "actions",
-			Phase:       mainPhases[name],
-			DependsOn:   mainDeps[name],
+			Name:            name,
+			Provider:        workflowActionProviderLabel(act),
+			Description:     act.Description,
+			Section:         "actions",
+			Phase:           mainPhases[name],
+			Conditional:     act.When != nil,
+			DependsOn:       mainDeps[name],
+			SameSectionDeps: sameDeps,
 		})
 	}
 
@@ -93,6 +111,7 @@ func BuildWorkflowGraph(sol *solution.Solution) *WorkflowGraph {
 	finallyPhases, _ := computeStaticPhases(finallyNames, finallySameDeps, wf.Finally)
 	for _, name := range finallyNames {
 		act := wf.Finally[name]
+		sameDeps := slices.Clone(finallySameDeps[name])
 		deps := slices.Clone(finallySameDeps[name])
 		cross := finallyCrossRefs[name]
 		deps = mergeUniqueSorted(deps, cross)
@@ -105,7 +124,9 @@ func BuildWorkflowGraph(sol *solution.Solution) *WorkflowGraph {
 			Description:      act.Description,
 			Section:          "finally",
 			Phase:            maxMainPhase + finallyPhases[name],
+			Conditional:      act.When != nil,
 			DependsOn:        deps,
+			SameSectionDeps:  sameDeps,
 			CrossSectionRefs: cross,
 		})
 	}
@@ -262,7 +283,6 @@ func splitStaticPhaseForExclusive(phase []string, actions map[string]*action.Act
 		color[name] = -1
 	}
 
-	maxColor := -1
 	for _, name := range phase {
 		used := make(map[int]struct{})
 		for neighbor := range conflicts[name] {
@@ -278,14 +298,14 @@ func splitStaticPhaseForExclusive(phase []string, actions map[string]*action.Act
 			c++
 		}
 		color[name] = c
-		if c > maxColor {
-			maxColor = c
-		}
 	}
 
-	subPhases := make([][]string, maxColor+1)
+	var subPhases [][]string
 	for _, name := range phase {
 		c := color[name]
+		for len(subPhases) <= c {
+			subPhases = append(subPhases, nil)
+		}
 		subPhases[c] = append(subPhases[c], name)
 	}
 	return subPhases
@@ -315,8 +335,8 @@ func mergeUniqueSorted(base, extra []string) []string {
 	if len(extra) == 0 {
 		return base
 	}
-	seen := make(map[string]struct{}, len(base)+len(extra))
-	out := make([]string, 0, len(base)+len(extra))
+	seen := make(map[string]struct{}, len(base))
+	out := make([]string, 0, len(base))
 	for _, s := range base {
 		if _, ok := seen[s]; !ok {
 			seen[s] = struct{}{}

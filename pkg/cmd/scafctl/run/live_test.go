@@ -23,6 +23,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/google/jsonschema-go/jsonschema"
 	cmdflags "github.com/oakwood-commons/scafctl/pkg/cmd/flags"
+	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/graphview"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
@@ -30,6 +31,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -40,12 +42,13 @@ import (
 // slowStreamProvider is a test provider that optionally delays, streams lines
 // into provider.IOStreams, and returns structured output or an error.
 type slowStreamProvider struct {
-	name      string
-	delay     time.Duration
-	started   chan struct{}
-	cancelled chan struct{}
-	fail      bool
-	lines     []string
+	name        string
+	delay       time.Duration
+	started     chan struct{}
+	cancelled   chan struct{}
+	fail        bool
+	lines       []string
+	trackSecret string
 }
 
 func (p *slowStreamProvider) Descriptor() *provider.Descriptor {
@@ -103,6 +106,11 @@ func (p *slowStreamProvider) Execute(ctx context.Context, input any) (*provider.
 			}
 			return nil, ctx.Err()
 		case <-timer.C:
+		}
+	}
+	if p.trackSecret != "" {
+		if tr := redact.FromContext(ctx); tr != nil {
+			tr.Track(p.trackSecret)
 		}
 	}
 	if p.fail {
@@ -1240,11 +1248,20 @@ spec:
 		fv, ok := finalPayload.(*graphview.View)
 		require.True(t, ok)
 		assert.Contains(t, fv.Title, "res-fail-live-demo")
-		require.Len(t, fv.Nodes, 2)
+		require.Len(t, fv.Nodes, 3)
+		assert.Equal(t, "__resolvers", fv.Nodes[0].ID)
 		assert.Equal(t, "failed", fv.Nodes[0].Status)
-		assert.Equal(t, "__summary", fv.Nodes[1].ID)
-		assert.Equal(t, "Resolvers Failed", fv.Nodes[1].Label)
-		assert.Equal(t, "failed", fv.Nodes[1].Status)
+		require.Len(t, fv.Nodes[0].Resolvers, 1)
+		assert.Equal(t, "broken", fv.Nodes[0].Resolvers[0].Name)
+		assert.Equal(t, "failed", fv.Nodes[0].Resolvers[0].Status)
+		assert.Equal(t, "hello", fv.Nodes[1].ID)
+		assert.Equal(t, 2, fv.Nodes[1].Phase)
+		assert.Equal(t, "skipped", fv.Nodes[1].Status)
+		assert.Contains(t, fv.Nodes[1].Subtitle, "skipped (resolver failed)")
+		assert.Equal(t, "__summary", fv.Nodes[2].ID)
+		assert.Equal(t, 3, fv.Nodes[2].Phase)
+		assert.Equal(t, "Resolvers Failed", fv.Nodes[2].Label)
+		assert.Equal(t, "failed", fv.Nodes[2].Status)
 	})
 
 	t.Run("plain -i and -o graph -i both scrub sensitive resolver outputs", func(t *testing.T) {
@@ -1318,8 +1335,8 @@ spec:
 		require.True(t, ok)
 		assert.NotContains(t, fmt.Sprintf("%v", plainMap), "super-secret-value-12345")
 
-		// 2. -o graph -i redacts sensitive resolver values in Summary["outputs"] and terminal __outputs node.
-		var graphFinal any
+		// 2. -o graph -i redacts sensitive resolver values in Phase-1 Resolvers table, Summary["outputs"], and terminal __outputs node.
+		var graphSnapshots []*graphview.View
 		graphOpts := &SolutionOptions{
 			BinaryName:    "scafctl",
 			ActionTimeout: settings.DefaultActionTimeout,
@@ -1331,26 +1348,42 @@ spec:
 				ResolverTimeout: settings.DefaultResolverTimeout,
 				PhaseTimeout:    settings.DefaultPhaseTimeout,
 				KvxOutputFlags:  cmdflags.KvxOutputFlags{Interactive: true, Output: "graph"},
-				liveTUIRunner: func(kvxOpts *kvx.OutputOptions, _ any) error {
+				liveTUIRunner: func(kvxOpts *kvx.OutputOptions, initial any) error {
+					if iv, ok := initial.(*graphview.View); ok {
+						graphSnapshots = append(graphSnapshots, iv)
+					}
 					for upd := range kvxOpts.Updates {
-						graphFinal = upd
+						if uv, ok := upd.(*graphview.View); ok {
+							graphSnapshots = append(graphSnapshots, uv)
+						}
 					}
 					return nil
 				},
 			},
 		}
 		require.NoError(t, graphOpts.Run(ctx))
-		fv, ok := graphFinal.(*graphview.View)
-		require.True(t, ok)
+		require.NotEmpty(t, graphSnapshots)
+		for idx, snap := range graphSnapshots {
+			assert.NotContains(t, fmt.Sprintf("%+v", snap), "super-secret-value-12345", "snapshot %d must never expose raw sensitive value", idx)
+		}
+		fv := graphSnapshots[len(graphSnapshots)-1]
 		outMap, ok := fv.Summary["outputs"].(map[string]any)
 		require.True(t, ok)
 		assert.NotContains(t, fmt.Sprintf("%v", outMap["echoed"]), "super-secret-value-12345")
 		assert.NotContains(t, fmt.Sprintf("%v", outMap["envelopeShaped"]), "super-secret-value-12345")
-		require.Len(t, fv.Nodes, 2)
-		assert.Equal(t, "__outputs", fv.Nodes[1].ID)
-		require.Len(t, fv.Nodes[1].Outputs, 2)
-		assert.NotContains(t, fmt.Sprintf("%v", fv.Nodes[1].Outputs[0].Value), "super-secret-value-12345")
-		assert.NotContains(t, fmt.Sprintf("%v", fv.Nodes[1].Outputs[1].Value), "super-secret-value-12345")
+		require.Len(t, fv.Nodes, 3)
+		assert.Equal(t, "__resolvers", fv.Nodes[0].ID)
+		assert.Equal(t, 1, fv.Nodes[0].Phase)
+		require.Len(t, fv.Nodes[0].Resolvers, 1)
+		assert.Equal(t, "apiSecret", fv.Nodes[0].Resolvers[0].Name)
+		assert.Equal(t, redact.RedactedPlaceholder, fv.Nodes[0].Resolvers[0].Value)
+		assert.Equal(t, "work", fv.Nodes[1].ID)
+		assert.Equal(t, 2, fv.Nodes[1].Phase)
+		assert.Equal(t, "__outputs", fv.Nodes[2].ID)
+		assert.Equal(t, 3, fv.Nodes[2].Phase)
+		require.Len(t, fv.Nodes[2].Outputs, 2)
+		assert.NotContains(t, fmt.Sprintf("%v", fv.Nodes[2].Outputs[0].Value), "super-secret-value-12345")
+		assert.NotContains(t, fmt.Sprintf("%v", fv.Nodes[2].Outputs[1].Value), "super-secret-value-12345")
 	})
 
 	t.Run("run resolver -i show-execution, validation error, invalid where, and binary fallback", func(t *testing.T) {
@@ -1715,4 +1748,428 @@ spec:
 	require.NoError(t, opts.Run(ctx))
 	assert.Empty(t, logsDuringTUI, "warn-value-size logs must not write to the terminal while TUI is active")
 	assert.Contains(t, logBuf.String()[logLenAtTUIStart:], "resolver value exceeds recommended size", "deferred warn-value-size log should flush after TUI exits")
+}
+
+func TestRunSolution_LiveGraphInteractive_ContinuousResolversAndForEachWithoutFlip(t *testing.T) {
+	// Not parallel: invokes upstream kvx tui.Run.
+
+	dir := t.TempDir()
+	solPath := filepath.Join(dir, "solution.yaml")
+	solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: continuous-dag-demo
+  version: 1.0.0
+spec:
+  resolvers:
+    env:
+      resolve:
+        with:
+          - provider: slow-stream
+            inputs:
+              value: staging
+    targets:
+      type: array
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '["api-" + _.env.value, "web-" + _.env.value]'
+  workflow:
+    actions:
+      preflight:
+        provider: slow-stream
+        inputs:
+          value: ready
+      deploy:
+        dependsOn: [preflight]
+        forEach:
+          in:
+            rslvr: targets
+          item: svc
+        provider: message
+        inputs:
+          message:
+            expr: '"deployed " + __item'
+    finally:
+      cleanup:
+        provider: message
+        inputs:
+          message: "cleaned"
+    outputs:
+      envUsed:
+        value:
+          expr: "_.env.value"
+`
+	require.NoError(t, os.WriteFile(solPath, []byte(solYAML), 0o600))
+
+	prov := &slowStreamProvider{
+		name:  "slow-stream",
+		delay: 25 * time.Millisecond,
+	}
+	reg := newTestRegistryWithSlow(t, prov)
+
+	var outBuf, errBuf bytes.Buffer
+	ioStreams := terminal.NewIOStreams(io.NopCloser(strings.NewReader("")), &outBuf, &errBuf, false)
+	cliParams := &settings.Run{BinaryName: "scafctl", NoColor: true}
+	ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
+
+	var snapshots []*graphview.View
+	var renderedFrames []string
+	var framesMu sync.Mutex
+
+	headless := headlessLiveTUIRunner(t, func(frame string) {
+		framesMu.Lock()
+		renderedFrames = append(renderedFrames, frame)
+		framesMu.Unlock()
+	}, func(frame string) bool {
+		return strings.Contains(frame, "(succeeded · ") && strings.Contains(frame, "Outputs") && strings.Contains(frame, "deploy[0]") && strings.Contains(frame, "deploy[1]")
+	})
+
+	opts := &SolutionOptions{
+		BinaryName:    "scafctl",
+		ActionTimeout: settings.DefaultActionTimeout,
+		sharedResolverOptions: sharedResolverOptions{
+			IOStreams:       ioStreams,
+			CliParams:       cliParams,
+			File:            solPath,
+			registry:        reg,
+			ResolverTimeout: settings.DefaultResolverTimeout,
+			PhaseTimeout:    settings.DefaultPhaseTimeout,
+			KvxOutputFlags: cmdflags.KvxOutputFlags{
+				Interactive: true,
+				Output:      "graph",
+			},
+			liveTUIRunner: func(kvxOpts *kvx.OutputOptions, initial any) error {
+				if iv, ok := initial.(*graphview.View); ok {
+					snapshots = append(snapshots, iv)
+				}
+				intercepted := make(chan any, 16)
+				origUpdates := kvxOpts.Updates
+				go func() {
+					defer close(intercepted)
+					for upd := range origUpdates {
+						if uv, ok := upd.(*graphview.View); ok {
+							framesMu.Lock()
+							snapshots = append(snapshots, uv)
+							framesMu.Unlock()
+						}
+						intercepted <- upd
+					}
+				}()
+				kvxCopy := *kvxOpts
+				kvxCopy.Updates = intercepted
+				return headless(&kvxCopy, initial)
+			},
+		},
+	}
+
+	require.NoError(t, opts.Run(ctx))
+
+	framesMu.Lock()
+	defer framesMu.Unlock()
+
+	require.GreaterOrEqual(t, len(snapshots), 3)
+
+	// Frame 0 must already show Phase 1 Resolvers + Phases 2..4 actions/finally + Phase 5 pending Outputs.
+	initSnap := snapshots[0]
+	require.Len(t, initSnap.Nodes, 5)
+	assert.Equal(t, "__resolvers", initSnap.Nodes[0].ID)
+	assert.Equal(t, 1, initSnap.Nodes[0].Phase)
+	assert.Equal(t, "preflight", initSnap.Nodes[1].ID)
+	assert.Equal(t, 2, initSnap.Nodes[1].Phase)
+	assert.Equal(t, "deploy", initSnap.Nodes[2].ID)
+	assert.Equal(t, 3, initSnap.Nodes[2].Phase)
+	assert.Equal(t, "cleanup", initSnap.Nodes[3].ID)
+	assert.Equal(t, 4, initSnap.Nodes[3].Phase)
+	assert.Equal(t, "__outputs", initSnap.Nodes[4].ID)
+	assert.Equal(t, 5, initSnap.Nodes[4].Phase)
+	assert.Equal(t, "pending", initSnap.Nodes[4].Status)
+
+	// Every intermediate snapshot before the final payload must preserve __resolvers in Phase 1
+	// and never prematurely flash "(succeeded" before the final payload.
+	for i, snap := range snapshots[:len(snapshots)-1] {
+		require.NotEmpty(t, snap.Nodes, "snapshot %d must not be empty", i)
+		assert.Equal(t, "__resolvers", snap.Nodes[0].ID, "snapshot %d must retain __resolvers at index 0", i)
+		assert.Equal(t, 1, snap.Nodes[0].Phase, "snapshot %d must keep __resolvers at Phase 1", i)
+	}
+
+	finalSnap := snapshots[len(snapshots)-1]
+	require.Len(t, finalSnap.Nodes, 6)
+	assert.Equal(t, "__resolvers", finalSnap.Nodes[0].ID)
+	assert.Equal(t, 1, finalSnap.Nodes[0].Phase)
+	assert.Equal(t, "succeeded", finalSnap.Nodes[0].Status)
+	require.Len(t, finalSnap.Nodes[0].Resolvers, 2)
+	assert.Equal(t, "preflight", finalSnap.Nodes[1].ID)
+	assert.Equal(t, 2, finalSnap.Nodes[1].Phase)
+	assert.Equal(t, "deploy[0]", finalSnap.Nodes[2].ID)
+	assert.Equal(t, 3, finalSnap.Nodes[2].Phase)
+	assert.Equal(t, "deploy[1]", finalSnap.Nodes[3].ID)
+	assert.Equal(t, 3, finalSnap.Nodes[3].Phase)
+	assert.Equal(t, "cleanup", finalSnap.Nodes[4].ID)
+	assert.Equal(t, 4, finalSnap.Nodes[4].Phase)
+	assert.Equal(t, "__outputs", finalSnap.Nodes[5].ID)
+	assert.Equal(t, 5, finalSnap.Nodes[5].Phase)
+
+	require.NotEmpty(t, renderedFrames)
+	for i, rf := range renderedFrames {
+		assert.NotContains(t, rf, "pending · pending", "rendered TUI frame %d must not contain duplicate pending subtitle", i)
+	}
+}
+
+func TestRunActionAndValidationWarn_LiveGraphInteractive(t *testing.T) {
+	t.Parallel()
+
+	t.Run("run action -o graph -i with resolvers preserves embedder AppName and Phase-1 Resolvers", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		solPath := filepath.Join(dir, "actions.yaml")
+		solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: embedder-graph-actions
+  version: 1.0.0
+spec:
+  resolvers:
+    targetEnv:
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: prod
+  workflow:
+    actions:
+      hello:
+        provider: message
+        inputs:
+          message:
+            expr: '"hello " + _.targetEnv'
+`
+		require.NoError(t, os.WriteFile(solPath, []byte(solYAML), 0o600))
+		reg := newTestRegistryWithSlow(t, nil)
+
+		var outBuf, errBuf bytes.Buffer
+		ioStreams := terminal.NewIOStreams(io.NopCloser(strings.NewReader("")), &outBuf, &errBuf, false)
+		cliParams := &settings.Run{BinaryName: "mycli", NoColor: true}
+		ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
+
+		var seenAppName string
+		var finalView *graphview.View
+		opts := &ActionOptions{
+			BinaryName:    "mycli",
+			ActionTimeout: settings.DefaultActionTimeout,
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       ioStreams,
+				CliParams:       cliParams,
+				File:            solPath,
+				registry:        reg,
+				ResolverTimeout: settings.DefaultResolverTimeout,
+				PhaseTimeout:    settings.DefaultPhaseTimeout,
+				KvxOutputFlags: cmdflags.KvxOutputFlags{
+					Interactive: true,
+					Output:      "graph",
+				},
+				liveTUIRunner: func(kvxOpts *kvx.OutputOptions, _ any) error {
+					seenAppName = kvxOpts.AppName
+					for upd := range kvxOpts.Updates {
+						if v, ok := upd.(*graphview.View); ok {
+							finalView = v
+						}
+					}
+					return nil
+				},
+			},
+		}
+
+		require.NoError(t, opts.Run(ctx))
+		assert.Equal(t, "mycli run action", seenAppName)
+		require.NotNil(t, finalView)
+		require.Len(t, finalView.Nodes, 3)
+		assert.Equal(t, "__resolvers", finalView.Nodes[0].ID)
+		assert.Equal(t, 1, finalView.Nodes[0].Phase)
+		assert.Equal(t, "hello", finalView.Nodes[1].ID)
+		assert.Equal(t, 2, finalView.Nodes[1].Phase)
+		assert.Equal(t, "__summary", finalView.Nodes[2].ID)
+		assert.Equal(t, 3, finalView.Nodes[2].Phase)
+	})
+
+	t.Run("run solution -o graph -i with --on-validation-error=warn marks Resolvers warning without flashing failed", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		solPath := filepath.Join(dir, "solution.yaml")
+		solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: validation-warn-live
+  version: 1.0.0
+spec:
+  resolvers:
+    good:
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: ok
+    softInvalid:
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: draft
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: '_.good == "never"'
+              message: "soft cross-resolver warning"
+  workflow:
+    actions:
+      step:
+        provider: slow-stream
+        inputs:
+          value: done
+`
+		require.NoError(t, os.WriteFile(solPath, []byte(solYAML), 0o600))
+		prov := &slowStreamProvider{name: "slow-stream", delay: 15 * time.Millisecond}
+		reg := newTestRegistryWithSlow(t, prov)
+
+		var outBuf, errBuf bytes.Buffer
+		ioStreams := terminal.NewIOStreams(io.NopCloser(strings.NewReader("")), &outBuf, &errBuf, false)
+		cliParams := &settings.Run{BinaryName: "scafctl", NoColor: true}
+		ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
+
+		var snapshots []*graphview.View
+		opts := &SolutionOptions{
+			BinaryName:    "scafctl",
+			ActionTimeout: settings.DefaultActionTimeout,
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:         ioStreams,
+				CliParams:         cliParams,
+				File:              solPath,
+				registry:          reg,
+				OnValidationError: "warn",
+				ResolverTimeout:   settings.DefaultResolverTimeout,
+				PhaseTimeout:      settings.DefaultPhaseTimeout,
+				KvxOutputFlags: cmdflags.KvxOutputFlags{
+					Interactive: true,
+					Output:      "graph",
+				},
+				liveTUIRunner: func(kvxOpts *kvx.OutputOptions, initial any) error {
+					if iv, ok := initial.(*graphview.View); ok {
+						snapshots = append(snapshots, iv)
+					}
+					for upd := range kvxOpts.Updates {
+						if uv, ok := upd.(*graphview.View); ok {
+							snapshots = append(snapshots, uv)
+						}
+					}
+					return nil
+				},
+			},
+		}
+
+		require.NoError(t, opts.Run(ctx))
+		require.NotEmpty(t, snapshots)
+		for idx, snap := range snapshots {
+			assert.NotEqual(t, "failed", snap.Summary["status"], "snapshot %d must never flash failed under ValidationWarn", idx)
+		}
+		finalSnap := snapshots[len(snapshots)-1]
+		assert.Equal(t, "succeeded", finalSnap.Summary["status"])
+		require.Len(t, finalSnap.Nodes, 3)
+		assert.Equal(t, "warning", finalSnap.Nodes[0].Status)
+		assert.Contains(t, finalSnap.Nodes[0].Subtitle, "1 warning")
+		assert.Equal(t, "Run Complete", finalSnap.Nodes[2].Label)
+		assert.Equal(t, "succeeded", finalSnap.Nodes[2].Status)
+		assert.Contains(t, errBuf.String(), "soft cross-resolver warning", "deferred validation warning flushes after TUI exit")
+	})
+
+	t.Run("executeWorkflowLiveInteractive shares redaction tracker root across ctx and actionCtx", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		solPath := filepath.Join(dir, "solution.yaml")
+		solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: shared-tracker-live
+  version: 1.0.0
+spec:
+  resolvers:
+    plainToken:
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: late-tracked-cred-888888
+  workflow:
+    actions:
+      step:
+        provider: track-cred
+        inputs:
+          value: ok
+`
+		require.NoError(t, os.WriteFile(solPath, []byte(solYAML), 0o600))
+		reg := newTestRegistryWithSlow(t, &slowStreamProvider{
+			name:        "track-cred",
+			trackSecret: "late-tracked-cred-888888",
+		})
+
+		sol := &solution.Solution{}
+		require.NoError(t, sol.FromYAML([]byte(solYAML)))
+
+		var outBuf, errBuf bytes.Buffer
+		ioStreams := terminal.NewIOStreams(io.NopCloser(strings.NewReader("")), &outBuf, &errBuf, false)
+		cliParams := &settings.Run{BinaryName: "scafctl", NoColor: true}
+
+		ctxTracker := redact.NewTracker()
+		separateActTracker := redact.NewTracker()
+		baseCtx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
+		ctx := redact.WithTracker(baseCtx, ctxTracker)
+		actionCtx := redact.WithTracker(baseCtx, separateActTracker)
+
+		var finalView *graphview.View
+		opts := &SolutionOptions{
+			BinaryName:    "scafctl",
+			ActionTimeout: settings.DefaultActionTimeout,
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       ioStreams,
+				CliParams:       cliParams,
+				File:            solPath,
+				registry:        reg,
+				ResolverTimeout: settings.DefaultResolverTimeout,
+				PhaseTimeout:    settings.DefaultPhaseTimeout,
+				KvxOutputFlags: cmdflags.KvxOutputFlags{
+					Interactive: true,
+					Output:      "graph",
+				},
+				liveTUIRunner: func(kvxOpts *kvx.OutputOptions, _ any) error {
+					for upd := range kvxOpts.Updates {
+						if uv, ok := upd.(*graphview.View); ok {
+							finalView = uv
+						}
+					}
+					return nil
+				},
+			},
+		}
+
+		resolvers := sol.Spec.ResolversToSlice()
+		require.NoError(t, opts.executeWorkflowLiveInteractive(ctx, actionCtx, workflowLiveExecInput{
+			sol:              sol,
+			reg:              reg,
+			workflow:         sol.Spec.Workflow,
+			resolvers:        resolvers,
+			params:           map[string]any{},
+			validationPolicy: settings.ValidationError,
+			actionCfg: config.ActionConfigValues{
+				DefaultTimeout: settings.DefaultActionTimeout,
+			},
+		}))
+		require.NotNil(t, finalView)
+		require.NotEmpty(t, finalView.Nodes)
+		require.Len(t, finalView.Nodes[0].Resolvers, 1)
+		assert.Equal(t, redact.RedactedPlaceholder, finalView.Nodes[0].Resolvers[0].Value)
+	})
 }

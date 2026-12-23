@@ -4,6 +4,7 @@
 package graphview
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -14,10 +15,13 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/oakwood-commons/kvx/pkg/core"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/action"
+	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -472,6 +476,7 @@ func TestLiveResolverAdapter_TransitionsAndFinalView(t *testing.T) {
 	require.True(t, ok)
 	require.Len(t, initView.Nodes, 2)
 	assert.Equal(t, "pending", initView.Nodes[0].Status)
+	assert.Equal(t, "string", initView.Nodes[0].Subtitle, "pending resolver subtitle carries type instead of duplicating pending")
 
 	adapter.OnPhaseStart(1, []string{"env"})
 	midView := adapter.Snapshot().(*View)
@@ -700,11 +705,15 @@ func TestLiveActionAdapter_ResolverBridgeTimeoutCancelledAndDynamicNodes(t *test
 	rcb.OnResolverSkipped("dynamic")
 
 	resView := adapter.Snapshot().(*View)
-	require.Len(t, resView.Nodes, 3)
-	for _, n := range resView.Nodes {
-		if n.ID == "cfg" {
-			assert.Equal(t, "failed", n.Status)
-			assert.Empty(t, n.Error, "in-flight resolver failure must omit raw error text prior to post-execution redaction")
+	require.Len(t, resView.Nodes, 1)
+	assert.Equal(t, "__resolvers", resView.Nodes[0].ID)
+	assert.Equal(t, "resolvers", resView.Nodes[0].Kind)
+	assert.Equal(t, "failed", resView.Nodes[0].Status)
+	require.Len(t, resView.Nodes[0].Resolvers, 3)
+	for _, r := range resView.Nodes[0].Resolvers {
+		if r.Name == "cfg" {
+			assert.Equal(t, "failed", r.Status)
+			assert.Empty(t, r.Error, "in-flight resolver failure must omit raw error text prior to post-execution redaction")
 		}
 	}
 
@@ -734,7 +743,12 @@ func TestLiveActionAdapter_ResolverBridgeTimeoutCancelledAndDynamicNodes(t *test
 	adapter.OnActionComplete("[solution:sub] run", nil)
 
 	view := adapter.Snapshot().(*View)
-	require.Len(t, view.Nodes, 3)
+	require.Len(t, view.Nodes, 4)
+	assert.Equal(t, "__resolvers", view.Nodes[0].ID)
+	assert.Equal(t, 1, view.Nodes[0].Phase)
+	for _, n := range view.Nodes[1:] {
+		assert.Equal(t, 2, n.Phase, "action node %s must sit in Phase 2 after Phase-1 Resolvers", n.ID)
+	}
 
 	// Verify FinalGraphView fallback to ar.Results stdout/stderr when ring buffer is empty.
 	now := time.Now()
@@ -935,4 +949,1090 @@ func TestLiveActionAdapter_FinalGraphView_ScrubsShortNumericSensitiveOutput(t *t
 	assert.NotContains(t, fmt.Sprint(term.Outputs[0].Value), "42")
 	assert.Equal(t, "pin", term.Outputs[1].Name)
 	assert.Equal(t, redact.RedactedPlaceholder, term.Outputs[1].Value)
+}
+
+func TestLiveActionAdapter_ContinuousPipelineForEachCollisionAndSnapshots(t *testing.T) {
+	// Not parallel: invokes upstream kvx tui.RenderSnapshot which mutates package-level expression provider state.
+
+	resGraph := &resolver.Graph{
+		Nodes: []*resolver.GraphNode{
+			{Name: "env", Phase: 1, Type: resolver.TypeString},
+			{Name: "secretKey", Phase: 1, Type: resolver.TypeString},
+			{Name: "targets", Phase: 2, Type: resolver.TypeArray, Dependencies: []resolver.GraphDependency{{Resolver: "env"}}},
+		},
+	}
+
+	wf := &action.Workflow{
+		Actions: map[string]*action.Action{
+			"preflight": {
+				Name:     "preflight",
+				Provider: "exec",
+			},
+			"deploy": {
+				Name:      "deploy",
+				Provider:  "exec",
+				DependsOn: []string{"preflight"},
+				ForEach:   &spec.ForEachClause{},
+			},
+		},
+		Finally: map[string]*action.Action{
+			"cleanup": {
+				Name:     "cleanup",
+				Provider: "exec",
+			},
+		},
+	}
+
+	adapter := NewLiveActionAdapter(nil, LiveOptions{
+		Title:        "continuous-demo",
+		TickInterval: -1,
+		RedactString: func(s string) string {
+			return strings.ReplaceAll(s, "RAW_SECRET", redact.RedactedPlaceholder)
+		},
+		RedactValue: func(v any) any {
+			if s, ok := v.(string); ok {
+				return strings.ReplaceAll(s, "RAW_SECRET", redact.RedactedPlaceholder)
+			}
+			return v
+		},
+	})
+	defer adapter.Close()
+
+	adapter.SetResolverGraph(resGraph)
+	adapter.SetWorkflowPreview(wf)
+
+	// Frame 0: Phase 1 Resolvers + Phases 2..4 previewed workflow actions/finally + Phase 5 pending Summary.
+	frame0 := adapter.InitialSnapshot().(*View)
+	require.Len(t, frame0.Nodes, 5)
+	assert.Contains(t, frame0.Title, "(running · ")
+	assert.Equal(t, "__resolvers", frame0.Nodes[0].ID)
+	assert.Equal(t, "Resolvers", frame0.Nodes[0].Label)
+	assert.Equal(t, "resolvers", frame0.Nodes[0].Kind)
+	assert.Equal(t, 1, frame0.Nodes[0].Phase)
+	assert.Equal(t, "pending", frame0.Nodes[0].Status)
+	assert.Equal(t, "3 resolvers", frame0.Nodes[0].Subtitle)
+	require.Len(t, frame0.Nodes[0].Resolvers, 3)
+
+	assert.Equal(t, "preflight", frame0.Nodes[1].ID)
+	assert.Equal(t, 2, frame0.Nodes[1].Phase)
+	assert.Empty(t, frame0.Nodes[1].DependsOn, "Phase-2 root actions keep DependsOn empty")
+	assert.Equal(t, "exec", frame0.Nodes[1].Subtitle, "pending action subtitle omits duplicate pending")
+
+	assert.Equal(t, "deploy", frame0.Nodes[2].ID)
+	assert.Equal(t, 3, frame0.Nodes[2].Phase)
+	assert.Equal(t, []string{"preflight"}, frame0.Nodes[2].DependsOn)
+
+	assert.Equal(t, "cleanup", frame0.Nodes[3].ID)
+	assert.Equal(t, 4, frame0.Nodes[3].Phase)
+	assert.Equal(t, "finally · exec", frame0.Nodes[3].Subtitle)
+	assert.Empty(t, frame0.Nodes[3].DependsOn, "finally preview uses SameSectionDeps without barrier edges")
+
+	assert.Equal(t, "__summary", frame0.Nodes[4].ID)
+	assert.Equal(t, 5, frame0.Nodes[4].Phase)
+	assert.Equal(t, "pending", frame0.Nodes[4].Status)
+
+	// Stream resolver callbacks and verify overall status stays running when resolvers finish.
+	rcb := adapter.ResolverCallback()
+	rcb.OnPhaseStart(1, []string{"env", "secretKey"})
+	midRes := adapter.Snapshot().(*View)
+	assert.Equal(t, "running", midRes.Nodes[0].Status)
+	assert.Contains(t, midRes.Nodes[0].Subtitle, "0/3 succeeded")
+
+	rcb.OnResolverComplete("env", 5*time.Millisecond)
+	rcb.OnResolverComplete("secretKey", 8*time.Millisecond)
+	rcb.OnPhaseStart(2, []string{"targets"})
+	rcb.OnResolverComplete("targets", 12*time.Millisecond)
+
+	afterRes := adapter.Snapshot().(*View)
+	assert.Equal(t, "succeeded", afterRes.Nodes[0].Status)
+	assert.Contains(t, afterRes.Nodes[0].Subtitle, "3/3")
+	assert.Equal(t, "running", afterRes.Summary["status"], "overall status must stay running until actions finish")
+	assert.Contains(t, afterRes.Title, "(running · ")
+
+	// Populate redacted resolver results before LoadActionGraph.
+	rctx := resolver.NewContext()
+	rctx.SetResult("env", &resolver.ExecutionResult{Status: resolver.ExecutionStatusSuccess, Phase: 1, TotalDuration: 5 * time.Millisecond, Value: "prod"})
+	rctx.SetResult("secretKey", &resolver.ExecutionResult{Status: resolver.ExecutionStatusSuccess, Phase: 1, TotalDuration: 8 * time.Millisecond, Value: "RAW_SECRET"})
+	rctx.SetResult("targets", &resolver.ExecutionResult{Status: resolver.ExecutionStatusSuccess, Phase: 2, TotalDuration: 12 * time.Millisecond, Value: []any{"east", "west"}})
+
+	adapter.SetResolverResults(resGraph, rctx, map[string]any{
+		"env":       "prod",
+		"secretKey": redact.RedactedPlaceholder,
+		"targets":   []any{"east", "west"},
+	}, ExecutionOptions{
+		SensitiveNames: map[string]bool{"secretKey": true},
+	})
+
+	// Load built action graph expanding deploy -> deploy[0], deploy[1] in place at Phase 3.
+	actGraph := &action.Graph{
+		Actions: map[string]*action.ExpandedAction{
+			"preflight": {Action: &action.Action{Name: "preflight", Provider: "exec"}, Section: "actions"},
+			"deploy[0]": {
+				Action:          &action.Action{Name: "deploy", Provider: "exec"},
+				ExpandedName:    "deploy[0]",
+				Section:         "actions",
+				Dependencies:    []string{"preflight"},
+				ForEachMetadata: &action.ForEachExpansionMetadata{ExpandedFrom: "deploy", Index: 0},
+			},
+			"deploy[1]": {
+				Action:          &action.Action{Name: "deploy", Provider: "exec"},
+				ExpandedName:    "deploy[1]",
+				Section:         "actions",
+				Dependencies:    []string{"preflight"},
+				ForEachMetadata: &action.ForEachExpansionMetadata{ExpandedFrom: "deploy", Index: 1},
+			},
+			"cleanup": {Action: &action.Action{Name: "cleanup", Provider: "exec"}, Section: "finally"},
+		},
+		ExecutionOrder: [][]string{{"preflight"}, {"deploy[0]", "deploy[1]"}},
+		FinallyOrder:   [][]string{{"cleanup"}},
+	}
+	adapter.LoadActionGraph(actGraph)
+
+	expandedView := adapter.Snapshot().(*View)
+	require.Len(t, expandedView.Nodes, 6)
+	assert.Equal(t, "__resolvers", expandedView.Nodes[0].ID)
+	assert.Equal(t, 1, expandedView.Nodes[0].Phase)
+	assert.Equal(t, "succeeded", expandedView.Nodes[0].Status)
+	assert.Equal(t, "preflight", expandedView.Nodes[1].ID)
+	assert.Equal(t, 2, expandedView.Nodes[1].Phase)
+	assert.Equal(t, "deploy[0]", expandedView.Nodes[2].ID)
+	assert.Equal(t, 3, expandedView.Nodes[2].Phase)
+	assert.Equal(t, "deploy[1]", expandedView.Nodes[3].ID)
+	assert.Equal(t, 3, expandedView.Nodes[3].Phase)
+	assert.Equal(t, "cleanup", expandedView.Nodes[4].ID)
+	assert.Equal(t, 4, expandedView.Nodes[4].Phase)
+	assert.Empty(t, expandedView.Nodes[4].DependsOn, "finally DependsOn stays identical after LoadActionGraph")
+	assert.Equal(t, "__summary", expandedView.Nodes[5].ID)
+	assert.Equal(t, 5, expandedView.Nodes[5].Phase)
+
+	// Execute action callbacks through completion and FinalGraphView.
+	adapter.OnPhaseStart(0, []string{"preflight"})
+	adapter.OnActionStart("preflight", "")
+	adapter.OnActionComplete("preflight", nil)
+	adapter.OnPhaseStart(1, []string{"deploy[0]", "deploy[1]"})
+	adapter.OnActionStart("deploy[0]", "")
+	adapter.OnActionComplete("deploy[0]", nil)
+	adapter.OnActionStart("deploy[1]", "")
+	adapter.OnActionComplete("deploy[1]", nil)
+	adapter.OnFinallyStart()
+	adapter.OnPhaseStart(0, []string{"cleanup"})
+	adapter.OnActionStart("cleanup", "")
+	adapter.OnActionComplete("cleanup", nil)
+	adapter.OnFinallyComplete()
+
+	now := time.Now()
+	t0 := now.Add(-120 * time.Millisecond)
+	fv, err := adapter.FinalGraphView(&action.ExecutionResult{
+		Graph:       actGraph,
+		FinalStatus: action.ExecutionSucceeded,
+		StartTime:   t0,
+		EndTime:     now,
+		Actions: map[string]*action.ActionResult{
+			"preflight": {Status: action.StatusSucceeded, Provider: "exec", StartTime: &t0, EndTime: &now},
+			"deploy[0]": {Status: action.StatusSucceeded, Provider: "exec", StartTime: &t0, EndTime: &now},
+			"deploy[1]": {Status: action.StatusSucceeded, Provider: "exec", StartTime: &t0, EndTime: &now},
+			"cleanup":   {Status: action.StatusSucceeded, Provider: "exec", StartTime: &t0, EndTime: &now},
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, fv.Nodes, 6)
+	assert.Equal(t, "__resolvers", fv.Nodes[0].ID)
+	assert.Equal(t, 1, fv.Nodes[0].Phase)
+	assert.Equal(t, "__summary", fv.Nodes[5].ID)
+	assert.Equal(t, 5, fv.Nodes[5].Phase)
+	assert.Equal(t, "Run Complete", fv.Nodes[5].Label)
+	assert.Contains(t, fv.Nodes[5].Subtitle, "4/4 succeeded")
+
+	// Render kvx tui.RenderSnapshot at widths 80 and 120 plus Enter drill-down onto Resolvers.
+	_, ds, err := tui.ParseSchemaWithDisplay(SchemaJSON())
+	require.NoError(t, err)
+
+	frame0Root, err := core.LoadObject(frame0)
+	require.NoError(t, err)
+	for _, width := range []int{80, 120} {
+		snap0 := tui.RenderSnapshot(frame0Root, tui.Config{
+			AppName:       "scafctl run solution",
+			Width:         width,
+			Height:        30,
+			NoColor:       true,
+			DisplaySchema: ds,
+		})
+		assert.Contains(t, snap0, "Resolvers")
+		assert.Contains(t, snap0, "preflight")
+		assert.NotContains(t, snap0, "pending · pending", "width=%d must not render redundant pending subtitle", width)
+	}
+
+	finalRoot, err := core.LoadObject(fv)
+	require.NoError(t, err)
+	for _, width := range []int{80, 120} {
+		snapFinal := tui.RenderSnapshot(finalRoot, tui.Config{
+			AppName:       "scafctl run solution",
+			Width:         width,
+			Height:        44,
+			NoColor:       true,
+			DisplaySchema: ds,
+		})
+		assert.Contains(t, snapFinal, "Resolvers")
+		assert.Contains(t, snapFinal, "deploy[0]")
+		assert.Contains(t, snapFinal, "Run Complete")
+		assert.NotContains(t, snapFinal, "RAW_SECRET")
+	}
+
+	drilled := tui.RenderSnapshot(finalRoot, tui.Config{
+		AppName:       "scafctl run solution",
+		Width:         120,
+		Height:        30,
+		NoColor:       true,
+		DisplaySchema: ds,
+		StartKeys:     []string{"<Enter>"},
+	})
+	assert.Contains(t, drilled, "Resolvers")
+	assert.Contains(t, drilled, "prod")
+	assert.Contains(t, drilled, redact.RedactedPlaceholder)
+	assert.NotContains(t, drilled, "RAW_SECRET")
+}
+
+func TestLiveActionAdapter_ResolverIDCollisionAndWorkflowFailureView(t *testing.T) {
+	// Not parallel: invokes upstream kvx tui.RenderSnapshot which mutates package-level expression provider state.
+
+	resGraph := &resolver.Graph{
+		Nodes: []*resolver.GraphNode{
+			{Name: "authToken", Phase: 1, Type: resolver.TypeString},
+			{Name: "endpoint", Phase: 2, Type: resolver.TypeString, Dependencies: []resolver.GraphDependency{{Resolver: "authToken"}}},
+		},
+	}
+	wf := &action.Workflow{
+		Actions: map[string]*action.Action{
+			"__resolvers": {Name: "__resolvers", Call: "ci/lint"},
+			"deploy":      {Name: "deploy", Provider: "exec", DependsOn: []string{"__resolvers"}},
+		},
+	}
+
+	adapter := NewLiveActionAdapter(nil, LiveOptions{
+		Title:        "collision-and-fail",
+		TickInterval: -1,
+		RedactString: func(s string) string {
+			return strings.ReplaceAll(s, "SECRET_BEARER", redact.RedactedPlaceholder)
+		},
+	})
+	defer adapter.Close()
+
+	adapter.SetWorkflowPreview(wf)
+	adapter.SetResolverGraph(resGraph)
+
+	initView := adapter.InitialSnapshot().(*View)
+	require.Len(t, initView.Nodes, 4)
+	assert.Equal(t, "__resolvers_2", initView.Nodes[0].ID, "synthetic Resolvers stage must disambiguate when action uses __resolvers")
+	assert.Equal(t, 1, initView.Nodes[0].Phase)
+	assert.Equal(t, "2 resolvers", initView.Nodes[0].Subtitle)
+	assert.Equal(t, "__resolvers", initView.Nodes[1].ID)
+	assert.Equal(t, 2, initView.Nodes[1].Phase)
+	assert.Equal(t, "call:ci/lint", initView.Nodes[1].Provider)
+	assert.Equal(t, "deploy", initView.Nodes[2].ID)
+	assert.Equal(t, 3, initView.Nodes[2].Phase)
+	assert.Equal(t, "__summary", initView.Nodes[3].ID)
+	assert.Equal(t, 4, initView.Nodes[3].Phase)
+
+	rcb := adapter.ResolverCallback()
+	rcb.OnPhaseStart(1, []string{"authToken"})
+	rcb.OnResolverFailed("authToken", errors.New("rejected SECRET_BEARER"))
+
+	rctx := resolver.NewContext()
+	rctx.SetResult("authToken", &resolver.ExecutionResult{
+		Status:        resolver.ExecutionStatusFailed,
+		Phase:         1,
+		TotalDuration: 15 * time.Millisecond,
+		Error:         errors.New("rejected SECRET_BEARER"),
+	})
+
+	failView, err := adapter.FinalWorkflowResolverFailureView(
+		resGraph,
+		rctx,
+		map[string]any{},
+		ExecutionOptions{SensitiveNames: map[string]bool{"authToken": true}},
+		"resolver authToken failed: rejected SECRET_BEARER",
+	)
+	require.NoError(t, err)
+	require.Len(t, failView.Nodes, 4)
+
+	assert.Equal(t, "__resolvers_2", failView.Nodes[0].ID)
+	assert.Equal(t, "failed", failView.Nodes[0].Status)
+	assert.NotContains(t, failView.Nodes[0].Error, "SECRET_BEARER")
+	assert.Contains(t, failView.Nodes[0].Error, redact.RedactedPlaceholder)
+	require.Len(t, failView.Nodes[0].Resolvers, 2)
+	assert.Equal(t, "failed", failView.Nodes[0].Resolvers[0].Status)
+	assert.Contains(t, failView.Nodes[0].Resolvers[0].Error, redact.RedactedPlaceholder)
+	assert.NotContains(t, failView.Nodes[0].Resolvers[0].Error, "SECRET_BEARER")
+	assert.Equal(t, "skipped", failView.Nodes[0].Resolvers[1].Status, "unrun downstream resolver marks skipped on failure")
+
+	assert.Equal(t, "__resolvers", failView.Nodes[1].ID)
+	assert.Equal(t, "skipped", failView.Nodes[1].Status)
+	assert.Contains(t, failView.Nodes[1].Subtitle, "skipped (resolver failed)")
+
+	assert.Equal(t, "deploy", failView.Nodes[2].ID)
+	assert.Equal(t, "skipped", failView.Nodes[2].Status)
+
+	assert.Equal(t, "__summary", failView.Nodes[3].ID)
+	assert.Equal(t, 4, failView.Nodes[3].Phase)
+	assert.Equal(t, "Resolvers Failed", failView.Nodes[3].Label)
+	assert.Equal(t, "failed", failView.Nodes[3].Status)
+
+	// Verify kvx RenderSnapshot surfaces the Error column on failed resolver rows.
+	_, ds, err := tui.ParseSchemaWithDisplay(SchemaJSON())
+	require.NoError(t, err)
+	failRoot, err := core.LoadObject(failView)
+	require.NoError(t, err)
+	snapFail := tui.RenderSnapshot(failRoot, tui.Config{
+		AppName:       "scafctl run solution",
+		Width:         120,
+		Height:        36,
+		NoColor:       true,
+		DisplaySchema: ds,
+	})
+	assert.Contains(t, snapFail, "Resolvers Failed")
+	assert.Contains(t, snapFail, "Error")
+	assert.NotContains(t, snapFail, "SECRET_BEARER")
+
+	// Also verify standalone FinalResolverGraphView on LiveActionAdapter.
+	resOnlyView, err := adapter.FinalResolverGraphView(
+		resGraph,
+		rctx,
+		map[string]any{},
+		ExecutionOptions{SensitiveNames: map[string]bool{"authToken": true}},
+	)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", resOnlyView.Summary["status"])
+	assert.NotContains(t, fmt.Sprintf("%+v", resOnlyView), "SECRET_BEARER")
+}
+
+func TestLiveActionAdapter_EmptyForEachBoundaryWidthStickyIDAndDeferredTiming(t *testing.T) {
+	// Not parallel: invokes upstream kvx tui.RenderSnapshot which mutates package-level expression provider state.
+
+	t.Run("empty root forEach preserves display phases and sticky __resolvers_2 ID across expansion", func(t *testing.T) {
+		resGraph := &resolver.Graph{
+			Nodes: []*resolver.GraphNode{
+				{Name: "items", Phase: 1, Type: resolver.TypeArray},
+			},
+		}
+		wf := &action.Workflow{
+			Actions: map[string]*action.Action{
+				"emptyLoop": {
+					Name:     "emptyLoop",
+					Provider: "exec",
+					ForEach:  &spec.ForEachClause{},
+				},
+				"__resolvers": {
+					Name:      "__resolvers",
+					Provider:  "exec",
+					DependsOn: []string{"emptyLoop"},
+					ForEach:   &spec.ForEachClause{},
+				},
+			},
+			Finally: map[string]*action.Action{
+				"cleanup": {Name: "cleanup", Provider: "exec"},
+			},
+			Outputs: map[string]*action.WorkflowOutput{
+				"url": {},
+			},
+		}
+
+		adapter := NewLiveActionAdapter(nil, LiveOptions{
+			Title:          "empty-loop-demo",
+			TickInterval:   -1,
+			ValidationWarn: true,
+		})
+		defer adapter.Close()
+
+		adapter.SetResolverGraph(resGraph)
+		adapter.SetWorkflowPreview(wf)
+
+		frame0 := adapter.InitialSnapshot().(*View)
+		require.Len(t, frame0.Nodes, 5)
+		assert.Equal(t, "__resolvers_2", frame0.Nodes[0].ID)
+		assert.Equal(t, 1, frame0.Nodes[0].Phase)
+		assert.Equal(t, "emptyLoop", frame0.Nodes[1].ID)
+		assert.Equal(t, 2, frame0.Nodes[1].Phase)
+		assert.Equal(t, "__resolvers", frame0.Nodes[2].ID)
+		assert.Equal(t, 3, frame0.Nodes[2].Phase)
+		assert.Equal(t, "cleanup", frame0.Nodes[3].ID)
+		assert.Equal(t, 4, frame0.Nodes[3].Phase)
+		assert.Equal(t, "__outputs", frame0.Nodes[4].ID)
+		assert.Equal(t, 5, frame0.Nodes[4].Phase)
+		assert.Equal(t, "1 output", frame0.Nodes[4].Subtitle)
+
+		// Inline validation-only callback error under ValidationWarn marks row and stage warning,
+		// while resolve-phase errors still classify as failed.
+		assert.True(t, isValidationOnlyResolverError(&resolver.ExecutionError{ResolverName: "items", Phase: "validate"}))
+		assert.False(t, isValidationOnlyResolverError(&resolver.ExecutionError{ResolverName: "items", Phase: "resolve"}))
+		assert.False(t, isValidationOnlyResolverError(errors.New("boom")))
+		rcb := adapter.ResolverCallback()
+		rcb.OnPhaseStart(1, []string{"items"})
+		rcb.OnResolverFailed("items", &resolver.ExecutionError{ResolverName: "items", Phase: "resolve"})
+		assert.Equal(t, "failed", adapter.Snapshot().(*View).Nodes[0].Status, "resolve-phase errors remain failed under ValidationWarn")
+		rcb.OnResolverFailed("items", &resolver.AggregatedValidationError{ResolverName: "items"})
+		inFlightSnap := adapter.Snapshot().(*View)
+		assert.Equal(t, "warning", inFlightSnap.Nodes[0].Status)
+		assert.Equal(t, "warning", inFlightSnap.Nodes[0].Resolvers[0].Status)
+
+		// Simulate deferred cross-resolver validation elapsed time after callback completion.
+		time.Sleep(25 * time.Millisecond)
+		rctx := resolver.NewContext()
+		rctx.SetResult("items", &resolver.ExecutionResult{
+			Status:        resolver.ExecutionStatusSuccess,
+			Phase:         1,
+			TotalDuration: 2 * time.Millisecond,
+			Value:         []any{},
+		})
+		adapter.SetResolverResults(resGraph, rctx, map[string]any{"items": []any{}}, ExecutionOptions{ValidationWarn: true})
+
+		postResSnap := adapter.Snapshot().(*View)
+		assert.NotEqual(t, "2ms", postResSnap.Nodes[0].Duration, "Resolvers stage duration must include post-callback deferred validation wall time")
+
+		// BuildGraph omits emptyLoop and expands __resolvers -> __resolvers[0]:
+		// __resolvers_2 must stay sticky (not revert to __resolvers) and phases 2..5 must not shift.
+		actGraph := &action.Graph{
+			Actions: map[string]*action.ExpandedAction{
+				"__resolvers[0]": {
+					Action:          &action.Action{Name: "__resolvers", Provider: "exec"},
+					ExpandedName:    "__resolvers[0]",
+					Section:         "actions",
+					ForEachMetadata: &action.ForEachExpansionMetadata{ExpandedFrom: "__resolvers", Index: 0},
+				},
+				"cleanup": {
+					Action:       &action.Action{Name: "cleanup", Provider: "exec"},
+					ExpandedName: "cleanup",
+					Section:      "finally",
+				},
+			},
+			ExecutionOrder: [][]string{{"__resolvers[0]"}},
+			FinallyOrder:   [][]string{{"cleanup"}},
+		}
+		adapter.LoadActionGraph(actGraph)
+		adapter.OnPhaseStart(0, []string{"__resolvers[0]"})
+		adapter.OnActionStart("__resolvers[0]", "")
+		adapter.OnActionComplete("__resolvers[0]", nil)
+		adapter.OnFinallyStart()
+		adapter.OnPhaseStart(0, []string{"cleanup"})
+		adapter.OnActionStart("cleanup", "")
+		adapter.OnActionComplete("cleanup", nil)
+		adapter.OnFinallyComplete()
+
+		midSnap := adapter.Snapshot().(*View)
+		require.Len(t, midSnap.Nodes, 5)
+		assert.Equal(t, "running", midSnap.Summary["status"], "preview-backed live snapshot keeps overall status running while terminal Outputs stage is pending")
+		assert.Equal(t, "__resolvers_2", midSnap.Nodes[0].ID, "Resolvers stage ID must stay sticky after __resolvers expands to __resolvers[0]")
+		assert.Equal(t, 1, midSnap.Nodes[0].Phase)
+		assert.Equal(t, "emptyLoop", midSnap.Nodes[1].ID)
+		assert.Equal(t, 2, midSnap.Nodes[1].Phase)
+		assert.Equal(t, "skipped", midSnap.Nodes[1].Status)
+		assert.Contains(t, midSnap.Nodes[1].Subtitle, "skipped (empty forEach)")
+		assert.Equal(t, "__resolvers[0]", midSnap.Nodes[2].ID)
+		assert.Equal(t, 3, midSnap.Nodes[2].Phase)
+		assert.Equal(t, []string{"emptyLoop"}, midSnap.Nodes[2].DependsOn)
+		assert.Equal(t, "cleanup", midSnap.Nodes[3].ID)
+		assert.Equal(t, 4, midSnap.Nodes[3].Phase)
+		assert.Equal(t, "__outputs", midSnap.Nodes[4].ID)
+		assert.Equal(t, 5, midSnap.Nodes[4].Phase)
+
+		now := time.Now()
+		t0 := now.Add(-40 * time.Millisecond)
+		fv, err := adapter.FinalGraphView(&action.ExecutionResult{
+			Graph:       actGraph,
+			FinalStatus: action.ExecutionSucceeded,
+			StartTime:   t0,
+			EndTime:     now,
+			Actions: map[string]*action.ActionResult{
+				"__resolvers[0]": {Status: action.StatusSucceeded, Provider: "exec", StartTime: &t0, EndTime: &now},
+				"cleanup":        {Status: action.StatusSucceeded, Provider: "exec", StartTime: &t0, EndTime: &now},
+			},
+			Outputs: map[string]action.OutputResult{"url": {Value: "https://example.invalid"}},
+		})
+		require.NoError(t, err)
+		require.Len(t, fv.Nodes, 5)
+		assert.Equal(t, "__resolvers_2", fv.Nodes[0].ID)
+		assert.Equal(t, 1, fv.Nodes[0].Phase)
+		assert.Equal(t, "emptyLoop", fv.Nodes[1].ID)
+		assert.Equal(t, 2, fv.Nodes[1].Phase)
+		assert.Equal(t, "__resolvers[0]", fv.Nodes[2].ID)
+		assert.Equal(t, 3, fv.Nodes[2].Phase)
+		assert.Equal(t, "cleanup", fv.Nodes[3].ID)
+		assert.Equal(t, 4, fv.Nodes[3].Phase)
+		assert.Equal(t, "__outputs", fv.Nodes[4].ID)
+		assert.Equal(t, 5, fv.Nodes[4].Phase)
+	})
+
+	t.Run("boundary width 164 keeps TD orientation from frame 0 through completion without LR-to-TD flip", func(t *testing.T) {
+		resGraph := &resolver.Graph{
+			Nodes: []*resolver.GraphNode{{Name: "env", Phase: 1, Type: resolver.TypeString}},
+		}
+		wf := &action.Workflow{
+			Actions: map[string]*action.Action{
+				"preflight": {Name: "preflight", Provider: "exec"},
+				"deploy":    {Name: "deploy", Provider: "exec", DependsOn: []string{"preflight"}},
+			},
+			Outputs: map[string]*action.WorkflowOutput{"endpoint": {}},
+		}
+		adapter := NewLiveActionAdapter(nil, LiveOptions{Title: "boundary-demo", TickInterval: -1})
+		defer adapter.Close()
+		adapter.SetResolverGraph(resGraph)
+		adapter.SetWorkflowPreview(wf)
+
+		frame0 := adapter.InitialSnapshot().(*View)
+		require.Len(t, frame0.Nodes, 4)
+
+		actGraph := &action.Graph{
+			Actions: map[string]*action.ExpandedAction{
+				"preflight": {Action: &action.Action{Name: "preflight", Provider: "exec"}, Section: "actions"},
+				"deploy":    {Action: &action.Action{Name: "deploy", Provider: "exec"}, Section: "actions", Dependencies: []string{"preflight"}},
+			},
+			ExecutionOrder: [][]string{{"preflight"}, {"deploy"}},
+		}
+		adapter.LoadActionGraph(actGraph)
+		now := time.Now()
+		t0 := now.Add(-10 * time.Millisecond)
+		fv, err := adapter.FinalGraphView(&action.ExecutionResult{
+			Graph:       actGraph,
+			FinalStatus: action.ExecutionSucceeded,
+			StartTime:   t0,
+			EndTime:     now,
+			Actions: map[string]*action.ActionResult{
+				"preflight": {Status: action.StatusSucceeded, Provider: "exec", StartTime: &t0, EndTime: &now},
+				"deploy":    {Status: action.StatusSucceeded, Provider: "exec", StartTime: &t0, EndTime: &now},
+			},
+			Outputs: map[string]action.OutputResult{"endpoint": {Value: "https://example.invalid"}},
+		})
+		require.NoError(t, err)
+		require.Len(t, fv.Nodes, 4)
+
+		_, ds, err := tui.ParseSchemaWithDisplay(SchemaJSON())
+		require.NoError(t, err)
+		root0, err := core.LoadObject(frame0)
+		require.NoError(t, err)
+		rootF, err := core.LoadObject(fv)
+		require.NoError(t, err)
+
+		// At width 164 (0.5 split -> ~80-col DAG pane), 3 stages fit LR (64 <= 80) while 4 stages require TD (87 > 80).
+		// Reserving the 4th Outputs stage from frame 0 keeps both snapshots in TD (vertical arrows ▼, never LR ->).
+		snap0 := tui.RenderSnapshot(root0, tui.Config{AppName: "scafctl run solution", Width: 164, Height: 34, NoColor: true, DisplaySchema: ds})
+		snapF := tui.RenderSnapshot(rootF, tui.Config{AppName: "scafctl run solution", Width: 164, Height: 34, NoColor: true, DisplaySchema: ds})
+		assert.Contains(t, snap0, "▼")
+		assert.NotContains(t, snap0, "Phase 1 ->")
+		assert.Contains(t, snapF, "▼")
+		assert.NotContains(t, snapF, "Phase 1 ->")
+	})
+
+	t.Run("reconciles input-only and expanded forEach preview dependencies, reuses terminal ID across outcomes, and keeps fatal errors failed under ValidationWarn", func(t *testing.T) {
+		// 1. ValidationWarn only downgrades validation failures, keeping resolve-phase errors failed even with deferred validation failures.
+		rg := &resolver.Graph{
+			Nodes: []*resolver.GraphNode{
+				{Name: "fatalRes", Phase: 1, Type: resolver.TypeString},
+				{Name: "valRes", Phase: 1, Type: resolver.TypeString},
+			},
+		}
+		rc := resolver.NewContext()
+		rc.SetResult("fatalRes", &resolver.ExecutionResult{
+			Status: resolver.ExecutionStatusFailed,
+			Phase:  1,
+			Error:  &resolver.ExecutionError{ResolverName: "fatalRes", Phase: "resolve", Cause: errors.New("boom")},
+		})
+		rc.SetResult("valRes", &resolver.ExecutionResult{
+			Status: resolver.ExecutionStatusFailed,
+			Phase:  1,
+			Error:  &resolver.AggregatedValidationError{ResolverName: "valRes"},
+		})
+		rc.SetDeferredValidation(&resolver.DeferredValidationSummary{
+			Failed: 1,
+			Results: []resolver.DeferredValidationFailure{
+				{ResolverName: "fatalRes", Failures: []resolver.ValidationFailure{{Rule: 0, Message: "secondary rule"}}},
+			},
+		})
+		execV := FromResolverExecution(rg, rc, map[string]any{}, ExecutionOptions{ValidationWarn: true})
+		require.Len(t, execV.Nodes, 2)
+		assert.Equal(t, "failed", execV.Nodes[0].Status, "resolve-phase failure must stay failed under ValidationWarn")
+		assert.Equal(t, "warning", execV.Nodes[1].Status, "validation-only failure downgrades to warning under ValidationWarn")
+
+		// 2. Preview dependency reconciliation (input-only __actions edge + expanded forEach target on empty loop) and sticky __outputs terminal ID on failure.
+		buildRef := celexp.Expression(`__actions.build.results.out`)
+		wf := &action.Workflow{
+			Actions: map[string]*action.Action{
+				"build": {
+					Name:     "build",
+					Provider: "exec",
+					ForEach:  &spec.ForEachClause{},
+				},
+				"emptyPost": {
+					Name:      "emptyPost",
+					Provider:  "exec",
+					DependsOn: []string{"build"},
+					ForEach:   &spec.ForEachClause{},
+				},
+				"verify": {
+					Name:     "verify",
+					Provider: "exec",
+					Inputs: map[string]*spec.ValueRef{
+						"artifact": {Expr: &buildRef},
+					},
+				},
+			},
+			Finally: map[string]*action.Action{
+				"cleanup": {
+					Name:     "cleanup",
+					Provider: "exec",
+					Inputs: map[string]*spec.ValueRef{
+						"artifact": {Expr: &buildRef},
+					},
+				},
+			},
+			Outputs: map[string]*action.WorkflowOutput{
+				"report": {},
+			},
+		}
+
+		adapter := NewLiveActionAdapter(nil, LiveOptions{Title: "reconcile-demo", TickInterval: -1, ValidationWarn: true})
+		defer adapter.Close()
+		adapter.SetResolverGraph(rg)
+		adapter.SetWorkflowPreview(wf)
+
+		// Resolver failure reuses the previewed "__outputs" terminal stage ID so drill-down stays open,
+		// and inherits LiveOptions.ValidationWarn so valRes stays warning while fatalRes stays failed.
+		failV, err := adapter.FinalWorkflowResolverFailureView(rg, rc, map[string]any{}, ExecutionOptions{}, "resolver failed")
+		require.NoError(t, err)
+		assert.Equal(t, "__outputs", failV.Nodes[len(failV.Nodes)-1].ID)
+		assert.Equal(t, "Resolvers Failed", failV.Nodes[len(failV.Nodes)-1].Label)
+		assert.Equal(t, "failed", failV.Nodes[0].Resolvers[0].Status)
+		assert.Equal(t, "warning", failV.Nodes[0].Resolvers[1].Status)
+
+		// Lightweight runtime graph (SkipInputMaterialization) omits verify's input-only dep, omits emptyPost,
+		// and carries unexpanded CrossSectionRefs: ["build"] on finally cleanup:
+		// LoadActionGraph and FinalGraphView must rewrite build -> build[0], build[1] without leaving dangling "build".
+		actGraph := &action.Graph{
+			Actions: map[string]*action.ExpandedAction{
+				"build[0]": {
+					Action:          &action.Action{Name: "build", Provider: "exec"},
+					ExpandedName:    "build[0]",
+					Section:         "actions",
+					ForEachMetadata: &action.ForEachExpansionMetadata{ExpandedFrom: "build", Index: 0},
+				},
+				"build[1]": {
+					Action:          &action.Action{Name: "build", Provider: "exec"},
+					ExpandedName:    "build[1]",
+					Section:         "actions",
+					ForEachMetadata: &action.ForEachExpansionMetadata{ExpandedFrom: "build", Index: 1},
+				},
+				"verify": {
+					Action:       &action.Action{Name: "verify", Provider: "exec"},
+					ExpandedName: "verify",
+					Section:      "actions",
+				},
+				"cleanup": {
+					Action:           &action.Action{Name: "cleanup", Provider: "exec"},
+					ExpandedName:     "cleanup",
+					Section:          "finally",
+					CrossSectionRefs: []string{"build"},
+				},
+			},
+			ExecutionOrder: [][]string{{"build[0]", "build[1]", "verify"}},
+			FinallyOrder:   [][]string{{"cleanup"}},
+		}
+		adapter.LoadActionGraph(actGraph)
+		liveSnap := adapter.Snapshot().(*View)
+		byID := make(map[string]Node, len(liveSnap.Nodes))
+		for _, n := range liveSnap.Nodes {
+			byID[n.ID] = n
+		}
+		assert.Equal(t, []string{"build[0]", "build[1]"}, byID["emptyPost"].DependsOn)
+		assert.Equal(t, []string{"build[0]", "build[1]"}, byID["verify"].DependsOn)
+		assert.Equal(t, []string{"build[0]", "build[1]"}, byID["cleanup"].CrossSectionRefs)
+		assert.Equal(t, 3, byID["verify"].Phase)
+
+		// FinalGraphView when every output failed (len(result.Outputs) == 0) also reuses "__outputs" terminal ID.
+		now := time.Now()
+		t0 := now.Add(-10 * time.Millisecond)
+		finalNoOut, err := adapter.FinalGraphView(&action.ExecutionResult{
+			Graph:       actGraph,
+			FinalStatus: action.ExecutionFailed,
+			StartTime:   t0,
+			EndTime:     now,
+			Actions: map[string]*action.ActionResult{
+				"build[0]": {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+				"build[1]": {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+				"verify":   {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+				"cleanup":  {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+			},
+		})
+		require.NoError(t, err)
+		finalByID := make(map[string]Node, len(finalNoOut.Nodes))
+		for _, n := range finalNoOut.Nodes {
+			finalByID[n.ID] = n
+		}
+		assert.Equal(t, []string{"build[0]", "build[1]"}, finalByID["emptyPost"].DependsOn)
+		assert.Equal(t, []string{"build[0]", "build[1]"}, finalByID["verify"].DependsOn)
+		assert.Equal(t, []string{"build[0]", "build[1]"}, finalByID["cleanup"].CrossSectionRefs)
+		assert.Equal(t, "__outputs", finalNoOut.Nodes[len(finalNoOut.Nodes)-1].ID)
+		assert.Equal(t, "Run Failed", finalNoOut.Nodes[len(finalNoOut.Nodes)-1].Label)
+	})
+}
+
+func TestLiveActionAdapter_ReappliesRedactionAndConsistentExclusivePhases(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reapplies RedactValue on cached resolver rows when run tracker learns credential later", func(t *testing.T) {
+		t.Parallel()
+
+		tracker := redact.NewTracker()
+		rg := &resolver.Graph{
+			Nodes: []*resolver.GraphNode{
+				{Name: "cfg", Phase: 1, Type: resolver.TypeObject},
+			},
+		}
+		rc := resolver.NewContext()
+		rawCfg := map[string]any{
+			"endpoint": "https://api.example.test",
+			"token":    "dyn-action-secret-987654",
+		}
+		rc.SetResult("cfg", &resolver.ExecutionResult{
+			Value:         rawCfg,
+			Status:        resolver.ExecutionStatusSuccess,
+			Phase:         1,
+			TotalDuration: 4 * time.Millisecond,
+		})
+
+		adapter := NewLiveActionAdapter(nil, LiveOptions{
+			Title:        "late-secret-demo",
+			TickInterval: -1,
+			RedactString: tracker.RedactString,
+			RedactValue: func(v any) any {
+				return redact.DisplayAny(v, nil, tracker)
+			},
+		})
+		defer adapter.Close()
+
+		wf := &action.Workflow{
+			Actions: map[string]*action.Action{
+				"deploy": {Name: "deploy", Provider: "exec"},
+			},
+		}
+		adapter.SetResolverGraph(rg)
+		adapter.SetWorkflowPreview(wf)
+		adapter.SetResolverResults(rg, rc, map[string]any{"cfg": rawCfg}, ExecutionOptions{})
+
+		// Before any credential is tracked, the non-sensitive resolver value is visible.
+		beforeSnap := adapter.Snapshot().(*View)
+		require.Len(t, beforeSnap.Nodes[0].Resolvers, 1)
+		assert.Equal(t, "dyn-action-secret-987654", beforeSnap.Nodes[0].Resolvers[0].Value.(map[string]any)["token"])
+
+		// An action resolves a credential matching the cached resolver field.
+		tracker.Track("dyn-action-secret-987654")
+
+		afterSnap := adapter.Snapshot().(*View)
+		require.Len(t, afterSnap.Nodes[0].Resolvers, 1)
+		assert.Equal(t, redact.RedactedPlaceholder, afterSnap.Nodes[0].Resolvers[0].Value.(map[string]any)["token"])
+		assert.Equal(t, "https://api.example.test", afterSnap.Nodes[0].Resolvers[0].Value.(map[string]any)["endpoint"])
+
+		actGraph, err := action.BuildGraph(context.Background(), wf, nil, &action.BuildGraphOptions{SkipInputMaterialization: true})
+		require.NoError(t, err)
+		adapter.LoadActionGraph(actGraph)
+
+		now := time.Now()
+		t0 := now.Add(-5 * time.Millisecond)
+		finalV, err := adapter.FinalGraphView(&action.ExecutionResult{
+			Graph:       actGraph,
+			FinalStatus: action.ExecutionSucceeded,
+			StartTime:   t0,
+			EndTime:     now,
+			Actions: map[string]*action.ActionResult{
+				"deploy": {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+			},
+		})
+		require.NoError(t, err)
+		require.Len(t, finalV.Nodes[0].Resolvers, 1)
+		assert.Equal(t, redact.RedactedPlaceholder, finalV.Nodes[0].Resolvers[0].Value.(map[string]any)["token"])
+	})
+
+	t.Run("preserves consistent display phases for exclusive one-item forEach and build-docs roots", func(t *testing.T) {
+		t.Parallel()
+
+		rg := &resolver.Graph{
+			Nodes: []*resolver.GraphNode{{Name: "targets", Phase: 1, Type: resolver.TypeArray}},
+		}
+		targetsExpr := celexp.Expression(`_.targets`)
+		wf := &action.Workflow{
+			Actions: map[string]*action.Action{
+				"build": {
+					Name:      "build",
+					Provider:  "exec",
+					Exclusive: []string{"build-docs"},
+					ForEach: &spec.ForEachClause{
+						In: &spec.ValueRef{Expr: &targetsExpr},
+					},
+				},
+				"build-docs": {
+					Name:      "build-docs",
+					Provider:  "exec",
+					Exclusive: []string{"build"},
+				},
+			},
+		}
+
+		adapter := NewLiveActionAdapter(nil, LiveOptions{Title: "excl-foreach", TickInterval: -1})
+		defer adapter.Close()
+		adapter.SetResolverGraph(rg)
+		adapter.SetWorkflowPreview(wf)
+
+		initV := adapter.InitialSnapshot().(*View)
+		require.Len(t, initV.Nodes, 4)
+		assert.Equal(t, "Resolvers", initV.Nodes[0].Label)
+		assert.Equal(t, 1, initV.Nodes[0].Phase)
+		assert.Equal(t, "build", initV.Nodes[1].ID)
+		assert.Equal(t, 2, initV.Nodes[1].Phase)
+		assert.Equal(t, "build-docs", initV.Nodes[2].ID)
+		assert.Equal(t, 3, initV.Nodes[2].Phase)
+		assert.Equal(t, "__summary", initV.Nodes[3].ID)
+		assert.Equal(t, 4, initV.Nodes[3].Phase)
+
+		resolverData := map[string]any{"targets": []any{"linux"}}
+		lightGraph, err := action.BuildGraph(context.Background(), wf, resolverData, &action.BuildGraphOptions{
+			SkipInputMaterialization: true,
+		})
+		require.NoError(t, err)
+		// Expansion reverses lexical order ("build-docs" < "build[0]") in runtime ExecutionOrder.
+		require.Equal(t, [][]string{{"build-docs"}, {"build[0]"}}, lightGraph.ExecutionOrder)
+
+		adapter.LoadActionGraph(lightGraph)
+		adapter.OnPhaseStart(0, []string{"build-docs"})
+		adapter.OnPhaseStart(1, []string{"build[0]"})
+
+		liveV := adapter.Snapshot().(*View)
+		require.Len(t, liveV.Nodes, 4)
+		assert.Equal(t, "build[0]", liveV.Nodes[1].ID)
+		assert.Equal(t, 2, liveV.Nodes[1].Phase, "build[0] must stay in Phase 2 instead of collapsing into Phase 3")
+		assert.Equal(t, "build-docs", liveV.Nodes[2].ID)
+		assert.Equal(t, 3, liveV.Nodes[2].Phase, "build-docs must stay in Phase 3")
+		assert.Equal(t, 4, liveV.Nodes[3].Phase)
+
+		fullGraph, err := action.BuildGraph(context.Background(), wf, resolverData, nil)
+		require.NoError(t, err)
+		now := time.Now()
+		t0 := now.Add(-5 * time.Millisecond)
+		finalV, err := adapter.FinalGraphView(&action.ExecutionResult{
+			Graph:       fullGraph,
+			FinalStatus: action.ExecutionSucceeded,
+			StartTime:   t0,
+			EndTime:     now,
+			Actions: map[string]*action.ActionResult{
+				"build[0]":   {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+				"build-docs": {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+			},
+		})
+		require.NoError(t, err)
+		require.Len(t, finalV.Nodes, 4)
+		assert.Equal(t, "build[0]", finalV.Nodes[1].ID)
+		assert.Equal(t, 2, finalV.Nodes[1].Phase)
+		assert.Equal(t, "build-docs", finalV.Nodes[2].ID)
+		assert.Equal(t, 3, finalV.Nodes[2].Phase)
+		assert.Equal(t, 4, finalV.Nodes[3].Phase)
+	})
+
+	t.Run("preserves consistent display phases for input-only dependency combined with exclusive", func(t *testing.T) {
+		t.Parallel()
+
+		rg := &resolver.Graph{
+			Nodes: []*resolver.GraphNode{{Name: "env", Phase: 1, Type: resolver.TypeString}},
+		}
+		setupRef := celexp.Expression(`__actions.setup.results.url`)
+		wf := &action.Workflow{
+			Actions: map[string]*action.Action{
+				"setup": {
+					Name:     "setup",
+					Provider: "exec",
+				},
+				"migrate": {
+					Name:      "migrate",
+					Provider:  "exec",
+					Exclusive: []string{"seed"},
+					Inputs: map[string]*spec.ValueRef{
+						"url": {Expr: &setupRef},
+					},
+				},
+				"seed": {
+					Name:      "seed",
+					Provider:  "exec",
+					Exclusive: []string{"migrate"},
+				},
+			},
+		}
+
+		adapter := NewLiveActionAdapter(nil, LiveOptions{Title: "excl-input-dep", TickInterval: -1})
+		defer adapter.Close()
+		adapter.SetResolverGraph(rg)
+		adapter.SetWorkflowPreview(wf)
+
+		phaseMap := func(v *View) map[string]int {
+			m := make(map[string]int, len(v.Nodes))
+			for _, n := range v.Nodes {
+				m[n.ID] = n.Phase
+			}
+			return m
+		}
+
+		initPhases := phaseMap(adapter.InitialSnapshot().(*View))
+		assert.Equal(t, map[string]int{
+			"__resolvers": 1,
+			"seed":        2,
+			"setup":       2,
+			"migrate":     3,
+			"__summary":   4,
+		}, initPhases)
+
+		resolverData := map[string]any{"env": "dev"}
+		lightGraph, err := action.BuildGraph(context.Background(), wf, resolverData, &action.BuildGraphOptions{
+			SkipInputMaterialization: true,
+		})
+		require.NoError(t, err)
+		adapter.LoadActionGraph(lightGraph)
+
+		livePhases := phaseMap(adapter.Snapshot().(*View))
+		assert.Equal(t, initPhases, livePhases, "lightweight graph handoff must not shift exclusive nodes")
+
+		fullGraph, err := action.BuildGraph(context.Background(), wf, resolverData, nil)
+		require.NoError(t, err)
+		now := time.Now()
+		t0 := now.Add(-5 * time.Millisecond)
+		finalV, err := adapter.FinalGraphView(&action.ExecutionResult{
+			Graph:       fullGraph,
+			FinalStatus: action.ExecutionSucceeded,
+			StartTime:   t0,
+			EndTime:     now,
+			Actions: map[string]*action.ActionResult{
+				"setup":   {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+				"seed":    {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+				"migrate": {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, initPhases, phaseMap(finalV), "final graph must preserve identical display phases")
+	})
+
+	t.Run("refreshes elapsed timer on preview-backed runs after node callbacks finish until Finish", func(t *testing.T) {
+		t.Parallel()
+
+		rg := &resolver.Graph{
+			Nodes: []*resolver.GraphNode{{Name: "r1", Phase: 1, Type: resolver.TypeString}},
+		}
+		wf := &action.Workflow{
+			Actions: map[string]*action.Action{
+				"act1": {Name: "act1", Provider: "exec"},
+			},
+			Outputs: map[string]*action.WorkflowOutput{
+				"out": {},
+			},
+		}
+
+		adapter := NewLiveActionAdapter(nil, LiveOptions{
+			Title:        "timer-demo",
+			TickInterval: 15 * time.Millisecond,
+		})
+		defer adapter.Close()
+		adapter.SetResolverGraph(rg)
+		adapter.SetWorkflowPreview(wf)
+		adapter.Start()
+
+		rcb := adapter.ResolverCallback()
+		rcb.OnPhaseStart(1, []string{"r1"})
+		rcb.OnResolverComplete("r1", 2*time.Millisecond)
+
+		// Drain any buffered update from OnResolverComplete, then verify ticker keeps firing
+		// during post-resolver deferred validation when no node status is "running".
+		select {
+		case <-adapter.Updates():
+		default:
+		}
+
+		select {
+		case snap := <-adapter.Updates():
+			v, ok := snap.(*View)
+			require.True(t, ok)
+			assert.Equal(t, "running", v.Summary["status"])
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("expected ticker refresh while deferred resolver validation is in flight")
+		}
+
+		actGraph, err := action.BuildGraph(context.Background(), wf, nil, &action.BuildGraphOptions{SkipInputMaterialization: true})
+		require.NoError(t, err)
+		adapter.LoadActionGraph(actGraph)
+		adapter.OnPhaseStart(0, []string{"act1"})
+		adapter.OnActionStart("act1", "exec")
+		adapter.OnActionComplete("act1", nil)
+
+		// Drain callback snapshot, then verify ticker keeps firing while workflow outputs evaluate.
+		select {
+		case <-adapter.Updates():
+		default:
+		}
+
+		select {
+		case snap := <-adapter.Updates():
+			v, ok := snap.(*View)
+			require.True(t, ok)
+			assert.Equal(t, "running", v.Summary["status"])
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("expected ticker refresh while workflow outputs are still evaluating")
+		}
+
+		adapter.Finish(&View{Title: "done", Summary: map[string]any{"status": "succeeded"}})
+	})
+
+	t.Run("refreshes non-preview resolver stage before LoadActionGraph and pauses once idle", func(t *testing.T) {
+		t.Parallel()
+
+		rg := &resolver.Graph{
+			Nodes: []*resolver.GraphNode{{Name: "r1", Phase: 1, Type: resolver.TypeString}},
+		}
+		wf := &action.Workflow{
+			Actions: map[string]*action.Action{
+				"act1": {Name: "act1", Provider: "exec"},
+			},
+		}
+
+		adapter := NewLiveActionAdapter(nil, LiveOptions{
+			Title:        "non-preview-timer",
+			TickInterval: 15 * time.Millisecond,
+		})
+		defer adapter.Close()
+		adapter.SetResolverGraph(rg)
+		adapter.Start()
+
+		rcb := adapter.ResolverCallback()
+		rcb.OnPhaseStart(1, []string{"r1"})
+		rcb.OnResolverComplete("r1", 2*time.Millisecond)
+
+		select {
+		case <-adapter.Updates():
+		default:
+		}
+
+		select {
+		case snap := <-adapter.Updates():
+			v, ok := snap.(*View)
+			require.True(t, ok)
+			assert.Equal(t, "running", v.Summary["status"])
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("expected ticker refresh before LoadActionGraph on non-preview resolver stage")
+		}
+
+		actGraph, err := action.BuildGraph(context.Background(), wf, nil, &action.BuildGraphOptions{SkipInputMaterialization: true})
+		require.NoError(t, err)
+		adapter.LoadActionGraph(actGraph)
+
+		select {
+		case <-adapter.Updates():
+		default:
+		}
+
+		select {
+		case <-adapter.Updates():
+			t.Fatal("expected non-preview ticker to pause once LoadActionGraph completes with no running action")
+		case <-time.After(60 * time.Millisecond):
+		}
+	})
 }
