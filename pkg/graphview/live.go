@@ -4,6 +4,7 @@
 package graphview
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -16,12 +17,13 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
+	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/format"
 )
 
 const (
-	// DefaultLiveTickInterval is the elapsed-time refresh cadence while at
-	// least one node is actively running.
+	// DefaultLiveTickInterval is the elapsed-time refresh cadence while a run
+	// has active work or a preview-backed pipeline remains in flight.
 	DefaultLiveTickInterval = 250 * time.Millisecond
 
 	// DefaultStreamPublishInterval throttles snapshot publications triggered by
@@ -42,8 +44,8 @@ type LiveOptions struct {
 	RedactString func(string) string
 
 	// RedactValue scrubs sensitive resolver values, tracked credentials, and
-	// sensitive output values from structured workflow outputs before attaching
-	// them to the final graph view.
+	// sensitive output values from live and final resolver items and structured
+	// workflow outputs.
 	RedactValue func(any) any
 
 	// TickInterval sets the periodic elapsed-duration refresh cadence.
@@ -57,6 +59,10 @@ type LiveOptions struct {
 	// OutputBufferLines sets the per-action LineRingBuffer line capacity.
 	// Values <= 0 use DefaultOutputBufferLines.
 	OutputBufferLines int
+
+	// ValidationWarn classifies validation-only resolver callback failures as
+	// warnings rather than failures while resolvers are in flight in LiveActionAdapter.
+	ValidationWarn bool
 }
 
 func normalizeLiveOptions(opts LiveOptions, defaultTitle string) LiveOptions {
@@ -209,7 +215,11 @@ func (s *liveNodeState) buildSubtitle(now time.Time, lastLine string) string {
 			parts = append(parts, "skipped")
 		}
 	case s.status == "pending":
-		parts = append(parts, "pending")
+		if s.provider != "" {
+			parts = append(parts, s.provider)
+		} else if s.nodeType != "" {
+			parts = append(parts, s.nodeType)
+		}
 	case s.status == "running":
 		if s.forEachTotal > 0 {
 			parts = append(parts, fmt.Sprintf("%d/%d", s.forEachCompleted, s.forEachTotal))
@@ -223,7 +233,7 @@ func (s *liveNodeState) buildSubtitle(now time.Time, lastLine string) string {
 			parts = append(parts, "running")
 		}
 		if lastLine != "" {
-			parts = append(parts, truncateInline(lastLine, DefaultInlineSummaryMaxChars))
+			parts = append(parts, truncateInline(lastLine))
 		}
 	default:
 		if d := s.effectiveDuration(now); d > 0 {
@@ -232,9 +242,9 @@ func (s *liveNodeState) buildSubtitle(now time.Time, lastLine string) string {
 			parts = append(parts, s.provider)
 		}
 		if s.status == "failed" && s.errText != "" {
-			parts = append(parts, truncateInline(firstLine(s.errText), DefaultInlineSummaryMaxChars))
+			parts = append(parts, truncateInline(firstLine(s.errText)))
 		} else if lastLine != "" {
-			parts = append(parts, truncateInline(lastLine, DefaultInlineSummaryMaxChars))
+			parts = append(parts, truncateInline(lastLine))
 		}
 	}
 	return strings.Join(parts, " · ")
@@ -248,27 +258,23 @@ func firstLine(s string) string {
 	return s
 }
 
-func truncateInline(s string, maxChars int) string {
+func truncateInline(s string) string {
 	s = strings.TrimSpace(s)
-	if maxChars <= 0 {
-		return s
-	}
 	runes := []rune(s)
-	if len(runes) <= maxChars {
+	if len(runes) <= DefaultInlineSummaryMaxChars {
 		return s
 	}
-	if maxChars <= 3 {
-		return string(runes[:maxChars])
-	}
-	return string(runes[:maxChars-3]) + "..."
+	return string(runes[:DefaultInlineSummaryMaxChars-3]) + "..."
 }
 
-func countStatuses(nodes map[string]*liveNodeState) (total, succeeded, running, failed, skipped, pending int) {
+func countStatuses(nodes map[string]*liveNodeState) (total, succeeded, warning, running, failed, skipped, pending int) {
 	total = len(nodes)
 	for _, n := range nodes {
 		switch n.status {
 		case "succeeded":
 			succeeded++
+		case "warning":
+			warning++
 		case "running":
 			running++
 		case "failed":
@@ -279,51 +285,42 @@ func countStatuses(nodes map[string]*liveNodeState) (total, succeeded, running, 
 			pending++
 		}
 	}
-	return total, succeeded, running, failed, skipped, pending
+	return total, succeeded, warning, running, failed, skipped, pending
 }
 
-func overallLiveStatus(total, succeeded, running, failed, skipped, pending int) string {
+func overallLiveStatus(total, succeeded, warning, running, failed, skipped, pending int) string {
 	if running > 0 {
 		return "running"
 	}
 	if failed > 0 && pending == 0 {
 		return "failed"
 	}
-	if total > 0 && pending == 0 && (succeeded+skipped) == total {
+	if total > 0 && pending == 0 && (succeeded+warning+skipped) == total {
 		return "succeeded"
 	}
 	return "running"
 }
 
-func buildSnapshotsFromNodes(
-	opts LiveOptions,
-	startedAt time.Time,
+func snapshotNodesFromState(
 	nodes map[string]*liveNodeState,
 	buffers map[string]*LineRingBuffer,
 	now time.Time,
-) *View {
-	total, succeeded, running, failed, skipped, pending := countStatuses(nodes)
-	overall := overallLiveStatus(total, succeeded, running, failed, skipped, pending)
-	elapsed := format.Duration(max(now.Sub(startedAt), 0))
-	title := fmt.Sprintf("%s (%s · %s)", opts.Title, overall, elapsed)
-
-	summary := map[string]any{
-		"status":    overall,
-		"elapsed":   elapsed,
-		"total":     total,
-		"succeeded": succeeded,
-		"running":   running,
-		"failed":    failed,
-		"skipped":   skipped,
-		"pending":   pending,
-	}
-
+	minPhase int,
+) []Node {
 	graphNodes := make([]Node, 0, len(nodes))
 	for _, st := range nodes {
 		var outPreview, lastLine string
 		if buf := buffers[st.id]; buf != nil {
-			outPreview = buf.String()
-			lastLine = buf.LastNonEmptyLine()
+			lines := buf.Lines()
+			if len(lines) > 0 {
+				outPreview = strings.Join(lines, "\n")
+				for i := len(lines) - 1; i >= 0; i-- {
+					if trimmed := strings.TrimSpace(lines[i]); trimmed != "" {
+						lastLine = trimmed
+						break
+					}
+				}
+			}
 		}
 		durStr := ""
 		if d := st.effectiveDuration(now); d > 0 {
@@ -333,7 +330,7 @@ func buildSnapshotsFromNodes(
 			ID:               st.id,
 			Label:            st.label,
 			Kind:             st.kind,
-			Phase:            max(st.phase, 1),
+			Phase:            max(st.phase, minPhase),
 			DependsOn:        slices.Clone(st.dependsOn),
 			Status:           st.status,
 			Duration:         durStr,
@@ -350,6 +347,36 @@ func buildSnapshotsFromNodes(
 		})
 	}
 	sortNodes(graphNodes)
+	return graphNodes
+}
+
+func buildSnapshotsFromNodes(
+	opts LiveOptions,
+	startedAt time.Time,
+	nodes map[string]*liveNodeState,
+	buffers map[string]*LineRingBuffer,
+	now time.Time,
+) *View {
+	total, succeeded, warning, running, failed, skipped, pending := countStatuses(nodes)
+	overall := overallLiveStatus(total, succeeded, warning, running, failed, skipped, pending)
+	elapsed := format.Duration(max(now.Sub(startedAt), 0))
+	title := fmt.Sprintf("%s (%s · %s)", opts.Title, overall, elapsed)
+
+	summary := map[string]any{
+		"status":    overall,
+		"elapsed":   elapsed,
+		"total":     total,
+		"succeeded": succeeded,
+		"running":   running,
+		"failed":    failed,
+		"skipped":   skipped,
+		"pending":   pending,
+	}
+	if warning > 0 {
+		summary["warning"] = warning
+	}
+
+	graphNodes := snapshotNodesFromState(nodes, buffers, now, 1)
 	view := &View{
 		Title:   title,
 		Nodes:   graphNodes,
@@ -379,6 +406,51 @@ func uniqueNodeID(nodes []Node, base string) string {
 	}
 }
 
+func uniqueNodeIDPrefer(nodes []Node, preferred, base string) string {
+	if preferred == "" {
+		return uniqueNodeID(nodes, base)
+	}
+	existing := make(map[string]struct{}, len(nodes))
+	for _, n := range nodes {
+		existing[n.ID] = struct{}{}
+	}
+	if _, taken := existing[preferred]; !taken {
+		return preferred
+	}
+	return uniqueNodeID(nodes, base)
+}
+
+func allocateStickyStageID(current, base string, taken map[string]struct{}) string {
+	if current != "" {
+		if _, collision := taken[current]; !collision {
+			return current
+		}
+	} else if _, collision := taken[base]; !collision {
+		return base
+	}
+	for i := 2; ; i++ {
+		cand := fmt.Sprintf("%s_%d", base, i)
+		if _, collision := taken[cand]; !collision {
+			return cand
+		}
+	}
+}
+
+func isValidationOnlyResolverError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var aggVal *resolver.AggregatedValidationError
+	if errors.As(err, &aggVal) {
+		return true
+	}
+	var execErr *resolver.ExecutionError
+	if errors.As(err, &execErr) {
+		return execErr.Phase == "validate"
+	}
+	return false
+}
+
 func sortedOutputItems(outputs map[string]any) []OutputItem {
 	if len(outputs) == 0 {
 		return nil
@@ -396,14 +468,38 @@ func sortedOutputItems(outputs map[string]any) []OutputItem {
 	return items
 }
 
-func joinNonEmpty(sep string, parts ...string) string {
+func joinSubtitleParts(parts ...string) string {
 	var out []string
 	for _, p := range parts {
 		if p != "" {
 			out = append(out, p)
 		}
 	}
-	return strings.Join(out, sep)
+	return strings.Join(out, " · ")
+}
+
+type liveResolverItemState struct {
+	name        string
+	phase       int
+	status      string
+	startedAt   time.Time
+	duration    time.Duration
+	hasDuration bool
+	value       any
+	hasValue    bool
+	errText     string
+}
+
+func (s *liveResolverItemState) effectiveDuration(now time.Time) time.Duration {
+	if s.hasDuration {
+		return s.duration
+	}
+	if s.status == "running" && !s.startedAt.IsZero() {
+		if d := now.Sub(s.startedAt); d > 0 {
+			return d
+		}
+	}
+	return 0
 }
 
 // LiveActionAdapter bridges action.ProgressCallback (and optionally a preceding
@@ -419,9 +515,24 @@ type LiveActionAdapter struct {
 	inFinally         bool
 	mainPhases        int
 	actionGraph       *action.Graph
+	actionLoaded      bool
 	nodes             map[string]*liveNodeState
 	buffers           map[string]*LineRingBuffer
 	lastStreamPublish time.Time
+
+	hasResolvers         bool
+	resolverStageID      string
+	resolverStartedAt    time.Time
+	resolverCompletedAt  time.Time
+	resolverCurrentPhase int
+	resolverItems        map[string]*liveResolverItemState
+	resolverStageError   string
+
+	hasWorkflowPreview bool
+	previewOutputCount int
+	previewActions     []inspect.WorkflowGraphNode
+	previewForEach     map[string]bool
+	terminalStageID    string
 
 	ticker liveTicker
 }
@@ -452,75 +563,438 @@ func (a *LiveActionAdapter) scrub(s string) string {
 	return a.opts.RedactString(s)
 }
 
+func (a *LiveActionAdapter) phaseOffsetLocked() int {
+	if a.hasResolvers {
+		return 1
+	}
+	return 0
+}
+
+func (a *LiveActionAdapter) recomputeResolverStageIDLocked() {
+	taken := make(map[string]struct{}, len(a.nodes))
+	for id := range a.nodes {
+		taken[id] = struct{}{}
+	}
+	for _, pn := range a.previewActions {
+		taken[pn.Name] = struct{}{}
+	}
+	if a.hasResolvers {
+		a.resolverStageID = allocateStickyStageID(a.resolverStageID, "__resolvers", taken)
+		taken[a.resolverStageID] = struct{}{}
+	} else {
+		a.resolverStageID = ""
+	}
+	if a.hasWorkflowPreview {
+		termBase := "__summary"
+		if a.previewOutputCount > 0 {
+			termBase = "__outputs"
+		}
+		a.terminalStageID = allocateStickyStageID(a.terminalStageID, termBase, taken)
+	} else {
+		a.terminalStageID = ""
+	}
+}
+
+func (a *LiveActionAdapter) enableResolversLocked() {
+	if a.hasResolvers {
+		return
+	}
+	a.hasResolvers = true
+	if a.resolverItems == nil {
+		a.resolverItems = make(map[string]*liveResolverItemState)
+	}
+	for _, st := range a.nodes {
+		st.phase = max(st.phase, 1) + 1
+	}
+	a.recomputeResolverStageIDLocked()
+}
+
+func buildExpansionMaps(nodes []Node, emptyForEach map[string]bool) (expansions map[string][]string, presentIDs map[string]bool) {
+	expansions = make(map[string][]string)
+	presentIDs = make(map[string]bool, len(nodes))
+	for _, n := range nodes {
+		presentIDs[n.ID] = true
+		if n.ForEachFrom != "" {
+			expansions[n.ForEachFrom] = append(expansions[n.ForEachFrom], n.ID)
+		}
+	}
+	for name := range emptyForEach {
+		presentIDs[name] = true
+	}
+	return expansions, presentIDs
+}
+
+func reconcilePreviewDeps(runtimeDeps, previewDeps []string, expansions map[string][]string, presentIDs map[string]bool) []string {
+	if len(runtimeDeps) == 0 && len(previewDeps) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(runtimeDeps))
+	var out []string
+	add := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, exists := seen[id]; !exists {
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+	}
+	resolveDep := func(dep string) {
+		if iters := expansions[dep]; len(iters) > 0 {
+			for _, iterID := range iters {
+				add(iterID)
+			}
+		} else if presentIDs[dep] {
+			add(dep)
+		}
+	}
+	for _, dep := range runtimeDeps {
+		resolveDep(dep)
+	}
+	for _, dep := range previewDeps {
+		resolveDep(dep)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.Sort(out)
+	return out
+}
+
+func previewMaxMainPhase(previewActions []inspect.WorkflowGraphNode) int {
+	maxMain := 0
+	for _, pn := range previewActions {
+		if pn.Section != "finally" && pn.Phase > maxMain {
+			maxMain = pn.Phase
+		}
+	}
+	return maxMain
+}
+
+func resolveDisplayPhase(
+	n Node,
+	offset int,
+	runtimeMainPhases int,
+	previewMaxMain int,
+	hasPreview bool,
+	previewByName map[string]inspect.WorkflowGraphNode,
+) int {
+	dispPhase := offset + max(n.Phase, 1)
+	if !hasPreview {
+		return dispPhase
+	}
+	origName := n.ForEachFrom
+	if origName == "" {
+		origName = n.ID
+	}
+	if pn, ok := previewByName[origName]; ok {
+		return offset + max(pn.Phase, 1)
+	}
+	if n.Section == "finally" && previewMaxMain > 0 {
+		finallyRel := max(n.Phase-runtimeMainPhases, 1)
+		return offset + previewMaxMain + finallyRel
+	}
+	return dispPhase
+}
+
 func (a *LiveActionAdapter) loadActionGraphLocked(graph *action.Graph) {
 	a.actionGraph = graph
+	a.actionLoaded = graph != nil
 	a.nodes = make(map[string]*liveNodeState)
 	a.currentPhase = 0
 	a.inFinally = false
 	if graph == nil {
 		a.mainPhases = 0
+		a.recomputeResolverStageIDLocked()
 		return
 	}
-	a.mainPhases = len(graph.ExecutionOrder)
+	offset := a.phaseOffsetLocked()
+	previewByName := make(map[string]inspect.WorkflowGraphNode, len(a.previewActions))
+	for _, pn := range a.previewActions {
+		previewByName[pn.Name] = pn
+	}
+	previewMaxMain := previewMaxMainPhase(a.previewActions)
+	if a.hasWorkflowPreview && previewMaxMain > 0 {
+		a.mainPhases = previewMaxMain
+	} else {
+		a.mainPhases = len(graph.ExecutionOrder)
+	}
 	base := FromActionGraph(graph)
+
+	seenPreviewNames := make(map[string]bool, len(base.Nodes))
+	for _, n := range base.Nodes {
+		origName := n.ForEachFrom
+		if origName == "" {
+			origName = n.ID
+		}
+		seenPreviewNames[origName] = true
+	}
+
+	emptyForEach := make(map[string]bool)
+	if a.hasWorkflowPreview {
+		for _, pn := range a.previewActions {
+			if !seenPreviewNames[pn.Name] && a.previewForEach[pn.Name] {
+				emptyForEach[pn.Name] = true
+			}
+		}
+	}
+	expansions, presentIDs := buildExpansionMaps(base.Nodes, emptyForEach)
+
 	for _, n := range base.Nodes {
 		status := n.Status
 		if status == "" {
 			status = "pending"
 		}
+		providerName := n.Provider
+		if providerName == "" {
+			if exp := graph.Actions[n.ID]; exp != nil && exp.Action != nil && exp.Call != "" {
+				providerName = "call:" + exp.Call
+			}
+		}
+		origName := n.ForEachFrom
+		if origName == "" {
+			origName = n.ID
+		}
+		dispPhase := resolveDisplayPhase(n, offset, len(graph.ExecutionOrder), previewMaxMain, a.hasWorkflowPreview, previewByName)
+		deps := slices.Clone(n.DependsOn)
+		crossRefs := slices.Clone(n.CrossSectionRefs)
+		if a.hasWorkflowPreview {
+			if pn, ok := previewByName[origName]; ok {
+				deps = reconcilePreviewDeps(n.DependsOn, pn.SameSectionDeps, expansions, presentIDs)
+				crossRefs = reconcilePreviewDeps(n.CrossSectionRefs, pn.CrossSectionRefs, expansions, presentIDs)
+			}
+		}
 		a.nodes[n.ID] = &liveNodeState{
 			id:               n.ID,
 			label:            n.Label,
 			kind:             n.Kind,
-			phase:            max(n.Phase, 1),
-			dependsOn:        slices.Clone(n.DependsOn),
+			phase:            dispPhase,
+			dependsOn:        deps,
 			status:           status,
-			provider:         n.Provider,
+			provider:         providerName,
 			section:          n.Section,
 			conditional:      n.Conditional,
-			crossSectionRefs: slices.Clone(n.CrossSectionRefs),
+			crossSectionRefs: crossRefs,
 			forEachFrom:      n.ForEachFrom,
 		}
 	}
+
+	if a.hasWorkflowPreview {
+		for _, pn := range a.previewActions {
+			if !emptyForEach[pn.Name] {
+				continue
+			}
+			kind := "action"
+			if pn.Section == "finally" {
+				kind = "finally"
+			}
+			a.nodes[pn.Name] = &liveNodeState{
+				id:               pn.Name,
+				label:            pn.Name,
+				kind:             kind,
+				phase:            offset + max(pn.Phase, 1),
+				dependsOn:        reconcilePreviewDeps(nil, pn.SameSectionDeps, expansions, presentIDs),
+				status:           "skipped",
+				skipReason:       "empty forEach",
+				provider:         pn.Provider,
+				section:          pn.Section,
+				conditional:      pn.Conditional,
+				crossSectionRefs: reconcilePreviewDeps(nil, pn.CrossSectionRefs, expansions, presentIDs),
+			}
+		}
+	}
+	a.recomputeResolverStageIDLocked()
 }
 
-// SetResolverGraph seeds initial resolver-phase nodes before actions begin
-// (used by run solution and run action when resolvers execute first).
+// SetResolverGraph seeds the Phase-1 Resolvers stage node with pending resolver
+// items before actions begin. When graph is nil or empty, no resolver stage is
+// added and action phases remain 1-indexed.
 func (a *LiveActionAdapter) SetResolverGraph(graph *resolver.Graph) {
 	if graph == nil {
 		return
 	}
 	base := FromResolverGraph(graph)
+	if len(base.Nodes) == 0 {
+		return
+	}
 	a.mu.Lock()
-	a.nodes = make(map[string]*liveNodeState, len(base.Nodes))
+	a.enableResolversLocked()
+	a.resolverStartedAt = time.Time{}
+	a.resolverCompletedAt = time.Time{}
+	a.resolverCurrentPhase = 0
+	a.resolverStageError = ""
+	a.resolverItems = make(map[string]*liveResolverItemState, len(base.Nodes))
 	for _, n := range base.Nodes {
-		a.nodes[n.ID] = &liveNodeState{
-			id:             n.ID,
-			label:          n.Label,
-			kind:           "resolver",
-			phase:          max(n.Phase, 1),
-			dependsOn:      slices.Clone(n.DependsOn),
-			status:         "pending",
-			nodeType:       n.Type,
-			conditional:    n.Conditional,
-			onCriticalPath: n.OnCriticalPath,
+		a.resolverItems[n.ID] = &liveResolverItemState{
+			name:   n.ID,
+			phase:  max(n.Phase, 1),
+			status: "pending",
 		}
 	}
+	a.recomputeResolverStageIDLocked()
 	a.mu.Unlock()
 }
 
-// LoadActionGraph switches the live view from a preceding resolver phase to the
-// built action execution graph and publishes an immediate snapshot.
-func (a *LiveActionAdapter) LoadActionGraph(graph *action.Graph) {
+// SetWorkflowPreview pre-seeds pending workflow action, finally, and terminal
+// bookend nodes from static analysis so the full pipeline DAG renders with
+// stable stage count and layout orientation from frame 0 through completion.
+func (a *LiveActionAdapter) SetWorkflowPreview(wf *action.Workflow) {
+	preview := inspect.BuildWorkflowGraphFromWorkflow(wf)
+	forEachSet := make(map[string]bool)
+	outCount := 0
+	if wf != nil {
+		outCount = len(wf.Outputs)
+		for name, act := range wf.Actions {
+			if act != nil && act.ForEach != nil {
+				forEachSet[name] = true
+			}
+		}
+		for name, act := range wf.Finally {
+			if act != nil && act.ForEach != nil {
+				forEachSet[name] = true
+			}
+		}
+	}
 	a.mu.Lock()
+	offset := a.phaseOffsetLocked()
+	a.actionLoaded = false
+	a.hasWorkflowPreview = wf != nil
+	a.previewOutputCount = outCount
+	a.previewActions = slices.Clone(preview.Actions)
+	a.previewForEach = forEachSet
+	a.nodes = make(map[string]*liveNodeState, len(preview.Actions))
+	maxMain := 0
+	for _, node := range preview.Actions {
+		kind := "action"
+		if node.Section == "finally" {
+			kind = "finally"
+		} else if node.Phase > maxMain {
+			maxMain = node.Phase
+		}
+		a.nodes[node.Name] = &liveNodeState{
+			id:               node.Name,
+			label:            node.Name,
+			kind:             kind,
+			phase:            offset + max(node.Phase, 1),
+			dependsOn:        slices.Clone(node.SameSectionDeps),
+			status:           "pending",
+			provider:         node.Provider,
+			section:          node.Section,
+			conditional:      node.Conditional,
+			crossSectionRefs: slices.Clone(node.CrossSectionRefs),
+		}
+	}
+	a.mainPhases = maxMain
+	a.recomputeResolverStageIDLocked()
+	a.mu.Unlock()
+}
+
+// SetResolverResults enriches the Phase-1 Resolvers stage node with post-run
+// execution statuses, durations, redacted values, and scrubbed validation
+// diagnostics immediately after resolver execution finishes.
+func (a *LiveActionAdapter) SetResolverResults(
+	resGraph *resolver.Graph,
+	execCtx *resolver.Context,
+	redactedValues map[string]any,
+	execOpts ExecutionOptions,
+) {
+	now := time.Now()
+	a.mu.Lock()
+	a.applyResolverResultsLocked(resGraph, execCtx, redactedValues, execOpts, now, false)
+	seq, snap := a.nextSnapshotLocked(now)
+	a.mu.Unlock()
+	a.pub.PublishSeq(seq, snap)
+}
+
+func (a *LiveActionAdapter) applyResolverResultsLocked(
+	resGraph *resolver.Graph,
+	execCtx *resolver.Context,
+	redactedValues map[string]any,
+	execOpts ExecutionOptions,
+	now time.Time,
+	terminalFailure bool,
+) {
+	if execOpts.RedactString == nil {
+		execOpts.RedactString = a.opts.RedactString
+	}
+	if a.opts.ValidationWarn {
+		execOpts.ValidationWarn = true
+	}
+	execView := FromResolverExecution(resGraph, execCtx, redactedValues, execOpts)
+	if len(execView.Nodes) > 0 {
+		a.enableResolversLocked()
+	}
+	if a.hasResolvers {
+		a.resolverCompletedAt = now
+	}
+	for _, n := range execView.Nodes {
+		it := a.ensureResolverItemLocked(n.ID, n.Phase)
+		it.phase = max(n.Phase, 1)
+		switch {
+		case n.Status != "":
+			it.status = n.Status
+		case terminalFailure && it.status == "running":
+			it.status = "failed"
+			if !it.hasDuration && !it.startedAt.IsZero() {
+				it.duration = max(now.Sub(it.startedAt), 0)
+				it.hasDuration = true
+			}
+		case terminalFailure && it.status == "pending":
+			it.status = "skipped"
+		}
+		if execCtx != nil {
+			if res, ok := execCtx.GetResult(n.ID); ok && res != nil && res.TotalDuration > 0 {
+				it.duration = res.TotalDuration
+				it.hasDuration = true
+			}
+		}
+		if _, hasVal := redactedValues[n.ID]; hasVal {
+			val := n.Value
+			if val != nil && a.opts.RedactValue != nil {
+				val = a.opts.RedactValue(val)
+			}
+			it.value = val
+			it.hasValue = true
+		} else {
+			it.value = nil
+			it.hasValue = false
+		}
+		it.errText = n.Error
+	}
+	if terminalFailure {
+		for _, it := range a.resolverItems {
+			switch it.status {
+			case "running":
+				it.status = "failed"
+				if !it.hasDuration && !it.startedAt.IsZero() {
+					it.duration = max(now.Sub(it.startedAt), 0)
+					it.hasDuration = true
+				}
+			case "pending":
+				it.status = "skipped"
+			}
+		}
+	}
+}
+
+// LoadActionGraph updates the action nodes in-place from the built action
+// execution graph (expanding forEach iterations and applying WhenSkipped
+// statuses while preserving any Phase-1 Resolvers stage intact) and publishes
+// an immediate snapshot.
+func (a *LiveActionAdapter) LoadActionGraph(graph *action.Graph) {
+	now := time.Now()
+	a.mu.Lock()
+	if a.hasResolvers && a.resolverCompletedAt.IsZero() {
+		a.resolverCompletedAt = now
+	}
 	a.loadActionGraphLocked(graph)
-	seq, snap := a.nextSnapshotLocked(time.Now())
+	seq, snap := a.nextSnapshotLocked(now)
 	a.mu.Unlock()
 	a.pub.PublishSeq(seq, snap)
 }
 
 // ResolverCallback returns a resolver.ProgressCallback that streams resolver
-// phase progress through this adapter before actions execute.
+// phase progress into the Phase-1 Resolvers stage node before actions execute.
 func (a *LiveActionAdapter) ResolverCallback() resolver.ProgressCallback {
 	return &liveActionResolverBridge{parent: a}
 }
@@ -532,9 +1006,14 @@ type liveActionResolverBridge struct {
 func (b *liveActionResolverBridge) OnPhaseStart(phaseNum int, resolverNames []string) {
 	now := time.Now()
 	b.parent.mu.Lock()
-	b.parent.currentPhase = phaseNum
+	b.parent.enableResolversLocked()
+	if b.parent.resolverStartedAt.IsZero() {
+		b.parent.resolverStartedAt = now
+	}
+	b.parent.resolverCompletedAt = time.Time{}
+	b.parent.resolverCurrentPhase = phaseNum
 	for _, name := range resolverNames {
-		st := b.parent.ensureResolverNodeLocked(name, phaseNum)
+		st := b.parent.ensureResolverItemLocked(name, phaseNum)
 		st.status = "running"
 		st.startedAt = now
 	}
@@ -546,26 +1025,38 @@ func (b *liveActionResolverBridge) OnPhaseStart(phaseNum int, resolverNames []st
 func (b *liveActionResolverBridge) OnResolverComplete(resolverName string, elapsed time.Duration) {
 	now := time.Now()
 	b.parent.mu.Lock()
-	st := b.parent.ensureResolverNodeLocked(resolverName, max(b.parent.currentPhase, 1))
+	if b.parent.resolverStartedAt.IsZero() {
+		b.parent.resolverStartedAt = now
+	}
+	st := b.parent.ensureResolverItemLocked(resolverName, max(b.parent.resolverCurrentPhase, 1))
 	st.status = "succeeded"
 	st.duration = elapsed
 	st.hasDuration = true
+	b.parent.maybeMarkResolversCompletedLocked(now)
 	seq, snap := b.parent.nextSnapshotLocked(now)
 	b.parent.mu.Unlock()
 	b.parent.pub.PublishSeq(seq, snap)
 }
 
-func (b *liveActionResolverBridge) OnResolverFailed(resolverName string, _ error) {
+func (b *liveActionResolverBridge) OnResolverFailed(resolverName string, err error) {
 	now := time.Now()
 	b.parent.mu.Lock()
-	st := b.parent.ensureResolverNodeLocked(resolverName, max(b.parent.currentPhase, 1))
-	st.status = "failed"
+	if b.parent.resolverStartedAt.IsZero() {
+		b.parent.resolverStartedAt = now
+	}
+	st := b.parent.ensureResolverItemLocked(resolverName, max(b.parent.resolverCurrentPhase, 1))
+	if b.parent.opts.ValidationWarn && isValidationOnlyResolverError(err) {
+		st.status = "warning"
+	} else {
+		st.status = "failed"
+	}
 	if !st.startedAt.IsZero() {
-		st.duration = now.Sub(st.startedAt)
+		st.duration = max(now.Sub(st.startedAt), 0)
 		st.hasDuration = true
 	}
 	// Omit raw error text while resolvers are still in flight so sensitive
 	// resolver values cannot surface before post-execution redaction runs.
+	b.parent.maybeMarkResolversCompletedLocked(now)
 	seq, snap := b.parent.nextSnapshotLocked(now)
 	b.parent.mu.Unlock()
 	b.parent.pub.PublishSeq(seq, snap)
@@ -574,26 +1065,42 @@ func (b *liveActionResolverBridge) OnResolverFailed(resolverName string, _ error
 func (b *liveActionResolverBridge) OnResolverSkipped(resolverName string) {
 	now := time.Now()
 	b.parent.mu.Lock()
-	st := b.parent.ensureResolverNodeLocked(resolverName, max(b.parent.currentPhase, 1))
+	if b.parent.resolverStartedAt.IsZero() {
+		b.parent.resolverStartedAt = now
+	}
+	st := b.parent.ensureResolverItemLocked(resolverName, max(b.parent.resolverCurrentPhase, 1))
 	st.status = "skipped"
-	st.skipReason = "condition"
+	b.parent.maybeMarkResolversCompletedLocked(now)
 	seq, snap := b.parent.nextSnapshotLocked(now)
 	b.parent.mu.Unlock()
 	b.parent.pub.PublishSeq(seq, snap)
 }
 
-func (a *LiveActionAdapter) ensureResolverNodeLocked(name string, phase int) *liveNodeState {
-	if st, ok := a.nodes[name]; ok {
+func (a *LiveActionAdapter) maybeMarkResolversCompletedLocked(now time.Time) {
+	if !a.hasResolvers || len(a.resolverItems) == 0 {
+		return
+	}
+	for _, it := range a.resolverItems {
+		if it.status == "pending" || it.status == "running" {
+			return
+		}
+	}
+	if a.resolverCompletedAt.IsZero() {
+		a.resolverCompletedAt = now
+	}
+}
+
+func (a *LiveActionAdapter) ensureResolverItemLocked(name string, phase int) *liveResolverItemState {
+	a.enableResolversLocked()
+	if st, ok := a.resolverItems[name]; ok {
 		return st
 	}
-	st := &liveNodeState{
-		id:     name,
-		label:  name,
-		kind:   "resolver",
+	st := &liveResolverItemState{
+		name:   name,
 		phase:  max(phase, 1),
 		status: "pending",
 	}
-	a.nodes[name] = st
+	a.resolverItems[name] = st
 	return st
 }
 
@@ -601,14 +1108,15 @@ func (a *LiveActionAdapter) ensureActionNodeLocked(name string) *liveNodeState {
 	if st, ok := a.nodes[name]; ok {
 		return st
 	}
-	phase := max(a.currentPhase, 1)
+	offset := a.phaseOffsetLocked()
+	phase := max(a.currentPhase, offset+1)
 	section := "actions"
 	kind := "action"
 	if a.inFinally {
 		section = "finally"
 		kind = "finally"
-		if phase <= a.mainPhases {
-			phase = a.mainPhases + 1
+		if phase <= offset+a.mainPhases {
+			phase = offset + a.mainPhases + 1
 		}
 	}
 	st := &liveNodeState{
@@ -620,7 +1128,164 @@ func (a *LiveActionAdapter) ensureActionNodeLocked(name string) *liveNodeState {
 		section: section,
 	}
 	a.nodes[name] = st
+	a.recomputeResolverStageIDLocked()
 	return st
+}
+
+func (a *LiveActionAdapter) buildResolverStageNodeLocked(now time.Time) Node {
+	ordered := make([]*liveResolverItemState, 0, len(a.resolverItems))
+	for _, it := range a.resolverItems {
+		ordered = append(ordered, it)
+	}
+	slices.SortFunc(ordered, func(x, y *liveResolverItemState) int {
+		if x.phase != y.phase {
+			return x.phase - y.phase
+		}
+		return strings.Compare(x.name, y.name)
+	})
+
+	items := make([]ResolverItem, 0, len(ordered))
+	var resTotal, resSucceeded, resWarning, resRunning, resFailed, resSkipped, resPending int
+	phaseMaxDur := make(map[int]time.Duration)
+	for _, it := range ordered {
+		resTotal++
+		switch it.status {
+		case "succeeded":
+			resSucceeded++
+		case "warning":
+			resWarning++
+		case "running":
+			resRunning++
+		case "failed":
+			resFailed++
+		case "skipped":
+			resSkipped++
+		default:
+			resPending++
+		}
+		d := it.effectiveDuration(now)
+		if d > phaseMaxDur[it.phase] {
+			phaseMaxDur[it.phase] = d
+		}
+		durStr := ""
+		if d > 0 {
+			durStr = format.Duration(d)
+		}
+		errText := it.errText
+		if errText != "" && a.opts.RedactString != nil {
+			errText = a.opts.RedactString(errText)
+		}
+		ri := ResolverItem{
+			Name:     it.name,
+			Phase:    max(it.phase, 1),
+			Status:   it.status,
+			Duration: durStr,
+			Error:    errText,
+		}
+		if it.hasValue {
+			val := it.value
+			if val != nil && a.opts.RedactValue != nil {
+				val = a.opts.RedactValue(val)
+			}
+			ri.Value = val
+		}
+		items = append(items, ri)
+	}
+
+	var sumPhaseMax time.Duration
+	for _, d := range phaseMaxDur {
+		sumPhaseMax += d
+	}
+	var wallDur time.Duration
+	if !a.resolverStartedAt.IsZero() {
+		end := now
+		if !a.resolverCompletedAt.IsZero() {
+			end = a.resolverCompletedAt
+		}
+		wallDur = max(end.Sub(a.resolverStartedAt), 0)
+	}
+	stageDur := max(wallDur, sumPhaseMax)
+
+	var stageStatus string
+	switch {
+	case a.resolverStageError != "":
+		stageStatus = "failed"
+	case resRunning > 0:
+		stageStatus = "running"
+	case resFailed > 0 && (resPending == 0 || a.actionLoaded):
+		stageStatus = "failed"
+	case resWarning > 0 && (resPending == 0 || a.actionLoaded):
+		stageStatus = "warning"
+	case resTotal > 0 && resPending == 0:
+		if resSkipped == resTotal {
+			stageStatus = "skipped"
+		} else {
+			stageStatus = "succeeded"
+		}
+	case resSucceeded+resWarning+resSkipped+resFailed > 0:
+		stageStatus = "running"
+	default:
+		stageStatus = "pending"
+	}
+
+	stageDurStr := ""
+	if stageDur > 0 && stageStatus != "pending" {
+		stageDurStr = format.Duration(stageDur)
+	}
+
+	stageErr := a.resolverStageError
+	if stageErr != "" && a.opts.RedactString != nil {
+		stageErr = a.opts.RedactString(stageErr)
+	}
+
+	var stageSubtitle string
+	switch stageStatus {
+	case "pending":
+		if resTotal == 1 {
+			stageSubtitle = "1 resolver"
+		} else {
+			stageSubtitle = fmt.Sprintf("%d resolvers", resTotal)
+		}
+	case "running":
+		stageSubtitle = joinSubtitleParts(fmt.Sprintf("%d/%d succeeded", resSucceeded, resTotal), stageDurStr)
+	case "failed":
+		if resFailed > 0 {
+			stageSubtitle = joinSubtitleParts(fmt.Sprintf("%d failed", resFailed), stageDurStr)
+		} else {
+			errPreview := ""
+			if stageErr != "" {
+				errPreview = truncateInline(firstLine(stageErr))
+			}
+			stageSubtitle = joinSubtitleParts(stageDurStr, errPreview)
+		}
+	case "warning":
+		countPart := fmt.Sprintf("%d/%d (%d warning)", resSucceeded, resTotal, resWarning)
+		stageSubtitle = joinSubtitleParts(countPart, stageDurStr)
+	case "skipped":
+		stageSubtitle = joinSubtitleParts(fmt.Sprintf("%d/%d skipped", resSkipped, resTotal), stageDurStr)
+	default:
+		countPart := fmt.Sprintf("%d/%d", resSucceeded, resTotal)
+		if resSkipped > 0 {
+			countPart = fmt.Sprintf("%d/%d (%d skipped)", resSucceeded, resTotal, resSkipped)
+		}
+		stageSubtitle = joinSubtitleParts(countPart, stageDurStr)
+	}
+
+	stageID := a.resolverStageID
+	if stageID == "" {
+		stageID = "__resolvers"
+	}
+	return Node{
+		ID:        stageID,
+		Label:     "Resolvers",
+		Kind:      "resolvers",
+		Phase:     1,
+		Status:    stageStatus,
+		Duration:  stageDurStr,
+		Subtitle:  stageSubtitle,
+		Error:     stageErr,
+		Resolvers: items,
+	}
 }
 
 // Updates returns the read-only update channel to pass to kvx.WithOutputUpdates.
@@ -640,8 +1305,111 @@ func (a *LiveActionAdapter) Snapshot() any {
 	return a.buildSnapshotLocked(time.Now())
 }
 
+func (a *LiveActionAdapter) appendPreviewTerminalNodeLocked(nodes []Node) []Node {
+	if !a.hasWorkflowPreview {
+		return nodes
+	}
+	maxPhase := 0
+	for _, n := range nodes {
+		if n.Phase > maxPhase {
+			maxPhase = n.Phase
+		}
+	}
+	if a.previewOutputCount > 0 {
+		countLabel := fmt.Sprintf("%d outputs", a.previewOutputCount)
+		if a.previewOutputCount == 1 {
+			countLabel = "1 output"
+		}
+		return append(nodes, Node{
+			ID:       uniqueNodeIDPrefer(nodes, a.terminalStageID, "__outputs"),
+			Label:    "Outputs",
+			Kind:     "outputs",
+			Phase:    maxPhase + 1,
+			Status:   "pending",
+			Subtitle: countLabel,
+		})
+	}
+	return append(nodes, Node{
+		ID:     uniqueNodeIDPrefer(nodes, a.terminalStageID, "__summary"),
+		Label:  "Summary",
+		Kind:   "summary",
+		Phase:  maxPhase + 1,
+		Status: "pending",
+	})
+}
+
 func (a *LiveActionAdapter) buildSnapshotLocked(now time.Time) any {
-	return buildSnapshotsFromNodes(a.opts, a.startedAt, a.nodes, a.buffers, now)
+	if !a.hasResolvers && !a.hasWorkflowPreview {
+		return buildSnapshotsFromNodes(a.opts, a.startedAt, a.nodes, a.buffers, now)
+	}
+
+	total, succeeded, warning, running, failed, skipped, pending := countStatuses(a.nodes)
+	var resNode Node
+	if a.hasResolvers {
+		resNode = a.buildResolverStageNodeLocked(now)
+		total++
+		switch resNode.Status {
+		case "succeeded":
+			succeeded++
+		case "warning":
+			warning++
+		case "running":
+			running++
+		case "failed":
+			failed++
+		case "skipped":
+			skipped++
+		default:
+			pending++
+		}
+	}
+
+	overall := overallLiveStatus(total, succeeded, warning, running, failed, skipped, pending)
+	if a.hasWorkflowPreview || (a.hasResolvers && !a.actionLoaded && overall == "succeeded") {
+		overall = "running"
+	}
+	elapsed := format.Duration(max(now.Sub(a.startedAt), 0))
+	title := fmt.Sprintf("%s (%s · %s)", a.opts.Title, overall, elapsed)
+
+	summary := map[string]any{
+		"status":    overall,
+		"elapsed":   elapsed,
+		"total":     total,
+		"succeeded": succeeded,
+		"running":   running,
+		"failed":    failed,
+		"skipped":   skipped,
+		"pending":   pending,
+	}
+	if warning > 0 {
+		summary["warning"] = warning
+	}
+
+	minActionPhase := 1
+	if a.hasResolvers {
+		minActionPhase = 2
+	}
+	actionNodes := snapshotNodesFromState(a.nodes, a.buffers, now, minActionPhase)
+	var graphNodes []Node
+	if a.hasResolvers {
+		resNode.ID = uniqueNodeIDPrefer(actionNodes, a.resolverStageID, "__resolvers")
+		graphNodes = slices.Concat([]Node{resNode}, actionNodes)
+	} else {
+		graphNodes = actionNodes
+	}
+	graphNodes = a.appendPreviewTerminalNodeLocked(graphNodes)
+
+	view := &View{
+		Title:   title,
+		Nodes:   graphNodes,
+		Summary: summary,
+	}
+	if a.opts.Where != "" {
+		if filtered, err := FilterWhere(view, a.opts.Where); err == nil {
+			return filtered
+		}
+	}
+	return view
 }
 
 func (a *LiveActionAdapter) nextSnapshotLocked(now time.Time) (uint64, any) {
@@ -700,17 +1468,28 @@ func (a *LiveActionAdapter) CapturedOutput(actionName string) string {
 	return buf.String()
 }
 
+func (a *LiveActionAdapter) hasRunningWorkLocked() bool {
+	if a.hasWorkflowPreview || (a.hasResolvers && !a.actionLoaded && !a.resolverStartedAt.IsZero()) {
+		return true
+	}
+	for _, st := range a.nodes {
+		if st.status == "running" {
+			return true
+		}
+	}
+	for _, it := range a.resolverItems {
+		if it.status == "running" {
+			return true
+		}
+	}
+	return false
+}
+
 // Start launches the background elapsed-time refresh ticker. Idempotent.
 func (a *LiveActionAdapter) Start() {
 	a.ticker.start(a.opts.TickInterval, func(now time.Time) {
 		a.mu.Lock()
-		hasRunning := false
-		for _, st := range a.nodes {
-			if st.status == "running" {
-				hasRunning = true
-				break
-			}
-		}
+		hasRunning := a.hasRunningWorkLocked()
 		var seq uint64
 		var snap any
 		if hasRunning {
@@ -748,24 +1527,51 @@ func (a *LiveActionAdapter) Close() {
 }
 
 // FinalGraphView builds the completed x-kvx-graph View enriched with captured
-// per-action output previews and redacted workflow outputs in Summary.
+// per-action output previews, any completed Phase-1 Resolvers stage, and
+// redacted workflow outputs in Summary.
 func (a *LiveActionAdapter) FinalGraphView(result *action.ExecutionResult) (*View, error) {
+	now := time.Now()
 	a.mu.Lock()
 	graph := a.actionGraph
 	if result != nil && result.Graph != nil {
 		graph = result.Graph
 	}
 	buffers := maps.Clone(a.buffers)
+	hasResolvers := a.hasResolvers
+	hasWorkflowPreview := a.hasWorkflowPreview
+	previewActions := slices.Clone(a.previewActions)
+	previewForEach := maps.Clone(a.previewForEach)
+	resStageID := a.resolverStageID
+	terminalStageID := a.terminalStageID
+	offset := a.phaseOffsetLocked()
+	startedAt := a.startedAt
+	var resNode Node
+	if hasResolvers {
+		if a.resolverCompletedAt.IsZero() {
+			a.resolverCompletedAt = now
+		}
+		resNode = a.buildResolverStageNodeLocked(now)
+	}
 	a.mu.Unlock()
 
 	view := FromActionExecution(graph, result, a.opts.RedactString)
+
+	var totalDur time.Duration
+	if result != nil {
+		totalDur = result.Duration()
+		if hasResolvers {
+			totalDur = max(now.Sub(startedAt), totalDur)
+		}
+	}
+	dur := format.Duration(max(totalDur, 0))
+
 	if a.opts.Title != "" {
 		status := ""
 		if result != nil {
 			status = NormalizeStatus(string(result.FinalStatus))
 		}
 		if status != "" && result != nil {
-			view.Title = fmt.Sprintf("%s (%s · %s)", a.opts.Title, status, format.Duration(result.Duration()))
+			view.Title = fmt.Sprintf("%s (%s · %s)", a.opts.Title, status, dur)
 		} else {
 			view.Title = a.opts.Title
 		}
@@ -789,8 +1595,46 @@ func (a *LiveActionAdapter) FinalGraphView(result *action.ExecutionResult) (*Vie
 		return s
 	}
 
+	previewByName := make(map[string]inspect.WorkflowGraphNode, len(previewActions))
+	for _, pn := range previewActions {
+		previewByName[pn.Name] = pn
+	}
+	previewMaxMain := previewMaxMainPhase(previewActions)
+	runtimeMainPhases := 0
+	if graph != nil {
+		runtimeMainPhases = len(graph.ExecutionOrder)
+	}
+	seenPreviewNames := make(map[string]bool, len(view.Nodes))
+	for _, n := range view.Nodes {
+		origName := n.ForEachFrom
+		if origName == "" {
+			origName = n.ID
+		}
+		seenPreviewNames[origName] = true
+	}
+	emptyForEach := make(map[string]bool)
+	if hasWorkflowPreview {
+		for _, pn := range previewActions {
+			if !seenPreviewNames[pn.Name] && previewForEach[pn.Name] {
+				emptyForEach[pn.Name] = true
+			}
+		}
+	}
+	expansions, presentIDs := buildExpansionMaps(view.Nodes, emptyForEach)
+
 	for i := range view.Nodes {
 		n := &view.Nodes[i]
+		n.Phase = resolveDisplayPhase(*n, offset, runtimeMainPhases, previewMaxMain, hasWorkflowPreview, previewByName)
+		if hasWorkflowPreview {
+			origName := n.ForEachFrom
+			if origName == "" {
+				origName = n.ID
+			}
+			if pn, ok := previewByName[origName]; ok {
+				n.DependsOn = reconcilePreviewDeps(n.DependsOn, pn.SameSectionDeps, expansions, presentIDs)
+				n.CrossSectionRefs = reconcilePreviewDeps(n.CrossSectionRefs, pn.CrossSectionRefs, expansions, presentIDs)
+			}
+		}
 		var captured string
 		if buf := buffers[n.ID]; buf != nil {
 			captured = buf.String()
@@ -808,12 +1652,85 @@ func (a *LiveActionAdapter) FinalGraphView(result *action.ExecutionResult) (*Vie
 		}
 	}
 
+	if hasWorkflowPreview {
+		for _, pn := range previewActions {
+			if !emptyForEach[pn.Name] {
+				continue
+			}
+			kind := "action"
+			if pn.Section == "finally" {
+				kind = "finally"
+			}
+			skippedState := liveNodeState{
+				status:     "skipped",
+				skipReason: "empty forEach",
+				section:    pn.Section,
+			}
+			view.Nodes = append(view.Nodes, Node{
+				ID:               pn.Name,
+				Label:            pn.Name,
+				Kind:             kind,
+				Phase:            offset + max(pn.Phase, 1),
+				DependsOn:        reconcilePreviewDeps(nil, pn.SameSectionDeps, expansions, presentIDs),
+				Status:           "skipped",
+				Subtitle:         skippedState.buildSubtitle(now, ""),
+				Provider:         pn.Provider,
+				Section:          pn.Section,
+				Conditional:      pn.Conditional,
+				CrossSectionRefs: reconcilePreviewDeps(nil, pn.CrossSectionRefs, expansions, presentIDs),
+			})
+		}
+		sortNodes(view.Nodes)
+	}
+
+	actionTotal := len(view.Nodes)
+	actionSucceeded := 0
+	actionFailed := 0
+	for _, n := range view.Nodes {
+		switch n.Status {
+		case "succeeded":
+			actionSucceeded++
+		case "failed":
+			actionFailed++
+		}
+	}
+
+	if hasResolvers {
+		resNode.ID = uniqueNodeIDPrefer(view.Nodes, resStageID, "__resolvers")
+		if len(sensOutputVals) > 0 {
+			resNode.Error = scrubSensitiveOutputs(resNode.Error)
+			for i := range resNode.Resolvers {
+				if resNode.Resolvers[i].Error != "" {
+					resNode.Resolvers[i].Error = scrubSensitiveOutputs(resNode.Resolvers[i].Error)
+				}
+				if resNode.Resolvers[i].Value != nil {
+					resNode.Resolvers[i].Value = redact.DisplayAny(resNode.Resolvers[i].Value, sensOutputVals, nil)
+				}
+			}
+		}
+		view.Nodes = slices.Concat([]Node{resNode}, view.Nodes)
+	}
+
 	if view.Summary == nil {
 		view.Summary = make(map[string]any)
 	}
+	if hasWorkflowPreview && len(emptyForEach) > 0 {
+		view.Summary["totalActions"] = actionTotal
+	}
+	if hasResolvers || (hasWorkflowPreview && len(emptyForEach) > 0) {
+		if hasResolvers {
+			view.Summary["totalResolvers"] = len(resNode.Resolvers)
+		}
+		if _, hasTP := view.Summary["totalPhases"]; hasTP {
+			phaseSet := make(map[int]struct{}, len(view.Nodes))
+			for _, n := range view.Nodes {
+				phaseSet[n.Phase] = struct{}{}
+			}
+			view.Summary["totalPhases"] = len(phaseSet)
+		}
+	}
 	if result != nil {
 		overallStatus := NormalizeStatus(string(result.FinalStatus))
-		dur := format.Duration(result.Duration())
 		view.Summary["status"] = overallStatus
 		view.Summary["duration"] = dur
 
@@ -838,18 +1755,23 @@ func (a *LiveActionAdapter) FinalGraphView(result *action.ExecutionResult) (*Vie
 		}
 
 		maxPhase := 0
-		totalNodes := len(view.Nodes)
-		succeededCount := 0
-		failedCount := 0
 		for _, n := range view.Nodes {
 			if n.Phase > maxPhase {
 				maxPhase = n.Phase
 			}
-			switch n.Status {
-			case "succeeded":
-				succeededCount++
-			case "failed":
-				failedCount++
+		}
+		totalNodes := actionTotal
+		succeededCount := actionSucceeded
+		failedCount := actionFailed
+		if totalNodes == 0 {
+			totalNodes = len(view.Nodes)
+			for _, n := range view.Nodes {
+				switch n.Status {
+				case "succeeded":
+					succeededCount++
+				case "failed":
+					failedCount++
+				}
 			}
 		}
 
@@ -864,13 +1786,13 @@ func (a *LiveActionAdapter) FinalGraphView(result *action.ExecutionResult) (*Vie
 				subParts = append(subParts, fmt.Sprintf("%d failed", failedCount))
 			}
 			terminalNode = Node{
-				ID:       uniqueNodeID(view.Nodes, "__outputs"),
+				ID:       uniqueNodeIDPrefer(view.Nodes, terminalStageID, "__outputs"),
 				Label:    "Outputs",
 				Kind:     "outputs",
 				Phase:    maxPhase + 1,
 				Status:   overallStatus,
 				Duration: dur,
-				Subtitle: joinNonEmpty(" · ", subParts...),
+				Subtitle: joinSubtitleParts(subParts...),
 				Outputs:  sortedOutputItems(outputs),
 			}
 		} else {
@@ -888,13 +1810,13 @@ func (a *LiveActionAdapter) FinalGraphView(result *action.ExecutionResult) (*Vie
 				countPart = fmt.Sprintf("%d/%d succeeded", succeededCount, totalNodes)
 			}
 			terminalNode = Node{
-				ID:       uniqueNodeID(view.Nodes, "__summary"),
+				ID:       uniqueNodeIDPrefer(view.Nodes, terminalStageID, "__summary"),
 				Label:    label,
 				Kind:     "summary",
 				Phase:    maxPhase + 1,
 				Status:   overallStatus,
 				Duration: dur,
-				Subtitle: joinNonEmpty(" · ", dur, countPart),
+				Subtitle: joinSubtitleParts(dur, countPart),
 			}
 		}
 		view.Nodes = append(view.Nodes, terminalNode)
@@ -927,19 +1849,24 @@ func extractResultStreams(raw any) string {
 
 // OnPhaseStart records the start of an action phase and ensures all phase
 // actions exist in the live state. action.Executor passes a 0-based phase
-// index, which is converted to a 1-based display phase here.
+// index, which is converted to a 1-based display phase (offset past any
+// Phase-1 Resolvers stage).
 func (a *LiveActionAdapter) OnPhaseStart(phase int, actionNames []string) {
 	now := time.Now()
 	a.mu.Lock()
+	offset := a.phaseOffsetLocked()
 	oneBased := max(phase+1, 1)
-	effPhase := oneBased
+	effPhase := offset + oneBased
 	if a.inFinally {
-		effPhase = a.mainPhases + oneBased
+		effPhase = offset + a.mainPhases + oneBased
 	}
 	a.currentPhase = effPhase
 	for _, name := range actionNames {
+		_, existed := a.nodes[name]
 		st := a.ensureActionNodeLocked(name)
-		st.phase = effPhase
+		if !existed || !a.hasWorkflowPreview {
+			st.phase = effPhase
+		}
 	}
 	seq, snap := a.nextSnapshotLocked(now)
 	a.mu.Unlock()
@@ -1230,9 +2157,131 @@ func (a *LiveResolverAdapter) Close() {
 	a.pub.Close()
 }
 
+// FinalWorkflowResolverFailureView builds a continuous workflow View when the
+// preceding resolver phase fails: Phase 1 renders the failed Resolvers stage
+// node (with scrubbed top-level and per-resolver error diagnostics), Phases
+// 2..N preserve previewed workflow actions marked skipped due to resolver
+// failure, and Phase N+1 appends the terminal Resolvers Failed summary node.
+func (a *LiveActionAdapter) FinalWorkflowResolverFailureView(
+	resGraph *resolver.Graph,
+	execCtx *resolver.Context,
+	redactedValues map[string]any,
+	execOpts ExecutionOptions,
+	topErr string,
+) (*View, error) {
+	now := time.Now()
+	scrub := execOpts.RedactString
+	if scrub == nil {
+		scrub = a.opts.RedactString
+	}
+	scrubbedTopErr := strings.TrimSpace(topErr)
+	if scrubbedTopErr != "" && scrub != nil {
+		scrubbedTopErr = scrub(scrubbedTopErr)
+	}
+
+	a.mu.Lock()
+	a.enableResolversLocked()
+	a.applyResolverResultsLocked(resGraph, execCtx, redactedValues, execOpts, now, true)
+	a.resolverStageError = scrubbedTopErr
+	if a.resolverStageError == "" {
+		// Ensure stage status is failed even if topErr was empty.
+		hasFailedItem := false
+		for _, it := range a.resolverItems {
+			if it.status == "failed" {
+				hasFailedItem = true
+				break
+			}
+		}
+		if !hasFailedItem {
+			a.resolverStageError = "resolver execution failed"
+		}
+	}
+	resNode := a.buildResolverStageNodeLocked(now)
+	resNode.Status = "failed"
+
+	actionNodes := make([]Node, 0, len(a.nodes))
+	for _, st := range a.nodes {
+		cp := *st
+		cp.status = "skipped"
+		cp.skipReason = "resolver failed"
+		actionNodes = append(actionNodes, Node{
+			ID:               cp.id,
+			Label:            cp.label,
+			Kind:             cp.kind,
+			Phase:            max(cp.phase, 2),
+			DependsOn:        slices.Clone(cp.dependsOn),
+			Status:           cp.status,
+			Subtitle:         cp.buildSubtitle(now, ""),
+			Provider:         cp.provider,
+			Section:          cp.section,
+			Conditional:      cp.conditional,
+			CrossSectionRefs: slices.Clone(cp.crossSectionRefs),
+			ForEachFrom:      cp.forEachFrom,
+		})
+	}
+	startedAt := a.startedAt
+	opts := a.opts
+	resStageID := a.resolverStageID
+	terminalStageID := a.terminalStageID
+	a.mu.Unlock()
+
+	sortNodes(actionNodes)
+	resNode.ID = uniqueNodeIDPrefer(actionNodes, resStageID, "__resolvers")
+
+	nodes := slices.Concat([]Node{resNode}, actionNodes)
+
+	maxPhase := 1
+	for _, n := range nodes {
+		if n.Phase > maxPhase {
+			maxPhase = n.Phase
+		}
+	}
+	resFailed := 0
+	for _, r := range resNode.Resolvers {
+		if r.Status == "failed" {
+			resFailed++
+		}
+	}
+
+	elapsed := format.Duration(max(now.Sub(startedAt), 0))
+	var countPart string
+	if resFailed > 0 {
+		countPart = fmt.Sprintf("%d failed", resFailed)
+	}
+	nodes = append(nodes, Node{
+		ID:       uniqueNodeIDPrefer(nodes, terminalStageID, "__summary"),
+		Label:    "Resolvers Failed",
+		Kind:     "summary",
+		Phase:    maxPhase + 1,
+		Status:   "failed",
+		Duration: elapsed,
+		Subtitle: joinSubtitleParts(elapsed, countPart),
+		Error:    scrubbedTopErr,
+	})
+
+	title := "Action Execution Graph"
+	if opts.Title != "" {
+		title = fmt.Sprintf("%s (failed · %s)", opts.Title, elapsed)
+	}
+	view := &View{
+		Title: title,
+		Nodes: nodes,
+		Summary: map[string]any{
+			"status":         "failed",
+			"duration":       elapsed,
+			"totalResolvers": len(resNode.Resolvers),
+			"totalActions":   len(actionNodes),
+		},
+	}
+	if opts.Where != "" {
+		return FilterWhere(view, opts.Where)
+	}
+	return view, nil
+}
+
 // FinalResolverGraphView builds a completed resolver x-kvx-graph View with a
 // terminal summary node using this adapter's title, timing, redaction fallback,
-// and Where filter (used when a workflow fails during its preceding resolver phase).
+// and Where filter.
 func (a *LiveActionAdapter) FinalResolverGraphView(
 	graph *resolver.Graph,
 	execCtx *resolver.Context,
@@ -1304,7 +2353,7 @@ func buildFinalResolverGraphView(
 		Phase:    maxPhase + 1,
 		Status:   overall,
 		Duration: elapsed,
-		Subtitle: joinNonEmpty(" · ", elapsed, countPart),
+		Subtitle: joinSubtitleParts(elapsed, countPart),
 	})
 
 	if opts.Where != "" {

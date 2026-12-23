@@ -45,12 +45,16 @@ func TestSchemaJSON_ParsesWithGraphAndDetail(t *testing.T) {
 	assert.Equal(t, "status", hints["status"].Format)
 	assert.Equal(t, "duration", hints["duration"].Format)
 	assert.Equal(t, []string{"subtitle"}, ds.Detail.HiddenFields)
-	require.GreaterOrEqual(t, len(ds.Detail.Sections), 2)
+	require.GreaterOrEqual(t, len(ds.Detail.Sections), 3)
 	assert.Equal(t, "Overview", ds.Detail.Sections[0].Title)
-	assert.Equal(t, "Outputs", ds.Detail.Sections[1].Title)
+	assert.Equal(t, "Resolvers", ds.Detail.Sections[1].Title)
 	assert.Equal(t, "table", ds.Detail.Sections[1].Layout)
-	assert.Equal(t, []string{"outputs"}, ds.Detail.Sections[1].Fields)
-	assert.Equal(t, []string{"name", "value"}, ds.Detail.Sections[1].ColumnOrder)
+	assert.Equal(t, []string{"resolvers"}, ds.Detail.Sections[1].Fields)
+	assert.Equal(t, []string{"name", "phase", "status", "duration", "value"}, ds.Detail.Sections[1].ColumnOrder)
+	assert.Equal(t, "Outputs", ds.Detail.Sections[2].Title)
+	assert.Equal(t, "table", ds.Detail.Sections[2].Layout)
+	assert.Equal(t, []string{"outputs"}, ds.Detail.Sections[2].Fields)
+	assert.Equal(t, []string{"name", "value"}, ds.Detail.Sections[2].ColumnOrder)
 
 	sectionsByTitle := make(map[string]struct {
 		layout string
@@ -399,7 +403,7 @@ func TestFromActionGraph(t *testing.T) {
 			},
 			Actions: map[string]*action.ExpandedAction{
 				"build": {
-					Action:             &action.Action{Name: "build", Provider: "exec"},
+					Action:             &action.Action{Name: "build", Call: "ci/build"},
 					ExpandedName:       "build",
 					Section:            "actions",
 					MaterializedInputs: map[string]any{"command": "go build"},
@@ -434,6 +438,7 @@ func TestFromActionGraph(t *testing.T) {
 		assert.Equal(t, "build", view.Nodes[0].ID)
 		assert.Equal(t, 1, view.Nodes[0].Phase)
 		assert.Equal(t, "action", view.Nodes[0].Kind)
+		assert.Equal(t, "call:ci/build", view.Nodes[0].Provider)
 
 		assert.Equal(t, "deploy[0]", view.Nodes[1].ID)
 		assert.Equal(t, 2, view.Nodes[1].Phase)

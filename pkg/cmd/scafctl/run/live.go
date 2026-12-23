@@ -170,9 +170,17 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 ) error {
 	lgr := logger.FromContext(ctx)
 	w := writer.FromContext(ctx)
-	if redact.FromContext(ctx) == nil {
-		runTracker := redact.NewTracker()
+	runTracker := redact.FromContext(ctx)
+	if runTracker == nil {
+		runTracker = redact.FromContext(actionCtx)
+	}
+	if runTracker == nil {
+		runTracker = redact.NewTracker()
+	}
+	if ctxTracker := redact.FromContext(ctx); ctxTracker == nil || ctxTracker.Root() != runTracker.Root() {
 		ctx = redact.WithTracker(ctx, runTracker)
+	}
+	if actTracker := redact.FromContext(actionCtx); actTracker == nil || actTracker.Root() != runTracker.Root() {
 		actionCtx = redact.WithTracker(actionCtx, runTracker)
 	}
 
@@ -186,8 +194,9 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 	var adapter *graphview.LiveActionAdapter
 
 	liveOpts := graphview.LiveOptions{
-		Title: title,
-		Where: o.Where,
+		Title:          title,
+		Where:          o.Where,
+		ValidationWarn: in.validationPolicy == settings.ValidationWarn,
 		RedactString: func(s string) string {
 			return o.redactDisplayString(ctx, s)
 		},
@@ -200,6 +209,7 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 		resGraph, _ = resolver.BuildGraph(in.resolvers, in.lookup)
 		adapter = graphview.NewLiveActionAdapter(nil, liveOpts)
 		adapter.SetResolverGraph(resGraph)
+		adapter.SetWorkflowPreview(in.workflow)
 	} else {
 		var buildErr error
 		preBuiltActionGraph, buildErr = action.BuildGraph(ctx, in.workflow, map[string]any{}, &action.BuildGraphOptions{
@@ -298,13 +308,13 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 					resolverOut := o.buildRedactedResolverOutputMap(execResCtx, resolverCtx, resolverData, in.sol)
 					var failPayload any
 					if resGraph != nil && resolverCtx != nil {
-						failView, fvErr := adapter.FinalResolverGraphView(resGraph, resolverCtx, resolverOut, graphview.ExecutionOptions{
+						failView, fvErr := adapter.FinalWorkflowResolverFailureView(resGraph, resolverCtx, resolverOut, graphview.ExecutionOptions{
 							SensitiveNames: execute.SensitiveResolverNames(in.sol, resolverCtx),
 							ShowSensitive:  o.ShowSensitive,
 							RedactString: func(s string) string {
 								return o.redactDisplayString(execResCtx, s)
 							},
-						})
+						}, redactedErr.Error())
 						if fvErr != nil || failView == nil || failView.Summary["status"] != "failed" {
 							failPayload = graphview.NewFailureGraphView(title, redactedErr.Error())
 						} else {
@@ -329,6 +339,17 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 			}
 
 			resolverElapsed := time.Since(start)
+			if len(in.resolvers) > 0 {
+				resolverOut := o.buildRedactedResolverOutputMap(execResCtx, resolverCtx, resolverData, in.sol)
+				adapter.SetResolverResults(resGraph, resolverCtx, resolverOut, graphview.ExecutionOptions{
+					SensitiveNames: execute.SensitiveResolverNames(in.sol, resolverCtx),
+					ShowSensitive:  o.ShowSensitive,
+					ValidationWarn: o.validationWarn != nil,
+					RedactString: func(s string) string {
+						return o.redactDisplayString(execResCtx, s)
+					},
+				})
+			}
 
 			var stateSkip map[string]bool
 			if in.stateMgr != nil && in.stateData != nil {
@@ -468,6 +489,11 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 							}
 							if finalView.Nodes[i].Error != "" {
 								finalView.Nodes[i].Error = scrubCaptured(finalView.Nodes[i].Error)
+							}
+							for j := range finalView.Nodes[i].Resolvers {
+								if finalView.Nodes[i].Resolvers[j].Error != "" {
+									finalView.Nodes[i].Resolvers[j].Error = scrubCaptured(finalView.Nodes[i].Resolvers[j].Error)
+								}
 							}
 						}
 					}
