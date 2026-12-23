@@ -19,5 +19,5 @@ embedder contract.
 
 Before planning, run the issue triage/validation gate (confirm the issue is
 legitimate and still relevant, treat the reporter's suggested implementation
-as an unverified hint, and choose the best solution -- breaking changes
-allowed).
+as an unverified hint, and choose the best solution within the `v0.x` Beta
+stability tiers in `AGENTS.md` / `docs/stability.md`).

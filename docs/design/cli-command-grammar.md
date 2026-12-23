@@ -332,10 +332,13 @@ feature is designed.
 
 ## Consequences
 
-- **Breaking CLI-path changes** (pre-production, squash-merge -- acceptable, noted
-  per change). Each moved command ships with a **deprecated alias** forwarding to
-  the new path for one release where practical; aliases are removed in a later
-  major.
+- **CLI-path migrations follow the deprecation runway** (see
+  [Stability & Versioning](../stability.md)). In `v0.x` Beta, each moved core
+  command or flag ships with a working hidden forwarding alias or deprecated-flag
+  shim (writing a deprecation notice to `stderr`) for at least one `0.MINOR`
+  release before removal in a subsequent `0.MINOR.0` (noted with `!` /
+  `BREAKING CHANGE:`); beginning at `v1.0.0`, that runway expands to at least one
+  major version.
 - New commands have an unambiguous home: run the object-vs-subsystem test, then
   pick the verb (Lane 1) or subsystem+verb (Lane 2).
 - The top-level `solution`, `bundle`, and `snapshot` groups are retired; their

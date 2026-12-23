@@ -57,9 +57,22 @@ diff-scoped review is most likely to under-weight, not a general checklist:
   call (network, filesystem, subprocess, downstream API) -- not just the
   happy path the diff's own tests exercise.
 - **API or behavioral compatibility for existing callers** -- found via the
-  interface inventory above, not visible from the diff alone. (Breaking
-  changes ARE allowed in this pre-production repo -- flag them only when
-  they are missing a note in the PR body, not because they break.)
+  interface inventory above, not visible from the diff alone. (`scafctl` is in
+  pre-1.0 Beta (`v0.x`): `0.x.PATCH` releases carry zero breaking changes
+  across all surfaces; Stable-track public `scafctl.io/v1` Solution YAML
+  fields, core CLI commands/flags, `-o json`/`-o yaml` output, `solution.lock`,
+  OCI bundles, and supported Beta state file formats require both a deprecation
+  warning and continued working support through `>= 1` minor release and its
+  patches -- plus a documented migration path before retiring a supported format
+  -- prior to removal; gRPC
+  plugin wire and handshake changes must preserve additive protobuf evolution,
+  `Unimplemented` RPC handling on both host and plugin, and a warning release
+  followed by a major release before raising minimum supported protocol
+  versions or changing handshakes per
+  `docs/design/plugin-protocol-contract.md`; Flexible pre-1.0 surfaces such as
+  `pkg/...` Go APIs, Go-side `scafctl-plugin-sdk` helpers, MCP/REST schemas,
+  `lsp`, and human TUI layout may break in `0.MINOR.0` when noted in the PR
+  title/body with `!` -- see `docs/stability.md`.)
 - **Concurrency and synchronization** (races, deadlocks, shared mutable
   state), **resource cleanup** (files, connections, goroutines/threads,
   locks), and **context/timeout/cancellation handling** -- classes of bug

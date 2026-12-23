@@ -53,9 +53,24 @@ outdated, or already handled. Work through this gate before writing a blueprint.
 
 ### 3. Find the BEST solution, not the easy one
 
-- **Breaking changes are allowed** -- scafctl is pre-production and does not keep
-  backward compatibility (see `AGENTS.md`). Do not contort the design to avoid a
-  break; choose the correct model and note the break explicitly.
+- **Respect the `v0.x` Beta stability tiers** (see `AGENTS.md` and
+  `docs/stability.md`): `0.x.PATCH` releases carry **zero breaking changes
+  across both tiers** (backward-compatible bug and security fixes only).
+  Stable-track surfaces (public `scafctl.io/v1` Solution YAML fields, core CLI
+  commands/flags, `-o json`/`-o yaml` output, `solution.lock`, OCI bundles, and
+  supported Beta state file formats) require both a deprecation warning and
+  continued working support through at least one `0.MINOR` release and its
+  patches -- plus a documented migration path before retiring a supported format
+  -- prior to removal. gRPC plugin wire and
+  handshake changes must preserve additive protobuf evolution, `Unimplemented`
+  RPC handling on both host and plugin, and a warning release followed by a
+  major release before raising minimum supported protocol versions or changing
+  handshakes (see `docs/design/plugin-protocol-contract.md`). Flexible pre-1.0
+  surfaces (`pkg/...` Go APIs, Go-side `scafctl-plugin-sdk` helpers, MCP/REST
+  schemas, `lsp`, `beta: true` providers/solutions, and human TUI layout) may
+  introduce breaking changes only in `0.MINOR.0` releases without compatibility
+  shims -- choose the clean model for `0.MINOR.0` and note the break explicitly
+  with `!`.
 - Prefer the solution that is correct, maintainable, and consistent over the one
   that is fastest to land. Call out any easy-but-inferior option you rejected and
   why.
@@ -154,7 +169,7 @@ type SomeInterface interface {
 - **Validate first** -- Never plan before confirming the issue is legitimate, still relevant, and worth doing (see triage gate)
 - **Escalate plan ambiguities** -- If the plan has an unresolved assumption, an ambiguity, a scope question, or anything that needs the user's attention, pause and ask (offer concrete options and a recommendation) rather than guessing
 - **Skeptical of suggestions** -- Treat the reporter's proposed implementation as an unverified hint; validate against the real code
-- **Best over easy** -- Choose the correct, maintainable solution; breaking changes are acceptable
+- **Best over easy** -- Choose the correct, maintainable solution; breaking changes are acceptable when they honor the `v0.x` Beta stability tiers above (never in `0.x.PATCH`; `>= 1` minor deprecation runway on Stable-track surfaces; Plugin Protocol Contract rules preserved; noted with `!` in `0.MINOR.0`)
 - **Prior art** -- Follow best-in-class CLI precedent and idiomatic scafctl patterns before inventing
 - **Read-only** -- This agent plans but does not modify code
 - **Interface-driven** -- Define contracts before implementations
