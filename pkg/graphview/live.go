@@ -164,6 +164,7 @@ type liveNodeState struct {
 	label            string
 	kind             string
 	phase            int
+	stage            string
 	dependsOn        []string
 	status           string
 	provider         string
@@ -331,6 +332,7 @@ func snapshotNodesFromState(
 			Label:            st.label,
 			Kind:             st.kind,
 			Phase:            max(st.phase, minPhase),
+			Stage:            st.stage,
 			DependsOn:        slices.Clone(st.dependsOn),
 			Status:           st.status,
 			Duration:         durStr,
@@ -514,6 +516,7 @@ type LiveActionAdapter struct {
 	currentPhase      int
 	inFinally         bool
 	mainPhases        int
+	finallyPhases     int
 	actionGraph       *action.Graph
 	actionLoaded      bool
 	nodes             map[string]*liveNodeState
@@ -671,30 +674,90 @@ func previewMaxMainPhase(previewActions []inspect.WorkflowGraphNode) int {
 	return maxMain
 }
 
-func resolveDisplayPhase(
+func previewMaxFinallyPhase(previewActions []inspect.WorkflowGraphNode, previewMaxMain int) int {
+	maxFin := 0
+	for _, pn := range previewActions {
+		if pn.Section == "finally" {
+			finRel := max(pn.Phase-previewMaxMain, 1)
+			if finRel > maxFin {
+				maxFin = finRel
+			}
+		}
+	}
+	return maxFin
+}
+
+func actionGraphSectionPhaseCounts(graph *action.Graph) (mainPhases, finallyPhases int) {
+	if graph == nil {
+		return 0, 0
+	}
+	mainPhases = len(graph.ExecutionOrder)
+	finallyPhases = len(graph.FinallyOrder)
+	for _, act := range graph.Actions {
+		if act == nil {
+			continue
+		}
+		if act.Section == "finally" {
+			if finallyPhases == 0 {
+				finallyPhases = 1
+			}
+		} else if mainPhases == 0 {
+			mainPhases = 1
+		}
+	}
+	return mainPhases, finallyPhases
+}
+
+func resolveDisplayPhaseAndStage(
 	n Node,
 	offset int,
 	runtimeMainPhases int,
+	runtimeFinallyPhases int,
 	previewMaxMain int,
+	previewMaxFinally int,
 	hasPreview bool,
 	previewByName map[string]inspect.WorkflowGraphNode,
-) int {
+) (int, string) {
 	dispPhase := offset + max(n.Phase, 1)
+	stage := n.Stage
+	if stage == "" {
+		if n.Section == "finally" {
+			finRel := max(n.Phase-runtimeMainPhases, 1)
+			stage = action.WorkflowStageLabel("finally", finRel, max(runtimeFinallyPhases, finRel))
+		} else {
+			secPhase := max(n.Phase, 1)
+			stage = action.WorkflowStageLabel("actions", secPhase, max(runtimeMainPhases, secPhase))
+		}
+	}
 	if !hasPreview {
-		return dispPhase
+		return dispPhase, stage
 	}
 	origName := n.ForEachFrom
 	if origName == "" {
 		origName = n.ID
 	}
 	if pn, ok := previewByName[origName]; ok {
-		return offset + max(pn.Phase, 1)
+		pnStage := pn.Stage
+		if pn.Section == "finally" {
+			finRel := max(pn.Phase-previewMaxMain, 1)
+			pnStage = action.WorkflowStageLabel("finally", finRel, max(previewMaxFinally, max(runtimeFinallyPhases, finRel)))
+		} else if pnStage == "" {
+			secPhase := max(pn.Phase, 1)
+			pnStage = action.WorkflowStageLabel("actions", secPhase, max(previewMaxMain, secPhase))
+		}
+		return offset + max(pn.Phase, 1), pnStage
 	}
-	if n.Section == "finally" && previewMaxMain > 0 {
+	if n.Section == "finally" {
 		finallyRel := max(n.Phase-runtimeMainPhases, 1)
-		return offset + previewMaxMain + finallyRel
+		totalFin := max(previewMaxFinally, max(runtimeFinallyPhases, finallyRel))
+		if previewMaxMain > 0 {
+			return offset + previewMaxMain + finallyRel, action.WorkflowStageLabel("finally", finallyRel, totalFin)
+		}
+		return dispPhase, action.WorkflowStageLabel("finally", finallyRel, totalFin)
 	}
-	return dispPhase
+	secPhase := max(n.Phase, 1)
+	totalMain := max(previewMaxMain, max(runtimeMainPhases, secPhase))
+	return dispPhase, action.WorkflowStageLabel("actions", secPhase, totalMain)
 }
 
 func (a *LiveActionAdapter) loadActionGraphLocked(graph *action.Graph) {
@@ -705,6 +768,7 @@ func (a *LiveActionAdapter) loadActionGraphLocked(graph *action.Graph) {
 	a.inFinally = false
 	if graph == nil {
 		a.mainPhases = 0
+		a.finallyPhases = 0
 		a.recomputeResolverStageIDLocked()
 		return
 	}
@@ -713,11 +777,18 @@ func (a *LiveActionAdapter) loadActionGraphLocked(graph *action.Graph) {
 	for _, pn := range a.previewActions {
 		previewByName[pn.Name] = pn
 	}
+	runtimeMainPhases, runtimeFinallyPhases := actionGraphSectionPhaseCounts(graph)
 	previewMaxMain := previewMaxMainPhase(a.previewActions)
+	previewMaxFinally := previewMaxFinallyPhase(a.previewActions, previewMaxMain)
 	if a.hasWorkflowPreview && previewMaxMain > 0 {
 		a.mainPhases = previewMaxMain
 	} else {
-		a.mainPhases = len(graph.ExecutionOrder)
+		a.mainPhases = runtimeMainPhases
+	}
+	if a.hasWorkflowPreview && previewMaxFinally > runtimeFinallyPhases {
+		a.finallyPhases = previewMaxFinally
+	} else {
+		a.finallyPhases = runtimeFinallyPhases
 	}
 	base := FromActionGraph(graph)
 
@@ -755,7 +826,16 @@ func (a *LiveActionAdapter) loadActionGraphLocked(graph *action.Graph) {
 		if origName == "" {
 			origName = n.ID
 		}
-		dispPhase := resolveDisplayPhase(n, offset, len(graph.ExecutionOrder), previewMaxMain, a.hasWorkflowPreview, previewByName)
+		dispPhase, stage := resolveDisplayPhaseAndStage(
+			n,
+			offset,
+			runtimeMainPhases,
+			runtimeFinallyPhases,
+			previewMaxMain,
+			previewMaxFinally,
+			a.hasWorkflowPreview,
+			previewByName,
+		)
 		deps := slices.Clone(n.DependsOn)
 		crossRefs := slices.Clone(n.CrossSectionRefs)
 		if a.hasWorkflowPreview {
@@ -769,6 +849,7 @@ func (a *LiveActionAdapter) loadActionGraphLocked(graph *action.Graph) {
 			label:            n.Label,
 			kind:             n.Kind,
 			phase:            dispPhase,
+			stage:            stage,
 			dependsOn:        deps,
 			status:           status,
 			provider:         providerName,
@@ -785,14 +866,21 @@ func (a *LiveActionAdapter) loadActionGraphLocked(graph *action.Graph) {
 				continue
 			}
 			kind := "action"
+			stage := pn.Stage
 			if pn.Section == "finally" {
 				kind = "finally"
+				finRel := max(pn.Phase-previewMaxMain, 1)
+				stage = action.WorkflowStageLabel("finally", finRel, max(a.finallyPhases, finRel))
+			} else if stage == "" {
+				secPhase := max(pn.Phase, 1)
+				stage = action.WorkflowStageLabel("actions", secPhase, max(a.mainPhases, secPhase))
 			}
 			a.nodes[pn.Name] = &liveNodeState{
 				id:               pn.Name,
 				label:            pn.Name,
 				kind:             kind,
 				phase:            offset + max(pn.Phase, 1),
+				stage:            stage,
 				dependsOn:        reconcilePreviewDeps(nil, pn.SameSectionDeps, expansions, presentIDs),
 				status:           "skipped",
 				skipReason:       "empty forEach",
@@ -863,19 +951,19 @@ func (a *LiveActionAdapter) SetWorkflowPreview(wf *action.Workflow) {
 	a.previewActions = slices.Clone(preview.Actions)
 	a.previewForEach = forEachSet
 	a.nodes = make(map[string]*liveNodeState, len(preview.Actions))
-	maxMain := 0
+	maxMain := previewMaxMainPhase(preview.Actions)
+	maxFinally := previewMaxFinallyPhase(preview.Actions, maxMain)
 	for _, node := range preview.Actions {
 		kind := "action"
 		if node.Section == "finally" {
 			kind = "finally"
-		} else if node.Phase > maxMain {
-			maxMain = node.Phase
 		}
 		a.nodes[node.Name] = &liveNodeState{
 			id:               node.Name,
 			label:            node.Name,
 			kind:             kind,
 			phase:            offset + max(node.Phase, 1),
+			stage:            node.Stage,
 			dependsOn:        slices.Clone(node.SameSectionDeps),
 			status:           "pending",
 			provider:         node.Provider,
@@ -885,6 +973,7 @@ func (a *LiveActionAdapter) SetWorkflowPreview(wf *action.Workflow) {
 		}
 	}
 	a.mainPhases = maxMain
+	a.finallyPhases = maxFinally
 	a.recomputeResolverStageIDLocked()
 	a.mu.Unlock()
 }
@@ -1104,6 +1193,19 @@ func (a *LiveActionAdapter) ensureResolverItemLocked(name string, phase int) *li
 	return st
 }
 
+func (a *LiveActionAdapter) refreshFinallyStagesLocked() {
+	if a.finallyPhases <= 1 {
+		return
+	}
+	offset := a.phaseOffsetLocked()
+	for _, st := range a.nodes {
+		if st.section == "finally" {
+			finRel := max(st.phase-offset-a.mainPhases, 1)
+			st.stage = action.WorkflowStageLabel("finally", finRel, a.finallyPhases)
+		}
+	}
+}
+
 func (a *LiveActionAdapter) ensureActionNodeLocked(name string) *liveNodeState {
 	if st, ok := a.nodes[name]; ok {
 		return st
@@ -1112,22 +1214,38 @@ func (a *LiveActionAdapter) ensureActionNodeLocked(name string) *liveNodeState {
 	phase := max(a.currentPhase, offset+1)
 	section := "actions"
 	kind := "action"
+	var stage string
 	if a.inFinally {
 		section = "finally"
 		kind = "finally"
 		if phase <= offset+a.mainPhases {
 			phase = offset + a.mainPhases + 1
 		}
+		finRel := max(phase-offset-a.mainPhases, 1)
+		if !a.hasWorkflowPreview && finRel > a.finallyPhases {
+			a.finallyPhases = finRel
+		}
+		stage = action.WorkflowStageLabel("finally", finRel, max(a.finallyPhases, finRel))
+	} else {
+		secPhase := max(phase-offset, 1)
+		if !a.hasWorkflowPreview && secPhase > a.mainPhases {
+			a.mainPhases = secPhase
+		}
+		stage = action.WorkflowStageLabel("actions", secPhase, max(a.mainPhases, secPhase))
 	}
 	st := &liveNodeState{
 		id:      name,
 		label:   name,
 		kind:    kind,
 		phase:   phase,
+		stage:   stage,
 		status:  "pending",
 		section: section,
 	}
 	a.nodes[name] = st
+	if a.inFinally && !a.hasWorkflowPreview {
+		a.refreshFinallyStagesLocked()
+	}
 	a.recomputeResolverStageIDLocked()
 	return st
 }
@@ -1280,6 +1398,7 @@ func (a *LiveActionAdapter) buildResolverStageNodeLocked(now time.Time) Node {
 		Label:     "Resolvers",
 		Kind:      "resolvers",
 		Phase:     1,
+		Stage:     "Resolvers",
 		Status:    stageStatus,
 		Duration:  stageDurStr,
 		Subtitle:  stageSubtitle,
@@ -1325,6 +1444,7 @@ func (a *LiveActionAdapter) appendPreviewTerminalNodeLocked(nodes []Node) []Node
 			Label:    "Outputs",
 			Kind:     "outputs",
 			Phase:    maxPhase + 1,
+			Stage:    "Outputs",
 			Status:   "pending",
 			Subtitle: countLabel,
 		})
@@ -1334,6 +1454,7 @@ func (a *LiveActionAdapter) appendPreviewTerminalNodeLocked(nodes []Node) []Node
 		Label:  "Summary",
 		Kind:   "summary",
 		Phase:  maxPhase + 1,
+		Stage:  "Summary",
 		Status: "pending",
 	})
 }
@@ -1537,6 +1658,15 @@ func (a *LiveActionAdapter) FinalGraphView(result *action.ExecutionResult) (*Vie
 		graph = result.Graph
 	}
 	buffers := maps.Clone(a.buffers)
+	var liveStates map[string]liveNodeState
+	if graph == nil && !a.hasWorkflowPreview && len(a.nodes) > 0 {
+		liveStates = make(map[string]liveNodeState, len(a.nodes))
+		for id, st := range a.nodes {
+			if st != nil {
+				liveStates[id] = *st
+			}
+		}
+	}
 	hasResolvers := a.hasResolvers
 	hasWorkflowPreview := a.hasWorkflowPreview
 	previewActions := slices.Clone(a.previewActions)
@@ -1600,10 +1730,10 @@ func (a *LiveActionAdapter) FinalGraphView(result *action.ExecutionResult) (*Vie
 		previewByName[pn.Name] = pn
 	}
 	previewMaxMain := previewMaxMainPhase(previewActions)
-	runtimeMainPhases := 0
-	if graph != nil {
-		runtimeMainPhases = len(graph.ExecutionOrder)
-	}
+	previewMaxFinally := previewMaxFinallyPhase(previewActions, previewMaxMain)
+	runtimeMainPhases, runtimeFinallyPhases := actionGraphSectionPhaseCounts(graph)
+	totalFinPhases := max(previewMaxFinally, runtimeFinallyPhases)
+	totalMainPhases := max(previewMaxMain, runtimeMainPhases)
 	seenPreviewNames := make(map[string]bool, len(view.Nodes))
 	for _, n := range view.Nodes {
 		origName := n.ForEachFrom
@@ -1624,7 +1754,29 @@ func (a *LiveActionAdapter) FinalGraphView(result *action.ExecutionResult) (*Vie
 
 	for i := range view.Nodes {
 		n := &view.Nodes[i]
-		n.Phase = resolveDisplayPhase(*n, offset, runtimeMainPhases, previewMaxMain, hasWorkflowPreview, previewByName)
+		if st, ok := liveStates[n.ID]; ok {
+			n.Phase = max(st.phase, offset+1)
+			if st.stage != "" {
+				n.Stage = st.stage
+			}
+			if st.kind != "" {
+				n.Kind = st.kind
+			}
+			if st.section != "" {
+				n.Section = st.section
+			}
+		} else {
+			n.Phase, n.Stage = resolveDisplayPhaseAndStage(
+				*n,
+				offset,
+				runtimeMainPhases,
+				runtimeFinallyPhases,
+				previewMaxMain,
+				previewMaxFinally,
+				hasWorkflowPreview,
+				previewByName,
+			)
+		}
 		if hasWorkflowPreview {
 			origName := n.ForEachFrom
 			if origName == "" {
@@ -1658,8 +1810,14 @@ func (a *LiveActionAdapter) FinalGraphView(result *action.ExecutionResult) (*Vie
 				continue
 			}
 			kind := "action"
+			stage := pn.Stage
 			if pn.Section == "finally" {
 				kind = "finally"
+				finRel := max(pn.Phase-previewMaxMain, 1)
+				stage = action.WorkflowStageLabel("finally", finRel, max(totalFinPhases, finRel))
+			} else if stage == "" {
+				secPhase := max(pn.Phase, 1)
+				stage = action.WorkflowStageLabel("actions", secPhase, max(totalMainPhases, secPhase))
 			}
 			skippedState := liveNodeState{
 				status:     "skipped",
@@ -1671,6 +1829,7 @@ func (a *LiveActionAdapter) FinalGraphView(result *action.ExecutionResult) (*Vie
 				Label:            pn.Name,
 				Kind:             kind,
 				Phase:            offset + max(pn.Phase, 1),
+				Stage:            stage,
 				DependsOn:        reconcilePreviewDeps(nil, pn.SameSectionDeps, expansions, presentIDs),
 				Status:           "skipped",
 				Subtitle:         skippedState.buildSubtitle(now, ""),
@@ -1680,8 +1839,8 @@ func (a *LiveActionAdapter) FinalGraphView(result *action.ExecutionResult) (*Vie
 				CrossSectionRefs: reconcilePreviewDeps(nil, pn.CrossSectionRefs, expansions, presentIDs),
 			})
 		}
-		sortNodes(view.Nodes)
 	}
+	sortNodes(view.Nodes)
 
 	actionTotal := len(view.Nodes)
 	actionSucceeded := 0
@@ -1790,6 +1949,7 @@ func (a *LiveActionAdapter) FinalGraphView(result *action.ExecutionResult) (*Vie
 				Label:    "Outputs",
 				Kind:     "outputs",
 				Phase:    maxPhase + 1,
+				Stage:    "Outputs",
 				Status:   overallStatus,
 				Duration: dur,
 				Subtitle: joinSubtitleParts(subParts...),
@@ -1814,6 +1974,7 @@ func (a *LiveActionAdapter) FinalGraphView(result *action.ExecutionResult) (*Vie
 				Label:    label,
 				Kind:     "summary",
 				Phase:    maxPhase + 1,
+				Stage:    "Summary",
 				Status:   overallStatus,
 				Duration: dur,
 				Subtitle: joinSubtitleParts(dur, countPart),
@@ -1859,6 +2020,11 @@ func (a *LiveActionAdapter) OnPhaseStart(phase int, actionNames []string) {
 	effPhase := offset + oneBased
 	if a.inFinally {
 		effPhase = offset + a.mainPhases + oneBased
+		if !a.hasWorkflowPreview && oneBased > a.finallyPhases {
+			a.finallyPhases = oneBased
+		}
+	} else if !a.hasWorkflowPreview && oneBased > a.mainPhases {
+		a.mainPhases = oneBased
 	}
 	a.currentPhase = effPhase
 	for _, name := range actionNames {
@@ -1866,7 +2032,17 @@ func (a *LiveActionAdapter) OnPhaseStart(phase int, actionNames []string) {
 		st := a.ensureActionNodeLocked(name)
 		if !existed || !a.hasWorkflowPreview {
 			st.phase = effPhase
+			if st.section == "finally" {
+				finRel := max(effPhase-offset-a.mainPhases, 1)
+				st.stage = action.WorkflowStageLabel("finally", finRel, max(a.finallyPhases, finRel))
+			} else {
+				secPhase := max(effPhase-offset, 1)
+				st.stage = action.WorkflowStageLabel("actions", secPhase, max(a.mainPhases, secPhase))
+			}
 		}
+	}
+	if a.inFinally && !a.hasWorkflowPreview {
+		a.refreshFinallyStagesLocked()
 	}
 	seq, snap := a.nextSnapshotLocked(now)
 	a.mu.Unlock()
@@ -2209,6 +2385,7 @@ func (a *LiveActionAdapter) FinalWorkflowResolverFailureView(
 			Label:            cp.label,
 			Kind:             cp.kind,
 			Phase:            max(cp.phase, 2),
+			Stage:            cp.stage,
 			DependsOn:        slices.Clone(cp.dependsOn),
 			Status:           cp.status,
 			Subtitle:         cp.buildSubtitle(now, ""),
@@ -2253,6 +2430,7 @@ func (a *LiveActionAdapter) FinalWorkflowResolverFailureView(
 		Label:    "Resolvers Failed",
 		Kind:     "summary",
 		Phase:    maxPhase + 1,
+		Stage:    "Summary",
 		Status:   "failed",
 		Duration: elapsed,
 		Subtitle: joinSubtitleParts(elapsed, countPart),

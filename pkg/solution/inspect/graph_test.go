@@ -64,20 +64,24 @@ func TestBuildWorkflowGraph_EffectiveDepsAndFinallyOffset(t *testing.T) {
 		}
 
 		assert.Equal(t, 1, byName["build"].Phase)
+		assert.Equal(t, "Action Phase 1", byName["build"].Stage)
 		assert.Equal(t, "actions", byName["build"].Section)
 		assert.Empty(t, byName["build"].DependsOn)
 
 		assert.Equal(t, 2, byName["deploy"].Phase)
+		assert.Equal(t, "Action Phase 2", byName["deploy"].Stage)
 		assert.Equal(t, "actions", byName["deploy"].Section)
 		assert.Equal(t, []string{"build"}, byName["deploy"].DependsOn)
 
 		assert.Equal(t, 3, byName["notify"].Phase)
+		assert.Equal(t, "Finally Phase 1", byName["notify"].Stage)
 		assert.Equal(t, "finally", byName["notify"].Section)
 		assert.Equal(t, []string{"deploy"}, byName["notify"].DependsOn)
 		assert.Empty(t, byName["notify"].SameSectionDeps)
 		assert.Equal(t, []string{"deploy"}, byName["notify"].CrossSectionRefs)
 
 		assert.Equal(t, 4, byName["archive"].Phase)
+		assert.Equal(t, "Finally Phase 2", byName["archive"].Stage)
 		assert.Equal(t, "finally", byName["archive"].Section)
 		assert.Equal(t, []string{"notify"}, byName["archive"].DependsOn)
 		assert.Equal(t, []string{"notify"}, byName["archive"].SameSectionDeps)
@@ -121,7 +125,10 @@ func TestBuildWorkflowGraph_EffectiveDepsAndFinallyOffset(t *testing.T) {
 		assert.Equal(t, []string{"build"}, byName["deploy"].SameSectionDeps)
 		assert.Equal(t, []string{"build"}, byName["deploy"].DependsOn)
 
+		assert.Equal(t, "Action Phase 1", byName["build"].Stage)
+		assert.Equal(t, "Action Phase 2", byName["deploy"].Stage)
 		assert.Equal(t, 3, byName["cleanup"].Phase)
+		assert.Equal(t, "Finally", byName["cleanup"].Stage)
 		assert.Equal(t, []string{"deploy"}, byName["cleanup"].DependsOn)
 		assert.Empty(t, byName["cleanup"].SameSectionDeps)
 	})
@@ -144,6 +151,7 @@ func TestBuildWorkflowGraph_EffectiveDepsAndFinallyOffset(t *testing.T) {
 		assert.Equal(t, "cleanup", g.Actions[0].Name)
 		assert.Equal(t, "finally", g.Actions[0].Section)
 		assert.Equal(t, 1, g.Actions[0].Phase)
+		assert.Equal(t, "Finally", g.Actions[0].Stage)
 		assert.Empty(t, g.Actions[0].DependsOn)
 	})
 
@@ -174,9 +182,13 @@ func TestBuildWorkflowGraph_EffectiveDepsAndFinallyOffset(t *testing.T) {
 		}
 
 		assert.Equal(t, 1, byName["migrate"].Phase)
+		assert.Equal(t, "Action Phase 1", byName["migrate"].Stage)
 		assert.Equal(t, 2, byName["updateDB"].Phase)
+		assert.Equal(t, "Action Phase 2", byName["updateDB"].Stage)
 		assert.Equal(t, 3, byName["cleanupA"].Phase)
+		assert.Equal(t, "Finally Phase 1", byName["cleanupA"].Stage)
 		assert.Equal(t, 4, byName["cleanupB"].Phase)
+		assert.Equal(t, "Finally Phase 2", byName["cleanupB"].Stage)
 	})
 
 	t.Run("nil or workflow-less solution returns empty slice", func(t *testing.T) {

@@ -66,8 +66,8 @@ func TestDryRun_GraphOutputForRunSolutionAndRunAction(t *testing.T) {
 
 		require.NoError(t, cmd.Execute())
 		got := out.String()
-		assert.Contains(t, got, "Phase 1")
-		assert.Contains(t, got, "Phase 2")
+		assert.Contains(t, got, "Action Phase 1")
+		assert.Contains(t, got, "Action Phase 2")
 		assert.Contains(t, got, "lint")
 		assert.Contains(t, got, "unit")
 		assert.Contains(t, got, "ci")
@@ -85,8 +85,8 @@ func TestDryRun_GraphOutputForRunSolutionAndRunAction(t *testing.T) {
 
 		require.NoError(t, cmd.Execute())
 		got := out.String()
-		assert.Contains(t, got, "Phase 1")
-		assert.Contains(t, got, "Phase 2")
+		assert.Contains(t, got, "Action Phase 1")
+		assert.Contains(t, got, "Action Phase 2")
 		assert.Contains(t, got, "lint")
 		assert.Contains(t, got, "unit")
 		assert.Contains(t, got, "ci")
@@ -124,9 +124,12 @@ func TestDryRunGraphSchema_SnapshotAndWindowSizeResize(t *testing.T) {
 	require.NotNil(t, ds)
 	require.NotNil(t, ds.Graph)
 	assert.Equal(t, "actionPlan", ds.Graph.NodesField)
+	assert.Equal(t, "stage", ds.Graph.StageLabelField)
 	assert.Equal(t, tui.SplitPreviewAuto, ds.Graph.SplitPreview)
+	require.NotNil(t, ds.Detail)
+	assert.Equal(t, []string{"stage"}, ds.Detail.HiddenFields)
 
-	report := &dryrun.Report{
+	report := dryrun.BuildGraphView(&dryrun.Report{
 		DryRun:      true,
 		Solution:    "dag-demo",
 		HasWorkflow: true,
@@ -136,7 +139,7 @@ func TestDryRunGraphSchema_SnapshotAndWindowSizeResize(t *testing.T) {
 			{Name: "unit", Provider: "message", Phase: 1, WhatIf: "Print unit"},
 			{Name: "ci", Provider: "message", Phase: 2, Dependencies: []string{"lint", "unit"}, WhatIf: "Print ci"},
 		},
-	}
+	})
 
 	wideSnap, err := kvx.Snapshot(report,
 		kvx.WithAppName("scafctl run action"),
@@ -145,9 +148,10 @@ func TestDryRunGraphSchema_SnapshotAndWindowSizeResize(t *testing.T) {
 		kvx.WithDisplaySchemaJSON(dryrunGraphSchemaJSON),
 	)
 	require.NoError(t, err)
-	assert.Contains(t, wideSnap, "Phase 1")
-	assert.Contains(t, wideSnap, "Phase 2")
+	assert.Contains(t, wideSnap, "Action Phase 1")
+	assert.Contains(t, wideSnap, "Action Phase 2")
 	assert.Contains(t, wideSnap, "ci")
+	assert.NotContains(t, wideSnap, "Other")
 
 	narrowSnap, err := kvx.Snapshot(report,
 		kvx.WithAppName("scafctl run action"),
@@ -156,6 +160,8 @@ func TestDryRunGraphSchema_SnapshotAndWindowSizeResize(t *testing.T) {
 		kvx.WithDisplaySchemaJSON(dryrunGraphSchemaJSON),
 	)
 	require.NoError(t, err)
+	assert.Contains(t, narrowSnap, "Action Phase 1")
+	assert.Contains(t, narrowSnap, "Action Phase 2")
 	assert.Contains(t, narrowSnap, "ci")
 
 	var sawResize atomic.Bool
@@ -219,9 +225,9 @@ func TestDryRun_GraphOffsetsFinallyWhileJSONPreservesNativePhases(t *testing.T) 
 	require.NoError(t, opts.writeDryRunOutput(ctx, report))
 
 	gotGraph := graphOut.String()
-	assert.Contains(t, gotGraph, "Phase 1")
-	assert.Contains(t, gotGraph, "Phase 2")
-	assert.Contains(t, gotGraph, "Phase 3")
+	assert.Contains(t, gotGraph, "Action Phase 1")
+	assert.Contains(t, gotGraph, "Action Phase 2")
+	assert.Contains(t, gotGraph, "Finally")
 	assert.Contains(t, gotGraph, "cleanup")
 
 	// Native report must remain unmutated so -o json still reports finally phase 1.

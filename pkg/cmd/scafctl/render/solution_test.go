@@ -827,9 +827,9 @@ spec:
 
 		require.NoError(t, cmd.Execute())
 		out := outBuf.String()
-		assert.Contains(t, out, "Phase 1")
-		assert.Contains(t, out, "Phase 2")
-		assert.Contains(t, out, "Phase 3")
+		assert.Contains(t, out, "Action Phase 1")
+		assert.Contains(t, out, "Action Phase 2")
+		assert.Contains(t, out, "Finally")
 		assert.Contains(t, out, "step1")
 		assert.Contains(t, out, "step2")
 		assert.Contains(t, out, "cleanup")
@@ -845,7 +845,8 @@ spec:
 
 		require.NoError(t, cmd.Execute())
 		out := outBuf.String()
-		assert.Contains(t, out, "Phase 1")
+		assert.Contains(t, out, "Action Phase 1")
+		assert.Contains(t, out, "Finally")
 		assert.Contains(t, out, "step1")
 		assert.Contains(t, out, "step2")
 		assert.Contains(t, out, "cleanup")

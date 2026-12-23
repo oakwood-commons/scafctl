@@ -95,8 +95,8 @@ func TestGetSolution_GraphOutputAndNoWorkflowFallback(t *testing.T) {
 
 	require.NoError(t, cmd.Execute())
 	got := out.String()
-	assert.Contains(t, got, "Phase 1")
-	assert.Contains(t, got, "Phase 2")
+	assert.Contains(t, got, "Action Phase 1")
+	assert.Contains(t, got, "Action Phase 2")
 	assert.Contains(t, got, "lint")
 	assert.Contains(t, got, "test")
 	assert.Contains(t, got, "deploy")
@@ -370,8 +370,6 @@ spec:
 }
 
 func TestGetSolution_GraphIncludesInferredDepsAndFinallySection(t *testing.T) {
-	t.Parallel()
-
 	const graphYAML = `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -409,12 +407,47 @@ spec:
 
 	require.NoError(t, cmd.Execute())
 	got := out.String()
-	assert.Contains(t, got, "Phase 1")
-	assert.Contains(t, got, "Phase 2")
-	assert.Contains(t, got, "Phase 3")
+	assert.Contains(t, got, "Action Phase 1")
+	assert.Contains(t, got, "Action Phase 2")
+	assert.Contains(t, got, "Finally")
 	assert.Contains(t, got, "build")
 	assert.Contains(t, got, "deploy")
 	assert.Contains(t, got, "cleanup")
+
+	// Also verify interactive x-kvx-graph snapshot via solutionGraphSchemaJSON in LR and TD layouts.
+	_, ds, err := tui.ParseSchemaWithDisplay(solutionGraphSchemaJSON)
+	require.NoError(t, err)
+	require.NotNil(t, ds)
+	require.NotNil(t, ds.Graph)
+	assert.Equal(t, "stage", ds.Graph.StageLabelField)
+	require.NotNil(t, ds.Detail)
+	assert.Equal(t, []string{"sameSectionDeps", "stage"}, ds.Detail.HiddenFields)
+
+	var sol solutionpkg.Solution
+	require.NoError(t, sol.FromYAML([]byte(graphYAML)))
+	wfGraph := inspect.BuildWorkflowGraph(&sol)
+
+	wideSnap, err := kvx.Snapshot(wfGraph,
+		kvx.WithAppName("mycli get solution"),
+		kvx.WithDisplaySchemaJSON(solutionGraphSchemaJSON),
+		kvx.WithDimensions(180, 28),
+		kvx.WithNoColor(true),
+	)
+	require.NoError(t, err)
+	assert.Regexp(t, `Action Phase 1\s+->\s+Action Phase 2\s+->\s+Finally`, wideSnap)
+	assert.NotContains(t, wideSnap, "Other")
+
+	narrowSnap, err := kvx.Snapshot(wfGraph,
+		kvx.WithAppName("mycli get solution"),
+		kvx.WithDisplaySchemaJSON(solutionGraphSchemaJSON),
+		kvx.WithDimensions(58, 34),
+		kvx.WithNoColor(true),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, narrowSnap, "Action Phase 1")
+	assert.Contains(t, narrowSnap, "Action Phase 2")
+	assert.Contains(t, narrowSnap, "Finally")
+	assert.Contains(t, narrowSnap, "▼")
 }
 
 type stubStreamFailProvider struct {

@@ -2,16 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package env is a thin adapter over github.com/oakwood-commons/celexp/env. It
-// re-exports the library's env constructors and bridges scafctl's original
-// *writer.Writer-based API (NewWithWriter / DebugOutEnvOptions) onto the
-// library's debug.Sink-based equivalents, normalizing a typed-nil *writer.Writer
-// to a nil Sink interface so the library's nil checks behave correctly.
+// re-exports the library's env constructors (using cel.dev/cel-go/cel types) and
+// bridges scafctl's original *writer.Writer-based API (NewWithWriter /
+// DebugOutEnvOptions) onto the library's debug.Sink-based equivalents,
+// normalizing a typed-nil *writer.Writer to a nil Sink interface so the
+// library's nil checks behave correctly.
 package env
 
 import (
 	"context"
 
-	"github.com/google/cel-go/cel"
+	"cel.dev/cel-go/cel"
 
 	upstream "github.com/oakwood-commons/celexp/env"
 	"github.com/oakwood-commons/celexp/ext/debug"

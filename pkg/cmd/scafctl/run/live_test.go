@@ -1817,13 +1817,14 @@ spec:
 	var snapshots []*graphview.View
 	var renderedFrames []string
 	var framesMu sync.Mutex
+	var updatesClosed atomic.Bool
 
 	headless := headlessLiveTUIRunner(t, func(frame string) {
 		framesMu.Lock()
 		renderedFrames = append(renderedFrames, frame)
 		framesMu.Unlock()
 	}, func(frame string) bool {
-		return strings.Contains(frame, "(succeeded · ") && strings.Contains(frame, "Outputs") && strings.Contains(frame, "deploy[0]") && strings.Contains(frame, "deploy[1]")
+		return updatesClosed.Load() && strings.Contains(frame, "✓ deploy[0]") && strings.Contains(frame, "✓ deploy[1]")
 	})
 
 	opts := &SolutionOptions{
@@ -1847,7 +1848,10 @@ spec:
 				intercepted := make(chan any, 16)
 				origUpdates := kvxOpts.Updates
 				go func() {
-					defer close(intercepted)
+					defer func() {
+						updatesClosed.Store(true)
+						close(intercepted)
+					}()
 					for upd := range origUpdates {
 						if uv, ok := upd.(*graphview.View); ok {
 							framesMu.Lock()
@@ -1876,14 +1880,19 @@ spec:
 	require.Len(t, initSnap.Nodes, 5)
 	assert.Equal(t, "__resolvers", initSnap.Nodes[0].ID)
 	assert.Equal(t, 1, initSnap.Nodes[0].Phase)
+	assert.Equal(t, "Resolvers", initSnap.Nodes[0].Stage)
 	assert.Equal(t, "preflight", initSnap.Nodes[1].ID)
 	assert.Equal(t, 2, initSnap.Nodes[1].Phase)
+	assert.Equal(t, "Action Phase 1", initSnap.Nodes[1].Stage)
 	assert.Equal(t, "deploy", initSnap.Nodes[2].ID)
 	assert.Equal(t, 3, initSnap.Nodes[2].Phase)
+	assert.Equal(t, "Action Phase 2", initSnap.Nodes[2].Stage)
 	assert.Equal(t, "cleanup", initSnap.Nodes[3].ID)
 	assert.Equal(t, 4, initSnap.Nodes[3].Phase)
+	assert.Equal(t, "Finally", initSnap.Nodes[3].Stage)
 	assert.Equal(t, "__outputs", initSnap.Nodes[4].ID)
 	assert.Equal(t, 5, initSnap.Nodes[4].Phase)
+	assert.Equal(t, "Outputs", initSnap.Nodes[4].Stage)
 	assert.Equal(t, "pending", initSnap.Nodes[4].Status)
 
 	// Every intermediate snapshot before the final payload must preserve __resolvers in Phase 1
@@ -1898,23 +1907,54 @@ spec:
 	require.Len(t, finalSnap.Nodes, 6)
 	assert.Equal(t, "__resolvers", finalSnap.Nodes[0].ID)
 	assert.Equal(t, 1, finalSnap.Nodes[0].Phase)
+	assert.Equal(t, "Resolvers", finalSnap.Nodes[0].Stage)
 	assert.Equal(t, "succeeded", finalSnap.Nodes[0].Status)
 	require.Len(t, finalSnap.Nodes[0].Resolvers, 2)
 	assert.Equal(t, "preflight", finalSnap.Nodes[1].ID)
 	assert.Equal(t, 2, finalSnap.Nodes[1].Phase)
+	assert.Equal(t, "Action Phase 1", finalSnap.Nodes[1].Stage)
 	assert.Equal(t, "deploy[0]", finalSnap.Nodes[2].ID)
 	assert.Equal(t, 3, finalSnap.Nodes[2].Phase)
+	assert.Equal(t, "Action Phase 2", finalSnap.Nodes[2].Stage)
 	assert.Equal(t, "deploy[1]", finalSnap.Nodes[3].ID)
 	assert.Equal(t, 3, finalSnap.Nodes[3].Phase)
+	assert.Equal(t, "Action Phase 2", finalSnap.Nodes[3].Stage)
 	assert.Equal(t, "cleanup", finalSnap.Nodes[4].ID)
 	assert.Equal(t, 4, finalSnap.Nodes[4].Phase)
+	assert.Equal(t, "Finally", finalSnap.Nodes[4].Stage)
 	assert.Equal(t, "__outputs", finalSnap.Nodes[5].ID)
 	assert.Equal(t, 5, finalSnap.Nodes[5].Phase)
+	assert.Equal(t, "Outputs", finalSnap.Nodes[5].Stage)
 
 	require.NotEmpty(t, renderedFrames)
+	lastRendered := renderedFrames[len(renderedFrames)-1]
+	assert.Contains(t, lastRendered, "Resolvers")
+	assert.Contains(t, lastRendered, "Action Phase 1")
+	assert.Contains(t, lastRendered, "Action Phase 2")
 	for i, rf := range renderedFrames {
 		assert.NotContains(t, rf, "pending · pending", "rendered TUI frame %d must not contain duplicate pending subtitle", i)
 	}
+
+	// Verify full-height TD and wide LR snapshots render all 5 stage headings cleanly.
+	fullTD, snapErr := kvx.Snapshot(finalSnap,
+		kvx.WithAppName("scafctl run solution"),
+		kvx.WithDisplaySchemaJSON(graphview.SchemaJSON()),
+		kvx.WithDimensions(120, 48),
+		kvx.WithNoColor(true),
+	)
+	require.NoError(t, snapErr)
+	for _, hdr := range []string{"Resolvers", "Action Phase 1", "Action Phase 2", "Finally", "Outputs"} {
+		assert.Contains(t, fullTD, hdr)
+	}
+
+	wideLR, snapErr := kvx.Snapshot(finalSnap,
+		kvx.WithAppName("scafctl run solution"),
+		kvx.WithDisplaySchemaJSON(graphview.SchemaJSON()),
+		kvx.WithDimensions(280, 28),
+		kvx.WithNoColor(true),
+	)
+	require.NoError(t, snapErr)
+	assert.Regexp(t, `Resolvers\s+->\s+Action Phase 1\s+->\s+Action Phase 2\s+->\s+Finally\s+->\s+Outputs`, wideLR)
 }
 
 func TestRunActionAndValidationWarn_LiveGraphInteractive(t *testing.T) {
@@ -1988,10 +2028,13 @@ spec:
 		require.Len(t, finalView.Nodes, 3)
 		assert.Equal(t, "__resolvers", finalView.Nodes[0].ID)
 		assert.Equal(t, 1, finalView.Nodes[0].Phase)
+		assert.Equal(t, "Resolvers", finalView.Nodes[0].Stage)
 		assert.Equal(t, "hello", finalView.Nodes[1].ID)
 		assert.Equal(t, 2, finalView.Nodes[1].Phase)
+		assert.Equal(t, "Action Phase 1", finalView.Nodes[1].Stage)
 		assert.Equal(t, "__summary", finalView.Nodes[2].ID)
 		assert.Equal(t, 3, finalView.Nodes[2].Phase)
+		assert.Equal(t, "Summary", finalView.Nodes[2].Stage)
 	})
 
 	t.Run("run solution -o graph -i with --on-validation-error=warn marks Resolvers warning without flashing failed", func(t *testing.T) {

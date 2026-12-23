@@ -37,6 +37,20 @@ type Graph struct {
 	AliasMap map[string]string `json:"aliasMap,omitempty" yaml:"aliasMap,omitempty" doc:"Alias-to-action-name mapping"`
 }
 
+// WorkflowStageLabel returns the human-readable DAG stage heading for a
+// workflow action in section ("actions" or "finally") at 1-based sectionPhase
+// out of totalSectionPhases.
+func WorkflowStageLabel(section string, sectionPhase, totalSectionPhases int) string {
+	p := max(sectionPhase, 1)
+	if section == "finally" {
+		if totalSectionPhases <= 1 && p <= 1 {
+			return "Finally"
+		}
+		return fmt.Sprintf("Finally Phase %d", p)
+	}
+	return fmt.Sprintf("Action Phase %d", p)
+}
+
 // ExpandedAction is an action with materialized inputs ready for execution.
 // For forEach actions, each iteration becomes a separate ExpandedAction.
 type ExpandedAction struct {

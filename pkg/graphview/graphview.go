@@ -89,6 +89,7 @@ type Node struct {
 	Label            string          `json:"label,omitempty" yaml:"label,omitempty" doc:"Display label" maxLength:"256" example:"config"`
 	Kind             string          `json:"kind,omitempty" yaml:"kind,omitempty" doc:"Node kind (resolver, resolvers, action, finally, outputs, summary)" maxLength:"32" example:"resolver"`
 	Phase            int             `json:"phase" yaml:"phase" doc:"1-based execution phase" maximum:"1000" example:"1"`
+	Stage            string          `json:"stage,omitempty" yaml:"stage,omitempty" doc:"Human-readable stage heading" maxLength:"128" example:"Action Phase 1"`
 	DependsOn        []string        `json:"dependsOn,omitempty" yaml:"dependsOn,omitempty" doc:"Upstream dependency node IDs" maxItems:"1000"`
 	Status           string          `json:"status,omitempty" yaml:"status,omitempty" doc:"Semantic execution status" maxLength:"32" example:"succeeded"`
 	Duration         string          `json:"duration,omitempty" yaml:"duration,omitempty" doc:"Execution duration" maxLength:"32" example:"120ms"`
@@ -349,16 +350,30 @@ func FromActionGraph(graph *action.Graph) *View {
 		return view
 	}
 
-	phaseByAction := make(map[string]int, len(graph.Actions))
+	sectionPhaseByAction := make(map[string]int, len(graph.Actions))
 	for i, phaseActions := range graph.ExecutionOrder {
 		for _, name := range phaseActions {
-			phaseByAction[name] = i + 1
+			sectionPhaseByAction[name] = i + 1
 		}
 	}
-	mainPhases := len(graph.ExecutionOrder)
 	for i, phaseActions := range graph.FinallyOrder {
 		for _, name := range phaseActions {
-			phaseByAction[name] = mainPhases + i + 1
+			sectionPhaseByAction[name] = i + 1
+		}
+	}
+
+	effectiveMainPhases := len(graph.ExecutionOrder)
+	totalFinallyPhases := len(graph.FinallyOrder)
+	for _, act := range graph.Actions {
+		if act == nil {
+			continue
+		}
+		if act.Section == "finally" {
+			if totalFinallyPhases == 0 {
+				totalFinallyPhases = 1
+			}
+		} else if effectiveMainPhases == 0 {
+			effectiveMainPhases = 1
 		}
 	}
 
@@ -376,13 +391,17 @@ func FromActionGraph(graph *action.Graph) *View {
 			kind = "finally"
 		}
 
-		phase := phaseByAction[name]
-		if phase <= 0 {
-			if section == "finally" {
-				phase = mainPhases + 1
-			} else {
-				phase = 1
-			}
+		secPhase := sectionPhaseByAction[name]
+		if secPhase <= 0 {
+			secPhase = 1
+		}
+		phase := secPhase
+		var stage string
+		if section == "finally" {
+			phase = effectiveMainPhases + secPhase
+			stage = action.WorkflowStageLabel("finally", secPhase, totalFinallyPhases)
+		} else {
+			stage = action.WorkflowStageLabel("actions", secPhase, effectiveMainPhases)
 		}
 
 		var providerName string
@@ -438,6 +457,7 @@ func FromActionGraph(graph *action.Graph) *View {
 			Label:            name,
 			Kind:             kind,
 			Phase:            phase,
+			Stage:            stage,
 			DependsOn:        deps,
 			Status:           status,
 			Subtitle:         strings.Join(subParts, " · "),
@@ -500,10 +520,12 @@ func FromActionExecution(graph *action.Graph, result *action.ExecutionResult, re
 				Label:    name,
 				Kind:     "action",
 				Phase:    1,
+				Stage:    action.WorkflowStageLabel("actions", 1, 1),
 				Status:   NormalizeStatus(string(ar.Status)),
 				Duration: dur,
 				Subtitle: sub,
 				Provider: ar.Provider,
+				Section:  "actions",
 				Error:    scrub(ar.Error),
 			})
 		}
@@ -564,9 +586,18 @@ func FromDryRunReport(report *dryrun.Report) *View {
 	}
 
 	maxMainPhase := 0
+	maxFinallyPhase := 0
 	for _, act := range report.ActionPlan {
-		if act.Section != "finally" && act.Phase > maxMainPhase {
-			maxMainPhase = act.Phase
+		if act.Section == "finally" {
+			fp := max(act.Phase, 1)
+			if fp > maxFinallyPhase {
+				maxFinallyPhase = fp
+			}
+			continue
+		}
+		mp := max(act.Phase, 1)
+		if mp > maxMainPhase {
+			maxMainPhase = mp
 		}
 	}
 
@@ -577,12 +608,15 @@ func FromDryRunReport(report *dryrun.Report) *View {
 			section = "actions"
 		}
 		kind := "action"
-		phase := act.Phase
+		secPhase := max(act.Phase, 1)
+		phase := secPhase
+		var stage string
 		if section == "finally" {
 			kind = "finally"
-			phase = maxMainPhase + max(phase, 1)
-		} else if phase <= 0 {
-			phase = 1
+			phase = maxMainPhase + secPhase
+			stage = action.WorkflowStageLabel("finally", secPhase, maxFinallyPhase)
+		} else {
+			stage = action.WorkflowStageLabel("actions", secPhase, maxMainPhase)
 		}
 
 		var subParts []string
@@ -620,6 +654,7 @@ func FromDryRunReport(report *dryrun.Report) *View {
 			Label:            act.Name,
 			Kind:             kind,
 			Phase:            phase,
+			Stage:            stage,
 			DependsOn:        sortedCopy(act.Dependencies),
 			Status:           status,
 			Subtitle:         strings.Join(subParts, " · "),

@@ -1503,6 +1503,32 @@ func TestBuildGraph_RetryUntilImplicitDependencies(t *testing.T) {
 	assert.Equal(t, []string{"gate", "startJob"}, graph.Actions["waitJob"].Dependencies)
 }
 
+func TestWorkflowStageLabel(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		section     string
+		phase       int
+		totalPhases int
+		want        string
+	}{
+		{name: "actions phase 1", section: "actions", phase: 1, totalPhases: 1, want: "Action Phase 1"},
+		{name: "actions phase 2", section: "actions", phase: 2, totalPhases: 3, want: "Action Phase 2"},
+		{name: "empty section defaults to actions", section: "", phase: 0, totalPhases: 0, want: "Action Phase 1"},
+		{name: "single finally phase", section: "finally", phase: 1, totalPhases: 1, want: "Finally"},
+		{name: "multi finally phase 1", section: "finally", phase: 1, totalPhases: 2, want: "Finally Phase 1"},
+		{name: "multi finally phase 2", section: "finally", phase: 2, totalPhases: 2, want: "Finally Phase 2"},
+		{name: "finally phase > 1 with zero total still numbers phase", section: "finally", phase: 2, totalPhases: 0, want: "Finally Phase 2"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, WorkflowStageLabel(tc.section, tc.phase, tc.totalPhases))
+		})
+	}
+}
+
 // BenchmarkParseActionsRefsForGraph measures the cost of the string-scanner
 // reference extractor on a realistic multi-reference expression.
 func BenchmarkParseActionsRefsForGraph(b *testing.B) {

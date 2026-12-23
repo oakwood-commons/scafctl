@@ -591,7 +591,7 @@ wg.Wait()
 - **CEL Package Documentation:** [`pkg/celexp/README.md`](https://github.com/oakwood-commons/scafctl/blob/main/pkg/celexp/README.md)
 - **Resolver Design:** [`docs/design/resolvers.md`](./resolvers.md)
 - **CEL Specification:** [github.com/google/cel-spec](https://github.com/google/cel-spec)
-- **CEL Go Implementation:** [github.com/google/cel-go](https://github.com/google/cel-go)
+- **CEL Go Implementation:** [`cel.dev/cel-go`](https://github.com/google/cel-go)
 
 ---
 
