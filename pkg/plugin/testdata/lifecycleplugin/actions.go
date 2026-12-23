@@ -26,6 +26,9 @@ const (
 // errNoHostService is reported when the host did not offer a HostService.
 var errNoHostService = errors.New("host service not available")
 
+// inducedPanic is the panic value of ActionPanic.
+const inducedPanic = "lifecycleplugin: induced panic"
+
 // execute runs the per-call behavior selected by the "action" input key.
 func (f *fixture) execute(ctx context.Context, name string, in map[string]any) (*proto.ExecuteProviderResponse, error) {
 	switch actionOf(in) {
@@ -43,9 +46,19 @@ func (f *fixture) execute(ctx context.Context, name string, in map[string]any) (
 		select {}
 	case plugintestutil.ActionCrash:
 		crash(in)
+	case plugintestutil.ActionCrashOnce:
+		if firstTime(plugintestutil.ActionCrashOnce, in) {
+			crash(in)
+		}
+	case plugintestutil.ActionHangOnce:
+		if firstTime(plugintestutil.ActionHangOnce, in) {
+			select {}
+		}
+	case plugintestutil.ActionStreamHang:
+		select {}
 	case plugintestutil.ActionPanic:
-		panic("lifecycleplugin: induced panic")
-	case plugintestutil.ActionError:
+		panic(inducedPanic)
+	case plugintestutil.ActionError, plugintestutil.ActionStreamError:
 		return &proto.ExecuteProviderResponse{
 			Error:    str(in, "message"),
 			ExitCode: int32(num(in, "exitCode", 0)), //nolint:gosec // test input, small values
@@ -165,6 +178,8 @@ func malformedOutput(kind string) []byte {
 		return []byte(`[1,2,3]`)
 	case plugintestutil.MalformedEmpty:
 		return nil
+	case plugintestutil.MalformedNull:
+		return []byte(`null`)
 	case plugintestutil.MalformedTruncated:
 		return []byte(`{"data":{"key":`)
 	case plugintestutil.MalformedInvalid:

@@ -123,7 +123,10 @@ func (c Config) MaxLifetime() time.Duration {
 
 // Actions understood in the "action" key of the provider input. Unless noted,
 // an action works through both ExecuteProvider and ExecuteProviderStream; an
-// absent or empty action behaves as ActionEcho.
+// absent or empty action behaves as ActionEcho. ActionCrash, ActionPanic and
+// ActionHang also work through DescribeWhatIf and ExtractDependencies, which
+// read the action from their own input; any other action leaves those two
+// answering normally.
 const (
 	// ActionEcho returns the provider name, the plugin process ID, a
 	// process-wide call sequence number, and the input it was given.

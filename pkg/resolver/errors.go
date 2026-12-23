@@ -4,6 +4,7 @@
 package resolver
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -389,6 +390,40 @@ func (e *AggregatedExecutionError) Error() string {
 // HasErrors returns true if there are any errors.
 func (e *AggregatedExecutionError) HasErrors() bool {
 	return len(e.Errors) > 0
+}
+
+// Is reports whether target is one of the two context sentinels that a failed
+// resolver's error matches. A run in which a resolver timed out is a timeout,
+// and exits as one, however many resolvers failed or were collected alongside
+// it. A run in which a resolver was cancelled is interrupted, and cancellation
+// outranks a deadline: an interrupted run is interrupted however it unwound. So
+// the aggregate matches context.Canceled when any failed resolver's error does,
+// and context.DeadlineExceeded only when one does and none matches
+// context.Canceled. The aggregate cannot tell a run that was cancelled from a
+// resolver that cancelled its own work; both are reported as interrupted.
+//
+// Only those two sentinels are looked through. The aggregate has no single
+// cause, so errors.As and Unwrap are unchanged, and one resolver's failure is
+// not attributed to the whole run for any other sentinel (a policy rejection).
+func (e *AggregatedExecutionError) Is(target error) bool {
+	switch target {
+	case context.Canceled:
+		return e.anyFailureIs(context.Canceled)
+	case context.DeadlineExceeded:
+		return !e.anyFailureIs(context.Canceled) && e.anyFailureIs(context.DeadlineExceeded)
+	default:
+		return false
+	}
+}
+
+// anyFailureIs reports whether a failed resolver's error matches target.
+func (e *AggregatedExecutionError) anyFailureIs(target error) bool {
+	for _, failed := range e.Errors {
+		if failed != nil && errors.Is(failed.Err, target) {
+			return true
+		}
+	}
+	return false
 }
 
 // Add adds a resolver error to the aggregated error.

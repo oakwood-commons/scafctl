@@ -114,6 +114,10 @@ type poolEntry struct {
 	// sweeps never evict them; Shutdown still tears down all entries cleanly.
 	pinned  bool
 	version *semver.Version
+	// startFailure is the first failure a call reported while the spawn was
+	// still running (see deferStartFailure). The spawn retires the entry with it
+	// instead of marking the entry ready.
+	startFailure error
 }
 
 // poolOptions holds Pool configuration.
@@ -189,9 +193,14 @@ func WithMaxPlugins(n int) PoolOption {
 // WithHealthCheckInterval sets the background health check frequency.
 // Zero disables background checks (health is verified on use).
 //
-// NOTE: Background health checks are not yet implemented. This option
-// stores the interval for future use. Currently, dead plugins are only
-// detected when a caller invokes Ping or when a request fails.
+// NOTE: There is no background health checker, by design: the pool learns that
+// a plugin is dead from the calls made to it. When a call to run a provider
+// (execute, stream, what-if, or dependency extraction) fails because the plugin
+// process exited, or because the plugin did not answer before the caller's
+// deadline, the pool marks that entry dead, unregisters its providers, and
+// kills the process once in-flight calls release it; the next Ensure then
+// starts a fresh process. Ping is the only other way an entry is found dead.
+// This option only stores the interval and has no effect.
 func WithHealthCheckInterval(d time.Duration) PoolOption {
 	return func(o *poolOptions) { o.healthInterval = d }
 }
@@ -410,7 +419,7 @@ func (p *Pool) Adopt(name string, client *Client, dep solution.PluginDependency,
 	defer p.mu.Unlock()
 	ready := make(chan struct{})
 	close(ready)
-	p.entries[name] = &poolEntry{
+	entry := &poolEntry{
 		client:              client,
 		state:               entryReady,
 		lastUsed:            p.opts.clock(),
@@ -419,6 +428,10 @@ func (p *Pool) Adopt(name string, client *Client, dep solution.PluginDependency,
 		ready:               ready,
 		pinned:              true,
 	}
+	p.entries[name] = entry
+	// An adopted plugin has no spawn recipe, so when its process dies the pool
+	// unregisters its providers and does not restart it by itself.
+	observeFailures(client, p.callFailureHook(name, entry))
 }
 
 // Ensure guarantees that all plugins in deps are running and registered in
@@ -1156,6 +1169,12 @@ func (p *Pool) spawn(ctx, reqCtx context.Context, entry *poolEntry, cancel conte
 		return
 	}
 
+	// The hook goes in before the first provider is registered: from then on a
+	// request can look the provider up, and a call of its that fails must be
+	// seen. While the entry is still starting the hook only records the
+	// failure; the finalization below retires the entry with it.
+	observeFailures(client, p.callFailureHook(entry.dep.LocalName(), entry))
+
 	var registered []string
 	entrySrc := poolEntrySource(result, entry.dep)
 	for _, provName := range providers {
@@ -1199,10 +1218,22 @@ func (p *Pool) spawn(ctx, reqCtx context.Context, entry *poolEntry, cancel conte
 	entry.client = client
 	entry.result = result
 	entry.registeredProviders = registered
-	entry.state = entryReady
+	// A call that failed while the providers were being registered was
+	// recorded by the hook. The entry stays in its starting state until it is
+	// retired below, so nothing is served from it and no request starts a
+	// second spawn alongside this one.
+	startFailure := entry.startFailure
+	if startFailure == nil {
+		entry.state = entryReady
+	}
 	entry.lastUsed = p.opts.clock()
 	entry.mu.Unlock()
 	p.mu.Unlock()
+
+	if startFailure != nil {
+		p.retire(entry.dep.LocalName(), entry, startFailure)
+		return
+	}
 
 	p.logger.V(0).Info("plugin loaded into pool",
 		"plugin", entry.dep.DisplayName(), "version", result.Version, "providers", providers)
@@ -1432,13 +1463,20 @@ func (p *Pool) Release(name string) {
 		entry.client = nil
 		entry.pendingKill = false
 	}
+	retired := newCount <= 0 && entry.state == entryDead
 	entry.mu.Unlock()
 	if client != nil {
 		client.Kill()
 	}
+	if retired {
+		// The entry died while it was in use. With its last reference gone it
+		// is dropped, so the next Ensure spawns a replacement.
+		p.dropIfDrained(name, entry)
+	}
 }
 
-// Ping checks if a plugin is alive by issuing a lightweight RPC.
+// Ping checks if a plugin is alive by issuing a lightweight RPC, and marks the
+// entry dead when the RPC fails. Nothing in the pool calls it on a timer.
 func (p *Pool) Ping(ctx context.Context, name string) bool {
 	p.mu.Lock()
 	entry, ok := p.entries[name]
@@ -1466,7 +1504,8 @@ func (p *Pool) Ping(ctx context.Context, name string) bool {
 
 // markDead transitions an entry to dead state and unregisters its providers.
 // The underlying client is killed immediately if unreferenced, or deferred to
-// the final Release if requests are still in flight.
+// the final Release if requests are still in flight. Marking an entry that is
+// already dead does nothing, so several callers may report one failure.
 func (p *Pool) markDead(name string, entry *poolEntry, reason error) {
 	entry.mu.Lock()
 	if entry.state == entryDead {

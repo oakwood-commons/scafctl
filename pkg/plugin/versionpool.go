@@ -683,6 +683,12 @@ func (vp *VersionPool) startAndRegister(ctx context.Context, entry *poolEntry, r
 	}
 	span.AddEvent(eventProvidersListed)
 
+	// The hook goes in before the first provider is registered: from then on a
+	// request can look the provider up, and a call of its that fails must be
+	// seen. While the entry is still starting the hook only records the
+	// failure; the finalization below retires the entry with it.
+	observeFailures(client, vp.callFailureHook(entry))
+
 	registered := vp.registerProviders(ctx, entry, client, providers)
 	span.SetAttributes(attrProvidersRegistered.Int(len(registered)))
 
@@ -690,9 +696,21 @@ func (vp *VersionPool) startAndRegister(ctx context.Context, entry *poolEntry, r
 	entry.client = client
 	entry.result = result
 	entry.registeredProviders = registered
-	entry.state = entryReady
+	// A call that failed while the providers were being registered was
+	// recorded by the hook. The entry stays in its starting state until it is
+	// retired below, so nothing is served from it and no request starts a
+	// second spawn alongside this one.
+	startFailure := entry.startFailure
+	if startFailure == nil {
+		entry.state = entryReady
+	}
 	entry.lastUsed = vp.opts.clock()
 	entry.mu.Unlock()
+
+	if startFailure != nil {
+		vp.retire(entry, startFailure)
+		return
+	}
 
 	vp.logger.V(0).Info("plugin loaded into pool",
 		"plugin", entry.id.Name(), "version", result.Version, "providers", providers)
@@ -979,9 +997,15 @@ func (vp *VersionPool) releaseEntry(entry *poolEntry) {
 		entry.client = nil
 		entry.pendingKill = false
 	}
+	retired := newCount <= 0 && entry.state == entryDead
 	entry.mu.Unlock()
 	if client != nil {
 		client.Kill()
+	}
+	if retired {
+		// The entry died while it was in use. With its last reference gone it
+		// is dropped, so the next Ensure spawns a replacement.
+		vp.dropIfDrained(entry)
 	}
 }
 
@@ -1196,9 +1220,13 @@ func (vp *VersionPool) waitForEntry(ctx context.Context, id pluginIdentity, entr
 		entry.mu.Unlock()
 		// Only remove entries that genuinely failed and are unreferenced.
 		// Referenced dead entries stay in the map so their final Release can
-		// finalize the deferred teardown.
+		// finalize the deferred teardown. An entry the pool has already dropped
+		// may have a replacement stored under the same identity; that one is
+		// left alone.
 		if dead && refs == 0 {
-			vp.delete(id, entry.version)
+			if cur, ok := vp.store.Get(identity.IdentityWithVersion(id, entry.version.String())); ok && cur == entry {
+				vp.delete(id, entry.version)
+			}
 			vp.mu.Unlock()
 			vp.teardownEntry(entry)
 		} else {
@@ -1300,6 +1328,9 @@ func (vp *VersionPool) Adopt(
 		client:              client,
 		pinned:              true,
 	}
+	// An adopted plugin has no spawn recipe, so when its process dies the pool
+	// unregisters its providers and does not restart it by itself.
+	observeFailures(client, vp.callFailureHook(entry))
 	vp.mu.Lock()
 	if vp.closed.Load() {
 		vp.mu.Unlock()
