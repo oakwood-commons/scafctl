@@ -227,14 +227,17 @@ func TestLiveActionAdapter_GraphLifecycleWithStreamsAndTerminalOutputs(t *testin
 	require.True(t, ok)
 	require.Len(t, view.Nodes, 3)
 	assert.Equal(t, 1, view.Nodes[0].Phase)
+	assert.Equal(t, "Action Phase 1", view.Nodes[0].Stage)
 	assert.Equal(t, "succeeded", view.Nodes[0].Status)
 	assert.Contains(t, view.Nodes[0].Output, "compiling binary with "+redact.RedactedPlaceholder)
 	assert.NotContains(t, view.Nodes[0].Output, "SECRET_TOKEN")
 	assert.Equal(t, 2, view.Nodes[1].Phase)
+	assert.Equal(t, "Action Phase 2", view.Nodes[1].Stage)
 	assert.Equal(t, "failed", view.Nodes[1].Status)
 	assert.NotContains(t, view.Nodes[1].Error, "SECRET_TOKEN")
 	assert.Equal(t, "skipped", view.Nodes[2].Status)
 	assert.Equal(t, 3, view.Nodes[2].Phase)
+	assert.Equal(t, "Finally", view.Nodes[2].Stage)
 
 	// FinalGraphView enriches with captured outputs, redacted workflow outputs,
 	// and appends the terminal __outputs node at maxPhase + 1.
@@ -271,6 +274,7 @@ func TestLiveActionAdapter_GraphLifecycleWithStreamsAndTerminalOutputs(t *testin
 	assert.Equal(t, "Outputs", term.Label)
 	assert.Equal(t, "outputs", term.Kind)
 	assert.Equal(t, 4, term.Phase)
+	assert.Equal(t, "Outputs", term.Stage)
 	assert.Nil(t, term.DependsOn)
 	assert.Equal(t, "failed", term.Status)
 	assert.Contains(t, term.Subtitle, "3 outputs")
@@ -356,6 +360,7 @@ func TestLiveActionAdapter_FinalGraphView_SummaryStatusesCollisionAndWhere(t *te
 				term := fv.Nodes[1]
 				assert.Equal(t, "__summary", term.ID)
 				assert.Equal(t, "summary", term.Kind)
+				assert.Equal(t, "Summary", term.Stage)
 				assert.Equal(t, tc.wantLabel, term.Label)
 				assert.Equal(t, tc.wantStatus, term.Status)
 				assert.Equal(t, 2, term.Phase)
@@ -475,6 +480,7 @@ func TestLiveResolverAdapter_TransitionsAndFinalView(t *testing.T) {
 	initView, ok := adapter.InitialSnapshot().(*View)
 	require.True(t, ok)
 	require.Len(t, initView.Nodes, 2)
+	assert.Empty(t, initView.Nodes[0].Stage, "LiveResolverAdapter must leave Stage empty to preserve Phase N headers")
 	assert.Equal(t, "pending", initView.Nodes[0].Status)
 	assert.Equal(t, "string", initView.Nodes[0].Subtitle, "pending resolver subtitle carries type instead of duplicating pending")
 
@@ -501,6 +507,7 @@ func TestLiveResolverAdapter_TransitionsAndFinalView(t *testing.T) {
 	term := fv.Nodes[2]
 	assert.Equal(t, "__summary", term.ID)
 	assert.Equal(t, "summary", term.Kind)
+	assert.Empty(t, term.Stage)
 	assert.Equal(t, "Resolvers Complete", term.Label)
 	assert.Equal(t, 3, term.Phase)
 	assert.Equal(t, "succeeded", term.Status)
@@ -655,7 +662,7 @@ func TestLiveGraphView_TransitionsAndOutputsInKvx(t *testing.T) {
 						lastViewMu.Lock()
 						lastView = v
 						lastViewMu.Unlock()
-						if strings.Contains(v, "Outputs") && strings.Contains(v, "Phase 3") {
+						if strings.Contains(v, "✓ Outputs") && strings.Contains(v, "Action Phase 1") {
 							sawOutputsCard.Store(true)
 						}
 						if strings.Contains(v, "endpoint") && strings.Contains(v, "https://service.local") {
@@ -1350,14 +1357,19 @@ func TestLiveActionAdapter_EmptyForEachBoundaryWidthStickyIDAndDeferredTiming(t 
 		require.Len(t, frame0.Nodes, 5)
 		assert.Equal(t, "__resolvers_2", frame0.Nodes[0].ID)
 		assert.Equal(t, 1, frame0.Nodes[0].Phase)
+		assert.Equal(t, "Resolvers", frame0.Nodes[0].Stage)
 		assert.Equal(t, "emptyLoop", frame0.Nodes[1].ID)
 		assert.Equal(t, 2, frame0.Nodes[1].Phase)
+		assert.Equal(t, "Action Phase 1", frame0.Nodes[1].Stage)
 		assert.Equal(t, "__resolvers", frame0.Nodes[2].ID)
 		assert.Equal(t, 3, frame0.Nodes[2].Phase)
+		assert.Equal(t, "Action Phase 2", frame0.Nodes[2].Stage)
 		assert.Equal(t, "cleanup", frame0.Nodes[3].ID)
 		assert.Equal(t, 4, frame0.Nodes[3].Phase)
+		assert.Equal(t, "Finally", frame0.Nodes[3].Stage)
 		assert.Equal(t, "__outputs", frame0.Nodes[4].ID)
 		assert.Equal(t, 5, frame0.Nodes[4].Phase)
+		assert.Equal(t, "Outputs", frame0.Nodes[4].Stage)
 		assert.Equal(t, "1 output", frame0.Nodes[4].Subtitle)
 
 		// Inline validation-only callback error under ValidationWarn marks row and stage warning,
@@ -1422,17 +1434,22 @@ func TestLiveActionAdapter_EmptyForEachBoundaryWidthStickyIDAndDeferredTiming(t 
 		assert.Equal(t, "running", midSnap.Summary["status"], "preview-backed live snapshot keeps overall status running while terminal Outputs stage is pending")
 		assert.Equal(t, "__resolvers_2", midSnap.Nodes[0].ID, "Resolvers stage ID must stay sticky after __resolvers expands to __resolvers[0]")
 		assert.Equal(t, 1, midSnap.Nodes[0].Phase)
+		assert.Equal(t, "Resolvers", midSnap.Nodes[0].Stage)
 		assert.Equal(t, "emptyLoop", midSnap.Nodes[1].ID)
 		assert.Equal(t, 2, midSnap.Nodes[1].Phase)
+		assert.Equal(t, "Action Phase 1", midSnap.Nodes[1].Stage)
 		assert.Equal(t, "skipped", midSnap.Nodes[1].Status)
 		assert.Contains(t, midSnap.Nodes[1].Subtitle, "skipped (empty forEach)")
 		assert.Equal(t, "__resolvers[0]", midSnap.Nodes[2].ID)
 		assert.Equal(t, 3, midSnap.Nodes[2].Phase)
+		assert.Equal(t, "Action Phase 2", midSnap.Nodes[2].Stage)
 		assert.Equal(t, []string{"emptyLoop"}, midSnap.Nodes[2].DependsOn)
 		assert.Equal(t, "cleanup", midSnap.Nodes[3].ID)
 		assert.Equal(t, 4, midSnap.Nodes[3].Phase)
+		assert.Equal(t, "Finally", midSnap.Nodes[3].Stage)
 		assert.Equal(t, "__outputs", midSnap.Nodes[4].ID)
 		assert.Equal(t, 5, midSnap.Nodes[4].Phase)
+		assert.Equal(t, "Outputs", midSnap.Nodes[4].Stage)
 
 		now := time.Now()
 		t0 := now.Add(-40 * time.Millisecond)
@@ -1451,14 +1468,19 @@ func TestLiveActionAdapter_EmptyForEachBoundaryWidthStickyIDAndDeferredTiming(t 
 		require.Len(t, fv.Nodes, 5)
 		assert.Equal(t, "__resolvers_2", fv.Nodes[0].ID)
 		assert.Equal(t, 1, fv.Nodes[0].Phase)
+		assert.Equal(t, "Resolvers", fv.Nodes[0].Stage)
 		assert.Equal(t, "emptyLoop", fv.Nodes[1].ID)
 		assert.Equal(t, 2, fv.Nodes[1].Phase)
+		assert.Equal(t, "Action Phase 1", fv.Nodes[1].Stage)
 		assert.Equal(t, "__resolvers[0]", fv.Nodes[2].ID)
 		assert.Equal(t, 3, fv.Nodes[2].Phase)
+		assert.Equal(t, "Action Phase 2", fv.Nodes[2].Stage)
 		assert.Equal(t, "cleanup", fv.Nodes[3].ID)
 		assert.Equal(t, 4, fv.Nodes[3].Phase)
+		assert.Equal(t, "Finally", fv.Nodes[3].Stage)
 		assert.Equal(t, "__outputs", fv.Nodes[4].ID)
 		assert.Equal(t, 5, fv.Nodes[4].Phase)
+		assert.Equal(t, "Outputs", fv.Nodes[4].Stage)
 	})
 
 	t.Run("boundary width 164 keeps TD orientation from frame 0 through completion without LR-to-TD flip", func(t *testing.T) {
@@ -1504,21 +1526,43 @@ func TestLiveActionAdapter_EmptyForEachBoundaryWidthStickyIDAndDeferredTiming(t 
 		require.NoError(t, err)
 		require.Len(t, fv.Nodes, 4)
 
-		_, ds, err := tui.ParseSchemaWithDisplay(SchemaJSON())
+		// At width 164 (0.5 split -> ~80-col DAG pane), 3 stages fit LR while 4 stages require TD (vertical arrows ▼, never LR ->).
+		snap0, err := kvx.Snapshot(frame0,
+			kvx.WithAppName("scafctl run solution"),
+			kvx.WithDisplaySchemaJSON(SchemaJSON()),
+			kvx.WithDimensions(164, 34),
+			kvx.WithNoColor(true),
+		)
 		require.NoError(t, err)
-		root0, err := core.LoadObject(frame0)
+		snapF, err := kvx.Snapshot(fv,
+			kvx.WithAppName("scafctl run solution"),
+			kvx.WithDisplaySchemaJSON(SchemaJSON()),
+			kvx.WithDimensions(164, 34),
+			kvx.WithNoColor(true),
+		)
 		require.NoError(t, err)
-		rootF, err := core.LoadObject(fv)
-		require.NoError(t, err)
-
-		// At width 164 (0.5 split -> ~80-col DAG pane), 3 stages fit LR (64 <= 80) while 4 stages require TD (87 > 80).
-		// Reserving the 4th Outputs stage from frame 0 keeps both snapshots in TD (vertical arrows ▼, never LR ->).
-		snap0 := tui.RenderSnapshot(root0, tui.Config{AppName: "scafctl run solution", Width: 164, Height: 34, NoColor: true, DisplaySchema: ds})
-		snapF := tui.RenderSnapshot(rootF, tui.Config{AppName: "scafctl run solution", Width: 164, Height: 34, NoColor: true, DisplaySchema: ds})
 		assert.Contains(t, snap0, "▼")
-		assert.NotContains(t, snap0, "Phase 1 ->")
+		assert.NotContains(t, snap0, "──▶")
+		assert.Contains(t, snap0, "Resolvers")
+		assert.Contains(t, snap0, "Action Phase 1")
+		assert.Contains(t, snap0, "Action Phase 2")
+		assert.Contains(t, snap0, "Outputs")
 		assert.Contains(t, snapF, "▼")
-		assert.NotContains(t, snapF, "Phase 1 ->")
+		assert.NotContains(t, snapF, "──▶")
+		assert.Contains(t, snapF, "Resolvers")
+		assert.Contains(t, snapF, "Action Phase 1")
+		assert.Contains(t, snapF, "Action Phase 2")
+		assert.Contains(t, snapF, "Outputs")
+
+		// Wide viewport renders LR pipeline headers ("Resolvers -> Action Phase 1 -> Action Phase 2 -> Outputs").
+		wideSnapF, err := kvx.Snapshot(fv,
+			kvx.WithAppName("scafctl run solution"),
+			kvx.WithDisplaySchemaJSON(SchemaJSON()),
+			kvx.WithDimensions(220, 28),
+			kvx.WithNoColor(true),
+		)
+		require.NoError(t, err)
+		assert.Regexp(t, `Resolvers\s+->\s+Action Phase 1\s+->\s+Action Phase 2\s+->\s+Outputs`, wideSnapF)
 	})
 
 	t.Run("reconciles input-only and expanded forEach preview dependencies, reuses terminal ID across outcomes, and keeps fatal errors failed under ValidationWarn", func(t *testing.T) {
@@ -1597,8 +1641,10 @@ func TestLiveActionAdapter_EmptyForEachBoundaryWidthStickyIDAndDeferredTiming(t 
 		// and inherits LiveOptions.ValidationWarn so valRes stays warning while fatalRes stays failed.
 		failV, err := adapter.FinalWorkflowResolverFailureView(rg, rc, map[string]any{}, ExecutionOptions{}, "resolver failed")
 		require.NoError(t, err)
+		assert.Equal(t, "Resolvers", failV.Nodes[0].Stage)
 		assert.Equal(t, "__outputs", failV.Nodes[len(failV.Nodes)-1].ID)
 		assert.Equal(t, "Resolvers Failed", failV.Nodes[len(failV.Nodes)-1].Label)
+		assert.Equal(t, "Summary", failV.Nodes[len(failV.Nodes)-1].Stage)
 		assert.Equal(t, "failed", failV.Nodes[0].Resolvers[0].Status)
 		assert.Equal(t, "warning", failV.Nodes[0].Resolvers[1].Status)
 
@@ -1806,9 +1852,12 @@ func TestLiveActionAdapter_ReappliesRedactionAndConsistentExclusivePhases(t *tes
 		require.Len(t, liveV.Nodes, 4)
 		assert.Equal(t, "build[0]", liveV.Nodes[1].ID)
 		assert.Equal(t, 2, liveV.Nodes[1].Phase, "build[0] must stay in Phase 2 instead of collapsing into Phase 3")
+		assert.Equal(t, "Action Phase 1", liveV.Nodes[1].Stage)
 		assert.Equal(t, "build-docs", liveV.Nodes[2].ID)
 		assert.Equal(t, 3, liveV.Nodes[2].Phase, "build-docs must stay in Phase 3")
+		assert.Equal(t, "Action Phase 2", liveV.Nodes[2].Stage)
 		assert.Equal(t, 4, liveV.Nodes[3].Phase)
+		assert.Equal(t, "Summary", liveV.Nodes[3].Stage)
 
 		fullGraph, err := action.BuildGraph(context.Background(), wf, resolverData, nil)
 		require.NoError(t, err)
@@ -1828,9 +1877,12 @@ func TestLiveActionAdapter_ReappliesRedactionAndConsistentExclusivePhases(t *tes
 		require.Len(t, finalV.Nodes, 4)
 		assert.Equal(t, "build[0]", finalV.Nodes[1].ID)
 		assert.Equal(t, 2, finalV.Nodes[1].Phase)
+		assert.Equal(t, "Action Phase 1", finalV.Nodes[1].Stage)
 		assert.Equal(t, "build-docs", finalV.Nodes[2].ID)
 		assert.Equal(t, 3, finalV.Nodes[2].Phase)
+		assert.Equal(t, "Action Phase 2", finalV.Nodes[2].Stage)
 		assert.Equal(t, 4, finalV.Nodes[3].Phase)
+		assert.Equal(t, "Summary", finalV.Nodes[3].Stage)
 	})
 
 	t.Run("preserves consistent display phases for input-only dependency combined with exclusive", func(t *testing.T) {
@@ -2034,5 +2086,188 @@ func TestLiveActionAdapter_ReappliesRedactionAndConsistentExclusivePhases(t *tes
 			t.Fatal("expected non-preview ticker to pause once LoadActionGraph completes with no running action")
 		case <-time.After(60 * time.Millisecond):
 		}
+	})
+}
+
+func TestLiveActionAndResolverStageHeaders_SnapshotsLRAndTD(t *testing.T) {
+	t.Parallel()
+
+	t.Run("workflow with resolvers, multi-phase actions, multi-phase finally (including empty forEach), and summary/outputs", func(t *testing.T) {
+		t.Parallel()
+
+		rg := &resolver.Graph{
+			Nodes: []*resolver.GraphNode{{Name: "items", Phase: 1, Type: resolver.TypeArray}},
+		}
+		wf := &action.Workflow{
+			Actions: map[string]*action.Action{
+				"build":  {Name: "build", Provider: "exec"},
+				"deploy": {Name: "deploy", Provider: "exec", DependsOn: []string{"build"}},
+			},
+			Finally: map[string]*action.Action{
+				"emptyCleanup": {Name: "emptyCleanup", Provider: "exec", ForEach: &spec.ForEachClause{}},
+				"notify":       {Name: "notify", Provider: "http", DependsOn: []string{"emptyCleanup"}},
+			},
+		}
+
+		adapter := NewLiveActionAdapter(nil, LiveOptions{Title: "stage-headers", TickInterval: -1})
+		defer adapter.Close()
+		adapter.SetResolverGraph(rg)
+		adapter.SetWorkflowPreview(wf)
+
+		actGraph := &action.Graph{
+			Actions: map[string]*action.ExpandedAction{
+				"build":  {Action: &action.Action{Name: "build", Provider: "exec"}, Section: "actions"},
+				"deploy": {Action: &action.Action{Name: "deploy", Provider: "exec"}, Section: "actions", Dependencies: []string{"build"}},
+				"notify": {Action: &action.Action{Name: "notify", Provider: "http"}, Section: "finally"},
+			},
+			ExecutionOrder: [][]string{{"build"}, {"deploy"}},
+			FinallyOrder:   [][]string{{"notify"}},
+		}
+		adapter.LoadActionGraph(actGraph)
+
+		now := time.Now()
+		t0 := now.Add(-15 * time.Millisecond)
+		fv, err := adapter.FinalGraphView(&action.ExecutionResult{
+			Graph:       actGraph,
+			FinalStatus: action.ExecutionSucceeded,
+			StartTime:   t0,
+			EndTime:     now,
+			Actions: map[string]*action.ActionResult{
+				"build":  {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+				"deploy": {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+				"notify": {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+			},
+		})
+		require.NoError(t, err)
+		require.Len(t, fv.Nodes, 6)
+
+		stages := make([]string, 0, len(fv.Nodes))
+		for _, n := range fv.Nodes {
+			stages = append(stages, n.Stage)
+		}
+		assert.Equal(t, []string{
+			"Resolvers",
+			"Action Phase 1",
+			"Action Phase 2",
+			"Finally Phase 1",
+			"Finally Phase 2",
+			"Summary",
+		}, stages)
+
+		wideLR, err := kvx.Snapshot(fv,
+			kvx.WithAppName("scafctl run solution"),
+			kvx.WithDisplaySchemaJSON(SchemaJSON()),
+			kvx.WithDimensions(340, 30),
+			kvx.WithNoColor(true),
+		)
+		require.NoError(t, err)
+		assert.Regexp(t, `Resolvers\s+->\s+Action Phase 1\s+->\s+Action Phase 2\s+->\s+Finally Phase 1\s+->\s+Finally Phase 2\s+->\s+Summary`, wideLR)
+		assert.NotContains(t, wideLR, "Other")
+
+		narrowTD, err := kvx.Snapshot(fv,
+			kvx.WithAppName("scafctl run solution"),
+			kvx.WithDisplaySchemaJSON(SchemaJSON()),
+			kvx.WithDimensions(96, 52),
+			kvx.WithNoColor(true),
+		)
+		require.NoError(t, err)
+		assert.Contains(t, narrowTD, "Resolvers")
+		assert.Contains(t, narrowTD, "Action Phase 1")
+		assert.Contains(t, narrowTD, "Action Phase 2")
+		assert.Contains(t, narrowTD, "Finally Phase 1")
+		assert.Contains(t, narrowTD, "Finally Phase 2")
+		assert.Contains(t, narrowTD, "Summary")
+		assert.Contains(t, narrowTD, "▼")
+	})
+
+	t.Run("callback-only LiveActionAdapter upgrades single Finally to Finally Phase 1..2 and preserves nil-graph FinalGraphView", func(t *testing.T) {
+		t.Parallel()
+
+		adapter := NewLiveActionAdapter(nil, LiveOptions{Title: "cb-only", TickInterval: -1})
+		defer adapter.Close()
+
+		// Use "verify" (> "cleanA" lexically) to assert phase ordering rather than alphabetical ordering.
+		adapter.OnPhaseStart(0, []string{"verify"})
+		adapter.OnActionStart("verify", "")
+		adapter.OnActionComplete("verify", nil)
+
+		adapter.OnFinallyStart()
+		adapter.OnPhaseStart(0, []string{"cleanA"})
+		assert.Equal(t, "Finally", adapter.Snapshot().(*View).Nodes[1].Stage)
+
+		adapter.OnPhaseStart(1, []string{"cleanB"})
+		snap := adapter.Snapshot().(*View)
+		require.Len(t, snap.Nodes, 3)
+		assert.Equal(t, "verify", snap.Nodes[0].ID)
+		assert.Equal(t, "Action Phase 1", snap.Nodes[0].Stage)
+		assert.Equal(t, "cleanA", snap.Nodes[1].ID)
+		assert.Equal(t, "Finally Phase 1", snap.Nodes[1].Stage)
+		assert.Equal(t, "cleanB", snap.Nodes[2].ID)
+		assert.Equal(t, "Finally Phase 2", snap.Nodes[2].Stage)
+
+		now := time.Now()
+		t0 := now.Add(-10 * time.Millisecond)
+		fv, err := adapter.FinalGraphView(&action.ExecutionResult{
+			FinalStatus: action.ExecutionSucceeded,
+			StartTime:   t0,
+			EndTime:     now,
+			Actions: map[string]*action.ActionResult{
+				"verify": {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+				"cleanA": {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+				"cleanB": {Status: action.StatusSucceeded, StartTime: &t0, EndTime: &now},
+			},
+		})
+		require.NoError(t, err)
+		require.Len(t, fv.Nodes, 4)
+		assert.Equal(t, "verify", fv.Nodes[0].ID)
+		assert.Equal(t, "Action Phase 1", fv.Nodes[0].Stage)
+		assert.Equal(t, "cleanA", fv.Nodes[1].ID)
+		assert.Equal(t, "Finally Phase 1", fv.Nodes[1].Stage)
+		assert.Equal(t, "cleanB", fv.Nodes[2].ID)
+		assert.Equal(t, "Finally Phase 2", fv.Nodes[2].Stage)
+		assert.Equal(t, "__summary", fv.Nodes[3].ID)
+		assert.Equal(t, "Summary", fv.Nodes[3].Stage)
+	})
+
+	t.Run("LiveResolverAdapter keeps Phase 1..K headers unchanged in LR and TD snapshots", func(t *testing.T) {
+		t.Parallel()
+
+		rg := &resolver.Graph{
+			Nodes: []*resolver.GraphNode{
+				{Name: "env", Phase: 1, Type: resolver.TypeString},
+				{Name: "url", Phase: 2, Type: resolver.TypeString, Dependencies: []resolver.GraphDependency{{Resolver: "env"}}},
+			},
+		}
+		adapter := NewLiveResolverAdapter(rg, LiveOptions{Title: "res-only", TickInterval: -1})
+		defer adapter.Close()
+
+		rc := resolver.NewContext()
+		rc.SetResult("env", &resolver.ExecutionResult{Status: resolver.ExecutionStatusSuccess, Phase: 1, Value: "prod"})
+		rc.SetResult("url", &resolver.ExecutionResult{Status: resolver.ExecutionStatusSuccess, Phase: 2, Value: "https://example.invalid"})
+		fv, err := adapter.FinalGraphView(rc, map[string]any{"env": "prod", "url": "https://example.invalid"}, ExecutionOptions{})
+		require.NoError(t, err)
+
+		wideLR, err := kvx.Snapshot(fv,
+			kvx.WithAppName("scafctl run resolver"),
+			kvx.WithDisplaySchemaJSON(SchemaJSON()),
+			kvx.WithDimensions(180, 26),
+			kvx.WithNoColor(true),
+		)
+		require.NoError(t, err)
+		assert.Regexp(t, `Phase 1\s+->\s+Phase 2\s+->\s+Phase 3`, wideLR)
+		assert.NotContains(t, wideLR, "Action Phase")
+
+		narrowTD, err := kvx.Snapshot(fv,
+			kvx.WithAppName("scafctl run resolver"),
+			kvx.WithDisplaySchemaJSON(SchemaJSON()),
+			kvx.WithDimensions(58, 34),
+			kvx.WithNoColor(true),
+		)
+		require.NoError(t, err)
+		assert.Contains(t, narrowTD, "Phase 1")
+		assert.Contains(t, narrowTD, "Phase 2")
+		assert.Contains(t, narrowTD, "Phase 3")
+		assert.Contains(t, narrowTD, "▼")
+		assert.NotContains(t, narrowTD, "Action Phase")
 	})
 }

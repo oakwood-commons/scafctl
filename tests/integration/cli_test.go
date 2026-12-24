@@ -20340,15 +20340,15 @@ spec:
 
 	actGraphOut, actGraphErr, actGraphCode := runScafctl(t, "run", "action", "-f", solPath, "ci", "--dry-run", "-o", "graph")
 	require.Equal(t, 0, actGraphCode, "run action --dry-run -o graph stderr=%s", actGraphErr)
-	assert.Contains(t, actGraphOut, "Phase 1")
-	assert.Contains(t, actGraphOut, "Phase 2")
+	assert.Contains(t, actGraphOut, "Action Phase 1")
+	assert.Contains(t, actGraphOut, "Action Phase 2")
 	assert.Contains(t, actGraphOut, "lint")
 	assert.Contains(t, actGraphOut, "ci")
 
 	solGraphOut, solGraphErr, solGraphCode := runScafctl(t, "get", "solution", "-f", solPath, "-o", "graph")
 	require.Equal(t, 0, solGraphCode, "get solution -o graph stderr=%s", solGraphErr)
-	assert.Contains(t, solGraphOut, "Phase 1")
-	assert.Contains(t, solGraphOut, "Phase 2")
+	assert.Contains(t, solGraphOut, "Action Phase 1")
+	assert.Contains(t, solGraphOut, "Action Phase 2")
 	assert.Contains(t, solGraphOut, "ci")
 
 	usageOut, usageErr, usageCode := runScafctl(t, "get", "solution", "-f", solPath, "--usage")

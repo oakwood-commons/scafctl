@@ -39,12 +39,13 @@ func TestSchemaJSON_ParsesWithGraphAndDetail(t *testing.T) {
 	assert.Equal(t, "id", ds.Graph.IDField)
 	assert.Equal(t, "label", ds.Graph.LabelField)
 	assert.Equal(t, "phase", ds.Graph.PhaseField)
+	assert.Equal(t, "stage", ds.Graph.StageLabelField)
 	assert.Equal(t, "dependsOn", ds.Graph.DependsOnField)
 	assert.Equal(t, "status", ds.Graph.StatusField)
 	assert.Equal(t, "subtitle", ds.Graph.SubtitleField)
 	assert.Equal(t, "status", hints["status"].Format)
 	assert.Equal(t, "duration", hints["duration"].Format)
-	assert.Equal(t, []string{"subtitle"}, ds.Detail.HiddenFields)
+	assert.Equal(t, []string{"subtitle", "stage"}, ds.Detail.HiddenFields)
 	require.GreaterOrEqual(t, len(ds.Detail.Sections), 3)
 	assert.Equal(t, "Overview", ds.Detail.Sections[0].Title)
 	assert.Equal(t, "Resolvers", ds.Detail.Sections[1].Title)
@@ -81,8 +82,9 @@ func TestSchemaJSON_DetailHidesSubtitleAndRendersTableValueAndInputs(t *testing.
 			{
 				ID:       "config",
 				Label:    "config",
-				Kind:     "resolver",
+				Kind:     "action",
 				Phase:    1,
+				Stage:    "Action Phase 1",
 				Status:   "succeeded",
 				Duration: "135ms",
 				Subtitle: "unique-subtitle-marker",
@@ -103,8 +105,10 @@ func TestSchemaJSON_DetailHidesSubtitleAndRendersTableValueAndInputs(t *testing.
 		kvx.WithNoColor(true),
 	)
 	require.NoError(t, err)
+	assert.Contains(t, out, "Action Phase 1", "graph canvas should render stage header")
 	assert.Contains(t, out, "unique-subtitle-marker", "graph card should keep rendering subtitle")
 	assert.NotContains(t, out, "Summary  unique-subtitle-marker", "hiddenFields should suppress trailing Summary detail row")
+	assert.NotContains(t, out, "Other", "hiddenFields should suppress Other detail section for stage")
 	assert.Contains(t, out, "db.internal")
 	assert.Contains(t, out, "staging")
 }
@@ -177,6 +181,7 @@ func TestFromResolverGraph(t *testing.T) {
 		require.Len(t, view.Nodes, 3)
 		assert.Equal(t, "env", view.Nodes[0].ID)
 		assert.Equal(t, 1, view.Nodes[0].Phase)
+		assert.Empty(t, view.Nodes[0].Stage, "resolver graph nodes must leave Stage empty so Phase N headers are preserved")
 		assert.True(t, view.Nodes[0].OnCriticalPath)
 		assert.Equal(t, "host", view.Nodes[1].ID)
 		assert.False(t, view.Nodes[1].OnCriticalPath)
@@ -283,6 +288,7 @@ func TestFromResolverExecution(t *testing.T) {
 	}
 
 	credNode := byID["credSecret"]
+	assert.Empty(t, credNode.Stage)
 	assert.Equal(t, "succeeded", credNode.Status)
 	assert.Equal(t, "<redacted>", credNode.Value)
 	assert.True(t, credNode.Sensitive)
@@ -336,13 +342,27 @@ func TestFromActionExecutionAndDryRunAndFilterWhere(t *testing.T) {
 	require.Len(t, execView.Nodes, 4)
 	assert.Equal(t, "build", execView.Nodes[0].ID)
 	assert.Equal(t, 1, execView.Nodes[0].Phase)
+	assert.Equal(t, "Action Phase 1", execView.Nodes[0].Stage)
 	assert.Equal(t, "succeeded", execView.Nodes[0].Status)
 	assert.Equal(t, "deploy", execView.Nodes[1].ID)
 	assert.Equal(t, 2, execView.Nodes[1].Phase)
+	assert.Equal(t, "Action Phase 2", execView.Nodes[1].Stage)
 	assert.Equal(t, "[REDACTED] failed", execView.Nodes[1].Error)
 	// Orphan finally action must land after main phases (phase 3), not Phase 1.
 	assert.Equal(t, 3, execView.Nodes[2].Phase)
+	assert.Equal(t, "Finally", execView.Nodes[2].Stage)
 	assert.Equal(t, 3, execView.Nodes[3].Phase)
+	assert.Equal(t, "Finally", execView.Nodes[3].Stage)
+
+	// Nil-graph fallback still populates 1-based Action Phase 1 stage label.
+	nilGraphView := FromActionExecution(nil, &action.ExecutionResult{
+		Actions: map[string]*action.ActionResult{
+			"build": {Status: action.StatusSucceeded, Provider: "exec"},
+		},
+	}, nil)
+	require.Len(t, nilGraphView.Nodes, 1)
+	assert.Equal(t, 1, nilGraphView.Nodes[0].Phase)
+	assert.Equal(t, "Action Phase 1", nilGraphView.Nodes[0].Stage)
 
 	// FilterWhere filters graph nodes while preserving View wrapper.
 	filtered, err := FilterWhere(execView, `_.status == "failed"`)
@@ -370,14 +390,18 @@ func TestFromActionExecutionAndDryRunAndFilterWhere(t *testing.T) {
 	assert.Equal(t, 3, dryView.Summary["totalPhases"])
 	assert.Equal(t, "build", dryView.Nodes[0].ID)
 	assert.Equal(t, 1, dryView.Nodes[0].Phase)
+	assert.Equal(t, "Action Phase 1", dryView.Nodes[0].Stage)
 	assert.Equal(t, "canary", dryView.Nodes[1].ID)
+	assert.Equal(t, "Action Phase 1", dryView.Nodes[1].Stage)
 	assert.Equal(t, "skipped", dryView.Nodes[1].Status)
 	assert.Contains(t, dryView.Nodes[1].Subtitle, "skipped")
 	assert.Equal(t, "notify", dryView.Nodes[2].ID)
 	assert.Equal(t, 2, dryView.Nodes[2].Phase)
+	assert.Equal(t, "Finally Phase 1", dryView.Nodes[2].Stage)
 	assert.Equal(t, "Would post status", dryView.Nodes[2].WouldDo)
 	assert.Equal(t, "archive", dryView.Nodes[3].ID)
 	assert.Equal(t, 3, dryView.Nodes[3].Phase)
+	assert.Equal(t, "Finally Phase 2", dryView.Nodes[3].Stage)
 	assert.Equal(t, []string{"notify"}, dryView.Nodes[3].DependsOn)
 }
 
@@ -437,24 +461,50 @@ func TestFromActionGraph(t *testing.T) {
 
 		assert.Equal(t, "build", view.Nodes[0].ID)
 		assert.Equal(t, 1, view.Nodes[0].Phase)
+		assert.Equal(t, "Action Phase 1", view.Nodes[0].Stage)
 		assert.Equal(t, "action", view.Nodes[0].Kind)
 		assert.Equal(t, "call:ci/build", view.Nodes[0].Provider)
 
 		assert.Equal(t, "deploy[0]", view.Nodes[1].ID)
 		assert.Equal(t, 2, view.Nodes[1].Phase)
+		assert.Equal(t, "Action Phase 2", view.Nodes[1].Stage)
 		assert.Equal(t, "deploy", view.Nodes[1].ForEachFrom)
 		assert.Equal(t, []string{"artifact"}, view.Nodes[1].DeferredInputs)
 
 		assert.Equal(t, "skippedStep", view.Nodes[2].ID)
 		assert.Equal(t, 2, view.Nodes[2].Phase)
+		assert.Equal(t, "Action Phase 2", view.Nodes[2].Stage)
 		assert.Equal(t, "skipped", view.Nodes[2].Status)
 		assert.True(t, view.Nodes[2].Conditional)
 
 		assert.Equal(t, "cleanup", view.Nodes[3].ID)
 		assert.Equal(t, 3, view.Nodes[3].Phase)
+		assert.Equal(t, "Finally", view.Nodes[3].Stage)
 		assert.Equal(t, "finally", view.Nodes[3].Kind)
 		assert.Equal(t, []string{"deploy[0]"}, view.Nodes[3].CrossSectionRefs)
 		assert.Contains(t, view.Nodes[3].Subtitle, "finally")
+
+		// Verify rendered kvx snapshot displays explicit Action Phase / Finally headers in both LR and TD layouts.
+		wideSnap, err := kvx.Snapshot(view,
+			kvx.WithAppName("scafctl render solution"),
+			kvx.WithDisplaySchemaJSON(SchemaJSON()),
+			kvx.WithDimensions(180, 28),
+			kvx.WithNoColor(true),
+		)
+		require.NoError(t, err)
+		assert.Regexp(t, `Action Phase 1\s+->\s+Action Phase 2\s+->\s+Finally`, wideSnap)
+
+		narrowSnap, err := kvx.Snapshot(view,
+			kvx.WithAppName("scafctl render solution"),
+			kvx.WithDisplaySchemaJSON(SchemaJSON()),
+			kvx.WithDimensions(58, 34),
+			kvx.WithNoColor(true),
+		)
+		require.NoError(t, err)
+		assert.Contains(t, narrowSnap, "Action Phase 1")
+		assert.Contains(t, narrowSnap, "Action Phase 2")
+		assert.Contains(t, narrowSnap, "Finally")
+		assert.Contains(t, narrowSnap, "▼")
 	})
 }
 
@@ -502,6 +552,7 @@ func TestFromSnapshot(t *testing.T) {
 		require.Len(t, view.Nodes, 2)
 		assert.Equal(t, "env", view.Nodes[0].ID)
 		assert.Equal(t, 1, view.Nodes[0].Phase)
+		assert.Empty(t, view.Nodes[0].Stage, "resolver graph nodes must leave Stage empty so Phase N headers are preserved")
 		assert.Equal(t, "succeeded", view.Nodes[0].Status)
 		assert.Equal(t, "api", view.Nodes[1].ID)
 		assert.Equal(t, 2, view.Nodes[1].Phase)

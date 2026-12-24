@@ -7,6 +7,7 @@
     "idField": "id",
     "labelField": "label",
     "phaseField": "phase",
+    "stageLabelField": "stage",
     "dependsOnField": "dependsOn",
     "statusField": "status",
     "subtitleField": "subtitle",
@@ -16,7 +17,8 @@
   "x-kvx-detail": {
     "titleField": "label",
     "hiddenFields": [
-      "subtitle"
+      "subtitle",
+      "stage"
     ],
     "sections": [
       {
@@ -159,6 +161,10 @@
           "phase": {
             "type": "integer",
             "title": "Phase"
+          },
+          "stage": {
+            "type": "string",
+            "title": "Stage"
           },
           "dependsOn": {
             "type": "array",

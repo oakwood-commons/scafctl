@@ -11,9 +11,15 @@
     "labelField": "name",
     "dependsOnField": "dependencies",
     "phaseField": "phase",
+    "stageLabelField": "stage",
     "subtitleField": "provider",
     "statusField": "fingerprintStatus",
     "splitPreview": "auto"
+  },
+  "x-kvx-detail": {
+    "hiddenFields": [
+      "stage"
+    ]
   },
   "properties": {
     "actionPlan": {
@@ -26,6 +32,7 @@
           "section": { "type": "string", "title": "Section" },
           "wouldDo": { "type": "string", "title": "Would Do" },
           "phase": { "type": "integer", "title": "Phase" },
+          "stage": { "type": "string", "title": "Stage" },
           "dependencies": {
             "type": "array",
             "items": { "type": "string" }

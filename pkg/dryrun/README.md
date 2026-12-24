@@ -52,6 +52,23 @@ type NestedPlanProvider interface {
     GenerateNestedPlan(ctx context.Context, inputs map[string]any, opts Options) ([]WhatIfAction, error)
 }
 
+// GraphAction extends WhatIfAction with a section-aware stage heading for DAG rendering.
+type GraphAction struct {
+    WhatIfAction
+    Stage string
+}
+
+// GraphView projects Report for single-namespace phased DAG visualization (-o graph).
+type GraphView struct {
+    Solution     string
+    Version      string
+    HasWorkflow  bool
+    TotalActions int
+    TotalPhases  int
+    ActionPlan   []GraphAction
+    Warnings     []string
+}
+
 // Options controls the dry-run generation.
 type Options struct {
     Registry           ProviderGetter
@@ -66,6 +83,10 @@ type Options struct {
 ```
 
 ### Functions
+
+#### `BuildGraphView(report *Report) *GraphView`
+
+Projects `Report` into a non-mutating `GraphView` for `-o graph` rendering, offsetting `finally` phases strictly after `actions` phases, attaching barrier/cross-section edges, and populating section-aware `Stage` headings (`Action Phase 1..N`, `Finally` / `Finally Phase 1..M`). Each `GraphAction` entry in `GraphView.ActionPlan` embeds `WhatIfAction` (fields are promoted directly, or access the underlying struct via `entry.WhatIfAction`).
 
 #### `Generate(ctx context.Context, sol *solution.Solution, opts Options) (*Report, error)`
 

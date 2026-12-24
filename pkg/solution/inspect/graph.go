@@ -20,6 +20,7 @@ type WorkflowGraphNode struct {
 	Description      string   `json:"description,omitempty" yaml:"description,omitempty" doc:"Action description" maxLength:"1024" example:"Build artifacts"`
 	Section          string   `json:"section" yaml:"section" doc:"Workflow section (actions or finally)" maxLength:"32" example:"actions"`
 	Phase            int      `json:"phase" yaml:"phase" doc:"1-based execution phase (finally actions are offset after main phases)" maximum:"1000" example:"1"`
+	Stage            string   `json:"stage,omitempty" yaml:"stage,omitempty" doc:"Human-readable stage heading" maxLength:"128" example:"Action Phase 1"`
 	Conditional      bool     `json:"conditional,omitempty" yaml:"conditional,omitempty" doc:"Whether execution is guarded by a when condition"`
 	DependsOn        []string `json:"dependsOn,omitempty" yaml:"dependsOn,omitempty" doc:"Effective dependency action names (authored, inferred, and barrier)" maxItems:"1000"`
 	SameSectionDeps  []string `json:"sameSectionDeps,omitempty" yaml:"sameSectionDeps,omitempty" doc:"Effective same-section dependency action names without cross-section or barrier edges" maxItems:"1000"`
@@ -82,12 +83,14 @@ func BuildWorkflowGraphFromWorkflow(wf *action.Workflow) *WorkflowGraph {
 	for _, name := range mainNames {
 		act := wf.Actions[name]
 		sameDeps := slices.Clone(mainDeps[name])
+		secPhase := mainPhases[name]
 		g.Actions = append(g.Actions, WorkflowGraphNode{
 			Name:            name,
 			Provider:        workflowActionProviderLabel(act),
 			Description:     act.Description,
 			Section:         "actions",
-			Phase:           mainPhases[name],
+			Phase:           secPhase,
+			Stage:           action.WorkflowStageLabel("actions", secPhase, maxMainPhase),
 			Conditional:     act.When != nil,
 			DependsOn:       mainDeps[name],
 			SameSectionDeps: sameDeps,
@@ -108,7 +111,7 @@ func BuildWorkflowGraphFromWorkflow(wf *action.Workflow) *WorkflowGraph {
 	}
 	sort.Strings(finallyNames)
 
-	finallyPhases, _ := computeStaticPhases(finallyNames, finallySameDeps, wf.Finally)
+	finallyPhases, maxFinallyPhase := computeStaticPhases(finallyNames, finallySameDeps, wf.Finally)
 	for _, name := range finallyNames {
 		act := wf.Finally[name]
 		sameDeps := slices.Clone(finallySameDeps[name])
@@ -118,12 +121,14 @@ func BuildWorkflowGraphFromWorkflow(wf *action.Workflow) *WorkflowGraph {
 		if maxMainPhase > 0 && len(finallySameDeps[name]) == 0 {
 			deps = mergeUniqueSorted(deps, terminalMain)
 		}
+		finPhase := finallyPhases[name]
 		g.Actions = append(g.Actions, WorkflowGraphNode{
 			Name:             name,
 			Provider:         workflowActionProviderLabel(act),
 			Description:      act.Description,
 			Section:          "finally",
-			Phase:            maxMainPhase + finallyPhases[name],
+			Phase:            maxMainPhase + finPhase,
+			Stage:            action.WorkflowStageLabel("finally", finPhase, maxFinallyPhase),
 			Conditional:      act.When != nil,
 			DependsOn:        deps,
 			SameSectionDeps:  sameDeps,
