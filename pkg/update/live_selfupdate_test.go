@@ -97,7 +97,7 @@ func TestLiveRunningExecutableSelfUpdateAndRollback(t *testing.T) {
 	require.NoError(t, err)
 	pubKeyPEM, err := kp.GetPublicKeyPem()
 	require.NoError(t, err)
-	pbBundle, err := sign.Bundle(&sign.PlainData{Data: checksumBytes}, kp, sign.BundleOptions{})
+	pbBundle, err := sign.Bundle(&sign.PlainData{DataReader: bytes.NewReader(checksumBytes)}, kp, sign.BundleOptions{})
 	require.NoError(t, err)
 	bundleBytes, err := protojson.Marshal(pbBundle)
 	require.NoError(t, err)

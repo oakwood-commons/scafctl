@@ -267,7 +267,7 @@ size([1, 2, 3])                       // 3
 [1, 2, 3].all(x, x > 0)              // true
 [1, 2, 3].exists_one(x, x == 2)      // true
 
-// Built-in extensions (google/cel-go)
+// Built-in extensions (cel.dev/cel-go)
 [1, 2, 2, 3].distinct()              // [1, 2, 3]
 [3, 1, 2].sort()                     // [1, 2, 3]
 [1, [2, 3], [4]].flatten()           // [1, 2, 3, 4]
@@ -301,7 +301,7 @@ size("hello")                         // 5
 "hello".endsWith("llo")             // true
 "foo123".matches("^[a-z]+[0-9]+$")  // true
 
-// String extensions (google/cel-go)
+// String extensions (cel.dev/cel-go)
 "hello".charAt(1)                     // "e"
 "TacoCat".lowerAscii()               // "tacocat"
 "TacoCat".upperAscii()               // "TACOCAT"
@@ -1060,7 +1060,7 @@ scafctl run resolver -f examples/resolvers/cel-transforms.yaml -o json
 | `time.now()` | Current timestamp |
 | `time.nowFmt(layout)` | Formatted current time |
 
-### Built-in Functions (google/cel-go)
+### Built-in Functions (cel.dev/cel-go)
 
 | Category | Key Functions |
 |----------|--------------|
