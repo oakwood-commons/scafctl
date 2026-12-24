@@ -4,6 +4,7 @@
 package update
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -78,7 +79,7 @@ func TestUpdater_FullLifecycle_SymlinkSwapBackupAndRollback(t *testing.T) {
 		digest := sha256.Sum256(archiveBytes)
 		checksumBytes = []byte(fmt.Sprintf("%s  %s\n", hex.EncodeToString(digest[:]), archiveName))
 
-		pbBundle, signErr := sign.Bundle(&sign.PlainData{Data: checksumBytes}, kp, sign.BundleOptions{})
+		pbBundle, signErr := sign.Bundle(&sign.PlainData{DataReader: bytes.NewReader(checksumBytes)}, kp, sign.BundleOptions{})
 		require.NoError(t, signErr)
 		bundleBytes, readErr = protojson.Marshal(pbBundle)
 		require.NoError(t, readErr)

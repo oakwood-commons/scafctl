@@ -84,6 +84,9 @@ jobs:
       - name: Verify Linux build
         run: CGO_ENABLED=0 GOWORK=off go build ./...
 
+      - name: Verify cosign build-tag unit tests
+        run: CGO_ENABLED=0 GOWORK=off go test -tags cosign -run "^TestCosignVerifier_" ./pkg/plugin
+
       - name: Verify Windows cross-compile
         run: CGO_ENABLED=0 GOWORK=off GOOS=windows GOARCH=amd64 go build ./...
 

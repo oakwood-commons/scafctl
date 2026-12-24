@@ -417,7 +417,7 @@ spec:
                 }
 
     # ─────────────────────────────────────────────
-    # BUILT-IN EXTENSIONS - google/cel-go
+    # BUILT-IN EXTENSIONS - cel.dev/cel-go
     # ─────────────────────────────────────────────
 
     builtin_base64:

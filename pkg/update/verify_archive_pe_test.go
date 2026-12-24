@@ -90,7 +90,7 @@ func TestVerifySigstoreBundle_ThreeModes(t *testing.T) {
 		pubPEM, err := kp.GetPublicKeyPem()
 		require.NoError(t, err)
 
-		pbBundle, err := sign.Bundle(&sign.PlainData{Data: checksums}, kp, sign.BundleOptions{})
+		pbBundle, err := sign.Bundle(&sign.PlainData{DataReader: bytes.NewReader(checksums)}, kp, sign.BundleOptions{})
 		require.NoError(t, err)
 		bundleJSON, err := protojson.Marshal(pbBundle)
 		require.NoError(t, err)
