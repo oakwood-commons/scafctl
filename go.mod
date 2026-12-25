@@ -3,7 +3,7 @@ module github.com/oakwood-commons/scafctl
 go 1.27.5
 
 require (
-	cel.dev/cel-go v0.32.0
+	cel.dev/cel-go v0.33.5
 	charm.land/bubbletea/v2 v2.4.1
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/MakeNowJust/heredoc/v2 v2.0.1
