@@ -73,7 +73,8 @@ This document describes the architecture and best practices for integrating Comm
 
 **Location:** Part of the global CEL environment  
 **Scope:** Shared across all requests and commands  
-**Cache Key:** Expression string + variable declarations  
+**Cache Key:** Expression string (or normalized AST when AST-based caching is enabled), cost limit, cache scope, container, function declarations, variable declarations, and checked AST metadata  
+**Cache Scope Isolation:** Runtime evaluations in scafctl share the single global standard-registry CEL environment under the default scope (`""`). Embedders or callers compiling with custom type providers, custom type adapters, or distinct registered protobuf or struct types on a shared `ProgramCache` should isolate entries via `celexp.WithCacheScope("<scope>")` (which caches and restores the environment's type adapter under that scope) or pass a dedicated cache via `celexp.WithCache(cache)`.  
 **Benefits:**
 - Each unique CEL expression is compiled once
 - Subsequent evaluations reuse the compiled AST
@@ -86,6 +87,7 @@ This document describes the architecture and best practices for integrating Comm
 // Subsequent executions: cache hit, reuses compiled AST
 expr := celexp.Expression("_.port + 1000")
 compiled, err := expr.Compile(envOptions, celexp.WithCache(cache))
+scoped, err := expr.Compile(customEnvOptions, celexp.WithCache(cache), celexp.WithCacheScope("custom-v1"))
 ```
 
 ---

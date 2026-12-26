@@ -31,7 +31,7 @@ require (
 	github.com/hashicorp/go-plugin v1.8.0
 	github.com/hashicorp/go-retryablehttp v0.7.8
 	github.com/mark3labs/mcp-go v1.10.0
-	github.com/oakwood-commons/celexp v0.6.0
+	github.com/oakwood-commons/celexp v0.7.0
 	github.com/oakwood-commons/httpc v0.4.0
 	github.com/oakwood-commons/kvx v0.23.0
 	github.com/oakwood-commons/oauth-helpers v0.4.0

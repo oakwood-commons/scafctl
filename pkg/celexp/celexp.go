@@ -105,6 +105,7 @@ var (
 
 	// Compile options.
 	WithCache       = upstream.WithCache
+	WithCacheScope  = upstream.WithCacheScope
 	WithContext     = upstream.WithContext
 	WithCostLimit   = upstream.WithCostLimit
 	WithNoCostLimit = upstream.WithNoCostLimit
