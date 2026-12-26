@@ -185,8 +185,8 @@ github.com/muesli/termenv v0.16.0 h1:S5AlUN9dENB57rsbnkPyfdGuWIlkmzJjbFf0Tf5FWUc
 github.com/muesli/termenv v0.16.0/go.mod h1:ZRfOIKPFDYQoDFF4Olj7/QJbW60Ol/kL1pU3VfY/Cnk=
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 h1:C3w9PqII01/Oq1c1nUAm88MOHcQC9l5mIlSMApZMrHA=
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822/go.mod h1:+n7T8mK8HuQTcFwEeznm/DIxMOiR9yIdICNftLE1DvQ=
-github.com/oakwood-commons/celexp v0.6.0 h1:N5XtKI9bHTluuKLld5oaZOmY/YZTErIXDWw6b+fABc8=
-github.com/oakwood-commons/celexp v0.6.0/go.mod h1:QF3wLUOkiSrfWxWKP9FUWjG2DZF1XXHSO43DNBpCVpM=
+github.com/oakwood-commons/celexp v0.7.0 h1:iBmKdjZou0pZJR1uRgcZM1mangQfskcB6/7kq9al5I8=
+github.com/oakwood-commons/celexp v0.7.0/go.mod h1:sGmjsnSC67afkkWLEJzZnmkvTKcC/GDFj+olVl2ZBO0=
 github.com/oakwood-commons/httpc v0.4.0 h1:on04TqDl+A41Qpy2ZNJEKlAWlEu+OudNfMC7g/um5AQ=
 github.com/oakwood-commons/httpc v0.4.0/go.mod h1:/b4+JOpD/Ym+L8ajYjQTAX0ltzSporVmCft9nNxPg8E=
 github.com/oakwood-commons/kvx v0.23.0 h1:QIju51bwdOex1h9KuIZQCE6nUV6ONs1JkRMvF26x0oU=

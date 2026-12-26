@@ -8,6 +8,9 @@ import (
 	"os"
 	"testing"
 
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -180,4 +183,119 @@ func TestCondition_ReExport(t *testing.T) {
 	ok, err := cond.Evaluate(ctx, map[string]any{"env": "prod"})
 	require.NoError(t, err)
 	assert.True(t, ok)
+}
+
+type scopedTestValue struct {
+	label string
+}
+
+type scopedPrefixAdapter string
+
+func (a scopedPrefixAdapter) NativeToValue(value any) ref.Val {
+	if v, ok := value.(scopedTestValue); ok {
+		return types.String(string(a) + v.label)
+	}
+	return types.DefaultTypeAdapter.NativeToValue(value)
+}
+
+// TestWithCacheScope_ReExport verifies WithCacheScope is re-exported through
+// pkg/celexp, partitioning shared ProgramCache entries by scope and preserving
+// custom type adapters across scoped cache hits.
+func TestWithCacheScope_ReExport(t *testing.T) {
+	t.Run("partitions shared cache entries by scope", func(t *testing.T) {
+		cache := celexp.NewProgramCache(10)
+		expr := celexp.Expression("x + 1")
+		envOpts := []cel.EnvOption{cel.Variable("x", cel.IntType)}
+
+		progA, err := expr.Compile(envOpts, celexp.WithCache(cache), celexp.WithCacheScope("scope-a"))
+		require.NoError(t, err)
+		st := cache.Stats()
+		assert.Equal(t, 1, st.Size)
+		assert.Equal(t, uint64(0), st.Hits)
+		assert.Equal(t, uint64(1), st.Misses)
+
+		valA, err := progA.Eval(map[string]any{"x": int64(41)})
+		require.NoError(t, err)
+		assert.Equal(t, int64(42), valA)
+
+		_, err = expr.Compile(envOpts, celexp.WithCache(cache), celexp.WithCacheScope("scope-b"))
+		require.NoError(t, err)
+		st = cache.Stats()
+		assert.Equal(t, 2, st.Size)
+		assert.Equal(t, uint64(0), st.Hits)
+		assert.Equal(t, uint64(2), st.Misses)
+
+		progAHit, err := expr.Compile(envOpts, celexp.WithCache(cache), celexp.WithCacheScope("scope-a"))
+		require.NoError(t, err)
+		st = cache.Stats()
+		assert.Equal(t, 2, st.Size)
+		assert.Equal(t, uint64(1), st.Hits)
+		assert.Equal(t, uint64(2), st.Misses)
+
+		valAHit, err := progAHit.Eval(map[string]any{"x": int64(9)})
+		require.NoError(t, err)
+		assert.Equal(t, int64(10), valAHit)
+
+		_, err = expr.Compile(envOpts, celexp.WithCache(cache))
+		require.NoError(t, err)
+		_, err = expr.Compile(envOpts, celexp.WithCache(cache), celexp.WithCacheScope(""))
+		require.NoError(t, err)
+		st = cache.Stats()
+		assert.Equal(t, 3, st.Size)
+		assert.Equal(t, uint64(2), st.Hits)
+		assert.Equal(t, uint64(3), st.Misses)
+	})
+
+	t.Run("caches and isolates custom type adapters when scoped", func(t *testing.T) {
+		unscopedCache := celexp.NewProgramCache(10)
+		expr := celexp.Expression(`x == "v1:ok"`)
+		optsV1 := []cel.EnvOption{
+			cel.Variable("x", cel.DynType),
+			cel.CustomTypeAdapter(scopedPrefixAdapter("v1:")),
+		}
+		optsV2 := []cel.EnvOption{
+			cel.Variable("x", cel.DynType),
+			cel.CustomTypeAdapter(scopedPrefixAdapter("v2:")),
+		}
+
+		unscopedProg, err := expr.Compile(optsV1, celexp.WithCache(unscopedCache))
+		require.NoError(t, err)
+		assert.Equal(t, 0, unscopedCache.Stats().Size)
+		unscopedGot, err := unscopedProg.Eval(map[string]any{"x": scopedTestValue{label: "ok"}})
+		require.NoError(t, err)
+		assert.Equal(t, true, unscopedGot)
+
+		cache := celexp.NewProgramCache(10)
+		_, err = expr.Compile(optsV1, celexp.WithCache(cache), celexp.WithCacheScope("adapter-v1"))
+		require.NoError(t, err)
+		progV2, err := expr.Compile(optsV2, celexp.WithCache(cache), celexp.WithCacheScope("adapter-v2"))
+		require.NoError(t, err)
+		st := cache.Stats()
+		assert.Equal(t, 2, st.Size)
+		assert.Equal(t, uint64(0), st.Hits)
+
+		progV1Hit, err := expr.Compile(optsV1, celexp.WithCache(cache), celexp.WithCacheScope("adapter-v1"))
+		require.NoError(t, err)
+		st = cache.Stats()
+		assert.Equal(t, 2, st.Size)
+		assert.Equal(t, uint64(1), st.Hits)
+
+		gotV1, err := progV1Hit.Eval(map[string]any{"x": scopedTestValue{label: "ok"}})
+		require.NoError(t, err)
+		assert.Equal(t, true, gotV1)
+
+		gotV2, err := progV2.Eval(map[string]any{"x": scopedTestValue{label: "ok"}})
+		require.NoError(t, err)
+		assert.Equal(t, false, gotV2)
+
+		progV2Match, err := celexp.Expression(`x == "v2:ok"`).Compile(
+			optsV2,
+			celexp.WithCache(cache),
+			celexp.WithCacheScope("adapter-v2"),
+		)
+		require.NoError(t, err)
+		gotV2Match, err := progV2Match.Eval(map[string]any{"x": scopedTestValue{label: "ok"}})
+		require.NoError(t, err)
+		assert.Equal(t, true, gotV2Match)
+	})
 }
