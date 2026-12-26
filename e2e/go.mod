@@ -68,7 +68,7 @@ require (
 	github.com/muesli/cancelreader v0.2.2 // indirect
 	github.com/muesli/termenv v0.16.0 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
-	github.com/oakwood-commons/celexp v0.6.0 // indirect
+	github.com/oakwood-commons/celexp v0.7.0 // indirect
 	github.com/oakwood-commons/kvx v0.23.0 // indirect
 	github.com/oakwood-commons/oauth-helpers v0.4.0 // indirect
 	github.com/oakwood-commons/scafctl-plugin-sdk v0.20.1 // indirect
