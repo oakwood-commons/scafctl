@@ -1,0 +1,13 @@
+# tests/validation.yaml
+spec:
+  testing:
+    cases:
+      rejects-invalid:
+        description: Invalid input fails
+        command: [run, resolver]
+        args: ["-r", "env=invalid", "--on-validation-error", "error"]
+        expectFailure: true
+        tags: [validation]
+        assertions:
+          - contains: "Invalid"
+            target: stderr

@@ -1,0 +1,32 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: my-app
+  version: 1.0.0
+  description: Sample application solution for test init scaffolding
+spec:
+  resolvers:
+    repo:
+      description: Repository name
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: my-app
+
+    version:
+      description: Version to build
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: version
+          - provider: static
+            inputs:
+              value: dev
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              match: '^(dev|\d+\.\d+\.\d+.*)$'
+            message: "Invalid version format"

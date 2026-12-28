@@ -1,0 +1,90 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: template-directory-rendering
+  version: 1.0.0
+  description: Render a directory of Go templates into output files
+
+bundle:
+  include:
+    - "templates/**/*.tmpl"
+  plugins:
+    - name: directory
+      kind: provider
+      version: latest
+
+spec:
+  resolvers:
+    # Variables shared across all templates
+    vars:
+      description: Shared variables injected into every template
+      type: any
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                appName: myapp
+                appVersion: "1.2.0"
+                namespace: production
+                environment: prod
+                replicas: 3
+                registry: ghcr.io/myorg
+                containerPort: 8080
+                servicePort: 80
+                serviceType: ClusterIP
+                logLevel: info
+
+    # Read all template files
+    templateFiles:
+      description: Recursively list .tmpl files with content
+      type: any
+      resolve:
+        with:
+          - provider: directory
+            inputs:
+              operation: list
+              path: ./templates
+              recursive: true
+              filterGlob: "*.tmpl"
+              includeContent: true
+
+    # Render all templates with vars
+    rendered:
+      description: Render template tree entries with shared vars
+      type: any
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              operation: render-tree
+              entries:
+                expr: '_.templateFiles.entries'
+              data:
+                rslvr: vars
+
+  workflow:
+    defaultOutputDir: ./output
+    actions:
+      # Write rendered results, stripping .tmpl extension
+      write-output:
+        description: Write rendered files into the effective output directory
+        provider: file
+        inputs:
+          operation: write-tree
+          basePath: .
+          entries:
+            rslvr: rendered
+          outputPath: >-
+            {{ if .__fileDir }}{{ .__fileDir }}/{{ end }}{{ .__fileStem }}
+
+  testing:
+    cases:
+      default-render:
+        description: Verify template tree writes rendered output into defaultOutputDir
+        command: [run, solution]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '"output/k8s/deployment.yaml" in __files && __files["output/k8s/deployment.yaml"].exists'
+          - expression: '__files["output/k8s/deployment.yaml"].content.contains("replicas: 3")'
+          - expression: '"output/README.md" in __files && __files["output/README.md"].exists'

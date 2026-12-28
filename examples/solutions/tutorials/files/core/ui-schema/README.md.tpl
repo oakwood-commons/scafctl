@@ -1,0 +1,20 @@
+# Parameter UI Schema
+
+This lab folder contains a parameter-rich service provisioner solution, UI override hints, and a sample parameter payload for `{{ .bin }} get schema` and `{{ .bin }} validate schema`.
+
+## Files
+
+- `ui-schema.yaml`: Service provisioner solution with typed, validated, and sensitive parameters plus explicit `deploy` action.
+- `ui-schema-overrides.yaml`: UI widget and ordering overrides (`ui:order`, `ui:widget`, `ui:props`).
+- `params.yaml`: Sample parameter payload conforming to the generated JSON Schema.
+
+## Generate and Validate Schemas
+
+~~~{{ .shell }}
+{{ .bin }} get schema -f ui-schema.yaml
+{{ .bin }} get schema -f ui-schema.yaml -o json
+{{ .bin }} get schema -f ui-schema.yaml --action deploy -o json
+{{ .bin }} get schema -f ui-schema.yaml --override-file ui-schema-overrides.yaml -o json
+{{ .bin }} get schema -f ui-schema.yaml --output-file params.schema.json
+{{ .bin }} validate schema --schema params.schema.json --data params.yaml
+~~~

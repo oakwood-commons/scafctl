@@ -1,0 +1,10 @@
+# tests/smoke.yaml
+spec:
+  testing:
+    cases:
+      smoke-render:
+        description: Smoke test for rendering
+        command: [render, solution]
+        tags: [smoke]
+        assertions:
+          - expression: __exitCode == 0

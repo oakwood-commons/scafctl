@@ -1,0 +1,5 @@
+name: my-app
+namespace: dev
+replicas: 1
+image: my-app:latest
+port: 8080

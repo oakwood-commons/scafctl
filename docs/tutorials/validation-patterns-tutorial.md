@@ -23,9 +23,9 @@ block-beta
   end
 ```
 
-- **Schema helper tags** — provider-level input constraints (type, length, pattern, enum)
-- **Validation provider** — runtime regex and CEL-based checks on resolver values
-- **Result schemas** — JSON Schema validation of action outputs
+- **Schema helper tags** -- provider-level input constraints (type, length, pattern, enum)
+- **Validation provider** -- runtime regex and CEL-based checks on resolver values
+- **Result schemas** -- JSON Schema validation of action outputs
 - **Static solution validation** -- `scafctl validate` checks JSON Schema conformance, expressions, templates, dependencies, and authoring rules; `scafctl validate schema` checks arbitrary data against a JSON Schema
 
 ---
@@ -48,7 +48,7 @@ Provider schemas use JSON Schema constraints to reject invalid input before exec
 
 ### Example: Provider Schema in Go
 
-```go
+~~~go
 schema := schemahelper.ObjectSchema(
     []string{"name", "environment"}, // required fields
     map[string]*jsonschema.Schema{
@@ -78,7 +78,7 @@ schema := schemahelper.ObjectSchema(
         ),
     },
 )
-```
+~~~
 
 When a resolver passes invalid input to this provider, static validation catches it at analysis time:
 
@@ -95,21 +95,32 @@ ERROR [schema-violation] resolver 'deploy': input 'name' does not match pattern 
 
 ## 2. Runtime Validation with the `validation` Provider
 
+> [!TIP]
+> **Ready-to-run lab files:** Materialize all validation pattern examples (`regex-patterns.yaml`, `cel-validation.yaml`, `cross-field.yaml`, `result-schema.yaml`, `schema.json`, `data.json`, and `two-phase-regions.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/validation-patterns
+> cd scafctl-tutorials/core/validation-patterns
+> ~~~
+
 The `validation` provider runs checks during the **validate phase** of a resolver, or as a standalone transform.
 
 ### Pattern: Regex Matching
 
 Validate string values against regex patterns:
 
+<!-- tutorial-file: core/validation-patterns/regex-patterns.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
   name: regex-validation-demo
   version: 1.0.0
+  description: Demonstrates regex match and notMatch validation patterns
 spec:
   resolvers:
     email:
+      description: Contact email address
       resolve:
         with:
           - provider: static
@@ -123,6 +134,7 @@ spec:
             message: "Must be a valid email address"
 
     semver:
+      description: Semantic version string
       resolve:
         with:
           - provider: static
@@ -136,6 +148,7 @@ spec:
             message: "Must be a valid semantic version"
 
     k8s_name:
+      description: Kubernetes RFC 1123 resource name
       resolve:
         with:
           - provider: static
@@ -149,9 +162,10 @@ spec:
               notMatch: '--'
             message: "Must be a valid Kubernetes resource name"
 ```
+<!-- /tutorial-file -->
 
-{{% details "▶ Try it" %}}
-Save the snippet above as `regex-patterns.yaml`, then run:
+{{% details "Try it" %}}
+Run the materialized `regex-patterns.yaml`:
 
 ```shell
 scafctl run resolver -f regex-patterns.yaml
@@ -162,15 +176,18 @@ scafctl run resolver -f regex-patterns.yaml
 
 Use CEL expressions for complex, type-aware validation:
 
+<!-- tutorial-file: core/validation-patterns/cel-validation.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
   name: cel-validation-demo
   version: 1.0.0
+  description: Demonstrates CEL expression validation and chained validation rules
 spec:
   resolvers:
     port:
+      description: Unprivileged TCP port
       type: int
       resolve:
         with:
@@ -185,6 +202,7 @@ spec:
             message: "Port must be in the unprivileged range (1024-65535)"
 
     environment:
+      description: Deployment environment
       resolve:
         with:
           - provider: static
@@ -198,6 +216,7 @@ spec:
             message: "Environment must be one of: development, staging, production"
 
     password:
+      description: Password validated against multiple complexity rules
       resolve:
         with:
           - provider: static
@@ -222,6 +241,7 @@ spec:
               match: '[!@#$%^&*]'
             message: "Password must contain a special character"
 ```
+<!-- /tutorial-file -->
 
 > [!NOTE]
 > **Tip:** `__self` refers to the resolver's current value inside validate and transform phases. Use `_` to access the full resolver data map for cross-field validation.
@@ -230,15 +250,18 @@ spec:
 
 Validate relationships between different resolver values:
 
+<!-- tutorial-file: core/validation-patterns/cross-field.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
   name: cross-field-validation
   version: 1.0.0
+  description: Demonstrates cross-field validation across dependent resolvers
 spec:
   resolvers:
     min_replicas:
+      description: Minimum allowed replica count
       type: int
       resolve:
         with:
@@ -247,6 +270,7 @@ spec:
               value: 2
 
     max_replicas:
+      description: Maximum allowed replica count
       type: int
       dependsOn: [min_replicas]
       resolve:
@@ -262,6 +286,7 @@ spec:
             message: "max_replicas must be >= min_replicas"
 
     environment:
+      description: Target deployment environment
       resolve:
         with:
           - provider: static
@@ -269,6 +294,7 @@ spec:
               value: "production"
 
     replicas:
+      description: Desired replica count
       type: int
       dependsOn: [environment]
       resolve:
@@ -286,6 +312,7 @@ spec:
                   : __self >= 1
             message: "Production requires at least 3 replicas"
 ```
+<!-- /tutorial-file -->
 
 ---
 
@@ -342,25 +369,30 @@ semantics of `validate`.
 
 Actions can define a `resultSchema` to validate their output structure using JSON Schema:
 
+<!-- tutorial-file: core/validation-patterns/result-schema.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
   name: result-schema-demo
   version: 1.0.0
+  description: Demonstrates action resultSchema enforcement using JSON Schema
 spec:
   resolvers:
-    config:
+    region:
+      description: Target cloud region
+      type: string
       resolve:
         with:
-          - provider: http
+          - provider: parameter
             inputs:
-              method: GET
-              url: https://api.example.com/config
+              key: region
+              default: us-east-1
 
   workflow:
     actions:
       deploy:
+        description: Return structured deployment metadata validated by resultSchema
         resultSchema:
           type: object
           required:
@@ -386,10 +418,18 @@ spec:
                     type: string
                     enum: [us-east-1, us-west-2, eu-west-1]
           additionalProperties: false
-        provider: exec
+        provider: cel
         inputs:
-          command: "echo '{\"status\":\"success\",\"deploymentId\":\"deploy-a1b2c3d4\",\"instances\":[{\"id\":\"i-1\",\"region\":\"us-east-1\"}]}'"
+          expression: |
+            {
+              "status": "success",
+              "deploymentId": "deploy-a1b2c3d4",
+              "instances": [
+                {"id": "i-1", "region": _.region}
+              ]
+            }
 ```
+<!-- /tutorial-file -->
 
 If the action output doesn't match the schema, execution fails with a clear error:
 
@@ -684,10 +724,18 @@ The phase is chosen automatically. Cross-resolver references inside a `validate`
 block **do not** create a resolution dependency, so two resolvers can safely
 validate against each other without triggering a `circular dependency` error.
 
+<!-- tutorial-file: core/validation-patterns/two-phase-regions.yaml -->
 ```yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: two-phase-validation-demo
+  version: 1.0.0
+  description: Demonstrates inline and deferred cross-resolver validation
 spec:
   resolvers:
     region:
+      description: Primary deployment region
       resolve:
         with:
           - provider: parameter
@@ -708,6 +756,7 @@ spec:
               message: "tmpl: region must differ from backupRegion (both were {{ .region }})"
 
     backupRegion:
+      description: Secondary failover region
       resolve:
         with:
           - provider: parameter
@@ -715,6 +764,7 @@ spec:
               key: backupRegion
               default: us-west1
 ```
+<!-- /tutorial-file -->
 
 > **Tip**: Put dynamic messages under `inputs.message` (with a `tmpl:` or `expr:`
 > prefix) so the template renders with resolver values.
@@ -723,9 +773,9 @@ Run it -- equal regions fail, differing regions pass:
 
 ```shell
 # Fails: regions equal
-scafctl run resolver -f my-solution.yaml -r region=us-east1 -r backupRegion=us-east1
+scafctl run resolver -f two-phase-regions.yaml -r region=us-east1 -r backupRegion=us-east1
 # Passes: regions differ
-scafctl run resolver -f my-solution.yaml -r region=us-east1 -r backupRegion=us-west1
+scafctl run resolver -f two-phase-regions.yaml -r region=us-east1 -r backupRegion=us-west1
 ```
 
 In `run resolver` (non-fatal) mode, a failing deferred rule still shows the
@@ -738,7 +788,7 @@ execution order and skipped/errored semantics.
 
 ## Next Steps
 
-- [CEL Expressions Tutorial](cel-tutorial.md) — dive deeper into CEL functions for validation
-- [Linting Tutorial](linting-tutorial.md) — static analysis and auto-fix
-- [Functional Testing Tutorial](functional-testing.md) — automated tests that verify validation behavior
-- [Provider Reference](provider-reference.md) — full schema docs for all providers
+- [CEL Expressions Tutorial](cel-tutorial.md) -- dive deeper into CEL functions for validation
+- [Linting Tutorial](linting-tutorial.md) -- static analysis and auto-fix
+- [Functional Testing Tutorial](functional-testing.md) -- automated tests that verify validation behavior
+- [Provider Reference](provider-reference.md) -- full schema docs for all providers

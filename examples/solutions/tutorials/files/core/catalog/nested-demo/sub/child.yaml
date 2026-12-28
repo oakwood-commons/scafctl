@@ -1,0 +1,31 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: nested-child
+  version: 1.0.0
+  description: Child sub-solution with its own local template
+
+spec:
+  resolvers:
+    child-template:
+      description: Greeting template read from nested sub-solution
+      type: string
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: "templates/greeting.tmpl"
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__self.content"
+    child-greeting:
+      description: Greeting computed inside child sub-solution
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "'hello from child'"

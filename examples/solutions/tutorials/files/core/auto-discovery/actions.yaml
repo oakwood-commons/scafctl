@@ -1,0 +1,24 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: auto-discovery-actions
+  version: 1.0.0
+  description: Action file discovered first by run action
+spec:
+  workflow:
+    actions:
+      build:
+        description: Run build task
+        explicit: true
+        provider: message
+        inputs:
+          type: info
+          message: "Running build task from actions.yaml"
+
+      check:
+        description: Run check task
+        explicit: true
+        provider: message
+        inputs:
+          type: success
+          message: "All checks passed from actions.yaml"

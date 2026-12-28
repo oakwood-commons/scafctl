@@ -1,0 +1,59 @@
+# Run: scafctl render solution -f redacted-snapshot.yaml --snapshot --snapshot-file redacted.json --redact
+# Run: scafctl render solution -f redacted-snapshot.yaml --snapshot --snapshot-file full.json
+# Run: scafctl get snapshot redacted.json
+# Run: scafctl get snapshot full.json
+
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: redacted-snapshot-demo
+  displayName: Redacted Snapshot Demo
+  category: developer-tools
+  tags:
+    - snapshot
+  description: |
+    Create snapshots with sensitive values redacted. Useful for sharing
+    snapshots without exposing secrets.
+
+spec:
+  resolvers:
+    app_name:
+      description: Application name (non-sensitive)
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "my-secure-app"
+
+    api_key:
+      description: API key (sensitive - will be redacted)
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "sk_live_abc123def456"
+
+    db_password:
+      description: Database password (sensitive - will be redacted)
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "super-secret-password"
+
+    connection_string:
+      description: Full connection string with embedded secrets
+      type: string
+      sensitive: true
+      dependsOn:
+        - db_password
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "'postgres://admin:' + _.db_password + '@db.example.com:5432/mydb'"

@@ -30,12 +30,21 @@ This tutorial walks you through using scafctl's local catalog to build, version,
 
 ## Building Your First Solution
 
+> [!TIP]
+> **Ready-to-run lab files:** Materialize `greeting.yaml`, `greeting-v2.yaml`, `deploy-app/`, `nested-demo/`, and an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/catalog
+> cd scafctl-tutorials/core/catalog
+> ~~~
+
 Let's build a simple solution and store it in the local catalog so you can run it by name from anywhere.
 
 ### Step 1: Create the Solution File
 
-Create a file called `greeting.yaml`:
+Create a file called `greeting.yaml` (or use the materialized file):
 
+<!-- tutorial-file: core/catalog/greeting.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -46,6 +55,7 @@ metadata:
 spec:
   resolvers:
     name:
+      description: Name to include in the greeting
       type: string
       resolve:
         with:
@@ -56,6 +66,7 @@ spec:
             inputs:
               value: World
     message:
+      description: Formatted greeting message
       type: string
       dependsOn:
         - name
@@ -66,6 +77,7 @@ spec:
               value:
                 expr: "'Hello, ' + _.name + '!'"
 ```
+<!-- /tutorial-file -->
 
 This solution accepts a `name` parameter (defaulting to "World") and produces a greeting message.
 
@@ -80,7 +92,7 @@ scafctl package solution -f greeting.yaml
 Expected output:
 
 ```
- ✅ Built greeting@1.0.0
+ [ok] Built greeting@1.0.0
    Digest: sha256:abc123...
    Catalog: ~/.local/share/scafctl/catalog
 ```
@@ -98,7 +110,7 @@ scafctl package solution -f greeting.yaml --version 1.0.1
 Expected output:
 
 ```
- ✅ Built greeting@1.0.1
+ [ok] Built greeting@1.0.1
    Digest: sha256:def456...
    Catalog: ~/.local/share/scafctl/catalog
 ```
@@ -345,6 +357,7 @@ org.opencontainers.image.version: 1.0.1
 
 Create a file called `greeting-v2.yaml`:
 
+<!-- tutorial-file: core/catalog/greeting-v2.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -355,6 +368,7 @@ metadata:
 spec:
   resolvers:
     name:
+      description: Name to include in the greeting
       type: string
       resolve:
         with:
@@ -365,14 +379,16 @@ spec:
             inputs:
               value: World
     timestamp:
+      description: Current UTC timestamp
       type: string
       resolve:
         with:
           - provider: static
             inputs:
               value:
-                expr: "timestamp(now)"
+                expr: "string(time.now())"
     message:
+      description: Formatted greeting message with timestamp
       type: string
       dependsOn:
         - name
@@ -384,6 +400,7 @@ spec:
               value:
                 expr: "'Hello, ' + _.name + '! The time is ' + _.timestamp"
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Build v2
 
@@ -394,7 +411,7 @@ scafctl package solution -f greeting-v2.yaml
 Expected output:
 
 ```
- ✅ Built greeting@2.0.0
+ [ok] Built greeting@2.0.0
    Digest: sha256:789abc...
    Catalog: ~/.local/share/scafctl/catalog
 ```
@@ -462,7 +479,7 @@ scafctl package solution -f greeting-v2.yaml --version 2.0.0
 Expected output:
 
 ```
- ❌ artifact greeting@2.0.0 already exists in catalog "local" (use --force to overwrite)
+ [fail] artifact greeting@2.0.0 already exists in catalog "local" (use --force to overwrite)
 ```
 
 Use `--force` to overwrite:
@@ -515,7 +532,7 @@ scafctl catalog prune
 Expected output:
 
 ```
- ✅ Pruned catalog
+ [ok] Pruned catalog
    Removed manifests: 1
    Removed blobs: 2
    Reclaimed: 1.5 KB
@@ -553,7 +570,7 @@ scafctl catalog delete --all --yes
 Expected output:
 
 ```
- ✅ Deleted 5 artifact(s) from local catalog
+ [ok] Deleted 5 artifact(s) from local catalog
 ```
 
 {{% hint warning %}}
@@ -583,7 +600,7 @@ scafctl catalog save greeting@1.0.0 --output-file greeting-v1.tar
 Expected output:
 
 ```
- ✅ Saved greeting@1.0.0 to greeting-v1.tar (5.5 KB)
+ [ok] Saved greeting@1.0.0 to greeting-v1.tar (5.5 KB)
 ```
 
 The archive uses the standard **OCI Image Layout** format.
@@ -614,7 +631,7 @@ scafctl catalog load --input greeting-v1.tar
 Expected output:
 
 ```
- ✅ Loaded artifact from greeting-v1.tar
+ [ok] Loaded artifact from greeting-v1.tar
 ```
 
 ### Step 6: Confirm It Was Loaded
@@ -643,7 +660,7 @@ scafctl catalog load --input greeting-v1.tar
 Expected output:
 
 ```
- ❌ artifact already exists (use --force to overwrite)
+ [fail] artifact already exists (use --force to overwrite)
 ```
 
 Use `--force` to overwrite:
@@ -805,7 +822,7 @@ gh auth token | docker login ghcr.io -u YOUR_GITHUB_USERNAME --password-stdin
 
 **Using a Personal Access Token:**
 
-1. Go to [GitHub Settings → Developer settings → Personal access tokens → Tokens (classic)](https://github.com/settings/tokens)
+1. Go to [GitHub Settings -> Developer settings -> Personal access tokens -> Tokens (classic)](https://github.com/settings/tokens)
 2. Generate a new token with `write:packages` and `read:packages` scopes
 3. Log in:
 
@@ -843,7 +860,7 @@ scafctl catalog push ghcr.io/myorg/scafctl/solutions/greeting@1.0.0
 Expected output:
 
 ```
- ✅ Pushed greeting@1.0.0
+ [ok] Pushed greeting@1.0.0
 ```
 
 The artifact is stored at: `ghcr.io/myorg/scafctl/solutions/greeting:1.0.0`
@@ -873,7 +890,7 @@ scafctl catalog pull ghcr.io/myorg/scafctl/solutions/greeting@1.0.0
 Expected output:
 
 ```
- ✅ Pulled greeting@1.0.0
+ [ok] Pulled greeting@1.0.0
 ```
 
 The artifact is now in your local catalog. You can run it with:
@@ -961,6 +978,7 @@ mkdir -p deploy-app/templates deploy-app/configs
 
 Create `deploy-app/configs/dev.yaml`:
 
+<!-- tutorial-file: core/catalog/deploy-app/configs/dev.yaml -->
 ```yaml
 name: my-app
 namespace: dev
@@ -968,9 +986,11 @@ replicas: 1
 image: my-app:latest
 port: 8080
 ```
+<!-- /tutorial-file -->
 
 Create `deploy-app/configs/prod.yaml`:
 
+<!-- tutorial-file: core/catalog/deploy-app/configs/prod.yaml -->
 ```yaml
 name: my-app
 namespace: production
@@ -978,9 +998,11 @@ replicas: 3
 image: my-app:1.2.0
 port: 8080
 ```
+<!-- /tutorial-file -->
 
 Create `deploy-app/templates/deployment.yaml`:
 
+<!-- tutorial-file: core/catalog/deploy-app/templates/deployment.yaml -->
 ```yaml
 apiVersion: apps/v1
 kind: Deployment
@@ -1003,11 +1025,13 @@ spec:
           ports:
             - containerPort: {{ .port }}
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Create the Solution File
 
 Create `deploy-app/solution.yaml`:
 
+<!-- tutorial-file: core/catalog/deploy-app/solution.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1043,9 +1067,15 @@ spec:
         with:
           - provider: file
             inputs:
+              operation: read
               path:
                 expr: "'configs/' + _.environment + '.yaml'"
-              format: yaml
+              parse: yaml
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__self.object"
 
     deploymentTemplate:
       type: string
@@ -1054,7 +1084,13 @@ spec:
         with:
           - provider: file
             inputs:
+              operation: read
               path: "templates/deployment.yaml"
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__self.content"
 
     renderedDeployment:
       type: string
@@ -1066,11 +1102,13 @@ spec:
         with:
           - provider: go-template
             inputs:
+              name: deployment
               template:
                 rslvr: deploymentTemplate
               data:
                 rslvr: config
 ```
+<!-- /tutorial-file -->
 
 Notice the `bundle.include` section -- this is needed because `config` uses a **dynamic path** (computed via CEL expression at runtime). scafctl can't statically discover which config files to bundle, so you tell it to include all YAML files under `configs/`.
 
@@ -1091,10 +1129,10 @@ Bundle analysis for deploy-app/solution.yaml:
   Explicit includes (bundle.include):
     configs/dev.yaml
     configs/prod.yaml
-  ⚠️ Dynamic paths detected (ensure these are covered by bundle.include):
+  [warn] Dynamic paths detected (ensure these are covered by bundle.include):
     resolver 'config' (file provider): expr in 'configs/' + _.environment + '.yaml'
   Total: 3 bundled file(s)
-💡 Dry run: would build deploy-app@1.0.0
+[tip] Dry run: would build deploy-app@1.0.0
 ```
 
 The dry-run shows:
@@ -1112,7 +1150,7 @@ Expected output:
 
 ```
    Bundled 3 file(s) (1.0 KB, deduplicated: 1 layer(s))
- ✅ Built deploy-app@1.0.0
+ [ok] Built deploy-app@1.0.0
    Digest: sha256:abc123...
    Catalog: ~/.local/share/scafctl/catalog
 ```
@@ -1218,12 +1256,15 @@ mkdir -p nested-demo/sub/templates
 
 Create `nested-demo/parent-config.txt`:
 
-```
+<!-- tutorial-file: core/catalog/nested-demo/parent-config.txt -->
+```text
 parent data content
 ```
+<!-- /tutorial-file -->
 
 Create `nested-demo/sub/child.yaml`:
 
+<!-- tutorial-file: core/catalog/nested-demo/sub/child.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1235,6 +1276,7 @@ metadata:
 spec:
   resolvers:
     child-template:
+      description: Greeting template read from nested sub-solution
       type: string
       resolve:
         with:
@@ -1242,7 +1284,13 @@ spec:
             inputs:
               operation: read
               path: "templates/greeting.tmpl"
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__self.content"
     child-greeting:
+      description: Greeting computed inside child sub-solution
       type: string
       resolve:
         with:
@@ -1250,17 +1298,21 @@ spec:
             inputs:
               expression: "'hello from child'"
 ```
+<!-- /tutorial-file -->
 
 Create `nested-demo/sub/templates/greeting.tmpl`:
 
-```
+<!-- tutorial-file: core/catalog/nested-demo/sub/templates/greeting.tmpl -->
+```text
 Hello from the child template!
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Create the Parent Solution
 
 Create `nested-demo/parent.yaml`:
 
+<!-- tutorial-file: core/catalog/nested-demo/parent.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1272,6 +1324,7 @@ metadata:
 spec:
   resolvers:
     parent-config:
+      description: Parent configuration file
       resolve:
         with:
           - provider: file
@@ -1280,6 +1333,7 @@ spec:
               path: "parent-config.txt"
 
     child-result:
+      description: Output resolved from child sub-solution
       type: any
       resolve:
         with:
@@ -1287,6 +1341,7 @@ spec:
             inputs:
               source: "./sub/child.yaml"
 ```
+<!-- /tutorial-file -->
 
 ### Step 3: Preview the Bundle
 
@@ -1303,7 +1358,7 @@ Bundle analysis for nested-demo/parent.yaml:
     sub/child.yaml
     sub/templates/greeting.tmpl
   Total: 3 bundled file(s)
-💡 Dry run: would build nested-demo@1.0.0
+[tip] Dry run: would build nested-demo@1.0.0
 ```
 
 Notice that scafctl **recursively discovered** the child sub-solution (`sub/child.yaml`) and its file dependency (`sub/templates/greeting.tmpl`). No `bundle.include` is needed -- the solution provider reference is detected by static analysis.
@@ -1360,7 +1415,7 @@ Expected output:
   templates/deployment.yaml    (500 B)
   configs/dev.yaml             (100 B)
   configs/prod.yaml            (105 B)
-💡 Total: 3 file(s), 705 B
+[tip] Total: 3 file(s), 705 B
 ```
 
 ### Step 2: Extract to a Directory
@@ -1379,14 +1434,14 @@ ls -R extracted/
 
 You'll see the full directory structure preserved:
 
-```
+~~~
 extracted/
-├── configs/
-│   ├── dev.yaml
-│   └── prod.yaml
-└── templates/
-    └── deployment.yaml
-```
+|-- configs/
+|   |-- dev.yaml
+|   `-- prod.yaml
+`-- templates/
+    `-- deployment.yaml
+~~~
 
 ### Step 3: Extract Files for a Specific Resolver
 
@@ -1500,7 +1555,7 @@ Expected output:
 
 ```
    Bundled 4 file(s) (1.2 KB, deduplicated: 1 layer(s))
- ✅ Built deploy-app@2.0.0
+ [ok] Built deploy-app@2.0.0
    Digest: sha256:xyz789...
    Catalog: ~/.local/share/scafctl/catalog
 ```

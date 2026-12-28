@@ -7,8 +7,8 @@ weight: 97
 
 This tutorial walks you through the recommended pattern for rendering a directory
 tree of Go templates into output files while preserving the directory structure.
-You'll learn how to combine three providers — `directory`, `go-template`, and
-`file` — in a single solution to scaffold entire projects from templates.
+You'll learn how to combine three providers -- `directory`, `go-template`, and
+`file` -- in a single solution to scaffold entire projects from templates.
 
 ## Prerequisites
 
@@ -48,20 +48,29 @@ scafctl solves this with three operations:
 
 ## Setting Up Templates
 
-Create a `templates/` directory with your Go template files:
+> [!TIP]
+> **Ready-to-run lab files:** Materialize `solution.yaml`, the `templates/` directory, and an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/template-directory-rendering
+> cd scafctl-tutorials/core/template-directory-rendering
+> ~~~
 
-```
+Create a `templates/` directory with your Go template files (we use `.tmpl` here so the templates stay distinct from `README.md` guides):
+
+~~~
 templates/
-├── README.md.tpl
-├── config/
-│   └── app.yaml.tpl
-└── k8s/
-    ├── deployment.yaml.tpl
-    └── service.yaml.tpl
-```
+|-- README.md.tmpl
+|-- config/
+|   `-- app.yaml.tmpl
+`-- k8s/
+    |-- deployment.yaml.tmpl
+    `-- service.yaml.tmpl
+~~~
 
-Each `.tpl` file is a standard Go template. For example, `k8s/deployment.yaml.tpl`:
+Each `.tmpl` file is a standard Go template. For example, `templates/k8s/deployment.yaml.tmpl`:
 
+<!-- tutorial-file: core/template-directory-rendering/templates/k8s/deployment.yaml.tmpl -->
 ```yaml
 apiVersion: apps/v1
 kind: Deployment
@@ -74,6 +83,9 @@ spec:
     matchLabels:
       app: {{ .appName }}
   template:
+    metadata:
+      labels:
+        app: {{ .appName }}
     spec:
       containers:
         - name: {{ .appName }}
@@ -81,6 +93,7 @@ spec:
           ports:
             - containerPort: {{ .containerPort }}
 ```
+<!-- /tutorial-file -->
 
 ---
 
@@ -99,13 +112,13 @@ resolvers:
             operation: list
             path: ./templates
             recursive: true
-            filterGlob: "*.tpl"
+            filterGlob: "*.tmpl"
             includeContent: true
 ```
 
 This returns an object with an `entries` array. Each entry has:
-- `path` — the relative path (e.g. `k8s/deployment.yaml.tpl`)
-- `content` — the file's raw content (the unrendered template text)
+- `path` -- the relative path (e.g. `k8s/deployment.yaml.tmpl`)
+- `content` -- the file's raw content (the unrendered template text)
 - Plus metadata like `name`, `size`, `extension`, etc.
 
 ---
@@ -310,14 +323,14 @@ workflow:
 This writes each entry as a file relative to `basePath`, automatically creating
 subdirectories as needed. Without `outputPath`, files keep their original paths:
 
-```
-./output/k8s/deployment.yaml.tpl    # Still has .tpl extension!
-./output/k8s/service.yaml.tpl
-./output/config/app.yaml.tpl
-./output/README.md.tpl
-```
+~~~
+./output/k8s/deployment.yaml.tmpl    # Still has .tmpl extension!
+./output/k8s/service.yaml.tmpl
+./output/config/app.yaml.tmpl
+./output/README.md.tmpl
+~~~
 
-To strip the `.tpl` extension, use `outputPath`.
+To strip the `.tmpl` extension, use `outputPath`.
 
 ---
 
@@ -326,12 +339,12 @@ To strip the `.tpl` extension, use `outputPath`.
 The `outputPath` field is a Go template that transforms each entry's path before
 writing. It receives these variables:
 
-| Variable | Description | Example for `k8s/deployment.yaml.tpl` |
-|----------|-------------|---------------------------------------|
-| `__filePath` | Original relative path | `k8s/deployment.yaml.tpl` |
-| `__fileName` | File name only | `deployment.yaml.tpl` |
+| Variable | Description | Example for `k8s/deployment.yaml.tmpl` |
+|----------|-------------|----------------------------------------|
+| `__filePath` | Original relative path | `k8s/deployment.yaml.tmpl` |
+| `__fileName` | File name only | `deployment.yaml.tmpl` |
 | `__fileStem` | File name without last extension | `deployment.yaml` |
-| `__fileExtension` | Last extension including dot | `.tpl` |
+| `__fileExtension` | Last extension including dot | `.tmpl` |
 | `__fileDir` | Directory part (empty for root files) | `k8s` |
 
 Resolver values are also available in the template (for example `{{ .environment }}`),
@@ -361,18 +374,18 @@ Then reference it in `outputPath`:
 outputPath: "{{ .environment }}/{{ .__fileDir }}/{{ .__fileStem }}"
 ```
 
-Result (with `environment: prod`): `k8s/deployment.yaml.tpl` -> `prod/k8s/deployment.yaml`
+Result (with `environment: prod`): `k8s/deployment.yaml.tmpl` -> `prod/k8s/deployment.yaml`
 
-### Stripping the `.tpl` Extension
+### Stripping the `.tmpl` Extension
 
-The most common pattern -- reconstruct the path using the stem (which drops `.tpl`):
+The most common pattern -- reconstruct the path using the stem (which drops `.tmpl`):
 
 ```yaml
 outputPath: >-
   {{ if .__fileDir }}{{ .__fileDir }}/{{ end }}{{ .__fileStem }}
 ```
 
-Result: `k8s/deployment.yaml.tpl` → `k8s/deployment.yaml`
+Result: `k8s/deployment.yaml.tmpl` -> `k8s/deployment.yaml`
 
 ### Flattening All Files into One Directory
 
@@ -382,7 +395,7 @@ Ignore the directory structure, keeping only file names:
 outputPath: "{{ .__fileName }}"
 ```
 
-Result: `k8s/deployment.yaml.tpl` → `deployment.yaml.tpl`
+Result: `k8s/deployment.yaml.tmpl` -> `deployment.yaml.tmpl`
 
 ### Using Sprig Functions
 
@@ -392,24 +405,24 @@ All [Sprig](http://masterminds.github.io/sprig/) template functions are availabl
 outputPath: "{{ lower .__filePath }}"
 ```
 
-Result: `SRC/MyFile.TXT` → `src/myfile.txt`
+Result: `SRC/MyFile.TXT` -> `src/myfile.txt`
 
 ### Replacing Extensions
 
-Change `.tpl` to `.generated.yaml`:
+Change `.tmpl` to `.generated.yaml`:
 
 ```yaml
 outputPath: >-
-  {{ if .__fileDir }}{{ .__fileDir }}/{{ end }}{{ trimSuffix ".tpl" .__fileName }}.generated.yaml
+  {{ if .__fileDir }}{{ .__fileDir }}/{{ end }}{{ trimSuffix ".tmpl" .__fileName }}.generated.yaml
 ```
 
 ---
 
 ## Putting It All Together
 
-Here is a complete solution that reads templates, renders them, and writes the
-output:
+Here is the complete `solution.yaml` in `core/template-directory-rendering` that reads `.tmpl` templates, renders them, strips `.tmpl`, and writes to `./output` via `defaultOutputDir`:
 
+<!-- tutorial-file: core/template-directory-rendering/solution.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -418,10 +431,19 @@ metadata:
   version: 1.0.0
   description: Render a directory of Go templates into output files
 
+bundle:
+  include:
+    - "templates/**/*.tmpl"
+  plugins:
+    - name: directory
+      kind: provider
+      version: latest
+
 spec:
   resolvers:
     # Variables shared across all templates
     vars:
+      description: Shared variables injected into every template
       type: any
       resolve:
         with:
@@ -441,6 +463,7 @@ spec:
 
     # Read all template files
     templateFiles:
+      description: Recursively list .tmpl files with content
       type: any
       resolve:
         with:
@@ -449,11 +472,12 @@ spec:
               operation: list
               path: ./templates
               recursive: true
-              filterGlob: "*.tpl"
+              filterGlob: "*.tmpl"
               includeContent: true
 
     # Render all templates with vars
     rendered:
+      description: Render template tree entries with shared vars
       type: any
       resolve:
         with:
@@ -466,18 +490,32 @@ spec:
                 rslvr: vars
 
   workflow:
+    defaultOutputDir: ./output
     actions:
-      # Write rendered results, stripping .tpl extension
+      # Write rendered results, stripping .tmpl extension
       write-output:
+        description: Write rendered files into the effective output directory
         provider: file
         inputs:
           operation: write-tree
-          basePath: ./output
+          basePath: .
           entries:
             rslvr: rendered
           outputPath: >-
             {{ if .__fileDir }}{{ .__fileDir }}/{{ end }}{{ .__fileStem }}
+
+  testing:
+    cases:
+      default-render:
+        description: Verify template tree writes rendered output into defaultOutputDir
+        command: [run, solution]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '"output/k8s/deployment.yaml" in __files && __files["output/k8s/deployment.yaml"].exists'
+          - expression: '__files["output/k8s/deployment.yaml"].content.contains("replicas: 3")'
+          - expression: '"output/README.md" in __files && __files["output/README.md"].exists'
 ```
+<!-- /tutorial-file -->
 
 Run it:
 
@@ -509,7 +547,7 @@ cat ./output/k8s/deployment.yaml
 
 ### Combining with CEL Filtering
 
-Use a `cel` transform to filter entries before rendering — for instance, skip
+Use a `cel` transform to filter entries before rendering -- for instance, skip
 files larger than 10KB:
 
 ```yaml
@@ -523,13 +561,14 @@ resolvers:
             operation: list
             path: ./templates
             recursive: true
-            filterGlob: "*.tpl"
+            filterGlob: "*.tmpl"
             includeContent: true
-      transforms:
-        - provider: cel
-          inputs:
-            expression: >-
-              {"entries": data.entries.filter(e, e.size < 10000)}
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                {"entries": __self.entries.filter(e, e.size < 10000)}
 ```
 
 ### Multiple Template Sets
@@ -548,7 +587,7 @@ resolvers:
             operation: list
             path: ./templates/frontend
             recursive: true
-            filterGlob: "*.tpl"
+            filterGlob: "*.tmpl"
             includeContent: true
 
   backendTemplates:
@@ -560,7 +599,7 @@ resolvers:
             operation: list
             path: ./templates/backend
             recursive: true
-            filterGlob: "*.tpl"
+            filterGlob: "*.tmpl"
             includeContent: true
 
   renderedFrontend:

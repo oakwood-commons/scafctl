@@ -13,7 +13,7 @@ Dry-run mode resolves all values and builds an action execution plan, but never 
 
 ```mermaid
 flowchart LR
-  A["Solution<br/>(.yaml)"] --> B["Dry-Run Generator<br/>⚠️ No side effects!"] --> C["Report<br/>(resolvers, actions, phases)"]
+  A["Solution<br/>(.yaml)"] --> B["Dry-Run Generator<br/>No side effects!"] --> C["Report<br/>(resolvers, actions, phases)"]
 ```
 
 ## When to Use Dry-Run
@@ -54,36 +54,126 @@ Adds materialized inputs to each action in the report, showing exactly what valu
 
 ## Example Walkthrough
 
+> [!TIP]
+> **Ready-to-run lab files:** Materialize `basic-dryrun.yaml`, `conditional-dryrun.yaml`, and an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/dryrun
+> cd scafctl-tutorials/core/dryrun
+> ~~~
+
 ### Step 1: Inspect the Example Solution
 
-```bash
-cat examples/dryrun/basic-dryrun.yaml
+<!-- tutorial-file: core/dryrun/basic-dryrun.yaml -->
+```yaml
+# Run: scafctl run solution -f basic-dryrun.yaml --dry-run
+# Run: scafctl run solution -f basic-dryrun.yaml --dry-run -o json
+# Run: scafctl run solution -f basic-dryrun.yaml --dry-run --verbose
+
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: dryrun-demo
+  displayName: Dryrun Demo
+  category: developer-tools
+  tags:
+    - dry-run
+    - preview
+  description: |
+    Dry-run WhatIf report showing what a solution would do without performing
+    side effects. Resolvers execute normally (side-effect-free) to provide
+    real data for accurate WhatIf messages.
+
+bundle:
+  plugins:
+    - name: exec
+      kind: provider
+      version: latest
+
+spec:
+  resolvers:
+    greeting:
+      description: Greeting message
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "Hello, World!"
+
+    target:
+      description: Deployment target
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "staging"
+
+    port:
+      description: Service port
+      type: int
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: 8080
+
+    endpoint:
+      description: Computed service endpoint
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "'https://' + _.target + '.example.com:' + string(_.port)"
+
+  workflow:
+    actions:
+      greet:
+        description: Print greeting
+        provider: exec
+        inputs:
+          command: echo
+          args:
+            - tmpl: "{{ .greeting }}"
+
+      deploy:
+        description: Deploy service to target
+        dependsOn:
+          - greet
+        provider: exec
+        inputs:
+          command: echo
+          args:
+            - tmpl: "Deploying to {{ .endpoint }}"
 ```
+<!-- /tutorial-file -->
 
 This solution has four resolvers (`greeting`, `target`, `port`, `endpoint`) and two actions (`greet`, `deploy`).
 
 ### Step 2: Run Dry-Run
 
 ```shell
-scafctl run solution -f examples/dryrun/basic-dryrun.yaml --dry-run
+scafctl run solution -f basic-dryrun.yaml --dry-run
 ```
 
 The output shows:
-- **WhatIf messages** — Each action's provider-generated description of what it would do (e.g., `Would execute command echo Hello via bash`)
-- **Action Plan** — Execution order (`greet` in phase 1, `deploy` in phase 2 after `greet`)
-- **No side effects** — The `echo` commands are never executed
+- **WhatIf messages** -- Each action's provider-generated description of what it would do (e.g., `Would execute via auto shell: echo 'Hello, World!'`)
+- **Action Plan** -- Execution order (`greet` in phase 1, `deploy` in phase 2 after `greet`)
+- **No side effects** -- The `echo` commands are never executed
 
 ### Step 3: JSON Output for Automation
 
 {{< shell-toggle >}}
 {{< shell-pane "bash" >}}
 ```bash
-scafctl run solution -f examples/dryrun/basic-dryrun.yaml --dry-run -o json | jq .
+scafctl run solution -f basic-dryrun.yaml --dry-run -o json | jq .
 ```
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
 ```powershell
-scafctl run solution -f examples/dryrun/basic-dryrun.yaml --dry-run -o json | ConvertFrom-Json
+scafctl run solution -f basic-dryrun.yaml --dry-run -o json | ConvertFrom-Json
 ```
 {{< /shell-pane >}}
 {{< /shell-toggle >}}
@@ -94,20 +184,22 @@ The JSON report contains:
 {
   "dryRun": true,
   "solution": "dryrun-demo",
-  "version": "1.0.0",
+  "version": "0.0.0-dev",
   "hasWorkflow": true,
   "actionPlan": [
     {
       "name": "greet",
       "provider": "exec",
-      "wouldDo": "Would execute command echo Hello, World! via bash",
+      "description": "Print greeting",
+      "wouldDo": "Would execute via auto shell: echo 'Hello, World!'",
       "phase": 1,
       "section": "actions"
     },
     {
       "name": "deploy",
       "provider": "exec",
-      "wouldDo": "Would execute command ./deploy.sh via bash",
+      "description": "Deploy service to target",
+      "wouldDo": "Would execute via auto shell: echo 'Deploying to https://staging.example.com:8080'",
       "phase": 2,
       "section": "actions",
       "dependencies": ["greet"]
@@ -121,7 +213,7 @@ The JSON report contains:
 ### Step 4: Conditional Actions
 
 ```shell
-scafctl run solution -f examples/dryrun/conditional-dryrun.yaml --dry-run -o json
+scafctl run solution -f conditional-dryrun.yaml --dry-run -o json
 ```
 
 This example shows how dry-run reports conditional (`when`) actions and `finally` blocks. The action plan includes the `when` expression so you can see which conditions will be evaluated at runtime.
@@ -208,10 +300,10 @@ Use `--cwd` (`-C`) to run a dry-run against a solution in a different directory:
 
 ```shell
 # Dry-run a solution from another directory
-scafctl --cwd /path/to/project dryrun -f solution.yaml
+scafctl --cwd /path/to/project run solution -f solution.yaml --dry-run
 
 # Short form
-scafctl -C /path/to/project dryrun -f solution.yaml -o json
+scafctl -C /path/to/project run solution -f solution.yaml --dry-run -o json
 ```
 
 All relative paths in the solution (file references, templates, etc.) resolve against the `--cwd` directory.
@@ -220,4 +312,4 @@ All relative paths in the solution (file references, templates, etc.) resolve ag
 
 - [Snapshots Tutorial](snapshots-tutorial.md) -- Capture and compare runtime execution state
 - [Solution Diff Tutorial](soldiff-tutorial.md) -- Structural comparison of solution files
-- [examples/dryrun/](https://github.com/oakwood-commons/scafctl/tree/main/examples/dryrun) — Example solution files for dry-run
+- [examples/dryrun/](https://github.com/oakwood-commons/scafctl/tree/main/examples/dryrun) -- Example solution files for dry-run

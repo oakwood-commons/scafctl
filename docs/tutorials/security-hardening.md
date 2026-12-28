@@ -14,7 +14,7 @@ This guide covers scafctl's built-in security protections and how to configure t
 The HTTP provider limits the amount of data it will read from any single response to prevent denial-of-service via unbounded responses. The default limit is **100 MB**.
 
 ```yaml
-# config.yaml — adjust the limit
+# config.yaml -- adjust the limit
 httpClient:
   maxResponseBodySize: 104857600  # 100 MB (default)
 ```
@@ -268,7 +268,7 @@ When enabled, scafctl will fail with a clear error instead of falling back to in
 
 ```
 OS keyring is unavailable and settings.requireSecureKeyring is enabled;
-insecure keyring backend "file" would be used — refusing to proceed.
+insecure keyring backend "file" would be used -- refusing to proceed.
 ```
 
 ### Secret Export Encryption
@@ -308,7 +308,7 @@ See the [Credential Injection & Redaction Tutorial](credentials-tutorial.md) for
 
 ### Mandatory Digest Verification
 
-All plugin binaries are verified against a SHA-256 digest before execution. This is **mandatory** — if no digest is available (from the lock file or catalog), the fetch fails:
+All plugin binaries are verified against a SHA-256 digest before execution. This is **mandatory** -- if no digest is available (from the lock file or catalog), the fetch fails:
 
 ```
 plugin my-plugin@1.0.0: no digest available for verification;
@@ -393,9 +393,9 @@ The private key can be provided from three sources (checked in priority order):
 
 | Source | Security Level | Recommendation |
 | -------- | :---: | --- |
-| `privateKeySecretName` | ✅ Best | Key encrypted by OS keychain. Use in production. |
-| `privateKeyPath` | ✅ Good | Key in a file. Use `chmod 600` to restrict permissions. |
-| `privateKey` (inline) | ⚠️ Low | Key visible in config or env var. Use only in ephemeral CI. |
+| `privateKeySecretName` | Best | Key encrypted by OS keychain. Use in production. |
+| `privateKeyPath` | Good | Key in a file. Use `chmod 600` to restrict permissions. |
+| `privateKey` (inline) | Low | Key visible in config or env var. Use only in ephemeral CI. |
 
 When the inline method is used, scafctl logs a security warning. Prefer `privateKeySecretName` or `privateKeyPath`:
 
@@ -432,15 +432,24 @@ CEL expressions are evaluated in a **sandboxed environment** with:
 - **Context-aware cancellation**: Inline CEL in templates respects parent timeouts
 
 ```yaml
-# config.yaml — adjust CEL limits
+# config.yaml -- adjust CEL limits
 cel:
   costLimit: 1000000  # default
 ```
 
 ## Production Hardening Checklist
 
+> [!TIP]
+> **Ready-to-run lab files:** Materialize `production-config.yaml`, a strict built-in-only `solution.yaml`, and an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/security-hardening
+> cd scafctl-tutorials/core/security-hardening
+> ~~~
+
+<!-- tutorial-file: core/security-hardening/production-config.yaml -->
 ```yaml
-# config.yaml — recommended production settings
+# config.yaml -- recommended production settings
 settings:
   requireSecureKeyring: true
 
@@ -514,6 +523,7 @@ apiServer:
     includePII: false
     trustProxy: false
 ```
+<!-- /tutorial-file -->
 
 - [ ] Use lock files for all solutions (`scafctl package solution`)
 - [ ] Store GitHub App private keys in the secret store

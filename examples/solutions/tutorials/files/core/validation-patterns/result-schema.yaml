@@ -1,0 +1,57 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: result-schema-demo
+  version: 1.0.0
+  description: Demonstrates action resultSchema enforcement using JSON Schema
+spec:
+  resolvers:
+    region:
+      description: Target cloud region
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: region
+              default: us-east-1
+
+  workflow:
+    actions:
+      deploy:
+        description: Return structured deployment metadata validated by resultSchema
+        resultSchema:
+          type: object
+          required:
+            - status
+            - deploymentId
+          properties:
+            status:
+              type: string
+              enum: [success, pending, failed]
+            deploymentId:
+              type: string
+              pattern: "^deploy-[a-f0-9]{8}$"
+            instances:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [id, region]
+                properties:
+                  id:
+                    type: string
+                  region:
+                    type: string
+                    enum: [us-east-1, us-west-2, eu-west-1]
+          additionalProperties: false
+        provider: cel
+        inputs:
+          expression: |
+            {
+              "status": "success",
+              "deploymentId": "deploy-a1b2c3d4",
+              "instances": [
+                {"id": "i-1", "region": _.region}
+              ]
+            }

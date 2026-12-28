@@ -1,0 +1,74 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: deploy-app
+  version: 1.0.0
+  description: Renders a Kubernetes deployment for a given environment
+
+bundle:
+  include:
+    - "configs/**/*.yaml"
+
+spec:
+  resolvers:
+    environment:
+      type: string
+      description: "Target environment (dev or prod)"
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: environment
+          - provider: static
+            inputs:
+              value: dev
+
+    config:
+      type: any
+      description: "Environment-specific configuration"
+      dependsOn:
+        - environment
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path:
+                expr: "'configs/' + _.environment + '.yaml'"
+              parse: yaml
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__self.object"
+
+    deploymentTemplate:
+      type: string
+      description: "Kubernetes deployment template"
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: "templates/deployment.yaml"
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__self.content"
+
+    renderedDeployment:
+      type: string
+      description: "Rendered deployment manifest"
+      dependsOn:
+        - deploymentTemplate
+        - config
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: deployment
+              template:
+                rslvr: deploymentTemplate
+              data:
+                rslvr: config

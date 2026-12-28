@@ -1427,6 +1427,8 @@ spec:
             - examples/solutions/compose-fidelity/golden.effective.yaml
             - --exclude
             - examples/solutions/state/github-state.yaml
+            - --exclude
+            - "examples/solutions/tutorials/files/core/linting/broken-*.yaml"
 
       vulncheck:
         description: Check Go dependencies for known vulnerabilities using pinned govulncheck

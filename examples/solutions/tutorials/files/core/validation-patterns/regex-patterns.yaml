@@ -1,0 +1,50 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: regex-validation-demo
+  version: 1.0.0
+  description: Demonstrates regex match and notMatch validation patterns
+spec:
+  resolvers:
+    email:
+      description: Contact email address
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "user@example.com"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              match: '^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
+            message: "Must be a valid email address"
+
+    semver:
+      description: Semantic version string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "v1.2.3"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              match: '^v?\d+\.\d+\.\d+(-[a-zA-Z0-9.]+)?$'
+            message: "Must be a valid semantic version"
+
+    k8s_name:
+      description: Kubernetes RFC 1123 resource name
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "my-service-01"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              match: '^[a-z][a-z0-9-]{0,61}[a-z0-9]$'
+              notMatch: '--'
+            message: "Must be a valid Kubernetes resource name"

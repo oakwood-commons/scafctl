@@ -1,0 +1,83 @@
+# Run: scafctl render solution -f snapshot-diff.yaml -r env=staging --snapshot --snapshot-file snap-staging.json
+# Run: scafctl render solution -f snapshot-diff.yaml -r env=production --snapshot --snapshot-file snap-prod.json
+# Run: scafctl diff snapshot snap-staging.json snap-prod.json
+# Run: scafctl diff snapshot snap-staging.json snap-prod.json --ignore-fields duration,providerCalls
+# Run: scafctl diff snapshot snap-staging.json snap-prod.json --ignore-unchanged
+# Run: scafctl diff snapshot snap-staging.json snap-prod.json -o json
+
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: snapshot-diff-demo
+  displayName: Snapshot Diff Demo
+  category: developer-tools
+  tags:
+    - snapshot
+  description: |
+    Compare two snapshots to detect changes between runs. Useful for
+    regression testing and before/after verification.
+
+spec:
+  resolvers:
+    env:
+      description: Target environment
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+              default: "staging"
+
+    replicas:
+      description: Number of replicas (varies by environment)
+      type: integer
+      dependsOn:
+        - env
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "_.env == 'production' ? 5 : 2"
+
+    log_level:
+      description: Logging level
+      type: string
+      dependsOn:
+        - env
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "_.env == 'production' ? 'warn' : 'debug'"
+
+    db_host:
+      description: Database hostname by environment
+      type: string
+      dependsOn:
+        - env
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "_.env == 'production' ? 'db.prod.internal' : 'db.staging.internal'"
+
+    config_summary:
+      description: Full configuration summary
+      type: any
+      dependsOn:
+        - env
+        - replicas
+        - log_level
+        - db_host
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >
+                {
+                  "environment": _.env,
+                  "replicas": _.replicas,
+                  "logLevel": _.log_level,
+                  "database": _.db_host
+                }

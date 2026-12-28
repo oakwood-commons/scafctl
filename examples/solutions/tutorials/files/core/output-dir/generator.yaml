@@ -1,0 +1,52 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: project-generator-demo
+  version: 1.0.0
+  description: Multi-file generator demonstrating defaultOutputDir and __outputDir
+
+spec:
+  resolvers:
+    appName:
+      description: Application name to render into generated files
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: appName
+              default: my-project
+
+    rendered:
+      description: Generated file entries written via write-tree
+      type: array
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                - path: README.md
+                  content: "# Generated Project\n"
+                - path: config/app.yaml
+                  content: "port: 8080\n"
+
+  workflow:
+    defaultOutputDir: my-project
+    actions:
+      write-files:
+        description: Write generated project tree into effective output directory
+        provider: file
+        inputs:
+          operation: write-tree
+          basePath: .
+          entries:
+            rslvr: rendered
+
+      summary:
+        description: Print effective output directory summary
+        dependsOn: [write-files]
+        provider: message
+        inputs:
+          type: success
+          message:
+            expr: '"Generated project for " + _.appName + " in " + __outputDir'

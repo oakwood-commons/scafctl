@@ -10,13 +10,13 @@ This tutorial covers comparing two solution files structurally to understand wha
 Solution diffing answers the question: **"What structurally changed between two versions of a solution?"** Unlike `git diff` which shows text changes, `soldiff` understands the solution schema and reports meaningful structural differences.
 
 ```text
-┌──────────────┐     ┌──────────────┐     ┌──────────────┐
-│ solution-v1  │     │   soldiff    │     │    Result    │
-│   .yaml      │ ──► │  .Compare()  │ ──► │  (changes,   │
-│              │     │              │     │   summary)   │
-│ solution-v2  │ ──► │              │     │              │
-│   .yaml      │     │              │     │              │
-└──────────────┘     └──────────────┘     └──────────────┘
++--------------+     +--------------+     +---------------+
+| solution-v1  |     |   soldiff    |     |    Result     |
+|   .yaml      | --> |  .Compare()  | --> |  (changes,    |
+|              |     |              |     |   summary)    |
+| solution-v2  |     |              |     |               |
+|   .yaml      |     |              |     |               |
++--------------+     +--------------+     +---------------+
 ```
 
 ## When to Use Solution Diff
@@ -38,16 +38,17 @@ scafctl diff solution -f solution-v1.yaml -f solution-v2.yaml
 
 Output:
 ```
-Solution Diff: solution-v1.yaml ↔ solution-v2.yaml
+Diff (solution): solution-v1.yaml -> solution-v2.yaml
 
-Changes (5):
-  changed  metadata.version: "1.0.0" → "2.0.0"
-  changed  metadata.description: "Baseline version" → "Updated version"
-  changed  spec.resolvers.replicas.description: "Number of replicas" → "Number of replicas (scaled up)"
-  added    spec.resolvers.health_check_url
-  added    spec.workflow.actions.verify
+~ metadata.description: "Baseline solution..." -> "Updated version..."
+~ metadata.name: "soldiff-demo-v1" -> "soldiff-demo-v2"
+~ metadata.version: "1.0.0" -> "2.0.0"
++ spec.resolvers.health_check_url: null
+~ spec.resolvers.replicas.description: "Number of replicas" -> "Number of replicas (scaled up)"
+~ spec.workflow.actions.deploy.description: "Deploy the application" -> "Deploy the application with health check"
++ spec.workflow.actions.verify: null
 
-Summary: 5 total | 2 added | 0 removed | 3 changed
+Summary: 7 changes (+2 added, ~5 modified, -0 removed)
 ```
 
 ### JSON Output
@@ -56,33 +57,173 @@ Summary: 5 total | 2 added | 0 removed | 3 changed
 scafctl diff solution -f solution-v1.yaml -f solution-v2.yaml -o json
 ```
 
-Returns structured JSON with `changes` array and `summary` object — useful for CI pipelines and programmatic processing.
+Returns structured JSON with `changes` array and `summary` object -- useful for CI pipelines and programmatic processing.
 
 ## Example Walkthrough
 
-### Step 1: Create Two Solution Versions
+> [!TIP]
+> **Ready-to-run lab files:** Materialize `solution-v1.yaml`, `solution-v2.yaml`, and an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/soldiff
+> cd scafctl-tutorials/core/soldiff
+> ~~~
 
-Use the provided examples:
+### Step 1: Inspect the Two Solution Versions
 
-```bash
-# View baseline solution
-cat examples/soldiff/solution-v1.yaml
+`solution-v1.yaml`:
 
-# View updated solution
-cat examples/soldiff/solution-v2.yaml
+<!-- tutorial-file: core/soldiff/solution-v1.yaml -->
+```yaml
+# Run: scafctl diff solution -f solution-v1.yaml -f solution-v2.yaml
+# Run: scafctl diff solution -f solution-v1.yaml -f solution-v2.yaml -o json
+
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: soldiff-demo-v1
+  version: "1.0.0"
+  displayName: Soldiff Demo (v1)
+  category: developer-tools
+  tags:
+    - diff
+  description: |
+    Baseline solution for diff demonstration. Compare structurally against
+    solution-v2.yaml to review changes before deploying.
+
+spec:
+  resolvers:
+    app_name:
+      description: Application name
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "my-service"
+
+    replicas:
+      description: Number of replicas
+      type: int
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: 2
+
+    environment:
+      description: Target environment
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "staging"
+
+  workflow:
+    actions:
+      deploy:
+        description: Deploy the application
+        provider: exec
+        inputs:
+          command:
+            expr: "'echo Deploying ' + _.app_name + ' with ' + string(_.replicas) + ' replicas to ' + _.environment"
 ```
+<!-- /tutorial-file -->
+
+`solution-v2.yaml`:
+
+<!-- tutorial-file: core/soldiff/solution-v2.yaml -->
+```yaml
+# Run: scafctl diff solution -f solution-v1.yaml -f solution-v2.yaml
+
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: soldiff-demo-v2
+  version: "2.0.0"
+  displayName: Soldiff Demo (v2)
+  category: developer-tools
+  tags:
+    - diff
+  description: |
+    Updated version with scaling and monitoring changes. Compare against
+    solution-v1.yaml to see a modified resolver, a new resolver, and an
+    updated action.
+
+spec:
+  resolvers:
+    app_name:
+      description: Application name
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "my-service"
+
+    replicas:
+      description: Number of replicas (scaled up)
+      type: int
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: 5
+
+    environment:
+      description: Target environment
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "production"
+
+    # New resolver added in v2
+    health_check_url:
+      description: Health check endpoint
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "'https://' + _.app_name + '.example.com/healthz'"
+
+  workflow:
+    actions:
+      deploy:
+        description: Deploy the application with health check
+        provider: exec
+        inputs:
+          command:
+            expr: "'echo Deploying ' + _.app_name + ' with ' + string(_.replicas) + ' replicas to ' + _.environment"
+
+      # New action added in v2
+      verify:
+        description: Verify deployment health
+        dependsOn:
+          - deploy
+        provider: exec
+        inputs:
+          command:
+            expr: "'echo Checking health at ' + _.health_check_url"
+```
+<!-- /tutorial-file -->
 
 ### Step 2: Compare Them
 
 ```shell
-scafctl diff solution -f examples/soldiff/solution-v1.yaml -f examples/soldiff/solution-v2.yaml
+scafctl diff solution -f solution-v1.yaml -f solution-v2.yaml
 ```
 
-The diff shows:
+The diff shows all 7 changes:
+- `metadata.name` changed from `soldiff-demo-v1` to `soldiff-demo-v2`
 - `metadata.version` changed from `1.0.0` to `2.0.0`
 - `metadata.description` changed
 - `spec.resolvers.replicas.description` changed
 - `spec.resolvers.health_check_url` was added (new resolver)
+- `spec.workflow.actions.deploy.description` changed
 - `spec.workflow.actions.verify` was added (new action)
 
 ### Step 3: Use in CI
@@ -167,4 +308,4 @@ scafctl diff snapshot before.json after.json
 
 - [Snapshots Tutorial](snapshots-tutorial.md) -- Runtime snapshot capture and comparison
 - [Dry-Run Tutorial](dryrun-tutorial.md) -- Preview execution without side effects
-- [examples/soldiff/](https://github.com/oakwood-commons/scafctl/tree/main/examples/soldiff) — Example solution files for diffing
+- [examples/soldiff/](https://github.com/oakwood-commons/scafctl/tree/main/examples/soldiff) -- Example solution files for diffing

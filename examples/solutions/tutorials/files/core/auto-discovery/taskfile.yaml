@@ -1,0 +1,7 @@
+# Non-scafctl taskfile skipped automatically during solution discovery
+version: "3"
+
+tasks:
+  hello:
+    cmds:
+      - echo "Non-scafctl taskfile"

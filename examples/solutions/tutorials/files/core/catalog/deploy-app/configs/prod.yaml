@@ -1,0 +1,5 @@
+name: my-app
+namespace: production
+replicas: 3
+image: my-app:1.2.0
+port: 8080

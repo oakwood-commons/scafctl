@@ -1,0 +1,59 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: cross-field-validation
+  version: 1.0.0
+  description: Demonstrates cross-field validation across dependent resolvers
+spec:
+  resolvers:
+    min_replicas:
+      description: Minimum allowed replica count
+      type: int
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: 2
+
+    max_replicas:
+      description: Maximum allowed replica count
+      type: int
+      dependsOn: [min_replicas]
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: 10
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "__self >= _.min_replicas"
+            message: "max_replicas must be >= min_replicas"
+
+    environment:
+      description: Target deployment environment
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "production"
+
+    replicas:
+      description: Desired replica count
+      type: int
+      dependsOn: [environment]
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: 3
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: |
+                _.environment == 'production'
+                  ? __self >= 3
+                  : __self >= 1
+            message: "Production requires at least 3 replicas"

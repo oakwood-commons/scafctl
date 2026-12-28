@@ -29,6 +29,14 @@ flowchart LR
 
 ## 1. Validating a Solution
 
+> [!TIP]
+> **Ready-to-run lab files:** Materialize the runnable validation examples (`solution.yaml`, `broken-solution.yaml`, and `lint-fix-demo.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/linting
+> cd scafctl-tutorials/core/linting
+> ~~~
+
 ### Basic Validation
 
 ```shell
@@ -46,26 +54,57 @@ When a solution has zero findings, `scafctl validate` confirms `Solution is vali
 
 ### JSON Output
 
-Get structured results for CI/CD integration:
+Get structured results for CI/CD integration (try this on `broken-solution.yaml` in the lab folder):
+
+<!-- tutorial-file: core/linting/broken-solution.yaml -->
+```yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: broken-validation-demo
+  version: 1.0.0
+spec:
+  resolvers:
+    config:
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "_.settings"
+```
+<!-- /tutorial-file -->
 
 ```shell
-scafctl validate -f solution.yaml -o json
+scafctl validate -f broken-solution.yaml -o json
 ```
 
 ```json
 {
-  "file": "solution.yaml",
-  "errorCount": 1,
-  "warnCount": 2,
-  "infoCount": 0,
+  "file": "broken-solution.yaml",
   "findings": [
+    {
+      "ruleName": "unused-resolver",
+      "severity": "info",
+      "message": "resolver 'config' is defined but never referenced",
+      "location": "resolvers.config"
+    },
+    {
+      "ruleName": "missing-description",
+      "severity": "info",
+      "message": "resolver lacks description",
+      "location": "resolvers.config"
+    },
     {
       "ruleName": "unknown-resolver-reference",
       "severity": "error",
-      "message": "Resolver 'config' references undefined resolver 'settings'",
-      "location": "spec.resolvers.config"
+      "message": "reference to undefined resolver \"settings\"",
+      "location": "spec.resolvers.config.resolve.with[0].inputs.expression"
     }
-  ]
+  ],
+  "errorCount": 1,
+  "warnCount": 0,
+  "infoCount": 2
 }
 ```
 
@@ -273,7 +312,7 @@ Pass repeatable `-f` / `--file` flags with files, directories, or `**` globs, an
   run: |
     scafctl validate \
       -f actions.yaml \
-      -f examples/solutions \
+      -f ./solutions \
       -f "tests/**/solution.yaml" \
       --exclude "**/bad-solution-yaml/**"
 ```
@@ -610,9 +649,78 @@ broken solution. For finer-grained control -- renaming to a name other than the
 camelCase default, or renaming actions, calls, and functions -- use
 [`scafctl refactor rename`](refactor-tutorial.md).
 
-A runnable demo lives at `examples/lint/lint-fix-demo.yaml`: two hyphenated
+A runnable demo is bundled as `lint-fix-demo.yaml` in the `core/linting` lab folder: two hyphenated
 resolvers, each referenced via `dependsOn`, a CEL `expr:` value, and a `rslvr:`
-reference, so `--fix` rewrites the definition and every reference in one pass.
+reference, so `--fix` rewrites the definition and every reference in one pass:
+
+<!-- tutorial-file: core/linting/lint-fix-demo.yaml -->
+~~~yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: lint-fix-demo
+  displayName: Lint Auto-fix Demo
+  category: solutions
+  tags:
+    - lint
+    - fix
+    - naming
+  description: >-
+    Demonstrates `scafctl validate --fix`. Two resolvers use hyphenated names
+    (`app-name`, `db-host`), which triggers the auto-fixable `hyphenated-name`
+    warning. Each is referenced several ways -- a dependsOn entry, a CEL `expr:`
+    value, and a rslvr reference -- so a single `--fix` renames the definition
+    and every reference to camelCase (`appName`, `dbHost`) while preserving
+    comments and formatting.
+spec:
+  resolvers:
+    # hyphenated-name (auto-fixable): renamed to `appName` by `validate --fix`.
+    app-name:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: billing
+
+    # hyphenated-name (auto-fixable): renamed to `dbHost` by `validate --fix`.
+    db-host:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: db.internal
+
+    connectionInfo:
+      # Reference #1: an explicit dependsOn entry (updated by the fix).
+      dependsOn:
+        - app-name
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              # Reference #2: a CEL `expr:` value. A hyphenated name forces
+              # bracket notation (`_["db-host"]`); the fix updates the name
+              # inside it to `_["dbHost"]`.
+              value:
+                expr: '"host=" + _["db-host"]'
+
+    hostAlias:
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              # Reference #3: a direct rslvr reference (updated by the fix).
+              value:
+                rslvr: db-host
+~~~
+<!-- /tutorial-file -->
+
+```shell
+scafctl validate --fix-dry-run --diff -f lint-fix-demo.yaml
+scafctl validate --fix -f lint-fix-demo.yaml
+```
 
 ## 7. Redundant dependsOn
 
