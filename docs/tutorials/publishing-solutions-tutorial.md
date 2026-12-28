@@ -46,6 +46,14 @@ flowchart LR
 
 ## Walkthrough: Build and Publish `service-scaffold`
 
+> [!TIP]
+> **Ready-to-run lab files:** Materialize the complete `service-scaffold` package (`configs/`, `templates/`, and `solution.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/publishing-solutions
+> cd scafctl-tutorials/core/publishing-solutions
+> ~~~
+
 In the six steps below, you will create `sln-service-scaffold`, verify it locally with strict linting and functional tests, package it into an OCI bundle, push it with an automatic SPDX SBOM referrer, sign it with keyless Cosign OIDC in GitHub Actions, and run it from a consumer workspace without cloning the repository.
 
 {{% steps %}}
@@ -62,20 +70,25 @@ In the six steps below, you will create `sln-service-scaffold`, verify it locall
 
    Create `configs/dev.yaml`:
 
+   <!-- tutorial-file: core/publishing-solutions/configs/dev.yaml -->
    ~~~yaml
    replicas: 1
    port: 8080
    ~~~
+   <!-- /tutorial-file -->
 
    Create `configs/prod.yaml`:
 
+   <!-- tutorial-file: core/publishing-solutions/configs/prod.yaml -->
    ~~~yaml
    replicas: 3
    port: 8443
    ~~~
+   <!-- /tutorial-file -->
 
    Create `templates/service.yaml.tmpl`:
 
+   <!-- tutorial-file: core/publishing-solutions/templates/service.yaml.tmpl -->
    ~~~yaml
    apiVersion: apps/v1
    kind: Deployment
@@ -100,6 +113,7 @@ In the six steps below, you will create `sln-service-scaffold`, verify it locall
              ports:
                - containerPort: {{ .port }}
    ~~~
+   <!-- /tutorial-file -->
 
    ### Bundle Root Boundary & Plugin Locking Rules
 
@@ -124,6 +138,7 @@ In the six steps below, you will create `sln-service-scaffold`, verify it locall
 
    Create `solution.yaml` in `sln-service-scaffold/` combining typed parameters, dynamic config loading, a default `explicit: false` scaffold workflow, an opt-in `explicit: true` `clean` action, consumer `metadata.usage` docs, and embedded functional tests:
 
+   <!-- tutorial-file: core/publishing-solutions/solution.yaml -->
    ~~~yaml
    apiVersion: scafctl.io/v1
    kind: Solution
@@ -302,6 +317,7 @@ In the six steps below, you will create `sln-service-scaffold`, verify it locall
            assertions:
              - expression: "__exitCode == 0"
    ~~~
+   <!-- /tutorial-file -->
 
 3. **Step 3: Verify Locally (Strict Gate, Tests, Usage View, and Dry-Run Bundle)**
 

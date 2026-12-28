@@ -1,0 +1,53 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: refactor-rename-demo
+  description: >-
+    Demonstrates `scafctl refactor rename resolver`. The resolver `environment`
+    is referenced four different ways -- a dependsOn entry, a CEL `_.name` use,
+    an explicit template `._.name` use, and a rslvr reference -- so a single
+    rename updates all of them while preserving comments and formatting.
+spec:
+  resolvers:
+    # The resolver we will rename (try: refactor rename resolver environment env).
+    environment:
+      description: Target deployment environment
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: dev
+
+    # Reference #1: an explicit dependsOn entry.
+    appName:
+      description: Application name derived from environment
+      dependsOn:
+        - environment
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              # Reference #2: a CEL expression using the `_.` resolver namespace.
+              value:
+                expr: '_.environment == "dev" ? "app-dev" : "app-prod"'
+
+    # Reference #3: an explicit Go-template resolver reference (`._.name`).
+    greeting:
+      description: Deployment banner rendered from template
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: deployment-banner
+              template:
+                tmpl: "Deploying {{ ._.appName }} to {{ ._.environment }}"
+
+    # Reference #4: a direct rslvr reference.
+    envAlias:
+      description: Direct reference to environment
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                rslvr: environment

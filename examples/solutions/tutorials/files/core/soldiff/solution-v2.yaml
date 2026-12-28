@@ -1,0 +1,73 @@
+# Run: scafctl diff solution -f solution-v1.yaml -f solution-v2.yaml
+
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: soldiff-demo-v2
+  version: "2.0.0"
+  displayName: Soldiff Demo (v2)
+  category: developer-tools
+  tags:
+    - diff
+  description: |
+    Updated version with scaling and monitoring changes. Compare against
+    solution-v1.yaml to see a modified resolver, a new resolver, and an
+    updated action.
+
+spec:
+  resolvers:
+    app_name:
+      description: Application name
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "my-service"
+
+    replicas:
+      description: Number of replicas (scaled up)
+      type: int
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: 5
+
+    environment:
+      description: Target environment
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "production"
+
+    # New resolver added in v2
+    health_check_url:
+      description: Health check endpoint
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "'https://' + _.app_name + '.example.com/healthz'"
+
+  workflow:
+    actions:
+      deploy:
+        description: Deploy the application with health check
+        provider: exec
+        inputs:
+          command:
+            expr: "'echo Deploying ' + _.app_name + ' with ' + string(_.replicas) + ' replicas to ' + _.environment"
+
+      # New action added in v2
+      verify:
+        description: Verify deployment health
+        dependsOn:
+          - deploy
+        provider: exec
+        inputs:
+          command:
+            expr: "'echo Checking health at ' + _.health_check_url"

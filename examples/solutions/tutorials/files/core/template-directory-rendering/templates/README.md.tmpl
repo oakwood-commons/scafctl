@@ -1,0 +1,8 @@
+# {{ .appName }}
+
+Rendered documentation for {{ .appName }} ({{ .environment }}).
+
+- Version: {{ .appVersion }}
+- Namespace: {{ .namespace }}
+- Replicas: {{ .replicas }}
+- Image: {{ .registry }}/{{ .appName }}:{{ .appVersion }}

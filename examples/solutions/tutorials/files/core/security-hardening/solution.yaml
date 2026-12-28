@@ -1,0 +1,61 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: hardened-service
+  version: 1.0.0
+  description: Strict-mode built-in-only solution compatible with restrictive provider allowlists
+
+spec:
+  resolvers:
+    environment:
+      description: Deployment tier validated against an explicit allowlist
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: environment
+              default: production
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "__self in ['staging', 'production']"
+              message: "environment must be staging or production"
+
+    summary:
+      description: Non-sensitive summary message built with CEL
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "'Hardened configuration verified for ' + _.environment"
+
+  workflow:
+    actions:
+      report:
+        description: Report verification status using the built-in message provider
+        provider: message
+        inputs:
+          type: success
+          message:
+            rslvr: summary
+
+  testing:
+    cases:
+      strict-run:
+        description: Built-in providers pass strict execution without external plugins
+        command: [run, solution]
+        args: ["--strict"]
+        assertions:
+          - expression: "__exitCode == 0"
+          - contains: "Hardened configuration verified for production"
+      reject-dev:
+        description: Disallowed environment fails validation cleanly
+        command: [run, resolver]
+        args: ["-r", "environment=dev", "--on-validation-error", "error"]
+        expectFailure: true
+        assertions:
+          - contains: "environment must be staging or production"
+            target: stderr

@@ -1,0 +1,73 @@
+# config.yaml -- recommended production settings
+settings:
+  requireSecureKeyring: true
+
+httpClient:
+  maxResponseBodySize: 104857600  # 100 MB
+  # Private/loopback/link-local destinations are blocked by default.
+  # Name only the ranges you actually need; prefer this over
+  # allowPrivateIPs: true, which unblocks every private range at once.
+  # allowedPrivateCIDRs:
+  #   - 10.42.0.0/16
+  enableCache: true
+  retryMax: 3
+
+cel:
+  costLimit: 1000000
+
+apiServer:
+  # Bind loopback unless the server is deliberately exposed. Binding a
+  # non-loopback address with auth disabled logs a startup warning.
+  host: "127.0.0.1"
+  port: 8080
+
+  # Authentication is OFF by default. The API executes caller-submitted
+  # solutions by design, so enable auth before exposing the server.
+  auth:
+    azureOIDC:
+      enabled: true
+      tenantId: "<tenant-id>"
+      clientId: "<client-id>"
+
+  # DNS-rebinding protection. An empty list accepts ANY Host header.
+  allowedHosts:
+    - "api.example.com"
+
+  tls:
+    enabled: true
+    cert: "/etc/scafctl/tls/server.crt"
+    key: "/etc/scafctl/tls/server.key"
+
+  # Resource limits.
+  requestTimeout: "60s"
+  idleTimeout: "60s"
+  maxHeaderBytes: 1048576   # 1 MB
+  maxRequestSize: 10485760  # 10 MB
+  maxConcurrent: 1000
+
+  rateLimit:
+    global:
+      maxRequests: 100
+      window: "1m"
+
+  audit:
+    enabled: true
+
+  plugins:
+    allowExternal: false
+    # ["exec"] is denied by default when omitted; set [] only if command execution is explicitly required.
+    deniedPlugins:
+      - "exec"
+
+  sandbox:
+    # Deny all host env reads by default; list only safe public prefixes if needed.
+    allowedEnvPrefixes: []
+    # Optional allowlist restricting outbound provider HTTP requests and redirects.
+    allowedUpstreamHosts:
+      - "https://api.example.com"
+
+  requestContext:
+    # Empty by default; credential-bearing headers (Authorization, Cookie, X-Authorization-*) are always blocked.
+    allowedHeaders: []
+    includePII: false
+    trustProxy: false

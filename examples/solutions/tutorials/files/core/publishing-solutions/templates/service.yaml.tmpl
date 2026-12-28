@@ -1,0 +1,22 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .serviceName }}
+  labels:
+    app: {{ .serviceName }}
+    environment: {{ .environment }}
+spec:
+  replicas: {{ .replicas }}
+  selector:
+    matchLabels:
+      app: {{ .serviceName }}
+  template:
+    metadata:
+      labels:
+        app: {{ .serviceName }}
+    spec:
+      containers:
+        - name: {{ .serviceName }}
+          image: ghcr.io/my-org/{{ .serviceName }}:latest
+          ports:
+            - containerPort: {{ .port }}

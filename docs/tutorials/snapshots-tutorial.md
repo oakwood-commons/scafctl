@@ -9,12 +9,12 @@ This tutorial covers using execution snapshots for debugging, testing, and compa
 
 ## Overview
 
-Snapshots capture the state of resolver execution — values, timing, status, errors, and parameters — as a JSON file. They're useful for:
+Snapshots capture the state of resolver execution -- values, timing, status, errors, and parameters -- as a JSON file. They're useful for:
 
-- **Debugging** — Inspect what every resolver produced
-- **Testing** — Compare before/after to catch regressions
-- **Auditing** — Record what ran and what it produced
-- **Sharing** — Send a snapshot to a teammate for review (with redaction for secrets)
+- **Debugging** -- Inspect what every resolver produced
+- **Testing** -- Compare before/after to catch regressions
+- **Auditing** -- Record what ran and what it produced
+- **Sharing** -- Send a snapshot to a teammate for review (with redaction for secrets)
 
 ```mermaid
 flowchart LR
@@ -27,21 +27,29 @@ Snapshots are **flag-triggered** (`--snapshot`), never automatically created. He
 
 | Use Case | Scenario | How | Why Not Just Logs? |
 |----------|----------|-----|-------------------|
-| **Debugging a failed run** | A resolver fails or returns an unexpected value | `--snapshot` captures full state even when execution fails — you see which resolvers succeeded, which failed, and the exact error for each | Logs show temporal events; snapshots show the complete picture — every resolver's value, status, and timing in one structured file |
+| **Debugging a failed run** | A resolver fails or returns an unexpected value | `--snapshot` captures full state even when execution fails -- you see which resolvers succeeded, which failed, and the exact error for each | Logs show temporal events; snapshots show the complete picture -- every resolver's value, status, and timing in one structured file |
 | **Regression detection** | You changed a solution, provider config, or parameter and need to verify nothing broke | Capture a known-good baseline, then diff after changes | `git diff` shows YAML changes; `diff snapshot` shows what those changes *did to the output* |
-| **Environment comparison** | You need to see exactly which resolver values differ between staging and production | Snapshot with `-r env=staging` vs `-r env=production` and diff | Environment differences are computed at runtime by providers — they can't be seen by inspecting the solution YAML |
+| **Environment comparison** | You need to see exactly which resolver values differ between staging and production | Snapshot with `-r env=staging` vs `-r env=production` and diff | Environment differences are computed at runtime by providers -- they can't be seen by inspecting the solution YAML |
 | **Golden-file testing** | Automated CI checks that resolver outputs haven't drifted | The `soltesting` package compares execution output against stored snapshots, normalizing timestamps and UUIDs | Manual inspection doesn't scale; golden files catch regressions automatically |
 | **Audit trail** | Record what values were resolved at a specific point in time (before/after a deployment or config change) | Capture and archive snapshots with timestamps | Logs are ephemeral; snapshots are portable JSON files you can store and revisit |
 | **Safe sharing** | A teammate needs to see your resolver output, but the solution uses secrets or credentials | `--redact` replaces values of `sensitive: true` resolvers with `<redacted>` | Copy-pasting terminal output risks leaking secrets and loses structure |
 
 ### Key Properties
 
-- **Captures failures too** — Unlike normal output that stops on error, snapshots record partial state. A snapshot from a failed run shows you exactly which resolvers succeeded before the failure.
-- **Structured data** — Every resolver's value, status, duration, phase, provider calls, and errors in one JSON file. Supports programmatic processing (`-o json`), CI pipeline assertions, and diff operations.
-- **Redaction-safe** — Resolvers marked `sensitive: true` in the solution YAML have their values replaced with `<redacted>` when using `--redact`, making snapshots safe to share or store in version control.
+- **Captures failures too** -- Unlike normal output that stops on error, snapshots record partial state. A snapshot from a failed run shows you exactly which resolvers succeeded before the failure.
+- **Structured data** -- Every resolver's value, status, duration, phase, provider calls, and errors in one JSON file. Supports programmatic processing (`-o json`), CI pipeline assertions, and diff operations.
+- **Redaction-safe** -- Resolvers marked `sensitive: true` in the solution YAML have their values replaced with `<redacted>` when using `--redact`, making snapshots safe to share or store in version control.
 - **Deterministic diff** -- `diff snapshot` with `--ignore-fields duration,providerCalls` strips non-deterministic timing data, leaving only meaningful value and status changes.
 
 ## Creating Snapshots
+
+> [!TIP]
+> **Ready-to-run lab files:** Materialize `basic-snapshot.yaml`, `snapshot-diff.yaml`, `redacted-snapshot.yaml`, and an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/snapshots
+> cd scafctl-tutorials/core/snapshots
+> ~~~
 
 ### From `render`
 
@@ -150,9 +158,9 @@ Duration:   145ms
 Status:     success
 
 Resolvers: 8 total
-  ✅ Succeeded: 7
-  ❌ Failed:    0
-  ⏭  Skipped:   1
+  Succeeded: 7
+  Failed:    0
+  Skipped:   1
 
 Parameters:
   env = production
@@ -213,8 +221,8 @@ Total: 8 resolvers
   Unchanged: 5
 
 Modified Resolvers:
-  replicas: 2 → 5
-  log_level: "debug" → "warn"
+  replicas: 2 -> 5
+  log_level: "debug" -> "warn"
 
 Added Resolvers:
   + cdn_endpoint: "cdn.prod.example.com"
@@ -370,11 +378,13 @@ scafctl render solution -f solution.yaml --snapshot --snapshot-file shareable.js
 
 ## Examples
 
-| Example | Description | Run |
-|---------|-------------|-----|
-| [basic-snapshot.yaml](../../examples/snapshots/basic-snapshot.yaml) | Basic snapshot capture | `scafctl render solution -f examples/snapshots/basic-snapshot.yaml --snapshot --snapshot-file=/tmp/snapshot.json` |
-| [snapshot-diff.yaml](../../examples/snapshots/snapshot-diff.yaml) | Comparing snapshots across environments | See example header for full commands |
-| [redacted-snapshot.yaml](../../examples/snapshots/redacted-snapshot.yaml) | Redacting sensitive data | `scafctl render solution -f examples/snapshots/redacted-snapshot.yaml --snapshot --snapshot-file=/tmp/redacted.json --redact` |
+Materialize the `core/snapshots` track (`scafctl run solution tutorials track=core/snapshots`) to run these files locally:
+
+| File | Description | Run |
+|------|-------------|-----|
+| `basic-snapshot.yaml` ([source](https://github.com/oakwood-commons/scafctl/blob/main/examples/snapshots/basic-snapshot.yaml)) | Basic snapshot capture | `scafctl render solution -f basic-snapshot.yaml --snapshot --snapshot-file=snapshot.json` |
+| `snapshot-diff.yaml` ([source](https://github.com/oakwood-commons/scafctl/blob/main/examples/snapshots/snapshot-diff.yaml)) | Comparing snapshots across environments | `scafctl render solution -f snapshot-diff.yaml -r env=staging --snapshot --snapshot-file=snap-staging.json` |
+| `redacted-snapshot.yaml` ([source](https://github.com/oakwood-commons/scafctl/blob/main/examples/snapshots/redacted-snapshot.yaml)) | Redacting sensitive data | `scafctl render solution -f redacted-snapshot.yaml --snapshot --snapshot-file=redacted.json --redact` |
 
 ## Snapshot Command Reference
 
@@ -401,15 +411,15 @@ scafctl render solution -f solution.yaml --snapshot --snapshot-file shareable.js
 
 When using AI agents (VS Code Copilot, Claude, Cursor), the MCP server provides snapshot tools:
 
-- **`show_snapshot`** — Display snapshot contents with structured output (same as `scafctl get snapshot`)
-- **`diff_snapshots`** — Compare two snapshots and return structured diffs showing added, removed, modified, and unchanged resolvers
+- **`show_snapshot`** -- Display snapshot contents with structured output (same as `scafctl get snapshot`)
+- **`diff_snapshots`** -- Compare two snapshots and return structured diffs showing added, removed, modified, and unchanged resolvers
 
 The `analyze_execution` prompt automatically suggests using snapshots for debugging.
 
 ## Next Steps
 
-- [Functional Testing Tutorial](functional-testing.md) — Write and run automated tests
-- [Configuration Tutorial](config-tutorial.md) — Manage application configuration
-- [Resolver Tutorial](resolver-tutorial.md) — Learn about resolvers that snapshots capture
-- [Cache Tutorial](cache-tutorial.md) — Manage cached data from HTTP calls
-- [MCP Server Tutorial](mcp-server-tutorial.md) — AI-assisted snapshot analysis
+- [Functional Testing Tutorial](functional-testing.md) -- Write and run automated tests
+- [Configuration Tutorial](config-tutorial.md) -- Manage application configuration
+- [Resolver Tutorial](resolver-tutorial.md) -- Learn about resolvers that snapshots capture
+- [Cache Tutorial](cache-tutorial.md) -- Manage cached data from HTTP calls
+- [MCP Server Tutorial](mcp-server-tutorial.md) -- AI-assisted snapshot analysis

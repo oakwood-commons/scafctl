@@ -1,0 +1,15 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: subfolder-discovery-demo
+  version: 1.0.0
+  description: Solution located in conventional scafctl/ subfolder
+spec:
+  workflow:
+    actions:
+      greet:
+        description: Print subfolder discovery confirmation
+        provider: message
+        inputs:
+          type: success
+          message: "Auto-discovered scafctl/solution.yaml"

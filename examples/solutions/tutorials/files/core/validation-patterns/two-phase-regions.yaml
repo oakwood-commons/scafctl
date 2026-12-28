@@ -1,0 +1,37 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: two-phase-validation-demo
+  version: 1.0.0
+  description: Demonstrates inline and deferred cross-resolver validation
+spec:
+  resolvers:
+    region:
+      description: Primary deployment region
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: region
+              default: us-east1
+      validate:
+        with:
+          # INLINE: references only __self -> fails fast during resolution
+          - provider: validation
+            inputs:
+              expression: "__self != ''"
+              message: "region is required"
+          # DEFERRED: references _.backupRegion -> runs after all resolvers
+          - provider: validation
+            inputs:
+              expression: "_.region != _.backupRegion"
+              message: "tmpl: region must differ from backupRegion (both were {{ .region }})"
+
+    backupRegion:
+      description: Secondary failover region
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: backupRegion
+              default: us-west1

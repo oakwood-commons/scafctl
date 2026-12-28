@@ -19,15 +19,23 @@ From any solution file, directory, stdin (`-f -`), or catalog reference, `scafct
 
 ## Basic Usage
 
+> [!TIP]
+> **Ready-to-run lab files:** Materialize `ui-schema.yaml`, `ui-schema-overrides.yaml`, `params.yaml`, and an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/ui-schema
+> cd scafctl-tutorials/core/ui-schema
+> ~~~
+
 ~~~bash
 # Emit YAML schema (default for human reading) from a local solution
-scafctl get schema -f examples/inspect/ui-schema.yaml
+scafctl get schema -f ui-schema.yaml
 
 # Emit pretty-printed JSON Schema
-scafctl get schema -f examples/inspect/ui-schema.yaml -o json
+scafctl get schema -f ui-schema.yaml -o json
 
 # Write JSON Schema directly to a file (0600 permissions)
-scafctl get schema -f examples/inspect/ui-schema.yaml --output-file params.schema.json
+scafctl get schema -f ui-schema.yaml --output-file params.schema.json
 
 # Inspect a packaged catalog solution
 scafctl get schema service-provisioner@1.0.0 -o json
@@ -39,18 +47,20 @@ Multi-entrypoint solutions often declare explicit actions (`explicit: true`) tha
 
 ~~~bash
 # Default workflow entrypoint parameters
-scafctl get schema -f examples/inspect/ui-schema.yaml -o json
+scafctl get schema -f ui-schema.yaml -o json
 
 # Scoped to the 'deploy' action (or its alias '-a d')
-scafctl get schema -f examples/inspect/ui-schema.yaml --action deploy -o json
+scafctl get schema -f ui-schema.yaml --action deploy -o json
 ~~~
 
 ## Applying UI Overrides (`--override-file`)
 
 Orchestrator portals support inline UI keywords (`ui:widget`, `ui:order`, `ui:hidden`, `ui:description`, `ui:props`, `ui:options`). Pass `--override-file` with a JSON or YAML document to deep-merge UI hints or property-level schema refinements on top of the generated schema:
 
+<!-- tutorial-file: core/ui-schema/ui-schema-overrides.yaml -->
 ~~~yaml
-# ui-schema-overrides.yaml
+# UI customization overrides for ui-schema.yaml:
+#   scafctl get schema -f ui-schema.yaml --override-file ui-schema-overrides.yaml -o json
 ui:order:
   - serviceName
   - environment
@@ -64,12 +74,14 @@ properties:
       inline: true
   registryToken:
     ui:widget: password
+    ui:description: Token is masked and never echoed in logs or snapshots
 ~~~
+<!-- /tutorial-file -->
 
 ~~~bash
 scafctl get schema \
-  -f examples/inspect/ui-schema.yaml \
-  --override-file examples/inspect/ui-schema-overrides.yaml \
+  -f ui-schema.yaml \
+  --override-file ui-schema-overrides.yaml \
   -o json
 ~~~
 
@@ -85,7 +97,7 @@ Merge semantics:
 Because `scafctl get schema` emits standard Draft 2020-12 JSON Schema, you can validate parameter payloads directly with `scafctl validate schema`:
 
 ~~~bash
-scafctl get schema -f examples/inspect/ui-schema.yaml --output-file ./params.schema.json
+scafctl get schema -f ui-schema.yaml --output-file ./params.schema.json
 scafctl validate schema --schema ./params.schema.json --data ./params.yaml
 ~~~
 
@@ -95,11 +107,11 @@ All `kvx` output flags are supported:
 
 ~~~bash
 # Project required parameter names as bare plain-text lines
-scafctl get schema -f examples/inspect/ui-schema.yaml -e '_.required'
+scafctl get schema -f ui-schema.yaml -e '_.required'
 
 # Project a single scalar field
-scafctl get schema -f examples/inspect/ui-schema.yaml -e '_.properties.registryToken.format'
+scafctl get schema -f ui-schema.yaml -e '_.properties.registryToken.format'
 
 # Explore the generated schema in the interactive kvx TUI
-scafctl get schema -f examples/inspect/ui-schema.yaml -i
+scafctl get schema -f ui-schema.yaml -i
 ~~~

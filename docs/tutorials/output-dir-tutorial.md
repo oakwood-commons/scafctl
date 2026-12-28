@@ -58,132 +58,193 @@ Action output directory precedence:
 
 When `--output-dir`, `action.outputDir`, and `defaultOutputDir` are unset, actions write to CWD.
 
-```
+~~~
 CWD (current working directory)
-├── solution.yaml           ← parsed by scafctl
-├── templates/              ← read by resolvers
-│   └── app.yaml.tpl
-└── data/                   ← read by resolvers
-    └── config.json
+|-- solution.yaml           <- parsed by scafctl
+|-- templates/              <- read by resolvers
+|   `-- app.yaml.tpl
+`-- data/                   <- read by resolvers
+    `-- config.json
 
 --output-dir /tmp/output
-├── app.yaml                ← written by actions
-├── config/
-│   └── settings.json       ← written by actions
-└── scripts/
-    └── deploy.sh           ← written by actions
-```
+|-- app.yaml                <- written by actions
+|-- config/
+|   `-- settings.json       <- written by actions
+`-- scripts/
+    `-- deploy.sh           <- written by actions
+~~~
 
 ---
 
 ## Basic Usage
 
+> [!TIP]
+> **Ready-to-run lab files:** Materialize `source.txt`, `solution.yaml`, `generator.yaml`, and an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/output-dir
+> cd scafctl-tutorials/core/output-dir
+> ~~~
+
 Create a solution with a resolver that reads from CWD and an action that writes to the output directory.
 
 ### Step 1: Create Source Files
 
-Create a project directory with a source file:
+Create a project directory with `source.txt`:
 
-```bash
-mkdir -p output-dir-demo && cd output-dir-demo
-
-cat > source.txt <<'EOF'
+<!-- tutorial-file: core/output-dir/source.txt -->
+```text
 Hello from the source directory!
-EOF
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Create the Solution
 
 Create `solution.yaml`:
 
+<!-- tutorial-file: core/output-dir/solution.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
   name: output-dir-demo
   version: 1.0.0
+  description: Demonstrates CWD resolver reads and --output-dir action writes
 
 spec:
   resolvers:
     # Resolvers always read from CWD
     source-content:
-      type: any
+      description: Read source.txt from the caller working directory
+      type: string
       resolve:
         with:
           - provider: file
             inputs:
               operation: read
               path: source.txt
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__self.content"
 
   workflow:
     actions:
       # Actions write to --output-dir when set
       write-output:
+        description: Write result.txt to the effective output directory
         provider: file
         inputs:
           operation: write
           path: result.txt
           content:
             rslvr: source-content
+
+      write-cwd-ref:
+        description: Record the caller working directory via __cwd
+        provider: file
+        inputs:
+          operation: write
+          path: cwd-reference.txt
+          content:
+            expr: '"Source directory: " + __cwd + "\n"'
 ```
+<!-- /tutorial-file -->
 
 ### Step 3: Run with `--output-dir`
 
 ```shell
-scafctl run solution -f solution.yaml --output-dir /tmp/demo-output
+scafctl run solution -f solution.yaml --output-dir ./demo-output
 ```
 
 ### Step 4: Verify
 
 ```bash
 # The output file is in the output directory, NOT in CWD
-cat /tmp/demo-output/result.txt
+cat ./demo-output/result.txt
 # Output: Hello from the source directory!
 
-# CWD is unchanged — no result.txt here
+# CWD is unchanged -- no result.txt here
 ls -la
-# Only source.txt and solution.yaml
 ```
 
-The resolver read `source.txt` from CWD. The action wrote `result.txt` to `/tmp/demo-output`.
+The resolver read `source.txt` from CWD. The action wrote `result.txt` to `./demo-output`.
 
 ---
 
 ## Anti-Tarbomb Multi-File Generators with `defaultOutputDir`
 
-For solutions that write multiple files (especially with `file` `write-tree`), declare `spec.workflow.defaultOutputDir` and keep `basePath: .` on the action:
+For solutions that write multiple files (especially with `file` `write-tree`), declare `spec.workflow.defaultOutputDir` and keep `basePath: .` on the action (see `generator.yaml` in the `core/output-dir` lab):
 
+<!-- tutorial-file: core/output-dir/generator.yaml -->
 ```yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: project-generator-demo
+  version: 1.0.0
+  description: Multi-file generator demonstrating defaultOutputDir and __outputDir
+
 spec:
+  resolvers:
+    appName:
+      description: Application name to render into generated files
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: appName
+              default: my-project
+
+    rendered:
+      description: Generated file entries written via write-tree
+      type: array
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                - path: README.md
+                  content: "# Generated Project\n"
+                - path: config/app.yaml
+                  content: "port: 8080\n"
+
   workflow:
     defaultOutputDir: my-project
     actions:
       write-files:
+        description: Write generated project tree into effective output directory
         provider: file
         inputs:
           operation: write-tree
           basePath: .
           entries:
             rslvr: rendered
+
       summary:
+        description: Print effective output directory summary
         dependsOn: [write-files]
         provider: message
         inputs:
+          type: success
           message:
-            expr: '"Generated project in " + __outputDir'
+            expr: '"Generated project for " + _.appName + " in " + __outputDir'
 ```
+<!-- /tutorial-file -->
 
 Now callers get clean behavior in every mode:
 
 ```bash
 # Default: writes cleanly into ./my-project/ without scattering files into CWD
-scafctl run solution -f solution.yaml
+scafctl run solution -f generator.yaml
 
 # Write directly into the current directory (overrides defaultOutputDir)
-scafctl run solution -f solution.yaml --output-dir .
+scafctl run solution -f generator.yaml --output-dir .
 
 # Expand ~ and write directly into ~/labs/ (no double ~/labs/my-project nesting)
-scafctl run solution -f solution.yaml --output-dir "~/labs"
+scafctl run solution -f generator.yaml --output-dir "~/labs"
 ```
 
 Use `__outputDir` in `message` summaries, `exec` commands, or `workflow.outputs`, and do not prepend it to `file` or `directory` `path` / `basePath` inputs (which already resolve relative to the effective output directory automatically; `redundant-output-dir-var` warns on unnecessary `__outputDir` prefixes).
@@ -379,14 +440,14 @@ workflow:
       provider: file
       inputs:
         operation: write
-        path: /etc/myapp/config.yaml    # Absolute — not affected by --output-dir
+        path: /etc/myapp/config.yaml    # Absolute -- not affected by --output-dir
         content: "some config"
 
     relative-example:
       provider: file
       inputs:
         operation: write
-        path: config.yaml               # Relative — resolves to output-dir
+        path: config.yaml               # Relative -- resolves to output-dir
         content: "some config"
 ```
 
@@ -413,9 +474,9 @@ Providers like `static`, `cel`, `http`, and `solution` are unaffected because th
 
 The `exec` provider treats `workingDir` specially:
 
-- **Empty `workingDir`** with `--output-dir` → commands run in the output directory
-- **Relative `workingDir`** with `--output-dir` → resolved against the output directory
-- **Absolute `workingDir`** → always used as-is
+- **Empty `workingDir`** with `--output-dir` -> commands run in the output directory
+- **Relative `workingDir`** with `--output-dir` -> resolved against the output directory
+- **Absolute `workingDir`** -> always used as-is
 
 ```yaml
 workflow:
@@ -548,7 +609,7 @@ scafctl run solution -f solution.yaml --output-dir ./dist
 
 ## Next Steps
 
-- See the [Output Directory design doc](../../design/output-dir/) for implementation details
-- Try the [complete example](../../../examples/solutions/output-dir/) for a working demonstration
-- Learn about [Dry-Run](../dryrun-tutorial/) to preview output-dir behavior before executing
-- Explore the [Directory Provider Tutorial](../directory-provider-tutorial/) for more filesystem operations
+- See the [Output Directory design doc](../design/output-dir.md) for implementation details
+- Try the [complete example](https://github.com/oakwood-commons/scafctl/tree/main/examples/solutions/output-dir) for a working demonstration
+- Learn about [Dry-Run](dryrun-tutorial.md) to preview output-dir behavior before executing
+- Explore the [Directory Provider Tutorial](directory-provider-tutorial.md) for more filesystem operations

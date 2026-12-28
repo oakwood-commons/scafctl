@@ -126,9 +126,9 @@ When multiple solution files exist in a project, scafctl handles them based on c
 
 When auto-discovery succeeds, scafctl always prints which file was selected:
 
-```
+~~~
 Using scafctl/solution.yaml
-```
+~~~
 
 When multiple files are found with a low-risk command:
 
@@ -162,48 +162,56 @@ Auto-discovery works with every command that accepts `-f`:
 
 ## Examples
 
-### Basic Usage — Run in Project Directory
+> [!TIP]
+> **Ready-to-run lab files:** Materialize the auto-discovery lab (`solution.yaml`, `actions.yaml`, `taskfile.yaml`, `subfolder-demo/scafctl/solution.yaml`, and an OS-native `README.md`) into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/auto-discovery
+> cd scafctl-tutorials/core/auto-discovery
+> ~~~
 
-```shell
+### Basic Usage -- Run in Project Directory
+
+~~~shell
 # Given this project structure:
 # my-project/
-# ├── solution.yaml
-# └── templates/
-#     └── config.yaml.tpl
+# |-- solution.yaml
+# `-- templates/
+#     `-- config.yaml.tpl
 
 cd my-project
 scafctl run solution          # discovers ./solution.yaml
 scafctl run action --list     # discovers ./actions.yaml (or ./solution.yaml) and lists actions
 scafctl validate              # discovers ./solution.yaml
 scafctl test functional       # discovers ./solution.yaml
-```
+~~~
 
 ### Conventional Subfolder
 
-```shell
+~~~shell
 # Given this project structure:
 # my-project/
-# ├── scafctl/
-# │   └── solution.yaml
-# └── src/
-#     └── main.go
+# |-- scafctl/
+# |   `-- solution.yaml
+# `-- src/
+#     `-- main.go
 
 cd my-project
 scafctl run solution          # discovers ./scafctl/solution.yaml
-```
+~~~
 
 ### Hidden Subfolder
 
-```shell
+~~~shell
 # Given this project structure:
 # my-project/
-# ├── .scafctl/
-# │   └── solution.yaml
-# └── README.md
+# |-- .scafctl/
+# |   `-- solution.yaml
+# `-- README.md
 
 cd my-project
 scafctl validate              # discovers ./.scafctl/solution.yaml
-```
+~~~
 
 ### Explicit Sources Override Discovery
 
@@ -255,9 +263,9 @@ All 24 candidate paths are resolved against the `--cwd` target.
 
 If no solution file is found, scafctl returns a clear error:
 
-```
+~~~
 Error: no solution path provided and no solution file found in default locations
-```
+~~~
 
 Common causes:
 - You're not in the correct directory

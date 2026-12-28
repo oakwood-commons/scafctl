@@ -1,0 +1,38 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: greeting
+  version: 2.0.0
+  description: An improved greeting solution with timestamps
+spec:
+  resolvers:
+    name:
+      description: Name to include in the greeting
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: name
+              default: World
+    timestamp:
+      description: Current UTC timestamp
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: "string(time.now())"
+    message:
+      description: Formatted greeting message with timestamp
+      type: string
+      dependsOn:
+        - name
+        - timestamp
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: "'Hello, ' + _.name + '! The time is ' + _.timestamp"

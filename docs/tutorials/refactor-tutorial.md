@@ -36,42 +36,74 @@ formatting are preserved -- there is no YAML round-trip.
 
 ## A solution to rename
 
-The example solution at `examples/refactor/solution.yaml` references the
+> [!TIP]
+> **Ready-to-run lab files:** Materialize the refactoring lab files (`solution.yaml`, `action-solution.yaml`, `call-function-solution.yaml`, and `ext-templates/`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/refactor
+> cd scafctl-tutorials/core/refactor
+> ~~~
+
+The bundled `solution.yaml` in `core/refactor` references the
 `environment` resolver four different ways:
 
+<!-- tutorial-file: core/refactor/solution.yaml -->
 ~~~yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: refactor-rename-demo
+  description: >-
+    Demonstrates `scafctl refactor rename resolver`. The resolver `environment`
+    is referenced four different ways -- a dependsOn entry, a CEL `_.name` use,
+    an explicit template `._.name` use, and a rslvr reference -- so a single
+    rename updates all of them while preserving comments and formatting.
 spec:
   resolvers:
-    environment:                       # the definition
+    # The resolver we will rename (try: refactor rename resolver environment env).
+    environment:
+      description: Target deployment environment
       resolve:
         with:
-          - provider: parameter
+          - provider: static
             inputs:
               value: dev
+
+    # Reference #1: an explicit dependsOn entry.
     appName:
+      description: Application name derived from environment
       dependsOn:
-        - environment                  # dependsOn reference
+        - environment
       resolve:
         with:
-          - provider: parameter
+          - provider: static
             inputs:
+              # Reference #2: a CEL expression using the `_.` resolver namespace.
               value:
-                expr: '_.environment == "dev" ? "app-dev" : "app-prod"'  # CEL reference
+                expr: '_.environment == "dev" ? "app-dev" : "app-prod"'
+
+    # Reference #3: an explicit Go-template resolver reference (`._.name`).
     greeting:
+      description: Deployment banner rendered from template
       resolve:
         with:
           - provider: go-template
             inputs:
+              name: deployment-banner
               template:
-                tmpl: "Deploying {{ ._.appName }} to {{ ._.environment }}"  # template reference
+                tmpl: "Deploying {{ ._.appName }} to {{ ._.environment }}"
+
+    # Reference #4: a direct rslvr reference.
     envAlias:
+      description: Direct reference to environment
       resolve:
         with:
-          - provider: parameter
+          - provider: static
             inputs:
               value:
-                rslvr: environment      # rslvr reference
+                rslvr: environment
 ~~~
+<!-- /tutorial-file -->
 
 ## Preview a rename with --dry-run
 
@@ -80,16 +112,16 @@ leaves the file untouched:
 
 ```bash
 scafctl refactor rename resolver environment env \
-  -f examples/refactor/solution.yaml --dry-run
+  -f solution.yaml --dry-run
 ```
 
 ```text
 Would rename resolver "environment" to "env" (5 occurrence(s)):
-  examples/refactor/solution.yaml:13:5   environment -> env
-  examples/refactor/solution.yaml:23:11  environment -> env
-  examples/refactor/solution.yaml:30:26  environment -> env
-  examples/refactor/solution.yaml:39:60  environment -> env
-  examples/refactor/solution.yaml:48:24  environment -> env
+  solution.yaml:13:5  environment -> env
+  solution.yaml:25:11  environment -> env
+  solution.yaml:32:26  environment -> env
+  solution.yaml:43:60  environment -> env
+  solution.yaml:53:24  environment -> env
 ```
 
 ## Apply the rename
@@ -97,11 +129,11 @@ Would rename resolver "environment" to "env" (5 occurrence(s)):
 Drop `--dry-run` to write the change in place:
 
 ```shell
-scafctl refactor rename resolver environment env -f examples/refactor/solution.yaml
+scafctl refactor rename resolver environment env -f solution.yaml
 ```
 
 ```text
-Renamed resolver "environment" to "env" (5 occurrence(s)) in examples/refactor/solution.yaml
+Renamed resolver "environment" to "env" (5 occurrence(s)) in solution.yaml
 ```
 
 The definition, the `dependsOn` entry, the CEL expression, the template, and the
@@ -147,15 +179,15 @@ reference to it:
 - explicit Go-template `.__actions.name` uses
 
 ```bash
-# Preview, then apply (see examples/refactor/action-solution.yaml)
+# Preview, then apply (using action-solution.yaml in the lab folder)
 scafctl refactor rename action build compile \
-  -f examples/refactor/action-solution.yaml --dry-run
-scafctl refactor rename action build compile -f examples/refactor/action-solution.yaml
+  -f action-solution.yaml --dry-run
+scafctl refactor rename action build compile -f action-solution.yaml
 ```
 
-The example solution at `examples/refactor/action-solution.yaml` references the
-action `build` three ways (a `dependsOn` entry, a CEL `__actions.build` use, and
-a template `.__actions.build` use) plus its definition, so the rename reports
+`action-solution.yaml` in `core/refactor` references the
+action `build` three ways (a `dependsOn` entry, a CEL `__actions.build.results.success` use, and
+a template `.__actions.build.results.message` use) plus its definition, so the rename reports
 four occurrences. The action also carries `alias: b`, which is left unchanged.
 
 An action's `alias` is a **separate** top-level name, not a reference to the
@@ -174,12 +206,12 @@ definition key. Calls are only referenced structurally through the `call:`
 field, never from CEL or templates, so this is the simplest rename.
 
 ```shell
-scafctl refactor rename call fetch download --dry-run
-scafctl refactor rename call fetch download
+scafctl refactor rename call fetch download -f call-function-solution.yaml --dry-run
+scafctl refactor rename call fetch download -f call-function-solution.yaml
 ```
 
 The rename is kind-scoped: a resolver or action that happens to share the call's
-name is not touched. See `examples/refactor/call-function-solution.yaml`, where
+name is not touched. See `call-function-solution.yaml` in `core/refactor`, where
 `fetch` is referenced from a resolve step and a workflow action.
 
 ## Renaming functions
@@ -190,14 +222,14 @@ templates -- including invocations inside **other function bodies** -- plus the
 definition key.
 
 ```shell
-scafctl refactor rename function greet salute --dry-run
-scafctl refactor rename function greet salute
+scafctl refactor rename function greet salute -f call-function-solution.yaml --dry-run
+scafctl refactor rename function greet salute -f call-function-solution.yaml
 ```
 
 Only author-defined functions are renamed. Built-in and extension helpers
 (`printf`, `upper`, sprig functions, ...) that share the new name are left
 untouched, because the rename is scoped to the names declared in
-`spec.functions`. See `examples/refactor/call-function-solution.yaml`, where
+`spec.functions`. See `call-function-solution.yaml`, where
 `greet` is invoked from a resolver template and from inside the `loud` function's
 body.
 
@@ -254,25 +286,25 @@ you can inspect or update them explicitly.
 
 ### Walkthrough with `--dry-run --include-templates`
 
-The example at `examples/refactor/templates/solution.yaml` includes
-`templates/main.tf` via `bundle.include`, which references `{{ ._.environment }}`
+`ext-templates/solution.yaml` in `core/refactor` includes
+`ext-templates/templates/main.tf` via `bundle.include`, which references `{{ ._.environment }}`
 twice:
 
 ```bash
 scafctl refactor rename resolver environment env \
-  -f examples/refactor/templates/solution.yaml --include-templates --dry-run
+  -f ext-templates/solution.yaml --include-templates --dry-run
 ```
 
 ```text
 Would rename resolver "environment" to "env" (6 occurrence(s) across 2 file(s)):
-  examples/refactor/templates/solution.yaml (4 occurrence(s)):
-    examples/refactor/templates/solution.yaml:16:5  environment -> env
-    examples/refactor/templates/solution.yaml:27:11  environment -> env
-    examples/refactor/templates/solution.yaml:33:26  environment -> env
-    examples/refactor/templates/solution.yaml:42:60  environment -> env
-  .../examples/refactor/templates/templates/main.tf (2 occurrence(s)):
-    .../examples/refactor/templates/templates/main.tf:4:24  environment -> env
-    .../examples/refactor/templates/templates/main.tf:5:41  environment -> env
+  ext-templates/solution.yaml (4 occurrence(s)):
+    ext-templates/solution.yaml:16:5  environment -> env
+    ext-templates/solution.yaml:27:11  environment -> env
+    ext-templates/solution.yaml:33:26  environment -> env
+    ext-templates/solution.yaml:43:60  environment -> env
+  .../ext-templates/templates/main.tf (2 occurrence(s)):
+    .../ext-templates/templates/main.tf:4:24  environment -> env
+    .../ext-templates/templates/main.tf:5:41  environment -> env
 ```
 
 Drop `--dry-run` to apply the edits across both files. All new buffers are

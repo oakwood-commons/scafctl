@@ -1,0 +1,18 @@
+# resolvers/environment.yaml
+spec:
+  resolvers:
+    environment:
+      description: Target deployment environment
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+              default: dev
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: '__self in ["dev", "staging", "prod"]'
+              message: "Invalid environment: must be dev, staging, or prod"

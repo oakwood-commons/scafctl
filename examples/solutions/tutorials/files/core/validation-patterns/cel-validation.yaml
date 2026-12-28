@@ -1,0 +1,62 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: cel-validation-demo
+  version: 1.0.0
+  description: Demonstrates CEL expression validation and chained validation rules
+spec:
+  resolvers:
+    port:
+      description: Unprivileged TCP port
+      type: int
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: 8080
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "__self >= 1024 && __self <= 65535"
+            message: "Port must be in the unprivileged range (1024-65535)"
+
+    environment:
+      description: Deployment environment
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "staging"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "__self in ['development', 'staging', 'production']"
+            message: "Environment must be one of: development, staging, production"
+
+    password:
+      description: Password validated against multiple complexity rules
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "SecureP@ss1"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              match: '.{8,}'
+            message: "Password must be at least 8 characters"
+          - provider: validation
+            inputs:
+              match: '[A-Z]'
+            message: "Password must contain an uppercase letter"
+          - provider: validation
+            inputs:
+              match: '[0-9]'
+            message: "Password must contain a digit"
+          - provider: validation
+            inputs:
+              match: '[!@#$%^&*]'
+            message: "Password must contain a special character"

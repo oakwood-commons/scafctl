@@ -9,21 +9,31 @@ Functional testing lets you define automated tests for your solutions directly i
 Tests execute scafctl commands in isolated sandboxes and validate output using assertions, snapshots,
 and CEL expressions.
 
-This tutorial walks through every feature of `scafctl test functional` — from basic tests to
+This tutorial walks through every feature of `scafctl test functional` -- from basic tests to
 advanced CI integration.
 
 ---
 
 ## Writing Your First Test
 
-Add a `testing` section to your solution's `spec`. Create a file called `solution.yaml`:
+> [!TIP]
+> **Ready-to-run lab files:** Materialize `solution.yaml`, `compose-demo/`, `init-demo.yaml`, `my-app.yaml`, and an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/functional-testing
+> cd scafctl-tutorials/core/functional-testing
+> ~~~
 
+Add a `testing` section to your solution's `spec`. Create a file called `solution.yaml` (or use the materialized file):
+
+<!-- tutorial-file: core/functional-testing/solution.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
   name: my-solution
   version: 1.0.0
+  description: Minimal solution demonstrating inline functional testing
 spec:
   resolvers:
     greeting:
@@ -43,6 +53,7 @@ spec:
           - expression: __exitCode == 0
           - contains: greeting
 ```
+<!-- /tutorial-file -->
 
 Run the test:
 
@@ -60,7 +71,7 @@ Expected output:
 
 ```
 SOLUTION       TEST                      STATUS   DURATION
-my-solution    builtin:parse             PASS     0µs
+my-solution    builtin:parse             PASS     0us
 my-solution    builtin:lint              PASS     12ms
 my-solution    builtin:resolve-defaults  PASS     10ms
 my-solution    run-basic                 PASS     8ms
@@ -88,7 +99,7 @@ Each test specifies a `command` (the scafctl subcommand to run) and one or more
 `-f <sandbox-copy-of-solution>` unless you set `injectFile: false`.
 
 > [!NOTE]
-> **Note:** The YAML snippets in the remaining sections of this tutorial show only the `cases:` block or relevant portion. To use them, add them to the `spec.testing.cases` section of your solution file — like the `solution.yaml` example above.
+> **Note:** The YAML snippets in the remaining sections of this tutorial show only the `cases:` block or relevant portion. To use them, add them to the `spec.testing.cases` section of your solution file -- like the `solution.yaml` example above.
 
 ---
 
@@ -140,7 +151,7 @@ The shape of `__output` depends on which command you run:
 
 | Command | `__output` structure |
 |---------|---------------------|
-| `render solution` | `__output.actions` — each action has `provider`, `inputs`, `dependsOn`, `when` |
+| `render solution` | `__output.actions` -- each action has `provider`, `inputs`, `dependsOn`, `when` |
 | `run resolver` | `__output.<resolverName>` = resolved value |
 | `run solution` | `__output.status`, `__output.actions`, `__output.duration` |
 | `lint` | `__output.findings`, `__output.errorCount`, `__output.warnCount` |
@@ -202,7 +213,7 @@ assertions:
     target: combined
 ```
 
-The `target` field has no effect on `expression` assertions — CEL expressions access
+The `target` field has no effect on `expression` assertions -- CEL expressions access
 `__stdout`, `__stderr`, and all other variables directly.
 
 ### Custom Failure Messages
@@ -218,7 +229,7 @@ assertions:
 When this assertion fails, you'll see:
 
 ```
-✗ expression: size(__output.actions) == 1
+x expression: size(__output.actions) == 1
   size(__output.actions) = 3
   Expected 1, got 3
   Message: Should produce exactly one action
@@ -230,7 +241,7 @@ The runner automatically evaluates sub-expressions when CEL assertions fail, pro
 actionable diagnostics instead of just "expected true, got false":
 
 ```
-✗ expression: __output.actions["render-main"].inputs.output == "prod/main.tf"
+x expression: __output.actions["render-main"].inputs.output == "prod/main.tf"
   __output.actions["render-main"].inputs.output = "dev/main.tf"
   Expected "prod/main.tf", got "dev/main.tf"
 ```
@@ -290,7 +301,7 @@ cases:
       - expression: '__output.actions["render-main"].inputs.output == "prod/main.tf"'
 ```
 
-Multiple templates can be specified — they are applied left to right. The resolved
+Multiple templates can be specified -- they are applied left to right. The resolved
 `render-prod` test inherits:
 - `command: [render, solution]` from `_render-base`
 - `args: ["-r", "env=prod"]` from `_prod-base`
@@ -350,8 +361,8 @@ Snapshots are automatically normalized:
 
 On mismatch, a unified diff is displayed:
 
-```
-✗ snapshot: testdata/expected-render.json
+~~~
+x snapshot: testdata/expected-render.json
   --- expected
   +++ actual
   @@ -3,7 +3,7 @@
@@ -362,9 +373,9 @@ On mismatch, a unified diff is displayed:
   +      "output": "staging/main.tf"
        }
      }
-```
+~~~
 
-Snapshots can be used alongside other assertions — all must pass.
+Snapshots can be used alongside other assertions -- all must pass.
 
 ### Masking volatile values
 
@@ -393,12 +404,12 @@ Preset masks:
 
 | Preset | Default state | Replaces |
 |--------|---------------|----------|
-| `timestamp` | on (built-in) | ISO-8601 timestamps → `<TIMESTAMP>` |
-| `uuid` | on (built-in) | UUIDs → `<UUID>` |
-| `sandbox` | on (built-in) | Sandbox path → `<SANDBOX>` |
-| `email` | opt-in via `use` | Email addresses → `<EMAIL>` |
-| `ipv4` | opt-in via `use` | IPv4 addresses → `<IPV4>` |
-| `mac` | opt-in via `use` | MAC addresses → `<MAC>` |
+| `timestamp` | on (built-in) | ISO-8601 timestamps -> `<TIMESTAMP>` |
+| `uuid` | on (built-in) | UUIDs -> `<UUID>` |
+| `sandbox` | on (built-in) | Sandbox path -> `<SANDBOX>` |
+| `email` | opt-in via `use` | Email addresses -> `<EMAIL>` |
+| `ipv4` | opt-in via `use` | IPv4 addresses -> `<IPV4>` |
+| `mac` | opt-in via `use` | MAC addresses -> `<MAC>` |
 
 Disable a built-in preset with `use` + `disabled: true`:
 
@@ -412,12 +423,12 @@ When any mask is declared, the test reports a **relaxed** status (`PASS*`) and a
 per-mask match count, making it obvious that snapshot fidelity was intentionally
 loosened:
 
-```
+~~~
 tested-solution  golden-render  PASS*  87ms
 
 Relaxed (snapshot fidelity loosened):
   tested-solution/golden-render: greeting=1
-```
+~~~
 
 ### Snapshotting rendered files
 
@@ -483,7 +494,7 @@ cases:
       - expression: __exitCode == 0
 ```
 
-Init steps use the same schema as the exec provider — you can set `args`, `stdin`,
+Init steps use the same schema as the exec provider -- you can set `args`, `stdin`,
 `workingDir`, `env`, `timeout`, and `shell`:
 
 ```yaml
@@ -628,7 +639,7 @@ cases:
 ```
 
 > [!CAUTION]
-> **Note**: `exitCode` and `expectFailure` are **mutually exclusive** — setting both is a
+> **Note**: `exitCode` and `expectFailure` are **mutually exclusive** -- setting both is a
 > validation error. `exitCode` is strictly more expressive.
 
 ---
@@ -737,7 +748,7 @@ cases:
 ```
 
 > [!WARNING]
-> **Important**: Never include `-f` or `--file` in `args` — the runner always rejects this
+> **Important**: Never include `-f` or `--file` in `args` -- the runner always rejects this
 > regardless of the `injectFile` setting.
 
 ---
@@ -856,7 +867,7 @@ spec:
 Routes support:
 - **Static responses**: `body`, `status`, `headers`
 - **Echo mode**: `echo: true` returns the request body and method
-- **Body matching**: `bodyContains: "substring"` — route only matches if the request body contains the given substring. Useful for routing POST endpoints like GraphQL where all requests hit the same path but carry different query payloads.
+- **Body matching**: `bodyContains: "substring"` -- route only matches if the request body contains the given substring. Useful for routing POST endpoints like GraphQL where all requests hit the same path but carry different query payloads.
 - **Latency simulation**: `delay: 2s`
 - **Health endpoint**: Every mock has a `/__health` endpoint for readiness
 
@@ -935,15 +946,17 @@ spec:
 Split tests across multiple files using compose. The `compose` field goes at the **top level**
 of the solution YAML, not inside `spec`.
 
-Create a main solution file called `solution.yaml`:
+Create a main solution file called `compose-demo/solution.yaml`:
 
+<!-- tutorial-file: core/functional-testing/compose-demo/solution.yaml -->
 ```yaml
 # solution.yaml
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
-  name: my-solution
+  name: compose-testing-demo
   version: 1.0.0
+  description: Solution demonstrating composed functional test files
 compose:
   - resolvers/environment.yaml
   - tests/smoke.yaml
@@ -951,16 +964,43 @@ compose:
 spec:
   workflow:
     actions:
-      render-main:
-        provider: template
+      announce:
+        description: Print the resolved environment
+        provider: message
         inputs:
-          template:
-            tmpl: "main.tf.tmpl"
-          output: "main.tf"
+          message:
+            tmpl: "Deploying to {{ .environment }}"
 ```
+<!-- /tutorial-file -->
 
-Create a file called `tests/smoke.yaml`:
+Create a file called `compose-demo/resolvers/environment.yaml`:
 
+<!-- tutorial-file: core/functional-testing/compose-demo/resolvers/environment.yaml -->
+```yaml
+# resolvers/environment.yaml
+spec:
+  resolvers:
+    environment:
+      description: Target deployment environment
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+              default: dev
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: '__self in ["dev", "staging", "prod"]'
+              message: "Invalid environment: must be dev, staging, or prod"
+```
+<!-- /tutorial-file -->
+
+Create a file called `compose-demo/tests/smoke.yaml`:
+
+<!-- tutorial-file: core/functional-testing/compose-demo/tests/smoke.yaml -->
 ```yaml
 # tests/smoke.yaml
 spec:
@@ -973,9 +1013,11 @@ spec:
         assertions:
           - expression: __exitCode == 0
 ```
+<!-- /tutorial-file -->
 
-Create a file called `tests/validation.yaml`:
+Create a file called `compose-demo/tests/validation.yaml`:
 
+<!-- tutorial-file: core/functional-testing/compose-demo/tests/validation.yaml -->
 ```yaml
 # tests/validation.yaml
 spec:
@@ -984,12 +1026,14 @@ spec:
       rejects-invalid:
         description: Invalid input fails
         command: [run, resolver]
-        args: ["-r", "env=invalid"]
+        args: ["-r", "env=invalid", "--on-validation-error", "error"]
         expectFailure: true
         tags: [validation]
         assertions:
           - contains: "Invalid"
+            target: stderr
 ```
+<!-- /tutorial-file -->
 
 Tests from all compose files are merged by name (duplicates are rejected). Execution order
 is alphabetical regardless of compose file order.
@@ -1139,7 +1183,7 @@ scafctl test functional -f solution.yaml -j 4
 scafctl test functional -f solution.yaml --sequential
 ```
 
-Each test gets its own isolated sandbox — no shared mutable state between concurrent tests.
+Each test gets its own isolated sandbox -- no shared mutable state between concurrent tests.
 
 ---
 
@@ -1265,22 +1309,22 @@ scafctl test l -f solution.yaml
 
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
-| `--file` | `-f` | — | Path to a single solution file |
-| `--tests-path` | | — | Directory to scan for solution files |
+| `--file` | `-f` | -- | Path to a single solution file |
+| `--tests-path` | | -- | Directory to scan for solution files |
 | `--output` | `-o` | `table` | Output format: `table`, `json`, `yaml`, `quiet` |
 | `--interactive` | `-i` | `false` | Launch interactive viewer to explore results (requires terminal) |
 | `--expression` | `-e` | -- | CEL expression to filter/transform output data |
 | `--where` | `-w` | -- | Per-item CEL boolean filter for test result rows (e.g., `_.status == "fail"`) |
-| `--report-file` | | — | Path to write JUnit XML report |
+| `--report-file` | | -- | Path to write JUnit XML report |
 | `--update-snapshots` | | `false` | Update golden files instead of comparing |
 | `--sequential` | | `false` | Run tests sequentially (sugar for `-j 1`) |
 | `--concurrency` | `-j` | `1` | Maximum number of tests to run in parallel |
 | `--skip-builtins` | | `false` | Skip builtin tests for all solutions |
-| `--test-timeout` | | — | Default timeout per test (e.g., `30s`, `5m`) |
-| `--timeout` | | — | Global timeout for all tests |
-| `--filter` | | — | Name glob pattern (repeatable). Supports `solution/test-name` format |
-| `--tag` | | — | Tag filter (repeatable). A test matches if it has any specified tag |
-| `--solution` | | — | Solution name glob (repeatable). ANDed with `--filter` and `--tag` |
+| `--test-timeout` | | -- | Default timeout per test (e.g., `30s`, `5m`) |
+| `--timeout` | | -- | Global timeout for all tests |
+| `--filter` | | -- | Name glob pattern (repeatable). Supports `solution/test-name` format |
+| `--tag` | | -- | Tag filter (repeatable). A test matches if it has any specified tag |
+| `--solution` | | -- | Solution name glob (repeatable). ANDed with `--filter` and `--tag` |
 | `--dry-run` | | `false` | Validate tests without executing |
 | `--fail-fast` | | `false` | Stop remaining tests per solution on first failure |
 | `--verbose` | `-v` | `false` | Show full command, init output, and assertion counts |
@@ -1292,16 +1336,16 @@ scafctl test l -f solution.yaml
 
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
-| `--file` | `-f` | — | Path to a single solution file |
-| `--tests-path` | | — | Directory to scan for solution files |
+| `--file` | `-f` | -- | Path to a single solution file |
+| `--tests-path` | | -- | Directory to scan for solution files |
 | `--output` | `-o` | `table` | Output format: `table`, `json`, `yaml`, `quiet` |
 | `--interactive` | `-i` | `false` | Launch interactive viewer to explore results (requires terminal) |
 | `--expression` | `-e` | -- | CEL expression to filter/transform output data |
 | `--where` | `-w` | -- | Per-item CEL boolean filter for test result rows (e.g., `_.status == "fail"`) |
 | `--include-builtins` | | `false` | Include builtin tests in the listing |
-| `--tag` | | — | Filter by tag (repeatable) |
-| `--solution` | | — | Filter by solution name glob (repeatable) |
-| `--filter` | | — | Filter by test name glob (repeatable) |
+| `--tag` | | -- | Filter by tag (repeatable) |
+| `--solution` | | -- | Filter by solution name glob (repeatable) |
+| `--filter` | | -- | Filter by test name glob (repeatable) |
 
 
 ## Watch Mode
@@ -1354,10 +1398,10 @@ single re-run by waiting 300ms after the last change event before triggering.
 
 ### Example Session
 
-```
+~~~
 $ scafctl test functional -f solution.yaml --watch --tag smoke
 [watch] watching solution.yaml for changes...
-[watch] (initial run) — running tests...
+[watch] (initial run) -- running tests...
 SOLUTION            TEST              STATUS   DURATION
 tested-solution     builtin:parse     PASS     2ms
 tested-solution     render-basic      PASS     9ms
@@ -1367,7 +1411,7 @@ tested-solution     render-basic      PASS     9ms
 
 # ...edit solution.yaml, save...
 
-[watch] solution.yaml — running tests...
+[watch] solution.yaml -- running tests...
 SOLUTION            TEST              STATUS   DURATION
 tested-solution     builtin:parse     PASS     1ms
 tested-solution     render-basic      PASS     8ms
@@ -1377,7 +1421,7 @@ tested-solution     render-basic      PASS     8ms
 
 ^C
 [watch] stopped
-```
+~~~
 
 ### Watch Mode with Compose Files
 
@@ -1421,7 +1465,7 @@ scafctl test functional -f solution.yaml --watch -v
 ```shell
 scafctl test functional -f solution.yaml --watch --fail-fast
 ```
-- **CI environments** should not use `--watch` — it's designed for interactive
+- **CI environments** should not use `--watch` -- it's designed for interactive
   development only.
 - **Progress output** is automatically re-created for each watch cycle on TTY
   terminals. Use `--no-progress` if you find the spinners distracting:
@@ -1433,7 +1477,7 @@ scafctl test functional -f solution.yaml --watch --no-progress
 
 ## Test Scaffolding (`scafctl test init`)
 
-Writing tests from scratch can be tedious — especially for solutions with many resolvers and
+Writing tests from scratch can be tedious -- especially for solutions with many resolvers and
 validation rules. The `test init` command generates a starter test suite by analyzing your
 solution's structure. No commands are executed; it performs structural analysis only.
 
@@ -1460,22 +1504,24 @@ The command analyzes your solution and generates:
 
 | Test Category | What It Creates |
 |---------------|-----------------|
-| **Smoke tests** | `resolve-defaults` — verifies all resolvers resolve with defaults |
-| | `lint` — verifies the solution has no lint errors |
-| **Per-resolver tests** | `resolver-<name>` — verifies each resolver produces non-null output |
-| **Validation failure tests** | `resolver-<name>-invalid` — verifies resolvers with validation rules reject invalid input (`expectFailure: true`) |
-| **Per-action tests** | `action-<name>` — verifies each workflow action executes successfully |
+| **Smoke tests** | `resolve-defaults` -- verifies all resolvers resolve with defaults |
+| | `lint` -- verifies the solution has no lint errors |
+| **Per-resolver tests** | `resolver-<name>` -- verifies each resolver produces non-null output |
+| **Validation failure tests** | `resolver-<name>-invalid` -- verifies resolvers with validation rules reject invalid input (`expectFailure: true`) |
+| **Per-action tests** | `action-<name>` -- verifies each workflow action executes successfully |
 
 ### Example
 
-Given this solution:
+Given `init-demo.yaml` in `core/functional-testing`:
 
+<!-- tutorial-file: core/functional-testing/init-demo.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
   name: my-app
   version: 1.0.0
+  description: Sample application solution for test init scaffolding
 spec:
   resolvers:
     repo:
@@ -1493,9 +1539,7 @@ spec:
           - provider: parameter
             inputs:
               key: version
-          - provider: static
-            inputs:
-              value: dev
+              default: dev
       validate:
         with:
           - provider: validation
@@ -1503,8 +1547,9 @@ spec:
               match: '^(dev|\d+\.\d+\.\d+.*)$'
             message: "Invalid version format"
 ```
+<!-- /tutorial-file -->
 
-Running `scafctl test init -f solution.yaml` produces:
+Running `scafctl test init -f init-demo.yaml` produces:
 
 ```yaml
 # Generated test scaffold for solution.yaml
@@ -1586,17 +1631,17 @@ testing:
 
 The scaffold is a starting point. After generating, you should:
 
-1. **Add specific assertions** — replace generic `__output.X != null` with checks matching your expected values
-2. **Tune validation failure inputs** — replace `___invalid___` with realistic bad inputs
-3. **Add tags** — organize tests with domain-specific tags like `smoke`, `integration`
-4. **Add test templates** — extract common command/assertion patterns into `_`-prefixed templates and use `extends`
-5. **Remove unnecessary tests** — if some resolvers don't need individual tests, remove them
+1. **Add specific assertions** -- replace generic `__output.X != null` with checks matching your expected values
+2. **Tune validation failure inputs** -- replace `___invalid___` with realistic bad inputs
+3. **Add tags** -- organize tests with domain-specific tags like `smoke`, `integration`
+4. **Add test templates** -- extract common command/assertion patterns into `_`-prefixed templates and use `extends`
+5. **Remove unnecessary tests** -- if some resolvers don't need individual tests, remove them
 
 ### Difference from `-o test`
 
 | Feature | `test init` | [`-o test`](#generating-tests-automatically--o-test) |
 |---------|------------|-------------------|
-| **Execution** | No commands run — structural analysis only | Executes the command and captures output |
+| **Execution** | No commands run -- structural analysis only | Executes the command and captures output |
 | **Output** | Skeleton tests with generic assertions | Complete tests with output-derived assertions + snapshots |
 | **Use case** | Bootstrapping a new test suite | Capturing known-good behavior |
 
@@ -1617,31 +1662,39 @@ This is the fastest way to lock in known-good behavior. Run the command once to 
 
 ---
 
-### Step 1 — Create a Solution
+### Step 1 -- Create a Solution
 
-For this walkthrough, create `my-app.yaml`:
+For this walkthrough, use `my-app.yaml` in `core/functional-testing`:
 
+<!-- tutorial-file: core/functional-testing/my-app.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
   name: my-app
   version: 1.0.0
+  description: Application workflow used to demonstrate -o test generation
+
+bundle:
+  plugins:
+    - name: exec
+      kind: provider
+      version: latest
 
 spec:
   resolvers:
     environment:
+      description: Target deployment environment
       type: string
       resolve:
         with:
           - provider: parameter
             inputs:
               key: env
-          - provider: static
-            inputs:
-              value: dev
+              default: dev
 
     region:
+      description: Target cloud region
       type: string
       resolve:
         with:
@@ -1652,21 +1705,24 @@ spec:
   workflow:
     actions:
       deploy:
+        description: Deploy to the selected environment and region
         provider: exec
         inputs:
           command:
-            expr: '"deploying to " + _.environment + " in " + _.region'
+            expr: '"echo deploying to " + _.environment + " in " + _.region'
       notify:
+        description: Notify stakeholders after deployment
         dependsOn: [deploy]
         provider: exec
         inputs:
           command:
-            expr: '"notifying stakeholders for " + _.environment'
+            expr: '"echo notifying stakeholders for " + _.environment'
 ```
+<!-- /tutorial-file -->
 
 ---
 
-### Step 2 — Generate a Test for `render solution`
+### Step 2 -- Generate a Test for `render solution`
 
 ```shell
 scafctl render solution -f my-app.yaml -r env=prod -o test
@@ -1676,27 +1732,43 @@ scafctl executes `render solution -f my-app.yaml -r env=prod`, captures the JSON
 
 ```yaml
 render-solution-env-prod:
-  description: "Auto-generated test for: render solution -r env=prod"
-  command: [render, solution]
-  args: ["-r", "env=prod", "-o", "json"]
-  tags: [generated]
-  assertions:
-    - expression: 'size(__output) == 3'
-      message: __output should have 3 keys
-    - expression: 'size(__output["actions"]) == 2'
-      message: __output["actions"] should have 2 keys
-    - expression: 'size(__output["resolvers"]) == 2'
-      message: __output["resolvers"] should have 2 keys
-    - expression: '__output["resolvers"]["environment"] == "prod"'
-    - expression: '__output["resolvers"]["region"] == "us-east-1"'
-  snapshot: "testdata/render-solution-env-prod.json"
+    description: 'Auto-generated test for: render solution -r env=prod'
+    command:
+        - render
+        - solution
+    args:
+        - -r
+        - env=prod
+        - -o
+        - json
+    tags:
+        - generated
+    assertions:
+        - expression: size(__output) == 5
+          message: __output should have 5 keys
+        - expression: size(__output["actions"]) == 2
+          message: __output["actions"] should have 2 keys
+        - expression: size(__output["actions"]["deploy"]) == 5
+          message: __output["actions"]["deploy"] should have 5 keys
+        - expression: size(__output["actions"]["notify"]) == 6
+          message: __output["actions"]["notify"] should have 6 keys
+        - expression: __output["apiVersion"] == "scafctl.oakwood-commons.github.io/v1alpha1"
+        - expression: size(__output["executionOrder"]) == 2
+          message: __output["executionOrder"] should have 2 elements
+        - expression: __output["kind"] == "ActionGraph"
+        - expression: size(__output["metadata"]) == 4
+          message: __output["metadata"] should have 4 keys
+        - expression: __output["metadata"]["hasFinally"] == false
+        - expression: __output["metadata"]["totalActions"] == 2
+        - expression: __output["metadata"]["totalPhases"] == 2
+    snapshot: testdata/render-solution-env-prod.json
 ```
 
 It also creates `testdata/render-solution-env-prod.json` beside `my-app.yaml` with the normalized snapshot content.
 
 ---
 
-### Step 3 — Generate Tests for Other Commands
+### Step 3 -- Generate Tests for Other Commands
 
 The same flag works with `run resolver` and `run solution`.
 
@@ -1710,16 +1782,23 @@ Produces a test that asserts on the resolved values:
 
 ```yaml
 run-resolver-env-staging:
-  description: "Auto-generated test for: run resolver -r env=staging"
-  command: [run, resolver]
-  args: ["-r", "env=staging", "-o", "json"]
-  tags: [generated]
-  assertions:
-    - expression: 'size(__output) == 2'
-      message: __output should have 2 keys
-    - expression: '__output["environment"] == "staging"'
-    - expression: '__output["region"] == "us-east-1"'
-  snapshot: "testdata/run-resolver-env-staging.json"
+    description: 'Auto-generated test for: run resolver -r env=staging'
+    command:
+        - run
+        - resolver
+    args:
+        - -r
+        - env=staging
+        - -o
+        - json
+    tags:
+        - generated
+    assertions:
+        - expression: size(__output) == 2
+          message: __output should have 2 keys
+        - expression: __output["environment"] == "staging"
+        - expression: __output["region"] == "us-east-1"
+    snapshot: testdata/run-resolver-env-staging.json
 ```
 
 **Capture action execution output:**
@@ -1732,40 +1811,56 @@ Produces a test confirming action results and statuses:
 
 ```yaml
 run-solution-env-prod:
-  description: "Auto-generated test for: run solution -r env=prod"
-  command: [run, solution]
-  args: ["-r", "env=prod", "-o", "json"]
-  tags: [generated]
-  assertions:
-    - expression: 'size(__output) == 2'
-      message: __output should have 2 keys
-    - expression: '__output["deploy"]["status"] == "succeeded"'
-    - expression: '__output["notify"]["status"] == "succeeded"'
-  snapshot: "testdata/run-solution-env-prod.json"
+    description: 'Auto-generated test for: run solution -r env=prod'
+    command:
+        - run
+        - solution
+    args:
+        - -r
+        - env=prod
+        - -o
+        - json
+    tags:
+        - generated
+    assertions:
+        - expression: size(__output) == 5
+          message: __output should have 5 keys
+        - expression: size(__output["actions"]) == 2
+          message: __output["actions"] should have 2 keys
+        - expression: size(__output["actions"]["deploy"]) == 5
+          message: __output["actions"]["deploy"] should have 5 keys
+        - expression: size(__output["actions"]["notify"]) == 5
+          message: __output["actions"]["notify"] should have 5 keys
+        - expression: __output["status"] == "succeeded"
+    snapshot: testdata/run-solution-env-prod.json
+    masks:
+        - name: duration
+          pattern: (?m)^  "duration":\s*"[^"]*"
+          placeholder: '  "duration": "<DURATION>"'
 ```
 
 ---
 
-### Step 4 — Paste and Register the Tests
+### Step 4 -- Paste and Register the Tests
 
-Open `my-app.yaml` and add a `spec.testing.cases` section (or a compose test file — see the [compose test files](#compose-test-files) section). Paste the generated YAML under `cases:`:
+Open `my-app.yaml` and add a `spec.testing.cases` section (or a compose test file -- see the [compose test files](#compose-test-files) section). Paste the generated YAML under `cases:`:
 
 ```yaml
 spec:
   testing:
     cases:
       render-solution-env-prod:
-        description: "Auto-generated test for: render solution -r env=prod"
+        description: 'Auto-generated test for: render solution -r env=prod'
         command: [render, solution]
         args: ["-r", "env=prod", "-o", "json"]
         tags: [generated]
         assertions:
-          - expression: 'size(__output) == 3'
-            message: __output should have 3 keys
+          - expression: 'size(__output) == 5'
+            message: __output should have 5 keys
           - expression: 'size(__output["actions"]) == 2'
             message: __output["actions"] should have 2 keys
-          - expression: '__output["resolvers"]["environment"] == "prod"'
-          - expression: '__output["resolvers"]["region"] == "us-east-1"'
+          - expression: '__output["metadata"]["totalActions"] == 2'
+          - expression: '__output["metadata"]["totalPhases"] == 2'
         snapshot: "testdata/render-solution-env-prod.json"
 ```
 
@@ -1775,11 +1870,11 @@ Then run it:
 scafctl test functional -f my-app.yaml
 ```
 
-The test passes immediately — the snapshot was already written with correct content during generation.
+The test passes immediately -- the snapshot was already written with correct content during generation.
 
 ---
 
-### Step 5 — Override the Test Name
+### Step 5 -- Override the Test Name
 
 By default the test name is derived from the command and arguments. Use `--test-name` to set an explicit name:
 
@@ -1806,16 +1901,16 @@ The generator walks the JSON output to **depth 2** (root is depth 0, top-level k
 
 | Output value type | Generated assertion |
 |-------------------|--------------------|
-| `map` (object) | `size(__output["key"]) == N` — asserts the number of keys |
-| `array` | `size(__output["key"]) == N` — asserts the number of elements |
-| `string` | `__output["key"] == "value"` — exact string equality |
-| `number` | `__output["key"] == 42` — exact numeric equality |
-| `bool` | `__output["key"] == true` — exact boolean equality |
+| `map` (object) | `size(__output["key"]) == N` -- asserts the number of keys |
+| `array` | `size(__output["key"]) == N` -- asserts the number of elements |
+| `string` | `__output["key"] == "value"` -- exact string equality |
+| `number` | `__output["key"] == 42` -- exact numeric equality |
+| `bool` | `__output["key"] == true` -- exact boolean equality |
 | `null` | `__output["key"] == null` |
 
 Keys at depth 2 both emit a size assertion (if object/array) and recurse one level deeper. Up to **20 assertions** are generated per command.
 
-`__execution` metadata (timing, version information) is **excluded** from assertion derivation — this data is too volatile to assert on directly. It is still included in the snapshot for reference.
+`__execution` metadata (timing, version information) is **excluded** from assertion derivation -- this data is too volatile to assert on directly. It is still included in the snapshot for reference.
 
 > `-o json` is automatically appended to the generated test's `args` when it is not already present. This ensures `__output` is populated during test execution.
 
@@ -1828,7 +1923,7 @@ When `-o test` generates a test with a snapshot field, it immediately writes a n
 The snapshot:
 - Is written once during generation (no need to run `--update-snapshots` on first run)
 - Is normalized (deterministic key ordering, whitespace) so diffs are clean
-- Excludes no automatic fields — the full JSON output is captured
+- Excludes no automatic fields -- the full JSON output is captured
 
 To refresh a snapshot after an intentional change:
 
@@ -1847,10 +1942,10 @@ Generated tests are a **starting point**, not a final answer. After pasting, rev
 **Loosen or replace:** assertions for exact values that are expected to change between runs, e.g. a timestamp, a generated ID, or a version string. Replace these with existence checks or CEL expressions using `matches()`, `contains()`, or range checks:
 
 ```yaml
-# Too brittle — will break whenever the version bumps
+# Too brittle -- will break whenever the version bumps
 - expression: '__output["version"] == "1.0.0"'
 
-# Better — only assert the format
+# Better -- only assert the format
 - expression: '__output["version"].matches("^[0-9]+\\.[0-9]+\\.[0-9]+")'
 ```
 
@@ -1868,12 +1963,12 @@ Generated tests are a **starting point**, not a final answer. After pasting, rev
 ### Workflow Summary
 
 ```
-generate → curate → commit → CI
+generate -> curate -> commit -> CI
 ```
 
 1. Run the command with `-o test` for each scenario you want to protect
 2. Paste the output into `spec.testing.cases`
-3. Curate — loosen volatile assertions, add missing detail assertions, rename as needed
+3. Curate -- loosen volatile assertions, add missing detail assertions, rename as needed
 4. Commit both the test YAML and the `testdata/*.json` snapshot files
 5. `scafctl test functional` runs in CI on every push
 
@@ -1897,9 +1992,9 @@ This is the primary use case for requiring test files to be bundled and why `sca
 
 ## Next Steps
 
-- [Configuration Tutorial](config-tutorial.md) — Manage application configuration
-- [Snapshots Tutorial](snapshots-tutorial.md) — Capture and compare execution snapshots
-- [Resolver Tutorial](resolver-tutorial.md) — Deep dive into resolvers
-- [Provider Reference](provider-reference.md) — Complete provider documentation
+- [Configuration Tutorial](config-tutorial.md) -- Manage application configuration
+- [Snapshots Tutorial](snapshots-tutorial.md) -- Capture and compare execution snapshots
+- [Resolver Tutorial](resolver-tutorial.md) -- Deep dive into resolvers
+- [Provider Reference](provider-reference.md) -- Complete provider documentation
 
 ---

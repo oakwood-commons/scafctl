@@ -1,0 +1,4 @@
+serviceName: billing-api
+environment: prod
+replicas: 3
+registryToken: demo-registry-token

@@ -1,0 +1,45 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: output-dir-demo
+  version: 1.0.0
+  description: Demonstrates CWD resolver reads and --output-dir action writes
+
+spec:
+  resolvers:
+    # Resolvers always read from CWD
+    source-content:
+      description: Read source.txt from the caller working directory
+      type: string
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: source.txt
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__self.content"
+
+  workflow:
+    actions:
+      # Actions write to --output-dir when set
+      write-output:
+        description: Write result.txt to the effective output directory
+        provider: file
+        inputs:
+          operation: write
+          path: result.txt
+          content:
+            rslvr: source-content
+
+      write-cwd-ref:
+        description: Record the caller working directory via __cwd
+        provider: file
+        inputs:
+          operation: write
+          path: cwd-reference.txt
+          content:
+            expr: '"Source directory: " + __cwd + "\n"'

@@ -1,0 +1,84 @@
+# Run: scafctl run solution -f conditional-dryrun.yaml --dry-run
+# Run: scafctl run solution -f conditional-dryrun.yaml --dry-run -o json
+# Run: scafctl run solution -f conditional-dryrun.yaml --dry-run --verbose
+
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: conditional-dryrun-demo
+  displayName: Conditional Dryrun Demo
+  category: developer-tools
+  tags:
+    - conditional
+    - dry-run
+    - preview
+  description: |
+    Dry-run WhatIf with conditional (when) actions, multi-phase execution,
+    and finally actions. Resolvers execute normally to provide real data for
+    materializing template expressions in inputs.
+
+bundle:
+  plugins:
+    - name: exec
+      kind: provider
+      version: latest
+
+spec:
+  resolvers:
+    enabled:
+      description: Whether the feature is enabled
+      type: bool
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: true
+
+    app_name:
+      description: Application name
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "my-app"
+
+    replicas:
+      description: Number of replicas
+      type: int
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: 3
+
+  workflow:
+    actions:
+      setup:
+        description: Initial setup
+        provider: exec
+        inputs:
+          command: echo
+          args:
+            - tmpl: "Setting up {{ .app_name }}"
+
+      scale:
+        description: Scale the application (only when enabled)
+        dependsOn:
+          - setup
+        when:
+          expr: "_.enabled == true"
+        provider: exec
+        inputs:
+          command: echo
+          args:
+            - tmpl: "Scaling {{ .app_name }} to {{ .replicas }} replicas"
+
+    finally:
+      cleanup:
+        description: Cleanup temporary resources
+        provider: exec
+        inputs:
+          command: echo
+          args:
+            - tmpl: "Cleaning up after {{ .app_name }}"

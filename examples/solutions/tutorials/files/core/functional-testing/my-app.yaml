@@ -1,0 +1,49 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: my-app
+  version: 1.0.0
+  description: Application workflow used to demonstrate -o test generation
+
+bundle:
+  plugins:
+    - name: exec
+      kind: provider
+      version: latest
+
+spec:
+  resolvers:
+    environment:
+      description: Target deployment environment
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+              default: dev
+
+    region:
+      description: Target cloud region
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: us-east-1
+
+  workflow:
+    actions:
+      deploy:
+        description: Deploy to the selected environment and region
+        provider: exec
+        inputs:
+          command:
+            expr: '"echo deploying to " + _.environment + " in " + _.region'
+      notify:
+        description: Notify stakeholders after deployment
+        dependsOn: [deploy]
+        provider: exec
+        inputs:
+          command:
+            expr: '"echo notifying stakeholders for " + _.environment'

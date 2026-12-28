@@ -1,0 +1,176 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: service-scaffold
+  version: 1.0.0
+  displayName: Service Manifest Scaffold
+  description: Render a Kubernetes Deployment manifest for dev or prod environments
+  category: scaffolding
+  tags:
+    - kubernetes
+    - scaffolding
+  usage:
+    synopsis: Generate a Kubernetes Deployment manifest for a service and target environment.
+    details: |
+      Renders templates/service.yaml.tmpl using environment-specific sizing from
+      configs/<environment>.yaml and writes the resulting manifest to outputPath.
+    examples:
+      - description: Generate a dev manifest using defaults
+        command: scafctl run solution service-scaffold
+      - description: Generate a production manifest for billing-api
+        command: scafctl run solution service-scaffold serviceName=billing-api environment=prod
+      - description: Remove the generated manifest file
+        command: scafctl run solution service-scaffold -a clean
+
+bundle:
+  include:
+    - "configs/*.yaml"
+    - "templates/**/*.tmpl"
+
+spec:
+  resolvers:
+    serviceName:
+      description: Lowercase kebab-case service name
+      type: string
+      example: billing-api
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: serviceName
+              default: sample-service
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "__self.matches('^[a-z][a-z0-9-]{1,38}[a-z0-9]$')"
+              message: serviceName must be lowercase kebab-case (3-40 chars)
+
+    environment:
+      description: Target deployment environment (dev or prod)
+      type: string
+      example: dev
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: environment
+              default: dev
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "__self in ['dev', 'prod']"
+              message: environment must be either dev or prod
+
+    outputPath:
+      description: Destination path for the rendered manifest
+      type: string
+      example: ./generated/service.yaml
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: outputPath
+              default: ./generated/service.yaml
+
+    envConfig:
+      description: Parsed environment sizing configuration
+      type: any
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path:
+                expr: "'configs/' + _.environment + '.yaml'"
+              parse: yaml
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__self.object"
+
+    renderedManifest:
+      description: Rendered Kubernetes Deployment YAML
+      type: string
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: templates/service.yaml.tmpl
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__self.content"
+          - provider: go-template
+            inputs:
+              name: service-manifest
+              template:
+                expr: "__self"
+              data:
+                expr: >
+                  {
+                    'serviceName': _.serviceName,
+                    'environment': _.environment,
+                    'replicas': _.envConfig.replicas,
+                    'port': _.envConfig.port
+                  }
+
+  workflow:
+    actions:
+      write-manifest:
+        description: Write the rendered Kubernetes manifest to outputPath
+        explicit: false
+        provider: file
+        inputs:
+          operation: write
+          path:
+            rslvr: outputPath
+          content:
+            rslvr: renderedManifest
+          onConflict: overwrite
+
+      print-summary:
+        description: Print a confirmation summary after writing the manifest
+        dependsOn:
+          - write-manifest
+        provider: message
+        inputs:
+          type: success
+          message:
+            tmpl: "Wrote {{ .serviceName }} ({{ .environment }}) manifest to {{ .outputPath }}"
+
+      clean:
+        description: Remove the generated manifest file
+        explicit: true
+        provider: file
+        inputs:
+          operation: delete
+          path:
+            rslvr: outputPath
+
+  testing:
+    cases:
+      default-scaffold:
+        description: Default workflow writes the dev manifest
+        command: [run, solution]
+        assertions:
+          - expression: "__exitCode == 0"
+          - contains: "Wrote sample-service (dev)"
+      prod-resolvers:
+        description: Prod environment resolves 3 replicas and port 8443
+        command: [run, resolver]
+        args: ["serviceName=billing-api", "environment=prod", "-o", "json"]
+        assertions:
+          - expression: "__exitCode == 0"
+          - contains: "replicas: 3"
+          - contains: "containerPort: 8443"
+      clean-dry-run:
+        description: Opt-in clean action previews deletion cleanly
+        command: [run, solution]
+        args: ["-a", "clean", "--dry-run"]
+        assertions:
+          - expression: "__exitCode == 0"
