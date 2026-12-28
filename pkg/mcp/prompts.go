@@ -302,6 +302,7 @@ Follow these rules when creating the solution:
   NEVER set type: string on resolvers using providers that return objects (e.g., http returns {statusCode, body, headers}).
   When in doubt, omit the type field entirely.
 - Actions go under spec.workflow.actions.<name> with provider and inputs
+- For multi-file generator solutions (especially file 'write-tree'), set spec.workflow.defaultOutputDir (e.g. defaultOutputDir: ./output or a solution-named folder) paired with 'basePath: .' in file/directory actions so bare runs create a clean subfolder while '--output-dir .' or '--output-dir ~/labs' override cleanly without double-nesting. Set 'defaultOutputDir: .' to opt into writing directly to CWD
 - Default actions omit explicit (or set explicit: false) so bare 'scafctl run solution' executes them; set explicit: true on optional/auxiliary actions so they run only when selected via '--action <name>' (or pulled in via dependsOn by a selected action). Keep at least one default action in catalog/bundled solutions so 'scafctl run solution <name>' executes a default workflow
 - When an action sets continueOnError: true and fails, independent branches continue, while downstream actions declaring dependsOn on that failed action are skipped (dependency-failed); place unconditional cleanup in spec.workflow.finally
 - To reuse one request shape across many call sites, define it once under spec.calls.<name> (typed args + provider + inputs referencing args via _.args.x in CEL and {{ .args.x }} in Go templates), then invoke it from any resolve/transform/validate step or action with call: + args: instead of provider: + inputs:. A host step sets EXACTLY ONE of call or provider. Set dedup: true on a definition to collapse identical bound-arg invocations within a single run (in-memory only). Call explain_concepts with concept "call" for details.
@@ -311,9 +312,10 @@ Follow these rules when creating the solution:
 - Resolver dependsOn is AUTO-INFERRED from value references (expr:, rslvr:, tmpl:) — only add explicit dependsOn when a resolver must run after another without referencing its value
 - Action dependsOn within the same section is auto-inferred from __actions references
 - Use when clauses (CEL expressions) for conditional execution
-- CEL context variables available in resolver when/inputs: _ (resolved values), __plan (pre-execution topology)
+- CEL context variables available in resolver when/inputs: _ (resolved values), __plan (pre-execution topology), __cwd (caller invoking directory, empty in API mode)
   - __plan["resolverName"].phase, __plan["resolverName"].dependsOn, __plan["resolverName"].dependencyCount
-- CEL context variables available in action when/inputs: _ (resolved values), __execution (resolver metadata), __actions (prior action results)
+- CEL context variables available in action when/inputs and workflow.outputs: _ (resolved values), __execution (resolver metadata), __actions (prior action results), __cwd, __outputDir (effective output directory, empty in API mode)
+  - file and directory actions already resolve relative path/basePath inputs against __outputDir automatically; never prepend __outputDir to path/basePath
   - Gate actions on resolver outcomes: __execution["resolvers"]["name"]["status"] == "success"
   - Access phase count: __execution["summary"]["phaseCount"]
 - For exec provider actions: the input field is "command" (string), NOT "cmd". Always use get_provider_schema to verify required fields.
@@ -518,6 +520,7 @@ func (s *Server) handleAddActionPrompt(_ context.Context, request mcp.GetPromptR
 	featureHints = append(featureHints, "retry: { maxAttempts, backoff: fixed|linear|exponential, initialDelay, maxDelay }")
 	featureHints = append(featureHints, "forEach: { in: <ValueRef>, item: 'item', index: 'index', concurrency: N }")
 	featureHints = append(featureHints, "timeout: duration string (e.g., '30s', '5m')")
+	featureHints = append(featureHints, "defaultOutputDir & __outputDir: set spec.workflow.defaultOutputDir (e.g. ./output paired with basePath: .) for multi-file generators; file/directory paths resolve against the effective output directory automatically, while __outputDir exposes that directory path to message, exec, or workflow.outputs (empty in API mode)")
 
 	prompt := fmt.Sprintf(`Add a new action using the %q provider to an existing solution's workflow.
 Purpose: %s

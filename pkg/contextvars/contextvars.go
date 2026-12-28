@@ -171,6 +171,13 @@ var builtinVariables = []ContextVariable{
 		Example:     "__cwd + \"/dist\"",
 	},
 	{
+		Name:        celexp.VarOutputDir, // "__outputDir"
+		Languages:   langBoth,
+		Phases:      []string{PhaseAction, PhaseOutput},
+		Description: "The effective target output directory for workflow actions and outputs, resolved by precedence: --output-dir / output_dir > action.outputDir > spec.workflow.defaultOutputDir > caller working directory. Available in action inputs, when conditions, workflow.env, and workflow.outputs in both CEL (__outputDir) and Go templates ({{ .__outputDir }}). Empty when running on the multi-tenant API server (runmode.API). Note: file and directory actions already resolve relative path/basePath inputs against the output directory automatically, so do not prepend __outputDir there.",
+		Example:     "__outputDir + \"/summary.txt\"",
+	},
+	{
 		Name:        celexp.VarRequest, // "__request"
 		Languages:   langBoth,
 		Phases:      []string{PhaseResolve, PhaseTransform, PhaseValidate, PhaseForEach, PhaseAction, PhaseOutput, PhaseError},

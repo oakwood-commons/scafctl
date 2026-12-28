@@ -83,16 +83,18 @@ spec:
   # ACTIONS: Write rendered + verbatim files to disk
   # ===========================================================================
   workflow:
+    defaultOutputDir: ./output
     actions:
       writeFiles:
         description: >
-          Write every entry under ./output, preserving directory structure and
+          Write every entry under the effective output directory (defaults to
+          ./output via defaultOutputDir), preserving directory structure and
           stripping the trailing extension (config.yaml.tpl -> config.yaml,
           workflow.yaml.raw -> workflow.yaml).
         provider: file
         inputs:
           operation: write-tree
-          basePath: ./output
+          basePath: .
           entries:
             rslvr: rendered
           outputPath: >-

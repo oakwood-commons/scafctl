@@ -5,7 +5,7 @@ weight: 87
 
 # Output Directory Tutorial
 
-This tutorial walks you through using the `--output-dir` flag to redirect action output to a specific directory. You'll learn the phase-based directory model, how resolvers and actions differ in path handling, and how to reference the original working directory with `__cwd`.
+This tutorial walks you through controlling where workflow actions write files using `--output-dir`, `spec.workflow.defaultOutputDir`, `~` home directory expansion, `__outputDir`, and `__cwd`.
 
 ## Prerequisites
 
@@ -46,10 +46,17 @@ scafctl execution has two phases with different directory semantics:
 
 | Phase | Directory | Purpose |
 |-------|-----------|---------|
-| **Resolvers** | CWD (always) | Gather data — read files, query APIs, compute values |
-| **Actions** | `--output-dir` (when set) | Produce output — write files, run commands, create directories |
+| **Resolvers** | CWD (always) | Gather data -- read files, query APIs, compute values |
+| **Actions** | Effective output dir | Produce output -- write files, run commands, create directories |
 
-When `--output-dir` is not set, actions also use CWD (fully backward compatible).
+Action output directory precedence:
+
+1. `--output-dir` CLI flag / MCP `output_dir` (supports leading `~` expansion)
+2. `action.outputDir` in config (supports leading `~` expansion)
+3. `spec.workflow.defaultOutputDir` on the solution (relative subpath or `.`, contained within CWD)
+4. Current working directory (CWD)
+
+When `--output-dir`, `action.outputDir`, and `defaultOutputDir` are unset, actions write to CWD.
 
 ```
 CWD (current working directory)
@@ -139,6 +146,47 @@ ls -la
 ```
 
 The resolver read `source.txt` from CWD. The action wrote `result.txt` to `/tmp/demo-output`.
+
+---
+
+## Anti-Tarbomb Multi-File Generators with `defaultOutputDir`
+
+For solutions that write multiple files (especially with `file` `write-tree`), declare `spec.workflow.defaultOutputDir` and keep `basePath: .` on the action:
+
+```yaml
+spec:
+  workflow:
+    defaultOutputDir: my-project
+    actions:
+      write-files:
+        provider: file
+        inputs:
+          operation: write-tree
+          basePath: .
+          entries:
+            rslvr: rendered
+      summary:
+        dependsOn: [write-files]
+        provider: message
+        inputs:
+          message:
+            expr: '"Generated project in " + __outputDir'
+```
+
+Now callers get clean behavior in every mode:
+
+```bash
+# Default: writes cleanly into ./my-project/ without scattering files into CWD
+scafctl run solution -f solution.yaml
+
+# Write directly into the current directory (overrides defaultOutputDir)
+scafctl run solution -f solution.yaml --output-dir .
+
+# Expand ~ and write directly into ~/labs/ (no double ~/labs/my-project nesting)
+scafctl run solution -f solution.yaml --output-dir "~/labs"
+```
+
+Use `__outputDir` in `message` summaries, `exec` commands, or `workflow.outputs`, and do not prepend it to `file` or `directory` `path` / `basePath` inputs (which already resolve relative to the effective output directory automatically; `redundant-output-dir-var` warns on unnecessary `__outputDir` prefixes).
 
 ---
 

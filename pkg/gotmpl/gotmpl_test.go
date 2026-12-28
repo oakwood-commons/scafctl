@@ -974,7 +974,8 @@ func TestExtFunctionList_FuncMap_Empty(t *testing.T) {
 
 func TestExecute_UnderscoreAliasExcludesRequestMetadata(t *testing.T) {
 	input := map[string]any{
-		"env": "prod",
+		"env":         "prod",
+		"__outputDir": "/tmp/out-dir",
 		"__request": map[string]any{
 			"authenticated": true,
 			"callerType":    "user",
@@ -984,10 +985,28 @@ func TestExecute_UnderscoreAliasExcludesRequestMetadata(t *testing.T) {
 	}
 
 	res, err := Execute(context.Background(), TemplateOptions{
-		Content: `{{ .__request.callerType }}|{{ range $k, $v := ._ }}{{ $k }}={{ $v }};{{ end }}`,
+		Content: `{{ .__request.callerType }}|{{ .__outputDir }}|{{ range $k, $v := ._ }}{{ $k }}={{ $v }};{{ end }}`,
 		Data:    input,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "user|env=prod;", res.Output)
+	assert.Equal(t, "user|/tmp/out-dir|env=prod;", res.Output)
 	assert.Contains(t, input, "__request", "caller map must not be mutated")
+	assert.Contains(t, input, "__outputDir", "caller map must not be mutated")
+
+	// Pre-populated "_" map containing __outputDir must also be cleaned without mutating the caller map.
+	preAlias := map[string]any{
+		"env":         "prod",
+		"__outputDir": "/tmp/out-dir",
+		"_": map[string]any{
+			"env":         "prod",
+			"__outputDir": "/tmp/out-dir",
+		},
+	}
+	resPre, errPre := Execute(context.Background(), TemplateOptions{
+		Content: `{{ .__outputDir }}|{{ range $k, $v := ._ }}{{ $k }}={{ $v }};{{ end }}`,
+		Data:    preAlias,
+	})
+	require.NoError(t, errPre)
+	assert.Equal(t, "/tmp/out-dir|env=prod;", resPre.Output)
+	assert.Contains(t, preAlias["_"].(map[string]any), "__outputDir", "pre-existing alias map must not be mutated")
 }

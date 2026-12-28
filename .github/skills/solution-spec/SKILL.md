@@ -141,6 +141,7 @@ exact shape with `explain_kind workflow` / `explain_kind action`.
 ```yaml
 spec:
   workflow:
+    defaultOutputDir: ./output # Relative anti-tarbomb default (--output-dir > action.outputDir > defaultOutputDir > CWD; '.' opts into CWD)
     resultSchemaMode: error   # error | warn | ignore
     actions:
       write-config:
@@ -160,10 +161,15 @@ spec:
 ### Action-Specific Context
 
 Actions get extra context variables not available to resolvers: `__actions`
-(completed action results), `__execution` (resolver execution metadata), and
-`__cwd`. In actions, `__error` is a structured map (`__error.message`,
-`__error.statusCode`, `__error.type`, `__error.exitCode`, `__error.attempt`,
-`__error.maxAttempts`). See `list_context_variables phase=action`.
+(completed action results), `__execution` (resolver execution metadata),
+`__outputDir` (effective resolved output directory in action and `output`
+phases, empty on the multi-tenant API server), and `__cwd`. Note that `file`
+and `directory` actions already resolve relative `path` / `basePath` inputs
+against the effective output directory automatically, so do not prepend
+`__outputDir` to them (enforced by `redundant-output-dir-var`). In actions,
+`__error` is a structured map (`__error.message`, `__error.statusCode`,
+`__error.type`, `__error.exitCode`, `__error.attempt`, `__error.maxAttempts`).
+See `list_context_variables phase=action`.
 
 ## Testing
 
@@ -212,7 +218,7 @@ golden files with `--update-snapshots`.
 `scafctl` uses the same `Solution` YAML schema for two distinct archetypes:
 
 - **`actions.yaml` (repo task runner)**: Checked into an application/library repo root and auto-discovered first in `DiscoveryModeAction` (`scafctl run action <name>`). Selective tasks (`build`, `test`, `lint`, `release`) may all set `explicit: true`.
-- **`solution.yaml` (distributable catalog package)**: Lives in a dedicated `sln-<name>` repository and publishes to `ghcr.io/<org>/solutions/<name>:<version>` for zero-clone execution (`scafctl run solution <name> key=value`).
+- **`solution.yaml` (distributable catalog package)**: Lives in a dedicated `sln-<name>` repository and publishes to `ghcr.io/<org>/solutions/<name>:<version>` for zero-clone execution (`scafctl run solution <name> key=value`). For multi-file generators using `file` `write-tree`, set `spec.workflow.defaultOutputDir` (with `basePath: .`) so bare runs write cleanly to a subfolder while `--output-dir .` and `--output-dir ~/...` override cleanly (`missing-default-output-dir`, `invalid-default-output-dir`).
 - **`explicit` & `internal` action gating**: Workflow actions default to `explicit: false` and execute during a bare `scafctl run solution <name>`. Mark opt-in or destructive helpers (`clean`, `teardown`, `release`) with `explicit: true` (invoked via `-a <action>` or `scafctl run action <action> -s <name>`), and mark internal DAG sub-steps with `internal: true` (often paired with `explicit: true` when only referenced via `dependsOn` or `__actions`, checked by `unused-internal-action`) so `get solution --usage` and `run action --list` stay focused on consumer entrypoints. Leaving *every* action `explicit: true` in a bundled or non-task `solution.yaml` triggers the `no-default-action` lint warning (fatal under `validate --strict`).
 - **Bundle root boundary & `solution.lock`**: All static file paths, `bundle.include` globs (required for dynamic `expr:`/`tmpl:` file paths and also used to stage files into `scafctl test` sandboxes), `compose` partials, and symlinks must stay inside the `solution.yaml` directory -- `../` escapes are rejected. Declare external/official plugins in `bundle.plugins` (never built-in providers, enforced by `builtin-in-bundle-plugins`); `package solution` pins digests in `solution.lock` (`lock update` refreshes locks).
 - **Pre-publish & push flow**: Verify with `validate -f ./solution.yaml --strict`, `test -f ./solution.yaml`, `get solution -f ./solution.yaml --usage` (enriched by `metadata.usage`), and `package_solution` (`dry_run: true` by default) / `scafctl package solution --dry-run`. Package and publish with `scafctl package solution -f ./solution.yaml` and `scafctl catalog push <name>@<version> -c <catalog>` (attaches an SPDX 2.3 SBOM referrer by default).
@@ -247,7 +253,7 @@ Follow this provider-selection hierarchy in both `solution.yaml` and `actions.ya
 - `Solution`: Top-level with APIVersion, Kind, Metadata, Catalog, Spec
 - `Resolver`: Name, Type, Phases (Resolve/Transform/Validate), When, DependsOn
 - `ValueRef`: Literal | Resolver (`rslvr`) | Expr (`expr`) | Tmpl (`tmpl`) | Secret (`scrt`) | Token (`tkn`)
-- `Workflow`: Actions map, ResultSchemaMode
+- `Workflow`: Actions map, Finally map, Env map, Outputs map, DefaultOutputDir (`*ValueRef`), ResultSchemaMode
 - `Action`: Provider, Inputs, DependsOn, When, ContinueOnError, Retry, ForEach
 
 ## Key Packages

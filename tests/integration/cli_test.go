@@ -14165,6 +14165,147 @@ func TestIntegration_RunSolution_CatalogOutputDirOverridesCWD(t *testing.T) {
 		"action output should not land in CWD when --output-dir is set")
 }
 
+func TestIntegration_RunSolution_DefaultOutputDir(t *testing.T) {
+	t.Parallel()
+
+	const solYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: default-output-integration
+  version: 1.0.0
+spec:
+  resolvers:
+    folder:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: folder
+              default: scafctl-tutorials
+    ignored:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: unused
+  workflow:
+    defaultOutputDir:
+      rslvr: folder
+    actions:
+      write:
+        provider: file
+        inputs:
+          operation: write
+          path: nested/hello.txt
+          createDirs: true
+          content:
+            expr: '"out=" + __outputDir'
+      clean:
+        explicit: true
+        provider: file
+        inputs:
+          operation: delete
+          path: nested/hello.txt
+    outputs:
+      dir:
+        value:
+          expr: __outputDir
+`
+
+	t.Run("writes to defaultOutputDir subfolder on bare run", func(t *testing.T) {
+		t.Parallel()
+		workDir, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err)
+		solFile := filepath.Join(workDir, "solution.yaml")
+		require.NoError(t, os.WriteFile(solFile, []byte(solYAML), 0o600))
+
+		_, stderr, exitCode := runScafctlInDir(t, workDir, "run", "solution", "-f", solFile)
+		require.Equalf(t, 0, exitCode, "run failed: %s", stderr)
+
+		targetFile := filepath.Join(workDir, "scafctl-tutorials", "nested", "hello.txt")
+		assert.FileExists(t, targetFile)
+		data, err := os.ReadFile(targetFile)
+		require.NoError(t, err)
+		assert.Contains(t, string(data), filepath.Join(workDir, "scafctl-tutorials"))
+		assert.NoFileExists(t, filepath.Join(workDir, "nested", "hello.txt"))
+	})
+
+	t.Run("explicit --output-dir . overrides defaultOutputDir and writes directly to CWD", func(t *testing.T) {
+		t.Parallel()
+		workDir := t.TempDir()
+		solFile := filepath.Join(workDir, "solution.yaml")
+		require.NoError(t, os.WriteFile(solFile, []byte(solYAML), 0o600))
+
+		_, stderr, exitCode := runScafctlInDir(t, workDir, "run", "solution", "-f", solFile, "--output-dir", ".")
+		require.Equalf(t, 0, exitCode, "run failed: %s", stderr)
+
+		assert.FileExists(t, filepath.Join(workDir, "nested", "hello.txt"))
+		assert.NoDirExists(t, filepath.Join(workDir, "scafctl-tutorials"))
+	})
+
+	t.Run("explicit --output-dir ~/labs expands tilde without nesting defaultOutputDir", func(t *testing.T) {
+		t.Parallel()
+		workDir := t.TempDir()
+		fakeHome := t.TempDir()
+		solFile := filepath.Join(workDir, "solution.yaml")
+		require.NoError(t, os.WriteFile(solFile, []byte(solYAML), 0o600))
+
+		env := map[string]string{
+			"HOME":        fakeHome,
+			"USERPROFILE": fakeHome,
+		}
+		_, stderr, exitCode := runScafctlWithEnvInDir(t, workDir, env, "run", "solution", "-f", solFile, "--output-dir", "~/labs")
+		require.Equalf(t, 0, exitCode, "run failed: %s", stderr)
+
+		assert.FileExists(t, filepath.Join(fakeHome, "labs", "nested", "hello.txt"))
+		assert.NoDirExists(t, filepath.Join(fakeHome, "labs", "scafctl-tutorials"))
+	})
+
+	t.Run("selective run action retains dynamic defaultOutputDir resolver dep", func(t *testing.T) {
+		t.Parallel()
+		workDir := t.TempDir()
+		solFile := filepath.Join(workDir, "solution.yaml")
+		require.NoError(t, os.WriteFile(solFile, []byte(solYAML), 0o600))
+
+		_, stderr, exitCode := runScafctlInDir(t, workDir, "run", "solution", "-f", solFile, "folder=custom-lab")
+		require.Equalf(t, 0, exitCode, "initial write failed: %s", stderr)
+		targetFile := filepath.Join(workDir, "custom-lab", "nested", "hello.txt")
+		require.FileExists(t, targetFile)
+
+		_, stderr, exitCode = runScafctlInDir(t, workDir, "run", "action", "clean", "-f", solFile, "folder=custom-lab")
+		require.Equalf(t, 0, exitCode, "run action clean failed: %s", stderr)
+		assert.NoFileExists(t, targetFile)
+	})
+
+	t.Run("dry-run reports effective outputDir and resolves __outputDir without creating dir", func(t *testing.T) {
+		t.Parallel()
+		workDir, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err)
+		solFile := filepath.Join(workDir, "solution.yaml")
+		require.NoError(t, os.WriteFile(solFile, []byte(solYAML), 0o600))
+
+		stdout, stderr, exitCode := runScafctlInDir(t, workDir, "run", "solution", "-f", solFile, "--dry-run", "--verbose", "-o", "json")
+		require.Equalf(t, 0, exitCode, "dry-run failed: %s", stderr)
+
+		expectedDir := filepath.Join(workDir, "scafctl-tutorials")
+		assert.Contains(t, stdout, expectedDir)
+		assert.NoDirExists(t, expectedDir)
+	})
+
+	t.Run("rejects dynamic defaultOutputDir escaping CWD", func(t *testing.T) {
+		t.Parallel()
+		workDir := t.TempDir()
+		solFile := filepath.Join(workDir, "solution.yaml")
+		require.NoError(t, os.WriteFile(solFile, []byte(solYAML), 0o600))
+
+		_, stderr, exitCode := runScafctlInDir(t, workDir, "run", "solution", "-f", solFile, "folder=../escape")
+		assert.NotEqual(t, 0, exitCode)
+		assert.Contains(t, stderr, "defaultOutputDir")
+	})
+}
+
 // ============================================================================
 // Telemetry Flag Tests
 // ============================================================================

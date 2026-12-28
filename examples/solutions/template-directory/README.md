@@ -27,7 +27,11 @@ template-directory/
 ## Running
 
 ```bash
+# Default target comes from spec.workflow.defaultOutputDir: ./output
 scafctl run solution -f examples/solutions/template-directory/solution.yaml
+
+# Override output directory cleanly without double-nesting:
+scafctl run solution -f examples/solutions/template-directory/solution.yaml --output-dir .
 ```
 
 ## Output

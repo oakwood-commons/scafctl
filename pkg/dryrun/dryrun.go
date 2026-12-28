@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
+	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/oakwood-commons/scafctl/pkg/state"
@@ -36,6 +38,7 @@ type Report struct {
 	Solution     string         `json:"solution" yaml:"solution" doc:"Solution name" maxLength:"256" example:"my-solution"`
 	Version      string         `json:"version,omitempty" yaml:"version,omitempty" doc:"Solution version" maxLength:"64" example:"1.0.0"`
 	HasWorkflow  bool           `json:"hasWorkflow" yaml:"hasWorkflow" doc:"Whether the solution has a workflow"`
+	OutputDir    string         `json:"outputDir,omitempty" yaml:"outputDir,omitempty" doc:"Effective output directory when set via --output-dir, config, or workflow.defaultOutputDir" maxLength:"4096" example:"/tmp/output"`
 	ActionPlan   []WhatIfAction `json:"actionPlan,omitempty" yaml:"actionPlan,omitempty" doc:"Planned action execution order with WhatIf descriptions" maxItems:"1000"`
 	TotalActions int            `json:"totalActions,omitempty" yaml:"totalActions,omitempty" doc:"Total number of planned actions" maximum:"1000" example:"5"`
 	TotalPhases  int            `json:"totalPhases,omitempty" yaml:"totalPhases,omitempty" doc:"Total number of execution phases" maximum:"100" example:"3"`
@@ -239,6 +242,87 @@ func sensitiveResolverSet(
 	return names
 }
 
+func resolveDryRunOutputDirVars(ctx context.Context, graph *action.Graph, resolverData map[string]any, planOutputDir string) {
+	if graph == nil || len(graph.Actions) == 0 {
+		return
+	}
+	planVars := map[string]any{
+		celexp.VarOutputDir: planOutputDir,
+		celexp.VarRequest:   spec.ResolveRequestMetadata(ctx, resolverData),
+	}
+	for _, ea := range graph.Actions {
+		if ea == nil {
+			continue
+		}
+		if !ea.WhenSkipped && ea.When != nil && ea.When.Expr != nil {
+			if whenVars, err := ea.When.Expr.RequiredVariables(ctx); err == nil && slices.Contains(whenVars, celexp.VarOutputDir) {
+				if !whenVarsContainRuntimeState(whenVars, graph.AliasMap) {
+					res, evalErr := celexp.EvaluateExpression(ctx, string(*ea.When.Expr), resolverData, planVars)
+					if evalErr == nil && res == false {
+						ea.WhenSkipped = true
+						ea.MaterializedInputs = nil
+						ea.DeferredInputs = nil
+						continue
+					}
+				}
+			}
+		}
+		if ea.WhenSkipped || len(ea.DeferredInputs) == 0 {
+			continue
+		}
+		for inputKey, dv := range ea.DeferredInputs {
+			if dv == nil || dv.WorkflowEnvEntry || dv.OriginalValueRef == nil || !valueRefHasOnlyOutputDirRuntimeVar(dv.OriginalValueRef, graph.AliasMap) {
+				continue
+			}
+			resolvedVal, evalErr := dv.Evaluate(ctx, resolverData, planVars)
+			if evalErr != nil {
+				continue
+			}
+			if ea.MaterializedInputs == nil {
+				ea.MaterializedInputs = make(map[string]any)
+			}
+			ea.MaterializedInputs[inputKey] = resolvedVal
+			delete(ea.DeferredInputs, inputKey)
+		}
+		if len(ea.DeferredInputs) == 0 {
+			ea.DeferredInputs = nil
+		}
+	}
+}
+
+func whenVarsContainRuntimeState(vars []string, aliasMap map[string]string) bool {
+	for _, v := range vars {
+		switch v {
+		case celexp.VarActions, celexp.VarCwd, celexp.VarExecution:
+			return true
+		}
+		if _, isAlias := aliasMap[v]; isAlias {
+			return true
+		}
+	}
+	return false
+}
+
+func valueRefHasOnlyOutputDirRuntimeVar(vr *spec.ValueRef, aliasMap map[string]string) bool {
+	if vr == nil || vr.ContainsCredentialRef() {
+		return false
+	}
+	vars := vr.ReferencedVariables()
+	if _, ok := vars[celexp.VarOutputDir]; !ok {
+		return false
+	}
+	for varName := range vars {
+		switch varName {
+		case celexp.VarActions, "__dynamic_root", "__dynamic_actions", celexp.VarCwd, celexp.VarExecution, celexp.VarItem, celexp.VarIndex:
+			return false
+		}
+		if _, isAlias := aliasMap[varName]; isAlias {
+			return false
+		}
+	}
+	return true
+}
+
 // Generate builds a structured WhatIf dry-run report from a solution and
 // pre-executed resolver data. Callers must execute resolvers (normally, not
 // mocked) themselves and pass the data via Options.ResolverData.
@@ -284,6 +368,24 @@ func Generate(ctx context.Context, sol *solution.Solution, opts Options) (*Repor
 		workflow = sol.Spec.Workflow
 	}
 
+	var sensitiveVals []any
+	sensitive := sensitiveResolverSet(sol, opts.ResolverContext, opts.SensitiveResolvers, reg)
+	if len(sensitive) > 0 {
+		sensitiveVals = execute.CollectSensitiveResolverValues(sol, opts.ResolverContext, resolverData)
+		for name := range sensitive {
+			if opts.ResolverContext != nil {
+				if r, ok := opts.ResolverContext.GetResult(name); ok && r != nil && r.Value != nil {
+					sensitiveVals = append(sensitiveVals, r.Value)
+					continue
+				}
+			}
+			if v, ok := resolverData[name]; ok && v != nil {
+				sensitiveVals = append(sensitiveVals, v)
+			}
+		}
+		ctx, tracker = execute.EnsureRedactionTracker(ctx, sensitiveVals)
+	}
+
 	// Build action plan with WhatIf messages
 	if workflow != nil {
 		if sol != nil && sol.Spec.HasFunctions() {
@@ -297,7 +399,43 @@ func Generate(ctx context.Context, sol *solution.Solution, opts Options) (*Repor
 			}
 		}
 
-		sensitive := sensitiveResolverSet(sol, opts.ResolverContext, opts.SensitiveResolvers, reg)
+		baseCwd := opts.Cwd
+		if baseCwd == "" && runmode.FromContext(ctx) != runmode.API {
+			if wd, ok := provider.WorkingDirectoryFromContext(ctx); ok && wd != "" {
+				baseCwd = wd
+			} else if invDir, ok := provider.InvokingDirectoryFromContext(ctx); ok && invDir != "" {
+				baseCwd = invDir
+			} else if wd, wdErr := provider.GetWorkingDirectory(ctx); wdErr == nil {
+				baseCwd = wd
+			}
+		}
+
+		if outDir, hasOutDir := provider.OutputDirectoryFromContext(ctx); (!hasOutDir || outDir == "") && runmode.FromContext(ctx) != runmode.API {
+			cfgOutDir := execute.ActionExecutionConfigFromContext(ctx).OutputDir
+			if cfgOutDir != "" || workflow.DefaultOutputDir != nil {
+				resolvedOutDir, defErr := execute.ResolveEffectiveOutputDir(ctx, cfgOutDir, sol, workflow, resolverData, baseCwd, true, sensitive)
+				if defErr != nil {
+					prefix := "defaultOutputDir evaluation failed"
+					if cfgOutDir != "" {
+						prefix = "output directory resolution failed"
+					}
+					report.Warnings = append(report.Warnings, redact.DisplayError(fmt.Errorf("%s: %w", prefix, defErr), sensitiveVals, tracker).Error())
+				} else if resolvedOutDir != "" {
+					ctx = provider.WithOutputDirectory(ctx, resolvedOutDir)
+				}
+			}
+		}
+
+		planOutputDir := ""
+		if runmode.FromContext(ctx) != runmode.API {
+			if outDir, ok := provider.OutputDirectoryFromContext(ctx); ok && outDir != "" {
+				planOutputDir = outDir
+				report.OutputDir = tracker.RedactString(outDir)
+			} else {
+				planOutputDir = baseCwd
+			}
+		}
+
 		graph, err := action.BuildGraph(ctx, workflow, resolverData, &action.BuildGraphOptions{
 			Registry:      reg,
 			Calls:         sol.Spec.Calls,
@@ -310,6 +448,7 @@ func Generate(ctx context.Context, sol *solution.Solution, opts Options) (*Repor
 				report.Warnings = append(report.Warnings, tracker.RedactString(fmt.Sprintf("action graph build failed: %v", err)))
 			}
 		} else {
+			resolveDryRunOutputDirVars(ctx, graph, resolverData, planOutputDir)
 			// Preserve unredacted materialized inputs for composite providers before
 			// RedactGraphInputs replaces sensitive values in place with [REDACTED].
 			var rawNestedInputs map[string]map[string]any
@@ -621,7 +760,7 @@ func valueRefReferencesRuntimeState(vr *spec.ValueRef, aliasMap map[string]strin
 	}
 	for varName := range vr.ReferencedVariables() {
 		switch varName {
-		case celexp.VarActions, celexp.VarCwd, celexp.VarExecution, celexp.VarRequest, "__dynamic_root", "__dynamic_actions":
+		case celexp.VarActions, celexp.VarCwd, celexp.VarOutputDir, celexp.VarExecution, celexp.VarRequest, "__dynamic_root", "__dynamic_actions":
 			return true
 		}
 		if _, isAlias := aliasMap[varName]; isAlias {

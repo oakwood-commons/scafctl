@@ -19,6 +19,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/fingerprint"
 	"github.com/oakwood-commons/scafctl/pkg/graphview"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -411,6 +412,22 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 			}
 
 			fpChecker := fingerprint.NewChecker(in.stateData)
+			if outDir, hasOutDir := provider.OutputDirectoryFromContext(execActCtx); (!hasOutDir || outDir == "") && in.workflow != nil && in.workflow.DefaultOutputDir != nil {
+				resolvedOutDir, defErr := execute.EvaluateDefaultOutputDir(execActCtx, in.sol, in.workflow, resolverData, in.originalCwd, false, execute.SensitiveResolverNames(in.sol, resolverCtx))
+				if defErr != nil {
+					redactedDefErr := o.redactDisplayError(execActCtx, defErr)
+					finishLive(graphview.NewFailureGraphView(title, redactedDefErr.Error()))
+					return func() {
+						if origW := writer.FromContext(ctx); origW != nil {
+							origW.WriteError(redactedDefErr)
+						}
+					}, exitcode.WithCode(redactedDefErr, exitcode.InvalidInput)
+				}
+				if resolvedOutDir != "" {
+					execActCtx = provider.WithOutputDirectory(execActCtx, resolvedOutDir)
+				}
+			}
+			effectiveOutDir, _ := provider.OutputDirectoryFromContext(execActCtx)
 			actionExecutor := action.NewExecutor(
 				action.WithRegistry(in.reg),
 				action.WithPluginAliases(in.sol.PluginAliasMap()),
@@ -423,6 +440,7 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 				action.WithGracePeriod(in.actionCfg.GracePeriod),
 				action.WithMaxConcurrency(in.actionCfg.MaxConcurrency),
 				action.WithCwd(in.originalCwd),
+				action.WithOutputDir(effectiveOutDir),
 				action.WithFingerprintChecker(fpChecker),
 				action.WithNoCache(o.SkipFingerprint),
 				action.WithCalls(in.sol.Spec.Calls),

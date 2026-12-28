@@ -117,4 +117,11 @@ func TestCelFunc(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "app:true", gotAPI)
+
+	gotOutDir, err := celFn(`__outputDir + ":" + _.env + ":" + string(!("__outputDir" in _))`, map[string]any{
+		"env":         "prod",
+		"__outputDir": "/tmp/target-out",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "/tmp/target-out:prod:true", gotOutDir)
 }

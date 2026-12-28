@@ -558,3 +558,29 @@ func TestWalk_WorkflowOutputs(t *testing.T) {
 		"spec.workflow.outputs.zebra.value",
 	}, paths)
 }
+
+func TestWalk_WorkflowDefaultOutputDir(t *testing.T) {
+	t.Parallel()
+
+	dirExpr := celexp.Expression(`_.target`)
+	sol := &solution.Solution{
+		Spec: solution.Spec{
+			Workflow: &action.Workflow{
+				DefaultOutputDir: &spec.ValueRef{Expr: &dirExpr},
+				Actions: map[string]*action.Action{
+					"say": {Provider: "message"},
+				},
+			},
+		},
+	}
+
+	var paths []string
+	err := Walk(sol, &Visitor{
+		ValueRef: func(path string, _ *spec.ValueRef) error {
+			paths = append(paths, path)
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	assert.Contains(t, paths, "spec.workflow.defaultOutputDir")
+}

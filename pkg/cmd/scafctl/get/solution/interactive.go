@@ -291,6 +291,21 @@ func (o *CmdOptionsVersion) buildSolutionPreviewFunc(
 		sensitiveVals = append(sensitiveVals, execute.CollectSensitiveResolverValues(sol, resOut.Context, resOut.Data)...)
 		tracker.TrackDisplayValues(sensitiveVals)
 
+		actionCfg := execute.ActionExecutionConfigFromContext(previewCtx)
+		if actionCfg.OutputDir != "" {
+			resolveCtx := previewCtx
+			if workDir != "" {
+				resolveCtx = provider.WithWorkingDirectory(previewCtx, workDir)
+			}
+			absOutDir, outErr := execute.ResolveUserOutputDir(resolveCtx, actionCfg.OutputDir, true)
+			if outErr != nil {
+				return nil, redact.DisplayError(outErr, sensitiveVals, tracker)
+			}
+			if absOutDir != "" {
+				previewCtx = provider.WithOutputDirectory(previewCtx, absOutDir)
+			}
+		}
+
 		report, err := dryrun.Generate(previewCtx, sol, dryrun.Options{
 			Registry:        lookup,
 			ResolverData:    resOut.Data,

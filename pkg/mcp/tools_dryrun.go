@@ -47,6 +47,9 @@ func (s *Server) registerDryRunTools() {
 		mcp.WithString("cwd",
 			mcp.Description(cwdDescSolutionAware),
 		),
+		mcp.WithString("output_dir",
+			mcp.Description("Target directory for action file operations in the dry-run preview. Relative paths in file/directory actions resolve against this directory. Supports leading ~ expansion."),
+		),
 		mcp.WithString("on_conflict",
 			mcp.Description("Default conflict strategy for file write actions. Controls what happens when a target file already exists. Valid values: error (fail if exists), overwrite (always replace), skip (never write if exists), skip-unchanged (overwrite only when content differs, default), append (add to end of file)."),
 			enumOpt(onConflictEnumValues...),
@@ -153,6 +156,23 @@ func (s *Server) handleDryRunSolution(reqCtx context.Context, request mcp.CallTo
 
 	// Separate action context resolves paths against the caller's CWD.
 	actionCtx := provider.WithWorkingDirectory(ctx, originalCwd)
+
+	outputDir := request.GetString("output_dir", "")
+	if outputDir == "" {
+		outputDir = execute.ActionExecutionConfigFromContext(actionCtx).OutputDir
+	}
+	if outputDir != "" {
+		absOutDir, err := execute.ResolveUserOutputDir(actionCtx, outputDir, true)
+		if err != nil {
+			return newStructuredError(ErrCodeInvalidInput, err.Error(),
+				WithField("output_dir"),
+				WithSuggestion("Provide a valid directory path for output_dir"),
+			), nil
+		}
+		if absOutDir != "" {
+			actionCtx = provider.WithOutputDirectory(actionCtx, absOutDir)
+		}
+	}
 
 	sol := pooled.Staged.Solution
 	reg := pooled.Registry

@@ -89,14 +89,16 @@ spec:
   # ACTIONS: Write the fanned-out files to disk, preserving each entry's path.
   # ===========================================================================
   workflow:
+    defaultOutputDir: ./output
     actions:
       writeRenderedFiles:
         description: >
-          Write one backend.tf per environment under ./output/envs/<name>/,
-          preserving the path each entry declared in render-tree.
+          Write one backend.tf per environment under <output-dir>/envs/<name>/
+          (defaults to ./output via defaultOutputDir), preserving the path each
+          entry declared in render-tree.
         provider: file
         inputs:
           operation: write-tree
-          basePath: ./output
+          basePath: .
           entries:
             rslvr: rendered

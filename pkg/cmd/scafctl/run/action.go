@@ -883,6 +883,17 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		return fmt.Errorf("compiling spec.functions: %w", err)
 	}
 
+	if absOutputDir == "" && workflow.DefaultOutputDir != nil {
+		resolvedOutDir, defErr := execute.EvaluateDefaultOutputDir(actionCtx, sol, workflow, resolverData, originalCwd, o.DryRun, execute.SensitiveResolverNames(sol, resolverCtx))
+		if defErr != nil {
+			return o.exitWithCode(ctx, solRedactHelper.redactDisplayError(actionCtx, defErr), exitcode.InvalidInput)
+		}
+		absOutputDir = resolvedOutDir
+		if absOutputDir != "" {
+			actionCtx = provider.WithOutputDirectory(actionCtx, absOutputDir)
+		}
+	}
+
 	fpChecker := fingerprint.NewChecker(stateData)
 	actionExecutor := action.NewExecutor(
 		action.WithRegistry(reg),
@@ -896,6 +907,7 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		action.WithMaxConcurrency(actionCfg.MaxConcurrency),
 		action.WithIOStreams(actionStreams),
 		action.WithCwd(originalCwd),
+		action.WithOutputDir(absOutputDir),
 		action.WithFingerprintChecker(fpChecker),
 		action.WithNoCache(o.SkipFingerprint),
 		action.WithCalls(sol.Spec.Calls),

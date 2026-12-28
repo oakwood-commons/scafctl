@@ -197,7 +197,7 @@ func (p *DebugProvider) Execute(ctx context.Context, input any) (*provider.Outpu
 		var additionalVars map[string]any
 		evalData := resolverData
 		if resolverData != nil {
-			for _, key := range []string{celexp.VarSelf, celexp.VarItem, celexp.VarIndex, celexp.VarPlan, celexp.VarCwd} {
+			for _, key := range []string{celexp.VarSelf, celexp.VarItem, celexp.VarIndex, celexp.VarPlan, celexp.VarCwd, celexp.VarOutputDir} {
 				if val, ok := resolverData[key]; ok {
 					if additionalVars == nil {
 						additionalVars = make(map[string]any)
@@ -205,9 +205,12 @@ func (p *DebugProvider) Execute(ctx context.Context, input any) (*provider.Outpu
 					additionalVars[key] = val
 				}
 			}
-			if _, hasReq := resolverData[celexp.VarRequest]; hasReq {
+			_, hasReq := resolverData[celexp.VarRequest]
+			_, hasOut := resolverData[celexp.VarOutputDir]
+			if hasReq || hasOut {
 				evalData = maps.Clone(resolverData)
 				delete(evalData, celexp.VarRequest)
+				delete(evalData, celexp.VarOutputDir)
 			}
 			if iterCtx, ok := provider.IterationContextFromContext(ctx); ok {
 				if additionalVars == nil && (iterCtx.ItemAlias != "" || iterCtx.IndexAlias != "") {
@@ -237,10 +240,13 @@ func (p *DebugProvider) Execute(ctx context.Context, input any) (*provider.Outpu
 			return nil, fmt.Errorf("%s: failed to evaluate expression: %w", ProviderName, err)
 		}
 	} else {
-		// Use all resolver data, stripping internal __request metadata if present.
-		if _, hasReq := resolverData[celexp.VarRequest]; hasReq {
+		// Use all resolver data, stripping internal engine-injected keys if present.
+		_, hasReq := resolverData[celexp.VarRequest]
+		_, hasOut := resolverData[celexp.VarOutputDir]
+		if hasReq || hasOut {
 			cleaned := maps.Clone(resolverData)
 			delete(cleaned, celexp.VarRequest)
+			delete(cleaned, celexp.VarOutputDir)
 			data = cleaned
 		} else {
 			data = resolverData

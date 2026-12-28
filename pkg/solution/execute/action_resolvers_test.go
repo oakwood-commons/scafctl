@@ -1200,3 +1200,33 @@ func TestWorkflowResolverRefs_SkipsOutputsReferencingPrunedActions(t *testing.T)
 	got := WorkflowResolverRefs(sol, filtered, nil, nil)
 	assert.Equal(t, []string{"keepRes"}, got)
 }
+
+func TestWorkflowResolverRefs_DefaultOutputDir(t *testing.T) {
+	outDirExpr := celexp.Expression(`_.targetFolder`)
+	sol := &solution.Solution{
+		Spec: solution.Spec{
+			Resolvers: map[string]*resolver.Resolver{
+				"targetFolder": testStaticResolver("targetFolder", testExprPtr("'my-out'")),
+				"unused":       testStaticResolver("unused", testExprPtr("'ignored'")),
+			},
+			Workflow: &action.Workflow{
+				DefaultOutputDir: &spec.ValueRef{Expr: &outDirExpr},
+				Actions: map[string]*action.Action{
+					"clean": {
+						Name:     "clean",
+						Explicit: true,
+						Provider: "message",
+						Inputs:   map[string]*spec.ValueRef{"message": {Literal: "done"}},
+					},
+				},
+			},
+		},
+	}
+
+	filtered, err := action.FilterWorkflowActions(sol.Spec.Workflow, []string{"clean"})
+	require.NoError(t, err)
+	assert.Equal(t, sol.Spec.Workflow.DefaultOutputDir, filtered.DefaultOutputDir)
+
+	got := WorkflowResolverRefs(sol, filtered, nil, nil)
+	assert.Equal(t, []string{"targetFolder"}, got)
+}

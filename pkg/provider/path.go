@@ -97,6 +97,29 @@ func AbsFromContext(ctx context.Context, path string) (string, error) {
 	return filepath.Abs(path)
 }
 
+// ExpandHomeDir expands a leading "~", "~/", or "~\\" in a user-supplied path
+// using os.UserHomeDir(). Paths for another user (e.g. "~alice/dir") and
+// regular paths are returned unchanged. Callers must only invoke this on user-,
+// config-, or MCP-supplied OutputDir inputs, never on solution-authored paths.
+func ExpandHomeDir(path string) (string, error) {
+	if path == "~" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("resolving home directory: %w", err)
+		}
+		return home, nil
+	}
+	if strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("resolving home directory: %w", err)
+		}
+		rest := filepath.FromSlash(strings.ReplaceAll(path[2:], `\`, "/"))
+		return filepath.Join(home, rest), nil
+	}
+	return path, nil
+}
+
 // ValidatePathContainment verifies that resolved is inside or equal to baseDir.
 // Both paths must already be cleaned/absolute. Symlinks in the resolved path are
 // evaluated to prevent escaping the base directory via symlink indirection.

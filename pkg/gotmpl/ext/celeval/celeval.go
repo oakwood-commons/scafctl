@@ -81,16 +81,23 @@ func CelWithContext(ctx context.Context, expr string, data any) (any, error) {
 
 	var fallback map[string]any
 	evalData := data
-	if m, ok := data.(map[string]any); ok {
-		fallback = m
-		if _, hasReq := m[celexp.VarRequest]; hasReq {
-			cleaned := maps.Clone(m)
-			delete(cleaned, celexp.VarRequest)
-			evalData = cleaned
-		}
-	}
 	additionalVars := map[string]any{
 		celexp.VarRequest: spec.ResolveRequestMetadata(ctx, fallback),
+	}
+	if m, ok := data.(map[string]any); ok {
+		fallback = m
+		_, hasReq := m[celexp.VarRequest]
+		outDir, hasOut := m[celexp.VarOutputDir]
+		if hasOut {
+			additionalVars[celexp.VarOutputDir] = outDir
+		}
+		if hasReq || hasOut {
+			cleaned := maps.Clone(m)
+			delete(cleaned, celexp.VarRequest)
+			delete(cleaned, celexp.VarOutputDir)
+			evalData = cleaned
+		}
+		additionalVars[celexp.VarRequest] = spec.ResolveRequestMetadata(ctx, fallback)
 	}
 
 	result, err := celexp.EvaluateExpression(

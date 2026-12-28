@@ -6155,3 +6155,113 @@ func TestExecute_ChildRuntimePolicy_InvalidAcquisition(t *testing.T) {
 	require.Len(t, pool.gotDeps, 1)
 	assert.Equal(t, int32(1), pool.releases.Load(), "invalid acquisition must still be released")
 }
+
+func TestExecute_ChildDefaultOutputDirPrecedence(t *testing.T) {
+	child := &solution.Solution{
+		Metadata: solution.Metadata{Name: "child-default-out"},
+		Spec: solution.Spec{
+			Workflow: &action.Workflow{
+				DefaultOutputDir: &spec.ValueRef{Literal: "child-sub"},
+				Actions: map[string]*action.Action{
+					"write": {
+						Provider: "file",
+						Inputs: map[string]*spec.ValueRef{
+							"operation": {Literal: "write"},
+							"path":      {Literal: "hello.txt"},
+							"content":   {Literal: "world"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	reg := provider.NewRegistry()
+	require.NoError(t, reg.Register(fileprovider.NewFileProvider()))
+	p := New(
+		WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"child": child}}),
+		WithRegistry(reg),
+	)
+	require.NoError(t, reg.Register(p))
+
+	t.Run("unset parent OutputDirectory falls back to child defaultOutputDir", func(t *testing.T) {
+		workDir := t.TempDir()
+		ctx := provider.WithWorkingDirectory(testContext(), workDir)
+		ctx = provider.WithExecutionMode(ctx, provider.CapabilityAction)
+
+		out, err := p.Execute(ctx, &Input{Source: "child"})
+		require.NoError(t, err)
+		assert.Equal(t, "success", out.Data.(map[string]any)["status"])
+
+		got, readErr := os.ReadFile(filepath.Join(workDir, "child-sub", "hello.txt"))
+		require.NoError(t, readErr)
+		assert.Equal(t, "world", string(got))
+	})
+
+	t.Run("explicit parent OutputDirectory overrides child defaultOutputDir", func(t *testing.T) {
+		workDir := t.TempDir()
+		parentOut := t.TempDir()
+		ctx := provider.WithWorkingDirectory(testContext(), workDir)
+		ctx = provider.WithOutputDirectory(ctx, parentOut)
+		ctx = provider.WithExecutionMode(ctx, provider.CapabilityAction)
+
+		out, err := p.Execute(ctx, &Input{Source: "child"})
+		require.NoError(t, err)
+		assert.Equal(t, "success", out.Data.(map[string]any)["status"])
+
+		got, readErr := os.ReadFile(filepath.Join(parentOut, "hello.txt"))
+		require.NoError(t, readErr)
+		assert.Equal(t, "world", string(got))
+
+		_, subErr := os.Stat(filepath.Join(workDir, "child-sub", "hello.txt"))
+		assert.True(t, os.IsNotExist(subErr))
+	})
+
+	t.Run("GenerateNestedPlan honors parent OutputDirectory override and child defaultOutputDir fallback", func(t *testing.T) {
+		workDir := t.TempDir()
+		ctx := provider.WithWorkingDirectory(testContext(), workDir)
+		outExpr := celexp.Expression(`__outputDir`)
+		childWithExpr := &solution.Solution{
+			Metadata: solution.Metadata{Name: "child-nested-plan"},
+			Spec: solution.Spec{
+				Workflow: &action.Workflow{
+					DefaultOutputDir: &spec.ValueRef{Literal: "child-sub"},
+					Actions: map[string]*action.Action{
+						"write": {
+							Provider: "file",
+							Inputs: map[string]*spec.ValueRef{
+								"operation": {Literal: "write"},
+								"path":      {Literal: "hello.txt"},
+								"content":   {Expr: &outExpr},
+							},
+						},
+					},
+				},
+			},
+		}
+		np := New(
+			WithLoader(&mockLoader{solutions: map[string]*solution.Solution{"child-expr": childWithExpr}}),
+			WithRegistry(reg),
+		)
+
+		children, err := np.GenerateNestedPlan(ctx, map[string]any{"source": "child-expr"}, dryrun.Options{
+			Registry: reg,
+			Verbose:  true,
+			Cwd:      workDir,
+		})
+		require.NoError(t, err)
+		require.Len(t, children, 1)
+		assert.Equal(t, filepath.Join(workDir, "child-sub"), children[0].MaterializedInputs["content"])
+
+		parentOut := t.TempDir()
+		overrideCtx := provider.WithOutputDirectory(ctx, parentOut)
+		childrenOverride, err := np.GenerateNestedPlan(overrideCtx, map[string]any{"source": "child-expr"}, dryrun.Options{
+			Registry: reg,
+			Verbose:  true,
+			Cwd:      workDir,
+		})
+		require.NoError(t, err)
+		require.Len(t, childrenOverride, 1)
+		assert.Equal(t, parentOut, childrenOverride[0].MaterializedInputs["content"])
+	})
+}

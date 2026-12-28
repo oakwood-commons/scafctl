@@ -194,7 +194,7 @@ func mergeTemplateActionData(ctx context.Context, resolverData, additionalVars m
 }
 
 // evaluateValueRefWithActionVars resolves vr with full access to resolverData,
-// action-level variables (__actions, aliases, __cwd, __request, __execution), forEach
+// action-level variables (__actions, aliases, __cwd, __outputDir, __request, __execution), forEach
 // iteration variables, and CredentialResolver (scrt:/tkn:) at any nesting depth.
 func evaluateValueRefWithActionVars(
 	ctx context.Context,

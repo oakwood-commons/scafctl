@@ -240,4 +240,26 @@ spec:
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `duplicate workflow output "url"`)
 	})
+
+	t.Run("mergeInMemoryComposePart merges workflow.defaultOutputDir and rejects duplicates", func(t *testing.T) {
+		t.Parallel()
+
+		base := &solution.Solution{}
+		part1 := &inMemoryComposePart{}
+		part1.Spec.Workflow = &action.Workflow{
+			DefaultOutputDir: &spec.ValueRef{Literal: "./out"},
+		}
+		part2 := &inMemoryComposePart{}
+		part2.Spec.Workflow = &action.Workflow{
+			DefaultOutputDir: &spec.ValueRef{Literal: "./other"},
+		}
+
+		require.NoError(t, mergeInMemoryComposePart(base, part1, "part1.yaml"))
+		require.NotNil(t, base.Spec.Workflow.DefaultOutputDir)
+		assert.Equal(t, "./out", base.Spec.Workflow.DefaultOutputDir.Literal)
+
+		err := mergeInMemoryComposePart(base, part2, "part2.yaml")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "duplicate workflow.defaultOutputDir")
+	})
 }

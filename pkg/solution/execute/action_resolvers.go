@@ -163,6 +163,9 @@ func WorkflowResolverRefs(
 		if anyAcceptsEnv {
 			scanWorkflowEnvRefs(workflow.Env, scanCtx, col)
 		}
+		if workflow.DefaultOutputDir != nil {
+			scanActionValueRef(workflow.DefaultOutputDir, gotmpl.ResolverDepsInput{}, col)
+		}
 		if len(workflow.Outputs) > 0 {
 			fullAliases := workflow.EffectiveAliasMap()
 			if sol != nil && sol.Spec.Workflow != nil {

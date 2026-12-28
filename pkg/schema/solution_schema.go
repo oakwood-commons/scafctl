@@ -219,6 +219,10 @@ func buildComposePartSchema() ([]byte, error) {
 	if !ok {
 		return nil, fmt.Errorf("ActionWorkflow schema missing outputs property")
 	}
+	defaultOutputDirProp, ok := wfProps["defaultOutputDir"]
+	if !ok {
+		return nil, fmt.Errorf("ActionWorkflow schema missing defaultOutputDir property")
+	}
 
 	bundleProps, err := defProperties(defs, "SolutionBundle")
 	if err != nil {
@@ -248,10 +252,11 @@ func buildComposePartSchema() ([]byte, error) {
 						"description":          "Partial workflow specification contributed by a composed file.",
 						"additionalProperties": false,
 						"properties": map[string]any{
-							"env":     envProp,
-							"actions": actionsProp,
-							"finally": finallyProp,
-							"outputs": outputsProp,
+							"defaultOutputDir": defaultOutputDirProp,
+							"env":              envProp,
+							"actions":          actionsProp,
+							"finally":          finallyProp,
+							"outputs":          outputsProp,
 						},
 					},
 					"testing": testingProp,

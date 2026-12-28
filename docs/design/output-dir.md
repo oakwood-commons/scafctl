@@ -7,12 +7,23 @@ weight: 15
 
 ## Overview
 
-The `--output-dir` flag scopes the action/workflow phase to a target directory, creating a clear phase-based separation:
+The `--output-dir` flag and `spec.workflow.defaultOutputDir` scope the action/workflow phase to a target directory, creating a clear phase-based separation:
 
-- **Resolvers** always operate in CWD (current working directory) — they gather data
-- **Actions** operate in the output directory when `--output-dir` is set — they produce output
+- **Resolvers** always operate in CWD (current working directory) -- they gather data
+- **Actions** operate in the effective output directory -- they produce output
 
-When `--output-dir` is not set, actions continue using CWD (backward compatible).
+### Precedence Chain
+
+The effective action output directory is resolved in shared domain helpers (`pkg/solution/execute` + `pkg/provider/path.go`) using the following precedence:
+
+1. Explicit caller override: CLI `--output-dir` / MCP `output_dir` / API sandbox (`runmode.API`)
+2. App configuration: `action.outputDir` (in config YAML or env override)
+3. Solution default: `spec.workflow.defaultOutputDir` (relative subpath or `.`, evaluated after resolvers)
+4. Caller working directory (CWD)
+
+When neither `--output-dir`, `action.outputDir`, nor `spec.workflow.defaultOutputDir` is set, actions continue using CWD cleanly (backward compatible).
+
+User-, config-, and MCP-supplied `OutputDir` inputs expand a leading `~`, `~/`, or `~\` via `os.UserHomeDir()`. Solution-supplied `spec.workflow.defaultOutputDir` never expands `~` and is validated via `filepath.IsLocal` plus `provider.ValidatePathContainment` so it can only resolve to `.` or a relative subpath inside CWD (rejecting `..`, `~`, and absolute paths).
 
 ---
 
@@ -20,18 +31,18 @@ When `--output-dir` is not set, actions continue using CWD (backward compatible)
 
 ```
 CWD (current working directory)
-├── solution.yaml           ← parsed by scafctl
-├── templates/              ← read by resolvers
+├── solution.yaml           <- parsed by scafctl
+├── templates/              <- read by resolvers
 │   └── app.yaml.tpl
-└── data/                   ← read by resolvers
+└── data/                   <- read by resolvers
     └── config.json
 
 --output-dir /path/to/output
-├── app.yaml                ← written by actions
+├── app.yaml                <- written by actions
 ├── config/
-│   └── settings.json       ← written by actions
+│   └── settings.json       <- written by actions
 └── scripts/
-    └── deploy.sh           ← written by actions
+    └── deploy.sh           <- written by actions
 ```
 
 ### Phase Semantics
@@ -40,7 +51,7 @@ CWD (current working directory)
 |-------|-----------|----------|
 | **Resolver** | CWD (always) | `file` provider reads from CWD, `directory` lists CWD, etc. |
 | **Action** (with `--output-dir`) | Output directory | `file` write goes to output-dir, `directory` mkdir goes to output-dir |
-| **Action** (without flag) | CWD | Same as today — full backward compatibility |
+| **Action** (without flag) | CWD | Same as today -- full backward compatibility |
 
 ---
 
@@ -75,13 +86,34 @@ action:
 
 The CLI flag always overrides the configured default.
 
+### Solution Default (`spec.workflow.defaultOutputDir`)
+
+Multi-file generator solutions can declare `spec.workflow.defaultOutputDir` alongside `basePath: .` in `file` `write-tree` actions so a bare `scafctl run solution <name>` creates a clean subfolder instead of scattering files into CWD, while `--output-dir .` or `--output-dir ~/labs` writes directly to the requested path without double-nesting (`~/labs/output`):
+
+```yaml
+spec:
+  workflow:
+    defaultOutputDir: my-output
+    actions:
+      writeFiles:
+        provider: file
+        inputs:
+          operation: write-tree
+          basePath: .
+          entries:
+            rslvr: rendered
+```
+
+Set `defaultOutputDir: .` when a solution intentionally targets CWD directly by default. Dynamic `rslvr:`, `expr:`, and `tmpl:` values are evaluated after resolvers complete (and scoped into selective `--action` / `run action <name>` runs via `WorkflowResolverRefs`). Because output directory paths are visible on disk, `defaultOutputDir` cannot use `scrt:`/`tkn:` credentials or reference `sensitive: true` or credential-backed resolvers.
+
 ---
 
-## The `__cwd` Escape Hatch
+## The `__outputDir` and `__cwd` Context Variables
 
-When `--output-dir` is set, actions resolve relative paths against the output directory. Similarly, when running a packaged catalog solution, bundled asset paths inside `spec.resolvers` resolve against the extracted bundle directory. Sometimes a resolver or action needs to reference the caller's original working directory -- for example, to inspect a repository in the caller's shell directory or run a local script.
+Two built-in path variables cover action-output vs source-directory needs:
 
-The `__cwd` built-in variable provides the caller's invoking working directory path across both resolver phases (`resolve`, `transform`, `validate`, `forEach`) and action expressions:
+- **`__outputDir`** (available in `action` and `workflow.outputs` phases in CEL and Go templates): holds the effective resolved output directory (`--output-dir` / `output_dir` > `action.outputDir` > `spec.workflow.defaultOutputDir` > caller CWD). Empty string (`""`) in `runmode.API`. Reflected in `--dry-run` reports (`report.outputDir` and resolved action inputs/conditions). Note: `file` and `directory` actions already resolve relative `path` / `basePath` inputs against the effective output directory automatically -- do not prepend `__outputDir` there (`redundant-output-dir-var`).
+- **`__cwd`** (available across resolver phases, actions, and `workflow.outputs` in CEL and Go templates): holds the caller's original invoking working directory, captured before any bundle extraction or directory switch. Empty string (`""`) in `runmode.API`.
 
 ```yaml
 workflow:
@@ -93,16 +125,21 @@ workflow:
         args:
           expr: '[__cwd + "/scripts/deploy.sh"]'
 
-    copy-readme:
-      provider: file
+    summary:
+      provider: message
       inputs:
-        operation: write
-        path: README.md
-        content:
-          expr: '"Source: " + __cwd + "/README.md"'
+        message:
+          expr: '"Generated files in " + __outputDir'
 ```
 
-`__cwd` is available in all resolver and action CEL expressions (`__cwd`) and Go templates (`{{ .__cwd }}`), captured before any bundle extraction or directory switch.
+---
+
+## Lint Rules
+
+- `invalid-default-output-dir` (Error): rejects literal absolute paths, `~` paths, whitespace-only values, non-strings, `..` traversal, `scrt:`/`tkn:` credentials, and `sensitive: true` or credential-backed resolver references in `spec.workflow.defaultOutputDir`.
+- `redundant-output-dir-var` (Warning): flags prepending `__outputDir` inside `file` or `directory` action `path` / `basePath` inputs.
+- `missing-default-output-dir` (Warning): flags standalone/bundled `solution.yaml` using `file` `write-tree` without `spec.workflow.defaultOutputDir` (task files `actions.yaml` and `taskfile.yaml` are exempt).
+- `__outputDir` is listed in `reserved-name`, rejected inside `spec.resolvers` (use `__cwd` there) and `spec.workflow.defaultOutputDir`, and `defaultOutputDir` resolver references participate in `unknown-resolver-reference` and `unused-resolver`.
 
 ---
 
@@ -113,11 +150,11 @@ workflow:
 All filesystem providers use `provider.ResolvePath(ctx, path)` to resolve paths:
 
 ```
-IF path is absolute → return filepath.Clean(path)
+IF path is absolute -> return filepath.Clean(path)
 ELSE IF (execution mode == action) AND (output-dir is set) AND (path is relative)
-    → return filepath.Join(outputDir, path)
+    -> return filepath.Join(outputDir, path)
 ELSE
-    → return filepath.Abs(path)  // CWD-based
+    -> return filepath.Abs(path)  // CWD-based
 ```
 
 This means:
@@ -135,25 +172,25 @@ This means:
 | `exec` | workingDir defaults to output-dir in action mode |
 | `hcl` | parse, format, validate, list |
 
-### Provider Not Affected
+### Composite Solution Provider
 
 | Provider | Reason |
 |----------|--------|
-| `solution` | `Canonicalize` is for ancestry tracking, not user filesystem ops |
+| `solution` | When parent sets an explicit `OutputDir` (flag, config, or parent `defaultOutputDir`), child inherits and is confined to it; when parent `OutputDir` is unset, child's `defaultOutputDir` applies relative to child working directory |
 
 ### Exec Provider Special Handling
 
 The `exec` provider has special behavior for `workingDir`:
 
-- **Empty `workingDir`** in action mode with `--output-dir` → defaults to output-dir
-- **Relative `workingDir`** in action mode with `--output-dir` → resolved via `ResolvePath`
-- **Absolute `workingDir`** → no change (always honored as-is)
+- **Empty `workingDir`** in action mode with `--output-dir` -> defaults to output-dir
+- **Relative `workingDir`** in action mode with `--output-dir` -> resolved via `ResolvePath`
+- **Absolute `workingDir`** -> no change (always honored as-is)
 
 ---
 
 ## Auto-Creation
 
-When `--output-dir` is specified, the directory is automatically created (including nested parents) before execution begins. If creation fails, execution is aborted with an error.
+When an effective output directory is set (`--output-dir`, `action.outputDir`, or `spec.workflow.defaultOutputDir`), shared domain helpers create the directory automatically with mode `0o750` (including nested parents) before action execution begins, and skip directory creation during `--dry-run`. If resolution, containment validation, or directory creation fails, execution is aborted with an error.
 
 ---
 
@@ -165,7 +202,7 @@ When `--output-dir` is specified, the directory is automatically created (includ
 | Single `ResolvePath` helper | Checks execution mode + output-dir context. Same function used by all providers. |
 | `__cwd` escape hatch | Injected as built-in variable in resolver and action expressions needing the caller's original CWD (captured before bundle extraction or `--output-dir` redirection). |
 | Exec default workingDir | Empty workingDir in action mode defaults to output-dir. |
-| Backward compatible | No `--output-dir` → all paths resolve via CWD, exactly as before. |
+| Backward compatible | No `--output-dir` -> all paths resolve via CWD, exactly as before. |
 | Catalog CWD | Catalog solutions inject the caller's CWD into the action context so relative paths resolve against the caller's directory, not the temporary bundle extraction directory. |
 | Auto-create | `os.MkdirAll` before execution starts. Fail-fast on error. |
 
@@ -175,8 +212,8 @@ When `--output-dir` is specified, the directory is automatically created (includ
 
 Existing solutions require **no changes**. The `--output-dir` flag is opt-in:
 
-- Without the flag → identical behavior to before
-- With the flag → actions write to the specified directory
+- Without the flag -> identical behavior to before
+- With the flag -> actions write to the specified directory
 
 If an existing solution uses absolute paths in actions, those paths are unaffected by `--output-dir` (absolute paths are never rewritten).
 

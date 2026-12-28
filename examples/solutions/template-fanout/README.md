@@ -36,7 +36,11 @@ entries:
 ## Running
 
 ```bash
+# Default target comes from spec.workflow.defaultOutputDir: ./output
 scafctl run solution -f examples/solutions/template-fanout/solution.yaml
+
+# Override output directory cleanly without double-nesting:
+scafctl run solution -f examples/solutions/template-fanout/solution.yaml --output-dir .
 ```
 
 ## Output

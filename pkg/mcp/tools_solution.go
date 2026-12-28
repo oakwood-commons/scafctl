@@ -26,6 +26,7 @@ import (
 	provdetail "github.com/oakwood-commons/scafctl/pkg/provider/detail"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
+	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/effective"
@@ -598,8 +599,28 @@ func (s *Server) handleRenderSolution(_ context.Context, request mcp.CallToolReq
 	}
 	defer pooled.Release()
 
+	// Inject placeholder CredentialResolver so render-only operations never touch
+	// keyrings, mint live tokens, or invoke an embedder's real credential resolver.
+	ctx = spec.WithCredentialResolver(ctx, spec.PlaceholderCredentialResolver())
+
 	// Separate action context resolves paths against the caller's CWD.
 	actionCtx := provider.WithWorkingDirectory(ctx, originalCwd)
+	if outputDir == "" {
+		outputDir = execute.ActionExecutionConfigFromContext(actionCtx).OutputDir
+	}
+	if outputDir != "" {
+		expandedDir, expandErr := execute.ResolveUserOutputDir(actionCtx, outputDir, true)
+		if expandErr != nil {
+			return newStructuredError(ErrCodeInvalidInput, expandErr.Error(),
+				WithField("output_dir"),
+				WithSuggestion("Provide a valid directory path for output_dir"),
+			), nil
+		}
+		if expandedDir != "" {
+			outputDir = expandedDir
+			actionCtx = provider.WithOutputDirectory(actionCtx, expandedDir)
+		}
+	}
 
 	sol := pooled.Staged.Solution
 	reg := pooled.Registry
@@ -683,6 +704,19 @@ func (s *Server) renderActionGraph(resolverCtx, actionCtx context.Context, sol *
 		), nil
 	}
 	resolverData := previewResult.Data
+	if outputDir == "" && runmode.FromContext(actionCtx) != runmode.API && sol.Spec.Workflow.DefaultOutputDir != nil {
+		resolvedOutDir, defErr := execute.EvaluateDefaultOutputDir(actionCtx, sol, sol.Spec.Workflow, resolverData, "", true, execute.SensitiveResolverNames(sol, previewResult.Context))
+		if defErr != nil {
+			return newStructuredError(ErrCodeInvalidInput, redact.FromContext(resolverCtx).RedactString(defErr.Error()),
+				WithField("workflow.defaultOutputDir"),
+				WithRelatedTools("lint_solution"),
+			), nil
+		}
+		if resolvedOutDir != "" {
+			outputDir = resolvedOutDir
+			actionCtx = provider.WithOutputDirectory(actionCtx, resolvedOutDir)
+		}
+	}
 
 	// Build the action graph and scrub sensitive/credential-backed materialized inputs
 	graph, err := action.BuildGraph(actionCtx, sol.Spec.Workflow, resolverData, &action.BuildGraphOptions{
@@ -748,6 +782,19 @@ func (s *Server) renderActionDepsGraph(resolverCtx, actionCtx context.Context, s
 		), nil
 	}
 	resolverData := previewResult.Data
+	if outputDir == "" && runmode.FromContext(actionCtx) != runmode.API && sol.Spec.Workflow.DefaultOutputDir != nil {
+		resolvedOutDir, defErr := execute.EvaluateDefaultOutputDir(actionCtx, sol, sol.Spec.Workflow, resolverData, "", true, execute.SensitiveResolverNames(sol, previewResult.Context))
+		if defErr != nil {
+			return newStructuredError(ErrCodeInvalidInput, redact.FromContext(resolverCtx).RedactString(defErr.Error()),
+				WithField("workflow.defaultOutputDir"),
+				WithRelatedTools("lint_solution"),
+			), nil
+		}
+		if resolvedOutDir != "" {
+			outputDir = resolvedOutDir
+			actionCtx = provider.WithOutputDirectory(actionCtx, resolvedOutDir)
+		}
+	}
 
 	// Build the action graph
 	graph, err := action.BuildGraph(actionCtx, sol.Spec.Workflow, resolverData, &action.BuildGraphOptions{

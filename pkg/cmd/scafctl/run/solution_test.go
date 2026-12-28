@@ -1044,6 +1044,24 @@ func TestSolutionOptions_resolveOutputDir(t *testing.T) {
 	})
 }
 
+func TestSolutionOptions_resolveOutputDir_HomeExpansion(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+
+	opts := &SolutionOptions{}
+	opts.OutputDir = "~/labs"
+	result, err := opts.resolveOutputDir(context.Background(), false)
+	require.NoError(t, err)
+	expected := filepath.Join(fakeHome, "labs")
+	assert.Equal(t, expected, result)
+
+	info, statErr := os.Stat(expected)
+	require.NoError(t, statErr)
+	assert.True(t, info.IsDir())
+	assert.Equal(t, os.FileMode(0o750), info.Mode().Perm())
+}
+
 func TestSolutionOptions_Run_VerboseWithoutDryRun(t *testing.T) {
 	t.Parallel()
 
@@ -3750,4 +3768,114 @@ spec:
 	for _, r := range results {
 		assert.Equal(t, soltesting.StatusPass, r.Status, "test %q failed: %s\nstdout:\n%s\nstderr:\n%s", r.Test, r.Message, r.Stdout, r.Stderr)
 	}
+}
+
+func TestCommandSolution_EmbedderDefaultOutputDirAndConfigPrecedence(t *testing.T) {
+	const solYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: embedder-out-test
+  version: 1.0.0
+spec:
+  workflow:
+    defaultOutputDir: mycli-default
+    actions:
+      announce:
+        provider: message
+        inputs:
+          message:
+            expr: '"dir=" + __outputDir'
+    outputs:
+      dir:
+        value:
+          expr: __outputDir
+`
+	workDir := t.TempDir()
+	solFile := filepath.Join(workDir, "solution.yaml")
+	require.NoError(t, os.WriteFile(solFile, []byte(solYAML), 0o600))
+
+	cfgDir := filepath.Join(t.TempDir(), "cfg-out")
+
+	runEmbedder := func(args []string, appCfg *config.Config) string {
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.BinaryName = "mycli"
+		cliParams.NoColor = true
+		cliParams.ExitOnError = false
+
+		cmd := CommandSolution(cliParams, streams, "mycli/run")
+		cmd.SetArgs(append([]string{"-f", solFile, "-o", "json"}, args...))
+		ctx := provider.WithWorkingDirectory(context.Background(), workDir)
+		ctx = settings.IntoContext(ctx, cliParams)
+		ctx = logger.WithLogger(ctx, logger.Get(0))
+		ctx = writer.WithWriter(ctx, writer.New(streams, cliParams))
+		if appCfg != nil {
+			ctx = config.WithConfig(ctx, appCfg)
+		}
+		cmd.SetContext(ctx)
+		require.NoError(t, cmd.Execute(), "stderr: %s", stderr.String())
+		return stdout.String()
+	}
+
+	// 1. Default: falls back to spec.workflow.defaultOutputDir under non-default binary name.
+	outDefault := runEmbedder(nil, nil)
+	assert.Contains(t, outDefault, filepath.Join(workDir, "mycli-default"))
+
+	// 2. Config action.outputDir overrides spec.workflow.defaultOutputDir.
+	outConfig := runEmbedder(nil, &config.Config{Action: config.ActionConfig{OutputDir: cfgDir}})
+	assert.Contains(t, outConfig, cfgDir)
+
+	// 3. Explicit --output-dir . overrides both config action.outputDir and defaultOutputDir.
+	outFlag := runEmbedder([]string{"--output-dir", "."}, &config.Config{Action: config.ActionConfig{OutputDir: cfgDir}})
+	assert.Contains(t, outFlag, filepath.Clean(workDir))
+	assert.NotContains(t, outFlag, cfgDir)
+}
+
+func TestSolutionOptions_Run_InvalidDynamicDefaultOutputDirRedactsSecret(t *testing.T) {
+	const solYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: redact-default-out
+  version: 1.0.0
+spec:
+  resolvers:
+    secretPart:
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: super-secret-segment
+  workflow:
+    defaultOutputDir:
+      expr: '"../" + _.secretPart'
+    actions:
+      announce:
+        provider: message
+        inputs:
+          message: hi
+`
+	workDir := t.TempDir()
+	solFile := filepath.Join(workDir, "solution.yaml")
+	require.NoError(t, os.WriteFile(solFile, []byte(solYAML), 0o600))
+
+	var stdout, stderr bytes.Buffer
+	streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+	cliParams := settings.NewCliParams()
+	cliParams.NoColor = true
+	cliParams.ExitOnError = false
+
+	cmd := CommandSolution(cliParams, streams, "scafctl/run")
+	cmd.SetArgs([]string{"-f", solFile})
+	ctx := redact.WithSuppressGitHubActionsMasks(provider.WithWorkingDirectory(context.Background(), workDir))
+	ctx = settings.IntoContext(ctx, cliParams)
+	ctx = logger.WithLogger(ctx, logger.Get(0))
+	ctx = writer.WithWriter(ctx, writer.New(streams, cliParams))
+	cmd.SetContext(ctx)
+
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "super-secret-segment")
+	assert.Contains(t, err.Error(), "cannot reference secrets or sensitive resolvers")
 }

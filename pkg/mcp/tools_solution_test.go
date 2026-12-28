@@ -21,6 +21,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -2998,4 +2999,178 @@ spec:
 	localResolvers := localParsed["resolvers"].(map[string]any)
 	assert.Equal(t, realCallerDir, localResolvers["callerCwd"].(map[string]any)["value"])
 	assert.Equal(t, "from-caller-dir", localResolvers["relativeCallerFile"].(map[string]any)["value"].(map[string]any)["content"])
+}
+
+func TestHandleRenderSolution_OutputDirAndDefaultOutputDir(t *testing.T) {
+	srv, err := NewServer(WithServerVersion("test"))
+	require.NoError(t, err)
+
+	workDir := t.TempDir()
+	solFile := filepath.Join(workDir, "solution.yaml")
+	solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: render-outdir-test
+  version: 1.0.0
+spec:
+  workflow:
+    defaultOutputDir: rendered-default
+    actions:
+      announce:
+        provider: message
+        inputs:
+          message:
+            expr: '"out=" + __outputDir'
+`
+	require.NoError(t, os.WriteFile(solFile, []byte(solYAML), 0o600))
+
+	t.Run("action graph uses defaultOutputDir when output_dir omitted", func(t *testing.T) {
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "render_solution"
+		req.Params.Arguments = map[string]any{
+			"path":       solFile,
+			"cwd":        workDir,
+			"graph_type": "action",
+		}
+		res, callErr := srv.handleRenderSolution(context.Background(), req)
+		require.NoError(t, callErr)
+		require.False(t, res.IsError, "unexpected error: %+v", res.Content)
+
+		text := res.Content[0].(mcp.TextContent).Text
+		assert.Contains(t, text, filepath.Join(workDir, "rendered-default"))
+		_, statErr := os.Stat(filepath.Join(workDir, "rendered-default"))
+		assert.True(t, os.IsNotExist(statErr), "render_solution must not create defaultOutputDir")
+	})
+
+	t.Run("action-deps graph honors explicit output_dir", func(t *testing.T) {
+		explicitDir := filepath.Join(workDir, "explicit-render")
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "render_solution"
+		req.Params.Arguments = map[string]any{
+			"path":       solFile,
+			"cwd":        workDir,
+			"output_dir": explicitDir,
+			"graph_type": "action-deps",
+		}
+		res, callErr := srv.handleRenderSolution(context.Background(), req)
+		require.NoError(t, callErr)
+		require.False(t, res.IsError, "unexpected error: %+v", res.Content)
+	})
+
+	t.Run("returns invalid input error when tilde output_dir cannot expand HOME", func(t *testing.T) {
+		t.Setenv("HOME", "")
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "render_solution"
+		req.Params.Arguments = map[string]any{
+			"path":       solFile,
+			"output_dir": "~/labs",
+		}
+		res, callErr := srv.handleRenderSolution(context.Background(), req)
+		require.NoError(t, callErr)
+		assert.True(t, res.IsError)
+		assert.Contains(t, res.Content[0].(mcp.TextContent).Text, "output_dir")
+	})
+
+	t.Run("rejects sensitive resolver and scrt in defaultOutputDir without invoking real credential resolver", func(t *testing.T) {
+		called := false
+		failingCredCtx := spec.WithCredentialResolver(context.Background(), &mockMCPCredResolver{
+			onSecret: func(_ string) { called = true },
+		})
+
+		sensSol := filepath.Join(workDir, "sensitive-outdir.yaml")
+		sensYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: sensitive-outdir-test
+  version: 1.0.0
+spec:
+  resolvers:
+    folder:
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: secret-folder
+  workflow:
+    defaultOutputDir:
+      rslvr: folder
+    actions:
+      announce:
+        provider: message
+        inputs:
+          message:
+            literal: hi
+`
+		require.NoError(t, os.WriteFile(sensSol, []byte(sensYAML), 0o600))
+
+		scrtSol := filepath.Join(workDir, "scrt-outdir.yaml")
+		scrtYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: scrt-outdir-test
+  version: 1.0.0
+spec:
+  workflow:
+    defaultOutputDir:
+      scrt: output-folder
+    actions:
+      announce:
+        provider: message
+        inputs:
+          message:
+            literal: hi
+`
+		require.NoError(t, os.WriteFile(scrtSol, []byte(scrtYAML), 0o600))
+
+		for _, targetPath := range []string{sensSol, scrtSol} {
+			for _, graphType := range []string{"action", "action-deps"} {
+				req := mcp.CallToolRequest{}
+				req.Params.Name = "render_solution"
+				req.Params.Arguments = map[string]any{
+					"path":       targetPath,
+					"cwd":        workDir,
+					"graph_type": graphType,
+				}
+				res, callErr := srv.handleRenderSolution(failingCredCtx, req)
+				require.NoError(t, callErr)
+				assert.True(t, res.IsError, "expected error for %s (%s)", targetPath, graphType)
+				errText := res.Content[0].(mcp.TextContent).Text
+				assert.Contains(t, errText, "cannot reference secrets or sensitive resolvers")
+				assert.NotContains(t, errText, "secret-folder")
+			}
+		}
+		assert.False(t, called, "render_solution must not invoke real credential resolver")
+
+		// Explicit caller output_dir bypasses defaultOutputDir and succeeds cleanly.
+		explicitDir := filepath.Join(workDir, "caller-explicit")
+		overrideReq := mcp.CallToolRequest{}
+		overrideReq.Params.Name = "render_solution"
+		overrideReq.Params.Arguments = map[string]any{
+			"path":       sensSol,
+			"cwd":        workDir,
+			"output_dir": explicitDir,
+			"graph_type": "action",
+		}
+		overrideRes, overrideErr := srv.handleRenderSolution(failingCredCtx, overrideReq)
+		require.NoError(t, overrideErr)
+		require.False(t, overrideRes.IsError)
+		assert.Contains(t, overrideRes.Content[0].(mcp.TextContent).Text, explicitDir)
+	})
+}
+
+type mockMCPCredResolver struct {
+	onSecret func(name string)
+}
+
+func (m *mockMCPCredResolver) ResolveSecret(_ context.Context, name string) (string, error) {
+	if m.onSecret != nil {
+		m.onSecret(name)
+	}
+	return "", os.ErrPermission
+}
+
+func (m *mockMCPCredResolver) ResolveToken(_ context.Context, _ spec.TokenRef) (string, error) {
+	return "", os.ErrPermission
 }

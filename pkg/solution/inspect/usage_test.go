@@ -1244,6 +1244,37 @@ func TestBuildUsage_WorkflowEnvActionScopedParameters(t *testing.T) {
 	assert.Equal(t, []string{"env"}, byName["deploy"].Parameters, "exec action inherits workflow.env parameter in overview")
 }
 
+func TestBuildUsage_DefaultOutputDirScopedParameters(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	outRef := "outFolder"
+	sol := &solution.Solution{
+		Metadata: solution.Metadata{Name: "default-out-usage"},
+		Spec: solution.Spec{
+			Resolvers: map[string]*resolver.Resolver{
+				"outFolder": paramResolver("outDir", "dist"),
+			},
+			Workflow: &action.Workflow{
+				DefaultOutputDir: &spec.ValueRef{Resolver: &outRef},
+				Actions: map[string]*action.Action{
+					"deploy": {
+						Provider:    "message",
+						Description: "Say hi",
+						Explicit:    true,
+						Inputs:      map[string]*spec.ValueRef{"message": {Literal: "hi"}},
+					},
+				},
+			},
+		},
+	}
+
+	usage, err := BuildUsage(ctx, sol, "solution.yaml", "scafctl")
+	require.NoError(t, err)
+	require.Len(t, usage.Actions, 1)
+	assert.Equal(t, []string{"outDir"}, usage.Actions[0].Parameters)
+}
+
 func BenchmarkBuildUsage_ScopedAction(b *testing.B) {
 	tagExpr := celexp.Expression("_.imageTag")
 	sol := &solution.Solution{

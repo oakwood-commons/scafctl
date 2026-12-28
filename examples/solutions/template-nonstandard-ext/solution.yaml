@@ -81,12 +81,13 @@ spec:
                 expr: '{"appName": _.appName, "region": _.region}'
 
   workflow:
+    defaultOutputDir: ./output
     actions:
       writeRenderedFiles:
-        description: Write the rendered .tf files under ./output
+        description: Write the rendered .tf files under the effective output directory (defaults to ./output via defaultOutputDir)
         provider: file
         inputs:
           operation: write-tree
-          basePath: ./output
+          basePath: .
           entries:
             rslvr: rendered

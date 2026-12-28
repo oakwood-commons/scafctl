@@ -85,9 +85,9 @@ var KnownRules = map[string]RuleMeta{
 		Severity:    string(SeverityError),
 		Category:    "naming",
 		Description: "A resolver uses a reserved name that conflicts with built-in variables.",
-		Why:         "Names like '__actions', '__cwd', '__error', '__item', '__index', '__request', and '_' are reserved for internal use in CEL expressions and forEach iterations.",
+		Why:         "Names like '__actions', '__cwd', '__outputDir', '__error', '__item', '__index', '__request', and '_' are reserved for internal use in CEL expressions and forEach iterations.",
 		Fix:         "Rename the resolver to avoid reserved names. Use descriptive names like 'user-input' or 'api-response' instead.",
-		Examples:    []string{"Reserved names: __actions, __cwd, __error, __item, __index, __request, _"},
+		Examples:    []string{"Reserved names: __actions, __cwd, __outputDir, __error, __item, __index, __request, _"},
 	},
 	"hyphenated-name": {
 		Rule:        "hyphenated-name",
@@ -896,6 +896,39 @@ var KnownRules = map[string]RuleMeta{
 		Fix:         "Ensure a local 'inputs.source' file exists within the parent solution directory tree, or build/pull catalog child solutions into the local catalog ('build solution' or 'catalog pull') before linting. Dynamic 'expr', 'tmpl', 'rslvr', 'scrt', or 'tkn' sources are skipped automatically.",
 		Examples: []string{
 			"# Local child solution within the parent directory tree:\n- provider: solution\n  inputs:\n    source: ./sub/child.yaml\n\n# Catalog child solution resolved from the local catalog:\n- provider: solution\n  inputs:\n    source: deploy-app@1.0.0",
+		},
+	},
+	"invalid-default-output-dir": {
+		Rule:        "invalid-default-output-dir",
+		Severity:    string(SeverityError),
+		Category:    "workflow",
+		Description: "spec.workflow.defaultOutputDir must be '.' or a relative subpath inside the working directory (never an absolute path, '~' home expansion, empty/whitespace, '..' traversal, or a secret/sensitive resolver reference).",
+		Why:         "defaultOutputDir provides an anti-tarbomb default output directory for catalog and local solutions. Allowing absolute paths, '~', or parent directory traversal ('..') from solution definitions would write outside the caller's working directory, and directory names are visible filesystem metadata on disk so embedding secrets (scrt:/tkn:) or sensitive resolvers would expose secret values.",
+		Fix:         "Set spec.workflow.defaultOutputDir to a non-sensitive relative folder name (for example 'my-output' or './output'), or '.' to explicitly opt into writing directly to the working directory.",
+		Examples: []string{
+			"# Problem:\nspec:\n  workflow:\n    defaultOutputDir: /tmp/output\n\n# Fix:\nspec:\n  workflow:\n    defaultOutputDir: my-output",
+		},
+	},
+	"redundant-output-dir-var": {
+		Rule:        "redundant-output-dir-var",
+		Severity:    string(SeverityWarning),
+		Category:    "workflow",
+		Description: "A file or directory action prepends or injects __outputDir inside a 'path' or 'basePath' input.",
+		Why:         "file and directory action paths already resolve relative to the effective output directory automatically. Prepending __outputDir is redundant in CLI/MCP runs and fails on the multi-tenant API server where __outputDir is empty (producing '/...' paths).",
+		Fix:         "Use a relative path or '.' directly in 'path' or 'basePath' (for example 'basePath: .' paired with 'spec.workflow.defaultOutputDir: ./output'). Reserve __outputDir for exec commands, message summaries, and workflow.outputs.",
+		Examples: []string{
+			"# Redundant:\nactions:\n  writeFiles:\n    provider: file\n    inputs:\n      operation: write-tree\n      basePath:\n        expr: '__outputDir + \"/sub\"'\n\n# Fix:\nactions:\n  writeFiles:\n    provider: file\n    inputs:\n      operation: write-tree\n      basePath: sub",
+		},
+	},
+	"missing-default-output-dir": {
+		Rule:        "missing-default-output-dir",
+		Severity:    string(SeverityWarning),
+		Category:    "workflow",
+		Description: "A standalone or bundled solution uses file 'write-tree' without setting spec.workflow.defaultOutputDir.",
+		Why:         "Multi-file tree generation without spec.workflow.defaultOutputDir either scatters files directly into the caller's working directory when --output-dir is omitted (if basePath is '.') or double-nests when --output-dir is supplied (if basePath is './output'). Task/action files (actions.yaml, actions.yml, taskfile.yaml, taskfile.yml) are exempt.",
+		Fix:         "Set spec.workflow.defaultOutputDir to an isolated subfolder (for example 'defaultOutputDir: ./output' or 'defaultOutputDir: my-app') with 'basePath: .', or set 'defaultOutputDir: .' to opt into writing directly to the working directory.",
+		Examples: []string{
+			"spec:\n  workflow:\n    defaultOutputDir: ./output\n    actions:\n      writeTree:\n        provider: file\n        inputs:\n          operation: write-tree\n          basePath: .\n          entries:\n            rslvr: rendered",
 		},
 	},
 	ruleSolutionInputUnknown: {

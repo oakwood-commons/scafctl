@@ -199,14 +199,25 @@ func BuildYAML(name, description, version string, features map[string]bool, prov
 
 	// Workflow / Actions
 	if features["actions"] {
+		hasFileWriteAction := false
+		for _, p := range providers {
+			switch p {
+			case "directory", "go-template", "file":
+				hasFileWriteAction = true
+			}
+		}
+
 		b.WriteString("\n  workflow:\n")
+		if hasFileWriteAction {
+			b.WriteString("    defaultOutputDir: ./output\n")
+		}
 		b.WriteString("    actions:\n")
 
-		hasExec := false
+		hasAction := false
 		for _, p := range providers {
 			switch p {
 			case "exec":
-				hasExec = true
+				hasAction = true
 				b.WriteString("      # Execute a command\n")
 				b.WriteString("      run-command:\n")
 				b.WriteString("        provider: exec\n")
@@ -214,37 +225,53 @@ func BuildYAML(name, description, version string, features map[string]bool, prov
 				b.WriteString("        inputs:\n")
 				b.WriteString("          command: \"echo 'Hello from scaffold'\"\n")
 			case "directory":
-				b.WriteString("      # Create a directory structure\n")
+				hasAction = true
+				b.WriteString("      # Create a subdirectory inside the effective output directory\n")
 				b.WriteString("      create-output:\n")
 				b.WriteString("        provider: directory\n")
-				b.WriteString("        description: \"Create output directory\"\n")
+				b.WriteString("        description: \"Create subdirectory inside the output directory\"\n")
 				b.WriteString("        inputs:\n")
 				b.WriteString("          operation: mkdir\n")
-				b.WriteString("          path: \"./output\"\n")
+				b.WriteString("          path: \"subdir\"\n")
 			case "go-template":
+				hasAction = true
 				b.WriteString("      # Render a template\n")
 				b.WriteString("      render-template:\n")
 				b.WriteString("        provider: go-template\n")
 				b.WriteString("        description: \"Render a Go template\"\n")
 				b.WriteString("        inputs:\n")
+				b.WriteString("          operation: render\n")
+				b.WriteString("          name: \"greeting\"\n")
 				b.WriteString("          template: \"Hello {{ .Name }}\"\n")
-				b.WriteString("          output: \"./output/greeting.txt\"\n")
+			case "file":
+				hasAction = true
+				b.WriteString("      # Write a file into the effective output directory\n")
+				b.WriteString("      write-output:\n")
+				b.WriteString("        provider: file\n")
+				b.WriteString("        description: \"Write generated file into the output directory\"\n")
+				b.WriteString("        inputs:\n")
+				b.WriteString("          operation: write\n")
+				b.WriteString("          path: \"greeting.txt\"\n")
+				b.WriteString("          content: \"Hello from scaffold\\n\"\n")
 			}
 		}
 
 		// Default action if no provider-specific ones were added
-		if !hasExec && len(providers) == 0 {
+		if !hasAction {
 			b.WriteString("      # Example action\n")
 			b.WriteString("      hello:\n")
 			b.WriteString("        provider: message\n")
 			b.WriteString("        description: \"A simple action\"\n")
 			b.WriteString("        inputs:\n")
-			if features["transforms"] {
+			switch {
+			case features["transforms"]:
 				b.WriteString("          message:\n")
 				b.WriteString("            expr: \"'Hello, ' + _.inputName + ' - processed: ' + _.processed\"\n")
-			} else {
+			case features["parameters"]:
 				b.WriteString("          message:\n")
 				b.WriteString("            expr: \"'Hello, ' + _.inputName\"\n")
+			default:
+				b.WriteString("          message: \"Hello from scaffold\"\n")
 			}
 		}
 	}

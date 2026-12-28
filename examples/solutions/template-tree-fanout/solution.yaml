@@ -103,14 +103,16 @@ spec:
   # final, environment-scoped path from pathTemplate.
   # ===========================================================================
   workflow:
+    defaultOutputDir: ./output
     actions:
       writeRenderedFiles:
         description: >
-          Write the rendered tree under ./output, preserving each entry's
+          Write the rendered tree under the effective output directory (defaults
+          to ./output via defaultOutputDir), preserving each entry's
           environment-scoped path (envs/<name>/...).
         provider: file
         inputs:
           operation: write-tree
-          basePath: ./output
+          basePath: .
           entries:
             rslvr: rendered

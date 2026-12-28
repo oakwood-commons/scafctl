@@ -397,7 +397,7 @@ func createExpandedAction(
 	}
 
 	// Early when-condition evaluation: if the action has a when condition that
-	// only references resolver data or __request (not __actions, __cwd, __execution, or aliases),
+	// only references resolver data or __request (not __actions, __cwd, __outputDir, __execution, or aliases),
 	// evaluate it now. If false, skip input materialization entirely — the action
 	// will be skipped at execution time anyway.
 	if !opts.SkipInputMaterialization && action.When != nil && action.When.Expr != nil && !conditionReferencesActions(action.When, aliasNames) {
@@ -1010,7 +1010,7 @@ func buildAliasNames(sections ...map[string]*Action) []string {
 	return aliases
 }
 
-// referencesActionsOrAlias checks if a ValueRef references __actions, __cwd, __execution, __request, or any action alias.
+// referencesActionsOrAlias checks if a ValueRef references __actions, __cwd, __outputDir, __execution, __request, or any action alias.
 // If any is true, the value must be deferred until runtime when action results and executor context are available.
 func referencesActionsOrAlias(v *spec.ValueRef, aliasNames []string) bool {
 	vars := v.ReferencedVariables()
@@ -1025,6 +1025,9 @@ func referencesActionsOrAlias(v *spec.ValueRef, aliasNames []string) bool {
 		return true
 	}
 	if _, ok := vars[celexp.VarCwd]; ok {
+		return true
+	}
+	if _, ok := vars[celexp.VarOutputDir]; ok {
 		return true
 	}
 	if _, ok := vars[celexp.VarExecution]; ok {
@@ -1044,7 +1047,7 @@ func referencesActionsOrAlias(v *spec.ValueRef, aliasNames []string) bool {
 }
 
 // conditionReferencesActions checks if a Condition's expression references
-// __actions, __cwd, __execution, or any action alias -- meaning it cannot
+// __actions, __cwd, __outputDir, __execution, or any action alias -- meaning it cannot
 // be evaluated at graph-build time and must be deferred to the executor.
 // __request is invariant across the run and already bound in spec.EvaluateCondition,
 // so request-gated conditions evaluate eagerly during BuildGraph.
@@ -1061,7 +1064,7 @@ func conditionReferencesActions(when *spec.Condition, aliasNames []string) bool 
 
 	for _, v := range vars {
 		switch v {
-		case celexp.VarActions, celexp.VarCwd, celexp.VarExecution:
+		case celexp.VarActions, celexp.VarCwd, celexp.VarOutputDir, celexp.VarExecution:
 			return true
 		}
 		for _, alias := range aliasNames {

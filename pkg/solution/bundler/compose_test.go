@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -247,6 +249,53 @@ spec:
 	assert.Contains(t, result.Spec.Resolvers, "rootResolver")
 	assert.Contains(t, result.Spec.Resolvers, "extraResolver")
 	assert.Contains(t, result.Spec.Workflow.Actions, "build")
+}
+
+func TestCompose_MergesAndDetectsDefaultOutputDirConflict(t *testing.T) {
+	t.Run("merges defaultOutputDir from composed file", func(t *testing.T) {
+		sol := baseSolution()
+		sol.Compose = []string{"wf.yaml"}
+		readFile := func(path string) ([]byte, error) {
+			if filepath.ToSlash(path) == "/tmp/bundle/wf.yaml" {
+				return []byte(`
+spec:
+  workflow:
+    defaultOutputDir: ./generated
+    actions:
+      build:
+        provider: message
+        inputs:
+          message: ok
+`), nil
+			}
+			return nil, fmt.Errorf("file not found: %s", path)
+		}
+		result, err := Compose(sol, "/tmp/bundle", WithReadFileFunc(readFile))
+		require.NoError(t, err)
+		require.NotNil(t, result.Spec.Workflow.DefaultOutputDir)
+		assert.Equal(t, "./generated", result.Spec.Workflow.DefaultOutputDir.Literal)
+	})
+
+	t.Run("rejects duplicate defaultOutputDir across root and composed file", func(t *testing.T) {
+		sol := baseSolution()
+		sol.Spec.Workflow = &action.Workflow{
+			DefaultOutputDir: &spec.ValueRef{Literal: "./root-out"},
+		}
+		sol.Compose = []string{"wf.yaml"}
+		readFile := func(path string) ([]byte, error) {
+			if filepath.ToSlash(path) == "/tmp/bundle/wf.yaml" {
+				return []byte(`
+spec:
+  workflow:
+    defaultOutputDir: ./part-out
+`), nil
+			}
+			return nil, fmt.Errorf("file not found: %s", path)
+		}
+		_, err := Compose(sol, "/tmp/bundle", WithReadFileFunc(readFile))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "duplicate workflow.defaultOutputDir")
+	})
 }
 
 func TestCompose_DoesNotModifyOriginal(t *testing.T) {
