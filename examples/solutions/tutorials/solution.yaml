@@ -1,0 +1,448 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: tutorials
+  version: 0.1.0
+  displayName: Tutorials Workspace
+  description: Materialize runnable, OS-native tutorial lab files and offline guides into a local workspace.
+  category: tutorials
+  tags:
+    - tutorials
+    - getting-started
+    - onboarding
+    - labs
+    - workspace
+  usage:
+    synopsis: Drop runnable tutorial lab folders and OS-native README guides into ./scafctl-tutorials/ (or a custom directory).
+    details: |
+      Discovers tutorial tracks bundled under files/ dynamically, renders each
+      track's README.md.tpl for your host OS and shell, and copies all YAML,
+      JSON, HCL, and template fixtures verbatim.
+    examples:
+      - description: Materialize all tutorial tracks into ./scafctl-tutorials/
+        command: scafctl run solution tutorials
+      - description: Materialize directly into the current directory
+        command: scafctl run solution tutorials --output-dir .
+      - description: Materialize into a custom directory (with ~ expansion)
+        command: scafctl run solution tutorials --output-dir ~/labs
+      - description: Materialize a single tutorial track
+        command: scafctl run solution tutorials track=getting-started/01-getting-started
+      - description: Select parameters interactively before running
+        command: scafctl run solution tutorials --interactive-params
+      - description: Remove the generated tutorial workspace
+        command: scafctl run solution tutorials -a clean
+
+bundle:
+  include:
+    - "files/**"
+  plugins:
+    - name: directory
+      kind: provider
+      version: ">=0.2.1"
+    - name: metadata
+      kind: provider
+      version: ">=0.3.0"
+
+spec:
+  resolvers:
+    allFiles:
+      description: Discover all tutorial payload files and templates under files/
+      type: any
+      resolve:
+        with:
+          - provider: directory
+            inputs:
+              operation: list
+              path: files
+              recursive: true
+              filesOnly: true
+              includeContent: true
+              excludeHidden: true
+              maxFileSize: 1048576
+
+    normalizedEntries:
+      description: Normalize discovered entry paths to forward slashes
+      type: array
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                _.allFiles.entries.map(e, {
+                  "path": e.path.replace("\\", "/"),
+                  "content": e.content
+                })
+
+    tutorialTracks:
+      description: Sorted list of discovered <category>/<slug> tutorial tracks
+      type: array
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                _.normalizedEntries
+                  .filter(e, size(e.path.split("/")) >= 3)
+                  .map(e, e.path.split("/")[0] + "/" + e.path.split("/")[1])
+                  .distinct()
+                  .sort()
+
+    trackCategories:
+      description: Sorted list of top-level tutorial track categories
+      type: array
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                _.tutorialTracks
+                  .map(t, t.split("/")[0])
+                  .distinct()
+                  .sort()
+
+    allowedTracks:
+      description: Accepted values for the track parameter
+      type: array
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '["all"] + _.trackCategories + _.tutorialTracks'
+
+    readmeTitles:
+      description: Map of track IDs to H1 titles extracted from each track README template
+      type: any
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                map.fromEntries(
+                  _.normalizedEntries
+                    .filter(e, e.path.endsWith("/README.md.tpl") && size(e.path.split("/")) == 3)
+                    .map(e, {
+                      "track": e.path.split("/")[0] + "/" + e.path.split("/")[1],
+                      "title": e.content.split("\n")[0].startsWith("# ")
+                        ? e.content.split("\n")[0].substring(2).trim()
+                        : e.path.split("/")[1]
+                    }),
+                  "track"
+                )
+
+    trackCatalog:
+      description: Structured track index entries passed to the root README template
+      type: array
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                _.tutorialTracks.map(t, {
+                  "track": t,
+                  "category": t.split("/")[0],
+                  "slug": t.split("/")[1],
+                  "title": (t in _.readmeTitles) ? _.readmeTitles[t].title : t.split("/")[1]
+                })
+
+    track:
+      displayName: Tutorial Track
+      description: Tutorial track or category to materialize ('all', a category like 'getting-started', or '<category>/<slug>')
+      type: string
+      example: getting-started/01-getting-started
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: track
+              default: all
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '__self.trim() == "" || __self.startsWith("-") || __self.contains("..") || __self.contains("\\") || __self.startsWith("/") || __self.endsWith("/") || __self.startsWith("~") || __self.matches("^[A-Za-z]:")'
+              message: "Parameter 'track' must be 'all', a track category, or '<category>/<slug>' (no '..', leading '-', or absolute paths)"
+          - provider: validation
+            inputs:
+              failWhen: '!(__self in _.allowedTracks)'
+              message:
+                expr: '"Unknown tutorial track \x27" + __self + "\x27. Available tracks: " + _.allowedTracks.join(", ")'
+
+    runtime:
+      description: Host runtime metadata for OS-native shell and binary command examples
+      type: any
+      resolve:
+        with:
+          - provider: metadata
+            inputs: {}
+
+    cliBin:
+      description: Effective CLI binary name for rendered command examples
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                (size(_.runtime.args) > 0 && _.runtime.entrypoint != "api")
+                  ? _.runtime.args[0].replace("\\", "/").split("/")[size(_.runtime.args[0].replace("\\", "/").split("/")) - 1]
+                  : "scafctl"
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: '__self.lowerAscii().endsWith(".exe") ? __self.substring(0, size(__self) - 4) : __self'
+          - provider: cel
+            inputs:
+              expression: '(__self == "" || __self.endsWith(".test")) ? "scafctl" : __self'
+
+    shell:
+      description: Preferred shell code fence language for the caller operating system
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: '_.runtime.os == "windows" ? "powershell" : "bash"'
+
+    selectedEntries:
+      description: Tutorial payload entries filtered to the requested track
+      type: array
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                _.normalizedEntries
+                  .filter(e, _.track == "all"
+                    ? (e.path == "README.md.tpl" || size(e.path.split("/")) >= 3)
+                    : e.path.startsWith(_.track + "/"))
+                  .map(e, e.path.endsWith(".md.tpl")
+                    ? {"path": e.path, "content": e.content}
+                    : {"path": e.path, "content": e.content, "raw": true})
+
+    renderedFiles:
+      description: Rendered markdown lab sheets and verbatim tutorial payload files
+      type: array
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              operation: render-tree
+              name: tutorial-workspace
+              rawGlobs:
+                - "**/*.yaml"
+                - "**/*.yml"
+                - "**/*.json"
+                - "**/*.tmpl"
+                - "**/*.hcl"
+                - "**/*.tf"
+                - "**/*.tfvars"
+                - "**/*.toml"
+                - "**/*.txt"
+                - "**/*.sh"
+                - "**/*.ps1"
+                - "**/*.raw"
+              entries:
+                rslvr: selectedEntries
+              data:
+                expr: >-
+                  {
+                    "bin": _.cliBin,
+                    "os": _.runtime.os,
+                    "arch": _.runtime.arch,
+                    "shell": _.shell,
+                    "isWindows": _.runtime.os == "windows",
+                    "track": _.track,
+                    "categories": _.trackCategories,
+                    "tracks": _.tutorialTracks,
+                    "trackCatalog": _.trackCatalog
+                  }
+
+  workflow:
+    defaultOutputDir: scafctl-tutorials
+    actions:
+      write-workspace:
+        description: Write rendered README guides and tutorial payload files to the output directory
+        provider: file
+        inputs:
+          operation: write-tree
+          basePath: .
+          onConflict: skip-unchanged
+          entries:
+            rslvr: renderedFiles
+          outputPath: '{{ if hasSuffix ".md.tpl" .__filePath }}{{ trimSuffix ".tpl" .__filePath }}{{ else }}{{ .__filePath }}{{ end }}'
+
+      summary:
+        description: Print workspace location and getting-started instructions
+        dependsOn:
+          - write-workspace
+        provider: message
+        inputs:
+          type: success
+          message:
+            expr: >-
+              "Tutorial workspace (" + _.track + ") ready in " + (__outputDir != "" ? __outputDir : ".")
+              + (_.track == "all"
+                ? " -- see README.md to begin"
+                : (_.track in _.tutorialTracks
+                  ? " -- see " + _.track + "/README.md to begin"
+                  : " -- see a track README.md under " + _.track + "/ to begin"))
+
+      guard-clean-target:
+        description: Refuse to clean when output directory points at caller CWD or a git repository
+        explicit: true
+        internal: true
+        when:
+          expr: '__outputDir == "" || filepath.normalize(__outputDir) == filepath.normalize(__cwd) || filepath.exists(filepath.join(__outputDir, ".git"))'
+        provider: go-template
+        inputs:
+          name: clean-safety-guard
+          template: '{{ fail "refusing to clean caller working directory or git repository; pass a dedicated --output-dir or remove tutorial folders manually" }}'
+
+      clean-tracks:
+        description: Remove generated tutorial track directories from the output directory
+        explicit: true
+        internal: true
+        dependsOn:
+          - guard-clean-target
+        forEach:
+          item: targetDir
+          in:
+            expr: '_.track == "all" ? _.trackCategories : [_.track]'
+        when:
+          expr: 'filepath.exists(__outputDir)'
+        continueOnError: true
+        provider: directory
+        inputs:
+          operation: rmdir
+          path:
+            expr: "targetDir"
+          force: true
+
+      clean-readme:
+        description: Remove generated root README.md when cleaning the full tutorial workspace
+        explicit: true
+        internal: true
+        dependsOn:
+          - clean-tracks
+        when:
+          expr: '_.track == "all" && filepath.exists(filepath.join(__outputDir, "README.md"))'
+        provider: file
+        inputs:
+          operation: delete
+          path: README.md
+
+      clean-workspace-dir:
+        description: Remove empty tutorial workspace root directory when cleaning
+        explicit: true
+        internal: true
+        dependsOn:
+          - clean-readme
+        when:
+          expr: 'filepath.exists(__outputDir)'
+        continueOnError: true
+        provider: directory
+        inputs:
+          operation: rmdir
+          path: .
+          force: false
+
+      clean:
+        description: Remove generated tutorial workspace files from the output directory
+        explicit: true
+        dependsOn:
+          - clean-workspace-dir
+        provider: message
+        inputs:
+          type: success
+          message:
+            expr: '"Cleaned tutorial workspace at " + __outputDir'
+
+  testing:
+    cases:
+      default-workspace:
+        description: Default run materializes workspace into ./scafctl-tutorials
+        command: [run, solution]
+        assertions:
+          - expression: __exitCode == 0
+          - contains: "Tutorial workspace (all) ready"
+          - expression: '"scafctl-tutorials/README.md" in __files && __files["scafctl-tutorials/README.md"].exists'
+          - expression: '"scafctl-tutorials/getting-started/01-getting-started/hello.yaml" in __files && __files["scafctl-tutorials/getting-started/01-getting-started/hello.yaml"].exists'
+          - expression: '"scafctl-tutorials/getting-started/02-scaffolding/my-app.yaml" in __files && __files["scafctl-tutorials/getting-started/02-scaffolding/my-app.yaml"].exists'
+          - expression: '!("scafctl-tutorials/README.md.tpl" in __files)'
+
+      single-track:
+        description: Selecting a single track materializes only that track
+        command: [run, solution]
+        args: ["track=getting-started/01-getting-started"]
+        assertions:
+          - expression: __exitCode == 0
+          - contains: "Tutorial workspace (getting-started/01-getting-started) ready"
+          - contains: "see getting-started/01-getting-started/README.md to begin"
+          - expression: '"scafctl-tutorials/getting-started/01-getting-started/hello.yaml" in __files && __files["scafctl-tutorials/getting-started/01-getting-started/hello.yaml"].exists'
+          - expression: '!("scafctl-tutorials/README.md" in __files)'
+          - expression: '!("scafctl-tutorials/getting-started/02-scaffolding/my-app.yaml" in __files)'
+
+      category-track:
+        description: Selecting a category materializes all tracks in that category
+        command: [run, solution]
+        args: ["track=getting-started"]
+        assertions:
+          - expression: __exitCode == 0
+          - contains: "Tutorial workspace (getting-started) ready"
+          - contains: "see a track README.md under getting-started/ to begin"
+          - notContains: "see README.md to begin"
+          - expression: '"scafctl-tutorials/getting-started/01-getting-started/hello.yaml" in __files && __files["scafctl-tutorials/getting-started/01-getting-started/hello.yaml"].exists'
+          - expression: '"scafctl-tutorials/getting-started/02-scaffolding/my-app.yaml" in __files && __files["scafctl-tutorials/getting-started/02-scaffolding/my-app.yaml"].exists'
+          - expression: '!("scafctl-tutorials/README.md" in __files)'
+
+      reject-unknown-track:
+        description: Reject unknown track names with available track guidance
+        command: [run, solution]
+        args: ["track=unknown/track"]
+        expectFailure: true
+        assertions:
+          - contains: "Unknown tutorial track"
+            target: stderr
+          - notContains: "panic"
+            target: combined
+
+      reject-path-traversal:
+        description: Reject parent-directory traversal in track parameter
+        command: [run, solution]
+        args: ["track=../outside"]
+        expectFailure: true
+        assertions:
+          - contains: "Parameter 'track' must be"
+            target: stderr
+          - notContains: "panic"
+            target: combined
+
+      reject-leading-dash:
+        description: Reject flag-like values in track parameter
+        command: [run, solution]
+        args: ["track=-flag"]
+        expectFailure: true
+        assertions:
+          - contains: "Parameter 'track' must be"
+            target: stderr
+          - notContains: "panic"
+            target: combined
+
+      clean-refuses-cwd:
+        description: Clean action refuses to delete caller CWD when --output-dir . is passed
+        command: [run, solution]
+        args: ["-a", "clean", "--output-dir", "."]
+        expectFailure: true
+        assertions:
+          - contains: "refusing to clean"
+            target: stderr
+
+      clean-dry-run:
+        description: Clean action previews cleanly under --dry-run
+        command: [run, solution]
+        args: ["-a", "clean", "--dry-run"]
+        assertions:
+          - expression: __exitCode == 0

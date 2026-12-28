@@ -1,0 +1,19 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: action-deps
+  version: 1.0.0
+
+spec:
+  workflow:
+    actions:
+      fetch-data:
+        provider: http
+        inputs:
+          url: https://httpbin.org/get
+
+      process:
+        provider: exec
+        inputs:
+          command:
+            expr: "'echo Got status: ' + string(__actions['fetch-data'].results.statusCode)"

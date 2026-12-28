@@ -71,21 +71,39 @@ locally and in CI via `scafctl run action <name>`.
     GitHub release
   - `benchmark` (`needs: [release]`): compares release benchmarks against the
     previous release tag using `benchstat`
+  - `publish-tutorials` (`needs: [release]`) and `sign-tutorials`
+    (`needs: [publish-tutorials]`): package `examples/solutions/tutorials`, push
+    to `ghcr.io/oakwood-commons/solutions/tutorials`, and sign via
+    `oakwood-commons/scafctl/.github/workflows/sign-plugin.yml@sign-plugin/v1`
 
-### 3. **`codeql.yml`** -- CodeQL Static Analysis
+### 3. **`publish-tutorials.yml`** -- Tutorials Catalog Solution Publishing
+
+- **Triggers**: Pushes to `main` touching `examples/solutions/tutorials/**` or
+  `.github/workflows/publish-tutorials.yml`, plus `workflow_dispatch` (optional
+  `version` override)
+- **Jobs**:
+  - `publish`: builds `scafctl`, runs `validate --strict` and `test` on
+    `examples/solutions/tutorials/solution.yaml`, packages and pushes
+    `tutorials` + SPDX SBOM referrer to `ghcr.io/oakwood-commons/solutions/tutorials`
+  - `sign` (`needs: [publish]`): calls
+    `oakwood-commons/scafctl/.github/workflows/sign-plugin.yml@sign-plugin/v1`
+    to sign the solution artifact and attached SBOM referrers with keyless
+    Cosign OIDC
+
+### 4. **`codeql.yml`** -- CodeQL Static Analysis
 
 - **Triggers**: Pushes and pull requests to `main`, plus weekly schedule
 
-### 4. **`benchmark.yml`** -- On-Demand PR Benchmarks
+### 5. **`benchmark.yml`** -- On-Demand PR Benchmarks
 
 - **Triggers**: `/benchmark` comment on a pull request by a maintainer
 
-### 5. **`vscode.yml`** & **`vscode-release.yml`** -- VS Code Extension
+### 6. **`vscode.yml`** & **`vscode-release.yml`** -- VS Code Extension
 
 - **Triggers**: Changes under `editors/vscode/**` (`vscode.yml`) and
   `vscode/v*` tags (`vscode-release.yml`)
 
-### 6. **`pages.yml`**, **`sign-plugin.yml`**, **`dco.yml`**
+### 7. **`pages.yml`**, **`sign-plugin.yml`**, **`dco.yml`**
 
 - Documentation deployment to GitHub Pages, reusable keyless plugin OCI signing,
   and DCO sign-off verification

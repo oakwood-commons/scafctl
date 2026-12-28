@@ -1,0 +1,97 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: project-generator
+  version: "0.1.0"
+  description: Customized scaffolded solution that generates an environment config file
+  tags:
+    - scaffold
+
+spec:
+  resolvers:
+    appName:
+      type: string
+      description: "Application name"
+      example: "billing-api"
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: appName
+              default: "my-app"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: 'size(__self) >= 1 && size(__self) <= 64'
+              message: "appName must be between 1 and 64 characters"
+
+    environment:
+      type: string
+      description: "Target environment"
+      example: "dev"
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: environment
+              default: "dev"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: '__self in ["dev", "staging", "prod"]'
+              message: "environment must be dev, staging, or prod"
+
+    renderedConfig:
+      type: string
+      description: "Rendered YAML configuration payload"
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: app-config
+              template: |
+                app: {{ .appName }}
+                environment: {{ .environment }}
+
+  workflow:
+    defaultOutputDir: ./output
+    actions:
+      writeConfig:
+        provider: file
+        description: "Write the rendered application configuration file"
+        inputs:
+          operation: write
+          path: config.yaml
+          content:
+            rslvr: renderedConfig
+
+      summary:
+        provider: message
+        description: "Report where the generated config was written"
+        dependsOn:
+          - writeConfig
+        inputs:
+          type: success
+          message:
+            expr: '"Generated config.yaml for " + _.appName + " in " + __outputDir'
+
+  testing:
+    cases:
+      default-generate:
+        description: "Verify default generation writes config.yaml"
+        command: [run, solution]
+        assertions:
+          - expression: __exitCode == 0
+          - contains: "Generated config.yaml for my-app"
+          - expression: '"output/config.yaml" in __files && __files["output/config.yaml"].exists'
+
+      prod-resolvers:
+        description: "Verify resolvers render prod parameters"
+        command: [run, resolver]
+        args: ["-o", "json", "appName=billing-api", "environment=prod"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.appName == "billing-api"
+          - expression: __output.environment == "prod"

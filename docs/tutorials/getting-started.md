@@ -23,10 +23,19 @@ Think of it as a way to define "what you want" (data + operations) in YAML, and 
 
 ## Quick Start
 
+> [!TIP]
+> **Skip manual copy-pasting:** Drop the ready-to-run lab files (`hello.yaml` and `action-deps.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=getting-started/01-getting-started
+> cd scafctl-tutorials/getting-started/01-getting-started
+> ~~~
+
 ### 1. Your First Solution
 
-Create a file called `hello.yaml`:
+Create a file called `hello.yaml` (or use the one materialized above):
 
+<!-- tutorial-file: getting-started/01-getting-started/hello.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -52,6 +61,7 @@ spec:
           command:
             expr: "'echo ' + _.greeting"
 ```
+<!-- /tutorial-file -->
 
 Run it:
 
@@ -67,8 +77,8 @@ Hello, World!
 
 This solution has two parts:
 
-- **Resolver** (`greeting`) — gathers a value using the `static` provider
-- **Action** (`say-hello`) — runs a shell command that references the resolver via `_.greeting`
+- **Resolver** (`greeting`) -- gathers a value using the `static` provider
+- **Action** (`say-hello`) -- runs a shell command that references the resolver via `_.greeting`
 
 > [!NOTE]
 > **Want to go deeper with resolvers?** The [Resolver Tutorial](resolver-tutorial.md) covers parameters, dependencies, transforms, validation, and more.
@@ -77,6 +87,7 @@ This solution has two parts:
 
 Actions can depend on other actions and access their results. scafctl automatically infers dependencies from `__actions` references in CEL expressions and Go templates. Create a new file called `action-deps.yaml`:
 
+<!-- tutorial-file: getting-started/01-getting-started/action-deps.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -98,6 +109,7 @@ spec:
           command:
             expr: "'echo Got status: ' + string(__actions['fetch-data'].results.statusCode)"
 ```
+<!-- /tutorial-file -->
 
 Because `process` references `__actions['fetch-data']`, scafctl automatically determines that `process` depends on `fetch-data` and schedules it to run after `fetch-data` completes. You can still use `dependsOn` to declare dependencies that aren't expressed via `__actions` references (e.g., ordering actions that don't consume each other's results).
 
@@ -247,7 +259,7 @@ scafctl validate rules <rule-id>
 - [Actions Tutorial](actions-tutorial.md) -- Learn about workflows
 - [Eval Tutorial](eval-tutorial.md) -- Test CEL expressions and Go templates
 - [Solution Validation & Rules Tutorial](linting-tutorial.md) -- Validate solutions and explore validation rules
-- [Catalog Tutorial](catalog-tutorial.md) — Store and run solutions by name
-- [Provider Reference](provider-reference.md) — All providers documented
-- [MCP Server Tutorial](mcp-server-tutorial.md) — AI-assisted development
-- [Examples](https://github.com/oakwood-commons/scafctl/tree/main/examples) — Working examples
+- [Catalog Tutorial](catalog-tutorial.md) -- Store and run solutions by name
+- [Provider Reference](provider-reference.md) -- All providers documented
+- [MCP Server Tutorial](mcp-server-tutorial.md) -- AI-assisted development
+- [Examples](https://github.com/oakwood-commons/scafctl/tree/main/examples) -- Working examples

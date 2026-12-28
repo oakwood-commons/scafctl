@@ -1888,3 +1888,17 @@ spec:
           args:
             - run
             - ./examples/auth/callback-preview
+
+      sync-tutorials:
+        description: Sync tutorial markdown code blocks from examples/solutions/tutorials/files
+        explicit: true
+        provider: exec
+        inputs:
+          command: go
+          args:
+            - run
+            - ./cmd/docsync
+            - --files-dir
+            - examples/solutions/tutorials/files
+            - --docs-dir
+            - docs/tutorials

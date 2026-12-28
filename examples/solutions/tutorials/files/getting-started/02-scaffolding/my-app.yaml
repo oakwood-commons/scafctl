@@ -1,0 +1,64 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: my-app
+  description: My application configuration
+  tags:
+    - scaffold
+
+spec:
+  resolvers:
+    # User-provided input (override with -r inputName=your-value)
+    inputName:
+      type: string
+      description: "A user-provided input value"
+      example: "my-value"
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: inputName
+              default: "my-value"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: 'size(__self) >= 1 && size(__self) <= 100'
+            message: "Input must be between 1 and 100 characters"
+    # Transformed value
+    processed:
+      type: string
+      description: "A value processed through a transform"
+      dependsOn:
+        - inputName
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "'raw-data'"
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: '__self.upperAscii()'
+
+  workflow:
+    actions:
+      # Example action
+      hello:
+        provider: message
+        description: "A simple action"
+        inputs:
+          message:
+            expr: "'Hello, ' + _.inputName + ' - processed: ' + _.processed"
+
+  testing:
+    cases:
+      # Verify resolvers produce expected values
+      basic-resolve:
+        description: "Verify resolvers resolve successfully"
+        command: [run, resolver]
+        args: ["-o", "json", "-r", "inputName=test-value"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.inputName == "test-value"

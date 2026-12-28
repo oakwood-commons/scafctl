@@ -863,3 +863,41 @@ func TestExamplesFSFromAcceptsPopulatedFS(t *testing.T) {
 	assert.Equal(t, ".", root)
 	assert.NotNil(t, fsys)
 }
+
+func TestScan_IncludesTutorialsSolutionAndSkipsPayloadFiles(t *testing.T) {
+	t.Parallel()
+
+	allItems, err := Scan("")
+	require.NoError(t, err)
+
+	var foundTutorials bool
+	for _, it := range allItems {
+		assert.False(t, strings.HasPrefix(it.Path, tutorialsPayloadDir+"/"),
+			"tutorial payload fixture must not be listed by Scan: %s", it.Path)
+		if it.Path == "solutions/tutorials/solution.yaml" {
+			foundTutorials = true
+			assert.Equal(t, "tutorials", it.Name)
+			assert.Equal(t, "tutorials", it.Category)
+		}
+	}
+	assert.True(t, foundTutorials, "solutions/tutorials/solution.yaml must be listed by Scan")
+
+	catItems, err := Scan("tutorials")
+	require.NoError(t, err)
+	require.Len(t, catItems, 1)
+	assert.Equal(t, "solutions/tutorials/solution.yaml", catItems[0].Path)
+
+	resolved, err := ResolveExample("tutorials")
+	require.NoError(t, err)
+	assert.Equal(t, "solutions/tutorials/solution.yaml", resolved)
+
+	const payloadPath = "solutions/tutorials/files/getting-started/01-getting-started/hello.yaml"
+	content, err := Read(payloadPath)
+	require.NoError(t, err)
+	assert.Contains(t, content, "kind: Solution")
+
+	matched, err := MatchExamples(payloadPath)
+	require.NoError(t, err)
+	require.Len(t, matched, 1)
+	assert.Equal(t, payloadPath, matched[0].Path)
+}

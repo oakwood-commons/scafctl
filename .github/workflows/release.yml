@@ -212,3 +212,78 @@ jobs:
         run: |
           tag="${GITHUB_REF#refs/tags/}"
           gh release upload "$tag" benchmark-comparison.txt --clobber
+
+  publish-tutorials:
+    name: Publish Tutorials Solution
+    needs: [release]
+    if: github.repository_owner == 'oakwood-commons'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image-ref: ${{ steps.push.outputs.image-ref }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            e2e/go.sum
+
+      - name: Build scafctl runner
+        # Intentionally skips actions/cache for plugins so the privileged release
+        # job fetches declared plugins fresh over TLS rather than from mutable cache.
+        run: CGO_ENABLED=0 GOWORK=off go build -trimpath -o "${RUNNER_TEMP}/scafctl" ./cmd/scafctl/scafctl.go
+
+      - name: Validate, test, package, and push tutorials solution
+        id: push
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          GIT_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          export XDG_CONFIG_HOME="${RUNNER_TEMP}/tutorials-xdg-config"
+          export XDG_DATA_HOME="${RUNNER_TEMP}/tutorials-xdg-data"
+          export SCAFCTL_SECRET_KEY="$(openssl rand -base64 32)"
+          mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
+
+          VERSION="${GIT_REF_NAME#v}"
+          SEMVER_RE='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          if ! [[ "$VERSION" =~ $SEMVER_RE ]]; then
+            echo "::error::Invalid release version tag: ${GIT_REF_NAME}"
+            exit 1
+          fi
+          "${RUNNER_TEMP}/scafctl" validate --strict -f examples/solutions/tutorials/solution.yaml
+          "${RUNNER_TEMP}/scafctl" test -f examples/solutions/tutorials/solution.yaml
+          printf '%s\n' "$REGISTRY_TOKEN" | "${RUNNER_TEMP}/scafctl" catalog login ghcr.io --username "$REGISTRY_USER" --password-stdin
+          "${RUNNER_TEMP}/scafctl" package solution -f examples/solutions/tutorials/solution.yaml --version "$VERSION" --strict --skip-lint --skip-tests --force
+
+          PUSH_FLAGS=(--kind solution --origin built -c "ghcr.io/${REPO_OWNER}" --force -o json)
+          case "$VERSION" in
+            *-*) ;;
+            *) PUSH_FLAGS+=(--latest) ;;
+          esac
+
+          PUSH_JSON="$("${RUNNER_TEMP}/scafctl" catalog push "tutorials@${VERSION}" "${PUSH_FLAGS[@]}")"
+          DIGEST="$(printf '%s\n' "$PUSH_JSON" | jq -er '.digest')"
+          echo "image-ref=ghcr.io/${REPO_OWNER}/solutions/tutorials@${DIGEST}" >> "$GITHUB_OUTPUT"
+
+  sign-tutorials:
+    name: Sign Tutorials OCI Artifact
+    needs: [publish-tutorials]
+    if: github.repository_owner == 'oakwood-commons'
+    permissions:
+      packages: write
+      id-token: write
+    uses: oakwood-commons/scafctl/.github/workflows/sign-plugin.yml@sign-plugin/v1
+    with:
+      image-ref: ${{ needs.publish-tutorials.outputs.image-ref }}
